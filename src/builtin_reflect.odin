@@ -22,6 +22,33 @@ array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, 
 }
 
 @(private="file")
+list_to_stack :: proc "contextless" (vm: ^VM, list: ^Object) -> (args: [^]Value, n: int, ok: bool) {
+	n = int(elem_hdr(list).len)
+	args = vm.top
+	if uintptr(args[n:]) > uintptr(vm.stack_limit) { throw_range(vm, "Maximum call stack size exceeded"); return }
+	for i in 0 ..< n { args[i] = list.bf[i] }
+	vm.top = args[n:]
+	return args, n, true
+}
+
+call_with_list :: proc "contextless" (vm: ^VM, fn, this: Value, list: ^Object) -> (res: Value, ok: bool) {
+	if is_kind(fn, .Function) { return call_ptr(vm, fn, this, list.bf, int(elem_hdr(list).len)) }
+	saved := vm.top
+	args, n := list_to_stack(vm, list) or_return
+	res, ok = call_ptr(vm, fn, this, args, n)
+	vm.top = saved
+	return
+}
+
+construct_with_list :: proc "contextless" (vm: ^VM, fn, new_target: Value, list: ^Object) -> (res: Value, ok: bool) {
+	saved := vm.top
+	args, n := list_to_stack(vm, list) or_return
+	res, ok = construct_ptr(vm, fn, new_target, args, n)
+	vm.top = saved
+	return
+}
+
+@(private="file")
 reflect_target :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int) -> (o: ^Object, ok: bool) {
 	v := arg(args, argc, 0)
 	if !is_object(v) { throw_type(vm, "Reflect method called on non-object"); return }
@@ -32,7 +59,7 @@ reflect_apply :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	fn := arg(args, argc, 0)
 	if !is_callable(fn) { return throw_type(vm, "%s is not a function", fn) }
 	list := array_like_to_list(vm, arg(args, argc, 2)) or_return
-	return call(vm, fn, arg(args, argc, 1), ..list.bf[:elem_hdr(list).len])
+	return call_with_list(vm, fn, arg(args, argc, 1), list)
 }
 
 reflect_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
@@ -44,7 +71,7 @@ reflect_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 		if !is_constructor(new_target) { return throw_type(vm, "%s is not a constructor", new_target) }
 	}
 	list := array_like_to_list(vm, arg(args, argc, 1)) or_return
-	return construct(vm, fn, new_target, ..list.bf[:elem_hdr(list).len])
+	return construct_with_list(vm, fn, new_target, list)
 }
 
 reflect_define_property :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {

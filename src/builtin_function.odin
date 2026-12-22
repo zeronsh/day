@@ -1,7 +1,6 @@
 package day
 
 import "core:strings"
-import "core:mem/virtual"
 
 fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 	if .Exotic not_in o.flags { return }
@@ -51,20 +50,6 @@ DYNAMIC_PROTO := [Dynamic_Kind]Proto{
 	.Async_Generator = .Async_Generator_Function,
 }
 
-@(private="file")
-parses_alone :: proc(vm: ^VM, text: string) -> bool {
-	arena: virtual.Arena
-	defer virtual.arena_destroy(&arena)
-	src := Source{name = "anonymous", text = text}
-	context.allocator = virtual.arena_allocator(&arena)
-	_, err := parse(&src, {goal = .Script})
-	if e, bad := err.?; bad {
-		throw_syntax(vm, "%s", e.msg)
-		return false
-	}
-	return true
-}
-
 create_dynamic_function :: proc "contextless" (vm: ^VM, new_target: Value, args: [^]Value, argc: int, kind: Dynamic_Kind) -> (res: Value, ok: bool) {
 	new_target := new_target
 	if !is_object(new_target) { new_target = from_cell(vm.callee) }
@@ -84,18 +69,8 @@ create_dynamic_function :: proc "contextless" (vm: ^VM, new_target: Value, args:
 	defer delete(params)
 	defer delete(body)
 	prefix := DYNAMIC_PREFIX[kind]
-	if len(params) > 0 {
-		alone := strings.concatenate({"(", prefix, params, "\n) {\n})"})
-		defer delete(alone)
-		parses_alone(vm, alone) or_return
-	}
-	if len(body) > 0 {
-		alone := strings.concatenate({"(", prefix, "\n) {\n", body, "\n})"})
-		defer delete(alone)
-		parses_alone(vm, alone) or_return
-	}
-	text := strings.concatenate({"(", prefix, params, "\n) {\n", body, "\n})"})
-	code := compile_source(vm, "anonymous", text, {goal = .Eval}) or_return
+	text := strings.concatenate({prefix, params, "\n) {\n", body, "\n}"})
+	code := compile_source(vm, "anonymous", text, {goal = .Function_Body, params_end = Pos(len(prefix) + len(params) + 1)}) or_return
 	fn := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
 	proto := proto_from_ctor(vm, new_target, DYNAMIC_PROTO[kind]) or_return
 	if proto != vm.protos[DYNAMIC_PROTO[kind]] { set_prototype_of(vm, as_object(fn), proto) or_return }
@@ -147,7 +122,7 @@ function_proto_apply :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 	list_arg := arg(args, argc, 1)
 	if is_nullish(list_arg) { return call(vm, this, arg(args, argc, 0)) }
 	list := array_like_to_list(vm, list_arg) or_return
-	return call(vm, this, arg(args, argc, 0), ..list.bf[:elem_hdr(list).len])
+	return call_with_list(vm, this, arg(args, argc, 0), list)
 }
 
 function_proto_bind :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
@@ -158,10 +133,10 @@ function_proto_bind :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 	bound := cast(^Bound_Function)new_object_kind(vm, .Bound_Function, size_of(Bound_Function) + n * size_of(Value), proto)
 	bound.target = target
 	bound.this = arg(args, argc, 0)
-	bound.name = empty_string(vm)
 	bound.length = from_int(0)
 	bound.n_args = n
 	for i in 0 ..< n { bound_args(bound)[i] = args[i + 1] }
+	bound.name = empty_string(vm)
 	bound.flags += {.Callable, .Exotic} + (target.flags & {.Constructor})
 	has := has_own(vm, target, vm.names.length) or_return
 	if has {
