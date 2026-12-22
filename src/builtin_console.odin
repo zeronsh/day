@@ -248,7 +248,12 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 	case .Function, .Native_Function, .Bound_Function:
 		fname := own_data(vm, o, vm.names.name)
 		is_class := .Class_Ctor in o.flags
-		strings.write_string(&prefix, is_class ? "[class " : "[Function")
+		function_name := "[Function"
+		if o.kind == .Function {
+			flags := (^Function)(o).code.cflags & {.Generator, .Async}
+			if flags == {.Generator, .Async} { function_name = "[AsyncGeneratorFunction" } else if .Async in flags { function_name = "[AsyncFunction" } else if .Generator in flags { function_name = "[GeneratorFunction" }
+		}
+		strings.write_string(&prefix, is_class ? "[class " : function_name)
 		if is_string(fname) && as_string(fname).len > 0 {
 			if !is_class { strings.write_string(&prefix, ": ") }
 			write_js_string(vm, &prefix, as_string(fname))
@@ -284,6 +289,18 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		}
 	case .Arguments:
 		strings.write_string(&prefix, "[Arguments] ")
+	case .Generator:       strings.write_string(&prefix, "Object [Generator] ")
+	case .Async_Generator: strings.write_string(&prefix, "Object [AsyncGenerator] ")
+	case .Promise:
+		fmt.sbprintf(&prefix, "%s ", name)
+		p := (^Promise)(o)
+		if p.state == .Pending {
+			append(&parts, strings.clone("<pending>"))
+		} else {
+			value := inspect_nested(it, p.value, depth)
+			append(&parts, p.state == .Rejected ? strings.concatenate({"<rejected> ", value}) : strings.clone(value))
+			delete(value)
+		}
 	case:
 		if name != "Object" { write_all(&prefix, name, " ") }
 	}
