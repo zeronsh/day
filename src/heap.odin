@@ -1069,14 +1069,13 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	case .Free, .BigInt, .Bytes:
 	case .Shape: shape_trace(vm, (^Shape)(c))
 	case .Prop_Table: table_trace(h, (^Prop_Table)(c))
-	case .Sparse: sparse_trace(h, (^Sparse)(c))
 	case .Box: mark_value(h, (^Box)(c).value)
 	case .Code: code_trace(vm, (^Code)(c))
 	case .Retired_Table: retired_table_trace(h, (^Hash_Table)(c))
 	case .Internal:
 		if h.full { mark_shape_ids(h, uintptr(c), uintptr(c) + 4) }
 		mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))
-	case .Aux: mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))
+	case .Aux, .Sparse: mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))
 	case .Symbol: mark_value(h, (^Symbol)(c).desc)
 	case .String:
 		f := transmute(u8)c.flags

@@ -1,5 +1,6 @@
 package heap_stress
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -421,6 +422,36 @@ construct :: proc(s: ^State, p: day.Proto) -> day.Value {
 	return must(s, v, ok, "construct")
 }
 
+SPARSE_FROM :: 1 << 20
+SPARSE_ENTRIES :: 100
+
+@(private = "file")
+sparse_fill :: #force_no_inline proc(s: ^State, i: int, from, to: u32) {
+	for at in from ..< to { day.set(s.vm, s.roots.bf[i], day.key_from_index(SPARSE_FROM + at), day.from_int(i32(at)), false) }
+}
+
+@(private = "file")
+sparse_text :: #force_no_inline proc(s: ^State, i: int) {
+	text := make([]u8, 1 << 17, context.temp_allocator)
+	slice.fill(text, 'x')
+	day.set(s.vm, s.roots.bf[i], day.key_from_index(SPARSE_FROM), text_value(s, string(text)), false)
+}
+
+replaced_sparse :: proc(s: ^State) {
+	root_slot(s, 0, day.from_cell(day.new_array(s.vm, 0)))
+	sparse_fill(s, 0, 0, 3)
+	table: ^day.Sparse
+	intrinsics.volatile_store(&table, day.obj_sparse(object_at(s, 0)))
+	day.gc_collect(s.vm, true)
+	sparse_text(s, 0)
+	sparse_fill(s, 0, 1, SPARSE_ENTRIES)
+	sparse_fill(s, 0, 0, 1)
+	if day.obj_sparse(object_at(s, 0)) == intrinsics.volatile_load(&table) { fail(s, "the sparse table was not replaced") }
+	day.gc_collect(s.vm, false)
+	day.gc_collect(s.vm, true)
+	replace_object(s, 0)
+}
+
 run :: proc(seed: u64, ops: int) {
 	s := new(State)
 	s.vm = day.vm_create()
@@ -437,6 +468,7 @@ run :: proc(seed: u64, ops: int) {
 	root_slot(s, TABLE_AT, construct(s, .Map))
 	root_slot(s, SET_AT, construct(s, .Set))
 	root_slot(s, WEAK_AT, construct(s, .Weak_Map))
+	replaced_sparse(s)
 	for op in 1 ..= ops {
 		s.op = op
 		switch rnd(s, 8) {
