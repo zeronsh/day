@@ -55,7 +55,8 @@ mentioned_in :: proc(b: ^Binding, from, to: Pos) -> bool {
 }
 
 span :: proc(e: Expr) -> (Pos, Pos) {
-	n := (^^Node)(&([1]Expr{e})[0])^
+	x := e
+	n := (^^Node)(&x)^
 	return n.pos, n.end
 }
 
@@ -877,7 +878,7 @@ JUMP_RK := #partial [Binary_Op][2]Op{
 }
 FLIPPED := #partial [Binary_Op]Binary_Op{ .Lt = .Gt, .Le = .Ge, .Gt = .Lt, .Ge = .Le, .Eq = .Eq, .Ne = .Ne, .SEq = .SEq, .SNe = .SNe }
 
-type_code :: proc(s: string) -> (Type_Code, bool) {
+typeof_code :: proc(s: string) -> (Type_Code, bool) {
 	switch s {
 	case "undefined": return .Undefined, true
 	case "object": return .Object, true
@@ -902,7 +903,7 @@ is_const_expr :: proc(e: Expr) -> bool {
 	return ok
 }
 
-compare_jump :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
+gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 	op, l, r := x.op, x.l, x.r
 	if is_const_expr(l) && !is_const_expr(r) { op, l, r = FLIPPED[op], r, l }
 	w := want ? 1 : 0
@@ -910,7 +911,7 @@ compare_jump :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 	if equality {
 		if u, ok := strip_parens(l).(^E_Unary); ok && u.op == .Typeof {
 			if s, is_str := strip_parens(r).(^E_Str); is_str {
-				if code, known := type_code(s.value); known {
+				if code, known := typeof_code(s.value); known {
 					same := (op == .Eq || op == .SEq) == want
 					v: int
 					if id, is_id := strip_parens(u.x).(^E_Ident); is_id && ident_reg_silent(g, id) == NO_REG {
@@ -991,7 +992,7 @@ cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
 		}
 		return
 	case ^E_Binary:
-		if x.op >= .Lt && x.op <= .SNe { compare_jump(g, x, want, target); return }
+		if x.op >= .Lt && x.op <= .SNe { gen_compare(g, x, want, target); return }
 	case ^E_Chain:
 		saved := g.chain
 		skip := new_label(g)
@@ -1028,19 +1029,17 @@ gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 	if n == 1 { mov(g, dst, first) } else { emit(g, .Concat, dst, first, n) }
 }
 
-template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
+gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 	n := len(x.raw)
-	t := (^Template_Site)(alloc(g.vm, size_of(Template_Site), .Internal))
-	k := len(g.k)
-	append(&g.k, root(g, from_cell(t)))
-	t.n = u32(n)
-	t.first = u32(k + 1)
+	strings := new_array(g.vm, 0, u32(2 * n))
+	root(g, from_cell(strings))
 	for i in 0 ..< n {
 		v, ok := x.cooked[i].?
-		append(&g.k, ok ? root(g, string_value(g, v)) : UNDEFINED)
-		append(&g.k, root(g, string_value(g, x.raw[i])))
+		array_push(g.vm, strings, ok ? string_value(g, v) : UNDEFINED)
 	}
-	emit(g, .TemplateObj, dst, 0, k)
+	for s in x.raw { array_push(g.vm, strings, string_value(g, s)) }
+	append(&g.k, from_cell(strings))
+	emit(g, .TemplateObj, dst, 0, len(g.k) - 1)
 }
 
 is_plain_literal :: proc(e: Expr) -> bool {

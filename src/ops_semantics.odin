@@ -567,6 +567,7 @@ check_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	switch Check_Kind(ins_x(i)) {
 	case .Iter_Result: if !is_object(v) { return fail(throw_type(vm, "Iterator result %s is not an object", v)) }
 	case .Coercible: if is_nullish(v) { return fail(throw_type(vm, "Cannot destructure %s as it is %s", v, v)) }
+	case .Unbound_This: if v != EMPTY { return fail(throw_reference(vm, "Super constructor may only be called once")) }
 	}
 	return true
 }

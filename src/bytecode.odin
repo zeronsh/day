@@ -154,7 +154,7 @@ Handler :: struct { start, end, target: u32 }
 Upval_Desc :: struct { from_parent_reg: bool, index: u16 }
 Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target }
 Type_Code :: enum u8 { Undefined, Object, Boolean, Number, String, Symbol, BigInt, Function }
-Check_Kind :: enum u8 { Iter_Result, Coercible }
+Check_Kind :: enum u8 { Iter_Result, Coercible, Unbound_This }
 Error_Kind :: enum u8 { Type, Reference, Syntax, Range }
 Object_Template :: struct { using cell: Cell, shape_id: Shape_Id, n: u32, keys: [^]Key }
 Jump_Table :: struct { using cell: Cell, lo, n: i32, off: [^]i32 }
