@@ -162,13 +162,36 @@ LANE_SHIFT :: 0 when ODIN_ARCH == .amd64 else 2
 WARMUP :: 2
 
 @(private="file")
+find_wide_stop :: proc "contextless" (class: ^Re_Class, from, end: [^]u16) -> [^]u16 {
+	p := from
+	above := Vec16(class.n_wide == 0 ? 0 : 0xffff)
+	for {
+		for ; p != end && p[0] >= 256; p = p[1:] { if wide_has(class, u32(p[0])) { return p } }
+		for {
+			if uintptr(p) >= uintptr(end) { return end }
+			v := transmute(Vec16)load_past_end(p)
+			members := simd.lanes_ne(transmute(Vec16)set_lanes(class, transmute(Vec)v) & Vec16(0xff), Vec16(0))
+			i, found := first_lane(transmute(Vec16)simd.select(simd.lanes_gt(v, Vec16(255)), above, transmute(Vec16)members))
+			if !found { p = p[8:]; continue }
+			p = p[i:]
+			if uintptr(p) >= uintptr(end) { return end }
+			if p[0] < 256 { return p }
+			break
+		}
+	}
+}
+
+@(private="file")
 find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, operand: u64, from, end: [^]T) -> [^]T {
 	p := from
 	when K == .Never { return end }
 	else when K == .Always { return p }
 	else when K == .Set && T == u16 {
-		for p != end && !is_stop(T, K, operand, p[0]) { p = p[1:] }
-		return p
+		#unroll for _ in 0 ..< WARMUP {
+			if p == end || is_stop(T, K, operand, p[0]) { return p }
+			p = p[1:]
+		}
+		return find_wide_stop((^Re_Class)(uintptr(operand)), p, end)
 	} else {
 		V :: Vec when T == u8 else Vec16
 		LANES :: 16 / size_of(T)
