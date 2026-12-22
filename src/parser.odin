@@ -499,8 +499,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 
 @(private) p_declared_ident :: proc(p: ^Parser, name: string, pos: Pos, kind: Decl_Kind) -> (out: Pattern, ok: bool) {
 	id := mk(p, E_Ident, pos)
-	id.name = name
-	set_end(id, pos + Pos(len(name)))
+	name_ident(id, name, pos + Pos(len(name)))
 	p_declare_target(p, name, pos, kind) or_return
 	return Expr(id), true
 }

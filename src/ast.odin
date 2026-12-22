@@ -34,7 +34,22 @@ make_node :: #force_inline proc($T: typeid, pos, end: Pos) -> T {
 	return n
 }
 
-E_Ident    :: struct { using node: Node, name: string, ref: ^Ref }
+ident_name :: #force_inline proc "contextless" (x: ^E_Ident) -> string { return x.optional ? (^string)(x.text)^ : string(x.text[:x.len]) }
+
+name_ident :: #force_inline proc(x: ^E_Ident, name: string, end: Pos) {
+	set_end(x, end)
+	x.text = raw_data(name)
+	if int(x.len) != len(name) { name_apart(x, name) }
+}
+
+name_apart :: #force_no_inline proc(x: ^E_Ident, name: string) {
+	x.optional = true
+	x.text = ([^]u8)(new_clone(name))
+}
+
+member_name :: #force_inline proc "contextless" (x: ^E_Member) -> string { return string(x.text[:x.text_len]) }
+
+E_Ident    :: struct { using node: Node, text: [^]u8, ref: Ref }
 E_Num      :: struct { using node: Node, value: f64 }
 E_Str      :: struct { using node: Node, value: string, escaped: bool }
 E_BigInt   :: struct { using node: Node, digits: string }
@@ -61,7 +76,7 @@ E_Assign   :: struct { using node: Node, kind: Assign_Op, bin: Binary_Op, log: L
 E_Cond     :: struct { using node: Node, test, then, else_: Expr }
 E_Call     :: struct { using node: Node, callee: Expr, args: []Expr }
 E_New      :: struct { using node: Node, callee: Expr, args: []Expr }
-E_Member   :: struct { using node: Node, obj: Expr, name: string, name_pos: Pos }
+E_Member   :: struct { using node: Node, obj: Expr, text: [^]u8, text_len: u32, name_pos: Pos }
 E_Index    :: struct { using node: Node, obj, index: Expr }
 E_Priv     :: struct { using node: Node, obj: Expr, name: string , ref: ^Private_Name }
 E_PrivIn   :: struct { using node: Node, name: string, obj: Expr, ref: ^Private_Name }

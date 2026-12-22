@@ -682,14 +682,14 @@ module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
 namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
 	if g.module == nil || x.optional { return }
 	id := as(x.obj, E_Ident) or_return
-	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.b == nil || id.ref.b.kind != .Import { return }
-	if at, known := g.member_index[{id.name, x.name}]; known { return at, true }
-	slot := module_member_slot(g.vm, g.module, id.name, x.name) or_return
+	if id.ref == 0 || ref_dynamic(id.ref) || ref_binding(id.ref) == nil || ref_binding(id.ref).kind != .Import { return }
+	if at, known := g.member_index[{ident_name(id), member_name(x)}]; known { return at, true }
+	slot := module_member_slot(g.vm, g.module, ident_name(id), member_name(x)) or_return
 	k = len(g.k)
 	append_one(&g.k, UNDEFINED)
-	append_one(&g.k, root(g, string_value(g, x.name)))
+	append_one(&g.k, root(g, string_value(g, member_name(x))))
 	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
-	g.member_index[{id.name, x.name}] = k
+	g.member_index[{ident_name(id), member_name(x)}] = k
 	return k, true
 }
 

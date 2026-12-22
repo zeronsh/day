@@ -27,10 +27,10 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		}
 	case .E_Ident:
 		x := (^E_Ident)(e)
-		if x.ref == nil || x.ref.dyn_count == 0 { break }
+		if x.ref == 0 || !ref_dynamic(x.ref) { break }
 		g.pos = x.pos
 		done := new_label(g)
-		k := short_name_k(g, x.name)
+		k := short_name_k(g, ident_name(x))
 		for o in ref_scopes(x.ref) {
 			next := new_label(g)
 			load_binding(g, o, false, f + THIS_SLOT)
@@ -41,7 +41,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 			bind(g, next)
 		}
 		load_prim(g, f + THIS_SLOT, UNDEFINED)
-		if x.ref.b == nil || x.ref.b.global { emit_bc(g, .GetGlobal, f, name_k(g, x.name)) } else { load_binding(g, x.ref.b, x.ref.tdz, f) }
+		if ref_binding(x.ref) == nil || ref_binding(x.ref).global { emit_bc(g, .GetGlobal, f, name_k(g, ident_name(x))) } else { load_binding(g, ref_binding(x.ref), ref_tdz(x.ref), f) }
 		bind(g, done)
 		return true
 	case .E_Member:
@@ -49,7 +49,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		if s, ok := as(x.obj, E_Super); ok {
 			mark := g.next
 			mov(g, f + THIS_SLOT, super_receiver(g, s))
-			gen_super_get(g, s, x.name, nil, f, x.name_pos)
+			gen_super_get(g, s, member_name(x), nil, f, x.name_pos)
 			g.next = mark
 			return true
 		}
@@ -57,7 +57,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		if x.optional { jump_a(g, .JNullish, f + THIS_SLOT, g.chain) }
 		g.pos = x.name_pos
 		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, f, k); return true }
-		get_named(g, f, f + THIS_SLOT, x.name)
+		get_named(g, f, f + THIS_SLOT, member_name(x))
 		return true
 	case .E_Index:
 		x := (^E_Index)(e)
@@ -127,7 +127,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	}
 	argc, spread := gen_args(g, x.args)
 	g.pos = call_pos(x.callee, x.pos)
-	if id, ok := as(strip_parens(x.callee), E_Ident); ok && id.name == "eval" && !x.optional {
+	if id, ok := as(strip_parens(x.callee), E_Ident); ok && ident_name(id) == "eval" && !x.optional {
 		if env, noted := g.r.notes[x]; noted {
 			scope := eval_scope(g, (^Env)(env))
 			at := emit(g, .CallEval, dst, f, argc, spread ? 1 : 0)

@@ -122,7 +122,7 @@ import "core:strings"
 	#partial switch node := strip_parens(e); tag(node) {
 	case .E_Ident:
 		x := (^E_Ident)(node)
-		if p.strict && (x.name == "eval" || x.name == "arguments") { return nil, p_fail(p, x.pos, "Unexpected eval or arguments in strict mode") }
+		if p.strict && (ident_name(x) == "eval" || ident_name(x) == "arguments") { return nil, p_fail(p, x.pos, "Unexpected eval or arguments in strict mode") }
 		return e, true
 	case .E_Member, .E_Index, .E_Priv: return e, true
 	case .E_Call: if allow_call && !p.strict { return e, true }
@@ -203,7 +203,7 @@ import "core:strings"
 		x := t
 		id, ok := as(x, E_Ident)
 		if !ok { return p_fail(p, expr_pos(x), "Invalid destructuring binding target") }
-		return p_declare_target(p, id.name, id.pos, .Param)
+		return p_declare_target(p, ident_name(id), id.pos, .Param)
 	}
 	return true
 }
@@ -368,7 +368,7 @@ import "core:strings"
 	if t.kind < FIRST_NAME { return nil, p_unexpected(p) }
 	lex_next(p)
 	m := mk(p, E_Member, pos)
-	m.obj, m.name, m.optional, m.name_pos = obj, t.str, optional, t.pos
+	m.obj, m.text, m.text_len, m.optional, m.name_pos = obj, raw_data(t.str), u32(len(t.str)), optional, t.pos
 	return m, true
 }
 
@@ -387,7 +387,7 @@ import "core:strings"
 	args := p_args(p) or_return
 	p_cover_ok(p) or_return
 	p.cover_error = saved
-	if id, is_ident := as(strip_parens(callee), E_Ident); is_ident && id.name == "eval" && !optional { p_note_direct_eval(p) }
+	if id, is_ident := as(strip_parens(callee), E_Ident); is_ident && ident_name(id) == "eval" && !optional { p_note_direct_eval(p) }
 	c := mk(p, E_Call, pos)
 	c.callee, c.args, c.optional = callee, args, optional
 	return c, true
@@ -492,8 +492,7 @@ import "core:strings"
 		}
 	}
 	id := mk(p, E_Ident, t.pos)
-	id.name = t.str
-	set_end(id, t.end)
+	name_ident(id, t.str, t.end)
 	lex_next(p)
 	return id, true
 }
@@ -951,8 +950,7 @@ import "core:strings"
 				case .Await: p.fn.await_pos = h.word.pos + 1
 				}
 				id := mk(p, E_Ident, h.word.pos)
-				id.name = h.word.str
-				set_end(id, h.word.end)
+				name_ident(id, h.word.str, h.word.end)
 				prop.kind = .Shorthand
 				prop.value = id
 				if p.tok.kind == .Assign {

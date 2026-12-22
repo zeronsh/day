@@ -179,7 +179,7 @@ import "core:strings"
 		lex_next(p)
 		if p.tok.kind == .Colon {
 			id := mk(p, E_Ident, pos)
-			id.name = mark.tok.str
+			name_ident(id, mark.tok.str, mark.tok.end)
 			return p_labeled(p, id, place)
 		}
 		p_reset(p, mark)
@@ -206,7 +206,7 @@ import "core:strings"
 
 @(private) p_labeled :: proc(p: ^Parser, id: ^E_Ident, place: Stmt_Place) -> (out: Stmt, ok: bool) {
 	for l in p.labels[p.fn.label_base:] {
-		if l.name == id.name { return nil, p_fail(p, id.pos, strings.concatenate({"Label '", id.name, "' has already been declared"})) }
+		if l.name == ident_name(id) { return nil, p_fail(p, id.pos, strings.concatenate({"Label '", ident_name(id), "' has already been declared"})) }
 	}
 	lex_next(p)
 	#reverse for &l in p.labels[p.fn.label_base:] {
@@ -214,9 +214,9 @@ import "core:strings"
 		l.target = p.tok.pos
 	}
 	mark := len(p.labels)
-	append_one(&p.labels, Parse_Label{id.name, p.tok.pos, false})
+	append_one(&p.labels, Parse_Label{ident_name(id), p.tok.pos, false})
 	s := mk(p, S_Labeled, id.pos)
-	s.label = id.name
+	s.label = ident_name(id)
 	s.body = p_statement(p, in_list(place) || place == .Label_List ? .Label_List : .Label_Branch) or_return
 	resize(&p.labels, mark)
 	set_end(s, p.prev_end)
@@ -387,7 +387,7 @@ import "core:strings"
 			if p.tok.kind == .Of {
 				if !first.escaped && first.kind == .Let { return nil, p_fail(p, first.pos, "The left-hand side of a for-of loop may not be 'let'") }
 				id, is_ident := as(left, E_Ident)
-				if !is_await && is_ident && !first.escaped && id.name == "async" { return nil, p_fail(p, first.pos, "The left-hand side of a for-of loop may not be 'async'") }
+				if !is_await && is_ident && !first.escaped && ident_name(id) == "async" { return nil, p_fail(p, first.pos, "The left-hand side of a for-of loop may not be 'async'") }
 			}
 			target := p_to_target(p, left) or_return
 			#partial switch tag(left) {
@@ -620,7 +620,7 @@ import "core:strings"
 	case:
 		x := t
 		id := as(x, E_Ident)
-		return p_add_export(p, specs, {local = id.name, exported = id.name, pos = id.pos})
+		return p_add_export(p, specs, {local = ident_name(id), exported = ident_name(id), pos = id.pos})
 	}
 	return true
 }

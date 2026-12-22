@@ -24,9 +24,20 @@ list_add :: proc(l: ^List($T), v: T) {
 
 list_of :: #force_inline proc(l: List($T)) -> []T { return l.data[:l.len] }
 
-Ref :: struct { b: ^Binding, dyn: [^]^Binding, dyn_count: i32, tdz: bool }
+Ref :: distinct uintptr
+REF_TDZ :: Ref(1)
+REF_DYNAMIC :: Ref(2)
+Dynamic_Ref :: struct { b: ^Binding, scopes: []^Binding }
 
-ref_scopes :: #force_inline proc(r: ^Ref) -> []^Binding { return r.dyn[:r.dyn_count] }
+ref_to :: #force_inline proc "contextless" (b: ^Binding, tdz := false) -> Ref { return Ref(uintptr(b)) | (tdz ? REF_TDZ : 0) }
+ref_dynamic :: #force_inline proc "contextless" (r: Ref) -> bool { return r & REF_DYNAMIC != 0 }
+ref_tdz :: #force_inline proc "contextless" (r: Ref) -> bool { return r & REF_TDZ != 0 }
+ref_binding :: #force_inline proc "contextless" (r: Ref) -> ^Binding {
+	return ref_dynamic(r) ? (^Dynamic_Ref)(uintptr(r & ~(REF_TDZ | REF_DYNAMIC))).b : (^Binding)(uintptr(r & ~REF_TDZ))
+}
+ref_scopes :: #force_inline proc "contextless" (r: Ref) -> []^Binding {
+	return ref_dynamic(r) ? (^Dynamic_Ref)(uintptr(r & ~(REF_TDZ | REF_DYNAMIC))).scopes : nil
+}
 
 Binding :: struct {
 	name: string,
@@ -46,8 +57,6 @@ Binding :: struct {
 	assign_loop: ^Loop,
 	init_region, def_region: ^Region,
 	uses: List(Pos),
-	plain: Ref,
-	checked: ^Ref,
 	alias: ^Binding,
 	literal: ^Expr,
 }
@@ -123,7 +132,6 @@ new_binding :: proc(r: ^Resolver, name: string, kind: Bind_Kind, env: ^Env) -> ^
 	context.allocator = r.keep
 	b := new(Binding)
 	b.name, b.kind, b.env = name, kind, env
-	b.plain = Ref{b = b}
 	b.reg = -1
 	list_add(&env.fn.owned, b)
 	return b
@@ -287,7 +295,7 @@ for_each_declared :: proc(s: Stmt, e: ^Env, f: proc(b: ^Binding)) {
 for_each_target :: proc(p: Pattern, e: ^Env, f: proc(b: ^Binding)) {
 	#partial switch tag(p) {
 	case .None:
-	case: t := p; if id, ok := as(t, E_Ident); ok { f(env_find(e, id.name)) }
+	case: t := p; if id, ok := as(t, E_Ident); ok { f(env_find(e, ident_name(id))) }
 	case .P_Array:
 		t := (^P_Array)(p)
 		for el in t.elems { if v, ok := el.?; ok { for_each_target(v.target, e, f) } }
@@ -405,7 +413,7 @@ capture_callee :: proc(r: ^Resolver, f: ^Fn) {
 	touch(r, b, .Read, 0)
 }
 
-ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
+ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 	dyn: [dynamic]^Binding
 	found: ^Binding
 	search: for e := r.env; e != nil; e = e.parent {
@@ -433,14 +441,12 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
 		}
 	}
 	if found == nil {
-		if len(dyn) == 0 { return nil }
-		return new_clone(Ref{dyn = raw_data(dyn), dyn_count = i32(len(dyn))})
+		if len(dyn) == 0 { return 0 }
+		return Ref(uintptr(new_clone(Dynamic_Ref{scopes = dyn[:]}))) | REF_DYNAMIC
 	}
 	tdz := touch(r, found, mode, pos)
-	if len(dyn) != 0 { return new_clone(Ref{b = found, tdz = tdz, dyn = raw_data(dyn), dyn_count = i32(len(dyn))}) }
-	if !tdz { return &found.plain }
-	if found.checked == nil { found.checked = new_clone(Ref{b = found, tdz = true}) }
-	return found.checked
+	if len(dyn) != 0 { return Ref(uintptr(new_clone(Dynamic_Ref{found, dyn[:]}))) | REF_DYNAMIC | (tdz ? REF_TDZ : 0) }
+	return ref_to(found, tdz)
 }
 
 fn_has_arguments :: proc(f: ^Fn) -> bool {
@@ -489,8 +495,8 @@ parameter_behind :: proc(fn: ^Fn, params: ^Env, name: string) -> ^Binding {
 }
 
 known_literal :: #force_inline proc(x: ^E_Ident) -> Expr {
-	if x.ref == nil || x.ref.b == nil || x.ref.tdz || x.ref.dyn_count != 0 { return nil }
-	return x.ref.b.literal == nil ? nil : x.ref.b.literal^
+	if x.ref == 0 || ref_binding(x.ref) == nil || ref_tdz(x.ref) || ref_dynamic(x.ref) { return nil }
+	return ref_binding(x.ref).literal == nil ? nil : ref_binding(x.ref).literal^
 }
 
 literal_of :: proc(e: Expr) -> Expr {
@@ -529,7 +535,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	if func.simple_params {
 		for p in func.params {
 			id := as(pattern_expr(p.target), E_Ident)
-			b := env_find(param_env, id.name)
+			b := env_find(param_env, ident_name(id))
 			if b.func == nil { b.init_tick, b.init_region, b.def_region = r.tick, fn.region, fn.region }
 		}
 	} else {
@@ -664,7 +670,7 @@ note_code_ran :: proc(r: ^Resolver, stmt: Stmt) {
 		plain := true
 		for d in s.decls {
 			id, simple := simple_target(d.target)
-			plain &&= simple && runs_no_code(d.init) && assigns_plainly(r.vm, id.name)
+			plain &&= simple && runs_no_code(d.init) && assigns_plainly(r.vm, ident_name(id))
 		}
 		if plain { return }
 	case .S_Class: s := (^S_Class)(stmt); if class_runs_no_code(s.class) { return }
@@ -687,9 +693,9 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			}
 			if d.init == nil {
 				id := as(pattern_expr(d.target), E_Ident)
-				b := env_find(r.env, id.name)
+				b := env_find(r.env, ident_name(id))
 				b.uninit_let = !b.global
-				id.ref = &b.plain
+				id.ref = ref_to(b)
 				initialised(r, b)
 				b.def_region = nil
 				if b.captured { b.boxed, b.needs_undefined = true, true }
@@ -698,8 +704,8 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			declare_pattern(r, d.target)
 			id, simple := simple_target(d.target)
 			if r.env.scope != nil && r.env.scope.kind == .Script && !(simple && runs_no_code(d.init)) { r.code_ran = true }
-			if simple && s.kind == .Const && !(id.ref.b.global && r.code_ran) {
-				if known := literal_of(d.init); known != nil { id.ref.b.literal = new_clone(known) }
+			if simple && s.kind == .Const && !(ref_binding(id.ref).global && r.code_ran) {
+				if known := literal_of(d.init); known != nil { ref_binding(id.ref).literal = new_clone(known) }
 			}
 		}
 	case .S_Func:
@@ -709,7 +715,7 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			touch(r, b, .Read, s.pos)
 			saved := r.env
 			r.env = r.fn.body_env
-			r.notes[s] = ref_name(r, s.fn.name, .Write, s.pos)
+			r.notes[s] = rawptr(ref_name(r, s.fn.name, .Write, s.pos))
 			r.env = saved
 		}
 	case .S_Class:
@@ -863,8 +869,8 @@ declare_pattern :: proc(r: ^Resolver, p: Pattern) {
 	case:
 		t := p
 		id := as(t, E_Ident)
-		b := env_find(r.env, id.name)
-		id.ref = &b.plain
+		b := env_find(r.env, ident_name(id))
+		id.ref = ref_to(b)
 		if b.captured && !b.boxed { b.boxed = true }
 		initialised(r, b)
 	case .P_Array:
@@ -893,7 +899,7 @@ assign_pattern :: proc(r: ^Resolver, p: Pattern) {
 	case:
 		t := p
 		x := strip_parens(t)
-		if id, ok := as(x, E_Ident); ok { id.ref = ref_name(r, id.name, .Write, id.pos) } else { walk_expr(r, x) }
+		if id, ok := as(x, E_Ident); ok { id.ref = ref_name(r, ident_name(id), .Write, id.pos) } else { walk_expr(r, x) }
 	case .P_Array:
 		t := (^P_Array)(p)
 		for el in t.elems {
@@ -916,7 +922,7 @@ assign_pattern :: proc(r: ^Resolver, p: Pattern) {
 
 is_arguments :: proc(e: Expr) -> bool {
 	id, ok := as(e, E_Ident)
-	return ok && id.name == "arguments"
+	return ok && ident_name(id) == "arguments"
 }
 
 walk_arguments_read :: proc(r: ^Resolver, e: Expr) {
@@ -924,7 +930,7 @@ walk_arguments_read :: proc(r: ^Resolver, e: Expr) {
 	was := false
 	t := this_fn(r.fn)
 	was = t.args_escape
-	id.ref = ref_name(r, id.name, .Read, id.pos)
+	id.ref = ref_name(r, ident_name(id), .Read, id.pos)
 	t.args_escape = was
 }
 
@@ -937,9 +943,9 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 	case .None:
 	case .E_Ident:
 		e := (^E_Ident)(expr)
-		if e.name == "undefined" && ref_name_is_global(r, e.name) { return }
-		e.ref = ref_name(r, e.name, .Read, e.pos)
-		if e.ref != nil && e.ref.b != nil && e.ref.b.kind == .Arguments { e.ref.b.env.fn.args_escape = true }
+		if ident_name(e) == "undefined" && ref_name_is_global(r, ident_name(e)) { return }
+		e.ref = ref_name(r, ident_name(e), .Read, e.pos)
+		if e.ref != 0 && ref_binding(e.ref) != nil && ref_binding(e.ref).kind == .Arguments { ref_binding(e.ref).env.fn.args_escape = true }
 	case .E_Num, .E_Str, .E_BigInt, .E_Regex:
 	case .E_Template:
 		e := (^E_Template)(expr)
@@ -961,7 +967,7 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		walk_expr(r, e.x)
 		x := strip_parens(e.x)
 		if id, ok := as(x, E_Ident); ok {
-			if id.ref != nil && id.ref.b != nil { touch(r, id.ref.b, .Write, id.pos) }
+			if id.ref != 0 && ref_binding(id.ref) != nil { touch(r, ref_binding(id.ref), .Write, id.pos) }
 		} else { args_written(r, x) }
 	case .E_Binary: e := (^E_Binary)(expr); walk_expr(r, e.l); walk_expr(r, e.r)
 	case .E_Logical: e := (^E_Logical)(expr); walk_expr(r, e.l); conditional_expr(r, e.r)
@@ -974,11 +980,11 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 				if e.kind == .Logical {
 					old := region_push(r)
 					walk_expr(r, e.value)
-					id.ref = ref_name(r, id.name, .Write, id.pos)
+					id.ref = ref_name(r, ident_name(id), .Write, id.pos)
 					r.fn.region = old
 				} else {
 					walk_expr(r, e.value)
-					ref := ref_name(r, id.name, .Write, id.pos)
+					ref := ref_name(r, ident_name(id), .Write, id.pos)
 					id.ref = ref
 				}
 				return
@@ -996,7 +1002,7 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		if s, ok := as(e.callee, E_Super); ok { walk_super_call(r, e, s); return }
 		walk_expr(r, e.callee)
 		walk_exprs(r, e.args)
-		if id, ok := as(strip_parens(e.callee), E_Ident); ok && id.name == "eval" && !e.optional { capture_everything(r, e) }
+		if id, ok := as(strip_parens(e.callee), E_Ident); ok && ident_name(id) == "eval" && !e.optional { capture_everything(r, e) }
 	case .E_New: e := (^E_New)(expr); walk_expr(r, e.callee); walk_exprs(r, e.args)
 	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
 	case .E_Index:
@@ -1083,7 +1089,6 @@ capture_everything :: proc(r: ^Resolver, call: ^E_Call) {
 		if e.scope != nil {
 			for &d in e.scope.decls {
 				b := (^Binding)(d.user)
-				if b.plain.b != b { continue }
 				if b.global { continue }
 				eval_capture(r, b)
 			}
@@ -1116,7 +1121,7 @@ is_field :: proc(m: ^Property) -> bool { return m.kind == .Field || m.kind == .A
 
 key_runs_no_code :: proc(e: Expr, class_name: string) -> bool {
 	#partial switch tag(e) {
-	case .E_Ident: x := (^E_Ident)(e); return x.name != class_name
+	case .E_Ident: x := (^E_Ident)(e); return ident_name(x) != class_name
 	case .E_Str, .E_Num: return true
 	case .E_Member: x := (^E_Member)(e); return key_runs_no_code(x.obj, class_name)
 	case .E_Paren: x := (^E_Paren)(e); return key_runs_no_code(x.x, class_name)

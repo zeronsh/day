@@ -109,7 +109,8 @@ gen_annexb_hoist :: proc(g: ^Gen, s: ^S_Func) {
 	t := temp(g)
 	load_binding(g, env_find(g.env, s.fn.name), false, t)
 	id := make_node(E_Ident, s.pos, s.pos)
-	id.name, id.ref = s.fn.name, (^Ref)(g.r.notes[s])
+	name_ident(&id, s.fn.name, s.pos + Pos(len(s.fn.name)))
+	id.ref = Ref(uintptr(g.r.notes[s]))
 	store_ident(g, &id, resolve_dyn(g, &id), t)
 }
 
@@ -155,16 +156,16 @@ gen_var :: proc(g: ^Gen, s: ^S_Var) {
 		}
 		if s.kind == .Var {
 			if d.init == nil { continue }
-			if b, tdz, ok := simple_local(g, id); ok && !tdz { expr_into_local(g, d.init, id.name, b); continue }
+			if b, tdz, ok := simple_local(g, id); ok && !tdz { expr_into_local(g, d.init, ident_name(id), b); continue }
 			dyn := resolve_dyn(g, id)
-			v := value_named(g, d.init, id.name)
+			v := value_named(g, d.init, ident_name(id))
 			store_ident(g, id, dyn, v)
 			continue
 		}
-		b := id.ref.b
+		b := ref_binding(id.ref)
 		if s.kind >= .Using {
 			v := temp(g)
-			expr_named(g, d.init, id.name, v)
+			expr_named(g, d.init, ident_name(id), v)
 			g.pos = d.pos
 			emit(g, .UsingAdd, g.disposal, v, 0, s.kind == .Await_Using ? 1 : 0)
 			init_binding(g, b, v)
@@ -181,12 +182,12 @@ gen_var :: proc(g: ^Gen, s: ^S_Var) {
 			}
 			continue
 		}
-		if plain { expr_into_local(g, d.init, id.name, b); continue }
+		if plain { expr_into_local(g, d.init, ident_name(id), b); continue }
 		if !b.touched && !b.global {
-			if !is_void_value(d.init) { value_named(g, d.init, id.name) }
+			if !is_void_value(d.init) { value_named(g, d.init, ident_name(id)) }
 			continue
 		}
-		init_binding(g, b, value_named(g, d.init, id.name))
+		init_binding(g, b, value_named(g, d.init, ident_name(id)))
 	}
 }
 
@@ -297,7 +298,7 @@ close_loop :: proc(g: ^Gen, s: ^Loop_State) {
 is_cheap_test :: proc(e: Expr) -> bool {
 	#partial switch tag(e) {
 	case .E_Num, .E_Str, .E_Lit: return true
-	case .E_Ident: x := (^E_Ident)(e); return x.ref == nil || x.ref.dyn_count == 0
+	case .E_Ident: x := (^E_Ident)(e); return x.ref == 0 || !ref_dynamic(x.ref)
 	case .E_Paren: x := (^E_Paren)(e); return is_cheap_test(x.x)
 	case .E_Member: x := (^E_Member)(e); return is_cheap_test(x.obj)
 	case .E_Index: x := (^E_Index)(e); return is_cheap_test(x.obj) && is_cheap_test(x.index)
@@ -313,7 +314,7 @@ starts_true :: proc(init: Stmt, test: Expr) -> bool {
 	t, is_binary := as(test, E_Binary)
 	if !is_var || !is_binary { return false }
 	id, is_id := as(t.l, E_Ident)
-	if !is_id || id.ref == nil || id.ref.b == nil || id.ref.dyn_count != 0 { return false }
+	if !is_id || id.ref == 0 || ref_binding(id.ref) == nil || ref_dynamic(id.ref) { return false }
 	r, known := const_number(t.r)
 	if !known { return false }
 	from: Maybe(f64)
@@ -321,8 +322,8 @@ starts_true :: proc(init: Stmt, test: Expr) -> bool {
 		if d.init == nil { continue }
 		x, constant := const_number(d.init)
 		target, simple := simple_target(d.target)
-		if !simple || (!constant && target.ref != nil && target.ref.b == id.ref.b) { return false }
-		if target.name == id.name && target.ref != nil && target.ref.b == id.ref.b { from = x } else if !constant { return false }
+		if !simple || (!constant && target.ref != 0 && ref_binding(target.ref) == ref_binding(id.ref)) { return false }
+		if ident_name(target) == ident_name(id) && target.ref != 0 && ref_binding(target.ref) == ref_binding(id.ref) { from = x } else if !constant { return false }
 	}
 	l, ok := from.?
 	if !ok { return false }
@@ -445,14 +446,14 @@ open_each :: proc(g: ^Gen, kind: Maybe(Var_Kind), target: Pattern, scope: ^Scope
 	if lexical && k >= .Using {
 		each.disposal = begin_disposal(g, k == .Await_Using)
 		g.disposal = each.disposal.reg
-		b := as(pattern_expr(target), E_Ident).ref.b
+		b := ref_binding(as(pattern_expr(target), E_Ident).ref)
 		emit(g, .UsingAdd, g.disposal, each.item, 0, k == .Await_Using ? 1 : 0)
 		init_binding(g, b, each.item)
 		return
 	}
 	if id, simple := simple_target(target); simple && lexical {
-		if !id.ref.b.touched { return }
-		if is_plain_local(g, id.ref.b) && !id.ref.b.early { each.item = id.ref.b.reg; return }
+		if !ref_binding(id.ref).touched { return }
+		if is_plain_local(g, ref_binding(id.ref)) && !ref_binding(id.ref).early { each.item = ref_binding(id.ref).reg; return }
 	}
 	gen_pattern(g, target, each.item, lexical ? .Declare : .Assign)
 	return
@@ -471,7 +472,7 @@ gen_for_in :: proc(g: ^Gen, s: ^S_ForIn) {
 	if s.init != nil {
 		id, _ := simple_target(s.target)
 		dyn := resolve_dyn(g, id)
-		store_ident(g, id, dyn, value_named(g, s.init, id.name))
+		store_ident(g, id, dyn, value_named(g, s.init, ident_name(id)))
 		g.next = mark
 	}
 	at := alloc_regs(g, 2)
@@ -694,7 +695,7 @@ gen_catch :: proc(g: ^Gen, s: ^S_Try) {
 	if e != nil { g.env = e; enter_scope(g, e) }
 	inner := g.next
 	id, simple := simple_target(s.param)
-	if simple && is_plain_local(g, id.ref.b) { emit(g, .Catch, id.ref.b.reg) } else {
+	if simple && is_plain_local(g, ref_binding(id.ref)) { emit(g, .Catch, ref_binding(id.ref).reg) } else {
 		t := temp(g)
 		emit(g, .Catch, t)
 		if s.param != nil { gen_pattern(g, s.param, t, .Declare) }

@@ -2,7 +2,7 @@ package day
 
 undefined_ident :: proc(e: Expr) -> bool {
 	#partial switch tag(e) {
-	case .E_Ident: x := (^E_Ident)(e); return x.name == "undefined" && x.ref == nil
+	case .E_Ident: x := (^E_Ident)(e); return x.ref == 0 && ident_name(x) == "undefined"
 	case .E_Unary: x := (^E_Unary)(e); if x.op == .Void { _, ok := const_number(x.x); return ok }
 	case .E_Lit: x := (^E_Lit)(e); return x.kind == .Undefined
 	case .E_Paren: x := (^E_Paren)(e); return undefined_ident(x.x)
@@ -67,7 +67,7 @@ span :: proc(e: Expr) -> (Pos, Pos) {
 
 ident_reg :: proc(g: ^Gen, e: Expr) -> int {
 	#partial switch tag(e) {
-	case .E_Ident: x := (^E_Ident)(e); if x.ref != nil && x.ref.dyn_count == 0 { g.pos = x.pos; return binding_reg(g, x.ref.b, x.ref.tdz) }
+	case .E_Ident: x := (^E_Ident)(e); if x.ref != 0 && !ref_dynamic(x.ref) { g.pos = x.pos; return binding_reg(g, ref_binding(x.ref), ref_tdz(x.ref)) }
 	case .E_Paren: x := (^E_Paren)(e); return ident_reg(g, x.x)
 	case .E_Lit: x := (^E_Lit)(e); if x.kind == .This { return binding_reg(g, this_binding(g.r, g.fn), x.tdz) }
 	}
@@ -76,7 +76,7 @@ ident_reg :: proc(g: ^Gen, e: Expr) -> int {
 
 ident_binding :: proc(e: Expr) -> ^Binding {
 	#partial switch tag(e) {
-	case .E_Ident: x := (^E_Ident)(e); return x.ref == nil ? nil : x.ref.b
+	case .E_Ident: x := (^E_Ident)(e); return x.ref == 0 ? nil : ref_binding(x.ref)
 	case .E_Paren: x := (^E_Paren)(e); return ident_binding(x.x)
 	}
 	return nil
@@ -258,20 +258,20 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 
 load_ref :: proc(g: ^Gen, x: ^E_Ident, dst: int, in_typeof: bool) {
 	ref := x.ref
-	if ref == nil { emit_bc(g, .GetGlobal, dst, name_k(g, x.name), in_typeof ? 1 : 0); return }
+	if ref == 0 { emit_bc(g, .GetGlobal, dst, name_k(g, ident_name(x)), in_typeof ? 1 : 0); return }
 	done := new_label(g)
 	for o in ref_scopes(ref) {
 		mark := g.next
 		next := new_label(g)
 		obj := scope_object(g, o)
-		k := short_name_k(g, x.name)
+		k := short_name_k(g, ident_name(x))
 		jump_ab(g, .JNoDyn, obj, k, next, o.kind == .Eval_Vars ? 1 : 0)
 		emit(g, .GetDyn, dst, obj, k, g.strict ? 1 : 0)
 		jump(g, done)
 		bind(g, next)
 		g.next = mark
 	}
-	if ref.b == nil || ref.b.global { emit_bc(g, .GetGlobal, dst, name_k(g, x.name), in_typeof ? 1 : 0) } else { load_binding(g, ref.b, ref.tdz, dst) }
+	if ref_binding(ref) == nil || ref_binding(ref).global { emit_bc(g, .GetGlobal, dst, name_k(g, ident_name(x)), in_typeof ? 1 : 0) } else { load_binding(g, ref_binding(ref), ref_tdz(ref), dst) }
 	bind(g, done)
 }
 
@@ -283,13 +283,13 @@ scope_object :: proc(g: ^Gen, o: ^Binding) -> int {
 }
 
 resolve_dyn :: proc(g: ^Gen, x: ^E_Ident) -> int {
-	if x.ref == nil || x.ref.dyn_count == 0 { return NO_REG }
+	if x.ref == 0 || !ref_dynamic(x.ref) { return NO_REG }
 	found := temp(g)
 	done := new_label(g)
 	for o in ref_scopes(x.ref) {
 		next := new_label(g)
 		load_binding(g, o, false, found)
-		jump_ab(g, .JNoDyn, found, short_name_k(g, x.name), next, o.kind == .Eval_Vars ? 1 : 0)
+		jump_ab(g, .JNoDyn, found, short_name_k(g, ident_name(x)), next, o.kind == .Eval_Vars ? 1 : 0)
 		jump(g, done)
 		bind(g, next)
 	}
@@ -299,15 +299,15 @@ resolve_dyn :: proc(g: ^Gen, x: ^E_Ident) -> int {
 }
 
 store_ident :: proc(g: ^Gen, x: ^E_Ident, dyn, src: int) {
-	b := x.ref == nil ? nil : x.ref.b
-	tdz := x.ref != nil && x.ref.tdz
-	if dyn == NO_REG { store_binding(g, b, tdz, src, x.name); return }
+	b := x.ref == 0 ? nil : ref_binding(x.ref)
+	tdz := x.ref != 0 && ref_tdz(x.ref)
+	if dyn == NO_REG { store_binding(g, b, tdz, src, ident_name(x)); return }
 	static, done := new_label(g), new_label(g)
 	jump_a(g, .JUndef, dyn, static)
-	emit(g, .SetDyn, dyn, src, short_name_k(g, x.name), g.strict ? 1 : 0)
+	emit(g, .SetDyn, dyn, src, short_name_k(g, ident_name(x)), g.strict ? 1 : 0)
 	jump(g, done)
 	bind(g, static)
-	store_binding(g, b, tdz, src, x.name)
+	store_binding(g, b, tdz, src, ident_name(x))
 	bind(g, done)
 }
 
@@ -339,14 +339,14 @@ gen_place :: proc(g: ^Gen, e: Expr, value: Expr) -> (p: Place) {
 	#partial switch tag(e) {
 	case .E_Ident:
 		x := (^E_Ident)(e)
-		p.kind, p.ident, p.name, p.pos = .Ident, x, x.name, x.pos
+		p.kind, p.ident, p.name, p.pos = .Ident, x, ident_name(x), x.pos
 		p.dyn = resolve_dyn(g, x)
 	case .E_Member:
 		x := (^E_Member)(e)
-		p.pos, p.name = x.name_pos, x.name
+		p.pos, p.name = x.name_pos, member_name(x)
 		if s, is_super := as(x.obj, E_Super); is_super {
 			p.kind, p.obj, p.key = .Super, super_receiver(g, s), temp(g)
-			load_string(g, p.key, x.name)
+			load_string(g, p.key, member_name(x))
 			if value == nil || !runs_nothing(value) { fix_super_base(g, &p) }
 			return
 		}
@@ -428,7 +428,7 @@ fix_super_base :: proc(g: ^Gen, p: ^Place) {
 }
 
 runs_nothing :: proc(e: Expr) -> bool {
-	if id, ok := as(strip_parens(e), E_Ident); ok { return id.ref != nil && id.ref.dyn_count == 0 && !id.ref.b.global }
+	if id, ok := as(strip_parens(e), E_Ident); ok { return id.ref != 0 && !ref_dynamic(id.ref) && !ref_binding(id.ref).global }
 	return is_inert(e)
 }
 
@@ -447,8 +447,8 @@ place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 		emit(g, .GetDyn, dst, p.dyn, short_name_k(g, p.name), g.strict ? 1 : 0)
 		jump(g, done)
 		bind(g, static)
-		b := p.ident.ref.b
-		if b == nil || b.global { emit_bc(g, .GetGlobal, dst, name_k(g, p.name)) } else { load_binding(g, b, p.ident.ref.tdz, dst) }
+		b := ref_binding(p.ident.ref)
+		if b == nil || b.global { emit_bc(g, .GetGlobal, dst, name_k(g, p.name)) } else { load_binding(g, b, ref_tdz(p.ident.ref), dst) }
 		bind(g, done)
 	case .Named: get_named(g, dst, p.obj, p.name)
 	case .Element: emit(g, .GetElem, dst, p.obj, p.key, p.converts_key ? ELEM_KEEPS_KEY : 0)
@@ -513,12 +513,12 @@ gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
 	#partial switch tag(e) {
 	case .E_Member:
 		x := (^E_Member)(e)
-		if s, ok := as(x.obj, E_Super); ok { gen_super_get(g, s, x.name, nil, dst, x.name_pos); return }
+		if s, ok := as(x.obj, E_Super); ok { gen_super_get(g, s, member_name(x), nil, dst, x.name_pos); return }
 		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, dst, k); return }
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos
-		get_named(g, dst, o, x.name)
+		get_named(g, dst, o, member_name(x))
 	case .E_Index:
 		x := (^E_Index)(e)
 		if s, ok := as(x.obj, E_Super); ok { gen_super_get(g, s, "", x.index, dst, x.pos); return }
@@ -689,8 +689,8 @@ gen_unary :: proc(g: ^Gen, x: ^E_Unary, dst: int) {
 }
 
 ident_reg_silent :: proc(g: ^Gen, id: ^E_Ident) -> int {
-	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.tdz { return NO_REG }
-	return binding_reg(g, id.ref.b, false)
+	if id.ref == 0 || ref_dynamic(id.ref) || ref_tdz(id.ref) { return NO_REG }
+	return binding_reg(g, ref_binding(id.ref), false)
 }
 
 is_branchy :: proc(e: Expr) -> bool {
@@ -707,12 +707,12 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 	case .E_Ident:
 		x := (^E_Ident)(node)
 		done := new_label(g)
-		if x.ref != nil {
+		if x.ref != 0 {
 			for o in ref_scopes(x.ref) {
 				mark := g.next
 				next := new_label(g)
 				obj := scope_object(g, o)
-				k := short_name_k(g, x.name)
+				k := short_name_k(g, ident_name(x))
 				jump_ab(g, .JNoDyn, obj, k, next, o.kind == .Eval_Vars ? 1 : 0)
 				emit(g, .DelProp, dst, obj, k, strict)
 				jump(g, done)
@@ -720,7 +720,7 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 				g.next = mark
 			}
 		}
-		if x.ref == nil || x.ref.b == nil || x.ref.b.global { emit_bc(g, .DelGlobal, dst, name_k(g, x.name)) } else { load_prim(g, dst, FALSE) }
+		if x.ref == 0 || ref_binding(x.ref) == nil || ref_binding(x.ref).global { emit_bc(g, .DelGlobal, dst, name_k(g, ident_name(x))) } else { load_prim(g, dst, FALSE) }
 		bind(g, done)
 	case .E_Member:
 		x := (^E_Member)(node)
@@ -728,8 +728,8 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos
-		k := name_k(g, x.name)
-		if k >= 65536 || key_is_index(key_of(g, x.name)) { t := temp(g); load_string(g, t, x.name); emit(g, .DelElem, dst, o, t, strict); return }
+		k := name_k(g, member_name(x))
+		if k >= 65536 || key_is_index(key_of(g, member_name(x))) { t := temp(g); load_string(g, t, member_name(x)); emit(g, .DelElem, dst, o, t, strict); return }
 		emit(g, .DelProp, dst, o, k, strict)
 	case .E_Index:
 		x := (^E_Index)(node)
@@ -769,10 +769,10 @@ gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
 
 simple_local :: proc(g: ^Gen, e: Expr) -> (b: ^Binding, tdz, ok: bool) {
 	id := as(strip_parens(e), E_Ident) or_return
-	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.b == nil { return }
-	b = id.ref.b
+	if id.ref == 0 || ref_dynamic(id.ref) || ref_binding(id.ref) == nil { return }
+	b = ref_binding(id.ref)
 	if b.global || b.boxed || b.env.fn != g.fn || b.kind == .Const || b.kind == .Fn_Name || b.kind == .Import || in_module_slot(b) { return nil, false, false }
-	return b, id.ref.tdz, true
+	return b, ref_tdz(id.ref), true
 }
 
 gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
@@ -858,7 +858,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 	t := strip_parens(target)
 	id, is_ident := as(t, E_Ident)
 	name := ""
-	if is_ident { if _, wrapped := as(target, E_Paren); !wrapped { name = id.name } }
+	if is_ident { if _, wrapped := as(target, E_Paren); !wrapped { name = ident_name(id) } }
 	switch x.kind {
 	case .None:
 		if b, tdz, ok := simple_local(g, t); ok && !tdz {
@@ -869,9 +869,9 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
 		present := NO_REG
-		if g.strict && p.kind == .Ident && id.ref == nil && !is_inert(x.value) {
+		if g.strict && p.kind == .Ident && id.ref == 0 && !is_inert(x.value) {
 			present = temp(g)
-			emit_bc(g, .GetGlobal, present, name_k(g, id.name), int(GLOBAL_PRESENT))
+			emit_bc(g, .GetGlobal, present, name_k(g, ident_name(id)), int(GLOBAL_PRESENT))
 		}
 		v: int
 		if is_anonymous_fn(x.value) {
@@ -881,7 +881,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		if present != NO_REG {
 			known := new_label(g)
 			jump_a(g, .JTrue, present, known)
-			throw_error(g, .Reference, concat_strings(id.name, " is not defined"))
+			throw_error(g, .Reference, concat_strings(ident_name(id), " is not defined"))
 			bind(g, known)
 		}
 		place_set(g, &p, v)

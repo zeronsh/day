@@ -145,7 +145,7 @@ maps_arguments :: proc(g: ^Gen) -> bool {
 	aliased := fn.args_escape || func.has_direct_eval
 	bindings := make([]^Binding, len(func.params))
 	for p, i in func.params {
-		b := env_find(fn.body_env, as(pattern_expr(p.target), E_Ident).name)
+		b := env_find(fn.body_env, ident_name(as(pattern_expr(p.target), E_Ident)))
 		bindings[i] = b
 		if b.reassigned || b.func != nil { aliased = true }
 	}
@@ -159,13 +159,13 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 	env := (^Env)(func.param_scope.user)
 	if func.simple_params {
 		for p, i in func.params {
-			b := env_find(env, as(pattern_expr(p.target), E_Ident).name)
+			b := env_find(env, ident_name(as(pattern_expr(p.target), E_Ident)))
 			if b.func != nil { continue }
 			b.reg = i + 1
 		}
 		if !mapped {
 			for p, i in func.params {
-				b := env_find(env, as(pattern_expr(p.target), E_Ident).name)
+				b := env_find(env, ident_name(as(pattern_expr(p.target), E_Ident)))
 				if b.func == nil && b.boxed && b.reg == i + 1 { emit(g, .NewBox, b.reg, b.reg) }
 			}
 		}
@@ -175,13 +175,13 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 	for p, i in func.params {
 		id, plain := simple_target(p.target)
 		if !plain { continue }
-		b := env_find(env, id.name)
-		if !b.early && !b.boxed && env_count(env, id.name) == 1 { b.reg = i + 1 }
+		b := env_find(env, ident_name(id))
+		if !b.early && !b.boxed && env_count(env, ident_name(id)) == 1 { b.reg = i + 1 }
 	}
 	rest_binding: ^Binding
 	if id, plain := simple_target(func.rest); plain {
-		rest_binding = env_find(env, id.name)
-		if !rest_binding.early && !rest_binding.boxed && env_count(env, id.name) == 1 { rest_binding.reg = rest }
+		rest_binding = env_find(env, ident_name(id))
+		if !rest_binding.early && !rest_binding.boxed && env_count(env, ident_name(id)) == 1 { rest_binding.reg = rest }
 	}
 	enter_scope(g, env)
 	for p, i in func.params {
@@ -190,10 +190,10 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 		if p.init != nil {
 			skip := new_label(g)
 			jump_a(g, .JNotUndef, i + 1, skip)
-			expr_named(g, p.init, plain ? id.name : "", i + 1)
+			expr_named(g, p.init, plain ? ident_name(id) : "", i + 1)
 			bind(g, skip)
 		}
-		if plain { init_binding(g, env_find(env, id.name), i + 1) } else { gen_pattern(g, p.target, i + 1, .Declare) }
+		if plain { init_binding(g, env_find(env, ident_name(id)), i + 1) } else { gen_pattern(g, p.target, i + 1, .Declare) }
 		g.next = mark
 	}
 	if func.rest != nil {

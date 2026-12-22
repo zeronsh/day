@@ -28,7 +28,7 @@ gen_pattern :: proc(g: ^Gen, p: Pattern, value: int, mode: Pattern_Mode) {
 }
 
 bind_target :: proc(g: ^Gen, target: Expr, v: int, mode: Pattern_Mode) {
-	if mode == .Declare { init_binding(g, as(target, E_Ident).ref.b, v) } else { store_target(g, target, v) }
+	if mode == .Declare { init_binding(g, ref_binding(as(target, E_Ident).ref), v) } else { store_target(g, target, v) }
 }
 
 is_plain_local :: proc(g: ^Gen, b: ^Binding) -> bool {
@@ -40,7 +40,7 @@ direct_target :: proc(g: ^Gen, p: Pattern, init: Expr, mode: Pattern_Mode) -> in
 	if !simple { return NO_REG }
 	b: ^Binding
 	if mode == .Declare {
-		b = as(e, E_Ident).ref.b
+		b = ref_binding(as(e, E_Ident).ref)
 		if !is_plain_local(g, b) || (b.early && init != nil) { return NO_REG }
 	} else {
 		local, tdz, ok := simple_local(g, e)
@@ -70,7 +70,7 @@ open_slot :: proc(g: ^Gen, p: Pattern, init: Expr, mode: Pattern_Mode) -> (s: Sl
 close_slot :: proc(g: ^Gen, s: ^Slot, p: Pattern, init: Expr, mode: Pattern_Mode) {
 	if init != nil {
 		name := ""
-		if id, ok := simple_target(p); ok { name = id.name }
+		if id, ok := simple_target(p); ok { name = ident_name(id) }
 		have := new_label(g)
 		jump_a(g, .JNotUndef, s.reg, have)
 		expr_named(g, init, name, s.reg)

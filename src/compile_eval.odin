@@ -125,7 +125,6 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 	for e, i in s.entries {
 		b := new(Binding)
 		b.name, b.kind, b.env = str_to_utf8(vm, as_string(Value(e.name))), e.kind, root_env
-		b.plain = Ref{b = b}
 		b.reg, b.boxed, b.captured, b.touched, b.created = i, e.boxed, true, true, true
 		if b.kind == .Import { b.kind = .Const }
 		if b.kind not_in (bit_set[Bind_Kind]{.Let, .Const, .Class}) && !(b.kind == .This && e.boxed) { b.init_tick, b.init_region = 1, fn.region }
