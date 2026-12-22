@@ -45,7 +45,7 @@ Op :: enum u8 {
 	Add, Sub, Mul, Div, Mod, Exp,
 	BitAnd, BitOr, BitXor, Shl, Shr, UShr,
 	AddI, SubI, MulI, ModI, BitAndI, BitOrI, BitXorI, ShlI, ShrI, UShrI,
-	AddK, SubK, MulK, DivK, ModK, BitAndK, KSub, KDiv,
+	AddK, SubK, MulK, ScaleK, DivK, ModK, BitAndK, KSub, KDiv,
 	Neg, Plus, BitNot, Not, Inc, Dec, ToNumeric, Typeof, ToKey, ToStr,
 	Concat,
 

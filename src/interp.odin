@@ -266,6 +266,14 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 	}
 }
 
+op_scale :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	a := r[ins_b(i)]
+	if intrinsics.expect(u64(a) & t == 0, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	z := num(a, t) * as_f64(k[ins_c(i)], t)
+	r[ins_a(i)] = u64(a) >= t ? box_f64_narrow(z, t) : box_num(z, t)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+}
+
 arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
@@ -533,6 +541,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.MulI] = arith(.Mul, .RI)
 	d[Op.MulK] = arith(.Mul, .RK)
 	d[Op.Div] = arith(.Div, .RR)
+	d[Op.ScaleK] = op_scale
 	d[Op.DivK] = arith(.Div, .RK)
 	d[Op.Mod] = arith(.Mod, .RR)
 	d[Op.ModI] = arith(.Mod, .RI)

@@ -85,7 +85,7 @@ arith_operands :: proc "contextless" (i: Ins, r, k: [^]Value) -> (A: Arith, a, b
 	case .UShrI: A = .UShr
 	case .AddK: return .Add, a, k[ins_c(i)]
 	case .SubK: return .Sub, a, k[ins_c(i)]
-	case .MulK: return .Mul, a, k[ins_c(i)]
+	case .MulK, .ScaleK: return .Mul, a, k[ins_c(i)]
 	case .DivK: return .Div, a, k[ins_c(i)]
 	case .ModK: return .Mod, a, k[ins_c(i)]
 	case .BitAndK: return .BitAnd, a, k[ins_c(i)]

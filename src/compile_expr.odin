@@ -539,6 +539,16 @@ BINARY_KR := #partial [Binary_Op]Op{ .Sub = .KSub, .Div = .KDiv }
 const_operand :: proc(g: ^Gen, op: Binary_Op, r: Expr) -> (form: Op, c: int, ok: bool) {
 	if BINARY_RI[op] != .Nop { if i, small := const_imm(r); small { return BINARY_RI[op], i, true } }
 	if BINARY_RK[op] == .Nop { return }
+	if op == .Div {
+		if divisor, known := const_number(r); known {
+			bits := transmute(u64)divisor
+			exponent := bits >> 52 & 0x7ff
+			if bits << 12 == 0 && exponent > 0 && exponent < 0x7fe {
+				k := konst(g, box_double(1 / divisor))
+				return .ScaleK, k, k < 65536
+			}
+		}
+	}
 	if k, fits := const_k(g, r); fits { return BINARY_RK[op], k, true }
 	if op == .Add {
 		if s, is_str := strip_parens(r).(^E_Str); is_str {

@@ -7,7 +7,7 @@ NOTHING_HELD :: Held{regs = -1}
 
 @(private = "file", rodata)
 left_held := #partial [Op]Op{
-	.Add = .AddL, .Sub = .SubL, .Mul = .MulL, .Div = .DivL, .AddK = .AddLK, .SubK = .SubLK, .MulK = .MulLK, .DivK = .DivLK, .KSub = .KSubR, .KDiv = .KDivR,
+	.Add = .AddL, .Sub = .SubL, .Mul = .MulL, .Div = .DivL, .AddK = .AddLK, .SubK = .SubLK, .MulK = .MulLK, .ScaleK = .MulLK, .DivK = .DivLK, .KSub = .KSubR, .KDiv = .KDivR,
 }
 @(private = "file", rodata)
 right_held := #partial [Op]Op{.Add = .AddR, .Sub = .SubR, .Mul = .MulR, .Div = .DivR}
