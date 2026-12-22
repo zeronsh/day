@@ -105,7 +105,6 @@ Heap :: struct {
 	live_large: int,
 	survival:   int,
 	mark_work:  int,
-	used_last:  u32,
 	disabled:   int,
 	limit:      int,
 	limit_at:   int,
@@ -654,9 +653,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	total := h.live + h.external
 	if full {
 		h.major_at = total * 2 + MAJOR_MIN
-		used := free_blocks(h) - free_before
-		release_memory(h, max((h.major_at - total) >> BLOCK_SHIFT, int(min(used, h.used_last))))
-		h.used_last = used
+		release_memory(h, max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)))
 	}
 	h.young = 0
 	nursery := h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
