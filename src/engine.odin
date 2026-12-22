@@ -21,6 +21,7 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (cod
 	defer arena_destroy(&arena)
 	src := new(Source)
 	src^ = {name = name, text = text}
+	if opts.goal == .Eval || opts.goal == .Function_Body { src.referrer = active_referrer(vm) }
 	err: Maybe(Syntax_Error)
 	{
 		context.allocator = arena_allocator(&arena)

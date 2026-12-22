@@ -124,7 +124,8 @@ del_global :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool)
 	return true
 }
 
-@(private = "file")
+HELD_BASE :: u8(2)
+
 super_base :: proc "contextless" (vm: ^VM, r: [^]Value) -> (base: ^Object, ok: bool) {
 	home := frame_callee(r).home
 	if home == nil {
@@ -134,8 +135,15 @@ super_base :: proc "contextless" (vm: ^VM, r: [^]Value) -> (base: ^Object, ok: b
 	return get_prototype_of(vm, home)
 }
 
+@(private = "file")
+held_super_base :: proc "contextless" (vm: ^VM, r: [^]Value, x: u8, key: u64) -> (base: ^Object, ok: bool) {
+	if x & HELD_BASE == 0 { return super_base(vm, r) }
+	v := r[key + 1]
+	return v == NULL ? nil : as_object(v), true
+}
+
 get_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	base := super_base(vm, r) or_return
+	base := held_super_base(vm, r, ins_x(i), ins_b(i)) or_return
 	if base == nil { return fail(throw_type(vm, "Cannot read properties of null")) }
 	key := to_key(vm, r[ins_b(i)]) or_return
 	r[ins_a(i)] = get_from(vm, base, key, r[ins_c(i)]) or_return
@@ -143,7 +151,7 @@ get_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 }
 
 set_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	base := super_base(vm, r) or_return
+	base := held_super_base(vm, r, ins_x(i), ins_a(i)) or_return
 	if base == nil { return fail(throw_type(vm, "Cannot set properties of null")) }
 	key := to_key(vm, r[ins_a(i)]) or_return
 	done := set_on(vm, base, key, r[ins_b(i)], r[ins_c(i)]) or_return

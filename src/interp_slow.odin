@@ -243,10 +243,47 @@ op_to_numeric :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bo
 	return true
 }
 
-op_to_key :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+Key_Mode :: enum u8 { Plain, Check_Base, Super, Super_Base }
+
+op_to_key :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	v := r[ins_b(i)]
-	if !is_int(v) || as_int(v) < 0 { v = key_to_property_value(vm, to_key(vm, v) or_return) }
+	if u64(v) & m == 0 {
+		if v == EMPTY || as_cell(v).kind != .String || !str_is_atom(as_string(v)) { return #must_tail op_to_key_slow(i, pc, r, d, vm, k, t, m) }
+	} else if !is_int(v) || as_int(v) < 0 { return #must_tail op_to_key_slow(i, pc, r, d, vm, k, t, m) }
+	if ins_x(i) >= u8(Key_Mode.Super) { return #must_tail op_to_key_slow(i, pc, r, d, vm, k, t, m) }
 	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_to_key_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !to_key_checked(vm, i, r) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+to_key_checked :: proc "contextless" (vm: ^VM, i: Ins, r: [^]Value) -> (ok: bool) {
+	switch Key_Mode(ins_x(i)) {
+	case .Plain:
+	case .Check_Base:
+		if base := r[ins_c(i)]; is_nullish(base) {
+			throw_type(vm, "Cannot read properties of %s", base)
+			return false
+		}
+	case .Super, .Super_Base:
+		base := super_base(vm, r) or_return
+		r[ins_a(i) + 1] = base == nil ? NULL : from_cell(base)
+		if ins_x(i) == u8(Key_Mode.Super_Base) {
+			r[ins_a(i)] = r[ins_b(i)]
+			return true
+		}
+		if base == nil {
+			throw_type(vm, "Cannot read properties of null")
+			return false
+		}
+	}
+	r[ins_a(i)] = key_to_property_value(vm, to_key(vm, r[ins_b(i)]) or_return)
 	return true
 }
 

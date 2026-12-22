@@ -229,8 +229,8 @@ export_binding :: proc(b: ^Binding) { b.exported, b.boxed, b.captured, b.early, 
 
 for_each_declared :: proc(s: Stmt, e: ^Env, f: proc(b: ^Binding)) {
 	#partial switch d in s {
-	case ^S_Func: f(env_find(e, d.fn.name))
-	case ^S_Class: f(env_find(e, d.class.name))
+	case ^S_Func: f(env_find(e, d.fn.name == "" ? DEFAULT_EXPORT_NAME : d.fn.name))
+	case ^S_Class: f(env_find(e, d.class.name == "" ? DEFAULT_EXPORT_NAME : d.class.name))
 	case ^S_Var: for x in d.decls { for_each_target(x.target, e, f) }
 	}
 }

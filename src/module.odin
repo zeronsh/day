@@ -581,8 +581,16 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 	path := str_to_utf8(vm, name)
 	kind := type == nil ? "" : str_to_utf8(vm, type)
 	defer { delete(path); delete(kind) }
-	from := referrer.source
-	return module_fetch(vm, path, from.module != nil ? from.module.id.name : from.name, kind)
+	return module_fetch(vm, path, source_referrer(referrer.source), kind)
+}
+
+source_referrer :: proc "contextless" (s: ^Source) -> string {
+	if s.module != nil { return s.module.id.name }
+	return s.referrer != "" ? s.referrer : s.name
+}
+
+active_referrer :: proc "contextless" (vm: ^VM) -> string {
+	return vm.base == nil ? "" : source_referrer(frame_code(vm.base).source)
 }
 
 @(private = "file") import_load_failed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {

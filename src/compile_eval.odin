@@ -161,6 +161,12 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 }
 
 @(private = "file")
+binds_arguments :: proc(params: ^Env) -> bool {
+	vars := params.parent
+	return vars != nil && vars.kind == .Eval_Vars && vars.parent != nil && vars.parent.kind == .Fn_Top
+}
+
+@(private = "file")
 hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 	if func.is_strict { return "" }
 	for d in func.body_scope.decls {
@@ -169,6 +175,10 @@ hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 			if e.kind == .Eval_Vars { break }
 			if e.scope == nil { continue }
 			i := scope_find(e.scope, d.name)
+			if e.scope.kind == .Function_Params {
+				if i >= 0 && e.scope.decls[i].kind != .Fn_Name || d.name == "arguments" && binds_arguments(e) { return d.name }
+				break
+			}
 			if i >= 0 {
 				#partial switch e.scope.decls[i].kind {
 				case .Let, .Const, .Class: return d.name
@@ -194,7 +204,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		src := new(Source)
 		src^ = {name = "eval", text = str_to_utf8(vm, as_string(source))}
 		caller := frame_code(base)
-		src.module = caller.source.module
+		src.module, src.referrer = caller.source.module, source_referrer(caller.source)
 		context.allocator = arena_allocator(&arena)
 		outer := rebuild_scope(vm, s)
 		names: [dynamic]string

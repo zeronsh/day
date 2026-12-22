@@ -302,7 +302,7 @@ store_target :: proc(g: ^Gen, target: Expr, src: int) {
 }
 
 Place_Kind :: enum u8 { Ident, Named, Element, Element_Imm, Super, Private, Invalid }
-Place :: struct { kind: Place_Kind, obj, key: int, name: string, ident: ^E_Ident, priv: ^Private_Name, dyn: int, pos: Pos }
+Place :: struct { kind: Place_Kind, obj, key: int, name: string, ident: ^E_Ident, priv: ^Private_Name, dyn: int, pos: Pos, held: bool }
 
 index_name :: proc(g: ^Gen, e: Expr) -> (name: string, ok: bool) {
 	s := strip_parens(e).(^E_Str) or_return
@@ -386,6 +386,24 @@ set_named :: proc(g: ^Gen, obj: int, name: string, src: int) {
 	emit(g, .SetProp, obj, src, k, g.strict ? 1 : 0)
 }
 
+place_key :: proc(g: ^Gen, p: ^Place) {
+	#partial switch p.kind {
+	case .Element:
+		key := temp(g)
+		g.pos = p.pos
+		emit(g, .ToKey, key, p.key, p.obj, int(Key_Mode.Check_Base))
+		p.key = key
+	case .Super: hold_super(g, p, .Super)
+	}
+}
+
+hold_super :: proc(g: ^Gen, p: ^Place, mode: Key_Mode) {
+	key := alloc_regs(g, 2)
+	g.pos = p.pos
+	emit(g, .ToKey, key, p.key, 0, int(mode))
+	p.key, p.held = key, true
+}
+
 place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 	g.pos = p.pos
 	switch p.kind {
@@ -402,7 +420,7 @@ place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 	case .Named: get_named(g, dst, p.obj, p.name)
 	case .Element: emit(g, .GetElem, dst, p.obj, p.key)
 	case .Element_Imm: emit(g, .GetElemI, dst, p.obj, p.key)
-	case .Super: emit(g, .GetSuper, dst, p.key, p.obj)
+	case .Super: emit(g, .GetSuper, dst, p.key, p.obj, p.held ? int(HELD_BASE) : 0)
 	case .Private: get_private(g, dst, p.obj, p.priv)
 	case .Invalid:
 	}
@@ -416,7 +434,7 @@ place_set :: proc(g: ^Gen, p: ^Place, src: int) {
 	case .Named: set_named(g, p.obj, p.name, src)
 	case .Element: emit(g, .SetElem, p.obj, p.key, src, x)
 	case .Element_Imm: emit(g, .SetElemI, p.obj, p.key, src, x)
-	case .Super: emit(g, .SetSuper, p.key, src, p.obj, x)
+	case .Super: emit(g, .SetSuper, p.key, src, p.obj, p.held ? x | int(HELD_BASE) : x)
 	case .Private: set_private(g, p.obj, p.priv, src)
 	case .Invalid:
 	}
@@ -723,11 +741,7 @@ gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
 	}
 	p := gen_place(g, strip_parens(x.x), nil)
 	if p.kind == .Invalid { return }
-	if p.kind == .Element || p.kind == .Super {
-		key := temp(g)
-		if p.kind == .Element { emit(g, .ToKey, key, p.key) } else { emit(g, .Mov, key, p.key) }
-		p.key = key
-	}
+	place_key(g, &p)
 	t := temp(g)
 	place_get(g, &p, t)
 	g.pos = x.pos
@@ -792,6 +806,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		}
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
+		if p.kind == .Super && !is_const_expr(x.value) && ident_binding(x.value) == nil { hold_super(g, &p, .Super_Base) }
 		v: int
 		if is_anonymous_fn(x.value) {
 			v = dst != NO_REG ? scratch(g, dst) : temp(g)
@@ -811,11 +826,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		}
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
-		if p.kind == .Element {
-			key := temp(g)
-			emit(g, .ToKey, key, p.key)
-			p.key = key
-		}
+		place_key(g, &p)
 		v := dst != NO_REG ? scratch(g, dst) : temp(g)
 		place_get(g, &p, v)
 		binary_with(g, x.bin, v, x.value, v, x.pos)
@@ -824,11 +835,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 	case .Logical:
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
-		if p.kind == .Element {
-			key := temp(g)
-			emit(g, .ToKey, key, p.key)
-			p.key = key
-		}
+		place_key(g, &p)
 		v := dst != NO_REG ? scratch(g, dst) : temp(g)
 		done := new_label(g)
 		place_get(g, &p, v)
