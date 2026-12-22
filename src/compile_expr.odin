@@ -1030,16 +1030,15 @@ gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 }
 
 gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
-	n := len(x.raw)
-	strings := new_array(g.vm, 0, u32(2 * n))
-	root(g, from_cell(strings))
-	for i in 0 ..< n {
+	site := (^Template_Site)(alloc(g.vm, size_of(Template_Site), .Internal))
+	k := len(g.k)
+	append(&g.k, root(g, from_cell(site)))
+	site.n, site.first = u32(len(x.raw)), u32(k + 1)
+	for raw, i in x.raw {
 		v, ok := x.cooked[i].?
-		array_push(g.vm, strings, ok ? string_value(g, v) : UNDEFINED)
+		append(&g.k, ok ? root(g, string_value(g, v)) : UNDEFINED, root(g, string_value(g, raw)))
 	}
-	for s in x.raw { array_push(g.vm, strings, string_value(g, s)) }
-	append(&g.k, from_cell(strings))
-	emit(g, .TemplateObj, dst, 0, len(g.k) - 1)
+	emit(g, .TemplateObj, dst, 0, k)
 }
 
 is_plain_literal :: proc(e: Expr) -> bool {
