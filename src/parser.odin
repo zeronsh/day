@@ -20,7 +20,7 @@ NO_POS :: max(Pos)
 	func: ^Func,
 	outer: ^Fn_State,
 	var_scope: ^Scope,
-	uses: bit_set[Fn_Use; u8],
+	uses: bit_set[Use; u8],
 	is_async, is_gen, no_await, no_arguments, can_return: bool,
 	allow_new_target, allow_super_prop, allow_super_call: bool,
 	loops, breakables, label_base: int,

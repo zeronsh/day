@@ -27,6 +27,8 @@ Builtin_State :: struct {
 Fn_Spec :: struct { name: string, length: int, fn: Native_Fn }
 
 realm_init :: proc(vm: ^VM) {
+	vm.shapes.booting = true
+	defer vm.shapes.booting = false
 	vm.builtins.start = time.tick_now()
 	object_proto := new_object(vm, nil, 0)
 	vm.protos[.Object] = object_proto

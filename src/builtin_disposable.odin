@@ -149,79 +149,6 @@ disposable_dispose :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 	return UNDEFINED, true
 }
 
-@(private="file")
-dispose_await :: proc "contextless" (vm: ^VM, p: ^Promise, list: ^Object, pending, v: Value) -> (ok: bool) {
-	target := await_target(vm, v) or_return
-	await_on(vm, target, v, new_reaction(vm, p, dispose_resume, pending, from_cell(list)))
-	return true
-}
-
-@(private="file")
-dispose_resume :: proc "contextless" (vm: ^VM, r: ^Reaction, v: Value, rejected: bool) -> bool {
-	pending := rejected ? dispose_suppress(vm, r.a, v) : r.a
-	dispose_advance(vm, (^Promise)(r.target), as_object(r.b), pending, true)
-	return true
-}
-
-@(private="file")
-dispose_advance :: proc "contextless" (vm: ^VM, p: ^Promise, list: ^Object, pending: Value, awaited: bool) {
-	pending := pending
-	needs_await := false
-	for {
-		kind, value, method, found := resource_pop(list)
-		if !found { break }
-		if kind == .Await_Only { needs_await = true; continue }
-		result, ok := resource_dispose(vm, kind, value, method)
-		if kind == .Method_Ignore_Result {
-			result = ok ? UNDEFINED : dispose_rejected(vm, take_exception(vm))
-			ok = true
-		}
-		if ok && dispose_await(vm, p, list, pending, result) { return }
-		pending = dispose_suppress(vm, pending, take_exception(vm))
-	}
-	if needs_await && !awaited {
-		dispose_await(vm, p, list, pending, UNDEFINED)
-		return
-	}
-	if pending == EMPTY { promise_resolve(vm, p, UNDEFINED) } else { promise_reject(vm, p, pending) }
-}
-
-async_disposable_dispose :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	p := promise_new(vm)
-	s, ok := stack_brand(vm, this, true)
-	switch {
-	case !ok:        promise_reject(vm, p, take_exception(vm))
-	case s.disposed: promise_resolve(vm, p, UNDEFINED)
-	case:
-		s.disposed = true
-		dispose_advance(vm, p, s.resources, EMPTY, false)
-	}
-	return from_cell(p), true
-}
-
-@(private="file")
-async_iterator_disposed :: proc "contextless" (vm: ^VM, r: ^Reaction, v: Value, rejected: bool) -> bool {
-	p := (^Promise)(r.target)
-	if rejected { promise_reject(vm, p, v) } else { promise_resolve(vm, p, UNDEFINED) }
-	return true
-}
-
-@(private="file")
-async_iterator_return :: proc "contextless" (vm: ^VM, p: ^Promise, this: Value) -> (ok: bool) {
-	fn := get_method(vm, this, vm.names.return_) or_return
-	if fn == UNDEFINED { promise_resolve(vm, p, UNDEFINED); return true }
-	v := call(vm, fn, this) or_return
-	target := await_target(vm, v) or_return
-	await_on(vm, target, v, new_reaction(vm, p, async_iterator_disposed, UNDEFINED, UNDEFINED))
-	return true
-}
-
-async_iterator_dispose :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	p := promise_new(vm)
-	if !async_iterator_return(vm, p, this) { promise_reject(vm, p, take_exception(vm)) }
-	return from_cell(p), true
-}
-
 disposable_use :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return stack_use(vm, this, arg(args, argc, 0), false) }
 disposable_adopt :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return stack_adopt(vm, this, arg(args, argc, 0), arg(args, argc, 1), false) }
 disposable_defer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return stack_defer(vm, this, arg(args, argc, 0), false) }
@@ -294,12 +221,7 @@ op_using_step :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset
 	return 0, true
 }
 
-@(private="file")
-dispose_rejected :: proc "contextless" (vm: ^VM, reason: Value) -> Value {
-	p := promise_new(vm)
-	promise_reject(vm, p, reason)
-	return from_cell(p)
-}
+dispose_rejected :: proc "contextless" (vm: ^VM, reason: Value) -> Value { todo("dispose_rejected") }
 
 register_using_ops :: proc(d: Dispatch) {
 	d[Op.UsingOpen] = slow(op_using_open, 0)
@@ -324,11 +246,8 @@ init_disposable :: proc(vm: ^VM) {
 	proto = vm.protos[.Async_Disposable_Stack]
 	def_fn(vm, proto, "adopt", 2, async_disposable_adopt)
 	def_fn(vm, proto, "defer", 1, async_disposable_defer)
-	dispose = def_fn(vm, proto, "disposeAsync", 0, async_disposable_dispose)
 	def_fn(vm, proto, "move", 0, async_disposable_move)
 	def_fn(vm, proto, "use", 1, async_disposable_use)
 	def_getter(vm, proto, "disposed", async_disposable_disposed)
-	def_value(vm, proto, "@@asyncDispose", from_cell(dispose))
 	def_tag(vm, proto, "AsyncDisposableStack")
-	def_fn(vm, vm.protos[.Async_Iterator], "@@asyncDispose", 0, async_iterator_dispose)
 }

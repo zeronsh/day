@@ -3,7 +3,7 @@ package day
 Kind :: enum u8 {
 	Free = 0,
 
-	Shape, Aux, Box, Code, Prop_Table, Internal, Bytes,
+	Shape, Aux, Box, Code, Prop_Table, Internal, Bytes, Sparse,
 
 	String, Symbol, BigInt,
 
@@ -109,11 +109,7 @@ Native_Function :: struct {
 	intrinsic: Intrinsic,
 	data:      [2]Value,
 }
-Intrinsic :: enum u16 {
-	None,
-	Math_Abs, Math_Ceil, Math_Floor, Math_Round, Math_Trunc, Math_Sqrt, Math_Sign, Math_Fround,
-	Math_Min, Math_Max, Math_Imul, Math_Clz32,
-}
+Intrinsic :: enum u16 { None,  }
 
 Wrapper :: struct { using obj: Object, value: Value }
 

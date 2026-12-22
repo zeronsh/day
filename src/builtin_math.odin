@@ -110,27 +110,22 @@ math_imul :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int
 	return from_int(x * y), true
 }
 
-f64_max :: #force_inline proc "contextless" (a, b: f64) -> f64 {
-	if a > b { return a }
-	if b > a { return b }
-	return a == b ? transmute(f64)(transmute(u64)a & transmute(u64)b) : F64_NAN
-}
-f64_min :: #force_inline proc "contextless" (a, b: f64) -> f64 {
-	if a < b { return a }
-	if b < a { return b }
-	return a == b ? transmute(f64)(transmute(u64)a | transmute(u64)b) : F64_NAN
-}
-
 @(private="file")
 extremum :: #force_inline proc "contextless" (vm: ^VM, args: [^]Value, argc: int, $largest: bool) -> (res: Value, ok: bool) {
 	if argc == 2 && both_int(args[0], args[1]) {
 		a, b := as_int(args[0]), as_int(args[1])
 		when largest { return from_int(max(a, b)), true } else { return from_int(min(a, b)), true }
 	}
-	best := largest ? -F64_INF : F64_INF
+	when largest { best := -F64_INF } else { best := F64_INF }
 	for i in 0 ..< argc {
 		x := num_arg(vm, args, argc, i) or_return
-		when largest { best = f64_max(best, x) } else { best = f64_min(best, x) }
+		if x != x || best != best {
+			best = F64_NAN
+		} else if x == best {
+			when largest { best = transmute(f64)(transmute(u64)x & transmute(u64)best) } else { best = transmute(f64)(transmute(u64)x | transmute(u64)best) }
+		} else {
+			when largest { best = x > best ? x : best } else { best = x < best ? x : best }
+		}
 	}
 	return from_f64(best), true
 }
@@ -260,28 +255,17 @@ init_math :: proc(vm: ^VM) {
 		{"LOG2E", 1.4426950408889634}, {"PI", 3.141592653589793}, {"SQRT1_2", 0.7071067811865476}, {"SQRT2", 1.4142135623730951},
 	}
 	for c in constants { def_value(vm, m, c.name, from_f64(c.value), {}) }
-	def_fn(vm, m, "abs", 1, math_abs, .Math_Abs)
-	def_fn(vm, m, "ceil", 1, rounding(f_ceil), .Math_Ceil)
-	def_fn(vm, m, "floor", 1, rounding(f_floor), .Math_Floor)
-	def_fn(vm, m, "round", 1, rounding(js_round), .Math_Round)
-	def_fn(vm, m, "trunc", 1, rounding(f_trunc), .Math_Trunc)
-	def_fn(vm, m, "sqrt", 1, unary(f_sqrt), .Math_Sqrt)
-	def_fn(vm, m, "sign", 1, unary(f_sign), .Math_Sign)
-	def_fn(vm, m, "fround", 1, unary(f_fround), .Math_Fround)
-	def_fn(vm, m, "min", 2, math_min, .Math_Min)
-	def_fn(vm, m, "max", 2, math_max, .Math_Max)
-	def_fn(vm, m, "imul", 2, math_imul, .Math_Imul)
-	def_fn(vm, m, "clz32", 1, math_clz32, .Math_Clz32)
 	def_fns(vm, m, {
-		{"acos", 1, unary(c_acos)}, {"acosh", 1, unary(c_acosh)}, {"asin", 1, unary(c_asin)},
+		{"abs", 1, math_abs}, {"acos", 1, unary(c_acos)}, {"acosh", 1, unary(c_acosh)}, {"asin", 1, unary(c_asin)},
 		{"asinh", 1, unary(c_asinh)}, {"atan", 1, unary(c_atan)}, {"atanh", 1, unary(c_atanh)}, {"atan2", 2, math_atan2},
-		{"cbrt", 1, unary(c_cbrt)}, {"expm1", 1, unary(c_expm1)},
-		{"cos", 1, unary(c_cos)}, {"cosh", 1, unary(c_cosh)}, {"exp", 1, unary(c_exp)},
-		{"f16round", 1, unary(f_f16round)}, {"hypot", 2, math_hypot},
+		{"ceil", 1, rounding(f_ceil)}, {"cbrt", 1, unary(c_cbrt)}, {"expm1", 1, unary(c_expm1)}, {"clz32", 1, math_clz32},
+		{"cos", 1, unary(c_cos)}, {"cosh", 1, unary(c_cosh)}, {"exp", 1, unary(c_exp)}, {"floor", 1, rounding(f_floor)},
+		{"fround", 1, unary(f_fround)}, {"f16round", 1, unary(f_f16round)}, {"hypot", 2, math_hypot}, {"imul", 2, math_imul},
 		{"log", 1, unary(c_log)}, {"log1p", 1, unary(c_log1p)}, {"log2", 1, unary(c_log2)}, {"log10", 1, unary(c_log10)},
-		{"pow", 2, math_pow}, {"random", 0, math_random},
-		{"sin", 1, unary(c_sin)}, {"sinh", 1, unary(c_sinh)},
-		{"sumPrecise", 1, math_sum_precise}, {"tan", 1, unary(c_tan)}, {"tanh", 1, unary(c_tanh)},
+		{"max", 2, math_max}, {"min", 2, math_min}, {"pow", 2, math_pow}, {"random", 0, math_random},
+		{"round", 1, rounding(js_round)}, {"sign", 1, unary(f_sign)}, {"sin", 1, unary(c_sin)}, {"sinh", 1, unary(c_sinh)},
+		{"sqrt", 1, unary(f_sqrt)}, {"sumPrecise", 1, math_sum_precise}, {"tan", 1, unary(c_tan)}, {"tanh", 1, unary(c_tanh)},
+		{"trunc", 1, rounding(f_trunc)},
 	})
 	def_tag(vm, m, "Math")
 }

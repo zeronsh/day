@@ -48,16 +48,7 @@ bigint_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 
 bigint_proto_to_locale_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	b := this_bigint(vm, this) or_return
-	v := str_view(vm, big_to_str(vm, b))
-	sb: Str_Builder
-	sb_init(vm, &sb, v.len + v.len / 3)
-	for i in 0 ..< v.len {
-		c := u8(view_at(v, i))
-		sb_byte(&sb, c)
-		if left := v.len - 1 - i; left != 0 && left % 3 == 0 && c != '-' { sb_byte(&sb, ',') }
-	}
-	s := sb_finish(&sb) or_return
-	return from_cell(s), true
+	return from_cell(big_to_str(vm, b)), true
 }
 
 bigint_proto_value_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {

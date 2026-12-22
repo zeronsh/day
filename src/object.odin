@@ -1,0 +1,1129 @@
+package day
+
+import "base:intrinsics"
+
+EMPTY_BF: [2]Value
+SPARSE_CAP :: u32(1) << 31
+DENSE_MAX :: 1 << 25
+ARRAY_BF_OFFSET :: 24
+ARRAY_OWN_MAX :: 29
+BOOT_SHARED_MAX :: 8
+
+NAMED_SPECIAL :: bit_set[Kind; u64]{.Array, .Function, .Native_Function, .Bound_Function, .String_Object, .Typed_Array, .Proxy, .Global, .Module_Namespace}
+INDEX_SPECIAL :: bit_set[Kind; u64]{.String_Object, .Typed_Array, .Proxy, .Arguments}
+
+Own_Prop :: struct { attrs: Prop_Attrs, value: Value, found: bool }
+Prop_Desc :: struct { mask, attrs: Prop_Attrs, value, get, set: Value }
+Keys_Filter :: enum u8 { Strings, Symbols, All }
+
+empty_elements :: #force_inline proc "contextless" () -> [^]Value { return ([^]Value)(&EMPTY_BF[1]) }
+
+slot_ptr :: #force_inline proc "contextless" (o: ^Object, slot: int) -> ^Value {
+	cap := int(o.aux)
+	return slot < cap ? &obj_inline(o)[slot] : ([^]Value)(uintptr(o.bf) - uintptr(16 + 8 * (slot - cap)))
+}
+
+mark_proto_cached :: proc "contextless" (vm: ^VM, o: ^Object) { o.flags += {.Proto_Cached} }
+indexed_protos :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm.shapes.indexed_protos }
+
+note_proto :: proc "contextless" (vm: ^VM, p: ^Object) {
+	if p == nil || .Is_Proto in p.flags { return }
+	p.flags += {.Is_Proto}
+	if p.kind in INDEX_SPECIAL || elem_hdr(p).cap & SPARSE_CAP != 0 || elem_hdr(p).len > 0 { vm.shapes.indexed_protos = true }
+}
+
+object_changed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
+	if .Proto_Cached in o.flags {
+		vm.proto_epoch += 1
+		o.flags -= {.Proto_Cached}
+	}
+}
+
+obj_proto :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> ^Object { return obj_shape(vm, o).proto }
+
+new_object_shaped :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Object {
+	o := (^Object)(alloc(vm, size_of(Object) + int(s.aux) * 8, .Object))
+	(^u64)(o)^ = s.header
+	o.bf = empty_elements()
+	return o
+}
+
+new_object :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap := 4) -> ^Object {
+	s := vm.shapes.object
+	if inline_cap != 4 || s == nil || s.proto != proto {
+		s = shape_root(vm, proto, .Object, inline_cap_round(inline_cap))
+		if inline_cap == 4 && proto != nil && proto == vm.protos[.Object] { vm.shapes.object = s }
+	}
+	return new_object_shaped(vm, s)
+}
+
+new_object_kind :: proc "contextless" (vm: ^VM, kind: Kind, size: int, proto: ^Object) -> ^Object {
+	s := shape_root(vm, proto, kind, 0)
+	o := (^Object)(alloc(vm, size, kind))
+	(^u64)(o)^ = s.header
+	o.bf = empty_elements()
+	return o
+}
+
+new_array :: proc "contextless" (vm: ^VM, len: u32, cap: u32 = 0) -> ^Object {
+	s := vm.shapes.array
+	if s == nil || s.proto != vm.protos[.Array] {
+		s = shape_root(vm, vm.protos[.Array], .Array, 0)
+		if vm.protos[.Array] != nil { vm.shapes.array = s }
+	}
+	n := max(len, cap)
+	if n > 0 && n <= ARRAY_OWN_MAX {
+		n |= 1
+		a := (^Object)(alloc(vm, ARRAY_BF_OFFSET + int(n) * 8, .Array))
+		(^u64)(a)^ = s.header
+		a.bf = ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
+		elem_hdr(a)^ = {len, n}
+		return a
+	}
+	a := (^Object)(alloc(vm, size_of(Object), .Array))
+	(^u64)(a)^ = s.header
+	a.bf = empty_elements()
+	if n == 0 { return a }
+	if n > DENSE_MAX {
+		array_set_length(vm, a, len)
+	} else {
+		storage_grow(vm, a, 0, int(n))
+		elem_hdr(a).len = len
+	}
+	return a
+}
+
+new_array_from :: proc "contextless" (vm: ^VM, vals: []Value) -> ^Object {
+	a := new_array(vm, 0, u32(len(vals)))
+	intrinsics.mem_copy_non_overlapping(a.bf, raw_data(vals), len(vals) * 8)
+	if len(vals) > 0 { elem_hdr(a).len = u32(len(vals)) }
+	barrier_cell(vm, a)
+	return a
+}
+
+elements_init :: proc "contextless" (vm: ^VM, o: ^Object, vals: []Value) {
+	if len(vals) == 0 { return }
+	elems_reserve(vm, o, len(vals), true)
+	intrinsics.mem_copy_non_overlapping(o.bf, raw_data(vals), len(vals) * 8)
+	elem_hdr(o).len = u32(len(vals))
+	barrier_cell(vm, o)
+}
+
+array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
+	h := elem_hdr(a)
+	n := h.len
+	if n >= h.cap {
+		elems_reserve(vm, a, int(n) + 1)
+		h = elem_hdr(a)
+	}
+	a.bf[n] = v
+	h.len = n + 1
+	barrier(vm, a, v)
+}
+
+bf_is_own :: #force_inline proc "contextless" (o: ^Object) -> bool { return uintptr(o.bf) - uintptr(o) == ARRAY_BF_OFFSET && o.kind == .Array }
+
+obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
+	s := obj_shape(vm, o)
+	return ool_cap_for(s, s.slots)
+}
+
+@(private = "file")
+storage_alloc :: proc "contextless" (vm: ^VM, ool, elems: int) -> (bf: [^]Value, cap: u32) {
+	size := alloc_usable(16 + 8 * ool + 8 * max(elems, 1))
+	c := alloc(vm, size, .Aux)
+	return ([^]Value)(uintptr(c) + uintptr(16 + 8 * ool)), u32((size - 16 - 8 * ool) / 8)
+}
+
+storage_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, ool, elems: int) {
+	bf, cap := storage_alloc(vm, ool, elems)
+	old := elem_hdr(o)^
+	old_ool := min(obj_ool_cap(vm, o), ool)
+	if old_ool > 0 { intrinsics.mem_copy_non_overlapping(&bf[-1 - old_ool], &o.bf[-1 - old_ool], old_ool * 8) }
+	if old.cap & SPARSE_CAP != 0 {
+		bf[0] = o.bf[0]
+		cap = SPARSE_CAP
+	} else if old.len > 0 {
+		intrinsics.mem_copy_non_overlapping(bf, o.bf, int(old.len) * 8)
+	}
+	(^Elem_Hdr)(&bf[-1])^ = {old.len, cap}
+	o.bf = bf
+	object_changed(vm, o)
+	barrier_cell(vm, o)
+}
+
+elems_reserve :: proc "contextless" (vm: ^VM, o: ^Object, need: int, exact := false) {
+	h := elem_hdr(o)
+	if need <= int(h.cap) { return }
+	want := need
+	if !exact {
+		grown := int(h.len) + 1
+		grown = grown <= 6 ? 6 : grown < 512 ? grown * 2 - 2 : grown + grown >> 1
+		want = max(need, grown)
+	}
+	storage_grow(vm, o, obj_ool_cap(vm, o), want)
+}
+
+@(private = "file")
+elems_clear :: #force_inline proc "contextless" (o: ^Object, from, to: u32) {
+	if to > from { intrinsics.mem_zero(&o.bf[from], int(to - from) * 8) }
+}
+
+set_shape :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) {
+	object_changed(vm, o)
+	o.shape = u32(shape_id(vm, s))
+	barrier_cell(vm, o)
+}
+
+slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: Prop_Attrs) {
+	s := obj_shape(vm, o)
+	next: ^Shape
+	if .Dictionary not_in s.sflags && !(vm.shapes.booting && s.count >= BOOT_SHARED_MAX) { next = shape_extend(vm, s, key, attrs) }
+	if next == nil {
+		s = shape_to_dictionary(vm, s)
+		set_shape(vm, o, s)
+		if dead := dictionary_dead(s); dead > 16 && dead * 2 > s.count { s = slots_compact(vm, o, s) }
+	}
+	slot := s.slots
+	want := ool_cap_for(s, slot + 1)
+	if want != ool_cap_for(s, slot) {
+		h := elem_hdr(o)
+		storage_grow(vm, o, want, h.cap & SPARSE_CAP != 0 ? 1 : int(h.cap))
+	}
+	if next == nil { next = dictionary_add(vm, s, key, attrs) }
+	set_shape(vm, o, next)
+	slot_ptr(o, int(slot))^ = v
+}
+
+@(private = "file")
+slots_compact :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) -> ^Shape {
+	old := s.table
+	live := new_array(vm, 0, s.count - dictionary_dead(s))
+	for e in table_entries(old)[:s.count] { if e.key != 0 { array_push(vm, live, slot_ptr(o, int(e.slot))^) } }
+	n := int(elem_hdr(live).len)
+	hdr := elem_hdr(o)^
+	want := ool_cap(n - int(o.aux))
+	elems := hdr.cap & SPARSE_CAP != 0 ? 1 : int(hdr.cap)
+	bf, cap := storage_alloc(vm, want, elems)
+	d := dictionary_compact(vm, s)
+	if hdr.cap & SPARSE_CAP != 0 { cap = SPARSE_CAP; bf[0] = o.bf[0] } else { intrinsics.mem_copy_non_overlapping(bf, o.bf, int(hdr.len) * 8) }
+	(^Elem_Hdr)(&bf[-1])^ = {hdr.len, cap}
+	o.bf = bf
+	set_shape(vm, o, d)
+	for i in 0 ..< int(o.aux) { obj_inline(o)[i] = EMPTY }
+	for i in 0 ..< n { slot_ptr(o, i)^ = live.bf[i] }
+	return d
+}
+
+slot_find :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (p: ^Value, attrs: Prop_Attrs, found: bool) {
+	e := shape_lookup(obj_shape(vm, o), key) or_return
+	return slot_ptr(o, int(e.slot)), e.attrs, true
+}
+
+@(private = "file")
+is_boxed :: #force_inline proc "contextless" (o: ^Object, attrs: Prop_Attrs) -> bool { return (o.kind == .Global || o.kind == .Module_Namespace) && .Accessor not_in attrs }
+@(private = "file")
+value_box :: #force_inline proc "contextless" (v: Value) -> ^Box { return (^Box)(uintptr(v)) }
+
+box_store :: #force_inline proc "contextless" (vm: ^VM, b: ^Box, v: Value) {
+	b.value = v
+	barrier(vm, b, v)
+}
+
+global_box :: proc "contextless" (vm: ^VM, key: Key) -> (box: ^Box, writable: bool) {
+	if key_is_index(key) { return }
+	p, attrs, found := slot_find(vm, vm.global, key)
+	if !found || .Accessor in attrs { return }
+	b := value_box(p^)
+	return b.value == EMPTY ? nil : b, .Writable in attrs
+}
+
+global_box_detach :: proc "contextless" (vm: ^VM, key: Key) {
+	p, attrs, found := slot_find(vm, vm.global, key)
+	if !found || .Accessor in attrs { return }
+	old := value_box(p^)
+	b := new_box(vm, old.value)
+	old.value = EMPTY
+	p^ = from_cell(b)
+	barrier_cell(vm, vm.global)
+}
+
+namespace_put :: proc "contextless" (vm: ^VM, ns: ^Object, key: Key, box: ^Box) { slot_add(vm, ns, key, from_cell(box), {.Writable, .Enumerable}) }
+
+new_accessor :: proc "contextless" (vm: ^VM, get, set: Value) -> ^Accessor {
+	a := (^Accessor)(alloc(vm, size_of(Accessor), .Internal))
+	a.get = get == EMPTY ? UNDEFINED : get
+	a.set = set == EMPTY ? UNDEFINED : set
+	return a
+}
+as_accessor :: #force_inline proc "contextless" (v: Value) -> ^Accessor { return (^Accessor)(uintptr(v)) }
+
+@(private = "file")
+materialize :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
+	if .Exotic in o.flags && o.kind >= .Function && o.kind <= .Bound_Function { fn_materialize(vm, o) }
+}
+
+@(private = "file")
+elements_attrs :: #force_inline proc "contextless" (s: ^Shape) -> Prop_Attrs {
+	if .Frozen_Elements in s.sflags { return {.Enumerable} }
+	if .Sealed_Elements in s.sflags { return {.Enumerable, .Writable} }
+	return ATTR_DEFAULT
+}
+
+elem_is_sparse :: #force_inline proc "contextless" (o: ^Object) -> bool { return elem_hdr(o).cap & SPARSE_CAP != 0 }
+@(private = "file")
+obj_sparse :: #force_inline proc "contextless" (o: ^Object) -> ^Sparse { return (^Sparse)(uintptr(o.bf[0])) }
+
+elem_find :: proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (p: ^Value, attrs: Prop_Attrs, found: bool) {
+	h := elem_hdr(o)
+	if h.cap & SPARSE_CAP != 0 {
+		e := sparse_find(obj_sparse(o), i)
+		if e == nil { return }
+		return &e.value, e.attrs, true
+	}
+	if i >= h.len || o.bf[i] == EMPTY { return }
+	return &o.bf[i], .Slow_Elements in o.flags ? elements_attrs(obj_shape(vm, o)) : ATTR_DEFAULT, true
+}
+
+@(private = "file")
+arguments_box :: #force_inline proc "contextless" (o: ^Object, i: u32) -> ^^Box {
+	if o.kind != .Arguments { return nil }
+	a := (^Arguments)(o)
+	if int(i) >= a.n_mapped || arguments_boxes(a)[i] == nil { return nil }
+	return &arguments_boxes(a)[i]
+}
+
+@(private = "file")
+elem_own :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (r: Own_Prop) {
+	p, attrs, found := elem_find(vm, o, i)
+	if !found { return }
+	if b := arguments_box(o, i); b != nil { return {attrs, b^.value, true} }
+	return {attrs, p^, true}
+}
+
+@(private = "file")
+elem_write :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, p: ^Value, v: Value) {
+	p^ = v
+	barrier(vm, o, v)
+	if b := arguments_box(o, i); b != nil { box_store(vm, b^, v) }
+}
+
+@(private = "file")
+elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := ATTR_DEFAULT) {
+	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true }
+	h := elem_hdr(o)
+	if h.cap & SPARSE_CAP == 0 {
+		fits := i < h.cap || int(i) <= (o.kind == .Array ? int(h.len) * 4 + 1024 : int(h.len) * 2 + 32)
+		if fits && attrs == ATTR_DEFAULT {
+			if i >= h.cap {
+				elems_reserve(vm, o, int(i) + 1)
+				h = elem_hdr(o)
+			}
+			if i >= h.len {
+				elems_clear(o, h.len, i)
+				h.len = i + 1
+			}
+			o.bf[i] = v
+			barrier(vm, o, v)
+			return
+		}
+		elems_to_sparse(vm, o)
+		h = elem_hdr(o)
+	}
+	s := obj_sparse(o)
+	if (s.used + 1) * 4 > s.cap * 3 {
+		if attrs == ATTR_DEFAULT && elems_to_dense(vm, o, s) {
+			elem_add(vm, o, i, v)
+			return
+		}
+		s = sparse_rehash(vm, s, (s.n + 1) * 2)
+		h = elem_hdr(o)
+		o.bf[0] = from_cell(s)
+	}
+	sparse_insert(s, i, v, attrs)
+	barrier_cell(vm, o)
+	if o.kind == .Array && i >= h.len { h.len = i + 1 }
+}
+
+elems_to_sparse :: proc "contextless" (vm: ^VM, o: ^Object) {
+	if elem_is_sparse(o) { return }
+	n := elem_hdr(o).len
+	live := u32(0)
+	for i in 0 ..< n { if o.bf[i] != EMPTY { live += 1 } }
+	s := sparse_new(vm, (live + 2) * 2)
+	attrs := elements_attrs(obj_shape(vm, o))
+	for i in 0 ..< n { if o.bf[i] != EMPTY { sparse_insert(s, i, o.bf[i], attrs) } }
+	ool := obj_ool_cap(vm, o)
+	bf, _ := storage_alloc(vm, ool, 1)
+	if ool > 0 { intrinsics.mem_copy_non_overlapping(&bf[-1 - ool], &o.bf[-1 - ool], ool * 8) }
+	(^Elem_Hdr)(&bf[-1])^ = {o.kind == .Array ? n : 0, SPARSE_CAP}
+	bf[0] = from_cell(s)
+	o.bf = bf
+	o.flags += {.Slow_Elements}
+	object_changed(vm, o)
+	barrier_cell(vm, o)
+}
+
+@(private = "file")
+elems_to_dense :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Sparse) -> bool {
+	if (o.kind != .Array && o.kind != .Object) || .Non_Extensible in o.flags || .Fixed_Length in obj_shape(vm, o).sflags { return false }
+	top := u32(0)
+	for e in sparse_entries(s)[:s.cap] {
+		if e.state != .Live { continue }
+		if e.attrs != ATTR_DEFAULT { return false }
+		top = max(top, e.index + 1)
+	}
+	length := o.kind == .Array ? elem_hdr(o).len : top
+	if int(length) > int(s.n) * 4 + 64 || length > DENSE_MAX { return false }
+	ool := obj_ool_cap(vm, o)
+	bf, cap := storage_alloc(vm, ool, int(length))
+	if ool > 0 { intrinsics.mem_copy_non_overlapping(&bf[-1 - ool], &o.bf[-1 - ool], ool * 8) }
+	for e in sparse_entries(s)[:s.cap] { if e.state == .Live { bf[e.index] = e.value } }
+	(^Elem_Hdr)(&bf[-1])^ = {length, cap}
+	o.bf = bf
+	o.flags -= {.Slow_Elements}
+	object_changed(vm, o)
+	barrier_cell(vm, o)
+	return true
+}
+
+@(private = "file")
+elem_remove :: proc "contextless" (o: ^Object, i: u32) {
+	if b := arguments_box(o, i); b != nil { b^ = nil }
+	if !elem_is_sparse(o) {
+		o.bf[i] = EMPTY
+		return
+	}
+	s := obj_sparse(o)
+	e := sparse_find(s, i)
+	e.state = .Dead
+	e.value = EMPTY
+	s.n -= 1
+}
+
+Sparse_State :: enum u8 { Empty, Live, Dead }
+Sparse_Entry :: struct { index: u32, attrs: Prop_Attrs, state: Sparse_State, value: Value }
+Sparse :: struct { using cell: Cell, n, used, cap: u32, _: [3]u32 }
+#assert(size_of(Sparse) == 32)
+sparse_entries :: #force_inline proc "contextless" (s: ^Sparse) -> [^]Sparse_Entry { return ([^]Sparse_Entry)(uintptr(s) + size_of(Sparse)) }
+
+@(private = "file")
+sparse_hash :: #force_inline proc "contextless" (i: u32) -> u32 { return u32(u64(i) * 0x9E37_79B9_7F4A_7C15 >> 32) }
+
+@(private = "file")
+sparse_new :: proc "contextless" (vm: ^VM, want: u32) -> ^Sparse {
+	cap := u32(8)
+	for cap < want { cap *= 2 }
+	s := (^Sparse)(alloc(vm, size_of(Sparse) + int(cap) * size_of(Sparse_Entry), .Sparse))
+	s.cap = cap
+	return s
+}
+
+sparse_find :: proc "contextless" (s: ^Sparse, i: u32) -> ^Sparse_Entry {
+	list := sparse_entries(s)
+	for k := sparse_hash(i) & (s.cap - 1);; k = (k + 1) & (s.cap - 1) {
+		e := &list[k]
+		if e.state == .Empty { return nil }
+		if e.index == i && e.state == .Live { return e }
+	}
+}
+
+@(private = "file")
+sparse_insert :: proc "contextless" (s: ^Sparse, i: u32, v: Value, attrs: Prop_Attrs) {
+	list := sparse_entries(s)
+	k := sparse_hash(i) & (s.cap - 1)
+	for list[k].state != .Empty { k = (k + 1) & (s.cap - 1) }
+	list[k] = {i, attrs, .Live, v}
+	s.n += 1
+	s.used += 1
+}
+
+@(private = "file")
+sparse_rehash :: proc "contextless" (vm: ^VM, s: ^Sparse, want: u32) -> ^Sparse {
+	r := sparse_new(vm, want)
+	for e in sparse_entries(s)[:s.cap] { if e.state == .Live { sparse_insert(r, e.index, e.value, e.attrs) } }
+	return r
+}
+
+sparse_trace :: proc "contextless" (h: ^Heap, s: ^Sparse) { for e in sparse_entries(s)[:s.cap] { mark_value(h, e.value) } }
+
+@(private = "file")
+sort_indices :: proc "contextless" (p: []u32) {
+	sift :: proc "contextless" (p: []u32, root, end: int) {
+		r := root
+		for {
+			c := r * 2 + 1
+			if c >= end { return }
+			if c + 1 < end && p[c + 1] > p[c] { c += 1 }
+			if p[r] >= p[c] { return }
+			p[r], p[c] = p[c], p[r]
+			r = c
+		}
+	}
+	n := len(p)
+	for i := n / 2 - 1; i >= 0; i -= 1 { sift(p, i, n) }
+	for i := n - 1; i > 0; i -= 1 {
+		p[0], p[i] = p[i], p[0]
+		sift(p, 0, i)
+	}
+}
+
+sparse_sorted :: proc "contextless" (vm: ^VM, s: ^Sparse) -> []u32 {
+	c := alloc(vm, size_of(Cell) + int(s.n) * 4, .Bytes)
+	list := ([^]u32)(uintptr(c) + size_of(Cell))
+	n := 0
+	for e in sparse_entries(s)[:s.cap] {
+		if e.state != .Live { continue }
+		list[n] = e.index
+		n += 1
+	}
+	sort_indices(list[:n])
+	return list[:n]
+}
+
+object_trace :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
+	h := &vm.heap
+	if o.shape == 0 { return }
+	s := obj_shape(vm, o)
+	mark_cell(h, s)
+	if o.bf == empty_elements() || o.bf == nil { return }
+	if !bf_is_own(o) { mark_only(h, rawptr(uintptr(o.bf) - uintptr(16 + 8 * ool_cap_for(s, s.slots)))) }
+	hdr := elem_hdr(o)
+	if hdr.cap & SPARSE_CAP != 0 {
+		mark_only(h, obj_sparse(o))
+		sparse_trace(h, obj_sparse(o))
+	} else {
+		for i in 0 ..< int(hdr.len) { mark_value(h, o.bf[i]) }
+	}
+	for j in 0 ..< int(s.slots) - int(o.aux) { mark_value(h, o.bf[-2 - j]) }
+}
+
+array_set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: u32) -> (done: bool) {
+	h := elem_hdr(o)
+	if n == h.len { return true }
+	s := obj_shape(vm, o)
+	if .Fixed_Length in s.sflags { return false }
+	if h.cap & SPARSE_CAP != 0 {
+		sp := obj_sparse(o)
+		if n < h.len && sp.n > 0 {
+			keys := sparse_sorted(vm, sp)
+			for k := len(keys) - 1; k >= 0 && keys[k] >= n; k -= 1 {
+				if .Configurable not_in sparse_find(sp, keys[k]).attrs {
+					h.len = keys[k] + 1
+					return false
+				}
+				elem_remove(o, keys[k])
+			}
+		}
+		h.len = n
+		return true
+	}
+	if n < h.len {
+		if .Sealed_Elements in s.sflags {
+			i := h.len
+			for i > n && o.bf[i - 1] == EMPTY { i -= 1 }
+			h.len = i
+			return i == n
+		}
+		elems_clear(o, n, h.len)
+		h.len = n
+		return true
+	}
+	if n > h.cap {
+		if n > DENSE_MAX {
+			elems_to_sparse(vm, o)
+			elem_hdr(o).len = n
+			return true
+		}
+		elems_reserve(vm, o, int(n), true)
+		h = elem_hdr(o)
+	}
+	elems_clear(o, h.len, n)
+	h.len = n
+	return true
+}
+
+@(private = "file")
+canonical_numeric :: proc "contextless" (vm: ^VM, key: Key) -> (f: f64, yes: bool) {
+	if key_is_index(key) { return f64(key_index(key)), true }
+	if key_is_symbol(key) { return }
+	s := (^String)(uintptr(key))
+	if s.len == 0 { return }
+	switch str_at(vm, s, 0) {
+	case '-': if s.len == 2 && str_at(vm, s, 1) == '0' { return transmute(f64)(u64(1) << 63), true }
+	case '0' ..= '9', 'I', 'N':
+	case: return
+	}
+	f = str_to_num(vm, s)
+	return f, str_eq(vm, num_to_str(vm, f), s)
+}
+
+@(private = "file")
+typed_index :: proc "contextless" (t: ^Typed_Array, f: f64) -> (i: int, valid: bool) {
+	if !(f >= 0 && f < f64(t.len)) || transmute(u64)f >> 63 != 0 { return }
+	i = int(f)
+	return i, f64(i) == f
+}
+
+@(private = "file")
+string_index :: #force_inline proc "contextless" (o: ^Object, key: Key) -> bool {
+	return o.kind == .String_Object && key_is_index(key) && key_index(key) < as_string((^Wrapper)(o).value).len
+}
+
+get_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (r: Own_Prop, ok: bool) {
+	if o.kind == .Proxy && !key_is_private(key) { return proxy_get_own(vm, (^Proxy)(o), key) }
+	if o.kind == .Typed_Array {
+		if f, yes := canonical_numeric(vm, key); yes {
+			t := (^Typed_Array)(o)
+			i, valid := typed_index(t, f)
+			return valid ? Own_Prop{ATTR_DEFAULT, typed_array_get(vm, t, i), true} : {}, true
+		}
+	}
+	if key_is_index(key) {
+		if string_index(o, key) { return {{.Enumerable}, from_cell(str_char(vm, str_at(vm, as_string((^Wrapper)(o).value), int(key_index(key))))), true}, true }
+		return elem_own(vm, o, key_index(key)), true
+	}
+	if key == vm.names.length {
+		if o.kind == .Array { return {.Fixed_Length in obj_shape(vm, o).sflags ? {} : {.Writable}, from_i64(i64(elem_hdr(o).len)), true}, true }
+		if o.kind == .String_Object { return {{}, from_int(i32(as_string((^Wrapper)(o).value).len)), true}, true }
+	}
+	materialize(vm, o)
+	p, attrs, found := slot_find(vm, o, key)
+	if !found { return {}, true }
+	v := p^
+	if is_boxed(o, attrs) {
+		v = value_box(v).value
+		if v == EMPTY {
+			if o.kind == .Global { return {}, true }
+			throw_reference(vm, "Cannot access '%s' before initialization", key)
+			return {}, false
+		}
+	}
+	return {attrs, v, true}, true
+}
+
+@(private = "file")
+read_own :: #force_inline proc "contextless" (vm: ^VM, attrs: Prop_Attrs, v: Value, receiver: Value) -> (Value, bool) {
+	if .Accessor not_in attrs { return v, true }
+	g := as_accessor(v).get
+	if g == UNDEFINED { return UNDEFINED, true }
+	return call(vm, g, receiver)
+}
+
+get_from :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, receiver: Value) -> (res: Value, ok: bool) {
+	if key_is_index(key) {
+		for o := start; o != nil; o = obj_proto(vm, o) {
+			if o.kind == .Proxy { return proxy_get(vm, (^Proxy)(o), key, receiver) }
+			r := o.kind in INDEX_SPECIAL ? get_own(vm, o, key) or_return : elem_own(vm, o, key_index(key))
+			if r.found { return read_own(vm, r.attrs, r.value, receiver) }
+			if o.kind == .Typed_Array { return UNDEFINED, true }
+		}
+		return UNDEFINED, true
+	}
+	for o := start; o != nil; o = obj_proto(vm, o) {
+		if o.kind in NAMED_SPECIAL && (o.kind != .Array || key == vm.names.length) {
+			if o.kind == .Proxy { return proxy_get(vm, (^Proxy)(o), key, receiver) }
+			r := get_own(vm, o, key) or_return
+			if r.found { return read_own(vm, r.attrs, r.value, receiver) }
+			if o.kind == .Typed_Array { if _, yes := canonical_numeric(vm, key); yes { return UNDEFINED, true } }
+		} else if p, attrs, found := slot_find(vm, o, key); found {
+			return read_own(vm, attrs, p^, receiver)
+		}
+	}
+	return UNDEFINED, true
+}
+
+proto_of_primitive :: proc "contextless" (vm: ^VM, v: Value) -> ^Object {
+	if is_number(v) { return vm.protos[.Number] }
+	if is_bool(v) { return vm.protos[.Boolean] }
+	if is_cell(v) {
+		#partial switch cell_kind(v) {
+		case .String: return vm.protos[.String]
+		case .Symbol: return vm.protos[.Symbol]
+		case .BigInt: return vm.protos[.BigInt]
+		}
+	}
+	return nil
+}
+
+get :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (Value, bool) {
+	if is_object(v) { return get_from(vm, as_object(v), key, v) }
+	if is_nullish(v) { return throw_type(vm, "Cannot read properties of %s (reading '%s')", v == NULL ? "null" : "undefined", key) }
+	if is_string(v) {
+		s := as_string(v)
+		if key == vm.names.length { return from_int(i32(s.len)), true }
+		if key_is_index(key) && key_index(key) < s.len { return from_cell(str_char(vm, str_at(vm, s, int(key_index(key))))), true }
+	}
+	return get_from(vm, proto_of_primitive(vm, v), key, v)
+}
+
+has_prop :: proc "contextless" (vm: ^VM, start: ^Object, key: Key) -> (has: bool, ok: bool) {
+	for o := start; o != nil; o = obj_proto(vm, o) {
+		#partial switch o.kind {
+		case .Proxy: return proxy_has(vm, (^Proxy)(o), key)
+		case .Typed_Array:
+			if f, yes := canonical_numeric(vm, key); yes {
+				_, valid := typed_index((^Typed_Array)(o), f)
+				return valid, true
+			}
+		case .Module_Namespace:
+			if _, _, found := slot_find(vm, o, key); found { return true, true }
+			continue
+		}
+		r := get_own(vm, o, key) or_return
+		if r.found { return true, true }
+	}
+	return false, true
+}
+
+set :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, strict := true) -> bool {
+	done, ok: bool
+	if is_object(target) {
+		done, ok = set_on(vm, as_object(target), key, v, target)
+	} else {
+		if is_nullish(target) {
+			throw_type(vm, "Cannot set properties of %s (setting '%s')", target == NULL ? "null" : "undefined", key)
+			return false
+		}
+		if is_string(target) && (key == vm.names.length || (key_is_index(key) && key_index(key) < as_string(target).len)) {
+			ok = true
+		} else {
+			done, ok = set_on(vm, proto_of_primitive(vm, target), key, v, target)
+		}
+	}
+	if !ok { return false }
+	if !done && strict {
+		throw_type(vm, "Cannot assign to read only property '%s'", key)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+call_setter :: proc "contextless" (vm: ^VM, a: Value, receiver, v: Value) -> (done: bool, ok: bool) {
+	s := as_accessor(a).set
+	if s == UNDEFINED { return false, true }
+	call(vm, s, receiver, v) or_return
+	return true, true
+}
+
+@(private = "file")
+slot_write :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, p: ^Value, attrs: Prop_Attrs, v: Value) {
+	if is_boxed(o, attrs) {
+		box_store(vm, value_box(p^), v)
+	} else {
+		p^ = v
+		barrier(vm, o, v)
+	}
+}
+
+set_on :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, v: Value, receiver: Value) -> (done: bool, ok: bool) {
+	same := receiver == from_cell(start)
+	for o := start; o != nil; o = obj_proto(vm, o) {
+		own := same && o == start
+		#partial switch o.kind {
+		case .Proxy: return proxy_set(vm, (^Proxy)(o), key, v, receiver)
+		case .Module_Namespace: return false, true
+		case .Typed_Array:
+			f, yes := canonical_numeric(vm, key)
+			if !yes { break }
+			t := (^Typed_Array)(o)
+			i, valid := typed_index(t, f)
+			if receiver == from_cell(o) {
+				typed_array_set(vm, t, valid ? i : -1, v) or_return
+				return true, true
+			}
+			if !valid { return true, true }
+			return set_on_receiver(vm, key, v, receiver)
+		case .Array:
+			if key != vm.names.length { break }
+			if own { return define_own(vm, o, key, {value = v}, false) }
+			if .Fixed_Length in obj_shape(vm, o).sflags { return false, true }
+			return set_on_receiver(vm, key, v, receiver)
+		case .String_Object: if key == vm.names.length || string_index(o, key) { return false, true }
+		case .Function, .Native_Function, .Bound_Function: materialize(vm, o)
+		}
+		if key_is_index(key) {
+			p, attrs, found := elem_find(vm, o, key_index(key))
+			if !found { continue }
+			if .Accessor in attrs { return call_setter(vm, p^, receiver, v) }
+			if .Writable not_in attrs { return false, true }
+			if !own { return set_on_receiver(vm, key, v, receiver) }
+			elem_write(vm, o, key_index(key), p, v)
+			return true, true
+		}
+		p, attrs, found := slot_find(vm, o, key)
+		if !found || (o.kind == .Global && .Accessor not_in attrs && value_box(p^).value == EMPTY) { continue }
+		if .Accessor in attrs { return call_setter(vm, p^, receiver, v) }
+		if .Writable not_in attrs { return false, true }
+		if !own { return set_on_receiver(vm, key, v, receiver) }
+		slot_write(vm, o, p, attrs, v)
+		return true, true
+	}
+	if !same { return set_on_receiver(vm, key, v, receiver) }
+	if .Non_Extensible in start.flags { return false, true }
+	return own_add(vm, start, key, v, ATTR_DEFAULT), true
+}
+
+@(private = "file")
+set_on_receiver :: proc "contextless" (vm: ^VM, key: Key, v: Value, receiver: Value) -> (done: bool, ok: bool) {
+	if !is_object(receiver) { return false, true }
+	o := as_object(receiver)
+	r := get_own(vm, o, key) or_return
+	if !r.found { return define_own(vm, o, key, {mask = ATTR_DEFAULT, attrs = ATTR_DEFAULT, value = v}, false) }
+	if .Accessor in r.attrs || .Writable not_in r.attrs { return false, true }
+	return define_own(vm, o, key, {value = v}, false)
+}
+
+@(private = "file")
+own_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: Prop_Attrs) -> bool {
+	if key_is_index(key) {
+		i := key_index(key)
+		if o.kind == .Array && i >= elem_hdr(o).len && .Fixed_Length in obj_shape(vm, o).sflags { return false }
+		elem_add(vm, o, i, v, attrs)
+		return true
+	}
+	x := v
+	if is_boxed(o, attrs) {
+		x = from_cell(new_box(vm, v))
+		if _, _, stale := slot_find(vm, o, key); stale { set_shape(vm, o, dictionary_remove(vm, shape_to_dictionary(vm, obj_shape(vm, o)), key)) }
+	}
+	slot_add(vm, o, key, x, attrs)
+	return true
+}
+
+@(private = "file")
+define_finish :: proc "contextless" (vm: ^VM, key: Key, done, throw: bool) -> (bool, bool) {
+	if done || !throw { return done, true }
+	throw_type(vm, "Cannot redefine property: %s", key)
+	return false, false
+}
+
+desc_compatible :: proc "contextless" (vm: ^VM, cur: Own_Prop, extensible: bool, d: Prop_Desc) -> bool {
+	if !cur.found { return extensible }
+	if .Configurable in cur.attrs { return true }
+	if .Configurable in d.mask & d.attrs { return false }
+	if .Enumerable in d.mask && (.Enumerable in d.attrs) != (.Enumerable in cur.attrs) { return false }
+	if .Accessor in cur.attrs {
+		if d.value != EMPTY || .Writable in d.mask { return false }
+		a := as_accessor(cur.value)
+		return (d.get == EMPTY || d.get == a.get) && (d.set == EMPTY || d.set == a.set)
+	}
+	if is_accessor_desc(d) { return false }
+	if .Writable in cur.attrs { return true }
+	if .Writable in d.mask & d.attrs { return false }
+	return d.value == EMPTY || same_value(vm, d.value, cur.value)
+}
+
+define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Prop_Desc, throw: bool) -> (done: bool, ok: bool) {
+	accessor := is_accessor_desc(d)
+	#partial switch o.kind {
+	case .Proxy:
+		if key_is_private(key) { break }
+		done = proxy_define(vm, (^Proxy)(o), key, d) or_return
+		return define_finish(vm, key, done, throw)
+	case .Typed_Array:
+		f, yes := canonical_numeric(vm, key)
+		if !yes { break }
+		t := (^Typed_Array)(o)
+		i, valid := typed_index(t, f)
+		if !valid || accessor || ATTR_DEFAULT & d.mask & ~d.attrs != {} { return define_finish(vm, key, false, throw) }
+		if d.value != EMPTY { typed_array_set(vm, t, i, d.value) or_return }
+		return true, true
+	case .Module_Namespace:
+		cur := get_own(vm, o, key) or_return
+		if !cur.found { return define_finish(vm, key, false, throw) }
+		fine := desc_compatible(vm, cur, false, d)
+		if !key_is_symbol(key) {
+			fine = !accessor && d.attrs & d.mask == Prop_Attrs{.Writable, .Enumerable} & d.mask && (d.value == EMPTY || same_value(vm, d.value, cur.value))
+		}
+		return define_finish(vm, key, fine, throw)
+	case .Array: if key == vm.names.length { return define_length(vm, o, d, throw) }
+	}
+	cur := get_own(vm, o, key) or_return
+	if !desc_compatible(vm, cur, .Non_Extensible not_in o.flags, d) { return define_finish(vm, key, false, throw) }
+	given := d.attrs & d.mask & ATTR_DEFAULT
+	if !cur.found {
+		v := d.value == EMPTY ? UNDEFINED : d.value
+		if accessor {
+			given = given - {.Writable} + {.Accessor}
+			v = from_cell(new_accessor(vm, d.get, d.set))
+		}
+		return define_finish(vm, key, own_add(vm, o, key, v, given), throw)
+	}
+	attrs := cur.attrs - (d.mask & ATTR_DEFAULT) + given
+	v := cur.value
+	if accessor {
+		g, s := d.get, d.set
+		if .Accessor in cur.attrs {
+			if g == EMPTY { g = as_accessor(cur.value).get }
+			if s == EMPTY { s = as_accessor(cur.value).set }
+		}
+		v = from_cell(new_accessor(vm, g, s))
+		attrs = attrs - {.Writable} + {.Accessor}
+	} else {
+		if .Accessor in cur.attrs && (d.value != EMPTY || .Writable in d.mask) {
+			attrs = attrs - {.Accessor}
+			v = UNDEFINED
+		}
+		if d.value != EMPTY { v = d.value }
+	}
+	if string_index(o, key) || (o.kind == .String_Object && key == vm.names.length) { return true, true }
+	if key_is_index(key) { elem_redefine(vm, o, key_index(key), v, attrs, attrs != cur.attrs) } else { slot_redefine(vm, o, key, v, attrs) }
+	return true, true
+}
+
+@(private = "file")
+elem_redefine :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs: Prop_Attrs, changed: bool) {
+	p, _, _ := elem_find(vm, o, i)
+	if changed {
+		elems_to_sparse(vm, o)
+		e := sparse_find(obj_sparse(o), i)
+		e.attrs = attrs
+		p = &e.value
+	}
+	if .Accessor not_in attrs { elem_write(vm, o, i, p, v) } else { p^ = v }
+	barrier_cell(vm, o)
+	if b := arguments_box(o, i); b != nil && (.Accessor in attrs || .Writable not_in attrs) { b^ = nil }
+}
+
+@(private = "file")
+slot_redefine :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: Prop_Attrs) {
+	p, old, _ := slot_find(vm, o, key)
+	if attrs == old {
+		if .Accessor in attrs { object_changed(vm, o) }
+		slot_write(vm, o, p, attrs, v)
+		return
+	}
+	x := v
+	if o.kind == .Global {
+		if .Accessor not_in old { value_box(p^).value = EMPTY }
+		if .Accessor not_in attrs { x = from_cell(new_box(vm, v)) }
+	}
+	set_shape(vm, o, shape_redefine(vm, obj_shape(vm, o), key, attrs))
+	p^ = x
+}
+
+@(private = "file")
+define_length :: proc "contextless" (vm: ^VM, o: ^Object, d: Prop_Desc, throw: bool) -> (done: bool, ok: bool) {
+	key := vm.names.length
+	n := elem_hdr(o).len
+	if d.value != EMPTY {
+		if is_int(d.value) && as_int(d.value) >= 0 {
+			n = u32(as_int(d.value))
+		} else {
+			wrapped := f64(u32(to_int32(vm, d.value) or_return))
+			if wrapped != (to_number(vm, d.value) or_return) {
+				throw_range(vm, "Invalid array length")
+				return false, false
+			}
+			n = u32(wrapped)
+		}
+	}
+	if d.mask & d.attrs & {.Configurable, .Enumerable} != {} || is_accessor_desc(d) { return define_finish(vm, key, false, throw) }
+	fixed := .Fixed_Length in obj_shape(vm, o).sflags
+	if fixed && (.Writable in d.mask & d.attrs || n != elem_hdr(o).len) { return define_finish(vm, key, false, throw) }
+	done = array_set_length(vm, o, n)
+	if .Writable in d.mask && .Writable not_in d.attrs && !fixed {
+		set_shape(vm, o, shape_mark_edge(vm, obj_shape(vm, o), KEY_FIX_LENGTH))
+		o.flags += {.Slow_Elements}
+	}
+	return define_finish(vm, key, done, throw)
+}
+
+put :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs := ATTR_DEFAULT) {
+	materialize(vm, o)
+	if key_is_index(key) {
+		_, old, found := elem_find(vm, o, key_index(key))
+		if found { elem_redefine(vm, o, key_index(key), v, attrs, attrs != old) } else { elem_add(vm, o, key_index(key), v, attrs) }
+	} else if _, _, found := slot_find(vm, o, key); found {
+		slot_redefine(vm, o, key, v, attrs)
+	} else {
+		own_add(vm, o, key, v, attrs)
+	}
+}
+
+create_data :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> bool {
+	if o.kind == .Array && key_is_index(key) && .Slow_Elements not_in o.flags {
+		if i := key_index(key); i < elem_hdr(o).len {
+			o.bf[i] = v
+			barrier(vm, o, v)
+		} else { elem_add(vm, o, i, v) }
+		return true
+	}
+	if o.kind == .Object && !key_is_index(key) && .Non_Extensible not_in o.flags {
+		p, attrs, found := slot_find(vm, o, key)
+		if !found {
+			slot_add(vm, o, key, v, ATTR_DEFAULT)
+			return true
+		}
+		if attrs == ATTR_DEFAULT {
+			p^ = v
+			barrier(vm, o, v)
+			return true
+		}
+	}
+	_, ok := define_own(vm, o, key, {mask = ATTR_DEFAULT, attrs = ATTR_DEFAULT, value = v}, true)
+	return ok
+}
+
+delete_prop :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (deleted: bool, ok: bool) {
+	#partial switch o.kind {
+	case .Proxy: return proxy_delete(vm, (^Proxy)(o), key)
+	case .Typed_Array:
+		if f, yes := canonical_numeric(vm, key); yes {
+			_, valid := typed_index((^Typed_Array)(o), f)
+			return !valid, true
+		}
+	case .Array: if key == vm.names.length { return false, true }
+	case .String_Object: if key == vm.names.length || string_index(o, key) { return false, true }
+	case .Function, .Native_Function, .Bound_Function: materialize(vm, o)
+	}
+	if key_is_index(key) {
+		_, attrs, found := elem_find(vm, o, key_index(key))
+		if !found { return true, true }
+		if .Configurable not_in attrs { return false, true }
+		elem_remove(o, key_index(key))
+		return true, true
+	}
+	p, attrs, found := slot_find(vm, o, key)
+	if !found { return true, true }
+	if .Configurable not_in attrs { return false, true }
+	if is_boxed(o, attrs) { value_box(p^).value = EMPTY }
+	d := dictionary_remove(vm, shape_to_dictionary(vm, obj_shape(vm, o)), key)
+	p^ = EMPTY
+	set_shape(vm, o, d)
+	return true, true
+}
+
+get_prototype_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (^Object, bool) {
+	if o.kind == .Proxy { return proxy_get_prototype_of(vm, (^Proxy)(o)) }
+	return obj_proto(vm, o), true
+}
+
+set_proto_raw :: proc "contextless" (vm: ^VM, o: ^Object, p: ^Object) { set_shape(vm, o, shape_with_proto(vm, obj_shape(vm, o), p)) }
+
+set_prototype_of :: proc "contextless" (vm: ^VM, o: ^Object, p: ^Object) -> (changed: bool, ok: bool) {
+	if o.kind == .Proxy { return proxy_set_prototype_of(vm, (^Proxy)(o), p) }
+	if obj_proto(vm, o) == p { return true, true }
+	if .Non_Extensible in o.flags || o == vm.protos[.Object] || o.kind == .Module_Namespace { return false, true }
+	for q := p; q != nil && q.kind != .Proxy; q = obj_proto(vm, q) { if q == o { return false, true } }
+	set_proto_raw(vm, o, p)
+	return true, true
+}
+
+is_extensible :: proc "contextless" (vm: ^VM, o: ^Object) -> (bool, bool) {
+	if o.kind == .Proxy { return proxy_is_extensible(vm, (^Proxy)(o)) }
+	return .Non_Extensible not_in o.flags, true
+}
+
+@(private = "file")
+restrict :: proc "contextless" (vm: ^VM, o: ^Object, edge: Key) {
+	materialize(vm, o)
+	if edge == KEY_FREEZE && o.kind == .Arguments {
+		a := (^Arguments)(o)
+		for i in 0 ..< a.n_mapped {
+			b := arguments_boxes(a)[i]
+			if b == nil { continue }
+			if p, _, found := elem_find(vm, o, u32(i)); found { p^ = b.value }
+			arguments_boxes(a)[i] = nil
+		}
+	}
+	if elem_is_sparse(o) && edge != KEY_PREVENT_EXTENSIONS {
+		for &e in sparse_entries(obj_sparse(o))[:obj_sparse(o).cap] {
+			e.attrs -= {.Configurable}
+			if edge == KEY_FREEZE && .Accessor not_in e.attrs { e.attrs -= {.Writable} }
+		}
+	}
+	set_shape(vm, o, shape_mark_edge(vm, obj_shape(vm, o), edge))
+	o.flags += {.Non_Extensible, .Slow_Elements}
+}
+
+prevent_extensions :: proc "contextless" (vm: ^VM, o: ^Object) -> (done: bool, ok: bool) {
+	if o.kind == .Proxy { return proxy_prevent_extensions(vm, (^Proxy)(o)) }
+	if .Non_Extensible in o.flags { return true, true }
+	if o.kind == .Typed_Array {
+		t := (^Typed_Array)(o)
+		if t.tracking || (t.buffer != nil && .Resizable in t.buffer.bflags && .Shared not_in t.buffer.bflags) { return false, true }
+	}
+	restrict(vm, o, KEY_PREVENT_EXTENSIONS)
+	return true, true
+}
+
+set_integrity_ordinary :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> (handled: bool) {
+	if o.kind == .Proxy || o.kind == .Typed_Array || o.kind == .Module_Namespace || o.kind == .Global { return false }
+	if (frozen ? Shape_Flag.Frozen_Elements : Shape_Flag.Sealed_Elements) not_in obj_shape(vm, o).sflags { restrict(vm, o, frozen ? KEY_FREEZE : KEY_SEAL) }
+	return true
+}
+
+own_keys :: proc "contextless" (vm: ^VM, o: ^Object, filter: Keys_Filter) -> (res: ^Object, ok: bool) {
+	if o.kind == .Proxy { return proxy_own_keys(vm, (^Proxy)(o), filter) }
+	materialize(vm, o)
+	out := new_array(vm, 0)
+	if filter != .Symbols {
+		n := o.kind == .String_Object ? int(as_string((^Wrapper)(o).value).len) : o.kind == .Typed_Array ? (^Typed_Array)(o).len : 0
+		for i in 0 ..< n { array_push(vm, out, key_to_value(vm, key_from_i64(vm, i64(i)))) }
+		if elem_is_sparse(o) {
+			for i in sparse_sorted(vm, obj_sparse(o)) { array_push(vm, out, key_to_value(vm, key_from_index(i))) }
+		} else {
+			for i in 0 ..< elem_hdr(o).len { if o.bf[i] != EMPTY { array_push(vm, out, key_to_value(vm, key_from_index(i))) } }
+		}
+		if o.kind == .Array || o.kind == .String_Object { array_push(vm, out, key_to_value(vm, vm.names.length)) }
+	}
+	s := obj_shape(vm, o)
+	if s.count == 0 { return out, true }
+	entries := table_entries(s.table)[:s.count]
+	symbols := false
+	for e in entries {
+		if e.key == 0 { continue }
+		if key_is_symbol(e.key) { symbols = true; continue }
+		if filter == .Symbols { continue }
+		if o.kind == .Global && .Accessor not_in e.attrs && value_box(slot_ptr(o, int(e.slot))^).value == EMPTY { continue }
+		array_push(vm, out, from_cell(rawptr(uintptr(e.key))))
+	}
+	if symbols && filter != .Strings {
+		for e in entries { if e.key != 0 && key_is_symbol(e.key) && !key_is_private(e.key) { array_push(vm, out, from_cell(rawptr(uintptr(e.key)))) } }
+	}
+	return out, true
+}
+
+key_from_i64 :: proc "contextless" (vm: ^VM, i: i64) -> Key {
+	if i >= 0 && i < i64(NO_INDEX) { return key_from_index(u32(i)) }
+	return key_from_str(vm, num_to_str(vm, f64(i)))
+}
+
+get_index :: proc "contextless" (vm: ^VM, v: Value, i: i64) -> (Value, bool) {
+	if is_object(v) {
+		o := as_object(v)
+		if .Slow_Elements not_in o.flags && u64(i) < u64(elem_hdr(o).len) {
+			if x := o.bf[i]; x != EMPTY { return x, true }
+		}
+	}
+	return get(vm, v, key_from_i64(vm, i))
+}
+
+set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool {
+	if is_object(v) {
+		o := as_object(v)
+		if .Slow_Elements not_in o.flags && u64(i) < u64(elem_hdr(o).len) && o.bf[i] != EMPTY {
+			o.bf[i] = x
+			barrier(vm, o, x)
+			return true
+		}
+	}
+	return set(vm, v, key_from_i64(vm, i), x)
+}
+
+length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (n: i64, ok: bool) {
+	if o.kind == .Array { return i64(elem_hdr(o).len), true }
+	v := get_from(vm, o, vm.names.length, from_cell(o)) or_return
+	return to_length(vm, v)
+}
+
+set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool {
+	if o.kind == .Array && n >= 0 && n <= i64(max(u32)) && .Fixed_Length not_in obj_shape(vm, o).sflags && array_set_length(vm, o, u32(n)) { return true }
+	return set(vm, from_cell(o), vm.names.length, from_i64(n))
+}
+
+private_find :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, name: Key) -> (p: ^Value, attrs: Prop_Attrs, found: bool) { return slot_find(vm, o, name) }
+private_add :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, name: Key, v: Value, attrs: Prop_Attrs) { slot_add(vm, o, name, v, attrs) }
