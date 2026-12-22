@@ -89,6 +89,17 @@ global_parse_float :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 	return consumed == 0 ? NAN_VALUE : from_f64(f), true
 }
 
+@(private="file")
+view_digits_to_f64 :: proc "contextless" (view: Str_View, start, n, radix: int) -> f64 {
+	text: [700]u8 = ---
+	view_ascii_run(view, start, text[:n])
+	storage: [80]u64 = ---
+	b := (^BigInt)(&storage)
+	b.aux = 0
+	b.n = u32(limbs_from_digits(string(text[:n]), radix, big_limbs(b)))
+	return big_to_f64(b)
+}
+
 global_parse_int :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	v := arg(args, argc, 0)
 	if is_number(v) && (argc < 2 || args[1] == from_int(10)) {
@@ -110,12 +121,9 @@ global_parse_int :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	if radix < 2 || radix > 36 { return NAN_VALUE, true }
 	f, end := parse_radix_digits(view, at, radix)
 	if end == at { return NAN_VALUE, true }
-	if radix == 10 && f >= 1 << 53 {
-		n := end - at
-		text := ([^]u8)(limb_scratch(n / 8 + 1))
-		defer limb_release(([^]u64)(text))
-		view_ascii_run(view, at, text[:n])
-		f, _ = parse_f64(string(text[:n]))
+	if f >= 1 << 53 && radix & (radix - 1) != 0 {
+		for view_at(view, at) == '0' { at += 1 }
+		f = end - at > 700 ? F64_INF : view_digits_to_f64(view, at, end - at, radix)
 	}
 	return from_f64(negative ? -f : f), true
 }

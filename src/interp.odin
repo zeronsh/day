@@ -256,6 +256,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				}
 			}
 		}
+		when F == .RR && A != .Exp && A != .UShr { return #must_tail op_arith_cells(i, pc, r, d, vm, k, t, m) }
 		return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m)
 	}
 }
