@@ -4,7 +4,7 @@ import argparse, hashlib, mmap, os, random, re, select, struct, subprocess, sys,
 TOKEN = re.compile(r"""\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|(?<=[=(,:;!&|?{}\n+ ])/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])*/[a-z]*|[\w$#\\]+|=>|\.\.\.|\*\*=?|[<>=!]=?=?|&&=?|\|\|=?|\?\?=?|\?\.|\+\+|--|.""", re.S)
 VALUES = """0 -0 1 -1 2 3 16 255 256 65535 65536 2147483647 -2147483648 4294967295 4294967296 9007199254740991 1e308 5e-324 NaN Infinity 0.5 0n 1n -1n (2n**64n) (2n**4096n)
 null undefined true false "" "a" "\\u0100" "\\ud800" "length" "constructor" "__proto__" [] [,] [1,,3] [1.5] {} (()=>{}) (class{}) /a/g Symbol.iterator Symbol.species Symbol.toPrimitive
-new\\ Map new\\ Set new\\ Proxy({},{}) new\\ Uint8Array(8) new\\ Float64Array(4) new\\ Date(0) new\\ ArrayBuffer(8,{maxByteLength:64}) "x".repeat(40000) Array(100).fill(7) arguments this new.target""".replace("\\ ", "\0").split()
+new\\ Map new\\ Set new\\ Proxy({},{}) new\\ Uint8Array(8) new\\ Float64Array(4) new\\ Date(0) new\\ ArrayBuffer(8,{maxByteLength:64}) "x".repeat(40000) "\u0100y".repeat(9000) (3n**9000n) (-7n**30000n) Array(100).fill(7) arguments this new.target""".replace("\\ ", "\0").split()
 VALUES = [v.replace("\0", " ") for v in VALUES]
 STATEMENTS = ["gc();", "gc(false);", "return;", "break;", "continue;", "debugger;", "yield;", "await 0;", "throw 1;", "eval('1');", "delete this.x;", "arguments.length=0;", "[].length=5;",
     "Array.prototype[1]=1;", "Object.prototype.z=1;", "Object.freeze(this);", "for(;;)break;", "try{}finally{}", "var x;", "let x;", "Array.prototype[Symbol.iterator]=function*(){yield 1};",
@@ -147,7 +147,8 @@ class Engine:
         return f"signal{number}", 0
 
 def body(text):
-    return re.sub(r"/\*---.*?---\*/", "", re.sub(r"^//.*\n", "", text, flags=re.M), flags=re.S).strip()
+    prefix = '"use module";\n' if re.search(r"^flags: .*\bmodule\b", text, re.M) else ""
+    return prefix + re.sub(r"/\*---.*?---\*/", "", re.sub(r"^//.*\n", "", text, flags=re.M), flags=re.S).strip()
 
 def work(index, args, files, until):
     rng = random.Random(args.seed * 1000 + index)
@@ -204,7 +205,7 @@ def work(index, args, files, until):
             break
         with open(name, encoding="utf8", errors="replace") as file:
             text = body(file.read())
-        if len(text) < 6000:
+        if len(text) < args.longest:
             attempt(text, True)
     report()
     synced = 0
@@ -236,6 +237,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--timeout", type=int, default=400, help="milliseconds per script")
+    parser.add_argument("--longest", type=int, default=8000, help="longest seed script, in characters")
     parser.add_argument("--template", help="a program in which SEED is replaced by a random number")
     parser.add_argument("--share", type=float, default=0.3, help="part of the runs that use the template")
     parser.add_argument("--seed", type=int, default=1)

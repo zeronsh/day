@@ -25,7 +25,8 @@ void function () {
   let depth = 0, budget = 400;
   const pool = [];
   const numbers = [0, -0, 1, 2, 3, 5, 7, 8, 16, 31, 64, 100, -1, -2, 0.5, NaN, Infinity, -Infinity, 255, 256, 1000, 65535, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 53, 1e300, 5e-324];
-  const strings = ["", "a", "ab", "length", "0", "1", "-1", "constructor", "next", "\u0100\ud800", "abcabcabc".repeat(9), "x".repeat(300), "$&$1$`", "(a)|b", "[", "2020-01-01T00:00:00Z", '{"a":[1,2,{"b":3}]}', "0x10", "1n", "utf-16"];
+  const strings = ["", "a", "ab", "length", "0", "1", "-1", "constructor", "next", "\u0100\ud800", "abcabcabc".repeat(9), "x".repeat(300), "$&$1$`", "(a)|b", "[", "2020-01-01T00:00:00Z", '{"a":[1,2,{"b":3}]}', "0x10", "1n", "utf-16",
+    '["\u0100\\n\\u0101", -12.5e-3, 123456789012345678901, {"key\u0100": [1, 2.5, "' + "long text ".repeat(40) + '"]}]', "[" + '{"id":1,"name":"a\\"b","v":1.25},'.repeat(30) + "0]", "\u00df\u0130\ufb01\u03a3 ".repeat(20), "wide\u0100".repeat(3000), "narrow".repeat(9000), "12345678901234567890".repeat(60), "2020-02-30", "Tue, 1 Jan 2030 10:00 GMT+0100", "a,b,,c", "%F0%9F%98%80%zz"];
   const keys = [0, 1, 2, 5, "a", "b", "length", "constructor", "next", "done", "value", "then", "return", "lastIndex", "exec", "flags", "index", Symbol.iterator, Symbol.species, Symbol.toPrimitive, Symbol.isConcatSpreadable, Symbol.match, Symbol.replace, Symbol.split, Symbol.asyncIterator, Symbol.hasInstance, Symbol.unscopables, Symbol.toStringTag];
   const attempt = (f) => {
     try {
@@ -91,6 +92,9 @@ void function () {
     () => new Proxy(target(), { __proto__: new Proxy({}, { get(_, trap) { return (...args) => { disturb(); return apply(reflect[trap].value, Reflect, args); }; } }) }),
     () => ({ [Symbol.iterator]() { let n = random(9); return { next() { disturb(); return { done: n-- <= 0, value: value() }; }, return() { disturb(); return {}; } }; } }),
     () => ({ then(resolve) { disturb(); resolve(value()); } }), () => Symbol("s"), () => "s".repeat(random(50)) + random(99), () => 2n ** BigInt(random(200)), () => Object(pick(["str", 1, true, 1n, Symbol()])),
+    () => Array.from({ length: random(60) }, (_, i) => ({ id: i, name: "n" + (i * 7919 % 61), v: i / 4 })), () => Array.from({ length: random(200) }, (_, i) => (i * 7919 % 211) + (random(9) ? "" : "\u0100")), () => Array.from({ length: random(200) }, (_, i) => (i * 7919 % 211) / 2),
+    () => 3n ** BigInt(random(12000)), () => -(7n ** BigInt(random(3000))) + 1n, () => pick(strings) + pick(strings) + random(1000), () => pick(strings).split(pick(["", "a", ",", " "])),
+    () => { const o = {}; for (let i = random(90); i > 0; i--) o["k" + i] = i; return o; }, () => { const a = []; a[random(5000)] = 1; a[3] = {}; return a; },
     () => new DisposableStack(), () => new FinalizationRegistry(() => disturb()), () => Object.create(target()), () => (function () { return arguments; })(value(), value(), value()),
   ];
   const evil = () => {

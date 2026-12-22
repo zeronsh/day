@@ -32,8 +32,14 @@ when COVERAGE {
 	@(export, link_name = "__sanitizer_cov_trace_pc_guard_init")
 	coverage_module :: proc "c" (start, stop: [^]u32) {}
 
-	coverage_init :: proc() {
+	coverage_arm :: proc() {
+		if shared == nil { return }
 		start := ([^]u32)(&guards_start)
+		n := (uintptr(&guards_stop) - uintptr(&guards_start)) / size_of(u32)
+		for i in 0 ..< n { start[i] = u32(i) + 1 }
+	}
+
+	coverage_init :: proc() {
 		n := (uintptr(&guards_stop) - uintptr(&guards_start)) / size_of(u32)
 		name := getenv("SHM_ID")
 		if name == nil { return }
@@ -43,7 +49,6 @@ when COVERAGE {
 		if at == rawptr(~uintptr(0)) { _exit(4) }
 		shared = ([^]u8)(at)
 		if n >= MAX_EDGES { _exit(4) }
-		for i in 0 ..< n { start[i] = u32(i) + 1 }
 		(^u32)(shared)^ = u32(n)
 	}
 

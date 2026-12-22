@@ -24,6 +24,10 @@ foreign libc {
 	getppid :: proc() -> i32 ---
 }
 
+MODULE_PREFIX :: `"use module"`
+MAIN_MODULE :: "./main"
+program: string
+
 MODULE_TEXT :: `
 import * as self from "./self";
 import { live as other } from "./cycle";
@@ -64,7 +68,11 @@ main :: proc() {
 		if !readable { die("cannot read the preload file\n") }
 		if _, ok := day.eval_script(vm, "preload.js", text); !ok { die("the preload file threw\n") }
 	}
-	if repl { serve(vm); return }
+	if repl {
+		when COVERAGE { coverage_arm() }
+		serve(vm)
+		return
+	}
 	if files == 0 {
 		day.sys_write(day.STDERR, "usage: day-fuzzilli [--heap-limit=MB] [--preload=FILE] --reprl | file...\n")
 		day.sys_exit(2)
@@ -84,8 +92,16 @@ main :: proc() {
 }
 
 run :: proc(vm: ^day.VM, text: string) -> bool {
-	_, ok := day.eval_script(vm, "fuzz.js", text)
-	if ok { ok = day.run_jobs(vm) }
+	ok: bool
+	if strings.has_prefix(text, MODULE_PREFIX) {
+		program = text
+		main: ^day.Promise
+		if main, ok = day.module_main(vm, MAIN_MODULE); ok { ok = day.run_jobs(vm) }
+		if ok && main.state == .Rejected { ok, vm.exception = false, main.value }
+	} else {
+		_, ok = day.eval_script(vm, "fuzz.js", text)
+		if ok { ok = day.run_jobs(vm) }
+	}
 	if !ok && vm.exception != day.EMPTY { day.sys_write(day.STDERR, "Uncaught ", day.inspect(vm, vm.exception), "\n") }
 	day.gc_collect(vm, false)
 	day.gc_collect(vm, true)
@@ -146,6 +162,7 @@ module_name :: proc(vm: ^day.VM, specifier, referrer: string) -> (string, bool) 
 	return strings.clone(specifier), true
 }
 module_text :: proc(vm: ^day.VM, name, type: string) -> (string, bool) {
+	if name == MAIN_MODULE && program != "" { return strings.clone(program), true }
 	return strings.clone(type == "json" ? `{"a":[1,{"b":null}]}` : MODULE_TEXT), true
 }
 

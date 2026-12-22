@@ -19,6 +19,7 @@ Msg_Arg :: union { string, ^String, Key, Value, ^Object, int, i32, i64, u8, u16,
 @(private = "file") msg_ascii :: proc "contextless" (m: ^Message, s: string) {
 	n := min(len(s), len(m.buf) - m.n)
 	for n > 0 && n < len(s) && s[n] & 0xc0 == 0x80 { n -= 1 }
+	if n == 0 { return }
 	copy_bytes(&m.buf[m.n], raw_data(s), n)
 	m.n += n
 }
