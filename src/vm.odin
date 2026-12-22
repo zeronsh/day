@@ -33,6 +33,7 @@ VM :: struct {
 	jobs:        Job_Queue,
 	interp:      Interp_State,
 	builtins:    Builtin_State,
+	regexp:      Re_Context,
 	ctx:         runtime.Context,
 	native_limit: uintptr,
 	host:        rawptr,
