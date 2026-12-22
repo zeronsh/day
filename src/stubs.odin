@@ -82,3 +82,10 @@ import_meta :: proc "contextless" (vm: ^VM, code: ^Code) -> (Value, bool) { todo
 array_keys :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_keys") }
 array_values :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_values") }
 array_entries :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_entries") }
+
+Re_Method :: enum u8 { Replace, Replace_All, Split }
+string_match :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("string_match") }
+string_match_all :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("string_match_all") }
+string_search :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("string_search") }
+string_regexp_delegate :: proc "contextless" (vm: ^VM, m: Re_Method, this, pattern, arg2: Value) -> (res: Value, handled: bool, ok: bool) { todo("string_regexp_delegate") }
+sb_substitution :: proc "contextless" (sb: ^Str_Builder, tpl, subject: Str_View, start, end: int) { todo("sb_substitution") }

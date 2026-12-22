@@ -44,6 +44,8 @@ realm_init :: proc(vm: ^VM) {
 	init_function(vm)
 	init_object(vm)
 	init_error(vm)
+	init_symbol(vm)
+	init_string(vm)
 	init_boolean(vm)
 	init_number(vm)
 	init_bigint(vm)
