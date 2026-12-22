@@ -8,7 +8,7 @@ swift=swift-6.4.4-RELEASE
 tests=${DAY_ENGINES:-$HOME/.cache/day-engines}/test262/test
 usage() {
   echo "usage: tools/fuzzilli.sh setup" >&2
-  echo "       tools/fuzzilli.sh build fast|check|asan|asan-check..." >&2
+  echo "       tools/fuzzilli.sh build fast|check|stress|asan|asan-check..." >&2
   echo "       tools/fuzzilli.sh run VARIANT JOBS MINUTES [fuzzilli options]" >&2
   echo "       tools/fuzzilli.sh mutate VARIANT JOBS MINUTES [mutate.py options]" >&2
   echo "       tools/fuzzilli.sh triage VARIANT FILE-OR-DIRECTORY..." >&2
@@ -55,6 +55,7 @@ build() {
   case $variant in
     fast)       set -- -o:speed ;;
     check)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-100}" ;;
+    stress)     set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-3}" ;;
     asan)       sanitize=-fsanitize=address; set -- -o:none -sanitize:address ;;
     asan-check) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-200}" ;;
     *) usage ;;
