@@ -1,0 +1,31 @@
+const d3 = require("d3/dist/d3.js");
+
+module.exports = function () {
+  const rnd = d3.randomLcg(0.42), normal = d3.randomNormal.source(rnd)(50, 12);
+  const data = Array.from({ length: 4000 }, (_, i) => ({ i, v: normal(), g: "abcd"[Math.floor(rnd() * 4)], at: new Date(Date.UTC(2020, 0, 1 + i % 400)) }));
+  show("stats", [d3.mean(data, (d) => d.v), d3.median(data, (d) => d.v), d3.deviation(data, (d) => d.v), d3.quantile(data.map((d) => d.v), 0.9)].map((x) => x.toFixed(6)));
+  show("rollup", d3.rollups(data, (v) => [v.length, d3.sum(v, (d) => d.v).toFixed(3)], (d) => d.g, (d) => d3.utcMonth(d.at).getUTCMonth()).sort((a, b) => d3.ascending(a[0], b[0])));
+  show("bins", d3.bin().value((d) => d.v).thresholds(12)(data).map((b) => [b.x0, b.x1, b.length]));
+  const x = d3.scaleUtc().domain(d3.extent(data, (d) => d.at)).range([0, 960]).nice(), y = d3.scaleLinear([0, 100], [500, 0]);
+  show("ticks", [x.ticks(6).map(x.tickFormat()), y.ticks(5), d3.scaleLog([1, 1e5], [0, 1]).ticks().length, d3.scaleBand("abc", [0, 100]).padding(0.1).bandwidth()]);
+  const sorted = d3.sort(data, (d) => d.at, (d) => d.i).slice(0, 300);
+  show("line", d3.line((d) => x(d.at), (d) => y(d.v)).curve(d3.curveMonotoneX)(sorted));
+  show("area", d3.area((d) => x(d.at), 500, (d) => y(d.v)).curve(d3.curveCatmullRom)(sorted.slice(0, 40)));
+  show("arcs", d3.pie().sort(null)([1, 5, 9]).map(d3.arc().innerRadius(10).outerRadius(50).cornerRadius(3)));
+  show("stack", d3.stack().keys(["a", "b"]).offset(d3.stackOffsetWiggle)([{ a: 1, b: 2 }, { a: 3, b: 1 }, { a: 2, b: 5 }]));
+  const tree = d3.hierarchy({ v: 0, children: Array.from({ length: 12 }, (_, i) => ({ v: i, children: Array.from({ length: i }, (_, j) => ({ v: j + 1 })) })) }).sum((d) => d.v).sort((a, b) => b.value - a.value);
+  show("treemap", d3.treemap().size([400, 300]).round(true)(tree).leaves().map((n) => [n.x0, n.y0, n.x1, n.y1]));
+  show("pack", d3.pack().size([400, 400])(tree).descendants().slice(0, 40).map((n) => [n.x.toFixed(3), n.y.toFixed(3), n.r.toFixed(3)]));
+  show("tidy", d3.tree().nodeSize([10, 40])(tree).descendants().map((n) => +n.x.toFixed(4)));
+  const nodes = Array.from({ length: 60 }, (_, index) => ({ index }));
+  const sim = d3.forceSimulation(nodes).force("link", d3.forceLink(nodes.slice(1).map((n, i) => ({ source: i >> 1, target: n.index })))).force("charge", d3.forceManyBody()).force("x", d3.forceX()).stop().tick(80);
+  show("force", nodes.map((n) => n.x.toFixed(4) + "," + n.y.toFixed(4)));
+  const points = Array.from({ length: 300 }, () => [rnd() * 100, rnd() * 100]);
+  show("voronoi", d3.Delaunay.from(points).voronoi([0, 0, 100, 100]).render());
+  show("contours", d3.contourDensity().size([100, 100]).bandwidth(8)(points).map((c) => [c.value.toFixed(6), c.coordinates.length]));
+  show("geo", d3.geoPath(d3.geoOrthographic().rotate([30, -20]))(d3.geoGraticule10()));
+  show("quadtree", d3.quadtree(points).find(50, 50).map((v) => v.toFixed(4)));
+  show("color", [d3.interpolateViridis(0.37), d3.interpolateRgb("red", "#00f")(0.3), d3.hsl("steelblue").brighter().formatHex(), d3.lab("teal").toString(), d3.interpolateString("a1b2", "a9b0")(0.5), d3.schemeTableau10[3], d3.interpolateHcl("red", "blue")(0.4)]);
+  show("format", [d3.format(",.2f")(1234567.891), d3.format("~s")(1500000), d3.format("+.1%")(0.1234), d3.format("08.3f")(-3.14159), d3.format("#x")(255), d3.format("$,.0f")(9999.5), d3.utcFormat("%Y-%m-%d %H:%M:%S.%L %j %a %B %U")(new Date(1e12)), d3.utcParse("%d %b %Y")("05 Mar 2021")]);
+  show("csv", d3.csvParse("a,b\n1,\"x,\"\"y\"\"\"\n2,z", d3.autoType).concat(d3.csvFormat([{ p: 1, q: "a,b" }])));
+};

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, "../../build/packages");
-const SKIP = ["*.map", "*.d.ts", "*.d.mts", "*.d.cts", "*.md", "package/umd", "package/es", "package/esm*", "package/dist/esm*", "package/locale", "package/_lib/*", "package/cdn*", "package/ast"];
+const SKIP = ["*.map", "*.d.ts", "*.d.mts", "*.d.cts", "*.md", "package/umd", "package/es", "package/esm*", "package/dist/esm*", "package/locale", "package/_lib/*", "package/cdn*", "package/ast", "package/examples", "package/lib/esm"];
 
 const pinned = JSON.parse(readFileSync(join(HERE, "packages.json"), "utf8"));
 for (const [spec, integrity] of Object.entries(pinned)) {

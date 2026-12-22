@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const PACKAGES = join(HERE, "../../build/packages");
 export const PROGRAMS = join(HERE, "programs");
 const REQUIRE = /\brequire\(\s*(["'])([^"'\n]+)\1\s*\)/g;
-const HIDDEN = "process, Buffer, console, MessageChannel, TextEncoder, TextDecoder, window, self, navigator, document, setImmediate, global, __filename, __dirname, setTimeout, clearTimeout";
+const HIDDEN = "process, Buffer, console, MessageChannel, TextEncoder, TextDecoder, window, self, navigator, document, setImmediate, global, __filename, __dirname, setTimeout, clearTimeout, structuredClone";
 
 const RUNTIME = `var out = typeof print === "function" ? print : function (s) { console.log(s); };
   function hash(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(16); }
@@ -36,6 +36,12 @@ const RUNTIME = `var out = typeof print === "function" ? print : function (s) { 
     return serial;
   }
   function cancel(id) { timers = timers.filter(function (t) { return t.id !== id; }); }
+  function clone(v) {
+    if (typeof v !== "object" || v === null) return v;
+    var r = Array.isArray(v) ? [] : {};
+    Object.keys(v).forEach(function (k) { r[k] = clone(v[k]); });
+    return r;
+  }
   var cache = {};
   function load(id) {
     if (cache[id]) return cache[id].exports;
@@ -44,7 +50,7 @@ const RUNTIME = `var out = typeof print === "function" ? print : function (s) { 
     modules[id].call(m.exports, m, m.exports, function (name) {
       if (!Object.prototype.hasOwnProperty.call(map, name)) throw new Error("Cannot find module '" + name + "'");
       return load(map[name]);
-    }, show, node, undefined, quiet, undefined, Encoder, undefined, undefined, undefined, undefined, undefined, undefined, globalThis, undefined, undefined, later, cancel);
+    }, show, node, undefined, quiet, undefined, Encoder, undefined, undefined, undefined, undefined, undefined, undefined, globalThis, undefined, undefined, later, cancel, clone);
     return m.exports;
   }
   var clock = typeof performance === "undefined" ? Date : performance;
@@ -69,7 +75,8 @@ export function bundle(entry, { full = false, transform = (s) => s } = {}) {
           const file = join(PACKAGES, "node_modules", name.slice(5));
           links[id][name] = add(name, `module.exports = ${JSON.stringify(readFileSync(file, "utf8")).replace(/\u2028|\u2029/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"))};`);
         } else {
-          const path = resolver.resolve(name);
+          const direct = join(PACKAGES, "node_modules", name);
+          const path = !name.startsWith(".") && statSync(direct, { throwIfNoEntry: false })?.isFile() ? direct : resolver.resolve(name);
           if (!path.startsWith("/")) continue;
           const source = readFileSync(path, "utf8");
           links[id][name] = add(path, path.endsWith(".json") ? `module.exports = ${source};` : source, path);
