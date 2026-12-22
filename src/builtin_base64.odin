@@ -244,7 +244,6 @@ string_argument :: proc "contextless" (vm: ^VM, v: Value) -> (s: ^String, ok: bo
 	return
 }
 
-@(private="file")
 ascii_view :: proc "contextless" (vm: ^VM, s: ^String) -> []u8 {
 	view := str_view(vm, s)
 	if view.l1 != nil { return view.l1[:view.len] }

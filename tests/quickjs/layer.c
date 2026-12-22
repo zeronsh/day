@@ -432,7 +432,7 @@ static void *sized_realloc(void *b, void *p, size_t size) {
 static void refusals(void) {
 	JSContext *outer = ctx;
 	JSMallocFunctions functions = { sized_calloc, sized_malloc, sized_free, sized_realloc, sized_usable };
-	Budget budget = { .limit = 128 << 10 };
+	Budget budget = { .limit = 32 << 10 };
 	JSRuntime *small = JS_NewRuntime2(&functions, &budget);
 	CHECK(JS_NewContext(small) == NULL && JS_NewContext(small) == NULL && budget.refused >= 2);
 	budget.refused = 0;

@@ -23,8 +23,10 @@ build_performance :: proc "contextless" (vm: ^VM, o: ^Object) {
 }
 
 init_console :: proc(vm: ^VM) {
-	global_lazy(vm, "console", build_console)
-	def_fn(vm, vm.global, "print", 0, console_method(STDOUT, false))
+	when !QUICKJS {
+		global_lazy(vm, "console", build_console)
+		def_fn(vm, vm.global, "print", 0, console_method(STDOUT, false))
+	}
 	def_fn(vm, vm.global, "queueMicrotask", 1, queue_microtask)
 	global_lazy(vm, "performance", build_performance)
 }

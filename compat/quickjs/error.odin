@@ -57,12 +57,13 @@ error_of :: proc "contextless" (ctx: ^Context, kind: Error_Kind, message: Value)
 quickjs_error :: proc "c" (ctx: ^Context, kind: Error_Kind, name, text: cstring, throws: bool) -> JSValue {
 	enter(ctx.rt); defer leave(ctx.rt)
 	vm := ctx.vm
-	e := day.from_cell(error_of(ctx, kind, day.from_cell(day.str_from_utf8(vm, string(text)))))
+	message := day.str_from_utf8(vm, string(text))
+	e: Value
 	if kind == .DOM {
-		class := day.get(vm, day.from_cell(vm.global), day.atom(vm, "DOMException")) or_else day.UNDEFINED
-		message := day.get(vm, e, vm.names.message) or_else day.UNDEFINED
-		if made, ok := day.construct(vm, class, class, message, day.from_cell(day.str_from_utf8(vm, string(name)))); ok { e = made }
-	}
+		made, ok := exception_make(vm, ctx.rt.dom.proto, message, day.str_from_utf8(vm, string(name)))
+		if !ok { return JS_EXCEPTION }
+		e = day.from_cell(made)
+	} else { e = day.from_cell(error_of(ctx, kind, day.from_cell(message))) }
 	if !throws { return own(ctx, e) }
 	vm.exception = e
 	return JS_EXCEPTION

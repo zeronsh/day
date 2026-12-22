@@ -32,7 +32,6 @@ Runtime :: struct {
 	threshold:     uint,
 	memory_limit:  uint,
 	atoms:         [ATOMS_MAX]Key,
-	atoms_known:   map[Key]JSAtom,
 	functions:     Malloc_Functions,
 	alloc_opaque:  rawptr,
 	ballast:       rawptr,
@@ -43,6 +42,7 @@ Runtime :: struct {
 	contexts:      [dynamic]^Context,
 	finalizers:    [dynamic]Runtime_Finalizer,
 	internal_error: ^Object,
+	dom:           Dom_Exception,
 	loader:        Loader,
 	tracker:       Tracker,
 	hook:          Promise_Hook,
@@ -157,7 +157,6 @@ new_runtime_with :: proc "c" (functions: ^Malloc_Functions, opaque: rawptr) -> ^
 	rt.class_next = CLASS_FIRST
 	rt.threshold = 256 << 10
 	rt.spilled = make(map[u32]int)
-	rt.atoms_known = make(map[Key]JSAtom)
 	rt.classes = make([dynamic]^Class)
 	rt.contexts = make([dynamic]^Context)
 	rt.finalizers = make([dynamic]Runtime_Finalizer)
@@ -167,6 +166,7 @@ new_runtime_with :: proc "c" (functions: ^Malloc_Functions, opaque: rawptr) -> ^
 	enter(rt); defer leave(rt)
 	atoms_fill(rt)
 	errors_init(rt)
+	dom_init(rt)
 	return rt
 }
 
@@ -229,14 +229,8 @@ new_context_raw :: proc "c" (rt: ^Runtime) -> ^Context {
 	ctx.protos = make([dynamic]JSValue)
 	append(&rt.contexts, ctx)
 	if len(rt.contexts) == 1 {
-		size := rt.stack_size
-		set_max_stack_size(rt, 0)
-		done := evaluate(ctx, day.UNDEFINED, raw_data(PRELUDE), len(PRELUDE), "<prelude>", 0)
-		set_max_stack_size(rt, size)
-		free_value(ctx, done)
 		ballast_set(rt, int(rt.vm.heap.live + rt.vm.heap.external + rt.vm.heap.young))
-		if done.tag == TAG_EXCEPTION || rt.ballast == nil {
-			free_value(ctx, get_exception(ctx))
+		if rt.ballast == nil {
 			rt.vm.heap.refused = false
 			intrinsics.atomic_store(&rt.vm.heap.exhausted, false)
 			day.stack_limits_reset(rt.vm)
@@ -248,7 +242,6 @@ new_context_raw :: proc "c" (rt: ^Runtime) -> ^Context {
 	}
 	return ctx
 }
-PRELUDE :: #load("prelude.js", string)
 
 @(export, link_name = "JS_NewContext")
 new_context :: proc "c" (rt: ^Runtime) -> ^Context { return new_context_raw(rt) }

@@ -85,9 +85,9 @@ object_of :: #force_inline proc "contextless" (v: JSValue) -> ^Object { return i
 
 COUNT_FREE :: u16(0)
 COUNT_ZERO :: u16(1)
-COUNT_HIGH :: u16(0xfffd)
-COUNT_SPILLED :: u16(0xfffe)
-COUNT_FIXED :: u16(0xffff)
+COUNT_HIGH :: u16(0xfdfe)
+COUNT_SPILLED :: u16(0xfdff)
+COUNT_FIXED :: u16(0x10000 - ATOMS_MAX)
 COUNTS_BYTES :: uint(day.RESERVE_BYTES) >> day.GRANULE_SHIFT * size_of(u16)
 
 granule_of :: #force_inline proc "contextless" (rt: ^Runtime, cell: uintptr) -> u32 { return u32((cell - rt.base) >> day.GRANULE_SHIFT) }

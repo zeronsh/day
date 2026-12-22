@@ -28,9 +28,9 @@ atoms_fill :: proc(rt: ^Runtime) {
 			key = day.is_symbol(v) ? Key(v) : Key(uintptr(day.new_symbol(vm, day.from_cell(day.str_from_utf8(vm, text)))))
 		} else { key = day.atom(vm, text) }
 		rt.atoms[i] = key
-		if day.key_is_index(key) || key in rt.atoms_known { continue }
-		rt.atoms_known[key] = JSAtom(i)
-		rt.counts[granule_of(rt, uintptr(key))] = COUNT_FIXED
+		if day.key_is_index(key) { continue }
+		count := &rt.counts[granule_of(rt, uintptr(key))]
+		if count^ < COUNT_FIXED { count^ = COUNT_FIXED + u16(i) }
 	}
 }
 
@@ -43,10 +43,7 @@ atom_own :: proc "contextless" (rt: ^Runtime, key: Key) -> JSAtom {
 		return g
 	}
 	g := granule_of(rt, uintptr(key))
-	if rt.counts[g] == COUNT_FIXED {
-		context = rt.vm.ctx
-		return rt.atoms_known[key]
-	}
+	if rt.counts[g] >= COUNT_FIXED { return JSAtom(rt.counts[g] - COUNT_FIXED) }
 	retain_granule(rt, g)
 	return g
 }
