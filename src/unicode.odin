@@ -84,6 +84,21 @@ rune_upper :: proc "contextless" (c: u32) -> (mapped: [3]u16, simple: u32) {
 
 @(private = "file") CASE_MEMO :: 64
 
+@(private = "file") memo_run :: proc "contextless" (sb: ^Str_Builder, v: Str_View, from: int, memo: ^[CASE_MEMO][2]u16) -> (at: int, ok: bool) {
+	at = from
+	sb_reserve(sb, v.len - at, true) or_return
+	out := ([^]u16)(sb.data)[sb.len - at:]
+	for at < v.len {
+		c := view_at(v, at)
+		m := memo[c & (CASE_MEMO - 1)]
+		if m[0] != c || m[1] == 0 { break }
+		out[at] = m[1]
+		at += 1
+	}
+	sb.len += at - from
+	return at, true
+}
+
 str_lower :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool) {
 	v := str_view(vm, s)
 	if v.l1 != nil { return latin1_case(vm, s, v, false), true }
@@ -97,8 +112,7 @@ str_lower :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 		c, n := view_code_point(v, i)
 		m := &memo[c & (CASE_MEMO - 1)]
 		if m[1] != 0 && rune(m[0]) == c {
-			sb_unit(&sb, m[1])
-			i += 1
+			i = memo_run(&sb, v, i, &memo) or_break
 			continue
 		}
 		switch c {
@@ -129,8 +143,7 @@ str_upper :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 		c, n := view_code_point(v, i)
 		m := &memo[c & (CASE_MEMO - 1)]
 		if m[1] != 0 && rune(m[0]) == c {
-			sb_unit(&sb, m[1])
-			i += 1
+			i = memo_run(&sb, v, i, &memo) or_break
 			continue
 		}
 		mapped, simple := rune_upper(u32(c))

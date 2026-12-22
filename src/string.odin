@@ -236,6 +236,20 @@ unit_find :: proc "contextless" (h: [^]$H, n: int, c: H, from: int) -> int {
 	return -1
 }
 
+@(private = "file") unit_find_last :: proc "contextless" (h: [^]$H, n: int, c: H) -> int {
+	W :: Lanes / size_of(H)
+	i := n
+	splat := (#simd[W]H)(c)
+	for ; i >= W; i -= W {
+		if m := mask_bits(match_mask(h[i - W:], splat)); m != 0 { return i - 1 - int(intrinsics.count_leading_zeros(m)) / (4 * size_of(H)) }
+	}
+	for i > 0 {
+		i -= 1
+		if h[i] == c { return i }
+	}
+	return -1
+}
+
 @(private = "file") units_find :: proc "contextless" (h: [^]$H, hn: int, p: [^]$N, pn: int, from: int) -> int {
 	W :: Lanes / size_of(H)
 	V :: #simd[W]H
@@ -279,7 +293,12 @@ view_last_index_of :: proc "contextless" (h, p: Str_View, from: int) -> int {
 	i := min(from, h.len - p.len)
 	if p.len == 0 { return i }
 	c := view_at(p, 0)
-	for ; i >= 0; i -= 1 { if view_at(h, i) == c && view_equal_at(h, p, i) { return i } }
+	if h.l1 != nil && c > 0xff { return -1 }
+	for i >= 0 {
+		i = h.l1 != nil ? unit_find_last(h.l1, i + 1, u8(c)) : unit_find_last(h.u16s, i + 1, c)
+		if i < 0 || view_equal_at(h, p, i) { return i }
+		i -= 1
+	}
 	return -1
 }
 

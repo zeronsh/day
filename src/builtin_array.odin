@@ -1080,6 +1080,7 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	if !is_nullish(method) {
 		require_callable(vm, method) or_return
 		a, fresh := construct_for(vm, this, -1) or_return
+		if fresh && !mapping && method == vm.builtins.set_values && (set_append(vm, a, items) or_return) { return from_cell(a), true }
 		it := iter_open_with(vm, items, method) or_return
 		if fresh && !mapping {
 			iter_append(vm, a, &it) or_return

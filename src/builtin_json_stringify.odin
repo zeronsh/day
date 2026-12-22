@@ -284,6 +284,13 @@ Json_Deep :: struct { object: ^Object, level: ^Json_Level }
 	return c.array_clean
 }
 
+@(private = "file") json_listed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, key: Key, i: i64) -> (v: Value, ok: bool) {
+	if s := obj_shape(vm, o); o.kind == .Object && .Exotic not_in o.flags && i < i64(s.count) {
+		if e := table_entries(s.table)[i]; e.key == key && .Accessor not_in e.attrs { return slot_ptr(o, int(e.slot))^, true }
+	}
+	return get(vm, from_cell(o), key)
+}
+
 @(private = "file") json_bare :: #force_inline proc "contextless" (o: ^Object) -> bool {
 	h := elem_hdr(o)
 	return h.len | h.cap & SPARSE_CAP == 0
@@ -700,7 +707,7 @@ JSON_SCANNED_LEVELS :: 64
 		case .Listed_Object:
 			for l.i < l.n {
 				key := key_from_str(vm, as_string(l.keys.bf[l.i]))
-				v := get(vm, from_cell(o), key) or_return
+				v := json_listed(vm, o, key, w.list == nil ? l.i : max(i64)) or_return
 				step := json_member(w, from_cell(o), key, v, false, false) or_return
 				if step == .Entered { continue next }
 				l.i += 1

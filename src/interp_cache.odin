@@ -170,12 +170,17 @@ get_and_cache :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, v: Value, key:
 	return get(vm, v, key)
 }
 
-get_known :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (Value, bool) {
-	if p := mega_find(vm, v, key); p != nil { return p^, true }
+known_slot :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> ^Value {
+	if p := mega_find(vm, v, key); p != nil { return p }
 	loc := locate(vm, v, key)
-	if loc.found != .Own && loc.found != .Proto { return get(vm, v, key) }
+	if loc.found != .Own && loc.found != .Proto { return nil }
 	mega_fill_get(vm, v, key, loc)
-	return loc.slot^, true
+	return loc.slot
+}
+
+get_known :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (Value, bool) {
+	if p := known_slot(vm, v, key); p != nil { return p^, true }
+	return get(vm, v, key)
 }
 
 get_elem_generic :: proc "contextless" (vm: ^VM, base, x: Value) -> (res: Value, ok: bool) {

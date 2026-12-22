@@ -118,7 +118,7 @@ package day
 	sb_init(vm, &sb, v.len)
 	from := 0
 	for at < v.len {
-		sb_view(&sb, view_sub(v, from, at))
+		if from < at { sb_view(&sb, view_sub(v, from, at)) }
 		start := at
 		bytes: [4]u8 = ---
 		need := 1

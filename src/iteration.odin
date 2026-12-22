@@ -410,6 +410,17 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 	return true
 }
 
+set_append :: proc "contextless" (vm: ^VM, list: ^Object, v: Value) -> (done, ok: bool) {
+	if !is_kind(v, .Set) { return false, true }
+	method := known_slot(vm, v, vm.names.Symbol_iterator)
+	if method == nil || method^ != vm.builtins.set_values { return false, true }
+	next := known_slot(vm, from_cell(vm.protos[.Set_Iterator]), vm.names.next)
+	if next == nil || next^ != vm.builtins.iter_methods[.Set_Values].next { return false, true }
+	t := (^Collection)(as_object(v)).table
+	it := Builtin_Iterator{sub = .Set_Values, a = v, b = table_value(t), index = i64(t.first)}
+	return true, table_is_static(t) || iter_append_known(vm, list, &it)
+}
+
 iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
 	if it.next == EMPTY {
 		o := as_object(it.iter)
@@ -445,6 +456,7 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 		}
 		return true
 	}
+	if set_append(vm, list, v) or_return { return true }
 	it := iter_open(vm, v) or_return
 	return iter_append(vm, list, &it)
 }
