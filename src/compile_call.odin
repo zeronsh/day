@@ -43,8 +43,10 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		return true
 	case ^E_Member:
 		if s, ok := x.obj.(^E_Super); ok {
+			mark := g.next
 			mov(g, f + 3, super_receiver(g, s))
 			gen_super_get(g, s, x.name, nil, f, x.name_pos)
+			g.next = mark
 			return true
 		}
 		expr_to(g, x.obj, f + 3)
@@ -55,8 +57,10 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		return true
 	case ^E_Index:
 		if s, ok := x.obj.(^E_Super); ok {
+			mark := g.next
 			mov(g, f + 3, super_receiver(g, s))
 			gen_super_get(g, s, "", x.index, f, x.pos)
+			g.next = mark
 			return true
 		}
 		expr_to(g, x.obj, f + 3)

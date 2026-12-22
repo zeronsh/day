@@ -336,6 +336,7 @@ private_key_name :: proc "contextless" (key: Key) -> Value { return (^Symbol)(ui
 @(private = "file")
 private_missing :: #force_no_inline proc "contextless" (vm: ^VM, verb: string, key: Key, v: Value) -> bool {
 	name := private_key_name(key)
+	if is_string(name) && (as_string(name).len == 0 || str_at(vm, as_string(name), 0) != '#') { return fail(throw_type(vm, "Receiver must be an instance of the class that declares the private method")) }
 	return fail(throw_type(vm, "Cannot %s private member %s: %s was not constructed by the declaring class", verb, is_string(name) ? as_string(name) : nil, v))
 }
 

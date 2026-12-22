@@ -1103,7 +1103,7 @@ walk_field_inits :: proc(r: ^Resolver, ci: ^Class_Info) {
 	saved, was := r.env, r.fn.in_field_init
 	r.env, r.fn.in_field_init = ci.env, true
 	r.fn.field_count = 0
-	if ci.brand != nil { touch(r, ci.brand, .Read, 0) }
+	if ci.brand != nil { touch(r, ci.brand, .Read, 0); touch_this(r, 0) }
 	for &m in ci.class.members { if !m.is_static && is_field(&m) { r.fn.field_count += 1; walk_field(r, ci, &m) } }
 	r.env, r.fn.in_field_init = saved, was
 }
