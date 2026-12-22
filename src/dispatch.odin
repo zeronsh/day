@@ -14,6 +14,7 @@ Interp_State :: struct {
 	empty_shapes:   [MAX_CACHED_CAP + 1]u32,
 	function_shape: u32,
 	iter:           Iter_Guard,
+	args:           [2]^Object,
 	enum_cache:     [ENUM_CACHE_SIZE]Enum_Cache_Entry,
 }
 

@@ -109,6 +109,22 @@ elements_init :: proc "contextless" (vm: ^VM, o: ^Object, vals: []Value) {
 	barrier_cell(vm, o)
 }
 
+object_copy_shell :: proc "contextless" (vm: ^VM, from: ^Object, size: int, vals: []Value) -> ^Object {
+	o := (^Object)(alloc(vm, size, from.kind))
+	s := obj_shape(vm, from)
+	(^u64)(o)^ = s.header
+	o.bf = empty_elements()
+	ool := ool_cap_for(s, s.slots)
+	if ool == 0 && len(vals) == 0 { return o }
+	bf, cap := storage_alloc(vm, ool, len(vals))
+	intrinsics.mem_copy_non_overlapping(&bf[-1 - ool], &from.bf[-1 - ool], ool * 8)
+	intrinsics.mem_copy_non_overlapping(bf, raw_data(vals), len(vals) * 8)
+	(^Elem_Hdr)(&bf[-1])^ = {u32(len(vals)), cap}
+	o.bf = bf
+	barrier_cell(vm, o)
+	return o
+}
+
 array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
 	h := elem_hdr(a)
 	n := h.len
@@ -128,7 +144,6 @@ obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
 	return ool_cap_for(s, s.slots)
 }
 
-@(private = "file")
 storage_alloc :: proc "contextless" (vm: ^VM, ool, elems: int) -> (bf: [^]Value, cap: u32) {
 	size := alloc_usable(16 + 8 * ool + 8 * max(elems, 1))
 	c := alloc(vm, size, .Aux)

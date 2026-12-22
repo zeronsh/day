@@ -187,13 +187,83 @@ copy_data_properties :: proc "contextless" (vm: ^VM, to: ^Object, source: Value,
 	return true
 }
 
-copy_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+@(private = "file")
+is_plain_source :: #force_inline proc "contextless" (v: Value) -> bool {
+	return is_kind(v, .Object) && .Slow_Elements not_in as_cell(v).flags
+}
+
+@(private = "file")
+clone_plain :: proc "contextless" (vm: ^VM, from: ^Object) -> ^Object {
+	s := obj_shape(vm, from)
+	if s.proto != vm.protos[.Object] || .Dictionary in s.sflags || .Non_Extensible in from.flags || elem_hdr(from).len != 0 { return nil }
+	if s.count > 0 {
+		for e in table_entries(s.table)[:s.count] { if e.attrs != ATTR_DEFAULT || key_is_private(e.key) { return nil } }
+	}
+	o := object_copy_shell(vm, from, size_of(Object) + 8 * int(from.aux), nil)
+	for j in 0 ..< int(from.aux) { obj_inline(o)[j] = obj_inline(from)[j] }
+	barrier_cell(vm, o)
+	return o
+}
+
+EXCLUDED_MAX :: 16
+
+@(private = "file")
+copy_plain :: proc "contextless" (vm: ^VM, to, from: ^Object, excluded: []Value) -> (handled: bool, ok: bool) {
+	if len(excluded) > EXCLUDED_MAX { return false, true }
+	skip: [EXCLUDED_MAX]Key
+	for x, j in excluded { skip[j] = to_key(vm, x) or_return }
+	s := obj_shape(vm, from)
+	entries: []Prop_Entry
+	if s.count > 0 { entries = table_entries(s.table)[:s.count] }
+	for e in entries { if .Accessor in e.attrs && !key_is_private(e.key) { return false, true } }
+	next_element: for j in 0 ..< elem_hdr(from).len {
+		if from.bf[j] == EMPTY { continue }
+		key := key_from_index(j)
+		for x in skip[:len(excluded)] { if x == key { continue next_element } }
+		create_data(vm, to, key, from.bf[j]) or_return
+	}
+	next_entry: for e in entries {
+		if e.key == 0 || .Enumerable not_in e.attrs || key_is_private(e.key) { continue }
+		for x in skip[:len(excluded)] { if x == e.key { continue next_entry } }
+		v := slot_ptr(from, int(e.slot))^
+		p, attrs, found := slot_find(vm, to, e.key)
+		switch {
+		case !found: slot_add(vm, to, e.key, v, ATTR_DEFAULT)
+		case attrs == ATTR_DEFAULT:
+			p^ = v
+			barrier(vm, to, v)
+		case: create_data(vm, to, e.key, v) or_return
+		}
+	}
+	return true, true
+}
+
+copy_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	if is_plain_source(r[ins_b(i)]) {
+		to, from := as_object(r[ins_a(i)]), as_object(r[ins_b(i)])
+		s := obj_shape(vm, to)
+		if s.count == 0 && s.proto == vm.protos[.Object] && elem_hdr(to).len == 0 {
+			if o := clone_plain(vm, from); o != nil {
+				r[ins_a(i)] = from_cell(o)
+				return true
+			}
+		}
+		handled := copy_plain(vm, to, from, nil) or_return
+		if handled { return true }
+	}
 	return copy_data_properties(vm, as_object(r[ins_a(i)]), r[ins_b(i)], nil)
 }
 
 rest_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	if is_nullish(r[ins_b(i)]) { return fail(throw_type(vm, "Cannot destructure %s", r[ins_b(i)])) }
 	o := new_object(vm, vm.protos[.Object])
+	if is_plain_source(r[ins_b(i)]) {
+		handled := copy_plain(vm, o, as_object(r[ins_b(i)]), r[ins_a(i) + 1:][:ins_c(i)]) or_return
+		if handled {
+			r[ins_a(i)] = from_cell(o)
+			return true
+		}
+	}
 	copy_data_properties(vm, o, r[ins_b(i)], r[ins_a(i) + 1:][:ins_c(i)]) or_return
 	r[ins_a(i)] = from_cell(o)
 	return true
@@ -207,7 +277,7 @@ new_priv_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 }
 
 @(private = "file")
-private_find :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (slot: ^Value, attrs: Prop_Attrs, offset: i32) {
+private_locate :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (slot: ^Value, attrs: Prop_Attrs, offset: i32) {
 	s, a, found := shape_find(vm, Shape_Id(o.shape), key)
 	if !found { return nil, {}, 0 }
 	return slot_ptr(o, s), a, word_offset(o, s)
@@ -238,7 +308,7 @@ get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	key := Key(u64(r[ins_c(i)]))
 	if !is_object(v) { return private_missing(vm, "read", key, v) }
 	o := as_object(v)
-	slot, attrs, offset := private_find(vm, o, key)
+	slot, attrs, offset := private_locate(vm, o, key)
 	if slot == nil { return private_missing(vm, "read", key, v) }
 	if .Accessor in attrs {
 		getter := (^Accessor)(uintptr(slot^)).get
@@ -270,7 +340,7 @@ set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	v := r[ins_c(i)]
 	if !is_object(target) { return private_missing(vm, "write", key, target) }
 	o := as_object(target)
-	slot, attrs, offset := private_find(vm, o, key)
+	slot, attrs, offset := private_locate(vm, o, key)
 	if slot == nil { return private_missing(vm, "write", key, target) }
 	if .Accessor in attrs {
 		setter := (^Accessor)(uintptr(slot^)).set
@@ -291,7 +361,7 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	key := Key(u64(r[ins_b(i)]))
 	v := r[ins_c(i)]
 	kind := Method_Kind(ins_x(i) >> 1 & 3)
-	slot, attrs, _ := private_find(vm, o, key)
+	slot, attrs, _ := private_locate(vm, o, key)
 	if slot != nil {
 		if .Accessor in attrs && (kind == .Getter || kind == .Setter) {
 			acc := (^Accessor)(uintptr(slot^))
@@ -305,13 +375,11 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 		return fail(throw_type(vm, "Cannot initialize %s twice on the same object", private_key_name(key)))
 	}
 	switch kind {
-	case .Field: put(vm, o, key, v, {.Writable})
-	case .Method: put(vm, o, key, v, {})
+	case .Field: private_add(vm, o, key, v, {.Writable})
+	case .Method: private_add(vm, o, key, v, {})
 	case .Getter, .Setter:
-		acc := (^Accessor)(alloc(vm, size_of(Accessor), .Internal))
-		acc.get = kind == .Getter ? v : UNDEFINED
-		acc.set = kind == .Setter ? v : UNDEFINED
-		put(vm, o, key, from_cell(acc), {.Accessor})
+		acc := new_accessor(vm, kind == .Getter ? v : EMPTY, kind == .Setter ? v : EMPTY)
+		private_add(vm, o, key, from_cell(acc), {.Accessor})
 	}
 	return true
 }
@@ -320,7 +388,7 @@ in_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	o := r[ins_c(i)]
 	key := Key(u64(r[ins_b(i)]))
 	if !is_object(o) { return fail(throw_type(vm, "Cannot use 'in' operator to search for '%s' in %s", private_key_name(key), o)) }
-	slot, _, _ := private_find(vm, as_object(o), key)
+	slot, _, _ := private_locate(vm, as_object(o), key)
 	r[ins_a(i)] = from_bool(slot != nil)
 	return true
 }
@@ -362,6 +430,22 @@ new_class :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 }
 
 Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee }
+ARGS_LENGTH, ARGS_CALLEE :: 0, 2
+
+@(private = "file")
+args_template :: #force_no_inline proc "contextless" (vm: ^VM, thrower: bool) -> ^Object {
+	o := new_object_kind(vm, .Arguments, size_of(Arguments), vm.protos[.Object])
+	put(vm, o, vm.names.length, from_int(0), ATTR_HIDDEN)
+	put(vm, o, vm.names.Symbol_iterator, from_cell(vm.builtins.array_values), ATTR_HIDDEN)
+	if thrower {
+		fn := from_cell(vm.builtins.throw_type_error)
+		put(vm, o, vm.names.callee, from_cell(new_accessor(vm, fn, fn)), {.Accessor})
+	} else {
+		put(vm, o, vm.names.callee, UNDEFINED, ATTR_HIDDEN)
+	}
+	vm.interp.args[int(thrower)] = o
+	return o
+}
 
 create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	kind := Args_Kind(ins_x(i))
@@ -369,29 +453,22 @@ create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	n := frame_argc(vm, r)
 	params := int(callee.code.nparams)
 	mapped := kind == .Mapped ? min(n, params) : 0
-	o := (^Arguments)(new_object_kind(vm, .Arguments, size_of(Arguments) + mapped * size_of(^Box), vm.protos[.Object]))
+	template := vm.interp.args[int(kind == .Unmapped)]
+	if template == nil { template = args_template(vm, kind == .Unmapped) }
+	o := (^Arguments)(object_copy_shell(vm, template, size_of(Arguments) + mapped * size_of(^Box), r[1:][:n]))
 	o.n_mapped = mapped
-	elements_init(vm, o, r[1:][:n])
-	put(vm, o, vm.names.length, from_int(i32(n)), ATTR_HIDDEN)
-	put(vm, o, vm.names.Symbol_iterator, from_cell(vm.builtins.array_values), ATTR_HIDDEN)
-	if kind == .Unmapped {
-		thrower := from_cell(vm.builtins.throw_type_error)
-		define_own(vm, o, vm.names.callee, {mask = {.Enumerable, .Configurable}, value = EMPTY, get = thrower, set = thrower}, false)
-	} else {
-		put(vm, o, vm.names.callee, from_cell(callee), ATTR_HIDDEN)
-	}
+	slot_ptr(o, ARGS_LENGTH)^ = from_int(i32(n))
+	if kind != .Unmapped { slot_ptr(o, ARGS_CALLEE)^ = from_cell(callee) }
 	if kind == .Mapped {
 		for j in 0 ..< params {
 			box := (^Box)(alloc(vm, size_of(Box), .Box))
 			box.value = r[1 + j]
 			r[1 + j] = from_cell(box)
-			if j < mapped {
-				arguments_boxes(o)[j] = box
-				barrier(vm, o, from_cell(box))
-			}
+			if j < mapped { arguments_boxes(o)[j] = box }
 		}
 		if mapped > 0 { o.flags += {.Exotic, .Slow_Elements} }
 	}
+	barrier_cell(vm, o)
 	r[ins_a(i)] = from_cell(o)
 	return true
 }
