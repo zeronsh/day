@@ -63,7 +63,7 @@ op_tdz :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value
 		}
 	}
 	sync(vm, pc, r)
-	throw_reference(vm, "Cannot access '%s' before initialization", k[ins_c(i)])
+	throw_reference(vm, "Cannot access '%s' before initialization", key_for_message(vm, k[ins_c(i)]))
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m)
 }
 

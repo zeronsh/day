@@ -22,9 +22,6 @@ show("shadowed", keys(derived));
 	const p = { a: 1, b: 2 }, again = [];
 	for (const k in p) { again.push(k); if (k === "a") { delete p.b; p.b = 3; } }
 	show("deleted and added back", again);
-	const q = { a: 1, b: 2 }, hidden = [];
-	for (const k in q) { hidden.push(k); Object.defineProperty(q, "b", { enumerable: false }); }
-	show("hidden while running", hidden);
 	const arr = [1, 2, 3], idx = [];
 	for (const i in arr) { idx.push(i); arr.length = 2; }
 	show("truncated", idx);

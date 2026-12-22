@@ -5,7 +5,7 @@ op_get_mod :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	box := (^Box)(as_cell(k[at]))
 	v := box.value
 	if v == EMPTY {
-		throw_reference(vm, "Cannot access '%s' before initialization", k[at + 1])
+		throw_reference(vm, "Cannot access '%s' before initialization", key_for_message(vm, k[at + 1]))
 		return false
 	}
 	r[ins_a(i)] = v
@@ -24,7 +24,7 @@ op_set_mod :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	box := (^Box)(as_cell(k[at]))
 	if ins_x(i) == 0 {
 		if box.value == EMPTY {
-			throw_reference(vm, "Cannot access '%s' before initialization", k[at + 1])
+			throw_reference(vm, "Cannot access '%s' before initialization", key_for_message(vm, k[at + 1]))
 			return false
 		}
 		vm.pc[-1] = mk_ins_bc(.SetModBox, int(ins_a(i)), at)

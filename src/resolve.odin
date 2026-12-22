@@ -432,6 +432,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	r.fn = fn
 	fn.region = new(Region)
 	fn.top = push_env(r, .Fn_Top)
+	if func.kind == .Derived_Ctor { this_binding(r, fn) }
 	if ci := fn.class; ci != nil && ci.fields_inline { walk_field_inits(r, ci) }
 	if func.has_direct_eval && !func.is_strict {
 		e := push_env(r, .Eval_Vars)
@@ -1000,6 +1001,7 @@ walk_class :: proc(r: ^Resolver, c: ^Class) {
 		if is_field(&m) { if m.is_static { ci.has_static = true } else { ci.has_fields = true } }
 		if m.kind == .Static_Block { ci.has_static = true; continue }
 		if m.key.kind == .Private { declare_private(r, ci, &m) }
+		if m.key.kind == .Computed && is_field(&m) { ci.computed[&m] = hidden_binding(r, "%key", e) }
 		if m.key.kind == .Computed && !key_is_inert(m.key.expr, c.name) { ci.name_late = true }
 	}
 	walk_expr(r, c.heritage)
@@ -1022,11 +1024,7 @@ walk_class :: proc(r: ^Resolver, c: ^Class) {
 	for &m in c.members {
 		if m.key.kind == .Computed && m.kind != .Static_Block {
 			walk_expr(r, m.key.expr)
-			if is_field(&m) {
-				b := hidden_binding(r, "%key", e)
-				initialised(r, b)
-				ci.computed[&m] = b
-			}
+			if is_field(&m) { initialised(r, ci.computed[&m]) }
 		}
 		#partial switch m.kind {
 		case .Method, .Get, .Set:

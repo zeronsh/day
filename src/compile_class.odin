@@ -61,6 +61,7 @@ gen_class :: proc(g: ^Gen, c: ^Class, dst: int, name: string, name_reg := NO_REG
 	if c.heritage != nil { expr_to(g, c.heritage, heritage) } else { load_prim(g, heritage, EMPTY) }
 	label := c.name != "" ? c.name : name
 	if name_reg != NO_REG { mov(g, ctor, name_reg) }
+	ci.ctor.func.name = label
 	index := gen_inner(g, ci.ctor, label)
 	g.pos = c.pos
 	emit(g, .NewClass, ctor, heritage, index, name_reg != NO_REG ? 1 : 0)

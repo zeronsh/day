@@ -177,7 +177,7 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 		}
 	}
 	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m) }
-	if is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m) }
+	if s[0] != EMPTY && is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m) }
 	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
 }
 
@@ -446,6 +446,7 @@ for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool
 	keys: ^Object
 	if cacheable && entry.shape == o.shape && entry.epoch == vm.proto_epoch && entry.keys != nil {
 		keys = entry.keys
+		st.own_to = elem_hdr(keys).len
 	} else {
 		keys = new_array(vm, 0)
 		if (plain || o.kind == .Function) && chain_enumerates_nothing(vm, o) {
@@ -461,13 +462,11 @@ for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool
 		} else {
 			seen := new_object(vm, nil, 0)
 			for p := o; p != nil; {
-				up := get_prototype_of(vm, p) or_return
-				enum_collect(vm, p, keys, seen, up == nil) or_return
-				p = up
+				enum_collect(vm, p, keys, seen, p.kind != .Proxy && obj_proto(vm, p) == nil) or_return
+				p = get_prototype_of(vm, p) or_return
 			}
 		}
 	}
-	if cacheable { st.own_to = elem_hdr(keys).len }
 	st.shape = o.shape
 	st.keys = keys
 	st.n = elem_hdr(keys).len
