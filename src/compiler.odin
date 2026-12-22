@@ -233,6 +233,7 @@ jump_ab :: proc(g: ^Gen, op: Op, a, b: int, l: Label, x := 0) {
 	emit_bc(g, .Jmp, 0, 1)
 	at := emit_bc(g, .Jmp, 0, 0)
 	append_one(&g.patches, Patch{l, u32(at), true})
+	g.last_bound = len(g.code)
 }
 
 resolve_jumps :: proc(g: ^Gen) -> bool {
