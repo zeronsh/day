@@ -177,9 +177,13 @@ to_primitive :: #force_inline proc "contextless" (vm: ^VM, v: Value, hint := Hin
 }
 
 @(private = "file") to_primitive_slow :: #force_no_inline proc "contextless" (vm: ^VM, v: Value, hint: Hint) -> (ret: Value, ok: bool) {
+	if hint == .Number { if n := date_as_number(vm, as_object(v)); n != EMPTY { return n, true } }
 	exotic := get(vm, v, vm.names.Symbol_toPrimitive) or_return
 	if !is_nullish(exotic) {
 		if !is_callable(exotic) { return throw_type(vm, "Symbol.toPrimitive is not a function") }
+		if is_kind(exotic, .Native_Function) && (^Native_Function)(as_object(exotic)).call == date_to_primitive {
+			return ordinary_to_primitive(vm, v, hint == .Default ? .String : hint)
+		}
 		name := hint == .Default ? vm.names.default_ : hint == .Number ? vm.names.number : vm.names.string_
 		r := call(vm, exotic, v, from_cell(rawptr(uintptr(name)))) or_return
 		if !is_object(r) { return r, true }

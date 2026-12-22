@@ -7,6 +7,14 @@ this_date :: #force_inline proc "contextless" (vm: ^VM, this: Value) -> (d: ^Wra
 	return
 }
 
+Date_Guards :: struct { to_primitive, value_of: Slot_Guard, instance: u32 }
+
+date_as_number :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> Value {
+	g := &vm.builtins.date
+	if o.kind != .Date || o.shape != g.instance || !guard_holds(&g.to_primitive) || !guard_holds(&g.value_of) { return EMPTY }
+	return (^Wrapper)(o).value
+}
+
 @(private="file")
 date_ms :: #force_inline proc "contextless" (v: Value) -> i64 { return is_int(v) ? i64(as_int(v)) : i64(as_double(v)) }
 
@@ -229,4 +237,7 @@ init_date :: proc(vm: ^VM) {
 	def_value(vm, proto, "toGMTString", from_cell(to_utc))
 	key, display := builtin_key(vm, "@@toPrimitive")
 	put(vm, proto, key, from_cell(native_alloc(vm, display, 1, date_to_primitive)), {.Configurable})
+	sample := (^Wrapper)(new_object_kind(vm, .Date, size_of(Wrapper), proto))
+	date_store(sample, 0)
+	vm.builtins.date = {slot_guard(vm, proto, key), slot_guard(vm, proto, vm.names.valueOf), sample.shape}
 }

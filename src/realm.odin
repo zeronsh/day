@@ -8,6 +8,7 @@ Builtin_State :: struct {
 	array_shape:      u32,
 	array_ctor_guard: Slot_Guard,
 	array_species_guard: Slot_Guard,
+	date:             Date_Guards,
 	array_values:     ^Object,
 	set_values:       Value,
 	array_to_string:  ^Object,

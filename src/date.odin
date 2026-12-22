@@ -99,14 +99,41 @@ date_now :: proc "contextless" () -> f64 {
 
 ZONE_PAGE :: 29
 Zone_Entry :: struct { split: i64, before, after: i32 }
-Zone_Cache :: struct { ready: bool, entries: [1024]Zone_Entry }
+ZONE_NAMES :: 16
+Zone_Cache :: struct {
+	ready:   bool,
+	n_names: u8,
+	names:   [ZONE_NAMES]string,
+	entries: [1024]Zone_Entry,
+	name_of: [1024][2]u8,
+}
 
 @(private="file")
-os_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: cstring) {
+os_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: string) {
 	at := libc.time_t(sec)
 	tm: libc.tm = ---
-	if sys_localtime_r((^i64)(&at), &tm) == nil { return 0, nil }
-	return i32(tm.tm_gmtoff), cstring(tm.tm_zone)
+	if sys_localtime_r((^i64)(&at), &tm) == nil { return 0, "" }
+	return i32(tm.tm_gmtoff), string(cstring(tm.tm_zone))
+}
+
+@(private="file")
+zone_name_id :: proc "contextless" (zone: ^Zone_Cache, name: string) -> u8 {
+	for i in 0 ..< zone.n_names { if zone.names[i] == name { return i } }
+	if zone.n_names == ZONE_NAMES { return ZONE_NAMES }
+	zone.names[zone.n_names] = name
+	zone.n_names += 1
+	return zone.n_names - 1
+}
+
+@(private="file")
+zone_name :: proc "contextless" (vm: ^VM, t: i64) -> string {
+	zone_offset(vm, t)
+	zone := &vm.builtins.zone
+	at := t >> ZONE_PAGE & 1023
+	id := zone.name_of[at][t < zone.entries[at].split ? 0 : 1]
+	if id < ZONE_NAMES { return zone.names[id] }
+	_, name := os_zone(floor_1000(t))
+	return name
 }
 
 @(private="file")
@@ -129,17 +156,18 @@ zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64
 	page := t >> ZONE_PAGE
 	start := page << ZONE_PAGE
 	lo, hi := floor_1000(start), floor_1000(start + (1 << ZONE_PAGE) - 1)
-	a, _ := os_zone(lo)
-	b, _ := os_zone(hi)
+	a, before := os_zone(lo)
+	b, after := os_zone(hi)
 	split := start
-	if a != b {
+	if a != b || before != after {
 		for hi - lo > 1 {
 			mid := (lo + hi) >> 1
-			if o, _ := os_zone(mid); o == a { lo = mid } else { hi = mid }
+			if o, name := os_zone(mid); o == a && name == before { lo = mid } else { hi = mid }
 		}
 		split = hi * 1000
 	}
 	zone.entries[page & 1023] = {split, a * 1000, b * 1000}
+	zone.name_of[page & 1023] = {zone_name_id(zone, before), zone_name_id(zone, after)}
 	return i64(t < split ? a : b) * 1000
 }
 
@@ -248,8 +276,7 @@ date_text_local :: proc "contextless" (vm: ^VM, out: [^]u8, t: i64, parts: Date_
 	p = put_char(p, offset < 0 ? '-' : '+')
 	minutes := i32(abs(offset) / 60_000)
 	p = put_2(put_2(p, minutes / 60), minutes % 60)
-	_, zone := os_zone(floor_1000(t))
-	name := string(zone)
+	name := zone_name(vm, t)
 	if name != "" && len(name) <= 32 { p = put_char(put_text(put_text(p, " ("), name), ')') }
 	return intrinsics.ptr_sub(p, out)
 }
@@ -391,23 +418,37 @@ parse_fraction :: #force_inline proc "contextless" (s: []u8, start: int) -> (ms:
 word_key :: #force_inline proc "contextless" (a, b, c: u8) -> u32 { return (u32(a) | u32(b) << 8 | u32(c) << 16) | 0x202020 }
 
 @(private="file")
+Known_Word :: struct { key: u32, kind: Word, value: i8 }
+
+@(private="file")
+WORD_HASH :: 0x5b6e6e3
+
+@(rodata, private="file")
+known_words := [64]Known_Word{
+	{0x727061, .Month, 4}, {}, {0x747365, .Zone, -5}, {},
+	{}, {}, {}, {},
+	{}, {}, {0x6e756a, .Month, 6}, {0x766f6e, .Month, 11},
+	{}, {0x74736d, .Zone, -7}, {}, {0x206d70, .Noon, 12},
+	{}, {0x746463, .Zone, -5}, {0x747370, .Zone, -8}, {},
+	{0x746465, .Zone, -4}, {}, {0x207475, .Zone, 0}, {0x6c756a, .Month, 7},
+	{}, {}, {}, {},
+	{0x20207a, .Zone, 0}, {}, {}, {0x74646d, .Zone, -6},
+	{}, {}, {}, {0x72616d, .Month, 3},
+	{0x746470, .Zone, -7}, {}, {}, {},
+	{}, {0x677561, .Month, 8}, {}, {0x636564, .Month, 12},
+	{}, {}, {}, {0x706573, .Month, 9},
+	{}, {0x637475, .Zone, 0}, {0x746d67, .Zone, 0}, {},
+	{0x626566, .Month, 2}, {0x74636f, .Month, 10}, {}, {0x79616d, .Month, 5},
+	{0x6e616a, .Month, 1}, {0x206d61, .Noon, 0}, {}, {},
+	{}, {}, {}, {0x747363, .Zone, -6},
+}
+
+@(private="file")
 classify_word :: proc "contextless" (w: []u8) -> (kind: Word, value: i32) {
 	key := word_key(w[0], peek(w, 1), peek(w, 2))
-	if len(w) >= 3 {
-		for m in 0 ..< 12 { if key == word_key(month_names[m * 3], month_names[m * 3 + 1], month_names[m * 3 + 2]) { return .Month, i32(m + 1) } }
-	}
-	if len(w) > 3 { return }
-	switch key {
-	case word_key('a', 'm', 0): return .Noon, 0
-	case word_key('p', 'm', 0): return .Noon, 12
-	case word_key('z', 0, 0), word_key('u', 't', 0), word_key('u', 't', 'c'), word_key('g', 'm', 't'): return .Zone, 0
-	case word_key('e', 'd', 't'): return .Zone, -4
-	case word_key('e', 's', 't'), word_key('c', 'd', 't'): return .Zone, -5
-	case word_key('c', 's', 't'), word_key('m', 'd', 't'): return .Zone, -6
-	case word_key('m', 's', 't'), word_key('p', 'd', 't'): return .Zone, -7
-	case word_key('p', 's', 't'): return .Zone, -8
-	}
-	return
+	known := known_words[key * WORD_HASH >> 26]
+	if known.key != key || (len(w) > 3 && known.kind != .Month) { return }
+	return known.kind, i32(known.value)
 }
 
 @(private="file")
@@ -549,6 +590,13 @@ parse_date_text :: proc "contextless" (vm: ^VM, s: []u8) -> f64 {
 	return time_clip(t)
 }
 
+@(private="file")
+is_printable :: #force_inline proc "contextless" (s: []u8) -> bool {
+	outside := false
+	for c in s { outside |= c - ' ' > 0x7f - ' ' }
+	return !outside
+}
+
 parse_date :: proc "contextless" (vm: ^VM, str: ^String) -> f64 {
 	v := str_view(vm, str)
 	if v.l1 != nil {
@@ -557,6 +605,7 @@ parse_date :: proc "contextless" (vm: ^VM, str: ^String) -> f64 {
 		if res == .Invalid { return F64_NAN }
 		if res == .Done { return time_clip(t) }
 	}
+	if v.l1 != nil && is_printable(v.l1[:v.len]) { return parse_date_text(vm, v.l1[:v.len]) }
 	small: [32]u64 = ---
 	buf := v.len <= size_of(small) ? raw_data(small[:]) : limb_scratch(v.len / 8 + 1)
 	defer if v.len > size_of(small) { limb_release(buf) }

@@ -604,6 +604,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		mark_shape_ids(h, sp, h.stack_base)
 		mark_guard_shapes(h, &vm.builtins.array_ctor_guard)
 		mark_guard_shapes(h, &vm.builtins.array_species_guard)
+		mark_guard_shapes(h, &vm.builtins.date)
 		mark_guard_shapes(h, &vm.builtins.promise.guard)
 		mark_guard_shapes(h, &vm.builtins.typed)
 		mark_guard_shapes(h, &vm.builtins.regexp.proto_shape)
