@@ -4,6 +4,7 @@ import { focused } from "./lang.mjs";
 import { patterns } from "./patterns.mjs";
 import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
+import { sites } from "./sites.mjs";
 import { arith, dates, json, numbers, regexp, strings } from "./values.mjs";
 
 export const PROFILES = {
@@ -28,6 +29,7 @@ export const PROFILES = {
   async,
   gc,
   syntax,
+  sites,
 };
 
 export function generate(profile, seed) {

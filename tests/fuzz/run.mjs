@@ -1,6 +1,6 @@
 #!/usr/bin/env -S node --expose-internals --no-warnings
-import { fork } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { fork, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -28,6 +28,8 @@ shrunk and written to build/fuzz/. When one of them sides with day instead, the 
       --max N          distinct failures to shrink per worker (default 6)
       --corpus         only the corpus
       --no-corpus      only generated programs
+      --coverage       run build/coverage/day (tools/coverage.py build) and report the opcodes and
+                       handler lines that no program reached
       --references     no day: report programs where neither quickjs-ng nor jsc backs node
       --disputed       print the disputed programs
       --emit           print the program for -p and -s and exit`;
@@ -46,6 +48,7 @@ const { values: opts, positionals } = parseArgs({
     max: { type: "string", default: "6" },
     corpus: { type: "boolean" },
     "no-corpus": { type: "boolean" },
+    coverage: { type: "boolean" },
     references: { type: "boolean" },
     disputed: { type: "boolean" },
     emit: { type: "boolean" },
@@ -68,7 +71,8 @@ if (opts.emit) {
   process.exit();
 }
 
-const days = (opts.day ?? [join(BUILD, "day-debug")]).map((p) => ({ command: [resolve(p)] }));
+if (opts.coverage) process.env.DAY_COVERAGE = join(BUILD, "coverage/seen");
+const days = (opts.day ?? [join(BUILD, opts.coverage ? "coverage/day" : "day-debug")]).map((p) => ({ command: [resolve(p)] }));
 const targets = opts.references ? [REFERENCES.ng] : days;
 for (const t of targets) if (!existsSync(t.command[0])) {
   console.error(`missing ${t.command[0]}`);
@@ -158,6 +162,7 @@ function worker(index) {
 if (opts.worker) worker(+opts.worker);
 else {
   mkdirSync(OUT, { recursive: true });
+  if (opts.coverage) rmSync(process.env.DAY_COVERAGE, { force: true });
   const seed = opts.seed ?? String(Math.floor(Date.now() / 1000) % 1e8);
   const total = {}, buckets = {};
   const started = Date.now();
@@ -204,6 +209,7 @@ else {
       if (total.failures) process.exitCode = 1;
       console.log(`${total.runs} programs in ${((Date.now() - started) / 1000).toFixed(1)}s, ${total.failures} failures, ${total.disputed} disputed by the references, ${total.skipped} skipped; seed ${seed}`);
       for (const [k, n] of Object.entries(buckets).sort((a, b) => b[1] - a[1])) console.log(`  ${n}x ${k}`);
+      if (opts.coverage) spawnSync("python3", [join(HERE, "../../tools/coverage.py"), "report"], { stdio: "inherit" });
     });
   };
   for (let i = 0; i < +opts.jobs; i++) start(i);
