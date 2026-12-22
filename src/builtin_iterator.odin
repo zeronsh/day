@@ -270,7 +270,7 @@ map_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, do
 	if done { return UNDEFINED, true, true }
 	i := it.index
 	it.index = i + 1
-	v, ok = call(vm, it.c, UNDEFINED, v, from_i64(i))
+	v, ok = call_pair(vm, it.c, v, from_i64(i))
 	if !ok { iterator_close(vm, it.a, true) }
 	return
 }
@@ -282,7 +282,7 @@ filter_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value,
 		if done { return UNDEFINED, true, true }
 		i := it.index
 		it.index = i + 1
-		keep, called := call(vm, it.c, UNDEFINED, v, from_i64(i))
+		keep, called := call_pair(vm, it.c, v, from_i64(i))
 		if !called { iterator_close(vm, it.a, true); return EXC, false, false }
 		if to_bool(keep) { return v, false, true }
 	}
@@ -322,7 +322,7 @@ flat_map_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Valu
 		if done { return UNDEFINED, true, true }
 		i := it.index
 		it.index = i + 1
-		mapped, called := call(vm, slots.bf[FLAT_FN], UNDEFINED, v, from_i64(i))
+		mapped, called := call_pair(vm, slots.bf[FLAT_FN], v, from_i64(i))
 		r: Iter_Record
 		if called { r, called = iterator_flattenable(vm, mapped, false) }
 		if !called { iterator_close(vm, it.a, true); return EXC, false, false }
@@ -588,11 +588,9 @@ iterator_to_array :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	iterator_receiver(vm, this) or_return
 	next := get(vm, this, vm.names.next) or_return
 	list := new_array(vm, 0)
-	for {
-		v, done := iter_step(vm, this, next) or_return
-		if done { return from_cell(list), true }
-		array_push(vm, list, v)
-	}
+	it := Iter{this, next, 0}
+	iter_append(vm, list, &it) or_return
+	return from_cell(list), true
 }
 
 iterator_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {

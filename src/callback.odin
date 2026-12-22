@@ -86,3 +86,27 @@ callback_pair :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback, a, b:
 	cb.frame[1], cb.frame[2] = a, b
 	return callback_run(vm, cb)
 }
+
+@(no_sanitize_address)
+call_pair :: #force_inline proc "contextless" (vm: ^VM, fn, a, b: Value) -> (Value, bool) {
+	o := as_object(fn)
+	f := vm.top[ENTRY_SLOTS:]
+	if o.kind != .Function || .Class_Ctor in o.flags || uintptr(f[3:]) > uintptr(vm.stack_limit) || native_stack_low(vm) { return call(vm, fn, UNDEFINED, a, b) }
+	code := (^Function)(o).code
+	n := int(code.nparams)
+	if uintptr(f[n + 1:]) > uintptr(vm.stack_limit) { return call(vm, fn, UNDEFINED, a, b) }
+	base, pc, top := vm.base, vm.pc, vm.top
+	f[F_LINK_BASE] = Value(uintptr(base))
+	f[F_LINK_PC] = Value(uintptr(pc))
+	f[F_OWNER] = EMPTY
+	f[F_CALLEE] = fn
+	f[F_RET] = Value(uintptr(&exit_code[1]))
+	f[F_BASE] = Value(uintptr(&f[F_CALLEE]))
+	f[-1] = Value(uintptr(code.k))
+	f[0], f[1], f[2] = UNDEFINED, a, b
+	for j in 3 ..= n { f[j] = UNDEFINED }
+	vm.argc = 2
+	v := next(0, code.ins, f, vm.disp, vm, code.k, TAG_INT, NOT_CELL, 0)
+	vm.base, vm.pc, vm.top = base, pc, top
+	return v, v != EXC
+}

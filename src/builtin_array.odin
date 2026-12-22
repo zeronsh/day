@@ -985,6 +985,10 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 		require_callable(vm, method) or_return
 		a, fresh := construct_for(vm, this, -1) or_return
 		it := iter_open_with(vm, items, method) or_return
+		if fresh && !mapping {
+			iter_append(vm, a, &it) or_return
+			return from_cell(a), true
+		}
 		for i := i64(0); ; i += 1 {
 			v, done := iter_next(vm, &it) or_return
 			if done {

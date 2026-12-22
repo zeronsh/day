@@ -111,11 +111,8 @@ typed_iterates_directly :: proc "contextless" (vm: ^VM, o: ^Object, method: Valu
 typed_collect :: proc "contextless" (vm: ^VM, source, method: Value) -> (list: ^Object, ok: bool) {
 	list = new_array(vm, 0)
 	it := iter_open_with(vm, source, method) or_return
-	for {
-		v, done := iter_next(vm, &it) or_return
-		if done { return list, true }
-		array_push(vm, list, v)
-	}
+	iter_append(vm, list, &it) or_return
+	return list, true
 }
 
 typed_from_object :: proc "contextless" (vm: ^VM, elem: Elem_Type, o: ^Object, proto: ^Object) -> (ta: ^Typed_Array, ok: bool) {

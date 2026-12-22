@@ -133,7 +133,62 @@ is_collection_iterator :: #force_inline proc "contextless" (vm: ^VM, iter, next:
 	return it.sub in COLLECTION_ITERATORS && vm.builtins.iter_methods[it.sub].next == next
 }
 
-op_iterate_collection :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+INDEXED_ITERATORS :: bit_set[Iterator_Kind]{.Array_Keys, .Array_Values, .Array_Entries, .String}
+
+op_iterate_builtin :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	s := r[ins_b(i):]
+	sub := (^Builtin_Iterator)(as_object(s[0])).sub
+	if vm.builtins.iter_methods[sub].next == s[1] {
+		if sub in COLLECTION_ITERATORS { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m, acc) }
+		if sub in INDEXED_ITERATORS { return #must_tail op_iterate_indexed(i, pc, r, d, vm, k, t, m, acc) }
+	}
+	if is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc)
+}
+
+op_iterate_indexed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	it := (^Builtin_Iterator)(as_object(r[ins_b(i)]))
+	at := u64(it.index)
+	v := EMPTY
+	if it.a != UNDEFINED {
+		o := as_object(it.a)
+		if it.sub == .String {
+			s := as_string(it.a)
+			f := str_flags(s)
+			if at < u64(s.len) && f & STR_ROPE == 0 {
+				p := str_payload(s)
+				if f & STR_SLICE != 0 { p = rawptr(uintptr(str_payload(str_slice_of(s).parent)) + uintptr(str_slice_of(s).start) << (f & STR_LATIN1 == 0 ? 1 : 0)) }
+				c := f & STR_LATIN1 != 0 ? u16(([^]u8)(p)[at]) : ([^]u16)(p)[at]
+				if c < 256 { v = from_cell(vm.atoms.chars[c]) }
+			}
+		} else {
+			if o.kind == .Array {
+				if is_dense(o) && at < u64(elem_hdr(o).len) { v = it.sub == .Array_Keys ? Value(t | at) : o.bf[at] }
+			} else if o.kind == .Typed_Array {
+				ta := (^Typed_Array)(o)
+				if !ta.tracking && at < u64(ta.len) && ta.get_elem < .BigInt64 { v = it.sub == .Array_Keys ? Value(t | at) : elem_load_num(ta.data[at << ta.shift:], ta.get_elem) }
+			}
+			if it.sub == .Array_Entries && v != EMPTY {
+				h := vm.interp.array_header
+				a := h == 0 ? nil : (^Object)(alloc_bump(vm, ARRAY_BF_OFFSET + 3 * size_of(Value)))
+				if a != nil {
+					(^u64)(a)^ = h
+					a.bf = ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
+					elem_hdr(a)^ = {2, 3}
+					a.bf[0], a.bf[1], a.bf[2] = Value(t | at), v, EMPTY
+					v = from_cell(a)
+				} else { v = EMPTY }
+			}
+		}
+	}
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
+	it.index = i64(at + 1)
+	r[ins_a(i)] = v
+	if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc)
+}
+
+op_iterate_collection :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	it := (^Builtin_Iterator)(as_object(r[ins_b(i)]))
 	if it.a != UNDEFINED {
 		c := (^Collection)(as_object(it.a))

@@ -176,9 +176,9 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 			}
 		}
 	}
+	if s[0] != EMPTY && is_kind(s[0], .Iterator) { return #must_tail op_iterate_builtin(i, pc, r, d, vm, k, t, m, acc) }
 	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m, acc) }
 	if s[0] != EMPTY && is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m, acc) }
-	if is_collection_iterator(vm, s[0], s[1]) { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m, acc) }
 	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc)
 }
 
@@ -193,7 +193,6 @@ iterate_abandon :: proc "contextless" (r: [^]Value, site: Ins) {
 	if ins_x(site) != 0 { r[ins_b(site)] = EMPTY }
 }
 
-@(private = "file")
 op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	s := r[ins_b(i):]
 	fn := (^Function)(uintptr(s[1]))
@@ -307,7 +306,74 @@ iter_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 	return true
 }
 
-iter_append :: #force_inline proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
+array_extend :: proc "contextless" (vm: ^VM, list: ^Object, vals: []Value) -> (ok: bool) {
+	at := int(elem_hdr(list).len)
+	n := at + len(vals)
+	if !is_dense(list) || n > DENSE_MAX {
+		for v in vals { array_append(vm, list, v == EMPTY ? UNDEFINED : v) or_return }
+		return true
+	}
+	elems_reserve(vm, list, n, at == 0)
+	intrinsics.mem_copy_non_overlapping(list.bf[at:], raw_data(vals), len(vals) * size_of(Value))
+	fill_holes(list.bf[at:n])
+	elem_hdr(list).len = u32(n)
+	barrier_cell(vm, list)
+	if !vm.heap.exhausted { return true }
+	throw_stack_overflow(vm)
+	return false
+}
+
+@(private = "file")
+iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_Iterator) -> (ok: bool) {
+	if it.a == UNDEFINED { return true }
+	at := it.index
+	#partial switch it.sub {
+	case .Array_Values:
+		o := as_object(it.a)
+		if o.kind == .Typed_Array {
+			ta := (^Typed_Array)(o)
+			typed_sync(vm, ta)
+			first, n := int(elem_hdr(list).len), ta.len - int(at)
+			if elem_is_big(ta.elem) || n <= 0 || first + n > DENSE_MAX || !is_dense(list) { return true }
+			elems_reserve(vm, list, first + n, first == 0)
+			elems_to_values(vm, list.bf[first:], ta.data[int(at) << ta.shift:], ta.elem, n)
+			elem_hdr(list).len = u32(first + n)
+			it.index = i64(ta.len)
+		} else if o.kind == .Array && is_dense(o) && !indexed_protos(vm) && at < i64(elem_hdr(o).len) {
+			it.index = i64(elem_hdr(o).len)
+			return array_extend(vm, list, o.bf[at:it.index])
+		}
+	case .Set_Values, .Map_Keys, .Map_Values:
+		c := (^Collection)(as_object(it.a))
+		if uintptr(it.b) != uintptr(c.table) { return true }
+		width := it.sub == .Set_Values ? 1 : 2
+		from := ([^]Value)(c.entries)
+		value := it.sub == .Map_Values ? 1 : 0
+		for ; it.index < i64(c.table.used); it.index += 1 {
+			e := from[int(it.index) * width:]
+			if e[0] != EMPTY { array_append(vm, list, e[value]) or_return }
+		}
+	case .String:
+		v := str_view(vm, as_string(it.a))
+		if v.l1 == nil { return true }
+		for ; it.index < i64(v.len); it.index += 1 { array_append(vm, list, from_cell(vm.atoms.chars[v.l1[it.index]])) or_return }
+	}
+	return true
+}
+
+iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
+	if it.next == EMPTY {
+		o := as_object(it.iter)
+		if it.index >= 0 && is_dense(o) && !indexed_protos(vm) {
+			n := int(elem_hdr(o).len)
+			from := it.index
+			it.index = -1
+			return from >= n || array_extend(vm, list, o.bf[from:n])
+		}
+	} else if is_kind(it.iter, .Iterator) {
+		known := (^Builtin_Iterator)(as_object(it.iter))
+		if vm.builtins.iter_methods[known.sub].next == it.next { iter_append_known(vm, list, known) or_return }
+	}
 	for {
 		v, done := iter_next(vm, it) or_return
 		if done { return true }
@@ -320,6 +386,7 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 	v := r[ins_b(i)]
 	if is_pristine_array(vm, v) && .Slow_Elements not_in as_object(v).flags {
 		from := as_object(v)
+		if !indexed_protos(vm) { return array_extend(vm, list, elements(from)) }
 		for j := 0; j < int(elem_hdr(from).len); j += 1 {
 			x := EMPTY
 			if .Slow_Elements not_in from.flags { x = from.bf[j] }
