@@ -70,7 +70,7 @@ Binding :: struct {
 
 Private_Name :: struct { name: string, kind: Prop_Kind, is_static: bool, key, method, getter, setter: ^Binding }
 
-Region :: struct { parent: ^Region, depth: int }
+Region :: struct { parent, jump: ^Region, depth: int }
 Loop :: struct { parent: ^Loop, start_tick: i32, hoist: List(^Binding) }
 Env_Kind :: enum u8 { Scope, With, Eval_Vars, Fn_Top, Class, Header }
 Creation :: struct { index: i32, b: ^Binding }
@@ -152,14 +152,17 @@ initialised :: proc(r: ^Resolver, b: ^Binding) {
 
 region_push :: proc(r: ^Resolver) -> ^Region {
 	old := r.fn.region
-	r.fn.region = new_clone(Region{old, old == nil ? 0 : old.depth + 1})
+	if old == nil { r.fn.region = new(Region); return nil }
+	jump, back := old, old.jump
+	if back != nil && back.jump != nil && old.depth - back.depth == back.depth - back.jump.depth { jump = back.jump }
+	r.fn.region = new_clone(Region{old, jump, old.depth + 1})
 	return old
 }
 
 region_contains :: proc(outer, inner: ^Region) -> bool {
 	if outer == nil { return false }
 	x := inner
-	for x != nil && x.depth > outer.depth { x = x.parent }
+	for x != nil && x.depth > outer.depth { x = x.jump.depth >= outer.depth ? x.jump : x.parent }
 	return x == outer
 }
 

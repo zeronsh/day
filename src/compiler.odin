@@ -782,7 +782,7 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 	emit(g, .SetUp, upval_of(g, b), src, c, x)
 }
 
-MAX_FOLDED_DEPTH :: 200
+MAX_FOLDED_DEPTH :: 64
 
 const_number :: proc(e: Expr, depth := 0) -> (v: f64, ok: bool) {
 	if depth > MAX_FOLDED_DEPTH { return }

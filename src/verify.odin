@@ -17,6 +17,7 @@ when VERIFY {
 @(private = "file") PLAIN :: Reg_Kinds{.Value, .Leftover, .Open_Iter}
 @(private = "file") MAYBE_EMPTY :: Reg_Kinds{.Value, .Empty, .Empty_On_Error, .Empty_On_Exit, .Leftover, .Open_Iter}
 @(private = "file") VERIFY_BUDGET :: 64 << 20
+@(private = "file") VERIFY_WORK :: 128 << 20
 
 @(private = "file")
 Block :: struct { start, end, handler: int, reached, queued: bool, state: []Reg_Kinds }
@@ -30,7 +31,7 @@ Verifier :: struct {
 	starts: []bool,
 	block_at: []i32,
 	blocks: [dynamic]Block,
-	work: [dynamic]int,
+	queued: int,
 	state: []Reg_Kinds,
 	handler_state: []Reg_Kinds,
 	handler_live: int,
@@ -232,7 +233,7 @@ step :: proc(v: ^Verifier, at: int) {
 	case .NewBox: use(v, b, MAYBE_EMPTY); def(v, a, {.Box})
 	case .GetBox:
 		use(v, b, {.Box})
-		if x != 0 { name_constant(v, c) }
+		if x != 0 { constant(v, c) }
 		def(v, a, {.Value})
 	case .SetBox:
 		use(v, a, {.Box})
@@ -398,7 +399,7 @@ arrive :: proc(v: ^Verifier, to: int, from: []Reg_Kinds, live := max(int)) {
 		grown = true
 	}
 	b.reached = true
-	if grown && !b.queued { b.queued = true; append(&v.work, j) }
+	if grown && !b.queued { b.queued = true; v.queued += 1 }
 }
 
 verify_code :: proc(g: ^Gen, code: ^Code) {
@@ -451,9 +452,8 @@ verify_code :: proc(g: ^Gen, code: ^Code) {
 			v.blocks[len(v.blocks) - 1].end = at + 1 + op_words(ins_op(code.ins[at]))
 		}
 		nregs := int(code.nregs)
-		if len(v.blocks) * nregs > VERIFY_BUDGET {
-			for at := 0; at < n; at += 1 + op_words(ins_op(code.ins[at])) { step(&v, at) }
-		} else {
+		given_up := len(v.blocks) * nregs > VERIFY_BUDGET
+		if !given_up {
 			states := make([]Reg_Kinds, len(v.blocks) * nregs)
 			for &b, j in v.blocks { b.state = states[j * nregs:][:nregs] }
 			entry := make([]Reg_Kinds, nregs)
@@ -462,9 +462,13 @@ verify_code :: proc(g: ^Gen, code: ^Code) {
 			current := make([]Reg_Kinds, nregs)
 			v.handler_state = make([]Reg_Kinds, nregs)
 			arrive(&v, 0, entry)
-			for len(v.work) != 0 {
-				b := &v.blocks[pop(&v.work)]
+			for spent, next := 0, 0; v.queued != 0; next = next + 1 < len(v.blocks) ? next + 1 : 0 {
+				b := &v.blocks[next]
+				if !b.queued { continue }
 				b.queued = false
+				v.queued -= 1
+				spent += nregs
+				if spent > VERIFY_WORK { given_up = true; break }
 				copy(current, b.state)
 				v.state = current
 				v.handler_live = 0
@@ -501,6 +505,10 @@ verify_code :: proc(g: ^Gen, code: ^Code) {
 				if ins_op(i) == .UsingStep { forget(current, ON_ERROR) }
 				if falls { arrive(&v, at, current) }
 			}
+		}
+		if given_up {
+			v.state, v.handler_live = nil, 0
+			for at := 0; at < n; at += 1 + op_words(ins_op(code.ins[at])) { step(&v, at) }
 		}
 		g.r.verify.upvals[code] = v.upvals
 	}
