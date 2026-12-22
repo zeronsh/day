@@ -135,6 +135,8 @@ Op :: enum u8 {
 	GetGlobalBox, SetGlobalBox,
 	GetModBox, SetModBox,
 	IterResult,
+	GetElemI8, GetElemU8, GetElemI16, GetElemU16, GetElemI32, GetElemU32, GetElemF16, GetElemF32, GetElemF64,
+	SetElemU8, SetElemU8C, SetElemU16, SetElemU32, SetElemF16, SetElemF32, SetElemF64,
 	Q_LAST,
 }
 

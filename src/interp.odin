@@ -570,6 +570,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.GetElemI] = op_get_elem_i
 	d[Op.SetElem] = set_elem(false)
 	d[Op.SetElemI] = set_elem(true)
+	register_typed_ops(d)
 	d[Op.NewObject] = op_new_object
 	d[Op.NewObjectLit] = op_new_object_lit
 	d[Op.NewArray] = slow(op_new_array, 0)

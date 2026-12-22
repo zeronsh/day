@@ -215,7 +215,10 @@ op_get_elem_i :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	v := r[ins_b(i)]
 	if u64(v) & m != 0 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
 	o := as_object(v)
-	if !header_is(header(o), .Array) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	if !header_is(header(o), .Array) {
+		if o.kind == .Typed_Array { return #must_tail op_get_elem_typed(i, pc, r, d, vm, k, t, m) }
+		return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m)
+	}
 	bf := o.bf
 	n := u32(ins_c(i))
 	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
@@ -230,12 +233,7 @@ op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	o := as_object(v)
 	if u64(x) >= t {
 		n := int(u32(x))
-		if o.kind == .Typed_Array {
-			ta := (^Typed_Array)(o)
-			if n >= ta.len || elem_is_big(ta.elem) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
-			r[ins_a(i)] = elem_load_num(ta.data[n << ta.shift:], ta.elem)
-			return #must_tail next(i, pc, r, d, vm, k, t, m)
-		}
+		if o.kind == .Typed_Array { return #must_tail op_get_elem_typed(i, pc, r, d, vm, k, t, m) }
 		if o.kind == .String {
 			s := (^String)(o)
 			f := str_flags(s)
@@ -282,7 +280,10 @@ set_elem :: proc($IMMEDIATE: bool) -> Op_Handler {
 		h := header(o)
 		when IMMEDIATE {
 			n := u32(ins_b(i))
-			if !header_is(h, .Array) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
+			if !header_is(h, .Array) {
+				if o.kind == .Typed_Array { return #must_tail op_set_elem_typed(i, pc, r, d, vm, k, t, m) }
+				return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m)
+			}
 		} else {
 			x := r[ins_b(i)]
 			n := u32(x)
@@ -311,35 +312,8 @@ op_set_elem_append :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 op_set_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	o := as_object(r[ins_a(i)])
 	x, v := r[ins_b(i)], r[ins_c(i)]
-	if u64(x) >= t && o.kind == .Typed_Array && u64(v) & t != 0 {
-		n := int(u32(x))
-		ta := (^Typed_Array)(o)
-		if n < ta.len && !elem_is_big(ta.elem) {
-			p := ta.data[n << ta.shift:]
-			if u64(v) >= t {
-				w := i32(u32(v))
-				#partial switch ta.elem {
-				case .Int8, .Uint8:
-					p[0] = u8(w)
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
-				case .Int16, .Uint16:
-					(^u16)(p)^ = u16(w)
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
-				case .Int32, .Uint32:
-					(^i32)(p)^ = w
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
-				}
-			}
-			f := num(v, t)
-			#partial switch ta.elem {
-			case .Float64:
-				(^f64)(p)^ = f
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
-			case .Float32:
-				(^f32)(p)^ = f32(f)
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
-			}
-		}
+	if u64(x) >= t && o.kind == .Typed_Array {
+		return #must_tail op_set_elem_typed(i, pc, r, d, vm, k, t, m)
 	} else if u64(x) >= t && o.kind >= .Object && .Slow_Elements not_in o.flags {
 		n := u32(x)
 		if n < elem_hdr(o).len && o.bf[n] != EMPTY {
