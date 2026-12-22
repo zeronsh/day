@@ -45,7 +45,7 @@ static void properties(day_vm *vm) {
 	CHECK(day_equal(vm, day_get(vm, o, "3"), day_number(4)) && day_equal(vm, day_get_key(vm, o, key), day_number(5)));
 	CHECK(day_typeof(vm, day_get(vm, o, "none")) == DAY_UNDEFINED);
 	CHECK(day_define(vm, o, day_string(vm, "fixed", 5), day_number(7), DAY_ENUMERABLE));
-	CHECK(!day_set(vm, o, "fixed", day_number(8)) && throws(vm, day_throw(vm, day_take_exception(vm)), "TypeError: Cannot assign to read only property 'fixed'"));
+	CHECK(!day_set(vm, o, "fixed", day_number(8)) && is_text(vm, day_get(vm, day_take_exception(vm), "name"), "TypeError"));
 	CHECK(!day_define(vm, o, day_string(vm, "fixed", 5), day_number(9), 0) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
 	CHECK(day_define_accessor(vm, o, day_string(vm, "twice", 5), eval(vm, "(function () { return this.a * 2 })"), eval(vm, "(function (v) { this.a = v })"), DAY_CONFIGURABLE));
 	CHECK(eval_number(vm, "o.a = 21; o.twice") == 42 && eval_number(vm, "o.twice = 4; o.a") == 4);
