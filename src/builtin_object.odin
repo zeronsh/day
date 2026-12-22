@@ -196,7 +196,44 @@ object_get_own_property_symbols :: proc "contextless" (vm: ^VM, this: Value, arg
 
 Enumerate_Mode :: enum u8 { Keys, Values, Entries }
 
+plain_entries :: proc "contextless" (vm: ^VM, o: ^Object) -> (entries: []Prop_Entry, plain: bool) {
+	if o.kind != .Object || .Exotic in o.flags { return }
+	if .Slow_Elements in o.flags && elem_hdr(o)^ != {} { return }
+	s := obj_shape(vm, o)
+	if s.count == 0 { return nil, true }
+	entries = table_entries(s.table)[:s.count]
+	for e in entries { if .Accessor in e.attrs { return } }
+	return entries, true
+}
+
+enumerable_name :: #force_inline proc "contextless" (e: Prop_Entry) -> bool { return .Enumerable in e.attrs && e.key != 0 && !key_is_symbol(e.key) }
+
+@(private="file")
+enumerate_item :: #force_inline proc "contextless" (vm: ^VM, out: ^Object, key, v: Value, mode: Enumerate_Mode) {
+	switch mode {
+	case .Keys:    array_push(vm, out, key)
+	case .Values:  array_push(vm, out, v)
+	case .Entries: array_push(vm, out, from_cell(new_array_from(vm, {key, v})))
+	}
+}
+
+@(private="file")
+enumerate_plain :: proc "contextless" (vm: ^VM, o: ^Object, entries: []Prop_Entry, mode: Enumerate_Mode) -> ^Object {
+	n := elem_hdr(o).len
+	out := new_array(vm, 0, n + u32(len(entries)))
+	for i in 0 ..< n {
+		v := o.bf[i]
+		if v == EMPTY { continue }
+		enumerate_item(vm, out, mode == .Values ? EMPTY : key_to_value(vm, key_from_index(i)), v, mode)
+	}
+	for e in entries {
+		if enumerable_name(e) { enumerate_item(vm, out, from_cell(rawptr(uintptr(e.key))), slot_ptr(o, int(e.slot))^, mode) }
+	}
+	return out
+}
+
 enumerable_own :: proc "contextless" (vm: ^VM, o: ^Object, mode: Enumerate_Mode) -> (out: ^Object, ok: bool) {
+	if entries, plain := plain_entries(vm, o); plain { return enumerate_plain(vm, o, entries, mode), true }
 	keys := own_keys(vm, o, .Strings) or_return
 	n := elem_hdr(keys).len
 	out = new_array(vm, 0, n)
@@ -231,12 +268,51 @@ object_entries :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	return from_cell(out), true
 }
 
+@(private="file")
+sets_plainly :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (own: ^Value, plain: bool) {
+	p, attrs, found := slot_find(vm, o, key)
+	if found { return p, .Writable in attrs && .Accessor not_in attrs }
+	for proto := obj_proto(vm, o); proto != nil; proto = obj_proto(vm, proto) {
+		if proto.kind == .Object && .Exotic not_in proto.flags {
+			_, inherited, present := slot_find(vm, proto, key)
+			if !present { continue }
+			return nil, .Writable in inherited && .Accessor not_in inherited
+		}
+		return nil, false
+	}
+	return nil, true
+}
+
+@(private="file")
+assign_plain :: proc "contextless" (vm: ^VM, to, from: ^Object) -> bool {
+	entries := plain_entries(vm, from) or_return
+	if to == from || to.kind != .Object || .Non_Extensible in to.flags || .Exotic in to.flags || elem_hdr(from).len != 0 { return false }
+	for e in entries {
+		if e.key == 0 || .Enumerable not_in e.attrs || key_is_private(e.key) { continue }
+		if key_is_symbol(e.key) { return false }
+		_, plain := sets_plainly(vm, to, e.key)
+		if !plain { return false }
+	}
+	for e in entries {
+		if e.key == 0 || .Enumerable not_in e.attrs || key_is_symbol(e.key) { continue }
+		v := slot_ptr(from, int(e.slot))^
+		if p, _, found := slot_find(vm, to, e.key); found {
+			p^ = v
+			barrier(vm, to, v)
+		} else {
+			slot_add(vm, to, e.key, v, ATTR_DEFAULT)
+		}
+	}
+	return true
+}
+
 object_assign :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	to := to_object(vm, arg(args, argc, 0)) or_return
 	target := from_cell(to)
 	for i in 1 ..< argc {
 		if is_nullish(args[i]) { continue }
 		from := to_object(vm, args[i]) or_return
+		if assign_plain(vm, to, from) { continue }
 		keys := own_keys(vm, from, .All) or_return
 		for j in 0 ..< int(elem_hdr(keys).len) {
 			key := to_key(vm, keys.bf[j]) or_return
@@ -251,6 +327,7 @@ object_assign :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 }
 
 set_integrity :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> (done: bool, ok: bool) {
+	if set_integrity_ordinary(vm, o, frozen) { return true, true }
 	prevented := prevent_extensions(vm, o) or_return
 	if !prevented { return false, true }
 	keys := own_keys(vm, o, .All) or_return

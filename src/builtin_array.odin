@@ -25,6 +25,7 @@ guard_holds :: #force_inline proc "contextless" (g: ^Slot_Guard) -> bool {
 is_dense :: #force_inline proc "contextless" (o: ^Object) -> bool { return .Slow_Elements not_in o.flags }
 
 prototypes_have_no_elements :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	if !indexed_protos(vm) { return true }
 	for p := obj_proto(vm, o); p != nil; p = obj_proto(vm, p) {
 		if .Slow_Elements in p.flags || elem_hdr(p).len != 0 { return false }
 	}
