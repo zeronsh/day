@@ -170,7 +170,8 @@ heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
 heap_grow :: #force_no_inline proc "contextless" (h: ^Heap, need: u32) -> bool {
 	if need > h.max_blocks { return false }
 	if need <= h.mapped { return true }
-	return heap_extend(h, clamp(need, h.mapped * 2, h.max_blocks)) || heap_extend(h, (need + 511) &~ 511)
+	least := min((need + 511) &~ 511, h.max_blocks)
+	return heap_extend(h, clamp(least, h.mapped * 2, h.max_blocks)) || heap_extend(h, least)
 }
 
 @(private = "file") heap_slot: u64
