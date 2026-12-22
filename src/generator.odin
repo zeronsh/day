@@ -384,7 +384,7 @@ settle_delegate :: proc "contextless" (vm: ^VM, r: [^]Value, v: Value, thrown: b
 
 @(private="file")
 op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	if !is_resumed_inline(r) { return #must_tail op_yield_leave(i, pc, r, d, vm, k, t, m, acc) }
+	if !is_resumed_inline(r) { return #must_tail op_yield_collect(i, pc, r, d, vm, k, t, m, acc) }
 	g := (^Generator)(uintptr(r[F_OWNER]))
 	caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
 	back := ([^]Ins)(uintptr(r[F_LINK_PC]))
@@ -436,6 +436,44 @@ op_yield_result :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 	release_root(r)
 	caller[ins_a(back[-1])] = from_cell(o)
 	return #must_tail next(i, back[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
+}
+
+@(private="file")
+op_yield_collect :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	g := (^Generator)(uintptr(r[F_OWNER]))
+	list := (^Object)(g.owner)
+	if g.kind != .Generator || list == nil || ins_x(i) != 0 { return #must_tail op_yield_leave(i, pc, r, d, vm, k, t, m, acc) }
+	h := elem_hdr(list)
+	n := h.len
+	if i32(n) >= i32(h.cap) { return #must_tail op_yield_collect_slow(i, pc, r, d, vm, k, t, m, acc) }
+	list.bf[n] = r[ins_b(i)]
+	h.len = n + 1
+	r[ins_a(i)] = UNDEFINED
+	if intrinsics.expect(list.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(list)), pc, r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
+@(private="file")
+op_yield_collect_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	sync(vm, pc, r)
+	array_push(vm, (^Object)((^Generator)(uintptr(r[F_OWNER])).owner), r[ins_b(i)])
+	r[ins_a(i)] = UNDEFINED
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+}
+
+gen_collect :: proc "contextless" (vm: ^VM, g: ^Generator, list: ^Object) -> (ok: bool) {
+	outer := g.owner
+	for {
+		g.owner = list
+		barrier_cell(vm, g)
+		v, done, stepped := gen_iter_step(vm, g)
+		g.owner = outer
+		barrier_cell(vm, g)
+		if !stepped { return false }
+		if done { return true }
+		array_append(vm, list, v) or_return
+	}
 }
 
 @(private="file")

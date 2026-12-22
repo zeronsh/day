@@ -398,7 +398,7 @@ iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bo
 	} else if is_kind(it.iter, .Iterator) {
 		known := (^Builtin_Iterator)(as_object(it.iter))
 		if vm.builtins.iter_methods[known.sub].next == it.next { iter_append_known(vm, list, known) or_return }
-	}
+	} else if is_kind(it.iter, .Generator) && it.next == vm.builtins.generator_next { return gen_collect(vm, (^Generator)(as_object(it.iter)), list) }
 	for {
 		v, done := iter_next(vm, it) or_return
 		if done { return true }
