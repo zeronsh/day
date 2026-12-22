@@ -18,7 +18,7 @@ Tier_Code :: struct {
 	stale:   bool,
 }
 Tier_State :: struct { base, data, text, end, generic, resumed: uintptr, bail: int, random: u64 }
-Tier_Options :: struct { ready, off, start, loops, stats, stream: bool, after: u32, bail: int }
+Tier_Options :: struct { ready, off, start, loops, stats, stream, hide, blind: bool, after: u32, bail: int }
 
 TIER_RETURN :: Ins(Op.LoopHint) | 0xa5 << 8 | 0xffff << 16
 TIER_DATA :: uintptr(32 << 20)
@@ -52,7 +52,7 @@ tier_number :: proc "contextless" (name: cstring, otherwise: int) -> int {
 tier_setup :: proc "contextless" () {
 	if !tier_options.ready {
 		mode := tier_number("DAY_TIER", 3)
-		tier_options = {ready = true, off = mode == 0, start = mode & 1 != 0, loops = mode & 2 != 0, stats = tier_number("DAY_TIER_STATS", 0) != 0, stream = tier_number("DAY_TIER_STREAM", 0) != 0, after = u32(tier_number("DAY_TIER_AFTER", 2)), bail = tier_number("DAY_TIER_BAIL", 0)}
+		tier_options = {ready = true, off = mode == 0, start = mode & 1 != 0, loops = mode & 2 != 0, stats = tier_number("DAY_TIER_STATS", 0) != 0, stream = tier_number("DAY_TIER_STREAM", 0) != 0, hide = tier_number("DAY_TIER_HIDE", 0) != 0, blind = tier_number("DAY_TIER_HIDE", 0) == 2, after = u32(tier_number("DAY_TIER_AFTER", 2)), bail = tier_number("DAY_TIER_BAIL", 0)}
 		for &h in tier_steps { h = op_tier_step }
 	}
 }
@@ -181,6 +181,15 @@ tier_missed :: #force_inline proc "contextless" (vm: ^VM, code: ^Code) {
 	tc := code.tier
 	tc.misses += 1
 	if tc.misses > TIER_MISSES << uint(tc.lost) && tc.lost < 5 { tc.stale = true }
+}
+
+tier_collections: int
+tier_collect :: #force_no_inline proc "c" (vm: ^VM, r: [^]Value, pc: [^]Ins) {
+	sync(vm, pc, r)
+	tier_collections += 1
+	if tier_collections % 7 != 0 || tier_collections > 7000 && tier_collections % 9973 != 0 { return }
+	gc_collect(vm, tier_collections % 21 == 0)
+	for n := 16; n <= 128; n += 16 { for _ in 0 ..< 40 { c := alloc(vm, n, .Bytes); for w in 1 ..< n / 8 { ([^]u64)(c)[w] = 0xeeee_eeee_eeee_eeee } } }
 }
 
 tier_warm :: #force_no_inline proc "contextless" (vm: ^VM, code: ^Code) -> bool {
@@ -726,7 +735,27 @@ tier_fast :: proc(a: ^Asm, i: Ins, at: int, back: ^Tier_Return) -> (done, falls:
 	constant :: proc(a: ^Asm, reg: int, v: Value) { mov_imm(a, reg, u64(v)) }
 	#partial switch op {
 	case .Nop:
-	case .Mov: get_reg(a, RAX, B); put_reg(a, RAX, A)
+	case .Mov:
+		get_reg(a, RAX, B)
+		if tier_options.hide {
+			x_mov(a, RBX, RAX)
+			store_imm(a, R14, reg_at(B), i32(UNDEFINED))
+			if tier_options.blind { x_emit(a, 0x48, 0xf7, 0xd3, 0x31, 0xc0) }
+			x_mov(a, R12, RDI)
+			x_mov(a, R13, RSI)
+			x_mov(a, RSI, R14)
+			mov_imm(a, RDX, u64(uintptr(a.code.ins[at + 1:])))
+			mov_imm(a, RAX, u64(uintptr(rawptr(tier_collect))))
+			x_emit(a, 0x48, 0x83, 0xec, 0x08, 0xff, 0xd0, 0x48, 0x83, 0xc4, 0x08)
+			x_mov(a, RDI, R12)
+			x_mov(a, RSI, R13)
+			mov_imm(a, RDX, TAG_INT)
+			mov_imm(a, RCX, NOT_CELL)
+			if tier_options.blind { x_emit(a, 0x48, 0xf7, 0xd3) }
+			put_reg(a, RBX, B)
+			x_mov(a, RAX, RBX)
+		}
+		put_reg(a, RAX, A)
 	case .LoadK: x_load(a, RAX, RSI, int(u64(i) >> 32) * 8); put_reg(a, RAX, A)
 	case .LoadInt: constant(a, RAX, Value(TAG_INT | u64(i) >> 32)); put_reg(a, RAX, A)
 	case .LoadPrim: store_imm(a, R14, reg_at(A), i32(B))
