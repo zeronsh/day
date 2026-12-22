@@ -636,7 +636,7 @@ import "core:strings"
 			name := p_module_name(p) or_return
 			p_add_export(p, &specs, {local = "*", exported = name, pos = name_pos, star = true}) or_return
 		} else {
-			append(&specs, Export_Spec{local = "*", pos = at, star = true})
+			append(&specs, Export_Spec{pos = at, star = true})
 		}
 		p_expect_word(p, .From) or_return
 		s.has_from = true

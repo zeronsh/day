@@ -19,7 +19,7 @@ Module_Info :: struct {
 
 BOX_CONST :: u8(1)
 NAMESPACE_IMPORT :: Key(0)
-DEFAULT_BINDING :: "*default*"
+DEFAULT_BINDING :: DEFAULT_EXPORT_NAME
 
 new_box :: proc "contextless" (vm: ^VM, v: Value) -> ^Box {
 	b := (^Box)(alloc(vm, size_of(Box), .Box))
@@ -93,46 +93,25 @@ NO_IMPORT_POS :: max(Pos)
 	return string(out)
 }
 
-@(private = "file") Scan :: struct { vm: ^VM, info: ^Module_Info }
-
 @(private = "file") add_export :: proc(info: ^Module_Info, e: Module_Export) {
-	if e.kind != .Star {
-		if e.name in info.exported { return }
-		info.exported[e.name] = len(info.exports)
-	}
+	if e.kind != .Star { info.exported[e.name] = len(info.exports) }
 	append(&info.exports, e)
 }
 
-@(private = "file") add_local :: proc(s: ^Scan, local, exported: string, pos: Pos, initial := EMPTY) {
-	info := s.info
-	name := module_key(s.vm, exported)
-	slot := module_slot(s.vm, info, local, initial)
+@(private = "file") add_local :: proc(vm: ^VM, info: ^Module_Info, spec: Export_Spec, initial: Value) {
+	slot := module_slot(vm, info, spec.local, initial)
+	e := Module_Export{kind = .Local, name = module_key(vm, spec.exported), slot = slot, pos = spec.pos}
 	if slot < len(info.imports) && info.imports[slot].name != NAMESPACE_IMPORT {
 		i := info.imports[slot]
-		add_export(info, {kind = .Indirect, name = name, import_name = i.name, request = i.request, pos = pos})
-	} else {
-		add_export(info, {kind = .Local, name = name, slot = slot, pos = pos})
+		e.kind, e.import_name, e.request = .Indirect, i.name, i.request
 	}
-}
-
-@(private = "file") add_pattern :: proc(s: ^Scan, p: Pattern, initial: Value) {
-	switch t in p {
-	case Expr:
-		if id, ok := t.(^E_Ident); ok { add_local(s, id.name, id.name, id.pos, initial) }
-	case ^P_Array:
-		for e in t.elems { if x, ok := e.?; ok { add_pattern(s, x.target, initial) } }
-		add_pattern(s, t.rest, initial)
-	case ^P_Object:
-		for x in t.props { add_pattern(s, x.value.target, initial) }
-		add_pattern(s, t.rest, initial)
-	}
+	add_export(info, e)
 }
 
 module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 	persistent := vm.ctx.allocator
 	info := new(Module_Info, persistent)
 	context.allocator = persistent
-	s := Scan{vm, info}
 	vars: map[string]bool
 	defer delete(vars)
 	for d in fn.body_scope.decls { if d.kind == .Var { vars[d.name] = true } }
@@ -161,32 +140,20 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 	}
 	for stmt in fn.body {
 		x := stmt.(^S_Export) or_continue
-		if x.has_from {
-			request := add_request(info, x.from, x.attrs, x.pos)
-			for spec in x.specs {
-				e := Module_Export{request = request, pos = spec.pos}
-				switch {
-				case spec.star && spec.exported == "": e.kind = .Star
-				case spec.star: e.kind, e.name = .Namespace, module_key(vm, spec.exported)
-				case: e.kind, e.name, e.import_name = .Indirect, module_key(vm, spec.exported), module_key(vm, spec.local)
-				}
-				add_export(info, e)
-			}
+		if !x.has_from {
+			for spec in x.specs { add_local(vm, info, spec, spec.local in vars ? UNDEFINED : EMPTY) }
 			continue
 		}
-		local := DEFAULT_BINDING
-		#partial switch d in x.decl {
-		case ^S_Var:
-			for decl in d.decls { add_pattern(&s, decl.target, d.kind == .Var ? UNDEFINED : EMPTY) }
-		case ^S_Func:
-			if d.fn.name != "" { local = d.fn.name }
-			if !x.is_default { add_local(&s, local, local, d.pos) }
-		case ^S_Class:
-			if d.class.name != "" { local = d.class.name }
-			if !x.is_default { add_local(&s, local, local, d.pos) }
+		request := add_request(info, x.from, x.attrs, x.pos)
+		for spec in x.specs {
+			e := Module_Export{request = request, pos = spec.pos}
+			switch {
+			case spec.star && spec.local == "": e.kind = .Star
+			case spec.star: e.kind, e.name = .Namespace, module_key(vm, spec.exported)
+			case: e.kind, e.name, e.import_name = .Indirect, module_key(vm, spec.exported), module_key(vm, spec.local)
+			}
+			add_export(info, e)
 		}
-		if x.is_default { add_local(&s, local, "default", x.pos) }
-		for spec in x.specs { add_local(&s, spec.local, spec.exported, spec.pos, spec.local in vars ? UNDEFINED : EMPTY) }
 	}
 	return info
 }
