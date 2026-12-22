@@ -222,7 +222,10 @@ set_shape :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) {
 
 slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: Prop_Attrs) {
 	s := obj_shape(vm, o)
-	if s.sflags & {.Dictionary, .Cached} == {.Dictionary} && s.table.n < s.table.cap && s.table.shape == 0 {
+	next: ^Shape
+	if .Dictionary not_in s.sflags {
+		if !(vm.shapes.booting && s.count >= BOOT_SHARED_MAX) { next = shape_extend(vm, s, key, attrs) }
+	} else if .Cached not_in s.sflags && s.table.n < s.table.cap && s.table.shape == 0 {
 		slot := s.slots
 		if want := ool_cap_for(s, slot + 1); want != ool_cap_for(s, slot) { storage_grow(vm, o, want, elem_hdr(o).cap & SPARSE_CAP != 0 ? 1 : int(elem_hdr(o).cap)) }
 		dictionary_add(vm, s, key, attrs)
@@ -231,8 +234,6 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		barrier(vm, o, v)
 		return
 	}
-	next: ^Shape
-	if .Dictionary not_in s.sflags && !(vm.shapes.booting && s.count >= BOOT_SHARED_MAX) { next = shape_extend(vm, s, key, attrs) }
 	if next == nil {
 		s = shape_to_dictionary(vm, s)
 		set_shape(vm, o, s)

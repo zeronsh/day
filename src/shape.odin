@@ -131,14 +131,15 @@ shape_new :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_cap
 }
 
 @(private = "file")
-root_hash :: #force_inline proc "contextless" (proto: ^Object, kind: Kind, cap: u8) -> u64 {
-	return ((u64(uintptr(proto)) >> 4) ~ u64(kind) << 40 ~ u64(cap) << 48) * 0x9E37_79B9_7F4A_7C15 >> 32
+root_hash :: #force_inline proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, cap: u8) -> u64 {
+	at := (u64(uintptr(proto)) - u64(vm.heap.base)) >> 4
+	return (at ~ u64(kind) << 32 ~ u64(cap) << 40) * 0x9E37_79B9_7F4A_7C15 >> 40
 }
 
 shape_root :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_cap: u8) -> ^Shape {
 	st := &vm.shapes
 	mask := u64(len(st.roots) - 1)
-	i := root_hash(proto, kind, inline_cap) & mask
+	i := root_hash(vm, proto, kind, inline_cap) & mask
 	for st.roots[i].shape != nil {
 		s := st.roots[i].shape
 		if s.proto == proto && s.for_kind == kind && s.aux == inline_cap { return s }
@@ -147,14 +148,15 @@ shape_root :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_ca
 	s := shape_new(vm, proto, kind, inline_cap, {})
 	note_proto(vm, proto)
 	if (st.n_roots + 1) * 2 > len(st.roots) { roots_rebuild(vm, len(st.roots) * 2, false) }
-	root_insert(st, s)
+	root_insert(vm, s)
 	return s
 }
 
 @(private = "file")
-root_insert :: #force_inline proc "contextless" (st: ^Shape_State, s: ^Shape) {
+root_insert :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) {
+	st := &vm.shapes
 	mask := u64(len(st.roots) - 1)
-	i := root_hash(s.proto, s.for_kind, s.aux) & mask
+	i := root_hash(vm, s.proto, s.for_kind, s.aux) & mask
 	for st.roots[i].shape != nil { i = (i + 1) & mask }
 	st.roots[i] = {s.proto, s}
 	st.n_roots += 1
@@ -166,7 +168,7 @@ roots_rebuild :: proc "contextless" (vm: ^VM, size: int, only_live: bool) {
 	old := vm.shapes.roots
 	vm.shapes.roots = make([]Shape_Root, size)
 	vm.shapes.n_roots = 0
-	for r in old { if r.shape != nil && (!only_live || gc_is_marked(vm, r.shape)) { root_insert(&vm.shapes, r.shape) } }
+	for r in old { if r.shape != nil && (!only_live || gc_is_marked(vm, r.shape)) { root_insert(vm, r.shape) } }
 	delete(old)
 }
 
