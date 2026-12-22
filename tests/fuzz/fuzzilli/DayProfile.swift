@@ -10,7 +10,7 @@ let dayProfile = Profile(
     processArgsReference: nil,
     processEnv: [:],
     maxExecsBeforeRespawn: 5000,
-    timeout: Timeout.value(400),
+    timeout: Timeout.value(1000),
     codePrefix: "",
     codeSuffix: "",
     ecmaVersion: ECMAScriptVersion.es6,

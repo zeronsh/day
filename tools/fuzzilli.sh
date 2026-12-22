@@ -86,6 +86,11 @@ seeds() {
 run() {
   variant=$1; jobs=$2; minutes=$3; shift 3
   storage=$work/out-$variant
+  if [ -d "$storage/old_corpus" ]; then
+    mkdir -p "$storage/corpus"
+    find "$storage/old_corpus" -type f -exec mv -n -t "$storage/corpus" {} +
+    rm -r "$storage/old_corpus"
+  fi
   if [ -d "$storage/corpus" ]; then set -- --resume "$@"; else
     [ -d "$work/seeds" ] || seeds
     set -- --importCorpus="$work/seeds" --corpusImportMode=unminimized "$@"

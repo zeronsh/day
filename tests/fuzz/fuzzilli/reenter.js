@@ -73,6 +73,8 @@ void function () {
     () => { Array.prototype[random(6)] = value(); }, () => { delete Array.prototype[random(6)]; },
     () => { const junk = []; for (let i = 0; i < 400; i++) junk.push({ i }, [i], "s" + i, i + 0.5); return junk.length; },
     () => step(), () => step(),
+    () => define(Error, "prepareStackTrace", { value(error, sites) { disturb(); return pick([sites, error, sites.map(String), value()]); }, writable: true, configurable: true }),
+    () => { Error.stackTraceLimit = pick(numbers); }, () => Error.captureStackTrace(target()), () => keep(new Error("s")).stack,
   ];
   for (let i = 0; i < 20; i++) actions.push(wreck);
   const makers = [
