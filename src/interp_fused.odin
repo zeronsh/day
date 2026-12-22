@@ -2,41 +2,42 @@ package day
 
 import "base:intrinsics"
 
-fuse_pairs :: proc(code: []Ins) {
-	for at := 0; at + 1 < len(code); at += 1 + op_words(ins_op(code[at])) {
-		i, n := code[at], code[at + 1]
-		fused := Op.Nop
-		#partial switch ins_op(i) {
-		case .Mov:
-			#partial switch ins_op(n) {
-			case .Call: fused = .MovCall
-			case .CallThis: fused = .MovCallThis
-			case .GetProp: if ins_b(n) == ins_a(i) { fused = .MovGetProp }
-			}
-		case .Mul:
-			#partial switch ins_op(n) {
-			case .AddL: if ins_b(n) == ins_a(i) && ins_c(n) != ins_a(i) { fused = .MulAdd }
-			case .AddR: if ins_c(n) == ins_a(i) && ins_b(n) != ins_a(i) { fused = .MulAdd }
-			}
-		case .Inc:
-			if ins_op(n) == .GetLength && at + 4 < len(code) {
-				j := code[at + 4]
-				if ins_op(j) == .JLt && ins_a(j) == ins_a(i) && ins_b(j) == ins_a(n) && ins_a(n) != ins_a(i) && ins_b(n) != ins_a(i) { code[at] = i &~ 0xff | Ins(Op.IncLengthJLt) }
-				continue
-			}
-			if ins_a(n) != ins_a(i) { continue }
-			#partial switch ins_op(n) {
-			case .JLt: fused = .IncJLt
-			case .JLe: fused = .IncJLe
-			case .JLtI: fused = .IncJLtI
-			case .JLeI: fused = .IncJLeI
-			case .JLtK: fused = .IncJLtK
-			case .JLeK: fused = .IncJLeK
-			}
-			if fused == .IncJLt || fused == .IncJLe { if ins_b(n) == ins_a(i) { fused = .Nop } }
+fused_op :: proc "contextless" (code: []Ins, at: int, op: Op) -> Op {
+	if at + 1 >= len(code) { return op }
+	i, n := code[at], code[at + 1]
+	#partial switch op {
+	case .Mov:
+		#partial switch ins_op(n) {
+		case .Call: return .MovCall
+		case .CallThis: return .MovCallThis
+		case .GetProp: if ins_b(n) == ins_a(i) { return .MovGetProp }
 		}
-		if fused != .Nop { code[at] = i &~ 0xff | Ins(fused) }
+	case .Mul:
+		#partial switch ins_op(n) {
+		case .AddL: if ins_b(n) == ins_a(i) && ins_c(n) != ins_a(i) { return .MulAdd }
+		case .AddR: if ins_c(n) == ins_a(i) && ins_b(n) != ins_a(i) { return .MulAdd }
+		}
+	case .Inc:
+		if ins_op(n) == .GetLength && at + 4 < len(code) {
+			j := code[at + 4]
+			if ins_op(j) == .JLt && ins_a(j) == ins_a(i) && ins_b(j) == ins_a(n) && ins_a(n) != ins_a(i) && ins_b(n) != ins_a(i) { return .IncLengthJLt }
+			break
+		}
+		if ins_a(n) != ins_a(i) { break }
+		#partial switch ins_op(n) {
+		case .JLt: if ins_b(n) != ins_a(i) { return .IncJLt }
+		case .JLe: if ins_b(n) != ins_a(i) { return .IncJLe }
+		case .JLtI: return .IncJLtI
+		case .JLeI: return .IncJLeI
+		case .JLtK: return .IncJLtK
+		case .JLeK: return .IncJLeK
+		}
 	}
+	return op
+}
+
+fuse_pairs :: proc(code: []Ins) {
+	for at := 0; at < len(code); at += 1 + op_words(ins_op(code[at])) { code[at] = code[at] &~ 0xff | Ins(fused_op(code, at, ins_op(code[at]))) }
 }
 
 op_mov_get_prop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

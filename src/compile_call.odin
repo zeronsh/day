@@ -195,14 +195,14 @@ bind_super_this :: proc(g: ^Gen, src: int, check: bool) {
 	if b.env.fn == g.fn {
 		if check {
 			r := b.reg
-			if b.boxed { r = temp(g); emit(g, .GetBox, r, b.reg) }
+			if b.boxed { r = temp(g); emit(g, .GetBox, r, b.reg, 0, MAY_BE_EMPTY) }
 			emit(g, .Check, r, 0, 0, int(Check_Kind.Unbound_This))
 		}
 		init_binding(g, b, src)
 	} else {
 		r := temp(g)
 		i := upval_of(g, b)
-		emit(g, .GetUp, r, i)
+		emit(g, .GetUp, r, i, 0, MAY_BE_EMPTY)
 		emit(g, .Check, r, 0, 0, int(Check_Kind.Unbound_This))
 		emit(g, .SetUp, i, src)
 	}
@@ -233,7 +233,7 @@ forward_to_parent :: proc(g: ^Gen) -> int {
 gen_default_derived :: proc(g: ^Gen, this: int) {
 	init_binding(g, g.fn.this_b, this)
 	if ci := g.fn.class; ci.has_fields { gen_field_inits(g, ci) }
-	emit(g, .Return, this)
+	emit(g, .CtorReturn, this, this)
 }
 
 gen_yield :: proc(g: ^Gen, x: ^E_Yield, dst: int) {

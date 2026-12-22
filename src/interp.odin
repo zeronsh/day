@@ -543,7 +543,6 @@ op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 register_core_ops :: proc(d: Dispatch) {
 	d[Op.Nop] = op_nop
 	d[Op.LoopHint] = op_nop
-	d[Op.Debugger] = op_nop
 	d[Op.Mov] = op_mov
 	d[Op.LoadK] = op_load_k
 	d[Op.LoadInt] = op_load_int

@@ -349,7 +349,7 @@ emit_return :: proc(g: ^Gen, value: int) {
 		b := g.fn.this_b
 		mark := g.next
 		reg := b.reg
-		if b.boxed { reg = temp(g); emit(g, .GetBox, reg, b.reg) }
+		if b.boxed { reg = temp(g); emit(g, .GetBox, reg, b.reg, 0, MAY_BE_EMPTY) }
 		emit(g, .CtorReturn, value, reg)
 		g.next = mark
 	} else { emit(g, .Return, value) }
@@ -534,7 +534,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		peephole(g.code[:], g.k[:])
 		fuse_pairs(g.code[:])
 		finish_code(g, out, name)
-		verify_code(g, out)
+		when VERIFY { verify(vm, out, nil) }
 		break
 	}
 	elem_hdr(roots).len = rooted
@@ -598,6 +598,7 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	out.inner = take(&at, g.inner[:])
 	out.handlers = take(&at, g.handlers[:])
 	out.upvals = take(&at, g.upvals[:])
+	if n := len(g.upvals); n != 0 { out.upvals[n - 1].last = true }
 	out.lines = take(&at, g.lines[:])
 	out.n_ins, out.n_k = u32(n_ins), u32(n_k)
 	out.nregs = u32(g.high)
@@ -714,7 +715,8 @@ upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
 	if i, ok := index_find(&g.upval_index, u64(uintptr(b))); ok { return i }
 	d: Upval_Desc
 	if len(g.upvals) >= MAX_UPVALS || b.reg >= MAX_UPVALS { fail(g, "Function has too many variables"); return 0 }
-	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
+	if g.parent == nil { d = {index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
+	d.boxed = b.boxed
 	i := len(g.upvals)
 	append_one(&g.upvals, d)
 	index_put(g.r, &g.upval_index, u64(uintptr(b)), i)

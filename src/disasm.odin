@@ -3,42 +3,6 @@ package day
 import "core:reflect"
 import "core:strings"
 
-Operand :: enum u8 { None, Reg, Src, Imm, Const, Jump, Up, Num }
-
-Operands :: struct { a, b, c, bc: Operand }
-
-operands_of :: proc(op: Op) -> Operands {
-	#partial switch op {
-	case .Nop, .ReturnUndef, .Debugger, .LoopHint, .GenStart, .ThisSloppy, .Exit: return {}
-	case .MovGetProp ..= .IncLengthJLt, .Mov, .Neg, .Plus, .BitNot, .Not, .Inc, .Dec, .ToNumeric, .Typeof, .ToKey, .ToStr, .ToObject, .NewBox, .SetBox, .Await, .GetIter, .IterRest, .ForInPrep, .UsingAdd, .UsingFail, .CopyProps, .SetProto, .SetFnName, .SetHome, .ArrayPush, .ArraySpread: return {a = .Reg, b = .Reg}
-	case .GetBox, .GetLength: return {a = .Reg, b = .Reg}
-	case .LoadK: return {a = .Reg, bc = .Const}
-	case .GetGlobal, .SetGlobal, .DelGlobal, .GetMod, .SetMod, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst, .GetModBox, .SetModBox: return {a = .Reg, bc = .Const}
-	case .LoadInt, .Closure: return {a = .Reg, bc = .Num}
-	case .LoadPrim: return {a = .Reg, b = .Num}
-	case .LoadCallee, .CheckTDZ, .Return, .Throw, .Catch, .GenReturn, .IterClose, .UsingOpen, .Check, .NewTarget, .ImportMeta, .CtorReturn, .CreateArgs, .CreateRest, .SuperForward: return {a = .Reg, b = .Num}
-	case .GetUp, .GetUpVal: return {a = .Reg, b = .Up}
-	case .SetUp: return {a = .Up, b = .Reg}
-	case .DeclGlobals: return {bc = .Const}
-	case .ThrowErr: return {a = .Num, bc = .Const}
-	case .AddI ..= .UShrI, .GetElemI: return {a = .Reg, b = .Reg, c = .Imm}
-	case .SetElemI: return {a = .Reg, b = .Num, c = .Reg}
-	case .AddK ..= .KDiv, .AddLK ..= .KDivR: return {a = .Reg, b = .Reg, c = .Const}
-	case .Jmp, .JIterPristine: return {bc = .Jump}
-	case .JTrue ..= .JNotUndef: return {a = .Reg, bc = .Jump}
-	case .JLt ..= .JSNe, .IterNext, .ForInNext, .UsingStep, .Yield: return {a = .Reg, b = .Reg, c = .Jump}
-	case .JLtI ..= .JSNeI: return {a = .Reg, b = .Imm, c = .Jump}
-	case .JLtK ..= .JSNeK, .JNoDyn: return {a = .Reg, b = .Const, c = .Jump}
-	case .JTypeof, .JNTypeof: return {a = .Reg, b = .Num, c = .Jump}
-	case .Switch, .NewPrivName: return {a = .Reg, bc = .Const}
-	case .GetProp, .SetProp, .DefField, .DelProp, .GetDyn, .SetDyn, .NewObjectLit, .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly: return {a = .Reg, b = .Reg, c = .Const}
-	case .Call, .CallThis, .New, .SuperCall, .Concat, .RestProps, .NewArray: return {a = .Reg, b = .Reg, c = .Num}
-	case .NewObject, .NewArrayK: return {a = .Reg, b = .Num, c = .Num}
-	case .NewRegExp, .TemplateObj: return {a = .Reg, bc = .Num}
-	}
-	return {a = .Reg, b = .Reg, c = .Reg}
-}
-
 DISASM :: #config(DAY_DISASM, ODIN_DEBUG)
 
 disasm :: proc(vm: ^VM, code: ^Code) {
@@ -77,7 +41,7 @@ disasm_into :: proc(vm: ^VM, code: ^Code, sb: ^strings.Builder) {
 		put(sb, reflect.enum_string(op))
 		if x := ins_x(i); x != 0 { put(sb, "."); num(sb, int(x)) }
 		pad(sb, start, 28)
-		o := operands_of(op)
+		o := operands[op]
 		first := true
 		show :: proc(vm: ^VM, code: ^Code, sb: ^strings.Builder, kind: Operand, v, signed, next: int, first: ^bool) {
 			if kind == .None { return }
@@ -85,18 +49,18 @@ disasm_into :: proc(vm: ^VM, code: ^Code, sb: ^strings.Builder) {
 			first^ = false
 			switch kind {
 			case .None:
-			case .Reg, .Src: strings.write_string(sb, "r"); strings.write_int(sb, v)
-			case .Up: strings.write_string(sb, "up"); strings.write_int(sb, v)
+			case .Reg, .In, .Maybe, .Boxed, .Out: strings.write_string(sb, "r"); strings.write_int(sb, v)
+			case .Up_Box, .Up_Value: strings.write_string(sb, "up"); strings.write_int(sb, v)
 			case .Imm: strings.write_string(sb, "#"); strings.write_int(sb, signed)
-			case .Num: strings.write_int(sb, signed)
+			case .Num, .Label: strings.write_int(sb, signed)
 			case .Jump: strings.write_string(sb, "-> "); strings.write_int(sb, next + signed)
-			case .Const:
+			case .Const, .Number, .Name, .Text, .Cell, .Pair:
 				k := code.k[v]
 				if is_cell(k) && as_cell(k).kind == .Internal { strings.write_string(sb, "k"); strings.write_int(sb, v) } else { strings.write_string(sb, inspect(vm, k)) }
 			}
 		}
 		show(vm, code, sb, o.a, int(ins_a(i)), int(ins_a(i)), next, &first)
-		if o.bc != .None { show(vm, code, sb, o.bc, ins_bc(i), ins_bc(i), next, &first) } else {
+		if o.wide { show(vm, code, sb, o.b, ins_bc(i), ins_bc(i), next, &first) } else {
 			show(vm, code, sb, o.b, int(ins_b(i)), ins_sb(i), next, &first)
 			show(vm, code, sb, o.c, int(ins_c(i)), ins_sc(i), next, &first)
 		}

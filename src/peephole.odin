@@ -35,8 +35,8 @@ peephole :: proc(code: []Ins, k: []Value) {
 
 @(private = "file")
 jump_offset :: proc(i: Ins) -> int {
-	o := operands_of(ins_op(i))
-	if o.bc == .Jump { return ins_bc(i) }
+	o := operands[ins_op(i)]
+	if o.b == .Jump { return ins_bc(i) }
 	return o.c == .Jump ? ins_sc(i) : 0
 }
 
@@ -69,7 +69,7 @@ hold_results :: proc(code: []Ins, k: []Value, arrivals: ^map[int]Held, rewrite: 
 			if copies { held.regs[held.regs[0] == -1 ? 0 : 1] = a }
 		case .SetProp, .SetElem, .SetElemI, .SetBox, .SetGlobal, .SetUp, .SetMod, .JTrue ..= .JNTypeof:
 		case .Call, .CallThis, .CallSpread, .New, .NewSpread, .SuperCall, .SuperCallSpread, .CallEval: held = NOTHING_HELD
-		case: if operands_of(op).a == .Reg { held = drop(held, a) }
+		case: if o := operands[op].a; o == .Reg || o == .Out { held = drop(held, a) }
 		}
 		if offset := jump_offset(i); offset != 0 && (offset < 0 || op == .Jmp) { arrivals[next + offset] = held }
 		at = next

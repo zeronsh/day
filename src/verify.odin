@@ -1,531 +1,439 @@
 package day
 
-import "base:runtime"
 import "core:strings"
 
 VERIFY :: #config(DAY_VERIFY, ODIN_DEBUG)
 
-Reg_Kind :: enum u8 { Unset, Value, Empty, Box, Iter, Open_Iter, For_In, Using, Leftover, Unset_On_Error, Empty_On_Error, Unset_On_Exit, Empty_On_Exit }
-Reg_Kinds :: bit_set[Reg_Kind; u16]
+@(private = "file") Held :: distinct u16
+@(private = "file") NOTHING :: Held(0)
+@(private = "file") VALUE :: Held(1)
+@(private = "file") MAYBE :: Held(2)
+@(private = "file") FRESH_ARRAY :: Held(3)
+@(private = "file") BOX :: Held(4)
+@(private = "file") ITERATOR :: Held(5)
+@(private = "file") ITERATOR_REST :: Held(6)
+@(private = "file") KEYS :: Held(7)
+@(private = "file") USING :: Held(8)
+@(private = "file") USING_REST :: Held(9)
+@(private = "file") KEPT :: Held(16)
 
-when VERIFY {
-	Verify_Program :: struct { upvals: map[^Code][]Reg_Kinds }
-} else {
-	Verify_Program :: struct {}
-}
-
-@(private = "file") PLAIN :: Reg_Kinds{.Value, .Leftover, .Open_Iter}
-@(private = "file") MAYBE_EMPTY :: Reg_Kinds{.Value, .Empty, .Empty_On_Error, .Empty_On_Exit, .Leftover, .Open_Iter}
-@(private = "file") VERIFY_BUDGET :: 64 << 20
-@(private = "file") VERIFY_WORK :: 128 << 20
+@(private = "file") AT_ENTRY, STARTED, CAUGHT, PSEUDO :: 0, 1, 2, 3
+@(private = "file") VERIFY_WORK :: 1 << 28
+@(private = "file") NO_BLOCK :: i32(-1)
 
 @(private = "file")
-Block :: struct { start, end, handler: int, reached, queued: bool, state: []Reg_Kinds }
+Block :: struct { start, handler: i32, reached, queued: bool, state: [^]Held }
 
 @(private = "file")
 Verifier :: struct {
 	vm: ^VM,
 	code: ^Code,
-	inner_upvals: map[^Code][]Reg_Kinds,
-	upvals: []Reg_Kinds,
-	starts: []bool,
+	tags: []Constant,
 	block_at: []i32,
-	blocks: [dynamic]Block,
-	queued: int,
-	state: []Reg_Kinds,
-	handler_state: []Reg_Kinds,
-	handler_live: int,
-	at: int,
+	blocks: []Block,
+	state, thrown: [^]Held,
+	nregs, live, at, queued: int,
+	keeps, failed: bool,
+	why: string,
 }
 
 @(private = "file")
-broken :: proc(v: ^Verifier, msg: string, n := -1) {
-	sb := strings.builder_make()
-	strings.write_string(&sb, "bytecode verifier: ")
-	strings.write_string(&sb, msg)
-	if n >= 0 { strings.write_string(&sb, " "); strings.write_int(&sb, n) }
-	strings.write_string(&sb, " at ")
-	strings.write_int(&sb, v.at)
-	strings.write_string(&sb, " in ")
-	strings.write_string(&sb, v.code.source.name)
-	strings.write_string(&sb, "\n")
-	if v.code.n_ins < 20000 { disasm_into(v.vm, v.code, &sb) }
-	sys_write(STDERR, strings.to_string(sb))
-	panic("bytecode verifier")
+broken :: proc "contextless" (v: ^Verifier, why: string) {
+	when VERIFY { if !v.failed { v.why = why } }
+	v.failed = true
 }
 
 @(private = "file")
-use :: proc(v: ^Verifier, r: int, allowed := PLAIN) {
-	if r < 0 || r >= int(v.code.nregs) { broken(v, "register out of range: r", r) }
-	if v.state == nil { return }
-	s := v.state[r]
-	if s <= allowed { return }
-	switch {
-	case s & {.Unset, .Unset_On_Error, .Unset_On_Exit} != {}: broken(v, "read before it is written: r", r)
-	case s & {.Empty, .Empty_On_Error, .Empty_On_Exit} != {}: broken(v, "may be uninitialized: r", r)
-	case .Box in s: broken(v, "a box read as a value: r", r)
-	case .Box in allowed: broken(v, "a value read as a box: r", r)
-	}
-	broken(v, "holds the wrong kind of state: r", r)
+merge :: proc "contextless" (a, b: Held) -> Held {
+	if a == b { return a }
+	if max(a, b) > FRESH_ARRAY || min(a, b) == NOTHING { return NOTHING }
+	return a == MAYBE || b == MAYBE ? MAYBE : VALUE
 }
 
 @(private = "file")
-use_range :: proc(v: ^Verifier, from, n: int, allowed := PLAIN) { for r in from ..< from + n { use(v, r, allowed) } }
-
-@(private = "file")
-def :: proc(v: ^Verifier, r: int, kind := Reg_Kinds{.Value}) {
-	if r < 0 || r >= int(v.code.nregs) { broken(v, "register out of range: r", r) }
-	if v.state == nil { return }
-	v.state[r] = kind
-	if r < v.handler_live { v.handler_state[r] += kind }
+def :: proc "contextless" (v: ^Verifier, r: int, h := VALUE) {
+	if uint(r) >= uint(v.nregs) { broken(v, "register out of range"); return }
+	v.state[r] = h
+	if r < v.live { v.thrown[r] = merge(v.thrown[r], h) }
+	if v.keeps { for &k, j in v.state[:v.nregs] { if k == KEPT + Held(r) { k = NOTHING; if j < v.live { v.thrown[j] = NOTHING } } } }
 }
 
 @(private = "file")
-leftover :: proc(v: ^Verifier, r: int) { if v.state != nil && !(v.state[r] <= PLAIN) { def(v, r, v.state[r] & PLAIN + {.Leftover}) } }
-
-@(private = "file") ON_ERROR :: Reg_Kinds{.Unset_On_Error, .Empty_On_Error}
-@(private = "file") ON_EXIT :: Reg_Kinds{.Unset_On_Exit, .Empty_On_Exit}
+expect :: proc "contextless" (v: ^Verifier, r: int, h: Held) {
+	if uint(r) >= uint(v.nregs) { broken(v, "register out of range") } else if v.state[r] != h { broken(v, "a register holds the wrong kind of state") }
+}
 
 @(private = "file")
-hide :: proc(state: []Reg_Kinds, unset, empty: Reg_Kind) {
-	for &k in state {
-		if .Unset in k { k += {unset} }
-		if .Empty in k { k += {empty} }
-		k -= {.Unset, .Empty}
+use :: proc "contextless" (v: ^Verifier, r: int, empty := false) {
+	if uint(r) >= uint(v.nregs) { broken(v, "register out of range"); return }
+	switch v.state[r] {
+	case VALUE:
+	case FRESH_ARRAY: def(v, r)
+	case MAYBE: if !empty { broken(v, "a register may be uninitialized") }
+	case NOTHING: broken(v, "a register is read before it is written")
+	case: broken(v, "a register read as a value holds something else")
 	}
 }
 
 @(private = "file")
-reveal :: proc(k, hidden: Reg_Kinds) -> Reg_Kinds {
-	seen := k - hidden
-	if k & hidden & {.Unset_On_Error, .Unset_On_Exit} != {} { seen += {.Unset} }
-	if k & hidden & {.Empty_On_Error, .Empty_On_Exit} != {} { seen += {.Empty} }
-	return seen
+use_range :: proc "contextless" (v: ^Verifier, from, n: int, empty := false) { for r in from ..< from + n { use(v, r, empty) } }
+
+@(private = "file")
+triple :: proc "contextless" (v: ^Verifier, r: int, head: Held) { for j in 0 ..< 3 { expect(v, r + j, head + Held(min(j, 1))) } }
+
+@(private = "file")
+def_triple :: proc "contextless" (v: ^Verifier, r: int, head: Held) { for j in 0 ..< 3 { def(v, r + j, head + Held(min(j, 1))) } }
+
+@(private = "file")
+upvalue :: proc "contextless" (v: ^Verifier, i: int, boxed: bool) {
+	if i >= len(v.code.upvals) || v.code.upvals[i].boxed != boxed { broken(v, "wrong upvalue") }
 }
 
 @(private = "file")
-forget :: proc(state: []Reg_Kinds, hidden: Reg_Kinds) { for &k in state { k -= hidden } }
-
-@(private = "file")
-use_iter :: proc(v: ^Verifier, r: int) { for i in 0 ..< 3 { use(v, r + i, {.Iter, .Open_Iter}) } }
-
-@(private = "file")
-upval :: proc(v: ^Verifier, i: int, kind: Reg_Kind) {
-	if i >= len(v.upvals) { broken(v, "upvalue out of range: up", i) }
-	v.upvals[i] += {kind}
-	if card(v.upvals[i]) != 1 { broken(v, "upvalue used both as a box and as a value: up", i) }
-}
-
-@(private = "file")
-constant :: proc(v: ^Verifier, i: int) -> Value {
-	if i < 0 || i >= int(v.code.n_k) { broken(v, "constant out of range: k", i) }
-	return v.code.k[i]
-}
-
-@(private = "file")
-name_constant :: proc(v: ^Verifier, i: int) {
-	k := constant(v, i)
-	if !is_string(k) && !is_number(k) && !is_symbol(k) { broken(v, "constant is not a name: k", i) }
-}
-
-@(private = "file")
-cell_constant :: proc(v: ^Verifier, i: int, kinds: bit_set[Kind; u64]) -> ^Cell {
-	k := constant(v, i)
-	if !is_cell(k) || as_cell(k).kind not_in kinds { broken(v, "constant of the wrong kind: k", i) }
-	return as_cell(k)
-}
-
-@(private = "file")
-module_constant :: proc(v: ^Verifier, i: int) {
-	k := constant(v, i)
-	if k != UNDEFINED && !is_kind(k, .Box) { broken(v, "constant is not a module variable: k", i) }
-	name_constant(v, i + 1)
-}
-
-@(private = "file")
-closure :: proc(v: ^Verifier, i: int) {
-	if i < 0 || i >= len(v.code.inner) { broken(v, "function out of range", i) }
-	inner := v.code.inner[i]
-	kinds, known := v.inner_upvals[inner]
-	if !known || len(kinds) != len(inner.upvals) { broken(v, "function was not verified", i) }
-	for u, j in inner.upvals {
-		if u.from_parent_reg {
-			box := .Box in kinds[j]
-			if kinds[j] == {} { use(v, int(u.index), MAYBE_EMPTY + {.Box}) } else { use(v, int(u.index), box ? {.Box} : PLAIN) }
-		} else if kinds[j] != {} { upval(v, int(u.index), .Box in kinds[j] ? .Box : .Value) }
-	}
-}
-
-@(private = "file")
-clobber :: proc(v: ^Verifier, from: int) {
-	if v.state == nil { return }
-	for r in from ..< len(v.state) {
-		v.state[r] = {.Unset}
-		if r < v.handler_live { v.handler_state[r] += {.Unset} }
-	}
-}
-
-@(private = "file")
-at_entry :: proc(v: ^Verifier) {
-	for at := 0; at < v.at; at += 1 + op_words(ins_op(v.code.ins[at])) {
-		#partial switch ins_op(v.code.ins[at]) {
-		case .CreateArgs, .CreateRest, .NewTarget, .NewBox:
-		case: broken(v, "the entry of the call is read after code ran")
+constant :: proc "contextless" (v: ^Verifier, i: int, allowed: bit_set[Constant; u32]) -> Value {
+	if uint(i) >= uint(v.code.n_k) { broken(v, "constant out of range"); return EMPTY }
+	k := v.code.k[i]
+	if v.tags != nil { if v.tags[i] not_in allowed { broken(v, "constant of the wrong kind") } } else {
+		when VERIFY {
+			fits := false
+			switch {
+			case i > 0 && is_kind(v.code.k[i - 1], .Box): fits = .Module_Name in allowed
+			case k == EMPTY: fits = .Hole in allowed
+			case is_string(k): fits = (str_is_atom(as_string(k)) ? Constant.Atom : .String) in allowed || .Module_Name in allowed
+			case is_bigint(k): fits = .BigInt in allowed
+			case is_number(k): fits = (is_int(k) ? Constant.Int : .Double) in allowed
+			case is_kind(k, .Box): fits = .Module in allowed
+			case is_kind(k, .RegExp): fits = .RegExp in allowed
+			case is_cell(k): fits = allowed & {.Template_Site, .Object_Template, .Jump_Table, .Globals, .Eval_Scope} != {}
+			case: fits = .Primitive in allowed || k == UNDEFINED && .Module in allowed
+			}
+			if !fits { broken(v, "constant of the wrong kind") }
 		}
 	}
-	if v.state == nil || ins_op(v.code.ins[v.at]) == .NewTarget { return }
-	for r in 1 + int(v.code.nparams) ..< len(v.state) { if v.state[r] != {.Unset} { broken(v, "extra arguments overwritten by r", r) } }
+	return k
+}
+
+@(private = "file") VALUES :: bit_set[Constant; u32]{.Primitive, .Int, .Double, .Atom, .String, .BigInt}
+
+@(private = "file")
+closure :: proc "contextless" (v: ^Verifier, i: int) {
+	if uint(i) >= uint(len(v.code.inner)) { broken(v, "function out of range"); return }
+	for u in v.code.inner[i].upvals {
+		if !u.from_parent_reg { upvalue(v, int(u.index), u.boxed) } else if u.boxed { expect(v, int(u.index), BOX) } else { use(v, int(u.index)) }
+	}
 }
 
 @(private = "file")
-eval_uses :: proc(v: ^Verifier, scope: ^Eval_Scope) {
+arguments_intact :: proc "contextless" (v: ^Verifier) {
+	if v.state[v.nregs + AT_ENTRY] == NOTHING { broken(v, "the arguments are read after code ran") }
+	use_range(v, 1, int(v.code.nparams))
+	for r in 1 + int(v.code.nparams) ..< v.nregs { if v.state[r] != NOTHING { broken(v, "extra arguments were overwritten") } }
+}
+
+@(private = "file")
+eval_sees :: proc "contextless" (v: ^Verifier, scope: ^Eval_Scope) {
 	for e in scope.entries {
+		at := int(e.index)
 		switch e.location {
 		case .None: broken(v, "eval sees a variable without a place")
-		case .Register: use(v, int(i32(e.index)), e.boxed ? {.Box} : MAYBE_EMPTY)
-		case .Upvalue: upval(v, int(e.index), e.boxed ? .Box : .Value)
-		case .Constant: module_constant(v, int(e.index))
+		case .Register: if e.boxed { expect(v, at, BOX) } else { use(v, at, e.early) }
+		case .Upvalue: upvalue(v, at, e.boxed)
+		case .Constant: constant(v, at, {.Module})
 		}
 	}
 }
 
-@(private = "file")
-plain_op :: proc(op: Op) -> Op {
+plain_op :: proc "contextless" (op: Op) -> Op {
 	#partial switch op {
-	case .MovGetProp, .MovCall, .MovCallThis: return .Mov
+	case .MovGetProp ..= .MovCallThis: return .Mov
 	case .IncJLt ..= .IncLengthJLt: return .Inc
 	case .MulAdd: return .Mul
-	case .AddL, .AddR: return .Add
-	case .SubL, .SubR: return .Sub
-	case .MulL, .MulR: return .Mul
-	case .DivL, .DivR: return .Div
-	case .AddLK ..= .KDivR: return .AddK
 	}
 	return op
 }
 
 @(private = "file")
-step :: proc(v: ^Verifier, at: int) {
+operand :: proc "contextless" (v: ^Verifier, o: Operand, op: Op, x, n: int) {
+	#partial switch o {
+	case .In: use(v, n)
+	case .Maybe: use(v, n, true)
+	case .Boxed: expect(v, n, BOX)
+	case .Const: constant(v, n, VALUES)
+	case .Number: constant(v, n, op == .ScaleK ? {.Double} : {.Int, .Double})
+	case .Name: constant(v, n, {.Atom})
+	case .Text: constant(v, n, {.Atom, .String})
+	case .Label: if x == 1 || op == .CheckTDZ { constant(v, n, VALUES) }
+	case .Pair: constant(v, n, {.Module}); constant(v, n + 1, {.Module_Name})
+	case .Up_Box: upvalue(v, n, true)
+	case .Up_Value: upvalue(v, n, false)
+	}
+}
+
+@(private = "file")
+step :: proc "contextless" (v: ^Verifier, at: int) {
 	code := v.code
 	i := code.ins[at]
-	op, x, a, b, c, bc := plain_op(ins_op(i)), int(ins_x(i)), int(ins_a(i)), int(ins_b(i)), int(ins_c(i)), ins_bc(i)
+	op, x, a, b, c := plain_op(ins_op(i)), int(ins_x(i)), int(ins_a(i)), int(ins_b(i)), int(ins_c(i))
 	v.at = at
+	o := operands[op]
+	operand(v, o.a, op, x, a)
+	if o.wide { b = ins_bc(i); operand(v, o.b, op, x, b) } else { operand(v, o.b, op, x, b); operand(v, o.c, op, x, c) }
+	result := VALUE
+	pseudo := v.state[v.nregs:]
+	entry, caught := pseudo[AT_ENTRY], pseudo[CAUGHT]
+	if op != .LoadPrim && op != .NewBox { pseudo[CAUGHT] = NOTHING }
+	generator, async := .Generator in code.cflags, .Async in code.cflags
 	#partial switch op {
-	case .Nop, .LoopHint, .Debugger, .Jmp, .JIterPristine, .ReturnUndef, .GenStart:
-	case .Mov:
-		use(v, b, MAYBE_EMPTY)
-		def(v, a, v.state == nil ? {.Value} : v.state[b])
-	case .LoadK:
-		if k := constant(v, bc); k == EMPTY || is_cell(k) && as_cell(k).kind != .String && as_cell(k).kind != .BigInt && as_cell(k).kind != .Symbol { broken(v, "constant is not a value: k", bc) }
-		def(v, a)
-	case .LoadInt:
-		def(v, a)
-	case .LoadPrim: def(v, a, Value(b) == EMPTY ? {.Empty} : {.Value})
+	case .Nop, .LoopHint, .Jmp, .JIterPristine:
+	case .Mov: if b < v.nregs { def(v, a, v.state[b]) }
+	case .LoadPrim:
+		switch Value(b) {
+		case UNDEFINED, NULL, TRUE, FALSE: def(v, a)
+		case EMPTY: def(v, a, MAYBE)
+		case: broken(v, "not a primitive")
+		}
 	case .ThisSloppy: use(v, 0); def(v, 0)
-	case .NewTarget: at_entry(v); def(v, a)
-	case .LoadCallee, .ImportMeta, .Catch, .NewObject: def(v, a)
-	case .NewBox: use(v, b, MAYBE_EMPTY); def(v, a, {.Box})
-	case .GetBox:
-		use(v, b, {.Box})
-		if x != 0 { constant(v, c) }
-		def(v, a, {.Value})
-	case .SetBox:
-		use(v, a, {.Box})
-		use(v, b, MAYBE_EMPTY)
-	case .GetUp: upval(v, b, .Box); def(v, a)
-	case .SetUp: upval(v, a, .Box); use(v, b)
-	case .GetUpVal: upval(v, b, .Value); def(v, a)
-	case .CheckTDZ:
-		use(v, a, MAYBE_EMPTY)
-		if v.state != nil { v.state[a] -= {.Empty, .Empty_On_Error, .Empty_On_Exit} }
-	case .GetGlobal: name_constant(v, bc); def(v, a)
-	case .SetGlobal: name_constant(v, bc); use(v, a)
-	case .DelGlobal: name_constant(v, bc); def(v, a)
-	case .DeclGlobals: cell_constant(v, bc, {.Internal})
-	case .GetMod: module_constant(v, bc); def(v, a)
-	case .SetMod: module_constant(v, bc); use(v, a)
-	case .Add ..= .UShr, .Lt ..= .In: use(v, b); use(v, c); def(v, a)
-	case .AddI ..= .UShrI, .GetElemI: use(v, b); def(v, a)
-	case .AddK ..= .KDiv: use(v, b); constant(v, c); def(v, a)
-	case .Neg ..= .ToStr, .ToObject, .SuperCtor, .Await: use(v, b); def(v, a)
-	case .Concat, .NewArray: use_range(v, b, c, op == .NewArray ? MAYBE_EMPTY : PLAIN); def(v, a)
-	case .JTrue ..= .JNotUndef, .JTypeof, .JNTypeof, .JLtI ..= .JSNeI: use(v, a)
-	case .JLt ..= .JSNe: use(v, a); use(v, b)
-	case .JLtK ..= .JSNeK: use(v, a); constant(v, b)
-	case .Switch: use(v, a); cell_constant(v, bc, {.Internal})
-	case .GetProp, .GetLength:
-		if op == .GetProp { name_constant(v, c) }
-		use(v, b)
-		def(v, a)
-	case .SetProp, .DefField: name_constant(v, c); use(v, a); use(v, b)
-	case .GetElem:
-		use(v, b)
-		use(v, c)
-		if x & ELEM_KEEPS_KEY != 0 {
-			def(v, a + 1, {.Leftover})
-		}
-		def(v, a)
-	case .SetElem:
-		use(v, a); use(v, b); use(v, c)
-		if x & ELEM_KEPT_KEY != 0 { use(v, c + 1) }
-	case .SetElemI: use(v, a); use(v, c)
-	case .DelProp: name_constant(v, c); use(v, b); def(v, a)
-	case .DelElem, .InPriv: use(v, b); use(v, c); def(v, a)
-	case .GetPriv: use(v, b); use(v, c); def(v, a)
-	case .SetPriv, .DefPriv, .DefElem, .DefMethod: use(v, a); use(v, b); use(v, c)
-	case .GetSuper:
-		if x & SUPER_TAKE_BASE == 0 {
-			use(v, b); use(v, c)
-			if x & SUPER_FIXED_BASE != 0 { use(v, b + 1, MAYBE_EMPTY); def(v, b) }
-		}
-		def(v, a, x & SUPER_TAKE_BASE != 0 ? {.Value, .Empty} : {.Value})
-	case .SetSuper:
-		use(v, a); use(v, b); use(v, c)
-		if x & SUPER_FIXED_BASE != 0 { use(v, a + 1, MAYBE_EMPTY) }
-	case .SetProto, .SetFnName, .SetHome, .ArraySpread: use(v, a); use(v, b)
-	case .CopyProps: use(v, a); use(v, b); def(v, a)
-	case .RestProps: use(v, b); use_range(v, a + 1, c); def(v, a)
-	case .NewPrivName: name_constant(v, bc); def(v, a)
-	case .NewObjectLit:
-		t := (^Object_Template)(cell_constant(v, c, {.Internal}))
-		use_range(v, b, int(t.n))
-		def(v, a)
+	case .NewBox: def(v, a, BOX)
+	case .GetBox, .GetUp: def(v, a, x == MAY_BE_EMPTY ? MAYBE : VALUE)
+	case .CheckTDZ: use(v, a, true); def(v, a)
+	case .NewTarget: if entry == NOTHING { broken(v, "new.target is read after code ran") }
+	case .Concat: use_range(v, b, c); def(v, a)
+	case .NewArray: use_range(v, b, c, true); def(v, a, FRESH_ARRAY)
 	case .NewArrayK:
-		if b + c > int(code.n_k) { broken(v, "constant out of range: k", b + c) }
-		def(v, a)
-	case .ArrayPush: use(v, a); use_range(v, b, c, MAYBE_EMPTY)
-	case .NewRegExp, .TemplateObj: constant(v, bc); def(v, a)
-	case .Closure: closure(v, bc); def(v, a)
+		for j in b ..< b + c { constant(v, j, VALUES + {.Hole}) }
+		def(v, a, FRESH_ARRAY)
+	case .ArrayPush: expect(v, a, FRESH_ARRAY); use_range(v, b, c, true)
+	case .ArraySpread: expect(v, a, FRESH_ARRAY)
+	case .Switch: constant(v, b, {.Jump_Table})
+	case .DeclGlobals: constant(v, b, {.Globals})
+	case .NewRegExp: constant(v, b, {.RegExp})
+	case .TemplateObj:
+		if t := (^Template_Site)(uintptr(constant(v, b, {.Template_Site}))); !v.failed { for j in 0 ..< 2 * int(t.n) { constant(v, int(t.first) + j, {.Primitive, .Atom, .String}) } }
+	case .NewObjectLit: if t := (^Object_Template)(uintptr(constant(v, c, {.Object_Template}))); !v.failed { use_range(v, b, int(t.n)) }
+	case .NewObject: if b > OBJECT_CAP_HINT { broken(v, "object too large") }
+	case .GetElem:
+		if x & ELEM_KEEPS_KEY != 0 {
+			def(v, a)
+			v.keeps = true
+			if a != c { def(v, a + 1, KEPT + Held(c)) } else { def(v, a + 1, NOTHING) }
+		}
+	case .SetElem: if x & ELEM_KEPT_KEY != 0 { expect(v, c + 1, KEPT + Held(b)) }
+	case .GetSuper:
+		if x & SUPER_TAKE_BASE != 0 { result = MAYBE } else {
+			use(v, b); use(v, c)
+			if x & SUPER_FIXED_BASE != 0 { use(v, b + 1, true); def(v, b) }
+		}
+		def(v, a, result)
+	case .SetSuper: if x & SUPER_FIXED_BASE != 0 { use(v, a + 1, true) }
+	case .SetFnName: if x > int(max(Method_Kind)) { broken(v, "unknown kind of method") }
+	case .CopyProps: def(v, a)
+	case .RestProps: use_range(v, a + 1, c)
+	case .Closure: closure(v, b)
 	case .NewClass:
-		use(v, b, MAYBE_EMPTY)
 		if x & 1 != 0 { use(v, a) }
 		closure(v, c)
 		def(v, a)
 		def(v, a + 1)
 	case .CreateArgs:
-		at_entry(v)
-		if Args_Kind(x) == .Mapped { for r in 1 ..= int(code.nparams) { use(v, r); def(v, r, {.Box}) } }
+		if Args_Kind(x) != .Count { arguments_intact(v) } else if entry == NOTHING { broken(v, "the arguments are counted after code ran") }
+		if Args_Kind(x) == .Mapped { for r in 1 ..= int(code.nparams) { def(v, r, BOX) } }
+	case .CreateRest: if x != 0 { use(v, c) } else { arguments_intact(v) }
+	case .SuperForward:
+		arguments_intact(v)
+		if .Derived not_in code.cflags { broken(v, "not a derived constructor") }
 		def(v, a)
-	case .CreateRest:
-		if x != 0 { use(v, c) } else { at_entry(v) }
-		def(v, a)
+		def(v, a + THIS_SLOT)
 	case .Call, .CallThis, .CallSpread, .New, .NewSpread, .SuperCall, .SuperCallSpread, .CallEval:
 		spread := op == .CallSpread || op == .NewSpread || op == .SuperCallSpread || op == .CallEval && x & 1 != 0
 		use(v, b)
 		if op == .CallThis || op == .CallSpread || op == .SuperCall || op == .SuperCallSpread || op == .CallEval && x & 2 != 0 { use(v, b + THIS_SLOT) }
-		use_range(v, b + FRAME_SLOTS, spread ? 1 : c)
-		if op == .CallEval { eval_uses(v, (^Eval_Scope)(cell_constant(v, ins_bc(code.ins[at + 1]), {.Internal}))) }
-		clobber(v, b)
+		if spread { expect(v, b + FRAME_SLOTS, FRESH_ARRAY) } else { use_range(v, b + FRAME_SLOTS, c) }
+		if op == .CallEval { if s := (^Eval_Scope)(uintptr(constant(v, ins_bc(code.ins[at + 1]), {.Eval_Scope}))); !v.failed { eval_sees(v, s) } }
+		if b + THIS_SLOT >= v.nregs { broken(v, "the frame of a call is out of range"); return }
+		for r in b ..< v.nregs { v.state[r] = NOTHING; if r < v.live { v.thrown[r] = NOTHING } }
+		if v.keeps { for r in 0 ..< b { if v.state[r] >= KEPT + Held(b) { def(v, r, NOTHING) } } }
 		if op == .New || op == .NewSpread || op == .SuperCall || op == .SuperCallSpread { def(v, b + THIS_SLOT) }
 		def(v, a)
-	case .SuperForward:
-		at_entry(v)
-		def(v, a)
-		def(v, a + THIS_SLOT)
 	case .NewResult: use(v, a); use(v, b + THIS_SLOT); def(v, a)
-	case .CtorReturn: use(v, a); use(v, b, MAYBE_EMPTY)
-	case .Return, .Throw, .GenReturn: use(v, a)
-	case .GetIter: use(v, b); for r in a ..< a + 3 { def(v, r, x == 0 ? {.Iter} : {.Open_Iter}) }
-	case .IterNext:
-		use_iter(v, b)
-		def(v, a)
-	case .IterClose: use_iter(v, a)
-	case .IterRest: use_iter(v, b); def(v, a)
-	case .ForInPrep: use(v, b); def(v, a, {.For_In})
-	case .ForInNext: use(v, b, {.For_In})
-	case .ThrowErr: name_constant(v, bc)
-	case .Check: use(v, a, Check_Kind(x) == .Unbound_This ? MAYBE_EMPTY : PLAIN)
+	case .Return, .ReturnUndef, .CtorReturn: if generator || async || op != .CtorReturn && .Derived in code.cflags { broken(v, "this kind of function does not return so") }
+	case .GetIter: if x != 0 { for r in a ..< a + 3 { def(v, r) } } else { def_triple(v, a, ITERATOR) }
+	case .IterNext: triple(v, b, ITERATOR); def(v, a)
+	case .IterClose: if a < v.nregs && v.state[a] == ITERATOR { triple(v, a, ITERATOR) } else { use_range(v, a, 3) }
+	case .IterRest: triple(v, b, ITERATOR)
+	case .ForInPrep: def(v, a, KEYS)
+	case .ForInNext: expect(v, b, KEYS)
+	case .ThrowErr: if a > int(max(Error_Kind)) { broken(v, "unknown kind of error") }
+	case .Check: use(v, a, Check_Kind(x) == .Unbound_This)
+	case .Catch: if caught == NOTHING { broken(v, "nothing was thrown") }
+	case .GenStart:
+		if !generator && !async || pseudo[STARTED] != NOTHING { broken(v, "not a generator") }
+		pseudo[STARTED] = VALUE
 	case .Yield:
-		use(v, b)
 		if x != 0 { use(v, c); use(v, c + 1); def(v, a + 1) }
-		def(v, a)
-	case .JNoDyn: name_constant(v, b); use(v, a)
-	case .GetDyn: name_constant(v, c); use(v, b); def(v, a)
-	case .SetDyn: name_constant(v, c); use(v, a); use(v, b)
-	case .ImportCall: use(v, b); use(v, c); def(v, a)
-	case .UsingOpen: for r in a ..< a + 3 { def(v, r, {.Using}) }
-	case .UsingAdd: use(v, a, {.Using}); use(v, b)
-	case .UsingFail:
-		use(v, a, {.Using})
-		use(v, b)
-	case .UsingStep: for r in a ..< a + 3 { use(v, r, {.Using}) }
-	case: broken(v, "unexpected instruction")
+		if !generator || pseudo[STARTED] == NOTHING { broken(v, "not a running generator") }
+	case .Await, .GenReturn: if op == .Await && !async || pseudo[STARTED] == NOTHING { broken(v, "not a running generator or async function") }
+	case .UsingOpen: def_triple(v, a, USING)
+	case .UsingAdd, .UsingFail, .UsingStep: triple(v, a, USING)
+	case: if o == {} { broken(v, "unexpected instruction") }
 	}
+	if op != .CreateArgs && op != .CreateRest && op != .NewTarget { pseudo[AT_ENTRY] = NOTHING }
+	if o.a == .Out { def(v, a) }
 }
 
 @(private = "file")
-offset_of :: proc(i: Ins) -> (offset: int, jumps, falls: bool) {
-	op := plain_op(ins_op(i))
-	#partial switch op {
+offset_of :: proc "contextless" (i: Ins) -> (offset: int, jumps, falls: bool) {
+	#partial switch plain_op(ins_op(i)) {
 	case .Jmp: return ins_bc(i), true, false
-	case .JTrue ..= .JNotUndef, .JIterPristine: return ins_bc(i), true, true
-	case .JLt ..= .JNTypeof, .JNoDyn, .ForInNext, .UsingStep: return ins_sc(i), true, true
 	case .IterNext, .Yield: return ins_sc(i), ins_x(i) == 0, true
 	case .Return, .ReturnUndef, .CtorReturn, .GenReturn, .Throw, .ThrowErr: return 0, false, false
 	}
-	return 0, false, true
+	o := operands[ins_op(i)]
+	if o.wide { return ins_bc(i), o.b == .Jump, true }
+	return ins_sc(i), o.c == .Jump, true
 }
 
 @(private = "file")
-handler_of :: proc(v: ^Verifier, at: int) -> int {
-	for h, j in v.code.handlers { if at >= int(h.start) && at < int(h.end) { return j } }
-	return -1
+lead :: proc "contextless" (v: ^Verifier, to: int) {
+	if uint(to) >= uint(v.code.n_ins) || v.block_at[to] == NO_BLOCK { broken(v, "jump into nowhere") } else { v.block_at[to] = 1 }
 }
 
 @(private = "file")
-target :: proc(v: ^Verifier, to: int) -> int {
-	if to < 0 || to >= int(v.code.n_ins) || !v.starts[to] { broken(v, "jump into nowhere:", to) }
-	return to
-}
-
-@(private = "file")
-arrive :: proc(v: ^Verifier, to: int, from: []Reg_Kinds, live := max(int)) {
-	j := int(v.block_at[to])
-	b := &v.blocks[j]
-	grown := !b.reached
-	for k, r in from {
-		k := live == max(int) ? k : r < live ? reveal(k, ON_ERROR + ON_EXIT) : {.Unset}
-		if k <= b.state[r] { continue }
-		b.state[r] += k
-		grown = true
+arrive :: proc "contextless" (v: ^Verifier, to: int, from: [^]Held, live := max(int)) {
+	b := &v.blocks[v.block_at[to]]
+	changed := !b.reached
+	for r in 0 ..< v.nregs + PSEUDO {
+		k := from[r]
+		if live != max(int) { if r >= live && r != v.nregs + STARTED { k = r == v.nregs + CAUGHT ? VALUE : NOTHING } }
+		if b.reached { k = merge(b.state[r], k) }
+		changed ||= k != b.state[r]
+		b.state[r] = k
 	}
 	b.reached = true
-	if grown && !b.queued { b.queued = true; v.queued += 1 }
-}
-
-verify_code :: proc(g: ^Gen, code: ^Code) {
-	when VERIFY {
-		arena: runtime.Arena
-		_ = runtime.arena_init(&arena, 4096, runtime.heap_allocator())
-		defer runtime.arena_destroy(&arena)
-		context.allocator = runtime.arena_allocator(&arena)
-		g.r.verify.upvals.allocator = g.r.keep
-		n := int(code.n_ins)
-		v := Verifier{vm = g.vm, code = code, inner_upvals = g.r.verify.upvals}
-		v.upvals = make([]Reg_Kinds, len(code.upvals), g.r.keep)
-		v.starts = make([]bool, n)
-		v.block_at = make([]i32, n)
-		for f in g.built {
-			inside := false
-			for c in code.inner { if c == f { inside = true } }
-			if !inside && len(f.upvals) != 0 { broken(&v, "a module function captures registers") }
-		}
-		if 1 + int(code.nparams) > int(code.nregs) { broken(&v, "parameters out of range") }
-		last := 0
-		for at := 0; at < n; at += 1 + op_words(ins_op(code.ins[at])) { v.starts[at] = true; last = at }
-		v.at = last
-		if last + 1 + op_words(ins_op(code.ins[last])) != n { broken(&v, "the last instruction is cut off") }
-		if _, _, falls := offset_of(code.ins[last]); falls { broken(&v, "the last instruction falls off the end") }
-		leads := make([]bool, n + 1)
-		leads[0] = true
-		for at := 0; at < n; {
-			i := code.ins[at]
-			v.at = at
-			next := at + 1 + op_words(ins_op(i))
-			offset, jumps, falls := offset_of(i)
-			if jumps { leads[target(&v, next + offset)] = true }
-			if ins_op(i) == .Switch {
-				t := (^Jump_Table)(cell_constant(&v, ins_bc(i), {.Internal}))
-				for j in 0 ..< int(t.n) { leads[target(&v, next + int(t.off[j]))] = true }
-			}
-			if jumps || !falls { leads[next] = true }
-			at = next
-		}
-		for h in code.handlers {
-			if h.start >= h.end || int(h.end) > n || !v.starts[h.start] || (int(h.end) < n && !v.starts[h.end]) { broken(&v, "handler range is not on instructions:", int(h.start)) }
-			if h.live > code.nregs { broken(&v, "handler keeps registers out of range:", int(h.live)) }
-			leads[h.start], leads[h.end], leads[target(&v, int(h.target))] = true, true, true
-		}
-		for at := 0; at < n; at += 1 {
-			if !v.starts[at] { continue }
-			if leads[at] { append(&v.blocks, Block{start = at, handler = handler_of(&v, at)}) }
-			v.block_at[at] = i32(len(v.blocks) - 1)
-			v.blocks[len(v.blocks) - 1].end = at + 1 + op_words(ins_op(code.ins[at]))
-		}
-		nregs := int(code.nregs)
-		given_up := len(v.blocks) * nregs > VERIFY_BUDGET
-		if !given_up {
-			states := make([]Reg_Kinds, len(v.blocks) * nregs)
-			for &b, j in v.blocks { b.state = states[j * nregs:][:nregs] }
-			entry := make([]Reg_Kinds, nregs)
-			for &k, r in entry { k = r <= int(code.nparams) ? {.Value} : {.Unset} }
-			if .Derived in code.cflags { entry[0] = {.Empty} }
-			current := make([]Reg_Kinds, nregs)
-			v.handler_state = make([]Reg_Kinds, nregs)
-			arrive(&v, 0, entry)
-			for spent, next := 0, 0; v.queued != 0; next = next + 1 < len(v.blocks) ? next + 1 : 0 {
-				b := &v.blocks[next]
-				if !b.queued { continue }
-				b.queued = false
-				v.queued -= 1
-				spent += nregs
-				if spent > VERIFY_WORK { given_up = true; break }
-				copy(current, b.state)
-				v.state = current
-				v.handler_live = 0
-				if b.handler >= 0 { v.handler_live = int(code.handlers[b.handler].live); copy(v.handler_state, current) }
-				at := b.start
-				i: Ins
-				for at < b.end {
-					i = code.ins[at]
-					step(&v, at)
-					at += 1 + op_words(ins_op(i))
-				}
-				if b.handler >= 0 { arrive(&v, int(code.handlers[b.handler].target), v.handler_state, v.handler_live) }
-				offset, jumps, falls := offset_of(i)
-				if ins_op(i) == .Switch {
-					t := (^Jump_Table)(as_cell(code.k[ins_bc(i)]))
-					for j in 0 ..< int(t.n) { arrive(&v, at + int(t.off[j]), current) }
-				}
-				if jumps {
-					op := ins_op(i)
-					if op == .UsingStep || op == .ForInNext {
-						to := int(op == .UsingStep ? ins_b(i) : ins_a(i))
-						kept := v.state[to]
-						v.handler_live = 0
-						def(&v, to)
-						arrive(&v, at + offset, current)
-						current[to] = kept
-					} else { arrive(&v, at + offset, current) }
-				}
-				if falls { arrive(&v, at, current) }
-			}
-		}
-		if given_up {
-			v.state, v.handler_live = nil, 0
-			for at := 0; at < n; at += 1 + op_words(ins_op(code.ins[at])) { step(&v, at) }
-		}
-		g.r.verify.upvals[code] = v.upvals
-	}
+	if changed && !b.queued { b.queued = true; v.queued += 1 }
 }
 
 @(private = "file")
-upval_kinds :: proc(v: ^Verifier) {
+verify_flow :: proc(v: ^Verifier) {
 	code := v.code
-	for at := 0; at < int(code.n_ins); at += 1 + op_words(ins_op(code.ins[at])) {
+	n := int(code.n_ins)
+	v.nregs = int(code.nregs)
+	v.block_at = make([]i32, n + 1)
+	if 1 + int(code.nparams) > v.nregs || v.nregs > MAX_REGS { broken(v, "parameters out of range"); return }
+	if .Derived in code.cflags && .Class_Ctor not_in code.cflags { broken(v, "a derived constructor of no class"); return }
+	for &b in v.block_at { b = NO_BLOCK }
+	last := -1
+	for at := 0; at < n; at += 1 + op_words(ins_op(code.ins[at])) { v.block_at[at], last = 0, at }
+	if last < 0 || last + 1 + op_words(ins_op(code.ins[last])) != n { broken(v, "the last instruction is cut off"); return }
+	if _, _, falls := offset_of(code.ins[last]); falls { broken(v, "the last instruction falls off the end"); return }
+	v.block_at[n] = 0
+	lead(v, 0)
+	for at := 0; at < n && !v.failed; {
 		i := code.ins[at]
 		v.at = at
-		#partial switch ins_op(i) {
-		case .GetUp: upval(v, int(ins_b(i)), .Box)
-		case .SetUp: upval(v, int(ins_a(i)), .Box)
-		case .GetUpVal: upval(v, int(ins_b(i)), .Value)
-		case .CallEval: for e in (^Eval_Scope)(as_cell(code.k[ins_bc(code.ins[at + 1])])).entries { if e.location == .Upvalue { upval(v, int(e.index), e.boxed ? .Box : .Value) } }
+		next := at + 1 + op_words(ins_op(i))
+		offset, jumps, falls := offset_of(i)
+		if jumps { lead(v, next + offset) }
+		if ins_op(i) == .Switch {
+			if t := (^Jump_Table)(uintptr(constant(v, ins_bc(i), {.Jump_Table}))); !v.failed { for j in 0 ..< int(t.n) { lead(v, next + int(t.off[j])) } }
 		}
+		if jumps || !falls { v.block_at[next] = 1 }
+		if plain := plain_op(ins_op(i)); plain != ins_op(i) && fused_op(code.ins[:n], at, plain) != ins_op(i) { broken(v, "instructions fused in the wrong place") }
+		at = next
 	}
-	for c in code.inner {
-		inner := Verifier{vm = v.vm, code = c, upvals = make([]Reg_Kinds, len(c.upvals))}
-		upval_kinds(&inner)
-		for u, j in c.upvals { if !u.from_parent_reg && inner.upvals[j] != {} { upval(v, int(u.index), .Box in inner.upvals[j] ? .Box : .Value) } }
+	for h in code.handlers {
+		if h.start >= h.end || int(h.end) > n || h.live > code.nregs { broken(v, "handler out of range"); return }
+		lead(v, int(h.start)); lead(v, int(h.target))
+		if int(h.end) < n { lead(v, int(h.end)) }
+	}
+	if v.failed { return }
+	count := 0
+	for b in v.block_at[:n] { if b == 1 { count += 1 } }
+	width := v.nregs + PSEUDO
+	if count * width > VERIFY_WORK / 8 { broken(v, "too large to verify"); return }
+	v.blocks = make([]Block, count)
+	states := make([]Held, (count + 2) * width)
+	if v.blocks == nil || states == nil { broken(v, "out of memory"); return }
+	count = 0
+	for &b, at in v.block_at[:n] {
+		if b != 1 { continue }
+		b = i32(count)
+		v.blocks[count] = {start = i32(at), handler = -1, state = raw_data(states)[count * width:]}
+		#reverse for h, j in code.handlers { if at >= int(h.start) && at < int(h.end) { v.blocks[count].handler = i32(j) } }
+		count += 1
+	}
+	v.state, v.thrown = raw_data(states)[count * width:], raw_data(states)[(count + 1) * width:]
+	for r in 0 ..= int(code.nparams) { v.state[r] = VALUE }
+	if .Derived in code.cflags { v.state[0] = MAYBE }
+	v.state[v.nregs + AT_ENTRY] = VALUE
+	arrive(v, 0, v.state)
+	for spent, next := 0, 0; v.queued != 0; next = next + 1 < count ? next + 1 : 0 {
+		b := &v.blocks[next]
+		if !b.queued { continue }
+		b.queued = false
+		v.queued -= 1
+		spent += width
+		if spent > VERIFY_WORK { broken(v, "too complex to verify") }
+		copy(v.state[:width], b.state[:width])
+		v.live = 0
+		if b.handler >= 0 { v.live = int(code.handlers[b.handler].live); copy(v.thrown[:width], b.state[:width]) }
+		at, end := int(b.start), next + 1 < count ? int(v.blocks[next + 1].start) : n
+		i: Ins
+		for at < end {
+			i = code.ins[at]
+			step(v, at)
+			if v.failed { return }
+			at += 1 + op_words(ins_op(i))
+		}
+		if b.handler >= 0 {
+			v.thrown[v.nregs + STARTED] = merge(v.thrown[v.nregs + STARTED], v.state[v.nregs + STARTED])
+			arrive(v, int(code.handlers[b.handler].target), v.thrown, v.live)
+		}
+		offset, jumps, falls := offset_of(i)
+		if ins_op(i) == .Switch {
+			t := (^Jump_Table)(uintptr(code.k[ins_bc(i)]))
+			for j in 0 ..< int(t.n) { arrive(v, at + int(t.off[j]), v.state) }
+		}
+		if jumps {
+			op := ins_op(i)
+			if op == .UsingStep || op == .ForInNext {
+				to := int(op == .UsingStep ? ins_b(i) : ins_a(i))
+				kept := v.state[to]
+				v.live = 0
+				def(v, to)
+				arrive(v, at + offset, v.state)
+				v.state[to] = kept
+			} else { arrive(v, at + offset, v.state) }
+		}
+		if falls { arrive(v, at, v.state) }
 	}
 }
 
-verify_eval :: proc(vm: ^VM, code: ^Code, scope: ^Eval_Scope) {
+verify :: proc(vm: ^VM, code: ^Code, tags: []Constant) -> bool {
+	arena := Arena{vm = vm}
+	defer arena_destroy(&arena)
+	context.allocator = arena_allocator(&arena)
+	v := Verifier{vm = vm, code = code, tags = tags}
+	verify_flow(&v)
 	when VERIFY {
-		v := Verifier{vm = vm, code = code, upvals = make([]Reg_Kinds, len(code.upvals))}
-		upval_kinds(&v)
-		for u, i in code.upvals {
-			if u.from_parent_reg || int(u.index) >= len(scope.entries) { broken(&v, "eval captures a variable that does not exist: up", i) }
-			if v.upvals[i] != {} && (.Box in v.upvals[i]) != scope.entries[u.index].boxed { broken(&v, "eval disagrees about a box: up", i) }
+		if v.failed && tags == nil {
+			sb := strings.builder_make()
+			strings.write_string(&sb, "bytecode verifier: ")
+			strings.write_string(&sb, v.why)
+			strings.write_string(&sb, " at ")
+			strings.write_int(&sb, v.at)
+			strings.write_string(&sb, " in ")
+			strings.write_string(&sb, code.source.name)
+			strings.write_string(&sb, "\n")
+			if code.n_ins < 20000 { disasm_into(vm, code, &sb) }
+			sys_write(STDERR, strings.to_string(sb))
+			panic("bytecode verifier")
 		}
+	}
+	return !v.failed
+}
+
+when VERIFY {
+	verify_eval :: proc(vm: ^VM, code: ^Code, scope: ^Eval_Scope) {
+		for u in code.upvals { if u.from_parent_reg || int(u.index) >= len(scope.entries) || u.boxed != scope.entries[u.index].boxed { panic("eval captures a variable that does not exist") } }
 	}
 }

@@ -162,12 +162,24 @@ super_base :: proc "contextless" (vm: ^VM, r: [^]Value) -> (base: ^Object, ok: b
 	return get_prototype_of(vm, home)
 }
 
+@(private = "file")
+fixed_base :: #force_inline proc "contextless" (v: Value) -> ^Object { return is_object(v) ? as_object(v) : nil }
+
+BAD_CODE :: "Invalid compiled code"
+
+@(private = "file")
+expect_object :: #force_no_inline proc "contextless" (vm: ^VM, v: Value, callable := false) -> (o: ^Object, ok: bool) {
+	if callable ? is_kind(v, .Function) : is_object(v) { return as_object(v), true }
+	throw_type(vm, BAD_CODE)
+	return nil, false
+}
+
 SUPER_FIXED_BASE :: 2
 SUPER_TAKE_BASE :: 4
 
 get_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	fixed := ins_x(i) & SUPER_FIXED_BASE != 0
-	base := fixed ? as_object(r[ins_b(i) + 1]) : super_base(vm, r) or_return
+	base := fixed ? fixed_base(r[ins_b(i) + 1]) : super_base(vm, r) or_return
 	if ins_x(i) & SUPER_TAKE_BASE != 0 {
 		r[ins_a(i)] = Value(uintptr(base))
 		return true
@@ -180,7 +192,7 @@ get_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 }
 
 set_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	base := ins_x(i) & SUPER_FIXED_BASE != 0 ? as_object(r[ins_a(i) + 1]) : super_base(vm, r) or_return
+	base := ins_x(i) & SUPER_FIXED_BASE != 0 ? fixed_base(r[ins_a(i) + 1]) : super_base(vm, r) or_return
 	if base == nil { return fail(throw_type(vm, "Cannot set properties of null")) }
 	key := to_key(vm, r[ins_a(i)]) or_return
 	done := set_on(vm, base, key, r[ins_b(i)], r[ins_c(i)]) or_return
@@ -190,7 +202,7 @@ set_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 
 def_elem :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	key := to_key(vm, r[ins_b(i)]) or_return
-	return create_data(vm, as_object(r[ins_a(i)]), key, r[ins_c(i)])
+	return create_data(vm, expect_object(vm, r[ins_a(i)]) or_return, key, r[ins_c(i)])
 }
 
 Method_Kind :: enum u8 { Method, Getter, Setter, Field }
@@ -209,10 +221,10 @@ set_function_name :: proc "contextless" (vm: ^VM, f: ^Object, key: Key, kind: Me
 }
 
 def_method :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	o := as_object(r[ins_a(i)])
+	o := expect_object(vm, r[ins_a(i)]) or_return
 	key := to_key(vm, r[ins_b(i)]) or_return
 	v := r[ins_c(i)]
-	f := (^Function)(as_object(v))
+	f := (^Function)(expect_object(vm, v, true) or_return)
 	kind := Method_Kind(ins_x(i) >> 1 & 3)
 	f.home = o
 	barrier(vm, f, from_cell(o))
@@ -235,19 +247,19 @@ def_method :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool)
 set_proto :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	p := r[ins_b(i)]
 	if p != NULL && !is_object(p) { return true }
-	_, ok = set_prototype_of(vm, as_object(r[ins_a(i)]), p == NULL ? nil : as_object(p))
+	_, ok = set_prototype_of(vm, expect_object(vm, r[ins_a(i)]) or_return, p == NULL ? nil : as_object(p))
 	return
 }
 
 set_fn_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	key := to_key(vm, r[ins_b(i)]) or_return
-	set_function_name(vm, as_object(r[ins_a(i)]), key, Method_Kind(ins_x(i)))
+	set_function_name(vm, expect_object(vm, r[ins_a(i)]) or_return, key, Method_Kind(ins_x(i)))
 	return true
 }
 
-set_home :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
-	f := (^Function)(as_object(r[ins_a(i)]))
-	f.home = as_object(r[ins_b(i)])
+set_home :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	f := (^Function)(expect_object(vm, r[ins_a(i)], true) or_return)
+	f.home = expect_object(vm, r[ins_b(i)]) or_return
 	barrier(vm, f, r[ins_b(i)])
 	return true
 }
@@ -323,8 +335,9 @@ copy_plain :: proc "contextless" (vm: ^VM, to, from: ^Object, excluded: []Value)
 }
 
 copy_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	to := expect_object(vm, r[ins_a(i)]) or_return
 	if is_plain_source(r[ins_b(i)]) {
-		to, from := as_object(r[ins_a(i)]), as_object(r[ins_b(i)])
+		from := as_object(r[ins_b(i)])
 		s := obj_shape(vm, to)
 		if s.count == 0 && s.proto == vm.protos[.Object] && elem_hdr(to).len == 0 {
 			if o := clone_plain(vm, from); o != nil {
@@ -335,7 +348,7 @@ copy_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool)
 		handled := copy_plain(vm, to, from, nil) or_return
 		if handled { return true }
 	}
-	return copy_data_properties(vm, as_object(r[ins_a(i)]), r[ins_b(i)], nil)
+	return copy_data_properties(vm, to, r[ins_b(i)], nil)
 }
 
 rest_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -358,6 +371,13 @@ new_priv_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	s.aux = PRIVATE_SYMBOL
 	r[ins_a(i)] = from_cell(s)
 	return true
+}
+
+@(private = "file")
+private_key :: #force_no_inline proc "contextless" (vm: ^VM, v: Value) -> (key: Key, ok: bool) {
+	if is_symbol(v) && as_cell(v).aux == PRIVATE_SYMBOL { return Key(v), true }
+	throw_type(vm, BAD_CODE)
+	return 0, false
 }
 
 @(private = "file")
@@ -390,7 +410,7 @@ op_get_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 
 get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	v := r[ins_b(i)]
-	key := Key(u64(r[ins_c(i)]))
+	key := private_key(vm, r[ins_c(i)]) or_return
 	if !is_object(v) { return private_missing(vm, "read", key, v) }
 	o := as_object(v)
 	slot, attrs, offset := private_locate(vm, o, key)
@@ -420,7 +440,7 @@ op_set_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 
 set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	target := r[ins_a(i)]
-	key := Key(u64(r[ins_b(i)]))
+	key := private_key(vm, r[ins_b(i)]) or_return
 	v := r[ins_c(i)]
 	if !is_object(target) { return private_missing(vm, "write", key, target) }
 	o := as_object(target)
@@ -440,8 +460,8 @@ set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 }
 
 def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	o := as_object(r[ins_a(i)])
-	key := Key(u64(r[ins_b(i)]))
+	o := expect_object(vm, r[ins_a(i)]) or_return
+	key := private_key(vm, r[ins_b(i)]) or_return
 	v := r[ins_c(i)]
 	kind := Method_Kind(ins_x(i) >> 1 & 3)
 	slot, attrs, _ := private_locate(vm, o, key)
@@ -527,9 +547,9 @@ op_def_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
-in_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+in_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	o := r[ins_c(i)]
-	key := Key(u64(r[ins_b(i)]))
+	key := private_key(vm, r[ins_b(i)]) or_return
 	if !is_object(o) { return fail(throw_type(vm, "Cannot use 'in' operator to search for '%s' in %s", private_key_name(key), o)) }
 	slot, _, _ := private_locate(vm, as_object(o), key)
 	r[ins_a(i)] = from_bool(slot != nil)
@@ -635,10 +655,10 @@ create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	return true
 }
 
-create_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+create_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	from := int(ins_b(i))
 	if ins_x(i) != 0 {
-		args := as_object(r[ins_c(i)])
+		args := expect_object(vm, r[ins_c(i)]) or_return
 		n := int(elem_hdr(args).len)
 		r[ins_a(i)] = from_cell(new_array_from(vm, args.bf[min(from, n):n]))
 		return true
@@ -679,7 +699,7 @@ to_object_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 }
 
 jump_no_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
-	o := as_object(r[ins_a(i)])
+	o := expect_object(vm, r[ins_a(i)]) or_return
 	key := to_key(vm, k[ins_b(i)]) or_return
 	found := has_prop(vm, o, key) or_return
 	if found && ins_x(i) == 0 {
@@ -693,7 +713,7 @@ jump_no_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: 
 }
 
 get_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	o := as_object(r[ins_b(i)])
+	o := expect_object(vm, r[ins_b(i)]) or_return
 	key := to_key(vm, k[ins_c(i)]) or_return
 	still := has_prop(vm, o, key) or_return
 	if !still {
@@ -706,7 +726,7 @@ get_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 }
 
 set_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	o := as_object(r[ins_a(i)])
+	o := expect_object(vm, r[ins_a(i)]) or_return
 	key := to_key(vm, k[ins_c(i)]) or_return
 	strict := ins_x(i) & STRICT != 0
 	still := has_prop(vm, o, key) or_return

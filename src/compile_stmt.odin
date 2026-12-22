@@ -100,7 +100,7 @@ gen_stmt :: proc(g: ^Gen, stmt: Stmt) {
 	case .S_Labeled: s := (^S_Labeled)(stmt); gen_labelled(g, s)
 	case .S_With: s := (^S_With)(stmt); gen_with(g, s)
 	case .S_Empty, .S_Import:
-	case .S_Debugger: emit(g, .Debugger)
+	case .S_Debugger: emit(g, .Nop)
 	case .S_Export: s := (^S_Export)(stmt); gen_export(g, s)
 	}
 }
@@ -379,7 +379,7 @@ fresh_boxes :: proc(g: ^Gen, e: ^Env, header_only: bool) {
 		b := (^Binding)(d.user)
 		if b.kind != .Let || !b.boxed || !b.reassigned || b.reg < 0 || (header_only && !b.header_captured) { continue }
 		t := temp(g)
-		emit(g, .GetBox, t, b.reg)
+		emit(g, .GetBox, t, b.reg, 0, MAY_BE_EMPTY)
 		emit(g, .NewBox, b.reg, t)
 		g.next = t
 	}
@@ -633,12 +633,12 @@ begin_disposal :: proc(g: ^Gen, awaits: bool) -> ^Disposal {
 close_disposal :: proc(g: ^Gen, d: ^Disposal) {
 	pop_ctl(g)
 	t := temp(g)
-	waiting, failed, finished := new_label(g), new_label(g), new_label(g)
+	waiting, failed, finished := d.awaits ? new_label(g) : d.fin.entry, new_label(g), new_label(g)
 	bind(g, d.fin.entry)
 	jump_ab(g, .UsingStep, d.reg, t, waiting)
 	jump(g, finished)
-	bind(g, waiting)
 	if d.awaits {
+		bind(g, waiting)
 		from := len(g.code)
 		emit(g, .Await, t, t)
 		append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(failed), u32(g.next)})

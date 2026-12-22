@@ -128,7 +128,6 @@ Resolver :: struct {
 	keep: runtime.Allocator,
 	scratch: Arena,
 	spare, gens: [dynamic]^Gen,
-	verify: Verify_Program,
 }
 
 fn_is_arrow :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Arrow }

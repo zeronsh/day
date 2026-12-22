@@ -133,7 +133,7 @@ Op :: enum u8 {
 
 	ImportCall,
 	ImportMeta,
-	Debugger,
+	LoadBody,
 
 	UsingOpen, UsingAdd, UsingFail, UsingStep,
 
@@ -161,8 +161,65 @@ op_words :: proc "contextless" (op: Op) -> int {
 	return 0
 }
 
+MAY_BE_EMPTY :: 2
+OBJECT_CAP_HINT :: 32
+
+Operand :: enum u8 { None, Num, Imm, Jump, Reg, In, Maybe, Boxed, Out, Const, Number, Name, Text, Label, Cell, Pair, Up_Box, Up_Value }
+Constant :: enum u8 { Primitive, Hole, Int, Double, Atom, String, BigInt, RegExp, Template_Site, Object_Template, Jump_Table, Globals, Eval_Scope, Module, Module_Name }
+Operands :: struct { a, b, c: Operand, wide: bool }
+
+@(rodata)
+operands := #partial [Op]Operands{
+	.Mov = {a = .Reg, b = .Maybe},
+	.LoadK = {a = .Out, b = .Const, wide = true},
+	.LoadInt = {a = .Out, b = .Num, wide = true},
+	.LoadPrim = {a = .Reg, b = .Num},
+	.LoadCallee = {a = .Out}, .ImportMeta = {a = .Out}, .Catch = {a = .Out}, .NewTarget = {a = .Out},
+	.NewBox = {a = .Reg, b = .Maybe},
+	.GetBox = {a = .Reg, b = .Boxed, c = .Label}, .SetBox = {a = .Boxed, b = .Maybe, c = .Label},
+	.GetUp = {a = .Reg, b = .Up_Box, c = .Label}, .SetUp = {a = .Up_Box, b = .In, c = .Label}, .GetUpVal = {a = .Out, b = .Up_Value},
+	.CheckTDZ = {a = .Reg, c = .Label},
+	.GetGlobal = {a = .Out, b = .Name, wide = true}, .DelGlobal = {a = .Out, b = .Name, wide = true}, .SetGlobal = {a = .In, b = .Name, wide = true},
+	.DeclGlobals = {b = .Cell, wide = true},
+	.GetMod = {a = .Out, b = .Pair, wide = true}, .SetMod = {a = .In, b = .Pair, wide = true},
+	.Add ..= .UShr = {a = .Out, b = .In, c = .In}, .Lt ..= .In = {a = .Out, b = .In, c = .In}, .AddL ..= .DivR = {a = .Out, b = .In, c = .In}, .MulAdd = {a = .Out, b = .In, c = .In},
+	.AddI ..= .UShrI = {a = .Out, b = .In, c = .Imm}, .GetElemI = {a = .Out, b = .In, c = .Imm},
+	.AddK ..= .MulK = {a = .Out, b = .In, c = .Const}, .ScaleK = {a = .Out, b = .In, c = .Number}, .DivK ..= .KDiv = {a = .Out, b = .In, c = .Const},
+	.AddLK ..= .KDivR = {a = .Out, b = .In, c = .Number},
+	.Neg ..= .ToStr = {a = .Out, b = .In}, .ToObject = {a = .Out, b = .In}, .SuperCtor = {a = .Out, b = .In}, .Await = {a = .Out, b = .In}, .GetLength = {a = .Out, b = .In}, .IncJLt ..= .IncLengthJLt = {a = .Out, b = .In},
+	.MovGetProp ..= .MovCallThis = {a = .Reg, b = .Maybe},
+	.Concat = {a = .Reg, b = .Reg, c = .Num}, .NewArray = {a = .Reg, b = .Reg, c = .Num}, .ArrayPush = {a = .Reg, b = .Reg, c = .Num}, .RestProps = {a = .Out, b = .In, c = .Num},
+	.Jmp = {b = .Jump, wide = true}, .JIterPristine = {b = .Jump, wide = true},
+	.JTrue ..= .JNotUndef = {a = .In, b = .Jump, wide = true},
+	.JLt ..= .JSNe = {a = .In, b = .In, c = .Jump},
+	.JLtI ..= .JSNeI = {a = .In, b = .Imm, c = .Jump},
+	.JLtK ..= .JSNeK = {a = .In, b = .Const, c = .Jump},
+	.JTypeof ..= .JNTypeof = {a = .In, b = .Num, c = .Jump},
+	.Switch = {a = .In, b = .Cell, wide = true},
+	.GetProp = {a = .Out, b = .In, c = .Name}, .DelProp = {a = .Out, b = .In, c = .Name}, .GetDyn = {a = .Out, b = .In, c = .Name},
+	.SetProp = {a = .In, b = .In, c = .Name}, .DefField = {a = .In, b = .In, c = .Name}, .SetDyn = {a = .In, b = .In, c = .Name},
+	.GetElem = {a = .Out, b = .In, c = .In}, .DelElem = {a = .Out, b = .In, c = .In}, .GetPriv = {a = .Out, b = .In, c = .In}, .InPriv = {a = .Out, b = .In, c = .In}, .ImportCall = {a = .Out, b = .In, c = .In},
+	.SetElem = {a = .In, b = .In, c = .In}, .SetPriv = {a = .In, b = .In, c = .In}, .DefPriv = {a = .In, b = .In, c = .In}, .DefElem = {a = .In, b = .In, c = .In}, .DefMethod = {a = .In, b = .In, c = .In}, .SetSuper = {a = .In, b = .In, c = .In},
+	.SetElemI = {a = .In, b = .Num, c = .In},
+	.GetSuper = {a = .Reg, b = .Reg, c = .Reg},
+	.SetProto = {a = .In, b = .In}, .SetFnName = {a = .In, b = .In}, .SetHome = {a = .In, b = .In}, .CopyProps = {a = .In, b = .In}, .ArraySpread = {a = .Reg, b = .In},
+	.NewPrivName = {a = .Out, b = .Name, wide = true},
+	.NewObject = {a = .Out, b = .Num, c = .Num}, .NewObjectLit = {a = .Out, b = .Reg, c = .Cell}, .NewArrayK = {a = .Reg, b = .Num, c = .Num},
+	.NewRegExp = {a = .Out, b = .Cell, wide = true}, .TemplateObj = {a = .Out, b = .Cell, wide = true},
+	.Closure = {a = .Out, b = .Num, wide = true}, .NewClass = {a = .Reg, b = .Maybe, c = .Num},
+	.CreateArgs = {a = .Out}, .CreateRest = {a = .Out, b = .Num, c = .Num}, .SuperForward = {a = .Reg},
+	.Call ..= .SuperCallSpread = {a = .Reg, b = .Reg, c = .Num}, .CallEval = {a = .Reg, b = .Reg, c = .Num},
+	.NewResult = {a = .Reg, b = .Reg}, .CtorReturn = {a = .In, b = .Maybe}, .Return = {a = .In}, .Throw = {a = .In}, .GenReturn = {a = .In},
+	.GetIter = {a = .Reg, b = .In}, .IterNext = {a = .Reg, b = .Reg, c = .Jump}, .IterClose = {a = .Reg}, .IterRest = {a = .Out, b = .Reg},
+	.ForInPrep = {a = .Reg, b = .In}, .ForInNext = {a = .Reg, b = .Reg, c = .Jump},
+	.ThrowErr = {a = .Num, b = .Text, wide = true}, .Check = {a = .Reg},
+	.Yield = {a = .Out, b = .In, c = .Jump},
+	.JNoDyn = {a = .In, b = .Name, c = .Jump},
+	.UsingOpen = {a = .Reg}, .UsingAdd = {a = .Reg, b = .In}, .UsingFail = {a = .Reg, b = .In}, .UsingStep = {a = .Reg, b = .Reg, c = .Jump},
+}
+
 Handler :: struct { start, end, target, live: u32 }
-Upval_Desc :: struct { from_parent_reg, last: bool, index: u16 }
+Upval_Desc :: struct { from_parent_reg: bool, using flags: bit_field u8 { last: bool | 1, boxed: bool | 1 }, index: u16 }
 Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target }
 Type_Code :: enum u8 { Undefined, Object, Boolean, Number, String, Symbol, BigInt, Function }
 Check_Kind :: enum u8 { Iter_Result, Coercible, Unbound_This }

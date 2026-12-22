@@ -332,7 +332,8 @@ op_ctor_return_error :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]In
 }
 
 op_super_ctor :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	p := obj_proto(vm, as_object(r[ins_b(i)]))
+	v := r[ins_b(i)]
+	p := is_object(v) ? obj_proto(vm, as_object(v)) : nil
 	r[ins_a(i)] = p == nil ? NULL : from_cell(p)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
@@ -406,10 +407,7 @@ op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
 	f := (^Function)(alloc(vm, size_of(Function) + 8 * int(code.n_upvals), .Function))
-	if code.closure_header == 0 {
-		code.closure_header = closure_header(vm, code)
-		if code.n_upvals > 0 { code.upvals[code.n_upvals - 1].last = true }
-	}
+	if code.closure_header == 0 { code.closure_header = closure_header(vm, code) }
 	cell_set_header(f, code.closure_header)
 	f.bf = empty_elements()
 	f.code = code

@@ -227,7 +227,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		if err == nil {
 			if name := hoist_conflict(func, outer); name != "" { return throw_syntax(vm, "Identifier '%s' has already been declared", name) }
 			code, err = compile_in(vm, src, func, outer)
-			if err == nil { verify_eval(vm, code, s) }
+			when VERIFY { if err == nil { verify_eval(vm, code, s) } }
 		}
 		if e, bad := err.?; bad {
 			compile_failed(vm, "", "", e)

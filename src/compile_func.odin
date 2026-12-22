@@ -109,7 +109,7 @@ gen_fallthrough :: proc(g: ^Gen) {
 		emit(g, .GenReturn, v)
 	case g.func.kind == .Derived_Ctor:
 		b := g.fn.this_b
-		if !b.early && !b.boxed { emit(g, .Return, b.reg); return }
+		if !b.early && !b.boxed { emit(g, .CtorReturn, b.reg, b.reg); return }
 		v := temp(g)
 		load_prim(g, v, UNDEFINED)
 		emit_return(g, v)

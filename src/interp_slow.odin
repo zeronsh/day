@@ -76,13 +76,14 @@ op_this_sloppy_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins
 op_tdz :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	#partial switch ins_op(i) {
 	case .GetBox, .GetUp:
-		if ins_x(i) == 0 {
+		if ins_x(i) == MAY_BE_EMPTY {
 			r[ins_a(i)] = EMPTY
 			return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 		}
 	}
 	sync(vm, pc, r)
-	throw_reference(vm, "Cannot access '%s' before initialization", is_string(k[ins_c(i)]) ? Key(k[ins_c(i)]) : vm.names.empty)
+	named := (ins_x(i) == 1 || ins_op(i) == .CheckTDZ) && is_string(k[ins_c(i)])
+	throw_reference(vm, "Cannot access '%s' before initialization", named ? Key(k[ins_c(i)]) : vm.names.empty)
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 }
 
