@@ -204,8 +204,12 @@ console.log('usable', thrown);
 """
 
 
+def source_of(name):
+    return PRELUDE % (MB, LIMIT * MB, CASES[name].strip()) + CLOSING
+
+
 def run(day, name):
-    source = PRELUDE % (MB, LIMIT * MB, CASES[name].strip()) + CLOSING
+    source = source_of(name)
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as script:
         script.write(source)
     out = tempfile.TemporaryFile()
@@ -223,8 +227,13 @@ def run(day, name):
 def main():
     args = sys.argv[1:]
     if args[:1] in (["-h"], ["--help"]):
-        print("usage: tests/heap_limit.py [day-binary] [name...]")
+        print("usage: tests/heap_limit.py [day-binary] [name...]\n       tests/heap_limit.py --write DIRECTORY")
         print(f"Runs each case four times in one VM at a {LIMIT} MB limit; peak memory must stay under {ALLOWED:.0f} MB and the VM must keep working.")
+        return 0
+    if args[:1] == ["--write"]:
+        for name in CASES:
+            with open(os.path.join(args[1], name + ".js"), "w") as script:
+                script.write(source_of(name))
         return 0
     day = args[0] if args else "build/day-release"
     names = args[1:] or list(CASES)

@@ -16,7 +16,7 @@ if [ "$(uname)" = Linux ]; then
 fi
 library() {
   mkdir -p "$out"
-  odin build lib -out:"$out/day.o" -build-mode:obj -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true -define:DAY_HOST_STATS="${DAY_HOST_STATS:-false}" "$@"
+  odin build lib -out:"$out/day.o" -build-mode:obj -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true -define:DAY_HOST_STATS="${DAY_HOST_STATS:-false}" ${DAY_DEFINES:-} "$@"
   rm -f "$out/libday.a"
 }
 quickjs() {
