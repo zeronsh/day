@@ -3,6 +3,7 @@ set -e
 cd "$(dirname "$0")"
 mode=${1:-release}; out=${2:-build/day-$mode}
 mkdir -p "$(dirname "$out")"
+set --
 [ "$mode $(uname)" != "asan Darwin" ] || set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000"
 case $mode in
   debug)   exec odin build cmd/day -out:"$out" -debug -o:none ;;
