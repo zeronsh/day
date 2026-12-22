@@ -973,7 +973,7 @@ import "core:strings"
 	return o, true
 }
 
-@(private) Private_Decl :: struct { name: string, kind: Prop_Kind, is_static: bool }
+@(private) Private_Decl :: struct { kind: Prop_Kind, is_static, paired: bool }
 
 @(private) p_class :: proc(p: ^Parser, is_decl, name_optional: bool) -> (c: ^Class, ok: bool) {
 	p_check_depth(p) or_return
@@ -999,7 +999,7 @@ import "core:strings"
 	refs := len(p.private_refs)
 	p_expect(p, .LBrace) or_return
 	p.class_depth += 1
-	privates := make([dynamic]Private_Decl)
+	privates: map[string]Private_Decl
 	mark := len(p.props)
 	for p.tok.kind != .RBrace {
 		if p_eat(p, .Semi) { continue }
@@ -1008,8 +1008,8 @@ import "core:strings"
 	c.members = take(p, &p.props, mark)
 	p.class_depth -= 1
 	kept := refs
-	resolve: for ref in p.private_refs[refs:] {
-		for d in privates { if d.name == ref.name { continue resolve } }
+	for ref in p.private_refs[refs:] {
+		if ref.name in privates { continue }
 		if p.class_depth == 0 && !p_private_visible(p, ref.name) { return nil, p_undeclared_private(p, ref) }
 		p.private_refs[kept] = ref
 		kept += 1
@@ -1022,7 +1022,7 @@ import "core:strings"
 	return c, true
 }
 
-@(private) p_class_member :: proc(p: ^Parser, c: ^Class, privates: ^[dynamic]Private_Decl) -> bool {
+@(private) p_class_member :: proc(p: ^Parser, c: ^Class, privates: ^map[string]Private_Decl) -> bool {
 	m: Property
 	m.pos = p.tok.pos
 	start := m.pos
@@ -1071,12 +1071,12 @@ import "core:strings"
 		p_semi(p) or_return
 	}
 	if h.key.kind == .Private {
-		for d in privates {
-			if d.name != h.key.name { continue }
+		d, seen := privates[h.key.name]
+		if seen {
 			pair := (d.kind == .Get && m.kind == .Set) || (d.kind == .Set && m.kind == .Get)
-			if !pair || d.is_static != m.is_static { return p_redeclared(p, h.key.name, h.key.pos) }
+			if !pair || d.paired || d.is_static != m.is_static { return p_redeclared(p, h.key.name, h.key.pos) }
 		}
-		append_one(privates, Private_Decl{h.key.name, m.kind, m.is_static})
+		privates[h.key.name] = {m.kind, m.is_static, seen}
 	}
 	set_end(&m, p.prev_end)
 	append_one(&p.props, m)
