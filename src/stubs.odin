@@ -55,28 +55,6 @@ set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool { 
 length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (i64, bool) { todo("length_of") }
 set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("set_length") }
 
-num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String { todo("num_to_str") }
-str_to_num :: proc "contextless" (vm: ^VM, s: ^String) -> f64 { todo("str_to_num") }
-parse_f64 :: proc "contextless" (s: string) -> (v: f64, consumed: int) { todo("parse_f64") }
-to_bool :: proc "contextless" (v: Value) -> bool { todo("to_bool") }
-to_number :: proc "contextless" (vm: ^VM, v: Value) -> (f64, bool) { todo("to_number") }
-to_numeric :: proc "contextless" (vm: ^VM, v: Value) -> (Value, bool) { todo("to_numeric") }
-to_int32 :: proc "contextless" (vm: ^VM, v: Value) -> (i32, bool) { todo("to_int32") }
-to_integer :: proc "contextless" (vm: ^VM, v: Value) -> (f64, bool) { todo("to_integer") }
-to_length :: proc "contextless" (vm: ^VM, v: Value) -> (i64, bool) { todo("to_length") }
-to_index :: proc "contextless" (vm: ^VM, v: Value) -> (i64, bool) { todo("to_index") }
-to_str :: proc "contextless" (vm: ^VM, v: Value) -> (^String, bool) { todo("to_str") }
-to_object :: proc "contextless" (vm: ^VM, v: Value) -> (^Object, bool) { todo("to_object") }
-Hint :: enum u8 { Default, Number, String }
-to_primitive :: proc "contextless" (vm: ^VM, v: Value, hint := Hint.Default) -> (Value, bool) { todo("to_primitive") }
-to_key :: proc "contextless" (vm: ^VM, v: Value) -> (Key, bool) { todo("to_key") }
-strict_eq :: proc "contextless" (vm: ^VM, a, b: Value) -> bool { todo("strict_eq") }
-loose_eq :: proc "contextless" (vm: ^VM, a, b: Value) -> (bool, bool) { todo("loose_eq") }
-same_value :: proc "contextless" (vm: ^VM, a, b: Value) -> bool { todo("same_value") }
-same_value_zero :: proc "contextless" (vm: ^VM, a, b: Value) -> bool { todo("same_value_zero") }
-type_of :: proc "contextless" (vm: ^VM, v: Value) -> ^String { todo("type_of") }
-
-
 Interp_State :: struct { _: int }
 interp_init :: proc(vm: ^VM) { todo("interp") }
 
