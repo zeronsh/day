@@ -31,6 +31,14 @@ f_floor :: proc "c" (x: f64) -> f64 { return intrinsics.simd_extract(intrinsics.
 @(private="file") f_sqrt  :: proc "c" (x: f64) -> f64 { return intrinsics.sqrt(x) }
 @(private="file") f_fround   :: proc "c" (x: f64) -> f64 { return f64(f32(x)) }
 @(private="file") f_f16round :: proc "c" (x: f64) -> f64 { return f64(f16(x)) }
+@(private="file") f_cbrt :: proc "c" (x: f64) -> f64 {
+	r := c_cbrt(x)
+	if !(abs(x) > 1e-250 && abs(x) < F64_INF) { return r }
+	square := r * r
+	low := intrinsics.fused_mul_add(r, r, -square)
+	excess := intrinsics.fused_mul_add(square, r, -x) + low * r
+	return r - excess / (3 * square)
+}
 @(private="file") f_sign :: proc "c" (x: f64) -> f64 { return x > 0 ? 1 : x < 0 ? -1 : x }
 
 f64_copysign :: #force_inline proc "contextless" (x, sign: f64) -> f64 {
@@ -246,7 +254,7 @@ init_math :: proc(vm: ^VM) {
 	def_fns(vm, m, {
 		{"acos", 1, unary(c_acos)}, {"acosh", 1, unary(c_acosh)}, {"asin", 1, unary(c_asin)},
 		{"asinh", 1, unary(c_asinh)}, {"atan", 1, unary(c_atan)}, {"atanh", 1, unary(c_atanh)}, {"atan2", 2, math_atan2},
-		{"cbrt", 1, unary(c_cbrt)}, {"expm1", 1, unary(c_expm1)},
+		{"cbrt", 1, unary(f_cbrt)}, {"expm1", 1, unary(c_expm1)},
 		{"cos", 1, unary(c_cos)}, {"cosh", 1, unary(c_cosh)}, {"exp", 1, unary(c_exp)},
 		{"f16round", 1, unary(f_f16round)}, {"hypot", 2, math_hypot},
 		{"log", 1, unary(c_log)}, {"log1p", 1, unary(c_log1p)}, {"log2", 1, unary(c_log2)}, {"log10", 1, unary(c_log10)},

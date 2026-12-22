@@ -358,10 +358,12 @@ promise_then :: proc "contextless" (vm: ^VM, p: ^Promise, on_fulfilled, on_rejec
 }
 
 @(private="file")
-invoke_then :: proc "contextless" (vm: ^VM, v, on_fulfilled, on_rejected: Value) -> (res: Value, ok: bool) {
-	if is_kind(v, .Promise) && then_is_builtin(vm, as_object(v)) { return promise_then(vm, (^Promise)(as_object(v)), on_fulfilled, on_rejected) }
+invoke_then :: proc "contextless" (vm: ^VM, v: Value, handlers: ..Value) -> (res: Value, ok: bool) {
+	if is_kind(v, .Promise) && then_is_builtin(vm, as_object(v)) {
+		return promise_then(vm, (^Promise)(as_object(v)), handlers[0], len(handlers) > 1 ? handlers[1] : UNDEFINED)
+	}
 	then := get(vm, v, vm.names.then) or_return
-	return call(vm, then, v, on_fulfilled, on_rejected)
+	return call(vm, then, v, ..handlers)
 }
 
 @(private="file")
@@ -403,7 +405,7 @@ finally_run :: #force_inline proc "contextless" (vm: ^VM, v: Value, thunk: Nativ
 	f := (^Native_Function)(vm.callee)
 	r := call(vm, f.data[0], UNDEFINED) or_return
 	p := promise_resolve_with(vm, f.data[1], r) or_return
-	return invoke_then(vm, p, from_cell(anonymous_native(vm, 0, thunk, v)), UNDEFINED)
+	return invoke_then(vm, p, from_cell(anonymous_native(vm, 0, thunk, v)))
 }
 
 @(private="file")
