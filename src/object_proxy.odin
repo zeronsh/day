@@ -1,16 +1,23 @@
 package day
 
-proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, ok: bool) {
+proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, target, handler: ^Object, ok: bool) {
 	marker: u8
 	if uintptr(&marker) < vm.native_limit {
 		throw_range(vm, "Maximum call stack size exceeded")
-		return EXC, false
+		return
 	}
-	if p.handler == nil { return throw_type(vm, "Cannot perform '%s' on a proxy that has been revoked", name) }
-	trap = get_from(vm, p.handler, name, from_cell(p.handler)) or_return
-	if is_nullish(trap) { return UNDEFINED, true }
-	if !is_callable(trap) { return throw_type(vm, "Proxy trap '%s' is not a function", name) }
-	return trap, true
+	target, handler = p.target, p.handler
+	if handler == nil {
+		throw_type(vm, "Cannot perform '%s' on a proxy that has been revoked", name)
+		return
+	}
+	trap = get_from(vm, handler, name, from_cell(handler)) or_return
+	if is_nullish(trap) { return UNDEFINED, target, handler, true }
+	if !is_callable(trap) {
+		throw_type(vm, "Proxy trap '%s' is not a function", name)
+		return
+	}
+	return trap, target, handler, true
 }
 
 @(private = "file")
@@ -33,10 +40,9 @@ from_desc :: proc "contextless" (vm: ^VM, d: Prop_Desc) -> Value {
 
 proxy_get_own :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key) -> (r: Own_Prop, ok: bool) {
 	name := vm.names.getOwnPropertyDescriptor
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return get_own(vm, target, key) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target), key_to_value(vm, key)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target), key_to_value(vm, key)) or_return
 	if !is_object(res) && res != UNDEFINED {
 		violated(vm, name, key)
 		return
@@ -78,10 +84,9 @@ proxy_get_own :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key) -> (r: Own_Pr
 
 proxy_define :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key, d: Prop_Desc) -> (done: bool, ok: bool) {
 	name := vm.names.defineProperty
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return define_own(vm, target, key, d, false) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target), key_to_value(vm, key), from_desc(vm, d)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target), key_to_value(vm, key), from_desc(vm, d)) or_return
 	if !to_bool(res) { return false, true }
 	cur := get_own(vm, target, key) or_return
 	extensible := is_extensible(vm, target) or_return
@@ -102,10 +107,9 @@ proxy_define :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key, d: Prop_Desc) 
 
 proxy_has :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key) -> (has: bool, ok: bool) {
 	name := vm.names.has
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return has_prop(vm, target, key) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target), key_to_value(vm, key)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target), key_to_value(vm, key)) or_return
 	if to_bool(res) { return true, true }
 	cur := get_own(vm, target, key) or_return
 	if cur.found && (.Configurable not_in cur.attrs || !(is_extensible(vm, target) or_return)) {
@@ -117,10 +121,9 @@ proxy_has :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key) -> (has: bool, ok
 
 proxy_get :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key, receiver: Value) -> (res: Value, ok: bool) {
 	name := vm.names.get
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return get_from(vm, target, key, receiver) }
-	res = call(vm, trap, from_cell(p.handler), from_cell(target), key_to_value(vm, key), receiver) or_return
+	res = call(vm, trap, from_cell(handler), from_cell(target), key_to_value(vm, key), receiver) or_return
 	cur := get_own(vm, target, key) or_return
 	if cur.found && .Configurable not_in cur.attrs {
 		fixed := cur.attrs & {.Accessor, .Writable} == {} && !same_value(vm, res, cur.value)
@@ -135,10 +138,9 @@ proxy_get :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key, receiver: Value) 
 
 proxy_set :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key, v: Value, receiver: Value) -> (done: bool, ok: bool) {
 	name := vm.names.set
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return set_on(vm, target, key, v, receiver) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target), key_to_value(vm, key), v, receiver) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target), key_to_value(vm, key), v, receiver) or_return
 	if !to_bool(res) { return false, true }
 	cur := get_own(vm, target, key) or_return
 	if cur.found && .Configurable not_in cur.attrs {
@@ -154,10 +156,9 @@ proxy_set :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key, v: Value, receive
 
 proxy_delete :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key) -> (deleted: bool, ok: bool) {
 	name := vm.names.deleteProperty
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return delete_prop(vm, target, key) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target), key_to_value(vm, key)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target), key_to_value(vm, key)) or_return
 	if !to_bool(res) { return false, true }
 	cur := get_own(vm, target, key) or_return
 	if cur.found && (.Configurable not_in cur.attrs || !(is_extensible(vm, target) or_return)) {
@@ -169,10 +170,9 @@ proxy_delete :: proc "contextless" (vm: ^VM, p: ^Proxy, key: Key) -> (deleted: b
 
 proxy_get_prototype_of :: proc "contextless" (vm: ^VM, p: ^Proxy) -> (proto: ^Object, ok: bool) {
 	name := vm.names.getPrototypeOf
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return get_prototype_of(vm, target) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target)) or_return
 	if !is_object(res) && res != NULL {
 		violated_target(vm, name)
 		return
@@ -188,10 +188,9 @@ proxy_get_prototype_of :: proc "contextless" (vm: ^VM, p: ^Proxy) -> (proto: ^Ob
 
 proxy_set_prototype_of :: proc "contextless" (vm: ^VM, p: ^Proxy, proto: ^Object) -> (changed: bool, ok: bool) {
 	name := vm.names.setPrototypeOf
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return set_prototype_of(vm, target, proto) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target), object_or_null(proto)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target), object_or_null(proto)) or_return
 	if !to_bool(res) { return false, true }
 	if is_extensible(vm, target) or_return { return true, true }
 	if proto != (get_prototype_of(vm, target) or_return) {
@@ -203,10 +202,9 @@ proxy_set_prototype_of :: proc "contextless" (vm: ^VM, p: ^Proxy, proto: ^Object
 
 proxy_is_extensible :: proc "contextless" (vm: ^VM, p: ^Proxy) -> (yes: bool, ok: bool) {
 	name := vm.names.isExtensible
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return is_extensible(vm, target) }
-	yes = to_bool(call(vm, trap, from_cell(p.handler), from_cell(target)) or_return)
+	yes = to_bool(call(vm, trap, from_cell(handler), from_cell(target)) or_return)
 	if yes != (is_extensible(vm, target) or_return) {
 		violated_target(vm, name)
 		return false, false
@@ -216,10 +214,9 @@ proxy_is_extensible :: proc "contextless" (vm: ^VM, p: ^Proxy) -> (yes: bool, ok
 
 proxy_prevent_extensions :: proc "contextless" (vm: ^VM, p: ^Proxy) -> (done: bool, ok: bool) {
 	name := vm.names.preventExtensions
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return prevent_extensions(vm, target) }
-	res := call(vm, trap, from_cell(p.handler), from_cell(target)) or_return
+	res := call(vm, trap, from_cell(handler), from_cell(target)) or_return
 	if !to_bool(res) { return false, true }
 	if is_extensible(vm, target) or_return {
 		violated_target(vm, name)
@@ -238,10 +235,9 @@ filter_keys :: proc "contextless" (vm: ^VM, keys: ^Object, filter: Keys_Filter) 
 
 proxy_own_keys :: proc "contextless" (vm: ^VM, p: ^Proxy, filter: Keys_Filter) -> (res: ^Object, ok: bool) {
 	name := vm.names.ownKeys
-	trap := proxy_trap(vm, p, name) or_return
-	target := p.target
+	trap, target, handler := proxy_trap(vm, p, name) or_return
 	if trap == UNDEFINED { return own_keys(vm, target, filter) }
-	list := call(vm, trap, from_cell(p.handler), from_cell(target)) or_return
+	list := call(vm, trap, from_cell(handler), from_cell(target)) or_return
 	if !is_object(list) {
 		violated_target(vm, name)
 		return nil, false

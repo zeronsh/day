@@ -321,7 +321,8 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 	if is_pristine_array(vm, v) && .Slow_Elements not_in as_object(v).flags {
 		from := as_object(v)
 		for j := 0; j < int(elem_hdr(from).len); j += 1 {
-			x := from.bf[j]
+			x := EMPTY
+			if .Slow_Elements not_in from.flags { x = from.bf[j] }
 			if x == EMPTY { x = get_index(vm, v, i64(j)) or_return }
 			array_push(vm, list, x)
 		}

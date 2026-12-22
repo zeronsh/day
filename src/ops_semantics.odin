@@ -494,10 +494,16 @@ args_template :: #force_no_inline proc "contextless" (vm: ^VM, thrower: bool) ->
 	return o
 }
 
+@(private = "file")
+protect_arguments :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value, n: int) {
+	if uintptr(r[1 + n:]) > uintptr(vm.top) { vm.top = r[1 + n:] }
+}
+
 create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	kind := Args_Kind(ins_x(i))
 	callee := frame_callee(r)
 	n := frame_argc(vm, r)
+	protect_arguments(vm, r, n)
 	params := int(callee.code.nparams)
 	mapped := kind == .Mapped ? min(n, params) : 0
 	template := vm.interp.args[int(kind == .Unmapped)]
@@ -529,6 +535,7 @@ create_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 		return true
 	}
 	n := frame_argc(vm, r)
+	protect_arguments(vm, r, n)
 	r[ins_a(i)] = from_cell(new_array_from(vm, r[1:][min(from, n):n]))
 	return true
 }

@@ -164,13 +164,13 @@ key_for_message :: proc "contextless" (vm: ^VM, x: Value) -> Key {
 Store_Path :: enum u8 { Generic, Own, Add, Setter }
 
 @(private = "file")
-locate_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, defines: bool) -> (path: Store_Path, slot: int, setter: Location) {
+locate_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, defines: bool) -> (path: Store_Path, slot: int, setter: Location, attrs: Prop_Attrs) {
 	if !allows_named_lookup(vm, o, key) { return }
-	s, attrs, found := shape_find(vm, Shape_Id(o.shape), key)
+	s, own, found := shape_find(vm, Shape_Id(o.shape), key)
 	if found {
-		if .Accessor in attrs && !defines { return .Setter, s, {.Accessor, slot_offset(o, s), slot_ptr(o, s)} }
-		if .Accessor in attrs || .Writable not_in attrs || (defines && attrs != ATTR_DEFAULT) { return }
-		return .Own, s, {}
+		if .Accessor in own && !defines { return .Setter, s, {.Accessor, slot_offset(o, s), slot_ptr(o, s)}, own }
+		if .Accessor in own || .Writable not_in own || (defines && own != ATTR_DEFAULT) { return }
+		return .Own, s, {}, own
 	}
 	if o.flags & {.Non_Extensible, .Exotic} != {} { return }
 	if !defines {
@@ -179,19 +179,19 @@ locate_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, defines: bool
 			mark_proto_cached(vm, p)
 			at, inherited, hit := shape_find(vm, Shape_Id(p.shape), key)
 			if hit {
-				if .Accessor in inherited { return .Setter, at, {.Accessor, 0, slot_ptr(p, at)} }
+				if .Accessor in inherited { return .Setter, at, {.Accessor, 0, slot_ptr(p, at)}, inherited }
 				if .Writable not_in inherited { return }
 				break
 			}
 		}
 	}
-	return .Add, 0, {}
+	return .Add, 0, {}, ATTR_DEFAULT
 }
 
 store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, strict, defines: bool, site: [^]Ins) -> bool {
 	if is_object(target) {
 		o := as_object(target)
-		path, slot, setter := locate_store(vm, o, key, defines)
+		path, slot, setter, attrs := locate_store(vm, o, key, defines)
 		switch path {
 		case .Own:
 			slot_ptr(o, slot)^ = v
@@ -202,11 +202,16 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 				requicken(site, offset > 0 ? .SetPropInline : .SetPropOOL)
 			} else {
 				if site != nil { requicken(site, .SetPropPoly) }
-				mega_put(vm.interp.sets, o.shape, key, i64(offset), OWN_EPOCH)
+				if attrs == ATTR_DEFAULT { mega_put(vm.interp.sets, o.shape, key, i64(offset), OWN_EPOCH) }
 			}
 			return true
 		case .Add:
 			old := o.shape
+			shared := !defines
+			if defines && site != nil && !set_site_is_fresh(site, old) {
+				inherited, _, _, _ := locate_store(vm, o, key, false)
+				shared = inherited == .Add
+			}
 			put(vm, o, key, v)
 			if site == nil { return true }
 			next_shape, at, needs_storage := shape_add(vm, Shape_Id(old), key, ATTR_DEFAULT)
@@ -218,7 +223,7 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 				requicken(site, .SetPropAdd)
 			} else {
 				requicken(site, .SetPropPoly)
-				mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), vm.proto_epoch)
+				if shared { mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), vm.proto_epoch) }
 			}
 			return true
 		case .Setter:

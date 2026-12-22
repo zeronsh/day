@@ -174,14 +174,11 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 		if loc.found == .Own && is_object(loc.slot^) {
 			cap := instance_capacity(vm, nt)
 			proto := loc.slot^
-			shape := shape_for(vm, as_object(proto), cap)
-			o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
-			o.shape = u32(shape)
-			o.aux = u8(cap)
-			o.bf = empty_elements()
+			shape := shape_root(vm, as_object(proto), .Object, u8(cap))
+			o := new_object_shaped(vm, shape)
 			nt.code.instance = {
 				proto        = proto,
-				header       = u64(shape) | u64(Kind.Object) << 32 | u64(cap) << 56,
+				header       = shape.header,
 				fn_shape     = nt.shape,
 				proto_offset = i32(loc.offset),
 				size         = u32(16 + 8 * cap),
@@ -278,11 +275,11 @@ op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
 	size := size_of(Function) + 8 * int(code.n_upvals)
+	f := (^Function)(alloc(vm, size, .Function))
 	if code.closure_header == 0 {
 		code.closure_header = closure_header(vm, code)
 		if code.n_upvals > 0 { code.upvals[code.n_upvals - 1].last = true }
 	}
-	f := (^Function)(alloc(vm, size, .Function))
 	(^u64)(f)^ = code.closure_header
 	f.bf = empty_elements()
 	f.code = code
@@ -335,10 +332,10 @@ call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value,
 		return
 	case .Proxy:
 		p := (^Proxy)(as_object(fn))
-		trap := proxy_trap(vm, p, vm.names.apply) or_return
-		if trap == UNDEFINED { return call_ptr(vm, from_cell(p.target), this, args, argc) }
+		trap, target, handler := proxy_trap(vm, p, vm.names.apply) or_return
+		if trap == UNDEFINED { return call_ptr(vm, from_cell(target), this, args, argc) }
 		list := new_array_from(vm, args[:argc])
-		return call(vm, trap, from_cell(p.handler), from_cell(p.target), this, from_cell(list))
+		return call(vm, trap, from_cell(handler), from_cell(target), this, from_cell(list))
 	}
 	return throw_type(vm, "%s is not a function", fn)
 }
@@ -374,10 +371,10 @@ construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args
 		return
 	case .Proxy:
 		p := (^Proxy)(as_object(fn))
-		trap := proxy_trap(vm, p, vm.names.construct) or_return
-		if trap == UNDEFINED { return construct_ptr(vm, from_cell(p.target), new_target, args, argc) }
+		trap, target, handler := proxy_trap(vm, p, vm.names.construct) or_return
+		if trap == UNDEFINED { return construct_ptr(vm, from_cell(target), new_target, args, argc) }
 		list := new_array_from(vm, args[:argc])
-		res = call(vm, trap, from_cell(p.handler), from_cell(p.target), from_cell(list), new_target) or_return
+		res = call(vm, trap, from_cell(handler), from_cell(target), from_cell(list), new_target) or_return
 		if !is_object(res) { return throw_type(vm, "proxy [[Construct]] must return an object") }
 		return res, true
 	}

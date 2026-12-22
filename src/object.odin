@@ -29,7 +29,7 @@ indexed_protos :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm
 note_proto :: proc "contextless" (vm: ^VM, p: ^Object) {
 	if p == nil || .Is_Proto in p.flags { return }
 	p.flags += {.Is_Proto}
-	if p.kind in INDEX_SPECIAL || elem_hdr(p).cap & SPARSE_CAP != 0 || elem_hdr(p).len > 0 { vm.shapes.indexed_protos = true }
+	if p.kind in INDEX_SPECIAL || elem_hdr(p).cap != 0 { vm.shapes.indexed_protos = true }
 }
 
 object_changed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
@@ -178,6 +178,7 @@ storage_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, ool, e
 elems_reserve :: proc "contextless" (vm: ^VM, o: ^Object, need: int, exact := false) {
 	h := elem_hdr(o)
 	if need <= int(h.cap) { return }
+	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true }
 	want := need
 	if !exact {
 		grown := int(h.len) + 1
@@ -205,7 +206,9 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 	if next == nil {
 		s = shape_to_dictionary(vm, s)
 		set_shape(vm, o, s)
-		if dead := dictionary_dead(s); dead > 16 && dead * 2 > s.count { s = slots_compact(vm, o, s) }
+		if dead := dictionary_dead(s); dead > 16 && dead * 2 > s.slots { s = slots_compact(vm, o, s) }
+		s = dictionary_reserve(vm, s)
+		set_shape(vm, o, s)
 	}
 	slot := s.slots
 	want := ool_cap_for(s, slot + 1)
@@ -221,7 +224,7 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 @(private = "file")
 slots_compact :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) -> ^Shape {
 	old := s.table
-	live := new_array(vm, 0, s.count - dictionary_dead(s))
+	live := new_array(vm, 0, s.slots - dictionary_dead(s))
 	for e in table_entries(old)[:s.count] { if e.key != 0 { array_push(vm, live, slot_ptr(o, int(e.slot))^) } }
 	n := int(elem_hdr(live).len)
 	hdr := elem_hdr(o)^
