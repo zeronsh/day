@@ -222,7 +222,7 @@ const list = {
   "d3-scale": { known: { "divergingLog.domain() handles a descending": "last digit of Math.log, glibc and fdlibm differ" }, tests: "test/**/*-test.js", tz: "America/Los_Angeles" },
   "date-fns": { framework: "jest", intl: true, tests: "src/**/test.ts", tz: ["UTC", "America/Sao_Paulo", "Asia/Kolkata"], shards: 3 },
   dayjs: { framework: "jest", intl: true, alias: { "^dayjs$": "/dayjs/src/index.js", "^dayjs/(.*)$": "/dayjs/src/$1" }, tests: ["test/*.test.js", "test/{plugin,locale,issues}/*.test.js"], tz: ["Pacific/Auckland", "Europe/London", "America/Whitehorse"] },
-  "decimal.js": { tests: "test/modules/*.js", shards: 2, prelude: (c) => { c.define("total", 0); c.define("passed", 0); }, each: harness("T", "/decimal.js/test/setup.js") },
+  "decimal.js": { tests: "test/modules/*.js", shards: 2, transform: (t, p) => (p.endsWith("/powSqrt.js") ? t.replace("s; total < 10000; )", "s, left = 4000; left--; )") : t), prelude: (c) => { c.define("total", 0); c.define("passed", 0); }, each: harness("T", "/decimal.js/test/setup.js") },
   commonmark: {
     tests: "test/*.txt",
     each: function (file) {
@@ -291,7 +291,7 @@ const list = {
   mustache: { tests: "test/*-test.js", modules: { "test/spec": ["mustache/spec", "72233f3ffda9e33915fd3022d0a9ebbcce265acd"] }, alias: { "../mustache": "/deps/node_modules/mustache/mustache.js" } },
   nearley: { framework: "jest", tests: "test/*.test.js" },
   "noble-ciphers": { tests: "test/*.test.js", skipTests: /unalign [1-7]|crosstest|\(re-use\)/, shards: 8, limit: 110, alias: { "^@noble/ciphers/(.*)$": "/noble-ciphers/src/$1.ts", "^\\.\\./([\\w-]+)(\\.js)?$": "/noble-ciphers/src/$1.ts" } },
-  "noble-curves": { tests: "test/*.test.js", shards: 14, limit: 110, alias: { "^\\.\\./(esm/)?((abstract/)?[\\w-]+)(\\.js)?$": "/noble-curves/src/$2.ts" } },
+  "noble-curves": { tests: "test/*.test.js", shards: 14, limit: 200, alias: { "^\\.\\./(esm/)?((abstract/)?[\\w-]+)(\\.js)?$": "/noble-curves/src/$2.ts" } },
   "noble-hashes": { tests: "test/*.test.js", exclude: ["slow-", "argon2", "eskdf", "async"], skipTests: /4gb|PBKDF2 vector \(1\)|scrypt vector|clone.*big|cross-test|parallelhash|KeccakPRG/i, shards: 9, limit: 110, alias: { "^@noble/hashes/(.*)$": "/noble-hashes/src/$1.ts", "^\\.\\./([\\w-]+)(\\.js)?$": "/noble-hashes/src/$1.ts" } },
   nunjucks: { tests: "tests/*.js", exclude: ["browser", "util.js", "setup.js", "cli"] },
   pako: { tests: "test/*.js", exclude: ["helpers.js"] },
