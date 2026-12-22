@@ -115,8 +115,8 @@ shape_lookup :: #force_inline proc "contextless" (s: ^Shape, key: Key) -> (e: ^P
 
 @(private = "file")
 shape_new :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_cap: u8, flags: bit_set[Flag; u8]) -> ^Shape {
-	c := run_alloc(vm, CLASS_SHAPE, size_of(Shape))
-	if c == nil { c = alloc_refill(vm, CLASS_SHAPE) }
+	c, ok := run_alloc(vm, CLASS_SHAPE, size_of(Shape))
+	if !ok { c = alloc_refill(vm, CLASS_SHAPE) }
 	(^u64)(c)^ = u64(Kind.Shape) << 32
 	s := (^Shape)(c)
 	gc_tenure(vm, s)

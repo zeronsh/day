@@ -199,24 +199,25 @@ native_stack_base :: proc "contextless" () -> uintptr {
 	}
 }
 
-run_alloc :: #force_inline proc "contextless" (vm: ^VM, class: int, size: int) -> ^Cell {
+run_alloc :: #force_inline proc "contextless" (vm: ^VM, class: int, size: int) -> (c: ^Cell, ok: bool) {
 	b := &vm.heap.bump[class]
 	p := b.cur
 	n := p + uintptr(size)
-	if intrinsics.expect(n > b.end, false) { return nil }
+	if intrinsics.expect(n > b.end, false) { return nil, false }
 	b.cur = n
-	return (^Cell)(p)
+	return (^Cell)(p), true
+}
+
+alloc_uninit :: #force_inline proc "contextless" (vm: ^VM, size: int) -> ^Cell {
+	if size > SMALL_DIRECT_MAX { return alloc_sized(vm, size) }
+	units := (size + 15) >> GRANULE_SHIFT
+	c, ok := run_alloc(vm, units, units << GRANULE_SHIFT)
+	if intrinsics.expect(!ok, false) { return alloc_refill(vm, units) }
+	return c
 }
 
 alloc :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell {
-	c: ^Cell
-	if size <= SMALL_DIRECT_MAX {
-		units := (size + 15) >> GRANULE_SHIFT
-		c = run_alloc(vm, units, units << GRANULE_SHIFT)
-		if c == nil { c = alloc_refill(vm, units) }
-	} else {
-		c = alloc_sized(vm, size)
-	}
+	c := alloc_uninit(vm, size)
 	(^u64)(c)^ = u64(kind) << 32
 	return c
 }
@@ -224,8 +225,8 @@ alloc :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^C
 alloc_fast :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell {
 	if size > SMALL_DIRECT_MAX { return nil }
 	units := (size + 15) >> GRANULE_SHIFT
-	c := run_alloc(vm, units, units << GRANULE_SHIFT)
-	if intrinsics.expect(c == nil, false) { return nil }
+	c, ok := run_alloc(vm, units, units << GRANULE_SHIFT)
+	if intrinsics.expect(!ok, false) { return nil }
 	(^u64)(c)^ = u64(kind) << 32
 	return c
 }
@@ -255,9 +256,8 @@ alloc_usable :: proc "contextless" (size: int) -> int {
 alloc_sized :: #force_no_inline proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 	if size > SMALL_MAX { return alloc_large(vm, size) }
 	class := int(class_of_units[(size + 15) >> GRANULE_SHIFT])
-	c := run_alloc(vm, class, int(class_units[class]) << GRANULE_SHIFT)
-	if c == nil { c = alloc_refill(vm, class) }
-	return c
+	c, ok := run_alloc(vm, class, int(class_units[class]) << GRANULE_SHIFT)
+	return ok ? c : alloc_refill(vm, class)
 }
 
 @(private = "file")
