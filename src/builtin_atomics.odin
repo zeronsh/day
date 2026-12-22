@@ -42,6 +42,14 @@ waiter_remove :: proc "contextless" (w: ^Waiter) {
 	w.prev, w.next = nil, nil
 }
 
+waiters_orphan :: proc "contextless" (block: ^Shared_Block) {
+	lock(&waiters.mutex)
+	for w := waiters.first; w != nil; w = w.next {
+		if uintptr(w.addr) - uintptr(block.data) < uintptr(max(block.max_len, 1)) { w.addr = nil }
+	}
+	unlock(&waiters.mutex)
+}
+
 @(private="file")
 atomic_receiver :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, waitable: bool, write := false) -> (ta: ^Typed_Array, len: int, ok: bool) {
 	v := arg(args, argc, 0)
@@ -331,7 +339,11 @@ atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) ->
 		gc_external(vm, -size_of(Waiter))
 		settled += 1
 	}
-	if state.pending == nil && state.promises != nil { state.promises = nil }
+	if settled > 0 {
+		slots := elem_hdr(state.promises)
+		for slots.len > 0 && state.promises.bf[slots.len - 1] == UNDEFINED { wait_forget(vm, int(slots.len) - 1) }
+	}
+	if state.pending == nil { state.promises = nil }
 	return settled
 }
 

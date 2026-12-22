@@ -25,6 +25,7 @@ shared_block_new :: proc "contextless" (len, max_len: int) -> ^Shared_Block {
 shared_block_retain :: proc "contextless" (block: ^Shared_Block) { intrinsics.atomic_add(&block.refs, 1) }
 shared_block_release :: proc "contextless" (block: ^Shared_Block) {
 	if intrinsics.atomic_sub(&block.refs, 1) != 1 { return }
+	waiters_orphan(block)
 	size := shared_block_size(block.max_len)
 	if size < SHARED_BY_PAGES { free(block) } else { pages_unmap(uintptr(block), size) }
 }

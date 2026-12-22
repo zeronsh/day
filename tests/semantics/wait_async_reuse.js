@@ -1,0 +1,12 @@
+const outcomes = new Map();
+const note = (v) => outcomes.set(v, (outcomes.get(v) ?? 0) + 1);
+const waits = [];
+for (let i = 0; i < 100; i++) waits.push(Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(64)), 0, 0, 150).value.then(note));
+const kept = new Int32Array(new SharedArrayBuffer(64));
+waits.push(Atomics.waitAsync(kept, 3, 0).value.then(note));
+for (let r = 0; r < 8; r++) for (let i = 0, list = []; i < 1e5; i++) list.push([i]);
+let woken = 0;
+for (let i = 0; i < 300; i++) woken += Atomics.notify(new Int32Array(new SharedArrayBuffer(64)), 0);
+console.log(woken, Atomics.notify(kept, 3));
+Promise.all(waits).then(() => console.log([...outcomes].sort().join(" ")));
+setTimeout(() => {}, 300);
