@@ -83,6 +83,8 @@ Resolver :: struct {
 	notes: map[rawptr]rawptr,
 	outer_env: ^Env,
 	self_refs: [dynamic]^Binding,
+	stack_floor: uintptr,
+	too_deep: bool,
 }
 
 fn_is_arrow :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Arrow }
@@ -156,6 +158,10 @@ declare_scope :: proc(r: ^Resolver, e: ^Env) {
 		if kind == .Import {
 			b.boxed, b.captured = true, true
 		}
+		if kind == .Var && d.name == "arguments" && fn_has_arguments(e.fn) && (e.scope == e.fn.func.param_scope || scope_find(e.fn.func.param_scope, d.name) < 0) {
+			b.alias = pseudo_binding(r, e.fn, .Arguments)
+			e.fn.args_escape = true
+		}
 		d.user = b
 	}
 }
@@ -166,8 +172,9 @@ env_find :: proc(e: ^Env, name: string) -> ^Binding {
 	return i < 0 ? nil : (^Binding)(e.scope.decls[i].user)
 }
 
-resolve_program :: proc(func: ^Func, outer: ^Env = nil) -> (fn: ^Fn, r: ^Resolver) {
+resolve_program :: proc(func: ^Func, outer: ^Env, stack_floor: uintptr) -> (fn: ^Fn, r: ^Resolver) {
 	r = new(Resolver)
+	r.stack_floor = stack_floor
 	r.outer_env = outer
 	r.env = outer
 	r.tick = 1
@@ -781,6 +788,8 @@ walk_arguments_read :: proc(r: ^Resolver, e: Expr) {
 walk_exprs :: proc(r: ^Resolver, xs: []Expr) { for x in xs { if x != nil { walk_expr(r, x) } } }
 
 walk_expr :: proc(r: ^Resolver, expr: Expr) {
+	probe: u8
+	if uintptr(&probe) < r.stack_floor { r.too_deep = true; return }
 	switch e in expr {
 	case nil:
 	case ^E_Ident:

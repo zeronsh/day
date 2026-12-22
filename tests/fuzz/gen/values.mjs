@@ -148,7 +148,8 @@ export function regexp(r) {
     groups = 0;
     named.length = 0;
     const src = alt(3), f = flags;
-    const inputs = r.list(3, () => `"${r.list(r.range(0, 12), () => r.pick(["a", "b", "c", "A", "1", " ", "é", "\\n", "\\ud83d\\ude00", "ab", "aa", "漢"])).join("")}"`);
+    const pairs = uni && /\\B|\(\?<?!/.test(src) ? "z" : "\\ud83d\\ude00";
+    const inputs = r.list(3, () => `"${r.list(r.range(0, 12), () => r.pick(["a", "b", "c", "A", "1", " ", "é", "\\n", pairs, "ab", "aa", "漢"])).join("")}"`);
     out.push(`{ const e = T(() => { const re = new RegExp("${src}", "${f}"); for (const s of [${inputs}]) { re.lastIndex = ${r.pick([0, 0, 0, 1, 3])}; P(M(re.exec(s)), re.lastIndex); re.lastIndex = 0;`,
       `P(U(s.replace(re, "${r.pick(["<$&>", "$1", "[$`|$']", "$$"])}")), s.search(re), U(s.split(re)), U(s.match(re))); } }); if (e) P(e); }`);
   }

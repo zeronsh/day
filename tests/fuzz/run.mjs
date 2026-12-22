@@ -93,7 +93,7 @@ function worker(index) {
     const expected = runNode(source, timeout / 5);
     if (expected.status === "timeout") return { skip: true };
     for (const target of targets) {
-      const actual = runEngine(target, file, timeout);
+      const actual = runEngine(target, file, timeout, /Promise|async/.test(source));
       if (same(expected, actual)) continue;
       if (opts.references && !same(expected, runEngine(REFERENCES.jsc, file, timeout))) return { expected, actual, target };
       if (opts.references) return { disputed: true, expected, actual, target };

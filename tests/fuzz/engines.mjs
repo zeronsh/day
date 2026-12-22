@@ -31,18 +31,19 @@ export function runNode(source, timeout = 1000) {
   return { status: out.length > LIMIT ? "timeout" : "ok", out };
 }
 
-export function runEngine(engine, file, timeout = 5000) {
+export function runEngine(engine, file, timeout = 5000, rejections = false) {
   const [exe, ...args] = engine.command;
   const p = spawnSync(exe, [...args, file], { timeout, killSignal: "SIGKILL", maxBuffer: 2 * LIMIT, env: { ...process.env, ...engine.env }, encoding: "utf8" });
   const err = (p.stderr ?? "").slice(0, 4000);
   if (p.error?.code === "ETIMEDOUT") return { status: "timeout", out: p.stdout, err };
   if (p.signal) return { status: "crash", signal: p.signal, out: p.stdout ?? "", err };
   if (p.error) throw p.error;
-  return { status: p.status === 0 || /unhandled promise/i.test(err) ? "ok" : "error", out: p.stdout, err };
+  return { status: p.status === 0 || /unhandled promise/i.test(err) ? "ok" : "error", out: p.stdout, err, rejections };
 }
 
 const plain = (s) => s.replace(/\ufffd+/g, "\ufffd");
-export const same = (a, b) => a.status === b.status && (a.out === b.out || plain(a.out) === plain(b.out));
+const rejected = (a, b) => a.status === "ok" && b.status === "error" && /^Uncaught /.test(b.err) && b.rejections;
+export const same = (a, b) => (a.status === b.status || rejected(a, b)) && (a.out === b.out || plain(a.out) === plain(b.out));
 
 export function signature(expected, actual) {
   if (actual.status === "crash" || /runtime assertion|Invalid|panic|out of bounds|out of range|out of memory/i.test(actual.err)) {

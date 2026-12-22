@@ -107,6 +107,7 @@ expr_stable :: proc(g: ^Gen, e: Expr, dst: int, later: ..Expr) -> int {
 }
 
 expr_void :: proc(g: ^Gen, e: Expr) {
+	if !within_stack(g) { return }
 	mark := g.next
 	defer g.next = mark
 	#partial switch x in e {
@@ -163,6 +164,7 @@ expr_named :: proc(g: ^Gen, e: Expr, name: string, dst: int) {
 }
 
 expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
+	if !within_stack(g) { return }
 	mark := g.next
 	defer g.next = mark
 	from, _ := span(e)
@@ -967,6 +969,7 @@ gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 }
 
 cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
+	if !within_stack(g) { return }
 	mark := g.next
 	defer g.next = mark
 	if t := const_truth(g, e); t != .Unknown {

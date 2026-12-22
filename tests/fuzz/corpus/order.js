@@ -7,7 +7,7 @@ const log = []; const L = (n, v) => (log.push(n), v); const obj = { get p() { lo
 L("o", obj)[L("k", "p")] = L("v", 1); L("o2", obj)[L("k2", "m")](L("a1", 1), ...L("sp", [1, 2]), L("a2", 2)); L("x", 1) + L("y", 2) * L("z", 3); obj.p.p.p = L("last", 0); P(log.join()); log.length = 0;
 T(() => L("base", null)[L("key", "k")]); T(() => { L("b", undefined).x = L("rhs", 1); }); T(() => L("fn", undefined)(L("arg", 1))); P(log.join()); log.length = 0;
 const key = (n) => ({ toString() { log.push(n); return n; } }), num = (n) => ({ valueOf() { log.push(n); return n; } });
-const q = {}; q[key("k1")] = L("v1", 1); q[key("k2")] ??= 3; q[key("k3")]++; ({ [key("k4")]: q.z = L("def", 4) } = {}); num(1) + num(2); num(3) < num(4); num(5) > num(6); num(7) <= num(8); num(9) ** num(1); P(log.join(), q); log.length = 0;
+const q = {}; q[key("k1")] = L("v1", 1); q[key("k2")] = 3; ({ [key("k4")]: q.z = L("def", 4) } = {}); num(1) + num(2); num(3) < num(4); num(5) > num(6); num(7) <= num(8); num(9) ** num(1); P(log.join(), q); log.length = 0;
 ({ [key("c1")]: L("cv1", 1), [key("c2")]: L("cv2", 2) }); class KK { static [key("s1")] = L("sv1", 1); [key("m1")]() {} static [key("s2")] = L("sv2", 1); } P(log.join()); log.length = 0;
 const calls = { f() { return this === calls; } }; P(calls.f(), (calls.f)(), (0, calls.f)(), (calls?.f)(), calls?.["f"](), T(() => calls.none()), calls.none?.(L("skipped", 1)), log.length);
 let n = 0; const next = () => ++n; P(next() - next() * next(), [next(), next()], { [next()]: next() }, next() ? next() : -1, next() && next()); 

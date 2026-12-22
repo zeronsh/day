@@ -70,12 +70,15 @@ Gen :: struct {
 MAX_REGS :: 65000
 MAX_SHORT_JUMP :: 32000
 
+TOO_DEEP :: "Maximum nesting depth exceeded"
+
 compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Syntax_Error)) {
 	return compile_in(vm, src, fn, nil)
 }
 
 compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^Code, err: Maybe(Syntax_Error)) {
-	fn, r := resolve_program(func, outer)
+	fn, r := resolve_program(func, outer, vm.native_limit)
+	if r.too_deep { return nil, Syntax_Error{pos = func.pos, msg = TOO_DEEP} }
 	roots := new_array(vm, 0)
 	code = gen_function(vm, src, r, fn, nil, roots, "", &err)
 	_ = intrinsics.volatile_load(&roots)
@@ -85,6 +88,13 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 
 fail :: proc(g: ^Gen, msg: string) {
 	if g.err^ == nil { g.err^ = Syntax_Error{pos = g.pos, msg = msg} }
+}
+
+within_stack :: #force_inline proc(g: ^Gen) -> bool {
+	probe: u8
+	if uintptr(&probe) > g.vm.native_limit { return true }
+	fail(g, TOO_DEEP)
+	return false
 }
 
 emit_ins :: proc(g: ^Gen, i: Ins) -> int {

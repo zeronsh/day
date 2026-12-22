@@ -194,7 +194,7 @@ export function buffers(r) {
       [3, () => `P(ge(${t}, ${i}))`],
       [2, () => `P(${t}.fill(${v()}, ${r.range(-2, 4)})?.length)`],
       [2, () => `V[${r.int(n)}] = ${t}.${r.pick(["subarray", "slice"])}(${r.range(-3, 4)}, ${r.range(-1, 6)})`],
-      [2, () => `${t}.set(${r.pick([a(), "[1, 2]", "[9n]", `{ length: 1, 0: "5" }`])}, ${r.range(0, 4)})`],
+      [2, () => `try { ${t}.set(${r.pick([a(), "[1, 2]", "[9n]", `{ length: 1, 0: "5" }`])}, ${r.range(0, 4)}); } catch { P("set threw"); }`],
       [1, () => `V[${r.int(n)}] = ${make()}`],
       [1, () => `V[${r.int(n)}] = new ${r.pick(TA)}(${a()})`],
       [1, () => `P(show(${t}.${r.pick(["sort()", "reverse()", "toSorted()", "toReversed()", "map((x) => x)", "filter((x, i) => i & 1)", "copyWithin(1, 2)", "copyWithin(0, -2, 4)", `with(0, ${v()})`])}))`],
