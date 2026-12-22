@@ -381,11 +381,11 @@ big_parse :: proc "contextless" (vm: ^VM, s: string, radix := 0) -> (^BigInt, bo
 	}
 	for len(s) > 0 && s[0] == '0' { s = s[1:] }
 	for i in 0 ..< len(s) {
-		if int(digit_value(s[i])) >= radix { return nil, false }
+		if unit_digit(u16(s[i])) >= radix { return nil, false }
 	}
 	if len(s) <= 12 {
 		x: u64
-		for i in 0 ..< len(s) { x = x * u64(radix) + u64(digit_value(s[i])) }
+		for i in 0 ..< len(s) { x = x * u64(radix) + u64(unit_digit(u16(s[i]))) }
 		return big_small(vm, x, negative), true
 	}
 	if len(s) > BIG_MAX_BITS { return nil, false }

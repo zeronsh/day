@@ -6,7 +6,7 @@ import "base:runtime"
 KARATSUBA_LIMBS     :: 32
 KARATSUBA_SQR_LIMBS :: 64
 RECURSIVE_DIV_LIMBS :: 40
-RADIX_SPLIT_LIMBS   :: 24
+RADIX_SPLIT_LIMBS   :: 20
 
 limb_scratch :: #force_inline proc "contextless" (n: int) -> [^]u64 {
 	return ([^]u64)(runtime.heap_alloc(max(n, 1) * 8, false))
@@ -494,25 +494,19 @@ radix_tower_free :: proc "contextless" (t: ^Radix_Tower) {
 	for i in 0 ..< t.count { limb_release(t.powers[i]) }
 }
 
-DIGIT_CHARS :: "0123456789abcdefghijklmnopqrstuvwxyz"
-DECIMAL_PAIRS :: "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
-
 u64_digits :: #force_inline proc "contextless" (out: [^]u8, end: int, x, radix: u64) -> int {
-	x, end := x, end
+	if x == 0 { return end }
 	if radix == 10 {
-		pairs := DECIMAL_PAIRS
-		for x >= 100 {
-			two := x % 100
-			x /= 100
-			end -= 2
-			out[end], out[end + 1] = pairs[two * 2], pairs[two * 2 + 1]
-		}
+		n := decimal_len(x)
+		put_digits(out[end - n:], x, n)
+		return end - n
 	}
-	chars := DIGIT_CHARS
+	x, end := x, end
 	for x != 0 {
+		q := x / radix
 		end -= 1
-		out[end] = chars[x % radix]
-		x /= radix
+		out[end] = DIGITS[x - q * radix]
+		x = q
 	}
 	return end
 }
@@ -582,14 +576,13 @@ limbs_digits_bound :: proc "contextless" (a: [^]u64, n, radix: int) -> int {
 limbs_to_digits :: proc "contextless" (a: [^]u64, n, radix: int, out: [^]u8, width: int) {
 	r := u64(radix)
 	if r & (r - 1) == 0 {
-		chars := DIGIT_CHARS
 		bits := uint(63 - intrinsics.count_leading_zeros(r))
 		at: uint
 		for i := width - 1; i >= 0; i -= 1 {
 			limb, off := at >> 6, at & 63
 			x := a[limb] >> off
 			if off + bits > 64 && int(limb) + 1 < n { x |= a[limb + 1] << (64 - off) }
-			out[i] = chars[x & (r - 1)]
+			out[i] = DIGITS[x & (r - 1)]
 			at += bits
 		}
 		return
@@ -606,22 +599,13 @@ limbs_to_digits :: proc "contextless" (a: [^]u64, n, radix: int, out: [^]u8, wid
 	limbs_to_digits_split(&t, work, n, t.count - 1, out, width)
 }
 
-digit_value :: #force_inline proc "contextless" (c: u8) -> u8 {
-	switch c {
-	case '0' ..= '9': return c - '0'
-	case 'a' ..= 'z': return c - 'a' + 10
-	case 'A' ..= 'Z': return c - 'A' + 10
-	}
-	return 255
-}
-
 limbs_from_digits_school :: proc "contextless" (t: ^Radix_Tower, s: string, r: [^]u64) -> (n: int) {
 	first := len(s) % t.digits
 	at := 0
 	for at < len(s) {
 		take := at == 0 && first != 0 ? first : t.digits
 		x: u64
-		for i in at ..< at + take { x = x * t.radix + u64(digit_value(s[i])) }
+		for i in at ..< at + take { x = x * t.radix + u64(unit_digit(u16(s[i]))) }
 		carry := limbs_mul_1(r, r, n, t.chunk, x)
 		if carry != 0 {
 			r[n] = carry
@@ -664,7 +648,7 @@ limbs_from_digits :: proc "contextless" (s: string, radix: int, r: [^]u64) -> in
 		limbs_zero(r, size)
 		at: uint
 		for i := len(s) - 1; i >= 0; i -= 1 {
-			x := u64(digit_value(s[i]))
+			x := u64(unit_digit(u16(s[i])))
 			limb, off := at >> 6, at & 63
 			r[limb] |= x << off
 			if off + bits > 64 { r[limb + 1] |= x >> (64 - off) }
