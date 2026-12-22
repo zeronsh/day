@@ -1,6 +1,7 @@
 package day
 
 import "base:intrinsics"
+import "core:sys/posix"
 import "core:time"
 
 foreign import libsystem "system:c"
@@ -11,22 +12,19 @@ foreign libsystem {
 	munmap :: proc(addr: rawptr, len: uint) -> i32 ---
 	realloc :: proc(p: rawptr, n: uint) -> rawptr ---
 	_setjmp :: proc(buf: rawptr) -> i32 ---
-	pthread_self :: proc() -> rawptr ---
 }
 
 when ODIN_OS == .Darwin {
 	@(private = "file", default_calling_convention = "c")
 	foreign libsystem {
-		pthread_get_stackaddr_np :: proc(t: rawptr) -> rawptr ---
+		pthread_get_stackaddr_np :: proc(t: posix.pthread_t) -> rawptr ---
 	}
 	@(private = "file") MAP_NORESERVE :: i32(0x40)
 	@(private = "file") MAP_ANON :: i32(0x1000)
 } else {
 	@(private = "file", default_calling_convention = "c")
 	foreign libsystem {
-		pthread_getattr_np :: proc(t: rawptr, attr: rawptr) -> i32 ---
-		pthread_attr_getstack :: proc(attr: rawptr, addr: ^rawptr, size: ^uint) -> i32 ---
-		pthread_attr_destroy :: proc(attr: rawptr) -> i32 ---
+		pthread_getattr_np :: proc(t: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
 	}
 	@(private = "file") MAP_NORESERVE :: i32(0x4000)
 	@(private = "file") MAP_ANON :: i32(0x20)
@@ -181,14 +179,14 @@ heap_destroy :: proc(vm: ^VM) {
 @(private = "file")
 native_stack_base :: proc "contextless" () -> uintptr {
 	when ODIN_OS == .Darwin {
-		return uintptr(pthread_get_stackaddr_np(pthread_self()))
+		return uintptr(pthread_get_stackaddr_np(posix.pthread_self()))
 	} else {
-		attr: [16]u64
-		addr: rawptr
+		attr: posix.pthread_attr_t
+		addr: [^]u8
 		size: uint
-		pthread_getattr_np(pthread_self(), &attr)
-		pthread_attr_getstack(&attr, &addr, &size)
-		pthread_attr_destroy(&attr)
+		pthread_getattr_np(posix.pthread_self(), &attr)
+		posix.pthread_attr_getstack(&attr, &addr, &size)
+		posix.pthread_attr_destroy(&attr)
 		return uintptr(addr) + uintptr(size)
 	}
 }
