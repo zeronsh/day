@@ -1,0 +1,956 @@
+package day
+
+import "base:intrinsics"
+
+MAX_SAFE_LENGTH :: i64(1) << 53 - 1
+MAX_EAGER_LENGTH :: 1 << 25
+
+Callback :: struct { fn, this: Value }
+
+callback_init :: #force_inline proc "contextless" (vm: ^VM, fn, this: Value) -> Callback { return {fn, this} }
+callback_call :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback, a, b, c: Value) -> (Value, bool) { return call(vm, cb.fn, cb.this, a, b, c) }
+callback_compare :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback, a, b: Value) -> (Value, bool) { return call(vm, cb.fn, UNDEFINED, a, b) }
+
+Slot_Guard :: struct { object: ^Object, shape: u32, slot: int, value: Value }
+
+slot_guard :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> Slot_Guard {
+	slot, _, _ := shape_find(vm, Shape_Id(o.shape), key)
+	return {o, o.shape, slot, slot_ptr(o, slot)^}
+}
+
+guard_holds :: #force_inline proc "contextless" (g: ^Slot_Guard) -> bool {
+	return g.object.shape == g.shape && slot_ptr(g.object, g.slot)^ == g.value
+}
+
+is_dense :: #force_inline proc "contextless" (o: ^Object) -> bool { return .Slow_Elements not_in o.flags }
+
+prototypes_have_no_elements :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	for p := obj_proto(vm, o); p != nil; p = obj_proto(vm, p) {
+		if .Slow_Elements in p.flags || elem_hdr(p).len != 0 { return false }
+	}
+	return true
+}
+
+is_plain_array :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	return o.kind == .Array && is_dense(o) && prototypes_have_no_elements(vm, o)
+}
+
+is_growable_array :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	return is_plain_array(vm, o) && .Non_Extensible not_in o.flags
+}
+
+elements :: #force_inline proc "contextless" (o: ^Object) -> []Value { return o.bf[:elem_hdr(o).len] }
+
+barrier_range :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, vals: []Value) {
+	if o.gc & GC_BLACK == 0 { return }
+	for v in vals { if is_cell(v) { barrier(vm, o, v) } }
+}
+
+array_length :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> (i64, bool) {
+	if o.kind == .Array && is_dense(o) { return i64(elem_hdr(o).len), true }
+	return length_of(vm, o)
+}
+
+this_array :: #force_inline proc "contextless" (vm: ^VM, this: Value) -> (o: ^Object, len: i64, ok: bool) {
+	o = is_object(this) ? as_object(this) : to_object(vm, this) or_return
+	len = array_length(vm, o) or_return
+	return o, len, true
+}
+
+index_key :: proc "contextless" (vm: ^VM, i: i64) -> Key {
+	if i < i64(max(u32)) { return key_from_index(u32(i)) }
+	return key_from_str(vm, num_to_str(vm, f64(i)))
+}
+
+element_get :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (Value, bool) {
+	if is_dense(o) && i < i64(elem_hdr(o).len) {
+		v := o.bf[i]
+		if v != EMPTY { return v, true }
+	}
+	return element_get_slow(vm, o, i)
+}
+
+element_get_slow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (Value, bool) { return get_index(vm, from_cell(o), i) }
+
+element_if_present :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (Value, bool) {
+	if is_dense(o) && i < i64(elem_hdr(o).len) {
+		v := o.bf[i]
+		if v != EMPTY { return v, true }
+	}
+	return element_if_present_slow(vm, o, i)
+}
+
+element_if_present_slow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (v: Value, ok: bool) {
+	key := index_key(vm, i)
+	has := has_prop(vm, o, key) or_return
+	if !has { return EMPTY, true }
+	return get_from(vm, o, key, from_cell(o))
+}
+
+element_delete :: proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (ok: bool) {
+	deleted := delete_prop(vm, o, index_key(vm, i)) or_return
+	if !deleted { throw_type(vm, "Cannot delete property '%s' of %s", num_to_str(vm, f64(i)), from_cell(o)) }
+	return deleted
+}
+
+relative_index :: proc "contextless" (vm: ^VM, v: Value, len: i64, fallback: i64) -> (i64, bool) {
+	if v == UNDEFINED { return fallback, true }
+	if is_int(v) {
+		i := i64(as_int(v))
+		return i < 0 ? max(len + i, 0) : min(i, len), true
+	}
+	return relative_index_slow(vm, v, len)
+}
+
+relative_index_slow :: proc "contextless" (vm: ^VM, v: Value, len: i64) -> (i: i64, ok: bool) {
+	f := to_integer(vm, v) or_return
+	if f < 0 { return i64(max(f64(len) + f, 0)), true }
+	return i64(min(f, f64(len))), true
+}
+
+require_callable :: #force_inline proc "contextless" (vm: ^VM, fn: Value) -> bool {
+	if is_callable(fn) { return true }
+	throw_type(vm, "%s is not a function", fn)
+	return false
+}
+
+array_with_length :: proc "contextless" (vm: ^VM, n: i64) -> (a: ^Object, ok: bool) {
+	if n > i64(max(u32)) {
+		throw_range(vm, "Invalid array length")
+		return nil, false
+	}
+	if n <= MAX_EAGER_LENGTH { return new_array(vm, u32(n)), true }
+	a = new_array(vm, 0)
+	set_length(vm, a, n) or_return
+	return a, true
+}
+
+species_is_pristine :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	return o.shape == vm.builtins.array_shape && guard_holds(&vm.builtins.array_ctor_guard) && guard_holds(&vm.builtins.array_species_guard)
+}
+
+species_create :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> (a: ^Object, fresh: bool, ok: bool) {
+	if species_is_pristine(vm, o) {
+		a = array_with_length(vm, n) or_return
+		return a, true, true
+	}
+	array := is_array(vm, from_cell(o)) or_return
+	c := UNDEFINED
+	if array {
+		c = get_from(vm, o, vm.names.constructor, from_cell(o)) or_return
+		if is_object(c) {
+			c = get(vm, c, vm.names.Symbol_species) or_return
+			if c == NULL { c = UNDEFINED }
+		}
+	}
+	if c == UNDEFINED || c == from_cell(vm.ctors[.Array]) {
+		a = array_with_length(vm, n) or_return
+		return a, true, true
+	}
+	if !is_constructor(c) {
+		throw_type(vm, "object.constructor[Symbol.species] is not a constructor")
+		return
+	}
+	r := construct(vm, c, c, from_i64(n)) or_return
+	return as_object(r), false, true
+}
+
+species_constructor :: proc "contextless" (vm: ^VM, o: ^Object, fallback: ^Object) -> (ctor: ^Object, ok: bool) {
+	c := get_from(vm, o, vm.names.constructor, from_cell(o)) or_return
+	if c == UNDEFINED { return fallback, true }
+	if !is_object(c) {
+		throw_type(vm, "The .constructor property is not an object")
+		return
+	}
+	s := get(vm, c, vm.names.Symbol_species) or_return
+	if is_nullish(s) { return fallback, true }
+	if !is_constructor(s) {
+		throw_type(vm, "object.constructor[Symbol.species] is not a constructor")
+		return
+	}
+	return as_object(s), true
+}
+
+store_result :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, fresh: bool, i: i64, v: Value) -> bool {
+	if fresh && is_dense(a) && i < i64(elem_hdr(a).len) {
+		a.bf[i] = v
+		barrier(vm, a, v)
+		return true
+	}
+	return create_data(vm, a, index_key(vm, i), v)
+}
+
+append_result :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, fresh: bool, i: i64, v: Value) -> bool {
+	if fresh { array_push(vm, a, v); return true }
+	return create_data(vm, a, index_key(vm, i), v)
+}
+
+copy_values :: #force_inline proc "contextless" (vm: ^VM, owner: ^Object, dst: [^]Value, src: [^]Value, n: int) {
+	intrinsics.mem_copy(dst, src, n * size_of(Value))
+	barrier_range(vm, owner, dst[:n])
+}
+
+find_pattern :: proc "contextless" (vals: []Value, patterns: [3]Value) -> int {
+	LANES :: 8
+	V :: #simd[LANES]u64
+	p0, p1, p2 := V(u64(patterns[0])), V(u64(patterns[1])), V(u64(patterns[2]))
+	i := 0
+	for ; i + LANES <= len(vals); i += LANES {
+		chunk := intrinsics.unaligned_load((^V)(&vals[i]))
+		hit := intrinsics.simd_lanes_eq(chunk, p0) | intrinsics.simd_lanes_eq(chunk, p1) | intrinsics.simd_lanes_eq(chunk, p2)
+		if intrinsics.simd_reduce_or(hit) != 0 { break }
+	}
+	for ; i < len(vals); i += 1 {
+		v := vals[i]
+		if v == patterns[0] || v == patterns[1] || v == patterns[2] { return i }
+	}
+	return -1
+}
+
+number_patterns :: proc "contextless" (needle: Value) -> [3]Value {
+	f := as_num(needle)
+	normal, raw := from_f64(f), box_double(f == 0 ? 0 : f)
+	if f == 0 { return {from_int(0), raw, box_double(transmute(f64)(u64(1) << 63))} }
+	if f != f { return {normal, normal, normal} }
+	return {normal, raw, raw}
+}
+
+find_value :: proc "contextless" (vm: ^VM, vals: []Value, needle: Value) -> int {
+	if is_number(needle) { return find_pattern(vals, number_patterns(needle)) }
+	if is_string(needle) {
+		s := as_string(needle)
+		for v, i in vals {
+			if v == needle || (is_string(v) && as_string(v).len == s.len && str_eq(vm, as_string(v), s)) { return i }
+		}
+		return -1
+	}
+	if is_bigint(needle) {
+		for v, i in vals { if v == needle || (is_bigint(v) && strict_eq(vm, v, needle)) { return i } }
+		return -1
+	}
+	return find_pattern(vals, {needle, needle, needle})
+}
+
+is_nan :: #force_inline proc "contextless" (v: Value) -> bool { return is_double(v) && as_double(v) != as_double(v) }
+
+array_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if len == 0 { return from_int(-1), true }
+	needle := arg(args, argc, 0)
+	from := relative_index(vm, arg(args, argc, 1), len, 0) or_return
+	if is_nan(needle) && is_plain_array(vm, o) { return from_int(-1), true }
+	i := from
+	if is_plain_array(vm, o) {
+		n := min(len, i64(elem_hdr(o).len))
+		if i >= n { return from_int(-1), true }
+		at := find_value(vm, o.bf[i:n], needle)
+		return from_i64(at < 0 ? -1 : i + i64(at)), true
+	}
+	for ; i < len; i += 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v != EMPTY && strict_eq(vm, v, needle) { return from_i64(i), true }
+	}
+	return from_int(-1), true
+}
+
+array_includes :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if len == 0 { return FALSE, true }
+	needle := arg(args, argc, 0)
+	from := relative_index(vm, arg(args, argc, 1), len, 0) or_return
+	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
+		if from >= len { return FALSE, true }
+		vals := o.bf[from:len]
+		if needle == UNDEFINED { return from_bool(find_pattern(vals, {UNDEFINED, EMPTY, EMPTY}) >= 0), true }
+		return from_bool(find_value(vm, vals, needle) >= 0), true
+	}
+	for i := from; i < len; i += 1 {
+		v := element_get(vm, o, i) or_return
+		if same_value_zero(vm, v, needle) { return TRUE, true }
+	}
+	return FALSE, true
+}
+
+array_last_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if len == 0 { return from_int(-1), true }
+	needle := arg(args, argc, 0)
+	from := len - 1
+	if argc > 1 {
+		f := to_integer(vm, args[1]) or_return
+		from = f < 0 ? i64(max(f64(len) + f, -1)) : i64(min(f, f64(len - 1)))
+	}
+	for i := from; i >= 0; i -= 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v != EMPTY && strict_eq(vm, v, needle) { return from_i64(i), true }
+	}
+	return from_int(-1), true
+}
+
+array_at :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	v := arg(args, argc, 0)
+	i: f64
+	if is_int(v) { i = f64(as_int(v)) } else { i = to_integer(vm, v) or_return }
+	if i < 0 { i += f64(len) }
+	if i < 0 || i >= f64(len) { return UNDEFINED, true }
+	return element_get(vm, o, i64(i))
+}
+
+array_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	for i := i64(0); i < len; i += 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v == EMPTY { continue }
+		callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+	}
+	return UNDEFINED, true
+}
+
+array_map :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	a, fresh := species_create(vm, o, len) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	for i := i64(0); i < len; i += 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v == EMPTY { continue }
+		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		store_result(vm, a, fresh, i, r) or_return
+	}
+	return from_cell(a), true
+}
+
+array_filter :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	a, fresh := species_create(vm, o, 0) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	to := i64(0)
+	for i := i64(0); i < len; i += 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v == EMPTY { continue }
+		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		if r == FALSE || (r != TRUE && !to_bool(r)) { continue }
+		append_result(vm, a, fresh, to, v) or_return
+		to += 1
+	}
+	return from_cell(a), true
+}
+
+array_some :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	for i := i64(0); i < len; i += 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v == EMPTY { continue }
+		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		if to_bool(r) { return TRUE, true }
+	}
+	return FALSE, true
+}
+
+array_every :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	for i := i64(0); i < len; i += 1 {
+		v := element_if_present(vm, o, i) or_return
+		if v == EMPTY { continue }
+		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		if !to_bool(r) { return FALSE, true }
+	}
+	return TRUE, true
+}
+
+@(private="file")
+find_with :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $backward, $want_index: bool) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	for n := i64(0); n < len; n += 1 {
+		i := backward ? len - 1 - n : n
+		v := element_get(vm, o, i) or_return
+		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		if to_bool(r) { return want_index ? from_i64(i) : v, true }
+	}
+	return want_index ? from_int(-1) : UNDEFINED, true
+}
+
+array_find :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return find_with(vm, this, args, argc, false, false) }
+array_find_index :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return find_with(vm, this, args, argc, false, true) }
+array_find_last :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return find_with(vm, this, args, argc, true, false) }
+array_find_last_index :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return find_with(vm, this, args, argc, true, true) }
+
+@(private="file")
+reduce_with :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $backward: bool) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	fn := args[0]
+	n := i64(0)
+	acc := EMPTY
+	if argc > 1 { acc = args[1] }
+	for ; acc == EMPTY && n < len; n += 1 { acc = element_if_present(vm, o, backward ? len - 1 - n : n) or_return }
+	if acc == EMPTY { return throw_type(vm, "Reduce of empty array with no initial value") }
+	for ; n < len; n += 1 {
+		i := backward ? len - 1 - n : n
+		v := element_if_present(vm, o, i) or_return
+		if v == EMPTY { continue }
+		acc = call(vm, fn, UNDEFINED, acc, v, from_i64(i), from_cell(o)) or_return
+	}
+	return acc, true
+}
+
+array_reduce :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return reduce_with(vm, this, args, argc, false) }
+array_reduce_right :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return reduce_with(vm, this, args, argc, true) }
+
+array_push_method :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if is_growable_array(vm, o) && len + i64(argc) < i64(max(u32)) {
+		for i in 0 ..< argc { array_push(vm, o, args[i]) }
+		return from_i64(len + i64(argc)), true
+	}
+	if len + i64(argc) > MAX_SAFE_LENGTH { return throw_type(vm, "Pushing %s elements on an array-like of length %s is disallowed", from_i64(i64(argc)), from_i64(len)) }
+	for i in 0 ..< argc { set_index(vm, from_cell(o), len + i64(i), args[i]) or_return }
+	set_length(vm, o, len + i64(argc)) or_return
+	return from_i64(len + i64(argc)), true
+}
+
+array_pop :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if is_growable_array(vm, o) {
+		if len == 0 { return UNDEFINED, true }
+		v := o.bf[len - 1]
+		o.bf[len - 1] = EMPTY
+		elem_hdr(o).len = u32(len - 1)
+		return v == EMPTY ? UNDEFINED : v, true
+	}
+	if len == 0 {
+		set_length(vm, o, 0) or_return
+		return UNDEFINED, true
+	}
+	v := element_get(vm, o, len - 1) or_return
+	element_delete(vm, o, len - 1) or_return
+	set_length(vm, o, len - 1) or_return
+	return v, true
+}
+
+move_element :: proc "contextless" (vm: ^VM, o: ^Object, from, to: i64) -> (ok: bool) {
+	v := element_if_present(vm, o, from) or_return
+	if v == EMPTY { return element_delete(vm, o, to) }
+	return set_index(vm, from_cell(o), to, v)
+}
+
+array_shift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if is_growable_array(vm, o) {
+		if len == 0 { return UNDEFINED, true }
+		v := o.bf[0]
+		intrinsics.mem_copy(&o.bf[0], &o.bf[1], int(len - 1) * size_of(Value))
+		o.bf[len - 1] = EMPTY
+		elem_hdr(o).len = u32(len - 1)
+		return v == EMPTY ? UNDEFINED : v, true
+	}
+	if len == 0 {
+		set_length(vm, o, 0) or_return
+		return UNDEFINED, true
+	}
+	first := element_get(vm, o, 0) or_return
+	for k := i64(1); k < len; k += 1 { move_element(vm, o, k, k - 1) or_return }
+	element_delete(vm, o, len - 1) or_return
+	set_length(vm, o, len - 1) or_return
+	return first, true
+}
+
+array_unshift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	n := i64(argc)
+	if is_growable_array(vm, o) && len + n < MAX_EAGER_LENGTH {
+		if n == 0 { return from_i64(len), true }
+		set_length(vm, o, len + n) or_return
+		intrinsics.mem_copy(&o.bf[n], &o.bf[0], int(len) * size_of(Value))
+		copy_values(vm, o, o.bf, args, argc)
+		return from_i64(len + n), true
+	}
+	if n > 0 {
+		if len + n > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
+		for k := len; k > 0; k -= 1 { move_element(vm, o, k - 1, k + n - 1) or_return }
+		for i in 0 ..< argc { set_index(vm, from_cell(o), i64(i), args[i]) or_return }
+	}
+	set_length(vm, o, len + n) or_return
+	return from_i64(len + n), true
+}
+
+array_slice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	start := relative_index(vm, arg(args, argc, 0), len, 0) or_return
+	end := relative_index(vm, arg(args, argc, 1), len, len) or_return
+	count := max(end - start, 0)
+	if species_is_pristine(vm, o) && is_plain_array(vm, o) && end <= i64(elem_hdr(o).len) {
+		return from_cell(new_array_from(vm, o.bf[start:start + count])), true
+	}
+	a, fresh := species_create(vm, o, count) or_return
+	n := i64(0)
+	for k := start; k < end; k += 1 {
+		v := element_if_present(vm, o, k) or_return
+		if v != EMPTY { store_result(vm, a, fresh, n, v) or_return }
+		n += 1
+	}
+	if !fresh { set_length(vm, a, n) or_return }
+	return from_cell(a), true
+}
+
+@(private="file")
+splice_bounds :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, len: i64) -> (start, removed: i64, ok: bool) {
+	start = relative_index(vm, arg(args, argc, 0), len, 0) or_return
+	if argc == 0 { return start, 0, true }
+	if argc == 1 { return start, len - start, true }
+	f := to_integer(vm, args[1]) or_return
+	return start, i64(min(max(f, 0), f64(len - start))), true
+}
+
+array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	start, removed := splice_bounds(vm, args, argc, len) or_return
+	inserted := i64(max(argc - 2, 0))
+	items := args[2:]
+	new_len := len + inserted - removed
+	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
+	if species_is_pristine(vm, o) && is_growable_array(vm, o) && len == i64(elem_hdr(o).len) && new_len < MAX_EAGER_LENGTH {
+		out := new_array_from(vm, o.bf[start:start + removed])
+		tail := int(len - start - removed)
+		if inserted > removed { set_length(vm, o, new_len) or_return }
+		if inserted != removed && tail > 0 { intrinsics.mem_copy(&o.bf[start + inserted], &o.bf[start + removed], tail * size_of(Value)) }
+		if inserted < removed { set_length(vm, o, new_len) or_return }
+		copy_values(vm, o, o.bf[start:], items, int(inserted))
+		return from_cell(out), true
+	}
+	a, fresh := species_create(vm, o, removed) or_return
+	for k := i64(0); k < removed; k += 1 {
+		v := element_if_present(vm, o, start + k) or_return
+		if v != EMPTY { store_result(vm, a, fresh, k, v) or_return }
+	}
+	if !fresh { set_length(vm, a, removed) or_return }
+	if inserted < removed {
+		for k := start; k < len - removed; k += 1 { move_element(vm, o, k + removed, k + inserted) or_return }
+		for k := len; k > new_len; k -= 1 { element_delete(vm, o, k - 1) or_return }
+	} else if inserted > removed {
+		for k := len - removed; k > start; k -= 1 { move_element(vm, o, k + removed - 1, k + inserted - 1) or_return }
+	}
+	for i in 0 ..< inserted { set_index(vm, from_cell(o), start + i, items[i]) or_return }
+	set_length(vm, o, new_len) or_return
+	return from_cell(a), true
+}
+
+@(private="file")
+concat_spreadable :: proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, ok: bool) {
+	if !is_object(v) { return false, true }
+	s := get(vm, v, vm.names.Symbol_isConcatSpreadable) or_return
+	if s != UNDEFINED { return to_bool(s), true }
+	return is_array(vm, v)
+}
+
+array_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o := to_object(vm, this) or_return
+	a, fresh := species_create(vm, o, 0) or_return
+	n := i64(0)
+	for i in -1 ..< argc {
+		item := i < 0 ? from_cell(o) : args[i]
+		spreadable := concat_spreadable(vm, item) or_return
+		if !spreadable {
+			if n >= MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
+			append_result(vm, a, fresh && n == i64(elem_hdr(a).len), n, item) or_return
+			n += 1
+			continue
+		}
+		e := as_object(item)
+		len := array_length(vm, e) or_return
+		if n + len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
+		if fresh && is_dense(a) && is_plain_array(vm, e) && n + len < MAX_EAGER_LENGTH {
+			set_length(vm, a, n + len) or_return
+			copy_values(vm, a, a.bf[n:], e.bf, int(len))
+			n += len
+			continue
+		}
+		for k := i64(0); k < len; k += 1 {
+			v := element_if_present(vm, e, k) or_return
+			if v != EMPTY { create_data(vm, a, index_key(vm, n), v) or_return }
+			n += 1
+		}
+		if fresh { set_length(vm, a, n) or_return }
+	}
+	if !fresh || i64(elem_hdr(a).len) != n { set_length(vm, a, n) or_return }
+	return from_cell(a), true
+}
+
+Join_Frame :: struct { object: ^Object, prev: ^Join_Frame }
+
+join_enter :: proc "contextless" (vm: ^VM, frame: ^Join_Frame) -> bool {
+	for f := vm.builtins.join_top; f != nil; f = f.prev { if f.object == frame.object { return false } }
+	frame.prev = vm.builtins.join_top
+	vm.builtins.join_top = frame
+	return true
+}
+
+join_elements :: proc "contextless" (vm: ^VM, o: ^Object, len: i64, sep: ^String, locale: bool) -> (res: Value, ok: bool) {
+	frame := Join_Frame{object = o}
+	if !join_enter(vm, (^Join_Frame)(rawptr(&frame))) { return from_cell(empty_string(vm)), true }
+	defer vm.builtins.join_top = frame.prev
+	sb: Str_Builder
+	sb_init(vm, &sb)
+	for i := i64(0); i < len; i += 1 {
+		if i > 0 && sep.len > 0 { sb_str(&sb, sep) }
+		v := element_get(vm, o, i) or_return
+		if is_string(v) { if !locale { sb_str(&sb, as_string(v)); continue } }
+		if is_nullish(v) { continue }
+		if locale {
+			fn := get(vm, v, vm.names.toLocaleString) or_return
+			require_callable(vm, fn) or_return
+			v = call(vm, fn, v) or_return
+		}
+		s := to_str(vm, v) or_return
+		sb_str(&sb, s)
+	}
+	s := sb_finish(&sb) or_return
+	return from_cell(s), true
+}
+
+array_join :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	sep: ^String
+	if v := arg(args, argc, 0); v == UNDEFINED { sep = str_char(vm, ',') } else { sep = to_str(vm, v) or_return }
+	return join_elements(vm, o, len, sep, false)
+}
+
+array_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o := to_object(vm, this) or_return
+	fn := get_from(vm, o, vm.names.join, from_cell(o)) or_return
+	if !is_callable(fn) { return object_proto_to_string(vm, from_cell(o), nil, 0) }
+	return call(vm, fn, from_cell(o))
+}
+
+array_to_locale_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	return join_elements(vm, o, len, str_char(vm, ','), true)
+}
+
+array_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if is_growable_array(vm, o) {
+		for i, j := i64(0), len - 1; i < j; i, j = i + 1, j - 1 { o.bf[i], o.bf[j] = o.bf[j], o.bf[i] }
+		return from_cell(o), true
+	}
+	for lower := i64(0); lower < len / 2; lower += 1 {
+		upper := len - 1 - lower
+		a := element_if_present(vm, o, lower) or_return
+		b := element_if_present(vm, o, upper) or_return
+		if b != EMPTY {
+			set_index(vm, from_cell(o), lower, b) or_return
+			if a != EMPTY { set_index(vm, from_cell(o), upper, a) or_return } else { element_delete(vm, o, upper) or_return }
+		} else if a != EMPTY {
+			element_delete(vm, o, lower) or_return
+			set_index(vm, from_cell(o), upper, a) or_return
+		}
+	}
+	return from_cell(o), true
+}
+
+array_fill :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	v := arg(args, argc, 0)
+	start := relative_index(vm, arg(args, argc, 1), len, 0) or_return
+	end := relative_index(vm, arg(args, argc, 2), len, len) or_return
+	if is_growable_array(vm, o) && end <= i64(elem_hdr(o).len) {
+		for i in start ..< end { o.bf[i] = v }
+		barrier(vm, o, v)
+		return from_cell(o), true
+	}
+	for i := start; i < end; i += 1 { set_index(vm, from_cell(o), i, v) or_return }
+	return from_cell(o), true
+}
+
+array_copy_within :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	to := relative_index(vm, arg(args, argc, 0), len, 0) or_return
+	from := relative_index(vm, arg(args, argc, 1), len, 0) or_return
+	end := relative_index(vm, arg(args, argc, 2), len, len) or_return
+	count := min(end - from, len - to)
+	if count <= 0 { return from_cell(o), true }
+	if is_growable_array(vm, o) && len == i64(elem_hdr(o).len) {
+		intrinsics.mem_copy(&o.bf[to], &o.bf[from], int(count) * size_of(Value))
+		return from_cell(o), true
+	}
+	if from < to && to < from + count {
+		for k := count - 1; k >= 0; k -= 1 { move_element(vm, o, from + k, to + k) or_return }
+	} else {
+		for k := i64(0); k < count; k += 1 { move_element(vm, o, from + k, to + k) or_return }
+	}
+	return from_cell(o), true
+}
+
+@(private="file")
+flatten_into :: proc "contextless" (vm: ^VM, out: ^Object, fresh: bool, src: ^Object, len: i64, start: i64, depth: f64, mapper: ^Callback) -> (end: i64, ok: bool) {
+	at := start
+	here: u8
+	if uintptr(&here) < vm.native_limit {
+		throw_range(vm, "Maximum call stack size exceeded")
+		return
+	}
+	for i := i64(0); i < len; i += 1 {
+		v := element_if_present(vm, src, i) or_return
+		if v == EMPTY { continue }
+		if mapper != nil { v = callback_call(vm, mapper, v, from_i64(i), from_cell(src)) or_return }
+		nested := false
+		if depth > 0 { nested = is_array(vm, v) or_return }
+		if nested {
+			n := array_length(vm, as_object(v)) or_return
+			at = flatten_into(vm, out, fresh, as_object(v), n, at, depth - 1, nil) or_return
+		} else {
+			if at >= MAX_SAFE_LENGTH { throw_type(vm, "Array length exceeds the maximum safe integer"); return }
+			append_result(vm, out, fresh, at, v) or_return
+			at += 1
+		}
+	}
+	return at, true
+}
+
+array_flat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	depth := f64(1)
+	if v := arg(args, argc, 0); v != UNDEFINED { depth = max(to_integer(vm, v) or_return, 0) }
+	a, fresh := species_create(vm, o, 0) or_return
+	flatten_into(vm, a, fresh, o, len, 0, depth, nil) or_return
+	return from_cell(a), true
+}
+
+array_flat_map :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	require_callable(vm, arg(args, argc, 0)) or_return
+	a, fresh := species_create(vm, o, 0) or_return
+	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	flatten_into(vm, a, fresh, o, len, 0, 1, &cb) or_return
+	return from_cell(a), true
+}
+
+snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, ok: bool) {
+	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
+		a = new_array_from(vm, elements(o))
+		for &v in elements(a) { if v == EMPTY { v = UNDEFINED } }
+		return a, true
+	}
+	a = array_with_length(vm, len) or_return
+	for i := i64(0); i < len; i += 1 {
+		v := element_get(vm, o, i) or_return
+		store_result(vm, a, true, i, v) or_return
+	}
+	return a, true
+}
+
+array_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	if is_plain_array(vm, o) {
+		a := snapshot(vm, o, len) or_return
+		for i, j := i64(0), len - 1; i < j; i, j = i + 1, j - 1 { a.bf[i], a.bf[j] = a.bf[j], a.bf[i] }
+		return from_cell(a), true
+	}
+	a := array_with_length(vm, len) or_return
+	for i := i64(0); i < len; i += 1 {
+		v := element_get(vm, o, len - 1 - i) or_return
+		store_result(vm, a, true, i, v) or_return
+	}
+	return from_cell(a), true
+}
+
+array_to_spliced :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	start, removed := splice_bounds(vm, args, argc, len) or_return
+	inserted := i64(max(argc - 2, 0))
+	new_len := len + inserted - removed
+	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
+	a := array_with_length(vm, new_len) or_return
+	at := i64(0)
+	for i := i64(0); i < start; i += 1 {
+		v := element_get(vm, o, i) or_return
+		store_result(vm, a, true, at, v) or_return
+		at += 1
+	}
+	for i in 0 ..< inserted {
+		store_result(vm, a, true, at, args[2 + i]) or_return
+		at += 1
+	}
+	for i := start + removed; i < len; i += 1 {
+		v := element_get(vm, o, i) or_return
+		store_result(vm, a, true, at, v) or_return
+		at += 1
+	}
+	return from_cell(a), true
+}
+
+array_with :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	o, len := this_array(vm, this) or_return
+	f := to_integer(vm, arg(args, argc, 0)) or_return
+	if f < 0 { f += f64(len) }
+	if f < 0 || f >= f64(len) { return throw_range(vm, "Invalid index : %s", arg(args, argc, 0)) }
+	if len > i64(max(u32)) { return throw_range(vm, "Invalid array length") }
+	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
+		a := snapshot(vm, o, len) or_return
+		store_result(vm, a, true, i64(f), arg(args, argc, 1)) or_return
+		return from_cell(a), true
+	}
+	a := array_with_length(vm, len) or_return
+	for i := i64(0); i < len; i += 1 {
+		v := arg(args, argc, 1)
+		if i != i64(f) { v = element_get(vm, o, i) or_return }
+		store_result(vm, a, true, i, v) or_return
+	}
+	return from_cell(a), true
+}
+
+array_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	proto := proto_from_ctor(vm, this, .Array) or_return
+	a: ^Object
+	if argc == 1 {
+		if is_number(args[0]) {
+			f := as_num(args[0])
+			if f < 0 || f > f64(max(u32)) || f != f64(u32(f)) { return throw_range(vm, "Invalid array length") }
+			a = array_with_length(vm, i64(f)) or_return
+		} else {
+			a = new_array_from(vm, args[:1])
+		}
+	} else {
+		a = new_array_from(vm, args[:argc])
+	}
+	if proto != vm.protos[.Array] { set_prototype_of(vm, a, proto) or_return }
+	return from_cell(a), true
+}
+
+array_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return array_construct(vm, UNDEFINED, args, argc) }
+
+array_is_array :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	yes := is_array(vm, arg(args, argc, 0)) or_return
+	return from_bool(yes), true
+}
+
+@(private="file")
+construct_for :: proc "contextless" (vm: ^VM, c: Value, n: i64) -> (a: ^Object, fresh: bool, ok: bool) {
+	if !is_constructor(c) || c == from_cell(vm.ctors[.Array]) {
+		a = array_with_length(vm, max(n, 0)) or_return
+		return a, true, true
+	}
+	r: Value
+	if n < 0 { r = construct(vm, c, c) or_return } else { r = construct(vm, c, c, from_i64(n)) or_return }
+	return as_object(r), false, true
+}
+
+array_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	a, fresh := construct_for(vm, this, i64(argc)) or_return
+	for i in 0 ..< argc { store_result(vm, a, fresh, i64(i), args[i]) or_return }
+	if !fresh { set_length(vm, a, i64(argc)) or_return }
+	return from_cell(a), true
+}
+
+array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	items, mapper := arg(args, argc, 0), arg(args, argc, 1)
+	mapping := mapper != UNDEFINED
+	if mapping { require_callable(vm, mapper) or_return }
+	cb := callback_init(vm, mapper, arg(args, argc, 2))
+	method := get(vm, items, vm.names.Symbol_iterator) or_return
+	if !is_nullish(method) {
+		require_callable(vm, method) or_return
+		a, fresh := construct_for(vm, this, -1) or_return
+		it := iter_open_with(vm, items, method) or_return
+		for i := i64(0); ; i += 1 {
+			v, done := iter_next(vm, &it) or_return
+			if done {
+				if !fresh { set_length(vm, a, i) or_return }
+				return from_cell(a), true
+			}
+			stored := true
+			if mapping { v, stored = call(vm, cb.fn, cb.this, v, from_i64(i)) }
+			if stored { stored = append_result(vm, a, fresh, i, v) }
+			if !stored {
+				iter_close(vm, &it, true)
+				return EXC, false
+			}
+		}
+	}
+	src := to_object(vm, items) or_return
+	len := array_length(vm, src) or_return
+	a, fresh := construct_for(vm, this, len) or_return
+	for i := i64(0); i < len; i += 1 {
+		v := element_get(vm, src, i) or_return
+		if mapping { v = call(vm, cb.fn, cb.this, v, from_i64(i)) or_return }
+		store_result(vm, a, fresh, i, v) or_return
+	}
+	if !fresh { set_length(vm, a, len) or_return }
+	return from_cell(a), true
+}
+
+@(rodata)
+ARRAY_METHODS := [?]Fn_Spec{
+	{"at", 1, array_at},
+	{"concat", 1, array_concat},
+	{"copyWithin", 2, array_copy_within},
+	{"fill", 1, array_fill},
+	{"find", 1, array_find},
+	{"findIndex", 1, array_find_index},
+	{"findLast", 1, array_find_last},
+	{"findLastIndex", 1, array_find_last_index},
+	{"lastIndexOf", 1, array_last_index_of},
+	{"pop", 0, array_pop},
+	{"push", 1, array_push_method},
+	{"reverse", 0, array_reverse},
+	{"shift", 0, array_shift},
+	{"unshift", 1, array_unshift},
+	{"slice", 2, array_slice},
+	{"sort", 1, array_sort},
+	{"splice", 2, array_splice},
+	{"includes", 1, array_includes},
+	{"indexOf", 1, array_index_of},
+	{"join", 1, array_join},
+	{"keys", 0, array_keys},
+	{"entries", 0, array_entries},
+	{"forEach", 1, array_for_each},
+	{"filter", 1, array_filter},
+	{"flat", 0, array_flat},
+	{"flatMap", 1, array_flat_map},
+	{"map", 1, array_map},
+	{"every", 1, array_every},
+	{"some", 1, array_some},
+	{"reduce", 1, array_reduce},
+	{"reduceRight", 1, array_reduce_right},
+	{"toReversed", 0, array_to_reversed},
+	{"toSorted", 1, array_to_sorted},
+	{"toSpliced", 2, array_to_spliced},
+	{"with", 2, array_with},
+	{"toLocaleString", 0, array_to_locale_string},
+}
+
+@(rodata)
+ARRAY_UNSCOPABLES := [?]string{
+	"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap",
+	"includes", "keys", "toReversed", "toSorted", "toSpliced", "values",
+}
+
+init_array :: proc(vm: ^VM) {
+	proto := vm.protos[.Array]
+	ctor := def_ctor(vm, .Array, "Array", 1, array_call, array_construct, proto)
+	def_fn(vm, ctor, "from", 1, array_from)
+	def_fn(vm, ctor, "isArray", 1, array_is_array)
+	def_fn(vm, ctor, "of", 0, array_of)
+	def_species(vm, ctor)
+	def_fns(vm, proto, ARRAY_METHODS[:])
+	vm.builtins.array_to_string = def_fn(vm, proto, "toString", 0, array_to_string)
+	values := def_fn(vm, proto, "values", 0, array_values)
+	vm.builtins.array_values = values
+	put(vm, proto, vm.names.Symbol_iterator, from_cell(values), ATTR_HIDDEN)
+	unscopables := new_object(vm, nil)
+	for name in ARRAY_UNSCOPABLES { put(vm, unscopables, atom(vm, name), TRUE) }
+	put(vm, proto, vm.names.Symbol_unscopables, from_cell(unscopables), {.Configurable})
+	vm.builtins.array_shape = new_array(vm, 0).shape
+	vm.builtins.array_ctor_guard = slot_guard(vm, proto, vm.names.constructor)
+	vm.builtins.array_species_guard = slot_guard(vm, ctor, vm.names.Symbol_species)
+}

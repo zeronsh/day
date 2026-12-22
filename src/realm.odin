@@ -4,6 +4,10 @@ import "core:time"
 
 Builtin_State :: struct {
 	host_roots:       ^Object,
+	join_top:         ^Join_Frame,
+	array_shape:      u32,
+	array_ctor_guard: Slot_Guard,
+	array_species_guard: Slot_Guard,
 	array_values:     ^Object,
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
@@ -26,6 +30,7 @@ realm_init :: proc(vm: ^VM) {
 	function_proto.flags += {.Callable, .Exotic}
 	fn_materialize(vm, function_proto)
 	vm.protos[.Function] = function_proto
+	vm.protos[.Array] = new_object_kind(vm, .Array, size_of(Object), object_proto)
 	vm.global = new_object_kind(vm, .Global, size_of(Object), object_proto)
 	vm.global.flags += {.Exotic}
 	put(vm, vm.global, vm.names.globalThis, from_cell(vm.global), ATTR_HIDDEN)
@@ -42,6 +47,7 @@ realm_init :: proc(vm: ^VM) {
 	init_number(vm)
 	init_bigint(vm)
 	init_math(vm)
+	init_array(vm)
 	init_reflect(vm)
 	init_proxy(vm)
 	init_console(vm)

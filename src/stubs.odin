@@ -69,6 +69,7 @@ throw_range :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value,
 throw_syntax :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_syntax") }
 throw_reference :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_reference") }
 iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (Iter, bool) { todo("iter_open") }
+iter_open_with :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (Iter, bool) { todo("iter_open_with") }
 iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, ok: bool) { todo("iter_next") }
 iter_close :: proc "contextless" (vm: ^VM, it: ^Iter, throwing: bool) -> bool { todo("iter_close") }
 Iter :: struct { iter, next: Value, index: int }
@@ -84,3 +85,7 @@ code_pos :: proc "contextless" (code: ^Code, pc: int) -> Pos { todo("code_pos") 
 direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source: Value) -> (Value, bool) { todo("direct_eval") }
 import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, options: Value) -> (Value, bool) { todo("import_dynamic") }
 import_meta :: proc "contextless" (vm: ^VM, code: ^Code) -> (Value, bool) { todo("import_meta") }
+
+array_keys :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_keys") }
+array_values :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_values") }
+array_entries :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_entries") }
