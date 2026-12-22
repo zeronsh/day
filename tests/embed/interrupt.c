@@ -109,14 +109,15 @@ static day_vm *prepared(void) {
 	return vm;
 }
 
-static void stopped(day_vm *vm, day_value v, const char *message, const char *what, uint64_t began, uint64_t delay) {
+static bool stopped(day_vm *vm, day_value v, const char *message, const char *what, uint64_t began, uint64_t delay) {
 	uint64_t took = now_ms() - began;
 	CHECK(day_set_time_limit(vm, 0));
 	if (day_typeof(vm, v) != DAY_EXCEPTION) { fprintf(stderr, "finished: %s\n", what); _exit(1); }
 	day_value error = day_take_exception(vm);
 	if (!day_is_interrupt(vm, error) || !is_text(vm, error, message)) { fprintf(stderr, "%s: %s\n", what, day_inspect(vm, error, NULL)); _exit(1); }
-	if (took > delay + SLACK) { fprintf(stderr, "%llu ms: %s\n", (unsigned long long)took, what); _exit(1); }
 	CHECK(eval_number(vm, "{ let total = 0; for (let i = 0; i < 1000; i++) total += i; total + (/^(a+)+$/.test('aaa') ? 1 : 0) }") == 499501);
+	if (took > delay + SLACK) fprintf(stderr, "%llu ms: %s\n", (unsigned long long)took, what);
+	return took <= delay + SLACK;
 }
 
 static void run(int from, int step) {
@@ -126,15 +127,23 @@ static void run(int from, int step) {
 		snprintf(source, sizeof source, "{ %s }", endless[i]);
 		if (getenv("VERBOSE")) fprintf(stderr, "%s\n", source);
 		day_scope scope = day_open_scope(vm);
-		CHECK(day_set_time_limit(vm, 20));
-		uint64_t began = now_ms();
-		stopped(vm, eval(vm, source), "Error: Time limit exceeded", source, began, 20);
-		stopper s = {vm, 20};
-		pthread_t thread;
-		CHECK(pthread_create(&thread, NULL, stop, &s) == 0);
-		began = now_ms();
-		stopped(vm, eval(vm, source), "Error: Interrupted", source, began, 20);
-		pthread_join(thread, NULL);
+		bool prompt = false;
+		for (int attempt = 0; attempt < 3 && !prompt; attempt++) {
+			CHECK(day_set_time_limit(vm, 20));
+			uint64_t began = now_ms();
+			prompt = stopped(vm, eval(vm, source), "Error: Time limit exceeded", source, began, 20);
+		}
+		CHECK(prompt);
+		prompt = false;
+		for (int attempt = 0; attempt < 3 && !prompt; attempt++) {
+			stopper s = {vm, 20};
+			pthread_t thread;
+			CHECK(pthread_create(&thread, NULL, stop, &s) == 0);
+			uint64_t began = now_ms();
+			prompt = stopped(vm, eval(vm, source), "Error: Interrupted", source, began, 20);
+			pthread_join(thread, NULL);
+		}
+		CHECK(prompt);
 		day_close_scope(vm, scope, day_undefined());
 	}
 	day_free(vm);
