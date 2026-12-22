@@ -328,6 +328,7 @@ object_assign :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 
 set_integrity :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> (done: bool, ok: bool) {
 	if set_integrity_ordinary(vm, o, frozen) { return true, true }
+	if set_integrity_ordinary(vm, o, frozen) { return true, true }
 	prevented := prevent_extensions(vm, o) or_return
 	if !prevented { return false, true }
 	keys := own_keys(vm, o, .All) or_return

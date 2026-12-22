@@ -617,7 +617,7 @@ get_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (r: Own_Prop, o
 		if o.kind == .Array { return {.Fixed_Length in obj_shape(vm, o).sflags ? {} : {.Writable}, from_i64(i64(elem_hdr(o).len)), true}, true }
 		if o.kind == .String_Object { return {{}, from_int(i32(as_string((^Wrapper)(o).value).len)), true}, true }
 	}
-	materialize(vm, o)
+	if key == vm.names.length || key == vm.names.name || key == vm.names.prototype { materialize(vm, o) }
 	p, attrs, found := slot_find(vm, o, key)
 	if !found { return {}, true }
 	v := p^
@@ -855,6 +855,7 @@ define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Prop_Desc, t
 		done = namespace_define_own(vm, o, key, d) or_return
 		return define_finish(vm, key, done, throw)
 	case .Array: if key == vm.names.length { return define_length(vm, o, d, throw) }
+	case .Function, .Native_Function, .Bound_Function: materialize(vm, o)
 	}
 	cur := get_own(vm, o, key) or_return
 	if !desc_compatible(vm, cur, .Non_Extensible not_in o.flags, d) { return define_finish(vm, key, false, throw) }
