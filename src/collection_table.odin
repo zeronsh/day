@@ -389,6 +389,9 @@ collection_clone :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, kin
 	return c
 }
 
+table_value :: #force_inline proc "contextless" (t: ^Hash_Table) -> Value { return table_is_static(t) ? UNDEFINED : from_cell(t) }
+table_from_value :: #force_inline proc "contextless" (v: Value) -> ^Hash_Table { return v == UNDEFINED ? &EMPTY_TABLE.table : (^Hash_Table)(uintptr(v)) }
+
 @(private = "file") table_attach :: #force_inline proc "contextless" (t: ^Hash_Table) {
 	if !table_is_static(t) && t.cursors != max(u16) { t.cursors += 1 }
 }

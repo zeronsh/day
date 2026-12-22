@@ -110,3 +110,10 @@ console.log(new Set(["ab"]).has("a" + String.fromCharCode(98)), new Set(["\u0100
   let sum = 0; for (const [k, v] of big) sum += v[0]; for (let i = 0; i < 200000; i++) if (i % 7) big.delete(i % 3 ? "s" + i : i);
   console.log(sum, big.size, big.get(21)[0], big.get("s7")[0], [...big.keys()].slice(0, 4).join());
 }
+
+{
+  class Doubling extends Map { set(k, v) { return super.set(k, v * 2); } get(k) { const m = "get"; return super[m](k); } }
+  console.log(new Doubling([["a", 21]]).get("a"));
+  const none = new Map(), it = none.entries(); let sink = []; for (let i = 0; i < 300000; i++) sink = [sink.length, i];
+  none.set(1, 2); console.log(it.next().value.join());
+}

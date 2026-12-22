@@ -120,7 +120,7 @@ iterator_method :: proc($K: Kind, $P: Proto, $S: Iterator_Kind) -> Native_Fn {
 		m := as_collection(this)
 		it := new_builtin_iterator(vm, P, S, this)
 		c := cursor_open(m)
-		it.b = from_cell(c.table)
+		it.b = table_value(c.table)
 		it.index = i64(c.index)
 		return from_cell(it), true
 	}
@@ -130,14 +130,14 @@ iterator_method :: proc($K: Kind, $P: Proto, $S: Iterator_Kind) -> Native_Fn {
 iterator_advance :: #force_inline proc "contextless" (vm: ^VM, it: ^Builtin_Iterator, $E: typeid) -> ^E {
 	if it.a == UNDEFINED { return nil }
 	m := (^Collection)(as_object(it.a))
-	c := Cursor{(^Hash_Table)(uintptr(it.b)), int(it.index)}
+	c := Cursor{table_from_value(it.b), int(it.index)}
 	e := cursor_next(&c, m, E)
 	if e == nil {
 		it.a, it.b = UNDEFINED, UNDEFINED
 		return nil
 	}
 	it.index = i64(c.index)
-	if t := from_cell(c.table); t != it.b {
+	if t := table_value(c.table); t != it.b {
 		it.b = t
 		barrier(vm, it, t)
 	}
