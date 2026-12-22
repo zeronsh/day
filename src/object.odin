@@ -593,7 +593,7 @@ object_trace :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
 		mark_only(h, obj_sparse(o))
 		sparse_trace(h, obj_sparse(o))
 	} else {
-		for i in 0 ..< int(hdr.len) { mark_value(h, o.bf[i]) }
+		mark_values(h, o.bf, int(hdr.len))
 	}
 	for j in 0 ..< int(s.slots) - int(o.aux) { mark_value(h, o.bf[-2 - j]) }
 }

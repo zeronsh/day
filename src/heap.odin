@@ -674,7 +674,8 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		mark_guard_shapes(h, &vm.builtins.regexp.proto_shape)
 		mark_guard_shapes(h, &vm.builtins.regexp.species_guard)
 	}
-	mark_range(h, uintptr(vm), uintptr(vm) + size_of(VM))
+	mark_range(h, uintptr(vm), uintptr(&vm.heap))
+	mark_range(h, uintptr(&vm.shapes), uintptr(vm) + size_of(VM))
 	if len(vm.stack) > 0 { mark_range(h, uintptr(raw_data(vm.stack)), uintptr(vm.top)) }
 	for i in (full ? 0 : h.kept_old) ..< h.kept_alive.n { mark_cell(h, h.kept_alive.p[i]) }
 	h.kept_old = h.kept_alive.n
@@ -919,15 +920,37 @@ mark_only :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) -> (fresh: b
 	return true
 }
 
+MARK_LANES :: 8
+
 @(no_sanitize_address)
 mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) {
-	for p := from &~ 7; p + 8 <= to; p += 8 {
-		word := (^uintptr)(p)^
-		off := word - h.base
-		if off >= uintptr(h.n_blocks) << BLOCK_SHIFT { continue }
-		when GC_STRESS == 0 { if off & 15 == 0 && h.marks[off >> 10] >> (off >> 4 & 63) & 1 != 0 { continue } }
-		mark_conservative(h, off)
+	V :: #simd[MARK_LANES]u64
+	base, limit := h.base, uintptr(h.n_blocks) << BLOCK_SHIFT
+	p := from &~ 7
+	for p + 8 <= to {
+		if p + size_of(V) <= to {
+			inside := intrinsics.simd_lanes_lt(intrinsics.unaligned_load((^V)(p)) - V(u64(base)), V(u64(limit)))
+			if intrinsics.simd_reduce_or(inside) == 0 { p += size_of(V); continue }
+		}
+		for end := min(p + size_of(V), to &~ 7); p < end; p += 8 {
+			off := (^uintptr)(p)^ - base
+			if off >= limit { continue }
+			when GC_STRESS == 0 { if off & 15 == 0 && h.marks[off >> 10] >> (off >> 4 & 63) & 1 != 0 { continue } }
+			mark_conservative(h, off)
+		}
 	}
+}
+
+mark_values :: #force_inline proc "contextless" (h: ^Heap, vals: [^]Value, n: int) {
+	V :: #simd[MARK_LANES]u64
+	i := 0
+	for ; i + MARK_LANES <= n; i += MARK_LANES {
+		v := intrinsics.unaligned_load((^V)(&vals[i]))
+		cells := intrinsics.simd_lanes_eq(v & V(NOT_CELL_MASK), V(0)) & intrinsics.simd_lanes_ne(v, V(0))
+		if intrinsics.simd_reduce_or(cells) == 0 { continue }
+		for x in vals[i:i + MARK_LANES] { mark_value(h, x) }
+	}
+	for ; i < n; i += 1 { mark_value(h, vals[i]) }
 }
 
 @(private = "file")
