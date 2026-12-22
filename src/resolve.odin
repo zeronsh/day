@@ -111,7 +111,7 @@ Fn :: struct {
 	in_field_init, args_escape, default_ctor, args_counted: bool,
 	waits: bool,
 	waiting: i32,
-	field_count, count_reads: int,
+	field_count, count_reads, pass_reads, args_reg: int,
 	owned: List(^Binding),
 	free: List(Free_Ref),
 }
@@ -1039,14 +1039,22 @@ is_arguments :: proc(e: Expr) -> bool {
 	return ok && ident_name(id) == "arguments"
 }
 
-walk_arguments_read :: proc(r: ^Resolver, e: Expr, counts_only := false) {
+passes_arguments :: proc(e: ^E_Call) -> bool {
+	callee, ok := as(e.callee, E_Member)
+	return ok && !e.optional && !callee.optional && len(e.args) == 2 && is_arguments(e.args[1]) && member_name(callee) == "apply" && tag(e.args[0]) != .E_Spread && tag(callee.obj) != .E_Super
+}
+
+walk_arguments_read :: proc(r: ^Resolver, e: Expr, counts_only := false, passes := false) {
 	id := as(e, E_Ident)
 	was := false
 	t := this_fn(r.fn)
 	was = t.args_escape
 	id.ref = ref_name(r, ident_name(id), .Read, id.pos)
 	t.args_escape = was
-	if counts_only && t.args_b != nil && id.ref == ref_to(t.args_b) { t.count_reads += 1 }
+	if t.args_b != nil && id.ref == ref_to(t.args_b) {
+		if counts_only { t.count_reads += 1 }
+		if passes { t.pass_reads += 1 }
+	} else if passes { t.args_escape = true }
 }
 
 walk_exprs :: proc(r: ^Resolver, xs: []Expr) { for x in xs { if x != nil { walk_expr(r, x) } } }
@@ -1117,6 +1125,11 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		if s, ok := as(e.callee, E_Super); ok { walk_super_call(r, e, s); return }
 		walk_expr(r, e.callee)
 		if e.optional { region_push(r) }
+		if passes_arguments(e) {
+			walk_expr(r, e.args[0])
+			walk_arguments_read(r, e.args[1], passes = true)
+			return
+		}
 		walk_exprs(r, e.args)
 		if id, ok := as(strip_parens(e.callee), E_Ident); ok && ident_name(id) == "eval" && !e.optional { capture_everything(r, e) }
 	case .E_New: e := (^E_New)(expr); walk_expr(r, e.callee); walk_exprs(r, e.args)

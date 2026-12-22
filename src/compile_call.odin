@@ -147,7 +147,13 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 		emit(g, with_this ? .CallThis : .Call, dst, f, len(template.exprs) + 1, callee_flag(x.callee))
 		return
 	}
-	argc, spread := gen_args(g, x.args)
+	argc: int
+	spread: bool
+	if g.fn.args_reg != 0 && passes_arguments(x) {
+		expr_to(g, x.args[0], temp(g))
+		emit(g, .CreateArgs, temp(g), g.fn.args_reg, int(arguments_object_kind(g.fn)), int(Args_Kind.Pass))
+		argc = 2
+	} else { argc, spread = gen_args(g, x.args) }
 	g.pos = call_pos(x.callee, x.pos)
 	named := callee_flag(x.callee, true)
 	if id, ok := as(strip_parens(x.callee), E_Ident); ok && ident_name(id) == "eval" && !x.optional {

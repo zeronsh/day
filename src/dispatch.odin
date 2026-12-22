@@ -43,7 +43,7 @@ sync :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins, r: [^]Value) {
 	vm.top = r[frame_code(r).nregs:]
 }
 
-slow :: proc($F: Slow_Op, $WORDS: int) -> Op_Handler {
+slow :: proc "contextless" ($F: Slow_Op, $WORDS: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }

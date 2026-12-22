@@ -592,7 +592,7 @@ new_class :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 	return true
 }
 
-Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee, Count }
+Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee, Count, Keep, Pass }
 ARGS_LENGTH, ARGS_CALLEE :: 0, 2
 
 arguments_untouched :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
@@ -621,8 +621,67 @@ protect_arguments :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value, n: 
 	if uintptr(r[1 + n:]) > uintptr(vm.top) { vm.top = r[1 + n:] }
 }
 
+kept_arguments :: #force_inline proc "contextless" (code: ^Code, r: [^]Value, n: uintptr) -> [^]Value {
+	return n > uintptr(code.nparams) ? ([^]Value)(uintptr(r) - (n + FRAME_SLOTS) * size_of(Value)) : r[1:]
+}
+
+op_create_args :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	#partial switch Args_Kind(ins_x(i)) {
+	case .Keep:
+		n := frame_argc(vm, r)
+		code := frame_code(r)
+		params := int(code.nparams)
+		f := r
+		if n > params {
+			f = r[n + FRAME_SLOTS + 1:]
+			if is_entry_frame(r) || uintptr(f[code.nregs:]) > uintptr(shared_load(&vm.stack_limit)) { break }
+			for j in -FRAME_SLOTS ..= params { intrinsics.volatile_store(&f[j], r[j]) }
+		}
+		f[ins_a(i)] = from_int(i32(n))
+		return #must_tail next(i, pc, f, d, vm, k, t, m, acc)
+	case .Pass:
+		kept := r[ins_b(i)]
+		apply := r[ins_a(i) - FRAME_SLOTS - 1]
+		if u64(kept) >= t && u64(apply) & m == 0 && as_cell(apply).kind == .Native_Function && (^Native_Function)(uintptr(apply)).intrinsic == .Fn_Apply {
+			vm.argc = int(u32(kept))
+			r[ins_a(i)] = EMPTY
+			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+		}
+	}
+	return #must_tail slow(create_args, 0)(i, pc, r, d, vm, k, t, m, acc)
+}
+
+@(private = "file")
+pass_arguments :: proc "contextless" (vm: ^VM, i: Ins, r: [^]Value) -> bool {
+	if kept := r[ins_b(i)]; is_int(kept) {
+		n := int(as_int(kept))
+		r[ins_b(i)] = from_cell(arguments_object(vm, Args_Kind(ins_c(i)), frame_callee(r), kept_arguments(frame_code(r), r, uintptr(n))[:n], 0))
+	}
+	r[ins_a(i)] = r[ins_b(i)]
+	return true
+}
+
+@(private = "file")
+arguments_object :: proc "contextless" (vm: ^VM, kind: Args_Kind, callee: ^Function, args: []Value, mapped: int) -> ^Arguments {
+	template := vm.interp.args[int(kind == .Unmapped)]
+	if template == nil { template = args_template(vm, kind == .Unmapped) }
+	o := (^Arguments)(object_copy_shell(vm, template, size_of(Arguments) + mapped * size_of(^Box), args))
+	o.n_mapped = mapped
+	slot_ptr(o, ARGS_LENGTH)^ = from_int(i32(len(args)))
+	if kind != .Unmapped { slot_ptr(o, ARGS_CALLEE)^ = from_cell(callee) }
+	barrier_cell(vm, o)
+	return o
+}
+
+apply_kept :: proc "contextless" (vm: ^VM, r, site: [^]Value) {
+	n := vm.argc
+	site[2] = from_cell(arguments_object(vm, .Unmapped, frame_callee(r), kept_arguments(frame_code(r), r, uintptr(n))[:n], 0))
+}
+
 create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	kind := Args_Kind(ins_x(i))
+	if kind == .Pass { return pass_arguments(vm, i, r) }
+	if kind == .Keep { kind = Args_Kind(ins_c(i)) }
 	callee := frame_callee(r)
 	n := frame_argc(vm, r)
 	if kind == .Count {
@@ -632,12 +691,7 @@ create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	protect_arguments(vm, r, n)
 	params := int(callee.code.nparams)
 	mapped := kind == .Mapped ? min(n, params) : 0
-	template := vm.interp.args[int(kind == .Unmapped)]
-	if template == nil { template = args_template(vm, kind == .Unmapped) }
-	o := (^Arguments)(object_copy_shell(vm, template, size_of(Arguments) + mapped * size_of(^Box), r[1:][:n]))
-	o.n_mapped = mapped
-	slot_ptr(o, ARGS_LENGTH)^ = from_int(i32(n))
-	if kind != .Unmapped { slot_ptr(o, ARGS_CALLEE)^ = from_cell(callee) }
+	o := arguments_object(vm, kind, callee, r[1:][:n], mapped)
 	if kind == .Mapped {
 		for j in 0 ..< params {
 			box := (^Box)(alloc(vm, size_of(Box), .Box))
@@ -857,7 +911,7 @@ register_semantic_ops :: proc(d: Dispatch) {
 	d[Op.DefPriv] = op_def_priv
 	d[Op.InPriv] = slow(in_priv, 0)
 	d[Op.NewClass] = slow(new_class, 0)
-	d[Op.CreateArgs] = slow(create_args, 0)
+	d[Op.CreateArgs] = op_create_args
 	d[Op.TemplateObj] = slow(template_object_op, 0)
 	d[Op.CreateRest] = slow(create_rest, 0)
 	d[Op.GetIter] = op_get_iter

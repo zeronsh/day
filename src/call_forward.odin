@@ -30,30 +30,44 @@ forward :: proc($SPREAD: bool) -> Op_Handler {
 		site := r[ins_b(i) + THIS_SLOT:]
 		argc := uintptr(ins_c(i))
 		target := site[0]
-		if u64(target) & m != 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		when SPREAD { native :: op_apply_native } else { native :: op_call_native }
+		if u64(target) & m != 0 { return #must_tail native(i, pc, r, d, vm, k, t, m, acc) }
 		this := argc > 0 ? site[1] : UNDEFINED
 		when SPREAD {
-			list, simple := forwarded_list(vm, argc > 1 ? site[2] : UNDEFINED, m)
-			if !simple { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+			passed := argc > 1 ? site[2] : UNDEFINED
+			list, simple := Forwarded{n = uintptr(vm.argc)}, true
+			if passed == EMPTY { list.args = kept_arguments(frame_code(r), r, list.n) } else { list, simple = forwarded_list(vm, passed, m) }
+			if !simple { return #must_tail native(i, pc, r, d, vm, k, t, m, acc) }
 		} else {
 			list := Forwarded{site[2:], argc - uintptr(argc > 0)}
 		}
 		fn := (^Function)(uintptr(target))
-		if !header_is(header(fn), .Function) { return #must_tail (SPREAD ? op_call_native : op_forward_native)(i, pc, r, d, vm, k, t, m, acc) }
+		if !header_is(header(fn), .Function) { return #must_tail (SPREAD ? op_apply_native : op_forward_native)(i, pc, r, d, vm, k, t, m, acc) }
 		code := fn.code
-		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail native(i, pc, r, d, vm, k, t, m, acc) }
 		callee_k := code.k
 		f := resume_frame(r, i & 0xffff_0000, pc[1:], target, callee_k)
 		f[0] = this
 		for j: uintptr = 0; intrinsics.expect(j < list.n, true); j += 1 {
 			v := list.args[j]
-			when SPREAD { if v == EMPTY { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) } }
+			when SPREAD { if v == EMPTY { return #must_tail native(i, pc, r, d, vm, k, t, m, acc) } }
 			f[1 + j] = v
 		}
 		for j := list.n; j < uintptr(code.nparams); j += 1 { f[1 + j] = UNDEFINED }
 		vm.argc = int(list.n)
 		return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
 	}
+}
+
+@(private = "file")
+op_apply_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	site := r[ins_b(i) + THIS_SLOT:]
+	if ins_c(i) == 2 && site[2] == EMPTY {
+		sync(vm, pc, r)
+		site[2] = UNDEFINED
+		apply_kept(vm, r, site)
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")

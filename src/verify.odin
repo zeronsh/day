@@ -17,6 +17,7 @@ VERIFY :: #config(DAY_VERIFY, ODIN_DEBUG)
 @(private = "file") USING :: Held(9)
 @(private = "file") USING_REST :: Held(10)
 @(private = "file") CONSTRUCTED :: Held(11)
+@(private = "file") ARGUMENTS :: Held(12)
 @(private = "file") KEPT :: Held(16)
 
 @(private = "file") AT_ENTRY, STARTED, CAUGHT, PSEUDO :: 0, 1, 2, 3
@@ -232,7 +233,19 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 		def(v, a)
 		def(v, a + 1)
 	case .CreateArgs:
-		if Args_Kind(x) != .Count { arguments_intact(v) } else if entry == NOTHING { broken(v, "the arguments are counted after code ran") }
+		#partial switch Args_Kind(x) {
+		case .Count: if entry == NOTHING { broken(v, "the arguments are counted after code ran") }
+		case .Keep:
+			arguments_intact(v)
+			if generator || async { broken(v, "a function that is resumed keeps no arguments") }
+			result = ARGUMENTS
+		case .Pass:
+			expect(v, b, ARGUMENTS)
+			use(v, a - FRAME_SLOTS - 1)
+			call := at + 1 < int(code.n_ins) ? code.ins[at + 1] : 0
+			if plain_op(ins_op(call)) != .CallThis || int(ins_b(call)) != a - FRAME_SLOTS - 1 || ins_c(call) != 2 { broken(v, "the arguments are passed on without a call") }
+		case: arguments_intact(v)
+		}
 		if Args_Kind(x) == .Mapped { for r in 1 ..= int(code.nparams) { def(v, r, BOX) } }
 	case .CreateRest: if x != 0 { use(v, c) } else { arguments_intact(v) }
 	case .SuperForward:

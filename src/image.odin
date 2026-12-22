@@ -6,10 +6,10 @@ import "core:strings"
 
 IMAGE_MAGIC :: u32(0x59414400)
 IMAGE_MAGIC_SWAPPED :: u32(0x00444159)
-IMAGE_VERSION :: #load_hash("bytecode.odin", "crc32") ~ #load_hash("image.odin", "crc32") ~ #load_hash("layout.odin", "crc32") ~ #load_hash("compiler.odin", "crc32") ~ #load_hash("compile_call.odin", "crc32") ~ #load_hash("compile_class.odin", "crc32") ~
+IMAGE_VERSION :: 0x80000000 | (#load_hash("bytecode.odin", "crc32") ~ #load_hash("image.odin", "crc32") ~ #load_hash("layout.odin", "crc32") ~ #load_hash("compiler.odin", "crc32") ~ #load_hash("compile_call.odin", "crc32") ~ #load_hash("compile_class.odin", "crc32") ~
 	#load_hash("compile_eval.odin", "crc32") ~ #load_hash("compile_expr.odin", "crc32") ~ #load_hash("compile_func.odin", "crc32") ~ #load_hash("compile_pattern.odin", "crc32") ~ #load_hash("compile_stmt.odin", "crc32") ~ #load_hash("peephole.odin", "crc32") ~
 	#load_hash("dispatch.odin", "crc32") ~ #load_hash("interp.odin", "crc32") ~ #load_hash("interp_alloc.odin", "crc32") ~ #load_hash("interp_cache.odin", "crc32") ~ #load_hash("interp_fused.odin", "crc32") ~ #load_hash("interp_prop.odin", "crc32") ~ #load_hash("interp_slow.odin", "crc32") ~
-	#load_hash("call.odin", "crc32") ~ #load_hash("generator.odin", "crc32") ~ #load_hash("iteration.odin", "crc32") ~ #load_hash("ops_module.odin", "crc32") ~ #load_hash("ops_semantics.odin", "crc32") ~ #load_hash("builtin_disposable.odin", "crc32") ~ #load_hash("module.odin", "crc32") ~ #load_hash("module_scan.odin", "crc32") ~ #load_hash("resolve.odin", "crc32") ~ #load_hash("ast.odin", "crc32") ~ #load_hash("value.odin", "crc32")
+	#load_hash("call.odin", "crc32") ~ #load_hash("generator.odin", "crc32") ~ #load_hash("iteration.odin", "crc32") ~ #load_hash("ops_module.odin", "crc32") ~ #load_hash("ops_semantics.odin", "crc32") ~ #load_hash("builtin_disposable.odin", "crc32") ~ #load_hash("module.odin", "crc32") ~ #load_hash("module_scan.odin", "crc32") ~ #load_hash("resolve.odin", "crc32") ~ #load_hash("ast.odin", "crc32") ~ #load_hash("value.odin", "crc32"))
 IMAGE_TAIL :: 16
 IMAGE_ALIGN :: 4
 ROUNDTRIP :: #config(DAY_ROUNDTRIP, false)

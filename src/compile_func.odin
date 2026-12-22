@@ -8,10 +8,16 @@ gen_body :: proc(g: ^Gen) {
 	g.local_top = g.next
 	reset_bindings(g)
 	fn.args_counted = fn.count_reads > 0 && func.rest == nil && !fn.args_escape && !func.has_direct_eval && !fn.args_b.captured && int(fn.args_b.uses.len) == fn.count_reads
-	mapped := !fn.args_counted && maps_arguments(g)
+	kept := keeps_arguments(g)
+	if kept { fn.args_counted = fn.count_reads > 0 }
+	mapped := !fn.args_counted && !kept && maps_arguments(g)
 	forwarded := fn.default_ctor && func.kind == .Derived_Ctor ? forward_to_parent(g) : NO_REG
 	extras := alloc_pseudo(g, fn.args_b)
-	if fn.args_b != nil && fn.args_b.touched && forwarded != NO_REG { load_prim(g, extras, UNDEFINED) } else if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, int(arguments_kind(fn, mapped))) }
+	if kept {
+		fn.args_reg = fn.args_counted ? temp(g) : extras
+		emit(g, .CreateArgs, fn.args_reg, 0, int(arguments_object_kind(fn)), int(Args_Kind.Keep))
+	}
+	if fn.args_b != nil && fn.args_b.touched && forwarded != NO_REG { load_prim(g, extras, UNDEFINED) } else if fn.args_b != nil && fn.args_b.touched && (!kept || fn.args_counted) { emit(g, .CreateArgs, extras, 0, 0, int(arguments_kind(fn, mapped))) }
 	rest := NO_REG
 	if func.rest != nil {
 		rest = temp(g)
@@ -142,14 +148,26 @@ box_pseudo :: proc(g: ^Gen, b: ^Binding) { if b.boxed { emit(g, .NewBox, b.reg, 
 
 @(private = "file") arguments_kind :: proc(fn: ^Fn, mapped: bool) -> Args_Kind {
 	if fn.args_counted { return .Count }
-	if mapped { return .Mapped }
-	return !fn.func.is_strict && fn.func.simple_params ? .Unmapped_Callee : .Unmapped
+	return mapped ? .Mapped : arguments_object_kind(fn)
+}
+
+arguments_object_kind :: proc(fn: ^Fn) -> Args_Kind { return !fn.func.is_strict && fn.func.simple_params ? .Unmapped_Callee : .Unmapped }
+
+@(private = "file") keeps_arguments :: proc(g: ^Gen) -> bool {
+	fn, func := g.fn, g.func
+	if fn.pass_reads == 0 || fn.args_escape || fn.args_b.captured || int(fn.args_b.uses.len) != fn.pass_reads + fn.count_reads { return false }
+	if func.has_direct_eval || func.is_generator || func.is_async || !func.simple_params { return false }
+	for p in func.params {
+		b := env_find(fn.body_env, ident_name(as(pattern_expr(p.target), E_Ident)))
+		if b.reassigned || b.func != nil || b.boxed || !func.is_strict && b.uses.len != 0 { return false }
+	}
+	return true
 }
 
 maps_arguments :: proc(g: ^Gen) -> bool {
 	fn, func := g.fn, g.func
 	if fn.args_b == nil || !fn.args_b.touched || func.is_strict || !func.simple_params || len(func.params) == 0 { return false }
-	aliased := fn.args_escape || func.has_direct_eval
+	aliased := fn.args_escape || fn.pass_reads != 0 || func.has_direct_eval
 	bindings := make([]^Binding, len(func.params))
 	for p, i in func.params {
 		b := env_find(fn.body_env, ident_name(as(pattern_expr(p.target), E_Ident)))
