@@ -6,3 +6,12 @@ log("a" < "B", "a".localeCompare("b"), "é".normalize("NFD").length, "ß".toUppe
 log(`a${1 + 1}b${"c"}`, `multi
 line`, String.raw`\n${1}`, ((st, ...v) => st.raw.join("#") + v.join())`x\t${1}y${2}`, "\x41\u0042\103\0".length, 'q"q', "tab\tq"); let r = ""; for (let i = 0; i < 1000; i++) r += i; log(r.length, r.slice(500, 510), r.charAt(1234)); let u = ""; for (let i = 0; i < 300; i++) u += String.fromCharCode(i); log(u.length, u.charCodeAt(299), u.indexOf("\u0101"));
 log(String(null), String([1, [2, 3]]), String({}), String(Symbol("d")), `${[1, 2]}`, "" + -0, (25).toString(2), (255).toString(16), (0.5).toString(2)); log("abcdef".substring(2), "abc".search("c"), "%41".length, encodeURIComponent("é &/"), encodeURI("é &/"), decodeURIComponent("%C3%A9"), escape("é "), unescape("%E9")); log("1" + 2 + 3, 1 + 2 + "3", "b" > "a", "a" === "a", "ab" === "a" + "b"); const big = "xy".repeat(5000); const cat = big + big; log(cat.length, cat.slice(9998, 10002), cat === big + big, (cat + "z") === (cat + "y"), cat.indexOf("yx", 9999));
+{
+  let wrong = 0;
+  for (let n = 1; n < 50; n++) for (let at = 0; at < n; at++) {
+    const plain = "a".repeat(at), rest = "b".repeat(n - at - 1);
+    if ((plain + "\xe9" + rest).normalize("NFD") !== plain + "e\u0301" + rest) wrong++;
+    if (JSON.parse(JSON.stringify(plain + "\xe9" + rest)) !== plain + "\xe9" + rest) wrong++;
+  }
+  console.log("one accent at every position", wrong);
+}

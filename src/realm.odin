@@ -125,7 +125,14 @@ builtin_key :: proc "contextless" (vm: ^VM, name: string) -> (key: Key, display:
 }
 
 native_alloc :: proc "contextless" (vm: ^VM, name: ^String, length: int, fn: Native_Fn) -> ^Native_Function {
-	f := cast(^Native_Function)new_object_kind(vm, .Native_Function, size_of(Native_Function), vm.protos[.Function])
+	s := vm.shapes.native
+	if s == nil {
+		s = shape_root(vm, vm.protos[.Function], .Native_Function, 0)
+		vm.shapes.native = s
+	}
+	f := (^Native_Function)(alloc_uninit(vm, size_of(Native_Function)))
+	cell_set_header(f, s.header)
+	f.bf = empty_elements()
 	f.call = fn
 	f.name = name
 	f.length = u16(length)

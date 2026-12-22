@@ -43,6 +43,7 @@ Shape_State :: struct {
 	n_roots:    int,
 	object:     ^Shape,
 	array:      ^Shape,
+	native:     ^Shape,
 	booting:    bool,
 	indexed_protos: bool,
 }
@@ -432,6 +433,7 @@ table_trace :: proc "contextless" (h: ^Heap, t: ^Prop_Table) {
 shapes_mark_roots :: proc "contextless" (vm: ^VM) {
 	mark_cell(&vm.heap, vm.shapes.object)
 	mark_cell(&vm.heap, vm.shapes.array)
+	mark_cell(&vm.heap, vm.shapes.native)
 }
 
 shapes_sweep :: proc "contextless" (vm: ^VM) {

@@ -566,7 +566,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Syntax_Error)) {
 	b := new(Bump)
 	b.backing = context.allocator
-	b.chunk = 16 << 10
+	b.chunk = 4 << 10
 	context.allocator = {bump_proc, b}
 	probe: u8
 	p := Parser{

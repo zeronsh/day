@@ -121,6 +121,12 @@ ascii_prefix :: proc "contextless" (p: [^]u8, n: int) -> int {
 	for ; i + 16 <= n; i += 16 {
 		if simd.reduce_max(load(simd.u8x16, p[i:])) >= 0x80 { break }
 	}
+	if n - i >= 4 && n - i < 16 {
+		HIGH :: u64(0x8080_8080_8080_8080)
+		rest := p[i:]
+		m := n - i
+		if m >= 8 { if (load(u64, rest) | load(u64, rest[m - 8:])) & HIGH == 0 { return n } } else if u64(load(u32, rest) | load(u32, rest[m - 4:])) & HIGH == 0 { return n }
+	}
 	for ; i < n; i += 1 { if p[i] >= 0x80 { return i } }
 	return n
 }
