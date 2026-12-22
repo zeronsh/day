@@ -316,7 +316,6 @@ elements_attrs :: #force_inline proc "contextless" (s: ^Shape) -> Prop_Attrs {
 }
 
 elem_is_sparse :: #force_inline proc "contextless" (o: ^Object) -> bool { return elem_hdr(o).cap & SPARSE_CAP != 0 }
-@(private = "file")
 obj_sparse :: #force_inline proc "contextless" (o: ^Object) -> ^Sparse { return (^Sparse)(uintptr(o.bf[0])) }
 
 elem_find :: proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (p: ^Value, attrs: Prop_Attrs, found: bool) {
@@ -426,7 +425,7 @@ elems_to_dense :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Sparse) -> bool {
 		top = max(top, e.index + 1)
 	}
 	length := o.kind == .Array ? elem_hdr(o).len : top
-	if int(length) > int(s.n) * 4 + 64 || length > DENSE_MAX { return false }
+	if int(length) > int(s.n) * 4 + 64 { return false }
 	ool := obj_ool_cap(vm, o)
 	bf, cap := storage_alloc(vm, ool, int(length))
 	if ool > 0 { intrinsics.mem_copy_non_overlapping(&bf[-1 - ool], &o.bf[-1 - ool], ool * 8) }
@@ -462,7 +461,6 @@ sparse_entries :: #force_inline proc "contextless" (s: ^Sparse) -> [^]Sparse_Ent
 @(private = "file")
 sparse_hash :: #force_inline proc "contextless" (i: u32) -> u32 { return u32(u64(i) * 0x9E37_79B9_7F4A_7C15 >> 32) }
 
-@(private = "file")
 sparse_new :: proc "contextless" (vm: ^VM, want: u32) -> ^Sparse {
 	cap := u32(8)
 	for cap < want { cap *= 2 }
@@ -480,7 +478,6 @@ sparse_find :: proc "contextless" (s: ^Sparse, i: u32) -> ^Sparse_Entry {
 	}
 }
 
-@(private = "file")
 sparse_insert :: proc "contextless" (s: ^Sparse, i: u32, v: Value, attrs: Prop_Attrs) {
 	list := sparse_entries(s)
 	k := sparse_hash(i) & (s.cap - 1)

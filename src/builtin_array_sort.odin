@@ -177,10 +177,12 @@ array_sort :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	if comparator != UNDEFINED && !is_callable(comparator) { return throw_type(vm, "The comparison function must be either a function or undefined") }
 	o, len := this_array(vm, this) or_return
 	if len <= 1 { return from_cell(o), true }
-	buf := new_array(vm, 0, u32(min(len, MAX_EAGER_LENGTH)))
+	buf := new_array(vm, 0, is_dense(o) ? u32(min(len, i64(elem_hdr(o).len))) : 0)
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v != EMPTY { array_push(vm, buf, v) }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
+		array_push(vm, buf, v)
 	}
 	sort_values(vm, buf, comparator) or_return
 	n := i64(elem_hdr(buf).len)
@@ -190,7 +192,11 @@ array_sort :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 		i = n
 	}
 	for ; i < n; i += 1 { set_index(vm, from_cell(o), i, buf.bf[i]) or_return }
-	for ; i < len; i += 1 { element_delete(vm, o, i) or_return }
+	tail: Hole_Walk
+	for ; i < len; i += 1 {
+		element_delete(vm, o, i) or_return
+		i = skip_holes(vm, &tail, o, i, len)
+	}
 	return from_cell(o), true
 }
 

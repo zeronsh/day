@@ -4,6 +4,7 @@ import "base:intrinsics"
 
 MAX_SAFE_LENGTH :: i64(1) << 53 - 1
 MAX_EAGER_LENGTH :: 1 << 25
+MAX_COPY_LENGTH :: 1 << 27
 TRIM_MIN_LENGTH :: 16
 
 Slot_Guard :: struct { object: ^Object, shape: u32, slot: int, value: Value }
@@ -248,9 +249,11 @@ array_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 		at := find_value(vm, o.bf[i:n], needle)
 		return from_i64(at < 0 ? -1 : i + i64(at)), true
 	}
+	w: Hole_Walk
 	for ; i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v != EMPTY && strict_eq(vm, v, needle) { return from_i64(i), true }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
+		if strict_eq(vm, v, needle) { return from_i64(i), true }
 	}
 	return from_int(-1), true
 }
@@ -266,9 +269,11 @@ array_includes :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 		if needle == UNDEFINED { return from_bool(find_pattern(vals, {UNDEFINED, EMPTY, EMPTY}) >= 0), true }
 		return from_bool(find_value(vm, vals, needle) >= 0), true
 	}
+	w: Hole_Walk
 	for i := from; i < len; i += 1 {
 		v := element_get(vm, o, i) or_return
 		if same_value_zero(vm, v, needle) { return TRUE, true }
+		if v == UNDEFINED { i = skip_holes(vm, &w, o, i, len) }
 	}
 	return FALSE, true
 }
@@ -282,9 +287,11 @@ array_last_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 		f := to_integer(vm, args[1]) or_return
 		from = f < 0 ? i64(max(f64(len) + f, -1)) : i64(min(f, f64(len - 1)))
 	}
+	w: Hole_Walk
 	for i := from; i >= 0; i -= 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v != EMPTY && strict_eq(vm, v, needle) { return from_i64(i), true }
+		if v == EMPTY { i = skip_holes_down(vm, &w, o, i); continue }
+		if strict_eq(vm, v, needle) { return from_i64(i), true }
 	}
 	return from_int(-1), true
 }
@@ -305,9 +312,10 @@ array_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
 	defer callback_end(vm, &cb)
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
 		callback_element(vm, &cb, v, i, o) or_return
 	}
 	return UNDEFINED, true
@@ -320,9 +328,10 @@ array_map :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
 	defer callback_end(vm, &cb)
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
 		r := callback_element(vm, &cb, v, i, o) or_return
 		store_result(vm, a, fresh, i, r) or_return
 	}
@@ -337,9 +346,10 @@ array_filter :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
 	defer callback_end(vm, &cb)
 	to := i64(0)
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
 		r := callback_element(vm, &cb, v, i, o) or_return
 		if r == FALSE || (r != TRUE && !to_bool(r)) { continue }
 		append_result(vm, a, fresh, to, v) or_return
@@ -354,9 +364,10 @@ array_some :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
 	defer callback_end(vm, &cb)
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
 		r := callback_element(vm, &cb, v, i, o) or_return
 		if to_bool(r) { return TRUE, true }
 	}
@@ -369,9 +380,10 @@ array_every :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
 	defer callback_end(vm, &cb)
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
 		r := callback_element(vm, &cb, v, i, o) or_return
 		if !to_bool(r) { return FALSE, true }
 	}
@@ -406,7 +418,12 @@ reduce_with :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]
 	n := i64(0)
 	acc := EMPTY
 	if argc > 1 { acc = args[1] }
-	for ; acc == EMPTY && n < len; n += 1 { acc = element_if_present(vm, o, backward ? len - 1 - n : n) or_return }
+	w: Hole_Walk
+	for ; acc == EMPTY && n < len; n += 1 {
+		i := backward ? len - 1 - n : n
+		acc = element_if_present(vm, o, i) or_return
+		if acc == EMPTY { n = backward ? len - 1 - skip_holes_down(vm, &w, o, i) : skip_holes(vm, &w, o, i, len) }
+	}
 	if acc == EMPTY { return throw_type(vm, "Reduce of empty array with no initial value") }
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], UNDEFINED, 4) or_return
@@ -414,7 +431,7 @@ reduce_with :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]
 	for ; n < len; n += 1 {
 		i := backward ? len - 1 - n : n
 		v := element_if_present(vm, o, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { n = backward ? len - 1 - skip_holes_down(vm, &w, o, i) : skip_holes(vm, &w, o, i, len); continue }
 		cb.frame[1], cb.frame[2], cb.frame[3], cb.frame[4] = acc, v, from_i64(i), from_cell(o)
 		acc = callback_run(vm, &cb) or_return
 	}
@@ -461,6 +478,16 @@ move_element :: proc "contextless" (vm: ^VM, o: ^Object, from, to: i64) -> (ok: 
 	return set_index(vm, from_cell(o), to, v)
 }
 
+move_range :: proc "contextless" (vm: ^VM, o: ^Object, from, to, count: i64, down: bool) -> (ok: bool) {
+	if count > 0 && from != to && from + count <= i64(max(u32)) && sparse_is_movable(vm, o) { return sparse_move(vm, o, from, to, count) }
+	if down {
+		for k := count - 1; k >= 0; k -= 1 { move_element(vm, o, from + k, to + k) or_return }
+	} else {
+		for k := i64(0); k < count; k += 1 { move_element(vm, o, from + k, to + k) or_return }
+	}
+	return true
+}
+
 array_shift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	if is_growable_array(vm, o) {
@@ -477,7 +504,7 @@ array_shift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 		return UNDEFINED, true
 	}
 	first := element_get(vm, o, 0) or_return
-	for k := i64(1); k < len; k += 1 { move_element(vm, o, k, k - 1) or_return }
+	move_range(vm, o, 1, 0, len - 1, false) or_return
 	element_delete(vm, o, len - 1) or_return
 	set_length(vm, o, len - 1) or_return
 	return first, true
@@ -495,7 +522,7 @@ array_unshift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	}
 	if n > 0 {
 		if len + n > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
-		for k := len; k > 0; k -= 1 { move_element(vm, o, k - 1, k + n - 1) or_return }
+		move_range(vm, o, 0, n, len, true) or_return
 		for i in 0 ..< argc { set_index(vm, from_cell(o), i64(i), args[i]) or_return }
 	}
 	set_length(vm, o, len + n) or_return
@@ -511,13 +538,13 @@ array_slice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 		return from_cell(new_array_from(vm, o.bf[start:start + count])), true
 	}
 	a, fresh := species_create(vm, o, count) or_return
-	n := i64(0)
+	w: Hole_Walk
 	for k := start; k < end; k += 1 {
 		v := element_if_present(vm, o, k) or_return
-		if v != EMPTY { store_result(vm, a, fresh, n, v) or_return }
-		n += 1
+		if v == EMPTY { k = skip_holes(vm, &w, o, k, end); continue }
+		store_result(vm, a, fresh, k - start, v) or_return
 	}
-	if !fresh { set_length(vm, a, n) or_return }
+	if !fresh { set_length(vm, a, count) or_return }
 	return from_cell(a), true
 }
 
@@ -547,16 +574,22 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 		return from_cell(out), true
 	}
 	a, fresh := species_create(vm, o, removed) or_return
-	for k := i64(0); k < removed; k += 1 {
-		v := element_if_present(vm, o, start + k) or_return
-		if v != EMPTY { store_result(vm, a, fresh, k, v) or_return }
+	w: Hole_Walk
+	for k := start; k < start + removed; k += 1 {
+		v := element_if_present(vm, o, k) or_return
+		if v == EMPTY { k = skip_holes(vm, &w, o, k, start + removed); continue }
+		store_result(vm, a, fresh, k - start, v) or_return
 	}
 	if !fresh { set_length(vm, a, removed) or_return }
 	if inserted < removed {
-		for k := start; k < len - removed; k += 1 { move_element(vm, o, k + removed, k + inserted) or_return }
-		for k := len; k > new_len; k -= 1 { element_delete(vm, o, k - 1) or_return }
+		move_range(vm, o, start + removed, start + inserted, len - removed - start, false) or_return
+		tail: Hole_Walk
+		for k := len - 1; k >= new_len; k -= 1 {
+			element_delete(vm, o, k) or_return
+			k = skip_holes_down(vm, &tail, o, k)
+		}
 	} else if inserted > removed {
-		for k := len - removed; k > start; k -= 1 { move_element(vm, o, k + removed - 1, k + inserted - 1) or_return }
+		move_range(vm, o, start + removed, start + inserted, len - removed - start, true) or_return
 	}
 	for i in 0 ..< inserted { set_index(vm, from_cell(o), start + i, items[i]) or_return }
 	set_length(vm, o, new_len) or_return
@@ -593,11 +626,13 @@ array_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 			n += len
 			continue
 		}
+		w: Hole_Walk
 		for k := i64(0); k < len; k += 1 {
 			v := element_if_present(vm, e, k) or_return
-			if v != EMPTY { create_data(vm, a, index_key(vm, n), v) or_return }
-			n += 1
+			if v == EMPTY { k = skip_holes(vm, &w, e, k, len); continue }
+			create_data(vm, a, index_key(vm, n + k), v) or_return
 		}
+		n += len
 		if fresh { set_length(vm, a, n) or_return }
 	}
 	if !fresh || i64(elem_hdr(a).len) != n { set_length(vm, a, n) or_return }
@@ -614,16 +649,21 @@ join_enter :: proc "contextless" (vm: ^VM, frame: ^Join_Frame) -> bool {
 }
 
 join_elements :: proc "contextless" (vm: ^VM, o: ^Object, len: i64, sep: ^String, locale: bool) -> (res: Value, ok: bool) {
+	if sep.len > 0 && len - 1 > i64(STR_MAX_LEN / sep.len) { return throw_range(vm, "Invalid string length") }
 	frame := Join_Frame{object = o}
 	if !join_enter(vm, (^Join_Frame)(rawptr(&frame))) { return from_cell(empty_string(vm)), true }
 	defer vm.builtins.join_top = frame.prev
 	sb: Str_Builder
 	sb_init(vm, &sb)
-	for i := i64(0); i < len; i += 1 {
+	w: Hole_Walk
+	for i := i64(0); i < len && !sb.overflow; i += 1 {
 		if i > 0 && sep.len > 0 { sb_str(&sb, sep) }
 		v := element_get(vm, o, i) or_return
 		if is_string(v) { if !locale { sb_str(&sb, as_string(v)); continue } }
-		if is_nullish(v) { continue }
+		if is_nullish(v) {
+			if v == UNDEFINED && sep.len == 0 { i = skip_holes(vm, &w, o, i, len) }
+			continue
+		}
 		if locale {
 			fn := get(vm, v, vm.names.toLocaleString) or_return
 			require_callable(vm, fn) or_return
@@ -659,6 +699,10 @@ array_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	o, len := this_array(vm, this) or_return
 	if is_growable_array(vm, o) {
 		for i, j := i64(0), len - 1; i < j; i, j = i + 1, j - 1 { o.bf[i], o.bf[j] = o.bf[j], o.bf[i] }
+		return from_cell(o), true
+	}
+	if sparse_is_movable(vm, o) && len <= i64(max(u32)) {
+		sparse_reverse(vm, o, len)
 		return from_cell(o), true
 	}
 	for lower := i64(0); lower < len / 2; lower += 1 {
@@ -701,11 +745,7 @@ array_copy_within :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 		intrinsics.mem_copy(&o.bf[to], &o.bf[from], int(count) * size_of(Value))
 		return from_cell(o), true
 	}
-	if from < to && to < from + count {
-		for k := count - 1; k >= 0; k -= 1 { move_element(vm, o, from + k, to + k) or_return }
-	} else {
-		for k := i64(0); k < count; k += 1 { move_element(vm, o, from + k, to + k) or_return }
-	}
+	move_range(vm, o, from, to, count, from < to && to < from + count) or_return
 	return from_cell(o), true
 }
 
@@ -717,9 +757,10 @@ flatten_into :: proc "contextless" (vm: ^VM, out: ^Object, fresh: bool, src: ^Ob
 		throw_stack_overflow(vm)
 		return
 	}
+	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, src, i) or_return
-		if v == EMPTY { continue }
+		if v == EMPTY { i = skip_holes(vm, &w, src, i, len); continue }
 		if mapper != nil { v = callback_element(vm, mapper, v, i, src) or_return }
 		nested := false
 		if depth > 0 { nested = is_array(vm, v) or_return }
@@ -755,16 +796,24 @@ array_flat_map :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	return from_cell(a), true
 }
 
+copy_target :: proc "contextless" (vm: ^VM, len: i64) -> (a: ^Object, ok: bool) {
+	if len > MAX_COPY_LENGTH {
+		throw_range(vm, "Invalid array length")
+		return
+	}
+	return new_array(vm, 0, u32(min(len, MAX_EAGER_LENGTH))), true
+}
+
 snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, ok: bool) {
 	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
 		a = new_array_from(vm, elements(o))
 		for &v in elements(a) { if v == EMPTY { v = UNDEFINED } }
 		return a, true
 	}
-	a = array_with_length(vm, len) or_return
+	a = copy_target(vm, len) or_return
 	for i := i64(0); i < len; i += 1 {
 		v := element_get(vm, o, i) or_return
-		store_result(vm, a, true, i, v) or_return
+		array_push(vm, a, v)
 	}
 	return a, true
 }
@@ -776,10 +825,10 @@ array_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 		for i, j := i64(0), len - 1; i < j; i, j = i + 1, j - 1 { a.bf[i], a.bf[j] = a.bf[j], a.bf[i] }
 		return from_cell(a), true
 	}
-	a := array_with_length(vm, len) or_return
+	a := copy_target(vm, len) or_return
 	for i := i64(0); i < len; i += 1 {
 		v := element_get(vm, o, len - 1 - i) or_return
-		store_result(vm, a, true, i, v) or_return
+		array_push(vm, a, v)
 	}
 	return from_cell(a), true
 }
@@ -790,21 +839,15 @@ array_to_spliced :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	inserted := i64(max(argc - 2, 0))
 	new_len := len + inserted - removed
 	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
-	a := array_with_length(vm, new_len) or_return
-	at := i64(0)
+	a := copy_target(vm, new_len) or_return
 	for i := i64(0); i < start; i += 1 {
 		v := element_get(vm, o, i) or_return
-		store_result(vm, a, true, at, v) or_return
-		at += 1
+		array_push(vm, a, v)
 	}
-	for i in 0 ..< inserted {
-		store_result(vm, a, true, at, args[2 + i]) or_return
-		at += 1
-	}
+	for i in 0 ..< inserted { array_push(vm, a, args[2 + i]) }
 	for i := start + removed; i < len; i += 1 {
 		v := element_get(vm, o, i) or_return
-		store_result(vm, a, true, at, v) or_return
-		at += 1
+		array_push(vm, a, v)
 	}
 	return from_cell(a), true
 }
@@ -820,11 +863,11 @@ array_with :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 		store_result(vm, a, true, i64(f), arg(args, argc, 1)) or_return
 		return from_cell(a), true
 	}
-	a := array_with_length(vm, len) or_return
+	a := copy_target(vm, len) or_return
 	for i := i64(0); i < len; i += 1 {
 		v := arg(args, argc, 1)
 		if i != i64(f) { v = element_get(vm, o, i) or_return }
-		store_result(vm, a, true, i, v) or_return
+		array_push(vm, a, v)
 	}
 	return from_cell(a), true
 }

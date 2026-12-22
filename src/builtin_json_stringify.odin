@@ -66,6 +66,7 @@ Json_Writer :: struct {
 	if need > STR_MAX_LEN + JSON_MARGIN * 2 {
 		w.too_long = true
 		w.n = 1
+		if w.level != nil { w.level.n = 0 }
 		if extra + JSON_MARGIN < w.cap { return }
 		need = extra + JSON_MARGIN + 1
 	}
@@ -383,6 +384,7 @@ Json_Writer :: struct {
 		dense := o.kind == .Array && .Slow_Elements not_in o.flags
 		l.kind = dense && w.replacer == UNDEFINED ? .Dense : .Listed_Array
 		l.n = dense ? i64(elem_hdr(o).len) : length_of(vm, o) or_return
+		if l.n > STR_MAX_LEN / 2 { w.too_long, l.n = true, 0 }
 	case w.list != nil:
 		l.kind = .Listed_Object
 		l.keys = w.list
@@ -660,8 +662,10 @@ Json_Writer :: struct {
 	n := length_of(vm, replacer) or_return
 	list = new_array(vm, 0)
 	seen := new_object(vm, nil, 0)
-	for i in 0 ..< n {
+	w: Hole_Walk
+	for i := i64(0); i < n; i += 1 {
 		v := get_index(vm, from_cell(replacer), i) or_return
+		if v == UNDEFINED { i = skip_holes(vm, &w, replacer, i, n); continue }
 		if !is_string(v) && !is_number(v) && !is_kind(v, .Number) && !is_kind(v, .String_Object) { continue }
 		s := to_str(vm, v) or_return
 		key := key_from_str(vm, s)
