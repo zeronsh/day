@@ -30,7 +30,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		if x.ref == nil || x.ref.dyn_count == 0 { break }
 		g.pos = x.pos
 		done := new_label(g)
-		k := name_k(g, x.name)
+		k := short_name_k(g, x.name)
 		for o in ref_scopes(x.ref) {
 			next := new_label(g)
 			load_binding(g, o, false, f + THIS_SLOT)

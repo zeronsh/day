@@ -199,6 +199,11 @@ name_k :: proc(g: ^Gen, name: string) -> int {
 	if key_is_index(k) { return konst(g, string_value(g, name)) }
 	return konst(g, Value(k))
 }
+short_name_k :: proc(g: ^Gen, name: string) -> int {
+	i := name_k(g, name)
+	if i >= 65536 { fail(g, "Function has too many constants") }
+	return i
+}
 tdz_name :: proc(g: ^Gen, name: string) -> int { i := name_k(g, name); return i < 65536 ? i : 0 }
 
 new_label :: proc(g: ^Gen) -> Label { append_one(&g.labels, -1); return Label(len(g.labels) - 1) }
@@ -416,7 +421,7 @@ load_const :: proc(g: ^Gen, dst: int, v: Value) {
 load_string :: proc(g: ^Gen, dst: int, s: string) { emit_bc(g, .LoadK, dst, konst(g, string_value(g, s))) }
 
 throw_error :: proc(g: ^Gen, kind: Error_Kind, msg: string) {
-	emit(g, .ThrowErr, int(kind), 0, tdz_name(g, msg))
+	emit_bc(g, .ThrowErr, int(kind), name_k(g, msg))
 }
 
 Index_Slot :: struct { key: u64, value: i32, epoch: u32 }

@@ -643,7 +643,7 @@ runs_no_code :: proc(e: Expr) -> bool {
 
 class_runs_no_code :: proc(c: ^Class) -> bool {
 	if c.heritage != nil { return false }
-	for m in c.members { if m.key.kind == .Computed || m.kind == .Static_Block || (m.is_static && m.init != nil) { return false } }
+	for m in c.members { if m.key.kind == .Computed || m.kind == .Static_Block || (m.is_static && m.value != nil && !runs_no_code(m.value)) { return false } }
 	return true
 }
 

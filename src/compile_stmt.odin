@@ -150,7 +150,7 @@ gen_var :: proc(g: ^Gen, s: ^S_Var) {
 		id, simple := simple_target(d.target)
 		if !simple {
 			mode: Pattern_Mode = s.kind == .Var ? .Assign : .Declare
-			if !gen_literal_pattern(g, d.target, d.init, mode) { gen_pattern(g, d.target, expr_any(g, d.init), mode) }
+			if !gen_literal_pattern(g, d.target, d.init, mode) { gen_pattern(g, d.target, pattern_source(g, d.target, d.init), mode) }
 			continue
 		}
 		if s.kind == .Var {
@@ -761,8 +761,7 @@ gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 		for &t in targets { t = fallback }
 		#reverse for c, i in s.cases { if c.test != nil { if x, small := case_int(g, c.test); small { targets[x - lo] = bodies[i] } } }
 		append_one(&g.k, root(g, from_cell(table)))
-		if len(g.k) > 65535 { fail(g, "Function has too many constants") }
-		at := emit(g, .Switch, v, 0, len(g.k) - 1)
+		at := emit_bc(g, .Switch, v, len(g.k) - 1)
 		append_one(&g.tables, Table_Patch{table, targets, u32(at)})
 	}
 	for c, i in s.cases {
@@ -850,7 +849,7 @@ gen_program_prologue :: proc(g: ^Gen) {
 	}
 	decls.lets, decls.consts, decls.vars, decls.annex_b, decls.funcs = lists[.Lets], lists[.Consts], lists[.Vars], lists[.Annex_B], lists[.Funcs]
 	append_one(&g.k, root(g, from_cell(decls)))
-	emit(g, .DeclGlobals, 0, 0, len(g.k) - 1)
+	emit_bc(g, .DeclGlobals, 0, len(g.k) - 1)
 	mark := g.next
 	t := temp(g)
 	for &d in e.scope.decls {
@@ -870,7 +869,7 @@ gen_eval_vars :: proc(g: ^Gen, e: ^Env) {
 		o, v := temp(g), temp(g)
 		missing, done := new_label(g), new_label(g)
 		load_binding(g, g.fn.eval_vars, false, o)
-		jump_ab(g, .JNoDyn, o, name_k(g, b.name), missing, 1)
+		jump_ab(g, .JNoDyn, o, short_name_k(g, b.name), missing, 1)
 		jump(g, done)
 		bind(g, missing)
 		load_prim(g, v, UNDEFINED)

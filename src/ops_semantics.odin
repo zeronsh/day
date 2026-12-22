@@ -18,7 +18,7 @@ op_typeof :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch,
 
 op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_a(i)]
-	table := (^Jump_Table)(uintptr(k[ins_c(i)]))
+	table := (^Jump_Table)(uintptr(k[u64(i) >> 32]))
 	x := i32(u32(v))
 	if u64(v) < t {
 		if u64(v) & t == 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
@@ -331,7 +331,7 @@ rest_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool)
 }
 
 new_priv_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
-	s := new_symbol(vm, k[ins_c(i)])
+	s := new_symbol(vm, k[ins_bc(i)])
 	s.aux = PRIVATE_SYMBOL
 	r[ins_a(i)] = from_cell(s)
 	return true
@@ -631,7 +631,7 @@ template_build :: proc "contextless" (vm: ^VM, strings: []Value) -> (o: ^Object,
 }
 
 template_object_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	v := &k[ins_c(i)]
+	v := &k[ins_bc(i)]
 	if as_cell(v^).kind == .Internal {
 		site := (^Template_Site)(uintptr(v^))
 		v^ = from_cell(template_build(vm, k[site.first:][:2 * site.n]) or_return)
@@ -683,7 +683,7 @@ set_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 }
 
 throw_err :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
-	message := as_string(k[ins_c(i)])
+	message := as_string(k[ins_bc(i)])
 	switch Error_Kind(ins_a(i)) {
 	case .Type: throw_type(vm, "%s", message)
 	case .Reference: throw_reference(vm, "%s", message)
@@ -722,7 +722,7 @@ declare_global_var :: proc "contextless" (vm: ^VM, key: Key, deletable: bool) ->
 }
 
 decl_globals :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	g := (^Global_Decls)(uintptr(k[ins_c(i)]))
+	g := (^Global_Decls)(uintptr(k[ins_bc(i)]))
 	is_declared :: proc "contextless" (vm: ^VM, key: Key) -> bool {
 		box, _ := global_lexical(vm, key)
 		return box != nil

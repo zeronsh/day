@@ -19,8 +19,8 @@ operands_of :: proc(op: Op) -> Operands {
 	case .LoadCallee, .CheckTDZ, .Return, .Throw, .Catch, .GenReturn, .IterClose, .UsingOpen, .Check, .NewTarget, .ImportMeta, .CtorReturn, .CreateArgs, .CreateRest, .SuperForward: return {a = .Reg, b = .Num}
 	case .GetUp, .GetUpVal: return {a = .Reg, b = .Up}
 	case .SetUp: return {a = .Up, b = .Reg}
-	case .DeclGlobals: return {c = .Const}
-	case .ThrowErr: return {a = .Num, c = .Const}
+	case .DeclGlobals: return {bc = .Const}
+	case .ThrowErr: return {a = .Num, bc = .Const}
 	case .AddI ..= .UShrI, .GetElemI: return {a = .Reg, b = .Reg, c = .Imm}
 	case .SetElemI: return {a = .Reg, b = .Num, c = .Reg}
 	case .AddK ..= .KDiv, .AddLK ..= .KDivR: return {a = .Reg, b = .Reg, c = .Const}
@@ -30,10 +30,11 @@ operands_of :: proc(op: Op) -> Operands {
 	case .JLtI ..= .JSNeI: return {a = .Reg, b = .Imm, c = .Jump}
 	case .JLtK ..= .JSNeK, .JNoDyn: return {a = .Reg, b = .Const, c = .Jump}
 	case .JTypeof, .JNTypeof: return {a = .Reg, b = .Num, c = .Jump}
-	case .Switch: return {a = .Reg, c = .Const}
+	case .Switch, .NewPrivName: return {a = .Reg, bc = .Const}
 	case .GetProp, .SetProp, .DefField, .DelProp, .GetDyn, .SetDyn, .NewObjectLit, .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly: return {a = .Reg, b = .Reg, c = .Const}
 	case .Call, .CallThis, .New, .SuperCall, .Concat, .RestProps, .NewArray: return {a = .Reg, b = .Reg, c = .Num}
-	case .NewObject, .NewArrayK, .NewRegExp, .TemplateObj: return {a = .Reg, b = .Num, c = .Num}
+	case .NewObject, .NewArrayK: return {a = .Reg, b = .Num, c = .Num}
+	case .NewRegExp, .TemplateObj: return {a = .Reg, bc = .Num}
 	}
 	return {a = .Reg, b = .Reg, c = .Reg}
 }
@@ -100,7 +101,7 @@ disasm_into :: proc(vm: ^VM, code: ^Code, sb: ^strings.Builder) {
 			show(vm, code, sb, o.c, int(ins_c(i)), ins_sc(i), next, &first)
 		}
 		if op == .Switch {
-			t := (^Jump_Table)(uintptr(code.k[ins_c(i)]))
+			t := (^Jump_Table)(uintptr(code.k[ins_bc(i)]))
 			for j in 0 ..< int(t.n) { put(sb, j == 0 ? " [" : " "); num(sb, int(t.lo) + j); put(sb, ":"); num(sb, next + int(t.off[j])) }
 			put(sb, "]")
 		}

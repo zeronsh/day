@@ -203,7 +203,7 @@ regexp_clone :: proc "contextless" (vm: ^VM, literal: Value) -> Value {
 
 @(private = "file")
 op_new_regexp :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	r[ins_a(i)] = regexp_clone(vm, k[ins_c(i)])
+	r[ins_a(i)] = regexp_clone(vm, k[ins_bc(i)])
 	return true
 }
 

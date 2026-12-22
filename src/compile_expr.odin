@@ -192,7 +192,7 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 		x := (^E_Regex)(e)
 		flags, _ := re_parse_flags(x.flags)
 		append_one(&g.k, root(g, from_cell(regexp_literal(g.vm, str_from_utf8(g.vm, x.pattern), flags))))
-		emit(g, .NewRegExp, dst, 0, len(g.k) - 1)
+		emit_bc(g, .NewRegExp, dst, len(g.k) - 1)
 	case .E_Template: x := (^E_Template)(e); gen_template(g, x, dst)
 	case .E_Lit: x := (^E_Lit)(e); load_binding(g, this_binding(g.r, g.fn), x.tdz, dst)
 	case .E_Array: x := (^E_Array)(e); gen_array(g, x, dst)
@@ -264,7 +264,7 @@ load_ref :: proc(g: ^Gen, x: ^E_Ident, dst: int, in_typeof: bool) {
 		mark := g.next
 		next := new_label(g)
 		obj := scope_object(g, o)
-		k := name_k(g, x.name)
+		k := short_name_k(g, x.name)
 		jump_ab(g, .JNoDyn, obj, k, next, o.kind == .Eval_Vars ? 1 : 0)
 		emit(g, .GetDyn, dst, obj, k, g.strict ? 1 : 0)
 		jump(g, done)
@@ -289,7 +289,7 @@ resolve_dyn :: proc(g: ^Gen, x: ^E_Ident) -> int {
 	for o in ref_scopes(x.ref) {
 		next := new_label(g)
 		load_binding(g, o, false, found)
-		jump_ab(g, .JNoDyn, found, name_k(g, x.name), next, o.kind == .Eval_Vars ? 1 : 0)
+		jump_ab(g, .JNoDyn, found, short_name_k(g, x.name), next, o.kind == .Eval_Vars ? 1 : 0)
 		jump(g, done)
 		bind(g, next)
 	}
@@ -304,7 +304,7 @@ store_ident :: proc(g: ^Gen, x: ^E_Ident, dyn, src: int) {
 	if dyn == NO_REG { store_binding(g, b, tdz, src, x.name); return }
 	static, done := new_label(g), new_label(g)
 	jump_a(g, .JUndef, dyn, static)
-	emit(g, .SetDyn, dyn, src, name_k(g, x.name), g.strict ? 1 : 0)
+	emit(g, .SetDyn, dyn, src, short_name_k(g, x.name), g.strict ? 1 : 0)
 	jump(g, done)
 	bind(g, static)
 	store_binding(g, b, tdz, src, x.name)
@@ -429,7 +429,7 @@ place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 		if p.dyn == NO_REG { load_ref(g, p.ident, dst, false); return }
 		static, done := new_label(g), new_label(g)
 		jump_a(g, .JUndef, p.dyn, static)
-		emit(g, .GetDyn, dst, p.dyn, name_k(g, p.name), g.strict ? 1 : 0)
+		emit(g, .GetDyn, dst, p.dyn, short_name_k(g, p.name), g.strict ? 1 : 0)
 		jump(g, done)
 		bind(g, static)
 		b := p.ident.ref.b
@@ -697,7 +697,7 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 				mark := g.next
 				next := new_label(g)
 				obj := scope_object(g, o)
-				k := name_k(g, x.name)
+				k := short_name_k(g, x.name)
 				jump_ab(g, .JNoDyn, obj, k, next, o.kind == .Eval_Vars ? 1 : 0)
 				emit(g, .DelProp, dst, obj, k, strict)
 				jump(g, done)
@@ -713,8 +713,9 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos
-		if key_is_index(key_of(g, x.name)) { t := temp(g); load_string(g, t, x.name); emit(g, .DelElem, dst, o, t, strict); return }
-		emit(g, .DelProp, dst, o, name_k(g, x.name), strict)
+		k := name_k(g, x.name)
+		if k >= 65536 || key_is_index(key_of(g, x.name)) { t := temp(g); load_string(g, t, x.name); emit(g, .DelElem, dst, o, t, strict); return }
+		emit(g, .DelProp, dst, o, k, strict)
 	case .E_Index:
 		x := (^E_Index)(node)
 		if s, ok := as(x.obj, E_Super); ok { super_receiver(g, s); expr_void(g, x.index); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
@@ -834,7 +835,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 	target, simple := pattern_expr(x.target)
 	if !simple {
 		if dst == NO_REG && gen_literal_pattern(g, x.target, x.value, .Assign) { return }
-		v := dst != NO_REG ? expr_stable_value(g, x.value, dst) : expr_any(g, x.value)
+		v := dst != NO_REG ? expr_stable_value(g, x.value, dst) : pattern_source(g, x.target, x.value)
 		gen_pattern(g, x.target, v, .Assign)
 		if dst != NO_REG { mov(g, dst, v) }
 		return
@@ -1114,7 +1115,7 @@ gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 		v, ok := x.cooked[i].?
 		append(&g.k, ok ? root(g, string_value(g, v)) : UNDEFINED, root(g, string_value(g, raw)))
 	}
-	emit(g, .TemplateObj, dst, 0, k)
+	emit_bc(g, .TemplateObj, dst, k)
 }
 
 is_plain_literal :: proc(e: Expr) -> bool {
@@ -1215,7 +1216,7 @@ template_run :: proc(g: ^Gen, props: []Property) -> int {
 }
 
 gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
-	run := template_run(g, x.props)
+	run := len(g.k) < 65000 ? template_run(g, x.props) : 0
 	complete := run == len(x.props)
 	out := complete ? dst : scratch(g, dst)
 	mark := g.next
@@ -1225,6 +1226,8 @@ gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
 		t.keys = ([^]Key)(uintptr(t) + size_of(Object_Template))
 		tv := root(g, from_cell(t))
 		first := alloc_regs(g, run)
+		append_one(&g.k, tv)
+		template := len(g.k) - 1
 		for i in 0 ..< run {
 			p := &x.props[i]
 			name, _ := static_key(g, &p.key)
@@ -1235,10 +1238,8 @@ gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
 			expr_named(g, p.value, name, first + i)
 			g.next = saved
 		}
-		append_one(&g.k, tv)
-		if len(g.k) > 65535 { fail(g, "Function has too many constants") }
 		g.pos = x.pos
-		emit(g, .NewObjectLit, out, first, len(g.k) - 1)
+		emit(g, .NewObjectLit, out, first, template)
 	} else { emit(g, .NewObject, out, min(len(x.props), 32)) }
 	g.next = mark
 	for i in run ..< len(x.props) {

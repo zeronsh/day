@@ -274,7 +274,7 @@ declare_eval_vars :: proc(g: ^Gen) {
 		b := (^Binding)(d.user)
 		if b.kind != .Var || !b.in_eval_vars { continue }
 		define, done := new_label(g), new_label(g)
-		jump_ab(g, .JNoDyn, vars, name_k(g, b.name), define, 1)
+		jump_ab(g, .JNoDyn, vars, short_name_k(g, b.name), define, 1)
 		jump(g, done)
 		bind(g, define)
 		set_named(g, vars, b.name, v)

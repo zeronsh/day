@@ -2,38 +2,28 @@ package day
 
 Pattern_Mode :: enum u8 { Declare, Assign }
 
-pattern_writes :: proc(p: Pattern, reg: int) -> bool {
-	#partial switch tag(p) {
-	case .None:
-	case:
-		t := p
-		id, ok := as(strip_parens(t), E_Ident)
-		return ok && id.ref != nil && id.ref.b != nil && id.ref.b.reg == reg
-	case .P_Array:
-		t := (^P_Array)(p)
-		for el in t.elems { if v, ok := el.?; ok && pattern_writes(v.target, reg) { return true } }
-		return t.rest != nil && pattern_writes(t.rest, reg)
-	case .P_Object:
-		t := (^P_Object)(p)
-		for pr in t.props { if pattern_writes(pr.value.target, reg) { return true } }
-		return t.rest != nil && pattern_writes(t.rest, reg)
+pattern_source :: proc(g: ^Gen, p: Pattern, e: Expr) -> int {
+	if _, is_object := as(p, P_Object); is_object {
+		if b := ident_binding(e); b != nil {
+			to, _ := span(e)
+			if written_in(b, pattern_pos(p), to) {
+				t := temp(g)
+				expr_to(g, e, t)
+				return t
+			}
+		}
 	}
-	return false
+	return expr_any(g, e)
 }
 
 gen_pattern :: proc(g: ^Gen, p: Pattern, value: int, mode: Pattern_Mode) {
 	mark := g.next
 	defer g.next = mark
-	v := value
-	if _, simple := pattern_expr(p); !simple && !is_temp(g, v) && pattern_writes(p, v) {
-		v = temp(g)
-		mov(g, v, value)
-	}
 	#partial switch tag(p) {
 	case .None:
-	case: t := p; bind_target(g, t, v, mode)
-	case .P_Array: t := (^P_Array)(p); gen_array_pattern(g, t, v, mode)
-	case .P_Object: t := (^P_Object)(p); gen_object_pattern(g, t, v, mode)
+	case: t := p; bind_target(g, t, value, mode)
+	case .P_Array: t := (^P_Array)(p); gen_array_pattern(g, t, value, mode)
+	case .P_Object: t := (^P_Object)(p); gen_object_pattern(g, t, value, mode)
 	}
 }
 
@@ -194,9 +184,12 @@ gen_literal_pattern :: proc(g: ^Gen, p: Pattern, e: Expr, mode: Pattern_Mode) ->
 	regs := make([]int, len(values.elems))
 	for x, i in values.elems {
 		r := expr_stable(g, x, NO_REG, ..values.elems[i + 1:])
-		if !is_temp(g, r) {
+		if b := ident_binding(x); b != nil && !is_temp(g, r) {
 			for el, j in targets.elems {
-				if j < i && pattern_writes(el.?.target, r) { t := temp(g); mov(g, t, r); r = t; break }
+				target := pattern_expr(el.?.target)
+				_, plain := as(strip_parens(target), E_Ident)
+				from, to := span(target)
+				if j < i + int(!plain) && written_in(b, from, to) { t := temp(g); mov(g, t, r); r = t; break }
 			}
 		}
 		regs[i] = r

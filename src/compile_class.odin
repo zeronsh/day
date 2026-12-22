@@ -63,6 +63,7 @@ gen_class :: proc(g: ^Gen, c: ^Class, dst: int, name: string, name_reg := NO_REG
 	if name_reg != NO_REG { mov(g, ctor, name_reg) }
 	ci.ctor.func.name = label
 	index := gen_inner(g, ci.ctor, label)
+	if index >= 65536 { fail(g, "Function has too many inner functions") }
 	g.pos = c.pos
 	emit(g, .NewClass, ctor, heritage, index, name_reg != NO_REG ? 1 : 0)
 	g.inner[index].pos, g.inner[index].end = c.pos, c.end
@@ -101,7 +102,7 @@ init_class_name :: proc(g: ^Gen, b: ^Binding, ctor: int) {
 new_private_name :: proc(g: ^Gen, b: ^Binding, name: string) {
 	if b == nil || !b.touched { return }
 	t := b.boxed ? temp(g) : b.reg
-	emit(g, .NewPrivName, t, 0, name_k(g, name))
+	emit_bc(g, .NewPrivName, t, name_k(g, name))
 	if b.boxed { emit(g, .SetBox, b.reg, t) }
 }
 
