@@ -411,6 +411,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 		return
 	}
 	if !is_init && lexical { b.early = true; tdz = true }
+	if !is_init && b.kind == .Hidden { b.early = true }
 	list_add(&b.uses, mode == .Write ? pos | USE_WRITES : pos)
 	if mode == .Write {
 		b.reassigned = true
@@ -989,7 +990,7 @@ walk_arguments_read :: proc(r: ^Resolver, e: Expr, counts_only := false) {
 	was = t.args_escape
 	id.ref = ref_name(r, ident_name(id), .Read, id.pos)
 	t.args_escape = was
-	if counts_only && id.ref == ref_to(t.args_b) { t.count_reads += 1 }
+	if counts_only && t.args_b != nil && id.ref == ref_to(t.args_b) { t.count_reads += 1 }
 }
 
 walk_exprs :: proc(r: ^Resolver, xs: []Expr) { for x in xs { if x != nil { walk_expr(r, x) } } }

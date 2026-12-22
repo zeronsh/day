@@ -3,7 +3,8 @@ package day
 enter_hidden :: proc(g: ^Gen, b: ^Binding) {
 	if b == nil || !b.touched { return }
 	b.reg = temp(g)
-	if b.boxed { load_prim(g, b.reg, EMPTY); emit(g, .NewBox, b.reg, b.reg) }
+	if b.boxed || b.early { load_prim(g, b.reg, UNDEFINED) }
+	if b.boxed { emit(g, .NewBox, b.reg, b.reg) }
 }
 
 set_hidden :: proc(g: ^Gen, b: ^Binding, src: int) {
