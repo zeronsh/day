@@ -965,7 +965,7 @@ mark_only :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) -> (fresh: b
 
 MARK_LANES :: 8
 
-@(no_sanitize_address)
+@(no_sanitize_address, no_sanitize_thread)
 mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) {
 	V :: #simd[MARK_LANES]u64
 	base, limit := h.base, uintptr(h.n_blocks) << BLOCK_SHIFT

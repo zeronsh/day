@@ -29,7 +29,7 @@ programs() {
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads misuse host nested storm chaos; do
+  for t in api interrupt threads misuse host nested storm chaos sequence; do
     $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
@@ -46,7 +46,7 @@ for v in $variants; do
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5; do echo "$v-nested $i"; done
   for i in 0 1 2 3; do echo "$v-storm $i"; done
-  for i in 1 2; do echo "$v-chaos $i 5000"; done
+  for i in 1 2; do echo "$v-chaos $i 5000"; echo "$v-sequence $i 10000"; done
   i=0; while [ $i -lt $shards ]; do echo "$v-interrupt $i $shards"; i=$((i + 1)); done
 done
 } > "$work/list"
@@ -56,7 +56,7 @@ status=0
 if [ "$1" = smoke ]; then
   binary=$2; shift 2
   [ $binary = day ] || set -- $(ls tests/modules/*.mjs tests/builtins/*.js | sed 's/.*\///; s/\.[a-z]*$//')
-  export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
+  export SMOKE_SECONDS=60 ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
   sh tests/smoke.sh "$(dirname "$0")/$binary" "$@" > "$log" 2>&1 && echo "ok smoke $binary" && exit 0
   echo "FAILED smoke $binary"; tail -20 "$log"; exit 1
 fi
