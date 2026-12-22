@@ -22,6 +22,7 @@ Builtin_State :: struct {
 	start:            time.Tick,
 	random:           [2]u64,
 	zone:             Zone_Cache,
+	regexp:           Regexp_State,
 }
 
 Fn_Spec :: struct { name: string, length: int, fn: Native_Fn }
@@ -66,6 +67,7 @@ realm_init :: proc(vm: ^VM) {
 	init_array(vm)
 	init_reflect(vm)
 	init_proxy(vm)
+	init_regexp(vm)
 	init_console(vm)
 	iter_guard_init(vm)
 	intrinsics_init(vm)
