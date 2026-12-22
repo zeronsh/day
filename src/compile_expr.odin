@@ -462,6 +462,7 @@ gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
 	#partial switch x in e {
 	case ^E_Member:
 		if s, ok := x.obj.(^E_Super); ok { gen_super_get(g, s, x.name, nil, dst, x.name_pos); return }
+		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, dst, k); return }
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos

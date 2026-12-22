@@ -44,6 +44,7 @@ Gen :: struct {
 	upvals: [dynamic]Upval_Desc,
 	upval_index: map[^Binding]int,
 	module_index: map[^Binding]int,
+	member_index: map[[2]string]int,
 	cached: map[^Binding]int,
 	handlers: [dynamic]Handler,
 	lines: [dynamic]u8,
@@ -528,6 +529,19 @@ module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
 	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
 	g.module_index[b] = k
 	return k
+}
+
+namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
+	if g.module == nil || x.optional { return }
+	id := x.obj.(^E_Ident) or_return
+	if id.ref == nil || len(id.ref.dyn) != 0 || id.ref.b == nil || id.ref.b.kind != .Import { return }
+	if at, known := g.member_index[{id.name, x.name}]; known { return at, true }
+	slot := module_member_slot(g.vm, g.module, id.name, x.name) or_return
+	k = len(g.k)
+	append(&g.k, UNDEFINED, root(g, string_value(g, x.name)))
+	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
+	g.member_index[{id.name, x.name}] = k
+	return k, true
 }
 
 upval_of :: proc(g: ^Gen, b: ^Binding) -> int {

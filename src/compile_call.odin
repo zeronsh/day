@@ -50,6 +50,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		expr_to(g, x.obj, f + 3)
 		if x.optional { jump_a(g, .JNullish, f + 3, g.chain) }
 		g.pos = x.name_pos
+		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, f, k); return true }
 		get_named(g, f, f + 3, x.name)
 		return true
 	case ^E_Index:
