@@ -25,6 +25,8 @@ Re_Class :: struct #align (16) {
 	blocks:   [^][4]u64,
 }
 
+RE_NARROW_CLASS :: int(offset_of(Re_Class, wide))
+
 Re_Scan_Kind :: enum u8 { One, Few, Inside, Outside, Set, Never, Always, Points, Line, Pair, Two_Sets }
 
 @(private="file")
@@ -175,7 +177,6 @@ find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, ope
 }
 
 Re_Pair :: struct { offsets: [2]u32, values, masks: [2]u16, last: u32 }
-Re_Two_Sets :: struct { first, second: Re_Class }
 
 @(private="file")
 find_start :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, operand: u64, from, end, start: [^]T) -> [^]T {
@@ -203,16 +204,16 @@ find_start :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, op
 		}
 		return nil
 	} else when K == .Two_Sets {
-		sets := (^Re_Two_Sets)(uintptr(operand))
+		first, second := (^Re_Class)(uintptr(operand)), (^Re_Class)(uintptr(operand) + uintptr(RE_NARROW_CLASS))
 		stop := end[-1:]
 		when T == u8 {
 			for uintptr(stop) >= uintptr(p) + 16 {
-				if i, found := first_lane(set_lanes(&sets.first, load(Vec, p)) & set_lanes(&sets.second, load(Vec, p[1:]))); found { return p[i:] }
+				if i, found := first_lane(set_lanes(first, load(Vec, p)) & set_lanes(second, load(Vec, p[1:]))); found { return p[i:] }
 				p = p[16:]
 			}
 		}
 		for uintptr(p) < uintptr(stop) {
-			if class_has_unit(&sets.first, p[0]) && class_has_unit(&sets.second, p[1]) { return p }
+			if class_has_unit(first, p[0]) && class_has_unit(second, p[1]) { return p }
 			p = p[1:]
 		}
 		return nil
@@ -674,6 +675,53 @@ re_op_dispatch :: proc "contextless" ($T: typeid) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		q := to_pc(pc[1 + int(([^]u8)(to_ptr(pc[0]))[index_at(([^]T)(p), ([^]T)(end))])])
 		return #must_tail op_at(q)(q[1:], p, end, start, bt, regs, limit)
+	}
+}
+
+re_op_words :: proc "contextless" ($T: typeid, $RETRY: bool) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		when RETRY {
+			ops, rest := pc[-3:], bt[-1:]
+			item := ([^]T)(to_ptr(rest[0]))
+			if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
+		} else {
+			if is_full(bt, limit) { return #must_tail grow(pc[-1:], p, end, start, bt, regs, limit) }
+			ops, rest := pc, bt
+			item := ([^]T)(to_ptr(ops[0]))
+		}
+		s, fold := ([^]T)(p), T(ops[1])
+		room := (uintptr(end) - uintptr(p)) / size_of(T)
+		for item[0] != 0 {
+			n := uintptr(item[0])
+			i := uintptr(0)
+			if n <= room { for i < n && (s[i] == item[1 + i] || s[i] | fold == item[1 + i] && item[1 + i] - 'a' < 26) { i += 1 } }
+			item = item[n + 1:]
+			if i < n { continue }
+			top := rest
+			if item[0] != 0 {
+				top[0], top[1], top[2] = to_word(item), to_word(p), to_word(ops[2:])
+				top = top[3:]
+			}
+			return #must_tail op_at(ops[3:])(ops[4:], s[n:], end, start, top, regs, limit)
+		}
+		q := to_pc(rest[-1])
+		return #must_tail op_at(q)(q[1:], to_ptr(rest[-2]), end, start, rest[-2:], regs, limit)
+	}
+}
+
+RE_SWITCH_BYTES :: 16
+
+re_op_switch :: proc "contextless" ($T: typeid) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		if p != end {
+			V :: Vec when T == u8 else Vec16
+			if i, found := first_lane(transmute(V)simd.lanes_eq(load(V, pc), V(([^]T)(p)[0]))); found {
+				q := to_pc(pc[RE_SWITCH_BYTES / 8 + i])
+				return #must_tail op_at(q)(q[1:], p, end, start, bt, regs, limit)
+			}
+		}
+		q := to_pc(bt[-1])
+		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
 	}
 }
 

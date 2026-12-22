@@ -434,7 +434,14 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 	return true
 }
 
-@(private = "file") arena_take :: proc(a: ^Arena, size, align: int) -> [^]u8 {
+arena_take :: #force_inline proc(a: ^Arena, size, align: int) -> [^]u8 {
+	at := (a.at + uintptr(align - 1)) &~ uintptr(align - 1)
+	if at + uintptr(size) > a.end || a.chunk == nil { return arena_take_slow(a, size, align) }
+	a.at = at + uintptr(size)
+	return ([^]u8)(at)
+}
+
+@(private = "file") arena_take_slow :: #force_no_inline proc(a: ^Arena, size, align: int) -> [^]u8 {
 	at := (a.at + uintptr(align - 1)) &~ uintptr(align - 1)
 	if (at + uintptr(size) > a.end || a.chunk == nil) && !arena_extend(a, at + uintptr(size)) {
 		want := a.chunk == nil ? ARENA_CHUNK_MIN : min(int(a.chunk.size) * 2, ARENA_CHUNK_MAX)

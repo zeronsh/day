@@ -136,7 +136,7 @@ re_parse :: proc(src: []u16, flags: Re_Flags) -> (ast: Re_Ast, err: string) {
 	if ok { ok = resolve_refs(&p) }
 	if !ok { return {}, p.err }
 	ast = {root = root, n_groups = p.n_groups, has_backrefs = p.has_backrefs, depth = p.max_depth}
-	names := make([dynamic]Re_Name)
+	names: [dynamic]Re_Name
 	for g in p.groups { append_one(&names, Re_Name{g.name, g.group}) }
 	ast.names = names[:]
 	return ast, ""
@@ -241,7 +241,7 @@ parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	level := len(p.path) - 1
 	first := parse_alternative(p) or_return
 	if peek(p) != '|' { return first, true }
-	kids := make([dynamic]^Re_Node)
+	kids: [dynamic]^Re_Node
 	append_one(&kids, first)
 	for accept(p, '|') {
 		p.path[level].alternative += 1
@@ -272,7 +272,7 @@ plain_text :: proc(p: ^Parser) -> []u16 {
 
 @(private="file")
 parse_alternative :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
-	kids := make([dynamic]^Re_Node)
+	kids: [dynamic]^Re_Node
 	for p.i < len(p.src) && peek(p) != '|' && peek(p) != ')' {
 		if text := plain_text(p); text != nil {
 			require_room(p) or_return
@@ -359,7 +359,7 @@ parse_quantifier :: proc(p: ^Parser, atom: ^Re_Node, quantifiable: bool, groups_
 	node = new_node(.Repeat)
 	node.min, node.max = lo, hi
 	node.greedy = !accept(p, '?')
-	node.kids = slice.clone([]^Re_Node{atom})
+	node.kids = clone_list([]^Re_Node{atom})
 	node.groups_from, node.groups_to = groups_from, p.n_groups
 	return node, true
 }
@@ -442,7 +442,7 @@ parse_group :: proc(p: ^Parser) -> (node: ^Re_Node, quantifiable: bool, ok: bool
 				for g in p.groups {
 					if g.hash == hash && g.name == name && !exclusive(g.path, p.path[:]) { return nil, false, fail(p, "Duplicate capture group name") }
 				}
-				append_one(&p.groups, Named_Group{name, p.n_groups, hash, slice.clone(p.path[:])})
+				append_one(&p.groups, Named_Group{name, p.n_groups, hash, clone_list(p.path[:])})
 				node = parse_capture(p) or_return
 			}
 		case:
@@ -459,7 +459,7 @@ parse_group :: proc(p: ^Parser) -> (node: ^Re_Node, quantifiable: bool, ok: bool
 @(private="file")
 parse_look_body :: proc(p: ^Parser, node: ^Re_Node) -> bool {
 	node.groups_from = p.n_groups
-	node.kids = slice.clone([]^Re_Node{parse_disjunction(p) or_return})
+	node.kids = clone_list([]^Re_Node{parse_disjunction(p) or_return})
 	node.groups_to = p.n_groups
 	return true
 }
@@ -469,7 +469,7 @@ parse_capture :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	node = new_node(.Group)
 	node.group = p.n_groups
 	p.n_groups += 1
-	node.kids = slice.clone([]^Re_Node{parse_disjunction(p) or_return})
+	node.kids = clone_list([]^Re_Node{parse_disjunction(p) or_return})
 	return node, true
 }
 
@@ -516,7 +516,7 @@ parse_modifiers :: proc(p: ^Parser) -> bool {
 
 @(private="file")
 parse_group_name :: proc(p: ^Parser) -> (name: string, ok: bool) {
-	text := make([dynamic]u8)
+	text: [dynamic]u8
 	for {
 		if p.i >= len(p.src) { return "", fail(p, "Invalid capture group name") }
 		c := next_char(p, true)
@@ -529,7 +529,7 @@ parse_group_name :: proc(p: ^Parser) -> (name: string, ok: bool) {
 		}
 		if !re_is_name_char(c, len(text) == 0) { return "", fail(p, "Invalid capture group name") }
 		bytes, n := utf8.encode_rune(rune(c))
-		append(&text, ..bytes[:n])
+		append_list(&text, bytes[:n])
 	}
 	if len(text) == 0 { return "", fail(p, "Invalid capture group name") }
 	return string(text[:]), true
@@ -546,7 +546,7 @@ re_is_name_char :: proc(c: u32, first: bool) -> bool {
 resolve_refs :: proc(p: ^Parser) -> bool {
 	for ref in p.pending_refs {
 		require_room(p) or_return
-		refs := make([dynamic]int)
+		refs: [dynamic]int
 		known := false
 		for g in p.groups {
 			if g.hash != ref.hash || g.name != ref.node.name { continue }
@@ -672,7 +672,7 @@ parse_class_escape :: proc(p: ^Parser, strings: ^[dynamic][]u32) -> (set: Re_Set
 @(private="file")
 parse_property :: proc(p: ^Parser, negated: bool, strings: ^[dynamic][]u32) -> (set: Re_Set, has_strings, ok: bool) {
 	if !accept(p, '{') { return nil, false, fail(p, "Invalid property name") }
-	text := make([dynamic]u8)
+	text: [dynamic]u8
 	equals := -1
 	for {
 		c := peek(p)
@@ -691,7 +691,7 @@ parse_property :: proc(p: ^Parser, negated: bool, strings: ^[dynamic][]u32) -> (
 	set, found = re_property(name, value, equals >= 0)
 	if found { return set, false, true }
 	if p.sets && !negated && equals < 0 {
-		set = make(Re_Set)
+		set = {}
 		if re_string_property(name, &set, strings) { return set, true, true }
 	}
 	return nil, false, fail(p, "Invalid property name")
@@ -768,14 +768,14 @@ parse_atom_escape :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 		if !accept(p, '<') { return nil, fail(p, "Invalid named reference") }
 		node = backref_node(p)
 		node.name = parse_group_name(p) or_return
-		append_one(&p.pending_refs, Pending_Ref{node, name_hash(node.name), slice.clone(p.path[:])})
+		append_one(&p.pending_refs, Pending_Ref{node, name_hash(node.name), clone_list(p.path[:])})
 		return node, true
 	case '1' ..= '9':
 		start := p.i
 		n, _ := parse_count(p)
 		if int(n) < p.total_groups {
 			node = backref_node(p)
-			node.refs = slice.clone([]int{int(n)})
+			node.refs = clone_list([]int{int(n)})
 			return node, true
 		}
 		if p.unicode { return nil, fail(p, "Invalid escape") }
@@ -805,14 +805,14 @@ parse_class :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 		return strings_node(p, class.set, class.strings[:]), true
 	}
 	negated := accept(p, '^')
-	set := make(Re_Set)
+	set: Re_Set
 	unused: [dynamic][]u32
 	for {
 		if p.i >= len(p.src) { return nil, fail(p, "Unterminated character class") }
 		require_room(p) or_return
 		if accept(p, ']') { break }
 		from, from_set, from_is_set := parse_class_atom(p, &unused) or_return
-		if from_is_set { append(&set, ..from_set[:]) }
+		if from_is_set { append_list(&set, from_set[:]) }
 		if peek(p) == '-' && peek(p, 1) != ']' && p.i + 1 < len(p.src) {
 			p.i += 1
 			to, to_set, to_is_set := parse_class_atom(p, &unused) or_return
@@ -820,7 +820,7 @@ parse_class :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 				if p.unicode { return nil, fail(p, "Invalid character class") }
 				re_set_add(&set, '-', '-')
 				if !from_is_set { re_set_add(&set, from, from) }
-				if to_is_set { append(&set, ..to_set[:]) } else { re_set_add(&set, to, to) }
+				if to_is_set { append_list(&set, to_set[:]) } else { re_set_add(&set, to, to) }
 				continue
 			}
 			if from > to { return nil, fail(p, "Range out of order in character class") }
@@ -881,13 +881,13 @@ parse_class_set :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 				if p.ignore_case { operand.set = re_set_fold(operand.set) }
 				count += 1
 			}
-			append(&class.set, ..operand.set[:])
+			append_list(&class.set, operand.set[:])
 			add_strings(&class.strings, operand.strings[:])
 			class.may_contain_strings |= operand.may_contain_strings
 			continue
 		}
 		re_set_normalize(&class.set)
-		kept := make([dynamic][]u32)
+		kept: [dynamic][]u32
 		for s in class.strings { if contains_string(operand.strings[:], s) == (op == .Intersection) { append_one(&kept, s) } }
 		class.strings = kept
 		if op == .Intersection {
@@ -913,7 +913,7 @@ contains_string :: proc(list: [][]u32, s: []u32) -> bool {
 
 @(private="file")
 add_strings :: proc(list: ^[dynamic][]u32, more: [][]u32) {
-	if len(list) == 0 { append(list, ..more); return }
+	if len(list) == 0 { append_list(list, more); return }
 	n := len(list)
 	for s in more { if !contains_string(list[:n], s) { append_one(list, s) } }
 }
@@ -976,7 +976,7 @@ parse_class_operand :: proc(p: ^Parser) -> (class: Class, char: u32, is_char, ok
 
 @(private="file")
 parse_string_disjunction :: proc(p: ^Parser) -> (class: Class, ok: bool) {
-	text := make([dynamic]u32)
+	text: [dynamic]u32
 	for {
 		if p.i >= len(p.src) { return {}, fail(p, "Invalid escape") }
 		require_room(p) or_return
@@ -985,7 +985,7 @@ parse_string_disjunction :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 				re_set_add(&class.set, text[0], text[0])
 			} else {
 				class.may_contain_strings = true
-				add_strings(&class.strings, [][]u32{slice.clone(text[:])})
+				add_strings(&class.strings, [][]u32{clone_list(text[:])})
 			}
 			clear(&text)
 			p.i += 1
@@ -1002,7 +1002,7 @@ parse_string_disjunction :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 @(private="file")
 strings_node :: proc(p: ^Parser, set: Re_Set, strings: [][]u32) -> ^Re_Node {
 	if len(strings) == 0 { return closed_set_node(p, set) }
-	kids := make([dynamic]^Re_Node)
+	kids: [dynamic]^Re_Node
 	longest := 0
 	has_empty := false
 	for s in strings {
@@ -1015,7 +1015,7 @@ strings_node :: proc(p: ^Parser, set: Re_Set, strings: [][]u32) -> ^Re_Node {
 			if len(s) < length { shorter = max(shorter, len(s)) }
 			if len(s) != length { continue }
 			seq := new_node(.Seq)
-			seq.kids = make([]^Re_Node, len(s))
+			seq.kids = make_list(^Re_Node, len(s))
 			for c, i in s { seq.kids[i] = char_node(p, c) }
 			append_one(&kids, seq)
 		}

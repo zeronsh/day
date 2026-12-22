@@ -148,7 +148,10 @@ program_compile :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell
 		re, message = re_compile(vm, p.source, p.mode)
 	}
 	if vm.heap.refused {
-		if message == "" { re_release(re) }
+		if message == "" {
+			context = vm.ctx
+			re_release(re)
+		}
 		throw_stack_overflow(vm)
 		return nil, false
 	}

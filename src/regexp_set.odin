@@ -9,8 +9,8 @@ Re_Set :: [dynamic]Re_Range
 RE_MAX_CP :: u32(0x10ffff)
 
 re_set_of :: proc(ranges: ..Re_Range) -> Re_Set {
-	s := make(Re_Set, 0, len(ranges))
-	append(&s, ..ranges)
+	s := make_dynamic(Re_Range, len(ranges))
+	append_list(&s, ranges)
 	return s
 }
 
@@ -23,7 +23,7 @@ extend :: #force_inline proc(s: ^Re_Set, lo, hi: u32) {
 
 @(private="file")
 merge_sort_ranges :: proc(s: []Re_Range) {
-	from, to := s, make([]Re_Range, len(s))
+	from, to := s, make_list(Re_Range, len(s))
 	for {
 		runs, i, out := 0, 0, 0
 		for i < len(s) {
@@ -69,7 +69,7 @@ re_set_normalize :: proc(s: ^Re_Set) {
 }
 
 re_set_invert :: proc(s: Re_Set) -> Re_Set {
-	out := make(Re_Set, 0, len(s) + 1)
+	out := make_dynamic(Re_Range, len(s) + 1)
 	next := u32(0)
 	for r in s {
 		if r.lo > next { re_set_add(&out, next, r.lo - 1) }
@@ -80,7 +80,7 @@ re_set_invert :: proc(s: Re_Set) -> Re_Set {
 }
 
 re_set_intersect :: proc(a, b: []Re_Range) -> Re_Set {
-	out := make(Re_Set)
+	out: Re_Set
 	i, j := 0, 0
 	for i < len(a) && j < len(b) {
 		lo, hi := max(a[i].lo, b[j].lo), min(a[i].hi, b[j].hi)
@@ -158,19 +158,19 @@ re_set_close_case :: proc(s: ^Re_Set, unicode: bool) {
 	}
 	runs := re_case_runs(unicode)
 	n := len(s)
-	images := make(Re_Set)
+	images: Re_Set
 	map_runs(&images, s[:n], runs, false)
-	append(s, ..images[:])
+	append_list(s, images[:])
 	re_set_normalize(s)
 	clear(&images)
 	map_runs(&images, s[:], runs, true)
-	append(s, ..images[:])
+	append_list(s, images[:])
 	re_set_normalize(s)
 }
 
 @(private="file")
 folding_sources :: proc() -> Re_Set {
-	out := make(Re_Set, 0, 1600)
+	out := make_dynamic(Re_Range, 1600)
 	for run in UCD_FOLD_RUNS {
 		if run.step == 1 { re_set_add(&out, run.start, run.start + u32(run.count) - 1); continue }
 		for k in 0 ..< u32(run.count) { re_set_add(&out, run.start + k * u32(run.step), run.start + k * u32(run.step)) }
@@ -181,11 +181,11 @@ folding_sources :: proc() -> Re_Set {
 
 re_set_fold :: proc(s: Re_Set) -> Re_Set {
 	if len(s) == 0 { return s }
-	images := make(Re_Set)
+	images: Re_Set
 	map_runs(&images, s[:], UCD_FOLD_RUNS[:], false)
 	if len(images) == 0 { return s }
 	out := re_set_subtract(s, folding_sources())
-	append(&out, ..images[:])
+	append_list(&out, images[:])
 	re_set_normalize(&out)
 	return out
 }
@@ -261,7 +261,7 @@ category_index :: proc "contextless" (name: string) -> u32 {
 @(private="file")
 category_set :: proc(mask: u32) -> Re_Set {
 	upper, lower := category_index("Lu"), category_index("Ll")
-	out := make(Re_Set)
+	out: Re_Set
 	pos, i := u32(0), 0
 	for i < len(UCD_CATEGORY_RUNS) {
 		b := UCD_CATEGORY_RUNS[i]
@@ -288,7 +288,7 @@ category_set :: proc(mask: u32) -> Re_Set {
 
 @(private="file")
 script_set :: proc(script: int, extensions: bool) -> Re_Set {
-	out := make(Re_Set)
+	out: Re_Set
 	pos, i := u32(0), 0
 	for i < len(UCD_SCRIPT_RUNS) {
 		n := read_varint(UCD_SCRIPT_RUNS[:], &i)
@@ -297,7 +297,7 @@ script_set :: proc(script: int, extensions: bool) -> Re_Set {
 		pos += n
 	}
 	if !extensions { return out }
-	included, listed := make(Re_Set), make(Re_Set)
+	included, listed: Re_Set
 	pos, i = 0, 0
 	data := UCD_SCRIPT_EXTENSION_RUNS[:]
 	for i < len(data) {
@@ -312,7 +312,7 @@ script_set :: proc(script: int, extensions: bool) -> Re_Set {
 	}
 	re_set_normalize(&listed)
 	out = re_set_subtract(out, listed)
-	append(&out, ..included[:])
+	append_list(&out, included[:])
 	re_set_normalize(&out)
 	return out
 }
@@ -325,7 +325,7 @@ re_binary_property :: proc(name: string) -> (Re_Set, bool) {
 	}
 	index := find_name(UCD_BINARY_NAMES, name)
 	if index < 0 { return nil, false }
-	out := make(Re_Set)
+	out: Re_Set
 	re_decode_ranges(&out, UCD_BINARY_RANGES[UCD_BINARY_OFFSETS[index]:UCD_BINARY_OFFSETS[index + 1]])
 	return out, true
 }
@@ -349,13 +349,13 @@ re_property :: proc(name, value: string, has_value: bool) -> (Re_Set, bool) {
 RE_TONE_FIRST :: u32(0x1f3fb)
 
 @(private="file")
-add_sequence :: proc(out: ^[dynamic][]u32, cps: ..u32) { append_one(out, slice.clone(cps)) }
+add_sequence :: proc(out: ^[dynamic][]u32, cps: ..u32) { append_one(out, clone_list(cps)) }
 
 re_string_property :: proc(name: string, singles: ^Re_Set, out: ^[dynamic][]u32) -> bool {
 	switch name {
 	case "Basic_Emoji":
 		re_decode_ranges(singles, UCD_EMOJI_SINGLE[:])
-		bases := make(Re_Set)
+		bases: Re_Set
 		re_decode_ranges(&bases, UCD_EMOJI_WITH_VS[:])
 		for r in bases { for c in r.lo ..= r.hi { add_sequence(out, c, 0xfe0f) } }
 	case "Emoji_Keycap_Sequence":
@@ -376,7 +376,7 @@ re_string_property :: proc(name: string, singles: ^Re_Set, out: ^[dynamic][]u32)
 		rest := string(UCD_EMOJI_TAGS)
 		for tag in strings.split_iterator(&rest, ";") {
 			if tag == "" { continue }
-			seq := make([dynamic]u32)
+			seq: [dynamic]u32
 			append_one(&seq, 0x1f3f4)
 			for c in tag { append_one(&seq, 0xe0000 + u32(c)) }
 			append_one(&seq, 0xe007f)
@@ -393,7 +393,7 @@ re_string_property :: proc(name: string, singles: ^Re_Set, out: ^[dynamic][]u32)
 			combinations := 1
 			for _ in 0 ..< tones { combinations *= 5 }
 			for n in 0 ..< combinations {
-				seq := make([]u32, len(template))
+				seq := make_list(u32, len(template))
 				choice := n
 				for t, k in template {
 					if t == 0 {
