@@ -1,7 +1,16 @@
 package day
 
 import "base:intrinsics"
-import "core:sys/posix"
+import "core:c/libc"
+
+when ODIN_OS == .Darwin { foreign import libc_time "system:System" } else { foreign import libc_time "system:c" }
+
+@(default_calling_convention="c", private="file")
+foreign libc_time {
+	localtime_r   :: proc(at: ^libc.time_t, out: ^libc.tm) -> ^libc.tm ---
+	clock_gettime :: proc(clock: i32, out: ^libc.timespec) -> i32 ---
+	tzset         :: proc() ---
+}
 
 MS_PER_DAY :: i64(86_400_000)
 DATE_MAX   :: f64(8.64e15)
@@ -85,8 +94,8 @@ make_date :: #force_inline proc "contextless" (day, ms: f64) -> f64 { return day
 time_clip :: #force_inline proc "contextless" (t: f64) -> f64 { return abs(t) <= DATE_MAX ? f64(i64(t)) : F64_NAN }
 
 date_now :: proc "contextless" () -> f64 {
-	ts: posix.timespec = ---
-	posix.clock_gettime(.REALTIME, &ts)
+	ts: libc.timespec = ---
+	clock_gettime(0, &ts)
 	return f64(i64(ts.tv_sec) * 1000 + i64(ts.tv_nsec) / 1_000_000)
 }
 
@@ -96,9 +105,9 @@ Zone_Cache :: struct { ready: bool, entries: [128]Zone_Entry }
 
 @(private="file")
 os_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: cstring) {
-	at := posix.time_t(sec)
-	tm: posix.tm = ---
-	if posix.localtime_r(&at, &tm) == nil { return 0, nil }
+	at := libc.time_t(sec)
+	tm: libc.tm = ---
+	if localtime_r(&at, &tm) == nil { return 0, nil }
 	return i32(tm.tm_gmtoff), cstring(tm.tm_zone)
 }
 
@@ -116,7 +125,7 @@ zone_offset :: #force_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
 zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
 	zone := &vm.builtins.zone
 	if !zone.ready {
-		posix.tzset()
+		tzset()
 		zone.ready = true
 	}
 	page := t >> ZONE_PAGE
