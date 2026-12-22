@@ -21,6 +21,8 @@ shape_proto :: proc "contextless" (vm: ^VM, id: Shape_Id) -> ^Object { todo("sha
 shape_for :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap: int) -> Shape_Id { todo("shape_for") }
 shape_is_live :: proc "contextless" (vm: ^VM, id: Shape_Id) -> bool { todo("shape_is_live") }
 slot_ptr :: #force_inline proc "contextless" (o: ^Object, slot: int) -> ^Value { cap := int(o.aux); return slot < cap ? &obj_inline(o)[slot] : ([^]Value)(uintptr(o.bf) - uintptr(16 + 8 * (slot - cap))) }
+indexed_protos :: #force_inline proc "contextless" (vm: ^VM) -> bool { return true }
+global_box :: proc "contextless" (vm: ^VM, key: Key) -> (box: ^Box, writable: bool) { todo("global_box") }
 mark_proto_cached :: proc "contextless" (vm: ^VM, o: ^Object) { todo("mark_proto_cached") }
 shapes_init :: proc(vm: ^VM) { todo("shapes") }
 new_object :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap := 4) -> ^Object { todo("new_object") }
@@ -55,17 +57,11 @@ set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool { 
 length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (i64, bool) { todo("length_of") }
 set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("set_length") }
 
-Interp_State :: struct { _: int }
-interp_init :: proc(vm: ^VM) { todo("interp") }
 
-call :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: ..Value) -> (Value, bool) { todo("call") }
-construct :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: ..Value) -> (Value, bool) { todo("construct") }
 code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) { todo("code_drop_dead_caches") }
 interp_drop_caches :: proc "contextless" (vm: ^VM) { todo("interp_drop_caches") }
 new_error :: proc "contextless" (vm: ^VM, proto: ^Object, message: Value) -> ^Object { todo("new_error") }
 error_capture_stack :: proc "contextless" (vm: ^VM, o: ^Object, skip_until: ^Object) { todo("error_capture_stack") }
-new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function { todo("new_closure") }
-is_constructor :: proc "contextless" (v: Value) -> bool { todo("is_constructor") }
 
 throw_value :: proc "contextless" (vm: ^VM, v: Value) -> (Value, bool) { todo("throw_value") }
 throw_type :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_type") }

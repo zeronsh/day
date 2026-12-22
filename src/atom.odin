@@ -151,7 +151,7 @@ hash_bytes :: proc "contextless" (p: [^]u8, n: int) -> u32 {
 		a = u64(p[0]) << 16 | u64(p[n >> 1]) << 8 | u64(p[n - 1])
 	}
 	h := fold(a ~ S1, b ~ seed)
-	return u32(h) ~ u32(h >> 32)
+	return u32(h) ~ u32(h >> 32) | 1 << 31
 }
 
 parse_index :: proc "contextless" (v: Str_View) -> u32 {

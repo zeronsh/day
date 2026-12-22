@@ -1,0 +1,195 @@
+package day
+
+import "core:sys/posix"
+
+NOT_CELL :: u64(NOT_CELL_MASK)
+STACK_SLOTS :: 1 << 19
+STACK_SLACK :: 1 << 16 + 1 << 12
+NATIVE_STACK_RESERVE :: 256 << 10
+ENTRY_SLOTS :: 6
+
+Interp_State :: struct {
+	lexicals: ^Object,
+}
+
+Slow_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool
+Jump_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool)
+Value_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (Value, bool)
+
+frame_code :: #force_inline proc "contextless" (r: [^]Value) -> ^Code { return (^Function)(uintptr(r[-3])).code }
+frame_callee :: #force_inline proc "contextless" (r: [^]Value) -> ^Function { return (^Function)(uintptr(r[-3])) }
+
+frame_argc :: proc "contextless" (vm: ^VM, r: [^]Value) -> int {
+	site := ([^]Ins)(uintptr(r[-2]))[-1]
+	#partial switch ins_op(site) {
+	case .Call, .CallThis, .New, .SuperCall, .CallEval: return int(ins_c(site))
+	}
+	return vm.argc
+}
+
+sync :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins, r: [^]Value) {
+	vm.pc = pc
+	vm.base = r
+	vm.top = r[frame_code(r).nregs:]
+}
+
+slow :: proc($F: Slow_Op, $WORDS: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		sync(vm, pc, r)
+		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m)
+	}
+}
+
+slow_jump :: proc($F: Jump_Op, $WORDS: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		sync(vm, pc, r)
+		offset, ok := F(vm, i, r, k)
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		return #must_tail next(i, pc[WORDS + offset:], r, d, vm, k, t, m)
+	}
+}
+
+slow_return :: proc($F: Value_Op) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		sync(vm, pc, r)
+		v, ok := F(vm, i, r, k)
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		ret := ([^]Ins)(uintptr(r[-2]))
+		site := ret[-1]
+		caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+		caller[ins_a(site)] = v
+		return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	}
+}
+
+slow_leave :: proc($F: Value_Op) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		sync(vm, pc, r)
+		v, ok := F(vm, i, r, k)
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		return v
+	}
+}
+
+op_unwind :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	if !unwind(vm) { return EXC }
+	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m)
+}
+
+op_exit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return r[0]
+}
+
+op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	context = vm.ctx
+	panic("opcode not implemented")
+}
+
+@(rodata) exit_code := [2]Ins{Ins(Op.Nop), Ins(Op.Exit)}
+
+is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) == uintptr(&exit_code[1]) }
+
+unwind :: proc "contextless" (vm: ^VM) -> bool {
+	r, pc := vm.base, vm.pc
+	for {
+		code := frame_code(r)
+		at := u32((uintptr(pc) - uintptr(code.ins)) / size_of(Ins)) - 1
+		for h in code.handlers {
+			if at >= h.start && at < h.end {
+				vm.pc, vm.base = code.ins[h.target:], r
+				return true
+			}
+		}
+		if is_entry_frame(r) { return false }
+		pc = ([^]Ins)(uintptr(r[-2]))
+		r = ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3)))
+	}
+}
+
+Frame_Link :: struct { base: [^]Value, pc: [^]Ins }
+caller_frame :: proc "contextless" (r: [^]Value) -> Frame_Link {
+	if is_entry_frame(r) { return {([^]Value)(uintptr(r[-6])), ([^]Ins)(uintptr(r[-5]))} }
+	pc := ([^]Ins)(uintptr(r[-2]))
+	return {([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3))), pc}
+}
+
+frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (f: [^]Value, ok: bool) {
+	f = vm.top[ENTRY_SLOTS:]
+	if uintptr(f) > uintptr(vm.stack_limit) || native_stack_low(vm) {
+		throw_range(vm, "Maximum call stack size exceeded")
+		return nil, false
+	}
+	f[-6] = Value(uintptr(vm.base))
+	f[-5] = Value(uintptr(vm.pc))
+	f[-4] = owner
+	f[-3] = from_cell(callee)
+	f[-2] = Value(uintptr(&exit_code[1]))
+	f[-1] = Value(uintptr(callee.code.k))
+	return f, true
+}
+
+frame_run :: proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins, throwing := false) -> (Value, bool) {
+	base, saved_pc, top := vm.base, vm.pc, vm.top
+	v: Value
+	k := ([^]Value)(uintptr(f[-1]))
+	if throwing {
+		vm.base, vm.pc = f, pc
+		v = op_unwind(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL)
+	} else {
+		v = next(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL)
+	}
+	vm.base, vm.pc, vm.top = base, saved_pc, top
+	return v, v != EXC
+}
+
+native_stack_low :: #force_inline proc "contextless" (vm: ^VM) -> bool {
+	probe: u8 = ---
+	return uintptr(&probe) < vm.native_limit
+}
+
+when ODIN_OS == .Darwin {
+	foreign import libc "system:System"
+	foreign libc {
+		pthread_get_stackaddr_np :: proc "c" (t: posix.pthread_t) -> rawptr ---
+		pthread_get_stacksize_np :: proc "c" (t: posix.pthread_t) -> uint ---
+	}
+	native_stack_floor :: proc "contextless" () -> uintptr {
+		self := posix.pthread_self()
+		return uintptr(pthread_get_stackaddr_np(self)) - uintptr(pthread_get_stacksize_np(self))
+	}
+} else {
+	foreign import libc "system:c"
+	foreign libc {
+		pthread_getattr_np :: proc "c" (t: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
+	}
+	native_stack_floor :: proc "contextless" () -> uintptr {
+		attr: posix.pthread_attr_t
+		lo: [^]u8
+		size: uint
+		pthread_getattr_np(posix.pthread_self(), &attr)
+		posix.pthread_attr_getstack(&attr, &lo, &size)
+		posix.pthread_attr_destroy(&attr)
+		return uintptr(lo)
+	}
+}
+
+interp_init :: proc(vm: ^VM) {
+	table := new([256]Op_Handler)
+	for &h in table { h = op_unimplemented }
+	register_core_ops(table)
+	register_semantic_ops(table)
+	register_async_ops(table)
+	vm.disp = table
+	vm.stack = make([]Value, STACK_SLOTS)
+	vm.base = nil
+	vm.pc = nil
+	vm.top = raw_data(vm.stack)
+	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
+	vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
+	vm.interp.lexicals = new_object(vm, nil, 0)
+}
+
+interp_roots :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
+	if vm.interp.lexicals != nil { visit(vm, vm.interp.lexicals) }
+}

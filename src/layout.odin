@@ -21,10 +21,10 @@ Kind :: enum u8 {
 
 Flag :: enum u8 {
 	Slow_Elements,
+	Class_Ctor,
 	Non_Extensible,
 	Callable,
 	Constructor,
-	Class_Ctor,
 	Exotic,
 	Is_Proto,
 	Proto_Cached,
@@ -128,4 +128,30 @@ Builtin_Iterator :: struct {
 	state: u8,
 	index: i64,
 	a, b, c: Value,
+}
+
+Arguments :: struct { using obj: Object, n_mapped: int }
+arguments_boxes :: #force_inline proc "contextless" (a: ^Arguments) -> [^]^Box { return ([^]^Box)(uintptr(a) + size_of(Arguments)) }
+
+Gen_State :: enum u8 { Start, Suspended, Running, Done, Draining }
+Generator :: struct {
+	using obj: Object,
+	pc:        [^]Ins,
+	callee:    ^Function,
+	n_regs:    u32,
+	state:     Gen_State,
+	promise:   ^Object,
+	queue:     ^Object,
+}
+gen_regs :: #force_inline proc "contextless" (g: ^Generator) -> [^]Value { return ([^]Value)(uintptr(g) + size_of(Generator)) }
+
+Promise_State :: enum u8 { Pending, Fulfilled, Rejected }
+Reaction :: struct { target, on_fulfilled, on_rejected: Value }
+Promise :: struct {
+	using obj: Object,
+	state:     Promise_State,
+	handled:   bool,
+	result:    Value,
+	first:     Reaction,
+	more:      ^Object,
 }
