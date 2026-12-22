@@ -427,12 +427,8 @@ match_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view: S
 	n := len(captures) / 2
 	has_indices := .Has_Indices in p.mode
 	shape := vm.builtins.regexp.match_shapes[int(has_indices)]
-	named := ool_cap_for(shape, shape.slots)
-	head := size_of(Cell) + named * size_of(Value) + size_of(Elem_Hdr)
-	size := alloc_usable(head + n * size_of(Value))
-	storage := alloc(vm, size, .Aux)
-	bf := ([^]Value)(uintptr(storage) + uintptr(head))
-	(^Elem_Hdr)(&bf[-1])^ = {u32(n), u32((size - head) / size_of(Value))}
+	bf, cap := storage_alloc(vm, ool_cap_for(shape, shape.slots), n)
+	(^Elem_Hdr)(&bf[-1])^ = {u32(n), cap}
 	a := (^Object)(alloc(vm, size_of(Object), .Array))
 	(^u64)(a)^ = shape.header
 	a.bf = bf
