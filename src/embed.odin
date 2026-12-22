@@ -454,7 +454,7 @@ when EMBED {
 
 	time_limit_set :: proc "contextless" (vm: ^VM, ns: i64) -> bool {
 		e := &vm.embed
-		if ns > 0 && !e.watch.on && !watch_add(vm) { return false }
+		if ns > 0 && !watch_add(vm) { return false }
 		if ns == 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
 		e.limit_ns = ns
 		if ns > 0 && e.depth > 0 { deadline_start(vm) }
@@ -473,7 +473,22 @@ when EMBED {
 	}
 
 	@(private = "file")
-	watch: struct { lock: Lock, changed: Signal, until: i64, first: ^VM, thread: Thread, run: uint }
+	watch: struct { lock: Lock, changed: Signal, until: i64, first: ^VM, thread: Thread, run: uint, running: bool, process: i32 }
+
+	@(private = "file")
+	watch_own :: proc "contextless" () {
+		me := sys_process()
+		for owner := intrinsics.atomic_load(&watch.process); owner != me; owner = intrinsics.atomic_load(&watch.process) {
+			if owner >= 0 {
+				if _, won := intrinsics.atomic_compare_exchange_strong(&watch.process, owner, -1); won {
+					watch.lock, watch.changed, watch.running = 0, 0, false
+					intrinsics.atomic_store(&watch.process, me)
+					return
+				}
+			}
+			sys_yield()
+		}
+	}
 
 	@(private = "file")
 	watch_wake :: proc "contextless" () {
@@ -518,14 +533,16 @@ when EMBED {
 
 	@(private = "file")
 	watch_add :: proc "contextless" (vm: ^VM) -> bool {
+		watch_own()
 		lock(&watch.lock)
 		defer unlock(&watch.lock)
-		if watch.first == nil {
+		if !watch.running {
 			watch.run += 1
 			t, started := sys_thread_open(WATCH_STACK, watch_main, rawptr(uintptr(watch.run)))
 			if !started { return false }
-			watch.thread = t
+			watch.thread, watch.running = t, true
 		}
+		if vm.embed.watch.on { return true }
 		vm.embed.watch = {next = watch.first, on = true}
 		if watch.first != nil { watch.first.embed.watch.prev = vm }
 		watch.first = vm
@@ -536,12 +553,14 @@ when EMBED {
 	watch_remove :: proc "contextless" (vm: ^VM) {
 		w := &vm.embed.watch
 		if !w.on { return }
+		watch_own()
 		lock(&watch.lock)
 		if w.prev != nil { w.prev.embed.watch.next = w.next } else { watch.first = w.next }
 		if w.next != nil { w.next.embed.watch.prev = w.prev }
-		last, t := watch.first == nil, watch.thread
+		last, t := watch.first == nil && watch.running, watch.thread
 		if last {
 			watch.run += 1
+			watch.running = false
 			signal_all(&watch.changed)
 		}
 		unlock(&watch.lock)

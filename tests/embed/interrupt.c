@@ -1,4 +1,5 @@
 #include "check.h"
+#include <sys/wait.h>
 
 static const char *endless[] = {
 	"for (;;);",
@@ -287,6 +288,33 @@ static void crowd(void) {
 	churn(NULL);
 }
 
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define NO_THREADS_AFTER_FORK
+#endif
+#endif
+static void forked(void) {
+#ifndef NO_THREADS_AFTER_FORK
+	day_vm *parent = day_new();
+	CHECK(day_set_time_limit(parent, 3600000) && eval_number(parent, "1 + 1") == 2);
+	pid_t child = fork();
+	if (child == 0) {
+		alarm(20);
+		day_vm *own = day_new();
+		CHECK(day_set_time_limit(own, BUDGET) && day_set_time_limit(parent, BUDGET));
+		for (int i = 0; i < 2; i++) {
+			day_vm *vm = i ? parent : own;
+			CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+			day_free(vm);
+		}
+		_exit(0);
+	}
+	int status;
+	CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+	day_free(parent);
+#endif
+}
+
 int main(int count, char **arguments) {
 	if (count == 3) { run(atoi(arguments[1]), atoi(arguments[2])); puts("interrupt ok"); return 0; }
 	sticky();
@@ -297,6 +325,7 @@ int main(int count, char **arguments) {
 	long_scans();
 	digits();
 	crowd();
+	forked();
 	puts("interrupt ok");
 	return 0;
 }

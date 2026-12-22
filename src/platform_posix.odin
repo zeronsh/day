@@ -344,4 +344,5 @@ when EMBED {
 	}
 	sys_thread_join :: proc "contextless" (t: Thread) { posix.pthread_join(transmute(posix.pthread_t)t, nil) }
 	sys_yield :: proc "contextless" () { posix.sched_yield() }
+	sys_process :: proc "contextless" () -> i32 { return i32(posix.getpid()) }
 }
