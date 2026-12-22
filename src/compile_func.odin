@@ -7,14 +7,15 @@ gen_body :: proc(g: ^Gen) {
 	alloc_regs(g, 1 + nparams)
 	g.local_top = g.next
 	reset_bindings(g)
-	mapped := maps_arguments(g)
+	fn.args_counted = fn.count_reads > 0 && func.rest == nil && !fn.args_escape && !func.has_direct_eval && !fn.args_b.captured && int(fn.args_b.uses.len) == fn.count_reads
+	mapped := !fn.args_counted && maps_arguments(g)
 	forwarded := fn.default_ctor && func.kind == .Derived_Ctor ? forward_to_parent(g) : NO_REG
 	extras := alloc_pseudo(g, fn.args_b)
-	if fn.args_b != nil && fn.args_b.touched && forwarded != NO_REG { load_prim(g, extras, UNDEFINED) } else if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, mapped ? 1 : (!func.is_strict && func.simple_params ? 2 : 0)) }
+	if fn.args_b != nil && fn.args_b.touched && forwarded != NO_REG { load_prim(g, extras, UNDEFINED) } else if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, int(arguments_kind(fn, mapped))) }
 	rest := NO_REG
 	if func.rest != nil {
 		rest = temp(g)
-		has_args := fn.args_b != nil && fn.args_b.touched
+		has_args := fn.args_b != nil && fn.args_b.touched && !fn.args_counted
 		emit(g, .CreateRest, rest, nparams, has_args ? extras : 0, has_args ? 1 : 0)
 	}
 	if b := fn.nt_b; b != nil && b.touched { b.reg = temp(g); if forwarded != NO_REG { load_prim(g, b.reg, UNDEFINED) } else { emit(g, .NewTarget, b.reg) }; box_pseudo(g, b) }
@@ -138,6 +139,12 @@ alloc_pseudo :: proc(g: ^Gen, b: ^Binding) -> int {
 }
 
 box_pseudo :: proc(g: ^Gen, b: ^Binding) { if b.boxed { emit(g, .NewBox, b.reg, b.reg) } }
+
+@(private = "file") arguments_kind :: proc(fn: ^Fn, mapped: bool) -> Args_Kind {
+	if fn.args_counted { return .Count }
+	if mapped { return .Mapped }
+	return !fn.func.is_strict && fn.func.simple_params ? .Unmapped_Callee : .Unmapped
+}
 
 maps_arguments :: proc(g: ^Gen) -> bool {
 	fn, func := g.fn, g.func

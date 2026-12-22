@@ -572,7 +572,7 @@ new_class :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 	return true
 }
 
-Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee }
+Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee, Count }
 ARGS_LENGTH, ARGS_CALLEE :: 0, 2
 
 @(private = "file")
@@ -599,6 +599,10 @@ create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	kind := Args_Kind(ins_x(i))
 	callee := frame_callee(r)
 	n := frame_argc(vm, r)
+	if kind == .Count {
+		r[ins_a(i)] = from_int(i32(n))
+		return true
+	}
 	protect_arguments(vm, r, n)
 	params := int(callee.code.nparams)
 	mapped := kind == .Mapped ? min(n, params) : 0

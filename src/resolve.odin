@@ -108,8 +108,8 @@ Fn :: struct {
 	this_b, nt_b, callee_b, args_b, eval_vars, body_vars: ^Binding,
 	class: ^Class_Info,
 	top, body_env: ^Env,
-	in_field_init, args_escape, default_ctor: bool,
-	field_count: int,
+	in_field_init, args_escape, default_ctor, args_counted: bool,
+	field_count, count_reads: int,
 	owned: List(^Binding),
 }
 
@@ -956,7 +956,7 @@ assign_pattern :: proc(r: ^Resolver, p: Pattern) {
 	case:
 		t := p
 		x := strip_parens(t)
-		if id, ok := as(x, E_Ident); ok { id.ref = ref_name(r, ident_name(id), .Write, id.pos) } else { walk_expr(r, x) }
+		if id, ok := as(x, E_Ident); ok { id.ref = ref_name(r, ident_name(id), .Write, id.pos) } else { args_written(r, x); walk_expr(r, x) }
 	case .P_Array:
 		t := (^P_Array)(p)
 		for el in t.elems {
@@ -982,13 +982,14 @@ is_arguments :: proc(e: Expr) -> bool {
 	return ok && ident_name(id) == "arguments"
 }
 
-walk_arguments_read :: proc(r: ^Resolver, e: Expr) {
+walk_arguments_read :: proc(r: ^Resolver, e: Expr, counts_only := false) {
 	id := as(e, E_Ident)
 	was := false
 	t := this_fn(r.fn)
 	was = t.args_escape
 	id.ref = ref_name(r, ident_name(id), .Read, id.pos)
 	t.args_escape = was
+	if counts_only && id.ref == ref_to(t.args_b) { t.count_reads += 1 }
 }
 
 walk_exprs :: proc(r: ^Resolver, xs: []Expr) { for x in xs { if x != nil { walk_expr(r, x) } } }
@@ -1018,7 +1019,7 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		}
 	case .E_Func: e := (^E_Func)(expr); walk_closure(r, e.fn)
 	case .E_Class: e := (^E_Class)(expr); walk_class(r, e.class)
-	case .E_Unary: e := (^E_Unary)(expr); walk_expr(r, e.x)
+	case .E_Unary: e := (^E_Unary)(expr); if e.op == .Delete { args_written(r, e.x) }; walk_expr(r, e.x)
 	case .E_Update:
 		e := (^E_Update)(expr)
 		walk_expr(r, e.x)
@@ -1062,7 +1063,7 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		walk_exprs(r, e.args)
 		if id, ok := as(strip_parens(e.callee), E_Ident); ok && ident_name(id) == "eval" && !e.optional { capture_everything(r, e) }
 	case .E_New: e := (^E_New)(expr); walk_expr(r, e.callee); walk_exprs(r, e.args)
-	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }; if e.optional { region_push(r) }
+	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj, member_name(e) == "length") } else { walk_expr(r, e.obj) }; if e.optional { region_push(r) }
 	case .E_Index:
 		e := (^E_Index)(expr)
 		if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
@@ -1084,6 +1085,8 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 
 args_written :: proc(r: ^Resolver, x: Expr) {
 	#partial switch tag(x) {
+	case .E_Paren: p := (^E_Paren)(x); args_written(r, p.x)
+	case .E_Chain: c := (^E_Chain)(x); args_written(r, c.x)
 	case .E_Index: m := (^E_Index)(x); if is_arguments(m.obj) { this_fn(r.fn).args_escape = true }
 	case .E_Member: m := (^E_Member)(x); if is_arguments(m.obj) { this_fn(r.fn).args_escape = true }
 	}

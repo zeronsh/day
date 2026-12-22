@@ -87,7 +87,14 @@ span :: proc(e: Expr) -> (Pos, Pos) {
 	return e.pos, node_end(e)
 }
 
+arguments_count :: proc(g: ^Gen, e: Expr) -> int {
+	x, ok := as(e, E_Member)
+	if !ok || !g.fn.args_counted || !is_arguments(x.obj) || member_name(x) != "length" { return NO_REG }
+	return (^E_Ident)(x.obj).ref == ref_to(g.fn.args_b) ? g.fn.args_b.reg : NO_REG
+}
+
 ident_reg :: proc(g: ^Gen, e: Expr) -> int {
+	if g.fn.args_counted { if r := arguments_count(g, e); r != NO_REG { return r } }
 	#partial switch tag(e) {
 	case .E_Ident: x := (^E_Ident)(e); if x.ref != 0 && !ref_dynamic(x.ref) { g.pos = x.pos; return binding_reg(g, ref_binding(x.ref), ref_tdz(x.ref)) }
 	case .E_Paren: x := (^E_Paren)(e); return ident_reg(g, x.x)
@@ -537,6 +544,7 @@ gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
 		x := (^E_Member)(e)
 		if s, ok := as(x.obj, E_Super); ok { gen_super_get(g, s, member_name(x), nil, dst, x.name_pos); return }
 		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, dst, k); return }
+		if r := arguments_count(g, e); r != NO_REG { mov(g, dst, r); return }
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos
