@@ -169,7 +169,7 @@ else {
     const child = fork(fileURLToPath(import.meta.url), [...process.argv.slice(2), "--worker", String(index), "--seed", seed, ...flags], { execArgv: ["--expose-internals", "--no-warnings", "--stack-size=3900", "--max-old-space-size=2048"] });
     let finished = false, at = null, stats = {};
     const hung = () => child.kill("SIGKILL");
-    const grace = 60000 + +opts.shrink * 1000;
+    const grace = 60000 + +opts.shrink * 1000 + +opts.timeout * days.length;
     let watch = setTimeout(hung, grace);
     const collect = (s) => {
       for (const k in s) total[k] = (total[k] ?? 0) + s[k];
