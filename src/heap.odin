@@ -103,7 +103,7 @@ Heap :: struct {
 	external:   int,
 	major_at:   int,
 	turned:     bool,
-	fills:      u8,
+	unturned:   int,
 	passing, passing_counted: int,
 	live_large: int,
 	survival:   int,
@@ -171,10 +171,8 @@ NURSERY_CALM :: 1 << 17
 NURSERY_MAX :: 64 << 20
 NURSERY_REFILLS :: 160
 MAJOR_MIN :: 1 << 20
-MAJOR_CALM :: 1 << 18
-NURSERY_STEPS :: 2
-BUSY_FILLS :: 4
-#assert(NURSERY_CALM << NURSERY_STEPS == NURSERY_MIN)
+MAJOR_CALM :: 1 << 17
+BUSY_BYTES :: 1 << 19
 MARK_WORK_HIGH :: 50
 SLICE_WORK :: 24000
 SLICE_BYTES :: 256 << 10
@@ -585,15 +583,15 @@ when QUICKJS {
 	}
 }
 
-@(private = "file") heap_busy :: #force_inline proc "contextless" (h: ^Heap) -> bool { return h.fills == BUSY_FILLS }
+@(private = "file") heap_busy :: #force_inline proc "contextless" (h: ^Heap) -> bool { return h.unturned >= BUSY_BYTES }
 
-@(private = "file") nursery_min :: #force_inline proc "contextless" (h: ^Heap) -> int { return NURSERY_CALM << min(h.fills, NURSERY_STEPS) }
+@(private = "file") nursery_min :: #force_inline proc "contextless" (h: ^Heap) -> int { return heap_busy(h) ? NURSERY_MIN : NURSERY_CALM }
 @(private = "file") major_min :: #force_inline proc "contextless" (h: ^Heap) -> int { return heap_busy(h) ? MAJOR_MIN : MAJOR_CALM }
 
 @(private = "file")
 gc_pace :: proc "contextless" (h: ^Heap) {
 	was := heap_busy(h)
-	h.fills = h.turned ? 0 : min(h.fills + 1, BUSY_FILLS)
+	h.unturned = h.turned ? 0 : min(h.unturned + h.young, BUSY_BYTES)
 	h.turned = false
 	if !was && heap_busy(h) { h.major_at += MAJOR_MIN - MAJOR_CALM }
 }
