@@ -13,6 +13,6 @@ const calls = [
   () => u(), () => o.x(), () => o.a.b(), () => o.a.b.c(), () => o.f().f(1, (2)).x(2), () => o
     .f ( 1 )
     .zip(2), () => o.f().h.x(), () => o.f()?.h?.x(1), () => `${o.k()}`, () => new o.h, () => new u(1),
-  () => o.x(...a), () => new u(...a), () => o.f(a.map(x => (x)), 1).y(), () => o.x`a`, () => (o.x)(1), () => { eval("o.zz()") }, function () { this.q() }.bind(o),
+  () => o.x(...a), () => new u(...a), () => o.f(a.map(x => (x)), 1).y(), () => o.x`a`, () => (0, o.x)(1), () => (0, u)(), () => "x" in 1, () => (o.x)(1), () => { eval("o.zz()") }, function () { this.q() }.bind(o),
 ];
 for (const c of calls) try { c(); console.log("none") } catch (e) { console.log(e.name + ": " + e.message) }

@@ -113,6 +113,7 @@ NAMED_CALLEE :: 4
 @(private = "file")
 callee_flag :: proc(callee: Expr, by_name := false) -> int {
 	e := strip_parens(callee)
+	if seq, ok := as(e, E_Seq); ok && len(seq.exprs) == 2 && tag(seq.exprs[0]) == .E_Num { e = seq.exprs[1] }
 	for {
 		#partial switch tag(e) {
 		case .E_Ident, .E_Super: return NAMED_CALLEE

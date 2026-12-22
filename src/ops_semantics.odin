@@ -112,7 +112,7 @@ instance_of_learn :: proc "contextless" (vm: ^VM, c: Value, pc: [^]Ins) {
 
 in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	o := r[ins_c(i)]
-	if !is_object(o) { return fail(throw_type(vm, "Cannot use 'in' operator to search for %s in %s", r[ins_b(i)], o)) }
+	if !is_object(o) { return fail(throw_type(vm, "Cannot use 'in' operator to search for '%s' in %s", is_string(r[ins_b(i)]) ? Msg_Arg(as_string(r[ins_b(i)])) : Msg_Arg(r[ins_b(i)]), o)) }
 	key := to_key(vm, r[ins_b(i)]) or_return
 	yes := has_prop(vm, as_object(o), key) or_return
 	r[ins_a(i)] = from_bool(yes)

@@ -217,6 +217,13 @@ format_string :: proc "contextless" (vm: ^VM, format: string, args: ..Msg_Arg) -
 		start = skip(text, start + 1, false)
 		end = skip(text, start, true)
 	}
+	comma := skip(text, end, false)
+	indirect := text[start:end] == "0" && comma < len(text) && text[comma] == ','
+	if indirect {
+		msg_ascii(m, "(0 , ")
+		start = skip(text, comma + 1, false)
+		end = skip(text, start, true)
+	}
 	if start == end { return false }
 	for {
 		at := skip(text, end, false)
@@ -256,6 +263,7 @@ format_string :: proc "contextless" (vm: ^VM, format: string, args: ..Msg_Arg) -
 		msg_ascii(m, text[start:next])
 		start = skip(text, next, false)
 	}
+	if indirect { msg_ascii(m, ")") }
 	return true
 }
 

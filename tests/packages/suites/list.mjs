@@ -294,7 +294,10 @@ const list = {
   },
   semver: { framework: "tap", tests: "test/{classes,functions,internal,ranges}/*.js" },
   "source-map": { tests: "test/test-*.js", transform: (t, p) => (/test-[\w-]+\.js$/.test(p) ? `${t}\nObject.keys(exports).forEach(function (k) { it(k, function () { return exports[k](require("assert")); }); });` : t) },
-  "temporal-polyfill": { intl: true, tests: "test/{datemath,ecmascript}.mjs", alias: { "@js-temporal/polyfill": "/temporal-polyfill/lib/index.ts" } },
+  "temporal-polyfill": {
+    intl: true, tests: "test/{datemath,ecmascript,plainmonthday,plainyearmonth,exhaust}.mjs", exclude: ["exhaust"], limit: 110,
+    prelude: (c) => { c.fs().writeFileSync("/temporal-polyfill/demitasse.js", "exports.__esModule = true; exports.default = { describe: describe, it: it, before: before, after: after, report: function () { return Promise.resolve(0); }, reporter: {} };"); },
+    alias: { "^@pipobscure/demitasse(-pretty)?$": "/temporal-polyfill/demitasse.js", "@js-temporal/polyfill": "/temporal-polyfill/lib/temporal.ts" } },
   terser: { tests: "test/compress.js", wide: true, shards: 4, limit: 110, transform: compressTransform },
   typebox: { tests: "test/runtime/**/*.ts", shards: 2, alias: { "^@sinclair/typebox$": "/typebox/src/index.ts", "^@sinclair/typebox/(\\w+)$": "/typebox/src/$1/index.ts" } },
   "uglify-js": { known: { "classes.js issue_4721": "V8 evaluates computed keys before it checks the heritage", "classes.js issue_4756": "V8 evaluates computed keys before it checks the heritage", "sandbox.js issue_4811": "prints the toString tag of the global object" }, tests: "test/compress.js", wide: true, shards: 4, limit: 110, transform: compressTransform },
