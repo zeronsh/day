@@ -456,17 +456,17 @@ parse_radix_digits :: proc "contextless" (v: Str_View, start, radix: int) -> (va
 	w: u64
 	limit := (max(u64) - u64(radix)) / u64(radix)
 	for ; i < v.len && w <= limit; i += 1 {
-		d := digit_value(view_at(v, i))
+		d := unit_digit(view_at(v, i))
 		if d >= radix { return f64(w), i }
 		w = w * u64(radix) + u64(d)
 	}
 	if i == v.len { return f64(w), i }
 	end = i
-	for end < v.len && digit_value(view_at(v, end)) < radix { end += 1 }
+	for end < v.len && unit_digit(view_at(v, end)) < radix { end += 1 }
 	if end == i { return f64(w), i }
 	if radix & (radix - 1) == 0 { return parse_pow2_digits(v, start, end, radix), end }
 	value = f64(w)
-	for k in i ..< end { value = value * f64(radix) + f64(digit_value(view_at(v, k))) }
+	for k in i ..< end { value = value * f64(radix) + f64(unit_digit(view_at(v, k))) }
 	return
 }
 
@@ -475,7 +475,7 @@ parse_radix_digits :: proc "contextless" (v: Str_View, start, radix: int) -> (va
 	i := start
 	for i < end && view_at(v, i) == '0' { i += 1 }
 	w := u64(0)
-	for ; i < end && w >> (64 - shift) == 0; i += 1 { w = w << shift | u64(digit_value(view_at(v, i))) }
+	for ; i < end && w >> (64 - shift) == 0; i += 1 { w = w << shift | u64(unit_digit(view_at(v, i))) }
 	sticky := false
 	extra := (end - i) * int(shift)
 	for ; i < end; i += 1 { sticky |= view_at(v, i) != '0' }
@@ -489,7 +489,7 @@ parse_radix_digits :: proc "contextless" (v: Str_View, start, radix: int) -> (va
 	return f64(m) * transmute(f64)(u64(min(e + 11, 971) + 1023) << 52) * (e + 11 > 971 ? F64_INF : 1)
 }
 
-digit_value :: #force_inline proc "contextless" (c: u16) -> int {
+unit_digit :: #force_inline proc "contextless" (c: u16) -> int {
 	if c - '0' <= 9 { return int(c - '0') }
 	l := c | 0x20
 	if c < 0x80 && l >= 'a' && l <= 'z' { return int(l - 'a') + 10 }
