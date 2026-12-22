@@ -134,7 +134,8 @@ pages_reserve :: proc "contextless" (n: uint) -> uintptr { return VirtualAlloc(0
 pages_commit :: proc "contextless" (at: uintptr, n: uint) -> bool { return VirtualAlloc(at, n, MEM_COMMIT, PAGE_READWRITE) != 0 }
 pages_claim :: proc "contextless" (at: uintptr, n: uint) -> bool { return pages_commit(at, n) }
 pages_unclaim :: proc "contextless" (at: uintptr, n: uint) { VirtualFree(at, n, MEM_DECOMMIT) }
-pages_clear :: proc "contextless" (at: uintptr, n: uint) -> bool {
+page_size :: #force_inline proc "contextless" () -> uintptr { return 4 << 10 }
+pages_renew :: proc "contextless" (at: uintptr, n: uint) -> bool {
 	if !VirtualFree(at, n, MEM_DECOMMIT) { return false }
 	if !pages_commit(at, n) { panic_contextless("out of memory") }
 	return true
@@ -224,15 +225,23 @@ sys_tzset :: proc "contextless" () {
 	zone_here.ready = true
 }
 
+@(private = "file", thread_local) zone_year: struct { zone: Time_Zone, year: u16 }
+@(private = "file") zone_of_year :: proc "contextless" (year: u16) -> bool {
+	if zone_year.year == year { return true }
+	zone_year.year = 0
+	if !GetTimeZoneInformationForYear(year, &zone_here.zone, &zone_year.zone) { return false }
+	zone_year.year = year
+	return true
+}
+
 sys_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: string) {
 	standard := -(zone_here.bias + zone_here.standard_bias) * 60
 	offset = standard
 	at := EPOCH_TICKS + sec * TICKS_PER_SECOND
 	if sec > -EPOCH_TICKS / TICKS_PER_SECOND + 366 * 86_400 && sec < LAST_SECOND {
 		utc, here: System_Time
-		zone: Time_Zone
 		ticks, moved := u64(at), u64(0)
-		if FileTimeToSystemTime(&ticks, &utc) && GetTimeZoneInformationForYear(utc.year, &zone_here.zone, &zone) && SystemTimeToTzSpecificLocalTime(&zone, &utc, &here) && SystemTimeToFileTime(&here, &moved) {
+		if FileTimeToSystemTime(&ticks, &utc) && zone_of_year(utc.year) && SystemTimeToTzSpecificLocalTime(&zone_year.zone, &utc, &here) && SystemTimeToFileTime(&here, &moved) {
 			offset = i32((i64(moved) - at) / TICKS_PER_SECOND)
 		}
 	}
