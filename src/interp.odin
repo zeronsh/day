@@ -621,6 +621,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.GetPropGetter] = op_get_prop_getter
 	d[Op.SetPropSetter] = op_set_prop_setter
 	d[Op.Resume] = op_resume
+	register_fused_ops(d)
 	d[Op.GetPropMega] = op_get_prop_mega
 	d[Op.GetLength] = op_get_length
 	d[Op.SetProp] = op_set_prop_slow
@@ -640,8 +641,8 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.NewArrayK] = slow(op_new_array_k, 0)
 	d[Op.ArrayPush] = op_array_push
 	d[Op.Closure] = op_closure
-	d[Op.Call] = op_call(false)
-	d[Op.CallThis] = op_call(true)
+	d[Op.Call] = op_call(false, false)
+	d[Op.CallThis] = op_call(true, false)
 	d[Op.CallSpread] = op_call_slow
 	d[Op.CallEval] = op_call_eval
 	d[Op.New] = op_new

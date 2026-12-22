@@ -418,6 +418,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		thread_jumps(g)
 		if !resolve_jumps(g) { continue attempt }
 		peephole(g.code[:], g.k[:])
+		fuse_pairs(g.code[:])
 		finish_code(g, out, name)
 		break
 	}

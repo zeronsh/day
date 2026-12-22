@@ -10,7 +10,7 @@ Operands :: struct { a, b, c, bc: Operand }
 operands_of :: proc(op: Op) -> Operands {
 	#partial switch op {
 	case .Nop, .ReturnUndef, .Debugger, .LoopHint, .GenStart, .ThisSloppy, .SuperCtor, .Exit: return {}
-	case .Mov, .Neg, .Plus, .BitNot, .Not, .Inc, .Dec, .ToNumeric, .Typeof, .ToKey, .ToStr, .ToObject, .NewBox, .SetBox, .Await, .GetIter, .IterRest, .ForInPrep, .UsingAdd, .UsingFail, .CopyProps, .SetProto, .SetFnName, .SetHome, .ArrayPush, .ArraySpread: return {a = .Reg, b = .Reg}
+	case .MovGetProp ..= .IncJLeK, .Mov, .Neg, .Plus, .BitNot, .Not, .Inc, .Dec, .ToNumeric, .Typeof, .ToKey, .ToStr, .ToObject, .NewBox, .SetBox, .Await, .GetIter, .IterRest, .ForInPrep, .UsingAdd, .UsingFail, .CopyProps, .SetProto, .SetFnName, .SetHome, .ArrayPush, .ArraySpread: return {a = .Reg, b = .Reg}
 	case .GetBox, .GetLength: return {a = .Reg, b = .Reg}
 	case .LoadK: return {a = .Reg, bc = .Const}
 	case .GetGlobal, .SetGlobal, .DelGlobal, .GetMod, .SetMod, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst, .GetModBox, .SetModBox: return {a = .Reg, bc = .Const}

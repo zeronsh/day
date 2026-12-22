@@ -4,8 +4,12 @@ import "base:intrinsics"
 
 is_constructor :: #force_inline proc "contextless" (v: Value) -> bool { return is_object(v) && .Constructor in as_cell(v).flags }
 
-op_call :: proc($HAS_THIS: bool) -> Op_Handler {
+op_call :: proc($HAS_THIS: bool, $MOVES: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		when MOVES {
+			r[ins_a(i)] = r[ins_b(i)]
+			i, pc := pc[0], pc[1:]
+		}
 		f := r[ins_b(i) + 3:]
 		callee := f[-3]
 		when !HAS_THIS { f[0] = UNDEFINED }
