@@ -133,9 +133,11 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 		if !is_constructor(callee) {
 			throw_type(vm, "%s is not a constructor", callee)
 		} else if as_cell(callee).kind == .Function {
+			vm.top = f[1 + argc:]
 			f[0], ok = receiver_for(vm, (^Function)(as_object(callee)), new_target)
 			if ok {
 				vm.new_target = new_target
+				vm.argc = argc
 				code, entered := frame_enter(vm, f, argc, pc)
 				if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m, 0) }
 			}

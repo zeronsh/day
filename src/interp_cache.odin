@@ -310,6 +310,7 @@ get_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key) -> (Val
 		}
 	} else { box, _ = global_box(vm, key) }
 	if box != nil {
+		gc_tenure(vm, box)
 		pc[0] = Ins(uintptr(box))
 		requicken(pc, .GetGlobalBox)
 		return box.value, true
@@ -350,6 +351,7 @@ set_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key, v: Valu
 	box.value = v
 	barrier(vm, box, v)
 	if mutable {
+		gc_tenure(vm, box)
 		pc[0] = Ins(uintptr(box))
 		requicken(pc, .SetGlobalBox)
 	}

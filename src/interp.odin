@@ -471,7 +471,7 @@ op_return_undef :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 
 op_throw :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	vm.exception = r[ins_a(i)]
-	vm.pc, vm.base = pc, r
+	sync(vm, pc, r)
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, acc)
 }
 
