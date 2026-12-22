@@ -42,7 +42,13 @@ Re_Ast :: struct {
 Branch :: struct { disjunction, alternative: int }
 
 @(private="file")
-Named_Group :: struct { name: string, group: int, path: []Branch }
+Named_Group :: struct { name: string, group: int, hash: u32, path: []Branch }
+
+@(private="file")
+Pending_Ref :: struct { node: ^Re_Node, hash: u32, path: []Branch }
+
+@(private="file")
+name_hash :: proc(name: string) -> u32 { return hash_bytes(raw_data(name), len(name)) }
 
 @(private="file")
 Parser :: struct {
@@ -55,7 +61,7 @@ Parser :: struct {
 	stack_floor: uintptr,
 	path: [dynamic]Branch,
 	groups: [dynamic]Named_Group,
-	pending_refs: [dynamic]^Re_Node,
+	pending_refs: [dynamic]Pending_Ref,
 	has_backrefs: bool,
 	err: string,
 	floor: uintptr,
@@ -432,10 +438,11 @@ parse_group :: proc(p: ^Parser) -> (node: ^Re_Node, quantifiable: bool, ok: bool
 				parse_look_body(p, node) or_return
 			} else {
 				name := parse_group_name(p) or_return
+				hash := name_hash(name)
 				for g in p.groups {
-					if g.name == name && !exclusive(g.path, p.path[:]) { return nil, false, fail(p, "Duplicate capture group name") }
+					if g.hash == hash && g.name == name && !exclusive(g.path, p.path[:]) { return nil, false, fail(p, "Duplicate capture group name") }
 				}
-				append_one(&p.groups, Named_Group{name, p.n_groups, slice.clone(p.path[:])})
+				append_one(&p.groups, Named_Group{name, p.n_groups, hash, slice.clone(p.path[:])})
 				node = parse_capture(p) or_return
 			}
 		case:
@@ -537,11 +544,17 @@ re_is_name_char :: proc(c: u32, first: bool) -> bool {
 
 @(private="file")
 resolve_refs :: proc(p: ^Parser) -> bool {
-	for node in p.pending_refs {
+	for ref in p.pending_refs {
+		require_room(p) or_return
 		refs := make([dynamic]int)
-		for g in p.groups { if g.name == node.name { append_one(&refs, g.group) } }
-		if len(refs) == 0 { return fail(p, "Invalid named capture referenced") }
-		node.refs = refs[:]
+		known := false
+		for g in p.groups {
+			if g.hash != ref.hash || g.name != ref.node.name { continue }
+			known = true
+			if !exclusive(g.path, ref.path) { append_one(&refs, g.group) }
+		}
+		if !known { return fail(p, "Invalid named capture referenced") }
+		ref.node.refs = refs[:]
 	}
 	return true
 }
@@ -755,7 +768,7 @@ parse_atom_escape :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 		if !accept(p, '<') { return nil, fail(p, "Invalid named reference") }
 		node = backref_node(p)
 		node.name = parse_group_name(p) or_return
-		append_one(&p.pending_refs, node)
+		append_one(&p.pending_refs, Pending_Ref{node, name_hash(node.name), slice.clone(p.path[:])})
 		return node, true
 	case '1' ..= '9':
 		start := p.i

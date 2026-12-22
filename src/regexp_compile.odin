@@ -57,6 +57,10 @@ Builder :: struct {
 	n_regs: int,
 	skip_register: int,
 	fail_label: Label,
+	guarded: bool,
+	unmemoized, n_memo, counts, counter: int,
+	memo_words: [dynamic]int,
+	floor: uintptr,
 }
 @(private="file")
 Interned_Bits :: struct { bits: Re_Bits, offset: int }
@@ -65,15 +69,19 @@ Re_Program :: struct #align (16) {
 	bytes:    int,
 	n_regs:   int,
 	n_groups: int,
+	n_memo:   int,
 	entry:    [^]u64,
 	body:     [^]u64,
 	final:    [^]u64,
 }
 
-re_build :: proc(ast: ^Re_Ast, unicode, wide, captures: bool) -> ^Re_Program {
+re_build :: proc(ast: ^Re_Ast, unicode, wide, captures, guarded: bool) -> ^Re_Program {
 	heap := context.allocator
 	context.allocator = context.temp_allocator
-	b := Builder{wide = wide, unicode = unicode, captures = captures, has_references = ast.has_backrefs}
+	b := Builder{wide = wide, unicode = unicode, captures = captures, has_references = ast.has_backrefs, guarded = guarded, counter = -1}
+	if a := arena_of(context.allocator); a != nil { a.floor = &b.floor }
+	defer if a := arena_of(context.allocator); a != nil { a.floor = nil }
+	b.unmemoized = int(b.has_references)
 	b.n_regs = captures ? 2 * ast.n_groups : 2
 	root := lower(&b, ast.root)
 	analyze(&b, root)
@@ -85,6 +93,8 @@ re_build :: proc(ast: ^Re_Ast, unicode, wide, captures: bool) -> ^Re_Program {
 	b.straight = !reads_open_group(root, closed)
 	accept := Re_Follow{bits = FULL_BITS, accept = true}
 	emit(&b, root, accept, false)
+	if b.floor != 0 || guarded && b.n_memo == 0 { return nil }
+	for at in b.memo_words { b.code[at] = u64(b.n_memo) }
 	word(&b, op(re_op_match))
 	final := len(b.code)
 	word(&b, op(re_op_no_match))
@@ -119,7 +129,7 @@ re_build :: proc(ast: ^Re_Ast, unicode, wide, captures: bool) -> ^Re_Program {
 		}
 	}
 	for f in b.data_fixups { (^u64)(data + uintptr(f.word))^ = u64(data + uintptr(f.value)) }
-	program^ = {total + 16, b.n_regs, captures ? ast.n_groups : 1, code, code[body:], code[final:]}
+	program^ = {total + 16, b.n_regs, captures ? ast.n_groups : 1, b.n_memo, code, code[body:], code[final:]}
 	return program
 }
 
@@ -194,6 +204,7 @@ unit_ranges :: proc(n: ^Ir) -> (set: Re_Set, ok: bool) {
 
 @(private="file")
 lower :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
+	if b.floor != 0 { return new_ir(.Empty) }
 	switch node.kind {
 	case .Empty: return new_ir(.Empty)
 	case .Char:
@@ -857,6 +868,7 @@ reads_open_group :: proc(n: ^Ir, closed: []bool) -> bool {
 
 @(private="file")
 emit :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
+	if b.floor != 0 { return }
 	switch n.kind {
 	case .Empty:
 	case .Never: word(b, op(re_op_fail))
@@ -908,7 +920,7 @@ emit :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 		if b.unicode { flags |= RE_REF_UNICODE }
 		if back { flags |= RE_REF_BEHIND }
 		word(b, sized(b, re_op_reference(u8), re_op_reference(u16)), flags, u64(len(n.refs)))
-		for g in n.refs { word(b, u64(g)) }
+		for g in n.refs { if b.floor != 0 { return }; word(b, u64(g)) }
 	}
 }
 
@@ -976,6 +988,7 @@ emit_alt :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 		if i + 1 < count { emit_jump(b, done) }
 	}
 	place(b, done)
+	emit_memo(b, new_memo(b))
 }
 
 @(private="file")
@@ -1061,9 +1074,34 @@ new_register :: proc(b: ^Builder, count := 1) -> int {
 }
 
 @(private="file")
+MEMO_MAX :: 4096
+
+@(private="file")
+new_memo :: proc(b: ^Builder) -> int {
+	ids := b.counter < 0 ? 1 : b.counts
+	if !b.guarded || b.unmemoized > 0 || b.n_memo + ids > MEMO_MAX { return -1 }
+	b.n_memo += ids
+	return b.n_memo - ids
+}
+
+@(private="file")
+emit_memo :: proc(b: ^Builder, id: int) {
+	if id < 0 { return }
+	counted := b.counter >= 0
+	word(b, counted ? sized(b, re_op_memo(u8, true), re_op_memo(u16, true)) : sized(b, re_op_memo(u8, false), re_op_memo(u16, false)), u64(id))
+	append_one(&b.memo_words, len(b.code))
+	word(b, 0)
+	if counted { word(b, u64(b.counter), u64(b.counts - 1)) }
+	word(b, counted ? sized(b, re_op_memo_failed(u8, true), re_op_memo_failed(u16, true)) : sized(b, re_op_memo_failed(u8, false), re_op_memo_failed(u16, false)))
+}
+
+@(private="file")
 emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 	kid := n.kids[0]
-	if !back && emit_unit_repeat(b, n, follow) { return }
+	if !back && emit_unit_repeat(b, n, follow) {
+		if n.min != n.max && (kid.kind == .Points || !follow.accept && !disjoint(kid.first.bits, follow.bits)) { emit_memo(b, new_memo(b)) }
+		return
+	}
 	nullable := kid.min_len == 0
 	clears := n.groups_to > n.groups_from && (b.has_references || always_captures(kid) != n.groups_to - n.groups_from)
 	body := back ? FULL_BITS : follow_through(kid, follow).bits
@@ -1091,6 +1129,8 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 			if position >= 0 { word(b, op(re_op_progress(false)), u64(position)) }
 		}
 		if n.max == RE_INFINITY {
+			head := new_memo(b)
+			emit_memo(b, head)
 			if n.min > 0 && !nullable {
 				choose(b, n.greedy, body, exit_bits, last, exit)
 			} else {
@@ -1098,11 +1138,13 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 				choose(b, n.greedy, body, exit_bits, enter, exit)
 				place(b, enter)
 				optional(b, n, kid, inside, back, clears, position)
+				emit_memo(b, head)
 				choose(b, n.greedy, body, exit_bits, enter, exit)
 			}
 		} else {
 			for _ in n.min ..< n.max {
 				enter := new_label(b)
+				emit_memo(b, new_memo(b))
 				choose(b, n.greedy, body, exit_bits, enter, exit)
 				place(b, enter)
 				optional(b, n, kid, inside, back, clears, position)
@@ -1116,7 +1158,12 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 	position := nullable ? new_register(b) : -1
 	word(b, op(re_op_counter_zero), u64(counter))
 	restore_word(b, counter)
+	word(b, nullable ? u64(n.min) : 0)
 	loop := here(b)
+	nested := b.counter >= 0
+	if nested { b.unmemoized += 1 } else { b.counter, b.counts = counter, int(n.max == RE_INFINITY ? add_length(n.min, 1) : n.max) + 1 }
+	defer if nested { b.unmemoized -= 1 } else { b.counter = -1 }
+	emit_memo(b, new_memo(b))
 	enter := new_label(b)
 	word(b, op(n.greedy ? re_op_counter_loop(true) : re_op_counter_loop(false)), u64(counter))
 	restore_word(b, counter)
@@ -1251,6 +1298,8 @@ emit_look :: proc(b: ^Builder, n: ^Ir) {
 	b.straight = false
 	fixed := n.behind && kid.min_len == kid.max_len && !has_reference(kid) && !has_points(kid) && !repeats_capture(kid)
 	r := new_register(b, 2)
+	b.unmemoized += 1
+	defer b.unmemoized -= 1
 	if n.groups_to > n.groups_from {
 		word(b, op(re_op_save(false)), u64(2 * n.groups_from), u64(2 * n.groups_to))
 		restore_word(b, 2 * n.groups_from)
