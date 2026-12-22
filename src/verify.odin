@@ -203,7 +203,9 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 		def(v, a, FRESH_ARRAY)
 	case .ArrayPush: expect(v, a, FRESH_ARRAY); use_range(v, b, c, true)
 	case .ArraySpread: expect(v, a, FRESH_ARRAY)
-	case .Switch: constant(v, b, {.Jump_Table})
+	case .Switch:
+		table := (^Jump_Table)(uintptr(constant(v, b, {.Jump_Table})))
+		if x > 1 || !v.failed && x == 1 && table.n <= 0 { broken(v, "not a table of texts") }
 	case .DeclGlobals: constant(v, b, {.Globals})
 	case .NewRegExp: constant(v, b, {.RegExp})
 	case .TemplateObj:

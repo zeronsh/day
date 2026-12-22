@@ -837,7 +837,7 @@ gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
 	done := new_label(g)
 	if x.op != .Nullish {
 		budget := DECISION_NODES
-		if n, decided := comparisons(x.l, &budget); decided && n >= 2 {
+		if n, decided := comparisons(x.l, &budget); decided && n >= 1 {
 			load_prim(g, t, x.op == .Or ? TRUE : FALSE)
 			cond_jump(g, x.l, x.op == .Or, done)
 			expr_to(g, x.r, t)

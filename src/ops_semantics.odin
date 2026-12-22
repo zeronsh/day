@@ -21,7 +21,11 @@ op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch,
 	table := (^Jump_Table)(uintptr(k[u64(i) >> 32]))
 	x := i32(u32(v))
 	if u64(v) < t {
-		if u64(v) & t == 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
+		if u64(v) & t == 0 {
+			if ins_x(i) == 0 || u64(v) & m != 0 || as_cell(v).kind != .String { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
+			if intrinsics.expect(str_flags(as_string(v)) & STR_HASHED == 0, false) { return #must_tail op_switch_hash(i, pc, r, d, vm, k, t, m, acc) }
+			return #must_tail next(i, pc[table.off[as_string(v).shape & u32(table.n - 1)]:], r, d, vm, k, t, m, acc)
+		}
 		f := transmute(f64)(u64(v) + t)
 		x = i32(f)
 		if f64(x) != f { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
@@ -29,6 +33,13 @@ op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch,
 	at := u32(x) - u32(table.lo)
 	if at >= u32(table.n) { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
 	return #must_tail next(i, pc[table.off[at]:], r, d, vm, k, t, m, acc)
+}
+
+@(private = "file")
+op_switch_hash :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	sync(vm, pc, r)
+	str_hash(vm, as_string(r[ins_a(i)]))
+	return #must_tail op_switch(i, pc, r, d, vm, k, t, m, 0)
 }
 
 VERDICT_ENTRIES :: 512

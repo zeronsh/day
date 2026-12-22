@@ -729,6 +729,37 @@ switch_table :: proc(g: ^Gen, s: ^S_Switch) -> (lo, n: int, ok: bool) {
 	return low, high - low + 1, true
 }
 
+TEXT_CASES :: 6
+
+case_text :: proc(g: ^Gen, e: Expr) -> (s: ^String, ok: bool) {
+	v := const_value(g, e) or_return
+	if !is_string(v) { return }
+	return as_string(v), true
+}
+
+text_buckets :: proc(g: ^Gen, s: ^S_Switch) -> int {
+	count := 0
+	for c in s.cases {
+		if c.test == nil { continue }
+		if !is_const_expr(c.test) { return 0 }
+		if _, ok := as(strip_parens(c.test), E_Str); ok { count += 1 }
+	}
+	if count < TEXT_CASES { return 0 }
+	n := 8
+	for n < count * 2 { n *= 2 }
+	return n
+}
+
+new_jump_table :: proc(g: ^Gen, lo, n: int, fallback: Label) -> (table: ^Jump_Table, targets: []Label, k: int) {
+	table = (^Jump_Table)(alloc(g.vm, size_of(Jump_Table) + n * size_of(i32), .Internal))
+	table.aux, table.lo, table.n = u8(Constant.Jump_Table), i32(lo), i32(n)
+	table.off = ([^]i32)(uintptr(table) + size_of(Jump_Table))
+	targets = make([]Label, n)
+	for &t in targets { t = fallback }
+	append_one(&g.k, root(g, from_cell(table)))
+	return table, targets, len(g.k) - 1
+}
+
 gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 	reset_completion(g)
 	labels := take_labels(g)
@@ -755,23 +786,46 @@ gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 	fallback := brk
 	for c, i in s.cases { if c.test == nil { fallback = bodies[i] } }
 	if dense {
-		table := (^Jump_Table)(alloc(g.vm, size_of(Jump_Table) + n * size_of(i32), .Internal))
-		table.aux, table.lo, table.n = u8(Constant.Jump_Table), i32(lo), i32(n)
-		table.off = ([^]i32)(uintptr(table) + size_of(Jump_Table))
-		targets := make([]Label, n)
-		for &t in targets { t = fallback }
+		table, targets, k := new_jump_table(g, lo, n, fallback)
 		#reverse for c, i in s.cases { if c.test != nil { if x, small := case_int(g, c.test); small { targets[x - lo] = bodies[i] } } }
-		append_one(&g.k, root(g, from_cell(table)))
-		at := emit_bc(g, .Switch, v, len(g.k) - 1)
+		at := emit_bc(g, .Switch, v, k)
 		append_one(&g.tables, Table_Patch{table, targets, u32(at)})
 	}
+	texts := dense ? 0 : text_buckets(g, s)
+	first := make([]i32, texts)
+	after := make([]i32, len(s.cases))
+	targets: []Label
+	others := fallback
+	if texts != 0 {
+		for c in s.cases { if c.test != nil { if _, is_text := case_text(g, c.test); !is_text { others = new_label(g); break } } }
+		table: ^Jump_Table
+		k: int
+		table, targets, k = new_jump_table(g, 0, texts, others)
+		#reverse for c, i in s.cases {
+			if c.test == nil { continue }
+			text := case_text(g, c.test) or_continue
+			b := int(str_hash(g.vm, text)) & (texts - 1)
+			if first[b] == 0 { targets[b] = new_label(g) }
+			after[i], first[b] = first[b], i32(i + 1)
+		}
+		at := emit_bc(g, .Switch, v, k, 1)
+		append_one(&g.tables, Table_Patch{table, targets, u32(at)})
+	}
+	if others != fallback { bind(g, others) }
 	for c, i in s.cases {
 		if c.test == nil { continue }
 		_, small := case_int(g, c.test)
 		if dense && small { continue }
+		if texts != 0 { if _, is_text := case_text(g, c.test); is_text { continue } }
 		case_jump(g, v, c.test, bodies[i])
 	}
 	if len(s.cases) == 0 || s.cases[0].test != nil || dense || len(s.cases) > 1 { jump(g, fallback) }
+	for head, b in first {
+		if head == 0 { continue }
+		bind(g, targets[b])
+		for i := head; i != 0; i = after[i - 1] { case_jump(g, v, s.cases[i - 1].test, bodies[i - 1]) }
+		jump(g, others)
+	}
 	push_ctl(g, Ctl{kind = .Breakable, labels = labels, brk = brk})
 	for c, i in s.cases {
 		bind(g, bodies[i])
