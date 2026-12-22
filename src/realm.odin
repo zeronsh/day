@@ -13,6 +13,7 @@ Builtin_State :: struct {
 	object_to_string: ^Object,
 	throw_type_error: ^Object,
 	eval:             ^Object,
+	array_from_async: ^Object,
 	start:            time.Tick,
 	random:           [2]u64,
 }

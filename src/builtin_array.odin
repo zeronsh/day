@@ -939,6 +939,7 @@ init_array :: proc(vm: ^VM) {
 	proto := vm.protos[.Array]
 	ctor := def_ctor(vm, .Array, "Array", 1, array_call, array_construct, proto)
 	def_fn(vm, ctor, "from", 1, array_from)
+	def_fn(vm, ctor, "fromAsync", 1, array_from_async)
 	def_fn(vm, ctor, "isArray", 1, array_is_array)
 	def_fn(vm, ctor, "of", 0, array_of)
 	def_species(vm, ctor)
