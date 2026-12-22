@@ -12,15 +12,12 @@ forwarded_list :: #force_inline proc "contextless" (vm: ^VM, v: Value, m: u64) -
 	if v == UNDEFINED || v == NULL { return {}, true }
 	if u64(v) & m != 0 { return }
 	o := as_object(v)
+	if o.kind != .Array && o.kind != .Arguments || .Slow_Elements in o.flags { return }
 	n := elem_hdr(o).len
-	if .Slow_Elements in o.flags { return }
-	#partial switch o.kind {
-	case .Array:
-	case .Arguments:
+	if o.kind == .Arguments {
 		known := false
 		for template in vm.interp.args { known ||= template != nil && template.shape == o.shape }
 		if !known || slot_ptr(o, ARGS_LENGTH)^ != from_int(i32(n)) { return }
-	case: return
 	}
 	if n > FORWARD_ARGS_MAX { return }
 	return {o.bf, uintptr(n)}, true

@@ -335,10 +335,11 @@ call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value,
 		return
 	case .Proxy:
 		p := (^Proxy)(as_object(fn))
+		target, handler := from_cell(p.target), from_cell(p.handler)
 		trap := proxy_trap(vm, p, vm.names.apply) or_return
-		if trap == UNDEFINED { return call_ptr(vm, from_cell(p.target), this, args, argc) }
+		if trap == UNDEFINED { return call_ptr(vm, target, this, args, argc) }
 		list := new_array_from(vm, args[:argc])
-		return call(vm, trap, from_cell(p.handler), from_cell(p.target), this, from_cell(list))
+		return call(vm, trap, handler, target, this, from_cell(list))
 	}
 	return throw_type(vm, "%s is not a function", fn)
 }
@@ -374,10 +375,11 @@ construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args
 		return
 	case .Proxy:
 		p := (^Proxy)(as_object(fn))
+		target, handler := from_cell(p.target), from_cell(p.handler)
 		trap := proxy_trap(vm, p, vm.names.construct) or_return
-		if trap == UNDEFINED { return construct_ptr(vm, from_cell(p.target), new_target, args, argc) }
+		if trap == UNDEFINED { return construct_ptr(vm, target, new_target, args, argc) }
 		list := new_array_from(vm, args[:argc])
-		res = call(vm, trap, from_cell(p.handler), from_cell(p.target), from_cell(list), new_target) or_return
+		res = call(vm, trap, handler, target, from_cell(list), new_target) or_return
 		if !is_object(res) { return throw_type(vm, "proxy [[Construct]] must return an object") }
 		return res, true
 	}

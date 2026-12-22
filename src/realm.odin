@@ -216,7 +216,20 @@ def_ctor :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, ca
 proto_from_ctor :: proc "contextless" (vm: ^VM, new_target: Value, fallback: Proto) -> (proto: ^Object, ok: bool) {
 	if !is_object(new_target) || as_object(new_target) == vm.ctors[fallback] { return vm.protos[fallback], true }
 	p := get(vm, new_target, vm.names.prototype) or_return
-	return is_object(p) ? as_object(p) : vm.protos[fallback], true
+	if is_object(p) { return as_object(p), true }
+	o := as_object(new_target)
+	for {
+		#partial switch o.kind {
+		case .Bound_Function: o = (^Bound_Function)(o).target
+		case .Proxy:
+			o = (^Proxy)(o).target
+			if o == nil {
+				throw_type(vm, "Cannot use a revoked proxy as a constructor")
+				return nil, false
+			}
+		case: return vm.protos[fallback], true
+		}
+	}
 }
 
 arg :: #force_inline proc "contextless" (args: [^]Value, argc, i: int) -> Value { return i < argc ? args[i] : UNDEFINED }

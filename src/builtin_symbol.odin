@@ -16,7 +16,7 @@ package day
 	return throw_type(vm, "Symbol is not a constructor")
 }
 
-SYMBOL_REGISTERED :: u8(1)
+SYMBOL_REGISTERED :: PRIVATE_SYMBOL << 1
 
 @(private = "file") symbol_for :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
 	s := to_str(vm, arg(args, argc, 0)) or_return
