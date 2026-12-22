@@ -53,16 +53,15 @@ date_set :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int,
 	}
 	day, ms := ms_split(t)
 	whole, rest := f64(day), f64(ms)
+	pick :: #force_inline proc "contextless" (given: ^[4]f64, n, slot: int, old: i32) -> f64 { return slot >= 0 && slot < n ? given[slot & 3] : f64(old) }
 	if first <= .Date {
 		y, m, date := civil_from_days(day)
-		parts := [3]f64{f64(y), f64(m - 1), f64(date)}
-		for i in 0 ..< n { parts[int(first) + i] = given[i] }
-		whole = make_day(parts[0], parts[1], parts[2])
+		at := int(first)
+		whole = make_day(pick(&given, n, 0 - at, y), pick(&given, n, 1 - at, m - 1), pick(&given, n, 2 - at, date))
 	} else {
-		s := ms / 1000
-		parts := [4]f64{f64(s / 3600), f64(s / 60 % 60), f64(s % 60), f64(ms % 1000)}
-		for i in 0 ..< n { parts[int(first) - int(Date_Field.Hours) + i] = given[i] }
-		rest = make_time(parts[0], parts[1], parts[2], parts[3])
+		s := i32(u32(ms) / 1000)
+		at := int(first) - int(Date_Field.Hours)
+		rest = make_time(pick(&given, n, 0 - at, s / 3600), pick(&given, n, 1 - at, s / 60 % 60), pick(&given, n, 2 - at, s % 60), pick(&given, n, 3 - at, ms % 1000))
 	}
 	total := make_date(whole, rest)
 	return date_store(d, utc ? total : utc_from_local(vm, total)), true
