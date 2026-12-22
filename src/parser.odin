@@ -1,5 +1,6 @@
 package day
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
 
@@ -64,6 +65,7 @@ Parser :: struct {
 	outer_private: []string,
 	exported: map[string]Pos,
 	local_exports: [dynamic]Private_Ref,
+	decl_pool: Decl_Pool,
 }
 
 @(private) bump_alloc :: #force_inline proc(b: ^Bump, size, align: int) -> rawptr {
@@ -110,7 +112,10 @@ Parser :: struct {
 @(private) mk :: #force_inline proc(p: ^Parser, $T: typeid, pos: Pos) -> ^T {
 	n := (^T)(bump_alloc(p.bump, size_of(T), align_of(T)))
 	n.pos = pos
-	n.end = p.prev_end
+	when T == Func || T == Class { n.end = p.prev_end } else {
+		n.what = tag_of(T)
+		set_end(n, p.prev_end)
+	}
 	return n
 }
 
@@ -186,14 +191,28 @@ scope_find :: proc "contextless" (s: ^Scope, name: string) -> int {
 	return -1
 }
 
-scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func = nil) -> int {
-	i := len(s.decls)
-	if i == int(s.capacity) {
-		s.capacity = max(s.capacity * 2, 2)
-		grown := make([]Decl, s.capacity)
-		copy(grown, s.decls)
-		s.decls = grown[:i]
+Decl_Pool :: [32]^Decl
+
+scope_grow :: #force_no_inline proc(s: ^Scope, pool: ^Decl_Pool) {
+	old := raw_data(s.decls)
+	class := intrinsics.count_trailing_zeros(max(s.capacity, 1))
+	s.capacity = max(s.capacity * 2, 2)
+	grown: [^]Decl
+	if pool != nil && pool[class + 1] != nil {
+		grown = pool[class + 1]
+		pool[class + 1] = (^Decl)(grown[0].user)
+	} else { grown = raw_data(make([]Decl, s.capacity)) }
+	copy(grown[:len(s.decls)], s.decls)
+	s.decls = grown[:len(s.decls)]
+	if pool != nil && old != nil {
+		old[0].user = pool[class]
+		pool[class] = old
 	}
+}
+
+scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func = nil, pool: ^Decl_Pool = nil) -> int {
+	i := len(s.decls)
+	if i == int(s.capacity) { scope_grow(s, pool) }
 	s.decls = raw_data(s.decls)[:i + 1]
 	s.decls[i] = Decl{name = name, kind = kind, pos = pos, fn = fn}
 	if i == INDEXED_SCOPE_SIZE {
@@ -250,7 +269,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		vs := p.fn.var_scope
 		i := scope_find(vs, name)
 		if i < 0 {
-			scope_add(vs, name, .Var, pos)
+			scope_add(vs, name, .Var, pos, pool = &p.decl_pool)
 		} else {
 			#partial switch vs.decls[i].kind {
 			case .Var, .Param:
@@ -262,7 +281,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		return true
 	}
 	if scope_find(p.scope, name) >= 0 || p_shadowed_by_params(p, name) { return p_redeclared(p, name, pos) }
-	scope_add(p.scope, name, kind, pos)
+	scope_add(p.scope, name, kind, pos, pool = &p.decl_pool)
 	return true
 }
 
@@ -272,7 +291,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	s := p.scope
 	i := scope_find(s, name)
 	if s == p.fn.var_scope && s.kind != .Module {
-		if i < 0 { scope_add(s, name, .Function, pos, fn); return true }
+		if i < 0 { scope_add(s, name, .Function, pos, fn, pool = &p.decl_pool); return true }
 		d := &s.decls[i]
 		#partial switch d.kind {
 		case .Param:
@@ -289,7 +308,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		d.fn = fn
 	} else {
 		if p_shadowed_by_params(p, name) { return p_redeclared(p, name, pos) }
-		scope_add(s, name, .Function, pos, fn)
+		scope_add(s, name, .Function, pos, fn, pool = &p.decl_pool)
 	}
 	if plain && s != p.fn.var_scope { append_one(&p.hoist_candidates, Hoist_Candidate{name, stmt, s}) }
 	return true
@@ -305,7 +324,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		}
 		if vs.parent != nil && vs.kind == .Function_Body && vs.parent.kind == .Function_Params && vs.parent.func == vs.func && scope_find(vs.parent, c.name) >= 0 { continue }
 		c.stmt.annexb_hoist = true
-		i = scope_add(vs, c.name, .Var, c.stmt.pos)
+		i = scope_add(vs, c.name, .Var, c.stmt.pos, pool = &p.decl_pool)
 		vs.decls[i].annexb = true
 	}
 	resize(&p.hoist_candidates, from)
@@ -369,7 +388,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		}
 		p_expect(p, .RBracket) or_return
 		arr.elems = elems[:]
-		arr.end = p.prev_end
+		set_end(arr, p.prev_end)
 		return arr, true
 	case .LBrace:
 		lex_next(p)
@@ -398,7 +417,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		}
 		p_expect(p, .RBrace) or_return
 		obj.props = props[:]
-		obj.end = p.prev_end
+		set_end(obj, p.prev_end)
 		return obj, true
 	}
 	name, name_pos := p_binding_name(p) or_return
@@ -414,7 +433,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 @(private) p_declared_ident :: proc(p: ^Parser, name: string, pos: Pos, kind: Decl_Kind) -> (out: Pattern, ok: bool) {
 	id := mk(p, E_Ident, pos)
 	id.name = name
-	id.end = pos + Pos(len(name))
+	set_end(id, pos + Pos(len(name)))
 	p_declare_target(p, name, pos, kind) or_return
 	return Expr(id), true
 }
@@ -423,7 +442,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	#partial switch kind {
 	case .Param:
 		if scope_find(p.scope, name) >= 0 { p.scope.func.has_dup_params = true }
-		scope_add(p.scope, name, .Param, pos)
+		scope_add(p.scope, name, .Param, pos, pool = &p.decl_pool)
 		return true
 	case .Let, .Const:
 		if name == "let" { return p_fail(p, pos, "let is disallowed as a lexically bound name") }
@@ -468,7 +487,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		e := p_binding_elem(p, .Param) or_return
 		if e.init != nil { seen_default = true }
 		if !seen_default { fn.length += 1 }
-		if _, plain := e.target.(Expr); !plain || e.init != nil { fn.simple_params = false }
+		if _, plain := pattern_expr(e.target); !plain || e.init != nil { fn.simple_params = false }
 		append_one(&p.params, Param{e.target, e.init})
 		if p.tok.kind != .RParen { p_expect(p, .Comma) or_return }
 	}
@@ -549,8 +568,8 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		if p.tok.octal { octal = min(octal, p.tok.pos) }
 		s := p_statement(p, .List) or_return
 		append_one(&p.stmts, s)
-		x := s.(^S_Expr) or_break
-		str := x.x.(^E_Str) or_break
+		x := as(s, S_Expr) or_break
+		str := as(x.x, E_Str) or_break
 		if str.value != "use strict" || str.escaped { continue }
 		if !p.fn.func.simple_params { return nil, p_fail(p, str.pos, "Illegal 'use strict' directive in function with non-simple parameter list") }
 		p.strict = true
@@ -577,6 +596,13 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 		strict = opts.strict || opts.goal == .Module,
 		outer_private = opts.private_names,
 		stack_floor = uintptr(&probe) - (uintptr(&probe) - native_stack_floor()) / 2,
+	}
+	heap := runtime.heap_allocator()
+	p.exprs.allocator, p.stmts.allocator, p.props.allocator, p.params.allocator, p.declarators.allocator = heap, heap, heap, heap, heap
+	p.scope_log.allocator, p.labels.allocator, p.hoisted_vars.allocator, p.hoist_candidates.allocator, p.private_refs.allocator = heap, heap, heap, heap, heap
+	defer {
+		delete(p.exprs); delete(p.stmts); delete(p.props); delete(p.params); delete(p.declarators)
+		delete(p.scope_log); delete(p.labels); delete(p.hoisted_vars); delete(p.hoist_candidates); delete(p.private_refs)
 	}
 	if !p_program(&p, opts, &fn) || p.err != nil {
 		if p.err == nil { p_unexpected(&p) }

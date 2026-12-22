@@ -3,22 +3,23 @@ package day
 NORMAL_COMPLETION, THROW_COMPLETION :: 0, 1
 
 always_completes :: proc(s: Stmt) -> bool {
-	#partial switch x in s {
-	case ^S_Expr, ^S_If, ^S_For, ^S_ForIn, ^S_ForOf, ^S_While, ^S_DoWhile, ^S_Switch, ^S_Try, ^S_With: return true
-	case ^S_Block: for b in x.body { if always_completes(b) { return true } }
+	#partial switch tag(s) {
+	case .S_Expr, .S_If, .S_For, .S_ForIn, .S_ForOf, .S_While, .S_DoWhile, .S_Switch, .S_Try, .S_With: return true
+	case .S_Block: x := (^S_Block)(s); for b in x.body { if always_completes(b) { return true } }
 	}
 	return false
 }
 
 ends_abruptly :: proc(s: Stmt) -> bool {
-	#partial switch x in s {
-	case ^S_Return, ^S_Throw, ^S_Break, ^S_Continue: return true
-	case ^S_Block:
+	#partial switch tag(s) {
+	case .S_Return, .S_Throw, .S_Break, .S_Continue: return true
+	case .S_Block:
+		x := (^S_Block)(s)
 		for b in x.body {
-			if v, ok := b.(^S_Var); ok && v.kind >= .Using { return false }
+			if v, ok := as(b, S_Var); ok && v.kind >= .Using { return false }
 			if ends_abruptly(b) { return true }
 		}
-	case ^S_If: return x.else_ != nil && ends_abruptly(x.then) && ends_abruptly(x.else_)
+	case .S_If: x := (^S_If)(s); return x.else_ != nil && ends_abruptly(x.then) && ends_abruptly(x.else_)
 	}
 	return false
 }
@@ -65,46 +66,50 @@ reset_completion :: proc(g: ^Gen) { if g.completion != NO_REG { load_prim(g, g.c
 gen_stmt :: proc(g: ^Gen, stmt: Stmt) {
 	mark := g.next
 	defer g.next = mark
-	switch s in stmt {
-	case ^S_Expr:
+	#partial switch tag(stmt) {
+	case .S_Expr:
+		s := (^S_Expr)(stmt)
 		g.pos = s.pos
 		if g.completion != NO_REG { expr_to(g, s.x, g.completion) } else { expr_void(g, s.x) }
-	case ^S_Var: gen_var(g, s)
-	case ^S_Func: if s.annexb_hoist { gen_annexb_hoist(g, s) }
-	case ^S_Class:
+	case .S_Var: s := (^S_Var)(stmt); gen_var(g, s)
+	case .S_Func: s := (^S_Func)(stmt); if s.annexb_hoist { gen_annexb_hoist(g, s) }
+	case .S_Class:
+		s := (^S_Class)(stmt)
 		g.pos = s.pos
 		b := env_find(g.env, s.class.name)
 		t := temp(g)
 		gen_class(g, s.class, t, s.class.name)
 		init_binding(g, b, t)
-	case ^S_Block: gen_block(g, s.scope, s.body)
-	case ^S_If: gen_if(g, s)
-	case ^S_For: gen_for(g, s)
-	case ^S_ForIn: gen_for_in(g, s)
-	case ^S_ForOf: gen_for_of(g, s)
-	case ^S_While: gen_while(g, s)
-	case ^S_DoWhile: gen_do_while(g, s)
-	case ^S_Return: gen_return_stmt(g, s)
-	case ^S_Break: leave_to(g, Exit{target = break_target(g, s.label)}, NO_REG)
-	case ^S_Continue: leave_to(g, Exit{is_continue = true, target = continue_target(g, s.label)}, NO_REG)
-	case ^S_Throw:
+	case .S_Block: s := (^S_Block)(stmt); gen_block(g, s.scope, s.body)
+	case .S_If: s := (^S_If)(stmt); gen_if(g, s)
+	case .S_For: s := (^S_For)(stmt); gen_for(g, s)
+	case .S_ForIn: s := (^S_ForIn)(stmt); gen_for_in(g, s)
+	case .S_ForOf: s := (^S_ForOf)(stmt); gen_for_of(g, s)
+	case .S_While: s := (^S_While)(stmt); gen_while(g, s)
+	case .S_DoWhile: s := (^S_DoWhile)(stmt); gen_do_while(g, s)
+	case .S_Return: s := (^S_Return)(stmt); gen_return_stmt(g, s)
+	case .S_Break: s := (^S_Break)(stmt); leave_to(g, Exit{target = break_target(g, s.label)}, NO_REG)
+	case .S_Continue: s := (^S_Continue)(stmt); leave_to(g, Exit{is_continue = true, target = continue_target(g, s.label)}, NO_REG)
+	case .S_Throw:
+		s := (^S_Throw)(stmt)
 		v := expr_any(g, s.x)
 		g.pos = s.pos
 		emit(g, .Throw, v)
-	case ^S_Try: gen_try(g, s)
-	case ^S_Switch: gen_switch(g, s)
-	case ^S_Labeled: gen_labelled(g, s)
-	case ^S_With: gen_with(g, s)
-	case ^S_Empty, ^S_Import:
-	case ^S_Debugger: emit(g, .Debugger)
-	case ^S_Export: gen_export(g, s)
+	case .S_Try: s := (^S_Try)(stmt); gen_try(g, s)
+	case .S_Switch: s := (^S_Switch)(stmt); gen_switch(g, s)
+	case .S_Labeled: s := (^S_Labeled)(stmt); gen_labelled(g, s)
+	case .S_With: s := (^S_With)(stmt); gen_with(g, s)
+	case .S_Empty, .S_Import:
+	case .S_Debugger: emit(g, .Debugger)
+	case .S_Export: s := (^S_Export)(stmt); gen_export(g, s)
 	}
 }
 
 gen_annexb_hoist :: proc(g: ^Gen, s: ^S_Func) {
 	t := temp(g)
 	load_binding(g, env_find(g.env, s.fn.name), false, t)
-	id := E_Ident{pos = s.pos, name = s.fn.name, ref = (^Ref)(g.r.notes[s])}
+	id := make_node(E_Ident, s.pos, s.pos)
+	id.name, id.ref = s.fn.name, (^Ref)(g.r.notes[s])
 	store_ident(g, &id, resolve_dyn(g, &id), t)
 }
 
@@ -114,7 +119,7 @@ gen_export :: proc(g: ^Gen, s: ^S_Export) {
 	switch {
 	case s.default_expr != nil: expr_named(g, s.default_expr, "default", t)
 	case s.decl != nil:
-		c, ok := s.decl.(^S_Class)
+		c, ok := as(s.decl, S_Class)
 		if !ok || c.class.name != "" { gen_stmt(g, s.decl); return }
 		gen_class(g, c.class, t, "default")
 	case: return
@@ -123,9 +128,9 @@ gen_export :: proc(g: ^Gen, s: ^S_Export) {
 }
 
 is_void_value :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Func, ^E_Num, ^E_Str: return true
-	case ^E_Paren: return is_void_value(x.x)
+	#partial switch tag(e) {
+	case .E_Func, .E_Num, .E_Str: return true
+	case .E_Paren: x := (^E_Paren)(e); return is_void_value(x.x)
 	}
 	return false
 }
@@ -204,12 +209,13 @@ continue_target :: proc(g: ^Gen, label: string) -> int {
 direct_exit :: proc(g: ^Gen, stmt: Stmt) -> (l: Label, ok: bool) {
 	target: int
 	is_continue := false
-	#partial switch s in stmt {
-	case ^S_Block:
+	#partial switch tag(stmt) {
+	case .S_Block:
+		s := (^S_Block)(stmt)
 		if len(s.body) != 1 || scope_env(s.scope) != nil { return }
 		return direct_exit(g, s.body[0])
-	case ^S_Break: target = break_target(g, s.label)
-	case ^S_Continue: target, is_continue = continue_target(g, s.label), true
+	case .S_Break: s := (^S_Break)(stmt); target = break_target(g, s.label)
+	case .S_Continue: s := (^S_Continue)(stmt); target, is_continue = continue_target(g, s.label), true
 	case: return
 	}
 	for c in g.ctl[target + 1:] { if c.kind >= .Iterator && c.kind != .Catch { return } }
@@ -255,8 +261,8 @@ take_labels :: proc(g: ^Gen) -> []string {
 
 gen_labelled :: proc(g: ^Gen, s: ^S_Labeled) {
 	append_one(&g.pending_labels, s.label)
-	#partial switch _ in s.body {
-	case ^S_Labeled, ^S_For, ^S_ForIn, ^S_ForOf, ^S_While, ^S_DoWhile, ^S_Switch: gen_stmt(g, s.body); return
+	#partial switch tag(s.body) {
+	case .S_Labeled, .S_For, .S_ForIn, .S_ForOf, .S_While, .S_DoWhile, .S_Switch: gen_stmt(g, s.body); return
 	}
 	done := new_label(g)
 	push_ctl(g, Ctl{kind = .Labelled, labels = take_labels(g), brk = done})
@@ -289,24 +295,24 @@ close_loop :: proc(g: ^Gen, s: ^Loop_State) {
 }
 
 is_cheap_test :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Num, ^E_Str, ^E_Lit: return true
-	case ^E_Ident: return x.ref == nil || x.ref.dyn_count == 0
-	case ^E_Paren: return is_cheap_test(x.x)
-	case ^E_Member: return is_cheap_test(x.obj)
-	case ^E_Index: return is_cheap_test(x.obj) && is_cheap_test(x.index)
-	case ^E_Update: return is_cheap_test(x.x)
-	case ^E_Unary: return x.op == .Not && is_cheap_test(x.x)
-	case ^E_Binary: return is_cheap_test(x.l) && is_cheap_test(x.r)
+	#partial switch tag(e) {
+	case .E_Num, .E_Str, .E_Lit: return true
+	case .E_Ident: x := (^E_Ident)(e); return x.ref == nil || x.ref.dyn_count == 0
+	case .E_Paren: x := (^E_Paren)(e); return is_cheap_test(x.x)
+	case .E_Member: x := (^E_Member)(e); return is_cheap_test(x.obj)
+	case .E_Index: x := (^E_Index)(e); return is_cheap_test(x.obj) && is_cheap_test(x.index)
+	case .E_Update: x := (^E_Update)(e); return is_cheap_test(x.x)
+	case .E_Unary: x := (^E_Unary)(e); return x.op == .Not && is_cheap_test(x.x)
+	case .E_Binary: x := (^E_Binary)(e); return is_cheap_test(x.l) && is_cheap_test(x.r)
 	}
 	return false
 }
 
 starts_true :: proc(init: Stmt, test: Expr) -> bool {
-	v, is_var := init.(^S_Var)
-	t, is_binary := test.(^E_Binary)
+	v, is_var := as(init, S_Var)
+	t, is_binary := as(test, E_Binary)
 	if !is_var || !is_binary { return false }
-	id, is_id := t.l.(^E_Ident)
+	id, is_id := as(t.l, E_Ident)
 	if !is_id || id.ref == nil || id.ref.b == nil || id.ref.dyn_count != 0 { return false }
 	r, known := const_number(t.r)
 	if !known { return false }
@@ -439,7 +445,7 @@ open_each :: proc(g: ^Gen, kind: Maybe(Var_Kind), target: Pattern, scope: ^Scope
 	if lexical && k >= .Using {
 		each.disposal = begin_disposal(g, k == .Await_Using)
 		g.disposal = each.disposal.reg
-		b := target.(Expr).(^E_Ident).ref.b
+		b := as(pattern_expr(target), E_Ident).ref.b
 		emit(g, .UsingAdd, g.disposal, each.item, 0, k == .Await_Using ? 1 : 0)
 		init_binding(g, b, each.item)
 		return
@@ -555,9 +561,10 @@ gen_return_stmt :: proc(g: ^Gen, s: ^S_Return) {
 return_value :: proc(g: ^Gen, e: Expr, cleanup: bool) {
 	mark := g.next
 	defer g.next = mark
-	#partial switch x in e {
-	case ^E_Paren: return_value(g, x.x, cleanup); return
-	case ^E_Cond:
+	#partial switch tag(e) {
+	case .E_Paren: x := (^E_Paren)(e); return_value(g, x.x, cleanup); return
+	case .E_Cond:
+		x := (^E_Cond)(e)
 		if cleanup || is_generator_like(g) || const_truth(g, x.test) != .Unknown { break }
 		other := new_label(g)
 		cond_jump(g, x.test, false, other)
@@ -605,7 +612,7 @@ Disposal :: struct { reg: int, awaits: bool, handler: Label, top: int, fin: ^Fin
 open_disposal :: proc(g: ^Gen, body: []Stmt) -> ^Disposal {
 	found, awaits := false, false
 	for s in body {
-		if v, ok := s.(^S_Var); ok && v.kind >= .Using { found = true; awaits ||= v.kind == .Await_Using }
+		if v, ok := as(s, S_Var); ok && v.kind >= .Using { found = true; awaits ||= v.kind == .Await_Using }
 	}
 	return found ? begin_disposal(g, awaits) : nil
 }

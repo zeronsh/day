@@ -6,11 +6,13 @@ frame_at :: proc(g: ^Gen, dst: int) -> int {
 }
 
 gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
-	#partial switch x in e {
-	case ^E_Paren:
-		#partial switch y in strip_parens(e) {
-		case ^E_Member, ^E_Index, ^E_Priv, ^E_Ident: return gen_callee(g, y, f)
-		case ^E_Chain:
+	#partial switch tag(e) {
+	case .E_Paren:
+		x := (^E_Paren)(e)
+		#partial switch node := strip_parens(e); tag(node) {
+		case .E_Member, .E_Index, .E_Priv, .E_Ident: y := node; return gen_callee(g, y, f)
+		case .E_Chain:
+			y := (^E_Chain)(node)
 			saved := g.chain
 			nullish, done := new_label(g), new_label(g)
 			g.chain = nullish
@@ -23,7 +25,8 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 			bind(g, done)
 			return true
 		}
-	case ^E_Ident:
+	case .E_Ident:
+		x := (^E_Ident)(e)
 		if x.ref == nil || x.ref.dyn_count == 0 { break }
 		g.pos = x.pos
 		done := new_label(g)
@@ -41,8 +44,9 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		if x.ref.b == nil || x.ref.b.global { emit_bc(g, .GetGlobal, f, name_k(g, x.name)) } else { load_binding(g, x.ref.b, x.ref.tdz, f) }
 		bind(g, done)
 		return true
-	case ^E_Member:
-		if s, ok := x.obj.(^E_Super); ok {
+	case .E_Member:
+		x := (^E_Member)(e)
+		if s, ok := as(x.obj, E_Super); ok {
 			mark := g.next
 			mov(g, f + THIS_SLOT, super_receiver(g, s))
 			gen_super_get(g, s, x.name, nil, f, x.name_pos)
@@ -55,8 +59,9 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, f, k); return true }
 		get_named(g, f, f + THIS_SLOT, x.name)
 		return true
-	case ^E_Index:
-		if s, ok := x.obj.(^E_Super); ok {
+	case .E_Index:
+		x := (^E_Index)(e)
+		if s, ok := as(x.obj, E_Super); ok {
 			mark := g.next
 			mov(g, f + THIS_SLOT, super_receiver(g, s))
 			gen_super_get(g, s, "", x.index, f, x.pos)
@@ -71,7 +76,8 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		g.pos = x.pos
 		emit(g, .GetElem, f, f + THIS_SLOT, key)
 		return true
-	case ^E_Priv:
+	case .E_Priv:
+		x := (^E_Priv)(e)
 		expr_to(g, x.obj, f + THIS_SLOT)
 		if x.optional { jump_a(g, .JNullish, f + THIS_SLOT, g.chain) }
 		g.pos = x.pos
@@ -83,10 +89,11 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 }
 
 gen_args :: proc(g: ^Gen, args: []Expr) -> (argc: int, spread: bool) {
-	for a in args { if _, ok := a.(^E_Spread); ok { spread = true } }
+	for a in args { if _, ok := as(a, E_Spread); ok { spread = true } }
 	if spread {
-		list := E_Array{elems = args}
-		if len(args) != 0 { list.pos, list.end = span(args[0]) }
+		list := make_node(E_Array, 0, 0)
+		list.elems = args
+		if len(args) != 0 { from, to := span(args[0]); list.pos = from; set_end(&list, to) }
 		gen_array(g, &list, temp(g))
 		return
 	}
@@ -95,8 +102,8 @@ gen_args :: proc(g: ^Gen, args: []Expr) -> (argc: int, spread: bool) {
 }
 
 call_pos :: proc(e: Expr, fallback: Pos) -> Pos {
-	#partial switch x in e {
-	case ^E_Member: return x.name_pos
+	#partial switch tag(e) {
+	case .E_Member: x := (^E_Member)(e); return x.name_pos
 	}
 	return fallback
 }
@@ -106,7 +113,7 @@ gen_call :: proc(g: ^Gen, x: ^E_Call, dst: int) { gen_call_with(g, x, dst, nil) 
 gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	mark := g.next
 	defer g.next = mark
-	if s, ok := x.callee.(^E_Super); ok { gen_super_call(g, x, s, dst); return }
+	if s, ok := as(x.callee, E_Super); ok { gen_super_call(g, x, s, dst); return }
 	f := frame_at(g, dst)
 	with_this := gen_callee(g, x.callee, f)
 	g.next = f + FRAME_SLOTS
@@ -120,7 +127,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	}
 	argc, spread := gen_args(g, x.args)
 	g.pos = call_pos(x.callee, x.pos)
-	if id, ok := strip_parens(x.callee).(^E_Ident); ok && id.name == "eval" && !x.optional {
+	if id, ok := as(strip_parens(x.callee), E_Ident); ok && id.name == "eval" && !x.optional {
 		if env, noted := g.r.notes[x]; noted {
 			scope := eval_scope(g, (^Env)(env))
 			at := emit(g, .CallEval, dst, f, argc, spread ? 1 : 0)

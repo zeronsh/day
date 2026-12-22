@@ -637,7 +637,7 @@ module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
 
 namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
 	if g.module == nil || x.optional { return }
-	id := x.obj.(^E_Ident) or_return
+	id := as(x.obj, E_Ident) or_return
 	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.b == nil || id.ref.b.kind != .Import { return }
 	if at, known := g.member_index[{id.name, x.name}]; known { return at, true }
 	slot := module_member_slot(g.vm, g.module, id.name, x.name) or_return
@@ -722,22 +722,25 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 }
 
 const_number :: proc(e: Expr) -> (v: f64, ok: bool) {
-	#partial switch x in e {
-	case ^E_Num: return x.value, true
-	case ^E_Ident:
-		n := known_literal(x).(^E_Num) or_return
+	#partial switch tag(e) {
+	case .E_Num: x := (^E_Num)(e); return x.value, true
+	case .E_Ident:
+		x := (^E_Ident)(e)
+		n := as(known_literal(x), E_Num) or_return
 		return n.value, true
-	case ^E_Paren: return const_number(x.x)
-	case ^E_Unary:
+	case .E_Paren: x := (^E_Paren)(e); return const_number(x.x)
+	case .E_Unary:
+		x := (^E_Unary)(e)
 		n := const_number(x.x) or_return
 		#partial switch x.op {
 		case .Neg: return -n, true
 		case .Plus: return n, true
 		case .BitNot: return f64(~js_to_int32(n)), true
 		}
-	case ^E_Binary:
+	case .E_Binary:
+		x := (^E_Binary)(e)
 		l, r: f64
-		if _, chained := x.l.(^E_Binary); chained {
+		if _, chained := as(x.l, E_Binary); chained {
 			r = const_number(x.r) or_return
 			l = const_number(x.l) or_return
 		} else {

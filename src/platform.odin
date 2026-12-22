@@ -310,6 +310,8 @@ read_file :: proc(path: string, allocator := context.allocator) -> (text: string
 
 ARENA_CHUNK_MIN :: 8 << 10
 ARENA_CHUNK_MAX :: 1 << 20
+ARENA_MAP_MIN :: 64 << 10
+ARENA_MAP_UNIT :: 16 << 10
 Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used: uintptr }
 Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }
 Arena :: struct { chunk: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator }
@@ -319,10 +321,14 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 	return {arena_proc, a}
 }
 
+@(private = "file") arena_release :: proc(a: ^Arena, c: ^Arena_Chunk) {
+	if c.size >= ARENA_MAP_MIN { pages_unmap(uintptr(c), uint(c.size)) } else { free(c, a.backing) }
+}
+
 arena_destroy :: proc(a: ^Arena) {
 	for c := a.chunk; c != nil; {
 		prev := c.prev
-		free(c, a.backing)
+		arena_release(a, c)
 		c = prev
 	}
 	a^ = {}
@@ -338,7 +344,7 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 	for a.chunk != m.chunk {
 		c := a.chunk
 		a.chunk = c.prev
-		free(c, a.backing)
+		arena_release(a, c)
 		used = a.chunk.used
 	}
 	runtime.mem_zero(rawptr(m.at), int(used - m.at))
@@ -350,9 +356,15 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 	if at + uintptr(size) > a.end || a.chunk == nil {
 		want := a.chunk == nil ? ARENA_CHUNK_MIN : min(int(a.chunk.size) * 2, ARENA_CHUNK_MAX)
 		want = max(want, size + align + size_of(Arena_Chunk))
-		bytes, err := runtime.mem_alloc_bytes(want, 16, a.backing)
-		if err != nil { return nil }
-		c := (^Arena_Chunk)(raw_data(bytes))
+		c: ^Arena_Chunk
+		if want >= ARENA_MAP_MIN {
+			want = (want + ARENA_MAP_UNIT - 1) &~ (ARENA_MAP_UNIT - 1)
+			c = (^Arena_Chunk)(pages_map(uint(want)))
+		} else {
+			bytes, _ := runtime.mem_alloc_bytes(want, 16, a.backing)
+			c = (^Arena_Chunk)(raw_data(bytes))
+		}
+		if c == nil { return nil }
 		c^ = {a.chunk, uintptr(want), 0}
 		if a.chunk != nil { a.chunk.used = a.at }
 		a.chunk = c

@@ -11,22 +11,19 @@ import "core:strings"
 	.Shl = 9, .Shr = 9, .UShr = 9, .Add = 10, .Sub = 10, .Mul = 11, .Div = 11, .Mod = 11, .Exp = PREC_EXP,
 }
 
-@(private) expr_pos :: #force_inline proc "contextless" (e: Expr) -> Pos {
-	raw := e
-	return (^(^Node))(&raw)^.pos
-}
+@(private) expr_pos :: #force_inline proc "contextless" (e: Expr) -> Pos { return e.pos }
 
 @(private) strip_parens :: proc "contextless" (e: Expr) -> Expr {
 	x := e
 	for {
-		paren, ok := x.(^E_Paren)
+		paren, ok := as(x, E_Paren)
 		if !ok { return x }
 		x = paren.x
 	}
 }
 
 @(private) is_arrow :: #force_inline proc "contextless" (e: Expr) -> bool {
-	f, ok := e.(^E_Func)
+	f, ok := as(e, E_Func)
 	return ok && f.fn.kind == .Arrow
 }
 
@@ -84,7 +81,7 @@ import "core:strings"
 		cond.then = p_value(p) or_return
 		p_expect(p, .Colon) or_return
 		cond.else_ = p_value(p, no_in) or_return
-		cond.end = p.prev_end
+		set_end(cond, p.prev_end)
 		p.cover_error = saved
 		return cond, true
 	}
@@ -92,8 +89,8 @@ import "core:strings"
 		a := mk(p, E_Assign, pos)
 		if k == .Assign {
 			a.target = p_to_target(p, left) or_return
-			#partial switch _ in left {
-			case ^E_Array, ^E_Object: p.cover_error = NO_POS
+			#partial switch tag(left) {
+			case .E_Array, .E_Object: p.cover_error = NO_POS
 			}
 		} else {
 			if k >= .LAnd_Assign {
@@ -108,12 +105,12 @@ import "core:strings"
 		p_cover_ok(p) or_return
 		lex_next(p)
 		a.value = p_value(p, no_in) or_return
-		a.end = p.prev_end
+		set_end(a, p.prev_end)
 		p.cover_error = saved
 		return a, true
 	}
-	#partial switch _ in left {
-	case ^E_Array, ^E_Object: p.cover_error = min(p.cover_error, saved)
+	#partial switch tag(left) {
+	case .E_Array, .E_Object: p.cover_error = min(p.cover_error, saved)
 	case:
 		p_cover_ok(p) or_return
 		p.cover_error = saved
@@ -122,24 +119,26 @@ import "core:strings"
 }
 
 @(private) p_simple_target :: proc(p: ^Parser, e: Expr, allow_call := true) -> (out: Pattern, ok: bool) {
-	#partial switch x in strip_parens(e) {
-	case ^E_Ident:
+	#partial switch node := strip_parens(e); tag(node) {
+	case .E_Ident:
+		x := (^E_Ident)(node)
 		if p.strict && (x.name == "eval" || x.name == "arguments") { return nil, p_fail(p, x.pos, "Unexpected eval or arguments in strict mode") }
 		return e, true
-	case ^E_Member, ^E_Index, ^E_Priv: return e, true
-	case ^E_Call: if allow_call && !p.strict { return e, true }
+	case .E_Member, .E_Index, .E_Priv: return e, true
+	case .E_Call: if allow_call && !p.strict { return e, true }
 	}
 	return nil, p_fail(p, expr_pos(e), "Invalid left-hand side in assignment")
 }
 
 @(private) p_to_target :: proc(p: ^Parser, e: Expr, allow_call := true) -> (out: Pattern, ok: bool) {
-	#partial switch x in e {
-	case ^E_Array:
+	#partial switch tag(e) {
+	case .E_Array:
+		x := (^E_Array)(e)
 		arr := mk(p, P_Array, x.pos)
-		arr.end = x.end
+		set_end(arr, node_end(x))
 		count := len(x.elems)
 		if count > 0 {
-			if rest, is_rest := x.elems[count - 1].(^E_Spread); is_rest {
+			if rest, is_rest := as(x.elems[count - 1], E_Spread); is_rest {
 				if rest.comma { return nil, p_fail(p, rest.pos, "Rest element must be last element") }
 				arr.rest = p_to_target(p, rest.x, false) or_return
 				count -= 1
@@ -150,12 +149,13 @@ import "core:strings"
 			if el != nil { arr.elems[i] = p_to_elem(p, el) or_return }
 		}
 		return arr, true
-	case ^E_Object:
+	case .E_Object:
+		x := (^E_Object)(e)
 		obj := mk(p, P_Object, x.pos)
-		obj.end = x.end
+		set_end(obj, node_end(x))
 		count := len(x.props)
 		if count > 0 && x.props[count - 1].kind == .Spread {
-			rest := x.props[count - 1].value.(^E_Spread)
+			rest := as(x.props[count - 1].value, E_Spread)
 			if rest.comma { return nil, p_fail(p, rest.pos, "Rest element must be last element") }
 			obj.rest = p_simple_target(p, rest.x, false) or_return
 			count -= 1
@@ -178,23 +178,27 @@ import "core:strings"
 }
 
 @(private) p_to_elem :: proc(p: ^Parser, e: Expr) -> (el: Pat_Elem, ok: bool) {
-	if a, assigned := e.(^E_Assign); assigned && a.kind == .None { return {a.target, a.value}, true }
+	if a, assigned := as(e, E_Assign); assigned && a.kind == .None { return {a.target, a.value}, true }
 	el.target = p_to_target(p, e, false) or_return
 	return el, true
 }
 
 @(private) p_bind_target :: proc(p: ^Parser, t: Pattern) -> bool {
-	switch x in t {
-	case ^P_Array:
+	#partial switch tag(t) {
+	case .None:
+	case .P_Array:
+		x := (^P_Array)(t)
 		for el in x.elems {
 			if el, present := el.?; present { p_bind_target(p, el.target) or_return }
 		}
 		if x.rest != nil { return p_bind_target(p, x.rest) }
-	case ^P_Object:
+	case .P_Object:
+		x := (^P_Object)(t)
 		for prop in x.props { p_bind_target(p, prop.value.target) or_return }
 		if x.rest != nil { return p_bind_target(p, x.rest) }
-	case Expr:
-		id, ok := x.(^E_Ident)
+	case:
+		x := t
+		id, ok := as(x, E_Ident)
 		if !ok { return p_fail(p, expr_pos(x), "Invalid destructuring binding target") }
 		return p_declare_target(p, id.name, id.pos, .Param)
 	}
@@ -214,7 +218,7 @@ import "core:strings"
 		y.delegate = true
 	}
 	y.x = p_value(p, no_in) or_return
-	y.end = p.prev_end
+	set_end(y, p.prev_end)
 	return y, true
 }
 
@@ -229,7 +233,7 @@ import "core:strings"
 		x := mk(p, E_PrivIn, pos)
 		x.name = name
 		x.obj = p_binary(p, PREC_IN + 1, no_in) or_return
-		x.end = p.prev_end
+		set_end(x, p.prev_end)
 		left = x
 	} else {
 		left = p_unary(p) or_return
@@ -251,7 +255,7 @@ import "core:strings"
 			x.op = Logical_Op(u8(k) - u8(Tok.LAnd))
 			x.l, x.r = left, right
 			for side in ([2]Expr{left, right}) {
-				if l, is_logical := side.(^E_Logical); is_logical && (l.op == .Nullish) != (x.op == .Nullish) {
+				if l, is_logical := as(side, E_Logical); is_logical && (l.op == .Nullish) != (x.op == .Nullish) {
 					return nil, p_fail(p, l.pos, "Cannot mix ?? with || or && without parentheses")
 				}
 			}
@@ -298,10 +302,10 @@ import "core:strings"
 	x := p_unary(p) or_return
 	if op == .Delete {
 		target := strip_parens(x)
-		if chain, is_chain := target.(^E_Chain); is_chain { target = chain.x }
-		#partial switch _ in target {
-		case ^E_Ident: if p.strict { return nil, p_fail(p, pos, "Delete of an unqualified identifier in strict mode") }
-		case ^E_Priv: return nil, p_fail(p, pos, "Private fields can not be deleted")
+		if chain, is_chain := as(target, E_Chain); is_chain { target = chain.x }
+		#partial switch tag(target) {
+		case .E_Ident: if p.strict { return nil, p_fail(p, pos, "Delete of an unqualified identifier in strict mode") }
+		case .E_Priv: return nil, p_fail(p, pos, "Private fields can not be deleted")
 		}
 	}
 	u := mk(p, E_Unary, pos)
@@ -352,7 +356,7 @@ import "core:strings"
 @(private) p_member_name :: proc(p: ^Parser, obj: Expr, pos: Pos, optional: bool) -> (out: Expr, ok: bool) {
 	t := p.tok
 	if t.kind == .Private_Name {
-		if _, is_super := obj.(^E_Super); is_super { return nil, p_unexpected(p) }
+		if _, is_super := as(obj, E_Super); is_super { return nil, p_unexpected(p) }
 		p_use_private(p) or_return
 		m := mk(p, E_Priv, pos)
 		m.obj, m.name, m.optional = obj, t.str, optional
@@ -380,7 +384,7 @@ import "core:strings"
 	args := p_args(p) or_return
 	p_cover_ok(p) or_return
 	p.cover_error = saved
-	if id, is_ident := strip_parens(callee).(^E_Ident); is_ident && id.name == "eval" && !optional { p_note_direct_eval(p) }
+	if id, is_ident := as(strip_parens(callee), E_Ident); is_ident && id.name == "eval" && !optional { p_note_direct_eval(p) }
 	c := mk(p, E_Call, pos)
 	c.callee, c.args, c.optional = callee, args, optional
 	return c, true
@@ -394,7 +398,7 @@ import "core:strings"
 		append_one(&p.exprs, x)
 		if p.tok.kind != .RParen {
 			p_expect(p, .Comma) or_return
-			if s, is_spread := x.(^E_Spread); is_spread { s.comma = true }
+			if s, is_spread := as(x, E_Spread); is_spread { s.comma = true }
 		}
 	}
 	lex_next(p)
@@ -469,7 +473,7 @@ import "core:strings"
 	}
 	t.cooked, t.raw = cooked[:], raw[:]
 	t.exprs = take(p, &p.exprs, mark)
-	t.end = p.prev_end
+	set_end(t, p.prev_end)
 	return t, true
 }
 
@@ -486,7 +490,7 @@ import "core:strings"
 	}
 	id := mk(p, E_Ident, t.pos)
 	id.name = t.str
-	id.end = t.end
+	set_end(id, t.end)
 	lex_next(p)
 	return id, true
 }
@@ -494,7 +498,7 @@ import "core:strings"
 @(private) p_lit :: #force_inline proc(p: ^Parser, kind: Lit_Kind) -> Expr {
 	l := mk(p, E_Lit, p.tok.pos)
 	l.kind = kind
-	l.end = p.tok.end
+	set_end(l, p.tok.end)
 	lex_next(p)
 	return l
 }
@@ -511,18 +515,21 @@ import "core:strings"
 	case .Num:
 		p_check_octal(p) or_return
 		n := mk(p, E_Num, pos)
-		n.value, n.end = p.tok.num, p.tok.end
+		n.value = p.tok.num
+		set_end(n, p.tok.end)
 		lex_next(p)
 		return n, true
 	case .Str:
 		p_check_octal(p) or_return
 		s := mk(p, E_Str, pos)
-		s.value, s.escaped, s.end = p.tok.str, p.tok.escaped, p.tok.end
+		s.value, s.escaped = p.tok.str, p.tok.escaped
+		set_end(s, p.tok.end)
 		lex_next(p)
 		return s, true
 	case .BigInt:
 		b := mk(p, E_BigInt, pos)
-		b.digits, b.end = p.tok.str, p.tok.end
+		b.digits = p.tok.str
+		set_end(b, p.tok.end)
 		lex_next(p)
 		return b, true
 	case .Template: return p_template(p, nil, pos)
@@ -546,7 +553,7 @@ import "core:strings"
 		r := mk(p, E_Regex, pos)
 		r.pattern, r.flags = pattern, flags
 		lex_next(p)
-		r.end = p.prev_end
+		set_end(r, p.prev_end)
 		return r, true
 	case .New: return p_new(p)
 	case .Super:
@@ -585,7 +592,7 @@ import "core:strings"
 		p_eat(p, .Comma)
 	}
 	p_expect(p, .RParen) or_return
-	x.end = p.prev_end
+	set_end(x, p.prev_end)
 	return x, true
 }
 
@@ -605,9 +612,9 @@ import "core:strings"
 	callee_pos := p.tok.pos
 	callee: Expr
 	if p.tok.kind == .New { callee = p_new(p) or_return } else { callee = p_primary(p, false, false) or_return }
-	#partial switch _ in callee {
-	case ^E_Import: return nil, p_fail(p, callee_pos, "Cannot use new with import")
-	case ^E_Super: if p.tok.kind == .LParen { return nil, p_fail(p, callee_pos, "'super' keyword unexpected here") }
+	#partial switch tag(callee) {
+	case .E_Import: return nil, p_fail(p, callee_pos, "Cannot use new with import")
+	case .E_Super: if p.tok.kind == .LParen { return nil, p_fail(p, callee_pos, "'super' keyword unexpected here") }
 	}
 	callee = p_subscripts(p, callee, callee_pos, true) or_return
 	args: []Expr
@@ -635,7 +642,7 @@ import "core:strings"
 		p.fn = own.outer
 	}
 	fn := p_function(p, .Normal, pos, name, name_pos, is_async, is_gen) or_return
-	if name != "" && scope_find(fn.param_scope, name) < 0 { scope_add(fn.param_scope, name, .Fn_Name, name_pos) }
+	if name != "" && scope_find(fn.param_scope, name) < 0 { scope_add(fn.param_scope, name, .Fn_Name, name_pos, pool = &p.decl_pool) }
 	e := mk(p, E_Func, pos)
 	e.fn = fn
 	return e, true
@@ -711,7 +718,7 @@ import "core:strings"
 		paren.x = pop(&p.exprs)
 	} else {
 		seq := mk(p, E_Seq, inner_pos)
-		seq.end = inner_end
+		set_end(seq, inner_end)
 		seq.exprs = take(p, &p.exprs, mark)
 		paren.x = seq
 	}
@@ -753,7 +760,7 @@ import "core:strings"
 	count := 0
 	seen_default := false
 	for item, i in items {
-		if spread, is_spread := item.(^E_Spread); is_spread {
+		if spread, is_spread := as(item, E_Spread); is_spread {
 			if i != len(items) - 1 || spread.comma { return nil, p_fail(p, spread.pos, "Rest parameter must be last formal parameter") }
 			fn.simple_params = false
 			fn.rest = p_to_target(p, spread.x) or_return
@@ -762,7 +769,7 @@ import "core:strings"
 		}
 		el := p_to_elem(p, item) or_return
 		p_bind_target(p, el.target) or_return
-		if _, plain := item.(^E_Ident); !plain { fn.simple_params = false }
+		if _, plain := as(item, E_Ident); !plain { fn.simple_params = false }
 		if el.init != nil { seen_default = true }
 		if !seen_default { fn.length += 1 }
 		params[count] = {el.target, el.init}
@@ -806,7 +813,7 @@ import "core:strings"
 		append_one(&p.exprs, x)
 		if p.tok.kind != .RBracket {
 			p_expect(p, .Comma) or_return
-			if s, is_spread := x.(^E_Spread); is_spread { s.comma = true }
+			if s, is_spread := as(x, E_Spread); is_spread { s.comma = true }
 		}
 	}
 	lex_next(p)
@@ -939,7 +946,8 @@ import "core:strings"
 				case .Await: p.fn.await_pos = h.word.pos + 1
 				}
 				id := mk(p, E_Ident, h.word.pos)
-				id.name, id.end = h.word.str, h.word.end
+				id.name = h.word.str
+				set_end(id, h.word.end)
 				prop.kind = .Shorthand
 				prop.value = id
 				if p.tok.kind == .Assign {
@@ -949,11 +957,11 @@ import "core:strings"
 				}
 			}
 		}
-		prop.end = p.prev_end
+		set_end(&prop, p.prev_end)
 		append_one(&p.props, prop)
 		if p.tok.kind != .RBrace {
 			p_expect(p, .Comma) or_return
-			if prop.kind == .Spread { prop.value.(^E_Spread).comma = true }
+			if prop.kind == .Spread { as(prop.value, E_Spread).comma = true }
 		}
 	}
 	lex_next(p)
@@ -975,7 +983,7 @@ import "core:strings"
 	if p.tok.kind >= FIRST_IDENT || (is_decl && !name_optional) { c.name, name_pos = p_binding_name(p) or_return }
 	block := p_open_block(p, .Class)
 	c.name_scope = p.scope
-	if c.name != "" { scope_add(p.scope, c.name, .Const, name_pos) }
+	if c.name != "" { scope_add(p.scope, c.name, .Const, name_pos, pool = &p.decl_pool) }
 	if p_eat(p, .Extends) {
 		at := p.tok.pos
 		saved := p.cover_error
@@ -1067,7 +1075,7 @@ import "core:strings"
 		}
 		append_one(privates, Private_Decl{h.key.name, m.kind, m.is_static})
 	}
-	m.end = p.prev_end
+	set_end(&m, p.prev_end)
 	append_one(&p.props, m)
 	return true
 }
@@ -1107,7 +1115,7 @@ import "core:strings"
 	e := mk(p, E_Func, m.pos)
 	e.fn = fn
 	m.value = e
-	m.end = p.prev_end
+	set_end(m, p.prev_end)
 	append_one(&p.props, m^)
 	return true
 }

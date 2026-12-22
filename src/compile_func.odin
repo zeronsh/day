@@ -77,9 +77,10 @@ gen_return :: proc(g: ^Gen, e: Expr) {
 		leave_to(g, Exit{is_return = true, target = -1}, v)
 		return
 	}
-	#partial switch x in e {
-	case ^E_Paren: gen_return(g, x.x); return
-	case ^E_Cond:
+	#partial switch tag(e) {
+	case .E_Paren: x := (^E_Paren)(e); gen_return(g, x.x); return
+	case .E_Cond:
+		x := (^E_Cond)(e)
 		if cleanup || const_truth(g, x.test) != .Unknown { break }
 		other := new_label(g)
 		cond_jump(g, x.test, false, other)
@@ -144,7 +145,7 @@ maps_arguments :: proc(g: ^Gen) -> bool {
 	aliased := fn.args_escape || func.has_direct_eval
 	bindings := make([]^Binding, len(func.params))
 	for p, i in func.params {
-		b := env_find(fn.body_env, p.target.(Expr).(^E_Ident).name)
+		b := env_find(fn.body_env, as(pattern_expr(p.target), E_Ident).name)
 		bindings[i] = b
 		if b.reassigned || b.func != nil { aliased = true }
 	}
@@ -158,13 +159,13 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 	env := (^Env)(func.param_scope.user)
 	if func.simple_params {
 		for p, i in func.params {
-			b := env_find(env, p.target.(Expr).(^E_Ident).name)
+			b := env_find(env, as(pattern_expr(p.target), E_Ident).name)
 			if b.func != nil { continue }
 			b.reg = i + 1
 		}
 		if !mapped {
 			for p, i in func.params {
-				b := env_find(env, p.target.(Expr).(^E_Ident).name)
+				b := env_find(env, as(pattern_expr(p.target), E_Ident).name)
 				if b.func == nil && b.boxed && b.reg == i + 1 { emit(g, .NewBox, b.reg, b.reg) }
 			}
 		}
@@ -207,9 +208,9 @@ env_count :: proc(e: ^Env, name: string) -> int {
 }
 
 simple_target :: proc(p: Pattern) -> (^E_Ident, bool) {
-	e, ok := p.(Expr)
+	e, ok := pattern_expr(p)
 	if !ok { return nil, false }
-	id, is_id := e.(^E_Ident)
+	id, is_id := as(e, E_Ident)
 	return id, is_id
 }
 

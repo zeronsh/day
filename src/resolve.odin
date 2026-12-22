@@ -31,8 +31,12 @@ ref_scopes :: #force_inline proc(r: ^Ref) -> []^Binding { return r.dyn[:r.dyn_co
 Binding :: struct {
 	name: string,
 	kind: Bind_Kind,
-	global, captured, boxed, early, self_ref, reassigned, touched, read: bool,
-	needs_undefined, creating, created, header_captured, annexb, exported, uninit_let, in_eval_vars: bool,
+	using flags: bit_field u16 {
+		global: bool | 1, captured: bool | 1, boxed: bool | 1, early: bool | 1,
+		self_ref: bool | 1, reassigned: bool | 1, touched: bool | 1, read: bool | 1,
+		needs_undefined: bool | 1, creating: bool | 1, created: bool | 1, header_captured: bool | 1,
+		annexb: bool | 1, exported: bool | 1, uninit_let: bool | 1, in_eval_vars: bool | 1,
+	},
 	pos: Pos,
 	init_tick, last_assign: i32,
 	reg: int,
@@ -255,7 +259,7 @@ bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 
 fix_module_bindings :: proc(r: ^Resolver, fn: ^Fn) {
 	for s in fn.func.body {
-		x := s.(^S_Export) or_continue
+		x := as(s, S_Export) or_continue
 		for spec in x.specs {
 			if x.has_from { continue }
 			if b := env_find(fn.body_env, spec.local); b != nil { export_binding(b) }
@@ -270,20 +274,23 @@ export_binding :: proc(b: ^Binding) {
 }
 
 for_each_declared :: proc(s: Stmt, e: ^Env, f: proc(b: ^Binding)) {
-	#partial switch d in s {
-	case ^S_Func: f(env_find(e, d.fn.name))
-	case ^S_Class: f(env_find(e, d.class.name))
-	case ^S_Var: for x in d.decls { for_each_target(x.target, e, f) }
+	#partial switch tag(s) {
+	case .S_Func: d := (^S_Func)(s); f(env_find(e, d.fn.name))
+	case .S_Class: d := (^S_Class)(s); f(env_find(e, d.class.name))
+	case .S_Var: d := (^S_Var)(s); for x in d.decls { for_each_target(x.target, e, f) }
 	}
 }
 
 for_each_target :: proc(p: Pattern, e: ^Env, f: proc(b: ^Binding)) {
-	switch t in p {
-	case Expr: if id, ok := t.(^E_Ident); ok { f(env_find(e, id.name)) }
-	case ^P_Array:
+	#partial switch tag(p) {
+	case .None:
+	case: t := p; if id, ok := as(t, E_Ident); ok { f(env_find(e, id.name)) }
+	case .P_Array:
+		t := (^P_Array)(p)
 		for el in t.elems { if v, ok := el.?; ok { for_each_target(v.target, e, f) } }
 		if t.rest != nil { for_each_target(t.rest, e, f) }
-	case ^P_Object:
+	case .P_Object:
+		t := (^P_Object)(p)
 		for pr in t.props { for_each_target(pr.value.target, e, f) }
 		if t.rest != nil { for_each_target(t.rest, e, f) }
 	}
@@ -484,16 +491,17 @@ known_literal :: #force_inline proc(x: ^E_Ident) -> Expr {
 }
 
 literal_of :: proc(e: Expr) -> Expr {
-	#partial switch x in e {
-	case ^E_Num, ^E_Str: return e
-	case ^E_Lit: return x.kind == .This ? nil : e
-	case ^E_Paren: return literal_of(x.x)
-	case ^E_Ident: return known_literal(x)
+	#partial switch tag(e) {
+	case .E_Num, .E_Str: return e
+	case .E_Lit: x := (^E_Lit)(e); return x.kind == .This ? nil : e
+	case .E_Paren: x := (^E_Paren)(e); return literal_of(x.x)
+	case .E_Ident: x := (^E_Ident)(e); return known_literal(x)
 	}
 	n, ok := const_number(e)
 	if !ok { return nil }
-	from, to := span(e)
-	return new_clone(E_Num{pos = from, end = to, value = n})
+	literal := new_clone(make_node(E_Num, span(e)))
+	literal.value = n
+	return literal
 }
 
 walk_function :: proc(r: ^Resolver, fn: ^Fn) {
@@ -517,7 +525,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	if b := env_find(param_env, "arguments"); b != nil && b.kind == .Var && fn_has_arguments(fn) { b.alias = pseudo_binding(r, fn, .Arguments) }
 	if func.simple_params {
 		for p in func.params {
-			id := p.target.(Expr).(^E_Ident)
+			id := as(pattern_expr(p.target), E_Ident)
 			b := env_find(param_env, id.name)
 			if b.func == nil { b.init_tick, b.init_region, b.def_region = r.tick, fn.region, fn.region }
 		}
@@ -616,13 +624,15 @@ conditional_expr :: proc(r: ^Resolver, e: Expr) {
 }
 
 runs_no_code :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case nil, ^E_Func, ^E_Regex, ^E_BigInt: return true
-	case ^E_Paren: return runs_no_code(x.x)
-	case ^E_Array:
+	#partial switch tag(e) {
+	case .None, .E_Func, .E_Regex, .E_BigInt: return true
+	case .E_Paren: x := (^E_Paren)(e); return runs_no_code(x.x)
+	case .E_Array:
+		x := (^E_Array)(e)
 		for el in x.elems { if !runs_no_code(el) { return false } }
 		return true
-	case ^E_Object:
+	case .E_Object:
+		x := (^E_Object)(e)
 		for p in x.props {
 			if p.kind == .Spread || p.key.kind == .Computed || !runs_no_code(p.value) { return false }
 		}
@@ -643,9 +653,10 @@ assigns_plainly :: proc(vm: ^VM, name: string) -> bool {
 }
 
 note_code_ran :: proc(r: ^Resolver, stmt: Stmt) {
-	#partial switch s in stmt {
-	case ^S_Func, ^S_Empty: return
-	case ^S_Var:
+	#partial switch tag(stmt) {
+	case .S_Func, .S_Empty: return
+	case .S_Var:
+		s := (^S_Var)(stmt)
 		if s.kind != .Var { return }
 		plain := true
 		for d in s.decls {
@@ -653,17 +664,18 @@ note_code_ran :: proc(r: ^Resolver, stmt: Stmt) {
 			plain &&= simple && runs_no_code(d.init) && assigns_plainly(r.vm, id.name)
 		}
 		if plain { return }
-	case ^S_Class: if class_runs_no_code(s.class) { return }
-	case ^S_Expr: if runs_no_code(s.x) { return }
+	case .S_Class: s := (^S_Class)(stmt); if class_runs_no_code(s.class) { return }
+	case .S_Expr: s := (^S_Expr)(stmt); if runs_no_code(s.x) { return }
 	}
 	r.code_ran = true
 }
 
 walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 	if !r.code_ran && r.env.scope != nil && r.env.scope.kind == .Script { note_code_ran(r, stmt) }
-	switch s in stmt {
-	case ^S_Expr: walk_expr(r, s.x)
-	case ^S_Var:
+	#partial switch tag(stmt) {
+	case .S_Expr: s := (^S_Expr)(stmt); walk_expr(r, s.x)
+	case .S_Var:
+		s := (^S_Var)(stmt)
 		for d in s.decls {
 			if d.init != nil { walk_expr(r, d.init) }
 			if s.kind == .Var {
@@ -671,7 +683,7 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 				continue
 			}
 			if d.init == nil {
-				id := d.target.(Expr).(^E_Ident)
+				id := as(pattern_expr(d.target), E_Ident)
 				b := env_find(r.env, id.name)
 				b.uninit_let = !b.global
 				id.ref = &b.plain
@@ -687,7 +699,8 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 				if known := literal_of(d.init); known != nil { id.ref.b.literal = new_clone(known) }
 			}
 		}
-	case ^S_Func:
+	case .S_Func:
+		s := (^S_Func)(stmt)
 		if s.annexb_hoist {
 			b := env_find(r.env, s.fn.name)
 			touch(r, b, .Read, s.pos)
@@ -696,15 +709,18 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			r.notes[s] = ref_name(r, s.fn.name, .Write, s.pos)
 			r.env = saved
 		}
-	case ^S_Class:
+	case .S_Class:
+		s := (^S_Class)(stmt)
 		walk_class(r, s.class)
 		if s.class.name != "" { if b := env_find(r.env, s.class.name); b != nil { initialised(r, b) } }
-	case ^S_Block: walk_scoped(r, s.scope, s.body)
-	case ^S_If:
+	case .S_Block: s := (^S_Block)(stmt); walk_scoped(r, s.scope, s.body)
+	case .S_If:
+		s := (^S_If)(stmt)
 		walk_expr(r, s.test)
 		walk_branch(r, s.then)
 		walk_branch(r, s.else_)
-	case ^S_For:
+	case .S_For:
+		s := (^S_For)(stmt)
 		saved, saved_header, saved_update := r.env, r.header_env, r.header_update
 		e: ^Env
 		if s.scope != nil && len(s.scope.decls) != 0 {
@@ -734,22 +750,25 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			}
 		}
 		r.env, r.header_env = saved, saved_header
-	case ^S_ForIn: walk_for_each(r, s, s.kind, s.target, s.init, s.x, s.body, s.scope)
-	case ^S_ForOf: walk_for_each(r, s, s.kind, s.target, nil, s.x, s.body, s.scope)
-	case ^S_While:
+	case .S_ForIn: s := (^S_ForIn)(stmt); walk_for_each(r, s, s.kind, s.target, s.init, s.x, s.body, s.scope)
+	case .S_ForOf: s := (^S_ForOf)(stmt); walk_for_each(r, s, s.kind, s.target, nil, s.x, s.body, s.scope)
+	case .S_While:
+		s := (^S_While)(stmt)
 		l, region := loop_open(r)
 		walk_expr(r, s.test)
 		walk_branch(r, s.body)
 		loop_close(r, l, region, s)
-	case ^S_DoWhile:
+	case .S_DoWhile:
+		s := (^S_DoWhile)(stmt)
 		l, region := loop_open(r)
 		walk_branch(r, s.body)
 		conditional_expr(r, s.test)
 		loop_close(r, l, region, s)
-	case ^S_Return: if s.x != nil { walk_expr(r, s.x) }
-	case ^S_Break, ^S_Continue, ^S_Empty, ^S_Debugger:
-	case ^S_Throw: walk_expr(r, s.x)
-	case ^S_Try:
+	case .S_Return: s := (^S_Return)(stmt); if s.x != nil { walk_expr(r, s.x) }
+	case .S_Break, .S_Continue, .S_Empty, .S_Debugger:
+	case .S_Throw: s := (^S_Throw)(stmt); walk_expr(r, s.x)
+	case .S_Try:
+		s := (^S_Try)(stmt)
 		walk_branch(r, s.block)
 		if s.handler != nil {
 			old := region_push(r)
@@ -764,7 +783,8 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			r.fn.region = old
 		}
 		if s.finalizer != nil { walk_branch(r, s.finalizer) }
-	case ^S_Switch:
+	case .S_Switch:
+		s := (^S_Switch)(stmt)
 		walk_expr(r, s.x)
 		saved := r.env
 		if s.scope != nil && len(s.scope.decls) != 0 {
@@ -779,8 +799,9 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			r.fn.region = old
 		}
 		r.env = saved
-	case ^S_Labeled: walk_branch(r, s.body)
-	case ^S_With:
+	case .S_Labeled: s := (^S_Labeled)(stmt); walk_branch(r, s.body)
+	case .S_With:
+		s := (^S_With)(stmt)
 		walk_expr(r, s.obj)
 		saved := r.env
 		e := push_env(r, .With)
@@ -789,11 +810,12 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 		r.notes[s] = e.obj
 		walk_branch(r, s.body)
 		r.env = saved
-	case ^S_Import:
-	case ^S_Export:
+	case .S_Import:
+	case .S_Export:
+		s := (^S_Export)(stmt)
 		if s.decl != nil {
 			walk_stmt(r, s.decl)
-			if c, ok := s.decl.(^S_Class); ok && c.class.name == "" { module_default(r) }
+			if c, ok := as(s.decl, S_Class); ok && c.class.name == "" { module_default(r) }
 		}
 		if s.default_expr != nil { walk_expr(r, s.default_expr); module_default(r) }
 	}
@@ -833,14 +855,17 @@ walk_for_each :: proc(r: ^Resolver, node: rawptr, kind: Maybe(Var_Kind), target:
 }
 
 declare_pattern :: proc(r: ^Resolver, p: Pattern) {
-	switch t in p {
-	case Expr:
-		id := t.(^E_Ident)
+	#partial switch tag(p) {
+	case .None:
+	case:
+		t := p
+		id := as(t, E_Ident)
 		b := env_find(r.env, id.name)
 		id.ref = &b.plain
 		if b.captured && !b.boxed { b.boxed = true }
 		initialised(r, b)
-	case ^P_Array:
+	case .P_Array:
+		t := (^P_Array)(p)
 		for el in t.elems {
 			if v, ok := el.?; ok {
 				if v.init != nil { conditional_expr(r, v.init) }
@@ -848,7 +873,8 @@ declare_pattern :: proc(r: ^Resolver, p: Pattern) {
 			}
 		}
 		if t.rest != nil { declare_pattern(r, t.rest) }
-	case ^P_Object:
+	case .P_Object:
+		t := (^P_Object)(p)
 		for pr in t.props {
 			if pr.key.kind == .Computed { walk_expr(r, pr.key.expr) }
 			if pr.value.init != nil { conditional_expr(r, pr.value.init) }
@@ -859,11 +885,14 @@ declare_pattern :: proc(r: ^Resolver, p: Pattern) {
 }
 
 assign_pattern :: proc(r: ^Resolver, p: Pattern) {
-	switch t in p {
-	case Expr:
+	#partial switch tag(p) {
+	case .None:
+	case:
+		t := p
 		x := strip_parens(t)
-		if id, ok := x.(^E_Ident); ok { id.ref = ref_name(r, id.name, .Write, id.pos) } else { walk_expr(r, x) }
-	case ^P_Array:
+		if id, ok := as(x, E_Ident); ok { id.ref = ref_name(r, id.name, .Write, id.pos) } else { walk_expr(r, x) }
+	case .P_Array:
+		t := (^P_Array)(p)
 		for el in t.elems {
 			if v, ok := el.?; ok {
 				if v.init != nil { conditional_expr(r, v.init) }
@@ -871,7 +900,8 @@ assign_pattern :: proc(r: ^Resolver, p: Pattern) {
 			}
 		}
 		if t.rest != nil { assign_pattern(r, t.rest) }
-	case ^P_Object:
+	case .P_Object:
+		t := (^P_Object)(p)
 		for pr in t.props {
 			if pr.key.kind == .Computed { walk_expr(r, pr.key.expr) }
 			if pr.value.init != nil { conditional_expr(r, pr.value.init) }
@@ -882,12 +912,12 @@ assign_pattern :: proc(r: ^Resolver, p: Pattern) {
 }
 
 is_arguments :: proc(e: Expr) -> bool {
-	id, ok := e.(^E_Ident)
+	id, ok := as(e, E_Ident)
 	return ok && id.name == "arguments"
 }
 
 walk_arguments_read :: proc(r: ^Resolver, e: Expr) {
-	id := e.(^E_Ident)
+	id := as(e, E_Ident)
 	was := false
 	t := this_fn(r.fn)
 	was = t.args_escape
@@ -900,38 +930,43 @@ walk_exprs :: proc(r: ^Resolver, xs: []Expr) { for x in xs { if x != nil { walk_
 walk_expr :: proc(r: ^Resolver, expr: Expr) {
 	probe: u8
 	if uintptr(&probe) < r.stack_floor { r.too_deep = true; return }
-	switch e in expr {
-	case nil:
-	case ^E_Ident:
+	#partial switch tag(expr) {
+	case .None:
+	case .E_Ident:
+		e := (^E_Ident)(expr)
 		if e.name == "undefined" && ref_name_is_global(r, e.name) { return }
 		e.ref = ref_name(r, e.name, .Read, e.pos)
 		if e.ref != nil && e.ref.b != nil && e.ref.b.kind == .Arguments { e.ref.b.env.fn.args_escape = true }
-	case ^E_Num, ^E_Str, ^E_BigInt, ^E_Regex:
-	case ^E_Template:
+	case .E_Num, .E_Str, .E_BigInt, .E_Regex:
+	case .E_Template:
+		e := (^E_Template)(expr)
 		if e.tag != nil { walk_expr(r, e.tag) }
 		walk_exprs(r, e.exprs)
-	case ^E_Lit: if e.kind == .This { e.tdz = touch_this(r, e.pos) }
-	case ^E_Array: walk_exprs(r, e.elems)
-	case ^E_Object:
+	case .E_Lit: e := (^E_Lit)(expr); if e.kind == .This { e.tdz = touch_this(r, e.pos) }
+	case .E_Array: e := (^E_Array)(expr); walk_exprs(r, e.elems)
+	case .E_Object:
+		e := (^E_Object)(expr)
 		for &p in e.props {
 			if p.key.kind == .Computed { walk_expr(r, p.key.expr) }
 			if p.value != nil { walk_expr(r, p.value) }
 		}
-	case ^E_Func: walk_closure(r, e.fn)
-	case ^E_Class: walk_class(r, e.class)
-	case ^E_Unary: walk_expr(r, e.x)
-	case ^E_Update:
+	case .E_Func: e := (^E_Func)(expr); walk_closure(r, e.fn)
+	case .E_Class: e := (^E_Class)(expr); walk_class(r, e.class)
+	case .E_Unary: e := (^E_Unary)(expr); walk_expr(r, e.x)
+	case .E_Update:
+		e := (^E_Update)(expr)
 		walk_expr(r, e.x)
 		x := strip_parens(e.x)
-		if id, ok := x.(^E_Ident); ok {
+		if id, ok := as(x, E_Ident); ok {
 			if id.ref != nil && id.ref.b != nil { touch(r, id.ref.b, .Write, id.pos) }
 		} else { args_written(r, x) }
-	case ^E_Binary: walk_expr(r, e.l); walk_expr(r, e.r)
-	case ^E_Logical: walk_expr(r, e.l); conditional_expr(r, e.r)
-	case ^E_Assign:
-		if t, ok := e.target.(Expr); ok {
+	case .E_Binary: e := (^E_Binary)(expr); walk_expr(r, e.l); walk_expr(r, e.r)
+	case .E_Logical: e := (^E_Logical)(expr); walk_expr(r, e.l); conditional_expr(r, e.r)
+	case .E_Assign:
+		e := (^E_Assign)(expr)
+		if t, ok := pattern_expr(e.target); ok {
 			x := strip_parens(t)
-			if id, is_id := x.(^E_Ident); is_id {
+			if id, is_id := as(x, E_Ident); is_id {
 				if e.kind != .None { walk_expr(r, x) }
 				if e.kind == .Logical {
 					old := region_push(r)
@@ -952,35 +987,37 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		}
 		walk_expr(r, e.value)
 		assign_pattern(r, e.target)
-	case ^E_Cond: walk_expr(r, e.test); conditional_expr(r, e.then); conditional_expr(r, e.else_)
-	case ^E_Call:
-		if s, ok := e.callee.(^E_Super); ok { walk_super_call(r, e, s); return }
+	case .E_Cond: e := (^E_Cond)(expr); walk_expr(r, e.test); conditional_expr(r, e.then); conditional_expr(r, e.else_)
+	case .E_Call:
+		e := (^E_Call)(expr)
+		if s, ok := as(e.callee, E_Super); ok { walk_super_call(r, e, s); return }
 		walk_expr(r, e.callee)
 		walk_exprs(r, e.args)
-		if id, ok := strip_parens(e.callee).(^E_Ident); ok && id.name == "eval" && !e.optional { capture_everything(r, e) }
-	case ^E_New: walk_expr(r, e.callee); walk_exprs(r, e.args)
-	case ^E_Member: if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
-	case ^E_Index:
+		if id, ok := as(strip_parens(e.callee), E_Ident); ok && id.name == "eval" && !e.optional { capture_everything(r, e) }
+	case .E_New: e := (^E_New)(expr); walk_expr(r, e.callee); walk_exprs(r, e.args)
+	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
+	case .E_Index:
+		e := (^E_Index)(expr)
 		if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
 		walk_expr(r, e.index)
-	case ^E_Priv: walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
-	case ^E_PrivIn: walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
-	case ^E_Chain: walk_expr(r, e.x)
-	case ^E_Seq: walk_exprs(r, e.exprs)
-	case ^E_Spread: walk_expr(r, e.x)
-	case ^E_Yield: walk_expr(r, e.x)
-	case ^E_Await: walk_expr(r, e.x)
-	case ^E_Meta: if e.kind == .New_Target && !r.fn.in_field_init { touch(r, pseudo_binding(r, r.fn, .New_Target), .Read, e.pos) }
-	case ^E_Import: walk_expr(r, e.spec); walk_expr(r, e.options)
-	case ^E_Super: e.tdz = touch_this(r, e.pos)
-	case ^E_Paren: walk_expr(r, e.x)
+	case .E_Priv: e := (^E_Priv)(expr); walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
+	case .E_PrivIn: e := (^E_PrivIn)(expr); walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
+	case .E_Chain: e := (^E_Chain)(expr); walk_expr(r, e.x)
+	case .E_Seq: e := (^E_Seq)(expr); walk_exprs(r, e.exprs)
+	case .E_Spread: e := (^E_Spread)(expr); walk_expr(r, e.x)
+	case .E_Yield: e := (^E_Yield)(expr); walk_expr(r, e.x)
+	case .E_Await: e := (^E_Await)(expr); walk_expr(r, e.x)
+	case .E_Meta: e := (^E_Meta)(expr); if e.kind == .New_Target && !r.fn.in_field_init { touch(r, pseudo_binding(r, r.fn, .New_Target), .Read, e.pos) }
+	case .E_Import: e := (^E_Import)(expr); walk_expr(r, e.spec); walk_expr(r, e.options)
+	case .E_Super: e := (^E_Super)(expr); e.tdz = touch_this(r, e.pos)
+	case .E_Paren: e := (^E_Paren)(expr); walk_expr(r, e.x)
 	}
 }
 
 args_written :: proc(r: ^Resolver, x: Expr) {
-	#partial switch m in x {
-	case ^E_Index: if is_arguments(m.obj) { this_fn(r.fn).args_escape = true }
-	case ^E_Member: if is_arguments(m.obj) { this_fn(r.fn).args_escape = true }
+	#partial switch tag(x) {
+	case .E_Index: m := (^E_Index)(x); if is_arguments(m.obj) { this_fn(r.fn).args_escape = true }
+	case .E_Member: m := (^E_Member)(x); if is_arguments(m.obj) { this_fn(r.fn).args_escape = true }
 	}
 }
 
@@ -1075,11 +1112,11 @@ eval_capture :: proc(r: ^Resolver, b: ^Binding) {
 is_field :: proc(m: ^Property) -> bool { return m.kind == .Field || m.kind == .Accessor_Field }
 
 key_runs_no_code :: proc(e: Expr, class_name: string) -> bool {
-	#partial switch x in e {
-	case ^E_Ident: return x.name != class_name
-	case ^E_Str, ^E_Num: return true
-	case ^E_Member: return key_runs_no_code(x.obj, class_name)
-	case ^E_Paren: return key_runs_no_code(x.x, class_name)
+	#partial switch tag(e) {
+	case .E_Ident: x := (^E_Ident)(e); return x.name != class_name
+	case .E_Str, .E_Num: return true
+	case .E_Member: x := (^E_Member)(e); return key_runs_no_code(x.obj, class_name)
+	case .E_Paren: x := (^E_Paren)(e); return key_runs_no_code(x.x, class_name)
 	}
 	return false
 }
@@ -1154,7 +1191,7 @@ walk_class :: proc(r: ^Resolver, c: ^Class) {
 		}
 		#partial switch m.kind {
 		case .Method, .Get, .Set:
-			walk_closure(r, m.value.(^E_Func).fn)
+			walk_closure(r, as(m.value, E_Func).fn)
 			if m.key.kind == .Private {
 				p := e.privates[m.key.name]
 				initialised(r, m.kind == .Get ? p.getter : m.kind == .Set ? p.setter : p.method)
@@ -1205,7 +1242,7 @@ walk_static_inits :: proc(r: ^Resolver, ci: ^Class_Info) {
 		if !m.is_static && m.kind != .Static_Block { continue }
 		if m.kind == .Static_Block {
 			saved := r.env
-			body := m.value.(^E_Func).fn
+			body := as(m.value, E_Func).fn
 			e := push_env(r, .Scope, body.body_scope)
 			declare_scope(r, e)
 			outer_body := r.fn.body_env

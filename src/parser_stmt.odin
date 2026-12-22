@@ -24,7 +24,7 @@ import "core:strings"
 	b.body = p_statements(p, .RBrace) or_return
 	p_close_block(p, block) or_return
 	lex_next(p)
-	b.end = p.prev_end
+	set_end(b, p.prev_end)
 	return b, true
 }
 
@@ -89,7 +89,7 @@ import "core:strings"
 		s := mk(p, S_Class, pos)
 		s.class = p_class(p, true, false) or_return
 		p_declare(p, s.class.name, .Class, pos) or_return
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .If:
 		lex_next(p)
@@ -97,7 +97,7 @@ import "core:strings"
 		s.test = p_paren_expr(p) or_return
 		s.then = p_statement(p, .If_Branch) or_return
 		if p_eat(p, .Else) { s.else_ = p_statement(p, .If_Branch) or_return }
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .For: return p_for(p)
 	case .While:
@@ -106,7 +106,7 @@ import "core:strings"
 		s := mk(p, S_While, pos)
 		s.test = p_paren_expr(p) or_return
 		s.body = p_loop_body(p) or_return
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .Do:
 		p_mark_loop_labels(p, pos)
@@ -116,7 +116,7 @@ import "core:strings"
 		p_expect(p, .While) or_return
 		s.test = p_paren_expr(p) or_return
 		p_eat(p, .Semi)
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .Return:
 		if !p.fn.can_return { return nil, p_fail(p, pos, "Illegal return statement") }
@@ -124,7 +124,7 @@ import "core:strings"
 		s := mk(p, S_Return, pos)
 		if p.tok.kind != .Semi && p.tok.kind != .RBrace && p.tok.kind != .EOF && !p.tok.nl { s.x = p_expr(p) or_return }
 		p_semi(p) or_return
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .Break:
 		lex_next(p)
@@ -146,7 +146,7 @@ import "core:strings"
 		s := mk(p, S_Throw, pos)
 		s.x = p_expr(p) or_return
 		p_semi(p) or_return
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .Try: return p_try(p)
 	case .Switch: return p_switch(p)
@@ -159,7 +159,7 @@ import "core:strings"
 		s.scope = p.scope
 		s.body = p_statement(p, .Branch) or_return
 		p_close_block(p, block) or_return
-		s.end = p.prev_end
+		set_end(s, p.prev_end)
 		return s, true
 	case .Debugger:
 		lex_next(p)
@@ -189,7 +189,7 @@ import "core:strings"
 	}
 	x := p_expr(p) or_return
 	if p.tok.kind == .Colon {
-		if id, is_ident := x.(^E_Ident); is_ident { return p_labeled(p, id, place) }
+		if id, is_ident := as(x, E_Ident); is_ident { return p_labeled(p, id, place) }
 	}
 	p_semi(p) or_return
 	s := mk(p, S_Expr, pos)
@@ -219,7 +219,7 @@ import "core:strings"
 	s.label = id.name
 	s.body = p_statement(p, in_list(place) || place == .Label_List ? .Label_List : .Label_Branch) or_return
 	resize(&p.labels, mark)
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -275,21 +275,21 @@ import "core:strings"
 		if p_eat(p, .Assign) {
 			d.init = p_value(p, in_for) or_return
 		} else if !(in_for && len(p.declarators) == mark && (p.tok.kind == .In || p_is_word(p, .Of))) {
-			_, plain := d.target.(Expr)
+			_, plain := pattern_expr(d.target)
 			if kind >= .Const || !plain { return nil, p_fail(p, p.tok.pos, plain ? "Missing initializer in const declaration" : "Missing initializer in destructuring declaration") }
 		}
 		append_one(&p.declarators, d)
 		if !p_eat(p, .Comma) { break }
 	}
 	s.decls = take(p, &p.declarators, mark)
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
 @(private) p_var :: proc(p: ^Parser, kind: Var_Kind, pos: Pos) -> (out: Stmt, ok: bool) {
 	s := p_var_list(p, kind, pos, false) or_return
 	p_semi(p) or_return
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -314,12 +314,12 @@ import "core:strings"
 	}
 	s := mk(p, S_Func, pos)
 	s.fn = p_function(p, .Normal, pos, name, name_pos, is_async, is_gen) or_return
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	p_declare_function(p, s, name_pos) or_return
 	if !wrap { return s, true }
 	b.body = make([]Stmt, 1)
 	b.body[0] = s
-	b.end = p.prev_end
+	set_end(b, p.prev_end)
 	return b, p_close_block(p, block)
 }
 
@@ -371,7 +371,7 @@ import "core:strings"
 			if len(v.decls) != 1 { return nil, p_fail(p, head, "Invalid left-hand side in for-loop: must have a single binding") }
 			d := v.decls[0]
 			if d.init != nil {
-				_, plain := d.target.(Expr)
+				_, plain := pattern_expr(d.target)
 				if p.tok.kind != .In || k != .Var || p.strict || !plain { return nil, p_fail(p, head, "for-loop variable declaration may not have an initializer") }
 			}
 			if k >= .Using && p.tok.kind == .In { return nil, p_unexpected(p) }
@@ -386,12 +386,12 @@ import "core:strings"
 		if p.tok.kind == .In || p_is_word(p, .Of) {
 			if p.tok.kind == .Of {
 				if !first.escaped && first.kind == .Let { return nil, p_fail(p, first.pos, "The left-hand side of a for-of loop may not be 'let'") }
-				id, is_ident := left.(^E_Ident)
+				id, is_ident := as(left, E_Ident)
 				if !is_await && is_ident && !first.escaped && id.name == "async" { return nil, p_fail(p, first.pos, "The left-hand side of a for-of loop may not be 'async'") }
 			}
 			target := p_to_target(p, left) or_return
-			#partial switch _ in left {
-			case ^E_Array, ^E_Object:
+			#partial switch tag(left) {
+			case .E_Array, .E_Object:
 			case: p_cover_ok(p) or_return
 			}
 			p.cover_error = saved
@@ -425,7 +425,7 @@ import "core:strings"
 	p_expect(p, .RParen) or_return
 	s.body = p_loop_body(p) or_return
 	if block.scope != nil { p_close_block(p, block) or_return }
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -461,12 +461,12 @@ import "core:strings"
 			p_expect(p, .RParen) or_return
 		}
 		s.handler = p_block(p) or_return
-		_, simple := s.param.(Expr)
+		_, simple := pattern_expr(s.param)
 		p_close_block(p, block, simple) or_return
 	}
 	if p_eat(p, .Finally) { s.finalizer = p_block(p) or_return }
 	if s.handler == nil && s.finalizer == nil { return nil, p_fail(p, p.tok.pos, "Missing catch or finally after try") }
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -504,7 +504,7 @@ import "core:strings"
 	p.fn.breakables -= 1
 	p_close_block(p, block) or_return
 	lex_next(p)
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -593,7 +593,7 @@ import "core:strings"
 		p_expect_word(p, .From) or_return
 	}
 	s.from, s.attrs = p_from(p) or_return
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -605,17 +605,21 @@ import "core:strings"
 }
 
 @(private) p_export_targets :: proc(p: ^Parser, specs: ^[dynamic]Export_Spec, t: Pattern) -> bool {
-	switch x in t {
-	case ^P_Array:
+	#partial switch tag(t) {
+	case .None:
+	case .P_Array:
+		x := (^P_Array)(t)
 		for el in x.elems {
 			if el, present := el.?; present { p_export_targets(p, specs, el.target) or_return }
 		}
 		if x.rest != nil { return p_export_targets(p, specs, x.rest) }
-	case ^P_Object:
+	case .P_Object:
+		x := (^P_Object)(t)
 		for prop in x.props { p_export_targets(p, specs, prop.value.target) or_return }
 		if x.rest != nil { return p_export_targets(p, specs, x.rest) }
-	case Expr:
-		id := x.(^E_Ident)
+	case:
+		x := t
+		id := as(x, E_Ident)
 		return p_add_export(p, specs, {local = id.name, exported = id.name, pos = id.pos})
 	}
 	return true
@@ -677,16 +681,16 @@ import "core:strings"
 		p_add_export(p, &specs, {local = local, exported = "default", pos = at}) or_return
 	case .Var, .Const, .Let, .Class, .Function, .Async:
 		s.decl = p_statement(p, .List) or_return
-		#partial switch d in s.decl {
-		case ^S_Var: for decl in d.decls { p_export_targets(p, &specs, decl.target) or_return }
-		case ^S_Func: p_add_export(p, &specs, {local = d.fn.name, exported = d.fn.name, pos = d.pos}) or_return
-		case ^S_Class: p_add_export(p, &specs, {local = d.class.name, exported = d.class.name, pos = d.pos}) or_return
+		#partial switch tag(s.decl) {
+		case .S_Var: d := (^S_Var)(s.decl); for decl in d.decls { p_export_targets(p, &specs, decl.target) or_return }
+		case .S_Func: d := (^S_Func)(s.decl); p_add_export(p, &specs, {local = d.fn.name, exported = d.fn.name, pos = d.pos}) or_return
+		case .S_Class: d := (^S_Class)(s.decl); p_add_export(p, &specs, {local = d.class.name, exported = d.class.name, pos = d.pos}) or_return
 		case: return nil, p_fail(p, at, "Unexpected token after export")
 		}
 	case: return nil, p_unexpected(p)
 	}
 	s.specs = specs[:]
-	s.end = p.prev_end
+	set_end(s, p.prev_end)
 	return s, true
 }
 
@@ -709,21 +713,21 @@ DEFAULT_EXPORT_NAME :: "*default*"
 		if p.tok.kind != .LParen { name, name_pos = p_binding_name(p) or_return }
 		f := mk(p, S_Func, pos)
 		f.fn = p_function(p, .Normal, pos, name, name_pos, is_async, is_gen) or_return
-		f.end = p.prev_end
+		set_end(f, p.prev_end)
 		s.decl = f
 		if name != "" { return name, p_declare_function(p, f, name_pos) }
-		scope_add(p.scope, DEFAULT_EXPORT_NAME, .Function, pos, f.fn)
+		scope_add(p.scope, DEFAULT_EXPORT_NAME, .Function, pos, f.fn, pool = &p.decl_pool)
 		return DEFAULT_EXPORT_NAME, true
 	}
 	if p.tok.kind == .Class {
 		c := mk(p, S_Class, pos)
 		c.class = p_class(p, true, true) or_return
-		c.end = p.prev_end
+		set_end(c, p.prev_end)
 		s.decl = c
 		local = c.class.name == "" ? DEFAULT_EXPORT_NAME : c.class.name
 		return local, p_declare(p, local, .Class, pos)
 	}
 	s.default_expr = p_value(p) or_return
-	scope_add(p.scope, DEFAULT_EXPORT_NAME, .Let, pos)
+	scope_add(p.scope, DEFAULT_EXPORT_NAME, .Let, pos, pool = &p.decl_pool)
 	return DEFAULT_EXPORT_NAME, p_semi(p)
 }

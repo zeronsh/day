@@ -3,14 +3,18 @@ package day
 Pattern_Mode :: enum u8 { Declare, Assign }
 
 pattern_writes :: proc(p: Pattern, reg: int) -> bool {
-	switch t in p {
-	case Expr:
-		id, ok := strip_parens(t).(^E_Ident)
+	#partial switch tag(p) {
+	case .None:
+	case:
+		t := p
+		id, ok := as(strip_parens(t), E_Ident)
 		return ok && id.ref != nil && id.ref.b != nil && id.ref.b.reg == reg
-	case ^P_Array:
+	case .P_Array:
+		t := (^P_Array)(p)
 		for el in t.elems { if v, ok := el.?; ok && pattern_writes(v.target, reg) { return true } }
 		return t.rest != nil && pattern_writes(t.rest, reg)
-	case ^P_Object:
+	case .P_Object:
+		t := (^P_Object)(p)
 		for pr in t.props { if pattern_writes(pr.value.target, reg) { return true } }
 		return t.rest != nil && pattern_writes(t.rest, reg)
 	}
@@ -21,19 +25,20 @@ gen_pattern :: proc(g: ^Gen, p: Pattern, value: int, mode: Pattern_Mode) {
 	mark := g.next
 	defer g.next = mark
 	v := value
-	if _, simple := p.(Expr); !simple && !is_temp(g, v) && pattern_writes(p, v) {
+	if _, simple := pattern_expr(p); !simple && !is_temp(g, v) && pattern_writes(p, v) {
 		v = temp(g)
 		mov(g, v, value)
 	}
-	switch t in p {
-	case Expr: bind_target(g, t, v, mode)
-	case ^P_Array: gen_array_pattern(g, t, v, mode)
-	case ^P_Object: gen_object_pattern(g, t, v, mode)
+	#partial switch tag(p) {
+	case .None:
+	case: t := p; bind_target(g, t, v, mode)
+	case .P_Array: t := (^P_Array)(p); gen_array_pattern(g, t, v, mode)
+	case .P_Object: t := (^P_Object)(p); gen_object_pattern(g, t, v, mode)
 	}
 }
 
 bind_target :: proc(g: ^Gen, target: Expr, v: int, mode: Pattern_Mode) {
-	if mode == .Declare { init_binding(g, target.(^E_Ident).ref.b, v) } else { store_target(g, target, v) }
+	if mode == .Declare { init_binding(g, as(target, E_Ident).ref.b, v) } else { store_target(g, target, v) }
 }
 
 is_plain_local :: proc(g: ^Gen, b: ^Binding) -> bool {
@@ -41,11 +46,11 @@ is_plain_local :: proc(g: ^Gen, b: ^Binding) -> bool {
 }
 
 direct_target :: proc(g: ^Gen, p: Pattern, init: Expr, mode: Pattern_Mode) -> int {
-	e, simple := p.(Expr)
+	e, simple := pattern_expr(p)
 	if !simple { return NO_REG }
 	b: ^Binding
 	if mode == .Declare {
-		b = e.(^E_Ident).ref.b
+		b = as(e, E_Ident).ref.b
 		if !is_plain_local(g, b) || (b.early && init != nil) { return NO_REG }
 	} else {
 		local, tdz, ok := simple_local(g, e)
@@ -64,7 +69,7 @@ Slot :: struct { direct: int, place: Place, placed: bool, reg: int }
 open_slot :: proc(g: ^Gen, p: Pattern, init: Expr, mode: Pattern_Mode) -> (s: Slot) {
 	s.direct = direct_target(g, p, init, mode)
 	if s.direct != NO_REG { s.reg = s.direct; return }
-	if e, simple := p.(Expr); simple && mode == .Assign {
+	if e, simple := pattern_expr(p); simple && mode == .Assign {
 		s.place = gen_place(g, strip_parens(e), nil)
 		s.placed = true
 	}
@@ -86,12 +91,14 @@ close_slot :: proc(g: ^Gen, s: ^Slot, p: Pattern, init: Expr, mode: Pattern_Mode
 }
 
 pattern_pos :: proc(p: Pattern) -> Pos {
-	switch t in p {
-	case Expr:
+	#partial switch tag(p) {
+	case .None:
+	case:
+		t := p
 		from, _ := span(t)
 		return from
-	case ^P_Array: return t.pos
-	case ^P_Object: return t.pos
+	case .P_Array: t := (^P_Array)(p); return t.pos
+	case .P_Object: t := (^P_Object)(p); return t.pos
 	}
 	return 0
 }
@@ -167,13 +174,13 @@ gen_array_pattern :: proc(g: ^Gen, p: ^P_Array, value: int, mode: Pattern_Mode) 
 LITERAL_PATTERN_LIMIT :: 8
 
 is_literal_pattern :: proc(p: Pattern, e: Expr) -> (targets: ^P_Array, values: ^E_Array, ok: bool) {
-	targets = p.(^P_Array) or_return
-	values = strip_parens(e).(^E_Array) or_return
+	targets = as(p, P_Array) or_return
+	values = as(strip_parens(e), E_Array) or_return
 	if targets.rest != nil || len(targets.elems) == 0 || len(targets.elems) > LITERAL_PATTERN_LIMIT || len(values.elems) > LITERAL_PATTERN_LIMIT { return }
-	for v in values.elems { if v == nil { return } else if _, spread := v.(^E_Spread); spread { return } }
+	for v in values.elems { if v == nil { return } else if _, spread := as(v, E_Spread); spread { return } }
 	for el in targets.elems {
 		t := el.? or_return
-		x := t.target.(Expr) or_return
+		x := pattern_expr(t.target) or_return
 		if t.init != nil || !is_cheap_test(x) { return }
 	}
 	return targets, values, true
@@ -211,7 +218,7 @@ gen_literal_pattern :: proc(g: ^Gen, p: Pattern, e: Expr, mode: Pattern_Mode) ->
 		target := el.?.target
 		src := NO_REG
 		if i < len(regs) { src = regs[i] } else { src = temp(g); load_prim(g, src, UNDEFINED) }
-		bind_target(g, target.(Expr), src, mode)
+		bind_target(g, pattern_expr(target), src, mode)
 		g.next = after
 	}
 	bind(g, done)

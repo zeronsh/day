@@ -119,8 +119,9 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 	defer delete(vars)
 	for d in fn.body_scope.decls { if d.kind == .Var { vars[d.name] = true } }
 	for stmt in fn.body {
-		#partial switch x in stmt {
-		case ^S_Import:
+		#partial switch tag(stmt) {
+		case .S_Import:
+			x := (^S_Import)(stmt)
 			request := add_request(info, x.from, x.attrs, x.pos)
 			for spec in x.specs {
 				local := module_key(vm, spec.local)
@@ -137,12 +138,13 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 				}
 				append_one(&info.imports, Module_Import{request, name, slot, spec.pos})
 			}
-		case ^S_Export:
+		case .S_Export:
+			x := (^S_Export)(stmt)
 			if x.has_from { add_request(info, x.from, x.attrs, x.pos) }
 		}
 	}
 	for stmt in fn.body {
-		x := stmt.(^S_Export) or_continue
+		x := as(stmt, S_Export) or_continue
 		if !x.has_from {
 			for spec in x.specs { add_local(vm, info, spec, spec.local in vars ? UNDEFINED : EMPTY) }
 			continue

@@ -33,14 +33,14 @@ decl :: proc(s: ^day.Scope, name: string) -> ^day.Decl {
 	return i < 0 ? nil : &s.decls[i]
 }
 
-expr :: proc(s: day.Stmt) -> day.Expr { return s.(^day.S_Expr).x }
-func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
+expr :: proc(s: day.Stmt) -> day.Expr { return day.as(s, day.S_Expr).x }
+func :: proc(e: day.Expr) -> ^day.Func { return day.as(e, day.E_Func).fn }
 
 @(test) arrow_parameters_adopt_inner_scopes :: proc(t: ^testing.T) {
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "((a, b = () => { this; eval('') }, {c, d: [e] = []}, ...f) => a)")
-	arrow := func(expr(fn.body[0]).(^day.E_Paren).x)
+	arrow := func(day.as(expr(fn.body[0]), day.E_Paren).x)
 	inner := func(arrow.params[1].init)
 	testing.expect_value(t, len(arrow.params), 3)
 	testing.expect_value(t, arrow.length, 1)
@@ -61,7 +61,7 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "function f() { (() => { arguments; new.target })() } function g() {}")
-	f := fn.body[0].(^day.S_Func).fn
+	f := day.as(fn.body[0], day.S_Func).fn
 	testing.expect(t, f.uses_args && f.uses_new_target && !f.uses_this && !fn.uses_args)
 	testing.expect(t, decl(fn.body_scope, "f").fn == f && decl(fn.body_scope, "g").kind == .Function)
 	testing.expect_value(t, r.fn.inner_count, 2)
@@ -71,13 +71,13 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "{ function a() {} } { function b() {} } let b; { let c; { function c() {} } } function p(q) { { function q() {} } }")
-	block :: proc(s: day.Stmt) -> ^day.S_Block { return s.(^day.S_Block) }
-	testing.expect(t, block(fn.body[0]).body[0].(^day.S_Func).annexb_hoist)
+	block :: proc(s: day.Stmt) -> ^day.S_Block { return day.as(s, day.S_Block) }
+	testing.expect(t, day.as(block(fn.body[0]).body[0], day.S_Func).annexb_hoist)
 	testing.expect(t, decl(fn.body_scope, "a").annexb && decl(fn.body_scope, "a").kind == .Var)
-	testing.expect(t, !block(fn.body[1]).body[0].(^day.S_Func).annexb_hoist)
+	testing.expect(t, !day.as(block(fn.body[1]).body[0], day.S_Func).annexb_hoist)
 	testing.expect(t, decl(fn.body_scope, "c") == nil)
-	p := fn.body[4].(^day.S_Func).fn
-	testing.expect(t, !block(p.body[0]).body[0].(^day.S_Func).annexb_hoist && decl(p.body_scope, "q").kind == .Param)
+	p := day.as(fn.body[4], day.S_Func).fn
+	testing.expect(t, !day.as(block(p.body[0]).body[0], day.S_Func).annexb_hoist && decl(p.body_scope, "q").kind == .Param)
 }
 
 @(test) vars_hoist_through_blocks :: proc(t: ^testing.T) {
@@ -111,7 +111,7 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	rejects(t, "let a,b,c,d,e,f,g,h,i,j,k,a")
 	r2: Parsed
 	defer virtual.arena_destroy(&r2.arena)
-	dup := parse(&r2, "function f(a, b, a) {}").body[0].(^day.S_Func).fn
+	dup := day.as(parse(&r2, "function f(a, b, a) {}").body[0], day.S_Func).fn
 	testing.expect_value(t, day.scope_find(dup.param_scope, "a"), 2)
 }
 
@@ -119,7 +119,7 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "class A extends B { #x = () => this; y = 1; static z = () => 2; static { var v } constructor() { super() } get #g() {} static async *m() {} }")
-	c := fn.body[0].(^day.S_Class).class
+	c := day.as(fn.body[0], day.S_Class).class
 	testing.expect_value(t, len(c.members), 6)
 	testing.expect(t, c.ctor.kind == .Derived_Ctor && c.ctor.uses_this)
 	testing.expect(t, c.field_init.uses_this && !c.static_init.uses_this)
@@ -135,7 +135,7 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "(function f() {}); (function g(g) {}); (function h() { var h })")
-	kind :: proc(s: day.Stmt, name: string) -> day.Decl_Kind { return decl(func(expr(s).(^day.E_Paren).x).param_scope, name).kind }
+	kind :: proc(s: day.Stmt, name: string) -> day.Decl_Kind { return decl(func(day.as(expr(s), day.E_Paren).x).param_scope, name).kind }
 	testing.expect_value(t, kind(fn.body[0], "f"), day.Decl_Kind.Fn_Name)
 	testing.expect_value(t, kind(fn.body[1], "g"), day.Decl_Kind.Param)
 	testing.expect_value(t, kind(fn.body[2], "h"), day.Decl_Kind.Var)
@@ -145,7 +145,7 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	number :: proc(t: ^testing.T, text: string, want: f64, loc := #caller_location) {
 		r: Parsed
 		defer virtual.arena_destroy(&r.arena)
-		testing.expect_value(t, expr(parse(&r, text).body[0]).(^day.E_Num).value, want, loc = loc)
+		testing.expect_value(t, day.as(expr(parse(&r, text).body[0]), day.E_Num).value, want, loc = loc)
 	}
 	number(t, "0x1fffffffffffff8", 0x1fffffffffffff8)
 	number(t, "0x20000000000001", 9007199254740992)
@@ -163,7 +163,7 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	str :: proc(t: ^testing.T, text, want: string, loc := #caller_location) {
 		r: Parsed
 		defer virtual.arena_destroy(&r.arena)
-		testing.expect_value(t, expr(parse(&r, text).body[0]).(^day.E_Str).value, want, loc = loc)
+		testing.expect_value(t, day.as(expr(parse(&r, text).body[0]), day.E_Str).value, want, loc = loc)
 	}
 	str(t, `'\x41\u{1F600}\ud83d\ude00\101\0'`, "A😀😀A\x00")
 	str(t, `'\ud83d'`, "\xed\xa0\xbd")
@@ -172,9 +172,9 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "tag`a\r\n\\u{${1}\\n`; ({0x10n: 1, 0b11n: 2})")
-	tpl := expr(fn.body[0]).(^day.E_Template)
+	tpl := day.as(expr(fn.body[0]), day.E_Template)
 	testing.expect(t, tpl.cooked[0] == nil && tpl.raw[0] == "a\n\\u{" && tpl.cooked[1] == "\n" && tpl.raw[1] == "\\n")
-	testing.expect_value(t, expr(fn.body[1]).(^day.E_Paren).x.(^day.E_Object).props[0].key.name, "16")
+	testing.expect_value(t, day.as(day.as(expr(fn.body[1]), day.E_Paren).x, day.E_Object).props[0].key.name, "16")
 }
 
 @(test) module_exports :: proc(t: ^testing.T) {
@@ -182,9 +182,9 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	defer virtual.arena_destroy(&r.arena)
 	fn := parse(&r, "import d, * as ns from 'm' with {type: 'json'}; export const {a, b: [c]} = d; export default class {} export * from 'x'; await 0", {goal = .Module})
 	testing.expect(t, fn.is_async && fn.is_strict)
-	testing.expect_value(t, fn.body[0].(^day.S_Import).attrs[0][1], "json")
-	testing.expect_value(t, len(fn.body[1].(^day.S_Export).specs), 2)
-	testing.expect(t, decl(fn.body_scope, "*default*").kind == .Class && fn.body[2].(^day.S_Export).is_default)
+	testing.expect_value(t, day.as(fn.body[0], day.S_Import).attrs[0][1], "json")
+	testing.expect_value(t, len(day.as(fn.body[1], day.S_Export).specs), 2)
+	testing.expect(t, decl(fn.body_scope, "*default*").kind == .Class && day.as(fn.body[2], day.S_Export).is_default)
 	accepts(t, "function await() {}")
 	rejects(t, "export {x}", {goal = .Module})
 }

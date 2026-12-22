@@ -1,33 +1,36 @@
 package day
 
 undefined_ident :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Ident: return x.name == "undefined" && x.ref == nil
-	case ^E_Unary: if x.op == .Void { _, ok := const_number(x.x); return ok }
-	case ^E_Lit: return x.kind == .Undefined
-	case ^E_Paren: return undefined_ident(x.x)
+	#partial switch tag(e) {
+	case .E_Ident: x := (^E_Ident)(e); return x.name == "undefined" && x.ref == nil
+	case .E_Unary: x := (^E_Unary)(e); if x.op == .Void { _, ok := const_number(x.x); return ok }
+	case .E_Lit: x := (^E_Lit)(e); return x.kind == .Undefined
+	case .E_Paren: x := (^E_Paren)(e); return undefined_ident(x.x)
 	}
 	return false
 }
 
 const_value :: proc(g: ^Gen, e: Expr) -> (v: Value, ok: bool) {
 	if undefined_ident(e) { return UNDEFINED, true }
-	#partial switch x in e {
-	case ^E_Ident:
+	#partial switch tag(e) {
+	case .E_Ident:
+		x := (^E_Ident)(e)
 		literal := known_literal(x)
 		if literal == nil { return EMPTY, false }
 		return const_value(g, literal)
-	case ^E_Num: return from_f64(x.value), true
-	case ^E_Str: return string_value(g, x.value), true
-	case ^E_Paren: return const_value(g, x.x)
-	case ^E_Lit:
+	case .E_Num: x := (^E_Num)(e); return from_f64(x.value), true
+	case .E_Str: x := (^E_Str)(e); return string_value(g, x.value), true
+	case .E_Paren: x := (^E_Paren)(e); return const_value(g, x.x)
+	case .E_Lit:
+		x := (^E_Lit)(e)
 		#partial switch x.kind {
 		case .Null: return NULL, true
 		case .True: return TRUE, true
 		case .False: return FALSE, true
 		}
 		return EMPTY, false
-	case ^E_Template:
+	case .E_Template:
+		x := (^E_Template)(e)
 		if x.tag == nil && len(x.exprs) == 0 { return string_value(g, x.cooked[0].? or_else ""), true }
 		return EMPTY, false
 	}
@@ -59,24 +62,22 @@ mentioned_in :: proc(b: ^Binding, from, to: Pos) -> bool {
 }
 
 span :: proc(e: Expr) -> (Pos, Pos) {
-	x := e
-	n := (^^Node)(&x)^
-	return n.pos, n.end
+	return e.pos, node_end(e)
 }
 
 ident_reg :: proc(g: ^Gen, e: Expr) -> int {
-	#partial switch x in e {
-	case ^E_Ident: if x.ref != nil && x.ref.dyn_count == 0 { g.pos = x.pos; return binding_reg(g, x.ref.b, x.ref.tdz) }
-	case ^E_Paren: return ident_reg(g, x.x)
-	case ^E_Lit: if x.kind == .This { return binding_reg(g, this_binding(g.r, g.fn), x.tdz) }
+	#partial switch tag(e) {
+	case .E_Ident: x := (^E_Ident)(e); if x.ref != nil && x.ref.dyn_count == 0 { g.pos = x.pos; return binding_reg(g, x.ref.b, x.ref.tdz) }
+	case .E_Paren: x := (^E_Paren)(e); return ident_reg(g, x.x)
+	case .E_Lit: x := (^E_Lit)(e); if x.kind == .This { return binding_reg(g, this_binding(g.r, g.fn), x.tdz) }
 	}
 	return NO_REG
 }
 
 ident_binding :: proc(e: Expr) -> ^Binding {
-	#partial switch x in e {
-	case ^E_Ident: return x.ref == nil ? nil : x.ref.b
-	case ^E_Paren: return ident_binding(x.x)
+	#partial switch tag(e) {
+	case .E_Ident: x := (^E_Ident)(e); return x.ref == nil ? nil : x.ref.b
+	case .E_Paren: x := (^E_Paren)(e); return ident_binding(x.x)
 	}
 	return nil
 }
@@ -114,15 +115,16 @@ expr_void :: proc(g: ^Gen, e: Expr) {
 	if !within_stack(g) { return }
 	mark := g.next
 	defer g.next = mark
-	#partial switch x in e {
-	case ^E_Num, ^E_Str, ^E_BigInt, ^E_Lit, ^E_Func:
-		if l, ok := e.(^E_Lit); ok && l.tdz { expr_any(g, e) }
+	#partial switch tag(e) {
+	case .E_Num, .E_Str, .E_BigInt, .E_Lit, .E_Func:
+		if l, ok := as(e, E_Lit); ok && l.tdz { expr_any(g, e) }
 		return
-	case ^E_Paren: expr_void(g, x.x); return
-	case ^E_Update: gen_update(g, x, NO_REG); return
-	case ^E_Assign: gen_assign(g, x, NO_REG); return
-	case ^E_Seq: for s in x.exprs { expr_void(g, s) }; return
-	case ^E_Logical:
+	case .E_Paren: x := (^E_Paren)(e); expr_void(g, x.x); return
+	case .E_Update: x := (^E_Update)(e); gen_update(g, x, NO_REG); return
+	case .E_Assign: x := (^E_Assign)(e); gen_assign(g, x, NO_REG); return
+	case .E_Seq: x := (^E_Seq)(e); for s in x.exprs { expr_void(g, s) }; return
+	case .E_Logical:
+		x := (^E_Logical)(e)
 		done := new_label(g)
 		if x.op == .Nullish {
 			r := expr_any(g, x.l)
@@ -131,7 +133,8 @@ expr_void :: proc(g: ^Gen, e: Expr) {
 		expr_void(g, x.r)
 		bind(g, done)
 		return
-	case ^E_Cond:
+	case .E_Cond:
+		x := (^E_Cond)(e)
 		other, done := new_label(g), new_label(g)
 		cond_jump(g, x.test, false, other)
 		expr_void(g, x.then)
@@ -140,7 +143,8 @@ expr_void :: proc(g: ^Gen, e: Expr) {
 		expr_void(g, x.else_)
 		bind(g, done)
 		return
-	case ^E_Unary:
+	case .E_Unary:
+		x := (^E_Unary)(e)
 		if x.op == .Not || x.op == .Void { expr_void(g, x.x); return }
 	}
 	if ident_reg(g, e) != NO_REG { return }
@@ -148,10 +152,11 @@ expr_void :: proc(g: ^Gen, e: Expr) {
 }
 
 is_anonymous_fn :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Paren: return is_anonymous_fn(x.x)
-	case ^E_Func: return x.fn.name == ""
-	case ^E_Class:
+	#partial switch tag(e) {
+	case .E_Paren: x := (^E_Paren)(e); return is_anonymous_fn(x.x)
+	case .E_Func: x := (^E_Func)(e); return x.fn.name == ""
+	case .E_Class:
+		x := (^E_Class)(e)
 		if x.class.name != "" { return false }
 		return true
 	}
@@ -159,10 +164,10 @@ is_anonymous_fn :: proc(e: Expr) -> bool {
 }
 
 expr_named :: proc(g: ^Gen, e: Expr, name: string, dst: int) {
-	#partial switch x in e {
-	case ^E_Paren: if is_anonymous_fn(x.x) { expr_named(g, x.x, name, dst); return }
-	case ^E_Func: g.pos = x.pos; gen_closure(g, x.fn, name, dst); return
-	case ^E_Class: if x.class.name == "" { gen_class(g, x.class, dst, name); return }
+	#partial switch tag(e) {
+	case .E_Paren: x := (^E_Paren)(e); if is_anonymous_fn(x.x) { expr_named(g, x.x, name, dst); return }
+	case .E_Func: x := (^E_Func)(e); g.pos = x.pos; gen_closure(g, x.fn, name, dst); return
+	case .E_Class: x := (^E_Class)(e); if x.class.name == "" { gen_class(g, x.class, dst, name); return }
 	}
 	expr_to(g, e, dst)
 }
@@ -174,30 +179,33 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 	from, _ := span(e)
 	g.pos = from
 	if v, ok := const_value(g, e); ok { load_const(g, dst, v); return }
-	switch x in e {
-	case ^E_Ident: load_ref(g, x, dst, false)
-	case ^E_Num, ^E_Str:
-	case ^E_BigInt:
+	#partial switch tag(e) {
+	case .E_Ident: x := (^E_Ident)(e); load_ref(g, x, dst, false)
+	case .E_Num, .E_Str:
+	case .E_BigInt:
+		x := (^E_BigInt)(e)
 		b, ok := big_parse(g.vm, x.digits)
 		if !ok { fail(g, "Invalid BigInt literal"); return }
 		append_one(&g.k, root(g, from_cell(b)))
 		emit_bc(g, .LoadK, dst, len(g.k) - 1)
-	case ^E_Regex:
+	case .E_Regex:
+		x := (^E_Regex)(e)
 		flags, _ := re_parse_flags(x.flags)
 		append_one(&g.k, root(g, from_cell(regexp_literal(g.vm, str_from_utf8(g.vm, x.pattern), flags))))
 		emit(g, .NewRegExp, dst, 0, len(g.k) - 1)
-	case ^E_Template: gen_template(g, x, dst)
-	case ^E_Lit: load_binding(g, this_binding(g.r, g.fn), x.tdz, dst)
-	case ^E_Array: gen_array(g, x, dst)
-	case ^E_Object: gen_object(g, x, dst)
-	case ^E_Func: gen_closure(g, x.fn, "", dst)
-	case ^E_Class: gen_class(g, x.class, dst, "")
-	case ^E_Unary: gen_unary(g, x, dst)
-	case ^E_Update: gen_update(g, x, dst)
-	case ^E_Binary: gen_binary(g, x, dst)
-	case ^E_Logical: gen_logical(g, x, dst)
-	case ^E_Assign: gen_assign(g, x, dst)
-	case ^E_Cond:
+	case .E_Template: x := (^E_Template)(e); gen_template(g, x, dst)
+	case .E_Lit: x := (^E_Lit)(e); load_binding(g, this_binding(g.r, g.fn), x.tdz, dst)
+	case .E_Array: x := (^E_Array)(e); gen_array(g, x, dst)
+	case .E_Object: x := (^E_Object)(e); gen_object(g, x, dst)
+	case .E_Func: x := (^E_Func)(e); gen_closure(g, x.fn, "", dst)
+	case .E_Class: x := (^E_Class)(e); gen_class(g, x.class, dst, "")
+	case .E_Unary: x := (^E_Unary)(e); gen_unary(g, x, dst)
+	case .E_Update: x := (^E_Update)(e); gen_update(g, x, dst)
+	case .E_Binary: x := (^E_Binary)(e); gen_binary(g, x, dst)
+	case .E_Logical: x := (^E_Logical)(e); gen_logical(g, x, dst)
+	case .E_Assign: x := (^E_Assign)(e); gen_assign(g, x, dst)
+	case .E_Cond:
+		x := (^E_Cond)(e)
 		if t := const_truth(g, x.test); t != .Unknown {
 			expr_void(g, x.test)
 			expr_to(g, t == .True ? x.then : x.else_, dst)
@@ -210,36 +218,41 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 		bind(g, other)
 		expr_to(g, x.else_, dst)
 		bind(g, done)
-	case ^E_Call: gen_call(g, x, dst)
-	case ^E_New: gen_new(g, x, dst)
-	case ^E_Member, ^E_Index, ^E_Priv: gen_get(g, e, dst)
-	case ^E_PrivIn:
+	case .E_Call: x := (^E_Call)(e); gen_call(g, x, dst)
+	case .E_New: x := (^E_New)(e); gen_new(g, x, dst)
+	case .E_Member, .E_Index, .E_Priv: gen_get(g, e, dst)
+	case .E_PrivIn:
+		x := (^E_PrivIn)(e)
 		o := expr_into(g, x.obj, dst)
 		key := temp(g)
 		load_binding(g, x.ref.key, false, key)
 		g.pos = x.pos
 		emit(g, .InPriv, dst, key, o)
-	case ^E_Chain: gen_chain(g, x, dst)
-	case ^E_Seq:
+	case .E_Chain: x := (^E_Chain)(e); gen_chain(g, x, dst)
+	case .E_Seq:
+		x := (^E_Seq)(e)
 		for s, i in x.exprs { if i == len(x.exprs) - 1 { expr_to(g, s, dst) } else { expr_void(g, s) } }
-	case ^E_Spread: expr_to(g, x.x, dst)
-	case ^E_Yield: gen_yield(g, x, dst)
-	case ^E_Await:
+	case .E_Spread: x := (^E_Spread)(e); expr_to(g, x.x, dst)
+	case .E_Yield: x := (^E_Yield)(e); gen_yield(g, x, dst)
+	case .E_Await:
+		x := (^E_Await)(e)
 		v := expr_into(g, x.x, dst)
 		g.pos = x.pos
 		emit(g, .Await, dst, v)
-	case ^E_Meta:
+	case .E_Meta:
+		x := (^E_Meta)(e)
 		if x.kind == .Import_Meta { emit(g, .ImportMeta, dst); return }
 		if g.fn.in_field_init { load_prim(g, dst, UNDEFINED); return }
 		load_binding(g, pseudo_binding(g.r, g.fn, .New_Target), false, dst)
-	case ^E_Import:
+	case .E_Import:
+		x := (^E_Import)(e)
 		spec, options := temp(g), temp(g)
 		expr_to(g, x.spec, spec)
 		if x.options != nil { expr_to(g, x.options, options) } else { load_prim(g, options, UNDEFINED) }
 		g.pos = x.pos
 		emit(g, .ImportCall, dst, spec, options)
-	case ^E_Super: fail(g, "'super' keyword unexpected here")
-	case ^E_Paren: expr_to(g, x.x, dst)
+	case .E_Super: fail(g, "'super' keyword unexpected here")
+	case .E_Paren: x := (^E_Paren)(e); expr_to(g, x.x, dst)
 	}
 }
 
@@ -302,7 +315,7 @@ store_target :: proc(g: ^Gen, target: Expr, src: int) {
 	mark := g.next
 	defer g.next = mark
 	t := strip_parens(target)
-	if id, ok := t.(^E_Ident); ok { store_ident(g, id, resolve_dyn(g, id), src); return }
+	if id, ok := as(t, E_Ident); ok { store_ident(g, id, resolve_dyn(g, id), src); return }
 	place := gen_place(g, t, nil)
 	place_set(g, &place, src)
 }
@@ -311,7 +324,7 @@ Place_Kind :: enum u8 { Ident, Named, Element, Element_Imm, Super, Private, Inva
 Place :: struct { kind: Place_Kind, obj, key: int, name: string, ident: ^E_Ident, priv: ^Private_Name, dyn: int, converts_key: bool, pos: Pos }
 
 index_name :: proc(g: ^Gen, e: Expr) -> (name: string, ok: bool) {
-	s := strip_parens(e).(^E_Str) or_return
+	s := as(strip_parens(e), E_Str) or_return
 	return s.value, !key_is_index(key_of(g, s.value))
 }
 
@@ -323,21 +336,24 @@ index_imm :: proc(e: Expr) -> (i: int, ok: bool) {
 
 gen_place :: proc(g: ^Gen, e: Expr, value: Expr) -> (p: Place) {
 	p.dyn, p.obj, p.key = NO_REG, NO_REG, NO_REG
-	#partial switch x in e {
-	case ^E_Ident:
+	#partial switch tag(e) {
+	case .E_Ident:
+		x := (^E_Ident)(e)
 		p.kind, p.ident, p.name, p.pos = .Ident, x, x.name, x.pos
 		p.dyn = resolve_dyn(g, x)
-	case ^E_Member:
+	case .E_Member:
+		x := (^E_Member)(e)
 		p.pos, p.name = x.name_pos, x.name
-		if s, is_super := x.obj.(^E_Super); is_super {
+		if s, is_super := as(x.obj, E_Super); is_super {
 			p.kind, p.obj, p.key = .Super, super_receiver(g, s), temp(g)
 			load_string(g, p.key, x.name)
 			return
 		}
 		p.kind, p.obj = .Named, expr_stable(g, x.obj, NO_REG, value)
-	case ^E_Index:
+	case .E_Index:
+		x := (^E_Index)(e)
 		p.pos = x.pos
-		if s, is_super := x.obj.(^E_Super); is_super {
+		if s, is_super := as(x.obj, E_Super); is_super {
 			p.kind, p.obj = .Super, super_receiver(g, s)
 			p.key = expr_stable(g, x.index, NO_REG, value)
 			return
@@ -346,7 +362,8 @@ gen_place :: proc(g: ^Gen, e: Expr, value: Expr) -> (p: Place) {
 		if name, ok := index_name(g, x.index); ok { p.kind, p.name = .Named, name; return }
 		if i, ok := index_imm(x.index); ok { p.kind, p.key = .Element_Imm, i; return }
 		p.kind, p.key = .Element, expr_stable(g, x.index, NO_REG, value)
-	case ^E_Priv:
+	case .E_Priv:
+		x := (^E_Priv)(e)
 		p.pos, p.kind, p.priv = x.pos, .Private, x.ref
 		p.obj = expr_stable(g, x.obj, NO_REG, value)
 	case:
@@ -478,16 +495,18 @@ set_private :: proc(g: ^Gen, obj: int, p: ^Private_Name, src: int) {
 }
 
 gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
-	#partial switch x in e {
-	case ^E_Member:
-		if s, ok := x.obj.(^E_Super); ok { gen_super_get(g, s, x.name, nil, dst, x.name_pos); return }
+	#partial switch tag(e) {
+	case .E_Member:
+		x := (^E_Member)(e)
+		if s, ok := as(x.obj, E_Super); ok { gen_super_get(g, s, x.name, nil, dst, x.name_pos); return }
 		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, dst, k); return }
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos
 		get_named(g, dst, o, x.name)
-	case ^E_Index:
-		if s, ok := x.obj.(^E_Super); ok { gen_super_get(g, s, "", x.index, dst, x.pos); return }
+	case .E_Index:
+		x := (^E_Index)(e)
+		if s, ok := as(x.obj, E_Super); ok { gen_super_get(g, s, "", x.index, dst, x.pos); return }
 		o := expr_stable(g, x.obj, dst, x.index)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		if name, ok := index_name(g, x.index); ok { g.pos = x.pos; get_named(g, dst, o, name); return }
@@ -495,7 +514,8 @@ gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
 		key := o == dst ? expr_any(g, x.index) : expr_into(g, x.index, dst)
 		g.pos = x.pos
 		emit(g, .GetElem, dst, o, key)
-	case ^E_Priv:
+	case .E_Priv:
+		x := (^E_Priv)(e)
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.pos
@@ -551,7 +571,7 @@ const_operand :: proc(g: ^Gen, op: Binary_Op, r: Expr) -> (form: Op, c: int, ok:
 	}
 	if k, fits := const_k(g, r); fits { return BINARY_RK[op], k, true }
 	if op == .Add {
-		if s, is_str := strip_parens(r).(^E_Str); is_str {
+		if s, is_str := as(strip_parens(r), E_Str); is_str {
 			k := konst(g, string_value(g, s.value))
 			return .AddK, k, k < 65536
 		}
@@ -575,7 +595,7 @@ gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
 	cur := x
 	for {
 		append_one(&spine, cur)
-		next, ok := cur.l.(^E_Binary)
+		next, ok := as(cur.l, E_Binary)
 		if !ok { break }
 		if _, folded := const_number(next); folded { break }
 		cur = next
@@ -621,7 +641,7 @@ gen_unary :: proc(g: ^Gen, x: ^E_Unary, dst: int) {
 	op: Op
 	switch x.op {
 	case .Typeof:
-		if id, ok := strip_parens(x.x).(^E_Ident); ok && ident_reg_silent(g, id) == NO_REG {
+		if id, ok := as(strip_parens(x.x), E_Ident); ok && ident_reg_silent(g, id) == NO_REG {
 			t := scratch(g, dst)
 			load_ref(g, id, t, true)
 			emit(g, .Typeof, dst, t)
@@ -659,17 +679,18 @@ ident_reg_silent :: proc(g: ^Gen, id: ^E_Ident) -> int {
 }
 
 is_branchy :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Logical: return true
-	case ^E_Paren: return is_branchy(x.x)
+	#partial switch tag(e) {
+	case .E_Logical: return true
+	case .E_Paren: x := (^E_Paren)(e); return is_branchy(x.x)
 	}
 	return false
 }
 
 gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 	strict := g.strict ? 1 : 0
-	#partial switch x in strip_parens(e) {
-	case ^E_Ident:
+	#partial switch node := strip_parens(e); tag(node) {
+	case .E_Ident:
+		x := (^E_Ident)(node)
 		done := new_label(g)
 		if x.ref != nil {
 			for o in ref_scopes(x.ref) {
@@ -686,21 +707,24 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 		}
 		if x.ref == nil || x.ref.b == nil || x.ref.b.global { emit_bc(g, .DelGlobal, dst, name_k(g, x.name)) } else { load_prim(g, dst, FALSE) }
 		bind(g, done)
-	case ^E_Member:
-		if s, ok := x.obj.(^E_Super); ok { super_receiver(g, s); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
+	case .E_Member:
+		x := (^E_Member)(node)
+		if s, ok := as(x.obj, E_Super); ok { super_receiver(g, s); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
 		o := expr_into(g, x.obj, dst)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		g.pos = x.name_pos
 		if key_is_index(key_of(g, x.name)) { t := temp(g); load_string(g, t, x.name); emit(g, .DelElem, dst, o, t, strict); return }
 		emit(g, .DelProp, dst, o, name_k(g, x.name), strict)
-	case ^E_Index:
-		if s, ok := x.obj.(^E_Super); ok { super_receiver(g, s); expr_void(g, x.index); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
+	case .E_Index:
+		x := (^E_Index)(node)
+		if s, ok := as(x.obj, E_Super); ok { super_receiver(g, s); expr_void(g, x.index); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
 		o := expr_stable(g, x.obj, dst, x.index)
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		key := expr_any(g, x.index)
 		g.pos = x.pos
 		emit(g, .DelElem, dst, o, key, strict)
-	case ^E_Chain:
+	case .E_Chain:
+		x := (^E_Chain)(node)
 		saved := g.chain
 		nullish, done := new_label(g), new_label(g)
 		g.chain = nullish
@@ -728,7 +752,7 @@ gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
 }
 
 simple_local :: proc(g: ^Gen, e: Expr) -> (b: ^Binding, tdz, ok: bool) {
-	id := strip_parens(e).(^E_Ident) or_return
+	id := as(strip_parens(e), E_Ident) or_return
 	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.b == nil { return }
 	b = id.ref.b
 	if b.global || b.boxed || b.env.fn != g.fn || b.kind == .Const || b.kind == .Fn_Name || b.kind == .Import || in_module_slot(b) { return nil, false, false }
@@ -772,11 +796,11 @@ gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
 }
 
 writes_late :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Num, ^E_Str, ^E_Lit, ^E_Ident, ^E_Member, ^E_Index, ^E_Priv, ^E_Call, ^E_New, ^E_Func, ^E_Update, ^E_Binary, ^E_Await, ^E_BigInt, ^E_Regex, ^E_PrivIn: return true
-	case ^E_Unary: return x.op != .Delete
-	case ^E_Paren: return writes_late(x.x)
-	case ^E_Cond: return writes_late(x.then) && writes_late(x.else_)
+	#partial switch tag(e) {
+	case .E_Num, .E_Str, .E_Lit, .E_Ident, .E_Member, .E_Index, .E_Priv, .E_Call, .E_New, .E_Func, .E_Update, .E_Binary, .E_Await, .E_BigInt, .E_Regex, .E_PrivIn: return true
+	case .E_Unary: x := (^E_Unary)(e); return x.op != .Delete
+	case .E_Paren: x := (^E_Paren)(e); return writes_late(x.x)
+	case .E_Cond: x := (^E_Cond)(e); return writes_late(x.then) && writes_late(x.else_)
 	}
 	return false
 }
@@ -797,9 +821,9 @@ expr_into_local :: proc(g: ^Gen, e: Expr, name: string, b: ^Binding) {
 }
 
 is_inert :: proc(e: Expr) -> bool {
-	#partial switch x in e {
-	case ^E_Num, ^E_Str, ^E_BigInt, ^E_Regex, ^E_Lit, ^E_Ident, ^E_Func: return true
-	case ^E_Paren: return is_inert(x.x)
+	#partial switch tag(e) {
+	case .E_Num, .E_Str, .E_BigInt, .E_Regex, .E_Lit, .E_Ident, .E_Func: return true
+	case .E_Paren: x := (^E_Paren)(e); return is_inert(x.x)
 	}
 	return false
 }
@@ -807,7 +831,7 @@ is_inert :: proc(e: Expr) -> bool {
 gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 	mark := g.next
 	defer g.next = mark
-	target, simple := x.target.(Expr)
+	target, simple := pattern_expr(x.target)
 	if !simple {
 		if dst == NO_REG && gen_literal_pattern(g, x.target, x.value, .Assign) { return }
 		v := dst != NO_REG ? expr_stable_value(g, x.value, dst) : expr_any(g, x.value)
@@ -816,9 +840,9 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		return
 	}
 	t := strip_parens(target)
-	id, is_ident := t.(^E_Ident)
+	id, is_ident := as(t, E_Ident)
 	name := ""
-	if is_ident { if _, wrapped := target.(^E_Paren); !wrapped { name = id.name } }
+	if is_ident { if _, wrapped := as(target, E_Paren); !wrapped { name = id.name } }
 	switch x.kind {
 	case .None:
 		if b, tdz, ok := simple_local(g, t); ok && !tdz {
@@ -888,16 +912,18 @@ expr_stable_value :: proc(g: ^Gen, e: Expr, dst: int) -> int {
 Truth :: enum u8 { Unknown, False, True }
 const_truth :: proc(g: ^Gen, e: Expr) -> Truth {
 	if undefined_ident(e) { return .False }
-	#partial switch x in e {
-	case ^E_Lit:
+	#partial switch tag(e) {
+	case .E_Lit:
+		x := (^E_Lit)(e)
 		#partial switch x.kind {
 		case .Null, .False: return .False
 		case .True: return .True
 		}
-	case ^E_Str: return x.value == "" ? .False : .True
-	case ^E_Ident: if literal := known_literal(x); literal != nil { return const_truth(g, literal) }
-	case ^E_Paren: return const_truth(g, x.x)
-	case ^E_Unary:
+	case .E_Str: x := (^E_Str)(e); return x.value == "" ? .False : .True
+	case .E_Ident: x := (^E_Ident)(e); if literal := known_literal(x); literal != nil { return const_truth(g, literal) }
+	case .E_Paren: x := (^E_Paren)(e); return const_truth(g, x.x)
+	case .E_Unary:
+		x := (^E_Unary)(e)
 		if x.op == .Not {
 			t := const_truth(g, x.x)
 			return t == .Unknown ? .Unknown : t == .True ? .False : .True
@@ -935,11 +961,11 @@ typeof_code :: proc(s: string) -> (Type_Code, bool) {
 
 is_const_expr :: proc(e: Expr) -> bool {
 	if undefined_ident(e) { return true }
-	#partial switch x in e {
-	case ^E_Num, ^E_Str: return true
-	case ^E_Lit: return x.kind != .This
-	case ^E_Ident: return known_literal(x) != nil
-	case ^E_Paren: return is_const_expr(x.x)
+	#partial switch tag(e) {
+	case .E_Num, .E_Str: return true
+	case .E_Lit: x := (^E_Lit)(e); return x.kind != .This
+	case .E_Ident: x := (^E_Ident)(e); return known_literal(x) != nil
+	case .E_Paren: x := (^E_Paren)(e); return is_const_expr(x.x)
 	}
 	_, ok := const_number(e)
 	return ok
@@ -951,12 +977,12 @@ gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 	w := want ? 1 : 0
 	equality := op == .Eq || op == .Ne || op == .SEq || op == .SNe
 	if equality {
-		if u, ok := strip_parens(l).(^E_Unary); ok && u.op == .Typeof {
-			if s, is_str := strip_parens(r).(^E_Str); is_str {
+		if u, ok := as(strip_parens(l), E_Unary); ok && u.op == .Typeof {
+			if s, is_str := as(strip_parens(r), E_Str); is_str {
 				if code, known := typeof_code(s.value); known {
 					same := (op == .Eq || op == .SEq) == want
 					v: int
-					if id, is_id := strip_parens(u.x).(^E_Ident); is_id && ident_reg_silent(g, id) == NO_REG {
+					if id, is_id := as(strip_parens(u.x), E_Ident); is_id && ident_reg_silent(g, id) == NO_REG {
 						v = temp(g)
 						load_ref(g, id, v, true)
 					} else { v = expr_any(g, u.x) }
@@ -1016,13 +1042,15 @@ cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
 		if (t == .True) == want { jump(g, target) }
 		return
 	}
-	#partial switch x in e {
-	case ^E_Paren: cond_jump(g, x.x, want, target); return
-	case ^E_Unary: if x.op == .Not { cond_jump(g, x.x, !want, target); return }
-	case ^E_Seq:
+	#partial switch tag(e) {
+	case .E_Paren: x := (^E_Paren)(e); cond_jump(g, x.x, want, target); return
+	case .E_Unary: x := (^E_Unary)(e); if x.op == .Not { cond_jump(g, x.x, !want, target); return }
+	case .E_Seq:
+		x := (^E_Seq)(e)
 		for s, i in x.exprs { if i == len(x.exprs) - 1 { cond_jump(g, s, want, target) } else { expr_void(g, s) } }
 		return
-	case ^E_Logical:
+	case .E_Logical:
+		x := (^E_Logical)(e)
 		if x.op == .Nullish { break }
 		if (x.op == .Or) == want {
 			cond_jump(g, x.l, want, target)
@@ -1034,9 +1062,11 @@ cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
 			bind(g, skip)
 		}
 		return
-	case ^E_Binary:
+	case .E_Binary:
+		x := (^E_Binary)(e)
 		if x.op >= .Lt && x.op <= .SNe { gen_compare(g, x, want, target); return }
-	case ^E_Chain:
+	case .E_Chain:
+		x := (^E_Chain)(e)
 		saved := g.chain
 		skip := new_label(g)
 		g.chain = want ? skip : target
@@ -1053,7 +1083,8 @@ cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
 
 gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 	if x.tag != nil {
-		call := E_Call{pos = x.pos, end = x.end, callee = x.tag}
+		call := make_node(E_Call, x.pos, node_end(x))
+		call.callee = x.tag
 		gen_call_with(g, &call, dst, x)
 		return
 	}
@@ -1089,10 +1120,10 @@ gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 is_plain_literal :: proc(e: Expr) -> bool {
 	if e == nil { return true }
 	if undefined_ident(e) { return true }
-	#partial switch x in e {
-	case ^E_Num, ^E_Str: return true
-	case ^E_Lit: return x.kind != .This
-	case ^E_Ident: return known_literal(x) != nil
+	#partial switch tag(e) {
+	case .E_Num, .E_Str: return true
+	case .E_Lit: x := (^E_Lit)(e); return x.kind != .This
+	case .E_Ident: x := (^E_Ident)(e); return known_literal(x) != nil
 	}
 	_, ok := const_number(e)
 	return ok
@@ -1114,13 +1145,13 @@ gen_array :: proc(g: ^Gen, x: ^E_Array, dst: int) {
 		return
 	}
 	out := NO_REG
-	if n > ARRAY_CHUNK { out = scratch(g, dst) } else { for e in x.elems { if _, ok := e.(^E_Spread); ok { out = scratch(g, dst); break } } }
+	if n > ARRAY_CHUNK { out = scratch(g, dst) } else { for e in x.elems { if _, ok := as(e, E_Spread); ok { out = scratch(g, dst); break } } }
 	created := false
 	i := 0
 	for i < n || !created {
 		mark := g.next
 		if i < n {
-			if s, ok := x.elems[i].(^E_Spread); ok {
+			if s, ok := as(x.elems[i], E_Spread); ok {
 				if !created { emit(g, .NewArray, out, 0, 0); created = true }
 				v := expr_any(g, s.x)
 				g.pos = s.pos
@@ -1133,7 +1164,7 @@ gen_array :: proc(g: ^Gen, x: ^E_Array, dst: int) {
 		first := g.next
 		count := 0
 		for i < n && count < ARRAY_CHUNK {
-			if _, ok := x.elems[i].(^E_Spread); ok { break }
+			if _, ok := as(x.elems[i], E_Spread); ok { break }
 			t := temp(g)
 			if x.elems[i] == nil { load_prim(g, t, EMPTY) } else { expr_to(g, x.elems[i], t) }
 			i += 1
@@ -1151,7 +1182,7 @@ static_key :: proc(g: ^Gen, k: ^Prop_Name) -> (name: string, ok: bool) {
 	case .Ident, .String: return k.name, true
 	case .Number: return number_name(g, k.num), true
 	case .Computed:
-		if s, is_str := k.expr.(^E_Str); is_str { return s.value, true }
+		if s, is_str := as(k.expr, E_Str); is_str { return s.value, true }
 	case .Private:
 	}
 	return "", false
@@ -1169,7 +1200,7 @@ template_run :: proc(g: ^Gen, props: []Property) -> int {
 		if n == TEMPLATE_LIMIT { break }
 		#partial switch p.kind {
 		case .Init, .Shorthand:
-		case .Method: if needs_home(p.value.(^E_Func).fn) { return n }
+		case .Method: if needs_home(as(p.value, E_Func).fn) { return n }
 		case: return n
 		}
 		if p.key.kind == .Computed { break }
@@ -1232,7 +1263,7 @@ gen_property :: proc(g: ^Gen, p: ^Property, obj: int) {
 	switch p.kind {
 	case .Spread:
 		e := p.value
-		if s, ok := e.(^E_Spread); ok { e = s.x }
+		if s, ok := as(e, E_Spread); ok { e = s.x }
 		emit(g, .CopyProps, obj, expr_any(g, e))
 	case .Init, .Shorthand:
 		name, static := static_key(g, &p.key)
@@ -1253,7 +1284,7 @@ gen_property :: proc(g: ^Gen, p: ^Property, obj: int) {
 	case .Method, .Get, .Set:
 		key, name, static := gen_key(g, &p.key)
 		f := temp(g)
-		gen_closure(g, p.value.(^E_Func).fn, static ? name : "", f)
+		gen_closure(g, as(p.value, E_Func).fn, static ? name : "", f)
 		emit(g, .DefMethod, obj, key, f, 1 | (p.kind == .Get ? 2 : p.kind == .Set ? 4 : 0))
 	case .Field, .Accessor_Field, .Static_Block:
 	}
@@ -1262,8 +1293,8 @@ gen_property :: proc(g: ^Gen, p: ^Property, obj: int) {
 gen_named_by_key :: proc(g: ^Gen, e: Expr, key: int, name: string, static: bool, dst: int) {
 	if static || !is_anonymous_fn(e) { expr_named(g, e, name, dst); return }
 	inner := e
-	for { if p, ok := inner.(^E_Paren); ok { inner = p.x } else { break } }
-	if c, ok := inner.(^E_Class); ok { gen_class(g, c.class, dst, "", key); return }
+	for { if p, ok := as(inner, E_Paren); ok { inner = p.x } else { break } }
+	if c, ok := as(inner, E_Class); ok { gen_class(g, c.class, dst, "", key); return }
 	expr_to(g, e, dst)
 	emit(g, .SetFnName, dst, key)
 }

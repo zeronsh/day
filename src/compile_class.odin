@@ -116,7 +116,7 @@ gen_member :: proc(g: ^Gen, ci: ^Class_Info, m: ^Property, home: int) {
 			set_hidden(g, b, t)
 		}
 	case .Method, .Get, .Set:
-		func := m.value.(^E_Func).fn
+		func := as(m.value, E_Func).fn
 		if m.key.kind == .Private {
 			p := ci.env.privates[m.key.name]
 			b := m.kind == .Get ? p.getter : m.kind == .Set ? p.setter : p.method
@@ -206,7 +206,7 @@ gen_static_inits :: proc(g: ^Gen, ci: ^Class_Info) {
 	gen_brand(g, ci.static_brand, 0)
 	for &m in ci.class.members {
 		if m.kind == .Static_Block {
-			body := m.value.(^E_Func).fn
+			body := as(m.value, E_Func).fn
 			env := (^Env)(body.body_scope.user)
 			mark, top := g.next, g.local_top
 			enter_scope(g, env)
