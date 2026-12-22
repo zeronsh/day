@@ -445,7 +445,11 @@ image_write :: proc(vm: ^VM, code: ^Code, info: ^Module_Info, strip: bit_set[Ima
 	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
 	w := Writer{vm = vm, code = code, info = info, strip = strip, arena = &arena}
-	if !attempt(vm, image_build, &w) { memory_throw(vm); return }
+	if !attempt(vm, image_build, &w) {
+		arena_destroy(&arena)
+		memory_throw(vm)
+		return
+	}
 	heap_ok(vm) or_return
 	if len(w.image) > int(max(i32)) { throw_range(vm, "Too large to save"); return }
 	return copied(vm, w.image[:])
@@ -560,7 +564,10 @@ code_read :: proc(vm: ^VM, code: ^Code) -> (ok: bool) {
 			job := (^Job)(data)
 			context.allocator = arena_allocator(job.arena)
 			job.sound = verify(job.vm, job.code)
-		}, &job) { memory_throw(vm) }
+		}, &job) {
+			arena_destroy(&arena)
+			memory_throw(vm)
+		}
 		if !job.sound { return }
 	}
 	code_starts_at(code, ins)

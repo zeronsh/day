@@ -92,6 +92,7 @@ write_shown :: proc(vm: ^VM, sb: ^strings.Builder, v: Value, plain: bool) -> (ok
 			job.sb = strings.builder_make()
 			inspect_to(job.vm, &job.sb, job.v)
 		}, &job) {
+			arena_destroy(&arena)
 			memory_throw(vm)
 			return false
 		}

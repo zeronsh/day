@@ -220,7 +220,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		caller := frame_code(base)
 		src.module, src.referrer = caller.source.module, source_path(caller.source)
 		job := Job{vm = vm, src = src, scope = s, arena = &tree.arena}
-		ok = compile_attempt(vm, &job, proc(data: rawptr) {
+		ok = compile_attempt(vm, &tree.arena, &job, proc(data: rawptr) {
 			job := (^Job)(data)
 			s := job.scope
 			context.allocator = arena_allocator(job.arena)

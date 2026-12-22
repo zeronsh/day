@@ -276,7 +276,7 @@ compile_lazy :: proc "contextless" (vm: ^VM, code: ^Code) -> bool {
 	job := Job{vm = vm, code = code}
 	if t := &vm.compiler.kept; t.r != nil && t.id == head.tree {
 		t.visits = 0
-		if !compile_attempt(vm, &job, proc(data: rawptr) { job := (^Job)(data); job.err = compile_kept(job.vm, job.code) }) {
+		if !compile_attempt(vm, nil, &job, proc(data: rawptr) { job := (^Job)(data); job.err = compile_kept(job.vm, job.code) }) {
 			tree_drop(vm)
 			return false
 		}
@@ -284,7 +284,7 @@ compile_lazy :: proc "contextless" (vm: ^VM, code: ^Code) -> bool {
 		arena := Arena{vm = vm}
 		defer arena_destroy(&arena)
 		job.arena = &arena
-		compile_attempt(vm, &job, proc(data: rawptr) { job := (^Job)(data); job.err = compile_again(job.vm, job.code, job.arena) }) or_return
+		compile_attempt(vm, &arena, &job, proc(data: rawptr) { job := (^Job)(data); job.err = compile_again(job.vm, job.code, job.arena) }) or_return
 	}
 	if e, bad := job.err.?; bad {
 		compile_failed(vm, "", "", e)

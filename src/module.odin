@@ -86,7 +86,7 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 	defer tree_close(vm, &tree)
 	Job :: struct { vm: ^VM, src: ^Source, arena: ^Arena, info: ^Module_Info, code: ^Code, err: Maybe(Syntax_Error) }
 	job := Job{vm = vm, src = src, arena = &tree.arena}
-	compile_attempt(vm, &job, proc(data: rawptr) {
+	compile_attempt(vm, &tree.arena, &job, proc(data: rawptr) {
 		job := (^Job)(data)
 		context.allocator = arena_allocator(job.arena)
 		fn: ^Func

@@ -99,7 +99,7 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned :
 	if opts.goal != .Script && vm.base != nil { src.referrer = source_path(frame_code(vm.base).source) }
 	Job :: struct { vm: ^VM, src: ^Source, opts: Parse_Options, arena: ^Arena, code: ^Code, err: Maybe(Syntax_Error) }
 	job := Job{vm = vm, src = src, opts = opts, arena = &tree.arena}
-	compile_attempt(vm, &job, proc(data: rawptr) {
+	compile_attempt(vm, &tree.arena, &job, proc(data: rawptr) {
 		job := (^Job)(data)
 		context.allocator = arena_allocator(job.arena)
 		fn, err := parse(job.src, job.opts)
@@ -113,11 +113,15 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned :
 	return job.code, true
 }
 
-compile_attempt :: proc(vm: ^VM, job: rawptr, body: proc(data: rawptr)) -> bool {
+compile_attempt :: proc(vm: ^VM, arena: ^Arena, job: rawptr, body: proc(data: rawptr)) -> bool {
 	active := vm.compiler.active
 	if attempt(vm, body, job) { return true }
 	vm.compiler.active = active
 	compile_abandon(vm)
+	if arena != nil {
+		if arena.tree != nil { arena.tree.r = nil }
+		arena_destroy(arena)
+	}
 	memory_throw(vm)
 	return false
 }

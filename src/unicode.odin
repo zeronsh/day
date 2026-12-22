@@ -172,6 +172,7 @@ str_upper :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 		sets.ignorable, _ = re_binary_property("Case_Ignorable")
 	}, &sets)
 	if !loaded {
+		arena_destroy(&arena)
 		memory_throw(vm)
 		return
 	}
