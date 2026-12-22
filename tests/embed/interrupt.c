@@ -1,4 +1,6 @@
 #include "check.h"
+#include <sched.h>
+#include <stdatomic.h>
 #include <sys/wait.h>
 
 static const char *endless[] = {
@@ -274,6 +276,46 @@ static void digits(void) {
 	day_free(vm);
 }
 
+typedef struct striker { day_vm *vm; atomic_int state; } striker;
+static void *strike(void *data) {
+	striker *s = data;
+	unsigned random = 1;
+	for (int state; (state = atomic_load(&s->state)) != 2;) {
+		if (state != 1) { sched_yield(); continue; }
+		random = random * 1103515245 + 12345;
+		for (volatile unsigned n = random >> 16 & 1023; n; n--) {}
+		atomic_store(&s->state, 0);
+		day_interrupt(s->vm);
+	}
+	return NULL;
+}
+static day_value armed(UNUSED day_vm *vm, const day_arguments *a) {
+	atomic_store(&((striker *)a->data)->state, 1);
+	return day_undefined();
+}
+static void lines(void) {
+	static const char *const source[] = {
+		"{ const o = { get x() { return 1 } }; arm(); for (;;)\n o.x }\narm()\narm()",
+		"{ const o = { set x(v) {} }; arm(); for (;;)\n o.x = 1 }\narm()\narm()",
+	};
+	day_vm *vm = prepared();
+	striker s = {.vm = vm};
+	put_global(vm, "arm", day_function(vm, "arm", 0, armed, &s, NULL));
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, strike, &s) == 0);
+	for (int i = 0; i < 40000 / LOAD; i++) {
+		day_scope scope = day_open_scope(vm);
+		day_value v = eval(vm, source[i % 2]);
+		CHECK(day_typeof(vm, v) == DAY_EXCEPTION);
+		const char *text = day_inspect(vm, day_take_exception(vm), NULL);
+		if (strstr(text, "test.js:3") || strstr(text, "test.js:4")) { fprintf(stderr, "a line that never ran: %s\n", text); _exit(1); }
+		day_close_scope(vm, scope, day_undefined());
+	}
+	atomic_store(&s.state, 2);
+	pthread_join(thread, NULL);
+	day_free(vm);
+}
+
 static void *churn(void *data) {
 	int seed = (int)(size_t)data;
 	for (int i = 0; i < (LOAD > 10 ? 3 : 20); i++) {
@@ -333,6 +375,7 @@ int main(int count, char **arguments) {
 	refused();
 	long_scans();
 	digits();
+	lines();
 	crowd();
 	forked();
 	puts("interrupt ok");
