@@ -86,7 +86,7 @@ gen_class :: proc(g: ^Gen, c: ^Class, dst: int, name: string, name_reg := NO_REG
 		f := alloc_regs(g, FRAME_SLOTS)
 		emit_bc(g, .Closure, f, gen_inner(g, ci.static_fn, "<static_initializer>"))
 		emit(g, .SetHome, f, ctor)
-		mov(g, f + 3, ctor)
+		mov(g, f + THIS_SLOT, ctor)
 		emit(g, .CallThis, f, f, 0)
 	}
 	g.strict = was_strict

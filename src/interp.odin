@@ -71,7 +71,7 @@ op_load_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 }
 
 op_load_callee :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = r[-3]
+	r[ins_a(i)] = r[F_CALLEE]
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
@@ -461,20 +461,20 @@ typeof_jump :: proc($NEGATE: bool) -> Op_Handler {
 }
 
 op_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	ret := ([^]Ins)(uintptr(r[-2]))
+	ret := ([^]Ins)(uintptr(r[F_RET]))
 	v := r[ins_a(i)]
 	site := ret[-1]
-	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+	caller := ([^]Value)(uintptr(r[F_BASE]))
 	caller[ins_a(site)] = v
-	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
+	return #must_tail next(i, ret[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 op_return_undef :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	ret := ([^]Ins)(uintptr(r[-2]))
+	ret := ([^]Ins)(uintptr(r[F_RET]))
 	site := ret[-1]
-	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+	caller := ([^]Value)(uintptr(r[F_BASE]))
 	caller[ins_a(site)] = UNDEFINED
-	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
+	return #must_tail next(i, ret[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 op_throw :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -491,7 +491,7 @@ op_catch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, 
 
 op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_a(i)]
-	if u64(v) & m != 0 || as_cell(v).kind < .Object { r[ins_a(i)] = r[ins_b(i) + 3] }
+	if u64(v) & m != 0 || as_cell(v).kind < .Object { r[ins_a(i)] = r[ins_b(i) + THIS_SLOT] }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 

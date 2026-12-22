@@ -17,7 +17,15 @@ mk_ins_bc :: #force_inline proc "contextless" (op: Op, a: int, bc: int, x: int =
 	return Ins(u64(u8(op)) | u64(u8(x)) << 8 | u64(u16(a)) << 16 | u64(u32(i32(bc))) << 32)
 }
 
-FRAME_SLOTS :: 4
+FRAME_SLOTS :: 5
+THIS_SLOT :: 4
+F_CALLEE :: -4
+F_RET :: -3
+F_BASE :: -2
+F_OWNER :: -5
+F_LINK_PC :: -6
+F_LINK_BASE :: -7
+F_ROOT :: -8
 
 Op :: enum u8 {
 	Nop,
@@ -147,7 +155,8 @@ op_words :: proc "contextless" (op: Op) -> int {
 	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv,
 	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .GetPropGetter,
 	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly, .SetPropSetter: return 2
-	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst, .CallEval: return 1
+	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst,
+	     .Call, .CallThis, .CallSpread, .CallEval, .New, .NewSpread, .SuperCall, .SuperCallSpread: return 1
 	}
 	return 0
 }
@@ -167,6 +176,7 @@ Code :: struct {
 	using cell: Cell,
 	ins:      [^]Ins,
 	k:        [^]Value,
+	entry:    u64,
 	nregs:    u32,
 	nparams:  u16,
 	n_upvals: u16,

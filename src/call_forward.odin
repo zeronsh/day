@@ -29,7 +29,7 @@ forwarded_list :: #force_inline proc "contextless" (vm: ^VM, v: Value, m: u64) -
 @(private = "file")
 forward :: proc($SPREAD: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		site := r[ins_b(i) + 3:]
+		site := r[ins_b(i) + THIS_SLOT:]
 		argc := uintptr(ins_c(i))
 		target := site[0]
 		if u64(target) & m != 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
@@ -45,7 +45,7 @@ forward :: proc($SPREAD: bool) -> Op_Handler {
 		code := fn.code
 		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(vm.stack_limit) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 		callee_k := code.k
-		f := resume_frame(r, i & 0xffff_0000, pc, target, callee_k)
+		f := resume_frame(r, i & 0xffff_0000, pc[1:], target, callee_k)
 		f[0] = this
 		for j: uintptr = 0; intrinsics.expect(j < list.n, true); j += 1 {
 			v := list.args[j]
@@ -60,7 +60,7 @@ forward :: proc($SPREAD: bool) -> Op_Handler {
 
 @(private = "file")
 op_forward_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	site := r[ins_b(i) + 3:]
+	site := r[ins_b(i) + THIS_SLOT:]
 	argc := int(ins_c(i))
 	fn := (^Native_Function)(uintptr(site[0]))
 	if fn.kind != .Native_Function || argc == 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, 0) }
@@ -69,7 +69,7 @@ op_forward_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	v, ok := fn.call(vm, site[1], site[2:], argc - 1)
 	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
 }
 
 forward_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {

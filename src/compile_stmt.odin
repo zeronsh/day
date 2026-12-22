@@ -522,7 +522,7 @@ gen_for_of :: proc(g: ^Gen, s: ^S_ForOf) {
 	if s.is_await {
 		f := alloc_regs(g, FRAME_SLOTS)
 		mov(g, f, it + 1)
-		mov(g, f + 3, it)
+		mov(g, f + THIS_SLOT, it)
 		emit(g, .CallThis, f, f, 0)
 		emit(g, .Await, f, f)
 		emit(g, .Check, f, 0, 0, int(Check_Kind.Iter_Result))

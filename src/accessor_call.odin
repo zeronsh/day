@@ -2,7 +2,7 @@ package day
 
 import "base:intrinsics"
 
-RESUME_SLOTS :: 6
+RESUME_SLOTS :: 7
 
 accessor_at :: #force_inline proc "contextless" (o: ^Object, ic: u64) -> ^Accessor {
 	slot := ic >> 32 == 0 ? at_offset(o, int(i32(u32(ic)))) : (^Value)(uintptr(ic))
@@ -11,12 +11,13 @@ accessor_at :: #force_inline proc "contextless" (o: ^Object, ic: u64) -> ^Access
 
 link_frame :: #force_inline proc "contextless" (r: [^]Value, above: uintptr, site: Ins, pc: [^]Ins, callee: Value, callee_k: [^]Value) -> [^]Value {
 	s := r[above:]
-	s[0] = Value(site | Ins(above + 3) << 32)
-	s[1] = Value(Op.Resume)
-	s[2] = Value(uintptr(pc))
+	s[0] = Value(site)
+	s[1] = Value(uintptr(pc))
+	s[2] = Value(Op.Resume)
 	s[3] = callee
 	s[4] = Value(uintptr(&s[1]))
-	s[5] = Value(uintptr(callee_k))
+	s[5] = Value(uintptr(r))
+	s[6] = Value(uintptr(callee_k))
 	return s[RESUME_SLOTS:]
 }
 
@@ -26,11 +27,11 @@ resume_frame :: #force_inline proc "contextless" (r: [^]Value, result: Ins, pc: 
 
 resolve_return :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins) -> [^]Ins {
 	if uintptr(pc) - uintptr(raw_data(vm.stack)) >= STACK_SLOTS * size_of(Value) { return pc }
-	return ([^]Ins)(uintptr(pc[1]))
+	return ([^]Ins)(uintptr(pc[0]))
 }
 
 op_resume :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	return #must_tail next(i, ([^]Ins)(uintptr(pc[0])), r, d, vm, k, t, m, acc)
+	return #must_tail next(i, ([^]Ins)(uintptr(pc[-2])), r, d, vm, k, t, m, acc)
 }
 
 op_get_prop_getter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

@@ -56,7 +56,7 @@ callback_run :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback) -> (Va
 	if intrinsics.expect(vm.heap.exhausted, false) { return throw_stack_overflow(vm) }
 	if cb.kind != .Script { return callback_run_other(vm, cb) }
 	f := cb.frame
-	f[-3] = cb.fn
+	f[F_CALLEE] = cb.fn
 	f[0] = cb.this
 	for i in cb.argc + 1 ..= cb.nparams { f[i] = UNDEFINED }
 	vm.argc = cb.argc

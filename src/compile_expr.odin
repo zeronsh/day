@@ -459,7 +459,7 @@ get_private :: proc(g: ^Gen, dst, obj: int, p: ^Private_Name) {
 	if p.getter == nil { throw_error(g, .Type, "Private accessor was defined without a getter"); return }
 	f := alloc_regs(g, FRAME_SLOTS)
 	load_binding(g, p.getter, false, f)
-	mov(g, f + 3, obj)
+	mov(g, f + THIS_SLOT, obj)
 	emit(g, .CallThis, dst, f, 0)
 }
 
@@ -472,8 +472,8 @@ set_private :: proc(g: ^Gen, obj: int, p: ^Private_Name, src: int) {
 	if p.setter == nil { throw_error(g, .Type, p.method != nil ? "Private method is not writable" : "Private accessor was defined without a setter"); return }
 	f := alloc_regs(g, FRAME_SLOTS + 1)
 	load_binding(g, p.setter, false, f)
-	mov(g, f + 3, obj)
-	mov(g, f + 4, src)
+	mov(g, f + THIS_SLOT, obj)
+	mov(g, f + FRAME_SLOTS, src)
 	emit(g, .CallThis, f, f, 1)
 }
 

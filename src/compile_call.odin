@@ -14,12 +14,12 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 			saved := g.chain
 			nullish, done := new_label(g), new_label(g)
 			g.chain = nullish
-			if !gen_callee(g, y.x, f) { load_prim(g, f + 3, UNDEFINED) }
+			if !gen_callee(g, y.x, f) { load_prim(g, f + THIS_SLOT, UNDEFINED) }
 			g.chain = saved
 			jump(g, done)
 			bind(g, nullish)
 			load_prim(g, f, UNDEFINED)
-			load_prim(g, f + 3, UNDEFINED)
+			load_prim(g, f + THIS_SLOT, UNDEFINED)
 			bind(g, done)
 			return true
 		}
@@ -30,52 +30,52 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 		k := name_k(g, x.name)
 		for o in ref_scopes(x.ref) {
 			next := new_label(g)
-			load_binding(g, o, false, f + 3)
-			jump_ab(g, .JNoDyn, f + 3, k, next, o.kind == .Eval_Vars ? 1 : 0)
-			emit(g, .GetDyn, f, f + 3, k, g.strict ? 1 : 0)
-			if o.kind == .Eval_Vars { load_prim(g, f + 3, UNDEFINED) }
+			load_binding(g, o, false, f + THIS_SLOT)
+			jump_ab(g, .JNoDyn, f + THIS_SLOT, k, next, o.kind == .Eval_Vars ? 1 : 0)
+			emit(g, .GetDyn, f, f + THIS_SLOT, k, g.strict ? 1 : 0)
+			if o.kind == .Eval_Vars { load_prim(g, f + THIS_SLOT, UNDEFINED) }
 			jump(g, done)
 			bind(g, next)
 		}
-		load_prim(g, f + 3, UNDEFINED)
+		load_prim(g, f + THIS_SLOT, UNDEFINED)
 		if x.ref.b == nil || x.ref.b.global { emit_bc(g, .GetGlobal, f, name_k(g, x.name)) } else { load_binding(g, x.ref.b, x.ref.tdz, f) }
 		bind(g, done)
 		return true
 	case ^E_Member:
 		if s, ok := x.obj.(^E_Super); ok {
 			mark := g.next
-			mov(g, f + 3, super_receiver(g, s))
+			mov(g, f + THIS_SLOT, super_receiver(g, s))
 			gen_super_get(g, s, x.name, nil, f, x.name_pos)
 			g.next = mark
 			return true
 		}
-		expr_to(g, x.obj, f + 3)
-		if x.optional { jump_a(g, .JNullish, f + 3, g.chain) }
+		expr_to(g, x.obj, f + THIS_SLOT)
+		if x.optional { jump_a(g, .JNullish, f + THIS_SLOT, g.chain) }
 		g.pos = x.name_pos
 		if k, ok := namespace_member(g, x); ok { emit_bc(g, .GetMod, f, k); return true }
-		get_named(g, f, f + 3, x.name)
+		get_named(g, f, f + THIS_SLOT, x.name)
 		return true
 	case ^E_Index:
 		if s, ok := x.obj.(^E_Super); ok {
 			mark := g.next
-			mov(g, f + 3, super_receiver(g, s))
+			mov(g, f + THIS_SLOT, super_receiver(g, s))
 			gen_super_get(g, s, "", x.index, f, x.pos)
 			g.next = mark
 			return true
 		}
-		expr_to(g, x.obj, f + 3)
-		if x.optional { jump_a(g, .JNullish, f + 3, g.chain) }
-		if name, ok := index_name(g, x.index); ok { g.pos = x.pos; get_named(g, f, f + 3, name); return true }
-		if i, ok := index_imm(x.index); ok { g.pos = x.pos; emit(g, .GetElemI, f, f + 3, i); return true }
+		expr_to(g, x.obj, f + THIS_SLOT)
+		if x.optional { jump_a(g, .JNullish, f + THIS_SLOT, g.chain) }
+		if name, ok := index_name(g, x.index); ok { g.pos = x.pos; get_named(g, f, f + THIS_SLOT, name); return true }
+		if i, ok := index_imm(x.index); ok { g.pos = x.pos; emit(g, .GetElemI, f, f + THIS_SLOT, i); return true }
 		key := expr_into(g, x.index, f)
 		g.pos = x.pos
-		emit(g, .GetElem, f, f + 3, key)
+		emit(g, .GetElem, f, f + THIS_SLOT, key)
 		return true
 	case ^E_Priv:
-		expr_to(g, x.obj, f + 3)
-		if x.optional { jump_a(g, .JNullish, f + 3, g.chain) }
+		expr_to(g, x.obj, f + THIS_SLOT)
+		if x.optional { jump_a(g, .JNullish, f + THIS_SLOT, g.chain) }
 		g.pos = x.pos
-		get_private(g, f, f + 3, x.ref)
+		get_private(g, f, f + THIS_SLOT, x.ref)
 		return true
 	}
 	expr_to(g, e, f)
@@ -129,7 +129,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 		}
 	}
 	if spread {
-		if !with_this { load_prim(g, f + 3, UNDEFINED) }
+		if !with_this { load_prim(g, f + THIS_SLOT, UNDEFINED) }
 		emit(g, .CallSpread, dst, f)
 		return
 	}
@@ -152,7 +152,7 @@ gen_super_call :: proc(g: ^Gen, x: ^E_Call, s: ^E_Super, dst: int) {
 	if g.func.kind == .Derived_Ctor { emit(g, .LoadCallee, f) } else { load_binding(g, pseudo_binding(g.r, g.fn, .Callee), false, f) }
 	emit(g, .SuperCtor, f, f)
 	argc, spread := gen_args(g, x.args)
-	load_binding(g, pseudo_binding(g.r, g.fn, .New_Target), false, f + 3)
+	load_binding(g, pseudo_binding(g.r, g.fn, .New_Target), false, f + THIS_SLOT)
 	g.pos = x.pos
 	emit(g, spread ? .SuperCallSpread : .SuperCall, f, f, argc)
 	emit(g, .NewResult, f, f)
@@ -190,7 +190,7 @@ call_field_init :: proc(g: ^Gen, this: int) {
 	mark := g.next
 	f := alloc_regs(g, FRAME_SLOTS)
 	load_binding(g, ci.init_b, false, f)
-	mov(g, f + 3, this)
+	mov(g, f + THIS_SLOT, this)
 	emit(g, .CallThis, f, f, 0)
 	g.next = mark
 }
@@ -242,8 +242,8 @@ gen_yield_star :: proc(g: ^Gen, x: ^E_Yield, dst: int) {
 	load_prim(g, received, UNDEFINED)
 	f := alloc_regs(g, FRAME_SLOTS + 1)
 	invoke :: proc(g: ^Gen, f, it, received, result: int) {
-		mov(g, f + 3, it)
-		mov(g, f + 4, received)
+		mov(g, f + THIS_SLOT, it)
+		mov(g, f + FRAME_SLOTS, received)
 		emit(g, .CallThis, result, f, 1)
 	}
 	bind(g, loop)

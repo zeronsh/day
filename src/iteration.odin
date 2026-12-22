@@ -185,10 +185,9 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 RESULT_SHAPES :: 4
 Result_Shape :: struct { shape, value, done: u32 }
 
-ITERATE_FRAME :: 6
-@(rodata) iterate_code := [2]Ins{Ins(u64(Op.Call) | 2 << 16 | (ITERATE_FRAME - 3) << 32), Ins(Op.IterResult)}
+@(rodata) iterate_code := [3]Ins{Ins(u64(Op.Call) | 2 << 16), Ins(Op.Nop), Ins(Op.IterResult)}
 
-is_iterate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) == uintptr(&iterate_code[1]) }
+is_iterate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) == uintptr(&iterate_code[1]) }
 
 iterate_abandon :: proc "contextless" (r: [^]Value, site: Ins) {
 	if ins_x(site) != 0 { r[ins_b(site)] = EMPTY }
@@ -201,11 +200,12 @@ op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	code := fn.code
 	f := r[frame_code(r).nregs + ENTRY_SLOTS:]
 	if .Class_Ctor in fn.flags || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
-	f[-6] = Value(uintptr(r))
-	f[-5] = Value(uintptr(pc))
-	f[-4] = EMPTY
-	f[-3] = s[1]
-	f[-2] = Value(uintptr(&iterate_code[1]))
+	f[F_LINK_BASE] = Value(uintptr(r))
+	f[F_LINK_PC] = Value(uintptr(pc))
+	f[F_OWNER] = EMPTY
+	f[F_CALLEE] = s[1]
+	f[F_RET] = Value(uintptr(&iterate_code[1]))
+	f[F_BASE] = Value(uintptr(&f[F_LINK_BASE]))
 	f[-1] = Value(uintptr(code.k))
 	f[0] = s[0]
 	for j: u64 = 1; j <= u64(code.nparams); j += 1 { f[j] = UNDEFINED }

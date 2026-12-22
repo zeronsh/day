@@ -5,10 +5,10 @@ import "base:intrinsics"
 @(rodata) resume_code := [4]Ins{Ins(Op.Nop), Ins(Op.Nop), Ins(Op.Nop), Ins(Op.Nop)}
 GEN_SLOTS :: ENTRY_SLOTS + 1
 
-is_resumed_inline :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) - uintptr(&resume_code) < size_of(resume_code) }
+is_resumed_inline :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) - uintptr(&resume_code) < size_of(resume_code) }
 
 @(private="file")
-is_delegate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) == uintptr(&resume_code[3]) }
+is_delegate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) == uintptr(&resume_code[3]) }
 
 @(private="file")
 delegate_of :: #force_inline proc "contextless" (vm: ^VM, g: ^Generator) -> ^Generator {
@@ -21,15 +21,15 @@ delegate_of :: #force_inline proc "contextless" (vm: ^VM, g: ^Generator) -> ^Gen
 
 @(private="file")
 release_root :: #force_inline proc "contextless" (r: [^]Value) {
-	if is_delegate_frame(r) { (^Generator)(uintptr(r[-7])).state = .Suspended }
+	if is_delegate_frame(r) { (^Generator)(uintptr(r[F_ROOT])).state = .Suspended }
 }
 
 @(private="file")
 delegating_now :: proc "contextless" (vm: ^VM, g: ^Generator) -> bool {
 	for link := (Frame_Link{vm.base, vm.pc}); link.base != nil; link = caller_frame(vm, link.base) {
 		if !is_resumed_inline(link.base) || !is_delegate_frame(link.base) { continue }
-		leaf := (^Generator)(uintptr(link.base[-4]))
-		for n := (^Generator)(uintptr(link.base[-7])); n != nil && n != leaf; n = delegate_of(vm, n) { if n == g { return true } }
+		leaf := (^Generator)(uintptr(link.base[F_OWNER]))
+		for n := (^Generator)(uintptr(link.base[F_ROOT])); n != nil && n != leaf; n = delegate_of(vm, n) { if n == g { return true } }
 	}
 	return false
 }
@@ -44,7 +44,7 @@ is_running :: proc "contextless" (vm: ^VM, g: ^Generator) -> bool {
 }
 
 frame_owner :: #force_inline proc "contextless" (r: [^]Value) -> ^Generator {
-	return is_entry_frame(r) || is_resumed_inline(r) ? (^Generator)(uintptr(r[-4])) : nil
+	return is_entry_frame(r) || is_resumed_inline(r) ? (^Generator)(uintptr(r[F_OWNER])) : nil
 }
 
 COPY_GROUP :: 4
@@ -168,7 +168,7 @@ generator_method :: proc($K: Gen_Resume) -> Native_Fn {
 @(private="file")
 gen_start :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (res: Value, ok: bool) {
 	async := .Async in frame_code(r).cflags
-	p := get(vm, r[-3], vm.names.prototype) or_return
+	p := get(vm, r[F_CALLEE], vm.names.prototype) or_return
 	proto := is_object(p) ? as_object(p) : vm.protos[async ? .Async_Generator : .Generator]
 	g := gen_new(vm, r, async ? .Async_Generator : .Generator, proto)
 	gen_save(vm, g, r)
@@ -177,11 +177,11 @@ gen_start :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (res: Value
 
 @(private="file")
 return_value :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	ret := ([^]Ins)(uintptr(r[-2]))
+	ret := ([^]Ins)(uintptr(r[F_RET]))
 	site := ret[-1]
-	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+	caller := ([^]Value)(uintptr(r[F_BASE]))
 	caller[ins_a(site)] = Value(i)
-	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
+	return #must_tail next(i, ret[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 @(private="file")
@@ -266,9 +266,9 @@ can_resume_inline :: #force_inline proc "contextless" (vm: ^VM, iter, next: Valu
 place_frame :: #force_inline proc "contextless" (g: ^Generator, f: [^]Value, marker: int) -> (consts: [^]Value) {
 	callee := g.callee
 	consts = callee.code.k
-	f[-4] = from_cell(g)
-	f[-3] = from_cell(callee)
-	f[-2] = Value(uintptr(&resume_code[marker]))
+	f[F_OWNER] = from_cell(g)
+	f[F_CALLEE] = from_cell(callee)
+	f[F_RET] = Value(uintptr(&resume_code[marker]))
 	f[-1] = Value(uintptr(consts))
 	copy_registers(f, gen_regs(g), g.n_regs)
 	return
@@ -276,8 +276,8 @@ place_frame :: #force_inline proc "contextless" (g: ^Generator, f: [^]Value, mar
 
 @(private="file")
 resume_inline :: #force_inline proc "contextless" (g: ^Generator, f, r: [^]Value, pc: [^]Ins, v: Value) -> (start: [^]Ins, consts: [^]Value) {
-	f[-6] = Value(uintptr(r))
-	f[-5] = Value(uintptr(pc))
+	f[F_LINK_BASE] = Value(uintptr(r))
+	f[F_LINK_PC] = Value(uintptr(pc))
 	consts = place_frame(g, f, 1)
 	start = g.pc
 	if g.state == .Suspended { f[ins_a(start[-1])] = v }
@@ -298,7 +298,7 @@ op_gen_iterate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 }
 
 op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	s := r[ins_b(i) + 3:]
+	s := r[ins_b(i) + THIS_SLOT:]
 	argc := ins_c(i)
 	this := s[0]
 	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s) > uintptr(vm.stack_limit) {
@@ -319,7 +319,7 @@ op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 		root = (^Generator)(uintptr(r[ins_b(i)]))
 		f = r[frame_code(r).nregs + GEN_SLOTS:]
 	} else {
-		s := r[ins_b(i) + 3:]
+		s := r[ins_b(i) + THIS_SLOT:]
 		argc := ins_c(i)
 		root = (^Generator)(uintptr(s[0]))
 		f = s[1 + argc + GEN_SLOTS:]
@@ -335,9 +335,9 @@ op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 		leaf = inner
 		if leaf.state == .Start { break }
 	}
-	f[-7] = from_cell(root)
-	f[-6] = Value(uintptr(r))
-	f[-5] = Value(uintptr(pc))
+	f[F_ROOT] = from_cell(root)
+	f[F_LINK_BASE] = Value(uintptr(r))
+	f[F_LINK_PC] = Value(uintptr(pc))
 	start := leaf.pc
 	consts := place_frame(leaf, f, leaf == root ? 1 : 3)
 	if leaf.state == .Suspended {
@@ -360,8 +360,8 @@ op_gen_delegate_running :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^
 
 @(private="file")
 settle_delegate :: proc "contextless" (vm: ^VM, r: [^]Value, v: Value, thrown: bool) {
-	leaf := (^Generator)(uintptr(r[-4]))
-	root := (^Generator)(uintptr(r[-7]))
+	leaf := (^Generator)(uintptr(r[F_OWNER]))
+	root := (^Generator)(uintptr(r[F_ROOT]))
 	leaf.state = .Done
 	leaf.wait = thrown ? .Thrown : .Returned
 	gen_regs(leaf)[0] = v
@@ -385,9 +385,9 @@ settle_delegate :: proc "contextless" (vm: ^VM, r: [^]Value, v: Value, thrown: b
 @(private="file")
 op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	if !is_resumed_inline(r) { return #must_tail op_yield_leave(i, pc, r, d, vm, k, t, m, acc) }
-	g := (^Generator)(uintptr(r[-4]))
-	caller := ([^]Value)(uintptr(r[-6]))
-	back := ([^]Ins)(uintptr(r[-5]))
+	g := (^Generator)(uintptr(r[F_OWNER]))
+	caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
+	back := ([^]Ins)(uintptr(r[F_LINK_PC]))
 	site := back[-1]
 	if is_delegate_frame(r) { return #must_tail op_yield_delegate(i, pc, r, d, vm, k, t, m, acc) }
 	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m, acc) }
@@ -403,16 +403,16 @@ op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, 
 
 @(private="file")
 op_yield_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	g := (^Generator)(uintptr(r[-4]))
-	caller := ([^]Value)(uintptr(r[-6]))
-	back := ([^]Ins)(uintptr(r[-5]))
+	g := (^Generator)(uintptr(r[F_OWNER]))
+	caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
+	back := ([^]Ins)(uintptr(r[F_LINK_PC]))
 	site := back[-1]
 	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m, acc) }
 	if ins_op(site) != .IterNext { return #must_tail op_yield_result(i, pc, r, d, vm, k, t, m, acc) }
 	copy_registers(gen_regs(g), r, g.n_regs)
 	g.pc = pc
 	g.state = .Suspended
-	(^Generator)(uintptr(r[-7])).state = .Suspended
+	(^Generator)(uintptr(r[F_ROOT])).state = .Suspended
 	caller[ins_a(site)] = r[ins_b(i)]
 	offset := ins_x(site) != 0 ? 0 : ins_sc(site)
 	return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
@@ -427,15 +427,15 @@ op_yield_result :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 	o.bf = template.bf
 	o.value = r[ins_b(i)]
 	o.done = FALSE
-	g := (^Generator)(uintptr(r[-4]))
-	caller := ([^]Value)(uintptr(r[-6]))
-	back := ([^]Ins)(uintptr(r[-5]))
+	g := (^Generator)(uintptr(r[F_OWNER]))
+	caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
+	back := ([^]Ins)(uintptr(r[F_LINK_PC]))
 	copy_registers(gen_regs(g), r, g.n_regs)
 	g.pc = pc
 	g.state = .Suspended
 	release_root(r)
 	caller[ins_a(back[-1])] = from_cell(o)
-	return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
+	return #must_tail next(i, back[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 @(private="file")
@@ -451,8 +451,8 @@ op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]In
 	sync(vm, pc, r)
 	v, _ := yield_leave(vm, i, r, k)
 	release_root(r)
-	caller := ([^]Value)(uintptr(r[-6]))
-	back := ([^]Ins)(uintptr(r[-5]))
+	caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
+	back := ([^]Ins)(uintptr(r[F_LINK_PC]))
 	sync(vm, back, caller)
 	offset, ok := deliver_inline(vm, back[-1], caller, v, false, ins_x(i) != 0)
 	if !ok { return #must_tail op_unwind(i, back, caller, d, vm, k, t, m, 0) }
@@ -463,7 +463,7 @@ op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]In
 deliver_inline :: proc "contextless" (vm: ^VM, site: Ins, caller: [^]Value, v: Value, done, raw: bool) -> (offset: int, ok: bool) {
 	if ins_op(site) != .IterNext {
 		caller[ins_a(site)] = raw ? v : iter_result(vm, v, done)
-		return 0, true
+		return 1, true
 	}
 	v, done := v, done
 	destructuring := ins_x(site) != 0
@@ -492,11 +492,11 @@ op_gen_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 			settle_delegate(vm, r, v, false)
 			return #must_tail next(i, vm.pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, 0)
 		}
-		caller := ([^]Value)(uintptr(r[-6]))
-		back := ([^]Ins)(uintptr(r[-5]))
+		caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
+		back := ([^]Ins)(uintptr(r[F_LINK_PC]))
 		sync(vm, back, caller)
-		deliver_inline(vm, back[-1], caller, v, true, false)
-		return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
+		offset, _ := deliver_inline(vm, back[-1], caller, v, true, false)
+		return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
 	}
 	if frame_owner(r) != nil { return v }
 	return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m, 0)
@@ -507,9 +507,9 @@ unwind_inline :: proc "contextless" (vm: ^VM, r: [^]Value) -> bool {
 		settle_delegate(vm, r, take_exception(vm), true)
 		return true
 	}
-	(^Generator)(uintptr(r[-4])).state = .Done
-	site := ([^]Ins)(uintptr(r[-5]))[-1]
-	if ins_op(site) == .IterNext && ins_x(site) != 0 { ([^]Value)(uintptr(r[-6]))[ins_b(site)] = EMPTY }
+	(^Generator)(uintptr(r[F_OWNER])).state = .Done
+	site := ([^]Ins)(uintptr(r[F_LINK_PC]))[-1]
+	if ins_op(site) == .IterNext && ins_x(site) != 0 { ([^]Value)(uintptr(r[F_LINK_BASE]))[ins_b(site)] = EMPTY }
 	return false
 }
 
@@ -519,11 +519,11 @@ unwind_async :: proc "contextless" (vm: ^VM, r: [^]Value) -> bool {
 	reason := take_exception(vm)
 	p := promise_new(vm)
 	promise_reject(vm, p, reason)
-	ret := ([^]Ins)(uintptr(r[-2]))
+	ret := ([^]Ins)(uintptr(r[F_RET]))
 	site := ret[-1]
-	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+	caller := ([^]Value)(uintptr(r[F_BASE]))
 	caller[ins_a(site)] = from_cell(p)
-	vm.pc, vm.base = ret, caller
+	vm.pc, vm.base = ret[1:], caller
 	return true
 }
 

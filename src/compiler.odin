@@ -359,7 +359,7 @@ close_async_iterator :: proc(g: ^Gen, reg: int, swallow: bool) {
 	f := alloc_regs(g, FRAME_SLOTS)
 	get_named(g, f, reg, "return")
 	jump_a(g, .JNullish, f, done)
-	mov(g, f + 3, reg)
+	mov(g, f + THIS_SLOT, reg)
 	emit(g, .CallThis, f, f, 0)
 	emit(g, .Await, f, f)
 	if !swallow { emit(g, .Check, f, 0, 0, int(Check_Kind.Iter_Result)) }
@@ -545,6 +545,7 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	out.length = u16(min(func.length, 65535))
 	out.source = g.src
 	out.pos, out.end = func.pos, func.end
+	out.entry = code_entry(out.ins, len(func.params), func.kind == .Class_Ctor || func.kind == .Derived_Ctor)
 	out.name = as_string(name_value)
 	flags: bit_set[Code_Flag; u16]
 	if func.is_strict { flags += {.Strict} }

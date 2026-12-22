@@ -49,18 +49,18 @@ probe :: #force_inline proc "contextless" (c: ^Collection, $E: typeid, key: Valu
 @(private = "file")
 lookup_fast :: proc($K: Kind, $E: typeid, $GET: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		f := r[ins_b(i) + 3:]
+		f := r[ins_b(i) + THIS_SLOT:]
 		this := f[0]
 		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
 			if h, content := probe_hash(f[1], t, m); h != 0 {
 				e, _, state := probe((^Collection)(as_object(this)), E, f[1], h, content)
 				if state == .Hit {
 					when GET { r[ins_a(i)] = e.value } else { r[ins_a(i)] = TRUE }
-					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 				}
 				if state == .Miss {
 					r[ins_a(i)] = GET ? UNDEFINED : FALSE
-					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 				}
 			}
 		}
@@ -72,7 +72,7 @@ lookup_fast :: proc($K: Kind, $E: typeid, $GET: bool) -> Op_Handler {
 store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		IS_MAP :: E == Map_Entry
-		f := r[ins_b(i) + 3:]
+		f := r[ins_b(i) + THIS_SLOT:]
 		this := f[0]
 		if ins_c(i) >= (IS_MAP ? 2 : 1) && u64(this) & m == 0 && as_cell(this).kind == K {
 			c := (^Collection)(as_object(this))
@@ -92,8 +92,8 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 					if content { table.content = true }
 				} else { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 				r[ins_a(i)] = this
-				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(this), pc, r, d, vm, k, t, m, acc) }
-				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(this), pc[1:], r, d, vm, k, t, m, acc) }
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 			}
 		}
 		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
@@ -103,7 +103,7 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 @(private = "file")
 remove_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		f := r[ins_b(i) + 3:]
+		f := r[ins_b(i) + THIS_SLOT:]
 		this := f[0]
 		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
 			c := (^Collection)(as_object(this))
@@ -111,13 +111,13 @@ remove_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 				e, slot, state := probe(c, E, f[1], h, content)
 				if state == .Miss {
 					r[ins_a(i)] = FALSE
-					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 				}
 				table := c.table
 				if state == .Hit && (table.cap <= 16 || c.size > table.cap >> 3) {
 					collection_drop(c, table, e, slot)
 					r[ins_a(i)] = TRUE
-					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 				}
 			}
 		}

@@ -7,7 +7,7 @@ NOT_CELL :: u64(NOT_CELL_MASK)
 STACK_SLOTS :: 1 << 19
 STACK_SLACK :: 1 << 16 + 1 << 12
 NATIVE_STACK_RESERVE :: 256 << 10
-ENTRY_SLOTS :: 6
+ENTRY_SLOTS :: 7
 
 Interp_State :: struct {
 	lexicals:       ^Object,
@@ -25,12 +25,12 @@ Slow_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool
 Jump_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool)
 Value_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (Value, bool)
 
-frame_code :: #force_inline proc "contextless" (r: [^]Value) -> ^Code { return (^Function)(uintptr(r[-3])).code }
-frame_callee :: #force_inline proc "contextless" (r: [^]Value) -> ^Function { return (^Function)(uintptr(r[-3])) }
+frame_code :: #force_inline proc "contextless" (r: [^]Value) -> ^Code { return (^Function)(uintptr(r[F_CALLEE])).code }
+frame_callee :: #force_inline proc "contextless" (r: [^]Value) -> ^Function { return (^Function)(uintptr(r[F_CALLEE])) }
 
 frame_argc :: proc "contextless" (vm: ^VM, r: [^]Value) -> int {
 	if is_entry_frame(r) { return vm.argc }
-	site := ([^]Ins)(uintptr(r[-2]))[-1]
+	site := ([^]Ins)(uintptr(r[F_RET]))[-1]
 	#partial switch ins_op(site) {
 	case .Call, .CallThis, .New, .SuperCall: return int(ins_c(site))
 	case .CallEval: if ins_x(site) == 0 { return int(ins_c(site)) }
@@ -67,11 +67,11 @@ slow_return :: proc($F: Value_Op) -> Op_Handler {
 		sync(vm, pc, r)
 		v, ok := F(vm, i, r, k)
 		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-		ret := ([^]Ins)(uintptr(r[-2]))
+		ret := ([^]Ins)(uintptr(r[F_RET]))
 		site := ret[-1]
-		caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+		caller := ([^]Value)(uintptr(r[F_BASE]))
 		caller[ins_a(site)] = v
-		return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
+		return #must_tail next(i, ret[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
 	}
 }
 
@@ -98,9 +98,9 @@ op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	panic("opcode not implemented")
 }
 
-@(rodata) exit_code := [4]Ins{Ins(Op.Nop), Ins(Op.Exit), Ins(Op.New), Ins(Op.Exit)}
+@(rodata) exit_code := [6]Ins{Ins(Op.Nop), Ins(Op.Nop), Ins(Op.Exit), Ins(Op.New), Ins(Op.Nop), Ins(Op.Exit)}
 
-is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) - uintptr(&exit_code) < size_of(exit_code) }
+is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) - uintptr(&exit_code) < size_of(exit_code) }
 
 unwind :: proc "contextless" (vm: ^VM) -> bool {
 	r, pc := vm.base, vm.pc
@@ -117,25 +117,25 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 		if is_entry_frame(r) { return false }
 		if is_resumed_inline(r) {
 			if unwind_inline(vm, r) { return true }
-			pc, r = ([^]Ins)(uintptr(r[-5])), ([^]Value)(uintptr(r[-6]))
+			pc, r = ([^]Ins)(uintptr(r[F_LINK_PC])), ([^]Value)(uintptr(r[F_LINK_BASE]))
 			continue
 		}
 		if is_iterate_frame(r) {
-			pc, r = ([^]Ins)(uintptr(r[-5])), ([^]Value)(uintptr(r[-6]))
+			pc, r = ([^]Ins)(uintptr(r[F_LINK_PC])), ([^]Value)(uintptr(r[F_LINK_BASE]))
 			iterate_abandon(r, pc[-1])
 			continue
 		}
-		pc = ([^]Ins)(uintptr(r[-2]))
-		r = ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3)))
+		pc = ([^]Ins)(uintptr(r[F_RET]))
+		r = ([^]Value)(uintptr(r[F_BASE]))
 		pc = resolve_return(vm, pc)
 	}
 }
 
 Frame_Link :: struct { base: [^]Value, pc: [^]Ins }
 caller_frame :: proc "contextless" (vm: ^VM, r: [^]Value) -> Frame_Link {
-	if is_entry_frame(r) || is_resumed_inline(r) || is_iterate_frame(r) { return {([^]Value)(uintptr(r[-6])), ([^]Ins)(uintptr(r[-5]))} }
-	pc := ([^]Ins)(uintptr(r[-2]))
-	return {([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3))), resolve_return(vm, pc)}
+	if is_entry_frame(r) || is_resumed_inline(r) || is_iterate_frame(r) { return {([^]Value)(uintptr(r[F_LINK_BASE])), ([^]Ins)(uintptr(r[F_LINK_PC]))} }
+	pc := ([^]Ins)(uintptr(r[F_RET]))
+	return {([^]Value)(uintptr(r[F_BASE])), resolve_return(vm, pc)}
 }
 
 frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (f: [^]Value, ok: bool) {
@@ -144,11 +144,12 @@ frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (
 		throw_stack_overflow(vm)
 		return nil, false
 	}
-	f[-6] = Value(uintptr(vm.base))
-	f[-5] = Value(uintptr(vm.pc))
-	f[-4] = owner
-	f[-3] = from_cell(callee)
-	f[-2] = Value(uintptr(&exit_code[1]))
+	f[F_LINK_BASE] = Value(uintptr(vm.base))
+	f[F_LINK_PC] = Value(uintptr(vm.pc))
+	f[F_OWNER] = owner
+	f[F_CALLEE] = from_cell(callee)
+	f[F_RET] = Value(uintptr(&exit_code[1]))
+	f[F_BASE] = Value(uintptr(&f[F_CALLEE]))
 	f[-1] = Value(uintptr(callee.code.k))
 	return f, true
 }
