@@ -142,7 +142,7 @@ Arguments :: struct { using obj: Object, n_mapped: int }
 arguments_boxes :: #force_inline proc "contextless" (a: ^Arguments) -> [^]^Box { return ([^]^Box)(uintptr(a) + size_of(Arguments)) }
 
 Gen_State :: enum u8 { Start, Suspended, Running, Draining, Done }
-Gen_Wait :: enum u8 { None, Hold, Await, Yield, Return, Drain }
+Gen_Wait :: enum u8 { None, Hold, Await, Yield, Return, Drain, Returned, Thrown }
 Gen_Resume :: enum u8 { Next, Throw, Return }
 Generator :: struct {
 	using obj: Object,

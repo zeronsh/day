@@ -113,7 +113,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 		if unwind_async(vm, r) { return true }
 		if is_entry_frame(r) { return false }
 		if is_resumed_inline(r) {
-			unwind_inline(r)
+			if unwind_inline(vm, r) { return true }
 			pc, r = ([^]Ins)(uintptr(r[-5])), ([^]Value)(uintptr(r[-6]))
 			continue
 		}
