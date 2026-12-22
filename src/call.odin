@@ -455,9 +455,8 @@ call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value,
 		vm.callee = saved
 		return
 	case .Bound_Function:
-		f := (^Bound_Function)(as_object(fn))
 		saved := vm.top
-		merged, n := prepend_bound(vm, f, args, argc) or_return
+		f, _, merged, n := unbind(vm, fn, UNDEFINED, args, argc) or_return
 		res, ok = call_ptr(vm, from_cell(f.target), f.this, merged, n)
 		vm.top = saved
 		return
@@ -493,11 +492,9 @@ construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args
 		vm.callee, vm.new_target = saved, saved_target
 		return
 	case .Bound_Function:
-		f := (^Bound_Function)(as_object(fn))
 		saved := vm.top
-		merged, n := prepend_bound(vm, f, args, argc) or_return
-		target := from_cell(f.target)
-		res, ok = construct_ptr(vm, target, new_target == fn ? target : new_target, merged, n)
+		f, target, merged, n := unbind(vm, fn, new_target, args, argc) or_return
+		res, ok = construct_ptr(vm, from_cell(f.target), target, merged, n)
 		vm.top = saved
 		return
 	case .Proxy:
@@ -513,17 +510,28 @@ construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args
 }
 
 @(private = "file")
-prepend_bound :: proc "contextless" (vm: ^VM, f: ^Bound_Function, args: [^]Value, argc: int) -> (merged: [^]Value, n: int, ok: bool) {
-	n = f.n_args + argc
-	merged = vm.top
-	if stack_low(vm, merged[n:]) {
-		throw_stack_overflow(vm)
-		return nil, 0, false
+unbind :: proc "contextless" (vm: ^VM, fn, new_target: Value, args: [^]Value, argc: int) -> (last: ^Bound_Function, target: Value, merged: [^]Value, n: int, ok: bool) {
+	target = new_target
+	for o := as_object(fn); o.kind == .Bound_Function; o = last.target {
+		last = (^Bound_Function)(o)
+		n += last.n_args
+		if target == from_cell(last) { target = from_cell(last.target) }
 	}
-	#reverse for v, j in args[:argc] { merged[f.n_args + j] = v }
-	for v, j in bound_args(f)[:f.n_args] { merged[j] = v }
+	merged = vm.top
+	if n + argc > STACK_SLOTS || stack_low(vm, merged[n + argc:]) {
+		throw_stack_overflow(vm)
+		return
+	}
+	#reverse for v, j in args[:argc] { merged[n + j] = v }
+	at := n
+	for o := as_object(fn); o.kind == .Bound_Function; o = (^Bound_Function)(o).target {
+		f := (^Bound_Function)(o)
+		at -= f.n_args
+		for v, j in bound_args(f)[:f.n_args] { merged[at + j] = v }
+	}
+	n += argc
 	vm.top = merged[n:]
-	return merged, n, true
+	return last, target, merged, n, true
 }
 
 frame_arguments :: proc "contextless" (vm: ^VM, f: [^]Value, code: ^Code, this: Value, args: [^]Value, argc: int) -> bool {
