@@ -294,7 +294,7 @@ static void hold(host *h, frame *f) {
 	switch (kind) {
 	case 1:
 		v = day_object(vm);
-		if (day_typeof(vm, v) == DAY_EXCEPTION || !day_set(vm, v, "tag", day_number(tag))) { settle(h, f, false); return; }
+		if (day_typeof(vm, v) == DAY_EXCEPTION || !day_define(vm, v, day_string(vm, "tag", 3), day_number(tag), 0)) { settle(h, f, false); return; }
 		break;
 	case 2: v = day_string(vm, text, (size_t)snprintf(text, sizeof text, "text \xc3\xa9 \xe2\x82\xac %.0f", tag)); break;
 	case 3: made = resource_new(h); v = day_array_buffer(vm, made->bytes, sizeof made->bytes, released, made); break;
