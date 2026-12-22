@@ -40,7 +40,9 @@ to_number :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (ret: f64, 
 		throw_type(vm, "Cannot convert a BigInt value to a number")
 		return 0, false
 	}
-	return to_number(vm, to_primitive(vm, v, .Number) or_return)
+	p := to_primitive(vm, v, .Number) or_return
+	if p == v { return F64_NAN, true }
+	return to_number(vm, p)
 }
 
 to_numeric :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (ret: Value, ok: bool) {
