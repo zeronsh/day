@@ -721,7 +721,10 @@ iterator_dispose :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	return UNDEFINED, true
 }
 
-wrap_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) { return iter_step(vm, it.a, it.b) }
+wrap_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
+	if native_stack_low(vm) { throw_stack_overflow(vm); return }
+	return iter_step(vm, it.a, it.b)
+}
 
 @(private="file")
 wrap_receiver :: proc "contextless" (vm: ^VM, this: Value) -> (it: ^Builtin_Iterator, ok: bool) {

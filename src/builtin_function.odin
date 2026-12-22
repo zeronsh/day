@@ -194,7 +194,10 @@ function_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]V
 
 ordinary_has_instance :: proc "contextless" (vm: ^VM, c: Value, v: Value) -> (yes: bool, ok: bool) {
 	if !is_callable(c) { return false, true }
-	if as_object(c).kind == .Bound_Function { return instance_of(vm, v, from_cell((^Bound_Function)(as_object(c)).target)) }
+	if as_object(c).kind == .Bound_Function {
+		if native_stack_low(vm) { throw_stack_overflow(vm); return }
+		return instance_of(vm, v, from_cell((^Bound_Function)(as_object(c)).target))
+	}
 	if !is_object(v) { return false, true }
 	proto := get(vm, c, vm.names.prototype) or_return
 	if !is_object(proto) {
