@@ -5,15 +5,18 @@ import "base:intrinsics"
 @(private = "file") Probe :: enum u8 { Miss, Hit, Slow }
 
 @(private = "file")
-probe_hash :: #force_inline proc "contextless" (key: Value, t, m: u64) -> (h: u64, content: bool, ok: bool) {
+probe_hash :: #force_inline proc "contextless" (key: Value, t, m: u64) -> (h: u64, content: bool) {
 	if u64(key) < t {
 		if u64(key) & m == 0 {
 			s := as_string(key)
-			if s.kind == .String { return u64(s.shape) * HASH_MULTIPLIER, true, str_flags(s) & STR_HASHED != 0 }
-			if s.kind == .BigInt { return }
-		} else if u64(key) & t != 0 { return }
+			if s.kind == .String {
+				if str_flags(s) & STR_HASHED == 0 { return 0, true }
+				return u64(s.shape) * HASH_MULTIPLIER, true
+			}
+			if s.kind == .BigInt { return 0, true }
+		} else if u64(key) & t != 0 { return 0, true }
 	}
-	return identity_hash(key), false, true
+	return identity_hash(key), false
 }
 
 @(private = "file")
@@ -42,7 +45,7 @@ lookup_fast :: proc($K: Kind, $E: typeid, $GET: bool) -> Op_Handler {
 		f := r[ins_b(i) + 3:]
 		this := f[0]
 		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
-			if h, content, ok := probe_hash(f[1], t, m); ok {
+			if h, content := probe_hash(f[1], t, m); h != 0 {
 				e, _, state := probe((^Collection)(as_object(this)), E, f[1], h, content)
 				if state == .Hit {
 					when GET { r[ins_a(i)] = e.value } else { r[ins_a(i)] = TRUE }
@@ -66,7 +69,7 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 		this := f[0]
 		if ins_c(i) >= (IS_MAP ? 2 : 1) && u64(this) & m == 0 && as_cell(this).kind == K {
 			c := (^Collection)(as_object(this))
-			if h, content, ok := probe_hash(f[1], t, m); ok {
+			if h, content := probe_hash(f[1], t, m); h != 0 {
 				e, slot, state := probe(c, E, f[1], h, content)
 				table := c.table
 				if state == .Hit {
