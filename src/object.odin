@@ -337,7 +337,10 @@ elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := 
 	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true }
 	h := elem_hdr(o)
 	if h.cap & SPARSE_CAP == 0 {
-		fits := i < h.cap || int(i) <= (o.kind == .Array ? int(h.len) * 4 + 1024 : int(h.len) * 2 + 32)
+		fits := i < h.cap || int(i) <= int(h.len) + 16
+		if !fits && int(i) <= (o.kind == .Array ? int(h.len) * 4 + 1024 : int(h.len) * 2 + 32) {
+			fits = i < 2048 || int(i) <= elems_live(o) * 32
+		}
 		if fits && attrs == ATTR_DEFAULT {
 			if i >= h.cap {
 				elems_reserve(vm, o, int(i) + 1)
@@ -369,12 +372,16 @@ elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := 
 	if o.kind == .Array && i >= h.len { h.len = i + 1 }
 }
 
+@(private = "file")
+elems_live :: proc "contextless" (o: ^Object) -> (live: int) {
+	for v in o.bf[:elem_hdr(o).len] { live += v != EMPTY ? 1 : 0 }
+	return
+}
+
 elems_to_sparse :: proc "contextless" (vm: ^VM, o: ^Object) {
 	if elem_is_sparse(o) { return }
 	n := elem_hdr(o).len
-	live := u32(0)
-	for i in 0 ..< n { if o.bf[i] != EMPTY { live += 1 } }
-	s := sparse_new(vm, (live + 2) * 2)
+	s := sparse_new(vm, u32(elems_live(o) + 2) * 2)
 	attrs := elements_attrs(obj_shape(vm, o))
 	for i in 0 ..< n { if o.bf[i] != EMPTY { sparse_insert(s, i, o.bf[i], attrs) } }
 	ool := obj_ool_cap(vm, o)

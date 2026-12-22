@@ -32,7 +32,7 @@ is_plain_array :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool
 }
 
 is_growable_array :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
-	return is_plain_array(vm, o) && .Non_Extensible not_in o.flags
+	return is_plain_array(vm, o) && o.flags & {.Non_Extensible, .Is_Proto} == {}
 }
 
 elements :: #force_inline proc "contextless" (o: ^Object) -> []Value { return o.bf[:elem_hdr(o).len] }

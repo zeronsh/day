@@ -14,7 +14,7 @@ header_shape :: #force_inline proc "contextless" (h: Header) -> u32 { return u32
 header_is :: #force_inline proc "contextless" (h: Header, kind: Kind) -> bool { return u32(h >> 32) & 0x3ff == u32(kind) }
 HEADER_BLACK :: Header(GC_BLACK) << 48
 HEADER_WATCHED :: Header(1) << (40 + uint(Flag.Proto_Cached)) | HEADER_BLACK
-HEADER_SEALED :: Header(1) << (40 + uint(Flag.Non_Extensible))
+HEADER_SEALED :: Header(1) << (40 + uint(Flag.Non_Extensible)) | Header(1) << (40 + uint(Flag.Is_Proto))
 #assert(uint(Flag.Slow_Elements) == 0 && uint(Flag.Class_Ctor) == 1 && uint(Flag.Proto_Cached) == 7)
 
 slot_offset :: #force_inline proc "contextless" (o: ^Object, slot: int) -> int {
@@ -302,7 +302,7 @@ op_set_elem_append :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 	o := as_object(r[ins_a(i)])
 	n := ins_op(i) == .SetElemI ? u32(ins_b(i)) : u32(r[ins_b(i)])
 	h := elem_hdr(o)
-	if n != h.len || n >= h.cap || .Non_Extensible in o.flags || indexed_protos(vm) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
+	if n != h.len || n >= h.cap || o.flags & {.Non_Extensible, .Is_Proto} != {} || indexed_protos(vm) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
 	o.bf[n] = r[ins_c(i)]
 	h.len = n + 1
 	if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m) }
