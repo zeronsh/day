@@ -675,7 +675,6 @@ describe_code :: proc(g: ^Gen, fn: ^Fn, out: ^Code, name: ^String) {
 	out.length = u16(min(func.length, 65535))
 	out.source = g.src
 	out.pos, out.end = func.pos, func.end
-	out.entry = code_entry(out.ins, len(func.params), func.kind == .Class_Ctor || func.kind == .Derived_Ctor)
 	out.name = name
 	flags: bit_set[Code_Flag; u16]
 	if func.is_strict { flags += {.Strict} }
@@ -695,6 +694,7 @@ describe_code :: proc(g: ^Gen, fn: ^Fn, out: ^Code, name: ^String) {
 	if func.is_async || func.is_generator { flags += {.No_Construct} }
 	if fn.nt_b != nil && fn.nt_b.touched { flags += {.Uses_New_Target} }
 	out.cflags = flags
+	code_starts_at(out, out.ins)
 }
 
 string_value_named :: proc(g: ^Gen, s: string) -> Value {

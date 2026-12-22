@@ -236,7 +236,7 @@ Global_Decls :: struct { using cell: Cell, deletable: bool, lets, consts, vars, 
 
 Code :: struct {
 	using cell: Cell,
-	ins:      [^]Ins,
+	start:    [^]Ins,
 	k:        [^]Value,
 	entry:    u64,
 	nregs:    u32,
@@ -247,7 +247,7 @@ Code :: struct {
 	hot:      u32,
 	closure_header: u64,
 	instance: Instance_Cache,
-	jit:      rawptr,
+	ins:      [^]Ins,
 
 	name:     ^String,
 	n_ins, n_k: u32,

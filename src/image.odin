@@ -512,7 +512,7 @@ code_stub :: proc(vm: ^VM, src: ^Source, at: u64, outer: u32) -> ^Code {
 	code.upvals, code.n_upvals = ([^]Upval_Desc)(raw_data(src.image[at - size:]))[:n_upvals], u16(n_upvals)
 	for u, j in code.upvals { if (transmute([4]u8)u)[0] > 1 || u.last != (j == int(n_upvals) - 1) { return nil } }
 	if src.text == "" { code.end = code.pos }
-	code.entry = code_entry(code.ins, int(code.nparams), .Class_Ctor in code.cflags)
+	code_starts_at(code, code.ins)
 	return code
 }
 
@@ -563,7 +563,7 @@ code_read :: proc(vm: ^VM, code: ^Code) -> (ok: bool) {
 		}, &job) { memory_throw(vm) }
 		if !job.sound { return }
 	}
-	code.entry = code_entry(ins, int(code.nparams), .Class_Ctor in code.cflags)
+	code_starts_at(code, ins)
 	return true
 }
 
@@ -601,7 +601,7 @@ op_load_body :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	if !code_load(vm, code) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[-1] = Value(uintptr(code.k))
 	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, code.ins[1:], r, d, vm, code.k, t, m, 0) }
-	return #must_tail next(i, code.ins, r, d, vm, code.k, t, m, 0)
+	return #must_tail next(i, code.start, r, d, vm, code.k, t, m, 0)
 }
 
 register_image_ops :: proc(d: Dispatch) { d[Op.LoadBody] = op_load_body }

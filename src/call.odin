@@ -4,8 +4,9 @@ import "base:intrinsics"
 
 is_constructor :: #force_inline proc "contextless" (v: Value) -> bool { return is_object(v) && .Constructor in as_cell(v).flags }
 
-code_entry :: proc "contextless" (ins: [^]Ins, nparams: int, class: bool) -> u64 {
-	return u64(uintptr(ins)) | u64(min(nparams, ENTRY_PARAMS_MAX)) << ENTRY_PARAMS_SHIFT | (class ? ENTRY_CLASS : 0)
+code_starts_at :: proc "contextless" (code: ^Code, at: [^]Ins) {
+	code.start = at
+	code.entry = u64(uintptr(at)) | u64(min(int(code.nparams), ENTRY_PARAMS_MAX)) << ENTRY_PARAMS_SHIFT | (.Class_Ctor in code.cflags ? ENTRY_CLASS : 0)
 }
 ENTRY_PARAMS_SHIFT :: 49
 ENTRY_PARAMS_MAX :: 1 << 15 - 1
@@ -49,7 +50,7 @@ op_call_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	f[F_RET] = Value(uintptr(pc))
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -85,7 +86,7 @@ op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 			throw_callee(vm, i, callee, "%s is not a function")
 		} else if is_kind(callee, .Function) && .Class_Ctor not_in as_cell(callee).flags {
 			code, entered := frame_enter(vm, f, argc, pc)
-			if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m, 0) }
+			if entered { return #must_tail next(i, code.start, f, d, vm, code.k, t, m, 0) }
 		} else {
 			vm.top = f[1 + argc:]
 			v: Value
@@ -153,7 +154,7 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 op_new_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -167,7 +168,7 @@ op_new_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 @(private = "file")
@@ -202,7 +203,7 @@ op_new_shared :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 @(private = "file")
@@ -235,7 +236,7 @@ op_super_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = new_target
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -255,7 +256,7 @@ op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	for j := argc + 1; intrinsics.expect(j <= uintptr(code.nparams), false); j += 1 { f[j] = UNDEFINED }
 	r[ins_a(i) + THIS_SLOT] = this
 	vm.argc = int(argc)
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 op_super_forward_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -286,7 +287,7 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 				vm.new_target = new_target
 				vm.argc = argc
 				code, entered := frame_enter(vm, f, argc, pc)
-				if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m, 0) }
+				if entered { return #must_tail next(i, code.start, f, d, vm, code.k, t, m, 0) }
 			}
 		} else {
 			vm.top = f[1 + argc:]
@@ -519,7 +520,7 @@ construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args
 		frame[F_RET] = Value(uintptr(&exit_code[4]))
 		frame_arguments(vm, frame, f.code, this, args, argc) or_return
 		vm.new_target = new_target
-		res = frame_run(vm, frame, f.code.ins) or_return
+		res = frame_run(vm, frame, f.code.start) or_return
 		return is_object(res) ? res : this, true
 	case .Native_Function:
 		f := (^Native_Function)(as_object(fn))
@@ -587,5 +588,5 @@ frame_arguments :: proc "contextless" (vm: ^VM, f: [^]Value, code: ^Code, this: 
 call_js :: proc "contextless" (vm: ^VM, fn: ^Function, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	f := frame_open(vm, fn, EMPTY) or_return
 	frame_arguments(vm, f, fn.code, this, args, argc) or_return
-	return frame_run(vm, f, fn.code.ins)
+	return frame_run(vm, f, fn.code.start)
 }

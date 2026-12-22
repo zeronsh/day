@@ -155,7 +155,7 @@ op_enter_getter :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 	f := resume_frame(r, i & 0xffff_0000, pc, from_cell(fn), callee_k)
 	f[0] = r[ins_b(i)]
 	vm.argc = 0
-	return #must_tail next(i, fn.code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, fn.code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 op_get_prop_mega_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

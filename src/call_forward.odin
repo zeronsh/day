@@ -55,7 +55,7 @@ forward :: proc($SPREAD: bool) -> Op_Handler {
 		}
 		for j := list.n; j < uintptr(code.nparams); j += 1 { f[1 + j] = UNDEFINED }
 		vm.argc = int(list.n)
-		return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+		return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 	}
 }
 
@@ -105,7 +105,7 @@ op_call_bound :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	for j: uintptr = 0; intrinsics.expect(j < argc, true); j += 1 { f[1 + given + j] = site[1 + j] }
 	for j := n; j < uintptr(code.nparams); j += 1 { f[1 + j] = UNDEFINED }
 	vm.argc = int(n)
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 forward_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {
