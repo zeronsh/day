@@ -190,6 +190,7 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 				proto_offset = i32(loc.offset),
 				size         = u32(16 + 8 * cap),
 			}
+			barrier_cell(vm, nt.code)
 			return from_cell(o), true
 		}
 	}
@@ -295,11 +296,10 @@ new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
 		code.closure_header = closure_header(vm, code)
 		if code.n_upvals > 0 { code.upvals[code.n_upvals - 1].last = true }
 	}
-	marked := f.gc & GC_BLACK != 0
-	(^u64)(f)^ = code.closure_header
+	cell_set_header(f, code.closure_header)
 	f.bf = empty_elements()
 	f.code = code
-	if marked { gc_remember(vm, f) }
+	barrier_cell(vm, f)
 	return f
 }
 

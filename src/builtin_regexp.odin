@@ -173,7 +173,7 @@ regexp_shape :: proc "contextless" (vm: ^VM, proto: ^Object) -> ^Shape {
 @(private = "file")
 regexp_alloc :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, header: u64) -> ^RegExp_Object {
 	o := (^RegExp_Object)(alloc(vm, size_of(RegExp_Object), .RegExp))
-	(^u64)(o)^ = header
+	cell_set_header(o, header)
 	o.bf = empty_elements()
 	o.last_index = from_int(0)
 	o.program = p
@@ -380,7 +380,7 @@ groups_object :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, values: [^]Value)
 	has_duplicates := len(names) != int(obj_shape(vm, template).slots)
 	if len(names) <= RE_GROUPS_INLINE {
 		o := (^Object)(alloc(vm, size_of(Object) + int(template.aux) * size_of(Value), .Object))
-		(^u64)(o)^ = template_header(template)
+		cell_set_header(o, template_header(template))
 		o.bf = empty_elements()
 		slots := obj_inline(o)
 		if !has_duplicates {
@@ -430,13 +430,17 @@ match_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view: S
 	bf, cap := storage_alloc(vm, ool_cap_for(shape, shape.slots), n)
 	(^Elem_Hdr)(&bf[-1])^ = {u32(n), cap}
 	a := (^Object)(alloc(vm, size_of(Object), .Array))
-	(^u64)(a)^ = shape.header
+	cell_set_header(a, shape.header)
 	a.bf = bf
 	slots := ([^]Value)(uintptr(bf) - uintptr(2 + MATCH_INDICES) * size_of(Value))
 	slots[MATCH_INDICES - MATCH_INDEX] = from_int(captures[0])
 	slots[MATCH_INDICES - MATCH_INPUT] = from_cell(s)
-	for i in 0 ..< n { bf[i] = capture_value(vm, s, view, captures, i) }
+	for i in 0 ..< n {
+		bf[i] = capture_value(vm, s, view, captures, i)
+		barrier(vm, a, bf[i])
+	}
 	slots[MATCH_INDICES - MATCH_GROUPS] = groups_object(vm, p, bf)
+	barrier_cell(vm, a)
 	if has_indices { slots[0] = from_cell(indices_array(vm, p, captures)) }
 	barrier_cell(vm, a)
 	return a

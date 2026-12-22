@@ -44,7 +44,7 @@ obj_proto :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> ^Object {
 
 new_object_shaped :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Object {
 	o := (^Object)(alloc_uninit(vm, size_of(Object) + int(s.aux) * 8))
-	(^u64)(o)^ = s.header
+	cell_set_header(o, s.header)
 	o.bf = empty_elements()
 	return o
 }
@@ -61,7 +61,7 @@ new_object :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap := 4) -> ^
 new_object_kind :: proc "contextless" (vm: ^VM, kind: Kind, size: int, proto: ^Object) -> ^Object {
 	s := shape_root(vm, proto, kind, 0)
 	o := (^Object)(alloc_uninit(vm, size))
-	(^u64)(o)^ = s.header
+	cell_set_header(o, s.header)
 	o.bf = empty_elements()
 	return o
 }
@@ -76,13 +76,13 @@ new_array :: proc "contextless" (vm: ^VM, len: u32, cap: u32 = 0) -> ^Object {
 	if n > 0 && n <= ARRAY_OWN_MAX {
 		n |= 1
 		a := (^Object)(alloc_uninit(vm, ARRAY_BF_OFFSET + int(n) * 8))
-		(^u64)(a)^ = s.header
+		cell_set_header(a, s.header)
 		a.bf = ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
 		elem_hdr(a)^ = {len, n}
 		return a
 	}
 	a := (^Object)(alloc_uninit(vm, size_of(Object)))
-	(^u64)(a)^ = s.header
+	cell_set_header(a, s.header)
 	a.bf = empty_elements()
 	if n == 0 { return a }
 	if n > DENSE_MAX {
@@ -105,7 +105,7 @@ new_array_from :: proc "contextless" (vm: ^VM, vals: []Value) -> ^Object {
 object_copy_shell :: proc "contextless" (vm: ^VM, from: ^Object, size: int, vals: []Value) -> ^Object {
 	o := (^Object)(alloc(vm, size, from.kind))
 	s := obj_shape(vm, from)
-	(^u64)(o)^ = s.header
+	cell_set_header(o, s.header)
 	o.bf = empty_elements()
 	ool := ool_cap_for(s, s.slots)
 	if ool == 0 && len(vals) == 0 { return o }

@@ -29,8 +29,7 @@ FLAT_FN, FLAT_ITER, FLAT_NEXT :: 0, 1, 2
 iter_result :: proc "contextless" (vm: ^VM, value: Value, done: bool) -> Value {
 	r := (^Iter_Result)(alloc(vm, size_of(Iter_Result), .Object))
 	template := vm.builtins.iter_result
-	header := (^Cell_Header)(template).bits
-	(^Cell_Header)(r).bits = header &~ CELL_GC_BITS
+	cell_set_header(r, (^Cell_Header)(template).bits)
 	r.bf = template.bf
 	r.value = value
 	r.done = from_bool(done)

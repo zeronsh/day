@@ -66,7 +66,7 @@ object_from_template :: proc "contextless" (vm: ^VM, t: ^Object_Template, vals: 
 		for j in 0 ..< n { s = shape_extend(vm, s, t.keys[j], ATTR_DEFAULT) }
 	} else { s = shape_ptr(vm, t.shape_id) }
 	o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
-	(^u64)(o)^ = s.header
+	cell_set_header(o, s.header)
 	t.shape_id = shape_id(vm, s)
 	o.bf = empty_elements()
 	for j in 0 ..< n { obj_inline(o)[j] = vals[j] }

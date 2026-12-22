@@ -427,6 +427,8 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 
 finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	func := g.func
+	label := func.name != "" ? func.name : name
+	name_value := root(g, string_value_named(g, label))
 	for &h in g.handlers { h.target = u32(g.labels[h.target]) }
 	if g.pos != g.line_pos { note_line(g, len(g.code)) }
 	n_ins, n_k := len(g.code), len(g.k)
@@ -456,8 +458,7 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	out.length = u16(min(func.length, 65535))
 	out.source = g.src
 	out.pos, out.end = func.pos, func.end
-	label := func.name != "" ? func.name : name
-	out.name = as_string(root(g, string_value_named(g, label)))
+	out.name = as_string(name_value)
 	flags: bit_set[Code_Flag; u16]
 	if func.is_strict { flags += {.Strict} }
 	if func.is_generator { flags += {.Generator} }

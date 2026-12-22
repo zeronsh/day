@@ -385,7 +385,7 @@ when ODIN_ARCH == .amd64 {
 	h := node.header
 	if intrinsics.expect(h == 0, false) { return json_object_first(vm, vals, node) }
 	o := (^Object)(alloc(vm, size_of(Object) + int(h >> 56) * 8, .Object))
-	(^u64)(o)^ = h
+	cell_set_header(o, h)
 	o.bf = &EMPTY_BF[1]
 	n := int(h >> 56)
 	vals[node.depth] = EMPTY

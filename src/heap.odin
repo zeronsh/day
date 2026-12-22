@@ -1,6 +1,7 @@
 package day
 
 import "base:intrinsics"
+import "base:runtime"
 import "base:sanitizer"
 import "core:sys/posix"
 import "core:time"
@@ -114,6 +115,8 @@ Heap :: struct {
 	external:   int,
 	major_at:   int,
 	disabled:   int,
+	verifying:  ^Cell,
+	verifying_size: int,
 	full:       bool,
 	collecting: bool,
 	stress:     int,
@@ -461,6 +464,11 @@ gc_finalizer :: proc "contextless" (vm: ^VM, c: ^Cell, fn: Finalizer) {
 	vec_push(&vm.heap.finals, Final_Entry{c, fn})
 }
 
+cell_set_header :: #force_inline proc "contextless" (c: ^Cell, header: u64) {
+	gc := u64(0xff) << 48
+	(^u64)(c)^ = header &~ gc | (^u64)(c)^ & gc
+}
+
 barrier :: #force_inline proc "contextless" (vm: ^VM, owner: ^Cell, v: Value) {
 	if owner.gc & GC_BLACK != 0 && is_cell(v) { gc_remember(vm, owner) }
 }
@@ -515,8 +523,9 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 @(private = "file")
 collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr) {
 	h := &vm.heap
-	h.full = full
 	h.bump = {}
+	when GC_STRESS > 0 { verify_old_cells(vm) }
+	h.full = full
 	if full {
 		h.marks, h.last_marks = h.last_marks, h.marks
 		intrinsics.mem_zero(h.marks, int(h.n_blocks) * BLOCK_MARK_WORDS * 8)
@@ -556,6 +565,67 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	h.young = 0
 	h.young_limit = clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
 	if full { h.major_at = max(total * 2, MAJOR_MIN) }
+}
+
+when GC_STRESS > 0 {
+	@(private = "file") GC_LISTED :: u8(2)
+
+	@(private = "file")
+	verify_old_cells :: proc "contextless" (vm: ^VM) {
+		h := &vm.heap
+		h.full = false
+		for i in 0 ..< h.remembered.n { h.remembered.p[i].gc |= GC_LISTED }
+		for i in u32(1) ..< h.n_blocks {
+			info := &h.blocks[i]
+			if info.state == .Small {
+				for g := u32(0); g + u32(info.units) <= BLOCK_GRANULES; g += u32(info.units) { verify_cell(vm, i * BLOCK_GRANULES + g) }
+			} else if info.state == .Large { verify_cell(vm, i * BLOCK_GRANULES) }
+		}
+		h.verifying = nil
+		for i in 0 ..< h.remembered.n { h.remembered.p[i].gc &~= GC_LISTED }
+	}
+
+	@(private = "file")
+	verify_cell :: proc "contextless" (vm: ^VM, granule: u32) {
+		h := &vm.heap
+		c := (^Cell)(h.base + uintptr(granule) << GRANULE_SHIFT)
+		if h.marks[granule >> 6] >> (granule & 63) & 1 == 0 || c.gc & GC_LISTED != 0 { return }
+		#partial switch c.kind {
+		case .Aux, .Sparse, .Bytes, .Prop_Table: return
+		}
+		if c.gc & GC_BLACK == 0 { verify_failed("the gc byte was cleared without remembering the cell", c, nil) }
+		h.verifying, h.verifying_size = c, heap_cell_size(vm, c)
+		trace(vm, c)
+	}
+
+	@(private = "file")
+	verify_reference :: proc "contextless" (h: ^Heap, c: rawptr) {
+		g := (uintptr(c) - h.base) >> GRANULE_SHIFT
+		if h.verifying.kind == .Internal && uintptr(c) == uintptr(h.verifying) + uintptr(h.verifying_size) { return }
+		if g >= uintptr(h.n_blocks) * BLOCK_GRANULES { verify_failed("reference outside the heap", h.verifying, c) }
+		if h.marks[g >> 6] >> (g & 63) & 1 == 0 { verify_failed("reference to a young cell without a barrier", h.verifying, c) }
+	}
+
+	@(private = "file")
+	verify_failed :: proc "contextless" (what: string, owner: ^Cell, to: rawptr) {
+		runtime.print_strings("heap check: ", what, "\n  owner kind ")
+		runtime.print_int(int(owner.kind))
+		runtime.print_string(" address ")
+		runtime.print_uintptr(uintptr(owner))
+		if to != nil {
+			runtime.print_string("\n  target ")
+			runtime.print_uintptr(uintptr(to))
+			runtime.print_string(" header ")
+			runtime.print_u64((^u64)(to)^)
+		}
+		runtime.print_string("\n  owner words")
+		for i in 0 ..< 10 {
+			runtime.print_string(" ")
+			runtime.print_uintptr(([^]uintptr)(owner)[i])
+		}
+		runtime.print_string("\n")
+		intrinsics.trap()
+	}
 }
 
 @(private = "file")
@@ -672,6 +742,7 @@ mark_cell :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) {
 }
 
 mark_only :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) -> (fresh: bool) {
+	when GC_STRESS > 0 { if h.verifying != nil { verify_reference(h, c); return false } }
 	g := (uintptr(c) - h.base) >> GRANULE_SHIFT
 	w := &h.marks[g >> 6]
 	old := w^
@@ -701,6 +772,7 @@ mark_shape_ids :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintp
 
 @(private = "file", no_sanitize_address)
 mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
+	when GC_STRESS > 0 { if h.verifying != nil && (h.verifying.kind == .Generator || h.verifying.kind == .Async_Generator) { return } }
 	idx := u32(off >> BLOCK_SHIFT)
 	info := &h.blocks[idx]
 	switch info.state {
