@@ -607,17 +607,17 @@ typed_filter :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 }
 
 @(private="file")
-search :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $BACKWARD: bool, $STOP_ON: bool) -> (index: int, v: Value, ok: bool) {
+search :: #force_no_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, backward, stop_on: bool) -> (index: int, v: Value, ok: bool) {
 	ta, len := typed_validate(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
 	defer callback_end(vm, &cb)
 	for k in 0 ..< len {
-		i := BACKWARD ? len - 1 - k : k
+		i := backward ? len - 1 - k : k
 		v = typed_element(vm, ta, i)
 		r := callback_element(vm, &cb, v, i64(i), ta) or_return
-		if to_bool(r) == STOP_ON { return i, v, true }
+		if to_bool(r) == stop_on { return i, v, true }
 	}
 	return -1, UNDEFINED, true
 }
@@ -648,7 +648,7 @@ typed_find_last_index :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 }
 
 @(private="file")
-reduce :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $BACKWARD: bool) -> (res: Value, ok: bool) {
+reduce :: #force_no_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, backward: bool) -> (res: Value, ok: bool) {
 	ta, len := typed_validate(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
 	k := 0
@@ -657,14 +657,14 @@ reduce :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 		acc = args[1]
 	} else {
 		if len == 0 { return throw_type(vm, "Reduce of empty array with no initial value") }
-		acc = typed_element(vm, ta, BACKWARD ? len - 1 : 0)
+		acc = typed_element(vm, ta, backward ? len - 1 : 0)
 		k = 1
 	}
 	cb: Callback = ---
 	callback_init(vm, &cb, args[0], UNDEFINED, 4) or_return
 	defer callback_end(vm, &cb)
 	for ; k < len; k += 1 {
-		i := BACKWARD ? len - 1 - k : k
+		i := backward ? len - 1 - k : k
 		cb.frame[1], cb.frame[2], cb.frame[3], cb.frame[4] = acc, typed_element(vm, ta, i), from_i64(i64(i)), this
 		acc = callback_run(vm, &cb) or_return
 	}

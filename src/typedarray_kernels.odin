@@ -387,19 +387,19 @@ radix_units :: proc(p: [^]$T, n: int) {
 RADIX_MIN := [4]int{0, 40, 80, 160}
 
 @(private="file")
-sort_units :: proc(p: [^]$T, n: int, flip: T, $FLOAT: bool) {
+sort_units :: #force_no_inline proc(p: [^]$T, n: int, flip: T, float: bool) {
 	SIGN :: T(1) << (size_of(T) * 8 - 1)
-	when FLOAT {
-		when size_of(T) == 8 { INF, QUIET :: T(0x7ff0_0000_0000_0000), T(0x7ff8_0000_0000_0000) }
-		else when size_of(T) == 4 { INF, QUIET :: T(0x7f80_0000), T(0x7fc0_0000) }
-		else { INF, QUIET :: T(0x7c00), T(0x7e00) }
+	when size_of(T) == 8 { INF, QUIET :: T(0x7ff0_0000_0000_0000), T(0x7ff8_0000_0000_0000) }
+	else when size_of(T) == 4 { INF, QUIET :: T(0x7f80_0000), T(0x7fc0_0000) }
+	else { INF, QUIET :: T(0x7c00), T(0x7e00) }
+	if float {
 		for i in 0 ..< n {
 			k := p[i]
 			if k & ~SIGN > INF { k = QUIET }
 			p[i] = k & SIGN != 0 ? ~k : k | SIGN
 		}
-	} else {
-		if flip != 0 { for i in 0 ..< n { p[i] ~= flip } }
+	} else if flip != 0 {
+		for i in 0 ..< n { p[i] ~= flip }
 	}
 	sorted, reversed := true, true
 	for i in 1 ..< n {
@@ -415,18 +415,18 @@ sort_units :: proc(p: [^]$T, n: int, flip: T, $FLOAT: bool) {
 			quick_sort(p, n, 2 * (64 - int(intrinsics.count_leading_zeros(u64(n)))))
 		}
 	}
-	when FLOAT {
+	if float {
 		for i in 0 ..< n {
 			k := p[i]
 			p[i] = k & SIGN != 0 ? k & ~SIGN : ~k
 		}
-	} else {
-		if flip != 0 { for i in 0 ..< n { p[i] ~= flip } }
+	} else if flip != 0 {
+		for i in 0 ..< n { p[i] ~= flip }
 	}
 }
 
 @(private="file")
-sort_bytes :: proc "contextless" (p: [^]u8, n: int, flip: u8) {
+sort_bytes :: #force_no_inline proc "contextless" (p: [^]u8, n: int, flip: u8) {
 	if n <= SMALL_SORT {
 		for i in 0 ..< n { p[i] ~= flip }
 		insertion_sort(p, n)
