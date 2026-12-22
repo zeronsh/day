@@ -40,3 +40,14 @@ show(new RegExp("^(?:" + Array.from({ length: 2000 }, (_, i) => "w" + i).join("|
 show(new RegExp("^(?:" + Array.from({ length: 300 }, (_, i) => "a".repeat(i) + "b").join("|") + ")$"), "a".repeat(299) + "b");
 show(new RegExp(Array.from({ length: 300 }, (_, i) => `(?<n>a${i})\\k<n>`).join("|")), "a7a7a299a299");
 show(new RegExp("(?:(?<n>x)|\\k<n>y)+" + "\\k<n>".repeat(50)), "xy" + "x".repeat(51));
+
+const long = 200000;
+show(/a[\s\S]*b/, "a".repeat(long));
+show(/<!--[\s\S]*?-->/, "<!--".repeat(long / 4) + "-->");
+show(/<!--[\s\S]*?-->/, "<!--".repeat(long / 4));
+show(/^\s+|\s+$/, "x" + " ".repeat(long) + "x");
+show(/^\s+|\s+$/, "x" + " ".repeat(long));
+show(/\[[^\]]*\]\(/, "[".repeat(long) + "](");
+show(/\[[^\]]*\]\(/, "[".repeat(long));
+show(/x(\u0100{2,})y/, "x" + "\u0100".repeat(long) + "x\u0100\u0100y");
+show(/(?:\u0100|x)\u0100{2,}y/, "\u0100".repeat(long) + "xy");

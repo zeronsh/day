@@ -1122,7 +1122,7 @@ new_memo :: proc(b: ^Builder) -> int {
 emit_memo :: proc(b: ^Builder, id: int) {
 	if id < 0 { return }
 	counted := b.counter >= 0
-	word(b, counted ? sized(b, re_op_memo(u8, true), re_op_memo(u16, true)) : sized(b, re_op_memo(u8, false), re_op_memo(u16, false)), u64(id))
+	word(b, counted ? sized(b, re_op_memo(u8, true, false), re_op_memo(u16, true, false)) : sized(b, re_op_memo(u8, false, false), re_op_memo(u16, false, false)), u64(id))
 	append_one(&b.memo_words, len(b.code))
 	word(b, 0)
 	if counted { word(b, u64(b.counter), u64(b.counts - 1)) }
@@ -1130,8 +1130,23 @@ emit_memo :: proc(b: ^Builder, id: int) {
 }
 
 @(private="file")
+emit_run_memo :: proc(b: ^Builder, n: ^Ir) {
+	if !b.guarded || b.counter >= 0 || n.leading || n.max != RE_INFINITY || n.kids[0].kind == .Points { return }
+	set, single := unit_ranges(n.kids[0])
+	if !single { return }
+	id := new_memo(b)
+	if id < 0 { return }
+	word(b, sized(b, re_op_memo(u8, false, true), re_op_memo(u16, false, true)), u64(id))
+	append_one(&b.memo_words, len(b.code))
+	word(b, 0)
+	data_word(b, add_class(b, set[:]))
+	word(b, sized(b, re_op_memo_failed_run(u8), re_op_memo_failed_run(u16)))
+}
+
+@(private="file")
 emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 	kid := n.kids[0]
+	if !back { emit_run_memo(b, n) }
 	if !back && emit_unit_repeat(b, n, follow) {
 		if n.min != n.max && (kid.kind == .Points || !follow.accept && !disjoint(kid.first.bits, follow.bits)) { emit_memo(b, new_memo(b)) }
 		return

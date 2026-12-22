@@ -239,6 +239,19 @@ is_spent :: #force_inline proc "contextless" (regs: [^]u64) -> bool {
 	regs[-2] -= 1
 	return intrinsics.expect(regs[-2] == 0, false)
 }
+
+RE_SCAN_PER_FUEL :: 6
+RE_LONG_SPAN :: 1024
+
+@(private="file")
+is_spent_on_scan :: #force_inline proc "contextless" (regs: [^]u64, from, to: rawptr) -> bool {
+	length := uintptr(to) - uintptr(from)
+	if intrinsics.expect(length <= RE_LONG_SPAN, true) { return false }
+	cost := u64(length) >> RE_SCAN_PER_FUEL
+	if intrinsics.expect(cost >= regs[-2], false) { return true }
+	regs[-2] -= cost
+	return false
+}
 @(private="file")
 spent :: #force_no_inline proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 	when EMBED {
@@ -406,7 +419,9 @@ re_op_span :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		s := ([^]T)(p)
 		e := span_end(T, K, pc[0], pc[2], s, ([^]T)(end))
-		if uintptr(e) - uintptr(p) >= uintptr(pc[1]) * size_of(T) { return #must_tail op_at(pc[3:])(pc[4:], e, end, start, bt, regs, limit) }
+		length := uintptr(e) - uintptr(p)
+		if is_spent_on_scan(regs, p, e) { return rawptr(RE_SPENT) }
+		if length >= uintptr(pc[1]) * size_of(T) { return #must_tail op_at(pc[3:])(pc[4:], e, end, start, bt, regs, limit) }
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
 	}
@@ -462,6 +477,7 @@ re_op_span_push :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $POINTS: bo
 				bt[2] = to_word(pc[5:])
 				return #must_tail op_at(pc[7:])(pc[8:], e, end, start, bt[3:], regs, limit)
 			}
+			if is_spent_on_scan(regs, p, to_ptr(regs[pc[3]])) { return rawptr(RE_SPENT) }
 		}
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
@@ -477,6 +493,7 @@ re_op_span_retry :: proc "contextless" ($T: typeid, $POINTS: bool) -> Re_Op {
 			if e == low { return #must_tail op_at(pc[1:])(pc[2:], e, end, start, bt[-1:], regs, limit) }
 			return #must_tail op_at(pc[1:])(pc[2:], e, end, start, push(bt, e, pc[-1:]), regs, limit)
 		}
+		if is_spent_on_scan(regs, low, p) { return rawptr(RE_SPENT) }
 		q := to_pc(bt[-2])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-3]), end, start, bt[-3:], regs, limit)
 	}
@@ -506,6 +523,7 @@ re_op_lazy :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $RESUME: bool) -
 			return #must_tail op_at(ops[5:])(ops[6:], e, end, start, bt, regs, limit)
 		}
 		regs[ops[3]] = to_word(e)
+		if is_spent_on_scan(regs, p, e) { return rawptr(RE_SPENT) }
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
 	}
@@ -560,10 +578,10 @@ memo_bit :: #force_inline proc "contextless" ($T: typeid, $COUNTED: bool, ops: [
 	return &to_pc(regs[-3])[i >> 6], 1 << (i & 63)
 }
 
-re_op_memo :: proc "contextless" ($T: typeid, $COUNTED: bool) -> Re_Op {
+re_op_memo :: proc "contextless" ($T: typeid, $COUNTED, $RUN: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		if is_full(bt, limit) { return #must_tail grow(pc[-1:], p, end, start, bt, regs, limit) }
-		when COUNTED { WORDS :: 4 } else { WORDS :: 2 }
+		when COUNTED { WORDS :: 4 } else when RUN { WORDS :: 3 } else { WORDS :: 2 }
 		word, mask := memo_bit(T, COUNTED, pc, p, start, regs)
 		if word^ & mask == 0 { return #must_tail op_at(pc[WORDS + 1:])(pc[WORDS + 2:], p, end, start, push(bt, p, pc[WORDS:]), regs, limit) }
 		q := to_pc(bt[-1])
@@ -575,6 +593,20 @@ re_op_memo_failed :: proc "contextless" ($T: typeid, $COUNTED: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		word, mask := memo_bit(T, COUNTED, pc[-5 when COUNTED else -3:], p, start, regs)
 		word^ |= mask
+		q := to_pc(bt[-1])
+		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
+	}
+}
+
+re_op_memo_failed_run :: proc "contextless" ($T: typeid) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		ops := pc[-4:]
+		for s := ([^]T)(p); ; s = s[1:] {
+			word, mask := memo_bit(T, false, ops, s, start, regs)
+			if word^ & mask != 0 { break }
+			word^ |= mask
+			if rawptr(s) == end || !class_has_unit((^Re_Class)(to_ptr(ops[2])), s[0]) { break }
+		}
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
 	}
