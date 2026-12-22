@@ -3,6 +3,7 @@ package day
 import "core:reflect"
 import "core:strings"
 
+ATOMS_MIN :: 2048
 ATOM_PTR_MASK :: u64(1) << 48 - 1
 
 Atom_Table :: struct {
@@ -35,7 +36,7 @@ Names :: struct {
 
 atoms_init :: proc(vm: ^VM) {
 	t := &vm.atoms
-	t.slots = make([]u64, 2048)
+	t.slots = make([]u64, ATOMS_MIN)
 	t.young = make([dynamic]^String, 0, 1024)
 	names := reflect.struct_field_names(Names)
 	fields := ([^]Key)(&vm.names)
@@ -82,8 +83,10 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 			if e != 0 && !live(vm, atom_ptr(e)) { e = 0; dead += 1 }
 			if e == 0 && first_empty < 0 { first_empty = i }
 		}
-		if dead > 0 {
-			t.count -= dead
+		t.count -= dead
+		if len(t.slots) > ATOMS_MIN && t.count * 8 < len(t.slots) {
+			atoms_resize(vm, max(ATOMS_MIN, len(t.slots) / 4))
+		} else if dead > 0 {
 			for k in 1 ..= mask {
 				i := (first_empty + k) & mask
 				e := t.slots[i]
@@ -125,11 +128,11 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 	t.count -= 1
 }
 
-@(private = "file") atoms_grow :: proc "contextless" (vm: ^VM) {
+@(private = "file") atoms_resize :: proc "contextless" (vm: ^VM, size: int) {
 	context = vm.ctx
 	t := &vm.atoms
 	old := t.slots
-	t.slots = make([]u64, len(old) * 2)
+	t.slots = make([]u64, size)
 	for e in old { if e != 0 { atom_place(t, e, atom_ptr(e).shape) } }
 	delete(old)
 }
@@ -202,7 +205,7 @@ parse_index :: proc "contextless" (v: Str_View) -> u32 {
 	}
 	s.shape = hash
 	str_set_flags(s, str_flags(s) | STR_ATOM | STR_HASHED | STR_NOT_INDEX)
-	if (t.count + 1) * 2 > len(t.slots) { atoms_grow(vm) }
+	if (t.count + 1) * 2 > len(t.slots) { atoms_resize(vm, len(t.slots) * 2) }
 	atom_place(t, u64(uintptr(s)) | u64(hash >> 16) << 48, hash)
 	t.count += 1
 	context = vm.ctx
