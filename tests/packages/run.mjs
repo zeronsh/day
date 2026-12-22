@@ -65,7 +65,8 @@ async function build(name) {
 const env = { ...process.env, TZ: "UTC" };
 const TIME = process.platform === "darwin" ? ["-l"] : ["-f", "%e real %M maximum resident"];
 function run(command, file) {
-  const r = spawnSync("/usr/bin/time", [...TIME, ...command, file], { env, encoding: "utf8", timeout: +opts.timeout * 1000, killSignal: "SIGKILL", maxBuffer: 1 << 28 });
+  const r = spawnSync("/usr/bin/time", [...TIME, ...command, file], { env, encoding: "utf8", timeout: +opts.timeout * 1000, killSignal: "SIGKILL", detached: true, maxBuffer: 1 << 28 });
+  if (r.error && r.pid) try { process.kill(-r.pid, "SIGKILL"); } catch {}
   const out = r.stdout ?? "", err = r.stderr ?? "", number = (re) => Number(re.exec(err)?.[1]);
   const ms = /^ms ([\d.]+) load ([\d.]+)$/m.exec(out);
   return {
