@@ -243,10 +243,29 @@ op_to_numeric :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bo
 	return true
 }
 
-op_to_key :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+op_to_key :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	v := r[ins_b(i)]
-	if !is_int(v) || as_int(v) < 0 { v = key_to_property_value(vm, to_key(vm, v) or_return) }
-	r[ins_a(i)] = v
+	if u64(v) >= t && i32(u32(v)) >= 0 {
+		r[ins_a(i)] = v
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+	return #must_tail op_to_key_slow(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_to_key_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !to_key_op(vm, i, r) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+to_key_op :: proc "contextless" (vm: ^VM, i: Ins, r: [^]Value) -> (ok: bool) {
+	if ins_x(i) != 0 && is_nullish(r[ins_c(i)]) {
+		throw_type(vm, "Cannot read properties of %s", r[ins_c(i)])
+		return false
+	}
+	r[ins_a(i)] = key_to_property_value(vm, to_key(vm, r[ins_b(i)]) or_return)
 	return true
 }
 

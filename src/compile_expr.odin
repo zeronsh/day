@@ -725,7 +725,7 @@ gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
 	if p.kind == .Invalid { return }
 	if p.kind == .Element || p.kind == .Super {
 		key := temp(g)
-		if p.kind == .Element { emit(g, .ToKey, key, p.key) } else { emit(g, .Mov, key, p.key) }
+		if p.kind == .Element { emit(g, .ToKey, key, p.key, p.obj, 1) } else { emit(g, .Mov, key, p.key) }
 		p.key = key
 	}
 	t := temp(g)
@@ -813,7 +813,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		if p.kind == .Invalid { return }
 		if p.kind == .Element {
 			key := temp(g)
-			emit(g, .ToKey, key, p.key)
+			emit(g, .ToKey, key, p.key, p.obj, 1)
 			p.key = key
 		}
 		v := dst != NO_REG ? scratch(g, dst) : temp(g)
@@ -826,7 +826,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		if p.kind == .Invalid { return }
 		if p.kind == .Element {
 			key := temp(g)
-			emit(g, .ToKey, key, p.key)
+			emit(g, .ToKey, key, p.key, p.obj, 1)
 			p.key = key
 		}
 		v := dst != NO_REG ? scratch(g, dst) : temp(g)

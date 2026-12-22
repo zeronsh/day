@@ -500,7 +500,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.Inc] = unary(.Inc)
 	d[Op.Dec] = unary(.Dec)
 	d[Op.ToNumeric] = slow(op_to_numeric, 0)
-	d[Op.ToKey] = slow(op_to_key, 0)
+	d[Op.ToKey] = op_to_key
 	d[Op.ToStr] = slow(op_to_str, 0)
 	d[Op.Concat] = slow(op_concat, 0)
 	d[Op.Not] = op_not

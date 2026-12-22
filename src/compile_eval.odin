@@ -169,7 +169,10 @@ hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 			if e.kind == .Eval_Vars { break }
 			if e.scope == nil { continue }
 			i := scope_find(e.scope, d.name)
-			if i >= 0 {
+			if e.scope.kind == .Function_Params {
+				own_arguments := d.name == "arguments" && e.parent != nil && e.parent.parent != nil && e.parent.parent.kind == .Fn_Top
+				if own_arguments || i >= 0 && e.scope.decls[i].kind != .Fn_Name { return d.name }
+			} else if i >= 0 {
 				#partial switch e.scope.decls[i].kind {
 				case .Let, .Const, .Class: return d.name
 				case .Function: if e.scope.kind != .Function_Body { return d.name }

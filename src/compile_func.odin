@@ -247,7 +247,7 @@ create_functions :: proc(g: ^Gen, e: ^Env, index: int, cursor: ^int) {
 		if in_module_slot(b) {
 			slot := module_slot(g.vm, g.module, b.name)
 			if !b.reassigned { module_slot_const(g.module, slot) }
-			module_slot_function(g.vm, g.module, slot, gen_function(g.vm, g.src, g.r, (^Fn)(b.func.user), g, g.roots, b.name, g.err))
+			module_slot_function(g.vm, g.module, slot, gen_function(g.vm, g.src, g.r, (^Fn)(b.func.user), g, g.roots, b.name == DEFAULT_EXPORT_NAME ? "default" : b.name, g.err))
 			continue
 		}
 		if b.boxed || b.alias != nil || b.in_eval_vars {
