@@ -842,6 +842,7 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 	h.stats.max_ns = max(h.stats.max_ns, ns)
 	if full { h.stats.major += 1 } else { h.stats.minor += 1 }
 	h.collecting = false
+	if vm.compiler.active == 0 { tree_drop(vm) }
 	when QUICKJS { if vm.embed.compat.rt != nil { vm.embed.compat.collected(vm) } }
 	for h.after.n > 0 {
 		h.after.n -= 1

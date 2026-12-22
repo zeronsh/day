@@ -35,7 +35,7 @@ Image_Load :: enum u8 { Trusted, Borrowed }
 @(private = "file", rodata)
 record_shapes := #partial [Record]Shape_Of{
 	.Code = {0, {
-		0 = {u8(offset_of(Code, cflags)), .Half, 1 << len(Code_Flag) - 1}, 1 = {u8(offset_of(Code, nparams)), .Half, 0}, 2 = {u8(offset_of(Code, nregs)), .Word, MAX_REGS},
+		0 = {u8(offset_of(Code, cflags)), .Half, 1 << u16(Code_Flag.Lazy) - 1}, 1 = {u8(offset_of(Code, nparams)), .Half, 0}, 2 = {u8(offset_of(Code, nregs)), .Word, MAX_REGS},
 		3 = {u8(offset_of(Code, length)), .Half, 0}, 4 = {u8(offset_of(Code, ctor_inline_hint)), .Byte, 0}, 5 = {u8(offset_of(Code, name)), .Name, 0},
 	}},
 	.Handler = {size_of(Handler), {0 = {0, .Word, 0}, 1 = {4, .Word, 0}, 2 = {8, .Word, 0}, 3 = {12, .Word, 0}}},
@@ -478,6 +478,8 @@ image_of :: proc(vm: ^VM, code: ^Code, module: bool, strip: bit_set[Image_Strip;
 image_compile :: proc(vm: ^VM, name, text: string, opts: Parse_Options, strip: bit_set[Image_Strip; u8]) -> (image: []u8, ok: bool) {
 	heap_require(vm, len(text) * 8) or_return
 	text := string(copied(vm, transmute([]u8)text) or_return)
+	vm.compiler.whole = true
+	defer vm.compiler.whole = false
 	if opts.goal != .Module { return image_write(vm, compile_source(vm, name, text, opts, true) or_return, nil, strip) }
 	m := module_from_source(vm, name, text) or_return
 	pop(&vm.modules.all)
@@ -584,6 +586,7 @@ read_instructions :: proc "contextless" (io: ^Codec, ins: []Ins) {
 
 code_load :: proc "contextless" (vm: ^VM, code: ^Code) -> bool {
 	if code.ins != raw_data(&unloaded_code) { return true }
+	if .Lazy in code.cflags { return compile_lazy(vm, code) }
 	context = vm.ctx
 	if code_read(vm, code) { return true }
 	if vm.exception == EMPTY { throw_syntax(vm, "Compiled code of '%s' is damaged", code.source.name) }
@@ -597,7 +600,8 @@ op_load_body :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	vm.top = r[max(int(code.nregs), frame_argc(vm, r) + 1):]
 	if !code_load(vm, code) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[-1] = Value(uintptr(code.k))
-	return #must_tail next(i, code.ins, r, d, vm, code.k, t, m, acc)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, code.ins[1:], r, d, vm, code.k, t, m, 0) }
+	return #must_tail next(i, code.ins, r, d, vm, code.k, t, m, 0)
 }
 
 register_image_ops :: proc(d: Dispatch) { d[Op.LoadBody] = op_load_body }

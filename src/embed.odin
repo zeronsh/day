@@ -667,6 +667,7 @@ when EMBED {
 		for intrinsics.atomic_load(&e.arming) != 0 { sys_yield() }
 		atomics_abandon(vm)
 		context = vm.ctx
+		tree_drop(vm)
 		vm.heap.collecting = true
 		heap_destroy(vm)
 		re_context_destroy(&vm.regexp)

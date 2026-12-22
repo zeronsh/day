@@ -63,7 +63,7 @@ Parser :: struct {
 	pos: int,
 	prev_end: Pos,
 	tok: Token,
-	module, strict: bool,
+	module, strict, checked: bool,
 	buf: [dynamic]u8,
 	fn: ^Fn_State,
 	scope: ^Scope,
@@ -600,6 +600,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	p.scope = p_new_scope(p, .Function_Params, fn, outer_scope)
 	fn.param_scope = p.scope
 	open := p.tok.pos
+	fn.params_pos = open
 	p_params(p, fn) or_return
 	if st.yield_pos > open { return nil, p_fail(p, st.yield_pos, "Yield expression not allowed in formal parameter") }
 	if is_async && st.await_pos > open { return nil, p_fail(p, st.await_pos, "Illegal await-expression in formal parameters") }
@@ -672,7 +673,9 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	return take(p, &p.stmts, mark), true
 }
 
-parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Syntax_Error)) {
+Function_Form :: struct { kind: Fn_Kind, name: string, is_async, is_generator, strict, module, named_expression, checked: bool, pos, params_pos, end: Pos }
+
+parse :: proc(src: ^Source, opts: Parse_Options, form: ^Function_Form = nil) -> (fn: ^Func, err: Maybe(Syntax_Error)) {
 	b := new(Bump)
 	b.backing = context.allocator
 	b.chunk = 2 << 10
@@ -688,7 +691,10 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 		outer_private = opts.private_names,
 		stack_floor = uintptr(&probe) - (uintptr(&probe) - native_stack_floor()) / 2,
 	}
-	if len(p.text) >= AST_SPLIT_MIN {
+	if form != nil {
+		p.text = src.text[:form.end]
+		p.module, p.strict, p.checked = form.module, form.strict, true
+	} else if len(p.text) >= AST_SPLIT_MIN {
 		p.levels = make([]Ast_Level, AST_LEVELS)
 		for &l in p.levels { l.bump = {backing = b.backing, chunk = AST_BLOCK_CHUNK} }
 	}
@@ -702,7 +708,7 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 	}
 	if arena != nil { arena.floor = &p.stack_floor }
 	defer if arena != nil { arena.floor = nil }
-	if !p_program(p, opts, &fn) || p.err != nil {
+	if !(form != nil ? p_function_again(p, form, &fn) : p_program(p, opts, &fn)) || p.err != nil {
 		if p.err == nil { p_unexpected(p) }
 		return nil, p.err
 	}
@@ -799,6 +805,25 @@ stacks_free :: proc(s: ^Parser_Stacks) {
 	fn.is_async = st.is_async && st.await_pos != 0
 	p_leave(p, &st)
 	fn.end = Pos(len(p.text))
+	out^ = fn
+	return true
+}
+
+@(private) p_function_again :: proc(p: ^Parser, form: ^Function_Form, out: ^^Func) -> bool {
+	outer := mk(p, Func, form.pos)
+	st := Fn_State{allow_new_target = true, allow_super_prop = true, allow_super_call = true}
+	p_enter(p, (^Fn_State)(uintptr(&st)), outer)
+	scope := p_new_scope(p, .Script, outer, nil)
+	outer.param_scope, outer.body_scope, st.var_scope, p.scope = scope, scope, scope, scope
+	p.pos = int(form.params_pos)
+	lex_next(p)
+	if form.kind == .Arrow {
+		x := p_primary(p, true, false) or_return
+		out^ = as(x, E_Func).fn
+		return true
+	}
+	fn := p_function(p, form.kind, form.pos, form.name, form.pos, form.is_async, form.is_generator) or_return
+	if form.named_expression && scope_find(fn.param_scope, form.name) < 0 { scope_add(fn.param_scope, form.name, .Fn_Name, form.pos) }
 	out^ = fn
 	return true
 }

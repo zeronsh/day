@@ -367,6 +367,7 @@ import "core:strings"
 	}
 	if t.kind < FIRST_NAME { return nil, p_unexpected(p) }
 	lex_next(p)
+	p_called(obj)
 	m := mk(p, E_Member, pos)
 	m.obj, m.text, m.text_len, m.optional, m.name_pos = obj, raw_data(t.str), u32(len(t.str)), optional, t.pos
 	return m, true
@@ -381,6 +382,8 @@ import "core:strings"
 	return m, true
 }
 
+@(private) p_called :: #force_inline proc "contextless" (x: Expr) { if f, ok := as(x, E_Func); ok { f.fn.called = true } }
+
 @(private) p_call :: proc(p: ^Parser, callee: Expr, pos: Pos, optional: bool) -> (out: Expr, ok: bool) {
 	saved := p.cover_error
 	p.cover_error = NO_POS
@@ -388,6 +391,7 @@ import "core:strings"
 	p_cover_ok(p) or_return
 	p.cover_error = saved
 	if id, is_ident := as(strip_parens(callee), E_Ident); is_ident && ident_name(id) == "eval" && !optional { p_note_direct_eval(p) }
+	p_called(callee)
 	c := mk(p, E_Call, pos)
 	c.callee, c.args, c.optional = callee, args, optional
 	return c, true
@@ -627,6 +631,7 @@ import "core:strings"
 		p_cover_ok(p) or_return
 		p.cover_error = saved
 	}
+	p_called(callee)
 	n := mk(p, E_New, pos)
 	n.callee, n.args = callee, args
 	return n, true
@@ -718,6 +723,7 @@ import "core:strings"
 	paren := mk(p, E_Paren, pos)
 	if len(p.exprs) - mark == 1 {
 		paren.x = pop(&p.exprs)
+		p_called(paren.x)
 	} else {
 		seq := mk(p, E_Seq, inner_pos)
 		set_end(seq, inner_end)
@@ -733,6 +739,7 @@ import "core:strings"
 	if (is_async || outer.is_async) && outer.await_pos > pos { return nil, p_fail(p, outer.await_pos - 1, "Illegal await-expression in formal parameters of async function") }
 	fn := mk(p, Func, pos)
 	fn.kind = .Arrow
+	fn.params_pos = pos
 	fn.is_async = is_async
 	fn.simple_params = true
 	st := Fn_State{

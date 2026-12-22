@@ -292,6 +292,7 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 		nt := (^Function)(as_object(new_target))
 		loc := locate(vm, new_target, vm.names.prototype)
 		if loc.found == .Own && is_object(loc.slot^) {
+			code_load(vm, nt.code) or_return
 			cap := instance_capacity(vm, nt)
 			proto := loc.slot^
 			shape := shape_root(vm, as_object(proto), .Object, u8(cap))

@@ -56,7 +56,7 @@ Binding :: struct {
 		absent: bool | 1, sorted: bool | 1,
 	},
 	pos: Pos,
-	init_tick, last_assign: i32,
+	init_tick, last_assign, noted: i32,
 	reg: int,
 	env: ^Env,
 	func: ^Func,
@@ -99,7 +99,7 @@ Class_Info :: struct {
 Fn :: struct {
 	func: ^Func,
 	parent: ^Fn,
-	create_tick: i32,
+	create_tick, id: i32,
 	create_loop: ^Loop,
 	create_region: ^Region,
 	create_header: ^Env,
@@ -109,14 +109,18 @@ Fn :: struct {
 	class: ^Class_Info,
 	top, body_env: ^Env,
 	in_field_init, args_escape, default_ctor, args_counted: bool,
+	waits: bool,
+	waiting: i32,
 	field_count, count_reads: int,
 	owned: List(^Binding),
+	free: List(Free_Ref),
 }
+Free_Ref :: struct { b: ^Binding, noted: i32, tdz: bool }
 
 Resolver :: struct {
 	fn: ^Fn,
 	env: ^Env,
-	tick: i32,
+	tick, functions: i32,
 	header_env: ^Env,
 	header_update: bool,
 	notes: map[rawptr]rawptr,
@@ -128,6 +132,9 @@ Resolver :: struct {
 	keep: runtime.Allocator,
 	scratch: Arena,
 	spare, gens: [dynamic]^Gen,
+	lazy: ^Lazy_Scope,
+	tree: u32,
+	module, defers, again, waiting: bool,
 }
 
 fn_is_arrow :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Arrow }
@@ -215,18 +222,26 @@ env_find :: proc(e: ^Env, name: string) -> ^Binding {
 	return i < 0 ? nil : (^Binding)(e.scope.decls[i].user)
 }
 
-resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Resolver) {
-	r = new(Resolver)
+new_resolver :: proc(vm: ^VM) -> ^Resolver {
+	r := new(Resolver)
 	r.keep = context.allocator
 	r.vm, r.stack_floor = vm, shared_load(&vm.native_limit)
+	r.tick = 1
+	return r
+}
+
+resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Resolver) {
+	r = new_resolver(vm)
 	arena := arena_of(r.keep)
 	if arena != nil { arena.floor = &r.stack_floor }
 	defer if arena != nil { arena.floor = nil }
 	r.outer_env = outer
+	r.defers = !ROUNDTRIP && !vm.compiler.whole && arena != nil && arena.tree != nil && func.end >= LAZY_SOURCE_MIN && func.end < AST_SPLIT_MIN
+	r.module = func.kind == .Module
 	r.env = outer
-	r.tick = 1
 	fn = new(Fn)
-	fn.func = func
+	r.functions = 1
+	fn.func, fn.id = func, 1
 	func.user = fn
 	if outer != nil {
 		fn.parent = outer.fn
@@ -287,6 +302,20 @@ bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 		b.hoisted_out = true
 		if b.in_eval_vars { fn.eval_vars = vars; touch(r, vars, .Read, 0) }
 	}
+}
+
+resolve_function :: proc(vm: ^VM, func: ^Func, outer: ^Env, parent: ^Fn, self: []^Binding) -> (fn: ^Fn, r: ^Resolver) {
+	r = new_resolver(vm)
+	arena := arena_of(r.keep)
+	if arena != nil { arena.floor = &r.stack_floor }
+	defer if arena != nil { arena.floor = nil }
+	r.env, r.fn = outer, parent
+	r.defers, r.again = true, true
+	fn = new_fn(r, func)
+	for b in self { b.self_fn = fn }
+	walk_function(r, fn)
+	for b in r.self_refs { if b.reassigned { b.captured, b.boxed = true, true } }
+	return
 }
 
 fix_module_bindings :: proc(r: ^Resolver, fn: ^Fn) {
@@ -370,7 +399,10 @@ Use_Mode :: enum u8 { Read, Write, Capture_All }
 touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool) {
 	b.touched = true
 	if mode != .Write { b.read = true }
-	if b.global { return false }
+	if b.global {
+		if r.fn != b.env.fn && (b.kind == .Const || (mode == .Write && r.fn.func.is_strict)) { note_free(r, b, false) }
+		return false
+	}
 	if b.kind == .Function && b.func != nil { create_hoisted(r, b) }
 	lexical := b.kind in LEXICAL_KINDS
 	inner: ^Fn
@@ -379,11 +411,15 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 			if !b.self_ref { b.self_ref = true; append_one(&r.self_refs, b) }
 			if mode != .Read { b.reassigned = true }
 			if f != r.fn { capture_callee(r, f) }
+			note_free(r, b, false)
 			return false
 		}
 		inner = f
 	}
-	if b.kind == .Import { return true }
+	if b.kind == .Import {
+		if inner != nil { note_free(r, b, true) }
+		return true
+	}
 	if inner == nil && b.kind == .Fn_Name { return false }
 	region := inner != nil ? inner.create_region : r.fn.region
 	is_init := b.init_tick != 0 && region_contains(b.init_region, region)
@@ -407,6 +443,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 				if !seen { list_add(&l.hoist, b) }
 			}
 		}
+		note_free(r, b, tdz)
 		return
 	}
 	if !is_init && lexical { b.early = true; tdz = true }
@@ -423,6 +460,24 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 		}
 	} else if (b.kind == .Var || b.uninit_let) && !region_contains(b.def_region, region) { b.needs_undefined = true }
 	return
+}
+
+note_free :: #force_inline proc(r: ^Resolver, b: ^Binding, tdz: bool) {
+	if b.noted == r.fn.id || !r.defers { return }
+	list_add(&r.fn.free, Free_Ref{b, b.noted, tdz})
+	b.noted = r.fn.id
+}
+
+pass_free :: proc(r: ^Resolver, fn: ^Fn) {
+	outer := fn.parent
+	fn.waits = may_wait(r, fn)
+	outer.waiting += fn.waits ? i32(fn.func.end) - i32(fn.func.pos) : fn.waiting
+	for e in list_of(fn.free) {
+		e.b.noted = e.noted
+		if e.noted == outer.id || e.b.env.fn == outer { continue }
+		list_add(&outer.free, e)
+		e.b.noted = outer.id
+	}
 }
 
 capture_callee :: proc(r: ^Resolver, f: ^Fn) {
@@ -514,7 +569,8 @@ create_hoisted :: proc(r: ^Resolver, b: ^Binding) {
 
 new_fn :: proc(r: ^Resolver, func: ^Func) -> ^Fn {
 	fn := new(Fn)
-	fn.func, fn.parent = func, r.fn
+	r.functions += 1
+	fn.func, fn.parent, fn.id = func, r.fn, r.functions
 	func.user = fn
 	fn.create_tick, fn.create_loop, fn.create_region = r.tick, r.fn.loop, r.fn.region
 	fn.create_header = r.header_env
@@ -606,6 +662,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	}
 	if func.expr_body != nil { walk_expr(r, func.expr_body) } else { walk_body(r, fn.body_env, func.body, func.has_direct_eval) }
 	r.env, r.fn, r.header_env = saved_env, saved_fn, saved_header
+	pass_free(r, fn)
 }
 
 walk_body :: proc(r: ^Resolver, e: ^Env, body: []Stmt, hoist_all := false) {
@@ -1311,6 +1368,7 @@ walk_synthetic :: proc(r: ^Resolver, fn: ^Fn, ci: ^Class_Info, static: bool) {
 		walk_static_inits(r, ci)
 	} else if fn.func.kind == .Field_Init || ci.fields_inline { walk_field_inits(r, ci) }
 	r.env, r.fn, r.header_env = saved_env, saved_fn, saved_header
+	pass_free(r, fn)
 }
 
 walk_static_inits :: proc(r: ^Resolver, ci: ^Class_Info) {

@@ -84,11 +84,12 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned :
 	src := source_new(vm, name, text, owned)
 	defer source_release(vm, src)
 	heap_ok(vm) or_return
-	arena := Arena{vm = vm}
-	defer arena_destroy(&arena)
+	tree: Tree
+	tree_open(vm, &tree, len(text))
+	defer tree_close(vm, &tree)
 	if opts.goal != .Script && vm.base != nil { src.referrer = source_path(frame_code(vm.base).source) }
 	Job :: struct { vm: ^VM, src: ^Source, opts: Parse_Options, arena: ^Arena, code: ^Code, err: Maybe(Syntax_Error) }
-	job := Job{vm = vm, src = src, opts = opts, arena = &arena}
+	job := Job{vm = vm, src = src, opts = opts, arena = &tree.arena}
 	compile_attempt(vm, &job, proc(data: rawptr) {
 		job := (^Job)(data)
 		context.allocator = arena_allocator(job.arena)

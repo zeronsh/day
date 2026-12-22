@@ -82,8 +82,21 @@ compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Sy
 compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^Code, err: Maybe(Syntax_Error)) {
 	fn, r := resolve_program(vm, func, outer)
 	if r.too_deep { return nil, Syntax_Error{pos = func.pos, msg = TOO_DEEP} }
+	vm.compiler.trees += 1
+	r.tree = vm.compiler.trees
+	code, err = generate(vm, src, r, fn, "")
+	if err == nil && r.waiting {
+		t := arena_of(context.allocator).tree
+		t.r, t.id = r, r.tree
+	}
+	return
+}
+
+generate :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, name: string) -> (code: ^Code, err: Maybe(Syntax_Error)) {
 	r.keep = context.allocator
 	r.spare.allocator, r.gens.allocator = r.keep, r.keep
+	clear(&r.spare)
+	clear(&r.gens)
 	r.scratch.backing, r.scratch.vm = vm.ctx.allocator, vm
 	vm.compiler.resolver = r
 	defer {
@@ -94,7 +107,7 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 	vm.compiler.active += 1
 	defer vm.compiler.active -= 1
 	roots := new_array(vm, 0)
-	code = gen_function(vm, src, r, fn, nil, roots, "", &err)
+	code = gen_function(vm, src, r, fn, nil, roots, name, &err)
 	_ = intrinsics.volatile_load(&roots)
 	if err != nil { return nil, err }
 	return code, nil
@@ -125,7 +138,10 @@ emit_ins :: proc(g: ^Gen, i: Ins) -> int {
 	if g.pos != g.line_pos { note_line(g, at) }
 	g.last_op = at
 	append_one(&g.code, i)
-	for _ in 0 ..< op_words(ins_op(i)) { append_one(&g.code, Ins(0)) }
+	if n := op_words(ins_op(i)); n != 0 {
+		append_one(&g.code, Ins(0))
+		if n > 1 { append_one(&g.code, Ins(0)) }
+	}
 	return at
 }
 emit :: #force_no_inline proc(g: ^Gen, op: Op, a := 0, b := 0, c := 0, x := 0) -> int { return emit_ins(g, mk_ins(op, a, b, c, x)) }
@@ -521,7 +537,7 @@ reset_gen :: proc(g: ^Gen, retry: bool) {
 	g.next, g.high, g.local_top, g.line_pc, g.disposal, g.protected, g.last_op = 0, 0, 0, 0, 0, 0, 0
 }
 
-gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen, roots: ^Object, name: string, err: ^Maybe(Syntax_Error)) -> ^Code {
+code_new :: proc(vm: ^VM, src: ^Source, roots: ^Object) -> ^Code {
 	out := (^Code)(alloc(vm, size_of(Code), .Code))
 	array_keep(vm, roots, from_cell(out))
 	if src.owned {
@@ -530,6 +546,12 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		out.source = src
 		gc_finalizer(vm, out, code_release)
 	}
+	return out
+}
+
+gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen, roots: ^Object, name: string, err: ^Maybe(Syntax_Error)) -> ^Code {
+	lazy := parent == nil && r.lazy != nil ? r.lazy : nil
+	out := lazy != nil ? lazy.code : code_new(vm, src, roots)
 	rooted := elem_hdr(roots).len
 	g := take_gen(r)
 	mark := arena_mark(&r.scratch)
@@ -542,6 +564,13 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		g.chain, g.last_bound = NO_LABEL, -1
 		g.pos, g.line_pos = fn.func.pos, fn.class != nil && fn.class.ctor == fn ? fn.class.class.pos : fn.func.pos
 		g.module = parent != nil ? parent.module : fn.func.module
+		if lazy != nil && !long {
+			for b, i in lazy.upvals {
+				append_one(&g.upvals, lazy.code.upvals[i])
+				g.upvals[i].last = false
+				index_put(r, &g.upval_index, u64(uintptr(b)), i)
+			}
+		}
 		gen_body(g)
 		if err^ != nil { return out }
 		thread_jumps(g)
@@ -583,8 +612,8 @@ source_release :: proc "contextless" (vm: ^VM, src: ^Source) {
 code_release :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	code := (^Code)(c)
 	if code.block != nil {
-		sizes := int(code.n_ins + code.n_k) * 8 + len(code.inner) * 8 + len(code.handlers) * size_of(Handler)
-		if code.source.image == nil { sizes += len(code.upvals) * size_of(Upval_Desc) + len(code.lines) }
+		sizes := .Lazy in code.cflags ? int((^Lazy_Head)(code.block).bytes) : int(code.n_ins + code.n_k) * 8 + len(code.inner) * 8 + len(code.handlers) * size_of(Handler)
+		if code.source.image == nil && .Lazy not_in code.cflags { sizes += len(code.upvals) * size_of(Upval_Desc) + len(code.lines) }
 		gc_external(vm, -sizes)
 		context = vm.ctx
 		free(code.block)
@@ -621,13 +650,25 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	out.lines = take(&at, g.lines[:])
 	out.n_ins, out.n_k = u32(n_ins), u32(n_k)
 	out.nregs = u32(g.high)
+	describe_code(g, g.fn, out, as_string(name_value))
+	hint := 0
+	for i in 0 ..< len(g.code) {
+		if ins_op(g.code[i]) == .SetProp && ins_a(g.code[i]) == 0 { hint += 1 }
+	}
+	out.ctor_inline_hint = u8(min(hint + g.fn.field_count, 255))
+	gc_external(g.vm, total)
+	barrier_code(g, out)
+}
+
+describe_code :: proc(g: ^Gen, fn: ^Fn, out: ^Code, name: ^String) {
+	func := fn.func
 	out.nparams = u16(len(func.params))
-	out.n_upvals = u16(len(g.upvals))
+	out.n_upvals = u16(len(out.upvals))
 	out.length = u16(min(func.length, 65535))
 	out.source = g.src
 	out.pos, out.end = func.pos, func.end
 	out.entry = code_entry(out.ins, len(func.params), func.kind == .Class_Ctor || func.kind == .Derived_Ctor)
-	out.name = as_string(name_value)
+	out.name = name
 	flags: bit_set[Code_Flag; u16]
 	if func.is_strict { flags += {.Strict} }
 	if func.is_generator { flags += {.Generator} }
@@ -644,15 +685,8 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	case .Eval: flags += {.Eval, .No_Construct}
 	}
 	if func.is_async || func.is_generator { flags += {.No_Construct} }
-	if g.fn.nt_b != nil && g.fn.nt_b.touched { flags += {.Uses_New_Target} }
+	if fn.nt_b != nil && fn.nt_b.touched { flags += {.Uses_New_Target} }
 	out.cflags = flags
-	hint := 0
-	for i in 0 ..< len(g.code) {
-		if ins_op(g.code[i]) == .SetProp && ins_a(g.code[i]) == 0 { hint += 1 }
-	}
-	out.ctor_inline_hint = u8(min(hint + g.fn.field_count, 255))
-	gc_external(g.vm, total)
-	barrier_code(g, out)
 }
 
 string_value_named :: proc(g: ^Gen, s: string) -> Value {
@@ -706,36 +740,65 @@ init_binding :: proc(g: ^Gen, b: ^Binding, src: int) {
 
 module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
 	if k, ok := index_find(&g.module_index, u64(uintptr(b))); ok { return k }
-	slot := module_slot(g.vm, g.module, b.name, b.kind == .Var ? UNDEFINED : EMPTY)
-	if b.kind == .Const || (!b.reassigned && b.kind != .Var && b.kind != .Import) { module_slot_const(g.module, slot) }
 	k := len(g.k)
 	append_one(&g.k, UNDEFINED)
 	append_one(&g.k, root(g, string_value(g, b.name)))
-	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
+	g.k[k] = root(g, module_box(g, b, g.out, k))
 	index_put(g.r, &g.module_index, u64(uintptr(b)), k)
 	return k
 }
 
+module_box :: proc(g: ^Gen, b: ^Binding, out: ^Code, k: int) -> Value {
+	if l := g.r.lazy; l != nil && l.again { return l.code.k[b.reg] }
+	slot := module_slot(g.vm, g.module, b.name, b.kind == .Var ? UNDEFINED : EMPTY)
+	if b.kind == .Const || (!b.reassigned && b.kind != .Var && b.kind != .Import) { module_slot_const(g.module, slot) }
+	return module_ref(g.module, out, k, slot)
+}
+
+@(private = "file")
+member_box :: proc(g: ^Gen, x: ^E_Member, id: ^E_Ident, k: int) -> (box: Value, ok: bool) {
+	if g.r.lazy == nil {
+		slot := module_member_slot(g.vm, g.module, ident_name(id), member_name(x)) or_return
+		return module_ref(g.module, g.out, k, slot), true
+	}
+	ns := (^Box)(as_cell(module_box(g, ref_binding(id.ref), g.out, k))).value
+	if !is_kind(ns, .Module_Namespace) { return }
+	at := namespace_find(g.vm, as_object(ns), atom(g.vm, member_name(x)))
+	if at == nil {
+		at = new_box(g.vm, UNDEFINED)
+		at.aux |= BOX_CONST
+	}
+	return from_cell(at), true
+}
+
 namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
-	if g.module == nil || x.optional { return }
+	if g.module == nil && g.r.lazy == nil || x.optional { return }
 	id := as(x.obj, E_Ident) or_return
 	if id.ref == 0 || ref_dynamic(id.ref) || ref_binding(id.ref) == nil || ref_binding(id.ref).kind != .Import { return }
 	if at, known := g.member_index[{ident_name(id), member_name(x)}]; known { return at, true }
-	slot := module_member_slot(g.vm, g.module, ident_name(id), member_name(x)) or_return
 	k = len(g.k)
-	append_one(&g.k, UNDEFINED)
+	box := root(g, member_box(g, x, id, k) or_return)
+	append_one(&g.k, box)
 	append_one(&g.k, root(g, string_value(g, member_name(x))))
-	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
 	g.member_index[{ident_name(id), member_name(x)}] = k
 	return k, true
 }
 
+upval_desc :: proc(parent: ^Gen, b: ^Binding) -> (d: Upval_Desc) {
+	switch {
+	case parent == nil: d = {index = u16(b.reg)}
+	case b.env.fn == parent.fn: d = {from_parent_reg = true, index = u16(b.reg)}
+	case: d = {from_parent_reg = false, index = u16(upval_of(parent, b))}
+	}
+	d.boxed = b.boxed
+	return
+}
+
 upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
 	if i, ok := index_find(&g.upval_index, u64(uintptr(b))); ok { return i }
-	d: Upval_Desc
 	if len(g.upvals) >= MAX_UPVALS || b.reg >= MAX_UPVALS { fail(g, "Function has too many variables"); return 0 }
-	if g.parent == nil { d = {index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
-	d.boxed = b.boxed
+	if g.parent == nil && g.r.lazy != nil { panic("a lazy function captures something new") }
+	d := upval_desc(g.parent, b)
 	i := len(g.upvals)
 	append_one(&g.upvals, d)
 	index_put(g.r, &g.upval_index, u64(uintptr(b)), i)
@@ -755,6 +818,7 @@ load_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, dst: int) {
 		if f == g.fn { emit(g, .LoadCallee, dst) } else { load_binding(g, f.callee_b, false, dst) }
 		return
 	}
+	if b.literal != nil && !tdz && b.env.fn != g.fn { if v, ok := const_value(g, b.literal^); ok { load_const(g, dst, v); return } }
 	if in_module_slot(b) { emit_bc(g, .GetMod, dst, module_pair(g, b)); return }
 	x := tdz ? 1 : 0
 	c := tdz ? tdz_name(g, b.name) : 0

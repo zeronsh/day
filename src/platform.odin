@@ -95,7 +95,7 @@ ARENA_MAP_UNIT :: 16 << 10
 ARENA_TOUCH :: 64 << 10
 Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used, touched: uintptr }
 Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }
-Arena :: struct { chunk, spare: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator, vm: ^VM, floor: ^uintptr }
+Arena :: struct { chunk, spare: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator, vm: ^VM, floor: ^uintptr, tree: ^Tree }
 
 arena_of :: proc(a: runtime.Allocator) -> ^Arena { return a.procedure == arena_proc ? (^Arena)(a.data) : nil }
 
@@ -126,7 +126,7 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 ARENAS_KEPT :: 2
 GENS_KEPT :: 2
 GEN_KEPT_BYTES :: 8 << 10
-Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
+Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, kept: Tree, trees: u32, whole: bool, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
 
 arena_destroy :: proc(a: ^Arena) {
 	if a.spare != nil { arena_release(a, a.spare); a.spare = nil }

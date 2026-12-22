@@ -81,10 +81,11 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 	src.named = true
 	defer source_release(vm, src)
 	heap_ok(vm) or_return
-	arena := Arena{vm = vm}
-	defer arena_destroy(&arena)
+	tree: Tree
+	tree_open(vm, &tree, len(text))
+	defer tree_close(vm, &tree)
 	Job :: struct { vm: ^VM, src: ^Source, arena: ^Arena, info: ^Module_Info, code: ^Code, err: Maybe(Syntax_Error) }
-	job := Job{vm = vm, src = src, arena = &arena}
+	job := Job{vm = vm, src = src, arena = &tree.arena}
 	compile_attempt(vm, &job, proc(data: rawptr) {
 		job := (^Job)(data)
 		context.allocator = arena_allocator(job.arena)

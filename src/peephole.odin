@@ -22,7 +22,8 @@ peephole :: proc(code: []Ins, k: []Value) {
 			floats = true
 			exponent := int((u64(k[ins_c(code[at - 1])]) + TAG_INT) >> 52)
 			if exponent < 1023 && exponent > 1023 - 31 { code[at - 1] |= Ins(1023 - exponent) << 8 }
-		case .Mul, .Div, .AddK ..= .MulK, .DivK, .KSub, .KDiv: floats = true
+		case .Mul, .Div, .SubK, .MulK, .DivK, .KSub, .KDiv: floats = true
+		case .AddK: floats ||= is_number(k[ins_c(code[at - 1])])
 		}
 		loops ||= jump_offset(code[at - 1 - op_words(op)]) < 0
 	}

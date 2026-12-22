@@ -150,15 +150,12 @@ Op :: enum u8 {
 	Q_LAST,
 }
 
-op_words :: proc "contextless" (op: Op) -> int {
-	#partial switch op {
-	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv, .InstanceOf,
-	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .GetPropGetter,
-	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly, .SetPropSetter: return 2
-	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst,
-	     .Call, .CallThis, .CallSpread, .CallEval, .New, .NewSpread, .SuperCall, .SuperCallSpread: return 1
-	}
-	return 0
+op_words :: #force_inline proc "contextless" (op: Op) -> int { return int(extra_words[op]) }
+
+@(rodata)
+extra_words := #partial [Op]u8{
+	.GetProp = 2, .GetLength = 2, .SetProp = 2, .DefField = 2, .GetPriv = 2, .SetPriv = 2, .InstanceOf = 2, .GetPropInline = 2, .GetPropOOL = 2, .GetPropProto = 2, .GetPropPoly = 2, .GetPropMega = 2, .GetPropPrim = 2, .GetPropGetter = 2, .SetPropInline = 2, .SetPropOOL = 2, .SetPropAdd = 2, .SetPropPoly = 2, .SetPropSetter = 2,
+	.GetGlobal = 1, .SetGlobal = 1, .GetGlobalBox = 1, .SetGlobalBox = 1, .GetGlobalConst = 1, .Call = 1, .CallThis = 1, .CallSpread = 1, .CallEval = 1, .New = 1, .NewSpread = 1, .SuperCall = 1, .SuperCallSpread = 1,
 }
 
 MAY_BE_EMPTY :: 2
@@ -220,7 +217,7 @@ operands := #partial [Op]Operands{
 
 Handler :: struct { start, end, target, live: u32 }
 Upval_Desc :: struct { from_parent_reg: bool, using flags: bit_field u8 { last: bool | 1, boxed: bool | 1 }, index: u16 }
-Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target }
+Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target, Lazy }
 Type_Code :: enum u8 { Undefined, Object, Boolean, Number, String, Symbol, BigInt, Function }
 Check_Kind :: enum u8 { Iter_Result, Coercible, Unbound_This }
 Error_Kind :: enum u8 { Type, Reference, Syntax, Range }

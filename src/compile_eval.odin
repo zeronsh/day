@@ -214,11 +214,12 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 	{
 		src := source_new(vm, "eval", source_text(vm, as_string(source)) or_return, true)
 		defer source_release(vm, src)
-		arena := Arena{vm = vm}
-		defer arena_destroy(&arena)
+		tree: Tree
+		tree_open(vm, &tree, len(src.text))
+		defer tree_close(vm, &tree)
 		caller := frame_code(base)
 		src.module, src.referrer = caller.source.module, source_path(caller.source)
-		job := Job{vm = vm, src = src, scope = s, arena = &arena}
+		job := Job{vm = vm, src = src, scope = s, arena = &tree.arena}
 		ok = compile_attempt(vm, &job, proc(data: rawptr) {
 			job := (^Job)(data)
 			s := job.scope

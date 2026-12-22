@@ -99,7 +99,9 @@ lex_next :: proc(p: ^Parser) {
 	nl := false
 	skip: for i < n {
 		switch text[i] {
-		case ' ', '\t', 0x0b, 0x0c: i += 1
+		case ' ', '\t', 0x0b, 0x0c:
+			i += 1
+			for i < n && text[i] == ' ' { i += 1 }
 		case '\n', '\r':
 			nl = true
 			i += 1
@@ -469,9 +471,11 @@ lex_regex :: proc(p: ^Parser) -> (pattern, flags: string, ok: bool) {
 		r, _ := utf8.decode_rune(text[i:])
 		if p_is_id(p, r, false) { lex_fail(p, i, "Invalid regular expression flags"); return }
 	}
-	if message, valid := re_validate(pattern, text[flags_start:i]); !valid {
-		lex_fail(p, start, strings.concatenate({"Invalid regular expression: /", pattern, "/: ", message}))
-		return
+	if !p.checked {
+		if message, valid := re_validate(pattern, text[flags_start:i]); !valid {
+			lex_fail(p, start, strings.concatenate({"Invalid regular expression: /", pattern, "/: ", message}))
+			return
+		}
 	}
 	p.tok.end = Pos(i)
 	p.pos = i

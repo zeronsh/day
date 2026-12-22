@@ -247,7 +247,7 @@ gen_inner :: proc(g: ^Gen, fn: ^Fn, name: string) -> int {
 inner_code :: proc(g: ^Gen, fn: ^Fn, name: string) -> ^Code {
 	if g.replayed == len(g.built) {
 		when ODIN_DEBUG { assert(fn.func.ast != nil || fn.func.ast_last == nil) }
-		append_one(&g.built, gen_function(g.vm, g.src, g.r, fn, g, g.roots, name, g.err))
+		if code, waits := lazy_code(g, fn, name); waits { append_one(&g.built, code) } else { append_one(&g.built, gen_function(g.vm, g.src, g.r, fn, g, g.roots, name, g.err)) }
 		if g.err^ == nil { ast_release(fn.func) }
 	}
 	g.replayed += 1

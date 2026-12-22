@@ -410,7 +410,9 @@ utf8_put :: #force_inline proc "contextless" (dst: [^]u8, cp: rune) -> int {
 view_utf8_len :: proc "contextless" (v: Str_View) -> int {
 	n := 0
 	if v.l1 != nil {
-		for i in 0 ..< v.len { n += 1 + int(v.l1[i] >> 7) }
+		i := ascii_prefix(v.l1, v.len)
+		n = i
+		for ; i < v.len; i += 1 { n += 1 + int(v.l1[i] >> 7) }
 		return n
 	}
 	for i := 0; i < v.len; {
@@ -422,8 +424,16 @@ view_utf8_len :: proc "contextless" (v: Str_View) -> int {
 }
 
 view_utf8_fill :: proc "contextless" (v: Str_View, dst: [^]u8) {
-	if v.l1 != nil && ascii_prefix(v.l1, v.len) == v.len { copy_bytes(dst, v.l1, v.len); return }
 	k := 0
+	if v.l1 != nil {
+		for i := 0; i < v.len; i += 1 {
+			run := ascii_prefix(v.l1[i:], v.len - i)
+			copy_bytes(dst[k:], v.l1[i:], run)
+			i, k = i + run, k + run
+			if i < v.len { k += utf8_put(dst[k:], rune(v.l1[i])) }
+		}
+		return
+	}
 	for i := 0; i < v.len; {
 		cp, units := view_code_point(v, i)
 		i += units

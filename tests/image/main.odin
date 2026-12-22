@@ -71,7 +71,7 @@ twist_code :: proc(r: ^Rng, code: ^day.Code) {
 	switch kind {
 	case 0: code.nregs = u32(max(int(code.nregs) + rnd(r, 5) - 2, 0))
 	case 1: code.nparams = u16(max(int(code.nparams) + rnd(r, 3) - 1, 0))
-	case 2: code.cflags ~= {day.Code_Flag(rnd(r, len(day.Code_Flag)))}
+	case 2: code.cflags ~= {day.Code_Flag(rnd(r, int(day.Code_Flag.Lazy)))}
 	case 3: if n := len(code.handlers); n > 0 {
 		h := &code.handlers[rnd(r, n)]
 		switch rnd(r, 4) {
@@ -119,6 +119,7 @@ twisted :: proc(r: ^Rng, name, text: string) -> (bytes: []u8) {
 	outside := context.allocator
 	day.enter(vm)
 	context = vm.ctx
+	vm.compiler.whole = true
 	code: ^day.Code
 	info: ^day.Module_Info
 	if strings.has_suffix(name, ".mjs") {

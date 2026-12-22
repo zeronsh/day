@@ -139,11 +139,11 @@ Param    :: struct { target: Pattern, init: Expr }
 Func :: struct {
 	using node: Node, end: Pos, name: string, kind: Fn_Kind,
 	is_async, is_generator, is_strict: bool,
-	simple_params, has_dup_params: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool,
+	simple_params, has_dup_params, called: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool,
 	params: []Param, rest: Pattern, length: i32,
 	body: []Stmt, expr_body: Expr,
 	param_scope, body_scope: ^Scope,
-	parent: ^Func, inner_count: i32, user: rawptr,
+	parent: ^Func, inner_count: i32, params_pos: Pos, user: rawptr,
 	module: ^Module_Info,
 	ast, ast_last: ^Ast_Block,
 }
