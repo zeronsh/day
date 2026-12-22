@@ -108,6 +108,23 @@ call_pos :: proc(e: Expr, fallback: Pos) -> Pos {
 	return fallback
 }
 
+NAMED_CALLEE :: 4
+
+@(private = "file")
+callee_flag :: proc(callee: Expr, by_name := false) -> int {
+	e := strip_parens(callee)
+	for {
+		#partial switch tag(e) {
+		case .E_Ident, .E_Super: return NAMED_CALLEE
+		case .E_Lit: return (^E_Lit)(e).kind == .This ? NAMED_CALLEE : 0
+		case .E_Member:
+			if by_name && e == callee { return NAMED_CALLEE }
+			e = (^E_Member)(e).obj
+		case: return 0
+		}
+	}
+}
+
 gen_call :: proc(g: ^Gen, x: ^E_Call, dst: int) { gen_call_with(g, x, dst, nil) }
 
 gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
@@ -122,25 +139,26 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 		gen_template_object(g, template, temp(g))
 		for e in template.exprs { expr_to(g, e, temp(g)) }
 		g.pos = x.pos
-		emit(g, with_this ? .CallThis : .Call, dst, f, len(template.exprs) + 1)
+		emit(g, with_this ? .CallThis : .Call, dst, f, len(template.exprs) + 1, callee_flag(x.callee))
 		return
 	}
 	argc, spread := gen_args(g, x.args)
 	g.pos = call_pos(x.callee, x.pos)
+	named := callee_flag(x.callee, true)
 	if id, ok := as(strip_parens(x.callee), E_Ident); ok && ident_name(id) == "eval" && !x.optional {
 		if env, noted := g.r.notes[x]; noted {
 			scope := eval_scope(g, (^Env)(env))
-			at := emit(g, .CallEval, dst, f, argc, (spread ? 1 : 0) | (with_this ? 2 : 0))
+			at := emit(g, .CallEval, dst, f, argc, (spread ? 1 : 0) | (with_this ? 2 : 0) | named)
 			g.code[at + 1] = mk_ins_bc(.Nop, 0, scope)
 			return
 		}
 	}
 	if spread {
 		if !with_this { load_prim(g, f + THIS_SLOT, UNDEFINED) }
-		emit(g, .CallSpread, dst, f)
+		emit(g, .CallSpread, dst, f, 0, named)
 		return
 	}
-	emit(g, with_this ? .CallThis : .Call, dst, f, argc)
+	emit(g, with_this ? .CallThis : .Call, dst, f, argc, named)
 }
 
 gen_new :: proc(g: ^Gen, x: ^E_New, dst: int) {
@@ -150,7 +168,7 @@ gen_new :: proc(g: ^Gen, x: ^E_New, dst: int) {
 	expr_to(g, x.callee, f)
 	argc, spread := gen_args(g, x.args)
 	g.pos = x.pos
-	emit(g, spread ? .NewSpread : .New, dst, f, argc)
+	emit(g, spread ? .NewSpread : .New, dst, f, argc, callee_flag(x.callee))
 	emit(g, .NewResult, dst, f)
 }
 

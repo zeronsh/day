@@ -94,14 +94,6 @@ error_is_error :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	return from_bool(is_kind(arg(args, argc, 0), .Error)), true
 }
 
-error_capture_stack_trace :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	v := arg(args, argc, 0)
-	if !is_object(v) { return throw_type(vm, "Invalid object passed to captureStackTrace") }
-	skip := arg(args, argc, 1)
-	error_capture_stack(vm, as_object(v), is_callable(skip) ? as_object(skip) : vm.callee)
-	return UNDEFINED, true
-}
-
 error_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_object(this) { return throw_type(vm, "Error.prototype.toString requires that 'this' be an Object") }
 	name, message := str_from_utf8(vm, "Error"), empty_string(vm)
@@ -136,6 +128,7 @@ init_error :: proc(vm: ^VM) {
 	base := init_error_type(vm, .Error, "Error", 1, error_call, error_construct)
 	def_fn(vm, base, "isError", 1, error_is_error)
 	def_fn(vm, base, "captureStackTrace", 2, error_capture_stack_trace)
+	put(vm, base, vm.names.stackTraceLimit, from_int(STACK_TRACE_LIMIT), ATTR_DEFAULT)
 	def_fn(vm, vm.protos[.Error], "toString", 0, error_proto_to_string)
 	def_getter(vm, vm.protos[.Error], "stack", error_stack_get, error_stack_set)
 	init_error_type(vm, .Type_Error, "TypeError", 1, error_call, error_construct)

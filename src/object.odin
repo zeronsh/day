@@ -838,7 +838,7 @@ set :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, strict :=
 	}
 	if !ok { return false }
 	if !done && strict {
-		throw_type(vm, "Cannot assign to read only property '%s'", key)
+		throw_unwritable(vm, target, key)
 		return false
 	}
 	return true
@@ -979,7 +979,13 @@ define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Prop_Desc, t
 	case .Function, .Native_Function, .Bound_Function: materialize(vm, o)
 	}
 	cur := get_own(vm, o, key) or_return
-	if !desc_compatible(vm, cur, .Non_Extensible not_in o.flags, d) { return define_finish(vm, key, false, throw) }
+	if !desc_compatible(vm, cur, .Non_Extensible not_in o.flags, d) {
+		if !cur.found && throw {
+			throw_type(vm, "Cannot define property %s, object is not extensible", key)
+			return false, false
+		}
+		return define_finish(vm, key, false, throw)
+	}
 	given := d.attrs & d.mask & ATTR_DEFAULT
 	if !cur.found {
 		v := d.value == EMPTY ? UNDEFINED : d.value

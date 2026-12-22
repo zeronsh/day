@@ -3,6 +3,7 @@ package day
 import "base:runtime"
 
 STACK_TRACE_LIMIT :: 10
+STACK_TRACE_MAX :: 200
 MESSAGE_BYTES :: 1024
 MESSAGE_STRING_UNITS :: 200
 
@@ -181,6 +182,121 @@ format_string :: proc "contextless" (vm: ^VM, format: string, args: ..Msg_Arg) -
 	return throw_value(vm, from_cell(new_error(vm, vm.protos[p], from_cell(s))))
 }
 
+@(private = "file") msg_callee :: proc "contextless" (m: ^Message, text: string, pos: int) -> bool {
+	is_name :: #force_inline proc "contextless" (c: u8) -> bool { return c >= 0x80 || c == '_' || c == '$' || c - '0' < 10 || (c | 0x20) - 'a' < 26 }
+	skip :: proc "contextless" (text: string, at: int, name: bool) -> int {
+		at := at
+		for at < len(text) && (name ? is_name(text[at]) : text[at] <= ' ') { at += 1 }
+		return at
+	}
+	back :: proc "contextless" (text: string, at: int, name: bool) -> int {
+		at := at
+		for at > 0 && (name ? is_name(text[at - 1]) : text[at - 1] <= ' ') { at -= 1 }
+		return at
+	}
+	opening :: proc "contextless" (text: string, at: int) -> int {
+		depth := 0
+		for i := at - 1; i >= 0; i -= 1 {
+			switch text[i] {
+			case ')': depth += 1
+			case '(':
+				depth -= 1
+				if depth == 0 { return i }
+			case '"', '\'', '`', '/': return at
+			}
+		}
+		return at
+	}
+	start := skip(text, pos, false)
+	end := skip(text, start, true)
+	if text[start:end] == "new" {
+		start = skip(text, end, false)
+		end = skip(text, start, true)
+	}
+	for start < len(text) && text[start] == '(' {
+		start = skip(text, start + 1, false)
+		end = skip(text, start, true)
+	}
+	if start == end { return false }
+	for {
+		at := skip(text, end, false)
+		if at < len(text) && text[at] == '?' { at += 1 }
+		if at >= len(text) || text[at] != '.' { break }
+		at = skip(text, at + 1, false)
+		next := skip(text, at, true)
+		if next == at { break }
+		end = next
+	}
+	for {
+		at := back(text, start, false)
+		if at == 0 || text[at - 1] != '.' || at > 1 && text[at - 2] == '.' { break }
+		at -= 1
+		dot := at
+		if at > 0 && text[at - 1] == '?' { at -= 1 }
+		at = back(text, at, false)
+		if at > 0 && text[at - 1] == ')' { at = back(text, opening(text, at), false) }
+		start = back(text, at, true)
+		if start != at { continue }
+		start = dot
+		msg_ascii(m, "(intermediate value)")
+		break
+	}
+	for start < end {
+		if text[start] == '(' {
+			msg_ascii(m, "(...)")
+			depth := 0
+			for {
+				if text[start] == '(' { depth += 1 } else if text[start] == ')' { depth -= 1 }
+				start += 1
+				if depth == 0 { break }
+			}
+		}
+		next := start
+		for next < end && text[next] > ' ' && text[next] != '(' { next += 1 }
+		msg_ascii(m, text[start:next])
+		start = skip(text, next, false)
+	}
+	return true
+}
+
+throw_callee :: proc "contextless" (vm: ^VM, i: Ins, callee: Value, format: string) -> (Value, bool) {
+	m: Message = ---
+	m.n = 0
+	if ins_x(i) & NAMED_CALLEE != 0 {
+		code := frame_code(vm.base)
+		at := (uintptr(vm.pc) - uintptr(code.ins)) / size_of(Ins) - 1
+		if msg_callee(&m, code.source.text, int(code_pos(code, int(at)))) { return throw_type(vm, format, transmute(string)runtime.Raw_String{raw_data(m.buf[:]), m.n}) }
+	}
+	return throw_type(vm, format, callee)
+}
+
+throw_unwritable :: proc "contextless" (vm: ^VM, target: Value, key: Key) -> (Value, bool) {
+	o := is_object(target) ? as_object(target) : proto_of_primitive(vm, target)
+	fixed := is_string(target) && (key == vm.names.length || key_is_index(key))
+	for depth := 0; o != nil && !fixed && depth < 1000; depth += 1 {
+		if o.kind == .Proxy {
+			p := (^Proxy)(o)
+			if p.handler != nil && quiet_get(vm, p.handler, vm.names.set) != EMPTY { return throw_type(vm, "'set' on proxy: trap returned falsish for property '%s'", key) }
+			o = p.target
+			continue
+		}
+		cur, ok := get_own(vm, o, key)
+		if !ok { vm.exception = EMPTY; break }
+		if cur.found {
+			if .Accessor in cur.attrs { return throw_type(vm, "Cannot set property %s of %s which has only a getter", key, o) }
+			fixed = true
+			break
+		}
+		o = obj_proto(vm, o)
+	}
+	switch {
+	case !is_object(target) && !fixed: return throw_type(vm, "Cannot create property '%s' on %s '%s'", key, type_of(vm, target), is_string(target) ? Msg_Arg(as_string(target)) : Msg_Arg(target))
+	case !fixed: return throw_type(vm, "Cannot add property %s, object is not extensible", key)
+	case is_string(target): return throw_type(vm, "Cannot assign to read only property '%s' of string '%s'", key, as_string(target))
+	}
+	return throw_type(vm, "Cannot assign to read only property '%s' of %s '%s'", key, type_of(vm, target), target)
+}
+
 throw_value :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (Value, bool) {
 	vm.exception = v
 	return EXC, false
@@ -202,11 +318,12 @@ new_error :: proc "contextless" (vm: ^VM, proto: ^Object, message: Value) -> ^Ob
 }
 
 @(private = "file") trace_capture :: proc "contextless" (vm: ^VM, skip_until: ^Object) -> ^Trace {
-	frames: [STACK_TRACE_LIMIT]Trace_Frame
-	n := 0
+	frames: [STACK_TRACE_MAX]Trace_Frame = ---
+	n, limit := 0, 0
+	if v := quiet_get(vm, vm.ctors[.Error], vm.names.stackTraceLimit); is_number(v) { limit = int(clamp(as_num(v), 0, STACK_TRACE_MAX)) }
 	skipping := skip_until != nil && skip_until.kind == .Function
 	r, pc := vm.base, vm.pc
-	for r != nil && n < len(frames) {
+	for r != nil && n < limit {
 		code := frame_code(r)
 		if !skipping {
 			frames[n] = {code, u32((uintptr(pc) - uintptr(code.ins)) / size_of(Ins)) - 1}
@@ -224,14 +341,93 @@ new_error :: proc "contextless" (vm: ^VM, proto: ^Object, message: Value) -> ^Ob
 
 error_capture_stack :: proc "contextless" (vm: ^VM, o: ^Object, skip_until: ^Object) {
 	t := trace_capture(vm, skip_until)
-	if o.kind == .Error {
-		(^Error_Object)(o).trace = t
-		if t != nil { barrier(vm, o, from_cell(t)) }
-		return
+	(^Error_Object)(o).trace = t
+	if t != nil { barrier(vm, o, from_cell(t)) }
+}
+
+@(private = "file") define_stack :: proc "contextless" (vm: ^VM, o: ^Object, v: Value, throw: bool) -> (ok: bool) {
+	d := Prop_Desc{mask = ATTR_DEFAULT, attrs = ATTR_HIDDEN, value = v, get = EMPTY, set = EMPTY}
+	_, ok = define_own(vm, o, vm.names.stack, d, throw)
+	return
+}
+
+PREPARE_STACK_SOURCE :: `(function (Error, prepare, error, raw) {
+"use strict";
+class CallSite {
+	#at;
+	constructor(at) { this.#at = at; }
+	getThis() {}
+	getTypeName() { return null; }
+	getFunction() {}
+	getFunctionName() { return raw[this.#at]; }
+	getMethodName() { return null; }
+	getFileName() { return raw[this.#at + 1]; }
+	getLineNumber() { return raw[this.#at + 2]; }
+	getColumnNumber() { return raw[this.#at + 3]; }
+	getEvalOrigin() {}
+	getScriptNameOrSourceURL() { return this.getFileName(); }
+	getPromiseIndex() { return null; }
+	isToplevel() { return true; }
+	isEval() { return false; }
+	isNative() { return false; }
+	isConstructor() { return false; }
+	isAsync() { return false; }
+	isPromiseAll() { return false; }
+	toString() {
+		const name = this.getFunctionName(), place = this.getFileName() + ":" + this.getLineNumber() + ":" + this.getColumnNumber();
+		return name ? name + " (" + place + ")" : place;
 	}
-	s := error_stack_string(vm, o, t)
-	d := Prop_Desc{mask = ATTR_DEFAULT, attrs = ATTR_HIDDEN, value = from_cell(s), get = EMPTY, set = EMPTY}
-	if _, ok := define_own(vm, o, vm.names.stack, d, false); !ok { vm.exception = EMPTY }
+}
+const sites = [];
+for (let i = 0; i < raw.length; i += 4) sites[i / 4] = new CallSite(i);
+return prepare.call(Error, error, sites);
+})`
+
+@(private = "file") prepare_stack :: proc "contextless" (vm: ^VM, o: ^Object, t: ^Trace, throw := false) -> (v: Value, ok: bool) {
+	ctor := from_cell(vm.ctors[.Error])
+	if t != nil && t.text != nil || vm.builtins.preparing_stack { return EMPTY, true }
+	prepare := quiet_get(vm, vm.ctors[.Error], vm.names.prepareStackTrace)
+	if !is_callable(prepare) { return EMPTY, true }
+	vm.builtins.preparing_stack = true
+	defer vm.builtins.preparing_stack = false
+	if vm.builtins.prepare_stack == nil {
+		context = vm.ctx
+		code := compile_source(vm, "Error.prepareStackTrace", PREPARE_STACK_SOURCE, {goal = .Eval}) or_return
+		fn := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
+		vm.builtins.prepare_stack = as_object(fn)
+	}
+	raw := new_array(vm, 0)
+	for f in (t == nil ? nil : trace_frames(t)[:t.n]) {
+		line, col := 0, 0
+		file := NULL
+		if f.code.source != nil {
+			line, col = source_line_col(f.code.source, code_pos(f.code, int(f.at)))
+			file = from_cell(str_from_utf8(vm, f.code.source.name))
+		}
+		array_push(vm, raw, f.code.name != nil && f.code.name.len > 0 ? from_cell(f.code.name) : NULL)
+		array_push(vm, raw, file)
+		array_push(vm, raw, from_int(i32(line)))
+		array_push(vm, raw, from_int(i32(col)))
+	}
+	v = call(vm, from_cell(vm.builtins.prepare_stack), UNDEFINED, ctor, prepare, from_cell(o), from_cell(raw)) or_return
+	define_stack(vm, o, v, throw) or_return
+	return v, true
+}
+
+error_capture_stack_trace :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	v := arg(args, argc, 0)
+	if !is_object(v) { return throw_type(vm, "Invalid object passed to captureStackTrace") }
+	o := as_object(v)
+	skip := is_callable(arg(args, argc, 1)) ? as_object(args[1]) : vm.callee
+	own := get_own(vm, o, vm.names.stack) or_return
+	if o.kind == .Error && !own.found {
+		error_capture_stack(vm, o, skip)
+		return UNDEFINED, true
+	}
+	t := trace_capture(vm, skip)
+	prepared := prepare_stack(vm, o, t, true) or_return
+	if prepared == EMPTY { define_stack(vm, o, from_cell(error_stack_string(vm, o, t)), true) or_return }
+	return UNDEFINED, true
 }
 
 @(private = "file") count_bytes :: proc "contextless" (text: string, mask, value: u8) -> (n: int) {
@@ -335,9 +531,11 @@ error_frames_string :: proc "contextless" (vm: ^VM, o: ^Object) -> ^String {
 	return text != nil ? text : empty_string(vm)
 }
 
-error_stack_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+error_stack_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_object(this) { return throw_type(vm, "Error.prototype.stack getter called on non-object %s", this) }
 	if !is_kind(this, .Error) { return UNDEFINED, true }
+	prepared := prepare_stack(vm, as_object(this), (^Error_Object)(as_object(this)).trace) or_return
+	if prepared != EMPTY { return prepared, true }
 	return from_cell(error_stack_string(vm, as_object(this), error_trace(vm, (^Error_Object)(as_object(this))))), true
 }
 

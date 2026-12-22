@@ -81,7 +81,9 @@ op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	argc, ok := spread_arguments(vm, i, f)
 	if ok {
 		callee := f[F_CALLEE]
-		if is_kind(callee, .Function) && .Class_Ctor not_in as_cell(callee).flags {
+		if !is_callable(callee) {
+			throw_callee(vm, i, callee, "%s is not a function")
+		} else if is_kind(callee, .Function) && .Class_Ctor not_in as_cell(callee).flags {
 			code, entered := frame_enter(vm, f, argc, pc)
 			if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m, 0) }
 		} else {
@@ -241,7 +243,7 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 	if ok {
 		callee := f[F_CALLEE]
 		if !is_constructor(callee) {
-			throw_type(vm, "%s is not a constructor", callee)
+			throw_callee(vm, i, callee, "%s is not a constructor")
 		} else if as_cell(callee).kind == .Function {
 			vm.top = f[1 + argc:]
 			f[0], ok = receiver_for(vm, (^Function)(as_object(callee)), new_target)

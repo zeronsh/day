@@ -184,7 +184,7 @@ set_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 	if base == nil { return fail(throw_type(vm, "Cannot set properties of null")) }
 	key := to_key(vm, r[ins_a(i)]) or_return
 	done := set_on(vm, base, key, r[ins_b(i)], r[ins_c(i)]) or_return
-	if !done && ins_x(i) & STRICT != 0 { return fail(throw_type(vm, "Cannot assign to read only property '%s'", key)) }
+	if !done && ins_x(i) & STRICT != 0 { return fail(throw_unwritable(vm, r[ins_c(i)], key)) }
 	return true
 }
 

@@ -18,6 +18,8 @@ Builtin_State :: struct {
 	waits:            Wait_State,
 	eval:             ^Object,
 	array_from_async: ^Object,
+	prepare_stack:    ^Object,
+	preparing_stack:  bool,
 	iter_result:      ^Object,
 	generator_next:   Value,
 	async_from_sync_next: Value,
