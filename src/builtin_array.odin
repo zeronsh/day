@@ -148,7 +148,14 @@ new_dense :: proc "contextless" (vm: ^VM, len: int) -> (a: ^Object, ok: bool) {
 }
 
 species_is_pristine :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
-	return o.shape == vm.builtins.array_shape && guard_holds(&vm.builtins.array_ctor_guard) && guard_holds(&vm.builtins.array_species_guard)
+	return (o.shape == vm.builtins.array_shape || inherits_constructor(vm, o)) && guard_holds(&vm.builtins.array_ctor_guard) && guard_holds(&vm.builtins.array_species_guard)
+}
+
+@(private = "file")
+inherits_constructor :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	if o.kind != .Array || shape_proto(vm, Shape_Id(o.shape)) != vm.protos[.Array] { return false }
+	_, _, own := shape_find(vm, Shape_Id(o.shape), vm.names.constructor)
+	return !own
 }
 
 species_create :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> (a: ^Object, fresh: bool, ok: bool) {
@@ -609,10 +616,13 @@ array_slice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	start := relative_index(vm, arg(args, argc, 0), len, 0) or_return
 	end := relative_index(vm, arg(args, argc, 1), len, len) or_return
 	count := max(end - start, 0)
-	if species_is_pristine(vm, o) && is_plain_array(vm, o) && end <= i64(elem_hdr(o).len) {
+	a: ^Object
+	fresh := species_is_pristine(vm, o)
+	if !fresh { a, fresh = species_create(vm, o, count) or_return }
+	if fresh && is_plain_array(vm, o) && end <= i64(elem_hdr(o).len) {
 		return from_cell(new_array_copy(vm, o.bf[start:start + count]) or_return), true
 	}
-	a, fresh := species_create(vm, o, count) or_return
+	if a == nil { a = array_with_length(vm, count) or_return }
 	w: Hole_Walk
 	for k := start; k < end; k += 1 {
 		v := element_if_present(vm, o, k) or_return
@@ -639,7 +649,10 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	items := args[2:]
 	new_len := len + inserted - removed
 	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
-	if species_is_pristine(vm, o) && is_growable_array(vm, o) && len == i64(elem_hdr(o).len) && new_len < MAX_EAGER_LENGTH {
+	a: ^Object
+	fresh := species_is_pristine(vm, o)
+	if !fresh { a, fresh = species_create(vm, o, removed) or_return }
+	if fresh && is_growable_array(vm, o) && len == i64(elem_hdr(o).len) && new_len < MAX_EAGER_LENGTH && .Fixed_Length not_in obj_shape(vm, o).sflags {
 		out := new_array_copy(vm, o.bf[start:start + removed]) or_return
 		tail := int(len - start - removed)
 		if inserted > removed { grow_dense(vm, o, new_len) or_return }
@@ -648,7 +661,7 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 		copy_values(vm, o, o.bf[start:], items, int(inserted))
 		return from_cell(out), true
 	}
-	a, fresh := species_create(vm, o, removed) or_return
+	if a == nil { a = array_with_length(vm, removed) or_return }
 	w: Hole_Walk
 	for k := start; k < start + removed; k += 1 {
 		v := element_if_present(vm, o, k) or_return
