@@ -109,7 +109,7 @@ package day
 			sb_rune(&sb, cp)
 		}
 		from = at
-		at = view_find_unit(v, '%', at)
+		if at < v.len && view_at(v, at) != '%' { at = view_find_unit(v, '%', at) }
 	}
 	sb_view(&sb, view_sub(v, from, v.len))
 	r := sb_finish(&sb) or_return
@@ -172,7 +172,7 @@ global_unescape :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 		sb_unit(&sb, u16(c))
 		at += size
 		from = at
-		at = view_find_unit(v, '%', at)
+		if at < v.len && view_at(v, at) != '%' { at = view_find_unit(v, '%', at) }
 	}
 	sb_view(&sb, view_sub(v, from, v.len))
 	r := sb_finish(&sb) or_return

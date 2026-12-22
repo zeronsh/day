@@ -520,6 +520,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		for i in 0 ..< h.codes.n { code_drop_dead_caches(vm, h.codes.p[i]) }
 		interp_drop_caches(vm)
 		promise_drop_caches(vm)
+		vm.builtins.json_writer.plans = {}
 		h.weak.n = 0
 		h.codes.n = 0
 	}
