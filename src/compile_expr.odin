@@ -774,6 +774,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 	defer g.next = mark
 	target, simple := x.target.(Expr)
 	if !simple {
+		if dst == NO_REG && gen_literal_pattern(g, x.target, x.value, .Assign) { return }
 		v := dst != NO_REG ? expr_stable_value(g, x.value, dst) : expr_any(g, x.value)
 		gen_pattern(g, x.target, v, .Assign)
 		if dst != NO_REG { mov(g, dst, v) }

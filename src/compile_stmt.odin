@@ -144,7 +144,8 @@ gen_var :: proc(g: ^Gen, s: ^S_Var) {
 		g.pos = d.pos
 		id, simple := simple_target(d.target)
 		if !simple {
-			gen_pattern(g, d.target, expr_any(g, d.init), s.kind == .Var ? .Assign : .Declare)
+			mode: Pattern_Mode = s.kind == .Var ? .Assign : .Declare
+			if !gen_literal_pattern(g, d.target, d.init, mode) { gen_pattern(g, d.target, expr_any(g, d.init), mode) }
 			continue
 		}
 		if s.kind == .Var {

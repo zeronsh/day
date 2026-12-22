@@ -163,3 +163,57 @@ gen_array_pattern :: proc(g: ^Gen, p: ^P_Array, value: int, mode: Pattern_Mode) 
 	pop_ctl(g)
 	if p.rest == nil { g.pos = p.pos; emit(g, .IterClose, it) }
 }
+
+LITERAL_PATTERN_LIMIT :: 8
+
+is_literal_pattern :: proc(p: Pattern, e: Expr) -> (targets: ^P_Array, values: ^E_Array, ok: bool) {
+	targets = p.(^P_Array) or_return
+	values = strip_parens(e).(^E_Array) or_return
+	if targets.rest != nil || len(targets.elems) == 0 || len(targets.elems) > LITERAL_PATTERN_LIMIT || len(values.elems) > LITERAL_PATTERN_LIMIT { return }
+	for v in values.elems { if v == nil { return } else if _, spread := v.(^E_Spread); spread { return } }
+	for el in targets.elems {
+		t := el.? or_return
+		x := t.target.(Expr) or_return
+		if t.init != nil || !is_cheap_test(x) { return }
+	}
+	return targets, values, true
+}
+
+gen_literal_pattern :: proc(g: ^Gen, p: Pattern, e: Expr, mode: Pattern_Mode) -> bool {
+	targets, values, ok := is_literal_pattern(p, e)
+	if !ok { return false }
+	mark := g.next
+	defer g.next = mark
+	regs := make([]int, len(values.elems))
+	for x, i in values.elems {
+		r := expr_stable(g, x, NO_REG, ..values.elems[i + 1:])
+		if !is_temp(g, r) {
+			for el, j in targets.elems {
+				if j < i && pattern_writes(el.?.target, r) { t := temp(g); mov(g, t, r); r = t; break }
+			}
+		}
+		regs[i] = r
+	}
+	fast, done := new_label(g), new_label(g)
+	g.pos = values.pos
+	at := emit_bc(g, .JIterPristine, 0, 0)
+	append(&g.patches, Patch{fast, u32(at), true})
+	after := g.next
+	list := temp(g)
+	first := alloc_regs(g, len(regs))
+	for r, i in regs { mov(g, first + i, r) }
+	emit(g, .NewArray, list, first, len(regs))
+	gen_array_pattern(g, targets, list, mode)
+	jump(g, done)
+	bind(g, fast)
+	g.next = after
+	for el, i in targets.elems {
+		target := el.?.target
+		src := NO_REG
+		if i < len(regs) { src = regs[i] } else { src = temp(g); load_prim(g, src, UNDEFINED) }
+		bind_target(g, target.(Expr), src, mode)
+		g.next = after
+	}
+	bind(g, done)
+	return true
+}

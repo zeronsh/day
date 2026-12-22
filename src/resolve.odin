@@ -139,7 +139,7 @@ declare_scope :: proc(r: ^Resolver, e: ^Env) {
 		kind: Bind_Kind
 		switch d.kind {
 		case .Var: kind = .Var
-		case .Param: kind = .Param
+		case .Param: kind = d.fn != nil ? .Function : .Param
 		case .Let: kind = .Let
 		case .Const: kind = .Const
 		case .Class: kind = .Class
