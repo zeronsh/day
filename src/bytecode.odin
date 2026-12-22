@@ -40,6 +40,7 @@ Op :: enum u8 {
 	SetGlobal,
 	DelGlobal,
 	DeclGlobals,
+	GetMod, SetMod,
 
 	Add, Sub, Mul, Div, Mod, Exp,
 	BitAnd, BitOr, BitXor, Shl, Shr, UShr,
@@ -130,6 +131,7 @@ Op :: enum u8 {
 	GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim,
 	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly,
 	GetGlobalBox, SetGlobalBox,
+	GetModBox, SetModBox,
 	Q_LAST,
 }
 
@@ -176,4 +178,4 @@ Code :: struct {
 	pos, end: u32,
 	ctor_inline_hint: u8,
 }
-Source :: struct { name: string, text: string  }
+Source :: struct { name: string, text: string, module: ^Module }

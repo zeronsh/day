@@ -20,7 +20,7 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (cod
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
 	src := new(Source)
-	src^ = {name, text}
+	src^ = {name = name, text = text}
 	err: Maybe(Syntax_Error)
 	{
 		context.allocator = virtual.arena_allocator(&arena)

@@ -85,10 +85,10 @@ S_Labeled :: struct { using node: Node, label: string, body: Stmt }
 S_With    :: struct { using node: Node, obj: Expr, body: Stmt }
 S_Empty   :: struct { using node: Node }
 S_Debugger :: struct { using node: Node }
-Import_Spec :: struct { imported , local: string, pos: Pos }
+Import_Spec :: struct { imported, local: string, pos: Pos, star: bool }
 S_Import  :: struct { using node: Node, from: string, specs: []Import_Spec, attrs: [][2]string }
-Export_Spec :: struct { local, exported: string, pos: Pos }
-S_Export  :: struct { using node: Node, decl: Stmt, default_expr: Expr, from: string, has_from: bool, specs: []Export_Spec, attrs: [][2]string }
+Export_Spec :: struct { local, exported: string, pos: Pos, star: bool }
+S_Export  :: struct { using node: Node, decl: Stmt, default_expr: Expr, is_default: bool, from: string, has_from: bool, specs: []Export_Spec, attrs: [][2]string }
 
 Decl_Kind :: enum u8 { Var, Param, Let, Const, Class, Function , Catch_Param, Fn_Name , Import }
 Decl :: struct {
@@ -113,6 +113,7 @@ Func :: struct {
 	body: []Stmt, expr_body: Expr,
 	param_scope, body_scope: ^Scope,
 	parent: ^Func, inner_count: int, user: rawptr,
+	module: ^Module_Info,
 }
 Class :: struct { using node: Node, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func , members: []Property }
 Syntax_Error :: struct { pos: Pos, msg: string, is_reference: bool }

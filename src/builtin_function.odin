@@ -55,7 +55,7 @@ DYNAMIC_PROTO := [Dynamic_Kind]Proto{
 parses_alone :: proc(vm: ^VM, text: string) -> bool {
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
-	src := Source{"anonymous", text}
+	src := Source{name = "anonymous", text = text}
 	context.allocator = virtual.arena_allocator(&arena)
 	_, err := parse(&src, {goal = .Script})
 	if e, bad := err.?; bad {

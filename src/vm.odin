@@ -31,6 +31,7 @@ VM :: struct {
 	protos:      [Proto]^Object,
 	ctors:       [Proto]^Object,
 	jobs:        Job_Queue,
+	modules:     Module_State,
 	interp:      Interp_State,
 	builtins:    Builtin_State,
 	regexp:      Re_Context,
