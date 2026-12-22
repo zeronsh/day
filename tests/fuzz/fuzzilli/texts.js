@@ -43,7 +43,8 @@ void function () {
   };
   const patterns = () => {
     letters = pick(alphabets);
-    groups = loops = 0;
+    groups = 0;
+    loops = random(6) ? 0 : -40;
     const source = alternation(0);
     const re = attempt(() => new RegExp(source, pick(["", "i", "m", "s", "g", "y", "u", "v", "iu", "gi", "dg", "gu", "gsy", "giv"])));
     if (!(re instanceof RegExp)) return;
