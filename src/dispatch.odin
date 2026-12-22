@@ -12,7 +12,7 @@ Interp_State :: struct {
 	lexicals:       ^Object,
 	gets, sets:     [^]Mega_Entry,
 	empty_shapes:   [MAX_CACHED_CAP + 1]u32,
-	function_shape: u32,
+	array_header: u64,
 	iter:           Iter_Guard,
 	result_shapes:  [RESULT_SHAPES]Result_Shape,
 	instances:      [INSTANCE_CACHE_SIZE]Instance_Of_Entry,

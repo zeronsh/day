@@ -222,11 +222,19 @@ alloc :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^C
 	return c
 }
 
+alloc_bump :: #force_inline proc "contextless" (vm: ^VM, size: uintptr) -> ^Cell {
+	rounded := (size + 15) &~ 15
+	b := &vm.heap.bump[rounded >> GRANULE_SHIFT]
+	p := b.cur
+	if intrinsics.expect(p + rounded > b.end, false) { return nil }
+	b.cur = p + rounded
+	return (^Cell)(p)
+}
+
 alloc_fast :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell {
 	if size > SMALL_DIRECT_MAX { return nil }
-	units := (size + 15) >> GRANULE_SHIFT
-	c, ok := run_alloc(vm, units, units << GRANULE_SHIFT)
-	if intrinsics.expect(!ok, false) { return nil }
+	c := alloc_bump(vm, uintptr(size))
+	if c == nil { return nil }
 	(^u64)(c)^ = u64(kind) << 32
 	return c
 }

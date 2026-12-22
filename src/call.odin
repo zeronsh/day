@@ -105,7 +105,7 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	cache := &code.instance
 	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
 	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
-	o := (^Object)(alloc_fast(vm, int(cache.size), .Object))
+	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
 	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
 	(^u64)(o)^ = cache.header
 	o.bf = empty_elements()
@@ -240,7 +240,32 @@ op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
-op_closure :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+op_closure :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	parent := frame_callee(r)
+	code := parent.code.inner[ins_bc(i)]
+	size := size_of(Function) + 8 * uintptr(code.n_upvals)
+	h := code.closure_header
+	if h == 0 || size > SMALL_DIRECT_MAX { return #must_tail op_closure_slow(i, pc, r, d, vm, k, t, m) }
+	f := (^Function)(alloc_bump(vm, size))
+	if f == nil { return #must_tail op_closure_slow(i, pc, r, d, vm, k, t, m) }
+	(^u64)(f)^ = h
+	f.bf = empty_elements()
+	f.code = code
+	f.home = .Arrow in code.cflags ? parent.home : nil
+	if size > size_of(Function) {
+		up, outer := fn_upvals(f), fn_upvals(parent)
+		for desc := raw_data(code.upvals); ; desc = desc[1:] {
+			up[0] = (desc[0].from_parent_reg ? r : outer)[desc[0].index]
+			if desc[0].last { break }
+			up = up[1:]
+		}
+	}
+	r[ins_a(i)] = from_cell(f)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
 	parent := frame_callee(r)
 	code := parent.code.inner[ins_bc(i)]
 	f := new_closure(vm, code)
@@ -248,30 +273,34 @@ op_closure :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	for u, j in code.upvals { up[j] = u.from_parent_reg ? r[u.index] : fn_upvals(parent)[u.index] }
 	if .Arrow in code.cflags { f.home = parent.home }
 	r[ins_a(i)] = from_cell(f)
-	return true
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
 	size := size_of(Function) + 8 * int(code.n_upvals)
+	if code.closure_header == 0 {
+		code.closure_header = closure_header(vm, code)
+		if code.n_upvals > 0 { code.upvals[code.n_upvals - 1].last = true }
+	}
+	f := (^Function)(alloc(vm, size, .Function))
+	(^u64)(f)^ = code.closure_header
+	f.bf = empty_elements()
+	f.code = code
+	return f
+}
+
+@(private = "file")
+closure_header :: proc "contextless" (vm: ^VM, code: ^Code) -> u64 {
+	p := Proto.Function
+	if .Generator in code.cflags {
+		p = .Async in code.cflags ? .Async_Generator_Function : .Generator_Function
+	} else if .Async in code.cflags { p = .Async_Function }
 	flags: bit_set[Flag; u8] = {.Callable, .Exotic}
 	if code.cflags & {.Generator, .Async, .Method, .Arrow, .No_Construct} == {} { flags += {.Constructor} }
 	if .Class_Ctor in code.cflags { flags += {.Class_Ctor, .Constructor} }
-	f: ^Function
-	if code.cflags & {.Generator, .Async} == {} && vm.interp.function_shape != 0 {
-		f = (^Function)(alloc(vm, size, .Function))
-		f.shape = vm.interp.function_shape
-		f.bf = empty_elements()
-	} else {
-		p := Proto.Function
-		if .Generator in code.cflags {
-			p = .Async in code.cflags ? .Async_Generator_Function : .Generator_Function
-		} else if .Async in code.cflags { p = .Async_Function }
-		f = (^Function)(new_object_kind(vm, .Function, size, vm.protos[p]))
-		if p == .Function { vm.interp.function_shape = f.shape }
-	}
-	f.flags = flags
-	f.code = code
-	return f
+	h := transmute(Cell)shape_root(vm, vm.protos[p], .Function, 0).header
+	h.flags = flags
+	return transmute(u64)h
 }
 
 call :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: ..Value) -> (Value, bool) {

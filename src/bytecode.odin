@@ -151,7 +151,7 @@ op_words :: proc "contextless" (op: Op) -> int {
 }
 
 Handler :: struct { start, end, target: u32 }
-Upval_Desc :: struct { from_parent_reg: bool, index: u16 }
+Upval_Desc :: struct { from_parent_reg, last: bool, index: u16 }
 Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target }
 Type_Code :: enum u8 { Undefined, Object, Boolean, Number, String, Symbol, BigInt, Function }
 Check_Kind :: enum u8 { Iter_Result, Coercible, Unbound_This }
@@ -171,6 +171,7 @@ Code :: struct {
 	cflags:   bit_set[Code_Flag; u16],
 	length:   u16,
 	hot:      u32,
+	closure_header: u64,
 	instance: Instance_Cache,
 	jit:      rawptr,
 

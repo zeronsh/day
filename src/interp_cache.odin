@@ -342,6 +342,7 @@ set_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key, v: Valu
 
 code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 	code.instance = {}
+	code.closure_header = 0
 	dead :: #force_inline proc "contextless" (vm: ^VM, id: u32) -> bool { return !shape_is_live(vm, Shape_Id(id)) }
 	for at := 0; at < int(code.n_ins); {
 		pc := code.ins[at + 1:]
@@ -372,5 +373,5 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	vm.interp.enum_cache = {}
 	vm.interp.result_shapes = {}
 	vm.interp.instances = {}
-	vm.interp.function_shape = 0
+	vm.interp.array_header = 0
 }

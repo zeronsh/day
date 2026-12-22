@@ -522,7 +522,7 @@ module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
 upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
 	if i, ok := g.upval_index[b]; ok { return i }
 	d: Upval_Desc
-	if g.parent == nil { d = {false, u16(b.reg)} } else if b.fn == g.parent.fn { d = {true, u16(b.reg)} } else { d = {false, u16(upval_of(g.parent, b))} }
+	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
 	i := len(g.upvals)
 	append(&g.upvals, d)
 	g.upval_index[b] = i

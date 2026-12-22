@@ -1,10 +1,14 @@
 package day
 
+import "base:intrinsics"
+
 op_new_object :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	cap := int(ins_b(i))
-	shape := vm.interp.empty_shapes[min(cap, MAX_CACHED_CAP)]
-	o := (^Object)(alloc_fast(vm, 16 + 8 * cap, .Object))
-	if shape == 0 || o == nil { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
+	cap := uintptr(ins_b(i))
+	if cap >= MAX_CACHED_CAP { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
+	shape := vm.interp.empty_shapes[cap]
+	if shape == 0 { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
+	o := (^Object)(alloc_bump(vm, 16 + 8 * cap))
+	if o == nil { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
 	(^u64)(o)^ = u64(shape) | u64(Kind.Object) << 32 | u64(cap) << 56
 	o.bf = empty_elements()
 	r[ins_a(i)] = from_cell(o)
@@ -23,14 +27,15 @@ op_new_object_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	template := (^Object_Template)(uintptr(k[ins_c(i)]))
 	n := uintptr(template.n)
-	if template.shape_id == 0 { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m) }
 	cap := (n + 1) &~ 1
-	o := (^Object)(alloc_fast(vm, int(16 + 8 * cap), .Object))
+	if template.shape_id == 0 || n - 1 >= (SMALL_DIRECT_MAX - 16) / 8 { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m) }
+	o := (^Object)(alloc_bump(vm, 16 + 8 * cap))
 	if o == nil { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m) }
 	(^u64)(o)^ = u64(template.shape_id) | u64(Kind.Object) << 32 | u64(cap) << 56
 	o.bf = empty_elements()
 	from, to := r[ins_b(i):], obj_inline(o)
-	for j: uintptr = 0; j < n; j += 1 { to[j] = from[j] }
+	to[0], to[1] = from[0], from[1]
+	for j: uintptr = 2; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
 	r[ins_a(i)] = from_cell(o)
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
@@ -42,6 +47,7 @@ op_new_object_lit_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]
 }
 
 MAX_CACHED_CAP :: 15
+#assert(16 + 8 * (MAX_CACHED_CAP - 1) <= SMALL_DIRECT_MAX)
 TEMPLATE_INLINE_MAX :: 62
 
 @(private = "file")
@@ -66,9 +72,41 @@ object_from_template :: proc "contextless" (vm: ^VM, t: ^Object_Template, vals: 
 	return o
 }
 
-op_new_array :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
-	r[ins_a(i)] = from_cell(new_array_from(vm, r[ins_b(i):][:ins_c(i)]))
-	return true
+op_new_array :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	n := uintptr(ins_c(i))
+	h := vm.interp.array_header
+	if n == 0 { return #must_tail op_new_array_empty(i, pc, r, d, vm, k, t, m) }
+	cap := n | 1
+	if h == 0 || ARRAY_BF_OFFSET + cap * 8 > SMALL_DIRECT_MAX { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	a := (^Object)(alloc_bump(vm, ARRAY_BF_OFFSET + cap * 8))
+	if a == nil { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	(^u64)(a)^ = h
+	from, to := r[ins_b(i):], ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
+	a.bf = to
+	elem_hdr(a)^ = {u32(n), u32(cap)}
+	to[0] = from[0]
+	for j: uintptr = 1; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
+	r[ins_a(i)] = from_cell(a)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_new_array_empty :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	h := vm.interp.array_header
+	if h == 0 { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	a := (^Object)(alloc_bump(vm, size_of(Object)))
+	if a == nil { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	(^u64)(a)^ = h
+	a.bf = empty_elements()
+	r[ins_a(i)] = from_cell(a)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_new_array_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	a := new_array_from(vm, r[ins_b(i):][:ins_c(i)])
+	vm.interp.array_header = vm.shapes.array.header
+	r[ins_a(i)] = from_cell(a)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
 op_new_array_k :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
@@ -76,8 +114,20 @@ op_new_array_k :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	return true
 }
 
-op_array_push :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+op_array_push :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	o := as_object(r[ins_a(i)])
+	e := elem_hdr(o)
+	n := e.len
+	if ins_c(i) != 1 || n >= e.cap { return #must_tail op_array_push_slow(i, pc, r, d, vm, k, t, m) }
+	o.bf[n] = r[ins_b(i)]
+	e.len = n + 1
+	if intrinsics.expect(header(o) & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(from_cell(o)), pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_array_push_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
 	a := as_object(r[ins_a(i)])
 	for v in r[ins_b(i):][:ins_c(i)] { array_push(vm, a, v) }
-	return true
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
