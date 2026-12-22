@@ -31,6 +31,10 @@ while [ $attempt -lt 6 ]; do
   fi
   git diff --stat origin/main HEAD
   ./build.sh debug build/day-push
+  for target in windows_amd64 linux_arm64 darwin_arm64; do
+    odin check cmd/day -target:$target
+    odin check lib -target:$target -no-entry-point -define:DAY_EMBED=true
+  done
   if git push -q origin HEAD:main; then echo "pushed $(git rev-parse --short HEAD)"; exit 0; fi
   sleep $((attempt * 2))
 done
