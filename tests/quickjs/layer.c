@@ -503,6 +503,40 @@ static void *thread(void *data) {
 	return NULL;
 }
 
+static JSClassID image_id;
+static int images, most_images;
+static void image_finalize(JSRuntime *r, JSValueConst v) {
+	free(JS_GetOpaque(v, image_id));
+	images--;
+}
+
+static JSValue image_new(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+	JSValue v = JS_NewObjectClass(c, image_id);
+	JS_SetOpaque(v, memset(malloc(1 << 20), 1, 1 << 20));
+	if (++images > most_images) most_images = images;
+	return v;
+}
+
+static void unreported(void) {
+	JSRuntime *r = JS_NewRuntime();
+	JSContext *c = JS_NewContext(r);
+	JSClassDef def = {"Image", .finalizer = image_finalize};
+	JS_NewClassID(r, &image_id);
+	JS_NewClass(r, image_id, &def);
+	JSValue g = JS_GetGlobalObject(c);
+	JS_SetPropertyStr(c, g, "image", JS_NewCFunction(c, image_new, "image", 0));
+	JS_FreeValue(c, g);
+	const char *source = "for (let i = 0; i < 600; i++) image(); 1";
+	JSValue v = JS_Eval(c, source, strlen(source), "images.js", 0);
+	CHECK(JS_VALUE_GET_TAG(v) == JS_TAG_INT);
+#ifdef __linux__
+	CHECK(most_images < 200);
+#endif
+	JS_FreeContext(c);
+	JS_FreeRuntime(r);
+	CHECK(images == 0);
+}
+
 static double release_time(JSInterruptHandler *handler) {
 	double best = 1e9;
 	for (int i = 0; i < 10; i++) {
@@ -538,9 +572,10 @@ int main(void) {
 	JS_FreeContext(ctx);
 	JS_FreeRuntime(rt);
 	CHECK(finalized == 1002 && before <= 1001);
+	unreported();
 	pthread_t threads[4];
 	for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, thread, NULL);
 	for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
-	puts("layer ok");
+	printf("layer ok, %d images at most\n", most_images);
 	return 0;
 }

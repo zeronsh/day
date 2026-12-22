@@ -119,6 +119,7 @@ ballast_set :: proc "contextless" (rt: ^Runtime, bytes: int) {
 class_finalize :: proc "contextless" (vm: ^VM, cell: ^Cell) {
 	c := (^Class_Cell)(cell)
 	runtime_of(vm).finalized += 1
+	runtime_of(vm).finalizers_run += 1
 	if c.class.def.finalizer != nil { c.class.def.finalizer(runtime_of(vm), JSValue{u64(uintptr(c.self)), TAG_OBJECT}) }
 	c.opaque = nil
 }
@@ -171,6 +172,7 @@ Memory_Usage :: struct {
 @(export, link_name = "JS_ComputeMemoryUsage")
 compute_memory_usage :: proc "c" (rt: ^Runtime, out: ^Memory_Usage) {
 	h := &rt.vm.heap
+	run_gc(rt)
 	out^ = {}
 	out.malloc_size = i64(h.live + h.external + h.young)
 	out.memory_used_size = out.malloc_size

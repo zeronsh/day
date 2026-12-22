@@ -560,6 +560,20 @@ gc_idle :: proc "contextless" (vm: ^VM, ns: i64) -> (more: bool) {
 	}
 }
 
+when QUICKJS {
+	gc_press :: proc "contextless" (vm: ^VM, first: bool) -> (done: bool) {
+		h := &vm.heap
+		if h.disabled != 0 || h.collecting { return false }
+		if first && h.phase != .Idle && !h.full { gc_enter(vm, .Minor) }
+		if h.phase == .Idle {
+			if !first { return true }
+			cycle_begin(vm, true)
+		}
+		gc_enter(vm, .Slice)
+		return h.phase == .Idle
+	}
+}
+
 @(private = "file")
 slice_gap :: #force_inline proc "contextless" (h: ^Heap) -> int { return h.tries > (h.full ? 0 : 1) ? SLICE_BYTES >> uint(min(h.tries + 1, 5)) : SLICE_BYTES }
 

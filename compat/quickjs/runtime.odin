@@ -52,6 +52,8 @@ Runtime :: struct {
 	outer:         ^Runtime,
 	stack_size:    uint,
 	finalized:     int,
+	finalizers_run: int,
+	pressure:      Pressure,
 }
 
 Context :: struct {
@@ -156,6 +158,7 @@ new_runtime_with :: proc "c" (functions: ^Malloc_Functions, opaque: rawptr) -> ^
 	if rt.functions.usable_size == nil { rt.functions.usable_size = libc_usable }
 	rt.class_next = CLASS_FIRST
 	rt.threshold = 256 << 10
+	rt.pressure.every, rt.pressure.until = PRESS_FIRST, PRESS_FIRST - 1
 	rt.spilled = make(map[u32]int)
 	rt.classes = make([dynamic]^Class)
 	rt.contexts = make([dynamic]^Context)

@@ -108,6 +108,7 @@ new_object_proto_class :: proc "c" (ctx: ^Context, proto: JSValue, id: JSClassID
 	if class == nil { return new_object_proto(ctx, proto) }
 	enter(ctx.rt); defer leave(ctx.rt)
 	vm := ctx.vm
+	if class.def.finalizer != nil { pressure_note(ctx.rt) }
 	p := object_of(proto)
 	c := (^Class_Cell)(day.new_object_kind(vm, .Host, size_of(Class_Cell), class.def.call == nil ? p : nil))
 	c.class, c.opaque, c.self = class, nil, c
