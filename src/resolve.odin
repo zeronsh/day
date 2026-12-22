@@ -830,7 +830,7 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		if s, ok := e.callee.(^E_Super); ok { walk_super_call(r, e, s); return }
 		walk_expr(r, e.callee)
 		walk_exprs(r, e.args)
-		if id, ok := e.callee.(^E_Ident); ok && id.name == "eval" && !e.optional { capture_everything(r, e) }
+		if id, ok := strip_parens(e.callee).(^E_Ident); ok && id.name == "eval" && !e.optional { capture_everything(r, e) }
 	case ^E_New: walk_expr(r, e.callee); walk_exprs(r, e.args)
 	case ^E_Member: if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
 	case ^E_Index:
