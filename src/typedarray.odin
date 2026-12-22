@@ -237,6 +237,7 @@ typed_set_on :: proc "contextless" (vm: ^VM, ta: ^Typed_Array, index: int, v: Va
 bytes_new :: proc "contextless" (vm: ^VM, n: int, zeroed := true) -> (cell: ^Cell, data: [^]u8) {
 	size := size_of(Cell) * 2 + n
 	cell = zeroed ? alloc(vm, size, .Bytes) : alloc_data(vm, size, .Bytes)
+	vm.heap.young_bytes += size
 	return cell, ([^]u8)(uintptr(cell) + size_of(Cell) * 2)
 }
 

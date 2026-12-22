@@ -107,6 +107,7 @@ Heap :: struct {
 	stack_base: uintptr,
 	stats:      Gc_Stats,
 	refills:    int,
+	young_bytes: int,
 }
 Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
 
@@ -777,9 +778,8 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		h.passing_counted = h.passing
 		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)), (h.limit - total) >> BLOCK_SHIFT))
 	}
-	h.young = 0
-	least := h.refills < NURSERY_REFILLS ? NURSERY_MIN : 2 * NURSERY_MIN
-	h.refills = 0
+	least := h.young_bytes > h.young / 2 ? 4 * NURSERY_MIN : h.refills < NURSERY_REFILLS ? NURSERY_MIN : 2 * NURSERY_MIN
+	h.young, h.young_bytes, h.refills = 0, 0, 0
 	nursery := steady && h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, least, NURSERY_MAX)
 	h.young_limit = max(min(max(min(nursery, h.major_at - total), least), h.limit_at - total), HEAP_STEP)
 }
