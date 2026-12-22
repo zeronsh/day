@@ -36,10 +36,10 @@ op_resume :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch,
 
 op_get_prop_getter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_b(i)]
-	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_mega_miss(i, pc, r, d, vm, k, t, m, acc) }
 	o := as_object(v)
 	ic := u64(pc[0])
-	if intrinsics.expect(o.shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(o.shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_mega_miss(i, pc, r, d, vm, k, t, m, acc) }
 	getter := accessor_at(o, u64(pc[1])).get
 	if u64(getter) & m != 0 { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	fn := (^Function)(uintptr(getter))

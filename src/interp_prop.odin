@@ -7,7 +7,7 @@ OWN_EPOCH :: max(u32)
 PRIVATE_ADD_EPOCH :: OWN_EPOCH - 1
 EPOCH_SPENT :: PRIVATE_ADD_EPOCH - 1
 EPOCH_RENEW :: 1 << 31
-Mega_Entry :: struct { tag: u64, where_: i64, epoch, _: u32 }
+Mega_Entry :: struct { tag: u64, where_: i64, epoch, getter: u32 }
 
 @(rodata) undefined_slot := UNDEFINED
 
@@ -98,9 +98,78 @@ mega_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, m: u6
 	return (^Value)(uintptr(e.where_))
 }
 
+receiver_id :: #force_inline proc "contextless" (v: Value) -> u32 {
+	if is_number(v) { return u32(Kind.Number) }
+	if is_cell(v) { return cell_kind(v) >= .Object ? as_cell(v).shape : u32(cell_kind(v)) }
+	return is_bool(v) ? u32(Kind.Boolean) : 0
+}
+
+mega_find :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> ^Value {
+	tag := mega_tag(receiver_id(v), key)
+	e := mega_entry(vm.interp.gets, tag)
+	if e.tag != tag { return nil }
+	if e.epoch == OWN_EPOCH { return at_offset(as_object(v), int(e.where_)) }
+	return e.epoch == vm.proto_epoch ? (^Value)(uintptr(e.where_)) : nil
+}
+
+mega_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> bool {
+	h := header(o)
+	tag := mega_tag(header_shape(h), key)
+	e := mega_entry(vm.interp.sets, tag)
+	if e.tag != tag { return false }
+	if e.epoch == OWN_EPOCH {
+		at_offset(o, int(e.where_))^ = v
+		barrier(vm, o, v)
+		return true
+	}
+	if e.epoch != vm.proto_epoch || h & HEADER_WATCHED != 0 { return false }
+	at_offset(o, int(i32(e.where_)))^ = v
+	o.shape = u32(u64(e.where_) >> 32)
+	return true
+}
+
+mega_getter :: #force_inline proc "contextless" (vm: ^VM, v: Value, e: ^Mega_Entry, r: [^]Value) -> ^Function {
+	if e.epoch != 0 || e.getter != vm.proto_epoch { return nil }
+	get := accessor_at(as_object(v), u64(e.where_)).get
+	if !is_kind(get, .Function) || (^Function)(uintptr(get)).code.nparams != 0 || uintptr(r[frame_code(r).nregs:]) > uintptr(vm.stack_limit) { return nil }
+	return (^Function)(uintptr(get))
+}
+
+op_enter_getter :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	fn := (^Function)(uintptr(k))
+	callee_k := fn.code.k
+	f := resume_frame(r, i & 0xffff_0000, pc, from_cell(fn), callee_k)
+	f[0] = r[ins_b(i)]
+	vm.argc = 0
+	return #must_tail next(i, fn.code.ins, f, d, vm, callee_k, t, m, acc)
+}
+
+op_get_prop_mega_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	v, key := r[ins_b(i)], Key(k[ins_c(i)])
+	id := receiver_id(v)
+	tag := mega_tag(id, key)
+	e := mega_entry(vm.interp.gets, tag)
+	if e.tag == tag {
+		if e.epoch == vm.proto_epoch {
+			r[ins_a(i)] = (^Value)(uintptr(e.where_))^
+			return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+		}
+		if fn := mega_getter(vm, v, e, r); fn != nil { return #must_tail op_enter_getter(i, pc[2:], r, d, vm, ([^]Value)(fn), t, m, acc) }
+	}
+	if key == vm.names.length && u64(v) & m == 0 {
+		kind := as_cell(v).kind
+		if kind == .Array || kind == .String {
+			n := kind == .Array ? elem_hdr(as_object(v)).len : as_string(v).len
+			r[ins_a(i)] = i32(n) < 0 ? box_num(f64(n), t) : Value(t | u64(n))
+			return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+		}
+	}
+	return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc)
+}
+
 op_get_prop_mega :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	p := mega_get(vm, r[ins_b(i)], Key(k[ins_c(i)]), m)
-	if intrinsics.expect(p == nil, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(p == nil, false) { return #must_tail op_get_prop_mega_miss(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = p^
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
 }
@@ -251,16 +320,24 @@ op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 		if o.kind == .String {
 			s := (^String)(o)
 			f := str_flags(s)
-			if n < int(s.len) && f & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 {
-				r[ins_a(i)] = from_cell(vm.atoms.chars[str_bytes(s)[n]])
-				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+			if n < int(s.len) {
+				if f & STR_ROPE == 0 {
+					unit := f & (STR_LATIN1 | STR_SLICE) == STR_LATIN1 ? u16(str_bytes(s)[n]) : str_at(vm, s, n)
+					if unit < 256 {
+						r[ins_a(i)] = from_cell(vm.atoms.chars[unit])
+						return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+					}
+				}
+			} else if elem_hdr(vm.protos[.String])^ == {} { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
+		} else if o.kind >= .Object && .Slow_Elements not_in o.flags {
+			if u32(n) < elem_hdr(o).len {
+				e := o.bf[n]
+				if e != EMPTY {
+					r[ins_a(i)] = e
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+				}
 			}
-		} else if o.kind >= .Object && .Slow_Elements not_in o.flags && u32(n) < elem_hdr(o).len {
-			e := o.bf[n]
-			if e != EMPTY {
-				r[ins_a(i)] = e
-				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
-			}
+			if (o.kind == .Object || o.kind == .Arguments) && elem_hdr(o).cap & SPARSE_CAP == 0 { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
 		}
 		return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc)
 	}
@@ -272,6 +349,9 @@ op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 				r[ins_a(i)] = p^
 				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
+			tag := mega_tag(o.shape, Key(x))
+			e := mega_entry(vm.interp.gets, tag)
+			if e.tag == tag { if fn := mega_getter(vm, v, e, r); fn != nil { return #must_tail op_enter_getter(i, pc, r, d, vm, ([^]Value)(fn), t, m, acc) } }
 		}
 	}
 	return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc)
@@ -344,13 +424,7 @@ op_set_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	} else if u64(x) & m == 0 && o.kind >= .Object {
 		c := as_cell(x)
 		if c.kind == .Symbol || (c.kind == .String && str_flags((^String)(c)) & STR_ATOM != 0) {
-			tag := mega_tag(o.shape, Key(x))
-			e := mega_entry(vm.interp.sets, tag)
-			if e.tag == tag && e.epoch == OWN_EPOCH {
-				at_offset(o, int(e.where_))^ = v
-				if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m, acc) }
-				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
-			}
+			if mega_store(vm, o, Key(x), v) { return #must_tail next(i, pc, r, d, vm, k, t, m, 0) }
 		}
 	}
 	return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc)

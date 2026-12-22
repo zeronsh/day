@@ -32,7 +32,8 @@ note_proto :: #force_inline proc "contextless" (vm: ^VM, p: ^Object) {
 	if p == nil || .Is_Proto in p.flags { return }
 	p.flags += {.Is_Proto}
 	h := elem_hdr(p)^
-	if p.kind in INDEX_SPECIAL || h.len != 0 || h.cap & SPARSE_CAP != 0 || (p.kind == .Array && h.cap != 0) { vm.shapes.indexed_protos = true }
+	special := p.kind in INDEX_SPECIAL && (p.kind != .String_Object || as_string((^Wrapper)(p).value).len != 0)
+	if special || h.len != 0 || h.cap & SPARSE_CAP != 0 || (p.kind == .Array && h.cap != 0) { vm.shapes.indexed_protos = true }
 }
 
 cache_epoch :: #force_inline proc "contextless" (vm: ^VM) -> u32 { return vm.proto_epoch < EPOCH_SPENT ? vm.proto_epoch : 0 }

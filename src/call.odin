@@ -54,6 +54,7 @@ op_call_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 
 op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	fn := (^Native_Function)(uintptr(r[ins_b(i)]))
+	if fn.kind == .Bound_Function { return #must_tail op_call_bound(i, pc, r, d, vm, k, t, m, acc) }
 	if fn.kind != .Native_Function { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
 	if fn.intrinsic != .None { return #must_tail op_call_intrinsic(i, pc, r, d, vm, k, t, m, acc) }
 	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)

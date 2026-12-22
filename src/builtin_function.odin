@@ -13,7 +13,8 @@ fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 	case .Bound_Function:
 		f := (^Bound_Function)(o)
 		put(vm, o, vm.names.length, f.length, {.Configurable})
-		put(vm, o, vm.names.name, from_cell(f.name), {.Configurable})
+		name, fits := str_concat(vm, str_from_latin1(vm, transmute([]u8)string("bound ")), f.name)
+		put(vm, o, vm.names.name, from_cell(fits ? name : f.name), {.Configurable})
 	case .Function:
 		code := (^Function)(o).code
 		put(vm, o, vm.names.length, from_int(i32(code.length)), {.Configurable})
@@ -139,6 +140,12 @@ function_proto_bind :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 	for i in 0 ..< n { bound_args(bound)[i] = args[i + 1] }
 	bound.name = empty_string(vm)
 	bound.flags += {.Callable, .Exotic} + (target.flags & {.Constructor})
+	if target.kind == .Function && .Exotic in target.flags {
+		code := (^Function)(target).code
+		bound.length = from_int(i32(max(int(code.length) - n, 0)))
+		if code.name != nil { bound.name = code.name }
+		return from_cell(bound), true
+	}
 	has := has_own(vm, target, vm.names.length) or_return
 	if has {
 		v := get_from(vm, target, vm.names.length, this) or_return
@@ -148,11 +155,7 @@ function_proto_bind :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 		}
 	}
 	name := get_from(vm, target, vm.names.name, this) or_return
-	sb: Str_Builder
-	sb_init(vm, &sb)
-	sb_ascii(&sb, "bound ")
-	if is_string(name) { sb_str(&sb, as_string(name)) }
-	bound.name = sb_finish(&sb) or_return
+	if is_string(name) { bound.name = as_string(name) }
 	barrier(vm, bound, from_cell(bound.name))
 	return from_cell(bound), true
 }

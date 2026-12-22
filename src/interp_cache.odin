@@ -44,6 +44,8 @@ locate :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (loc: Location) {
 		}
 	} else if is_number(v) {
 		p = vm.protos[.Number]
+	} else if is_bool(v) {
+		p = vm.protos[.Boolean]
 	} else { return }
 	for p != nil {
 		if !allows_named_lookup(vm, p, key) { return }
@@ -83,9 +85,8 @@ cache_get :: proc "contextless" (vm: ^VM, pc: [^]Ins, v: Value, key: Key, loc: L
 			return
 		}
 	} else {
-		same := u32(ic) == (is_obj ? as_cell(v).shape : is_number(v) ? u32(Kind.Number) : u32(cell_kind(v)))
-		if op == .GetProp || op == .GetLength || ((op == .GetPropProto || op == .GetPropPrim) && same) {
-			tag := is_obj ? as_cell(v).shape : is_number(v) ? u32(Kind.Number) : u32(cell_kind(v))
+		tag := receiver_id(v)
+		if !is_bool(v) && (op == .GetProp || op == .GetLength || ((op == .GetPropProto || op == .GetPropPrim) && u32(ic) == tag)) {
 			pc[0] = Ins(u64(tag) | u64(epoch) << 32)
 			pc[1] = Ins(uintptr(loc.slot))
 			requicken(pc, is_obj ? .GetPropProto : .GetPropPrim)
@@ -93,7 +94,7 @@ cache_get :: proc "contextless" (vm: ^VM, pc: [^]Ins, v: Value, key: Key, loc: L
 		}
 	}
 	requicken(pc, .GetPropMega)
-	if is_obj { mega_fill_get(vm, v, key, loc) }
+	mega_fill_get(vm, v, key, loc)
 }
 
 @(private = "file")
@@ -101,7 +102,7 @@ mega_fill_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, 
 	if loc.found == .Own {
 		mega_put(vm.interp.gets, as_cell(v).shape, key, i64(loc.offset), OWN_EPOCH)
 	} else {
-		mega_put(vm.interp.gets, as_cell(v).shape, key, i64(uintptr(loc.slot)), cache_epoch(vm))
+		mega_put(vm.interp.gets, receiver_id(v), key, i64(uintptr(loc.slot)), cache_epoch(vm))
 	}
 }
 
@@ -109,6 +110,12 @@ mega_fill_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, 
 accessor_word :: proc "contextless" (o: ^Object, loc: Location) -> Ins {
 	if loc.offset != 0 { return Ins(u32(i32(loc.offset))) }
 	return Ins(uintptr(loc.slot))
+}
+
+@(private = "file")
+mega_put_getter :: proc "contextless" (vm: ^VM, shape: u32, key: Key, word: Ins) {
+	tag := mega_tag(shape, key)
+	mega_entry(vm.interp.gets, tag)^ = {tag = tag, where_ = i64(word), getter = cache_epoch(vm)}
 }
 
 @(private = "file")
@@ -127,13 +134,20 @@ get_and_cache :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, v: Value, key:
 		return res, true
 	case .Accessor:
 		op := ins_op(i)
-		if is_object(v) && (op == .GetProp || op == .GetLength || op == .GetPropGetter) {
-			pc[0] = Ins(u64(as_cell(v).shape) | u64(cache_epoch(vm)) << 32)
-			pc[1] = accessor_word(as_object(v), loc)
-			requicken(pc, .GetPropGetter)
+		if is_object(v) {
+			shape, word := as_cell(v).shape, accessor_word(as_object(v), loc)
+			if op != .GetProp && op != .GetLength { mega_put_getter(vm, shape, key, word) }
+			if op == .GetProp || op == .GetLength || op == .GetPropGetter {
+				pc[0] = Ins(u64(shape) | u64(cache_epoch(vm)) << 32)
+				pc[1] = word
+				requicken(pc, .GetPropGetter)
+			} else {
+				requicken(pc, .GetPropMega)
+			}
 		}
 		return call_getter(vm, loc.slot, v)
 	case .Uncacheable:
+		if key == vm.names.length && (is_string(v) || is_kind(v, .Array)) { requicken(pc, .GetPropMega) }
 	}
 	if is_nullish(v) { return throw_type(vm, "Cannot read properties of %s (reading '%s')", v == NULL ? "null" : "undefined", key) }
 	return get(vm, v, key)
@@ -146,13 +160,16 @@ get_elem_generic :: proc "contextless" (vm: ^VM, base, x: Value) -> (res: Value,
 		return throw_type(vm, "Cannot read properties of %s (reading '%s')", base == NULL ? "null" : "undefined", key_for_message(vm, x))
 	}
 	key := to_key(vm, x) or_return
-	if key_is_index(key) || !is_object(base) { return get(vm, base, key) }
+	if key_is_index(key) { return get(vm, base, key) }
+	if Value(key) != x || !is_object(base) { if p := mega_find(vm, base, key); p != nil { return p^, true } }
 	loc := locate(vm, base, key)
 	switch loc.found {
 	case .Own, .Proto:
 		mega_fill_get(vm, base, key, loc)
 		return loc.slot^, true
-	case .Accessor: return call_getter(vm, loc.slot, base)
+	case .Accessor:
+		if is_object(base) { mega_put_getter(vm, as_cell(base).shape, key, accessor_word(as_object(base), loc)) }
+		return call_getter(vm, loc.slot, base)
 	case .Uncacheable:
 	}
 	return get(vm, base, key)
@@ -215,11 +232,13 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 				shared = inherited == .Add
 			}
 			put(vm, o, key, v)
-			if site == nil { return true }
+			if site == nil && .Dictionary in obj_shape(vm, o).sflags { return true }
 			next_shape, at, needs_storage := shape_add(vm, Shape_Id(old), key, ATTR_DEFAULT)
 			if u32(next_shape) != o.shape || next_shape == 0 || needs_storage { return true }
 			offset := slot_offset(o, at)
-			if set_site_is_fresh(site, old) {
+			if site == nil {
+				mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), cache_epoch(vm))
+			} else if set_site_is_fresh(site, old) {
 				site[0] = Ins(u64(old) | u64(next_shape) << 32)
 				site[1] = Ins(u64(u32(i32(offset))) | u64(cache_epoch(vm)) << 32)
 				requicken(site, .SetPropAdd)
@@ -275,6 +294,7 @@ set_elem_generic :: proc "contextless" (vm: ^VM, base, x, v: Value, strict: bool
 	}
 	key := to_key(vm, x) or_return
 	if key_is_index(key) { return set(vm, base, key, v, strict) }
+	if Value(key) != x && is_object(base) && mega_store(vm, as_object(base), key, v) { return true }
 	return store_named(vm, base, key, v, strict, false, nil)
 }
 
