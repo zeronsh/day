@@ -10,7 +10,7 @@ ARRAY_OWN_MAX :: 29
 BOOT_SHARED_MAX :: 8
 
 NAMED_SPECIAL :: bit_set[Kind; u64]{.Array, .Function, .Native_Function, .Bound_Function, .String_Object, .Typed_Array, .Proxy, .Global, .Module_Namespace}
-INDEX_SPECIAL :: bit_set[Kind; u64]{.String_Object, .Typed_Array, .Proxy, .Arguments}
+INDEX_SPECIAL :: bit_set[Kind; u64]{.String_Object, .Typed_Array, .Proxy, .Arguments, .Module_Namespace}
 
 Own_Prop :: struct { attrs: Prop_Attrs, value: Value, found: bool }
 Prop_Desc :: struct { mask, attrs: Prop_Attrs, value, get, set: Value }
@@ -236,7 +236,7 @@ slot_find :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, key: Key) ->
 }
 
 @(private = "file")
-is_boxed :: #force_inline proc "contextless" (o: ^Object, attrs: Prop_Attrs) -> bool { return (o.kind == .Global || o.kind == .Module_Namespace) && .Accessor not_in attrs }
+is_boxed :: #force_inline proc "contextless" (o: ^Object, attrs: Prop_Attrs) -> bool { return o.kind == .Global && .Accessor not_in attrs }
 @(private = "file")
 value_box :: #force_inline proc "contextless" (v: Value) -> ^Box { return (^Box)(uintptr(v)) }
 
@@ -262,8 +262,6 @@ global_box_detach :: proc "contextless" (vm: ^VM, key: Key) {
 	p^ = from_cell(b)
 	barrier_cell(vm, vm.global)
 }
-
-namespace_put :: proc "contextless" (vm: ^VM, ns: ^Object, key: Key, box: ^Box) { slot_add(vm, ns, key, from_cell(box), {.Writable, .Enumerable}) }
 
 new_accessor :: proc "contextless" (vm: ^VM, get, set: Value) -> ^Accessor {
 	a := (^Accessor)(alloc(vm, size_of(Accessor), .Internal))
@@ -587,6 +585,7 @@ string_index :: #force_inline proc "contextless" (o: ^Object, key: Key) -> bool 
 
 get_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (r: Own_Prop, ok: bool) {
 	if o.kind == .Proxy && !key_is_private(key) { return proxy_get_own(vm, (^Proxy)(o), key) }
+	if o.kind == .Module_Namespace { return namespace_get_own(vm, o, key) }
 	if o.kind == .Typed_Array {
 		if f, yes := canonical_numeric(vm, key); yes {
 			t := (^Typed_Array)(o)
@@ -608,11 +607,7 @@ get_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (r: Own_Prop, o
 	v := p^
 	if is_boxed(o, attrs) {
 		v = value_box(v).value
-		if v == EMPTY {
-			if o.kind == .Global { return {}, true }
-			throw_reference(vm, "Cannot access '%s' before initialization", key)
-			return {}, false
-		}
+		if v == EMPTY { return {}, true }
 	}
 	return {attrs, v, true}, true
 }
@@ -681,9 +676,7 @@ has_prop :: proc "contextless" (vm: ^VM, start: ^Object, key: Key) -> (has: bool
 				_, valid := typed_index((^Typed_Array)(o), f)
 				return valid, true
 			}
-		case .Module_Namespace:
-			if _, _, found := slot_find(vm, o, key); found { return true, true }
-			continue
+		case .Module_Namespace: return namespace_has(vm, o, key), true
 		}
 		r := get_own(vm, o, key) or_return
 		if r.found { return true, true }
@@ -846,13 +839,8 @@ define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Prop_Desc, t
 		if d.value != EMPTY { typed_array_set(vm, t, i, d.value) or_return }
 		return true, true
 	case .Module_Namespace:
-		cur := get_own(vm, o, key) or_return
-		if !cur.found { return define_finish(vm, key, false, throw) }
-		fine := desc_compatible(vm, cur, false, d)
-		if !key_is_symbol(key) {
-			fine = !accessor && d.attrs & d.mask == Prop_Attrs{.Writable, .Enumerable} & d.mask && (d.value == EMPTY || same_value(vm, d.value, cur.value))
-		}
-		return define_finish(vm, key, fine, throw)
+		done = namespace_define_own(vm, o, key, d) or_return
+		return define_finish(vm, key, done, throw)
 	case .Array: if key == vm.names.length { return define_length(vm, o, d, throw) }
 	}
 	cur := get_own(vm, o, key) or_return
@@ -985,6 +973,7 @@ create_data :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> b
 delete_prop :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (deleted: bool, ok: bool) {
 	#partial switch o.kind {
 	case .Proxy: return proxy_delete(vm, (^Proxy)(o), key)
+	case .Module_Namespace: return !namespace_has(vm, o, key), true
 	case .Typed_Array:
 		if f, yes := canonical_numeric(vm, key); yes {
 			_, valid := typed_index((^Typed_Array)(o), f)
@@ -1073,6 +1062,7 @@ set_integrity_ordinary :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool)
 
 own_keys :: proc "contextless" (vm: ^VM, o: ^Object, filter: Keys_Filter) -> (res: ^Object, ok: bool) {
 	if o.kind == .Proxy { return proxy_own_keys(vm, (^Proxy)(o), filter) }
+	if o.kind == .Module_Namespace { return namespace_own_keys(vm, o, filter), true }
 	materialize(vm, o)
 	out := new_array(vm, 0)
 	if filter != .Symbols {

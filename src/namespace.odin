@@ -10,9 +10,9 @@ namespace_create :: proc "contextless" (vm: ^VM, entries: []Namespace_Entry) -> 
 	for e in entries {
 		array_push(vm, ns.names, from_cell(e.text))
 		array_push(vm, ns.boxes, from_cell(e.box))
-		if key_is_index(e.key) { ns.has_indices = true } else { put(vm, ns, e.key, from_cell(e.box), {.Writable, .Enumerable}) }
+		if key_is_index(e.key) { ns.has_indices = true } else { slot_add(vm, ns, e.key, from_cell(e.box), {.Writable, .Enumerable}) }
 	}
-	put(vm, ns, vm.names.Symbol_toStringTag, from_cell(str_from_utf8(vm, "Module")), {})
+	slot_add(vm, ns, vm.names.Symbol_toStringTag, from_cell(str_from_utf8(vm, "Module")), {})
 	ns.flags += {.Exotic, .Slow_Elements, .Non_Extensible}
 	return ns
 }
@@ -27,8 +27,8 @@ namespace_find :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> ^Box {
 		return nil
 	}
 	if key_is_symbol(key) { return nil }
-	slot, _, found := shape_find(vm, Shape_Id(o.shape), key)
-	return found ? (^Box)(as_cell(slot_ptr(o, slot)^)) : nil
+	p, _, found := slot_find(vm, o, key)
+	return found ? (^Box)(as_cell(p^)) : nil
 }
 
 @(private = "file") namespace_read :: proc "contextless" (vm: ^VM, box: ^Box, key: Key) -> (Value, bool) {
@@ -38,14 +38,8 @@ namespace_find :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> ^Box {
 
 @(private = "file") namespace_symbol :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (v: Value, found: bool) {
 	if key != vm.names.Symbol_toStringTag { return UNDEFINED, false }
-	slot, _, _ := shape_find(vm, Shape_Id(o.shape), key)
-	return slot_ptr(o, slot)^, true
-}
-
-namespace_get :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (Value, bool) {
-	if box := namespace_find(vm, o, key); box != nil { return namespace_read(vm, box, key) }
-	v, _ := namespace_symbol(vm, o, key)
-	return v, true
+	p, _, exists := slot_find(vm, o, key)
+	return exists ? p^ : UNDEFINED, exists
 }
 
 namespace_has :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> bool {
@@ -67,8 +61,6 @@ namespace_define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Pr
 	if d.mask & ATTR_DEFAULT & (d.attrs ~ p.attrs) != {} { return false, true }
 	return d.value == EMPTY || same_value(vm, d.value, p.value), true
 }
-
-namespace_delete :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> bool { return !namespace_has(vm, o, key) }
 
 namespace_own_keys :: proc "contextless" (vm: ^VM, o: ^Object, filter: Keys_Filter) -> ^Object {
 	names := (^Namespace)(o).names
