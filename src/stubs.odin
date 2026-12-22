@@ -76,19 +76,6 @@ same_value :: proc "contextless" (vm: ^VM, a, b: Value) -> bool { todo("same_val
 same_value_zero :: proc "contextless" (vm: ^VM, a, b: Value) -> bool { todo("same_value_zero") }
 type_of :: proc "contextless" (vm: ^VM, v: Value) -> ^String { todo("type_of") }
 
-Big_Op :: enum u8 { Add, Sub, Mul, Div, Mod, Exp, And, Or, Xor, Shl, Shr }
-big_binary :: proc "contextless" (vm: ^VM, op: Big_Op, a, b: ^BigInt) -> (^BigInt, bool) { todo("big_binary") }
-big_neg :: proc "contextless" (vm: ^VM, a: ^BigInt) -> ^BigInt { todo("big_neg") }
-big_not :: proc "contextless" (vm: ^VM, a: ^BigInt) -> ^BigInt { todo("big_not") }
-big_cmp :: proc "contextless" (a, b: ^BigInt) -> int { todo("big_cmp") }
-big_cmp_f64 :: proc "contextless" (a: ^BigInt, f: f64) -> (order: int, unordered: bool) { todo("big_cmp_f64") }
-big_from_f64 :: proc "contextless" (vm: ^VM, f: f64) -> ^BigInt { todo("big_from_f64") }
-big_from_i64 :: proc "contextless" (vm: ^VM, i: i64) -> ^BigInt { todo("big_from_i64") }
-big_from_u64 :: proc "contextless" (vm: ^VM, i: u64) -> ^BigInt { todo("big_from_u64") }
-big_to_u64 :: proc "contextless" (a: ^BigInt) -> u64 { todo("big_to_u64") }
-big_to_f64 :: proc "contextless" (a: ^BigInt) -> f64 { todo("big_to_f64") }
-big_parse :: proc "contextless" (vm: ^VM, s: string, radix := 0 ) -> (^BigInt, bool) { todo("big_parse") }
-big_to_str :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> ^String { todo("big_to_str") }
 
 Interp_State :: struct { _: int }
 interp_init :: proc(vm: ^VM) { todo("interp") }
