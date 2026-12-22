@@ -194,6 +194,8 @@ op_def_field :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
 }
 
+ELEM_KEEPS_KEY :: 1
+ELEM_KEPT_KEY :: 2
 SET_STRICT :: Ins(1) << 8
 SET_DEFINES :: Ins(0x80) << 8
 
@@ -266,11 +268,11 @@ op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 op_get_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	sync(vm, pc, r)
 	x := ins_op(i) == .GetElemI ? from_int(i32(ins_c(i))) : r[ins_c(i)]
-	if ins_x(i) != 0 && is_object(x) && !is_nullish(r[ins_b(i)]) {
+	if ins_x(i) & ELEM_KEEPS_KEY != 0 && is_object(x) && !is_nullish(r[ins_b(i)]) {
 		key, converted := to_key(vm, x)
 		if !converted { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
 		x = key_to_property_value(vm, key)
-		r[ins_c(i)] = x
+		r[ins_a(i) + 1] = x
 	}
 	v, ok := get_elem_generic(vm, r[ins_b(i)], x)
 	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
@@ -345,6 +347,7 @@ op_set_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 op_set_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	sync(vm, pc, r)
 	x := ins_op(i) == .SetElemI ? from_int(i32(ins_b(i))) : r[ins_b(i)]
+	if ins_x(i) & ELEM_KEPT_KEY != 0 && is_object(x) { x = r[ins_c(i) + 1] }
 	if !set_elem_generic(vm, r[ins_a(i)], x, r[ins_c(i)], ins_x(i) & 1 != 0) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }

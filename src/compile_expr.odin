@@ -389,13 +389,16 @@ set_named :: proc(g: ^Gen, obj: int, name: string, src: int) {
 }
 
 settle_key :: proc(g: ^Gen, p: ^Place) {
-	if p.kind != .Element && p.kind != .Super { return }
-	if p.key < g.local_top {
-		key := temp(g)
-		emit(g, .Mov, key, p.key)
-		p.key = key
-	}
 	p.converts_key = p.kind == .Element
+	if p.kind != .Super || p.key >= g.local_top { return }
+	key := temp(g)
+	emit(g, .Mov, key, p.key)
+	p.key = key
+}
+
+read_modify_reg :: proc(g: ^Gen, p: ^Place, dst: int) -> int {
+	if p.converts_key { return alloc_regs(g, 2) }
+	return dst != NO_REG ? scratch(g, dst) : temp(g)
 }
 
 place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
@@ -412,7 +415,7 @@ place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 		if b == nil || b.global { emit_bc(g, .GetGlobal, dst, name_k(g, p.name)) } else { load_binding(g, b, p.ident.ref.tdz, dst) }
 		bind(g, done)
 	case .Named: get_named(g, dst, p.obj, p.name)
-	case .Element: emit(g, .GetElem, dst, p.obj, p.key, p.converts_key ? 1 : 0)
+	case .Element: emit(g, .GetElem, dst, p.obj, p.key, p.converts_key ? ELEM_KEEPS_KEY : 0)
 	case .Element_Imm: emit(g, .GetElemI, dst, p.obj, p.key)
 	case .Super: emit(g, .GetSuper, dst, p.key, p.obj)
 	case .Private: get_private(g, dst, p.obj, p.priv)
@@ -426,7 +429,7 @@ place_set :: proc(g: ^Gen, p: ^Place, src: int) {
 	switch p.kind {
 	case .Ident: store_ident(g, p.ident, p.dyn, src)
 	case .Named: set_named(g, p.obj, p.name, src)
-	case .Element: emit(g, .SetElem, p.obj, p.key, src, x)
+	case .Element: emit(g, .SetElem, p.obj, p.key, src, p.converts_key ? x | ELEM_KEPT_KEY : x)
 	case .Element_Imm: emit(g, .SetElemI, p.obj, p.key, src, x)
 	case .Super: emit(g, .SetSuper, p.key, src, p.obj, x)
 	case .Private: set_private(g, p.obj, p.priv, src)
@@ -736,7 +739,7 @@ gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
 	p := gen_place(g, strip_parens(x.x), nil)
 	if p.kind == .Invalid { return }
 	settle_key(g, &p)
-	t := temp(g)
+	t := read_modify_reg(g, &p, NO_REG)
 	place_get(g, &p, t)
 	g.pos = x.pos
 	if dst != NO_REG && !x.prefix {
@@ -777,6 +780,14 @@ expr_into_local :: proc(g: ^Gen, e: Expr, name: string, b: ^Binding) {
 	mov(g, b.reg, t)
 }
 
+is_inert :: proc(e: Expr) -> bool {
+	#partial switch x in e {
+	case ^E_Num, ^E_Str, ^E_BigInt, ^E_Regex, ^E_Lit, ^E_Ident, ^E_Func: return true
+	case ^E_Paren: return is_inert(x.x)
+	}
+	return false
+}
+
 gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 	mark := g.next
 	defer g.next = mark
@@ -801,11 +812,22 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		}
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
+		present := NO_REG
+		if g.strict && p.kind == .Ident && id.ref == nil && !is_inert(x.value) {
+			present = temp(g)
+			emit_bc(g, .GetGlobal, present, name_k(g, id.name), int(GLOBAL_PRESENT))
+		}
 		v: int
 		if is_anonymous_fn(x.value) {
 			v = dst != NO_REG ? scratch(g, dst) : temp(g)
 			expr_named(g, x.value, name, v)
 		} else { v = dst != NO_REG ? expr_into(g, x.value, dst) : expr_any(g, x.value) }
+		if present != NO_REG {
+			known := new_label(g)
+			jump_a(g, .JTrue, present, known)
+			throw_error(g, .Reference, concat_strings(id.name, " is not defined"))
+			bind(g, known)
+		}
 		place_set(g, &p, v)
 		if dst != NO_REG { mov(g, dst, v) }
 	case .Binary:
@@ -821,7 +843,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
 		settle_key(g, &p)
-		v := dst != NO_REG ? scratch(g, dst) : temp(g)
+		v := read_modify_reg(g, &p, dst)
 		place_get(g, &p, v)
 		binary_with(g, x.bin, v, x.value, v, x.pos)
 		place_set(g, &p, v)
@@ -830,7 +852,7 @@ gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
 		p := gen_place(g, t, x.value)
 		if p.kind == .Invalid { return }
 		settle_key(g, &p)
-		v := dst != NO_REG ? scratch(g, dst) : temp(g)
+		v := read_modify_reg(g, &p, dst)
 		done := new_label(g)
 		place_get(g, &p, v)
 		jump_a(g, x.log == .And ? .JFalse : x.log == .Or ? .JTrue : .JNotNullish, v, done)

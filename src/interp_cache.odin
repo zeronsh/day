@@ -290,11 +290,17 @@ global_lexical_declare :: proc "contextless" (vm: ^VM, key: Key, mutable: bool) 
 }
 
 GLOBAL_TYPEOF :: u8(1)
+GLOBAL_PRESENT :: u8(2)
 GLOBAL_STRICT :: u8(1)
 GLOBAL_INITIALISE :: u8(2)
 
 get_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key) -> (Value, bool) {
 	box, _ := global_lexical(vm, key)
+	if ins_x(i) & GLOBAL_PRESENT != 0 {
+		if box != nil { return TRUE, true }
+		present, ok := has_prop(vm, vm.global, key)
+		return from_bool(present), ok
+	}
 	if box != nil {
 		if box.value == EMPTY { return throw_reference(vm, "Cannot access '%s' before initialization", key) }
 	} else { box, _ = global_box(vm, key) }
