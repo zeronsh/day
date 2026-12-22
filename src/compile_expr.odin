@@ -810,9 +810,42 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 	}
 }
 
+DECISION_NODES :: 32
+
+@(private = "file")
+comparisons :: proc(e: Expr, budget: ^int) -> (n: int, decided: bool) {
+	budget^ -= 1
+	if budget^ < 0 { return }
+	#partial switch tag(e) {
+	case .E_Paren: x := (^E_Paren)(e); return comparisons(x.x, budget)
+	case .E_Unary: x := (^E_Unary)(e); return 0, x.op == .Not
+	case .E_Binary: x := (^E_Binary)(e); return x.op >= .Lt && x.op <= .SNe ? 1 : 0, x.op >= .Lt
+	case .E_Logical:
+		x := (^E_Logical)(e)
+		if x.op == .Nullish { return }
+		l, r: int
+		l, decided = comparisons(x.l, budget)
+		if !decided { return }
+		r, decided = comparisons(x.r, budget)
+		return l + r, decided
+	}
+	return
+}
+
 gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
 	t := scratch(g, dst)
 	done := new_label(g)
+	if x.op != .Nullish {
+		budget := DECISION_NODES
+		if n, decided := comparisons(x.l, &budget); decided && n >= 2 {
+			load_prim(g, t, x.op == .Or ? TRUE : FALSE)
+			cond_jump(g, x.l, x.op == .Or, done)
+			expr_to(g, x.r, t)
+			bind(g, done)
+			mov(g, dst, t)
+			return
+		}
+	}
 	expr_to(g, x.l, t)
 	op: Op = x.op == .And ? .JFalse : x.op == .Or ? .JTrue : .JNotNullish
 	jump_a(g, op, t, done)
