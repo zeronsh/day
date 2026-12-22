@@ -36,6 +36,8 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (cod
 	return code, true
 }
 
+active_source :: proc "contextless" (vm: ^VM) -> ^Source { return vm.base == nil ? nil : frame_code(vm.base).source }
+
 line_of :: proc "contextless" (text: string, pos: Pos) -> int {
 	n := 1
 	for i in 0 ..< min(int(pos), len(text)) { if text[i] == '\n' { n += 1 } }

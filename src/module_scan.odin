@@ -101,9 +101,10 @@ NO_IMPORT_POS :: max(Pos)
 @(private = "file") add_local :: proc(vm: ^VM, info: ^Module_Info, spec: Export_Spec, initial: Value) {
 	slot := module_slot(vm, info, spec.local, initial)
 	e := Module_Export{kind = .Local, name = module_key(vm, spec.exported), slot = slot, pos = spec.pos}
-	if slot < len(info.imports) && info.imports[slot].name != NAMESPACE_IMPORT {
+	if slot < len(info.imports) {
 		i := info.imports[slot]
-		e.kind, e.import_name, e.request = .Indirect, i.name, i.request
+		e.request = i.request
+		if i.name == NAMESPACE_IMPORT { e.kind = .Namespace } else { e.kind, e.import_name = .Indirect, i.name }
 	}
 	add_export(info, e)
 }
@@ -112,6 +113,7 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 	persistent := vm.ctx.allocator
 	info := new(Module_Info, persistent)
 	context.allocator = persistent
+	info.slots.allocator, info.imports.allocator, info.refs.allocator, info.by_name.allocator = persistent, persistent, persistent, persistent
 	vars: map[string]bool
 	defer delete(vars)
 	for d in fn.body_scope.decls { if d.kind == .Var { vars[d.name] = true } }

@@ -186,4 +186,4 @@ Code :: struct {
 	pos, end: u32,
 	ctor_inline_hint: u8,
 }
-Source :: struct { name: string, text: string, module: ^Module }
+Source :: struct { name: string, text: string, module: ^Module, evaluated_by: ^Source }

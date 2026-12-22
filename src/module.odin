@@ -582,6 +582,7 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 	kind := type == nil ? "" : str_to_utf8(vm, type)
 	defer { delete(path); delete(kind) }
 	from := referrer.source
+	for from.evaluated_by != nil { from = from.evaluated_by }
 	return module_fetch(vm, path, from.module != nil ? from.module.id.name : from.name, kind)
 }
 

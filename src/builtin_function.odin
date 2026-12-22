@@ -71,6 +71,7 @@ create_dynamic_function :: proc "contextless" (vm: ^VM, new_target: Value, args:
 	prefix := DYNAMIC_PREFIX[kind]
 	text := strings.concatenate({prefix, params, "\n) {\n", body, "\n}"})
 	code := compile_source(vm, "anonymous", text, {goal = .Function_Body, params_end = Pos(len(prefix) + len(params) + 1)}) or_return
+	code.source.evaluated_by = active_source(vm)
 	fn := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
 	proto := proto_from_ctor(vm, new_target, DYNAMIC_PROTO[kind]) or_return
 	if proto != vm.protos[DYNAMIC_PROTO[kind]] { set_prototype_of(vm, as_object(fn), proto) or_return }
@@ -108,6 +109,7 @@ indirect_eval :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	context = vm.ctx
 	text := str_to_utf8(vm, as_string(v))
 	code := compile_source(vm, "eval", text, {goal = .Eval}) or_return
+	code.source.evaluated_by = active_source(vm)
 	return call(vm, from_cell(new_closure(vm, code)), UNDEFINED)
 }
 

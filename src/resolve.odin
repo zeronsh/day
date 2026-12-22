@@ -221,31 +221,10 @@ fix_module_bindings :: proc(r: ^Resolver, fn: ^Fn) {
 			if x.has_from { continue }
 			if b := env_find(fn.body_env, spec.local); b != nil { export_binding(b) }
 		}
-		if x.decl != nil { for_each_declared(x.decl, fn.body_env, export_binding) }
 	}
 }
 
 export_binding :: proc(b: ^Binding) { b.exported, b.boxed, b.captured, b.early, b.touched, b.read = true, true, true, true, true, true }
-
-for_each_declared :: proc(s: Stmt, e: ^Env, f: proc(b: ^Binding)) {
-	#partial switch d in s {
-	case ^S_Func: f(env_find(e, d.fn.name))
-	case ^S_Class: f(env_find(e, d.class.name))
-	case ^S_Var: for x in d.decls { for_each_target(x.target, e, f) }
-	}
-}
-
-for_each_target :: proc(p: Pattern, e: ^Env, f: proc(b: ^Binding)) {
-	switch t in p {
-	case Expr: if id, ok := t.(^E_Ident); ok { f(env_find(e, id.name)) }
-	case ^P_Array:
-		for el in t.elems { if v, ok := el.?; ok { for_each_target(v.target, e, f) } }
-		if t.rest != nil { for_each_target(t.rest, e, f) }
-	case ^P_Object:
-		for pr in t.props { for_each_target(pr.value.target, e, f) }
-		if t.rest != nil { for_each_target(t.rest, e, f) }
-	}
-}
 
 this_fn :: proc(f: ^Fn) -> ^Fn {
 	x := f

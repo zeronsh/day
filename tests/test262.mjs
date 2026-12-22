@@ -21,7 +21,7 @@ const HELP = `usage: node tests/test262.mjs [options]
   -j, --jobs N          worker processes (default 2)
   -s, --shard I/N       run part I of N, for example 1/4
   -t, --timeout SEC     limit per test (default 10)
-  -m, --mode MODE       only sloppy, strict, module or raw
+  -m, --mode MODE       only sloppy, strict, module, raw or raw-module
       --staging         include test/staging
       --with FEATURE    run a feature that is on the skip list
       --skips           print the skip list with reasons and counts
@@ -132,7 +132,7 @@ function skipReason(test, reasons) {
 
 function modesOf(test) {
   const { flags } = test;
-  if (flags.includes("raw")) return ["raw"];
+  if (flags.includes("raw")) return [flags.includes("module") ? "raw-module" : "raw"];
   if (flags.includes("module")) return ["module"];
   if (flags.includes("onlyStrict")) return ["strict"];
   if (flags.includes("noStrict")) return ["sloppy"];
@@ -207,7 +207,7 @@ class DayWorker {
       this.current = done;
       this.owner = this.child;
       this.expired = false;
-      const includes = mode === "raw" ? [] : [...(test.flags.includes("async") ? ["doneprintHandle.js"] : []), ...test.includes.filter((i) => !HARNESS.includes(i))];
+      const includes = mode.startsWith("raw") ? [] : [...(test.flags.includes("async") ? ["doneprintHandle.js"] : []), ...test.includes.filter((i) => !HARNESS.includes(i))];
       this.child.stdin.write([opts.timeout, mode, test.path, ...includes.map((i) => join("harness", i))].join("\t") + "\n");
       this.timer = setTimeout(() => {
         this.expired = true;
@@ -237,7 +237,7 @@ class NgWorker {
     writeFileSync(this.host, NG_HOST);
   }
   run(test, mode) {
-    const includes = mode === "raw" ? [] : [...HARNESS, ...(test.flags.includes("async") ? ["doneprintHandle.js"] : []), ...test.includes];
+    const includes = mode.startsWith("raw") ? [] : [...HARNESS, ...(test.flags.includes("async") ? ["doneprintHandle.js"] : []), ...test.includes];
     let file = join(this.root, test.path);
     if (mode === "strict") {
       const copy = join(this.directory, `strict-${this.id}.js`);
@@ -245,7 +245,7 @@ class NgWorker {
       writeFileSync(copy, `"use strict";\n${source}`);
       file = copy;
     }
-    const args = ["--std", mode === "module" ? "-m" : "-C", "-I", this.host, ...includes.flatMap((i) => ["-I", join(this.root, "harness", i)]), file];
+    const args = ["--std", mode.endsWith("module") ? "-m" : "-C", "-I", this.host, ...includes.flatMap((i) => ["-I", join(this.root, "harness", i)]), file];
     return new Promise((done) => {
       const child = spawn(join(CACHE, "quickjs-ng/build/qjs"), args, { stdio: ["ignore", "pipe", "pipe"] });
       let output = "", errors = "", expired = false;
