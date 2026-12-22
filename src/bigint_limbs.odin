@@ -47,11 +47,10 @@ limb_sbb :: #force_inline proc "contextless" (x, y, borrow: u64) -> (u64, u64) {
 
 limbs_add_n :: proc "contextless" (r, a, b: [^]u64, n: int) -> (carry: u64) {
 	i := 0
-	for ; i + 4 <= n; i += 4 {
-		r[i], carry = limb_adc(a[i], b[i], carry)
-		r[i + 1], carry = limb_adc(a[i + 1], b[i + 1], carry)
-		r[i + 2], carry = limb_adc(a[i + 2], b[i + 2], carry)
-		r[i + 3], carry = limb_adc(a[i + 3], b[i + 3], carry)
+	for ; i + 8 <= n; i += 8 {
+		x, y := (^[8]u64)(a[i:])^, (^[8]u64)(b[i:])^
+		#unroll for k in 0 ..< 8 { x[k], carry = limb_adc(x[k], y[k], carry) }
+		(^[8]u64)(r[i:])^ = x
 	}
 	for ; i < n; i += 1 { r[i], carry = limb_adc(a[i], b[i], carry) }
 	return
@@ -59,11 +58,10 @@ limbs_add_n :: proc "contextless" (r, a, b: [^]u64, n: int) -> (carry: u64) {
 
 limbs_sub_n :: proc "contextless" (r, a, b: [^]u64, n: int) -> (borrow: u64) {
 	i := 0
-	for ; i + 4 <= n; i += 4 {
-		r[i], borrow = limb_sbb(a[i], b[i], borrow)
-		r[i + 1], borrow = limb_sbb(a[i + 1], b[i + 1], borrow)
-		r[i + 2], borrow = limb_sbb(a[i + 2], b[i + 2], borrow)
-		r[i + 3], borrow = limb_sbb(a[i + 3], b[i + 3], borrow)
+	for ; i + 8 <= n; i += 8 {
+		x, y := (^[8]u64)(a[i:])^, (^[8]u64)(b[i:])^
+		#unroll for k in 0 ..< 8 { x[k], borrow = limb_sbb(x[k], y[k], borrow) }
+		(^[8]u64)(r[i:])^ = x
 	}
 	for ; i < n; i += 1 { r[i], borrow = limb_sbb(a[i], b[i], borrow) }
 	return
