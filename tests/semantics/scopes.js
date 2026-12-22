@@ -43,3 +43,8 @@ attempt("eval super", () => { class A { f() { return "A"; } } class B extends A 
 attempt("eval private", () => { class C { #p = 6; f() { return eval("this.#p"); } } return new C().f(); });
 { function annexB() { return "block"; } }
 attempt("annex B", () => annexB());
+attempt("eval in parentheses", () => { let inner = 5; return [(eval)("inner"), ((eval))("typeof inner"), (0, eval)("typeof inner")]; });
+attempt("eval spread", () => { let inner = 5; return [eval(...["inner", 1]), eval("inner", ...[1]), eval(...[])]; });
+attempt("eval nested in block", () => { let a = 1; return eval("let b = 2; eval('let c = 3; (() => eval(\"a + b + c\"))()')"); });
+attempt("strict global resolves first", function () { "use strict"; undeclaredName = (globalThis.undeclaredName = 5); });
+attempt("compound key order", () => { const log = []; const key = { toString() { log.push("key"); return "p"; } }; const o = { p: 1 }; o[key] += 1; o[key]++; o[key] ??= 3; try { null[key] += 1; } catch (e) { log.push(e.name); } return [o.p, log.join()]; });

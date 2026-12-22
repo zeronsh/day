@@ -166,6 +166,10 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 	return outermost
 }
 
+has_arguments_object :: proc(vars: ^Env) -> bool {
+	return vars != nil && vars.kind == .Eval_Vars && vars.parent != nil && vars.parent.kind == .Fn_Top && vars.fn.args_b != nil
+}
+
 @(private = "file")
 hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 	if func.is_strict { return "" }
@@ -176,7 +180,7 @@ hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 			if e.scope == nil { continue }
 			i := scope_find(e.scope, d.name)
 			if e.scope.kind == .Function_Params {
-				if i >= 0 || (d.name == "arguments" && e.parent != nil && e.parent.parent != nil && e.parent.parent.kind == .Fn_Top) { return d.name }
+				if i >= 0 && e.scope.decls[i].kind != .Fn_Name || d.name == "arguments" && has_arguments_object(e.parent) { return d.name }
 			}
 			if i >= 0 {
 				#partial switch e.scope.decls[i].kind {

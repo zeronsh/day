@@ -158,10 +158,6 @@ declare_scope :: proc(r: ^Resolver, e: ^Env) {
 		if kind == .Import {
 			b.boxed, b.captured = true, true
 		}
-		if kind == .Var && d.name == "arguments" && fn_has_arguments(e.fn) && (e.scope == e.fn.func.param_scope || scope_find(e.fn.func.param_scope, d.name) < 0) {
-			b.alias = pseudo_binding(r, e.fn, .Arguments)
-			e.fn.args_escape = true
-		}
 		d.user = b
 	}
 }
@@ -206,12 +202,19 @@ bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 		vars: ^Binding
 		target: ^Binding
 		at_global := true
+		separate_params := false
 		search: for e := r.outer_env; e != nil; e = e.parent {
-			if e.kind == .Eval_Vars { vars = e.obj; at_global = false; break }
+			if e.kind == .Eval_Vars {
+				if d.name == "arguments" && !separate_params && has_arguments_object(e) { target = e.fn.args_b }
+				vars = e.obj
+				at_global = false
+				break
+			}
 			if e.scope == nil { continue }
 			#partial switch e.scope.kind {
 			case .Function_Body, .Function_Params:
 				at_global = false
+				if e.scope.kind == .Function_Params { separate_params = true }
 				if t := env_find(e, d.name); t != nil && t.kind != .Fn_Name { target = t; break search }
 			}
 		}
@@ -384,8 +387,10 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
 		}
 		if b := env_find(e, name); b != nil {
 			if b.in_eval_vars { continue }
-			if b.kind == .Var && name == "arguments" && e == e.fn.body_env && fn_has_arguments(e.fn) { continue }
-			if b.alias != nil { b = b.alias }
+			if b.alias != nil {
+				b = b.alias
+				if b.kind == .Arguments && mode == .Write { b.fn.args_escape = true }
+			}
 			found = b
 			break search
 		}
@@ -438,6 +443,12 @@ walk_closure :: proc(r: ^Resolver, func: ^Func, field_init := false) -> ^Fn {
 	return fn
 }
 
+parameter_behind :: proc(fn: ^Fn, params: ^Env, name: string) -> ^Binding {
+	outer := env_find(params, name)
+	if outer != nil { return outer.kind == .Param ? outer : nil }
+	return name == "arguments" ? fn.args_b : nil
+}
+
 walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	func := fn.func
 	saved_env, saved_fn, saved_header := r.env, r.fn, r.header_env
@@ -456,6 +467,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	if func.has_direct_eval && fn_has_arguments(fn) { pseudo_binding(r, fn, .Arguments).read = true; fn.args_escape = true }
 	param_env := push_env(r, .Scope, func.param_scope)
 	declare_scope(r, param_env)
+	if b := env_find(param_env, "arguments"); b != nil && b.kind == .Var && fn_has_arguments(fn) { b.alias = pseudo_binding(r, fn, .Arguments) }
 	if func.simple_params {
 		for p in func.params {
 			id := p.target.(Expr).(^E_Ident)
@@ -476,7 +488,8 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 		for &d in func.body_scope.decls {
 			b := (^Binding)(d.user)
 			if b.kind != .Var { continue }
-			if outer := env_find(param_env, b.name); outer != nil && outer.kind == .Param {
+			if b.name == "arguments" && fn_has_arguments(fn) { pseudo_binding(r, fn, .Arguments) }
+			if outer := parameter_behind(fn, param_env, b.name); outer != nil {
 				touch(r, outer, .Read, func.pos)
 				b.init_tick, b.init_region, b.def_region = r.tick, fn.region, fn.region
 				b.touched = true

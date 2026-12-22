@@ -9,7 +9,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 	#partial switch x in e {
 	case ^E_Paren:
 		#partial switch y in strip_parens(e) {
-		case ^E_Member, ^E_Index, ^E_Priv: return gen_callee(g, y, f)
+		case ^E_Member, ^E_Index, ^E_Priv, ^E_Ident: return gen_callee(g, y, f)
 		case ^E_Chain:
 			saved := g.chain
 			nullish, done := new_label(g), new_label(g)
@@ -120,7 +120,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	}
 	argc, spread := gen_args(g, x.args)
 	g.pos = call_pos(x.callee, x.pos)
-	if id, ok := x.callee.(^E_Ident); ok && id.name == "eval" && !x.optional {
+	if id, ok := strip_parens(x.callee).(^E_Ident); ok && id.name == "eval" && !x.optional {
 		if env, noted := g.r.notes[x]; noted {
 			scope := eval_scope(g, (^Env)(env))
 			at := emit(g, .CallEval, dst, f, argc, spread ? 1 : 0)
