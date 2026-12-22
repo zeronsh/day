@@ -179,6 +179,11 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 		b := env_find(env, id.name)
 		if !b.early && !b.boxed && env_count(env, id.name) == 1 { b.reg = i + 1 }
 	}
+	rest_binding: ^Binding
+	if id, plain := simple_target(func.rest); plain {
+		rest_binding = env_find(env, id.name)
+		if !rest_binding.early && !rest_binding.boxed && env_count(env, id.name) == 1 { rest_binding.reg = rest }
+	}
 	enter_scope(g, env)
 	for p, i in func.params {
 		mark := g.next
@@ -193,7 +198,7 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 		g.next = mark
 	}
 	if func.rest != nil {
-		if id, plain := simple_target(func.rest); plain { init_binding(g, env_find(env, id.name), rest) } else { gen_pattern(g, func.rest, rest, .Declare) }
+		if rest_binding != nil { init_binding(g, rest_binding, rest) } else { gen_pattern(g, func.rest, rest, .Declare) }
 	}
 }
 

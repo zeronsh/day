@@ -1047,8 +1047,10 @@ gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 		if s := x.cooked[i].? or_else ""; s != "" { load_string(g, temp(g), s); n += 1 }
 		if i < len(x.exprs) {
 			t := temp(g)
-			expr_to(g, x.exprs[i], t)
-			emit(g, .ToStr, t, t)
+			value := t
+			if ident_binding(x.exprs[i]) != nil { value = expr_any(g, x.exprs[i]) } else { expr_to(g, x.exprs[i], t) }
+			emit(g, .ToStr, t, value)
+			g.next = t + 1
 			n += 1
 		}
 	}
