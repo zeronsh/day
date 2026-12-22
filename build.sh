@@ -1,5 +1,4 @@
 #!/bin/sh
-# ./build.sh [debug|release] [out]      debug: bounds checks + asserts, fast to compile
 set -e
 cd "$(dirname "$0")"
 mode=${1:-release}; out=${2:-build/day-$mode}

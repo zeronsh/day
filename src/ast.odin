@@ -1,8 +1,6 @@
 package day
 
-// AST contract between parser.odin and compiler.odin. Nodes are arena allocated (context.allocator
-// during parsing) and freed wholesale after compilation. Strings are WTF-8 slices.
-Pos :: u32 // byte offset into source
+Pos :: u32
 
 Node :: struct { pos, end: Pos }
 
@@ -14,15 +12,15 @@ Expr :: union {
 E_Ident    :: struct { using node: Node, name: string }
 E_Num      :: struct { using node: Node, value: f64 }
 E_Str      :: struct { using node: Node, value: string, escaped: bool }
-E_BigInt   :: struct { using node: Node, digits: string } // normalised: decimal or 0x/0o/0b, no '_' or 'n'
+E_BigInt   :: struct { using node: Node, digits: string }
 E_Regex    :: struct { using node: Node, pattern, flags: string }
-E_Template :: struct { using node: Node, tag: Expr /* nil if untagged */, cooked: []Maybe(string), raw: []string, exprs: []Expr }
-Lit_Kind   :: enum u8 { Undefined /* only synthesised */, Null, True, False, This }
+E_Template :: struct { using node: Node, tag: Expr , cooked: []Maybe(string), raw: []string, exprs: []Expr }
+Lit_Kind   :: enum u8 { Undefined , Null, True, False, This }
 E_Lit      :: struct { using node: Node, kind: Lit_Kind }
-E_Array    :: struct { using node: Node, elems: []Expr /* nil = hole; may be E_Spread */ }
+E_Array    :: struct { using node: Node, elems: []Expr  }
 Prop_Kind  :: enum u8 { Init, Shorthand, Method, Get, Set, Spread, Field, Accessor_Field, Static_Block }
 Prop_Name  :: struct { pos: Pos, kind: enum u8 { Ident, String, Number, Computed, Private }, name: string, num: f64, expr: Expr }
-Property   :: struct { using node: Node, kind: Prop_Kind, key: Prop_Name, value: Expr /* E_Func for methods; nil field init */, is_static: bool, init: Expr /* cover grammar {a=1}; only valid as pattern */ }
+Property   :: struct { using node: Node, kind: Prop_Kind, key: Prop_Name, value: Expr , is_static: bool, init: Expr  }
 E_Object   :: struct { using node: Node, props: []Property }
 E_Func     :: struct { using node: Node, fn: ^Func }
 E_Class    :: struct { using node: Node, class: ^Class }
@@ -36,26 +34,25 @@ E_Logical  :: struct { using node: Node, op: Logical_Op, l, r: Expr }
 Assign_Op  :: enum u8 { None, Binary, Logical }
 E_Assign   :: struct { using node: Node, kind: Assign_Op, bin: Binary_Op, log: Logical_Op, target: Pattern, value: Expr }
 E_Cond     :: struct { using node: Node, test, then, else_: Expr }
-E_Call     :: struct { using node: Node, callee: Expr, args: []Expr, optional: bool } // optional: callee?.()
+E_Call     :: struct { using node: Node, callee: Expr, args: []Expr, optional: bool }
 E_New      :: struct { using node: Node, callee: Expr, args: []Expr }
 E_Member   :: struct { using node: Node, obj: Expr, name: string, optional: bool, name_pos: Pos }
 E_Index    :: struct { using node: Node, obj, index: Expr, optional: bool }
-E_Priv     :: struct { using node: Node, obj: Expr, name: string /* without # */, optional: bool }
+E_Priv     :: struct { using node: Node, obj: Expr, name: string , optional: bool }
 E_PrivIn   :: struct { using node: Node, name: string, obj: Expr }
-E_Chain    :: struct { using node: Node, x: Expr } // delimits an optional chain: short-circuit target
+E_Chain    :: struct { using node: Node, x: Expr }
 E_Seq      :: struct { using node: Node, exprs: []Expr }
 E_Spread   :: struct { using node: Node, x: Expr }
 E_Yield    :: struct { using node: Node, x: Expr, delegate: bool }
 E_Await    :: struct { using node: Node, x: Expr }
 E_Meta     :: struct { using node: Node, kind: enum u8 { New_Target, Import_Meta } }
 E_Import   :: struct { using node: Node, spec, options: Expr }
-E_Super    :: struct { using node: Node } // only as callee, or obj of Member/Index
-E_Paren    :: struct { using node: Node, x: Expr } // kept: matters for name inference, delete, assignment targets
+E_Super    :: struct { using node: Node }
+E_Paren    :: struct { using node: Node, x: Expr }
 
-// Binding or assignment target. In declarations every leaf is E_Ident.
-Pattern :: union { Expr /* Ident | Member | Index | Priv (possibly Paren) */, ^P_Array, ^P_Object }
+Pattern :: union { Expr , ^P_Array, ^P_Object }
 Pat_Elem :: struct { target: Pattern, init: Expr }
-P_Array  :: struct { using node: Node, elems: []Maybe(Pat_Elem) /* nil = elision */, rest: Pattern }
+P_Array  :: struct { using node: Node, elems: []Maybe(Pat_Elem) , rest: Pattern }
 Pat_Prop :: struct { key: Prop_Name, value: Pat_Elem }
 P_Object :: struct { using node: Node, props: []Pat_Prop, rest: Pattern }
 
@@ -72,8 +69,8 @@ S_Func    :: struct { using node: Node, fn: ^Func }
 S_Class   :: struct { using node: Node, class: ^Class }
 S_Block   :: struct { using node: Node, body: []Stmt, scope: ^Scope }
 S_If      :: struct { using node: Node, test: Expr, then, else_: Stmt }
-S_For     :: struct { using node: Node, init: Stmt /* S_Var | S_Expr | nil */, test, update: Expr, body: Stmt, scope: ^Scope }
-S_ForIn   :: struct { using node: Node, kind: Maybe(Var_Kind) /* nil = assignment target */, target: Pattern, init: Expr /* annexB */, x: Expr, body: Stmt, scope: ^Scope }
+S_For     :: struct { using node: Node, init: Stmt , test, update: Expr, body: Stmt, scope: ^Scope }
+S_ForIn   :: struct { using node: Node, kind: Maybe(Var_Kind) , target: Pattern, init: Expr , x: Expr, body: Stmt, scope: ^Scope }
 S_ForOf   :: struct { using node: Node, kind: Maybe(Var_Kind), target: Pattern, x: Expr, body: Stmt, is_await: bool, scope: ^Scope }
 S_While   :: struct { using node: Node, test: Expr, body: Stmt }
 S_DoWhile :: struct { using node: Node, body: Stmt, test: Expr }
@@ -82,30 +79,28 @@ S_Break   :: struct { using node: Node, label: string }
 S_Continue :: struct { using node: Node, label: string }
 S_Throw   :: struct { using node: Node, x: Expr }
 S_Try     :: struct { using node: Node, block: ^S_Block, param: Pattern, param_scope: ^Scope, handler, finalizer: ^S_Block }
-Case      :: struct { test: Expr /* nil = default */, body: []Stmt }
+Case      :: struct { test: Expr , body: []Stmt }
 S_Switch  :: struct { using node: Node, x: Expr, cases: []Case, scope: ^Scope }
 S_Labeled :: struct { using node: Node, label: string, body: Stmt }
 S_With    :: struct { using node: Node, obj: Expr, body: Stmt }
 S_Empty   :: struct { using node: Node }
 S_Debugger :: struct { using node: Node }
-Import_Spec :: struct { imported /* "*" = namespace, "default" */, local: string, pos: Pos }
+Import_Spec :: struct { imported , local: string, pos: Pos }
 S_Import  :: struct { using node: Node, from: string, specs: []Import_Spec, attrs: [][2]string }
-Export_Spec :: struct { local, exported: string, pos: Pos } // re-export: local names the source binding; "*" = all
+Export_Spec :: struct { local, exported: string, pos: Pos }
 S_Export  :: struct { using node: Node, decl: Stmt, default_expr: Expr, from: string, has_from: bool, specs: []Export_Spec, attrs: [][2]string }
 
-// Scopes are created and populated by the parser (declarations only). The resolver in
-// compiler.odin links references, decides captures and assigns registers.
-Decl_Kind :: enum u8 { Var, Param, Let, Const, Class, Function /* hoisted */, Catch_Param, Fn_Name /* named fn expr */, Import }
+Decl_Kind :: enum u8 { Var, Param, Let, Const, Class, Function , Catch_Param, Fn_Name , Import }
 Decl :: struct {
-	name: string, kind: Decl_Kind, pos: Pos, fn: ^Func /* Function kind */,
-	// resolver-owned
+	name: string, kind: Decl_Kind, pos: Pos, fn: ^Func ,
+
 	captured, reassigned, used_before_init: bool, reg: int, user: rawptr,
 }
 Scope_Kind :: enum u8 { Function_Params, Function_Body, Block, Script, Module, Eval, Class, With, Catch }
 Scope :: struct {
 	kind: Scope_Kind, parent: ^Scope, func: ^Func,
-	decls: [dynamic]Decl, index: map[string]int, // vars are hoisted into the Function_Body/Script scope
-	has_direct_eval: bool, // sloppy or strict direct eval inside (propagated to ancestors)
+	decls: [dynamic]Decl, index: map[string]int,
+	has_direct_eval: bool,
 	user: rawptr,
 }
 Fn_Kind  :: enum u8 { Normal, Arrow, Method, Getter, Setter, Class_Ctor, Derived_Ctor, Field_Init, Static_Block, Script, Module, Eval }
@@ -113,11 +108,11 @@ Param    :: struct { target: Pattern, init: Expr }
 Func :: struct {
 	using node: Node, name: string, kind: Fn_Kind,
 	is_async, is_generator, is_strict: bool,
-	simple_params: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool, // arrows propagate to the enclosing non-arrow
+	simple_params: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool,
 	params: []Param, rest: Pattern, length: int,
-	body: []Stmt, expr_body: Expr, // expression arrows
-	param_scope, body_scope: ^Scope, // identical when simple_params
+	body: []Stmt, expr_body: Expr,
+	param_scope, body_scope: ^Scope,
 	parent: ^Func, inner_count: int, user: rawptr,
 }
-Class :: struct { using node: Node, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func /* nil = default */, members: []Property }
+Class :: struct { using node: Node, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func , members: []Property }
 Syntax_Error :: struct { pos: Pos, msg: string, is_reference: bool }

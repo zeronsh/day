@@ -1,24 +1,17 @@
 package day
 
-
-// NaN-boxed 64-bit value.
-//   pointer (cell) 0x0000_pppp_pppp_pppp   dereferenceable with no unmasking
-//   double         bits + 2^49             0x0002.. ..= 0xfffd..
-//   int32          0xfffe_0000_xxxx_xxxx   both-int test: (a & b) >= TAG_INT
-// Invariant: a number that fits int32 (and is not -0) MAY be stored as double, but
-// anything produced by from_f64 is normalised to int. NaNs must be canonical.
 Value :: distinct u64
 
 TAG_INT       :: u64(0xfffe_0000_0000_0000)
 DOUBLE_OFFSET :: u64(0x0002_0000_0000_0000)
 NOT_CELL_MASK :: TAG_INT | 0x2
 
-EMPTY     :: Value(0x00) // array hole / TDZ / "absent". Never visible to JS.
+EMPTY     :: Value(0x00)
 NULL      :: Value(0x02)
 FALSE     :: Value(0x06)
 TRUE      :: Value(0x07)
 UNDEFINED :: Value(0x0a)
-EXC       :: Value(0x12) // returned together with ok=false; exception is in vm.exception
+EXC       :: Value(0x12)
 
 is_int    :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) >= TAG_INT }
 is_number :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) & TAG_INT != 0 }
@@ -37,7 +30,7 @@ as_cell   :: #force_inline proc "contextless" (v: Value) -> ^Cell { return (^Cel
 from_int  :: #force_inline proc "contextless" (i: i32) -> Value { return Value(TAG_INT | u64(u32(i))) }
 from_bool :: #force_inline proc "contextless" (b: bool) -> Value { return Value(6 | u64(b)) }
 from_cell :: #force_inline proc "contextless" (p: rawptr) -> Value { return Value(uintptr(p)) }
-// No int normalisation; caller guarantees f is not a non-canonical NaN.
+
 box_double :: #force_inline proc "contextless" (f: f64) -> Value { return Value(transmute(u64)f + DOUBLE_OFFSET) }
 from_f64 :: #force_inline proc "contextless" (f: f64) -> Value {
 	i := fast_f64_to_i32(f)
