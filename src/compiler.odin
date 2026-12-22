@@ -524,7 +524,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		g.long_jumps, g.strict = long, fn.func.is_strict
 		g.completion, g.fresh = NO_REG, NO_REG
 		g.chain, g.last_bound = NO_LABEL, -1
-		g.pos, g.line_pos = fn.func.pos, fn.func.pos
+		g.pos, g.line_pos = fn.func.pos, fn.class != nil && fn.class.ctor == fn ? fn.class.class.pos : fn.func.pos
 		g.module = parent != nil ? parent.module : fn.func.module
 		gen_body(g)
 		if err^ != nil { return out }

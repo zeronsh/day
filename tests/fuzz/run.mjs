@@ -19,7 +19,7 @@ shrunk and written to build/fuzz/. When one of them sides with day instead, the 
 
   -d, --day PATH       day binary, repeatable to test several builds (default build/day-debug)
   -p, --profile LIST   ${Object.keys(PROFILES).join(",")} (default: all)
-  -s, --seed N         first seed (default: from the clock)
+  -s, --seed N         first seed (default: random)
   -n, --count N        programs instead of a time limit
   -t, --time SEC       generated programs run this long (default 50)
   -j, --jobs N         worker processes (default 2)
@@ -166,7 +166,7 @@ if (opts.worker) worker(+opts.worker);
 else {
   mkdirSync(OUT, { recursive: true });
   if (opts.coverage) rmSync(process.env.DAY_COVERAGE, { force: true });
-  const seed = opts.seed ?? String(Math.floor(Date.now() / 1000) % 1e8);
+  const seed = opts.seed ?? String(Math.floor(Math.random() * 1e12));
   const total = {}, buckets = {};
   const started = Date.now();
   let open = 0;
