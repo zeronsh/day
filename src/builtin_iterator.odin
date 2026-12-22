@@ -600,10 +600,13 @@ iterator_to_array :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 iterator_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	fn := arg(args, argc, 0)
 	next := direct_with_callback(vm, this, fn) or_return
+	cb: Callback = ---
+	callback_init(vm, &cb, fn, UNDEFINED, 2) or_return
+	defer callback_end(vm, &cb)
 	for i := i64(0); ; i += 1 {
 		v, done := iter_step(vm, this, next) or_return
 		if done { return UNDEFINED, true }
-		if _, called := call(vm, fn, UNDEFINED, v, from_i64(i)); !called { return iterator_abort(vm, this) }
+		if _, called := callback_pair(vm, &cb, v, from_i64(i)); !called { return iterator_abort(vm, this) }
 	}
 }
 
@@ -618,11 +621,15 @@ iterator_reduce :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 		if done { return throw_type(vm, "Reduce of a done iterator with no initial value") }
 		i = 1
 	}
+	cb: Callback = ---
+	callback_init(vm, &cb, fn, UNDEFINED, 3) or_return
+	defer callback_end(vm, &cb)
 	for ; ; i += 1 {
 		v, done := iter_step(vm, this, next) or_return
 		if done { return acc, true }
 		called: bool
-		acc, called = call(vm, fn, UNDEFINED, acc, v, from_i64(i))
+		cb.frame[3] = from_i64(i)
+		acc, called = callback_pair(vm, &cb, acc, v)
 		if !called { return iterator_abort(vm, this) }
 	}
 }
@@ -630,11 +637,14 @@ iterator_reduce :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 @(private="file")
 search_step :: proc "contextless" (vm: ^VM, this, fn: Value, want: bool) -> (v: Value, found: bool, ok: bool) {
 	next := direct_with_callback(vm, this, fn) or_return
+	cb: Callback = ---
+	callback_init(vm, &cb, fn, UNDEFINED, 2) or_return
+	defer callback_end(vm, &cb)
 	for i := i64(0); ; i += 1 {
 		done: bool
 		v, done = iter_step(vm, this, next) or_return
 		if done { return UNDEFINED, false, true }
-		r, called := call(vm, fn, UNDEFINED, v, from_i64(i))
+		r, called := callback_pair(vm, &cb, v, from_i64(i))
 		if !called { iterator_close(vm, this, true); return EXC, false, false }
 		if to_bool(r) == want {
 			iterator_close(vm, this) or_return
