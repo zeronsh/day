@@ -32,7 +32,7 @@ vm_create :: proc() -> ^VM {
 
 compile_failed :: proc(vm: ^VM, name, text: string, e: Syntax_Error) {
 	switch {
-	case vm.heap.refused || vm.heap.exhausted && e.msg == TOO_DEEP: throw_stack_overflow(vm)
+	case vm.heap.refused || e.msg == TOO_DEEP: throw_stack_overflow(vm)
 	case e.is_reference: throw_reference(vm, "%s", e.msg)
 	case name == "": throw_syntax(vm, "%s", e.msg)
 	case: throw_syntax(vm, "%s (%s:%d)", e.msg, name, line_of(text, e.pos))

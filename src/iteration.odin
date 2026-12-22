@@ -519,9 +519,13 @@ enum_collect :: proc "contextless" (vm: ^VM, o: ^Object, list: ^Object, seen: ^O
 	for i in 0 ..< int(elem_hdr(keys).len) {
 		key := keys.bf[i]
 		k := to_key(vm, key) or_return
-		own := get_own(vm, o, k) or_return
-		if !own.found { continue }
-		if .Enumerable in own.attrs { enum_list_add(vm, list, key, seen) or_return }
+		listed := o.kind == .Proxy
+		if !listed {
+			own := get_own(vm, o, k) or_return
+			if !own.found { continue }
+			listed = .Enumerable in own.attrs
+		}
+		if listed { enum_list_add(vm, list, key, seen) or_return }
 		if !last { put(vm, seen, k, TRUE) }
 	}
 	return true

@@ -770,7 +770,7 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 		if g.strict { throw_error(g, .Type, "Assignment to constant variable.") }
 		return
 	case .Const, .Import:
-		if tdz { mark := g.next; load_binding(g, b, true, temp(g)); g.next = mark }
+		if tdz && b.kind != .Import { mark := g.next; load_binding(g, b, true, temp(g)); g.next = mark }
 		throw_error(g, .Type, "Assignment to constant variable.")
 		return
 	}
