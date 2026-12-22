@@ -151,14 +151,28 @@ export function pattern(r) {
     return [kids.map((k) => k[0]).join("|"), () => r.pick(kids)[1]()];
   };
 
-  const [source, sample] = alt(r.range(1, 4));
+  const edged = () => {
+    const [head, body, tail] = [seq(1), seq(2), seq(1)];
+    const word = sum(r.list(r.range(0, 5), () => r.pick(alphabet)));
+    const open = r.pick(["", "?:"]), first = r.chance(0.5);
+    const text = r.pick([
+      `(${open}^|${head[0]})${literal(word)}${body[0]}`, `${literal(word)}${body[0]}(${open}${tail[0]}|$)`,
+      `(${open}^|${head[0]})${literal(word)}(${open}${tail[0]}|$)`, `^${head[0]}|${body[0]}${literal(word)}$`,
+      `(${open}${head[0]}|^${literal(word)})${r.pick(["", "+", "*", "?"])}${body[0]}`,
+    ]);
+    return [text, () => (first ? "" : head[1]()) + word + body[1]() + tail[1]()];
+  };
+  const [source, sample] = r.chance(0.3) ? edged() : alt(r.range(1, 4));
   const noise = (n) => sum(r.list(r.range(0, n), () => r.pick(alphabet)));
   const mutate = (s) => {
     if (!s || r.chance(0.5)) return s;
     const i = r.int(s.length), c = s[i];
     return s.slice(0, i) + r.pick(["", c + c, r.pick(alphabet), c.toUpperCase(), c.toLowerCase()]) + s.slice(i + 1);
   };
-  const inputs = r.list(4, () => (noise(4) + mutate(sum(r.list(r.range(1, 2), sample))) + noise(3)).slice(0, 24));
+  const inputs = r.list(4, () => {
+    const [before, after, limit] = r.pick([[4, 3, 24], [4, 3, 24], [4, 3, 24], [40, 40, 90]]);
+    return (noise(before) + mutate(sum(r.list(r.range(1, 2), sample))) + noise(after)).slice(0, limit);
+  });
   return { source, flags, inputs, at: r.pick([0, 0, 0, 1, 2, 5]) };
 }
 
@@ -176,6 +190,11 @@ function C(p, f, at, list) {
     t += " " + re.test(s) + " " + re.lastIndex + " " + s.search(re);
     re.lastIndex = at;
     t += " " + U(s.replace(re, "[$&$1$<n>|$2]")) + " " + re.lastIndex + " " + U(s.replace(re, G)) + " " + U(s.split(re)) + " " + U(s.split(re, 2)) + " " + U(s.match(re));
+    re.lastIndex = at;
+    if (re.exec(s)) t += " yes" + re.lastIndex;
+    if (re.exec(s) === null) t += " no" + re.lastIndex;
+    re.lastIndex = at;
+    t += !s.match(re) + " " + re.lastIndex + U(s.replace(re, "-"));
     if (re.global) { re.lastIndex = at; t += " " + Array.from(s.matchAll(re), X).join(";"); }
     print(t);
   }

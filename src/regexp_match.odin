@@ -994,6 +994,12 @@ re_op_line_end :: proc "contextless" ($T: typeid, $MULTILINE: bool) -> Re_Op {
 	}
 }
 
+re_op_first_start :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+	if p != start { return #must_tail op_at(pc)(pc[1:], p, end, start, bt, regs, limit) }
+	regs[0] = to_word(p)
+	return #must_tail op_at(pc[4:])(pc[5:], p, end, start, push(bt, p, pc[3:]), regs, limit)
+}
+
 re_op_scan :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $NEXT, $POINTS: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		s := ([^]T)(p)
@@ -1011,7 +1017,11 @@ re_op_scan :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $NEXT, $POINTS: 
 		for {
 			if uintptr(end) - uintptr(s) < uintptr(ops[1]) { return nil }
 			s = find_start(T, K, ops[0], s, ([^]T)(end), ([^]T)(start))
-			if s == nil || uintptr(end) - uintptr(s) < uintptr(ops[1]) { return nil }
+			if s == nil {
+				if ops[1] != 0 { return nil }
+				s = ([^]T)(end)
+			}
+			if uintptr(end) - uintptr(s) < uintptr(ops[1]) { return nil }
 			when POINTS {
 				if splits_pair(s, ([^]T)(end), ([^]T)(start)) {
 					s = s[1:]

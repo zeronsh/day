@@ -569,7 +569,7 @@ scale_length :: proc(a, n: i32) -> i32 { return a == 0 || n == 0 ? 0 : i32(min(i
 @(private="file")
 analyze :: proc(b: ^Builder, n: ^Ir) {
 	for k in n.kids { analyze(b, k) }
-	n.size = 4
+	n.first, n.min_len, n.max_len, n.size = {}, 0, 0, 4
 	switch n.kind {
 	case .Empty:
 		n.first.through = FULL_BITS
@@ -1660,13 +1660,45 @@ only_at_start :: proc(n: ^Ir, multiline: bool) -> bool {
 }
 
 @(private="file")
+past_start :: proc(n: ^Ir) -> ^Ir {
+	#partial switch n.kind {
+	case .Line_Start: return n.multiline ? n : new_ir(.Never)
+	case .Seq, .Alt, .Group, .Repeat:
+	case: return n
+	}
+	kept := make_list(^Ir, len(n.kids))
+	count, changed := 0, false
+	for k in n.kids {
+		kid := past_start(k)
+		changed |= kid != k
+		if kid.kind != .Never { kept[count] = kid; count += 1; continue }
+		if n.kind != .Alt { return n.kind == .Repeat && n.min == 0 ? new_ir(.Empty) : kid }
+	}
+	if !changed { return n }
+	if count == 0 { return new_ir(.Never) }
+	copy := new_ir(n.kind)
+	copy^ = n^
+	copy.kids = kept[:count]
+	return copy
+}
+
+@(private="file")
 emit_scan :: proc(b: ^Builder, root: ^Ir) {
 	if only_at_start(root, false) { return }
+	root := root
+	if !b.quick {
+		if later := past_start(root); later != root {
+			if later.kind == .Never { return }
+			analyze(b, later)
+			root = later
+			word(b, op(re_op_first_start))
+		}
+	}
 	min_bytes := u64(min(i64(root.min_len) * i64(unit_size(b)), i64(max(i32))))
 	h := Heads{exact = true}
 	if !b.quick { heads(b, root, &h) }
 	first := root.first.bits | root.first.through
-	if h.count == 0 && first[4] & END_BIT == 0 {
+	if h.count == 0 {
 		h.count = 1
 		h.sets[0] = first
 	}
