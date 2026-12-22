@@ -12,8 +12,8 @@ forwarded_list :: #force_inline proc "contextless" (vm: ^VM, v: Value, m: u64) -
 	if v == UNDEFINED || v == NULL { return {}, true }
 	if u64(v) & m != 0 { return }
 	o := as_object(v)
+	if o.kind < .Object || .Slow_Elements in o.flags { return }
 	n := elem_hdr(o).len
-	if .Slow_Elements in o.flags { return }
 	#partial switch o.kind {
 	case .Array:
 	case .Arguments:

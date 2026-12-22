@@ -97,5 +97,13 @@ function throws(type, fn, label) {
 	same([Reflect.has({ a: 1 }, "a"), Reflect.set(Object.freeze({ a: 1 }), "a", 2), Reflect.get({ get a() { return this.b; } }, "a", { b: 3 })], [true, false, 3], "Reflect");
 	throws(TypeError, () => Reflect.apply(1), "Reflect.apply");
 }
+{
+	const registered = Symbol.for("registered");
+	same(Object.getOwnPropertySymbols({ [registered]: 1 }).length, 1, "registered symbols are listed");
+	for (const bad of [true, NaN, "1,2", Symbol(), 1n]) throws(TypeError, () => (function () {}).apply(null, bad), "apply with a primitive list");
+	const handle = Proxy.revocable(function () {}, { get() { handle.revoke(); } });
+	throws(TypeError, () => new handle.proxy(), "construct through a proxy revoked by its own trap");
+	same(String(Object.getOwnPropertyDescriptor(Map.prototype, "size").get), "function get size() { [native code] }", "getter source");
+}
 if (failures) throw new Error(failures + " failures");
 console.log("ok");

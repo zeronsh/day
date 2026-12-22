@@ -156,6 +156,23 @@ function_proto_bind :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 	return from_cell(bound), true
 }
 
+@(private="file")
+is_property_name :: proc "contextless" (vm: ^VM, name: ^String) -> bool {
+	view := str_view(vm, name)
+	if view.l1 == nil || view.len == 0 { return false }
+	text := string(view.l1[:view.len])
+	if len(text) > 4 && (text[:4] == "get " || text[:4] == "set ") { text = text[4:] }
+	if text[0] == '[' { return text[len(text) - 1] == ']' }
+	if text[0] >= '0' && text[0] <= '9' { return false }
+	for i in 0 ..< len(text) {
+		switch text[i] {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '$':
+		case: return false
+		}
+	}
+	return true
+}
+
 function_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_callable(this) { return throw_type(vm, "Function.prototype.toString requires that 'this' be a Function") }
 	o := as_object(this)
@@ -168,7 +185,7 @@ function_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]V
 	sb: Str_Builder
 	sb_init(vm, &sb)
 	sb_ascii(&sb, "function ")
-	if o.kind == .Native_Function { sb_str(&sb, (^Native_Function)(o).name) }
+	if o.kind == .Native_Function && is_property_name(vm, (^Native_Function)(o).name) { sb_str(&sb, (^Native_Function)(o).name) }
 	sb_ascii(&sb, "() { [native code] }")
 	s := sb_finish(&sb) or_return
 	return from_cell(s), true
@@ -218,6 +235,7 @@ function_proto_has_instance :: proc "contextless" (vm: ^VM, this: Value, args: [
 }
 
 throw_restricted :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	if is_kind(this, .Function) && (^Function)(as_object(this)).code.cflags & {.Strict, .Arrow, .Method, .Generator, .Async, .Class_Ctor} == {} { return UNDEFINED, true }
 	return throw_type(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
 }
 

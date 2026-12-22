@@ -35,6 +35,11 @@ function holes(a) { const out = []; for (let i = 0; i < a.length; i++) out.push(
 	same([NaN].includes(NaN), true, "includes NaN");
 	same([NaN].indexOf(NaN), -1, "indexOf NaN");
 	same([1.5 + 1.5, 4].indexOf(3), 0, "indexOf int stored as double");
+	Array.prototype[0] = "first";
+	try { same([[, 1].indexOf("first"), [,].some(x => x === "first")], [0, true], "first index on the prototype"); } finally { delete Array.prototype[0]; }
+	const powers = [];
+	for (let k = 2, i = 0; i < 31; i++, k *= 2) powers[k] = i;
+	same([powers.length, powers[1 << 20], Object.keys(powers).length], [2 ** 31 + 1, 19, 31], "powers of two stay sparse");
 	same([0.5, -0, 7].indexOf(0), 1, "indexOf negative zero");
 	const big = Array.from({ length: 100 }, (_, i) => i * 3);
 	same([big.indexOf(99), big.indexOf(297), big.indexOf(298), big.lastIndexOf(0), big.includes(150)], [33, 99, -1, 0, true], "indexOf over blocks");
