@@ -718,7 +718,7 @@ import "core:strings"
 	return paren, true
 }
 
-@(private) p_arrow :: proc(p: ^Parser, pos: Pos, items: []Expr, is_async: bool, scopes: int, uses: bit_set[Use; u8], no_in: bool) -> (out: Expr, ok: bool) {
+@(private) p_arrow :: proc(p: ^Parser, pos: Pos, items: []Expr, is_async: bool, scopes: int, uses: bit_set[Fn_Use; u8], no_in: bool) -> (out: Expr, ok: bool) {
 	outer := p.fn
 	if outer.yield_pos > pos { return nil, p_fail(p, outer.yield_pos - 1, "Yield expression not allowed in formal parameter") }
 	if (is_async || outer.is_async) && outer.await_pos > pos { return nil, p_fail(p, outer.await_pos - 1, "Illegal await-expression in formal parameters of async function") }
