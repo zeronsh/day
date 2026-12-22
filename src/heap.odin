@@ -125,9 +125,9 @@ Heap :: struct {
 }
 Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
 
-NURSERY_MIN :: 4 << 20
+NURSERY_MIN :: 1 << 20
 NURSERY_MAX :: 64 << 20
-MAJOR_MIN :: 24 << 20
+MAJOR_MIN :: 4 << 20
 
 Vec :: struct($T: typeid) { p: [^]T, n, cap: int }
 
@@ -429,6 +429,54 @@ take_blocks :: proc "contextless" (vm: ^VM, n: u32) -> u32 {
 	return start
 }
 
+large_extend :: proc "contextless" (vm: ^VM, c: ^Cell, size: int) -> bool {
+	h := &vm.heap
+	start := u32((uintptr(c) - h.base) >> BLOCK_SHIFT)
+	head := &h.blocks[start]
+	if head.state != .Large || u64(size) > u64(h.max_blocks) << BLOCK_SHIFT { return false }
+	n := u32((size + BLOCK_SIZE - 1) >> BLOCK_SHIFT)
+	at := start + head.link
+	if extra := n - head.link; n > head.link && !take_blocks_at(h, at, extra) { return false }
+	old := int(head.bytes)
+	asan_unpoison(uintptr(c) + uintptr(old), size - old)
+	intrinsics.mem_zero(rawptr(uintptr(c) + uintptr(old)), min(size, int(head.link) << BLOCK_SHIFT) - old)
+	for i in at ..< start + n {
+		info := &h.blocks[i]
+		if !info.clean { intrinsics.mem_zero(rawptr(h.base + uintptr(i) << BLOCK_SHIFT), min(size - int(i - start) << BLOCK_SHIFT, BLOCK_SIZE)) }
+		info.state = .Large_Tail
+		info.clean = false
+		info.link = start
+	}
+	head.link = max(n, head.link)
+	head.bytes = u64(size)
+	h.young += size - old
+	return true
+}
+
+@(private = "file")
+take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
+	if at == h.n_blocks {
+		if at + n > h.mapped && !heap_grow(h, at + n) { return false }
+		h.n_blocks += n
+		for i in at ..< at + n { h.blocks[i].clean = true }
+		return true
+	}
+	if h.blocks[at].state != .Free { return false }
+	for i in 0 ..< h.spans.n {
+		s := &h.spans.p[i]
+		if s.start != at { continue }
+		if s.n < n { return false }
+		s.start += n
+		s.n -= n
+		if s.n == 0 {
+			for j in i ..< h.spans.n - 1 { h.spans.p[j] = h.spans.p[j + 1] }
+			h.spans.n -= 1
+		}
+		return true
+	}
+	return false
+}
+
 @(private = "file")
 alloc_large :: proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 	h := &vm.heap
@@ -564,7 +612,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	total := h.live + h.external
 	h.young = 0
 	h.young_limit = clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
-	if full { h.major_at = max(total * 2, MAJOR_MIN) }
+	if full { h.major_at = total * 2 + MAJOR_MIN }
 }
 
 when GC_STRESS > 0 {
@@ -845,8 +893,7 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 		o := (^Object)(c)
 		object_trace(vm, o)
 		slots := obj_inline(o)
-		used := o.shape != 0 ? int(obj_shape(vm, o).slots) : 0
-		for i in 0 ..< min(int(o.aux), used) { mark_value(h, slots[i]) }
+		for i in 0 ..< int(o.aux) { mark_value(h, slots[i]) }
 	case .Array: object_trace(vm, (^Object)(c))
 	case .Function:
 		f := (^Function)(c)

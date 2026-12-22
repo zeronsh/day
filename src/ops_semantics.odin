@@ -577,7 +577,10 @@ create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 			box := (^Box)(alloc(vm, size_of(Box), .Box))
 			box.value = r[1 + j]
 			r[1 + j] = from_cell(box)
-			if j < mapped { arguments_boxes(o)[j] = box }
+			if j < mapped {
+				arguments_boxes(o)[j] = box
+				barrier_cell(vm, o)
+			}
 		}
 		if mapped > 0 { o.flags += {.Exotic, .Slow_Elements} }
 	}

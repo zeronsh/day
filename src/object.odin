@@ -159,9 +159,18 @@ storage_alloc :: proc "contextless" (vm: ^VM, ool, elems: int) -> (bf: [^]Value,
 	return ([^]Value)(uintptr(c) + uintptr(16 + 8 * ool)), u32((size - 16 - 8 * ool) / 8)
 }
 
+LARGE_ELEMS :: 4096
+
 storage_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, ool, elems: int) {
-	bf, cap := storage_alloc(vm, ool, elems)
 	old := elem_hdr(o)^
+	if elems > LARGE_ELEMS && old.cap & SPARSE_CAP == 0 && old.cap > LARGE_ELEMS && ool == obj_ool_cap(vm, o) && elems_trimmed(o, obj_shape(vm, o)) == 0 {
+		size := alloc_usable(16 + 8 * ool + 8 * elems)
+		if large_extend(vm, (^Cell)(uintptr(o.bf) - uintptr(16 + 8 * ool)), size) {
+			elem_hdr(o).cap = u32((size - 16 - 8 * ool) / 8)
+			return
+		}
+	}
+	bf, cap := storage_alloc(vm, ool, elems)
 	old_ool := min(obj_ool_cap(vm, o), ool)
 	if old_ool > 0 { intrinsics.mem_copy_non_overlapping(&bf[-1 - old_ool], &o.bf[-1 - old_ool], old_ool * 8) }
 	if old.cap & SPARSE_CAP != 0 {
