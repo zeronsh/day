@@ -495,7 +495,7 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 		private_add(vm, o, key, v, {.Writable})
 		grown, at, needs_storage := shape_add(vm, Shape_Id(old), key, {.Writable})
 		if grown != 0 && u32(grown) == o.shape && !needs_storage {
-			mega_put(vm, vm.interp.sets, old, key, i64(u64(grown) << 32 | u64(u32(i32(slot_offset(o, at))))), PRIVATE_ADD_EPOCH)
+			mega_put_private(vm, vm.interp.sets, old, key, i64(u64(grown) << 32 | u64(u32(i32(slot_offset(o, at))))), PRIVATE_ADD_EPOCH)
 		}
 	case .Method: private_add(vm, o, key, v, {})
 	case .Getter, .Setter:
@@ -515,7 +515,7 @@ private_learn :: proc "contextless" (vm: ^VM, table: [^]Mega_Entry, o: ^Object, 
 		pc[1] = Ins(u64(key))
 		return
 	}
-	mega_put(vm, table, o.shape, key, i64(offset) * 8, OWN_EPOCH)
+	mega_put_private(vm, table, o.shape, key, i64(offset) * 8, OWN_EPOCH)
 }
 
 @(private = "file")

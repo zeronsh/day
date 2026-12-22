@@ -92,17 +92,20 @@ when ODIN_ARCH == .arm64 && intrinsics.has_target_feature("crc") {
 		@(link_name = "llvm.aarch64.crc32cx") crc32c :: proc(crc: u32, v: u64) -> u32 ---
 	}
 	identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 { return u64(crc32c(0, u64(key))) * HASH_MULTIPLIER }
+	word_hash :: #force_inline proc "contextless" (v: u64) -> u64 { return u64(crc32c(0, v)) }
 } else when ODIN_ARCH == .amd64 && intrinsics.has_target_feature("sse4.2") {
 	@(private = "file", default_calling_convention = "none")
 	foreign _ {
 		@(link_name = "llvm.x86.sse42.crc32.64.64") crc32c :: proc(crc: u64, v: u64) -> u64 ---
 	}
 	identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 { return crc32c(0, u64(key)) * HASH_MULTIPLIER }
+	word_hash :: #force_inline proc "contextless" (v: u64) -> u64 { return crc32c(0, v) }
 } else {
 	identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 {
 		h := (u64(key) ~ u64(key) >> 32) * HASH_MULTIPLIER
 		return (h ~ h >> 29) * 0xd6e8_feb8_6659_fd93
 	}
+	word_hash :: #force_inline proc "contextless" (v: u64) -> u64 { return u64((u32(v) ~ u32(v >> 32)) * 0x9E37_79B1) }
 }
 
 @(private = "file") content_hash :: #force_inline proc "contextless" (vm: ^VM, key: Value) -> u64 {

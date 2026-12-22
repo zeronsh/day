@@ -68,7 +68,18 @@ cache_store :: #force_inline proc "contextless" (vm: ^VM, to: ^$T, entry: T) {
 
 mega_put :: proc "contextless" (vm: ^VM, table: [^]Mega_Entry, shape: u32, key: Key, where_: i64, epoch: u32) {
 	tag := mega_tag(shape, key)
+	cache_store(vm, mega_place(table, tag), Mega_Entry{tag = tag, where_ = where_, epoch = epoch})
+}
+
+mega_put_private :: proc "contextless" (vm: ^VM, table: [^]Mega_Entry, shape: u32, key: Key, where_: i64, epoch: u32) {
+	tag := mega_tag(shape, key)
 	cache_store(vm, mega_entry(table, tag), Mega_Entry{tag = tag, where_ = where_, epoch = epoch})
+}
+
+@(private = "file")
+mega_place :: #force_inline proc "contextless" (table: [^]Mega_Entry, tag: u64) -> ^Mega_Entry {
+	e := mega_entry(table, tag)
+	return e.tag == 0 || tag <= e.tag ? e : mega_neighbor(table, tag)
 }
 
 @(private = "file")
@@ -121,7 +132,7 @@ accessor_word :: proc "contextless" (o: ^Object, loc: Location) -> Ins {
 @(private = "file")
 mega_put_getter :: proc "contextless" (vm: ^VM, shape: u32, key: Key, word: Ins) {
 	tag := mega_tag(shape, key)
-	cache_store(vm, mega_entry(vm.interp.gets, tag), Mega_Entry{tag = tag, where_ = i64(word), getter = cache_epoch(vm)})
+	cache_store(vm, mega_place(vm.interp.gets, tag), Mega_Entry{tag = tag, where_ = i64(word), getter = cache_epoch(vm)})
 }
 
 @(private = "file")

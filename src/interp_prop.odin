@@ -2,7 +2,8 @@ package day
 
 import "base:intrinsics"
 
-MEGA_ENTRIES :: 1024
+MEGA_BITS :: 10
+MEGA_ENTRIES :: 1 << MEGA_BITS
 OWN_EPOCH :: max(u32)
 PRIVATE_ADD_EPOCH :: OWN_EPOCH - 1
 EPOCH_SPENT :: PRIVATE_ADD_EPOCH - 1
@@ -31,8 +32,19 @@ at_offset :: #force_inline proc "contextless" (o: ^Object, offset: int) -> ^Valu
 }
 
 mega_tag :: #force_inline proc "contextless" (shape: u32, key: Key) -> u64 { return u64(shape) << 32 | u64(u32(u64(key) >> 4)) }
+mega_index :: #force_inline proc "contextless" (tag: u64) -> uint { return uint(word_hash(tag) >> (32 - MEGA_BITS)) }
 mega_entry :: #force_inline proc "contextless" (table: [^]Mega_Entry, tag: u64) -> ^Mega_Entry {
-	return &table[(u32(tag) ~ u32(tag >> 34)) & (MEGA_ENTRIES - 1)]
+	return &table[mega_index(tag)]
+}
+mega_neighbor :: #force_inline proc "contextless" (table: [^]Mega_Entry, tag: u64) -> ^Mega_Entry {
+	return &table[mega_index(tag) ~ 1]
+}
+mega_recall :: #force_inline proc "contextless" (table: [^]Mega_Entry, tag: u64) -> bool {
+	from := mega_neighbor(table, tag)
+	if from.tag != tag { return false }
+	e := mega_entry(table, tag)
+	from^, e^ = e^, from^
+	return true
 }
 
 op_get_prop_inline :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -107,6 +119,7 @@ receiver_id :: #force_inline proc "contextless" (v: Value) -> u32 {
 mega_find :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> ^Value {
 	tag := mega_tag(receiver_id(v), key)
 	e := mega_entry(vm.interp.gets, tag)
+	if e.tag != tag { e = mega_neighbor(vm.interp.gets, tag) }
 	if e.tag != tag { return nil }
 	if e.epoch == OWN_EPOCH { return at_offset(as_object(v), int(e.where_)) }
 	return e.epoch == vm.proto_epoch ? (^Value)(uintptr(e.where_)) : nil
@@ -116,6 +129,7 @@ mega_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> bo
 	h := header(o)
 	tag := mega_tag(header_shape(h), key)
 	e := mega_entry(vm.interp.sets, tag)
+	if e.tag != tag { e = mega_neighbor(vm.interp.sets, tag) }
 	if e.tag != tag { return false }
 	if e.epoch == OWN_EPOCH {
 		at_offset(o, int(e.where_))^ = v
@@ -149,7 +163,11 @@ op_get_prop_mega_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]I
 	id := receiver_id(v)
 	tag := mega_tag(id, key)
 	e := mega_entry(vm.interp.gets, tag)
-	if e.tag == tag {
+	if e.tag == tag || mega_recall(vm.interp.gets, tag) {
+		if e.epoch == OWN_EPOCH {
+			r[ins_a(i)] = at_offset(as_object(v), int(e.where_))^
+			return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+		}
 		if e.epoch == vm.proto_epoch {
 			r[ins_a(i)] = (^Value)(uintptr(e.where_))^
 			return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
@@ -241,7 +259,7 @@ op_set_prop_poly :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	h := header(as_cell(v))
 	tag := mega_tag(header_shape(h), Key(k[ins_c(i)]))
 	e := mega_entry(vm.interp.sets, tag)
-	if intrinsics.expect(e.tag != tag, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(e.tag != tag, false) { return #must_tail op_set_prop_poly_miss(i, pc, r, d, vm, k, t, m, acc) }
 	if e.epoch != OWN_EPOCH {
 		if intrinsics.expect(e.epoch != vm.proto_epoch || h & HEADER_WATCHED != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 		at_offset(as_object(v), int(i32(e.where_)))^ = r[ins_b(i)]
@@ -251,6 +269,11 @@ op_set_prop_poly :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	at_offset(as_object(v), int(e.where_))^ = r[ins_b(i)]
 	if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc[2:], r, d, vm, k, t, m, acc) }
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+}
+
+op_set_prop_poly_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	if mega_recall(vm.interp.sets, mega_tag(as_cell(r[ins_a(i)]).shape, Key(k[ins_c(i)]))) { return #must_tail op_set_prop_poly(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc)
 }
 
 op_set_prop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -353,6 +376,13 @@ op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 			}
 			tag := mega_tag(o.shape, Key(x))
 			e := mega_entry(vm.interp.gets, tag)
+			if e.tag != tag {
+				e = mega_neighbor(vm.interp.gets, tag)
+				if e.tag == tag && e.epoch == OWN_EPOCH {
+					r[ins_a(i)] = at_offset(o, int(e.where_))^
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+				}
+			}
 			if e.tag == tag { if fn := mega_getter(vm, v, e, r); fn != nil { return #must_tail op_enter_getter(i, pc, r, d, vm, ([^]Value)(fn), t, m, acc) } }
 		}
 	}
