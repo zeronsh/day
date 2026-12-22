@@ -43,14 +43,16 @@ CHUNK_GRANULES :: 1024
 FRESH_SHIFT :: 4
 
 @(private = "file", rodata)
-class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 170, 256, 512, 682, 1024, 4}
-N_CLASSES :: 29
+class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 170, 256, 512, 682, 1024, 4, 1, 2, 3, 4, 5, 6, 7, 8}
+N_CLASSES :: 37
 CLASS_SHAPE :: 28
+CLASS_LEAF :: 29
 
 @(private = "file", rodata)
-class_lenders := [N_CLASSES]u8{0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 0, 24, 24, 24, 24, 0, 0, 0, 0, 4}
+class_lenders := [N_CLASSES]u8{0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 0, 24, 24, 24, 24, 0, 0, 0, 0, 4, 1, 2, 3, 4, 5, 6, 7, 8}
 @(private = "file", rodata)
-class_loans := [N_CLASSES]u8{0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 0, 2, 2, 2, 2, 0, 0, 0, 0, 192}
+class_loans := [N_CLASSES]u8{0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 0, 2, 2, 2, 2, 0, 0, 0, 0, 192, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS}
+LEAF_LOANS :: 128
 SHAPES_LENT :: 1
 ZEROED_PAST :: 2
 LEND_UNTIL :: 16
@@ -211,7 +213,7 @@ CARD_BYTES :: 1 << CARD_SHIFT
 FINAL_TRIES :: 8
 LATE_MIN :: 4 << 20
 TOUCH_FROM :: 32
-MARK_RING :: 16
+MARK_RING :: 32
 
 Vec :: struct($T: typeid) { p: [^]T, n, cap: int }
 
@@ -805,6 +807,16 @@ heap_set_limit :: proc "contextless" (vm: ^VM, bytes: int) {
 	h.young_limit = min(h.young_limit, h.limit)
 }
 
+alloc_leaf :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind, filled := true) -> ^Cell {
+	if size > SMALL_DIRECT_MAX { return alloc_data(vm, size, kind, filled) }
+	units := (size + 15) >> GRANULE_SHIFT
+	class := CLASS_LEAF - 1 + units
+	c, ok := run_alloc(vm, class, units << GRANULE_SHIFT)
+	if intrinsics.expect(!ok, false) { c = alloc_refill(vm, class) }
+	(^u64)(c)^ = u64(kind) << 32
+	return c
+}
+
 alloc_data :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind, filled := true) -> ^Cell {
 	c := size > SMALL_MAX ? alloc_large(vm, size, false, filled) : alloc_uninit(vm, size)
 	(^u64)(c)^ = u64(kind) << 32
@@ -1005,6 +1017,7 @@ large_extend :: proc "contextless" (vm: ^VM, c: ^Cell, size: int) -> bool {
 		info := &h.blocks[i]
 		if !info.clean { intrinsics.mem_zero(rawptr(h.base + uintptr(i) << BLOCK_SHIFT), min(size - int(i - start) << BLOCK_SHIFT, BLOCK_SIZE)) }
 		info.state = .Large_Tail
+		info.class = 0
 		info.clean = false
 		info.link = start
 		info.dirty = 0
@@ -1063,6 +1076,7 @@ alloc_large :: proc "contextless" (vm: ^VM, size: int, zeroed := true, filled :=
 		if !info.clean && zeroed { intrinsics.mem_zero(rawptr(h.base + uintptr(i) << BLOCK_SHIFT), min(left, BLOCK_SIZE)) }
 		left -= BLOCK_SIZE
 		info.state = .Large_Tail
+		info.class = 0
 		info.clean = false
 		info.link = start
 		info.dirty = 0
@@ -1435,6 +1449,7 @@ when GC_STRESS > 0 {
 	verify_cell :: proc "contextless" (vm: ^VM, granule: u32) {
 		h := &vm.heap
 		c := (^Cell)(h.base + uintptr(granule) << GRANULE_SHIFT)
+		if h.blocks[granule / BLOCK_GRANULES].class >= CLASS_LEAF { return }
 		if h.marks[granule >> 6] >> (granule & 63) & 1 == 0 || c.gc & (GC_LISTED | GC_PENDING) != 0 || c.gc & GC_FLEETING != 0 && fleeting_find(h, c) >= 0 { return }
 		#partial switch c.kind {
 		case .Aux, .Sparse, .Bytes, .Prop_Table: return
@@ -1955,53 +1970,133 @@ marked_each :: #force_no_inline proc "contextless" (vm: ^VM, visit: proc "contex
 	}
 }
 
+Marker :: struct { base: uintptr, marks: [^]u64, blocks: [^]Heap_Block, stack: [^]^Cell, n, cap: int }
+
+@(private = "file")
+marker_load :: #force_inline proc "contextless" (m: ^Marker, h: ^Heap) { m^ = {h.base, h.marks, h.blocks, h.mark_stack.p, h.mark_stack.n, h.mark_stack.cap} }
+
+@(private = "file")
+marker_mark :: #force_inline proc "contextless" (m: ^Marker, off: uintptr) { m.marks[off >> (GRANULE_SHIFT + 6)] |= 1 << (off >> GRANULE_SHIFT & 63) }
+
+@(private = "file")
+marker_push :: #force_inline proc "contextless" (m: ^Marker, off: uintptr) {
+	w := &m.marks[off >> (GRANULE_SHIFT + 6)]
+	old := w^
+	at := off >> GRANULE_SHIFT & 63
+	w^ = old | 1 << at
+	m.stack[m.n] = (^Cell)(m.base + off)
+	m.n += int(old >> at & 1 ~ 1) & int(m.blocks[off >> BLOCK_SHIFT].class < CLASS_LEAF)
+}
+
+@(private = "file")
+marker_value :: #force_inline proc "contextless" (m: ^Marker, v: Value) { if off := uintptr(v) - m.base; off < RESERVE_BYTES { marker_push(m, off) } }
+
+@(private = "file")
+marker_values :: #force_inline proc "contextless" (m: ^Marker, vals: [^]Value, n: int) {
+	V :: #simd[MARK_LANES]u64
+	i := 0
+	for ; i + MARK_LANES <= n; i += MARK_LANES {
+		found := intrinsics.simd_lanes_lt(intrinsics.unaligned_load((^V)(&vals[i])) - V(u64(m.base)), V(u64(RESERVE_BYTES)))
+		if intrinsics.simd_reduce_or(found) == 0 { continue }
+		for x in vals[i:i + MARK_LANES] { marker_value(m, x) }
+	}
+	for ; i < n; i += 1 { marker_value(m, vals[i]) }
+}
+
+MARK_ROOM :: 256 + 8
+
 @(private = "file")
 drain_some :: proc "contextless" (vm: ^VM) -> bool {
 	h := &vm.heap
 	ring: [MARK_RING]^Cell
-	i := 0
+	i := uint(0)
 	idle := 0
-	for idle < MARK_RING || h.mark_stack.n > 0 {
-		if h.work <= 0 {
-			for c in ring { if c != nil { mark_push(h, c) } }
-			return false
-		}
+	work := h.work
+	last := u32(0)
+	m: Marker = ---
+	marker_load(&m, h)
+	for {
 		c: ^Cell
-		if h.mark_stack.n > 0 {
-			h.mark_stack.n -= 1
-			c = h.mark_stack.p[h.mark_stack.n]
+		if m.n > 0 {
+			if work <= 0 {
+				h.mark_stack.n, h.work = m.n, work
+				for c in ring { if c != nil { mark_push(h, c) } }
+				return false
+			}
+			m.n -= 1
+			c = m.stack[m.n]
 			idle = 0
 			if uintptr(c) & SCAN_OF != 0 {
+				h.mark_stack.n, h.work = m.n, work
 				scan_resume(vm, c)
+				marker_load(&m, h)
+				work = h.work
 				continue
 			}
 			intrinsics.prefetch_read_data(c, 3)
 			intrinsics.prefetch_read_data(rawptr(uintptr(c) + 48), 3)
-			h.work -= 1
-		} else { idle += 1 }
-		old := ring[i]
-		ring[i] = c
+			work -= 1
+		} else {
+			idle += 1
+			if idle > MARK_RING { break }
+		}
+		c, ring[i] = ring[i], c
 		i = (i + 1) & (MARK_RING - 1)
-		if old != nil { trace_common(vm, old) }
+		if c == nil { continue }
+		head := (^u64)(c)^
+		if head & (u64(GC_BLACK) << 48) == 0 { c.gc |= GC_BLACK }
+		if m.n + MARK_ROOM <= m.cap {
+			o := (^Object)(c)
+			kind := Kind(u8(head >> 32))
+			id := u32(head)
+			#partial switch kind {
+			case .Object:
+				if o.bf != empty_elements() { break }
+				if id != last && id != 0 {
+					last = id
+					marker_push(&m, uintptr(id) << GRANULE_SHIFT)
+				}
+				slots := obj_inline(o)
+				for j in 0 ..< int(head >> 56) { marker_value(&m, slots[j]) }
+				continue
+			case .Array:
+				if id == 0 { break }
+				if id != last {
+					last = id
+					marker_push(&m, uintptr(id) << GRANULE_SHIFT)
+				}
+				if o.bf == empty_elements() { continue }
+				hdr := elem_hdr(o)^
+				if hdr.cap & SPARSE_CAP != 0 || hdr.len > MARK_LONG || shape_ptr(vm, Shape_Id(id)).slots != 0 { break }
+				if !bf_is_own(o) { marker_mark(&m, uintptr(o.bf) - uintptr(16 + 8 * (is_int(o.bf[-2]) ? int(as_int(o.bf[-2])) : 0)) - m.base) }
+				marker_values(&m, o.bf, int(hdr.len))
+				continue
+			case .Function:
+				f := (^Function)(c)
+				if f.bf != empty_elements() || f.code == nil || f.code.n_upvals > MARK_LONG { break }
+				if id != last && id != 0 {
+					last = id
+					marker_push(&m, uintptr(id) << GRANULE_SHIFT)
+				}
+				if f.home != nil { marker_push(&m, uintptr(f.home) - m.base) }
+				marker_push(&m, uintptr(f.code) - m.base)
+				up := fn_upvals(f)
+				for j in 0 ..< int(f.code.n_upvals) { marker_value(&m, up[j]) }
+				continue
+			case .Box:
+				marker_value(&m, (^Box)(c).value)
+				continue
+			case .String:
+				if u8(head >> 40) & (STR_ROPE | STR_SLICE) == 0 { continue }
+			}
+		}
+		h.mark_stack.n, h.work = m.n, work
+		trace(vm, c)
+		marker_load(&m, h)
+		work = h.work
 	}
+	h.mark_stack.n, h.work = 0, work
 	return true
-}
-
-@(private = "file")
-trace_common :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) {
-	h := &vm.heap
-	#partial switch c.kind {
-	case .Object:
-		c.gc |= GC_BLACK
-		o := (^Object)(c)
-		object_trace(vm, o)
-		slots := obj_inline(o)
-		for i in 0 ..< int(o.aux) { mark_value(h, slots[i]) }
-	case .Array:
-		c.gc |= GC_BLACK
-		object_trace(vm, (^Object)(c))
-	case: trace(vm, c)
-	}
 }
 
 trace :: proc "contextless" (vm: ^VM, c: ^Cell) {

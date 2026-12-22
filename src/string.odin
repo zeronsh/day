@@ -270,7 +270,7 @@ view_last_index_of :: proc "contextless" (h, p: Str_View, from: int) -> int {
 }
 
 str_new_latin1 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := true) -> (^String, [^]u8) {
-	s := (^String)(alloc_data(vm, size_of(String) + n, .String, filled))
+	s := (^String)(alloc_leaf(vm, size_of(String) + n, .String, filled))
 	str_set_flags(s, STR_LATIN1)
 	s.len = u32(n)
 	s.idx = NO_INDEX
@@ -278,7 +278,7 @@ str_new_latin1 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := t
 }
 
 str_new_utf16 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := true) -> (^String, [^]u16) {
-	s := (^String)(alloc_data(vm, size_of(String) + n * 2, .String, filled))
+	s := (^String)(alloc_leaf(vm, size_of(String) + n * 2, .String, filled))
 	s.len = u32(n)
 	s.idx = NO_INDEX
 	return s, str_units(s)
