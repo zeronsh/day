@@ -9,14 +9,14 @@ Expr :: union {
 	^E_Unary, ^E_Update, ^E_Binary, ^E_Logical, ^E_Assign, ^E_Cond, ^E_Call, ^E_New, ^E_Member, ^E_Index, ^E_Priv,
 	^E_PrivIn, ^E_Chain, ^E_Seq, ^E_Spread, ^E_Yield, ^E_Await, ^E_Meta, ^E_Import, ^E_Super, ^E_Paren,
 }
-E_Ident    :: struct { using node: Node, name: string }
+E_Ident    :: struct { using node: Node, name: string, ref: ^Ref }
 E_Num      :: struct { using node: Node, value: f64 }
 E_Str      :: struct { using node: Node, value: string, escaped: bool }
 E_BigInt   :: struct { using node: Node, digits: string }
 E_Regex    :: struct { using node: Node, pattern, flags: string }
 E_Template :: struct { using node: Node, tag: Expr , cooked: []Maybe(string), raw: []string, exprs: []Expr }
 Lit_Kind   :: enum u8 { Undefined , Null, True, False, This }
-E_Lit      :: struct { using node: Node, kind: Lit_Kind }
+E_Lit      :: struct { using node: Node, kind: Lit_Kind, tdz: bool }
 E_Array    :: struct { using node: Node, elems: []Expr  }
 Prop_Kind  :: enum u8 { Init, Shorthand, Method, Get, Set, Spread, Field, Accessor_Field, Static_Block }
 Prop_Name  :: struct { pos: Pos, kind: enum u8 { Ident, String, Number, Computed, Private }, name: string, num: f64, expr: Expr }
@@ -38,8 +38,8 @@ E_Call     :: struct { using node: Node, callee: Expr, args: []Expr, optional: b
 E_New      :: struct { using node: Node, callee: Expr, args: []Expr }
 E_Member   :: struct { using node: Node, obj: Expr, name: string, optional: bool, name_pos: Pos }
 E_Index    :: struct { using node: Node, obj, index: Expr, optional: bool }
-E_Priv     :: struct { using node: Node, obj: Expr, name: string , optional: bool }
-E_PrivIn   :: struct { using node: Node, name: string, obj: Expr }
+E_Priv     :: struct { using node: Node, obj: Expr, name: string , optional: bool, ref: ^Private_Name }
+E_PrivIn   :: struct { using node: Node, name: string, obj: Expr, ref: ^Private_Name }
 E_Chain    :: struct { using node: Node, x: Expr }
 E_Seq      :: struct { using node: Node, exprs: []Expr }
 E_Spread   :: struct { using node: Node, x: Expr, comma: bool }
@@ -47,7 +47,7 @@ E_Yield    :: struct { using node: Node, x: Expr, delegate: bool }
 E_Await    :: struct { using node: Node, x: Expr }
 E_Meta     :: struct { using node: Node, kind: enum u8 { New_Target, Import_Meta } }
 E_Import   :: struct { using node: Node, spec, options: Expr }
-E_Super    :: struct { using node: Node }
+E_Super    :: struct { using node: Node, tdz: bool }
 E_Paren    :: struct { using node: Node, x: Expr }
 
 Pattern :: union { Expr , ^P_Array, ^P_Object }

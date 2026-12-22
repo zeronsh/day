@@ -2,9 +2,7 @@ package day
 
 @(private) todo :: proc "contextless" (what: string, loc := #caller_location) -> ! { panic_contextless(what, loc) }
 
-compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Syntax_Error)) { todo("compile") }
 disasm :: proc(vm: ^VM, code: ^Code) { todo("disasm") }
-code_pos :: proc "contextless" (code: ^Code, pc: int) -> Pos { todo("code_pos") }
 direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source: Value) -> (Value, bool) { todo("direct_eval") }
 
 Re_Method :: enum u8 { Replace, Replace_All, Split }

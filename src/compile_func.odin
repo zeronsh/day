@@ -1,0 +1,242 @@
+package day
+
+gen_body :: proc(g: ^Gen) {
+	func, fn := g.func, g.fn
+	nparams := len(func.params)
+	g.next = 1 + nparams
+	g.high = g.next
+	g.local_top = g.next
+	reset_bindings(g)
+	mapped := maps_arguments(g)
+	extras := alloc_pseudo(g, fn.args_b)
+	if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, mapped ? 1 : (!func.is_strict && func.simple_params ? 2 : 0)) }
+	rest := NO_REG
+	if func.rest != nil {
+		rest = temp(g)
+		has_args := fn.args_b != nil && fn.args_b.touched
+		emit(g, .CreateRest, rest, nparams, has_args ? extras : 0, has_args ? 1 : 0)
+	} else if fn.default_ctor && func.kind == .Derived_Ctor {
+		rest = temp(g)
+		emit(g, .CreateRest, rest, 0)
+	}
+	if b := fn.nt_b; b != nil && b.touched { b.reg = temp(g); emit(g, .NewTarget, b.reg); box_pseudo(g, b) }
+	if b := fn.args_b; b != nil && b.touched { box_pseudo(g, b) }
+	if b := fn.this_b; b != nil && b.touched && func.kind != .Derived_Ctor {
+		if !func.is_strict && has_own_this(func.kind) || func.kind == .Script || (func.kind == .Eval && fn.parent == nil) { emit(g, .ThisSloppy) }
+		if b.boxed { b.reg = temp(g); emit(g, .NewBox, b.reg, 0) }
+	}
+	if func.is_async && !func.is_generator { emit(g, .GenStart) }
+	if b := fn.callee_b; b != nil && b.touched { b.reg = temp(g); emit(g, .LoadCallee, b.reg); box_pseudo(g, b) }
+	if b := fn.this_b; b != nil && func.kind == .Derived_Ctor {
+		b.reg = temp(g)
+		if b.early || fn.default_ctor == false && !derived_this_is_certain(g) {
+			b.early = true
+			load_prim(g, b.reg, EMPTY)
+			if b.boxed { emit(g, .NewBox, b.reg, b.reg) }
+		}
+	}
+	if b := fn.eval_vars; b != nil && b.fn == fn { b.reg = temp(g); emit(g, .NewObject, b.reg, 0, 0, 1); box_pseudo(g, b) }
+	g.local_top = g.next
+	if ci := fn.class; ci != nil && ci.fields_inline && func.kind == .Class_Ctor { gen_field_inits(g, ci) }
+	#partial switch func.kind {
+	case .Field_Init: gen_field_inits(g, fn.class)
+	case .Static_Block: gen_static_inits(g, fn.class)
+	}
+	if fn.default_ctor {
+		if func.kind == .Derived_Ctor { gen_default_derived(g, rest) }
+		emit(g, .ReturnUndef)
+		emit_stubs(g)
+		return
+	}
+	if func.kind == .Field_Init || func.kind == .Static_Block { emit(g, .ReturnUndef); emit_stubs(g); return }
+	gen_params(g, mapped, rest)
+	if func.is_generator { emit(g, .GenStart) }
+	if func.kind == .Script || func.kind == .Eval || func.kind == .Module { gen_program_prologue(g) }
+	if fn.body_env.scope != func.param_scope { enter_body_scope(g) }
+	if func.expr_body != nil {
+		mark := g.next
+		v := expr_any(g, func.expr_body)
+		emit_return(g, v)
+		g.next = mark
+	} else {
+		if func.kind == .Script || func.kind == .Eval {
+			g.completion = temp(g)
+			g.local_top = g.next
+			load_prim(g, g.completion, UNDEFINED)
+		}
+		gen_list(g, fn.body_env, func.body, func.kind == .Script || func.kind == .Eval)
+		gen_fallthrough(g)
+	}
+	emit_stubs(g)
+}
+
+gen_fallthrough :: proc(g: ^Gen) {
+	switch {
+	case g.func.kind == .Script || g.func.kind == .Eval: emit(g, .Return, g.completion)
+	case is_generator_like(g):
+		v := temp(g)
+		load_prim(g, v, UNDEFINED)
+		emit(g, .GenReturn, v)
+	case g.func.kind == .Derived_Ctor:
+		b := g.fn.this_b
+		if !b.early && !b.boxed { emit(g, .Return, b.reg); return }
+		v := temp(g)
+		load_prim(g, v, UNDEFINED)
+		emit_return(g, v)
+	case: emit(g, .ReturnUndef)
+	}
+}
+
+has_own_this :: proc(k: Fn_Kind) -> bool {
+	#partial switch k {
+	case .Normal, .Method, .Getter, .Setter: return true
+	}
+	return false
+}
+
+derived_this_is_certain :: proc(g: ^Gen) -> bool { return !g.fn.this_b.early && g.fn.this_b.init_region == g.fn.top.region }
+
+reset_bindings :: proc(g: ^Gen) {
+	for b in g.fn.owned {
+		b.reg = b.kind == .This && g.func.kind != .Derived_Ctor ? 0 : NO_REG
+	}
+}
+
+alloc_pseudo :: proc(g: ^Gen, b: ^Binding) -> int {
+	if b == nil || !b.touched { return NO_REG }
+	b.reg = temp(g)
+	return b.reg
+}
+
+box_pseudo :: proc(g: ^Gen, b: ^Binding) { if b.boxed { emit(g, .NewBox, b.reg, b.reg) } }
+
+maps_arguments :: proc(g: ^Gen) -> bool {
+	fn, func := g.fn, g.func
+	if fn.args_b == nil || !fn.args_b.touched || func.is_strict || !func.simple_params || len(func.params) == 0 { return false }
+	aliased := fn.args_escape || func.has_direct_eval
+	bindings := make([]^Binding, len(func.params))
+	for p, i in func.params {
+		b := env_find(fn.body_env, p.target.(Expr).(^E_Ident).name)
+		bindings[i] = b
+		if b.reassigned || b.func != nil { aliased = true }
+	}
+	if !aliased { return false }
+	for b in bindings { if b.func == nil { b.boxed, b.touched = true, true } }
+	return true
+}
+
+gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
+	func, fn := g.func, g.fn
+	env := (^Env)(func.param_scope.user)
+	if func.simple_params {
+		for p, i in func.params {
+			b := env_find(env, p.target.(Expr).(^E_Ident).name)
+			if b.func != nil { continue }
+			b.reg = i + 1
+		}
+		if !mapped {
+			for p, i in func.params {
+				b := env_find(env, p.target.(Expr).(^E_Ident).name)
+				if b.func == nil && b.boxed && b.reg == i + 1 { emit(g, .NewBox, b.reg, b.reg) }
+			}
+		}
+		enter_scope(g, env)
+		return
+	}
+	for p, i in func.params {
+		id, plain := simple_target(p.target)
+		if !plain { continue }
+		b := env_find(env, id.name)
+		if !b.early && !b.boxed && env_count(env, id.name) == 1 { b.reg = i + 1 }
+	}
+	enter_scope(g, env)
+	for p, i in func.params {
+		mark := g.next
+		id, plain := simple_target(p.target)
+		if p.init != nil {
+			skip := new_label(g)
+			jump_a(g, .JNotUndef, i + 1, skip)
+			expr_named(g, p.init, plain ? id.name : "", i + 1)
+			bind(g, skip)
+		}
+		if plain { init_binding(g, env_find(env, id.name), i + 1) } else { gen_pattern(g, p.target, i + 1, .Declare) }
+		g.next = mark
+	}
+	if func.rest != nil { gen_pattern(g, func.rest, rest, .Declare) }
+}
+
+env_count :: proc(e: ^Env, name: string) -> int {
+	n := 0
+	for d in e.scope.decls { if d.name == name { n += 1 } }
+	return n
+}
+
+simple_target :: proc(p: Pattern) -> (^E_Ident, bool) {
+	e, ok := p.(Expr)
+	if !ok { return nil, false }
+	id, is_id := e.(^E_Ident)
+	return id, is_id
+}
+
+enter_body_scope :: proc(g: ^Gen) {
+	func := g.func
+	enter_scope(g, g.fn.body_env)
+	if func.simple_params || func.kind == .Script || func.kind == .Eval || func.kind == .Module { return }
+	params := (^Env)(func.param_scope.user)
+	for &d in func.body_scope.decls {
+		b := (^Binding)(d.user)
+		if b.kind != .Var || !b.touched { continue }
+		if outer := env_find(params, b.name); outer != nil && outer.kind == .Param {
+			mark := g.next
+			t := temp(g)
+			load_binding(g, outer, false, t)
+			init_binding(g, b, t)
+			g.next = mark
+		}
+	}
+}
+
+gen_inner :: proc(g: ^Gen, fn: ^Fn, name: string) -> int {
+	code := gen_function(g.vm, g.src, g.r, fn, g, g.roots, name, g.err)
+	append(&g.inner, code)
+	return len(g.inner) - 1
+}
+
+gen_closure :: proc(g: ^Gen, func: ^Func, name: string, dst: int) {
+	i := gen_inner(g, (^Fn)(func.user), name)
+	emit_bc(g, .Closure, dst, i)
+}
+
+create_functions :: proc(g: ^Gen, e: ^Env, index: int, cursor: ^int) {
+	for cursor^ < len(e.creations) && e.creations[cursor^].index == index {
+		b := e.creations[cursor^].b
+		cursor^ += 1
+		if b.global { continue }
+		if in_module_slot(b) {
+			slot := module_slot(g.vm, g.module, b.name)
+			if !b.reassigned { module_slot_const(g.module, slot) }
+			module_slot_function(g.vm, g.module, slot, gen_function(g.vm, g.src, g.r, (^Fn)(b.func.user), g, g.roots, b.name, g.err))
+			continue
+		}
+		if b.boxed || b.alias != nil || b.in_eval_vars {
+			mark := g.next
+			t := temp(g)
+			gen_closure(g, b.func, b.name, t)
+			store_function(g, b, t)
+			g.next = mark
+		} else { gen_closure(g, b.func, b.name, b.reg) }
+	}
+}
+
+store_function :: proc(g: ^Gen, b: ^Binding, src: int) {
+	if b.alias != nil { store_binding(g, b.alias, false, src, b.name); return }
+	if b.in_eval_vars {
+		mark := g.next
+		o := temp(g)
+		load_binding(g, g.fn.eval_vars, false, o)
+		set_named(g, o, b.name, src)
+		g.next = mark
+		return
+	}
+	emit(g, .SetBox, b.reg, src)
+}

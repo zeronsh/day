@@ -9,7 +9,6 @@ Builtin_State :: struct {
 	array_ctor_guard: Slot_Guard,
 	array_species_guard: Slot_Guard,
 	array_values:     ^Object,
-	set_values:       Value,
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
 	throw_type_error: ^Object,
@@ -65,7 +64,6 @@ realm_init :: proc(vm: ^VM) {
 	init_math(vm)
 	init_date(vm)
 	init_array(vm)
-	init_collections(vm)
 	init_reflect(vm)
 	init_proxy(vm)
 	init_console(vm)
