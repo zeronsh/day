@@ -137,8 +137,11 @@ run :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program,
 	bt := regs[program.n_regs:]
 	bt[0] = 0
 	bt[1] = u64(uintptr(program.final))
+	bt[2] = 0
+	bt[3] = u64(uintptr(program.final))
 	pc := sticky ? program.body : program.entry
-	end := (transmute(Re_Op)pc[0])(pc[1:], at, base[length:], base, bt[2:], regs, stack_limit(ctx))
+	top := pc == program.body ? bt[4:] : bt[2:]
+	end := (transmute(Re_Op)pc[0])(pc[1:], at, base[length:], base, top, regs, stack_limit(ctx))
 	if ctx.committed > RE_STACK_KEEP {
 		virtual.decommit(rawptr(uintptr(raw_data(ctx.stack)) + RE_STACK_KEEP), uint(ctx.committed - RE_STACK_KEEP))
 		ctx.committed = RE_STACK_KEEP

@@ -383,6 +383,11 @@ re_op_span :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind) -> Re_Op {
 	}
 }
 
+re_op_skip :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+	regs[pc[0]] = to_word(p)
+	return #must_tail op_at(pc[1:])(pc[2:], p, end, start, bt, regs, limit)
+}
+
 @(private="file")
 retreat :: #force_inline proc "contextless" ($T: typeid, $POINTS: bool, e, low, end: [^]T, follow: u64) -> ([^]T, bool) {
 	e := e
@@ -419,13 +424,14 @@ re_op_span_push :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $POINTS: bo
 		if enough {
 			when POINTS { if splits_pair(low, ([^]T)(end), s) { low = low[1:] } }
 			found: bool
-			e, found = retreat(T, POINTS, e, low, ([^]T)(end), pc[3])
+			regs[pc[3]] = to_word(e)
+			e, found = retreat(T, POINTS, e, low, ([^]T)(end), pc[4])
 			if found {
-				if e == low { return #must_tail op_at(pc[6:])(pc[7:], e, end, start, bt, regs, limit) }
+				if e == low { return #must_tail op_at(pc[7:])(pc[8:], e, end, start, bt, regs, limit) }
 				bt[0] = to_word(low)
 				bt[1] = to_word(e)
-				bt[2] = to_word(pc[4:])
-				return #must_tail op_at(pc[6:])(pc[7:], e, end, start, bt[3:], regs, limit)
+				bt[2] = to_word(pc[5:])
+				return #must_tail op_at(pc[7:])(pc[8:], e, end, start, bt[3:], regs, limit)
 			}
 		}
 		q := to_pc(bt[-1])
@@ -449,7 +455,7 @@ re_op_span_retry :: proc "contextless" ($T: typeid, $POINTS: bool) -> Re_Op {
 re_op_lazy :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $RESUME: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		when RESUME {
-			ops := pc[-4:]
+			ops := pc[-5:]
 			s := ([^]T)(p)[1:]
 			when T == u16 {
 				if s[-1] >= 256 && !wide_has((^Re_Class)(to_ptr(ops[2])), u32(s[-1])) {
@@ -465,9 +471,10 @@ re_op_lazy :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $RESUME: bool) -
 		e := find_stop(T, K, ops[0], s, ([^]T)(end))
 		i := index_at(e, ([^]T)(end))
 		if bit(class_bits(ops[1]), i) {
-			if bit(class_bits(ops[2]), i) { return #must_tail op_at(ops[4:])(ops[5:], e, end, start, push(bt, e, ops[3:]), regs, limit) }
-			return #must_tail op_at(ops[4:])(ops[5:], e, end, start, bt, regs, limit)
+			if bit(class_bits(ops[2]), i) { return #must_tail op_at(ops[5:])(ops[6:], e, end, start, push(bt, e, ops[4:]), regs, limit) }
+			return #must_tail op_at(ops[5:])(ops[6:], e, end, start, bt, regs, limit)
 		}
+		regs[ops[3]] = to_word(e)
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
 	}
@@ -479,6 +486,11 @@ re_op_capture :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, re
 	top := push(bt, regs[r], pc[1])
 	regs[r] = to_word(p)
 	return #must_tail op_at(pc[2:])(pc[3:], p, end, start, top, regs, limit)
+}
+
+re_op_capture_straight :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+	regs[pc[0]] = to_word(p)
+	return #must_tail op_at(pc[1:])(pc[2:], p, end, start, bt, regs, limit)
 }
 
 re_op_restore :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
@@ -702,6 +714,22 @@ re_op_reference :: proc "contextless" ($T: typeid) -> Re_Op {
 		if e, ok := match_reference(T, pc, ([^]T)(p), ([^]T)(end), ([^]T)(start), regs); ok {
 			next := pc[2 + pc[1]:]
 			return #must_tail op_at(next)(next[1:], e, end, start, bt, regs, limit)
+		}
+		q := to_pc(bt[-1])
+		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
+	}
+}
+
+re_op_simple_reference :: proc "contextless" ($T: typeid) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		r := pc[0]
+		from, to := uintptr(regs[r]), uintptr(regs[r + 1])
+		n := from == 0 || to == 0 ? 0 : to - from
+		if uintptr(end) - uintptr(p) >= n {
+			a, b := ([^]T)(from), ([^]T)(p)
+			i := uintptr(0)
+			for i < n / size_of(T) && a[i] == b[i] { i += 1 }
+			if i == n / size_of(T) { return #must_tail op_at(pc[1:])(pc[2:], b[i:], end, start, bt, regs, limit) }
 		}
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)

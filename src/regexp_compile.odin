@@ -3,7 +3,7 @@ package day
 import "base:intrinsics"
 import "core:slice"
 
-Re_First :: struct { bits: Re_Bits, nullable: bool }
+Re_First :: struct { bits, through: Re_Bits }
 Re_Follow :: struct { bits: Re_Bits, accept: bool }
 
 @(private="file")
@@ -25,7 +25,7 @@ Ir_Kind :: enum u8 {
 @(private="file")
 Ir :: struct {
 	kind: Ir_Kind,
-	greedy, behind, negated, fold, multiline, closed: bool,
+	greedy, behind, negated, fold, multiline, closed, leading: bool,
 	units, masks: []u16,
 	set: []Re_Range,
 	kids: []^Ir,
@@ -46,14 +46,16 @@ Fixup :: struct { word: int, kind: Fixup_Kind, value: int }
 
 @(private="file")
 Builder :: struct {
-	wide, unicode, captures, has_references: bool,
+	wide, unicode, captures, has_references, straight, backward: bool,
 	code: [dynamic]u64,
 	data: [dynamic]u8,
 	labels: [dynamic]int,
 	fixups: [dynamic]Fixup,
+	skip_words: [dynamic]Fixup,
 	data_fixups: [dynamic]Fixup,
 	bit_sets: [dynamic]Interned_Bits,
 	n_regs: int,
+	skip_register: int,
 	fail_label: Label,
 }
 @(private="file")
@@ -75,9 +77,12 @@ re_build :: proc(ast: ^Re_Ast, unicode, wide, captures: bool) -> ^Re_Program {
 	b.n_regs = captures ? 2 * ast.n_groups : 2
 	root := lower(&b, ast.root)
 	analyze(&b, root)
+	if !b.has_references { mark_leading_run(root) }
 	b.fail_label = new_label(&b)
 	emit_scan(&b, root)
 	body := len(b.code)
+	closed := make([]bool, ast.n_groups)
+	b.straight = !reads_open_group(root, closed)
 	accept := Re_Follow{bits = FULL_BITS, accept = true}
 	emit(&b, root, accept, false)
 	word(&b, op(re_op_match))
@@ -85,6 +90,8 @@ re_build :: proc(ast: ^Re_Ast, unicode, wide, captures: bool) -> ^Re_Program {
 	word(&b, op(re_op_no_match))
 	place(&b, b.fail_label)
 	word(&b, op(re_op_fail))
+	if b.skip_register == 0 { b.skip_register = new_register(&b) }
+	for f in b.skip_words { b.code[f.word] = u64(f.kind == .Label ? b.n_regs + 2 : b.skip_register) }
 	restore := len(b.code)
 	for r in 0 ..< b.n_regs {
 		word(&b, op(re_op_restore))
@@ -211,7 +218,10 @@ lower :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 		if b.captures { n.groups_from, n.groups_to = node.groups_from, node.groups_to }
 		return n
 	case .Look:
+		outer := b.backward
+		b.backward = node.behind
 		kid := lower(b, node.kids[0])
+		b.backward = outer
 		if kid.kind == .Never || kid.kind == .Empty { return new_ir((kid.kind == .Empty) != node.negated ? .Empty : .Never) }
 		n := new_ir(.Look)
 		n.kids = slice.clone([]^Ir{kid})
@@ -298,7 +308,7 @@ lower_alt :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 		}
 		append(&kids, n)
 	}
-	return alternation(kids[:], 0)
+	return alternation(kids[:], b.backward ? FACTOR_DEPTH : 0)
 }
 
 @(private="file")
@@ -411,8 +421,6 @@ bits_ranges :: proc(b: ^Builder, bits: Re_Bits) -> Re_Set {
 }
 
 @(private="file")
-join :: #force_inline proc(x, y: Re_Bits) -> Re_Bits { return x | y }
-@(private="file")
 disjoint :: #force_inline proc(x, y: Re_Bits) -> bool { return x & y == {} }
 
 @(private="file")
@@ -426,7 +434,7 @@ analyze :: proc(b: ^Builder, n: ^Ir) {
 	n.size = 4
 	switch n.kind {
 	case .Empty:
-		n.first.nullable = true
+		n.first.through = FULL_BITS
 		n.size = 0
 	case .Never:
 	case .Text:
@@ -446,13 +454,11 @@ analyze :: proc(b: ^Builder, n: ^Ir) {
 		n.first.bits = set_bits(n.set)
 		n.min_len, n.max_len = 1, 2
 	case .Seq:
-		n.first.nullable = true
+		n.first.through = FULL_BITS
 		n.size = 0
 		for k in n.kids {
-			if n.first.nullable {
-				n.first.bits = join(n.first.bits, k.first.bits)
-				n.first.nullable = k.first.nullable
-			}
+			n.first.bits |= n.first.through & k.first.bits
+			n.first.through &= k.first.through
 			n.min_len = add_length(n.min_len, k.min_len)
 			n.max_len = add_length(n.max_len, k.max_len)
 			n.size += k.size
@@ -460,8 +466,8 @@ analyze :: proc(b: ^Builder, n: ^Ir) {
 	case .Alt:
 		n.min_len = RE_INFINITY
 		for k in n.kids {
-			n.first.bits = join(n.first.bits, k.first.bits)
-			n.first.nullable |= k.first.nullable
+			n.first.bits |= k.first.bits
+			n.first.through |= k.first.through
 			n.min_len = min(n.min_len, k.min_len)
 			n.max_len = max(n.max_len, k.max_len)
 			n.size += k.size + 8
@@ -472,23 +478,51 @@ analyze :: proc(b: ^Builder, n: ^Ir) {
 	case .Repeat:
 		k := n.kids[0]
 		n.first = k.first
-		n.first.nullable |= n.min == 0
+		if n.min == 0 { n.first.through = FULL_BITS }
 		n.min_len = scale_length(k.min_len, n.min)
 		n.max_len = scale_length(k.max_len, n.max)
 		n.size = unrolls(n) ? scale_length(add_length(k.size, 12), copies(n)) : k.size + 24
 	case .Look:
-		n.first.nullable = true
-		n.size = n.kids[0].size + 10
+		k := n.kids[0]
+		n.first.through = FULL_BITS
+		if !n.behind {
+			if !n.negated {
+				n.first.through = k.first.bits | k.first.through
+			} else if _, single := unit_ranges(k); single {
+				n.first.through = FULL_BITS &~ k.first.bits
+				n.first.through[4] |= WIDE_BIT
+			}
+		}
+		n.size = k.size + 10
 	case .Line_Start, .Word_Boundary, .Not_Word_Boundary:
-		n.first.nullable = true
+		n.first.through = FULL_BITS
 	case .Line_End:
-		n.first.bits = n.multiline ? set_bits([]Re_Range{{10, 10}, {13, 13}, {0x2028, 0x2029}}) : {}
-		n.first.bits[4] |= END_BIT
+		n.first.through = n.multiline ? set_bits([]Re_Range{{10, 10}, {13, 13}, {0x2028, 0x2029}}) : {}
+		n.first.through[4] |= END_BIT
 	case .Reference:
-		n.first = {FULL_BITS, true}
+		n.first = {FULL_BITS, FULL_BITS}
 		n.max_len = RE_INFINITY
 	}
-	if !b.wide { n.first.bits[4] &~= WIDE_BIT }
+	if !b.wide {
+		n.first.bits[4] &~= WIDE_BIT
+		n.first.through[4] &~= WIDE_BIT
+	}
+}
+
+@(private="file")
+mark_leading_run :: proc(n: ^Ir) {
+	#partial switch n.kind {
+	case .Group: mark_leading_run(n.kids[0])
+	case .Seq:
+		for k in n.kids { if k.max_len > 0 { mark_leading_run(k); return } }
+	case .Repeat: n.leading = n.max == RE_INFINITY
+	}
+}
+
+@(private="file")
+skip_word :: proc(b: ^Builder, n: ^Ir) {
+	append(&b.skip_words, Fixup{len(b.code), n.leading ? .Label : .Data, 0})
+	word(b, 0)
 }
 
 @(private="file")
@@ -503,7 +537,7 @@ unrolls :: proc(n: ^Ir) -> bool { return copies(n) == 1 || i64(copies(n)) * i64(
 @(private="file")
 follow_through :: proc(n: ^Ir, follow: Re_Follow) -> Re_Follow {
 	if n.kind == .Empty { return follow }
-	return {bits = n.first.nullable ? join(n.first.bits, follow.bits) : n.first.bits}
+	return {bits = n.first.bits | n.first.through & follow.bits}
 }
 
 @(private="file")
@@ -751,8 +785,20 @@ emit_single :: proc(b: ^Builder, n: ^Ir) {
 
 @(private="file")
 emit_capture :: proc(b: ^Builder, r: int) {
+	if b.straight {
+		word(b, op(re_op_capture_straight), u64(r))
+		return
+	}
 	word(b, op(re_op_capture), u64(r))
 	restore_word(b, r)
+}
+
+@(private="file")
+reads_open_group :: proc(n: ^Ir, closed: []bool) -> bool {
+	for k in n.kids { if reads_open_group(k, closed) { return true } }
+	if n.kind == .Group { closed[n.group] = true }
+	for g in n.refs { if !closed[g] { return true } }
+	return false
 }
 
 @(private="file")
@@ -800,6 +846,10 @@ emit :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 	case .Not_Word_Boundary:
 		word(b, sized(b, re_op_word_boundary(u8, true, false), n.fold ? re_op_word_boundary(u16, true, true) : re_op_word_boundary(u16, true, false)))
 	case .Reference:
+		if len(n.refs) == 1 && !n.fold && !b.unicode && !back {
+			word(b, sized(b, re_op_simple_reference(u8), re_op_simple_reference(u16)), u64(2 * n.refs[0]))
+			return
+		}
 		flags := n.fold ? RE_REF_FOLD : 0
 		if b.unicode { flags |= RE_REF_UNICODE }
 		if back { flags |= RE_REF_BEHIND }
@@ -845,6 +895,7 @@ emit_choice :: proc(b: ^Builder, x, y: Re_Bits, to_x, to_y: Label) {
 
 @(private="file")
 emit_alt :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
+	b.straight = false
 	count := len(n.kids)
 	firsts := make([]Re_Bits, count)
 	labels := make([]Label, count)
@@ -956,10 +1007,10 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 	nullable := kid.min_len == 0
 	clears := n.groups_to > n.groups_from && (b.has_references || always_captures(kid) != n.groups_to - n.groups_from)
 	body := back ? FULL_BITS : follow_through(kid, follow).bits
-	if nullable { body = join(body, follow.bits) }
 	exit_bits := back ? FULL_BITS : follow.bits
-	inside := back ? FULL : Re_Follow{bits = join(body, exit_bits)}
+	inside := back ? FULL : Re_Follow{bits = body | exit_bits}
 	exit := new_label(b)
+	b.straight = false
 
 	choose :: proc(b: ^Builder, greedy: bool, body, exit_bits: Re_Bits, enter, exit: Label) {
 		if greedy { emit_choice(b, body, exit_bits, enter, exit) } else { emit_choice(b, exit_bits, body, exit, enter) }
@@ -1027,20 +1078,23 @@ emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 	kid := n.kids[0]
 	limit := n.max == RE_INFINITY ? u64(max(u32)) : u64(n.max)
 	exclusive := follow.accept || disjoint(kid.first.bits, follow.bits)
+	if !exclusive && n.min != n.max { b.straight = false }
 	if kid.kind == .Points {
 		whole := kid.closed && n.min <= 1 && n.max == RE_INFINITY
-		if !n.greedy { return whole && n.min == 0 && follow.bits[4] & WIDE_BIT == 0 && emit_lazy(b, kid, follow, exclusive) }
+		if !n.greedy { return whole && n.min == 0 && follow.bits[4] & WIDE_BIT == 0 && emit_lazy(b, n, follow, exclusive) }
 		if n.min == n.max { return false }
 		if whole {
 			s := classify(b, re_set_invert(re_set_of(..kid.set)))
 			word(b, unit_op(b, s.kind, exclusive ? .Span : .Span_Push_Points))
 			scan_word(b, s)
 		} else {
+			b.straight = false
 			word(b, op(re_op_span_push(u16, .Points, true)))
 			data_word(b, add_class(b, kid.set))
 		}
 		word(b, u64(n.min), limit)
 		if whole && exclusive { return true }
+		skip_word(b, n)
 		bits_word(b, follow.accept ? FULL_BITS : follow.bits)
 		word(b, op(re_op_span_retry(u16, true)))
 		bits_word(b, follow.accept ? FULL_BITS : follow.bits)
@@ -1062,7 +1116,7 @@ emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 			scan_word(b, s)
 			word(b, u64(n.min))
 		}
-		return emit_lazy(b, kid, follow, exclusive)
+		return emit_lazy(b, n, follow, exclusive)
 	}
 	if exclusive && n.min == 0 && n.max == 1 {
 		word(b, unit_op(b, s.kind, .Optional))
@@ -1072,7 +1126,14 @@ emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 	word(b, unit_op(b, s.kind, exclusive ? .Span : .Span_Push))
 	scan_word(b, s)
 	word(b, u64(n.min), limit)
-	if exclusive { return true }
+	if exclusive {
+		if n.leading && !follow.accept {
+			word(b, op(re_op_skip))
+			skip_word(b, n)
+		}
+		return true
+	}
+	skip_word(b, n)
 	bits_word(b, follow.bits)
 	word(b, sized(b, re_op_span_retry(u8, false), re_op_span_retry(u16, false)))
 	bits_word(b, follow.bits)
@@ -1080,7 +1141,8 @@ emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 }
 
 @(private="file")
-emit_lazy :: proc(b: ^Builder, kid: ^Ir, follow: Re_Follow, exclusive: bool) -> bool {
+emit_lazy :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, exclusive: bool) -> bool {
+	kid := n.kids[0]
 	members := kid.kind == .Points ? re_set_of(..kid.set) : (unit_ranges(kid) or_else nil)
 	stop := re_set_invert(members)
 	append(&stop, ..bits_ranges(b, follow.bits)[:])
@@ -1090,6 +1152,7 @@ emit_lazy :: proc(b: ^Builder, kid: ^Ir, follow: Re_Follow, exclusive: bool) -> 
 	scan_word(b, s)
 	bits_word(b, follow.bits)
 	if exclusive { bits_word(b, {}) } else if b.wide { data_word(b, add_class(b, members[:])) } else { bits_word(b, kid.first.bits) }
+	skip_word(b, n)
 	word(b, unit_op(b, s.kind, .Lazy_Resume))
 	return true
 }
@@ -1118,6 +1181,7 @@ emit_look :: proc(b: ^Builder, n: ^Ir) {
 		scan_word(b, s)
 		return
 	}
+	b.straight = false
 	fixed := n.behind && kid.min_len == kid.max_len && !has_reference(kid) && !has_points(kid)
 	r := new_register(b, 2)
 	if n.groups_to > n.groups_from {
@@ -1139,7 +1203,7 @@ emit_look :: proc(b: ^Builder, n: ^Ir) {
 }
 
 @(private="file")
-Heads :: struct { sets: [4]Re_Bits, count: int, exact: bool }
+Heads :: struct { sets: [4]Re_Bits, units, masks: [4]u16, single: [4]bool, count: int, exact: bool }
 
 @(private="file")
 heads :: proc(b: ^Builder, n: ^Ir) -> (h: Heads) {
@@ -1151,6 +1215,7 @@ heads :: proc(b: ^Builder, n: ^Ir) -> (h: Heads) {
 		h.count = min(len(n.units), LIMIT)
 		for i in 0 ..< h.count {
 			c, m := u32(n.units[i]), u32(n.masks[i])
+			h.units[i], h.masks[i], h.single[i] = n.units[i], n.masks[i], true
 			h.sets[i] = set_bits(m == 0 ? []Re_Range{{c, c}} : []Re_Range{{c ~ m, c ~ m}, {c, c}})
 		}
 		h.exact = len(n.units) <= LIMIT
@@ -1171,7 +1236,10 @@ heads :: proc(b: ^Builder, n: ^Ir) -> (h: Heads) {
 			other := heads(b, k)
 			h.exact &= other.exact && other.count == h.count
 			h.count = min(h.count, other.count)
-			for i in 0 ..< h.count { h.sets[i] |= other.sets[i] }
+			for i in 0 ..< h.count {
+				h.sets[i] |= other.sets[i]
+				h.single[i] &= other.single[i] && h.units[i] == other.units[i] && h.masks[i] == other.masks[i]
+			}
 		}
 	case .Repeat:
 		h.exact = true
@@ -1190,6 +1258,7 @@ append_heads :: proc(h: ^Heads, tail: Heads) {
 	for i in 0 ..< tail.count {
 		if h.count == len(h.sets) { h.exact = false; return }
 		h.sets[h.count] = tail.sets[i]
+		h.units[h.count], h.masks[h.count], h.single[h.count] = tail.units[i], tail.masks[i], tail.single[i]
 		h.count += 1
 	}
 	h.exact = tail.exact
@@ -1197,7 +1266,7 @@ append_heads :: proc(h: ^Heads, tail: Heads) {
 
 @(private="file")
 frequency :: proc(bits: Re_Bits) -> int {
-	total := 0
+	total := bits[4] & WIDE_BIT != 0 ? 40 : 0
 	for c in u32(0) ..< 256 {
 		if bits[c >> 6] >> (c & 63) & 1 == 0 { continue }
 		switch rune(c) {
@@ -1208,24 +1277,6 @@ frequency :: proc(bits: Re_Bits) -> int {
 		}
 	}
 	return total
-}
-
-@(private="file")
-masked_pair :: proc(bits: Re_Bits) -> (value, mask: u16, ok: bool) {
-	if bits[4] != 0 { return 0, 0, false }
-	members: [2]u16
-	n := 0
-	for c in u32(0) ..< 256 {
-		if bits[c >> 6] >> (c & 63) & 1 == 0 { continue }
-		if n == 2 { return 0, 0, false }
-		members[n] = u16(c)
-		n += 1
-	}
-	switch n {
-	case 1: return members[0], 0, true
-	case 2: if members[0] | 32 == members[1] { return members[1], 32, true }
-	}
-	return 0, 0, false
 }
 
 @(private="file")
@@ -1246,16 +1297,17 @@ emit_scan :: proc(b: ^Builder, root: ^Ir) {
 	if only_at_start(root, false) { return }
 	min_bytes := u64(min(i64(root.min_len) * i64(unit_size(b)), i64(max(i32))))
 	h := heads(b, root)
-	if h.count == 0 && !root.first.nullable && root.first.bits[4] & END_BIT == 0 {
+	first := root.first.bits | root.first.through
+	if h.count == 0 && first[4] & END_BIT == 0 {
 		h.count = 1
-		h.sets[0] = root.first.bits
+		h.sets[0] = first
 	}
 	kind := Re_Scan_Kind.Always
 	operand := Scan{}
 	data := -1
 	best: [2]int = {-1, -1}
 	for i in 0 ..< h.count {
-		if _, _, ok := masked_pair(h.sets[i]); !ok { continue }
+		if !h.single[i] { continue }
 		if best[0] < 0 || frequency(h.sets[i]) < frequency(h.sets[best[0]]) {
 			best = {i, best[0]}
 		} else if best[1] < 0 || frequency(h.sets[i]) < frequency(h.sets[best[1]]) {
@@ -1269,8 +1321,7 @@ emit_scan :: proc(b: ^Builder, root: ^Ir) {
 		if best[1] < 0 { best[1] = best[0] }
 		pair: Re_Pair
 		for at, i in best {
-			value, mask, _ := masked_pair(h.sets[at])
-			pair.offsets[i], pair.values[i], pair.masks[i] = u32(at), value, mask
+			pair.offsets[i], pair.values[i], pair.masks[i] = u32(at), h.units[at], h.masks[at]
 		}
 		pair.last = u32(max(best[0], best[1]))
 		kind = .Pair
