@@ -29,10 +29,57 @@ op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch,
 	return #must_tail next(i, pc[table.off[at]:], r, d, vm, k, t, m)
 }
 
-instance_of_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	yes := instance_of(vm, r[ins_b(i)], r[ins_c(i)]) or_return
+INSTANCE_CACHE_SIZE :: 8
+Instance_Of_Entry :: struct { shape, epoch: u32, at: i64 }
+
+@(private = "file")
+is_ordinary_target :: #force_inline proc "contextless" (v: Value) -> bool { return is_object(v) && as_cell(v).kind != .Proxy }
+
+op_instance_of :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v, c := r[ins_b(i)], r[ins_c(i)]
+	if !is_object(c) { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m) }
+	e := &vm.interp.instances[as_cell(c).shape % INSTANCE_CACHE_SIZE]
+	if e.shape != as_cell(c).shape || e.epoch != vm.proto_epoch { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m) }
+	proto := e.at >= 0 ? ([^]Value)(uintptr(c))[e.at] : as_object(c).bf[e.at]
+	if !is_ordinary_target(v) || !is_object(proto) { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m) }
+	for o := obj_proto(vm, as_object(v)); o != nil; o = obj_proto(vm, o) {
+		if o == as_object(proto) {
+			r[ins_a(i)] = TRUE
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+		if o.kind == .Proxy { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m) }
+	}
+	r[ins_a(i)] = FALSE
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_instance_of_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	c := r[ins_c(i)]
+	yes, ok := instance_of(vm, r[ins_b(i)], c)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
 	r[ins_a(i)] = from_bool(yes)
-	return true
+	instance_of_learn(vm, c)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+instance_of_learn :: proc "contextless" (vm: ^VM, c: Value) {
+	if !is_kind(c, .Function) && !is_kind(c, .Native_Function) { return }
+	own := locate(vm, c, vm.names.prototype)
+	if own.found != .Own { return }
+	method := locate(vm, c, vm.names.Symbol_hasInstance)
+	if method.found != .Proto || !is_kind(method.slot^, .Native_Function) { return }
+	if (^Native_Function)(uintptr(method.slot^)).call != function_proto_has_instance { return }
+	shape := as_cell(c).shape
+	vm.interp.instances[shape % INSTANCE_CACHE_SIZE] = {shape, vm.proto_epoch, i64(word_offset(as_object(c), slot_index(vm, c)))}
+}
+
+@(private = "file")
+slot_index :: proc "contextless" (vm: ^VM, c: Value) -> int {
+	slot, _, _ := shape_find(vm, Shape_Id(as_cell(c).shape), vm.names.prototype)
+	return slot
 }
 
 in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -653,7 +700,7 @@ op_set_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r
 register_semantic_ops :: proc(d: Dispatch) {
 	d[Op.Typeof] = op_typeof
 	d[Op.Switch] = op_switch
-	d[Op.InstanceOf] = slow(instance_of_op, 0)
+	d[Op.InstanceOf] = op_instance_of
 	d[Op.In] = slow(in_op, 0)
 	d[Op.DelProp] = slow(del_prop, 0)
 	d[Op.DelElem] = slow(del_elem, 0)

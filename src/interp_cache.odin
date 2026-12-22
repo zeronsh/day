@@ -371,5 +371,6 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	vm.interp.empty_shapes = {}
 	vm.interp.enum_cache = {}
 	vm.interp.result_shapes = {}
+	vm.interp.instances = {}
 	vm.interp.function_shape = 0
 }
