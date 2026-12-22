@@ -99,7 +99,7 @@ Fn :: struct {
 	create_header: ^Env,
 	loop: ^Loop,
 	region: ^Region,
-	this_b, nt_b, callee_b, args_b, eval_vars: ^Binding,
+	this_b, nt_b, callee_b, args_b, eval_vars, body_vars: ^Binding,
 	class: ^Class_Info,
 	top, body_env: ^Env,
 	in_field_init, args_escape, default_ctor: bool,
@@ -461,6 +461,7 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 			break search
 		}
 	}
+	if found != nil && found.kind == .Arguments { create_aliased_functions(r, found.env.fn) }
 	if found == nil {
 		if len(dyn) == 0 { return 0 }
 		return Ref(uintptr(new_clone(Dynamic_Ref{scopes = dyn[:]}))) | REF_DYNAMIC
@@ -468,6 +469,14 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 	tdz := touch(r, found, mode, pos)
 	if len(dyn) != 0 { return Ref(uintptr(new_clone(Dynamic_Ref{found, dyn[:]}))) | REF_DYNAMIC | (tdz ? REF_TDZ : 0) }
 	return ref_to(found, tdz)
+}
+
+create_aliased_functions :: proc(r: ^Resolver, f: ^Fn) {
+	if f.func.is_strict || !f.func.simple_params || f.body_env == nil { return }
+	for p in f.func.params {
+		b := env_find(f.body_env, ident_name(as(pattern_expr(p.target), E_Ident)))
+		if b != nil && b.func != nil { b.touched = true; create_hoisted(r, b) }
+	}
 }
 
 fn_has_arguments :: proc(f: ^Fn) -> bool {
@@ -534,6 +543,13 @@ literal_of :: proc(e: Expr) -> Expr {
 	return literal
 }
 
+push_eval_vars :: proc(r: ^Resolver) -> ^Binding {
+	e := push_env(r, .Eval_Vars)
+	e.obj = new_binding(r, "%vars", .Eval_Vars, e)
+	initialised(r, e.obj)
+	return e.obj
+}
+
 walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	func := fn.func
 	saved_env, saved_fn, saved_header := r.env, r.fn, r.header_env
@@ -544,10 +560,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	if func.kind == .Derived_Ctor { this_binding(r, fn) }
 	if ci := fn.class; ci != nil && ci.fields_inline { walk_field_inits(r, ci) }
 	if func.has_direct_eval && !func.is_strict {
-		e := push_env(r, .Eval_Vars)
-		e.obj = new_binding(r, "%vars", .Eval_Vars, e)
-		initialised(r, e.obj)
-		fn.eval_vars = e.obj
+		fn.eval_vars = push_eval_vars(r)
 	}
 	if func.has_direct_eval && fn_has_arguments(fn) { pseudo_binding(r, fn, .Arguments).read = true; fn.args_escape = true }
 	param_env := push_env(r, .Scope, func.param_scope)
@@ -568,6 +581,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	}
 	fn.body_env = param_env
 	if func.body_scope != func.param_scope && func.body_scope != nil {
+		if fn.eval_vars != nil { fn.body_vars = push_eval_vars(r) }
 		fn.body_env = push_env(r, .Scope, func.body_scope)
 		declare_scope(r, fn.body_env)
 		for &d in func.body_scope.decls {
@@ -801,7 +815,10 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 		walk_branch(r, s.body)
 		conditional_expr(r, s.test)
 		loop_close(r, l, region, s)
-	case .S_Return: s := (^S_Return)(stmt); if s.x != nil { walk_expr(r, s.x) }
+	case .S_Return:
+		s := (^S_Return)(stmt)
+		if s.x != nil { walk_expr(r, s.x) }
+		if r.fn.func.kind == .Derived_Ctor { touch(r, this_binding(r, r.fn), .Read, s.pos) }
 	case .S_Break, .S_Continue, .S_Empty, .S_Debugger:
 	case .S_Throw: s := (^S_Throw)(stmt); walk_expr(r, s.x)
 	case .S_Try:

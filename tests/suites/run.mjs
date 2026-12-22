@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { known } from "./known.mjs";
 import { SUITES } from "./suites.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -79,16 +80,25 @@ function prepare(name, suite) {
     const cached = JSON.parse(readFileSync(index, "utf8"));
     if (cached.stamp === stamp) return cached;
   }
-  rmSync(target, { recursive: true, force: true });
+  const building = `${target}.${process.pid}`;
   const write = (path, text) => {
-    const file = join(target, path);
+    const file = join(building, path);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
-    return file;
+    return join(target, path);
   };
   const { tests, preload } = suite.prepare(source, write, HERE);
   const result = { stamp, target, tests, preload };
-  writeFileSync(index, JSON.stringify(result));
+  writeFileSync(join(building, "index.json"), JSON.stringify(result));
+  const old = `${building}.old`;
+  try {
+    if (existsSync(target)) renameSync(target, old);
+    renameSync(building, target);
+  } catch (error) {
+    rmSync(building, { recursive: true, force: true });
+    if (!existsSync(index) || JSON.parse(readFileSync(index, "utf8")).stamp !== stamp) throw error;
+  }
+  rmSync(old, { recursive: true, force: true });
   return result;
 }
 
@@ -203,7 +213,7 @@ async function runSuite(name, suite) {
   const { tests, preload } = prepare(name, suite);
   if (opts.fetch) return 0;
   const [part, parts] = opts.shard.split("/").map(Number);
-  const known = suite.known ?? {};
+  const excused = known(name);
   const results = join(ROOT, "build/suites");
   mkdirSync(results, { recursive: true });
   const earlier = opts.retry && new Set(readdirSync(results).filter((f) => f.startsWith(`${name}.`)).flatMap((f) => JSON.parse(readFileSync(join(results, f), "utf8")).only.map((x) => x.test.path)));
@@ -213,7 +223,7 @@ async function runSuite(name, suite) {
   const runnable = [];
   for (const t of chosen) {
     if (t.skip) skip(t, t.skip);
-    else if (known[t.path]) skip(t, known[t.path]);
+    else if (excused[t.path]) skip(t, excused[t.path]);
     else runnable.push(t);
   }
   let passed = 0;

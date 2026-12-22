@@ -467,7 +467,7 @@ sort_into :: proc "contextless" (vm: ^VM, src, dst: ^Typed_Array, comparator: Va
 	}
 	if len < 2 && src == dst { return true }
 	heap_require(vm, len * 8) or_return
-	buf := new_array(vm, u32(len))
+	buf := new_dense(vm, len) or_return
 	if elem_is_big(src.elem) {
 		for i in 0 ..< len {
 			v := typed_element(vm, src, i)

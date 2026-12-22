@@ -18,7 +18,7 @@ op_new_object :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 op_new_object_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	cap := int(ins_b(i))
-	o := new_object(vm, vm.protos[.Object], cap)
+	o := new_object(vm, ins_x(i) != 0 ? nil : vm.protos[.Object], cap)
 	if cap < MAX_CACHED_CAP && int(o.aux) == cap { vm.interp.empty_shapes[cap] = o.shape }
 	r[ins_a(i)] = from_cell(o)
 	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }

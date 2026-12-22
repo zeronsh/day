@@ -3,8 +3,8 @@ package day
 gen_body :: proc(g: ^Gen) {
 	func, fn := g.func, g.fn
 	nparams := len(func.params)
-	g.next = 1 + nparams
-	g.high = g.next
+	g.next = 0
+	alloc_regs(g, 1 + nparams)
 	g.local_top = g.next
 	reset_bindings(g)
 	mapped := maps_arguments(g)
@@ -33,7 +33,7 @@ gen_body :: proc(g: ^Gen) {
 			if b.boxed { emit(g, .NewBox, b.reg, b.reg) }
 		}
 	}
-	if b := fn.eval_vars; b != nil && b.env.fn == fn { b.reg = temp(g); emit(g, .NewObject, b.reg, 0, 0, 1); box_pseudo(g, b) }
+	for b in ([2]^Binding{fn.eval_vars, fn.body_vars}) { if b != nil && b.env.fn == fn { b.reg = temp(g); emit(g, .NewObject, b.reg, MAX_CACHED_CAP, 0, 1); box_pseudo(g, b) } }
 	g.local_top = g.next
 	if ci := fn.class; ci != nil && ci.fields_inline && func.kind == .Class_Ctor { gen_field_inits(g, ci) }
 	#partial switch func.kind {
@@ -150,7 +150,7 @@ maps_arguments :: proc(g: ^Gen) -> bool {
 		if b.reassigned || b.func != nil { aliased = true }
 	}
 	if !aliased { return false }
-	for b in bindings { if b.func == nil { b.boxed, b.touched = true, true } }
+	for b in bindings { b.boxed, b.touched = true, true }
 	return true
 }
 
@@ -160,7 +160,7 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 	if func.simple_params {
 		for p, i in func.params {
 			b := env_find(env, ident_name(as(pattern_expr(p.target), E_Ident)))
-			if b.func != nil { continue }
+			if b.func != nil && !mapped { continue }
 			b.reg = i + 1
 		}
 		if !mapped {

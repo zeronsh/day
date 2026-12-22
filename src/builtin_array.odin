@@ -138,6 +138,13 @@ grow_dense :: proc "contextless" (vm: ^VM, a: ^Object, len: i64) -> bool {
 	return heap_ok(vm)
 }
 
+new_dense :: proc "contextless" (vm: ^VM, len: int) -> (a: ^Object, ok: bool) {
+	if len <= DENSE_MAX { return new_array(vm, u32(len)), heap_ok(vm) }
+	a = new_array(vm, 0)
+	grow_dense(vm, a, i64(len)) or_return
+	return a, true
+}
+
 species_is_pristine :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
 	return o.shape == vm.builtins.array_shape && guard_holds(&vm.builtins.array_ctor_guard) && guard_holds(&vm.builtins.array_species_guard)
 }

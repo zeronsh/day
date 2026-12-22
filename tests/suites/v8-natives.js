@@ -27,6 +27,7 @@ var $n = new Proxy({
   IsJSReceiver: (x) => (typeof x === "object" && x !== null) || typeof x === "function",
   GetUndetectable: () => $skip("%GetUndetectable"),
   EnqueueMicrotask: (f) => { Promise.resolve().then(f); },
+  CreateDataProperty: (o, k, v) => { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); return v; },
   Is: Object.is,
   Equal: (a, b) => a == b,
   NotEqual: (a, b) => a != b,

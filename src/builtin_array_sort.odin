@@ -227,7 +227,7 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 				return true
 			}
 		}
-		scratch := new_array(vm, u32(n / 2 + 1))
+		scratch := new_dense(vm, n / 2 + 1) or_return
 		ctx: Compare_Context = ---
 		ctx.vm = vm
 		callback_init(vm, &ctx.cb, comparator, UNDEFINED, 2) or_return

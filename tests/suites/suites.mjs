@@ -44,7 +44,7 @@ const V8_CALL = /(^|[^\w$)\]\s%]|\b(?:return|await|yield|typeof|else|in|of|void)
 
 function v8Text(root) {
   return function text(source) {
-    return source.replace(V8_CHECK, ";").replace(V8_KNOWN, "$$n.$1").replace(V8_CALL, "$1$2$$n.$3")
+    return source.replace(/%_(?=[A-Z]\w*\()/g, "%").replace(V8_CHECK, ";").replace(V8_KNOWN, "$$n.$1").replace(V8_CALL, "$1$2$$n.$3")
       .replace(/(?:d8\.file\.execute|\bload)\((['"])([^'"]*)\1\)/g, (_, q, path) => embed(readFileSync(join(root, path.startsWith("test/") ? path : join("test/mjsunit", path)), "utf8"), text));
   };
 }

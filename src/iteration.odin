@@ -414,13 +414,13 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 }
 
 op_jump_iter_pristine :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	if iter_guard_holds(vm) { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc) }
+	if iter_guard_holds(vm) && !vm.interp.iter.has_return { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc) }
 	return #must_tail op_jump_iter_pristine_cold(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")
 jump_iter_pristine :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
-	return array_iteration_pristine(vm) ? ins_bc(i) : 0, true
+	return array_iteration_pristine(vm) && !vm.interp.iter.has_return ? ins_bc(i) : 0, true
 }
 
 @(private = "file")
