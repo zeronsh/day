@@ -48,7 +48,14 @@ length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (i64, bool) { todo("len
 set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("set_length") }
 
 Atom_Table :: struct { _: int }
-Names :: struct { length, prototype, constructor, name, message: Key }
+Names :: struct {
+	length, prototype, constructor, name, message, cause, stack, errors, error, suppressed, value, done, next, return_, throw,
+	get, set, enumerable, configurable, writable, toString, toLocaleString, valueOf, toJSON, join, index, has, keys, size,
+	proxy, revoke, raw, anonymous, default_, globalThis, then, callee, caller, arguments, __proto__: Key,
+	Symbol_iterator, Symbol_asyncIterator, Symbol_hasInstance, Symbol_toPrimitive, Symbol_toStringTag, Symbol_species,
+	Symbol_isConcatSpreadable, Symbol_unscopables, Symbol_match, Symbol_matchAll, Symbol_replace, Symbol_search, Symbol_split,
+	Symbol_dispose, Symbol_asyncDispose: Key,
+}
 atoms_init :: proc(vm: ^VM) { todo("atoms") }
 str_from_utf8 :: proc "contextless" (vm: ^VM, s: string) -> ^String { todo("str_from_utf8") }
 str_from_latin1 :: proc "contextless" (vm: ^VM, s: []u8) -> ^String { todo("str_from_latin1") }
@@ -127,18 +134,6 @@ iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (Iter, bool) { tod
 iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, ok: bool) { todo("iter_next") }
 iter_close :: proc "contextless" (vm: ^VM, it: ^Iter, throwing: bool) -> bool { todo("iter_close") }
 Iter :: struct { iter, next: Value, index: int }
-
-Builtin_State :: struct { _: int }
-Job_Queue :: struct { _: int }
-realm_init :: proc(vm: ^VM) { todo("realm") }
-def_fn :: proc "contextless" (vm: ^VM, o: ^Object, name: string, length: int, fn: Native_Fn, intrinsic := Intrinsic.None) -> ^Native_Function { todo("def_fn") }
-def_getter :: proc "contextless" (vm: ^VM, o: ^Object, name: string, get: Native_Fn, set: Native_Fn = nil) { todo("def_getter") }
-def_ctor :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn, proto: ^Object) -> ^Native_Function { todo("def_ctor") }
-new_native :: proc "contextless" (vm: ^VM, name: Key, length: int, fn: Native_Fn) -> ^Native_Function { todo("new_native") }
-proto_from_ctor :: proc "contextless" (vm: ^VM, new_target: Value, fallback: Proto) -> (^Object, bool) { todo("proto_from_ctor") }
-arg :: #force_inline proc "contextless" (args: [^]Value, argc, i: int) -> Value { return i < argc ? args[i] : UNDEFINED }
-enqueue_job :: proc "contextless" (vm: ^VM, fn: Native_Fn, args: ..Value) { todo("enqueue_job") }
-run_jobs :: proc "contextless" (vm: ^VM) -> bool { todo("run_jobs") }
 
 Parse_Goal :: enum u8 { Script, Module, Eval, Function_Body }
 Parse_Options :: struct { goal: Parse_Goal, strict, allow_new_target, allow_super_prop, allow_super_call, in_class_field: bool, private_names: []string }

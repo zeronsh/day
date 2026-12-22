@@ -12,9 +12,10 @@ main :: proc() {
 	data, err := os.read_entire_file(args[0], context.allocator)
 	if err != nil { fmt.eprintln("cannot read", args[0]); os.exit(2) }
 	vm := day.vm_create()
+	timers_init(vm)
 	if dump {
 		if code, ok := day.compile_source(vm, args[0], string(data), {}); ok { day.disasm(vm, code); return }
-	} else if _, ok := day.eval_script(vm, args[0], string(data)); ok && day.run_jobs(vm) { return }
-	if s, ok := day.to_str(vm, vm.exception); ok { fmt.eprintln("Uncaught", day.str_to_utf8(vm, s)) }
+	} else if _, ok := day.eval_script(vm, args[0], string(data)); ok && run_event_loop(vm) { return }
+	fmt.eprintln("Uncaught", day.inspect(vm, vm.exception))
 	os.exit(1)
 }

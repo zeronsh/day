@@ -1,0 +1,406 @@
+package day
+
+import "core:os"
+import "core:strings"
+import "core:time"
+import "core:fmt"
+
+INSPECT_MAX_DEPTH :: 3
+INSPECT_MAX_ITEMS :: 100
+INSPECT_LINE_WIDTH :: 76
+
+Inspector :: struct { vm: ^VM, stack: [dynamic]^Object }
+
+init_console :: proc(vm: ^VM) {
+	console := new_object(vm, vm.protos[.Object])
+	for name in ([?]string{"log", "info", "debug"}) { def_fn(vm, console, name, 0, console_log) }
+	for name in ([?]string{"error", "warn", "trace"}) { def_fn(vm, console, name, 0, console_error) }
+	put(vm, vm.global, atom(vm, "console"), from_cell(console), ATTR_HIDDEN)
+	def_fn(vm, vm.global, "print", 0, console_log)
+	def_fn(vm, vm.global, "queueMicrotask", 1, queue_microtask)
+	performance := new_object(vm, vm.protos[.Object])
+	def_fn(vm, performance, "now", 0, performance_now)
+	put(vm, vm.global, atom(vm, "performance"), from_cell(performance), ATTR_HIDDEN)
+}
+
+performance_now :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	context = vm.ctx
+	return from_f64(time.duration_milliseconds(time.tick_since(vm.builtins.start))), true
+}
+
+console_log :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	console_write(vm, os.stdout, args[:argc])
+	return UNDEFINED, true
+}
+
+console_error :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	console_write(vm, os.stderr, args[:argc])
+	return UNDEFINED, true
+}
+
+console_write :: proc "contextless" (vm: ^VM, file: ^os.File, args: []Value) {
+	context = vm.ctx
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	for v, i in args {
+		if i > 0 { strings.write_byte(&sb, ' ') }
+		if is_string(v) {
+			text := str_to_utf8(vm, as_string(v))
+			strings.write_string(&sb, text)
+			delete(text)
+		} else {
+			inspect_to(vm, &sb, v)
+		}
+	}
+	strings.write_byte(&sb, '\n')
+	os.write(file, sb.buf[:])
+}
+
+inspect :: proc(vm: ^VM, v: Value, allocator := context.allocator) -> string {
+	sb := strings.builder_make(allocator)
+	inspect_to(vm, &sb, v)
+	return strings.to_string(sb)
+}
+
+inspect_to :: proc(vm: ^VM, sb: ^strings.Builder, v: Value) {
+	saved := vm.exception
+	it := Inspector{vm = vm}
+	defer delete(it.stack)
+	inspect_value(&it, sb, v, 0)
+	vm.exception = saved
+}
+
+@(private="file")
+write_js_string :: proc(vm: ^VM, sb: ^strings.Builder, s: ^String) {
+	text := str_to_utf8(vm, s)
+	defer delete(text)
+	strings.write_string(sb, text)
+}
+
+@(private="file")
+write_quoted :: proc(vm: ^VM, sb: ^strings.Builder, s: ^String) {
+	text := str_to_utf8(vm, s)
+	defer delete(text)
+	quote := u8('\'')
+	if strings.contains_rune(text, '\'') { quote = strings.contains_rune(text, '"') ? '`' : '"' }
+	strings.write_byte(sb, quote)
+	for i in 0 ..< len(text) {
+		c := text[i]
+		switch {
+		case c == '\n': strings.write_string(sb, "\\n")
+		case c == '\t': strings.write_string(sb, "\\t")
+		case c == '\r': strings.write_string(sb, "\\r")
+		case c == '\\' || c == quote:
+			strings.write_byte(sb, '\\')
+			strings.write_byte(sb, c)
+		case c < 0x20: fmt.sbprintf(sb, "\\x%02x", c)
+		case: strings.write_byte(sb, c)
+		}
+	}
+	strings.write_byte(sb, quote)
+}
+
+@(private="file")
+own_data :: proc(vm: ^VM, o: ^Object, key: Key) -> Value {
+	p, ok := get_own(vm, o, key)
+	if !ok || !p.found || .Accessor in p.attrs { return EMPTY }
+	return p.value
+}
+
+@(private="file")
+inherited_data :: proc(vm: ^VM, o: ^Object, key: Key) -> Value {
+	for p := o; p != nil && p.kind != .Proxy; p = obj_proto(vm, p) {
+		if v := own_data(vm, p, key); v != EMPTY { return v }
+	}
+	return EMPTY
+}
+
+@(private="file")
+constructor_name :: proc(vm: ^VM, o: ^Object) -> string {
+	p := obj_proto(vm, o)
+	if p == nil { return strings.clone("[Object: null prototype]") }
+	c := inherited_data(vm, p, vm.names.constructor)
+	if !is_callable(c) { return strings.clone("Object") }
+	n := own_data(vm, as_object(c), vm.names.name)
+	if !is_string(n) || as_string(n).len == 0 { return strings.clone("Object") }
+	return str_to_utf8(vm, as_string(n))
+}
+
+@(private="file")
+is_identifier :: proc(s: string) -> bool {
+	if len(s) == 0 || (s[0] >= '0' && s[0] <= '9') { return false }
+	for i in 0 ..< len(s) {
+		switch s[i] {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '$':
+		case: return false
+		}
+	}
+	return true
+}
+
+inspect_value :: proc(it: ^Inspector, sb: ^strings.Builder, v: Value, depth: int) {
+	vm := it.vm
+	switch {
+	case v == UNDEFINED: strings.write_string(sb, "undefined")
+	case v == NULL:      strings.write_string(sb, "null")
+	case v == TRUE:      strings.write_string(sb, "true")
+	case v == FALSE:     strings.write_string(sb, "false")
+	case v == EMPTY:     strings.write_string(sb, "<empty>")
+	case is_number(v):
+		if !is_int(v) && transmute(u64)as_double(v) == 1 << 63 { strings.write_string(sb, "-0") } else { write_js_string(vm, sb, num_to_str(vm, as_num(v))) }
+	case is_string(v): write_quoted(vm, sb, as_string(v))
+	case is_symbol(v): inspect_symbol(vm, sb, v)
+	case is_bigint(v):
+		write_js_string(vm, sb, big_to_str(vm, (^BigInt)(uintptr(v))))
+		strings.write_byte(sb, 'n')
+	case is_object(v): inspect_object(it, sb, as_object(v), depth)
+	case: fmt.sbprintf(sb, "<internal %v>", cell_kind(v))
+	}
+}
+
+@(private="file")
+inspect_symbol :: proc(vm: ^VM, sb: ^strings.Builder, v: Value) {
+	strings.write_string(sb, "Symbol(")
+	desc := (^Symbol)(uintptr(v)).desc
+	if is_string(desc) { write_js_string(vm, sb, as_string(desc)) }
+	strings.write_byte(sb, ')')
+}
+
+@(private="file")
+inspect_error_header :: proc(vm: ^VM, sb: ^strings.Builder, o: ^Object) {
+	stack := own_data(vm, o, vm.names.stack)
+	name, message := inherited_data(vm, o, vm.names.name), inherited_data(vm, o, vm.names.message)
+	if is_string(name) { write_js_string(vm, sb, as_string(name)) } else { strings.write_string(sb, "Error") }
+	if is_string(message) && as_string(message).len > 0 {
+		strings.write_string(sb, ": ")
+		write_js_string(vm, sb, as_string(message))
+	}
+	if is_string(stack) && as_string(stack).len > 0 {
+		strings.write_byte(sb, '\n')
+		text := str_to_utf8(vm, as_string(stack))
+		defer delete(text)
+		strings.write_string(sb, strings.trim_right_space(text))
+	}
+}
+
+@(private="file")
+inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: int) {
+	vm := it.vm
+	for seen in it.stack { if seen == o { strings.write_string(sb, "[Circular]"); return } }
+	if o.kind == .Proxy { strings.write_string(sb, "[Proxy]"); return }
+	name := constructor_name(vm, o)
+	defer delete(name)
+	if depth > INSPECT_MAX_DEPTH && o.kind != .Error && .Callable not_in o.flags {
+		fmt.sbprintf(sb, "[%s]", name)
+		return
+	}
+	append(&it.stack, o)
+	defer pop(&it.stack)
+
+	parts: [dynamic]string
+	defer { for p in parts { delete(p) }; delete(parts) }
+	open, close := "{", "}"
+	prefix := strings.builder_make()
+	defer strings.builder_destroy(&prefix)
+	skip_indices := false
+
+	#partial switch o.kind {
+	case .Array:
+		open, close = "[", "]"
+		skip_indices = true
+		n := int(elem_hdr(o).len)
+		if name != "Array" { fmt.sbprintf(&prefix, "%s(%d) ", name, n) }
+		holes := 0
+		shown := 0
+		flush_holes :: proc(parts: ^[dynamic]string, holes: ^int) {
+			if holes^ > 0 { append(parts, fmt.aprintf("<%d empty item%s>", holes^, holes^ > 1 ? "s" : "")); holes^ = 0 }
+		}
+		for i in 0 ..< n {
+			if shown >= INSPECT_MAX_ITEMS { break }
+			p, ok := get_own(vm, o, key_from_index(u32(i)))
+			if !ok || !p.found { holes += 1; if holes > 1 << 16 { holes += n - i - 1; break }; continue }
+			flush_holes(&parts, &holes)
+			append(&parts, inspect_property(it, p, depth))
+			shown += 1
+		}
+		flush_holes(&parts, &holes)
+		if shown >= INSPECT_MAX_ITEMS && n > shown { append(&parts, fmt.aprintf("... %d more items", n - shown)) }
+	case .Function, .Native_Function, .Bound_Function:
+		fname := own_data(vm, o, vm.names.name)
+		is_class := .Class_Ctor in o.flags
+		strings.write_string(&prefix, is_class ? "[class " : "[Function")
+		if is_string(fname) && as_string(fname).len > 0 {
+			if !is_class { strings.write_string(&prefix, ": ") }
+			write_js_string(vm, &prefix, as_string(fname))
+		} else {
+			strings.write_string(&prefix, is_class ? "(anonymous)" : " (anonymous)")
+		}
+		strings.write_string(&prefix, "] ")
+	case .Error:
+		inspect_error_header(vm, &prefix, o)
+		strings.write_byte(&prefix, ' ')
+	case .Boolean, .Number, .String_Object, .Symbol_Object, .BigInt_Object:
+		fmt.sbprintf(&prefix, "[%s: ", name)
+		inspect_value(it, &prefix, (^Wrapper)(o).value, depth + 1)
+		strings.write_string(&prefix, "] ")
+		skip_indices = true
+	case .Date, .RegExp:
+		s, ok := to_str(vm, from_cell(o))
+		if ok { write_js_string(vm, &prefix, s); strings.write_byte(&prefix, ' ') } else { fmt.sbprintf(&prefix, "%s ", name) }
+	case .Map, .Set:
+		inspect_collection(it, &prefix, &parts, o, name, depth)
+	case .Typed_Array:
+		open, close = "[", "]"
+		skip_indices = true
+		n, ok := length_of(vm, o)
+		if ok {
+			fmt.sbprintf(&prefix, "%s(%d) ", name, n)
+			for i in 0 ..< min(n, INSPECT_MAX_ITEMS) {
+				x, got := get_index(vm, from_cell(o), i)
+				if !got { break }
+				append(&parts, inspect_nested(it, x, depth))
+			}
+			if n > INSPECT_MAX_ITEMS { append(&parts, fmt.aprintf("... %d more items", n - INSPECT_MAX_ITEMS)) }
+		}
+	case .Arguments:
+		strings.write_string(&prefix, "[Arguments] ")
+	case:
+		if name != "Object" { fmt.sbprintf(&prefix, "%s ", name) }
+	}
+
+	tag := inherited_data(vm, o, vm.names.Symbol_toStringTag)
+	if is_string(tag) && o.kind != .Typed_Array {
+		text := str_to_utf8(vm, as_string(tag))
+		if text != name { fmt.sbprintf(&prefix, "[%s] ", text) }
+		delete(text)
+	}
+
+	keys, ok := own_keys(vm, o, .All)
+	if ok {
+		count := int(elem_hdr(keys).len)
+		shown := 0
+		for i in 0 ..< count {
+			kv := keys.bf[i]
+			key, key_ok := to_key(vm, kv)
+			if !key_ok || (key_is_index(key) && skip_indices) { continue }
+			p, own_ok := get_own(vm, o, key)
+			if !own_ok || !p.found || .Enumerable not_in p.attrs { continue }
+			if shown >= INSPECT_MAX_ITEMS { append(&parts, strings.clone("...")); break }
+			shown += 1
+			b := strings.builder_make()
+			if is_symbol(kv) {
+				strings.write_byte(&b, '[')
+				inspect_symbol(vm, &b, kv)
+				strings.write_byte(&b, ']')
+			} else {
+				text := str_to_utf8(vm, as_string(kv))
+				if is_identifier(text) || key_is_index(key) { strings.write_string(&b, text) } else { write_quoted(vm, &b, as_string(kv)) }
+				delete(text)
+			}
+			strings.write_string(&b, ": ")
+			value := inspect_property(it, p, depth)
+			strings.write_string(&b, value)
+			delete(value)
+			append(&parts, strings.to_string(b))
+		}
+	}
+
+	head := strings.to_string(prefix)
+	if len(parts) == 0 {
+		#partial switch o.kind {
+		case .Function, .Native_Function, .Bound_Function, .Error, .Boolean, .Number, .String_Object, .Symbol_Object, .BigInt_Object, .Date, .RegExp:
+			strings.write_string(sb, head[:max(0, len(head) - 1)])
+			return
+		}
+		strings.write_string(sb, head)
+		strings.write_string(sb, open)
+		strings.write_string(sb, close)
+		return
+	}
+	strings.write_string(sb, head)
+	write_parts(sb, parts[:], open, close, depth)
+}
+
+@(private="file")
+write_parts :: proc(sb: ^strings.Builder, parts: []string, open, close: string, depth: int) {
+	total := len(parts) * 2 + len(open) + len(close)
+	multiline := false
+	for p in parts {
+		total += len(p)
+		if strings.contains_rune(p, '\n') { multiline = true }
+	}
+	strings.write_string(sb, open)
+	if !multiline && total <= INSPECT_LINE_WIDTH {
+		strings.write_byte(sb, ' ')
+		for p, i in parts {
+			if i > 0 { strings.write_string(sb, ", ") }
+			strings.write_string(sb, p)
+		}
+		strings.write_byte(sb, ' ')
+	} else {
+		indent :: proc(sb: ^strings.Builder, n: int) { strings.write_byte(sb, '\n'); for _ in 0 ..< n { strings.write_string(sb, "  ") } }
+		column := INSPECT_LINE_WIDTH
+		for p, i in parts {
+			short := open == "[" && !multiline && len(p) <= 16
+			if !short || column + len(p) + 2 > INSPECT_LINE_WIDTH { indent(sb, depth + 1); column = 0 } else { strings.write_byte(sb, ' ') }
+			strings.write_string(sb, p)
+			if i + 1 < len(parts) { strings.write_byte(sb, ',') }
+			column += len(p) + 2
+		}
+		indent(sb, depth)
+	}
+	strings.write_string(sb, close)
+}
+
+@(private="file")
+inspect_nested :: proc(it: ^Inspector, v: Value, depth: int) -> string {
+	b := strings.builder_make()
+	inspect_value(it, &b, v, depth + 1)
+	return strings.to_string(b)
+}
+
+@(private="file")
+inspect_property :: proc(it: ^Inspector, p: Own_Prop, depth: int) -> string {
+	if .Accessor in p.attrs {
+		a := (^Accessor)(uintptr(p.value))
+		getter, setter := is_callable(a.get), is_callable(a.set)
+		return strings.clone(getter && setter ? "[Getter/Setter]" : getter ? "[Getter]" : "[Setter]")
+	}
+	return inspect_nested(it, p.value, depth)
+}
+
+@(private="file")
+inspect_collection :: proc(it: ^Inspector, prefix: ^strings.Builder, parts: ^[dynamic]string, o: ^Object, name: string, depth: int) {
+	vm := it.vm
+	is_map := o.kind == .Map
+	proto := vm.protos[is_map ? .Map : .Set]
+	size, size_ok := get_from(vm, proto, vm.names.size, from_cell(o))
+	if !size_ok { return }
+	inspected := inspect_nested(it, size, depth)
+	fmt.sbprintf(prefix, "%s(%s) ", name, inspected)
+	delete(inspected)
+	entries, entries_ok := get(vm, from_cell(proto), vm.names.Symbol_iterator)
+	if !entries_ok { return }
+	iterator, iterator_ok := call(vm, entries, from_cell(o))
+	if !iterator_ok { return }
+	next, next_ok := get(vm, iterator, vm.names.next)
+	if !next_ok { return }
+	for shown := 0; ; shown += 1 {
+		result, ok := call(vm, next, iterator)
+		if !ok || !is_object(result) { return }
+		done, _ := get(vm, result, vm.names.done)
+		if to_bool(done) { return }
+		if shown >= INSPECT_MAX_ITEMS { append(parts, strings.clone("...")); return }
+		value, _ := get(vm, result, vm.names.value)
+		if is_map {
+			k, _ := get_index(vm, value, 0)
+			v, _ := get_index(vm, value, 1)
+			ks, vs := inspect_nested(it, k, depth), inspect_nested(it, v, depth)
+			append(parts, fmt.aprintf("%s => %s", ks, vs))
+			delete(ks)
+			delete(vs)
+		} else {
+			append(parts, inspect_nested(it, value, depth))
+		}
+	}
+}
