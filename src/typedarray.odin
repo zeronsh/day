@@ -357,8 +357,9 @@ buffer_resize :: proc "contextless" (vm: ^VM, b: ^Array_Buffer, len: int) -> boo
 				return false
 			}
 		}
-		cell, data := bytes_new(vm, cap)
+		cell, data := bytes_new(vm, cap, false)
 		intrinsics.mem_copy_non_overlapping(data, b.data, b.len)
+		intrinsics.mem_zero(data[b.len:], cap - b.len)
 		b.store, b.data, b.cap = cell, data, cap
 		barrier(vm, b, from_cell(cell))
 	}

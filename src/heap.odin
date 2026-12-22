@@ -137,7 +137,7 @@ Heap :: struct {
 	purge:      Purge_Step,
 	purge_at:   int,
 	purge_end:  int,
-	purge_keep: int,
+	purge_keep, purge_old: int,
 	atoms_young: int,
 	finals_end: int,
 	sweep_at:   u32,
@@ -155,6 +155,7 @@ Heap :: struct {
 	refills:    int,
 	young_bytes: int,
 	least:      int,
+	fleeting:   Fleeting,
 }
 Gc_Swept :: struct { live, large, small_new, large_new: int }
 Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
@@ -200,7 +201,6 @@ vec_grow :: #force_no_inline proc "contextless" (v: ^Vec($T)) -> bool {
 	return true
 }
 
-@(private = "file")
 mark_push :: #force_inline proc "contextless" (h: ^Heap, c: ^Cell) {
 	if h.mark_stack.n == h.mark_stack.cap {
 		mark_push_slow(h, c)
@@ -491,7 +491,7 @@ gc_tenure :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) {
 	g := (uintptr(c) - vm.heap.base) >> GRANULE_SHIFT
 	w := &vm.heap.marks[g >> 6]
 	bit := u64(1) << (g & 63)
-	if w^ & bit != 0 { return }
+	if w^ & bit != 0 && !(c.gc & GC_FLEETING != 0 && fleeting_tenure(&vm.heap, c)) { return }
 	w^ |= bit
 	c.gc = 0
 	if !vec_push(&vm.heap.remembered, c) { vm.heap.forgetful = true }
@@ -967,9 +967,10 @@ gc_clear_kept :: proc "contextless" (vm: ^VM) {
 }
 
 cell_is_live :: proc "contextless" (vm: ^VM, c: rawptr) -> bool { return gc_is_marked(vm, c) }
-gc_is_marked :: #force_inline proc "contextless" (vm: ^VM, c: rawptr) -> bool {
-	g := (uintptr(c) - vm.heap.base) >> GRANULE_SHIFT
-	return vm.heap.marks[g >> 6] >> (g & 63) & 1 != 0
+gc_is_marked :: #force_inline proc "contextless" (vm: ^VM, c: rawptr) -> bool { return gc_marked(&vm.heap, c) }
+gc_marked :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) -> bool {
+	g := (uintptr(c) - h.base) >> GRANULE_SHIFT
+	return h.marks[g >> 6] >> (g & 63) & 1 != 0
 }
 
 heap_cell_size :: proc "contextless" (vm: ^VM, c: rawptr) -> int {
@@ -1005,6 +1006,7 @@ gc_enter :: #force_no_inline proc "contextless" (vm: ^VM, request: Gc_Request, p
 	}
 	h.precise = request == .Full
 	cycle_run(vm, uintptr(&registers))
+	if h.phase == .Mark && h.fleeting.n_cells > 0 { fleeting_promote(h) }
 	stack_wipe()
 	ns := i64(time.tick_since(started))
 	h.stats.total_ns += ns
@@ -1047,6 +1049,7 @@ cycle_begin :: proc "contextless" (vm: ^VM, full: bool) {
 	h.mark_stack.n = 0
 	h.weak.n = 0
 	h.codes.n = 0
+	if full { fleeting_drop(h) } else { fleeting_forget(h) }
 	if full {
 		if h.taken == h.marks { h.marks, h.last_marks = h.last_marks, h.marks }
 		h.taken = h.last_marks
@@ -1072,7 +1075,11 @@ cycle_run :: proc "contextless" (vm: ^VM, sp: uintptr) {
 		if h.deadline != 0 && h.deadline - time.tick_now()._nsec < min(h.budget, SLICE_NS) / 2 { return }
 		scan_roots(vm, sp)
 		h.tries += 1
-		if !drain(vm) { return }
+		if !drain(vm) {
+			fleeting_abandon(h)
+			return
+		}
+		if !fleeting_settle(vm) { return }
 		cycle_finish(vm)
 	}
 	if h.phase == .Purge && !purge_run(vm) { return }
@@ -1091,7 +1098,10 @@ scan_roots :: proc "contextless" (vm: ^VM, sp: uintptr) {
 	h.scanned = true
 	for i in 0 ..< h.remembered.n { if c := h.remembered.p[i]; gc_is_marked(vm, c) { mark_push(h, c) } }
 	h.remembered.n = 0
+	h.fleeting.asking = !QUICKJS
 	mark_range(h, sp, h.stack_base)
+	if len(vm.stack) > 0 { mark_range(h, uintptr(raw_data(vm.stack)), uintptr(vm.top)) }
+	h.fleeting.asking = false
 	if h.full {
 		mark_shape_ids(h, sp, h.stack_base)
 		mark_guard_shapes(h, &vm.builtins.array_ctor_guard)
@@ -1104,7 +1114,6 @@ scan_roots :: proc "contextless" (vm: ^VM, sp: uintptr) {
 	}
 	mark_range(h, uintptr(&vm.base), uintptr(&vm.heap))
 	mark_range(h, uintptr(&vm.shapes), uintptr(&vm.native_limit))
-	if len(vm.stack) > 0 { mark_range(h, uintptr(raw_data(vm.stack)), uintptr(vm.top)) }
 	for i in (h.full && first ? 0 : h.kept_old) ..< h.kept_alive.n { mark_cell(h, h.kept_alive.p[i]) }
 	h.kept_old = h.kept_alive.n
 	for i in 0 ..< h.after.n { mark_cell(h, h.after.p[i].arg) }
@@ -1149,7 +1158,7 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 	h.spans.n = 0
 	if h.full { h.passing_counted = h.passing }
 	h.survived = h.young
-	h.least = h.young_bytes > h.young / 2 ? 4 * NURSERY_MIN : h.refills < NURSERY_REFILLS ? NURSERY_MIN : 2 * NURSERY_MIN
+	h.least = h.young_bytes > h.young / 2 ? 2 * NURSERY_MIN : h.refills < NURSERY_REFILLS ? NURSERY_MIN : 2 * NURSERY_MIN
 	h.refills, h.young_bytes = 0, 0
 	h.prior = h.live
 	h.live += h.young
@@ -1162,7 +1171,8 @@ sweep_done :: proc "contextless" (vm: ^VM) {
 	h := &vm.heap
 	h.phase = .Idle
 	small, large := h.swept.small_new, h.swept.large_new
-	if !h.full { small, large = h.swept.live - h.swept.large - (h.prior - h.live_large), h.swept.large - h.live_large }
+	if !h.full { small, large = h.swept.live - h.swept.large - (h.prior - h.live_large), h.swept.large - h.live_large + h.fleeting.passed }
+	large = max(large - h.fleeting.large, 0)
 	h.live, h.live_large = h.swept.live, h.swept.large
 	steady := h.mark_work >= MARK_WORK_HIGH
 	if h.survived >= NURSERY_MIN / 2 {
@@ -1209,7 +1219,7 @@ when GC_STRESS > 0 {
 	verify_cell :: proc "contextless" (vm: ^VM, granule: u32) {
 		h := &vm.heap
 		c := (^Cell)(h.base + uintptr(granule) << GRANULE_SHIFT)
-		if h.marks[granule >> 6] >> (granule & 63) & 1 == 0 || c.gc & (GC_LISTED | GC_PENDING) != 0 { return }
+		if h.marks[granule >> 6] >> (granule & 63) & 1 == 0 || c.gc & (GC_LISTED | GC_PENDING) != 0 || c.gc & GC_FLEETING != 0 && fleeting_find(h, c) >= 0 { return }
 		#partial switch c.kind {
 		case .Aux, .Sparse, .Bytes, .Prop_Table: return
 		}
@@ -1260,6 +1270,7 @@ gc_revive :: #force_no_inline proc "contextless" (vm: ^VM, c: ^Cell) {
 	h := &vm.heap
 	work, deadline := h.work, h.deadline
 	h.work, h.deadline = max(int), 0
+	if h.fleeting.n_cells > 0 && (c.kind != .String || transmute(u8)c.flags & (STR_ROPE | STR_SLICE) != 0) { fleeting_promote(h) }
 	mark_cell(h, c)
 	drain(vm)
 	h.work, h.deadline = work, deadline
@@ -1294,7 +1305,7 @@ purge_run :: proc "contextless" (vm: ^VM) -> bool {
 		case .Atoms:
 			if !atoms_sweep(vm, h.full, h.atoms_young, &h.purge_at, part) { continue }
 			from := h.full ? 0 : h.finals_old
-			h.purge_keep = from
+			h.purge_keep, h.purge_old = from, from
 			purge_next(h, from, h.finals_end)
 		case .Finals:
 			end := min(h.purge_at + part, h.purge_end)
@@ -1303,11 +1314,15 @@ purge_run :: proc "contextless" (vm: ^VM) -> bool {
 				h.purge_at += 1
 				if gc_is_marked(vm, e.cell) {
 					h.finals.p[h.purge_keep] = e
+					if e.cell.gc & GC_FLEETING == 0 {
+						h.finals.p[h.purge_keep], h.finals.p[h.purge_old] = h.finals.p[h.purge_old], e
+						h.purge_old += 1
+					}
 					h.purge_keep += 1
 				} else { e.fn(vm, e.cell) }
 			}
 			if h.purge_at < h.purge_end { continue }
-			h.finals_old = h.purge_keep
+			h.finals_old = h.purge_old
 			for i in h.purge_end ..< h.finals.n {
 				h.finals.p[h.purge_keep] = h.finals.p[i]
 				h.purge_keep += 1
@@ -1536,7 +1551,6 @@ cell_regions :: proc "contextless" (vm: ^VM, c: ^Cell) -> (list: [3]Scan_Region)
 	return
 }
 
-@(private = "file")
 scan_resume :: #force_no_inline proc "contextless" (vm: ^VM, tagged: ^Cell) {
 	h := &vm.heap
 	h.mark_stack.n -= 1
@@ -1633,6 +1647,9 @@ mark_shape_ids :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintp
 	}
 }
 
+@(private = "file")
+mark_found :: #force_inline proc "contextless" (h: ^Heap, c: ^Cell) { if !h.fleeting.asking || !fleeting_aside(h, c) { mark_cell(h, c) } }
+
 @(private = "file", no_sanitize_address)
 mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
 	when GC_STRESS > 0 { if h.verifying != nil && (h.verifying.kind == .Generator || h.verifying.kind == .Async_Generator) { return } }
@@ -1643,8 +1660,8 @@ mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
 	case .Large_Tail:
 		idx = info.link
 		if off - uintptr(idx) << BLOCK_SHIFT >= uintptr(h.blocks[idx].bytes) { return }
-		mark_cell(h, rawptr(h.base + uintptr(idx) << BLOCK_SHIFT))
-	case .Large: mark_cell(h, rawptr(h.base + uintptr(idx) << BLOCK_SHIFT))
+		mark_found(h, (^Cell)(h.base + uintptr(idx) << BLOCK_SHIFT))
+	case .Large: mark_found(h, (^Cell)(h.base + uintptr(idx) << BLOCK_SHIFT))
 	case .Small:
 		units := u32(info.units)
 		g := u32(off & (BLOCK_SIZE - 1)) >> GRANULE_SHIFT
@@ -1654,9 +1671,9 @@ mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
 		live := c.kind != .Free
 		if g >= u32(info.sweep) {
 			at := idx * BLOCK_GRANULES + g
-			live = h.full && h.last_marks[at >> 6] >> (at & 63) & 1 != 0
+			live = h.full ? h.last_marks[at >> 6] >> (at & 63) & 1 != 0 : c.gc & GC_FLEETING != 0 && fleeting_find(h, c) >= 0
 		}
-		if live { mark_cell(h, c) }
+		if live { mark_found(h, c) }
 	}
 }
 
@@ -1766,7 +1783,6 @@ trace_common :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) {
 	}
 }
 
-@(private = "file")
 trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	h := &vm.heap
 	c.gc |= GC_BLACK

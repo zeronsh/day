@@ -276,7 +276,7 @@ uint8_from_base64 :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	str := string_argument(vm, arg(args, argc, 0)) or_return
 	url, last := decode_options(vm, arg(args, argc, 1)) or_return
 	s := ascii_view(vm, str)
-	ta := typed_new(vm, .Uint8, len(s) / 4 * 3 + 3) or_return
+	ta := typed_new(vm, .Uint8, len(s) / 4 * 3 + 3, nil, false) or_return
 	_, written, valid := base64_decode(s, ta.data[:ta.len], max(int), url, last)
 	if !valid { return throw_syntax(vm, "Invalid base64 string") }
 	shrink(ta, written)
@@ -298,7 +298,7 @@ uint8_from_hex :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	str := string_argument(vm, arg(args, argc, 0)) or_return
 	s := ascii_view(vm, str)
 	if len(s) & 1 != 0 { return throw_syntax(vm, "Hex string must have an even length") }
-	ta := typed_new(vm, .Uint8, len(s) / 2) or_return
+	ta := typed_new(vm, .Uint8, len(s) / 2, nil, false) or_return
 	if _, valid := hex_decode(s, ta.data[:ta.len]); !valid { return throw_syntax(vm, "Invalid hex string") }
 	return from_cell(ta), true
 }

@@ -213,8 +213,10 @@ transfer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int,
 	if len <= b.cap && len >= b.cap / 2 {
 		out = buffer_steal(vm, b, len)
 	} else {
-		out = buffer_new(vm, vm.protos[.Array_Buffer], len) or_return
-		intrinsics.mem_copy_non_overlapping(out.data, b.data, min(len, b.len))
+		out = buffer_new(vm, vm.protos[.Array_Buffer], len, -1, false) or_return
+		kept := min(len, b.len)
+		intrinsics.mem_copy_non_overlapping(out.data, b.data, kept)
+		intrinsics.mem_zero(out.data[kept:], len - kept)
 	}
 	if keep {
 		out.max_len = b.max_len

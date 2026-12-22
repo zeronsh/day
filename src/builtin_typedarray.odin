@@ -128,7 +128,7 @@ typed_from_object :: proc "contextless" (vm: ^VM, elem: Elem_Type, o: ^Object, p
 	if method != UNDEFINED {
 		list := o
 		if !typed_iterates_directly(vm, o, method) { list = typed_collect(vm, from_cell(o), method) or_return }
-		ta = typed_new(vm, elem, int(elem_hdr(list).len), proto) or_return
+		ta = typed_new(vm, elem, int(elem_hdr(list).len), proto, false) or_return
 		typed_store_values(vm, ta, 0, list, 0) or_return
 		return ta, true
 	}
@@ -226,7 +226,7 @@ typed_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 			} else if elem, standard := typed_standard(vm, this); standard {
 				from := (^Typed_Array)(src)
 				typed_sync(vm, from)
-				ta := typed_new(vm, elem, from.len) or_return
+				ta := typed_new(vm, elem, from.len, nil, elem_is_big(from.elem) != elem_is_big(elem)) or_return
 				if elem_is_big(from.elem) == elem_is_big(elem) {
 					elems_copy(ta.data, ta.elem, from.data, from.elem, from.len)
 					return from_cell(ta), true

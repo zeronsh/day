@@ -262,7 +262,7 @@ save :: proc "c" (vm: ^VM, function: Handle, flags: u32) -> Handle {
 	image, ok := day.image_save(vm, fn, transmute(bit_set[day.Image_Strip; u8])u8(flags & 3))
 	if !ok { return day.handle_fail(vm) }
 	defer delete(image)
-	b, made := day.buffer_new(vm, vm.protos[.Array_Buffer], len(image))
+	b, made := day.buffer_new(vm, vm.protos[.Array_Buffer], len(image), -1, false)
 	if made { copy(b.data[:len(image)], image) }
 	return day.handle_result(vm, day.from_cell(b), made)
 }

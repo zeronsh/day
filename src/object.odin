@@ -680,13 +680,19 @@ sparse_sorted :: proc "contextless" (vm: ^VM, s: ^Sparse) -> []u32 {
 	return list[:n]
 }
 
+obj_storage :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> ^Cell {
+	if bf_is_own(o) { return nil }
+	s := obj_shape(vm, o)
+	return (^Cell)(uintptr(o.bf) - uintptr(16 + 8 * (ool_cap_for(s, s.slots) + elems_trimmed(o, s))))
+}
+
 object_trace :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
 	h := &vm.heap
 	if o.shape == 0 { return }
 	s := obj_shape(vm, o)
 	mark_cell(h, s)
 	if o.bf == empty_elements() || o.bf == nil { return }
-	if !bf_is_own(o) { mark_only(h, rawptr(uintptr(o.bf) - uintptr(16 + 8 * (ool_cap_for(s, s.slots) + elems_trimmed(o, s))))) }
+	if c := obj_storage(vm, o); c != nil { mark_only(h, c) }
 	hdr := elem_hdr(o)
 	if hdr.cap & SPARSE_CAP != 0 {
 		mark_only(h, obj_sparse(o))
