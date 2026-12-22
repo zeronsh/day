@@ -3,7 +3,8 @@ package day
 import "base:intrinsics"
 import "base:runtime"
 
-KARATSUBA_LIMBS     :: 28
+KARATSUBA_LIMBS     :: 32
+KARATSUBA_SQR_LIMBS :: 64
 RECURSIVE_DIV_LIMBS :: 40
 RADIX_SPLIT_LIMBS   :: 24
 
@@ -108,39 +109,45 @@ limbs_mul_1 :: proc "contextless" (r, a: [^]u64, n: int, m, carry: u64) -> u64 {
 	return carry
 }
 
-limbs_addmul_1 :: proc "contextless" (r, a: [^]u64, n: int, m: u64) -> (carry: u64) {
+limb_wide_mul :: #force_inline proc "contextless" (x, y: u64) -> (lo, hi: u64) {
+	t := u128(x) * u128(y)
+	return u64(t), u64(t >> 64)
+}
+
+limbs_mul_accumulate :: #force_inline proc "contextless" (r, a: [^]u64, n: int, m: u64, $flip: u64) -> (carry: u64) {
 	i := 0
-	for ; i + 2 <= n; i += 2 {
-		t := u128(a[i]) * u128(m) + u128(r[i]) + u128(carry)
-		r[i] = u64(t)
-		u := u128(a[i + 1]) * u128(m) + u128(r[i + 1]) + (t >> 64)
-		r[i + 1] = u64(u)
-		carry = u64(u >> 64)
+	for ; i + 4 <= n; i += 4 {
+		l0, h0 := limb_wide_mul(a[i], m)
+		l1, h1 := limb_wide_mul(a[i + 1], m)
+		l2, h2 := limb_wide_mul(a[i + 2], m)
+		l3, h3 := limb_wide_mul(a[i + 3], m)
+		c: u64
+		l1, c = limb_adc(l1, h0, 0)
+		l2, c = limb_adc(l2, h1, c)
+		l3, c = limb_adc(l3, h2, c)
+		h3 += c
+		l0, c = limb_adc(l0, r[i] ~ flip, 0)
+		l1, c = limb_adc(l1, r[i + 1] ~ flip, c)
+		l2, c = limb_adc(l2, r[i + 2] ~ flip, c)
+		l3, c = limb_adc(l3, r[i + 3] ~ flip, c)
+		h3 += c
+		l0, c = limb_adc(l0, carry, 0)
+		l1, c = limb_adc(l1, 0, c)
+		l2, c = limb_adc(l2, 0, c)
+		l3, c = limb_adc(l3, 0, c)
+		carry = h3 + c
+		r[i], r[i + 1], r[i + 2], r[i + 3] = l0 ~ flip, l1 ~ flip, l2 ~ flip, l3 ~ flip
 	}
-	if i < n {
-		t := u128(a[i]) * u128(m) + u128(r[i]) + u128(carry)
-		r[i] = u64(t)
+	for ; i < n; i += 1 {
+		t := u128(a[i]) * u128(m) + u128(r[i] ~ flip) + u128(carry)
+		r[i] = u64(t) ~ flip
 		carry = u64(t >> 64)
 	}
 	return
 }
 
-limbs_submul_1 :: proc "contextless" (r, a: [^]u64, n: int, m: u64) -> (carry: u64) {
-	i := 0
-	for ; i + 2 <= n; i += 2 {
-		t := u128(a[i]) * u128(m) + u128(~r[i]) + u128(carry)
-		r[i] = ~u64(t)
-		u := u128(a[i + 1]) * u128(m) + u128(~r[i + 1]) + (t >> 64)
-		r[i + 1] = ~u64(u)
-		carry = u64(u >> 64)
-	}
-	if i < n {
-		t := u128(a[i]) * u128(m) + u128(~r[i]) + u128(carry)
-		r[i] = ~u64(t)
-		carry = u64(t >> 64)
-	}
-	return
-}
+limbs_addmul_1 :: proc "contextless" (r, a: [^]u64, n: int, m: u64) -> u64 { return limbs_mul_accumulate(r, a, n, m, 0) }
+limbs_submul_1 :: proc "contextless" (r, a: [^]u64, n: int, m: u64) -> u64 { return limbs_mul_accumulate(r, a, n, m, max(u64)) }
 
 limbs_shl :: proc "contextless" (r, a: [^]u64, n: int, s: uint) -> u64 {
 	if s == 0 {
@@ -200,8 +207,13 @@ limbs_abs_diff :: proc "contextless" (r, a: [^]u64, na: int, b: [^]u64, nb: int)
 karatsuba_scratch :: #force_inline proc "contextless" (n: int) -> int { return 4 * n + 256 }
 
 limbs_mul_n :: proc "contextless" (r, a, b: [^]u64, n: int, scratch: [^]u64) {
-	if n < KARATSUBA_LIMBS {
-		if a == b { limbs_sqr_school(r, a, n) } else { limbs_mul_school(r, a, n, b, n) }
+	if a == b {
+		if n < KARATSUBA_SQR_LIMBS {
+			limbs_sqr_school(r, a, n)
+			return
+		}
+	} else if n < KARATSUBA_LIMBS {
+		limbs_mul_school(r, a, n, b, n)
 		return
 	}
 	h := (n + 1) / 2
