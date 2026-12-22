@@ -597,8 +597,10 @@ array_unshift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	n := i64(argc)
 	if is_growable_array(vm, o) && len + n < MAX_EAGER_LENGTH {
 		if n == 0 { return from_i64(len), true }
-		grow_dense(vm, o, len + n) or_return
-		intrinsics.mem_copy(&o.bf[n], &o.bf[0], int(len) * size_of(Value))
+		if len < TRIM_MIN_LENGTH || !elems_open_front(vm, o, argc) {
+			grow_dense(vm, o, len + n) or_return
+			intrinsics.mem_copy(&o.bf[n], &o.bf[0], int(len) * size_of(Value))
+		}
 		copy_values(vm, o, o.bf, args, argc)
 		return from_i64(len + n), true
 	}
@@ -655,6 +657,18 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	if fresh && is_growable_array(vm, o) && len == i64(elem_hdr(o).len) && new_len < MAX_EAGER_LENGTH && .Fixed_Length not_in obj_shape(vm, o).sflags {
 		out := new_array_copy(vm, o.bf[start:start + removed]) or_return
 		tail := int(len - start - removed)
+		if grown := int(inserted - removed); grown != 0 && int(start) + TRIM_MIN_LENGTH <= tail {
+			opened := grown > 0 && elems_open_front(vm, o, grown)
+			if opened { intrinsics.mem_copy(&o.bf[0], &o.bf[grown], int(start) * size_of(Value)) }
+			if grown < 0 && elems_can_trim(vm, o) {
+				intrinsics.mem_copy(&o.bf[-grown], &o.bf[0], int(start) * size_of(Value))
+				opened = elems_trim_front(vm, o, -grown)
+			}
+			if opened {
+				copy_values(vm, o, o.bf[start:], items, int(inserted))
+				return from_cell(out), true
+			}
+		}
 		if inserted > removed { grow_dense(vm, o, new_len) or_return }
 		if inserted != removed && tail > 0 { intrinsics.mem_copy(&o.bf[start + inserted], &o.bf[start + removed], tail * size_of(Value)) }
 		if inserted < removed { set_length(vm, o, new_len) or_return }

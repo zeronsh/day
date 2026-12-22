@@ -188,14 +188,51 @@ elems_trimmed :: #force_inline proc "contextless" (o: ^Object, s: ^Shape) -> int
 	return int(as_int(o.bf[-2]))
 }
 
-elems_trim_front :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
-	s := obj_shape(vm, o)
-	if s.slots != 0 || bf_is_own(o) { return false }
-	trimmed := elems_trimmed(o, s) + 1
+elems_can_trim :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool { return obj_shape(vm, o).slots == 0 && !bf_is_own(o) }
+
+elems_trim_front :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, n := 1) -> bool {
+	if !elems_can_trim(vm, o) { return false }
+	trimmed := elems_trimmed(o, obj_shape(vm, o))
+	elems_set_front(o, trimmed, trimmed + n)
+	elem_hdr(o).len -= u32(n)
+	return true
+}
+
+@(private = "file")
+elems_set_front :: #force_inline proc "contextless" (o: ^Object, from, to: int) {
 	h := elem_hdr(o)^
-	o.bf = o.bf[1:]
-	elem_hdr(o)^ = {h.len - 1, h.cap - 1}
-	o.bf[-2] = from_int(i32(trimmed))
+	o.bf = ([^]Value)(uintptr(o.bf) + uintptr((to - from) * size_of(Value)))
+	elem_hdr(o)^ = {h.len, u32(int(h.cap) + from - to)}
+	if to > 0 { o.bf[-2] = from_int(i32(to)) }
+}
+
+elems_open_front :: proc "contextless" (vm: ^VM, o: ^Object, n: int) -> bool {
+	s := obj_shape(vm, o)
+	h := elem_hdr(o)^
+	len := int(h.len)
+	if s.slots != 0 || .Fixed_Length in s.sflags { return false }
+	own := bf_is_own(o)
+	front := own ? 0 : elems_trimmed(o, s)
+	if front < n {
+		spare := front + int(h.cap) - len - n
+		if !own && spare >= len >> 3 && spare > 0 {
+			to := n + spare >> 1
+			intrinsics.mem_copy(&o.bf[to - front], &o.bf[0], len * size_of(Value))
+			elems_set_front(o, front, to)
+			front = to
+		} else {
+			front = n + len >> 2
+			if !heap_admits(vm, (front + len) * size_of(Value)) { return false }
+			bf, cap := storage_alloc(vm, 0, front + len)
+			intrinsics.mem_copy_non_overlapping(&bf[front], o.bf, len * size_of(Value))
+			(^Elem_Hdr)(&bf[-1])^ = {h.len, cap}
+			o.bf = bf
+			elems_set_front(o, 0, front)
+			barrier_cell(vm, o)
+		}
+	}
+	elems_set_front(o, front, front - n)
+	elem_hdr(o).len = u32(len + n)
 	return true
 }
 
