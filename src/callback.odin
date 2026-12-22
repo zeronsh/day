@@ -30,7 +30,7 @@ callback_init :: proc "contextless" (vm: ^VM, cb: ^Callback, fn, this: Value, ar
 		cb.nparams = max(argc, int(f.code.nparams))
 		if !code_load(vm, f.code) { vm.exception = EMPTY }
 		cb.frame = frame_open(vm, f, EMPTY) or_return
-		cb.ins, cb.k = f.code.ins, f.code.k
+		cb.ins, cb.k = f.code.start, f.code.k
 	} else {
 		if o.kind == .Native_Function {
 			cb.kind = .Native
@@ -105,7 +105,7 @@ call_pair :: #force_inline proc "contextless" (vm: ^VM, fn, a, b: Value) -> (Val
 	f[0], f[1], f[2] = UNDEFINED, a, b
 	for j in 3 ..= n { f[j] = UNDEFINED }
 	vm.argc = 2
-	v := next(0, code.ins, f, vm.disp, vm, code.k, TAG_INT, NOT_CELL, 0)
+	v := next(0, code.start, f, vm.disp, vm, code.k, TAG_INT, NOT_CELL, 0)
 	vm.base, vm.pc, vm.top = base, pc, top
 	return v, v != EXC
 }

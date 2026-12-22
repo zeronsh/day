@@ -200,7 +200,7 @@ op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	f[-1] = Value(uintptr(code.k))
 	f[0] = s[0]
 	for j: u64 = 1; j <= u64(code.nparams); j += 1 { f[j] = UNDEFINED }
-	return #must_tail next(i, code.ins, f, d, vm, code.k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, code.k, t, m, acc)
 }
 
 op_iter_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

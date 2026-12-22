@@ -50,7 +50,7 @@ op_get_prop_getter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: 
 	f := resume_frame(r, i & 0xffff_0000, pc[2:], getter, callee_k)
 	f[0] = v
 	vm.argc = 0
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 
 op_native_getter :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -83,5 +83,5 @@ op_set_prop_setter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: 
 	f[0] = v
 	f[1] = x
 	vm.argc = 1
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }

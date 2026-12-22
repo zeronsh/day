@@ -180,7 +180,7 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 	if op != .LoadPrim && op != .NewBox { pseudo[CAUGHT] = NOTHING }
 	generator, async := .Generator in code.cflags, .Async in code.cflags
 	#partial switch op {
-	case .Nop, .LoopHint, .Jmp, .JIterPristine:
+	case .Nop, .Jmp, .JIterPristine:
 	case .Mov: if b < v.nregs { def(v, a, v.state[b]) }
 	case .LoadPrim:
 		switch Value(b) {
