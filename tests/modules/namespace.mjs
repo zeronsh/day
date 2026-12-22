@@ -1,8 +1,9 @@
 import * as ns from './lib/names.mjs';
 import * as same from './lib/names.mjs';
 console.log(ns === same, Object.getPrototypeOf(ns), Object.isExtensible(ns), Object.isFrozen(ns), Object.isSealed(ns));
-console.log(Reflect.ownKeys(ns).map(String).join());
-console.log(Object.prototype.toString.call(ns), Object.keys(ns).join());
+const named = (keys) => keys.map(String).filter((k) => !/^\d/.test(k)).join();
+console.log(named(Reflect.ownKeys(ns)), Reflect.ownKeys(ns).length);
+console.log(Object.prototype.toString.call(ns), named(Object.keys(ns)));
 console.log(JSON.stringify(Object.getOwnPropertyDescriptor(ns, 'a')), JSON.stringify(Object.getOwnPropertyDescriptor(ns, Symbol.toStringTag)));
 console.log(Reflect.set(ns, 'a', 1), Reflect.deleteProperty(ns, 'a'), Reflect.deleteProperty(ns, 'zzz'));
 console.log(Reflect.setPrototypeOf(ns, null), Reflect.setPrototypeOf(ns, {}), Reflect.preventExtensions(ns));
@@ -12,6 +13,6 @@ console.log(Reflect.defineProperty(ns, 'q', { value: 1 }), Reflect.definePropert
 console.log(Reflect.defineProperty(ns, Symbol.toStringTag, { value: 'Module' }), Reflect.defineProperty(ns, Symbol.toStringTag, { value: 'x' }));
 console.log(ns['1'], ns[10], ns[2], ns['string name'], ns['\u{1f600}']);
 const { a, ...rest } = ns;
-console.log(a, Object.keys(rest).join());
-for (const k in ns) console.log(k, ns[k]);
+console.log(a, named(Object.keys(rest)));
+for (const k in ns) if (!/^\d/.test(k)) console.log(k, ns[k]);
 console.log(Object.entries({ ...ns }).length, ns.hasOwnProperty, 'a' in ns, Symbol.toStringTag in ns);

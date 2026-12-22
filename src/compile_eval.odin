@@ -194,7 +194,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		src := new(Source)
 		src^ = {name = "eval", text = str_to_utf8(vm, as_string(source))}
 		caller := frame_code(base)
-		src.module = caller.source.module
+		src.module, src.referrer = caller.source.module, source_path(caller.source)
 		context.allocator = arena_allocator(&arena)
 		outer := rebuild_scope(vm, s)
 		names: [dynamic]string

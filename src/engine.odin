@@ -21,6 +21,7 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (cod
 	defer arena_destroy(&arena)
 	src := new(Source)
 	src^ = {name = name, text = text}
+	if opts.goal != .Script && vm.base != nil { src.referrer = source_path(frame_code(vm.base).source) }
 	err: Maybe(Syntax_Error)
 	{
 		context.allocator = arena_allocator(&arena)
