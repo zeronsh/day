@@ -14,7 +14,9 @@ main :: proc() {
 	heap_limit := 0
 	for len(args) > 1 {
 		switch args[0] {
-		case "-d": dump = true
+		case "-d":
+			when !day.DISASM { usage() }
+			dump = true
 		case "--module": is_module = true
 		case "--heap-limit":
 			megabytes, valid := strconv.parse_int(args[1])
@@ -47,7 +49,7 @@ main :: proc() {
 				m: ^day.Module
 				if m, ok = day.module_from_source(vm, path, text); ok { code = m.body.code }
 			} else { code, ok = day.compile_source(vm, path, text, {}) }
-			if ok { day.disasm(vm, code); return }
+			if ok { when day.DISASM { day.disasm(vm, code) }; return }
 		} else if _, ok := day.eval_script(vm, path, text); ok && run_event_loop(vm) { day.op_stats_write(); return }
 	}
 	day.sys_write(day.STDERR, "Uncaught ", day.inspect(vm, vm.exception), "\n")
@@ -55,6 +57,6 @@ main :: proc() {
 }
 
 usage :: proc() -> ! {
-	day.sys_write(day.STDERR, "usage: day [-d] [--module] [--heap-limit MB] file\n")
+	day.sys_write(day.STDERR, (day.DISASM ? "usage: day [-d] [--module]" : "usage: day [--module]"), " [--heap-limit MB] file\n")
 	day.sys_exit(2)
 }

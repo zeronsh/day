@@ -5,10 +5,10 @@ mode=${1:-release}; out=${2:-build/day-$mode}
 mkdir -p "$(dirname "$out")"
 case $mode in
   debug)   exec odin build cmd/day -out:"$out" -debug -o:none ;;
-  release) set -- -o:size -no-bounds-check -disable-assert -no-type-assert -microarch:native
-    [ "$(uname)" = Linux ] || exec odin build cmd/day -out:"$out" "$@"
+  release) set -- -o:size -no-bounds-check -disable-assert -no-type-assert -microarch:native -source-code-locations:none
+    [ "$(uname)" = Linux ] || exec odin build cmd/day -out:"$out" "$@" -extra-linker-flags:-Wl,-no_compact_unwind
     odin build cmd/day -out:"$out.o" -build-mode:obj -reloc-mode:pic "$@"
-    set -- -pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro
+    set -- -pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr
     libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
     [ "$(printf '%s\n' "glibc 2.36" "$libc" | sort -V | head -1)" != "glibc 2.36" ] || set -- "$@" -Wl,-z,pack-relative-relocs
     clang "$out.o" -o "$out" "$@"

@@ -241,11 +241,11 @@ function reportFrontier(footprints, results, tests, names) {
   const common = tests.filter((t) => names.every((n) => results[n][t.id]?.ms && results[n][t.id]?.rss));
   console.log("");
   table(
-    ["engine", "binary MB", "stripped MB", "startup ms", "idle RSS MB", "geomean peak RSS MB", "passed"],
+    ["engine", "binary KB", "stripped KB", "startup ms", "idle RSS MB", "geomean peak RSS MB", "passed"],
     names.map((n) => {
       const f = footprints[n] ?? {};
       return [
-        n, mega(f.bytes), mega(f.stripped), fixed(f.startup, 2), mega(f.idleRss),
+        n, fixed(f.bytes / 1000, 0), fixed(f.stripped / 1000, 0), fixed(f.startup, 2), mega(f.idleRss),
         mega(geomean(common.map((t) => results[n][t.id].rss))),
         `${tests.filter((t) => results[n][t.id]?.ms !== undefined).length}/${tests.length}`,
       ];

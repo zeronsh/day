@@ -34,13 +34,26 @@ Names :: struct {
 	Symbol_dispose, Symbol_asyncDispose: Key,
 }
 
+@(private = "file") NAMES_TEXT :: "length prototype constructor name message cause stack errors error suppressed value done next return_ throw get set " +
+	"enumerable configurable writable toString toLocaleString valueOf toJSON join index has keys size proxy revoke raw " +
+	"anonymous default_ globalThis then callee caller arguments __proto__ empty undefined object boolean number string_ " +
+	"symbol bigint function null true_ false_ NaN Infinity input groups indices lastIndex source flags exec global " +
+	"ignoreCase multiline dotAll unicode unicodeSets sticky hasIndices add delete clear entries values forEach at push pop " +
+	"concat slice indexOf resolve reject promise apply construct defineProperty deleteProperty getOwnPropertyDescriptor " +
+	"getPrototypeOf setPrototypeOf isExtensible ownKeys preventExtensions description bind call eval async let static meta " +
+	"url target rawJSON Object Function Array String Number Boolean Symbol BigInt Error Math JSON Reflect Proxy Promise " +
+	"RegExp Date Map Set print fileName lineNumber columnNumber mode reason status fulfilled rejected maxByteLength " +
+	"detached buffer byteLength byteOffset toISOString Symbol_iterator Symbol_asyncIterator Symbol_hasInstance " +
+	"Symbol_toPrimitive Symbol_toStringTag Symbol_species Symbol_isConcatSpreadable Symbol_unscopables Symbol_match " +
+	"Symbol_matchAll Symbol_replace Symbol_search Symbol_split Symbol_dispose Symbol_asyncDispose"
+
 atoms_init :: proc(vm: ^VM) {
 	t := &vm.atoms
 	t.slots = vm_region(vm).atoms[:]
 	t.young = make([dynamic]^String, 0, 1024)
-	names := reflect.struct_field_names(Names)
+	names := NAMES_TEXT
 	fields := ([^]Key)(&vm.names)
-	assert(len(names) * size_of(Key) == size_of(Names))
+	when ODIN_DEBUG { assert(strings.join(reflect.struct_field_names(Names), " ", vm.ctx.allocator) == NAMES_TEXT) }
 	vm.names.empty = Key(uintptr(intern_view(vm, {0, raw_data(string(" ")), nil})))
 	for i in 0 ..< 256 {
 		s, p := str_new_latin1(vm, 1)
@@ -48,7 +61,11 @@ atoms_init :: proc(vm: ^VM) {
 		if i >= '0' && i <= '9' { s.idx = u32(i - '0') } else { s = intern_view(vm, str_view(vm, s), s) }
 		t.chars[i] = s
 	}
-	for n, i in names {
+	for i in 0 ..< size_of(Names) / size_of(Key) {
+		end := 0
+		for end < len(names) && names[end] != ' ' { end += 1 }
+		n := names[:end]
+		names = names[min(end + 1, len(names)):]
 		switch {
 		case n == "empty":
 		case strings.has_prefix(n, "Symbol_"):

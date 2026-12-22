@@ -34,13 +34,19 @@ with open(marker) as f:
     name = f.read()
 
 
+link = {}
+
+
 def build(tree, label):
     mode = [] if links_here else ["-build-mode:obj", "-reloc-mode:pic"]
     path = os.path.join(out, label + ("" if not mode else ".o"))
     with open(os.path.join(tree, "build.sh")) as script:
-        level = re.search(r"release\).*?(-o:\w+)", script.read())[1]
+        text = script.read()
+    options = re.findall(r"-(?:o|source-code-locations):\w+", re.search(r"release\).*", text)[0])
+    unwind = r"-Wl,-no_compact_unwind" if target.startswith("darwin") else r"-Wl,-T,tools/no-unwind.ld|-Wl,--no-eh-frame-hdr"
+    link[label] = " ".join(re.findall(unwind, text))
     subprocess.run(["odin", "build", os.path.join(tree, "cmd/day"), "-target:" + target, "-microarch:" + arch,
-                    level, "-no-bounds-check", "-disable-assert", "-no-type-assert", "-out:" + path, *mode], check=True)
+                    *options, "-no-bounds-check", "-disable-assert", "-no-type-assert", "-out:" + path, *mode], check=True)
     return path
 
 
@@ -66,6 +72,7 @@ if ref:
 blob = io.BytesIO()
 with tarfile.open(fileobj=blob, mode="w:xz") as tar:
     tar.add(os.path.join(root, "bench"), "bench")
+    tar.add(os.path.join(root, "tools/no-unwind.ld"), "tools/no-unwind.ld")
     for label, path in builds:
         tar.add(path, os.path.basename(path))
 data = base64.b64encode(blob.getvalue()).decode()
@@ -79,10 +86,10 @@ for i in range(0, len(data), 90000):
     if code:
         sys.exit(text)
 
-steps = [f'cd "{where}"', f'[ "$(wc -c < in.b64)" -eq {len(data)} ]', "rm -rf bench", "base64 -d < in.b64 | tar -xJf -", "rm in.b64"]
+steps = [f'cd "{where}"', f'[ "$(wc -c < in.b64)" -eq {len(data)} ]', "rm -rf bench tools", "base64 -d < in.b64 | tar -xJf -", "rm in.b64"]
 if not links_here:
     flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs" if target.startswith("linux") else "-Wl,-dead_strip"
-    steps += [f"cc {label}.o -o {label} {flags}" for label, _ in builds]
+    steps += [f"cc {label}.o -o {label} {flags} {link[label]}" for label, _ in builds]
 which = ["--compare", "day-old", "day-new"] if ref else ["--day", "day-new"]
 run = " ".join(shlex.quote(a) for a in ["node", "bench/run.mjs", *which, *args])
 lock = """perl -MFcntl=:flock -e 'open F,">>","$ENV{HOME}/.cache/day-bench/lock"; flock F,LOCK_EX; exit(system(@ARGV)>>8)'"""

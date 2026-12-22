@@ -38,6 +38,8 @@ operands_of :: proc(op: Op) -> Operands {
 	return {a = .Reg, b = .Reg, c = .Reg}
 }
 
+DISASM :: #config(DAY_DISASM, ODIN_DEBUG)
+
 disasm :: proc(vm: ^VM, code: ^Code) {
 	sb := strings.builder_make()
 	disasm_into(vm, code, &sb)
