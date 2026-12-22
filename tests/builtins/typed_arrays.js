@@ -96,6 +96,8 @@ for (const T of BIG) {
 	for (let i = 0; i < 3; i++) { const v = get(f, i); same([v, typeof v, v !== v], [NaN, "number", true], "NaN payload"); }
 	const u = new Uint32Array(1); put(u, 0, -1); same(get(u, 0) + 1, 4294967296, "uint32 above int range");
 	const i8 = new Int8Array(2); i8[0] = 200; i8[1] = 1e20; same([i8[0], i8[1]], [-56, 0], "constant index");
+	const at0 = NUMERIC.map(T => { const a = new T(1), seen = []; for (const x of samples) { a[0] = x; seen.push(a[0]); } return seen; });
+	at0.forEach((seen, i) => same(seen, samples.map(x => model(NUMERIC[i].name, x)), NUMERIC[i].name + " constant index"));
 }
 
 for (const T of [...NUMERIC, ...BIG]) {

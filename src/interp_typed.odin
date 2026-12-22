@@ -73,7 +73,7 @@ set_typed :: proc($E: Elem_Type) -> Op_Handler {
 @(private="file")
 op_set_typed_huge :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	ta := (^Typed_Array)(as_object(r[ins_a(i)]))
-	n := u64(r[ins_b(i)]) - t
+	n := ins_op(i) == .SetElemI ? ins_b(i) : u64(r[ins_b(i)]) - t
 	elem_store_num(ta.data[n << ta.shift:], ta.elem, r[ins_c(i)])
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
@@ -119,7 +119,27 @@ op_set_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	e := ta.set_elem
 	if n >= u64(ta.len) || e >= .BigInt64 || u64(v) & t == 0 { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
 	if !immediate && i & POLY_ELEM == 0 { pc[-1] = i &~ 0xff | Ins(set_ops[e]) }
-	elem_store_num(ta.data[n << ta.shift:], e, v)
+	p := ta.data[n << ta.shift:]
+	if e == .Uint8_Clamped || e >= .Float16 {
+		#partial switch e {
+		case .Uint8_Clamped: elem_store_as(.Uint8_Clamped, p, v, t)
+		case .Float16:       elem_store_as(.Float16, p, v, t)
+		case .Float32:       elem_store_as(.Float32, p, v, t)
+		case:                elem_store_as(.Float64, p, v, t)
+		}
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+	x := u32(v)
+	if u64(v) < t {
+		f := transmute(f64)(u64(v) + t)
+		if !(abs(f) < 9223372036854775808.0) { return #must_tail op_set_typed_huge(i, pc, r, d, vm, k, t, m) }
+		x = u32(i64(f))
+	}
+	switch ta.shift {
+	case 0: p[0] = u8(x)
+	case 1: (^u16)(p)^ = u16(x)
+	case:   (^u32)(p)^ = x
+	}
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
