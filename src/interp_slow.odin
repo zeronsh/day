@@ -218,6 +218,7 @@ compare_generic :: proc "contextless" (vm: ^VM, C: Cmp, a, b: Value) -> (res: bo
 	case .SNe: return !strict_eq(vm, a, b), true
 	case .Lt, .Le, .Gt, .Ge:
 	}
+	if is_bigint(a) && is_bigint(b) { return ordered(C, big_cmp(as_bigint(a), as_bigint(b))), true }
 	x := to_primitive(vm, a, .Number) or_return
 	y := to_primitive(vm, b, .Number) or_return
 	order: int
@@ -250,12 +251,17 @@ compare_generic :: proc "contextless" (vm: ^VM, C: Cmp, a, b: Value) -> (res: bo
 		}
 		if unordered { return false, true }
 	}
+	return ordered(C, order), true
+}
+
+@(private = "file")
+ordered :: #force_inline proc "contextless" (C: Cmp, order: int) -> bool {
 	#partial switch C {
-	case .Lt: return order < 0, true
-	case .Le: return order <= 0, true
-	case .Gt: return order > 0, true
+	case .Lt: return order < 0
+	case .Le: return order <= 0
+	case .Gt: return order > 0
 	}
-	return order >= 0, true
+	return order >= 0
 }
 
 op_to_numeric_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

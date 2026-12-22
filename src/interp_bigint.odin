@@ -57,15 +57,26 @@ op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	case:
 		fits = false
 	}
-	if !fits { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if !fits { return #must_tail op_arith_big(i, pc, r, d, vm, k, t, m, acc) }
 	c := (^Big_Pair)(alloc_fast(vm, size_of(Big_Pair), .BigInt))
-	if intrinsics.expect(c == nil, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(c == nil, false) { return #must_tail op_arith_big(i, pc, r, d, vm, k, t, m, acc) }
 	low, high := u64(z), u64(z >> 64)
 	c.header = u64(Kind.BigInt) << 32 | (z == 0 ? 0 : negative << 56)
 	c.n = u64(z != 0) + u64(high != 0)
 	c.low, c.high = low, high
 	r[ins_a(i)] = from_cell(c)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
+op_arith_big :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	op := ins_op(i)
+	if op == .UShr { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	sync(vm, pc, r)
+	v, ok := big_binary(vm, Big_Op(op - .Add), as_bigint(r[ins_b(i)]), as_bigint(r[ins_c(i)]))
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	r[ins_a(i)] = from_cell(v)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 op_unary_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
