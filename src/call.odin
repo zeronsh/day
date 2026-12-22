@@ -284,15 +284,16 @@ op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 }
 
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
-	size := size_of(Function) + 8 * int(code.n_upvals)
-	f := (^Function)(alloc(vm, size, .Function))
+	f := (^Function)(alloc(vm, size_of(Function) + 8 * int(code.n_upvals), .Function))
 	if code.closure_header == 0 {
 		code.closure_header = closure_header(vm, code)
 		if code.n_upvals > 0 { code.upvals[code.n_upvals - 1].last = true }
 	}
+	marked := f.gc & GC_BLACK != 0
 	(^u64)(f)^ = code.closure_header
 	f.bf = empty_elements()
 	f.code = code
+	if marked { gc_remember(vm, f) }
 	return f
 }
 
