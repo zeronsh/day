@@ -43,6 +43,10 @@ when ODIN_ARCH == .arm64 {
 	double_put :: #force_inline proc "contextless" (p: ^Value, f: f64, t: u64) { p^ = box_num(f, t) }
 }
 
+both_ints :: #force_inline proc "contextless" (a, b: Value, t: u64) -> bool {
+	when ODIN_ARCH == .amd64 { return intrinsics.expect(u64(a) >= t, true) && intrinsics.expect(u64(b) >= t, true) } else { return u64(a) & u64(b) >= t }
+}
+
 box_num :: #force_inline proc "contextless" (f: f64, t: u64) -> Value { return Value(transmute(u64)f - t) }
 
 put_narrow :: #force_inline proc "contextless" (p: ^Value, f: f64, t: u64) {
@@ -52,17 +56,14 @@ put_narrow :: #force_inline proc "contextless" (p: ^Value, f: f64, t: u64) {
 
 
 truthy :: #force_inline proc "contextless" (v: Value, t, m: u64) -> bool {
-	if u64(v) &~ 1 == 6 { return u64(v) & 1 != 0 }
-	if u64(v) >= t { return u32(v) != 0 }
+	if u64(v) <= u64(UNDEFINED) { return v == TRUE }
 	if u64(v) & m == 0 {
 		c := (^BigInt)(uintptr(v))
-		return (c.kind != .String && c.kind != .BigInt) || c.n != 0
+		return c.kind >= .Object || c.kind == .Symbol || c.n != 0
 	}
-	if u64(v) & t != 0 {
-		f := transmute(f64)(u64(v) + t)
-		return f < 0 || f > 0
-	}
-	return false
+	if u64(v) >= t { return u32(v) != 0 }
+	f := transmute(f64)(u64(v) + t)
+	return f < 0 || f > 0
 }
 
 op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -209,7 +210,7 @@ arith_copy :: proc "contextless" ($A: Arith, $F: Form, $COPY: int) -> Op_Handler
 			when F == .RK { a, b := r[at_b(i, pc)], k[at_c(i, pc)] }
 			when F == .KR { a, b := k[at_c(i, pc)], r[at_b(i, pc)] }
 			y := i32(u32(b))
-			ints := u64(a) & u64(b) >= t
+			ints := both_ints(a, b, t)
 		}
 		x := i32(u32(a))
 		when A == .Add || A == .Sub || A == .Mul {
@@ -356,7 +357,7 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 		when F == .KR { a, b := k[at_c(i, pc)], r[at_b(i, pc)] }
 		when HELD_RIGHT { held, other := b, a } else { held, other := a, b }
 		when F == .RR && A != .Div {
-			if intrinsics.expect(u64(a) & u64(b) >= t, true) {
+			if intrinsics.expect(both_ints(a, b, t), true) {
 				x, y := i32(u32(a)), i32(u32(b))
 				when A == .Add { z, o := intrinsics.overflow_add(x, y) }
 				when A == .Sub { z, o := intrinsics.overflow_sub(x, y) }
@@ -456,7 +457,7 @@ compare :: #force_inline proc "contextless" ($C: Cmp, a, b: $T) -> bool {
 Verdict :: enum u8 { No, Yes, Unknown }
 
 test :: #force_inline proc "contextless" ($C: Cmp, a, b: Value, t, m: u64) -> Verdict {
-	if intrinsics.expect(u64(a) & u64(b) >= t, true) { return Verdict(compare(C, i32(u32(a)), i32(u32(b)))) }
+	if intrinsics.expect(both_ints(a, b, t), true) { return Verdict(compare(C, i32(u32(a)), i32(u32(b)))) }
 	when C < .Eq { if both_double(a, b, t) { return Verdict(compare(C, as_f64(a, t), as_f64(b, t))) } }
 	if u64(a) & t != 0 && u64(b) & t != 0 { return Verdict(compare(C, num(a, t), num(b, t))) }
 	when C >= .Eq {

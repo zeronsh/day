@@ -68,8 +68,8 @@ inc_jump :: proc($C: Cmp, $F: Form) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		a := r[at_b(i, pc)]
 		n := pc[0]
-		when F == .RR { b := r[at_b(n, pc[1:])]; ints := u64(a) & u64(b) >= t }
-		when F == .RK { b := k[at_b(n, pc[1:])]; ints := u64(a) & u64(b) >= t }
+		when F == .RR { b := r[at_b(n, pc[1:])]; ints := both_ints(a, b, t) }
+		when F == .RK { b := k[at_b(n, pc[1:])]; ints := both_ints(a, b, t) }
 		when F == .RI { b := at_sb(n, pc[1:]); ints := u64(a) >= t }
 		z, o := intrinsics.overflow_add(i32(u32(a)), i32(1))
 		if intrinsics.expect(!ints || o, false) { return #must_tail unary(.Inc)(i &~ 0xff | Ins(Op.Inc), pc, r, d, vm, k, t, m, acc) }
