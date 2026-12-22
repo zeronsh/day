@@ -537,12 +537,13 @@ shapes_mark_roots :: proc "contextless" (vm: ^VM) {
 shapes_sweep :: proc "contextless" (vm: ^VM, from, to: int) {
 	h := &vm.heap
 	for b in from ..< to {
-		if h.blocks[b].state != .Small || h.blocks[b].class != CLASS_SHAPE { continue }
+		if !shape_block(&h.blocks[b]) { continue }
 		words := h.marks[b * BLOCK_MARK_WORDS:]
 		for w in 0 ..< BLOCK_MARK_WORDS {
 			for bits := words[w]; bits != 0; bits &= bits - 1 {
 				g := uintptr(w << 6 + int(intrinsics.count_trailing_zeros(bits)))
-				shape_sweep_children(vm, (^Shape)(h.base + uintptr(b) << BLOCK_SHIFT + g << GRANULE_SHIFT))
+				s := (^Shape)(h.base + uintptr(b) << BLOCK_SHIFT + g << GRANULE_SHIFT)
+				if s.kind == .Shape { shape_sweep_children(vm, s) }
 			}
 		}
 	}

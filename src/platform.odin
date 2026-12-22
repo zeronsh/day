@@ -152,7 +152,7 @@ ARENAS_KEPT :: 2
 GENS_KEPT :: 2
 GEN_KEPT_BYTES :: 8 << 10
 SOURCES_REPEAT :: 3
-Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, block: ^Arena_Chunk, sources: int, block_idle: bool, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, kept: Tree, trees: u32, whole: bool, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
+Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, block: ^Arena_Chunk, sources: int, block_idle: bool, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, kept: Tree, trees: u32, compiled: int, scratch, whole: bool, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
 
 arena_destroy :: proc(a: ^Arena) {
 	if a.spare != nil { arena_release(a, a.spare); a.spare = nil }

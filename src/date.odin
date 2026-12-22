@@ -88,6 +88,7 @@ date_now :: proc "contextless" () -> f64 {
 }
 
 ZONE_PAGE :: 29
+ZONE_MASK :: i64(1) << 62
 Zone_Entry :: struct { split: i64, before, after: i32 }
 ZONE_NAMES :: 16
 Zone_Cache :: struct {
@@ -110,9 +111,9 @@ zone_name_id :: proc "contextless" (zone: ^Zone_Cache, name: string) -> u8 {
 @(private="file")
 zone_name :: proc "contextless" (vm: ^VM, t: i64) -> string {
 	zone_offset(vm, t)
-	zone := &vm.zone
+	zone := &vm_region(vm).zone
 	at := t >> ZONE_PAGE & 1023
-	id := zone.name_of[at][t < zone.entries[at].split ? 0 : 1]
+	id := zone.name_of[at][t < zone.entries[at].split ~ ZONE_MASK ? 0 : 1]
 	if id < ZONE_NAMES { return zone.names[id] }
 	_, name := sys_zone(floor_1000(t))
 	return name
@@ -123,14 +124,15 @@ floor_1000 :: #force_inline proc "contextless" (t: i64) -> i64 { return t / 1000
 
 zone_offset :: #force_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
 	page := t >> ZONE_PAGE
-	e := &vm.zone.entries[page & 1023]
-	if e.split >> ZONE_PAGE != page { return zone_offset_miss(vm, t) }
-	return i64(t < e.split ? e.before : e.after)
+	e := &vm_region(vm).zone.entries[page & 1023]
+	split := e.split ~ ZONE_MASK
+	if split >> ZONE_PAGE != page { return zone_offset_miss(vm, t) }
+	return i64(t < split ? e.before : e.after)
 }
 
 @(private="file")
 zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
-	zone := &vm.zone
+	zone := &vm_region(vm).zone
 	if !zone.ready {
 		sys_tzset()
 		zone.ready = true
@@ -148,12 +150,10 @@ zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64
 		}
 		split = hi * 1000
 	}
-	zone.entries[page & 1023] = {split, a * 1000, b * 1000}
+	zone.entries[page & 1023] = {split ~ ZONE_MASK, a * 1000, b * 1000}
 	zone.name_of[page & 1023] = {zone_name_id(zone, before), zone_name_id(zone, after)}
 	return i64(t < split ? a : b) * 1000
 }
-
-zone_init :: proc "contextless" (vm: ^VM) { vm.zone.entries[0].split = -1 }
 
 utc_from_local :: proc "contextless" (vm: ^VM, local: f64) -> f64 {
 	if !(abs(local) <= DATE_MAX + f64(MS_PER_DAY)) { return F64_NAN }

@@ -700,7 +700,7 @@ parse :: proc(src: ^Source, opts: Parse_Options, form: ^Function_Form = nil) -> 
 	}
 	arena := arena_of(b.backing)
 	vm := arena == nil ? nil : arena.vm
-	if vm != nil { p.stacks, vm.compiler.stacks, vm.compiler.parsing = vm.compiler.stacks, {}, &p.stacks }
+	if vm != nil { p.stacks, vm.compiler.stacks, vm.compiler.parsing, vm.compiler.scratch = vm.compiler.stacks, {}, &p.stacks, true }
 	stacks_ready(&p.stacks, vm == nil ? runtime.heap_allocator() : vm.ctx.allocator)
 	defer {
 		if vm == nil || !stacks_keep(&p.stacks, &vm.compiler.stacks) { stacks_free(&p.stacks) }

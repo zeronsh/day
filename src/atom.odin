@@ -3,7 +3,7 @@ package day
 import "core:reflect"
 import "core:strings"
 
-ATOMS_MIN :: 2048
+ATOMS_MIN :: 1024
 ATOM_PTR_MASK :: u64(1) << 48 - 1
 
 Atom_Table :: struct {
@@ -52,7 +52,7 @@ Names :: struct {
 atoms_init :: proc(vm: ^VM) {
 	t := &vm.atoms
 	t.slots = vm_region(vm).atoms[:]
-	t.young = make([dynamic]^String, 0, 1024)
+	t.young = make([dynamic]^String, 0, 512)
 	names := NAMES_TEXT
 	fields := ([^]Key)(&vm.names)
 	when ODIN_DEBUG { assert(strings.join(reflect.struct_field_names(Names), " ", vm.ctx.allocator) == NAMES_TEXT) }
@@ -178,6 +178,11 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, young: int, at: ^int, co
 	if atoms_resize(vm, len(t.slots) * 2) { return }
 	if t.count * 8 > len(t.slots) * 7 { out_of_memory(vm) }
 	memory_refuse(vm)
+}
+
+atoms_trim :: proc "contextless" (vm: ^VM) {
+	context = vm.ctx
+	if len(vm.atoms.young) == 0 { shrink(&vm.atoms.young) }
 }
 
 atoms_destroy :: proc(vm: ^VM) {

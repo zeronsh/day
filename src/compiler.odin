@@ -106,6 +106,9 @@ generate :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, name: string) -> 
 	}
 	vm.compiler.active += 1
 	defer vm.compiler.active -= 1
+	vm.compiler.compiled += 1
+	vm.compiler.scratch = true
+	vm.compiler.kept.visits = 0
 	roots := new_array(vm, 0)
 	code = gen_function(vm, src, r, fn, nil, roots, name, &err)
 	_ = intrinsics.volatile_load(&roots)

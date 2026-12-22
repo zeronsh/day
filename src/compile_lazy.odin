@@ -4,6 +4,7 @@ import "base:runtime"
 
 LAZY_NEST :: 4
 TREE_VISITS :: 16
+SCRATCH_FROM :: 3
 LAZY_SOURCE_MIN :: #config(DAY_LAZY_SOURCE, 4 << 10)
 
 Tree :: struct { arena: Arena, r: ^Resolver, id, visits: u32, bytes: int }
@@ -45,25 +46,27 @@ tree_drop :: #force_no_inline proc "contextless" (vm: ^VM) {
 	t^ = {}
 }
 
-compile_holds :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm.compiler.kept.r != nil || vm.compiler.block != nil }
+compile_holds :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm.compiler.kept.r != nil || vm.compiler.block != nil || vm.compiler.scratch }
 
 compile_visit :: proc "contextless" (vm: ^VM) {
 	vm.compiler.kept.visits += 1
-	if vm.compiler.kept.visits >= TREE_VISITS { compile_rest(vm) }
+	if vm.compiler.kept.visits >= TREE_VISITS { compile_rest(vm) } else if vm.compiler.compiled < SCRATCH_FROM && vm.compiler.active == 0 { scratch_drop(vm) }
 }
 
 compile_rest :: proc "contextless" (vm: ^VM) {
 	if vm.compiler.active != 0 { return }
 	tree_drop(vm)
 	block_drop(vm)
+	scratch_drop(vm)
 	vm.compiler.kept.visits = 0
+	vm.compiler.compiled = 0
 }
 
-compile_trim :: proc "contextless" (vm: ^VM) {
+@(private = "file")
+scratch_drop :: proc "contextless" (vm: ^VM) {
 	c := &vm.compiler
-	if c.active != 0 { return }
+	if !c.scratch { return }
 	context = vm.ctx
-	compile_rest(vm)
 	for &g in c.gens { if g != nil { free_gen(g); g = nil } }
 	for &chunk in c.chunks {
 		if chunk == nil { continue }
@@ -73,6 +76,7 @@ compile_trim :: proc "contextless" (vm: ^VM) {
 	}
 	stacks_free(&c.stacks)
 	c.stacks = {}
+	c.scratch = false
 }
 
 may_wait :: proc(r: ^Resolver, fn: ^Fn) -> bool {

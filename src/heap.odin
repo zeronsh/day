@@ -21,19 +21,22 @@ BLOCK_SHIFT :: 15
 BLOCK_SIZE :: 1 << BLOCK_SHIFT
 BLOCK_GRANULES :: BLOCK_SIZE >> GRANULE_SHIFT
 BLOCK_MARK_WORDS :: BLOCK_GRANULES / 64
-RESERVE_BYTES :: 32 << 30
+RESERVE_BYTES :: 31 << 30
 MAX_BLOCKS :: RESERVE_BYTES >> BLOCK_SHIFT
 FIRST_BLOCKS :: #config(DAY_FIRST_BLOCKS, (16 << 20 when ODIN_OS == .Windows else 128 << 20) >> BLOCK_SHIFT)
 GROW_BLOCKS :: #config(DAY_GROW_BLOCKS, FIRST_BLOCKS / 2)
 SPARE_BLOCKS :: 128
 SPARE_BLOCKS_LOW :: SPARE_BLOCKS / 2
 MARKS_KEPT :: 1024
-HEAP_SLOT :: uintptr(64 << 30)
-HEAP_SLOTS :: 512
+HEAP_SLOT :: uintptr(32 << 30)
+HEAP_SLOTS :: 1024
 HEAP_SPACE :: uintptr(0x2000_0000_0000)
 MARKS_AT :: uintptr(RESERVE_BYTES)
-LAST_MARKS_AT :: MARKS_AT + 1 << 30
-BLOCKS_AT :: LAST_MARKS_AT + 1 << 30
+LAST_MARKS_AT :: MARKS_AT + 1 << 28
+BLOCKS_AT :: LAST_MARKS_AT + 1 << 28
+TABLES_NEAR :: 16
+TABLES_MIDDLE :: 64
+#assert(RESERVE_BYTES >> 7 <= 1 << 28 && BLOCKS_AT + MAX_BLOCKS * size_of(Heap_Block) <= HEAP_SLOT)
 SMALL_DIRECT_MAX :: 128
 SMALL_MAX :: 16384
 CHUNK_GRANULES :: 1024
@@ -43,6 +46,14 @@ FRESH_SHIFT :: 4
 class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 170, 256, 512, 682, 1024, 4}
 N_CLASSES :: 29
 CLASS_SHAPE :: 28
+
+@(private = "file", rodata)
+class_lenders := [N_CLASSES]u8{0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 0, 24, 24, 24, 24, 0, 0, 0, 0, 4}
+@(private = "file", rodata)
+class_loans := [N_CLASSES]u8{0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 0, 2, 2, 2, 2, 0, 0, 0, 0, 192}
+SHAPES_LENT :: 1
+ZEROED_PAST :: 2
+LEND_UNTIL :: 16
 
 class_for :: #force_inline proc "contextless" (vm: ^VM, size: int) -> int { return int(vm_region(vm).classes[(size + 15) >> GRANULE_SHIFT]) }
 
@@ -58,6 +69,13 @@ Heap_Block :: struct {
 	link:  u32,
 	bytes: u64,
 	dirty: u64,
+}
+
+Heap_Tables :: struct { marks, last_marks: [^]u64, blocks: [^]Heap_Block }
+Near_Tables :: struct {
+	blocks:     [TABLES_NEAR]Heap_Block,
+	marks:      [TABLES_NEAR * BLOCK_MARK_WORDS]u64,
+	last_marks: [TABLES_NEAR * BLOCK_MARK_WORDS]u64,
 }
 
 Span :: struct { start, n: u32 }
@@ -76,10 +94,12 @@ Heap :: struct {
 	base:       uintptr,
 	bump:       [N_CLASSES]Free_Run,
 	edge:       [N_CLASSES]bool,
-	marks:      [^]u64,
-	last_marks: [^]u64,
+	lent:       [N_CLASSES]u8,
+	using tables: Heap_Tables,
 	taken:      [^]u64,
-	blocks:     [^]Heap_Block,
+	far:        Heap_Tables,
+	middle:     rawptr,
+	tabled:     u32,
 	n_blocks:   u32,
 	max_blocks: u32,
 	mapped:     u32,
@@ -264,7 +284,7 @@ region_extend :: proc "contextless" (base: uintptr, unit, from, to: u32) -> bool
 @(private = "file")
 heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
 	Region :: struct { base: uintptr, unit: u32 }
-	regions := [?]Region{{h.base, BLOCK_SIZE}, {uintptr(h.marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.last_marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.blocks), size_of(Heap_Block)}}
+	regions := [?]Region{{h.base, BLOCK_SIZE}, {uintptr(h.far.marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.far.last_marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.far.blocks), size_of(Heap_Block)}}
 	for r, i in regions {
 		if region_extend(r.base, r.unit, h.mapped, to) { continue }
 		for done in regions[:i] {
@@ -346,7 +366,7 @@ heap_squeeze :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
 @(private = "file")
 heap_layout :: proc "contextless" (h: ^Heap, at: uintptr) {
 	h.max_blocks = MAX_BLOCKS
-	h.base, h.marks, h.last_marks, h.blocks = at, ([^]u64)(at + MARKS_AT), ([^]u64)(at + LAST_MARKS_AT), ([^]Heap_Block)(at + BLOCKS_AT)
+	h.base, h.far = at, {([^]u64)(at + MARKS_AT), ([^]u64)(at + LAST_MARKS_AT), ([^]Heap_Block)(at + BLOCKS_AT)}
 }
 
 when ODIN_OS == .Windows {
@@ -397,10 +417,10 @@ heap_reserve :: proc "contextless" (h: ^Heap) -> bool {
 	h.max_blocks = u32(size >> BLOCK_SHIFT)
 	h.mapped = h.max_blocks
 	h.unaligned = raw
-	h.marks = ([^]u64)(pages_map(size >> 7))
-	h.last_marks = ([^]u64)(pages_map(size >> 7))
-	h.blocks = ([^]Heap_Block)(pages_map(uint(claimed(0, size_of(Heap_Block), h.max_blocks))))
-	if h.marks != nil && h.last_marks != nil && h.blocks != nil { return true }
+	h.far.marks = ([^]u64)(pages_map(size >> 7))
+	h.far.last_marks = ([^]u64)(pages_map(size >> 7))
+	h.far.blocks = ([^]Heap_Block)(pages_map(uint(claimed(0, size_of(Heap_Block), h.max_blocks))))
+	if h.far.marks != nil && h.far.last_marks != nil && h.far.blocks != nil { return true }
 	heap_unmap(h)
 	return false
 }
@@ -409,11 +429,39 @@ heap_reserve :: proc "contextless" (h: ^Heap) -> bool {
 heap_unmap :: proc "contextless" (h: ^Heap) {
 	size := uint(h.mapped) << BLOCK_SHIFT
 	if h.unaligned != 0 { pages_unmap(h.unaligned, size + BLOCK_SIZE) } else { pages_unmap(h.base, size) }
-	if h.marks != nil { pages_unmap(uintptr(h.marks), size >> 7) }
-	if h.last_marks != nil { pages_unmap(uintptr(h.last_marks), size >> 7) }
-	if h.blocks != nil { pages_unmap(uintptr(h.blocks), uint(claimed(0, size_of(Heap_Block), h.mapped))) }
+	if h.far.marks != nil { pages_unmap(uintptr(h.far.marks), size >> 7) }
+	if h.far.last_marks != nil { pages_unmap(uintptr(h.far.last_marks), size >> 7) }
+	if h.far.blocks != nil { pages_unmap(uintptr(h.far.blocks), uint(claimed(0, size_of(Heap_Block), h.mapped))) }
 }
 
+}
+
+@(private = "file")
+tables_fit :: #force_inline proc "contextless" (h: ^Heap, to: u32) { if intrinsics.expect(to > h.tabled, false) { tables_move(h, to) } }
+
+@(private = "file")
+tables_move :: #force_no_inline proc "contextless" (h: ^Heap, to: u32) {
+	next := h.far
+	h.tabled = max(u32)
+	if to <= TABLES_MIDDLE {
+		words := TABLES_MIDDLE * BLOCK_MARK_WORDS
+		if p := runtime.heap_alloc(TABLES_MIDDLE * size_of(Heap_Block) + words * 16); p != nil {
+			h.middle, h.tabled = p, TABLES_MIDDLE
+			next.blocks = ([^]Heap_Block)(p)
+			next.marks = ([^]u64)(next.blocks[TABLES_MIDDLE:])
+			next.last_marks = next.marks[words:]
+		}
+	}
+	n := int(h.n_blocks)
+	intrinsics.mem_copy_non_overlapping(next.marks, h.marks, n * BLOCK_MARK_WORDS * 8)
+	intrinsics.mem_copy_non_overlapping(next.last_marks, h.last_marks, n * BLOCK_MARK_WORDS * 8)
+	intrinsics.mem_copy_non_overlapping(next.blocks, h.blocks, n * size_of(Heap_Block))
+	h.taken = h.taken == h.marks ? next.marks : next.last_marks
+	h.tables = next
+	if h.tabled == max(u32) {
+		runtime.heap_free(h.middle)
+		h.middle = nil
+	}
 }
 
 heap_init :: proc "contextless" (vm: ^VM) -> bool {
@@ -424,6 +472,9 @@ heap_init :: proc "contextless" (vm: ^VM) -> bool {
 		vm_region(vm).classes[u] = u8(c)
 	}
 	if !heap_place(h) && !heap_reserve(h) { return false }
+	near := &vm_region(vm).near
+	h.tables = {raw_data(near.marks[:]), raw_data(near.last_marks[:]), raw_data(near.blocks[:])}
+	h.tabled = TABLES_NEAR
 	h.taken = h.marks
 	h.n_blocks = 1
 	h.disabled = 1
@@ -445,6 +496,7 @@ heap_destroy :: proc(vm: ^VM) {
 		h.finals.p[i].fn(vm, h.finals.p[i].cell)
 	}
 	heap_unmap(h)
+	runtime.heap_free(h.middle)
 	runtime.heap_free(h.spans.p)
 	runtime.heap_free(h.remembered.p)
 	runtime.heap_free(h.carded.p)
@@ -609,7 +661,7 @@ idle_rest :: proc "contextless" (vm: ^VM, end: i64) -> (more: bool) {
 heap_trim :: proc "contextless" (vm: ^VM) {
 	h := &vm.heap
 	if h.phase != .Idle || h.collecting || h.disabled != 0 || h.young != 0 || h.bump != {} { return }
-	compile_trim(vm)
+	compile_rest(vm)
 	release_memory(h, 0)
 	page := page_size()
 	granules := int(page >> GRANULE_SHIFT)
@@ -624,18 +676,24 @@ heap_trim :: proc "contextless" (vm: ^VM) {
 				kept |= 2 << uint((g + units - 1) / granules) - 1 << uint(g / granules)
 			}
 		}
-		used := (int(info.fresh) << FRESH_SHIFT + granules - 1) / granules
+		used := info.link & ZEROED_PAST != 0 ? BLOCK_GRANULES / granules : (int(info.fresh) << FRESH_SHIFT + granules - 1) / granules
+		info.link &~= ZEROED_PAST
 		block := h.base + uintptr(i) << BLOCK_SHIFT
 		for p := 0; p < used; {
 			q := p + 1
 			if kept >> uint(p) & 1 == 0 {
 				for q < used && kept >> uint(q) & 1 == 0 { q += 1 }
-				if pages_clear(block + uintptr(p) * page, uint(q - p) * uint(page)) && q == used { info.fresh = u8(p * granules >> FRESH_SHIFT) }
+				if pages_clear(block + uintptr(p) * page, uint(q - p) * uint(page)) && q == used { info.fresh = min(info.fresh, u8(p * granules >> FRESH_SHIFT)) }
 			}
 			p = q
 		}
 	}
+	if h.mark_stack.cap != MARKS_KEPT {
+		runtime.heap_free(h.mark_stack.p)
+		h.mark_stack = {p = raw_data(vm_region(vm).marks[:]), cap = MARKS_KEPT}
+	}
 	caches_trim(vm)
+	atoms_trim(vm)
 	h.rested, h.trimmed = h.live + h.external, true
 }
 
@@ -789,6 +847,7 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 			continue
 		}
 		if idx == 0 {
+			if h.lent[class] < class_loans[class] { return cell_lend(vm, class) }
 			if !heap_room(h, 1) && heap_squeeze(vm) { continue }
 			idx = take_blocks(vm, 1)
 			info := &h.blocks[idx]
@@ -797,6 +856,7 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 			info.class = u8(class)
 			info.units = units
 			info.sweep = 0
+			info.link = 0
 			info.fresh = info.clean ? 0 : u8(BLOCK_GRANULES >> FRESH_SHIFT)
 			info.next = 0
 			h.avail[class] = idx
@@ -811,6 +871,7 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 			if used := min(int(block) + int(info.fresh) << (FRESH_SHIFT + GRANULE_SHIFT) - int(start), bytes); used > 0 {
 				asan_unpoison(start, used)
 				intrinsics.mem_zero(rawptr(start), used)
+				info.link |= ZEROED_PAST
 			}
 			h.edge[class] = start + uintptr(bytes) - block >= uintptr(info.fresh) << (FRESH_SHIFT + GRANULE_SHIFT)
 			if h.edge[class] { info.fresh = fresh_to(start + uintptr(bytes) - block) }
@@ -826,6 +887,21 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 		h.avail[class] = h.blocks[idx].next
 	}
 }
+
+@(private = "file")
+cell_lend :: proc "contextless" (vm: ^VM, class: int) -> ^Cell {
+	h := &vm.heap
+	h.lent[class] += 1
+	from := int(class_lenders[class])
+	size, whole := int(class_units[class]) << GRANULE_SHIFT, int(class_units[from]) << GRANULE_SHIFT
+	c, ok := run_alloc(vm, from, whole)
+	if !ok { c = alloc_refill(vm, from) }
+	if class == CLASS_SHAPE { h.blocks[(uintptr(c) - h.base) >> BLOCK_SHIFT].link |= SHAPES_LENT }
+	asan_poison(uintptr(c) + uintptr(size), whole - size)
+	return c
+}
+
+shape_block :: #force_inline proc "contextless" (info: ^Heap_Block) -> bool { return info.state == .Small && (info.class == CLASS_SHAPE || info.units == size_of(Shape) >> GRANULE_SHIFT && info.link & SHAPES_LENT != 0) }
 
 @(private = "file") fresh_to :: #force_inline proc "contextless" (off: uintptr) -> u8 { return u8((off + 1 << (FRESH_SHIFT + GRANULE_SHIFT) - 1) >> (FRESH_SHIFT + GRANULE_SHIFT)) }
 
@@ -905,6 +981,7 @@ take_any_blocks :: #force_inline proc "contextless" (vm: ^VM, n: u32) -> u32 {
 		heap_starve(vm)
 		if h.n_blocks + n >= h.mapped { out_of_memory(vm) }
 	}
+	tables_fit(h, h.n_blocks + n)
 	start := h.n_blocks
 	h.n_blocks += n
 	for i in start ..< start + n { h.blocks[i].clean = true }
@@ -920,6 +997,7 @@ large_extend :: proc "contextless" (vm: ^VM, c: ^Cell, size: int) -> bool {
 	n := u32((size + BLOCK_SIZE - 1) >> BLOCK_SHIFT)
 	at := start + head.link
 	if extra := n - head.link; n > head.link && !take_blocks_at(h, at, extra) { return false }
+	head = &h.blocks[start]
 	old := int(head.bytes)
 	asan_unpoison(uintptr(c) + uintptr(old), size - old)
 	intrinsics.mem_zero(rawptr(uintptr(c) + uintptr(old)), min(size, int(head.link) << BLOCK_SHIFT) - old)
@@ -941,6 +1019,7 @@ large_extend :: proc "contextless" (vm: ^VM, c: ^Cell, size: int) -> bool {
 take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
 	if at == h.n_blocks {
 		if at + n + h.spare >= h.mapped && !heap_grow(h, at + n + h.spare + 1) { return false }
+		tables_fit(h, at + n)
 		h.n_blocks += n
 		for i in at ..< at + n { h.blocks[i].clean = true }
 		return true
@@ -1262,6 +1341,7 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 		roots_sweep(vm)
 		for i in 0 ..< h.codes.n { code_drop_dead_caches(vm, h.codes.p[i]) }
 		if h.codes_lost { marked_each(vm, code_revisit) }
+		if h.n_blocks < LEND_UNTIL { h.lent = {} }
 		h.codes_lost = false
 		interp_drop_caches(vm)
 		h.spare = h.pledged > HEAP_STEP ? pledge_blocks(h.pledged) : SPARE_BLOCKS
@@ -1783,7 +1863,8 @@ mark_shape_ids :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintp
 	for p := from &~ 3; p + 4 <= to; p += 4 {
 		id := (^u32)(p)^
 		idx := id / BLOCK_GRANULES
-		if idx < h.n_blocks && h.blocks[idx].state == .Small && h.blocks[idx].class == CLASS_SHAPE { mark_conservative(h, uintptr(id) << GRANULE_SHIFT) }
+		if idx >= h.n_blocks || !shape_block(&h.blocks[idx]) || (^Cell)(h.base + uintptr(id) << GRANULE_SHIFT).kind != .Shape { continue }
+		mark_conservative(h, uintptr(id) << GRANULE_SHIFT)
 	}
 }
 

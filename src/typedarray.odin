@@ -303,9 +303,10 @@ VIEW_UNITS :: size_of(Typed_Array) >> GRANULE_SHIFT
 heap_each_view :: proc "contextless" (vm: ^VM, b: ^Array_Buffer, visit: proc "contextless" (ta: ^Typed_Array)) {
 	h := &vm.heap
 	for i in 1 ..< h.n_blocks {
-		if h.blocks[i].state != .Small || h.blocks[i].units != VIEW_UNITS { continue }
+		units := int(h.blocks[i].units)
+		if h.blocks[i].state != .Small || units < VIEW_UNITS { continue }
 		cells := h.base + uintptr(i) << BLOCK_SHIFT
-		for g := 0; g + VIEW_UNITS <= BLOCK_GRANULES; g += VIEW_UNITS {
+		for g := 0; g + units <= BLOCK_GRANULES; g += units {
 			ta := (^Typed_Array)(cells + uintptr(g) << GRANULE_SHIFT)
 			if (ta.kind == .Typed_Array || ta.kind == .Data_View) && ta.buffer == b { visit(ta) }
 		}

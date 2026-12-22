@@ -2,16 +2,25 @@ package day
 
 import "base:runtime"
 
-VM_Region :: struct {
+VM_Tables :: struct {
 	vm:         VM,
 	handlers:   [HANDLERS]Op_Handler,
 	intrinsics: [Intrinsic]Op_Handler,
-	atoms:      [ATOMS_MIN]u64,
-	gets, sets: [MEGA_ENTRIES]Mega_Entry,
-	verdicts:   [VERDICT_ENTRIES]Verdict_Entry,
 	classes:    [SMALL_MAX / 16 + 1]u8,
+	near:       Near_Tables,
+	atoms:      [ATOMS_MIN]u64,
+}
+
+STACK_ALIGN :: 16384 when ODIN_ARCH == .arm64 else 4096
+
+VM_Region :: struct {
+	using tables: VM_Tables,
+	apart:      [-size_of(VM_Tables) & (STACK_ALIGN - 1)]u8,
 	stack:      [STACK_SLOTS]Value,
 	marks:      [MARKS_KEPT]^Cell,
+	gets, sets: [MEGA_ENTRIES]Mega_Entry,
+	verdicts:   [VERDICT_ENTRIES]Verdict_Entry,
+	zone:       Zone_Cache,
 	spare:      [SPARE_BYTES]u8,
 	scrap:      [SCRAP_BYTES]u8,
 }

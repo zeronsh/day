@@ -246,7 +246,6 @@ build_date_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
 }
 
 init_date :: proc(vm: ^VM) {
-	zone_init(vm)
 	object_lazy(vm, vm.protos[.Object], build_date_proto, .Date)
 	ctor_global(vm, .Date, "Date", 7, date_call, date_construct, build_date_ctor)
 }
