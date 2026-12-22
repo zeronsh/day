@@ -26,7 +26,7 @@ Ir_Kind :: enum u8 {
 @(private="file")
 Ir :: struct {
 	kind: Ir_Kind,
-	greedy, behind, negated, fold, multiline, closed, leading: bool,
+	greedy, behind, negated, fold, multiline, closed, leading, possessive: bool,
 	min, max: i32,
 	min_len, max_len, size: i32,
 	group, groups_from, groups_to: i32,
@@ -45,7 +45,7 @@ Fixup :: struct { word: int, kind: Fixup_Kind, value: int }
 
 @(private="file")
 Builder :: struct {
-	wide, unicode, captures, has_references, straight, backward, quick: bool,
+	wide, unicode, captures, has_references, straight, backward, quick, shortened: bool,
 	code: [dynamic]u64,
 	data: [dynamic]u8,
 	labels: [dynamic]int,
@@ -154,7 +154,7 @@ re_build :: proc(ast: ^Re_Ast, unicode: bool, variant: Re_Variant, quick: bool) 
 		}
 	}
 	for f in b.data_fixups { (^u64)(data + uintptr(f.word))^ = u64(data + uintptr(f.value)) }
-	program^ = {nil, u32(total), variant, u32(b.n_regs), captures ? u16(ast.n_groups) : 1, u16(b.n_memo), 0, quick && direct == .None, direct, u32(body), u32(final), u32(data_at + operand)}
+	program^ = {nil, u32(total), variant, u32(b.n_regs), captures ? u16(ast.n_groups) : 1, u16(b.n_memo), 0, b.shortened && direct == .None, direct, u32(body), u32(final), u32(data_at + operand)}
 	return program
 }
 
@@ -393,6 +393,7 @@ lower_seq :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 @(private="file")
 lower_alt :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 	if b.quick && !b.backward && is_word_list(b, node.kids) {
+		b.shortened = true
 		n := new_ir(.Words)
 		n.words = node.kids
 		n.fold = node.kids[0].ignore_case
@@ -415,6 +416,7 @@ lower_alt :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 		}
 		append_one(&kids, n)
 	}
+	b.shortened ||= b.quick && len(kids) > 1
 	return alternation(kids[:], b.backward || b.quick ? FACTOR_DEPTH : 0)
 }
 
@@ -1323,11 +1325,40 @@ place_run :: proc(b: ^Builder, kind: Re_Run) {
 }
 
 @(private="file")
+with_unit_runs :: proc(n: ^Ir, follow: Re_Follow) -> ^Ir {
+	alt := n.kids[0]
+	if alt.kind != .Alt || n.max != RE_INFINITY || n.min > 1 || follow.accept && !n.greedy { return n }
+	inside := Re_Follow{bits = follow_through(alt, follow).bits | follow.bits}
+	kids: []^Ir
+	for k, i in alt.kids {
+		if !is_unit(k) && !(k.kind == .Points && k.closed) { continue }
+		others := follow.accept ? {} : follow.bits
+		for other, j in alt.kids { if i != j { others |= follow_through(other, inside).bits } }
+		if !disjoint(k.first.bits, others) { continue }
+		run := new_ir(.Repeat)
+		run.kids = clone_list([]^Ir{k})
+		run.min, run.max, run.greedy, run.possessive = 1, RE_INFINITY, true, true
+		run.first, run.min_len, run.max_len, run.size = k.first, 1, RE_INFINITY, k.size + 12
+		if kids == nil { kids = clone_list(alt.kids) }
+		kids[i] = run
+	}
+	if kids == nil { return n }
+	changed := new(Ir)
+	changed^ = alt^
+	changed.kids = kids
+	loop := new(Ir)
+	loop^ = n^
+	loop.kids = clone_list([]^Ir{changed})
+	return loop
+}
+
+@(private="file")
 emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
+	n := back ? n : with_unit_runs(n, follow)
 	kid := n.kids[0]
 	if !back { emit_run_memo(b, n) }
 	if !back && emit_unit_repeat(b, n, follow) {
-		if n.min != n.max && (kid.kind == .Points || !follow.accept && !disjoint(kid.first.bits, follow.bits)) { emit_memo(b, new_memo(b)) }
+		if n.min != n.max && !n.possessive && (kid.kind == .Points || !follow.accept && !disjoint(kid.first.bits, follow.bits)) { emit_memo(b, new_memo(b)) }
 		return
 	}
 	nullable := kid.min_len == 0
@@ -1412,7 +1443,7 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 	kid := n.kids[0]
 	limit := n.max == RE_INFINITY ? u64(max(u32)) : u64(n.max)
-	exclusive := follow.accept || disjoint(kid.first.bits, follow.bits)
+	exclusive := n.possessive || follow.accept || disjoint(kid.first.bits, follow.bits)
 	if !exclusive && n.min != n.max { b.straight = false }
 	if kid.kind == .Points {
 		whole := kid.closed && n.min <= 1 && n.max == RE_INFINITY
@@ -1759,6 +1790,7 @@ past_start :: proc(n: ^Ir) -> ^Ir {
 emit_scan :: proc(b: ^Builder, root: ^Ir) {
 	if only_at_start(root, false) { return }
 	root := root
+	b.shortened ||= b.quick
 	if !b.quick {
 		emit_require(b, root)
 		if later := past_start(root); later != root {
@@ -1803,7 +1835,7 @@ emit_scan :: proc(b: ^Builder, root: ^Ir) {
 	} else if h.count > 0 {
 		operand = b.wide ? classify(b, bits_ranges(b, h.sets[0])) : classify_bits(h.sets[0])
 		common := frequency(h.sets[0])
-		if common >= TOO_COMMON { operand = {kind = .Always} }
+		if common >= TOO_COMMON && !b.wide { operand = {kind = .Always} }
 		kind = operand.kind
 		if !b.wide && h.count > 1 && kind != .One && common > 60 && frequency(h.sets[1]) < TOO_COMMON {
 			kind = .Two_Sets
