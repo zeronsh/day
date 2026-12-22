@@ -150,6 +150,14 @@ Op :: enum u8 {
 	Q_LAST,
 }
 
+COPIES :: #config(DAY_COPIES, 4 when ODIN_ARCH == .arm64 else 1)
+HANDLERS :: 256 * COPIES
+
+copied :: #force_inline proc "contextless" (op: Op) -> bool {
+	#partial switch op { case .Add, .Sub, .Mul, .AddI, .SubI, .BitAndI, .GetElem: return true }
+	return false
+}
+
 op_words :: #force_inline proc "contextless" (op: Op) -> int { return int(extra_words[op]) }
 
 @(rodata)

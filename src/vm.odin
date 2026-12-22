@@ -22,7 +22,7 @@ VM :: struct {
 	exception:   Value,
 	proto_epoch: u32,
 	global:      ^Object,
-	disp:        ^[256]Op_Handler,
+	disp:        Dispatch,
 	stack:       []Value,
 	heap:        Heap,
 	atoms:       Atom_Table,

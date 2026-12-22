@@ -277,6 +277,7 @@ handlers_fill :: proc(table: Dispatch) {
 	register_module_ops(table)
 	register_using_ops(table)
 	register_regexp_ops(table)
+	register_copies(table)
 }
 
 interp_init :: proc(vm: ^VM) {

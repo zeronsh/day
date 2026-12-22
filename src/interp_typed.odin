@@ -86,7 +86,7 @@ op_get_typed_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 		if get_ops[e] == ins_op(i) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
 	}
 	pc[-1] = i &~ 0xff | POLY_ELEM | Ins(Op.GetElem)
-	return #must_tail op_get_elem(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail get_elem(0)(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private="file")

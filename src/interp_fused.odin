@@ -37,7 +37,17 @@ fused_op :: proc "contextless" (code: []Ins, at: int, op: Op) -> Op {
 }
 
 fuse_pairs :: proc(code: []Ins) {
-	for at := 0; at < len(code); at += 1 + op_words(ins_op(code[at])) { code[at] = code[at] &~ 0xff | Ins(fused_op(code, at, ins_op(code[at]))) }
+	sites: [Op]u8
+	for at := 0; at < len(code); at += 1 + op_words(ins_op(code[at])) {
+		op := fused_op(code, at, ins_op(code[at]))
+		code[at] = code[at] &~ 0xff | Ins(op)
+		when COPIES > 1 {
+			if copied(op) {
+				code[at] |= Ins(sites[op] % COPIES) << 8
+				sites[op] += 1
+			}
+		}
+	}
 }
 
 op_mov_get_prop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -111,7 +121,7 @@ op_unfuse :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Va
 	return #must_tail handler(d, u8(plain))(i &~ 0xffff | Ins(plain), pc, r, d, vm, k, t, m, acc)
 }
 
-register_fused_ops :: proc(d: ^[256]Op_Handler) {
+register_fused_ops :: proc(d: Dispatch) {
 	d[Op.IncLengthJLt] = op_inc_length_jump
 	d[Op.MulAdd] = op_mul_add
 	d[Op.MovGetProp] = op_mov_get_prop

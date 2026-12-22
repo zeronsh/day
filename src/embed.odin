@@ -441,7 +441,7 @@ when EMBED {
 		for intrinsics.atomic_load(&vm.embed.arming) != 0 { sys_yield() }
 		intrinsics.atomic_store(&vm.embed.cut, false)
 		intrinsics.atomic_store(&vm.embed.armed, false)
-		table: [256]Op_Handler = ---
+		table: [HANDLERS]Op_Handler = ---
 		{
 			context = runtime.default_context()
 			handlers_fill(&table)

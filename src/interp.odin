@@ -3,17 +3,17 @@ package day
 import "base:intrinsics"
 import "core:simd"
 
-Op_Handler :: #type proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: ^[256]Op_Handler, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value
-Dispatch :: ^[256]Op_Handler
+Op_Handler :: #type proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: ^[HANDLERS]Op_Handler, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value
+Dispatch :: ^[HANDLERS]Op_Handler
 
-handler :: #force_inline proc "contextless" (d: Dispatch, op: u8) -> Op_Handler {
+handler :: #force_inline proc "contextless" (d: Dispatch, op: $T) -> Op_Handler {
 	when TSAN { return intrinsics.atomic_load_explicit(&d[op], .Acquire) } else { return d[op] }
 }
 
 next :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	n := pc[0]
 	op_record(u8(n))
-	return #must_tail handler(d, u8(n))(n, pc[1:], r, d, vm, k, t, m, acc)
+	return #must_tail handler(d, u16(n) & (HANDLERS - 1))(n, pc[1:], r, d, vm, k, t, m, acc)
 }
 
 Arith :: enum u8 { Add, Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr }
@@ -189,7 +189,9 @@ arith_mixed :: proc "contextless" ($A: Arith, $F: Form) -> Op_Handler {
 	}
 }
 
-arith :: proc($A: Arith, $F: Form) -> Op_Handler {
+arith :: proc($A: Arith, $F: Form) -> Op_Handler { return arith_copy(A, F, 0) }
+
+arith_copy :: proc($A: Arith, $F: Form, $COPY: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RI {
 			a := r[ins_b(i)]
@@ -740,7 +742,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.SetPropAdd] = op_set_prop_add
 	d[Op.SetPropPoly] = op_set_prop_poly
 	d[Op.DefField] = op_def_field
-	d[Op.GetElem] = op_get_elem
+	d[Op.GetElem] = get_elem(0)
 	d[Op.GetElemI] = op_get_elem_i
 	d[Op.SetElem] = set_elem(false)
 	d[Op.SetElemI] = set_elem(true)
@@ -769,4 +771,25 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.Throw] = op_throw
 	d[Op.Catch] = op_catch
 	d[Op.Exit] = op_exit
+}
+
+@(private = "file")
+copy_handlers :: proc(d: Dispatch, $COPY: int) {
+	at :: 256 * COPY
+	d[at + int(Op.Add)] = arith_copy(.Add, .RR, COPY)
+	d[at + int(Op.Sub)] = arith_copy(.Sub, .RR, COPY)
+	d[at + int(Op.Mul)] = arith_copy(.Mul, .RR, COPY)
+	d[at + int(Op.AddI)] = arith_copy(.Add, .RI, COPY)
+	d[at + int(Op.SubI)] = arith_copy(.Sub, .RI, COPY)
+	d[at + int(Op.BitAndI)] = arith_copy(.BitAnd, .RI, COPY)
+	d[at + int(Op.GetElem)] = get_elem(COPY)
+}
+
+register_copies :: proc(d: Dispatch) {
+	when COPIES > 1 {
+		for i in 256 ..< HANDLERS { d[i] = d[i & 255] }
+		copy_handlers(d, 1)
+		copy_handlers(d, 2)
+		copy_handlers(d, 3)
+	}
 }

@@ -268,23 +268,25 @@ op_def_field :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
 }
 
-ELEM_KEEPS_KEY :: 1
+ELEM_KEEPS_KEY :: 4
 ELEM_KEPT_KEY :: 2
 SET_STRICT :: Ins(1) << 8
 SET_DEFINES :: Ins(0x80) << 8
 
-op_get_elem :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v, x := r[ins_b(i)], r[ins_c(i)]
-	if u64(v) & m != 0 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
-	o := as_object(v)
-	if !header_is(header(o), .Array) || u64(x) < t { return #must_tail op_get_elem_other(i, pc, r, d, vm, k, t, m, acc) }
-	bf := o.bf
-	n := u32(x)
-	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
-	e := bf[n]
-	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = e
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+get_elem :: proc "contextless" ($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v, x := r[ins_b(i)], r[ins_c(i)]
+		if u64(v) & m != 0 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+		o := as_object(v)
+		if !header_is(header(o), .Array) || u64(x) < t { return #must_tail op_get_elem_other(i, pc, r, d, vm, k, t, m, acc) }
+		bf := o.bf
+		n := u32(x)
+		if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
+		e := bf[n]
+		if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = e
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
 op_get_elem_i :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
