@@ -110,3 +110,22 @@ Native_Function :: struct {
 Intrinsic :: enum u16 { None,  }
 
 Wrapper :: struct { using obj: Object, value: Value }
+
+Proxy :: struct { using obj: Object, target, handler: ^Object }
+
+Bound_Function :: struct { using obj: Object, target: ^Object, this: Value, name: ^String, length: Value, n_args: int }
+bound_args :: #force_inline proc "contextless" (f: ^Bound_Function) -> [^]Value { return ([^]Value)(uintptr(f) + size_of(Bound_Function)) }
+
+Iterator_Kind :: enum u8 {
+	Array_Keys, Array_Values, Array_Entries,
+	Map_Keys, Map_Values, Map_Entries, Set_Values, Set_Entries,
+	String, RegExp_String,
+	Wrap, Helper_Map, Helper_Filter, Helper_Take, Helper_Drop, Helper_Flat_Map, Helper_Concat, Helper_Zip,
+}
+Builtin_Iterator :: struct {
+	using obj: Object,
+	sub:   Iterator_Kind,
+	state: u8,
+	index: i64,
+	a, b, c: Value,
+}
