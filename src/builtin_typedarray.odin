@@ -175,11 +175,14 @@ typed_create :: proc "contextless" (vm: ^VM, ctor: Value, args: ..Value) -> (ta:
 	return ta, true
 }
 
+typed_standard :: proc "contextless" (vm: ^VM, ctor: Value) -> (elem: Elem_Type, standard: bool) {
+	if !is_kind(ctor, .Native_Function) || (^Native_Function)(as_cell(ctor)).construct != typed_construct { return }
+	elem = Elem_Type(as_int((^Native_Function)(as_cell(ctor)).data[0]))
+	return elem, as_object(ctor) == vm.ctors[elem_proto(elem)]
+}
+
 typed_create_length :: proc "contextless" (vm: ^VM, ctor: Value, n: int) -> (ta: ^Typed_Array, ok: bool) {
-	if is_kind(ctor, .Native_Function) && (^Native_Function)(as_cell(ctor)).construct == typed_construct {
-		elem := Elem_Type(as_int((^Native_Function)(as_cell(ctor)).data[0]))
-		if as_object(ctor) == vm.ctors[elem_proto(elem)] { return typed_new(vm, elem, n) }
-	}
+	if elem, standard := typed_standard(vm, ctor); standard { return typed_new(vm, elem, n) }
 	ta = typed_create(vm, ctor, from_i64(i64(n))) or_return
 	typed_require_mutable(vm, ta) or_return
 	typed_in_bounds(vm, ta) or_return
@@ -218,18 +221,19 @@ typed_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	if listed {
 		if is_object(source) && !mapping && typed_iterates_directly(vm, as_object(source), method) {
 			src = as_object(source)
-			if src.kind == .Typed_Array {
+			if src.kind != .Typed_Array {
+				src = new_array_copy(vm, elements(src)) or_return
+			} else if elem, standard := typed_standard(vm, this); standard {
 				from := (^Typed_Array)(src)
 				typed_sync(vm, from)
-				ta := typed_create_length(vm, this, from.len) or_return
-				if elem_is_big(from.elem) == elem_is_big(ta.elem) && ta.data != from.data && ta.buffer == nil {
+				ta := typed_new(vm, elem, from.len) or_return
+				if elem_is_big(from.elem) == elem_is_big(elem) {
 					elems_copy(ta.data, ta.elem, from.data, from.elem, from.len)
 					return from_cell(ta), true
 				}
 				for i in 0 ..< from.len { typed_array_set(vm, ta, i, typed_element(vm, from, i)) or_return }
 				return from_cell(ta), true
-			}
-			src = new_array_copy(vm, elements(src)) or_return
+			} else { src = typed_collect(vm, source, method) or_return }
 		} else { src = typed_collect(vm, source, method) or_return }
 		n = int(elem_hdr(src).len)
 	} else {
