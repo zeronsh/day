@@ -39,10 +39,10 @@ export async function record(cache, name, suite, files, target, shard) {
   const compile = (p) => {
     let text = readFileSync(real(p), "utf8").replace(/^#!.*/, "");
     if (p.startsWith("/deps/node_modules/testcheck/")) text = text.replaceAll("(new Date).valueOf()", "0");
-    if (p.startsWith("/deps/node_modules/fast-check/")) text = text.replace(/Date\.now\(\)|\(0, \w+\.safeDateNow\)\(\)/g, "0");
+    if (p.startsWith("/deps/node_modules/fast-check/")) text = text.replace(/Date\.now\(\)|\(0, \w+\.safeDateNow\)\(\)|\bsafeDateNow\(\)/g, "0");
     if (suite.transform) text = suite.transform(text, p, require) ?? text;
     const ts = /\.[cm]?tsx?$/.exec(p) || (p.endsWith(".js") && suite.decorators && /^\s*@\w/m.test(text) && [".ts"]), jsx = p.endsWith(".jsx") || suite.jsx;
-    if (ts || jsx || ESM.test(text)) {
+    if (ts || jsx || (!suite.raw && ESM.test(text))) {
       const r = esbuild.transformSync(text, {
         loader: ts ? (p.endsWith("x") ? "tsx" : "ts") : jsx ? "jsx" : "js", format: "cjs", target: suite.target ?? "es2024", sourcefile: p, logLevel: "silent",
         supported: { "dynamic-import": false }, define: { "import.meta.url": "__meta_url", "import.meta.dirname": "__dirname", "import.meta.env": "undefined", "import.meta.vitest": "undefined" }, jsx: suite.jsxMode ?? "transform", jsxFactory: suite.jsxFactory, jsxFragment: suite.jsxFragment, keepNames: false,
@@ -69,7 +69,7 @@ export async function record(cache, name, suite, files, target, shard) {
   if (suite.prelude) disk.prelude = vm.runInContext(`(${suite.prelude})`, context);
   const uncaught = (e) => { lines.push(`uncaught\t${e?.stack ?? e}`); };
   process.on("uncaughtException", uncaught);
-  vm.runInContext(HOST, context, { filename: "host.js" })(vm.runInContext("globalThis", context), disk, configInside, (s) => { lines.push(s); if (/^(done|crash)\t/.test(s)) settle(); }, setImmediate);
+  vm.runInContext(HOST, context, { filename: "host.js" })(vm.runInContext("globalThis", context), disk, configInside, (s) => { lines.push(s); if (process.env.VERBOSE) console.error(s.slice(0, 200)); if (/^(done|crash)\t/.test(s)) settle(); }, setImmediate);
   await Promise.race([finished, new Promise((r) => setTimeout(r, 270000))]);
   for (const p of [...lists.keys()]) for (const f of lists.get(p)) types.set(`${p}/${f}`, stat(`${p}/${f}`));
   const kinds = { d: [], f: [] };
@@ -91,7 +91,7 @@ export async function record(cache, name, suite, files, target, shard) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cache, name, shard, target, extra] = process.argv.slice(2), [i, n] = shard.split("/").map(Number);
   const { suites } = await import("./list.mjs"), suite = { ...suites[name], ...(extra ? JSON.parse(extra) : {}) };
-  const files = suite.only ?? testFiles(cache, name, suite).filter((_, k) => suite.wide || k % n === i);
+  const files = suite.only ?? testFiles(cache, name, suite).filter((_, k) => k % (suite.sample ?? 1) === 0).filter((_, k) => suite.wide || k % n === i);
   rmSync(target, { force: true });
   try { writeFileSync(`${target}.record`, (await record(cache, name, suite, files, target, [i, n])).join("\n") + "\n"); } catch (e) { console.error(e); }
   process.exit(existsSync(target) ? 0 : 1);

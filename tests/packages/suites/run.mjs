@@ -68,13 +68,17 @@ await pool(names, 8, async (name) => {
   await checkout(name, join(CACHE, "src", name), suites[name]);
   for (const [path, [repo, commit]] of Object.entries(suites[name].modules ?? {})) await checkout(`${name}/${path}`, join(CACHE, "src", name, path), { repo, commit });
 });
-async function checkout(name, dir, { repo, commit }) {
+async function checkout(name, dir, { repo, commit, sparse }) {
   const ok = join(dir, ".ok");
   if (existsSync(ok) && [commit, ""].includes(readFileSync(ok, "utf8"))) return;
   mkdirSync(dir, { recursive: true });
   const git = async (...a) => { const r = await start("git", ["-C", dir, ...a]); if (r.code !== 0) throw new Error(`${name}: ${r.err}`); };
   await git("init", "-q", ".");
-  await git("fetch", "-q", "--depth", "1", `https://github.com/${repo}`, commit);
+  if (sparse) {
+    await git("remote", "add", "origin", `https://github.com/${repo}`);
+    await git("sparse-checkout", "set", "--no-cone", ...sparse);
+  }
+  await git("fetch", "-q", "--depth", "1", ...(sparse ? ["--filter=blob:none", "origin"] : [`https://github.com/${repo}`]), commit);
   await git("checkout", "-q", "-f", "FETCH_HEAD");
   writeFileSync(ok, commit);
 }
@@ -98,7 +102,18 @@ const recorded = new Map();
 const extra = JSON.stringify({ stacks: opts.stacks, trace: opts.trace });
 const totals = {};
 const split = (diffs, known = {}) => { const names = Object.keys(known), hit = (d) => names.some((n) => d.includes(n)); return [diffs.filter((d) => !hit(d)), diffs.filter(hit)]; };
-await pool(jobs, +opts.jobs, async (job) => {
+let bad = 0;
+function report({ id, note, result: r }) {
+  if (note) { bad++; console.log(`FAIL ${id}: ${note}`); return; }
+  for (const k of ["total", "ok", "assertions", "reference"]) totals[k] = (totals[k] ?? 0) + r[k];
+  totals.diffs = (totals.diffs ?? 0) + r.diffs.length;
+  totals.known = (totals.known ?? 0) + r.known.length;
+  if (r.diffs.length) bad++;
+  console.log(`${r.diffs.length ? "FAIL" : "ok  "} ${id.padEnd(18)} ${String(r.total).padStart(6)} tests ${String(r.ok).padStart(6)} pass in node ${String(r.reference).padStart(5)} fail in node ${String(r.assertions).padStart(8)} assertions ${String(r.diffs.length).padStart(5)} differ ${r.known.length ? `(+${r.known.length} known) ` : ""} node ${r.node} ms  day ${r.day} ms`);
+  for (const d of opts.verbose ? r.diffs : r.diffs.slice(0, 5)) console.log(`      ${d}`);
+}
+await pool(jobs, +opts.jobs, async (job) => { await compare(job); report(job); });
+async function compare(job) {
   const id = label(job), suite = suites[job.name], bundle = join(OUT, `${suite.intl ? id : job.name + (job.n > 1 ? `.${job.i + 1}` : "")}.js`), limit = suite.limit ?? +opts.timeout, env = { TZ: job.tz };
   job.id = id;
   if (opts.record || opts.stacks || opts.trace || !existsSync(bundle)) {
@@ -124,17 +139,7 @@ await pool(jobs, +opts.jobs, async (job) => {
   for (const [k, u] of other) (u.status === "load" ? (s) => job.result.diffs.unshift(s) : diff)(`only in day: ${k} ${u.message ?? ""}`);
   [job.result.diffs, job.result.known] = split(job.result.diffs, suite.known);
   if (!b.done) diff(`day did not finish (${day.code}) after ${b.tests.length} of ${a.tests.length} tests, last ${b.tests.at(-1)?.key}: ${day.err.slice(0, 400)}`);
-});
-
-let bad = 0;
-for (const { id, note, result: r } of jobs) {
-  if (note) { bad++; console.log(`FAIL ${id}: ${note}`); continue; }
-  for (const k of ["total", "ok", "assertions", "reference"]) totals[k] = (totals[k] ?? 0) + r[k];
-  totals.diffs = (totals.diffs ?? 0) + r.diffs.length;
-  totals.known = (totals.known ?? 0) + r.known.length;
-  if (r.diffs.length) bad++;
-  console.log(`${r.diffs.length ? "FAIL" : "ok  "} ${id.padEnd(18)} ${String(r.total).padStart(6)} tests ${String(r.ok).padStart(6)} pass in node ${String(r.reference).padStart(5)} fail in node ${String(r.assertions).padStart(8)} assertions ${String(r.diffs.length).padStart(5)} differ ${r.known.length ? `(+${r.known.length} known) ` : ""} node ${r.node} ms  day ${r.day} ms`);
-  for (const d of opts.verbose ? r.diffs : r.diffs.slice(0, 5)) console.log(`      ${d}`);
 }
+
 console.log(`${jobs.length - bad} / ${jobs.length} bundles agree with node: ${totals.total} tests, ${totals.ok} pass in node, ${totals.assertions} counted assertions, ${totals.diffs} differences, ${totals.known} known`);
 process.exitCode = bad ? 1 : 0;
