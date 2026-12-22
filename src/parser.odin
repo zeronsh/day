@@ -332,7 +332,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 
 @(private) p_shadowed_by_params :: proc(p: ^Parser, name: string) -> bool {
 	s := p.scope
-	if s.parent == nil { return false }
+	if s.parent == nil || s.parent.func != s.func { return false }
 	if s.parent.kind == .Catch { return scope_find(s.parent, name) >= 0 }
 	return s == p.fn.var_scope && s.parent.kind == .Function_Params && scope_find(s.parent, name) >= 0
 }

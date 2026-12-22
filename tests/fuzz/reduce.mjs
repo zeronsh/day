@@ -10,6 +10,14 @@ export const parses = (source) => {
   }
 };
 
+const parsesBody = (source) => {
+  try {
+    return acorn.parse(source, { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowSuperOutsideMethod: true, allowNewTarget: true, checkPrivateFields: false });
+  } catch {
+    return null;
+  }
+};
+
 const isNode = (x) => x !== null && typeof x === "object" && typeof x.type === "string";
 
 function edits(source, root) {
@@ -71,6 +79,10 @@ function edits(source, root) {
         add(n.start, n.end, "({})");
       }
       if (n.end - n.start > 9) add(n.start, n.end, "undefined");
+    }
+    if (n.type === "Literal" && typeof n.value === "string" && key === "arguments") {
+      const body = parsesBody(n.value);
+      if (body) for (const [start, end, replacement] of edits(n.value, body)) add(n.start, n.end, JSON.stringify(n.value.slice(0, start) + replacement + n.value.slice(end)));
     }
     for (const [c, k] of kids) visit(c, n, k);
   };

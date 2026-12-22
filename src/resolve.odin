@@ -52,7 +52,7 @@ Binding :: struct {
 		global: bool | 1, captured: bool | 1, boxed: bool | 1, early: bool | 1,
 		self_ref: bool | 1, reassigned: bool | 1, touched: bool | 1, read: bool | 1,
 		needs_undefined: bool | 1, creating: bool | 1, created: bool | 1, header_captured: bool | 1,
-		annexb: bool | 1, exported: bool | 1, uninit_let: bool | 1, in_eval_vars: bool | 1,
+		annexb: bool | 1, exported: bool | 1, uninit_let: bool | 1, in_eval_vars: bool | 1, hoisted_out: bool | 1,
 		absent: bool | 1,
 	},
 	pos: Pos,
@@ -286,6 +286,7 @@ bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 		b.global = at_global
 		b.alias = target
 		b.in_eval_vars = target == nil && !at_global
+		b.hoisted_out = true
 		if b.in_eval_vars { fn.eval_vars = vars; touch(r, vars, .Read, 0) }
 	}
 }
@@ -453,7 +454,7 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 			continue
 		}
 		if b := env_find(e, name); b != nil {
-			if b.in_eval_vars || b.absent { continue }
+			if b.hoisted_out || b.absent { continue }
 			if b.kind == .Fn_Name && name == "arguments" && fn_has_arguments(e.fn) { continue }
 			if vars := e.parent; b.kind == .Fn_Name && vars != nil && vars.kind == .Eval_Vars {
 				touch(r, vars.obj, .Read, pos)
@@ -525,8 +526,7 @@ walk_closure :: proc(r: ^Resolver, func: ^Func, field_init := false) -> ^Fn {
 }
 
 parameter_behind :: proc(fn: ^Fn, params: ^Env, name: string) -> ^Binding {
-	outer := env_find(params, name)
-	if outer != nil { return outer.kind == .Param ? outer : nil }
+	if outer := env_find(params, name); outer != nil && outer.kind == .Param { return outer }
 	return name == "arguments" ? fn.args_b : nil
 }
 
@@ -759,6 +759,12 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			if v != nil && v.in_eval_vars {
 				touch(r, r.fn.eval_vars, .Read, s.pos)
 				r.notes[s] = rawptr(uintptr(new_clone(Dynamic_Ref{scopes = ([^]^Binding)(&r.fn.eval_vars)[:1]})) | uintptr(REF_DYNAMIC))
+				return
+			}
+			if v != nil && v.hoisted_out {
+				if v.alias != nil { v = v.alias }
+				if v.kind == .Arguments { v.env.fn.args_escape = true }
+				r.notes[s] = rawptr(ref_to(v, touch(r, v, .Write, s.pos)))
 				return
 			}
 			saved := r.env
