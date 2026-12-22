@@ -100,8 +100,21 @@ foreign platform_c {
 	@(link_name = "close") c_close :: proc(fd: i32) -> i32 ---
 	@(link_name = "read")  c_read  :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
 	@(link_name = "write") c_write :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
+	mmap   :: proc(addr: uintptr, len: uint, prot, flags, fd: i32, off: i64) -> uintptr ---
+	munmap :: proc(addr: uintptr, len: uint) -> i32 ---
 	@(link_name = "exit")  c_exit  :: proc(code: i32) -> ! ---
 }
+
+@(private = "file") PROT_READ_WRITE :: i32(3)
+@(private = "file") MAP_PRIVATE_ANON_NORESERVE :: i32(0x1042) when ODIN_OS == .Darwin else i32(0x4022)
+@(private = "file") MAP_FIXED :: i32(0x10)
+
+pages_map :: proc "contextless" (n: uint, at: uintptr = 0) -> uintptr {
+	p := mmap(at, n, PROT_READ_WRITE, MAP_PRIVATE_ANON_NORESERVE, -1, 0)
+	return p == ~uintptr(0) ? 0 : p
+}
+pages_unmap :: proc "contextless" (at: uintptr, n: uint) { munmap(at, n) }
+pages_clear :: proc "contextless" (at: uintptr, n: uint) -> bool { return mmap(at, n, PROT_READ_WRITE, MAP_PRIVATE_ANON_NORESERVE | MAP_FIXED, -1, 0) == at }
 
 STDIN, STDOUT, STDERR :: 0, 1, 2
 READ_CHUNK :: 32 << 10

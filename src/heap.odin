@@ -8,8 +8,6 @@ foreign import libsystem "system:c"
 
 @(private = "file", default_calling_convention = "c")
 foreign libsystem {
-	mmap :: proc(addr: rawptr, len: uint, prot, flags, fd: i32, off: i64) -> rawptr ---
-	munmap :: proc(addr: rawptr, len: uint) -> i32 ---
 	realloc :: proc(p: rawptr, n: uint) -> rawptr ---
 	_setjmp :: proc(buf: rawptr) -> i32 ---
 }
@@ -19,19 +17,12 @@ when ODIN_OS == .Darwin {
 	foreign libsystem {
 		pthread_get_stackaddr_np :: proc(t: posix.pthread_t) -> rawptr ---
 	}
-	@(private = "file") MAP_NORESERVE :: i32(0x40)
-	@(private = "file") MAP_ANON :: i32(0x1000)
 } else {
 	@(private = "file", default_calling_convention = "c")
 	foreign libsystem {
 		pthread_getattr_np :: proc(t: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
 	}
-	@(private = "file") MAP_NORESERVE :: i32(0x4000)
-	@(private = "file") MAP_ANON :: i32(0x20)
 }
-@(private = "file") MAP_PRIVATE :: i32(2)
-@(private = "file") MAP_FIXED :: i32(0x10)
-@(private = "file") PROT_RW :: i32(3)
 
 GC_STRESS :: #config(DAY_GC_STRESS, 0)
 
@@ -141,17 +132,11 @@ vec_grow :: #force_no_inline proc "contextless" (v: ^Vec($T)) {
 }
 
 @(private = "file")
-map_pages :: proc "contextless" (n: uint, at: uintptr = 0) -> uintptr {
-	p := mmap(rawptr(at), n, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0)
-	return p == rawptr(~uintptr(0)) ? 0 : uintptr(p)
-}
-
-@(private = "file")
 region_extend :: proc "contextless" (base: uintptr, unit, from, to: u32) -> bool {
 	at, n := base + uintptr(from) * uintptr(unit), uint(to - from) * uint(unit)
-	p := map_pages(n, at)
+	p := pages_map(n, at)
 	if p == at { return true }
-	if p != 0 { munmap(rawptr(p), n) }
+	if p != 0 { pages_unmap(p, n) }
 	return false
 }
 
@@ -161,7 +146,7 @@ heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
 	regions := [?]Region{{h.base, BLOCK_SIZE}, {uintptr(h.marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.last_marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.blocks), size_of(Heap_Block)}}
 	for r, i in regions {
 		if region_extend(r.base, r.unit, h.mapped, to) { continue }
-		for done in regions[:i] { munmap(rawptr(done.base + uintptr(h.mapped) * uintptr(done.unit)), uint(to - h.mapped) * uint(done.unit)) }
+		for done in regions[:i] { pages_unmap(done.base + uintptr(h.mapped) * uintptr(done.unit), uint(to - h.mapped) * uint(done.unit)) }
 		return false
 	}
 	h.mapped = to
@@ -197,7 +182,7 @@ heap_reserve :: proc(h: ^Heap) {
 	size := uint(RESERVE_BYTES)
 	raw: uintptr
 	for {
-		raw = map_pages(size + BLOCK_SIZE)
+		raw = pages_map(size + BLOCK_SIZE)
 		if raw != 0 { break }
 		size /= 2
 		if size < 64 << 20 { panic("cannot reserve heap") }
@@ -205,9 +190,9 @@ heap_reserve :: proc(h: ^Heap) {
 	h.base = (raw + BLOCK_SIZE - 1) &~ (BLOCK_SIZE - 1)
 	h.max_blocks = u32(size >> BLOCK_SHIFT)
 	h.mapped = h.max_blocks
-	h.marks = ([^]u64)(map_pages(size >> 7))
-	h.last_marks = ([^]u64)(map_pages(size >> 7))
-	h.blocks = ([^]Heap_Block)(map_pages(uint(h.max_blocks) * size_of(Heap_Block)))
+	h.marks = ([^]u64)(pages_map(size >> 7))
+	h.last_marks = ([^]u64)(pages_map(size >> 7))
+	h.blocks = ([^]Heap_Block)(pages_map(uint(h.max_blocks) * size_of(Heap_Block)))
 	if h.marks == nil || h.last_marks == nil || h.blocks == nil { panic("cannot reserve heap") }
 }
 
@@ -230,10 +215,10 @@ heap_destroy :: proc(vm: ^VM) {
 	h := &vm.heap
 	for i in 0 ..< h.finals.n { h.finals.p[i].fn(vm, h.finals.p[i].cell) }
 	size := uint(h.mapped) << BLOCK_SHIFT
-	munmap(rawptr(h.base), size)
-	munmap(h.marks, size >> 7)
-	munmap(h.last_marks, size >> 7)
-	munmap(h.blocks, uint(h.mapped) * size_of(Heap_Block))
+	pages_unmap(h.base, size)
+	pages_unmap(uintptr(h.marks), size >> 7)
+	pages_unmap(uintptr(h.last_marks), size >> 7)
+	pages_unmap(uintptr(h.blocks), uint(h.mapped) * size_of(Heap_Block))
 	realloc(h.spans.p, 0)
 	realloc(h.remembered.p, 0)
 	realloc(h.mark_stack.p, 0)
@@ -644,8 +629,7 @@ release_memory :: proc "contextless" (h: ^Heap) {
 			}
 			if b < e {
 				addr := h.base + uintptr(b) << BLOCK_SHIFT
-				p := mmap(rawptr(addr), uint(e - b) << BLOCK_SHIFT, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0)
-				if uintptr(p) == addr { for j in b ..< e { h.blocks[j].clean = true } }
+				if pages_clear(addr, uint(e - b) << BLOCK_SHIFT) { for j in b ..< e { h.blocks[j].clean = true } }
 			}
 			b = e
 		}

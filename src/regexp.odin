@@ -1,7 +1,6 @@
 package day
 
 import "base:runtime"
-import "core:mem/virtual"
 
 Regexp :: struct {
 	flags:        Re_Flags,
@@ -18,7 +17,6 @@ Regexp :: struct {
 Re_Context :: struct {
 	stack:     []u64,
 	committed: int,
-	arena:     virtual.Arena,
 }
 
 Re_Result :: enum u8 { No_Match, Match, Too_Complex }
@@ -80,27 +78,27 @@ stack_limit :: proc "contextless" (ctx: ^Re_Context) -> rawptr {
 
 re_grow_stack :: #force_no_inline proc "contextless" (ctx: ^Re_Context) -> rawptr {
 	if ctx.stack == nil {
-		memory, err := virtual.reserve(RE_STACK_RESERVE)
-		if err != nil { return nil }
-		ctx.stack = ([^]u64)(raw_data(memory))[:len(memory) / 8]
+		memory := pages_map(RE_STACK_RESERVE)
+		if memory == 0 { return nil }
+		ctx.stack = ([^]u64)(memory)[:RE_STACK_RESERVE / 8]
 	}
 	size := max(ctx.committed * 2, RE_STACK_INITIAL)
-	if size > RE_STACK_RESERVE || virtual.commit(raw_data(ctx.stack), uint(size)) != nil { return nil }
+	if size > RE_STACK_RESERVE { return nil }
 	ctx.committed = size
 	return stack_limit(ctx)
 }
 
 re_context_destroy :: proc(ctx: ^Re_Context) {
-	if ctx.stack != nil { virtual.release(raw_data(ctx.stack), len(ctx.stack) * 8) }
-	virtual.arena_destroy(&ctx.arena)
+	if ctx.stack != nil { pages_unmap(uintptr(raw_data(ctx.stack)), uint(len(ctx.stack) * 8)) }
 	ctx^ = {}
 }
 
 @(private="file")
 build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, wide, captures: bool) -> ^Re_Program {
 	context = runtime.default_context()
-	context.temp_allocator = virtual.arena_allocator(&ctx.arena)
-	defer virtual.arena_free_all(&ctx.arena)
+	arena: Arena
+	context.temp_allocator = arena_allocator(&arena)
+	defer arena_destroy(&arena)
 	ast: Re_Ast
 	{
 		context.allocator = context.temp_allocator
@@ -143,7 +141,7 @@ run :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program,
 	top := pc == program.body ? bt[4:] : bt[2:]
 	end := (transmute(Re_Op)pc[0])(pc[1:], at, base[length:], base, top, regs, stack_limit(ctx))
 	if ctx.committed > RE_STACK_KEEP {
-		virtual.decommit(rawptr(uintptr(raw_data(ctx.stack)) + RE_STACK_KEEP), uint(ctx.committed - RE_STACK_KEEP))
+		pages_clear(uintptr(raw_data(ctx.stack)) + RE_STACK_KEEP, uint(ctx.committed - RE_STACK_KEEP))
 		ctx.committed = RE_STACK_KEEP
 	}
 	if uintptr(end) <= RE_TOO_COMPLEX { return end == nil ? .No_Match : .Too_Complex }
