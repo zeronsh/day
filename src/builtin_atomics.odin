@@ -194,6 +194,13 @@ wait_blocking :: proc "contextless" (addr: rawptr, deadline: time.Tick, timed: b
 }
 
 @(private="file")
+wait_forget :: proc "contextless" (vm: ^VM, slot: int) {
+	promises := vm.builtins.waits.promises
+	promises.bf[slot] = EMPTY
+	elem_hdr(promises).len = u32(slot)
+}
+
+@(private="file")
 do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) -> (res: Value, ok: bool) {
 	ta, len := atomic_receiver(vm, args, argc, true) or_return
 	if ta.buffer == nil || .Shared not_in ta.buffer.bflags { return throw_type(vm, "Atomics.wait requires a typed array on a SharedArrayBuffer") }
@@ -213,9 +220,12 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 	deadline: time.Tick
 	if timed { deadline = time.tick_add(time.tick_now(), time.Duration(min(ms, 9e12) * f64(time.Millisecond))) }
 	promise: ^Object
+	slot: int
 	if async {
 		promise = promise_new(vm)
 		if vm.builtins.waits.promises == nil { vm.builtins.waits.promises = new_array(vm, 0) }
+		slot = int(elem_hdr(vm.builtins.waits.promises).len)
+		array_append(vm, vm.builtins.waits.promises, from_cell(promise)) or_return
 	}
 
 	lock(&waiters.mutex)
@@ -223,7 +233,9 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 	if current != expected {
 		unlock(&waiters.mutex)
 		s := wait_string(vm, "not-equal")
-		return async ? wait_result(vm, false, s) : s, true
+		if !async { return s, true }
+		wait_forget(vm, slot)
+		return wait_result(vm, false, s), true
 	}
 	if !async {
 		notified := wait_blocking(addr, deadline, timed)
@@ -232,6 +244,7 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 	}
 	if timed && ms == 0 {
 		unlock(&waiters.mutex)
+		wait_forget(vm, slot)
 		return wait_result(vm, false, wait_string(vm, "timed-out")), true
 	}
 	{
@@ -239,13 +252,13 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 		state := &vm.builtins.waits
 		w := new(Waiter)
 		w.addr, w.wake, w.deadline, w.has_deadline = addr, &state.wake, deadline, timed
-		w.slot = int(elem_hdr(state.promises).len)
+		w.slot = slot
 		w.next_async = state.pending
 		state.pending = w
 		waiter_append(w)
 	}
 	unlock(&waiters.mutex)
-	array_push(vm, vm.builtins.waits.promises, from_cell(promise))
+	gc_external(vm, size_of(Waiter))
 	return wait_result(vm, true, from_cell(promise)), true
 }
 
@@ -314,6 +327,7 @@ atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) ->
 		state.promises.bf[w.slot] = UNDEFINED
 		promise_resolve(vm, promise, wait_string(vm, w.notified ? "ok" : "timed-out"))
 		free(w)
+		gc_external(vm, -size_of(Waiter))
 		settled += 1
 	}
 	if state.pending == nil && state.promises != nil { state.promises = nil }

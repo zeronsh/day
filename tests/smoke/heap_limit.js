@@ -32,3 +32,18 @@ for (let round = 0; round < 60; round++) {
   try { for (let i = 0, s = 0; i < 3000; i++) s += [i, { i }, "k" + i].length; } catch (e) { thrown++; }
 }
 console.log("errors while the data is kept", thrown <= 2);
+
+const cell = new Int32Array(new SharedArrayBuffer(8));
+(async () => {
+  for (let round = 0; round < 6; round++) {
+    let last;
+    held.length = 0;
+    try {
+      for (let i = 0; limited || i < 9; i++) last = Atomics.waitAsync(cell, 0, 0).value;
+    } catch (e) {
+      last ??= "ok";
+    }
+    Atomics.notify(cell, 0);
+    console.log("waiters", await last);
+  }
+})();
