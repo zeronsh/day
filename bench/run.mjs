@@ -5,6 +5,7 @@ import { cpus, homedir, loadavg, platform, release } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { execute as run, fail, firstError, fixed, geomean, mega, relockAndRerun, table } from "./process.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(HERE);
@@ -78,11 +79,6 @@ const ENGINES = {
   node: { command: [process.execPath, "--jitless"], sizeless: true },
 };
 
-function fail(message) {
-  console.error(message);
-  process.exit(2);
-}
-
 function findTests() {
   const wanted = opts.filter.flatMap((f) => f.split(",")).filter(Boolean);
   return ["micro", "macro"].flatMap((group) =>
@@ -93,53 +89,17 @@ function findTests() {
   ).filter((t) => (!wanted.length || wanted.some((w) => t.id.includes(w))) && (!opts.quick || QUICK.includes(t.name)));
 }
 
-const mac = platform() === "darwin";
-const PERF = ["perf", "stat", "-x,", "-e", "instructions:u,cycles:u"];
-const hasPerf = !mac && /\d+,,instructions:u/.test(spawnSync(PERF[0], [...PERF.slice(1), "true"], { encoding: "utf8" }).stderr ?? "");
-const MEASURE = [...(hasPerf ? PERF : []), "/usr/bin/time", mac ? "-l" : "-v"];
-
-function execute(engine, file, seconds) {
-  return new Promise((done) => {
-    const child = spawn(MEASURE[0], [...MEASURE.slice(1), ...engine.command, file], {
-      detached: true,
-      env: { ...process.env, ...engine.env },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let out = "", err = "", timedOut = false;
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err += d));
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {}
-    }, seconds * 1000);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      const number = (re, scale = 1) => {
-        const m = re.exec(err);
-        return m ? Number(m[1]) * scale : undefined;
-      };
-      const ms = /^ms ([\d.]+)/m.exec(out);
-      done({
-        ms: ms && code === 0 ? Number(ms[1]) : undefined,
-        rss: mac ? number(/(\d+)\s+maximum resident set size/) : number(/Maximum resident set size \(kbytes\): (\d+)/, 1024),
-        instructions: number(/(\d+)(?:\s+instructions retired|,,instructions:u)/),
-        cycles: number(/(\d+)(?:\s+cycles elapsed|,,cycles:u)/),
-        code,
-        error: timedOut ? `timeout after ${seconds}s` : code !== 0 || (!ms && out) ? firstError(err, out, code) : undefined,
-      });
-    });
-  });
-}
-
-function firstError(err, out, code) {
-  const line = (err + out).split("\n").find((l) => l.trim() && !/^\s+\d/.test(l) && !/^(ms |Command)/.test(l));
-  return `${line?.trim().slice(0, 140) ?? "no output"} (exit ${code})`;
+async function execute(engine, file, seconds) {
+  const r = await run([...engine.command, file], engine.env, seconds);
+  const ms = /^ms ([\d.]+)/m.exec(r.out);
+  return {
+    ...r,
+    ms: ms && r.code === 0 ? Number(ms[1]) : undefined,
+    error: r.error ?? (!ms && r.out ? firstError("", r.out, r.code) : undefined),
+  };
 }
 
 const minimum = (list) => (list.length ? Math.min(...list) : undefined);
-const geomean = (list) => (list.length ? Math.exp(list.reduce((a, x) => a + Math.log(x), 0) / list.length) : undefined);
 
 function summarize(runs) {
   const pick = (key) => minimum(runs.map((r) => r[key]).filter((v) => v !== undefined));
@@ -197,15 +157,6 @@ async function footprint(engine) {
   const idle = await execute(engine, join(BUILD, "empty.js"), 5);
   const size = engine.sizeless ? {} : { bytes: statSync(engine.command[0]).size, stripped: strippedSize(engine.command[0]) };
   return { startup: startup(engine), idleRss: idle.code === 0 ? idle.rss : undefined, ...size };
-}
-
-const fixed = (v, digits = 0) => (v === undefined ? "-" : v.toFixed(digits));
-const mega = (v) => (v === undefined ? "-" : (v / 1048576).toFixed(2));
-
-function table(header, rows) {
-  const all = [header, ...rows];
-  const widths = header.map((_, i) => Math.max(...all.map((r) => String(r[i]).length)));
-  for (const row of all) console.log(row.map((c, i) => (i ? String(c).padStart(widths[i]) : String(c).padEnd(widths[i]))).join("  "));
 }
 
 function reportSpeed(results, tests, names) {
@@ -310,13 +261,6 @@ function bless(tests) {
   }
 }
 
-function rerunUnderLock() {
-  const script = 'open F, ">>", shift or die; flock F, LOCK_EX or die; exec @ARGV';
-  const args = ["-MFcntl=:flock", "-e", "$^F = 100; " + script, join(CACHE, "bench.lock"), process.execPath, ...process.argv.slice(1)];
-  const r = spawnSync("perl", args, { stdio: "inherit", env: { ...process.env, DAY_BENCH_LOCKED: "1" } });
-  process.exit(r.status ?? 1);
-}
-
 async function main() {
   if (opts.help) return console.log(HELP);
   mkdirSync(BUILD, { recursive: true });
@@ -326,7 +270,7 @@ async function main() {
   if (opts.list) return console.log(tests.map((t) => t.id).join("\n"));
   if (opts.bless) return bless(tests);
   if (opts.profile) return profile(tests);
-  if (!process.env.DAY_BENCH_LOCKED && existsSync(CACHE)) rerunUnderLock();
+  if (!process.env.DAY_BENCH_LOCKED && existsSync(CACHE)) relockAndRerun(join(CACHE, "bench.lock"));
   const reps = Number(opts.reps ?? (opts.quick ? 2 : 3));
 
   if (opts.compare) {

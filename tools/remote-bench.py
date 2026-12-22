@@ -5,10 +5,11 @@ TARGETS = {
     "ubuntu-xeon": ("linux_amd64", "cascadelake"),
     "m1-laptop": ("darwin_arm64", "apple-m1"),
 }
-USAGE = """usage: remote-bench.py ubuntu-xeon|m1-laptop [--ref OLD_REF] [bench/run.mjs options]
+USAGE = """usage: remote-bench.py ubuntu-xeon|m1-laptop [--ref OLD_REF] [--suites] [bench options]
 
 Run from a Day worktree. Compiles the working tree for that machine here, sends only the compiled
 engine and bench/, runs bench/run.mjs there under a machine-wide lock, prints its output.
+--suites runs bench/suites.mjs instead: the V8, Octane and Are We Fast Yet suites.
 --ref OLD_REF also builds that git ref and runs --compare OLD NEW.
 Benchmarks only: do not use these machines for anything else."""
 
@@ -22,6 +23,11 @@ if "--ref" in args:
     at = args.index("--ref")
     ref = args[at + 1]
     del args[at:at + 2]
+
+script_name = "bench/run.mjs"
+if "--suites" in args:
+    args.remove("--suites")
+    script_name = "bench/suites.mjs"
 
 root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
 out = os.path.join(root, "build", "remote", device)
@@ -91,7 +97,7 @@ if not links_here:
     flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs" if target.startswith("linux") else "-Wl,-dead_strip"
     steps += [f"cc {label}.o -o {label} {flags} {link[label]}" for label, _ in builds]
 which = ["--compare", "day-old", "day-new"] if ref else ["--day", "day-new"]
-run = " ".join(shlex.quote(a) for a in ["node", "bench/run.mjs", *which, *args])
+run = " ".join(shlex.quote(a) for a in ["node", script_name, *which, *args])
 lock = """perl -MFcntl=:flock -e 'open F,">>","$ENV{HOME}/.cache/day-bench/lock"; flock F,LOCK_EX; exit(system(@ARGV)>>8)'"""
 steps.append(f'DAY_ENGINES="$HOME/.cache/day-bench/engines" {lock} {run}')
 code, text, late = remote(" && ".join(steps) + " 2>&1", 590)
