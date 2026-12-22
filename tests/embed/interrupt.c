@@ -206,6 +206,23 @@ static void swallowed(void) {
 	day_free(vm);
 }
 
+static day_value stop_and_fill(day_vm *vm, const day_arguments *a) {
+	day_interrupt(vm);
+	return day_array(vm, a->data, 2 << 20);
+}
+static void refused(void) {
+	day_vm *vm = prepared();
+	day_value *values = malloc((2 << 20) * sizeof *values);
+	for (int i = 0; i < 2 << 20; i++) values[i] = day_number(i);
+	day_set_heap_limit(vm, 8 << 20);
+	put_global(vm, "fill", day_function(vm, "fill", 0, stop_and_fill, values, NULL));
+	day_value v = eval(vm, "fill()");
+	CHECK(day_typeof(vm, v) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+	CHECK(eval_number(vm, "1 + 1") == 2);
+	day_free(vm);
+	free(values);
+}
+
 static void long_scans(void) {
 	day_vm *vm = prepared();
 	CHECK(eval_number(vm, "/x[^b]*c/.exec('x' + 'a'.repeat(40000) + 'bxac').index") == 40002);
@@ -222,6 +239,7 @@ int main(int count, char **arguments) {
 	jobs();
 	storm();
 	swallowed();
+	refused();
 	long_scans();
 	puts("interrupt ok");
 	return 0;
