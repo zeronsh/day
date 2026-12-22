@@ -9,6 +9,8 @@ sum=70dfe86989855c86b122816d700870d5b9be8c074a897726b69e0de17fc2cff2
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
 mkdir -p "$work"; cd "$work"
 
+put() { cmp -s "$1" "$2" || cp "$1" "$2"; }
+
 fetch() {
   [ -d nsh/.git ] || git clone -q --no-checkout https://github.com/longbridge/nsh nsh
   git -C nsh checkout -q --detach "$commit"
@@ -20,22 +22,33 @@ fetch() {
     rm -rf "fetched/$crate/quickjs" "fetched/$crate/patches" "fetched/$crate/build_support"
     mv fetched/headers "fetched/$crate/quickjs"; mv "fetched/$crate" day/sys; rmdir fetched
   fi
-  cp "$here/build.rs" "$here/prefix.c" day/sys/
+  put "$here/build.rs" day/sys/build.rs; put "$here/prefix.c" day/sys/prefix.c
+  if [ ! -d ng/sys ]; then
+    mkdir -p ng; cp -R day/sys ng/sys
+    python3 -I - "$ng/quickjs-atom.h" ng/sys/src/bindings/*.rs <<'P'
+import re, sys
+numbers = {name: i + 1 for i, name in enumerate(re.findall(r"^DEF\((\w+),", open(sys.argv[1]).read(), re.M))}
+numbers["END"] = len(numbers) + 1
+for path in sys.argv[2:]:
+    text = open(path).read()
+    text = re.sub(r"(pub const JS_ATOM_(\w+): _bindgen_ty_\d+ = )\d+;", lambda m: f"{m[1]}{numbers[m[2]]};" if m[2] in numbers else m[0], text)
+    open(path, "w").write(text)
+P
+  fi
   for side in day ng; do
     mkdir -p $side
     if [ ! -d $side/nsh ]; then
       git clone -q --no-checkout nsh $side/nsh; git -C $side/nsh checkout -q --detach "$commit"
-      printf '\n[patch.crates-io]\nquickjs-jit-sys = { path = "%s" }\n' "$work/day/sys" >> $side/nsh/.cargo/config.toml
+      printf '\n[patch.crates-io]\nquickjs-jit-sys = { path = "%s" }\n' "$work/$side/sys" >> $side/nsh/.cargo/config.toml
     fi
   done
   mkdir -p stock; [ -e stock/nsh ] || ln -s ../nsh stock/nsh
   for side in stock day ng; do
     mkdir -p $side/app/src $side/app/.cargo
-    cp "$here/app/src/main.rs" $side/app/src/
-    { sed "s|NSH/|../nsh/|" "$here/app/Cargo.toml"; awk '/^\[/ { on = /^\[profile\.release/ } on' nsh/Cargo.toml; } > $side/app/Cargo.toml
+    put "$here/app/src/main.rs" $side/app/src/main.rs
+    { sed "s|NSH/|../nsh/|" "$here/app/Cargo.toml"; awk '/^\[/ { on = /^\[profile\.release/ } on' nsh/Cargo.toml; } > app.toml; put app.toml $side/app/Cargo.toml
     [ -f $side/app/Cargo.lock ] || cp nsh/Cargo.lock $side/app/
-    : > $side/app/.cargo/config.toml
-    [ $side = stock ] || printf '[patch.crates-io]\nquickjs-jit-sys = { path = "%s" }\n' "$work/day/sys" > $side/app/.cargo/config.toml
+    { [ $side = stock ] || printf '[patch.crates-io]\nquickjs-jit-sys = { path = "%s" }\n' "$work/$side/sys"; } > app.toml; put app.toml $side/app/.cargo/config.toml
   done
 }
 

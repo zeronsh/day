@@ -9,6 +9,7 @@ ATOMS_MAX :: 512
 foreign import helpers "system:c"
 foreign helpers {
 	day_quickjs_atom :: proc "c" (index: i32) -> cstring ---
+	day_quickjs_unback :: proc "c" (from: rawptr, size: uint) ---
 }
 
 atoms_fill :: proc(rt: ^Runtime) {

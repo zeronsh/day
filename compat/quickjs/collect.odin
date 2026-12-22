@@ -106,7 +106,7 @@ ballast_set :: proc "contextless" (rt: ^Runtime, bytes: int) {
 	if rt.ballast != nil { rt.functions.free(rt.alloc_opaque, rt.ballast) }
 	rt.ballast = rt.functions.malloc(rt.alloc_opaque, want)
 	rt.ballast_bytes = rt.ballast == nil ? 0 : want
-	if rt.ballast == nil { day.heap_refuse(rt.vm) }
+	if rt.ballast == nil { day.heap_refuse(rt.vm) } else { day_quickjs_unback(rt.ballast, want) }
 }
 
 class_finalize :: proc "contextless" (vm: ^VM, cell: ^Cell) {

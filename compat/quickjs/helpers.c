@@ -3,6 +3,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if !defined(_WIN32) && !defined(__wasm__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 typedef struct { uint64_t u; int64_t tag; } JSValue;
 typedef struct JSContext JSContext;
@@ -50,4 +54,17 @@ JSValue JS_ThrowDOMException(JSContext *ctx, const char *name, const char *forma
     vsnprintf(text, sizeof text, format, args);
     va_end(args);
     return day_quickjs_error(ctx, DOM, name, text, true);
+}
+
+void day_quickjs_unback(void *from, size_t size) {
+#if !defined(_WIN32) && !defined(__wasm__) && defined(MADV_DONTNEED)
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    uintptr_t low = ((uintptr_t)from + page - 1) & ~(page - 1), high = ((uintptr_t)from + size) & ~(page - 1);
+    if (low >= high) return;
+#ifdef __APPLE__
+    madvise((void *)low, high - low, MADV_FREE);
+#else
+    madvise((void *)low, high - low, MADV_DONTNEED);
+#endif
+#endif
 }
