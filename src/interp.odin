@@ -7,6 +7,7 @@ Dispatch :: ^[256]Op_Handler
 
 next :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	n := pc[0]
+	op_record(u8(n))
 	return #must_tail d[u8(n)](n, pc[1:], r, d, vm, k, t, m)
 }
 

@@ -25,7 +25,7 @@ main :: proc() {
 	timers_init(vm)
 	modules_init(vm)
 	if is_module && !dump {
-		if run_module(vm, path) { return }
+		if run_module(vm, path) { day.op_stats_write(); return }
 	} else {
 		text, readable := day.read_file(path)
 		if !readable {
@@ -40,7 +40,7 @@ main :: proc() {
 				if m, ok = day.module_from_source(vm, path, text); ok { code = m.body.code }
 			} else { code, ok = day.compile_source(vm, path, text, {}) }
 			if ok { day.disasm(vm, code); return }
-		} else if _, ok := day.eval_script(vm, path, text); ok && run_event_loop(vm) { return }
+		} else if _, ok := day.eval_script(vm, path, text); ok && run_event_loop(vm) { day.op_stats_write(); return }
 	}
 	day.sys_write(day.STDERR, "Uncaught ", day.inspect(vm, vm.exception), "\n")
 	day.sys_exit(1)
