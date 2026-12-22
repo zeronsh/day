@@ -13,6 +13,22 @@ op_arith_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
+FUSED_MULTIPLY :: ODIN_ARCH == .arm64 || intrinsics.has_target_feature("fma")
+
+op_mod_numbers :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	op := ins_op(i)
+	f := num(r[ins_b(i)], t)
+	g := op == .ModI ? f64(ins_sc(i)) : num(op == .ModK ? k[ins_c(i)] : r[ins_c(i)], t)
+	x, y := abs(f), abs(g)
+	quotient := x / y
+	if !(quotient < f64(1 << 53)) || y > max(f64) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	z := intrinsics.fused_mul_add(-f64(i64(quotient)), y, x)
+	if z < 0 { z += y }
+	z = f64_copysign(z, f)
+	r[ins_a(i)] = box_f64_narrow(z, t)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+}
+
 op_unary_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	v, ok := unary_generic(vm, ins_op(i), r[ins_b(i)])

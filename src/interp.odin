@@ -204,6 +204,10 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				r[ins_a(i)] = Value(t | u64(u32(x) % u32(y)))
 				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
+			when FUSED_MULTIPLY {
+				when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
+				if numbers { return #must_tail op_mod_numbers(i, pc, r, d, vm, k, t, m, acc) }
+			}
 		}
 		when A == .Add || A == .Sub || A == .Mul || A == .Div {
 			when F != .RI {
