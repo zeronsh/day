@@ -141,8 +141,8 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	if fn.kind != .Function { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
 	cache := &code.instance
-	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_derived(i, pc, r, d, vm, k, t, m, acc) }
-	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
 	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
 	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(o)^ = cache.header
@@ -156,13 +156,48 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
 }
 
-op_new_derived :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	callee := f[F_CALLEE]
 	code := (^Function)(uintptr(callee)).code
-	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_shared(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	f[0] = EMPTY
+	f[F_RET] = Value(uintptr(pc))
+	f[F_BASE] = Value(uintptr(r))
+	f[-1] = Value(uintptr(callee_k))
+	vm.new_target = callee
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+}
+
+@(private = "file")
+instance_entry :: #force_inline proc "contextless" (vm: ^VM, proto: Value) -> ^Instance_Entry { return &vm.interp.instances[(u32(proto) >> 4) * 0x9e3779b1 >> 27] }
+
+@(private = "file")
+instance_shared :: #force_no_inline proc "contextless" (vm: ^VM, fn: ^Function) -> Value {
+	cache := &fn.code.instance
+	if cache.fn_shape != (.Derived in fn.code.cflags ? ~fn.shape : fn.shape) { return UNDEFINED }
+	proto := (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^
+	e := instance_entry(vm, proto)
+	if e.proto != proto { return UNDEFINED }
+	o := (^Object)(alloc_bump(vm, uintptr(e.size)))
+	if o == nil { return UNDEFINED }
+	(^u64)(o)^ = e.header
+	o.bf = empty_elements()
+	return from_cell(o)
+}
+
+op_new_shared :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	f := r[ins_b(i) + THIS_SLOT:]
+	callee := f[F_CALLEE]
+	fn := (^Function)(uintptr(callee))
+	code := fn.code
+	if uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	this := .Derived in code.cflags ? EMPTY : instance_shared(vm, fn)
+	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	for j := ins_c(i); intrinsics.expect(j < u64(code.nparams), false); j += 1 { intrinsics.volatile_store(&f[1 + j], UNDEFINED) }
+	callee_k := code.k
+	f[0] = this
 	f[F_RET] = Value(uintptr(pc))
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
@@ -267,6 +302,8 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 }
 
+INSTANCE_ENTRIES :: 32
+Instance_Entry :: struct { proto: Value, header: u64, size: u32 }
 Instance_Cache :: struct {
 	proto:        Value,
 	header:       u64,
@@ -290,6 +327,7 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 	if .Derived in fn.code.cflags { return EMPTY, true }
 	if is_kind(new_target, .Function) {
 		nt := (^Function)(as_object(new_target))
+		if o := instance_shared(vm, nt); o != UNDEFINED { return o, true }
 		loc := locate(vm, new_target, vm.names.prototype)
 		if loc.found == .Own && is_object(loc.slot^) {
 			code_load(vm, nt.code) or_return
@@ -305,6 +343,7 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 				size         = u32(16 + 8 * cap),
 			}
 			barrier_cell(vm, nt.code)
+			instance_entry(vm, proto)^ = {proto, shape.header, nt.code.instance.size}
 			return from_cell(o), true
 		}
 	}

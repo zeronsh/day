@@ -1170,6 +1170,7 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 	h.live += h.young
 	h.young = 0
 	if vm.compiler.active == 0 { tree_drop(vm) }
+	vm.interp.instances = {}
 }
 
 @(private = "file")
