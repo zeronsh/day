@@ -165,6 +165,7 @@ Code :: struct {
 	cflags:   bit_set[Code_Flag; u16],
 	length:   u16,
 	hot:      u32,
+	instance: Instance_Cache,
 	jit:      rawptr,
 
 	name:     ^String,

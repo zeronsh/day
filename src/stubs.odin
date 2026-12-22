@@ -10,6 +10,7 @@ gc_collect :: proc "contextless" (vm: ^VM, full: bool) { todo("gc") }
 
 barrier :: #force_inline proc "contextless" (vm: ^VM, owner: ^Cell, v: Value) { todo("barrier") }
 
+gc_remember :: proc "contextless" (vm: ^VM, owner: ^Cell) { todo("gc_remember") }
 gc_external :: proc "contextless" (vm: ^VM, delta: int) { todo("gc_external") }
 
 Shape_State :: struct { _: int }
@@ -22,6 +23,9 @@ shape_for :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap: int) -> Sh
 shape_is_live :: proc "contextless" (vm: ^VM, id: Shape_Id) -> bool { todo("shape_is_live") }
 slot_ptr :: #force_inline proc "contextless" (o: ^Object, slot: int) -> ^Value { cap := int(o.aux); return slot < cap ? &obj_inline(o)[slot] : ([^]Value)(uintptr(o.bf) - uintptr(16 + 8 * (slot - cap))) }
 indexed_protos :: #force_inline proc "contextless" (vm: ^VM) -> bool { return true }
+global_box_detach :: proc "contextless" (vm: ^VM, key: Key) { todo("global_box_detach") }
+cell_is_live :: proc "contextless" (vm: ^VM, c: rawptr) -> bool { todo("cell_is_live") }
+empty_elements :: #force_inline proc "contextless" () -> [^]Value { return ([^]Value)(&EMPTY_BF)[1:] }
 global_box :: proc "contextless" (vm: ^VM, key: Key) -> (box: ^Box, writable: bool) { todo("global_box") }
 mark_proto_cached :: proc "contextless" (vm: ^VM, o: ^Object) { todo("mark_proto_cached") }
 shapes_init :: proc(vm: ^VM) { todo("shapes") }
@@ -58,8 +62,6 @@ length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (i64, bool) { todo("len
 set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("set_length") }
 
 
-code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) { todo("code_drop_dead_caches") }
-interp_drop_caches :: proc "contextless" (vm: ^VM) { todo("interp_drop_caches") }
 
 iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (Iter, bool) { todo("iter_open") }
 iter_open_with :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (Iter, bool) { todo("iter_open_with") }

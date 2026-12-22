@@ -1,16 +1,270 @@
 package day
 
+import "base:intrinsics"
+
 is_constructor :: #force_inline proc "contextless" (v: Value) -> bool { return is_object(v) && .Constructor in as_cell(v).flags }
 
+op_call :: proc($HAS_THIS: bool) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		f := r[ins_b(i) + 3:]
+		callee := f[-3]
+		when !HAS_THIS { f[0] = UNDEFINED }
+		if u64(callee) & m != 0 { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
+		fn := (^Function)(uintptr(callee))
+		if !header_is(header(fn), .Function) { return #must_tail op_call_other(i, pc, r, d, vm, k, t, m) }
+		code := fn.code
+		if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
+		callee_k := code.k
+		f[-2] = Value(uintptr(pc))
+		f[-1] = Value(uintptr(callee_k))
+		return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m)
+	}
+}
+
+op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	fn := (^Native_Function)(uintptr(f[-3]))
+	if fn.kind != .Native_Function { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
+	argc := int(ins_c(i))
+	vm.pc = pc
+	vm.base = r
+	vm.top = f[1 + argc:]
+	vm.callee = fn
+	v, ok := fn.call(vm, f[0], f[1:], argc)
+	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	sync(vm, pc, r)
+	argc, ok := spread_arguments(vm, i, f)
+	if ok {
+		callee := f[-3]
+		if is_kind(callee, .Function) && .Class_Ctor not_in as_cell(callee).flags {
+			code, entered := frame_enter(vm, f, argc, pc)
+			if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m) }
+		} else {
+			vm.top = f[1 + argc:]
+			v: Value
+			v, ok = call_ptr(vm, callee, f[0], f[1:], argc)
+			if ok {
+				r[ins_a(i)] = v
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+	}
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m)
+}
+
+spread_arguments :: proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: int, ok: bool) {
+	#partial switch ins_op(i) {
+	case .CallSpread, .NewSpread, .SuperCallSpread:
+	case: return int(ins_c(i)), true
+	}
+	list := as_object(f[1])
+	argc = int(elem_hdr(list).len)
+	if uintptr(f[argc:]) > uintptr(vm.stack_limit) {
+		throw_range(vm, "Maximum call stack size exceeded")
+		return 0, false
+	}
+	for j in 0 ..< argc {
+		v := list.bf[j]
+		f[1 + j] = v == EMPTY ? UNDEFINED : v
+	}
+	vm.argc = argc
+	return argc, true
+}
+
+frame_enter :: proc "contextless" (vm: ^VM, f: [^]Value, argc: int, ret: [^]Ins) -> (code: ^Code, ok: bool) {
+	if uintptr(f) > uintptr(vm.stack_limit) {
+		throw_range(vm, "Maximum call stack size exceeded")
+		return nil, false
+	}
+	code = frame_code(f)
+	for j in argc ..< int(code.nparams) { f[1 + j] = UNDEFINED }
+	f[-2] = Value(uintptr(ret))
+	f[-1] = Value(uintptr(code.k))
+	return code, true
+}
+
+op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	callee := f[-3]
+	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
+	fn := (^Function)(uintptr(callee))
+	if fn.kind != .Function { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
+	code := fn.code
+	cache := &code.instance
+	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
+	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
+	o := (^Object)(alloc_fast(vm, int(cache.size), .Object))
+	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m) }
+	(^u64)(o)^ = cache.header
+	o.bf = empty_elements()
+	callee_k := code.k
+	f[0] = from_cell(o)
+	f[-2] = Value(uintptr(pc))
+	f[-1] = Value(uintptr(callee_k))
+	vm.new_target = callee
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m)
+}
+
+op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	sync(vm, pc, r)
+	super := ins_op(i) == .SuperCall || ins_op(i) == .SuperCallSpread
+	new_target := super ? f[0] : f[-3]
+	argc, ok := spread_arguments(vm, i, f)
+	if ok {
+		callee := f[-3]
+		if !is_constructor(callee) {
+			throw_type(vm, "%s is not a constructor", callee)
+		} else if as_cell(callee).kind == .Function {
+			f[0], ok = receiver_for(vm, (^Function)(as_object(callee)), new_target)
+			if ok {
+				vm.new_target = new_target
+				code, entered := frame_enter(vm, f, argc, pc)
+				if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m) }
+			}
+		} else {
+			vm.top = f[1 + argc:]
+			v: Value
+			v, ok = construct_ptr(vm, callee, new_target, f[1:], argc)
+			if ok {
+				r[ins_a(i)] = v
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+	}
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m)
+}
+
+Instance_Cache :: struct {
+	proto:        Value,
+	header:       u64,
+	fn_shape:     u32,
+	proto_offset: i32,
+	size:         u32,
+}
+
+INSTANCE_CAP_DEFAULT :: 4
+INSTANCE_CAP_MAX :: 14
+
+@(private = "file")
+instance_capacity :: proc "contextless" (vm: ^VM, fn: ^Function) -> int {
+	n := 0
+	for o := (^Object)(fn); o != nil && o.kind == .Function; o = obj_proto(vm, o) { n += int((^Function)(o).code.ctor_inline_hint) }
+	if n == 0 { return INSTANCE_CAP_DEFAULT }
+	return min((n + 1) &~ 1, INSTANCE_CAP_MAX)
+}
+
+receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -> (this: Value, ok: bool) {
+	if .Derived in fn.code.cflags { return EMPTY, true }
+	if is_kind(new_target, .Function) {
+		nt := (^Function)(as_object(new_target))
+		loc := locate(vm, new_target, vm.names.prototype)
+		if loc.found == .Own && is_object(loc.slot^) {
+			cap := instance_capacity(vm, nt)
+			proto := loc.slot^
+			shape := shape_for(vm, as_object(proto), cap)
+			o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
+			o.shape = u32(shape)
+			o.aux = u8(cap)
+			o.bf = empty_elements()
+			nt.code.instance = {
+				proto        = proto,
+				header       = u64(shape) | u64(Kind.Object) << 32 | u64(cap) << 56,
+				fn_shape     = nt.shape,
+				proto_offset = i32(loc.offset),
+				size         = u32(16 + 8 * cap),
+			}
+			return from_cell(o), true
+		}
+	}
+	proto := proto_from_ctor(vm, new_target, .Object) or_return
+	return from_cell(new_object(vm, proto)), true
+}
+
+op_ctor_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	if u64(v) & m != 0 || as_cell(v).kind < .Object {
+		if v != UNDEFINED || r[ins_b(i)] == EMPTY { return #must_tail op_ctor_return_error(i, pc, r, d, vm, k, t, m) }
+		v = r[ins_b(i)]
+	}
+	r[ins_a(i)] = v
+	return #must_tail op_return(i, pc, r, d, vm, k, t, m)
+}
+
+op_ctor_return_error :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if r[ins_a(i)] != UNDEFINED {
+		throw_type(vm, "Derived constructors may only return object or undefined")
+	} else {
+		throw_reference(vm, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+	}
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m)
+}
+
+op_super_ctor :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	p := get_prototype_of(vm, as_object(r[ins_b(i)])) or_return
+	r[ins_a(i)] = p == nil ? NULL : from_cell(p)
+	return true
+}
+
+op_new_target :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	v := UNDEFINED
+	#partial switch ins_op(([^]Ins)(uintptr(r[-2]))[-1]) {
+	case .New, .NewSpread, .SuperCall, .SuperCallSpread: v = vm.new_target
+	}
+	r[ins_a(i)] = v
+	return true
+}
+
+op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	f[0] = UNDEFINED
+	if f[-3] != from_cell(vm.builtins.eval) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
+	sync(vm, pc, r)
+	v, ok := ins_c(i) == 0 ? UNDEFINED : f[1], true
+	if ins_c(i) != 0 { v, ok = direct_eval(vm, r, k[ins_bc(pc[0])], f[1]) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_closure :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	parent := frame_callee(r)
+	code := parent.code.inner[ins_bc(i)]
+	f := new_closure(vm, code)
+	up := fn_upvals(f)
+	for u, j in code.upvals { up[j] = u.from_parent_reg ? r[u.index] : fn_upvals(parent)[u.index] }
+	if .Arrow in code.cflags { f.home = parent.home }
+	r[ins_a(i)] = from_cell(f)
+	return true
+}
+
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
-	kind := Proto.Function
-	if .Generator in code.cflags {
-		kind = .Async in code.cflags ? .Async_Generator_Function : .Generator_Function
-	} else if .Async in code.cflags { kind = .Async_Function }
-	f := (^Function)(new_object_kind(vm, .Function, size_of(Function) + 8 * int(code.n_upvals), vm.protos[kind]))
+	size := size_of(Function) + 8 * int(code.n_upvals)
+	flags: bit_set[Flag; u8] = {.Callable, .Exotic}
+	if code.cflags & {.Generator, .Async, .Method, .Arrow, .No_Construct} == {} { flags += {.Constructor} }
+	if .Class_Ctor in code.cflags { flags += {.Class_Ctor, .Constructor} }
+	f: ^Function
+	if code.cflags & {.Generator, .Async} == {} && vm.interp.function_shape != 0 {
+		f = (^Function)(alloc(vm, size, .Function))
+		f.shape = vm.interp.function_shape
+		f.bf = empty_elements()
+	} else {
+		p := Proto.Function
+		if .Generator in code.cflags {
+			p = .Async in code.cflags ? .Async_Generator_Function : .Generator_Function
+		} else if .Async in code.cflags { p = .Async_Function }
+		f = (^Function)(new_object_kind(vm, .Function, size, vm.protos[p]))
+		if p == .Function { vm.interp.function_shape = f.shape }
+	}
+	f.flags = flags
 	f.code = code
-	f.flags += {.Callable, .Exotic}
-	if .No_Construct not_in code.cflags { f.flags += {.Constructor} }
 	return f
 }
 
@@ -18,8 +272,13 @@ call :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: ..Value) -> (
 	return call_ptr(vm, fn, this, raw_data(args), len(args))
 }
 
-call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	if !is_callable(fn) { return throw_type(vm, "%s is not a function", type_of(vm, fn)) }
+construct :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: ..Value) -> (Value, bool) {
+	return construct_ptr(vm, fn, new_target, raw_data(args), len(args))
+}
+
+call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	if !is_callable(fn) { return throw_type(vm, "%s is not a function", fn) }
+	if native_stack_low(vm) { return throw_range(vm, "Maximum call stack size exceeded") }
 	#partial switch as_cell(fn).kind {
 	case .Function:
 		f := (^Function)(as_object(fn))
@@ -27,24 +286,106 @@ call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value,
 		return call_js(vm, f, this, args, argc)
 	case .Native_Function:
 		f := (^Native_Function)(as_object(fn))
-		if native_stack_low(vm) { return throw_range(vm, "Maximum call stack size exceeded") }
 		saved := vm.callee
 		vm.callee = f
-		v, ok := f.call(vm, this, args, argc)
+		res, ok = f.call(vm, this, args, argc)
 		vm.callee = saved
-		return v, ok
+		return
+	case .Bound_Function:
+		f := (^Bound_Function)(as_object(fn))
+		saved := vm.top
+		merged, n := prepend_bound(vm, f, args, argc) or_return
+		res, ok = call_ptr(vm, from_cell(f.target), f.this, merged, n)
+		vm.top = saved
+		return
+	case .Proxy:
+		p := (^Proxy)(as_object(fn))
+		trap := proxy_trap(vm, p, vm.names.apply) or_return
+		if trap == UNDEFINED { return call_ptr(vm, from_cell(p.target), this, args, argc) }
+		list := new_array_from(vm, args[:argc])
+		return call(vm, trap, from_cell(p.handler), from_cell(p.target), this, from_cell(list))
 	}
-	return throw_type(vm, "not callable")
+	return throw_type(vm, "%s is not a function", fn)
+}
+
+construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	if !is_constructor(fn) { return throw_type(vm, "%s is not a constructor", fn) }
+	if native_stack_low(vm) { return throw_range(vm, "Maximum call stack size exceeded") }
+	#partial switch as_cell(fn).kind {
+	case .Function:
+		f := (^Function)(as_object(fn))
+		this := receiver_for(vm, f, new_target) or_return
+		frame := frame_open(vm, f, EMPTY) or_return
+		frame[-2] = Value(uintptr(&exit_code[3]))
+		frame_arguments(vm, frame, f.code, this, args, argc) or_return
+		vm.new_target = new_target
+		res = frame_run(vm, frame, f.code.ins) or_return
+		return is_object(res) ? res : this, true
+	case .Native_Function:
+		f := (^Native_Function)(as_object(fn))
+		saved, saved_target := vm.callee, vm.new_target
+		vm.callee = f
+		vm.new_target = new_target
+		res, ok = f.construct(vm, new_target, args, argc)
+		vm.callee, vm.new_target = saved, saved_target
+		return
+	case .Bound_Function:
+		f := (^Bound_Function)(as_object(fn))
+		saved := vm.top
+		merged, n := prepend_bound(vm, f, args, argc) or_return
+		target := from_cell(f.target)
+		res, ok = construct_ptr(vm, target, new_target == fn ? target : new_target, merged, n)
+		vm.top = saved
+		return
+	case .Proxy:
+		p := (^Proxy)(as_object(fn))
+		trap := proxy_trap(vm, p, vm.names.construct) or_return
+		if trap == UNDEFINED { return construct_ptr(vm, from_cell(p.target), new_target, args, argc) }
+		list := new_array_from(vm, args[:argc])
+		res = call(vm, trap, from_cell(p.handler), from_cell(p.target), from_cell(list), new_target) or_return
+		if !is_object(res) { return throw_type(vm, "proxy [[Construct]] must return an object") }
+		return res, true
+	}
+	return throw_type(vm, "%s is not a constructor", fn)
+}
+
+@(private = "file")
+proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, ok: bool) {
+	if p.handler == nil { return throw_type(vm, "Cannot perform '%s' on a proxy that has been revoked", name) }
+	trap = get(vm, from_cell(p.handler), name) or_return
+	if is_nullish(trap) { return UNDEFINED, true }
+	if !is_callable(trap) { return throw_type(vm, "proxy trap '%s' is not a function", name) }
+	return trap, true
+}
+
+@(private = "file")
+prepend_bound :: proc "contextless" (vm: ^VM, f: ^Bound_Function, args: [^]Value, argc: int) -> (merged: [^]Value, n: int, ok: bool) {
+	n = f.n_args + argc
+	merged = vm.top
+	if uintptr(merged[n:]) > uintptr(vm.stack_limit) {
+		throw_range(vm, "Maximum call stack size exceeded")
+		return nil, 0, false
+	}
+	#reverse for v, j in args[:argc] { merged[f.n_args + j] = v }
+	for v, j in bound_args(f)[:f.n_args] { merged[j] = v }
+	vm.top = merged[n:]
+	return merged, n, true
+}
+
+frame_arguments :: proc "contextless" (vm: ^VM, f: [^]Value, code: ^Code, this: Value, args: [^]Value, argc: int) -> bool {
+	if uintptr(f[argc:]) > uintptr(vm.stack_limit) {
+		throw_range(vm, "Maximum call stack size exceeded")
+		return false
+	}
+	f[0] = this
+	for j in 0 ..< argc { f[1 + j] = args[j] }
+	for j in argc ..< int(code.nparams) { f[1 + j] = UNDEFINED }
+	vm.argc = argc
+	return true
 }
 
 call_js :: proc "contextless" (vm: ^VM, fn: ^Function, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	f := frame_open(vm, fn, EMPTY) or_return
-	if uintptr(f[argc:]) > uintptr(vm.stack_limit) { return throw_range(vm, "Maximum call stack size exceeded") }
-	f[0] = this
-	for j in 0 ..< argc { f[1 + j] = args[j] }
-	for j in argc ..< int(fn.code.nparams) { f[1 + j] = UNDEFINED }
-	vm.argc = argc
+	frame_arguments(vm, f, fn.code, this, args, argc) or_return
 	return frame_run(vm, f, fn.code.ins)
 }
-
-construct :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: ..Value) -> (Value, bool) { todo("construct") }

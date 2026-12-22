@@ -26,9 +26,118 @@ box_f64_narrow :: #force_inline proc "contextless" (f: f64, t: u64) -> Value {
 	return box_num(f, t)
 }
 
+
+truthy :: #force_inline proc "contextless" (v: Value, t, m: u64) -> bool {
+	if u64(v) &~ 1 == 6 { return u64(v) & 1 != 0 }
+	if u64(v) >= t { return u32(v) != 0 }
+	if u64(v) & m == 0 {
+		c := (^BigInt)(uintptr(v))
+		return (c.kind != .String && c.kind != .BigInt) || c.n != 0
+	}
+	if u64(v) & t != 0 {
+		f := transmute(f64)(u64(v) + t)
+		return f < 0 || f > 0
+	}
+	return false
+}
+
+op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
 op_mov :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	r[ins_a(i)] = r[ins_b(i)]
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_load_k :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = k[u64(i) >> 32]
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_load_int :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = Value(t | u64(i) >> 32)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_load_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = Value(ins_b(i))
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_load_callee :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = r[-3]
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_this_sloppy :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[0]
+	if u64(v) & m != 0 || as_cell(v).kind < .Object { return #must_tail op_this_sloppy_slow(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_barrier :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	gc_remember(vm, (^Cell)(uintptr(i)))
+	return #must_tail next(i, pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m)
+}
+
+op_new_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	box := (^Box)(alloc_fast(vm, size_of(Box), .Box))
+	if box == nil { return #must_tail op_new_box_slow(i, pc, r, d, vm, k, t, m) }
+	box.value = r[ins_b(i)]
+	r[ins_a(i)] = from_cell(box)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := (^Box)(uintptr(r[ins_b(i)])).value
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_up :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := (^Box)(uintptr(fn_upvals(frame_callee(r))[ins_b(i)])).value
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_up_val :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = fn_upvals(frame_callee(r))[ins_b(i)]
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+store_box :: proc($UPVAL, $CHECK: bool) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		when UPVAL { box := (^Box)(uintptr(fn_upvals(frame_callee(r))[ins_a(i)])) } else { box := (^Box)(uintptr(r[ins_a(i)])) }
+		when CHECK {
+			if intrinsics.expect(ins_x(i) != 0 && box.value == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+		}
+		box.value = r[ins_b(i)]
+		if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc, r, d, vm, k, t, m) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+op_check_tdz :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	if intrinsics.expect(r[ins_a(i)] == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := (^Box)(uintptr(pc[0])).value
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_get_global(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m)
+}
+
+op_set_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	box := (^Box)(uintptr(pc[0]))
+	if intrinsics.expect(box.value == EMPTY, false) { return #must_tail op_set_global(i, pc, r, d, vm, k, t, m) }
+	box.value = r[ins_a(i)]
+	if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc[1:], r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m)
 }
 
 arith :: proc($A: Arith, $F: Form) -> Op_Handler {
@@ -37,14 +146,12 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			a := r[ins_b(i)]
 			y := i32(ins_sc(i))
 			ints := u64(a) >= t
-			numbers := u64(a) & t != 0
 		} else {
 			when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
 			when F == .RK { a, b := r[ins_b(i)], k[ins_c(i)] }
 			when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
 			y := i32(u32(b))
 			ints := u64(a) & u64(b) >= t
-			numbers := u64(a) & t != 0 && u64(b) & t != 0
 		}
 		x := i32(u32(a))
 		when A == .Add || A == .Sub || A == .Mul {
@@ -56,7 +163,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 					z := i32(w)
 					o := i64(z) != w || (z == 0 && x | y < 0)
 				}
-				if !o {
+				if intrinsics.expect(!o, true) {
 					r[ins_a(i)] = Value(t | u64(u32(z)))
 					return #must_tail next(i, pc, r, d, vm, k, t, m)
 				}
@@ -89,6 +196,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			}
 		}
 		when A == .Add || A == .Sub || A == .Mul || A == .Div {
+			when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
 			if numbers {
 				when F == .RI { g := f64(y) } else { g := num(b, t) }
 				f := num(a, t)
@@ -106,22 +214,368 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				return #must_tail next(i, pc, r, d, vm, k, t, m)
 			}
 		}
+		when A == .BitAnd || A == .BitOr || A == .BitXor || A == .Shl || A == .Shr || A == .UShr {
+			when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
+			if numbers {
+				when F == .RI { g := f64(0) } else { g := num(b, t) }
+				f := num(a, t)
+				if abs(f) < TWO_62 && abs(g) < TWO_62 {
+					p := i32(u32(u64(i64(f))))
+					when F == .RI { q := y } else { q := i32(u32(u64(i64(g)))) }
+					when A == .BitAnd { z := p & q }
+					when A == .BitOr { z := p | q }
+					when A == .BitXor { z := p ~ q }
+					when A == .Shl { z := i32(u32(p) << (u32(q) & 31)) }
+					when A == .Shr { z := p >> (u32(q) & 31) }
+					when A == .UShr {
+						w := u32(p) >> (u32(q) & 31)
+						z := i32(w)
+						if z < 0 {
+							r[ins_a(i)] = box_num(f64(w), t)
+							return #must_tail next(i, pc, r, d, vm, k, t, m)
+						}
+					}
+					r[ins_a(i)] = Value(t | u64(u32(z)))
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+			}
+		}
 		return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m)
 	}
 }
 
-op_arith_slow :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	return #must_tail op_unimplemented(i, pc, r, d, vm, k, t, m)
+
+Unary :: enum u8 { Neg, Plus, BitNot, Inc, Dec }
+
+unary :: proc($U: Unary) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		a := r[ins_b(i)]
+		x := i32(u32(a))
+		when U == .Plus {
+			if u64(a) & t != 0 {
+				r[ins_a(i)] = a
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+		if u64(a) >= t {
+			when U == .Neg { z, o := intrinsics.overflow_sub(i32(0), x); o |= x == 0 }
+			when U == .Inc { z, o := intrinsics.overflow_add(x, i32(1)) }
+			when U == .Dec { z, o := intrinsics.overflow_sub(x, i32(1)) }
+			when U == .BitNot { z, o := ~x, false }
+			when U == .Plus { z, o := x, false }
+			if !o {
+				r[ins_a(i)] = Value(t | u64(u32(z)))
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+		when U != .BitNot {
+			if u64(a) & t != 0 {
+				f := num(a, t)
+				when U == .Neg { f = -f }
+				when U == .Inc { f += 1 }
+				when U == .Dec { f -= 1 }
+				r[ins_a(i)] = box_num(f, t)
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+		return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m)
+	}
 }
 
-op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_not :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = from_bool(!truthy(r[ins_b(i)], t, m))
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+compare :: #force_inline proc "contextless" ($C: Cmp, a, b: $T) -> bool {
+	when C == .Lt { return a < b } else when C == .Le { return a <= b } else when C == .Gt { return a > b } else when C == .Ge { return a >= b } else when C == .Eq || C == .SEq { return a == b } else { return a != b }
+}
+
+Verdict :: enum u8 { No, Yes, Unknown }
+
+test :: #force_inline proc "contextless" ($C: Cmp, a, b: Value, t, m: u64) -> Verdict {
+	if u64(a) & u64(b) >= t { return Verdict(compare(C, i32(u32(a)), i32(u32(b)))) }
+	if u64(a) & t != 0 && u64(b) & t != 0 { return Verdict(compare(C, num(a, t), num(b, t))) }
+	when C >= .Eq {
+		NEGATED :: C == .Ne || C == .SNe
+		if a == b { return Verdict(!NEGATED) }
+		when C == .SEq || C == .SNe {
+			if (u64(a) | u64(b)) & m != 0 { return Verdict(NEGATED) }
+			ka, kb := as_cell(a).kind, as_cell(b).kind
+			if ka != kb || (ka != .String && ka != .BigInt) { return Verdict(NEGATED) }
+		} else {
+			if is_nullish(a) {
+				if is_nullish(b) { return Verdict(!NEGATED) }
+				return Verdict(NEGATED)
+			}
+			if is_nullish(b) { return Verdict(NEGATED) }
+			if (u64(a) | u64(b)) & m != 0 { return .Unknown }
+			ka, kb := as_cell(a).kind, as_cell(b).kind
+			if ka >= .Object && kb >= .Object { return Verdict(NEGATED) }
+			if ka != .String || kb != .String { return .Unknown }
+		}
+		if as_cell(a).flags >= STRING_ATOM_FLAG && as_cell(b).flags >= STRING_ATOM_FLAG { return Verdict(NEGATED) }
+	}
+	return .Unknown
+}
+STRING_ATOM_FLAG :: transmute(bit_set[Flag; u8])STR_ATOM
+
+compare_value :: proc($C: Cmp) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		v := test(C, r[ins_b(i)], r[ins_c(i)], t, m)
+		if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_slow(i, pc, r, d, vm, k, t, m) }
+		r[ins_a(i)] = Value(6 | u64(v))
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		a := r[ins_a(i)]
+		when F == .RI {
+			y := i32(ins_sb(i))
+			taken: bool
+			if u64(a) >= t {
+				taken = compare(C, i32(u32(a)), y)
+			} else if u64(a) & t != 0 {
+				taken = compare(C, transmute(f64)(u64(a) + t), f64(y))
+			} else {
+				when C == .SEq || C == .SNe { taken = C == .SNe } else {
+					return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m)
+				}
+			}
+		} else {
+			when F == .RR { b := r[ins_b(i)] } else { b := k[ins_b(i)] }
+			v := test(C, a, b, t, m)
+			if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m) }
+			taken := v == .Yes
+		}
+		if taken != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m)
+}
+
+Test :: enum u8 { True, False, Nullish, Not_Nullish, Undef, Not_Undef }
+
+test_jump :: proc($T: Test) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		v := r[ins_a(i)]
+		when T == .True { taken := truthy(v, t, m) }
+		when T == .False { taken := !truthy(v, t, m) }
+		when T == .Nullish { taken := is_nullish(v) }
+		when T == .Not_Nullish { taken := !is_nullish(v) }
+		when T == .Undef { taken := v == UNDEFINED }
+		when T == .Not_Undef { taken := v != UNDEFINED }
+		if taken { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+type_code :: #force_inline proc "contextless" (v: Value, t, m: u64) -> Type_Code {
+	if u64(v) & t != 0 { return .Number }
+	if u64(v) & m == 0 {
+		c := as_cell(v)
+		if c.kind >= .Object { return .Callable in c.flags ? .Function : .Object }
+		return c.kind == .String ? .String : c.kind == .Symbol ? .Symbol : .BigInt
+	}
+	return v == UNDEFINED ? .Undefined : v == NULL ? .Object : .Boolean
+}
+
+typeof_jump :: proc($NEGATE: bool) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		if (u64(type_code(r[ins_a(i)], t, m)) == ins_b(i)) != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+op_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	ret := ([^]Ins)(uintptr(r[-2]))
+	v := r[ins_a(i)]
+	site := ret[-1]
+	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+	caller[ins_a(site)] = v
+	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+}
+
+op_return_undef :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	ret := ([^]Ins)(uintptr(r[-2]))
+	site := ret[-1]
+	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
+	caller[ins_a(site)] = UNDEFINED
+	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+}
+
+op_throw :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	vm.exception = r[ins_a(i)]
+	vm.pc, vm.base = pc, r
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m)
+}
+
+op_catch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = vm.exception
+	vm.exception = EMPTY
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	if u64(v) & m != 0 || as_cell(v).kind < .Object { r[ins_a(i)] = r[ins_b(i) + 3] }
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
 register_core_ops :: proc(d: Dispatch) {
 	d[Op.Nop] = op_nop
+	d[Op.LoopHint] = op_nop
+	d[Op.Debugger] = op_nop
 	d[Op.Mov] = op_mov
+	d[Op.LoadK] = op_load_k
+	d[Op.LoadInt] = op_load_int
+	d[Op.LoadPrim] = op_load_prim
+	d[Op.LoadCallee] = op_load_callee
+	d[Op.ThisSloppy] = op_this_sloppy
+	d[Op.NewBox] = op_new_box
+	d[Op.GetBox] = op_get_box
+	d[Op.SetBox] = store_box(false, true)
+	d[Op.GetUp] = op_get_up
+	d[Op.SetUp] = store_box(true, true)
+	d[Op.GetUpVal] = op_get_up_val
+	d[Op.CheckTDZ] = op_check_tdz
+	d[Op.GetGlobal] = op_get_global
+	d[Op.GetGlobalBox] = op_get_global_box
+	d[Op.SetGlobal] = op_set_global
+	d[Op.SetGlobalBox] = op_set_global_box
 	d[Op.Add] = arith(.Add, .RR)
 	d[Op.AddI] = arith(.Add, .RI)
+	d[Op.AddK] = arith(.Add, .RK)
+	d[Op.Sub] = arith(.Sub, .RR)
+	d[Op.SubI] = arith(.Sub, .RI)
+	d[Op.SubK] = arith(.Sub, .RK)
+	d[Op.Mul] = arith(.Mul, .RR)
+	d[Op.MulI] = arith(.Mul, .RI)
+	d[Op.MulK] = arith(.Mul, .RK)
+	d[Op.Div] = arith(.Div, .RR)
+	d[Op.DivK] = arith(.Div, .RK)
+	d[Op.Mod] = arith(.Mod, .RR)
+	d[Op.ModI] = arith(.Mod, .RI)
+	d[Op.ModK] = arith(.Mod, .RK)
+	d[Op.Exp] = arith(.Exp, .RR)
+	d[Op.BitAnd] = arith(.BitAnd, .RR)
+	d[Op.BitAndI] = arith(.BitAnd, .RI)
+	d[Op.BitAndK] = arith(.BitAnd, .RK)
+	d[Op.BitOr] = arith(.BitOr, .RR)
+	d[Op.BitOrI] = arith(.BitOr, .RI)
+	d[Op.BitXor] = arith(.BitXor, .RR)
+	d[Op.BitXorI] = arith(.BitXor, .RI)
+	d[Op.Shl] = arith(.Shl, .RR)
+	d[Op.ShlI] = arith(.Shl, .RI)
+	d[Op.Shr] = arith(.Shr, .RR)
+	d[Op.ShrI] = arith(.Shr, .RI)
+	d[Op.UShr] = arith(.UShr, .RR)
+	d[Op.UShrI] = arith(.UShr, .RI)
+	d[Op.KSub] = arith(.Sub, .KR)
+	d[Op.KDiv] = arith(.Div, .KR)
+	d[Op.Neg] = unary(.Neg)
+	d[Op.Plus] = unary(.Plus)
+	d[Op.BitNot] = unary(.BitNot)
+	d[Op.Inc] = unary(.Inc)
+	d[Op.Dec] = unary(.Dec)
+	d[Op.ToNumeric] = slow(op_to_numeric, 0)
+	d[Op.ToKey] = slow(op_to_key, 0)
+	d[Op.ToStr] = slow(op_to_str, 0)
+	d[Op.Concat] = slow(op_concat, 0)
+	d[Op.Not] = op_not
+	d[Op.Lt] = compare_value(.Lt)
+	d[Op.JLt] = compare_jump(.Lt, false, .RR)
+	d[Op.Le] = compare_value(.Le)
+	d[Op.JLe] = compare_jump(.Le, false, .RR)
+	d[Op.Gt] = compare_value(.Gt)
+	d[Op.JGt] = compare_jump(.Gt, false, .RR)
+	d[Op.Ge] = compare_value(.Ge)
+	d[Op.JGe] = compare_jump(.Ge, false, .RR)
+	d[Op.Eq] = compare_value(.Eq)
+	d[Op.JEq] = compare_jump(.Eq, false, .RR)
+	d[Op.Ne] = compare_value(.Ne)
+	d[Op.JNe] = compare_jump(.Ne, false, .RR)
+	d[Op.SEq] = compare_value(.SEq)
+	d[Op.JSEq] = compare_jump(.SEq, false, .RR)
+	d[Op.SNe] = compare_value(.SNe)
+	d[Op.JSNe] = compare_jump(.SNe, false, .RR)
+	d[Op.JNLt] = compare_jump(.Lt, true, .RR)
+	d[Op.JLtI] = compare_jump(.Lt, false, .RI)
+	d[Op.JNLtI] = compare_jump(.Lt, true, .RI)
+	d[Op.JLtK] = compare_jump(.Lt, false, .RK)
+	d[Op.JNLtK] = compare_jump(.Lt, true, .RK)
+	d[Op.JNLe] = compare_jump(.Le, true, .RR)
+	d[Op.JLeI] = compare_jump(.Le, false, .RI)
+	d[Op.JNLeI] = compare_jump(.Le, true, .RI)
+	d[Op.JLeK] = compare_jump(.Le, false, .RK)
+	d[Op.JNLeK] = compare_jump(.Le, true, .RK)
+	d[Op.JNGt] = compare_jump(.Gt, true, .RR)
+	d[Op.JGtI] = compare_jump(.Gt, false, .RI)
+	d[Op.JNGtI] = compare_jump(.Gt, true, .RI)
+	d[Op.JGtK] = compare_jump(.Gt, false, .RK)
+	d[Op.JNGtK] = compare_jump(.Gt, true, .RK)
+	d[Op.JNGe] = compare_jump(.Ge, true, .RR)
+	d[Op.JGeI] = compare_jump(.Ge, false, .RI)
+	d[Op.JNGeI] = compare_jump(.Ge, true, .RI)
+	d[Op.JGeK] = compare_jump(.Ge, false, .RK)
+	d[Op.JNGeK] = compare_jump(.Ge, true, .RK)
+	d[Op.JSEqI] = compare_jump(.SEq, false, .RI)
+	d[Op.JSEqK] = compare_jump(.SEq, false, .RK)
+	d[Op.JSNeI] = compare_jump(.SNe, false, .RI)
+	d[Op.JSNeK] = compare_jump(.SNe, false, .RK)
+	d[Op.Jmp] = op_jmp
+	d[Op.JTrue] = test_jump(.True)
+	d[Op.JFalse] = test_jump(.False)
+	d[Op.JNullish] = test_jump(.Nullish)
+	d[Op.JNotNullish] = test_jump(.Not_Nullish)
+	d[Op.JUndef] = test_jump(.Undef)
+	d[Op.JNotUndef] = test_jump(.Not_Undef)
+	d[Op.JTypeof] = typeof_jump(false)
+	d[Op.JNTypeof] = typeof_jump(true)
+	d[Op.GetProp] = op_get_prop_slow
+	d[Op.GetPropInline] = op_get_prop_inline
+	d[Op.GetPropOOL] = op_get_prop_ool
+	d[Op.GetPropProto] = op_get_prop_proto
+	d[Op.GetPropPrim] = op_get_prop_prim
+	d[Op.GetPropPoly] = op_get_prop_poly
+	d[Op.GetPropMega] = op_get_prop_mega
+	d[Op.GetLength] = op_get_length
+	d[Op.SetProp] = op_set_prop_slow
+	d[Op.SetPropInline] = op_set_prop_inline
+	d[Op.SetPropOOL] = op_set_prop_ool
+	d[Op.SetPropAdd] = op_set_prop_add
+	d[Op.SetPropPoly] = op_set_prop_poly
+	d[Op.DefField] = op_def_field
+	d[Op.GetElem] = op_get_elem
+	d[Op.GetElemI] = op_get_elem_i
+	d[Op.SetElem] = set_elem(false)
+	d[Op.SetElemI] = set_elem(true)
+	d[Op.NewObject] = op_new_object
+	d[Op.NewObjectLit] = op_new_object_lit
+	d[Op.NewArray] = slow(op_new_array, 0)
+	d[Op.NewArrayK] = slow(op_new_array_k, 0)
+	d[Op.ArrayPush] = slow(op_array_push, 0)
+	d[Op.Closure] = slow(op_closure, 0)
+	d[Op.Call] = op_call(false)
+	d[Op.CallThis] = op_call(true)
+	d[Op.CallSpread] = op_call_slow
+	d[Op.CallEval] = op_call_eval
+	d[Op.New] = op_new
+	d[Op.NewSpread] = op_new_slow
+	d[Op.SuperCall] = op_new_slow
+	d[Op.SuperCallSpread] = op_new_slow
+	d[Op.NewResult] = op_new_result
+	d[Op.SuperCtor] = slow(op_super_ctor, 0)
+	d[Op.NewTarget] = slow(op_new_target, 0)
+	d[Op.CtorReturn] = op_ctor_return
+	d[Op.Return] = op_return
+	d[Op.ReturnUndef] = op_return_undef
+	d[Op.Throw] = op_throw
+	d[Op.Catch] = op_catch
 	d[Op.Exit] = op_exit
 }

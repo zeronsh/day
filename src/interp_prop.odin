@@ -1,0 +1,384 @@
+package day
+
+import "base:intrinsics"
+
+MEGA_ENTRIES :: 1024
+OWN_EPOCH :: max(u32)
+Mega_Entry :: struct { tag: u64, where_: i64, epoch, _: u32 }
+
+@(rodata) undefined_slot := UNDEFINED
+
+Header :: distinct u64
+header :: #force_inline proc "contextless" (c: rawptr) -> Header { return (^Header)(c)^ }
+header_shape :: #force_inline proc "contextless" (h: Header) -> u32 { return u32(h) }
+header_is :: #force_inline proc "contextless" (h: Header, kind: Kind) -> bool { return u32(h >> 32) & 0x3ff == u32(kind) }
+HEADER_BLACK :: Header(GC_BLACK) << 48
+HEADER_WATCHED :: Header(1) << (40 + uint(Flag.Proto_Cached)) | HEADER_BLACK
+HEADER_FROZEN_LENGTH :: Header(1) << (40 + uint(Flag.Non_Extensible))
+#assert(uint(Flag.Slow_Elements) == 0 && uint(Flag.Class_Ctor) == 1 && uint(Flag.Proto_Cached) == 7)
+
+slot_offset :: #force_inline proc "contextless" (o: ^Object, slot: int) -> int {
+	cap := int(o.aux)
+	return slot < cap ? 16 + 8 * slot : -(16 + 8 * (slot - cap))
+}
+
+at_offset :: #force_inline proc "contextless" (o: ^Object, offset: int) -> ^Value {
+	if offset >= 0 { return (^Value)(uintptr(o) + uintptr(offset)) }
+	return (^Value)(uintptr(o.bf) + uintptr(offset))
+}
+
+mega_tag :: #force_inline proc "contextless" (shape: u32, key: Key) -> u64 { return u64(shape) << 32 | u64(u32(u64(key) >> 4)) }
+mega_entry :: #force_inline proc "contextless" (table: [^]Mega_Entry, tag: u64) -> ^Mega_Entry {
+	return &table[(u32(tag) ~ u32(tag >> 34)) & (MEGA_ENTRIES - 1)]
+}
+
+op_get_prop_inline :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	ic := u64(pc[0])
+	if intrinsics.expect(as_cell(v).shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = (^Value)(uintptr(v) + uintptr(ic >> 32))^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_get_prop_ool :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	ic := u64(pc[0])
+	if intrinsics.expect(as_cell(v).shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = (^Value)(uintptr(as_object(v).bf) + uintptr(i64(ic) >> 32))^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_get_prop_proto :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	ic := u64(pc[0])
+	if intrinsics.expect(as_cell(v).shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = (^Value)(uintptr(pc[1]))^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_get_prop_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	ic := u64(pc[0])
+	if intrinsics.expect(vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if u32(ic) == u32(Kind.Number) {
+		if u64(v) & t == 0 { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	} else {
+		if u64(v) & m != 0 || u32(as_cell(v).kind) != u32(ic) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	}
+	r[ins_a(i)] = (^Value)(uintptr(pc[1]))^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_get_prop_poly :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	shape := as_cell(v).shape
+	ic := u64(pc[0])
+	if shape != u32(ic) {
+		ic = u64(pc[1])
+		if intrinsics.expect(shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	}
+	r[ins_a(i)] = at_offset(as_object(v), int(i64(ic) >> 32))^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+mega_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, m: u64) -> ^Value {
+	if intrinsics.expect(u64(v) & m != 0, false) { return nil }
+	tag := mega_tag(as_cell(v).shape, key)
+	e := mega_entry(vm.interp.gets, tag)
+	if intrinsics.expect(e.tag != tag, false) { return nil }
+	if e.epoch == OWN_EPOCH { return at_offset(as_object(v), int(e.where_)) }
+	if intrinsics.expect(e.epoch != vm.proto_epoch, false) { return nil }
+	return (^Value)(uintptr(e.where_))
+}
+
+op_get_prop_mega :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	p := mega_get(vm, r[ins_b(i)], Key(k[ins_c(i)]), m)
+	if intrinsics.expect(p == nil, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = p^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_get_length :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	kind := as_cell(v).kind
+	n: u32
+	if kind == .Array {
+		n = elem_hdr(as_object(v)).len
+	} else if kind == .String {
+		n = as_string(v).len
+	} else {
+		return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m)
+	}
+	if intrinsics.expect(i32(n) < 0, false) {
+		r[ins_a(i)] = box_num(f64(n), t)
+	} else {
+		r[ins_a(i)] = Value(t | u64(n))
+	}
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_get_prop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	v, ok := get_and_cache(vm, i, pc, r[ins_b(i)], Key(k[ins_c(i)]))
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_set_prop_inline :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	h := header(as_cell(v))
+	ic := u64(pc[0])
+	if intrinsics.expect(header_shape(h) != u32(ic), false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	(^Value)(uintptr(v) + uintptr(ic >> 32))^ = r[ins_b(i)]
+	if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc[2:], r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_set_prop_ool :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	h := header(as_cell(v))
+	ic := u64(pc[0])
+	if intrinsics.expect(header_shape(h) != u32(ic), false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	(^Value)(uintptr(as_object(v).bf) + uintptr(i64(ic) >> 32))^ = r[ins_b(i)]
+	if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc[2:], r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_set_prop_add :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	h := header(as_cell(v))
+	ic, ic2 := u64(pc[0]), u64(pc[1])
+	if intrinsics.expect(header_shape(h) != u32(ic) || vm.proto_epoch != u32(ic2 >> 32) || h & HEADER_WATCHED != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	at_offset(as_object(v), int(i32(u32(ic2))))^ = r[ins_b(i)]
+	as_cell(v).shape = u32(ic >> 32)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_set_prop_poly :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	h := header(as_cell(v))
+	tag := mega_tag(header_shape(h), Key(k[ins_c(i)]))
+	e := mega_entry(vm.interp.sets, tag)
+	if intrinsics.expect(e.tag != tag, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if e.epoch != OWN_EPOCH {
+		if intrinsics.expect(e.epoch != vm.proto_epoch || h & HEADER_WATCHED != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+		at_offset(as_object(v), int(i32(e.where_)))^ = r[ins_b(i)]
+		as_cell(v).shape = u32(u64(e.where_) >> 32)
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+	}
+	at_offset(as_object(v), int(e.where_))^ = r[ins_b(i)]
+	if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc[2:], r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_set_prop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !set_and_cache(vm, i, pc, r[ins_a(i)], Key(k[ins_c(i)]), r[ins_b(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_def_field :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	pc[-1] |= SET_DEFINES
+	if !set_and_cache(vm, pc[-1], pc, r[ins_a(i)], Key(k[ins_c(i)]), r[ins_b(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+SET_STRICT :: Ins(1) << 8
+SET_DEFINES :: Ins(0x80) << 8
+
+op_get_elem :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v, x := r[ins_b(i)], r[ins_c(i)]
+	if u64(v) & m != 0 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	o := as_object(v)
+	if !header_is(header(o), .Array) || u64(x) < t { return #must_tail op_get_elem_other(i, pc, r, d, vm, k, t, m) }
+	bf := o.bf
+	n := u32(x)
+	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	e := bf[n]
+	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = e
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_elem_i :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if u64(v) & m != 0 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	o := as_object(v)
+	if !header_is(header(o), .Array) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	bf := o.bf
+	n := u32(ins_c(i))
+	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	e := bf[n]
+	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = e
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v, x := r[ins_b(i)], r[ins_c(i)]
+	o := as_object(v)
+	if u64(x) >= t {
+		n := int(u32(x))
+		if o.kind == .Typed_Array {
+			ta := (^Typed_Array)(o)
+			if n >= ta.len || elem_is_big(ta.elem) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m) }
+			r[ins_a(i)] = elem_load_num(ta.data[n << ta.shift:], ta.elem)
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+		if o.kind == .String {
+			s := (^String)(o)
+			f := str_flags(s)
+			if n < int(s.len) && f & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 {
+				r[ins_a(i)] = from_cell(vm.atoms.chars[str_bytes(s)[n]])
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		} else if o.kind >= .Object && .Slow_Elements not_in o.flags && u32(n) < elem_hdr(o).len {
+			e := o.bf[n]
+			if e != EMPTY {
+				r[ins_a(i)] = e
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+		return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m)
+	}
+	if u64(x) & m == 0 && o.kind >= .Object {
+		c := as_cell(x)
+		if c.kind == .Symbol || (c.kind == .String && str_flags((^String)(c)) & STR_ATOM != 0) {
+			p := mega_get(vm, v, Key(x), m)
+			if p != nil {
+				r[ins_a(i)] = p^
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+	}
+	return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	x := ins_op(i) == .GetElemI ? from_int(i32(ins_c(i))) : r[ins_c(i)]
+	v, ok := get_elem_generic(vm, r[ins_b(i)], x)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+set_elem :: proc($IMMEDIATE: bool) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		v := r[ins_a(i)]
+		if u64(v) & m != 0 { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
+		o := as_object(v)
+		h := header(o)
+		when IMMEDIATE {
+			n := u32(ins_b(i))
+			if !header_is(h, .Array) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
+		} else {
+			x := r[ins_b(i)]
+			n := u32(x)
+			if !header_is(h, .Array) || u64(x) < t { return #must_tail op_set_elem_other(i, pc, r, d, vm, k, t, m) }
+		}
+		bf := o.bf
+		if intrinsics.expect(n >= ([^]u32)(bf)[-2], false) { return #must_tail op_set_elem_append(i, pc, r, d, vm, k, t, m) }
+		if intrinsics.expect(bf[n] == EMPTY, false) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
+		bf[n] = r[ins_c(i)]
+		if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc, r, d, vm, k, t, m) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+op_set_elem_append :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	o := as_object(r[ins_a(i)])
+	n := ins_op(i) == .SetElemI ? u32(ins_b(i)) : u32(r[ins_b(i)])
+	h := elem_hdr(o)
+	if n != h.len || n >= h.cap || .Non_Extensible in o.flags || indexed_protos(vm) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m) }
+	o.bf[n] = r[ins_c(i)]
+	h.len = n + 1
+	if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_set_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	o := as_object(r[ins_a(i)])
+	x, v := r[ins_b(i)], r[ins_c(i)]
+	if u64(x) >= t && o.kind == .Typed_Array && u64(v) & t != 0 {
+		n := int(u32(x))
+		ta := (^Typed_Array)(o)
+		if n < ta.len && !elem_is_big(ta.elem) {
+			p := ta.data[n << ta.shift:]
+			if u64(v) >= t {
+				w := i32(u32(v))
+				#partial switch ta.elem {
+				case .Int8, .Uint8:
+					p[0] = u8(w)
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				case .Int16, .Uint16:
+					(^u16)(p)^ = u16(w)
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				case .Int32, .Uint32:
+					(^i32)(p)^ = w
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+			}
+			f := num(v, t)
+			#partial switch ta.elem {
+			case .Float64:
+				(^f64)(p)^ = f
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			case .Float32:
+				(^f32)(p)^ = f32(f)
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+	} else if u64(x) >= t && o.kind >= .Object && .Slow_Elements not_in o.flags {
+		n := u32(x)
+		if n < elem_hdr(o).len && o.bf[n] != EMPTY {
+			o.bf[n] = v
+			if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m) }
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	} else if u64(x) & m == 0 && o.kind >= .Object {
+		c := as_cell(x)
+		if c.kind == .Symbol || (c.kind == .String && str_flags((^String)(c)) & STR_ATOM != 0) {
+			tag := mega_tag(o.shape, Key(x))
+			e := mega_entry(vm.interp.sets, tag)
+			if e.tag == tag && e.epoch == OWN_EPOCH {
+				at_offset(o, int(e.where_))^ = v
+				if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m) }
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+	}
+	return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m)
+}
+
+op_set_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	x := ins_op(i) == .SetElemI ? from_int(i32(ins_b(i))) : r[ins_b(i)]
+	if !set_elem_generic(vm, r[ins_a(i)], x, r[ins_c(i)], ins_x(i) & 1 != 0) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_get_global :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	v, ok := get_global(vm, i, pc, Key(k[u64(i) >> 32]))
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m)
+}
+
+op_set_global :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !set_global(vm, i, pc, Key(k[u64(i) >> 32]), r[ins_a(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m)
+}

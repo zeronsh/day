@@ -9,7 +9,10 @@ NATIVE_STACK_RESERVE :: 256 << 10
 ENTRY_SLOTS :: 6
 
 Interp_State :: struct {
-	lexicals: ^Object,
+	lexicals:       ^Object,
+	gets, sets:     [^]Mega_Entry,
+	empty_shapes:   [MAX_CACHED_CAP + 1]u32,
+	function_shape: u32,
 }
 
 Slow_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool
@@ -20,6 +23,7 @@ frame_code :: #force_inline proc "contextless" (r: [^]Value) -> ^Code { return (
 frame_callee :: #force_inline proc "contextless" (r: [^]Value) -> ^Function { return (^Function)(uintptr(r[-3])) }
 
 frame_argc :: proc "contextless" (vm: ^VM, r: [^]Value) -> int {
+	if is_entry_frame(r) { return vm.argc }
 	site := ([^]Ins)(uintptr(r[-2]))[-1]
 	#partial switch ins_op(site) {
 	case .Call, .CallThis, .New, .SuperCall, .CallEval: return int(ins_c(site))
@@ -86,9 +90,9 @@ op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	panic("opcode not implemented")
 }
 
-@(rodata) exit_code := [2]Ins{Ins(Op.Nop), Ins(Op.Exit)}
+@(rodata) exit_code := [4]Ins{Ins(Op.Nop), Ins(Op.Exit), Ins(Op.New), Ins(Op.Exit)}
 
-is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) == uintptr(&exit_code[1]) }
+is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) - uintptr(&exit_code) < size_of(exit_code) }
 
 unwind :: proc "contextless" (vm: ^VM) -> bool {
 	r, pc := vm.base, vm.pc
@@ -188,6 +192,8 @@ interp_init :: proc(vm: ^VM) {
 	vm.top = raw_data(vm.stack)
 	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
 	vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
+	vm.interp.gets = raw_data(make([]Mega_Entry, MEGA_ENTRIES))
+	vm.interp.sets = raw_data(make([]Mega_Entry, MEGA_ENTRIES))
 	vm.interp.lexicals = new_object(vm, nil, 0)
 }
 
