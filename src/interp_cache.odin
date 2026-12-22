@@ -104,6 +104,12 @@ mega_fill_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, 
 }
 
 @(private = "file")
+accessor_word :: proc "contextless" (o: ^Object, loc: Location) -> Ins {
+	if loc.offset != 0 { return Ins(u32(i32(loc.offset))) }
+	return Ins(uintptr(loc.slot))
+}
+
+@(private = "file")
 call_getter :: proc "contextless" (vm: ^VM, slot: ^Value, receiver: Value) -> (Value, bool) {
 	getter := (^Accessor)(uintptr(slot^)).get
 	if !is_cell(getter) { return UNDEFINED, true }
@@ -117,7 +123,14 @@ get_and_cache :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, v: Value, key:
 		res := loc.slot^
 		cache_get(vm, pc, v, key, loc)
 		return res, true
-	case .Accessor: return call_getter(vm, loc.slot, v)
+	case .Accessor:
+		op := ins_op(i)
+		if is_object(v) && (op == .GetProp || op == .GetLength || op == .GetPropGetter) {
+			pc[0] = Ins(u64(as_cell(v).shape) | u64(vm.proto_epoch) << 32)
+			pc[1] = accessor_word(as_object(v), loc)
+			requicken(pc, .GetPropGetter)
+		}
+		return call_getter(vm, loc.slot, v)
 	case .Uncacheable:
 	}
 	if is_nullish(v) { return throw_type(vm, "Cannot read properties of %s (reading '%s')", v == NULL ? "null" : "undefined", key) }
@@ -148,35 +161,37 @@ key_for_message :: proc "contextless" (vm: ^VM, x: Value) -> Key {
 	return key
 }
 
-Store_Path :: enum u8 { Generic, Own, Add }
+Store_Path :: enum u8 { Generic, Own, Add, Setter }
 
 @(private = "file")
-locate_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, defines: bool) -> (path: Store_Path, slot: int) {
+locate_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, defines: bool) -> (path: Store_Path, slot: int, setter: Location) {
 	if !allows_named_lookup(vm, o, key) { return }
 	s, attrs, found := shape_find(vm, Shape_Id(o.shape), key)
 	if found {
+		if .Accessor in attrs && !defines { return .Setter, s, {.Accessor, slot_offset(o, s), slot_ptr(o, s)} }
 		if .Accessor in attrs || .Writable not_in attrs || (defines && attrs != ATTR_DEFAULT) { return }
-		return .Own, s
+		return .Own, s, {}
 	}
 	if o.flags & {.Non_Extensible, .Exotic} != {} { return }
 	if !defines {
 		for p := shape_proto(vm, Shape_Id(o.shape)); p != nil; p = shape_proto(vm, Shape_Id(p.shape)) {
 			if !allows_named_lookup(vm, p, key) { return }
 			mark_proto_cached(vm, p)
-			_, inherited, hit := shape_find(vm, Shape_Id(p.shape), key)
+			at, inherited, hit := shape_find(vm, Shape_Id(p.shape), key)
 			if hit {
-				if .Accessor in inherited || .Writable not_in inherited { return }
+				if .Accessor in inherited { return .Setter, at, {.Accessor, 0, slot_ptr(p, at)} }
+				if .Writable not_in inherited { return }
 				break
 			}
 		}
 	}
-	return .Add, 0
+	return .Add, 0, {}
 }
 
 store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, strict, defines: bool, site: [^]Ins) -> bool {
 	if is_object(target) {
 		o := as_object(target)
-		path, slot := locate_store(vm, o, key, defines)
+		path, slot, setter := locate_store(vm, o, key, defines)
 		switch path {
 		case .Own:
 			slot_ptr(o, slot)^ = v
@@ -206,6 +221,14 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 				mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), vm.proto_epoch)
 			}
 			return true
+		case .Setter:
+			if site == nil || .Exotic in o.flags { break }
+			op := ins_op(site[-1])
+			if op == .SetProp || op == .SetPropSetter {
+				site[0] = Ins(u64(o.shape) | u64(vm.proto_epoch) << 32)
+				site[1] = accessor_word(o, setter)
+				requicken(site, .SetPropSetter)
+			}
 		case .Generic:
 		}
 		if defines { return create_data(vm, o, key, v) }
@@ -329,11 +352,11 @@ code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 		case .NewObjectLit:
 			template := (^Object_Template)(uintptr(code.k[ins_c(pc[-1])]))
 			if dead(vm, u32(template.shape_id)) { template.shape_id = 0 }
-		case .GetPropInline, .GetPropOOL, .GetPropProto: if dead(vm, u32(ic)) { requicken(pc, .GetProp) }
+		case .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropGetter: if dead(vm, u32(ic)) { requicken(pc, .GetProp) }
 		case .GetPropPoly: if dead(vm, u32(ic)) || dead(vm, u32(pc[1])) { requicken(pc, .GetProp) }
 		case .GetPropPrim: requicken(pc, .GetProp)
 		case .GetPriv, .SetPriv: if dead(vm, u32(ic)) { pc[0], pc[1] = 0, 0 }
-		case .SetPropInline, .SetPropOOL: if dead(vm, u32(ic)) { drop_set(pc) }
+		case .SetPropInline, .SetPropOOL, .SetPropSetter: if dead(vm, u32(ic)) { drop_set(pc) }
 		case .SetPropAdd: if dead(vm, u32(ic)) || dead(vm, u32(ic >> 32)) { drop_set(pc) }
 		case .GetGlobalBox: if !cell_is_live(vm, rawptr(uintptr(ic))) { requicken(pc, .GetGlobal) }
 		case .SetGlobalBox: if !cell_is_live(vm, rawptr(uintptr(ic))) { requicken(pc, .SetGlobal) }

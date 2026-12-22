@@ -129,9 +129,9 @@ Op :: enum u8 {
 
 	UsingOpen, UsingAdd, UsingFail, UsingStep,
 
-	Exit,
-	GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim,
-	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly,
+	Exit, Resume,
+	GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim, GetPropGetter,
+	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly, SetPropSetter,
 	GetGlobalBox, SetGlobalBox,
 	GetModBox, SetModBox,
 	IterResult,
@@ -143,8 +143,8 @@ Op :: enum u8 {
 op_words :: proc "contextless" (op: Op) -> int {
 	#partial switch op {
 	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv,
-	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim,
-	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly: return 2
+	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .GetPropGetter,
+	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly, .SetPropSetter: return 2
 	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .CallEval: return 1
 	}
 	return 0

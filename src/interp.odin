@@ -558,6 +558,9 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.GetPropProto] = op_get_prop_proto
 	d[Op.GetPropPrim] = op_get_prop_prim
 	d[Op.GetPropPoly] = op_get_prop_poly
+	d[Op.GetPropGetter] = op_get_prop_getter
+	d[Op.SetPropSetter] = op_set_prop_setter
+	d[Op.Resume] = op_resume
 	d[Op.GetPropMega] = op_get_prop_mega
 	d[Op.GetLength] = op_get_length
 	d[Op.SetProp] = op_set_prop_slow

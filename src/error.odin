@@ -207,7 +207,7 @@ new_error :: proc "contextless" (vm: ^VM, proto: ^Object, message: Value) -> ^Ob
 			frames[n] = {code, u32((uintptr(pc) - uintptr(code.ins)) / size_of(Ins)) - 1}
 			n += 1
 		} else if from_cell(skip_until) == r[-3] { skipping = false }
-		up := caller_frame(r)
+		up := caller_frame(vm, r)
 		r, pc = up.base, up.pc
 	}
 	if n == 0 { return nil }
