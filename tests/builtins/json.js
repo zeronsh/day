@@ -143,3 +143,19 @@ show("raw shape", () => { const r = JSON.rawJSON(1); return [Object.getPrototype
 for (const t of ["", " 1", "1\n", "{}", "[]", "x", undefined]) { show("raw reject " + S(t), () => S(JSON.rawJSON(t))); }
 show("raw replacer", () => S({ a: 1n }, (k, v) => (typeof v === "bigint" ? JSON.rawJSON(String(v)) : v)));
 show("tag", () => Object.prototype.toString.call(JSON) + JSON.parse.length + JSON.stringify.length + JSON.rawJSON.length + JSON.isRawJSON.length);
+
+{
+  const texts = ["123", "-0", "-12.5e+3", "1234567890123456789012", "true", '"abcdefghijklmnop"', '"a\\u00e9\\n"', '{"key":[1,2,{"key":-3}],"a long key that needs more than fourteen characters":null}  ', "[ 1 ,  \n\n\n\n\n\n\n\n\n 2 ]            "];
+  const outcome = (t) => { try { return S(P(t)); } catch (e) { return e.name + ": " + e.message; } };
+  let differ = 0, count = 0;
+  for (const base of texts) for (const wide of ["", "\u65e5"]) for (let pad = 0; pad < 8; pad++) {
+    const text = " ".repeat(pad) + (wide && base[0] === '"' ? '"' + wide + base.slice(1) : base);
+    const whole = (wide || "x") + text + "12345";
+    for (let end = 0; end <= text.length; end++) {
+      const flat = text.split("").slice(0, end).join("");
+      if (outcome(whole.slice(1, end + 1)) !== outcome(flat)) differ++;
+      count++;
+    }
+  }
+  out("cut texts " + count + " " + differ);
+}

@@ -310,7 +310,7 @@ typed_with :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	n := min(len, ta.len)
 	intrinsics.mem_copy_non_overlapping(out.data, ta.data, n << ta.shift)
 	for i in n ..< len { typed_array_set(vm, out, i, UNDEFINED) or_return }
-	elem_store_raw(out.data[int(f) << out.shift:], out.elem, raw)
+	if f < f64(len) { elem_store_raw(out.data[int(f) << out.shift:], out.elem, raw) }
 	return from_cell(out), true
 }
 

@@ -117,7 +117,7 @@ json_cache_remember :: proc "contextless" (vm: ^VM) {
 	return n
 }
 
-@(private = "file") json_node_matches :: #force_inline proc "contextless" (n: ^Json_Node, p: [^]$T) -> bool {
+@(private = "file") json_node_matches :: #force_inline proc "contextless" (n: ^Json_Node, p: [^]$T, left: int) -> bool {
 	when T == u8 {
 		a := load_pair_past_end(p)
 		if (a[0] ~ n.text[0]) & n.mask[0] | (a[1] ~ n.text[1]) & n.mask[1] != 0 { return false }
@@ -127,12 +127,12 @@ json_cache_remember :: proc "contextless" (vm: ^VM) {
 		m := (#simd[16]u16)(transmute(simd.i8x16)n.mask)
 		if simd.reduce_or(simd.bit_and(simd.bit_xor(a, t), m)) != 0 { return false }
 	}
-	return n.exact || json_node_matches_long(n, p)
+	return n.exact || json_node_matches_long(n, p, left)
 }
 
-@(private = "file") json_node_matches_long :: proc "contextless" (n: ^Json_Node, p: [^]$T) -> bool {
+@(private = "file") json_node_matches_long :: proc "contextless" (n: ^Json_Node, p: [^]$T, left: int) -> bool {
 	k := int(n.len)
-	return n.plain && units_equal(str_bytes((^String)(uintptr(n.key))), p, k) && p[k] == '"' && p[k + 1] == ':'
+	return n.plain && k + 2 <= left && units_equal(str_bytes((^String)(uintptr(n.key))), p, k) && p[k] == '"' && p[k + 1] == ':'
 }
 
 @(private = "file") json_is_ws :: #force_inline proc "contextless" (c: $T) -> bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
@@ -143,7 +143,7 @@ json_cache_remember :: proc "contextless" (vm: ^VM) {
 		i += 1
 		when T == u8 { SPACES :: u64(0x2020_2020_2020_2020) } else { SPACES :: u64(0x0020_0020_0020_0020) }
 		for i < n {
-			x := load(u64, p[i:]) ~ SPACES
+			x := load_u64_past_end(p[i:]) ~ SPACES
 			if x != 0 { i += int(intrinsics.count_trailing_zeros(x)) / (8 * size_of(T)); break }
 			i += 8 / size_of(T)
 		}
@@ -312,14 +312,14 @@ when ODIN_ARCH == .amd64 {
 	i := from
 	neg := p[i] == '-'
 	if neg { i += 1 }
-	w := json_digit(p[i])
+	w := json_digit(unit_past_end(p, i))
 	if i >= n || w > 9 { json_fail(ps, i >= n ? .End : .Token, i); return }
 	first := i
 	i += 1
-	d := json_digit(p[i])
-	if w != 0 { for d <= 9 { w = w * 10 + d; i += 1; d = json_digit(p[i]) } }
+	d := json_digit(unit_past_end(p, i))
+	if w != 0 { for d <= 9 { w = w * 10 + d; i += 1; d = json_digit(unit_past_end(p, i)) } }
 	digits := i - first
-	c := p[i]
+	c := unit_past_end(p, i)
 	if intrinsics.expect(c != '.' && c | 0x20 != 'e' && digits <= 9 && i <= n && !(neg && w == 0), true) {
 		return from_int(neg ? -i32(w) : i32(w)), i, true
 	}
@@ -412,7 +412,7 @@ when ODIN_ARCH == .amd64 {
 	if parent != nil {
 		c := parent.child
 		for tries := 0; c != nil && tries < JSON_TEXT_TRIES; tries += 1 {
-			if json_node_matches(c, p[start:]) { return c.key, c, start + int(c.len) + 2, true }
+			if json_node_matches(c, p[start:], n - start) { return c.key, c, start + int(c.len) + 2, true }
 			c = c.sibling
 		}
 	}
@@ -494,14 +494,14 @@ when ODIN_ARCH == .amd64 {
 	if uintptr(fp) >= uintptr(hard) { end, _ = json_fail(ps, .Depth, 0); return }
 
 	value: for {
-		c := p[i]
-		if c <= ' ' { i = json_skip(p, i, n); c = p[i] }
+		c := unit_past_end(p, i)
+		if c <= ' ' { i = json_skip(p, i, n); c = unit_past_end(p, i) }
 		if i >= n { end, _ = json_fail(ps, .End, n); return }
 		if want_key {
 			key: Key
 			if node != nil {
 				guess := node == &cache.root ? hint^ : node.next
-				if c == '"' && guess != nil && json_node_matches(guess, p[i + 1:]) {
+				if c == '"' && guess != nil && json_node_matches(guess, p[i + 1:], n - i - 1) {
 					node = guess
 					i += int(guess.len) + 3
 				} else {
@@ -522,8 +522,8 @@ when ODIN_ARCH == .amd64 {
 				fp[0] = Value(key)
 				sp = fp[1:]
 			}
-			c = p[i]
-			if c <= ' ' { i = json_skip(p, i, n); c = p[i] }
+			c = unit_past_end(p, i)
+			if c <= ' ' { i = json_skip(p, i, n); c = unit_past_end(p, i) }
 			if i >= n { end, _ = json_fail(ps, .End, n); return }
 			want_key = false
 		}
@@ -540,7 +540,7 @@ when ODIN_ARCH == .amd64 {
 			v, i = json_number(ps, p, i, n) or_return
 		case '{', '[':
 			i += 1
-			if p[i] <= ' ' { i = json_skip(p, i, n) }
+			if unit_past_end(p, i) <= ' ' { i = json_skip(p, i, n) }
 			if i >= n { end, _ = json_fail(ps, .End, n); return }
 			if intrinsics.expect(ps.rec != nil, false) { ps.rec.current = json_record(ps, NULL, json_slot_key(kind, node, fp), start, 0) }
 			vm.top = sp
@@ -598,8 +598,8 @@ when ODIN_ARCH == .amd64 {
 			}
 			sp[0] = v
 			sp = sp[1:]
-			t := p[i]
-			if t <= ' ' { i = json_skip(p, i, n); t = p[i] }
+			t := unit_past_end(p, i)
+			if t <= ' ' { i = json_skip(p, i, n); t = unit_past_end(p, i) }
 			if i >= n { end, _ = json_fail(ps, .End, n); return }
 			i += 1
 			if kind == .Array {

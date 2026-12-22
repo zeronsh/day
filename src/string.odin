@@ -39,6 +39,14 @@ load_pair_past_end :: #force_inline proc "contextless" (p: rawptr) -> [2]u64 { r
 @(no_sanitize_address)
 load_wide_past_end :: #force_inline proc "contextless" (p: rawptr) -> simd.u16x16 { return intrinsics.unaligned_load((^simd.u16x16)(p)) }
 
+@(no_sanitize_address)
+load_u64_past_end :: #force_inline proc "contextless" (p: rawptr) -> u64 { return intrinsics.unaligned_load((^u64)(p)) }
+@(no_sanitize_address)
+latin1_past_end :: #force_inline proc "contextless" (p: [^]u8, i: int) -> u8 { return p[i] }
+@(no_sanitize_address)
+utf16_past_end :: #force_inline proc "contextless" (p: [^]u16, i: int) -> u16 { return p[i] }
+unit_past_end :: proc{latin1_past_end, utf16_past_end}
+
 load :: #force_inline proc "contextless" ($T: typeid, p: rawptr) -> T { return intrinsics.unaligned_load((^T)(p)) }
 store :: #force_inline proc "contextless" (p: rawptr, v: $T) { intrinsics.unaligned_store((^T)(p), v) }
 

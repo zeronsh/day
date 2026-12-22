@@ -233,4 +233,15 @@ if (Uint8Array.fromBase64) {
 	throws(SyntaxError, () => Uint8Array.fromBase64("AB=C"), "bad padding");
 	throws(SyntaxError, () => Uint8Array.fromHex("abc"), "odd hex");
 }
+for (const T of [Uint8Array, Int16Array, Float32Array, Float64Array, BigInt64Array]) {
+	const zero = T === BigInt64Array ? 0n : 0, one = T === BigInt64Array ? 1n : 1;
+	for (const length of [0, 2, 6]) {
+		const buffer = new ArrayBuffer(length * T.BYTES_PER_ELEMENT, { maxByteLength: 4096 });
+		const grown = new T(buffer);
+		const kept = Array.from({ length: 50 }, () => new T(4));
+		const result = grown.with(length + 3, { valueOf() { buffer.resize(4096); return one; } });
+		same(result, new T(length), "with beyond the copy " + length);
+		for (const k of kept) same(k, new T(4).fill(zero), "neighbours of a copy");
+	}
+}
 console.log(failures === 0 ? "ok" : failures + " failures");
