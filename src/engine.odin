@@ -20,7 +20,7 @@ vm_create :: proc() -> ^VM {
 	vm.ctx = context
 	vm.exception = EMPTY
 	vm.new_target = UNDEFINED
-	vm.proto_epoch = 1
+	vm.proto_epoch = GC_STRESS > 0 ? EPOCH_SPENT - 2000 : 1
 	heap_init(vm)
 	atoms_init(vm)
 	shapes_init(vm)

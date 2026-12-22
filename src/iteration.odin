@@ -45,7 +45,7 @@ iter_guard_refresh :: #force_no_inline proc "contextless" (vm: ^VM) {
 		mark_proto_cached(vm, o)
 		if _, _, found := shape_find(vm, Shape_Id(o.shape), vm.names.return_); found { g.has_return = true; break }
 	}
-	g.epoch = vm.proto_epoch
+	g.epoch = cache_epoch(vm)
 }
 
 iter_guard_holds :: #force_inline proc "contextless" (vm: ^VM) -> bool {
@@ -553,7 +553,7 @@ for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool
 				st.own_from += 1
 			}
 			shape_find(vm, Shape_Id(o.shape), vm.names.empty)
-			if cacheable { entry^ = {o.shape, vm.proto_epoch, keys} }
+			if cacheable { entry^ = {o.shape, cache_epoch(vm), keys} }
 		} else {
 			seen := new_object(vm, nil, 0)
 			for p := o; p != nil; {

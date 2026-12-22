@@ -4,6 +4,9 @@ import "base:intrinsics"
 
 MEGA_ENTRIES :: 1024
 OWN_EPOCH :: max(u32)
+PRIVATE_ADD_EPOCH :: OWN_EPOCH - 1
+EPOCH_SPENT :: PRIVATE_ADD_EPOCH - 1
+EPOCH_RENEW :: 1 << 31
 Mega_Entry :: struct { tag: u64, where_: i64, epoch, _: u32 }
 
 @(rodata) undefined_slot := UNDEFINED

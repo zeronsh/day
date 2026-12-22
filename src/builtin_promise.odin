@@ -89,7 +89,7 @@ then_absent :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
 		p = obj_proto(vm, p)
 		if p != nil { mark_proto_cached(vm, p) }
 	}
-	e^ = {o.shape, vm.proto_epoch}
+	e^ = {o.shape, cache_epoch(vm)}
 	return true
 }
 

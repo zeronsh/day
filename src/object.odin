@@ -35,9 +35,11 @@ note_proto :: #force_inline proc "contextless" (vm: ^VM, p: ^Object) {
 	if p.kind in INDEX_SPECIAL || h.len != 0 || h.cap & SPARSE_CAP != 0 || (p.kind == .Array && h.cap != 0) { vm.shapes.indexed_protos = true }
 }
 
+cache_epoch :: #force_inline proc "contextless" (vm: ^VM) -> u32 { return vm.proto_epoch < EPOCH_SPENT ? vm.proto_epoch : 0 }
+
 object_changed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
 	if .Proto_Cached in o.flags {
-		vm.proto_epoch += 1
+		vm.proto_epoch += u32(vm.proto_epoch < EPOCH_SPENT)
 		o.flags -= {.Proto_Cached}
 	}
 }

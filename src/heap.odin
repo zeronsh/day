@@ -325,7 +325,7 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	total := h.live + h.external
 	growth := h.young + pending
 	if h.mark_work < MARK_WORK_HIGH { growth = growth / 100 * h.survival }
-	full := total + growth >= h.major_at || total + h.young + pending >= h.limit_at || forced && (h.stats.minor + h.stats.major) % 4 == 3
+	full := total + growth >= h.major_at || total + h.young + pending >= h.limit_at || vm.proto_epoch >= EPOCH_RENEW || forced && (h.stats.minor + h.stats.major) % 4 == 3
 	gc_collect(vm, full)
 	if !full { return }
 	total = h.live + h.external + pending

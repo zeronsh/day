@@ -80,7 +80,7 @@ op_instance_of_walk :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins
 		found = o == as_object(proto)
 	}
 	obj_shape(vm, v).sflags += {.Cached}
-	verdict_entry(vm, v.shape, proto)^ = {u64(proto) | u64(found), v.shape, vm.proto_epoch}
+	verdict_entry(vm, v.shape, proto)^ = {u64(proto) | u64(found), v.shape, cache_epoch(vm)}
 	r[ins_a(i)] = from_bool(found)
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
 }
@@ -106,8 +106,8 @@ instance_of_learn :: proc "contextless" (vm: ^VM, c: Value, pc: [^]Ins) {
 	if (^Native_Function)(uintptr(method.slot^)).call != function_proto_has_instance { return }
 	shape, offset := as_cell(c).shape, u64(u32(i32(own.offset))) << 32
 	pc[0] = Ins(u64(shape) | offset)
-	pc[1] = Ins(vm.proto_epoch)
-	verdict_entry(vm, shape, EMPTY)^ = {offset | CONSTRUCTOR, shape, vm.proto_epoch}
+	pc[1] = Ins(cache_epoch(vm))
+	verdict_entry(vm, shape, EMPTY)^ = {offset | CONSTRUCTOR, shape, cache_epoch(vm)}
 }
 
 in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -473,7 +473,6 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	return true
 }
 
-PRIVATE_ADD_EPOCH :: OWN_EPOCH - 1
 DEFINES_FIELD :: u8(Method_Kind.Field) << 1
 
 @(private = "file")

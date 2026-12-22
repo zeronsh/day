@@ -240,7 +240,7 @@ Json_Writer :: struct {
 @(private = "file") json_plan_check :: #force_no_inline proc "contextless" (vm: ^VM, plan: ^Json_Plan, o: ^Object) {
 	_, _, own := shape_find(vm, Shape_Id(o.shape), vm.names.toJSON)
 	plan.clean = !own && json_no_method(vm, o)
-	plan.epoch = vm.proto_epoch
+	plan.epoch = cache_epoch(vm)
 }
 
 @(private = "file") json_array_clean :: #force_inline proc "contextless" (w: ^Json_Writer, o: ^Object) -> bool {
@@ -248,7 +248,7 @@ Json_Writer :: struct {
 	c := w.cache
 	if intrinsics.expect(c.array_epoch != w.vm.proto_epoch || !c.array_clean, false) {
 		c.array_clean = json_no_method(w.vm, o)
-		c.array_epoch = w.vm.proto_epoch
+		c.array_epoch = cache_epoch(w.vm)
 	}
 	return c.array_clean
 }
@@ -286,7 +286,7 @@ Json_Writer :: struct {
 	plan.keys = keys
 	plan.entries = ([^]Json_Entry)(uintptr(plan) + size_of(Json_Plan))
 	plan.text = ([^]u8)(uintptr(plan) + uintptr(size))
-	plan.epoch = vm.proto_epoch - 1
+	plan.epoch = 0
 	n, pos := 0, 0
 	for v in keys.bf[:total] {
 		s := as_string(v)

@@ -66,7 +66,7 @@ mega_put :: proc "contextless" (table: [^]Mega_Entry, shape: u32, key: Key, wher
 @(private = "file")
 cache_get :: proc "contextless" (vm: ^VM, pc: [^]Ins, v: Value, key: Key, loc: Location) {
 	op := ins_op(pc[-1])
-	epoch := vm.proto_epoch
+	epoch := cache_epoch(vm)
 	ic := u64(pc[0])
 	is_obj := is_object(v)
 	if loc.found == .Own {
@@ -101,7 +101,7 @@ mega_fill_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, 
 	if loc.found == .Own {
 		mega_put(vm.interp.gets, as_cell(v).shape, key, i64(loc.offset), OWN_EPOCH)
 	} else {
-		mega_put(vm.interp.gets, as_cell(v).shape, key, i64(uintptr(loc.slot)), vm.proto_epoch)
+		mega_put(vm.interp.gets, as_cell(v).shape, key, i64(uintptr(loc.slot)), cache_epoch(vm))
 	}
 }
 
@@ -128,7 +128,7 @@ get_and_cache :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, v: Value, key:
 	case .Accessor:
 		op := ins_op(i)
 		if is_object(v) && (op == .GetProp || op == .GetLength || op == .GetPropGetter) {
-			pc[0] = Ins(u64(as_cell(v).shape) | u64(vm.proto_epoch) << 32)
+			pc[0] = Ins(u64(as_cell(v).shape) | u64(cache_epoch(vm)) << 32)
 			pc[1] = accessor_word(as_object(v), loc)
 			requicken(pc, .GetPropGetter)
 		}
@@ -221,18 +221,18 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 			offset := slot_offset(o, at)
 			if set_site_is_fresh(site, old) {
 				site[0] = Ins(u64(old) | u64(next_shape) << 32)
-				site[1] = Ins(u64(u32(i32(offset))) | u64(vm.proto_epoch) << 32)
+				site[1] = Ins(u64(u32(i32(offset))) | u64(cache_epoch(vm)) << 32)
 				requicken(site, .SetPropAdd)
 			} else {
 				requicken(site, .SetPropPoly)
-				if shared { mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), vm.proto_epoch) }
+				if shared { mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), cache_epoch(vm)) }
 			}
 			return true
 		case .Setter:
 			if site == nil || .Exotic in o.flags { break }
 			op := ins_op(site[-1])
 			if op == .SetProp || op == .SetPropSetter {
-				site[0] = Ins(u64(o.shape) | u64(vm.proto_epoch) << 32)
+				site[0] = Ins(u64(o.shape) | u64(cache_epoch(vm)) << 32)
 				site[1] = accessor_word(o, setter)
 				requicken(site, .SetPropSetter)
 			}
@@ -363,7 +363,7 @@ set_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key, v: Valu
 code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 	code.instance = {}
 	code.closure_header = 0
-	dead :: #force_inline proc "contextless" (vm: ^VM, id: u32) -> bool { return !shape_is_live(vm, Shape_Id(id)) }
+	dead :: #force_inline proc "contextless" (vm: ^VM, id: u32) -> bool { return !shape_is_live(vm, Shape_Id(id)) || vm.proto_epoch >= EPOCH_RENEW }
 	for at := 0; at < int(code.n_ins); {
 		pc := code.ins[at + 1:]
 		op := ins_op(pc[-1])
@@ -394,4 +394,8 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	vm.interp.result_shapes = {}
 	intrinsics.mem_zero(&vm_region(vm).verdicts, VERDICT_ENTRIES * size_of(Verdict_Entry))
 	vm.interp.array_header = 0
+	if vm.proto_epoch < EPOCH_RENEW { return }
+	vm.proto_epoch = 1
+	vm.interp.iter.epoch = 0
+	vm.builtins.json_writer.array_epoch = 0
 }
