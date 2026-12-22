@@ -14,6 +14,7 @@ Interp_State :: struct {
 	empty_shapes:   [MAX_CACHED_CAP + 1]u32,
 	function_shape: u32,
 	iter:           Iter_Guard,
+	result_shapes:  [RESULT_SHAPES]Result_Shape,
 	args:           [2]^Object,
 	enum_cache:     [ENUM_CACHE_SIZE]Enum_Cache_Entry,
 }
@@ -115,6 +116,11 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 			pc, r = ([^]Ins)(uintptr(r[-5])), ([^]Value)(uintptr(r[-6]))
 			continue
 		}
+		if is_iterate_frame(r) {
+			pc, r = ([^]Ins)(uintptr(r[-5])), ([^]Value)(uintptr(r[-6]))
+			iterate_abandon(r, pc[-1])
+			continue
+		}
 		pc = ([^]Ins)(uintptr(r[-2]))
 		r = ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3)))
 	}
@@ -122,7 +128,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 
 Frame_Link :: struct { base: [^]Value, pc: [^]Ins }
 caller_frame :: proc "contextless" (r: [^]Value) -> Frame_Link {
-	if is_entry_frame(r) || is_resumed_inline(r) { return {([^]Value)(uintptr(r[-6])), ([^]Ins)(uintptr(r[-5]))} }
+	if is_entry_frame(r) || is_resumed_inline(r) || is_iterate_frame(r) { return {([^]Value)(uintptr(r[-6])), ([^]Ins)(uintptr(r[-5]))} }
 	pc := ([^]Ins)(uintptr(r[-2]))
 	return {([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3))), pc}
 }

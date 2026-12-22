@@ -653,6 +653,7 @@ register_semantic_ops :: proc(d: Dispatch) {
 	d[Op.CreateRest] = slow(create_rest, 0)
 	d[Op.GetIter] = op_get_iter
 	d[Op.IterNext] = op_iter_next
+	d[Op.IterResult] = op_iter_result
 	d[Op.IterClose] = op_iter_close
 	d[Op.IterRest] = slow(iter_rest, 0)
 	d[Op.JIterPristine] = op_jump_iter_pristine

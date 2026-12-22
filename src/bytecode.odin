@@ -134,6 +134,7 @@ Op :: enum u8 {
 	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly,
 	GetGlobalBox, SetGlobalBox,
 	GetModBox, SetModBox,
+	IterResult,
 	Q_LAST,
 }
 

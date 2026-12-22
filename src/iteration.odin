@@ -177,7 +177,86 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 		}
 	}
 	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m) }
+	if is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m) }
 	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
+}
+
+RESULT_SHAPES :: 4
+Result_Shape :: struct { shape, value, done: u32 }
+
+ITERATE_FRAME :: 6
+@(rodata) iterate_code := [2]Ins{Ins(u64(Op.Call) | 2 << 16 | (ITERATE_FRAME - 3) << 32), Ins(Op.IterResult)}
+
+is_iterate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) == uintptr(&iterate_code[1]) }
+
+iterate_abandon :: proc "contextless" (r: [^]Value, site: Ins) {
+	if ins_x(site) != 0 { r[ins_b(site)] = EMPTY }
+}
+
+@(private = "file")
+op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	s := r[ins_b(i):]
+	fn := (^Function)(uintptr(s[1]))
+	code := fn.code
+	f := r[frame_code(r).nregs + ENTRY_SLOTS:]
+	if .Class_Ctor in fn.flags || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m) }
+	f[-6] = Value(uintptr(r))
+	f[-5] = Value(uintptr(pc))
+	f[-4] = EMPTY
+	f[-3] = s[1]
+	f[-2] = Value(uintptr(&iterate_code[1]))
+	f[-1] = Value(uintptr(code.k))
+	f[0] = s[0]
+	for j: u64 = 1; j <= u64(code.nparams); j += 1 { f[j] = UNDEFINED }
+	return #must_tail next(i, code.ins, f, d, vm, code.k, t, m)
+}
+
+op_iter_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[2]
+	if u64(v) & m == 0 {
+		shape := as_cell(v).shape
+		c := &vm.interp.result_shapes[shape % RESULT_SHAPES]
+		if c.shape == shape && (^Value)(uintptr(v) + uintptr(c.done))^ == FALSE {
+			back := ([^]Ins)(uintptr(r[1]))
+			base := ([^]Value)(uintptr(r[0]))
+			site := back[-1]
+			base[ins_a(site)] = (^Value)(uintptr(v) + uintptr(c.value))^
+			base_k := ([^]Value)(uintptr(base[-1]))
+			if ins_x(site) != 0 { return #must_tail next(i, back, base, d, vm, base_k, t, m) }
+			return #must_tail next(i, back[ins_sc(site):], base, d, vm, base_k, t, m)
+		}
+	}
+	return #must_tail op_iter_result_slow(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_iter_result_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	res := r[2]
+	back := ([^]Ins)(uintptr(r[1]))
+	base := ([^]Value)(uintptr(r[0]))
+	base_k := ([^]Value)(uintptr(base[-1]))
+	site := back[-1]
+	sync(vm, back, base)
+	result_shape_learn(vm, res)
+	v, done, ok := iter_unpack(vm, res)
+	if !ok || done {
+		iterate_abandon(base, site)
+		if !ok { return #must_tail op_unwind(i, back, base, d, vm, base_k, t, m) }
+		base[ins_a(site)] = UNDEFINED
+		return #must_tail next(i, back, base, d, vm, base_k, t, m)
+	}
+	base[ins_a(site)] = v
+	return #must_tail next(i, ins_x(site) != 0 ? back : back[ins_sc(site):], base, d, vm, base_k, t, m)
+}
+
+@(private = "file")
+result_shape_learn :: proc "contextless" (vm: ^VM, res: Value) {
+	if !is_kind(res, .Object) { return }
+	o := as_object(res)
+	done, done_attrs, has_done := shape_find(vm, Shape_Id(o.shape), vm.names.done)
+	value, value_attrs, has_value := shape_find(vm, Shape_Id(o.shape), vm.names.value)
+	if !has_done || !has_value || .Accessor in (done_attrs | value_attrs) || max(done, value) >= int(o.aux) { return }
+	vm.interp.result_shapes[o.shape % RESULT_SHAPES] = {o.shape, u32(slot_offset(o, value)), u32(slot_offset(o, done))}
 }
 
 iter_next_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {

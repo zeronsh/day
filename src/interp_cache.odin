@@ -347,5 +347,6 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	intrinsics.mem_zero(vm.interp.sets, MEGA_ENTRIES * size_of(Mega_Entry))
 	vm.interp.empty_shapes = {}
 	vm.interp.enum_cache = {}
+	vm.interp.result_shapes = {}
 	vm.interp.function_shape = 0
 }
