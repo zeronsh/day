@@ -152,7 +152,7 @@ def body(text):
 def work(index, args, files, until):
     rng = random.Random(args.seed * 1000 + index)
     engine = Engine([args.engine, *args.option], args.timeout / 1000)
-    seen, corpus, counts, crashes = 0, [], {}, {}
+    seen, corpus, clean, counts = 0, [], [], {}
     shared_dir = os.path.join(args.out, "corpus")
     imported = set()
     runs = 0
@@ -173,11 +173,16 @@ def work(index, args, files, until):
             with open(os.path.join(args.out, "crashes", f"{outcome}-{digest}.txt"), "wb") as file:
                 file.write(why)
             return
+        if outcome == "timeout" and counts[outcome] <= 40:
+            with open(os.path.join(args.out, "timeouts", f"{index}-{counts[outcome]}.js"), "wb") as file:
+                file.write(text.encode("utf8", "surrogatepass"))
         if edges & ~seen:
             seen |= edges
             if text.startswith(template.split("SEED")[0]) and template:
                 return
             corpus.append(text)
+            if outcome == "ok":
+                clean.append(text)
             if keep:
                 digest = hashlib.sha1(text.encode("utf8", "surrogatepass")).hexdigest()[:16]
                 imported.add(digest)
@@ -214,7 +219,8 @@ def work(index, args, files, until):
             for _ in range(8):
                 attempt(template.replace("SEED", str(rng.getrandbits(31))), False)
             continue
-        text = rng.choice(corpus[-400:]) if rng.random() < 0.4 else rng.choice(corpus)
+        pool = clean if clean and rng.random() < 0.85 else corpus
+        text = rng.choice(pool[-400:]) if rng.random() < 0.3 else rng.choice(pool)
         for _ in range(8):
             attempt(mutate(rng, text, rng.choice(corpus)), True)
     report()
@@ -236,7 +242,7 @@ def main():
     parser.add_argument("--report", type=int, default=30)
     parser.add_argument("--option", action="append", default=[], help="passed on to the engine")
     args = parser.parse_args()
-    for name in ("corpus", "crashes"):
+    for name in ("corpus", "crashes", "timeouts"):
         os.makedirs(os.path.join(args.out, name), exist_ok=True)
     files = []
     for root in args.corpus:

@@ -10,13 +10,13 @@ void function () {
   };
   const pick = (list) => list[random(list.length)];
   const functions = [], seen = new Set([gc, globalThis.fuzzilli, console, globalThis.print, Atomics.wait]);
-  const walk = (o, depth) => {
+  const walk = (o, depth, holder) => {
     if ((typeof o !== "object" && typeof o !== "function") || o === null || seen.has(o) || depth > 5) return;
     seen.add(o);
-    if (typeof o === "function") functions.push(o);
+    if (typeof o === "function") functions.push([o, holder]);
     for (const k of own(o)) {
       const d = describe(o, k);
-      for (const v of [d.value, d.get, d.set]) walk(v, depth + 1);
+      for (const v of [d.value, d.get, d.set]) walk(v, depth + 1, o);
     }
     walk(protoOf(o), depth + 1);
   };
@@ -40,7 +40,19 @@ void function () {
     for (let i = random(3); i >= 0; i--) attempt(pick(actions));
     depth--;
   };
-  const target = () => pick(pool);
+  let current = [], focus = [];
+  const target = () => (current.length && random(5) < 3 ? pick(current) : pick(pool));
+  const wreck = () => {
+    const o = target();
+    const buffer = ArrayBuffer.isView(o) ? o.buffer : o;
+    if (Array.isArray(o)) o.length = random(3);
+    else if (o instanceof Map || o instanceof Set) o.clear();
+    else if (buffer instanceof ArrayBuffer) random(3) && buffer.resizable ? buffer.resize(random(3) * 8) : buffer.transfer();
+    else for (const k of own(o)) delete o[k];
+    collect(true);
+    const junk = [];
+    for (let i = 0; i < 100; i++) junk.push([i, i, i, i], { i }, new Array(20).fill(0x41414141));
+  };
   const actions = [
     () => collect(true), () => collect(false),
     () => { target().length = random(4); }, () => { target().length = random(3000); },
@@ -61,6 +73,7 @@ void function () {
     () => { const junk = []; for (let i = 0; i < 400; i++) junk.push({ i }, [i], "s" + i, i + 0.5); return junk.length; },
     () => step(), () => step(),
   ];
+  for (let i = 0; i < 20; i++) actions.push(wreck);
   const makers = [
     () => [], () => [1, 2, 3, 4, 5], () => [1.5, , 2.5, , 3], () => [{}, [], "a", 1n, null, undefined, Symbol()], () => new Array(random(60)), () => Array.from({ length: random(300) }, (_, i) => i ^ 5),
     () => ({ a: 1, b: { c: 2 } }), () => ({ length: random(20), 0: 1, 1: {}, 5: "x" }), () => ({ __proto__: null, a: [] }),
@@ -69,7 +82,7 @@ void function () {
     () => new ArrayBuffer(random(64)), () => new ArrayBuffer(random(32), { maxByteLength: 64 }), () => new Uint8Array(new ArrayBuffer(24, { maxByteLength: 64 })), () => new Float64Array(new ArrayBuffer(24, { maxByteLength: 64 }), 8), () => new DataView(new ArrayBuffer(24, { maxByteLength: 64 }), random(9)),
     () => new SharedArrayBuffer(8, { maxByteLength: 32 }), () => new Date(random(2 ** 31)), () => new Error("e", { cause: value() }),
     () => /a(b)?|(?<n>c)/g, () => /(?:)/y, () => /[^x]*?b/dgu, () => new RegExp(pick(strings), pick(["g", "", "y", "v"])),
-    () => (function* () { try { while (true) { disturb(); yield value(); } } finally { disturb(); } })(),
+    () => (function* () { try { for (let i = random(40); i > 0; i--) { disturb(); yield value(); } } finally { disturb(); } })(),
     () => (async function* () { yield value(); disturb(); yield value(); })(),
     () => new Promise((resolve, reject) => { disturb(); (random(3) ? resolve : reject)(value()); }),
     () => function (...rest) { disturb(); return random(2) ? value() : rest[0]; }, () => (a, b) => { disturb(); return random(3) ? (a > b) - (a < b) : value(); }, () => class { constructor() { disturb(); this.a = value(); } static get [Symbol.species]() { disturb(); return pick([this, Array, undefined, function () { return target(); }]); } },
@@ -88,7 +101,8 @@ void function () {
     return { get a() { disturb(); return value(); }, get length() { disturb(); return random(30); }, get 0() { disturb(); return value(); }, get done() { disturb(); return random(4) === 0; }, get value() { disturb(); return value(); } };
   };
   function value() {
-    const kind = random(12);
+    const kind = random(14);
+    if (kind > 11) return evil();
     if (kind < 2) return pick(numbers);
     if (kind < 3) return pick(strings);
     if (kind < 5) return evil();
@@ -101,23 +115,52 @@ void function () {
     else pool[random(40)] = v;
     return v;
   }
-  function step() {
-    const f = pick(functions), args = [];
-    for (let i = random(5); i > 0; i--) args.push(value());
-    let self = value();
-    if (random(3) && f.name) {
-      for (let i = 0; i < 12; i++) {
-        const candidate = target();
-        if (candidate !== null && candidate !== undefined && attempt(() => candidate[f.name] === f)) {
-          self = candidate;
-          break;
-        }
-      }
+  const inherits = (o, holder) => {
+    for (let i = 0; i < 8 && ((typeof o === "object" && o !== null) || typeof o === "function"); i++) {
+      if (o === holder) return true;
+      o = protoOf(o);
     }
-    return keep(attempt(() => (random(6) ? apply(f, self, args) : construct(f, args))));
+    return false;
+  };
+  const sources = new Map();
+  const receiver = (holder) => {
+    if (typeof holder === "function" || !sources.has(holder)) return holder;
+    for (let i = 0; i < 6; i++) {
+      const candidate = target();
+      if (attempt(() => inherits(candidate, holder)) === true) return candidate;
+    }
+    return keep(pick(sources.get(holder))());
+  };
+  function step() {
+    const [f, holder] = random(4) ? pick(focus) : pick(functions), args = [];
+    for (let i = random(5); i > 0; i--) args.push(random(4) ? value() : pick(callables)());
+    const self = random(5) ? receiver(holder) : value();
+    const outer = current;
+    current = [self, self, ...args];
+    const result = attempt(() => (random(6) ? apply(f, self, args) : construct(f, args)));
+    current = outer;
+    return keep(result);
   }
+  const callables = makers.filter((make) => typeof attempt(make) === "function");
+  callables.push(() => [value(), value(), value()], () => target());
+  makers.push(() => Object(pick(["str", "\u0100", 1.5, true, 7n, Symbol("w")])), () => new Map([[1, 2]]).entries(), () => new Set([1, {}]).values(), () => [1, 2, 3].values(), () => "abc"[Symbol.iterator](), () => "aXbX".matchAll(/x/gi),
+    () => [1, 2, 3, 4].values().map((x) => { disturb(); return x; }), () => Iterator.from({ next() { disturb(); return { done: random(5) === 0, value: value() }; } }), () => new AsyncDisposableStack(), () => new AggregateError([1]), () => (async () => { await 0; disturb(); })());
+  pool.push({}, [1]);
+  focus = functions;
+  for (let round = 0; round < 4; round++) for (const make of makers) {
+    budget = 0;
+    for (let o = attempt(() => Object(make())), i = 0; typeof o === "object" && o !== null && i < 6; o = protoOf(o), i++) {
+      if (!sources.has(o)) sources.set(o, []);
+      if (!sources.get(o).includes(make)) sources.get(o).push(make);
+    }
+  }
+  sources.delete(Object.prototype);
+  pool.length = 0;
   globalThis.reenter = (start, steps = 60) => {
     seed = start;
+    budget = 400;
+    current = [];
+    focus = [pick(functions), pick(functions), pick(functions)];
     for (let i = 0; i < 12; i++) keep(pick(makers.slice(0, 27))());
     for (let i = 0; i < steps; i++) attempt(() => {
       const r = step();
