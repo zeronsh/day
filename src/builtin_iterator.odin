@@ -364,7 +364,7 @@ chunks_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value,
 			break
 		}
 		if chunk == nil { chunk = new_array(vm, 0, u32(min(it.index, 16))) }
-		array_push(vm, chunk, v)
+		array_append(vm, chunk, v) or_return
 	}
 	return from_cell(chunk), false, true
 }
@@ -385,7 +385,7 @@ windows_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value
 			intrinsics.mem_copy(window.bf, window.bf[1:], int(n - 1) * size_of(Value))
 			array_store(vm, window, int(n - 1), v)
 		} else {
-			array_push(vm, window, v)
+			array_append(vm, window, v) or_return
 			n += 1
 		}
 		if n == it.index { return from_cell(new_array_from(vm, window.bf[:n])), false, true }
@@ -411,7 +411,7 @@ zip_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, do
 	for i in 0 ..< n {
 		iter := iters.bf[2 * i]
 		if iter == EMPTY {
-			array_push(vm, results, as_object(it.b).bf[i])
+			array_append(vm, results, as_object(it.b).bf[i]) or_return
 			continue
 		}
 		v, done, ok = iter_step(vm, iter, iters.bf[2 * i + 1])
@@ -421,7 +421,7 @@ zip_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, do
 			return
 		}
 		if !done {
-			array_push(vm, results, v)
+			array_append(vm, results, v) or_return
 			continue
 		}
 		iters.bf[2 * i] = EMPTY
@@ -436,7 +436,7 @@ zip_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, do
 			open := false
 			for j in 0 ..< n { if iters.bf[2 * j] != EMPTY { open = true; break } }
 			if !open { return UNDEFINED, true, true }
-			array_push(vm, results, as_object(it.b).bf[i])
+			array_append(vm, results, as_object(it.b).bf[i]) or_return
 		}
 	}
 	if it.c == UNDEFINED { return from_cell(results), false, true }
@@ -829,7 +829,7 @@ zip_collect_padding :: proc "contextless" (vm: ^VM, option: Value, list, iters: 
 			if v, done, stepped = iter_step(vm, pad.iter, pad.next); !stepped { return close_all(vm, iters, true) }
 			if done { using_iterator = false }
 		}
-		array_push(vm, list, v)
+		array_append(vm, list, v) or_return
 	}
 	if using_iterator && !iterator_close(vm, pad.iter) { return close_all(vm, iters, true) }
 	return true
@@ -856,7 +856,7 @@ zip_collect_key :: proc "contextless" (vm: ^VM, iterables, name: Value, keys, it
 	v := get(vm, iterables, key) or_return
 	if v == UNDEFINED { return true }
 	r := iterator_flattenable(vm, v, false) or_return
-	array_push(vm, keys, name)
+	array_append(vm, keys, name) or_return
 	record_push(vm, iters, r)
 	return true
 }
@@ -878,7 +878,7 @@ iterator_zip_keyed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 				if found { v, found = get(vm, option, key) }
 				if !found { close_all(vm, iters, true); return EXC, false }
 			}
-			array_push(vm, list, v)
+			array_append(vm, list, v) or_return
 		}
 		padding = from_cell(list)
 	}

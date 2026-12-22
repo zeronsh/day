@@ -85,7 +85,7 @@ construct_buffer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 		b := buffer_new(vm, proto, len, max_len) or_return
 		return from_cell(b), true
 	}
-	if max(len, max_len) > MAX_BUFFER_BYTES { return throw_range(vm, "Array buffer allocation failed") }
+	if max(len, max_len) > MAX_BUFFER_BYTES || !heap_admits(vm, len) { return throw_range(vm, "Array buffer allocation failed") }
 	block := shared_block_new(len, max(len, max_len))
 	if block == nil { return throw_range(vm, "Array buffer allocation failed") }
 	return from_cell(shared_buffer_from_block(vm, block, max_len >= 0, proto)), true
@@ -120,7 +120,7 @@ array_buffer_resize :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 	n := to_index(vm, arg(args, argc, 0)) or_return
 	require_attached(vm, b) or_return
 	if int(n) > b.max_len { return throw_range(vm, "ArrayBuffer.prototype.resize: Invalid length parameter") }
-	buffer_resize(vm, b, int(n))
+	buffer_resize(vm, b, int(n)) or_return
 	return UNDEFINED, true
 }
 
@@ -132,6 +132,7 @@ shared_buffer_grow :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 	for {
 		current := intrinsics.atomic_load(&b.shared.len)
 		if want > b.max_len || want < current { return throw_range(vm, "SharedArrayBuffer.prototype.grow: Invalid length parameter") }
+		if !heap_admits(vm, want - b.cap) { return throw_range(vm, "Array buffer allocation failed") }
 		if _, swapped := intrinsics.atomic_compare_exchange_strong(&b.shared.len, current, want); swapped { break }
 	}
 	buffer_sync(vm, b)

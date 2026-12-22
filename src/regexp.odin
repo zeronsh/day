@@ -17,12 +17,14 @@ Regexp :: struct {
 Re_Context :: struct {
 	stack:     []u64,
 	committed: int,
+	most:      int,
+	vm:        ^VM,
 }
 
 Re_Result :: enum u8 { No_Match, Match, Too_Complex }
 
-re_compile :: proc(pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, err: string) {
-	arena: Arena
+re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, err: string) {
+	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
 	heap := context.allocator
 	context.allocator = arena_allocator(&arena)
@@ -83,7 +85,7 @@ re_grow_stack :: #force_no_inline proc "contextless" (ctx: ^Re_Context) -> rawpt
 		ctx.stack = ([^]u64)(memory)[:RE_STACK_RESERVE / 8]
 	}
 	size := max(ctx.committed * 2, RE_STACK_INITIAL)
-	if size > RE_STACK_RESERVE { return nil }
+	if size > ctx.most { return nil }
 	ctx.committed = size
 	return stack_limit(ctx)
 }
@@ -96,16 +98,19 @@ re_context_destroy :: proc(ctx: ^Re_Context) {
 @(private="file")
 build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, wide, captures: bool) -> ^Re_Program {
 	context = runtime.default_context()
-	arena: Arena
+	arena := Arena{vm = ctx.vm}
 	context.temp_allocator = arena_allocator(&arena)
 	defer arena_destroy(&arena)
 	ast: Re_Ast
 	{
 		context.allocator = context.temp_allocator
-		ast, _ = re_parse(re.pattern, re.flags)
+		message: string
+		ast, message = re_parse(re.pattern, re.flags)
+		if message != "" { return nil }
 	}
 	context.allocator = re.allocator
 	program := re_build(&ast, .Unicode in re.flags || .Unicode_Sets in re.flags, wide, captures)
+	if program == nil { return nil }
 	re.programs[int(wide)][int(captures)] = program
 	re.bytes += program.bytes
 	return program
@@ -115,7 +120,10 @@ re_exec :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, input: Str_View, s
 	wide := input.l1 == nil
 	with_captures := re.has_backrefs || (re.n_groups > 1 && len(captures) > 2)
 	program := re.programs[int(wide)][int(with_captures)]
-	if program == nil { program = build(ctx, re, wide, with_captures) }
+	if program == nil {
+		program = build(ctx, re, wide, with_captures)
+		if program == nil { return .Too_Complex }
+	}
 	if wide { return run(ctx, program, input.u16s, input.len, start, sticky, .Unicode in re.flags || .Unicode_Sets in re.flags, captures) }
 	return run(ctx, program, input.l1, input.len, start, sticky, false, captures)
 }

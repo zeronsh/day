@@ -46,7 +46,7 @@ slow :: proc($F: Slow_Op, $WORDS: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-		if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+		if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m, 0)
 	}
 }
@@ -100,6 +100,21 @@ op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 
 is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) - uintptr(&exit_code) < size_of(exit_code) }
 
+@(private = "file")
+stack_scrub :: #force_no_inline proc "contextless" (vm: ^VM, from: [^]Value) {
+	CHUNK :: 4096
+	vm.heap.scrub = false
+	at, end := from, raw_data(vm.stack)[len(vm.stack):]
+	for uintptr(at) < uintptr(end) {
+		words := at[:min(CHUNK, (int(uintptr(end)) - int(uintptr(at))) / size_of(Value))]
+		used := Value(0)
+		for w in words { used |= w }
+		if used == Value(0) { return }
+		intrinsics.mem_zero(raw_data(words), len(words) * size_of(Value))
+		at = at[len(words):]
+	}
+}
+
 unwind :: proc "contextless" (vm: ^VM) -> bool {
 	r, pc := vm.base, vm.pc
 	for {
@@ -108,6 +123,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 		for h in code.handlers {
 			if at >= h.start && at < h.end {
 				vm.pc, vm.base = code.ins[h.target:], r
+				if vm.heap.scrub { stack_scrub(vm, r[code.nregs:]) }
 				return true
 			}
 		}
@@ -138,7 +154,7 @@ caller_frame :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value) -> Frame
 
 frame_open :: #force_inline proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (f: [^]Value, ok: bool) {
 	f = vm.top[ENTRY_SLOTS:]
-	if uintptr(f) > uintptr(vm.stack_limit) || native_stack_low(vm) {
+	if stack_low(vm, f) || native_stack_low(vm) {
 		throw_stack_overflow(vm)
 		return nil, false
 	}
@@ -169,7 +185,22 @@ frame_run :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins,
 
 native_stack_low :: #force_inline proc "contextless" (vm: ^VM) -> bool {
 	probe: u8 = ---
-	return uintptr(&probe) < vm.native_limit
+	return intrinsics.expect(uintptr(&probe) < vm.native_limit, false) && native_stack_spent(vm)
+}
+
+@(private = "file")
+native_stack_spent :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
+	probe: u8 = ---
+	return !vm.heap.exhausted || heap_over(vm) || uintptr(&probe) < vm.native_limit
+}
+
+@(private = "file")
+stack_spent :: #force_no_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
+	return !vm.heap.exhausted || heap_over(vm) || uintptr(top) > uintptr(vm.stack_limit)
+}
+
+stack_low :: #force_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
+	return intrinsics.expect(uintptr(top) > uintptr(vm.stack_limit), false) && stack_spent(vm, top)
 }
 
 native_stack_floor :: proc "contextless" () -> uintptr {
@@ -184,7 +215,7 @@ stack_limits_reset :: proc "contextless" (vm: ^VM) {
 
 throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value, bool) {
 	if !vm.heap.exhausted { return throw_range(vm, "Maximum call stack size exceeded") }
-	vm.heap.exhausted = false
+	vm.heap.exhausted, vm.heap.refused, vm.heap.scrub = false, false, true
 	stack_limits_reset(vm)
 	return throw_range(vm, "Heap limit exceeded")
 }

@@ -109,6 +109,10 @@ Heap :: struct {
 	limit:      int,
 	limit_at:   int,
 	exhausted:  bool,
+	refused:    bool,
+	scrub:      bool,
+	str_max:    int,
+	big_bits:   int,
 	verifying:  ^Cell,
 	verifying_size: int,
 	full:       bool,
@@ -327,14 +331,59 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	gc_collect(vm, full)
 	if !full { return }
 	total = h.live + h.external + pending
-	if total < h.limit_at - h.limit_at >> 5 {
-		h.limit_at = h.limit
-	} else {
-		h.limit_at = total + total >> 4 + NURSERY_MIN
-		h.exhausted = true
-		vm.stack_limit = nil
-		vm.native_limit = max(uintptr)
-	}
+	if total < h.limit_at - h.limit_at >> 5 { h.limit_at = h.limit } else { heap_exhaust(vm) }
+}
+
+HEAP_STEP :: 64 << 10
+
+@(private = "file")
+heap_exhaust :: proc "contextless" (vm: ^VM) {
+	h := &vm.heap
+	total := h.live + h.external
+	h.limit_at = total + max((h.limit + h.limit >> 3 - total) >> 1, HEAP_STEP)
+	h.young_limit = min(h.young_limit, h.limit_at - total)
+	h.exhausted = true
+	vm.stack_limit = nil
+	vm.native_limit = max(uintptr)
+}
+
+heap_over :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
+	h := &vm.heap
+	if h.refused { return true }
+	if h.young > 0 { gc_collect(vm, true) }
+	if h.live + h.external >= h.limit - h.limit >> 5 { return true }
+	h.limit_at = h.limit
+	h.exhausted = false
+	stack_limits_reset(vm)
+	return false
+}
+
+heap_spent :: #force_inline proc "contextless" (vm: ^VM) -> bool { return intrinsics.expect(vm.heap.exhausted, false) && heap_over(vm) }
+
+heap_ok :: #force_inline proc "contextless" (vm: ^VM) -> bool { return intrinsics.expect(!vm.heap.exhausted, true) || heap_recheck(vm) }
+
+@(private = "file")
+heap_recheck :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
+	if !heap_over(vm) { return true }
+	throw_stack_overflow(vm)
+	return false
+}
+
+heap_refuse :: #force_no_inline proc "contextless" (vm: ^VM) {
+	heap_exhaust(vm)
+	vm.heap.refused = true
+}
+
+heap_claim :: proc "contextless" (vm: ^VM, bytes: int) -> bool {
+	if heap_admits(vm, bytes) { return true }
+	heap_refuse(vm)
+	return false
+}
+
+heap_require :: proc "contextless" (vm: ^VM, bytes: int) -> bool {
+	if bytes < HEAP_STEP || heap_claim(vm, bytes) { return true }
+	throw_stack_overflow(vm)
+	return false
 }
 
 HEAP_LIMIT_DEFAULT :: 4 << 30
@@ -344,6 +393,10 @@ heap_set_limit :: proc "contextless" (vm: ^VM, bytes: int) {
 	h := &vm.heap
 	h.limit = clamp(bytes, HEAP_LIMIT_MIN, int(h.max_blocks) << BLOCK_SHIFT / 4 * 3)
 	h.limit_at = h.limit
+	h.str_max = min(STR_MAX_LEN, h.limit / 4)
+	h.big_bits = min(BIG_MAX_BITS, h.limit)
+	vm.regexp.vm = vm
+	vm.regexp.most = min(RE_STACK_RESERVE, h.limit / 4)
 	h.young_limit = min(h.young_limit, h.limit)
 }
 
@@ -658,7 +711,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	}
 	h.young = 0
 	nursery := h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
-	h.young_limit = max(min(nursery, h.major_at - total, h.limit_at - total), NURSERY_MIN)
+	h.young_limit = max(min(max(min(nursery, h.major_at - total), NURSERY_MIN), h.limit_at - total), HEAP_STEP)
 }
 
 when GC_STRESS > 0 {

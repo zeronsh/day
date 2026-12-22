@@ -47,6 +47,7 @@ jobs_grow :: #force_no_inline proc "contextless" (q: ^Job_Queue, vm: ^VM) {
 	ring := make([]Job, max(JOB_RING_MIN, cap * 2))
 	for i in 0 ..< n { ring[i] = q.ring[(q.head + i) & q.mask] }
 	if q.ring != nil { delete(q.ring[:cap]) }
+	gc_external(vm, (len(ring) - max(cap, 0)) * size_of(Job))
 	q.ring = raw_data(ring)
 	q.mask = len(ring) - 1
 	q.old = max(q.old - q.head, 0)
@@ -91,6 +92,7 @@ run_jobs :: proc "contextless" (vm: ^VM) -> bool {
 	if q.mask >= JOB_RING_KEEP {
 		context = vm.ctx
 		delete(q.ring[:q.mask + 1])
+		gc_external(vm, -(q.mask + 1) * size_of(Job))
 		q.ring = nil
 		q.mask = -1
 	}

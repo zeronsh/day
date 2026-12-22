@@ -63,16 +63,17 @@ Json_Writer :: struct {
 
 @(private = "file") json_grow :: #force_no_inline proc "contextless" (w: ^Json_Writer, extra: int) {
 	need := w.n + extra + JSON_MARGIN
-	if need > STR_MAX_LEN + JSON_MARGIN * 2 {
+	most := w.vm.heap.str_max + JSON_MARGIN * 2
+	size := w.wide ? 2 : 1
+	cap := max(need, min(w.cap * 2, most), 1024)
+	if need > most || cap > JSON_KEEP_BYTES && !heap_claim(w.vm, cap * size) {
 		w.too_long = true
 		w.n = 1
 		if w.level != nil { w.level.n = 0 }
 		if extra + JSON_MARGIN < w.cap { return }
-		need = extra + JSON_MARGIN + 1
+		cap = extra + JSON_MARGIN + 1
 	}
-	if need <= w.cap { return }
-	cap := max(need, w.cap * 2, 1024)
-	size := w.wide ? 2 : 1
+	if cap <= w.cap { return }
 	w.buf = ([^]u8)(runtime.heap_resize(w.buf, cap * size))
 	w.cap = cap
 }
@@ -389,7 +390,7 @@ Json_Writer :: struct {
 		dense := o.kind == .Array && .Slow_Elements not_in o.flags
 		l.kind = dense && w.replacer == UNDEFINED ? .Dense : .Listed_Array
 		l.n = dense ? i64(elem_hdr(o).len) : length_of(vm, o) or_return
-		if l.n > STR_MAX_LEN / 2 { w.too_long, l.n = true, 0 }
+		if l.n > i64(vm.heap.str_max / 2) { w.too_long, l.n = true, 0 }
 	case w.list != nil:
 		l.kind = .Listed_Object
 		l.keys = w.list
@@ -677,7 +678,7 @@ Json_Writer :: struct {
 		p := get_own(vm, seen, key) or_return
 		if p.found { continue }
 		put(vm, seen, key, TRUE)
-		array_push(vm, list, from_cell(s))
+		array_append(vm, list, from_cell(s)) or_return
 	}
 	return list, true
 }
@@ -730,7 +731,8 @@ json_stringify :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	for w.level != nil && !w.too_long {
 		if w.wide { json_loop(w, u16) or_return } else { json_loop(w, u8) or_return }
 	}
-	if w.too_long || w.n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
+	if w.too_long { _, _ = str_too_long(vm); return EXC, false }
+	str_fits(vm, w.n, w.wide) or_return
 	if w.wide { return from_cell(str_from_utf16(vm, ([^]u16)(w.buf)[:w.n])), true }
 	return from_cell(str_from_latin1(vm, w.buf[:w.n])), true
 }

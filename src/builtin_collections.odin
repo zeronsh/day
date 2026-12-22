@@ -199,7 +199,7 @@ map_group_by :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 		}
 		key = normalize_key(key)
 		if e, _ := collection_find(vm, m, Map_Entry, key); e != nil {
-			array_push(vm, as_object(e.value), v)
+			array_append(vm, as_object(e.value), v) or_return
 		} else {
 			first := [1]Value{v}
 			map_put(vm, m, key, from_cell(new_array_from(vm, first[:]))) or_return
@@ -231,28 +231,28 @@ add_item :: proc "contextless" (vm: ^VM, m: ^Collection, adder, item: Value, fas
 	when K == .Map || K == .Weak_Map {
 		k, v := entry_parts(vm, item) or_return
 		when K == .Weak_Map { usable := can_be_held_weakly(k) } else { usable := true }
-		if fast && usable { return map_put(vm, m, k, v) }
+		if fast && usable { return map_put(vm, m, k, v) && heap_ok(vm) }
 		call(vm, adder, from_cell(m), k, v) or_return
 	} else {
 		when K == .Weak_Set { usable := can_be_held_weakly(item) } else { usable := true }
-		if fast && usable { return set_put(vm, m, item) }
+		if fast && usable { return set_put(vm, m, item) && heap_ok(vm) }
 		call(vm, adder, from_cell(m), item) or_return
 	}
 	return true
 }
 
 @(private="file")
-adopt_entries :: proc "contextless" (vm: ^VM, m: ^Collection, it: ^Iter, $E: typeid, $S: Iterator_Kind) -> bool {
-	if !is_collection_iterator(vm, it.iter, it.next) { return false }
+adopt_entries :: proc "contextless" (vm: ^VM, m: ^Collection, it: ^Iter, $E: typeid, $S: Iterator_Kind) -> (adopted, ok: bool) {
+	if !is_collection_iterator(vm, it.iter, it.next) { return false, true }
 	source := (^Builtin_Iterator)(as_object(it.iter))
-	if source.sub != S || source.a == UNDEFINED { return false }
+	if source.sub != S || source.a == UNDEFINED { return false, true }
 	from := (^Collection)(as_object(source.a))
 	c := Cursor{table_from_value(source.b), int(source.index)}
-	if c.table != from.table || c.index != int(from.table.first) { return false }
-	collection_copy(vm, m, from, E)
+	if c.table != from.table || c.index != int(from.table.first) { return false, true }
+	collection_copy(vm, m, from, E) or_return
 	cursor_close(&c, from, E)
 	source.a = UNDEFINED
-	return true
+	return true, true
 }
 
 @(private="file")
@@ -267,8 +267,8 @@ constructor :: proc($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Native_Fn {
 		require_callable(vm, adder) or_return
 		fast := is_native(adder, ADDER)
 		it := iter_open(vm, iterable) or_return
-		when K == .Map { if fast && adopt_entries(vm, m, &it, Map_Entry, .Map_Entries) { return from_cell(m), true } }
-		when K == .Set { if fast && adopt_entries(vm, m, &it, Set_Entry, .Set_Values) { return from_cell(m), true } }
+		when K == .Map { if fast && (adopt_entries(vm, m, &it, Map_Entry, .Map_Entries) or_return) { return from_cell(m), true } }
+		when K == .Set { if fast && (adopt_entries(vm, m, &it, Set_Entry, .Set_Values) or_return) { return from_cell(m), true } }
 		for {
 			item, done := iter_next(vm, &it) or_return
 			if done { return from_cell(m), true }
@@ -323,7 +323,7 @@ set_operands :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 set_proto_union :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	s, r := set_operands(vm, this, args, argc) or_return
 	it := record_keys(vm, &r) or_return
-	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set])
+	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 	for {
 		v, done := iter_step(vm, it.iter, it.next) or_return
 		if done { return from_cell(out), true }
@@ -356,7 +356,7 @@ set_proto_intersection :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 set_proto_difference :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	s, r := set_operands(vm, this, args, argc) or_return
 	if f64(s.size) <= r.size {
-		out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set])
+		out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 		c := cursor_open(out)
 		for {
 			e := cursor_next(&c, out, Set_Entry)
@@ -367,7 +367,7 @@ set_proto_difference :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 		}
 	}
 	it := record_keys(vm, &r) or_return
-	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set])
+	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 	for {
 		v, done := iter_step(vm, it.iter, it.next) or_return
 		if done { return from_cell(out), true }
@@ -378,7 +378,7 @@ set_proto_difference :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 set_proto_symmetric_difference :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	s, r := set_operands(vm, this, args, argc) or_return
 	it := record_keys(vm, &r) or_return
-	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set])
+	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 	for {
 		v, done := iter_step(vm, it.iter, it.next) or_return
 		if done { return from_cell(out), true }

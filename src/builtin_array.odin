@@ -72,7 +72,10 @@ element_get :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) ->
 	return element_get_slow(vm, o, i)
 }
 
-element_get_slow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (Value, bool) { return get_index(vm, from_cell(o), i) }
+element_get_slow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (v: Value, ok: bool) {
+	heap_ok(vm) or_return
+	return get_index(vm, from_cell(o), i)
+}
 
 element_if_present :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (Value, bool) {
 	if is_dense(o) && i < i64(elem_hdr(o).len) {
@@ -84,6 +87,7 @@ element_if_present :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: 
 }
 
 element_if_present_slow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (v: Value, ok: bool) {
+	heap_ok(vm) or_return
 	key := index_key(vm, i)
 	has := has_prop(vm, o, key) or_return
 	if !has { return EMPTY, true }
@@ -126,6 +130,12 @@ array_with_length :: proc "contextless" (vm: ^VM, n: i64) -> (a: ^Object, ok: bo
 	a = new_array(vm, 0)
 	set_length(vm, a, n) or_return
 	return a, true
+}
+
+grow_dense :: proc "contextless" (vm: ^VM, a: ^Object, len: i64) -> bool {
+	if .Fixed_Length in obj_shape(vm, a).sflags { return set_length(vm, a, len) }
+	if elems_reserve(vm, a, int(len), true) { elem_hdr(a).len = u32(len) } else { heap_refuse(vm) }
+	return heap_ok(vm)
 }
 
 species_is_pristine :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
@@ -248,7 +258,10 @@ find_flat_string :: proc "contextless" (vm: ^VM, vals: []Value, s: ^String) -> i
 		if str_flags(e) & FLAT == STR_LATIN1 {
 			if load_pair_past_end(str_bytes(e))[0] & mask != head { continue }
 			if n <= 8 || bytes_equal(str_bytes(e), str_bytes(s), n) { return i }
-		} else if str_eq(vm, e, s) { return i }
+		} else {
+			if str_eq(vm, e, s) { return i }
+			if heap_spent(vm) { break }
+		}
 	}
 	return -1
 }
@@ -259,7 +272,10 @@ find_value :: proc "contextless" (vm: ^VM, vals: []Value, needle: Value) -> int 
 		s := as_string(needle)
 		if s.len > 0 && str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 { return find_flat_string(vm, vals, s) }
 		for v, i in vals {
-			if v == needle || (is_string(v) && as_string(v).len == s.len && str_eq(vm, as_string(v), s)) { return i }
+			if v == needle { return i }
+			if !is_string(v) || as_string(v).len != s.len { continue }
+			if str_eq(vm, as_string(v), s) { return i }
+			if heap_spent(vm) { break }
 		}
 		return -1
 	}
@@ -290,6 +306,7 @@ array_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
 		if strict_eq(vm, v, needle) { return from_i64(i), true }
+		if heap_spent(vm) { break }
 	}
 	return from_int(-1), true
 }
@@ -309,6 +326,7 @@ array_includes :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	for i := from; i < len; i += 1 {
 		v := element_get(vm, o, i) or_return
 		if same_value_zero(vm, v, needle) { return TRUE, true }
+		if heap_spent(vm) { break }
 		if v == UNDEFINED { i = skip_holes(vm, &w, o, i, len) }
 	}
 	return FALSE, true
@@ -332,6 +350,7 @@ array_last_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { i = skip_holes_down(vm, &w, o, i); continue }
 		if strict_eq(vm, v, needle) { return from_i64(i), true }
+		if heap_spent(vm) { break }
 	}
 	return from_int(-1), true
 }
@@ -555,7 +574,7 @@ array_unshift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	n := i64(argc)
 	if is_growable_array(vm, o) && len + n < MAX_EAGER_LENGTH {
 		if n == 0 { return from_i64(len), true }
-		set_length(vm, o, len + n) or_return
+		grow_dense(vm, o, len + n) or_return
 		intrinsics.mem_copy(&o.bf[n], &o.bf[0], int(len) * size_of(Value))
 		copy_values(vm, o, o.bf, args, argc)
 		return from_i64(len + n), true
@@ -575,7 +594,7 @@ array_slice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	end := relative_index(vm, arg(args, argc, 1), len, len) or_return
 	count := max(end - start, 0)
 	if species_is_pristine(vm, o) && is_plain_array(vm, o) && end <= i64(elem_hdr(o).len) {
-		return from_cell(new_array_from(vm, o.bf[start:start + count])), true
+		return from_cell(new_array_copy(vm, o.bf[start:start + count]) or_return), true
 	}
 	a, fresh := species_create(vm, o, count) or_return
 	w: Hole_Walk
@@ -605,9 +624,9 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	new_len := len + inserted - removed
 	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
 	if species_is_pristine(vm, o) && is_growable_array(vm, o) && len == i64(elem_hdr(o).len) && new_len < MAX_EAGER_LENGTH {
-		out := new_array_from(vm, o.bf[start:start + removed])
+		out := new_array_copy(vm, o.bf[start:start + removed]) or_return
 		tail := int(len - start - removed)
-		if inserted > removed { set_length(vm, o, new_len) or_return }
+		if inserted > removed { grow_dense(vm, o, new_len) or_return }
 		if inserted != removed && tail > 0 { intrinsics.mem_copy(&o.bf[start + inserted], &o.bf[start + removed], tail * size_of(Value)) }
 		if inserted < removed { set_length(vm, o, new_len) or_return }
 		copy_values(vm, o, o.bf[start:], items, int(inserted))
@@ -661,7 +680,7 @@ array_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 		len := array_length(vm, e) or_return
 		if n + len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
 		if fresh && is_dense(a) && is_plain_array(vm, e) && n + len < MAX_EAGER_LENGTH {
-			set_length(vm, a, n + len) or_return
+			grow_dense(vm, a, n + len) or_return
 			copy_values(vm, a, a.bf[n:], e.bf, int(len))
 			n += len
 			continue
@@ -689,7 +708,7 @@ join_enter :: proc "contextless" (vm: ^VM, frame: ^Join_Frame) -> bool {
 }
 
 join_elements :: proc "contextless" (vm: ^VM, o: ^Object, len: i64, sep: ^String, locale: bool) -> (res: Value, ok: bool) {
-	if sep.len > 0 && len - 1 > i64(STR_MAX_LEN / sep.len) { return throw_range(vm, "Invalid string length") }
+	if sep.len > 0 && len - 1 > i64(vm.heap.str_max / int(sep.len)) { return throw_range(vm, "Invalid string length") }
 	frame := Join_Frame{object = o}
 	if !join_enter(vm, (^Join_Frame)(rawptr(&frame))) { return from_cell(empty_string(vm)), true }
 	defer vm.builtins.join_top = frame.prev
@@ -768,6 +787,7 @@ array_fill :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	v := arg(args, argc, 0)
 	start := relative_index(vm, arg(args, argc, 1), len, 0) or_return
 	end := relative_index(vm, arg(args, argc, 2), len, len) or_return
+	if o.kind == .Array && elem_is_sparse(o) && start < end && end <= i64(elem_hdr(o).len) { elems_to_dense(vm, o, obj_sparse(o), int(end - start)) }
 	if is_growable_array(vm, o) && end <= i64(elem_hdr(o).len) {
 		for i in start ..< end { o.bf[i] = v }
 		barrier(vm, o, v)
@@ -795,8 +815,7 @@ array_copy_within :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 @(private="file")
 flatten_into :: proc "contextless" (vm: ^VM, out: ^Object, fresh: bool, src: ^Object, len: i64, start: i64, depth: f64, mapper: ^Callback) -> (end: i64, ok: bool) {
 	at := start
-	here: u8
-	if uintptr(&here) < vm.native_limit {
+	if native_stack_low(vm) {
 		throw_stack_overflow(vm)
 		return
 	}
@@ -853,14 +872,14 @@ fill_holes :: #force_inline proc "contextless" (vals: []Value) {
 
 snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, ok: bool) {
 	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
-		a = new_array_from(vm, elements(o))
+		a = new_array_copy(vm, elements(o)) or_return
 		fill_holes(elements(a))
 		return a, true
 	}
 	a = copy_target(vm, len) or_return
 	for i := i64(0); i < len; i += 1 {
 		v := element_get(vm, o, i) or_return
-		array_push(vm, a, v)
+		array_append(vm, a, v) or_return
 	}
 	return a, true
 }
@@ -868,7 +887,7 @@ snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, o
 array_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	if is_plain_array(vm, o) && len <= MAX_EAGER_LENGTH {
-		a := new_array(vm, u32(len))
+		a := new_array_dense(vm, int(len)) or_return
 		elems_reverse(([^]u8)(a.bf), ([^]u8)(o.bf), 3, int(len))
 		fill_holes(elements(a))
 		barrier_cell(vm, a)
@@ -877,7 +896,7 @@ array_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	a := copy_target(vm, len) or_return
 	for i := i64(0); i < len; i += 1 {
 		v := element_get(vm, o, len - 1 - i) or_return
-		array_push(vm, a, v)
+		array_append(vm, a, v) or_return
 	}
 	return from_cell(a), true
 }
@@ -889,7 +908,7 @@ array_to_spliced :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	new_len := len + inserted - removed
 	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
 	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) && new_len <= MAX_EAGER_LENGTH {
-		a := new_array(vm, u32(new_len))
+		a := new_array_dense(vm, int(new_len)) or_return
 		intrinsics.mem_copy_non_overlapping(a.bf, o.bf, int(start) * size_of(Value))
 		intrinsics.mem_copy_non_overlapping(a.bf[start:], args[2:], int(inserted) * size_of(Value))
 		intrinsics.mem_copy_non_overlapping(a.bf[start + inserted:], o.bf[start + removed:], int(len - start - removed) * size_of(Value))
@@ -900,12 +919,12 @@ array_to_spliced :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	a := copy_target(vm, new_len) or_return
 	for i := i64(0); i < start; i += 1 {
 		v := element_get(vm, o, i) or_return
-		array_push(vm, a, v)
+		array_append(vm, a, v) or_return
 	}
-	for i in 0 ..< inserted { array_push(vm, a, args[2 + i]) }
+	for i in 0 ..< inserted { array_append(vm, a, args[2 + i]) or_return }
 	for i := start + removed; i < len; i += 1 {
 		v := element_get(vm, o, i) or_return
-		array_push(vm, a, v)
+		array_append(vm, a, v) or_return
 	}
 	return from_cell(a), true
 }
@@ -925,7 +944,7 @@ array_with :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	for i := i64(0); i < len; i += 1 {
 		v := arg(args, argc, 1)
 		if i != i64(f) { v = element_get(vm, o, i) or_return }
-		array_push(vm, a, v)
+		array_append(vm, a, v) or_return
 	}
 	return from_cell(a), true
 }

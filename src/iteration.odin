@@ -313,14 +313,15 @@ array_extend :: proc "contextless" (vm: ^VM, list: ^Object, vals: []Value) -> (o
 		for v in vals { array_append(vm, list, v == EMPTY ? UNDEFINED : v) or_return }
 		return true
 	}
-	elems_reserve(vm, list, n, at == 0)
+	if !elems_reserve(vm, list, n, at == 0) {
+		heap_refuse(vm)
+		return heap_ok(vm)
+	}
 	intrinsics.mem_copy_non_overlapping(list.bf[at:], raw_data(vals), len(vals) * size_of(Value))
 	fill_holes(list.bf[at:n])
 	elem_hdr(list).len = u32(n)
 	barrier_cell(vm, list)
-	if !vm.heap.exhausted { return true }
-	throw_stack_overflow(vm)
-	return false
+	return heap_ok(vm)
 }
 
 @(private = "file")
@@ -335,7 +336,10 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 			typed_sync(vm, ta)
 			first, n := int(elem_hdr(list).len), ta.len - int(at)
 			if elem_is_big(ta.elem) || n <= 0 || first + n > DENSE_MAX || !is_dense(list) { return true }
-			elems_reserve(vm, list, first + n, first == 0)
+			if !elems_reserve(vm, list, first + n, first == 0) {
+				heap_refuse(vm)
+				return heap_ok(vm)
+			}
 			elems_to_values(vm, list.bf[first:], ta.data[int(at) << ta.shift:], ta.elem, n)
 			elem_hdr(list).len = u32(first + n)
 			it.index = i64(ta.len)
@@ -462,12 +466,12 @@ For_In :: struct {
 }
 
 @(private = "file")
-enum_list_add :: proc "contextless" (vm: ^VM, list: ^Object, key: Value, seen: ^Object) {
+enum_list_add :: proc "contextless" (vm: ^VM, list: ^Object, key: Value, seen: ^Object) -> bool {
 	if seen != nil {
 		k, _ := to_key(vm, key)
-		if own, ok := get_own(vm, seen, k); ok && own.found { return }
+		if own, ok := get_own(vm, seen, k); ok && own.found { return true }
 	}
-	array_push(vm, list, key)
+	return array_append(vm, list, key)
 }
 
 @(private = "file")
@@ -496,7 +500,7 @@ enum_collect :: proc "contextless" (vm: ^VM, o: ^Object, list: ^Object, seen: ^O
 		k := to_key(vm, key) or_return
 		own := get_own(vm, o, k) or_return
 		if !own.found { continue }
-		if .Enumerable in own.attrs { enum_list_add(vm, list, key, seen) }
+		if .Enumerable in own.attrs { enum_list_add(vm, list, key, seen) or_return }
 		if !last { put(vm, seen, k, TRUE) }
 	}
 	return true

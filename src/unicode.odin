@@ -270,6 +270,7 @@ Norm_Table :: struct {
 }
 
 @(private = "file") Norm_Char :: struct { cp: u32, class: u8 }
+@(private = "file") NORM_EXPANSION :: 32
 
 @(private = "file") decompose :: proc(t: ^Norm_Table, out: ^[dynamic]Norm_Char, c: u32, compat: bool) {
 	if c - 0xac00 < 11172 {
@@ -333,6 +334,10 @@ str_normalize :: proc "contextless" (vm: ^VM, s: ^String, form: Norm_Form) -> (r
 		clear(&chars)
 		for i < v.len && (i <= plain || view_at(v, i) >= 0x80) {
 			c, n := view_code_point(v, i)
+			if len(chars) + NORM_EXPANSION > cap(chars) {
+				heap_require(vm, cap(chars) * 32) or_return
+				runtime.reserve_dynamic_array(&chars, cap(chars) * 2 + NORM_EXPANSION)
+			}
 			decompose(t, &chars, u32(c), form >= .NFKC)
 			i += n
 		}

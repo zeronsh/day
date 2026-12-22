@@ -474,6 +474,7 @@ when ODIN_ARCH == .amd64 {
 
 @(private = "file") json_record :: #force_no_inline proc "contextless" (ps: ^Json_Parser, v: Value, key: Key, start, end: int) -> u32 {
 	r := ps.rec
+	if r.n == r.cap && r.n > HEAP_STEP && !heap_claim(ps.vm, r.n * 2 * (size_of(Json_Record) + 24)) { return r.current }
 	if r.n == r.cap {
 		cap := max(64, r.cap * 2)
 		spans := ([^]Json_Record)(limb_scratch(cap * 2))
@@ -493,6 +494,7 @@ when ODIN_ARCH == .amd64 {
 
 @(private = "file") json_record_close :: #force_no_inline proc "contextless" (ps: ^Json_Parser, v: Value, loose: bool) {
 	r := ps.rec
+	if ps.vm.heap.refused { return }
 	s := &r.spans[r.current]
 	r.values.bf[r.current * 2] = v
 	barrier(ps.vm, r.values, v)
@@ -505,7 +507,10 @@ when ODIN_ARCH == .amd64 {
 	if obj^ == nil { obj^ = new_array(vm, 0, u32(len(vals) + spare)) }
 	a := obj^
 	n := int(elem_hdr(a).len)
-	elems_reserve(vm, a, n + len(vals))
+	if !elems_reserve(vm, a, n + len(vals)) {
+		heap_refuse(vm)
+		return
+	}
 	copy_bytes(a.bf[n:], raw_data(vals), len(vals) * size_of(Value))
 	elem_hdr(a).len = u32(n + len(vals))
 	barrier_cell(vm, a)
@@ -581,6 +586,7 @@ when ODIN_ARCH == .amd64 {
 			if i >= n { end, _ = json_fail(ps, .End, n); return }
 			if intrinsics.expect(ps.rec != nil, false) { ps.rec.current = json_record(ps, NULL, json_slot_key(kind, node, fp), start, 0) }
 			vm.top = sp
+			if heap_spent(vm) { end, _ = json_fail(ps, .Depth, i); return }
 			if u8(p[i]) == u8(c) + 2 && p[i] < 0x80 {
 				i += 1
 				v = from_cell(c == '{' ? new_object(vm, vm.protos[.Object]) : new_array(vm, 0))
@@ -646,6 +652,8 @@ when ODIN_ARCH == .amd64 {
 						vm.top = sp
 						json_flush(vm, (^^Object)(&fp[-1]), fp[:JSON_FLUSH], JSON_FLUSH)
 						sp = fp
+						vm.top = sp
+						if heap_spent(vm) { end, _ = json_fail(ps, .Depth, i); return }
 					}
 					continue value
 				}
@@ -795,6 +803,7 @@ json_parse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	rec := Json_Recorder{values = new_array(vm, 0), current = JSON_NO_RECORD}
 	defer if rec.spans != nil { limb_release(([^]u64)(rec.spans)) }
 	v := json_parse_view(vm, str_view(vm, text), &rec) or_return
+	heap_ok(vm) or_return
 	root := new_object(vm, vm.protos[.Object], 1)
 	put(vm, root, vm.names.empty, v)
 	return json_internalize(vm, text, reviver, &rec, root, vm.names.empty, 0)

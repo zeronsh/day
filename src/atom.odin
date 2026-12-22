@@ -152,8 +152,12 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 	t := &vm.atoms
 	old := t.slots
 	t.slots = make([]u64, size)
+	gc_external(vm, size * 8)
 	for e in old { if e != 0 { atom_place(t, e, atom_ptr(e).shape) } }
-	if raw_data(old) != raw_data(vm_region(vm).atoms[:]) { delete(old) }
+	if raw_data(old) != raw_data(vm_region(vm).atoms[:]) {
+		gc_external(vm, -len(old) * 8)
+		delete(old)
+	}
 }
 
 @(private = "file") HASH_S0 :: u64(0xa0761d6478bd642f)

@@ -47,7 +47,7 @@ iterable_to_list :: proc "contextless" (vm: ^VM, iterable: Value) -> (list: ^Obj
 	for {
 		v, done := iter_next(vm, &it) or_return
 		if done { return list, true }
-		array_push(vm, list, v)
+		array_append(vm, list, v) or_return
 	}
 }
 

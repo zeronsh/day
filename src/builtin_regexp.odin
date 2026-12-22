@@ -130,12 +130,18 @@ program_new :: proc "contextless" (vm: ^VM, source: ^String, flags: Re_Flags, le
 program_compile :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell) -> (re: ^Regexp, ok: bool) {
 	view := str_view(vm, p.source)
 	message: string
+	heap_require(vm, view.len * 4) or_return
 	{
 		context = vm.ctx
 		units := view.u16s[:view.len] if view.l1 == nil else make([]u16, view.len)
 		if view.l1 != nil { widen(raw_data(units), view.l1, view.len) }
-		re, message = re_compile(units, p.mode)
+		re, message = re_compile(vm, units, p.mode)
 		if view.l1 != nil { delete(units) }
+	}
+	if vm.heap.refused {
+		if message == "" { re_release(re) }
+		throw_stack_overflow(vm)
+		return nil, false
 	}
 	if message != "" {
 		throw_syntax(vm, "Invalid regular expression: /%s/: %s", p.source, message)
@@ -317,7 +323,7 @@ match_at :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, re: ^Reg
 	result := re_exec(&vm.regexp, re, input, start, sticky, captures)
 	if re.bytes != p.accounted { program_account(vm, p) }
 	if result == .Too_Complex {
-		throw_range(vm, "Regular expression too complex")
+		if vm.heap.refused { throw_stack_overflow(vm) } else { throw_range(vm, "Regular expression too complex") }
 		return false, false
 	}
 	return result == .Match, true
@@ -408,14 +414,13 @@ groups_object :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, values: [^]Value)
 @(private = "file")
 indices_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, captures: []i32) -> ^Object {
 	n := len(captures) / 2
-	a := new_array(vm, u32(n))
+	a := new_array(vm, 0, u32(n))
 	for i in 0 ..< n {
 		v := UNDEFINED
 		if captures[i * 2] >= 0 { v = from_cell(new_array_from(vm, {from_int(captures[i * 2]), from_int(captures[i * 2 + 1])})) }
-		a.bf[i] = v
-		barrier(vm, a, v)
+		array_push(vm, a, v)
 	}
-	put(vm, a, vm.names.groups, groups_object(vm, p, a.bf))
+	if int(elem_hdr(a).len) == n { put(vm, a, vm.names.groups, groups_object(vm, p, a.bf)) }
 	return a
 }
 
@@ -661,7 +666,7 @@ match_all_texts :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -
 		if !matched { break }
 		if a == nil { a = new_array(vm, 0) }
 		start, end := int(bounds[0]), int(bounds[1])
-		array_push(vm, a, from_cell(substring(vm, s, view, start, end)))
+		array_append(vm, a, from_cell(substring(vm, s, view, start, end))) or_return
 		last_start = start
 		at = end > start ? end : advance(view, end, unicode)
 	}
@@ -687,7 +692,7 @@ regexp_match :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String) -> (res: Va
 		if result == NULL { return a == nil ? NULL : from_cell(a), true }
 		text := match_text(vm, result) or_return
 		if a == nil { a = new_array(vm, 0) }
-		array_push(vm, a, from_cell(text))
+		array_append(vm, a, from_cell(text)) or_return
 		if text.len == 0 { generic_step_over_empty(&g) or_return }
 	}
 }
@@ -1009,7 +1014,7 @@ replace_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, replacem
 	for {
 		result := exec_any(vm, o, s, false) or_return
 		if result == NULL { break }
-		array_push(vm, results, result)
+		array_append(vm, results, result) or_return
 		if !flags.global { break }
 		text := match_text(vm, result) or_return
 		if text.len == 0 { generic_step_over_empty(&g) or_return }
@@ -1027,22 +1032,22 @@ replace_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, replacem
 		position_number := to_integer(vm, index) or_return
 		position := int(clamp(position_number, 0, f64(view.len)))
 		args := new_array(vm, 0)
-		array_push(vm, args, from_cell(matched))
+		array_append(vm, args, from_cell(matched)) or_return
 		for k in 1 ..< n {
 			v := get_index(vm, result, k) or_return
 			if v != UNDEFINED {
 				text := to_str(vm, v) or_return
 				v = from_cell(text)
 			}
-			array_push(vm, args, v)
+			array_append(vm, args, v) or_return
 		}
 		groups := get(vm, result, vm.names.groups) or_return
 		piece: Str_Builder = ---
 		sb_init(vm, &piece)
 		if functional {
-			array_push(vm, args, from_int(i32(position)))
-			array_push(vm, args, from_cell(s))
-			if groups != UNDEFINED { array_push(vm, args, groups) }
+			array_append(vm, args, from_int(i32(position))) or_return
+			array_append(vm, args, from_cell(s)) or_return
+			if groups != UNDEFINED { array_append(vm, args, groups) or_return }
 			made := call_ptr(vm, replacement, UNDEFINED, args.bf, int(elem_hdr(args).len)) or_return
 			text := to_str(vm, made) or_return
 			sb_str(&piece, text)
@@ -1094,7 +1099,7 @@ split_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, li
 	captures_init(vm, &captures, re.n_groups)
 	if view.len == 0 {
 		matched := match_at(vm, p, re, view, 0, true, captures.list) or_return
-		if matched { remember_match(vm, p, s, 0) } else { array_push(vm, a, from_cell(s)) }
+		if matched { remember_match(vm, p, s, 0) } else { array_append(vm, a, from_cell(s)) or_return }
 		return from_cell(a), true
 	}
 	unicode := is_unicode(p.mode)
@@ -1109,17 +1114,17 @@ split_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, li
 			at = advance(view, start, unicode)
 			continue
 		}
-		array_push(vm, a, from_cell(substring(vm, s, view, piece, start)))
+		array_append(vm, a, from_cell(substring(vm, s, view, piece, start))) or_return
 		count += 1
 		if count == limit { return from_cell(a), true }
 		piece, at = end, end
 		for i in 1 ..< re.n_groups {
-			array_push(vm, a, capture_value(vm, s, view, captures.list, i))
+			array_append(vm, a, capture_value(vm, s, view, captures.list, i)) or_return
 			count += 1
 			if count == limit { return from_cell(a), true }
 		}
 	}
-	array_push(vm, a, from_cell(substring(vm, s, view, piece, view.len)))
+	array_append(vm, a, from_cell(substring(vm, s, view, piece, view.len))) or_return
 	return from_cell(a), true
 }
 
@@ -1136,7 +1141,7 @@ split_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, limit: Val
 	if max_pieces == 0 { return from_cell(a), true }
 	if s.len == 0 {
 		result := exec_any(vm, splitter.o, s, false) or_return
-		if result == NULL { array_push(vm, a, from_cell(s)) }
+		if result == NULL { array_append(vm, a, from_cell(s)) or_return }
 		return from_cell(a), true
 	}
 	size := i64(s.len)
@@ -1151,19 +1156,19 @@ split_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, limit: Val
 			at = generic_advance(&splitter, at)
 			continue
 		}
-		array_push(vm, a, from_cell(str_slice(vm, s, int(piece), int(at))))
+		array_append(vm, a, from_cell(str_slice(vm, s, int(piece), int(at)))) or_return
 		count += 1
 		if count == max_pieces { return from_cell(a), true }
 		piece, at = end, end
 		n := length_of(vm, as_object(result)) or_return
 		for i in 1 ..< n {
 			v := get_index(vm, result, i) or_return
-			array_push(vm, a, v)
+			array_append(vm, a, v) or_return
 			count += 1
 			if count == max_pieces { return from_cell(a), true }
 		}
 	}
-	array_push(vm, a, from_cell(str_slice(vm, s, int(piece), int(size))))
+	array_append(vm, a, from_cell(str_slice(vm, s, int(piece), int(size)))) or_return
 	return from_cell(a), true
 }
 

@@ -63,9 +63,9 @@ module_root :: proc "contextless" (vm: ^VM, v: Value) {
 
 module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool) {
 	context = vm.ctx
-	src := new(Source)
-	src^ = {name = strings.clone(name), text = text}
-	arena: Arena
+	heap_ok(vm) or_return
+	src := source_new(vm, strings.clone(name), text, false)
+	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
 	info: ^Module_Info
 	code: ^Code
@@ -80,7 +80,7 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 			code, err = compile(vm, src, fn)
 		}
 		if e, bad := err.?; bad {
-			if e.is_reference { throw_reference(vm, "%s", e.msg) } else { throw_syntax(vm, "%s (%s:%d)", e.msg, name, line_of(text, e.pos)) }
+			compile_failed(vm, name, text, e)
 			return nil, false
 		}
 	}

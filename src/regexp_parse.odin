@@ -57,6 +57,7 @@ Parser :: struct {
 	pending_refs: [dynamic]^Re_Node,
 	has_backrefs: bool,
 	err: string,
+	floor: uintptr,
 }
 
 re_parse_flags :: proc "contextless" (text: string) -> (flags: Re_Flags, ok: bool) {
@@ -118,6 +119,8 @@ re_parse :: proc(src: []u16, flags: Re_Flags) -> (ast: Re_Ast, err: string) {
 		dot_all = .Dot_All in flags,
 		n_groups = 1,
 	}
+	if a := arena_of(context.allocator); a != nil { a.floor = &p.floor }
+	defer if a := arena_of(context.allocator); a != nil { a.floor = nil }
 	scan_groups(&p)
 	if p.total_groups > MAX_GROUPS { return {}, "Too many captures" }
 	root, ok := parse_disjunction(&p)
@@ -209,6 +212,9 @@ is_syntax_char :: proc "contextless" (c: u32) -> bool {
 }
 
 @(private="file")
+require_room :: #force_inline proc(p: ^Parser) -> bool { return p.floor == 0 || fail(p, "Regular expression too large") }
+
+@(private="file")
 parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	p.depth += 1
 	defer p.depth -= 1
@@ -247,6 +253,7 @@ parse_alternative :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 
 @(private="file")
 parse_term :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
+	require_room(p) or_return
 	groups_from := p.n_groups
 	quantifiable := true
 	c := peek(p)
@@ -754,6 +761,7 @@ parse_class :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	unused: [dynamic][]u32
 	for {
 		if p.i >= len(p.src) { return nil, fail(p, "Unterminated character class") }
+		require_room(p) or_return
 		if accept(p, ']') { break }
 		from, from_set, from_is_set := parse_class_atom(p, &unused) or_return
 		if from_is_set { append(&set, ..from_set[:]) }
@@ -803,6 +811,7 @@ parse_class_set :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 	op := Class_Op.Union
 	for count := 0;; count += 1 {
 		if p.i >= len(p.src) { return {}, fail(p, "Unterminated character class") }
+		require_room(p) or_return
 		if accept(p, ']') { break }
 		double := peek(p) == peek(p, 1) ? peek(p) : 0
 		if double == '&' || double == '-' {
@@ -923,6 +932,7 @@ parse_string_disjunction :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 	text := make([dynamic]u32)
 	for {
 		if p.i >= len(p.src) { return {}, fail(p, "Invalid escape") }
+		require_room(p) or_return
 		if peek(p) == '|' || peek(p) == '}' {
 			if len(text) == 1 {
 				re_set_add(&class.set, text[0], text[0])

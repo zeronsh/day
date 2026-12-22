@@ -223,6 +223,8 @@ collection_rehash :: #force_no_inline proc "contextless" (vm: ^VM, m: ^Collectio
 	old := m.table
 	t := old
 	if old.cap != cap || old.cursors != 0 {
+		size := size_of(Hash_Table) + int(cap) * (8 + size_of(E))
+		if size > HEAP_STEP && !heap_claim(vm, size) { return false }
 		t = (^Hash_Table)(alloc(vm, size_of(Hash_Table) + int(cap) * (8 + size_of(E)), .Bytes))
 		old = m.table
 		t.cap = cap
@@ -283,7 +285,7 @@ collection_insert :: #force_inline proc "contextless" (vm: ^VM, m: ^Collection, 
 }
 
 @(private = "file") collection_full :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
-	throw_range(vm, "Map maximum size exceeded")
+	if vm.heap.refused { throw_stack_overflow(vm) } else { throw_range(vm, "Map maximum size exceeded") }
 	return false
 }
 
@@ -393,16 +395,16 @@ collection_clear :: proc "contextless" (vm: ^VM, m: ^Collection) {
 	collection_reset(m)
 }
 
-collection_clone :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, kind: Kind, proto: ^Object) -> ^Collection {
-	c := collection_new(vm, kind, proto)
-	collection_copy(vm, c, m, E)
-	return c
+collection_clone :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, kind: Kind, proto: ^Object) -> (c: ^Collection, ok: bool) {
+	c = collection_new(vm, kind, proto)
+	return c, collection_copy(vm, c, m, E)
 }
 
-collection_copy :: proc "contextless" (vm: ^VM, c, m: ^Collection, $E: typeid) {
-	if m.size == 0 { return }
+collection_copy :: proc "contextless" (vm: ^VM, c, m: ^Collection, $E: typeid) -> bool {
+	if m.size == 0 { return true }
 	old := m.table
 	size := size_of(Hash_Table) + int(old.cap) * (8 + size_of(E))
+	heap_require(vm, size) or_return
 	t := (^Hash_Table)(alloc(vm, size, .Bytes))
 	used := size_of(Hash_Table) + int(old.cap) * 8 + int(old.used) * size_of(E)
 	intrinsics.mem_copy_non_overlapping(rawptr(uintptr(t) + size_of(Cell)), rawptr(uintptr(old) + size_of(Cell)), used - size_of(Cell))
@@ -412,6 +414,7 @@ collection_copy :: proc "contextless" (vm: ^VM, c, m: ^Collection, $E: typeid) {
 	c.size = m.size
 	c.shift = m.shift
 	barrier(vm, c, from_cell(t))
+	return true
 }
 
 table_value :: #force_inline proc "contextless" (t: ^Hash_Table) -> Value { return table_is_static(t) ? UNDEFINED : from_cell(t) }

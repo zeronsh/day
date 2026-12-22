@@ -185,10 +185,14 @@ sort_string_entries :: proc "contextless" (ctx: ^String_Context, entries, scratc
 }
 
 @(private="file")
-sort_by_strings :: proc(vm: ^VM, vals: []Value, strings, original: ^Object) {
+sort_by_strings :: proc(vm: ^VM, vals: []Value, strings, original: ^Object) -> bool {
 	n := len(vals)
 	wide := false
-	for v in elements(strings) { if str_view(vm, as_string(v)).l1 == nil { wide = true; break } }
+	for v in elements(strings) {
+		if str_view(vm, as_string(v)).l1 == nil { wide = true }
+		heap_ok(vm) or_return
+	}
+	heap_require(vm, n * 2 * size_of(String_Entry)) or_return
 	small: [STRING_RADIX_MIN * 2]String_Entry = ---
 	entries := small[:]
 	if n > STRING_RADIX_MIN { entries = make([]String_Entry, n * 2) }
@@ -197,6 +201,7 @@ sort_by_strings :: proc(vm: ^VM, vals: []Value, strings, original: ^Object) {
 	ctx := String_Context{vm, strings.bf}
 	sort_string_entries(&ctx, entries[:n], entries[n:], wide, 0, 0)
 	for i in 0 ..< n { vals[i] = original.bf[entries[i].index] }
+	return true
 }
 
 sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> (ok: bool) {
@@ -212,6 +217,7 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 	if n < 2 { return true }
 	vals := buf.bf[:n]
 
+	heap_require(vm, n * 24) or_return
 	if comparator != UNDEFINED {
 		if order := numeric_comparator_order(comparator); order != 0 {
 			c := classify(vals)
@@ -233,17 +239,15 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 	context = vm.ctx
 	if c.ints { sort_ints_as_strings(vals); return true }
 	if c.strings {
-		original := new_array_from(vm, vals)
-		sort_by_strings(vm, vals, original, original)
-		return true
+		original := new_array_copy(vm, vals) or_return
+		return sort_by_strings(vm, vals, original, original)
 	}
 	converted := new_array(vm, 0, u32(n))
 	for i in 0 ..< n {
 		s := to_str(vm, buf.bf[i]) or_return
-		array_push(vm, converted, from_cell(s))
+		array_append(vm, converted, from_cell(s)) or_return
 	}
-	sort_by_strings(vm, vals, converted, new_array_from(vm, vals))
-	return true
+	return sort_by_strings(vm, vals, converted, new_array_copy(vm, vals) or_return)
 }
 
 numeric_comparator_order :: proc "contextless" (comparator: Value) -> int {
@@ -268,7 +272,7 @@ array_sort :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { i = skip_holes(vm, &w, o, i, len); continue }
-		array_push(vm, buf, v)
+		array_append(vm, buf, v) or_return
 	}
 	sort_values(vm, buf, comparator) or_return
 	n := i64(elem_hdr(buf).len)

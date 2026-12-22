@@ -203,6 +203,9 @@ resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Reso
 	r = new(Resolver)
 	r.keep = context.allocator
 	r.vm, r.stack_floor = vm, vm.native_limit
+	arena := arena_of(r.keep)
+	if arena != nil { arena.floor = &r.stack_floor }
+	defer if arena != nil { arena.floor = nil }
 	r.outer_env = outer
 	r.env = outer
 	r.tick = 1

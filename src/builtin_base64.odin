@@ -327,8 +327,8 @@ uint8_to_base64 :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 	}
 	typed_in_bounds(vm, ta) or_return
 	n := base64_length(ta.len, pad)
-	if n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
 	if n == 0 { return from_cell(empty_string(vm)), true }
+	str_fits(vm, n) or_return
 	s, dst := str_new_latin1(vm, n)
 	base64_encode(dst, ta.data[:ta.len], alphabet == 1, pad)
 	return from_cell(s), true
@@ -337,8 +337,8 @@ uint8_to_base64 :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 uint8_to_hex :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	ta := uint8_receiver(vm, this) or_return
 	typed_in_bounds(vm, ta) or_return
-	if ta.len * 2 > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
 	if ta.len == 0 { return from_cell(empty_string(vm)), true }
+	str_fits(vm, ta.len * 2) or_return
 	s, dst := str_new_latin1(vm, ta.len * 2)
 	hex_encode(dst, ta.data[:ta.len])
 	return from_cell(s), true

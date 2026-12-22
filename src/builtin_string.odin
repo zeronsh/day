@@ -190,6 +190,7 @@ symbol_descriptive_string :: proc "contextless" (vm: ^VM, s: ^Symbol) -> (ret: ^
 	v := str_view(vm, s)
 	at := first_surrogate_error(v)
 	if at < 0 { return from_cell(s), true }
+	str_fits(vm, v.len, true) or_return
 	r, dst := str_new_utf16(vm, v.len)
 	copy_bytes(dst, v.u16s, v.len * 2)
 	for at >= 0 {
@@ -240,8 +241,9 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	if s.len == 0 || count == 0 { return str_empty(vm), true }
 	if count == 1 { return s, true }
 	total := count * f64(s.len)
-	if total > STR_MAX_LEN { return str_too_long(vm) }
+	if total > f64(vm.heap.str_max) { return str_too_long(vm) }
 	v := str_view(vm, s)
+	str_fits(vm, int(total), v.l1 == nil) or_return
 	if v.l1 != nil {
 		r, dst := str_new_latin1(vm, int(total))
 		fill_repeated(dst, v, int(total))
@@ -266,9 +268,10 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	filler := vm.atoms.chars[' ']
 	if v := arg(args, argc, 1); !is_undefined(v) { filler = to_str(vm, v) or_return }
 	if filler.len == 0 { return from_cell(s), true }
-	if target > STR_MAX_LEN { return string_value(str_too_long(vm)) }
+	if target > i64(vm.heap.str_max) { return string_value(str_too_long(vm)) }
 	fill := int(target) - int(s.len)
 	v, f := str_view(vm, s), str_view(vm, filler)
+	str_fits(vm, int(target), v.l1 == nil || f.l1 == nil) or_return
 	text_at := at_start ? fill : 0
 	fill_at := at_start ? 0 : v.len
 	if v.l1 != nil && f.l1 != nil {
@@ -368,7 +371,7 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	if needle.len == 0 {
 		n := min(u32(v.len), limit)
 		a := new_array(vm, 0, n)
-		for i in 0 ..< int(n) { array_push(vm, a, from_cell(str_char(vm, view_at(v, i)))) }
+		for i in 0 ..< int(n) { array_append(vm, a, from_cell(str_char(vm, view_at(v, i)))) or_return }
 		return from_cell(a), true
 	}
 	a := new_array(vm, 0)
@@ -377,10 +380,10 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 		if n == limit { return from_cell(a), true }
 		at := view_index_of(v, needle, done)
 		if at < 0 { break }
-		array_push(vm, a, from_cell(str_slice(vm, s, done, at)))
+		array_append(vm, a, from_cell(str_slice(vm, s, done, at))) or_return
 		done = at + needle.len
 	}
-	array_push(vm, a, from_cell(str_slice(vm, s, done, v.len)))
+	array_append(vm, a, from_cell(str_slice(vm, s, done, v.len))) or_return
 	return from_cell(a), true
 }
 

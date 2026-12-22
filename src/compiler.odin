@@ -81,7 +81,7 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 	if r.too_deep { return nil, Syntax_Error{pos = func.pos, msg = TOO_DEEP} }
 	r.keep = context.allocator
 	r.name_keys.allocator, r.spare.allocator, r.gens.allocator = r.keep, r.keep, r.keep
-	r.scratch.backing = vm.ctx.allocator
+	r.scratch.backing, r.scratch.vm = vm.ctx.allocator, vm
 	defer {
 		for g in r.gens { free_gen(g) }
 		arena_destroy(&r.scratch)
@@ -493,6 +493,11 @@ reset_gen :: proc(g: ^Gen, retry: bool) {
 gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen, roots: ^Object, name: string, err: ^Maybe(Syntax_Error)) -> ^Code {
 	out := (^Code)(alloc(vm, size_of(Code), .Code))
 	array_push(vm, roots, from_cell(out))
+	if src.owned {
+		src.refs += 1
+		out.source = src
+		gc_finalizer(vm, out, code_release)
+	}
 	rooted := elem_hdr(roots).len
 	g := take_gen(r)
 	mark := arena_mark(&r.scratch)
@@ -518,6 +523,35 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 	arena_rewind(&r.scratch, mark)
 	append_one(&r.spare, g)
 	return out
+}
+
+source_new :: proc(vm: ^VM, name, text: string, owned: bool) -> ^Source {
+	src := new(Source)
+	src.name, src.text, src.owned = name, text, owned
+	if owned { gc_external(vm, size_of(Source) + len(text)) }
+	return src
+}
+
+source_release :: proc "contextless" (vm: ^VM, src: ^Source) {
+	if !src.owned || src.refs > 0 { return }
+	gc_external(vm, -(size_of(Source) + len(src.text)))
+	context = vm.ctx
+	delete(src.text)
+	runtime.heap_free(raw_data(src.lines))
+	free(src)
+}
+
+@(private = "file")
+code_release :: proc "contextless" (vm: ^VM, c: ^Cell) {
+	code := (^Code)(c)
+	if code.block != nil {
+		sizes := int(code.n_ins + code.n_k) * 8 + len(code.inner) * 8 + len(code.handlers) * size_of(Handler) + len(code.upvals) * size_of(Upval_Desc) + len(code.lines)
+		gc_external(vm, -sizes)
+		context = vm.ctx
+		free(code.block)
+	}
+	code.source.refs -= 1
+	source_release(vm, code.source)
 }
 
 finish_code :: proc(g: ^Gen, out: ^Code, name: string) {

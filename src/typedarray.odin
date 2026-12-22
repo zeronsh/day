@@ -346,9 +346,16 @@ buffer_detach :: proc "contextless" (vm: ^VM, b: ^Array_Buffer) {
 	views_refresh(vm, b)
 }
 
-buffer_resize :: proc "contextless" (vm: ^VM, b: ^Array_Buffer, len: int) {
+buffer_resize :: proc "contextless" (vm: ^VM, b: ^Array_Buffer, len: int) -> bool {
 	if len > b.cap {
 		cap := min(b.max_len, max(len, b.cap * 2))
+		if !heap_admits(vm, cap) {
+			cap = len
+			if !heap_admits(vm, cap) {
+				throw_range(vm, "Array buffer allocation failed")
+				return false
+			}
+		}
 		cell, data := bytes_new(vm, cap)
 		intrinsics.mem_copy_non_overlapping(data, b.data, b.len)
 		b.store, b.data, b.cap = cell, data, cap
@@ -357,13 +364,15 @@ buffer_resize :: proc "contextless" (vm: ^VM, b: ^Array_Buffer, len: int) {
 	if len < b.len { intrinsics.mem_zero(b.data[len:], b.len - len) }
 	b.len = len
 	views_refresh(vm, b)
+	return true
 }
 
 buffer_sync :: proc "contextless" (vm: ^VM, b: ^Array_Buffer) {
 	if .Shared not_in b.bflags || .Resizable not_in b.bflags { return }
 	len := intrinsics.atomic_load(&b.shared.len)
 	if len == b.len { return }
-	b.len = len
+	gc_external(vm, len - b.cap)
+	b.len, b.cap = len, len
 	views_refresh(vm, b)
 }
 
@@ -385,6 +394,10 @@ typed_new :: proc "contextless" (vm: ^VM, elem: Elem_Type, n: int, proto: ^Objec
 		ta.data = ([^]u8)(uintptr(ta) + size_of(Typed_Array))
 		ta.store = ta
 	} else {
+		if !heap_admits(vm, bytes) {
+			throw_range(vm, "Array buffer allocation failed")
+			return nil, false
+		}
 		ta = view_alloc(vm, elem, proto)
 		cell, data := bytes_new(vm, bytes, zeroed)
 		ta.store, ta.data = cell, data

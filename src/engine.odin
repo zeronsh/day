@@ -30,11 +30,27 @@ vm_create :: proc() -> ^VM {
 	return vm
 }
 
-compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (code: ^Code, ok: bool) {
-	arena: Arena
+compile_failed :: proc(vm: ^VM, name, text: string, e: Syntax_Error) {
+	switch {
+	case vm.heap.refused || vm.heap.exhausted && e.msg == TOO_DEEP: throw_stack_overflow(vm)
+	case e.is_reference: throw_reference(vm, "%s", e.msg)
+	case name == "": throw_syntax(vm, "%s", e.msg)
+	case: throw_syntax(vm, "%s (%s:%d)", e.msg, name, line_of(text, e.pos))
+	}
+}
+
+source_text :: proc(vm: ^VM, s: ^String) -> (text: string, ok: bool) {
+	heap_ok(vm) or_return
+	heap_require(vm, int(s.len) * 4) or_return
+	return str_to_utf8(vm, s), true
+}
+
+compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned := false) -> (code: ^Code, ok: bool) {
+	src := source_new(vm, name, text, owned)
+	defer source_release(vm, src)
+	heap_ok(vm) or_return
+	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
-	src := new(Source)
-	src^ = {name = name, text = text}
 	if opts.goal != .Script && vm.base != nil { src.referrer = source_path(frame_code(vm.base).source) }
 	err: Maybe(Syntax_Error)
 	{
@@ -44,7 +60,7 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (cod
 			code, err = compile(vm, src, fn)
 		} else { err = perr }
 		if e, bad := err.?; bad {
-			if e.is_reference { throw_reference(vm, "%s", e.msg) } else { throw_syntax(vm, "%s (%s:%d)", e.msg, name, line_of(text, e.pos)) }
+			compile_failed(vm, name, text, e)
 			return nil, false
 		}
 	}

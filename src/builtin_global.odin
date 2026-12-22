@@ -44,7 +44,7 @@ package day
 		case: n += 12
 		}
 	}
-	if n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
+	str_fits(vm, n) or_return
 	r, p := str_new_latin1(vm, n)
 	narrow(p, v.u16s, first)
 	k := first
@@ -68,7 +68,7 @@ package day
 @(private = "file") uri_encode_latin1 :: proc "contextless" (vm: ^VM, v: Str_View, first: int, set: Ascii_Set) -> (res: Value, ok: bool) {
 	n := v.len
 	for c in v.l1[first:v.len] { n += c >= 0x80 ? 5 : in_set(set, c) ? 0 : 2 }
-	if n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
+	str_fits(vm, n) or_return
 	r, p := str_new_latin1(vm, n)
 	copy_bytes(p, v.l1, first)
 	k := first
@@ -160,7 +160,7 @@ global_escape :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 		c := view_at(v, i)
 		n += in_set(ESCAPE_SET, c) ? 1 : c < 256 ? 3 : 6
 	}
-	if n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
+	str_fits(vm, n) or_return
 	r, p := str_new_latin1(vm, n)
 	k := 0
 	for i in 0 ..< v.len {

@@ -184,7 +184,7 @@ op_set_prop_poly :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 op_set_prop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	if !set_and_cache(vm, i, pc, r[ins_a(i)], Key(k[ins_c(i)]), r[ins_b(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
 }
 
@@ -192,7 +192,7 @@ op_def_field :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	sync(vm, pc, r)
 	pc[-1] |= SET_DEFINES
 	if !set_and_cache(vm, pc[-1], pc, r[ins_a(i)], Key(k[ins_c(i)]), r[ins_b(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
 }
 
@@ -301,7 +301,7 @@ set_elem :: proc($IMMEDIATE: bool) -> Op_Handler {
 		}
 		bf := o.bf
 		if intrinsics.expect(n >= ([^]u32)(bf)[-2], false) { return #must_tail op_set_elem_append(i, pc, r, d, vm, k, t, m, acc) }
-		if intrinsics.expect(bf[n] == EMPTY, false) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(bf[n] == EMPTY, false) { return #must_tail op_set_elem_append(i, pc, r, d, vm, k, t, m, acc) }
 		bf[n] = r[ins_c(i)]
 		if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc, r, d, vm, k, t, m, acc) }
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
@@ -312,9 +312,9 @@ op_set_elem_append :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 	o := as_object(r[ins_a(i)])
 	n := ins_op(i) == .SetElemI ? u32(ins_b(i)) : u32(r[ins_b(i)])
 	h := elem_hdr(o)
-	if n != h.len || n >= h.cap || o.flags & {.Non_Extensible, .Is_Proto} != {} || indexed_protos(vm) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if n > h.len || n >= h.cap || o.flags & {.Non_Extensible, .Is_Proto} != {} || indexed_protos(vm) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o.bf[n] = r[ins_c(i)]
-	h.len = n + 1
+	h.len = max(h.len, n + 1)
 	if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m, acc) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
@@ -351,7 +351,7 @@ op_set_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r
 	x := ins_op(i) == .SetElemI ? from_int(i32(ins_b(i))) : r[ins_b(i)]
 	if ins_x(i) & ELEM_KEPT_KEY != 0 && is_object(x) { x = r[ins_c(i) + 1] }
 	if !set_elem_generic(vm, r[ins_a(i)], x, r[ins_c(i)], ins_x(i) & 1 != 0) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 

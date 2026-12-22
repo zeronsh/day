@@ -133,7 +133,7 @@ define_properties :: proc "contextless" (vm: ^VM, o: ^Object, props: Value) -> (
 		v := get_from(vm, src, key, from_cell(src)) or_return
 		d := to_prop_desc(vm, v) or_return
 		for item in ([?]Value{keys.bf[i], from_int(i32(transmute(u8)d.mask)), from_int(i32(transmute(u8)d.attrs)), d.value, d.get, d.set}) {
-			array_push(vm, pending, item)
+			array_append(vm, pending, item) or_return
 		}
 	}
 	for i := 0; i < int(elem_hdr(pending).len); i += 6 {
@@ -207,31 +207,32 @@ plain_entries :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> (entr
 enumerable_name :: #force_inline proc "contextless" (e: Prop_Entry) -> bool { return .Enumerable in e.attrs && e.key != 0 && !key_is_symbol(e.key) }
 
 @(private="file")
-enumerate_item :: #force_inline proc "contextless" (vm: ^VM, out: ^Object, key, v: Value, mode: Enumerate_Mode) {
+enumerate_item :: #force_inline proc "contextless" (vm: ^VM, out: ^Object, key, v: Value, mode: Enumerate_Mode) -> bool {
 	switch mode {
 	case .Keys:    array_push(vm, out, key)
 	case .Values:  array_push(vm, out, v)
 	case .Entries: array_push(vm, out, from_cell(new_array_from(vm, {key, v})))
 	}
+	return heap_ok(vm)
 }
 
 @(private="file")
-enumerate_plain :: proc "contextless" (vm: ^VM, o: ^Object, entries: []Prop_Entry, mode: Enumerate_Mode) -> ^Object {
+enumerate_plain :: proc "contextless" (vm: ^VM, o: ^Object, entries: []Prop_Entry, mode: Enumerate_Mode) -> (out: ^Object, ok: bool) {
 	n := elem_hdr(o).len
-	out := new_array(vm, 0, n + u32(len(entries)))
+	out = new_array(vm, 0, n + u32(len(entries)))
 	for i in 0 ..< n {
 		v := o.bf[i]
 		if v == EMPTY { continue }
-		enumerate_item(vm, out, mode == .Values ? EMPTY : key_to_value(vm, key_from_index(i)), v, mode)
+		enumerate_item(vm, out, mode == .Values ? EMPTY : key_to_value(vm, key_from_index(i)), v, mode) or_return
 	}
 	for e in entries {
-		if enumerable_name(e) { enumerate_item(vm, out, from_cell(rawptr(uintptr(e.key))), slot_ptr(o, int(e.slot))^, mode) }
+		if enumerable_name(e) { enumerate_item(vm, out, from_cell(rawptr(uintptr(e.key))), slot_ptr(o, int(e.slot))^, mode) or_return }
 	}
-	return out
+	return out, true
 }
 
 enumerable_own :: proc "contextless" (vm: ^VM, o: ^Object, mode: Enumerate_Mode) -> (out: ^Object, ok: bool) {
-	if entries, plain := plain_entries(vm, o); plain { return enumerate_plain(vm, o, entries, mode), true }
+	if entries, plain := plain_entries(vm, o); plain { return enumerate_plain(vm, o, entries, mode) }
 	keys := own_keys(vm, o, .Strings) or_return
 	n := elem_hdr(keys).len
 	out = new_array(vm, 0, n)
@@ -239,11 +240,11 @@ enumerable_own :: proc "contextless" (vm: ^VM, o: ^Object, mode: Enumerate_Mode)
 		key := to_key(vm, keys.bf[i]) or_return
 		p := get_own(vm, o, key) or_return
 		if !p.found || .Enumerable not_in p.attrs { continue }
-		if mode == .Keys { array_push(vm, out, keys.bf[i]); continue }
+		if mode == .Keys { array_append(vm, out, keys.bf[i]) or_return; continue }
 		v: Value
 		if o.kind == .Proxy { v = get_from(vm, o, key, from_cell(o)) or_return } else { v = own_value(vm, p, from_cell(o)) or_return }
 		if mode == .Entries { v = from_cell(new_array_from(vm, {keys.bf[i], v})) }
-		array_push(vm, out, v)
+		array_append(vm, out, v) or_return
 	}
 	return out, true
 }
@@ -319,6 +320,7 @@ object_assign :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 			v: Value
 			if from.kind == .Proxy { v = get_from(vm, from, key, from_cell(from)) or_return } else { v = own_value(vm, p, from_cell(from)) or_return }
 			set(vm, target, key, v, true) or_return
+			heap_ok(vm) or_return
 		}
 	}
 	return target, true
@@ -448,7 +450,7 @@ object_group_by :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 		}
 		p := get_own(vm, out, key) or_return
 		if p.found {
-			array_push(vm, as_object(p.value), v)
+			array_append(vm, as_object(p.value), v) or_return
 		} else {
 			create_data(vm, out, key, from_cell(new_array_from(vm, {v}))) or_return
 		}

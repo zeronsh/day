@@ -506,8 +506,14 @@ str_view :: #force_inline proc "contextless" (vm: ^VM, s: ^String) -> Str_View {
 }
 
 str_too_long :: #force_no_inline proc "contextless" (vm: ^VM) -> (^String, bool) {
-	throw_range(vm, "Invalid string length")
+	if vm.heap.refused { throw_stack_overflow(vm) } else { throw_range(vm, "Invalid string length") }
 	return nil, false
+}
+
+str_fits :: proc "contextless" (vm: ^VM, n: int, wide := false) -> bool {
+	if n <= vm.heap.str_max && (n < HEAP_STEP || heap_claim(vm, wide ? n * 2 : n)) { return true }
+	str_too_long(vm)
+	return false
 }
 
 str_concat :: proc "contextless" (vm: ^VM, a, b: ^String) -> (^String, bool) {
@@ -575,18 +581,18 @@ str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String,
 }
 
 @(private = "file") str_concat_large :: #force_no_inline proc "contextless" (vm: ^VM, a, b: ^String, n: int) -> (^String, bool) {
-	if n > STR_MAX_LEN { return str_too_long(vm) }
+	if n > vm.heap.str_max { return str_too_long(vm) }
 	fa, fb := str_flags(a), str_flags(b)
 	latin1 := fa & fb & STR_LATIN1
 	if fb & STR_ROPE == 0 && b.len <= a.len >> 1 {
-		if fa & STR_ROPE != 0 && str_rope(a).left.len >= str_rope(a).right.len { str_flatten(vm, a, max(n * 2, 128)) }
+		if fa & STR_ROPE != 0 && str_rope(a).left.len >= str_rope(a).right.len { str_flatten(vm, a, clamp(n * 2, 128, vm.heap.str_max)) }
 		if str_flags(a) & STR_SLICE != 0 {
 			sl := str_slice_of(a)^
 			buf := sl.parent
 			end := int(sl.start) + int(a.len)
 			if buf.aux == STR_BUFFER && int(buf.len) == end && (latin1 != 0 || !str_is_latin1(buf)) {
 				if end + int(b.len) > int(buf.idx) {
-					grown := str_buffer(vm, n * 2, latin1 != 0)
+					grown := str_buffer(vm, min(n * 2, vm.heap.str_max), latin1 != 0)
 					if latin1 != 0 { leaf_copy(str_bytes(grown), a) } else { leaf_copy(str_units(grown), a) }
 					buf, end = grown, int(a.len)
 				}
@@ -676,13 +682,19 @@ sb_init :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, cap := 0) {
 }
 
 @(private = "file") sb_grow :: #force_no_inline proc "contextless" (sb: ^Str_Builder, need: int, wide: bool) {
-	if need > STR_MAX_LEN {
+	h := &sb.vm.heap
+	width := wide ? 2 : 1
+	cap := sb.wide == wide ? max(need, sb.cap * 2) : max(need, sb.cap)
+	cap = min(cap, h.str_max)
+	if need <= cap && cap > HEAP_STEP && !heap_admits(sb.vm, cap * width) {
+		cap = min(need + need >> 2, h.str_max)
+		if !heap_admits(sb.vm, cap * width) { heap_refuse(sb.vm) }
+	}
+	if need > cap || h.refused {
 		sb.overflow = true
 		sb.len = 0
 		return
 	}
-	cap := sb.wide == wide ? max(need, sb.cap * 2) : max(need, sb.cap)
-	cap = min(cap, STR_MAX_LEN)
 	s: ^String
 	if wide {
 		p: [^]u16

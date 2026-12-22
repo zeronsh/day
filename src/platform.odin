@@ -268,6 +268,19 @@ when ODIN_OS == .Linux {
 	pages_touch :: #force_inline proc "contextless" (at: uintptr, n: uint) {}
 }
 
+CLEAR_BY_PAGES :: 16 << 20
+memory_clear :: proc "contextless" (p: rawptr, n: int) {
+	PAGE :: uintptr(16 << 10)
+	at, end := uintptr(p), uintptr(p) + uintptr(n)
+	from, to := (at + PAGE - 1) &~ (PAGE - 1), end &~ (PAGE - 1)
+	if n < CLEAR_BY_PAGES || !pages_clear(from, uint(to - from)) {
+		intrinsics.mem_zero(p, n)
+		return
+	}
+	intrinsics.mem_zero(p, int(from - at))
+	intrinsics.mem_zero(rawptr(to), int(end - to))
+}
+
 STDIN, STDOUT, STDERR :: 0, 1, 2
 READ_CHUNK :: 32 << 10
 @(private = "file") SEEK_SET, SEEK_END :: i32(0), i32(2)
@@ -322,7 +335,17 @@ ARENA_MAP_MIN :: 64 << 10
 ARENA_MAP_UNIT :: 16 << 10
 Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used: uintptr }
 Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }
-Arena :: struct { chunk: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator }
+Arena :: struct { chunk: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator, vm: ^VM, floor: ^uintptr }
+
+arena_of :: proc(a: runtime.Allocator) -> ^Arena { return a.procedure == arena_proc ? (^Arena)(a.data) : nil }
+
+@(private = "file") arena_account :: proc(a: ^Arena, bytes: int) {
+	if a.vm == nil { return }
+	gc_external(a.vm, bytes)
+	if bytes < 0 { a.vm.heap.young = max(a.vm.heap.young + bytes, 0) }
+	if bytes < 0 || !a.vm.heap.refused && heap_claim(a.vm, 0) { return }
+	if a.floor != nil { a.floor^ = max(uintptr) }
+}
 
 arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 	if a.backing.procedure == nil { a.backing = context.allocator }
@@ -330,6 +353,7 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 }
 
 @(private = "file") arena_release :: proc(a: ^Arena, c: ^Arena_Chunk) {
+	arena_account(a, -int(c.size))
 	if c.size >= ARENA_MAP_MIN { pages_unmap(uintptr(c), uint(c.size)) } else { free(c, a.backing) }
 }
 
@@ -376,6 +400,7 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 		c^ = {a.chunk, uintptr(want), 0}
 		if a.chunk != nil { a.chunk.used = a.at }
 		a.chunk = c
+		arena_account(a, want)
 		a.end = uintptr(c) + uintptr(want)
 		at = (uintptr(c) + size_of(Arena_Chunk) + uintptr(align - 1)) &~ uintptr(align - 1)
 	}

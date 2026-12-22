@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "core:simd"
 
 BIG_MAX_BITS :: 1 << 30
+BIG_MIN_LIMIT :: HEAP_LIMIT_MIN
 
 Big_Op :: enum u8 { Add, Sub, Mul, Div, Mod, Exp, And, Or, Xor, Shl, Shr }
 
@@ -165,7 +166,7 @@ big_add :: proc "contextless" (vm: ^VM, a, b: ^BigInt, flip: bool) -> ^BigInt {
 }
 
 big_too_large :: proc "contextless" (vm: ^VM) -> (^BigInt, bool) {
-	throw_range(vm, "Maximum BigInt size exceeded")
+	if vm.heap.refused { throw_stack_overflow(vm) } else { throw_range(vm, "Maximum BigInt size exceeded") }
 	return nil, false
 }
 
@@ -177,14 +178,14 @@ big_mul :: proc "contextless" (vm: ^VM, a, b: ^BigInt) -> (^BigInt, bool) {
 	}
 	if a.n == 0 || b.n == 0 { return big_small(vm, 0, false), true }
 	n := int(a.n) + int(b.n)
-	if n > BIG_MAX_BITS / 64 + 1 { return big_too_large(vm) }
+	if n > vm.heap.big_bits / 64 + 1 || n * 8 > HEAP_STEP && !heap_claim(vm, n * 24) { return big_too_large(vm) }
 	r := big_alloc(vm, n, negative)
 	limbs_mul(big_limbs(r), big_limbs(a), int(a.n), big_limbs(b), int(b.n))
 	return big_check(vm, big_trim(r))
 }
 
 big_check :: #force_inline proc "contextless" (vm: ^VM, r: ^BigInt) -> (^BigInt, bool) {
-	if r.n >= BIG_MAX_BITS / 64 && limbs_bit_length(big_limbs(r), int(r.n)) > BIG_MAX_BITS { return big_too_large(vm) }
+	if r.n >= BIG_MIN_LIMIT / 64 && limbs_bit_length(big_limbs(r), int(r.n)) > vm.heap.big_bits { return big_too_large(vm) }
 	return r, true
 }
 
@@ -218,13 +219,13 @@ big_exp :: proc "contextless" (vm: ^VM, a, e: ^BigInt) -> (result: ^BigInt, ok: 
 	negative := big_is_neg(a) && low & 1 == 1
 	bits := limbs_bit_length(big_limbs(a), int(a.n))
 	if bits == 1 { return big_small(vm, 1, negative), true }
-	if e.n > 1 || low > BIG_MAX_BITS { return big_too_large(vm) }
+	if e.n > 1 || low > u64(vm.heap.big_bits) { return big_too_large(vm) }
 	if limbs_trim(big_limbs(a), int(a.n) - 1) == 0 && big_limbs(a)[a.n - 1] == 1 << uint((bits - 1) & 63) {
 		r := big_shift_left(vm, big_small(vm, 1, false), (bits - 1) * int(low)) or_return
 		r.aux = u8(negative)
 		return r, true
 	}
-	if (bits - 1) * int(low) >= BIG_MAX_BITS { return big_too_large(vm) }
+	if (bits - 1) * int(low) >= vm.heap.big_bits { return big_too_large(vm) }
 	r := a
 	for i := 62 - int(intrinsics.count_leading_zeros(low)); i >= 0; i -= 1 {
 		r = big_mul(vm, r, r) or_return
@@ -236,7 +237,7 @@ big_exp :: proc "contextless" (vm: ^VM, a, e: ^BigInt) -> (result: ^BigInt, ok: 
 big_shift_left :: proc "contextless" (vm: ^VM, a: ^BigInt, count: int) -> (^BigInt, bool) {
 	if a.n == 0 { return a, true }
 	n, limb, off := int(a.n), count / 64, uint(count % 64)
-	if limbs_bit_length(big_limbs(a), n) + count > BIG_MAX_BITS { return big_too_large(vm) }
+	if limbs_bit_length(big_limbs(a), n) + count > vm.heap.big_bits { return big_too_large(vm) }
 	r := big_alloc(vm, n + limb + 1, big_is_neg(a))
 	p := big_limbs(r)
 	limbs_zero(p, limb)
@@ -354,7 +355,7 @@ big_wrap :: proc "contextless" (vm: ^VM, a: ^BigInt, bits: int, signed: bool) ->
 	}
 	length := limbs_bit_length(big_limbs(a), int(a.n))
 	if length < bits && (signed || !big_is_neg(a)) { return a, true }
-	if bits > BIG_MAX_BITS {
+	if bits > vm.heap.big_bits {
 		if signed || !big_is_neg(a) { return a, true }
 		return big_too_large(vm)
 	}

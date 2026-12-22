@@ -607,7 +607,7 @@ promise_combine :: proc "contextless" (vm: ^VM, ctor, iterable: Value, kind: Com
 		if !stepped { return aggregate_abrupt(vm, a) }
 		if done { break }
 		if kind != .Race {
-			array_push(vm, values, UNDEFINED)
+			array_append(vm, values, UNDEFINED) or_return
 			a.remaining += 1
 		}
 		if !combine_item(vm, a, ctor, resolve, item, index) {

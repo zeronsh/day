@@ -97,7 +97,7 @@ typed_store_values :: proc "contextless" (vm: ^VM, ta: ^Typed_Array, at: int, sr
 		done = elems_from_values(ta.data[at << ta.shift:], ta.elem, src.bf[skip:], min(n, ta.len - at))
 	}
 	if done == n { return true }
-	rest := new_array_from(vm, src.bf[skip + done:skip + n])
+	rest := new_array_copy(vm, src.bf[skip + done:skip + n]) or_return
 	for v, i in elements(rest) { typed_array_set(vm, ta, at + done + i, v == EMPTY ? UNDEFINED : v) or_return }
 	return true
 }
@@ -229,7 +229,7 @@ typed_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 				for i in 0 ..< from.len { typed_array_set(vm, ta, i, typed_element(vm, from, i)) or_return }
 				return from_cell(ta), true
 			}
-			src = new_array_from(vm, elements(src))
+			src = new_array_copy(vm, elements(src)) or_return
 		} else { src = typed_collect(vm, source, method) or_return }
 		n = int(elem_hdr(src).len)
 	} else {
@@ -335,15 +335,17 @@ typed_copy_within :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	return this, true
 }
 
-typed_copy_overlapping :: proc "contextless" (vm: ^VM, dst: [^]u8, de: Elem_Type, src: [^]u8, se: Elem_Type, n: int) {
+typed_copy_overlapping :: proc "contextless" (vm: ^VM, dst: [^]u8, de: Elem_Type, src: [^]u8, se: Elem_Type, n: int) -> bool {
 	d, s := uintptr(dst), uintptr(src)
 	if elems_same_bits(de, se) || d >= s + uintptr(n << elem_shift[se]) || s >= d + uintptr(n << elem_shift[de]) {
 		elems_copy(dst, de, src, se, n)
-		return
+		return true
 	}
+	heap_require(vm, n << elem_shift[se]) or_return
 	_, copy := bytes_new(vm, n << elem_shift[se], false)
 	intrinsics.mem_copy_non_overlapping(copy, src, n << elem_shift[se])
 	elems_copy(dst, de, copy, se, n)
+	return true
 }
 
 typed_set :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
@@ -457,12 +459,14 @@ typed_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 sort_into :: proc "contextless" (vm: ^VM, src, dst: ^Typed_Array, comparator: Value) -> (ok: bool) {
 	len := src.len
 	if comparator == UNDEFINED {
+		heap_require(vm, len << src.shift) or_return
 		if src != dst { intrinsics.mem_copy_non_overlapping(dst.data, src.data, len << src.shift) }
 		context = vm.ctx
 		elems_sort(dst.data, dst.elem, len)
 		return true
 	}
 	if len < 2 && src == dst { return true }
+	heap_require(vm, len * 8) or_return
 	buf := new_array(vm, u32(len))
 	if elem_is_big(src.elem) {
 		for i in 0 ..< len {
@@ -544,7 +548,7 @@ typed_join :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	sep: ^String
 	if v := arg(args, argc, 0); v == UNDEFINED { sep = str_char(vm, ',') } else { sep = to_str(vm, v) or_return }
 	sb: Str_Builder
-	sb_init(vm, &sb, min(len * (elem_is_float(ta.elem) ? 8 : 2 + 2 << ta.shift), STR_MAX_LEN / 4))
+	sb_init(vm, &sb, min(len * (elem_is_float(ta.elem) ? 8 : 2 + 2 << ta.shift), vm.heap.str_max / 4))
 	view := str_view(vm, sep)
 	for i in 0 ..< len {
 		if i > 0 {
@@ -603,7 +607,7 @@ typed_filter :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	for i in 0 ..< len {
 		v := typed_element(vm, ta, i)
 		r := callback_element(vm, &cb, v, i64(i), ta) or_return
-		if to_bool(r) { array_push(vm, kept, v) }
+		if to_bool(r) { array_append(vm, kept, v) or_return }
 	}
 	out := typed_species_length(vm, ta, int(elem_hdr(kept).len)) or_return
 	typed_store_values(vm, out, 0, kept, 0) or_return

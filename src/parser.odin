@@ -240,7 +240,7 @@ p_fail :: proc(p: ^Parser, pos: Pos, msg: string) -> bool {
 
 @(private) p_check_depth :: #force_inline proc(p: ^Parser) -> bool {
 	probe: u8
-	return uintptr(&probe) > p.stack_floor || p_fail(p, p.tok.pos, "Maximum nesting depth exceeded")
+	return uintptr(&probe) > p.stack_floor || p_fail(p, p.tok.pos, TOO_DEEP)
 }
 
 @(private) p_check_octal :: #force_inline proc(p: ^Parser) -> bool {
@@ -677,6 +677,8 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 		delete(p.exprs); delete(p.stmts); delete(p.props); delete(p.params); delete(p.declarators)
 		delete(p.scope_log); delete(p.labels); delete(p.hoisted_vars); delete(p.hoist_candidates); delete(p.private_refs)
 	}
+	if a := arena_of(b.backing); a != nil { a.floor = &p.stack_floor }
+	defer if a := arena_of(b.backing); a != nil { a.floor = nil }
 	if !p_program(&p, opts, &fn) || p.err != nil {
 		if p.err == nil { p_unexpected(&p) }
 		return nil, p.err

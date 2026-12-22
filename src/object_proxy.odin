@@ -1,8 +1,7 @@
 package day
 
 proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, target, handler: ^Object, ok: bool) {
-	marker: u8
-	if uintptr(&marker) < vm.native_limit {
+	if native_stack_low(vm) {
 		throw_stack_overflow(vm)
 		return
 	}
@@ -257,7 +256,7 @@ proxy_own_keys :: proc "contextless" (vm: ^VM, p: ^Proxy, filter: Keys_Filter) -
 			return nil, false
 		}
 		put(vm, seen, key, TRUE)
-		array_push(vm, keys, key_to_value(vm, key))
+		array_append(vm, keys, key_to_value(vm, key)) or_return
 	}
 	extensible := is_extensible(vm, target) or_return
 	target_keys := own_keys(vm, target, .All) or_return

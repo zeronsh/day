@@ -16,7 +16,7 @@ array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, 
 	list = new_array(vm, 0, u32(n))
 	for i in 0 ..< n {
 		x := get_index(vm, v, i) or_return
-		array_push(vm, list, x)
+		array_append(vm, list, x) or_return
 	}
 	return list, true
 }
@@ -25,7 +25,7 @@ array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, 
 list_to_stack :: proc "contextless" (vm: ^VM, list: ^Object) -> (args: [^]Value, n: int, ok: bool) {
 	n = int(elem_hdr(list).len)
 	args = vm.top
-	if uintptr(args[n:]) > uintptr(vm.stack_limit) { throw_stack_overflow(vm); return }
+	if stack_low(vm, args[n:]) { throw_stack_overflow(vm); return }
 	for i in 0 ..< n { args[i] = list.bf[i] }
 	vm.top = args[n:]
 	return args, n, true

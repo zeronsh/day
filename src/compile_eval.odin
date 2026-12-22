@@ -203,10 +203,10 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 	s := (^Eval_Scope)(as_cell(scope))
 	code: ^Code
 	{
-		arena: Arena
+		src := source_new(vm, "eval", source_text(vm, as_string(source)) or_return, true)
+		defer source_release(vm, src)
+		arena := Arena{vm = vm}
 		defer arena_destroy(&arena)
-		src := new(Source)
-		src^ = {name = "eval", text = str_to_utf8(vm, as_string(source))}
 		caller := frame_code(base)
 		src.module, src.referrer = caller.source.module, source_path(caller.source)
 		context.allocator = arena_allocator(&arena)
@@ -222,8 +222,8 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 			code, err = compile_in(vm, src, func, outer)
 		}
 		if e, bad := err.?; bad {
-			if e.is_reference { return throw_reference(vm, "%s", e.msg) }
-			return throw_syntax(vm, "%s", e.msg)
+			compile_failed(vm, "", "", e)
+			return EXC, false
 		}
 	}
 	callee := frame_callee(base)
