@@ -71,7 +71,6 @@ Finalizer :: #type proc "contextless" (vm: ^VM, c: ^Cell)
 Final_Entry :: struct { cell: ^Cell, fn: Finalizer }
 Gc_Hooks :: struct {
 	trace:      proc "contextless" (vm: ^VM, o: ^Object, weak: bool),
-	ephemerons: proc "contextless" (vm: ^VM, o: ^Object) -> (progress: bool),
 	sweep:      proc "contextless" (vm: ^VM, o: ^Object),
 }
 Gc_Job :: struct { fn: Native_Fn, arg: ^Object }
@@ -95,6 +94,7 @@ Heap :: struct {
 	after:      Vec(Gc_Job),
 	hooks:      [Kind]Gc_Hooks,
 	kept_alive: Vec(^Cell),
+	kept_epoch: u32,
 	young:      int,
 	young_limit: int,
 	live:       int,
@@ -119,6 +119,10 @@ vec_push :: #force_inline proc "contextless" (v: ^Vec($T), x: T) {
 	if v.n == v.cap { vec_grow(v) }
 	v.p[v.n] = x
 	v.n += 1
+}
+vec_free :: proc "contextless" (v: ^Vec($T)) {
+	realloc(v.p, 0)
+	v^ = {}
 }
 @(private = "file")
 vec_grow :: #force_no_inline proc "contextless" (v: ^Vec($T)) {
@@ -402,7 +406,10 @@ gc_remember :: #force_no_inline proc "contextless" (vm: ^VM, owner: ^Cell) {
 gc_hooks :: proc "contextless" (vm: ^VM, kind: Kind, hooks: Gc_Hooks) { vm.heap.hooks[kind] = hooks }
 gc_after :: proc "contextless" (vm: ^VM, fn: Native_Fn, arg: ^Object) { vec_push(&vm.heap.after, Gc_Job{fn, arg}) }
 gc_keep_alive :: proc "contextless" (vm: ^VM, c: ^Cell) { vec_push(&vm.heap.kept_alive, c) }
-gc_clear_kept :: proc "contextless" (vm: ^VM) { vm.heap.kept_alive.n = 0 }
+gc_clear_kept :: proc "contextless" (vm: ^VM) {
+	vm.heap.kept_alive.n = 0
+	vm.heap.kept_epoch += 1
+}
 
 cell_is_live :: proc "contextless" (vm: ^VM, c: rawptr) -> bool { return gc_is_marked(vm, c) }
 gc_is_marked :: #force_inline proc "contextless" (vm: ^VM, c: rawptr) -> bool {
@@ -459,14 +466,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	drain(vm)
 
 	if full {
-		for progress := true; progress; {
-			progress = false
-			for i := 0; i < h.weak.n; i += 1 {
-				o := h.weak.p[i]
-				if fn := h.hooks[o.kind].ephemerons; fn != nil && fn(vm, o) { progress = true }
-			}
-			drain(vm)
-		}
+		ephemerons_converge(vm, trace)
 		for i in 0 ..< h.weak.n { h.hooks[h.weak.p[i].kind].sweep(vm, h.weak.p[i]) }
 		shapes_sweep(vm)
 		for i in 0 ..< h.codes.n { code_drop_dead_caches(vm, h.codes.p[i]) }

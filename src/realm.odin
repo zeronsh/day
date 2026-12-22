@@ -9,6 +9,7 @@ Builtin_State :: struct {
 	array_ctor_guard: Slot_Guard,
 	array_species_guard: Slot_Guard,
 	array_values:     ^Object,
+	set_values:       Value,
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
 	throw_type_error: ^Object,
@@ -22,7 +23,6 @@ Builtin_State :: struct {
 	start:            time.Tick,
 	random:           [2]u64,
 	zone:             Zone_Cache,
-	regexp:           Regexp_State,
 }
 
 Fn_Spec :: struct { name: string, length: int, fn: Native_Fn }
@@ -65,9 +65,9 @@ realm_init :: proc(vm: ^VM) {
 	init_math(vm)
 	init_date(vm)
 	init_array(vm)
+	init_collections(vm)
 	init_reflect(vm)
 	init_proxy(vm)
-	init_regexp(vm)
 	init_console(vm)
 	iter_guard_init(vm)
 	intrinsics_init(vm)
