@@ -45,7 +45,7 @@ gen_class :: proc(g: ^Gen, c: ^Class, dst: int, name: string, name_reg := NO_REG
 	for b in bindings { enter_hidden(g, b) }
 	if b := ci.name_b; b != nil && b.touched {
 		b.reg = temp(g)
-		if ci.name_late {
+		if ci.name_late || b.boxed {
 			load_prim(g, b.reg, EMPTY)
 			if b.boxed { emit(g, .NewBox, b.reg, b.reg) }
 		}
@@ -95,7 +95,7 @@ gen_class :: proc(g: ^Gen, c: ^Class, dst: int, name: string, name_reg := NO_REG
 
 init_class_name :: proc(g: ^Gen, b: ^Binding, ctor: int) {
 	if b == nil || !b.touched { return }
-	if b.boxed { emit(g, .NewBox, b.reg, ctor) } else { mov(g, b.reg, ctor) }
+	if b.boxed { emit(g, .SetBox, b.reg, ctor) } else { mov(g, b.reg, ctor) }
 }
 
 new_private_name :: proc(g: ^Gen, b: ^Binding, name: string) {

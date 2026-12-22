@@ -1181,6 +1181,7 @@ walk_class :: proc(r: ^Resolver, c: ^Class) {
 		walk_function(r, fn)
 	} else {
 		ci.ctor = synthetic_fn(r, c, ci, c.heritage != nil ? .Derived_Ctor : .Class_Ctor)
+		if ci.name_b != nil && !ci.name_late { ci.name_b.self_fn = ci.ctor }
 		if ci.has_fields { ci.fields_inline, ci.fields_walked = true, true }
 		walk_synthetic(r, ci.ctor, ci, false)
 	}
