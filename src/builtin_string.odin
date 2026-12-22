@@ -56,6 +56,18 @@ symbol_descriptive_string :: proc "contextless" (vm: ^VM, s: ^Symbol) -> (ret: ^
 
 @(private = "file") string_from_char_code :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
 	if argc == 1 { return from_cell(str_char(vm, u16(to_int32(vm, args[0]) or_return))), true }
+	seen := u64(0)
+	for v in args[:argc] { seen |= is_int(v) ? u64(u32(as_int(v))) : 1 << 32 }
+	if argc > 0 && seen >> 32 == 0 {
+		if u16(seen) < 256 {
+			s, p := str_new_latin1(vm, argc)
+			for i in 0 ..< argc { p[i] = u8(as_int(args[i])) }
+			return from_cell(s), true
+		}
+		s, p := str_new_utf16(vm, argc)
+		for i in 0 ..< argc { p[i] = u16(as_int(args[i])) }
+		return from_cell(s), true
+	}
 	sb: Str_Builder
 	sb_init(vm, &sb, argc)
 	for i in 0 ..< argc { sb_unit(&sb, u16(to_int32(vm, args[i]) or_return)) }
@@ -120,8 +132,10 @@ symbol_descriptive_string :: proc "contextless" (vm: ^VM, s: ^Symbol) -> (ret: ^
 
 @(private = "file") string_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
 	s := this_string(vm, this) or_return
-	for i in 0 ..< argc { s = str_concat(vm, s, to_str(vm, args[i]) or_return) or_return }
-	return from_cell(s), true
+	if argc == 0 { return from_cell(s), true }
+	tail := to_str(vm, args[0]) or_return
+	for i in 1 ..< argc { tail = str_concat(vm, tail, to_str(vm, args[i]) or_return) or_return }
+	return string_value(str_concat(vm, s, tail))
 }
 
 @(private = "file") search_operands :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (s, p: ^String, ok: bool) {

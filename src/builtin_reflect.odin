@@ -14,6 +14,11 @@ array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, 
 	n = length_of(vm, o) or_return
 	if n > MAX_SPREAD_ARGS { throw_range(vm, "Too many arguments in function call"); return }
 	list = new_array(vm, 0, u32(n))
+	if ta := (^Typed_Array)(o); o.kind == .Typed_Array && !elem_is_big(ta.elem) && 0 < n && n <= i64(min(ta.len, int(elem_hdr(list).cap))) {
+		for i in 0 ..< int(n) { list.bf[i] = elem_load(vm, ta.data[i << ta.shift:], ta.elem) }
+		elem_hdr(list).len = u32(n)
+		return list, true
+	}
 	for i in 0 ..< n {
 		x := get_index(vm, v, i) or_return
 		array_append(vm, list, x) or_return

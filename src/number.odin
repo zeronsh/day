@@ -212,7 +212,14 @@ num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String {
 	frac := v - whole
 	delta := max(0.5 * (transmute(f64)(transmute(u64)v + 1) - v), transmute(f64)u64(1))
 	end := POINT
-	if frac >= delta {
+	if radix == 2 && frac >= f64(1.0 / 2048) {
+		buf[end] = '.'
+		end += 1
+		for bits := u64(frac * (1 << 64)); bits != 0; bits <<= 1 {
+			buf[end] = u8(bits >> 63)
+			end += 1
+		}
+	} else if frac >= delta {
 		buf[end] = '.'
 		end += 1
 		for {
