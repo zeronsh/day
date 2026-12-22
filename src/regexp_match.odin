@@ -592,11 +592,66 @@ memo_bit :: #force_inline proc "contextless" ($T: typeid, $COUNTED: bool, ops: [
 	return &to_pc(regs[-3])[i >> 6], 1 << (i & 63)
 }
 
+Re_Run :: enum u8 { Lazy, Exclusive, Greedy, Greedy_Points }
+
+@(private="file")
+Known :: enum u8 { Unknown, Failed, Single, Several }
+
+@(private="file")
+known_run :: #force_no_inline proc "contextless" ($T: typeid, ops: [^]u64, p, end, start: rawptr, regs: [^]u64) -> (e: [^]T, known: Known) {
+	class, s, minimum, kind := (^Re_Class)(to_ptr(ops[2])), ([^]T)(p), uintptr(ops[3]), Re_Run(ops[4])
+	i := uintptr(0)
+	for {
+		if rawptr(s[i:]) == end || !class_has_unit(class, s[i]) { return nil, .Unknown }
+		i += 1
+		word, mask := memo_bit(T, false, ops, s[i:], start, regs)
+		if word^ & mask != 0 { break }
+		if kind == .Lazy { return nil, .Unknown }
+	}
+	most := i + minimum - 1
+	for i < most && rawptr(s[i:]) != end && class_has_unit(class, s[i]) { i += 1 }
+	if i < minimum { return nil, .Failed }
+	e = s[min(i, most):]
+	switch kind {
+	case .Lazy: return e, .Single
+	case .Exclusive:
+		if i < most || rawptr(e) == end || !class_has_unit(class, e[0]) { return nil, .Unknown }
+		return nil, .Failed
+	case .Greedy, .Greedy_Points:
+	}
+	low := s[minimum:]
+	retry := to_pc(ops[5])
+	found: bool
+	when T == u16 {
+		if kind == .Greedy_Points { e, found = retreat(T, true, e, low, ([^]T)(end), retry[1]) } else { e, found = retreat(T, false, e, low, ([^]T)(end), retry[1]) }
+	} else { e, found = retreat(T, false, e, low, ([^]T)(end), retry[1]) }
+	return e, found ? .Several : .Failed
+}
+
 re_op_memo :: proc "contextless" ($T: typeid, $COUNTED, $RUN: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		if is_full(bt, limit) { return #must_tail grow(pc[-1:], p, end, start, bt, regs, limit) }
-		when COUNTED { WORDS :: 4 } else when RUN { WORDS :: 3 } else { WORDS :: 2 }
+		when COUNTED { WORDS :: 4 } else when RUN { WORDS :: 6 } else { WORDS :: 2 }
 		word, mask := memo_bit(T, COUNTED, pc, p, start, regs)
+		when RUN {
+			if word^ & mask == 0 {
+				if e, run := known_run(T, pc, p, end, start, regs); run != .Unknown {
+					if run == .Failed {
+						word^ |= mask
+						q := to_pc(bt[-1])
+						return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
+					}
+					top := push(bt, p, pc[WORDS:])
+					q := to_pc(pc[5])
+					if run == .Single { return #must_tail op_at(q)(q[1:], e, end, start, top, regs, limit) }
+					if low := ([^]T)(p)[pc[3]:]; e != low {
+						top[0], top[1], top[2] = to_word(low), to_word(e), to_word(q)
+						top = top[3:]
+					}
+					return #must_tail op_at(q[2:])(q[3:], e, end, start, top, regs, limit)
+				}
+			}
+		}
 		if word^ & mask == 0 { return #must_tail op_at(pc[WORDS + 1:])(pc[WORDS + 2:], p, end, start, push(bt, p, pc[WORDS:]), regs, limit) }
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
@@ -614,7 +669,7 @@ re_op_memo_failed :: proc "contextless" ($T: typeid, $COUNTED: bool) -> Re_Op {
 
 re_op_memo_failed_run :: proc "contextless" ($T: typeid) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
-		ops := pc[-4:]
+		ops := pc[-7:]
 		for s := ([^]T)(p); ; s = s[1:] {
 			word, mask := memo_bit(T, false, ops, s, start, regs)
 			if word^ & mask != 0 { break }
@@ -629,8 +684,8 @@ re_op_memo_failed_run :: proc "contextless" ($T: typeid) -> Re_Op {
 re_op_split_if :: proc "contextless" ($T: typeid) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		if is_full(bt, limit) { return #must_tail grow(pc[-1:], p, end, start, bt, regs, limit) }
+		if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
 		if bit(class_bits(pc[2]), index_at(([^]T)(p), ([^]T)(end))) {
-			if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
 			q := to_pc(pc[0])
 			return #must_tail op_at(q)(q[1:], p, end, start, push(bt, p, pc[1]), regs, limit)
 		}
@@ -639,8 +694,9 @@ re_op_split_if :: proc "contextless" ($T: typeid) -> Re_Op {
 	}
 }
 
-re_op_branch :: proc "contextless" ($T: typeid) -> Re_Op {
+re_op_branch :: proc "contextless" ($T: typeid, $REPEATS: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		when REPEATS { if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) } }
 		if bit(class_bits(pc[2]), index_at(([^]T)(p), ([^]T)(end))) {
 			q := to_pc(pc[0])
 			return #must_tail op_at(q)(q[1:], p, end, start, bt, regs, limit)
@@ -653,11 +709,11 @@ re_op_branch :: proc "contextless" ($T: typeid) -> Re_Op {
 re_op_choose :: proc "contextless" ($T: typeid) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		if is_full(bt, limit) { return #must_tail grow(pc[-1:], p, end, start, bt, regs, limit) }
+		if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
 		i := index_at(([^]T)(p), ([^]T)(end))
 		if bit(class_bits(pc[2]), i) {
 			q := to_pc(pc[0])
 			if bit(class_bits(pc[3]), i) {
-				if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
 				return #must_tail op_at(q)(q[1:], p, end, start, push(bt, p, pc[1]), regs, limit)
 			}
 			return #must_tail op_at(q)(q[1:], p, end, start, bt, regs, limit)

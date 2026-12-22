@@ -63,6 +63,7 @@ Builder :: struct {
 	memo_words: [dynamic]int,
 	floor: uintptr,
 	restored: [2]int,
+	run: struct { word: int, target: Label },
 }
 @(private="file")
 Interned_Bits :: struct { bits: Re_Bits, offset: int }
@@ -1102,9 +1103,9 @@ is_full_set :: proc(b: ^Builder, bits: Re_Bits) -> bool {
 }
 
 @(private="file")
-emit_choice :: proc(b: ^Builder, x, y: Re_Bits, to_x, to_y: Label) {
+emit_choice :: proc(b: ^Builder, x, y: Re_Bits, to_x, to_y: Label, repeats := false) {
 	if disjoint(x, y) {
-		word(b, sized(b, re_op_branch(u8), re_op_branch(u16)))
+		word(b, repeats ? sized(b, re_op_branch(u8, true), re_op_branch(u16, true)) : sized(b, re_op_branch(u8, false), re_op_branch(u16, false)))
 	} else if is_full_set(b, x) {
 		word(b, op(re_op_split))
 	} else if is_full_set(b, y) {
@@ -1292,16 +1293,30 @@ emit_memo :: proc(b: ^Builder, id: int) {
 
 @(private="file")
 emit_run_memo :: proc(b: ^Builder, n: ^Ir) {
-	if !b.guarded || b.counter >= 0 || n.leading || n.max != RE_INFINITY || n.kids[0].kind == .Points { return }
-	if !is_unit(n.kids[0]) { return }
+	b.run.word = -1
+	kid := n.kids[0]
+	points := kid.kind == .Points && kid.closed && n.greedy && n.min == 0
+	if !b.guarded || b.counter >= 0 || n.leading || n.max != RE_INFINITY || !is_unit(kid) && !points { return }
 	id := new_memo(b)
 	if id < 0 { return }
-	set := unit_ranges(n.kids[0]) or_else nil
+	set := points ? re_set_of(..kid.set) : unit_ranges(kid) or_else nil
 	word(b, sized(b, re_op_memo(u8, false, true), re_op_memo(u16, false, true)), u64(id))
 	append_one(&b.memo_words, len(b.code))
 	word(b, 0)
 	data_word(b, add_class(b, set[:]))
+	word(b, u64(n.min))
+	b.run = {len(b.code), new_label(b)}
+	word(b, u64(Re_Run.Lazy))
+	label_word(b, b.run.target)
 	word(b, sized(b, re_op_memo_failed_run(u8), re_op_memo_failed_run(u16)))
+}
+
+@(private="file")
+place_run :: proc(b: ^Builder, kind: Re_Run) {
+	if b.run.word < 0 { return }
+	b.code[b.run.word] = u64(kind)
+	place(b, b.run.target)
+	b.run.word = -1
 }
 
 @(private="file")
@@ -1320,8 +1335,8 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 	exit := new_label(b)
 	b.straight = false
 
-	choose :: proc(b: ^Builder, greedy: bool, body, exit_bits: Re_Bits, enter, exit: Label) {
-		if greedy { emit_choice(b, body, exit_bits, enter, exit) } else { emit_choice(b, exit_bits, body, exit, enter) }
+	choose :: proc(b: ^Builder, greedy: bool, body, exit_bits: Re_Bits, enter, exit: Label, repeats := false) {
+		if greedy { emit_choice(b, body, exit_bits, enter, exit, repeats) } else { emit_choice(b, exit_bits, body, exit, enter, repeats) }
 	}
 
 	if unrolls(n) {
@@ -1342,14 +1357,14 @@ emit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, back: bool) {
 			head := new_memo(b)
 			emit_memo(b, head)
 			if n.min > 0 && !nullable {
-				choose(b, n.greedy, body, exit_bits, last, exit)
+				choose(b, n.greedy, body, exit_bits, last, exit, true)
 			} else {
 				enter := new_label(b)
 				choose(b, n.greedy, body, exit_bits, enter, exit)
 				place(b, enter)
 				optional(b, n, kid, inside, back, clears, position)
 				emit_memo(b, head)
-				choose(b, n.greedy, body, exit_bits, enter, exit)
+				choose(b, n.greedy, body, exit_bits, enter, exit, true)
 			}
 		} else {
 			for _ in n.min ..< n.max {
@@ -1410,9 +1425,10 @@ emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 			data_word(b, add_class(b, kid.set))
 		}
 		word(b, u64(n.min), limit)
-		if whole && exclusive { return true }
+		if whole && exclusive { place_run(b, .Exclusive); return true }
 		skip_word(b, n)
 		bits_word(b, follow.accept ? FULL_BITS : follow.bits)
+		place_run(b, .Greedy_Points)
 		word(b, op(re_op_span_retry(u16, true)))
 		bits_word(b, follow.accept ? FULL_BITS : follow.bits)
 		return true
@@ -1447,10 +1463,12 @@ emit_unit_repeat :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow) -> bool {
 			word(b, op(re_op_skip))
 			skip_word(b, n)
 		}
+		place_run(b, .Exclusive)
 		return true
 	}
 	skip_word(b, n)
 	bits_word(b, follow.bits)
+	place_run(b, .Greedy)
 	word(b, sized(b, re_op_span_retry(u8, false), re_op_span_retry(u16, false)))
 	bits_word(b, follow.bits)
 	return true
@@ -1474,6 +1492,7 @@ emit_lazy :: proc(b: ^Builder, n: ^Ir, follow: Re_Follow, exclusive: bool) -> bo
 	if exclusive { bits_word(b, {}) } else if b.wide { data_word(b, add_class(b, members[:])) } else { bits_word(b, kid.first.bits) }
 	skip_word(b, n)
 	word(b, unit_op(b, s.kind, .Lazy_Resume))
+	place_run(b, .Lazy)
 	return true
 }
 
@@ -1511,8 +1530,8 @@ emit_look :: proc(b: ^Builder, n: ^Ir) {
 	b.straight = false
 	fixed := n.behind && kid.min_len == kid.max_len && !has_reference(kid) && !has_points(kid) && !repeats_capture(kid)
 	r := new_register(b, 2)
-	b.unmemoized += 1
-	defer b.unmemoized -= 1
+	if n.behind { b.unmemoized += 1 }
+	defer if n.behind { b.unmemoized -= 1 }
 	if n.groups_to > n.groups_from {
 		word(b, op(re_op_save(false)), u64(2 * n.groups_from), u64(2 * n.groups_to))
 		restore_word(b, 2 * int(n.groups_from), 2 * int(n.groups_to - n.groups_from))
