@@ -55,11 +55,19 @@ if (!tests.length) {
   }
 }
 
+const MAC = process.platform === "darwin";
+
+function macUsage(text) {
+  const times = /([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys/.exec(text);
+  const size = /(\d+)\s+maximum resident set size/.exec(text);
+  return times && size ? [text, Number(size[1]) / 1024, times[2], times[3]] : null;
+}
+
 function run(binary, test, id) {
   return new Promise((done) => {
     const log = join(WORK, `log-${process.pid}-${id}`);
     const fd = openSync(log, "w");
-    const child = spawn("/usr/bin/time", ["-f", "%M %U %S", resolve(binary), test.path], { stdio: ["ignore", "pipe", "pipe", fd], timeout: 60000 });
+    const child = spawn("/usr/bin/time", [...(MAC ? ["-l"] : ["-f", "%M %U %S"]), resolve(binary), test.path], { stdio: ["ignore", "pipe", "pipe", fd], timeout: 60000 });
     closeSync(fd);
     let out = "", err = "";
     child.stdout.on("data", (d) => (out += d));
@@ -70,7 +78,7 @@ function run(binary, test, id) {
       const words = new BigUint64Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
       const pauses = [];
       for (let i = 0; i + 2 < words.length; i += 3) pauses.push(Number(words[i + 1]) / 1e6);
-      const usage = /^(\d+) ([\d.]+) ([\d.]+)$/m.exec(err);
+      const usage = MAC ? macUsage(err) : /^(\d+) ([\d.]+) ([\d.]+)$/m.exec(err);
       if (code !== 0 || !usage) return done({ error: (err + out).trim().split("\n")[0].slice(0, 100) });
       const sorted = pauses.slice().sort((a, b) => a - b);
       const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
