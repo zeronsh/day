@@ -55,10 +55,7 @@ gen_body :: proc(g: ^Gen) {
 	if fn.body_env.scope != func.param_scope { enter_body_scope(g) }
 	if func.kind == .Eval && fn.eval_vars != nil { declare_eval_vars(g) }
 	if func.expr_body != nil {
-		mark := g.next
-		v := expr_any(g, func.expr_body)
-		emit_return(g, v)
-		g.next = mark
+		gen_return(g, func.expr_body)
 	} else {
 		if func.kind == .Script || func.kind == .Eval {
 			g.completion = temp(g)
@@ -71,7 +68,39 @@ gen_body :: proc(g: ^Gen) {
 	emit_stubs(g)
 }
 
+gen_return :: proc(g: ^Gen, e: Expr) {
+	mark := g.next
+	defer g.next = mark
+	cleanup := has_cleanup(g)
+	if e == nil {
+		if !cleanup && !is_generator_like(g) && g.func.kind != .Derived_Ctor { emit(g, .ReturnUndef); return }
+		v := temp(g)
+		load_prim(g, v, UNDEFINED)
+		leave_to(g, Exit{is_return = true, target = -1}, v)
+		return
+	}
+	#partial switch x in e {
+	case ^E_Paren: gen_return(g, x.x); return
+	case ^E_Cond:
+		if cleanup || const_truth(g, x.test) != .Unknown { break }
+		other := new_label(g)
+		cond_jump(g, x.test, false, other)
+		gen_return(g, x.then)
+		bind(g, other)
+		gen_return(g, x.else_)
+		return
+	}
+	v := expr_any(g, e)
+	if g.func.is_async && g.func.is_generator {
+		t := is_temp(g, v) ? v : temp(g)
+		emit(g, .Await, t, v)
+		v = t
+	}
+	leave_to(g, Exit{is_return = true, target = -1}, v)
+}
+
 gen_fallthrough :: proc(g: ^Gen) {
+	if unreachable_here(g) { return }
 	switch {
 	case g.func.kind == .Script || g.func.kind == .Eval: emit(g, .Return, g.completion)
 	case is_generator_like(g):

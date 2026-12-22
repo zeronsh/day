@@ -60,6 +60,7 @@ Gen :: struct {
 	chain: Label,
 	long_jumps, strict: bool,
 	protected: int,
+	last_op, last_bound: int,
 	err: ^Maybe(Syntax_Error),
 }
 
@@ -86,6 +87,7 @@ fail :: proc(g: ^Gen, msg: string) {
 emit_ins :: proc(g: ^Gen, i: Ins) -> int {
 	at := len(g.code)
 	if g.pos != g.line_pos { note_line(g, at) }
+	g.last_op = at
 	append(&g.code, i)
 	for _ in 0 ..< op_words(ins_op(i)) { append(&g.code, Ins(0)) }
 	return at
@@ -177,10 +179,18 @@ name_k :: proc(g: ^Gen, name: string) -> int {
 tdz_name :: proc(g: ^Gen, name: string) -> int { i := name_k(g, name); return i < 65536 ? i : 0 }
 
 new_label :: proc(g: ^Gen) -> Label { append(&g.labels, -1); return Label(len(g.labels) - 1) }
-bind :: proc(g: ^Gen, l: Label) { g.labels[l] = len(g.code) }
+bind :: proc(g: ^Gen, l: Label) { g.labels[l], g.last_bound = len(g.code), len(g.code) }
+unreachable_here :: proc(g: ^Gen) -> bool {
+	if len(g.code) == 0 || g.last_bound == len(g.code) { return false }
+	#partial switch ins_op(g.code[g.last_op]) {
+	case .Return, .ReturnUndef, .Jmp, .Throw, .ThrowErr, .GenReturn, .CtorReturn: return true
+	}
+	return false
+}
 is_bound :: proc(g: ^Gen, l: Label) -> bool { return g.labels[l] >= 0 }
 
 jump :: proc(g: ^Gen, l: Label) {
+	if unreachable_here(g) { return }
 	at := emit_bc(g, .Jmp, 0, 0)
 	append(&g.patches, Patch{l, u32(at), true})
 }
@@ -198,7 +208,8 @@ jump_ab :: proc(g: ^Gen, op: Op, a, b: int, l: Label, x := 0) {
 	}
 	emit(g, op, a, b, 1, x)
 	emit_bc(g, .Jmp, 0, 1)
-	jump(g, l)
+	at := emit_bc(g, .Jmp, 0, 0)
+	append(&g.patches, Patch{l, u32(at), true})
 }
 
 resolve_jumps :: proc(g: ^Gen) -> bool {
@@ -385,7 +396,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		g.vm, g.src, g.r, g.fn, g.func, g.parent, g.out, g.roots, g.err = vm, src, r, fn, fn.func, parent, out, roots, err
 		g.long_jumps, g.strict = long, fn.func.is_strict
 		g.completion, g.fresh = NO_REG, NO_REG
-		g.chain = NO_LABEL
+		g.chain, g.last_bound = NO_LABEL, -1
 		g.pos, g.line_pos = fn.func.pos, fn.func.pos
 		g.module = parent != nil ? parent.module : fn.func.module
 		fn.gen = g
@@ -567,6 +578,24 @@ binding_reg :: proc(g: ^Gen, b: ^Binding, tdz: bool) -> int {
 	if r, ok := g.cached[b]; ok { return r }
 	return NO_REG
 }
+
+hoist_loop :: proc(g: ^Gen, node: rawptr) -> []^Binding {
+	l := (^Loop)(g.r.notes[node])
+	if l == nil { return nil }
+	hoisted: [dynamic]^Binding
+	for b in l.hoist {
+		if b.global || b.boxed || b.fn == g.fn || in_module_slot(b) || b in g.cached { continue }
+		if _, ok := through_callee(g, b); ok { continue }
+		r := temp(g)
+		load_binding(g, b, false, r)
+		g.cached[b] = r
+		append(&hoisted, b)
+	}
+	g.local_top = g.next
+	return hoisted[:]
+}
+
+unhoist :: proc(g: ^Gen, hoisted: []^Binding) { for b in hoisted { delete_key(&g.cached, b) } }
 
 store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 	if b == nil || b.global { emit_bc(g, .SetGlobal, src, name_k(g, name), g.strict ? 1 : 0); return }
