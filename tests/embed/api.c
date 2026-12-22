@@ -413,6 +413,8 @@ static void crowds(day_vm *vm) {
 	int64_t held = 0;
 	while (day_typeof(vm, day_global(vm)) != DAY_EXCEPTION) held++;
 	CHECK(held > 1 << 20);
+	CHECK(is_text(vm, day_take_exception(vm), "RangeError: Too many values are held; open and close a scope around repeated work"));
+	while (day_typeof(vm, day_global(vm)) != DAY_EXCEPTION) held++;
 	CHECK(day_typeof(vm, day_function(vm, "", 0, add, NULL, count_release)) == DAY_EXCEPTION);
 	CHECK(day_typeof(vm, day_host_object(vm, &point_class, NULL, day_undefined())) == DAY_EXCEPTION);
 	CHECK(eval_number(vm, "1 + 1") == 2);

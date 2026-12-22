@@ -29,6 +29,7 @@ FAILED :: Handle(EXC)
 HANDLE_INDEX_SHIFT :: 4
 HANDLE_SERIAL_SHIFT :: 28
 HANDLE_INDEX_MAX :: 1 << (HANDLE_SERIAL_SHIFT - HANDLE_INDEX_SHIFT) - 1
+HANDLE_CROWD :: HANDLE_INDEX_MAX - 4096
 HANDLE_SERIAL_MASK :: u64(1) << (49 - HANDLE_SERIAL_SHIFT) - 1
 
 Host_Arguments :: struct { data: rawptr, self, target: Handle, values: [^]Handle, count: uint }
@@ -136,11 +137,11 @@ when EMBED {
 	}
 
 	@(private = "file")
-	handles_grow :: #force_no_inline proc "contextless" (t: ^Handle_Table, room := 1) -> bool {
-		if t.n + room > HANDLE_INDEX_MAX { return false }
+	handles_grow :: #force_no_inline proc "contextless" (t: ^Handle_Table, room := 1, most := HANDLE_CROWD) -> bool {
+		if t.n + room > most { return false }
 		cap := max(64, t.cap)
 		for cap < t.n + room { cap *= 2 }
-		cap = min(cap, HANDLE_INDEX_MAX)
+		cap = min(cap, most)
 		slots := ([^]Handle_Slot)(c_realloc(t.slots, uint(cap * size_of(Handle_Slot))))
 		if slots == nil { return false }
 		t.slots, t.cap = slots, cap
@@ -153,8 +154,15 @@ when EMBED {
 	}
 
 	@(private = "file")
+	handles_cut :: #force_inline proc "contextless" (t: ^Handle_Table, n: int) {
+		t.n = n
+		if intrinsics.expect(t.cap == HANDLE_INDEX_MAX, false) && n < HANDLE_CROWD { t.cap = HANDLE_CROWD }
+	}
+
+	@(private = "file")
 	handles_refuse :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
 		enter(vm)
+		if vm.embed.handles.cap == HANDLE_CROWD { handles_grow(&vm.embed.handles, 4096, HANDLE_INDEX_MAX) }
 		throw_range(vm, "Too many values are held; open and close a scope around repeated work")
 		handle_fail(vm)
 		return false
@@ -249,7 +257,8 @@ when EMBED {
 	scope_close :: proc "contextless" (vm: ^VM, scope: Handle_Scope, keep: Value) -> Handle {
 		e := &vm.embed
 		if scope.level > e.level || scope.level <= e.floor.level || int(scope.n) > e.handles.n || scope.n < e.floor.n { misuse("a scope was closed twice or out of order") }
-		e.handles.n, e.level = int(scope.n), scope.level - 1
+		handles_cut(&e.handles, int(scope.n))
+		e.level = scope.level - 1
 		return handle_new(vm, keep)
 	}
 
@@ -444,13 +453,19 @@ when EMBED {
 		return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 	}
 
+	@(private = "file")
+	stop_end :: proc "contextless" (vm: ^VM) {
+		if vm.embed.stopping && vm.heap.refused { vm.heap.refused, vm.heap.scrub = false, true }
+		vm.embed.stopping = false
+	}
+
 	time_limit_set :: proc "contextless" (vm: ^VM, ns: i64) -> bool {
 		e := &vm.embed
 		if ns > 0 && !e.watch.started && !watch_start(vm) { return false }
 		if ns == 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
 		e.limit_ns = ns
 		if ns > 0 && e.depth > 0 { deadline_start(vm) }
-		if e.stopping && !interrupt_pending(vm) { e.stopping = false }
+		if !interrupt_pending(vm) { stop_end(vm) }
 		return true
 	}
 
@@ -633,7 +648,8 @@ when EMBED {
 		fp_enter(vm)
 		if argc > HOST_ARGS_INLINE { c_free(values) }
 		res, ok = handle_get(vm, result)
-		e.handles.n, e.floor, e.level = n, floor, level
+		handles_cut(&e.handles, n)
+		e.floor, e.level = floor, level
 		thrown := e.pending
 		e.pending = EMPTY
 		if ok { return }

@@ -48,6 +48,7 @@ static const char *endless[] = {
 	"Atomics.wait(new Int32Array(new SharedArrayBuffer(8)), 0, 0)",
 	"for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(8)), 0, 0, 1)",
 	"let n = 0n; for (;;) n = n + 1n & 255n",
+	"for (;;) BigInt('9'.repeat(300)).toString()",
 	"for (;;) new Array(100).fill(0)",
 	"for (;;) ({}).toString()",
 	"for (;;) { using x = { [Symbol.dispose]() {} } }",
@@ -210,6 +211,10 @@ static day_value stop_and_fill(day_vm *vm, const day_arguments *a) {
 	day_interrupt(vm);
 	return day_array(vm, a->data, 2 << 20);
 }
+static day_value wait_and_fill(day_vm *vm, const day_arguments *a) {
+	usleep(BUDGET * 1500);
+	return day_array(vm, a->data, 2 << 20);
+}
 static void refused(void) {
 	day_vm *vm = prepared();
 	day_value *values = malloc((2 << 20) * sizeof *values);
@@ -219,6 +224,13 @@ static void refused(void) {
 	day_value v = eval(vm, "fill()");
 	CHECK(day_typeof(vm, v) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
 	CHECK(eval_number(vm, "1 + 1") == 2);
+	put_global(vm, "late", day_function(vm, "late", 0, wait_and_fill, values, NULL));
+	day_vm *outer = day_enter(vm);
+	CHECK(day_set_time_limit(vm, BUDGET));
+	v = eval(vm, "late()");
+	CHECK(day_typeof(vm, v) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)) && day_set_time_limit(vm, 0));
+	CHECK(eval_number(vm, "1 + 1") == 2);
+	day_leave(vm, outer);
 	day_free(vm);
 	free(values);
 }
