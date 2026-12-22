@@ -386,13 +386,12 @@ static void refusals(void) {
 	CHECK(budget.refused == 0);
 	CHECK(number("let all = []; 0") == 0);
 	for (int i = 0; i < 4; i++) {
-		CHECK(JS_IsException(eval_as("while (all.length < 2e4) all.push(new Array(200).fill(0));", 0)));
+		CHECK(JS_IsException(eval_as("all = []; try { while (all.length < 2e4) all.push(new Array(200).fill(0)); } catch (e) { all = null; throw e; }", 0)));
 		JS_FreeValue(ctx, JS_GetException(ctx));
-		JS_FreeValue(ctx, eval_as("all = [];", 0));
 	}
 	CHECK(budget.refused >= 4 && budget.most > 4 << 20 && budget.most <= 8 << 20);
 	JS_RunGC(small);
-	CHECK(budget.used < 2 << 20);
+	CHECK(budget.used >= 64 << 10 && budget.used < 2 << 20);
 	JS_FreeContext(ctx);
 	JS_FreeRuntime(small);
 	CHECK(budget.used == 0);
