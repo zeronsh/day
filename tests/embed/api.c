@@ -269,6 +269,9 @@ static void image_release(void *vm) {
 	day_adjust_memory(vm, -(1 << 20));
 }
 static const day_class image_class = {image_release};
+static int dropped;
+static void count_drop(void *data) { (void)data; dropped++; }
+static const day_class counted_class = {count_drop};
 static double large[1 << 17];
 
 static void buffers(day_vm *vm) {
@@ -312,6 +315,19 @@ static void buffers(day_vm *vm) {
 	CHECK(released > 100);
 	for (int i = 0; i < 3 && released < 400; i++) day_collect(vm);
 	CHECK(released >= 398 && day_heap_size(vm) < before + (4 << 20));
+	day_ref recent[8];
+	int most = 0;
+	for (int i = 0; i < 8 + 192 / LOAD; i++) {
+		static day_value objects[1000];
+		scope = day_open_scope(vm);
+		for (int j = 0; j < 1000 / LOAD; j++) objects[j] = day_host_object(vm, &counted_class, NULL, day_null());
+		if (i >= 8) day_drop(vm, recent[i % 8]);
+		recent[i % 8] = day_hold(vm, day_array(vm, objects, 1000 / LOAD));
+		day_close_scope(vm, scope, day_undefined());
+		if ((i + 1) * (1000 / LOAD) - dropped > most) most = (i + 1) * (1000 / LOAD) - dropped;
+	}
+	CHECK(most < 50000);
+	for (int i = 0; i < 8; i++) day_drop(vm, recent[i]);
 	released = 1;
 	day_value own = day_array_buffer(vm, NULL, 1000, NULL, NULL);
 	unsigned char *bytes = day_bytes(vm, own, &length);

@@ -351,7 +351,7 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	total := h.live + h.external
 	growth := h.young + pending
 	if h.mark_work < MARK_WORK_HIGH { growth = growth / 100 * h.survival }
-	full := total + growth >= h.major_at || total + h.young + pending >= h.limit_at || vm.proto_epoch >= EPOCH_RENEW || forced && (h.stats.minor + h.stats.major) % 4 == 3
+	full := total + growth + finals_weight(h) >= h.major_at || total + h.young + pending >= h.limit_at || vm.proto_epoch >= EPOCH_RENEW || forced && (h.stats.minor + h.stats.major) % 4 == 3
 	gc_collect(vm, full)
 	if !full { return }
 	total = h.live + h.external + pending
@@ -359,6 +359,10 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 }
 
 HEAP_STEP :: 64 << 10
+when EMBED { FINAL_WEIGHT :: 256 } else { FINAL_WEIGHT :: 0 }
+
+@(private = "file")
+finals_weight :: #force_inline proc "contextless" (h: ^Heap) -> int { return h.finals.n * FINAL_WEIGHT }
 
 @(private = "file")
 heap_exhaust :: proc "contextless" (vm: ^VM) {
@@ -766,7 +770,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 
 	total := h.live + h.external
 	if full {
-		h.major_at = total * 2 + MAJOR_MIN
+		h.major_at = total * 2 + finals_weight(h) * 2 + MAJOR_MIN
 		h.passing_counted = h.passing
 		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)), (h.limit - total) >> BLOCK_SHIFT))
 	}
