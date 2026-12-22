@@ -830,6 +830,7 @@ heap_cell_size :: proc "contextless" (vm: ^VM, c: rawptr) -> int {
 gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 	h := &vm.heap
 	if h.collecting { return }
+	json_cache_remember(vm)
 	full := full || h.forgetful
 	h.collecting = true
 	registers: Registers
@@ -853,7 +854,6 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr) {
 	h := &vm.heap
 	h.bump = {}
-	json_cache_remember(vm)
 	when GC_STRESS > 0 { if !h.forgetful { verify_old_cells(vm) } }
 	h.full, h.forgetful = full, false
 	h.pledged = 0
