@@ -599,7 +599,7 @@ async_gen_yield :: proc "contextless" (vm: ^VM, g: ^Generator, v: Value) {
 
 @(private="file")
 async_gen_resume :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v: Value) {
-	if kind == .Return && g.state != .Start && ins_x(g.pc[-1]) == 0 {
+	if kind == .Return && g.state != .Start {
 		g.state = .Running
 		g.wait = .Hold
 		p, ok := await_target(vm, v)
@@ -631,6 +631,10 @@ async_gen_run :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v
 			return
 		}
 		kind, v = Gen_Resume(q.aux), q.value
+		if kind == .Return {
+			async_gen_resume(vm, g, kind, v)
+			return
+		}
 	}
 }
 
