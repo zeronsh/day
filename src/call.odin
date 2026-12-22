@@ -14,10 +14,10 @@ ENTRY_CLASS :: 2
 op_call :: proc($HAS_THIS: bool, $MOVES: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when MOVES {
-			r[ins_a(i)] = r[ins_b(i)]
+			r[ins_a(i)] = r[at_b(i, pc)]
 			i, pc := pc[0], pc[1:]
 		}
-		f := r[ins_b(i) + THIS_SLOT:]
+		f := r[at_b(i, pc) + THIS_SLOT:]
 		callee := f[F_CALLEE]
 		when !HAS_THIS { f[0] = UNDEFINED }
 		if u64(callee) & m != 0 { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
@@ -61,9 +61,9 @@ op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 }
 
 op_call_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	f := r[ins_b(i) + THIS_SLOT:]
+	f := r[at_b(i, pc) + THIS_SLOT:]
 	fn := (^Native_Function)(uintptr(f[F_CALLEE]))
-	argc := int(ins_c(i))
+	argc := int(at_c(i, pc))
 	vm.pc = pc
 	vm.base = r
 	vm.top = f[1 + argc:]
@@ -132,7 +132,7 @@ frame_enter :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, argc: int
 }
 
 op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	f := r[ins_b(i) + THIS_SLOT:]
+	f := r[at_b(i, pc) + THIS_SLOT:]
 	callee := f[F_CALLEE]
 	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	fn := (^Function)(uintptr(callee))
@@ -140,7 +140,7 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	code := fn.code
 	cache := &code.instance
 	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
-	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
+	if at_c(i, pc) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
 	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
 	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(o)^ = cache.header

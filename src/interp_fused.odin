@@ -51,7 +51,7 @@ fuse_pairs :: proc(code: []Ins) {
 }
 
 op_mov_get_prop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := r[ins_b(i)]
+	v := r[at_b(i, pc)]
 	r[ins_a(i)] = v
 	n := pc[0]
 	if intrinsics.expect(Op(u8(n)) == .GetPropProto && u64(v) & m == 0, true) {
@@ -66,23 +66,23 @@ op_mov_get_prop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 
 inc_jump :: proc($C: Cmp, $F: Form) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		a := r[ins_b(i)]
+		a := r[at_b(i, pc)]
 		n := pc[0]
-		when F == .RR { b := r[ins_b(n)]; ints := u64(a) & u64(b) >= t }
-		when F == .RK { b := k[ins_b(n)]; ints := u64(a) & u64(b) >= t }
-		when F == .RI { b := ins_sb(n); ints := u64(a) >= t }
+		when F == .RR { b := r[at_b(n, pc[1:])]; ints := u64(a) & u64(b) >= t }
+		when F == .RK { b := k[at_b(n, pc[1:])]; ints := u64(a) & u64(b) >= t }
+		when F == .RI { b := at_sb(n, pc[1:]); ints := u64(a) >= t }
 		z, o := intrinsics.overflow_add(i32(u32(a)), i32(1))
 		if intrinsics.expect(!ints || o, false) { return #must_tail handler(d, u8(Op.Inc))(i &~ 0xff | Ins(Op.Inc), pc, r, d, vm, k, t, m, acc) }
 		r[ins_a(i)] = Value(t | u64(u32(z)))
-		if compare(C, z, i32(u32(b))) { return #must_tail next(i, pc[1 + ins_sc(n):], r, d, vm, k, t, m, acc) }
+		if compare(C, z, i32(u32(b))) { return #must_tail next(i, pc[1 + at_sc(n, pc[1:]):], r, d, vm, k, t, m, acc) }
 		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 	}
 }
 
 op_inc_length_jump :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	a := r[ins_b(i)]
+	a := r[at_b(i, pc)]
 	n := pc[0]
-	v := r[ins_b(n)]
+	v := r[at_b(n, pc[1:])]
 	z, o := intrinsics.overflow_add(i32(u32(a)), i32(1))
 	if intrinsics.expect(u64(a) < t || o || u64(v) & m != 0, false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
 	kind := as_cell(v).kind
@@ -95,19 +95,19 @@ op_inc_length_jump :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: 
 	if intrinsics.expect(i32(length) < 0, false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = Value(t | u64(u32(z)))
 	r[ins_a(n)] = Value(t | u64(length))
-	if z < i32(length) { return #must_tail next(i, pc[4 + ins_sc(pc[3]):], r, d, vm, k, t, m, acc) }
+	if z < i32(length) { return #must_tail next(i, pc[4 + at_sc(pc[3], pc[4:]):], r, d, vm, k, t, m, acc) }
 	return #must_tail next(i, pc[4:], r, d, vm, k, t, m, acc)
 }
 
 op_mul_add :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	a, b := r[ins_b(i)], r[ins_c(i)]
+	a, b := r[at_b(i, pc)], r[at_c(i, pc)]
 	if intrinsics.expect(!both_double(a, b, t), false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
-	p := double_at(&r[ins_b(i)], t) * double_at(&r[ins_c(i)], t)
+	p := double_at(&r[at_b(i, pc)], t) * double_at(&r[at_c(i, pc)], t)
 	double_put(&r[ins_a(i)], p, t)
 	n := pc[0]
-	c := r[ins_b(n) ~ ins_c(n) ~ ins_a(i)]
+	c := r[at_b(n, pc[1:]) ~ at_c(n, pc[1:]) ~ ins_a(i)]
 	if intrinsics.expect(u64(c) + t >= t + t, false) { return #must_tail next(i, pc, r, d, vm, k, t, m, p) }
-	z := double_at(&r[ins_b(n) ~ ins_c(n) ~ ins_a(i)], t) + p
+	z := double_at(&r[at_b(n, pc[1:]) ~ at_c(n, pc[1:]) ~ ins_a(i)], t) + p
 	double_put(&r[ins_a(n)], z, t)
 	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, z)
 }

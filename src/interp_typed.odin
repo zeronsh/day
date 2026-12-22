@@ -34,11 +34,11 @@ same_load :: #force_inline proc "contextless" ($E: Elem_Type, e: Elem_Type) -> b
 @(private="file")
 get_typed :: proc($E: Elem_Type) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		v := r[ins_b(i)]
+		v := r[at_b(i, pc)]
 		if u64(v) & m != 0 { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
 		ta := (^Typed_Array)(as_object(v))
 		if ta.kind != .Typed_Array { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
-		n := u64(r[ins_c(i)]) - t
+		n := u64(r[at_c(i, pc)]) - t
 		if !same_load(E, ta.get_elem) || n >= u64(ta.len) { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
 		r[ins_a(i)] = elem_load_as(E, ta.data[n << elem_log(E):], t)
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
@@ -48,11 +48,11 @@ get_typed :: proc($E: Elem_Type) -> Op_Handler {
 @(private="file")
 set_typed :: proc($E: Elem_Type) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		o, v := r[ins_a(i)], r[ins_c(i)]
+		o, v := r[ins_a(i)], r[at_c(i, pc)]
 		if u64(o) & m != 0 || u64(v) & t == 0 { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
 		ta := (^Typed_Array)(as_object(o))
 		if ta.kind != .Typed_Array { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
-		n := u64(r[ins_b(i)]) - t
+		n := u64(r[at_b(i, pc)]) - t
 		if !same_store(E, ta.set_elem) || n >= u64(ta.len) { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
 		p := ta.data[n << elem_log(E):]
 		when E == .Uint8 || E == .Uint16 || E == .Uint32 {

@@ -70,7 +70,7 @@ op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 
 move :: proc($COPY: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		r[ins_a(i)] = r[ins_b(i)]
+		r[ins_a(i)] = r[at_b(i, pc)]
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
@@ -124,21 +124,21 @@ op_new_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch
 }
 
 op_get_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := (^Box)(uintptr(r[ins_b(i)])).value
+	v := (^Box)(uintptr(r[at_b(i, pc)])).value
 	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = v
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 op_get_up :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := (^Box)(uintptr(fn_upvals(frame_callee(r))[ins_b(i)])).value
+	v := (^Box)(uintptr(fn_upvals(frame_callee(r))[at_b(i, pc)])).value
 	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = v
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 op_get_up_val :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = fn_upvals(frame_callee(r))[ins_b(i)]
+	r[ins_a(i)] = fn_upvals(frame_callee(r))[at_b(i, pc)]
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
@@ -148,7 +148,7 @@ store_box :: proc($UPVAL, $CHECK: bool) -> Op_Handler {
 		when CHECK {
 			if intrinsics.expect(ins_x(i) != 0 && box.value == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 		}
-		box.value = r[ins_b(i)]
+		box.value = r[at_b(i, pc)]
 		if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc, r, d, vm, k, t, m, acc) }
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
@@ -182,9 +182,9 @@ op_set_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: D
 @(private = "file")
 arith_mixed :: proc "contextless" ($A: Arith, $F: Form) -> Op_Handler {
 	return #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
-		when F == .RK { a, b := r[ins_b(i)], k[ins_c(i)] }
-		when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
+		when F == .RR { a, b := r[at_b(i, pc)], r[at_c(i, pc)] }
+		when F == .RK { a, b := r[at_b(i, pc)], k[at_c(i, pc)] }
+		when F == .KR { a, b := k[at_c(i, pc)], r[at_b(i, pc)] }
 		if u64(a) & t != 0 && u64(b) & t != 0 {
 			z := calculate(A, num(a, t), num(b, t))
 			double_put(&r[ins_a(i)], z, t)
@@ -200,13 +200,13 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler { return arith_copy(A, F, 0) }
 arith_copy :: proc($A: Arith, $F: Form, $COPY: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RI {
-			a := r[ins_b(i)]
+			a := r[at_b(i, pc)]
 			y := i32(ins_sc(i))
 			ints := u64(a) >= t
 		} else {
-			when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
-			when F == .RK { a, b := r[ins_b(i)], k[ins_c(i)] }
-			when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
+			when F == .RR { a, b := r[at_b(i, pc)], r[at_c(i, pc)] }
+			when F == .RK { a, b := r[at_b(i, pc)], k[at_c(i, pc)] }
+			when F == .KR { a, b := k[at_c(i, pc)], r[at_b(i, pc)] }
 			y := i32(u32(b))
 			ints := u64(a) & u64(b) >= t
 		}
@@ -273,9 +273,9 @@ arith_copy :: proc($A: Arith, $F: Form, $COPY: int) -> Op_Handler {
 			}
 			when F != .RI {
 				if both_double(a, b, t) {
-					when F == .RR { f, g := double_at(&r[ins_b(i)], t), double_at(&r[ins_c(i)], t) }
-					when F == .RK { f, g := double_at(&r[ins_b(i)], t), double_at(&k[ins_c(i)], t) }
-					when F == .KR { f, g := double_at(&k[ins_c(i)], t), double_at(&r[ins_b(i)], t) }
+					when F == .RR { f, g := double_at(&r[at_b(i, pc)], t), double_at(&r[at_c(i, pc)], t) }
+					when F == .RK { f, g := double_at(&r[at_b(i, pc)], t), double_at(&k[at_c(i, pc)], t) }
+					when F == .KR { f, g := double_at(&k[at_c(i, pc)], t), double_at(&r[at_b(i, pc)], t) }
 					when A == .Add { z := f + g }
 					when A == .Sub { z := f - g }
 					when A == .Mul { z := f * g }
@@ -323,14 +323,14 @@ arith_copy :: proc($A: Arith, $F: Form, $COPY: int) -> Op_Handler {
 }
 
 op_scale :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	a := r[ins_b(i)]
+	a := r[at_b(i, pc)]
 	if u64(a) >= t {
 		x, shift := i32(u32(a)), u32(ins_x(i))
 		if shift != 0 && x & (i32(1) << (shift & 31) - 1) == 0 {
 			r[ins_a(i)] = Value(t | u64(u32(x >> (shift & 31))))
 			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 		}
-		z := f64(x) * as_f64(k[ins_c(i)], t)
+		z := f64(x) * as_f64(k[at_c(i, pc)], t)
 		if shift != 0 {
 			double_put(&r[ins_a(i)], z, t)
 			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
@@ -339,7 +339,7 @@ op_scale :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, 
 		return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 	}
 	if intrinsics.expect(u64(a) & t == 0, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
-	z := double_at(&r[ins_b(i)], t) * double_at(&k[ins_c(i)], t)
+	z := double_at(&r[at_b(i, pc)], t) * double_at(&k[at_c(i, pc)], t)
 	double_put(&r[ins_a(i)], z, t)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 }
@@ -350,9 +350,9 @@ calculate :: #force_inline proc "contextless" ($A: Arith, f, g: f64) -> f64 {
 
 arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
-		when F == .RK { a, b := r[ins_b(i)], k[ins_c(i)] }
-		when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
+		when F == .RR { a, b := r[at_b(i, pc)], r[at_c(i, pc)] }
+		when F == .RK { a, b := r[at_b(i, pc)], k[at_c(i, pc)] }
+		when F == .KR { a, b := k[at_c(i, pc)], r[at_b(i, pc)] }
 		when HELD_RIGHT { held, other := b, a } else { held, other := a, b }
 		when F == .RR && A != .Div {
 			if intrinsics.expect(u64(a) & u64(b) >= t, true) {
@@ -380,7 +380,7 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 			when F == .RR {
 				if intrinsics.expect(u64(other) & t == 0, false) { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
 			}
-			when F == .RR { at := &r[HELD_RIGHT ? ins_b(i) : ins_c(i)] } else { at := &k[ins_c(i)] }
+			when F == .RR { at := &r[HELD_RIGHT ? at_b(i, pc) : at_c(i, pc)] } else { at := &k[at_c(i, pc)] }
 			when HELD_RIGHT { z := calculate(A, double_at(at, t), acc) } else { z := calculate(A, acc, double_at(at, t)) }
 			double_put(&r[ins_a(i)], z, t)
 			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
@@ -410,7 +410,7 @@ Unary :: enum u8 { Neg, Plus, BitNot, Inc, Dec }
 
 unary :: proc($U: Unary) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		a := r[ins_b(i)]
+		a := r[at_b(i, pc)]
 		x := i32(u32(a))
 		when U == .Plus {
 			if u64(a) & t != 0 {
@@ -431,7 +431,7 @@ unary :: proc($U: Unary) -> Op_Handler {
 		}
 		when U != .BitNot {
 			if u64(a) & t != 0 {
-				f := u64(a) < t ? double_at(&r[ins_b(i)], t) : f64(x)
+				f := u64(a) < t ? double_at(&r[at_b(i, pc)], t) : f64(x)
 				when U == .Neg { f = -f }
 				when U == .Inc { f += 1 }
 				when U == .Dec { f -= 1 }
@@ -444,7 +444,7 @@ unary :: proc($U: Unary) -> Op_Handler {
 }
 
 op_not :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = from_bool(!truthy(r[ins_b(i)], t, m))
+	r[ins_a(i)] = from_bool(!truthy(r[at_b(i, pc)], t, m))
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
@@ -456,6 +456,7 @@ Verdict :: enum u8 { No, Yes, Unknown }
 
 test :: #force_inline proc "contextless" ($C: Cmp, a, b: Value, t, m: u64) -> Verdict {
 	if intrinsics.expect(u64(a) & u64(b) >= t, true) { return Verdict(compare(C, i32(u32(a)), i32(u32(b)))) }
+	when C < .Eq { if both_double(a, b, t) { return Verdict(compare(C, as_f64(a, t), as_f64(b, t))) } }
 	if u64(a) & t != 0 && u64(b) & t != 0 { return Verdict(compare(C, num(a, t), num(b, t))) }
 	when C >= .Eq {
 		NEGATED :: C == .Ne || C == .SNe
@@ -483,7 +484,7 @@ STRING_ATOM_FLAG :: transmute(bit_set[Flag; u8])STR_ATOM
 
 compare_value :: proc($C: Cmp) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		v := test(C, r[ins_b(i)], r[ins_c(i)], t, m)
+		v := test(C, r[at_b(i, pc)], r[at_c(i, pc)], t, m)
 		if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_cells(i, pc, r, d, vm, k, t, m, acc) }
 		r[ins_a(i)] = Value(6 | u64(v))
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
@@ -506,7 +507,7 @@ compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
 				}
 			}
 		} else {
-			when F == .RR { b := r[ins_b(i)] } else { b := k[ins_b(i)] }
+			when F == .RR { b := r[at_b(i, pc)] } else { b := k[at_b(i, pc)] }
 			v := test(C, a, b, t, m)
 			if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_jump_cells(i, pc, r, d, vm, k, t, m, acc) }
 			taken := v == .Yes
@@ -521,18 +522,18 @@ op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 }
 
 op_post_step :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := r[ins_b(i)]
+	v := r[at_b(i, pc)]
 	step := i32(i8(ins_x(i)))
 	z, o := intrinsics.overflow_add(i32(u32(v)), step)
 	if intrinsics.expect(u64(v) >= t && !o, true) {
 		r[ins_a(i)] = v
-		r[ins_c(i)] = Value(t | u64(u32(z)))
+		r[at_c(i, pc)] = Value(t | u64(u32(z)))
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 	if u64(v) & t == 0 { return #must_tail op_post_step_slow(i, pc, r, d, vm, k, t, m, acc) }
 	f := num(v, t)
 	r[ins_a(i)] = v
-	double_put(&r[ins_c(i)], f + f64(step), t)
+	double_put(&r[at_c(i, pc)], f + f64(step), t)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 

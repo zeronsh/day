@@ -25,6 +25,11 @@ op_new_object_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
+copy_pair :: #force_inline proc "contextless" (to, from: [^]Value) {
+	a, b := intrinsics.volatile_load(&from[0]), intrinsics.volatile_load(&from[1])
+	to[0], to[1] = a, b
+}
+
 op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	template := (^Object_Template)(uintptr(k[ins_c(i)]))
 	n := uintptr(template.n)
@@ -35,8 +40,8 @@ op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: D
 	(^u64)(o)^ = u64(template.shape_id) | u64(Kind.Object) << 32 | u64(cap) << 56
 	o.bf = empty_elements()
 	from, to := r[ins_b(i):], obj_inline(o)
-	to[0], to[1] = from[0], from[1]
-	for j: uintptr = 2; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
+	copy_pair(to, from)
+	for j: uintptr = 2; intrinsics.expect(j < cap, false); j += 2 { copy_pair(to[j:], from[j:]) }
 	if n & 1 != 0 { to[n] = EMPTY }
 	r[ins_a(i)] = from_cell(o)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
@@ -88,7 +93,7 @@ op_new_array :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 	a.bf = to
 	elem_hdr(a)^ = {u32(n), u32(cap)}
 	to[0] = from[0]
-	for j: uintptr = 1; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
+	for j: uintptr = 1; intrinsics.expect(j < cap, false); j += 2 { copy_pair(to[j:], from[j:]) }
 	if n & 1 == 0 { to[n] = EMPTY }
 	r[ins_a(i)] = from_cell(a)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
