@@ -52,7 +52,7 @@ CLASS_LEAF :: 29
 class_lenders := [N_CLASSES]u8{0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 0, 24, 24, 24, 24, 0, 0, 0, 0, 4, 1, 2, 3, 4, 5, 6, 7, 8}
 @(private = "file", rodata)
 class_loans := [N_CLASSES]u8{0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 0, 2, 2, 2, 2, 0, 0, 0, 0, 192, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS, LEAF_LOANS}
-LEAF_LOANS :: 128
+LEAF_LOANS :: 200
 SHAPES_LENT :: 1
 ZEROED_PAST :: 2
 LEND_UNTIL :: 16
