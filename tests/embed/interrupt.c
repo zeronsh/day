@@ -245,6 +245,48 @@ static void long_scans(void) {
 	day_free(vm);
 }
 
+static void digits(void) {
+	static const char *format[] = {
+		"for (let i = 0;; i++) (10 ** (i % 600 - 300)).toPrecision(i % 100 + 1)",
+		"for (let i = 0;; i++) (1.7 ** (i % 1000 - 500)).toExponential(i % 7 * 15)",
+		"for (let i = 0;; i++) (i / 7).toFixed(i % 101)",
+	};
+	day_vm *vm = prepared();
+	for (int i = 0; i < 3000 / LOAD; i++) {
+		day_scope scope = day_open_scope(vm);
+		stopper s = {vm, 0};
+		pthread_t thread;
+		CHECK(pthread_create(&thread, NULL, stop, &s) == 0);
+		CHECK(day_typeof(vm, eval(vm, format[i % 3])) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+		pthread_join(thread, NULL);
+		day_close_scope(vm, scope, day_undefined());
+	}
+	day_free(vm);
+}
+
+static void *churn(void *data) {
+	int seed = (int)(size_t)data;
+	for (int i = 0; i < (LOAD > 10 ? 6 : 20); i++) {
+		day_vm *vm = day_new();
+		CHECK(day_set_time_limit(vm, i % 3 == 2 ? 3600000 : 5 + (seed + i) % 7 * 3));
+		if (i % 3 == 2) CHECK(eval_number(vm, "1 + 1") == 2);
+		else {
+			day_scope scope = day_open_scope(vm);
+			CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+			day_close_scope(vm, scope, day_undefined());
+		}
+		day_free(vm);
+	}
+	return NULL;
+}
+
+static void crowd(void) {
+	pthread_t threads[16];
+	for (int i = 0; i < 16; i++) CHECK(pthread_create(threads + i, NULL, churn, (void *)(size_t)i) == 0);
+	for (int i = 0; i < 16; i++) pthread_join(threads[i], NULL);
+	churn(NULL);
+}
+
 int main(int count, char **arguments) {
 	if (count == 3) { run(atoi(arguments[1]), atoi(arguments[2])); puts("interrupt ok"); return 0; }
 	sticky();
@@ -253,6 +295,8 @@ int main(int count, char **arguments) {
 	swallowed();
 	refused();
 	long_scans();
+	digits();
+	crowd();
 	puts("interrupt ok");
 	return 0;
 }

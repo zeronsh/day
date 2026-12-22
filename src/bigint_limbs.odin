@@ -544,8 +544,8 @@ limbs_to_digits_school :: proc "contextless" (t: ^Radix_Tower, a: [^]u64, n: int
 }
 
 limbs_to_digits_split :: proc "contextless" (t: ^Radix_Tower, a: [^]u64, n, level: int, out: [^]u8, width: int) {
-	if limbs_stopped() { return }
 	n, level := limbs_trim(a, n), level
+	if n > RADIX_SPLIT_LIMBS && limbs_stopped() { return }
 	if n <= RADIX_SPLIT_LIMBS || level < 0 {
 		limbs_to_digits_school(t, a, n, out, width)
 		return
@@ -627,7 +627,7 @@ limbs_from_digits_school :: proc "contextless" (t: ^Radix_Tower, s: string, r: [
 }
 
 limbs_from_digits_split :: proc "contextless" (t: ^Radix_Tower, s: string, level: int, r: [^]u64) -> int {
-	if limbs_stopped() { return 0 }
+	if len(s) > t.digits * RADIX_SPLIT_LIMBS && limbs_stopped() { return 0 }
 	if len(s) <= t.digits * RADIX_SPLIT_LIMBS || level < 0 { return limbs_from_digits_school(t, s, r) }
 	low := t.digits << uint(level)
 	if len(s) <= low { return limbs_from_digits_split(t, s, level - 1, r) }
