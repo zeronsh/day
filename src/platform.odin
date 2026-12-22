@@ -2,15 +2,30 @@ package day
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:sys/posix"
 
-when ODIN_OS == .Darwin {
-	foreign import platform_c "system:System"
+DAY_STATIC :: #config(DAY_STATIC, false)
+
+when !DAY_STATIC {
+	when ODIN_OS == .Darwin {
+		foreign import platform_dl "system:System"
+		foreign import platform_c "system:System"
+		@(private = "file") RTLD_DEFAULT :: ~uintptr(1)
+	} else {
+		foreign import platform_dl "system:dl"
+		foreign import platform_c "system:c"
+		@(private = "file") RTLD_DEFAULT :: uintptr(0)
+		@(private = "file") RTLD_LAZY :: i32(1)
+	}
 	@(default_calling_convention = "c")
-	foreign platform_c { dlsym :: proc(handle: rawptr, name: cstring) -> rawptr --- }
-	@(private = "file") RTLD_DEFAULT := rawptr(~uintptr(1))
+	foreign platform_dl {
+		dlsym :: proc(handle: rawptr, name: cstring) -> rawptr ---
+		dlopen :: proc(path: cstring, mode: i32) -> rawptr ---
+	}
 
 	@(private = "file") lazy_find :: #force_no_inline proc "contextless" (name: cstring) -> rawptr {
-		p := dlsym(RTLD_DEFAULT, name)
+		p := dlsym(rawptr(RTLD_DEFAULT), name)
+		when ODIN_OS != .Darwin { if p == nil { if m := dlopen("libm.so.6", RTLD_LAZY); m != nil { p = dlsym(m, name) } } }
 		if p == nil { panic_contextless("missing system symbol", {}) }
 		return p
 	}
@@ -59,16 +74,18 @@ when ODIN_OS == .Darwin {
 		thread: rawptr
 		lazy_c("pthread_attr_init", #type proc "c" (attr: rawptr) -> i32)(&attr)
 		lazy_c("pthread_attr_setstacksize", Attr_Set)(&attr, stack)
-		lazy_c("pthread_attr_setdetachstate", Attr_Set)(&attr, 2)
+		lazy_c("pthread_attr_setdetachstate", Attr_Set)(&attr, ODIN_OS == .Darwin ? 2 : 1)
 		return lazy_c("pthread_create", #type proc "c" (thread, attr: rawptr, entry: Thread_Entry, data: rawptr) -> i32)(&thread, &attr, entry, data) == 0
 	}
-	@(private = "file") UL_COMPARE_AND_WAIT :: u32(1)
-	@(private = "file") ULF_WAKE_ALL :: u32(0x100)
-	@(private = "file") futex_wait :: proc "contextless" (at: ^u32, expected: u32, ns: i64) {
-		lazy_c("__ulock_wait2", #type proc "c" (op: u32, at: ^u32, expected, ns, extra: u64) -> i32)(UL_COMPARE_AND_WAIT, at, u64(expected), u64(ns), 0)
-	}
-	@(private = "file") futex_wake :: proc "contextless" (at: ^u32, all: bool) {
-		lazy_c("__ulock_wake", #type proc "c" (op: u32, at: ^u32, value: u64) -> i32)(all ? UL_COMPARE_AND_WAIT | ULF_WAKE_ALL : UL_COMPARE_AND_WAIT, at, 0)
+	when ODIN_OS != .Darwin {
+		@(private = "file") thread_stack_bounds :: #force_no_inline proc "contextless" () -> (low, high: uintptr) {
+			attr: [16]u64
+			size: uint
+			lazy_c("pthread_getattr_np", #type proc "c" (thread, attr: rawptr) -> i32)(lazy_c("pthread_self", #type proc "c" () -> rawptr)(), &attr)
+			lazy_c("pthread_attr_getstack", #type proc "c" (attr: rawptr, low: ^uintptr, size: ^uint) -> i32)(&attr, &low, &size)
+			lazy_c("pthread_attr_destroy", #type proc "c" (attr: rawptr) -> i32)(&attr)
+			return low, low + uintptr(size)
+		}
 	}
 } else {
 	foreign import platform_m "system:m"
@@ -109,6 +126,7 @@ when ODIN_OS == .Darwin {
 		pthread_attr_setstacksize :: proc(attr: rawptr, size: uint) -> i32 ---
 		pthread_attr_setdetachstate :: proc(attr: rawptr, state: i32) -> i32 ---
 		pthread_create :: proc(thread, attr: rawptr, entry: Thread_Entry, data: rawptr) -> i32 ---
+		pthread_getattr_np :: proc(thread: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
 	}
 	sys_getcwd      :: proc "contextless" (buf: [^]u8, n: uint) -> cstring { return getcwd(buf, n) }
 	sys_nanosleep   :: proc "contextless" (t: ^[2]i64) { nanosleep(t, nil) }
@@ -122,7 +140,68 @@ when ODIN_OS == .Darwin {
 		pthread_attr_setdetachstate(&attr, 1)
 		return pthread_create(&thread, &attr, entry, data) == 0
 	}
+	@(private = "file") thread_stack_bounds :: #force_no_inline proc "contextless" () -> (low, high: uintptr) {
+		attr: posix.pthread_attr_t
+		at: [^]u8
+		size: uint
+		pthread_getattr_np(posix.pthread_self(), &attr)
+		posix.pthread_attr_getstack(&attr, &at, &size)
+		posix.pthread_attr_destroy(&attr)
+		return uintptr(at), uintptr(at) + uintptr(size)
+	}
+}
+
+when ODIN_OS == .Darwin {
+	@(private = "file", default_calling_convention = "c")
+	foreign platform_c {
+		pthread_get_stackaddr_np :: proc(thread: posix.pthread_t) -> uintptr ---
+		pthread_get_stacksize_np :: proc(thread: posix.pthread_t) -> uint ---
+	}
+	native_stack_bounds :: proc "contextless" () -> (low, high: uintptr) {
+		self := posix.pthread_self()
+		high = pthread_get_stackaddr_np(self)
+		return high - uintptr(pthread_get_stacksize_np(self)), high
+	}
+	@(private = "file") UL_COMPARE_AND_WAIT :: u32(1)
+	@(private = "file") ULF_WAKE_ALL :: u32(0x100)
+	@(private = "file") futex_wait :: proc "contextless" (at: ^u32, expected: u32, ns: i64) {
+		lazy_c("__ulock_wait2", #type proc "c" (op: u32, at: ^u32, expected, ns, extra: u64) -> i32)(UL_COMPARE_AND_WAIT, at, u64(expected), u64(ns), 0)
+	}
+	@(private = "file") futex_wake :: proc "contextless" (at: ^u32, all: bool) {
+		lazy_c("__ulock_wake", #type proc "c" (op: u32, at: ^u32, value: u64) -> i32)(all ? UL_COMPARE_AND_WAIT | ULF_WAKE_ALL : UL_COMPARE_AND_WAIT, at, 0)
+	}
+} else {
+	@(private = "file", default_calling_convention = "c")
+	foreign platform_c { getauxval :: proc(kind: uint) -> uintptr --- }
 	@(private = "file") SYS_FUTEX :: uintptr(202) when ODIN_ARCH == .amd64 else uintptr(98)
+	@(private = "file") SYS_GETPID :: uintptr(39) when ODIN_ARCH == .amd64 else uintptr(172)
+	@(private = "file") SYS_GETTID :: uintptr(186) when ODIN_ARCH == .amd64 else uintptr(178)
+	@(private = "file") SYS_PRLIMIT :: uintptr(302) when ODIN_ARCH == .amd64 else uintptr(261)
+	@(private = "file") RLIMIT_STACK :: uintptr(3)
+	@(private = "file") AT_EXECFN :: uint(31)
+	@(private = "file") MAIN_STACK_MAX :: u64(64 << 20)
+
+	@(private = "file") main_stack_bounds :: proc "contextless" () -> (low, high: uintptr, ok: bool) {
+		probe: u8 = ---
+		limit: [2]u64
+		at, top := uintptr(&probe), getauxval(AT_EXECFN)
+		if top == 0 || intrinsics.syscall(SYS_GETPID) != intrinsics.syscall(SYS_GETTID) { return }
+		if intrinsics.syscall(SYS_PRLIMIT, 0, RLIMIT_STACK, 0, uintptr(&limit)) != 0 || limit[0] > MAIN_STACK_MAX { return }
+		high = (top | 4095) + 1
+		low = high - uintptr(limit[0])
+		return low, high, low < at && at < high
+	}
+
+	@(private = "file", thread_local) thread_stack: [2]uintptr
+	native_stack_bounds :: proc "contextless" () -> (low, high: uintptr) {
+		if thread_stack[1] == 0 {
+			ok: bool
+			low, high, ok = main_stack_bounds()
+			if !ok { low, high = thread_stack_bounds() }
+			thread_stack = {low, high}
+		}
+		return thread_stack[0], thread_stack[1]
+	}
 	@(private = "file") FUTEX_WAIT_PRIVATE, FUTEX_WAKE_PRIVATE :: uintptr(128), uintptr(129)
 	@(private = "file") futex_wait :: proc "contextless" (at: ^u32, expected: u32, ns: i64) {
 		limit := [2]i64{ns / 1e9, ns % 1e9}
@@ -210,7 +289,7 @@ read_file :: proc(path: string, allocator := context.allocator) -> (text: string
 	defer c_close(fd)
 	size := c_lseek(fd, 0, SEEK_END)
 	c_lseek(fd, 0, SEEK_SET)
-	data := make([]u8, max(size, 0) + READ_CHUNK / 4, allocator)
+	data, _ := runtime.mem_alloc_non_zeroed(size > 0 ? size + 1 : READ_CHUNK / 4, 1, allocator)
 	used := 0
 	for {
 		n := sys_read(int(fd), data[used:])
@@ -229,7 +308,7 @@ read_file :: proc(path: string, allocator := context.allocator) -> (text: string
 	}
 }
 
-ARENA_CHUNK_MIN :: 32 << 10
+ARENA_CHUNK_MIN :: 8 << 10
 ARENA_CHUNK_MAX :: 1 << 20
 Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used: uintptr }
 Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }

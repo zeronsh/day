@@ -48,6 +48,7 @@ realm_init :: proc(vm: ^VM) {
 	vm.protos[.Array] = new_object_kind(vm, .Array, size_of(Object), object_proto)
 	vm.global = new_object_kind(vm, .Global, size_of(Object), object_proto)
 	vm.global.flags += {.Exotic}
+	boot_reserve(vm, vm.global, 80)
 	put(vm, vm.global, vm.names.globalThis, from_cell(vm.global), ATTR_HIDDEN)
 	put(vm, vm.global, atom(vm, "undefined"), UNDEFINED, {})
 	put(vm, vm.global, atom(vm, "NaN"), from_f64(transmute(f64)u64(0x7ff8_0000_0000_0000)), {})
@@ -167,6 +168,7 @@ def_fn :: proc "contextless" (vm: ^VM, o: ^Object, name: string, length: int, fn
 }
 
 def_fns :: proc "contextless" (vm: ^VM, o: ^Object, specs: []Fn_Spec) {
+	boot_reserve(vm, o, len(specs))
 	for s in specs { def_fn(vm, o, s.name, s.length, s.fn) }
 }
 

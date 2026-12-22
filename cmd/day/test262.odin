@@ -50,7 +50,7 @@ test262_dispatch :: proc(vm: ^day.VM, line: string) {
 	day.sys_write(day.STDOUT, STATUS_MARK, kind, strconv.write_int(buf[:], i64(code), 10), "\n")
 }
 
-when ODIN_OS == .Darwin {
+when !day.DAY_STATIC {
 	sys_fork    :: proc() -> i32 { return day.lazy_c("fork", #type proc "c" () -> i32)() }
 	sys_dup2    :: proc(from, to: i32) { day.lazy_c("dup2", #type proc "c" (from, to: i32) -> i32)(from, to) }
 	sys_alarm   :: proc(seconds: u32) { day.lazy_c("alarm", #type proc "c" (seconds: u32) -> u32)(seconds) }

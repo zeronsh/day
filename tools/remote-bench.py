@@ -35,7 +35,7 @@ with open(marker) as f:
 
 
 def build(tree, label):
-    mode = [] if links_here else ["-build-mode:obj"]
+    mode = [] if links_here else ["-build-mode:obj", "-reloc-mode:pic"]
     path = os.path.join(out, label + ("" if not mode else ".o"))
     with open(os.path.join(tree, "build.sh")) as script:
         level = re.search(r"release\).*?(-o:\w+)", script.read())[1]
@@ -81,7 +81,7 @@ for i in range(0, len(data), 90000):
 
 steps = [f'cd "{where}"', f'[ "$(wc -c < in.b64)" -eq {len(data)} ]', "rm -rf bench", "base64 -d < in.b64 | tar -xJf -", "rm in.b64"]
 if not links_here:
-    flags = "-no-pie -lm -lpthread -ldl" if target.startswith("linux") else "-Wl,-dead_strip"
+    flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs" if target.startswith("linux") else "-Wl,-dead_strip"
     steps += [f"cc {label}.o -o {label} {flags}" for label, _ in builds]
 which = ["--compare", "day-old", "day-new"] if ref else ["--day", "day-new"]
 run = " ".join(shlex.quote(a) for a in ["node", "bench/run.mjs", *which, *args])

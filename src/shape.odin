@@ -367,6 +367,14 @@ shape_to_dictionary :: proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	return d
 }
 
+dictionary_with_room :: proc "contextless" (vm: ^VM, s: ^Shape, room: u32) -> ^Shape {
+	table := table_copy(vm, s.table, s.count, s.count + room)
+	d := shape_derive(vm, s, 0, 0)
+	d.sflags += {.Dictionary}
+	d.table = table
+	return d
+}
+
 dictionary_touch :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	return .Cached in s.sflags ? shape_derive(vm, s, 0, 0) : s
 }

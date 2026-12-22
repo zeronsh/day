@@ -242,6 +242,13 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 	slot_ptr(o, int(slot))^ = v
 }
 
+boot_reserve :: proc "contextless" (vm: ^VM, o: ^Object, n: int) {
+	s := obj_shape(vm, o)
+	need := s.count + u32(n)
+	if !vm.shapes.booting || need <= BOOT_SHARED_MAX || s.table != nil && .Dictionary in s.sflags && s.table.cap >= need { return }
+	set_shape(vm, o, dictionary_with_room(vm, s, u32(n)))
+}
+
 @(private = "file")
 slots_compact :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) -> ^Shape {
 	old := s.table
