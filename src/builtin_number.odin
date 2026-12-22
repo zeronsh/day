@@ -134,7 +134,91 @@ number_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 
 number_proto_to_locale_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	f := this_number(vm, this) or_return
-	return from_cell(num_to_str(vm, f)), true
+	lowest, highest := fraction_limits(vm, arg(args, argc, 1)) or_return
+	if f != f { return non_finite_str(vm, f), true }
+	sb: Str_Builder
+	sb_init(vm, &sb)
+	if transmute(u64)f >> 63 != 0 { sb_unit(&sb, '-') }
+	if f - f != 0 {
+		sb_unit(&sb, 0x221e)
+	} else {
+		digits: [20]u8 = ---
+		n, exponent := 0, 0
+		if f != 0 { n, exponent = shortest_digits(abs(f), digits[1:]) }
+		put_grouped(&sb, digits[:n + 1], exponent, lowest, highest)
+	}
+	s := sb_finish(&sb) or_return
+	return from_cell(s), true
+}
+
+@(private="file")
+fraction_limits :: proc "contextless" (vm: ^VM, options: Value) -> (lowest, highest: int, ok: bool) {
+	if !is_object(options) { return 0, 3, true }
+	names := [2]string{"minimumFractionDigits", "maximumFractionDigits"}
+	given := [2]int{-1, -1}
+	for name, i in names {
+		v := get(vm, options, atom(vm, name)) or_return
+		if is_undefined(v) { continue }
+		f := to_number(vm, v) or_return
+		if !(f >= 0 && f <= 100) {
+			throw_range(vm, "%s value is out of range", name)
+			return
+		}
+		given[i] = int(f)
+	}
+	lowest, highest = given[0], given[1]
+	switch {
+	case lowest < 0 && highest < 0: lowest, highest = 0, 3
+	case lowest < 0:                lowest = 0
+	case highest < 0:               highest = max(lowest, 3)
+	case lowest > highest:
+		throw_range(vm, "maximumFractionDigits value is out of range")
+		return
+	}
+	return lowest, highest, true
+}
+
+@(private="file")
+put_grouped :: proc "contextless" (sb: ^Str_Builder, padded: []u8, exponent, lowest, highest: int) {
+	padded, exponent := padded, exponent
+	n := len(padded) - 1
+	keep := exponent + 1 + highest
+	if keep < n {
+		up := keep >= 0 && padded[1 + keep] >= '5'
+		n = max(keep, 0)
+		padded[0] = '0'
+		if up {
+			for i := n; ; i -= 1 {
+				if padded[i] != '9' {
+					padded[i] += 1
+					break
+				}
+				padded[i] = '0'
+			}
+		}
+	}
+	digits := padded[1:][:n]
+	if padded[0] == '1' && n < len(padded) - 1 {
+		digits = padded[:n + 1]
+		exponent += 1
+	}
+	if len(digits) == 0 { exponent = -1 }
+	for i in 0 ..= max(exponent, 0) {
+		left := max(exponent, 0) - i
+		sb_byte(sb, exponent >= 0 && i < len(digits) ? digits[i] : '0')
+		if left != 0 && left % 3 == 0 { sb_byte(sb, ',') }
+	}
+	last := len(digits)
+	for last > 0 && digits[last - 1] == '0' { last -= 1 }
+	places := max(last - exponent - 1, 0)
+	if last == 0 { places = 0 }
+	places = max(places, lowest)
+	if places == 0 { return }
+	sb_byte(sb, '.')
+	for i in 0 ..< places {
+		at := exponent + 1 + i
+		sb_byte(sb, at >= 0 && at < len(digits) ? digits[at] : '0')
+	}
 }
 
 number_proto_value_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
