@@ -100,7 +100,7 @@ op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 spread_arguments :: #force_inline proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: int, ok: bool) {
 	#partial switch ins_op(i) {
 	case .CallSpread, .NewSpread, .SuperCallSpread:
-	case .CallEval: if ins_x(i) == 0 { return int(ins_c(i)), true }
+	case .CallEval: if ins_x(i) & 1 == 0 { return int(ins_c(i)), true }
 	case: return int(ins_c(i)), true
 	}
 	list := as_object(f[1])
@@ -345,8 +345,8 @@ op_new_target :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 
 op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
-	f[0] = UNDEFINED
-	spread := ins_x(i) != 0
+	if ins_x(i) & 2 == 0 { f[0] = UNDEFINED }
+	spread := ins_x(i) & 1 != 0
 	if f[F_CALLEE] != from_cell(vm.builtins.eval) {
 		return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, 0)
 	}

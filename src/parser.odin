@@ -384,12 +384,12 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 @(private) p_hoist_block_functions :: proc(p: ^Parser, from: int) {
 	vs := p.fn.var_scope
 	for c in p.hoist_candidates[from:] {
+		if vs.parent != nil && vs.kind == .Function_Body && vs.parent.kind == .Function_Params && vs.parent.func == vs.func && scope_find(vs.parent, c.name) >= 0 { continue }
 		i := scope_find(vs, c.name)
 		if i >= 0 {
 			c.stmt.annexb_hoist = vs.decls[i].kind == .Var || vs.decls[i].kind == .Function
 			continue
 		}
-		if vs.parent != nil && vs.kind == .Function_Body && vs.parent.kind == .Function_Params && vs.parent.func == vs.func && scope_find(vs.parent, c.name) >= 0 { continue }
 		c.stmt.annexb_hoist = true
 		i = scope_add(vs, c.name, .Var, c.stmt.pos, pool = &p.decl_pool)
 		vs.decls[i].annexb = true

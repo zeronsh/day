@@ -31,7 +31,7 @@ frame_argc :: proc "contextless" (vm: ^VM, r: [^]Value) -> int {
 	site := ([^]Ins)(uintptr(r[F_RET]))[-1]
 	#partial switch ins_op(site) {
 	case .Call, .CallThis, .New, .SuperCall: return int(ins_c(site))
-	case .CallEval: if ins_x(site) == 0 { return int(ins_c(site)) }
+	case .CallEval: if ins_x(site) & 1 == 0 { return int(ins_c(site)) }
 	}
 	return vm.argc
 }

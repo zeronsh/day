@@ -36,6 +36,7 @@ Re_Ast :: struct {
 	n_groups: int,
 	names: []Re_Name,
 	has_backrefs: bool,
+	depth: int,
 }
 
 @(private="file")
@@ -51,7 +52,8 @@ Parser :: struct {
 	unicode, sets, named: bool,
 	ignore_case, multiline, dot_all: bool,
 	total_groups, n_groups: int,
-	depth, disjunctions: int,
+	depth, max_depth, disjunctions: int,
+	stack_floor: uintptr,
 	path: [dynamic]Branch,
 	groups: [dynamic]Named_Group,
 	pending_refs: [dynamic]^Re_Node,
@@ -118,6 +120,7 @@ re_parse :: proc(src: []u16, flags: Re_Flags) -> (ast: Re_Ast, err: string) {
 		multiline = .Multiline in flags,
 		dot_all = .Dot_All in flags,
 		n_groups = 1,
+		stack_floor = native_stack_floor() + RE_STACK_SPARE,
 	}
 	if a := arena_of(context.allocator); a != nil { a.floor = &p.floor }
 	defer if a := arena_of(context.allocator); a != nil { a.floor = nil }
@@ -127,7 +130,7 @@ re_parse :: proc(src: []u16, flags: Re_Flags) -> (ast: Re_Ast, err: string) {
 	if ok && p.i < len(src) { ok = fail(&p, src[p.i] == ')' ? "Unmatched ')'" : "Unexpected character") }
 	if ok { ok = resolve_refs(&p) }
 	if !ok { return {}, p.err }
-	ast = {root = root, n_groups = p.n_groups, has_backrefs = p.has_backrefs}
+	ast = {root = root, n_groups = p.n_groups, has_backrefs = p.has_backrefs, depth = p.max_depth}
 	names := make([dynamic]Re_Name)
 	for g in p.groups { append_one(&names, Re_Name{g.name, g.group}) }
 	ast.names = names[:]
@@ -215,10 +218,18 @@ is_syntax_char :: proc "contextless" (c: u32) -> bool {
 require_room :: #force_inline proc(p: ^Parser) -> bool { return p.floor == 0 || fail(p, "Regular expression too large") }
 
 @(private="file")
-parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
+go_deeper :: proc(p: ^Parser) -> bool {
+	probe: u8 = ---
+	if p.depth == MAX_DEPTH || uintptr(&probe) < p.stack_floor { return fail(p, "Regular expression too large") }
 	p.depth += 1
+	p.max_depth = max(p.max_depth, p.depth)
+	return true
+}
+
+@(private="file")
+parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
+	if !go_deeper(p) { return }
 	defer p.depth -= 1
-	if p.depth > MAX_DEPTH { return nil, fail(p, "Regular expression too large") }
 	p.disjunctions += 1
 	append_one(&p.path, Branch{p.disjunctions, 0})
 	defer pop(&p.path)
@@ -804,9 +815,8 @@ Class_Op :: enum u8 { Union, Intersection, Subtraction }
 
 @(private="file")
 parse_class_set :: proc(p: ^Parser) -> (class: Class, ok: bool) {
-	p.depth += 1
+	if !go_deeper(p) { return }
 	defer p.depth -= 1
-	if p.depth > MAX_DEPTH { return {}, fail(p, "Regular expression too large") }
 	negated := accept(p, '^')
 	op := Class_Op.Union
 	for count := 0;; count += 1 {

@@ -40,6 +40,7 @@ Regexp_State :: struct {
 	last_input:    ^String,
 	last_program:  ^Regexp_Cell,
 	last_start:    int,
+	last_repeats:  bool,
 	legacy_input:  Value,
 }
 
@@ -335,6 +336,7 @@ remember_match :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s:
 	st.last_input = p.legacy ? s : nil
 	st.last_program = p
 	st.last_start = start
+	st.last_repeats = false
 	st.legacy_input = EMPTY
 }
 
@@ -959,7 +961,10 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 		if sticky && !global { r.last_index = from_int(i32(end)) }
 		sb_view(&sb, view_sub(view, copied, start))
 		copied = end
-		remember_match(vm, p, s, start)
+		if !functional || count == 1 {
+			remember_match(vm, p, s, start)
+			vm.builtins.regexp.last_repeats = functional && global
+		}
 		if functional {
 			for i in 0 ..< re.n_groups { args[i] = capture_value(vm, s, view, captures.list, i) }
 			args[re.n_groups] = from_int(i32(start))
@@ -1341,6 +1346,16 @@ regexp_legacy_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	view := str_view(vm, s)
 	captures: Captures = ---
 	captures_init(vm, &captures, re.n_groups)
+	if st.last_repeats {
+		for at := st.last_start; at <= view.len; {
+			found := match_at(vm, p, re, view, at, .Sticky in p.mode, captures.list) or_return
+			if !found { break }
+			st.last_start = int(captures.list[0])
+			end := int(captures.list[1])
+			at = end > st.last_start ? end : advance(view, end, is_unicode(p.mode))
+		}
+		st.last_repeats = false
+	}
 	matched := match_at(vm, p, re, view, st.last_start, true, captures.list) or_return
 	if !matched { return empty, true }
 	group := int(which)

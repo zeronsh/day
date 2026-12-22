@@ -163,8 +163,10 @@ function_name_string :: proc "contextless" (vm: ^VM, name: Key, prefix: string) 
 	} else {
 		sb_str(&sb, as_string(key_to_value(vm, name)))
 	}
-	s, _ := sb_finish(&sb)
-	return s
+	s, ok := sb_finish(&sb)
+	if ok { return s }
+	vm.exception = EMPTY
+	return key_is_symbol(name) ? as_string((^Symbol)(uintptr(name)).desc) : as_string(key_to_value(vm, name))
 }
 
 def_fn :: proc "contextless" (vm: ^VM, o: ^Object, name: string, length: int, fn: Native_Fn, intrinsic := Intrinsic.None) -> ^Native_Function {

@@ -148,7 +148,7 @@ gen_array_pattern :: proc(g: ^Gen, p: ^P_Array, value: int, mode: Pattern_Mode) 
 			g.pos = pattern_pos(v.target)
 			emit(g, .IterNext, s.reg, it, 0, 1)
 			close_slot(g, &s, v.target, v.init, mode)
-		} else { emit(g, .IterNext, temp(g), it, 0, 1) }
+		} else { emit(g, .IterNext, temp(g), it, 0, 2) }
 		g.next = mark
 	}
 	if p.rest != nil {

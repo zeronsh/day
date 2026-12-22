@@ -42,11 +42,12 @@ ref_scopes :: #force_inline proc "contextless" (r: Ref) -> []^Binding {
 Binding :: struct {
 	name: string,
 	kind: Bind_Kind,
-	using flags: bit_field u16 {
+	using flags: bit_field u32 {
 		global: bool | 1, captured: bool | 1, boxed: bool | 1, early: bool | 1,
 		self_ref: bool | 1, reassigned: bool | 1, touched: bool | 1, read: bool | 1,
 		needs_undefined: bool | 1, creating: bool | 1, created: bool | 1, header_captured: bool | 1,
 		annexb: bool | 1, exported: bool | 1, uninit_let: bool | 1, in_eval_vars: bool | 1,
+		absent: bool | 1,
 	},
 	pos: Pos,
 	init_tick, last_assign: i32,
@@ -230,6 +231,7 @@ resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Reso
 	fn.top = push_env(r, .Fn_Top)
 	fn.body_env = push_env(r, .Scope, func.body_scope)
 	declare_scope(r, fn.body_env)
+	if func.kind != .Module && !func.is_strict { drop_shadowed_functions(r, fn) }
 	if outer != nil && !func.is_strict { bind_eval_vars(r, fn) }
 	create_globals(r, fn.body_env)
 	walk_body(r, fn.body_env, func.body, func.kind == .Module || (outer != nil && !func.is_strict))
@@ -238,10 +240,24 @@ resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Reso
 	return
 }
 
+drop_shadowed_functions :: proc(r: ^Resolver, fn: ^Fn) {
+	for &d in fn.func.body_scope.decls {
+		if !d.annexb { continue }
+		b := (^Binding)(d.user)
+		shadowed, reaches_global := hoist_conflicts(r.outer_env, d.name)
+		if !shadowed && reaches_global {
+			box, _ := global_lexical(r.vm, atom(r.vm, d.name))
+			shadowed = box != nil
+		}
+		if shadowed { b.absent, b.global = true, false }
+	}
+}
+
 bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 	for &d in fn.func.body_scope.decls {
 		if d.kind != .Var && d.kind != .Function { continue }
 		b := (^Binding)(d.user)
+		if b.absent { continue }
 		vars: ^Binding
 		target: ^Binding
 		at_global := true
@@ -431,7 +447,12 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 			continue
 		}
 		if b := env_find(e, name); b != nil {
-			if b.in_eval_vars { continue }
+			if b.in_eval_vars || b.absent { continue }
+			if b.kind == .Fn_Name && name == "arguments" && fn_has_arguments(e.fn) { continue }
+			if vars := e.parent; b.kind == .Fn_Name && vars != nil && vars.kind == .Eval_Vars {
+				touch(r, vars.obj, .Read, pos)
+				append_one(&dyn, vars.obj)
+			}
 			if b.alias != nil {
 				b = b.alias
 				if b.kind == .Arguments && mode == .Write { b.env.fn.args_escape = true }
@@ -711,8 +732,15 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 	case .S_Func:
 		s := (^S_Func)(stmt)
 		if s.annexb_hoist {
+			v := env_find(r.fn.body_env, s.fn.name)
+			if v != nil && v.absent { s.annexb_hoist = false; return }
 			b := env_find(r.env, s.fn.name)
 			touch(r, b, .Read, s.pos)
+			if v != nil && v.in_eval_vars {
+				touch(r, r.fn.eval_vars, .Read, s.pos)
+				r.notes[s] = rawptr(uintptr(new_clone(Dynamic_Ref{scopes = ([^]^Binding)(&r.fn.eval_vars)[:1]})) | uintptr(REF_DYNAMIC))
+				return
+			}
 			saved := r.env
 			r.env = r.fn.body_env
 			r.notes[s] = rawptr(ref_name(r, s.fn.name, .Write, s.pos))
@@ -840,16 +868,13 @@ walk_for_each :: proc(r: ^Resolver, node: rawptr, kind: Maybe(Var_Kind), target:
 	k, is_decl := kind.?
 	lexical := is_decl && k != .Var && scope != nil && len(scope.decls) != 0
 	if lexical {
-		e := push_env(r, .Header, scope)
+		header := new_clone(scope^)
+		header.decls = make([]Decl, len(scope.decls))
+		copy(header.decls, scope.decls)
+		e := push_env(r, .Header, header)
 		declare_scope(r, e)
 		walk_expr(r, x)
-		used := false
-		for &d in scope.decls { if (^Binding)(d.user).touched { used = true } }
-		if used {
-			decls := make([]rawptr, len(scope.decls))
-			for &d, i in scope.decls { decls[i] = d.user }
-			r.notes[scope] = new_clone(decls)
-		}
+		for &d in header.decls { if (^Binding)(d.user).touched { r.notes[scope] = e } }
 		r.env = saved
 	} else { walk_expr(r, x) }
 	l, region := loop_open(r)
@@ -1089,7 +1114,7 @@ capture_everything :: proc(r: ^Resolver, call: ^E_Call) {
 		if e.scope != nil {
 			for &d in e.scope.decls {
 				b := (^Binding)(d.user)
-				if b.global { continue }
+				if b.global || b.absent { continue }
 				eval_capture(r, b)
 			}
 		}
@@ -1110,6 +1135,7 @@ capture_everything :: proc(r: ^Resolver, call: ^E_Call) {
 
 eval_capture :: proc(r: ^Resolver, b: ^Binding) {
 	if b.kind == .This && b.env.fn.func.kind != .Derived_Ctor && b.env.fn == r.fn { b.touched = true; return }
+	if r.outer_env != nil && b.env.fn == r.outer_env.fn && !b.boxed { touch(r, b, .Read, 0); return }
 	if b.self_fn != nil && b.kind == .Fn_Name { b.self_fn = nil }
 	touch(r, b, .Capture_All, 0)
 	b.captured, b.boxed, b.reassigned = true, true, true
@@ -1175,7 +1201,13 @@ walk_class :: proc(r: ^Resolver, c: ^Class) {
 		if m.key.kind == .Computed && is_field(&m) { ci.computed[&m] = hidden_binding(r, "%key", e) }
 		if m.key.kind == .Computed && !key_runs_no_code(m.key.expr, c.name) { ci.name_late = true }
 	}
+	if c.heritage != nil && len(e.privates) != 0 {
+		outside := new_clone(e^)
+		outside.privates = nil
+		r.env = outside
+	}
 	walk_expr(r, c.heritage)
+	r.env = e
 	if ci.name_b != nil {
 		ci.name_late |= ci.name_b.touched
 		if !ci.name_late { initialised(r, ci.name_b) }

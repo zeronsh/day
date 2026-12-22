@@ -31,7 +31,7 @@ note_proto :: #force_inline proc "contextless" (vm: ^VM, p: ^Object) {
 	if p == nil || .Is_Proto in p.flags { return }
 	p.flags += {.Is_Proto}
 	h := elem_hdr(p)^
-	if p.kind in INDEX_SPECIAL || h.len != 0 || h.cap & SPARSE_CAP != 0 { vm.shapes.indexed_protos = true }
+	if p.kind in INDEX_SPECIAL || h.len != 0 || h.cap & SPARSE_CAP != 0 || (p.kind == .Array && h.cap != 0) { vm.shapes.indexed_protos = true }
 }
 
 object_changed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
@@ -217,7 +217,7 @@ storage_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, ool, e
 elems_reserve :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, need: int, exact := false) -> bool {
 	h := elem_hdr(o)
 	if need <= int(h.cap) { return true }
-	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true }
+	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true; object_changed(vm, o) }
 	want := need
 	if !exact {
 		grown := int(h.len) + 1
@@ -290,8 +290,7 @@ slots_compact :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) -> ^Shape {
 	n := int(elem_hdr(live).len)
 	hdr := elem_hdr(o)^
 	want := ool_cap(n - int(o.aux))
-	elems := hdr.cap & SPARSE_CAP != 0 ? 1 : int(hdr.cap)
-	bf, cap := storage_alloc(vm, want, elems)
+	bf, cap := storage_alloc(vm, want, hdr.cap & SPARSE_CAP != 0 ? 1 : int(hdr.len))
 	d := dictionary_compact(vm, s)
 	if hdr.cap & SPARSE_CAP != 0 { cap = SPARSE_CAP; bf[0] = o.bf[0] } else { intrinsics.mem_copy_non_overlapping(bf, o.bf, int(hdr.len) * 8) }
 	(^Elem_Hdr)(&bf[-1])^ = {hdr.len, cap}
@@ -394,7 +393,7 @@ elem_write :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32, p: 
 
 @(private = "file")
 elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := ATTR_DEFAULT) {
-	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true }
+	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true; object_changed(vm, o) }
 	h := elem_hdr(o)
 	if h.cap & SPARSE_CAP == 0 {
 		fits := i < h.cap || int(i) <= int(h.len) + 16

@@ -1,0 +1,90 @@
+const log = (...a) => console.log(...a.map(String));
+const t = (n, f) => { let r; try { r = f(); } catch (e) { r = "throws " + (e && e.name || e); } log(n, r); };
+let boo = "boo";
+t("lex1", () => { eval("{ function boo(){} }"); return typeof boo; });
+eval("{ function boo(){} }"); log("lex2", boo, "boo" in globalThis);
+(0, eval)("{ function boo(){} }"); log("lex3", boo, "boo" in globalThis);
+(0, eval)("switch (1) { case 1: function boo(){} }"); log("lex4", boo, "boo" in globalThis);
+t("let1", () => { let f = 1; eval("{ function f(){} }"); return f; });
+t("let2", () => { let f = 1; eval("{ label: function f(){} }"); return f; });
+t("let3", () => { let f = 1; { eval("{ function f(){} }"); } return f; });
+t("let4", () => { let f = 1; { eval("label: function f(){}"); } return f; });
+t("let5", () => { const f = 1; return (() => { eval("{ function f(){} }"); return typeof f; })() + f; });
+t("cat1", () => { let r; try { throw 1; } catch (e) { eval("{ function e(){} }"); r = e; } return r + typeof e; });
+t("cat2", () => { let r; try { throw [1]; } catch ([e]) { eval("{ function e(){} }"); r = e; } return r + typeof e; });
+t("cat3", () => { let r; try { throw 1; } catch (e) { { function e() { } } r = e; } return r + typeof e; });
+t("cat4", () => { let r; try { throw 1; } catch (e) { eval("if (1) function e(){}"); r = e; } return r + typeof e; });
+t("par1", () => (function ({ a }) { var a; { function a() { } } return typeof a; })({}));
+t("par2", () => (function ({ a }) { { function a() { } } return typeof a; })({}));
+t("par3", () => (function (a) { var a; { function a() { } } return typeof a; })());
+t("par4", () => (function (a = 1) { var a; { function a() { } } return typeof a; })());
+t("par5", () => (function (...a) { var a; { function a() { } } return typeof a; })());
+t("par6", () => (function ([a]) { eval("{ function a() { } }"); return typeof a; })([]));
+t("par7", () => (function (a) { eval("{ function a() { } }"); return typeof a; })([]));
+t("par8", () => (function (arguments) { { function arguments() { } } return typeof arguments; })(1));
+t("par9", () => (function () { { function arguments() { } } return typeof arguments; })(1));
+t("tdzp1", () => (function (x = eval("y"), y) { return "none"; })());
+t("tdzp2", () => (function (x = eval("(() => y)()"), y) { return "none"; })());
+t("tdzp3", () => (function (x = (() => y)(), y) { return "none"; })());
+t("tdzp4", () => (function (x = eval("y = 1"), y) { return "none"; })());
+t("tdzp5", () => (function (x = eval("typeof y"), y) { return "none"; })());
+t("tdzp6", () => (function ([x = eval("y"), y]) { return "none"; })([]));
+t("tdzp7", () => (function (x = eval("x")) { return "none"; })());
+t("tdzl1", () => { let [x = eval("y"), y] = []; return "none"; });
+t("tdzl2", () => { eval("y"); let y; return "none"; });
+t("tdzl3", () => { { eval("y"); let y; } return "none"; });
+t("tdzl4", () => { for (let [x = eval("y"), y] of [[]]); return "none"; });
+t("tdzl5", () => { for (let [x = eval("y"), y] = []; ;) break; return "none"; });
+t("tdzl6", () => { eval("C"); class C { } return "none"; });
+t("tdzl7", () => { class C { static [eval("C")] = 1; } return "none"; });
+t("tdzl8", () => { switch (1) { case 1: eval("z"); let z; } return "none"; });
+t("tdzl9", () => { for (let q of eval("q")); return "none"; });
+class Base { constructor() { this.value = "v"; } getValue() { return this.value; } }
+class K extends Base {
+  a() { return eval("eval('super.getValue()')"); }
+  b() { return (() => eval("eval('(() => super.getValue())()')"))(); }
+  c() { return eval("super.getValue()"); }
+  d() { return eval("eval('super.getValue')"); }
+  e() { return eval("eval('(() => super.getValue())()')"); }
+}
+for (const m of "abcde") t(m, () => { const k = new K; let r; for (let i = 0; i < 1000; i++) r = k[m](); return r; });
+t("n1", () => (function foo() { eval("var foo = 20;"); return foo; })());
+t("n2", () => (function foo() { foo = 3; eval("foo = 20;"); return typeof foo; })());
+t("n3", () => (function foo() { eval("var foo = 20;"); foo = 4; return [foo, delete foo, typeof foo]; })());
+t("n4", () => (function foo(n) { eval("var foo = (a) => a + 1;"); return foo(n); })(5));
+t("n5", () => (function foo(n) { if (n == 0) return "end"; eval("0"); return foo(n - 1); })(5));
+t("n6", () => (function foo(n) { const g = () => foo; eval("function foo() {return 9}"); return g()() + foo(); })(5));
+t("n7", () => (function foo(n) { "use strict"; eval("var foo = 20;"); return typeof foo; })(5));
+t("n8", () => (function foo(foo) { eval("var foo = 20;"); return typeof foo; })(5));
+t("n9", () => (function foo() { var foo; eval("var foo = 20;"); return typeof foo; })(5));
+t("n10", () => (function foo() { return (() => { eval("var foo = 20;"); return typeof foo; })() + typeof foo; })(5));
+t("n11", () => (function foo() { eval("eval('var foo = 20')"); return typeof foo; })(5));
+t("n12", () => (function* foo() { eval("var foo = 20;"); yield typeof foo; })().next().value);
+t("h1", () => { let x = { a: 1 }; for (let x in eval("x")); return "none"; });
+t("h2", () => { let r = ""; for (let x in (() => { try { return eval("x"); } catch (e) { r += e.name; return { q: 1 }; } })()) r += eval("x"); return r; });
+t("h3", () => { let r = []; for (const x of [() => 1, () => eval("typeof r")]) r.push(x(), eval("typeof x")); return r; });
+t("h4", () => { const f = []; for (let x of [1, 2, 3]) f.push(() => eval("x++, x")); return f.map((g) => g() + g()); });
+t("h5", () => { const f = []; for (let x = 0; x < 3; x++) f.push(() => eval("x++, x")); return f.map((g) => g() + g()); });
+t("h6", () => { let g; for (let x of (g = () => eval("x"), [1])) try { g(); } catch (e) { return e.name; } });
+t("e1", function () { return eval("eval('this')") === this; });
+t("e2", function () { "use strict"; return eval("eval('this')"); });
+t("e3", function () { return eval("(() => eval('typeof this'))()"); });
+t("e4", () => { class A { x = eval("eval('this.constructor.name')"); } return new A().x; });
+t("e5", () => { class A { static { this.y = eval("eval('this.name')"); } } return A.y; });
+t("e6", () => { class A { } class B extends A { constructor() { eval("eval('super()')"); this.z = eval("eval('this')") === this; } } return new B().z; });
+t("e7", () => { class A { } class B extends A { constructor() { try { eval("eval('this')"); } catch (e) { super(); this.z = e.name; } } } return new B().z; });
+t("e8", () => { function F() { return eval("eval('new.target')") === F; } return new F() instanceof F; });
+t("e9", () => (function () { return eval("eval('arguments.length')"); })(1, 2, 3));
+t("a1", () => (function arguments() { return eval("arguments"); })(1)[0]);
+t("a2", () => (function arguments() { return arguments; })(1)[0]);
+t("a3", () => (function arguments() { return (() => arguments)(); })(1)[0]);
+t("a4", () => (function arguments() { return typeof arguments; })(1));
+t("a5", () => (function arguments() { var arguments; return typeof arguments; })(1));
+t("a6", () => typeof (function f(x = arguments) { function arguments() { } return x; })(1));
+var o = { eval: function () { return this; } }; o.n = "o";
+t("w1", () => { with (o) return eval().n; });
+t("w2", () => { with (o) return eval("1").n; });
+t("w3", () => { with ({ eval }) return eval("typeof o"); });
+t("w4", () => { with ({ eval: (x) => x + "!" }) return eval("typeof o"); });
+t("w5", () => { with ({ f() { return this.k; }, k: 5 }) return f() + f?.() + f`x`; });
+t("s1", () => (function* f() { for (let x of eval("[x => 1]")) yield x(); })().next().value);

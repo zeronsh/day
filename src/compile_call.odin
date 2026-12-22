@@ -130,7 +130,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	if id, ok := as(strip_parens(x.callee), E_Ident); ok && ident_name(id) == "eval" && !x.optional {
 		if env, noted := g.r.notes[x]; noted {
 			scope := eval_scope(g, (^Env)(env))
-			at := emit(g, .CallEval, dst, f, argc, spread ? 1 : 0)
+			at := emit(g, .CallEval, dst, f, argc, (spread ? 1 : 0) | (with_this ? 2 : 0))
 			g.code[at + 1] = mk_ins_bc(.Nop, 0, scope)
 			return
 		}

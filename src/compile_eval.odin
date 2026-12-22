@@ -2,7 +2,7 @@ package day
 
 Eval_Location :: enum u8 { None, Register, Upvalue, Constant }
 Eval_Flag :: enum u8 { Strict, Field_Init, New_Target, Super_Prop, Super_Call }
-Eval_Entry :: struct { name: Key, kind: Bind_Kind, location: Eval_Location, boxed: bool, index: u32 }
+Eval_Entry :: struct { name: Key, kind: Bind_Kind, location: Eval_Location, boxed, early: bool, index: u32 }
 Eval_Private :: struct { name: Key, kind: Prop_Kind, is_static: bool, bindings: [4]i32 }
 Eval_Env :: struct { kind: Env_Kind, scope_kind: Scope_Kind, has_scope: bool, object: i32, entries, privates: [2]u32 }
 Eval_Scope :: struct {
@@ -24,7 +24,7 @@ eval_key :: proc(g: ^Gen, name: string) -> Key { return Key(string_value_named(g
 add_entry :: proc(w: ^Scope_Writer, b: ^Binding) -> i32 {
 	if b == nil { return -1 }
 	g := w.g
-	e := Eval_Entry{name = eval_key(g, b.name), kind = b.kind, boxed = b.boxed}
+	e := Eval_Entry{name = eval_key(g, b.name), kind = b.kind, boxed = b.boxed, early = b.early}
 	root(g, Value(e.name))
 	switch {
 	case in_module_slot(b): e.location, e.index, e.boxed = .Constant, u32(module_pair(g, b)), true
@@ -47,7 +47,7 @@ eval_scope :: proc(g: ^Gen, env: ^Env) -> int {
 			out.has_scope, out.scope_kind = true, e.scope.kind
 			for &d in e.scope.decls {
 				b := (^Binding)(d.user)
-				if b.global || b.alias != nil || b.in_eval_vars { continue }
+				if b.global || b.alias != nil || b.in_eval_vars || b.absent { continue }
 				add_entry(&w, b)
 			}
 		}
@@ -127,7 +127,8 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 		b.name, b.kind, b.env = str_to_utf8(vm, as_string(Value(e.name))), e.kind, root_env
 		b.reg, b.boxed, b.captured, b.touched, b.created = i, e.boxed, true, true, true
 		if b.kind == .Import { b.kind = .Const }
-		if b.kind not_in (bit_set[Bind_Kind]{.Let, .Const, .Class}) && !(b.kind == .This && e.boxed) { b.init_tick, b.init_region = 1, fn.region }
+		lexical := b.kind in (bit_set[Bind_Kind]{.Let, .Const, .Class}) || (e.early && b.kind in (bit_set[Bind_Kind]{.Param, .Catch_Param}))
+		if !lexical && !(b.kind == .This && e.boxed) { b.init_tick, b.init_region = 1, fn.region }
 		b.def_region = fn.region
 		bindings[i] = b
 	}
@@ -170,28 +171,34 @@ has_arguments_object :: proc(vars: ^Env) -> bool {
 	return vars != nil && vars.kind == .Eval_Vars && vars.parent != nil && vars.parent.kind == .Fn_Top && vars.fn.args_b != nil
 }
 
+hoist_conflicts :: proc(outer: ^Env, name: string) -> (found, reaches_global: bool) {
+	for e := outer; e != nil; e = e.parent {
+		if e.kind == .Eval_Vars { return false, false }
+		if e.scope == nil { continue }
+		i := scope_find(e.scope, name)
+		if e.scope.kind == .Function_Params {
+			return i >= 0 && e.scope.decls[i].kind != .Fn_Name || name == "arguments" && has_arguments_object(e.parent), false
+		}
+		if i >= 0 {
+			#partial switch e.scope.decls[i].kind {
+			case .Let, .Const, .Class: return true, false
+			case .Function: if e.scope.kind != .Function_Body { return true, false }
+			}
+		}
+		#partial switch e.scope.kind {
+		case .Function_Body, .Module: return false, false
+		case .Script: return false, true
+		}
+	}
+	return false, true
+}
+
 @(private = "file")
 hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 	if func.is_strict { return "" }
 	for d in func.body_scope.decls {
 		if (d.kind != .Var && d.kind != .Function) || d.annexb { continue }
-		walk: for e := outer; e != nil; e = e.parent {
-			if e.kind == .Eval_Vars { break }
-			if e.scope == nil { continue }
-			i := scope_find(e.scope, d.name)
-			if e.scope.kind == .Function_Params {
-				if i >= 0 && e.scope.decls[i].kind != .Fn_Name || d.name == "arguments" && has_arguments_object(e.parent) { return d.name }
-			}
-			if i >= 0 {
-				#partial switch e.scope.decls[i].kind {
-				case .Let, .Const, .Class: return d.name
-				case .Function: if e.scope.kind != .Function_Body { return d.name }
-				}
-			}
-			#partial switch e.scope.kind {
-			case .Function_Body, .Script, .Module: break walk
-			}
-		}
+		if found, _ := hoist_conflicts(outer, d.name); found { return d.name }
 	}
 	return ""
 }

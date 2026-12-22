@@ -140,6 +140,7 @@ test262_host :: proc(vm: ^day.VM) {
 	day.def_fn(vm, host, "evalScript", 1, host_eval_script)
 	day.def_fn(vm, host, "detachArrayBuffer", 1, host_detach_array_buffer)
 	day.def_fn(vm, host, "gc", 0, host_gc)
+	day.def_fn(vm, host, "drainJobs", 0, host_drain_jobs)
 	agent_host(vm, host)
 }
 
@@ -159,4 +160,8 @@ host_detach_array_buffer :: proc "contextless" (vm: ^day.VM, this: day.Value, ar
 host_gc :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (day.Value, bool) {
 	day.gc_collect(vm, true)
 	return day.UNDEFINED, true
+}
+
+host_drain_jobs :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (day.Value, bool) {
+	return day.UNDEFINED, day.run_jobs(vm)
 }

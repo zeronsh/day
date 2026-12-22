@@ -1,0 +1,18 @@
+var $skip = (why) => { throw `$skip ${why}`; };
+var quit = (code = 0) => { throw `$quit ${code}`; };
+var gc = () => $262.gc(), fullGC = gc, edenGC = gc;
+var drainMicrotasks = () => $262.drainJobs();
+var transferArrayBuffer = (b) => { $262.detachArrayBuffer(b); };
+var debug = (x) => print(String(x)), write = debug, printErr = debug;
+var describe = (x) => String(typeof x === "symbol" ? x.toString() : typeof x), describeArray = describe;
+var noInline, noDFG, noFTL, noOSRExitFuzzing, neverInlineFunction, OSRExit, optimizeNextInvocation, forceGCSlowPaths;
+noInline = noDFG = noFTL = noOSRExitFuzzing = neverInlineFunction = optimizeNextInvocation = forceGCSlowPaths = () => {};
+var numberOfDFGCompiles = () => 1000000, reoptimizationRetryCount = () => 0;
+var fiatInt52 = (x) => x, isInt32 = (x) => typeof x === "number" && (x | 0) === x && !Object.is(x, -0), isPureNaN = (x) => x !== x;
+var effectful42 = () => 42, runNearStackLimit = (f) => { const go = () => { try { return go(); } catch { return f(); } }; return go(); };
+var preciseTime = () => Date.now() / 1000, currentTime = () => Date.now();
+var DFGTrue = () => true, FTLTrue = () => true;
+var testLoopCount = 10000, wasmTestLoopCount = 1000;
+var asyncTestStart = () => {}, asyncTestPassed = () => {};
+var jscOptions = () => ({}), useJIT = false;
+var arguments = [];

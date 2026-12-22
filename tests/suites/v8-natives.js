@@ -1,0 +1,48 @@
+var $n = new Proxy({
+  ArrayBufferDetach: (b) => { if (!(b instanceof ArrayBuffer)) throw new TypeError("not an ArrayBuffer"); $262.detachArrayBuffer(b); },
+  PerformMicrotaskCheckpoint: () => $262.drainJobs(),
+  StringMaxLength: () => 536870888,
+  MaxSmi: () => 2147483647,
+  IsSmi: (x) => typeof x === "number" && (x | 0) === x && !Object.is(x, -0),
+  ConstructConsString: (a, b) => a + b,
+  ConstructSlicedString: (s, i) => s.slice(i),
+  ConstructThinString: (s) => s,
+  ConstructInternalizedString: (s) => s,
+  InternalizeString: (s) => s,
+  FlattenString: (s) => s,
+  AllocateHeapNumber: () => 0,
+  AllocateHeapNumberWithValue: (x) => x,
+  GetOptimizationStatus: () => 1,
+  IsTurbofanEnabled: () => false,
+  IsMaglevEnabled: () => false,
+  IsSparkplugEnabled: () => false,
+  IsBeingInterpreted: () => true,
+  CurrentFrameIsTurbofan: () => true,
+  ActiveTierIsMaglev: () => true,
+  ActiveTierIsTurbofan: () => true,
+  ActiveTierIsIgnition: () => true,
+  IsConcurrentRecompilationSupported: () => false,
+  IsDictPropertyConstTrackingEnabled: () => false,
+  ArrayBufferMaxByteLength: () => 2 ** 53 - 1,
+  IsJSReceiver: (x) => (typeof x === "object" && x !== null) || typeof x === "function",
+  GetUndetectable: () => $skip("%GetUndetectable"),
+  EnqueueMicrotask: (f) => { Promise.resolve().then(f); },
+  Is: Object.is,
+  Equal: (a, b) => a == b,
+  NotEqual: (a, b) => a != b,
+  LessThan: (a, b) => a < b,
+  GreaterThan: (a, b) => a > b,
+  LessThanOrEqual: (a, b) => a <= b,
+  GreaterThanOrEqual: (a, b) => a >= b,
+  ToNumber: (x) => +x,
+  ToString: (x) => `${x}`,
+  ToName: (x) => Reflect.ownKeys({ [x]: 0 })[0],
+  ToLength: (x) => Math.min(Math.max(Math.trunc(+x) || 0, 0), 2 ** 53 - 1),
+  Call: (f, self, ...args) => Reflect.apply(f, self, args),
+}, { get: (t, k) => t[k] ?? (() => undefined) });
+var gc = () => $262.gc();
+var quit = (code = 0) => { throw `$quit ${code}`; };
+var $skip = (why) => { throw `$skip ${why}`; };
+var version = () => "";
+var write = print, printErr = print;
+var arguments = [];

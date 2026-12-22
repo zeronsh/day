@@ -9,7 +9,7 @@ Regexp :: struct {
 	refs:         i32,
 	has_backrefs: bool,
 	pattern:      []u16,
-	bytes:        int,
+	bytes, depth: int,
 	allocator:    runtime.Allocator,
 	programs:     [2][2]^Re_Program,
 }
@@ -36,6 +36,7 @@ re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, er
 	re.refs = 1
 	re.allocator = heap
 	re.n_groups = ast.n_groups
+	re.depth = ast.depth
 	re.has_backrefs = ast.has_backrefs
 	re.pattern = make([]u16, len(pattern))
 	copy(re.pattern, pattern)
@@ -72,6 +73,8 @@ re_release :: proc "contextless" (re: ^Regexp) {
 RE_STACK_RESERVE :: 256 << 20
 RE_STACK_INITIAL :: 64 << 10
 RE_STACK_KEEP :: 4 << 20
+RE_STACK_SPARE :: 64 << 10
+RE_STACK_PER_LEVEL :: 4 << 10
 
 @(private="file")
 stack_limit :: proc "contextless" (ctx: ^Re_Context) -> rawptr {
@@ -97,6 +100,8 @@ re_context_destroy :: proc(ctx: ^Re_Context) {
 
 @(private="file")
 build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, wide, captures: bool) -> ^Re_Program {
+	probe: u8 = ---
+	if uintptr(&probe) < native_stack_floor() + RE_STACK_SPARE + uintptr(re.depth * RE_STACK_PER_LEVEL) { return nil }
 	context = runtime.default_context()
 	arena := Arena{vm = ctx.vm}
 	context.temp_allocator = arena_allocator(&arena)

@@ -177,6 +177,7 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 		}
 	}
 	if s[0] != EMPTY && is_kind(s[0], .Iterator) { return #must_tail op_iterate_builtin(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_x(i) == 2 { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
 	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m, acc) }
 	if s[0] != EMPTY && is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m, acc) }
 	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc)
@@ -259,6 +260,13 @@ result_shape_learn :: proc "contextless" (vm: ^VM, res: Value) {
 	vm.interp.result_shapes[o.shape % RESULT_SHAPES] = {o.shape, u32(slot_offset(o, value)), u32(slot_offset(o, done))}
 }
 
+@(private = "file")
+iter_skip :: proc "contextless" (vm: ^VM, iter, next: Value) -> (done: bool, ok: bool) {
+	r := call(vm, next, iter) or_return
+	if !is_object(r) { throw_type(vm, "Iterator result %s is not an object", r); return }
+	return to_bool(get(vm, r, vm.names.done) or_return), true
+}
+
 iter_next_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
 	s := r[ins_b(i):]
 	destructuring := ins_x(i) != 0
@@ -269,6 +277,8 @@ iter_next_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset:
 		at := int(as_int(s[2]))
 		v, done, ok = array_next(vm, s[0], at)
 		s[2] = from_int(i32(at + 1))
+	} else if ins_x(i) == 2 && !is_kind(s[0], .Iterator) {
+		done, ok = iter_skip(vm, s[0], s[1])
 	} else {
 		v, done, ok = iter_step(vm, s[0], s[1])
 	}

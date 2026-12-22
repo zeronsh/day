@@ -423,10 +423,7 @@ gen_for :: proc(g: ^Gen, s: ^S_For) {
 
 gen_each_source :: proc(g: ^Gen, scope: ^Scope, x: Expr) -> int {
 	if scope != nil {
-		if header := (^[]rawptr)(g.r.notes[scope]); header != nil {
-			for b in header^ { enter_binding(g, (^Binding)(b)) }
-			g.local_top = g.next
-		}
+		enter_scope(g, (^Env)(g.r.notes[scope]))
 	}
 	return expr_any(g, x)
 }
