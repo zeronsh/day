@@ -230,31 +230,35 @@ same_text :: #force_inline proc "contextless" (p, values, masks: [^]u8, n: int) 
 	return differs(u16, p, values, masks, 0) | differs(u16, p, values, masks, n - 2) == 0
 }
 
-re_find_direct :: proc "contextless" (direct: Re_Direct, operand: uintptr, p, end: [^]u8) -> (from, to: [^]u8) {
-	if direct == .Text {
-		text := (^Re_Text)(operand)
-		n := int(text.length)
-		values := ([^]u8)(operand + size_of(Re_Text))
-		for at := p; int(uintptr(end) - uintptr(at)) >= n; at = from[1:] {
-			from = find_start(u8, .Pair, u64(operand), at, end, nil)
-			if from == nil { return }
-			if n <= 2 || same_text(from, values, values[n:], n) { return from, from[n:] }
-		}
-		return nil, nil
+re_find_direct :: #force_inline proc "contextless" (direct: Re_Direct, operand: uintptr, p, end: [^]u8) -> (from, to: [^]u8) {
+	if direct == .Text { return find_text(operand, p, end) }
+	return find_run(operand, direct == .Run, p, end)
+}
+
+@(private="file")
+find_text :: #force_no_inline proc "contextless" (operand: uintptr, p, end: [^]u8) -> (from, to: [^]u8) {
+	text := (^Re_Text)(operand)
+	n := int(text.length)
+	values := ([^]u8)(operand + size_of(Re_Text))
+	for at := p; int(uintptr(end) - uintptr(at)) >= n; at = from[1:] {
+		from = find_start(u8, .Pair, u64(operand), at, end, nil)
+		if from == nil { return }
+		if n <= 2 || same_text(from, values, values[n:], n) { return from, from[n:] }
 	}
+	return nil, nil
+}
+
+@(private="file")
+find_run :: #force_no_inline proc "contextless" (operand: uintptr, whole: bool, p, end: [^]u8) -> (from, to: [^]u8) {
+	class := (^Re_Class)(operand)
 	from = find_stop(u8, .Set, u64(operand), p, end)
 	if from == end { return nil, nil }
 	to = from[1:]
-	if direct == .Run {
-		class := (^Re_Class)(operand)
-		if to == end || !class_has_unit(class, to[0]) { return from, to }
-		to = to[1:]
-		for ; uintptr(to) < uintptr(end); to = to[16:] {
-			if i, found := first_lane(transmute(Vec)simd.lanes_eq(set_lanes(class, transmute(Vec)load_past_end(to)), Vec(0))); found { return from, ([^]u8)(min(uintptr(to[i:]), uintptr(end))) }
-		}
-		return from, end
+	if !whole || to == end || !class_has_unit(class, to[0]) { return from, to }
+	for to = to[1:]; uintptr(to) < uintptr(end); to = to[16:] {
+		if i, found := first_lane(transmute(Vec)simd.lanes_eq(set_lanes(class, transmute(Vec)load_past_end(to)), Vec(0))); found { return from, ([^]u8)(min(uintptr(to[i:]), uintptr(end))) }
 	}
-	return from, to
+	return from, end
 }
 
 Re_Copy :: struct { from, to, last: [^]u8 }

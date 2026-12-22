@@ -51,6 +51,9 @@ Pending_Ref :: struct { node: ^Re_Node, hash: u32, path: []Branch }
 name_hash :: proc(name: string) -> u32 { return hash_bytes(raw_data(name), len(name)) }
 
 @(private="file")
+Known_Property :: struct { text: string, equals: int, set: Re_Set }
+
+@(private="file")
 Parser :: struct {
 	src: []u16,
 	i: int,
@@ -62,6 +65,7 @@ Parser :: struct {
 	path: [dynamic]Branch,
 	groups: [dynamic]Named_Group,
 	pending_refs: [dynamic]Pending_Ref,
+	properties: [dynamic]Known_Property,
 	has_backrefs: bool,
 	err: string,
 	floor: uintptr,
@@ -685,11 +689,15 @@ parse_property :: proc(p: ^Parser, negated: bool, strings: ^[dynamic][]u32) -> (
 		if !is_letter(c) && !is_digit(c) && c != '_' { return nil, false, fail(p, "Invalid property name") }
 		append_one(&text, u8(c))
 	}
+	for &known in p.properties { if known.equals == equals && known.text == string(text[:]) { return re_set_of(..known.set[:]), false, true } }
 	name, value := string(text[:]), ""
 	if equals >= 0 { name, value = string(text[:equals]), string(text[equals:]) }
 	found: bool
 	set, found = re_property(name, value, equals >= 0)
-	if found { return set, false, true }
+	if found {
+		append_one(&p.properties, Known_Property{string(text[:]), equals, re_set_of(..set[:])})
+		return set, false, true
+	}
 	if p.sets && !negated && equals < 0 {
 		set = {}
 		if re_string_property(name, &set, strings) { return set, true, true }

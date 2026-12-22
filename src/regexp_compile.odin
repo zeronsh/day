@@ -687,7 +687,7 @@ follow_through :: proc(n: ^Ir, follow: Re_Follow) -> Re_Follow {
 @(private="file")
 op :: proc(f: Re_Op) -> u64 { return u64(uintptr(rawptr(f))) }
 @(private="file")
-word :: proc(b: ^Builder, values: ..u64) { append_list(&b.code, values) }
+word :: proc(b: ^Builder, values: ..u64) { for v in values { append_one(&b.code, v) } }
 @(private="file")
 new_label :: proc(b: ^Builder) -> Label {
 	append_one(&b.labels, -1)

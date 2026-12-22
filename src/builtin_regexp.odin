@@ -744,10 +744,19 @@ match_all_texts :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -
 	a: ^Object
 	last_start := 0
 	run := re_begin(&vm.regexp, re, subject, sticky, 1)
+	direct := Re_Direct.None
+	operand: uintptr
+	if !re.indirect && subject.shift == 0 && !sticky { direct, operand = re_direct(&vm.regexp, re, subject.length) }
 	for at := 0; at <= view.len; {
 		heap_ok(vm) or_return
-		matched := match_next(vm, p, &run, at, bounds[:]) or_return
-		if !matched { break }
+		if direct != .None {
+			from, to := re_find_direct(direct, operand, view.l1[at:], view.l1[view.len:])
+			if from == nil { break }
+			bounds = {i32(uintptr(from) - subject.data), i32(uintptr(to) - subject.data)}
+		} else {
+			matched := match_next(vm, p, &run, at, bounds[:]) or_return
+			if !matched { break }
+		}
 		if a == nil { a = new_array(vm, 0) }
 		start, end := int(bounds[0]), int(bounds[1])
 		array_append(vm, a, from_cell(substring(vm, s, subject, start, end))) or_return

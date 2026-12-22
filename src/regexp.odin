@@ -312,7 +312,7 @@ fuel_of :: #force_inline proc "contextless" (re: ^Regexp, length: int) -> u64 {
 	return RE_FUEL
 }
 
-re_direct :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, length: int) -> (direct: Re_Direct, operand: uintptr) {
+re_direct :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, length: int) -> (direct: Re_Direct, operand: uintptr) {
 	if re.indirect { return .None, 0 }
 	program := program_of(ctx, re, {}, length)
 	if program == nil { return .None, 0 }
@@ -408,7 +408,10 @@ launch :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, progr
 	at := base + uintptr(start) << (shift & 1)
 	regs[0] = u64(at)
 	regs[1] = 0
-	for i := 2; i < 2 * int(program.n_groups); i += 1 { intrinsics.volatile_store(&regs[i], 0) }
+	for g := int(program.n_groups) - 1; g > 0; g -= 1 {
+		intrinsics.volatile_store(&regs[2 * g], 0)
+		intrinsics.volatile_store(&regs[2 * g + 1], 0)
+	}
 	code := re_code(program)
 	pc := sticky ? code[program.body:] : code
 	return uintptr(enter(pc, rawptr(at), rawptr(base + uintptr(length) << (shift & 1)), rawptr(base), top, regs, stack_limit(ctx)))
