@@ -63,13 +63,14 @@ async function build(name) {
 }
 
 const env = { ...process.env, TZ: "UTC" };
+const TIME = process.platform === "darwin" ? ["-l"] : ["-f", "%e real %M maximum resident"];
 function run(command, file) {
-  const r = spawnSync("/usr/bin/time", ["-l", ...command, file], { env, encoding: "utf8", timeout: +opts.timeout * 1000, killSignal: "SIGKILL", maxBuffer: 1 << 28 });
+  const r = spawnSync("/usr/bin/time", [...TIME, ...command, file], { env, encoding: "utf8", timeout: +opts.timeout * 1000, killSignal: "SIGKILL", maxBuffer: 1 << 28 });
   const out = r.stdout ?? "", err = r.stderr ?? "", number = (re) => Number(re.exec(err)?.[1]);
   const ms = /^ms ([\d.]+) load ([\d.]+)$/m.exec(out);
   return {
     out: out.replace(/^ms .*\n/m, ""), err, code: r.error ? "timeout" : r.status, work: Number(ms?.[1]), load: Number(ms?.[2]),
-    real: number(/([\d.]+) real/) * 1000, rss: number(/(\d+)\s+maximum resident/) / 1048576, instructions: number(/(\d+)\s+instructions retired/) / 1e6,
+    real: number(/([\d.]+) real/) * 1000, rss: number(/(\d+)\s+maximum resident/) / (process.platform === "darwin" ? 1048576 : 1024), instructions: number(/(\d+)\s+instructions retired/) / 1e6,
   };
 }
 
