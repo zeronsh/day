@@ -73,7 +73,10 @@ enter :: #force_inline proc "contextless" (rt: ^Runtime) {
 
 leave :: #force_inline proc "contextless" (rt: ^Runtime) {
 	rt.depth -= 1
-	if rt.depth == 0 && (rt.handler != nil || rt.outer != nil) { leave_outermost(rt) }
+	if rt.depth == 0 {
+		if day.compile_holds(rt.vm) { day.compile_visit(rt.vm) }
+		if rt.handler != nil || rt.outer != nil { leave_outermost(rt) }
+	}
 }
 
 enter_outermost :: #force_inline proc "contextless" (rt: ^Runtime) {

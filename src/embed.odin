@@ -379,6 +379,7 @@ when EMBED {
 			e.away = false
 		}
 		vm.heap.refused = false
+		if compile_holds(vm) { compile_visit(vm) }
 		if e.limit_ns != 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
 		if intrinsics.atomic_load(&e.arming) != 0 || intrinsics.atomic_load(&e.armed) { interrupt_end(vm) }
 	}

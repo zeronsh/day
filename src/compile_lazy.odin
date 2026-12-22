@@ -3,9 +3,10 @@ package day
 import "base:runtime"
 
 LAZY_NEST :: 4
+TREE_VISITS :: 16
 LAZY_SOURCE_MIN :: #config(DAY_LAZY_SOURCE, 4 << 10)
 
-Tree :: struct { arena: Arena, r: ^Resolver, id: u32, bytes: int }
+Tree :: struct { arena: Arena, r: ^Resolver, id, visits: u32, bytes: int }
 
 Lazy_Flag :: enum u8 { Boxed, Tdz, Reassigned, Literal, Self, Global, Module }
 Lazy_Entry :: struct { kind: Bind_Kind, flags: bit_set[Lazy_Flag; u8], upval: u16 }
@@ -42,6 +43,20 @@ tree_drop :: #force_no_inline proc "contextless" (vm: ^VM) {
 	vm.heap.young += t.bytes
 	arena_destroy(&t.arena)
 	t^ = {}
+}
+
+compile_holds :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm.compiler.kept.r != nil || vm.compiler.block != nil }
+
+compile_visit :: proc "contextless" (vm: ^VM) {
+	vm.compiler.kept.visits += 1
+	if vm.compiler.kept.visits >= TREE_VISITS { compile_rest(vm) }
+}
+
+compile_rest :: proc "contextless" (vm: ^VM) {
+	if vm.compiler.active != 0 { return }
+	tree_drop(vm)
+	block_drop(vm)
+	vm.compiler.kept.visits = 0
 }
 
 may_wait :: proc(r: ^Resolver, fn: ^Fn) -> bool {
@@ -240,6 +255,7 @@ compile_lazy :: proc "contextless" (vm: ^VM, code: ^Code) -> bool {
 	Job :: struct { vm: ^VM, code: ^Code, arena: ^Arena, err: Maybe(Syntax_Error) }
 	job := Job{vm = vm, code = code}
 	if t := &vm.compiler.kept; t.r != nil && t.id == head.tree {
+		t.visits = 0
 		if !compile_attempt(vm, &job, proc(data: rawptr) { job := (^Job)(data); job.err = compile_kept(job.vm, job.code) }) {
 			tree_drop(vm)
 			return false

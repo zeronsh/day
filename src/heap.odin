@@ -559,6 +559,7 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 gc_idle :: proc "contextless" (vm: ^VM, ns: i64) -> (more: bool) {
 	h := &vm.heap
 	if h.disabled != 0 || h.collecting { return false }
+	compile_rest(vm)
 	end := time.tick_now()._nsec + ns
 	for {
 		full := h.live + h.external + h.young - h.settled > h.settled >> 2 + major_min(h)
