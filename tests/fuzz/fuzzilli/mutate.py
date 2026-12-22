@@ -156,6 +156,7 @@ def work(index, args, files, until):
     shared_dir = os.path.join(args.out, "corpus")
     imported = set()
     runs = 0
+    template = args.template or ""
     said = started = time.time()
 
     def attempt(text, keep):
@@ -174,6 +175,8 @@ def work(index, args, files, until):
             return
         if edges & ~seen:
             seen |= edges
+            if text.startswith(template.split("SEED")[0]) and template:
+                return
             corpus.append(text)
             if keep:
                 digest = hashlib.sha1(text.encode("utf8", "surrogatepass")).hexdigest()[:16]
@@ -207,6 +210,10 @@ def work(index, args, files, until):
         if time.time() - said > args.report:
             report()
             said = time.time()
+        if template and (not corpus or rng.random() < args.share):
+            for _ in range(8):
+                attempt(template.replace("SEED", str(rng.getrandbits(31))), False)
+            continue
         text = rng.choice(corpus[-400:]) if rng.random() < 0.4 else rng.choice(corpus)
         for _ in range(8):
             attempt(mutate(rng, text, rng.choice(corpus)), True)
@@ -218,11 +225,13 @@ def work(index, args, files, until):
 def main():
     parser = argparse.ArgumentParser(description="Coverage-guided token mutation over a corpus of scripts, through the driver's REPRL protocol")
     parser.add_argument("engine")
-    parser.add_argument("corpus", nargs="+")
+    parser.add_argument("corpus", nargs="*")
     parser.add_argument("--out", required=True)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--timeout", type=int, default=400, help="milliseconds per script")
+    parser.add_argument("--template", help="a program in which SEED is replaced by a random number")
+    parser.add_argument("--share", type=float, default=0.3, help="part of the runs that use the template")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--report", type=int, default=30)
     parser.add_argument("--option", action="append", default=[], help="passed on to the engine")

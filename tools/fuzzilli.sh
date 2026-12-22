@@ -54,9 +54,9 @@ build() {
   sanitize=
   case $variant in
     fast)       set -- -o:speed ;;
-    check)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-50}" ;;
+    check)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-100}" ;;
     asan)       sanitize=-fsanitize=address; set -- -o:none -sanitize:address ;;
-    asan-check) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-20}" ;;
+    asan-check) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-200}" ;;
     *) usage ;;
   esac
   rm -rf "$dir"; mkdir -p "$dir"
@@ -99,7 +99,8 @@ mutate() {
   for name in assert sta compareArray propertyHelper deepEqual detachArrayBuffer testTypedArray isConstructor fnGlobalObject nativeFunctionMatcher asyncHelpers wellKnownIntrinsicObjects promiseHelper proxyTrapsHelper regExpUtils tcoHelper dateConstants decimalToHexString iteratorZipUtils resizableArrayBufferUtils compareIterator; do
     cat "$tests/../harness/$name.js" >> "$work/preload.js"
   done
-  python3 tests/fuzz/fuzzilli/mutate.py "$root/build/fuzzilli/$variant/day" "$tests" --out "$work/mutate-$variant" --jobs "$jobs" --seconds $((minutes * 60)) --seed "$(date +%s)" --option=--preload="$work/preload.js" "$@"
+  cat tests/fuzz/fuzzilli/reenter.js >> "$work/preload.js"
+  python3 tests/fuzz/fuzzilli/mutate.py "$root/build/fuzzilli/$variant/day" "$tests" --out "$work/mutate-$variant" --jobs "$jobs" --seconds $((minutes * 60)) --seed "$(date +%s)" --template "reenter(SEED);" --option=--preload="$work/preload.js" "$@"
 }
 
 [ $# -ge 1 ] || usage
