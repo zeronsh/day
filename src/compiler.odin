@@ -252,6 +252,11 @@ jump_a :: proc(g: ^Gen, op: Op, a: int, l: Label) {
 	append_one(&g.patches, Patch{l, u32(at), true})
 }
 
+jump_is :: proc(g: ^Gen, positive: bool, a: int, v: Value, l: Label) {
+	at := emit_bc(g, positive ? .JIs : .JIsNot, a, 0, int(u64(v)))
+	append_one(&g.patches, Patch{l, u32(at), true})
+}
+
 jump_ab :: proc(g: ^Gen, op: Op, a, b: int, l: Label, x := 0) {
 	if !g.long_jumps {
 		at := emit(g, op, a, b, 0, x)

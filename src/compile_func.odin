@@ -214,7 +214,7 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 		id, plain := simple_target(p.target)
 		if p.init != nil {
 			skip := new_label(g)
-			jump_a(g, .JNotUndef, i + 1, skip)
+			jump_is(g, false, i + 1, UNDEFINED, skip)
 			expr_named(g, p.init, plain ? ident_name(id) : "", i + 1)
 			bind(g, skip)
 		}

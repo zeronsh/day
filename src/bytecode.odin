@@ -60,7 +60,7 @@ Op :: enum u8 {
 	Lt, Le, Gt, Ge, Eq, Ne, SEq, SNe, InstanceOf, In,
 
 	Jmp,
-	JTrue, JFalse, JNullish, JNotNullish, JUndef, JNotUndef,
+	JTrue, JFalse, JNullish, JNotNullish, JIs, JIsNot,
 	JLt, JLe, JGt, JGe, JNLt, JNLe, JNGt, JNGe,
 	JEq, JNe, JSEq, JSNe,
 	JLtI, JLeI, JGtI, JGeI, JNLtI, JNLeI, JNGtI, JNGeI, JSEqI, JSNeI,
@@ -187,7 +187,7 @@ operands := #partial [Op]Operands{
 	.MovGetProp ..= .MovCallThis = {a = .Reg, b = .Maybe},
 	.Concat = {a = .Reg, b = .Reg, c = .Num}, .NewArray = {a = .Reg, b = .Reg, c = .Num}, .ArrayPush = {a = .Reg, b = .Reg, c = .Num}, .RestProps = {a = .Out, b = .In, c = .Num},
 	.Jmp = {b = .Jump, wide = true}, .JIterPristine = {b = .Jump, wide = true},
-	.JTrue ..= .JNotUndef = {a = .In, b = .Jump, wide = true},
+	.JTrue ..= .JIsNot = {a = .In, b = .Jump, wide = true},
 	.JLt ..= .JSNe = {a = .In, b = .In, c = .Jump},
 	.JLtI ..= .JSNeI = {a = .In, b = .Imm, c = .Jump},
 	.JLtK ..= .JSNeK = {a = .In, b = .Const, c = .Jump},

@@ -72,7 +72,7 @@ close_slot :: proc(g: ^Gen, s: ^Slot, p: Pattern, init: Expr, mode: Pattern_Mode
 		name := ""
 		if id, ok := simple_target(p); ok { name = ident_name(id) }
 		have := new_label(g)
-		jump_a(g, .JNotUndef, s.reg, have)
+		jump_is(g, false, s.reg, UNDEFINED, have)
 		expr_named(g, init, name, s.reg)
 		bind(g, have)
 	}

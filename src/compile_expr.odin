@@ -338,7 +338,7 @@ store_ident :: proc(g: ^Gen, x: ^E_Ident, dyn, src: int) {
 	tdz := x.ref != 0 && ref_tdz(x.ref)
 	if dyn == NO_REG { store_binding(g, b, tdz, src, ident_name(x)); return }
 	static, done := new_label(g), new_label(g)
-	jump_a(g, .JUndef, dyn, static)
+	jump_is(g, true, dyn, UNDEFINED, static)
 	emit(g, .SetDyn, dyn, src, short_name_k(g, ident_name(x)), g.strict ? 1 : 0)
 	jump(g, done)
 	bind(g, static)
@@ -478,7 +478,7 @@ place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 	case .Ident:
 		if p.dyn == NO_REG { load_ref(g, p.ident, dst, false); return }
 		static, done := new_label(g), new_label(g)
-		jump_a(g, .JUndef, p.dyn, static)
+		jump_is(g, true, p.dyn, UNDEFINED, static)
 		emit(g, .GetDyn, dst, p.dyn, short_name_k(g, p.name), g.strict ? 1 : 0)
 		jump(g, done)
 		bind(g, static)
@@ -1053,14 +1053,14 @@ gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 				jump_a(g, positive ? .JNullish : .JNotNullish, expr_tested(g, l), target)
 				return
 			}
-			if !loose && v == UNDEFINED {
-				jump_a(g, positive ? .JUndef : .JNotUndef, expr_tested(g, l), target)
+			if !loose && is_tag(v) {
+				jump_is(g, positive, is_nullish(v) ? expr_tested(g, l) : expr_any(g, l), v, target)
 				return
 			}
 			if !loose && !is_number(v) {
 				k := konst(g, v)
 				if k < 65536 {
-					a := v == NULL ? expr_tested(g, l) : expr_any(g, l)
+					a := expr_any(g, l)
 					g.pos = x.pos
 					jump_ab(g, JUMP_RK[op][w], a, k, target)
 					return

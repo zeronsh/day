@@ -512,7 +512,7 @@ op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc)
 }
 
-Test :: enum u8 { True, False, Nullish, Not_Nullish, Undef, Not_Undef }
+Test :: enum u8 { True, False, Nullish, Not_Nullish, Is, Is_Not }
 
 test_jump :: proc($T: Test) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -521,8 +521,8 @@ test_jump :: proc($T: Test) -> Op_Handler {
 		when T == .False { taken := !truthy(v, t, m) }
 		when T == .Nullish { taken := is_nullish(v) }
 		when T == .Not_Nullish { taken := !is_nullish(v) }
-		when T == .Undef { taken := v == UNDEFINED }
-		when T == .Not_Undef { taken := v != UNDEFINED }
+		when T == .Is { taken := v == Value(ins_x(i)) }
+		when T == .Is_Not { taken := v != Value(ins_x(i)) }
 		if taken { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc) }
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
@@ -702,8 +702,8 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.JFalse] = test_jump(.False)
 	d[Op.JNullish] = test_jump(.Nullish)
 	d[Op.JNotNullish] = test_jump(.Not_Nullish)
-	d[Op.JUndef] = test_jump(.Undef)
-	d[Op.JNotUndef] = test_jump(.Not_Undef)
+	d[Op.JIs] = test_jump(.Is)
+	d[Op.JIsNot] = test_jump(.Is_Not)
 	d[Op.JTypeof] = typeof_jump(false)
 	d[Op.JNTypeof] = typeof_jump(true)
 	d[Op.GetProp] = op_get_prop_slow

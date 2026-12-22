@@ -17,6 +17,7 @@ is_int    :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v)
 is_number :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) & TAG_INT != 0 }
 is_double :: #force_inline proc "contextless" (v: Value) -> bool { return is_number(v) && !is_int(v) }
 is_cell   :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) & NOT_CELL_MASK == 0 && v != EMPTY }
+is_tag :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) <= u64(UNDEFINED) }
 is_nullish :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) & ~u64(8) == 2 }
 is_undefined :: #force_inline proc "contextless" (v: Value) -> bool { return v == UNDEFINED }
 is_bool   :: #force_inline proc "contextless" (v: Value) -> bool { return u64(v) & ~u64(1) == 6 }

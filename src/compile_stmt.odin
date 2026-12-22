@@ -796,7 +796,7 @@ case_jump :: proc(g: ^Gen, v: int, test: Expr, target: Label) {
 	g.pos = from
 	if i, ok := const_imm(test); ok { jump_ab(g, .JSEqI, v, i, target); return }
 	if c, ok := const_value(g, test); ok {
-		if c == UNDEFINED { jump_a(g, .JUndef, v, target); return }
+		if is_tag(c) { jump_is(g, true, v, c, target); return }
 		k := konst(g, c)
 		if k < 65536 { jump_ab(g, .JSEqK, v, k, target); return }
 	}
