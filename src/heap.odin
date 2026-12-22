@@ -96,6 +96,7 @@ Heap :: struct {
 	hooks:      [Kind]Gc_Hooks,
 	kept_alive: Vec(^Cell),
 	kept_epoch: u32,
+	kept_old:   int,
 	young:      int,
 	young_limit: int,
 	live:       int,
@@ -423,7 +424,7 @@ take_blocks :: proc "contextless" (vm: ^VM, n: u32) -> u32 {
 		if s.n == 0 {
 			for j in i ..< h.spans.n - 1 { h.spans.p[j] = h.spans.p[j + 1] }
 			h.spans.n -= 1
-		}
+		} else { h.blocks[s.start].link = s.n }
 		return start
 	}
 	if h.n_blocks + n >= h.mapped && !heap_grow(h, h.n_blocks + n + 1) { panic_contextless("out of memory") }
@@ -476,7 +477,7 @@ take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
 		if s.n == 0 {
 			for j in i ..< h.spans.n - 1 { h.spans.p[j] = h.spans.p[j + 1] }
 			h.spans.n -= 1
-		}
+		} else { h.blocks[s.start].link = s.n }
 		return true
 	}
 	return false
@@ -540,6 +541,7 @@ gc_after :: proc "contextless" (vm: ^VM, fn: Native_Fn, arg: ^Object) { vec_push
 gc_keep_alive :: proc "contextless" (vm: ^VM, c: ^Cell) { vec_push(&vm.heap.kept_alive, c) }
 gc_clear_kept :: proc "contextless" (vm: ^VM) {
 	vm.heap.kept_alive.n = 0
+	vm.heap.kept_old = 0
 	vm.heap.kept_epoch += 1
 }
 
@@ -593,7 +595,8 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	if full { mark_shape_ids(h, sp, h.stack_base) }
 	mark_range(h, uintptr(vm), uintptr(vm) + size_of(VM))
 	if len(vm.stack) > 0 { mark_range(h, uintptr(raw_data(vm.stack)), uintptr(vm.top)) }
-	for i in 0 ..< h.kept_alive.n { mark_cell(h, h.kept_alive.p[i]) }
+	for i in (full ? 0 : h.kept_old) ..< h.kept_alive.n { mark_cell(h, h.kept_alive.p[i]) }
+	h.kept_old = h.kept_alive.n
 	for i in 0 ..< h.after.n { mark_cell(h, h.after.p[i].arg) }
 	shapes_mark_roots(vm)
 	atoms_roots(vm, visit_cell)
@@ -715,6 +718,7 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) {
 		words := h.marks[int(i) * BLOCK_MARK_WORDS:]
 		n := u32(1)
 		#partial switch info.state {
+		case .Free: n = info.link
 		case .Small:
 			count := 0
 			for w in 0 ..< BLOCK_MARK_WORDS { count += int(intrinsics.count_ones(words[w])) }
@@ -746,6 +750,7 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) {
 		}
 		i += n
 	}
+	for s in h.spans.p[:h.spans.n] { h.blocks[s.start].link = s.n }
 	h.live = live
 }
 
