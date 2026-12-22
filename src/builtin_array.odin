@@ -531,18 +531,25 @@ array_pop :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int
 	return v, true
 }
 
-move_element :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, from, to: i64) -> (ok: bool) {
+move_element :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, from, to: i64) -> (hole, ok: bool) {
 	v := element_if_present(vm, o, from) or_return
-	if v == EMPTY { return element_delete(vm, o, to) }
-	return set_index(vm, from_cell(o), to, v)
+	if v == EMPTY { return true, element_delete(vm, o, to) }
+	return false, set_index(vm, from_cell(o), to, v)
 }
 
 move_range :: proc "contextless" (vm: ^VM, o: ^Object, from, to, count: i64, down: bool) -> (ok: bool) {
 	if count > 0 && from != to && from + count <= i64(max(u32)) && sparse_is_movable(vm, o) { return sparse_move(vm, o, from, to, count) }
+	a, b: Hole_Walk
 	if down {
-		for k := count - 1; k >= 0; k -= 1 { move_element(vm, o, from + k, to + k) or_return }
+		for k := count - 1; k >= 0; k -= 1 {
+			hole := move_element(vm, o, from + k, to + k) or_return
+			if hole { k = max(skip_holes_down(vm, &a, o, from + k) - from, skip_holes_down(vm, &b, o, to + k) - to) }
+		}
 	} else {
-		for k := i64(0); k < count; k += 1 { move_element(vm, o, from + k, to + k) or_return }
+		for k := i64(0); k < count; k += 1 {
+			hole := move_element(vm, o, from + k, to + k) or_return
+			if hole { k = min(skip_holes(vm, &a, o, from + k, from + count) - from, skip_holes(vm, &b, o, to + k, to + count) - to) }
+		}
 	}
 	return true
 }
@@ -767,6 +774,7 @@ array_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 		sparse_reverse(vm, o, len)
 		return from_cell(o), true
 	}
+	low, high: Hole_Walk
 	for lower := i64(0); lower < len / 2; lower += 1 {
 		upper := len - 1 - lower
 		a := element_if_present(vm, o, lower) or_return
@@ -777,7 +785,7 @@ array_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 		} else if a != EMPTY {
 			element_delete(vm, o, lower) or_return
 			set_index(vm, from_cell(o), upper, a) or_return
-		}
+		} else { lower = min(skip_holes(vm, &low, o, lower, len / 2), len - 1 - skip_holes_down(vm, &high, o, upper)) }
 	}
 	return from_cell(o), true
 }
