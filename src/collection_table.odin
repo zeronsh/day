@@ -340,6 +340,12 @@ collection_remove :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, ke
 	e, slot := collection_find(vm, m, E, normalize_key(key))
 	if e == nil { return false }
 	t := m.table
+	collection_drop(m, t, e, slot)
+	if m.size < t.cap >> 3 && t.cap > 16 { collection_rehash(vm, m, E, log2_for(m.size)) }
+	return true
+}
+
+collection_drop :: #force_inline proc "contextless" (m: ^Collection, t: ^Hash_Table, e: ^$E, slot: u64) {
 	entries := ([^]E)(m.entries)
 	slots := table_slots(t)
 	i := u32((uintptr(e) - uintptr(entries)) / size_of(E))
@@ -353,8 +359,6 @@ collection_remove :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, ke
 		for f < t.used && entries[f].key == EMPTY { f += 1 }
 		t.first = f
 	}
-	if m.size < t.cap >> 3 && t.cap > 16 { collection_rehash(vm, m, E, log2_for(m.size)) }
-	return true
 }
 
 collection_clear :: proc "contextless" (vm: ^VM, m: ^Collection) {
@@ -374,7 +378,12 @@ collection_clear :: proc "contextless" (vm: ^VM, m: ^Collection) {
 
 collection_clone :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, kind: Kind, proto: ^Object) -> ^Collection {
 	c := collection_new(vm, kind, proto)
-	if m.size == 0 { return c }
+	collection_copy(vm, c, m, E)
+	return c
+}
+
+collection_copy :: proc "contextless" (vm: ^VM, c, m: ^Collection, $E: typeid) {
+	if m.size == 0 { return }
 	old := m.table
 	size := size_of(Hash_Table) + int(old.cap) * (8 + size_of(E))
 	t := (^Hash_Table)(alloc(vm, size, .Bytes))
@@ -386,7 +395,6 @@ collection_clone :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, kin
 	c.size = m.size
 	c.shift = m.shift
 	barrier(vm, c, from_cell(t))
-	return c
 }
 
 table_value :: #force_inline proc "contextless" (t: ^Hash_Table) -> Value { return table_is_static(t) ? UNDEFINED : from_cell(t) }
@@ -417,6 +425,11 @@ cursor_next :: #force_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E:
 	}
 	table_detach(m.table)
 	return nil
+}
+
+cursor_close :: #force_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E: typeid) {
+	if c.table != m.table { cursor_sync(c, m, E) }
+	table_detach(m.table)
 }
 
 @(private = "file") cursor_sync :: #force_no_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E: typeid) {

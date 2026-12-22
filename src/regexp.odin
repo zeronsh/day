@@ -131,7 +131,8 @@ run :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program,
 	regs := raw_data(ctx.stack)[1:]
 	regs[-1] = u64(uintptr(ctx))
 	regs[0] = u64(uintptr(at))
-	for &r in regs[1:2 * program.n_groups] { r = 0 }
+	regs[1] = 0
+	if program.n_groups > 1 { for &r in regs[2:2 * program.n_groups] { r = 0 } }
 	bt := regs[program.n_regs:]
 	bt[0] = 0
 	bt[1] = u64(uintptr(program.final))

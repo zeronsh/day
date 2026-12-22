@@ -231,8 +231,8 @@ intrinsic_sites := [?]Intrinsic_Site{
 	{.Array, false, "push", .Array_Push}, {.Array, false, "pop", .Array_Pop}, {.Array, true, "isArray", .Array_Is_Array},
 	{.String, false, "charCodeAt", .Char_Code_At}, {.String, false, "codePointAt", .Code_Point_At},
 	{.String, false, "charAt", .Char_At}, {.String, true, "fromCharCode", .From_Char_Code},
-	{.Map, false, "get", .Map_Get}, {.Map, false, "has", .Map_Has}, {.Map, false, "set", .Map_Set},
-	{.Set, false, "has", .Set_Has}, {.Set, false, "add", .Set_Add},
+	{.Map, false, "get", .Map_Get}, {.Map, false, "has", .Map_Has}, {.Map, false, "set", .Map_Set}, {.Map, false, "delete", .Map_Delete},
+	{.Set, false, "has", .Set_Has}, {.Set, false, "add", .Set_Add}, {.Set, false, "delete", .Set_Delete},
 	{.Weak_Map, false, "get", .Weak_Map_Get}, {.Weak_Map, false, "has", .Weak_Map_Has}, {.Weak_Set, false, "has", .Weak_Set_Has},
 }
 

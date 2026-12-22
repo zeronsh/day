@@ -87,29 +87,25 @@ size_getter :: proc($K: Kind) -> Native_Fn {
 	}
 }
 
-map_proto_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
-	if !is_kind(this, .Map) { return receiver_error(vm, this) }
-	m := as_collection(this)
-	fn, this_arg := arg(args, argc, 0), arg(args, argc, 1)
-	require_callable(vm, fn) or_return
-	c := cursor_open(m)
-	for {
-		e := cursor_next(&c, m, Map_Entry)
-		if e == nil { return UNDEFINED, true }
-		call(vm, fn, this_arg, e.value, e.key, this) or_return
-	}
-}
-
-set_proto_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
-	if !is_kind(this, .Set) { return receiver_error(vm, this) }
-	m := as_collection(this)
-	fn, this_arg := arg(args, argc, 0), arg(args, argc, 1)
-	require_callable(vm, fn) or_return
-	c := cursor_open(m)
-	for {
-		e := cursor_next(&c, m, Set_Entry)
-		if e == nil { return UNDEFINED, true }
-		call(vm, fn, this_arg, e.key, e.key, this) or_return
+for_each_method :: proc($K: Kind, $E: typeid) -> Native_Fn {
+	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+		if !is_kind(this, K) { return receiver_error(vm, this) }
+		m := as_collection(this)
+		require_callable(vm, arg(args, argc, 0)) or_return
+		cb: Callback = ---
+		callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+		defer callback_end(vm, &cb)
+		c := cursor_open(m)
+		for {
+			e := cursor_next(&c, m, E)
+			if e == nil { return UNDEFINED, true }
+			when E == Map_Entry { cb.frame[1] = e.value } else { cb.frame[1] = e.key }
+			cb.frame[2], cb.frame[3] = e.key, this
+			if _, called := callback_run(vm, &cb); !called {
+				cursor_close(&c, m, E)
+				return EXC, false
+			}
+		}
 	}
 }
 
@@ -246,6 +242,20 @@ add_item :: proc "contextless" (vm: ^VM, m: ^Collection, adder, item: Value, fas
 }
 
 @(private="file")
+adopt_entries :: proc "contextless" (vm: ^VM, m: ^Collection, it: ^Iter, $E: typeid, $S: Iterator_Kind) -> bool {
+	if !is_collection_iterator(vm, it.iter, it.next) { return false }
+	source := (^Builtin_Iterator)(as_object(it.iter))
+	if source.sub != S || source.a == UNDEFINED { return false }
+	from := (^Collection)(as_object(source.a))
+	c := Cursor{table_from_value(source.b), int(source.index)}
+	if c.table != from.table || c.index != int(from.table.first) { return false }
+	collection_copy(vm, m, from, E)
+	cursor_close(&c, from, E)
+	source.a = UNDEFINED
+	return true
+}
+
+@(private="file")
 constructor :: proc($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		IS_MAP :: K == .Map || K == .Weak_Map
@@ -257,6 +267,8 @@ constructor :: proc($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Native_Fn {
 		require_callable(vm, adder) or_return
 		fast := is_native(adder, ADDER)
 		it := iter_open(vm, iterable) or_return
+		when K == .Map { if fast && adopt_entries(vm, m, &it, Map_Entry, .Map_Entries) { return from_cell(m), true } }
+		when K == .Set { if fast && adopt_entries(vm, m, &it, Set_Entry, .Set_Values) { return from_cell(m), true } }
 		for {
 			item, done := iter_next(vm, &it) or_return
 			if done { return from_cell(m), true }
@@ -723,7 +735,7 @@ init_collections :: proc(vm: ^VM) {
 		{"has", 1, map_proto_has},
 		{"delete", 1, map_proto_delete},
 		{"clear", 0, clear_method(.Map)},
-		{"forEach", 1, map_proto_for_each},
+		{"forEach", 1, for_each_method(.Map, Map_Entry)},
 		{"keys", 0, iterator_method(.Map, .Map_Iterator, .Map_Keys)},
 		{"values", 0, iterator_method(.Map, .Map_Iterator, .Map_Values)},
 		{"getOrInsert", 2, map_proto_get_or_insert},
@@ -741,7 +753,7 @@ init_collections :: proc(vm: ^VM) {
 		{"add", 1, set_proto_add},
 		{"delete", 1, set_proto_delete},
 		{"clear", 0, clear_method(.Set)},
-		{"forEach", 1, set_proto_for_each},
+		{"forEach", 1, for_each_method(.Set, Set_Entry)},
 		{"entries", 0, iterator_method(.Set, .Set_Iterator, .Set_Entries)},
 		{"union", 1, set_proto_union},
 		{"intersection", 1, set_proto_intersection},

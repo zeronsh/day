@@ -100,6 +100,31 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 	}
 }
 
+@(private = "file")
+remove_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		f := r[ins_b(i) + 3:]
+		this := f[0]
+		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
+			c := (^Collection)(as_object(this))
+			if h, content := probe_hash(f[1], t, m); h != 0 {
+				e, slot, state := probe(c, E, f[1], h, content)
+				if state == .Miss {
+					r[ins_a(i)] = FALSE
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+				}
+				table := c.table
+				if state == .Hit && (table.cap <= 16 || c.size > table.cap >> 3) {
+					collection_drop(c, table, e, slot)
+					r[ins_a(i)] = TRUE
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+				}
+			}
+		}
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	}
+}
+
 COLLECTION_ITERATORS :: bit_set[Iterator_Kind]{.Map_Keys, .Map_Values, .Map_Entries, .Set_Values}
 
 is_collection_iterator :: #force_inline proc "contextless" (vm: ^VM, iter, next: Value) -> bool {
@@ -152,6 +177,8 @@ collection_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {
 	h[.Map_Set] = store_fast(.Map, Map_Entry)
 	h[.Set_Has] = lookup_fast(.Set, Set_Entry, false)
 	h[.Set_Add] = store_fast(.Set, Set_Entry)
+	h[.Map_Delete] = remove_fast(.Map, Map_Entry)
+	h[.Set_Delete] = remove_fast(.Set, Set_Entry)
 	h[.Weak_Map_Get] = lookup_fast(.Weak_Map, Map_Entry, true)
 	h[.Weak_Map_Has] = lookup_fast(.Weak_Map, Map_Entry, false)
 	h[.Weak_Set_Has] = lookup_fast(.Weak_Set, Set_Entry, false)
