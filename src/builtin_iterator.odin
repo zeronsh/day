@@ -268,7 +268,7 @@ helper_complete :: #force_inline proc "contextless" (it: ^Builtin_Iterator) {
 @(private="file")
 map_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
 	v, done = iter_step(vm, it.a, it.b) or_return
-	if done { return }
+	if done { return UNDEFINED, true, true }
 	i := it.index
 	it.index = i + 1
 	v, ok = call(vm, it.c, UNDEFINED, v, from_i64(i))
@@ -280,7 +280,7 @@ map_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, do
 filter_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
 	for {
 		v, done = iter_step(vm, it.a, it.b) or_return
-		if done { return }
+		if done { return UNDEFINED, true, true }
 		i := it.index
 		it.index = i + 1
 		keep, called := call(vm, it.c, UNDEFINED, v, from_i64(i))
@@ -320,7 +320,7 @@ flat_map_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Valu
 			slots.bf[FLAT_ITER], slots.bf[FLAT_NEXT] = EMPTY, EMPTY
 		}
 		v, done = iter_step(vm, it.a, it.b) or_return
-		if done { return }
+		if done { return UNDEFINED, true, true }
 		i := it.index
 		it.index = i + 1
 		mapped, called := call(vm, slots.bf[FLAT_FN], UNDEFINED, v, from_i64(i))
@@ -360,7 +360,7 @@ chunks_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value,
 	for n := i64(0); n < it.index; n += 1 {
 		v, done = iter_step(vm, it.a, it.b) or_return
 		if done {
-			if chunk == nil { return }
+			if chunk == nil { return UNDEFINED, true, true }
 			it.a = UNDEFINED
 			break
 		}
@@ -378,7 +378,7 @@ windows_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value
 		v, done = iter_step(vm, it.a, it.b) or_return
 		n := i64(elem_hdr(window).len)
 		if done {
-			if it.sub != .Helper_Windows_Partial || n == 0 || n >= it.index { return }
+			if it.sub != .Helper_Windows_Partial || n == 0 || n >= it.index { return UNDEFINED, true, true }
 			it.a = UNDEFINED
 			return it.c, false, true
 		}
@@ -527,13 +527,13 @@ limit_argument :: proc "contextless" (vm: ^VM, this, limit: Value) -> (n: i64, n
 	iterator_receiver(vm, this) or_return
 	f, converted := to_number(vm, limit)
 	if !converted { iterator_close(vm, this, true); return }
-	if f != f || f <= -1 {
-		throw_range(vm, "%s must be a non-negative number", limit)
+	if f != f || f <= -1 || (f > MAX_SAFE_INTEGER && f <= max(f64)) {
+		throw_range(vm, "%s is out of range", limit)
 		iterator_close(vm, this, true)
 		return
 	}
 	next = get(vm, this, vm.names.next) or_return
-	return f >= 9223372036854775807.0 ? TAKE_FOREVER : i64(f), next, true
+	return f > MAX_SAFE_INTEGER ? TAKE_FOREVER : i64(f), next, true
 }
 
 iterator_take :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
