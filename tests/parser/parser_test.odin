@@ -94,6 +94,14 @@ func :: proc(e: day.Expr) -> ^day.Func { return e.(^day.E_Func).fn }
 	rejects(t, "function f(a = 0) { let a }")
 }
 
+@(test) calls_as_targets :: proc(t: ^testing.T) {
+	accepts(t, "f() = 1; f()++; for (f() of []) ;")
+	rejects(t, "'use strict'; f() = 1")
+	rejects(t, "[f()] = []")
+	rejects(t, "({a: f()} = {})")
+	rejects(t, "[...f()] = []")
+}
+
 @(test) scopes_past_the_index_threshold :: proc(t: ^testing.T) {
 	r: Parsed
 	defer virtual.arena_destroy(&r.arena)
