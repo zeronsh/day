@@ -2,7 +2,7 @@
 cd "$(dirname "$0")/.." || exit 2
 usage() {
   echo "usage: tests/smoke.sh [-u] [day-binary] [name...]"
-  echo "Runs tests/{smoke,builtins}/*.js and diffs the output with the .out files; -u records them with node."
+  echo "Runs tests/{smoke,builtins,semantics}/*.js and diffs the output with the .out files; -u records them with node."
   exit 2
 }
 update=
@@ -12,7 +12,7 @@ if [ -z "$update" ] && [ $# -gt 0 ]; then day=$1; shift; fi
 [ -n "$update" ] || [ -x "$day" ] || { echo "missing $day; run ./build.sh debug"; exit 2; }
 mkdir -p build/smoke
 failed=0 total=0
-for file in tests/smoke/*.js tests/builtins/*.js tests/modules/*.mjs; do
+for file in tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs; do
   expected=${file%.*}.out
   name=$(basename "${file%.*}")
   if [ $# -gt 0 ]; then case " $* " in *" $name "*) ;; *) continue ;; esac; fi
