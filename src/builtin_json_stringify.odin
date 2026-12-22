@@ -57,7 +57,12 @@ Json_Writer :: struct {
 	gap:      Str_View,
 	replacer: Value,
 	list:     ^Object,
+	deep:     [^]Json_Deep,
+	deep_n:   int,
+	deep_cap: int,
 }
+
+Json_Deep :: struct { object: ^Object, level: ^Json_Level }
 
 @(private = "file") Json_Step :: enum u8 { Written, Entered, Skipped }
 
@@ -318,6 +323,42 @@ Json_Writer :: struct {
 	return plan
 }
 
+JSON_SCANNED_LEVELS :: 64
+
+@(private = "file") json_deep_slot :: #force_inline proc "contextless" (w: ^Json_Writer, o: ^Object) -> ^Json_Deep {
+	i := int(u64(uintptr(o)) * 0x9e37_79b9_7f4a_7c15 >> 32) & (w.deep_cap - 1)
+	for w.deep[i].object != nil && w.deep[i].object != o { i = (i + 1) & (w.deep_cap - 1) }
+	return &w.deep[i]
+}
+
+@(private = "file") json_deep_enter :: #force_no_inline proc "contextless" (w: ^Json_Writer, o: ^Object, level: ^Json_Level) -> bool {
+	if w.deep_n * 2 >= w.deep_cap {
+		runtime.heap_free(w.deep)
+		w.deep_n = w.depth - JSON_SCANNED_LEVELS
+		w.deep_cap = max(256, w.deep_cap)
+		for w.deep_cap < w.deep_n * 4 { w.deep_cap *= 2 }
+		w.deep = ([^]Json_Deep)(runtime.heap_alloc(w.deep_cap * size_of(Json_Deep)))
+		for &l in ([^]Json_Level)(w.floor)[JSON_SCANNED_LEVELS:w.depth] { json_deep_slot(w, l.object)^ = {l.object, &l} }
+	}
+	slot := json_deep_slot(w, o)
+	if slot.object == nil { w.deep_n += 1 } else if uintptr(slot.level) < uintptr(level) && slot.level.object == o { return false }
+	slot^ = {o, level}
+	return true
+}
+
+@(private = "file") json_note :: #force_inline proc "contextless" (w: ^Json_Writer, level: ^Json_Level, o: ^Object) -> bool {
+	from := level
+	if intrinsics.expect(w.depth >= JSON_SCANNED_LEVELS, false) {
+		if !json_deep_enter(w, o, level) { return false }
+		from = &([^]Json_Level)(w.floor)[JSON_SCANNED_LEVELS]
+	}
+	for l := from; l != w.floor; {
+		l = (^Json_Level)(uintptr(l) - size_of(Json_Level))
+		if intrinsics.expect(l.object == o, false) { return false }
+	}
+	return true
+}
+
 @(private = "file") json_enter :: #force_no_inline proc "contextless" (w: ^Json_Writer, o: ^Object) -> bool {
 	vm := w.vm
 	level := w.level == nil ? w.floor : (^Json_Level)(uintptr(w.level) + size_of(Json_Level))
@@ -325,14 +366,9 @@ Json_Writer :: struct {
 		throw_stack_overflow(vm)
 		return false
 	}
-	if w.level != nil {
-		for l := w.level;; l = (^Json_Level)(uintptr(l) - size_of(Json_Level)) {
-			if l.object == o {
-				throw_type(vm, "Converting circular structure to JSON")
-				return false
-			}
-			if l == w.floor { break }
-		}
+	if !json_note(w, level, o) {
+		throw_type(vm, "Converting circular structure to JSON")
+		return false
 	}
 	level^ = {object = o}
 	w.level = level
@@ -347,10 +383,7 @@ Json_Writer :: struct {
 	if intrinsics.expect(uintptr(level) + size_of(Json_Level) >= uintptr(shared_load(&w.vm.stack_limit)) || w.list != nil || (plan != nil && !json_bare(o)), false) {
 		return json_open(w, o, plan)
 	}
-	for l := parent;; l = (^Json_Level)(uintptr(l) - size_of(Json_Level)) {
-		if intrinsics.expect(l.object == o, false) { return json_open(w, o, plan) }
-		if l == w.floor { break }
-	}
+	if intrinsics.expect(!json_note(w, level, o), false) { return json_open(w, o, plan) }
 	level.object = o
 	level.plan = plan
 	level.i = 0
@@ -719,6 +752,7 @@ json_stringify :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	if w.gap.u16s != nil { json_widen(&w) }
 	res, ok = json_write_root(&w, arg(args, argc, 0))
 	vm.top = top
+	runtime.heap_free(w.deep)
 	if w.wide || w.cap > JSON_KEEP_BYTES || w.cache.buf != nil {
 		runtime.heap_free(w.buf)
 	} else { w.cache.buf, w.cache.cap = w.buf, w.cap }
