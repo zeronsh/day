@@ -384,7 +384,7 @@ radix_units :: proc(p: [^]$T, n: int) {
 }
 
 @(private="file", rodata)
-RADIX_MIN := [4]int{0, 512, 2048, 8192}
+RADIX_MIN := [4]int{0, 40, 80, 160}
 
 @(private="file")
 sort_units :: proc(p: [^]$T, n: int, flip: T, $FLOAT: bool) {
