@@ -583,10 +583,10 @@ canonical_numeric :: proc "contextless" (vm: ^VM, key: Key) -> (f: f64, yes: boo
 }
 
 @(private = "file")
-typed_index :: proc "contextless" (t: ^Typed_Array, f: f64) -> (i: int, valid: bool) {
-	if !(f >= 0 && f < f64(t.len)) || transmute(u64)f >> 63 != 0 { return }
-	i = int(f)
-	return i, f64(i) == f
+typed_index :: proc "contextless" (f: f64) -> int {
+	if !(f >= 0 && f <= f64(MAX_SAFE)) || transmute(u64)f >> 63 != 0 { return -1 }
+	i := int(f)
+	return f64(i) == f ? i : -1
 }
 
 @(private = "file")
@@ -599,9 +599,7 @@ get_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (r: Own_Prop, o
 	if o.kind == .Module_Namespace { return namespace_get_own(vm, o, key) }
 	if o.kind == .Typed_Array {
 		if f, yes := canonical_numeric(vm, key); yes {
-			t := (^Typed_Array)(o)
-			i, valid := typed_index(t, f)
-			return typed_get_own(vm, t, valid ? i : -1), true
+			return typed_get_own(vm, (^Typed_Array)(o), typed_index(f)), true
 		}
 	}
 	if key_is_index(key) {
@@ -684,8 +682,7 @@ has_prop :: proc "contextless" (vm: ^VM, start: ^Object, key: Key) -> (has: bool
 		case .Proxy: return proxy_has(vm, (^Proxy)(o), key)
 		case .Typed_Array:
 			if f, yes := canonical_numeric(vm, key); yes {
-				_, valid := typed_index((^Typed_Array)(o), f)
-				return valid, true
+				return uint(typed_index(f)) < uint((^Typed_Array)(o).len), true
 			}
 		case .Module_Namespace: return namespace_has(vm, o, key), true
 		}
@@ -746,10 +743,8 @@ set_on :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, v: Value, recei
 		case .Typed_Array:
 			f, yes := canonical_numeric(vm, key)
 			if !yes { break }
-			t := (^Typed_Array)(o)
-			i, valid := typed_index(t, f)
 			finished: bool
-			done, finished = typed_set_on(vm, t, valid ? i : -1, v, receiver) or_return
+			done, finished = typed_set_on(vm, (^Typed_Array)(o), typed_index(f), v, receiver) or_return
 			if finished { return done, true }
 			return set_on_receiver(vm, key, v, receiver)
 		case .Array:
@@ -842,9 +837,7 @@ define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Prop_Desc, t
 	case .Typed_Array:
 		f, yes := canonical_numeric(vm, key)
 		if !yes { break }
-		t := (^Typed_Array)(o)
-		i, valid := typed_index(t, f)
-		done = typed_define_own(vm, t, valid ? i : -1, d) or_return
+		done = typed_define_own(vm, (^Typed_Array)(o), typed_index(f), d) or_return
 		return define_finish(vm, key, done, throw)
 	case .Module_Namespace:
 		done = namespace_define_own(vm, o, key, d) or_return
@@ -985,8 +978,7 @@ delete_prop :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (deleted: b
 	case .Module_Namespace: return !namespace_has(vm, o, key), true
 	case .Typed_Array:
 		if f, yes := canonical_numeric(vm, key); yes {
-			_, valid := typed_index((^Typed_Array)(o), f)
-			return !valid, true
+			return uint(typed_index(f)) >= uint((^Typed_Array)(o).len), true
 		}
 	case .Array: if key == vm.names.length { return false, true }
 	case .String_Object: if key == vm.names.length || string_index(o, key) { return false, true }
