@@ -1,11 +1,13 @@
 package day
 
+import "base:runtime"
+
 STACK_TRACE_LIMIT :: 10
 MESSAGE_BYTES :: 1024
 MESSAGE_STRING_UNITS :: 200
 
 Trace_Frame :: struct { code: ^Code, at: u32 }
-Trace :: struct { using cell: Cell, n: int }
+Trace :: struct { using cell: Cell, n: int, text: ^String }
 Error_Object :: struct { using obj: Object, trace: ^Trace }
 
 @(private = "file") trace_frames :: #force_inline proc "contextless" (t: ^Trace) -> [^]Trace_Frame { return ([^]Trace_Frame)(uintptr(t) + size_of(Trace)) }
@@ -231,16 +233,68 @@ error_capture_stack :: proc "contextless" (vm: ^VM, o: ^Object, skip_until: ^Obj
 	if _, ok := define_own(vm, o, vm.names.stack, d, false); !ok { vm.exception = EMPTY }
 }
 
-source_line_col :: proc "contextless" (text: string, pos: Pos) -> (line, col: int) {
-	line, col = 1, 1
-	for i in 0 ..< min(int(pos), len(text)) {
-		if text[i] == '\n' { line += 1; col = 1 } else if text[i] & 0xc0 != 0x80 { col += 1 }
+@(private = "file") count_bytes :: proc "contextless" (text: string, mask, value: u8) -> (n: int) {
+	rest := text
+	for len(rest) > 0 {
+		size := min(len(rest), 240)
+		hits := u8(0)
+		for i in 0 ..< size { hits += u8(rest[i] & mask == value) }
+		n += int(hits)
+		rest = rest[size:]
 	}
 	return
 }
 
+@(private = "file") source_lines :: proc "contextless" (source: ^Source) -> []u32 {
+	if source.lines != nil { return source.lines }
+	n := 1 + count_bytes(source.text, 0xff, '\n')
+	starts := ([^]u32)(runtime.heap_alloc(n * size_of(u32), false))
+	starts[0] = 0
+	at := 1
+	for i in 0 ..< len(source.text) {
+		if source.text[i] != '\n' { continue }
+		starts[at] = u32(i + 1)
+		at += 1
+	}
+	source.lines = starts[:n]
+	return source.lines
+}
+
+source_line_col :: proc "contextless" (source: ^Source, pos: Pos) -> (line, col: int) {
+	end := min(int(pos), len(source.text))
+	lines := source_lines(source)
+	low, high := 0, len(lines)
+	for high - low > 1 {
+		mid := (low + high) / 2
+		if int(lines[mid]) <= end { low = mid } else { high = mid }
+	}
+	start := int(lines[low])
+	return low + 1, 1 + end - start - count_bytes(source.text[start:end], 0xc0, 0x80)
+}
+
+@(private = "file") error_trace :: proc "contextless" (vm: ^VM, e: ^Error_Object) -> ^Trace {
+	if e.trace == nil || e.trace.text != nil { return e.trace }
+	sb: Str_Builder
+	sb_init(vm, &sb)
+	trace_write(vm, &sb, e.trace)
+	text, ok := sb_finish(&sb)
+	if !ok {
+		vm.exception = EMPTY
+		return e.trace
+	}
+	t := (^Trace)(alloc(vm, size_of(Trace), .Internal))
+	t.text = text
+	e.trace = t
+	barrier(vm, e, from_cell(t))
+	return t
+}
+
 @(private = "file") trace_write :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, t: ^Trace) {
 	if t == nil { return }
+	if t.text != nil {
+		sb_str(sb, t.text)
+		return
+	}
 	for f in trace_frames(t)[:t.n] {
 		sb_ascii(sb, "\n    at ")
 		named := f.code.name != nil && f.code.name.len > 0
@@ -249,7 +303,7 @@ source_line_col :: proc "contextless" (text: string, pos: Pos) -> (line, col: in
 			sb_ascii(sb, " (")
 		}
 		if f.code.source != nil {
-			line, col := source_line_col(f.code.source.text, code_pos(f.code, int(f.at)))
+			line, col := source_line_col(f.code.source, code_pos(f.code, int(f.at)))
 			sb_str(sb, format_string(vm, "%s:%d:%d", f.code.source.name, line, col))
 		} else { sb_ascii(sb, "<anonymous>") }
 		if named { sb_ascii(sb, ")") }
@@ -276,17 +330,14 @@ error_stack_string :: proc "contextless" (vm: ^VM, o: ^Object, t: ^Trace) -> ^St
 
 error_frames_string :: proc "contextless" (vm: ^VM, o: ^Object) -> ^String {
 	if o.kind != .Error || (^Error_Object)(o).trace == nil { return empty_string(vm) }
-	sb: Str_Builder
-	sb_init(vm, &sb)
-	trace_write(vm, &sb, (^Error_Object)(o).trace)
-	s, _ := sb_finish(&sb)
-	return s
+	text := error_trace(vm, (^Error_Object)(o)).text
+	return text != nil ? text : empty_string(vm)
 }
 
 error_stack_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 	if !is_object(this) { return throw_type(vm, "Error.prototype.stack getter called on non-object %s", this) }
 	if !is_kind(this, .Error) { return UNDEFINED, true }
-	return from_cell(error_stack_string(vm, as_object(this), (^Error_Object)(as_object(this)).trace)), true
+	return from_cell(error_stack_string(vm, as_object(this), error_trace(vm, (^Error_Object)(as_object(this))))), true
 }
 
 error_stack_set :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {

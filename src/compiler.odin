@@ -733,8 +733,14 @@ const_number :: proc(e: Expr) -> (v: f64, ok: bool) {
 		case .BitNot: return f64(~js_to_int32(n)), true
 		}
 	case ^E_Binary:
-		l := const_number(x.l) or_return
-		r := const_number(x.r) or_return
+		l, r: f64
+		if _, chained := x.l.(^E_Binary); chained {
+			r = const_number(x.r) or_return
+			l = const_number(x.l) or_return
+		} else {
+			l = const_number(x.l) or_return
+			r = const_number(x.r) or_return
+		}
 		#partial switch x.op {
 		case .Add: return l + r, true
 		case .Sub: return l - r, true

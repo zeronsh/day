@@ -188,4 +188,4 @@ Code :: struct {
 	pos, end: u32,
 	ctor_inline_hint: u8,
 }
-Source :: struct { name, text, referrer: string, module: ^Module }
+Source :: struct { name, text, referrer: string, module: ^Module, lines: []u32 }
