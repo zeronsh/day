@@ -10,14 +10,14 @@ gen_body :: proc(g: ^Gen) {
 	mapped := maps_arguments(g)
 	forwarded := fn.default_ctor && func.kind == .Derived_Ctor ? forward_to_parent(g) : NO_REG
 	extras := alloc_pseudo(g, fn.args_b)
-	if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, mapped ? 1 : (!func.is_strict && func.simple_params ? 2 : 0)) }
+	if fn.args_b != nil && fn.args_b.touched && forwarded != NO_REG { load_prim(g, extras, UNDEFINED) } else if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, mapped ? 1 : (!func.is_strict && func.simple_params ? 2 : 0)) }
 	rest := NO_REG
 	if func.rest != nil {
 		rest = temp(g)
 		has_args := fn.args_b != nil && fn.args_b.touched
 		emit(g, .CreateRest, rest, nparams, has_args ? extras : 0, has_args ? 1 : 0)
 	}
-	if b := fn.nt_b; b != nil && b.touched { b.reg = temp(g); emit(g, .NewTarget, b.reg); box_pseudo(g, b) }
+	if b := fn.nt_b; b != nil && b.touched { b.reg = temp(g); if forwarded != NO_REG { load_prim(g, b.reg, UNDEFINED) } else { emit(g, .NewTarget, b.reg) }; box_pseudo(g, b) }
 	if b := fn.args_b; b != nil && b.touched { box_pseudo(g, b) }
 	if b := fn.this_b; b != nil && b.touched && func.kind != .Derived_Ctor {
 		if !func.is_strict && has_own_this(func.kind) || func.kind == .Script || (func.kind == .Eval && fn.parent == nil) { emit(g, .ThisSloppy) }

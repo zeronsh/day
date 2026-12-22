@@ -474,7 +474,11 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 		return Ref(uintptr(new_clone(Dynamic_Ref{scopes = dyn[:]}))) | REF_DYNAMIC
 	}
 	tdz := touch(r, found, mode, pos)
-	if len(dyn) != 0 { return Ref(uintptr(new_clone(Dynamic_Ref{found, dyn[:]}))) | REF_DYNAMIC | (tdz ? REF_TDZ : 0) }
+	defined := found.def_region
+	if len(dyn) != 0 {
+		found.def_region = defined
+		return Ref(uintptr(new_clone(Dynamic_Ref{found, dyn[:]}))) | REF_DYNAMIC | (tdz ? REF_TDZ : 0)
+	}
 	return ref_to(found, tdz)
 }
 
@@ -1056,16 +1060,18 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		if s, ok := as(e.callee, E_Super); ok { walk_super_call(r, e, s); return }
 		walk_expr(r, e.callee)
 		walk_exprs(r, e.args)
+		if e.optional { region_push(r) }
 		if id, ok := as(strip_parens(e.callee), E_Ident); ok && ident_name(id) == "eval" && !e.optional { capture_everything(r, e) }
 	case .E_New: e := (^E_New)(expr); walk_expr(r, e.callee); walk_exprs(r, e.args)
-	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
+	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }; if e.optional { region_push(r) }
 	case .E_Index:
 		e := (^E_Index)(expr)
 		if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
 		walk_expr(r, e.index)
-	case .E_Priv: e := (^E_Priv)(expr); walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
+		if e.optional { region_push(r) }
+	case .E_Priv: e := (^E_Priv)(expr); walk_expr(r, e.obj); if e.optional { region_push(r) }; e.ref = ref_private(r, e.name, e.pos)
 	case .E_PrivIn: e := (^E_PrivIn)(expr); walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
-	case .E_Chain: e := (^E_Chain)(expr); walk_expr(r, e.x)
+	case .E_Chain: e := (^E_Chain)(expr); old := r.fn.region; walk_expr(r, e.x); r.fn.region = old
 	case .E_Seq: e := (^E_Seq)(expr); walk_exprs(r, e.exprs)
 	case .E_Spread: e := (^E_Spread)(expr); walk_expr(r, e.x)
 	case .E_Yield: e := (^E_Yield)(expr); walk_expr(r, e.x)
