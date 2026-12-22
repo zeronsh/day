@@ -126,6 +126,7 @@ test262_host :: proc(vm: ^day.VM) {
 	day.def_fn(vm, host, "evalScript", 1, host_eval_script)
 	day.def_fn(vm, host, "detachArrayBuffer", 1, host_detach_array_buffer)
 	day.def_fn(vm, host, "gc", 0, host_gc)
+	agent_host(vm, host)
 }
 
 host_eval_script :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (result: day.Value, ok: bool) {

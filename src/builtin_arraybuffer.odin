@@ -25,7 +25,7 @@ shared_block_release :: proc "contextless" (block: ^Shared_Block) { if intrinsic
 shared_buffer_finalize :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	block := (^Array_Buffer)(c).shared
 	if block == nil { return }
-	gc_external(vm, -block.len)
+	gc_external(vm, -(^Array_Buffer)(c).cap)
 	shared_block_release(block)
 }
 
@@ -34,7 +34,7 @@ shared_buffer_from_block :: proc "contextless" (vm: ^VM, block: ^Shared_Block, g
 	b.shared = block
 	b.data = block.data
 	b.len = intrinsics.atomic_load(&block.len)
-	b.max_len, b.cap = block.max_len, block.max_len
+	b.max_len, b.cap = block.max_len, b.len
 	b.bflags = growable ? {.Shared, .Resizable} : {.Shared}
 	gc_external(vm, b.len)
 	gc_finalizer(vm, b, shared_buffer_finalize)

@@ -18,7 +18,7 @@ Timers :: struct {
 	next_id:    int,
 }
 
-timers: Timers
+@(thread_local) timers: Timers
 
 timers_init :: proc(vm: ^day.VM) {
 	timers.next_id = 1
@@ -98,13 +98,28 @@ drain_jobs :: proc(vm: ^day.VM, report_rejections: bool) -> bool {
 	return !found
 }
 
+AGENT_POLL :: 20 * time.Millisecond
+
 run_event_loop :: proc(vm: ^day.VM, report_rejections := true) -> bool {
 	if !drain_jobs(vm, report_rejections) { return false }
-	for len(timers.pending) > 0 {
+	for {
+		waiting, timed := day.atomics_waits_pending(vm)
+		if len(timers.pending) == 0 && !(waiting && (timed || agents_running())) { return true }
 		best := 0
 		for t, i in timers.pending {
 			d := time.tick_diff(timers.pending[best].deadline, t.deadline)
 			if d < 0 || (d == 0 && t.seq < timers.pending[best].seq) { best = i }
+		}
+		if waiting {
+			now := time.tick_now()
+			until, bounded := time.tick_add(now, AGENT_POLL), !timed
+			if len(timers.pending) > 0 { until, bounded = timers.pending[best].deadline, true }
+			settled := day.atomics_poll(vm, until, bounded)
+			if settled > 0 {
+				if !drain_jobs(vm, report_rejections) { return false }
+				continue
+			}
+			if len(timers.pending) == 0 { continue }
 		}
 		t := timers.pending[best]
 		if wait := time.tick_diff(time.tick_now(), t.deadline); wait > 0 { time.sleep(wait) }

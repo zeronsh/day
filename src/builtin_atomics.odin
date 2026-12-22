@@ -281,7 +281,7 @@ atomics_waits_pending :: proc "contextless" (vm: ^VM) -> (any, timed: bool) {
 	return
 }
 
-atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) -> (settled: int, ok: bool) {
+atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) -> (settled: int) {
 	state := &vm.builtins.waits
 	done: ^Waiter
 	sync.mutex_lock(&waiters.mutex)
@@ -318,7 +318,7 @@ atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) ->
 		settled += 1
 	}
 	if state.pending == nil && state.promises != nil { state.promises = nil }
-	return settled, true
+	return settled
 }
 
 init_atomics :: proc(vm: ^VM) {

@@ -63,7 +63,6 @@ const SKIPPED_FEATURES = {
   "tail-call-optimization": "not shipped by V8, SpiderMonkey or quickjs",
   "cross-realm": "one realm per VM",
   IsHTMLDDA: "browser-only document.all emulation",
-  "Atomics.waitAsync": "needs agents",
   "canonical-tz": "Intl",
   "intl-normative-optional": "Intl",
 };
@@ -335,7 +334,7 @@ async function main() {
 
   const started = Date.now();
   const index = loadIndex(opts.test262);
-  const reasons = { ...Object.fromEntries(index.proposals.map((p) => [p, PROPOSAL])), ...SKIPPED_FEATURES, agents: "single-threaded host" };
+  const reasons = { ...Object.fromEntries(index.proposals.map((p) => [p, PROPOSAL])), ...SKIPPED_FEATURES };
   for (const f of commas(opts.with)) delete reasons[f];
   const filter = commas(opts.filter), exclude = commas(opts.exclude);
   const [part, parts] = opts.shard.split("/").map(Number);
