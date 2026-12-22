@@ -11,10 +11,10 @@ Inspector :: struct { vm: ^VM, stack: [dynamic]^Object }
 
 init_console :: proc(vm: ^VM) {
 	console := new_object(vm, vm.protos[.Object])
-	for name in ([?]string{"log", "info", "debug"}) { def_fn(vm, console, name, 0, console_log) }
-	for name in ([?]string{"error", "warn", "trace"}) { def_fn(vm, console, name, 0, console_error) }
+	for name in ([?]string{"log", "info", "debug"}) { def_fn(vm, console, name, 0, console_method(STDOUT, true)) }
+	for name in ([?]string{"error", "warn", "trace"}) { def_fn(vm, console, name, 0, console_method(STDERR, true)) }
 	put(vm, vm.global, atom(vm, "console"), from_cell(console), ATTR_HIDDEN)
-	def_fn(vm, vm.global, "print", 0, console_log)
+	def_fn(vm, vm.global, "print", 0, console_method(STDOUT, false))
 	def_fn(vm, vm.global, "queueMicrotask", 1, queue_microtask)
 	performance := new_object(vm, vm.protos[.Object])
 	def_fn(vm, performance, "now", 0, performance_now)
@@ -26,32 +26,75 @@ performance_now :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 	return from_f64(time.duration_milliseconds(time.tick_since(vm.builtins.start))), true
 }
 
-console_log :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	console_write(vm, STDOUT, args[:argc])
-	return UNDEFINED, true
-}
-
-console_error :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	console_write(vm, STDERR, args[:argc])
-	return UNDEFINED, true
-}
-
-console_write :: proc "contextless" (vm: ^VM, fd: int, args: []Value) {
-	context = vm.ctx
-	sb := strings.builder_make()
-	defer strings.builder_destroy(&sb)
-	for v, i in args {
-		if i > 0 { strings.write_byte(&sb, ' ') }
-		if is_string(v) {
-			text := str_to_utf8(vm, as_string(v))
-			strings.write_string(&sb, text)
-			delete(text)
-		} else {
-			inspect_to(vm, &sb, v)
+@(private="file")
+console_method :: proc($FD: int, $FORMATTED: bool) -> Native_Fn {
+	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+		context = vm.ctx
+		sb := strings.builder_make()
+		defer strings.builder_destroy(&sb)
+		used := 0
+		if FORMATTED && argc > 1 && is_string(args[0]) {
+			ok: bool
+			if used, ok = write_formatted(vm, &sb, args[:argc]); !ok { return EXC, false }
 		}
+		for v, i in args[used:argc] {
+			if used + i > 0 { strings.write_byte(&sb, ' ') }
+			write_plain(vm, &sb, v)
+		}
+		strings.write_byte(&sb, '\n')
+		sys_write(FD, string(sb.buf[:]))
+		return UNDEFINED, true
 	}
-	strings.write_byte(&sb, '\n')
-	sys_write(fd, string(sb.buf[:]))
+}
+
+@(private="file")
+write_plain :: proc(vm: ^VM, sb: ^strings.Builder, v: Value) {
+	if is_string(v) { write_js_string(vm, sb, as_string(v)) } else { inspect_to(vm, sb, v) }
+}
+
+@(private="file")
+write_formatted :: proc(vm: ^VM, sb: ^strings.Builder, args: []Value) -> (used: int, ok: bool) {
+	format := str_to_utf8(vm, as_string(args[0]))
+	defer delete(format)
+	used = 1
+	start := 0
+	for i := 0; i + 1 < len(format); i += 1 {
+		if format[i] != '%' { continue }
+		spec := format[i + 1]
+		if spec != '%' && (used == len(args) || !strings.contains_rune("sdifjoOc", rune(spec))) { continue }
+		strings.write_string(sb, format[start:i])
+		start = i + 2
+		i += 1
+		if spec == '%' {
+			strings.write_byte(sb, '%')
+			continue
+		}
+		write_specified(vm, sb, spec, args[used:]) or_return
+		used += 1
+	}
+	strings.write_string(sb, format[start:])
+	return used, true
+}
+
+@(private="file")
+write_specified :: proc(vm: ^VM, sb: ^strings.Builder, spec: u8, args: []Value) -> (ok: bool) {
+	v := args[0]
+	number := from_f64(F64_NAN)
+	switch spec {
+	case 'c': return true
+	case 'o', 'O': inspect_to(vm, sb, v); return true
+	case 'j': v = json_stringify(vm, UNDEFINED, raw_data(args), 1) or_return
+	case 's':
+		if is_object(v) {
+			method := get(vm, v, atom(vm, "toString")) or_return
+			if is_kind(method, .Function) { v = from_cell(to_str(vm, v) or_return) }
+		}
+	case 'd': v = is_bigint(v) ? v : is_object(v) || is_symbol(v) ? number : from_f64(to_number(vm, v) or_return)
+	case 'i': v = is_bigint(v) ? v : is_object(v) || is_symbol(v) ? number : global_parse_int(vm, UNDEFINED, raw_data(args), 1) or_return
+	case 'f': v = is_symbol(v) ? number : global_parse_float(vm, UNDEFINED, raw_data(args), 1) or_return
+	}
+	write_plain(vm, sb, v)
+	return true
 }
 
 @(private="file")

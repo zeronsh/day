@@ -3,7 +3,6 @@ package day
 import "base:intrinsics"
 import "base:runtime"
 import "base:sanitizer"
-import "core:sys/posix"
 import "core:time"
 
 foreign import libsystem "system:c"
@@ -12,18 +11,6 @@ foreign import libsystem "system:c"
 foreign libsystem {
 	realloc :: proc(p: rawptr, n: uint) -> rawptr ---
 	_setjmp :: proc(buf: rawptr) -> i32 ---
-}
-
-when ODIN_OS == .Darwin {
-	@(private = "file", default_calling_convention = "c")
-	foreign libsystem {
-		pthread_get_stackaddr_np :: proc(t: posix.pthread_t) -> rawptr ---
-	}
-} else {
-	@(private = "file", default_calling_convention = "c")
-	foreign libsystem {
-		pthread_getattr_np :: proc(t: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
-	}
 }
 
 GC_STRESS :: #config(DAY_GC_STRESS, 0)
@@ -224,7 +211,7 @@ heap_init :: proc(vm: ^VM) {
 	h.disabled = 1
 	h.young_limit = NURSERY_MIN
 	h.major_at = MAJOR_MIN
-	h.stack_base = native_stack_base()
+	_, h.stack_base = native_stack_bounds()
 }
 
 heap_destroy :: proc(vm: ^VM) {
@@ -244,21 +231,6 @@ heap_destroy :: proc(vm: ^VM) {
 	realloc(h.after.p, 0)
 	realloc(h.kept_alive.p, 0)
 	h^ = {}
-}
-
-@(private = "file")
-native_stack_base :: proc "contextless" () -> uintptr {
-	when ODIN_OS == .Darwin {
-		return uintptr(pthread_get_stackaddr_np(posix.pthread_self()))
-	} else {
-		attr: posix.pthread_attr_t
-		addr: [^]u8
-		size: uint
-		pthread_getattr_np(posix.pthread_self(), &attr)
-		posix.pthread_attr_getstack(&attr, &addr, &size)
-		posix.pthread_attr_destroy(&attr)
-		return uintptr(addr) + uintptr(size)
-	}
 }
 
 run_alloc :: #force_inline proc "contextless" (vm: ^VM, class: int, size: int) -> (c: ^Cell, ok: bool) {

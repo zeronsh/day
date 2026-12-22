@@ -172,28 +172,40 @@ native_stack_low :: #force_inline proc "contextless" (vm: ^VM) -> bool {
 
 when ODIN_OS == .Darwin {
 	foreign import libc "system:System"
+	@(private = "file", default_calling_convention = "c")
 	foreign libc {
-		pthread_get_stackaddr_np :: proc "c" (t: posix.pthread_t) -> rawptr ---
-		pthread_get_stacksize_np :: proc "c" (t: posix.pthread_t) -> uint ---
+		pthread_get_stackaddr_np :: proc(t: posix.pthread_t) -> rawptr ---
+		pthread_get_stacksize_np :: proc(t: posix.pthread_t) -> uint ---
 	}
-	native_stack_floor :: proc "contextless" () -> uintptr {
+	native_stack_bounds :: proc "contextless" () -> (low, high: uintptr) {
 		self := posix.pthread_self()
-		return uintptr(pthread_get_stackaddr_np(self)) - uintptr(pthread_get_stacksize_np(self))
+		high = uintptr(pthread_get_stackaddr_np(self))
+		return high - uintptr(pthread_get_stacksize_np(self)), high
 	}
 } else {
 	foreign import libc "system:c"
+	@(private = "file", default_calling_convention = "c")
 	foreign libc {
-		pthread_getattr_np :: proc "c" (t: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
+		pthread_getattr_np :: proc(t: posix.pthread_t, attr: ^posix.pthread_attr_t) -> i32 ---
 	}
-	native_stack_floor :: proc "contextless" () -> uintptr {
-		attr: posix.pthread_attr_t
-		lo: [^]u8
-		size: uint
-		pthread_getattr_np(posix.pthread_self(), &attr)
-		posix.pthread_attr_getstack(&attr, &lo, &size)
-		posix.pthread_attr_destroy(&attr)
-		return uintptr(lo)
+	@(private = "file", thread_local) thread_stack: [2]uintptr
+	native_stack_bounds :: proc "contextless" () -> (low, high: uintptr) {
+		if thread_stack[1] == 0 {
+			attr: posix.pthread_attr_t
+			lo: [^]u8
+			size: uint
+			pthread_getattr_np(posix.pthread_self(), &attr)
+			posix.pthread_attr_getstack(&attr, &lo, &size)
+			posix.pthread_attr_destroy(&attr)
+			thread_stack = {uintptr(lo), uintptr(lo) + uintptr(size)}
+		}
+		return thread_stack[0], thread_stack[1]
 	}
+}
+
+native_stack_floor :: proc "contextless" () -> uintptr {
+	low, _ := native_stack_bounds()
+	return low
 }
 
 interp_init :: proc(vm: ^VM) {
