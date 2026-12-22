@@ -34,7 +34,7 @@ make_node :: #force_inline proc($T: typeid, pos, end: Pos) -> T {
 	return n
 }
 
-ident_name :: #force_inline proc "contextless" (x: ^E_Ident) -> string { return x.optional ? (^string)(x.text)^ : string(x.text[:x.len]) }
+ident_name :: #force_no_inline proc "contextless" (x: ^E_Ident) -> string { return x.optional ? (^string)(x.text)^ : string(x.text[:x.len]) }
 
 name_ident :: #force_inline proc(x: ^E_Ident, name: string, end: Pos) {
 	set_end(x, end)

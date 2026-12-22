@@ -201,7 +201,7 @@ ast_release :: proc "contextless" (fn: ^Func) {
 	return out
 }
 
-p_fail :: proc(p: ^Parser, pos: Pos, msg: string) -> bool {
+p_fail :: #force_no_inline proc(p: ^Parser, pos: Pos, msg: string) -> bool {
 	if p.err == nil { p.err = Syntax_Error{pos = pos, msg = msg} }
 	return false
 }

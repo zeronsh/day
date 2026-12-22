@@ -128,8 +128,8 @@ emit_ins :: proc(g: ^Gen, i: Ins) -> int {
 	for _ in 0 ..< op_words(ins_op(i)) { append_one(&g.code, Ins(0)) }
 	return at
 }
-emit :: proc(g: ^Gen, op: Op, a := 0, b := 0, c := 0, x := 0) -> int { return emit_ins(g, mk_ins(op, a, b, c, x)) }
-emit_bc :: proc(g: ^Gen, op: Op, a, bc: int, x := 0) -> int { return emit_ins(g, mk_ins_bc(op, a, bc, x)) }
+emit :: #force_no_inline proc(g: ^Gen, op: Op, a := 0, b := 0, c := 0, x := 0) -> int { return emit_ins(g, mk_ins(op, a, b, c, x)) }
+emit_bc :: #force_no_inline proc(g: ^Gen, op: Op, a, bc: int, x := 0) -> int { return emit_ins(g, mk_ins_bc(op, a, bc, x)) }
 
 put_varint :: proc(out: ^[dynamic]u8, v: u32) {
 	x := v

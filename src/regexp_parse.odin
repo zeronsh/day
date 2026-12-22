@@ -143,7 +143,7 @@ re_parse :: proc(src: []u16, flags: Re_Flags) -> (ast: Re_Ast, err: string) {
 }
 
 @(private="file")
-fail :: proc(p: ^Parser, message: string) -> bool {
+fail :: #force_no_inline proc(p: ^Parser, message: string) -> bool {
 	if p.err == "" { p.err = message }
 	return false
 }

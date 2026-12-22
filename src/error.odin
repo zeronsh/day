@@ -310,10 +310,10 @@ throw_value :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (Value, b
 	vm.exception = v
 	return EXC, false
 }
-throw_type :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Type_Error, fmt, args) }
-throw_range :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Range_Error, fmt, args) }
-throw_syntax :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Syntax_Error, fmt, args) }
-throw_reference :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Reference_Error, fmt, args) }
+throw_type :: #force_no_inline proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Type_Error, fmt, args) }
+throw_range :: #force_no_inline proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Range_Error, fmt, args) }
+throw_syntax :: #force_no_inline proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Syntax_Error, fmt, args) }
+throw_reference :: #force_no_inline proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Reference_Error, fmt, args) }
 throw_eval :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Eval_Error, fmt, args) }
 
 new_error_object :: proc "contextless" (vm: ^VM, proto: ^Object) -> ^Object {
