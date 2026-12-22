@@ -158,7 +158,7 @@ Heap :: struct {
 	least:      int,
 	fleeting:   Fleeting,
 }
-Gc_Swept :: struct { live, large, small_new, large_new: int }
+Gc_Swept :: struct { live, large, leaves, small_new, large_new: int }
 Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
 
 NURSERY_MIN :: 1 << 19
@@ -536,7 +536,7 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	growth := h.young + pending
 	if h.mark_work < MARK_WORK_HIGH { growth = growth / 100 * h.survival }
 	urgent := total + h.young + pending >= h.limit_at
-	full := total + growth + finals_weight(h) >= h.major_at - h.lead || urgent || vm.proto_epoch >= EPOCH_RENEW || forced && (h.stats.minor + h.stats.major) % 4 == 3
+	full := total - h.fleeting.large + growth + finals_weight(h) >= h.major_at - h.lead || urgent || vm.proto_epoch >= EPOCH_RENEW || forced && (h.stats.minor + h.stats.major) % 4 == 3
 	if urgent || pending >= SLICE_BYTES && h.live >> 10 * h.density < SLICE_WORK {
 		gc_enter(vm, full ? .Full : .Minor)
 	} else {
@@ -655,8 +655,8 @@ heap_set_limit :: proc "contextless" (vm: ^VM, bytes: int) {
 	h.young_limit = min(h.young_limit, h.limit)
 }
 
-alloc_data :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell {
-	c := size > SMALL_MAX ? alloc_large(vm, size, false) : alloc_uninit(vm, size)
+alloc_data :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind, filled := true) -> ^Cell {
+	c := size > SMALL_MAX ? alloc_large(vm, size, false, filled) : alloc_uninit(vm, size)
 	(^u64)(c)^ = u64(kind) << 32
 	return c
 }
@@ -845,16 +845,22 @@ take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
 }
 
 @(private = "file")
-alloc_large :: proc "contextless" (vm: ^VM, size: int, zeroed := true) -> ^Cell {
+alloc_large :: proc "contextless" (vm: ^VM, size: int, zeroed := true, filled := false) -> ^Cell {
 	h := &vm.heap
 	if u64(size) > u64(h.max_blocks) << BLOCK_SHIFT { out_of_memory(vm) }
 	gc_poll(vm, size)
 	n := u32((size + BLOCK_SIZE - 1) >> BLOCK_SHIFT)
 	if !heap_room(h, n) { heap_squeeze(vm) }
+	if h.young == 0 { h.young_limit = max(h.young_limit, min(size + NURSERY_MIN / 2, h.limit_at - h.live - h.external)) }
 	h.young += size
 	start := take_blocks(vm, n)
 	p := h.base + uintptr(start) << BLOCK_SHIFT
 	asan_unpoison(p, size)
+	if filled {
+		clean := start
+		for clean < start + n && !h.blocks[clean].clean { clean += 1 }
+		if from := h.base + uintptr(clean) << BLOCK_SHIFT; clean >= TOUCH_FROM && from < p + uintptr(size) { pages_touch(from, uint(p + uintptr(size) - from)) }
+	}
 	left := size
 	for i in start ..< start + n {
 		info := &h.blocks[i]
@@ -1190,14 +1196,14 @@ sweep_done :: proc "contextless" (vm: ^VM) {
 	if h.full {
 		h.stats.major += 1
 		h.density = h.done / (h.live / 1024 + 1)
-		h.major_at = total * 2 + finals_weight(h) * 2 + MAJOR_MIN
+		h.major_at = total * 2 - h.swept.leaves / 4 * 3 + finals_weight(h) * 2 + MAJOR_MIN
 		h.lead = gc_lead(h, total + max(total - h.settled, 0))
 		h.settled = total
 		if total < h.limit - h.limit >> 5 { h.limit_at = h.limit }
-		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - h.sweep_free)), (h.limit - total) >> BLOCK_SHIFT))
+		release_memory(h, min(max((total + MAJOR_MIN) >> BLOCK_SHIFT, int(free_blocks(h) - h.sweep_free)), (h.limit - total) >> BLOCK_SHIFT))
 	} else { h.stats.minor += 1 }
-	nursery := steady && h.mark_work >= MARK_WORK_HIGH && (!EMBED || h.finals.n == 0) ? max(int) : clamp(total / 2, h.least, NURSERY_MAX)
-	h.young_limit = max(min(max(min(nursery, h.major_at - h.lead - total), h.least), h.limit_at - total), HEAP_STEP)
+	nursery := steady && h.mark_work >= MARK_WORK_HIGH && (!EMBED || h.finals.n == 0) ? max(int) : clamp((total - h.swept.leaves / 4 * 3) / 2, h.least, NURSERY_MAX)
+	h.young_limit = max(min(max(min(nursery, h.major_at - h.lead - total + h.fleeting.large), h.least), h.limit_at - total), HEAP_STEP)
 	when QUICKJS { if vm.embed.compat.rt != nil { vm.embed.compat.collected(vm) } }
 }
 
@@ -1387,6 +1393,7 @@ sweep_blocks :: #force_no_inline proc "contextless" (vm: ^VM, count: u32) {
 			if words[0] & 1 != 0 {
 				h.swept.live += int(info.bytes)
 				h.swept.large += int(info.bytes)
+				if kind := (^Cell)(h.base + uintptr(i) << BLOCK_SHIFT).kind; kind == .Bytes || kind == .String { h.swept.leaves += int(info.bytes) }
 				if old[0] & 1 == 0 { h.swept.large_new += int(info.bytes) }
 			} else {
 				for j in i ..< i + n { h.blocks[j].state = .Free }

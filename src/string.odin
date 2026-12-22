@@ -269,16 +269,16 @@ view_last_index_of :: proc "contextless" (h, p: Str_View, from: int) -> int {
 	return -1
 }
 
-str_new_latin1 :: #force_inline proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) {
-	s := (^String)(alloc_data(vm, size_of(String) + n, .String))
+str_new_latin1 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := true) -> (^String, [^]u8) {
+	s := (^String)(alloc_data(vm, size_of(String) + n, .String, filled))
 	str_set_flags(s, STR_LATIN1)
 	s.len = u32(n)
 	s.idx = NO_INDEX
 	return s, str_bytes(s)
 }
 
-str_new_utf16 :: #force_inline proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u16) {
-	s := (^String)(alloc_data(vm, size_of(String) + n * 2, .String))
+str_new_utf16 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := true) -> (^String, [^]u16) {
+	s := (^String)(alloc_data(vm, size_of(String) + n * 2, .String, filled))
 	s.len = u32(n)
 	s.idx = NO_INDEX
 	return s, str_units(s)
@@ -465,7 +465,7 @@ str_view :: #force_inline proc "contextless" (vm: ^VM, s: ^String) -> Str_View {
 
 @(private = "file") str_buffer :: proc "contextless" (vm: ^VM, cap: int, latin1: bool) -> ^String {
 	b: ^String
-	if latin1 { b, _ = str_new_latin1(vm, cap) } else { b, _ = str_new_utf16(vm, cap) }
+	if latin1 { b, _ = str_new_latin1(vm, cap, false) } else { b, _ = str_new_utf16(vm, cap, false) }
 	b.aux = STR_BUFFER
 	b.idx = u32(cap)
 	return b
@@ -724,12 +724,12 @@ sb_init :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, cap := 0) {
 	s: ^String
 	if wide {
 		p: [^]u16
-		s, p = str_new_utf16(sb.vm, cap)
+		s, p = str_new_utf16(sb.vm, cap, false)
 		if sb.wide { copy_bytes(p, sb.data, sb.len * 2) } else { widen(p, ([^]u8)(sb.data), sb.len) }
 		sb.data = p
 	} else {
 		p: [^]u8
-		s, p = str_new_latin1(sb.vm, cap)
+		s, p = str_new_latin1(sb.vm, cap, false)
 		copy_bytes(p, sb.data, sb.len)
 		sb.data = p
 	}

@@ -244,7 +244,7 @@ obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
 
 storage_alloc :: #force_inline proc "contextless" (vm: ^VM, ool, elems: int, zeroed := true) -> (bf: [^]Value, cap: u32) {
 	size := alloc_usable(vm, 16 + 8 * ool + 8 * max(elems, 1))
-	c := zeroed ? alloc(vm, size, .Aux) : alloc_data(vm, size, .Aux)
+	c := zeroed ? alloc(vm, size, .Aux) : alloc_data(vm, size, .Aux, false)
 	return ([^]Value)(uintptr(c) + uintptr(16 + 8 * ool)), u32((size - 16 - 8 * ool) / 8)
 }
 
