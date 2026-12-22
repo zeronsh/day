@@ -759,8 +759,8 @@ set_on :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, v: Value, recei
 			return set_on_receiver(vm, key, v, receiver)
 		case .Array:
 			if key != vm.names.length { break }
-			if own { return define_own(vm, o, key, {value = v}, false) }
 			if .Fixed_Length in obj_shape(vm, o).sflags { return false, true }
+			if own { return define_own(vm, o, key, {value = v}, false) }
 			return set_on_receiver(vm, key, v, receiver)
 		case .String_Object: if key == vm.names.length || string_index(o, key) { return false, true }
 		case .Function, .Native_Function, .Bound_Function: materialize(vm, o)
