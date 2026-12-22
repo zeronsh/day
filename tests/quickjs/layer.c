@@ -371,6 +371,22 @@ static void buffers(void) {
 static int interrupts, patient;
 static int interrupt(JSContext *c, void *opaque) { return ++interrupts % 3 == 0 && !patient; }
 
+static int busy(JSContext *c, void *opaque) {
+	clock_t end = clock() + CLOCKS_PER_SEC / 50;
+	for (int i = 0; i < 40000 && clock() < end; i++) JS_FreeValue(ctx, JS_NewObject(ctx));
+	return ++interrupts >= 6;
+}
+
+static void busy_interruption(void) {
+	JS_SetInterruptHandler(rt, busy, NULL);
+	for (int i = 0; i < 4; i++) {
+		interrupts = 0;
+		CHECK(throws(eval_as(i & 1 ? "for (;;) {}" : "(() => { const own = { a: [1, 2, 3] }; for (;;) if (own.a.length !== 3) throw 0; })()", 0), "InternalError: interrupted"));
+	}
+	JS_SetInterruptHandler(rt, NULL, NULL);
+	interrupts = 0;
+}
+
 static void interruption(void) {
 	JS_SetInterruptHandler(rt, interrupt, NULL);
 	JSValue v = eval_as("try { for (;;) {} } catch { globalThis.caught = 1; }", 0);
@@ -572,6 +588,7 @@ int main(void) {
 	modules();
 	buffers();
 	interruption();
+	busy_interruption();
 	limits();
 	refusals();
 	stacks();

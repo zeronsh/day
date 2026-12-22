@@ -468,11 +468,11 @@ when EMBED {
 		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc)
 		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc)
 		}
+		sync(vm, pc, r)
 		if !interrupt_pending(vm) {
 			interrupt_settle(vm)
 			return #must_tail handler(d, u8(i))(i, pc, r, d, vm, k, t, m, acc)
 		}
-		sync(vm, pc, r)
 		interrupt_throw(vm)
 		return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 	}
