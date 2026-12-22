@@ -105,7 +105,7 @@ static void perform(day_vm *vm, const char *path, const char *text, size_t lengt
 
 static const char *sane =
 	"{ let s = 0; const m = new Map; class A { #v; constructor(v) { this.#v = v } get v() { return this.#v } } for (let i = 0; i < 500; i++) { m.set(i % 7, new A(i)); s += [...m.values()].at(-1).v }"
-	" function* g() { yield* [1, 2, 3] } s += [...g()].length + 'a-b-c'.split('-').length + /(a|b)+c/.exec('xababc').index + JSON.parse(JSON.stringify({ x: [1, 2] })).x[1] + Number(3n ** 50n % 1000n); const t = []; for (let i = 0; i < 20000; i++) t.push({ i, s: 'k' + i }); s + t.length + t.at(-1).s.length }";
+	" function* g() { yield* 'abc' } s += [...g()].length + 'a-b-c'.split('-').length + /(a|b)+c/.exec('xababc').index + JSON.parse(JSON.stringify({ x: [1, 2] })).x[1] + Number(3n ** 50n % 1000n); const t = []; for (let i = 0; i < 20000; i++) t.push({ i, s: 'k' + i }); s + t.length + t.at(-1).s.length }";
 static const char *plain =
 	"{ let s = 0; class A { #v; constructor(v) { this.#v = v } get v() { return this.#v } } const t = []; for (let i = 0; i < 20000; i++) { t[t.length] = { i, s: 'k' + i, a: new A(i) }; s += t[i].a.v } s + t[19999].s.length }";
 static double expected;
