@@ -28,10 +28,14 @@ boolean_proto_value_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 	return this_boolean(vm, this)
 }
 
+@(private="file")
+build_boolean_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 2)
+	def_fn(vm, o, "toString", 0, boolean_proto_to_string)
+	def_fn(vm, o, "valueOf", 0, boolean_proto_value_of)
+}
+
 init_boolean :: proc(vm: ^VM) {
-	proto := cast(^Wrapper)new_object_kind(vm, .Boolean, size_of(Wrapper), vm.protos[.Object])
-	proto.value = FALSE
-	def_ctor(vm, .Boolean, "Boolean", 1, boolean_call, boolean_construct, proto)
-	def_fn(vm, proto, "toString", 0, boolean_proto_to_string)
-	def_fn(vm, proto, "valueOf", 0, boolean_proto_value_of)
+	wrapper_lazy(vm, .Boolean, .Boolean, FALSE, build_boolean_proto)
+	ctor_global(vm, .Boolean, "Boolean", 1, boolean_call, boolean_construct)
 }

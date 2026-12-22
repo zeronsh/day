@@ -37,10 +37,13 @@ proxy_revocable :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 	return from_cell(out), true
 }
 
+@(private = "file")
+build_proxy_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 1)
+	def_fn(vm, o, "revocable", 2, proxy_revocable)
+}
+
 init_proxy :: proc(vm: ^VM) {
-	f := native_alloc(vm, (^String)(uintptr(atom(vm, "Proxy"))), 2, call_without_new)
-	f.construct = proxy_construct
-	f.flags += {.Constructor}
+	f := native_lazy(vm, (^String)(uintptr(atom(vm, "Proxy"))), 2, nil, proxy_construct, vm.protos[.Function], build_proxy_ctor)
 	def_value(vm, vm.global, "Proxy", from_cell(f))
-	def_fn(vm, f, "revocable", 2, proxy_revocable)
 }

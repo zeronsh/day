@@ -14,16 +14,6 @@ Iter_Guard :: struct {
 	next_fn:     Value,
 }
 
-iter_guard_init :: proc(vm: ^VM) {
-	g := &vm.interp.iter
-	g.array_shape = new_array(vm, 0).shape
-	g.iter_fn, g.next_fn = EMPTY, EMPTY
-	if vm.protos[.Array] == nil || vm.protos[.Array_Iterator] == nil { return }
-	g.iter_fn = quiet_get(vm, vm.protos[.Array], vm.names.Symbol_iterator)
-	g.next_fn = quiet_get(vm, vm.protos[.Array_Iterator], vm.names.next)
-	iter_guard_refresh(vm)
-}
-
 @(private = "file")
 guarded_slot :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, missing: ^Value) -> ^Value {
 	mark_proto_cached(vm, o)
@@ -35,10 +25,8 @@ iter_guard_refresh :: #force_no_inline proc "contextless" (vm: ^VM) {
 	@(static, rodata) missing := UNDEFINED
 	g := &vm.interp.iter
 	g.iter_slot, g.next_slot = &missing, &missing
-	if g.iter_fn != EMPTY {
-		g.iter_slot = guarded_slot(vm, vm.protos[.Array], vm.names.Symbol_iterator, &missing)
-		g.next_slot = guarded_slot(vm, vm.protos[.Array_Iterator], vm.names.next, &missing)
-	}
+	g.iter_slot = guarded_slot(vm, vm.protos[.Array], vm.names.Symbol_iterator, &missing)
+	g.next_slot = guarded_slot(vm, vm.protos[.Array_Iterator], vm.names.next, &missing)
 	g.has_return = false
 	for o := vm.protos[.Array_Iterator]; o != nil; o = obj_proto(vm, o) {
 		if o.kind == .Proxy { g.has_return = true; break }

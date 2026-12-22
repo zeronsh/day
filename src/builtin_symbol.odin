@@ -50,22 +50,33 @@ symbol_is_registered :: proc "contextless" (v: Value) -> bool { return is_symbol
 	return (^Symbol)(as_cell(v)).desc, true
 }
 
-init_symbol :: proc(vm: ^VM) {
-	proto := new_object(vm, vm.protos[.Object])
-	ctor := def_ctor(vm, .Symbol, "Symbol", 0, symbol_call, symbol_construct, proto)
-	def_fn(vm, ctor, "for", 1, symbol_for)
-	def_fn(vm, ctor, "keyFor", 1, symbol_key_for)
-	for name in ([?]string{"asyncDispose", "asyncIterator", "dispose", "hasInstance", "isConcatSpreadable", "iterator", "match", "matchAll",
-		"replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables"}) {
+@(private = "file")
+build_symbol_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	names := [?]string{"asyncDispose", "asyncIterator", "dispose", "hasInstance", "isConcatSpreadable", "iterator", "match", "matchAll",
+		"replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables"}
+	ctor_open(vm, o, 2 + len(names))
+	def_fn(vm, o, "for", 1, symbol_for)
+	def_fn(vm, o, "keyFor", 1, symbol_key_for)
+	for name in names {
 		buf: [32]u8
 		copy(buf[:], "@@")
 		copy(buf[2:], name)
 		key, _ := well_known_symbol(vm, string(buf[:2 + len(name)]))
-		def_value(vm, ctor, name, from_cell(rawptr(uintptr(key))), {})
+		def_value(vm, o, name, from_cell(rawptr(uintptr(key))), {})
 	}
-	def_fn(vm, proto, "toString", 0, symbol_to_string)
-	def_fn(vm, proto, "valueOf", 0, symbol_value_of)
-	def_getter(vm, proto, "description", symbol_description)
-	put(vm, proto, vm.names.Symbol_toPrimitive, from_cell(native_alloc(vm, str_from_utf8(vm, "[Symbol.toPrimitive]"), 1, symbol_value_of)), {.Configurable})
-	def_tag(vm, proto, "Symbol")
+}
+
+@(private = "file")
+build_symbol_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 5)
+	def_fn(vm, o, "toString", 0, symbol_to_string)
+	def_fn(vm, o, "valueOf", 0, symbol_value_of)
+	def_getter(vm, o, "description", symbol_description)
+	put(vm, o, vm.names.Symbol_toPrimitive, from_cell(native_alloc(vm, str_from_utf8(vm, "[Symbol.toPrimitive]"), 1, symbol_value_of)), {.Configurable})
+	def_tag(vm, o, "Symbol")
+}
+
+init_symbol :: proc(vm: ^VM) {
+	object_lazy(vm, vm.protos[.Object], build_symbol_proto, .Symbol)
+	ctor_global(vm, .Symbol, "Symbol", 0, symbol_call, symbol_construct, build_symbol_ctor)
 }

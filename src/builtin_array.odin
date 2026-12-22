@@ -1148,23 +1148,39 @@ ARRAY_UNSCOPABLES := [?]string{
 	"includes", "keys", "toReversed", "toSorted", "toSpliced", "values",
 }
 
-init_array :: proc(vm: ^VM) {
-	proto := vm.protos[.Array]
-	ctor := def_ctor(vm, .Array, "Array", 1, array_call, array_construct, proto)
-	def_fn(vm, ctor, "from", 1, array_from)
-	def_fn(vm, ctor, "fromAsync", 1, array_from_async)
-	def_fn(vm, ctor, "isArray", 1, array_is_array)
-	def_fn(vm, ctor, "of", 0, array_of)
-	def_species(vm, ctor)
-	def_fns(vm, proto, ARRAY_METHODS[:])
-	vm.builtins.array_to_string = def_fn(vm, proto, "toString", 0, array_to_string)
-	values := def_fn(vm, proto, "values", 0, array_values)
+@(private = "file")
+build_array_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 5)
+	def_fn(vm, o, "from", 1, array_from)
+	def_fn(vm, o, "fromAsync", 1, array_from_async)
+	def_fn(vm, o, "isArray", 1, array_is_array)
+	def_fn(vm, o, "of", 0, array_of)
+	def_species(vm, o)
+	vm.builtins.array_species_guard = slot_guard(vm, o, vm.names.Symbol_species)
+}
+
+@(private = "file")
+build_unscopables :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, len(ARRAY_UNSCOPABLES))
+	for name in ARRAY_UNSCOPABLES { put(vm, o, atom(vm, name), TRUE) }
+}
+
+build_array_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, len(ARRAY_METHODS) + 4)
+	def_fns(vm, o, ARRAY_METHODS[:])
+	vm.builtins.array_to_string = def_fn(vm, o, "toString", 0, array_to_string)
+	values := def_fn(vm, o, "values", 0, array_values)
 	vm.builtins.array_values = values
-	put(vm, proto, vm.names.Symbol_iterator, from_cell(values), ATTR_HIDDEN)
-	unscopables := new_object(vm, nil)
-	for name in ARRAY_UNSCOPABLES { put(vm, unscopables, atom(vm, name), TRUE) }
-	put(vm, proto, vm.names.Symbol_unscopables, from_cell(unscopables), {.Configurable})
+	put(vm, o, vm.names.Symbol_iterator, from_cell(values), ATTR_HIDDEN)
+	put(vm, o, vm.names.Symbol_unscopables, from_cell(object_lazy(vm, nil, build_unscopables)), {.Configurable})
+	vm.interp.iter.iter_fn = from_cell(values)
+	vm.builtins.array_ctor_guard = slot_guard(vm, o, vm.names.constructor)
+}
+
+init_array :: proc(vm: ^VM) {
+	ctor := ctor_global(vm, .Array, "Array", 1, array_call, array_construct, build_array_ctor)
+	vm.builtins.array_ctor_guard.object = vm.protos[.Array]
+	vm.builtins.array_species_guard.object = ctor
 	vm.builtins.array_shape = new_array(vm, 0).shape
-	vm.builtins.array_ctor_guard = slot_guard(vm, proto, vm.names.constructor)
-	vm.builtins.array_species_guard = slot_guard(vm, ctor, vm.names.Symbol_species)
+	vm.interp.iter.array_shape = vm.builtins.array_shape
 }

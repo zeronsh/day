@@ -58,7 +58,7 @@ swap_elem :: #force_inline proc "contextless" ($E: Elem_Type, p: rawptr) {
 	when E == .Float64 || E == .BigInt64 || E == .BigUint64 { store(p, intrinsics.byte_swap(load(u64, p))) }
 }
 
-data_view_get :: proc($E: Elem_Type, $SIZE: int) -> Native_Fn {
+data_view_get :: proc "contextless" ($E: Elem_Type, $SIZE: int) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		dv := view_receiver(vm, this) or_return
 		at := view_offset(vm, arg(args, argc, 0)) or_return
@@ -74,7 +74,7 @@ data_view_get :: proc($E: Elem_Type, $SIZE: int) -> Native_Fn {
 	}
 }
 
-data_view_set :: proc($E: Elem_Type, $SIZE: int) -> Native_Fn {
+data_view_set :: proc "contextless" ($E: Elem_Type, $SIZE: int) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		dv := view_receiver(vm, this) or_return
 		typed_require_mutable(vm, dv) or_return
@@ -108,33 +108,38 @@ data_view_get_byte_offset :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 	return from_i64(dv.out_of_bounds ? 0 : i64(dv.offset)), true
 }
 
+@(private = "file")
+build_data_view :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 26)
+	def_getter(vm, o, "buffer", data_view_get_buffer)
+	def_getter(vm, o, "byteLength", data_view_get_byte_length)
+	def_getter(vm, o, "byteOffset", data_view_get_byte_offset)
+	def_fn(vm, o, "getInt8", 1, data_view_get(.Int8, 1))
+	def_fn(vm, o, "getUint8", 1, data_view_get(.Uint8, 1))
+	def_fn(vm, o, "getInt16", 1, data_view_get(.Int16, 2))
+	def_fn(vm, o, "getUint16", 1, data_view_get(.Uint16, 2))
+	def_fn(vm, o, "getInt32", 1, data_view_get(.Int32, 4))
+	def_fn(vm, o, "getUint32", 1, data_view_get(.Uint32, 4))
+	def_fn(vm, o, "getFloat16", 1, data_view_get(.Float16, 2))
+	def_fn(vm, o, "getFloat32", 1, data_view_get(.Float32, 4))
+	def_fn(vm, o, "getFloat64", 1, data_view_get(.Float64, 8))
+	def_fn(vm, o, "getBigInt64", 1, data_view_get(.BigInt64, 8))
+	def_fn(vm, o, "getBigUint64", 1, data_view_get(.BigUint64, 8))
+	def_fn(vm, o, "setInt8", 2, data_view_set(.Int8, 1))
+	def_fn(vm, o, "setUint8", 2, data_view_set(.Uint8, 1))
+	def_fn(vm, o, "setInt16", 2, data_view_set(.Int16, 2))
+	def_fn(vm, o, "setUint16", 2, data_view_set(.Uint16, 2))
+	def_fn(vm, o, "setInt32", 2, data_view_set(.Int32, 4))
+	def_fn(vm, o, "setUint32", 2, data_view_set(.Uint32, 4))
+	def_fn(vm, o, "setFloat16", 2, data_view_set(.Float16, 2))
+	def_fn(vm, o, "setFloat32", 2, data_view_set(.Float32, 4))
+	def_fn(vm, o, "setFloat64", 2, data_view_set(.Float64, 8))
+	def_fn(vm, o, "setBigInt64", 2, data_view_set(.BigInt64, 8))
+	def_fn(vm, o, "setBigUint64", 2, data_view_set(.BigUint64, 8))
+	def_tag(vm, o, "DataView")
+}
+
 init_data_view :: proc(vm: ^VM) {
-	def_ctor(vm, .Data_View, "DataView", 1, nil, data_view_construct, nil)
-	proto := vm.protos[.Data_View]
-	def_getter(vm, proto, "buffer", data_view_get_buffer)
-	def_getter(vm, proto, "byteLength", data_view_get_byte_length)
-	def_getter(vm, proto, "byteOffset", data_view_get_byte_offset)
-	def_fn(vm, proto, "getInt8", 1, data_view_get(.Int8, 1))
-	def_fn(vm, proto, "getUint8", 1, data_view_get(.Uint8, 1))
-	def_fn(vm, proto, "getInt16", 1, data_view_get(.Int16, 2))
-	def_fn(vm, proto, "getUint16", 1, data_view_get(.Uint16, 2))
-	def_fn(vm, proto, "getInt32", 1, data_view_get(.Int32, 4))
-	def_fn(vm, proto, "getUint32", 1, data_view_get(.Uint32, 4))
-	def_fn(vm, proto, "getFloat16", 1, data_view_get(.Float16, 2))
-	def_fn(vm, proto, "getFloat32", 1, data_view_get(.Float32, 4))
-	def_fn(vm, proto, "getFloat64", 1, data_view_get(.Float64, 8))
-	def_fn(vm, proto, "getBigInt64", 1, data_view_get(.BigInt64, 8))
-	def_fn(vm, proto, "getBigUint64", 1, data_view_get(.BigUint64, 8))
-	def_fn(vm, proto, "setInt8", 2, data_view_set(.Int8, 1))
-	def_fn(vm, proto, "setUint8", 2, data_view_set(.Uint8, 1))
-	def_fn(vm, proto, "setInt16", 2, data_view_set(.Int16, 2))
-	def_fn(vm, proto, "setUint16", 2, data_view_set(.Uint16, 2))
-	def_fn(vm, proto, "setInt32", 2, data_view_set(.Int32, 4))
-	def_fn(vm, proto, "setUint32", 2, data_view_set(.Uint32, 4))
-	def_fn(vm, proto, "setFloat16", 2, data_view_set(.Float16, 2))
-	def_fn(vm, proto, "setFloat32", 2, data_view_set(.Float32, 4))
-	def_fn(vm, proto, "setFloat64", 2, data_view_set(.Float64, 8))
-	def_fn(vm, proto, "setBigInt64", 2, data_view_set(.BigInt64, 8))
-	def_fn(vm, proto, "setBigUint64", 2, data_view_set(.BigUint64, 8))
-	def_tag(vm, proto, "DataView")
+	object_lazy(vm, vm.protos[.Object], build_data_view, .Data_View)
+	ctor_global(vm, .Data_View, "DataView", 1, nil, data_view_construct)
 }

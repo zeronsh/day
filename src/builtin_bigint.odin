@@ -65,17 +65,25 @@ bigint_proto_value_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 	return from_cell(b), true
 }
 
+@(private="file")
+build_bigint_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 2)
+	def_fn(vm, o, "asIntN", 2, bigint_as_int_n)
+	def_fn(vm, o, "asUintN", 2, bigint_as_uint_n)
+}
+
+@(private="file")
+build_bigint_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 4)
+	def_fn(vm, o, "toString", 0, bigint_proto_to_string)
+	def_fn(vm, o, "valueOf", 0, bigint_proto_value_of)
+	def_fn(vm, o, "toLocaleString", 0, bigint_proto_to_locale_string)
+	def_tag(vm, o, "BigInt")
+}
+
 init_bigint :: proc(vm: ^VM) {
-	proto := new_object(vm, vm.protos[.Object])
-	ctor := def_ctor(vm, .BigInt, "BigInt", 1, bigint_call, nil, proto)
-	ctor.construct = bigint_construct
-	ctor.flags += {.Constructor}
-	def_fn(vm, ctor, "asIntN", 2, bigint_as_int_n)
-	def_fn(vm, ctor, "asUintN", 2, bigint_as_uint_n)
-	def_fn(vm, proto, "toString", 0, bigint_proto_to_string)
-	def_fn(vm, proto, "valueOf", 0, bigint_proto_value_of)
-	def_fn(vm, proto, "toLocaleString", 0, bigint_proto_to_locale_string)
-	def_tag(vm, proto, "BigInt")
+	object_lazy(vm, vm.protos[.Object], build_bigint_proto, .BigInt)
+	ctor_global(vm, .BigInt, "BigInt", 1, bigint_call, bigint_construct, build_bigint_ctor)
 }
 
 @(private="file")

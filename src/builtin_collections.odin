@@ -69,7 +69,7 @@ set_proto_delete :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 }
 
 @(private="file")
-clear_method :: proc($K: Kind) -> Native_Fn {
+clear_method :: proc "contextless" ($K: Kind) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		if !is_kind(this, K) { return receiver_error(vm, this) }
 		m := as_collection(this)
@@ -79,7 +79,7 @@ clear_method :: proc($K: Kind) -> Native_Fn {
 }
 
 @(private="file")
-size_getter :: proc($K: Kind) -> Native_Fn {
+size_getter :: proc "contextless" ($K: Kind) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		if !is_kind(this, K) { return receiver_error(vm, this) }
 		m := as_collection(this)
@@ -87,7 +87,7 @@ size_getter :: proc($K: Kind) -> Native_Fn {
 	}
 }
 
-for_each_method :: proc($K: Kind, $E: typeid) -> Native_Fn {
+for_each_method :: proc "contextless" ($K: Kind, $E: typeid) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		if !is_kind(this, K) { return receiver_error(vm, this) }
 		m := as_collection(this)
@@ -110,7 +110,7 @@ for_each_method :: proc($K: Kind, $E: typeid) -> Native_Fn {
 }
 
 @(private="file")
-iterator_method :: proc($K: Kind, $P: Proto, $S: Iterator_Kind) -> Native_Fn {
+iterator_method :: proc "contextless" ($K: Kind, $P: Proto, $S: Iterator_Kind) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		if !is_kind(this, K) { return receiver_error(vm, this) }
 		m := as_collection(this)
@@ -256,7 +256,7 @@ adopt_entries :: proc "contextless" (vm: ^VM, m: ^Collection, it: ^Iter, $E: typ
 }
 
 @(private="file")
-constructor :: proc($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Native_Fn {
+constructor :: proc "contextless" ($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		IS_MAP :: K == .Map || K == .Weak_Map
 		proto := proto_from_ctor(vm, this, P) or_return
@@ -468,7 +468,7 @@ weak_set_add :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 }
 
 @(private="file")
-weak_has :: proc($K: Kind, $E: typeid) -> Native_Fn {
+weak_has :: proc "contextless" ($K: Kind, $E: typeid) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		if !is_kind(this, K) { return receiver_error(vm, this) }
 		m := as_collection(this)
@@ -477,7 +477,7 @@ weak_has :: proc($K: Kind, $E: typeid) -> Native_Fn {
 }
 
 @(private="file")
-weak_delete :: proc($K: Kind, $E: typeid) -> Native_Fn {
+weak_delete :: proc "contextless" ($K: Kind, $E: typeid) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		if !is_kind(this, K) { return receiver_error(vm, this) }
 		m := as_collection(this)
@@ -717,20 +717,34 @@ registry_sweep :: proc "contextless" (vm: ^VM, o: ^Object) {
 }
 
 @(private="file")
-define :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, construct_fn: Native_Fn, specs: []Fn_Spec) -> (ctor, proto: ^Object) {
-	f := def_ctor(vm, p, name, length, nil, construct_fn, nil)
-	proto = vm.protos[p]
-	def_fns(vm, proto, specs)
-	def_tag(vm, proto, name)
-	return f, proto
+define :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, construct_fn: Native_Fn, build_proto: Builder, build: Builder = build_ctor) {
+	object_lazy(vm, vm.protos[.Object], build_proto, p)
+	ctor_global(vm, p, name, length, nil, construct_fn, build)
 }
 
-init_collections :: proc(vm: ^VM) {
-	collections_gc_init(vm)
-	gc_hooks(vm, .Weak_Ref, {trace = weak_ref_trace, sweep = weak_ref_sweep})
-	gc_hooks(vm, .Finalization_Registry, {trace = registry_trace, sweep = registry_sweep})
+@(private = "file")
+methods_open :: proc "contextless" (vm: ^VM, o: ^Object, specs: []Fn_Spec, more := 0) {
+	p := proto_open(vm, o, len(specs) + 1 + more)
+	def_fns(vm, o, specs)
+	put(vm, o, vm.names.Symbol_toStringTag, from_cell((^Native_Function)(vm.ctors[p]).name), {.Configurable})
+}
 
-	ctor, proto := define(vm, .Map, "Map", 0, constructor(.Map, .Map, map_proto_set), {
+@(private = "file", rodata)
+REGISTRY_METHODS := [?]Fn_Spec{
+	{"register", 2, finalization_registry_register},
+	{"unregister", 1, finalization_registry_unregister},
+}
+
+@(private = "file")
+build_map_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 2)
+	def_species(vm, o)
+	def_fn(vm, o, "groupBy", 2, map_group_by)
+}
+
+@(private = "file")
+build_map_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	methods := [?]Fn_Spec{
 		{"get", 1, map_proto_get},
 		{"set", 2, map_proto_set},
 		{"has", 1, map_proto_has},
@@ -741,15 +755,25 @@ init_collections :: proc(vm: ^VM) {
 		{"values", 0, iterator_method(.Map, .Map_Iterator, .Map_Values)},
 		{"getOrInsert", 2, map_proto_get_or_insert},
 		{"getOrInsertComputed", 2, map_proto_get_or_insert_computed},
-	})
-	entries := def_fn(vm, proto, "entries", 0, iterator_method(.Map, .Map_Iterator, .Map_Entries))
-	put(vm, proto, vm.names.Symbol_iterator, from_cell(entries), ATTR_HIDDEN)
-	def_getter(vm, proto, "size", size_getter(.Map))
-	def_species(vm, ctor)
-	def_fn(vm, ctor, "groupBy", 2, map_group_by)
-	def_iterator_proto(vm, .Map_Iterator, "Map Iterator", {.Map_Keys, .Map_Values, .Map_Entries}, map_iterator_step)
+	}
+	methods_open(vm, o, methods[:], 3)
+	entries := def_fn(vm, o, "entries", 0, iterator_method(.Map, .Map_Iterator, .Map_Entries))
+	put(vm, o, vm.names.Symbol_iterator, from_cell(entries), ATTR_HIDDEN)
+	def_getter(vm, o, "size", size_getter(.Map))
+}
 
-	ctor, proto = define(vm, .Set, "Set", 0, constructor(.Set, .Set, set_proto_add), {
+@(private = "file")
+build_map_iterator :: proc "contextless" (vm: ^VM, o: ^Object) { iterator_open(vm, o, "Map Iterator", {.Map_Keys, .Map_Values, .Map_Entries}, map_iterator_step) }
+
+@(private = "file")
+build_set_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 1)
+	def_species(vm, o)
+}
+
+@(private = "file")
+build_set_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	methods := [?]Fn_Spec{
 		{"has", 1, set_proto_has},
 		{"add", 1, set_proto_add},
 		{"delete", 1, set_proto_delete},
@@ -763,31 +787,54 @@ init_collections :: proc(vm: ^VM) {
 		{"isSubsetOf", 1, set_proto_is_subset_of},
 		{"isSupersetOf", 1, set_proto_is_superset_of},
 		{"isDisjointFrom", 1, set_proto_is_disjoint_from},
-	})
-	values := from_cell(def_fn(vm, proto, "values", 0, iterator_method(.Set, .Set_Iterator, .Set_Values)))
-	put(vm, proto, vm.names.keys, values, ATTR_HIDDEN)
-	put(vm, proto, vm.names.Symbol_iterator, values, ATTR_HIDDEN)
+	}
+	methods_open(vm, o, methods[:], 4)
+	values := from_cell(def_fn(vm, o, "values", 0, iterator_method(.Set, .Set_Iterator, .Set_Values)))
+	put(vm, o, vm.names.keys, values, ATTR_HIDDEN)
+	put(vm, o, vm.names.Symbol_iterator, values, ATTR_HIDDEN)
 	vm.builtins.set_values = values
-	def_getter(vm, proto, "size", size_getter(.Set))
-	def_species(vm, ctor)
-	def_iterator_proto(vm, .Set_Iterator, "Set Iterator", {.Set_Values, .Set_Entries}, set_iterator_step)
+	def_getter(vm, o, "size", size_getter(.Set))
+}
 
-	define(vm, .Weak_Map, "WeakMap", 0, constructor(.Weak_Map, .Weak_Map, weak_map_set), {
+@(private = "file")
+build_set_iterator :: proc "contextless" (vm: ^VM, o: ^Object) { iterator_open(vm, o, "Set Iterator", {.Set_Values, .Set_Entries}, set_iterator_step) }
+
+@(private = "file")
+build_weak_map_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	methods := [?]Fn_Spec{
 		{"delete", 1, weak_delete(.Weak_Map, Map_Entry)},
 		{"get", 1, weak_map_get},
 		{"set", 2, weak_map_set},
 		{"has", 1, weak_has(.Weak_Map, Map_Entry)},
 		{"getOrInsert", 2, weak_map_get_or_insert},
 		{"getOrInsertComputed", 2, weak_map_get_or_insert_computed},
-	})
-	define(vm, .Weak_Set, "WeakSet", 0, constructor(.Weak_Set, .Weak_Set, weak_set_add), {
+	}
+	methods_open(vm, o, methods[:])
+}
+@(private = "file")
+build_weak_set_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	methods := [?]Fn_Spec{
 		{"delete", 1, weak_delete(.Weak_Set, Set_Entry)},
 		{"has", 1, weak_has(.Weak_Set, Set_Entry)},
 		{"add", 1, weak_set_add},
-	})
-	define(vm, .Weak_Ref, "WeakRef", 1, weak_ref_construct, {{"deref", 0, weak_ref_deref}})
-	define(vm, .Finalization_Registry, "FinalizationRegistry", 1, finalization_registry_construct, {
-		{"register", 2, finalization_registry_register},
-		{"unregister", 1, finalization_registry_unregister},
-	})
+	}
+	methods_open(vm, o, methods[:])
+}
+@(private = "file")
+build_weak_ref_proto :: proc "contextless" (vm: ^VM, o: ^Object) { methods_open(vm, o, {{"deref", 0, weak_ref_deref}}) }
+@(private = "file")
+build_registry_proto :: proc "contextless" (vm: ^VM, o: ^Object) { methods_open(vm, o, REGISTRY_METHODS[:]) }
+
+init_collections :: proc(vm: ^VM) {
+	collections_gc_init(vm)
+	gc_hooks(vm, .Weak_Ref, {trace = weak_ref_trace, sweep = weak_ref_sweep})
+	gc_hooks(vm, .Finalization_Registry, {trace = registry_trace, sweep = registry_sweep})
+	define(vm, .Map, "Map", 0, constructor(.Map, .Map, map_proto_set), build_map_proto, build_map_ctor)
+	define(vm, .Set, "Set", 0, constructor(.Set, .Set, set_proto_add), build_set_proto, build_set_ctor)
+	object_lazy(vm, vm.protos[.Iterator], build_map_iterator, .Map_Iterator)
+	object_lazy(vm, vm.protos[.Iterator], build_set_iterator, .Set_Iterator)
+	define(vm, .Weak_Map, "WeakMap", 0, constructor(.Weak_Map, .Weak_Map, weak_map_set), build_weak_map_proto)
+	define(vm, .Weak_Set, "WeakSet", 0, constructor(.Weak_Set, .Weak_Set, weak_set_add), build_weak_set_proto)
+	define(vm, .Weak_Ref, "WeakRef", 1, weak_ref_construct, build_weak_ref_proto)
+	define(vm, .Finalization_Registry, "FinalizationRegistry", 1, finalization_registry_construct, build_registry_proto)
 }

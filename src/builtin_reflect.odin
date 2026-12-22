@@ -170,9 +170,11 @@ REFLECT_FUNCTIONS := [?]Fn_Spec{
 	{"setPrototypeOf", 2, reflect_set_prototype_of},
 }
 
-init_reflect :: proc(vm: ^VM) {
-	reflect := new_object(vm, vm.protos[.Object])
-	def_fns(vm, reflect, REFLECT_FUNCTIONS[:])
-	def_tag(vm, reflect, "Reflect")
-	def_value(vm, vm.global, "Reflect", from_cell(reflect))
+@(private = "file")
+build_reflect :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, len(REFLECT_FUNCTIONS) + 1)
+	def_fns(vm, o, REFLECT_FUNCTIONS[:])
+	def_tag(vm, o, "Reflect")
 }
+
+init_reflect :: proc(vm: ^VM) { global_lazy(vm, "Reflect", build_reflect) }

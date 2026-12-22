@@ -18,7 +18,7 @@ num_arg :: #force_inline proc "contextless" (vm: ^VM, args: [^]Value, argc, i: i
 }
 
 @(private="file")
-unary :: proc($F: proc "c" (x: f64) -> f64) -> Native_Fn {
+unary :: proc "contextless" ($F: proc "c" (x: f64) -> f64) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		x := num_arg(vm, args, argc, 0) or_return
 		return from_f64(F(x)), true
@@ -53,7 +53,7 @@ js_round :: #force_inline proc "c" (x: f64) -> f64 {
 }
 
 @(private="file")
-rounding :: proc($F: proc "c" (x: f64) -> f64) -> Native_Fn {
+rounding :: proc "contextless" ($F: proc "c" (x: f64) -> f64) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		if argc > 0 && is_int(args[0]) { return args[0], true }
 		x := num_arg(vm, args, argc, 0) or_return
@@ -224,35 +224,27 @@ math_sum_precise :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	return from_f64(only_minus_zero ? -0.0 : exact_sum_round(&sum)), true
 }
 
-init_math :: proc(vm: ^VM) {
-	now := time.now()
-	seed := u64(now._nsec) ~ u64(uintptr(vm))
-	for &word in vm.builtins.random {
-		seed += 0x9e3779b97f4a7c15
-		z := (seed ~ seed >> 30) * 0xbf58476d1ce4e5b9
-		z = (z ~ z >> 27) * 0x94d049bb133111eb
-		word = z ~ z >> 31
-	}
-	m := new_object(vm, vm.protos[.Object])
-	def_value(vm, vm.global, "Math", from_cell(m))
-	constants := [?]struct { name: string, value: f64 } {
+@(private="file")
+build_math :: proc "contextless" (vm: ^VM, o: ^Object) {
+	@(static, rodata) constants := [?]struct { name: string, value: f64 } {
 		{"E", 2.718281828459045}, {"LN10", 2.302585092994046}, {"LN2", 0.6931471805599453}, {"LOG10E", 0.4342944819032518},
 		{"LOG2E", 1.4426950408889634}, {"PI", 3.141592653589793}, {"SQRT1_2", 0.7071067811865476}, {"SQRT2", 1.4142135623730951},
 	}
-	for c in constants { def_value(vm, m, c.name, from_f64(c.value), {}) }
-	def_fn(vm, m, "abs", 1, math_abs, .Math_Abs)
-	def_fn(vm, m, "ceil", 1, rounding(f_ceil), .Math_Ceil)
-	def_fn(vm, m, "floor", 1, rounding(f_floor), .Math_Floor)
-	def_fn(vm, m, "round", 1, rounding(js_round), .Math_Round)
-	def_fn(vm, m, "trunc", 1, rounding(f_trunc), .Math_Trunc)
-	def_fn(vm, m, "sqrt", 1, unary(f_sqrt), .Math_Sqrt)
-	def_fn(vm, m, "sign", 1, unary(f_sign), .Math_Sign)
-	def_fn(vm, m, "fround", 1, unary(f_fround), .Math_Fround)
-	def_fn(vm, m, "min", 2, math_min, .Math_Min)
-	def_fn(vm, m, "max", 2, math_max, .Math_Max)
-	def_fn(vm, m, "imul", 2, math_imul, .Math_Imul)
-	def_fn(vm, m, "clz32", 1, math_clz32, .Math_Clz32)
-	def_fns(vm, m, {
+	build_open(vm, o, 8 + 12 + 25 + 1)
+	for c in constants { def_value(vm, o, c.name, from_f64(c.value), {}) }
+	def_fn(vm, o, "abs", 1, math_abs, .Math_Abs)
+	def_fn(vm, o, "ceil", 1, rounding(f_ceil), .Math_Ceil)
+	def_fn(vm, o, "floor", 1, rounding(f_floor), .Math_Floor)
+	def_fn(vm, o, "round", 1, rounding(js_round), .Math_Round)
+	def_fn(vm, o, "trunc", 1, rounding(f_trunc), .Math_Trunc)
+	def_fn(vm, o, "sqrt", 1, unary(f_sqrt), .Math_Sqrt)
+	def_fn(vm, o, "sign", 1, unary(f_sign), .Math_Sign)
+	def_fn(vm, o, "fround", 1, unary(f_fround), .Math_Fround)
+	def_fn(vm, o, "min", 2, math_min, .Math_Min)
+	def_fn(vm, o, "max", 2, math_max, .Math_Max)
+	def_fn(vm, o, "imul", 2, math_imul, .Math_Imul)
+	def_fn(vm, o, "clz32", 1, math_clz32, .Math_Clz32)
+	def_fns(vm, o, {
 		{"acos", 1, unary(c_acos)}, {"acosh", 1, unary(c_acosh)}, {"asin", 1, unary(c_asin)},
 		{"asinh", 1, unary(c_asinh)}, {"atan", 1, unary(c_atan)}, {"atanh", 1, unary(c_atanh)}, {"atan2", 2, math_atan2},
 		{"cbrt", 1, unary(f_cbrt)}, {"expm1", 1, unary(c_expm1)},
@@ -263,5 +255,17 @@ init_math :: proc(vm: ^VM) {
 		{"sin", 1, unary(c_sin)}, {"sinh", 1, unary(c_sinh)},
 		{"sumPrecise", 1, math_sum_precise}, {"tan", 1, unary(c_tan)}, {"tanh", 1, unary(c_tanh)},
 	})
-	def_tag(vm, m, "Math")
+	def_tag(vm, o, "Math")
+}
+
+init_math :: proc(vm: ^VM) {
+	now := time.now()
+	seed := u64(now._nsec) ~ u64(uintptr(vm))
+	for &word in vm.builtins.random {
+		seed += 0x9e3779b97f4a7c15
+		z := (seed ~ seed >> 30) * 0xbf58476d1ce4e5b9
+		z = (z ~ z >> 27) * 0x94d049bb133111eb
+		word = z ~ z >> 31
+	}
+	global_lazy(vm, "Math", build_math)
 }

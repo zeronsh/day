@@ -475,28 +475,46 @@ string_iterator_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (
 	return from_cell(str_code_point(vm, cp)), false, true
 }
 
-init_string :: proc(vm: ^VM) {
-	proto := new_string_object(vm, str_empty(vm), vm.protos[.Object])
-	ctor := def_ctor(vm, .String, "String", 1, string_call, string_construct, proto)
-	def_fns(vm, ctor, {
-		{"fromCharCode", 1, string_from_char_code}, {"fromCodePoint", 1, string_from_code_point}, {"raw", 1, string_raw},
-	})
-	def_fns(vm, proto, {
-		{"at", 1, string_at}, {"charAt", 1, string_char_at}, {"charCodeAt", 1, string_char_code_at}, {"codePointAt", 1, string_code_point_at},
-		{"concat", 1, string_concat}, {"endsWith", 1, string_ends_with}, {"includes", 1, string_includes}, {"indexOf", 1, string_index_of},
-		{"isWellFormed", 0, string_is_well_formed}, {"lastIndexOf", 1, string_last_index_of}, {"localeCompare", 1, string_locale_compare},
-		{"match", 1, string_match}, {"matchAll", 1, string_match_all}, {"normalize", 0, string_normalize}, {"padEnd", 1, string_pad_end},
-		{"padStart", 1, string_pad_start}, {"repeat", 1, string_repeat}, {"replace", 2, string_replace}, {"replaceAll", 2, string_replace_all},
-		{"search", 1, string_search}, {"slice", 2, string_slice}, {"split", 2, string_split}, {"startsWith", 1, string_starts_with},
-		{"substr", 2, string_substr}, {"substring", 2, string_substring}, {"toLocaleLowerCase", 0, string_to_lower},
-		{"toLocaleUpperCase", 0, string_to_upper}, {"toLowerCase", 0, string_to_lower}, {"toString", 0, string_value_of},
-		{"toUpperCase", 0, string_to_upper}, {"toWellFormed", 0, string_to_well_formed}, {"trim", 0, string_trim},
-		{"valueOf", 0, string_value_of}, {"@@iterator", 0, string_iterator},
-	})
-	def_value(vm, proto, "trimLeft", from_cell(def_fn(vm, proto, "trimStart", 0, string_trim_start)))
-	def_value(vm, proto, "trimRight", from_cell(def_fn(vm, proto, "trimEnd", 0, string_trim_end)))
+@(private = "file", rodata)
+STRING_STATICS := [?]Fn_Spec{{"fromCharCode", 1, string_from_char_code}, {"fromCodePoint", 1, string_from_code_point}, {"raw", 1, string_raw}}
+
+@(private = "file", rodata)
+STRING_METHODS := [?]Fn_Spec{
+	{"at", 1, string_at}, {"charAt", 1, string_char_at}, {"charCodeAt", 1, string_char_code_at}, {"codePointAt", 1, string_code_point_at},
+	{"concat", 1, string_concat}, {"endsWith", 1, string_ends_with}, {"includes", 1, string_includes}, {"indexOf", 1, string_index_of},
+	{"isWellFormed", 0, string_is_well_formed}, {"lastIndexOf", 1, string_last_index_of}, {"localeCompare", 1, string_locale_compare},
+	{"match", 1, string_match}, {"matchAll", 1, string_match_all}, {"normalize", 0, string_normalize}, {"padEnd", 1, string_pad_end},
+	{"padStart", 1, string_pad_start}, {"repeat", 1, string_repeat}, {"replace", 2, string_replace}, {"replaceAll", 2, string_replace_all},
+	{"search", 1, string_search}, {"slice", 2, string_slice}, {"split", 2, string_split}, {"startsWith", 1, string_starts_with},
+	{"substr", 2, string_substr}, {"substring", 2, string_substring}, {"toLocaleLowerCase", 0, string_to_lower},
+	{"toLocaleUpperCase", 0, string_to_upper}, {"toLowerCase", 0, string_to_lower}, {"toString", 0, string_value_of},
+	{"toUpperCase", 0, string_to_upper}, {"toWellFormed", 0, string_to_well_formed}, {"trim", 0, string_trim},
+	{"valueOf", 0, string_value_of}, {"@@iterator", 0, string_iterator},
+}
+
+@(private = "file")
+build_string_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, len(STRING_STATICS))
+	def_fns(vm, o, STRING_STATICS[:])
+}
+
+@(private = "file")
+build_string_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, len(STRING_METHODS) + 4 + len(HTML))
+	def_fns(vm, o, STRING_METHODS[:])
+	def_value(vm, o, "trimLeft", from_cell(def_fn(vm, o, "trimStart", 0, string_trim_start)))
+	def_value(vm, o, "trimRight", from_cell(def_fn(vm, o, "trimEnd", 0, string_trim_end)))
 	for h, i in HTML {
-		def_fn(vm, proto, h.name, html_has_value(h) ? 1 : 0, string_html).data[0] = from_int(i32(i))
+		def_fn(vm, o, h.name, html_has_value(h) ? 1 : 0, string_html).data[0] = from_int(i32(i))
 	}
-	def_iterator_proto(vm, .String_Iterator, "String Iterator", {.String}, string_iterator_step)
+}
+
+@(private = "file")
+build_string_iterator :: proc "contextless" (vm: ^VM, o: ^Object) { iterator_open(vm, o, "String Iterator", {.String}, string_iterator_step) }
+
+init_string :: proc(vm: ^VM) {
+	wrapper_lazy(vm, .String, .String_Object, from_cell(str_empty(vm)), build_string_proto)
+	vm.protos[.String].flags += {.Exotic, .Slow_Elements}
+	ctor_global(vm, .String, "String", 1, string_call, string_construct, build_string_ctor)
+	object_lazy(vm, vm.protos[.Iterator], build_string_iterator, .String_Iterator)
 }

@@ -31,7 +31,7 @@ date_store :: #force_inline proc "contextless" (d: ^Wrapper, t: f64) -> Value {
 }
 
 @(private="file")
-getter :: proc($F: Date_Field, $UTC: bool) -> Native_Fn {
+getter :: proc "contextless" ($F: Date_Field, $UTC: bool) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		d := this_date(vm, this) or_return
 		if d.value == NAN_VALUE { return NAN_VALUE, true }
@@ -40,7 +40,7 @@ getter :: proc($F: Date_Field, $UTC: bool) -> Native_Fn {
 }
 
 @(private="file")
-setter :: proc($F: Date_Field, $COUNT: int, $UTC: bool) -> Native_Fn {
+setter :: proc "contextless" ($F: Date_Field, $COUNT: int, $UTC: bool) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		return date_set(vm, this, args, argc, F, COUNT, UTC)
 	}
@@ -161,7 +161,7 @@ date_utc_fn :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 @(private="file") Date_Style :: enum u8 { Local, Locale, UTC, ISO }
 
 @(private="file")
-formatter :: proc($S: Date_Style, $P: Date_Parts) -> Native_Fn {
+formatter :: proc "contextless" ($S: Date_Style, $P: Date_Parts) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return date_format(vm, this, S, P) }
 }
 
@@ -205,12 +205,15 @@ date_to_primitive :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	return throw_type(vm, "Invalid hint: %s", hint)
 }
 
-init_date :: proc(vm: ^VM) {
-	zone_init(vm)
-	ctor := def_ctor(vm, .Date, "Date", 7, date_call, date_construct, nil)
-	proto := vm.protos[.Date]
-	def_fns(vm, ctor, {{"now", 0, date_now_fn}, {"parse", 1, date_parse_fn}, {"UTC", 7, date_utc_fn}})
-	def_fns(vm, proto, {
+@(private="file")
+build_date_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 3)
+	def_fns(vm, o, {{"now", 0, date_now_fn}, {"parse", 1, date_parse_fn}, {"UTC", 7, date_utc_fn}})
+}
+
+@(private="file")
+build_date_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	methods := [?]Fn_Spec{
 		{"toString", 0, formatter(.Local, .Both)}, {"toDateString", 0, formatter(.Local, .Date)}, {"toTimeString", 0, formatter(.Local, .Time)},
 		{"toISOString", 0, formatter(.ISO, .Both)}, {"toLocaleString", 0, formatter(.Locale, .Both)},
 		{"toLocaleDateString", 0, formatter(.Locale, .Date)}, {"toLocaleTimeString", 0, formatter(.Locale, .Time)},
@@ -232,12 +235,18 @@ init_date :: proc(vm: ^VM) {
 		{"setSeconds", 2, setter(.Seconds, 2, false)}, {"setUTCSeconds", 2, setter(.Seconds, 2, true)},
 		{"setMilliseconds", 1, setter(.Ms, 1, false)}, {"setUTCMilliseconds", 1, setter(.Ms, 1, true)},
 		{"toJSON", 1, date_to_json}, {"getYear", 0, date_get_year}, {"setYear", 1, date_set_year},
-	})
-	to_utc := def_fn(vm, proto, "toUTCString", 0, formatter(.UTC, .Both))
-	def_value(vm, proto, "toGMTString", from_cell(to_utc))
+	}
+	proto_open(vm, o, len(methods) + 3)
+	def_fns(vm, o, methods[:])
+	to_utc := def_fn(vm, o, "toUTCString", 0, formatter(.UTC, .Both))
+	def_value(vm, o, "toGMTString", from_cell(to_utc))
 	key, display := builtin_key(vm, "@@toPrimitive")
-	put(vm, proto, key, from_cell(native_alloc(vm, display, 1, date_to_primitive)), {.Configurable})
-	sample := (^Wrapper)(new_object_kind(vm, .Date, size_of(Wrapper), proto))
-	date_store(sample, 0)
-	vm.builtins.date = {slot_guard(vm, proto, key), slot_guard(vm, proto, vm.names.valueOf), sample.shape}
+	put(vm, o, key, from_cell(native_alloc(vm, display, 1, date_to_primitive)), {.Configurable})
+	vm.builtins.date = {slot_guard(vm, o, key), slot_guard(vm, o, vm.names.valueOf), u32(shape_id(vm, shape_root(vm, o, .Date, 0)))}
+}
+
+init_date :: proc(vm: ^VM) {
+	zone_init(vm)
+	object_lazy(vm, vm.protos[.Object], build_date_proto, .Date)
+	ctor_global(vm, .Date, "Date", 7, date_call, date_construct, build_date_ctor)
 }

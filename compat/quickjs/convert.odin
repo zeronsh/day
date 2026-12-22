@@ -77,7 +77,7 @@ to_string :: proc "c" (ctx: ^Context, v: JSValue) -> JSValue {
 @(export, link_name = "JS_ToObjectString")
 to_object_string :: proc "c" (ctx: ^Context, v: JSValue) -> JSValue {
 	enter(ctx.rt); defer leave(ctx.rt)
-	return own_result(ctx, day.call(ctx.vm, day.from_cell(ctx.vm.builtins.object_to_string), from_js(ctx.vm, v)))
+	return own_result(ctx, day.call(ctx.vm, day.from_cell(day.object_to_string(ctx.vm)), from_js(ctx.vm, v)))
 }
 
 @(export, link_name = "JS_ToObject")

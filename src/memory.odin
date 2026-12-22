@@ -76,7 +76,9 @@ attempt :: #force_no_inline proc(vm: ^VM, body: proc(data: rawptr), data: rawptr
 }
 
 memory_ready :: proc(vm: ^VM) {
-	vm.memory.error = from_cell(new_error(vm, vm.protos[.Range_Error], from_cell(str_from_utf8(vm, "Out of memory"))))
+	error := new_error_object(vm, vm.protos[.Range_Error])
+	vm.memory.error = from_cell(error)
+	put(vm, error, vm.names.message, from_cell(str_from_utf8(vm, "Out of memory")), ATTR_HIDDEN)
 	vm.memory.ready = true
 }
 

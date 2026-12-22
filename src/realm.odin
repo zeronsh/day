@@ -14,6 +14,8 @@ Builtin_State :: struct {
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
 	throw_type_error: ^Object,
+	parse_float:      Value,
+	parse_int:        Value,
 	typed:            Typed_State,
 	waits:            Wait_State,
 	eval:             ^Object,
@@ -39,16 +41,12 @@ realm_init :: proc(vm: ^VM) {
 	vm.shapes.booting = true
 	defer vm.shapes.booting = false
 	vm.builtins.start = time.tick_now()
-	object_proto := new_object(vm, nil, 0)
-	vm.protos[.Object] = object_proto
-	function_proto := cast(^Native_Function)new_object_kind(vm, .Native_Function, size_of(Native_Function), object_proto)
-	function_proto.call = return_undefined
-	function_proto.name = empty_string(vm)
-	function_proto.data = {UNDEFINED, UNDEFINED}
-	function_proto.flags += {.Callable, .Exotic}
-	fn_materialize(vm, function_proto)
+	object_proto := object_lazy(vm, nil, build_object_proto, .Object)
+	function_proto := native_lazy(vm, empty_string(vm), 0, return_undefined, nil, object_proto, build_function_proto)
 	vm.protos[.Function] = function_proto
-	vm.protos[.Array] = new_object_kind(vm, .Array, size_of(Object), object_proto)
+	array_proto := object_bare(vm, .Array, size_of(Object))
+	object_unbuilt(vm, array_proto, object_proto, build_array_proto)
+	vm.protos[.Array] = array_proto
 	vm.global = new_object_kind(vm, .Global, size_of(Object), object_proto)
 	vm.global.flags += {.Exotic}
 	boot_reserve(vm, vm.global, 80)
@@ -85,7 +83,6 @@ realm_init :: proc(vm: ^VM) {
 	init_global(vm)
 	init_regexp(vm)
 	init_console(vm)
-	iter_guard_init(vm)
 	intrinsics_init(vm)
 }
 
@@ -207,24 +204,74 @@ call_without_new :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	return throw_type(vm, "Constructor %s requires 'new'", (^Native_Function)(vm.callee).name)
 }
 
-def_ctor_local :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn, proto: ^Object) -> ^Native_Function {
-	proto := proto
-	if proto == nil { proto = new_object(vm, vm.protos[.Object]) }
-	f := native_alloc(vm, (^String)(uintptr(atom(vm, name))), length, call_fn != nil ? call_fn : call_without_new)
+object_bare :: proc "contextless" (vm: ^VM, kind: Kind, size: int) -> ^Object {
+	o := (^Object)(alloc(vm, size, kind))
+	o.bf = empty_elements()
+	return o
+}
+
+object_lazy :: proc "contextless" (vm: ^VM, parent: ^Object, build: Builder, as: Maybe(Proto) = nil) -> ^Object {
+	o := object_bare(vm, .Object, size_of(Object))
+	object_unbuilt(vm, o, parent, build)
+	if p, named := as.?; named { vm.protos[p] = o }
+	return o
+}
+
+wrapper_lazy :: proc "contextless" (vm: ^VM, p: Proto, kind: Kind, v: Value, build: Builder) {
+	o := object_bare(vm, kind, size_of(Wrapper))
+	(^Wrapper)(o).value = v
+	object_unbuilt(vm, o, vm.protos[.Object], build)
+	vm.protos[p] = o
+}
+
+global_lazy :: proc "contextless" (vm: ^VM, name: string, build: Builder) {
+	put(vm, vm.global, atom(vm, name), from_cell(object_lazy(vm, vm.protos[.Object], build)), ATTR_HIDDEN)
+}
+
+native_lazy :: proc "contextless" (vm: ^VM, name: ^String, length: int, call_fn, construct_fn: Native_Fn, parent: ^Object, build: Builder) -> ^Native_Function {
+	f := (^Native_Function)(object_bare(vm, .Native_Function, size_of(Native_Function)))
+	f.call = call_fn != nil ? call_fn : call_without_new
 	f.construct = construct_fn
-	if construct_fn != nil { f.flags += {.Constructor} }
-	fn_materialize(vm, f)
-	put(vm, f, vm.names.prototype, from_cell(proto), {})
-	put(vm, proto, vm.names.constructor, from_cell(f), ATTR_HIDDEN)
-	vm.protos[p] = proto
+	f.name = name
+	f.length = u16(length)
+	f.data = {UNDEFINED, UNDEFINED}
+	object_unbuilt(vm, f, parent, build)
+	f.flags += construct_fn != nil ? {.Callable, .Constructor} : {.Callable}
+	return f
+}
+
+ctor_lazy :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn, build: Builder = build_ctor, parent: ^Object = nil) -> ^Native_Function {
+	f := native_lazy(vm, (^String)(uintptr(atom(vm, name))), length, call_fn, construct_fn, parent == nil ? vm.protos[.Function] : parent, build)
 	vm.ctors[p] = f
 	return f
 }
 
-def_ctor :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn, proto: ^Object) -> ^Native_Function {
-	f := def_ctor_local(vm, p, name, length, call_fn, construct_fn, proto)
+ctor_global :: proc "contextless" (vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn, build: Builder = build_ctor, parent: ^Object = nil) -> ^Native_Function {
+	f := ctor_lazy(vm, p, name, length, call_fn, construct_fn, build, parent)
 	put(vm, vm.global, atom(vm, name), from_cell(f), ATTR_HIDDEN)
 	return f
+}
+
+proto_of_ctor :: proc "contextless" (vm: ^VM, f: ^Object) -> ^Object {
+	for c, p in vm.ctors { if c == f { return vm.protos[p] } }
+	return nil
+}
+
+ctor_open :: proc "contextless" (vm: ^VM, o: ^Object, n: int) {
+	f, proto := (^Native_Function)(o), proto_of_ctor(vm, o)
+	build_open(vm, o, n + (proto != nil ? 3 : 2))
+	put(vm, o, vm.names.length, from_int(i32(f.length)), {.Configurable})
+	put(vm, o, vm.names.name, from_cell(f.name), {.Configurable})
+	if proto != nil { put(vm, o, vm.names.prototype, from_cell(proto), {}) }
+}
+
+build_ctor :: proc "contextless" (vm: ^VM, o: ^Object) { ctor_open(vm, o, 0) }
+
+proto_open :: proc "contextless" (vm: ^VM, o: ^Object, n: int) -> (p: Proto) {
+	for proto, i in vm.protos { if proto == o { p = i } }
+	build_open(vm, o, n + 1)
+	put(vm, o, vm.names.constructor, from_cell(vm.ctors[p]), ATTR_HIDDEN)
+	return p
 }
 
 proto_from_ctor :: proc "contextless" (vm: ^VM, new_target: Value, fallback: Proto) -> (proto: ^Object, ok: bool) {

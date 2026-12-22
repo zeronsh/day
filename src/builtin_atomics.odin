@@ -115,7 +115,7 @@ atomic_run :: proc "contextless" (op: Atomic_Op, p: rawptr, shift: u8, v, expect
 }
 
 @(private="file")
-read_modify_write :: proc($OP: Atomic_Op) -> Native_Fn {
+read_modify_write :: proc "contextless" ($OP: Atomic_Op) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		ta, len := atomic_receiver(vm, args, argc, false, true) or_return
 		i := atomic_index(vm, arg(args, argc, 1), len) or_return
@@ -357,8 +357,9 @@ atomics_abandon :: proc "contextless" (vm: ^VM) {
 	unlock(&waiters.mutex)
 }
 
-init_atomics :: proc(vm: ^VM) {
-	o := new_object(vm, vm.protos[.Object])
+@(private = "file")
+build_atomics :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 15)
 	def_fn(vm, o, "add", 3, read_modify_write(.Add))
 	def_fn(vm, o, "and", 3, read_modify_write(.And))
 	def_fn(vm, o, "compareExchange", 4, read_modify_write(.Compare_Exchange))
@@ -374,5 +375,6 @@ init_atomics :: proc(vm: ^VM) {
 	def_fn(vm, o, "waitAsync", 4, atomics_wait_async)
 	def_fn(vm, o, "xor", 3, read_modify_write(.Xor))
 	def_tag(vm, o, "Atomics")
-	put(vm, vm.global, atom(vm, "Atomics"), from_cell(o), ATTR_HIDDEN)
 }
+
+init_atomics :: proc(vm: ^VM) { global_lazy(vm, "Atomics", build_atomics) }

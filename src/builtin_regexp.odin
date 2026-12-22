@@ -213,6 +213,7 @@ template_header :: #force_inline proc "contextless" (o: ^Object) -> u64 {
 @(private = "file")
 regexp_create :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, proto: ^Object) -> ^RegExp_Object {
 	pristine := proto == vm.protos[.RegExp]
+	if pristine { object_ready(vm, proto) }
 	return regexp_alloc(vm, p, pristine ? template_header(vm.builtins.regexp.template) : regexp_shape(vm, proto).header)
 }
 
@@ -1542,49 +1543,62 @@ def_indexed_getter :: proc "contextless" (vm: ^VM, o: ^Object, name: string, fn:
 	define_own(vm, o, key, d, false)
 }
 
-init_regexp :: proc(vm: ^VM) {
+@(private = "file")
+build_regexp_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
 	st := &vm.builtins.regexp
-	st.legacy_input = EMPTY
-	proto := new_object(vm, vm.protos[.Object], 0)
-	ctor := def_ctor(vm, .RegExp, "RegExp", 2, regexp_as_function, regexp_construct, proto)
-	st.exec = from_cell(def_fn(vm, proto, "exec", 1, regexp_exec))
-	def_getter(vm, proto, "flags", regexp_flags)
+	proto_open(vm, o, 1 + 1 + len(Re_Flag) + 8 + 1)
+	st.exec = from_cell(def_fn(vm, o, "exec", 1, regexp_exec))
+	def_getter(vm, o, "flags", regexp_flags)
 	flag_names := [Re_Flag]string {
 		.Has_Indices = "hasIndices", .Global = "global", .Ignore_Case = "ignoreCase", .Multiline = "multiline",
 		.Dot_All = "dotAll", .Unicode = "unicode", .Unicode_Sets = "unicodeSets", .Sticky = "sticky",
 	}
-	for name, flag in flag_names { def_indexed_getter(vm, proto, name, regexp_has_flag, int(flag)) }
-	def_fns(vm, proto, {
+	for name, flag in flag_names { def_indexed_getter(vm, o, name, regexp_has_flag, int(flag)) }
+	def_fns(vm, o, {
 		{"@@match", 1, regexp_symbol_match}, {"@@matchAll", 1, regexp_symbol_match_all}, {"@@replace", 2, regexp_symbol_replace},
 		{"@@search", 1, regexp_symbol_search}, {"@@split", 2, regexp_symbol_split},
 		{"test", 1, regexp_test}, {"toString", 0, regexp_to_string}, {"compile", 2, regexp_compile},
 	})
-	def_getter(vm, proto, "source", regexp_source)
-	def_species(vm, ctor)
-	def_fn(vm, ctor, "escape", 1, regexp_escape)
-	def_indexed_getter(vm, ctor, "input", regexp_legacy_get, int(Legacy.Input), regexp_legacy_set_input)
-	def_indexed_getter(vm, ctor, "$_", regexp_legacy_get, int(Legacy.Input), regexp_legacy_set_input)
-	for l in ([?]struct { name, alias: string, which: Legacy } {
-		{"lastMatch", "$&", .Match}, {"lastParen", "$+", .Paren}, {"leftContext", "$`", .Left}, {"rightContext", "$'", .Right},
-	}) {
-		def_indexed_getter(vm, ctor, l.name, regexp_legacy_get, int(l.which))
-		def_indexed_getter(vm, ctor, l.alias, regexp_legacy_get, int(l.which))
-	}
-	for i in 1 ..= 9 {
-		name := [2]u8{'$', '0' + u8(i)}
-		def_indexed_getter(vm, ctor, string(name[:]), regexp_legacy_get, i)
-	}
-	def_iterator_proto(vm, .RegExp_String_Iterator, "RegExp String Iterator", {.RegExp_String}, string_iterator_step)
+	def_getter(vm, o, "source", regexp_source)
 
-	shape := regexp_shape(vm, proto)
+	shape := regexp_shape(vm, o)
 	st.shape = u32(shape_id(vm, shape))
 	st.template = regexp_alloc(vm, program_new(vm, str_empty(vm), {}, true), shape.header)
-	st.species_guard = slot_guard(vm, ctor, vm.names.Symbol_species)
 	repin_proto(vm)
 	matched := new_array(vm, 0)
 	for key in ([?]Key{vm.names.index, vm.names.input, vm.names.groups}) { put(vm, matched, key, UNDEFINED) }
 	st.match_shapes[0] = obj_shape(vm, matched)
 	put(vm, matched, vm.names.indices, UNDEFINED)
 	st.match_shapes[1] = obj_shape(vm, matched)
-	for i in 0 ..< RE_PROTO_SLOTS { st.pristine[i] = ([^]Value)(uintptr(proto.bf) - (RE_PROTO_SLOTS + 1) * size_of(Value))[i] }
+	for i in 0 ..< RE_PROTO_SLOTS { st.pristine[i] = ([^]Value)(uintptr(o.bf) - (RE_PROTO_SLOTS + 1) * size_of(Value))[i] }
+}
+
+@(private = "file")
+build_regexp_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 1 + 1 + 2 + 8 + 9)
+	def_species(vm, o)
+	def_fn(vm, o, "escape", 1, regexp_escape)
+	def_indexed_getter(vm, o, "input", regexp_legacy_get, int(Legacy.Input), regexp_legacy_set_input)
+	def_indexed_getter(vm, o, "$_", regexp_legacy_get, int(Legacy.Input), regexp_legacy_set_input)
+	for l in ([?]struct { name, alias: string, which: Legacy } {
+		{"lastMatch", "$&", .Match}, {"lastParen", "$+", .Paren}, {"leftContext", "$`", .Left}, {"rightContext", "$'", .Right},
+	}) {
+		def_indexed_getter(vm, o, l.name, regexp_legacy_get, int(l.which))
+		def_indexed_getter(vm, o, l.alias, regexp_legacy_get, int(l.which))
+	}
+	for i in 1 ..= 9 {
+		name := [2]u8{'$', '0' + u8(i)}
+		def_indexed_getter(vm, o, string(name[:]), regexp_legacy_get, i)
+	}
+	vm.builtins.regexp.species_guard = slot_guard(vm, o, vm.names.Symbol_species)
+}
+
+@(private = "file")
+build_regexp_iterator :: proc "contextless" (vm: ^VM, o: ^Object) { iterator_open(vm, o, "RegExp String Iterator", {.RegExp_String}, string_iterator_step) }
+
+init_regexp :: proc(vm: ^VM) {
+	vm.builtins.regexp.legacy_input = EMPTY
+	object_lazy(vm, vm.protos[.Object], build_regexp_proto, .RegExp)
+	vm.builtins.regexp.species_guard.object = ctor_global(vm, .RegExp, "RegExp", 2, regexp_as_function, regexp_construct, build_regexp_ctor)
+	object_lazy(vm, vm.protos[.Iterator], build_regexp_iterator, .RegExp_String_Iterator)
 }

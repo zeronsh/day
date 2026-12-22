@@ -155,7 +155,7 @@ gen_iter_step :: proc "contextless" (vm: ^VM, g: ^Generator) -> (v: Value, done:
 }
 
 @(private="file")
-generator_method :: proc($K: Gen_Resume) -> Native_Fn {
+generator_method :: proc "contextless" ($K: Gen_Resume) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		if !is_kind(this, .Generator) { return throw_type(vm, "Generator method called on incompatible receiver %s", this) }
 		g := (^Generator)(as_object(this))
@@ -699,7 +699,7 @@ async_gen_drain :: proc "contextless" (vm: ^VM, g: ^Generator) {
 }
 
 @(private="file")
-async_generator_method :: proc($K: Gen_Resume) -> Native_Fn {
+async_generator_method :: proc "contextless" ($K: Gen_Resume) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		if !is_kind(this, .Async_Generator) {
 			p := promise_new(vm)
@@ -725,6 +725,7 @@ async_generator_method :: proc($K: Gen_Resume) -> Native_Fn {
 }
 
 async_from_sync_iterator :: proc "contextless" (vm: ^VM, iter, next: Value) -> (Value, Value, bool) {
+	object_ready(vm, vm.protos[.Async_From_Sync_Iterator])
 	w := new_builtin_iterator(vm, .Async_From_Sync_Iterator, .Async_From_Sync, iter)
 	w.b = next
 	return from_cell(w), vm.builtins.async_from_sync_next, true
@@ -814,26 +815,41 @@ register_async_ops :: proc(d: Dispatch) {
 	d[Op.GenReturn] = op_gen_return
 }
 
+build_generator_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 5)
+	put(vm, o, vm.names.constructor, from_cell(vm.protos[.Generator_Function]), {.Configurable})
+	vm.builtins.generator_next = from_cell(def_fn(vm, o, "next", 1, generator_method(.Next), .Generator_Next))
+	def_fn(vm, o, "return", 1, generator_method(.Return))
+	def_fn(vm, o, "throw", 1, generator_method(.Throw))
+	def_tag(vm, o, "Generator")
+}
+
+build_async_generator_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 5)
+	put(vm, o, vm.names.constructor, from_cell(vm.protos[.Async_Generator_Function]), {.Configurable})
+	def_fn(vm, o, "next", 1, async_generator_method(.Next))
+	def_fn(vm, o, "return", 1, async_generator_method(.Return))
+	def_fn(vm, o, "throw", 1, async_generator_method(.Throw))
+	def_tag(vm, o, "AsyncGenerator")
+}
+
+build_async_iterator_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 2)
+	def_fn(vm, o, "@@asyncIterator", 0, return_this)
+	def_fn(vm, o, "@@asyncDispose", 0, async_iterator_dispose)
+}
+
+@(private="file")
+build_async_from_sync :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 3)
+	vm.builtins.async_from_sync_next = from_cell(def_fn(vm, o, "next", 1, from_sync_next))
+	def_fn(vm, o, "return", 1, from_sync_return)
+	def_fn(vm, o, "throw", 1, from_sync_throw)
+}
+
 init_generator :: proc(vm: ^VM) {
 	gc_hooks(vm, .Generator, {trace = gen_trace})
 	gc_hooks(vm, .Async_Generator, {trace = gen_trace})
-	proto := vm.protos[.Generator]
-	vm.builtins.generator_next = from_cell(def_fn(vm, proto, "next", 1, generator_method(.Next), .Generator_Next))
-	def_fn(vm, proto, "return", 1, generator_method(.Return))
-	def_fn(vm, proto, "throw", 1, generator_method(.Throw))
-	def_tag(vm, proto, "Generator")
-
-	proto = vm.protos[.Async_Generator]
-	def_fn(vm, proto, "next", 1, async_generator_method(.Next))
-	def_fn(vm, proto, "return", 1, async_generator_method(.Return))
-	def_fn(vm, proto, "throw", 1, async_generator_method(.Throw))
-	def_tag(vm, proto, "AsyncGenerator")
-
-	def_fn(vm, vm.protos[.Async_Iterator], "@@asyncIterator", 0, return_this)
-
-	proto = new_object(vm, vm.protos[.Async_Iterator])
-	vm.protos[.Async_From_Sync_Iterator] = proto
-	vm.builtins.async_from_sync_next = from_cell(def_fn(vm, proto, "next", 1, from_sync_next))
-	def_fn(vm, proto, "return", 1, from_sync_return)
-	def_fn(vm, proto, "throw", 1, from_sync_throw)
+	vm.builtins.generator_next = EXC
+	object_lazy(vm, vm.protos[.Async_Iterator], build_async_from_sync, .Async_From_Sync_Iterator)
 }

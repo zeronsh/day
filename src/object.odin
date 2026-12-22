@@ -319,7 +319,7 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		if !(vm.shapes.booting && s.count >= BOOT_SHARED_MAX) { next = shape_extend(vm, s, key, attrs) }
 	} else if .Cached not_in s.sflags && s.table.n < s.table.cap && s.table.shape == 0 {
 		slot := s.slots
-		if want := ool_cap_for(s, slot + 1); want != ool_cap_for(s, slot) && !slots_grow(vm, o, want) { return }
+		if want := ool_cap_for(s, slot + 1); want != ool_cap_for(s, slot) && !(o == vm.shapes.building && want <= vm.shapes.room) && !slots_grow(vm, o, want) { return }
 		dictionary_add(vm, s, key, attrs)
 		object_changed(vm, o)
 		slot_ptr(o, int(slot))^ = v
@@ -370,7 +370,7 @@ slots_compact :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) -> ^Shape {
 }
 
 slot_find :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (p: ^Value, attrs: Prop_Attrs, found: bool) {
-	e := shape_lookup(obj_shape(vm, o), key) or_return
+	e := shape_lookup(vm, obj_shape(vm, o), key) or_return
 	return slot_ptr(o, int(e.slot)), e.attrs, true
 }
 
@@ -412,6 +412,7 @@ as_accessor :: #force_inline proc "contextless" (v: Value) -> ^Accessor { return
 
 @(private = "file")
 materialize :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
+	object_ready(vm, o)
 	if .Exotic in o.flags && o.kind >= .Function && o.kind <= .Bound_Function { fn_materialize(vm, o) }
 }
 
@@ -1207,7 +1208,10 @@ get_prototype_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (^Object, bool) 
 	return obj_proto(vm, o), true
 }
 
-set_proto_raw :: proc "contextless" (vm: ^VM, o: ^Object, p: ^Object) { set_shape(vm, o, shape_with_proto(vm, obj_shape(vm, o), p)) }
+set_proto_raw :: proc "contextless" (vm: ^VM, o: ^Object, p: ^Object) {
+	object_ready(vm, o)
+	set_shape(vm, o, shape_with_proto(vm, obj_shape(vm, o), p))
+}
 
 set_prototype_of :: proc "contextless" (vm: ^VM, o: ^Object, p: ^Object) -> (changed: bool, ok: bool) {
 	if o.kind == .Proxy { return proxy_set_prototype_of(vm, (^Proxy)(o), p) }
@@ -1347,4 +1351,7 @@ set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool {
 	return set(vm, from_cell(o), vm.names.length, from_i64(n))
 }
 
-private_add :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, name: Key, v: Value, attrs: Prop_Attrs) { slot_add(vm, o, name, v, attrs) }
+private_add :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, name: Key, v: Value, attrs: Prop_Attrs) {
+	object_ready(vm, o)
+	slot_add(vm, o, name, v, attrs)
+}

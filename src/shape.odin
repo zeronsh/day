@@ -2,7 +2,7 @@ package day
 
 import "base:intrinsics"
 
-Shape_Flag :: enum u8 { Dictionary, Cached, Sealed_Elements, Frozen_Elements, Fixed_Length, Many_Children }
+Shape_Flag :: enum u8 { Dictionary, Cached, Sealed_Elements, Frozen_Elements, Fixed_Length, Many_Children, Unbuilt }
 INLINE_CAP_MAX :: 62
 SHAPE_REDEFINE :: u8(0x80)
 SHAPE_MAX_SHARED :: 128
@@ -48,7 +48,11 @@ Shape_State :: struct {
 	blank:      ^Sparse,
 	booting:    bool,
 	indexed_protos: bool,
+	building:   ^Object,
+	room:       int,
 }
+
+Builder :: #type proc "contextless" (vm: ^VM, o: ^Object)
 
 shapes_init :: proc(vm: ^VM) {
 	vm.shapes.roots = make([]Shape_Root, 256)
@@ -109,8 +113,11 @@ table_copy :: proc "contextless" (vm: ^VM, t: ^Prop_Table, count, min_cap: u32) 
 	return r
 }
 
-shape_lookup :: #force_inline proc "contextless" (s: ^Shape, key: Key) -> (e: ^Prop_Entry, found: bool) {
-	if s.count == 0 { return }
+shape_lookup :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape, key: Key) -> (e: ^Prop_Entry, found: bool) {
+	if s.count == 0 {
+		if .Unbuilt not_in s.sflags { return }
+		shape_build(vm, s)
+	}
 	i := table_find(s.table, s.count, key)
 	if i < 0 { return }
 	return &table_entries(s.table)[i], true
@@ -129,6 +136,48 @@ shape_new :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_cap
 	h := Cell{shape = u32(shape_id(vm, s)), kind = kind, flags = flags, aux = inline_cap}
 	s.header = transmute(u64)h
 	return s
+}
+
+object_unbuilt :: proc "contextless" (vm: ^VM, o: ^Object, proto: ^Object, build: Builder) {
+	s := shape_new(vm, proto, o.kind, 0, {})
+	note_proto(vm, proto)
+	s.sflags = {.Dictionary, .Unbuilt}
+	s.key = Key(uintptr(o))
+	s.child = rawptr(build)
+	cell_set_header(o, s.header)
+	barrier_cell(vm, s)
+}
+
+shape_build :: #force_no_inline proc "contextless" (vm: ^VM, s: ^Shape) {
+	st := &vm.shapes
+	o := (^Object)(uintptr(s.key))
+	build := Builder(s.child)
+	was_cached, was_proto := s.sflags & {.Cached}, o.flags & {.Proto_Cached}
+	booting, building, room := st.booting, st.building, st.room
+	s.key, s.child = 0, nil
+	s.sflags -= {.Cached, .Unbuilt}
+	o.flags -= {.Proto_Cached}
+	st.booting, st.building, st.room = true, o, 0
+	vm.heap.disabled += 1
+	build(vm, o)
+	intrinsics_mark(vm, o)
+	vm.heap.disabled -= 1
+	when ODIN_DEBUG { assert_contextless(st.room == 0 || st.room == ool_cap_for(s, s.slots), "a builtin reserved the wrong number of properties") }
+	st.booting, st.building, st.room = booting, building, room
+	s.sflags += was_cached
+	o.flags += was_proto
+}
+
+object_ready :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
+	if s := obj_shape(vm, o); .Unbuilt in s.sflags { shape_build(vm, s) }
+}
+
+build_open :: proc "contextless" (vm: ^VM, o: ^Object, n: int) {
+	s := obj_shape(vm, o)
+	s.table = table_new(vm, u32(n))
+	barrier_cell(vm, s)
+	vm.shapes.room = ool_cap(n)
+	if h := elem_hdr(o); n > 0 { storage_grow(vm, o, vm.shapes.room, h.cap & SPARSE_CAP != 0 ? 1 : int(h.len)) }
 }
 
 @(private = "file")
@@ -208,7 +257,7 @@ shape_is_live :: proc "contextless" (vm: ^VM, id: Shape_Id) -> bool { return gc_
 shape_find :: #force_inline proc "contextless" (vm: ^VM, id: Shape_Id, key: Key) -> (slot: int, attrs: Prop_Attrs, found: bool) {
 	s := shape_ptr(vm, id)
 	s.sflags += {.Cached}
-	e := shape_lookup(s, key) or_return
+	e := shape_lookup(vm, s, key) or_return
 	return int(e.slot), e.attrs, true
 }
 
@@ -364,7 +413,7 @@ shape_mark_edge :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key) -> ^Shape {
 shape_redefine :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key, attrs: Prop_Attrs) -> ^Shape {
 	if .Dictionary in s.sflags {
 		d := dictionary_touch(vm, s)
-		e, _ := shape_lookup(d, key)
+		e, _ := shape_lookup(vm, d, key)
 		e.attrs = attrs
 		return d
 	}
@@ -442,7 +491,7 @@ dictionary_add :: proc "contextless" (vm: ^VM, d: ^Shape, key: Key, attrs: Prop_
 
 dictionary_remove :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key) -> ^Shape {
 	d := dictionary_touch(vm, s)
-	e, _ := shape_lookup(d, key)
+	e, _ := shape_lookup(vm, d, key)
 	e.key = 0
 	e.attrs = {}
 	d.table.shape += 1
@@ -501,7 +550,7 @@ shapes_sweep :: proc "contextless" (vm: ^VM, from, to: int) {
 
 @(private = "file")
 shape_sweep_children :: proc "contextless" (vm: ^VM, s: ^Shape) {
-	if s.child == nil { return }
+	if s.child == nil || .Unbuilt in s.sflags { return }
 	if .Many_Children not_in s.sflags {
 		if !gc_is_live(vm, s.child) { s.child = nil }
 		return

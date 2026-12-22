@@ -106,7 +106,7 @@ array_buffer_is_view :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 Buffer_Query :: enum u8 { Byte_Length, Max_Byte_Length, Resizable, Detached, Immutable }
 
 @(private="file")
-buffer_getter :: proc($K: Kind, $Q: Buffer_Query, $NAME: string) -> Native_Fn {
+buffer_getter :: proc "contextless" ($K: Kind, $Q: Buffer_Query, $NAME: string) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 		b := this_buffer(vm, this, K, NAME) or_return
 		when Q == .Byte_Length { return from_i64(i64(b.len)), true }
@@ -231,35 +231,54 @@ array_buffer_transfer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 array_buffer_transfer_fixed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return transfer(vm, this, args, argc, .Fixed, "transferToFixedLength") }
 array_buffer_transfer_immutable :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return transfer(vm, this, args, argc, .Immutable, "transferToImmutable") }
 
+@(private = "file")
+build_array_buffer_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 2)
+	def_fn(vm, o, "isView", 1, array_buffer_is_view)
+	def_species(vm, o)
+}
+
+@(private = "file")
+build_array_buffer_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 12)
+	def_getter(vm, o, "byteLength", buffer_getter(.Array_Buffer, .Byte_Length, "byteLength"))
+	def_getter(vm, o, "maxByteLength", buffer_getter(.Array_Buffer, .Max_Byte_Length, "maxByteLength"))
+	def_getter(vm, o, "resizable", buffer_getter(.Array_Buffer, .Resizable, "resizable"))
+	def_getter(vm, o, "detached", buffer_getter(.Array_Buffer, .Detached, "detached"))
+	def_getter(vm, o, "immutable", buffer_getter(.Array_Buffer, .Immutable, "immutable"))
+	def_fn(vm, o, "slice", 2, array_buffer_slice)
+	def_fn(vm, o, "resize", 1, array_buffer_resize)
+	def_fn(vm, o, "transfer", 0, array_buffer_transfer)
+	def_fn(vm, o, "transferToFixedLength", 0, array_buffer_transfer_fixed)
+	def_fn(vm, o, "transferToImmutable", 0, array_buffer_transfer_immutable)
+	def_fn(vm, o, "sliceToImmutable", 2, array_buffer_slice_to_immutable)
+	def_tag(vm, o, "ArrayBuffer")
+}
+
+@(private = "file")
+build_shared_buffer_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 1)
+	def_species(vm, o)
+}
+
+@(private = "file")
+build_shared_buffer_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 6)
+	def_getter(vm, o, "byteLength", buffer_getter(.Shared_Array_Buffer, .Byte_Length, "byteLength"))
+	def_getter(vm, o, "maxByteLength", buffer_getter(.Shared_Array_Buffer, .Max_Byte_Length, "maxByteLength"))
+	def_getter(vm, o, "growable", buffer_getter(.Shared_Array_Buffer, .Resizable, "growable"))
+	def_fn(vm, o, "slice", 2, shared_buffer_slice)
+	def_fn(vm, o, "grow", 1, shared_buffer_grow)
+	def_tag(vm, o, "SharedArrayBuffer")
+}
+
 init_array_buffer :: proc(vm: ^VM) {
 	gc_hooks(vm, .Array_Buffer, {trace = buffer_trace})
 	gc_hooks(vm, .Shared_Array_Buffer, {trace = buffer_trace})
 	gc_hooks(vm, .Typed_Array, {trace = view_trace})
 	gc_hooks(vm, .Data_View, {trace = view_trace})
-	ctor := def_ctor(vm, .Array_Buffer, "ArrayBuffer", 1, nil, array_buffer_construct, nil)
-	proto := vm.protos[.Array_Buffer]
-	def_fn(vm, ctor, "isView", 1, array_buffer_is_view)
-	def_species(vm, ctor)
-	def_getter(vm, proto, "byteLength", buffer_getter(.Array_Buffer, .Byte_Length, "byteLength"))
-	def_getter(vm, proto, "maxByteLength", buffer_getter(.Array_Buffer, .Max_Byte_Length, "maxByteLength"))
-	def_getter(vm, proto, "resizable", buffer_getter(.Array_Buffer, .Resizable, "resizable"))
-	def_getter(vm, proto, "detached", buffer_getter(.Array_Buffer, .Detached, "detached"))
-	def_getter(vm, proto, "immutable", buffer_getter(.Array_Buffer, .Immutable, "immutable"))
-	def_fn(vm, proto, "slice", 2, array_buffer_slice)
-	def_fn(vm, proto, "resize", 1, array_buffer_resize)
-	def_fn(vm, proto, "transfer", 0, array_buffer_transfer)
-	def_fn(vm, proto, "transferToFixedLength", 0, array_buffer_transfer_fixed)
-	def_fn(vm, proto, "transferToImmutable", 0, array_buffer_transfer_immutable)
-	def_fn(vm, proto, "sliceToImmutable", 2, array_buffer_slice_to_immutable)
-	def_tag(vm, proto, "ArrayBuffer")
-
-	shared_ctor := def_ctor(vm, .Shared_Array_Buffer, "SharedArrayBuffer", 1, nil, shared_buffer_construct, nil)
-	shared := vm.protos[.Shared_Array_Buffer]
-	def_species(vm, shared_ctor)
-	def_getter(vm, shared, "byteLength", buffer_getter(.Shared_Array_Buffer, .Byte_Length, "byteLength"))
-	def_getter(vm, shared, "maxByteLength", buffer_getter(.Shared_Array_Buffer, .Max_Byte_Length, "maxByteLength"))
-	def_getter(vm, shared, "growable", buffer_getter(.Shared_Array_Buffer, .Resizable, "growable"))
-	def_fn(vm, shared, "slice", 2, shared_buffer_slice)
-	def_fn(vm, shared, "grow", 1, shared_buffer_grow)
-	def_tag(vm, shared, "SharedArrayBuffer")
+	object_lazy(vm, vm.protos[.Object], build_array_buffer_proto, .Array_Buffer)
+	ctor_global(vm, .Array_Buffer, "ArrayBuffer", 1, nil, array_buffer_construct, build_array_buffer_ctor)
+	object_lazy(vm, vm.protos[.Object], build_shared_buffer_proto, .Shared_Array_Buffer)
+	ctor_global(vm, .Shared_Array_Buffer, "SharedArrayBuffer", 1, nil, shared_buffer_construct, build_shared_buffer_ctor)
 }

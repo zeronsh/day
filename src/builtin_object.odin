@@ -201,6 +201,7 @@ Enumerate_Mode :: enum u8 { Keys, Values, Entries }
 plain_entries :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> (entries: []Prop_Entry, plain: bool) {
 	if o.kind != .Object || .Exotic in o.flags { return }
 	if .Slow_Elements in o.flags && elem_hdr(o)^ != {} { return }
+	object_ready(vm, o)
 	s := obj_shape(vm, o)
 	if s.count == 0 { return nil, true }
 	entries = table_entries(s.table)[:s.count]
@@ -637,11 +638,22 @@ OBJECT_METHODS := [?]Fn_Spec{
 	{"__lookupSetter__", 1, object_proto_lookup_setter},
 }
 
-init_object :: proc(vm: ^VM) {
-	proto := vm.protos[.Object]
-	ctor := def_ctor(vm, .Object, "Object", 1, object_call, object_construct, proto)
-	def_fns(vm, ctor, OBJECT_STATICS[:])
-	def_fns(vm, proto, OBJECT_METHODS[:])
-	vm.builtins.object_to_string = def_fn(vm, proto, "toString", 0, object_proto_to_string)
-	def_getter(vm, proto, "__proto__", object_proto_get_proto, object_proto_set_proto)
+@(private="file")
+build_object_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, len(OBJECT_STATICS))
+	def_fns(vm, o, OBJECT_STATICS[:])
+}
+
+build_object_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, len(OBJECT_METHODS) + 2)
+	def_fns(vm, o, OBJECT_METHODS[:])
+	vm.builtins.object_to_string = def_fn(vm, o, "toString", 0, object_proto_to_string)
+	def_getter(vm, o, "__proto__", object_proto_get_proto, object_proto_set_proto)
+}
+
+init_object :: proc(vm: ^VM) { ctor_global(vm, .Object, "Object", 1, object_call, object_construct, build_object_ctor) }
+
+object_to_string :: proc "contextless" (vm: ^VM) -> ^Object {
+	object_ready(vm, vm.protos[.Object])
+	return vm.builtins.object_to_string
 }

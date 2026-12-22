@@ -502,29 +502,38 @@ number_proto_to_precision :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 	return text_finish(vm, &t), true
 }
 
-init_number :: proc(vm: ^VM) {
-	proto := cast(^Wrapper)new_object_kind(vm, .Number, size_of(Wrapper), vm.protos[.Object])
-	proto.value = from_int(0)
-	ctor := def_ctor(vm, .Number, "Number", 1, number_call, number_construct, proto)
-	constants := [?]struct { name: string, value: f64 } {
+@(private="file")
+build_number_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	@(static, rodata) constants := [?]struct { name: string, value: f64 } {
 		{"MAX_SAFE_INTEGER", 9007199254740991}, {"MIN_SAFE_INTEGER", -9007199254740991},
 		{"MAX_VALUE", max(f64)}, {"MIN_VALUE", 0h0000_0000_0000_0001}, {"EPSILON", 0h3cb0_0000_0000_0000},
 		{"POSITIVE_INFINITY", F64_INF}, {"NEGATIVE_INFINITY", -F64_INF}, {"NaN", F64_NAN},
 	}
-	for c in constants { def_value(vm, ctor, c.name, from_f64(c.value), {}) }
-	parse_float := def_fn(vm, vm.global, "parseFloat", 1, global_parse_float)
-	parse_int := def_fn(vm, vm.global, "parseInt", 2, global_parse_int)
-	def_value(vm, ctor, "parseFloat", from_cell(parse_float))
-	def_value(vm, ctor, "parseInt", from_cell(parse_int))
-	def_fn(vm, vm.global, "isFinite", 1, global_is_finite)
-	def_fn(vm, vm.global, "isNaN", 1, global_is_nan)
-	def_fns(vm, ctor, {
+	ctor_open(vm, o, len(constants) + 6)
+	for c in constants { def_value(vm, o, c.name, from_f64(c.value), {}) }
+	def_value(vm, o, "parseFloat", vm.builtins.parse_float)
+	def_value(vm, o, "parseInt", vm.builtins.parse_int)
+	def_fns(vm, o, {
 		{"isFinite", 1, number_is_finite}, {"isInteger", 1, number_is_integer},
 		{"isNaN", 1, number_is_nan}, {"isSafeInteger", 1, number_is_safe_integer},
 	})
-	def_fns(vm, proto, {
+}
+
+@(private="file")
+build_number_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 6)
+	def_fns(vm, o, {
 		{"toExponential", 1, number_proto_to_exponential}, {"toFixed", 1, number_proto_to_fixed},
 		{"toLocaleString", 0, number_proto_to_locale_string}, {"toPrecision", 1, number_proto_to_precision},
 		{"toString", 1, number_proto_to_string}, {"valueOf", 0, number_proto_value_of},
 	})
+}
+
+init_number :: proc(vm: ^VM) {
+	wrapper_lazy(vm, .Number, .Number, from_int(0), build_number_proto)
+	ctor_global(vm, .Number, "Number", 1, number_call, number_construct, build_number_ctor)
+	vm.builtins.parse_float = from_cell(def_fn(vm, vm.global, "parseFloat", 1, global_parse_float))
+	vm.builtins.parse_int = from_cell(def_fn(vm, vm.global, "parseInt", 2, global_parse_int))
+	def_fn(vm, vm.global, "isFinite", 1, global_is_finite)
+	def_fn(vm, vm.global, "isNaN", 1, global_is_nan)
 }

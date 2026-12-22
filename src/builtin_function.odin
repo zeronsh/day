@@ -264,28 +264,35 @@ throw_restricted :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	return throw_type(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
 }
 
-@(private="file")
-init_dynamic_kind :: proc(vm: ^VM, p: Proto, name: string, call_fn, construct_fn: Native_Fn, instance_proto: ^Object) {
-	proto := new_object(vm, vm.protos[.Function])
-	f := def_ctor_local(vm, p, name, 1, call_fn, construct_fn, proto)
-	set_prototype_of(vm, f, vm.ctors[.Function])
-	put(vm, proto, vm.names.constructor, from_cell(f), {.Configurable})
-	if instance_proto != nil {
-		put(vm, proto, vm.names.prototype, from_cell(instance_proto), {.Configurable})
-		put(vm, instance_proto, vm.names.constructor, from_cell(proto), {.Configurable})
-	}
-	def_tag(vm, proto, name)
+@(private="file", rodata)
+dynamic_kinds := [?]struct { proto, instance: Proto, has_instance: bool, name: string } {
+	{.Generator_Function, .Generator, true, "GeneratorFunction"},
+	{.Async_Function, .Object, false, "AsyncFunction"},
+	{.Async_Generator_Function, .Async_Generator, true, "AsyncGeneratorFunction"},
 }
 
-init_function :: proc(vm: ^VM) {
-	proto := vm.protos[.Function]
-	def_ctor(vm, .Function, "Function", 1, function_call, function_construct, proto)
-	def_fn(vm, proto, "apply", 2, function_proto_apply)
-	def_fn(vm, proto, "bind", 1, function_proto_bind)
-	def_fn(vm, proto, "call", 1, function_proto_call)
-	def_fn(vm, proto, "toString", 0, function_proto_to_string)
+@(private="file")
+build_dynamic_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	for kind in dynamic_kinds {
+		if vm.protos[kind.proto] != o { continue }
+		build_open(vm, o, kind.has_instance ? 3 : 2)
+		put(vm, o, vm.names.constructor, from_cell(vm.ctors[kind.proto]), {.Configurable})
+		if kind.has_instance { put(vm, o, vm.names.prototype, from_cell(vm.protos[kind.instance]), {.Configurable}) }
+		def_tag(vm, o, kind.name)
+	}
+}
+
+build_function_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 10)
+	put(vm, o, vm.names.length, from_int(0), {.Configurable})
+	put(vm, o, vm.names.name, from_cell(empty_string(vm)), {.Configurable})
+	put(vm, o, vm.names.constructor, from_cell(vm.ctors[.Function]), ATTR_HIDDEN)
+	def_fn(vm, o, "apply", 2, function_proto_apply)
+	def_fn(vm, o, "bind", 1, function_proto_bind)
+	def_fn(vm, o, "call", 1, function_proto_call)
+	def_fn(vm, o, "toString", 0, function_proto_to_string)
 	has_instance := native_alloc(vm, str_from_utf8(vm, "[Symbol.hasInstance]"), 1, function_proto_has_instance)
-	put(vm, proto, vm.names.Symbol_hasInstance, from_cell(has_instance), {})
+	put(vm, o, vm.names.Symbol_hasInstance, from_cell(has_instance), {})
 
 	thrower := native_alloc(vm, empty_string(vm), 0, throw_restricted)
 	thrower.flags -= {.Exotic}
@@ -294,16 +301,19 @@ init_function :: proc(vm: ^VM) {
 	prevent_extensions(vm, thrower)
 	vm.builtins.throw_type_error = thrower
 	restricted := Prop_Desc{mask = {.Enumerable, .Configurable}, attrs = {.Configurable}, value = EMPTY, get = from_cell(thrower), set = from_cell(thrower)}
-	define_own(vm, proto, vm.names.caller, restricted, false)
-	define_own(vm, proto, vm.names.arguments, restricted, false)
+	define_own(vm, o, vm.names.caller, restricted, false)
+	define_own(vm, o, vm.names.arguments, restricted, false)
+}
 
-	vm.protos[.Iterator] = new_object(vm, vm.protos[.Object])
-	vm.protos[.Async_Iterator] = new_object(vm, vm.protos[.Object])
-	vm.protos[.Generator] = new_object(vm, vm.protos[.Iterator])
-	vm.protos[.Async_Generator] = new_object(vm, vm.protos[.Async_Iterator])
-	init_dynamic_kind(vm, .Generator_Function, "GeneratorFunction", generator_function_call, generator_function_construct, vm.protos[.Generator])
-	init_dynamic_kind(vm, .Async_Function, "AsyncFunction", async_function_call, async_function_construct, nil)
-	init_dynamic_kind(vm, .Async_Generator_Function, "AsyncGeneratorFunction", async_generator_function_call, async_generator_function_construct, vm.protos[.Async_Generator])
-
+init_function :: proc(vm: ^VM) {
+	base := ctor_global(vm, .Function, "Function", 1, function_call, function_construct)
+	object_lazy(vm, vm.protos[.Object], build_iterator_proto, .Iterator)
+	object_lazy(vm, vm.protos[.Object], build_async_iterator_proto, .Async_Iterator)
+	object_lazy(vm, vm.protos[.Iterator], build_generator_proto, .Generator)
+	object_lazy(vm, vm.protos[.Async_Iterator], build_async_generator_proto, .Async_Generator)
+	for kind in dynamic_kinds { object_lazy(vm, vm.protos[.Function], build_dynamic_proto, kind.proto) }
+	ctor_lazy(vm, .Generator_Function, "GeneratorFunction", 1, generator_function_call, generator_function_construct, parent = base)
+	ctor_lazy(vm, .Async_Function, "AsyncFunction", 1, async_function_call, async_function_construct, parent = base)
+	ctor_lazy(vm, .Async_Generator_Function, "AsyncGeneratorFunction", 1, async_generator_function_call, async_generator_function_construct, parent = base)
 	vm.builtins.eval = def_fn(vm, vm.global, "eval", 1, indirect_eval)
 }

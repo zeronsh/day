@@ -344,11 +344,14 @@ uint8_to_hex :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	return from_cell(s), true
 }
 
-init_uint8_encoding :: proc(vm: ^VM, ctor, proto: ^Object) {
-	def_fn(vm, ctor, "fromBase64", 1, uint8_from_base64)
-	def_fn(vm, ctor, "fromHex", 1, uint8_from_hex)
-	def_fn(vm, proto, "toBase64", 0, uint8_to_base64)
-	def_fn(vm, proto, "setFromBase64", 1, uint8_set_from_base64)
-	def_fn(vm, proto, "toHex", 0, uint8_to_hex)
-	def_fn(vm, proto, "setFromHex", 1, uint8_set_from_hex)
+uint8_encoding_statics :: proc "contextless" (vm: ^VM, o: ^Object) {
+	def_fn(vm, o, "fromBase64", 1, uint8_from_base64)
+	def_fn(vm, o, "fromHex", 1, uint8_from_hex)
+}
+
+uint8_encoding_methods :: proc "contextless" (vm: ^VM, o: ^Object) {
+	def_fn(vm, o, "toBase64", 0, uint8_to_base64)
+	def_fn(vm, o, "setFromBase64", 1, uint8_set_from_base64)
+	def_fn(vm, o, "toHex", 0, uint8_to_hex)
+	def_fn(vm, o, "setFromHex", 1, uint8_set_from_hex)
 }

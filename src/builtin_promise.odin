@@ -622,33 +622,39 @@ promise_combine :: proc "contextless" (vm: ^VM, ctor, iterable: Value, kind: Com
 }
 
 @(private="file")
-promise_static_combine :: proc($K: Combinator) -> Native_Fn {
+promise_static_combine :: proc "contextless" ($K: Combinator) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		return promise_combine(vm, this, arg(args, argc, 0), K)
 	}
 }
 
-init_promise :: proc(vm: ^VM) {
-	ctor := def_ctor(vm, .Promise, "Promise", 1, nil, promise_construct, nil)
-	proto := vm.protos[.Promise]
-	def_fn(vm, ctor, "all", 1, promise_static_combine(.All))
-	def_fn(vm, ctor, "allSettled", 1, promise_static_combine(.All_Settled))
-	def_fn(vm, ctor, "any", 1, promise_static_combine(.Any))
-	def_fn(vm, ctor, "race", 1, promise_static_combine(.Race))
-	def_fn(vm, ctor, "reject", 1, promise_static_reject)
-	resolve := def_fn(vm, ctor, "resolve", 1, promise_static_resolve)
-	def_fn(vm, ctor, "try", 1, promise_static_try)
-	def_fn(vm, ctor, "withResolvers", 0, promise_static_with_resolvers)
-	def_species(vm, ctor)
-	then := def_fn(vm, proto, "then", 2, promise_proto_then)
-	def_fn(vm, proto, "catch", 1, promise_proto_catch)
-	def_fn(vm, proto, "finally", 1, promise_proto_finally)
-	def_tag(vm, proto, "Promise")
+@(private="file")
+build_promise_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 9)
+	def_fn(vm, o, "all", 1, promise_static_combine(.All))
+	def_fn(vm, o, "allSettled", 1, promise_static_combine(.All_Settled))
+	def_fn(vm, o, "any", 1, promise_static_combine(.Any))
+	def_fn(vm, o, "race", 1, promise_static_combine(.Race))
+	def_fn(vm, o, "reject", 1, promise_static_reject)
+	vm.builtins.promise.guard.resolve = def_fn(vm, o, "resolve", 1, promise_static_resolve)
+	def_fn(vm, o, "try", 1, promise_static_try)
+	def_fn(vm, o, "withResolvers", 0, promise_static_with_resolvers)
+	def_species(vm, o)
+	slot, _, _ := slot_find(vm, o, vm.names.Symbol_species)
+	vm.builtins.promise.guard.species = slot^
+}
 
-	g := &vm.builtins.promise.guard
-	g.then = from_cell(then)
-	g.resolve = resolve
-	guard_refresh(vm)
-	g.species = slot_ptr(ctor, g.species_slot)^
-	g.instance_shape = promise_new(vm).shape
+@(private="file")
+build_promise_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 4)
+	vm.builtins.promise.guard.then = from_cell(def_fn(vm, o, "then", 2, promise_proto_then))
+	def_fn(vm, o, "catch", 1, promise_proto_catch)
+	def_fn(vm, o, "finally", 1, promise_proto_finally)
+	def_tag(vm, o, "Promise")
+}
+
+init_promise :: proc(vm: ^VM) {
+	proto := object_lazy(vm, vm.protos[.Object], build_promise_proto, .Promise)
+	ctor_global(vm, .Promise, "Promise", 1, nil, promise_construct, build_promise_ctor)
+	vm.builtins.promise.guard.instance_shape = u32(shape_id(vm, shape_root(vm, proto, .Promise, 0)))
 }

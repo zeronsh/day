@@ -258,10 +258,11 @@ intrinsics_init :: proc(vm: ^VM) {
 	collection_intrinsics(h)
 	forward_intrinsics(h)
 	regexp_intrinsics(h)
+}
+
+intrinsics_mark :: proc "contextless" (vm: ^VM, o: ^Object) {
 	for s in intrinsic_sites {
-		holder := s.on_ctor ? vm.ctors[s.holder] : vm.protos[s.holder]
-		if holder == nil { continue }
-		slot, _, found := shape_find(vm, Shape_Id(holder.shape), atom(vm, s.name))
-		if found { (^Native_Function)(uintptr(slot_ptr(holder, slot)^)).intrinsic = s.id }
+		if o != (s.on_ctor ? vm.ctors[s.holder] : vm.protos[s.holder]) { continue }
+		if p, _, found := slot_find(vm, o, atom(vm, s.name)); found { (^Native_Function)(uintptr(p^)).intrinsic = s.id }
 	}
 }

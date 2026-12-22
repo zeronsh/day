@@ -103,6 +103,7 @@ typed_store_values :: proc "contextless" (vm: ^VM, ta: ^Typed_Array, at: int, sr
 }
 
 typed_iterates_directly :: proc "contextless" (vm: ^VM, o: ^Object, method: Value) -> bool {
+	object_ready(vm, vm.protos[.Array_Iterator])
 	if !guard_holds(&vm.builtins.typed.iterator_guard) { return false }
 	if o.kind == .Array { return method == from_cell(vm.builtins.array_values) && is_plain_array(vm, o) }
 	return o.kind == .Typed_Array && method == from_cell(vm.builtins.typed.values) && !(^Typed_Array)(o).out_of_bounds
@@ -732,35 +733,63 @@ TYPED_METHODS := [?]Fn_Spec{
 	{"with", 2, typed_with},
 }
 
+@(private="file")
+build_typed_base :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 3)
+	def_fn(vm, o, "from", 1, typed_from)
+	def_fn(vm, o, "of", 0, typed_of)
+	def_species(vm, o)
+	vm.builtins.typed.species_guard = slot_guard(vm, o, vm.names.Symbol_species)
+}
+
+@(private="file")
+build_typed_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 8 + len(TYPED_METHODS))
+	def_getter(vm, o, "buffer", typed_get_buffer)
+	def_getter(vm, o, "byteLength", typed_get_byte_length)
+	def_getter(vm, o, "byteOffset", typed_get_byte_offset)
+	def_getter(vm, o, "length", typed_get_length)
+	def_getter(vm, o, "@@toStringTag", typed_get_tag)
+	def_fns(vm, o, TYPED_METHODS[:])
+	values := def_fn(vm, o, "values", 0, typed_values)
+	vm.builtins.typed.values = values
+	put(vm, o, vm.names.Symbol_iterator, from_cell(values), ATTR_HIDDEN)
+	object_ready(vm, vm.protos[.Array])
+	put(vm, o, vm.names.toString, from_cell(vm.builtins.array_to_string), ATTR_HIDDEN)
+}
+
+@(private="file")
+elem_size_value :: proc "contextless" (elem: Elem_Type) -> Value { return from_int(1 << elem_shift[elem]) }
+
+@(private="file")
+build_elem_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	elem := Elem_Type(as_int((^Native_Function)(o).data[0]))
+	ctor_open(vm, o, elem == .Uint8 ? 3 : 1)
+	def_value(vm, o, "BYTES_PER_ELEMENT", elem_size_value(elem), {})
+	if elem == .Uint8 { uint8_encoding_statics(vm, o) }
+	vm.builtins.typed.ctor_shapes[elem] = o.shape
+}
+
+@(private="file")
+build_elem_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	s := &vm.builtins.typed
+	for elem in Elem_Type {
+		if vm.protos[elem_proto(elem)] != o { continue }
+		proto_open(vm, o, elem == .Uint8 ? 5 : 1)
+		def_value(vm, o, "BYTES_PER_ELEMENT", elem_size_value(elem), {})
+		if elem == .Uint8 { uint8_encoding_methods(vm, o) }
+		s.ctor_guards[elem] = slot_guard(vm, o, vm.names.constructor)
+		s.shapes[elem] = u32(shape_id(vm, shape_root(vm, o, .Typed_Array, 0)))
+	}
+}
+
 init_typed_array :: proc(vm: ^VM) {
 	s := &vm.builtins.typed
-	base := def_ctor_local(vm, .Typed_Array, "TypedArray", 0, typed_abstract, typed_abstract, nil)
-	proto := vm.protos[.Typed_Array]
-	def_fn(vm, base, "from", 1, typed_from)
-	def_fn(vm, base, "of", 0, typed_of)
-	def_species(vm, base)
-	def_getter(vm, proto, "buffer", typed_get_buffer)
-	def_getter(vm, proto, "byteLength", typed_get_byte_length)
-	def_getter(vm, proto, "byteOffset", typed_get_byte_offset)
-	def_getter(vm, proto, "length", typed_get_length)
-	def_getter(vm, proto, "@@toStringTag", typed_get_tag)
-	def_fns(vm, proto, TYPED_METHODS[:])
-	s.values = def_fn(vm, proto, "values", 0, typed_values)
-	put(vm, proto, vm.names.Symbol_iterator, from_cell(s.values), ATTR_HIDDEN)
-	put(vm, proto, vm.names.toString, from_cell(vm.builtins.array_to_string), ATTR_HIDDEN)
-	s.species_guard = slot_guard(vm, base, vm.names.Symbol_species)
-	s.iterator_guard = slot_guard(vm, vm.protos[.Array_Iterator], vm.names.next)
+	proto := object_lazy(vm, vm.protos[.Object], build_typed_proto, .Typed_Array)
+	base := ctor_lazy(vm, .Typed_Array, "TypedArray", 0, typed_abstract, typed_abstract, build_typed_base)
+	s.species_guard.object = base
 	for elem in Elem_Type {
-		f := def_ctor(vm, elem_proto(elem), elem_names[elem], 3, nil, typed_construct, new_object(vm, proto))
-		f.data[0] = from_int(i32(elem))
-		set_prototype_of(vm, f, base)
-		size := from_int(1 << elem_shift[elem])
-		def_value(vm, f, "BYTES_PER_ELEMENT", size, {})
-		def_value(vm, vm.protos[elem_proto(elem)], "BYTES_PER_ELEMENT", size, {})
-		if elem == .Uint8 { init_uint8_encoding(vm, f, vm.protos[.Uint8]) }
-		s.ctor_guards[elem] = slot_guard(vm, vm.protos[elem_proto(elem)], vm.names.constructor)
-		s.ctor_shapes[elem] = f.shape
-		sample, _ := typed_new(vm, elem, 0)
-		s.shapes[elem] = sample.shape
+		s.ctor_guards[elem].object = object_lazy(vm, proto, build_elem_proto, elem_proto(elem))
+		ctor_global(vm, elem_proto(elem), elem_names[elem], 3, nil, typed_construct, build_elem_ctor, base).data[0] = from_int(i32(elem))
 	}
 }

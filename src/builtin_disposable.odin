@@ -306,27 +306,35 @@ register_using_ops :: proc(d: Dispatch) {
 	d[Op.UsingStep] = slow_jump(op_using_step, 0)
 }
 
-init_disposable :: proc(vm: ^VM) {
-	def_ctor(vm, .Disposable_Stack, "DisposableStack", 0, nil, disposable_construct, nil)
-	proto := vm.protos[.Disposable_Stack]
-	def_fn(vm, proto, "adopt", 2, disposable_adopt)
-	def_fn(vm, proto, "defer", 1, disposable_defer)
-	dispose := def_fn(vm, proto, "dispose", 0, disposable_dispose)
-	def_fn(vm, proto, "move", 0, disposable_move)
-	def_fn(vm, proto, "use", 1, disposable_use)
-	def_getter(vm, proto, "disposed", disposable_disposed)
-	def_value(vm, proto, "@@dispose", from_cell(dispose))
-	def_tag(vm, proto, "DisposableStack")
+@(private = "file")
+build_disposable :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 8)
+	def_fn(vm, o, "adopt", 2, disposable_adopt)
+	def_fn(vm, o, "defer", 1, disposable_defer)
+	dispose := def_fn(vm, o, "dispose", 0, disposable_dispose)
+	def_fn(vm, o, "move", 0, disposable_move)
+	def_fn(vm, o, "use", 1, disposable_use)
+	def_getter(vm, o, "disposed", disposable_disposed)
+	def_value(vm, o, "@@dispose", from_cell(dispose))
+	def_tag(vm, o, "DisposableStack")
+}
 
-	def_ctor(vm, .Async_Disposable_Stack, "AsyncDisposableStack", 0, nil, async_disposable_construct, nil)
-	proto = vm.protos[.Async_Disposable_Stack]
-	def_fn(vm, proto, "adopt", 2, async_disposable_adopt)
-	def_fn(vm, proto, "defer", 1, async_disposable_defer)
-	dispose = def_fn(vm, proto, "disposeAsync", 0, async_disposable_dispose)
-	def_fn(vm, proto, "move", 0, async_disposable_move)
-	def_fn(vm, proto, "use", 1, async_disposable_use)
-	def_getter(vm, proto, "disposed", async_disposable_disposed)
-	def_value(vm, proto, "@@asyncDispose", from_cell(dispose))
-	def_tag(vm, proto, "AsyncDisposableStack")
-	def_fn(vm, vm.protos[.Async_Iterator], "@@asyncDispose", 0, async_iterator_dispose)
+@(private = "file")
+build_async_disposable :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, 8)
+	def_fn(vm, o, "adopt", 2, async_disposable_adopt)
+	def_fn(vm, o, "defer", 1, async_disposable_defer)
+	dispose := def_fn(vm, o, "disposeAsync", 0, async_disposable_dispose)
+	def_fn(vm, o, "move", 0, async_disposable_move)
+	def_fn(vm, o, "use", 1, async_disposable_use)
+	def_getter(vm, o, "disposed", async_disposable_disposed)
+	def_value(vm, o, "@@asyncDispose", from_cell(dispose))
+	def_tag(vm, o, "AsyncDisposableStack")
+}
+
+init_disposable :: proc(vm: ^VM) {
+	object_lazy(vm, vm.protos[.Object], build_disposable, .Disposable_Stack)
+	ctor_global(vm, .Disposable_Stack, "DisposableStack", 0, nil, disposable_construct)
+	object_lazy(vm, vm.protos[.Object], build_async_disposable, .Async_Disposable_Stack)
+	ctor_global(vm, .Async_Disposable_Stack, "AsyncDisposableStack", 0, nil, async_disposable_construct)
 }

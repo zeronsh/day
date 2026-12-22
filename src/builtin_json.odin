@@ -841,9 +841,11 @@ json_is_raw :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	return from_bool(is_kind(arg(args, argc, 0), .Raw_JSON)), true
 }
 
-init_json :: proc(vm: ^VM) {
-	json := new_object(vm, vm.protos[.Object])
-	def_fns(vm, json, {{"parse", 2, json_parse}, {"stringify", 3, json_stringify}, {"rawJSON", 1, json_raw}, {"isRawJSON", 1, json_is_raw}})
-	def_tag(vm, json, "JSON")
-	put(vm, vm.global, vm.names.JSON, from_cell(json), ATTR_HIDDEN)
+@(private = "file")
+build_json :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 5)
+	def_fns(vm, o, {{"parse", 2, json_parse}, {"stringify", 3, json_stringify}, {"rawJSON", 1, json_raw}, {"isRawJSON", 1, json_is_raw}})
+	def_tag(vm, o, "JSON")
 }
+
+init_json :: proc(vm: ^VM) { global_lazy(vm, "JSON", build_json) }

@@ -308,6 +308,7 @@ copy_plain :: proc "contextless" (vm: ^VM, to, from: ^Object, excluded: []Value)
 	if len(excluded) > EXCLUDED_MAX { return false, true }
 	skip: [EXCLUDED_MAX]Key
 	for x, j in excluded { skip[j] = to_key(vm, x) or_return }
+	object_ready(vm, from)
 	s := obj_shape(vm, from)
 	entries: []Prop_Entry
 	if s.count > 0 { entries = table_entries(s.table)[:s.count] }
@@ -603,6 +604,8 @@ arguments_untouched :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) ->
 
 @(private = "file")
 args_template :: #force_no_inline proc "contextless" (vm: ^VM, thrower: bool) -> ^Object {
+	object_ready(vm, vm.protos[.Array])
+	object_ready(vm, vm.protos[.Function])
 	o := new_object_kind(vm, .Arguments, size_of(Arguments), vm.protos[.Object])
 	put(vm, o, vm.names.length, from_int(0), ATTR_HIDDEN)
 	put(vm, o, vm.names.Symbol_iterator, from_cell(vm.builtins.array_values), ATTR_HIDDEN)

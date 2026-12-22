@@ -124,13 +124,11 @@ builtin_iterator_next :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 	return throw_type(vm, "next method called on incompatible receiver %s", this)
 }
 
-def_iterator_proto :: proc "contextless" (vm: ^VM, p: Proto, tag: string, kinds: bit_set[Iterator_Kind], step: Iter_Step) -> ^Object {
-	proto := new_object(vm, vm.protos[.Iterator])
-	next := def_fn(vm, proto, "next", 0, builtin_iterator_next)
-	def_tag(vm, proto, tag)
-	vm.protos[p] = proto
+iterator_open :: proc "contextless" (vm: ^VM, o: ^Object, tag: string, kinds: bit_set[Iterator_Kind], step: Iter_Step, more := 0) {
+	build_open(vm, o, 2 + more)
+	next := def_fn(vm, o, "next", 0, builtin_iterator_next)
+	def_tag(vm, o, tag)
 	for k in kinds { vm.builtins.iter_methods[k] = {from_cell(next), step} }
-	return proto
 }
 
 array_iterator_length :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object) -> (n: i64, ok: bool) {
@@ -929,30 +927,51 @@ ITERATOR_METHODS := [?]Fn_Spec{
 	{"@@dispose", 0, iterator_dispose},
 }
 
+@(private = "file")
+build_iterator_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 4)
+	def_fn(vm, o, "from", 1, iterator_from)
+	def_fn(vm, o, "concat", 0, iterator_concat)
+	def_fn(vm, o, "zip", 1, iterator_zip)
+	def_fn(vm, o, "zipKeyed", 1, iterator_zip_keyed)
+}
+
+build_iterator_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	proto_open(vm, o, len(ITERATOR_METHODS) + 1)
+	def_fns(vm, o, ITERATOR_METHODS[:])
+	def_getter(vm, o, "constructor", iterator_get_constructor, iterator_set_constructor)
+	def_getter(vm, o, "@@toStringTag", iterator_get_tag, iterator_set_tag)
+}
+
+@(private = "file")
+build_array_iterator :: proc "contextless" (vm: ^VM, o: ^Object) {
+	iterator_open(vm, o, "Array Iterator", {.Array_Keys, .Array_Values, .Array_Entries}, array_iterator_step)
+	m := &vm.builtins.iter_methods[.Array_Values]
+	m.step = array_values_step
+	vm.interp.iter.next_fn = m.next
+	vm.builtins.typed.iterator_guard = slot_guard(vm, o, vm.names.next)
+}
+
+@(private = "file")
+build_iterator_helper :: proc "contextless" (vm: ^VM, o: ^Object) {
+	iterator_open(vm, o, "Iterator Helper", HELPER_KINDS, helper_step, 1)
+	def_fn(vm, o, "return", 0, helper_return)
+}
+
+@(private = "file")
+build_iterator_wrap :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 2)
+	vm.builtins.iter_methods[.Wrap] = {from_cell(def_fn(vm, o, "next", 0, wrap_next)), wrap_step}
+	def_fn(vm, o, "return", 0, wrap_return)
+}
+
 init_iterator :: proc(vm: ^VM) {
 	template := new_object(vm, vm.protos[.Object], 2)
 	put(vm, template, vm.names.value, UNDEFINED)
 	put(vm, template, vm.names.done, FALSE)
 	vm.builtins.iter_result = template
-
-	proto := vm.protos[.Iterator]
-	ctor := def_ctor(vm, .Iterator, "Iterator", 0, nil, iterator_construct, proto)
-	def_fn(vm, ctor, "from", 1, iterator_from)
-	def_fn(vm, ctor, "concat", 0, iterator_concat)
-	def_fn(vm, ctor, "zip", 1, iterator_zip)
-	def_fn(vm, ctor, "zipKeyed", 1, iterator_zip_keyed)
-	def_fns(vm, proto, ITERATOR_METHODS[:])
-	def_getter(vm, proto, "constructor", iterator_get_constructor, iterator_set_constructor)
-	def_getter(vm, proto, "@@toStringTag", iterator_get_tag, iterator_set_tag)
-
-	def_iterator_proto(vm, .Array_Iterator, "Array Iterator", {.Array_Keys, .Array_Values, .Array_Entries}, array_iterator_step)
-	vm.builtins.iter_methods[.Array_Values].step = array_values_step
-	helper := def_iterator_proto(vm, .Iterator_Helper, "Iterator Helper", HELPER_KINDS, helper_step)
-	def_fn(vm, helper, "return", 0, helper_return)
-
-	wrap := new_object(vm, proto)
-	next := def_fn(vm, wrap, "next", 0, wrap_next)
-	def_fn(vm, wrap, "return", 0, wrap_return)
-	vm.protos[.Wrap_For_Iterator] = wrap
-	vm.builtins.iter_methods[.Wrap] = {from_cell(next), wrap_step}
+	ctor_global(vm, .Iterator, "Iterator", 0, nil, iterator_construct, build_iterator_ctor)
+	vm.builtins.typed.iterator_guard.object = object_lazy(vm, vm.protos[.Iterator], build_array_iterator, .Array_Iterator)
+	object_lazy(vm, vm.protos[.Iterator], build_iterator_helper, .Iterator_Helper)
+	object_lazy(vm, vm.protos[.Iterator], build_iterator_wrap, .Wrap_For_Iterator)
 }

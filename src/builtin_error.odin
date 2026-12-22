@@ -113,24 +113,34 @@ error_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 }
 
 @(private="file")
-init_error_type :: proc(vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn) -> ^Native_Function {
+build_error_ctor :: proc "contextless" (vm: ^VM, o: ^Object) {
+	ctor_open(vm, o, 3)
+	def_fn(vm, o, "isError", 1, error_is_error)
+	def_fn(vm, o, "captureStackTrace", 2, error_capture_stack_trace)
+	put(vm, o, vm.names.stackTraceLimit, from_int(STACK_TRACE_LIMIT), ATTR_DEFAULT)
+}
+
+@(private="file")
+build_error_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
+	is_base := o == vm.protos[.Error]
+	p := proto_open(vm, o, is_base ? 4 : 2)
+	put(vm, o, vm.names.name, from_cell((^Native_Function)(vm.ctors[p]).name), ATTR_HIDDEN)
+	put(vm, o, vm.names.message, from_cell(empty_string(vm)), ATTR_HIDDEN)
+	if !is_base { return }
+	def_fn(vm, o, "toString", 0, error_proto_to_string)
+	def_getter(vm, o, "stack", error_stack_get, error_stack_set)
+}
+
+@(private="file")
+init_error_type :: proc(vm: ^VM, p: Proto, name: string, length: int, call_fn, construct_fn: Native_Fn) {
 	is_base := p == .Error
-	proto := new_object(vm, is_base ? vm.protos[.Object] : vm.protos[.Error])
-	f := def_ctor(vm, p, name, length, call_fn, construct_fn, proto)
+	object_lazy(vm, is_base ? vm.protos[.Object] : vm.protos[.Error], build_error_proto, p)
+	f := ctor_global(vm, p, name, length, call_fn, construct_fn, is_base ? build_error_ctor : build_ctor, is_base ? nil : vm.ctors[.Error])
 	f.data[0] = from_int(i32(p))
-	if !is_base { set_prototype_of(vm, f, vm.ctors[.Error]) }
-	put(vm, proto, vm.names.name, from_cell(f.name), ATTR_HIDDEN)
-	put(vm, proto, vm.names.message, from_cell(empty_string(vm)), ATTR_HIDDEN)
-	return f
 }
 
 init_error :: proc(vm: ^VM) {
-	base := init_error_type(vm, .Error, "Error", 1, error_call, error_construct)
-	def_fn(vm, base, "isError", 1, error_is_error)
-	def_fn(vm, base, "captureStackTrace", 2, error_capture_stack_trace)
-	put(vm, base, vm.names.stackTraceLimit, from_int(STACK_TRACE_LIMIT), ATTR_DEFAULT)
-	def_fn(vm, vm.protos[.Error], "toString", 0, error_proto_to_string)
-	def_getter(vm, vm.protos[.Error], "stack", error_stack_get, error_stack_set)
+	init_error_type(vm, .Error, "Error", 1, error_call, error_construct)
 	init_error_type(vm, .Type_Error, "TypeError", 1, error_call, error_construct)
 	init_error_type(vm, .Range_Error, "RangeError", 1, error_call, error_construct)
 	init_error_type(vm, .Syntax_Error, "SyntaxError", 1, error_call, error_construct)

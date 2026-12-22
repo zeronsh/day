@@ -9,16 +9,24 @@ INSPECT_LINE_WIDTH :: 76
 
 Inspector :: struct { vm: ^VM, stack: [dynamic]^Object }
 
+@(private="file")
+build_console :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 6)
+	for name in ([?]string{"log", "info", "debug"}) { def_fn(vm, o, name, 0, console_method(STDOUT, true)) }
+	for name in ([?]string{"error", "warn", "trace"}) { def_fn(vm, o, name, 0, console_method(STDERR, true)) }
+}
+
+@(private="file")
+build_performance :: proc "contextless" (vm: ^VM, o: ^Object) {
+	build_open(vm, o, 1)
+	def_fn(vm, o, "now", 0, performance_now)
+}
+
 init_console :: proc(vm: ^VM) {
-	console := new_object(vm, vm.protos[.Object])
-	for name in ([?]string{"log", "info", "debug"}) { def_fn(vm, console, name, 0, console_method(STDOUT, true)) }
-	for name in ([?]string{"error", "warn", "trace"}) { def_fn(vm, console, name, 0, console_method(STDERR, true)) }
-	put(vm, vm.global, atom(vm, "console"), from_cell(console), ATTR_HIDDEN)
+	global_lazy(vm, "console", build_console)
 	def_fn(vm, vm.global, "print", 0, console_method(STDOUT, false))
 	def_fn(vm, vm.global, "queueMicrotask", 1, queue_microtask)
-	performance := new_object(vm, vm.protos[.Object])
-	def_fn(vm, performance, "now", 0, performance_now)
-	put(vm, vm.global, atom(vm, "performance"), from_cell(performance), ATTR_HIDDEN)
+	global_lazy(vm, "performance", build_performance)
 }
 
 performance_now :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
@@ -27,7 +35,7 @@ performance_now :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 }
 
 @(private="file")
-console_method :: proc($FD: int, $FORMATTED: bool) -> Native_Fn {
+console_method :: proc "contextless" ($FD: int, $FORMATTED: bool) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		context = vm.ctx
 		sb: strings.Builder
