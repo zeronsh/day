@@ -5,6 +5,20 @@ import "base:runtime"
 import "core:time"
 
 EMBED :: #config(DAY_EMBED, false)
+QUICKJS :: #config(DAY_QUICKJS, false)
+
+Module_Attributes :: union { [][2]string, ^Object }
+Compat_Hooks :: struct {
+	rt:        rawptr,
+	roots:     proc "contextless" (vm: ^VM),
+	swept:     proc "contextless" (vm: ^VM),
+	collected: proc "contextless" (vm: ^VM),
+	poll:      proc "contextless" (vm: ^VM) -> bool,
+	polling:   bool,
+	rejection: proc "contextless" (vm: ^VM, p: ^Promise, handled: bool),
+	fetch:     proc(vm: ^VM, specifier, referrer: string, attrs: Module_Attributes) -> (^Module, bool),
+}
+when QUICKJS { Compat :: Compat_Hooks } else { Compat :: struct {} }
 
 Handle :: distinct u64
 Handle_Slot :: struct { value: Value, stamp: u64 }
@@ -27,7 +41,7 @@ Host_Load :: #type proc "c" (vm: ^VM, data: rawptr, name, type: cstring) -> Hand
 Host_Class :: struct { finalize: Host_Release }
 Host_Object :: struct { using obj: Object, class: ^Host_Class, data: rawptr }
 Host_Function :: struct { using native: Native_Function, callback: Host_Callback, user: rawptr, release: Host_Release }
-Host_Memory :: struct { using cell: Cell, release: Host_Release, data: rawptr }
+Host_Memory :: struct { using cell: Cell, release: Host_Release, data: rawptr, len: int }
 
 HOST_ARGS_INLINE :: 16
 
@@ -74,6 +88,7 @@ Embed_State :: struct {
 	loader_data: rawptr,
 	watch:     Watch,
 	blocks:    Tracked_Block,
+	compat:    Compat,
 }
 when EMBED { Embed :: Embed_State } else { Embed :: struct {} }
 
@@ -244,6 +259,7 @@ when EMBED {
 		mark_value(h, e.stopped)
 		for s in e.handles.slots[:e.handles.n] { mark_value(h, s.value) }
 		for s in e.refs.slots[:e.refs.n] { if s.stamp != 0 { mark_value(h, s.value) } }
+		when QUICKJS { if e.compat.rt != nil { e.compat.roots(vm) } }
 	}
 
 	@(deferred_in_out = leave)
@@ -331,14 +347,34 @@ when EMBED {
 		}
 		vm.heap.refused = false
 		if e.limit_ns != 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
-		if intrinsics.atomic_load(&e.arming) != 0 || intrinsics.atomic_load(&e.armed) {
-			if e.stopping { intrinsics.atomic_store(&e.requested, false) }
-			e.stopping = false
-			interrupt_settle(vm)
+		if intrinsics.atomic_load(&e.arming) != 0 || intrinsics.atomic_load(&e.armed) { interrupt_end(vm) }
+	}
+
+	interrupt_end :: proc "contextless" (vm: ^VM) {
+		if vm.embed.stopping { intrinsics.atomic_store(&vm.embed.requested, false) }
+		vm.embed.stopping = false
+		interrupt_settle(vm)
+	}
+
+	when QUICKJS {
+		interrupt_poll :: proc "contextless" (vm: ^VM) {
+			intrinsics.atomic_add(&vm.embed.arming, 1)
+			intrinsics.atomic_store(&vm.embed.compat.polling, true)
+			interrupt_catch(vm)
+			intrinsics.atomic_sub(&vm.embed.arming, 1)
 		}
 	}
 
 	interrupt_pending :: #force_inline proc "contextless" (vm: ^VM) -> bool {
+		when QUICKJS {
+			if intrinsics.atomic_load(&vm.embed.compat.polling) {
+				intrinsics.atomic_store(&vm.embed.compat.polling, false)
+				if vm.embed.compat.poll(vm) {
+					intrinsics.atomic_store(&vm.embed.requested, true)
+					stack_limits_close(vm)
+				}
+			}
+		}
 		return intrinsics.atomic_load(&vm.embed.requested) || intrinsics.atomic_load(&vm.embed.deadline) == DEADLINE_PASSED
 	}
 
@@ -355,6 +391,12 @@ when EMBED {
 	interrupt_arm :: proc "contextless" (vm: ^VM) {
 		intrinsics.atomic_store(&vm.embed.armed, true)
 		stack_limits_close(vm)
+		interrupt_catch(vm)
+	}
+
+	@(private = "file")
+	interrupt_catch :: proc "contextless" (vm: ^VM) {
+		intrinsics.atomic_store(&vm.embed.armed, true)
 		intrinsics.atomic_store(&vm.embed.cut, true)
 		for &h in vm_region(vm).handlers { intrinsics.atomic_store_explicit(&h, op_interrupt, .Release) }
 		signal_all(&vm.embed.wake)
@@ -654,6 +696,7 @@ when EMBED {
 	@(private = "file")
 	host_memory_finalize :: proc "contextless" (vm: ^VM, c: ^Cell) {
 		m := (^Host_Memory)(c)
+		gc_external(vm, -m.len)
 		m.release(m.data)
 	}
 
@@ -664,7 +707,11 @@ when EMBED {
 		b.data, b.store = bytes, m
 		b.len, b.cap, b.max_len = len, len, len
 		barrier(vm, b, from_cell(m))
-		if release != nil { gc_finalizer(vm, m, host_memory_finalize) }
+		if release != nil {
+			m.len = len
+			gc_external(vm, len)
+			gc_finalizer(vm, m, host_memory_finalize)
+		}
 		return b
 	}
 

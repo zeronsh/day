@@ -264,6 +264,13 @@ static void modules(day_vm *vm) {
 	day_set_modules(vm, NULL, NULL, NULL);
 }
 
+static void image_release(void *vm) {
+	released++;
+	day_adjust_memory(vm, -(1 << 20));
+}
+static const day_class image_class = {image_release};
+static double large[1 << 17];
+
 static void buffers(day_vm *vm) {
 	static double memory[4] = {1.5, 2.5, 0, 0};
 	size_t length;
@@ -285,6 +292,27 @@ static void buffers(day_vm *vm) {
 	day_close_scope(vm, scope, day_undefined());
 	for (int i = 0; i < 3 && released == 0; i++) day_collect(vm);
 	CHECK(released == 1);
+	released = 0;
+	size_t before = day_heap_size(vm);
+	for (int i = 0; i < 400; i++) {
+		scope = day_open_scope(vm);
+		day_array_buffer(vm, large, sizeof large, count_release, NULL);
+		day_close_scope(vm, scope, day_undefined());
+	}
+	CHECK(released > 100 && released < 401);
+	for (int i = 0; i < 3 && released < 400; i++) day_collect(vm);
+	CHECK(released >= 398 && day_heap_size(vm) < before + (4 << 20));
+	released = 0;
+	for (int i = 0; i < 400; i++) {
+		scope = day_open_scope(vm);
+		day_host_object(vm, &image_class, vm, day_null());
+		day_adjust_memory(vm, 1 << 20);
+		day_close_scope(vm, scope, day_undefined());
+	}
+	CHECK(released > 100);
+	for (int i = 0; i < 3 && released < 400; i++) day_collect(vm);
+	CHECK(released >= 398 && day_heap_size(vm) < before + (4 << 20));
+	released = 1;
 	day_value own = day_array_buffer(vm, NULL, 1000, NULL, NULL);
 	unsigned char *bytes = day_bytes(vm, own, &length);
 	CHECK(bytes && length == 1000 && bytes[999] == 0);

@@ -398,6 +398,10 @@ to_boolean :: proc "c" (vm: ^VM, value: Handle) -> bool {
 
 @(export, link_name = "day_to_number")
 to_number :: proc "c" (vm: ^VM, value: Handle, number: ^f64) -> bool {
+	if v := day.Value(value); day.is_number(v) && !vm.embed.stopping && !day.heap_spent(vm) {
+		number^ = day.as_num(v)
+		return true
+	}
 	day.enter(vm)
 	v, ok := day.handle_get(vm, value)
 	if !ok { return false }
@@ -669,4 +673,12 @@ detach :: proc "c" (vm: ^VM, buffer: Handle) -> bool {
 	}
 	day.buffer_detach(vm, b)
 	return true
+}
+
+when #config(DAY_HOST_STATS, false) {
+	@(export, link_name = "host_gc_stats")
+	host_gc_stats :: proc "c" (vm: ^VM, count, total, longest: ^u64) {
+		s := &vm.heap.stats
+		count^, total^, longest^ = u64(s.minor + s.major), u64(s.total_ns), u64(s.max_ns)
+	}
 }
