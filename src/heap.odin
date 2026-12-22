@@ -735,7 +735,8 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 		o := (^Object)(c)
 		object_trace(vm, o)
 		slots := obj_inline(o)
-		for i in 0 ..< int(o.aux) { mark_value(h, slots[i]) }
+		used := o.shape != 0 ? int(obj_shape(vm, o).slots) : 0
+		for i in 0 ..< min(int(o.aux), used) { mark_value(h, slots[i]) }
 	case .Array: object_trace(vm, (^Object)(c))
 	case .Function:
 		f := (^Function)(c)
