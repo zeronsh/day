@@ -208,7 +208,7 @@ def run(day, name):
         script.write(source)
     out = tempfile.TemporaryFile()
     started = time.time()
-    child = subprocess.Popen(["timeout", "50", day, "--heap-limit", str(LIMIT), script.name], stdout=out, stderr=out, stdin=subprocess.DEVNULL)
+    child = subprocess.Popen(["perl", "-e", "alarm 50; exec @ARGV", day, "--heap-limit", str(LIMIT), script.name], stdout=out, stderr=out, stdin=subprocess.DEVNULL)
     _, status, usage = os.wait4(child.pid, 0)
     child.returncode = os.waitstatus_to_exitcode(status)
     os.unlink(script.name)

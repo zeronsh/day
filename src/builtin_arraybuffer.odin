@@ -9,8 +9,12 @@ foreign libc_alloc {
 	free :: proc(p: rawptr) ---
 }
 
+@(private="file") SHARED_BY_PAGES :: 1 << 20
+@(private="file") shared_block_size :: proc "contextless" (max_len: int) -> uint { return uint(size_of(Shared_Block) + max(max_len, 1)) }
+
 shared_block_new :: proc "contextless" (len, max_len: int) -> ^Shared_Block {
-	raw := ([^]u8)(calloc(1, uint(size_of(Shared_Block) + max(max_len, 1))))
+	size := shared_block_size(max_len)
+	raw := ([^]u8)(size < SHARED_BY_PAGES ? calloc(1, size) : rawptr(pages_map(size)))
 	if raw == nil { return nil }
 	block := (^Shared_Block)(raw)
 	block.refs, block.len, block.max_len = 1, len, max_len
@@ -19,7 +23,11 @@ shared_block_new :: proc "contextless" (len, max_len: int) -> ^Shared_Block {
 }
 
 shared_block_retain :: proc "contextless" (block: ^Shared_Block) { intrinsics.atomic_add(&block.refs, 1) }
-shared_block_release :: proc "contextless" (block: ^Shared_Block) { if intrinsics.atomic_sub(&block.refs, 1) == 1 { free(block) } }
+shared_block_release :: proc "contextless" (block: ^Shared_Block) {
+	if intrinsics.atomic_sub(&block.refs, 1) != 1 { return }
+	size := shared_block_size(block.max_len)
+	if size < SHARED_BY_PAGES { free(block) } else { pages_unmap(uintptr(block), size) }
+}
 
 @(private="file")
 shared_buffer_finalize :: proc "contextless" (vm: ^VM, c: ^Cell) {
