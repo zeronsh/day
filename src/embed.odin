@@ -465,8 +465,9 @@ when EMBED {
 	op_interrupt :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		#partial switch ins_op(i) {
 		case .Nop: return #must_tail op_nop(i, pc, r, d, vm, k, t, m, acc)
-		case .LoopHint: when TIER { return #must_tail op_tier_enter(i, pc, r, d, vm, k, t, m, acc) }
+		case .LoopHint: when TIER { if i == TIER_RETURN || pc == raw_data(&tier_stub)[1:] { return #must_tail op_tier_enter(i, pc, r, d, vm, k, t, m, acc) } }
 		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc)
+		case .Resume: return #must_tail op_resume(i, pc, r, d, vm, k, t, m, acc)
 		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc)
 		}
 		if !interrupt_pending(vm) {

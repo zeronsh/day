@@ -587,6 +587,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		fuse_pairs(g.code[:])
 		finish_code(g, out, name)
 		when VERIFY { verify(vm, out) }
+		when TIER { tier_attach(vm, out) }
 		break
 	}
 	elem_hdr(roots).len = rooted
@@ -667,7 +668,6 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	out.ctor_inline_hint = u8(min(hint + g.fn.field_count, 255))
 	gc_external(g.vm, total)
 	barrier_code(g, out)
-	when TIER { tier_attach(g.vm, out) }
 }
 
 describe_code :: proc(g: ^Gen, fn: ^Fn, out: ^Code, name: ^String) {

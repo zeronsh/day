@@ -18,7 +18,7 @@ Tier_Code :: struct {
 	stale:   bool,
 }
 Tier_State :: struct { base, data, text, end, generic, resumed: uintptr, bail: int, random: u64 }
-Tier_Options :: struct { ready, off, start, loops, stats, stream, hide, blind: bool, after: u32, bail: int }
+Tier_Options :: struct { ready, off, start, loops, stats, stream, hide, blind: bool, after: u32, bail, wx: int }
 
 TIER_RETURN :: Ins(Op.LoopHint) | 0xa5 << 8 | 0xffff << 16
 TIER_DATA :: uintptr(32 << 20)
@@ -33,6 +33,7 @@ foreign import tier_c "system:c"
 foreign tier_c {
 	@(link_name = "getenv") tier_getenv :: proc(name: cstring) -> cstring ---
 	@(link_name = "mmap") tier_mmap :: proc(at: uintptr, n: uint, prot, flags, fd: i32, off: i64) -> uintptr ---
+	@(link_name = "mprotect") tier_mprotect :: proc(at: uintptr, n: uint, prot: i32) -> i32 ---
 	@(link_name = "munmap") tier_munmap :: proc(at: uintptr, n: uint) -> i32 ---
 }
 
@@ -52,14 +53,14 @@ tier_number :: proc "contextless" (name: cstring, otherwise: int) -> int {
 tier_setup :: proc "contextless" () {
 	if !tier_options.ready {
 		mode := tier_number("DAY_TIER", 3)
-		tier_options = {ready = true, off = mode == 0, start = mode & 1 != 0, loops = mode & 2 != 0, stats = tier_number("DAY_TIER_STATS", 0) != 0, stream = tier_number("DAY_TIER_STREAM", 0) != 0, hide = tier_number("DAY_TIER_HIDE", 0) != 0, blind = tier_number("DAY_TIER_HIDE", 0) == 2, after = u32(tier_number("DAY_TIER_AFTER", 2)), bail = tier_number("DAY_TIER_BAIL", 0)}
+		tier_options = {ready = true, off = mode == 0, start = mode & 1 != 0, loops = mode & 2 != 0, stats = tier_number("DAY_TIER_STATS", 0) != 0, stream = tier_number("DAY_TIER_STREAM", 0) != 0, hide = tier_number("DAY_TIER_HIDE", 0) != 0, wx = tier_number("DAY_TIER_WX", 0), blind = tier_number("DAY_TIER_HIDE", 0) == 2, after = u32(tier_number("DAY_TIER_AFTER", 2)), bail = tier_number("DAY_TIER_BAIL", 0)}
 		for &h in tier_steps { h = op_tier_step }
 	}
 }
 
 tier_init :: proc "contextless" (vm: ^VM) {
 	if tier_options.off { return }
-	at := tier_mmap(0, uint(TIER_DATA + TIER_TEXT), 7, 0x4022, -1, 0)
+	at := tier_options.wx == 2 ? ~uintptr(0) : tier_mmap(0, uint(TIER_DATA + TIER_TEXT), tier_options.wx == 1 ? 3 : 7, 0x4022, -1, 0)
 	if at == ~uintptr(0) { return }
 	vm.tier.base, vm.tier.data, vm.tier.text, vm.tier.end = at, at, at + TIER_DATA, at + TIER_DATA + TIER_TEXT
 	vm.tier.bail = tier_options.bail
@@ -74,6 +75,12 @@ tier_init :: proc "contextless" (vm: ^VM) {
 	x_load(&a, R9, RDI, int(offset_of(VM, disp)))
 	jump_table(&a, R9)
 	vm.tier.text = (a.at + 63) &~ 63
+	tier_writable(vm, vm.tier.base + TIER_DATA, TIER_TEXT, false)
+}
+
+tier_writable :: proc "contextless" (vm: ^VM, from: uintptr, n: uintptr, writable: bool) {
+	first := from &~ 4095
+	if tier_options.wx == 1 { tier_mprotect(first, uint((from + n + 4095) &~ 4095 - first), writable ? 3 : 5) }
 }
 
 tier_destroy :: proc "contextless" (vm: ^VM) { if vm.tier.base != 0 { tier_munmap(vm.tier.base, uint(TIER_DATA + TIER_TEXT)) } }
@@ -87,7 +94,7 @@ tier_attach :: proc(vm: ^VM, code: ^Code) {
 	tc := new(Tier_Code)
 	code.tier = tc
 	if tier_options.start { code_starts_at(code, raw_data(&tier_stub)) }
-	if !tier_options.loops { return }
+	if !tier_options.loops || vm.compiler.whole { return }
 	for at := 0; at < int(code.n_ins); {
 		i := code.ins[at]
 		op := ins_op(i)
@@ -924,7 +931,9 @@ tier_compile :: proc(vm: ^VM, code: ^Code) -> bool {
 	st.data += uintptr(calls) * size_of(Tier_Return)
 	tc.places = ([^]u32)(raw_data(make([]u32, n + 1)))
 	tc.n = uintptr(n)
-	base := st.text
+	base, room := st.text, uintptr(n) * 400 + 4096
+	tier_writable(vm, base, room, true)
+	defer tier_writable(vm, base, room, false)
 	a := Asm{at = base + 16, vm = vm, code = code}
 	defer { delete(a.fixups); delete(a.slows); delete(a.leaves) }
 	generic :: proc(a: ^Asm, at: int) {
