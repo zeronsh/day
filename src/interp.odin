@@ -760,7 +760,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.NewObject] = op_new_object
 	d[Op.NewObjectLit] = op_new_object_lit
 	d[Op.NewArray] = op_new_array
-	d[Op.NewArrayK] = slow(op_new_array_k, 0)
+	d[Op.NewArrayK] = op_new_array_k
 	d[Op.ArrayPush] = op_array_push
 	d[Op.Closure] = op_closure
 	d[Op.Call] = op_call(false, false)

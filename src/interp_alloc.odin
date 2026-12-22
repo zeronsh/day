@@ -32,17 +32,21 @@ copy_pair :: #force_inline proc "contextless" (to, from: [^]Value) {
 
 op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	template := (^Object_Template)(uintptr(k[ins_c(i)]))
-	n := uintptr(template.n)
-	cap := (n + 1) &~ 1
-	if template.shape_id == 0 || n - 1 >= (SMALL_DIRECT_MAX - 16) / 8 { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m, acc) }
-	o := (^Object)(alloc_bump(vm, 16 + 8 * cap))
-	if o == nil { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m, acc) }
-	(^u64)(o)^ = u64(template.shape_id) | u64(Kind.Object) << 32 | u64(cap) << 56
+	head := template.head
+	if head == 0 { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m, acc) }
+	cap := uintptr(head >> 56)
+	size := size_of(Object) + cap * size_of(Value)
+	run := (^Free_Run)(uintptr(&vm.heap.bump) + size)
+	o := (^Object)(run.cur)
+	if uintptr(o) + size > run.end { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m, acc) }
+	run.cur = uintptr(o) + size
+	asan_unpoison(uintptr(o), int(size))
+	(^u64)(o)^ = head
 	o.bf = empty_elements()
 	from, to := r[ins_b(i):], obj_inline(o)
 	copy_pair(to, from)
 	for j: uintptr = 2; intrinsics.expect(j < cap, false); j += 2 { copy_pair(to[j:], from[j:]) }
-	if n & 1 != 0 { to[n] = EMPTY }
+	if template.n & 1 != 0 { to[cap - 1] = EMPTY }
 	r[ins_a(i)] = from_cell(o)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
@@ -75,6 +79,7 @@ object_from_template :: proc "contextless" (vm: ^VM, t: ^Object_Template, vals: 
 	o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
 	cell_set_header(o, s.header)
 	t.shape_id = shape_id(vm, s)
+	if n > 0 && size_of(Object) + cap * size_of(Value) <= SMALL_DIRECT_MAX { t.head = u64(t.shape_id) | u64(Kind.Object) << 32 | u64(cap) << 56 }
 	o.bf = empty_elements()
 	for j in 0 ..< n { obj_inline(o)[j] = vals[j] }
 	return o
@@ -119,9 +124,31 @@ op_new_array_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
-op_new_array_k :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
-	r[ins_a(i)] = from_cell(new_array_from(vm, k[ins_b(i):][:ins_c(i)]))
-	return heap_ok(vm)
+op_new_array_k :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	n := uintptr(ins_c(i))
+	h := vm.interp.array_header
+	size := ARRAY_BF_OFFSET + (n | 1) * 8
+	if h == 0 || n == 0 || size > SMALL_DIRECT_MAX { return #must_tail op_new_array_k_slow(i, pc, r, d, vm, k, t, m, acc) }
+	a := (^Object)(alloc_bump(vm, size))
+	if a == nil { return #must_tail op_new_array_k_slow(i, pc, r, d, vm, k, t, m, acc) }
+	(^u64)(a)^ = h
+	from, to := k[ins_b(i):], ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
+	a.bf = to
+	elem_hdr(a)^ = {u32(n), u32(n | 1)}
+	to[0] = from[0]
+	for j := n & 1; j < n; j += 2 { copy_pair(to[j:], from[j:]) }
+	if n & 1 == 0 { to[n] = EMPTY }
+	r[ins_a(i)] = from_cell(a)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
+op_new_array_k_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	sync(vm, pc, r)
+	a := new_array_from(vm, k[ins_b(i):][:ins_c(i)])
+	vm.interp.array_header = vm.shapes.array.header
+	r[ins_a(i)] = from_cell(a)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 op_array_push :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

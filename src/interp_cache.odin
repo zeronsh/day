@@ -422,7 +422,7 @@ code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 		#partial switch op {
 		case .NewObjectLit:
 			template := (^Object_Template)(uintptr(code.k[ins_c(pc[-1])]))
-			if dead(vm, u32(template.shape_id)) { template.shape_id = 0 }
+			if dead(vm, u32(template.shape_id)) { template.shape_id, template.head = 0, 0 }
 		case .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropGetter: if dead(vm, u32(ic)) { requicken(pc, .GetProp) }
 		case .GetPropPoly: if dead(vm, u32(ic)) || dead(vm, u32(pc[1])) { requicken(pc, .GetProp) }
 		case .GetPropPrim: requicken(pc, .GetProp)
