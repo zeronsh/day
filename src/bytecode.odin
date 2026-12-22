@@ -152,7 +152,7 @@ Op :: enum u8 {
 
 op_words :: proc "contextless" (op: Op) -> int {
 	#partial switch op {
-	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv,
+	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv, .InstanceOf,
 	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .GetPropGetter,
 	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly, .SetPropSetter: return 2
 	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst,

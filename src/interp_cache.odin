@@ -374,7 +374,7 @@ code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 		case .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropGetter: if dead(vm, u32(ic)) { requicken(pc, .GetProp) }
 		case .GetPropPoly: if dead(vm, u32(ic)) || dead(vm, u32(pc[1])) { requicken(pc, .GetProp) }
 		case .GetPropPrim: requicken(pc, .GetProp)
-		case .GetPriv, .SetPriv: if dead(vm, u32(ic)) { pc[0], pc[1] = 0, 0 }
+		case .GetPriv, .SetPriv, .InstanceOf: if dead(vm, u32(ic)) { pc[0], pc[1] = 0, 0 }
 		case .SetPropInline, .SetPropOOL, .SetPropSetter: if dead(vm, u32(ic)) { drop_set(pc) }
 		case .SetPropAdd: if dead(vm, u32(ic)) || dead(vm, u32(ic >> 32)) { drop_set(pc) }
 		case .GetGlobalBox: if !cell_is_live(vm, rawptr(uintptr(ic))) { requicken(pc, .GetGlobal) }
@@ -390,6 +390,6 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	vm.interp.empty_shapes = {}
 	vm.interp.enum_cache = {}
 	vm.interp.result_shapes = {}
-	vm.interp.instances = {}
+	intrinsics.mem_zero(&vm_region(vm).verdicts, VERDICT_ENTRIES * size_of(Verdict_Entry))
 	vm.interp.array_header = 0
 }

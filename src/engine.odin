@@ -7,6 +7,7 @@ VM_Region :: struct {
 	handlers:   [256]Op_Handler,
 	atoms:      [ATOMS_MIN]u64,
 	gets, sets: [MEGA_ENTRIES]Mega_Entry,
+	verdicts:   [VERDICT_ENTRIES]Verdict_Entry,
 	stack:      [STACK_SLOTS]Value,
 }
 
@@ -19,6 +20,7 @@ vm_create :: proc() -> ^VM {
 	vm.ctx = context
 	vm.exception = EMPTY
 	vm.new_target = UNDEFINED
+	vm.proto_epoch = 1
 	heap_init(vm)
 	atoms_init(vm)
 	shapes_init(vm)
