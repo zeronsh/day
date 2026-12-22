@@ -15,7 +15,9 @@ Module_Info :: struct {
 	by_name:    map[Key]int,
 	exported:   map[Key]int,
 	namespaces: map[Key]int,
+	members:    map[Module_Member]int,
 }
+Module_Member :: struct { request: int, name: Key }
 
 BOX_CONST :: u8(1)
 NAMESPACE_IMPORT :: Key(0)
@@ -47,10 +49,11 @@ module_slot_const :: proc(info: ^Module_Info, slot: int) { info.slots[slot].box.
 module_member_slot :: proc(vm: ^VM, info: ^Module_Info, namespace, member: string) -> (slot: int, ok: bool) {
 	request := info.namespaces[module_key(vm, namespace)] or_return
 	name := module_key(vm, member)
-	for i in info.imports { if i.request == request && i.name == name { return i.slot, true } }
+	if slot, ok = info.members[{request, name}]; ok { return }
 	append_one(&info.slots, Module_Slot{name = name})
 	slot = len(info.slots) - 1
 	append_one(&info.imports, Module_Import{request = request, name = name, slot = slot, pos = NO_IMPORT_POS})
+	info.members[{request, name}] = slot
 	return slot, true
 }
 
@@ -71,19 +74,22 @@ NO_IMPORT_POS :: max(Pos)
 	return key
 }
 
-@(private = "file") add_request :: proc(info: ^Module_Info, from: string, attrs: [][2]string, pos: Pos) -> int {
-	search: for r, i in info.requests {
+@(private = "file") add_request :: proc(info: ^Module_Info, known: ^map[string]int, from: string, attrs: [][2]string, pos: Pos) -> int {
+	first, seen := known[from]
+	if !seen { first = len(info.requests) }
+	search: for r, i in info.requests[first:] {
 		if r.specifier != from || len(r.attrs) != len(attrs) { continue }
 		for a in attrs {
 			found := false
 			for b in r.attrs { if a == b { found = true } }
 			if !found { continue search }
 		}
-		return i
+		return first + i
 	}
 	kept := make([][2]string, len(attrs))
 	for a, i in attrs { kept[i] = {clone_string(a[0]), clone_string(a[1])} }
 	append_one(&info.requests, Module_Request{clone_string(from), kept, pos})
+	if !seen { known[from] = first }
 	return len(info.requests) - 1
 }
 
@@ -114,15 +120,16 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 	info := new(Module_Info, persistent)
 	context.allocator = persistent
 	info.slots, info.refs, info.imports = make([dynamic]Module_Slot), make([dynamic]Module_Ref), make([dynamic]Module_Import)
-	info.by_name = make(map[Key]int)
+	info.by_name, info.members = make(map[Key]int), make(map[Module_Member]int)
 	vars: map[string]bool
-	defer delete(vars)
+	known: map[string]int
+	defer { delete(vars); delete(known) }
 	for d in fn.body_scope.decls { if d.kind == .Var { vars[d.name] = true } }
 	for stmt in fn.body {
 		#partial switch tag(stmt) {
 		case .S_Import:
 			x := (^S_Import)(stmt)
-			request := add_request(info, x.from, x.attrs, x.pos)
+			request := add_request(info, &known, x.from, x.attrs, x.pos)
 			for spec in x.specs {
 				local := module_key(vm, spec.local)
 				slot := len(info.slots)
@@ -140,7 +147,7 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 			}
 		case .S_Export:
 			x := (^S_Export)(stmt)
-			if x.has_from { add_request(info, x.from, x.attrs, x.pos) }
+			if x.has_from { add_request(info, &known, x.from, x.attrs, x.pos) }
 		}
 	}
 	for stmt in fn.body {
@@ -149,7 +156,7 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 			for spec in x.specs { add_local(vm, info, spec, spec.local in vars ? UNDEFINED : EMPTY) }
 			continue
 		}
-		request := add_request(info, x.from, x.attrs, x.pos)
+		request := add_request(info, &known, x.from, x.attrs, x.pos)
 		for spec in x.specs {
 			e := Module_Export{request = request, pos = spec.pos}
 			switch {

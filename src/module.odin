@@ -78,6 +78,8 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 			fn.module = info
 			has_await = fn.is_async
 			code, err = compile(vm, src, fn)
+			delete(info.members)
+			info.members = nil
 		}
 		if e, bad := err.?; bad {
 			compile_failed(vm, name, text, e)
@@ -183,44 +185,40 @@ module_load :: proc(vm: ^VM, root: ^Module) -> bool {
 
 @(private = "file") Visit :: struct { module: ^Module, name: Key }
 
-module_resolve :: proc(vm: ^VM, m: ^Module, name: Key) -> Resolution {
-	visited: map[Visit]struct {}
-	defer delete(visited)
-	return resolve_export(vm, m, name, &visited)
-}
-
-@(private = "file") resolve_export :: proc(vm: ^VM, m: ^Module, name: Key, visited: ^map[Visit]struct {}) -> Resolution {
+module_resolve :: proc(vm: ^VM, m: ^Module, name: Key) -> (r: Resolution) {
 	if i, found := m.info.exported[name]; found {
 		if e := m.info.exports[i]; e.kind == .Local { return {m.info.slots[e.slot].box, .Found} }
 	}
 	if known, found := m.resolved[name]; found { return known }
-	if (Visit{m, name}) in visited { return {} }
-	outermost := len(visited) == 0
-	visited[{m, name}] = {}
-	r := resolve_forward(vm, m, name, visited)
-	if outermost { m.resolved[name] = r }
-	return r
+	visited: map[Visit]struct {}
+	work: [dynamic]Visit
+	defer { delete(visited); delete(work) }
+	append_one(&work, Visit{m, name})
+	for len(work) > 0 && r.status != .Ambiguous {
+		x := resolve_step(vm, pop(&work), &visited, &work)
+		if x.status == .Missing { continue }
+		r = r.status == .Found && r.box != x.box ? {nil, .Ambiguous} : x
+	}
+	m.resolved[name] = r
+	return
 }
 
-@(private = "file") resolve_forward :: proc(vm: ^VM, m: ^Module, name: Key, visited: ^map[Visit]struct {}) -> (r: Resolution) {
-	if i, found := m.info.exported[name]; found {
-		e := m.info.exports[i]
-		if e.kind == .Namespace { return {module_namespace_box(vm, m.requested[e.request]), .Found} }
-		return resolve_export(vm, m.requested[e.request], e.import_name, visited)
+@(private = "file") resolve_step :: proc(vm: ^VM, v: Visit, visited: ^map[Visit]struct {}, work: ^[dynamic]Visit) -> Resolution {
+	info := v.module.info
+	i, named := info.exported[v.name]
+	if named && info.exports[i].kind == .Local { return {info.slots[info.exports[i].slot].box, .Found} }
+	if known, found := v.module.resolved[v.name]; found { return known }
+	if v in visited { return {} }
+	visited[v] = {}
+	if named {
+		e := info.exports[i]
+		target := v.module.requested[e.request]
+		if e.kind == .Namespace { return {module_namespace_box(vm, target), .Found} }
+		append_one(work, Visit{target, e.import_name})
+	} else if v.name != vm.names.default_ {
+		for e in info.exports { if e.kind == .Star { append_one(work, Visit{v.module.requested[e.request], v.name}) } }
 	}
-	if name == vm.names.default_ { return }
-	for e in m.info.exports {
-		if e.kind != .Star { continue }
-		x := resolve_export(vm, m.requested[e.request], name, visited)
-		switch x.status {
-		case .Missing:
-		case .Ambiguous: return x
-		case .Found:
-			if r.status == .Found && r.box != x.box { return {nil, .Ambiguous} }
-			r = x
-		}
-	}
-	return
+	return {}
 }
 
 @(private = "file") module_namespace_box :: proc(vm: ^VM, m: ^Module) -> ^Box {
@@ -232,14 +230,21 @@ module_resolve :: proc(vm: ^VM, m: ^Module, name: Key) -> Resolution {
 	return m.namespace_box
 }
 
-@(private = "file") exported_names :: proc(m: ^Module, names: ^map[Key]struct {}, seen: ^map[^Module]struct {}, default_name: Key, top := true) {
-	if m in seen { return }
-	seen[m] = {}
-	for e in m.info.exports {
-		if e.kind == .Star {
-			exported_names(m.requested[e.request], names, seen, default_name, false)
-		} else if top || e.name != default_name {
-			names[e.name] = {}
+@(private = "file") exported_names :: proc(m: ^Module, names: ^map[Key]struct {}, default_name: Key) {
+	seen: map[^Module]struct {}
+	work: [dynamic]^Module
+	defer { delete(seen); delete(work) }
+	append_one(&work, m)
+	for len(work) > 0 {
+		x := pop(&work)
+		if x in seen { continue }
+		seen[x] = {}
+		for e in x.info.exports {
+			if e.kind == .Star {
+				append_one(&work, x.requested[e.request])
+			} else if x == m || e.name != default_name {
+				names[e.name] = {}
+			}
 		}
 	}
 }
@@ -247,9 +252,8 @@ module_resolve :: proc(vm: ^VM, m: ^Module, name: Key) -> Resolution {
 module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 	if m.namespace != nil { return m.namespace }
 	names: map[Key]struct {}
-	seen: map[^Module]struct {}
-	defer { delete(names); delete(seen) }
-	exported_names(m, &names, &seen, vm.names.default_)
+	defer delete(names)
+	exported_names(m, &names, vm.names.default_)
 	texts := new_array(vm, 0)
 	entries := make([dynamic]Namespace_Entry, 0, len(names))
 	defer delete(entries)
@@ -456,11 +460,17 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 }
 
 @(private = "file") async_reject :: proc(vm: ^VM, m: ^Module, error: Value) {
-	if m.status == .Evaluated { return }
-	module_fail(vm, m, error)
-	m.async_order = ORDER_DONE
-	if m.capability != nil { promise_reject(vm, m.capability, error) }
-	for p in m.async_parents { async_reject(vm, p, error) }
+	work: [dynamic]^Module
+	defer delete(work)
+	append_one(&work, m)
+	for len(work) > 0 {
+		x := pop(&work)
+		if x.status == .Evaluated { continue }
+		module_fail(vm, x, error)
+		x.async_order = ORDER_DONE
+		if x.capability != nil { promise_reject(vm, x.capability, error) }
+		#reverse for p in x.async_parents { append_one(&work, p) }
+	}
 }
 
 @(private = "file") async_finish :: proc(vm: ^VM, m: ^Module) {
@@ -470,12 +480,17 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 }
 
 @(private = "file") gather_ancestors :: proc(m: ^Module, ready: ^[dynamic]^Module) {
-	for p in m.async_parents {
-		if p.pending == 0 || p.failed || p.cycle_root == nil || p.cycle_root.failed { continue }
-		p.pending -= 1
-		if p.pending > 0 { continue }
-		append_one(ready, p)
-		if !p.has_await { gather_ancestors(p, ready) }
+	x := m
+	for next := 0;; next += 1 {
+		if x == m || !x.has_await {
+			for p in x.async_parents {
+				if p.pending == 0 || p.failed || p.cycle_root == nil || p.cycle_root.failed { continue }
+				p.pending -= 1
+				if p.pending == 0 { append_one(ready, p) }
+			}
+		}
+		if next == len(ready) { return }
+		x = ready[next]
 	}
 }
 
