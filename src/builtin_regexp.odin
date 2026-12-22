@@ -95,7 +95,19 @@ proto_is_pristine :: #force_inline proc "contextless" (vm: ^VM) -> bool {
 	#unroll for i in 0 ..< RE_PROTO_SLOTS / 2 {
 		diff = simd.bit_or(diff, simd.bit_xor(load(simd.u8x16, now[i * 16:]), load(simd.u8x16, was[i * 16:])))
 	}
-	return simd.reduce_max(diff) == 0
+	rest := transmute(simd.u64x2)diff
+	return simd.extract(rest, 0) | simd.extract(rest, 1) == 0
+}
+
+@(private = "file")
+EXEC_SLOT :: 1
+
+@(private = "file")
+exec_is_pristine :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	st := &vm.builtins.regexp
+	proto := vm.protos[.RegExp]
+	if o.shape != st.shape || proto.shape != st.proto_shape && !repin_proto(vm) { return false }
+	return proto.bf[-2 - EXEC_SLOT] == st.exec
 }
 
 regexp_is_pristine :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
@@ -129,15 +141,11 @@ program_new :: proc "contextless" (vm: ^VM, source: ^String, flags: Re_Flags, le
 
 @(private = "file")
 program_compile :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell) -> (re: ^Regexp, ok: bool) {
-	view := str_view(vm, p.source)
 	message: string
-	heap_require(vm, view.len * 4) or_return
+	heap_require(vm, int(p.source.len) * 4) or_return
 	{
 		context = vm.ctx
-		units := view.u16s[:view.len] if view.l1 == nil else make([]u16, view.len)
-		if view.l1 != nil { widen(raw_data(units), view.l1, view.len) }
-		re, message = re_compile(vm, units, p.mode)
-		if view.l1 != nil { delete(units) }
+		re, message = re_compile(vm, p.source, p.mode)
 	}
 	if vm.heap.refused {
 		if message == "" { re_release(re) }
@@ -501,7 +509,7 @@ exec_any :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, $TEST: bool) ->
 regexp_test :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o := this_object(vm, this, "test") or_return
 	s := to_str(vm, arg(args, argc, 0)) or_return
-	if regexp_is_pristine(vm, o) { return builtin_exec(vm, (^RegExp_Object)(o), s, true) }
+	if exec_is_pristine(vm, o) { return builtin_exec(vm, (^RegExp_Object)(o), s, true) }
 	return exec_any(vm, o, s, true)
 }
 
@@ -708,7 +716,7 @@ regexp_symbol_match :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 
 @(private = "file")
 regexp_search :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String) -> (res: Value, ok: bool) {
-	if regexp_is_pristine(vm, o) {
+	if exec_is_pristine(vm, o) && is_int((^RegExp_Object)(o).last_index) {
 		p := (^RegExp_Object)(o).program
 		re := engine_of(vm, p) or_return
 		bounds: [2]i32
@@ -761,7 +769,7 @@ string_iterator_new :: proc "contextless" (vm: ^VM, matcher: ^Object, s: ^String
 string_iterator_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
 	if it.state & ITER_DONE != 0 { return UNDEFINED, true, true }
 	o, s := as_object(it.a), as_string(it.b)
-	if regexp_is_pristine(vm, o) {
+	if exec_is_pristine(vm, o) {
 		v = builtin_exec(vm, (^RegExp_Object)(o), s, false) or_return
 	} else {
 		v = exec_any(vm, o, s, false) or_return
@@ -1076,14 +1084,15 @@ replace_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, replacem
 }
 
 @(private = "file")
-regexp_replace :: proc "contextless" (vm: ^VM, o: ^Object, subject, replacement: Value) -> (res: Value, ok: bool) {
+regexp_replace :: proc "contextless" (vm: ^VM, o: ^Object, subject, replacement: Value, pristine := false) -> (res: Value, ok: bool) {
 	s := to_str(vm, subject) or_return
+	raw := replacement
 	replacement := replacement
 	if !is_callable(replacement) {
 		text := to_str(vm, replacement) or_return
 		replacement = from_cell(text)
 	}
-	if regexp_is_pristine(vm, o) { return replace_pristine(vm, (^RegExp_Object)(o), s, replacement) }
+	if pristine && is_string(subject) && raw == replacement || regexp_is_pristine(vm, o) { return replace_pristine(vm, (^RegExp_Object)(o), s, replacement) }
 	return replace_generic(vm, o, s, replacement)
 }
 
@@ -1209,7 +1218,7 @@ method_key :: proc "contextless" (vm: ^VM, m: Re_Method) -> Key {
 @(private = "file")
 run_method :: proc "contextless" (vm: ^VM, m: Re_Method, o: ^Object, subject, extra: Value) -> (res: Value, ok: bool) {
 	#partial switch m {
-	case .Replace, .Replace_All: return regexp_replace(vm, o, subject, extra)
+	case .Replace, .Replace_All: return regexp_replace(vm, o, subject, extra, true)
 	case .Split:                 return regexp_split(vm, o, subject, extra)
 	}
 	s := to_str(vm, subject) or_return

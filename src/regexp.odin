@@ -6,9 +6,8 @@ Regexp :: struct {
 	flags:        Re_Flags,
 	n_groups:     int,
 	names:        []Re_Name,
-	refs:         i32,
 	has_backrefs: bool,
-	pattern:      []u16,
+	source:       ^String,
 	bytes, depth: int,
 	allocator:    runtime.Allocator,
 	fuel:         u64,
@@ -28,29 +27,34 @@ Re_Parsed :: struct { re: ^Regexp, ast: Re_Ast, arena: Arena }
 
 Re_Result :: enum u8 { No_Match, Too_Complex, Spent, Match }
 
-re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, err: string) {
-	kept := make([]u16, len(pattern))
-	copy(kept, pattern)
+@(private="file")
+parse_source :: proc(vm: ^VM, source: ^String, flags: Re_Flags) -> (ast: Re_Ast, message: string) {
+	view := str_view(vm, source)
+	if view.l1 == nil { return re_parse(view.u16s[:view.len], flags) }
+	units := make([]u16, view.len)
+	widen(raw_data(units), view.l1, view.len)
+	return re_parse(units, flags)
+}
+
+re_compile :: proc(vm: ^VM, source: ^String, flags: Re_Flags) -> (re: ^Regexp, err: string) {
 	arena := Arena{vm = vm}
 	heap := context.allocator
 	context.allocator = arena_allocator(&arena)
-	ast, message := re_parse(kept, flags)
+	ast, message := parse_source(vm, source, flags)
 	context.allocator = heap
 	if message != "" {
 		arena_destroy(&arena)
-		delete(kept)
 		return nil, message
 	}
 	re = new(Regexp)
 	re.flags = flags
-	re.refs = 1
 	re.fuel = RE_FUEL
 	re.allocator = heap
 	re.n_groups = ast.n_groups
 	re.depth = ast.depth
 	re.has_backrefs = ast.has_backrefs
-	re.pattern = kept
-	re.bytes = size_of(Regexp) + len(pattern) * 2
+	re.source = source
+	re.bytes = size_of(Regexp)
 	if len(ast.names) > 0 {
 		re.names = make([]Re_Name, len(ast.names))
 		for n, i in ast.names {
@@ -65,20 +69,12 @@ re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, er
 	return re, ""
 }
 
-re_retain :: proc "contextless" (re: ^Regexp) -> ^Regexp {
-	re.refs += 1
-	return re
-}
-
 re_release :: proc "contextless" (re: ^Regexp) {
-	re.refs -= 1
-	if re.refs > 0 { return }
 	context = runtime.default_context()
 	context.allocator = re.allocator
 	for table in re.programs { for row in table { for program in row { free(program) } } }
 	for n in re.names { delete(n.name) }
 	delete(re.names)
-	delete(re.pattern)
 	free(re)
 }
 
@@ -126,7 +122,7 @@ build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, wid
 	if !reuse {
 		context.allocator = context.temp_allocator
 		message: string
-		ast, message = re_parse(re.pattern, re.flags)
+		ast, message = parse_source(ctx.vm, re.source, re.flags)
 		if message != "" { return nil }
 	}
 	context.allocator = re.allocator
@@ -216,8 +212,13 @@ run_units :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Pr
 		return Re_Result(uintptr(end))
 	}
 	regs[1] = u64(uintptr(end))
-	known := min(len(captures), 2 * program.n_groups)
-	for &c, i in captures[:known] { c = regs[i] == 0 ? -1 : i32((uintptr(regs[i]) - uintptr(base)) / size_of(T)) }
-	for &c in captures[known:] { c = -1 }
+	pairs := ([^]u64)(raw_data(captures))[:len(captures) / 2]
+	known := min(len(pairs), program.n_groups)
+	for &pair, g in pairs[:known] {
+		from, to := regs[2 * g], regs[2 * g + 1]
+		pair = max(u64)
+		if from != 0 && to != 0 { pair = (from - u64(uintptr(base))) / size_of(T) | (to - u64(uintptr(base))) / size_of(T) << 32 }
+	}
+	for &pair in pairs[known:] { pair = max(u64) }
 	return .Match
 }

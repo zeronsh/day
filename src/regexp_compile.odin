@@ -54,6 +54,7 @@ Builder :: struct {
 	skip_words: [dynamic]Fixup,
 	data_fixups: [dynamic]Fixup,
 	bit_sets: [dynamic]Interned_Bits,
+	classes: [dynamic]Interned_Class,
 	n_regs: int,
 	skip_register: int,
 	fail_label: Label,
@@ -64,6 +65,10 @@ Builder :: struct {
 }
 @(private="file")
 Interned_Bits :: struct { bits: Re_Bits, offset: int }
+@(private="file")
+INTERNED_MAX :: 64
+@(private="file")
+Interned_Class :: struct { set: []Re_Range, offset: int }
 
 Re_Program :: struct #align (16) {
 	bytes:    int,
@@ -294,7 +299,34 @@ append_joined :: proc(kids: ^[dynamic]^Ir, n: ^Ir) {
 		kids[len(kids) - 1] = text_ir(slice.concatenate([][]u16{last.units, n.units}), slice.concatenate([][]u16{last.masks, n.masks}))
 		return
 	}
+	if len(kids) > 0 {
+		if joined := join_repeats(kids[len(kids) - 1], n); joined != nil {
+			kids[len(kids) - 1] = joined
+			return
+		}
+	}
 	append_one(kids, n)
+}
+
+@(private="file")
+join_repeats :: proc(a, b: ^Ir) -> ^Ir {
+	if a.kind != .Repeat && b.kind != .Repeat || a.kind == .Repeat && b.kind == .Repeat && a.greedy != b.greedy { return nil }
+	x := a.kind == .Repeat ? a.kids[0] : a
+	y := b.kind == .Repeat ? b.kids[0] : b
+	if x.kind != y.kind { return nil }
+	#partial switch x.kind {
+	case .Text: if len(x.units) != 1 || len(y.units) != 1 || x.units[0] != y.units[0] || x.masks[0] != y.masks[0] { return nil }
+	case .Set: if !slice.equal(x.set, y.set) { return nil }
+	case: return nil
+	}
+	n := new_ir(.Repeat)
+	n^ = a.kind == .Repeat ? a^ : b^
+	n.min, n.max = 0, 0
+	for k in ([2]^Ir{a, b}) {
+		n.min = add_length(n.min, k.kind == .Repeat ? k.min : 1)
+		n.max = add_length(n.max, k.kind == .Repeat ? k.max : 1)
+	}
+	return n
 }
 
 @(private="file")
@@ -694,8 +726,10 @@ make_class :: proc(b: ^Builder, ranges: []Re_Range) -> (class: Re_Class, wide: [
 
 @(private="file")
 add_class :: proc(b: ^Builder, ranges: []Re_Range) -> int {
+	for c in b.classes { if slice.equal(c.set, ranges) { return c.offset } }
 	class, wide, astral, pages, blocks := make_class(b, ranges)
-	offset := add_data(b, slice.bytes_from_ptr(&class, size_of(class)))
+	offset := add_data(b, slice.bytes_from_ptr(&class, b.wide ? size_of(class) : int(offset_of(Re_Class, wide))))
+	if len(b.classes) < INTERNED_MAX { append_one(&b.classes, Interned_Class{ranges, offset}) }
 	link :: proc(b: ^Builder, at: int, bytes: []u8) {
 		if len(bytes) == 0 { return }
 		append_one(&b.data_fixups, Fixup{at, .Data, add_data(b, bytes, 8)})
