@@ -169,13 +169,14 @@ else {
     const child = fork(fileURLToPath(import.meta.url), [...process.argv.slice(2), "--worker", String(index), "--seed", seed, ...flags], { execArgv: ["--expose-internals", "--no-warnings", "--stack-size=3900", "--max-old-space-size=2048"] });
     let finished = false, at = null, stats = {};
     const hung = () => child.kill("SIGKILL");
-    let watch = setTimeout(hung, 60000);
+    const grace = 60000 + +opts.shrink * 1000;
+    let watch = setTimeout(hung, grace);
     const collect = (s) => {
       for (const k in s) total[k] = (total[k] ?? 0) + s[k];
     };
     child.on("message", (m) => {
       clearTimeout(watch);
-      watch = setTimeout(hung, m.type === "at" ? 20000 + (+opts.shrink + timeout / 1000) * 1000 : 60000);
+      watch = setTimeout(hung, grace);
       if (m.type === "at") {
         at = m.index;
         stats = m.stats;
