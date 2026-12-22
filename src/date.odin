@@ -99,7 +99,7 @@ date_now :: proc "contextless" () -> f64 {
 
 ZONE_PAGE :: 29
 Zone_Entry :: struct { split: i64, before, after: i32 }
-Zone_Cache :: struct { ready: bool, entries: [128]Zone_Entry }
+Zone_Cache :: struct { ready: bool, entries: [1024]Zone_Entry }
 
 @(private="file")
 os_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: cstring) {
@@ -114,7 +114,7 @@ floor_1000 :: #force_inline proc "contextless" (t: i64) -> i64 { return t / 1000
 
 zone_offset :: #force_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
 	page := t >> ZONE_PAGE
-	e := &vm.builtins.zone.entries[page & 127]
+	e := &vm.builtins.zone.entries[page & 1023]
 	if e.split >> ZONE_PAGE != page { return zone_offset_miss(vm, t) }
 	return i64(t < e.split ? e.before : e.after)
 }
@@ -139,7 +139,7 @@ zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64
 		}
 		split = hi * 1000
 	}
-	zone.entries[page & 127] = {split, a * 1000, b * 1000}
+	zone.entries[page & 1023] = {split, a * 1000, b * 1000}
 	return i64(t < split ? a : b) * 1000
 }
 
