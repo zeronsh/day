@@ -26,6 +26,7 @@ static char *read_text(const char *path, size_t *length) {
 	if (!f) return NULL;
 	fseek(f, 0, SEEK_END);
 	*length = (size_t)ftell(f);
+	if (*length >= (size_t)1 << 40) { fclose(f); return NULL; }
 	rewind(f);
 	char *text = __real_malloc(*length + 1);
 	CHECK(fread(text, 1, *length, f) == *length);
