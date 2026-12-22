@@ -682,6 +682,7 @@ sb_init :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, cap := 0) {
 }
 
 @(private = "file") sb_grow :: #force_no_inline proc "contextless" (sb: ^Str_Builder, need: int, wide: bool) {
+	if sb.overflow { return }
 	h := &sb.vm.heap
 	width := wide ? 2 : 1
 	cap := sb.wide == wide ? max(need, sb.cap * 2) : max(need, sb.cap)
@@ -692,7 +693,7 @@ sb_init :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, cap := 0) {
 	}
 	if need > cap || h.refused {
 		sb.overflow = true
-		sb.len = 0
+		sb.len, sb.cap = 0, 0
 		return
 	}
 	s: ^String
