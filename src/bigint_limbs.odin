@@ -639,13 +639,29 @@ limbs_from_digits_size :: proc "contextless" (count, radix: int) -> int {
 	return count * bits / 64 + 3
 }
 
+@(private = "file")
+hex_value :: #force_inline proc "contextless" (p: [^]u8) -> u32 {
+	x := intrinsics.byte_swap(load(u64, p))
+	d := x & 0x0f0f_0f0f_0f0f_0f0f + (x >> 6 & 0x0101_0101_0101_0101) * 9
+	d = (d | d >> 4) & 0x00ff_00ff_00ff_00ff
+	d = (d | d >> 8) & 0x0000_ffff_0000_ffff
+	return u32(d | d >> 16)
+}
+
 limbs_from_digits :: proc "contextless" (s: string, radix: int, r: [^]u64) -> int {
 	if radix & (radix - 1) == 0 {
 		bits := uint(63 - intrinsics.count_leading_zeros(u64(radix)))
 		size := limbs_from_digits_size(len(s), radix)
 		limbs_zero(r, size)
 		at: uint
-		for i := len(s) - 1; i >= 0; i -= 1 {
+		last := len(s) - 1
+		if radix == 16 {
+			for ; last >= 15; last -= 16 {
+				r[at >> 6] = u64(hex_value(raw_data(s[last - 15:]))) << 32 | u64(hex_value(raw_data(s[last - 7:])))
+				at += 64
+			}
+		}
+		for i := last; i >= 0; i -= 1 {
 			x := u64(unit_digit(u16(s[i])))
 			limb, off := at >> 6, at & 63
 			r[limb] |= x << off

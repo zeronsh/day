@@ -1,6 +1,7 @@
 package day
 
 import "base:intrinsics"
+import "core:simd"
 
 BIG_MAX_BITS :: 1 << 30
 
@@ -275,11 +276,35 @@ bit_op :: #force_inline proc "contextless" (op: Big_Op, x, y: u64) -> u64 {
 	return x ~ y
 }
 
+@(private = "file")
+big_bitwise_positive :: proc "contextless" (vm: ^VM, op: Big_Op, a, b: ^BigInt) -> ^BigInt {
+	V :: #simd[4]u64
+	x, y := a, b
+	if x.n < y.n { x, y = y, x }
+	n, m := int(x.n), int(y.n)
+	if m == 0 { return op == .And ? y : x }
+	r := big_alloc(vm, op == .And ? m : n, false)
+	p, u, v := big_limbs(r), big_limbs(x), big_limbs(y)
+	i := 0
+	for ; i + 4 <= m; i += 4 {
+		s, t := load(V, u[i:]), load(V, v[i:])
+		#partial switch op {
+		case .And: store(p[i:], simd.bit_and(s, t))
+		case .Or:  store(p[i:], simd.bit_or(s, t))
+		case:      store(p[i:], simd.bit_xor(s, t))
+		}
+	}
+	for ; i < m; i += 1 { p[i] = bit_op(op, u[i], v[i]) }
+	if op != .And { limbs_copy(p[m:], u[m:], n - m) }
+	return big_trim(r)
+}
+
 big_bitwise :: proc "contextless" (vm: ^VM, op: Big_Op, a, b: ^BigInt) -> ^BigInt {
 	a_neg, b_neg := big_is_neg(a), big_is_neg(b)
 	na, nb := int(a.n), int(b.n)
 	x, y := big_limbs(a), big_limbs(b)
 	negative := bit_op(op, u64(a_neg), u64(b_neg)) != 0
+	if !a_neg && !b_neg { return big_bitwise_positive(vm, op, a, b) }
 	n := max(na, nb)
 	if op == .And && !(a_neg && b_neg) {
 		if a_neg { n = nb } else if b_neg { n = na } else { n = min(na, nb) }
@@ -389,8 +414,37 @@ big_parse :: proc "contextless" (vm: ^VM, s: string, radix := 0) -> (^BigInt, bo
 	return big_trim(b), true
 }
 
+@(private = "file")
+hex_text :: #force_inline proc "contextless" (x: u32) -> u64 {
+	d := u64(x)
+	d = (d | d << 16) & 0x0000_ffff_0000_ffff
+	d = (d | d << 8) & 0x00ff_00ff_00ff_00ff
+	d = (d | d << 4) & 0x0f0f_0f0f_0f0f_0f0f
+	letters := (d + 0x0606_0606_0606_0606) >> 4 & 0x0101_0101_0101_0101
+	return intrinsics.byte_swap(d + 0x3030_3030_3030_3030 + letters * ('a' - '0' - 10))
+}
+
+@(private = "file")
+big_to_hex :: proc "contextless" (vm: ^VM, a: ^BigInt) -> ^String {
+	x, n, sign := big_limbs(a), int(a.n), int(a.aux)
+	at := (limbs_bit_length(x, n) + 3) / 4 + sign
+	if at == 1 { return vm.atoms.chars[DIGITS[x[0]]] }
+	s, out := str_new_latin1(vm, at)
+	if sign != 0 { out[0] = '-' }
+	for limb in x[:n - 1] {
+		at -= 16
+		store(out[at:], [2]u64{hex_text(u32(limb >> 32)), hex_text(u32(limb))})
+	}
+	for top := x[n - 1]; top != 0; top >>= 4 {
+		at -= 1
+		out[at] = DIGITS[top & 15]
+	}
+	return s
+}
+
 big_to_str :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> ^String {
 	n, sign := int(a.n), int(a.aux)
+	if radix == 16 && n > 0 { return big_to_hex(vm, a) }
 	if n <= 1 {
 		buf: [65]u8 = ---
 		at := u64_digits(raw_data(buf[:]), len(buf), n == 0 ? 0 : big_limbs(a)[0], u64(radix))
