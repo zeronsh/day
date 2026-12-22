@@ -43,7 +43,7 @@ static const char *programs[] = {
 	"Promise.all([1, 2, 3].map(async x => { await null; reenter(x); return x * 2 })).then(a => { if (a.join() !== '2,4,6') wrong.push(7) })",
 	"{ const p = new Proxy({ a: 1 }, { get(t, k) { reenter(k); return t[k] }, has: () => (reenter(), true) }); p.a + ('z' in p) === 2 ? 1 : wrong.push(8) }",
 	"Array.from({ length: 5, get 2() { reenter(1); return 9 } }, x => x ?? 0).join() === '0,0,9,0,0' ? 1 : wrong.push(9)",
-	"class A { static #n = 0; #v = reenter(1); static make() { return new A().#v, ++A.#n } } A.make() === 1 ? 1 : wrong.push(10)",
+	"{ class A { static #n = 0; #v = reenter(1); static make() { return new A().#v, ++A.#n } } A.make() === 1 ? 1 : wrong.push(10) }",
 	"{ const o = { valueOf() { reenter(2); return 21 } }; o * 2 === 42 && `${{ toString: () => (reenter(), 'q') }}` === 'q' ? 1 : wrong++ }",
 	"new Uint8Array([3, 1, 2]).sort((a, b) => (reenter(a), a - b)).join() === '1,2,3' ? 1 : wrong++",
 	"try { reenter(1); throw keep(new Error('x')) } catch (e) { reenter(e); 1 } finally { reenter(2) }",
@@ -64,7 +64,7 @@ static const char *programs[] = {
 	"/(a+)+$/.test('a'.repeat(24) + 'b') ? wrong++ : 1",
 	"(3n ** 2000n / 3n ** 1999n) === 3n && BigInt((7n ** 300n).toString()) === 7n ** 300n ? 1 : wrong++",
 	"console.log('text', keep({ a: [1, 2] })); 1",
-	"let ref = keep(reenter); ref(1, 2, 3); new made(1); 1",
+	"{ const ref = keep(reenter); ref(1, 2, 3); new made(1); 1 }",
 };
 #define PROGRAMS (int)(sizeof programs / sizeof *programs)
 
@@ -251,7 +251,7 @@ static void check_ref(host *h, frame *f, held_ref *r) {
 	case 1:
 		CHECK(day_typeof(vm, v) == DAY_OBJECT);
 		v = day_get(vm, v, "tag");
-		if (settle(h, f, day_typeof(vm, v) != DAY_EXCEPTION)) CHECK(day_to_number(vm, v, &n) ? n == r->tag : day_is_interrupt(vm, day_take_exception(vm)));
+		if (settle(h, f, day_typeof(vm, v) != DAY_EXCEPTION) && settle(h, f, day_to_number(vm, v, &n))) CHECK(n == r->tag);
 		break;
 	case 2: {
 		const char *text = day_to_string(vm, v, &length);
@@ -269,7 +269,7 @@ static void check_ref(host *h, frame *f, held_ref *r) {
 		break;
 	case 5:
 		v = day_call(vm, v, day_undefined(), NULL, 0);
-		if (settle(h, f, day_typeof(vm, v) != DAY_EXCEPTION)) CHECK(!day_to_number(vm, v, &n) ? day_is_interrupt(vm, day_take_exception(vm)) : n == r->tag);
+		if (settle(h, f, day_typeof(vm, v) != DAY_EXCEPTION) && settle(h, f, day_to_number(vm, v, &n))) CHECK(n == r->tag);
 		break;
 	case 6:
 		if (settle(h, f, day_to_int64(vm, v, &whole))) CHECK(whole == (int64_t)r->tag * 1000000007);
@@ -317,7 +317,7 @@ static void act(host *h, frame *f) {
 	int64_t whole;
 	const char *names[] = {"a", "b", "0", "length", "constructor", "then"};
 	const char *name = names[next(6)];
-	switch (next(44)) {
+	switch (next(52)) {
 	case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: {
 		const char *source = programs[next((uint64_t)PROGRAMS)];
 		got(h, f, eval(vm, source));
@@ -382,6 +382,46 @@ static void act(host *h, frame *f) {
 	case 38: got(h, f, day_array_buffer(vm, NULL, next(4096), NULL, NULL)); break;
 	case 39: settle(h, f, day_detach(vm, a)); break;
 	case 40: { unsigned char *bytes = day_bytes(vm, a, &length); if (length) { bytes[0]++; bytes[length - 1]++; } break; }
+	case 44: case 45: {
+		day_vm *outer = day_enter(vm);
+		several(h, f, 6);
+		day_leave(vm, outer);
+		break;
+	}
+	case 46: got(h, f, day_keys(vm, a)); break;
+	case 47: settle(h, f, day_delete(vm, a, day_number((double)next(4)))); break;
+	case 48: {
+		char text[40];
+		memset(text, 1, sizeof text);
+		length = day_utf8(vm, a, text, 32);
+		CHECK((length == SIZE_MAX) == (day_typeof(vm, a) != DAY_STRING));
+		if (length > 32) CHECK(text[0] == 1);
+		CHECK(text[length > 32 ? 32 : length] == 1);
+		break;
+	}
+	case 49: {
+		uint64_t words[6], back[6];
+		size_t filled = next(7);
+		bool negative = next(2), sign = false;
+		for (int i = 0; i < 6; i++) words[i] = next(3) ? next(UINT64_MAX) : 0;
+		day_value big = day_bigint_words(vm, negative, words, filled);
+		if (!got(h, f, big)) break;
+		size_t used = day_bigint_read(vm, big, &sign, back, 6);
+		while (filled && !words[filled - 1]) filled--;
+		CHECK(used == filled && memcmp(words, back, used * 8) == 0 && (used == 0 || sign == negative));
+		break;
+	}
+	case 50: {
+		ptrdiff_t bytes = (ptrdiff_t)next(4 << 20);
+		day_adjust_memory(vm, bytes);
+		several(h, f, 2);
+		day_adjust_memory(vm, -bytes);
+		break;
+	}
+	case 51:
+		if (next(4)) day_set_eval(vm, next(2));
+		else if (next(10) == 0) settle(h, f, day_freeze(vm));
+		break;
 	case 41: case 42: case 43: {
 		host *x = acquire();
 		if (!x) break;

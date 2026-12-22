@@ -440,6 +440,13 @@ static void frozen(day_vm *vm) {
 	}
 	CHECK(eval_number(vm, "var fresh = [3, 1, 2]; fresh.sort(); fresh.push(4); class K extends Array {} const k = new K(1, 2); k.z = 1; fresh.join('').length + k.length + add(1, 2)") == 9);
 	CHECK(day_freeze(vm));
+	day_vm *traps = day_new();
+	eval(traps, "{ let first = true; const churn = () => { const l = []; for (let i = 0; i < 200; i++) l.push({ i }); return l }; globalThis.proxy = new Proxy({}, {"
+		"ownKeys() { churn(); const keys = first ? ['p', 'q', 'r'] : []; first = false; return keys },"
+		"getOwnPropertyDescriptor(t, k) { churn(); return { value: { fresh: [k, {}] }, configurable: true, enumerable: true, writable: true } },"
+		"preventExtensions(t) { Object.preventExtensions(t); churn(); return true } }) }");
+	CHECK(day_freeze(traps));
+	day_free(traps);
 }
 
 int main(int count, char **arguments) {

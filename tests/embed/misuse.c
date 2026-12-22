@@ -57,6 +57,12 @@ static void finalizer_calls(day_vm *vm) {
 static void left_twice(day_vm *vm) { day_vm *outer = day_enter(vm); day_leave(vm, outer); day_leave(vm, outer); }
 static void freed_inside(day_vm *vm) { day_enter(vm); day_free(vm); }
 
+static void crossed_visits(day_vm *vm) {
+	day_vm *outer = day_enter(vm);
+	day_enter(other);
+	day_leave(vm, outer);
+}
+
 static const struct { void (*run)(day_vm *); const char *says; } cases[] = {
 	{closed_scope, "day: a value was used after its scope closed, or in another VM\n"},
 	{foreign_value, "day: a value was used after its scope closed, or in another VM\n"},
@@ -70,6 +76,7 @@ static const struct { void (*run)(day_vm *); const char *says; } cases[] = {
 	{finalizer_calls, "day: a finalizer called into the VM\n"},
 	{left_twice, "day: a VM was left more often than it was entered\n"},
 	{freed_inside, "day: a VM was freed while it was running\n"},
+	{crossed_visits, "day: visits to VMs have to end in the reverse order\n"},
 };
 
 int main(void) {

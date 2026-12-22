@@ -287,6 +287,7 @@ when EMBED {
 
 	host_leave :: proc "contextless" (vm, outer: ^VM) {
 		if vm.embed.depth == 0 { misuse("a VM was left more often than it was entered") }
+		if running_vm != vm { misuse("visits to VMs have to end in the reverse order") }
 		vm.embed.depth -= 1
 		if vm.embed.depth == 0 || outer != nil { leave_switching(vm, outer) }
 	}
@@ -765,19 +766,20 @@ when EMBED {
 
 	intrinsics_freeze :: proc(vm: ^VM) -> (ok: bool) {
 		seen: map[^Object]struct {}
-		work: [dynamic]^Object
-		defer { delete(seen); delete(work) }
-		add :: proc(seen: ^map[^Object]struct {}, work: ^[dynamic]^Object, v: Value) {
+		defer delete(seen)
+		work := new_array(vm, 0)
+		add :: proc(vm: ^VM, seen: ^map[^Object]struct {}, work: ^Object, v: Value) {
 			if !is_object(v) { return }
 			o := as_object(v)
 			if o in seen { return }
 			seen[o] = {}
-			append_one(work, o)
+			array_keep(vm, work, v)
 		}
-		add(&seen, &work, from_cell(vm.global))
-		for p in vm.protos { if p != nil { add(&seen, &work, from_cell(p)) } }
-		for len(work) > 0 {
-			o := pop(&work)
+		add(vm, &seen, work, from_cell(vm.global))
+		for p in vm.protos { if p != nil { add(vm, &seen, work, from_cell(p)) } }
+		for at := 0; at < int(elem_hdr(work).len); at += 1 {
+			o := as_object(work.bf[at])
+			heap_ok(vm) or_return
 			keys := own_keys(vm, o, .All) or_return
 			for i in 0 ..< int(elem_hdr(keys).len) {
 				key := to_key(vm, keys.bf[i]) or_return
@@ -785,16 +787,16 @@ when EMBED {
 				if !p.found { continue }
 				if .Accessor in p.attrs {
 					a := (^Accessor)(uintptr(p.value))
-					add(&seen, &work, a.get)
-					add(&seen, &work, a.set)
-				} else { add(&seen, &work, p.value) }
+					add(vm, &seen, work, a.get)
+					add(vm, &seen, work, a.set)
+				} else { add(vm, &seen, work, p.value) }
 				if o != vm.global || .Configurable not_in p.attrs { continue }
 				d := Prop_Desc{mask = {.Configurable}, value = EMPTY, get = EMPTY, set = EMPTY}
 				if .Accessor not_in p.attrs { d.mask += {.Writable} }
 				define_own(vm, o, key, d, true) or_return
 			}
 			if o != vm.global && o.kind != .Typed_Array { set_integrity(vm, o, true) or_return }
-			if proto := get_prototype_of(vm, o) or_return; proto != nil { add(&seen, &work, from_cell(proto)) }
+			if proto := get_prototype_of(vm, o) or_return; proto != nil { add(vm, &seen, work, from_cell(proto)) }
 		}
 		return true
 	}

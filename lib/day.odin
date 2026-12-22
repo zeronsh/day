@@ -462,7 +462,7 @@ inspect :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
 	cell, bytes := day.bytes_new(vm, len(text) + 1, false)
 	day.copy_bytes(bytes, raw_data(text), len(text))
 	bytes[len(text)] = 0
-	day.handle_new(vm, day.from_cell(cell))
+	if day.handle_new(vm, day.from_cell(cell)) == FAILED { return nil }
 	store_size(length, len(text))
 	return cstring(bytes)
 }
