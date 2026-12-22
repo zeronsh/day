@@ -30,7 +30,6 @@ Builtin_State :: struct {
 	json_writer:      Json_Writer_Cache,
 	start:            time.Tick,
 	random:           [2]u64,
-	zone:             Zone_Cache,
 	regexp:           Regexp_State,
 }
 

@@ -13,6 +13,7 @@ Atom_Table :: struct {
 	small:    [256]^String,
 	numbers:  [256]Number_Cache_Entry,
 	registry: ^Object,
+	settled:  bool,
 	young:    [dynamic]^String,
 	norm:     ^Norm_Table,
 }
@@ -85,9 +86,12 @@ atoms_roots :: proc "contextless" (vm: ^VM, full: bool, $visit: proc "contextles
 	if vm.compiler.active > 0 {
 		if full { for e in vm.atoms.slots { if e != 0 { visit(vm, atom_ptr(e)) } } } else { for s in vm.atoms.young { visit(vm, s) } }
 	}
-	fields := ([^]Key)(&vm.names)
-	for i in 0 ..< size_of(Names) / size_of(Key) { if fields[i] != 0 { visit(vm, (^Cell)(uintptr(fields[i]))) } }
-	for s in vm.atoms.chars { if s != nil { visit(vm, s) } }
+	if full || !vm.atoms.settled {
+		fields := ([^]Key)(&vm.names)
+		for i in 0 ..< size_of(Names) / size_of(Key) { if fields[i] != 0 { visit(vm, (^Cell)(uintptr(fields[i]))) } }
+		for s in vm.atoms.chars { if s != nil { visit(vm, s) } }
+		vm.atoms.settled = true
+	}
 	for s in vm.atoms.small { if s != nil { visit(vm, s) } }
 	if vm.atoms.registry != nil { visit(vm, vm.atoms.registry) }
 }

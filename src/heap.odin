@@ -106,12 +106,14 @@ Heap :: struct {
 	stress:     int,
 	stack_base: uintptr,
 	stats:      Gc_Stats,
+	refills:    int,
 }
 Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
 
-NURSERY_MIN :: 1 << 20
+NURSERY_MIN :: 1 << 19
 NURSERY_MAX :: 64 << 20
-MAJOR_MIN :: 2 << 20
+NURSERY_REFILLS :: 160
+MAJOR_MIN :: 1 << 20
 MARK_WORK_HIGH :: 50
 TOUCH_FROM :: 32
 MARK_RING :: 16
@@ -471,6 +473,7 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 			asan_poison(start, int(end - start))
 			asan_unpoison(start, int(size))
 			h.young += int(end - start)
+			h.refills += 1
 			b.cur = start + size
 			b.end = end
 			return (^Cell)(start)
@@ -775,8 +778,10 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)), (h.limit - total) >> BLOCK_SHIFT))
 	}
 	h.young = 0
-	nursery := steady && h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
-	h.young_limit = max(min(max(min(nursery, h.major_at - total), NURSERY_MIN), h.limit_at - total), HEAP_STEP)
+	least := h.refills < NURSERY_REFILLS ? NURSERY_MIN : 2 * NURSERY_MIN
+	h.refills = 0
+	nursery := steady && h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, least, NURSERY_MAX)
+	h.young_limit = max(min(max(min(nursery, h.major_at - total), least), h.limit_at - total), HEAP_STEP)
 }
 
 when GC_STRESS > 0 {
@@ -888,7 +893,7 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) -> (small, large: int) {
 				info.state = .Free
 			} else {
 				live += count * int(info.units) << GRANULE_SHIFT
-				if count < BLOCK_GRANULES / int(info.units) {
+				if cells := BLOCK_GRANULES / int(info.units); count < cells - cells / 8 {
 					info.sweep = 0
 					info.next = 0
 					if tails[info.class] == 0 { h.avail[info.class] = i } else { h.blocks[tails[info.class]].next = i }
