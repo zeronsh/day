@@ -591,9 +591,10 @@ canonical_numeric :: proc "contextless" (vm: ^VM, key: Key) -> (f: f64, yes: boo
 
 @(private = "file")
 typed_index :: proc "contextless" (t: ^Typed_Array, f: f64) -> (i: int, valid: bool) {
-	if !(f >= 0 && f < f64(t.len)) || transmute(u64)f >> 63 != 0 { return }
+	if !(f >= 0 && f < 4294967296) || transmute(u64)f >> 63 != 0 { return -1, false }
 	i = int(f)
-	return i, f64(i) == f
+	if f64(i) != f { return -1, false }
+	return i, i < t.len
 }
 
 @(private = "file")
@@ -754,9 +755,9 @@ set_on :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, v: Value, recei
 			f, yes := canonical_numeric(vm, key)
 			if !yes { break }
 			t := (^Typed_Array)(o)
-			i, valid := typed_index(t, f)
+			i, _ := typed_index(t, f)
 			finished: bool
-			done, finished = typed_set_on(vm, t, valid ? i : -1, v, receiver) or_return
+			done, finished = typed_set_on(vm, t, i, v, receiver) or_return
 			if finished { return done, true }
 			return set_on_receiver(vm, key, v, receiver)
 		case .Array:

@@ -151,8 +151,8 @@ host_eval_script :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]d
 
 host_detach_array_buffer :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (result: day.Value, ok: bool) {
 	buffer := day.arg(args, argc, 0)
-	transfer := day.get(vm, buffer, day.atom(vm, "transfer")) or_return
-	day.call(vm, transfer, buffer) or_return
+	if !day.is_kind(buffer, .Array_Buffer) || .Immutable in (^day.Array_Buffer)(day.as_cell(buffer)).bflags { return day.throw_type(vm, "cannot detach this buffer") }
+	day.buffer_detach(vm, (^day.Array_Buffer)(day.as_cell(buffer)))
 	return day.NULL, true
 }
 

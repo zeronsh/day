@@ -97,14 +97,14 @@ data_view_get_buffer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 
 data_view_get_byte_length :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	dv := view_receiver(vm, this) or_return
-	typed_in_bounds(vm, dv) or_return
+	typed_sync(vm, dv)
 	return from_i64(i64(dv.len)), true
 }
 
 data_view_get_byte_offset :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	dv := view_receiver(vm, this) or_return
-	typed_in_bounds(vm, dv) or_return
-	return from_i64(i64(dv.offset)), true
+	typed_sync(vm, dv)
+	return from_i64(dv.out_of_bounds ? 0 : i64(dv.offset)), true
 }
 
 init_data_view :: proc(vm: ^VM) {

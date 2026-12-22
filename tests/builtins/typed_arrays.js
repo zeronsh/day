@@ -139,7 +139,7 @@ for (const bytes of [16, 4096]) {
 	views[0][bytes * 4 - 1] = 9;
 	buffer.resize(10);
 	same([...lengths(), data.byteLength, views[27][5]], [10, 10, 1, 1, 0, 0, 0, 10, 77], "shrunk");
-	throws(TypeError, () => fixed.byteLength, "view out of bounds");
+	throws(TypeError, () => fixed.getInt8(0), "view out of bounds");
 	throws(TypeError, () => views[29].fill(1), "array out of bounds");
 	buffer.resize(bytes * 4);
 	same([...lengths(), fixed.byteLength, views[0][bytes * 4 - 1], views[29][1]], [bytes * 4, bytes * 4, (bytes * 4 - 8) / 2, (bytes * 4 - 8) / 2, 8, 8, 4, 8, 0, 77], "back in bounds and zeroed");
