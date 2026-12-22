@@ -385,15 +385,6 @@ construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args
 }
 
 @(private = "file")
-proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, ok: bool) {
-	if p.handler == nil { return throw_type(vm, "Cannot perform '%s' on a proxy that has been revoked", name) }
-	trap = get(vm, from_cell(p.handler), name) or_return
-	if is_nullish(trap) { return UNDEFINED, true }
-	if !is_callable(trap) { return throw_type(vm, "proxy trap '%s' is not a function", name) }
-	return trap, true
-}
-
-@(private = "file")
 prepend_bound :: proc "contextless" (vm: ^VM, f: ^Bound_Function, args: [^]Value, argc: int) -> (merged: [^]Value, n: int, ok: bool) {
 	n = f.n_args + argc
 	merged = vm.top

@@ -27,12 +27,6 @@ this_string :: #force_inline proc "contextless" (vm: ^VM, this: Value) -> (ret: 
 	return int(clamp(to_integer(vm, v) or_return, 0, f64(len))), true
 }
 
-@(private = "file") is_regexp :: proc "contextless" (vm: ^VM, v: Value) -> (ret: bool, ok: bool) {
-	if !is_object(v) { return false, true }
-	m := get(vm, v, vm.names.Symbol_match) or_return
-	return is_undefined(m) ? cell_kind(v) == .RegExp : to_bool(m), true
-}
-
 @(private = "file") string_value :: #force_inline proc "contextless" (s: ^String, ok: bool) -> (Value, bool) {
 	return ok ? from_cell(s) : EXC, ok
 }

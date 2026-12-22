@@ -215,7 +215,3 @@ interp_init :: proc(vm: ^VM) {
 	vm.interp.sets = raw_data(make([]Mega_Entry, MEGA_ENTRIES))
 	vm.interp.lexicals = new_object(vm, nil, 0)
 }
-
-interp_roots :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
-	if vm.interp.lexicals != nil { visit(vm, vm.interp.lexicals) }
-}

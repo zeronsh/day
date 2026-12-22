@@ -52,12 +52,6 @@ module_root :: proc "contextless" (vm: ^VM, v: Value) {
 	array_push(vm, vm.modules.roots, v)
 }
 
-module_take_exception :: proc "contextless" (vm: ^VM) -> Value {
-	e := vm.exception
-	vm.exception = EMPTY
-	return e
-}
-
 @(private = "file") module_add :: proc(vm: ^VM, id: Module_Id, info: ^Module_Info) -> ^Module {
 	m := new(Module)
 	m.id = {strings.clone(id.name), strings.clone(id.type)}
@@ -275,11 +269,6 @@ module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 	return m.namespace
 }
 
-@(private = "file") box_store :: proc "contextless" (vm: ^VM, box: ^Box, v: Value) {
-	box.value = v
-	barrier(vm, box, v)
-}
-
 @(private = "file") import_error :: proc(vm: ^VM, m: ^Module, request: int, name: Key, r: Resolution) -> bool {
 	from := m.info.requests[request].specifier
 	if r.status == .Ambiguous {
@@ -375,7 +364,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 	w: Walk
 	defer delete(w.stack)
 	if !evaluate_inner(vm, &w, m) {
-		error := module_take_exception(vm)
+		error := take_exception(vm)
 		for x in w.stack { module_fail(vm, x, error) }
 		promise_reject(vm, promise, error)
 	} else if m.status == .Evaluated {
@@ -444,7 +433,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 	v, ok := module_execute(vm, m)
 	if !ok {
 		p := promise_new(vm)
-		promise_reject(vm, p, module_take_exception(vm))
+		promise_reject(vm, p, take_exception(vm))
 		v = from_cell(p)
 	}
 	promise_perform_then(vm, (^Promise)(as_object(v)), module_callback(vm, m, async_fulfilled), module_callback(vm, m, async_rejected))
@@ -508,7 +497,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 		} else if _, ok := module_execute(vm, p); ok {
 			async_finish(vm, p)
 		} else {
-			async_reject(vm, p, module_take_exception(vm))
+			async_reject(vm, p, take_exception(vm))
 		}
 	}
 	return UNDEFINED, true
@@ -544,11 +533,11 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 	promise := promise_new(vm)
 	m, ok := import_begin(vm, referrer, specifier, options)
 	if !ok {
-		promise_reject(vm, promise, module_take_exception(vm))
+		promise_reject(vm, promise, take_exception(vm))
 	} else if module_load(vm, m) {
 		enqueue_job(vm, import_continue, from_int(i32(m.index)), from_cell(promise))
 	} else {
-		enqueue_job(vm, import_load_failed, from_cell(promise), module_take_exception(vm))
+		enqueue_job(vm, import_load_failed, from_cell(promise), take_exception(vm))
 	}
 	return from_cell(promise), true
 }
@@ -606,7 +595,7 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 	m := vm.modules.all[as_int(args[0])]
 	promise := args[1]
 	if !module_link(vm, m) {
-		promise_reject(vm, (^Promise)(as_object(promise)), module_take_exception(vm))
+		promise_reject(vm, (^Promise)(as_object(promise)), take_exception(vm))
 		return UNDEFINED, true
 	}
 	done := module_evaluate(vm, m)

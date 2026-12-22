@@ -23,7 +23,6 @@ TAKE_FOREVER :: max(i64)
 MAX_SAFE_INTEGER :: 9007199254740991.0
 
 Zip_Mode :: enum i64 { Shortest, Longest, Strict }
-Zip_Inputs :: struct { iters, padding, keys: ^Object }
 
 FLAT_FN, FLAT_ITER, FLAT_NEXT :: 0, 1, 2
 
@@ -547,7 +546,6 @@ iterator_drop :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	return helper_create(vm, .Helper_Drop, this, next, UNDEFINED, n)
 }
 
-@(private="file")
 is_integral :: #force_inline proc "contextless" (f: f64) -> bool { return abs(f) >= 4503599627370496.0 ? abs(f) <= max(f64) : f64(i64(f)) == f }
 
 @(private="file")

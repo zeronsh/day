@@ -113,11 +113,6 @@ big_cmp_f64 :: proc "contextless" (a: ^BigInt, f: f64) -> (order: int, unordered
 	return t.sticky ? side : 0, false
 }
 
-big_eq_f64 :: proc "contextless" (a: ^BigInt, f: f64) -> bool {
-	order, unordered := big_cmp_f64(a, f)
-	return order == 0 && !unordered
-}
-
 big_neg :: proc "contextless" (vm: ^VM, a: ^BigInt) -> ^BigInt {
 	if a.n == 0 { return a }
 	b := big_alloc(vm, int(a.n), !big_is_neg(a))

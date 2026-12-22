@@ -1,11 +1,9 @@
 package day
 
-key_equals :: #force_inline proc "contextless" (v: Value, k: Key) -> bool { return u64(v) == u64(k) }
 is_accessor_desc :: #force_inline proc "contextless" (d: Prop_Desc) -> bool { return d.get != EMPTY || d.set != EMPTY }
 data_desc :: #force_inline proc "contextless" (v: Value, attrs := ATTR_DEFAULT) -> Prop_Desc {
 	return {mask = {.Writable, .Enumerable, .Configurable}, attrs = attrs, value = v}
 }
-object_or_undefined :: #force_inline proc "contextless" (o: ^Object) -> Value { return o == nil ? UNDEFINED : from_cell(o) }
 object_or_null :: #force_inline proc "contextless" (o: ^Object) -> Value { return o == nil ? NULL : from_cell(o) }
 
 is_array :: proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, ok: bool) {

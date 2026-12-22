@@ -1,6 +1,5 @@
 package day
 
-@(private = "file")
 proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, ok: bool) {
 	marker: u8
 	if uintptr(&marker) < vm.native_limit {

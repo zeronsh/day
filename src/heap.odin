@@ -300,12 +300,6 @@ alloc_fast :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) 
 	return c
 }
 
-alloc_tenured :: proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell {
-	c := alloc(vm, size, kind)
-	gc_tenure(vm, c)
-	return c
-}
-
 gc_tenure :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	g := (uintptr(c) - vm.heap.base) >> GRANULE_SHIFT
 	w := &vm.heap.marks[g >> 6]

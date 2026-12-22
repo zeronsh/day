@@ -42,7 +42,6 @@ Json_Level :: struct {
 	i, n:   i64,
 	kind:   Json_Level_Kind,
 }
-JSON_LEVEL_SLOTS :: size_of(Json_Level) / 8
 
 Json_Writer :: struct {
 	vm:       ^VM,

@@ -101,14 +101,6 @@ new_array_from :: proc "contextless" (vm: ^VM, vals: []Value) -> ^Object {
 	return a
 }
 
-elements_init :: proc "contextless" (vm: ^VM, o: ^Object, vals: []Value) {
-	if len(vals) == 0 { return }
-	elems_reserve(vm, o, len(vals), true)
-	intrinsics.mem_copy_non_overlapping(o.bf, raw_data(vals), len(vals) * 8)
-	elem_hdr(o).len = u32(len(vals))
-	barrier_cell(vm, o)
-}
-
 object_copy_shell :: proc "contextless" (vm: ^VM, from: ^Object, size: int, vals: []Value) -> ^Object {
 	o := (^Object)(alloc(vm, size, from.kind))
 	s := obj_shape(vm, from)
@@ -1144,5 +1136,4 @@ set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool {
 	return set(vm, from_cell(o), vm.names.length, from_i64(n))
 }
 
-private_find :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, name: Key) -> (p: ^Value, attrs: Prop_Attrs, found: bool) { return slot_find(vm, o, name) }
 private_add :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, name: Key, v: Value, attrs: Prop_Attrs) { slot_add(vm, o, name, v, attrs) }

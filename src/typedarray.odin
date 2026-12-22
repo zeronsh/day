@@ -415,5 +415,3 @@ typed_buffer :: proc "contextless" (vm: ^VM, ta: ^Typed_Array) -> ^Array_Buffer 
 typed_sync :: #force_inline proc "contextless" (vm: ^VM, ta: ^Typed_Array) {
 	if ta.tracking { buffer_sync(vm, ta.buffer) }
 }
-
-typed_bytes :: #force_inline proc "contextless" (ta: ^Typed_Array) -> []u8 { return ta.data[:ta.len << ta.shift] }

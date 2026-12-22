@@ -5,9 +5,6 @@ import "base:intrinsics"
 @(private = "file") intrinsic_handlers: [Intrinsic]Op_Handler
 
 @(private = "file")
-to_double :: #force_inline proc "contextless" (v: Value, t: u64) -> f64 { return num(v, t) }
-
-@(private = "file")
 round_with :: proc($OP: Intrinsic) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 		v := r[ins_b(i) + 4]

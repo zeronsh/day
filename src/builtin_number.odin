@@ -29,13 +29,6 @@ number_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	return from_cell(w), true
 }
 
-is_integral :: #force_inline proc "contextless" (v: Value) -> bool {
-	if is_int(v) { return true }
-	if !is_double(v) { return false }
-	f := as_double(v)
-	return f - f == 0 && f64_trunc(f) == f
-}
-
 number_is_finite :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 	v := arg(args, argc, 0)
 	return from_bool(is_number(v) && as_num(v) - as_num(v) == 0), true
@@ -45,11 +38,12 @@ number_is_nan :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	return from_bool(is_number(v) && as_num(v) != as_num(v)), true
 }
 number_is_integer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	return from_bool(is_integral(arg(args, argc, 0))), true
+	v := arg(args, argc, 0)
+	return from_bool(is_int(v) || is_double(v) && is_integral(as_double(v))), true
 }
 number_is_safe_integer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 	v := arg(args, argc, 0)
-	return from_bool(is_integral(v) && abs(as_num(v)) <= 9007199254740991), true
+	return from_bool(is_number(v) && is_integral(as_num(v)) && abs(as_num(v)) <= 9007199254740991), true
 }
 
 global_is_finite :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
