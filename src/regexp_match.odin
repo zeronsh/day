@@ -224,10 +224,12 @@ re_find_direct :: proc "contextless" (direct: Re_Direct, operand: uintptr, p, en
 	to = from[1:]
 	if direct == .Run {
 		class := (^Re_Class)(operand)
-		for ; uintptr(end) - uintptr(to) >= 16; to = to[16:] {
-			if i, found := first_lane(transmute(Vec)simd.lanes_eq(set_lanes(class, load(Vec, to)), Vec(0))); found { return from, to[i:] }
+		if to == end || !class_has_unit(class, to[0]) { return from, to }
+		to = to[1:]
+		for ; uintptr(to) < uintptr(end); to = to[16:] {
+			if i, found := first_lane(transmute(Vec)simd.lanes_eq(set_lanes(class, transmute(Vec)load_past_end(to)), Vec(0))); found { return from, ([^]u8)(min(uintptr(to[i:]), uintptr(end))) }
 		}
-		for to != end && class_has_unit(class, to[0]) { to = to[1:] }
+		return from, end
 	}
 	return from, to
 }
@@ -274,28 +276,20 @@ find_start :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, op
 		a, b := int(pair.offsets[0]), int(pair.offsets[1])
 		va, vb, ma, mb := T(pair.values[0]), T(pair.values[1]), T(pair.masks[0]), T(pair.masks[1])
 		stop := end[-int(pair.last):]
-		for uintptr(stop) >= uintptr(p) + 16 {
-			hit := simd.lanes_eq(load(V, p[a:]) | V(ma), V(va)) & simd.lanes_eq(load(V, p[b:]) | V(mb), V(vb))
-			if i, found := first_lane(transmute(V)hit); found { return p[i:] }
-			p = p[LANES:]
-		}
-		for uintptr(p) < uintptr(stop) {
-			if p[a] | ma == va && p[b] | mb == vb { return p }
-			p = p[1:]
+		for ; uintptr(p) < uintptr(stop); p = p[LANES:] {
+			hit := simd.lanes_eq(transmute(V)load_past_end(p[a:]) | V(ma), V(va)) & simd.lanes_eq(transmute(V)load_past_end(p[b:]) | V(mb), V(vb))
+			if i, found := first_lane(transmute(V)hit); found { return uintptr(p[i:]) < uintptr(stop) ? p[i:] : nil }
 		}
 		return nil
 	} else when K == .Two_Sets {
 		first, second := (^Re_Class)(uintptr(operand)), (^Re_Class)(uintptr(operand) + uintptr(RE_NARROW_CLASS))
 		stop := end[-1:]
 		when T == u8 {
-			for uintptr(stop) >= uintptr(p) + 16 {
-				if i, found := first_lane(set_lanes(first, load(Vec, p)) & set_lanes(second, load(Vec, p[1:]))); found { return p[i:] }
-				p = p[16:]
+			for ; uintptr(p) < uintptr(stop); p = p[16:] {
+				if i, found := first_lane(set_lanes(first, transmute(Vec)load_past_end(p)) & set_lanes(second, transmute(Vec)load_past_end(p[1:]))); found { return uintptr(p[i:]) < uintptr(stop) ? p[i:] : nil }
 			}
-		}
-		for uintptr(p) < uintptr(stop) {
-			if class_has_unit(first, p[0]) && class_has_unit(second, p[1]) { return p }
-			p = p[1:]
+		} else {
+			for ; uintptr(p) < uintptr(stop); p = p[1:] { if class_has_unit(first, p[0]) && class_has_unit(second, p[1]) { return p } }
 		}
 		return nil
 	} else when K == .Always {
