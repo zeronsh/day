@@ -31,6 +31,8 @@ programs() {
     $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
+./build.sh embed "$work/day"
+sh tests/smoke.sh "$work/day"
 for v in $variants; do [ "$v" = shared ] || library "$v" & done; wait
 for v in $variants; do programs "$v" & done; wait
 
