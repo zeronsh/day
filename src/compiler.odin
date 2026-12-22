@@ -137,7 +137,7 @@ alloc_regs :: proc(g: ^Gen, n: int) -> int {
 }
 temp :: #force_inline proc(g: ^Gen) -> int { return alloc_regs(g, 1) }
 reserve :: proc(g: ^Gen, n: int) { if g.next + n > g.high { g.high = g.next + n } }
-is_temp :: #force_inline proc(g: ^Gen, r: int) -> bool { return r >= g.local_top || r == g.fresh }
+is_temp :: #force_inline proc(g: ^Gen, r: int) -> bool { return r >= g.local_top || (r == g.fresh && r != NO_REG) }
 scratch :: #force_inline proc(g: ^Gen, dst: int) -> int { return is_temp(g, dst) ? dst : temp(g) }
 
 root :: proc(g: ^Gen, v: Value) -> Value {

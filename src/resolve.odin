@@ -1065,7 +1065,7 @@ walk_synthetic :: proc(r: ^Resolver, fn: ^Fn, ci: ^Class_Info, static: bool) {
 	fn.top = push_env(r, .Fn_Top)
 	fn.body_env = fn.top
 	if fn.func.kind == .Derived_Ctor {
-		pseudo_binding(r, fn, .New_Target).read = true
+		touch(r, pseudo_binding(r, fn, .New_Target), .Read, 0)
 		initialised(r, this_binding(r, fn))
 	}
 	if static {

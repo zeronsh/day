@@ -162,7 +162,9 @@ gen_params :: proc(g: ^Gen, mapped: bool, rest: int) {
 		if plain { init_binding(g, env_find(env, id.name), i + 1) } else { gen_pattern(g, p.target, i + 1, .Declare) }
 		g.next = mark
 	}
-	if func.rest != nil { gen_pattern(g, func.rest, rest, .Declare) }
+	if func.rest != nil {
+		if id, plain := simple_target(func.rest); plain { init_binding(g, env_find(env, id.name), rest) } else { gen_pattern(g, func.rest, rest, .Declare) }
+	}
 }
 
 env_count :: proc(e: ^Env, name: string) -> int {
