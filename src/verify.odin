@@ -219,12 +219,6 @@ step :: proc(v: ^Verifier, at: int) {
 		if k := constant(v, bc); k == EMPTY || is_cell(k) && as_cell(k).kind != .String && as_cell(k).kind != .BigInt && as_cell(k).kind != .Symbol { broken(v, "constant is not a value: k", bc) }
 		def(v, a)
 	case .LoadInt:
-		if x == COMPLETION {
-			if bc == 1 { use(v, a - 1) }
-			leftover(v, a - 1)
-			def(v, a)
-			if bc != NORMAL_COMPLETION { hide(v.state, .Unset_On_Exit, .Empty_On_Exit) }
-		}
 		def(v, a)
 	case .LoadPrim: def(v, a, Value(b) == EMPTY ? {.Empty} : {.Value})
 	case .ThisSloppy: use(v, 0); def(v, 0)
@@ -354,9 +348,6 @@ step :: proc(v: ^Verifier, at: int) {
 	case .UsingFail:
 		use(v, a, {.Using})
 		use(v, b)
-		leftover(v, a + 3)
-		leftover(v, a + 4)
-		hide(v.state, .Unset_On_Error, .Empty_On_Error)
 	case .UsingStep: for r in a ..< a + 3 { use(v, r, {.Using}) }
 	case: broken(v, "unexpected instruction")
 	}
@@ -495,14 +486,8 @@ verify_code :: proc(g: ^Gen, code: ^Code) {
 						def(&v, to)
 						arrive(&v, at + offset, current)
 						current[to] = kept
-					} else if op == .JSEqI && ins_x(i) == COMPLETION {
-						copy(entry, current)
-						forget(entry, ON_EXIT)
-						arrive(&v, at + offset, entry)
-						for &k in current { k = reveal(k, ON_EXIT) }
 					} else { arrive(&v, at + offset, current) }
 				}
-				if ins_op(i) == .UsingStep { forget(current, ON_ERROR) }
 				if falls { arrive(&v, at, current) }
 			}
 		}

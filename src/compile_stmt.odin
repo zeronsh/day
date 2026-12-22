@@ -588,15 +588,15 @@ open_finally :: proc(g: ^Gen) -> ^Finally_State {
 	f.value, f.state = temp(g), temp(g)
 	g.local_top = g.next
 	f.entry = new_label(g)
+	load_prim(g, f.value, UNDEFINED)
 	return f
 }
 
-COMPLETION :: 1
-complete_with :: proc(g: ^Gen, state, how: int) { emit_bc(g, .LoadInt, state, how, COMPLETION) }
+complete_with :: proc(g: ^Gen, state, how: int) { emit_bc(g, .LoadInt, state, how) }
 
 dispatch_exits :: proc(g: ^Gen, f: ^Finally_State, rethrow: bool) {
 	done := new_label(g)
-	if rethrow || len(f.exits) != 0 { jump_ab(g, .JSEqI, f.state, NORMAL_COMPLETION, done, COMPLETION) }
+	if rethrow || len(f.exits) != 0 { jump_ab(g, .JSEqI, f.state, NORMAL_COMPLETION, done) }
 	for e, i in f.exits {
 		last := !rethrow && i == len(f.exits) - 1
 		next := new_label(g)
@@ -624,6 +624,7 @@ begin_disposal :: proc(g: ^Gen, awaits: bool) -> ^Disposal {
 	d.reg = alloc_regs(g, 3)
 	d.fin = open_finally(g)
 	d.handler = new_label(g)
+	complete_with(g, d.fin.state, NORMAL_COMPLETION)
 	emit(g, .UsingOpen, d.reg)
 	push_ctl(g, Ctl{kind = .Finally, handler = d.handler, brk = d.fin.entry, value = d.fin.value, state = d.fin.state, exits = &d.fin.exits})
 	return d
@@ -633,7 +634,6 @@ close_disposal :: proc(g: ^Gen, d: ^Disposal) {
 	pop_ctl(g)
 	t := temp(g)
 	waiting, failed, finished := new_label(g), new_label(g), new_label(g)
-	if len(d.fin.exits) != 0 { complete_with(g, d.fin.state, NORMAL_COMPLETION) }
 	bind(g, d.fin.entry)
 	jump_ab(g, .UsingStep, d.reg, t, waiting)
 	jump(g, finished)
