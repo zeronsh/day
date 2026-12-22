@@ -1,0 +1,13 @@
+P(T(() => { x; let x; }), T(() => { x = 1; let x; }), T(() => { typeof x; let x; }), T(() => { x++; let x; }), T(() => { x &&= 1; let x; }), T(() => { ({ x } = {}); let x; }), T(() => { [x] = []; let x; }), T(() => { new x(); class x {} }));
+P(T(() => { const f = () => x; f(); let x = 1; }), T(() => { const f = () => x; let x = 1; return f(); }), T(() => { const f = (v) => { x = v; }; T(() => f(1)); let x; f(2); return x; }));
+P(T(() => { const x = 1; x = 2; }), T(() => { const x = 1; (() => x++)(); }), T(() => { const x = 1; try { x = 2; } catch {} return x; }), T(() => { const x = { a: 1 }; x.a++; return x; }));
+P(T(((a = b, b) => a).bind(null, undefined, 1)), T(((a, b = a) => b).bind(null, 1)), T(((a = a) => a)), T((a = () => b, b = 2) => a()));
+P(T(() => { class C extends C {} }), T(() => { class C { static x = C; } return C.x === C; }), T(() => { class C { [C.name]() {} } }), T(() => { let C = class D { static n = D.name; }; return C.n; }));
+P(T(() => { const f = function g() { g = 1; return typeof g; }; return f(); }), T(() => { "use strict"; const f = function g() { g = 1; }; return f(); }), T(() => { const f = function g() { let g = 1; return g; }; return f(); }));
+for (let i = 0; i < 3; i++) P(T(() => { if (i === 1) return y; let y = i; return y; }));
+P(T(() => { l: { if (true) break l; } let x = 1; { x; let y = x; x = y + 1; } return x; }), T(() => { try { throw x; } catch (e) { return E(e); } finally { P("fin"); } let x; }));
+let cap; { cap = () => late; P(T(cap)); let late = "ok"; P(T(cap)); } P(cap());
+function dstr({ a = b, b = 2 } = {}) { return [a, b]; } P(T(() => dstr()), T(() => dstr({ a: 1 })));
+P(T(() => { for (const i = 0; i < 2; i++) ; }), T(() => { for (const i of [1, 2]) i = 3; }), T(() => { const [x] = [1]; [x] = [2]; }));
+P(T(() => { let u; return u; }), T(() => { let s = []; for (let i = 0; i < 3; i++) { let u; s.push(u); u = i; } return s; }));
+function gen() { return T(function () { const it = (function* () { yield z; let z = 1; })(); return it.next(); }); } P(gen());

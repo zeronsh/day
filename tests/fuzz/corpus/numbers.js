@@ -1,0 +1,16 @@
+const add = (a, b) => a + b, sub = (a, b) => a - b, mul = (a, b) => a * b, mod = (a, b) => a % b, div = (a, b) => a / b, neg = (a) => -a;
+const E1 = [0, -0, 1, -1, 2147483647, -2147483648, 2147483648, 4294967295, 65536, 46341, NaN, Infinity, 0.5];
+for (const f of [add, sub, mul, mod, div]) P(E1.map((a) => E1.map((b) => S(f(a, b))).join()).join(" "));
+P(E1.map(neg), E1.map((x) => x | 0), E1.map((x) => x >>> 0), E1.map((x) => ~x), E1.map((x) => x << 31), E1.map((x) => x >> 31), E1.map((x) => x >>> 33));
+let i = 2147483645; for (let k = 0; k < 5; k++) P(i++, i); i = -2147483646; for (let k = 0; k < 5; k++) P(i--, i);
+P(E1.map((x) => { const y = x++; return [y, x]; }), E1.map((x) => { x--; return x; }));
+P((2147483647 + 1) | 0, 2147483647 * 2147483647, (2147483647 * 2147483647) | 0, -2147483648 / -1, -2147483648 % -1, -1 % 1, 5 % -5, -5 % 5, 0 * -5, -5 * 0);
+const near = []; for (let k = 32765; k <= 32770; k++) near.push(k + 32767, k - 32768, k * 32767, -k - 32768, k === 32767, k < 32768); P(near);
+P(1 / (0 * -1), 1 / (-1 % 1), 1 / -0, 1 / (0 - 0), 1 / (-0 + 0), 1 / (-0 - 0), 1 / (-0 + -0), 1 / Math.round(-0.2), 1 / Math.max(-0, 0), 1 / Math.min(0, -0));
+const z = [-0]; P(z.indexOf(0), z.includes(0), Object.is(z[0], -0), new Set([-0]).has(0), [...new Set([-0])], new Map([[-0, 1]]).keys().next().value);
+const o = {}; o[-0] = "z"; o[1e21] = 1; o[0.1] = 2; o[4294967295] = 3; o[4294967294] = 4; o["-0"] = 5; P(o);
+let f = 0; for (let k = 0; k < 100; k++) f += 0.1; P(f); f = 1; for (let k = 0; k < 40; k++) f *= 3; P(f); f = 1; for (let k = 0; k < 1100; k++) f /= 2; P(f);
+P("5" * "2", "5" + 2, 5 + "2", "5" - 2, +"", +" ", +"x", null + 1, undefined + 1, true + true, [] + [], [] + {}, [1] * [2], "3" ** 2);
+P(1n + 2n, T(() => 1n + 1), 2n ** 64n, -7n / 2n, -7n % 2n, 5n > 4, 5n == 5, 5n === 5, 1n < 1.5, "10" > 9n, T(() => +1n), -(-5n), ~5n, 1n << 70n, -1n >> 70n, T(() => 1n >>> 0n));
+let sum = 0; for (let k = 0; k < 100000; k++) sum += k; P(sum); sum = 0; for (let k = 0; k < 70000; k++) sum = (sum + k * k) | 0; P(sum);
+for (let k = 4294967290, n = 0; n < 10; n++, k++) if (k !== 4294967290 + n) P("bad"); P(0.1 + 0.2, 1e21 + 1, 123456789 * 987654321, 0xffffffff & -1, 1 / 3);

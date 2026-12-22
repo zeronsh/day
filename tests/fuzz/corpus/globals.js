@@ -1,0 +1,15 @@
+P(T(() => later), T(() => typeof later));
+const rd = () => undeclared1, wr = (v) => { undeclared1 = v; };
+P(T(rd)); wr(1); P(rd()); wr("two"); P(rd()); delete globalThis.undeclared1; P(T(rd)); wr(3); P(rd(), globalThis.undeclared1);
+Object.defineProperty(globalThis, "undeclared1", { get() { return "getter"; }, set(v) { P("setter", v); }, configurable: true }); P(rd()); wr(4);
+delete globalThis.undeclared1; P(T(rd), T(() => { "use strict"; undeclared1 = 5; }));
+let lex = 1; const rl = () => lex; globalThis.lex = "shadowed"; P(rl(), lex, globalThis.lex); lex = 2; P(rl(), globalThis.lex);
+var v1 = 1; const rv = () => v1; globalThis.v1 = 9; P(rv(), v1); P(delete globalThis.v1, rv());
+for (let i = 0; i < 300; i++) globalThis["gen" + i] = i; let s = 0; for (let i = 0; i < 300; i++) s += globalThis["gen" + i]; P(s);
+for (let i = 0; i < 300; i++) delete globalThis["gen" + i]; P(typeof gen5, rv(), rl());
+const ty = () => typeof maybe; P(ty()); globalThis.maybe = 1; P(ty()); globalThis.maybe = "s"; P(ty()); delete globalThis.maybe; P(ty());
+Object.freeze(Object.assign(globalThis, { fz: 1 }).fz); Object.defineProperty(globalThis, "ro", { value: 1, configurable: true });
+const wro = () => { ro = 2; return ro; }; P(wro(), T(() => { "use strict"; ro = 3; })); delete globalThis.ro; P(wro(), ro);
+const cnt = () => ++counter; var counter = 0; for (let i = 0; i < 1000; i++) cnt(); P(counter);
+let later = 1; P(later, typeof later);
+P((0, eval)("var ev = 1; ev + v1"), ev, delete globalThis.ev, typeof ev);

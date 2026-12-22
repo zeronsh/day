@@ -87,8 +87,9 @@ function worker(index) {
   const stats = { runs: 0, skipped: 0, disputed: 0, failures: 0 };
   let left = +opts.max;
 
-  const judge = (source, file) => {
-    if (!file) writeFileSync((file = tmp), source);
+  const judge = (source) => {
+    const file = tmp;
+    writeFileSync(file, source);
     const expected = runNode(source, timeout / 5);
     if (expected.status === "timeout") return { skip: true };
     for (const target of targets) {
@@ -103,11 +104,12 @@ function worker(index) {
     return {};
   };
 
-  const test = (name, source, file) => {
+  const test = (name, source) => {
     stats.runs++;
-    const v = judge(source, file);
+    const v = judge(source);
     if (v.skip) stats.skipped++;
     if (v.disputed) stats.disputed++;
+    if (v.disputed && name.endsWith(".js")) process.send({ type: "disputed", name, diff: firstDifference(v.expected.out, v.actual.out) });
     if (!v.actual || v.disputed) return;
     stats.failures++;
     const sig = signature(v.expected, v.actual);
@@ -116,8 +118,8 @@ function worker(index) {
     buckets.set(key, (buckets.get(key) ?? 0) + 1);
     if (buckets.get(key) > (sig === "output" ? 2 : 1)) return;
     const path = join(OUT, `${basename(name, ".js")}.js`);
-    if (!file) writeFileSync(path, source);
-    const report = { type: "failure", name, sig, path: file ?? path, target: relative(process.cwd(), v.target.command[0]), err: v.actual.err, diff: firstDifference(v.expected.out, v.actual.out) };
+    writeFileSync(path, source);
+    const report = { type: "failure", name, sig, path, target: relative(process.cwd(), v.target.command[0]), err: v.actual.err, diff: firstDifference(v.expected.out, v.actual.out) };
     if (+opts.shrink && left-- > 0) {
       const prologue = source.includes(PRELUDE) ? source.indexOf(PRELUDE) + PRELUDE.length : 0;
       const small = reduce(source, (s) => {
@@ -135,7 +137,10 @@ function worker(index) {
 
   const jobs = +opts.jobs;
   const files = positionals.length ? positionals : opts["no-corpus"] ? [] : readdirSync(join(HERE, "corpus")).filter((f) => f.endsWith(".js")).sort().map((f) => join(HERE, "corpus", f));
-  for (let i = index; i < files.length && !opts.from; i += jobs) test(basename(files[i]), readFileSync(files[i], "utf8"), files[i]);
+  for (let i = index; i < files.length && !opts.from; i += jobs) {
+    const text = readFileSync(files[i], "utf8");
+    test(basename(files[i]), text.includes("function P(") ? text : PRELUDE + text);
+  }
   if (!positionals.length && !opts.corpus) {
     const stop = Date.now() + +opts.time * 1000, count = opts.count ? +opts.count : Infinity;
     for (let i = +(opts.from ?? index); i < count && (opts.count || Date.now() < stop); i += jobs) {
@@ -175,7 +180,8 @@ else {
         console.log(`FAIL ${m.name}  [${m.sig}]  ${m.target}\n  ${relative(process.cwd(), m.path)}\n    ${m.diff}`);
         if (m.err) console.log("    stderr " + m.err.trim().split("\n").slice(0, 4).join("\n           "));
         if (m.small) console.log(m.small.trimEnd().replace(/^/gm, "    | "));
-      } else {
+      } else if (m.type === "disputed") console.log(`DISPUTED ${m.name}\n    ${m.diff}`);
+      else {
         finished = true;
         collect(m.stats);
         for (const [k, n] of m.buckets) buckets[k] = (buckets[k] ?? 0) + n;

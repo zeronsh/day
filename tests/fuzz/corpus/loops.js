@@ -1,0 +1,24 @@
+const run = (fs) => fs.map((f) => f());
+let a = []; for (let i = 0; i < 3; i++) a.push(() => i); P(run(a));
+a = []; for (var i = 0; i < 3; i++) a.push(() => i); P(run(a));
+a = []; for (let i = 0; i < 3; i++) { a.push(() => i); i++; } P(run(a));
+a = []; for (let i = 0; i < 4; a.push(() => i), i++) {} P(run(a));
+a = []; for (let i = (a.push(() => i), 0); i < 2; i++) a.push(() => i++); P(run(a), run(a));
+a = []; for (let i = 0; a.push(() => i), i < 2; i++); P(run(a));
+a = []; for (let i = 0, j = 10; i < 3; i++, j--) { a.push(() => i * 100 + j); if (i === 1) continue; } P(run(a));
+a = []; for (const x of [1, 2, 3]) a.push(() => x); P(run(a)); a = []; for (const k in { p: 1, q: 2 }) a.push(() => k); P(run(a));
+a = []; for (let [x, y = x] of [[1], [2, 3]]) { a.push(() => [x, y]); x++; } P(run(a));
+a = []; let w = 0; while (w < 3) { let c = w * 2; a.push(() => c++); w++; } P(run(a), run(a));
+a = []; do { const d = w--; a.push(() => d); } while (w > 0); P(run(a));
+a = []; for (let i = 0; i < 5; i++) { if (i === 1) continue; if (i === 4) break; let u; a.push(() => u); u = i; } P(run(a));
+a = []; for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) a.push(() => [i, j], () => (i += 10)); P(run(a), run(a));
+a = []; outer: for (let i = 0; i < 3; i++) { for (let j = 0; ; j++) { a.push(() => i + "" + j); if (j === i) continue outer; if (i === 2) break outer; } } P(run(a));
+a = []; for (let i = 0; i < 3; i++) { try { a.push(() => i); if (i === 1) continue; } finally { a.push(() => -i); } } P(run(a));
+a = []; for (let i = 0; i < 3; i++) { const f = () => ++i; f(); a.push(f); } P(run(a));
+a = []; { let i = "outer"; for (let i of [i => i, 2]) a.push(() => typeof i); a.push(() => i); } P(run(a));
+P(T(() => { for (let q of (() => q)()) ; }), T(() => { for (let q = q; ; ) ; }));
+{ let x = 1; { const g = () => x; let y = x; P(g(), y); x = 2; P(g(), y); } }
+const mk = () => { let n = 0; return { inc: () => ++n, get: () => n, reset() { n = 0; } }; }; const m1 = mk(), m2 = mk(); m1.inc(); m1.inc(); m2.inc(); P(m1.get(), m2.get()); m1.reset(); P(m1.get(), m2.get());
+const par = (p, q = () => p, r = () => (p = 5)) => { r(); const s = [p, q()]; { let p = 7; s.push(p, q()); } return s; }; P(par(1), par(1, () => 0, () => 0));
+function va(p, g = () => p) { var p; const b = p; p = 9; return [b, p, g()]; } P(va(1));
+function fnhoist() { P(typeof h1); { P(typeof h1); function h1() { return 1; } } P(typeof h1); } fnhoist();

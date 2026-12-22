@@ -1,0 +1,22 @@
+const len = (o) => o.length, sz = (o) => o.size, nm = (o) => o.name, ctor = (o) => o.constructor === Object;
+const things = ["abc", [1, 2], { length: "own" }, function (a, b) {}, new Uint8Array(4), new String("xy"), Object.create([1, 2, 3]), 5, true, Symbol("d"), (() => {}).bind(), new Proxy([1], {}), { get length() { return "getter"; } }];
+for (let r = 0; r < 3; r++) P(things.map(len));
+P(T(() => len(null)), T(() => len(undefined)));
+P([new Map([[1, 1]]), new Set([1, 2]), { size: 9 }, new Map()].map(sz));
+P([function foo() {}, class Bar {}, () => {}, { name: 1 }, Symbol("q"), new Error("m"), class { static name = "st"; }, class { static name() {} }].map((x) => typeof nm(x) === "function" ? "fn" : nm(x)));
+P([{}, [], 1, "s", Object.create(null)].map(ctor));
+const foo = (o) => o.foo;
+P(foo(1), foo("s"), foo(true), foo(1n));
+Number.prototype.foo = "N"; String.prototype.foo = "S"; Boolean.prototype.foo = "B"; BigInt.prototype.foo = "I"; Symbol.prototype.foo = "Y";
+for (let i = 0; i < 2; i++) P(foo(1), foo(1.5), foo("s"), foo(true), foo(1n), foo(Symbol()));
+Object.defineProperty(Number.prototype, "foo", { get() { "use strict"; return typeof this; }, configurable: true }); P(foo(1), foo(2.5));
+Object.defineProperty(String.prototype, "foo", { get() { return typeof this; }, configurable: true }); P(foo("s"));
+delete Number.prototype.foo; delete String.prototype.foo; P(foo(1), foo("s"), foo(true));
+delete Boolean.prototype.foo; delete BigInt.prototype.foo; delete Symbol.prototype.foo;
+const f = function () {}; f.prototype.z = 1; const a = new f(); f.prototype = { z: 2 }; const b = new f(); const z = (o) => o.z; P(z(a), z(b), z(a), a instanceof f, b instanceof f);
+f.prototype = 5; P(Object.getPrototypeOf(new f()) === Object.prototype);
+const mega = []; for (let i = 0; i < 60; i++) { const o = {}; for (let j = 0; j <= i; j++) o["x" + j] = j; o.t = i; mega.push(o); }
+let s = 0; for (let r = 0; r < 5; r++) for (const o of mega) { s += o.t; o.t = s & 1023; } P(s);
+const elem = (o, k) => o[k]; const keys = ["a", "b", 0, "0", 1.5, "1.5", Symbol.iterator, null, undefined, true, -0, { toString() { return "a"; } }];
+const bag = { a: "A", b: "B", 0: "zero", 1.5: "onehalf", null: "nul", undefined: "undef", true: "tru", [Symbol.iterator]: "it" };
+for (let i = 0; i < 2; i++) P(keys.map((k) => elem(bag, k)));
