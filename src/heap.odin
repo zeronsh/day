@@ -22,9 +22,7 @@ when ODIN_ARCH == .amd64 {
 	}
 }
 
-@(private = "file")
 asan_poison :: #force_inline proc "contextless" (p: uintptr, size: int) { when ASAN { sanitizer.address_poison_rawptr(rawptr(p), size) } }
-@(private = "file")
 asan_unpoison :: #force_inline proc "contextless" (p: uintptr, size: int) { when ASAN { sanitizer.address_unpoison_rawptr(rawptr(p), size) } }
 
 GRANULE_SHIFT :: 4

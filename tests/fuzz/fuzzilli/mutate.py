@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, hashlib, mmap, os, random, re, select, struct, subprocess, sys, time
+import argparse, hashlib, json, mmap, os, random, re, select, struct, subprocess, sys, time
 
 TOKEN = re.compile(r"""\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|(?<=[=(,:;!&|?{}\n+ ])/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])*/[a-z]*|[\w$#\\]+|=>|\.\.\.|\*\*=?|[<>=!]=?=?|&&=?|\|\|=?|\?\?=?|\?\.|\+\+|--|.""", re.S)
 VALUES = """0 -0 1 -1 2 3 16 255 256 65535 65536 2147483647 -2147483648 4294967295 4294967296 9007199254740991 1e308 5e-324 NaN Infinity 0.5 0n 1n -1n (2n**64n) (2n**4096n)
@@ -222,6 +222,12 @@ def work(index, args, files, until):
             template = rng.choice(templates)
             for _ in range(8):
                 attempt(template.replace("SEED", str(rng.getrandbits(31))), False)
+            continue
+        if rng.random() < 0.06:
+            parts = [rng.choice(corpus) for _ in range(12)]
+            scripts = [mutate(rng, t, parts[0]) if rng.random() < 0.7 else t[:rng.randrange(len(t) + 1)] if rng.random() < 0.5 else t for t in parts]
+            calls = ("(0,eval)(s)", "eval(s)", "Function(s)()", "Function('a','b',s)", "Function('return '+s)()", "new Function(s)")
+            attempt("for(const s of " + json.dumps(scripts) + "){try{" + rng.choice(calls) + "}catch{}}", False)
             continue
         pool = clean if clean and rng.random() < 0.85 else corpus
         text = rng.choice(pool[-400:]) if rng.random() < 0.3 else rng.choice(pool)

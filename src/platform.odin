@@ -377,6 +377,7 @@ arena_destroy :: proc(a: ^Arena) {
 			arena_account(a, -int(first.size))
 			from := uintptr(first) + size_of(Arena_Chunk)
 			runtime.mem_zero(rawptr(from), int(first.used - from))
+			asan_poison(from, ARENA_CHUNK_MIN - size_of(Arena_Chunk))
 			kept = first
 			a^ = {}
 			return
@@ -415,6 +416,7 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 		c: ^Arena_Chunk
 		if a.chunk == nil && a.vm != nil && want == ARENA_CHUNK_MIN && a.backing == a.vm.ctx.allocator {
 			for &kept in a.vm.compiler.chunks { if kept != nil { c, kept = kept, nil; break } }
+			if c != nil { asan_unpoison(uintptr(c), ARENA_CHUNK_MIN) }
 		}
 		if c != nil {} else if want >= ARENA_MAP_MIN {
 			want = (want + ARENA_MAP_UNIT - 1) &~ (ARENA_MAP_UNIT - 1)
