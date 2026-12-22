@@ -462,7 +462,7 @@ sort_into :: proc "contextless" (vm: ^VM, src, dst: ^Typed_Array, comparator: Va
 		heap_require(vm, len << src.shift) or_return
 		if src != dst { intrinsics.mem_copy_non_overlapping(dst.data, src.data, len << src.shift) }
 		context = vm.ctx
-		elems_sort(dst.data, dst.elem, len)
+		elems_sort(vm, dst.data, dst.elem, len)
 		return true
 	}
 	if len < 2 && src == dst { return true }

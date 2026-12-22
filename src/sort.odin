@@ -6,7 +6,15 @@ RADIX_THRESHOLD :: 40
 MIN_MERGE :: 32
 MAX_RUNS :: 64
 
-radix_sort :: proc(keys: []u64) {
+sort_scratch :: proc "contextless" (vm: ^VM, $T: typeid, n: int) -> [^]T {
+	return ([^]T)(uintptr(alloc_data(vm, 16 + n * size_of(T), .Bytes)) + 16)
+}
+
+sort_scratch_free :: proc "contextless" (vm: ^VM, scratch: rawptr) {
+	if scratch != nil { large_free(vm, (^Cell)(uintptr(scratch) - 16)) }
+}
+
+radix_sort :: proc(keys: []u64, scratch: [^]u64) {
 	if len(keys) < RADIX_THRESHOLD {
 		for i in 1 ..< len(keys) {
 			k := keys[i]
@@ -23,9 +31,7 @@ radix_sort :: proc(keys: []u64) {
 		sorted &= keys[i - 1] <= keys[i]
 	}
 	if sorted { return }
-	scratch := make([]u64, len(keys))
-	defer delete(scratch)
-	src, dst := raw_data(keys), raw_data(scratch)
+	src, dst := raw_data(keys), scratch
 	for shift := uint(0); shift < 64; shift += 8 {
 		if varying >> shift & 0xff == 0 { continue }
 		counts: [256]int

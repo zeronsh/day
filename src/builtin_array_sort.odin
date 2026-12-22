@@ -63,26 +63,32 @@ decimal_from_sort_key :: proc "contextless" (key: u64) -> i32 {
 }
 
 @(private="file")
-sort_ints_as_strings :: proc(vals: []Value) {
-	keys := make([]u64, len(vals))
-	defer delete(keys)
+in_place :: #force_inline proc "contextless" (vm: ^VM, vals: []Value) -> (keys: []u64, scratch: [^]u64) {
+	if len(vals) >= RADIX_THRESHOLD { scratch = sort_scratch(vm, u64, len(vals)) }
+	return ([^]u64)(raw_data(vals))[:len(vals)], scratch
+}
+
+@(private="file")
+sort_ints_as_strings :: proc(vm: ^VM, vals: []Value) {
+	keys, scratch := in_place(vm, vals)
+	defer sort_scratch_free(vm, scratch)
 	for v, i in vals { keys[i] = decimal_sort_key(as_int(v)) }
-	radix_sort(keys)
+	radix_sort(keys, scratch)
 	for k, i in keys { vals[i] = from_int(decimal_from_sort_key(k)) }
 }
 
 @(private="file")
-sort_numbers :: proc(vals: []Value, ints, descending: bool) {
-	keys := make([]u64, len(vals))
-	defer delete(keys)
+sort_numbers :: proc(vm: ^VM, vals: []Value, ints, descending: bool) {
+	keys, scratch := in_place(vm, vals)
+	defer sort_scratch_free(vm, scratch)
 	flip := descending ? ~u64(0) : 0
 	if ints {
 		for v, i in vals { keys[i] = u64(u32(as_int(v)) ~ 0x8000_0000) ~ flip }
-		radix_sort(keys)
+		radix_sort(keys, scratch)
 		for k, i in keys { vals[i] = from_int(i32(u32(k ~ flip) ~ 0x8000_0000)) }
 	} else {
 		for v, i in vals { keys[i] = f64_sort_key(as_num(v)) ~ flip }
-		radix_sort(keys)
+		radix_sort(keys, scratch)
 		for k, i in keys { vals[i] = from_f64(f64_from_sort_key(k ~ flip)) }
 	}
 }
@@ -195,8 +201,8 @@ sort_by_strings :: proc(vm: ^VM, vals: []Value, strings, original: ^Object) -> b
 	heap_require(vm, n * 2 * size_of(String_Entry)) or_return
 	small: [STRING_RADIX_MIN * 2]String_Entry = ---
 	entries := small[:]
-	if n > STRING_RADIX_MIN { entries = make([]String_Entry, n * 2) }
-	defer if n > STRING_RADIX_MIN { delete(entries) }
+	if n > STRING_RADIX_MIN { entries = sort_scratch(vm, String_Entry, n * 2)[:n * 2] }
+	defer if n > STRING_RADIX_MIN { sort_scratch_free(vm, raw_data(entries)) }
 	for v, i in elements(strings) { entries[i] = {string_prefix(vm, as_string(v), wide, 0), u32(i)} }
 	ctx := String_Context{vm, strings.bf}
 	sort_string_entries(&ctx, entries[:n], entries[n:], wide, 0, 0)
@@ -223,7 +229,7 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 			c := classify(vals)
 			if c.numbers && !c.irregular_number {
 				context = vm.ctx
-				sort_numbers(vals, c.ints, order < 0)
+				sort_numbers(vm, vals, c.ints, order < 0)
 				return true
 			}
 		}
@@ -237,7 +243,7 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 
 	c := classify(vals)
 	context = vm.ctx
-	if c.ints { sort_ints_as_strings(vals); return true }
+	if c.ints { sort_ints_as_strings(vm, vals); return true }
 	if c.strings {
 		original := new_array_copy(vm, vals) or_return
 		return sort_by_strings(vm, vals, original, original)

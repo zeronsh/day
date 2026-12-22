@@ -580,6 +580,36 @@ alloc_large :: proc "contextless" (vm: ^VM, size: int, zeroed := true) -> ^Cell 
 	return (^Cell)(p)
 }
 
+large_free :: proc "contextless" (vm: ^VM, c: ^Cell) {
+	h := &vm.heap
+	start := u32((uintptr(c) - h.base) >> BLOCK_SHIFT)
+	head := &h.blocks[start]
+	if head.state != .Large || gc_is_marked(vm, c) { return }
+	n := head.link
+	h.young = max(h.young - int(head.bytes), 0)
+	for i in start ..< start + n { h.blocks[i].state = .Free }
+	asan_poison(uintptr(c), int(n) << BLOCK_SHIFT)
+	at := 0
+	for at < h.spans.n && h.spans.p[at].start < start { at += 1 }
+	vec_push(&h.spans, Span{})
+	for i := h.spans.n - 1; i > at; i -= 1 { h.spans.p[i] = h.spans.p[i - 1] }
+	h.spans.p[at] = {start, n}
+	span_join(h, at)
+	if at > 0 && span_join(h, at - 1) { at -= 1 }
+	h.blocks[h.spans.p[at].start].link = h.spans.p[at].n
+}
+
+@(private = "file")
+span_join :: proc "contextless" (h: ^Heap, at: int) -> bool {
+	if at + 1 >= h.spans.n { return false }
+	s, next := &h.spans.p[at], h.spans.p[at + 1]
+	if s.start + s.n != next.start { return false }
+	s.n += next.n
+	h.spans.n -= 1
+	for i in at + 1 ..< h.spans.n { h.spans.p[i] = h.spans.p[i + 1] }
+	return true
+}
+
 gc_external :: proc "contextless" (vm: ^VM, delta: int) {
 	vm.heap.external += delta
 	if delta <= 0 { return }

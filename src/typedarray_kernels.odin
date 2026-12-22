@@ -344,16 +344,16 @@ quick_sort :: proc "contextless" (p: [^]$T, n: int, budget: int) {
 }
 
 @(private="file")
-radix_units :: proc(p: [^]$T, n: int) {
-	scratch := make([]T, n)
-	defer delete(scratch)
+radix_units :: proc "contextless" (vm: ^VM, p: [^]$T, n: int) {
+	scratch := sort_scratch(vm, T, n)
+	defer sort_scratch_free(vm, scratch)
 	PASSES :: size_of(T)
 	counts: [PASSES][256]u32
 	for i in 0 ..< n {
 		k := p[i]
 		for b in 0 ..< PASSES { counts[b][u8(k >> (uint(b) * 8))] += 1 }
 	}
-	src, dst := p, raw_data(scratch)
+	src, dst := p, scratch
 	for b in 0 ..< PASSES {
 		shift := uint(b) * 8
 		c := &counts[b]
@@ -375,7 +375,7 @@ radix_units :: proc(p: [^]$T, n: int) {
 RADIX_MIN := [4]int{0, 40, 80, 160}
 
 @(private="file")
-sort_units :: #force_no_inline proc(p: [^]$T, n: int, flip: T, float: bool) {
+sort_units :: #force_no_inline proc "contextless" (vm: ^VM, p: [^]$T, n: int, flip: T, float: bool) {
 	SIGN :: T(1) << (size_of(T) * 8 - 1)
 	when size_of(T) == 8 { INF, QUIET :: T(0x7ff0_0000_0000_0000), T(0x7ff8_0000_0000_0000) }
 	else when size_of(T) == 4 { INF, QUIET :: T(0x7f80_0000), T(0x7fc0_0000) }
@@ -398,7 +398,7 @@ sort_units :: #force_no_inline proc(p: [^]$T, n: int, flip: T, float: bool) {
 		if reversed {
 			reverse_units(p, p, n)
 		} else if size_of(T) > 1 && n >= RADIX_MIN[size_of(T) == 2 ? 1 : size_of(T) == 4 ? 2 : 3] {
-			radix_units(p, n)
+			radix_units(vm, p, n)
 		} else {
 			quick_sort(p, n, 2 * (64 - int(intrinsics.count_leading_zeros(u64(n)))))
 		}
@@ -431,19 +431,19 @@ sort_bytes :: #force_no_inline proc "contextless" (p: [^]u8, n: int, flip: u8) {
 	}
 }
 
-elems_sort :: proc(p: [^]u8, e: Elem_Type, n: int) {
+elems_sort :: proc "contextless" (vm: ^VM, p: [^]u8, e: Elem_Type, n: int) {
 	if n < 2 { return }
 	switch e {
 	case .Int8:                  sort_bytes(p, n, 0x80)
 	case .Uint8, .Uint8_Clamped: sort_bytes(p, n, 0)
-	case .Int16:                 sort_units(([^]u16)(p), n, 0x8000, false)
-	case .Uint16:                sort_units(([^]u16)(p), n, 0, false)
-	case .Int32:                 sort_units(([^]u32)(p), n, 0x8000_0000, false)
-	case .Uint32:                sort_units(([^]u32)(p), n, 0, false)
-	case .BigInt64:              sort_units(([^]u64)(p), n, 1 << 63, false)
-	case .BigUint64:             sort_units(([^]u64)(p), n, 0, false)
-	case .Float16:               sort_units(([^]u16)(p), n, 0, true)
-	case .Float32:               sort_units(([^]u32)(p), n, 0, true)
-	case .Float64:               sort_units(([^]u64)(p), n, 0, true)
+	case .Int16:                 sort_units(vm, ([^]u16)(p), n, 0x8000, false)
+	case .Uint16:                sort_units(vm, ([^]u16)(p), n, 0, false)
+	case .Int32:                 sort_units(vm, ([^]u32)(p), n, 0x8000_0000, false)
+	case .Uint32:                sort_units(vm, ([^]u32)(p), n, 0, false)
+	case .BigInt64:              sort_units(vm, ([^]u64)(p), n, 1 << 63, false)
+	case .BigUint64:             sort_units(vm, ([^]u64)(p), n, 0, false)
+	case .Float16:               sort_units(vm, ([^]u16)(p), n, 0, true)
+	case .Float32:               sort_units(vm, ([^]u32)(p), n, 0, true)
+	case .Float64:               sort_units(vm, ([^]u64)(p), n, 0, true)
 	}
 }
