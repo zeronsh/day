@@ -496,6 +496,50 @@ str_concat :: proc "contextless" (vm: ^VM, a, b: ^String) -> (^String, bool) {
 	return str_concat_large(vm, a, b, n)
 }
 
+str_concat_latin1 :: proc "contextless" (vm: ^VM, s: ^String, text: []u8, $after: bool) -> (^String, bool) {
+	n := int(s.len) + len(text)
+	f := str_flags(s)
+	if n > STR_COPY_MAX || f & (STR_LATIN1 | STR_ROPE) != STR_LATIN1 {
+		t := str_from_latin1(vm, text)
+		return after ? str_concat(vm, s, t) : str_concat(vm, t, s)
+	}
+	r, p := str_new_latin1(vm, n)
+	leaf_copy(p[after ? 0 : len(text):], s)
+	copy_bytes(p[after ? int(s.len) : 0:], raw_data(text), len(text))
+	return r, true
+}
+
+STR_JOIN_MAX :: 1024
+
+str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String, ok: bool) {
+	n, joined := 0, STR_LATIN1
+	for v in parts {
+		s := as_string(v)
+		n += int(s.len)
+		joined &= str_flags(s)
+	}
+	if n > STR_JOIN_MAX || n == 0 {
+		ret = str_empty(vm)
+		for v in parts { ret = str_concat(vm, ret, as_string(v)) or_return }
+		return ret, true
+	}
+	for v in parts { str_view(vm, as_string(v)) }
+	if joined != 0 {
+		r, p := str_new_latin1(vm, n)
+		for v in parts {
+			leaf_copy(p, as_string(v))
+			p = p[as_string(v).len:]
+		}
+		return r, true
+	}
+	r, p := str_new_utf16(vm, n)
+	for v in parts {
+		leaf_copy(p, as_string(v))
+		p = p[as_string(v).len:]
+	}
+	return r, true
+}
+
 @(private = "file") str_concat_large :: #force_no_inline proc "contextless" (vm: ^VM, a, b: ^String, n: int) -> (^String, bool) {
 	if n > STR_MAX_LEN { return str_too_long(vm) }
 	fa, fb := str_flags(a), str_flags(b)
@@ -549,7 +593,12 @@ str_slice :: proc "contextless" (vm: ^VM, s: ^String, start, end: int) -> ^Strin
 }
 
 str_at :: #force_inline proc "contextless" (vm: ^VM, s: ^String, i: int) -> u16 {
-	if str_flags(s) & (STR_ROPE | STR_SLICE | STR_LATIN1) == STR_LATIN1 { return u16(str_bytes(s)[i]) }
+	f := str_flags(s)
+	if f & (STR_ROPE | STR_SLICE | STR_LATIN1) == STR_LATIN1 { return u16(str_bytes(s)[i]) }
+	if f & (STR_SLICE | STR_LATIN1) == STR_SLICE | STR_LATIN1 {
+		sl := str_slice_of(s)
+		return u16(str_bytes(sl.parent)[int(sl.start) + i])
+	}
 	return view_at(str_view(vm, s), i)
 }
 

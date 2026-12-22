@@ -115,7 +115,16 @@ compare_operands :: proc "contextless" (i: Ins, r, k: [^]Value) -> (C: Cmp, nega
 }
 
 add_generic :: proc "contextless" (vm: ^VM, a, b: Value) -> (res: Value, ok: bool) {
-	if is_string(a) && is_string(b) { return from_cell(str_concat(vm, as_string(a), as_string(b)) or_return), true }
+	if is_string(a) {
+		if is_string(b) { return from_cell(str_concat(vm, as_string(a), as_string(b)) or_return), true }
+		if is_int(b) {
+			text: [16]u8 = ---
+			return from_cell(str_concat_latin1(vm, as_string(a), text[:i32_write(raw_data(&text), as_int(b))], true) or_return), true
+		}
+	} else if is_int(a) && is_string(b) {
+		text: [16]u8 = ---
+		return from_cell(str_concat_latin1(vm, as_string(b), text[:i32_write(raw_data(&text), as_int(a))], false) or_return), true
+	}
 	x := to_primitive(vm, a) or_return
 	y := to_primitive(vm, b) or_return
 	if is_string(x) || is_string(y) {
@@ -253,13 +262,6 @@ op_to_str :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 }
 
 op_concat :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	parts := r[ins_b(i):][:ins_c(i)]
-	if len(parts) == 0 {
-		r[ins_a(i)] = from_cell(rawptr(uintptr(vm.names.empty)))
-		return true
-	}
-	s := as_string(parts[0])
-	for p in parts[1:] { s = str_concat(vm, s, as_string(p)) or_return }
-	r[ins_a(i)] = from_cell(s)
+	r[ins_a(i)] = from_cell(str_concat_all(vm, r[ins_b(i):][:ins_c(i)]) or_return)
 	return true
 }
