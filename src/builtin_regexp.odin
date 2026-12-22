@@ -921,14 +921,6 @@ sb_substitution :: proc "contextless" (sb: ^Str_Builder, tpl, subject: Str_View,
 }
 
 @(private = "file")
-call_replacer :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, fn: Value, args: []Value) -> (ok: bool) {
-	result := call_ptr(vm, fn, UNDEFINED, raw_data(args), len(args)) or_return
-	text := to_str(vm, result) or_return
-	sb_str(sb, text)
-	return true
-}
-
-@(private = "file")
 replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, replacement: Value) -> (res: Value, ok: bool) {
 	p := r.program
 	re := engine_of(vm, p) or_return
@@ -936,15 +928,16 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 	functional := is_callable(replacement)
 	named := len(re.names) > 0
 	template: Template = ---
-	small: [16]Value = ---
-	args: []Value
+	cb: Callback = ---
+	args: [^]Value
 	if functional {
-		n := re.n_groups + 2 + int(named)
-		args = n <= len(small) ? small[:n] : new_array(vm, u32(n)).bf[:n]
+		callback_init(vm, &cb, replacement, UNDEFINED, re.n_groups + 2 + int(named)) or_return
+		args = cb.frame[1:]
 	} else {
 		template_parse(vm, &template, str_view(vm, as_string(replacement)), re.n_groups - 1, named)
 		template_bind_names(&template, re.names)
 	}
+	defer if functional { callback_end(vm, &cb) }
 	captures: Captures = ---
 	captures_init(vm, &captures, functional || template.uses_groups ? re.n_groups : 1)
 	view := str_view(vm, s)
@@ -966,8 +959,10 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 			for i in 0 ..< re.n_groups { args[i] = capture_value(vm, s, view, captures.list, i) }
 			args[re.n_groups] = from_int(i32(start))
 			args[re.n_groups + 1] = from_cell(s)
-			if named { args[re.n_groups + 2] = groups_object(vm, p, raw_data(args)) }
-			call_replacer(vm, &sb, replacement, args) or_return
+			if named { args[re.n_groups + 2] = groups_object(vm, p, args) }
+			result := callback_run(vm, &cb) or_return
+			text := to_str(vm, result) or_return
+			sb_str(&sb, text)
 		} else {
 			template_expand(&sb, &template, view, captures.list, re.names)
 		}
@@ -1048,7 +1043,9 @@ replace_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, replacem
 			array_push(vm, args, from_int(i32(position)))
 			array_push(vm, args, from_cell(s))
 			if groups != UNDEFINED { array_push(vm, args, groups) }
-			call_replacer(vm, &piece, replacement, elements(args)) or_return
+			made := call_ptr(vm, replacement, UNDEFINED, args.bf, int(elem_hdr(args).len)) or_return
+			text := to_str(vm, made) or_return
+			sb_str(&piece, text)
 		} else {
 			if groups != UNDEFINED {
 				coerced := to_object(vm, groups) or_return
