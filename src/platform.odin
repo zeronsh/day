@@ -163,6 +163,7 @@ foreign platform_c {
 	@(link_name = "open")  c_open  :: proc(path: cstring, flags: i32, #c_vararg args: ..any) -> i32 ---
 	@(link_name = "close") c_close :: proc(fd: i32) -> i32 ---
 	@(link_name = "read")  c_read  :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
+	@(link_name = "lseek") c_lseek :: proc(fd: i32, offset: i64, whence: i32) -> int ---
 	@(link_name = "write") c_write :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
 	mmap   :: proc(addr: uintptr, len: uint, prot, flags, fd: i32, off: i64) -> uintptr ---
 	munmap :: proc(addr: uintptr, len: uint) -> i32 ---
@@ -182,6 +183,7 @@ pages_clear :: proc "contextless" (at: uintptr, n: uint) -> bool { return mmap(a
 
 STDIN, STDOUT, STDERR :: 0, 1, 2
 READ_CHUNK :: 32 << 10
+@(private = "file") SEEK_SET, SEEK_END :: i32(0), i32(2)
 
 sys_exit :: proc "contextless" (code: int) -> ! { c_exit(i32(code)) }
 
@@ -206,23 +208,31 @@ read_file :: proc(path: string, allocator := context.allocator) -> (text: string
 	fd := c_open(cstring(raw_data(name)), 0)
 	if fd < 0 { return }
 	defer c_close(fd)
-	data := make([dynamic]u8, READ_CHUNK, allocator)
+	size := c_lseek(fd, 0, SEEK_END)
+	c_lseek(fd, 0, SEEK_SET)
+	data := make([]u8, max(size, 0) + READ_CHUNK / 4, allocator)
 	used := 0
 	for {
 		n := sys_read(int(fd), data[used:])
 		if n < 0 {
-			delete(data)
+			delete(data, allocator)
 			return
 		}
 		if n == 0 { return string(data[:used]), true }
 		used += n
-		if len(data) - used < READ_CHUNK / 4 { resize(&data, len(data) * 2) }
+		if used == len(data) {
+			grown := make([]u8, len(data) * 2, allocator)
+			copy(grown, data)
+			delete(data, allocator)
+			data = grown
+		}
 	}
 }
 
 ARENA_CHUNK_MIN :: 32 << 10
 ARENA_CHUNK_MAX :: 1 << 20
-Arena_Chunk :: struct { prev: ^Arena_Chunk, size: uintptr }
+Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used: uintptr }
+Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }
 Arena :: struct { chunk: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator }
 
 arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
@@ -239,6 +249,23 @@ arena_destroy :: proc(a: ^Arena) {
 	a^ = {}
 }
 
+arena_mark :: proc(a: ^Arena) -> Arena_Mark {
+	if a.chunk == nil { arena_take(a, 0, 1) }
+	return {a.chunk, a.at}
+}
+
+arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
+	used := a.at
+	for a.chunk != m.chunk {
+		c := a.chunk
+		a.chunk = c.prev
+		free(c, a.backing)
+		used = a.chunk.used
+	}
+	runtime.mem_zero(rawptr(m.at), int(used - m.at))
+	a.at, a.end = m.at, uintptr(a.chunk) + a.chunk.size
+}
+
 @(private = "file") arena_take :: proc(a: ^Arena, size, align: int) -> [^]u8 {
 	at := (a.at + uintptr(align - 1)) &~ uintptr(align - 1)
 	if at + uintptr(size) > a.end || a.chunk == nil {
@@ -247,7 +274,8 @@ arena_destroy :: proc(a: ^Arena) {
 		bytes, err := runtime.mem_alloc_bytes(want, 16, a.backing)
 		if err != nil { return nil }
 		c := (^Arena_Chunk)(raw_data(bytes))
-		c^ = {a.chunk, uintptr(want)}
+		c^ = {a.chunk, uintptr(want), 0}
+		if a.chunk != nil { a.chunk.used = a.at }
 		a.chunk = c
 		a.end = uintptr(c) + uintptr(want)
 		at = (uintptr(c) + size_of(Arena_Chunk) + uintptr(align - 1)) &~ uintptr(align - 1)

@@ -1,51 +1,70 @@
 package day
 
+import "base:runtime"
+
 Bind_Kind :: enum u8 {
 	Var, Param, Let, Const, Class, Function, Catch_Param, Fn_Name, Import,
 	Arguments, This, New_Target, Callee, Scope_Object, Eval_Vars, Hidden,
 }
 LEXICAL_KINDS :: bit_set[Bind_Kind]{.Param, .Let, .Const, .Class, .Import, .This, .Catch_Param}
 
-Ref :: struct { b: ^Binding, tdz: bool, dyn: []^Binding }
+USE_WRITES :: Pos(1 << 31)
+
+List :: struct($T: typeid) { data: [^]T, len, cap: u32 }
+
+list_add :: proc(l: ^List($T), v: T) {
+	if l.len == l.cap {
+		cap := max(l.cap * 2, 4)
+		bytes, _ := runtime.mem_resize(l.data, int(l.cap) * size_of(T), int(cap) * size_of(T), align_of(T))
+		l.data, l.cap = ([^]T)(raw_data(bytes)), cap
+	}
+	l.data[l.len] = v
+	l.len += 1
+}
+
+list_of :: #force_inline proc(l: List($T)) -> []T { return l.data[:l.len] }
+
+Ref :: struct { b: ^Binding, dyn: [^]^Binding, dyn_count: i32, tdz: bool }
+
+ref_scopes :: #force_inline proc(r: ^Ref) -> []^Binding { return r.dyn[:r.dyn_count] }
 
 Binding :: struct {
 	name: string,
 	kind: Bind_Kind,
 	global, captured, boxed, early, self_ref, reassigned, touched, read: bool,
-	needs_undefined, creating, created, header_captured, annexb, exported, uninit_let: bool,
-	fn: ^Fn,
+	needs_undefined, creating, created, header_captured, annexb, exported, uninit_let, in_eval_vars: bool,
+	pos: Pos,
+	init_tick, last_assign: i32,
+	reg: int,
 	env: ^Env,
 	func: ^Func,
 	self_fn: ^Fn,
-	init_tick, last_assign: int,
 	assign_loop: ^Loop,
 	init_region, def_region: ^Region,
-	pos: Pos,
-	writes, refs: [dynamic]Pos,
-	plain, checked: Ref,
-	reg: int,
+	uses: List(Pos),
+	plain: Ref,
+	checked: ^Ref,
 	alias: ^Binding,
-	literal: Expr,
-	in_eval_vars: bool,
+	literal: ^Expr,
 }
 
 Private_Name :: struct { name: string, kind: Prop_Kind, is_static: bool, key, method, getter, setter: ^Binding }
 
 Region :: struct { parent: ^Region, depth: int }
-Loop :: struct { parent: ^Loop, start_tick: int, hoist: [dynamic]^Binding }
+Loop :: struct { parent: ^Loop, start_tick: i32, hoist: List(^Binding) }
 Env_Kind :: enum u8 { Scope, With, Eval_Vars, Fn_Top, Class, Header }
-Creation :: struct { index: int, b: ^Binding }
+Creation :: struct { index: i32, b: ^Binding }
 Env :: struct {
 	parent: ^Env,
-	kind: Env_Kind,
 	fn: ^Fn,
 	scope: ^Scope,
 	obj: ^Binding,
-	privates: map[string]^Private_Name,
-	enter_tick, stmt_tick, stmt_index: int,
+	privates: ^map[string]^Private_Name,
+	kind: Env_Kind,
+	enter_tick, stmt_tick, stmt_index: i32,
 	loop: ^Loop,
 	region: ^Region,
-	creations: [dynamic]Creation,
+	creations: List(Creation),
 }
 
 Class_Info :: struct {
@@ -60,7 +79,7 @@ Class_Info :: struct {
 Fn :: struct {
 	func: ^Func,
 	parent: ^Fn,
-	create_tick: int,
+	create_tick: i32,
 	create_loop: ^Loop,
 	create_region: ^Region,
 	create_header: ^Env,
@@ -71,14 +90,13 @@ Fn :: struct {
 	top, body_env: ^Env,
 	in_field_init, args_escape, default_ctor: bool,
 	field_count: int,
-	owned: [dynamic]^Binding,
-	gen: ^Gen,
+	owned: List(^Binding),
 }
 
 Resolver :: struct {
 	fn: ^Fn,
 	env: ^Env,
-	tick: int,
+	tick: i32,
 	header_env: ^Env,
 	header_update: bool,
 	notes: map[rawptr]rawptr,
@@ -86,17 +104,23 @@ Resolver :: struct {
 	self_refs: [dynamic]^Binding,
 	stack_floor: uintptr,
 	too_deep, code_ran: bool,
+	keep: runtime.Allocator,
+	scratch: Arena,
+	spare, gens: [dynamic]^Gen,
+	names: ^Object,
+	name_keys: map[string]Key,
 }
 
 fn_is_arrow :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Arrow }
 fn_is_eval :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Eval }
 
 new_binding :: proc(r: ^Resolver, name: string, kind: Bind_Kind, env: ^Env) -> ^Binding {
+	context.allocator = r.keep
 	b := new(Binding)
-	b.name, b.kind, b.env, b.fn = name, kind, env, env.fn
-	b.plain, b.checked = Ref{b = b}, Ref{b = b, tdz = true}
+	b.name, b.kind, b.env = name, kind, env
+	b.plain = Ref{b = b}
 	b.reg = -1
-	append(&env.fn.owned, b)
+	list_add(&env.fn.owned, b)
 	return b
 }
 
@@ -120,7 +144,7 @@ region_contains :: proc(outer, inner: ^Region) -> bool {
 	return x == outer
 }
 
-outer_loop :: proc(l: ^Loop, enter_tick: int) -> ^Loop {
+outer_loop :: proc(l: ^Loop, enter_tick: i32) -> ^Loop {
 	found: ^Loop
 	for x := l; x != nil && x.start_tick > enter_tick; x = x.parent { found = x }
 	return found
@@ -131,6 +155,7 @@ push_env :: proc(r: ^Resolver, kind: Env_Kind, scope: ^Scope = nil) -> ^Env {
 	r.tick += 1
 	e^ = Env{parent = r.env, kind = kind, fn = r.fn, scope = scope, enter_tick = r.tick, stmt_tick = r.tick, loop = r.fn.loop, region = r.fn.region}
 	r.env = e
+	if kind == .Class { e.privates = new(map[string]^Private_Name) }
 	if scope != nil { scope.user = e }
 	return e
 }
@@ -171,6 +196,7 @@ env_find :: proc(e: ^Env, name: string) -> ^Binding {
 
 resolve_program :: proc(func: ^Func, outer: ^Env, stack_floor: uintptr) -> (fn: ^Fn, r: ^Resolver) {
 	r = new(Resolver)
+	r.keep = context.allocator
 	r.stack_floor = stack_floor
 	r.outer_env = outer
 	r.env = outer
@@ -308,7 +334,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 	if b.kind == .Function && b.func != nil { create_hoisted(r, b) }
 	lexical := b.kind in LEXICAL_KINDS
 	inner: ^Fn
-	for f := r.fn; f != b.fn && f != nil; f = f.parent {
+	for f := r.fn; f != b.env.fn && f != nil; f = f.parent {
 		if f == b.self_fn {
 			if !b.self_ref { b.self_ref = true; append(&r.self_refs, b) }
 			if mode != .Read { b.reassigned = true }
@@ -332,22 +358,21 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 		if b.assign_loop != nil && b.assign_loop == outer_loop(inner.create_loop, b.env.enter_tick) { b.boxed = true }
 		if b.env == inner.create_header { b.header_captured = true }
 		if (b.kind == .Var || b.uninit_let) && !region_contains(b.def_region, region) { b.needs_undefined = true }
-		for f := r.fn; f != b.fn; f = f.parent {
+		for f := r.fn; f != b.env.fn; f = f.parent {
 			if f == r.fn && f.loop != nil {
 				l := f.loop
 				for l.parent != nil { l = l.parent }
 				seen := false
-				for x in l.hoist { if x == b { seen = true; break } }
-				if !seen { append(&l.hoist, b) }
+				for x in list_of(l.hoist) { if x == b { seen = true; break } }
+				if !seen { list_add(&l.hoist, b) }
 			}
 		}
 		return
 	}
 	if !is_init && lexical { b.early = true; tdz = true }
-	append(&b.refs, pos)
+	list_add(&b.uses, mode == .Write ? pos | USE_WRITES : pos)
 	if mode == .Write {
 		b.reassigned = true
-		append(&b.writes, pos)
 		if b.kind == .Var || b.uninit_let { if b.def_region == nil { b.def_region = region } else if !region_contains(b.def_region, region) { b.needs_undefined = true } }
 		if r.header_update && b.env == r.header_env { if b.header_captured { b.boxed = true } } else {
 			if b.captured { b.boxed = true }
@@ -390,7 +415,7 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
 			if b.in_eval_vars { continue }
 			if b.alias != nil {
 				b = b.alias
-				if b.kind == .Arguments && mode == .Write { b.fn.args_escape = true }
+				if b.kind == .Arguments && mode == .Write { b.env.fn.args_escape = true }
 			}
 			found = b
 			break search
@@ -398,11 +423,13 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
 	}
 	if found == nil {
 		if len(dyn) == 0 { return nil }
-		return new_clone(Ref{dyn = dyn[:]})
+		return new_clone(Ref{dyn = raw_data(dyn), dyn_count = i32(len(dyn))})
 	}
 	tdz := touch(r, found, mode, pos)
-	if len(dyn) != 0 { return new_clone(Ref{b = found, tdz = tdz, dyn = dyn[:]}) }
-	return tdz ? &found.checked : &found.plain
+	if len(dyn) != 0 { return new_clone(Ref{b = found, tdz = tdz, dyn = raw_data(dyn), dyn_count = i32(len(dyn))}) }
+	if !tdz { return &found.plain }
+	if found.checked == nil { found.checked = new_clone(Ref{b = found, tdz = true}) }
+	return found.checked
 }
 
 fn_has_arguments :: proc(f: ^Fn) -> bool {
@@ -422,7 +449,7 @@ create_hoisted :: proc(r: ^Resolver, b: ^Binding) {
 	fn.create_tick, fn.create_loop, fn.create_region = e.stmt_tick, e.loop, e.region
 	b.self_fn = fn
 	walk_function(r, fn)
-	append(&e.creations, Creation{e.stmt_index, b})
+	list_add(&e.creations, Creation{e.stmt_index, b})
 	b.init_tick, b.init_region, b.def_region = e.stmt_tick, e.region, e.region
 	b.created, b.creating = true, false
 	r.env, r.fn, r.header_env, r.header_update = saved_env, saved_fn, saved_header, saved_update
@@ -451,8 +478,8 @@ parameter_behind :: proc(fn: ^Fn, params: ^Env, name: string) -> ^Binding {
 }
 
 known_literal :: #force_inline proc(x: ^E_Ident) -> Expr {
-	if x.ref == nil || x.ref.b == nil || x.ref.tdz || len(x.ref.dyn) != 0 { return nil }
-	return x.ref.b.literal
+	if x.ref == nil || x.ref.b == nil || x.ref.tdz || x.ref.dyn_count != 0 { return nil }
+	return x.ref.b.literal == nil ? nil : x.ref.b.literal^
 }
 
 literal_of :: proc(e: Expr) -> Expr {
@@ -524,7 +551,7 @@ walk_body :: proc(r: ^Resolver, e: ^Env, body: []Stmt, hoist_all := false) {
 	if hoist_all || (e.scope != nil && e.scope.has_direct_eval) { create_all(r, e) }
 	for s, i in body {
 		r.tick += 1
-		e.stmt_index, e.stmt_tick = i, r.tick
+		e.stmt_index, e.stmt_tick = i32(i), r.tick
 		walk_stmt(r, s)
 	}
 }
@@ -542,7 +569,7 @@ create_globals :: proc(r: ^Resolver, e: ^Env) {
 		b := (^Binding)(d.user)
 		if b.kind == .Function && b.func != nil && b.global {
 			walk_closure(r, b.func)
-			append(&e.creations, Creation{0, b})
+			list_add(&e.creations, Creation{0, b})
 		}
 	}
 }
@@ -571,7 +598,7 @@ loop_close :: proc(r: ^Resolver, l: ^Loop, region: ^Region, node: rawptr) {
 	r.tick += 1
 	r.fn.loop = l.parent
 	r.fn.region = region
-	if len(l.hoist) != 0 { r.notes[node] = l }
+	if l.hoist.len != 0 { r.notes[node] = l }
 }
 
 walk_branch :: proc(r: ^Resolver, s: Stmt) {
@@ -643,7 +670,9 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			declare_pattern(r, d.target)
 			id, simple := simple_target(d.target)
 			if r.env.scope != nil && r.env.scope.kind == .Script && !(simple && runs_no_code(d.init)) { r.code_ran = true }
-			if simple && s.kind == .Const && !(id.ref.b.global && r.code_ran) { id.ref.b.literal = literal_of(d.init) }
+			if simple && s.kind == .Const && !(id.ref.b.global && r.code_ran) {
+				if known := literal_of(d.init); known != nil { id.ref.b.literal = new_clone(known) }
+			}
 		}
 	case ^S_Func:
 		if s.annexb_hoist {
@@ -863,7 +892,7 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 	case ^E_Ident:
 		if e.name == "undefined" && ref_name_is_global(r, e.name) { return }
 		e.ref = ref_name(r, e.name, .Read, e.pos)
-		if e.ref != nil && e.ref.b != nil && e.ref.b.kind == .Arguments { e.ref.b.fn.args_escape = true }
+		if e.ref != nil && e.ref.b != nil && e.ref.b.kind == .Arguments { e.ref.b.env.fn.args_escape = true }
 	case ^E_Num, ^E_Str, ^E_BigInt, ^E_Regex:
 	case ^E_Template:
 		if e.tag != nil { walk_expr(r, e.tag) }
@@ -956,6 +985,7 @@ touch_this :: proc(r: ^Resolver, pos: Pos) -> bool {
 
 ref_private :: proc(r: ^Resolver, name: string, pos: Pos) -> ^Private_Name {
 	for e := r.env; e != nil; e = e.parent {
+		if e.privates == nil { continue }
 		if p, ok := e.privates[name]; ok {
 			for b in ([]^Binding{p.key, p.method, p.getter, p.setter}) { if b != nil { touch(r, b, .Read, pos) } }
 			return p
@@ -970,7 +1000,7 @@ walk_super_call :: proc(r: ^Resolver, e: ^E_Call, s: ^E_Super) {
 	if t != r.fn || fn_is_eval(t) { touch(r, pseudo_binding(r, r.fn, .Callee), .Read, e.pos) }
 	walk_exprs(r, e.args)
 	b := this_binding(r, r.fn)
-	direct := b.fn == r.fn
+	direct := b.env.fn == r.fn
 	ci := t.class
 	dominating := direct && r.fn.region == t.top.region && r.fn.loop == nil && b.init_tick == 0 && !b.early
 	b.touched = true
@@ -1000,13 +1030,13 @@ capture_everything :: proc(r: ^Resolver, call: ^E_Call) {
 		if e.scope != nil {
 			for &d in e.scope.decls {
 				b := (^Binding)(d.user)
-				if b.checked.b != b { continue }
+				if b.plain.b != b { continue }
 				if b.global { continue }
 				eval_capture(r, b)
 			}
 		}
-		for _, p in e.privates {
-			for b in ([]^Binding{p.key, p.method, p.getter, p.setter}) { if b != nil { eval_capture(r, b) } }
+		if e.privates != nil {
+			for _, p in e.privates { for b in ([]^Binding{p.key, p.method, p.getter, p.setter}) { if b != nil { eval_capture(r, b) } } }
 		}
 	}
 	t := this_fn(r.fn)
@@ -1021,7 +1051,7 @@ capture_everything :: proc(r: ^Resolver, call: ^E_Call) {
 }
 
 eval_capture :: proc(r: ^Resolver, b: ^Binding) {
-	if b.kind == .This && b.fn.func.kind != .Derived_Ctor && b.fn == r.fn { b.touched = true; return }
+	if b.kind == .This && b.env.fn.func.kind != .Derived_Ctor && b.env.fn == r.fn { b.touched = true; return }
 	if b.self_fn != nil && b.kind == .Fn_Name { b.self_fn = nil }
 	touch(r, b, .Capture_All, 0)
 	b.captured, b.boxed, b.reassigned = true, true, true

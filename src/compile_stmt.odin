@@ -271,12 +271,12 @@ open_loop :: proc(g: ^Gen, node: rawptr) -> (s: Loop_State) {
 	s.top = g.local_top
 	l := (^Loop)(g.r.notes[node])
 	if l == nil { return }
-	for b in l.hoist {
-		if b.boxed || b.global || b.literal != nil || in_module_slot(b) || b in g.cached { continue }
+	for b in list_of(l.hoist) {
+		if b.boxed || b.global || b.literal != nil || in_module_slot(b) || is_cached(g, b) { continue }
 		if _, ok := through_callee(g, b); ok { continue }
 		r := temp(g)
 		load_binding(g, b, false, r)
-		g.cached[b] = r
+		cache_reg(g, b, r)
 		append(&s.hoisted, b)
 	}
 	g.local_top = g.next
@@ -284,14 +284,14 @@ open_loop :: proc(g: ^Gen, node: rawptr) -> (s: Loop_State) {
 }
 
 close_loop :: proc(g: ^Gen, s: ^Loop_State) {
-	for b in s.hoisted { delete_key(&g.cached, b) }
+	for b in s.hoisted { cache_reg(g, b, NO_REG) }
 	g.local_top = s.top
 }
 
 is_cheap_test :: proc(e: Expr) -> bool {
 	#partial switch x in e {
 	case ^E_Num, ^E_Str, ^E_Lit: return true
-	case ^E_Ident: return x.ref == nil || len(x.ref.dyn) == 0
+	case ^E_Ident: return x.ref == nil || x.ref.dyn_count == 0
 	case ^E_Paren: return is_cheap_test(x.x)
 	case ^E_Member: return is_cheap_test(x.obj)
 	case ^E_Index: return is_cheap_test(x.obj) && is_cheap_test(x.index)
@@ -307,7 +307,7 @@ starts_true :: proc(init: Stmt, test: Expr) -> bool {
 	t, is_binary := test.(^E_Binary)
 	if !is_var || !is_binary { return false }
 	id, is_id := t.l.(^E_Ident)
-	if !is_id || id.ref == nil || id.ref.b == nil || len(id.ref.dyn) != 0 { return false }
+	if !is_id || id.ref == nil || id.ref.b == nil || id.ref.dyn_count != 0 { return false }
 	r, known := const_number(t.r)
 	if !known { return false }
 	from: Maybe(f64)

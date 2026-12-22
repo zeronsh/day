@@ -38,14 +38,13 @@ Gen :: struct {
 	module: ^Module_Info,
 	code: [dynamic]Ins,
 	k: [dynamic]Value,
-	k_index: map[Value]int,
-	name_keys: map[string]Key,
+	k_index: Index,
 	inner: [dynamic]^Code,
 	upvals: [dynamic]Upval_Desc,
-	upval_index: map[^Binding]int,
-	module_index: map[^Binding]int,
+	upval_index: Index,
+	module_index: Index,
 	member_index: map[[2]string]int,
-	cached: map[^Binding]int,
+	cached: Index,
 	handlers: [dynamic]Handler,
 	lines: [dynamic]u8,
 	line_pc: int,
@@ -79,9 +78,18 @@ compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Sy
 compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^Code, err: Maybe(Syntax_Error)) {
 	fn, r := resolve_program(func, outer, vm.native_limit)
 	if r.too_deep { return nil, Syntax_Error{pos = func.pos, msg = TOO_DEEP} }
-	roots := new_array(vm, 0)
+	r.keep = context.allocator
+	r.name_keys.allocator, r.spare.allocator, r.gens.allocator = r.keep, r.keep, r.keep
+	r.scratch.backing = vm.ctx.allocator
+	defer {
+		for g in r.gens { free_gen(g) }
+		arena_destroy(&r.scratch)
+	}
+	roots, names := new_array(vm, 0), new_array(vm, 0)
+	r.names = names
 	code = gen_function(vm, src, r, fn, nil, roots, "", &err)
 	_ = intrinsics.volatile_load(&roots)
+	_ = intrinsics.volatile_load(&names)
 	if err != nil { return nil, err }
 	return code, nil
 }
@@ -161,17 +169,19 @@ root :: proc(g: ^Gen, v: Value) -> Value {
 }
 
 konst :: proc(g: ^Gen, v: Value) -> int {
-	if i, ok := g.k_index[v]; ok { return i }
+	if i, ok := index_find(&g.k_index, u64(v)); ok { return i }
 	append(&g.k, root(g, v))
-	g.k_index[v] = len(g.k) - 1
+	index_put(g.r, &g.k_index, u64(v), len(g.k) - 1)
 	return len(g.k) - 1
 }
 
 key_of :: proc(g: ^Gen, name: string) -> Key {
-	if k, ok := g.name_keys[name]; ok { return k }
+	if k, ok := g.r.name_keys[name]; ok { return k }
 	k := atom(g.vm, name)
-	if !key_is_index(k) { array_push(g.vm, g.roots, Value(k)) }
-	g.name_keys[name] = k
+	if !key_is_index(k) { array_push(g.vm, g.r.names, Value(k)) }
+	kept := name
+	if at := uintptr(raw_data(name)) - uintptr(raw_data(g.src.text)); at >= uintptr(len(g.src.text)) { kept = concat_strings(name, "", g.r.keep) }
+	g.r.name_keys[kept] = k
 	return k
 }
 
@@ -243,13 +253,21 @@ resolve_jumps :: proc(g: ^Gen) -> bool {
 	return true
 }
 
+patch_label :: proc(g: ^Gen, at: int) -> Label {
+	lo, hi := 0, len(g.patches)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if int(g.patches[mid].at) < at { lo = mid + 1 } else { hi = mid }
+	}
+	return lo < len(g.patches) && int(g.patches[lo].at) == at ? g.patches[lo].label : NO_LABEL
+}
+
 thread_jumps :: proc(g: ^Gen) {
 	for &p in g.patches {
 		for _ in 0 ..< 8 {
 			target := g.labels[p.label]
 			if target >= len(g.code) || ins_op(g.code[target]) != .Jmp { break }
-			next := NO_LABEL
-			for q in g.patches { if int(q.at) == target { next = q.label; break } }
+			next := patch_label(g, target)
 			if next == NO_LABEL || next == p.label { break }
 			p.label = next
 		}
@@ -401,18 +419,84 @@ throw_error :: proc(g: ^Gen, kind: Error_Kind, msg: string) {
 	emit(g, .ThrowErr, int(kind), 0, tdz_name(g, msg))
 }
 
+Index_Slot :: struct { key: u64, value: i32, epoch: u32 }
+Index :: struct { slots: []Index_Slot, count: int, epoch: u32 }
+INDEX_MIN :: 16
+
+index_hash :: #force_inline proc "contextless" (ix: ^Index, key: u64) -> u64 { return (key * 0x9e3779b97f4a7c15 >> 32) & u64(len(ix.slots) - 1) }
+
+index_find :: proc "contextless" (ix: ^Index, key: u64) -> (value: int, ok: bool) {
+	if ix.count == 0 { return }
+	for i := index_hash(ix, key); ix.slots[i].epoch == ix.epoch; i = (i + 1) & u64(len(ix.slots) - 1) {
+		if ix.slots[i].key == key { return int(ix.slots[i].value), true }
+	}
+	return
+}
+
+index_put :: proc(r: ^Resolver, ix: ^Index, key: u64, value: int) {
+	if (ix.count + 1) * 2 > len(ix.slots) {
+		old := ix.slots
+		ix.slots = make([]Index_Slot, max(INDEX_MIN, len(old) * 2), r.scratch.backing)
+		ix.count = 0
+		for s in old { if s.epoch == ix.epoch { index_put(r, ix, s.key, int(s.value)) } }
+		delete(old, r.scratch.backing)
+	}
+	i := index_hash(ix, key)
+	for ix.slots[i].epoch == ix.epoch && ix.slots[i].key != key { i = (i + 1) & u64(len(ix.slots) - 1) }
+	if ix.slots[i].epoch != ix.epoch { ix.count += 1 }
+	ix.slots[i] = {key, i32(value), ix.epoch}
+}
+
+index_clear :: proc "contextless" (ix: ^Index) { ix.count = 0; ix.epoch += 1 }
+
+cached_reg :: proc(g: ^Gen, b: ^Binding) -> (reg: int, ok: bool) {
+	reg, ok = index_find(&g.cached, u64(uintptr(b)))
+	return reg, ok && reg != NO_REG
+}
+is_cached :: proc(g: ^Gen, b: ^Binding) -> bool { _, ok := cached_reg(g, b); return ok }
+cache_reg :: proc(g: ^Gen, b: ^Binding, reg: int) { index_put(g.r, &g.cached, u64(uintptr(b)), reg) }
+
+take_gen :: proc(r: ^Resolver) -> ^Gen {
+	if len(r.spare) != 0 { return pop(&r.spare) }
+	g := new(Gen, r.keep)
+	append(&r.gens, g)
+	h := r.scratch.backing
+	g.code.allocator, g.k.allocator, g.inner.allocator, g.upvals.allocator, g.handlers.allocator, g.lines.allocator = h, h, h, h, h, h
+	g.labels.allocator, g.patches.allocator, g.tables.allocator, g.ctl.allocator, g.stubs.allocator = h, h, h, h, h
+	g.pending_labels.allocator, g.member_index.allocator = h, h
+	return g
+}
+
+free_gen :: proc(g: ^Gen) {
+	delete(g.code); delete(g.k); delete(g.inner); delete(g.upvals); delete(g.handlers); delete(g.lines); delete(g.labels)
+	delete(g.patches); delete(g.tables); delete(g.ctl); delete(g.stubs); delete(g.pending_labels); delete(g.member_index)
+	for ix in ([]Index{g.k_index, g.upval_index, g.module_index, g.cached}) { delete(ix.slots, g.r.scratch.backing) }
+}
+
+reset_gen :: proc(g: ^Gen) {
+	clear(&g.code); clear(&g.k); clear(&g.inner); clear(&g.upvals); clear(&g.handlers); clear(&g.lines); clear(&g.labels)
+	clear(&g.patches); clear(&g.tables); clear(&g.ctl); clear(&g.stubs); clear(&g.pending_labels)
+	if len(g.member_index) != 0 { clear(&g.member_index) }
+	index_clear(&g.k_index); index_clear(&g.upval_index); index_clear(&g.module_index); index_clear(&g.cached)
+	g.env = nil
+	g.next, g.high, g.local_top, g.line_pc, g.disposal, g.protected, g.last_op = 0, 0, 0, 0, 0, 0, 0
+}
+
 gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen, roots: ^Object, name: string, err: ^Maybe(Syntax_Error)) -> ^Code {
 	out := (^Code)(alloc(vm, size_of(Code), .Code))
 	array_push(vm, roots, from_cell(out))
+	rooted := elem_hdr(roots).len
+	g := take_gen(r)
+	mark := arena_mark(&r.scratch)
+	context.allocator = arena_allocator(&r.scratch)
 	attempt: for long in ([]bool{false, true}) {
-		g := new(Gen)
+		reset_gen(g)
 		g.vm, g.src, g.r, g.fn, g.func, g.parent, g.out, g.roots, g.err = vm, src, r, fn, fn.func, parent, out, roots, err
 		g.long_jumps, g.strict = long, fn.func.is_strict
 		g.completion, g.fresh = NO_REG, NO_REG
 		g.chain, g.last_bound = NO_LABEL, -1
 		g.pos, g.line_pos = fn.func.pos, fn.func.pos
 		g.module = parent != nil ? parent.module : fn.func.module
-		fn.gen = g
 		gen_body(g)
 		if err^ != nil { return out }
 		thread_jumps(g)
@@ -422,6 +506,9 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		finish_code(g, out, name)
 		break
 	}
+	elem_hdr(roots).len = rooted
+	arena_rewind(&r.scratch, mark)
+	append(&r.spare, g)
 	return out
 }
 
@@ -536,20 +623,20 @@ init_binding :: proc(g: ^Gen, b: ^Binding, src: int) {
 }
 
 module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
-	if k, ok := g.module_index[b]; ok { return k }
+	if k, ok := index_find(&g.module_index, u64(uintptr(b))); ok { return k }
 	slot := module_slot(g.vm, g.module, b.name, b.kind == .Var ? UNDEFINED : EMPTY)
 	if b.kind == .Const || (!b.reassigned && b.kind != .Var && b.kind != .Import) { module_slot_const(g.module, slot) }
 	k := len(g.k)
 	append(&g.k, UNDEFINED, root(g, string_value(g, b.name)))
 	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
-	g.module_index[b] = k
+	index_put(g.r, &g.module_index, u64(uintptr(b)), k)
 	return k
 }
 
 namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
 	if g.module == nil || x.optional { return }
 	id := x.obj.(^E_Ident) or_return
-	if id.ref == nil || len(id.ref.dyn) != 0 || id.ref.b == nil || id.ref.b.kind != .Import { return }
+	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.b == nil || id.ref.b.kind != .Import { return }
 	if at, known := g.member_index[{id.name, x.name}]; known { return at, true }
 	slot := module_member_slot(g.vm, g.module, id.name, x.name) or_return
 	k = len(g.k)
@@ -560,19 +647,19 @@ namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
 }
 
 upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
-	if i, ok := g.upval_index[b]; ok { return i }
+	if i, ok := index_find(&g.upval_index, u64(uintptr(b))); ok { return i }
 	d: Upval_Desc
-	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
+	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
 	i := len(g.upvals)
 	append(&g.upvals, d)
-	g.upval_index[b] = i
+	index_put(g.r, &g.upval_index, u64(uintptr(b)), i)
 	return i
 }
 
 through_callee :: proc(g: ^Gen, b: ^Binding) -> (f: ^Fn, ok: bool) {
-	if b.kind == .Fn_Name && b.fn == g.fn { return g.fn, true }
+	if b.kind == .Fn_Name && b.env.fn == g.fn { return g.fn, true }
 	if b.self_fn == nil || b.reassigned || b.kind == .Fn_Name { return nil, false }
-	for f := g.fn; f != nil && f != b.fn; f = f.parent { if f == b.self_fn { return f, true } }
+	for f := g.fn; f != nil && f != b.env.fn; f = f.parent { if f == b.self_fn { return f, true } }
 	return nil, false
 }
 
@@ -585,13 +672,13 @@ load_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, dst: int) {
 	if in_module_slot(b) { emit_bc(g, .GetMod, dst, module_pair(g, b)); return }
 	x := tdz ? 1 : 0
 	c := tdz ? tdz_name(g, b.name) : 0
-	if b.fn == g.fn {
+	if b.env.fn == g.fn {
 		if b.boxed { emit(g, .GetBox, dst, b.reg, c, x); return }
 		if tdz { emit(g, .CheckTDZ, b.reg, 0, c) }
 		mov(g, dst, b.reg)
 		return
 	}
-	if r, ok := g.cached[b]; ok { mov(g, dst, r); return }
+	if r, ok := cached_reg(g, b); ok { mov(g, dst, r); return }
 	i := upval_of(g, b)
 	if b.boxed { emit(g, .GetUp, dst, i, c, x) } else { emit(g, .GetUpVal, dst, i) }
 }
@@ -600,11 +687,11 @@ binding_reg :: proc(g: ^Gen, b: ^Binding, tdz: bool) -> int {
 	if b == nil || b.global || in_module_slot(b) { return NO_REG }
 	if _, ok := through_callee(g, b); ok { return NO_REG }
 	if b.boxed { return NO_REG }
-	if b.fn == g.fn {
+	if b.env.fn == g.fn {
 		if tdz { emit(g, .CheckTDZ, b.reg, 0, tdz_name(g, b.name)) }
 		return b.reg
 	}
-	if r, ok := g.cached[b]; ok { return r }
+	if r, ok := cached_reg(g, b); ok { return r }
 	return NO_REG
 }
 
@@ -622,7 +709,7 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 	if in_module_slot(b) { emit_bc(g, .SetMod, src, module_pair(g, b)); return }
 	x := tdz ? 1 : 0
 	c := tdz ? tdz_name(g, b.name) : 0
-	if b.fn == g.fn {
+	if b.env.fn == g.fn {
 		if b.boxed { emit(g, .SetBox, b.reg, src, c, x); return }
 		if tdz { emit(g, .CheckTDZ, b.reg, 0, c) }
 		mov(g, b.reg, src)

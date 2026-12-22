@@ -49,12 +49,12 @@ const_k :: proc(g: ^Gen, e: Expr) -> (i: int, ok: bool) {
 
 written_in :: proc(b: ^Binding, from, to: Pos) -> bool {
 	if !b.reassigned { return false }
-	for p in b.writes { if p >= from && p < to { return true } }
+	for p in list_of(b.uses) { if p >= USE_WRITES | from && p < USE_WRITES | to { return true } }
 	return false
 }
 
 mentioned_in :: proc(b: ^Binding, from, to: Pos) -> bool {
-	for p in b.refs { if p >= from && p < to { return true } }
+	for p in list_of(b.uses) { if p &~ USE_WRITES >= from && p &~ USE_WRITES < to { return true } }
 	return false
 }
 
@@ -66,7 +66,7 @@ span :: proc(e: Expr) -> (Pos, Pos) {
 
 ident_reg :: proc(g: ^Gen, e: Expr) -> int {
 	#partial switch x in e {
-	case ^E_Ident: if x.ref != nil && len(x.ref.dyn) == 0 { g.pos = x.pos; return binding_reg(g, x.ref.b, x.ref.tdz) }
+	case ^E_Ident: if x.ref != nil && x.ref.dyn_count == 0 { g.pos = x.pos; return binding_reg(g, x.ref.b, x.ref.tdz) }
 	case ^E_Paren: return ident_reg(g, x.x)
 	case ^E_Lit: if x.kind == .This { return binding_reg(g, this_binding(g.r, g.fn), x.tdz) }
 	}
@@ -247,7 +247,7 @@ load_ref :: proc(g: ^Gen, x: ^E_Ident, dst: int, in_typeof: bool) {
 	ref := x.ref
 	if ref == nil { emit_bc(g, .GetGlobal, dst, name_k(g, x.name), in_typeof ? 1 : 0); return }
 	done := new_label(g)
-	for o in ref.dyn {
+	for o in ref_scopes(ref) {
 		mark := g.next
 		next := new_label(g)
 		obj := scope_object(g, o)
@@ -270,10 +270,10 @@ scope_object :: proc(g: ^Gen, o: ^Binding) -> int {
 }
 
 resolve_dyn :: proc(g: ^Gen, x: ^E_Ident) -> int {
-	if x.ref == nil || len(x.ref.dyn) == 0 { return NO_REG }
+	if x.ref == nil || x.ref.dyn_count == 0 { return NO_REG }
 	found := temp(g)
 	done := new_label(g)
-	for o in x.ref.dyn {
+	for o in ref_scopes(x.ref) {
 		next := new_label(g)
 		load_binding(g, o, false, found)
 		jump_ab(g, .JNoDyn, found, name_k(g, x.name), next, o.kind == .Eval_Vars ? 1 : 0)
@@ -644,7 +644,7 @@ gen_unary :: proc(g: ^Gen, x: ^E_Unary, dst: int) {
 }
 
 ident_reg_silent :: proc(g: ^Gen, id: ^E_Ident) -> int {
-	if id.ref == nil || len(id.ref.dyn) != 0 || id.ref.tdz { return NO_REG }
+	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.tdz { return NO_REG }
 	return binding_reg(g, id.ref.b, false)
 }
 
@@ -662,7 +662,7 @@ gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
 	case ^E_Ident:
 		done := new_label(g)
 		if x.ref != nil {
-			for o in x.ref.dyn {
+			for o in ref_scopes(x.ref) {
 				mark := g.next
 				next := new_label(g)
 				obj := scope_object(g, o)
@@ -719,9 +719,9 @@ gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
 
 simple_local :: proc(g: ^Gen, e: Expr) -> (b: ^Binding, tdz, ok: bool) {
 	id := strip_parens(e).(^E_Ident) or_return
-	if id.ref == nil || len(id.ref.dyn) != 0 || id.ref.b == nil { return }
+	if id.ref == nil || id.ref.dyn_count != 0 || id.ref.b == nil { return }
 	b = id.ref.b
-	if b.global || b.boxed || b.fn != g.fn || b.kind == .Const || b.kind == .Fn_Name || b.kind == .Import || in_module_slot(b) { return nil, false, false }
+	if b.global || b.boxed || b.env.fn != g.fn || b.kind == .Const || b.kind == .Fn_Name || b.kind == .Import || in_module_slot(b) { return nil, false, false }
 	return b, id.ref.tdz, true
 }
 

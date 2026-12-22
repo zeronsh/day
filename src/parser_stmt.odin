@@ -266,7 +266,7 @@ import "core:strings"
 	case .Let: decl_kind = .Let
 	case .Const, .Using, .Await_Using: decl_kind = .Const
 	}
-	decls := make([dynamic]Declarator, 0, 1)
+	mark := len(p.declarators)
 	for {
 		d: Declarator
 		d.pos = p.tok.pos
@@ -274,14 +274,14 @@ import "core:strings"
 		d.target = p_binding(p, decl_kind) or_return
 		if p_eat(p, .Assign) {
 			d.init = p_value(p, in_for) or_return
-		} else if !(in_for && len(decls) == 0 && (p.tok.kind == .In || p_is_word(p, .Of))) {
+		} else if !(in_for && len(p.declarators) == mark && (p.tok.kind == .In || p_is_word(p, .Of))) {
 			_, plain := d.target.(Expr)
 			if kind >= .Const || !plain { return nil, p_fail(p, p.tok.pos, plain ? "Missing initializer in const declaration" : "Missing initializer in destructuring declaration") }
 		}
-		append(&decls, d)
+		append(&p.declarators, d)
 		if !p_eat(p, .Comma) { break }
 	}
-	s.decls = decls[:]
+	s.decls = take(p, &p.declarators, mark)
 	s.end = p.prev_end
 	return s, true
 }

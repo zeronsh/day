@@ -28,7 +28,7 @@ add_entry :: proc(w: ^Scope_Writer, b: ^Binding) -> i32 {
 	root(g, Value(e.name))
 	switch {
 	case in_module_slot(b): e.location, e.index, e.boxed = .Constant, u32(module_pair(g, b)), true
-	case b.fn == g.fn: e.location, e.index = .Register, u32(b.reg)
+	case b.env.fn == g.fn: e.location, e.index = .Register, u32(b.reg)
 	case: e.location, e.index = .Upvalue, u32(upval_of(g, b))
 	}
 	append(&w.entries, e)
@@ -53,7 +53,7 @@ eval_scope :: proc(g: ^Gen, env: ^Env) -> int {
 		}
 		out.entries[1] = u32(len(w.entries))
 		out.privates[0] = u32(len(w.privates))
-		for name, p in e.privates {
+		if e.privates != nil do for name, p in e.privates {
 			append(&w.privates, Eval_Private{
 				name = eval_key(g, name), kind = p.kind, is_static = p.is_static,
 				bindings = {add_entry(&w, p.key), add_entry(&w, p.method), add_entry(&w, p.getter), add_entry(&w, p.setter)},
@@ -124,8 +124,8 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 	fn.top = root_env
 	for e, i in s.entries {
 		b := new(Binding)
-		b.name, b.kind, b.fn, b.env = str_to_utf8(vm, as_string(Value(e.name))), e.kind, fn, root_env
-		b.plain, b.checked = Ref{b = b}, Ref{b = b, tdz = true}
+		b.name, b.kind, b.env = str_to_utf8(vm, as_string(Value(e.name))), e.kind, root_env
+		b.plain = Ref{b = b}
 		b.reg, b.boxed, b.captured, b.touched, b.created = i, e.boxed, true, true, true
 		if b.kind == .Import { b.kind = .Const }
 		if b.kind not_in (bit_set[Bind_Kind]{.Let, .Const, .Class}) && !(b.kind == .This && e.boxed) { b.init_tick, b.init_region = 1, fn.region }
@@ -158,6 +158,7 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 			record := new(Private_Name)
 			record.name, record.kind, record.is_static = str_to_utf8(vm, as_string(Value(p.name))), p.kind, p.is_static
 			record.key, record.method, record.getter, record.setter = pick(bindings, p.bindings[0]), pick(bindings, p.bindings[1]), pick(bindings, p.bindings[2]), pick(bindings, p.bindings[3])
+			if env.privates == nil { env.privates = new(map[string]^Private_Name) }
 			env.privates[record.name] = record
 		}
 		outermost = env
@@ -211,7 +212,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		context.allocator = arena_allocator(&arena)
 		outer := rebuild_scope(vm, s)
 		names: [dynamic]string
-		for e := outer; e != nil; e = e.parent { for name in e.privates { append(&names, name) } }
+		for e := outer; e != nil; e = e.parent { if e.privates != nil { for name in e.privates { append(&names, name) } } }
 		func, err := parse(src, {
 			goal = .Eval, strict = .Strict in s.modes, allow_new_target = .New_Target in s.modes, allow_super_prop = .Super_Prop in s.modes,
 			allow_super_call = .Super_Call in s.modes, in_class_field = .Field_Init in s.modes, private_names = names[:],

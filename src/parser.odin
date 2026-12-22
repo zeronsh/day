@@ -52,6 +52,8 @@ Parser :: struct {
 	exprs: [dynamic]Expr,
 	stmts: [dynamic]Stmt,
 	props: [dynamic]Property,
+	params: [dynamic]Param,
+	declarators: [dynamic]Declarator,
 	scope_log: [dynamic]^Scope,
 	labels: [dynamic]Parse_Label,
 	hoisted_vars: [dynamic]Hoisted_Var,
@@ -186,8 +188,16 @@ scope_find :: proc "contextless" (s: ^Scope, name: string) -> int {
 
 scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func = nil) -> int {
 	i := len(s.decls)
-	append(&s.decls, Decl{name = name, kind = kind, pos = pos, fn = fn})
+	if i == int(s.capacity) {
+		s.capacity = max(s.capacity * 2, 2)
+		grown := make([]Decl, s.capacity)
+		copy(grown, s.decls)
+		s.decls = grown[:i]
+	}
+	s.decls = raw_data(s.decls)[:i + 1]
+	s.decls[i] = Decl{name = name, kind = kind, pos = pos, fn = fn}
 	if i == INDEXED_SCOPE_SIZE {
+		s.index = new(map[string]int)
 		for &d, j in s.decls { s.index[d.name] = j }
 	} else if i > INDEXED_SCOPE_SIZE { s.index[name] = i }
 	return i
@@ -198,8 +208,6 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	s.kind = kind
 	s.parent = parent
 	s.func = func
-	s.decls.allocator = context.allocator
-	s.index.allocator = context.allocator
 	append(&p.scope_log, s)
 	return s
 }
@@ -449,7 +457,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 @(private) p_params :: proc(p: ^Parser, fn: ^Func) -> bool {
 	p_expect(p, .LParen) or_return
 	fn.simple_params = true
-	params := make([dynamic]Param, 0, 4)
+	mark := len(p.params)
 	seen_default := false
 	for p.tok.kind != .RParen {
 		if p_eat(p, .Ellipsis) {
@@ -461,10 +469,10 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		if e.init != nil { seen_default = true }
 		if !seen_default { fn.length += 1 }
 		if _, plain := e.target.(Expr); !plain || e.init != nil { fn.simple_params = false }
-		append(&params, Param{e.target, e.init})
+		append(&p.params, Param{e.target, e.init})
 		if p.tok.kind != .RParen { p_expect(p, .Comma) or_return }
 	}
-	fn.params = params[:]
+	fn.params = take(p, &p.params, mark)
 	return true
 }
 

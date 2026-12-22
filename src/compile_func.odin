@@ -33,7 +33,7 @@ gen_body :: proc(g: ^Gen) {
 			if b.boxed { emit(g, .NewBox, b.reg, b.reg) }
 		}
 	}
-	if b := fn.eval_vars; b != nil && b.fn == fn { b.reg = temp(g); emit(g, .NewObject, b.reg, 0, 0, 1); box_pseudo(g, b) }
+	if b := fn.eval_vars; b != nil && b.env.fn == fn { b.reg = temp(g); emit(g, .NewObject, b.reg, 0, 0, 1); box_pseudo(g, b) }
 	g.local_top = g.next
 	if ci := fn.class; ci != nil && ci.fields_inline && func.kind == .Class_Ctor { gen_field_inits(g, ci) }
 	#partial switch func.kind {
@@ -125,7 +125,7 @@ has_own_this :: proc(k: Fn_Kind) -> bool {
 derived_this_is_certain :: proc(g: ^Gen) -> bool { return !g.fn.this_b.early && g.fn.this_b.init_region == g.fn.top.region }
 
 reset_bindings :: proc(g: ^Gen) {
-	for b in g.fn.owned {
+	for b in list_of(g.fn.owned) {
 		b.reg = b.kind == .This && g.func.kind != .Derived_Ctor ? 0 : NO_REG
 	}
 }
@@ -243,8 +243,8 @@ gen_closure :: proc(g: ^Gen, func: ^Func, name: string, dst: int) {
 }
 
 create_functions :: proc(g: ^Gen, e: ^Env, index: int, cursor: ^int) {
-	for cursor^ < len(e.creations) && e.creations[cursor^].index == index {
-		b := e.creations[cursor^].b
+	for cursor^ < int(e.creations.len) && int(e.creations.data[cursor^].index) == index {
+		b := e.creations.data[cursor^].b
 		cursor^ += 1
 		if b.global { continue }
 		if in_module_slot(b) {

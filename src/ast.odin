@@ -92,15 +92,12 @@ S_Export  :: struct { using node: Node, decl: Stmt, default_expr: Expr, is_defau
 
 Decl_Kind :: enum u8 { Var, Param, Let, Const, Class, Function , Catch_Param, Fn_Name , Import }
 Decl :: struct {
-	name: string, kind: Decl_Kind, pos: Pos, fn: ^Func ,
-
-	annexb: bool, captured, reassigned, used_before_init: bool, reg: int, user: rawptr,
+	name: string, kind: Decl_Kind, annexb: bool, pos: Pos, fn: ^Func, user: rawptr,
 }
 Scope_Kind :: enum u8 { Function_Params, Function_Body, Block, Script, Module, Eval, Class, With, Catch }
 Scope :: struct {
-	kind: Scope_Kind, parent: ^Scope, func: ^Func,
-	decls: [dynamic]Decl, index: map[string]int,
-	has_direct_eval: bool,
+	kind: Scope_Kind, has_direct_eval: bool, capacity: i32, parent: ^Scope, func: ^Func,
+	decls: []Decl, index: ^map[string]int,
 	user: rawptr,
 }
 Fn_Kind  :: enum u8 { Normal, Arrow, Method, Getter, Setter, Class_Ctor, Derived_Ctor, Field_Init, Static_Block, Script, Module, Eval }
@@ -109,10 +106,10 @@ Func :: struct {
 	using node: Node, name: string, kind: Fn_Kind,
 	is_async, is_generator, is_strict: bool,
 	simple_params, has_dup_params: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool,
-	params: []Param, rest: Pattern, length: int,
+	params: []Param, rest: Pattern, length: i32,
 	body: []Stmt, expr_body: Expr,
 	param_scope, body_scope: ^Scope,
-	parent: ^Func, inner_count: int, user: rawptr,
+	parent: ^Func, inner_count: i32, user: rawptr,
 	module: ^Module_Info,
 }
 Class :: struct { using node: Node, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func , members: []Property, field_init, static_init: ^Func }

@@ -28,8 +28,8 @@ class_bindings :: proc(ci: ^Class_Info) -> []^Binding {
 
 class_name_text :: proc(name: string) -> string { return name[0] == '#' ? name : concat_strings("#", name) }
 
-concat_strings :: proc(a, b: string) -> string {
-	out := make([]u8, len(a) + len(b))
+concat_strings :: proc(a, b: string, allocator := context.allocator) -> string {
+	out := make([]u8, len(a) + len(b), allocator)
 	copy(out, a)
 	copy(out[len(a):], b)
 	return string(out)

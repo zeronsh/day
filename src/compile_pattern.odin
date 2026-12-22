@@ -37,7 +37,7 @@ bind_target :: proc(g: ^Gen, target: Expr, v: int, mode: Pattern_Mode) {
 }
 
 is_plain_local :: proc(g: ^Gen, b: ^Binding) -> bool {
-	return b != nil && b.fn == g.fn && b.touched && !b.boxed && !b.global && b.reg >= 0 && !in_module_slot(b) && b.alias == nil && !b.in_eval_vars
+	return b != nil && b.env.fn == g.fn && b.touched && !b.boxed && !b.global && b.reg >= 0 && !in_module_slot(b) && b.alias == nil && !b.in_eval_vars
 }
 
 direct_target :: proc(g: ^Gen, p: Pattern, init: Expr, mode: Pattern_Mode) -> int {

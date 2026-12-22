@@ -24,11 +24,11 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 			return true
 		}
 	case ^E_Ident:
-		if x.ref == nil || len(x.ref.dyn) == 0 { break }
+		if x.ref == nil || x.ref.dyn_count == 0 { break }
 		g.pos = x.pos
 		done := new_label(g)
 		k := name_k(g, x.name)
-		for o in x.ref.dyn {
+		for o in ref_scopes(x.ref) {
 			next := new_label(g)
 			load_binding(g, o, false, f + 3)
 			jump_ab(g, .JNoDyn, f + 3, k, next, o.kind == .Eval_Vars ? 1 : 0)
@@ -165,7 +165,7 @@ gen_super_call :: proc(g: ^Gen, x: ^E_Call, s: ^E_Super, dst: int) {
 bind_super_this :: proc(g: ^Gen, src: int, check: bool) {
 	b := this_binding(g.r, g.fn)
 	mark := g.next
-	if b.fn == g.fn {
+	if b.env.fn == g.fn {
 		if check {
 			r := b.reg
 			if b.boxed { r = temp(g); emit(g, .GetBox, r, b.reg) }
