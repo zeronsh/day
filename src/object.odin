@@ -29,7 +29,8 @@ indexed_protos :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm
 note_proto :: proc "contextless" (vm: ^VM, p: ^Object) {
 	if p == nil || .Is_Proto in p.flags { return }
 	p.flags += {.Is_Proto}
-	if p.kind in INDEX_SPECIAL || elem_hdr(p).cap != 0 { vm.shapes.indexed_protos = true }
+	h := elem_hdr(p)^
+	if p.kind in INDEX_SPECIAL || h.len != 0 || h.cap & SPARSE_CAP != 0 { vm.shapes.indexed_protos = true }
 }
 
 object_changed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
