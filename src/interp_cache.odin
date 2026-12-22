@@ -416,6 +416,15 @@ CACHE_PAGE_SHIFT :: 12
 CACHE_BYTES :: int(offset_of(VM_Region, verdicts) - offset_of(VM_Region, gets)) + VERDICT_ENTRIES * size_of(Verdict_Entry)
 #assert(CACHE_BYTES <= 64 << CACHE_PAGE_SHIFT)
 
+caches_trim :: proc "contextless" (vm: ^VM) {
+	page := page_size()
+	give :: proc "contextless" (from, to, page: uintptr) {
+		if at, end := (from + page - 1) &~ (page - 1), to &~ (page - 1); at < end { pages_clear(at, uint(end - at)) }
+	}
+	if vm.interp.cached == 0 { give(uintptr(vm.interp.gets), uintptr(vm.interp.gets) + uintptr(CACHE_BYTES), page) }
+	when EMBED { if vm.embed.depth <= 1 && vm.base == nil { give(uintptr(vm.top), uintptr(raw_data(vm.stack)[len(vm.stack):]), page) } }
+}
+
 interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	for vm.interp.cached != 0 {
 		at := int(intrinsics.count_trailing_zeros(vm.interp.cached)) << CACHE_PAGE_SHIFT

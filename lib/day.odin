@@ -128,6 +128,7 @@ collect :: proc "c" (vm: ^VM) {
 	_, alive := day.enter(vm)
 	if !alive { return }
 	day.gc_collect(vm, true)
+	day.heap_trim(vm)
 }
 
 @(export, link_name = "day_idle")

@@ -104,6 +104,8 @@ Heap :: struct {
 	major_at:   int,
 	turned:     bool,
 	unturned:   int,
+	rested:     int,
+	trimmed:    bool,
 	passing, passing_counted: int,
 	live_large: int,
 	survival:   int,
@@ -563,7 +565,7 @@ gc_idle :: proc "contextless" (vm: ^VM, ns: i64) -> (more: bool) {
 	end := time.tick_now()._nsec + ns
 	for {
 		full := h.live + h.external + h.young - h.settled > h.settled >> 2 + major_min(h)
-		if h.phase == .Idle && !full && h.young < NURSERY_CALM / 2 { return false }
+		if h.phase == .Idle && !full && h.young < NURSERY_CALM / 2 { return ns > 0 && idle_rest(vm, end) }
 		if time.tick_now()._nsec >= end { return true }
 		if h.phase == .Idle { cycle_begin(vm, full) }
 		gc_enter(vm, .Slice, 0, end)
@@ -582,6 +584,59 @@ when QUICKJS {
 		gc_enter(vm, .Slice)
 		return h.phase == .Idle
 	}
+}
+
+@(private = "file")
+idle_rest :: proc "contextless" (vm: ^VM, end: i64) -> (more: bool) {
+	h := &vm.heap
+	used := h.live + h.external + young_used(h)
+	if used != h.rested {
+		h.rested, h.trimmed = used, false
+		return false
+	}
+	if h.trimmed { return false }
+	if !h.full || h.young > 0 {
+		cycle_begin(vm, true)
+		for h.phase != .Idle {
+			gc_enter(vm, .Slice, 0, end)
+			if h.phase != .Idle && time.tick_now()._nsec >= end { return true }
+		}
+	}
+	heap_trim(vm)
+	return false
+}
+
+heap_trim :: proc "contextless" (vm: ^VM) {
+	h := &vm.heap
+	if h.phase != .Idle || h.collecting || h.disabled != 0 || h.young != 0 || h.bump != {} { return }
+	compile_trim(vm)
+	release_memory(h, 0)
+	page := page_size()
+	granules := int(page >> GRANULE_SHIFT)
+	for i in 1 ..< h.n_blocks {
+		info := &h.blocks[i]
+		if info.state != .Small || page > BLOCK_SIZE / 2 { continue }
+		words, units := h.marks[int(i) * BLOCK_MARK_WORDS:], int(info.units)
+		kept: u32
+		for w in 0 ..< BLOCK_MARK_WORDS {
+			for bits := words[w]; bits != 0; bits &= bits - 1 {
+				g := w << 6 + int(intrinsics.count_trailing_zeros(bits))
+				kept |= 2 << uint((g + units - 1) / granules) - 1 << uint(g / granules)
+			}
+		}
+		used := (int(info.fresh) << FRESH_SHIFT + granules - 1) / granules
+		block := h.base + uintptr(i) << BLOCK_SHIFT
+		for p := 0; p < used; {
+			q := p + 1
+			if kept >> uint(p) & 1 == 0 {
+				for q < used && kept >> uint(q) & 1 == 0 { q += 1 }
+				if pages_clear(block + uintptr(p) * page, uint(q - p) * uint(page)) && q == used { info.fresh = u8(p * granules >> FRESH_SHIFT) }
+			}
+			p = q
+		}
+	}
+	caches_trim(vm)
+	h.rested, h.trimmed = h.live + h.external, true
 }
 
 @(private = "file") heap_busy :: #force_inline proc "contextless" (h: ^Heap) -> bool { return h.unturned >= BUSY_BYTES }

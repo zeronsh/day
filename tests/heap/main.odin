@@ -483,7 +483,10 @@ run :: proc(seed: u64, ops: int) {
 			check_text(s, s.roots.bf[TEXT_AT + i], s.texts[i])
 		}
 		if s.op % 1024 == 0 { check_table(s) }
-		if rnd(s, 500) == 0 { day.gc_collect(s.vm, rnd(s, 3) == 0) }
+		if rnd(s, 500) == 0 {
+			day.gc_collect(s.vm, rnd(s, 3) == 0)
+			day.heap_trim(s.vm)
+		}
 		free_all(context.temp_allocator)
 	}
 	for i in 0 ..< SLOTS { check_object(s, i) }

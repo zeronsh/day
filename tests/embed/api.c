@@ -410,6 +410,27 @@ static void idle(day_vm *vm) {
 	CHECK(released >= 3 && day_heap_size(vm) < before + (2 << 20));
 }
 
+static void quiet(day_vm *vm) {
+	day_scope scope = day_open_scope(vm);
+	put_global(vm, "ITEMS", day_number(LOAD > 1 ? 24 : 400));
+	eval(vm, "globalThis.item = (n, i) => ({ n, i, text: 'item ' + n + '.' + i, list: [i, [n]], when: i / 3 });"
+		"globalThis.store = Array(1200).fill(item(0, 0));"
+		"globalThis.work = function (n) {"
+		" for (let i = 0; i < ITEMS; i++) { const o = item(n, i); if (i % 7 === 0) store.push(o); if (i % 11 === 0) store[(n * 97 + i) % store.length] = o; }"
+		" let total = 0; for (const o of store) total += o.list[0] === o.i && o.list[1][0] === o.n && o.text === 'item ' + o.n + '.' + o.i && o.when === o.i / 3 ? 1 : 1e9;"
+		" return total === store.length ? new Function('a', 'return a * ' + n)(2) : -1; }");
+	for (int i = 0; i < (LOAD > 1 ? 3 : 24); i++) {
+		char call[32];
+		snprintf(call, sizeof call, "work(%d)", i);
+		CHECK(eval_number(vm, call) == 2 * i);
+		if (i % 3 == 0) day_collect(vm);
+		if (i % 3 == 1) for (int k = 0; k < 4; k++) while (day_idle(vm, 1000)) {}
+		CHECK(eval_number(vm, call) == 2 * i);
+	}
+	eval(vm, "delete globalThis.item; delete globalThis.store; delete globalThis.work; delete globalThis.ITEMS");
+	day_close_scope(vm, scope, day_undefined());
+}
+
 static void visits(day_vm *vm) {
 	day_vm *other = day_new(), *outer = day_enter(vm);
 	CHECK(!outer);
@@ -505,7 +526,7 @@ static void frozen(day_vm *vm) {
 }
 
 int main(int count, char **arguments) {
-	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, visits, exchange, crowds, limits, frozen, idle};
+	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, visits, exchange, crowds, limits, frozen, idle, quiet};
 	size_t total = sizeof tests / sizeof *tests;
 	if (count == 2) {
 		day_vm *vm = day_new();

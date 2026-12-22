@@ -59,6 +59,22 @@ compile_rest :: proc "contextless" (vm: ^VM) {
 	vm.compiler.kept.visits = 0
 }
 
+compile_trim :: proc "contextless" (vm: ^VM) {
+	c := &vm.compiler
+	if c.active != 0 { return }
+	context = vm.ctx
+	compile_rest(vm)
+	for &g in c.gens { if g != nil { free_gen(g); g = nil } }
+	for &chunk in c.chunks {
+		if chunk == nil { continue }
+		asan_unpoison(uintptr(chunk), int(chunk.size))
+		free(chunk)
+		chunk = nil
+	}
+	stacks_free(&c.stacks)
+	c.stacks = {}
+}
+
 may_wait :: proc(r: ^Resolver, fn: ^Fn) -> bool {
 	func := fn.func
 	size := int(func.end) - int(func.pos)
