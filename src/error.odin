@@ -10,6 +10,8 @@ Error_Object :: struct { using obj: Object, trace: ^Trace }
 
 @(private = "file") trace_frames :: #force_inline proc "contextless" (t: ^Trace) -> [^]Trace_Frame { return ([^]Trace_Frame)(uintptr(t) + size_of(Trace)) }
 
+Msg_Arg :: union { string, ^String, Key, Value, ^Object, int, i32, i64, u8, u16, u32, u64, f64 }
+
 @(private = "file") Message :: struct { n: int, buf: [MESSAGE_BYTES]u8 }
 
 @(private = "file") msg_ascii :: proc "contextless" (m: ^Message, s: string) {
@@ -129,7 +131,7 @@ function_display_name :: proc "contextless" (vm: ^VM, f: ^Object) -> ^String {
 	}
 }
 
-@(private = "file") msg_format :: proc "contextless" (vm: ^VM, m: ^Message, format: string, args: []any) {
+@(private = "file") msg_format :: proc "contextless" (vm: ^VM, m: ^Message, format: string, args: []Msg_Arg) {
 	next_arg := 0
 	start := 0
 	for i := 0; i < len(format); i += 1 {
@@ -161,14 +163,14 @@ function_display_name :: proc "contextless" (vm: ^VM, f: ^Object) -> ^String {
 	if start < len(format) { msg_ascii(m, format[start:]) }
 }
 
-format_string :: proc "contextless" (vm: ^VM, format: string, args: ..any) -> ^String {
+format_string :: proc "contextless" (vm: ^VM, format: string, args: ..Msg_Arg) -> ^String {
 	m: Message = ---
 	m.n = 0
 	msg_format(vm, &m, format, args)
 	return str_from_utf8(vm, string(m.buf[:m.n]))
 }
 
-@(private = "file") throw_error :: #force_no_inline proc "contextless" (vm: ^VM, p: Proto, format: string, args: []any) -> (Value, bool) {
+@(private = "file") throw_error :: #force_no_inline proc "contextless" (vm: ^VM, p: Proto, format: string, args: []Msg_Arg) -> (Value, bool) {
 	m: Message = ---
 	m.n = 0
 	msg_format(vm, &m, format, args)
@@ -180,10 +182,10 @@ throw_value :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (Value, b
 	vm.exception = v
 	return EXC, false
 }
-throw_type :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { return throw_error(vm, .Type_Error, fmt, args) }
-throw_range :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { return throw_error(vm, .Range_Error, fmt, args) }
-throw_syntax :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { return throw_error(vm, .Syntax_Error, fmt, args) }
-throw_reference :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { return throw_error(vm, .Reference_Error, fmt, args) }
+throw_type :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Type_Error, fmt, args) }
+throw_range :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Range_Error, fmt, args) }
+throw_syntax :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Syntax_Error, fmt, args) }
+throw_reference :: proc "contextless" (vm: ^VM, fmt: string, args: ..Msg_Arg) -> (Value, bool) { return throw_error(vm, .Reference_Error, fmt, args) }
 
 new_error_object :: proc "contextless" (vm: ^VM, proto: ^Object) -> ^Object {
 	return new_object_kind(vm, .Error, size_of(Error_Object), proto)
