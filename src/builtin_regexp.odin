@@ -1,5 +1,6 @@
 package day
 
+import "base:intrinsics"
 import "core:simd"
 
 Regexp_Cell :: struct {
@@ -287,7 +288,7 @@ regexp_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 }
 
 @(private = "file")
-regexp_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+regexp_as_function :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 	return regexp_new(vm, arg(args, argc, 0), arg(args, argc, 1), from_cell(vm.ctors[.RegExp]), true)
 }
 
@@ -516,6 +517,56 @@ regexp_test :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	s := to_str(vm, arg(args, argc, 0)) or_return
 	if exec_is_pristine(vm, o) { return builtin_exec(vm, (^RegExp_Object)(o), s, true) }
 	return exec_any(vm, o, s, true)
+}
+
+@(private = "file")
+regexp_call :: proc($M: Intrinsic) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		f := r[ins_b(i) + THIS_SLOT:]
+		tested := ins_x(i) & RESULT_TESTED != 0
+		matcher, subject := f[0], f[1]
+		when M == .String_Match { matcher, subject = subject, matcher }
+		if ins_c(i) == 0 || !is_string(subject) || !is_kind(matcher, .RegExp) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		o := (^RegExp_Object)(uintptr(matcher))
+		when M == .Regexp_Exec { fits := is_int(o.last_index) }
+		when M == .Regexp_Test { fits := is_int(o.last_index) && exec_is_pristine(vm, o) }
+		when M == .String_Match { fits := tested && regexp_is_pristine(vm, o) }
+		if !fits { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		vm.pc, vm.base, vm.top = pc, r, f[1 + ins_c(i):]
+		v: Value
+		ok: bool
+		when M == .String_Match {
+			if .Global in o.program.mode { v, ok = any_match(vm, o, as_string(subject)) } else { v, ok = builtin_exec(vm, o, as_string(subject), true) }
+		} else when M == .Regexp_Test {
+			v, ok = builtin_exec(vm, o, as_string(subject), true)
+		} else {
+			if tested { v, ok = builtin_exec(vm, o, as_string(subject), true) } else { v, ok = builtin_exec(vm, o, as_string(subject), false) }
+		}
+		if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		when M != .Regexp_Test { if v == FALSE { v = NULL } }
+		r[ins_a(i)] = v
+		if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+	}
+}
+
+regexp_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {
+	h[.Regexp_Exec] = regexp_call(.Regexp_Exec)
+	h[.Regexp_Test] = regexp_call(.Regexp_Test)
+	h[.String_Match] = regexp_call(.String_Match)
+}
+
+@(private = "file")
+any_match :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -> (res: Value, ok: bool) {
+	p := r.program
+	re := engine_of(vm, p) or_return
+	r.last_index = from_int(0)
+	bounds: [2]i32
+	matched := match_at(vm, p, re, str_view(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
+	if !matched { return FALSE, true }
+	remember_match(vm, p, s, int(bounds[0]))
+	vm.builtins.regexp.last_repeats = true
+	return TRUE, true
 }
 
 @(private = "file")
@@ -827,7 +878,7 @@ Part_Kind :: enum i32 { Literal, Match, Before, After, Group, Named }
 @(private = "file")
 Part :: struct { kind: Part_Kind, a, b: i32 }
 @(private = "file")
-Template :: struct { text: Str_View, parts: []Part, uses_groups: bool, small: [12]Part }
+Template :: struct { text: Str_View, parts: []Part, small: [12]Part }
 
 @(private = "file")
 template_push :: proc "contextless" (vm: ^VM, t: ^Template, n: ^int, part: Part) {
@@ -843,13 +894,17 @@ template_push :: proc "contextless" (vm: ^VM, t: ^Template, n: ^int, part: Part)
 }
 
 @(private = "file")
-template_parse :: proc "contextless" (vm: ^VM, t: ^Template, text: Str_View, n_captures: int, named: bool) {
+dollar_in :: proc "contextless" (vm: ^VM, text: Str_View) -> int {
+	return text.len == 0 ? -1 : view_index_of(text, str_view(vm, vm.atoms.chars['$']), 0)
+}
+
+@(private = "file")
+template_parse :: proc "contextless" (vm: ^VM, t: ^Template, text: Str_View, first, n_captures: int, named: bool) {
 	t.text = text
-	t.uses_groups = false
 	t.parts = t.small[:]
 	n, from := 0, 0
 	dollar, close := str_view(vm, vm.atoms.chars['$']), str_view(vm, vm.atoms.chars['>'])
-	for i := view_index_of(text, dollar, 0); i >= 0 && i + 1 < text.len; {
+	for i := first; i >= 0 && i + 1 < text.len; {
 		part: Part
 		used := 0
 		c := view_at(text, i + 1)
@@ -879,7 +934,6 @@ template_parse :: proc "contextless" (vm: ^VM, t: ^Template, text: Str_View, n_c
 			i = view_index_of(text, dollar, i + 1)
 			continue
 		}
-		t.uses_groups |= part.kind >= .Group
 		if i > from { template_push(vm, t, &n, {.Literal, i32(from), i32(i)}) }
 		template_push(vm, t, &n, part)
 		from = i + used
@@ -937,7 +991,7 @@ template_expand :: proc "contextless" (sb: ^Str_Builder, t: ^Template, subject: 
 
 sb_substitution :: #force_inline proc "contextless" (sb: ^Str_Builder, tpl, subject: Str_View, start, end: int) {
 	t: Template = ---
-	template_parse(sb.vm, &t, tpl, 0, false)
+	template_parse(sb.vm, &t, tpl, dollar_in(sb.vm, tpl), 0, false)
 	template_expand(sb, &t, subject, {i32(start), i32(end)}, nil)
 }
 
@@ -951,16 +1005,16 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 	template: Template = ---
 	cb: Callback = ---
 	args: [^]Value
-	if functional {
-		callback_init(vm, &cb, replacement, UNDEFINED, re.n_groups + 2 + int(named)) or_return
-		args = cb.frame[1:]
-	} else {
-		template_parse(vm, &template, str_view(vm, as_string(replacement)), re.n_groups - 1, named)
-		template_bind_names(&template, re.names)
+	plain: Str_View
+	grouped := re.n_groups > 1
+	dollar := -1
+	if !functional {
+		plain = str_view(vm, as_string(replacement))
+		if grouped { dollar = dollar_in(vm, plain) }
 	}
-	defer if functional { callback_end(vm, &cb) }
+	defer if args != nil { callback_end(vm, &cb) }
 	captures: Captures = ---
-	captures_init(vm, &captures, functional || template.uses_groups ? re.n_groups : 1)
+	captures_init(vm, &captures, functional || dollar >= 0 ? re.n_groups : 1)
 	view := str_view(vm, s)
 	at := 0
 	if global { r.last_index = from_int(0) } else if sticky { at = max(0, int(as_int(r.last_index))) }
@@ -971,7 +1025,19 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 		matched := match_at(vm, p, re, view, at, sticky, captures.list) or_return
 		if !matched { break }
 		start, end := int(captures.list[0]), int(captures.list[1])
-		if count == 0 { sb_init(vm, &sb, view.len) }
+		if count == 0 {
+			sb_init(vm, &sb, view.len)
+			if functional {
+				callback_init(vm, &cb, replacement, UNDEFINED, re.n_groups + 2 + int(named)) or_return
+				args = cb.frame[1:]
+			} else {
+				if !grouped { dollar = dollar_in(vm, plain) }
+				if dollar >= 0 {
+					template_parse(vm, &template, plain, dollar, re.n_groups - 1, named)
+					template_bind_names(&template, re.names)
+				}
+			}
+		}
 		count += 1
 		if sticky && !global { r.last_index = from_int(i32(end)) }
 		sb_view(&sb, view_sub(view, copied, start))
@@ -988,6 +1054,8 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 			result := callback_run(vm, &cb) or_return
 			text := to_str(vm, result) or_return
 			sb_str(&sb, text)
+		} else if dollar < 0 {
+			sb_view(&sb, plain)
 		} else {
 			template_expand(&sb, &template, view, captures.list, re.names)
 		}
@@ -1007,7 +1075,7 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 expand_generic :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, tpl, subject: Str_View, position: int, args: []Value, groups: Value) -> (ok: bool) {
 	matched := str_view(vm, as_string(args[0]))
 	t: Template = ---
-	template_parse(vm, &t, tpl, len(args) - 1, groups != UNDEFINED)
+	template_parse(vm, &t, tpl, dollar_in(vm, tpl), len(args) - 1, groups != UNDEFINED)
 	for part in t.parts {
 		switch part.kind {
 		case .Literal: sb_view(sb, view_sub(tpl, int(part.a), int(part.b)))
@@ -1410,7 +1478,7 @@ init_regexp :: proc(vm: ^VM) {
 	st := &vm.builtins.regexp
 	st.legacy_input = EMPTY
 	proto := new_object(vm, vm.protos[.Object], 0)
-	ctor := def_ctor(vm, .RegExp, "RegExp", 2, regexp_call, regexp_construct, proto)
+	ctor := def_ctor(vm, .RegExp, "RegExp", 2, regexp_as_function, regexp_construct, proto)
 	st.exec = from_cell(def_fn(vm, proto, "exec", 1, regexp_exec))
 	def_getter(vm, proto, "flags", regexp_flags)
 	flag_names := [Re_Flag]string {

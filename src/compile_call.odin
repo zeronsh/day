@@ -110,6 +110,7 @@ call_pos :: proc(e: Expr, fallback: Pos) -> Pos {
 }
 
 NAMED_CALLEE :: 4
+RESULT_TESTED :: 8
 
 @(private = "file")
 callee_flag :: proc(callee: Expr, by_name := false) -> int {
@@ -132,6 +133,8 @@ gen_call :: proc(g: ^Gen, x: ^E_Call, dst: int) { gen_call_with(g, x, dst, nil) 
 gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	mark := g.next
 	defer g.next = mark
+	tested := g.tested == rawptr(x) ? RESULT_TESTED : 0
+	g.tested = nil
 	if s, ok := as(x.callee, E_Super); ok { gen_super_call(g, x, s, dst); return }
 	f := frame_at(g, dst)
 	with_this := gen_callee(g, x.callee, f)
@@ -160,7 +163,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 		emit(g, .CallSpread, dst, f, 0, named)
 		return
 	}
-	emit(g, with_this ? .CallThis : .Call, dst, f, argc, named)
+	emit(g, with_this ? .CallThis : .Call, dst, f, argc, named | tested)
 }
 
 gen_new :: proc(g: ^Gen, x: ^E_New, dst: int) {

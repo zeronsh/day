@@ -140,6 +140,11 @@ expr_stable :: proc(g: ^Gen, e: Expr, dst: int, later: ..Expr) -> int {
 	return expr_into(g, e, dst)
 }
 
+expr_tested :: proc(g: ^Gen, e: Expr) -> int {
+	g.tested = rawptr(strip_parens(e))
+	return expr_any(g, e)
+}
+
 expr_void :: proc(g: ^Gen, e: Expr) {
 	if !within_stack(g) { return }
 	mark := g.next
@@ -177,6 +182,7 @@ expr_void :: proc(g: ^Gen, e: Expr) {
 		if x.op == .Not || x.op == .Void { expr_void(g, x.x); return }
 	}
 	if ident_reg(g, e) != NO_REG { return }
+	g.tested = rawptr(e)
 	expr_to(g, e, temp(g))
 }
 
@@ -710,6 +716,7 @@ gen_unary :: proc(g: ^Gen, x: ^E_Unary, dst: int) {
 			return
 		}
 		op = .Not
+		g.tested = rawptr(strip_parens(x.x))
 	case .Neg: op = .Neg
 	case .Plus: op = .Plus
 	case .BitNot: op = .BitNot
@@ -1043,17 +1050,17 @@ gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 			positive := (op == .Eq || op == .SEq) == want
 			loose := op == .Eq || op == .Ne
 			if loose && is_nullish(v) {
-				jump_a(g, positive ? .JNullish : .JNotNullish, expr_any(g, l), target)
+				jump_a(g, positive ? .JNullish : .JNotNullish, expr_tested(g, l), target)
 				return
 			}
 			if !loose && v == UNDEFINED {
-				jump_a(g, positive ? .JUndef : .JNotUndef, expr_any(g, l), target)
+				jump_a(g, positive ? .JUndef : .JNotUndef, expr_tested(g, l), target)
 				return
 			}
 			if !loose && !is_number(v) {
 				k := konst(g, v)
 				if k < 65536 {
-					a := expr_any(g, l)
+					a := v == NULL ? expr_tested(g, l) : expr_any(g, l)
 					g.pos = x.pos
 					jump_ab(g, JUMP_RK[op][w], a, k, target)
 					return
@@ -1124,7 +1131,7 @@ cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
 		bind(g, skip)
 		return
 	}
-	r := expr_any(g, e)
+	r := expr_tested(g, e)
 	jump_a(g, want ? .JTrue : .JFalse, r, target)
 }
 

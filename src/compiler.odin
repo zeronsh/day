@@ -62,6 +62,7 @@ Gen :: struct {
 	env: ^Env,
 	disposal: int,
 	chain: Label,
+	tested: rawptr,
 	long_jumps, strict: bool,
 	protected: int,
 	last_op, last_bound: int,

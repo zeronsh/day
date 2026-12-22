@@ -114,6 +114,7 @@ Intrinsic :: enum u16 {
 	Math_Abs, Math_Ceil, Math_Floor, Math_Round, Math_Trunc, Math_Sqrt, Math_Sign, Math_Fround,
 	Math_Min, Math_Max, Math_Imul, Math_Clz32,
 	Array_Push, Array_Pop, Array_Is_Array, Char_Code_At, Code_Point_At, Char_At, From_Char_Code,
+	Regexp_Exec, Regexp_Test, String_Match,
 	Map_Get, Map_Has, Map_Set, Map_Delete, Set_Has, Set_Add, Set_Delete, Weak_Map_Get, Weak_Map_Has, Weak_Set_Has,
 }
 
