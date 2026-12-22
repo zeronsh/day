@@ -362,13 +362,6 @@ big_wrap :: proc "contextless" (vm: ^VM, a: ^BigInt, bits: int, signed: bool) ->
 	return big_trim(r), true
 }
 
-is_js_space :: proc "contextless" (c: rune) -> bool {
-	switch c {
-	case 9 ..= 13, ' ', 0xa0, 0x1680, 0x2000 ..= 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff: return true
-	}
-	return false
-}
-
 big_parse :: proc "contextless" (vm: ^VM, s: string, radix := 0) -> (^BigInt, bool) {
 	s, radix, negative := s, radix, false
 	if radix == 0 {
@@ -399,25 +392,6 @@ big_parse :: proc "contextless" (vm: ^VM, s: string, radix := 0) -> (^BigInt, bo
 	b := big_alloc(vm, limbs_from_digits_size(len(s), radix), negative)
 	b.n = u32(limbs_from_digits(s, radix, big_limbs(b)))
 	return big_trim(b), true
-}
-
-big_from_str :: proc "contextless" (vm: ^VM, str: ^String) -> (^BigInt, bool) {
-	view := str_view(vm, str)
-	unit :: #force_inline proc "contextless" (v: Str_View, i: int) -> rune { return v.l1 != nil ? rune(v.l1[i]) : rune(v.u16s[i]) }
-	first, last := 0, view.len
-	for first < last && is_js_space(unit(view, first)) { first += 1 }
-	for last > first && is_js_space(unit(view, last - 1)) { last -= 1 }
-	if view.l1 != nil { return big_parse(vm, string(view.l1[first:last])) }
-	n := last - first
-	small: [64]u8 = ---
-	text := n <= len(small) ? raw_data(small[:]) : ([^]u8)(limb_scratch(n / 8 + 1))
-	defer if n > len(small) { limb_release(([^]u64)(text)) }
-	for i in 0 ..< n {
-		c := unit(view, first + i)
-		if c > 127 { return nil, false }
-		text[i] = u8(c)
-	}
-	return big_parse(vm, string(text[:n]))
 }
 
 big_to_str :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> ^String {
@@ -456,7 +430,7 @@ to_bigint :: proc "contextless" (vm: ^VM, v: Value) -> (result: ^BigInt, ok: boo
 	}
 	if is_bool(p) { return big_small(vm, u64(p == TRUE), false), true }
 	if is_string(p) {
-		b, ok := big_from_str(vm, as_string(p))
+		b, ok := str_to_big(vm, as_string(p))
 		if !ok { throw_syntax(vm, "Cannot convert %s to a BigInt", p) }
 		return b, ok
 	}

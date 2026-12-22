@@ -10,6 +10,7 @@ Builtin_State :: struct {
 	throw_type_error: ^Object,
 	eval:             ^Object,
 	start:            time.Tick,
+	random:           [2]u64,
 }
 
 Fn_Spec :: struct { name: string, length: int, fn: Native_Fn }
@@ -38,6 +39,9 @@ realm_init :: proc(vm: ^VM) {
 	init_object(vm)
 	init_error(vm)
 	init_boolean(vm)
+	init_number(vm)
+	init_bigint(vm)
+	init_math(vm)
 	init_reflect(vm)
 	init_proxy(vm)
 	init_console(vm)

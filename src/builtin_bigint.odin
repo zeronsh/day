@@ -1,0 +1,75 @@
+package day
+
+@(private="file")
+this_bigint :: proc "contextless" (vm: ^VM, this: Value) -> (b: ^BigInt, ok: bool) {
+	if is_bigint(this) { return as_bigint(this), true }
+	if is_kind(this, .BigInt_Object) { return as_bigint((^Wrapper)(uintptr(this)).value), true }
+	throw_type(vm, "not a BigInt")
+	return
+}
+
+bigint_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	p := to_primitive(vm, arg(args, argc, 0), .Number) or_return
+	if is_number(p) {
+		f := as_num(p)
+		if f - f != 0 || f != f64_trunc(f) { return throw_range(vm, "The number %s cannot be converted to a BigInt because it is not an integer", p) }
+		return from_cell(big_from_f64(vm, f)), true
+	}
+	b := to_bigint(vm, p) or_return
+	return from_cell(b), true
+}
+
+@(private="file")
+bigint_wrap :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, signed: bool) -> (res: Value, ok: bool) {
+	bits := to_index(vm, arg(args, argc, 0)) or_return
+	b := to_bigint(vm, arg(args, argc, 1)) or_return
+	r := big_wrap(vm, b, int(bits), signed) or_return
+	return from_cell(r), true
+}
+
+bigint_as_int_n :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return bigint_wrap(vm, args, argc, true) }
+bigint_as_uint_n :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return bigint_wrap(vm, args, argc, false) }
+
+radix_arg :: proc "contextless" (vm: ^VM, v: Value) -> (radix: int, ok: bool) {
+	if is_undefined(v) { return 10, true }
+	r := to_integer(vm, v) or_return
+	if r < 2 || r > 36 {
+		throw_range(vm, "toString() radix must be between 2 and 36")
+		return
+	}
+	return int(r), true
+}
+
+bigint_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	b := this_bigint(vm, this) or_return
+	radix := radix_arg(vm, arg(args, argc, 0)) or_return
+	return from_cell(big_to_str(vm, b, radix)), true
+}
+
+bigint_proto_to_locale_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	b := this_bigint(vm, this) or_return
+	return from_cell(big_to_str(vm, b)), true
+}
+
+bigint_proto_value_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	b := this_bigint(vm, this) or_return
+	return from_cell(b), true
+}
+
+init_bigint :: proc(vm: ^VM) {
+	proto := new_object(vm, vm.protos[.Object])
+	ctor := def_ctor(vm, .BigInt, "BigInt", 1, bigint_call, nil, proto)
+	ctor.construct = bigint_construct
+	ctor.flags += {.Constructor}
+	def_fn(vm, ctor, "asIntN", 2, bigint_as_int_n)
+	def_fn(vm, ctor, "asUintN", 2, bigint_as_uint_n)
+	def_fn(vm, proto, "toString", 0, bigint_proto_to_string)
+	def_fn(vm, proto, "valueOf", 0, bigint_proto_value_of)
+	def_fn(vm, proto, "toLocaleString", 0, bigint_proto_to_locale_string)
+	def_tag(vm, proto, "BigInt")
+}
+
+@(private="file")
+bigint_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return throw_type(vm, "BigInt is not a constructor")
+}
