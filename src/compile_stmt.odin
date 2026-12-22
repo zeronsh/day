@@ -591,9 +591,12 @@ open_finally :: proc(g: ^Gen) -> ^Finally_State {
 	return f
 }
 
+COMPLETION :: 1
+complete_with :: proc(g: ^Gen, state, how: int) { emit_bc(g, .LoadInt, state, how, COMPLETION) }
+
 dispatch_exits :: proc(g: ^Gen, f: ^Finally_State, rethrow: bool) {
 	done := new_label(g)
-	if rethrow || len(f.exits) != 0 { jump_ab(g, .JSEqI, f.state, NORMAL_COMPLETION, done) }
+	if rethrow || len(f.exits) != 0 { jump_ab(g, .JSEqI, f.state, NORMAL_COMPLETION, done, COMPLETION) }
 	for e, i in f.exits {
 		last := !rethrow && i == len(f.exits) - 1
 		next := new_label(g)
@@ -630,7 +633,7 @@ close_disposal :: proc(g: ^Gen, d: ^Disposal) {
 	pop_ctl(g)
 	t := temp(g)
 	waiting, failed, finished := new_label(g), new_label(g), new_label(g)
-	if len(d.fin.exits) != 0 { emit_bc(g, .LoadInt, d.fin.state, NORMAL_COMPLETION) }
+	if len(d.fin.exits) != 0 { complete_with(g, d.fin.state, NORMAL_COMPLETION) }
 	bind(g, d.fin.entry)
 	jump_ab(g, .UsingStep, d.reg, t, waiting)
 	jump(g, finished)
@@ -660,7 +663,7 @@ gen_try :: proc(g: ^Gen, s: ^S_Try) {
 	push_ctl(g, Ctl{kind = .Finally, handler = handler, brk = f.entry, value = f.value, state = f.state, exits = &f.exits})
 	if s.handler != nil { gen_catch(g, s) } else { gen_block(g, s.block.scope, s.block.body) }
 	pop_ctl(g)
-	emit_bc(g, .LoadInt, f.state, NORMAL_COMPLETION)
+	complete_with(g, f.state, NORMAL_COMPLETION)
 	bind(g, f.entry)
 	saved := NO_REG
 	if g.completion != NO_REG {

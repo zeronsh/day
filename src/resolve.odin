@@ -130,6 +130,7 @@ Resolver :: struct {
 	spare, gens: [dynamic]^Gen,
 	names: ^Object,
 	name_keys: map[string]Key,
+	verify: Verify_Program,
 }
 
 fn_is_arrow :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Arrow }
@@ -473,8 +474,8 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> Ref {
 		if len(dyn) == 0 { return 0 }
 		return Ref(uintptr(new_clone(Dynamic_Ref{scopes = dyn[:]}))) | REF_DYNAMIC
 	}
-	tdz := touch(r, found, mode, pos)
 	defined := found.def_region
+	tdz := touch(r, found, mode, pos)
 	if len(dyn) != 0 {
 		found.def_region = defined
 		return Ref(uintptr(new_clone(Dynamic_Ref{found, dyn[:]}))) | REF_DYNAMIC | (tdz ? REF_TDZ : 0)
@@ -1059,16 +1060,16 @@ walk_expr :: proc(r: ^Resolver, expr: Expr) {
 		e := (^E_Call)(expr)
 		if s, ok := as(e.callee, E_Super); ok { walk_super_call(r, e, s); return }
 		walk_expr(r, e.callee)
-		walk_exprs(r, e.args)
 		if e.optional { region_push(r) }
+		walk_exprs(r, e.args)
 		if id, ok := as(strip_parens(e.callee), E_Ident); ok && ident_name(id) == "eval" && !e.optional { capture_everything(r, e) }
 	case .E_New: e := (^E_New)(expr); walk_expr(r, e.callee); walk_exprs(r, e.args)
 	case .E_Member: e := (^E_Member)(expr); if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }; if e.optional { region_push(r) }
 	case .E_Index:
 		e := (^E_Index)(expr)
 		if is_arguments(e.obj) { walk_arguments_read(r, e.obj) } else { walk_expr(r, e.obj) }
-		walk_expr(r, e.index)
 		if e.optional { region_push(r) }
+		walk_expr(r, e.index)
 	case .E_Priv: e := (^E_Priv)(expr); walk_expr(r, e.obj); if e.optional { region_push(r) }; e.ref = ref_private(r, e.name, e.pos)
 	case .E_PrivIn: e := (^E_PrivIn)(expr); walk_expr(r, e.obj); e.ref = ref_private(r, e.name, e.pos)
 	case .E_Chain: e := (^E_Chain)(expr); old := r.fn.region; walk_expr(r, e.x); r.fn.region = old

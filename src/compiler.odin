@@ -327,7 +327,7 @@ leave_to :: proc(g: ^Gen, e: Exit, value: int) {
 		case .Async_Iterator: close_async_iterator(g, c.reg, false)
 		case .Finally:
 			if e.is_return { mov(g, c.value, value) }
-			emit_bc(g, .LoadInt, c.state, exit_index(c, e))
+			complete_with(g, c.state, exit_index(c, e))
 			jump(g, c.brk)
 			reached = false
 		}
@@ -408,7 +408,7 @@ emit_stubs :: proc(g: ^Gen) {
 			emit(g, .Throw, s.value)
 		case .Enter_Finally:
 			emit(g, .Catch, s.value)
-			emit_bc(g, .LoadInt, s.state, 1)
+			complete_with(g, s.state, 1)
 			jump(g, s.next)
 		case .Generator_Return:
 			emit(g, .GenReturn, s.reg)
@@ -541,6 +541,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		peephole(g.code[:], g.k[:])
 		fuse_pairs(g.code[:])
 		finish_code(g, out, name)
+		verify_code(g, out)
 		break
 	}
 	elem_hdr(roots).len = rooted
@@ -718,8 +719,8 @@ namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
 upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
 	if i, ok := index_find(&g.upval_index, u64(uintptr(b))); ok { return i }
 	d: Upval_Desc
-	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
 	if len(g.upvals) >= MAX_UPVALS || b.reg >= MAX_UPVALS { fail(g, "Function has too many variables"); return 0 }
+	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
 	i := len(g.upvals)
 	append_one(&g.upvals, d)
 	index_put(g.r, &g.upval_index, u64(uintptr(b)), i)
