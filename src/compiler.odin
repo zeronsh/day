@@ -76,7 +76,7 @@ compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Sy
 }
 
 compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^Code, err: Maybe(Syntax_Error)) {
-	fn, r := resolve_program(func, outer, vm.native_limit)
+	fn, r := resolve_program(vm, func, outer)
 	if r.too_deep { return nil, Syntax_Error{pos = func.pos, msg = TOO_DEEP} }
 	r.keep = context.allocator
 	r.name_keys.allocator, r.spare.allocator, r.gens.allocator = r.keep, r.keep, r.keep

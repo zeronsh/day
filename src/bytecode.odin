@@ -146,7 +146,7 @@ Op :: enum u8 {
 	GetElemI8, GetElemU8, GetElemI16, GetElemU16, GetElemI32, GetElemU32, GetElemF16, GetElemF32, GetElemF64,
 	SetElemU8, SetElemU8C, SetElemU16, SetElemU32, SetElemF16, SetElemF32, SetElemF64,
 	AddL, SubL, MulL, DivL, AddR, SubR, MulR, DivR, AddLK, SubLK, MulLK, DivLK, KSubR, KDivR,
-	MovGetProp, MovCall, MovCallThis, IncJLt, IncJLe, IncJLtI, IncJLeI, IncJLtK, IncJLeK,
+	MovGetProp, MovCall, MovCallThis, IncJLt, IncJLe, IncJLtI, IncJLeI, IncJLtK, IncJLeK, IncLengthJLt, MulAdd,
 	Q_LAST,
 }
 

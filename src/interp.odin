@@ -217,6 +217,13 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 					return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 				}
 			}
+			when A == .Div {
+				if ints {
+					z := f64(x) / f64(y)
+					r[ins_a(i)] = box_f64_narrow(z, t)
+					return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+				}
+			}
 			when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
 			if numbers {
 				when F == .RI { g := f64(y) } else { g := num(b, t) }
@@ -225,12 +232,6 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				when A == .Sub { z := f - g }
 				when A == .Mul { z := f * g }
 				when A == .Div { z := f / g }
-				when A == .Div {
-					if intrinsics.expect(ints, true) {
-						r[ins_a(i)] = box_f64_narrow(z, t)
-						return #must_tail next(i, pc, r, d, vm, k, t, m, z)
-					}
-				}
 				r[ins_a(i)] = box_num(z, t)
 				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 			}
@@ -268,10 +269,28 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 
 op_scale :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	a := r[ins_b(i)]
+	if u64(a) >= t {
+		x, shift := i32(u32(a)), u32(ins_x(i))
+		if shift != 0 && x & (i32(1) << (shift & 31) - 1) == 0 {
+			r[ins_a(i)] = Value(t | u64(u32(x >> (shift & 31))))
+			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+		}
+		z := f64(x) * as_f64(k[ins_c(i)], t)
+		if shift != 0 {
+			r[ins_a(i)] = box_num(z, t)
+			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+		}
+		r[ins_a(i)] = box_f64_narrow(z, t)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+	}
 	if intrinsics.expect(u64(a) & t == 0, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
-	z := num(a, t) * as_f64(k[ins_c(i)], t)
-	r[ins_a(i)] = u64(a) >= t ? box_f64_narrow(z, t) : box_num(z, t)
+	z := as_f64(a, t) * as_f64(k[ins_c(i)], t)
+	r[ins_a(i)] = box_num(z, t)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+}
+
+calculate :: #force_inline proc "contextless" ($A: Arith, f, g: f64) -> f64 {
+	when A == .Add { return f + g } else when A == .Sub { return f - g } else when A == .Mul { return f * g } else { return f / g }
 }
 
 arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Handler {
@@ -296,19 +315,34 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 				}
 			}
 		}
-		when F == .RR {
-			if intrinsics.expect(u64(other) & t == 0, false) { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(transmute(u64)acc == u64(held) + t, true) {
+			if u64(other) >= t {
+				g := f64(i32(u32(other)))
+				when HELD_RIGHT { z := calculate(A, g, acc) } else { z := calculate(A, acc, g) }
+				r[ins_a(i)] = box_num(z, t)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+			}
+			when F == .RR {
+				if intrinsics.expect(u64(other) & t == 0, false) { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
+			}
+			when HELD_RIGHT { z := calculate(A, as_f64(other, t), acc) } else { z := calculate(A, acc, as_f64(other, t)) }
+			r[ins_a(i)] = box_num(z, t)
+			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 		}
-		if intrinsics.expect(transmute(u64)acc != u64(held) + t || (F != .RR && u64(other) & t == 0), false) {
-			return #must_tail d[u8(BASE)](i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
+		when F != .RR {
+			if u64(held) >= t && (A == .Div || u64(other) < t) {
+				when HELD_RIGHT { z := calculate(A, num(other, t), f64(i32(u32(held)))) } else { z := calculate(A, f64(i32(u32(held))), num(other, t)) }
+				when A == .Div {
+					if u64(other) >= t {
+						r[ins_a(i)] = box_f64_narrow(z, t)
+						return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+					}
+				}
+				r[ins_a(i)] = box_num(z, t)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+			}
 		}
-		when HELD_RIGHT { f, g := num(other, t), acc } else { f, g := acc, num(other, t) }
-		when A == .Add { z := f + g }
-		when A == .Sub { z := f - g }
-		when A == .Mul { z := f * g }
-		when A == .Div { z := f / g }
-		r[ins_a(i)] = box_num(z, t)
-		return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+		return #must_tail d[u8(BASE)](i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
 	}
 }
 

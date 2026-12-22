@@ -104,6 +104,7 @@ Resolver :: struct {
 	self_refs: [dynamic]^Binding,
 	stack_floor: uintptr,
 	too_deep, code_ran: bool,
+	vm: ^VM,
 	keep: runtime.Allocator,
 	scratch: Arena,
 	spare, gens: [dynamic]^Gen,
@@ -194,10 +195,10 @@ env_find :: proc(e: ^Env, name: string) -> ^Binding {
 	return i < 0 ? nil : (^Binding)(e.scope.decls[i].user)
 }
 
-resolve_program :: proc(func: ^Func, outer: ^Env, stack_floor: uintptr) -> (fn: ^Fn, r: ^Resolver) {
+resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Resolver) {
 	r = new(Resolver)
 	r.keep = context.allocator
-	r.stack_floor = stack_floor
+	r.vm, r.stack_floor = vm, vm.native_limit
 	r.outer_env = outer
 	r.env = outer
 	r.tick = 1
@@ -636,10 +637,22 @@ class_runs_no_code :: proc(c: ^Class) -> bool {
 	return true
 }
 
+assigns_plainly :: proc(vm: ^VM, name: string) -> bool {
+	_, attrs, found := slot_find(vm, vm.global, atom(vm, name))
+	return !found || (.Accessor not_in attrs && .Writable in attrs)
+}
+
 note_code_ran :: proc(r: ^Resolver, stmt: Stmt) {
 	#partial switch s in stmt {
 	case ^S_Func, ^S_Empty: return
-	case ^S_Var: if s.kind != .Var { return }
+	case ^S_Var:
+		if s.kind != .Var { return }
+		plain := true
+		for d in s.decls {
+			id, simple := simple_target(d.target)
+			plain &&= simple && runs_no_code(d.init) && assigns_plainly(r.vm, id.name)
+		}
+		if plain { return }
 	case ^S_Class: if class_runs_no_code(s.class) { return }
 	case ^S_Expr: if runs_no_code(s.x) { return }
 	}

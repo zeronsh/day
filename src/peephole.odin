@@ -18,7 +18,11 @@ peephole :: proc(code: []Ins, k: []Value) {
 		op := ins_op(code[at])
 		at += 1 + op_words(op)
 		#partial switch op {
-		case .Mul, .Div, .AddK ..= .DivK, .KSub, .KDiv: floats = true
+		case .ScaleK:
+			floats = true
+			exponent := int((u64(k[ins_c(code[at - 1])]) + TAG_INT) >> 52)
+			if exponent < 1023 && exponent > 1023 - 31 { code[at - 1] |= Ins(1023 - exponent) << 8 }
+		case .Mul, .Div, .AddK ..= .MulK, .DivK, .KSub, .KDiv: floats = true
 		}
 		loops ||= jump_offset(code[at - 1 - op_words(op)]) < 0
 	}

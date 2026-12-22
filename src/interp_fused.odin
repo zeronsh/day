@@ -13,7 +13,17 @@ fuse_pairs :: proc(code: []Ins) {
 			case .CallThis: fused = .MovCallThis
 			case .GetProp: if ins_b(n) == ins_a(i) { fused = .MovGetProp }
 			}
+		case .Mul:
+			#partial switch ins_op(n) {
+			case .AddL: if ins_b(n) == ins_a(i) && ins_c(n) != ins_a(i) { fused = .MulAdd }
+			case .AddR: if ins_c(n) == ins_a(i) && ins_b(n) != ins_a(i) { fused = .MulAdd }
+			}
 		case .Inc:
+			if ins_op(n) == .GetLength && at + 4 < len(code) {
+				j := code[at + 4]
+				if ins_op(j) == .JLt && ins_a(j) == ins_a(i) && ins_b(j) == ins_a(n) && ins_a(n) != ins_a(i) && ins_b(n) != ins_a(i) { code[at] = i &~ 0xff | Ins(Op.IncLengthJLt) }
+				continue
+			}
 			if ins_a(n) != ins_a(i) { continue }
 			#partial switch ins_op(n) {
 			case .JLt: fused = .IncJLt
@@ -58,7 +68,51 @@ inc_jump :: proc($C: Cmp, $F: Form) -> Op_Handler {
 	}
 }
 
+op_inc_length_jump :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	a := r[ins_b(i)]
+	n := pc[0]
+	v := r[ins_b(n)]
+	z, o := intrinsics.overflow_add(i32(u32(a)), i32(1))
+	if intrinsics.expect(u64(a) < t || o || u64(v) & m != 0, false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
+	kind := as_cell(v).kind
+	length: u32
+	if intrinsics.expect(kind == .Array, true) {
+		length = elem_hdr(as_object(v)).len
+	} else if kind == .String {
+		length = as_string(v).len
+	} else { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(i32(length) < 0, false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
+	r[ins_a(i)] = Value(t | u64(u32(z)))
+	r[ins_a(n)] = Value(t | u64(length))
+	if z < i32(length) { return #must_tail next(i, pc[4 + ins_sc(pc[3]):], r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc[4:], r, d, vm, k, t, m, acc)
+}
+
+op_mul_add :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	a, b := r[ins_b(i)], r[ins_c(i)]
+	if intrinsics.expect(!both_double(a, b, t), false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
+	p := as_f64(a, t) * as_f64(b, t)
+	r[ins_a(i)] = box_num(p, t)
+	n := pc[0]
+	c := r[ins_b(n) ~ ins_c(n) ~ ins_a(i)]
+	if intrinsics.expect(u64(c) + t >= t + t, false) { return #must_tail next(i, pc, r, d, vm, k, t, m, p) }
+	z := as_f64(c, t) + p
+	r[ins_a(n)] = box_num(z, t)
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, z)
+}
+
+FUSED_MISSES :: 32
+
+op_unfuse :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	plain := ins_op(i) == .MulAdd ? Op.Mul : Op.Inc
+	missed := ins_x(i) + 1
+	pc[-1] = missed < FUSED_MISSES ? i &~ 0xff00 | Ins(missed) << 8 : i &~ 0xffff | Ins(plain)
+	return #must_tail d[u8(plain)](i &~ 0xffff | Ins(plain), pc, r, d, vm, k, t, m, acc)
+}
+
 register_fused_ops :: proc(d: ^[256]Op_Handler) {
+	d[Op.IncLengthJLt] = op_inc_length_jump
+	d[Op.MulAdd] = op_mul_add
 	d[Op.MovGetProp] = op_mov_get_prop
 	d[Op.MovCall] = op_call(false, true)
 	d[Op.MovCallThis] = op_call(true, true)
