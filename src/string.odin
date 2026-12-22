@@ -131,9 +131,14 @@ ascii_prefix :: proc "contextless" (p: [^]u8, n: int) -> int {
 	return n
 }
 
-bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool {
+bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool { return bytes_match(a, b, n, true) }
+
+@(private = "file") bytes_match :: #force_inline proc "contextless" (a, b: rawptr, n: int, $CALLS: bool) -> bool {
 	a, b := ([^]u8)(a), ([^]u8)(b)
-	if n > 32 { return bytes_equal_long(a, b, n) }
+	if n > 32 {
+		when CALLS { return bytes_equal_long(a, b, n) } else { for i := 0; i + 32 < n; i += 16 { if simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) != 0 { return false } } }
+		return simd.reduce_max(simd.bit_or(simd.bit_xor(load(simd.u8x16, a[n - 32:]), load(simd.u8x16, b[n - 32:])), simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:])))) == 0
+	}
 	if n >= 16 {
 		x := simd.bit_xor(load(simd.u8x16, a), load(simd.u8x16, b))
 		y := simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))
@@ -159,9 +164,11 @@ bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool {
 	return simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))) == 0
 }
 
-units_equal :: #force_inline proc "contextless" (a: [^]$A, b: [^]$B, n: int) -> bool {
+units_equal :: #force_inline proc "contextless" (a: [^]$A, b: [^]$B, n: int) -> bool { return units_match(a, b, n, true) }
+
+@(private = "file") units_match :: #force_inline proc "contextless" (a: [^]$A, b: [^]$B, n: int, $CALLS: bool) -> bool {
 	when A == B {
-		return bytes_equal(a, b, n * size_of(A))
+		return bytes_match(a, b, n * size_of(A), CALLS)
 	} else {
 		for i in 0 ..< n { if u16(a[i]) != u16(b[i]) { return false } }
 		return true
@@ -265,11 +272,11 @@ unit_find :: proc "contextless" (h: [^]$H, n: int, c: H, from: int) -> int {
 		for m != 0 {
 			tz := int(intrinsics.count_trailing_zeros(m))
 			at := i + tz / (4 * size_of(H))
-			if units_equal(h[at:], p, pn) { return at }
+			if units_match(h[at:], p, pn, false) { return at }
 			m &= ~(u64(1 << (4 * size_of(H)) - 1) << uint(tz))
 		}
 	}
-	for ; i <= last; i += 1 { if h[i] == a && units_equal(h[i:], p, pn) { return i } }
+	for ; i <= last; i += 1 { if h[i] == a && units_match(h[i:], p, pn, false) { return i } }
 	return -1
 }
 
