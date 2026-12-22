@@ -1,0 +1,10 @@
+import { log } from './lib/order/log.mjs';
+import './lib/order/a.mjs';
+import './lib/order/b.mjs';
+import './lib/order/c.mjs';
+import './lib/order/d.mjs';
+log.push('main');
+console.log(log.join(' '));
+const r = [];
+await Promise.all(['e1', 'e2', 'e1'].map((n) => import(`./lib/order/${n}.mjs`).then(() => r.push(n + ' ok'), (e) => r.push(n + ' ' + e.message))));
+console.log(r.join());

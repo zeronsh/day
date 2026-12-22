@@ -12,9 +12,9 @@ if [ -z "$update" ] && [ $# -gt 0 ]; then day=$1; shift; fi
 [ -n "$update" ] || [ -x "$day" ] || { echo "missing $day; run ./build.sh debug"; exit 2; }
 mkdir -p build/smoke
 failed=0 total=0
-for file in tests/smoke/*.js tests/builtins/*.js; do
-  expected=${file%.js}.out
-  name=$(basename "$file" .js)
+for file in tests/smoke/*.js tests/builtins/*.js tests/modules/*.mjs; do
+  expected=${file%.*}.out
+  name=$(basename "${file%.*}")
   if [ $# -gt 0 ]; then case " $* " in *" $name "*) ;; *) continue ;; esac; fi
   if [ -n "$update" ]; then node "$file" > "$expected" || exit 1; continue; fi
   total=$((total + 1))
