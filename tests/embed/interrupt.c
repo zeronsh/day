@@ -188,6 +188,24 @@ static void storm(void) {
 	day_free(vm);
 }
 
+static void swallowed(void) {
+	day_vm *vm = prepared();
+	const char *source = "for (;;);";
+	day_value ctor = day_get(vm, day_global(vm), "Promise"), endless = eval(vm, "() => { for (;;); }");
+	for (int i = 0; i < 300 / LOAD; i++) {
+		day_scope scope = day_open_scope(vm);
+		char name[32];
+		snprintf(name, sizeof name, "endless%d", i);
+		for (int module = 0; module < 2; module++) {
+			CHECK(day_set_time_limit(vm, 1 + i % 3));
+			day_value v = module ? day_eval_module(vm, name, source, strlen(source)) : day_construct(vm, ctor, &endless, 1);
+			CHECK(day_set_time_limit(vm, 0) && throws(vm, v, "Error: Time limit exceeded"));
+		}
+		day_close_scope(vm, scope, day_undefined());
+	}
+	day_free(vm);
+}
+
 static void long_scans(void) {
 	day_vm *vm = prepared();
 	CHECK(eval_number(vm, "/x[^b]*c/.exec('x' + 'a'.repeat(40000) + 'bxac').index") == 40002);
@@ -203,6 +221,7 @@ int main(int count, char **arguments) {
 	sticky();
 	jobs();
 	storm();
+	swallowed();
 	long_scans();
 	puts("interrupt ok");
 	return 0;

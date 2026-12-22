@@ -5,7 +5,7 @@ mode=${1:-release}; out=${2:-build/day-$mode}
 case $mode in lib*) out=${2:-build/$mode} ;; esac
 mkdir -p "$(dirname "$out")"
 set --
-[ "$mode $(uname)" != "asan Darwin" ] || set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000"
+case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
 small="-o:size -no-bounds-check -disable-assert -no-type-assert -microarch:native -source-code-locations:none"
 hardened="-Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr"
 if [ "$(uname)" = Linux ]; then
@@ -26,6 +26,7 @@ case $mode in
     clang "$out.o" -o "$out" -pie $hardened
     rm "$out.o" ;;
   asan)    exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" "$@" ;;
+  embed-asan) exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_EMBED=true "$@" ;;
   stress)  exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}" ;;
   lib)     library $small
     if [ "$(uname)" = Linux ]; then

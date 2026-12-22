@@ -280,6 +280,7 @@ static void buffers(day_vm *vm) {
 	day_collect(vm);
 	CHECK(released == 0);
 	CHECK(day_detach(vm, eval(vm, "moved")) && eval_number(vm, "moved.byteLength + view.length") == 0);
+	CHECK(!day_detach(vm, buffer) && is_text(vm, day_get(vm, day_take_exception(vm), "name"), "TypeError"));
 	CHECK(!day_detach(vm, day_object(vm)) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
 	day_close_scope(vm, scope, day_undefined());
 	for (int i = 0; i < 3 && released == 0; i++) day_collect(vm);

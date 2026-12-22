@@ -5,7 +5,7 @@ leaks=1; sdk=; [ "$(uname)" != Darwin ] || { leaks=0; sdk="-isysroot $(xcrun --s
 export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=$leaks
 cc=clang; for c in /opt/homebrew/opt/llvm@22/bin/clang /usr/local/opt/llvm@22/bin/clang; do [ ! -x $c ] || cc=$c; done
 work=build/embed; jobs=$(getconf _NPROCESSORS_ONLN); shards=8
-variants=${1:-"lib shared asan stress asan-stress"}
+variants=${1:-"lib shared asan tsan stress asan-stress"}
 rm -rf "$work"; mkdir -p "$work"
 
 library() {
@@ -13,6 +13,7 @@ library() {
     lib)         ./build.sh lib "$work/lib" ;;
     asan)        ./build.sh lib-asan "$work/asan" ;;
     stress)      DAY_GC_STRESS=1 ./build.sh lib-stress "$work/stress" ;;
+    tsan)        ./build.sh lib-tsan "$work/tsan" ;;
     asan-stress) DAY_GC_STRESS=1 ./build.sh lib-asan "$work/asan-stress" ;;
   esac
 }
@@ -24,29 +25,49 @@ programs() {
   esac
   case $1 in
     asan)        flags="-g -fsanitize=address -DSLACK=1500 -DLOAD=10 -DBUDGET=500" ;;
+    tsan)        flags="-g -fsanitize=thread -DSLACK=5000 -DLOAD=10 -DBUDGET=1000 -DSMALL_STACKS=0" ;;
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads misuse host; do
+  for t in api interrupt threads misuse host nested storm chaos; do
     $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
-./build.sh embed "$work/day"
-sh tests/smoke.sh "$work/day"
+./build.sh embed "$work/day" &
+./build.sh embed-asan "$work/day-asan" &
 for v in $variants; do [ "$v" = shared ] || library "$v" & done; wait
 for v in $variants; do programs "$v" & done; wait
 
+{
+echo smoke day
+echo smoke day-asan
 for v in $variants; do
   for t in api misuse threads host interrupt; do echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9; do echo "$v-api $i"; done
+  for i in 0 1 2 3 4 5; do echo "$v-nested $i"; done
+  for i in 0 1 2 3; do echo "$v-storm $i"; done
+  for i in 1 2; do echo "$v-chaos $i 5000"; done
   i=0; while [ $i -lt $shards ]; do echo "$v-interrupt $i $shards"; i=$((i + 1)); done
-done > "$work/list"
+done
+} > "$work/list"
 cat > "$work/run.sh" <<'R'
 log="$0.$(echo "$*" | tr ' ' '-').log"
 status=0
+if [ "$1" = smoke ]; then
+  binary=$2; shift 2
+  [ $binary = day ] || set -- $(ls tests/modules/*.mjs tests/builtins/*.js | sed 's/.*\///; s/\.[a-z]*$//')
+  export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
+  sh tests/smoke.sh "$(dirname "$0")/$binary" "$@" > "$log" 2>&1 && echo "ok smoke $binary" && exit 0
+  echo "FAILED smoke $binary"; tail -20 "$log"; exit 1
+fi
+case $1 in *-storm)
+  shard=$2
+  set -- "$1" "$2" 2 $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | awk "NR % 4 == $shard && !/hostile|heap_limit/") ;;
+esac
 perl -e 'alarm 100; exec @ARGV or exit 127' "$(dirname "$0")"/$* > "$log" 2>&1 || status=$?
+case $1 in *-storm) grep -q "^storm ok" "$log" || status=1 ;; esac
 case $1 in *-host) cmp -s "$log" tests/embed/host.out || status=1 ;; esac
-[ $status -eq 0 ] && echo "ok $*" || { echo "FAILED $* ($status)"; tail -20 "$log"; exit 1; }
+[ $status -eq 0 ] && echo "ok $1 $2" || { echo "FAILED $1 $2 ($status)"; tail -20 "$log"; exit 1; }
 R
 if xargs -P "$jobs" -I{} sh -c "sh $work/run.sh {}" < "$work/list" > "$work/results"; then
   echo "embed: $(grep -c '^ok' "$work/results") passed"
