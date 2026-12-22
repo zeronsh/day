@@ -92,13 +92,13 @@ op_inc_length_jump :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: 
 op_mul_add :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	a, b := r[ins_b(i)], r[ins_c(i)]
 	if intrinsics.expect(!both_double(a, b, t), false) { return #must_tail op_unfuse(i, pc, r, d, vm, k, t, m, acc) }
-	p := as_f64(a, t) * as_f64(b, t)
-	r[ins_a(i)] = box_num(p, t)
+	p := double_at(&r[ins_b(i)], t) * double_at(&r[ins_c(i)], t)
+	double_put(&r[ins_a(i)], p, t)
 	n := pc[0]
 	c := r[ins_b(n) ~ ins_c(n) ~ ins_a(i)]
 	if intrinsics.expect(u64(c) + t >= t + t, false) { return #must_tail next(i, pc, r, d, vm, k, t, m, p) }
-	z := as_f64(c, t) + p
-	r[ins_a(n)] = box_num(z, t)
+	z := double_at(&r[ins_b(n) ~ ins_c(n) ~ ins_a(i)], t) + p
+	double_put(&r[ins_a(n)], z, t)
 	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, z)
 }
 

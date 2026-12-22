@@ -1,6 +1,7 @@
 package day
 
 import "base:intrinsics"
+import "core:simd"
 
 Op_Handler :: #type proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: ^[256]Op_Handler, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value
 Dispatch :: ^[256]Op_Handler
@@ -27,12 +28,25 @@ as_f64 :: #force_inline proc "contextless" (v: Value, t: u64) -> f64 { return tr
 
 both_double :: #force_inline proc "contextless" (a, b: Value, t: u64) -> bool { return u64(a) + t < t + t && u64(b) + t < t + t }
 
+when ODIN_ARCH == .arm64 {
+	@(private = "file") Lanes :: #simd[2]u64
+	@(private = "file") Doubles :: #simd[2]f64
+	double_at :: #force_inline proc "contextless" (p: ^Value, t: u64) -> f64 {
+		return simd.extract(transmute(Doubles)(transmute(Lanes)Doubles{intrinsics.volatile_load((^f64)(p)), 0} + Lanes{t, 0}), 0)
+	}
+	double_put :: #force_inline proc "contextless" (p: ^Value, f: f64, t: u64) {
+		intrinsics.volatile_store((^f64)(p), simd.extract(transmute(Doubles)(transmute(Lanes)Doubles{f, 0} - Lanes{t, 0}), 0))
+	}
+} else {
+	double_at :: #force_inline proc "contextless" (p: ^Value, t: u64) -> f64 { return as_f64(p^, t) }
+	double_put :: #force_inline proc "contextless" (p: ^Value, f: f64, t: u64) { p^ = box_num(f, t) }
+}
+
 box_num :: #force_inline proc "contextless" (f: f64, t: u64) -> Value { return Value(transmute(u64)f - t) }
 
-box_f64_narrow :: #force_inline proc "contextless" (f: f64, t: u64) -> Value {
+put_narrow :: #force_inline proc "contextless" (p: ^Value, f: f64, t: u64) {
 	n := i32(f)
-	if f64(n) == f && (n != 0 || transmute(u64)f == 0) { return Value(t | u64(u32(n))) }
-	return box_num(f, t)
+	if f64(n) == f && (n != 0 || transmute(u64)f == 0) { p^ = Value(t | u64(u32(n))) } else { double_put(p, f, t) }
 }
 
 
@@ -159,6 +173,22 @@ op_set_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: D
 	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 }
 
+@(private = "file")
+arith_mixed :: proc "contextless" ($A: Arith, $F: Form) -> Op_Handler {
+	return #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
+		when F == .RK { a, b := r[ins_b(i)], k[ins_c(i)] }
+		when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
+		if u64(a) & t != 0 && u64(b) & t != 0 {
+			z := calculate(A, num(a, t), num(b, t))
+			double_put(&r[ins_a(i)], z, t)
+			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+		}
+		when F == .RR { return #must_tail op_arith_cells(i, pc, r, d, vm, k, t, m, acc) }
+		return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc)
+	}
+}
+
 arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RI {
@@ -219,33 +249,37 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			}
 		}
 		when A == .Add || A == .Sub || A == .Mul || A == .Div {
-			when F != .RI {
-				if both_double(a, b, t) {
-					f, g := as_f64(a, t), as_f64(b, t)
-					when A == .Add { z := f + g }
-					when A == .Sub { z := f - g }
-					when A == .Mul { z := f * g }
-					when A == .Div { z := f / g }
-					r[ins_a(i)] = box_num(z, t)
+			when F == .RI && A != .Div {
+				if !ints && transmute(u64)acc == u64(a) + t {
+					z := calculate(A, acc, f64(y))
+					double_put(&r[ins_a(i)], z, t)
 					return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 				}
 			}
 			when A == .Div {
 				if ints {
 					z := f64(x) / f64(y)
-					r[ins_a(i)] = box_f64_narrow(z, t)
+					put_narrow(&r[ins_a(i)], z, t)
 					return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 				}
 			}
-			when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
-			if numbers {
-				when F == .RI { g := f64(y) } else { g := num(b, t) }
-				f := num(a, t)
-				when A == .Add { z := f + g }
-				when A == .Sub { z := f - g }
-				when A == .Mul { z := f * g }
-				when A == .Div { z := f / g }
-				r[ins_a(i)] = box_num(z, t)
+			when F != .RI {
+				if both_double(a, b, t) {
+					when F == .RR { f, g := double_at(&r[ins_b(i)], t), double_at(&r[ins_c(i)], t) }
+					when F == .RK { f, g := double_at(&r[ins_b(i)], t), double_at(&k[ins_c(i)], t) }
+					when F == .KR { f, g := double_at(&k[ins_c(i)], t), double_at(&r[ins_b(i)], t) }
+					when A == .Add { z := f + g }
+					when A == .Sub { z := f - g }
+					when A == .Mul { z := f * g }
+					when A == .Div { z := f / g }
+					double_put(&r[ins_a(i)], z, t)
+					return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+				}
+			}
+			when F != .RI { return #must_tail arith_mixed(A, F)(i, pc, r, d, vm, k, t, m, acc) }
+			if u64(a) & t != 0 {
+				z := calculate(A, num(a, t), f64(y))
+				double_put(&r[ins_a(i)], z, t)
 				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 			}
 		}
@@ -290,15 +324,15 @@ op_scale :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, 
 		}
 		z := f64(x) * as_f64(k[ins_c(i)], t)
 		if shift != 0 {
-			r[ins_a(i)] = box_num(z, t)
+			double_put(&r[ins_a(i)], z, t)
 			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 		}
-		r[ins_a(i)] = box_f64_narrow(z, t)
+		put_narrow(&r[ins_a(i)], z, t)
 		return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 	}
 	if intrinsics.expect(u64(a) & t == 0, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
-	z := as_f64(a, t) * as_f64(k[ins_c(i)], t)
-	r[ins_a(i)] = box_num(z, t)
+	z := double_at(&r[ins_b(i)], t) * double_at(&k[ins_c(i)], t)
+	double_put(&r[ins_a(i)], z, t)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 }
 
@@ -332,14 +366,15 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 			if u64(other) >= t {
 				g := f64(i32(u32(other)))
 				when HELD_RIGHT { z := calculate(A, g, acc) } else { z := calculate(A, acc, g) }
-				r[ins_a(i)] = box_num(z, t)
+				double_put(&r[ins_a(i)], z, t)
 				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 			}
 			when F == .RR {
 				if intrinsics.expect(u64(other) & t == 0, false) { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
 			}
-			when HELD_RIGHT { z := calculate(A, as_f64(other, t), acc) } else { z := calculate(A, acc, as_f64(other, t)) }
-			r[ins_a(i)] = box_num(z, t)
+			when F == .RR { at := &r[HELD_RIGHT ? ins_b(i) : ins_c(i)] } else { at := &k[ins_c(i)] }
+			when HELD_RIGHT { z := calculate(A, double_at(at, t), acc) } else { z := calculate(A, acc, double_at(at, t)) }
+			double_put(&r[ins_a(i)], z, t)
 			return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 		}
 		when F != .RR {
@@ -347,11 +382,11 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 				when HELD_RIGHT { z := calculate(A, num(other, t), f64(i32(u32(held)))) } else { z := calculate(A, f64(i32(u32(held))), num(other, t)) }
 				when A == .Div {
 					if u64(other) >= t {
-						r[ins_a(i)] = box_f64_narrow(z, t)
+						put_narrow(&r[ins_a(i)], z, t)
 						return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 					}
 				}
-				r[ins_a(i)] = box_num(z, t)
+				double_put(&r[ins_a(i)], z, t)
 				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 			}
 		}
@@ -388,11 +423,11 @@ unary :: proc($U: Unary) -> Op_Handler {
 		}
 		when U != .BitNot {
 			if u64(a) & t != 0 {
-				f := num(a, t)
+				f := u64(a) < t ? double_at(&r[ins_b(i)], t) : f64(x)
 				when U == .Neg { f = -f }
 				when U == .Inc { f += 1 }
 				when U == .Dec { f -= 1 }
-				r[ins_a(i)] = box_num(f, t)
+				double_put(&r[ins_a(i)], f, t)
 				return #must_tail next(i, pc, r, d, vm, k, t, m, f)
 			}
 		}

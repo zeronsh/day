@@ -25,7 +25,7 @@ op_mod_numbers :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	z := intrinsics.fused_mul_add(-f64(i64(quotient)), y, x)
 	if z < 0 { z += y }
 	z = f64_copysign(z, f)
-	r[ins_a(i)] = box_f64_narrow(z, t)
+	put_narrow(&r[ins_a(i)], z, t)
 	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 }
 

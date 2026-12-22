@@ -13,11 +13,11 @@ round_with :: proc($OP: Intrinsic) -> Op_Handler {
 				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 			}
 			if u64(v) & t != 0 {
-				x := #simd[2]f64{as_f64(v, t), 0}
+				x := #simd[2]f64{double_at(&r[ins_b(i) + FRAME_SLOTS], t), 0}
 				when OP == .Math_Floor { y := intrinsics.simd_floor(x) }
 				when OP == .Math_Ceil { y := intrinsics.simd_ceil(x) }
 				when OP == .Math_Trunc { y := intrinsics.simd_trunc(x) }
-				r[ins_a(i)] = box_f64_narrow(intrinsics.simd_extract(y, 0), t)
+				put_narrow(&r[ins_a(i)], intrinsics.simd_extract(y, 0), t)
 				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 			}
 		}
@@ -56,7 +56,7 @@ extremum_with :: proc($LARGEST: bool) -> Op_Handler {
 math_sqrt_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) != 0 && u64(f[1]) & t != 0 {
-		r[ins_a(i)] = box_f64_narrow(intrinsics.sqrt(num(f[1], t)), t)
+		put_narrow(&r[ins_a(i)], intrinsics.sqrt(u64(f[1]) < t ? double_at(&f[1], t) : f64(i32(u32(f[1])))), t)
 		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 	}
 	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
@@ -74,7 +74,7 @@ math_abs_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 			}
 		} else if u64(v) & t != 0 {
-			r[ins_a(i)] = box_num(abs(as_f64(v, t)), t)
+			double_put(&r[ins_a(i)], abs(double_at(&f[1], t)), t)
 			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 		}
 	}
