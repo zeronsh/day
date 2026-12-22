@@ -2,7 +2,7 @@ package day
 
 import "base:intrinsics"
 
-EMPTY_BF: [2]Value
+@(rodata) EMPTY_BF: [2]Value
 SPARSE_CAP :: u32(1) << 31
 BLANK_MIN :: 512
 DENSE_MAX :: 1 << 25
@@ -205,7 +205,7 @@ obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
 }
 
 storage_alloc :: #force_inline proc "contextless" (vm: ^VM, ool, elems: int, zeroed := true) -> (bf: [^]Value, cap: u32) {
-	size := alloc_usable(16 + 8 * ool + 8 * max(elems, 1))
+	size := alloc_usable(vm, 16 + 8 * ool + 8 * max(elems, 1))
 	c := zeroed ? alloc(vm, size, .Aux) : alloc_data(vm, size, .Aux)
 	return ([^]Value)(uintptr(c) + uintptr(16 + 8 * ool)), u32((size - 16 - 8 * ool) / 8)
 }
@@ -215,7 +215,7 @@ LARGE_ELEMS :: 4096
 storage_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, ool, elems: int) {
 	old := elem_hdr(o)^
 	if elems > LARGE_ELEMS && old.cap & SPARSE_CAP == 0 && old.cap > LARGE_ELEMS && ool == obj_ool_cap(vm, o) && elems_trimmed(o, obj_shape(vm, o)) == 0 {
-		size := alloc_usable(16 + 8 * ool + 8 * elems)
+		size := alloc_usable(vm, 16 + 8 * ool + 8 * elems)
 		if large_extend(vm, (^Cell)(uintptr(o.bf) - uintptr(16 + 8 * ool)), size) {
 			elem_hdr(o).cap = u32((size - 16 - 8 * ool) / 8)
 			return

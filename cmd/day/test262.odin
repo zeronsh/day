@@ -15,7 +15,7 @@ Test262_Job :: struct {
 }
 
 test262_worker :: proc(preloads: []string) {
-	vm := day.vm_create()
+	vm := new_vm()
 	test262_host(vm)
 	for path in preloads { if !test262_run_file(vm, path, "") { day.sys_exit(1) } }
 	line := make([dynamic]u8)
@@ -71,7 +71,7 @@ when !day.DAY_STATIC {
 test262_run_job :: proc(preloaded: ^day.VM, job: Test262_Job) -> bool {
 	vm := preloaded
 	if strings.contains(job.mode, "raw") {
-		vm = day.vm_create()
+		vm = new_vm()
 		test262_host(vm)
 	}
 	timers_init(vm)

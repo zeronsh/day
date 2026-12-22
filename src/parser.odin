@@ -694,7 +694,7 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 	arena := arena_of(b.backing)
 	vm := arena == nil ? nil : arena.vm
 	if vm != nil { p.stacks, vm.compiler.stacks = vm.compiler.stacks, {} }
-	stacks_ready(&p.stacks)
+	stacks_ready(&p.stacks, vm == nil ? runtime.heap_allocator() : vm.ctx.allocator)
 	defer if vm == nil || !stacks_keep(&p.stacks, &vm.compiler.stacks) { stacks_free(&p.stacks) }
 	if arena != nil { arena.floor = &p.stack_floor }
 	defer if arena != nil { arena.floor = nil }
@@ -706,8 +706,7 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 }
 
 @(private = "file")
-stacks_ready :: proc(s: ^Parser_Stacks) {
-	heap := runtime.heap_allocator()
+stacks_ready :: proc(s: ^Parser_Stacks, heap: runtime.Allocator) {
 	s.exprs.allocator = heap
 	s.stmts.allocator = heap
 	s.props.allocator = heap

@@ -8,6 +8,7 @@ VM_Region :: struct {
 	atoms:      [ATOMS_MIN]u64,
 	gets, sets: [MEGA_ENTRIES]Mega_Entry,
 	verdicts:   [VERDICT_ENTRIES]Verdict_Entry,
+	classes:    [SMALL_MAX / 16 + 1]u8,
 	stack:      [STACK_SLOTS]Value,
 }
 
@@ -15,13 +16,16 @@ vm_region :: proc "contextless" (vm: ^VM) -> ^VM_Region { return (^VM_Region)(vm
 
 vm_create :: proc() -> ^VM {
 	region := (^VM_Region)(pages_map(size_of(VM_Region)))
-	if region == nil { panic("cannot reserve memory for a VM") }
+	if region == nil { return nil }
 	vm := &region.vm
 	vm.ctx = context
 	vm.exception = EMPTY
 	vm.new_target = UNDEFINED
 	vm.proto_epoch = GC_STRESS > 0 ? EPOCH_SPENT - 2000 : 1
-	heap_init(vm)
+	if !heap_init(vm) {
+		pages_unmap(uintptr(region), size_of(VM_Region))
+		return nil
+	}
 	atoms_init(vm)
 	shapes_init(vm)
 	interp_init(vm)

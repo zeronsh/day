@@ -311,7 +311,7 @@ Json_Writer :: struct {
 		keys.bf[n] = from_cell(s)
 		n += 1
 	}
-	elem_hdr(keys).len = u32(n)
+	if n != total { elem_hdr(keys).len = u32(n) }
 	plan.n = i32(n)
 	plan.id = o.shape
 	w.cache.plans[at] = plan

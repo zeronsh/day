@@ -32,10 +32,10 @@ when !DAY_STATIC {
 
 	lazy_c :: #force_inline proc "contextless" ($name: cstring, $T: typeid) -> T {
 		@(static) address: rawptr
-		p := address
+		p := intrinsics.atomic_load_explicit(&address, .Relaxed)
 		if p == nil {
 			p = lazy_find(name)
-			address = p
+			intrinsics.atomic_store_explicit(&address, p, .Relaxed)
 		}
 		return transmute(T)p
 	}
@@ -226,8 +226,8 @@ unlock :: proc "contextless" (l: ^Lock) { if intrinsics.atomic_exchange(l, 0) ==
 @(deferred_in = unlock)
 lock_scope :: proc "contextless" (l: ^Lock) { lock(l) }
 
-signal_wait :: proc "contextless" (s: ^Signal, l: ^Lock, ns: i64 = 0) {
-	seen := intrinsics.atomic_load(s)
+signal_wait :: proc "contextless" (s: ^Signal, l: ^Lock, ns: i64 = 0) { signal_wait_since(s, intrinsics.atomic_load(s), l, ns) }
+signal_wait_since :: proc "contextless" (s: ^Signal, seen: Signal, l: ^Lock, ns: i64) {
 	unlock(l)
 	futex_wait((^u32)(s), u32(seen), ns)
 	lock(l)

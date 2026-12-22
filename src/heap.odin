@@ -48,8 +48,7 @@ class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32,
 N_CLASSES :: 29
 CLASS_SHAPE :: 28
 
-@(private = "file")
-class_of_units: [SMALL_MAX / 16 + 1]u8
+class_for :: #force_inline proc "contextless" (vm: ^VM, size: int) -> int { return int(vm_region(vm).classes[(size + 15) >> GRANULE_SHIFT]) }
 
 Heap_Block_State :: enum u8 { Free, Small, Large, Large_Tail }
 Heap_Block :: struct {
@@ -136,7 +135,7 @@ vec_push :: #force_inline proc "contextless" (v: ^Vec($T), x: T) {
 	v.n += 1
 }
 vec_free :: proc "contextless" (v: ^Vec($T)) {
-	realloc(v.p, 0)
+	runtime.heap_free(v.p)
 	v^ = {}
 }
 @(private = "file")
@@ -194,14 +193,14 @@ heap_place :: proc "contextless" (h: ^Heap) -> bool {
 }
 
 @(private = "file")
-heap_reserve :: proc(h: ^Heap) {
+heap_reserve :: proc "contextless" (h: ^Heap) -> bool {
 	size := uint(RESERVE_BYTES)
 	raw: uintptr
 	for {
 		raw = pages_map(size + BLOCK_SIZE)
 		if raw != 0 { break }
 		size /= 2
-		if size < 64 << 20 { panic("cannot reserve heap") }
+		if size < 64 << 20 { return false }
 	}
 	h.base = (raw + BLOCK_SIZE - 1) &~ (BLOCK_SIZE - 1)
 	h.max_blocks = u32(size >> BLOCK_SHIFT)
@@ -209,23 +208,24 @@ heap_reserve :: proc(h: ^Heap) {
 	h.marks = ([^]u64)(pages_map(size >> 7))
 	h.last_marks = ([^]u64)(pages_map(size >> 7))
 	h.blocks = ([^]Heap_Block)(pages_map(uint(h.max_blocks) * size_of(Heap_Block)))
-	if h.marks == nil || h.last_marks == nil || h.blocks == nil { panic("cannot reserve heap") }
+	return h.marks != nil && h.last_marks != nil && h.blocks != nil
 }
 
-heap_init :: proc(vm: ^VM) {
+heap_init :: proc "contextless" (vm: ^VM) -> bool {
 	h := &vm.heap
 	c := 1
 	for u in 1 ..= SMALL_MAX / 16 {
 		if u > int(class_units[c]) { c += 1 }
-		class_of_units[u] = u8(c)
+		vm_region(vm).classes[u] = u8(c)
 	}
-	if !heap_place(h) { heap_reserve(h) }
+	if !heap_place(h) && !heap_reserve(h) { return false }
 	h.n_blocks = 1
 	h.disabled = 1
 	h.young_limit = NURSERY_MIN
 	h.major_at = MAJOR_MIN
 	_, h.stack_base = native_stack_bounds()
 	heap_set_limit(vm, HEAP_LIMIT_DEFAULT)
+	return true
 }
 
 heap_destroy :: proc(vm: ^VM) {
@@ -236,14 +236,14 @@ heap_destroy :: proc(vm: ^VM) {
 	pages_unmap(uintptr(h.marks), size >> 7)
 	pages_unmap(uintptr(h.last_marks), size >> 7)
 	pages_unmap(uintptr(h.blocks), uint(h.mapped) * size_of(Heap_Block))
-	realloc(h.spans.p, 0)
-	realloc(h.remembered.p, 0)
-	realloc(h.mark_stack.p, 0)
-	realloc(h.finals.p, 0)
-	realloc(h.weak.p, 0)
-	realloc(h.codes.p, 0)
-	realloc(h.after.p, 0)
-	realloc(h.kept_alive.p, 0)
+	runtime.heap_free(h.spans.p)
+	runtime.heap_free(h.remembered.p)
+	runtime.heap_free(h.mark_stack.p)
+	runtime.heap_free(h.finals.p)
+	runtime.heap_free(h.weak.p)
+	runtime.heap_free(h.codes.p)
+	runtime.heap_free(h.after.p)
+	runtime.heap_free(h.kept_alive.p)
 	h^ = {}
 }
 
@@ -299,15 +299,15 @@ gc_tenure :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) {
 	vec_push(&vm.heap.remembered, c)
 }
 
-alloc_usable :: proc "contextless" (size: int) -> int {
-	if size <= SMALL_MAX { return int(class_units[class_of_units[(size + 15) >> GRANULE_SHIFT]]) << GRANULE_SHIFT }
+alloc_usable :: proc "contextless" (vm: ^VM, size: int) -> int {
+	if size <= SMALL_MAX { return int(class_units[class_for(vm, size)]) << GRANULE_SHIFT }
 	return (size + 16383) &~ 16383
 }
 
 @(private = "file")
 alloc_sized :: #force_no_inline proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 	if size > SMALL_MAX { return alloc_large(vm, size) }
-	class := int(class_of_units[(size + 15) >> GRANULE_SHIFT])
+	class := class_for(vm, size)
 	c, ok := run_alloc(vm, class, int(class_units[class]) << GRANULE_SHIFT)
 	return ok ? c : alloc_refill(vm, class)
 }

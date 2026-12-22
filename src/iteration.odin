@@ -318,6 +318,7 @@ iter_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 }
 
 array_extend :: proc "contextless" (vm: ^VM, list: ^Object, vals: []Value) -> (ok: bool) {
+	if len(vals) == 0 { return true }
 	at := int(elem_hdr(list).len)
 	n := at + len(vals)
 	if !is_dense(list) || n > DENSE_MAX {

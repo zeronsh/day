@@ -31,7 +31,7 @@ main :: proc() {
 	if len(args) == 0 { usage() }
 	path := args[0]
 	is_module ||= strings.has_suffix(path, ".mjs")
-	vm := day.vm_create()
+	vm := new_vm()
 	if heap_limit > 0 { day.heap_set_limit(vm, heap_limit) }
 	timers_init(vm)
 	modules_init(vm)
@@ -55,6 +55,13 @@ main :: proc() {
 	}
 	day.sys_write(day.STDERR, "Uncaught ", day.inspect(vm, vm.exception), "\n")
 	day.sys_exit(1)
+}
+
+new_vm :: proc() -> ^day.VM {
+	vm := day.vm_create()
+	if vm != nil { return vm }
+	day.sys_write(day.STDERR, "cannot reserve memory for a VM\n")
+	day.sys_exit(2)
 }
 
 usage :: proc() -> ! {

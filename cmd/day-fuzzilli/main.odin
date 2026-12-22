@@ -67,6 +67,7 @@ main :: proc() {
 		}
 	}
 	vm := day.vm_create()
+	if vm == nil { die("cannot reserve memory for a VM\n") }
 	day.heap_set_limit(vm, limit)
 	vm.modules.host = {module_name, module_text, nil}
 	day.def_fn(vm, vm.global, "fuzzilli", 2, fuzzilli)

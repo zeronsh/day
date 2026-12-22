@@ -136,7 +136,7 @@ grow_dense :: proc "contextless" (vm: ^VM, a: ^Object, len: i64) -> bool {
 	if .Fixed_Length in obj_shape(vm, a).sflags { return set_length(vm, a, len) }
 	if !elems_reserve(vm, a, int(len), true) { heap_refuse(vm) }
 	heap_ok(vm) or_return
-	elem_hdr(a).len = u32(len)
+	if len > 0 { elem_hdr(a).len = u32(len) }
 	return true
 }
 

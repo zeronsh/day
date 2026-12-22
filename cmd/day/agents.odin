@@ -63,7 +63,7 @@ agent_main :: proc "c" (data: rawptr) -> rawptr {
 	context = runtime.default_context()
 	a := (^Agent)(data)
 	current_agent = a
-	vm := day.vm_create()
+	vm := new_vm()
 	timers_init(vm)
 	test262_host(vm)
 	if _, ok := day.eval_script(vm, "agent", a.source); ok { run_event_loop(vm, false) }
