@@ -99,6 +99,7 @@ Heap :: struct {
 	live:       int,
 	external:   int,
 	major_at:   int,
+	passing, passing_counted: int,
 	live_large: int,
 	survival:   int,
 	mark_work:  int,
@@ -748,6 +749,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	total := h.live + h.external
 	if full {
 		h.major_at = total * 2 + MAJOR_MIN
+		h.passing_counted = h.passing
 		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)), (h.limit - total) >> BLOCK_SHIFT))
 	}
 	h.young = 0

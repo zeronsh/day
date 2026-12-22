@@ -347,7 +347,13 @@ arena_of :: proc(a: runtime.Allocator) -> ^Arena { return a.procedure == arena_p
 @(private = "file") arena_account :: proc(a: ^Arena, bytes: int) {
 	if a.vm == nil { return }
 	gc_external(a.vm, bytes)
-	if bytes < 0 { a.vm.heap.young = max(a.vm.heap.young + bytes, 0) }
+	h := &a.vm.heap
+	h.passing += bytes
+	if bytes < 0 { h.young = max(h.young + bytes, 0) }
+	if h.passing < h.passing_counted {
+		h.major_at -= (h.passing_counted - h.passing) * 2
+		h.passing_counted = h.passing
+	}
 	if bytes < 0 || !a.vm.heap.refused && heap_claim(a.vm, 0) { return }
 	if a.floor != nil { a.floor^ = max(uintptr) }
 }
