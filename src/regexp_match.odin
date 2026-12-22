@@ -1080,6 +1080,18 @@ re_op_first_start :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt
 	return #must_tail op_at(pc[4:])(pc[5:], p, end, start, push(bt, p, pc[3:]), regs, limit)
 }
 
+RE_REQUIRE_LENGTH :: #config(DAY_RE_REQUIRE_LENGTH, 64)
+
+re_op_require :: proc "contextless" ($T: typeid) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		if uintptr(end) - uintptr(p) >= RE_REQUIRE_LENGTH {
+			when T == u8 { found, _ := re_find_direct(.Text, uintptr(pc[0]), ([^]u8)(p), ([^]u8)(end)) } else { found := find_start(T, .Pair, pc[0], ([^]T)(p), ([^]T)(end), nil) }
+			if found == nil { return nil }
+		}
+		return #must_tail op_at(pc[1:])(pc[2:], p, end, start, bt, regs, limit)
+	}
+}
+
 re_op_scan :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $NEXT, $POINTS: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		s := ([^]T)(p)

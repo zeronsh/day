@@ -1663,6 +1663,62 @@ only_at_start :: proc(n: ^Ir, multiline: bool) -> bool {
 }
 
 @(private="file")
+rare_pair :: proc(n: ^Ir) -> (pair: Re_Pair, common: int) {
+	pair.last = u32(len(n.units) - 1)
+	least: [2]int = {max(int), max(int)}
+	for unit, i in n.units {
+		bits: Re_Bits
+		add_unit(&bits, unit, n.masks[i])
+		count := frequency(bits)
+		if count >= least[1] { continue }
+		at := 1
+		if count < least[0] {
+			at = 0
+			least[1] = least[0]
+			pair.offsets[1], pair.values[1], pair.masks[1] = pair.offsets[0], pair.values[0], pair.masks[0]
+		}
+		least[at] = count
+		pair.offsets[at], pair.values[at], pair.masks[at] = u32(i), unit, n.masks[i]
+	}
+	if len(n.units) == 1 { pair.offsets[1], pair.values[1], pair.masks[1] = pair.offsets[0], pair.values[0], pair.masks[0] }
+	return pair, least[0]
+}
+
+@(private="file")
+rarest_text :: proc(n: ^Ir, text: ^^Ir, common: ^int) {
+	#partial switch n.kind {
+	case .Text: if _, count := rare_pair(n); count < common^ && len(n.units) <= RE_TEXT_MAX { text^, common^ = n, count }
+	case .Seq, .Group: for k in n.kids { rarest_text(k, text, common) }
+	case .Repeat: if n.min > 0 { rarest_text(n.kids[0], text, common) }
+	}
+}
+
+@(private="file")
+add_text :: proc(b: ^Builder, n: ^Ir) -> int {
+	text := Re_Text{length = u32(len(n.units))}
+	text.pair, _ = rare_pair(n)
+	at := add_data(b, slice.bytes_from_ptr(&text, size_of(text)), 8)
+	if len(n.units) > 2 && !b.wide {
+		add_data(b, unit_bytes(b, n.units), 1)
+		add_data(b, unit_bytes(b, n.masks), 1)
+	}
+	return at
+}
+
+@(private="file")
+emit_require :: proc(b: ^Builder, root: ^Ir) {
+	text: ^Ir
+	common := frequency(root.first.bits | root.first.through) / 4
+	rarest_text(root, &text, &common)
+	if text == nil { return }
+	h := Heads{exact = true}
+	heads(b, root, &h)
+	for single in h.single[:h.count] { if single { return } }
+	word(b, op(b.wide ? re_op_require(u16) : re_op_require(u8)))
+	data_word(b, add_text(b, text))
+}
+
+@(private="file")
 emit_direct :: proc(b: ^Builder, n: ^Ir) -> (direct: Re_Direct, operand: int) {
 	if b.wide || b.guarded { return .None, 0 }
 	#partial switch n.kind {
@@ -1671,31 +1727,7 @@ emit_direct :: proc(b: ^Builder, n: ^Ir) -> (direct: Re_Direct, operand: int) {
 		if n.greedy && n.min == 1 && n.max == RE_INFINITY && is_unit(n.kids[0]) { return .Run, add_narrow_class(b, n.kids[0].first.bits) }
 	case .Text:
 		if len(n.units) > RE_TEXT_MAX { break }
-		length := len(n.units)
-		text := Re_Text{length = u32(length)}
-		text.last = u32(length - 1)
-		least: [2]int = {max(int), max(int)}
-		for unit, i in n.units {
-			bits: Re_Bits
-			add_unit(&bits, unit, n.masks[i])
-			common := frequency(bits)
-			if common >= least[1] { continue }
-			at := 1
-			if common < least[0] {
-				at = 0
-				least[1] = least[0]
-				text.offsets[1], text.values[1], text.masks[1] = text.offsets[0], text.values[0], text.masks[0]
-			}
-			least[at] = common
-			text.offsets[at], text.values[at], text.masks[at] = u32(i), unit, n.masks[i]
-		}
-		if length == 1 { text.offsets[1], text.values[1], text.masks[1] = text.offsets[0], text.values[0], text.masks[0] }
-		operand = add_data(b, slice.bytes_from_ptr(&text, size_of(text)), 8)
-		if length > 2 {
-			add_data(b, unit_bytes(b, n.units), 1)
-			add_data(b, unit_bytes(b, n.masks), 1)
-		}
-		return .Text, operand
+		return .Text, add_text(b, n)
 	}
 	return .None, 0
 }
@@ -1728,6 +1760,7 @@ emit_scan :: proc(b: ^Builder, root: ^Ir) {
 	if only_at_start(root, false) { return }
 	root := root
 	if !b.quick {
+		emit_require(b, root)
 		if later := past_start(root); later != root {
 			if later.kind == .Never { return }
 			analyze(b, later)

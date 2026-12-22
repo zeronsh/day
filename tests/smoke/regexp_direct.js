@@ -27,3 +27,9 @@ const same = /a/g;
 out("banana".replace(same, () => { evil++; same.compile("n", "g"); return "banana".replace(same, "<>"); }), evil, same.source);
 const many = new RegExp("(" + "()".repeat(9000) + "a)", "g");
 out("xxa".repeat(20).replace(many, "b").length, "xxa".repeat(20).match(many).length, "xxa".repeat(3).split(many).length);
+const long = "plain words here, no address; ".repeat(9);
+for (const tail of ["", "me@example.org", "\u3042", "\u3042me@example.org", "FOO bar", "fo"]) {
+  const s = long + tail;
+  out([/\w+@\w+/, /.*foo/, /.*foo/i, /(?:\w+\s)*foo\b/i, /[a-z]+(?:@|#)\w/, /\w+(?=@)/, /(?<=@)\w+/, /(?:[a-z]+@)?org/, /\w+(?:@[a-z]+)+\.org/, /[^@]+\u3042/, /^.*@/, /\S+@|foo/i, /(?:^|\w+)@/]
+    .map((re) => { const m = re.exec(s); return m ? m.index + ":" + m[0].length : "-"; }).join(" "));
+}
