@@ -110,7 +110,7 @@ Native_Function :: struct {
 	data:      [2]Value,
 }
 Intrinsic :: enum u16 {
-	None, Generator_Next,
+	None, Generator_Next, Fn_Call, Fn_Apply,
 	Math_Abs, Math_Ceil, Math_Floor, Math_Round, Math_Trunc, Math_Sqrt, Math_Sign, Math_Fround,
 	Math_Min, Math_Max, Math_Imul, Math_Clz32,
 	Array_Push, Array_Pop, Array_Is_Array, Char_Code_At, Code_Point_At, Char_At, From_Char_Code,

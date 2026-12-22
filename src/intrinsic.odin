@@ -227,6 +227,7 @@ Intrinsic_Site :: struct { holder: Proto, on_ctor: bool, name: string, id: Intri
 
 @(private = "file", rodata)
 intrinsic_sites := [?]Intrinsic_Site{
+	{.Function, false, "call", .Fn_Call}, {.Function, false, "apply", .Fn_Apply},
 	{.Array, false, "push", .Array_Push}, {.Array, false, "pop", .Array_Pop}, {.Array, true, "isArray", .Array_Is_Array},
 	{.String, false, "charCodeAt", .Char_Code_At}, {.String, false, "codePointAt", .Code_Point_At},
 	{.String, false, "charAt", .Char_At}, {.String, true, "fromCharCode", .From_Char_Code},
@@ -255,6 +256,7 @@ intrinsics_init :: proc(vm: ^VM) {
 	h[.Char_At] = char_at_fast
 	h[.From_Char_Code] = from_char_code_fast
 	collection_intrinsics(h)
+	forward_intrinsics(h)
 	for s in intrinsic_sites {
 		holder := s.on_ctor ? vm.ctors[s.holder] : vm.protos[s.holder]
 		if holder == nil { continue }
