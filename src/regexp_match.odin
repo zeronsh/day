@@ -248,25 +248,37 @@ is_spent_on_scan :: #force_inline proc "contextless" (regs: [^]u64, from, to: ra
 	length := uintptr(to) - uintptr(from)
 	if intrinsics.expect(length <= RE_LONG_SPAN, true) { return false }
 	cost := u64(length) >> RE_SCAN_PER_FUEL
-	if intrinsics.expect(cost >= regs[-2], false) { return true }
+	if cost >= regs[-2] { return true }
 	regs[-2] -= cost
 	return false
 }
+
 @(private="file")
 spent :: #force_no_inline proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+	when EMBED { if refuel(regs, RE_PORTION) { return #must_tail op_at(pc)(pc[1:], p, end, start, bt, regs, limit) } }
+	return rawptr(RE_SPENT)
+}
+
+@(private="file")
+overrun :: #force_no_inline proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 	when EMBED {
-		ctx := (^Re_Context)(to_ptr(regs[-1]))
-		if ctx.fuel > RE_PORTION && !interrupt_pending(ctx.vm) {
-			if ctx.fuel != max(u64) { ctx.fuel -= RE_PORTION }
-			regs[-2] = RE_PORTION
-			return #must_tail op_at(pc)(pc[1:], p, end, start, bt, regs, limit)
-		}
+		portion := u64(uintptr(end) - uintptr(start)) >> RE_SCAN_PER_FUEL + RE_PORTION
+		if refuel(regs, portion) { return #must_tail op_at(pc)(pc[1:], p, end, start, bt, regs, limit) }
 	}
 	return rawptr(RE_SPENT)
 }
+
 when EMBED {
 	RE_PORTION :: min(256, RE_FUEL)
 	RE_STARTS :: 64
+	@(private="file")
+	refuel :: #force_inline proc "contextless" (regs: [^]u64, portion: u64) -> bool {
+		ctx := (^Re_Context)(to_ptr(regs[-1]))
+		if ctx.fuel <= portion || interrupt_pending(ctx.vm) { return false }
+		if ctx.fuel != max(u64) { ctx.fuel -= portion }
+		regs[-2] = portion
+		return true
+	}
 	@(private="file")
 	restart :: #force_no_inline proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		if interrupt_pending((^Re_Context)(to_ptr(regs[-1])).vm) { return rawptr(RE_SPENT) }
@@ -380,6 +392,7 @@ re_op_repeat_unit :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind) -> Re_Op 
 		if uintptr(end) - uintptr(p) >= n * size_of(T) {
 			i := uintptr(0)
 			for i < n && !is_stop(T, K, pc[0], s[i]) { i += 1 }
+			if is_spent_on_scan(regs, p, s[i:]) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
 			if i == n { return #must_tail op_at(pc[2:])(pc[3:], s[n:], end, start, bt, regs, limit) }
 		}
 		q := to_pc(bt[-1])
@@ -420,7 +433,7 @@ re_op_span :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind) -> Re_Op {
 		s := ([^]T)(p)
 		e := span_end(T, K, pc[0], pc[2], s, ([^]T)(end))
 		length := uintptr(e) - uintptr(p)
-		if is_spent_on_scan(regs, p, e) { return rawptr(RE_SPENT) }
+		if is_spent_on_scan(regs, p, e) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
 		if length >= uintptr(pc[1]) * size_of(T) { return #must_tail op_at(pc[3:])(pc[4:], e, end, start, bt, regs, limit) }
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
@@ -465,6 +478,7 @@ re_op_span_push :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $POINTS: bo
 			low := s[pc[1]:]
 			enough := uintptr(e) >= uintptr(low)
 		}
+		if is_spent_on_scan(regs, p, e) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
 		if enough {
 			when POINTS { if splits_pair(low, ([^]T)(end), s) { low = low[1:] } }
 			found: bool
@@ -477,7 +491,6 @@ re_op_span_push :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $POINTS: bo
 				bt[2] = to_word(pc[5:])
 				return #must_tail op_at(pc[7:])(pc[8:], e, end, start, bt[3:], regs, limit)
 			}
-			if is_spent_on_scan(regs, p, to_ptr(regs[pc[3]])) { return rawptr(RE_SPENT) }
 		}
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
@@ -488,12 +501,12 @@ re_op_span_retry :: proc "contextless" ($T: typeid, $POINTS: bool) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
 		low := ([^]T)(to_ptr(bt[-1]))
 		e, found := retreat(T, POINTS, ([^]T)(p)[-1:], low, ([^]T)(end), pc[0])
+		if found && is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
+		if is_spent_on_scan(regs, e, p) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
 		if found {
-			if is_spent(regs) { return #must_tail spent(pc[-1:], p, end, start, bt, regs, limit) }
 			if e == low { return #must_tail op_at(pc[1:])(pc[2:], e, end, start, bt[-1:], regs, limit) }
 			return #must_tail op_at(pc[1:])(pc[2:], e, end, start, push(bt, e, pc[-1:]), regs, limit)
 		}
-		if is_spent_on_scan(regs, low, p) { return rawptr(RE_SPENT) }
 		q := to_pc(bt[-2])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-3]), end, start, bt[-3:], regs, limit)
 	}
@@ -517,13 +530,13 @@ re_op_lazy :: proc "contextless" ($T: typeid, $K: Re_Scan_Kind, $RESUME: bool) -
 			s := ([^]T)(p)
 		}
 		e := find_stop(T, K, ops[0], s, ([^]T)(end))
+		if is_spent_on_scan(regs, p, e) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
 		i := index_at(e, ([^]T)(end))
 		if bit(class_bits(ops[1]), i) {
 			if bit(class_bits(ops[2]), i) { return #must_tail op_at(ops[5:])(ops[6:], e, end, start, push(bt, e, ops[4:]), regs, limit) }
 			return #must_tail op_at(ops[5:])(ops[6:], e, end, start, bt, regs, limit)
 		}
 		regs[ops[3]] = to_word(e)
-		if is_spent_on_scan(regs, p, e) { return rawptr(RE_SPENT) }
 		q := to_pc(bt[-1])
 		return #must_tail op_at(q)(q[1:], to_ptr(bt[-2]), end, start, bt[-2:], regs, limit)
 	}
@@ -761,8 +774,7 @@ RE_REF_UNICODE :: u64(2)
 RE_REF_BEHIND :: u64(4)
 
 @(private="file")
-same_folded :: proc "contextless" (a, b: [^]$T, n: int, unicode: bool) -> bool {
-	i := 0
+same_folded :: proc "contextless" (a, b: [^]$T, n: int, unicode: bool) -> (i: int) {
 	for i < n {
 		x, y := u32(a[i]), u32(b[i])
 		width := 1
@@ -771,18 +783,18 @@ same_folded :: proc "contextless" (a, b: [^]$T, n: int, unicode: bool) -> bool {
 				wx, wy: int
 				x, wx = point_at(a[i:], a[n:])
 				y, wy = point_at(b[i:], b[n:])
-				if wx != wy { return false }
+				if wx != wy { return }
 				width = wx
 			}
 		}
-		if x != y && re_canonicalize(x, unicode) != re_canonicalize(y, unicode) { return false }
+		if x != y && re_canonicalize(x, unicode) != re_canonicalize(y, unicode) { return }
 		i += width
 	}
-	return true
+	return
 }
 
 @(private="file")
-match_reference :: #force_no_inline proc "contextless" ($T: typeid, pc: [^]u64, p, end, start: [^]T, regs: [^]u64) -> ([^]T, bool) {
+match_reference :: #force_no_inline proc "contextless" ($T: typeid, pc: [^]u64, p, end, start: [^]T, regs: [^]u64) -> (e: [^]T, compared: int, ok: bool) {
 	flags, count := pc[0], int(pc[1])
 	for g in pc[2:][:count] {
 		from, to := ([^]T)(to_ptr(regs[2 * g])), ([^]T)(to_ptr(regs[2 * g + 1]))
@@ -790,24 +802,27 @@ match_reference :: #force_no_inline proc "contextless" ($T: typeid, pc: [^]u64, 
 		n := int(uintptr(to) - uintptr(from)) / size_of(T)
 		at := p
 		if flags & RE_REF_BEHIND != 0 {
-			if int(uintptr(p) - uintptr(start)) / size_of(T) < n { return nil, false }
+			if int(uintptr(p) - uintptr(start)) / size_of(T) < n { return nil, 0, false }
 			at = p[-n:]
-		} else if int(uintptr(end) - uintptr(p)) / size_of(T) < n { return nil, false }
+		} else if int(uintptr(end) - uintptr(p)) / size_of(T) < n { return nil, 0, false }
 		if flags & RE_REF_FOLD != 0 {
-			if !same_folded(from, at, n, flags & RE_REF_UNICODE != 0) { return nil, false }
+			compared = same_folded(from, at, n, flags & RE_REF_UNICODE != 0)
 		} else {
-			for i in 0 ..< n { if from[i] != at[i] { return nil, false } }
+			for compared < n && from[compared] == at[compared] { compared += 1 }
 		}
+		if compared < n { return nil, compared, false }
 		result := flags & RE_REF_BEHIND != 0 ? at : at[n:]
-		when T == u16 { if n > 0 && flags & RE_REF_UNICODE != 0 && splits_pair(result, end, start) { return nil, false } }
-		return result, true
+		when T == u16 { if n > 0 && flags & RE_REF_UNICODE != 0 && splits_pair(result, end, start) { return nil, n, false } }
+		return result, n, true
 	}
-	return p, true
+	return p, 0, true
 }
 
 re_op_reference :: proc "contextless" ($T: typeid) -> Re_Op {
 	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
-		if e, ok := match_reference(T, pc, ([^]T)(p), ([^]T)(end), ([^]T)(start), regs); ok {
+		e, compared, ok := match_reference(T, pc, ([^]T)(p), ([^]T)(end), ([^]T)(start), regs)
+		if is_spent_on_scan(regs, nil, rawptr(uintptr(compared) * size_of(T))) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
+		if ok {
 			next := pc[2 + pc[1]:]
 			return #must_tail op_at(next)(next[1:], e, end, start, bt, regs, limit)
 		}
@@ -825,6 +840,7 @@ re_op_simple_reference :: proc "contextless" ($T: typeid) -> Re_Op {
 			a, b := ([^]T)(from), ([^]T)(p)
 			i := uintptr(0)
 			for i < n / size_of(T) && a[i] == b[i] { i += 1 }
+			if is_spent_on_scan(regs, b, b[i:]) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
 			if i == n / size_of(T) { return #must_tail op_at(pc[1:])(pc[2:], b[i:], end, start, bt, regs, limit) }
 		}
 		q := to_pc(bt[-1])

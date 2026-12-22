@@ -51,3 +51,10 @@ show(/\[[^\]]*\]\(/, "[".repeat(long) + "](");
 show(/\[[^\]]*\]\(/, "[".repeat(long));
 show(/x(\u0100{2,})y/, "x" + "\u0100".repeat(long) + "x\u0100\u0100y");
 show(/(?:\u0100|x)\u0100{2,}y/, "\u0100".repeat(long) + "xy");
+
+let edges = 0;
+for (let i = 16300; i < 16420; i++) {
+  if (/^x[^]*(b|\u0100)c/.test("x" + "a".repeat(400) + "b" + "a".repeat(i) + "bd")) edges++;
+  if (/^x[^]*(b|\u0100)c/.test("x" + "a".repeat(400) + "\u0100" + "a".repeat(i >> 1) + "bd")) edges++;
+}
+out(edges);

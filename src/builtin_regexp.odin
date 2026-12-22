@@ -674,6 +674,7 @@ match_all_texts :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -
 	a: ^Object
 	last_start := 0
 	for at := 0; at <= view.len; {
+		heap_ok(vm) or_return
 		matched := match_at(vm, p, re, view, at, sticky, bounds[:]) or_return
 		if !matched { break }
 		if a == nil { a = new_array(vm, 0) }
@@ -963,6 +964,7 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 	sb: Str_Builder = ---
 	copied, count := 0, 0
 	for at <= view.len {
+		heap_ok(vm) or_return
 		matched := match_at(vm, p, re, view, at, sticky, captures.list) or_return
 		if !matched { break }
 		start, end := int(captures.list[0]), int(captures.list[1])
@@ -1121,6 +1123,7 @@ split_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, li
 	unicode := is_unicode(p.mode)
 	piece, count := 0, u32(0)
 	for at := 0; at < view.len; {
+		heap_ok(vm) or_return
 		matched := match_at(vm, p, re, view, at, false, captures.list) or_return
 		if !matched { break }
 		start, end := int(captures.list[0]), int(captures.list[1])

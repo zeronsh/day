@@ -38,6 +38,9 @@ static const char *endless[] = {
 	"'x'.repeat(60).replace(/(x+)+\\1y/g, '')",
 	"for (;;) /a+b/.test('aaab')",
 	"/^(a|a?)+\\1$/.test('a'.repeat(60) + 'b')",
+	"/((a|b)*)\\1d/.test('ab'.repeat(1 << 18))",
+	"/a[^b]*?b\\1()/.test('a'.repeat(1 << 21))",
+	"/a[^\\u0101]*\\u0101\\1()/.test('a\\u0100'.repeat(1 << 20))",
 	"/^(?=(a+)+b)/.test('a'.repeat(60))",
 	"/(?:(a)|b)*\\1c/.test('ab'.repeat(1 << 18))",
 	"/(?:(ab)|c)*\\1d/.test('ab'.repeat(1 << 18))",
@@ -185,11 +188,22 @@ static void storm(void) {
 	day_free(vm);
 }
 
+static void long_scans(void) {
+	day_vm *vm = prepared();
+	CHECK(eval_number(vm, "/x[^b]*c/.exec('x' + 'a'.repeat(40000) + 'bxac').index") == 40002);
+	CHECK(eval_number(vm, "/\\[[^\\]]*\\]\\(/.exec('['.repeat(40000) + '](').index") == 0);
+	CHECK(eval_number(vm, "/^\\s+|\\s+$/.exec('x' + ' '.repeat(200000)).index") == 1);
+	CHECK(eval_number(vm, "/(a*)\\1b/.exec('a'.repeat(100000) + 'b').index") == 0);
+	CHECK(eval_number(vm, "{ let n = 0; for (let i = 16300; i < 16420; i++) n += /^x[^]*bc/.test('x' + 'a'.repeat(400) + 'b' + 'a'.repeat(i) + 'bd'); n }") == 0);
+	day_free(vm);
+}
+
 int main(int count, char **arguments) {
 	if (count == 3) { run(atoi(arguments[1]), atoi(arguments[2])); puts("interrupt ok"); return 0; }
 	sticky();
 	jobs();
 	storm();
+	long_scans();
 	puts("interrupt ok");
 	return 0;
 }

@@ -194,7 +194,7 @@ run_units :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Pr
 	} else { regs[-2] = fuel }
 	if table > 0 {
 		regs[-3] = u64(uintptr(raw_data(ctx.stack)))
-		runtime.mem_zero(raw_data(ctx.stack), table * 8)
+		runtime.mem_zero(raw_data(ctx.stack), min(table * 8, RE_STACK_KEEP))
 	}
 	regs[-1] = u64(uintptr(ctx))
 	regs[0] = u64(uintptr(at))
