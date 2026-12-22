@@ -7,6 +7,7 @@ import day "../../src"
 main :: proc() {
 	args := os.args[1:]
 	if len(args) == 0 { fmt.eprintln("usage: day [-d] file.js"); os.exit(2) }
+	if args[0] == "--test262" { test262_worker(args[1:]); return }
 	dump := args[0] == "-d"
 	if dump { args = args[1:] }
 	data, err := os.read_entire_file(args[0], context.allocator)

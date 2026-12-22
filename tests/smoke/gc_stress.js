@@ -1,0 +1,6 @@
+let keep = []; let check = 0;
+for (let round = 0; round < 30; round++) { const local = []; for (let i = 0; i < 3000; i++) { const o = { i, s: "s" + i, a: [i, i + 1], f: () => i }; if (i % 100 === 0) keep.push(o); else local.push(o); } check += local.length; }
+for (const o of keep) { if (o.f() !== o.i || o.a[1] !== o.i + 1 || o.s !== "s" + o.i) throw new Error("corrupt " + o.i); }
+let list = null; for (let i = 0; i < 100000; i++) list = { next: list, i }; let n = 0; for (let p = list; p; p = p.next) n += p.i; let s = ""; for (let i = 0; i < 20000; i++) s += String.fromCharCode(97 + (i % 26)); let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+const old = {}; for (let i = 0; i < 50000; i++) { old["k" + (i % 50)] = { i }; } let t = 0; for (const k in old) t += old[k].i; const m = new Map(); for (let i = 0; i < 20000; i++) m.set({ i }, i); let ms = 0; for (const [k, v] of m) ms += k.i - v; const big = new Array(200000).fill(0).map((_, i) => ({ i })); let bs = 0; for (const o of big) bs += o.i; function* g() { for (let i = 0; i < 5000; i++) yield { i }; } let gs = 0; for (const o of g()) gs += o.i;
+console.log([keep.length, check, n, h, t, ms, bs, gs].join(" "));

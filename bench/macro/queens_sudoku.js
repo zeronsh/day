@@ -58,10 +58,10 @@ function main() {
   const puzzle = "000000010400000000020000000000050407008000300001090000300400200050100000000806000";
   const s = new Sudoku(puzzle);
   const solved = s.solve() ? s.cells.join("") : "unsolved";
-  return queens(11, 0, 0, 0, 0) + ":" + solved;
+  return queens(12, 0, 0, 0, 0) + ":" + solved;
 }
 
-const expected = "2680:693784512487512936125963874932651487568247391741398625319475268856129743274836159";
+const expected = "14200:693784512487512936125963874932651487568247391741398625319475268856129743274836159";
 const clock = typeof performance === "undefined" ? Date : performance;
 const start = clock.now();
 const actual = main();

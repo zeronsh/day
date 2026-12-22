@@ -16,6 +16,12 @@ const QUICK = [
   "map_set", "object_alloc", "regexp", "richards", "raytrace", "navier_stokes", "splay", "js_parser", "csv",
 ];
 
+const UNITS = {
+  ms: { scale: 1, label: "ms" },
+  cycles: { scale: 1e6, label: "Mcycles" },
+  instructions: { scale: 1e6, label: "Minstructions" },
+};
+
 const HELP = `usage: node bench/run.mjs [options]
        node bench/run.mjs --compare OLD_DAY NEW_DAY [options]
 
@@ -28,6 +34,7 @@ means, and the frontier table: stripped binary size, startup time and peak memor
   -f, --filter TEXT    only tests whose path contains TEXT; repeat or separate with commas
   -q, --quick          ${QUICK.length} representative tests, best of 2
   -n, --reps N         runs per test and engine (default 3)
+  -m, --metric NAME    compare ms (default), cycles or instructions; the last two hold up under load
   -t, --timeout SEC    limit for one run (default 20)
       --day PATH       day binary (default build/day-release)
       --json PATH      write all measurements
@@ -37,7 +44,8 @@ means, and the frontier table: stripped binary size, startup time and peak memor
       --bless          recompute the expected value of the selected tests with node
       --list           list tests
 
-Reference engines are looked up in $DAY_ENGINES (default ~/.cache/day-engines).`;
+Reference engines are looked up in $DAY_ENGINES (default ~/.cache/day-engines). Runs wait for the
+machine-wide lock bench.lock there, so concurrent benchmarks never overlap.`;
 
 const { values: opts, positionals } = parseArgs({
   allowPositionals: true,
@@ -47,6 +55,7 @@ const { values: opts, positionals } = parseArgs({
     filter: { type: "string", short: "f", multiple: true, default: [] },
     quick: { type: "boolean", short: "q" },
     reps: { type: "string", short: "n" },
+    metric: { type: "string", short: "m", default: "ms" },
     timeout: { type: "string", short: "t", default: "20" },
     day: { type: "string", default: join(BUILD, "day-release") },
     json: { type: "string" },
@@ -195,14 +204,15 @@ function table(header, rows) {
 
 function reportSpeed(results, tests, names) {
   const subject = names[0];
+  const unit = UNITS[opts.metric] ?? fail(`unknown metric ${opts.metric}`);
   const others = names.slice(1);
   const ratio = (id, other) => {
-    const a = results[subject][id]?.ms, b = results[other][id]?.ms;
+    const a = results[subject][id]?.[opts.metric], b = results[other][id]?.[opts.metric];
     return a && b ? b / a : undefined;
   };
   const rows = tests.map((t) => [
     t.id,
-    ...names.map((n) => (results[n][t.id]?.error ? "FAIL" : fixed(results[n][t.id]?.ms, 1))),
+    ...names.map((n) => (results[n][t.id]?.error ? "FAIL" : fixed(results[n][t.id]?.[opts.metric] / unit.scale, 1))),
     ...others.map((o) => fixed(ratio(t.id, o), 2)),
   ]);
   const mean = (label, subset) => {
@@ -212,7 +222,7 @@ function reportSpeed(results, tests, names) {
   mean("geomean micro", tests.filter((t) => t.group === "micro"));
   mean("geomean macro", tests.filter((t) => t.group === "macro"));
   mean("geomean all", tests);
-  table(["test (best ms)", ...names, ...others.map((o) => `${subject}/${o}`)], rows);
+  table([`test (best ${unit.label})`, ...names, ...others.map((o) => `${subject}/${o}`)], rows);
   for (const name of names) {
     for (const t of tests) {
       const error = results[name][t.id]?.error;
@@ -250,11 +260,11 @@ function reportComparison(results, tests, [a, b]) {
   const percent = (r) => (r === undefined ? "-" : `${r >= 1 ? "+" : ""}${((r - 1) * 100).toFixed(1)}%`);
   const rows = tests.map((t) => [
     t.id, fixed(results[a][t.id].ms, 1), fixed(results[b][t.id].ms, 1),
-    percent(cell(t.id, "ms")), percent(cell(t.id, "instructions")), percent(cell(t.id, "rss")),
+    percent(cell(t.id, "ms")), percent(cell(t.id, "cycles")), percent(cell(t.id, "instructions")), percent(cell(t.id, "rss")),
   ]);
   const mean = (key) => percent(geomean(tests.map((t) => cell(t.id, key)).filter(Boolean)));
-  rows.push(["geomean", "", "", mean("ms"), mean("instructions"), mean("rss")]);
-  table(["test (best ms)", "old", "new", "speed", "fewer instructions", "less memory"], rows);
+  rows.push(["geomean", "", "", mean("ms"), mean("cycles"), mean("instructions"), mean("rss")]);
+  table(["test (best ms)", "old", "new", "speed", "fewer cycles", "fewer instructions", "less memory"], rows);
   for (const name of [a, b]) for (const t of tests) if (results[name][t.id].error) console.log(`FAIL ${name} ${t.id}: ${results[name][t.id].error}`);
 }
 
@@ -271,6 +281,13 @@ function bless(tests) {
   }
 }
 
+function rerunUnderLock() {
+  const script = 'open F, ">>", shift or die; flock F, LOCK_EX or die; exec @ARGV';
+  const args = ["-MFcntl=:flock", "-e", "$^F = 100; " + script, join(CACHE, "bench.lock"), process.execPath, ...process.argv.slice(1)];
+  const r = spawnSync("perl", args, { stdio: "inherit", env: { ...process.env, DAY_BENCH_LOCKED: "1" } });
+  process.exit(r.status ?? 1);
+}
+
 async function main() {
   if (opts.help) return console.log(HELP);
   mkdirSync(BUILD, { recursive: true });
@@ -279,6 +296,7 @@ async function main() {
   if (!tests.length) fail("no test matches");
   if (opts.list) return console.log(tests.map((t) => t.id).join("\n"));
   if (opts.bless) return bless(tests);
+  if (!process.env.DAY_BENCH_LOCKED && existsSync(CACHE)) rerunUnderLock();
   const reps = Number(opts.reps ?? (opts.quick ? 2 : 3));
 
   if (opts.compare) {
