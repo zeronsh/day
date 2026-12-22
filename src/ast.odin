@@ -131,7 +131,7 @@ Decl :: struct {
 Scope_Kind :: enum u8 { Function_Params, Function_Body, Block, Script, Module, Eval, Class, With, Catch }
 Scope :: struct {
 	kind: Scope_Kind, has_direct_eval: bool, capacity: i32, parent: ^Scope, func: ^Func,
-	decls: []Decl, index: ^map[string]int,
+	decls: []Decl, index: [^]u64,
 	user: rawptr,
 }
 Fn_Kind  :: enum u8 { Normal, Arrow, Method, Getter, Setter, Class_Ctor, Derived_Ctor, Field_Init, Static_Block, Script, Module, Eval }

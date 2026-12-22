@@ -82,17 +82,17 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 	fn, r := resolve_program(vm, func, outer)
 	if r.too_deep { return nil, Syntax_Error{pos = func.pos, msg = TOO_DEEP} }
 	r.keep = context.allocator
-	r.name_keys.allocator, r.spare.allocator, r.gens.allocator = r.keep, r.keep, r.keep
+	r.spare.allocator, r.gens.allocator = r.keep, r.keep
 	r.scratch.backing, r.scratch.vm = vm.ctx.allocator, vm
 	defer {
 		for g in r.gens { keep_gen(vm, g) }
 		arena_destroy(&r.scratch)
 	}
-	roots, names := new_array(vm, 0), new_array(vm, 0)
-	r.names = names
+	vm.compiler.active += 1
+	defer vm.compiler.active -= 1
+	roots := new_array(vm, 0)
 	code = gen_function(vm, src, r, fn, nil, roots, "", &err)
 	_ = intrinsics.volatile_load(&roots)
-	_ = intrinsics.volatile_load(&names)
 	if err != nil { return nil, err }
 	return code, nil
 }
@@ -178,15 +178,7 @@ konst :: proc(g: ^Gen, v: Value) -> int {
 	return len(g.k) - 1
 }
 
-key_of :: proc(g: ^Gen, name: string) -> Key {
-	if k, ok := g.r.name_keys[name]; ok { return k }
-	k := atom(g.vm, name)
-	if !key_is_index(k) { array_keep(g.vm, g.r.names, Value(k)) }
-	kept := name
-	if at := uintptr(raw_data(name)) - uintptr(raw_data(g.src.text)); at >= uintptr(len(g.src.text)) { kept = concat_strings(name, "", g.r.keep) }
-	g.r.name_keys[kept] = k
-	return k
-}
+key_of :: #force_inline proc(g: ^Gen, name: string) -> Key { return atom(g.vm, name) }
 
 MAX_INTERNED :: 64
 string_value :: proc(g: ^Gen, s: string) -> Value {

@@ -81,7 +81,10 @@ atoms_init :: proc(vm: ^VM) {
 	}
 }
 
-atoms_roots :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
+atoms_roots :: proc "contextless" (vm: ^VM, full: bool, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
+	if vm.compiler.active > 0 {
+		if full { for e in vm.atoms.slots { if e != 0 { visit(vm, atom_ptr(e)) } } } else { for s in vm.atoms.young { visit(vm, s) } }
+	}
 	fields := ([^]Key)(&vm.names)
 	for i in 0 ..< size_of(Names) / size_of(Key) { if fields[i] != 0 { visit(vm, (^Cell)(uintptr(fields[i]))) } }
 	for s in vm.atoms.chars { if s != nil { visit(vm, s) } }

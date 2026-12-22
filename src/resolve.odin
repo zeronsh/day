@@ -128,8 +128,6 @@ Resolver :: struct {
 	keep: runtime.Allocator,
 	scratch: Arena,
 	spare, gens: [dynamic]^Gen,
-	names: ^Object,
-	name_keys: map[string]Key,
 	verify: Verify_Program,
 }
 

@@ -254,14 +254,30 @@ p_fail :: proc(p: ^Parser, pos: Pos, msg: string) -> bool {
 }
 
 scope_find :: proc "contextless" (s: ^Scope, name: string) -> int {
-	if len(s.decls) > INDEXED_SCOPE_SIZE {
-		i, ok := s.index[name]
-		return ok ? i : -1
-	}
+	if s.index != nil { return scope_lookup(s, name) }
 	#reverse for &d, i in s.decls {
 		if len(d.name) == len(name) && (raw_data(d.name) == raw_data(name) || d.name == name) { return i }
 	}
 	return -1
+}
+
+@(private = "file") scope_slot :: proc "contextless" (s: ^Scope, name: string) -> (slot: ^u64, hash: u32) {
+	hash = hash_bytes(raw_data(name), len(name))
+	mask := u32(s.capacity) * 2 - 1
+	for at := hash & mask;; at = (at + 1) & mask {
+		e := &s.index[at]
+		if e^ == 0 || u32(e^ >> 32) == hash && s.decls[u32(e^) - 1].name == name { return e, hash }
+	}
+}
+
+@(private = "file") scope_lookup :: proc "contextless" (s: ^Scope, name: string) -> int {
+	slot, _ := scope_slot(s, name)
+	return int(u32(slot^)) - 1
+}
+
+@(private = "file") scope_enter :: proc "contextless" (s: ^Scope, name: string, i: int) {
+	slot, hash := scope_slot(s, name)
+	slot^ = u64(hash) << 32 | u64(i + 1)
 }
 
 Decl_Pool :: [32]^Decl
@@ -281,6 +297,9 @@ scope_grow :: #force_no_inline proc(s: ^Scope, pool: ^Decl_Pool) {
 		old[0].user = pool[class]
 		pool[class] = old
 	}
+	if s.capacity <= INDEXED_SCOPE_SIZE { return }
+	s.index = raw_data(make([]u64, s.capacity * 2))
+	for &d, i in s.decls { scope_enter(s, d.name, i) }
 }
 
 scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func = nil, pool: ^Decl_Pool = nil) -> int {
@@ -288,10 +307,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	if i == int(s.capacity) { scope_grow(s, pool) }
 	s.decls = raw_data(s.decls)[:i + 1]
 	s.decls[i] = Decl{name = name, kind = kind, pos = pos, fn = fn}
-	if i == INDEXED_SCOPE_SIZE {
-		s.index = new(map[string]int)
-		for &d, j in s.decls { s.index[d.name] = j }
-	} else if i > INDEXED_SCOPE_SIZE { s.index[name] = i }
+	if s.index != nil { scope_enter(s, name, i) }
 	return i
 }
 

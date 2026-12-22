@@ -710,7 +710,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	h.kept_old = h.kept_alive.n
 	for i in 0 ..< h.after.n { mark_cell(h, h.after.p[i].arg) }
 	shapes_mark_roots(vm)
-	atoms_roots(vm, visit_cell)
+	atoms_roots(vm, full, visit_cell)
 	jobs_roots(vm, full, visit_cell)
 	drain(vm)
 
@@ -731,6 +731,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	live, live_large := h.live, h.live_large
 	small, large := rebuild_blocks(h)
 	if !full { small, large = h.live - h.live_large - (live - live_large), h.live_large - live_large }
+	steady := h.mark_work >= MARK_WORK_HIGH
 	if h.young >= NURSERY_MIN / 2 {
 		h.survival = clamp((small + large) / (h.young / 100), 0, 100)
 		h.mark_work = clamp(small / (h.young / 100), 0, 100)
@@ -742,7 +743,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)), (h.limit - total) >> BLOCK_SHIFT))
 	}
 	h.young = 0
-	nursery := h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
+	nursery := steady && h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
 	h.young_limit = max(min(max(min(nursery, h.major_at - total), NURSERY_MIN), h.limit_at - total), HEAP_STEP)
 }
 

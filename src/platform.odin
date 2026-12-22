@@ -333,9 +333,10 @@ ARENA_CHUNK_MIN :: 8 << 10
 ARENA_CHUNK_MAX :: 1 << 20
 ARENA_MAP_MIN :: 128 << 10
 ARENA_MAP_UNIT :: 16 << 10
-Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used: uintptr }
+ARENA_TOUCH :: 64 << 10
+Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used, touched: uintptr }
 Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }
-Arena :: struct { chunk: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator, vm: ^VM, floor: ^uintptr }
+Arena :: struct { chunk, spare: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator, vm: ^VM, floor: ^uintptr }
 
 arena_of :: proc(a: runtime.Allocator) -> ^Arena { return a.procedure == arena_proc ? (^Arena)(a.data) : nil }
 
@@ -360,9 +361,10 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 ARENAS_KEPT :: 2
 GENS_KEPT :: 2
 GEN_KEPT_BYTES :: 8 << 10
-Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks }
+Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, active: int }
 
 arena_destroy :: proc(a: ^Arena) {
+	if a.spare != nil { arena_release(a, a.spare); a.spare = nil }
 	if a.vm != nil && a.chunk != nil && a.backing == a.vm.ctx.allocator {
 		first := a.chunk
 		first.used = a.at
@@ -401,19 +403,40 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 	for a.chunk != m.chunk {
 		c := a.chunk
 		a.chunk = c.prev
-		arena_release(a, c)
+		if a.spare == nil && c.size >= ARENA_MAP_MIN && c.size <= ARENA_CHUNK_MAX {
+			from := uintptr(c) + size_of(Arena_Chunk)
+			runtime.mem_zero(rawptr(from), int(used - from))
+			a.spare = c
+		} else { arena_release(a, c) }
 		used = a.chunk.used
 	}
 	runtime.mem_zero(rawptr(m.at), int(used - m.at))
-	a.at, a.end = m.at, uintptr(a.chunk) + a.chunk.size
+	a.at, a.end = m.at, uintptr(a.chunk) + a.chunk.touched
+}
+
+@(private = "file") arena_extend :: #force_no_inline proc(a: ^Arena, end: uintptr) -> bool {
+	c := a.chunk
+	if c == nil || end > uintptr(c) + c.size { return false }
+	n := min((end - a.end + ARENA_TOUCH - 1) &~ (ARENA_TOUCH - 1), uintptr(c) + c.size - a.end)
+	pages_touch(a.end, uint(n))
+	a.end += n
+	c.touched += n
+	return true
 }
 
 @(private = "file") arena_take :: proc(a: ^Arena, size, align: int) -> [^]u8 {
 	at := (a.at + uintptr(align - 1)) &~ uintptr(align - 1)
-	if at + uintptr(size) > a.end || a.chunk == nil {
+	if (at + uintptr(size) > a.end || a.chunk == nil) && !arena_extend(a, at + uintptr(size)) {
 		want := a.chunk == nil ? ARENA_CHUNK_MIN : min(int(a.chunk.size) * 2, ARENA_CHUNK_MAX)
 		want = max(want, size + align + size_of(Arena_Chunk))
 		c: ^Arena_Chunk
+		if a.spare != nil && uintptr(want) <= a.spare.size {
+			c, a.spare = a.spare, nil
+			c.prev = a.chunk
+			if a.chunk != nil { a.chunk.used = a.at }
+			a.chunk, a.at, a.end = c, uintptr(c) + size_of(Arena_Chunk), uintptr(c) + c.touched
+			return arena_take(a, size, align)
+		}
 		if a.chunk == nil && a.vm != nil && want == ARENA_CHUNK_MIN && a.backing == a.vm.ctx.allocator {
 			for &kept in a.vm.compiler.chunks { if kept != nil { c, kept = kept, nil; break } }
 			if c != nil { asan_unpoison(uintptr(c), ARENA_CHUNK_MIN) }
@@ -426,11 +449,16 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 			c = (^Arena_Chunk)(raw_data(bytes))
 		}
 		if c == nil { return nil }
-		c^ = {a.chunk, uintptr(want), 0}
+		touched := uintptr(want)
+		if want >= ARENA_MAP_MIN {
+			touched = min(touched, (uintptr(size + align) + size_of(Arena_Chunk) + ARENA_TOUCH - 1) &~ (ARENA_TOUCH - 1))
+			pages_touch(uintptr(c), uint(touched))
+		}
+		c^ = {a.chunk, uintptr(want), 0, touched}
 		if a.chunk != nil { a.chunk.used = a.at }
 		a.chunk = c
 		arena_account(a, want)
-		a.end = uintptr(c) + uintptr(want)
+		a.end = uintptr(c) + touched
 		at = (uintptr(c) + size_of(Arena_Chunk) + uintptr(align - 1)) &~ uintptr(align - 1)
 	}
 	a.at = at + uintptr(size)
@@ -440,7 +468,7 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 arena_grow :: proc(a: ^Arena, old: rawptr, old_size, size, align: int) -> rawptr {
 	if old == nil { return arena_take(a, size, align) }
 	if size <= old_size { return old }
-	if uintptr(old) + uintptr(old_size) == a.at && uintptr(old) + uintptr(size) <= a.end {
+	if uintptr(old) + uintptr(old_size) == a.at && (uintptr(old) + uintptr(size) <= a.end || arena_extend(a, uintptr(old) + uintptr(size))) {
 		a.at = uintptr(old) + uintptr(size)
 		return old
 	}
