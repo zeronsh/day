@@ -139,6 +139,22 @@ array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
 
 bf_is_own :: #force_inline proc "contextless" (o: ^Object) -> bool { return uintptr(o.bf) - uintptr(o) == ARRAY_BF_OFFSET && o.kind == .Array }
 
+elems_trimmed :: #force_inline proc "contextless" (o: ^Object, s: ^Shape) -> int {
+	if o.kind != .Array || s.slots != 0 || !is_int(o.bf[-2]) { return 0 }
+	return int(as_int(o.bf[-2]))
+}
+
+elems_trim_front :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	s := obj_shape(vm, o)
+	if s.slots != 0 || bf_is_own(o) { return false }
+	trimmed := elems_trimmed(o, s) + 1
+	h := elem_hdr(o)^
+	o.bf = o.bf[1:]
+	elem_hdr(o)^ = {h.len - 1, h.cap - 1}
+	o.bf[-2] = from_int(i32(trimmed))
+	return true
+}
+
 obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
 	s := obj_shape(vm, o)
 	return ool_cap_for(s, s.slots)
@@ -500,7 +516,7 @@ object_trace :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
 	s := obj_shape(vm, o)
 	mark_cell(h, s)
 	if o.bf == empty_elements() || o.bf == nil { return }
-	if !bf_is_own(o) { mark_only(h, rawptr(uintptr(o.bf) - uintptr(16 + 8 * ool_cap_for(s, s.slots)))) }
+	if !bf_is_own(o) { mark_only(h, rawptr(uintptr(o.bf) - uintptr(16 + 8 * (ool_cap_for(s, s.slots) + elems_trimmed(o, s))))) }
 	hdr := elem_hdr(o)
 	if hdr.cap & SPARSE_CAP != 0 {
 		mark_only(h, obj_sparse(o))

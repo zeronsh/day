@@ -4,6 +4,7 @@ import "base:intrinsics"
 
 MAX_SAFE_LENGTH :: i64(1) << 53 - 1
 MAX_EAGER_LENGTH :: 1 << 25
+TRIM_MIN_LENGTH :: 16
 
 Slot_Guard :: struct { object: ^Object, shape: u32, slot: int, value: Value }
 
@@ -465,6 +466,7 @@ array_shift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	if is_growable_array(vm, o) {
 		if len == 0 { return UNDEFINED, true }
 		v := o.bf[0]
+		if len >= TRIM_MIN_LENGTH && elems_trim_front(vm, o) { return v == EMPTY ? UNDEFINED : v, true }
 		intrinsics.mem_copy(&o.bf[0], &o.bf[1], int(len - 1) * size_of(Value))
 		o.bf[len - 1] = EMPTY
 		elem_hdr(o).len = u32(len - 1)
