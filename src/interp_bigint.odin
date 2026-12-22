@@ -109,10 +109,19 @@ test_cells :: #force_inline proc "contextless" (C: Cmp, a, b: Value, m: u64) -> 
 		p, q := (^String)(x), (^String)(y)
 		if C >= .Eq && p.len != q.len { return Verdict(ORDERS_OF_CMP[C] & 1) }
 		flags := str_flags(p) & str_flags(q) & STR_LATIN1 | (str_flags(p) | str_flags(q)) & (STR_ROPE | STR_SLICE)
-		if flags != STR_LATIN1 || p.len == 0 || q.len == 0 { return .Unknown }
-		first, second := str_bytes(p)[0], str_bytes(q)[0]
-		if first == second { return .Unknown }
-		order = first < second ? 0 : 2
+		n := min(p.len, q.len)
+		if flags != STR_LATIN1 || n == 0 { return .Unknown }
+		first, second := u64(str_bytes(p)[0]), u64(str_bytes(q)[0])
+		if first == second {
+			beyond := 64 - 8 * uint(min(n, 8))
+			first = intrinsics.byte_swap(load_u64_past_end(str_bytes(p))) >> beyond
+			second = intrinsics.byte_swap(load_u64_past_end(str_bytes(q))) >> beyond
+			if first == second {
+				if n >= 8 { return .Unknown }
+				first, second = u64(p.len), u64(q.len)
+			}
+		}
+		order = uint(first >= second) + uint(first > second)
 	case: return .Unknown
 	}
 	return Verdict(ORDERS_OF_CMP[C] >> order & 1)

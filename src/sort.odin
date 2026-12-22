@@ -53,7 +53,7 @@ f64_from_sort_key :: #force_inline proc "contextless" (key: u64) -> f64 {
 
 merge_sort :: proc "contextless" (ctx: ^$C, a: [^]$T, n: int, tmp: [^]T, $greater: proc "contextless" (ctx: ^C, x, y: T) -> (bool, bool)) -> (ok: bool) {
 	Run :: struct { start, len: int }
-	runs: [MAX_RUNS]Run
+	runs: [MAX_RUNS]Run = ---
 	n_runs := 0
 	min_run, odd_bits := n, 0
 	for min_run >= MIN_MERGE {
