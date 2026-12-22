@@ -1,5 +1,7 @@
 package day
 
+import "core:simd"
+
 this_string :: #force_inline proc "contextless" (vm: ^VM, this: Value) -> (ret: ^String, ok: bool) {
 	if is_string(this) { return as_string(this), true }
 	return this_string_slow(vm, this)
@@ -169,6 +171,8 @@ symbol_descriptive_string :: proc "contextless" (vm: ^VM, s: ^Symbol) -> (ret: ^
 @(private = "file") first_surrogate_error :: proc "contextless" (v: Str_View) -> int {
 	if v.l1 != nil { return -1 }
 	for i := 0; i < v.len; {
+		for i + 32 <= v.len && simd.reduce_max(simd.lanes_eq(simd.bit_and(load(simd.u16x32, v.u16s[i:]), simd.u16x32(0xf800)), simd.u16x32(0xd800))) == 0 { i += 32 }
+		if i == v.len { break }
 		c, n := view_code_point(v, i)
 		if c & 0x1ff800 == 0xd800 { return i }
 		i += n

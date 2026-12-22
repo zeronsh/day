@@ -218,10 +218,46 @@ number_patterns :: proc "contextless" (needle: Value) -> [3]Value {
 	return {normal, raw, raw}
 }
 
+find_last_pattern :: proc "contextless" (vals: []Value, patterns: [3]Value) -> int {
+	LANES :: 8
+	V :: #simd[LANES]u64
+	p0, p1, p2 := V(u64(patterns[0])), V(u64(patterns[1])), V(u64(patterns[2]))
+	n := len(vals)
+	for ; n >= LANES; n -= LANES {
+		chunk := intrinsics.unaligned_load((^V)(&vals[n - LANES]))
+		hit := intrinsics.simd_lanes_eq(chunk, p0) | intrinsics.simd_lanes_eq(chunk, p1) | intrinsics.simd_lanes_eq(chunk, p2)
+		if intrinsics.simd_reduce_or(hit) != 0 { break }
+	}
+	for i := n - 1; i >= 0; i -= 1 {
+		v := vals[i]
+		if v == patterns[0] || v == patterns[1] || v == patterns[2] { return i }
+	}
+	return -1
+}
+
+@(private="file")
+find_flat_string :: proc "contextless" (vm: ^VM, vals: []Value, s: ^String) -> int {
+	FLAT :: STR_LATIN1 | STR_ROPE | STR_SLICE
+	n := int(s.len)
+	mask := n >= 8 ? ~u64(0) : u64(1) << uint(8 * n) - 1
+	head := load_pair_past_end(str_bytes(s))[0] & mask
+	for v, i in vals {
+		if !is_string(v) { continue }
+		e := as_string(v)
+		if e.len != s.len { continue }
+		if str_flags(e) & FLAT == STR_LATIN1 {
+			if load_pair_past_end(str_bytes(e))[0] & mask != head { continue }
+			if n <= 8 || bytes_equal(str_bytes(e), str_bytes(s), n) { return i }
+		} else if str_eq(vm, e, s) { return i }
+	}
+	return -1
+}
+
 find_value :: proc "contextless" (vm: ^VM, vals: []Value, needle: Value) -> int {
 	if is_number(needle) { return find_pattern(vals, number_patterns(needle)) }
 	if is_string(needle) {
 		s := as_string(needle)
+		if s.len > 0 && str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 { return find_flat_string(vm, vals, s) }
 		for v, i in vals {
 			if v == needle || (is_string(v) && as_string(v).len == s.len && str_eq(vm, as_string(v), s)) { return i }
 		}
@@ -286,6 +322,10 @@ array_last_index_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 	if argc > 1 {
 		f := to_integer(vm, args[1]) or_return
 		from = f < 0 ? i64(max(f64(len) + f, -1)) : i64(min(f, f64(len - 1)))
+	}
+	if from >= 0 && !is_string(needle) && !is_bigint(needle) && is_plain_array(vm, o) && from < i64(elem_hdr(o).len) {
+		if is_nan(needle) { return from_int(-1), true }
+		return from_int(i32(find_last_pattern(o.bf[:from + 1], is_number(needle) ? number_patterns(needle) : {needle, needle, needle}))), true
 	}
 	w: Hole_Walk
 	for i := from; i >= 0; i -= 1 {
@@ -656,9 +696,12 @@ join_elements :: proc "contextless" (vm: ^VM, o: ^Object, len: i64, sep: ^String
 	sb: Str_Builder
 	sb_init(vm, &sb)
 	w: Hole_Walk
+	comma := sep.len == 1 && str_is_latin1(sep)
+	sep_unit := comma ? u8(str_at(vm, sep, 0)) : 0
 	for i := i64(0); i < len && !sb.overflow; i += 1 {
-		if i > 0 && sep.len > 0 { sb_str(&sb, sep) }
+		if i > 0 && sep.len > 0 { if comma { sb_byte(&sb, sep_unit) } else { sb_str(&sb, sep) } }
 		v := element_get(vm, o, i) or_return
+		if !locale && is_number(v) && sb_number(&sb, v) { continue }
 		if is_string(v) { if !locale { sb_str(&sb, as_string(v)); continue } }
 		if is_nullish(v) {
 			if v == UNDEFINED && sep.len == 0 { i = skip_holes(vm, &w, o, i, len) }
@@ -698,7 +741,7 @@ array_to_locale_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 array_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	if is_growable_array(vm, o) {
-		for i, j := i64(0), len - 1; i < j; i, j = i + 1, j - 1 { o.bf[i], o.bf[j] = o.bf[j], o.bf[i] }
+		elems_reverse(([^]u8)(o.bf), ([^]u8)(o.bf), 3, int(min(len, i64(elem_hdr(o).len))))
 		return from_cell(o), true
 	}
 	if sparse_is_movable(vm, o) && len <= i64(max(u32)) {
@@ -804,10 +847,14 @@ copy_target :: proc "contextless" (vm: ^VM, len: i64) -> (a: ^Object, ok: bool) 
 	return new_array(vm, 0, u32(min(len, MAX_EAGER_LENGTH))), true
 }
 
+fill_holes :: #force_inline proc "contextless" (vals: []Value) {
+	for &v in vals { v = v == EMPTY ? UNDEFINED : v }
+}
+
 snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, ok: bool) {
 	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
 		a = new_array_from(vm, elements(o))
-		for &v in elements(a) { if v == EMPTY { v = UNDEFINED } }
+		fill_holes(elements(a))
 		return a, true
 	}
 	a = copy_target(vm, len) or_return
@@ -820,9 +867,11 @@ snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, o
 
 array_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
-	if is_plain_array(vm, o) {
-		a := snapshot(vm, o, len) or_return
-		for i, j := i64(0), len - 1; i < j; i, j = i + 1, j - 1 { a.bf[i], a.bf[j] = a.bf[j], a.bf[i] }
+	if is_plain_array(vm, o) && len <= MAX_EAGER_LENGTH {
+		a := new_array(vm, u32(len))
+		elems_reverse(([^]u8)(a.bf), ([^]u8)(o.bf), 3, int(len))
+		fill_holes(elements(a))
+		barrier_cell(vm, a)
 		return from_cell(a), true
 	}
 	a := copy_target(vm, len) or_return
@@ -839,6 +888,15 @@ array_to_spliced :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	inserted := i64(max(argc - 2, 0))
 	new_len := len + inserted - removed
 	if new_len > MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
+	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) && new_len <= MAX_EAGER_LENGTH {
+		a := new_array(vm, u32(new_len))
+		intrinsics.mem_copy_non_overlapping(a.bf, o.bf, int(start) * size_of(Value))
+		intrinsics.mem_copy_non_overlapping(a.bf[start:], args[2:], int(inserted) * size_of(Value))
+		intrinsics.mem_copy_non_overlapping(a.bf[start + inserted:], o.bf[start + removed:], int(len - start - removed) * size_of(Value))
+		fill_holes(elements(a))
+		barrier_cell(vm, a)
+		return from_cell(a), true
+	}
 	a := copy_target(vm, new_len) or_return
 	for i := i64(0); i < start; i += 1 {
 		v := element_get(vm, o, i) or_return

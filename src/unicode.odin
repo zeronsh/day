@@ -69,19 +69,48 @@ rune_upper :: proc "contextless" (c: u32) -> (mapped: [3]u16, simple: u32) {
 	return r
 }
 
+@(private = "file") ascii_case_run :: proc "contextless" (sb: ^Str_Builder, v: Str_View, from: int, $upper: bool) -> int {
+	i := from
+	if v.l1 != nil { return i }
+	for ; i + 16 <= v.len; i += 16 {
+		x := load(simd.u16x16, v.u16s[i:])
+		if simd.reduce_max(x) >= 0x80 || !sb_reserve(sb, 16, true) { break }
+		A :: u16('a') when upper else u16('A')
+		flips := simd.bit_and(simd.lanes_lt(simd.sub(x, simd.u16x16(A)), simd.u16x16(26)), simd.u16x16(0x20))
+		store(([^]u16)(sb.data)[sb.len:], simd.bit_xor(x, flips))
+		sb.len += 16
+	}
+	return i
+}
+
+@(private = "file") CASE_MEMO :: 64
+
 str_lower :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool) {
 	v := str_view(vm, s)
 	if v.l1 != nil { return latin1_case(vm, s, v, false), true }
 	sb: Str_Builder
 	sb_init(vm, &sb, v.len)
+	memo: [CASE_MEMO][2]u16
 	for i := 0; i < v.len; {
+		if v.u16s[i] < 0x80 {
+			if at := ascii_case_run(&sb, v, i, false); at != i { i = at; continue }
+		}
 		c, n := view_code_point(v, i)
+		m := &memo[c & (CASE_MEMO - 1)]
+		if m[1] != 0 && rune(m[0]) == c {
+			sb_unit(&sb, m[1])
+			i += 1
+			continue
+		}
 		switch c {
 		case 0x130:
 			sb_unit(&sb, 'i')
 			sb_unit(&sb, 0x307)
 		case 0x3a3: sb_unit(&sb, sigma_is_final(vm, v, i) ? 0x3c2 : 0x3c3)
-		case: sb_rune(&sb, rune(rune_lower(u32(c))))
+		case:
+			lower := rune_lower(u32(c))
+			if c < 0x10000 && lower < 0x10000 { m^ = {u16(c), u16(lower)} }
+			sb_rune(&sb, rune(lower))
 		}
 		i += n
 	}
@@ -93,10 +122,21 @@ str_upper :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 	if v.l1 != nil && !latin1_upper_escapes(v) { return latin1_case(vm, s, v, true), true }
 	sb: Str_Builder
 	sb_init(vm, &sb, v.len)
+	memo: [CASE_MEMO][2]u16
 	for i := 0; i < v.len; {
+		if v.l1 == nil && v.u16s[i] < 0x80 {
+			if at := ascii_case_run(&sb, v, i, true); at != i { i = at; continue }
+		}
 		c, n := view_code_point(v, i)
+		m := &memo[c & (CASE_MEMO - 1)]
+		if m[1] != 0 && rune(m[0]) == c {
+			sb_unit(&sb, m[1])
+			i += 1
+			continue
+		}
 		mapped, simple := rune_upper(u32(c))
 		if simple != 0 || c == 0 {
+			if c < 0x10000 && simple < 0x10000 { m^ = {u16(c), u16(simple)} }
 			sb_rune(&sb, rune(simple))
 		} else {
 			for u in mapped { if u != 0 { sb_unit(&sb, u) } }
@@ -277,32 +317,43 @@ str_normalize :: proc "contextless" (vm: ^VM, s: ^String, form: Norm_Form) -> (r
 	}
 	t := norm_table(vm)
 	context = vm.ctx
-	chars := make([dynamic]Norm_Char, 0, v.len + v.len / 2)
+	sb: Str_Builder
+	sb_init(vm, &sb, v.len)
+	chars: [dynamic]Norm_Char
 	defer delete(chars)
 	for i := 0; i < v.len; {
-		c, n := view_code_point(v, i)
-		decompose(t, &chars, u32(c), form >= .NFKC)
-		i += n
-	}
-	count := len(chars)
-	if form == .NFC || form == .NFKC {
-		starter, k := -1, 0
-		last := -1
-		for c in chars {
-			if starter >= 0 && last < int(c.class) {
-				if joined := compose_pair(t, chars[starter].cp, c.cp); joined != 0 {
-					chars[starter].cp = joined
-					continue
-				}
-			}
-			if c.class == 0 { starter, last = k, -1 } else { last = int(c.class) }
-			chars[k] = c
-			k += 1
+		plain := i
+		if v.l1 != nil { plain += ascii_prefix(v.l1[i:], v.len - i) } else {
+			for plain + 16 <= v.len && simd.reduce_max(load(simd.u16x16, v.u16s[plain:])) < 0x80 { plain += 16 }
+			for plain < v.len && v.u16s[plain] < 0x80 { plain += 1 }
 		}
-		count = k
+		from := plain == v.len ? plain : max(i, plain - 1)
+		sb_view(&sb, view_sub(v, i, from))
+		i = from
+		clear(&chars)
+		for i < v.len && (i <= plain || view_at(v, i) >= 0x80) {
+			c, n := view_code_point(v, i)
+			decompose(t, &chars, u32(c), form >= .NFKC)
+			i += n
+		}
+		if form == .NFC || form == .NFKC { compose(t, &chars) }
+		for c in chars { sb_rune(&sb, rune(c.cp)) }
 	}
-	sb: Str_Builder
-	sb_init(vm, &sb, count)
-	for c in chars[:count] { sb_rune(&sb, rune(c.cp)) }
 	return sb_finish(&sb)
+}
+
+@(private = "file") compose :: proc(t: ^Norm_Table, chars: ^[dynamic]Norm_Char) {
+	starter, last, k := -1, -1, 0
+	for c in chars {
+		if starter >= 0 && last < int(c.class) {
+			if joined := compose_pair(t, chars[starter].cp, c.cp); joined != 0 {
+				chars[starter].cp = joined
+				continue
+			}
+		}
+		if c.class == 0 { starter, last = k, -1 } else { last = int(c.class) }
+		chars[k] = c
+		k += 1
+	}
+	resize(chars, k)
 }
