@@ -96,7 +96,7 @@ int main(void) {
 
 	floating_point();
 	for (int i = 1; i < 32; i++) {
-		sigaction(i, NULL, &after);
+		if (sigaction(i, NULL, &after) != 0) continue;
 		CHECK(after.sa_handler == before[i].sa_handler);
 	}
 	puts("threads ok");

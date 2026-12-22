@@ -1,7 +1,9 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")/.."
-export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=1
+leaks=1; sdk=; [ "$(uname)" != Darwin ] || { leaks=0; sdk="-isysroot $(xcrun --show-sdk-path)"; }
+export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=$leaks
+cc=clang; for c in /opt/homebrew/opt/llvm@22/bin/clang /usr/local/opt/llvm@22/bin/clang; do [ ! -x $c ] || cc=$c; done
 work=build/embed; jobs=$(getconf _NPROCESSORS_ONLN); shards=8
 variants=${1:-"lib shared asan stress asan-stress"}
 rm -rf "$work"; mkdir -p "$work"
@@ -26,7 +28,7 @@ programs() {
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
   for t in api interrupt threads misuse host; do
-    clang $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
+    $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
 for v in $variants; do [ "$v" = shared ] || library "$v" & done; wait
@@ -40,7 +42,7 @@ done > "$work/list"
 cat > "$work/run.sh" <<'R'
 log="$0.$(echo "$*" | tr ' ' '-').log"
 status=0
-timeout 100 "$(dirname "$0")"/$* > "$log" 2>&1 || status=$?
+perl -e 'alarm 100; exec @ARGV or exit 127' "$(dirname "$0")"/$* > "$log" 2>&1 || status=$?
 case $1 in *-host) cmp -s "$log" tests/embed/host.out || status=1 ;; esac
 [ $status -eq 0 ] && echo "ok $*" || { echo "FAILED $* ($status)"; tail -20 "$log"; exit 1; }
 R

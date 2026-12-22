@@ -73,7 +73,7 @@ int main(void) {
 	failures += run(vm, "wrong.js", "function use(c) { return c.add('five'.length, c.add.call({}, 1)) }\nuse(new Counter)");
 	failures += run(vm, "lost.js", "Promise.reject(new Error('nobody caught this'))");
 	failures += run(vm, "endless.js", "try { for (;;); } catch { print('never') }");
-	failures += run(vm, "greedy.js", "{ let keep = []; for (;;) keep.push('x'.repeat(100000) + keep.length) }");
+	failures += run(vm, "greedy.js", "{ let keep = [], more = new Array(9999).fill(0); for (;;) keep.push(...more) }");
 	failures += run(vm, "after.js", "print('still here')");
 	day_free(vm);
 	return failures == 4 ? 0 : 1;

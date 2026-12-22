@@ -545,12 +545,13 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 
 source_new :: proc(vm: ^VM, name, text: string, owned: bool) -> ^Source {
 	src := new(Source)
-	src.name, src.text, src.owned = name, text, owned
+	src.name, src.text, src.owned, src.refs = name, text, owned, 1
 	if owned { gc_external(vm, size_of(Source) + len(text)) }
 	return src
 }
 
 source_release :: proc "contextless" (vm: ^VM, src: ^Source) {
+	src.refs -= 1
 	if !src.owned || src.refs > 0 { return }
 	gc_external(vm, -(size_of(Source) + len(src.text)))
 	context = vm.ctx
@@ -568,7 +569,6 @@ code_release :: proc "contextless" (vm: ^VM, c: ^Cell) {
 		context = vm.ctx
 		free(code.block)
 	}
-	code.source.refs -= 1
 	source_release(vm, code.source)
 }
 
