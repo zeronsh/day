@@ -580,7 +580,7 @@ array_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 		spreadable := concat_spreadable(vm, item) or_return
 		if !spreadable {
 			if n >= MAX_SAFE_LENGTH { return throw_type(vm, "Array length exceeds the maximum safe integer") }
-			append_result(vm, a, fresh && n == i64(elem_hdr(a).len), n, item) or_return
+			append_result(vm, a, fresh && is_dense(a) && n == i64(elem_hdr(a).len), n, item) or_return
 			n += 1
 			continue
 		}

@@ -547,7 +547,7 @@ str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String,
 	fa, fb := str_flags(a), str_flags(b)
 	latin1 := fa & fb & STR_LATIN1
 	if fb & STR_ROPE == 0 && b.len <= a.len >> 1 {
-		if fa & STR_ROPE != 0 { str_flatten(vm, a, max(n * 2, 128)) }
+		if fa & STR_ROPE != 0 && str_rope(a).left.len >= str_rope(a).right.len { str_flatten(vm, a, max(n * 2, 128)) }
 		if str_flags(a) & STR_SLICE != 0 {
 			sl := str_slice_of(a)^
 			buf := sl.parent
