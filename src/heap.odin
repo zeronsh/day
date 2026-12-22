@@ -581,6 +581,7 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr) {
 	h := &vm.heap
 	h.bump = {}
+	json_cache_remember(vm)
 	when GC_STRESS > 0 { verify_old_cells(vm) }
 	h.full = full
 	if full {

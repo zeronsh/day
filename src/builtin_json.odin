@@ -44,6 +44,7 @@ Json_Cache :: struct {
 	root:  Json_Node,
 	top:   ^Json_Node,
 	loose: ^Json_Node,
+	linked: bool,
 }
 
 Json_Record :: struct { start, end, next, parent: u32 }
@@ -69,9 +70,17 @@ Json_Parser :: struct {
 
 Json_Container :: enum u8 { Top, Array, Object }
 
+json_cache_remember :: proc "contextless" (vm: ^VM) {
+	c := &vm.builtins.json
+	if !c.linked { return }
+	c.linked = false
+	for chunk := c.chunk; chunk != nil; chunk = chunk.prev { barrier_cell(vm, chunk) }
+}
+
 @(private = "file") json_cache_ready :: proc "contextless" (vm: ^VM) -> ^Json_Cache {
 	c := &vm.builtins.json
 	if c.proto != vm.protos[.Object] || c.total >= JSON_MAX_NODES {
+		json_cache_remember(vm)
 		c^ = {}
 		c.proto = vm.protos[.Object]
 	}
@@ -103,8 +112,8 @@ Json_Container :: enum u8 { Top, Array, Object }
 		mask[i] = 0xff
 	}
 	parent.child = n
+	c.linked = true
 	parent.kids += 1
-	barrier(vm, c.chunk, from_cell(s))
 	return n
 }
 
@@ -376,6 +385,7 @@ when ODIN_ARCH == .amd64 {
 		h := o.cell
 		h.gc = 0
 		node.header = transmute(u64)h
+		vm.builtins.json.linked = true
 		node.shape = rawptr(vm.heap.base + uintptr(o.shape) << 4)
 	}
 	return o
@@ -503,9 +513,9 @@ when ODIN_ARCH == .amd64 {
 						fp[-1] = from_cell(o)
 						fp[0] = Value(key)
 						sp = fp[1:]
-					} else { parent.next = node }
+					} else { parent.next, cache.linked = node, true }
 				}
-				if node != nil && node.depth == 1 { hint^ = node }
+				if node != nil && node.depth == 1 && hint^ != node { hint^, cache.linked = node, true }
 			} else {
 				vm.top = sp
 				key, _, i = json_key(ps, p, i, n, nil) or_return
