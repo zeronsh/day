@@ -5,6 +5,7 @@ import { patterns } from "./patterns.mjs";
 import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
 import { edges } from "./edges.mjs";
+import { builtins } from "./builtins.mjs";
 import { early } from "./early.mjs";
 import { order } from "./order.mjs";
 import { members } from "./members.mjs";
@@ -42,6 +43,7 @@ export const PROFILES = {
   members,
   early,
   order,
+  builtins,
 };
 
 export function generate(profile, seed) {

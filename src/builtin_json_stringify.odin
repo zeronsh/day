@@ -537,7 +537,7 @@ Json_Writer :: struct {
 @(private = "file") json_loop :: proc "contextless" (w: ^Json_Writer, $T: typeid) -> (ok: bool) {
 	vm := w.vm
 	pretty := w.gap.len > 0
-	next: for w.level != nil && w.wide == (T == u16) {
+	next: for w.level != nil && w.wide == (T == u16) && !w.too_long {
 		l := w.level
 		o := l.object
 		switch l.kind {
