@@ -266,6 +266,12 @@ op_get_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 op_get_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	sync(vm, pc, r)
 	x := ins_op(i) == .GetElemI ? from_int(i32(ins_c(i))) : r[ins_c(i)]
+	if ins_x(i) != 0 && is_object(x) && !is_nullish(r[ins_b(i)]) {
+		key, converted := to_key(vm, x)
+		if !converted { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		x = key_to_property_value(vm, key)
+		r[ins_c(i)] = x
+	}
 	v, ok := get_elem_generic(vm, r[ins_b(i)], x)
 	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
 	r[ins_a(i)] = v

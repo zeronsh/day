@@ -108,7 +108,13 @@ decl_kind_of :: proc(k: Bind_Kind) -> Decl_Kind {
 @(private = "file")
 rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 	func := new(Func)
-	func.kind, func.is_strict = .Method, .Strict in s.modes
+	func.is_strict = .Strict in s.modes
+	switch {
+	case s.arguments < 0: func.kind = .Script
+	case .Super_Call in s.modes: func.kind = .Derived_Ctor
+	case .Super_Prop in s.modes: func.kind = .Method
+	case: func.kind = .Normal
+	}
 	fn := new(Fn)
 	fn.func, fn.region = func, new(Region)
 	fn.create_region, fn.in_field_init = fn.region, .Field_Init in s.modes
@@ -169,6 +175,9 @@ hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 			if e.kind == .Eval_Vars { break }
 			if e.scope == nil { continue }
 			i := scope_find(e.scope, d.name)
+			if e.scope.kind == .Function_Params {
+				if i >= 0 || (d.name == "arguments" && e.parent != nil && e.parent.parent != nil && e.parent.parent.kind == .Fn_Top) { return d.name }
+			}
 			if i >= 0 {
 				#partial switch e.scope.decls[i].kind {
 				case .Let, .Const, .Class: return d.name

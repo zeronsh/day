@@ -120,18 +120,18 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	}
 	argc, spread := gen_args(g, x.args)
 	g.pos = call_pos(x.callee, x.pos)
+	if id, ok := x.callee.(^E_Ident); ok && id.name == "eval" && !x.optional {
+		if env, noted := g.r.notes[x]; noted {
+			scope := eval_scope(g, (^Env)(env))
+			at := emit(g, .CallEval, dst, f, argc, spread ? 1 : 0)
+			g.code[at + 1] = mk_ins_bc(.Nop, 0, scope)
+			return
+		}
+	}
 	if spread {
 		if !with_this { load_prim(g, f + 3, UNDEFINED) }
 		emit(g, .CallSpread, dst, f)
 		return
-	}
-	if id, ok := x.callee.(^E_Ident); ok && id.name == "eval" && !x.optional {
-		if env, noted := g.r.notes[x]; noted {
-			scope := eval_scope(g, (^Env)(env))
-			at := emit(g, .CallEval, dst, f, argc)
-			g.code[at + 1] = mk_ins_bc(.Nop, 0, scope)
-			return
-		}
 	}
 	emit(g, with_this ? .CallThis : .Call, dst, f, argc)
 }

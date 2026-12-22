@@ -67,6 +67,7 @@ op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 spread_arguments :: proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: int, ok: bool) {
 	#partial switch ins_op(i) {
 	case .CallSpread, .NewSpread, .SuperCallSpread:
+	case .CallEval: if ins_x(i) == 0 { return int(ins_c(i)), true }
 	case: return int(ins_c(i)), true
 	}
 	list := as_object(f[1])
@@ -228,10 +229,19 @@ op_new_target :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	f := r[ins_b(i) + 3:]
 	f[0] = UNDEFINED
-	if f[-3] != from_cell(vm.builtins.eval) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
+	spread := ins_x(i) != 0
+	if f[-3] != from_cell(vm.builtins.eval) {
+		return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m)
+	}
 	sync(vm, pc, r)
-	v, ok := ins_c(i) == 0 ? UNDEFINED : f[1], true
-	if ins_c(i) != 0 { v, ok = direct_eval(vm, r, k[ins_bc(pc[0])], f[1]) }
+	argc := int(ins_c(i))
+	if spread {
+		list := as_object(f[1])
+		argc = int(elem_hdr(list).len)
+		if argc != 0 { f[1] = list.bf[0] }
+	}
+	v, ok := UNDEFINED, true
+	if argc != 0 { v, ok = direct_eval(vm, r, k[ins_bc(pc[0])], f[1]) }
 	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
 	r[ins_a(i)] = v
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
