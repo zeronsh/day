@@ -64,6 +64,7 @@ hold_results :: proc(code: []Ins, k: []Value, arrivals: ^map[int]Held, rewrite: 
 			held = is_number(k[c]) ? {{a, -1}, float || is_double(k[c])} : NOTHING_HELD
 		case .AddI, .SubI, .MulI: held = has(held, b) ? {{a, -1}, held.float} : drop(held, a)
 		case .Neg: held = {{a, -1}, held.float && has(held, b)}
+		case .PostStep: held = drop(drop(held, a), c)
 		case .Mov:
 			copies := has(held, b)
 			held = drop(held, a)

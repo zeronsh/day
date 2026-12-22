@@ -264,12 +264,18 @@ ordered :: #force_inline proc "contextless" (C: Cmp, order: int) -> bool {
 	return order >= 0
 }
 
-op_to_numeric_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_post_step_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
-	v, ok := to_numeric(vm, r[ins_b(i)])
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	r[ins_a(i)] = v
+	if !post_step(vm, i, r) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+}
+
+@(private = "file")
+post_step :: proc "contextless" (vm: ^VM, i: Ins, r: [^]Value) -> bool {
+	v := to_numeric(vm, r[ins_b(i)]) or_return
+	r[ins_a(i)] = v
+	r[ins_c(i)] = unary_generic(vm, ins_x(i) == 1 ? .Inc : .Dec, v) or_return
+	return true
 }
 
 op_to_key :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {

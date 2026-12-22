@@ -54,7 +54,7 @@ Op :: enum u8 {
 	BitAnd, BitOr, BitXor, Shl, Shr, UShr,
 	AddI, SubI, MulI, ModI, BitAndI, BitOrI, BitXorI, ShlI, ShrI, UShrI,
 	AddK, SubK, MulK, ScaleK, DivK, ModK, BitAndK, KSub, KDiv,
-	Neg, Plus, BitNot, Not, Inc, Dec, ToNumeric, Typeof, ToKey, ToStr,
+	Neg, Plus, BitNot, Not, Inc, Dec, PostStep, Typeof, ToKey, ToStr,
 	Concat,
 
 	Lt, Le, Gt, Ge, Eq, Ne, SEq, SNe, InstanceOf, In,
@@ -183,7 +183,7 @@ operands := #partial [Op]Operands{
 	.AddI ..= .UShrI = {a = .Out, b = .In, c = .Imm}, .GetElemI = {a = .Out, b = .In, c = .Imm},
 	.AddK ..= .MulK = {a = .Out, b = .In, c = .Const}, .ScaleK = {a = .Out, b = .In, c = .Number}, .DivK ..= .KDiv = {a = .Out, b = .In, c = .Const},
 	.AddLK ..= .KDivR = {a = .Out, b = .In, c = .Number},
-	.Neg ..= .ToStr = {a = .Out, b = .In}, .ToObject = {a = .Out, b = .In}, .SuperCtor = {a = .Out, b = .In}, .Await = {a = .Out, b = .In}, .GetLength = {a = .Out, b = .In, c = .Name}, .IncJLt ..= .IncLengthJLt = {a = .Out, b = .In},
+	.Neg ..= .Dec = {a = .Out, b = .In}, .Typeof ..= .ToStr = {a = .Out, b = .In}, .PostStep = {a = .Out, b = .In, c = .Reg}, .ToObject = {a = .Out, b = .In}, .SuperCtor = {a = .Out, b = .In}, .Await = {a = .Out, b = .In}, .GetLength = {a = .Out, b = .In, c = .Name}, .IncJLt ..= .IncLengthJLt = {a = .Out, b = .In},
 	.MovGetProp ..= .MovCallThis = {a = .Reg, b = .Maybe},
 	.Concat = {a = .Reg, b = .Reg, c = .Num}, .NewArray = {a = .Reg, b = .Reg, c = .Num}, .ArrayPush = {a = .Reg, b = .Reg, c = .Num}, .RestProps = {a = .Out, b = .In, c = .Num},
 	.Jmp = {b = .Jump, wide = true}, .JIterPristine = {b = .Jump, wide = true},

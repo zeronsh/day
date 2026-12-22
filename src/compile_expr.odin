@@ -142,7 +142,23 @@ expr_stable :: proc(g: ^Gen, e: Expr, dst: int, later: ..Expr) -> int {
 
 expr_tested :: proc(g: ^Gen, e: Expr) -> int {
 	g.tested = rawptr(strip_parens(e))
-	return expr_any(g, e)
+	return expr_last(g, e)
+}
+
+expr_last :: proc(g: ^Gen, e: Expr, dst := NO_REG) -> int {
+	s := strip_parens(e)
+	target: Expr
+	#partial switch tag(s) {
+	case .E_Update: if x := (^E_Update)(s); x.prefix { target = x.x }
+	case .E_Assign: if x := (^E_Assign)(s); x.kind != .Logical { target, _ = pattern_expr(x.target) }
+	}
+	if target != nil {
+		if b, _, ok := simple_local(g, target); ok {
+			expr_void(g, s)
+			return b.reg
+		}
+	}
+	return dst == NO_REG ? expr_any(g, e) : expr_into(g, e, dst)
 }
 
 expr_void :: proc(g: ^Gen, e: Expr) {
@@ -562,7 +578,7 @@ gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
 		if x.optional { jump_a(g, .JNullish, o, g.chain) }
 		if name, ok := index_name(g, x.index); ok { g.pos = x.pos; get_named(g, dst, o, name); return }
 		if i, ok := index_imm(x.index); ok { g.pos = x.pos; emit(g, .GetElemI, dst, o, i); return }
-		key := o == dst ? expr_any(g, x.index) : expr_into(g, x.index, dst)
+		key := o == dst ? expr_last(g, x.index) : expr_last(g, x.index, dst)
 		g.pos = x.pos
 		emit(g, .GetElem, dst, o, key)
 	case .E_Priv:
@@ -636,7 +652,7 @@ binary_with :: proc(g: ^Gen, op: Binary_Op, l: int, r: Expr, dst: int, pos: Pos)
 		emit(g, form, dst, l, c)
 		return
 	}
-	rr := l == dst ? expr_any(g, r) : expr_into(g, r, dst)
+	rr := l == dst ? expr_last(g, r) : expr_last(g, r, dst)
 	g.pos = pos
 	emit(g, BINARY_RR[op], dst, l, rr)
 }
@@ -674,7 +690,7 @@ gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
 					continue
 				}
 			}
-			acc = expr_stable(g, b.l, dst, b.r)
+			acc = is_const_expr(b.r) ? expr_last(g, b.l, dst) : expr_stable(g, b.l, dst, b.r)
 		}
 		binary_with(g, b.op, acc, b.r, d, b.pos)
 		acc = d
@@ -815,15 +831,14 @@ simple_local :: proc(g: ^Gen, e: Expr) -> (b: ^Binding, tdz, ok: bool) {
 
 gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
 	op: Op = x.inc ? .Inc : .Dec
+	step := x.inc ? 1 : 255
 	mark := g.next
 	defer g.next = mark
 	g.pos = x.pos
 	if b, tdz, ok := simple_local(g, x.x); ok {
 		if tdz { emit(g, .CheckTDZ, b.reg, 0, tdz_name(g, b.name)) }
 		if dst != NO_REG && !x.prefix {
-			if dst == b.reg { emit(g, .ToNumeric, dst, b.reg); return }
-			emit(g, .ToNumeric, dst, b.reg)
-			emit(g, op, b.reg, dst)
+			emit(g, .PostStep, dst, b.reg, dst == b.reg ? temp(g) : b.reg, step)
 			return
 		}
 		emit(g, op, b.reg, b.reg)
@@ -838,8 +853,7 @@ gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
 	g.pos = x.pos
 	if dst != NO_REG && !x.prefix {
 		old := scratch(g, dst)
-		emit(g, .ToNumeric, old, t)
-		emit(g, op, t, old)
+		emit(g, .PostStep, old, t, t, step)
 		place_set(g, &p, t)
 		mov(g, dst, old)
 		return
@@ -1054,13 +1068,13 @@ gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 				return
 			}
 			if !loose && is_tag(v) {
-				jump_is(g, positive, is_nullish(v) ? expr_tested(g, l) : expr_any(g, l), v, target)
+				jump_is(g, positive, is_nullish(v) ? expr_tested(g, l) : expr_last(g, l), v, target)
 				return
 			}
 			if !loose && !is_number(v) {
 				k := konst(g, v)
 				if k < 65536 {
-					a := expr_any(g, l)
+					a := expr_last(g, l)
 					g.pos = x.pos
 					jump_ab(g, JUMP_RK[op][w], a, k, target)
 					return
@@ -1070,20 +1084,20 @@ gen_compare :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
 	}
 	if JUMP_RI[op][0] != .Nop {
 		if i, ok := const_imm(r); ok {
-			a := expr_any(g, l)
+			a := expr_last(g, l)
 			g.pos = x.pos
 			jump_ab(g, JUMP_RI[op][w], a, i, target)
 			return
 		}
 		if k, ok := const_k(g, r); ok {
-			a := expr_any(g, l)
+			a := expr_last(g, l)
 			g.pos = x.pos
 			jump_ab(g, JUMP_RK[op][w], a, k, target)
 			return
 		}
 	}
 	a := expr_stable(g, l, NO_REG, r)
-	b := expr_any(g, r)
+	b := expr_last(g, r)
 	g.pos = x.pos
 	jump_ab(g, JUMP_RR[op][w], a, b, target)
 }

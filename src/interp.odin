@@ -512,6 +512,22 @@ op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc)
 }
 
+op_post_step :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	v := r[ins_b(i)]
+	step := i32(i8(ins_x(i)))
+	z, o := intrinsics.overflow_add(i32(u32(v)), step)
+	if intrinsics.expect(u64(v) >= t && !o, true) {
+		r[ins_a(i)] = v
+		r[ins_c(i)] = Value(t | u64(u32(z)))
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
+	if u64(v) & t == 0 { return #must_tail op_post_step_slow(i, pc, r, d, vm, k, t, m, acc) }
+	f := num(v, t)
+	r[ins_a(i)] = v
+	double_put(&r[ins_c(i)], f + f64(step), t)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
 Test :: enum u8 { True, False, Nullish, Not_Nullish, Is, Is_Not }
 
 test_jump :: proc($T: Test) -> Op_Handler {
@@ -652,7 +668,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.BitNot] = unary(.BitNot)
 	d[Op.Inc] = unary(.Inc)
 	d[Op.Dec] = unary(.Dec)
-	d[Op.ToNumeric] = op_to_numeric
+	d[Op.PostStep] = op_post_step
 	d[Op.ToKey] = slow(op_to_key, 0)
 	d[Op.ToStr] = slow(op_to_str, 0)
 	d[Op.Concat] = slow(op_concat, 0)

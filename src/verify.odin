@@ -195,6 +195,7 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 	case .NewTarget: if entry == NOTHING { broken(v, "new.target is read after code ran") }
 	case .Concat: for r in b ..< b + c { expect(v, r, STRING) }; result = STRING
 	case .ToStr: result = STRING
+	case .PostStep: if a == c { broken(v, "both values of a step in one register") } else { def(v, a); def(v, c); if x != 1 && x != 255 { broken(v, "not a step") } }
 	case .LoadK: if !v.failed && constant_kind(code, b) in STRINGS { result = STRING }
 	case .NewArray: use_range(v, b, c, true); def(v, a, FRESH_ARRAY)
 	case .NewArrayK:

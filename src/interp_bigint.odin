@@ -152,12 +152,3 @@ op_compare_jump_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]I
 	if (v == .Yes) != negate { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
-
-op_to_numeric :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := r[ins_b(i)]
-	if intrinsics.expect(u64(v) & t == 0, false) {
-		if u64(v) & m != 0 || as_cell(v).kind != .BigInt { return #must_tail op_to_numeric_slow(i, pc, r, d, vm, k, t, m, acc) }
-	}
-	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
-}
