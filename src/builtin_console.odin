@@ -292,7 +292,7 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 	case .Generator:       strings.write_string(&prefix, "Object [Generator] ")
 	case .Async_Generator: strings.write_string(&prefix, "Object [AsyncGenerator] ")
 	case .Promise:
-		fmt.sbprintf(&prefix, "%s ", name)
+		write_all(&prefix, name, " ")
 		p := (^Promise)(o)
 		if p.state == .Pending {
 			append(&parts, strings.clone("<pending>"))
