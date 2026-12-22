@@ -88,7 +88,7 @@ construct_buffer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 		b := buffer_new(vm, proto, len, max_len) or_return
 		return from_cell(b), true
 	}
-	if max(len, max_len) > MAX_BUFFER_BYTES || !heap_admits(vm, len) { return throw_range(vm, "Array buffer allocation failed") }
+	if max(len, max_len) > MAX_BUFFER_BYTES || !heap_admits(vm, len) || !finalizers_ready(vm) { return throw_range(vm, "Array buffer allocation failed") }
 	block := shared_block_new(len, max(len, max_len))
 	if block == nil { return throw_range(vm, "Array buffer allocation failed") }
 	return from_cell(shared_buffer_from_block(vm, block, max_len >= 0, proto)), true

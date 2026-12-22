@@ -85,7 +85,9 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 	r.keep = context.allocator
 	r.spare.allocator, r.gens.allocator = r.keep, r.keep
 	r.scratch.backing, r.scratch.vm = vm.ctx.allocator, vm
+	vm.compiler.resolver = r
 	defer {
+		vm.compiler.resolver = nil
 		for g in r.gens { keep_gen(vm, g) }
 		arena_destroy(&r.scratch)
 	}
@@ -96,6 +98,15 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 	_ = intrinsics.volatile_load(&roots)
 	if err != nil { return nil, err }
 	return code, nil
+}
+
+compile_abandon :: proc(vm: ^VM) {
+	if s := vm.compiler.parsing; s != nil { stacks_free(s) }
+	if r := vm.compiler.resolver; r != nil {
+		for g in r.gens { if g != nil { free_gen(g) } }
+		arena_destroy(&r.scratch)
+	}
+	vm.compiler.parsing, vm.compiler.resolver = nil, nil
 }
 
 fail :: proc(g: ^Gen, msg: string) {
@@ -463,14 +474,15 @@ take_gen :: proc(r: ^Resolver) -> ^Gen {
 	if len(r.spare) != 0 { return pop(&r.spare) }
 	for &kept in r.vm.compiler.gens {
 		if kept == nil { continue }
+		append_one(&r.gens, kept)
 		g := kept
 		kept = nil
-		append_one(&r.gens, g)
 		return g
 	}
 	h := r.scratch.backing
+	append_one(&r.gens, nil)
 	g := new(Gen, h)
-	append_one(&r.gens, g)
+	r.gens[len(r.gens) - 1] = g
 	g.code.allocator, g.k.allocator, g.inner.allocator, g.built.allocator, g.upvals.allocator, g.handlers.allocator, g.lines.allocator = h, h, h, h, h, h, h
 	g.labels.allocator, g.patches.allocator, g.tables.allocator, g.ctl.allocator, g.stubs.allocator = h, h, h, h, h
 	g.pending_labels.allocator, g.member_index.allocator = h, h
@@ -512,6 +524,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 	out := (^Code)(alloc(vm, size_of(Code), .Code))
 	array_keep(vm, roots, from_cell(out))
 	if src.owned {
+		if !finalizers_ready(vm) { out_of_memory(vm) }
 		src.refs += 1
 		out.source = src
 		gc_finalizer(vm, out, code_release)

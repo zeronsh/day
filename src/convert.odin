@@ -272,7 +272,7 @@ loose_eq :: proc "contextless" (vm: ^VM, a, b: Value) -> (ret: bool, ok: bool) {
 		if is_bigint(a) {
 			if is_string(b) {
 				n, valid := str_to_big(vm, as_string(b))
-				return valid && big_cmp((^BigInt)(as_cell(a)), n) == 0, true
+				return valid && big_cmp((^BigInt)(as_cell(a)), n) == 0, valid || vm.exception == EMPTY
 			}
 			order, unordered := big_cmp_f64((^BigInt)(as_cell(a)), as_num(b))
 			return order == 0 && !unordered, true

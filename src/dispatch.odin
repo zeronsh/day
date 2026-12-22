@@ -213,15 +213,18 @@ native_stack_floor :: proc "contextless" () -> uintptr {
 }
 
 stack_limits_reset :: proc "contextless" (vm: ^VM) {
-	when EMBED {
-		low, high := native_stack_bounds()
-		intrinsics.atomic_store(&vm.stack_limit, raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:])
-		intrinsics.atomic_store(&vm.native_limit, low + min(NATIVE_STACK_RESERVE, (high - low) / 2))
-		if interrupt_pending(vm) { stack_limits_close(vm) }
-	} else {
+	when EMBED { stack_limits_set(vm, native_stack_bounds()) } else {
 		vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
 		vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
 	}
+}
+
+stack_limits_set :: proc "contextless" (vm: ^VM, low, high: uintptr) {
+	top, floor := raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:], low + min(NATIVE_STACK_RESERVE, (high - low) / 2)
+	if shared_load(&vm.stack_limit) == top && shared_load(&vm.native_limit) == floor { return }
+	shared_store(&vm.stack_limit, top)
+	shared_store(&vm.native_limit, floor)
+	when EMBED { if interrupt_pending(vm) { stack_limits_close(vm) } }
 }
 
 stack_limits_close :: proc "contextless" (vm: ^VM) {
@@ -239,11 +242,15 @@ shared_store :: #force_inline proc "contextless" (at: ^$T, v: T) {
 
 throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value, bool) {
 	when EMBED { if interrupt_pending(vm) { return interrupt_throw(vm) } }
-	if !shared_load(&vm.heap.exhausted) { return throw_range(vm, "Maximum call stack size exceeded") }
-	vm.heap.refused, vm.heap.scrub = false, true
-	shared_store(&vm.heap.exhausted, false)
+	h := &vm.heap
+	if !shared_load(&h.exhausted) { return throw_range(vm, "Maximum call stack size exceeded") }
+	starved := h.starved
+	h.refused, h.starved, h.scrub = false, false, true
+	shared_store(&h.exhausted, false)
 	stack_limits_reset(vm)
-	return throw_range(vm, QUICKJS ? "out of memory" : "Heap limit exceeded")
+	if !starved { return throw_range(vm, QUICKJS ? "out of memory" : "Heap limit exceeded") }
+	if h.n_blocks + SPARE_BLOCKS_LOW >= h.mapped { heap_starve(vm) }
+	return throw_range(vm, QUICKJS ? "out of memory" : "Out of memory")
 }
 
 op_heap_exhausted :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

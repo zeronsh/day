@@ -1,6 +1,5 @@
 package day
 
-import "base:runtime"
 import "core:simd"
 
 @(private = "file") run_lookup :: #force_inline proc "contextless" (runs: []Case_Run, c: u32) -> u32 {
@@ -106,7 +105,7 @@ str_lower :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 		case 0x130:
 			sb_unit(&sb, 'i')
 			sb_unit(&sb, 0x307)
-		case 0x3a3: sb_unit(&sb, sigma_is_final(vm, v, i) ? 0x3c2 : 0x3c3)
+		case 0x3a3: sb_unit(&sb, sigma_is_final(vm, v, i) or_return ? 0x3c2 : 0x3c3)
 		case:
 			lower := rune_lower(u32(c))
 			if c < 0x10000 && lower < 0x10000 { m^ = {u16(c), u16(lower)} }
@@ -160,12 +159,23 @@ str_upper :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 	return false
 }
 
-@(private = "file") sigma_is_final :: proc "contextless" (vm: ^VM, v: Str_View, at: int) -> bool {
+@(private = "file") sigma_is_final :: proc "contextless" (vm: ^VM, v: Str_View, at: int) -> (final, ok: bool) {
 	context = vm.ctx
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	context.allocator = context.temp_allocator
-	cased, _ := re_binary_property("Cased")
-	ignorable, _ := re_binary_property("Case_Ignorable")
+	arena := Arena{vm = vm}
+	context.allocator = arena_allocator(&arena)
+	defer arena_destroy(&arena)
+	Sets :: struct { cased, ignorable: Re_Set }
+	sets: Sets
+	loaded := attempt(vm, proc(data: rawptr) {
+		sets := (^Sets)(data)
+		sets.cased, _ = re_binary_property("Cased")
+		sets.ignorable, _ = re_binary_property("Case_Ignorable")
+	}, &sets)
+	if !loaded {
+		memory_throw(vm)
+		return
+	}
+	cased, ignorable := sets.cased, sets.ignorable
 	before := false
 	for i := at - 1; i >= 0; i -= 1 {
 		if i > 0 && view_at(v, i) & 0xfc00 == 0xdc00 && view_at(v, i - 1) & 0xfc00 == 0xd800 { i -= 1 }
@@ -174,14 +184,14 @@ str_upper :: proc "contextless" (vm: ^VM, s: ^String) -> (ret: ^String, ok: bool
 		before = re_set_has(cased[:], u32(c))
 		break
 	}
-	if !before { return false }
+	if !before { return false, true }
 	for i := at + 1; i < v.len; {
 		c, n := view_code_point(v, i)
 		i += n
 		if re_set_has(ignorable[:], u32(c)) { continue }
-		return !re_set_has(cased[:], u32(c))
+		return !re_set_has(cased[:], u32(c)), true
 	}
-	return true
+	return true, true
 }
 
 Norm_Form :: enum u8 { NFC, NFD, NFKC, NFKD }
@@ -207,10 +217,9 @@ Norm_Table :: struct {
 
 @(private = "file") pair_slot :: #force_inline proc "contextless" (a, b: u32) -> u32 { return (a * 0x9e3779b1 ~ b * 0x85ebca6b) >> 21 }
 
-@(private = "file") norm_table :: proc "contextless" (vm: ^VM) -> ^Norm_Table {
-	if vm.atoms.norm != nil { return vm.atoms.norm }
-	context = vm.ctx
-	t := new(Norm_Table)
+@(private = "file") norm_table :: proc "contextless" (vm: ^VM) -> (table: ^Norm_Table, ok: bool) {
+	if vm.atoms.norm != nil { return vm.atoms.norm, true }
+	t := (^Norm_Table)(raw_data(make_or_throw(vm, Norm_Table, 1) or_return))
 	vm.atoms.norm = t
 	cp, target, header := u32(0), u32(0), u8(0)
 	n, units := 0, 0
@@ -256,7 +265,7 @@ Norm_Table :: struct {
 		i += 1
 		at = last
 	}
-	return t
+	return t, true
 }
 
 @(private = "file") combining_class :: proc "contextless" (t: ^Norm_Table, c: u32) -> u8 {
@@ -316,7 +325,7 @@ str_normalize :: proc "contextless" (vm: ^VM, s: ^String, form: Norm_Form) -> (r
 		for u in v.u16s[:v.len] { all = max(all, u) }
 		if all < 0x300 { return s, true }
 	}
-	t := norm_table(vm)
+	t := norm_table(vm) or_return
 	context = vm.ctx
 	sb: Str_Builder
 	sb_init(vm, &sb, v.len)
@@ -336,7 +345,10 @@ str_normalize :: proc "contextless" (vm: ^VM, s: ^String, form: Norm_Form) -> (r
 			c, n := view_code_point(v, i)
 			if len(chars) + NORM_EXPANSION > cap(chars) {
 				heap_require(vm, cap(chars) * 32) or_return
-				runtime.reserve_dynamic_array(&chars, cap(chars) * 2 + NORM_EXPANSION)
+				if !try_reserve(vm, &chars, len(chars) + NORM_EXPANSION) {
+					memory_throw(vm)
+					return nil, false
+				}
 			}
 			decompose(t, &chars, u32(c), form >= .NFKC)
 			i += n

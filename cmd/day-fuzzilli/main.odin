@@ -101,6 +101,7 @@ main :: proc() {
 }
 
 run :: proc(vm: ^day.VM, text: string) -> bool {
+	context = vm.ctx
 	when day.GC_STRESS > 1 {
 		phase := u32(2166136261)
 		for i in 0 ..< len(text) { phase = (phase ~ u32(text[i])) * 16777619 }

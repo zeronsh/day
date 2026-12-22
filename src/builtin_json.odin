@@ -327,7 +327,7 @@ when ODIN_ARCH == .amd64 {
 	return json_string_long(ps, p, from, n)
 }
 
-@(private = "file") json_number_slow :: #force_no_inline proc "contextless" (p: [^]$T, from, end: int) -> Value {
+@(private = "file") json_number_slow :: #force_no_inline proc "contextless" (ps: ^Json_Parser, p: [^]$T, from, end: int) -> Value {
 	when T == u8 {
 		f, _ := parse_f64(string(p[from:end]))
 		return from_f64(f)
@@ -335,7 +335,13 @@ when ODIN_ARCH == .amd64 {
 		n := end - from
 		small: [64]u8 = ---
 		text := raw_data(&small)
-		if n > len(small) { text = ([^]u8)(limb_scratch(n / 8 + 1)) }
+		if n > len(small) {
+			text = ([^]u8)(limb_scratch(n / 8 + 1))
+			if text == nil {
+				memory_refuse(ps.vm)
+				return from_int(0)
+			}
+		}
 		narrow(text, p[from:], n)
 		f, _ := parse_f64(string(text[:n]))
 		if n > len(small) { limb_release(([^]u64)(text)) }
@@ -394,7 +400,7 @@ when ODIN_ARCH == .amd64 {
 			return from_f64(neg ? -f : f), i, true
 		}
 	}
-	if digits > 18 { return json_number_slow(p, from, i), i, true }
+	if digits > 18 { return json_number_slow(ps, p, from, i), i, true }
 	if w == 0 && neg { return box_double(transmute(f64)u64(1 << 63)), i, true }
 	return from_i64(neg ? -i64(w) : i64(w)), i, true
 }
@@ -456,6 +462,7 @@ when ODIN_ARCH == .amd64 {
 	i := json_plain_end(p, start, n)
 	if i < n && p[i] == '"' {
 		when T == u8 { key = key_of_view(vm, {i - start, p[start:], nil}) } else { key = key_of_view(vm, {i - start, nil, p[start:]}) }
+		if heap_spent(vm) { json_fail(ps, .Depth, i); return }
 		i += 1
 	} else {
 		s: ^String
@@ -478,6 +485,10 @@ when ODIN_ARCH == .amd64 {
 	if r.n == r.cap {
 		cap := max(64, r.cap * 2)
 		spans := ([^]Json_Record)(limb_scratch(cap * 2))
+		if spans == nil {
+			memory_refuse(ps.vm)
+			return r.current
+		}
 		if r.spans != nil {
 			copy_bytes(spans, r.spans, r.n * size_of(Json_Record))
 			limb_release(([^]u64)(r.spans))

@@ -126,7 +126,7 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 ARENAS_KEPT :: 2
 GENS_KEPT :: 2
 GEN_KEPT_BYTES :: 8 << 10
-Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, active: int }
+Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
 
 arena_destroy :: proc(a: ^Arena) {
 	if a.spare != nil { arena_release(a, a.spare); a.spare = nil }
@@ -220,7 +220,10 @@ arena_take :: #force_inline proc(a: ^Arena, size, align: int) -> [^]u8 {
 			bytes, _ := runtime.mem_alloc_bytes(want, 16, a.backing)
 			c = (^Arena_Chunk)(raw_data(bytes))
 		}
-		if c == nil { return nil }
+		if c == nil {
+			if a.vm != nil { out_of_memory(a.vm) }
+			return nil
+		}
 		touched := uintptr(want)
 		if want >= ARENA_MAP_MIN {
 			touched = min(touched, (uintptr(size + align) + size_of(Arena_Chunk) + ARENA_TOUCH - 1) &~ (ARENA_TOUCH - 1))

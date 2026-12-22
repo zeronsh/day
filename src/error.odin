@@ -456,6 +456,7 @@ error_capture_stack_trace :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 	if source.lines != nil { return source.lines }
 	n := 1 + count_bytes(source.text, 0xff, '\n')
 	starts := ([^]u32)(runtime.heap_alloc(n * size_of(u32), false))
+	if starts == nil { return nil }
 	starts[0] = 0
 	at := 1
 	for i in 0 ..< len(source.text) {
@@ -470,6 +471,11 @@ error_capture_stack_trace :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 source_line_col :: proc "contextless" (source: ^Source, pos: Pos) -> (line, col: int) {
 	end := min(int(pos), len(source.text))
 	lines := source_lines(source)
+	if lines == nil {
+		start := end
+		for start > 0 && source.text[start - 1] != '\n' { start -= 1 }
+		return line_of(source.text, pos), 1 + end - start - count_bytes(source.text[start:end], 0xc0, 0x80)
+	}
 	low, high := 0, len(lines)
 	for high - low > 1 {
 		mid := (low + high) / 2

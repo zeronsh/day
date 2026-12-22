@@ -1,6 +1,5 @@
 package day
 
-import "core:strings"
 
 fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 	if .Exotic not_in o.flags { return }
@@ -14,6 +13,10 @@ fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 		f := (^Bound_Function)(o)
 		put(vm, o, vm.names.length, f.length, {.Configurable})
 		name, fits := str_concat(vm, str_from_latin1(vm, transmute([]u8)string("bound ")), f.name)
+		if !fits && vm.heap.str_max - int(f.name.len) >= 6 {
+			take_exception(vm)
+			memory_refuse(vm)
+		}
 		put(vm, o, vm.names.name, from_cell(fits ? name : f.name), {.Configurable})
 	case .Function:
 		code := (^Function)(o).code
@@ -68,12 +71,19 @@ create_dynamic_function :: proc "contextless" (vm: ^VM, new_target: Value, args:
 
 	context = vm.ctx
 	heap_require(vm, int(params_str.len + body_str.len) * 4) or_return
-	params, body := str_to_utf8(vm, params_str), str_to_utf8(vm, body_str)
-	defer delete(params)
-	defer delete(body)
-	prefix := DYNAMIC_PREFIX[kind]
-	text := strings.concatenate({prefix, params, "\n) {\n", body, "\n}"})
-	code := compile_source(vm, "anonymous", text, {goal = .Function_Body, params_end = Pos(len(prefix) + len(params) + 1)}, true) or_return
+	params, body := str_view(vm, params_str), str_view(vm, body_str)
+	parts := [?]string{DYNAMIC_PREFIX[kind], "\n) {\n", "\n}"}
+	params_at := len(parts[0])
+	body_at := params_at + view_utf8_len(params) + len(parts[1])
+	end := body_at + view_utf8_len(body)
+	text := make_or_throw(vm, u8, end + len(parts[2])) or_return
+	copy(text, parts[0])
+	view_utf8_fill(params, raw_data(text[params_at:]))
+	copy(text[body_at - len(parts[1]):], parts[1])
+	view_utf8_fill(body, raw_data(text[body_at:]))
+	copy(text[end:], parts[2])
+	params_end := Pos(body_at - len(parts[1]) + 1)
+	code := compile_source(vm, "anonymous", string(text), {goal = .Function_Body, params_end = params_end}, true) or_return
 	fn := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
 	proto := proto_from_ctor(vm, new_target, DYNAMIC_PROTO[kind]) or_return
 	if proto != vm.protos[DYNAMIC_PROTO[kind]] { set_prototype_of(vm, as_object(fn), proto) or_return }

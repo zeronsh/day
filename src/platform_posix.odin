@@ -27,7 +27,7 @@ when !DAY_STATIC {
 	@(private = "file") lazy_find :: #force_no_inline proc "contextless" (name: cstring) -> rawptr {
 		p := dlsym(rawptr(RTLD_DEFAULT), name)
 		when ODIN_OS != .Darwin { if p == nil { if m := dlopen("libm.so.6", RTLD_LAZY); m != nil { p = dlsym(m, name) } } }
-		if p == nil { panic_contextless("missing system symbol", {}) }
+		if p == nil { memory_lost("missing system symbol") }
 		return p
 	}
 
@@ -203,6 +203,7 @@ when ODIN_OS == .Darwin {
 			ok: bool
 			low, high, ok = main_stack_bounds()
 			if !ok { low, high = thread_stack_bounds() }
+			if low == 0 || high == low { return 0, 0 }
 			thread_stack = {low, high}
 		}
 		return thread_stack[0], thread_stack[1]
@@ -228,7 +229,11 @@ foreign platform_c {
 	munmap :: proc(addr: uintptr, len: uint) -> i32 ---
 	@(link_name = "exit")  c_exit  :: proc(code: i32) -> ! ---
 	clock_gettime :: proc(clock: i32, out: ^[2]i64) -> i32 ---
+}
+@(default_calling_convention = "c")
+foreign platform_c {
 	_setjmp :: proc(buf: rawptr) -> i32 ---
+	_longjmp :: proc(buf: rawptr, value: i32) -> ! ---
 }
 
 @(private = "file") PROT_READ_WRITE :: i32(3)

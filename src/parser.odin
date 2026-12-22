@@ -678,7 +678,8 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 	b.chunk = 4 << 10
 	context.allocator = {bump_proc, b}
 	probe: u8
-	p := Parser{
+	p := new(Parser, b.backing)
+	p^ = Parser{
 		text = src.text,
 		bump = b,
 		cover_error = NO_POS,
@@ -693,13 +694,16 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 	}
 	arena := arena_of(b.backing)
 	vm := arena == nil ? nil : arena.vm
-	if vm != nil { p.stacks, vm.compiler.stacks = vm.compiler.stacks, {} }
+	if vm != nil { p.stacks, vm.compiler.stacks, vm.compiler.parsing = vm.compiler.stacks, {}, &p.stacks }
 	stacks_ready(&p.stacks, vm == nil ? runtime.heap_allocator() : vm.ctx.allocator)
-	defer if vm == nil || !stacks_keep(&p.stacks, &vm.compiler.stacks) { stacks_free(&p.stacks) }
+	defer {
+		if vm == nil || !stacks_keep(&p.stacks, &vm.compiler.stacks) { stacks_free(&p.stacks) }
+		if vm != nil { vm.compiler.parsing = nil }
+	}
 	if arena != nil { arena.floor = &p.stack_floor }
 	defer if arena != nil { arena.floor = nil }
-	if !p_program(&p, opts, &fn) || p.err != nil {
-		if p.err == nil { p_unexpected(&p) }
+	if !p_program(p, opts, &fn) || p.err != nil {
+		if p.err == nil { p_unexpected(p) }
 		return nil, p.err
 	}
 	return fn, nil
@@ -747,7 +751,6 @@ stacks_keep :: proc(s, kept: ^Parser_Stacks) -> bool {
 	return true
 }
 
-@(private = "file")
 stacks_free :: proc(s: ^Parser_Stacks) {
 	delete(s.exprs)
 	delete(s.stmts)

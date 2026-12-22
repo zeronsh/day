@@ -19,6 +19,8 @@ big_alloc :: #force_inline proc "contextless" (vm: ^VM, n: int, negative: bool) 
 	return b
 }
 
+big_room :: #force_inline proc "contextless" (vm: ^VM, n: int) -> bool { return n * 8 <= HEAP_STEP || heap_claim(vm, n * 8) }
+
 big_trim :: #force_inline proc "contextless" (b: ^BigInt) -> ^BigInt {
 	b.n = u32(limbs_trim(big_limbs(b), int(b.n)))
 	if b.n == 0 { b.aux = 0 }
@@ -181,6 +183,7 @@ big_mul :: proc "contextless" (vm: ^VM, a, b: ^BigInt) -> (^BigInt, bool) {
 	if n > vm.heap.big_bits / 64 + 1 || n * 8 > HEAP_STEP && !heap_claim(vm, n * 24) { return big_too_large(vm) }
 	r := big_alloc(vm, n, negative)
 	limbs_mul(big_limbs(r), big_limbs(a), int(a.n), big_limbs(b), int(b.n))
+	if min(a.n, b.n) >= KARATSUBA_LIMBS && !limbs_sound(vm) { return nil, false }
 	return big_check(vm, big_trim(r))
 }
 
@@ -205,6 +208,7 @@ big_div_mod :: proc "contextless" (vm: ^VM, a, b: ^BigInt, want_rem: bool) -> (^
 	q = big_alloc(vm, na - nb + 1, negative)
 	if want_rem { r = big_alloc(vm, nb, negative) }
 	limbs_divrem(big_limbs(q), want_rem ? big_limbs(r) : nil, big_limbs(a), na, big_limbs(b), nb)
+	if na >= KARATSUBA_LIMBS && !limbs_sound(vm) { return nil, false }
 	return big_trim(want_rem ? r : q), true
 }
 
@@ -237,7 +241,7 @@ big_exp :: proc "contextless" (vm: ^VM, a, e: ^BigInt) -> (result: ^BigInt, ok: 
 big_shift_left :: proc "contextless" (vm: ^VM, a: ^BigInt, count: int) -> (^BigInt, bool) {
 	if a.n == 0 { return a, true }
 	n, limb, off := int(a.n), count / 64, uint(count % 64)
-	if limbs_bit_length(big_limbs(a), n) + count > vm.heap.big_bits { return big_too_large(vm) }
+	if limbs_bit_length(big_limbs(a), n) + count > vm.heap.big_bits || !big_room(vm, n + limb + 1) { return big_too_large(vm) }
 	r := big_alloc(vm, n + limb + 1, big_is_neg(a))
 	p := big_limbs(r)
 	limbs_zero(p, limb)
@@ -329,6 +333,7 @@ big_bitwise :: proc "contextless" (vm: ^VM, op: Big_Op, a, b: ^BigInt) -> ^BigIn
 }
 
 big_binary :: proc "contextless" (vm: ^VM, op: Big_Op, a, b: ^BigInt) -> (^BigInt, bool) {
+	if op != .Exp && !big_room(vm, int(a.n) + int(b.n)) { return big_too_large(vm) }
 	switch op {
 	case .Add: return big_check(vm, big_add(vm, a, b, false))
 	case .Sub: return big_check(vm, big_add(vm, a, b, true))
@@ -361,6 +366,7 @@ big_wrap :: proc "contextless" (vm: ^VM, a: ^BigInt, bits: int, signed: bool) ->
 	}
 	n := (bits + 63) / 64
 	na := int(a.n)
+	if !big_room(vm, n) { return big_too_large(vm) }
 	r := big_alloc(vm, n, false)
 	p, x := big_limbs(r), big_limbs(a)
 	flip, carry := -u64(big_is_neg(a)), u64(big_is_neg(a))
@@ -410,9 +416,11 @@ big_parse :: proc "contextless" (vm: ^VM, s: string, radix := 0) -> (^BigInt, bo
 		return big_small(vm, x, negative), true
 	}
 	if len(s) > BIG_MAX_BITS { return nil, false }
-	b := big_alloc(vm, limbs_from_digits_size(len(s), radix), negative)
+	size := limbs_from_digits_size(len(s), radix)
+	if !big_room(vm, size) { return big_too_large(vm) }
+	b := big_alloc(vm, size, negative)
 	b.n = u32(limbs_from_digits(s, radix, big_limbs(b)))
-	return big_trim(b), true
+	return big_trim(b), limbs_sound(vm)
 }
 
 @(private = "file")
@@ -460,9 +468,14 @@ big_to_str :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> ^String {
 		return str_from_latin1(vm, buf[at:])
 	}
 	width := limbs_digits_bound(big_limbs(a), n, radix)
-	text := ([^]u8)(limb_scratch(width / 8 + 1))
+	text := ([^]u8)(limb_scratch_or_short(width / 8 + 1))
 	defer limb_release(([^]u64)(text))
-	limbs_to_digits(big_limbs(a), n, radix, text, width)
+	if text != nil { limbs_to_digits(big_limbs(a), n, radix, text, width) }
+	if limbs_short {
+		limbs_short = false
+		memory_refuse(vm)
+		return str_empty(vm)
+	}
 	skip := 0
 	for text[skip] == '0' { skip += 1 }
 	s, out := str_new_latin1(vm, width - skip + sign)
@@ -473,7 +486,10 @@ big_to_str :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> ^String {
 
 big_to_text :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> (s: ^String, ok: bool) {
 	if a.n > 64 { str_fits(vm, limbs_digits_bound(big_limbs(a), int(a.n), radix) + 1) or_return }
-	return big_to_str(vm, a, radix), true
+	s = big_to_str(vm, a, radix)
+	if s.len != 0 { return s, true }
+	throw_stack_overflow(vm)
+	return nil, false
 }
 
 to_bigint :: proc "contextless" (vm: ^VM, v: Value) -> (result: ^BigInt, ok: bool) {
@@ -486,7 +502,7 @@ to_bigint :: proc "contextless" (vm: ^VM, v: Value) -> (result: ^BigInt, ok: boo
 	if is_bool(p) { return big_small(vm, u64(p == TRUE), false), true }
 	if is_string(p) {
 		b, ok := str_to_big(vm, as_string(p))
-		if !ok { throw_syntax(vm, "Cannot convert %s to a BigInt", p) }
+		if !ok && vm.exception == EMPTY { throw_syntax(vm, "Cannot convert %s to a BigInt", p) }
 		return b, ok
 	}
 	if is_symbol(p) { throw_type(vm, "Cannot convert a Symbol value to a BigInt") } else { throw_type(vm, "Cannot convert %s to a BigInt", p) }

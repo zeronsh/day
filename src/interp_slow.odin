@@ -191,6 +191,7 @@ unary_generic :: proc "contextless" (vm: ^VM, op: Op, a: Value) -> (res: Value, 
 	v := to_numeric(vm, a) or_return
 	if is_bigint(v) {
 		b := as_bigint(v)
+		if !big_room(vm, int(b.n) + 1) { return throw_stack_overflow(vm) }
 		#partial switch op {
 		case .Neg: return from_cell(big_neg(vm, b)), true
 		case .BitNot: return from_cell(big_not(vm, b)), true
@@ -225,11 +226,11 @@ compare_generic :: proc "contextless" (vm: ^VM, C: Cmp, a, b: Value) -> (res: bo
 	} else {
 		if is_bigint(x) && is_string(y) {
 			n, valid := str_to_big(vm, as_string(y))
-			if !valid { return false, true }
+			if !valid { return false, vm.exception == EMPTY }
 			y = from_cell(n)
 		} else if is_string(x) && is_bigint(y) {
 			n, valid := str_to_big(vm, as_string(x))
-			if !valid { return false, true }
+			if !valid { return false, vm.exception == EMPTY }
 			x = from_cell(n)
 		} else {
 			x = to_numeric(vm, x) or_return

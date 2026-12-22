@@ -7,6 +7,7 @@ JOB_KIND_MASK :: u64(15)
 Job_Queue :: struct {
 	ring:       [^]Job,
 	mask:       int,
+	room:       int,
 	head, tail: int,
 	old:        int,
 	rejected:   [dynamic]^Promise,
@@ -19,7 +20,7 @@ REJECTED_MIN :: 64
 
 Native_Job :: struct { using cell: Cell, fn: Native_Fn, argc: int, args: [0]Value }
 
-jobs_init :: proc "contextless" (vm: ^VM) { vm.jobs.mask = -1 }
+jobs_init :: proc "contextless" (vm: ^VM) { vm.jobs.mask, vm.jobs.room = -1, -1 }
 
 jobs_destroy :: proc(vm: ^VM) {
 	q := &vm.jobs
@@ -44,12 +45,18 @@ jobs_grow :: #force_no_inline proc "contextless" (q: ^Job_Queue, vm: ^VM) {
 	context = vm.ctx
 	n := q.tail - q.head
 	cap := q.mask + 1
-	ring := make([]Job, max(JOB_RING_MIN, cap * 2))
+	ring, ok := try_make(vm, Job, max(JOB_RING_MIN, cap * 2))
+	if !ok {
+		if n > q.mask { out_of_memory(vm) }
+		memory_refuse(vm)
+		return
+	}
 	for i in 0 ..< n { ring[i] = q.ring[(q.head + i) & q.mask] }
 	if q.ring != nil { delete(q.ring[:cap]) }
 	gc_external(vm, (len(ring) - max(cap, 0)) * size_of(Job))
 	q.ring = raw_data(ring)
 	q.mask = len(ring) - 1
+	q.room = q.mask - len(ring) / 8
 	q.old = max(q.old - q.head, 0)
 	q.head = 0
 	q.tail = n
@@ -57,7 +64,7 @@ jobs_grow :: #force_no_inline proc "contextless" (q: ^Job_Queue, vm: ^VM) {
 
 job_push :: #force_inline proc "contextless" (vm: ^VM, kind: Job_Kind, cell: ^Cell, arg: Value) {
 	q := &vm.jobs
-	if q.tail - q.head > q.mask { jobs_grow(q, vm) }
+	if q.tail - q.head > q.room { jobs_grow(q, vm) }
 	q.ring[q.tail & q.mask] = {u64(uintptr(cell)) | u64(kind), arg}
 	q.tail += 1
 }
@@ -99,7 +106,7 @@ run_jobs :: proc "contextless" (vm: ^VM) -> bool {
 		delete(q.ring[:q.mask + 1])
 		gc_external(vm, -(q.mask + 1) * size_of(Job))
 		q.ring = nil
-		q.mask = -1
+		q.mask, q.room = -1, -1
 	}
 	q.head, q.tail, q.old = 0, 0, 0
 	return true
@@ -125,7 +132,7 @@ track_rejection :: proc "contextless" (vm: ^VM, p: ^Promise) {
 		resize(&q.rejected, n)
 		q.compact_at = n * 2
 	}
-	append_one(&q.rejected, p)
+	if !try_append(vm, &q.rejected, p) { memory_refuse(vm) }
 }
 
 unhandled_rejection :: proc "contextless" (vm: ^VM) -> (reason: Value, found: bool) {

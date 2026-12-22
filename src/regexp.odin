@@ -55,22 +55,39 @@ parse_source :: proc(vm: ^VM, source: ^String, flags: Re_Flags) -> (ast: Re_Ast,
 	return re_parse(units, flags)
 }
 
+@(private="file")
+Re_Job :: struct { vm: ^VM, source: ^String, flags: Re_Flags, arena: Arena, ast: Re_Ast, re: ^Regexp, message: string, variant: Re_Variant, quick: bool, program: ^Re_Program }
+
 re_compile :: proc(vm: ^VM, source: ^String, flags: Re_Flags) -> (re: ^Regexp, err: string) {
-	arena := Arena{vm = vm}
-	heap := context.allocator
-	context.allocator = arena_allocator(&arena)
-	ast, message := parse_source(vm, source, flags)
-	context.allocator = heap
-	if message != "" {
-		arena_destroy(&arena)
-		return nil, message
+	job := Re_Job{vm = vm, source = source, flags = flags, arena = {vm = vm}}
+	done := attempt(vm, compile_job, &job)
+	if !done { memory_refuse(vm) }
+	if !done || job.message != "" {
+		arena_destroy(&job.arena)
+		if job.re != nil { re_release(job.re) }
+		return nil, job.message
 	}
-	re = new(Regexp)
-	re.flags = flags
+	arena_destroy(&vm.regexp.parsed.arena)
+	vm.regexp.parsed = {job.re, job.ast, job.arena}
+	return job.re, ""
+}
+
+@(private="file")
+compile_job :: proc(data: rawptr) {
+	job := (^Re_Job)(data)
+	heap := context.allocator
+	context.allocator = arena_allocator(&job.arena)
+	job.ast, job.message = parse_source(job.vm, job.source, job.flags)
+	context.allocator = heap
+	if job.message != "" { return }
+	ast := &job.ast
+	re := new(Regexp)
+	re.flags = job.flags
+	job.re = re
 	re.n_groups = ast.n_groups
 	re.depth = i16(ast.depth)
 	re.has_backrefs = ast.has_backrefs
-	re.source = source
+	re.source = job.source
 	re.bytes = size_of(Regexp)
 	if len(ast.names) > 0 {
 		re.names = make_list(Re_Name, len(ast.names))
@@ -81,9 +98,6 @@ re_compile :: proc(vm: ^VM, source: ^String, flags: Re_Flags) -> (re: ^Regexp, e
 			re.bytes += size_of(Re_Name) + len(text)
 		}
 	}
-	arena_destroy(&vm.regexp.parsed.arena)
-	vm.regexp.parsed = {re, ast, arena}
-	return re, ""
 }
 
 re_release :: proc(re: ^Regexp) {
@@ -99,6 +113,7 @@ re_release :: proc(re: ^Regexp) {
 
 RE_FUEL :: #config(DAY_RE_FUEL, 1 << 16)
 RE_STACK_RESERVE :: 256 << 20
+RE_STACK_LEAST :: 1 << 20
 RE_STACK_INITIAL :: 64 << 10
 RE_STACK_KEEP :: 4 << 20
 RE_STACK_SPARE :: 64 << 10
@@ -111,20 +126,38 @@ stack_limit :: proc "contextless" (ctx: ^Re_Context) -> rawptr {
 
 re_grow_stack :: #force_no_inline proc "contextless" (ctx: ^Re_Context) -> rawptr {
 	if ctx.stack == nil {
-		memory := pages_reserve(RE_STACK_RESERVE)
-		if memory == 0 { return nil }
-		ctx.stack = ([^]u64)(memory)[:RE_STACK_RESERVE / 8]
+		reserve := uint(RE_STACK_RESERVE)
+		memory := pages_reserve(reserve)
+		for memory == 0 && reserve > RE_STACK_LEAST {
+			reserve /= 2
+			memory = pages_reserve(reserve)
+		}
+		if memory == 0 {
+			memory_refuse(ctx.vm)
+			return nil
+		}
+		ctx.stack = ([^]u64)(memory)[:reserve / 8]
 	}
 	size := max(ctx.committed * 2, RE_STACK_INITIAL)
 	if size > ctx.most { return nil }
-	if !pages_commit(uintptr(raw_data(ctx.stack)), uint(size)) { return nil }
+	if size > len(ctx.stack) * 8 || !pages_commit(uintptr(raw_data(ctx.stack)), uint(size)) {
+		memory_refuse(ctx.vm)
+		return nil
+	}
 	ctx.committed = size
 	return stack_limit(ctx)
 }
 
+@(private="file")
+stack_drop :: #force_no_inline proc "contextless" (ctx: ^Re_Context) {
+	if ctx.stack != nil { pages_unmap(uintptr(raw_data(ctx.stack)), uint(len(ctx.stack) * 8)) }
+	ctx.stack, ctx.committed = nil, 0
+	ctx.epoch += 1
+}
+
 re_context_destroy :: proc(ctx: ^Re_Context) {
 	arena_destroy(&ctx.parsed.arena)
-	if ctx.stack != nil { pages_unmap(uintptr(raw_data(ctx.stack)), uint(len(ctx.stack) * 8)) }
+	stack_drop(ctx)
 	ctx^ = {}
 }
 
@@ -133,21 +166,14 @@ build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, var
 	probe: u8 = ---
 	if uintptr(&probe) < native_stack_floor() + RE_STACK_SPARE + uintptr(int(re.depth) * RE_STACK_PER_LEVEL) { return nil }
 	context = ctx.vm.ctx
-	heap := context.allocator
-	ast := ctx.parsed.ast
-	arena := ctx.parsed.arena
-	reuse := ctx.parsed.re == re
-	if reuse { ctx.parsed = {} } else { arena = {vm = ctx.vm} }
-	context.temp_allocator = arena_allocator(&arena)
-	defer arena_destroy(&arena)
-	if !reuse {
-		context.allocator = context.temp_allocator
-		message: string
-		ast, message = parse_source(ctx.vm, re.source, re.flags)
-		if message != "" { return nil }
+	job := Re_Job{vm = ctx.vm, re = re, variant = variant, quick = quick, arena = {vm = ctx.vm}}
+	if ctx.parsed.re == re {
+		job.ast, job.arena = ctx.parsed.ast, ctx.parsed.arena
+		ctx.parsed = {}
 	}
-	context.allocator = heap
-	program := re_build(&ast, .Unicode in re.flags || .Unicode_Sets in re.flags, variant, quick)
+	defer arena_destroy(&job.arena)
+	if !attempt(ctx.vm, build_job, &job) { memory_refuse(ctx.vm) }
+	program := job.program
 	if program == nil { return nil }
 	re.indirect ||= variant == {} && program.direct == .None
 	program.next = re.programs
@@ -181,6 +207,20 @@ program_prepare :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^R
 	context = ctx.vm.ctx
 	free(quick)
 	return program
+}
+
+@(private="file")
+build_job :: proc(data: rawptr) {
+	job := (^Re_Job)(data)
+	re, heap := job.re, context.allocator
+	context.temp_allocator = arena_allocator(&job.arena)
+	if job.ast.root == nil {
+		context.allocator = context.temp_allocator
+		job.ast, job.message = parse_source(job.vm, re.source, re.flags)
+		if job.message != "" { return }
+	}
+	context.allocator = heap
+	job.program = re_build(&job.ast, .Unicode in re.flags || .Unicode_Sets in re.flags, job.variant, job.quick)
 }
 
 re_begin :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, input: Str_View, sticky: bool, groups: int) -> (run: Re_Run_State) {
@@ -243,12 +283,12 @@ run_guarded :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regex
 	if !re.unlimited {
 		if memoising := program_of(ctx, re, run.variant + {.Guarded}, input.len); memoising != nil {
 			program, table = memoising, (int(memoising.n_memo) * (input.len + 1) + 63) / 64
-		} else { re.unlimited = true }
+		} else if ctx.vm.heap.refused { return .Too_Complex } else { re.unlimited = true }
 	}
 	for {
 		result := Re_Result.Too_Complex
 		if prepare(&run, program, table) { result = match_from(run, at, captures, max(u64)) }
-		if table == 0 || result != .Too_Complex { return result }
+		if table == 0 || result != .Too_Complex || ctx.vm.heap.refused { return result }
 		program, table = program_of(ctx, re, run.variant, max(int)), 0
 	}
 }
@@ -310,6 +350,7 @@ match_from :: #force_inline proc "contextless" (run: Re_Run_State, start: int, c
 	}
 	if end <= RE_SPENT {
 		when EMBED { if end == RE_SPENT && interrupt_pending(ctx.vm) { return .Too_Complex } }
+		if end == RE_TOO_COMPLEX && len(ctx.stack) < RE_STACK_RESERVE / 8 { stack_drop(ctx) }
 		if end == RE_SPENT { ctx.resume = int((uintptr(regs[0]) - base) >> shift) }
 		return Re_Result(end)
 	}

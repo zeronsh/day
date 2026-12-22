@@ -66,7 +66,22 @@ Json_Deep :: struct { object: ^Object, level: ^Json_Level }
 
 @(private = "file") Json_Step :: enum u8 { Written, Entered, Skipped }
 
+@(private = "file") json_scrap :: #force_no_inline proc "contextless" (w: ^Json_Writer) {
+	memory_refuse(w.vm)
+	runtime.heap_free(w.buf)
+	w.buf, w.cap = raw_data(vm_region(w.vm).scrap[:]), SCRAP_BYTES / 2
+	w.too_long = true
+	w.gap.len, w.n = 0, 1
+	if w.level != nil { w.level.n = 0 }
+}
+
+@(private = "file") json_scrapped :: #force_inline proc "contextless" (w: ^Json_Writer) -> bool { return w.buf == raw_data(vm_region(w.vm).scrap[:]) }
+
 @(private = "file") json_grow :: #force_no_inline proc "contextless" (w: ^Json_Writer, extra: int) {
+	if json_scrapped(w) {
+		w.n = 1
+		return
+	}
 	need := w.n + extra + JSON_MARGIN
 	most := w.vm.heap.str_max + JSON_MARGIN * 2
 	size := w.wide ? 2 : 1
@@ -79,16 +94,25 @@ Json_Deep :: struct { object: ^Object, level: ^Json_Level }
 		cap = extra + JSON_MARGIN + 1
 	}
 	if cap <= w.cap { return }
-	w.buf = ([^]u8)(runtime.heap_resize(w.buf, cap * size))
-	w.cap = cap
+	grown := ([^]u8)(runtime.heap_resize(w.buf, cap * size))
+	if grown == nil {
+		json_scrap(w)
+		return
+	}
+	w.buf, w.cap = grown, cap
 }
 
 @(private = "file") json_widen :: #force_no_inline proc "contextless" (w: ^Json_Writer) {
-	p := ([^]u16)(runtime.heap_alloc(w.cap * 2, false))
+	w.wide = true
+	if json_scrapped(w) { return }
+	p := ([^]u16)(runtime.heap_alloc(max(w.cap, 1) * 2, false))
+	if p == nil {
+		json_scrap(w)
+		return
+	}
 	widen(p, w.buf, w.n)
 	runtime.heap_free(w.buf)
 	w.buf = ([^]u8)(p)
-	w.wide = true
 }
 
 @(private = "file") json_reserve :: #force_inline proc "contextless" (w: ^Json_Writer, extra: int) {
@@ -109,6 +133,7 @@ Json_Deep :: struct { object: ^Object, level: ^Json_Level }
 	if v.l1 == nil && !w.wide {
 		if units_are_latin1(v.u16s, v.len) {
 			json_reserve(w, v.len)
+			if w.n + v.len > w.cap { return }
 			narrow(w.buf[w.n:], v.u16s, v.len)
 			w.n += v.len
 			return
@@ -116,6 +141,7 @@ Json_Deep :: struct { object: ^Object, level: ^Json_Level }
 		json_widen(w)
 	}
 	json_reserve(w, v.len)
+	if w.n + v.len > w.cap { return }
 	if w.wide {
 		dst := ([^]u16)(w.buf)[w.n:]
 		if v.l1 != nil { widen(dst, v.l1, v.len) } else { copy_bytes(dst, v.u16s, v.len * 2) }
@@ -338,6 +364,11 @@ JSON_SCANNED_LEVELS :: 64
 		w.deep_cap = max(256, w.deep_cap)
 		for w.deep_cap < w.deep_n * 4 { w.deep_cap *= 2 }
 		w.deep = ([^]Json_Deep)(runtime.heap_alloc(w.deep_cap * size_of(Json_Deep)))
+		if w.deep == nil {
+			w.deep_n, w.deep_cap = 0, 0
+			json_scrap(w)
+			return true
+		}
 		for &l in ([^]Json_Level)(w.floor)[JSON_SCANNED_LEVELS:w.depth] { json_deep_slot(w, l.object)^ = {l.object, &l} }
 	}
 	slot := json_deep_slot(w, o)
@@ -753,6 +784,7 @@ json_stringify :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	res, ok = json_write_root(&w, arg(args, argc, 0))
 	vm.top = top
 	runtime.heap_free(w.deep)
+	if json_scrapped(&w) { return }
 	if w.wide || w.cap > JSON_KEEP_BYTES || w.cache.buf != nil {
 		runtime.heap_free(w.buf)
 	} else { w.cache.buf, w.cache.cap = w.buf, w.cap }

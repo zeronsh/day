@@ -80,7 +80,8 @@ global_parse_float :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 	} else if view.len <= len(small) {
 		text = string(small[:view_ascii_run(view, 0, small[:])])
 	} else {
-		big = limb_scratch((view.len) / 8 + 1)
+		big = limb_scratch_or_short((view.len) / 8 + 1)
+		limbs_sound(vm) or_return
 		out := ([^]u8)(big)[:view.len]
 		text = string(out[:view_ascii_run(view, 0, out)])
 	}
@@ -124,6 +125,7 @@ global_parse_int :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 	if f >= 1 << 53 && radix & (radix - 1) != 0 {
 		for view_at(view, at) == '0' { at += 1 }
 		f = end - at > 700 ? F64_INF : view_digits_to_f64(view, at, end - at, radix)
+		limbs_sound(vm) or_return
 	}
 	return from_f64(negative ? -f : f), true
 }

@@ -11,6 +11,9 @@ VM_Region :: struct {
 	verdicts:   [VERDICT_ENTRIES]Verdict_Entry,
 	classes:    [SMALL_MAX / 16 + 1]u8,
 	stack:      [STACK_SLOTS]Value,
+	marks:      [MARKS_KEPT]^Cell,
+	spare:      [SPARE_BYTES]u8,
+	scrap:      [SCRAP_BYTES]u8,
 }
 
 vm_region :: proc "contextless" (vm: ^VM) -> ^VM_Region { return (^VM_Region)(vm) }
@@ -21,6 +24,7 @@ vm_create :: proc() -> ^VM {
 	vm := &region.vm
 	vm.ctx = context
 	when EMBED { vm_embed_init(vm) }
+	memory_init(vm)
 	context = vm.ctx
 	vm.exception = EMPTY
 	vm.new_target = UNDEFINED
@@ -29,12 +33,33 @@ vm_create :: proc() -> ^VM {
 		pages_unmap(uintptr(region), size_of(VM_Region))
 		return nil
 	}
+	if !attempt(vm, vm_populate, vm) {
+		vm_abandon(vm)
+		return nil
+	}
+	vm.memory.rescue = nil
+	return vm
+}
+
+@(private = "file")
+vm_populate :: proc(data: rawptr) {
+	vm := (^VM)(data)
 	atoms_init(vm)
 	shapes_init(vm)
 	interp_init(vm)
 	vm.heap.disabled = 0
 	realm_init(vm)
-	return vm
+	memory_ready(vm)
+}
+
+@(private = "file")
+vm_abandon :: proc(vm: ^VM) {
+	when EMBED { vm_destroy(vm) } else {
+		atoms_destroy(vm)
+		delete(vm.shapes.roots)
+		heap_destroy(vm)
+		pages_unmap(uintptr(vm), size_of(VM_Region))
+	}
 }
 
 compile_failed :: proc(vm: ^VM, name, text: string, e: Syntax_Error) {
@@ -49,7 +74,10 @@ compile_failed :: proc(vm: ^VM, name, text: string, e: Syntax_Error) {
 source_text :: proc(vm: ^VM, s: ^String) -> (text: string, ok: bool) {
 	heap_ok(vm) or_return
 	heap_require(vm, int(s.len) * 4) or_return
-	return str_to_utf8(vm, s), true
+	v := str_view(vm, s)
+	bytes := make_or_throw(vm, u8, view_utf8_len(v)) or_return
+	view_utf8_fill(v, raw_data(bytes))
+	return string(bytes), true
 }
 
 compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned := false) -> (code: ^Code, ok: bool) {
@@ -59,19 +87,28 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned :
 	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
 	if opts.goal != .Script && vm.base != nil { src.referrer = source_path(frame_code(vm.base).source) }
-	err: Maybe(Syntax_Error)
-	{
-		context.allocator = arena_allocator(&arena)
-		fn, perr := parse(src, opts)
-		if perr == nil {
-			code, err = compile(vm, src, fn)
-		} else { err = perr }
-		if e, bad := err.?; bad {
-			compile_failed(vm, name, text, e)
-			return nil, false
-		}
+	Job :: struct { vm: ^VM, src: ^Source, opts: Parse_Options, arena: ^Arena, code: ^Code, err: Maybe(Syntax_Error) }
+	job := Job{vm = vm, src = src, opts = opts, arena = &arena}
+	compile_attempt(vm, &job, proc(data: rawptr) {
+		job := (^Job)(data)
+		context.allocator = arena_allocator(job.arena)
+		fn, err := parse(job.src, job.opts)
+		if err == nil { job.code, job.err = compile(job.vm, job.src, fn) } else { job.err = err }
+	}) or_return
+	if e, bad := job.err.?; bad {
+		compile_failed(vm, name, text, e)
+		return nil, false
 	}
-	return code, true
+	return job.code, true
+}
+
+compile_attempt :: proc(vm: ^VM, job: rawptr, body: proc(data: rawptr)) -> bool {
+	active := vm.compiler.active
+	if attempt(vm, body, job) { return true }
+	vm.compiler.active = active
+	compile_abandon(vm)
+	memory_throw(vm)
+	return false
 }
 
 line_of :: proc "contextless" (text: string, pos: Pos) -> int {

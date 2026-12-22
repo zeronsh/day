@@ -501,19 +501,40 @@ cursor_close :: #force_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E
 	head^ = i
 }
 
-@(private = "file") pending_rebuild :: proc "contextless" (p: ^Pending) {
+@(private = "file") pending_rebuild :: proc "contextless" (p: ^Pending) -> bool {
 	p.log2 = 10
 	for 1 << p.log2 < p.entries.n { p.log2 += 1 }
 	p.heads.n = 0
-	for _ in 0 ..< 1 << p.log2 { vec_push(&p.heads, 0) }
+	for _ in 0 ..< 1 << p.log2 { vec_push(&p.heads, 0) or_return }
 	for i in 1 ..< p.entries.n { if p.entries.p[i].key != nil { pending_link(p, u32(i)) } }
+	return true
+}
+
+@(private = "file") ephemerons_mark :: proc "contextless" (vm: ^VM, m: ^Collection) {
+	entries := ([^]Map_Entry)(m.entries)
+	for i in m.table.first ..< m.table.used {
+		e := entries[i]
+		if is_cell(e.key) && is_cell(e.value) && !gc_is_marked(vm, as_cell(e.value)) && gc_is_marked(vm, as_cell(e.key)) { mark_value(&vm.heap, e.value) }
+	}
+}
+
+@(private = "file") ephemerons_exhaust :: #force_no_inline proc "contextless" (vm: ^VM) {
+	h := &vm.heap
+	for {
+		drain(vm)
+		for i in 0 ..< h.weak.n { if o := h.weak.p[i]; o.kind == .Weak_Map { ephemerons_mark(vm, (^Collection)(o)) } }
+		if h.mark_stack.n == 0 && !h.overflowed { return }
+	}
 }
 
 ephemerons_converge :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
 	h := &vm.heap
 	p: Pending
-	vec_push(&p.entries, Pending_Entry{})
-	pending_rebuild(&p)
+	defer { vec_free(&p.entries); vec_free(&p.heads) }
+	if !vec_push(&p.entries, Pending_Entry{}) || !pending_rebuild(&p) {
+		ephemerons_exhaust(vm)
+		return
+	}
 	seen := 0
 	for {
 		for ; seen < h.weak.n; seen += 1 {
@@ -528,9 +549,17 @@ ephemerons_converge :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (
 					mark_value(h, e.value)
 					continue
 				}
-				vec_push(&p.entries, Pending_Entry{as_cell(e.key), as_cell(e.value), 0})
-				if p.entries.n > 1 << p.log2 { pending_rebuild(&p) } else { pending_link(&p, u32(p.entries.n - 1)) }
+				ok := vec_push(&p.entries, Pending_Entry{as_cell(e.key), as_cell(e.value), 0})
+				if ok { if p.entries.n > 1 << p.log2 { ok = pending_rebuild(&p) } else { pending_link(&p, u32(p.entries.n - 1)) } }
+				if !ok {
+					ephemerons_exhaust(vm)
+					return
+				}
 			}
+		}
+		if h.overflowed {
+			ephemerons_exhaust(vm)
+			return
 		}
 		if h.mark_stack.n == 0 { break }
 		for h.mark_stack.n > 0 {
@@ -542,8 +571,6 @@ ephemerons_converge :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (
 			visit(vm, c)
 		}
 	}
-	vec_free(&p.entries)
-	vec_free(&p.heads)
 }
 
 @(private = "file") weak_sweep :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid) {

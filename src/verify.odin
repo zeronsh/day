@@ -409,9 +409,6 @@ verify_flow :: proc(v: ^Verifier) {
 }
 
 verify :: proc(vm: ^VM, code: ^Code, tags: []Constant) -> bool {
-	arena := Arena{vm = vm}
-	defer arena_destroy(&arena)
-	context.allocator = arena_allocator(&arena)
 	v := Verifier{vm = vm, code = code, tags = tags}
 	verify_flow(&v)
 	when VERIFY {

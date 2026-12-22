@@ -579,22 +579,23 @@ is_printable :: #force_inline proc "contextless" (s: []u8) -> bool {
 	return !outside
 }
 
-parse_date :: proc "contextless" (vm: ^VM, str: ^String) -> f64 {
+parse_date :: proc "contextless" (vm: ^VM, str: ^String) -> (t: f64, ok: bool) {
 	v := str_view(vm, str)
 	if v.l1 != nil {
 		prefix: Date_Prefix
 		t, res := parse_iso(vm, v.l1[:v.len], &prefix)
-		if res == .Invalid { return F64_NAN }
-		if res == .Done { return time_clip(t) }
+		if res == .Invalid { return F64_NAN, true }
+		if res == .Done { return time_clip(t), true }
 	}
-	if v.l1 != nil && is_printable(v.l1[:v.len]) { return parse_date_text(vm, v.l1[:v.len]) }
+	if v.l1 != nil && is_printable(v.l1[:v.len]) { return parse_date_text(vm, v.l1[:v.len]), true }
 	small: [32]u64 = ---
-	buf := v.len <= size_of(small) ? raw_data(small[:]) : limb_scratch(v.len / 8 + 1)
+	buf := v.len <= size_of(small) ? raw_data(small[:]) : limb_scratch_or_short(v.len / 8 + 1)
+	limbs_sound(vm) or_return
 	defer if v.len > size_of(small) { limb_release(buf) }
 	text := ([^]u8)(buf)[:v.len]
 	for i in 0 ..< v.len {
 		c := view_at(v, i)
 		text[i] = is_space(c) ? ' ' : c > 0x7f ? 0x7f : u8(c)
 	}
-	return parse_date_text(vm, text)
+	return parse_date_text(vm, text), true
 }

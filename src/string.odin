@@ -580,19 +580,33 @@ str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String,
 	return r, true
 }
 
+@(private = "file") str_room :: #force_no_inline proc "contextless" (vm: ^VM, n: int, latin1: bool) -> int {
+	width := latin1 ? 1 : 2
+	cap := clamp(n * 2, 128, vm.heap.str_max)
+	if cap * width < HEAP_STEP || heap_admits(vm, cap * width) { return cap }
+	cap = min(n + n >> 4, vm.heap.str_max)
+	return heap_claim(vm, cap * width) ? cap : 0
+}
+
 @(private = "file") str_concat_large :: #force_no_inline proc "contextless" (vm: ^VM, a, b: ^String, n: int) -> (^String, bool) {
 	if n > vm.heap.str_max { return str_too_long(vm) }
 	fa, fb := str_flags(a), str_flags(b)
 	latin1 := fa & fb & STR_LATIN1
 	if fb & STR_ROPE == 0 && b.len <= a.len >> 1 {
-		if fa & STR_ROPE != 0 && str_rope(a).left.len >= str_rope(a).right.len { str_flatten(vm, a, clamp(n * 2, 128, vm.heap.str_max)) }
+		if fa & STR_ROPE != 0 && str_rope(a).left.len >= str_rope(a).right.len {
+			cap := str_room(vm, n, str_is_latin1(a))
+			if cap == 0 { return str_too_long(vm) }
+			str_flatten(vm, a, cap)
+		}
 		if str_flags(a) & STR_SLICE != 0 {
 			sl := str_slice_of(a)^
 			buf := sl.parent
 			end := int(sl.start) + int(a.len)
 			if buf.aux == STR_BUFFER && int(buf.len) == end && (latin1 != 0 || !str_is_latin1(buf)) {
 				if end + int(b.len) > int(buf.idx) {
-					grown := str_buffer(vm, min(n * 2, vm.heap.str_max), latin1 != 0)
+					cap := str_room(vm, n, latin1 != 0)
+					if cap == 0 { return str_too_long(vm) }
+					grown := str_buffer(vm, cap, latin1 != 0)
 					if latin1 != 0 { leaf_copy(str_bytes(grown), a) } else { leaf_copy(str_units(grown), a) }
 					buf, end = grown, int(a.len)
 				}
@@ -607,6 +621,7 @@ str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String,
 			}
 		}
 	}
+	if n > HEAP_STEP && !heap_pledge(vm, latin1 != 0 ? n : n * 2) { return str_too_long(vm) }
 	r := (^String)(alloc(vm, size_of(String) + size_of(Str_Rope), .String))
 	str_set_flags(r, STR_ROPE | latin1)
 	r.len = u32(n)

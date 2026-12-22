@@ -22,7 +22,7 @@ when QUICKJS { Compat :: Compat_Hooks } else { Compat :: struct {} }
 
 Handle :: distinct u64
 Handle_Slot :: struct { value: Value, stamp: u64 }
-Handle_Table :: struct { slots: [^]Handle_Slot, n, cap, free: int, serial: u64 }
+Handle_Table :: struct { slots: [^]Handle_Slot, n, cap, room, free: int, serial: u64 }
 Handle_Scope :: struct { n, level: u32 }
 
 FAILED :: Handle(EXC)
@@ -45,6 +45,7 @@ Host_Function :: struct { using native: Native_Function, callback: Host_Callback
 Host_Memory :: struct { using cell: Cell, release: Host_Release, data: rawptr, len: int }
 
 HOST_ARGS_INLINE :: 16
+HOST_TEXT_CHECKED :: 64 << 10
 
 NO_DEADLINE :: i64(0)
 DEADLINE_PASSED :: i64(1)
@@ -143,7 +144,14 @@ when EMBED {
 
 	handles_ready :: #force_inline proc "contextless" (vm: ^VM, room := 1) -> bool {
 		t := &vm.embed.handles
-		return intrinsics.expect(t.n + room <= t.cap, true) || handles_grow(t, room) || handles_refuse(vm)
+		return intrinsics.expect(t.n + room <= t.cap, true) || handles_grow(t, room) || handles_refuse(vm, room)
+	}
+
+	host_ready :: proc "contextless" (vm: ^VM, handles: int) -> bool {
+		if vm.heap.starved && !handle_check(vm, true) || !handles_ready(vm, handles) { return false }
+		if finalizers_ready(vm) { return true }
+		vm.embed.pending = vm.memory.error
+		return false
 	}
 
 	@(private = "file")
@@ -153,9 +161,15 @@ when EMBED {
 	}
 
 	@(private = "file")
-	handles_refuse :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
-		enter(vm)
-		if vm.embed.handles.cap == HANDLE_CROWD { handles_grow(&vm.embed.handles, 4096, HANDLE_INDEX_MAX) }
+	handles_refuse :: #force_no_inline proc "contextless" (vm: ^VM, room: int) -> bool {
+		t := &vm.embed.handles
+		if t.n + room <= HANDLE_CROWD {
+			vm.embed.pending = vm.memory.error
+			return false
+		}
+		_, alive := enter(vm)
+		if !alive { return false }
+		if t.cap == HANDLE_CROWD { handles_grow(t, 4096, HANDLE_INDEX_MAX) }
 		throw_range(vm, "Too many values are held; open and close a scope around repeated work")
 		handle_fail(vm)
 		return false
@@ -215,7 +229,11 @@ when EMBED {
 		t := &vm.embed.refs
 		index := t.free - 1
 		if index < 0 {
-			if t.n == t.cap && !handles_grow(t) { misuse("too many references are held") }
+			if t.n == t.cap && !handles_grow(t) {
+				if t.n >= HANDLE_CROWD { misuse("too many references are held") }
+				vm.embed.pending = vm.memory.error
+				return 0
+			}
 			index = t.n
 			t.n += 1
 		} else { t.free = int(u64(t.slots[index].value) >> 32) }
@@ -265,16 +283,26 @@ when EMBED {
 	}
 
 	@(deferred_in_out = leave)
-	enter :: #force_inline proc "contextless" (vm: ^VM) -> (outer: ^VM) {
+	enter :: #force_inline proc "contextless" (vm: ^VM) -> (outer: ^VM, alive: bool) { return enter_unscoped(vm) }
+
+	@(private = "file")
+	enter_unscoped :: #force_inline proc "contextless" (vm: ^VM) -> (outer: ^VM, alive: bool) {
 		if vm.embed.depth == 0 || vm.embed.away { outer = enter_switching(vm) }
 		when ODIN_DEBUG { if vm.embed.owner != rawptr(&thread_mark) { misuse("a VM was used from two threads at once") } }
-		if intrinsics.expect(vm.heap.collecting, false) { misuse("a finalizer called into the VM") }
+		alive = intrinsics.expect(!vm.heap.collecting, true) || enter_spent(vm)
 		vm.embed.depth += 1
 		fp_enter(vm)
 		return
 	}
 
-	leave :: #force_inline proc "contextless" (vm: ^VM, outer: ^VM) {
+	@(private = "file")
+	enter_spent :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
+		if !vm.memory.poisoned { misuse("a finalizer called into the VM") }
+		vm.embed.pending = vm.memory.error
+		return false
+	}
+
+	leave :: #force_inline proc "contextless" (vm: ^VM, outer: ^VM, alive: bool) {
 		vm.embed.depth -= 1
 		if vm.embed.depth == 0 || outer != nil { leave_switching(vm, outer) }
 		fp_leave(vm)
@@ -282,7 +310,7 @@ when EMBED {
 
 	host_enter :: proc "contextless" (vm: ^VM) -> (outer: ^VM) {
 		if vm.embed.depth == 0 || vm.embed.away { outer = enter_switching(vm) }
-		if vm.heap.collecting { misuse("a finalizer called into the VM") }
+		if vm.heap.collecting && !vm.memory.poisoned { misuse("a finalizer called into the VM") }
 		vm.embed.depth += 1
 		return
 	}
@@ -321,10 +349,11 @@ when EMBED {
 		}
 		running_set(outer, vm)
 		low, high := native_stack_bounds()
+		if high == 0 { low, high = at, (at | 4095) + 1 }
 		if at < low || at >= high { misuse("this thread runs on a stack Day does not know; describe it with day_set_stack") }
 		if e.depth > 0 { return }
 		vm.heap.stack_base = high
-		if !shared_load(&vm.heap.exhausted) { stack_limits_reset(vm) }
+		if !shared_load(&vm.heap.exhausted) { stack_limits_set(vm, low, high) }
 		if e.limit_ns != 0 { deadline_start(vm) }
 		return
 	}
@@ -633,7 +662,7 @@ when EMBED {
 
 	vm_destroy :: proc "contextless" (vm: ^VM) {
 		e := &vm.embed
-		if e.depth != 0 || vm.heap.collecting { misuse("a VM was freed while it was running") }
+		if e.depth != 0 || vm.heap.collecting && !vm.memory.poisoned { misuse("a VM was freed while it was running") }
 		watch_remove(vm)
 		for intrinsics.atomic_load(&e.arming) != 0 { sys_yield() }
 		atomics_abandon(vm)
@@ -675,7 +704,7 @@ when EMBED {
 		values := ([^]Handle)(&inline)
 		if argc > HOST_ARGS_INLINE {
 			values = ([^]Handle)(c_malloc(uint(argc) * size_of(Handle)))
-			if values == nil { return throw_range(vm, "Out of memory") }
+			if values == nil { return memory_throw(vm) }
 		}
 		for v, i in args[:argc] { values[i] = handle_new(vm, v) }
 		info := Host_Arguments{f.user, handle_new(vm, self), handle_new(vm, target), values, uint(argc)}
@@ -684,6 +713,7 @@ when EMBED {
 		result := f.callback(vm, &info)
 		fp_enter(vm)
 		if argc > HOST_ARGS_INLINE { c_free(values) }
+		if intrinsics.expect(vm.memory.poisoned, false) { out_of_memory(vm) }
 		res, ok = handle_get(vm, result)
 		handles_cut(&e.handles, n)
 		e.floor, e.level = floor, level
@@ -786,11 +816,14 @@ when EMBED {
 	host_module_resolve :: proc(vm: ^VM, specifier, referrer: string) -> (name: string, ok: bool) {
 		scope := scope_open(vm)
 		defer scope_close(vm, scope, UNDEFINED)
-		a, b := host_cstring(specifier), host_cstring(referrer)
-		defer { delete(a); delete(b) }
+		a := host_cstring(vm, specifier) or_return
+		defer delete(a)
+		b := host_cstring(vm, referrer) or_return
+		defer delete(b)
 		fp_leave(vm)
 		given := vm.embed.resolve(vm, vm.embed.loader_data, a, b)
 		fp_enter(vm)
+		if vm.memory.poisoned { out_of_memory(vm) }
 		return host_text(vm, given)
 	}
 
@@ -798,12 +831,15 @@ when EMBED {
 	host_module_load :: proc(vm: ^VM, name, type: string) -> (text: string, ok: bool) {
 		scope := scope_open(vm)
 		defer scope_close(vm, scope, UNDEFINED)
-		a, b := host_cstring(name), host_cstring(type)
-		defer { delete(a); delete(b) }
+		a := host_cstring(vm, name) or_return
+		defer delete(a)
+		b := host_cstring(vm, type) or_return
+		defer delete(b)
 		if vm.embed.load == nil { return "", false }
 		fp_leave(vm)
 		given := vm.embed.load(vm, vm.embed.loader_data, a, b)
 		fp_enter(vm)
+		if vm.memory.poisoned { out_of_memory(vm) }
 		return host_text(vm, given)
 	}
 
@@ -811,28 +847,56 @@ when EMBED {
 	host_module_meta :: proc(vm: ^VM, name: string, meta: ^Object) { put(vm, meta, vm.names.url, from_cell(str_from_utf8(vm, name))) }
 
 	@(private = "file")
-	host_cstring :: proc(s: string) -> cstring {
-		out := make([]u8, len(s) + 1)
+	host_cstring :: proc(vm: ^VM, s: string) -> (text: cstring, ok: bool) {
+		out := make_or_throw(vm, u8, len(s) + 1) or_return
 		copy(out, s)
-		return cstring(raw_data(out))
+		return cstring(raw_data(out)), true
 	}
 
-	intrinsics_freeze :: proc(vm: ^VM) -> (ok: bool) {
-		seen: map[^Object]struct {}
-		defer delete(seen)
-		work := new_array(vm, 0)
-		add :: proc(vm: ^VM, seen: ^map[^Object]struct {}, work: ^Object, v: Value) {
-			if !is_object(v) { return }
-			o := as_object(v)
-			if o in seen { return }
-			seen[o] = {}
-			array_keep(vm, work, v)
+	Host_Rescue :: struct { using rescue: Rescue, from: ^VM, scope: Handle_Scope, floor: Handle_Scope, depth: int, alive: bool }
+
+	@(deferred_in = finish)
+	begin :: #force_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) -> bool {
+		host_open(vm, r)
+		if _setjmp(&r.buf) != 0 { return host_unwind(r) }
+		return r.alive
+	}
+
+	@(private = "file")
+	host_open :: #force_no_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) {
+		r.from, r.alive = enter_unscoped(vm)
+		rescue_open(vm, r, false)
+		e := &vm.embed
+		r.scope, r.floor, r.depth = {u32(e.handles.n), e.level}, e.floor, e.depth
+	}
+
+	finish :: #force_no_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) {
+		r.vm.memory.rescue = r.outer
+		leave(r.vm, r.from, r.alive)
+	}
+
+	@(private = "file")
+	host_unwind :: #force_no_inline proc "contextless" (r: ^Host_Rescue) -> bool {
+		vm := rescue_unwind(r)
+		e := &vm.embed
+		handles_cut(&e.handles, int(r.scope.n))
+		e.level = r.scope.level
+		e.floor, e.depth = r.floor, r.depth
+		e.pending, vm.exception = vm.memory.error, EMPTY
+		return false
+	}
+
+	intrinsics_freeze :: proc "contextless" (vm: ^VM) -> (ok: bool) {
+		add :: proc "contextless" (vm: ^VM, seen: ^Collection, work: ^Object, v: Value) -> bool {
+			if !is_object(v) || collection_has(vm, seen, Set_Entry, v) { return true }
+			return set_put(vm, seen, v) && array_append(vm, work, v)
 		}
-		add(vm, &seen, work, from_cell(vm.global))
-		for p in vm.protos { if p != nil { add(vm, &seen, work, from_cell(p)) } }
-		for at := 0; at < int(elem_hdr(work).len); at += 1 {
-			o := as_object(work.bf[at])
-			heap_ok(vm) or_return
+		seen := collection_new(vm, .Set, vm.protos[.Set])
+		work := new_array(vm, 0)
+		add(vm, seen, work, from_cell(vm.global)) or_return
+		for p in vm.protos { if p != nil { add(vm, seen, work, from_cell(p)) or_return } }
+		for next := 0; next < int(elem_hdr(work).len); next += 1 {
+			o := as_object(work.bf[next])
 			keys := own_keys(vm, o, .All) or_return
 			for i in 0 ..< int(elem_hdr(keys).len) {
 				key := to_key(vm, keys.bf[i]) or_return
@@ -840,16 +904,16 @@ when EMBED {
 				if !p.found { continue }
 				if .Accessor in p.attrs {
 					a := (^Accessor)(uintptr(p.value))
-					add(vm, &seen, work, a.get)
-					add(vm, &seen, work, a.set)
-				} else { add(vm, &seen, work, p.value) }
+					add(vm, seen, work, a.get) or_return
+					add(vm, seen, work, a.set) or_return
+				} else { add(vm, seen, work, p.value) or_return }
 				if o != vm.global || .Configurable not_in p.attrs { continue }
 				d := Prop_Desc{mask = {.Configurable}, value = EMPTY, get = EMPTY, set = EMPTY}
 				if .Accessor not_in p.attrs { d.mask += {.Writable} }
 				define_own(vm, o, key, d, true) or_return
 			}
 			if o != vm.global && o.kind != .Typed_Array { set_integrity(vm, o, true) or_return }
-			if proto := get_prototype_of(vm, o) or_return; proto != nil { add(vm, &seen, work, from_cell(proto)) }
+			if proto := get_prototype_of(vm, o) or_return; proto != nil { add(vm, seen, work, from_cell(proto)) or_return }
 		}
 		return true
 	}

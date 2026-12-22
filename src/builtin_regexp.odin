@@ -144,12 +144,16 @@ program_new :: proc "contextless" (vm: ^VM, source: ^String, flags: Re_Flags, le
 program_compile :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell) -> (re: ^Regexp, ok: bool) {
 	message: string
 	heap_require(vm, int(p.source.len) * 4) or_return
+	if !finalizers_ready(vm) {
+		memory_throw(vm)
+		return nil, false
+	}
 	{
 		context = vm.ctx
 		re, message = re_compile(vm, p.source, p.mode)
 	}
 	if vm.heap.refused {
-		if message == "" {
+		if re != nil {
 			context = vm.ctx
 			re_release(re)
 		}

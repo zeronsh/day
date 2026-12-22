@@ -73,30 +73,30 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 	heap_ok(vm) or_return
 	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
-	info: ^Module_Info
-	code: ^Code
-	has_await: bool
-	{
-		context.allocator = arena_allocator(&arena)
-		fn, err := parse(src, {goal = .Module})
-		if err == nil {
-			info = module_scan(vm, fn)
-			fn.module = info
-			has_await = fn.is_async
-			code, err = compile(vm, src, fn)
-			delete(info.members)
-			info.members = nil
-		}
-		if e, bad := err.?; bad {
-			compile_failed(vm, name, text, e)
-			return nil, false
-		}
+	Job :: struct { vm: ^VM, src: ^Source, arena: ^Arena, info: ^Module_Info, code: ^Code, has_await: bool, err: Maybe(Syntax_Error) }
+	job := Job{vm = vm, src = src, arena = &arena}
+	compile_attempt(vm, &job, proc(data: rawptr) {
+		job := (^Job)(data)
+		context.allocator = arena_allocator(job.arena)
+		fn: ^Func
+		fn, job.err = parse(job.src, {goal = .Module})
+		if job.err != nil { return }
+		job.info = module_scan(job.vm, fn)
+		fn.module = job.info
+		job.has_await = fn.is_async
+		job.code, job.err = compile(job.vm, job.src, fn)
+		delete(job.info.members)
+		job.info.members = nil
+	}) or_return
+	if e, bad := job.err.?; bad {
+		compile_failed(vm, name, text, e)
+		return nil, false
 	}
-	m = module_add(vm, {name = name}, info)
+	m = module_add(vm, {name = name}, job.info)
 	src.module = m
-	m.has_await = has_await
-	m.requested = make([]^Module, len(info.requests))
-	m.body = new_closure(vm, code)
+	m.has_await = job.has_await
+	m.requested = make([]^Module, len(job.info.requests))
+	m.body = new_closure(vm, job.code)
 	module_root(vm, from_cell(m.body))
 	return m, true
 }

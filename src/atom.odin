@@ -110,9 +110,8 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 			if e == 0 && first_empty < 0 { first_empty = i }
 		}
 		t.count -= dead
-		if len(t.slots) > ATOMS_MIN && t.count * 8 < len(t.slots) {
-			atoms_resize(vm, max(ATOMS_MIN, len(t.slots) / 4))
-		} else if dead > 0 {
+		small := len(t.slots) > ATOMS_MIN && t.count * 8 < len(t.slots)
+		if !(small && atoms_resize(vm, max(ATOMS_MIN, len(t.slots) / 4))) && dead > 0 {
 			for k in 1 ..= mask {
 				i := (first_empty + k) & mask
 				e := t.slots[i]
@@ -154,17 +153,36 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 	t.count -= 1
 }
 
-@(private = "file") atoms_resize :: proc "contextless" (vm: ^VM, size: int) {
+@(private = "file") atoms_resize :: proc "contextless" (vm: ^VM, size: int) -> bool {
 	context = vm.ctx
 	t := &vm.atoms
 	old := t.slots
-	t.slots = make([]u64, size)
+	t.slots = try_make(vm, u64, size) or_else nil
+	if t.slots == nil {
+		t.slots = old
+		return false
+	}
 	gc_external(vm, size * 8)
 	for e in old { if e != 0 { atom_place(t, e, atom_ptr(e).shape) } }
 	if raw_data(old) != raw_data(vm_region(vm).atoms[:]) {
 		gc_external(vm, -len(old) * 8)
 		delete(old)
 	}
+	return true
+}
+
+@(private = "file") atoms_grow :: #force_no_inline proc "contextless" (vm: ^VM) {
+	t := &vm.atoms
+	if atoms_resize(vm, len(t.slots) * 2) { return }
+	if t.count * 8 > len(t.slots) * 7 { out_of_memory(vm) }
+	memory_refuse(vm)
+}
+
+atoms_destroy :: proc(vm: ^VM) {
+	t := &vm.atoms
+	if raw_data(t.slots) != raw_data(vm_region(vm).atoms[:]) { delete(t.slots) }
+	delete(t.young)
+	free(t.norm)
 }
 
 @(private = "file") HASH_S0 :: u64(0xa0761d6478bd642f)
@@ -243,11 +261,10 @@ parse_index :: #force_inline proc "contextless" (v: Str_View) -> u32 {
 	}
 	s.shape = hash
 	str_set_flags(s, str_flags(s) | STR_ATOM | STR_HASHED | STR_NOT_INDEX)
-	if (t.count + 1) * 2 > len(t.slots) { atoms_resize(vm, len(t.slots) * 2) }
+	if (t.count + 1) * 2 > len(t.slots) { atoms_grow(vm) }
 	atom_place(t, u64(uintptr(s)) | u64(hash >> 16) << 48, hash)
 	t.count += 1
-	context = vm.ctx
-	append_one(&t.young, s)
+	if !try_append(vm, &t.young, s) { vm.heap.forgetful = true }
 	return s
 }
 

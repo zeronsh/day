@@ -16,8 +16,21 @@ when EMBED {
 	limbs_stopped :: #force_inline proc "contextless" () -> bool { return false }
 }
 
+@(thread_local) limbs_short: bool
+
 limb_scratch :: #force_inline proc "contextless" (n: int) -> [^]u64 {
 	return ([^]u64)(runtime.heap_alloc(max(n, 1) * 8, false))
+}
+limb_scratch_or_short :: #force_no_inline proc "contextless" (n: int) -> [^]u64 {
+	p := limb_scratch(n)
+	if p == nil { limbs_short = true }
+	return p
+}
+limbs_sound :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
+	if !limbs_short { return true }
+	limbs_short = false
+	memory_throw(vm)
+	return false
 }
 limb_release :: #force_inline proc "contextless" (p: [^]u64) { runtime.heap_free(p) }
 
@@ -260,7 +273,11 @@ limbs_mul :: proc "contextless" (r, a: [^]u64, na: int, b: [^]u64, nb: int) {
 		if a == b && na == nb { limbs_sqr_school(r, a, na) } else { limbs_mul_school(r, a, na, b, nb) }
 		return
 	}
-	scratch := limb_scratch(karatsuba_scratch(nb) + 2 * nb)
+	scratch := limb_scratch_or_short(karatsuba_scratch(nb) + 2 * nb)
+	if scratch == nil {
+		limbs_zero(r, na + nb)
+		return
+	}
 	defer limb_release(scratch)
 	when EMBED { defer if limbs_stopped() { r[na + nb - 1] = max(u64) } }
 	limbs_mul_n(r, a, b, nb, scratch)
@@ -441,7 +458,12 @@ limbs_divrem :: proc "contextless" (q, r, a: [^]u64, na: int, d: [^]u64, nd: int
 	s := uint(intrinsics.count_leading_zeros(d[nd - 1]))
 	small: [96]u64 = ---
 	total := na + 1 + nd + nd
-	work := total <= len(small) ? raw_data(small[:]) : limb_scratch(total)
+	work := total <= len(small) ? raw_data(small[:]) : limb_scratch_or_short(total)
+	if work == nil {
+		limbs_zero(q, na + 1 - nd)
+		if r != nil { limbs_zero(r, nd) }
+		return
+	}
 	defer if total > len(small) { limb_release(work) }
 	den := work[na + 1:]
 	scratch := den[nd:]
@@ -483,24 +505,25 @@ radix_tower_init :: proc "contextless" (t: ^Radix_Tower, radix: int) {
 	}
 }
 
-radix_tower_grow :: proc "contextless" (t: ^Radix_Tower) {
+radix_tower_grow :: proc "contextless" (t: ^Radix_Tower) -> bool {
 	k := t.count
 	if k == 0 {
-		t.powers[0] = limb_scratch(1)
-		t.powers[0][0] = t.chunk
+		t.powers[0] = &t.chunk
 		t.sizes[0] = 1
 	} else {
 		n := t.sizes[k - 1]
-		p := limb_scratch(2 * n)
+		p := limb_scratch_or_short(2 * n)
+		if p == nil { return false }
 		limbs_mul(p, t.powers[k - 1], n, t.powers[k - 1], n)
 		t.powers[k] = p
 		t.sizes[k] = limbs_trim(p, 2 * n)
 	}
 	t.count = k + 1
+	return !limbs_short
 }
 
 radix_tower_free :: proc "contextless" (t: ^Radix_Tower) {
-	for i in 0 ..< t.count { limb_release(t.powers[i]) }
+	for i in 1 ..< t.count { limb_release(t.powers[i]) }
 }
 
 u64_digits :: #force_inline proc "contextless" (out: [^]u8, end: int, x, radix: u64) -> int {
@@ -561,7 +584,8 @@ limbs_to_digits_split :: proc "contextless" (t: ^Radix_Tower, a: [^]u64, n, leve
 		limbs_to_digits_split(t, a, n, level - 1, out[width - low_width:], low_width)
 		return
 	}
-	work := limb_scratch(n + 1)
+	work := limb_scratch_or_short(n + 1)
+	if work == nil { return }
 	defer limb_release(work)
 	q, r := work, work[n - np + 1:]
 	limbs_divrem(q, r, a, n, p, np)
@@ -600,12 +624,16 @@ limbs_to_digits :: proc "contextless" (a: [^]u64, n, radix: int, out: [^]u8, wid
 	t: Radix_Tower = ---
 	radix_tower_init(&t, radix)
 	defer radix_tower_free(&t)
-	work := limb_scratch(n)
-	defer limb_release(work)
+	small: [RADIX_SPLIT_LIMBS]u64 = ---
+	work := n <= len(small) ? raw_data(small[:]) : limb_scratch_or_short(n)
+	if work == nil { return }
+	defer if n > len(small) { limb_release(work) }
 	limbs_copy(work, a, n)
-	if n > RADIX_SPLIT_LIMBS {
-		for t.count == 0 || 2 * t.sizes[t.count - 1] - 1 <= n { radix_tower_grow(&t) }
+	if n <= RADIX_SPLIT_LIMBS {
+		limbs_to_digits_school(&t, work, n, out, width)
+		return
 	}
+	for t.count == 0 || 2 * t.sizes[t.count - 1] - 1 <= n { if !radix_tower_grow(&t) { return } }
 	limbs_to_digits_split(&t, work, n, t.count - 1, out, width)
 }
 
@@ -627,13 +655,14 @@ limbs_from_digits_school :: proc "contextless" (t: ^Radix_Tower, s: string, r: [
 }
 
 limbs_from_digits_split :: proc "contextless" (t: ^Radix_Tower, s: string, level: int, r: [^]u64) -> int {
-	if len(s) > t.digits * RADIX_SPLIT_LIMBS && limbs_stopped() { return 0 }
+	if limbs_short || len(s) > t.digits * RADIX_SPLIT_LIMBS && limbs_stopped() { return 0 }
 	if len(s) <= t.digits * RADIX_SPLIT_LIMBS || level < 0 { return limbs_from_digits_school(t, s, r) }
 	low := t.digits << uint(level)
 	if len(s) <= low { return limbs_from_digits_split(t, s, level - 1, r) }
 	cut := len(s) - low
 	np := t.sizes[level]
-	parts := limb_scratch(cut / t.digits + low / t.digits + 4)
+	parts := limb_scratch_or_short(cut / t.digits + low / t.digits + 4)
+	if parts == nil { return 0 }
 	defer limb_release(parts)
 	hi, lo := parts, parts[cut / t.digits + 2:]
 	nh := limbs_from_digits_split(t, s[:cut], level - 1, hi)
@@ -687,7 +716,7 @@ limbs_from_digits :: proc "contextless" (s: string, radix: int, r: [^]u64) -> in
 	radix_tower_init(&t, radix)
 	defer radix_tower_free(&t)
 	if len(s) > t.digits * RADIX_SPLIT_LIMBS {
-		for t.count == 0 || t.digits << uint(t.count) < len(s) { radix_tower_grow(&t) }
+		for t.count == 0 || t.digits << uint(t.count) < len(s) { if !radix_tower_grow(&t) { return 0 } }
 	}
 	return limbs_from_digits_split(&t, s, t.count - 1, r)
 }

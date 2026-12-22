@@ -30,7 +30,7 @@ performance_now :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 console_method :: proc($FD: int, $FORMATTED: bool) -> Native_Fn {
 	return proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 		context = vm.ctx
-		sb := strings.builder_make()
+		sb: strings.Builder
 		defer strings.builder_destroy(&sb)
 		used := 0
 		if FORMATTED && argc > 1 && is_string(args[0]) {
@@ -38,10 +38,10 @@ console_method :: proc($FD: int, $FORMATTED: bool) -> Native_Fn {
 			if used, ok = write_formatted(vm, &sb, args[:argc]); !ok { return EXC, false }
 		}
 		for v, i in args[used:argc] {
-			if used + i > 0 { strings.write_byte(&sb, ' ') }
-			write_plain(vm, &sb, v)
+			if used + i > 0 && !write_text(vm, &sb, " ") { return EXC, false }
+			if !write_shown(vm, &sb, v, is_string(v)) { return EXC, false }
 		}
-		strings.write_byte(&sb, '\n')
+		if !write_text(vm, &sb, "\n") { return EXC, false }
 		when EMBED { if host_console_write(vm, FD, string(sb.buf[:])) { return UNDEFINED, true } }
 		sys_write(FD, string(sb.buf[:]))
 		return UNDEFINED, true
@@ -49,13 +49,49 @@ console_method :: proc($FD: int, $FORMATTED: bool) -> Native_Fn {
 }
 
 @(private="file")
-write_plain :: proc(vm: ^VM, sb: ^strings.Builder, v: Value) {
-	if is_string(v) { write_js_string(vm, sb, as_string(v)) } else { inspect_to(vm, sb, v) }
+write_text :: proc(vm: ^VM, sb: ^strings.Builder, text: string) -> bool {
+	if !try_reserve(vm, &sb.buf, len(sb.buf) + len(text)) {
+		memory_throw(vm)
+		return false
+	}
+	strings.write_string(sb, text)
+	return true
+}
+
+@(private="file")
+write_shown :: proc(vm: ^VM, sb: ^strings.Builder, v: Value, plain: bool) -> (ok: bool) {
+	if plain {
+		view := str_view(vm, as_string(v))
+		n, size := len(sb.buf), view_utf8_len(view)
+		if !try_reserve(vm, &sb.buf, n + size) {
+			memory_throw(vm)
+			return false
+		}
+		resize(&sb.buf, n + size)
+		view_utf8_fill(view, raw_data(sb.buf[n:]))
+		return true
+	}
+	Job :: struct { vm: ^VM, v: Value, sb: strings.Builder }
+	arena := Arena{vm = vm}
+	defer arena_destroy(&arena)
+	job := Job{vm = vm, v = v}
+	{
+		context.allocator = arena_allocator(&arena)
+		if !attempt(vm, proc(data: rawptr) {
+			job := (^Job)(data)
+			job.sb = strings.builder_make()
+			inspect_to(job.vm, &job.sb, job.v)
+		}, &job) {
+			memory_throw(vm)
+			return false
+		}
+	}
+	return write_text(vm, sb, strings.to_string(job.sb))
 }
 
 @(private="file")
 write_formatted :: proc(vm: ^VM, sb: ^strings.Builder, args: []Value) -> (used: int, ok: bool) {
-	format := str_to_utf8(vm, as_string(args[0]))
+	format := source_text(vm, as_string(args[0])) or_return
 	defer delete(format)
 	used = 1
 	start := 0
@@ -63,18 +99,17 @@ write_formatted :: proc(vm: ^VM, sb: ^strings.Builder, args: []Value) -> (used: 
 		if format[i] != '%' { continue }
 		spec := format[i + 1]
 		if spec != '%' && (used == len(args) || !strings.contains_rune("sdifjoOc", rune(spec))) { continue }
-		strings.write_string(sb, format[start:i])
+		write_text(vm, sb, format[start:i]) or_return
 		start = i + 2
 		i += 1
 		if spec == '%' {
-			strings.write_byte(sb, '%')
+			write_text(vm, sb, "%") or_return
 			continue
 		}
 		write_specified(vm, sb, spec, args[used:]) or_return
 		used += 1
 	}
-	strings.write_string(sb, format[start:])
-	return used, true
+	return used, write_text(vm, sb, format[start:])
 }
 
 @(private="file")
@@ -83,7 +118,7 @@ write_specified :: proc(vm: ^VM, sb: ^strings.Builder, spec: u8, args: []Value) 
 	number := from_f64(F64_NAN)
 	switch spec {
 	case 'c': return true
-	case 'o', 'O': inspect_to(vm, sb, v); return true
+	case 'o', 'O': return write_shown(vm, sb, v, false)
 	case 'j': v = json_stringify(vm, UNDEFINED, raw_data(args), 1) or_return
 	case 's':
 		if is_object(v) {
@@ -94,8 +129,7 @@ write_specified :: proc(vm: ^VM, sb: ^strings.Builder, spec: u8, args: []Value) 
 	case 'i': v = is_bigint(v) ? v : is_object(v) || is_symbol(v) ? number : global_parse_int(vm, UNDEFINED, raw_data(args), 1) or_return
 	case 'f': v = is_symbol(v) ? number : global_parse_float(vm, UNDEFINED, raw_data(args), 1) or_return
 	}
-	write_plain(vm, sb, v)
-	return true
+	return write_shown(vm, sb, v, is_string(v))
 }
 
 @(private="file")
@@ -117,10 +151,13 @@ count_text :: proc(before: string, n: int, after: string) -> string {
 	return strings.to_string(sb)
 }
 
-inspect :: proc(vm: ^VM, v: Value, allocator := context.allocator) -> string {
-	sb := strings.builder_make(allocator)
-	inspect_to(vm, &sb, v)
-	return strings.to_string(sb)
+inspect :: proc(vm: ^VM, v: Value) -> (text: string, ok: bool) #optional_ok {
+	saved := vm.exception
+	sb: strings.Builder
+	if write_shown(vm, &sb, v, false) { return strings.to_string(sb), true }
+	vm.exception = saved
+	strings.builder_destroy(&sb)
+	return "", false
 }
 
 inspect_to :: proc(vm: ^VM, sb: ^strings.Builder, v: Value) {
@@ -165,6 +202,11 @@ write_quoted :: proc(vm: ^VM, sb: ^strings.Builder, s: ^String) {
 
 @(private="file")
 own_data :: proc(vm: ^VM, o: ^Object, key: Key) -> Value {
+	o := o
+	for o.kind == .Proxy {
+		o = (^Proxy)(o).target
+		if o == nil { return EMPTY }
+	}
 	p, ok := get_own(vm, o, key)
 	if !ok || !p.found || .Accessor in p.attrs { return EMPTY }
 	return p.value

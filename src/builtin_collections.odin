@@ -584,6 +584,9 @@ finalization_registry_register :: proc "contextless" (vm: ^VM, this: Value, args
 		r.tokens = collection_new(vm, .Weak_Map, nil)
 		barrier(vm, r, from_cell(r.tokens))
 	}
+	if r.free == 0 && r.table != nil && r.table.used == r.table.cap {
+		heap_require(vm, int(r.table.cap) * 2 * size_of(Final_Cell)) or_return
+	}
 	i := final_reserve(vm, r)
 	head := u32(0)
 	if token != EMPTY {
@@ -668,7 +671,7 @@ finalization_job :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 
 @(private="file")
 weak_ref_trace :: proc "contextless" (vm: ^VM, o: ^Object, weak: bool) {
-	if !weak { mark_value(&vm.heap, (^Weak_Ref)(o).target) }
+	if !weak || vm.heap.kept_lost { mark_value(&vm.heap, (^Weak_Ref)(o).target) }
 }
 
 @(private="file")
@@ -709,10 +712,7 @@ registry_sweep :: proc "contextless" (vm: ^VM, o: ^Object) {
 			r.ready = i
 		}
 	}
-	if r.ready != 0 && !r.scheduled {
-		r.scheduled = true
-		gc_after(vm, finalization_job, r)
-	}
+	if r.ready != 0 && !r.scheduled { r.scheduled = gc_after(vm, finalization_job, r) }
 }
 
 @(private="file")

@@ -229,7 +229,11 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 	if timed { deadline = time.tick_add(time.tick_now(), time.Duration(min(ms, 9e12) * f64(time.Millisecond))) }
 	promise: ^Object
 	slot: int
+	waiter: ^Waiter
+	context = vm.ctx
+	defer if waiter != nil { free(waiter) }
 	if async {
+		waiter = raw_data(make_or_throw(vm, Waiter, 1) or_return)
 		promise = promise_new(vm)
 		if vm.builtins.waits.promises == nil { vm.builtins.waits.promises = new_array(vm, 0) }
 		slot = int(elem_hdr(vm.builtins.waits.promises).len)
@@ -257,9 +261,9 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 		return wait_result(vm, false, wait_string(vm, "timed-out")), true
 	}
 	{
-		context = vm.ctx
 		state := &vm.builtins.waits
-		w := new(Waiter)
+		w := waiter
+		waiter = nil
 		w.addr, w.wake, w.deadline, w.has_deadline = addr, &state.wake, deadline, timed
 		w.slot = slot
 		w.next_async = state.pending

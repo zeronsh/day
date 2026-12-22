@@ -148,7 +148,7 @@ shape_root :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_ca
 	}
 	s := shape_new(vm, proto, kind, inline_cap, {})
 	note_proto(vm, proto)
-	if (st.n_roots + 1) * 2 > len(st.roots) { roots_rebuild(vm, len(st.roots) * 2, false) }
+	if (st.n_roots + 1) * 2 > len(st.roots) { roots_grow(vm) }
 	root_insert(vm, s)
 	return s
 }
@@ -164,13 +164,38 @@ root_insert :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) {
 }
 
 @(private = "file")
-roots_rebuild :: proc "contextless" (vm: ^VM, size: int, only_live: bool) {
-	context = vm.ctx
-	old := vm.shapes.roots
-	vm.shapes.roots = make([]Shape_Root, size)
-	vm.shapes.n_roots = 0
-	for r in old { if r.shape != nil && (!only_live || gc_is_marked(vm, r.shape)) { root_insert(vm, r.shape) } }
-	delete(old)
+roots_grow :: #force_no_inline proc "contextless" (vm: ^VM) {
+	st := &vm.shapes
+	old := st.roots
+	if roots, ok := try_make(vm, Shape_Root, len(old) * 2); ok {
+		st.roots, st.n_roots = roots, 0
+		for r in old { if r.shape != nil { root_insert(vm, r.shape) } }
+		context = vm.ctx
+		delete(old)
+		return
+	}
+	if st.n_roots * 8 > len(old) * 7 { out_of_memory(vm) }
+	memory_refuse(vm)
+}
+
+@(private = "file")
+roots_sweep :: proc "contextless" (vm: ^VM) {
+	st := &vm.shapes
+	n := len(st.roots)
+	dead, first_empty := 0, -1
+	for &r, i in st.roots {
+		if r.shape != nil && !gc_is_marked(vm, r.shape) { r = {}; dead += 1 }
+		if r.shape == nil && first_empty < 0 { first_empty = i }
+	}
+	if dead == 0 { return }
+	st.n_roots = 0
+	for k in 1 ..= n {
+		r := &st.roots[(first_empty + k) & (n - 1)]
+		s := r.shape
+		if s == nil { continue }
+		r^ = {}
+		root_insert(vm, s)
+	}
 }
 
 inline_cap_round :: #force_inline proc "contextless" (cap: int) -> u8 { return u8(min((cap + 1) &~ 1, INLINE_CAP_MAX)) }
@@ -386,6 +411,13 @@ dictionary_touch :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Sh
 	return .Cached in s.sflags ? shape_derive(vm, s, 0, 0) : s
 }
 
+DICTIONARY_LARGE :: 1024
+DICTIONARY_GROWTH :: 80
+
+dictionary_admits :: proc "contextless" (vm: ^VM, s: ^Shape) -> bool {
+	return s.table.n < s.table.cap && dictionary_dead(s) * 2 <= s.slots || heap_claim(vm, int(s.table.cap) * DICTIONARY_GROWTH)
+}
+
 dictionary_reserve :: proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	d := dictionary_touch(vm, s)
 	if d.table.n == d.table.cap {
@@ -456,8 +488,7 @@ shapes_sweep :: proc "contextless" (vm: ^VM) {
 			}
 		}
 	}
-	size := len(vm.shapes.roots)
-	roots_rebuild(vm, size, true)
+	roots_sweep(vm)
 }
 
 @(private = "file")

@@ -615,6 +615,7 @@ promise_combine :: proc "contextless" (vm: ^VM, ctor, iterable: Value, kind: Com
 			iter_close(vm, &it, true)
 			return aggregate_abrupt(vm, a)
 		}
+		heap_ok(vm) or_return
 	}
 	if kind != .Race && !aggregate_release(vm, a) { return aggregate_abrupt(vm, a) }
 	return capability_promise(target), true

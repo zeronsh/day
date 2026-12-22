@@ -123,7 +123,7 @@ date_from_value :: proc "contextless" (vm: ^VM, v: Value) -> (t: f64, ok: bool) 
 	if is_number(v) { return as_num(v), true }
 	if is_kind(v, .Date) { return as_num((^Wrapper)(uintptr(v)).value), true }
 	p := to_primitive(vm, v) or_return
-	if is_string(p) { return parse_date(vm, as_string(p)), true }
+	if is_string(p) { return parse_date(vm, as_string(p)) }
 	return to_number(vm, p)
 }
 
@@ -150,7 +150,7 @@ date_now_fn :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 
 date_parse_fn :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	s := to_str(vm, arg(args, argc, 0)) or_return
-	return from_f64(parse_date(vm, s)), true
+	return from_f64(parse_date(vm, s) or_return), true
 }
 
 date_utc_fn :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {

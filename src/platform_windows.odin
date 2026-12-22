@@ -33,7 +33,10 @@ foreign platform_crt {
 	@(link_name = "sinh")  c_sinh  :: proc(x: f64) -> f64 ---
 	@(link_name = "tan")   c_tan   :: proc(x: f64) -> f64 ---
 	@(link_name = "tanh")  c_tanh  :: proc(x: f64) -> f64 ---
+	@(link_name = "__intrinsic_setjmp") c_setjmp :: proc(buf, frame: rawptr) -> i32 ---
+	@(link_name = "longjmp") _longjmp :: proc(buf: rawptr, value: i32) -> ! ---
 }
+_setjmp :: #force_inline proc "contextless" (buf: rawptr) -> i32 { return c_setjmp(buf, nil) }
 
 @(private = "file") System_Time :: struct { year, month, week_day, day, hour, minute, second, ms: u16 }
 @(private = "file") Time_Zone :: struct {
@@ -138,7 +141,7 @@ pages_unclaim :: proc "contextless" (at: uintptr, n: uint) { VirtualFree(at, n, 
 page_size :: #force_inline proc "contextless" () -> uintptr { return 4 << 10 }
 pages_renew :: proc "contextless" (at: uintptr, n: uint) -> bool {
 	if !VirtualFree(at, n, MEM_DECOMMIT) { return false }
-	if !pages_commit(at, n) { panic_contextless("out of memory") }
+	if !pages_commit(at, n) { memory_lost("out of memory") }
 	return true
 }
 pages_touch :: #force_inline proc "contextless" (at: uintptr, n: uint) {}

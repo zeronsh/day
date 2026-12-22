@@ -302,6 +302,15 @@ set_shape :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) {
 	barrier_cell(vm, o)
 }
 
+@(private = "file")
+slots_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, want: int) -> bool {
+	h := elem_hdr(o)
+	elems := h.cap & SPARSE_CAP != 0 ? 1 : int(h.cap)
+	if bytes := (want + elems) * size_of(Value); bytes >= HEAP_STEP && !heap_claim(vm, bytes) { return false }
+	storage_grow(vm, o, want, elems)
+	return true
+}
+
 slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: Prop_Attrs) {
 	s := obj_shape(vm, o)
 	next: ^Shape
@@ -309,7 +318,7 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		if !(vm.shapes.booting && s.count >= BOOT_SHARED_MAX) { next = shape_extend(vm, s, key, attrs) }
 	} else if .Cached not_in s.sflags && s.table.n < s.table.cap && s.table.shape == 0 {
 		slot := s.slots
-		if want := ool_cap_for(s, slot + 1); want != ool_cap_for(s, slot) { storage_grow(vm, o, want, elem_hdr(o).cap & SPARSE_CAP != 0 ? 1 : int(elem_hdr(o).cap)) }
+		if want := ool_cap_for(s, slot + 1); want != ool_cap_for(s, slot) && !slots_grow(vm, o, want) { return }
 		dictionary_add(vm, s, key, attrs)
 		object_changed(vm, o)
 		slot_ptr(o, int(slot))^ = v
@@ -317,6 +326,7 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		return
 	}
 	if next == nil {
+		if s.table != nil && s.table.cap >= DICTIONARY_LARGE && !dictionary_admits(vm, s) { return }
 		s = shape_to_dictionary(vm, s)
 		set_shape(vm, o, s)
 		if dead := dictionary_dead(s); dead > 16 && dead * 2 > s.slots { s = slots_compact(vm, o, s) }
@@ -325,10 +335,7 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 	}
 	slot := s.slots
 	want := ool_cap_for(s, slot + 1)
-	if want != ool_cap_for(s, slot) {
-		h := elem_hdr(o)
-		storage_grow(vm, o, want, h.cap & SPARSE_CAP != 0 ? 1 : int(h.cap))
-	}
+	if want != ool_cap_for(s, slot) && !slots_grow(vm, o, want) { return }
 	if next == nil { next = dictionary_add(vm, s, key, attrs) }
 	set_shape(vm, o, next)
 	slot_ptr(o, int(slot))^ = v

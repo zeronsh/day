@@ -207,6 +207,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 	if !is_string(source) { return source, true }
 	eval_allowed(vm) or_return
 	context = vm.ctx
+	Job :: struct { vm: ^VM, src: ^Source, scope: ^Eval_Scope, arena: ^Arena, code: ^Code, conflict: string, err: Maybe(Syntax_Error) }
 	s := (^Eval_Scope)(as_cell(scope))
 	code: ^Code
 	{
@@ -216,23 +217,32 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		defer arena_destroy(&arena)
 		caller := frame_code(base)
 		src.module, src.referrer = caller.source.module, source_path(caller.source)
-		context.allocator = arena_allocator(&arena)
-		outer := rebuild_scope(vm, s)
-		names: [dynamic]string
-		for e := outer; e != nil; e = e.parent { if e.privates != nil { for name in e.privates { append_one(&names, name) } } }
-		func, err := parse(src, {
-			goal = .Eval, strict = .Strict in s.modes, allow_new_target = .New_Target in s.modes, allow_super_prop = .Super_Prop in s.modes,
-			allow_super_call = .Super_Call in s.modes, in_class_field = .Field_Init in s.modes, private_names = names[:],
+		job := Job{vm = vm, src = src, scope = s, arena = &arena}
+		ok = compile_attempt(vm, &job, proc(data: rawptr) {
+			job := (^Job)(data)
+			s := job.scope
+			context.allocator = arena_allocator(job.arena)
+			outer := rebuild_scope(job.vm, s)
+			names: [dynamic]string
+			for e := outer; e != nil; e = e.parent { if e.privates != nil { for name in e.privates { append_one(&names, name) } } }
+			func: ^Func
+			func, job.err = parse(job.src, {
+				goal = .Eval, strict = .Strict in s.modes, allow_new_target = .New_Target in s.modes, allow_super_prop = .Super_Prop in s.modes,
+				allow_super_call = .Super_Call in s.modes, in_class_field = .Field_Init in s.modes, private_names = names[:],
+			})
+			if job.err != nil { return }
+			job.conflict = hoist_conflict(func, outer)
+			if job.conflict != "" { return }
+			job.code, job.err = compile_in(job.vm, job.src, func, outer)
+			when VERIFY { if job.err == nil { verify_eval(job.vm, job.code, s) } }
 		})
-		if err == nil {
-			if name := hoist_conflict(func, outer); name != "" { return throw_syntax(vm, "Identifier '%s' has already been declared", name) }
-			code, err = compile_in(vm, src, func, outer)
-			when VERIFY { if err == nil { verify_eval(vm, code, s) } }
-		}
-		if e, bad := err.?; bad {
+		if !ok { return EXC, false }
+		if job.conflict != "" { return throw_syntax(vm, "Identifier '%s' has already been declared", job.conflict) }
+		if e, bad := job.err.?; bad {
 			compile_failed(vm, "", "", e)
 			return EXC, false
 		}
+		code = job.code
 	}
 	callee := frame_callee(base)
 	f := new_closure(vm, code)
