@@ -1,0 +1,133 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+all="linux-amd64 linux-arm64 linux-amd64-musl linux-arm64-musl windows-amd64 macos-arm64 macos-amd64"
+usage() {
+  echo "usage: tools/dist.sh [-t] [target...]"
+  echo "Builds build/dist/day-TARGET.{tar.gz,zip} with the program, the libraries and day.h. -t also runs them, under qemu or wine where needed."
+  echo "DAY_CPU=NAME replaces the baseline processor, native included. Needs tools/setup-cross.sh. Targets: $all"
+  exit 2
+}
+check=
+case ${1:-} in -t) check=1; shift ;; -*) usage ;; esac
+[ $# -gt 0 ] || set -- $all
+dist=build/dist
+mkdir -p "$dist"
+small=$(./build.sh flags)
+bare="-Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr"
+llvm=$(dirname "$(readlink -f "$(command -v llvm-objcopy)")")
+
+describe() {
+  define=; program=day; static=libday.a; cc="zig cc -target"
+  case $1 in
+    linux-amd64)      odin=linux_amd64; cpu=x86-64-v2; cc="$cc x86_64-linux-gnu.2.17"; shared=libday.so ;;
+    linux-arm64)      odin=linux_arm64; cpu=generic; cc="$cc aarch64-linux-gnu.2.17"; shared=libday.so ;;
+    linux-amd64-musl) odin=linux_amd64; cpu=x86-64-v2; cc="$cc x86_64-linux-musl"; shared=; define=-define:DAY_STATIC=true ;;
+    linux-arm64-musl) odin=linux_arm64; cpu=generic; cc="$cc aarch64-linux-musl"; shared=; define=-define:DAY_STATIC=true ;;
+    windows-amd64)    odin=windows_amd64; cpu=x86-64-v2; cc="$cc x86_64-windows-gnu"; shared=day.dll; program=day.exe ;;
+    macos-arm64)      odin=darwin_arm64; cpu=apple-m1; cc="$cc aarch64-macos.11.0"; shared=libday.dylib; arch=arm64 ;;
+    macos-amd64)      odin=darwin_amd64; cpu=x86-64-v2; cc="$cc x86_64-macos.11.0"; shared=libday.dylib; arch=x86_64 ;;
+    *) usage ;;
+  esac
+}
+
+build() {
+  describe "$1"
+  out=$dist/day-$1; work=$dist/work/$1
+  rm -rf "$out" "$work"; mkdir -p "$out/bin" "$out/lib" "$out/include" "$work"
+  cp include/day.h "$out/include"
+  options="-target:$odin -microarch:${DAY_CPU:-$cpu} $small $define -build-mode:obj"
+  odin build cmd/day -out:"$work/day.o" $options -reloc-mode:pic & program_job=$!
+  odin build lib -out:"$work/lib.o" $options -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true
+  wait $program_job
+  case $1 in
+    linux-*-musl)
+      $cc "$work/day.o" -o "$out/bin/day" -static -s -Wl,-z,relro $bare
+      llvm-objcopy --remove-section .eh_frame "$work/lib.o" ;;
+    linux-*)
+      libs="-Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro"
+      $cc "$work/day.o" -o "$out/bin/day" -pie -s $libs $bare
+      $cc -shared "$work/lib.o" -o "$out/lib/$shared" -s -Wl,-soname,$shared -Wl,--version-script,tools/exports.map $libs $bare
+      llvm-objcopy --remove-section .eh_frame "$work/lib.o" ;;
+    windows-*)
+      printf '%s\n' "LIBRARY api-ms-win-crt-math-l1-1-0.dll" EXPORTS exp sin cos tan log log2 log10 fmod fma > "$work/math.def"
+      zig dlltool -m i386:x86-64 -d "$work/math.def" -l "$work/libmath.a"
+      echo "int _fltused;" > "$work/float.c"
+      $cc -c "$work/float.c" -o "$work/float.o"
+      libs="$work/float.o $work/libmath.a -lapi-ms-win-core-synch-l1-2-0 -lbcrypt -s"
+      $cc "$work/day.o" -o "$out/bin/$program" $libs -municode -Wl,--stack,8388608
+      $cc -shared "$work/lib.o" -o "$out/bin/$shared" $libs -Wl,--out-implib,"$out/lib/day.lib"
+      cp "$work/float.o" "$out/lib/float.o" ;;
+    macos-*)
+      mkdir -p "$work/sdk/usr/lib"
+      cp "$(dirname "$(readlink -f "$(command -v zig)")")/lib/libc/darwin/libSystem.tbd" "$work/sdk/usr/lib"
+      for o in day lib; do "$llvm/llvm-objcopy" --remove-section __TEXT,__eh_frame --remove-section __LD,__compact_unwind "$work/$o.o"; done
+      link="$llvm/ld64.lld -arch $arch -platform_version macos 11.0 11.0 -syslibroot $work/sdk -lSystem -dead_strip -x -S -adhoc_codesign"
+      $link "$work/day.o" -o "$out/bin/day" -e _main
+      $link -dylib "$work/lib.o" -o "$out/lib/$shared" -install_name "@rpath/$shared" -exported_symbol "_day_*" ;;
+  esac
+  format=gnu; case $1 in macos-*) format=darwin ;; esac
+  members="$work/lib.o"; [ ! -f "$out/lib/float.o" ] || { members="$members $out/lib/float.o"; }
+  llvm-ar rcs --format=$format "$out/lib/$static" $members
+  rm -f "$out/lib/float.o"
+  pack "$1"
+}
+
+pack() {
+  python3 - "$dist" "day-$1" "$(git log -1 --format=%ct)" <<'P'
+import gzip, os, sys, tarfile, time, zipfile
+dist, name, stamp = sys.argv[1], sys.argv[2], int(sys.argv[3])
+files = sorted(os.path.join(at, f) for at, _, fs in os.walk(os.path.join(dist, name)) for f in fs)
+mode = lambda f: 0o755 if "/bin/" in f or ".so" in f or ".dylib" in f else 0o644
+if "windows" in name:
+    with zipfile.ZipFile(f"{dist}/{name}.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for f in files:
+            i = zipfile.ZipInfo(os.path.relpath(f, dist), time.gmtime(stamp)[:6])
+            i.external_attr, i.compress_type = mode(f) << 16, zipfile.ZIP_DEFLATED
+            z.writestr(i, open(f, "rb").read())
+else:
+    with open(f"{dist}/{name}.tar.gz", "wb") as raw, gzip.GzipFile("", "wb", 9, raw, stamp) as g, tarfile.open(fileobj=g, mode="w") as t:
+        for f in files:
+            i = tarfile.TarInfo(os.path.relpath(f, dist))
+            i.size, i.mode, i.mtime = os.path.getsize(f), mode(f), stamp
+            with open(f, "rb") as data: t.addfile(i, data)
+P
+}
+
+try() {
+  describe "$1"
+  out=$dist/day-$1; work=$dist/work/$1; run=
+  case $1 in
+    linux-arm64*) [ "$(uname -m)" = aarch64 ] || run="qemu-aarch64-static -L ${DAY_SYSROOT:-/usr/aarch64-linux-gnu}" ;;
+    windows-*) run=wine; export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-$HOME/.cache/day-engines/wine}" ;;
+    macos-*) [ "$(uname)" = Darwin ] || { echo "$1: built, not run"; return 0; } ;;
+  esac
+  here=$PWD
+  printf '#!/bin/sh\nexec %s %s "$@"\n' "$run" "$here/$out/bin/$program" > "$work/run-$1"
+  chmod +x "$work/run-$1"
+  sh tests/smoke.sh "$work/run-$1" > "$work/smoke.log" 2>&1 || { tail -20 "$work/smoke.log"; echo "$1: FAILED"; return 1; }
+  extra=; case $1 in windows-*) extra="-lapi-ms-win-core-synch-l1-2-0 -lbcrypt" ;; *-musl) extra=-static ;; linux-*) extra="-ldl -lpthread -lm" ;; esac
+  $cc -O1 -Iinclude tests/embed/host.c "$out/lib/$static" $extra -o "$work/host-static.exe"
+  ways=host-static
+  if [ -n "$shared" ]; then
+    ways="$ways host-shared"
+    case $1 in
+      windows-*) cp "$out/bin/$shared" "$work"; $cc -O1 -Iinclude tests/embed/host.c "$out/lib/day.lib" -o "$work/host-shared.exe" ;;
+      *) $cc -O1 -Iinclude tests/embed/host.c -L"$out/lib" -lday -Wl,-rpath,"$here/$out/lib" -o "$work/host-shared.exe" ;;
+    esac
+  fi
+  for way in $ways; do
+    $run "$work/$way.exe" 2>&1 | tr -d '\r' > "$work/$way.log" || true
+    cmp -s "$work/$way.log" tests/embed/host.out || { diff tests/embed/host.out "$work/$way.log" | head; echo "$1: FAILED $way"; return 1; }
+  done
+  echo "$1: $(tail -1 "$work/smoke.log"), $ways ok"
+}
+
+if [ "${DAY_DIST_ONE:-}" ]; then "$DAY_DIST_ONE" "$1"; exit; fi
+for t in "$@"; do describe "$t"; done
+spread() { printf '%s\n' "$@" | xargs -P "${DAY_JOBS:-3}" -I{} sh tools/dist.sh {}; }
+DAY_DIST_ONE=build spread "$@"
+[ -z "$check" ] || DAY_DIST_ONE=try spread "$@"
+(cd "$dist"; sha256sum day-*.tar.gz day-*.zip 2>/dev/null > SHA256SUMS || true)
+for t in "$@"; do (cd "$dist/day-$t"; find . -type f ! -name day.h -printf "$t %P %s\n" | sort); done
+ls -l "$dist"/day-*.tar.gz "$dist"/day-*.zip 2>/dev/null | awk '{print $NF, $5}'

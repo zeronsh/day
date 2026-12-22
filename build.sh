@@ -6,7 +6,9 @@ case $mode in lib*) out=${2:-build/$mode} ;; esac
 mkdir -p "$(dirname "$out")"
 set --
 case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
-small="-o:size -no-bounds-check -disable-assert -no-type-assert -microarch:native -source-code-locations:none"
+small="-o:size -no-bounds-check -disable-assert -no-type-assert -source-code-locations:none"
+[ $mode != flags ] || { echo "$small"; exit; }
+small="$small -microarch:${DAY_CPU:-native}"
 hardened="-Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr"
 if [ "$(uname)" = Linux ]; then
   libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
