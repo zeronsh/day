@@ -14,7 +14,10 @@ Lazy_Scope :: struct { code: ^Code, upvals: []^Binding, again: bool }
 NO_UPVAL :: max(u16)
 
 tree_open :: proc(vm: ^VM, t: ^Tree, size: int) {
-	if size >= LAZY_SOURCE_MIN { tree_drop(vm) }
+	if size >= LAZY_SOURCE_MIN {
+		vm.compiler.sources += 1
+		tree_drop(vm)
+	}
 	t.arena = {vm = vm, tree = t, backing = vm.ctx.allocator}
 }
 

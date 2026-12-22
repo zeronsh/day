@@ -120,19 +120,45 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 
 @(private = "file") arena_release :: proc(a: ^Arena, c: ^Arena_Chunk) {
 	arena_account(a, -int(c.size))
-	if c.size >= ARENA_MAP_MIN { pages_unmap(uintptr(c), uint(c.size)) } else { free(c, a.backing) }
+	if c.size < ARENA_MAP_MIN {
+		free(c, a.backing)
+		return
+	}
+	drop := c
+	if a.vm != nil && a.vm.compiler.sources >= SOURCES_REPEAT && int(c.size) <= min(ARENA_CHUNK_MAX, a.vm.heap.limit >> 6) {
+		kept := &a.vm.compiler.block
+		if kept^ == nil || kept^.size < c.size { drop, kept^ = kept^, c }
+		a.vm.compiler.block_idle = false
+	}
+	if drop != nil { pages_unmap(uintptr(drop), uint(drop.size)) }
+}
+
+@(private = "file") arena_reuse :: proc(a: ^Arena, want: int) -> ^Arena_Chunk {
+	if a.vm == nil || a.vm.compiler.block == nil || int(a.vm.compiler.block.size) < want { return nil }
+	c := a.vm.compiler.block
+	a.vm.compiler.block, a.vm.compiler.block_idle = nil, false
+	from := uintptr(c) + size_of(Arena_Chunk)
+	runtime.mem_zero(rawptr(from), int(c.used - from))
+	return c
+}
+
+block_drop :: proc "contextless" (vm: ^VM) {
+	c := vm.compiler.block
+	if c != nil { pages_unmap(uintptr(c), uint(c.size)) }
+	vm.compiler.block, vm.compiler.sources = nil, 0
 }
 
 ARENAS_KEPT :: 2
 GENS_KEPT :: 2
 GEN_KEPT_BYTES :: 8 << 10
-Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, kept: Tree, trees: u32, whole: bool, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
+SOURCES_REPEAT :: 3
+Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, block: ^Arena_Chunk, sources: int, block_idle: bool, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks, kept: Tree, trees: u32, whole: bool, active: int, parsing: ^Parser_Stacks, resolver: ^Resolver }
 
 arena_destroy :: proc(a: ^Arena) {
 	if a.spare != nil { arena_release(a, a.spare); a.spare = nil }
+	if a.chunk != nil { a.chunk.used = a.at }
 	if a.vm != nil && a.chunk != nil && a.backing == a.vm.ctx.allocator {
 		first := a.chunk
-		first.used = a.at
 		for first.prev != nil { first = first.prev }
 		for &kept in a.vm.compiler.chunks {
 			if kept != nil || first.size != ARENA_CHUNK_MIN { continue }
@@ -171,6 +197,7 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 		if a.spare == nil && c.size >= ARENA_MAP_MIN && c.size <= ARENA_CHUNK_MAX {
 			from := uintptr(c) + size_of(Arena_Chunk)
 			runtime.mem_zero(rawptr(from), int(used - from))
+			c.used = from
 			a.spare = c
 		} else { arena_release(a, c) }
 		used = a.chunk.used
@@ -213,7 +240,8 @@ arena_take :: #force_inline proc(a: ^Arena, size, align: int) -> [^]u8 {
 			for &kept in a.vm.compiler.chunks { if kept != nil { c, kept = kept, nil; break } }
 			if c != nil { asan_unpoison(uintptr(c), ARENA_CHUNK_MIN) }
 		}
-		if c != nil {} else if want >= ARENA_MAP_MIN {
+		old := want >= ARENA_MAP_MIN ? arena_reuse(a, want) : nil
+		if old != nil { c, want = old, int(old.size) } else if c != nil {} else if want >= ARENA_MAP_MIN {
 			want = (want + ARENA_MAP_UNIT - 1) &~ (ARENA_MAP_UNIT - 1)
 			c = (^Arena_Chunk)(pages_map(uint(want)))
 		} else {
@@ -227,7 +255,8 @@ arena_take :: #force_inline proc(a: ^Arena, size, align: int) -> [^]u8 {
 		touched := uintptr(want)
 		if want >= ARENA_MAP_MIN {
 			touched = min(touched, (uintptr(size + align) + size_of(Arena_Chunk) + ARENA_TOUCH - 1) &~ (ARENA_TOUCH - 1))
-			pages_touch(uintptr(c), uint(touched))
+			had := old != nil ? old.touched : 0
+			if had < touched { pages_touch(uintptr(c) + had, uint(touched - had)) } else { touched = had }
 		}
 		c^ = {a.chunk, uintptr(want), 0, touched}
 		if a.chunk != nil { a.chunk.used = a.at }

@@ -1175,7 +1175,11 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 	h.prior = h.live
 	h.live += h.young
 	h.young = 0
-	if vm.compiler.active == 0 { tree_drop(vm) }
+	if vm.compiler.active == 0 {
+		tree_drop(vm)
+		if vm.compiler.block_idle { block_drop(vm) }
+		vm.compiler.block_idle = vm.compiler.block != nil
+	}
 	vm.interp.instances = {}
 }
 
