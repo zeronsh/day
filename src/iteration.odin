@@ -125,15 +125,15 @@ iter_close :: proc "contextless" (vm: ^VM, it: ^Iter, throwing: bool) -> bool {
 	return iterator_close(vm, it.iter, throwing)
 }
 
-op_get_iter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_iter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_b(i)]
 	g := &vm.interp.iter
 	if ins_x(i) == 0 && u64(v) & m == 0 && v != EMPTY && as_cell(v).shape == g.array_shape && iter_guard_holds(vm) {
 		s := r[ins_a(i):]
 		s[0], s[1], s[2] = v, EMPTY, Value(t)
-		return #must_tail next(i, pc, r, d, vm, k, t, m)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
-	return #must_tail op_get_iter_cold(i, pc, r, d, vm, k, t, m)
+	return #must_tail op_get_iter_cold(i, pc, r, d, vm, k, t, m, acc)
 }
 
 get_iter :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -161,7 +161,7 @@ get_iter :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	return true
 }
 
-op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	s := r[ins_b(i):]
 	if s[1] == EMPTY && s[0] != EMPTY {
 		o := as_object(s[0])
@@ -171,15 +171,15 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 			if v != EMPTY {
 				s[2] = Value(t | u64(at + 1))
 				r[ins_a(i)] = v
-				if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m) }
-				return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m)
+				if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
+				return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc)
 			}
 		}
 	}
-	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m) }
-	if s[0] != EMPTY && is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m) }
-	if is_collection_iterator(vm, s[0], s[1]) { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m) }
-	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
+	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m, acc) }
+	if s[0] != EMPTY && is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m, acc) }
+	if is_collection_iterator(vm, s[0], s[1]) { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc)
 }
 
 RESULT_SHAPES :: 4
@@ -195,12 +195,12 @@ iterate_abandon :: proc "contextless" (r: [^]Value, site: Ins) {
 }
 
 @(private = "file")
-op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	s := r[ins_b(i):]
 	fn := (^Function)(uintptr(s[1]))
 	code := fn.code
 	f := r[frame_code(r).nregs + ENTRY_SLOTS:]
-	if .Class_Ctor in fn.flags || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m) }
+	if .Class_Ctor in fn.flags || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
 	f[-6] = Value(uintptr(r))
 	f[-5] = Value(uintptr(pc))
 	f[-4] = EMPTY
@@ -209,10 +209,10 @@ op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	f[-1] = Value(uintptr(code.k))
 	f[0] = s[0]
 	for j: u64 = 1; j <= u64(code.nparams); j += 1 { f[j] = UNDEFINED }
-	return #must_tail next(i, code.ins, f, d, vm, code.k, t, m)
+	return #must_tail next(i, code.ins, f, d, vm, code.k, t, m, acc)
 }
 
-op_iter_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iter_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[2]
 	if u64(v) & m == 0 {
 		shape := as_cell(v).shape
@@ -223,15 +223,15 @@ op_iter_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 			site := back[-1]
 			base[ins_a(site)] = (^Value)(uintptr(v) + uintptr(c.value))^
 			base_k := ([^]Value)(uintptr(base[-1]))
-			if ins_x(site) != 0 { return #must_tail next(i, back, base, d, vm, base_k, t, m) }
-			return #must_tail next(i, back[ins_sc(site):], base, d, vm, base_k, t, m)
+			if ins_x(site) != 0 { return #must_tail next(i, back, base, d, vm, base_k, t, m, acc) }
+			return #must_tail next(i, back[ins_sc(site):], base, d, vm, base_k, t, m, acc)
 		}
 	}
-	return #must_tail op_iter_result_slow(i, pc, r, d, vm, k, t, m)
+	return #must_tail op_iter_result_slow(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")
-op_iter_result_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iter_result_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	res := r[2]
 	back := ([^]Ins)(uintptr(r[1]))
 	base := ([^]Value)(uintptr(r[0]))
@@ -242,12 +242,12 @@ op_iter_result_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins
 	v, done, ok := iter_unpack(vm, res)
 	if !ok || done {
 		iterate_abandon(base, site)
-		if !ok { return #must_tail op_unwind(i, back, base, d, vm, base_k, t, m) }
+		if !ok { return #must_tail op_unwind(i, back, base, d, vm, base_k, t, m, 0) }
 		base[ins_a(site)] = UNDEFINED
-		return #must_tail next(i, back, base, d, vm, base_k, t, m)
+		return #must_tail next(i, back, base, d, vm, base_k, t, m, 0)
 	}
 	base[ins_a(site)] = v
-	return #must_tail next(i, ins_x(site) != 0 ? back : back[ins_sc(site):], base, d, vm, base_k, t, m)
+	return #must_tail next(i, ins_x(site) != 0 ? back : back[ins_sc(site):], base, d, vm, base_k, t, m, 0)
 }
 
 @(private = "file")
@@ -283,11 +283,11 @@ iter_next_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset:
 	return destructuring ? 0 : ins_sc(i), true
 }
 
-op_iter_close :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iter_close :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	s := r[ins_a(i):]
 	g := &vm.interp.iter
-	if s[0] == EMPTY || (s[1] == EMPTY && g.epoch == vm.proto_epoch && !g.has_return) { return #must_tail next(i, pc, r, d, vm, k, t, m) }
-	return #must_tail op_iter_close_op_cold(i, pc, r, d, vm, k, t, m)
+	if s[0] == EMPTY || (s[1] == EMPTY && g.epoch == vm.proto_epoch && !g.has_return) { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail op_iter_close_op_cold(i, pc, r, d, vm, k, t, m, acc)
 }
 
 iter_close_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
@@ -332,9 +332,9 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 	return iter_append(vm, list, &it)
 }
 
-op_jump_iter_pristine :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	if iter_guard_holds(vm) { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m) }
-	return #must_tail op_jump_iter_pristine_cold(i, pc, r, d, vm, k, t, m)
+op_jump_iter_pristine :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	if iter_guard_holds(vm) { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc) }
+	return #must_tail op_jump_iter_pristine_cold(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")
@@ -343,40 +343,40 @@ jump_iter_pristine :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (o
 }
 
 @(private = "file")
-op_get_iter_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_iter_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
-	if !get_iter(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	if !get_iter(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
-op_iter_next_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iter_next_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	offset, ok := iter_next_op(vm, i, r, k)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m, 0)
 }
 
 @(private = "file")
-op_iter_close_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_iter_close_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
-	if !iter_close_op(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	if !iter_close_op(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 @(private = "file")
-op_jump_iter_pristine_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_jump_iter_pristine_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	offset, ok := jump_iter_pristine(vm, i, r, k)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m, 0)
 }
 
 @(private = "file")
-op_for_in_next_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_for_in_next_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	offset, ok := for_in_next(vm, i, r, k)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m, 0)
 }
 
 ENUM_CACHE_SIZE :: 64
@@ -476,7 +476,7 @@ for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool
 	return true
 }
 
-op_for_in_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_for_in_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_b(i)]
 	if v != EMPTY {
 		st := (^For_In)(uintptr(v))
@@ -484,11 +484,11 @@ op_for_in_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 		if at >= st.own_from && at < st.own_to && st.object.shape == st.shape {
 			r[ins_a(i)] = st.keys.bf[at]
 			st.at = at + 1
-			return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m)
+			return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc)
 		}
-		if at < st.n { return #must_tail op_for_in_next_cold(i, pc, r, d, vm, k, t, m) }
+		if at < st.n { return #must_tail op_for_in_next_cold(i, pc, r, d, vm, k, t, m, acc) }
 	}
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")

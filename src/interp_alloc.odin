@@ -2,35 +2,35 @@ package day
 
 import "base:intrinsics"
 
-op_new_object :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_object :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	cap := uintptr(ins_b(i))
-	if cap >= MAX_CACHED_CAP { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
+	if cap >= MAX_CACHED_CAP { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m, acc) }
 	shape := vm.interp.empty_shapes[cap]
-	if shape == 0 { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
+	if shape == 0 { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o := (^Object)(alloc_bump(vm, 16 + 8 * cap))
-	if o == nil { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m) }
+	if o == nil { return #must_tail op_new_object_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(o)^ = u64(shape) | u64(Kind.Object) << 32 | u64(cap) << 56
 	o.bf = empty_elements()
 	r[ins_a(i)] = from_cell(o)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_new_object_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_object_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	cap := int(ins_b(i))
 	o := new_object(vm, vm.protos[.Object], cap)
 	if cap < MAX_CACHED_CAP && int(o.aux) == cap { vm.interp.empty_shapes[cap] = o.shape }
 	r[ins_a(i)] = from_cell(o)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
-op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	template := (^Object_Template)(uintptr(k[ins_c(i)]))
 	n := uintptr(template.n)
 	cap := (n + 1) &~ 1
-	if template.shape_id == 0 || n - 1 >= (SMALL_DIRECT_MAX - 16) / 8 { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m) }
+	if template.shape_id == 0 || n - 1 >= (SMALL_DIRECT_MAX - 16) / 8 { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o := (^Object)(alloc_bump(vm, 16 + 8 * cap))
-	if o == nil { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m) }
+	if o == nil { return #must_tail op_new_object_lit_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(o)^ = u64(template.shape_id) | u64(Kind.Object) << 32 | u64(cap) << 56
 	o.bf = empty_elements()
 	from, to := r[ins_b(i):], obj_inline(o)
@@ -38,13 +38,13 @@ op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: D
 	for j: uintptr = 2; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
 	if n & 1 != 0 { to[n] = EMPTY }
 	r[ins_a(i)] = from_cell(o)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_new_object_lit_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_object_lit_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	r[ins_a(i)] = from_cell(object_from_template(vm, (^Object_Template)(uintptr(k[ins_c(i)])), r[ins_b(i):]))
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 MAX_CACHED_CAP :: 15
@@ -73,14 +73,14 @@ object_from_template :: proc "contextless" (vm: ^VM, t: ^Object_Template, vals: 
 	return o
 }
 
-op_new_array :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_array :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	n := uintptr(ins_c(i))
 	h := vm.interp.array_header
-	if n == 0 { return #must_tail op_new_array_empty(i, pc, r, d, vm, k, t, m) }
+	if n == 0 { return #must_tail op_new_array_empty(i, pc, r, d, vm, k, t, m, acc) }
 	cap := n | 1
-	if h == 0 || ARRAY_BF_OFFSET + cap * 8 > SMALL_DIRECT_MAX { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	if h == 0 || ARRAY_BF_OFFSET + cap * 8 > SMALL_DIRECT_MAX { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m, acc) }
 	a := (^Object)(alloc_bump(vm, ARRAY_BF_OFFSET + cap * 8))
-	if a == nil { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	if a == nil { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(a)^ = h
 	from, to := r[ins_b(i):], ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
 	a.bf = to
@@ -89,26 +89,26 @@ op_new_array :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 	for j: uintptr = 1; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
 	if n & 1 == 0 { to[n] = EMPTY }
 	r[ins_a(i)] = from_cell(a)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_new_array_empty :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_array_empty :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	h := vm.interp.array_header
-	if h == 0 { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	if h == 0 { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m, acc) }
 	a := (^Object)(alloc_bump(vm, size_of(Object)))
-	if a == nil { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m) }
+	if a == nil { return #must_tail op_new_array_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(a)^ = h
 	a.bf = empty_elements()
 	r[ins_a(i)] = from_cell(a)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_new_array_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_array_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	a := new_array_from(vm, r[ins_b(i):][:ins_c(i)])
 	vm.interp.array_header = vm.shapes.array.header
 	r[ins_a(i)] = from_cell(a)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 op_new_array_k :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
@@ -116,20 +116,20 @@ op_new_array_k :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	return true
 }
 
-op_array_push :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_array_push :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	o := as_object(r[ins_a(i)])
 	e := elem_hdr(o)
 	n := e.len
-	if ins_c(i) != 1 || n >= e.cap { return #must_tail op_array_push_slow(i, pc, r, d, vm, k, t, m) }
+	if ins_c(i) != 1 || n >= e.cap { return #must_tail op_array_push_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o.bf[n] = r[ins_b(i)]
 	e.len = n + 1
-	if intrinsics.expect(header(o) & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(from_cell(o)), pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	if intrinsics.expect(header(o) & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(from_cell(o)), pc, r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_array_push_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_array_push_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	a := as_object(r[ins_a(i)])
 	for v in r[ins_b(i):][:ins_c(i)] { array_push(vm, a, v) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }

@@ -28,48 +28,48 @@ forwarded_list :: #force_inline proc "contextless" (vm: ^VM, v: Value, m: u64) -
 
 @(private = "file")
 forward :: proc($SPREAD: bool) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		site := r[ins_b(i) + 3:]
 		argc := uintptr(ins_c(i))
 		target := site[0]
-		if u64(target) & m != 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m) }
+		if u64(target) & m != 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 		this := argc > 0 ? site[1] : UNDEFINED
 		when SPREAD {
 			list, simple := forwarded_list(vm, argc > 1 ? site[2] : UNDEFINED, m)
-			if !simple { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m) }
+			if !simple { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 		} else {
 			list := Forwarded{site[2:], argc - uintptr(argc > 0)}
 		}
 		fn := (^Function)(uintptr(target))
-		if !header_is(header(fn), .Function) { return #must_tail (SPREAD ? op_call_native : op_forward_native)(i, pc, r, d, vm, k, t, m) }
+		if !header_is(header(fn), .Function) { return #must_tail (SPREAD ? op_call_native : op_forward_native)(i, pc, r, d, vm, k, t, m, acc) }
 		code := fn.code
-		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(vm.stack_limit) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m) }
+		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(vm.stack_limit) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 		callee_k := code.k
 		f := resume_frame(r, i & 0xffff_0000, pc, target, callee_k)
 		f[0] = this
 		for j: uintptr = 0; intrinsics.expect(j < list.n, true); j += 1 {
 			v := list.args[j]
-			when SPREAD { if v == EMPTY { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m) } }
+			when SPREAD { if v == EMPTY { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) } }
 			f[1 + j] = v
 		}
 		for j := list.n; j < uintptr(code.nparams); j += 1 { f[1 + j] = UNDEFINED }
 		vm.argc = int(list.n)
-		return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m)
+		return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
 	}
 }
 
 @(private = "file")
-op_forward_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_forward_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	site := r[ins_b(i) + 3:]
 	argc := int(ins_c(i))
 	fn := (^Native_Function)(uintptr(site[0]))
-	if fn.kind != .Native_Function || argc == 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m) }
+	if fn.kind != .Native_Function || argc == 0 { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, 0) }
 	vm.pc, vm.base, vm.top = pc, r, site[1 + argc:]
 	vm.callee = fn
 	v, ok := fn.call(vm, site[1], site[2:], argc - 1)
-	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 forward_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {

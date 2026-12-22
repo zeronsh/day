@@ -44,54 +44,54 @@ sync :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins, r: [^]Value) {
 }
 
 slow :: proc($F: Slow_Op, $WORDS: int) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
-		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m)
+		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m, 0)
 	}
 }
 
 slow_jump :: proc($F: Jump_Op, $WORDS: int) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		offset, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-		return #must_tail next(i, pc[WORDS + offset:], r, d, vm, k, t, m)
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		return #must_tail next(i, pc[WORDS + offset:], r, d, vm, k, t, m, 0)
 	}
 }
 
 slow_return :: proc($F: Value_Op) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		v, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 		ret := ([^]Ins)(uintptr(r[-2]))
 		site := ret[-1]
 		caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
 		caller[ins_a(site)] = v
-		return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+		return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
 	}
 }
 
 slow_leave :: proc($F: Value_Op) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		v, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 		return v
 	}
 }
 
-op_unwind :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_unwind :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	if !unwind(vm) { return EXC }
-	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m)
+	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc)
 }
 
-op_exit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_exit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	return r[0]
 }
 
-op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	context = vm.ctx
 	panic("opcode not implemented")
 }
@@ -157,9 +157,9 @@ frame_run :: proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins, throwing := f
 	k := ([^]Value)(uintptr(f[-1]))
 	if throwing {
 		vm.base, vm.pc = f, pc
-		v = op_unwind(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL)
+		v = op_unwind(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL, 0)
 	} else {
-		v = next(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL)
+		v = next(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL, 0)
 	}
 	vm.base, vm.pc, vm.top = base, saved_pc, top
 	return v, v != EXC

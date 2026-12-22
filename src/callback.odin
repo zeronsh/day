@@ -56,7 +56,7 @@ callback_run :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback) -> (Va
 	f[0] = cb.this
 	for i in cb.argc + 1 ..= cb.nparams { f[i] = UNDEFINED }
 	vm.argc = cb.argc
-	v := next(0, cb.ins, f, vm.disp, vm, cb.k, TAG_INT, NOT_CELL)
+	v := next(0, cb.ins, f, vm.disp, vm, cb.k, TAG_INT, NOT_CELL, 0)
 	vm.base, vm.pc, vm.top = cb.base, cb.pc, cb.top
 	return v, v != EXC
 }

@@ -4,11 +4,11 @@ import "base:intrinsics"
 
 Big_Pair :: struct { header, n, low, high: u64 }
 
-op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	a, b := r[ins_b(i)], r[ins_c(i)]
-	if (u64(a) | u64(b)) & m != 0 { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m) }
+	if (u64(a) | u64(b)) & m != 0 { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
 	p, q := (^Big_Pair)(uintptr(a)), (^Big_Pair)(uintptr(b))
-	if as_cell(a).kind != .BigInt || as_cell(b).kind != .BigInt { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m) }
+	if as_cell(a).kind != .BigInt || as_cell(b).kind != .BigInt { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
 	op := ins_op(i)
 	pn, qn := as_bigint(a).n, as_bigint(b).n
 	p_neg, q_neg := p.header >> 56, q.header >> 56
@@ -57,13 +57,13 @@ op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	case:
 		fits = false
 	}
-	if !fits { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m) }
+	if !fits { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
 	c := (^Big_Pair)(alloc_fast(vm, size_of(Big_Pair), .BigInt))
-	if intrinsics.expect(c == nil, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(c == nil, false) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
 	low, high := u64(z), u64(z >> 64)
 	c.header = u64(Kind.BigInt) << 32 | (z == 0 ? 0 : negative << 56)
 	c.n = u64(z != 0) + u64(high != 0)
 	c.low, c.high = low, high
 	r[ins_a(i)] = from_cell(c)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }

@@ -26,58 +26,58 @@ resolve_return :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins) -> [^]I
 	return ([^]Ins)(uintptr(pc[1]))
 }
 
-op_resume :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	return #must_tail next(i, ([^]Ins)(uintptr(pc[0])), r, d, vm, k, t, m)
+op_resume :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return #must_tail next(i, ([^]Ins)(uintptr(pc[0])), r, d, vm, k, t, m, acc)
 }
 
-op_get_prop_getter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_prop_getter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_b(i)]
-	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o := as_object(v)
 	ic := u64(pc[0])
-	if intrinsics.expect(o.shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(o.shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	getter := accessor_at(o, u64(pc[1])).get
-	if u64(getter) & m != 0 { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if u64(getter) & m != 0 { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	fn := (^Function)(uintptr(getter))
-	if !header_is(header(fn), .Function) { return #must_tail op_native_getter(i, pc, r, d, vm, k, t, m) }
+	if !header_is(header(fn), .Function) { return #must_tail op_native_getter(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
-	if code.nparams != 0 || uintptr(r) > uintptr(vm.stack_limit) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if code.nparams != 0 || uintptr(r) > uintptr(vm.stack_limit) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	f := resume_frame(r, i & 0xffff_0000, pc[2:], getter, callee_k)
 	f[0] = v
 	vm.argc = 0
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m)
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
 }
 
-op_native_getter :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_native_getter :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_b(i)]
 	fn := (^Native_Function)(uintptr(accessor_at(as_object(v), u64(pc[1])).get))
-	if fn.kind != .Native_Function { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if fn.kind != .Native_Function { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, 0) }
 	sync(vm, pc, r)
 	vm.callee = fn
 	res, ok := fn.call(vm, v, vm.top, 0)
-	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[ins_a(i)] = res
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
 }
 
-op_set_prop_setter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_set_prop_setter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_a(i)]
-	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o := as_object(v)
 	ic := u64(pc[0])
-	if intrinsics.expect(o.shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(o.shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	setter := accessor_at(o, u64(pc[1])).set
-	if u64(setter) & m != 0 { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if u64(setter) & m != 0 { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	fn := (^Function)(uintptr(setter))
-	if !header_is(header(fn), .Function) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if !header_is(header(fn), .Function) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
-	if code.nparams > 1 || uintptr(r) > uintptr(vm.stack_limit) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m) }
+	if code.nparams > 1 || uintptr(r) > uintptr(vm.stack_limit) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	x := r[ins_b(i)]
 	f := resume_frame(r, Ins(frame_code(r).nregs & 0xffff) << 16, pc[2:], setter, callee_k)
 	f[0] = v
 	f[1] = x
 	vm.argc = 1
-	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m)
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
 }

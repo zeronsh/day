@@ -2,13 +2,13 @@ package day
 
 import "base:intrinsics"
 
-Op_Handler :: #type proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: ^[256]Op_Handler, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value
+Op_Handler :: #type proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: ^[256]Op_Handler, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value
 Dispatch :: ^[256]Op_Handler
 
-next :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+next :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	n := pc[0]
 	op_record(u8(n))
-	return #must_tail d[u8(n)](n, pc[1:], r, d, vm, k, t, m)
+	return #must_tail d[u8(n)](n, pc[1:], r, d, vm, k, t, m, acc)
 }
 
 Arith :: enum u8 { Add, Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr }
@@ -46,107 +46,112 @@ truthy :: #force_inline proc "contextless" (v: Value, t, m: u64) -> bool {
 	return false
 }
 
-op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_mov :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_mov :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = r[ins_b(i)]
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_load_k :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_load_k :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = k[u64(i) >> 32]
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_load_int :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_load_int :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = Value(t | u64(i) >> 32)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_load_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_load_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = Value(ins_b(i))
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_load_callee :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_load_callee :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = r[-3]
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_this_sloppy :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_this_sloppy :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[0]
-	if u64(v) & m != 0 || as_cell(v).kind < .Object { return #must_tail op_this_sloppy_slow(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	if u64(v) & m != 0 || as_cell(v).kind < .Object { return #must_tail op_this_sloppy_slow(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_barrier :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_barrier :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	gc_remember(vm, (^Cell)(uintptr(i)))
-	return #must_tail next(i, pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m)
+	return #must_tail next(i, pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, acc)
 }
 
-op_new_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	box := (^Box)(alloc_fast(vm, size_of(Box), .Box))
-	if box == nil { return #must_tail op_new_box_slow(i, pc, r, d, vm, k, t, m) }
+	if box == nil { return #must_tail op_new_box_slow(i, pc, r, d, vm, k, t, m, acc) }
 	box.value = r[ins_b(i)]
 	r[ins_a(i)] = from_cell(box)
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_get_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := (^Box)(uintptr(r[ins_b(i)])).value
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_get_up :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_up :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := (^Box)(uintptr(fn_upvals(frame_callee(r))[ins_b(i)])).value
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_get_up_val :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_up_val :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = fn_upvals(frame_callee(r))[ins_b(i)]
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 store_box :: proc($UPVAL, $CHECK: bool) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when UPVAL { box := (^Box)(uintptr(fn_upvals(frame_callee(r))[ins_a(i)])) } else { box := (^Box)(uintptr(r[ins_a(i)])) }
 		when CHECK {
-			if intrinsics.expect(ins_x(i) != 0 && box.value == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
+			if intrinsics.expect(ins_x(i) != 0 && box.value == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 		}
 		box.value = r[ins_b(i)]
-		if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc, r, d, vm, k, t, m) }
-		return #must_tail next(i, pc, r, d, vm, k, t, m)
+		if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc, r, d, vm, k, t, m, acc) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
-op_check_tdz :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	if intrinsics.expect(r[ins_a(i)] == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+op_check_tdz :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	if intrinsics.expect(r[ins_a(i)] == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_get_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_get_global_const :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	r[ins_a(i)] = Value(pc[0])
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+}
+
+op_get_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := (^Box)(uintptr(pc[0])).value
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_get_global(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_get_global(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc[1:], r, d, vm, k, t, m)
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 }
 
-op_set_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_set_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	box := (^Box)(uintptr(pc[0]))
-	if intrinsics.expect(box.value == EMPTY, false) { return #must_tail op_set_global(i, pc, r, d, vm, k, t, m) }
+	if intrinsics.expect(box.value == EMPTY, false) { return #must_tail op_set_global(i, pc, r, d, vm, k, t, m, acc) }
 	box.value = r[ins_a(i)]
-	if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc[1:], r, d, vm, k, t, m) }
-	return #must_tail next(i, pc[1:], r, d, vm, k, t, m)
+	if intrinsics.expect(box.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(box)), pc[1:], r, d, vm, k, t, m, acc) }
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 }
 
 arith :: proc($A: Arith, $F: Form) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RI {
 			a := r[ins_b(i)]
 			y := i32(ins_sc(i))
@@ -170,7 +175,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				}
 				if intrinsics.expect(!o, true) {
 					r[ins_a(i)] = Value(t | u64(u32(z)))
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 				}
 			}
 		}
@@ -182,7 +187,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				when A == .Shl { z := i32(u32(x) << (u32(y) & 31)) }
 				when A == .Shr { z := x >> (u32(y) & 31) }
 				r[ins_a(i)] = Value(t | u64(u32(z)))
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
 		}
 		when A == .UShr {
@@ -190,14 +195,14 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				z := u32(x) >> (u32(y) & 31)
 				if i32(z) >= 0 {
 					r[ins_a(i)] = Value(t | u64(z))
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 				}
 			}
 		}
 		when A == .Mod {
 			if ints && x >= 0 && y > 0 {
 				r[ins_a(i)] = Value(t | u64(u32(x) % u32(y)))
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
 		}
 		when A == .Add || A == .Sub || A == .Mul || A == .Div {
@@ -209,7 +214,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 					when A == .Mul { z := f * g }
 					when A == .Div { z := f / g }
 					r[ins_a(i)] = box_num(z, t)
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
+					return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 				}
 			}
 			when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
@@ -223,11 +228,11 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				when A == .Div {
 					if ints {
 						r[ins_a(i)] = box_f64_narrow(z, t)
-						return #must_tail next(i, pc, r, d, vm, k, t, m)
+						return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 					}
 				}
 				r[ins_a(i)] = box_num(z, t)
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 			}
 		}
 		when A == .BitAnd || A == .BitOr || A == .BitXor || A == .Shl || A == .Shr || A == .UShr {
@@ -248,16 +253,54 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 						z := i32(w)
 						if z < 0 {
 							r[ins_a(i)] = box_num(f64(w), t)
-							return #must_tail next(i, pc, r, d, vm, k, t, m)
+							return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 						}
 					}
 					r[ins_a(i)] = Value(t | u64(u32(z)))
-					return #must_tail next(i, pc, r, d, vm, k, t, m)
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 				}
 			}
 		}
-		when F == .RR && A != .Exp && A != .UShr { return #must_tail op_arith_cells(i, pc, r, d, vm, k, t, m) }
-		return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m)
+		when F == .RR && A != .Exp && A != .UShr { return #must_tail op_arith_cells(i, pc, r, d, vm, k, t, m, acc) }
+		return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc)
+	}
+}
+
+arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		when F == .RR { a, b := r[ins_b(i)], r[ins_c(i)] }
+		when F == .RK { a, b := r[ins_b(i)], k[ins_c(i)] }
+		when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
+		when HELD_RIGHT { held, other := b, a } else { held, other := a, b }
+		when F == .RR && A != .Div {
+			if u64(a) & u64(b) >= t {
+				x, y := i32(u32(a)), i32(u32(b))
+				when A == .Add { z, o := intrinsics.overflow_add(x, y) }
+				when A == .Sub { z, o := intrinsics.overflow_sub(x, y) }
+				when A == .Mul {
+					w := i64(x) * i64(y)
+					z := i32(w)
+					o := i64(z) != w || (z == 0 && x | y < 0)
+				}
+				if intrinsics.expect(!o, true) {
+					r[ins_a(i)] = Value(t | u64(u32(z)))
+					return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+				}
+			}
+		}
+		when F == .RR {
+			if intrinsics.expect(u64(other) & t == 0, false) { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
+		}
+		if intrinsics.expect(transmute(u64)acc != u64(held) + t || (F != .RR && u64(other) & t == 0), false) {
+			return #must_tail d[u8(BASE)](i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
+		}
+		when HELD_RIGHT { f, g := num(other, t), acc } else { f, g := acc, num(other, t) }
+		when A == .Add { z := f + g }
+		when A == .Sub { z := f - g }
+		when A == .Mul { z := f * g }
+		when A == .Div { z := f / g }
+		r[ins_a(i)] = box_num(z, t)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 	}
 }
 
@@ -265,13 +308,13 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 Unary :: enum u8 { Neg, Plus, BitNot, Inc, Dec }
 
 unary :: proc($U: Unary) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		a := r[ins_b(i)]
 		x := i32(u32(a))
 		when U == .Plus {
 			if u64(a) & t != 0 {
 				r[ins_a(i)] = a
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
 		}
 		if u64(a) >= t {
@@ -282,7 +325,7 @@ unary :: proc($U: Unary) -> Op_Handler {
 			when U == .Plus { z, o := x, false }
 			if !o {
 				r[ins_a(i)] = Value(t | u64(u32(z)))
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
 		}
 		when U != .BitNot {
@@ -292,16 +335,16 @@ unary :: proc($U: Unary) -> Op_Handler {
 				when U == .Inc { f += 1 }
 				when U == .Dec { f -= 1 }
 				r[ins_a(i)] = box_num(f, t)
-				return #must_tail next(i, pc, r, d, vm, k, t, m)
+				return #must_tail next(i, pc, r, d, vm, k, t, m, f)
 			}
 		}
-		return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m)
+		return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
-op_not :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_not :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = from_bool(!truthy(r[ins_b(i)], t, m))
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 compare :: #force_inline proc "contextless" ($C: Cmp, a, b: $T) -> bool {
@@ -338,16 +381,16 @@ test :: #force_inline proc "contextless" ($C: Cmp, a, b: Value, t, m: u64) -> Ve
 STRING_ATOM_FLAG :: transmute(bit_set[Flag; u8])STR_ATOM
 
 compare_value :: proc($C: Cmp) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		v := test(C, r[ins_b(i)], r[ins_c(i)], t, m)
-		if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_slow(i, pc, r, d, vm, k, t, m) }
+		if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_slow(i, pc, r, d, vm, k, t, m, acc) }
 		r[ins_a(i)] = Value(6 | u64(v))
-		return #must_tail next(i, pc, r, d, vm, k, t, m)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
 compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		a := r[ins_a(i)]
 		when F == .RI {
 			y := i32(ins_sb(i))
@@ -358,28 +401,28 @@ compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
 				taken = compare(C, transmute(f64)(u64(a) + t), f64(y))
 			} else {
 				when C == .SEq || C == .SNe { taken = C == .SNe } else {
-					return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m)
+					return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m, acc)
 				}
 			}
 		} else {
 			when F == .RR { b := r[ins_b(i)] } else { b := k[ins_b(i)] }
 			v := test(C, a, b, t, m)
-			if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m) }
+			if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m, acc) }
 			taken := v == .Yes
 		}
-		if taken != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m) }
-		return #must_tail next(i, pc, r, d, vm, k, t, m)
+		if taken != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
-op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m)
+op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc)
 }
 
 Test :: enum u8 { True, False, Nullish, Not_Nullish, Undef, Not_Undef }
 
 test_jump :: proc($T: Test) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		v := r[ins_a(i)]
 		when T == .True { taken := truthy(v, t, m) }
 		when T == .False { taken := !truthy(v, t, m) }
@@ -387,8 +430,8 @@ test_jump :: proc($T: Test) -> Op_Handler {
 		when T == .Not_Nullish { taken := !is_nullish(v) }
 		when T == .Undef { taken := v == UNDEFINED }
 		when T == .Not_Undef { taken := v != UNDEFINED }
-		if taken { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m) }
-		return #must_tail next(i, pc, r, d, vm, k, t, m)
+		if taken { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m, acc) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
@@ -403,45 +446,45 @@ type_code :: #force_inline proc "contextless" (v: Value, t, m: u64) -> Type_Code
 }
 
 typeof_jump :: proc($NEGATE: bool) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-		if (u64(type_code(r[ins_a(i)], t, m)) == ins_b(i)) != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m) }
-		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		if (u64(type_code(r[ins_a(i)], t, m)) == ins_b(i)) != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
-op_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	ret := ([^]Ins)(uintptr(r[-2]))
 	v := r[ins_a(i)]
 	site := ret[-1]
 	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
 	caller[ins_a(site)] = v
-	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
-op_return_undef :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_return_undef :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	ret := ([^]Ins)(uintptr(r[-2]))
 	site := ret[-1]
 	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
 	caller[ins_a(site)] = UNDEFINED
-	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
-op_throw :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_throw :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	vm.exception = r[ins_a(i)]
 	vm.pc, vm.base = pc, r
-	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_catch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_catch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	r[ins_a(i)] = vm.exception
 	vm.exception = EMPTY
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_a(i)]
 	if u64(v) & m != 0 || as_cell(v).kind < .Object { r[ins_a(i)] = r[ins_b(i) + 3] }
-	return #must_tail next(i, pc, r, d, vm, k, t, m)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 register_core_ops :: proc(d: Dispatch) {
@@ -462,6 +505,21 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.GetUpVal] = op_get_up_val
 	d[Op.CheckTDZ] = op_check_tdz
 	d[Op.GetGlobal] = op_get_global
+	d[Op.GetGlobalConst] = op_get_global_const
+	d[Op.AddL] = arith_held(.Add, .RR, false, .Add)
+	d[Op.SubL] = arith_held(.Sub, .RR, false, .Sub)
+	d[Op.MulL] = arith_held(.Mul, .RR, false, .Mul)
+	d[Op.DivL] = arith_held(.Div, .RR, false, .Div)
+	d[Op.AddR] = arith_held(.Add, .RR, true, .Add)
+	d[Op.SubR] = arith_held(.Sub, .RR, true, .Sub)
+	d[Op.MulR] = arith_held(.Mul, .RR, true, .Mul)
+	d[Op.DivR] = arith_held(.Div, .RR, true, .Div)
+	d[Op.AddLK] = arith_held(.Add, .RK, false, .AddK)
+	d[Op.SubLK] = arith_held(.Sub, .RK, false, .SubK)
+	d[Op.MulLK] = arith_held(.Mul, .RK, false, .MulK)
+	d[Op.DivLK] = arith_held(.Div, .RK, false, .DivK)
+	d[Op.KSubR] = arith_held(.Sub, .KR, true, .KSub)
+	d[Op.KDivR] = arith_held(.Div, .KR, true, .KDiv)
 	d[Op.GetGlobalBox] = op_get_global_box
 	d[Op.SetGlobal] = op_set_global
 	d[Op.SetGlobalBox] = op_set_global_box

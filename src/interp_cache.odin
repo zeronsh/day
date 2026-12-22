@@ -295,7 +295,7 @@ GLOBAL_STRICT :: u8(1)
 GLOBAL_INITIALISE :: u8(2)
 
 get_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key) -> (Value, bool) {
-	box, _ := global_lexical(vm, key)
+	box, mutable := global_lexical(vm, key)
 	if ins_x(i) & GLOBAL_PRESENT != 0 {
 		if box != nil { return TRUE, true }
 		present, ok := has_prop(vm, vm.global, key)
@@ -303,6 +303,11 @@ get_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key) -> (Val
 	}
 	if box != nil {
 		if box.value == EMPTY { return throw_reference(vm, "Cannot access '%s' before initialization", key) }
+		if !mutable && !is_cell(box.value) {
+			pc[0] = Ins(box.value)
+			requicken(pc, .GetGlobalConst)
+			return box.value, true
+		}
 	} else { box, _ = global_box(vm, key) }
 	if box != nil {
 		pc[0] = Ins(uintptr(box))

@@ -176,31 +176,31 @@ gen_start :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (res: Value
 }
 
 @(private="file")
-return_value :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+return_value :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	ret := ([^]Ins)(uintptr(r[-2]))
 	site := ret[-1]
 	caller := ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(site) + 3)))
 	caller[ins_a(site)] = Value(i)
-	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	return #must_tail next(i, ret, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 @(private="file")
-op_gen_start :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	if .Generator not_in frame_code(r).cflags { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+op_gen_start :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	if .Generator not_in frame_code(r).cflags { return #must_tail next(i, pc, r, d, vm, k, t, m, 0) }
 	sync(vm, pc, r)
 	v, ok := gen_start(vm, i, r, k)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
-	return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m, 0)
 }
 
 @(private="file")
 async_op :: proc($F: Value_Op) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		v, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 		if frame_owner(r) != nil { return v }
-		return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m)
+		return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m, 0)
 	}
 }
 
@@ -288,30 +288,30 @@ resume_inline :: #force_inline proc "contextless" (g: ^Generator, f, r: [^]Value
 @(private="file")
 in_delegation :: #force_inline proc "contextless" (g: ^Generator) -> bool { return g.state == .Suspended && ins_x(g.pc[-1]) != 0 }
 
-op_gen_iterate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_gen_iterate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	f := r[frame_code(r).nregs + GEN_SLOTS:]
 	g := (^Generator)(uintptr(r[ins_b(i)]))
-	if uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m) }
-	if in_delegation(g) { return #must_tail op_gen_delegate(i, pc, r, d, vm, k, t, m) }
+	if uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if in_delegation(g) { return #must_tail op_gen_delegate(i, pc, r, d, vm, k, t, m, acc) }
 	start, consts := resume_inline(g, f, r, pc, UNDEFINED)
-	return #must_tail next(i, start, f, d, vm, consts, t, m)
+	return #must_tail next(i, start, f, d, vm, consts, t, m, acc)
 }
 
-op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	s := r[ins_b(i) + 3:]
 	argc := ins_c(i)
 	this := s[0]
 	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s) > uintptr(vm.stack_limit) {
-		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
 	}
 	g := (^Generator)(uintptr(this))
-	if in_delegation(g) { return #must_tail op_gen_delegate(i, pc, r, d, vm, k, t, m) }
+	if in_delegation(g) { return #must_tail op_gen_delegate(i, pc, r, d, vm, k, t, m, acc) }
 	start, consts := resume_inline(g, s[1 + argc + GEN_SLOTS:], r, pc, argc > 0 ? s[1] : UNDEFINED)
-	return #must_tail next(i, start, s[1 + argc + GEN_SLOTS:], d, vm, consts, t, m)
+	return #must_tail next(i, start, s[1 + argc + GEN_SLOTS:], d, vm, consts, t, m, acc)
 }
 
 @(private="file")
-op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	root: ^Generator
 	f: [^]Value
 	v := UNDEFINED
@@ -329,7 +329,7 @@ op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	for {
 		inner := delegate_of(vm, leaf)
 		if inner == nil || inner.state > .Suspended {
-			if inner != nil && inner.state == .Running { return #must_tail op_gen_delegate_running(i, pc, r, d, vm, k, t, m) }
+			if inner != nil && inner.state == .Running { return #must_tail op_gen_delegate_running(i, pc, r, d, vm, k, t, m, acc) }
 			break
 		}
 		leaf = inner
@@ -349,13 +349,13 @@ op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	root.state = .Running
 	leaf.state = .Running
 	leaf.wait = leaf == root ? root.wait : .None
-	return #must_tail next(i, start, f, d, vm, consts, t, m)
+	return #must_tail next(i, start, f, d, vm, consts, t, m, acc)
 }
 
 @(private="file")
-op_gen_delegate_running :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	if ins_op(i) == .IterNext { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m) }
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+op_gen_delegate_running :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	if ins_op(i) == .IterNext { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private="file")
@@ -383,45 +383,45 @@ settle_delegate :: proc "contextless" (vm: ^VM, r: [^]Value, v: Value, thrown: b
 }
 
 @(private="file")
-op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
-	if !is_resumed_inline(r) { return #must_tail op_yield_leave(i, pc, r, d, vm, k, t, m) }
+op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	if !is_resumed_inline(r) { return #must_tail op_yield_leave(i, pc, r, d, vm, k, t, m, acc) }
 	g := (^Generator)(uintptr(r[-4]))
 	caller := ([^]Value)(uintptr(r[-6]))
 	back := ([^]Ins)(uintptr(r[-5]))
 	site := back[-1]
-	if is_delegate_frame(r) { return #must_tail op_yield_delegate(i, pc, r, d, vm, k, t, m) }
-	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
-	if ins_op(site) != .IterNext { return #must_tail op_yield_result(i, pc, r, d, vm, k, t, m) }
+	if is_delegate_frame(r) { return #must_tail op_yield_delegate(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_op(site) != .IterNext { return #must_tail op_yield_result(i, pc, r, d, vm, k, t, m, acc) }
 	copy_registers(gen_regs(g), r, g.n_regs)
 	g.pc = pc
 	g.state = .Suspended
 	caller[ins_a(site)] = r[ins_b(i)]
 	caller_k := ([^]Value)(uintptr(caller[-1]))
-	if ins_x(site) != 0 { return #must_tail next(i, back, caller, d, vm, caller_k, t, m) }
-	return #must_tail next(i, back[ins_sc(site):], caller, d, vm, caller_k, t, m)
+	if ins_x(site) != 0 { return #must_tail next(i, back, caller, d, vm, caller_k, t, m, acc) }
+	return #must_tail next(i, back[ins_sc(site):], caller, d, vm, caller_k, t, m, acc)
 }
 
 @(private="file")
-op_yield_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_yield_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	g := (^Generator)(uintptr(r[-4]))
 	caller := ([^]Value)(uintptr(r[-6]))
 	back := ([^]Ins)(uintptr(r[-5]))
 	site := back[-1]
-	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
-	if ins_op(site) != .IterNext { return #must_tail op_yield_result(i, pc, r, d, vm, k, t, m) }
+	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_op(site) != .IterNext { return #must_tail op_yield_result(i, pc, r, d, vm, k, t, m, acc) }
 	copy_registers(gen_regs(g), r, g.n_regs)
 	g.pc = pc
 	g.state = .Suspended
 	(^Generator)(uintptr(r[-7])).state = .Suspended
 	caller[ins_a(site)] = r[ins_b(i)]
 	offset := ins_x(site) != 0 ? 0 : ins_sc(site)
-	return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 @(private="file")
-op_yield_result :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_yield_result :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	o := (^Iter_Result)(alloc_fast(vm, size_of(Iter_Result), .Object))
-	if o == nil { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
+	if o == nil { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m, acc) }
 	template := vm.builtins.iter_result
 	(^Cell_Header)(o).bits = (^Cell_Header)(template).bits &~ CELL_GC_BITS
 	o.bf = template.bf
@@ -435,19 +435,19 @@ op_yield_result :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 	g.state = .Suspended
 	release_root(r)
 	caller[ins_a(back[-1])] = from_cell(o)
-	return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, acc)
 }
 
 @(private="file")
-op_yield_leave :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_yield_leave :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	v, ok := yield_leave(vm, i, r, k)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	return v
 }
 
 @(private="file")
-op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	v, _ := yield_leave(vm, i, r, k)
 	release_root(r)
@@ -455,8 +455,8 @@ op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]In
 	back := ([^]Ins)(uintptr(r[-5]))
 	sync(vm, back, caller)
 	offset, ok := deliver_inline(vm, back[-1], caller, v, false, ins_x(i) != 0)
-	if !ok { return #must_tail op_unwind(i, back, caller, d, vm, k, t, m) }
-	return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	if !ok { return #must_tail op_unwind(i, back, caller, d, vm, k, t, m, 0) }
+	return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
 }
 
 @(private="file")
@@ -484,22 +484,22 @@ deliver_inline :: proc "contextless" (vm: ^VM, site: Ins, caller: [^]Value, v: V
 }
 
 @(private="file")
-op_gen_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+op_gen_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	v, ok := gen_return(vm, i, r, k)
 	if is_resumed_inline(r) {
 		if is_delegate_frame(r) {
 			settle_delegate(vm, r, v, false)
-			return #must_tail next(i, vm.pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m)
+			return #must_tail next(i, vm.pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, 0)
 		}
 		caller := ([^]Value)(uintptr(r[-6]))
 		back := ([^]Ins)(uintptr(r[-5]))
 		sync(vm, back, caller)
 		deliver_inline(vm, back[-1], caller, v, true, false)
-		return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+		return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
 	}
 	if frame_owner(r) != nil { return v }
-	return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m)
+	return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m, 0)
 }
 
 unwind_inline :: proc "contextless" (vm: ^VM, r: [^]Value) -> bool {

@@ -132,11 +132,12 @@ Op :: enum u8 {
 	Exit, Resume,
 	GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim, GetPropGetter,
 	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly, SetPropSetter,
-	GetGlobalBox, SetGlobalBox,
+	GetGlobalBox, SetGlobalBox, GetGlobalConst,
 	GetModBox, SetModBox,
 	IterResult,
 	GetElemI8, GetElemU8, GetElemI16, GetElemU16, GetElemI32, GetElemU32, GetElemF16, GetElemF32, GetElemF64,
 	SetElemU8, SetElemU8C, SetElemU16, SetElemU32, SetElemF16, SetElemF32, SetElemF64,
+	AddL, SubL, MulL, DivL, AddR, SubR, MulR, DivR, AddLK, SubLK, MulLK, DivLK, KSubR, KDivR,
 	Q_LAST,
 }
 
@@ -145,7 +146,7 @@ op_words :: proc "contextless" (op: Op) -> int {
 	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv,
 	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim, .GetPropGetter,
 	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly, .SetPropSetter: return 2
-	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .CallEval: return 1
+	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst, .CallEval: return 1
 	}
 	return 0
 }

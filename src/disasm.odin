@@ -13,7 +13,7 @@ operands_of :: proc(op: Op) -> Operands {
 	case .Mov, .Neg, .Plus, .BitNot, .Not, .Inc, .Dec, .ToNumeric, .Typeof, .ToKey, .ToStr, .ToObject, .NewBox, .SetBox, .Await, .GetIter, .IterRest, .ForInPrep, .UsingAdd, .UsingFail, .CopyProps, .SetProto, .SetFnName, .SetHome, .ArrayPush, .ArraySpread: return {a = .Reg, b = .Reg}
 	case .GetBox, .GetLength: return {a = .Reg, b = .Reg}
 	case .LoadK: return {a = .Reg, bc = .Const}
-	case .GetGlobal, .SetGlobal, .DelGlobal, .GetMod, .SetMod, .GetGlobalBox, .SetGlobalBox, .GetModBox, .SetModBox: return {a = .Reg, bc = .Const}
+	case .GetGlobal, .SetGlobal, .DelGlobal, .GetMod, .SetMod, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst, .GetModBox, .SetModBox: return {a = .Reg, bc = .Const}
 	case .LoadInt, .Closure: return {a = .Reg, bc = .Num}
 	case .LoadPrim: return {a = .Reg, b = .Num}
 	case .LoadCallee, .CheckTDZ, .Return, .Throw, .Catch, .GenReturn, .IterClose, .UsingOpen, .Check, .NewTarget, .ImportMeta, .CtorReturn, .CreateArgs, .CreateRest: return {a = .Reg, b = .Num}
@@ -23,7 +23,7 @@ operands_of :: proc(op: Op) -> Operands {
 	case .ThrowErr: return {a = .Num, c = .Const}
 	case .AddI ..= .UShrI, .GetElemI: return {a = .Reg, b = .Reg, c = .Imm}
 	case .SetElemI: return {a = .Reg, b = .Num, c = .Reg}
-	case .AddK ..= .KDiv: return {a = .Reg, b = .Reg, c = .Const}
+	case .AddK ..= .KDiv, .AddLK ..= .KDivR: return {a = .Reg, b = .Reg, c = .Const}
 	case .Jmp, .JIterPristine: return {bc = .Jump}
 	case .JTrue ..= .JNotUndef: return {a = .Reg, bc = .Jump}
 	case .JLt ..= .JSNe, .IterNext, .ForInNext, .UsingStep, .Yield: return {a = .Reg, b = .Reg, c = .Jump}
