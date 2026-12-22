@@ -258,9 +258,10 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 @(private = "file") string_pad :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $at_start: bool) -> (ret: Value, ok: bool) {
 	s := this_string(vm, this) or_return
 	target := to_length(vm, arg(args, argc, 0)) or_return
+	if target <= i64(s.len) { return from_cell(s), true }
 	filler := vm.atoms.chars[' ']
 	if v := arg(args, argc, 1); !is_undefined(v) { filler = to_str(vm, v) or_return }
-	if target <= i64(s.len) || filler.len == 0 { return from_cell(s), true }
+	if filler.len == 0 { return from_cell(s), true }
 	if target > STR_MAX_LEN { return string_value(str_too_long(vm)) }
 	fill := int(target) - int(s.len)
 	v, f := str_view(vm, s), str_view(vm, filler)
