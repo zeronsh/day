@@ -43,6 +43,7 @@ void day_free(day_vm *vm);
 void day_set_heap_limit(day_vm *vm, size_t bytes);
 size_t day_heap_size(day_vm *vm);
 void day_collect(day_vm *vm);
+bool day_idle(day_vm *vm, uint64_t microseconds);
 void day_adjust_memory(day_vm *vm, ptrdiff_t bytes);
 day_vm *day_enter(day_vm *vm);
 void day_leave(day_vm *vm, day_vm *outer);

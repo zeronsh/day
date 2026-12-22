@@ -123,6 +123,11 @@ impl Vm {
         unsafe { raw::day_collect(self.core().raw) }
     }
 
+    pub fn idle(&mut self, budget: Duration) -> bool {
+        self.core().shared.flush();
+        unsafe { raw::day_idle(self.core().raw, budget.as_micros().min(u64::MAX.into()) as u64) }
+    }
+
     pub fn set_eval(&mut self, allowed: bool) {
         unsafe { raw::day_set_eval(self.core().raw, allowed) }
     }

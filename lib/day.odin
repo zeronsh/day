@@ -130,6 +130,12 @@ collect :: proc "c" (vm: ^VM) {
 	day.gc_collect(vm, true)
 }
 
+@(export, link_name = "day_idle")
+idle :: proc "c" (vm: ^VM, microseconds: u64) -> bool {
+	day.enter(vm)
+	return day.gc_idle(vm, i64(min(microseconds, u64(max(i64)) / 4e3)) * 1000)
+}
+
 @(export, link_name = "day_adjust_memory")
 adjust_memory :: proc "c" (vm: ^VM, bytes: int) { day.gc_external(vm, max(bytes, -vm.heap.external)) }
 

@@ -85,6 +85,7 @@ extern "C" {
     pub fn day_set_heap_limit(vm: *mut day_vm, bytes: usize);
     pub fn day_heap_size(vm: *mut day_vm) -> usize;
     pub fn day_collect(vm: *mut day_vm);
+    pub fn day_idle(vm: *mut day_vm, microseconds: u64) -> bool;
     pub fn day_adjust_memory(vm: *mut day_vm, bytes: isize);
     pub fn day_enter(vm: *mut day_vm) -> *mut day_vm;
     pub fn day_leave(vm: *mut day_vm, outer: *mut day_vm);

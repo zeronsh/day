@@ -373,6 +373,43 @@ static day_value enter_again(day_vm *vm, const day_arguments *a) {
 	return day_boolean(true);
 }
 
+static void idle(day_vm *vm) {
+	day_set_heap_limit(vm, (size_t)1 << 30);
+	while (day_idle(vm, 1000)) {}
+	CHECK(!day_idle(vm, 0) && !day_idle(vm, 1000000));
+	released = 0;
+	size_t before = day_heap_size(vm);
+	day_scope scope = day_open_scope(vm);
+	put_global(vm, "LOAD", day_number(LOAD));
+	day_ref kept = day_hold(vm, eval(vm, "Array.from({ length: 300000 / LOAD }, (_, i) => ({ i, text: 'text ' + i }))"));
+	day_value local = eval(vm, "({ deep: { value: 7 } })");
+	for (int i = 0; i < 4; i++) day_host_object(vm, &image_class, vm, day_null()), day_adjust_memory(vm, 1 << 20);
+	eval(vm, "{ let last; for (let i = 0; i < 30000 / LOAD; i++) last = { last: i % 100 ? last : null, i } }");
+	day_adjust_memory(vm, 64 << 20);
+	CHECK(day_heap_size(vm) > before + (68 << 20) && (LOAD > 1 || day_idle(vm, 0)));
+	int calls = 0;
+	uint64_t longest = 0;
+	for (bool more = true; more; calls++) {
+		uint64_t from = now_ms();
+		more = day_idle(vm, 50);
+		uint64_t took = now_ms() - from;
+		if (took > longest) longest = took;
+		CHECK(calls < 1000000);
+		if (calls == 0) eval(vm, "globalThis.late = { made: { between: 'calls' } }");
+	}
+	CHECK((LOAD > 1 || calls > 3) && longest < 20 + SLACK);
+	CHECK(is_text(vm, eval(vm, "late.made.between"), "calls"));
+	CHECK(is_text(vm, day_get(vm, day_get(vm, day_held(vm, kept), "299"), "text"), "text 299"));
+	CHECK(day_equal(vm, day_get(vm, day_get(vm, local, "deep"), "value"), day_number(7)));
+	day_close_scope(vm, scope, day_undefined());
+	day_drop(vm, kept);
+	eval(vm, "delete globalThis.late; delete globalThis.LOAD");
+	day_adjust_memory(vm, 64 << 20);
+	while (day_idle(vm, 1000)) {}
+	day_adjust_memory(vm, -(128 << 20));
+	CHECK(released >= 3 && day_heap_size(vm) < before + (2 << 20));
+}
+
 static void visits(day_vm *vm) {
 	day_vm *other = day_new(), *outer = day_enter(vm);
 	CHECK(!outer);
@@ -468,7 +505,7 @@ static void frozen(day_vm *vm) {
 }
 
 int main(int count, char **arguments) {
-	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, visits, exchange, crowds, limits, frozen};
+	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, visits, exchange, crowds, limits, frozen, idle};
 	size_t total = sizeof tests / sizeof *tests;
 	if (count == 2) {
 		day_vm *vm = day_new();

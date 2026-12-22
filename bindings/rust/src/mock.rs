@@ -163,6 +163,9 @@ pub unsafe fn day_heap_size(_: *mut day_vm) -> usize {
     0
 }
 pub unsafe fn day_collect(_: *mut day_vm) {}
+pub unsafe fn day_idle(_: *mut day_vm, _: u64) -> bool {
+    false
+}
 pub unsafe fn day_adjust_memory(_: *mut day_vm, _: isize) {}
 pub unsafe fn day_set_eval(_: *mut day_vm, _: bool) {}
 pub unsafe fn day_freeze(_: *mut day_vm) -> bool {
