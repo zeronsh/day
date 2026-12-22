@@ -42,7 +42,7 @@ E_Priv     :: struct { using node: Node, obj: Expr, name: string , optional: boo
 E_PrivIn   :: struct { using node: Node, name: string, obj: Expr }
 E_Chain    :: struct { using node: Node, x: Expr }
 E_Seq      :: struct { using node: Node, exprs: []Expr }
-E_Spread   :: struct { using node: Node, x: Expr }
+E_Spread   :: struct { using node: Node, x: Expr, comma: bool }
 E_Yield    :: struct { using node: Node, x: Expr, delegate: bool }
 E_Await    :: struct { using node: Node, x: Expr }
 E_Meta     :: struct { using node: Node, kind: enum u8 { New_Target, Import_Meta } }
@@ -65,7 +65,7 @@ Var_Kind  :: enum u8 { Var, Let, Const, Using, Await_Using }
 Declarator :: struct { target: Pattern, init: Expr, pos: Pos }
 S_Expr    :: struct { using node: Node, x: Expr }
 S_Var     :: struct { using node: Node, kind: Var_Kind, decls: []Declarator }
-S_Func    :: struct { using node: Node, fn: ^Func }
+S_Func    :: struct { using node: Node, fn: ^Func, annexb_hoist: bool }
 S_Class   :: struct { using node: Node, class: ^Class }
 S_Block   :: struct { using node: Node, body: []Stmt, scope: ^Scope }
 S_If      :: struct { using node: Node, test: Expr, then, else_: Stmt }
@@ -82,7 +82,7 @@ S_Try     :: struct { using node: Node, block: ^S_Block, param: Pattern, param_s
 Case      :: struct { test: Expr , body: []Stmt }
 S_Switch  :: struct { using node: Node, x: Expr, cases: []Case, scope: ^Scope }
 S_Labeled :: struct { using node: Node, label: string, body: Stmt }
-S_With    :: struct { using node: Node, obj: Expr, body: Stmt }
+S_With    :: struct { using node: Node, obj: Expr, body: Stmt, scope: ^Scope }
 S_Empty   :: struct { using node: Node }
 S_Debugger :: struct { using node: Node }
 Import_Spec :: struct { imported, local: string, pos: Pos, star: bool }
@@ -94,7 +94,7 @@ Decl_Kind :: enum u8 { Var, Param, Let, Const, Class, Function , Catch_Param, Fn
 Decl :: struct {
 	name: string, kind: Decl_Kind, pos: Pos, fn: ^Func ,
 
-	captured, reassigned, used_before_init: bool, reg: int, user: rawptr,
+	annexb: bool, captured, reassigned, used_before_init: bool, reg: int, user: rawptr,
 }
 Scope_Kind :: enum u8 { Function_Params, Function_Body, Block, Script, Module, Eval, Class, With, Catch }
 Scope :: struct {
@@ -108,12 +108,12 @@ Param    :: struct { target: Pattern, init: Expr }
 Func :: struct {
 	using node: Node, name: string, kind: Fn_Kind,
 	is_async, is_generator, is_strict: bool,
-	simple_params: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool,
+	simple_params, has_dup_params: bool, uses_args, uses_this, uses_super, uses_new_target, has_direct_eval: bool,
 	params: []Param, rest: Pattern, length: int,
 	body: []Stmt, expr_body: Expr,
 	param_scope, body_scope: ^Scope,
 	parent: ^Func, inner_count: int, user: rawptr,
 	module: ^Module_Info,
 }
-Class :: struct { using node: Node, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func , members: []Property }
+Class :: struct { using node: Node, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func , members: []Property, field_init, static_init: ^Func }
 Syntax_Error :: struct { pos: Pos, msg: string, is_reference: bool }

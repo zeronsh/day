@@ -67,11 +67,6 @@ iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, o
 iter_close :: proc "contextless" (vm: ^VM, it: ^Iter, throwing: bool) -> bool { todo("iter_close") }
 Iter :: struct { iter, next: Value, index: int }
 
-Parse_Goal :: enum u8 { Script, Module, Eval, Function_Body }
-Parse_Options :: struct { goal: Parse_Goal, strict, allow_new_target, allow_super_prop, allow_super_call, in_class_field: bool, private_names: []string }
-
-parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Syntax_Error)) { todo("parse") }
-
 compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Syntax_Error)) { todo("compile") }
 disasm :: proc(vm: ^VM, code: ^Code) { todo("disasm") }
 code_pos :: proc "contextless" (code: ^Code, pc: int) -> Pos { todo("code_pos") }
