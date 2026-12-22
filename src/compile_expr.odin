@@ -485,6 +485,8 @@ gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
 }
 
 gen_super_get :: proc(g: ^Gen, s: ^E_Super, name: string, index: Expr, dst: int, pos: Pos) {
+	mark := g.next
+	defer g.next = mark
 	recv := super_receiver(g, s)
 	key: int
 	if index != nil { key = expr_any(g, index) } else { key = temp(g); load_string(g, key, name) }

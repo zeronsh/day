@@ -160,6 +160,10 @@ rebuild_scope :: proc(vm: ^VM, s: ^Eval_Scope) -> ^Env {
 	return outermost
 }
 
+has_arguments_object :: proc(vars: ^Env) -> bool {
+	return vars != nil && vars.kind == .Eval_Vars && vars.parent != nil && vars.parent.kind == .Fn_Top && vars.fn.args_b != nil
+}
+
 @(private = "file")
 hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 	if func.is_strict { return "" }
@@ -176,6 +180,9 @@ hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 				}
 			}
 			#partial switch e.scope.kind {
+			case .Function_Params:
+				if i >= 0 && e.scope.decls[i].kind == .Param { return d.name }
+				if d.name == "arguments" && has_arguments_object(e.parent) { return d.name }
 			case .Function_Body, .Script, .Module: break walk
 			}
 		}

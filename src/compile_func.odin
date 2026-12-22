@@ -218,7 +218,7 @@ enter_body_scope :: proc(g: ^Gen) {
 	for &d in func.body_scope.decls {
 		b := (^Binding)(d.user)
 		if b.kind != .Var || !b.touched { continue }
-		if outer := env_find(params, b.name); outer != nil && outer.kind == .Param {
+		if outer := parameter_behind(g.fn, params, b.name); outer != nil {
 			mark := g.next
 			t := temp(g)
 			load_binding(g, outer, false, t)
