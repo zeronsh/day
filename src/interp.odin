@@ -647,11 +647,12 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.CallEval] = op_call_eval
 	d[Op.New] = op_new
 	d[Op.NewSpread] = op_new_slow
-	d[Op.SuperCall] = op_new_slow
+	d[Op.SuperCall] = op_super_call
+	d[Op.SuperForward] = op_super_forward
 	d[Op.SuperCallSpread] = op_new_slow
 	d[Op.NewResult] = op_new_result
-	d[Op.SuperCtor] = slow(op_super_ctor, 0)
-	d[Op.NewTarget] = slow(op_new_target, 0)
+	d[Op.SuperCtor] = op_super_ctor
+	d[Op.NewTarget] = op_new_target
 	d[Op.CtorReturn] = op_ctor_return
 	d[Op.Return] = op_return
 	d[Op.ReturnUndef] = op_return_undef

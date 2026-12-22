@@ -99,7 +99,7 @@ Op :: enum u8 {
 	SuperCall,
 	SuperCallSpread,
 	NewResult,
-	SuperCtor,
+	SuperCtor, SuperForward,
 	CallEval,
 	NewTarget,
 	CtorReturn,

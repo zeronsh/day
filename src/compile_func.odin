@@ -8,6 +8,7 @@ gen_body :: proc(g: ^Gen) {
 	g.local_top = g.next
 	reset_bindings(g)
 	mapped := maps_arguments(g)
+	forwarded := fn.default_ctor && func.kind == .Derived_Ctor ? forward_to_parent(g) : NO_REG
 	extras := alloc_pseudo(g, fn.args_b)
 	if fn.args_b != nil && fn.args_b.touched { emit(g, .CreateArgs, extras, 0, 0, mapped ? 1 : (!func.is_strict && func.simple_params ? 2 : 0)) }
 	rest := NO_REG
@@ -15,9 +16,6 @@ gen_body :: proc(g: ^Gen) {
 		rest = temp(g)
 		has_args := fn.args_b != nil && fn.args_b.touched
 		emit(g, .CreateRest, rest, nparams, has_args ? extras : 0, has_args ? 1 : 0)
-	} else if fn.default_ctor && func.kind == .Derived_Ctor {
-		rest = temp(g)
-		emit(g, .CreateRest, rest, 0)
 	}
 	if b := fn.nt_b; b != nil && b.touched { b.reg = temp(g); emit(g, .NewTarget, b.reg); box_pseudo(g, b) }
 	if b := fn.args_b; b != nil && b.touched { box_pseudo(g, b) }
@@ -43,7 +41,7 @@ gen_body :: proc(g: ^Gen) {
 	case .Static_Block: gen_static_inits(g, fn.class)
 	}
 	if fn.default_ctor {
-		if func.kind == .Derived_Ctor { gen_default_derived(g, rest) }
+		if func.kind == .Derived_Ctor { gen_default_derived(g, forwarded) }
 		emit(g, .ReturnUndef)
 		emit_stubs(g)
 		return

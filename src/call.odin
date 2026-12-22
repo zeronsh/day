@@ -108,7 +108,7 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	if fn.kind != .Function { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
 	cache := &code.instance
-	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_derived(i, pc, r, d, vm, k, t, m, acc) }
 	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
 	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
@@ -120,6 +120,82 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
 	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+}
+
+op_new_derived :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	f := r[ins_b(i) + 3:]
+	callee := f[-3]
+	code := (^Function)(uintptr(callee)).code
+	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	callee_k := code.k
+	f[0] = EMPTY
+	f[-2] = Value(uintptr(pc))
+	f[-1] = Value(uintptr(callee_k))
+	vm.new_target = callee
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+}
+
+@(private = "file")
+super_receiver :: #force_inline proc "contextless" (vm: ^VM, code: ^Code, new_target: Value, m: u64) -> Value {
+	if .Derived in code.cflags { return EMPTY }
+	if u64(new_target) & m != 0 || as_cell(new_target).kind != .Function { return UNDEFINED }
+	nt := (^Function)(uintptr(new_target))
+	cache := &nt.code.instance
+	if cache.fn_shape != ~nt.shape || (^Value)(uintptr(nt.bf) + uintptr(cache.proto_offset))^ != cache.proto { return UNDEFINED }
+	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
+	if o == nil { return UNDEFINED }
+	(^u64)(o)^ = cache.header
+	o.bf = empty_elements()
+	return from_cell(o)
+}
+
+op_super_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	f := r[ins_b(i) + 3:]
+	callee, new_target := f[-3], f[0]
+	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	fn := (^Function)(uintptr(callee))
+	if fn.kind != .Function || .Constructor not_in fn.flags { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	code := fn.code
+	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	this := super_receiver(vm, code, new_target, m)
+	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	callee_k := code.k
+	f[0] = this
+	f[-2] = Value(uintptr(pc))
+	f[-1] = Value(uintptr(callee_k))
+	vm.new_target = new_target
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+}
+
+op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	argc := uintptr(frame_argc(vm, r))
+	parent := obj_proto(vm, frame_callee(r))
+	new_target := vm.new_target
+	above := max(uintptr(frame_code(r).nregs), argc + 1)
+	if parent == nil || parent.kind != .Function || .Constructor not_in parent.flags || uintptr(r[above + argc:]) > uintptr(vm.stack_limit) { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc) }
+	fn := (^Function)(parent)
+	code := fn.code
+	this := super_receiver(vm, code, new_target, m)
+	if this == UNDEFINED { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc) }
+	callee_k := code.k
+	f := link_frame(r, above, i & 0xffff_0000 | Ins(Op.NewSpread), pc, from_cell(fn), callee_k)
+	f[0] = this
+	for j: uintptr = 1; intrinsics.expect(j <= argc, false); j += 1 { f[j] = r[j] }
+	for j := argc + 1; intrinsics.expect(j <= uintptr(code.nparams), false); j += 1 { f[j] = UNDEFINED }
+	r[ins_a(i) + 3] = this
+	vm.argc = int(argc)
+	return #must_tail next(i, code.ins, f, d, vm, callee_k, t, m, acc)
+}
+
+op_super_forward_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	argc := frame_argc(vm, r)
+	sync(vm, pc, r)
+	parent := obj_proto(vm, frame_callee(r))
+	vm.top = r[max(int(frame_code(r).nregs), argc + 1):]
+	v, ok := construct_ptr(vm, parent == nil ? NULL : from_cell(parent), vm.new_target, r[1:], argc)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -186,7 +262,7 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 			nt.code.instance = {
 				proto        = proto,
 				header       = shape.header,
-				fn_shape     = nt.shape,
+				fn_shape     = .Derived in nt.code.cflags ? ~nt.shape : nt.shape,
 				proto_offset = i32(loc.offset),
 				size         = u32(16 + 8 * cap),
 			}
@@ -218,19 +294,19 @@ op_ctor_return_error :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]In
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 }
 
-op_super_ctor :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	p := get_prototype_of(vm, as_object(r[ins_b(i)])) or_return
+op_super_ctor :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	p := obj_proto(vm, as_object(r[ins_b(i)]))
 	r[ins_a(i)] = p == nil ? NULL : from_cell(p)
-	return true
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_new_target :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+op_new_target :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := UNDEFINED
 	#partial switch ins_op(([^]Ins)(uintptr(r[-2]))[-1]) {
 	case .New, .NewSpread, .SuperCall, .SuperCallSpread: v = vm.new_target
 	}
 	r[ins_a(i)] = v
-	return true
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
 op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

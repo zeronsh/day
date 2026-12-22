@@ -9,16 +9,19 @@ accessor_at :: #force_inline proc "contextless" (o: ^Object, ic: u64) -> ^Access
 	return (^Accessor)(uintptr(slot^))
 }
 
-resume_frame :: #force_inline proc "contextless" (r: [^]Value, result: Ins, pc: [^]Ins, callee: Value, callee_k: [^]Value) -> [^]Value {
-	n := uintptr(frame_code(r).nregs)
-	s := r[n:]
-	s[0] = Value(result | Ins(n + 3) << 32)
+link_frame :: #force_inline proc "contextless" (r: [^]Value, above: uintptr, site: Ins, pc: [^]Ins, callee: Value, callee_k: [^]Value) -> [^]Value {
+	s := r[above:]
+	s[0] = Value(site | Ins(above + 3) << 32)
 	s[1] = Value(Op.Resume)
 	s[2] = Value(uintptr(pc))
 	s[3] = callee
 	s[4] = Value(uintptr(&s[1]))
 	s[5] = Value(uintptr(callee_k))
 	return s[RESUME_SLOTS:]
+}
+
+resume_frame :: #force_inline proc "contextless" (r: [^]Value, result: Ins, pc: [^]Ins, callee: Value, callee_k: [^]Value) -> [^]Value {
+	return link_frame(r, uintptr(frame_code(r).nregs), result, pc, callee, callee_k)
 }
 
 resolve_return :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins) -> [^]Ins {

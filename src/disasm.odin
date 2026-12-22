@@ -9,14 +9,14 @@ Operands :: struct { a, b, c, bc: Operand }
 
 operands_of :: proc(op: Op) -> Operands {
 	#partial switch op {
-	case .Nop, .ReturnUndef, .Debugger, .LoopHint, .GenStart, .ThisSloppy, .SuperCtor, .Exit: return {}
+	case .Nop, .ReturnUndef, .Debugger, .LoopHint, .GenStart, .ThisSloppy, .Exit: return {}
 	case .MovGetProp ..= .IncJLeK, .Mov, .Neg, .Plus, .BitNot, .Not, .Inc, .Dec, .ToNumeric, .Typeof, .ToKey, .ToStr, .ToObject, .NewBox, .SetBox, .Await, .GetIter, .IterRest, .ForInPrep, .UsingAdd, .UsingFail, .CopyProps, .SetProto, .SetFnName, .SetHome, .ArrayPush, .ArraySpread: return {a = .Reg, b = .Reg}
 	case .GetBox, .GetLength: return {a = .Reg, b = .Reg}
 	case .LoadK: return {a = .Reg, bc = .Const}
 	case .GetGlobal, .SetGlobal, .DelGlobal, .GetMod, .SetMod, .GetGlobalBox, .SetGlobalBox, .GetGlobalConst, .GetModBox, .SetModBox: return {a = .Reg, bc = .Const}
 	case .LoadInt, .Closure: return {a = .Reg, bc = .Num}
 	case .LoadPrim: return {a = .Reg, b = .Num}
-	case .LoadCallee, .CheckTDZ, .Return, .Throw, .Catch, .GenReturn, .IterClose, .UsingOpen, .Check, .NewTarget, .ImportMeta, .CtorReturn, .CreateArgs, .CreateRest: return {a = .Reg, b = .Num}
+	case .LoadCallee, .CheckTDZ, .Return, .Throw, .Catch, .GenReturn, .IterClose, .UsingOpen, .Check, .NewTarget, .ImportMeta, .CtorReturn, .CreateArgs, .CreateRest, .SuperForward: return {a = .Reg, b = .Num}
 	case .GetUp, .GetUpVal: return {a = .Reg, b = .Up}
 	case .SetUp: return {a = .Up, b = .Reg}
 	case .DeclGlobals: return {c = .Const}

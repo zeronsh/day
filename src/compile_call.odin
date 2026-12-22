@@ -195,20 +195,18 @@ call_field_init :: proc(g: ^Gen, this: int) {
 	g.next = mark
 }
 
-gen_default_derived :: proc(g: ^Gen, rest: int) {
-	mark := g.next
+forward_to_parent :: proc(g: ^Gen) -> int {
 	f := alloc_regs(g, FRAME_SLOTS + 1)
-	emit(g, .LoadCallee, f)
-	emit(g, .SuperCtor, f, f)
-	load_binding(g, pseudo_binding(g.r, g.fn, .New_Target), false, f + 3)
-	mov(g, f + 4, rest)
-	emit(g, .SuperCallSpread, f, f)
+	emit(g, .SuperForward, f)
 	emit(g, .NewResult, f, f)
 	g.next = f + 1
-	init_binding(g, g.fn.this_b, f)
+	return f
+}
+
+gen_default_derived :: proc(g: ^Gen, this: int) {
+	init_binding(g, g.fn.this_b, this)
 	if ci := g.fn.class; ci.has_fields { gen_field_inits(g, ci) }
-	emit(g, .Return, f)
-	g.next = mark
+	emit(g, .Return, this)
 }
 
 gen_yield :: proc(g: ^Gen, x: ^E_Yield, dst: int) {
