@@ -14,6 +14,15 @@ import { scopes } from "./scopes.mjs";
 import { sites } from "./sites.mjs";
 import { arith, dates, json, numbers, regexp, strings } from "./values.mjs";
 
+const DEAD = `if (NEVER) { ${"ZZ = ZZ + NEVER; ".repeat(9000)}}`;
+const BLOCK = /^\s*(\w+: )?((async )?function\*?|for|if|while|do|try|\}? ?(catch|finally|else)|P\(.*=>) ?.*\{$/;
+
+function long(r) {
+  const lines = PROFILES[r.pick(["mixed", "capture", "control", "calls", "gens"])](r).split("\n");
+  const at = new Set(r.some(lines.flatMap((line, i) => (BLOCK.test(line) ? [i] : [])), 0.05).slice(0, 5));
+  return ["var NEVER = 0, ZZ = 0;", ...lines.flatMap((line, i) => (at.has(i) ? [line, DEAD] : [line]))].join("\n");
+}
+
 export const PROFILES = {
   mixed: focused("mixed"),
   capture: focused("capture"),
@@ -44,6 +53,7 @@ export const PROFILES = {
   early,
   order,
   builtins,
+  long,
 };
 
 export function generate(profile, seed) {
