@@ -60,14 +60,7 @@ set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("s
 
 code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) { todo("code_drop_dead_caches") }
 interp_drop_caches :: proc "contextless" (vm: ^VM) { todo("interp_drop_caches") }
-new_error :: proc "contextless" (vm: ^VM, proto: ^Object, message: Value) -> ^Object { todo("new_error") }
-error_capture_stack :: proc "contextless" (vm: ^VM, o: ^Object, skip_until: ^Object) { todo("error_capture_stack") }
 
-throw_value :: proc "contextless" (vm: ^VM, v: Value) -> (Value, bool) { todo("throw_value") }
-throw_type :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_type") }
-throw_range :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_range") }
-throw_syntax :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_syntax") }
-throw_reference :: proc "contextless" (vm: ^VM, fmt: string, args: ..any) -> (Value, bool) { todo("throw_reference") }
 iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (Iter, bool) { todo("iter_open") }
 iter_open_with :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (Iter, bool) { todo("iter_open_with") }
 iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, ok: bool) { todo("iter_next") }

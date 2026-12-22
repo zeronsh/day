@@ -169,6 +169,7 @@ inspect_symbol :: proc(vm: ^VM, sb: ^strings.Builder, v: Value) {
 @(private="file")
 inspect_error_header :: proc(vm: ^VM, sb: ^strings.Builder, o: ^Object) {
 	stack := own_data(vm, o, vm.names.stack)
+	if stack == EMPTY { stack = from_cell(error_frames_string(vm, o)) }
 	name, message := inherited_data(vm, o, vm.names.name), inherited_data(vm, o, vm.names.message)
 	if is_string(name) { write_js_string(vm, sb, as_string(name)) } else { strings.write_string(sb, "Error") }
 	if is_string(message) && as_string(message).len > 0 {
@@ -176,10 +177,10 @@ inspect_error_header :: proc(vm: ^VM, sb: ^strings.Builder, o: ^Object) {
 		write_js_string(vm, sb, as_string(message))
 	}
 	if is_string(stack) && as_string(stack).len > 0 {
-		strings.write_byte(sb, '\n')
 		text := str_to_utf8(vm, as_string(stack))
 		defer delete(text)
-		strings.write_string(sb, strings.trim_right_space(text))
+		strings.write_byte(sb, '\n')
+		strings.write_string(sb, strings.trim(text, "\r\n"))
 	}
 }
 

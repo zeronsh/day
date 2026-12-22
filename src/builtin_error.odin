@@ -6,7 +6,7 @@ error_kind :: proc "contextless" (vm: ^VM) -> Proto { return Proto(as_int((^Nati
 @(private="file")
 error_allocate :: proc "contextless" (vm: ^VM, new_target: Value) -> (o: ^Object, ok: bool) {
 	proto := proto_from_ctor(vm, new_target, error_kind(vm)) or_return
-	return new_object_kind(vm, .Error, size_of(Object), proto), true
+	return new_error_object(vm, proto), true
 }
 
 @(private="file")
@@ -83,7 +83,7 @@ suppressed_error_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 }
 
 new_suppressed_error :: proc "contextless" (vm: ^VM, error, suppressed: Value) -> Value {
-	o := new_object_kind(vm, .Error, size_of(Object), vm.protos[.Suppressed_Error])
+	o := new_error_object(vm, vm.protos[.Suppressed_Error])
 	put(vm, o, vm.names.error, error, ATTR_HIDDEN)
 	put(vm, o, vm.names.suppressed, suppressed, ATTR_HIDDEN)
 	error_capture_stack(vm, o, nil)
@@ -137,6 +137,7 @@ init_error :: proc(vm: ^VM) {
 	def_fn(vm, base, "isError", 1, error_is_error)
 	def_fn(vm, base, "captureStackTrace", 2, error_capture_stack_trace)
 	def_fn(vm, vm.protos[.Error], "toString", 0, error_proto_to_string)
+	def_getter(vm, vm.protos[.Error], "stack", error_stack_get, error_stack_set)
 	init_error_type(vm, .Type_Error, "TypeError", 1, error_call, error_construct)
 	init_error_type(vm, .Range_Error, "RangeError", 1, error_call, error_construct)
 	init_error_type(vm, .Syntax_Error, "SyntaxError", 1, error_call, error_construct)
