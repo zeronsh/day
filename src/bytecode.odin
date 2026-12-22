@@ -158,7 +158,7 @@ Check_Kind :: enum u8 { Iter_Result, Coercible }
 Error_Kind :: enum u8 { Type, Reference, Syntax, Range }
 Object_Template :: struct { using cell: Cell, shape_id: Shape_Id, n: u32, keys: [^]Key }
 Jump_Table :: struct { using cell: Cell, lo, n: i32, off: [^]i32 }
-Template_Site :: struct { using cell: Cell, n, first: u32, object: ^Object }
+Template_Site :: struct { using cell: Cell, n, first: u32 }
 Global_Decls :: struct { using cell: Cell, deletable: bool, lets, consts, vars, annex_b, funcs: []Key }
 
 Code :: struct {

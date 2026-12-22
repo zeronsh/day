@@ -471,6 +471,7 @@ for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool
 	st.shape = o.shape
 	st.keys = keys
 	st.n = elem_hdr(keys).len
+	barrier_cell(vm, st)
 	return true
 }
 

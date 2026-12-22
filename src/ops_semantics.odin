@@ -500,12 +500,13 @@ template_build :: proc "contextless" (vm: ^VM, strings: []Value) -> (o: ^Object,
 }
 
 template_object_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	site := (^Template_Site)(uintptr(k[ins_c(i)]))
-	if site.object == nil {
-		site.object = template_build(vm, k[site.first:][:2 * site.n]) or_return
-		barrier_cell(vm, site)
+	v := &k[ins_c(i)]
+	if as_cell(v^).kind == .Internal {
+		site := (^Template_Site)(uintptr(v^))
+		v^ = from_cell(template_build(vm, k[site.first:][:2 * site.n]) or_return)
+		barrier(vm, frame_code(r), v^)
 	}
-	r[ins_a(i)] = from_cell(site.object)
+	r[ins_a(i)] = v^
 	return true
 }
 
