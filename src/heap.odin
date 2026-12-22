@@ -41,6 +41,14 @@ BLOCK_SIZE :: 1 << BLOCK_SHIFT
 BLOCK_GRANULES :: BLOCK_SIZE >> GRANULE_SHIFT
 BLOCK_MARK_WORDS :: BLOCK_GRANULES / 64
 RESERVE_BYTES :: 32 << 30
+MAX_BLOCKS :: RESERVE_BYTES >> BLOCK_SHIFT
+FIRST_BLOCKS :: 128 << 20 >> BLOCK_SHIFT
+HEAP_SLOT :: uintptr(64 << 30)
+HEAP_SLOTS :: 512
+HEAP_SPACE :: uintptr(0x2000_0000_0000)
+MARKS_AT :: uintptr(RESERVE_BYTES)
+LAST_MARKS_AT :: MARKS_AT + 1 << 30
+BLOCKS_AT :: LAST_MARKS_AT + 1 << 30
 SMALL_DIRECT_MAX :: 128
 SMALL_MAX :: 8192
 CHUNK_GRANULES :: 1024
@@ -83,6 +91,7 @@ Heap :: struct {
 	blocks:     [^]Heap_Block,
 	n_blocks:   u32,
 	max_blocks: u32,
+	mapped:     u32,
 	avail:      [N_CLASSES]u32,
 	spans:      Vec(Span),
 	remembered: Vec(^Cell),
@@ -132,18 +141,59 @@ vec_grow :: #force_no_inline proc "contextless" (v: ^Vec($T)) {
 }
 
 @(private = "file")
-map_pages :: proc "contextless" (n: uint) -> uintptr {
-	p := mmap(nil, n, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0)
+map_pages :: proc "contextless" (n: uint, at: uintptr = 0) -> uintptr {
+	p := mmap(rawptr(at), n, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0)
 	return p == rawptr(~uintptr(0)) ? 0 : uintptr(p)
 }
 
-heap_init :: proc(vm: ^VM) {
-	h := &vm.heap
-	c := 1
-	for u in 1 ..= SMALL_MAX / 16 {
-		if u > int(class_units[c]) { c += 1 }
-		class_of_units[u] = u8(c)
+@(private = "file")
+region_extend :: proc "contextless" (base: uintptr, unit, from, to: u32) -> bool {
+	at, n := base + uintptr(from) * uintptr(unit), uint(to - from) * uint(unit)
+	p := map_pages(n, at)
+	if p == at { return true }
+	if p != 0 { munmap(rawptr(p), n) }
+	return false
+}
+
+@(private = "file")
+heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
+	Region :: struct { base: uintptr, unit: u32 }
+	regions := [?]Region{{h.base, BLOCK_SIZE}, {uintptr(h.marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.last_marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.blocks), size_of(Heap_Block)}}
+	for r, i in regions {
+		if region_extend(r.base, r.unit, h.mapped, to) { continue }
+		for done in regions[:i] { munmap(rawptr(done.base + uintptr(h.mapped) * uintptr(done.unit)), uint(to - h.mapped) * uint(done.unit)) }
+		return false
 	}
+	h.mapped = to
+	return true
+}
+
+@(private = "file")
+heap_grow :: #force_no_inline proc "contextless" (h: ^Heap, need: u32) -> bool {
+	if need > h.max_blocks { return false }
+	if need <= h.mapped { return true }
+	return heap_extend(h, clamp(need, h.mapped * 2, h.max_blocks)) || heap_extend(h, (need + 511) &~ 511)
+}
+
+@(private = "file") heap_slot: u64
+
+@(private = "file")
+heap_place :: proc "contextless" (h: ^Heap) -> bool {
+	if intrinsics.atomic_load(&heap_slot) == 0 {
+		probe: u8 = ---
+		intrinsics.atomic_compare_exchange_strong(&heap_slot, 0, u64(uintptr(h)) >> 4 ~ u64(uintptr(&probe)) >> 4 ~ u64(time.tick_now()._nsec) | 1)
+	}
+	h.max_blocks = MAX_BLOCKS
+	for _ in 0 ..< 4 {
+		at := HEAP_SPACE + uintptr(intrinsics.atomic_add(&heap_slot, 1) % HEAP_SLOTS) * HEAP_SLOT
+		h.base, h.marks, h.last_marks, h.blocks = at, ([^]u64)(at + MARKS_AT), ([^]u64)(at + LAST_MARKS_AT), ([^]Heap_Block)(at + BLOCKS_AT)
+		if heap_extend(h, FIRST_BLOCKS) { return true }
+	}
+	return false
+}
+
+@(private = "file")
+heap_reserve :: proc(h: ^Heap) {
 	size := uint(RESERVE_BYTES)
 	raw: uintptr
 	for {
@@ -154,10 +204,21 @@ heap_init :: proc(vm: ^VM) {
 	}
 	h.base = (raw + BLOCK_SIZE - 1) &~ (BLOCK_SIZE - 1)
 	h.max_blocks = u32(size >> BLOCK_SHIFT)
+	h.mapped = h.max_blocks
 	h.marks = ([^]u64)(map_pages(size >> 7))
 	h.last_marks = ([^]u64)(map_pages(size >> 7))
 	h.blocks = ([^]Heap_Block)(map_pages(uint(h.max_blocks) * size_of(Heap_Block)))
 	if h.marks == nil || h.last_marks == nil || h.blocks == nil { panic("cannot reserve heap") }
+}
+
+heap_init :: proc(vm: ^VM) {
+	h := &vm.heap
+	c := 1
+	for u in 1 ..= SMALL_MAX / 16 {
+		if u > int(class_units[c]) { c += 1 }
+		class_of_units[u] = u8(c)
+	}
+	if !heap_place(h) { heap_reserve(h) }
 	h.n_blocks = 1
 	h.disabled = 1
 	h.young_limit = NURSERY_MIN
@@ -168,11 +229,11 @@ heap_init :: proc(vm: ^VM) {
 heap_destroy :: proc(vm: ^VM) {
 	h := &vm.heap
 	for i in 0 ..< h.finals.n { h.finals.p[i].fn(vm, h.finals.p[i].cell) }
-	size := uint(h.max_blocks) << BLOCK_SHIFT
+	size := uint(h.mapped) << BLOCK_SHIFT
 	munmap(rawptr(h.base), size)
 	munmap(h.marks, size >> 7)
 	munmap(h.last_marks, size >> 7)
-	munmap(h.blocks, uint(h.max_blocks) * size_of(Heap_Block))
+	munmap(h.blocks, uint(h.mapped) * size_of(Heap_Block))
 	realloc(h.spans.p, 0)
 	realloc(h.remembered.p, 0)
 	realloc(h.mark_stack.p, 0)
@@ -359,7 +420,7 @@ take_blocks :: proc "contextless" (vm: ^VM, n: u32) -> u32 {
 		}
 		return start
 	}
-	if h.n_blocks + n > h.max_blocks { panic_contextless("out of memory") }
+	if h.n_blocks + n > h.mapped && !heap_grow(h, h.n_blocks + n) { panic_contextless("out of memory") }
 	start := h.n_blocks
 	h.n_blocks += n
 	for i in start ..< start + n { h.blocks[i].clean = true }
