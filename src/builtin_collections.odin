@@ -147,7 +147,9 @@ iterator_advance :: #force_inline proc "contextless" (vm: ^VM, it: ^Builtin_Iter
 @(private="file")
 pair :: #force_inline proc "contextless" (vm: ^VM, a, b: Value) -> Value {
 	values := [2]Value{a, b}
-	return from_cell(new_array_from(vm, values[:]))
+	array := new_array_from(vm, values[:])
+	vm.interp.array_header = vm.shapes.array.header
+	return from_cell(array)
 }
 
 map_iterator_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {

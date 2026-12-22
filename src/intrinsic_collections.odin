@@ -100,6 +100,52 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 	}
 }
 
+COLLECTION_ITERATORS :: bit_set[Iterator_Kind]{.Map_Keys, .Map_Values, .Map_Entries, .Set_Values}
+
+is_collection_iterator :: #force_inline proc "contextless" (vm: ^VM, iter, next: Value) -> bool {
+	if !is_kind(iter, .Iterator) { return false }
+	it := (^Builtin_Iterator)(as_object(iter))
+	return it.sub in COLLECTION_ITERATORS && vm.builtins.iter_methods[it.sub].next == next
+}
+
+op_iterate_collection :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	it := (^Builtin_Iterator)(as_object(r[ins_b(i)]))
+	if it.a != UNDEFINED {
+		c := (^Collection)(as_object(it.a))
+		table := c.table
+		if uintptr(it.b) == uintptr(table) {
+			at, used := it.index, i64(table.used)
+			is_set := it.sub == .Set_Values
+			width := u64(is_set ? size_of(Set_Entry) : size_of(Map_Entry))
+			p := uintptr(c.entries) + uintptr(u64(at) * width)
+			for at < used {
+				v := (^Value)(p)^
+				if intrinsics.expect(v != EMPTY, true) {
+					if it.sub == .Map_Values { v = (^Map_Entry)(p).value }
+					if it.sub == .Map_Entries {
+						h := vm.interp.array_header
+						if h == 0 { break }
+						a := (^Object)(alloc_bump(vm, ARRAY_BF_OFFSET + 3 * size_of(Value)))
+						if a == nil { break }
+						(^u64)(a)^ = h
+						a.bf = ([^]Value)(uintptr(a) + ARRAY_BF_OFFSET)
+						elem_hdr(a)^ = {2, 3}
+						a.bf[0], a.bf[1], a.bf[2] = v, (^Map_Entry)(p).value, EMPTY
+						v = from_cell(a)
+					}
+					it.index = at + 1
+					r[ins_a(i)] = v
+					if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+					return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m)
+				}
+				at += 1
+				p += uintptr(width)
+			}
+		}
+	}
+	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
+}
+
 collection_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {
 	h[.Map_Get] = lookup_fast(.Map, Map_Entry, true)
 	h[.Map_Has] = lookup_fast(.Map, Map_Entry, false)

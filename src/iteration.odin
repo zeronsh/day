@@ -178,6 +178,7 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 	}
 	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m) }
 	if s[0] != EMPTY && is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m) }
+	if is_collection_iterator(vm, s[0], s[1]) { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m) }
 	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
 }
 
