@@ -165,7 +165,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 		}
 		x := i32(u32(a))
 		when A == .Add || A == .Sub || A == .Mul {
-			if ints {
+			if intrinsics.expect(ints, true) {
 				when A == .Add { z, o := intrinsics.overflow_add(x, y) }
 				when A == .Sub { z, o := intrinsics.overflow_sub(x, y) }
 				when A == .Mul {
@@ -180,7 +180,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			}
 		}
 		when A == .BitAnd || A == .BitOr || A == .BitXor || A == .Shl || A == .Shr {
-			if ints {
+			if intrinsics.expect(ints, true) {
 				when A == .BitAnd { z := x & y }
 				when A == .BitOr { z := x | y }
 				when A == .BitXor { z := x ~ y }
@@ -191,7 +191,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			}
 		}
 		when A == .UShr {
-			if ints {
+			if intrinsics.expect(ints, true) {
 				z := u32(x) >> (u32(y) & 31)
 				if i32(z) >= 0 {
 					r[ins_a(i)] = Value(t | u64(z))
@@ -200,7 +200,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			}
 		}
 		when A == .Mod {
-			if ints && x >= 0 && y > 0 {
+			if intrinsics.expect(ints && x >= 0 && y > 0, true) {
 				r[ins_a(i)] = Value(t | u64(u32(x) % u32(y)))
 				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
@@ -226,7 +226,7 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 				when A == .Mul { z := f * g }
 				when A == .Div { z := f / g }
 				when A == .Div {
-					if ints {
+					if intrinsics.expect(ints, true) {
 						r[ins_a(i)] = box_f64_narrow(z, t)
 						return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 					}
@@ -273,7 +273,7 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 		when F == .KR { a, b := k[ins_c(i)], r[ins_b(i)] }
 		when HELD_RIGHT { held, other := b, a } else { held, other := a, b }
 		when F == .RR && A != .Div {
-			if u64(a) & u64(b) >= t {
+			if intrinsics.expect(u64(a) & u64(b) >= t, true) {
 				x, y := i32(u32(a)), i32(u32(b))
 				when A == .Add { z, o := intrinsics.overflow_add(x, y) }
 				when A == .Sub { z, o := intrinsics.overflow_sub(x, y) }
@@ -317,13 +317,13 @@ unary :: proc($U: Unary) -> Op_Handler {
 				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
 		}
-		if u64(a) >= t {
+		if intrinsics.expect(u64(a) >= t, true) {
 			when U == .Neg { z, o := intrinsics.overflow_sub(i32(0), x); o |= x == 0 }
 			when U == .Inc { z, o := intrinsics.overflow_add(x, i32(1)) }
 			when U == .Dec { z, o := intrinsics.overflow_sub(x, i32(1)) }
 			when U == .BitNot { z, o := ~x, false }
 			when U == .Plus { z, o := x, false }
-			if !o {
+			if intrinsics.expect(!o, true) {
 				r[ins_a(i)] = Value(t | u64(u32(z)))
 				return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 			}
@@ -354,7 +354,7 @@ compare :: #force_inline proc "contextless" ($C: Cmp, a, b: $T) -> bool {
 Verdict :: enum u8 { No, Yes, Unknown }
 
 test :: #force_inline proc "contextless" ($C: Cmp, a, b: Value, t, m: u64) -> Verdict {
-	if u64(a) & u64(b) >= t { return Verdict(compare(C, i32(u32(a)), i32(u32(b)))) }
+	if intrinsics.expect(u64(a) & u64(b) >= t, true) { return Verdict(compare(C, i32(u32(a)), i32(u32(b)))) }
 	if u64(a) & t != 0 && u64(b) & t != 0 { return Verdict(compare(C, num(a, t), num(b, t))) }
 	when C >= .Eq {
 		NEGATED :: C == .Ne || C == .SNe
@@ -395,7 +395,7 @@ compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
 		when F == .RI {
 			y := i32(ins_sb(i))
 			taken: bool
-			if u64(a) >= t {
+			if intrinsics.expect(u64(a) >= t, true) {
 				taken = compare(C, i32(u32(a)), y)
 			} else if u64(a) & t != 0 {
 				taken = compare(C, transmute(f64)(u64(a) + t), f64(y))
