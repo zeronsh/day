@@ -201,9 +201,12 @@ Norm_Table :: struct {
 	starts:  [NORM_ENTRIES + 1]u16,
 	compat:  [NORM_ENTRIES]bool,
 	targets: [NORM_UNITS]u32,
-	pairs:   [2048][3]u32,
+	pairs:   [2048]u16,
 	ccc:     [CCC_RUNS]struct { first, last: u32, class: u8 },
+	page:    [NORM_PAGES + 1]struct { entry, run: u16 },
 }
+@(private = "file") NORM_PAGES :: 0x30000 >> NORM_PAGE_SHIFT
+@(private = "file") NORM_PAGE_SHIFT :: 7
 
 @(private = "file") take_varint :: proc "contextless" (d: []u8, i: ^int) -> u32 {
 	r := u32(0)
@@ -249,10 +252,9 @@ Norm_Table :: struct {
 			units += 1
 		}
 		if header & 31 == 2 && header & 96 == 0 {
-			pair := [3]u32{t.targets[units - 2], t.targets[units - 1], cp}
-			slot := pair_slot(pair[0], pair[1])
-			for t.pairs[slot][2] != 0 { slot = (slot + 1) & 2047 }
-			t.pairs[slot] = pair
+			slot := pair_slot(t.targets[units - 2], t.targets[units - 1])
+			for t.pairs[slot] != 0 { slot = (slot + 1) & 2047 }
+			t.pairs[slot] = u16(n)
 		}
 	}
 	t.starts[n] = u16(units)
@@ -265,17 +267,22 @@ Norm_Table :: struct {
 		i += 1
 		at = last
 	}
+	entry, run := 0, 0
+	for &page, i in t.page {
+		first := u32(i) << NORM_PAGE_SHIFT
+		for entry < len(t.cps) && t.cps[entry] < first { entry += 1 }
+		for run < len(t.ccc) && t.ccc[run].last < first { run += 1 }
+		page = {u16(entry), u16(run)}
+	}
 	return t, true
 }
 
 @(private = "file") combining_class :: proc "contextless" (t: ^Norm_Table, c: u32) -> u8 {
-	if c < 0x300 { return 0 }
-	lo, hi := 0, len(t.ccc)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if t.ccc[mid].last < c { lo = mid + 1 } else { hi = mid }
-	}
-	return lo < len(t.ccc) && t.ccc[lo].first <= c ? t.ccc[lo].class : 0
+	page := c >> NORM_PAGE_SHIFT
+	if c < 0x300 || page >= NORM_PAGES { return 0 }
+	run := int(t.page[page].run)
+	for run < len(t.ccc) && t.ccc[run].last < c { run += 1 }
+	return run < len(t.ccc) && t.ccc[run].first <= c ? t.ccc[run].class : 0
 }
 
 @(private = "file") Norm_Char :: struct { cp: u32, class: u8 }
@@ -288,13 +295,13 @@ Norm_Table :: struct {
 		if s % 28 != 0 { append_one(out, Norm_Char{0x11a7 + s % 28, 0}) }
 		return
 	}
-	if c >= 0xa0 {
-		lo, hi := 0, len(t.cps)
+	if page := c >> NORM_PAGE_SHIFT; c >= 0xa0 && page < NORM_PAGES {
+		lo, hi := int(t.page[page].entry), int(t.page[page + 1].entry)
 		for lo < hi {
 			mid := (lo + hi) / 2
 			if t.cps[mid] < c { lo = mid + 1 } else { hi = mid }
 		}
-		if lo < len(t.cps) && t.cps[lo] == c && (compat || !t.compat[lo]) {
+		if lo < int(t.page[page + 1].entry) && t.cps[lo] == c && (compat || !t.compat[lo]) {
 			for i in t.starts[lo] ..< t.starts[lo + 1] { decompose(t, out, t.targets[i], compat) }
 			return
 		}
@@ -310,8 +317,9 @@ Norm_Table :: struct {
 @(private = "file") compose_pair :: proc "contextless" (t: ^Norm_Table, a, b: u32) -> u32 {
 	if a - 0x1100 < 19 && b - 0x1161 < 21 { return 0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28 }
 	if a - 0xac00 < 11172 && (a - 0xac00) % 28 == 0 && b - 0x11a8 < 27 { return a + b - 0x11a7 }
-	for slot := pair_slot(a, b); t.pairs[slot][2] != 0; slot = (slot + 1) & 2047 {
-		if p := t.pairs[slot]; p[0] == a && p[1] == b { return p[2] }
+	for slot := pair_slot(a, b); t.pairs[slot] != 0; slot = (slot + 1) & 2047 {
+		entry := t.pairs[slot] - 1
+		if at := t.starts[entry]; t.targets[at] == a && t.targets[at + 1] == b { return t.cps[entry] }
 	}
 	return 0
 }
