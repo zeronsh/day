@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); _exit(1); } } while (0)
@@ -490,6 +491,8 @@ static void nesting(void) {
 	CHECK(number("nested() + (3n ** 2000n).toString().length") == 904 + 955);
 }
 
+static int soon(JSContext *c, void *opaque) { return ++*(int *)opaque == 3; }
+
 static void *thread(void *data) {
 	JSRuntime *r = JS_NewRuntime();
 	JSContext *c = JS_NewContext(r);
@@ -498,6 +501,11 @@ static void *thread(void *data) {
 	int n = 0;
 	JS_ToInt32(c, &n, v);
 	CHECK(n == 499500);
+	int polls = 0;
+	JS_SetInterruptHandler(r, soon, &polls);
+	source = "for (;;) {}";
+	CHECK(JS_IsException(JS_Eval(c, source, strlen(source), "endless.js", 0)) && polls == 3);
+	JS_FreeValue(c, JS_GetException(c));
 	JS_FreeContext(c);
 	JS_FreeRuntime(r);
 	return NULL;
@@ -576,6 +584,16 @@ int main(void) {
 	pthread_t threads[4];
 	for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, thread, NULL);
 	for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		alarm(30);
+		thread(NULL);
+		exit(0);
+	}
+	int status = -1;
+	waitpid(child, &status, 0);
+	CHECK(status == 0);
 	printf("layer ok, %d images at most\n", most_images);
 	return 0;
 }

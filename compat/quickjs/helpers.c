@@ -107,3 +107,6 @@ size_t day_quickjs_memory(void) {
     return 0;
 #endif
 }
+
+void day_quickjs_unload(void);
+__attribute__((destructor)) static void unload(void) { day_quickjs_unload(); }

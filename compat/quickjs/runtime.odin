@@ -2,7 +2,6 @@ package quickjs
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:sys/posix"
 import day "../../src"
 
 Malloc_Functions :: struct {
@@ -178,7 +177,7 @@ free_runtime :: proc "c" (rt: ^Runtime) {
 	vm := rt.vm
 	context = vm.ctx
 	enter(rt)
-	ticker_stop(rt)
+	ticker_remove(rt)
 	#reverse for f in rt.finalizers { f.fn(rt, f.data) }
 	rt.handler = nil
 	rt.tracker, rt.hook = {}, {}
@@ -326,66 +325,6 @@ js_strdup :: proc "c" (ctx: ^Context, s: cstring) -> cstring { return js_strndup
 
 Interrupt_Handler :: #type proc "c" (rt: ^Context, opaque: rawptr) -> i32
 
-TICK_NS :: 4_000_000
-TICKS_IDLE :: 250
-
-Ticker :: struct {
-	thread:  posix.pthread_t,
-	started: bool,
-	active:  bool,
-	asleep:  bool,
-	quit:    bool,
-	lock:    day.Lock,
-	wake:    day.Signal,
-}
-
-ticker_start :: #force_inline proc "contextless" (rt: ^Runtime) {
-	intrinsics.atomic_store(&rt.ticker.active, true)
-	if intrinsics.expect(intrinsics.atomic_load(&rt.ticker.asleep), false) { ticker_wake(rt) }
-}
-
-ticker_wake :: #force_no_inline proc "contextless" (rt: ^Runtime) {
-	t := &rt.ticker
-	day.lock(&t.lock)
-	intrinsics.atomic_store(&t.asleep, false)
-	day.signal_all(&t.wake)
-	day.unlock(&t.lock)
-}
-
-ticker_main :: proc "c" (data: rawptr) -> rawptr {
-	rt := (^Runtime)(data)
-	t := &rt.ticker
-	idle := 0
-	for !intrinsics.atomic_load(&t.quit) {
-		day.lock(&t.lock)
-		if !intrinsics.atomic_load(&t.quit) { day.signal_wait(&t.wake, &t.lock, TICK_NS) }
-		day.unlock(&t.lock)
-		if intrinsics.atomic_load(&t.active) {
-			idle = 0
-			day.interrupt_poll(rt.vm)
-			continue
-		}
-		idle += 1
-		if idle < TICKS_IDLE { continue }
-		idle = 0
-		day.lock(&t.lock)
-		intrinsics.atomic_store(&t.asleep, true)
-		for intrinsics.atomic_load(&t.asleep) && !intrinsics.atomic_load(&t.quit) && !intrinsics.atomic_load(&t.active) { day.signal_wait(&t.wake, &t.lock, 0) }
-		intrinsics.atomic_store(&t.asleep, false)
-		day.unlock(&t.lock)
-	}
-	return nil
-}
-
-ticker_stop :: proc "contextless" (rt: ^Runtime) {
-	t := &rt.ticker
-	if !t.started { return }
-	intrinsics.atomic_store(&t.quit, true)
-	ticker_wake(rt)
-	posix.pthread_join(t.thread, nil)
-	t.started = false
-}
-
 interrupt_polled :: proc "contextless" (vm: ^VM) -> bool {
 	rt := runtime_of(vm)
 	if rt.handler == nil || vm.embed.stopping || vm.heap.collecting { return false }
@@ -398,10 +337,8 @@ interrupt_polled :: proc "contextless" (vm: ^VM) -> bool {
 @(export, link_name = "JS_SetInterruptHandler")
 set_interrupt_handler :: proc "c" (rt: ^Runtime, handler: Interrupt_Handler, data: rawptr) {
 	rt.handler, rt.handler_data = handler, data
-	t := &rt.ticker
-	if handler == nil || t.started { return }
-	t.quit, t.asleep = false, false
-	t.started = posix.pthread_create(&t.thread, nil, ticker_main, rt) == nil
+	if handler == nil { return }
+	ticker_add(rt)
 	if rt.depth > 0 { ticker_start(rt) }
 }
 
