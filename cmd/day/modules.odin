@@ -80,11 +80,10 @@ percent_decode :: proc(url: string) -> string {
 run_module :: proc(vm: ^day.VM, path: string) -> bool {
 	main := day.module_main(vm, path) or_return
 	run_event_loop(vm) or_return
-	p := (^day.Promise)(main)
-	switch p.state {
+	switch main.state {
 	case .Fulfilled: return true
 	case .Rejected:
-		vm.exception = p.result
+		vm.exception = main.value
 		return false
 	case .Pending:
 	}

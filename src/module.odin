@@ -44,7 +44,7 @@ Module :: struct {
 	async_order:   int,
 	pending:       int,
 	async_parents: [dynamic]^Module,
-	capability:    ^Object,
+	capability:    ^Promise,
 	error:         Value,
 }
 
@@ -366,7 +366,7 @@ module_link :: proc(vm: ^VM, m: ^Module) -> bool {
 	return true
 }
 
-module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Object {
+module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 	m := m
 	if m.status >= .Evaluating_Async && m.cycle_root != nil { m = m.cycle_root }
 	if m.capability != nil { return m.capability }
@@ -448,7 +448,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Object {
 		promise_reject(vm, p, module_take_exception(vm))
 		v = from_cell(p)
 	}
-	promise_then(vm, as_object(v), module_callback(vm, m, async_fulfilled), module_callback(vm, m, async_rejected))
+	promise_perform_then(vm, (^Promise)(as_object(v)), module_callback(vm, m, async_fulfilled), module_callback(vm, m, async_rejected))
 }
 
 @(private = "file") module_callback :: proc "contextless" (vm: ^VM, m: ^Module, fn: Native_Fn, promise: Value = UNDEFINED) -> Value {
@@ -457,9 +457,9 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Object {
 	return from_cell(f)
 }
 
-@(private = "file") callback_module :: proc "contextless" (vm: ^VM) -> (m: ^Module, promise: ^Object) {
+@(private = "file") callback_module :: proc "contextless" (vm: ^VM) -> (m: ^Module, promise: ^Promise) {
 	f := (^Native_Function)(vm.callee)
-	return vm.modules.all[as_int(f.data[0])], is_object(f.data[1]) ? as_object(f.data[1]) : nil
+	return vm.modules.all[as_int(f.data[0])], is_object(f.data[1]) ? (^Promise)(as_object(f.data[1])) : nil
 }
 
 @(private = "file") async_rejected :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
@@ -515,14 +515,14 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Object {
 	return UNDEFINED, true
 }
 
-module_run :: proc(vm: ^VM, m: ^Module) -> (promise: ^Object, ok: bool) {
+module_run :: proc(vm: ^VM, m: ^Module) -> (promise: ^Promise, ok: bool) {
 	context = vm.ctx
 	module_load(vm, m) or_return
 	module_link(vm, m) or_return
 	return module_evaluate(vm, m), true
 }
 
-module_main :: proc(vm: ^VM, name: string) -> (promise: ^Object, ok: bool) {
+module_main :: proc(vm: ^VM, name: string) -> (promise: ^Promise, ok: bool) {
 	context = vm.ctx
 	m := module_fetch(vm, name, "", "") or_return
 	return module_run(vm, m)
@@ -598,7 +598,7 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 }
 
 @(private = "file") import_load_failed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	promise_reject(vm, as_object(args[0]), args[1])
+	promise_reject(vm, (^Promise)(as_object(args[0])), args[1])
 	return UNDEFINED, true
 }
 
@@ -607,11 +607,11 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 	m := vm.modules.all[as_int(args[0])]
 	promise := args[1]
 	if !module_link(vm, m) {
-		promise_reject(vm, as_object(promise), module_take_exception(vm))
+		promise_reject(vm, (^Promise)(as_object(promise)), module_take_exception(vm))
 		return UNDEFINED, true
 	}
 	done := module_evaluate(vm, m)
-	promise_then(vm, done, module_callback(vm, m, import_fulfilled, promise), module_callback(vm, m, import_rejected, promise))
+	promise_perform_then(vm, done, module_callback(vm, m, import_fulfilled, promise), module_callback(vm, m, import_rejected, promise))
 	return UNDEFINED, true
 }
 

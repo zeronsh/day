@@ -107,6 +107,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 				return true
 			}
 		}
+		if unwind_async(vm, r) { return true }
 		if is_entry_frame(r) { return false }
 		pc = ([^]Ins)(uintptr(r[-2]))
 		r = ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3)))

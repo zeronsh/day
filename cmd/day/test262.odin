@@ -77,7 +77,7 @@ test262_run_file :: proc(vm: ^day.VM, path, prefix: string) -> bool {
 	code, compiled := day.compile_source(vm, path, text, {goal = .Script})
 	if !compiled { return test262_exception(vm, "parse") }
 	if _, ok := day.call(vm, day.from_cell(day.new_closure(vm, code)), day.UNDEFINED); !ok { return test262_exception(vm, "runtime") }
-	if !run_event_loop(vm) { return test262_exception(vm, "runtime") }
+	if !run_event_loop(vm, false) { return test262_exception(vm, "runtime") }
 	return true
 }
 
@@ -85,12 +85,12 @@ test262_run_module :: proc(vm: ^day.VM, path: string) -> bool {
 	m, parsed := day.module_fetch(vm, path, "", "")
 	if !parsed { return test262_exception(vm, "parse") }
 	if !day.module_load(vm, m) || !day.module_link(vm, m) { return test262_exception(vm, "resolution") }
-	promise := (^day.Promise)(day.module_evaluate(vm, m))
-	if !run_event_loop(vm) { return test262_exception(vm, "runtime") }
+	promise := day.module_evaluate(vm, m)
+	if !run_event_loop(vm, false) { return test262_exception(vm, "runtime") }
 	switch promise.state {
 	case .Fulfilled: return true
 	case .Rejected:
-		vm.exception = promise.result
+		vm.exception = promise.value
 		return test262_exception(vm, "runtime")
 	case .Pending:
 	}

@@ -90,8 +90,16 @@ clear_timer :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Va
 	return day.UNDEFINED, true
 }
 
-run_event_loop :: proc(vm: ^day.VM) -> bool {
+drain_jobs :: proc(vm: ^day.VM, report_rejections: bool) -> bool {
 	if !day.run_jobs(vm) { return false }
+	if !report_rejections { return true }
+	reason, found := day.unhandled_rejection(vm)
+	if found { vm.exception = reason }
+	return !found
+}
+
+run_event_loop :: proc(vm: ^day.VM, report_rejections := true) -> bool {
+	if !drain_jobs(vm, report_rejections) { return false }
 	for len(timers.pending) > 0 {
 		best := 0
 		for t, i in timers.pending {
@@ -111,7 +119,7 @@ run_event_loop :: proc(vm: ^day.VM) -> bool {
 		}
 		n := day.elem_hdr(record).len
 		_, ok := day.call(vm, record.bf[0], day.UNDEFINED, ..record.bf[1:n])
-		if !ok || !day.run_jobs(vm) { return false }
+		if !ok || !drain_jobs(vm, report_rejections) { return false }
 	}
 	return true
 }

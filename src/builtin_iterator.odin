@@ -45,7 +45,12 @@ iter_step :: #force_inline proc "contextless" (vm: ^VM, iter, next: Value) -> (v
 }
 
 iter_step_slow :: #force_no_inline proc "contextless" (vm: ^VM, iter, next: Value) -> (v: Value, done: bool, ok: bool) {
+	if is_kind(iter, .Generator) && next == vm.builtins.generator_next { return gen_iter_step(vm, (^Generator)(as_object(iter))) }
 	r := call(vm, next, iter) or_return
+	return iter_unpack(vm, r)
+}
+
+iter_unpack :: proc "contextless" (vm: ^VM, r: Value) -> (v: Value, done: bool, ok: bool) {
 	if !is_object(r) { throw_type(vm, "Iterator result %s is not an object", r); return }
 	if o := (^Iter_Result)(as_object(r)); o.shape == vm.builtins.iter_result.shape {
 		if to_bool(o.done) { return UNDEFINED, true, true }

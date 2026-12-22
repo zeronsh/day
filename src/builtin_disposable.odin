@@ -127,12 +127,6 @@ resource_dispose :: proc "contextless" (vm: ^VM, kind: Dispose_Call, value, meth
 	return UNDEFINED, true
 }
 
-take_exception :: proc "contextless" (vm: ^VM) -> Value {
-	e := vm.exception
-	vm.exception = EMPTY
-	return e
-}
-
 @(private="file")
 dispose_suppress :: proc "contextless" (vm: ^VM, pending, error: Value) -> Value {
 	return pending == EMPTY ? error : new_suppressed_error(vm, error, pending)

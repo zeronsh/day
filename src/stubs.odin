@@ -77,10 +77,5 @@ string_search :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 string_regexp_delegate :: proc "contextless" (vm: ^VM, m: Re_Method, this, pattern, arg2: Value) -> (res: Value, handled: bool, ok: bool) { todo("string_regexp_delegate") }
 sb_substitution :: proc "contextless" (sb: ^Str_Builder, tpl, subject: Str_View, start, end: int) { todo("sb_substitution") }
 
-promise_new :: proc "contextless" (vm: ^VM) -> ^Object { todo("promise_new") }
-promise_resolve :: proc "contextless" (vm: ^VM, promise: ^Object, v: Value) { todo("promise_resolve") }
-promise_reject :: proc "contextless" (vm: ^VM, promise: ^Object, reason: Value) { todo("promise_reject") }
-promise_then :: proc "contextless" (vm: ^VM, promise: ^Object, on_fulfilled, on_rejected: Value) { todo("promise_then") }
 json_parse_source :: proc "contextless" (vm: ^VM, text: ^String) -> (Value, bool) { todo("json_parse_source") }
-async_from_sync_iterator :: proc "contextless" (vm: ^VM, iter, next: Value) -> (Value, Value, bool) { todo("async_from_sync_iterator") }
 elements_init :: proc "contextless" (vm: ^VM, o: ^Object, vals: []Value) { todo("elements_init") }

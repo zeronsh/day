@@ -122,7 +122,7 @@ Iterator_Kind :: enum u8 {
 	Array_Keys, Array_Values, Array_Entries,
 	Map_Keys, Map_Values, Map_Entries, Set_Values, Set_Entries,
 	String, RegExp_String,
-	Wrap, Helper_Map, Helper_Filter, Helper_Take, Helper_Drop, Helper_Flat_Map, Helper_Concat, Helper_Zip, Helper_Chunks, Helper_Windows, Helper_Windows_Partial,
+	Async_From_Sync, Wrap, Helper_Map, Helper_Filter, Helper_Take, Helper_Drop, Helper_Flat_Map, Helper_Concat, Helper_Zip, Helper_Chunks, Helper_Windows, Helper_Windows_Partial,
 }
 Builtin_Iterator :: struct {
 	using obj: Object,
@@ -135,25 +135,37 @@ Builtin_Iterator :: struct {
 Arguments :: struct { using obj: Object, n_mapped: int }
 arguments_boxes :: #force_inline proc "contextless" (a: ^Arguments) -> [^]^Box { return ([^]^Box)(uintptr(a) + size_of(Arguments)) }
 
-Gen_State :: enum u8 { Start, Suspended, Running, Done, Draining }
+Gen_State :: enum u8 { Start, Suspended, Running, Draining, Done }
+Gen_Wait :: enum u8 { None, Await, Yield, Return, Drain }
+Gen_Resume :: enum u8 { Next, Throw, Return }
 Generator :: struct {
 	using obj: Object,
 	pc:        [^]Ins,
 	callee:    ^Function,
 	n_regs:    u32,
 	state:     Gen_State,
-	promise:   ^Object,
-	queue:     ^Object,
+	wait:      Gen_Wait,
+	raw:       bool,
+	next:      ^Cell,
+	owner:     ^Cell,
 }
 gen_regs :: #force_inline proc "contextless" (g: ^Generator) -> [^]Value { return ([^]Value)(uintptr(g) + size_of(Generator)) }
 
+Gen_Request :: struct { using cell: Cell, next: ^Gen_Request, value: Value, promise: ^Promise }
+#assert(size_of(Gen_Request) == 32)
+
 Promise_State :: enum u8 { Pending, Fulfilled, Rejected }
-Reaction :: struct { target, on_fulfilled, on_rejected: Value }
 Promise :: struct {
 	using obj: Object,
+	value:     Value,
 	state:     Promise_State,
 	handled:   bool,
-	result:    Value,
-	first:     Reaction,
-	more:      ^Object,
 }
+#assert(size_of(Promise) == 32)
+
+Capability :: struct { using cell: Cell, promise, resolve, reject: Value }
+#assert(size_of(Capability) == 32)
+
+Reaction_Fn :: #type proc "contextless" (vm: ^VM, r: ^Reaction, v: Value, rejected: bool) -> bool
+Reaction :: struct { using cell: Cell, next: ^Cell, target: ^Cell, fn: Reaction_Fn, a, b: Value }
+#assert(size_of(Reaction) == 48)

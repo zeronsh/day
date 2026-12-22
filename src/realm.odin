@@ -15,6 +15,9 @@ Builtin_State :: struct {
 	eval:             ^Object,
 	array_from_async: ^Object,
 	iter_result:      ^Object,
+	generator_next:   Value,
+	async_from_sync_next: Value,
+	promise:          Promise_State_VM,
 	iter_methods:     [Iterator_Kind]Iter_Method,
 	start:            time.Tick,
 	random:           [2]u64,
@@ -50,6 +53,8 @@ realm_init :: proc(vm: ^VM) {
 	init_symbol(vm)
 	init_string(vm)
 	init_iterator(vm)
+	init_generator(vm)
+	init_promise(vm)
 	init_disposable(vm)
 	init_boolean(vm)
 	init_number(vm)
