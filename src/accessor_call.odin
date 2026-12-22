@@ -26,6 +26,7 @@ resume_frame :: #force_inline proc "contextless" (r: [^]Value, result: Ins, pc: 
 }
 
 resolve_return :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins) -> [^]Ins {
+	when TIER { if tier_owns(vm, pc) { return tier_return_of(pc).real } }
 	if uintptr(pc) - uintptr(raw_data(vm.stack)) >= STACK_SLOTS * size_of(Value) { return pc }
 	return ([^]Ins)(uintptr(pc[0]))
 }

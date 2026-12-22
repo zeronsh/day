@@ -260,5 +260,6 @@ Code :: struct {
 	pos, end: u32,
 	ctor_inline_hint: u8,
 	body: u32,
+	tier: Code_Tier,
 }
 Source :: struct { name, text, referrer: string, module: ^Module, lines: []u32, image: []u8, refs: int, owned, named: bool, how: bit_set[Image_Load; u8] }

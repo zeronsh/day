@@ -465,6 +465,7 @@ when EMBED {
 	op_interrupt :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		#partial switch ins_op(i) {
 		case .Nop: return #must_tail op_nop(i, pc, r, d, vm, k, t, m, acc)
+		case .LoopHint: when TIER { return #must_tail op_tier_enter(i, pc, r, d, vm, k, t, m, acc) }
 		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc)
 		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc)
 		}
@@ -682,6 +683,7 @@ when EMBED {
 			c_free(b.base)
 			b = next
 		}
+		when TIER { tier_destroy(vm) }
 		pages_unmap(uintptr(vm), size_of(VM_Region))
 	}
 

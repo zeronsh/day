@@ -619,6 +619,7 @@ source_release :: proc "contextless" (vm: ^VM, src: ^Source) {
 
 code_release :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	code := (^Code)(c)
+	when TIER { tier_release(vm, code) }
 	if code.block != nil {
 		sizes := .Lazy in code.cflags ? int((^Lazy_Head)(code.block).bytes) : int(code.n_ins + code.n_k) * 8 + len(code.inner) * 8 + len(code.handlers) * size_of(Handler)
 		if code.source.image == nil && .Lazy not_in code.cflags { sizes += len(code.upvals) * size_of(Upval_Desc) + len(code.lines) }
@@ -666,6 +667,7 @@ finish_code :: proc(g: ^Gen, out: ^Code, name: string) {
 	out.ctor_inline_hint = u8(min(hint + g.fn.field_count, 255))
 	gc_external(g.vm, total)
 	barrier_code(g, out)
+	when TIER { tier_attach(g.vm, out) }
 }
 
 describe_code :: proc(g: ^Gen, fn: ^Fn, out: ^Code, name: ^String) {

@@ -277,6 +277,7 @@ handlers_fill :: proc(table: Dispatch) {
 	register_module_ops(table)
 	register_using_ops(table)
 	register_regexp_ops(table)
+	when TIER { tier_setup(); tier_loop_ops(table) }
 	register_copies(table)
 }
 
@@ -292,4 +293,5 @@ interp_init :: proc(vm: ^VM) {
 	vm.interp.gets = raw_data(region.gets[:])
 	vm.interp.sets = raw_data(region.sets[:])
 	vm.interp.lexicals = new_object(vm, nil, 0)
+	when TIER { tier_init(vm) }
 }

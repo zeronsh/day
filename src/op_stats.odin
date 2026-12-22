@@ -24,5 +24,6 @@ op_record :: #force_inline proc "contextless" (op: u8) {
 }
 
 op_stats_write :: proc() {
+	when TIER { tier_report() }
 	when OP_STATS { sys_write(OP_STATS_FD, string(slice.to_bytes(op_triples[:]))) }
 }

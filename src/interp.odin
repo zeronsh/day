@@ -195,9 +195,9 @@ arith_mixed :: proc "contextless" ($A: Arith, $F: Form) -> Op_Handler {
 	}
 }
 
-arith :: proc($A: Arith, $F: Form) -> Op_Handler { return arith_copy(A, F, 0) }
+arith :: proc "contextless" ($A: Arith, $F: Form) -> Op_Handler { return arith_copy(A, F, 0) }
 
-arith_copy :: proc($A: Arith, $F: Form, $COPY: int) -> Op_Handler {
+arith_copy :: proc "contextless" ($A: Arith, $F: Form, $COPY: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RI {
 			a := r[ins_b(i)]
@@ -401,14 +401,14 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 		when F == .RR {
 			if (u64(a) | u64(b)) & m == 0 { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
 		}
-		return #must_tail handler(d, u8(BASE))(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
+		return #must_tail arith(A, F)(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
 	}
 }
 
 
 Unary :: enum u8 { Neg, Plus, BitNot, Inc, Dec }
 
-unary :: proc($U: Unary) -> Op_Handler {
+unary :: proc "contextless" ($U: Unary) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		a := r[ins_b(i)]
 		x := i32(u32(a))
@@ -607,7 +607,7 @@ op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 register_core_ops :: proc(d: Dispatch) {
 	register_image_ops(d)
 	d[Op.Nop] = op_nop
-	d[Op.LoopHint] = op_nop
+	when TIER { d[Op.LoopHint] = op_tier_enter } else { d[Op.LoopHint] = op_nop }
 	d[Op.Mov] = move(0)
 	d[Op.LoadK] = load_k(0)
 	d[Op.LoadInt] = load_int(0)

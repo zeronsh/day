@@ -41,4 +41,5 @@ VM :: struct {
 	host:        rawptr,
 	memory:      Memory_State,
 	embed:       Embed,
+	tier:        VM_Tier,
 }

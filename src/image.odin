@@ -564,6 +564,7 @@ code_read :: proc(vm: ^VM, code: ^Code) -> (ok: bool) {
 		if !job.sound { return }
 	}
 	code_starts_at(code, ins)
+	when TIER { tier_attach(vm, code) }
 	return true
 }
 
