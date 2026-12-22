@@ -1,11 +1,1225 @@
 package day
 
-expr_to :: proc(g: ^Gen, e: Expr, dst: int) { todo("expr_to") }
-expr_any :: proc(g: ^Gen, e: Expr) -> int { todo("expr_any") }
-expr_void :: proc(g: ^Gen, e: Expr) { todo("expr_void") }
-expr_named :: proc(g: ^Gen, e: Expr, name: string, dst: int) { todo("expr_named") }
-cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) { todo("cond_jump") }
-get_named :: proc(g: ^Gen, dst, obj: int, name: string) { todo("get_named") }
-set_named :: proc(g: ^Gen, obj: int, name: string, src: int) { todo("set_named") }
-store_target :: proc(g: ^Gen, target: Expr, src: int) { todo("store_target") }
-gen_default_derived :: proc(g: ^Gen, rest: int) { todo("gen_default_derived") }
+undefined_ident :: proc(e: Expr) -> bool {
+	#partial switch x in e {
+	case ^E_Ident: return x.name == "undefined" && x.ref == nil
+	case ^E_Unary: if x.op == .Void { _, ok := const_number(x.x); return ok }
+	case ^E_Lit: return x.kind == .Undefined
+	case ^E_Paren: return undefined_ident(x.x)
+	}
+	return false
+}
+
+const_value :: proc(g: ^Gen, e: Expr) -> (v: Value, ok: bool) {
+	if undefined_ident(e) { return UNDEFINED, true }
+	#partial switch x in e {
+	case ^E_Num: return from_f64(x.value), true
+	case ^E_Str: return string_value(g, x.value), true
+	case ^E_Paren: return const_value(g, x.x)
+	case ^E_Lit:
+		#partial switch x.kind {
+		case .Null: return NULL, true
+		case .True: return TRUE, true
+		case .False: return FALSE, true
+		}
+		return EMPTY, false
+	case ^E_Template:
+		if x.tag == nil && len(x.exprs) == 0 { return string_value(g, x.cooked[0].? or_else ""), true }
+		return EMPTY, false
+	}
+	n := const_number(e) or_return
+	return from_f64(n), true
+}
+
+const_imm :: proc(e: Expr) -> (i: int, ok: bool) {
+	n := const_number(e) or_return
+	i = n >= -32768 && n <= 32767 ? int(n) : 0
+	return i, f64(i) == n && !(i == 0 && transmute(u64)n != 0)
+}
+
+const_k :: proc(g: ^Gen, e: Expr) -> (i: int, ok: bool) {
+	n := const_number(e) or_return
+	i = konst(g, from_f64(n))
+	return i, i < 65536
+}
+
+written_in :: proc(b: ^Binding, from, to: Pos) -> bool {
+	if !b.reassigned { return false }
+	for p in b.writes { if p >= from && p < to { return true } }
+	return false
+}
+
+mentioned_in :: proc(b: ^Binding, from, to: Pos) -> bool {
+	for p in b.refs { if p >= from && p < to { return true } }
+	return false
+}
+
+span :: proc(e: Expr) -> (Pos, Pos) {
+	n := (^^Node)(&([1]Expr{e})[0])^
+	return n.pos, n.end
+}
+
+ident_reg :: proc(g: ^Gen, e: Expr) -> int {
+	#partial switch x in e {
+	case ^E_Ident: if x.ref != nil && len(x.ref.dyn) == 0 { g.pos = x.pos; return binding_reg(g, x.ref.b, x.ref.tdz) }
+	case ^E_Paren: return ident_reg(g, x.x)
+	case ^E_Lit: if x.kind == .This { return binding_reg(g, this_binding(g.r, g.fn), x.tdz) }
+	}
+	return NO_REG
+}
+
+ident_binding :: proc(e: Expr) -> ^Binding {
+	#partial switch x in e {
+	case ^E_Ident: return x.ref == nil ? nil : x.ref.b
+	case ^E_Paren: return ident_binding(x.x)
+	}
+	return nil
+}
+
+expr_any :: proc(g: ^Gen, e: Expr) -> int {
+	if r := ident_reg(g, e); r != NO_REG { return r }
+	t := temp(g)
+	expr_to(g, e, t)
+	return t
+}
+
+expr_into :: proc(g: ^Gen, e: Expr, dst: int) -> int {
+	if r := ident_reg(g, e); r != NO_REG { return r }
+	t := scratch(g, dst)
+	expr_to(g, e, t)
+	return t
+}
+
+expr_stable :: proc(g: ^Gen, e: Expr, dst: int, later: ..Expr) -> int {
+	if b := ident_binding(e); b != nil {
+		for l in later {
+			if l == nil { continue }
+			from, to := span(l)
+			if written_in(b, from, to) {
+				t := scratch(g, dst)
+				expr_to(g, e, t)
+				return t
+			}
+		}
+	}
+	return expr_into(g, e, dst)
+}
+
+expr_void :: proc(g: ^Gen, e: Expr) {
+	mark := g.next
+	defer g.next = mark
+	#partial switch x in e {
+	case ^E_Num, ^E_Str, ^E_BigInt, ^E_Lit, ^E_Func:
+		if l, ok := e.(^E_Lit); ok && l.tdz { expr_any(g, e) }
+		return
+	case ^E_Paren: expr_void(g, x.x); return
+	case ^E_Update: gen_update(g, x, NO_REG); return
+	case ^E_Assign: gen_assign(g, x, NO_REG); return
+	case ^E_Seq: for s in x.exprs { expr_void(g, s) }; return
+	case ^E_Logical:
+		done := new_label(g)
+		if x.op == .Nullish {
+			r := expr_any(g, x.l)
+			jump_a(g, .JNotNullish, r, done)
+		} else { cond_jump(g, x.l, x.op == .Or, done) }
+		expr_void(g, x.r)
+		bind(g, done)
+		return
+	case ^E_Cond:
+		other, done := new_label(g), new_label(g)
+		cond_jump(g, x.test, false, other)
+		expr_void(g, x.then)
+		jump(g, done)
+		bind(g, other)
+		expr_void(g, x.else_)
+		bind(g, done)
+		return
+	case ^E_Unary:
+		if x.op == .Not || x.op == .Void { expr_void(g, x.x); return }
+	}
+	if ident_reg(g, e) != NO_REG { return }
+	expr_to(g, e, temp(g))
+}
+
+is_anonymous_fn :: proc(e: Expr) -> bool {
+	#partial switch x in e {
+	case ^E_Paren: return is_anonymous_fn(x.x)
+	case ^E_Func: return x.fn.name == ""
+	case ^E_Class:
+		if x.class.name != "" { return false }
+		return true
+	}
+	return false
+}
+
+expr_named :: proc(g: ^Gen, e: Expr, name: string, dst: int) {
+	#partial switch x in e {
+	case ^E_Paren: if is_anonymous_fn(x.x) { expr_named(g, x.x, name, dst); return }
+	case ^E_Func: g.pos = x.pos; gen_closure(g, x.fn, name, dst); return
+	case ^E_Class: if x.class.name == "" { gen_class(g, x.class, dst, name); return }
+	}
+	expr_to(g, e, dst)
+}
+
+expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
+	mark := g.next
+	defer g.next = mark
+	from, _ := span(e)
+	g.pos = from
+	if v, ok := const_value(g, e); ok { load_const(g, dst, v); return }
+	switch x in e {
+	case ^E_Ident: load_ref(g, x, dst, false)
+	case ^E_Num, ^E_Str:
+	case ^E_BigInt:
+		b, ok := big_parse(g.vm, x.digits)
+		if !ok { fail(g, "Invalid BigInt literal"); return }
+		append(&g.k, root(g, from_cell(b)))
+		emit_bc(g, .LoadK, dst, len(g.k) - 1)
+	case ^E_Regex:
+		flags, _ := re_parse_flags(x.flags)
+		append(&g.k, root(g, from_cell(regexp_literal(g.vm, str_from_utf8(g.vm, x.pattern), flags))))
+		emit(g, .NewRegExp, dst, 0, len(g.k) - 1)
+	case ^E_Template: gen_template(g, x, dst)
+	case ^E_Lit: load_binding(g, this_binding(g.r, g.fn), x.tdz, dst)
+	case ^E_Array: gen_array(g, x, dst)
+	case ^E_Object: gen_object(g, x, dst)
+	case ^E_Func: gen_closure(g, x.fn, "", dst)
+	case ^E_Class: gen_class(g, x.class, dst, "")
+	case ^E_Unary: gen_unary(g, x, dst)
+	case ^E_Update: gen_update(g, x, dst)
+	case ^E_Binary: gen_binary(g, x, dst)
+	case ^E_Logical: gen_logical(g, x, dst)
+	case ^E_Assign: gen_assign(g, x, dst)
+	case ^E_Cond:
+		if t := const_truth(g, x.test); t != .Unknown {
+			expr_void(g, x.test)
+			expr_to(g, t == .True ? x.then : x.else_, dst)
+			return
+		}
+		other, done := new_label(g), new_label(g)
+		cond_jump(g, x.test, false, other)
+		expr_to(g, x.then, dst)
+		jump(g, done)
+		bind(g, other)
+		expr_to(g, x.else_, dst)
+		bind(g, done)
+	case ^E_Call: gen_call(g, x, dst)
+	case ^E_New: gen_new(g, x, dst)
+	case ^E_Member, ^E_Index, ^E_Priv: gen_get(g, e, dst)
+	case ^E_PrivIn:
+		o := expr_into(g, x.obj, dst)
+		key := temp(g)
+		load_binding(g, x.ref.key, false, key)
+		g.pos = x.pos
+		emit(g, .InPriv, dst, key, o)
+	case ^E_Chain: gen_chain(g, x, dst)
+	case ^E_Seq:
+		for s, i in x.exprs { if i == len(x.exprs) - 1 { expr_to(g, s, dst) } else { expr_void(g, s) } }
+	case ^E_Spread: expr_to(g, x.x, dst)
+	case ^E_Yield: gen_yield(g, x, dst)
+	case ^E_Await:
+		v := expr_into(g, x.x, dst)
+		g.pos = x.pos
+		emit(g, .Await, dst, v)
+	case ^E_Meta:
+		if x.kind == .Import_Meta { emit(g, .ImportMeta, dst); return }
+		if g.fn.in_field_init { load_prim(g, dst, UNDEFINED); return }
+		load_binding(g, pseudo_binding(g.r, g.fn, .New_Target), false, dst)
+	case ^E_Import:
+		spec, options := temp(g), temp(g)
+		expr_to(g, x.spec, spec)
+		if x.options != nil { expr_to(g, x.options, options) } else { load_prim(g, options, UNDEFINED) }
+		g.pos = x.pos
+		emit(g, .ImportCall, dst, spec, options)
+	case ^E_Super: fail(g, "'super' keyword unexpected here")
+	case ^E_Paren: expr_to(g, x.x, dst)
+	}
+}
+
+load_ref :: proc(g: ^Gen, x: ^E_Ident, dst: int, in_typeof: bool) {
+	ref := x.ref
+	if ref == nil { emit_bc(g, .GetGlobal, dst, name_k(g, x.name), in_typeof ? 1 : 0); return }
+	done := new_label(g)
+	for o in ref.dyn {
+		mark := g.next
+		next := new_label(g)
+		obj := scope_object(g, o)
+		k := name_k(g, x.name)
+		jump_ab(g, .JNoDyn, obj, k, next, o.kind == .Eval_Vars ? 1 : 0)
+		emit(g, .GetDyn, dst, obj, k, g.strict ? 1 : 0)
+		jump(g, done)
+		bind(g, next)
+		g.next = mark
+	}
+	if ref.b == nil || ref.b.global { emit_bc(g, .GetGlobal, dst, name_k(g, x.name), in_typeof ? 1 : 0) } else { load_binding(g, ref.b, ref.tdz, dst) }
+	bind(g, done)
+}
+
+scope_object :: proc(g: ^Gen, o: ^Binding) -> int {
+	if r := binding_reg(g, o, false); r != NO_REG { return r }
+	t := temp(g)
+	load_binding(g, o, false, t)
+	return t
+}
+
+resolve_dyn :: proc(g: ^Gen, x: ^E_Ident) -> int {
+	if x.ref == nil || len(x.ref.dyn) == 0 { return NO_REG }
+	found := temp(g)
+	done := new_label(g)
+	for o in x.ref.dyn {
+		next := new_label(g)
+		load_binding(g, o, false, found)
+		jump_ab(g, .JNoDyn, found, name_k(g, x.name), next, o.kind == .Eval_Vars ? 1 : 0)
+		jump(g, done)
+		bind(g, next)
+	}
+	load_prim(g, found, UNDEFINED)
+	bind(g, done)
+	return found
+}
+
+store_ident :: proc(g: ^Gen, x: ^E_Ident, dyn, src: int) {
+	b := x.ref == nil ? nil : x.ref.b
+	tdz := x.ref != nil && x.ref.tdz
+	if dyn == NO_REG { store_binding(g, b, tdz, src, x.name); return }
+	static, done := new_label(g), new_label(g)
+	jump_a(g, .JUndef, dyn, static)
+	emit(g, .SetDyn, dyn, src, name_k(g, x.name), g.strict ? 1 : 0)
+	jump(g, done)
+	bind(g, static)
+	store_binding(g, b, tdz, src, x.name)
+	bind(g, done)
+}
+
+store_target :: proc(g: ^Gen, target: Expr, src: int) {
+	mark := g.next
+	defer g.next = mark
+	t := strip_parens(target)
+	if id, ok := t.(^E_Ident); ok { store_ident(g, id, resolve_dyn(g, id), src); return }
+	place := gen_place(g, t, nil)
+	place_set(g, &place, src)
+}
+
+Place_Kind :: enum u8 { Ident, Named, Element, Element_Imm, Super, Private, Invalid }
+Place :: struct { kind: Place_Kind, obj, key: int, name: string, ident: ^E_Ident, priv: ^Private_Name, dyn: int, pos: Pos }
+
+index_name :: proc(g: ^Gen, e: Expr) -> (name: string, ok: bool) {
+	s := strip_parens(e).(^E_Str) or_return
+	return s.value, !key_is_index(key_of(g, s.value))
+}
+
+index_imm :: proc(e: Expr) -> (i: int, ok: bool) {
+	n := const_number(e) or_return
+	if n < 0 || n > 65535 || transmute(u64)n == 1 << 63 { return 0, false }
+	return int(n), f64(int(n)) == n
+}
+
+gen_place :: proc(g: ^Gen, e: Expr, value: Expr) -> (p: Place) {
+	p.dyn, p.obj, p.key = NO_REG, NO_REG, NO_REG
+	#partial switch x in e {
+	case ^E_Ident:
+		p.kind, p.ident, p.name, p.pos = .Ident, x, x.name, x.pos
+		p.dyn = resolve_dyn(g, x)
+	case ^E_Member:
+		p.pos, p.name = x.name_pos, x.name
+		if s, is_super := x.obj.(^E_Super); is_super {
+			p.kind, p.obj, p.key = .Super, super_receiver(g, s), temp(g)
+			load_string(g, p.key, x.name)
+			return
+		}
+		p.kind, p.obj = .Named, expr_stable(g, x.obj, NO_REG, value)
+	case ^E_Index:
+		p.pos = x.pos
+		if s, is_super := x.obj.(^E_Super); is_super {
+			p.kind, p.obj = .Super, super_receiver(g, s)
+			p.key = expr_stable(g, x.index, NO_REG, value)
+			return
+		}
+		p.obj = expr_stable(g, x.obj, NO_REG, x.index, value)
+		if name, ok := index_name(g, x.index); ok { p.kind, p.name = .Named, name; return }
+		if i, ok := index_imm(x.index); ok { p.kind, p.key = .Element_Imm, i; return }
+		p.kind, p.key = .Element, expr_stable(g, x.index, NO_REG, value)
+	case ^E_Priv:
+		p.pos, p.kind, p.priv = x.pos, .Private, x.ref
+		p.obj = expr_stable(g, x.obj, NO_REG, value)
+	case:
+		p.kind = .Invalid
+		p.pos, _ = span(e)
+		expr_void(g, e)
+		throw_error(g, .Reference, "Invalid left-hand side in assignment")
+	}
+	return
+}
+
+super_receiver :: proc(g: ^Gen, s: ^E_Super) -> int {
+	b := this_binding(g.r, g.fn)
+	if r := binding_reg(g, b, s.tdz); r != NO_REG { return r }
+	t := temp(g)
+	load_binding(g, b, s.tdz, t)
+	return t
+}
+
+get_named :: proc(g: ^Gen, dst, obj: int, name: string) {
+	k := name_k(g, name)
+	if k >= 65536 || key_is_index(key_of(g, name)) {
+		mark := g.next
+		t := temp(g)
+		load_string(g, t, name)
+		emit(g, .GetElem, dst, obj, t)
+		g.next = mark
+		return
+	}
+	emit(g, name == "length" ? .GetLength : .GetProp, dst, obj, k)
+}
+
+set_named :: proc(g: ^Gen, obj: int, name: string, src: int) {
+	k := name_k(g, name)
+	if k >= 65536 || key_is_index(key_of(g, name)) {
+		mark := g.next
+		t := temp(g)
+		load_string(g, t, name)
+		emit(g, .SetElem, obj, t, src, g.strict ? 1 : 0)
+		g.next = mark
+		return
+	}
+	emit(g, .SetProp, obj, src, k, g.strict ? 1 : 0)
+}
+
+place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
+	g.pos = p.pos
+	switch p.kind {
+	case .Ident:
+		if p.dyn == NO_REG { load_ref(g, p.ident, dst, false); return }
+		static, done := new_label(g), new_label(g)
+		jump_a(g, .JUndef, p.dyn, static)
+		emit(g, .GetDyn, dst, p.dyn, name_k(g, p.name), g.strict ? 1 : 0)
+		jump(g, done)
+		bind(g, static)
+		b := p.ident.ref.b
+		if b == nil || b.global { emit_bc(g, .GetGlobal, dst, name_k(g, p.name)) } else { load_binding(g, b, p.ident.ref.tdz, dst) }
+		bind(g, done)
+	case .Named: get_named(g, dst, p.obj, p.name)
+	case .Element: emit(g, .GetElem, dst, p.obj, p.key)
+	case .Element_Imm: emit(g, .GetElemI, dst, p.obj, p.key)
+	case .Super: emit(g, .GetSuper, dst, p.key, p.obj)
+	case .Private: get_private(g, dst, p.obj, p.priv)
+	case .Invalid:
+	}
+}
+
+place_set :: proc(g: ^Gen, p: ^Place, src: int) {
+	g.pos = p.pos
+	x := g.strict ? 1 : 0
+	switch p.kind {
+	case .Ident: store_ident(g, p.ident, p.dyn, src)
+	case .Named: set_named(g, p.obj, p.name, src)
+	case .Element: emit(g, .SetElem, p.obj, p.key, src, x)
+	case .Element_Imm: emit(g, .SetElemI, p.obj, p.key, src, x)
+	case .Super: emit(g, .SetSuper, p.key, src, p.obj, x)
+	case .Private: set_private(g, p.obj, p.priv, src)
+	case .Invalid:
+	}
+}
+
+private_key :: proc(g: ^Gen, p: ^Private_Name) -> int {
+	if r := binding_reg(g, p.key, false); r != NO_REG { return r }
+	t := temp(g)
+	load_binding(g, p.key, false, t)
+	return t
+}
+
+get_private :: proc(g: ^Gen, dst, obj: int, p: ^Private_Name) {
+	mark := g.next
+	defer g.next = mark
+	key := private_key(g, p)
+	if p.kind == .Field { emit(g, .GetPriv, dst, obj, key); return }
+	t := temp(g)
+	emit(g, .GetPriv, t, obj, key)
+	if p.method != nil { load_binding(g, p.method, false, dst); return }
+	if p.getter == nil { throw_error(g, .Type, "Private accessor was defined without a getter"); return }
+	f := alloc_regs(g, FRAME_SLOTS)
+	load_binding(g, p.getter, false, f)
+	mov(g, f + 3, obj)
+	emit(g, .CallThis, dst, f, 0)
+}
+
+set_private :: proc(g: ^Gen, obj: int, p: ^Private_Name, src: int) {
+	mark := g.next
+	defer g.next = mark
+	key := private_key(g, p)
+	if p.kind == .Field { emit(g, .SetPriv, obj, key, src); return }
+	emit(g, .GetPriv, temp(g), obj, key)
+	if p.setter == nil { throw_error(g, .Type, p.method != nil ? "Private method is not writable" : "Private accessor was defined without a setter"); return }
+	f := alloc_regs(g, FRAME_SLOTS + 1)
+	load_binding(g, p.setter, false, f)
+	mov(g, f + 3, obj)
+	mov(g, f + 4, src)
+	emit(g, .CallThis, f, f, 1)
+}
+
+gen_get :: proc(g: ^Gen, e: Expr, dst: int) {
+	#partial switch x in e {
+	case ^E_Member:
+		if s, ok := x.obj.(^E_Super); ok { gen_super_get(g, s, x.name, nil, dst, x.name_pos); return }
+		o := expr_into(g, x.obj, dst)
+		if x.optional { jump_a(g, .JNullish, o, g.chain) }
+		g.pos = x.name_pos
+		get_named(g, dst, o, x.name)
+	case ^E_Index:
+		if s, ok := x.obj.(^E_Super); ok { gen_super_get(g, s, "", x.index, dst, x.pos); return }
+		o := expr_stable(g, x.obj, dst, x.index)
+		if x.optional { jump_a(g, .JNullish, o, g.chain) }
+		if name, ok := index_name(g, x.index); ok { g.pos = x.pos; get_named(g, dst, o, name); return }
+		if i, ok := index_imm(x.index); ok { g.pos = x.pos; emit(g, .GetElemI, dst, o, i); return }
+		key := o == dst ? expr_any(g, x.index) : expr_into(g, x.index, dst)
+		g.pos = x.pos
+		emit(g, .GetElem, dst, o, key)
+	case ^E_Priv:
+		o := expr_into(g, x.obj, dst)
+		if x.optional { jump_a(g, .JNullish, o, g.chain) }
+		g.pos = x.pos
+		get_private(g, dst, o, x.ref)
+	}
+}
+
+gen_super_get :: proc(g: ^Gen, s: ^E_Super, name: string, index: Expr, dst: int, pos: Pos) {
+	recv := super_receiver(g, s)
+	key: int
+	if index != nil { key = expr_any(g, index) } else { key = temp(g); load_string(g, key, name) }
+	g.pos = pos
+	emit(g, .GetSuper, dst, key, recv)
+}
+
+gen_chain :: proc(g: ^Gen, x: ^E_Chain, dst: int) {
+	saved := g.chain
+	nullish, done := new_label(g), new_label(g)
+	g.chain = nullish
+	expr_to(g, x.x, dst)
+	g.chain = saved
+	jump(g, done)
+	bind(g, nullish)
+	load_prim(g, dst, UNDEFINED)
+	bind(g, done)
+}
+
+BINARY_RR := [Binary_Op]Op{
+	.Add = .Add, .Sub = .Sub, .Mul = .Mul, .Div = .Div, .Mod = .Mod, .Exp = .Exp, .BitAnd = .BitAnd, .BitOr = .BitOr, .BitXor = .BitXor,
+	.Shl = .Shl, .Shr = .Shr, .UShr = .UShr, .Lt = .Lt, .Le = .Le, .Gt = .Gt, .Ge = .Ge, .Eq = .Eq, .Ne = .Ne, .SEq = .SEq, .SNe = .SNe,
+	.InstanceOf = .InstanceOf, .In = .In,
+}
+BINARY_RI := #partial [Binary_Op]Op{
+	.Add = .AddI, .Sub = .SubI, .Mul = .MulI, .Mod = .ModI, .BitAnd = .BitAndI, .BitOr = .BitOrI, .BitXor = .BitXorI, .Shl = .ShlI, .Shr = .ShrI, .UShr = .UShrI,
+}
+BINARY_RK := #partial [Binary_Op]Op{ .Add = .AddK, .Sub = .SubK, .Mul = .MulK, .Div = .DivK, .Mod = .ModK, .BitAnd = .BitAndK }
+BINARY_KR := #partial [Binary_Op]Op{ .Sub = .KSub, .Div = .KDiv }
+
+const_operand :: proc(g: ^Gen, op: Binary_Op, r: Expr) -> (form: Op, c: int, ok: bool) {
+	if BINARY_RI[op] != .Nop { if i, small := const_imm(r); small { return BINARY_RI[op], i, true } }
+	if BINARY_RK[op] == .Nop { return }
+	if k, fits := const_k(g, r); fits { return BINARY_RK[op], k, true }
+	if op == .Add {
+		if s, is_str := strip_parens(r).(^E_Str); is_str {
+			k := konst(g, string_value(g, s.value))
+			return .AddK, k, k < 65536
+		}
+	}
+	return
+}
+
+binary_with :: proc(g: ^Gen, op: Binary_Op, l: int, r: Expr, dst: int, pos: Pos) {
+	if form, c, ok := const_operand(g, op, r); ok {
+		g.pos = pos
+		emit(g, form, dst, l, c)
+		return
+	}
+	rr := l == dst ? expr_any(g, r) : expr_into(g, r, dst)
+	g.pos = pos
+	emit(g, BINARY_RR[op], dst, l, rr)
+}
+
+gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
+	spine: [dynamic]^E_Binary
+	cur := x
+	for {
+		append(&spine, cur)
+		next, ok := cur.l.(^E_Binary)
+		if !ok { break }
+		if _, folded := const_number(next); folded { break }
+		cur = next
+	}
+	base := g.next
+	acc := NO_REG
+	#reverse for b, i in spine {
+		d := i == 0 ? dst : scratch(g, dst)
+		if acc == NO_REG {
+			if commutes(b.op) {
+				if form, c, ok := const_operand(g, b.op, b.l); ok {
+					r := expr_into(g, b.r, d)
+					g.pos = b.pos
+					emit(g, form, d, r, c)
+					acc = d
+					continue
+				}
+			} else if BINARY_KR[b.op] != .Nop {
+				if k, ok := const_k(g, b.l); ok {
+					r := expr_into(g, b.r, d)
+					g.pos = b.pos
+					emit(g, BINARY_KR[b.op], d, r, k)
+					acc = d
+					continue
+				}
+			}
+			acc = expr_stable(g, b.l, dst, b.r)
+		}
+		binary_with(g, b.op, acc, b.r, d, b.pos)
+		acc = d
+	}
+	g.next = base
+}
+
+commutes :: proc(op: Binary_Op) -> bool {
+	#partial switch op {
+	case .Mul, .BitAnd, .BitOr, .BitXor: return true
+	}
+	return false
+}
+
+gen_unary :: proc(g: ^Gen, x: ^E_Unary, dst: int) {
+	op: Op
+	switch x.op {
+	case .Typeof:
+		if id, ok := strip_parens(x.x).(^E_Ident); ok && ident_reg_silent(g, id) == NO_REG {
+			t := scratch(g, dst)
+			load_ref(g, id, t, true)
+			emit(g, .Typeof, dst, t)
+			return
+		}
+		op = .Typeof
+	case .Void: expr_void(g, x.x); load_prim(g, dst, UNDEFINED); return
+	case .Delete: gen_delete(g, x.x, dst); return
+	case .Not:
+		if is_branchy(x.x) {
+			t := scratch(g, dst)
+			no, done := new_label(g), new_label(g)
+			cond_jump(g, x.x, true, no)
+			load_prim(g, t, TRUE)
+			jump(g, done)
+			bind(g, no)
+			load_prim(g, t, FALSE)
+			bind(g, done)
+			mov(g, dst, t)
+			return
+		}
+		op = .Not
+	case .Neg: op = .Neg
+	case .Plus: op = .Plus
+	case .BitNot: op = .BitNot
+	}
+	r := expr_into(g, x.x, dst)
+	g.pos = x.pos
+	emit(g, op, dst, r)
+}
+
+ident_reg_silent :: proc(g: ^Gen, id: ^E_Ident) -> int {
+	if id.ref == nil || len(id.ref.dyn) != 0 || id.ref.tdz { return NO_REG }
+	return binding_reg(g, id.ref.b, false)
+}
+
+is_branchy :: proc(e: Expr) -> bool {
+	#partial switch x in e {
+	case ^E_Logical: return true
+	case ^E_Paren: return is_branchy(x.x)
+	}
+	return false
+}
+
+gen_delete :: proc(g: ^Gen, e: Expr, dst: int) {
+	strict := g.strict ? 1 : 0
+	#partial switch x in strip_parens(e) {
+	case ^E_Ident:
+		done := new_label(g)
+		if x.ref != nil {
+			for o in x.ref.dyn {
+				mark := g.next
+				next := new_label(g)
+				obj := scope_object(g, o)
+				k := name_k(g, x.name)
+				jump_ab(g, .JNoDyn, obj, k, next, o.kind == .Eval_Vars ? 1 : 0)
+				emit(g, .DelProp, dst, obj, k, strict)
+				jump(g, done)
+				bind(g, next)
+				g.next = mark
+			}
+		}
+		if x.ref == nil || x.ref.b == nil || x.ref.b.global { emit_bc(g, .DelGlobal, dst, name_k(g, x.name)) } else { load_prim(g, dst, FALSE) }
+		bind(g, done)
+	case ^E_Member:
+		if s, ok := x.obj.(^E_Super); ok { super_receiver(g, s); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
+		o := expr_into(g, x.obj, dst)
+		if x.optional { jump_a(g, .JNullish, o, g.chain) }
+		g.pos = x.name_pos
+		if key_is_index(key_of(g, x.name)) { t := temp(g); load_string(g, t, x.name); emit(g, .DelElem, dst, o, t, strict); return }
+		emit(g, .DelProp, dst, o, name_k(g, x.name), strict)
+	case ^E_Index:
+		if s, ok := x.obj.(^E_Super); ok { super_receiver(g, s); expr_void(g, x.index); throw_error(g, .Reference, "Unsupported reference to 'super'"); return }
+		o := expr_stable(g, x.obj, dst, x.index)
+		if x.optional { jump_a(g, .JNullish, o, g.chain) }
+		key := expr_any(g, x.index)
+		g.pos = x.pos
+		emit(g, .DelElem, dst, o, key, strict)
+	case ^E_Chain:
+		saved := g.chain
+		nullish, done := new_label(g), new_label(g)
+		g.chain = nullish
+		gen_delete(g, x.x, dst)
+		g.chain = saved
+		jump(g, done)
+		bind(g, nullish)
+		load_prim(g, dst, TRUE)
+		bind(g, done)
+	case:
+		expr_void(g, e)
+		load_prim(g, dst, TRUE)
+	}
+}
+
+gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
+	t := scratch(g, dst)
+	done := new_label(g)
+	expr_to(g, x.l, t)
+	op: Op = x.op == .And ? .JFalse : x.op == .Or ? .JTrue : .JNotNullish
+	jump_a(g, op, t, done)
+	expr_to(g, x.r, t)
+	bind(g, done)
+	mov(g, dst, t)
+}
+
+simple_local :: proc(g: ^Gen, e: Expr) -> (b: ^Binding, tdz, ok: bool) {
+	id := strip_parens(e).(^E_Ident) or_return
+	if id.ref == nil || len(id.ref.dyn) != 0 || id.ref.b == nil { return }
+	b = id.ref.b
+	if b.global || b.boxed || b.fn != g.fn || b.kind == .Const || b.kind == .Fn_Name || b.kind == .Import || in_module_slot(b) { return nil, false, false }
+	return b, id.ref.tdz, true
+}
+
+gen_update :: proc(g: ^Gen, x: ^E_Update, dst: int) {
+	op: Op = x.inc ? .Inc : .Dec
+	mark := g.next
+	defer g.next = mark
+	g.pos = x.pos
+	if b, tdz, ok := simple_local(g, x.x); ok {
+		if tdz { emit(g, .CheckTDZ, b.reg, 0, tdz_name(g, b.name)) }
+		if dst != NO_REG && !x.prefix {
+			if dst == b.reg { emit(g, .ToNumeric, dst, b.reg); return }
+			emit(g, .ToNumeric, dst, b.reg)
+			emit(g, op, b.reg, dst)
+			return
+		}
+		emit(g, op, b.reg, b.reg)
+		if dst != NO_REG { mov(g, dst, b.reg) }
+		return
+	}
+	p := gen_place(g, strip_parens(x.x), nil)
+	if p.kind == .Invalid { return }
+	if p.kind == .Element || p.kind == .Super {
+		key := temp(g)
+		if p.kind == .Element { emit(g, .ToKey, key, p.key) } else { emit(g, .Mov, key, p.key) }
+		p.key = key
+	}
+	t := temp(g)
+	place_get(g, &p, t)
+	g.pos = x.pos
+	if dst != NO_REG && !x.prefix {
+		old := scratch(g, dst)
+		emit(g, .ToNumeric, old, t)
+		emit(g, op, t, old)
+		place_set(g, &p, t)
+		mov(g, dst, old)
+		return
+	}
+	emit(g, op, t, t)
+	place_set(g, &p, t)
+	if dst != NO_REG { mov(g, dst, t) }
+}
+
+writes_late :: proc(e: Expr) -> bool {
+	#partial switch x in e {
+	case ^E_Num, ^E_Str, ^E_Lit, ^E_Ident, ^E_Member, ^E_Index, ^E_Priv, ^E_Call, ^E_New, ^E_Func, ^E_Update, ^E_Binary, ^E_Await, ^E_BigInt, ^E_Regex, ^E_PrivIn: return true
+	case ^E_Unary: return x.op != .Delete
+	case ^E_Paren: return writes_late(x.x)
+	case ^E_Cond: return writes_late(x.then) && writes_late(x.else_)
+	}
+	return false
+}
+
+expr_into_local :: proc(g: ^Gen, e: Expr, name: string, b: ^Binding) {
+	if writes_late(e) { expr_named(g, e, name, b.reg); return }
+	from, to := span(e)
+	if g.protected == 0 && !mentioned_in(b, from, to) {
+		saved := g.fresh
+		g.fresh = b.reg
+		expr_named(g, e, name, b.reg)
+		g.fresh = saved
+		return
+	}
+	t := temp(g)
+	expr_named(g, e, name, t)
+	mov(g, b.reg, t)
+}
+
+gen_assign :: proc(g: ^Gen, x: ^E_Assign, dst: int) {
+	mark := g.next
+	defer g.next = mark
+	target, simple := x.target.(Expr)
+	if !simple {
+		v := dst != NO_REG ? expr_stable_value(g, x.value, dst) : expr_any(g, x.value)
+		gen_pattern(g, x.target, v, .Assign)
+		if dst != NO_REG { mov(g, dst, v) }
+		return
+	}
+	t := strip_parens(target)
+	id, is_ident := t.(^E_Ident)
+	name := ""
+	if is_ident { if _, wrapped := target.(^E_Paren); !wrapped { name = id.name } }
+	switch x.kind {
+	case .None:
+		if b, tdz, ok := simple_local(g, t); ok && !tdz {
+			expr_into_local(g, x.value, name, b)
+			if dst != NO_REG { mov(g, dst, b.reg) }
+			return
+		}
+		p := gen_place(g, t, x.value)
+		if p.kind == .Invalid { return }
+		v: int
+		if is_anonymous_fn(x.value) {
+			v = dst != NO_REG ? scratch(g, dst) : temp(g)
+			expr_named(g, x.value, name, v)
+		} else { v = dst != NO_REG ? expr_into(g, x.value, dst) : expr_any(g, x.value) }
+		place_set(g, &p, v)
+		if dst != NO_REG { mov(g, dst, v) }
+	case .Binary:
+		if b, tdz, ok := simple_local(g, t); ok {
+			if tdz { emit(g, .CheckTDZ, b.reg, 0, tdz_name(g, b.name)) }
+			from, to := span(x.value)
+			l := b.reg
+			if written_in(b, from, to) { l = temp(g); mov(g, l, b.reg) }
+			binary_with(g, x.bin, l, x.value, b.reg, x.pos)
+			if dst != NO_REG { mov(g, dst, b.reg) }
+			return
+		}
+		p := gen_place(g, t, x.value)
+		if p.kind == .Invalid { return }
+		if p.kind == .Element {
+			key := temp(g)
+			emit(g, .ToKey, key, p.key)
+			p.key = key
+		}
+		v := dst != NO_REG ? scratch(g, dst) : temp(g)
+		place_get(g, &p, v)
+		binary_with(g, x.bin, v, x.value, v, x.pos)
+		place_set(g, &p, v)
+		if dst != NO_REG { mov(g, dst, v) }
+	case .Logical:
+		p := gen_place(g, t, x.value)
+		if p.kind == .Invalid { return }
+		if p.kind == .Element {
+			key := temp(g)
+			emit(g, .ToKey, key, p.key)
+			p.key = key
+		}
+		v := dst != NO_REG ? scratch(g, dst) : temp(g)
+		done := new_label(g)
+		place_get(g, &p, v)
+		jump_a(g, x.log == .And ? .JFalse : x.log == .Or ? .JTrue : .JNotNullish, v, done)
+		expr_named(g, x.value, name, v)
+		place_set(g, &p, v)
+		bind(g, done)
+		if dst != NO_REG { mov(g, dst, v) }
+	}
+}
+
+expr_stable_value :: proc(g: ^Gen, e: Expr, dst: int) -> int {
+	t := scratch(g, dst)
+	expr_to(g, e, t)
+	return t
+}
+
+Truth :: enum u8 { Unknown, False, True }
+const_truth :: proc(g: ^Gen, e: Expr) -> Truth {
+	if undefined_ident(e) { return .False }
+	#partial switch x in e {
+	case ^E_Lit:
+		#partial switch x.kind {
+		case .Null, .False: return .False
+		case .True: return .True
+		}
+	case ^E_Str: return x.value == "" ? .False : .True
+	case ^E_Paren: return const_truth(g, x.x)
+	case ^E_Unary:
+		if x.op == .Not {
+			t := const_truth(g, x.x)
+			return t == .Unknown ? .Unknown : t == .True ? .False : .True
+		}
+	}
+	if n, ok := const_number(e); ok { return n == 0 || n != n ? .False : .True }
+	return .Unknown
+}
+
+JUMP_RR := #partial [Binary_Op][2]Op{
+	.Lt = {.JNLt, .JLt}, .Le = {.JNLe, .JLe}, .Gt = {.JNGt, .JGt}, .Ge = {.JNGe, .JGe},
+	.Eq = {.JNe, .JEq}, .Ne = {.JEq, .JNe}, .SEq = {.JSNe, .JSEq}, .SNe = {.JSEq, .JSNe},
+}
+JUMP_RI := #partial [Binary_Op][2]Op{
+	.Lt = {.JNLtI, .JLtI}, .Le = {.JNLeI, .JLeI}, .Gt = {.JNGtI, .JGtI}, .Ge = {.JNGeI, .JGeI}, .SEq = {.JSNeI, .JSEqI}, .SNe = {.JSEqI, .JSNeI},
+}
+JUMP_RK := #partial [Binary_Op][2]Op{
+	.Lt = {.JNLtK, .JLtK}, .Le = {.JNLeK, .JLeK}, .Gt = {.JNGtK, .JGtK}, .Ge = {.JNGeK, .JGeK}, .SEq = {.JSNeK, .JSEqK}, .SNe = {.JSEqK, .JSNeK},
+}
+FLIPPED := #partial [Binary_Op]Binary_Op{ .Lt = .Gt, .Le = .Ge, .Gt = .Lt, .Ge = .Le, .Eq = .Eq, .Ne = .Ne, .SEq = .SEq, .SNe = .SNe }
+
+type_code :: proc(s: string) -> (Type_Code, bool) {
+	switch s {
+	case "undefined": return .Undefined, true
+	case "object": return .Object, true
+	case "boolean": return .Boolean, true
+	case "number": return .Number, true
+	case "string": return .String, true
+	case "symbol": return .Symbol, true
+	case "bigint": return .BigInt, true
+	case "function": return .Function, true
+	}
+	return .Undefined, false
+}
+
+is_const_expr :: proc(e: Expr) -> bool {
+	if undefined_ident(e) { return true }
+	#partial switch x in e {
+	case ^E_Num, ^E_Str: return true
+	case ^E_Lit: return x.kind != .This
+	case ^E_Paren: return is_const_expr(x.x)
+	}
+	_, ok := const_number(e)
+	return ok
+}
+
+compare_jump :: proc(g: ^Gen, x: ^E_Binary, want: bool, target: Label) {
+	op, l, r := x.op, x.l, x.r
+	if is_const_expr(l) && !is_const_expr(r) { op, l, r = FLIPPED[op], r, l }
+	w := want ? 1 : 0
+	equality := op == .Eq || op == .Ne || op == .SEq || op == .SNe
+	if equality {
+		if u, ok := strip_parens(l).(^E_Unary); ok && u.op == .Typeof {
+			if s, is_str := strip_parens(r).(^E_Str); is_str {
+				if code, known := type_code(s.value); known {
+					same := (op == .Eq || op == .SEq) == want
+					v: int
+					if id, is_id := strip_parens(u.x).(^E_Ident); is_id && ident_reg_silent(g, id) == NO_REG {
+						v = temp(g)
+						load_ref(g, id, v, true)
+					} else { v = expr_any(g, u.x) }
+					g.pos = x.pos
+					jump_ab(g, same ? .JTypeof : .JNTypeof, v, int(code), target)
+					return
+				}
+			}
+		}
+		if v, ok := const_value(g, r); ok {
+			positive := (op == .Eq || op == .SEq) == want
+			loose := op == .Eq || op == .Ne
+			if loose && is_nullish(v) {
+				jump_a(g, positive ? .JNullish : .JNotNullish, expr_any(g, l), target)
+				return
+			}
+			if !loose && v == UNDEFINED {
+				jump_a(g, positive ? .JUndef : .JNotUndef, expr_any(g, l), target)
+				return
+			}
+			if !loose && !is_number(v) {
+				k := konst(g, v)
+				if k < 65536 {
+					a := expr_any(g, l)
+					g.pos = x.pos
+					jump_ab(g, JUMP_RK[op][w], a, k, target)
+					return
+				}
+			}
+		}
+	}
+	if JUMP_RI[op][0] != .Nop {
+		if i, ok := const_imm(r); ok {
+			a := expr_any(g, l)
+			g.pos = x.pos
+			jump_ab(g, JUMP_RI[op][w], a, i, target)
+			return
+		}
+		if k, ok := const_k(g, r); ok {
+			a := expr_any(g, l)
+			g.pos = x.pos
+			jump_ab(g, JUMP_RK[op][w], a, k, target)
+			return
+		}
+	}
+	a := expr_stable(g, l, NO_REG, r)
+	b := expr_any(g, r)
+	g.pos = x.pos
+	jump_ab(g, JUMP_RR[op][w], a, b, target)
+}
+
+cond_jump :: proc(g: ^Gen, e: Expr, want: bool, target: Label) {
+	mark := g.next
+	defer g.next = mark
+	if t := const_truth(g, e); t != .Unknown {
+		if (t == .True) == want { jump(g, target) }
+		return
+	}
+	#partial switch x in e {
+	case ^E_Paren: cond_jump(g, x.x, want, target); return
+	case ^E_Unary: if x.op == .Not { cond_jump(g, x.x, !want, target); return }
+	case ^E_Seq:
+		for s, i in x.exprs { if i == len(x.exprs) - 1 { cond_jump(g, s, want, target) } else { expr_void(g, s) } }
+		return
+	case ^E_Logical:
+		if x.op == .Nullish { break }
+		if (x.op == .Or) == want {
+			cond_jump(g, x.l, want, target)
+			cond_jump(g, x.r, want, target)
+		} else {
+			skip := new_label(g)
+			cond_jump(g, x.l, !want, skip)
+			cond_jump(g, x.r, want, target)
+			bind(g, skip)
+		}
+		return
+	case ^E_Binary:
+		if x.op >= .Lt && x.op <= .SNe { compare_jump(g, x, want, target); return }
+	case ^E_Chain:
+		saved := g.chain
+		skip := new_label(g)
+		g.chain = want ? skip : target
+		t := temp(g)
+		expr_to(g, x.x, t)
+		g.chain = saved
+		jump_a(g, want ? .JTrue : .JFalse, t, target)
+		bind(g, skip)
+		return
+	}
+	r := expr_any(g, e)
+	jump_a(g, want ? .JTrue : .JFalse, r, target)
+}
+
+gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
+	if x.tag != nil {
+		call := E_Call{pos = x.pos, end = x.end, callee = x.tag}
+		gen_call_with(g, &call, dst, x)
+		return
+	}
+	n := 0
+	first := g.next
+	for i in 0 ..< len(x.cooked) {
+		if s := x.cooked[i].? or_else ""; s != "" { load_string(g, temp(g), s); n += 1 }
+		if i < len(x.exprs) {
+			t := temp(g)
+			expr_to(g, x.exprs[i], t)
+			emit(g, .ToStr, t, t)
+			n += 1
+		}
+	}
+	g.pos = x.pos
+	if n == 1 { mov(g, dst, first) } else { emit(g, .Concat, dst, first, n) }
+}
+
+template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
+	n := len(x.raw)
+	t := (^Template_Site)(alloc(g.vm, size_of(Template_Site), .Internal))
+	k := len(g.k)
+	append(&g.k, root(g, from_cell(t)))
+	t.n = u32(n)
+	t.first = u32(k + 1)
+	for i in 0 ..< n {
+		v, ok := x.cooked[i].?
+		append(&g.k, ok ? root(g, string_value(g, v)) : UNDEFINED)
+		append(&g.k, root(g, string_value(g, x.raw[i])))
+	}
+	emit(g, .TemplateObj, dst, 0, k)
+}
+
+is_plain_literal :: proc(e: Expr) -> bool {
+	if e == nil { return true }
+	if undefined_ident(e) { return true }
+	#partial switch x in e {
+	case ^E_Num, ^E_Str: return true
+	case ^E_Lit: return x.kind != .This
+	}
+	_, ok := const_number(e)
+	return ok
+}
+
+ARRAY_CHUNK :: 32
+gen_array :: proc(g: ^Gen, x: ^E_Array, dst: int) {
+	n := len(x.elems)
+	plain := n >= 4
+	for e in x.elems { if !is_plain_literal(e) { plain = false; break } }
+	if plain && len(g.k) + n < 65000 {
+		k := len(g.k)
+		for e in x.elems {
+			v := EMPTY
+			if e != nil { v, _ = const_value(g, e) }
+			append(&g.k, root(g, v))
+		}
+		emit(g, .NewArrayK, dst, k, n)
+		return
+	}
+	out := NO_REG
+	if n > ARRAY_CHUNK { out = scratch(g, dst) } else { for e in x.elems { if _, ok := e.(^E_Spread); ok { out = scratch(g, dst); break } } }
+	created := false
+	i := 0
+	for i < n || !created {
+		mark := g.next
+		if i < n {
+			if s, ok := x.elems[i].(^E_Spread); ok {
+				if !created { emit(g, .NewArray, out, 0, 0); created = true }
+				v := expr_any(g, s.x)
+				g.pos = s.pos
+				emit(g, .ArraySpread, out, v)
+				g.next = mark
+				i += 1
+				continue
+			}
+		}
+		first := g.next
+		count := 0
+		for i < n && count < ARRAY_CHUNK {
+			if _, ok := x.elems[i].(^E_Spread); ok { break }
+			t := temp(g)
+			if x.elems[i] == nil { load_prim(g, t, EMPTY) } else { expr_to(g, x.elems[i], t) }
+			i += 1
+			count += 1
+		}
+		if created { emit(g, .ArrayPush, out, first, count) } else { emit(g, .NewArray, out == NO_REG ? dst : out, first, count) }
+		created = true
+		g.next = mark
+	}
+	if out != NO_REG { mov(g, dst, out) }
+}
+
+static_key :: proc(g: ^Gen, k: ^Prop_Name) -> (name: string, ok: bool) {
+	switch k.kind {
+	case .Ident, .String: return k.name, true
+	case .Number: return number_name(g, k.num), true
+	case .Computed:
+		if s, is_str := k.expr.(^E_Str); is_str { return s.value, true }
+	case .Private:
+	}
+	return "", false
+}
+
+number_name :: proc(g: ^Gen, n: f64) -> string { return str_to_utf8(g.vm, num_to_str(g.vm, n)) }
+
+TEMPLATE_LIMIT :: 62
+needs_home :: proc(f: ^Func) -> bool { return f.uses_super || f.has_direct_eval }
+
+template_run :: proc(g: ^Gen, props: []Property) -> int {
+	n := 0
+	seen: map[Key]bool
+	for &p in props {
+		if n == TEMPLATE_LIMIT { break }
+		#partial switch p.kind {
+		case .Init, .Shorthand:
+		case .Method: if needs_home(p.value.(^E_Func).fn) { return n }
+		case: return n
+		}
+		if p.key.kind == .Computed { break }
+		name := static_key(g, &p.key) or_break
+		if p.kind == .Init && name == "__proto__" { break }
+		k := key_of(g, name)
+		if key_is_index(k) || seen[k] { break }
+		seen[k] = true
+		n += 1
+	}
+	return n
+}
+
+gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
+	run := template_run(g, x.props)
+	complete := run == len(x.props)
+	out := complete ? dst : scratch(g, dst)
+	mark := g.next
+	if run > 0 {
+		t := (^Object_Template)(alloc(g.vm, size_of(Object_Template) + run * size_of(Key), .Internal))
+		t.n = u32(run)
+		t.keys = ([^]Key)(uintptr(t) + size_of(Object_Template))
+		tv := root(g, from_cell(t))
+		first := alloc_regs(g, run)
+		for i in 0 ..< run {
+			p := &x.props[i]
+			name, _ := static_key(g, &p.key)
+			t.keys[i] = key_of(g, name)
+			konst(g, Value(t.keys[i]))
+			saved := g.next
+			g.next = first + i + 1
+			expr_named(g, p.value, name, first + i)
+			g.next = saved
+		}
+		append(&g.k, tv)
+		if len(g.k) > 65535 { fail(g, "Function has too many constants") }
+		g.pos = x.pos
+		emit(g, .NewObjectLit, out, first, len(g.k) - 1)
+	} else { emit(g, .NewObject, out, min(len(x.props), 32)) }
+	g.next = mark
+	for i in run ..< len(x.props) {
+		gen_property(g, &x.props[i], out)
+		g.next = mark
+	}
+	mov(g, dst, out)
+}
+
+gen_key :: proc(g: ^Gen, k: ^Prop_Name) -> (key: int, name: string, static: bool) {
+	name, static = static_key(g, k)
+	key = temp(g)
+	if static { load_string(g, key, name) } else {
+		expr_to(g, k.expr, key)
+		emit(g, .ToKey, key, key)
+	}
+	return
+}
+
+gen_property :: proc(g: ^Gen, p: ^Property, obj: int) {
+	g.pos = p.pos
+	switch p.kind {
+	case .Spread:
+		e := p.value
+		if s, ok := e.(^E_Spread); ok { e = s.x }
+		emit(g, .CopyProps, obj, expr_any(g, e))
+	case .Init, .Shorthand:
+		name, static := static_key(g, &p.key)
+		if static && name == "__proto__" && p.kind == .Init && p.key.kind != .Computed {
+			emit(g, .SetProto, obj, expr_any(g, p.value))
+			return
+		}
+		if static && !key_is_index(key_of(g, name)) {
+			v: int
+			if is_anonymous_fn(p.value) { v = temp(g); expr_named(g, p.value, name, v) } else { v = expr_any(g, p.value) }
+			k := name_k(g, name)
+			if k < 65536 { emit(g, .DefField, obj, v, k); return }
+		}
+		key, _, _ := gen_key(g, &p.key)
+		v := temp(g)
+		gen_named_by_key(g, p.value, key, name, static, v)
+		emit(g, .DefElem, obj, key, v)
+	case .Method, .Get, .Set:
+		key, name, static := gen_key(g, &p.key)
+		f := temp(g)
+		gen_closure(g, p.value.(^E_Func).fn, static ? name : "", f)
+		emit(g, .DefMethod, obj, key, f, 1 | (p.kind == .Get ? 2 : p.kind == .Set ? 4 : 0))
+	case .Field, .Accessor_Field, .Static_Block:
+	}
+}
+
+gen_named_by_key :: proc(g: ^Gen, e: Expr, key: int, name: string, static: bool, dst: int) {
+	if static || !is_anonymous_fn(e) { expr_named(g, e, name, dst); return }
+	inner := e
+	for { if p, ok := inner.(^E_Paren); ok { inner = p.x } else { break } }
+	if c, ok := inner.(^E_Class); ok { gen_class(g, c.class, dst, "", key); return }
+	expr_to(g, e, dst)
+	emit(g, .SetFnName, dst, key)
+}
