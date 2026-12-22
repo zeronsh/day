@@ -21,6 +21,15 @@ fn link(dir: &Path) {
     } else {
         fail(format!("{} holds no libday.a, libday.so or libday.dylib", dir.display()))
     };
+    let mut dir = dir.to_path_buf();
+    if kind == "static" {
+        let alone = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("static");
+        let copied = std::fs::create_dir_all(&alone).and_then(|()| std::fs::copy(dir.join("libday.a"), alone.join("libday.a")));
+        if let Err(error) = copied {
+            fail(format!("copying {}/libday.a: {error}", dir.display()));
+        }
+        dir = alone;
+    }
     println!("cargo::rustc-link-search=native={}", dir.display());
     println!("cargo::rustc-link-lib={kind}=day");
     for library in ["m", "dl", "pthread"] {
