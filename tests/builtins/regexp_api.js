@@ -129,6 +129,7 @@ class Sub extends RegExp {}
 	throws(SyntaxError, () => r.compile("("), "compile error");
 	same(r.source, "b", "failed compile keeps the pattern");
 }
+same([/(?<=(\w){3})def/.exec("abcdef"), /(?<=(?:(a)|b){2})c/.exec("abc"), /(?<=(?:(a)|b){2})c/.exec("bac")].map((m) => m[1]), ["a", "a", undefined], "captures repeated in a lookbehind");
 if (RegExp.escape) {
 	same([RegExp.escape("a.b"), RegExp.escape("1a"), RegExp.escape("$x-y z/"), RegExp.escape("\n\t\u2028\ud800"), RegExp.escape("é_😀"), RegExp.escape("")], ["\\x61\\.b", "\\x31a", "\\$x\\x2dy\\x20z\\/", "\\n\\t\\u2028\\ud800", "é_😀", ""], "escape");
 	throws(TypeError, () => RegExp.escape(1), "escape needs a string");

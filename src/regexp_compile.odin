@@ -1172,6 +1172,13 @@ has_points :: proc(n: ^Ir) -> bool {
 }
 
 @(private="file")
+repeats_capture :: proc(n: ^Ir) -> bool {
+	if n.kind == .Repeat && n.groups_to > n.groups_from { return true }
+	for k in n.kids { if repeats_capture(k) { return true } }
+	return false
+}
+
+@(private="file")
 emit_look :: proc(b: ^Builder, n: ^Ir) {
 	kid := n.kids[0]
 	if set, single := unit_ranges(kid); single {
@@ -1182,7 +1189,7 @@ emit_look :: proc(b: ^Builder, n: ^Ir) {
 		return
 	}
 	b.straight = false
-	fixed := n.behind && kid.min_len == kid.max_len && !has_reference(kid) && !has_points(kid)
+	fixed := n.behind && kid.min_len == kid.max_len && !has_reference(kid) && !has_points(kid) && !repeats_capture(kid)
 	r := new_register(b, 2)
 	if n.groups_to > n.groups_from {
 		word(b, op(re_op_save(false)), u64(2 * n.groups_from), u64(2 * n.groups_to))
