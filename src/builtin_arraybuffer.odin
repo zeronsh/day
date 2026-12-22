@@ -78,9 +78,9 @@ max_length_option :: proc "contextless" (vm: ^VM, options: Value) -> (n: int, ok
 construct_buffer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, kind: Proto) -> (res: Value, ok: bool) {
 	n := to_index(vm, arg(args, argc, 0)) or_return
 	max_len := max_length_option(vm, arg(args, argc, 1)) or_return
-	proto := proto_from_ctor(vm, this, kind) or_return
 	len := int(n)
 	if max_len >= 0 && len > max_len { return throw_range(vm, "Invalid array buffer max length") }
+	proto := proto_from_ctor(vm, this, kind) or_return
 	if kind == .Array_Buffer {
 		b := buffer_new(vm, proto, len, max_len) or_return
 		return from_cell(b), true

@@ -103,8 +103,9 @@ AGENT_POLL :: 20 * time.Millisecond
 run_event_loop :: proc(vm: ^day.VM, report_rejections := true) -> bool {
 	if !drain_jobs(vm, report_rejections) { return false }
 	for {
+		others := agents_running()
 		waiting, timed := day.atomics_waits_pending(vm)
-		if len(timers.pending) == 0 && !(waiting && (timed || agents_running())) { return true }
+		if len(timers.pending) == 0 && !(waiting && (timed || others)) { return true }
 		best := 0
 		for t, i in timers.pending {
 			d := time.tick_diff(timers.pending[best].deadline, t.deadline)
