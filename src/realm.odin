@@ -18,6 +18,7 @@ Builtin_State :: struct {
 	iter_methods:     [Iterator_Kind]Iter_Method,
 	start:            time.Tick,
 	random:           [2]u64,
+	zone:             Zone_Cache,
 }
 
 Fn_Spec :: struct { name: string, length: int, fn: Native_Fn }
@@ -54,6 +55,7 @@ realm_init :: proc(vm: ^VM) {
 	init_number(vm)
 	init_bigint(vm)
 	init_math(vm)
+	init_date(vm)
 	init_array(vm)
 	init_reflect(vm)
 	init_proxy(vm)

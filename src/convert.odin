@@ -185,6 +185,10 @@ to_primitive :: #force_inline proc "contextless" (vm: ^VM, v: Value, hint := Hin
 		if !is_object(r) { return r, true }
 		return throw_type(vm, "Cannot convert object to primitive value")
 	}
+	return ordinary_to_primitive(vm, v, hint)
+}
+
+ordinary_to_primitive :: proc "contextless" (vm: ^VM, v: Value, hint: Hint) -> (ret: Value, ok: bool) {
 	order := [2]Key{vm.names.valueOf, vm.names.toString}
 	if hint == .String { order = {vm.names.toString, vm.names.valueOf} }
 	for name in order {

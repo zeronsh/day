@@ -27,7 +27,7 @@ Names :: struct {
 	apply, construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf, isExtensible,
 	ownKeys, preventExtensions, description, bind, call, eval, async, let, static, meta, url, target, rawJSON,
 	Object, Function, Array, String, Number, Boolean, Symbol, BigInt, Error, Math, JSON, Reflect, Proxy, Promise, RegExp, Date, Map, Set,
-	print, fileName, lineNumber, columnNumber, mode, reason, status, fulfilled, rejected, maxByteLength, detached, buffer, byteLength, byteOffset: Key,
+	print, fileName, lineNumber, columnNumber, mode, reason, status, fulfilled, rejected, maxByteLength, detached, buffer, byteLength, byteOffset, toISOString: Key,
 	Symbol_iterator, Symbol_asyncIterator, Symbol_hasInstance, Symbol_toPrimitive, Symbol_toStringTag, Symbol_species,
 	Symbol_isConcatSpreadable, Symbol_unscopables, Symbol_match, Symbol_matchAll, Symbol_replace, Symbol_search, Symbol_split,
 	Symbol_dispose, Symbol_asyncDispose: Key,
