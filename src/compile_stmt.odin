@@ -390,7 +390,10 @@ gen_for :: proc(g: ^Gen, s: ^S_For) {
 	if s.init != nil {
 		disposal = open_disposal(g, {s.init})
 		if disposal != nil { g.disposal = disposal.reg }
+		completion := g.completion
+		g.completion = NO_REG
 		gen_stmt(g, s.init)
+		g.completion = completion
 	}
 	state := open_loop(g, s)
 	fresh_boxes(g, e, true)

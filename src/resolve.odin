@@ -42,6 +42,7 @@ Env :: struct {
 	obj: ^Binding,
 	privates: map[string]^Private_Name,
 	enter_tick, stmt_tick, stmt_index: int,
+	in_header, in_update: bool,
 	loop: ^Loop,
 	region: ^Region,
 	creations: [dynamic]Creation,
@@ -77,8 +78,6 @@ Resolver :: struct {
 	fn: ^Fn,
 	env: ^Env,
 	tick: int,
-	header_env: ^Env,
-	header_update: bool,
 	notes: map[rawptr]rawptr,
 	outer_env: ^Env,
 	self_refs: [dynamic]^Binding,
@@ -149,6 +148,7 @@ declare_scope :: proc(r: ^Resolver, e: ^Env) {
 		}
 		b := new_binding(r, d.name, kind, e)
 		b.pos, b.annexb = d.pos, d.annexb
+		if kind == .Param && d.fn != nil { b.kind, kind = .Function, .Function }
 		b.func = kind == .Function ? d.fn : nil
 		if at_global && (e.scope.kind == .Script || kind == .Var || kind == .Function) && fk != .Module { b.global = true }
 		if kind == .Fn_Name { b.self_fn = e.fn; b.init_tick = e.enter_tick; b.init_region = e.region }
@@ -315,7 +315,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 		if mode != .Read { b.boxed, b.reassigned = true, true }
 		if b.last_assign > inner.create_tick { b.boxed = true }
 		if b.assign_loop != nil && b.assign_loop == outer_loop(inner.create_loop, b.env.enter_tick) { b.boxed = true }
-		if r.header_env != nil && b.env == r.header_env { b.header_captured = true }
+		if b.env.in_header { b.header_captured = true }
 		if (b.kind == .Var || b.uninit_let) && !region_contains(b.def_region, region) { b.needs_undefined = true }
 		for f := r.fn; f != b.fn; f = f.parent {
 			if f == r.fn && f.loop != nil {
@@ -334,7 +334,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 		b.reassigned = true
 		append(&b.writes, pos)
 		if b.kind == .Var || b.uninit_let { if b.def_region == nil { b.def_region = region } else if !region_contains(b.def_region, region) { b.needs_undefined = true } }
-		if r.header_update && b.env == r.header_env { if b.header_captured { b.boxed = true } } else {
+		if b.env.in_update { if b.header_captured { b.boxed = true } } else {
 			if b.captured { b.boxed = true }
 			b.assign_loop = outer_loop(r.fn.loop, b.env.enter_tick)
 			r.tick += 1
@@ -398,8 +398,8 @@ create_hoisted :: proc(r: ^Resolver, b: ^Binding) {
 	if b.creating || b.created { return }
 	b.creating = true
 	e := b.env
-	saved_env, saved_fn, saved_header, saved_update := r.env, r.fn, r.header_env, r.header_update
-	r.env, r.fn, r.header_env = e, e.fn, nil
+	saved_env, saved_fn := r.env, r.fn
+	r.env, r.fn = e, e.fn
 	fn := new_fn(r, b.func)
 	fn.create_tick, fn.create_loop, fn.create_region = e.stmt_tick, e.loop, e.region
 	b.self_fn = fn
@@ -407,7 +407,7 @@ create_hoisted :: proc(r: ^Resolver, b: ^Binding) {
 	append(&e.creations, Creation{e.stmt_index, b})
 	b.init_tick, b.init_region, b.def_region = e.stmt_tick, e.region, e.region
 	b.created, b.creating = true, false
-	r.env, r.fn, r.header_env, r.header_update = saved_env, saved_fn, saved_header, saved_update
+	r.env, r.fn = saved_env, saved_fn
 }
 
 new_fn :: proc(r: ^Resolver, func: ^Func) -> ^Fn {
@@ -427,8 +427,7 @@ walk_closure :: proc(r: ^Resolver, func: ^Func, field_init := false) -> ^Fn {
 
 walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	func := fn.func
-	saved_env, saved_fn, saved_header := r.env, r.fn, r.header_env
-	r.header_env = nil
+	saved_env, saved_fn := r.env, r.fn
 	r.fn = fn
 	fn.region = new(Region)
 	fn.top = push_env(r, .Fn_Top)
@@ -471,7 +470,7 @@ walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 		}
 	}
 	if func.expr_body != nil { walk_expr(r, func.expr_body) } else { walk_body(r, fn.body_env, func.body, func.has_direct_eval) }
-	r.env, r.fn, r.header_env = saved_env, saved_fn, saved_header
+	r.env, r.fn = saved_env, saved_fn
 }
 
 walk_body :: proc(r: ^Resolver, e: ^Env, body: []Stmt, hoist_all := false) {
@@ -582,25 +581,25 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 		walk_branch(r, s.then)
 		walk_branch(r, s.else_)
 	case ^S_For:
-		saved, saved_header, saved_update := r.env, r.header_env, r.header_update
+		saved := r.env
 		e: ^Env
 		if s.scope != nil && len(s.scope.decls) != 0 {
 			e = push_env(r, .Header, s.scope)
 			declare_scope(r, e)
 		}
-		if e != nil { r.header_env = e }
+		if e != nil { e.in_header = true }
 		if s.init != nil { walk_stmt(r, s.init) }
 		l, region := loop_open(r)
 		if s.test != nil { walk_expr(r, s.test) }
 		inner := region_push(r)
-		r.header_env = saved_header
+		if e != nil { e.in_header = false }
 		walk_stmt(r, s.body)
 		r.fn.region = inner
 		if s.update != nil {
 			inner = region_push(r)
-			if e != nil { r.header_env, r.header_update = e, true }
+			if e != nil { e.in_header, e.in_update = true, true }
 			walk_expr(r, s.update)
-			r.header_update = saved_update
+			if e != nil { e.in_header, e.in_update = false, false }
 			r.fn.region = inner
 		}
 		loop_close(r, l, region, s)
@@ -610,7 +609,7 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 				if b.header_captured && b.reassigned { b.boxed = true }
 			}
 		}
-		r.env, r.header_env = saved, saved_header
+		r.env = saved
 	case ^S_ForIn: walk_for_each(r, s, s.kind, s.target, s.init, s.x, s.body, s.scope)
 	case ^S_ForOf: walk_for_each(r, s, s.kind, s.target, nil, s.x, s.body, s.scope)
 	case ^S_While:
@@ -634,8 +633,8 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			if s.param_scope != nil && len(s.param_scope.decls) != 0 {
 				e := push_env(r, .Scope, s.param_scope)
 				declare_scope(r, e)
-				declare_pattern(r, s.param)
 			}
+			if s.param != nil { declare_pattern(r, s.param) }
 			walk_stmt(r, s.handler)
 			r.env = saved
 			r.fn.region = old
@@ -1058,8 +1057,8 @@ synthetic_fn :: proc(r: ^Resolver, c: ^Class, ci: ^Class_Info, kind: Fn_Kind) ->
 }
 
 walk_synthetic :: proc(r: ^Resolver, fn: ^Fn, ci: ^Class_Info, static: bool) {
-	saved_env, saved_fn, saved_header := r.env, r.fn, r.header_env
-	r.env, r.fn, r.header_env = ci.env, fn, nil
+	saved_env, saved_fn := r.env, r.fn
+	r.env, r.fn = ci.env, fn
 	fn.region = new(Region)
 	fn.top = push_env(r, .Fn_Top)
 	fn.body_env = fn.top
@@ -1070,7 +1069,7 @@ walk_synthetic :: proc(r: ^Resolver, fn: ^Fn, ci: ^Class_Info, static: bool) {
 	if static {
 		walk_static_inits(r, ci)
 	} else if fn.func.kind == .Field_Init || ci.fields_inline { walk_field_inits(r, ci) }
-	r.env, r.fn, r.header_env = saved_env, saved_fn, saved_header
+	r.env, r.fn = saved_env, saved_fn
 }
 
 walk_static_inits :: proc(r: ^Resolver, ci: ^Class_Info) {
