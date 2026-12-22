@@ -260,6 +260,14 @@ pages_map :: proc "contextless" (n: uint, at: uintptr = 0) -> uintptr {
 pages_unmap :: proc "contextless" (at: uintptr, n: uint) { munmap(at, n) }
 pages_clear :: proc "contextless" (at: uintptr, n: uint) -> bool { return mmap(at, n, PROT_READ_WRITE, MAP_PRIVATE_ANON_NORESERVE | MAP_FIXED, -1, 0) == at }
 
+when ODIN_OS == .Linux {
+	@(private = "file") SYS_MADVISE :: uintptr(28) when ODIN_ARCH == .amd64 else uintptr(233)
+	@(private = "file") MADV_POPULATE_WRITE :: uintptr(23)
+	pages_touch :: proc "contextless" (at: uintptr, n: uint) { intrinsics.syscall(SYS_MADVISE, at, uintptr(n), MADV_POPULATE_WRITE) }
+} else {
+	pages_touch :: #force_inline proc "contextless" (at: uintptr, n: uint) {}
+}
+
 STDIN, STDOUT, STDERR :: 0, 1, 2
 READ_CHUNK :: 32 << 10
 @(private = "file") SEEK_SET, SEEK_END :: i32(0), i32(2)

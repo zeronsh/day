@@ -102,10 +102,13 @@ Heap :: struct {
 	live:       int,
 	external:   int,
 	major_at:   int,
+	live_large: int,
+	survival:   int,
+	mark_work:  int,
+	used_last:  u32,
 	disabled:   int,
 	limit:      int,
 	limit_at:   int,
-	used_last:  u32,
 	exhausted:  bool,
 	verifying:  ^Cell,
 	verifying_size: int,
@@ -119,7 +122,10 @@ Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
 
 NURSERY_MIN :: 1 << 20
 NURSERY_MAX :: 64 << 20
-MAJOR_MIN :: 4 << 20
+MAJOR_MIN :: 2 << 20
+MARK_WORK_HIGH :: 50
+TOUCH_FROM :: 32
+MARK_RING :: 16
 
 Vec :: struct($T: typeid) { p: [^]T, n, cap: int }
 
@@ -315,7 +321,9 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	}
 	if h.young + pending < h.young_limit && !forced || h.disabled != 0 { return }
 	total := h.live + h.external
-	full := total >= h.major_at || total + h.young + pending >= h.limit_at || forced && (h.stats.minor + h.stats.major) % 4 == 3
+	growth := h.young + pending
+	if h.mark_work < MARK_WORK_HIGH { growth = growth / 100 * h.survival }
+	full := total + growth >= h.major_at || total + h.young + pending >= h.limit_at || forced && (h.stats.minor + h.stats.major) % 4 == 3
 	gc_collect(vm, full)
 	if !full { return }
 	total = h.live + h.external + pending
@@ -363,6 +371,7 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 		if idx == 0 {
 			idx = take_blocks(vm, 1)
 			info := &h.blocks[idx]
+			if info.clean && idx >= TOUCH_FROM { pages_touch(h.base + uintptr(idx) << BLOCK_SHIFT, BLOCK_SIZE) }
 			info.state = .Small
 			info.class = u8(class)
 			info.units = units
@@ -634,17 +643,24 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	atoms_sweep(vm, full, visit_live)
 	run_finalizers(vm, full ? 0 : h.finals_old)
 	free_before := free_blocks(h)
-	rebuild_blocks(h)
-	if full {
-		used := free_blocks(h) - free_before
-		release_memory(h, min(used, h.used_last))
-		h.used_last = used
+	live, live_large := h.live, h.live_large
+	small, large := rebuild_blocks(h)
+	if !full { small, large = h.live - h.live_large - (live - live_large), h.live_large - live_large }
+	if h.young >= NURSERY_MIN / 2 {
+		h.survival = clamp((small + large) / (h.young / 100), 0, 100)
+		h.mark_work = clamp(small / (h.young / 100), 0, 100)
 	}
 
 	total := h.live + h.external
+	if full {
+		h.major_at = total * 2 + MAJOR_MIN
+		used := free_blocks(h) - free_before
+		release_memory(h, max((h.major_at - total) >> BLOCK_SHIFT, int(min(used, h.used_last))))
+		h.used_last = used
+	}
 	h.young = 0
-	h.young_limit = max(min(clamp(total / 2, NURSERY_MIN, NURSERY_MAX), h.limit_at - total), NURSERY_MIN)
-	if full { h.major_at = total * 2 + MAJOR_MIN }
+	nursery := h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
+	h.young_limit = max(min(nursery, h.major_at - total, h.limit_at - total), NURSERY_MIN)
 }
 
 when GC_STRESS > 0 {
@@ -729,21 +745,28 @@ run_finalizers :: proc "contextless" (vm: ^VM, from: int) {
 }
 
 @(private = "file")
-rebuild_blocks :: proc "contextless" (h: ^Heap) {
+rebuild_blocks :: proc "contextless" (h: ^Heap) -> (small, large: int) {
 	tails: [N_CLASSES]u32
 	h.avail = {}
 	h.spans.n = 0
+	h.live_large = 0
 	live := 0
 	i := u32(1)
 	for i < h.n_blocks {
 		info := &h.blocks[i]
 		words := h.marks[int(i) * BLOCK_MARK_WORDS:]
+		old := h.last_marks[int(i) * BLOCK_MARK_WORDS:]
 		n := u32(1)
 		#partial switch info.state {
 		case .Free: n = info.link
 		case .Small:
 			count := 0
 			for w in 0 ..< BLOCK_MARK_WORDS { count += int(intrinsics.count_ones(words[w])) }
+			if h.full {
+				added := 0
+				for w in 0 ..< BLOCK_MARK_WORDS { added += int(intrinsics.count_ones(words[w] &~ old[w])) }
+				small += added * int(info.units) << GRANULE_SHIFT
+			}
 			info.clean = false
 			if count == 0 {
 				info.state = .Free
@@ -761,6 +784,8 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) {
 			n = info.link
 			if words[0] & 1 != 0 {
 				live += int(info.bytes)
+				h.live_large += int(info.bytes)
+				if old[0] & 1 == 0 { large += int(info.bytes) }
 			} else {
 				for j in i ..< i + n { h.blocks[j].state = .Free }
 			}
@@ -774,6 +799,7 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) {
 	}
 	for s in h.spans.p[:h.spans.n] { h.blocks[s.start].link = s.n }
 	h.live = live
+	return
 }
 
 @(private = "file")
@@ -799,8 +825,8 @@ free_blocks :: proc "contextless" (h: ^Heap) -> (n: u32) {
 }
 
 @(private = "file")
-release_memory :: proc "contextless" (h: ^Heap, reused: u32) {
-	keep := max(h.live / 4 >> BLOCK_SHIFT, NURSERY_MIN * 2 >> BLOCK_SHIFT, int(reused))
+release_memory :: proc "contextless" (h: ^Heap, blocks: int) {
+	keep := blocks
 	for i in 0 ..< h.spans.n {
 		s := h.spans.p[i]
 		b := s.start
@@ -845,7 +871,9 @@ mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) 
 	for p := from &~ 7; p + 8 <= to; p += 8 {
 		word := (^uintptr)(p)^
 		off := word - h.base
-		if off < uintptr(h.n_blocks) << BLOCK_SHIFT { mark_conservative(h, off) }
+		if off >= uintptr(h.n_blocks) << BLOCK_SHIFT { continue }
+		when GC_STRESS == 0 { if off & 15 == 0 && h.marks[off >> 10] >> (off >> 4 & 63) & 1 != 0 { continue } }
+		mark_conservative(h, off)
 	}
 }
 
@@ -891,22 +919,39 @@ mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
 @(private = "file")
 drain :: proc "contextless" (vm: ^VM) {
 	h := &vm.heap
-	RING :: 8
-	ring: [RING]^Cell
+	ring: [MARK_RING]^Cell
 	i := 0
 	idle := 0
-	for idle < RING || h.mark_stack.n > 0 {
+	for idle < MARK_RING || h.mark_stack.n > 0 {
 		c: ^Cell
 		if h.mark_stack.n > 0 {
 			h.mark_stack.n -= 1
 			c = h.mark_stack.p[h.mark_stack.n]
 			intrinsics.prefetch_read_data(c, 3)
+			intrinsics.prefetch_read_data(rawptr(uintptr(c) + 48), 3)
 			idle = 0
 		} else { idle += 1 }
 		old := ring[i]
 		ring[i] = c
-		i = (i + 1) & (RING - 1)
-		if old != nil { trace(vm, old) }
+		i = (i + 1) & (MARK_RING - 1)
+		if old != nil { trace_common(vm, old) }
+	}
+}
+
+@(private = "file")
+trace_common :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) {
+	h := &vm.heap
+	#partial switch c.kind {
+	case .Object:
+		c.gc |= GC_BLACK
+		o := (^Object)(c)
+		object_trace(vm, o)
+		slots := obj_inline(o)
+		for i in 0 ..< int(o.aux) { mark_value(h, slots[i]) }
+	case .Array:
+		c.gc |= GC_BLACK
+		object_trace(vm, (^Object)(c))
+	case: trace(vm, c)
 	}
 }
 
@@ -951,10 +996,16 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 			up := fn_upvals(f)
 			for i in 0 ..< int(f.code.n_upvals) { mark_value(h, up[i]) }
 		}
+	case .Native_Function:
+		f := (^Native_Function)(c)
+		object_trace(vm, f)
+		mark_cell(h, f.name)
+		mark_value(h, f.data[0])
+		mark_value(h, f.data[1])
 	case .Boolean, .Number, .String_Object, .Symbol_Object, .BigInt_Object, .Raw_JSON:
 		object_trace(vm, (^Object)(c))
 		mark_value(h, (^Wrapper)(c).value)
-	case .Map, .Set, .Weak_Map, .Weak_Set, .Weak_Ref, .Finalization_Registry, .Native_Function, .Bound_Function, .Error, .Arguments, .Date, .RegExp, .Array_Buffer, .Shared_Array_Buffer, .Typed_Array,
+	case .Map, .Set, .Weak_Map, .Weak_Set, .Weak_Ref, .Finalization_Registry, .Bound_Function, .Error, .Arguments, .Date, .RegExp, .Array_Buffer, .Shared_Array_Buffer, .Typed_Array,
 	     .Data_View, .Promise, .Generator, .Async_Generator, .Proxy, .Global, .Module_Namespace, .Iterator, .Disposable_Stack, .Host:
 		object_trace(vm, (^Object)(c))
 		hooks := &h.hooks[c.kind]
