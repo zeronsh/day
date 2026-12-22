@@ -338,7 +338,7 @@ unary :: proc($U: Unary) -> Op_Handler {
 				return #must_tail next(i, pc, r, d, vm, k, t, m, f)
 			}
 		}
-		return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail op_unary_cells(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
@@ -383,7 +383,7 @@ STRING_ATOM_FLAG :: transmute(bit_set[Flag; u8])STR_ATOM
 compare_value :: proc($C: Cmp) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		v := test(C, r[ins_b(i)], r[ins_c(i)], t, m)
-		if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_cells(i, pc, r, d, vm, k, t, m, acc) }
 		r[ins_a(i)] = Value(6 | u64(v))
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
@@ -407,7 +407,7 @@ compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
 		} else {
 			when F == .RR { b := r[ins_b(i)] } else { b := k[ins_b(i)] }
 			v := test(C, a, b, t, m)
-			if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m, acc) }
+			if intrinsics.expect(v == .Unknown, false) { return #must_tail op_compare_jump_cells(i, pc, r, d, vm, k, t, m, acc) }
 			taken := v == .Yes
 		}
 		if taken != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
@@ -558,7 +558,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.BitNot] = unary(.BitNot)
 	d[Op.Inc] = unary(.Inc)
 	d[Op.Dec] = unary(.Dec)
-	d[Op.ToNumeric] = slow(op_to_numeric, 0)
+	d[Op.ToNumeric] = op_to_numeric
 	d[Op.ToKey] = slow(op_to_key, 0)
 	d[Op.ToStr] = slow(op_to_str, 0)
 	d[Op.Concat] = slow(op_concat, 0)

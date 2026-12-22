@@ -95,7 +95,6 @@ arith_operands :: proc "contextless" (i: Ins, r, k: [^]Value) -> (A: Arith, a, b
 	return A, a, from_int(i32(ins_sc(i)))
 }
 
-@(private = "file")
 compare_operands :: proc "contextless" (i: Ins, r, k: [^]Value) -> (C: Cmp, negate: bool, b: Value) {
 	op := ins_op(i)
 	#partial switch op {
@@ -238,9 +237,12 @@ compare_generic :: proc "contextless" (vm: ^VM, C: Cmp, a, b: Value) -> (res: bo
 	return order >= 0, true
 }
 
-op_to_numeric :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	r[ins_a(i)] = to_numeric(vm, r[ins_b(i)]) or_return
-	return true
+op_to_numeric_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	sync(vm, pc, r)
+	v, ok := to_numeric(vm, r[ins_b(i)])
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 op_to_key :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
