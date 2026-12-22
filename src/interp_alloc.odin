@@ -59,15 +59,13 @@ object_from_template :: proc "contextless" (vm: ^VM, t: ^Object_Template, vals: 
 		for j in 0 ..< n { put(vm, o, t.keys[j], vals[j]) }
 		return o
 	}
-	if t.shape_id == 0 {
-		id := shape_for(vm, vm.protos[.Object], cap)
-		for j in 0 ..< n { id, _, _ = shape_add(vm, id, t.keys[j], ATTR_DEFAULT) }
-		t.shape_id = id
+	s: ^Shape
+	if t.shape_id != 0 { s = shape_ptr(vm, t.shape_id) } else {
+		s = shape_root(vm, vm.protos[.Object], .Object, u8(cap))
+		for j in 0 ..< n { s = shape_extend(vm, s, t.keys[j], ATTR_DEFAULT) }
 	}
-	o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
-	o.shape = u32(t.shape_id)
-	o.aux = u8(cap)
-	o.bf = empty_elements()
+	o := new_object_shaped(vm, s)
+	t.shape_id = shape_id(vm, s)
 	for j in 0 ..< n { obj_inline(o)[j] = vals[j] }
 	return o
 }

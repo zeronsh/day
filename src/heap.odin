@@ -1,6 +1,7 @@
 package day
 
 import "base:intrinsics"
+import "base:sanitizer"
 import "core:sys/posix"
 import "core:time"
 
@@ -34,6 +35,18 @@ when ODIN_OS == .Darwin {
 @(private = "file") PROT_RW :: i32(3)
 
 GC_STRESS :: #config(DAY_GC_STRESS, 0)
+ASAN :: .Address in ODIN_SANITIZER_FLAGS
+
+when ODIN_ARCH == .amd64 {
+	@(private = "file") read_rbp :: asm() -> (r: u64) [ #preserve %rbp ] {
+		mov r, %rbp
+	}
+}
+
+@(private = "file")
+asan_poison :: #force_inline proc "contextless" (p: uintptr, size: int) { when ASAN { sanitizer.address_poison_rawptr(rawptr(p), size) } }
+@(private = "file")
+asan_unpoison :: #force_inline proc "contextless" (p: uintptr, size: int) { when ASAN { sanitizer.address_unpoison_rawptr(rawptr(p), size) } }
 
 GRANULE_SHIFT :: 4
 BLOCK_SHIFT :: 15
@@ -266,6 +279,7 @@ run_alloc :: #force_inline proc "contextless" (vm: ^VM, class: int, size: int) -
 	n := p + uintptr(size)
 	if intrinsics.expect(n > b.end, false) { return nil, false }
 	b.cur = n
+	asan_unpoison(p, size)
 	return (^Cell)(p), true
 }
 
@@ -289,6 +303,7 @@ alloc_bump :: #force_inline proc "contextless" (vm: ^VM, size: uintptr) -> ^Cell
 	p := b.cur
 	if intrinsics.expect(p + rounded > b.end, false) { return nil }
 	b.cur = p + rounded
+	asan_unpoison(p, int(size))
 	return (^Cell)(p)
 }
 
@@ -357,7 +372,12 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 		}
 		if start, end, ok := next_run(h, idx); ok {
 			when GC_STRESS > 0 { end = start + size; h.blocks[idx].sweep = u16((end - h.base) >> GRANULE_SHIFT & (BLOCK_GRANULES - 1)); if h.blocks[idx].sweep == 0 { h.blocks[idx].sweep = BLOCK_GRANULES } }
-			if !h.blocks[idx].clean { intrinsics.mem_zero(rawptr(start), int(end - start)) }
+			if !h.blocks[idx].clean {
+				asan_unpoison(start, int(end - start))
+				intrinsics.mem_zero(rawptr(start), int(end - start))
+			}
+			asan_poison(start, int(end - start))
+			asan_unpoison(start, int(size))
 			h.young += int(end - start)
 			b.cur = start + size
 			b.end = end
@@ -430,6 +450,7 @@ alloc_large :: proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 	n := u32((size + BLOCK_SIZE - 1) >> BLOCK_SHIFT)
 	start := take_blocks(vm, n)
 	p := h.base + uintptr(start) << BLOCK_SHIFT
+	asan_unpoison(p, size)
 	left := size
 	for i in start ..< start + n {
 		info := &h.blocks[i]
@@ -491,6 +512,7 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 	h.collecting = true
 	registers: [64]u64
 	_setjmp(&registers)
+	when ODIN_ARCH == .amd64 { registers[len(registers) - 1] = read_rbp() }
 	started := time.tick_now()
 	collect(vm, full, uintptr(&registers))
 	ns := i64(time.tick_since(started))
@@ -595,7 +617,7 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) {
 					if tails[info.class] == 0 { h.avail[info.class] = i } else { h.blocks[tails[info.class]].next = i }
 					tails[info.class] = i
 				} else { info.sweep = 0 }
-				when GC_STRESS > 0 { poison(h, i) }
+				when GC_STRESS > 0 || ASAN { poison(h, i) }
 			}
 		case .Large:
 			n = info.link
@@ -606,6 +628,7 @@ rebuild_blocks :: proc "contextless" (h: ^Heap) {
 			}
 		}
 		if info.state == .Free {
+			asan_poison(h.base + uintptr(i) << BLOCK_SHIFT, int(n) << BLOCK_SHIFT)
 			last := h.spans.n - 1
 			if last >= 0 && h.spans.p[last].start + h.spans.p[last].n == i { h.spans.p[last].n += n } else { vec_push(&h.spans, Span{i, n}) }
 		}
@@ -621,8 +644,11 @@ poison :: proc "contextless" (h: ^Heap, idx: u32) {
 	block := h.base + uintptr(idx) << BLOCK_SHIFT
 	for g := 0; g + units <= BLOCK_GRANULES; g += units {
 		if words[g >> 6] >> uint(g & 63) & 1 == 0 {
-			p := ([^]u64)(block + uintptr(g) << GRANULE_SHIFT)
+			at := block + uintptr(g) << GRANULE_SHIFT
+			asan_unpoison(at, units << GRANULE_SHIFT)
+			p := ([^]u64)(at)
 			for k in 0 ..< units * 2 { p[k] = 0x0000_dead_dead_dea0 }
+			asan_poison(at, units << GRANULE_SHIFT)
 		}
 	}
 }
@@ -669,6 +695,7 @@ mark_only :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) -> (fresh: b
 	return true
 }
 
+@(no_sanitize_address)
 mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) {
 	for p := from &~ 7; p + 8 <= to; p += 8 {
 		word := (^uintptr)(p)^
@@ -677,7 +704,7 @@ mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) 
 	}
 }
 
-@(private = "file")
+@(private = "file", no_sanitize_address)
 mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
 	idx := u32(off >> BLOCK_SHIFT)
 	info := &h.blocks[idx]

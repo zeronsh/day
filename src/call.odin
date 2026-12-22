@@ -128,9 +128,11 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 		if !is_constructor(callee) {
 			throw_type(vm, "%s is not a constructor", callee)
 		} else if as_cell(callee).kind == .Function {
+			vm.top = f[1 + argc:]
 			f[0], ok = receiver_for(vm, (^Function)(as_object(callee)), new_target)
 			if ok {
 				vm.new_target = new_target
+				vm.argc = argc
 				code, entered := frame_enter(vm, f, argc, pc)
 				if entered { return #must_tail next(i, code.ins, f, d, vm, code.k, t, m) }
 			}
@@ -174,14 +176,11 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 		if loc.found == .Own && is_object(loc.slot^) {
 			cap := instance_capacity(vm, nt)
 			proto := loc.slot^
-			shape := shape_for(vm, as_object(proto), cap)
-			o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
-			o.shape = u32(shape)
-			o.aux = u8(cap)
-			o.bf = empty_elements()
+			shape := shape_root(vm, as_object(proto), .Object, u8(cap))
+			o := new_object_shaped(vm, shape)
 			nt.code.instance = {
 				proto        = proto,
-				header       = u64(shape) | u64(Kind.Object) << 32 | u64(cap) << 56,
+				header       = shape.header,
 				fn_shape     = nt.shape,
 				proto_offset = i32(loc.offset),
 				size         = u32(16 + 8 * cap),
@@ -278,19 +277,23 @@ op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {
 	size := size_of(Function) + 8 * int(code.n_upvals)
-	if code.closure_header == 0 {
-		code.closure_header = closure_header(vm, code)
+	h := transmute(Cell)code.closure_header
+	s: ^Shape
+	if h.shape == 0 {
+		s, h.flags = closure_header(vm, code)
 		if code.n_upvals > 0 { code.upvals[code.n_upvals - 1].last = true }
-	}
-	f := (^Function)(alloc(vm, size, .Function))
-	(^u64)(f)^ = code.closure_header
+	} else { s = shape_ptr(vm, Shape_Id(h.shape)) }
+	f := (^Function)(alloc_uninit(vm, size))
+	(^u64)(f)^ = s.header
+	f.flags = h.flags
+	code.closure_header = (^u64)(f)^
 	f.bf = empty_elements()
 	f.code = code
 	return f
 }
 
 @(private = "file")
-closure_header :: proc "contextless" (vm: ^VM, code: ^Code) -> u64 {
+closure_header :: proc "contextless" (vm: ^VM, code: ^Code) -> (^Shape, bit_set[Flag; u8]) {
 	p := Proto.Function
 	if .Generator in code.cflags {
 		p = .Async in code.cflags ? .Async_Generator_Function : .Generator_Function
@@ -298,9 +301,7 @@ closure_header :: proc "contextless" (vm: ^VM, code: ^Code) -> u64 {
 	flags: bit_set[Flag; u8] = {.Callable, .Exotic}
 	if code.cflags & {.Generator, .Async, .Method, .Arrow, .No_Construct} == {} { flags += {.Constructor} }
 	if .Class_Ctor in code.cflags { flags += {.Class_Ctor, .Constructor} }
-	h := transmute(Cell)shape_root(vm, vm.protos[p], .Function, 0).header
-	h.flags = flags
-	return transmute(u64)h
+	return shape_root(vm, vm.protos[p], .Function, 0), flags
 }
 
 call :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: ..Value) -> (Value, bool) {

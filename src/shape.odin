@@ -371,16 +371,20 @@ dictionary_touch :: proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	return .Cached in s.sflags ? shape_derive(vm, s, 0, 0) : s
 }
 
-dictionary_add :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key, attrs: Prop_Attrs) -> ^Shape {
+dictionary_reserve :: proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	d := dictionary_touch(vm, s)
 	if d.table.n == d.table.cap {
 		d.table = table_copy(vm, d.table, d.table.n, d.table.n + 1)
+		d.count = d.table.n
 		barrier_cell(vm, d)
 	}
+	return d
+}
+
+dictionary_add :: proc "contextless" (vm: ^VM, d: ^Shape, key: Key, attrs: Prop_Attrs) {
 	table_push(vm, d.table, {key, d.slots, attrs})
 	d.count = d.table.n
 	d.slots += 1
-	return d
 }
 
 dictionary_remove :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key) -> ^Shape {

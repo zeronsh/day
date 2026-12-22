@@ -294,6 +294,7 @@ get_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key) -> (Val
 		if box.value == EMPTY { return throw_reference(vm, "Cannot access '%s' before initialization", key) }
 	} else { box, _ = global_box(vm, key) }
 	if box != nil {
+		gc_tenure(vm, box)
 		pc[0] = Ins(uintptr(box))
 		requicken(pc, .GetGlobalBox)
 		return box.value, true
@@ -334,6 +335,7 @@ set_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key, v: Valu
 	box.value = v
 	barrier(vm, box, v)
 	if mutable {
+		gc_tenure(vm, box)
 		pc[0] = Ins(uintptr(box))
 		requicken(pc, .SetGlobalBox)
 	}
@@ -370,6 +372,7 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	intrinsics.mem_zero(vm.interp.gets, MEGA_ENTRIES * size_of(Mega_Entry))
 	intrinsics.mem_zero(vm.interp.sets, MEGA_ENTRIES * size_of(Mega_Entry))
 	vm.interp.empty_shapes = {}
+	vm.interp.instances = {}
 	vm.interp.enum_cache = {}
 	vm.interp.result_shapes = {}
 	vm.interp.instances = {}

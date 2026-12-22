@@ -206,6 +206,8 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		s = shape_to_dictionary(vm, s)
 		set_shape(vm, o, s)
 		if dead := dictionary_dead(s); dead > 16 && dead * 2 > s.count { s = slots_compact(vm, o, s) }
+		s = dictionary_reserve(vm, s)
+		set_shape(vm, o, s)
 	}
 	slot := s.slots
 	want := ool_cap_for(s, slot + 1)
@@ -213,7 +215,10 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		h := elem_hdr(o)
 		storage_grow(vm, o, want, h.cap & SPARSE_CAP != 0 ? 1 : int(h.cap))
 	}
-	if next == nil { next = dictionary_add(vm, s, key, attrs) }
+	if next == nil {
+		dictionary_add(vm, s, key, attrs)
+		next = s
+	}
 	set_shape(vm, o, next)
 	slot_ptr(o, int(slot))^ = v
 }
