@@ -80,3 +80,13 @@ show(plain.bind(null, 1, 2)(3));
 Object.prototype.length = 99;
 show(plain(1));
 delete Object.prototype.length;
+
+function called(f) { try { return f(1, 2); } catch (e) { return e.name + ": " + e.message; } }
+show(called(function () { return arguments.length(); }));
+show(called(function () { return arguments.length?.(); }));
+show(called(function () { return (arguments.length)?.(arguments.length); }));
+show(called(function () { return arguments?.length?.(...[1]); }));
+show(called(function () { return arguments.length?.toString?.() + arguments.length.toFixed(1); }));
+Object.defineProperty(Number.prototype, "length", { value: () => "wrong", configurable: true });
+show(called(function () { return arguments.length(); }));
+delete Number.prototype.length;

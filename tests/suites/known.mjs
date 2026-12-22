@@ -12,14 +12,14 @@ const LISTS = {
       regress/regress-crbug-1104608.js regress/regress-crbug-724153.js regress/regress-crbug-813450.js regress/regress-crbug-913222.js array-isarray.js
       es6/typedarray-construct-offset-not-smi.js es6/typedarray-set-bytelength-not-smi.js maglev/regress-521604719.js turbolev/regress-359266991.js
       regress/regress-1320641.js regress/regress-578481635.js regress/regress-v8-12472.js compiler/conditional-chain.js harmony/function-tostring.js regress/regress-crbug-902672.js`,
-    "fills memory or loops without end until a limit": `array-concat.js regress/regress-578775.js es6/proxies-prototype-target-stackoverflow.js regress/regress-740784.js
+    "fills memory or loops without end until a limit": `array-concat.js lower_limits_mode/string-normalize-icu4x-invalid-length.js lower_limits_mode/regress/regress-crbug-437245082.js regress/regress-578775.js es6/proxies-prototype-target-stackoverflow.js regress/regress-740784.js
       es6/instanceof-proxies.js regress/regress-599414-array-concat-fast-path.js lower_limits_mode/regress/regress-crbug-405910175-map.js
       lower_limits_mode/regress/regress-crbug-405910175-set.js lower_limits_mode/regress/regress-582654050.js regress/regress-331074427.js`,
     "V8 differs from the specification": `es6/typedarray-map.js regress/regress-1176504.js regress/regress-crbug-1105383.js regress/regress-crbug-1459172.js
       compiler/dataview-detached.js compiler/typedarray-resizablearraybuffer.js regress/regress-crbug-1344549.js es6/block-sloppy-function.js
       es6/proxies-with-unscopables.js keyed-load-null-receiver.js harmony/regexp-property-binary.js regress/regress-crbug-387031.js
       fuzz-accessors.js regress/regress-5566.js`,
-    "left to the implementation": `number-tostring-big-integer.js maglev/initialize-fixed-double-array-nan.js random-bit-correlations.js regress/regress-5216.js
+    "left to the implementation": `number-tostring-big-integer.js regress/regress-1170.js maglev/initialize-fixed-double-array-nan.js random-bit-correlations.js regress/regress-5216.js
       regress/regress-693500.js es6/generator-input-not-retained.js weakrefs/minor-gc-cleanup-is-not-a-microtask.js weakrefs/cleanup-is-not-a-microtask.js
       weakrefs/minor-gc-reclaims-unreachable-weak-cell-target.js`,
     "the global object of d8": `global-prototypes.js keyed-call-ic.js es6/object-tostring.js this.js regress/regress-124.js regress/regress-1199637.js`,

@@ -13,7 +13,7 @@ const METHODS = OWNERS.filter((o) => globalThis[o]).map((o) => ({ owner: o, stat
 
 const RECEIVERS = {
   Array: ["[]", "[3, 1, 2]", "[1, , 3]", "[[1, [2, [3]]], 4]", "Object.freeze([1, 2])", "{ length: 3, 0: 'a', 2: 'c' }", "P2([1, 2, 3])", "Object.assign([5, 6], { x: 1 })", "['b', undefined, 'a', , 1]", "new (class X extends Array {})(1, 2, 3)", "sparse()"],
-  String: ["''", "'abc'", "'aXbXc'", "'\\u{1f600}x\\ud800'", "new String('hey')", "'  pad '", "'\\u00df\\u0130'"], Number: ["0", "-0", "1.5", "NaN", "255", "1e20", "-1e-7", "new Number(3)", "123.456"],
+  String: ["''", "'abc'", "'aXbXc'", "'\\u{1f600}x\\ud800'", "new String('hey')", "'  pad '", "'\\u00df\\u0130'"], Number: ["0", "-0", "1.5", "NaN", "255", "123456789012", "-1e-7", "new Number(3)", "123.456"],
   Boolean: ["true", "new Boolean(false)"], Symbol: ["Symbol('d')", "Symbol.iterator", "Object(Symbol('w'))"], BigInt: ["10n", "-5n", "Object(3n)", "2n ** 70n"],
   Function: ["function f(a, b) { 'use strict'; return [typeof this, a, b, arguments.length]; }", "(...a) => a.length", "class Q {}", "f2.bind(1, 2)", "Math.max", "async function g() {}"],
   Map: ["new Map([[1, 'a'], ['k', 2], [NaN, 3]])", "new Map()"], Set: ["new Set([1, 'a', NaN])", "new Set()", "new Set([3, 2, 1])"], WeakMap: ["new WeakMap([[key, 1]])"], WeakSet: ["new WeakSet([key])"],

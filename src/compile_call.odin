@@ -53,6 +53,7 @@ gen_callee :: proc(g: ^Gen, e: Expr, f: int) -> (with_this: bool) {
 			g.next = mark
 			return true
 		}
+		if arguments_count(g, e) != NO_REG { break }
 		expr_to(g, x.obj, f + THIS_SLOT)
 		if x.optional { jump_a(g, .JNullish, f + THIS_SLOT, g.chain) }
 		g.pos = x.name_pos
