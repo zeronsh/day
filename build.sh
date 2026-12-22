@@ -37,6 +37,7 @@ case $mode in
     odin build cmd/day -out:"$out.o" -build-mode:obj -reloc-mode:pic "$@"
     clang "$out.o" -o "$out" -pie $hardened
     rm "$out.o" ;;
+  boundary) exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_BOUNDARY=true ;;
   roundtrip) exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_ROUNDTRIP=true ;;
   asan)    exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" $gc "$@" ;;
   embed-asan) exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_EMBED=true "$@" ;;

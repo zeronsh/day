@@ -97,7 +97,7 @@ op_set_typed_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 		if set_ops[e] == ins_op(i) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
 	}
 	pc[-1] = i &~ 0xff | POLY_ELEM | Ins(Op.SetElem)
-	return #must_tail handler(d, u8(Op.SetElem))(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail set_elem(false)(i, pc, r, d, vm, k, t, m, acc)
 }
 
 op_get_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

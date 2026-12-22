@@ -408,7 +408,7 @@ op_get_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
-set_elem :: proc($IMMEDIATE: bool) -> Op_Handler {
+set_elem :: proc "contextless" ($IMMEDIATE: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		v := r[ins_a(i)]
 		if u64(v) & m != 0 { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }

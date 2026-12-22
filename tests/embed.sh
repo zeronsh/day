@@ -34,6 +34,7 @@ programs() {
   done
 }
 ./build.sh embed "$work/day" &
+./build.sh boundary "$work/day-boundary" &
 ./build.sh embed-asan "$work/day-asan" &
 ./build.sh fuzz-image "$work/image" &
 for v in $variants; do [ "$v" = shared ] || library "$v" & done; wait
@@ -42,6 +43,7 @@ for v in $variants; do programs "$v" & done; wait
 {
 echo smoke day
 echo smoke day-asan
+echo smoke day-boundary
 i=0; while [ $i -lt $shards ]; do echo "image $((i * 150)) 150"; i=$((i + 1)); done
 for v in $variants; do
   for t in api misuse threads host interrupt saved; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
@@ -57,7 +59,7 @@ log="$0.$(echo "$*" | tr ' ' '-').log"
 status=0
 if [ "$1" = smoke ]; then
   binary=$2; shift 2
-  [ $binary = day ] || set -- $(ls tests/modules/*.mjs tests/builtins/*.js | sed 's/.*\///; s/\.[a-z]*$//')
+  [ $binary != day-asan ] || set -- $(ls tests/modules/*.mjs tests/builtins/*.js | sed 's/.*\///; s/\.[a-z]*$//')
   export SMOKE_SECONDS=60 ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
   sh tests/smoke.sh "$(dirname "$0")/$binary" "$@" > "$log" 2>&1 && echo "ok smoke $binary" && exit 0
   echo "FAILED smoke $binary"; tail -20 "$log"; exit 1
