@@ -10,7 +10,7 @@ NO_REG :: -1
 Patch :: struct { label: Label, at: u32, wide: bool }
 Table_Patch :: struct { table: ^Jump_Table, labels: []Label, at: u32 }
 
-Ctl_Kind :: enum u8 { Loop, Breakable, Iterator, Async_Iterator, Catch, Finally }
+Ctl_Kind :: enum u8 { Loop, Breakable, Labelled, Iterator, Async_Iterator, Catch, Finally }
 Exit :: struct { is_return, is_continue: bool, target: int }
 Ctl :: struct {
 	kind: Ctl_Kind,
@@ -58,6 +58,8 @@ Gen :: struct {
 	pending_labels: [dynamic]string,
 	next, high, local_top, fresh: int,
 	completion: int,
+	env: ^Env,
+	disposal: int,
 	chain: Label,
 	long_jumps, strict: bool,
 	protected: int,
