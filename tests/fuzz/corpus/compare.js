@@ -13,3 +13,4 @@ const dense = (x) => { let r = ""; switch (x) { case 10: r += "a"; case 11: r +=
 P([9, 10, 11, 12, 13, 14, 15, 10.5, "10", 2147483647, -2147483648, 4294967306].map(dense));
 const ev = []; const sideCase = (x) => { switch (x) { case (ev.push(1), 1): return "a"; case (ev.push(2), 2): return "b"; default: return "z"; case (ev.push(3), 3): return "c"; } }; P(sideCase(3), sideCase(9), sideCase(1), ev);
 const lexsw = (x) => { switch (x) { case 0: let y = 1; case 1: y = 2; return y; } }; P(lexsw(0), T(() => lexsw(1)));
+const zs = (x) => { switch (x) { case 1: return 1; case -0: return "zero"; case 2: return 2; case 3: return 3; case 4: return 4; case 0: return "late"; } }; P([0, -0, 1, "0", 4].map(zs));

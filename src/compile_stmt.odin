@@ -702,11 +702,17 @@ gen_catch :: proc(g: ^Gen, s: ^S_Try) {
 
 DENSE_CASES :: 4
 
+case_int :: proc(g: ^Gen, e: Expr) -> (int, bool) {
+	if i, small := const_imm(e); small { return i, true }
+	v, known := const_value(g, e)
+	return 0, known && is_double(v) && as_double(v) == 0
+}
+
 switch_table :: proc(g: ^Gen, s: ^S_Switch) -> (lo, n: int, ok: bool) {
 	low, high, count := max(int), min(int), 0
 	for c in s.cases {
 		if c.test == nil { continue }
-		if i, small := const_imm(c.test); small {
+		if i, small := case_int(g, c.test); small {
 			low, high = min(low, i), max(high, i)
 			count += 1
 		} else if !is_const_expr(c.test) { return }
@@ -746,7 +752,7 @@ gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 		table.off = ([^]i32)(uintptr(table) + size_of(Jump_Table))
 		targets := make([]Label, n)
 		for &t in targets { t = fallback }
-		#reverse for c, i in s.cases { if c.test != nil { if x, small := const_imm(c.test); small { targets[x - lo] = bodies[i] } } }
+		#reverse for c, i in s.cases { if c.test != nil { if x, small := case_int(g, c.test); small { targets[x - lo] = bodies[i] } } }
 		append(&g.k, root(g, from_cell(table)))
 		if len(g.k) > 65535 { fail(g, "Function has too many constants") }
 		at := emit(g, .Switch, v, 0, len(g.k) - 1)
@@ -754,7 +760,7 @@ gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 	}
 	for c, i in s.cases {
 		if c.test == nil { continue }
-		_, small := const_imm(c.test)
+		_, small := case_int(g, c.test)
 		if dense && small { continue }
 		case_jump(g, v, c.test, bodies[i])
 	}

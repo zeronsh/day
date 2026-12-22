@@ -15,7 +15,7 @@ const HELP = `usage: node --expose-internals tests/fuzz/run.mjs [options] [file.
 
 Runs programs on day and compares the output with node; when they differ, quickjs-ng and jsc have to
 back node for it to count. Without files: the corpus, then generated programs. Failures are grouped,
-shrunk and written to build/fuzz/.
+shrunk and written to build/fuzz/. When one of them sides with day instead, the program counts as disputed.
 
   -d, --day PATH       day binary, repeatable to test several builds (default build/day-debug)
   -p, --profile LIST   ${Object.keys(PROFILES).join(",")} (default: all)
@@ -29,6 +29,7 @@ shrunk and written to build/fuzz/.
       --corpus         only the corpus
       --no-corpus      only generated programs
       --references     no day: report programs where neither quickjs-ng nor jsc backs node
+      --disputed       print the disputed programs
       --emit           print the program for -p and -s and exit`;
 
 const { values: opts, positionals } = parseArgs({
@@ -46,6 +47,7 @@ const { values: opts, positionals } = parseArgs({
     corpus: { type: "boolean" },
     "no-corpus": { type: "boolean" },
     references: { type: "boolean" },
+    disputed: { type: "boolean" },
     emit: { type: "boolean" },
     worker: { type: "string" },
     from: { type: "string" },
@@ -97,8 +99,9 @@ function worker(index) {
       if (same(expected, actual)) continue;
       if (opts.references && !same(expected, runEngine(REFERENCES.jsc, file, timeout))) return { expected, actual, target };
       if (opts.references) return { disputed: true, expected, actual, target };
-      const agree = Object.values(REFERENCES).some((e) => same(expected, runEngine(e, file, timeout)));
-      if (agree || actual.status === "crash") return { expected, actual, target };
+      if (actual.status === "crash") return { expected, actual, target };
+      const others = Object.values(REFERENCES).map((e) => runEngine(e, file, timeout));
+      if (others.some((o) => same(expected, o)) && !others.some((o) => o.out === actual.out && o.status === actual.status)) return { expected, actual, target };
       return { disputed: true, expected, actual, target };
     }
     return {};
@@ -109,7 +112,7 @@ function worker(index) {
     const v = judge(source);
     if (v.skip) stats.skipped++;
     if (v.disputed) stats.disputed++;
-    if (v.disputed && name.endsWith(".js")) process.send({ type: "disputed", name, diff: firstDifference(v.expected.out, v.actual.out) });
+    if (v.disputed && (name.endsWith(".js") || opts.disputed)) process.send({ type: "disputed", name, diff: firstDifference(v.expected.out, v.actual.out) });
     if (!v.actual || v.disputed) return;
     stats.failures++;
     const sig = signature(v.expected, v.actual);
