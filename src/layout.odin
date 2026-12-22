@@ -15,7 +15,7 @@ Kind :: enum u8 {
 	Arguments, Date, RegExp, Map, Set, Weak_Map, Weak_Set, Weak_Ref, Finalization_Registry,
 	Array_Buffer, Shared_Array_Buffer, Typed_Array, Data_View,
 	Promise, Generator, Async_Generator, Proxy, Global, Module_Namespace,
-	Iterator, Disposable_Stack,
+	Iterator, Disposable_Stack, Raw_JSON,
 	Host,
 }
 

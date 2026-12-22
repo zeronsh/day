@@ -20,6 +20,8 @@ Builtin_State :: struct {
 	async_from_sync_next: Value,
 	promise:          Promise_State_VM,
 	iter_methods:     [Iterator_Kind]Iter_Method,
+	json:             Json_Cache,
+	json_writer:      Json_Writer_Cache,
 	start:            time.Tick,
 	random:           [2]u64,
 	zone:             Zone_Cache,
@@ -68,6 +70,8 @@ realm_init :: proc(vm: ^VM) {
 	init_collections(vm)
 	init_reflect(vm)
 	init_proxy(vm)
+	init_json(vm)
+	init_global(vm)
 	init_console(vm)
 	iter_guard_init(vm)
 	intrinsics_init(vm)

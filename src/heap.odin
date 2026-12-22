@@ -699,7 +699,7 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 			up := fn_upvals(f)
 			for i in 0 ..< int(f.code.n_upvals) { mark_value(h, up[i]) }
 		}
-	case .Boolean, .Number, .String_Object, .Symbol_Object, .BigInt_Object:
+	case .Boolean, .Number, .String_Object, .Symbol_Object, .BigInt_Object, .Raw_JSON:
 		object_trace(vm, (^Object)(c))
 		mark_value(h, (^Wrapper)(c).value)
 	case .Map, .Set, .Weak_Map, .Weak_Set, .Weak_Ref, .Finalization_Registry, .Native_Function, .Bound_Function, .Error, .Arguments, .Date, .RegExp, .Array_Buffer, .Shared_Array_Buffer, .Typed_Array,
