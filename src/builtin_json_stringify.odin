@@ -159,7 +159,7 @@ Json_Writer :: struct {
 	v = load(V, p)
 	hit := simd.bit_or(simd.bit_or(simd.lanes_eq(v, V('"')), simd.lanes_eq(v, V('\\'))), simd.lanes_lt(v, V(0x20)))
 	when S == u16 { hit = simd.bit_or(hit, simd.lanes_eq(simd.bit_and(v, V(0xf800)), V(0xd800))) }
-	return v, mask_bits(transmute(simd.u8x16)hit)
+	return v, json_mask(transmute(simd.u8x16)hit)
 }
 
 @(private = "file") json_escape_run :: #force_no_inline proc "contextless" (out: [^]$D, p: [^]$S, n: int) -> int {
@@ -173,7 +173,7 @@ Json_Writer :: struct {
 			k += W
 			continue
 		}
-		run := int(intrinsics.count_trailing_zeros(m)) / (4 * size_of(S))
+		run := int(intrinsics.count_trailing_zeros(m)) / (JSON_LANE_BITS * size_of(S))
 		if i + run >= n { return k + n - i }
 		i += run
 		k += run
@@ -512,7 +512,7 @@ Json_Writer :: struct {
 		for i := 0; i < k; i += 16 {
 			x, m := json_escape_mask(p[i:])
 			when T == u8 { store(out[1 + i:], x) } else { store(out[1 + i:], (#simd[16]u16)(x)) }
-			if m != 0 && i + int(intrinsics.count_trailing_zeros(m) >> 2) < k {
+			if m != 0 && i + int(intrinsics.count_trailing_zeros(m)) / JSON_LANE_BITS < k {
 				if uintptr(out) + uintptr((k * 6 + 2) * size_of(T)) > limit { return }
 				end := 1 + i + json_escape_run(out[1 + i:], p[i:], k - i)
 				out[end] = '"'

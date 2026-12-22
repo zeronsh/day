@@ -142,18 +142,26 @@ Json_Container :: enum u8 { Top, Array, Object }
 	return min(i, n)
 }
 
+when ODIN_ARCH == .amd64 {
+	JSON_LANE_BITS :: 1
+	json_mask :: #force_inline proc "contextless" (m: simd.u8x16) -> u64 { return u64(transmute(u16)simd.extract_msbs(m)) }
+} else {
+	JSON_LANE_BITS :: 4
+	json_mask :: #force_inline proc "contextless" (m: simd.u8x16) -> u64 { return mask_bits(m) }
+}
+
 @(private = "file") json_special :: #force_inline proc "contextless" (p: [^]$T) -> u64 {
 	V :: #simd[16 / size_of(T)]T
 	v := load(V, p)
 	q := simd.lanes_eq(v, V('"'))
 	b := simd.lanes_eq(v, V('\\'))
 	c := simd.lanes_lt(v, V(0x20))
-	return mask_bits(transmute(simd.u8x16)simd.bit_or(simd.bit_or(q, b), c))
+	return json_mask(transmute(simd.u8x16)simd.bit_or(simd.bit_or(q, b), c))
 }
 
 @(private = "file") json_plain_end :: #force_inline proc "contextless" (p: [^]$T, from, n: int) -> int {
 	for i := from; i < n; i += 16 / size_of(T) {
-		if m := json_special(p[i:]); m != 0 { return i + int(intrinsics.count_trailing_zeros(m)) / (4 * size_of(T)) }
+		if m := json_special(p[i:]); m != 0 { return i + int(intrinsics.count_trailing_zeros(m)) / (JSON_LANE_BITS * size_of(T)) }
 	}
 	return n
 }
@@ -258,7 +266,7 @@ Json_Container :: enum u8 { Top, Array, Object }
 @(private = "file") json_string :: #force_inline proc "contextless" (ps: ^Json_Parser, p: [^]$T, from, n: int) -> (s: ^String, next: int, ok: bool) {
 	when T == u8 {
 		if m := json_special(p[from:]); m != 0 {
-			k := int(intrinsics.count_trailing_zeros(m)) >> 2
+			k := int(intrinsics.count_trailing_zeros(m)) / JSON_LANE_BITS
 			end := from + k
 			if p[end] == '"' && end < n {
 				if k > 1 {
