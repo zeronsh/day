@@ -85,7 +85,7 @@ Resolver :: struct {
 	outer_env: ^Env,
 	self_refs: [dynamic]^Binding,
 	stack_floor: uintptr,
-	too_deep: bool,
+	too_deep, code_ran: bool,
 }
 
 fn_is_arrow :: #force_inline proc(f: ^Fn) -> bool { return f.func.kind == .Arrow }
@@ -587,7 +587,40 @@ conditional_expr :: proc(r: ^Resolver, e: Expr) {
 	r.fn.region = old
 }
 
+runs_no_code :: proc(e: Expr) -> bool {
+	#partial switch x in e {
+	case nil, ^E_Func, ^E_Regex, ^E_BigInt: return true
+	case ^E_Paren: return runs_no_code(x.x)
+	case ^E_Array:
+		for el in x.elems { if !runs_no_code(el) { return false } }
+		return true
+	case ^E_Object:
+		for p in x.props {
+			if p.kind == .Spread || p.key.kind == .Computed || !runs_no_code(p.value) { return false }
+		}
+		return true
+	}
+	return literal_of(e) != nil
+}
+
+class_runs_no_code :: proc(c: ^Class) -> bool {
+	if c.heritage != nil { return false }
+	for m in c.members { if m.key.kind == .Computed || m.kind == .Static_Block || (m.is_static && m.init != nil) { return false } }
+	return true
+}
+
+note_code_ran :: proc(r: ^Resolver, stmt: Stmt) {
+	#partial switch s in stmt {
+	case ^S_Func, ^S_Empty: return
+	case ^S_Var: if s.kind != .Var { return }
+	case ^S_Class: if class_runs_no_code(s.class) { return }
+	case ^S_Expr: if runs_no_code(s.x) { return }
+	}
+	r.code_ran = true
+}
+
 walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
+	if !r.code_ran && r.env.scope != nil && r.env.scope.kind == .Script { note_code_ran(r, stmt) }
 	switch s in stmt {
 	case ^S_Expr: walk_expr(r, s.x)
 	case ^S_Var:
@@ -608,7 +641,9 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 				continue
 			}
 			declare_pattern(r, d.target)
-			if id, simple := simple_target(d.target); simple && s.kind == .Const && !id.ref.b.global { id.ref.b.literal = literal_of(d.init) }
+			id, simple := simple_target(d.target)
+			if r.env.scope != nil && r.env.scope.kind == .Script && !(simple && runs_no_code(d.init)) { r.code_ran = true }
+			if simple && s.kind == .Const && !(id.ref.b.global && r.code_ran) { id.ref.b.literal = literal_of(d.init) }
 		}
 	case ^S_Func:
 		if s.annexb_hoist {
@@ -996,12 +1031,12 @@ eval_capture :: proc(r: ^Resolver, b: ^Binding) {
 
 is_field :: proc(m: ^Property) -> bool { return m.kind == .Field || m.kind == .Accessor_Field }
 
-key_is_inert :: proc(e: Expr, class_name: string) -> bool {
+key_runs_no_code :: proc(e: Expr, class_name: string) -> bool {
 	#partial switch x in e {
 	case ^E_Ident: return x.name != class_name
 	case ^E_Str, ^E_Num: return true
-	case ^E_Member: return key_is_inert(x.obj, class_name)
-	case ^E_Paren: return key_is_inert(x.x, class_name)
+	case ^E_Member: return key_runs_no_code(x.obj, class_name)
+	case ^E_Paren: return key_runs_no_code(x.x, class_name)
 	}
 	return false
 }
@@ -1050,7 +1085,7 @@ walk_class :: proc(r: ^Resolver, c: ^Class) {
 		if m.kind == .Static_Block { ci.has_static = true; continue }
 		if m.key.kind == .Private { declare_private(r, ci, &m) }
 		if m.key.kind == .Computed && is_field(&m) { ci.computed[&m] = hidden_binding(r, "%key", e) }
-		if m.key.kind == .Computed && !key_is_inert(m.key.expr, c.name) { ci.name_late = true }
+		if m.key.kind == .Computed && !key_runs_no_code(m.key.expr, c.name) { ci.name_late = true }
 	}
 	walk_expr(r, c.heritage)
 	if ci.name_b != nil {
