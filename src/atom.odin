@@ -1,0 +1,277 @@
+package day
+
+import "core:reflect"
+import "core:strings"
+
+ATOM_PTR_MASK :: u64(1) << 48 - 1
+
+Atom_Table :: struct {
+	slots:    []u64,
+	count:    int,
+	chars:    [256]^String,
+	small:    [256]^String,
+	numbers:  [256]Number_Cache_Entry,
+	registry: ^Object,
+	young:    [dynamic]^String,
+}
+Number_Cache_Entry :: struct { bits: u64, str: ^String }
+
+Names :: struct {
+	length, prototype, constructor, name, message, cause, stack, errors, error, suppressed, value, done, next, return_, throw,
+	get, set, enumerable, configurable, writable, toString, toLocaleString, valueOf, toJSON, join, index, has, keys, size,
+	proxy, revoke, raw, anonymous, default_, globalThis, then, callee, caller, arguments, __proto__: Key,
+	empty, undefined, object, boolean, number, string_, symbol, bigint, function, null, true_, false_, NaN, Infinity,
+	input, groups, indices, lastIndex, source, flags, exec, global, ignoreCase, multiline, dotAll, unicode, unicodeSets, sticky, hasIndices,
+	add, delete, clear, entries, values, forEach, at, push, pop, concat, slice, indexOf, resolve, reject, promise,
+	apply, construct, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf, isExtensible,
+	ownKeys, preventExtensions, description, bind, call, eval, async, let, static, meta, url, target, rawJSON,
+	Object, Function, Array, String, Number, Boolean, Symbol, BigInt, Error, Math, JSON, Reflect, Proxy, Promise, RegExp, Date, Map, Set,
+	print, fileName, lineNumber, columnNumber, mode, reason, status, fulfilled, rejected, maxByteLength, detached, buffer, byteLength, byteOffset: Key,
+	Symbol_iterator, Symbol_asyncIterator, Symbol_hasInstance, Symbol_toPrimitive, Symbol_toStringTag, Symbol_species,
+	Symbol_isConcatSpreadable, Symbol_unscopables, Symbol_match, Symbol_matchAll, Symbol_replace, Symbol_search, Symbol_split,
+	Symbol_dispose, Symbol_asyncDispose: Key,
+}
+
+atoms_init :: proc(vm: ^VM) {
+	t := &vm.atoms
+	t.slots = make([]u64, 2048)
+	t.young = make([dynamic]^String, 0, 1024)
+	names := reflect.struct_field_names(Names)
+	fields := ([^]Key)(&vm.names)
+	assert(len(names) * size_of(Key) == size_of(Names))
+	vm.names.empty = Key(uintptr(intern_view(vm, {0, raw_data(string(" ")), nil})))
+	for i in 0 ..< 256 {
+		s, p := str_new_latin1(vm, 1)
+		p[0] = u8(i)
+		if i >= '0' && i <= '9' { s.idx = u32(i - '0') } else { s = intern_view(vm, str_view(vm, s), s) }
+		t.chars[i] = s
+	}
+	for n, i in names {
+		switch {
+		case n == "empty":
+		case strings.has_prefix(n, "Symbol_"):
+			desc := str_from_utf8(vm, strings.concatenate({"Symbol.", n[7:]}, context.temp_allocator))
+			fields[i] = Key(uintptr(new_symbol(vm, from_cell(desc))))
+		case strings.has_suffix(n, "_") && !strings.has_suffix(n, "__"):
+			fields[i] = atom(vm, n[:len(n) - 1])
+		case:
+			fields[i] = atom(vm, n)
+		}
+	}
+}
+
+atoms_roots :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
+	fields := ([^]Key)(&vm.names)
+	for i in 0 ..< size_of(Names) / size_of(Key) { if fields[i] != 0 { visit(vm, (^Cell)(uintptr(fields[i]))) } }
+	for s in vm.atoms.chars { if s != nil { visit(vm, s) } }
+	for s in vm.atoms.small { if s != nil { visit(vm, s) } }
+	if vm.atoms.registry != nil { visit(vm, vm.atoms.registry) }
+}
+
+atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless" (vm: ^VM, c: ^Cell) -> bool) {
+	t := &vm.atoms
+	t.numbers = {}
+	mask := len(t.slots) - 1
+	if !full {
+		for s in t.young { if !live(vm, s) { atom_remove(t, s) } }
+	} else {
+		dead := 0
+		first_empty := -1
+		for &e, i in t.slots {
+			if e != 0 && !live(vm, atom_ptr(e)) { e = 0; dead += 1 }
+			if e == 0 && first_empty < 0 { first_empty = i }
+		}
+		if dead > 0 {
+			t.count -= dead
+			for k in 1 ..= mask {
+				i := (first_empty + k) & mask
+				e := t.slots[i]
+				if e == 0 { continue }
+				t.slots[i] = 0
+				atom_place(t, e, atom_ptr(e).shape)
+			}
+		}
+	}
+	context = vm.ctx
+	clear(&t.young)
+}
+
+@(private = "file") atom_ptr :: #force_inline proc "contextless" (e: u64) -> ^String { return (^String)(uintptr(e & ATOM_PTR_MASK)) }
+
+@(private = "file") atom_place :: #force_inline proc "contextless" (t: ^Atom_Table, e: u64, hash: u32) {
+	mask := u64(len(t.slots) - 1)
+	i := u64(hash) & mask
+	for t.slots[i] != 0 { i = (i + 1) & mask }
+	t.slots[i] = e
+}
+
+@(private = "file") atom_remove :: proc "contextless" (t: ^Atom_Table, s: ^String) {
+	mask := u64(len(t.slots) - 1)
+	i := u64(s.shape) & mask
+	for atom_ptr(t.slots[i]) != s { i = (i + 1) & mask }
+	hole := i
+	for {
+		i = (i + 1) & mask
+		e := t.slots[i]
+		if e == 0 { break }
+		home := u64(atom_ptr(e).shape) & mask
+		if (i - home) & mask >= (i - hole) & mask {
+			t.slots[hole] = e
+			hole = i
+		}
+	}
+	t.slots[hole] = 0
+	t.count -= 1
+}
+
+@(private = "file") atoms_grow :: proc "contextless" (vm: ^VM) {
+	context = vm.ctx
+	t := &vm.atoms
+	old := t.slots
+	t.slots = make([]u64, len(old) * 2)
+	for e in old { if e != 0 { atom_place(t, e, atom_ptr(e).shape) } }
+	delete(old)
+}
+
+hash_bytes :: proc "contextless" (p: [^]u8, n: int) -> u32 {
+	S0 :: u64(0xa0761d6478bd642f)
+	S1 :: u64(0xe7037ed1a0b428db)
+	fold :: #force_inline proc "contextless" (a, b: u64) -> u64 { r := u128(a) * u128(b); return u64(r) ~ u64(r >> 64) }
+	a, b: u64
+	seed := S0 ~ u64(n)
+	if n > 16 {
+		i := 0
+		for ; i + 16 < n; i += 16 { seed = fold(load(u64, p[i:]) ~ S1, load(u64, p[i + 8:]) ~ seed) }
+		a, b = load(u64, p[n - 16:]), load(u64, p[n - 8:])
+	} else if n >= 8 {
+		a, b = load(u64, p), load(u64, p[n - 8:])
+	} else if n >= 4 {
+		a, b = u64(load(u32, p)), u64(load(u32, p[n - 4:]))
+	} else if n > 0 {
+		a = u64(p[0]) << 16 | u64(p[n >> 1]) << 8 | u64(p[n - 1])
+	}
+	h := fold(a ~ S1, b ~ seed)
+	return u32(h) ~ u32(h >> 32)
+}
+
+parse_index :: proc "contextless" (v: Str_View) -> u32 {
+	if v.len == 0 || v.len > 10 { return NO_INDEX }
+	c := view_at(v, 0) - '0'
+	if c > 9 { return NO_INDEX }
+	if c == 0 { return v.len == 1 ? 0 : NO_INDEX }
+	r := u64(c)
+	for i in 1 ..< v.len {
+		d := view_at(v, i) - '0'
+		if d > 9 { return NO_INDEX }
+		r = r * 10 + u64(d)
+	}
+	return r < u64(NO_INDEX) ? u32(r) : NO_INDEX
+}
+
+@(private = "file") atom_find :: #force_inline proc "contextless" (t: ^Atom_Table, v: Str_View, hash: u32) -> ^String {
+	mask := u64(len(t.slots) - 1)
+	tag := u64(hash >> 16)
+	for i := u64(hash) & mask;; i = (i + 1) & mask {
+		e := t.slots[i]
+		if e == 0 { return nil }
+		if e >> 48 != tag { continue }
+		s := atom_ptr(e)
+		if int(s.len) != v.len { continue }
+		if v.l1 != nil {
+			if str_is_latin1(s) && bytes_equal(str_bytes(s), v.l1, v.len) { return s }
+		} else if !str_is_latin1(s) && bytes_equal(str_units(s), v.u16s, v.len * 2) { return s }
+	}
+}
+
+@(private = "file") intern_view :: proc "contextless" (vm: ^VM, v: Str_View, reuse: ^String = nil, known_hash: u32 = 0, has_hash := false) -> ^String {
+	t := &vm.atoms
+	hash := has_hash ? known_hash : v.l1 != nil ? hash_bytes(v.l1, v.len) : hash_bytes(([^]u8)(v.u16s), v.len * 2)
+	if s := atom_find(t, v, hash); s != nil { return s }
+	s := reuse
+	if s == nil {
+		if v.l1 != nil {
+			p: [^]u8
+			s, p = str_new_latin1(vm, v.len)
+			copy_bytes(p, v.l1, v.len)
+		} else {
+			p: [^]u16
+			s, p = str_new_utf16(vm, v.len)
+			copy_bytes(p, v.u16s, v.len * 2)
+		}
+	}
+	s.shape = hash
+	str_set_flags(s, str_flags(s) | STR_ATOM | STR_HASHED | STR_NOT_INDEX)
+	if (t.count + 1) * 2 > len(t.slots) { atoms_grow(vm) }
+	atom_place(t, u64(uintptr(s)) | u64(hash >> 16) << 48, hash)
+	t.count += 1
+	context = vm.ctx
+	append(&t.young, s)
+	return s
+}
+
+key_of_view :: proc "contextless" (vm: ^VM, v: Str_View) -> Key {
+	if v.len == 0 { return vm.names.empty }
+	if v.len == 1 { if c := view_at(v, 0); c < 256 { return key_from_str(vm, vm.atoms.chars[c]) } }
+	if view_at(v, 0) - '0' <= 9 { if i := parse_index(v); i != NO_INDEX { return key_from_index(i) } }
+	if v.l1 == nil && units_are_latin1(v.u16s, v.len) {
+		s := str_from_utf16(vm, v.u16s[:v.len])
+		return Key(uintptr(intern_view(vm, str_view(vm, s), s)))
+	}
+	return Key(uintptr(intern_view(vm, v)))
+}
+
+atom :: proc "contextless" (vm: ^VM, s: string) -> Key {
+	if ascii_prefix(raw_data(s), len(s)) == len(s) { return key_of_view(vm, {len(s), raw_data(s), nil}) }
+	return key_from_str(vm, str_from_utf8(vm, s))
+}
+
+key_from_str :: #force_inline proc "contextless" (vm: ^VM, s: ^String) -> Key {
+	if str_flags(s) & STR_ATOM != 0 { return Key(uintptr(s)) }
+	if s.idx != NO_INDEX { return key_from_index(s.idx) }
+	return key_from_str_slow(vm, s)
+}
+
+@(private = "file") key_from_str_slow :: #force_no_inline proc "contextless" (vm: ^VM, s: ^String) -> Key {
+	if s.len == 0 { return vm.names.empty }
+	f := str_flags(s)
+	if f & STR_SLICE != 0 {
+		sl := str_slice_of(s)
+		if sl.start == 0 && sl.parent.len == s.len && str_is_atom(sl.parent) { return Key(uintptr(sl.parent)) }
+	}
+	v := str_view(vm, s)
+	f = str_flags(s)
+	if f & STR_NOT_INDEX == 0 {
+		if i := parse_index(v); i != NO_INDEX {
+			s.idx = i
+			return key_from_index(i)
+		}
+		f |= STR_NOT_INDEX
+		str_set_flags(s, f)
+	}
+	if v.l1 == nil && units_are_latin1(v.u16s, v.len) {
+		return key_of_view(vm, v)
+	}
+	hash := f & STR_HASHED != 0 ? s.shape : v.l1 != nil ? hash_bytes(v.l1, v.len) : hash_bytes(([^]u8)(v.u16s), v.len * 2)
+	s.shape = hash
+	str_set_flags(s, f | STR_HASHED)
+	if f & STR_SLICE == 0 { return Key(uintptr(intern_view(vm, v, s, hash, true))) }
+	a := intern_view(vm, v, nil, hash, true)
+	str_slice_of(s)^ = {a, 0}
+	barrier(vm, s, from_cell(a))
+	return Key(uintptr(a))
+}
+
+key_to_value :: proc "contextless" (vm: ^VM, k: Key) -> Value {
+	if key_is_index(k) { return from_cell(index_to_str(vm, key_index(k))) }
+	return from_cell(rawptr(uintptr(k)))
+}
+
+index_to_str :: proc "contextless" (vm: ^VM, i: u32) -> ^String {
+	return num_to_str(vm, f64(i))
+}
+
+new_symbol :: proc "contextless" (vm: ^VM, desc: Value) -> ^Symbol {
+	s := (^Symbol)(alloc(vm, size_of(Symbol), .Symbol))
+	s.desc = desc
+	return s
+}

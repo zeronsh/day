@@ -47,41 +47,6 @@ set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool { 
 length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (i64, bool) { todo("length_of") }
 set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("set_length") }
 
-Atom_Table :: struct { _: int }
-Names :: struct {
-	length, prototype, constructor, name, message, cause, stack, errors, error, suppressed, value, done, next, return_, throw,
-	get, set, enumerable, configurable, writable, toString, toLocaleString, valueOf, toJSON, join, index, has, keys, size,
-	proxy, revoke, raw, anonymous, default_, globalThis, then, callee, caller, arguments, __proto__: Key,
-	Symbol_iterator, Symbol_asyncIterator, Symbol_hasInstance, Symbol_toPrimitive, Symbol_toStringTag, Symbol_species,
-	Symbol_isConcatSpreadable, Symbol_unscopables, Symbol_match, Symbol_matchAll, Symbol_replace, Symbol_search, Symbol_split,
-	Symbol_dispose, Symbol_asyncDispose: Key,
-}
-atoms_init :: proc(vm: ^VM) { todo("atoms") }
-str_from_utf8 :: proc "contextless" (vm: ^VM, s: string) -> ^String { todo("str_from_utf8") }
-str_from_latin1 :: proc "contextless" (vm: ^VM, s: []u8) -> ^String { todo("str_from_latin1") }
-str_from_utf16 :: proc "contextless" (vm: ^VM, s: []u16) -> ^String { todo("str_from_utf16") }
-str_new_latin1 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) { todo("str_new_latin1") }
-str_new_utf16 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u16) { todo("str_new_utf16") }
-str_char :: proc "contextless" (vm: ^VM, unit: u16) -> ^String { todo("str_char") }
-str_concat :: proc "contextless" (vm: ^VM, a, b: ^String) -> (^String, bool) { todo("str_concat") }
-str_slice :: proc "contextless" (vm: ^VM, s: ^String, start, end: int) -> ^String { todo("str_slice") }
-Str_View :: struct { len: int, l1: [^]u8, u16s: [^]u16 }
-str_view :: proc "contextless" (vm: ^VM, s: ^String) -> Str_View { todo("str_view") }
-str_at :: proc "contextless" (vm: ^VM, s: ^String, i: int) -> u16 { todo("str_at") }
-str_eq :: proc "contextless" (vm: ^VM, a, b: ^String) -> bool { todo("str_eq") }
-str_cmp :: proc "contextless" (vm: ^VM, a, b: ^String) -> int { todo("str_cmp") }
-str_to_utf8 :: proc(vm: ^VM, s: ^String, allocator := context.allocator) -> string { todo("str_to_utf8") }
-atom :: proc "contextless" (vm: ^VM, s: string) -> Key { todo("atom") }
-key_from_str :: proc "contextless" (vm: ^VM, s: ^String) -> Key { todo("key_from_str") }
-key_to_value :: proc "contextless" (vm: ^VM, k: Key) -> Value { todo("key_to_value") }
-new_symbol :: proc "contextless" (vm: ^VM, desc: Value) -> ^Symbol { todo("new_symbol") }
-Str_Builder :: struct { _: [6]u64 }
-sb_init :: proc "contextless" (vm: ^VM, sb: ^Str_Builder, cap := 0) { todo("sb_init") }
-sb_unit :: proc "contextless" (sb: ^Str_Builder, u: u16) { todo("sb_unit") }
-sb_str :: proc "contextless" (sb: ^Str_Builder, s: ^String) { todo("sb_str") }
-sb_ascii :: proc "contextless" (sb: ^Str_Builder, s: string) { todo("sb_ascii") }
-sb_finish :: proc "contextless" (sb: ^Str_Builder) -> (^String, bool) { todo("sb_finish") }
-
 num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String { todo("num_to_str") }
 str_to_num :: proc "contextless" (vm: ^VM, s: ^String) -> f64 { todo("str_to_num") }
 parse_f64 :: proc "contextless" (s: string) -> (v: f64, consumed: int) { todo("parse_f64") }
