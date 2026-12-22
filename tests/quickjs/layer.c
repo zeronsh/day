@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "quickjs.h"
 #include <math.h>
 #include <pthread.h>
@@ -258,6 +259,61 @@ static JSModuleDef *load(JSContext *c, const char *name, void *opaque) {
 }
 static char *normalize(JSContext *c, const char *base, const char *name, void *opaque) { return js_strdup(c, name); }
 
+static uint8_t *compiled(const char *source, int flags, int strip, size_t *size) {
+	static const int strips[] = { 0, JS_WRITE_OBJ_STRIP_SOURCE, JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG };
+	JSValue v = JS_Eval(ctx, source, strlen(source), "kept.js", flags | JS_EVAL_FLAG_COMPILE_ONLY);
+	CHECK(!JS_IsException(v) && JS_WriteObject(ctx, size, v, 0) == NULL);
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	JSSABTab table;
+	uint8_t *bytes = JS_WriteObject2(ctx, size, v, JS_WRITE_OBJ_BYTECODE | strips[strip], &table);
+	CHECK(bytes && table.len == 0 && bytes[0] == 29);
+	JS_FreeValue(ctx, v);
+	return bytes;
+}
+static JSValue restored(uint8_t *bytes, size_t size) {
+	uint8_t *copy = malloc(size);
+	memcpy(copy, bytes, size);
+	JSValue v = JS_ReadObject(ctx, copy, size, JS_READ_OBJ_BYTECODE);
+	memset(copy, 0xff, size);
+	free(copy);
+	return v;
+}
+static void stored(int strip, int large) {
+	static const int fill[] = { 0, 20 << 10, 200 << 10 };
+	size_t size, n = 0;
+	char *source = malloc(fill[large] + 1000);
+	n += sprintf(source, "const twice = x => x * 2;\nfunction late() { return [twice(21), late.toString().length > 60, new Error('here').stack]; }\nglobalThis.kept = late;\n");
+	while (n < (size_t)fill[large]) n += sprintf(source + n, "function f%zu(a) { return a + '%0900d'; }\n", n, 0);
+	uint8_t *bytes = compiled(source, JS_EVAL_TYPE_MODULE, strip, &size);
+	if (strip) CHECK(!memmem(bytes, size, "x * 2", 5));
+	for (int i = 0; i < 2; i++) {
+		JSValue v = restored(bytes, size);
+		CHECK(JS_VALUE_GET_TAG(v) == JS_TAG_MODULE);
+		JS_FreeValue(ctx, JS_EvalFunction(ctx, v));
+		drain();
+		CHECK(number("kept()[0]") == 42 && number("+kept()[1]") == !strip && number("+kept()[2].includes('kept.js:2')") == (strip < 2));
+	}
+	JSValue again = restored(bytes, size);
+	size_t same;
+	uint8_t *second = JS_WriteObject(ctx, &same, again, JS_WRITE_OBJ_BYTECODE);
+	CHECK(second && same > 0);
+	JS_FreeValue(ctx, again);
+	js_free(ctx, second);
+	CHECK(JS_IsException(JS_ReadObject(ctx, bytes, size, 0)));
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	CHECK(JS_IsException(restored(bytes, size - 5)));
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	bytes[size / 2] ^= 1;
+	CHECK(JS_IsException(restored(bytes, size)));
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	js_free(ctx, bytes);
+	bytes = compiled("(function () { return typeof this === 'undefined'; })() ? 7 : 8", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT, strip, &size);
+	JSValue v = JS_EvalFunction(ctx, restored(bytes, size));
+	CHECK(JS_VALUE_GET_INT(v) == 7);
+	js_free(ctx, bytes);
+	free(source);
+}
+
 static void modules(void) {
 	JS_SetModuleLoaderFunc(rt, normalize, load, NULL);
 	JSValue v = eval_as("import { twice, url } from './dep.js'; globalThis.result = url + twice;", JS_EVAL_TYPE_MODULE);
@@ -283,6 +339,7 @@ static void modules(void) {
 	JS_FreeValue(ctx, v);
 	drain();
 	CHECK(number("stored") == 85);
+	for (int strip = 0; strip < 3; strip++) for (int large = 0; large < 3; large++) stored(strip, large);
 }
 
 static void buffer_free(JSRuntime *r, void *opaque, void *data) {

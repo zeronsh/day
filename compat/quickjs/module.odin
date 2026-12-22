@@ -326,46 +326,69 @@ set_module_private :: proc "c" (ctx: ^Context, m: ^Module, v: JSValue) -> i32 {
 get_module_private :: proc "c" (ctx: ^Context, m: ^Module) -> JSValue { return m.native.private == day.EMPTY ? JS_UNDEFINED : own(ctx, m.native.private) }
 
 STORED_VERSION :: u8(#config(QUICKJS_BYTECODE, 29))
-STORED_MAGIC :: [3]u8{'d', 'a', 'y'}
-Stored :: struct #packed { version: u8, magic: [3]u8, module, strict: bool, _: u16, name, text: u32 }
+STORED_HEAD :: [4]u8{STORED_VERSION, 'd', 'a', 'y'}
+WRITE_BYTECODE :: 1 << 0
+WRITE_STRIP_SOURCE :: 1 << 4
+WRITE_STRIP_DEBUG :: 1 << 5
+READ_BYTECODE :: 1 << 0
+Shared_Table :: struct { tab: [^][^]u8, len: uint }
+
+stored_image :: proc(ctx: ^Context, v: JSValue, flags: i32) -> (image: []u8, ok: bool) {
+	vm := ctx.vm
+	strip: bit_set[day.Image_Strip; u8]
+	if flags & WRITE_STRIP_SOURCE != 0 { strip += {.Source} }
+	if flags & WRITE_STRIP_DEBUG != 0 { strip += {.Lines} }
+	if tag_of(v) == TAG_BYTECODE { return day.image_of(vm, (^day.Code)(uintptr(v.u)), false, strip) }
+	m := (^Module)(uintptr(v.u))
+	code := m.body.code
+	size := len(code.source.text)
+	if m.status == .Unlinked && code.source.image == nil && (size < day.LAZY_SOURCE_MIN || size >= day.AST_SPLIT_MIN) { return day.image_write(vm, code, m.info, strip) }
+	return day.image_of(vm, code, true, strip)
+}
 
 @(export, link_name = "JS_WriteObject")
 write_object :: proc "c" (ctx: ^Context, size: ^uint, v: JSValue, flags: i32) -> [^]u8 {
-	name, text: string
-	is_module := tag_of(v) == TAG_MODULE
-	strict := false
-	if is_module && (^Module)(uintptr(v.u)).body != nil {
-		m := (^Module)(uintptr(v.u))
-		name, text = m.id.name, m.body.code.source.text
-	} else if tag_of(v) == TAG_BYTECODE {
-		code := (^day.Code)(uintptr(v.u))
-		name, text, strict = code.source.name, code.source.text, .Strict in code.cflags
-	} else {
+	if flags & WRITE_BYTECODE == 0 || tag_of(v) != TAG_BYTECODE && (tag_of(v) != TAG_MODULE || (^Module)(uintptr(v.u)).body == nil) {
 		quickjs_error(ctx, .Type, nil, "only modules and compiled scripts can be written", true)
 		return nil
 	}
-	n := size_of(Stored) + len(name) + len(text)
+	enter(ctx.rt); defer leave(ctx.rt)
+	context = ctx.vm.ctx
+	image, ok := stored_image(ctx, v, flags)
+	if !ok { return nil }
+	defer delete(image)
+	n := size_of(STORED_HEAD) + len(image)
 	out := ([^]u8)(js_malloc(ctx, uint(n)))
 	if out == nil { return nil }
-	(^Stored)(out)^ = {STORED_VERSION, STORED_MAGIC, is_module, strict, 0, u32(len(name)), u32(len(text))}
-	day.copy_bytes(out[size_of(Stored):], raw_data(name), len(name))
-	day.copy_bytes(out[size_of(Stored) + len(name):], raw_data(text), len(text))
+	(^[4]u8)(out)^ = STORED_HEAD
+	copy(out[size_of(STORED_HEAD):n], image)
 	if size != nil { size^ = uint(n) }
 	return out
 }
 
+@(export, link_name = "JS_WriteObject2")
+write_object_shared :: proc "c" (ctx: ^Context, size: ^uint, v: JSValue, flags: i32, table: ^Shared_Table) -> [^]u8 {
+	if table != nil { table^ = {} }
+	return write_object(ctx, size, v, flags)
+}
+
 @(export, link_name = "JS_ReadObject")
 read_object :: proc "c" (ctx: ^Context, data: [^]u8, size: uint, flags: i32) -> JSValue {
-	head: Stored
-	if size >= size_of(Stored) { head = (^Stored)(data)^ }
-	if head.version != STORED_VERSION || head.magic != STORED_MAGIC || uint(size_of(Stored)) + uint(head.name) + uint(head.text) != size {
+	if flags & READ_BYTECODE == 0 || size < size_of(STORED_HEAD) || (^[4]u8)(data)^ != STORED_HEAD {
 		return quickjs_error(ctx, .Syntax, nil, "invalid or foreign bytecode", true)
 	}
 	enter(ctx.rt); defer leave(ctx.rt)
 	context = ctx.vm.ctx
-	name := string(data[size_of(Stored):][:head.name])
-	label := strings.clone_to_cstring(name)
-	defer delete(label)
-	return eval(ctx, data[size_of(Stored) + head.name:], uint(head.text), label, EVAL_COMPILE_ONLY | i32(head.module) | (head.strict ? EVAL_STRICT : 0))
+	fn, m, ok := day.image_load(ctx.vm, string(data[size_of(STORED_HEAD):size]), {})
+	if !ok { return JS_EXCEPTION }
+	if m == nil { return own(ctx, day.from_cell(fn.code)) }
+	module_register(ctx.vm, m)
+	return module_js(m)
+}
+
+@(export, link_name = "JS_ReadObject2")
+read_object_shared :: proc "c" (ctx: ^Context, data: [^]u8, size: uint, flags: i32, table: ^Shared_Table) -> JSValue {
+	if table != nil { table^ = {} }
+	return read_object(ctx, data, size, flags)
 }
 _ :: runtime
