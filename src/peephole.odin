@@ -59,7 +59,7 @@ hold_results :: proc(code: []Ins, k: []Value, arrivals: ^map[int]Held, rewrite: 
 			held = {{a, -1}, float}
 		case .AddK ..= .DivK, .KSub, .KDiv:
 			float := held.float && has(held, b)
-			if rewrite && float { code[at] = i &~ 0xff | Ins(left_held[op]) }
+			if rewrite && float && is_number(k[c]) { code[at] = i &~ 0xff | Ins(left_held[op]) }
 			held = is_number(k[c]) ? {{a, -1}, float || is_double(k[c])} : NOTHING_HELD
 		case .AddI, .SubI, .MulI: held = has(held, b) ? {{a, -1}, held.float} : drop(held, a)
 		case .Neg: held = {{a, -1}, held.float && has(held, b)}

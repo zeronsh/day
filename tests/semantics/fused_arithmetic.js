@@ -57,3 +57,9 @@ function deep(n) { return n === 0 ? 0 : 1 + deep(n - 1); }
 let overflowed = 0;
 for (let round = 0; round < 3; round++) { try { deep(1e7); } catch (e) { overflowed += e instanceof RangeError ? 1 : 0; } }
 console.log(deep(5000), overflowed);
+
+{
+  const plus = (x) => x + -0 + "s", over = (x) => x / 4 + "s", less = (x) => x * 0.3 - "2", under = (x) => "2" - x * 0.5, big = (x) => x * 0.5 + 1n;
+  const attempt = (f) => { try { return f(); } catch (e) { return e.name; } };
+  for (const x of [NaN, 1, 1.5, "3", []]) console.log("text and bigint constants", plus(x), over(x), less(x), under(x), attempt(() => big(x)));
+}
