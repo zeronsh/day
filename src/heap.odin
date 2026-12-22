@@ -169,7 +169,7 @@ SLICE_BYTES :: 256 << 10
 SLICE_NS :: 1_000_000
 SLICE_CHECK :: 256
 SLICE_BLOCKS :: 256
-PURGE_CHECK :: 2048
+PURGE_CHECK :: 64 when GC_SLICE > 0 else 2048
 SWEEP_STEP :: 64
 MARK_CHUNK :: 8 when GC_SLICE > 0 else 2048
 MARK_LONG :: 8 when GC_SLICE > 0 else 256
@@ -559,7 +559,7 @@ gc_idle :: proc "contextless" (vm: ^VM, ns: i64) -> (more: bool) {
 }
 
 @(private = "file")
-slice_gap :: #force_inline proc "contextless" (h: ^Heap) -> int { return h.tries > (h.full ? 0 : 1) ? SLICE_BYTES / 4 : SLICE_BYTES }
+slice_gap :: #force_inline proc "contextless" (h: ^Heap) -> int { return h.tries > (h.full ? 0 : 1) ? SLICE_BYTES >> uint(min(h.tries + 1, 5)) : SLICE_BYTES }
 
 @(private = "file")
 limit_check :: proc "contextless" (vm: ^VM, pending: int) {

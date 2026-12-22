@@ -48,5 +48,17 @@ for (let round = 0; round < 12; round++) {
   totals.refs = 0;
   if (strong.length > 200) strong.splice(0, 100);
 }
+for (let round = 0; round < 3; round++) {
+  const dropped = Array.from({ length: 600 }, (_, i) => new WeakRef({ i, inner: { i } }));
+  await 0;
+  const held = [];
+  for (let i = 599; i >= 0; i--) {
+    const target = dropped[i].deref();
+    if (target !== undefined && i % 2) held.push([i, target]);
+    [{ i }, { i }];
+  }
+  await 0;
+  for (const [i, target] of held) { const fresh = [{ i }, [i]]; check(target.i === i && target.inner.i === i && fresh[1][0] === i); }
+}
 for (const target of strong) { check(weak.has(target) && target.inner.i === target.i); totals.weak++; }
 console.log(JSON.stringify(totals));
