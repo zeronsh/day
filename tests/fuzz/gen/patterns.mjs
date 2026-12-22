@@ -162,7 +162,15 @@ export function pattern(r) {
     ]);
     return [text, () => (first ? "" : head[1]()) + word + body[1]() + tail[1]()];
   };
-  const [source, sample] = r.chance(0.3) ? edged() : alt(r.range(1, 4));
+  const bare = () => {
+    if (r.chance(0.5)) {
+      const word = sum(r.list(r.pick([1, 2, 3, 5, 9, 30, 70]), () => r.pick(alphabet)));
+      return [literal(word), () => word];
+    }
+    const [text, one] = r.pick([charClass, escape])();
+    return r.chance(0.5) ? [text, one] : [`${text}+`, () => sum(r.list(r.range(1, 20), one))];
+  };
+  const [source, sample] = r.weighted([[3, edged], [1.5, bare], [6, () => alt(r.range(1, 4))]])();
   const noise = (n) => sum(r.list(r.range(0, n), () => r.pick(alphabet)));
   const mutate = (s) => {
     if (!s || r.chance(0.5)) return s;
@@ -170,7 +178,7 @@ export function pattern(r) {
     return s.slice(0, i) + r.pick(["", c + c, r.pick(alphabet), c.toUpperCase(), c.toLowerCase()]) + s.slice(i + 1);
   };
   const inputs = r.list(4, () => {
-    const [before, after, limit] = r.pick([[4, 3, 24], [4, 3, 24], [4, 3, 24], [40, 40, 90]]);
+    const [before, after, limit] = r.pick([[4, 3, 24], [4, 3, 24], [4, 3, 24], [40, 40, 150]]);
     return (noise(before) + mutate(sum(r.list(r.range(1, 2), sample))) + noise(after)).slice(0, limit);
   });
   return { source, flags, inputs, at: r.pick([0, 0, 0, 1, 2, 5]) };
@@ -194,7 +202,7 @@ function C(p, f, at, list) {
     if (re.exec(s)) t += " yes" + re.lastIndex;
     if (re.exec(s) === null) t += " no" + re.lastIndex;
     re.lastIndex = at;
-    t += !s.match(re) + " " + re.lastIndex + U(s.replace(re, "-"));
+    t += !s.match(re) + " " + re.lastIndex + U(s.replace(re, "-")) + U(s.replace(re, "")) + U(s.replace(re, "0123456789abcdefg"));
     if (re.global) { re.lastIndex = at; t += " " + Array.from(s.matchAll(re), X).join(";"); }
     print(t);
   }

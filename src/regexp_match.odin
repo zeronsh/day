@@ -150,6 +150,15 @@ first_lane :: #force_inline proc "contextless" (mask: $V) -> (index: int, found:
 }
 
 @(private="file")
+lane_bits :: #force_inline proc "contextless" (mask: Vec) -> u64 {
+	when ODIN_ARCH == .amd64 { return u64(transmute(u16)simd.extract_msbs(mask)) } else {
+		return transmute(u64)(#simd[8]u8)(simd.shr(transmute(#simd[8]u16)mask, (#simd[8]u16)(4))) & 0x1111_1111_1111_1111
+	}
+}
+@(private="file")
+LANE_SHIFT :: 0 when ODIN_ARCH == .amd64 else 2
+
+@(private="file")
 WARMUP :: 4
 
 @(private="file")
@@ -177,6 +186,77 @@ find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, ope
 }
 
 Re_Pair :: struct { offsets: [2]u32, values, masks: [2]u16, last: u32 }
+
+RE_TEXT_MAX :: 64
+
+Re_Direct :: enum u8 { None, Unit, Run, Text }
+
+Re_Text :: struct { using pair: Re_Pair, length: u32 }
+
+@(private="file")
+same_text :: #force_inline proc "contextless" (p, values, masks: [^]u8, n: int) -> bool {
+	differs :: #force_inline proc "contextless" ($W: typeid, p, values, masks: [^]u8, i: int) -> W {
+		return (load(W, p[i:]) | load(W, masks[i:])) ~ load(W, values[i:])
+	}
+	if n >= 8 {
+		for i := 0; i + 8 < n; i += 8 { if differs(u64, p, values, masks, i) != 0 { return false } }
+		return differs(u64, p, values, masks, n - 8) == 0
+	}
+	if n >= 4 { return differs(u32, p, values, masks, 0) | differs(u32, p, values, masks, n - 4) == 0 }
+	return differs(u16, p, values, masks, 0) | differs(u16, p, values, masks, n - 2) == 0
+}
+
+re_find_direct :: proc "contextless" (direct: Re_Direct, operand: uintptr, p, end: [^]u8) -> (from, to: [^]u8) {
+	if direct == .Text {
+		text := (^Re_Text)(operand)
+		n := int(text.length)
+		values := ([^]u8)(operand + size_of(Re_Text))
+		for at := p; int(uintptr(end) - uintptr(at)) >= n; at = from[1:] {
+			from = find_start(u8, .Pair, u64(operand), at, end, nil)
+			if from == nil { return }
+			if n <= 2 || same_text(from, values, values[n:], n) { return from, from[n:] }
+		}
+		return nil, nil
+	}
+	from = find_stop(u8, .Set, u64(operand), p, end)
+	if from == end { return nil, nil }
+	to = from[1:]
+	if direct == .Run {
+		class := (^Re_Class)(operand)
+		for ; uintptr(end) - uintptr(to) >= 16; to = to[16:] {
+			if i, found := first_lane(transmute(Vec)simd.lanes_eq(set_lanes(class, load(Vec, to)), Vec(0))); found { return from, to[i:] }
+		}
+		for to != end && class_has_unit(class, to[0]) { to = to[1:] }
+	}
+	return from, to
+}
+
+Re_Copy :: struct { from, to, last: [^]u8 }
+
+re_replace_units :: proc "contextless" (operand: uintptr, end, room: [^]u8, text: #simd[16]u8, length: int, c: ^Re_Copy) {
+	put :: #force_inline proc "contextless" (p: rawptr, v: Vec) { intrinsics.unaligned_store((^Vec)(p), v) }
+	class := (^Re_Class)(operand)
+	p, out := c.from, c.to
+	for uintptr(end) - uintptr(p) >= 32 {
+		v := load(Vec, p)
+		hits := lane_bits(set_lanes(class, v))
+		if int(uintptr(room) - uintptr(out)) < 32 + int(intrinsics.count_ones(hits)) * length { break }
+		put(out, v)
+		at := 0
+		for ; hits != 0; hits &= hits - 1 {
+			i := int(intrinsics.count_trailing_zeros(hits)) >> LANE_SHIFT
+			out = out[i - at:]
+			put(out, text)
+			out = out[length:]
+			at = i + 1
+			c.last = p[i:]
+			put(out, load(Vec, p[at:]))
+		}
+		out = out[16 - at:]
+		p = p[16:]
+	}
+	c.from, c.to = p, out
+}
 
 @(private="file")
 find_start :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, operand: u64, from, end, start: [^]T) -> [^]T {

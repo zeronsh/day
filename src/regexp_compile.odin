@@ -87,8 +87,10 @@ Re_Program :: struct #align (16) {
 	n_memo:   u16,
 	runs:     u8,
 	quick:    bool,
+	direct:   Re_Direct,
 	body:     u32,
 	final:    u32,
+	operand:  u32,
 }
 
 re_code :: #force_inline proc "contextless" (p: ^Re_Program) -> [^]u64 { return ([^]u64)(uintptr(p) + size_of(Re_Program)) }
@@ -107,7 +109,8 @@ re_build :: proc(ast: ^Re_Ast, unicode: bool, variant: Re_Variant, quick: bool) 
 	analyze(&b, root)
 	if !b.has_references { mark_leading_run(root) }
 	b.fail_label = new_label(&b)
-	emit_scan(&b, root)
+	direct, operand := emit_direct(&b, root)
+	if direct == .None { emit_scan(&b, root) }
 	body := len(b.code)
 	closed := make_list(bool, ast.n_groups)
 	b.straight = !reads_open_group(root, closed)
@@ -151,7 +154,7 @@ re_build :: proc(ast: ^Re_Ast, unicode: bool, variant: Re_Variant, quick: bool) 
 		}
 	}
 	for f in b.data_fixups { (^u64)(data + uintptr(f.word))^ = u64(data + uintptr(f.value)) }
-	program^ = {nil, u32(total), variant, u32(b.n_regs), captures ? u16(ast.n_groups) : 1, u16(b.n_memo), 0, quick, u32(body), u32(final)}
+	program^ = {nil, u32(total), variant, u32(b.n_regs), captures ? u16(ast.n_groups) : 1, u16(b.n_memo), 0, quick && direct == .None, direct, u32(body), u32(final), u32(data_at + operand)}
 	return program
 }
 
@@ -1657,6 +1660,44 @@ only_at_start :: proc(n: ^Ir, multiline: bool) -> bool {
 		return true
 	}
 	return false
+}
+
+@(private="file")
+emit_direct :: proc(b: ^Builder, n: ^Ir) -> (direct: Re_Direct, operand: int) {
+	if b.wide || b.guarded { return .None, 0 }
+	#partial switch n.kind {
+	case .Set: return .Unit, add_narrow_class(b, set_bits(n.set))
+	case .Repeat:
+		if n.greedy && n.min == 1 && n.max == RE_INFINITY && is_unit(n.kids[0]) { return .Run, add_narrow_class(b, n.kids[0].first.bits) }
+	case .Text:
+		if len(n.units) > RE_TEXT_MAX { break }
+		length := len(n.units)
+		text := Re_Text{length = u32(length)}
+		text.last = u32(length - 1)
+		least: [2]int = {max(int), max(int)}
+		for unit, i in n.units {
+			bits: Re_Bits
+			add_unit(&bits, unit, n.masks[i])
+			common := frequency(bits)
+			if common >= least[1] { continue }
+			at := 1
+			if common < least[0] {
+				at = 0
+				least[1] = least[0]
+				text.offsets[1], text.values[1], text.masks[1] = text.offsets[0], text.values[0], text.masks[0]
+			}
+			least[at] = common
+			text.offsets[at], text.values[at], text.masks[at] = u32(i), unit, n.masks[i]
+		}
+		if length == 1 { text.offsets[1], text.values[1], text.masks[1] = text.offsets[0], text.values[0], text.masks[0] }
+		operand = add_data(b, slice.bytes_from_ptr(&text, size_of(text)), 8)
+		if length > 2 {
+			add_data(b, unit_bytes(b, n.units), 1)
+			add_data(b, unit_bytes(b, n.masks), 1)
+		}
+		return .Text, operand
+	}
+	return .None, 0
 }
 
 @(private="file")
