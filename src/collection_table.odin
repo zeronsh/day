@@ -55,6 +55,21 @@ str_hash :: #force_inline proc "contextless" (vm: ^VM, s: ^String) -> u32 {
 	return str_hash_slow(vm, s)
 }
 
+str_is_short :: #force_inline proc "contextless" (s: ^String) -> bool {
+	return str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 && s.len - 1 < 16
+}
+
+str_short_equal :: #force_inline proc "contextless" (v: Value, b: ^String) -> bool {
+	if !is_cell(v) || cell_kind(v) != .String { return false }
+	a := as_string(v)
+	if a.shape != b.shape || a.len != b.len || !str_is_short(a) || !str_is_short(b) { return false }
+	x, y := ([^]u64)(str_payload(a)), ([^]u64)(str_payload(b))
+	low := x[0] ~ y[0]
+	bits := -(u64(a.len) * 8) & 63
+	if a.len <= 8 { return low << bits == 0 }
+	return low | (x[1] ~ y[1]) << bits == 0
+}
+
 @(private = "file") str_hash_slow :: #force_no_inline proc "contextless" (vm: ^VM, s: ^String) -> u32 {
 	v := str_view(vm, s)
 	hash: u32
@@ -157,7 +172,7 @@ find_content :: #force_no_inline proc "contextless" (vm: ^VM, m: ^Collection, $E
 @(private = "file") content_equal :: #force_inline proc "contextless" (vm: ^VM, a, b: Value) -> bool {
 	k := cell_kind(b)
 	if cell_kind(a) != k { return false }
-	if k == .String { return str_eq(vm, as_string(a), as_string(b)) }
+	if k == .String { return str_short_equal(a, as_string(b)) || str_eq(vm, as_string(a), as_string(b)) }
 	return big_cmp(as_bigint(a), as_bigint(b)) == 0
 }
 

@@ -10,7 +10,11 @@ probe_hash :: #force_inline proc "contextless" (key: Value, t, m: u64) -> (h: u6
 		if u64(key) & m == 0 {
 			s := as_string(key)
 			if s.kind == .String {
-				if str_flags(s) & STR_HASHED == 0 { return 0, true }
+				if str_flags(s) & STR_HASHED == 0 {
+					if !str_is_short(s) { return 0, true }
+					s.shape = hash_short(str_bytes(s), int(s.len))
+					str_set_flags(s, str_flags(s) | STR_HASHED)
+				}
 				return u64(s.shape) * HASH_MULTIPLIER, true
 			}
 			if s.kind == .BigInt { return 0, true }
@@ -32,7 +36,10 @@ probe :: #force_inline proc "contextless" (c: ^Collection, $E: typeid, key: Valu
 		if x < mask {
 			e = &entries[x]
 			if intrinsics.expect(e.key == key, true) { return e, i, .Hit }
-			if content { return nil, i, .Slow }
+			if content {
+				if str_short_equal(e.key, as_string(key)) { return e, i, .Hit }
+				return nil, i, .Slow
+			}
 		}
 		if s == 0 { return nil, i, .Miss }
 		i = (i + 1) & mask

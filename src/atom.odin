@@ -137,25 +137,33 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 	delete(old)
 }
 
-hash_bytes :: proc "contextless" (p: [^]u8, n: int) -> u32 {
-	S0 :: u64(0xa0761d6478bd642f)
-	S1 :: u64(0xe7037ed1a0b428db)
-	fold :: #force_inline proc "contextless" (a, b: u64) -> u64 { r := u128(a) * u128(b); return u64(r) ~ u64(r >> 64) }
+@(private = "file") HASH_S0 :: u64(0xa0761d6478bd642f)
+@(private = "file") HASH_S1 :: u64(0xe7037ed1a0b428db)
+
+@(private = "file") hash_fold :: #force_inline proc "contextless" (a, b: u64) -> u64 { r := u128(a) * u128(b); return u64(r) ~ u64(r >> 64) }
+
+@(private = "file") hash_finish :: #force_inline proc "contextless" (a, b, seed: u64) -> u32 {
+	h := hash_fold(a ~ HASH_S1, b ~ seed)
+	return u32(h) ~ u32(h >> 32) | 1 << 31
+}
+
+hash_short :: #force_inline proc "contextless" (p: [^]u8, n: int) -> u32 {
 	a, b: u64
-	seed := S0 ~ u64(n)
-	if n > 16 {
-		i := 0
-		for ; i + 16 < n; i += 16 { seed = fold(load(u64, p[i:]) ~ S1, load(u64, p[i + 8:]) ~ seed) }
-		a, b = load(u64, p[n - 16:]), load(u64, p[n - 8:])
-	} else if n >= 8 {
+	if n >= 8 {
 		a, b = load(u64, p), load(u64, p[n - 8:])
 	} else if n >= 4 {
 		a, b = u64(load(u32, p)), u64(load(u32, p[n - 4:]))
 	} else if n > 0 {
 		a = u64(p[0]) << 16 | u64(p[n >> 1]) << 8 | u64(p[n - 1])
 	}
-	h := fold(a ~ S1, b ~ seed)
-	return u32(h) ~ u32(h >> 32) | 1 << 31
+	return hash_finish(a, b, HASH_S0 ~ u64(n))
+}
+
+hash_bytes :: proc "contextless" (p: [^]u8, n: int) -> u32 {
+	if n <= 16 { return hash_short(p, n) }
+	seed := HASH_S0 ~ u64(n)
+	for i := 0; i + 16 < n; i += 16 { seed = hash_fold(load(u64, p[i:]) ~ HASH_S1, load(u64, p[i + 8:]) ~ seed) }
+	return hash_finish(load(u64, p[n - 16:]), load(u64, p[n - 8:]), seed)
 }
 
 parse_index :: proc "contextless" (v: Str_View) -> u32 {
