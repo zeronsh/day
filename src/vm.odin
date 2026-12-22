@@ -35,6 +35,7 @@ VM :: struct {
 	interp:      Interp_State,
 	builtins:    Builtin_State,
 	regexp:      Re_Context,
+	compiler:    Compile_Cache,
 	ctx:         runtime.Context,
 	native_limit: uintptr,
 	host:        rawptr,

@@ -357,7 +357,31 @@ arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
 	if c.size >= ARENA_MAP_MIN { pages_unmap(uintptr(c), uint(c.size)) } else { free(c, a.backing) }
 }
 
+ARENAS_KEPT :: 2
+GENS_KEPT :: 2
+GEN_KEPT_BYTES :: 8 << 10
+Compile_Cache :: struct { chunks: [ARENAS_KEPT]^Arena_Chunk, gens: [GENS_KEPT]^Gen, stacks: Parser_Stacks }
+
 arena_destroy :: proc(a: ^Arena) {
+	if a.vm != nil && a.chunk != nil && a.backing == a.vm.ctx.allocator {
+		first := a.chunk
+		first.used = a.at
+		for first.prev != nil { first = first.prev }
+		for &kept in a.vm.compiler.chunks {
+			if kept != nil || first.size != ARENA_CHUNK_MIN { continue }
+			for a.chunk != first {
+				prev := a.chunk.prev
+				arena_release(a, a.chunk)
+				a.chunk = prev
+			}
+			arena_account(a, -int(first.size))
+			from := uintptr(first) + size_of(Arena_Chunk)
+			runtime.mem_zero(rawptr(from), int(first.used - from))
+			kept = first
+			a^ = {}
+			return
+		}
+	}
 	for c := a.chunk; c != nil; {
 		prev := c.prev
 		arena_release(a, c)
@@ -389,7 +413,10 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 		want := a.chunk == nil ? ARENA_CHUNK_MIN : min(int(a.chunk.size) * 2, ARENA_CHUNK_MAX)
 		want = max(want, size + align + size_of(Arena_Chunk))
 		c: ^Arena_Chunk
-		if want >= ARENA_MAP_MIN {
+		if a.chunk == nil && a.vm != nil && want == ARENA_CHUNK_MIN && a.backing == a.vm.ctx.allocator {
+			for &kept in a.vm.compiler.chunks { if kept != nil { c, kept = kept, nil; break } }
+		}
+		if c != nil {} else if want >= ARENA_MAP_MIN {
 			want = (want + ARENA_MAP_UNIT - 1) &~ (ARENA_MAP_UNIT - 1)
 			c = (^Arena_Chunk)(pages_map(uint(want)))
 		} else {
@@ -408,19 +435,25 @@ arena_rewind :: proc(a: ^Arena, m: Arena_Mark) {
 	return ([^]u8)(at)
 }
 
+arena_grow :: proc(a: ^Arena, old: rawptr, old_size, size, align: int) -> rawptr {
+	if old == nil { return arena_take(a, size, align) }
+	if size <= old_size { return old }
+	if uintptr(old) + uintptr(old_size) == a.at && uintptr(old) + uintptr(size) <= a.end {
+		a.at = uintptr(old) + uintptr(size)
+		return old
+	}
+	p := arena_take(a, size, align)
+	if p != nil { copy_bytes(p, ([^]u8)(old), old_size) }
+	return p
+}
+
 @(private = "file") arena_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, align: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
 	a := (^Arena)(data)
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if old != nil && size <= old_size { return ([^]byte)(old)[:size], nil }
-		if old != nil && uintptr(old) + uintptr(old_size) == a.at && uintptr(old) + uintptr(size) <= a.end {
-			a.at = uintptr(old) + uintptr(size)
-			return ([^]byte)(old)[:size], nil
-		}
-		p := arena_take(a, size, align)
+		p := arena_grow(a, old, old_size, size, align)
 		if p == nil { return nil, .Out_Of_Memory }
-		if old != nil { copy(p[:old_size], ([^]byte)(old)[:old_size]) }
-		return p[:size], nil
+		return ([^]byte)(p)[:size], nil
 	case .Free: return nil, nil
 	case .Free_All:
 		arena_destroy(a)

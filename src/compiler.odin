@@ -84,7 +84,7 @@ compile_in :: proc(vm: ^VM, src: ^Source, func: ^Func, outer: ^Env) -> (code: ^C
 	r.name_keys.allocator, r.spare.allocator, r.gens.allocator = r.keep, r.keep, r.keep
 	r.scratch.backing, r.scratch.vm = vm.ctx.allocator, vm
 	defer {
-		for g in r.gens { free_gen(g) }
+		for g in r.gens { keep_gen(vm, g) }
 		arena_destroy(&r.scratch)
 	}
 	roots, names := new_array(vm, 0), new_array(vm, 0)
@@ -466,19 +466,40 @@ cache_reg :: proc(g: ^Gen, b: ^Binding, reg: int) { index_put(g.r, &g.cached, u6
 
 take_gen :: proc(r: ^Resolver) -> ^Gen {
 	if len(r.spare) != 0 { return pop(&r.spare) }
-	g := new(Gen, r.keep)
-	append_one(&r.gens, g)
+	for &kept in r.vm.compiler.gens {
+		if kept == nil { continue }
+		g := kept
+		kept = nil
+		append_one(&r.gens, g)
+		return g
+	}
 	h := r.scratch.backing
+	g := new(Gen, h)
+	append_one(&r.gens, g)
 	g.code.allocator, g.k.allocator, g.inner.allocator, g.built.allocator, g.upvals.allocator, g.handlers.allocator, g.lines.allocator = h, h, h, h, h, h, h
 	g.labels.allocator, g.patches.allocator, g.tables.allocator, g.ctl.allocator, g.stubs.allocator = h, h, h, h, h
 	g.pending_labels.allocator, g.member_index.allocator = h, h
 	return g
 }
 
+@(private = "file")
+keep_gen :: proc(vm: ^VM, g: ^Gen) {
+	size := (cap(g.code) + cap(g.k) + cap(g.inner) + cap(g.built) + cap(g.labels)) * 8 + cap(g.lines) + cap(g.member_index) * 48
+	size += cap(g.upvals) * size_of(Upval_Desc) + cap(g.handlers) * size_of(Handler) + cap(g.patches) * size_of(Patch) + cap(g.tables) * size_of(Table_Patch)
+	size += cap(g.ctl) * size_of(Ctl) + cap(g.stubs) * size_of(Stub) + cap(g.pending_labels) * size_of(string)
+	size += (len(g.k_index.slots) + len(g.upval_index.slots) + len(g.module_index.slots) + len(g.cached.slots)) * size_of(Index_Slot)
+	if size <= GEN_KEPT_BYTES {
+		for &kept in vm.compiler.gens { if kept == nil { kept = g; return } }
+	}
+	free_gen(g)
+}
+
 free_gen :: proc(g: ^Gen) {
+	backing := g.code.allocator
 	delete(g.code); delete(g.k); delete(g.inner); delete(g.built); delete(g.upvals); delete(g.handlers); delete(g.lines); delete(g.labels)
 	delete(g.patches); delete(g.tables); delete(g.ctl); delete(g.stubs); delete(g.pending_labels); delete(g.member_index)
-	for ix in ([]Index{g.k_index, g.upval_index, g.module_index, g.cached}) { delete(ix.slots, g.r.scratch.backing) }
+	for ix in ([]Index{g.k_index, g.upval_index, g.module_index, g.cached}) { delete(ix.slots, backing) }
+	free(g, backing)
 }
 
 reset_gen :: proc(g: ^Gen, retry: bool) {

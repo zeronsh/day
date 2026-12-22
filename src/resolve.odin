@@ -15,8 +15,14 @@ List :: struct($T: typeid) { data: [^]T, len, cap: u32 }
 list_add :: proc(l: ^List($T), v: T) {
 	if l.len == l.cap {
 		cap := max(l.cap * 2, 4)
-		bytes, _ := runtime.mem_resize(l.data, int(l.cap) * size_of(T), int(cap) * size_of(T), align_of(T))
-		l.data, l.cap = ([^]T)(raw_data(bytes)), cap
+		if arena := arena_of(context.allocator); arena != nil {
+			l.data = ([^]T)(arena_grow(arena, l.data, int(l.cap) * size_of(T), int(cap) * size_of(T), align_of(T)))
+			if l.data == nil { panic_contextless("out of memory") }
+		} else {
+			bytes, _ := runtime.mem_resize(l.data, int(l.cap) * size_of(T), int(cap) * size_of(T), align_of(T))
+			l.data = ([^]T)(raw_data(bytes))
+		}
+		l.cap = cap
 	}
 	l.data[l.len] = v
 	l.len += 1

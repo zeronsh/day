@@ -43,6 +43,21 @@ AST_LEVELS :: 8
 Ast_Block :: struct { next: ^Ast_Block, live: int }
 @(private) Ast_Level :: struct { bump: Bump, pool: Decl_Pool }
 
+Parser_Stacks :: struct {
+	exprs: [dynamic]Expr,
+	stmts: [dynamic]Stmt,
+	props: [dynamic]Property,
+	params: [dynamic]Param,
+	declarators: [dynamic]Declarator,
+	scope_log: [dynamic]^Scope,
+	labels: [dynamic]Parse_Label,
+	hoisted_vars: [dynamic]Hoisted_Var,
+	hoist_candidates: [dynamic]Hoist_Candidate,
+	private_refs: [dynamic]Private_Ref,
+}
+
+PARSER_KEPT_BYTES :: 8 << 10
+
 Parser :: struct {
 	text: string,
 	pos: int,
@@ -57,16 +72,7 @@ Parser :: struct {
 	err: Maybe(Syntax_Error),
 	bump: ^Bump,
 	id_sets: [2]Re_Set,
-	exprs: [dynamic]Expr,
-	stmts: [dynamic]Stmt,
-	props: [dynamic]Property,
-	params: [dynamic]Param,
-	declarators: [dynamic]Declarator,
-	scope_log: [dynamic]^Scope,
-	labels: [dynamic]Parse_Label,
-	hoisted_vars: [dynamic]Hoisted_Var,
-	hoist_candidates: [dynamic]Hoist_Candidate,
-	private_refs: [dynamic]Private_Ref,
+	using stacks: Parser_Stacks,
 	class_depth: int,
 	dynamic_params_end: Pos,
 	outer_private: []string,
@@ -669,20 +675,75 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 		p.levels = make([]Ast_Level, AST_LEVELS)
 		for &l in p.levels { l.bump = {backing = b.backing, chunk = AST_BLOCK_CHUNK} }
 	}
-	heap := runtime.heap_allocator()
-	p.exprs.allocator, p.stmts.allocator, p.props.allocator, p.params.allocator, p.declarators.allocator = heap, heap, heap, heap, heap
-	p.scope_log.allocator, p.labels.allocator, p.hoisted_vars.allocator, p.hoist_candidates.allocator, p.private_refs.allocator = heap, heap, heap, heap, heap
-	defer {
-		delete(p.exprs); delete(p.stmts); delete(p.props); delete(p.params); delete(p.declarators)
-		delete(p.scope_log); delete(p.labels); delete(p.hoisted_vars); delete(p.hoist_candidates); delete(p.private_refs)
-	}
-	if a := arena_of(b.backing); a != nil { a.floor = &p.stack_floor }
-	defer if a := arena_of(b.backing); a != nil { a.floor = nil }
+	arena := arena_of(b.backing)
+	vm := arena == nil ? nil : arena.vm
+	if vm != nil { p.stacks, vm.compiler.stacks = vm.compiler.stacks, {} }
+	stacks_ready(&p.stacks)
+	defer if vm == nil || !stacks_keep(&p.stacks, &vm.compiler.stacks) { stacks_free(&p.stacks) }
+	if arena != nil { arena.floor = &p.stack_floor }
+	defer if arena != nil { arena.floor = nil }
 	if !p_program(&p, opts, &fn) || p.err != nil {
 		if p.err == nil { p_unexpected(&p) }
 		return nil, p.err
 	}
 	return fn, nil
+}
+
+@(private = "file")
+stacks_ready :: proc(s: ^Parser_Stacks) {
+	heap := runtime.heap_allocator()
+	s.exprs.allocator = heap
+	s.stmts.allocator = heap
+	s.props.allocator = heap
+	s.params.allocator = heap
+	s.declarators.allocator = heap
+	s.scope_log.allocator = heap
+	s.labels.allocator = heap
+	s.hoisted_vars.allocator = heap
+	s.hoist_candidates.allocator = heap
+	s.private_refs.allocator = heap
+}
+
+@(private = "file")
+stacks_keep :: proc(s, kept: ^Parser_Stacks) -> bool {
+	size := 0
+	size += cap(s.exprs) * size_of(s.exprs[0])
+	size += cap(s.stmts) * size_of(s.stmts[0])
+	size += cap(s.props) * size_of(s.props[0])
+	size += cap(s.params) * size_of(s.params[0])
+	size += cap(s.declarators) * size_of(s.declarators[0])
+	size += cap(s.scope_log) * size_of(s.scope_log[0])
+	size += cap(s.labels) * size_of(s.labels[0])
+	size += cap(s.hoisted_vars) * size_of(s.hoisted_vars[0])
+	size += cap(s.hoist_candidates) * size_of(s.hoist_candidates[0])
+	size += cap(s.private_refs) * size_of(s.private_refs[0])
+	if size > PARSER_KEPT_BYTES || cap(kept.exprs) != 0 { return false }
+	clear(&s.exprs)
+	clear(&s.stmts)
+	clear(&s.props)
+	clear(&s.params)
+	clear(&s.declarators)
+	clear(&s.scope_log)
+	clear(&s.labels)
+	clear(&s.hoisted_vars)
+	clear(&s.hoist_candidates)
+	clear(&s.private_refs)
+	kept^ = s^
+	return true
+}
+
+@(private = "file")
+stacks_free :: proc(s: ^Parser_Stacks) {
+	delete(s.exprs)
+	delete(s.stmts)
+	delete(s.props)
+	delete(s.params)
+	delete(s.declarators)
+	delete(s.scope_log)
+	delete(s.labels)
+	delete(s.hoisted_vars)
+	delete(s.hoist_candidates)
+	delete(s.private_refs)
 }
 
 @(private) p_program :: proc(p: ^Parser, opts: Parse_Options, out: ^^Func) -> bool {
