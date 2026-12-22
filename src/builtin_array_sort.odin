@@ -176,6 +176,7 @@ array_sort :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	comparator := arg(args, argc, 0)
 	if comparator != UNDEFINED && !is_callable(comparator) { return throw_type(vm, "The comparison function must be either a function or undefined") }
 	o, len := this_array(vm, this) or_return
+	if len <= 1 { return from_cell(o), true }
 	buf := new_array(vm, 0, u32(min(len, MAX_EAGER_LENGTH)))
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
