@@ -7,6 +7,9 @@ Iter_Method :: struct { next: Value, step: Iter_Step }
 Iter_Record :: struct { iter, next: Value }
 Iter_Result :: struct { using obj: Object, value, done: Value }
 
+Cell_Header :: struct { bits: u64 }
+CELL_GC_BITS :: u64(0xff) << (8 * offset_of(Cell, gc))
+
 HELPER_KINDS :: bit_set[Iterator_Kind]{
 	.Helper_Map, .Helper_Filter, .Helper_Take, .Helper_Drop, .Helper_Flat_Map, .Helper_Concat, .Helper_Zip,
 	.Helper_Chunks, .Helper_Windows, .Helper_Windows_Partial,
@@ -27,8 +30,8 @@ FLAT_FN, FLAT_ITER, FLAT_NEXT :: 0, 1, 2
 iter_result :: proc "contextless" (vm: ^VM, value: Value, done: bool) -> Value {
 	r := (^Iter_Result)(alloc(vm, size_of(Iter_Result), .Object))
 	template := vm.builtins.iter_result
-	r.shape = template.shape
-	r.aux = template.aux
+	header := (^Cell_Header)(template).bits
+	(^Cell_Header)(r).bits = header &~ CELL_GC_BITS
 	r.bf = template.bf
 	r.value = value
 	r.done = from_bool(done)
@@ -144,7 +147,22 @@ array_iterator_length :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Objec
 	return length_of(vm, o)
 }
 
-array_iterator_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
+array_values_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
+	if it.a != UNDEFINED {
+		o := as_object(it.a)
+		i := it.index
+		if o.kind == .Array && is_dense(o) && i < i64(elem_hdr(o).len) {
+			v = o.bf[i]
+			if v != EMPTY {
+				it.index = i + 1
+				return v, false, true
+			}
+		}
+	}
+	return array_iterator_step(vm, it)
+}
+
+array_iterator_step :: #force_no_inline proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
 	if it.a == UNDEFINED { return UNDEFINED, true, true }
 	o := as_object(it.a)
 	i := it.index
@@ -920,6 +938,7 @@ init_iterator :: proc(vm: ^VM) {
 	def_getter(vm, proto, "@@toStringTag", iterator_get_tag, iterator_set_tag)
 
 	def_iterator_proto(vm, .Array_Iterator, "Array Iterator", {.Array_Keys, .Array_Values, .Array_Entries}, array_iterator_step)
+	vm.builtins.iter_methods[.Array_Values].step = array_values_step
 	helper := def_iterator_proto(vm, .Iterator_Helper, "Iterator Helper", HELPER_KINDS, helper_step)
 	def_fn(vm, helper, "return", 0, helper_return)
 
