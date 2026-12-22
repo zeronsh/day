@@ -95,6 +95,7 @@ void function () {
     () => Array.from({ length: random(60) }, (_, i) => ({ id: i, name: "n" + (i * 7919 % 61), v: i / 4 })), () => Array.from({ length: random(200) }, (_, i) => (i * 7919 % 211) + (random(9) ? "" : "\u0100")), () => Array.from({ length: random(200) }, (_, i) => (i * 7919 % 211) / 2),
     () => 3n ** BigInt(random(12000)), () => -(7n ** BigInt(random(3000))) + 1n, () => pick(strings) + pick(strings) + random(1000), () => pick(strings).split(pick(["", "a", ",", " "])),
     () => { const o = {}; for (let i = random(90); i > 0; i--) o["k" + i] = i; return o; }, () => { const a = []; a[random(5000)] = 1; a[3] = {}; return a; },
+    () => import(pick(["./plain", "./async", "./async2", "./throw", "./throw2", "./data.json", "missing"]) + random(6), random(2) ? undefined : { with: { type: pick(["json", "text", evil()]) } }),
     () => new DisposableStack(), () => new FinalizationRegistry(() => disturb()), () => Object.create(target()), () => (function () { return arguments; })(value(), value(), value()),
   ];
   const evil = () => {

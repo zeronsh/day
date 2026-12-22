@@ -38,6 +38,14 @@ export * from "./cycle";
 export default { self, other: typeof bump };
 `
 
+ASYNC_TEXT :: `
+import { live } from "./self";
+import * as main from "./main";
+export let live_later = await new Promise((resolve) => Promise.resolve(live).then(resolve));
+for await (let x of [1, Promise.resolve(2)]) live_later += x;
+export default live_later;
+`
+
 main :: proc() {
 	when day.ASAN { grow_stack() }
 	when COVERAGE { coverage_init() }
@@ -163,7 +171,10 @@ module_name :: proc(vm: ^day.VM, specifier, referrer: string) -> (string, bool) 
 }
 module_text :: proc(vm: ^day.VM, name, type: string) -> (string, bool) {
 	if name == MAIN_MODULE && program != "" { return strings.clone(program), true }
-	return strings.clone(type == "json" ? `{"a":[1,{"b":null}]}` : MODULE_TEXT), true
+	if type == "json" || strings.contains(name, "json") { return strings.clone(`{"a":[1,{"b":null}]}`), true }
+	if strings.contains(name, "async") { return strings.clone(ASYNC_TEXT), true }
+	if strings.contains(name, "throw") { return strings.clone(`import "./async"; throw new Error("module")`), true }
+	return strings.clone(MODULE_TEXT), true
 }
 
 collect :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (day.Value, bool) {

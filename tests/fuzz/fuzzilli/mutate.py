@@ -157,7 +157,8 @@ def work(index, args, files, until):
     shared_dir = os.path.join(args.out, "corpus")
     imported = set()
     runs = 0
-    template = args.template or ""
+    templates = args.template
+    starts = tuple(t.split("SEED")[0] for t in templates)
     said = started = time.time()
 
     def attempt(text, keep):
@@ -179,7 +180,7 @@ def work(index, args, files, until):
                 file.write(text.encode("utf8", "surrogatepass"))
         if edges & ~seen:
             seen |= edges
-            if text.startswith(template.split("SEED")[0]) and template:
+            if starts and text.startswith(starts):
                 return
             corpus.append(text)
             if outcome == "ok":
@@ -216,7 +217,8 @@ def work(index, args, files, until):
         if time.time() - said > args.report:
             report()
             said = time.time()
-        if template and (not corpus or rng.random() < args.share):
+        if templates and (not corpus or rng.random() < args.share):
+            template = rng.choice(templates)
             for _ in range(8):
                 attempt(template.replace("SEED", str(rng.getrandbits(31))), False)
             continue
@@ -238,7 +240,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--timeout", type=int, default=400, help="milliseconds per script")
     parser.add_argument("--longest", type=int, default=8000, help="longest seed script, in characters")
-    parser.add_argument("--template", help="a program in which SEED is replaced by a random number")
+    parser.add_argument("--template", action="append", default=[], help="a program in which SEED is replaced by a random number")
     parser.add_argument("--share", type=float, default=0.3, help="part of the runs that use the template")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--report", type=int, default=30)

@@ -99,8 +99,8 @@ mutate() {
   for name in assert sta compareArray propertyHelper deepEqual detachArrayBuffer testTypedArray isConstructor fnGlobalObject nativeFunctionMatcher asyncHelpers wellKnownIntrinsicObjects promiseHelper proxyTrapsHelper regExpUtils tcoHelper dateConstants decimalToHexString iteratorZipUtils resizableArrayBufferUtils compareIterator; do
     cat "$tests/../harness/$name.js" >> "$work/preload.js"
   done
-  cat tests/fuzz/fuzzilli/reenter.js >> "$work/preload.js"
-  python3 tests/fuzz/fuzzilli/mutate.py "$root/build/fuzzilli/$variant/day" "$tests" --out "$work/mutate-$variant" --jobs "$jobs" --seconds $((minutes * 60)) --seed "$(date +%s)" --template "reenter(SEED);" --option=--preload="$work/preload.js" "$@"
+  cat tests/fuzz/fuzzilli/reenter.js tests/fuzz/fuzzilli/texts.js >> "$work/preload.js"
+  python3 tests/fuzz/fuzzilli/mutate.py "$root/build/fuzzilli/$variant/day" "$tests" --out "$work/mutate-$variant" --jobs "$jobs" --seconds $((minutes * 60)) --seed "$(date +%s)" --template "reenter(SEED);" --template "texts(SEED);" --option=--preload="$work/preload.js" "$@"
 }
 
 [ $# -ge 1 ] || usage
