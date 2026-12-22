@@ -1,9 +1,9 @@
 import json, os, statistics, subprocess, sys
 
 out, runs = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 5
-engines = ["day", "layer", "quickjs-ng"]
+engines = [e for e in ("day", "layer", "quickjs-ng", "quickjs-fork") if os.path.exists(os.path.join(out, e))]
 told = "day, told"
-frames = {"tree": 5000, "list": 600, "rebuild": 1500, "calls": 2000, "images": 1200}
+frames = {"tree": 3000, "list": 300, "rebuild": 1500, "calls": 800, "images": 200}
 only = sys.argv[3].split(",") if len(sys.argv) > 3 else list(frames)
 app = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.js")
 results = {}
@@ -20,7 +20,7 @@ def shown(scene):
 for i in range(runs):
     for scene in only:
         for split in (False, True):
-            for engine in shown(scene)[i % 3:] + shown(scene)[: i % 3]:
+            for engine in shown(scene)[i % len(engines):] + shown(scene)[: i % len(engines)]:
                 run(engine, scene, split)
 
 def middle(scene, engine, key, split=False):

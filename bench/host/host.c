@@ -1,5 +1,6 @@
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,8 @@ static inline void call(C c, R fn, int argc, V *argv) {
 }
 #define SCOPE(c) day_scope scope = day_open_scope(c)
 #define SCOPE_END(c) day_close_scope(c, scope, day_undefined())
+#define VISIT(c) day_vm *outer = day_enter(c)
+#define VISIT_END(c) day_leave(c, outer)
 typedef struct { const char *name; day_callback fn; int length; } Method;
 static C engine_new(void) { return day_new(); }
 static void engine_free(C c) { day_free(c); }
@@ -73,6 +76,8 @@ static void proto_drop(C c) { day_drop(c, proto_ref); }
 static void external(C c, ptrdiff_t change) { day_adjust_memory(c, change); }
 #else
 #include "quickjs.h"
+#define VISIT(c) ((void)0)
+#define VISIT_END(c) ((void)0)
 typedef JSContext *C;
 typedef JSValue V;
 typedef JSValue R;
@@ -430,12 +435,17 @@ static double resident(void) {
 }
 
 static double peak_resident(void) {
+#ifdef __APPLE__
 	struct rusage u;
 	getrusage(RUSAGE_SELF, &u);
-#ifdef __APPLE__
 	return u.ru_maxrss / 1048576.0;
 #else
-	return u.ru_maxrss / 1024.0;
+	char line[256];
+	long kb = 0;
+	FILE *f = fopen("/proc/self/status", "r");
+	while (fgets(line, sizeof line, f)) if (sscanf(line, "VmHWM: %ld", &kb) == 1) break;
+	fclose(f);
+	return kb / 1024.0;
 #endif
 }
 
@@ -502,6 +512,7 @@ int main(int argc, char **argv) {
 		}
 		gc_sample(c);
 		uint64_t gc_before = gc_ns, begun = now();
+		VISIT(c);
 		SCOPE(c);
 		V arg = number(c, frame_index < 0 ? frame_index + 100000 : frame_index);
 		call(c, scenario, 1, &arg);
@@ -511,6 +522,7 @@ int main(int argc, char **argv) {
 		layout(root, 0);
 		if (split) host_ticks += ticks() - layout_from;
 		if (collect_every && frame_index % collect_every == 0) collect(c);
+		VISIT_END(c);
 		uint64_t spent = now() - begun;
 		gc_sample(c);
 		double pause = (gc_ns - gc_before) / 1e6;
