@@ -1,7 +1,6 @@
 package day
 
 import "base:intrinsics"
-import "core:sync"
 import "core:time"
 
 Atomic_Op :: enum u8 { Add, And, Compare_Exchange, Exchange, Or, Sub, Xor }
@@ -10,7 +9,7 @@ Waiter :: struct {
 	addr:         rawptr,
 	prev, next:   ^Waiter,
 	next_async:   ^Waiter,
-	wake:         ^sync.Cond,
+	wake:         ^Signal,
 	deadline:     time.Tick,
 	has_deadline: bool,
 	notified:     bool,
@@ -18,14 +17,14 @@ Waiter :: struct {
 }
 
 Wait_State :: struct {
-	wake:     sync.Cond,
+	wake:     Signal,
 	pending:  ^Waiter,
 	promises: ^Object,
 }
 
 @(private="file")
 waiters: struct {
-	mutex:       sync.Mutex,
+	mutex:       Lock,
 	first, last: ^Waiter,
 }
 
@@ -178,17 +177,17 @@ wait_result :: proc "contextless" (vm: ^VM, async: bool, value: Value) -> Value 
 
 @(private="file")
 wait_blocking :: proc "contextless" (addr: rawptr, deadline: time.Tick, timed: bool) -> (notified: bool) {
-	cond: sync.Cond
+	cond: Signal
 	w := Waiter{addr = addr, wake = &cond}
 	waiter_append((^Waiter)(rawptr(&w)))
 	for !w.notified {
 		if !timed {
-			sync.cond_wait(&cond, &waiters.mutex)
+			signal_wait(&cond, &waiters.mutex)
 			continue
 		}
 		left := time.tick_diff(time.tick_now(), deadline)
 		if left <= 0 { break }
-		sync.cond_wait_with_timeout(&cond, &waiters.mutex, left)
+		signal_wait(&cond, &waiters.mutex, i64(left))
 	}
 	if !w.notified { waiter_remove((^Waiter)(rawptr(&w))) }
 	return w.notified
@@ -219,20 +218,20 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 		if vm.builtins.waits.promises == nil { vm.builtins.waits.promises = new_array(vm, 0) }
 	}
 
-	sync.mutex_lock(&waiters.mutex)
+	lock(&waiters.mutex)
 	current := ta.shift == 2 ? u64(intrinsics.atomic_load((^u32)(addr))) : intrinsics.atomic_load((^u64)(addr))
 	if current != expected {
-		sync.mutex_unlock(&waiters.mutex)
+		unlock(&waiters.mutex)
 		s := wait_string(vm, "not-equal")
 		return async ? wait_result(vm, false, s) : s, true
 	}
 	if !async {
 		notified := wait_blocking(addr, deadline, timed)
-		sync.mutex_unlock(&waiters.mutex)
+		unlock(&waiters.mutex)
 		return wait_string(vm, notified ? "ok" : "timed-out"), true
 	}
 	if timed && ms == 0 {
-		sync.mutex_unlock(&waiters.mutex)
+		unlock(&waiters.mutex)
 		return wait_result(vm, false, wait_string(vm, "timed-out")), true
 	}
 	{
@@ -245,7 +244,7 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 		state.pending = w
 		waiter_append(w)
 	}
-	sync.mutex_unlock(&waiters.mutex)
+	unlock(&waiters.mutex)
 	array_push(vm, vm.builtins.waits.promises, from_cell(promise))
 	return wait_result(vm, true, from_cell(promise)), true
 }
@@ -261,18 +260,18 @@ atomics_notify :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	if ta.buffer == nil || .Shared not_in ta.buffer.bflags { return from_int(0), true }
 	addr := atomic_address(vm, ta, i) or_return
 	woken := 0
-	sync.mutex_lock(&waiters.mutex)
+	lock(&waiters.mutex)
 	for w := waiters.first; w != nil && f64(woken) < count; {
 		next := w.next
 		if w.addr == addr {
 			waiter_remove(w)
 			w.notified = true
-			sync.cond_broadcast(w.wake)
+			signal_all(w.wake)
 			woken += 1
 		}
 		w = next
 	}
-	sync.mutex_unlock(&waiters.mutex)
+	unlock(&waiters.mutex)
 	return from_i64(i64(woken)), true
 }
 
@@ -284,7 +283,7 @@ atomics_waits_pending :: proc "contextless" (vm: ^VM) -> (any, timed: bool) {
 atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) -> (settled: int) {
 	state := &vm.builtins.waits
 	done: ^Waiter
-	sync.mutex_lock(&waiters.mutex)
+	lock(&waiters.mutex)
 	for state.pending != nil {
 		now := time.tick_now()
 		limit, limited := until, bounded
@@ -303,10 +302,10 @@ atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) ->
 		}
 		if done != nil || (bounded && time.tick_diff(now, until) <= 0) { break }
 		if limited {
-			sync.cond_wait_with_timeout(&state.wake, &waiters.mutex, max(time.tick_diff(now, limit), 1))
-		} else { sync.cond_wait(&state.wake, &waiters.mutex) }
+			signal_wait(&state.wake, &waiters.mutex, i64(max(time.tick_diff(now, limit), 1)))
+		} else { signal_wait(&state.wake, &waiters.mutex) }
 	}
-	sync.mutex_unlock(&waiters.mutex)
+	unlock(&waiters.mutex)
 	context = vm.ctx
 	for done != nil {
 		w := done

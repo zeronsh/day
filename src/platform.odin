@@ -1,5 +1,6 @@
 package day
 
+import "base:intrinsics"
 import "base:runtime"
 
 when ODIN_OS == .Darwin {
@@ -52,6 +53,23 @@ when ODIN_OS == .Darwin {
 	sys_nanosleep   :: proc "contextless" (t: ^[2]i64) { lazy_c("nanosleep", #type proc "c" (t, left: ^[2]i64) -> i32)(t, nil) }
 	sys_localtime_r :: proc "contextless" (at: ^i64, out: rawptr) -> rawptr { return lazy_c("localtime_r", #type proc "c" (at: ^i64, out: rawptr) -> rawptr)(at, out) }
 	sys_tzset       :: proc "contextless" () { lazy_c("tzset", #type proc "c" ())() }
+	@(private = "file") Attr_Set :: #type proc "c" (attr: rawptr, value: uint) -> i32
+	sys_thread :: proc "contextless" (stack: uint, entry: Thread_Entry, data: rawptr) -> bool {
+		attr: [16]u64
+		thread: rawptr
+		lazy_c("pthread_attr_init", #type proc "c" (attr: rawptr) -> i32)(&attr)
+		lazy_c("pthread_attr_setstacksize", Attr_Set)(&attr, stack)
+		lazy_c("pthread_attr_setdetachstate", Attr_Set)(&attr, 2)
+		return lazy_c("pthread_create", #type proc "c" (thread, attr: rawptr, entry: Thread_Entry, data: rawptr) -> i32)(&thread, &attr, entry, data) == 0
+	}
+	@(private = "file") UL_COMPARE_AND_WAIT :: u32(1)
+	@(private = "file") ULF_WAKE_ALL :: u32(0x100)
+	@(private = "file") futex_wait :: proc "contextless" (at: ^u32, expected: u32, ns: i64) {
+		lazy_c("__ulock_wait2", #type proc "c" (op: u32, at: ^u32, expected, ns, extra: u64) -> i32)(UL_COMPARE_AND_WAIT, at, u64(expected), u64(ns), 0)
+	}
+	@(private = "file") futex_wake :: proc "contextless" (at: ^u32, all: bool) {
+		lazy_c("__ulock_wake", #type proc "c" (op: u32, at: ^u32, value: u64) -> i32)(all ? UL_COMPARE_AND_WAIT | ULF_WAKE_ALL : UL_COMPARE_AND_WAIT, at, 0)
+	}
 } else {
 	foreign import platform_m "system:m"
 	foreign import platform_c "system:c"
@@ -87,11 +105,57 @@ when ODIN_OS == .Darwin {
 		nanosleep   :: proc(t, left: ^[2]i64) -> i32 ---
 		localtime_r :: proc(at: ^i64, out: rawptr) -> rawptr ---
 		tzset       :: proc() ---
+		pthread_attr_init :: proc(attr: rawptr) -> i32 ---
+		pthread_attr_setstacksize :: proc(attr: rawptr, size: uint) -> i32 ---
+		pthread_attr_setdetachstate :: proc(attr: rawptr, state: i32) -> i32 ---
+		pthread_create :: proc(thread, attr: rawptr, entry: Thread_Entry, data: rawptr) -> i32 ---
 	}
 	sys_getcwd      :: proc "contextless" (buf: [^]u8, n: uint) -> cstring { return getcwd(buf, n) }
 	sys_nanosleep   :: proc "contextless" (t: ^[2]i64) { nanosleep(t, nil) }
 	sys_localtime_r :: proc "contextless" (at: ^i64, out: rawptr) -> rawptr { return localtime_r(at, out) }
 	sys_tzset       :: proc "contextless" () { tzset() }
+	sys_thread :: proc "contextless" (stack: uint, entry: Thread_Entry, data: rawptr) -> bool {
+		attr: [16]u64
+		thread: rawptr
+		pthread_attr_init(&attr)
+		pthread_attr_setstacksize(&attr, stack)
+		pthread_attr_setdetachstate(&attr, 1)
+		return pthread_create(&thread, &attr, entry, data) == 0
+	}
+	@(private = "file") SYS_FUTEX :: uintptr(202) when ODIN_ARCH == .amd64 else uintptr(98)
+	@(private = "file") FUTEX_WAIT_PRIVATE, FUTEX_WAKE_PRIVATE :: uintptr(128), uintptr(129)
+	@(private = "file") futex_wait :: proc "contextless" (at: ^u32, expected: u32, ns: i64) {
+		limit := [2]i64{ns / 1e9, ns % 1e9}
+		intrinsics.syscall(SYS_FUTEX, uintptr(at), FUTEX_WAIT_PRIVATE, uintptr(expected), ns > 0 ? uintptr(&limit) : 0)
+	}
+	@(private = "file") futex_wake :: proc "contextless" (at: ^u32, all: bool) {
+		intrinsics.syscall(SYS_FUTEX, uintptr(at), FUTEX_WAKE_PRIVATE, all ? uintptr(max(i32)) : 1)
+	}
+}
+
+Thread_Entry :: #type proc "c" (data: rawptr) -> rawptr
+
+Lock :: distinct u32
+Signal :: distinct u32
+
+lock :: proc "contextless" (l: ^Lock) {
+	if _, free := intrinsics.atomic_compare_exchange_strong(l, 0, 1); free { return }
+	for intrinsics.atomic_exchange(l, 2) != 0 { futex_wait((^u32)(l), 2, 0) }
+}
+unlock :: proc "contextless" (l: ^Lock) { if intrinsics.atomic_exchange(l, 0) == 2 { futex_wake((^u32)(l), false) } }
+
+@(deferred_in = unlock)
+lock_scope :: proc "contextless" (l: ^Lock) { lock(l) }
+
+signal_wait :: proc "contextless" (s: ^Signal, l: ^Lock, ns: i64 = 0) {
+	seen := intrinsics.atomic_load(s)
+	unlock(l)
+	futex_wait((^u32)(s), u32(seen), ns)
+	lock(l)
+}
+signal_all :: proc "contextless" (s: ^Signal) {
+	intrinsics.atomic_add(s, 1)
+	futex_wake((^u32)(s), true)
 }
 
 @(private = "file", default_calling_convention = "c")

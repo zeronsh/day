@@ -3,8 +3,6 @@ package main
 import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
-import "core:sync"
-import "core:sys/posix"
 import "core:time"
 import day "../../src"
 
@@ -18,8 +16,8 @@ Agent :: struct {
 }
 
 agents: struct {
-	mutex:   sync.Mutex,
-	changed: sync.Cond,
+	mutex:   day.Lock,
+	changed: day.Signal,
 	list:    [dynamic]^Agent,
 	reports: [dynamic]string,
 	running: int,
@@ -50,15 +48,10 @@ agent_start :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Va
 	context = vm.ctx
 	a := new(Agent)
 	a.source = day.str_to_utf8(vm, source)
-	sync.guard(&agents.mutex)
+	day.lock_scope(&agents.mutex)
 	append(&agents.list, a)
-	attr: posix.pthread_attr_t
-	posix.pthread_attr_init(&attr)
-	posix.pthread_attr_setstacksize(&attr, AGENT_STACK)
-	posix.pthread_attr_setdetachstate(&attr, .CREATE_DETACHED)
-	thread: posix.pthread_t
 	intrinsics.atomic_add(&agents.running, 1)
-	if posix.pthread_create(&thread, &attr, agent_main, a) != nil {
+	if !day.sys_thread(AGENT_STACK, agent_main, a) {
 		intrinsics.atomic_sub(&agents.running, 1)
 		a.left = true
 		return day.throw_type(vm, "cannot start an agent")
@@ -75,16 +68,16 @@ agent_main :: proc "c" (data: rawptr) -> rawptr {
 	test262_host(vm)
 	if _, ok := day.eval_script(vm, "agent", a.source); ok { run_event_loop(vm, false) }
 	if vm.exception != day.EMPTY { agent_send(strings.concatenate({"agent threw ", day.inspect(vm, vm.exception)})) }
-	sync.mutex_lock(&agents.mutex)
+	day.lock(&agents.mutex)
 	a.left = true
-	sync.cond_broadcast(&agents.changed)
-	sync.mutex_unlock(&agents.mutex)
+	day.signal_all(&agents.changed)
+	day.unlock(&agents.mutex)
 	intrinsics.atomic_sub(&agents.running, 1)
 	return nil
 }
 
 agent_send :: proc(message: string) {
-	sync.guard(&agents.mutex)
+	day.lock_scope(&agents.mutex)
 	append(&agents.reports, message)
 }
 
@@ -93,14 +86,14 @@ agent_broadcast :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]da
 	if !day.is_kind(v, .Shared_Array_Buffer) { return day.throw_type(vm, "broadcast needs a SharedArrayBuffer") }
 	b := (^day.Array_Buffer)(day.as_cell(v))
 	context = vm.ctx
-	sync.guard(&agents.mutex)
+	day.lock_scope(&agents.mutex)
 	for a in agents.list {
 		if a.left { continue }
 		day.shared_block_retain(b.shared)
 		a.inbox, a.growable = b.shared, .Resizable in b.bflags
 	}
-	sync.cond_broadcast(&agents.changed)
-	for a in agents.list { for a.inbox != nil && !a.left { sync.cond_wait(&agents.changed, &agents.mutex) } }
+	day.signal_all(&agents.changed)
+	for a in agents.list { for a.inbox != nil && !a.left { day.signal_wait(&agents.changed, &agents.mutex) } }
 	return day.UNDEFINED, true
 }
 
@@ -108,12 +101,12 @@ agent_receive :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.
 	fn := day.arg(args, argc, 0)
 	if !day.is_callable(fn) { return day.throw_type(vm, "callback is not a function") }
 	a := current_agent
-	sync.mutex_lock(&agents.mutex)
-	for a.inbox == nil { sync.cond_wait(&agents.changed, &agents.mutex) }
+	day.lock(&agents.mutex)
+	for a.inbox == nil { day.signal_wait(&agents.changed, &agents.mutex) }
 	block := a.inbox
 	a.inbox = nil
-	sync.cond_broadcast(&agents.changed)
-	sync.mutex_unlock(&agents.mutex)
+	day.signal_all(&agents.changed)
+	day.unlock(&agents.mutex)
 	day.call(vm, fn, day.UNDEFINED, day.from_cell(day.shared_buffer_from_block(vm, block, a.growable))) or_return
 	return day.UNDEFINED, true
 }
@@ -127,7 +120,7 @@ agent_report :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.V
 
 agent_get_report :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (day.Value, bool) {
 	context = vm.ctx
-	sync.guard(&agents.mutex)
+	day.lock_scope(&agents.mutex)
 	if len(agents.reports) == 0 { return day.NULL, true }
 	report := agents.reports[0]
 	ordered_remove(&agents.reports, 0)
@@ -138,8 +131,10 @@ agent_leaving :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.
 
 agent_sleep :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (result: day.Value, ok: bool) {
 	ms := day.to_number(vm, day.arg(args, argc, 0)) or_return
-	context = vm.ctx
-	if ms > 0 { time.sleep(time.Duration(min(ms, 1e9) * f64(time.Millisecond))) }
+	if ms > 0 {
+		ns := i64(min(ms, 1e9) * 1e6)
+		day.sys_nanosleep(&{ns / 1e9, ns % 1e9})
+	}
 	return day.UNDEFINED, true
 }
 
