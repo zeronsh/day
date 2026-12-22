@@ -331,7 +331,7 @@ read_file :: proc(path: string, allocator := context.allocator) -> (text: string
 
 ARENA_CHUNK_MIN :: 8 << 10
 ARENA_CHUNK_MAX :: 1 << 20
-ARENA_MAP_MIN :: 64 << 10
+ARENA_MAP_MIN :: 128 << 10
 ARENA_MAP_UNIT :: 16 << 10
 Arena_Chunk :: struct { prev: ^Arena_Chunk, size, used: uintptr }
 Arena_Mark :: struct { chunk: ^Arena_Chunk, at: uintptr }

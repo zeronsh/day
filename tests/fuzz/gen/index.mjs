@@ -1,6 +1,7 @@
 import { Rng } from "./rng.mjs";
 import { PRELUDE } from "./common.mjs";
 import { focused } from "./lang.mjs";
+import { patterns } from "./patterns.mjs";
 import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
 import { arith, dates, json, numbers, regexp, strings } from "./values.mjs";
@@ -20,6 +21,7 @@ export const PROFILES = {
   numbers,
   strings,
   regexp,
+  patterns,
   json,
   dates,
   iterators,

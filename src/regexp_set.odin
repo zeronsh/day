@@ -17,6 +17,11 @@ re_set_of :: proc(ranges: ..Re_Range) -> Re_Set {
 re_set_add :: #force_inline proc(s: ^Re_Set, lo, hi: u32) { append_one(s, Re_Range{lo, hi}) }
 
 @(private="file")
+extend :: #force_inline proc(s: ^Re_Set, lo, hi: u32) {
+	if len(s) > 0 && s[len(s) - 1].hi + 1 == lo { s[len(s) - 1].hi = hi } else { re_set_add(s, lo, hi) }
+}
+
+@(private="file")
 merge_sort_ranges :: proc(s: []Re_Range) {
 	from, to := s, make([]Re_Range, len(s))
 	for {
@@ -265,17 +270,19 @@ category_set :: proc(mask: u32) -> Re_Set {
 		if n == 8 { n += read_varint(UCD_CATEGORY_RUNS[:], &i) }
 		kind := u32(b >> 3)
 		if kind < CATEGORY_UPPER_LOWER {
-			if mask >> kind & 1 != 0 { re_set_add(&out, pos, pos + n - 1) }
+			if mask >> kind & 1 != 0 { extend(&out, pos, pos + n - 1) }
 		} else {
 			first, second := upper, lower
 			if kind != CATEGORY_UPPER_LOWER { first, second = lower, upper }
-			for k in 0 ..< n {
-				if mask >> (k & 1 == 0 ? first : second) & 1 != 0 { re_set_add(&out, pos + k, pos + k) }
+			has_first, has_second := mask >> first & 1 != 0, mask >> second & 1 != 0
+			if has_first && has_second {
+				extend(&out, pos, pos + n - 1)
+			} else if has_first || has_second {
+				for k := has_first ? u32(0) : 1; k < n; k += 2 { extend(&out, pos + k, pos + k) }
 			}
 		}
 		pos += n
 	}
-	re_set_normalize(&out)
 	return out
 }
 
@@ -285,7 +292,7 @@ script_set :: proc(script: int, extensions: bool) -> Re_Set {
 	pos, i := u32(0), 0
 	for i < len(UCD_SCRIPT_RUNS) {
 		n := read_varint(UCD_SCRIPT_RUNS[:], &i)
-		if int(UCD_SCRIPT_RUNS[i]) == script { re_set_add(&out, pos, pos + n - 1) }
+		if int(UCD_SCRIPT_RUNS[i]) == script { extend(&out, pos, pos + n - 1) }
 		i += 1
 		pos += n
 	}

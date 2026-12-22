@@ -246,22 +246,22 @@ parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	return node, true
 }
 
+@(private="file", rodata)
+PLAIN_UNITS := [2]u64{~u64(1 << '$' | 1 << '(' | 1 << ')' | 1 << '*' | 1 << '+' | 1 << '.' | 1 << '?'), ~u64(0xf << ('[' - 64) | 7 << ('{' - 64))}
 @(private="file")
-is_plain :: #force_inline proc "contextless" (p: ^Parser, c: u32) -> bool {
-	if c >= 128 { return c & 0xf800 != 0xd800 && !p.ignore_case }
-	return !is_syntax_char(c) && !(p.ignore_case && is_letter(c))
-}
+FOLDS_WIDE :: u64(1 << ('k' - 64) | 1 << ('K' - 64) | 1 << ('s' - 64) | 1 << ('S' - 64))
 
 @(private="file")
 plain_text :: proc(p: ^Parser) -> []u16 {
-	end := p.i
-	for end < len(p.src) && is_plain(p, u32(p.src[end])) { end += 1 }
-	if end < len(p.src) {
-		switch p.src[end] { case '*', '+', '?', '{': end -= 1 }
-	}
-	if end - p.i < 2 { return nil }
-	defer p.i = end
-	return p.src[p.i:end]
+	plain := PLAIN_UNITS
+	if p.ignore_case && p.unicode { plain[1] &~= FOLDS_WIDE }
+	rest := p.src[p.i:]
+	n := 0
+	for n < len(rest) && (rest[n] < 128 ? plain[rest[n] >> 6] >> (rest[n] & 63) & 1 != 0 : !p.ignore_case && rest[n] & 0xf800 != 0xd800) { n += 1 }
+	if n < len(rest) { switch rest[n] { case '*', '+', '?', '{': n -= 1 } }
+	if n <= 0 { return nil }
+	p.i += n
+	return rest[:n]
 }
 
 @(private="file")
@@ -271,7 +271,7 @@ parse_alternative :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 		if text := plain_text(p); text != nil {
 			require_room(p) or_return
 			node = new_node(.Text)
-			node.text = text
+			node.text, node.ignore_case = text, p.ignore_case
 			append_one(&kids, node)
 			continue
 		}

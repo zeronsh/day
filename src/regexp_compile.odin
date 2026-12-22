@@ -203,9 +203,7 @@ lower :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 			return text_ir(slice.clone([]u16{u16(0xd800 + c >> 10), u16(0xdc00 + c & 0x3ff)}), make([]u16, 2))
 		}
 		return lower_set(b, []Re_Range{{node.char, node.char}})
-	case .Text:
-		if !b.wide { for c in node.text { if c > 0xff { return new_ir(.Never) } } }
-		return text_ir(node.text, make([]u16, len(node.text)))
+	case .Text: return lower_text(b, node)
 	case .Set: return lower_set(b, node.set)
 	case .Seq: return lower_seq(b, node)
 	case .Alt: return lower_alt(b, node)
@@ -263,6 +261,17 @@ lower :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 }
 
 @(private="file")
+lower_text :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
+	if !b.wide { for u in node.text { if u > 0xff { return new_ir(.Never) } } }
+	units, masks := node.text, make([]u16, len(node.text))
+	if node.ignore_case {
+		units = slice.clone(units)
+		for &u, i in units { if (u | 32) - 'a' < 26 { u, masks[i] = u | 32, 32 } }
+	}
+	return text_ir(units, masks)
+}
+
+@(private="file")
 append_joined :: proc(kids: ^[dynamic]^Ir, n: ^Ir) {
 	if n.kind == .Empty { return }
 	if n.kind == .Seq {
@@ -279,24 +288,31 @@ append_joined :: proc(kids: ^[dynamic]^Ir, n: ^Ir) {
 
 @(private="file")
 lower_seq :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
-	kids := make([dynamic]^Ir)
-	units, masks := make([dynamic]u16), make([dynamic]u16)
+	kids: [dynamic]^Ir
+	Run :: struct { first: ^Ir, units, masks: [dynamic]u16 }
+	flush :: proc(kids: ^[dynamic]^Ir, run: ^Run) {
+		if run.first == nil { return }
+		append_joined(kids, len(run.units) == 0 ? run.first : text_ir(run.units[:], run.masks[:]))
+		run^ = {}
+	}
+	run: Run
 	for k in node.kids {
 		n := lower(b, k)
 		if n.kind == .Never { return n }
-		if n.kind == .Text {
-			append(&units, ..n.units)
-			append(&masks, ..n.masks)
+		if n.kind != .Text {
+			flush(&kids, &run)
+			append_joined(&kids, n)
 			continue
 		}
-		if len(units) > 0 {
-			append_joined(&kids, text_ir(slice.clone(units[:]), slice.clone(masks[:])))
-			clear(&units)
-			clear(&masks)
+		if run.first == nil { run.first = n; continue }
+		if len(run.units) == 0 {
+			append(&run.units, ..run.first.units)
+			append(&run.masks, ..run.first.masks)
 		}
-		append_joined(&kids, n)
+		append(&run.units, ..n.units)
+		append(&run.masks, ..n.masks)
 	}
-	if len(units) > 0 { append_joined(&kids, text_ir(units[:], masks[:])) }
+	flush(&kids, &run)
 	switch len(kids) {
 	case 0: return new_ir(.Empty)
 	case 1: return kids[0]
@@ -369,11 +385,12 @@ drop_prefix :: proc(n: ^Ir, count: int) -> ^Ir {
 
 @(private="file")
 factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
-	Group :: struct { members: [dynamic]^Ir, shared: int }
-	out := make([dynamic]^Ir)
-	groups := make([dynamic]Group)
-	by_unit := make(map[u16]int)
-	flush :: proc(out: ^[dynamic]^Ir, groups: ^[dynamic]Group, by_unit: ^map[u16]int, depth: int) {
+	Group :: struct { members: [dynamic]^Ir, shared, older: int, key: u16 }
+	Newest :: [64]i32
+	out: [dynamic]^Ir
+	groups: [dynamic]Group
+	newest: Newest
+	flush :: proc(out: ^[dynamic]^Ir, groups: ^[dynamic]Group, newest: ^Newest, depth: int) {
 		for g in groups {
 			if len(g.members) == 1 { append_one(out, g.members[0]); continue }
 			head := leading_text(g.members[0])
@@ -384,18 +401,19 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 			append_one(out, joined)
 		}
 		clear(groups)
-		clear(by_unit)
+		newest^ = {}
 	}
 	for k in kids {
 		text := leading_text(k)
 		if text == nil {
-			flush(&out, &groups, &by_unit, depth)
+			flush(&out, &groups, &newest, depth)
 			append_one(&out, k)
 			continue
 		}
 		key := text.units[0] | 32
-		at, seen := by_unit[key]
-		if seen {
+		at := int(newest[key & 63]) - 1
+		for at >= 0 && groups[at].key != key { at = groups[at].older }
+		if at >= 0 {
 			g := &groups[at]
 			head := leading_text(g.members[0])
 			same := 0
@@ -405,14 +423,14 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 				g.shared = same
 				continue
 			}
-			if text.masks[0] != 0 || head.masks[0] != 0 { flush(&out, &groups, &by_unit, depth) }
+			if text.masks[0] != 0 || head.masks[0] != 0 { flush(&out, &groups, &newest, depth) }
 		}
-		by_unit[key] = len(groups)
-		members := make([dynamic]^Ir)
+		members: [dynamic]^Ir
 		append_one(&members, k)
-		append_one(&groups, Group{members, len(text.units)})
+		append_one(&groups, Group{members, len(text.units), int(newest[key & 63]) - 1, key})
+		newest[key & 63] = i32(len(groups))
 	}
-	flush(&out, &groups, &by_unit, depth)
+	flush(&out, &groups, &newest, depth)
 	return out[:]
 }
 
@@ -429,6 +447,15 @@ set_bits :: proc(ranges: []Re_Range) -> (bits: Re_Bits) {
 	for r in ranges {
 		if r.hi >= 256 { bits[4] |= WIDE_BIT }
 		if r.lo < 256 { fill_bits(bits[:4], r.lo, min(r.hi, 255)) }
+	}
+	return bits
+}
+
+@(private="file")
+unit_bits :: proc(unit, mask: u16) -> (bits: Re_Bits) {
+	for c in ([2]u16{unit, unit ~ mask}) {
+		c := min(c, RE_WIDE_INDEX)
+		bits[c >> 6] |= 1 << (c & 63)
 	}
 	return bits
 }
@@ -470,13 +497,7 @@ analyze :: proc(b: ^Builder, n: ^Ir) {
 		n.size = 0
 	case .Never:
 	case .Text:
-		c := u32(n.units[0])
-		if n.masks[0] != 0 {
-			other := c ~ u32(n.masks[0])
-			n.first.bits = set_bits([]Re_Range{{other, other}, {c, c}})
-		} else {
-			n.first.bits = set_bits([]Re_Range{{c, c}})
-		}
+		n.first.bits = unit_bits(n.units[0], n.masks[0])
 		n.min_len = i32(len(n.units))
 		n.max_len = n.min_len
 	case .Set:
@@ -965,9 +986,15 @@ emit_dispatch :: proc(b: ^Builder, firsts: []Re_Bits, labels: []Label) -> bool {
 	append_one(&targets, Target{0, b.fail_label})
 	table := make([]u8, RE_END_INDEX + 1)
 	selective := false
+	masks: [RE_END_INDEX + 1]u64
+	for f, i in firsts {
+		for w, base in f {
+			for rest := u64(w); rest != 0; rest &= rest - 1 { masks[base << 6 + int(intrinsics.count_trailing_zeros(rest))] |= 1 << uint(i) }
+		}
+	}
 	for &entry, index in table {
-		mask := u64(0)
-		for f, i in firsts { if f[index >> 6] >> uint(index & 63) & 1 != 0 { mask |= 1 << uint(i) } }
+		mask := masks[index]
+		if index > 0 && mask == masks[index - 1] { entry = table[index - 1]; continue }
 		if int(intrinsics.count_ones(mask)) < len(firsts) { selective = true }
 		found := -1
 		for t, i in targets { if t.mask == mask { found = i; break } }
@@ -1254,9 +1281,8 @@ heads :: proc(b: ^Builder, n: ^Ir) -> (h: Heads) {
 	case .Text:
 		h.count = min(len(n.units), LIMIT)
 		for i in 0 ..< h.count {
-			c, m := u32(n.units[i]), u32(n.masks[i])
 			h.units[i], h.masks[i], h.single[i] = n.units[i], n.masks[i], true
-			h.sets[i] = set_bits(m == 0 ? []Re_Range{{c, c}} : []Re_Range{{c ~ m, c ~ m}, {c, c}})
+			h.sets[i] = unit_bits(n.units[i], n.masks[i])
 		}
 		h.exact = len(n.units) <= LIMIT
 	case .Set:
