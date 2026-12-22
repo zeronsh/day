@@ -360,7 +360,7 @@ Json_Container :: enum u8 { Top, Array, Object }
 
 @(private = "file") json_object_first :: #force_no_inline proc "contextless" (vm: ^VM, vals: [^]Value, node: ^Json_Node) -> ^Object {
 	o := json_materialize(vm, vals, node, 0)
-	if int(o.aux) >= int(node.depth) && o.bf == &EMPTY_BF[1] {
+	if n := int(o.aux); n >= int(node.depth) && n - int(node.depth) < 2 && n & 1 == 0 && o.bf == &EMPTY_BF[1] {
 		h := o.cell
 		h.gc = 0
 		node.header = transmute(u64)h
@@ -375,8 +375,10 @@ Json_Container :: enum u8 { Top, Array, Object }
 	o := (^Object)(alloc(vm, size_of(Object) + int(h >> 56) * 8, .Object))
 	(^u64)(o)^ = h
 	o.bf = &EMPTY_BF[1]
+	n := int(h >> 56)
+	vals[node.depth] = EMPTY
 	slots := obj_inline(o)
-	for k in 0 ..< int(node.depth) { #no_bounds_check slots[k] = vals[k] }
+	for k := 0; k < n; k += 2 { store(slots[k:], load(simd.u64x2, vals[k:])) }
 	return o
 }
 
@@ -442,7 +444,12 @@ Json_Container :: enum u8 { Top, Array, Object }
 
 @(private = "file") json_flush :: #force_no_inline proc "contextless" (vm: ^VM, obj: ^^Object, vals: []Value, spare: int) {
 	if obj^ == nil { obj^ = new_array(vm, 0, u32(len(vals) + spare)) }
-	for v in vals { array_push(vm, obj^, v) }
+	a := obj^
+	n := int(elem_hdr(a).len)
+	elems_reserve(vm, a, n + len(vals))
+	copy_bytes(a.bf[n:], raw_data(vals), len(vals) * size_of(Value))
+	elem_hdr(a).len = u32(n + len(vals))
+	barrier_cell(vm, a)
 }
 
 @(private = "file") json_array_limit :: #force_inline proc "contextless" (fp, hard: [^]Value) -> [^]Value {

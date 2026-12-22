@@ -8,6 +8,7 @@ JSON_PLANS :: 64
 JSON_MARGIN :: 64
 JSON_KEEP_BYTES :: 256 << 10
 JSON_MAX_PLAN :: 512
+JSON_QUOTE_PART :: 4096
 
 Json_Entry :: struct { at, len: u32, slot: int, key: Key }
 
@@ -161,49 +162,43 @@ Json_Writer :: struct {
 	return v, mask_bits(transmute(simd.u8x16)hit)
 }
 
-@(private = "file") json_quote_body :: #force_no_inline proc "contextless" (w: ^Json_Writer, $D: typeid, p: [^]$S, n: int) {
+@(private = "file") json_escape_run :: #force_no_inline proc "contextless" (out: [^]$D, p: [^]$S, n: int) -> int {
 	W :: 16 / size_of(S)
-	i := 0
+	i, k := 0, 0
 	for i < n {
-		json_reserve(w, n - i + 32)
-		out := ([^]D)(w.buf)[w.n:]
-		k := 0
-		stop := false
-		for i + k < n {
-			v, m := json_escape_mask(p[i + k:])
-			when size_of(D) == size_of(S) { store(out[k:], v) } else { store(out[k:], (#simd[W]D)(v)) }
-			if m != 0 {
-				k += int(intrinsics.count_trailing_zeros(m)) / (4 * size_of(S))
-				stop = true
-				break
-			}
+		v, m := json_escape_mask(p[i:])
+		when size_of(D) == size_of(S) { store(out[k:], v) } else { store(out[k:], (#simd[W]D)(v)) }
+		if m == 0 {
+			i += W
 			k += W
+			continue
 		}
-		k = min(k, n - i)
-		i += k
-		w.n += k
-		if !stop || i >= n { continue }
-		for i < n {
-			c := u16(p[i])
-			json_reserve(w, 16)
-			out = ([^]D)(w.buf)[w.n:]
-			when S == u16 {
-				if c & 0xf800 == 0xd800 {
-					if c < 0xdc00 && i + 1 < n && u16(p[i + 1]) & 0xfc00 == 0xdc00 {
-						out[0], out[1] = D(c), D(p[i + 1])
-						w.n += 2
-						i += 2
-						continue
-					}
-					w.n += json_escape(out, c)
-					i += 1
-					continue
-				}
+		run := int(intrinsics.count_trailing_zeros(m)) / (4 * size_of(S))
+		if i + run >= n { return k + n - i }
+		i += run
+		k += run
+		c := u16(p[i])
+		i += 1
+		when S == u16 {
+			if c & 0xfc00 == 0xd800 && i < n && p[i] & 0xfc00 == 0xdc00 {
+				out[k], out[k + 1] = D(c), D(p[i])
+				i += 1
+				k += 2
+				continue
 			}
-			if c >= 0x20 && c != '"' && c != '\\' { break }
-			w.n += json_escape(out, c)
-			i += 1
 		}
+		k += json_escape(out[k:], c)
+	}
+	return k + n - i
+}
+
+@(private = "file") json_quote_body :: proc "contextless" (w: ^Json_Writer, $D: typeid, p: [^]$S, n: int) {
+	for i := 0; i < n; {
+		part := min(n - i, JSON_QUOTE_PART)
+		when S == u16 { if i + part < n && p[i + part - 1] & 0xfc00 == 0xd800 { part -= 1 } }
+		json_reserve(w, part * 6)
+		w.n += json_escape_run(([^]D)(w.buf)[w.n:], p[i:], part)
+		i += part
 	}
 }
 
@@ -330,6 +325,39 @@ Json_Writer :: struct {
 	level^ = {object = o}
 	w.level = level
 	vm.top = ([^]Value)(uintptr(level) + size_of(Json_Level))
+	return true
+}
+
+@(private = "file") json_open_clean :: #force_inline proc "contextless" (w: ^Json_Writer, o: ^Object, plan: ^Json_Plan) -> (ok: bool) {
+	parent := w.level
+	level := (^Json_Level)(uintptr(parent) + size_of(Json_Level))
+	n := i64(elem_hdr(o).len)
+	if intrinsics.expect(uintptr(level) + size_of(Json_Level) >= uintptr(w.vm.stack_limit) || w.list != nil || (plan != nil && n != 0), false) {
+		return json_open(w, o, plan)
+	}
+	for l := parent;; l = (^Json_Level)(uintptr(l) - size_of(Json_Level)) {
+		if intrinsics.expect(l.object == o, false) { return json_open(w, o, plan) }
+		if l == w.floor { break }
+	}
+	level.object = o
+	level.plan = plan
+	level.i = 0
+	if plan != nil {
+		level.kind = .Planned
+		level.keys = plan.keys
+		level.n = i64(plan.n)
+	} else {
+		level.kind = .Dense
+		level.keys = nil
+		level.n = n
+	}
+	w.level = level
+	w.vm.top = ([^]Value)(uintptr(level) + size_of(Json_Level))
+	w.depth += 1
+	json_reserve(w, 1)
+	c := u8(plan != nil ? '{' : '[')
+	if w.wide { ([^]u16)(w.buf)[w.n] = u16(c) } else { w.buf[w.n] = c }
+	w.n += 1
 	return true
 }
 
@@ -479,7 +507,12 @@ Json_Writer :: struct {
 		for i := 0; i < k; i += 16 {
 			x, m := json_escape_mask(p[i:])
 			when T == u8 { store(out[1 + i:], x) } else { store(out[1 + i:], (#simd[16]u16)(x)) }
-			if m != 0 && i + int(intrinsics.count_trailing_zeros(m) >> 2) < k { return }
+			if m != 0 && i + int(intrinsics.count_trailing_zeros(m) >> 2) < k {
+				if uintptr(out) + uintptr((k * 6 + 2) * size_of(T)) > limit { return }
+				end := 1 + i + json_escape_run(out[1 + i:], p[i:], k - i)
+				out[end] = '"'
+				return end + 1, true
+			}
 		}
 		out[k + 1] = '"'
 		return k + 2, true
@@ -524,7 +557,7 @@ Json_Writer :: struct {
 						out[0] = ','
 						w.n += int(i > 0)
 						l.i = i + 1
-						json_open(w, e, plan) or_return
+						json_open_clean(w, e, plan) or_return
 						continue next
 					}
 				}
@@ -573,7 +606,7 @@ Json_Writer :: struct {
 					if clean && !pretty {
 						w.n += k
 						l.i = i + 1
-						json_open(w, c, child) or_return
+						json_open_clean(w, c, child) or_return
 						continue next
 					}
 				}
