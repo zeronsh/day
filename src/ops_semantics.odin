@@ -348,7 +348,7 @@ op_get_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 		r[ins_a(i)] = at >= 0 ? ([^]Value)(uintptr(v))[at] : as_object(v).bf[at]
 		return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
 	}
-	return #must_tail op_get_priv_cold(i, pc, r, d, vm, k, t, m)
+	return #must_tail op_get_priv_mega(i, pc, r, d, vm, k, t, m)
 }
 
 get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -364,8 +364,7 @@ get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 		r[ins_a(i)] = call(vm, getter, v) or_return
 		return true
 	}
-	vm.pc[0] = Ins(u64(o.shape) | u64(u32(offset)) << 32)
-	vm.pc[1] = Ins(u64(key))
+	private_learn(vm.pc, vm.interp.gets, o, key, offset)
 	r[ins_a(i)] = slot^
 	return true
 }
@@ -379,7 +378,7 @@ op_set_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 		p^ = r[ins_c(i)]
 		return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
 	}
-	return #must_tail op_set_priv_cold(i, pc, r, d, vm, k, t, m)
+	return #must_tail op_set_priv_mega(i, pc, r, d, vm, k, t, m)
 }
 
 set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -399,8 +398,7 @@ set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	if .Writable not_in attrs { return fail(throw_type(vm, "Private method '%s' is not writable", private_key_name(key))) }
 	slot^ = v
 	barrier(vm, o, v)
-	vm.pc[0] = Ins(u64(o.shape) | u64(u32(offset)) << 32)
-	vm.pc[1] = Ins(u64(key))
+	private_learn(vm.pc, vm.interp.sets, o, key, offset)
 	return true
 }
 
@@ -423,13 +421,74 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 		return fail(throw_type(vm, "Cannot initialize %s twice on the same object", private_key_name(key)))
 	}
 	switch kind {
-	case .Field: private_add(vm, o, key, v, {.Writable})
+	case .Field:
+		old := o.shape
+		private_add(vm, o, key, v, {.Writable})
+		grown, at, needs_storage := shape_add(vm, Shape_Id(old), key, {.Writable})
+		if grown != 0 && u32(grown) == o.shape && !needs_storage {
+			mega_put(vm.interp.sets, old, key, i64(u64(grown) << 32 | u64(u32(i32(slot_offset(o, at))))), PRIVATE_ADD_EPOCH)
+		}
 	case .Method: private_add(vm, o, key, v, {})
 	case .Getter, .Setter:
 		acc := new_accessor(vm, kind == .Getter ? v : EMPTY, kind == .Setter ? v : EMPTY)
 		private_add(vm, o, key, from_cell(acc), {.Accessor})
 	}
 	return true
+}
+
+PRIVATE_ADD_EPOCH :: OWN_EPOCH - 1
+DEFINES_FIELD :: u8(Method_Kind.Field) << 1
+
+@(private = "file")
+private_learn :: proc "contextless" (pc: [^]Ins, table: [^]Mega_Entry, o: ^Object, key: Key, offset: i32) {
+	if u64(pc[0]) == 0 || (u32(pc[0]) == o.shape && u64(pc[1]) != u64(key)) {
+		pc[0] = Ins(u64(o.shape) | u64(u32(offset)) << 32)
+		pc[1] = Ins(u64(key))
+		return
+	}
+	mega_put(table, o.shape, key, i64(offset) * 8, OWN_EPOCH)
+}
+
+@(private = "file")
+private_entry :: #force_inline proc "contextless" (table: [^]Mega_Entry, v, name: Value, m: u64, epoch: u32) -> ^Mega_Entry {
+	if u64(v) & m != 0 || v == EMPTY { return nil }
+	tag := mega_tag(as_cell(v).shape, Key(u64(name)))
+	e := mega_entry(table, tag)
+	return e.tag == tag && e.epoch == epoch ? e : nil
+}
+
+@(private = "file")
+op_get_priv_mega :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	e := private_entry(vm.interp.gets, v, r[ins_c(i)], m, OWN_EPOCH)
+	if e == nil { return #must_tail op_get_priv_cold(i, pc, r, d, vm, k, t, m) }
+	r[ins_a(i)] = at_offset(as_object(v), int(e.where_))^
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_set_priv_mega :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	e := private_entry(vm.interp.sets, v, r[ins_b(i)], m, OWN_EPOCH)
+	if e == nil || header(as_cell(v)) & HEADER_BLACK != 0 { return #must_tail op_set_priv_cold(i, pc, r, d, vm, k, t, m) }
+	at_offset(as_object(v), int(e.where_))^ = r[ins_c(i)]
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+op_def_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	e := private_entry(vm.interp.sets, v, r[ins_b(i)], m, PRIVATE_ADD_EPOCH)
+	if e == nil || ins_x(i) != DEFINES_FIELD || header(as_cell(v)) & HEADER_WATCHED != 0 { return #must_tail op_def_priv_cold(i, pc, r, d, vm, k, t, m) }
+	at_offset(as_object(v), int(i32(e.where_)))^ = r[ins_c(i)]
+	as_cell(v).shape = u32(u64(e.where_) >> 32)
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_def_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !def_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
 in_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
@@ -726,7 +785,7 @@ register_semantic_ops :: proc(d: Dispatch) {
 	d[Op.NewPrivName] = slow(new_priv_name, 0)
 	d[Op.GetPriv] = op_get_priv
 	d[Op.SetPriv] = op_set_priv
-	d[Op.DefPriv] = slow(def_priv, 0)
+	d[Op.DefPriv] = op_def_priv
 	d[Op.InPriv] = slow(in_priv, 0)
 	d[Op.NewClass] = slow(new_class, 0)
 	d[Op.CreateArgs] = slow(create_args, 0)
