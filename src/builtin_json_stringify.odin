@@ -51,6 +51,7 @@ Json_Writer :: struct {
 	buf:      [^]u8,
 	n, cap:   int,
 	wide:     bool,
+	spaces:   bool,
 	too_long: bool,
 	depth:    int,
 	gap:      Str_View,
@@ -117,26 +118,27 @@ Json_Writer :: struct {
 
 @(private = "file") json_ascii :: proc "contextless" (w: ^Json_Writer, s: string) { json_view(w, {len(s), raw_data(s), nil}) }
 
-@(private = "file") json_newline :: proc "contextless" (w: ^Json_Writer) {
-	json_unit(w, '\n')
-	if w.gap.l1 != nil && !w.wide {
-		total := w.depth * w.gap.len
-		json_reserve(w, total)
-		dst := w.buf[w.n:]
-		if w.gap.l1[0] == ' ' && w.gap.len <= 10 && json_all_spaces(w.gap) {
-			for i := 0; i < total; i += 16 { store(dst[i:], simd.u8x16(' ')) }
-		} else {
-			for i in 0 ..< w.depth { copy_bytes(dst[i * w.gap.len:], w.gap.l1, w.gap.len) }
-		}
-		w.n += total
-		return
-	}
-	for _ in 0 ..< w.depth { json_view(w, w.gap) }
-}
-
-@(private = "file") json_all_spaces :: #force_inline proc "contextless" (v: Str_View) -> bool {
+@(private = "file") json_all_spaces :: proc "contextless" (v: Str_View) -> bool {
 	for i in 0 ..< v.len { if v.l1[i] != ' ' { return false } }
 	return true
+}
+
+@(private = "file") json_indent :: #force_no_inline proc "contextless" (w: ^Json_Writer, out: [^]$T) -> int {
+	V :: #simd[16 / size_of(T)]T
+	out[0] = '\n'
+	total := w.depth * w.gap.len
+	dst := out[1:]
+	if w.spaces {
+		for i := 0; i < total; i += 16 / size_of(T) { store(dst[i:], V(' ')) }
+	} else {
+		for i in 0 ..< total { dst[i] = T(view_at(w.gap, i % w.gap.len)) }
+	}
+	return total + 1
+}
+
+@(private = "file") json_newline :: proc "contextless" (w: ^Json_Writer) {
+	json_reserve(w, w.depth * w.gap.len + 1)
+	w.n += w.wide ? json_indent(w, ([^]u16)(w.buf)[w.n:]) : json_indent(w, w.buf[w.n:])
 }
 
 @(rodata, private = "file") JSON_SHORT_ESCAPES := "uuuuuuuubtnufruuuuuuuuuuuuuuuuuu"
@@ -537,17 +539,16 @@ Json_Writer :: struct {
 				v := EMPTY
 				if i < i64(elem_hdr(o).len) && .Slow_Elements not_in o.flags { v = o.bf[i] }
 				if intrinsics.expect(v == EMPTY, false) { v = get_index(vm, from_cell(o), i) or_return }
-				json_reserve(w, 0)
+				json_reserve(w, pretty ? w.depth * w.gap.len : 0)
 				out := ([^]T)(w.buf)[w.n:]
-				if !pretty {
-					limit := uintptr(w.buf) + uintptr(w.cap - 32) * size_of(T)
-					comma := int(i > 0)
-					out[0] = ','
-					if n, done := json_scalar(w, out[comma:], limit, v); done {
-						w.n += n + comma
-						l.i = i + 1
-						continue
-					}
+				head := int(i > 0)
+				out[0] = ','
+				if pretty { head += json_indent(w, out[head:]) }
+				limit := uintptr(w.buf) + uintptr(w.cap - 32) * size_of(T)
+				if n, done := json_scalar(w, out[head:], limit, v); done {
+					w.n += n + head
+					l.i = i + 1
+					continue
 				}
 				clean := false
 				if is_cell(v) && w.replacer == UNDEFINED {
@@ -557,9 +558,8 @@ Json_Writer :: struct {
 						plan = json_plan(w, e)
 						clean = plan != nil && json_plan_clean(w, plan, e)
 					} else if e.kind == .Array { clean = json_array_clean(w, e) }
-					if clean && !pretty {
-						out[0] = ','
-						w.n += int(i > 0)
+					if clean {
+						w.n += head
 						l.i = i + 1
 						json_open_clean(w, e, plan) or_return
 						continue next
@@ -582,23 +582,29 @@ Json_Writer :: struct {
 				v := slot_ptr(o, e.slot)^
 				if v == UNDEFINED { l.i = i + 1; continue }
 				k := int(e.len)
-				json_reserve(w, k)
+				json_reserve(w, pretty ? k + w.depth * w.gap.len : k)
 				clean := false
-				if !pretty {
-					first := int(json_last(w) == '{')
-					base := ([^]T)(w.buf)[w.n:]
-					text := plan.text[e.at:]
-					for at := 0; at < k; at += 16 {
-						x := load(simd.u8x16, text[at + first:])
-						when T == u8 { store(base[at:], x) } else { store(base[at:], (#simd[16]u16)(x)) }
-					}
-					k -= first
-					limit := uintptr(w.buf) + uintptr(w.cap - 32) * size_of(T)
-					if n, done := json_scalar(w, base[k:], limit, v); done {
-						w.n += k + n
-						l.i = i + 1
-						continue
-					}
+				first := int(json_last(w) == '{')
+				base := ([^]T)(w.buf)[w.n:]
+				head := 0
+				if pretty {
+					base[0] = ','
+					head = 1 - first
+					head += json_indent(w, base[head:])
+					first = 1
+				}
+				text := plan.text[e.at:]
+				for at := 0; at < k; at += 16 {
+					x := load(simd.u8x16, text[at + first:])
+					when T == u8 { store(base[head + at:], x) } else { store(base[head + at:], (#simd[16]u16)(x)) }
+				}
+				k += head - first
+				if pretty { base[k] = ' '; k += 1 }
+				limit := uintptr(w.buf) + uintptr(w.cap - 32) * size_of(T)
+				if n, done := json_scalar(w, base[k:], limit, v); done {
+					w.n += k + n
+					l.i = i + 1
+					continue
 				}
 				if is_cell(v) {
 					c := as_object(v)
@@ -607,7 +613,7 @@ Json_Writer :: struct {
 						child = json_plan(w, c)
 						clean = child != nil && json_plan_clean(w, child, c)
 					} else if c.kind == .Array { clean = json_array_clean(w, c) }
-					if clean && !pretty {
+					if clean {
 						w.n += k
 						l.i = i + 1
 						json_open_clean(w, c, child) or_return
@@ -699,6 +705,8 @@ json_stringify :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	top := vm.top
 	w.buf, w.cap = w.cache.buf, w.cache.cap
 	w.cache.buf, w.cache.cap = nil, 0
+	w.spaces = w.gap.l1 != nil && json_all_spaces(w.gap)
+	if w.gap.u16s != nil { json_widen(&w) }
 	res, ok = json_write_root(&w, arg(args, argc, 0))
 	vm.top = top
 	if w.wide || w.cap > JSON_KEEP_BYTES || w.cache.buf != nil {

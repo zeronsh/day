@@ -24,7 +24,9 @@ Json_Node :: struct {
 	parent:     ^Json_Node,
 	len:        u32,
 	depth:      u16,
-	kids:       u16,
+	kids:       u8,
+	exact:      bool,
+	plain:      bool,
 }
 
 Json_Chunk :: struct {
@@ -92,6 +94,8 @@ Json_Container :: enum u8 { Top, Array, Object }
 	c.total += 1
 	n^ = {key = key, len = s.len, depth = parent.depth + 1, parent = parent, sibling = parent.child}
 	bytes := str_bytes(s)
+	n.plain = json_plain_end(bytes, 0, int(s.len)) >= int(s.len)
+	n.exact = n.plain && s.len <= 14
 	text := ([^]u8)(&n.text)
 	mask := ([^]u8)(&n.mask)
 	for i in 0 ..< min(int(s.len) + 2, 16) {
@@ -114,12 +118,12 @@ Json_Container :: enum u8 { Top, Array, Object }
 		m := (#simd[16]u16)(transmute(simd.i8x16)n.mask)
 		if simd.reduce_or(simd.bit_and(simd.bit_xor(a, t), m)) != 0 { return false }
 	}
-	return n.len <= 14 || json_node_matches_long(n, p)
+	return n.exact || json_node_matches_long(n, p)
 }
 
 @(private = "file") json_node_matches_long :: proc "contextless" (n: ^Json_Node, p: [^]$T) -> bool {
 	k := int(n.len)
-	return units_equal(str_bytes((^String)(uintptr(n.key))), p, k) && p[k] == '"' && p[k + 1] == ':'
+	return n.plain && units_equal(str_bytes((^String)(uintptr(n.key))), p, k) && p[k] == '"' && p[k + 1] == ':'
 }
 
 @(private = "file") json_is_ws :: #force_inline proc "contextless" (c: $T) -> bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
