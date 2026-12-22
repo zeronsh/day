@@ -16,12 +16,41 @@ re_set_of :: proc(ranges: ..Re_Range) -> Re_Set {
 
 re_set_add :: #force_inline proc(s: ^Re_Set, lo, hi: u32) { append(s, Re_Range{lo, hi}) }
 
+@(private="file")
+merge_sort_ranges :: proc(s: []Re_Range) {
+	from, to := s, make([]Re_Range, len(s))
+	for {
+		runs, i, out := 0, 0, 0
+		for i < len(s) {
+			a := i
+			a_end := a + 1
+			for a_end < len(s) && from[a_end - 1].lo <= from[a_end].lo { a_end += 1 }
+			b, b_end := a_end, min(a_end + 1, len(s))
+			for b_end < len(s) && from[b_end - 1].lo <= from[b_end].lo { b_end += 1 }
+			i = b_end
+			runs += 1
+			for ; a < a_end || b < b_end; out += 1 {
+				if b == b_end || (a < a_end && from[a].lo <= from[b].lo) {
+					to[out] = from[a]
+					a += 1
+				} else {
+					to[out] = from[b]
+					b += 1
+				}
+			}
+		}
+		from, to = to, from
+		if runs <= 1 { break }
+	}
+	if raw_data(from) != raw_data(s) { copy(s, from) }
+}
+
 re_set_normalize :: proc(s: ^Re_Set) {
 	if len(s) < 2 { return }
 	sorted := true
 	for i in 1 ..< len(s) { if s[i].lo <= s[i - 1].hi + 1 { sorted = false; break } }
 	if sorted { return }
-	slice.sort_by(s[:], proc(a, b: Re_Range) -> bool { return a.lo < b.lo })
+	merge_sort_ranges(s[:])
 	n := 0
 	for r in s[1:] {
 		if r.lo <= s[n].hi + 1 {

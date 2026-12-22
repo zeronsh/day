@@ -945,18 +945,24 @@ parse_string_disjunction :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 @(private="file")
 strings_node :: proc(p: ^Parser, set: Re_Set, strings: [][]u32) -> ^Re_Node {
 	if len(strings) == 0 { return closed_set_node(p, set) }
-	slice.stable_sort_by(strings, proc(a, b: []u32) -> bool { return len(a) > len(b) })
 	kids := make([dynamic]^Re_Node)
+	longest := 0
 	has_empty := false
 	for s in strings {
-		if len(s) == 0 {
-			has_empty = true
-			continue
+		longest = max(longest, len(s))
+		has_empty |= len(s) == 0
+	}
+	for length := longest; length > 0; {
+		shorter := 0
+		for s in strings {
+			if len(s) < length { shorter = max(shorter, len(s)) }
+			if len(s) != length { continue }
+			seq := new_node(.Seq)
+			seq.kids = make([]^Re_Node, len(s))
+			for c, i in s { seq.kids[i] = char_node(p, c) }
+			append(&kids, seq)
 		}
-		seq := new_node(.Seq)
-		seq.kids = make([]^Re_Node, len(s))
-		for c, i in s { seq.kids[i] = char_node(p, c) }
-		append(&kids, seq)
+		length = shorter
 	}
 	if len(set) > 0 { append(&kids, closed_set_node(p, set)) }
 	if has_empty { append(&kids, new_node(.Empty)) }

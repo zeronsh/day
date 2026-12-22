@@ -400,10 +400,18 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 }
 
 @(private="file")
+fill_bits :: proc(words: []u64, lo, hi: u32) {
+	for i in lo >> 6 ..= hi >> 6 {
+		from, to := max(lo, i << 6) & 63, min(hi, i << 6 | 63) & 63
+		words[i] |= max(u64) >> (63 - (to - from)) << from
+	}
+}
+
+@(private="file")
 set_bits :: proc(ranges: []Re_Range) -> (bits: Re_Bits) {
 	for r in ranges {
 		if r.hi >= 256 { bits[4] |= WIDE_BIT }
-		for c in r.lo ..= min(r.hi, 255) { bits[c >> 6] |= 1 << (c & 63) }
+		if r.lo < 256 { fill_bits(bits[:4], r.lo, min(r.hi, 255)) }
 	}
 	return bits
 }
@@ -411,9 +419,16 @@ set_bits :: proc(ranges: []Re_Range) -> (bits: Re_Bits) {
 @(private="file")
 bits_ranges :: proc(b: ^Builder, bits: Re_Bits) -> Re_Set {
 	set := make(Re_Set)
-	for c in u32(0) ..< 256 {
-		if bits[c >> 6] >> (c & 63) & 1 == 0 { continue }
-		if len(set) > 0 && set[len(set) - 1].hi + 1 == c { set[len(set) - 1].hi = c } else { re_set_add(&set, c, c) }
+	bits := bits
+	for w, i in bits[:4] {
+		for rest := u64(w); rest != 0; {
+			from := intrinsics.count_trailing_zeros(rest)
+			length := intrinsics.count_trailing_zeros(~u64(rest >> from))
+			lo := u32(i) << 6 + u32(from)
+			re_set_add(&set, lo, lo + u32(length) - 1)
+			if from + length == 64 { break }
+			rest &= max(u64) << (from + length)
+		}
 	}
 	if b.wide && bits[4] & WIDE_BIT != 0 { re_set_add(&set, 256, 0xffff) }
 	re_set_normalize(&set)
@@ -593,10 +608,12 @@ bits_word :: proc(b: ^Builder, bits: Re_Bits) {
 @(private="file")
 make_class :: proc(b: ^Builder, ranges: []Re_Range) -> (class: Re_Class, wide: [dynamic]u16, astral: [dynamic]u32, pages: []u8, blocks: [dynamic][4]u64) {
 	class.bits = set_bits(ranges)
-	for c in u32(0) ..< 256 {
-		if class.bits[c >> 6] >> (c & 63) & 1 == 0 { continue }
-		rows := c < 128 ? &class.low_rows : &class.high_rows
-		rows[c & 15] |= 1 << (c >> 4 & 7)
+	for w, i in class.bits[:4] {
+		rows := i < 2 ? &class.low_rows : &class.high_rows
+		for quarter in u32(0) ..< 4 {
+			row := u8(1) << (u32(i & 1) * 4 + quarter)
+			for rest := w >> (quarter * 16) & 0xffff; rest != 0; rest &= rest - 1 { rows[intrinsics.count_trailing_zeros(rest)] |= row }
+		}
 	}
 	if !b.wide { return }
 	for r in ranges {
@@ -609,11 +626,10 @@ make_class :: proc(b: ^Builder, ranges: []Re_Range) -> (class: Re_Class, wide: [
 	class.n_wide, class.n_astral = u32(len(wide)), u32(len(astral))
 	if len(wide) > 16 {
 		pages = make([]u8, 256)
-		for page in u32(0) ..< 256 {
-			block: [4]u64
-			for r in re_set_intersect(ranges, []Re_Range{{page << 8, page << 8 | 255}}) {
-				for c in r.lo ..= r.hi { block[c >> 6 & 3] |= 1 << (c & 63) }
-			}
+		plane := make([]u64, 1024)
+		for r in ranges { if r.lo <= 0xffff { fill_bits(plane, r.lo, min(r.hi, 0xffff)) } }
+		for page in 0 ..< 256 {
+			block := (^[4]u64)(&plane[page * 4])^
 			index := -1
 			for known, i in blocks { if known == block { index = i; break } }
 			if index < 0 {
@@ -1272,16 +1288,24 @@ append_heads :: proc(h: ^Heads, tail: Heads) {
 }
 
 @(private="file")
+COMMON_LETTERS :: u64(1 << ('e' - 64) | 1 << ('t' - 64) | 1 << ('a' - 64) | 1 << ('o' - 64) | 1 << ('i' - 64) | 1 << ('n' - 64) | 1 << ('s' - 64) | 1 << ('r' - 64))
+@(private="file")
+LOWER_LETTERS :: u64(0x07ff_fffe_0000_0000)
+@(private="file")
+PRINTABLE_LOW :: u64(0x77ff_f384_0000_0400)
+@(private="file")
+PRINTABLE_HIGH :: u64(0x07ff_fffe_87ff_fffe)
+
+@(private="file")
 frequency :: proc(bits: Re_Bits) -> int {
 	total := bits[4] & WIDE_BIT != 0 ? 40 : 0
-	for c in u32(0) ..< 256 {
-		if bits[c >> 6] >> (c & 63) & 1 == 0 { continue }
-		switch rune(c) {
-		case ' ', 'e', 't', 'a', 'o', 'i', 'n', 's', 'r': total += 60
-		case 'b' ..= 'd', 'f' ..= 'h', 'j' ..= 'm', 'p', 'q', 'u' ..= 'z': total += 18
-		case '0' ..= '9', 'A' ..= 'Z', '.', ',', '"', '\'', '-', '_', '/', ':', '=', '(', ')', '<', '>', '\n': total += 5
-		case: total += 1
-		}
+	bits := bits
+	for w, i in bits[:4] {
+		common := w & (i == 0 ? 1 << ' ' : i == 1 ? COMMON_LETTERS : 0)
+		letters := w & (i == 1 ? LOWER_LETTERS : 0) &~ common
+		printable := w & (i == 0 ? PRINTABLE_LOW : i == 1 ? PRINTABLE_HIGH : 0) &~ common &~ letters
+		total += int(60 * intrinsics.count_ones(common) + 18 * intrinsics.count_ones(letters) + 5 * intrinsics.count_ones(printable))
+		total += int(intrinsics.count_ones(w &~ common &~ letters &~ printable))
 	}
 	return total
 }
