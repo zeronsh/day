@@ -2,7 +2,7 @@
 cd "$(dirname "$0")/.." || exit 2
 usage() {
   echo "usage: tests/smoke.sh [-u] [day-binary] [name...]"
-  echo "Runs tests/smoke/*.js and diffs the output with the .out files. -u records .out files with node."
+  echo "Runs tests/{smoke,builtins}/*.js and diffs the output with the .out files; -u records them with node."
   exit 2
 }
 update=
@@ -12,17 +12,18 @@ if [ -z "$update" ] && [ $# -gt 0 ]; then day=$1; shift; fi
 [ -n "$update" ] || [ -x "$day" ] || { echo "missing $day; run ./build.sh debug"; exit 2; }
 mkdir -p build/smoke
 failed=0 total=0
-for file in tests/smoke/*.js; do
+for file in tests/smoke/*.js tests/builtins/*.js; do
+  expected=${file%.js}.out
   name=$(basename "$file" .js)
   if [ $# -gt 0 ]; then case " $* " in *" $name "*) ;; *) continue ;; esac; fi
-  if [ -n "$update" ]; then node "$file" > "tests/smoke/$name.out" || exit 1; continue; fi
+  if [ -n "$update" ]; then node "$file" > "$expected" || exit 1; continue; fi
   total=$((total + 1))
   perl -e 'alarm 10; exec @ARGV' "$day" "$file" > "build/smoke/$name.out" 2> "build/smoke/$name.err"
   code=$?
-  if [ $code -eq 0 ] && cmp -s "tests/smoke/$name.out" "build/smoke/$name.out"; then continue; fi
+  if [ $code -eq 0 ] && cmp -s "$expected" "build/smoke/$name.out"; then continue; fi
   failed=$((failed + 1))
   echo "FAIL $name (exit $code)"
-  diff "tests/smoke/$name.out" "build/smoke/$name.out" | cut -c1-200 | head -6
+  diff "$expected" "build/smoke/$name.out" | cut -c1-200 | head -6
   head -3 "build/smoke/$name.err" | cut -c1-200
 done
 [ -n "$update" ] && exit 0
