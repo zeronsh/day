@@ -138,8 +138,22 @@ text_ir :: proc(units: []u16, masks: []u16) -> ^Ir {
 }
 
 @(private="file")
+unit_ir :: proc(c: u16) -> ^Ir {
+	Unit_Ir :: struct { ir: Ir, unit, mask: [1]u16 }
+	n := new(Unit_Ir)
+	n.unit[0] = c
+	n.ir.kind, n.ir.units, n.ir.masks = .Text, n.unit[:], n.mask[:]
+	return &n.ir
+}
+
+@(private="file")
 lower_set :: proc(b: ^Builder, ranges: []Re_Range) -> ^Ir {
 	limit := b.wide ? (b.unicode ? RE_MAX_CP : 0xffff) : 0xff
+	if len(ranges) == 1 && ranges[0].lo == ranges[0].hi {
+		c := ranges[0].lo
+		if c > limit { return new_ir(.Never) }
+		if c < 0xd800 || !b.unicode { return unit_ir(u16(c)) }
+	}
 	set := re_set_intersect(ranges, []Re_Range{{0, limit}})
 	if len(set) == 0 { return new_ir(.Never) }
 	kind := Ir_Kind.Set
@@ -152,7 +166,7 @@ lower_set :: proc(b: ^Builder, ranges: []Re_Range) -> ^Ir {
 		}
 	}
 	if kind == .Set {
-		if c, single := re_set_single(set[:]); single { return text_ir(slice.clone([]u16{u16(c)}), make([]u16, 1)) }
+		if c, single := re_set_single(set[:]); single { return unit_ir(u16(c)) }
 		if len(set) == 2 && set[0].lo == set[0].hi && set[1].lo == set[1].hi && set[0].lo | 32 == set[1].lo && set[0].lo != set[1].lo {
 			return text_ir(slice.clone([]u16{u16(set[1].lo)}), slice.clone([]u16{32}))
 		}
@@ -189,6 +203,9 @@ lower :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 			return text_ir(slice.clone([]u16{u16(0xd800 + c >> 10), u16(0xdc00 + c & 0x3ff)}), make([]u16, 2))
 		}
 		return lower_set(b, []Re_Range{{node.char, node.char}})
+	case .Text:
+		if !b.wide { for c in node.text { if c > 0xff { return new_ir(.Never) } } }
+		return text_ir(node.text, make([]u16, len(node.text)))
 	case .Set: return lower_set(b, node.set)
 	case .Seq: return lower_seq(b, node)
 	case .Alt: return lower_alt(b, node)

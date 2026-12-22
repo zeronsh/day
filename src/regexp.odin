@@ -19,18 +19,26 @@ Re_Context :: struct {
 	committed: int,
 	most:      int,
 	vm:        ^VM,
+	parsed:    Re_Parsed,
 }
+
+Re_Parsed :: struct { re: ^Regexp, ast: Re_Ast, arena: Arena }
 
 Re_Result :: enum u8 { No_Match, Match, Too_Complex }
 
 re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, err: string) {
+	kept := make([]u16, len(pattern))
+	copy(kept, pattern)
 	arena := Arena{vm = vm}
-	defer arena_destroy(&arena)
 	heap := context.allocator
 	context.allocator = arena_allocator(&arena)
-	ast, message := re_parse(pattern, flags)
-	if message != "" { return nil, message }
+	ast, message := re_parse(kept, flags)
 	context.allocator = heap
+	if message != "" {
+		arena_destroy(&arena)
+		delete(kept)
+		return nil, message
+	}
 	re = new(Regexp)
 	re.flags = flags
 	re.refs = 1
@@ -38,8 +46,7 @@ re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, er
 	re.n_groups = ast.n_groups
 	re.depth = ast.depth
 	re.has_backrefs = ast.has_backrefs
-	re.pattern = make([]u16, len(pattern))
-	copy(re.pattern, pattern)
+	re.pattern = kept
 	re.bytes = size_of(Regexp) + len(pattern) * 2
 	if len(ast.names) > 0 {
 		re.names = make([]Re_Name, len(ast.names))
@@ -50,6 +57,8 @@ re_compile :: proc(vm: ^VM, pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, er
 			re.bytes += size_of(Re_Name) + len(text)
 		}
 	}
+	arena_destroy(&vm.regexp.parsed.arena)
+	vm.regexp.parsed = {re, ast, arena}
 	return re, ""
 }
 
@@ -94,6 +103,7 @@ re_grow_stack :: #force_no_inline proc "contextless" (ctx: ^Re_Context) -> rawpt
 }
 
 re_context_destroy :: proc(ctx: ^Re_Context) {
+	arena_destroy(&ctx.parsed.arena)
 	if ctx.stack != nil { pages_unmap(uintptr(raw_data(ctx.stack)), uint(len(ctx.stack) * 8)) }
 	ctx^ = {}
 }
@@ -103,11 +113,13 @@ build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, wid
 	probe: u8 = ---
 	if uintptr(&probe) < native_stack_floor() + RE_STACK_SPARE + uintptr(re.depth * RE_STACK_PER_LEVEL) { return nil }
 	context = runtime.default_context()
-	arena := Arena{vm = ctx.vm}
+	ast := ctx.parsed.ast
+	arena := ctx.parsed.arena
+	reuse := ctx.parsed.re == re
+	if reuse { ctx.parsed = {} } else { arena = {vm = ctx.vm} }
 	context.temp_allocator = arena_allocator(&arena)
 	defer arena_destroy(&arena)
-	ast: Re_Ast
-	{
+	if !reuse {
 		context.allocator = context.temp_allocator
 		message: string
 		ast, message = re_parse(re.pattern, re.flags)

@@ -11,13 +11,14 @@ RE_INFINITY :: max(i32)
 @(private="file") MAX_GROUPS :: 32767
 
 Re_Kind :: enum u8 {
-	Empty, Char, Set, Seq, Alt, Group, Repeat, Look, Line_Start, Line_End, Word_Boundary, Not_Word_Boundary, Backref,
+	Empty, Char, Text, Set, Seq, Alt, Group, Repeat, Look, Line_Start, Line_End, Word_Boundary, Not_Word_Boundary, Backref,
 }
 
 Re_Node :: struct {
 	kind: Re_Kind,
-	greedy, behind, negated, ignore_case, multiline, possessive: bool,
+	greedy, behind, negated, ignore_case, multiline: bool,
 	char: u32,
+	text: []u16,
 	set: []Re_Range,
 	kids: []^Re_Node,
 	min, max: i32,
@@ -25,8 +26,6 @@ Re_Node :: struct {
 	groups_from, groups_to: int,
 	refs: []int,
 	name: string,
-	first: Re_First,
-	min_len, max_len: i32,
 }
 
 Re_Name :: struct { name: string, group: int }
@@ -248,9 +247,34 @@ parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 }
 
 @(private="file")
+is_plain :: #force_inline proc "contextless" (p: ^Parser, c: u32) -> bool {
+	if c >= 128 { return c & 0xf800 != 0xd800 && !p.ignore_case }
+	return !is_syntax_char(c) && !(p.ignore_case && is_letter(c))
+}
+
+@(private="file")
+plain_text :: proc(p: ^Parser) -> []u16 {
+	end := p.i
+	for end < len(p.src) && is_plain(p, u32(p.src[end])) { end += 1 }
+	if end < len(p.src) {
+		switch p.src[end] { case '*', '+', '?', '{': end -= 1 }
+	}
+	if end - p.i < 2 { return nil }
+	defer p.i = end
+	return p.src[p.i:end]
+}
+
+@(private="file")
 parse_alternative :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	kids := make([dynamic]^Re_Node)
 	for p.i < len(p.src) && peek(p) != '|' && peek(p) != ')' {
+		if text := plain_text(p); text != nil {
+			require_room(p) or_return
+			node = new_node(.Text)
+			node.text = text
+			append_one(&kids, node)
+			continue
+		}
 		append_one(&kids, parse_term(p) or_return)
 	}
 	switch len(kids) {
