@@ -234,8 +234,9 @@ typed_set_on :: proc "contextless" (vm: ^VM, ta: ^Typed_Array, index: int, v: Va
 	return true, uint(index) >= uint(ta.len), true
 }
 
-bytes_new :: proc "contextless" (vm: ^VM, n: int) -> (cell: ^Cell, data: [^]u8) {
-	cell = alloc(vm, size_of(Cell) * 2 + n, .Bytes)
+bytes_new :: proc "contextless" (vm: ^VM, n: int, zeroed := true) -> (cell: ^Cell, data: [^]u8) {
+	size := size_of(Cell) * 2 + n
+	cell = zeroed ? alloc(vm, size, .Bytes) : alloc_data(vm, size, .Bytes)
 	return cell, ([^]u8)(uintptr(cell) + size_of(Cell) * 2)
 }
 
@@ -315,7 +316,7 @@ buffer_new_empty :: proc "contextless" (vm: ^VM, proto: ^Object, extra := 0) -> 
 	return (^Array_Buffer)(new_object_kind(vm, .Array_Buffer, size_of(Array_Buffer) + extra, proto))
 }
 
-buffer_new :: proc "contextless" (vm: ^VM, proto: ^Object, len: int, max_len := -1) -> (b: ^Array_Buffer, ok: bool) {
+buffer_new :: proc "contextless" (vm: ^VM, proto: ^Object, len: int, max_len := -1, zeroed := true) -> (b: ^Array_Buffer, ok: bool) {
 	if len > MAX_BUFFER_BYTES || max_len > MAX_BUFFER_BYTES || !heap_admits(vm, len) {
 		throw_range(vm, "Array buffer allocation failed")
 		return nil, false
@@ -326,7 +327,7 @@ buffer_new :: proc "contextless" (vm: ^VM, proto: ^Object, len: int, max_len := 
 		b.store = b
 	} else {
 		b = buffer_new_empty(vm, proto)
-		cell, data := bytes_new(vm, len)
+		cell, data := bytes_new(vm, len, zeroed)
 		b.store, b.data = cell, data
 		barrier(vm, b, from_cell(cell))
 	}
@@ -373,7 +374,7 @@ view_alloc :: #force_inline proc "contextless" (vm: ^VM, elem: Elem_Type, proto:
 	return ta
 }
 
-typed_new :: proc "contextless" (vm: ^VM, elem: Elem_Type, n: int, proto: ^Object = nil) -> (ta: ^Typed_Array, ok: bool) {
+typed_new :: proc "contextless" (vm: ^VM, elem: Elem_Type, n: int, proto: ^Object = nil, zeroed := true) -> (ta: ^Typed_Array, ok: bool) {
 	if uint(n) > MAX_BUFFER_BYTES >> elem_shift[elem] {
 		throw_range(vm, "Invalid typed array length: %s", from_f64(f64(n)))
 		return nil, false
@@ -385,7 +386,7 @@ typed_new :: proc "contextless" (vm: ^VM, elem: Elem_Type, n: int, proto: ^Objec
 		ta.store = ta
 	} else {
 		ta = view_alloc(vm, elem, proto)
-		cell, data := bytes_new(vm, bytes)
+		cell, data := bytes_new(vm, bytes, zeroed)
 		ta.store, ta.data = cell, data
 		barrier(vm, ta, from_cell(cell))
 	}

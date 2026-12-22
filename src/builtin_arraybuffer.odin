@@ -154,7 +154,7 @@ slice_buffer :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	ctor := species_constructor(vm, b, default_ctor) or_return
 	out: ^Array_Buffer
 	if ctor == default_ctor && kind == .Array_Buffer {
-		out = buffer_new(vm, vm.protos[.Array_Buffer], n) or_return
+		out = buffer_new(vm, vm.protos[.Array_Buffer], n, zeroed = final > b.len) or_return
 	} else {
 		v := construct(vm, from_cell(ctor), from_cell(ctor), from_i64(i64(n))) or_return
 		out = this_buffer(vm, v, kind, "slice") or_return
@@ -178,7 +178,7 @@ array_buffer_slice_to_immutable :: proc "contextless" (vm: ^VM, this: Value, arg
 	n := max(final - first, 0)
 	require_attached(vm, b) or_return
 	if b.len < final { return throw_range(vm, "ArrayBuffer was resized during sliceToImmutable") }
-	out := buffer_new(vm, vm.protos[.Array_Buffer], n) or_return
+	out := buffer_new(vm, vm.protos[.Array_Buffer], n, zeroed = false) or_return
 	intrinsics.mem_copy_non_overlapping(out.data, b.data[first:], n)
 	out.bflags += {.Immutable}
 	return from_cell(out), true

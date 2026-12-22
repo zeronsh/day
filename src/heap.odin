@@ -42,13 +42,13 @@ MARKS_AT :: uintptr(RESERVE_BYTES)
 LAST_MARKS_AT :: MARKS_AT + 1 << 30
 BLOCKS_AT :: LAST_MARKS_AT + 1 << 30
 SMALL_DIRECT_MAX :: 128
-SMALL_MAX :: 8192
+SMALL_MAX :: 16384
 CHUNK_GRANULES :: 1024
 
 @(private = "file", rodata)
-class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 170, 256, 512, 4}
-N_CLASSES :: 27
-CLASS_SHAPE :: 26
+class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 170, 256, 512, 682, 1024, 4}
+N_CLASSES :: 29
+CLASS_SHAPE :: 28
 
 @(private = "file")
 class_of_units: [SMALL_MAX / 16 + 1]u8
@@ -105,6 +105,7 @@ Heap :: struct {
 	disabled:   int,
 	limit:      int,
 	limit_at:   int,
+	used_last:  u32,
 	exhausted:  bool,
 	verifying:  ^Cell,
 	verifying_size: int,
@@ -338,6 +339,12 @@ heap_set_limit :: proc "contextless" (vm: ^VM, bytes: int) {
 	h.young_limit = min(h.young_limit, h.limit)
 }
 
+alloc_data :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell {
+	c := size > SMALL_MAX ? alloc_large(vm, size, false) : alloc_uninit(vm, size)
+	(^u64)(c)^ = u64(kind) << 32
+	return c
+}
+
 heap_admits :: proc "contextless" (vm: ^VM, bytes: int) -> bool {
 	h := &vm.heap
 	if h.live + h.external + h.young + bytes <= h.limit || h.disabled != 0 { return true }
@@ -484,7 +491,7 @@ take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
 }
 
 @(private = "file")
-alloc_large :: proc "contextless" (vm: ^VM, size: int) -> ^Cell {
+alloc_large :: proc "contextless" (vm: ^VM, size: int, zeroed := true) -> ^Cell {
 	h := &vm.heap
 	if u64(size) > u64(h.max_blocks) << BLOCK_SHIFT { panic_contextless("out of memory") }
 	gc_poll(vm, size)
@@ -496,7 +503,7 @@ alloc_large :: proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 	left := size
 	for i in start ..< start + n {
 		info := &h.blocks[i]
-		if !info.clean { intrinsics.mem_zero(rawptr(h.base + uintptr(i) << BLOCK_SHIFT), min(left, BLOCK_SIZE)) }
+		if !info.clean && zeroed { intrinsics.mem_zero(rawptr(h.base + uintptr(i) << BLOCK_SHIFT), min(left, BLOCK_SIZE)) }
 		left -= BLOCK_SIZE
 		info.state = .Large_Tail
 		info.clean = false
@@ -617,8 +624,13 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	}
 	atoms_sweep(vm, full, visit_live)
 	run_finalizers(vm, full ? 0 : h.finals_old)
+	free_before := free_blocks(h)
 	rebuild_blocks(h)
-	if full { release_memory(h) }
+	if full {
+		used := free_blocks(h) - free_before
+		release_memory(h, min(used, h.used_last))
+		h.used_last = used
+	}
 
 	total := h.live + h.external
 	h.young = 0
@@ -772,8 +784,14 @@ poison :: proc "contextless" (h: ^Heap, idx: u32) {
 }
 
 @(private = "file")
-release_memory :: proc "contextless" (h: ^Heap) {
-	keep := max(h.live / 4, NURSERY_MIN * 2) >> BLOCK_SHIFT
+free_blocks :: proc "contextless" (h: ^Heap) -> (n: u32) {
+	for s in h.spans.p[:h.spans.n] { n += s.n }
+	return
+}
+
+@(private = "file")
+release_memory :: proc "contextless" (h: ^Heap, reused: u32) {
+	keep := max(h.live / 4 >> BLOCK_SHIFT, NURSERY_MIN * 2 >> BLOCK_SHIFT, int(reused))
 	for i in 0 ..< h.spans.n {
 		s := h.spans.p[i]
 		b := s.start

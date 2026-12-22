@@ -196,11 +196,19 @@ view_cmp :: proc "contextless" (a, b: Str_View) -> int {
 	return transmute(simd.u8x16)simd.lanes_eq(load(#simd[Lanes / size_of(T)]T, p), splat)
 }
 
+SCAN_BYTES :: 64
+
+scan_equal :: #force_inline proc "contextless" (p: [^]$T, c: T) -> #simd[SCAN_BYTES / size_of(T)]T {
+	V :: #simd[SCAN_BYTES / size_of(T)]T
+	return transmute(V)simd.lanes_eq(load(V, p), V(c))
+}
+
 unit_find :: proc "contextless" (h: [^]$H, n: int, c: H, from: int) -> int {
 	W :: Lanes / size_of(H)
 	V :: #simd[W]H
 	i := from
 	splat := V(c)
+	for ; i + SCAN_BYTES / size_of(H) <= n; i += SCAN_BYTES / size_of(H) { if simd.reduce_max(scan_equal(h[i:], c)) != 0 { break } }
 	for ; i + W <= n; i += W {
 		if m := mask_bits(match_mask(h[i:], splat)); m != 0 { return i + int(intrinsics.count_trailing_zeros(m)) / (4 * size_of(H)) }
 	}
@@ -217,6 +225,8 @@ unit_find :: proc "contextless" (h: [^]$H, n: int, c: H, from: int) -> int {
 	va, vz := V(a), V(z)
 	i := from
 	for ; i + pn - 1 + W <= hn; i += W {
+		for i + pn - 1 + SCAN_BYTES / size_of(H) <= hn && simd.reduce_max(simd.bit_and(scan_equal(h[i:], a), scan_equal(h[i + pn - 1:], z))) == 0 { i += SCAN_BYTES / size_of(H) }
+		if i + pn - 1 + W > hn { break }
 		m := mask_bits(simd.bit_and(match_mask(h[i:], va), match_mask(h[i + pn - 1:], vz)))
 		for m != 0 {
 			tz := int(intrinsics.count_trailing_zeros(m))
@@ -254,7 +264,7 @@ view_last_index_of :: proc "contextless" (h, p: Str_View, from: int) -> int {
 }
 
 str_new_latin1 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) {
-	s := (^String)(alloc(vm, size_of(String) + n, .String))
+	s := (^String)(alloc_data(vm, size_of(String) + n, .String))
 	str_set_flags(s, STR_LATIN1)
 	s.len = u32(n)
 	s.idx = NO_INDEX
@@ -262,7 +272,7 @@ str_new_latin1 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) {
 }
 
 str_new_utf16 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u16) {
-	s := (^String)(alloc(vm, size_of(String) + n * 2, .String))
+	s := (^String)(alloc_data(vm, size_of(String) + n * 2, .String))
 	s.len = u32(n)
 	s.idx = NO_INDEX
 	return s, str_units(s)
@@ -721,7 +731,22 @@ sb_view :: proc "contextless" (sb: ^Str_Builder, v: Str_View) {
 	sb.len += v.len
 }
 
-sb_str :: proc "contextless" (sb: ^Str_Builder, s: ^String) { sb_view(sb, str_view(sb.vm, s)) }
+sb_str :: proc "contextless" (sb: ^Str_Builder, s: ^String) {
+	n := int(s.len)
+	if str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 && !sb.wide && n <= 16 && sb.len + 16 <= sb.cap {
+		store(([^]u8)(sb.data)[sb.len:], load_past_end(str_bytes(s)))
+		sb.len += n
+		return
+	}
+	sb_view(sb, str_view(sb.vm, s))
+}
+
+sb_number :: proc "contextless" (sb: ^Str_Builder, v: Value) -> bool {
+	if sb.wide || !(is_int(v) || as_double(v) - as_double(v) == 0) || !sb_reserve(sb, F64_CHARS) { return false }
+	out := ([^]u8)(sb.data)[sb.len:]
+	sb.len += is_int(v) ? i32_write(out, as_int(v)) : f64_write(out, as_double(v))
+	return true
+}
 sb_ascii :: proc "contextless" (sb: ^Str_Builder, s: string) { sb_view(sb, {len(s), raw_data(s), nil}) }
 
 sb_finish :: proc "contextless" (sb: ^Str_Builder) -> (^String, bool) {

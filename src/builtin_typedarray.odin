@@ -123,7 +123,7 @@ typed_from_object :: proc "contextless" (vm: ^VM, elem: Elem_Type, o: ^Object, p
 		src := (^Typed_Array)(o)
 		typed_in_bounds(vm, src) or_return
 		typed_same_content(vm, elem, src.elem) or_return
-		ta = typed_new(vm, elem, src.len, proto) or_return
+		ta = typed_new(vm, elem, src.len, proto, false) or_return
 		elems_copy(ta.data, elem, src.data, src.elem, src.len)
 		return ta, true
 	}
@@ -306,7 +306,7 @@ typed_with :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	raw := elem_convert(vm, ta.elem, arg(args, argc, 1)) or_return
 	typed_sync(vm, ta)
 	if f < 0 || f >= f64(ta.len) { return throw_range(vm, "Invalid typed array index") }
-	out := typed_new(vm, ta.elem, len) or_return
+	out := typed_new(vm, ta.elem, len, nil, false) or_return
 	n := min(len, ta.len)
 	intrinsics.mem_copy_non_overlapping(out.data, ta.data, n << ta.shift)
 	for i in n ..< len { typed_array_set(vm, out, i, UNDEFINED) or_return }
@@ -344,7 +344,7 @@ typed_copy_overlapping :: proc "contextless" (vm: ^VM, dst: [^]u8, de: Elem_Type
 		elems_copy(dst, de, src, se, n)
 		return
 	}
-	_, copy := bytes_new(vm, n << elem_shift[se])
+	_, copy := bytes_new(vm, n << elem_shift[se], false)
 	intrinsics.mem_copy_non_overlapping(copy, src, n << elem_shift[se])
 	elems_copy(dst, de, copy, se, n)
 }
@@ -385,7 +385,14 @@ typed_slice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	start := typed_offset(vm, arg(args, argc, 0), len, 0) or_return
 	end := typed_offset(vm, arg(args, argc, 1), len, len) or_return
 	n := max(end - start, 0)
-	out := typed_species_length(vm, ta, n) or_return
+	ctor := typed_species(vm, ta) or_return
+	if ctor == vm.ctors[elem_proto(ta.elem)] && !ta.out_of_bounds && end <= ta.len {
+		out := typed_new(vm, ta.elem, n, nil, false) or_return
+		intrinsics.mem_copy_non_overlapping(out.data, ta.data[start << ta.shift:], n << ta.shift)
+		return from_cell(out), true
+	}
+	out := typed_create_length(vm, from_cell(ctor), n) or_return
+	typed_same_content(vm, ta.elem, out.elem) or_return
 	if n == 0 { return from_cell(out), true }
 	typed_in_bounds(vm, ta) or_return
 	n = max(min(end, ta.len) - start, 0)
@@ -444,7 +451,7 @@ typed_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 
 typed_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	ta, len := typed_validate(vm, this) or_return
-	out := typed_new(vm, ta.elem, len) or_return
+	out := typed_new(vm, ta.elem, len, nil, false) or_return
 	elems_reverse(out.data, ta.data, ta.shift, len)
 	return from_cell(out), true
 }
@@ -491,7 +498,7 @@ typed_to_sorted :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 	comparator := arg(args, argc, 0)
 	require_comparator(vm, comparator) or_return
 	ta, len := typed_validate(vm, this) or_return
-	out := typed_new(vm, ta.elem, len) or_return
+	out := typed_new(vm, ta.elem, len, nil, false) or_return
 	sort_into(vm, ta, out, comparator) or_return
 	return from_cell(out), true
 }
