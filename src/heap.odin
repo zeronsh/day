@@ -410,7 +410,9 @@ heap_admits :: proc "contextless" (vm: ^VM, bytes: int) -> bool {
 	h := &vm.heap
 	if h.live + h.external + h.young + bytes <= h.limit || h.disabled != 0 { return true }
 	gc_collect(vm, true)
-	return h.live + h.external + bytes <= h.limit
+	if h.live + h.external + bytes <= h.limit { return true }
+	h.scrub = true
+	return false
 }
 
 alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Cell {
@@ -707,7 +709,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	total := h.live + h.external
 	if full {
 		h.major_at = total * 2 + MAJOR_MIN
-		release_memory(h, max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)))
+		release_memory(h, min(max((h.major_at - total) >> BLOCK_SHIFT, int(free_blocks(h) - free_before)), (h.limit - total) >> BLOCK_SHIFT))
 	}
 	h.young = 0
 	nursery := h.mark_work >= MARK_WORK_HIGH ? max(int) : clamp(total / 2, NURSERY_MIN, NURSERY_MAX)

@@ -17,14 +17,15 @@ Ctl :: struct {
 	labels: []string,
 	brk, cont, handler: Label,
 	open: bool,
-	range_start: int,
+	range_start, live: int,
 	reg: int,
 	value, state: int,
 	exits: ^[dynamic]Exit,
 }
 
 Stub_Kind :: enum u8 { Close_Iterator, Close_Async_Iterator, Enter_Finally, Generator_Return }
-Stub :: struct { kind: Stub_Kind, label, next: Label, reg, value, state: int, outer: []Label, pos: Pos }
+Outer_Handler :: struct { label: Label, live: int }
+Stub :: struct { kind: Stub_Kind, label, next: Label, reg, value, state: int, outer: []Outer_Handler, pos: Pos }
 
 Gen :: struct {
 	vm: ^VM,
@@ -284,18 +285,19 @@ range_open :: proc(g: ^Gen, c: ^Ctl) { c.open, c.range_start = true, len(g.code)
 range_close :: proc(g: ^Gen, c: ^Ctl) {
 	if !c.open { return }
 	c.open = false
-	if len(g.code) > c.range_start { append_one(&g.handlers, Handler{u32(c.range_start), u32(len(g.code)), u32(c.handler)}) }
+	if len(g.code) > c.range_start { append_one(&g.handlers, Handler{u32(c.range_start), u32(len(g.code)), u32(c.handler), u32(c.live)}) }
 }
 
-outer_handlers :: proc(g: ^Gen) -> []Label {
-	out: [dynamic]Label
-	#reverse for c in g.ctl { if c.open { append_one(&out, c.handler) } }
+outer_handlers :: proc(g: ^Gen) -> []Outer_Handler {
+	out: [dynamic]Outer_Handler
+	#reverse for c in g.ctl { if c.open { append_one(&out, Outer_Handler{c.handler, c.live}) } }
 	return out[:]
 }
 
 push_ctl :: proc(g: ^Gen, c: Ctl) -> int {
 	append_one(&g.ctl, c)
 	top := &g.ctl[len(g.ctl) - 1]
+	top.live = g.next
 	if c.kind >= .Iterator { range_open(g, top); g.protected += 1 }
 	return len(g.ctl) - 1
 }
@@ -397,7 +399,7 @@ emit_stubs :: proc(g: ^Gen) {
 			swallow, rethrow := new_label(g), new_label(g)
 			from := len(g.code)
 			close_async_iterator(g, s.reg, true)
-			append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(swallow)})
+			append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(swallow), u32(g.next)})
 			jump(g, rethrow)
 			bind(g, swallow)
 			emit(g, .Catch, s.value + 1)
@@ -410,7 +412,7 @@ emit_stubs :: proc(g: ^Gen) {
 		case .Generator_Return:
 			emit(g, .GenReturn, s.reg)
 		}
-		for h in s.outer { append_one(&g.handlers, Handler{u32(start), u32(len(g.code)), u32(h)}) }
+		for h in s.outer { append_one(&g.handlers, Handler{u32(start), u32(len(g.code)), u32(h.label), u32(h.live)}) }
 	}
 }
 

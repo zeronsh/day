@@ -103,6 +103,8 @@ is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { retur
 @(private = "file")
 stack_scrub :: #force_no_inline proc "contextless" (vm: ^VM, from: [^]Value) {
 	CHUNK :: 4096
+	native: [CHUNK]u8 = ---
+	intrinsics.mem_zero_volatile(&native, CHUNK)
 	vm.heap.scrub = false
 	at, end := from, raw_data(vm.stack)[len(vm.stack):]
 	for uintptr(at) < uintptr(end) {
@@ -123,7 +125,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 		for h in code.handlers {
 			if at >= h.start && at < h.end {
 				vm.pc, vm.base = code.ins[h.target:], r
-				if vm.heap.scrub { stack_scrub(vm, r[code.nregs:]) }
+				if vm.heap.scrub { stack_scrub(vm, r[h.live:]) }
 				return true
 			}
 		}

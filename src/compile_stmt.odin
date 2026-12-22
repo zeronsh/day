@@ -640,7 +640,7 @@ close_disposal :: proc(g: ^Gen, d: ^Disposal) {
 	if d.awaits {
 		from := len(g.code)
 		emit(g, .Await, t, t)
-		append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(failed)})
+		append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(failed), u32(g.next)})
 		jump(g, d.fin.entry)
 	}
 	bind(g, failed)

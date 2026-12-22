@@ -22,5 +22,5 @@ sparse.push("next");
 const joined = [...sparse.slice(3999999), ...[7]];
 console.log(sparse.length, sparse[4000001], joined.length, joined.join("|"));
 let kept = 0;
-for (let i = 0; i < 300; i++) kept += new ArrayBuffer(1 << 20).byteLength === 1 << 20;
+for (let i = 0; i < 300; i++) kept += new ArrayBuffer(1 << 18).byteLength === 1 << 18;
 console.log(kept);

@@ -360,7 +360,7 @@ typed_set :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int
 		typed_in_bounds(vm, src) or_return
 		typed_same_content(vm, ta.elem, src.elem) or_return
 		if offset + f64(src.len) > f64(ta.len) { return throw_range(vm, "offset is out of bounds") }
-		typed_copy_overlapping(vm, ta.data[int(offset) << ta.shift:], ta.elem, src.data, src.elem, src.len)
+		typed_copy_overlapping(vm, ta.data[int(offset) << ta.shift:], ta.elem, src.data, src.elem, src.len) or_return
 		return UNDEFINED, true
 	}
 	len := ta.len

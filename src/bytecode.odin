@@ -161,7 +161,7 @@ op_words :: proc "contextless" (op: Op) -> int {
 	return 0
 }
 
-Handler :: struct { start, end, target: u32 }
+Handler :: struct { start, end, target, live: u32 }
 Upval_Desc :: struct { from_parent_reg, last: bool, index: u16 }
 Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target }
 Type_Code :: enum u8 { Undefined, Object, Boolean, Number, String, Symbol, BigInt, Function }
