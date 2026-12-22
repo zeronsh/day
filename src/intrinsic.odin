@@ -233,6 +233,9 @@ intrinsic_sites := [?]Intrinsic_Site{
 	{.Array, false, "push", .Array_Push}, {.Array, false, "pop", .Array_Pop}, {.Array, true, "isArray", .Array_Is_Array},
 	{.String, false, "charCodeAt", .Char_Code_At}, {.String, false, "codePointAt", .Code_Point_At},
 	{.String, false, "charAt", .Char_At}, {.String, true, "fromCharCode", .From_Char_Code},
+	{.Map, false, "get", .Map_Get}, {.Map, false, "has", .Map_Has}, {.Map, false, "set", .Map_Set},
+	{.Set, false, "has", .Set_Has}, {.Set, false, "add", .Set_Add},
+	{.Weak_Map, false, "get", .Weak_Map_Get}, {.Weak_Map, false, "has", .Weak_Map_Has}, {.Weak_Set, false, "has", .Weak_Set_Has},
 }
 
 intrinsics_init :: proc(vm: ^VM) {
@@ -254,6 +257,7 @@ intrinsics_init :: proc(vm: ^VM) {
 	h[.Code_Point_At] = code_point_at_fast
 	h[.Char_At] = char_at_fast
 	h[.From_Char_Code] = from_char_code_fast
+	collection_intrinsics(h)
 	for s in intrinsic_sites {
 		holder := s.on_ctor ? vm.ctors[s.holder] : vm.protos[s.holder]
 		if holder == nil { continue }

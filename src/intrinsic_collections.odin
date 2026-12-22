@@ -1,0 +1,102 @@
+package day
+
+import "base:intrinsics"
+
+@(private = "file") Probe :: enum u8 { Miss, Hit, Slow }
+
+@(private = "file")
+probe_hash :: #force_inline proc "contextless" (key: Value, t, m: u64) -> (h: u64, content: bool, ok: bool) {
+	if u64(key) < t {
+		if u64(key) & m == 0 {
+			s := as_string(key)
+			if s.kind == .String { return u64(s.shape) * HASH_MULTIPLIER, true, str_flags(s) & STR_HASHED != 0 }
+			if s.kind == .BigInt { return }
+		} else if u64(key) & t != 0 { return }
+	}
+	return identity_hash(key), false, true
+}
+
+@(private = "file")
+probe :: #force_inline proc "contextless" (c: ^Collection, $E: typeid, key: Value, h: u64, content: bool) -> (e: ^E, slot: u64, state: Probe) {
+	mask := max(u64) >> (c.shift & 63)
+	tag := u32(h >> HASH_TAG_SHIFT) &~ u32(mask)
+	slots := table_slots(c.table)
+	entries := ([^]E)(c.entries)
+	i := h >> (c.shift & 63)
+	for {
+		s := slots[i]
+		x := u64(s ~ tag) - 1
+		if x < mask {
+			e = &entries[x]
+			if intrinsics.expect(e.key == key, true) { return e, i, .Hit }
+			if content { return nil, i, .Slow }
+		}
+		if s == 0 { return nil, i, .Miss }
+		i = (i + 1) & mask
+	}
+}
+
+@(private = "file")
+lookup_fast :: proc($K: Kind, $E: typeid, $GET: bool) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		f := r[ins_b(i) + 3:]
+		this := f[0]
+		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
+			if h, content, ok := probe_hash(f[1], t, m); ok {
+				e, _, state := probe((^Collection)(as_object(this)), E, f[1], h, content)
+				if state == .Hit {
+					when GET { r[ins_a(i)] = e.value } else { r[ins_a(i)] = TRUE }
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+				if state == .Miss {
+					r[ins_a(i)] = GET ? UNDEFINED : FALSE
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+			}
+		}
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+@(private = "file")
+store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		IS_MAP :: E == Map_Entry
+		f := r[ins_b(i) + 3:]
+		this := f[0]
+		if ins_c(i) >= (IS_MAP ? 2 : 1) && u64(this) & m == 0 && as_cell(this).kind == K {
+			c := (^Collection)(as_object(this))
+			if h, content, ok := probe_hash(f[1], t, m); ok {
+				e, slot, state := probe(c, E, f[1], h, content)
+				table := c.table
+				if state == .Hit {
+					when IS_MAP { e.value = f[2] }
+				} else if state == .Miss && table.used < table.cap {
+					n := table.used
+					e = &([^]E)(c.entries)[n]
+					e.key = f[1]
+					when IS_MAP { e.value = f[2] }
+					table_slots(table)[slot] = u32(h >> HASH_TAG_SHIFT) &~ u32(max(u64) >> (c.shift & 63)) | (n + 1)
+					table.used = n + 1
+					c.size += 1
+					if content { table.content = true }
+				} else { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m) }
+				r[ins_a(i)] = this
+				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(this), pc, r, d, vm, k, t, m) }
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+collection_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {
+	h[.Map_Get] = lookup_fast(.Map, Map_Entry, true)
+	h[.Map_Has] = lookup_fast(.Map, Map_Entry, false)
+	h[.Map_Set] = store_fast(.Map, Map_Entry)
+	h[.Set_Has] = lookup_fast(.Set, Set_Entry, false)
+	h[.Set_Add] = store_fast(.Set, Set_Entry)
+	h[.Weak_Map_Get] = lookup_fast(.Weak_Map, Map_Entry, true)
+	h[.Weak_Map_Has] = lookup_fast(.Weak_Map, Map_Entry, false)
+	h[.Weak_Set_Has] = lookup_fast(.Weak_Set, Set_Entry, false)
+}

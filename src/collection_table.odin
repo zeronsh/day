@@ -76,15 +76,15 @@ when ODIN_ARCH == .arm64 && intrinsics.has_target_feature("crc") {
 	foreign _ {
 		@(link_name = "llvm.aarch64.crc32cx") crc32c :: proc(crc: u32, v: u64) -> u32 ---
 	}
-	@(private = "file") identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 { return u64(crc32c(0, u64(key))) * HASH_MULTIPLIER }
+	identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 { return u64(crc32c(0, u64(key))) * HASH_MULTIPLIER }
 } else when ODIN_ARCH == .amd64 && intrinsics.has_target_feature("sse4.2") {
 	@(private = "file", default_calling_convention = "none")
 	foreign _ {
 		@(link_name = "llvm.x86.sse42.crc32.64.64") crc32c :: proc(crc: u64, v: u64) -> u64 ---
 	}
-	@(private = "file") identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 { return crc32c(0, u64(key)) * HASH_MULTIPLIER }
+	identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 { return crc32c(0, u64(key)) * HASH_MULTIPLIER }
 } else {
-	@(private = "file") identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 {
+	identity_hash :: #force_inline proc "contextless" (key: Value) -> u64 {
 		h := (u64(key) ~ u64(key) >> 32) * HASH_MULTIPLIER
 		return (h ~ h >> 29) * 0xd6e8_feb8_6659_fd93
 	}
