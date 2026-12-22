@@ -385,6 +385,7 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	if needle.len == 0 {
 		n := min(u32(v.len), limit)
 		a := new_array(vm, 0, n)
+		if v.l1 != nil { return from_cell(a), array_extend_chars(vm, a, v.l1[:n]) }
 		for i in 0 ..< int(n) { array_append(vm, a, from_cell(str_char(vm, view_at(v, i)))) or_return }
 		return from_cell(a), true
 	}

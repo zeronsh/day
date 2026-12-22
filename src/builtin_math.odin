@@ -108,7 +108,18 @@ extremum :: #force_inline proc "contextless" (vm: ^VM, args: [^]Value, argc: int
 		when largest { return from_int(max(a, b)), true } else { return from_int(min(a, b)), true }
 	}
 	best := largest ? -F64_INF : F64_INF
-	for i in 0 ..< argc {
+	first := 0
+	if argc > 2 {
+		top := largest ? min(i32) : max(i32)
+		for first < argc && is_int(args[first]) {
+			x := as_int(args[first])
+			when largest { top = max(top, x) } else { top = min(top, x) }
+			first += 1
+		}
+		if first == argc { return from_int(top), true }
+		if first > 0 { best = f64(top) }
+	}
+	for i in first ..< argc {
 		x := num_arg(vm, args, argc, i) or_return
 		when largest { best = f64_max(best, x) } else { best = f64_min(best, x) }
 	}

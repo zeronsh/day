@@ -7,9 +7,7 @@ array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, 
 	o := as_object(v)
 	n := i64(elem_hdr(o).len)
 	if (o.kind == .Array || arguments_untouched(vm, o) && slot_ptr(o, ARGS_LENGTH)^ == from_i64(n)) && .Slow_Elements not_in o.flags {
-		dense := true
-		for i in 0 ..< n { if o.bf[i] == EMPTY { dense = false; break } }
-		if dense { return o, true }
+		if find_pattern(o.bf[:n], {EMPTY, EMPTY, EMPTY}) < 0 { return o, true }
 	}
 	n = length_of(vm, o) or_return
 	if n > MAX_SPREAD_ARGS { throw_range(vm, "Too many arguments in function call"); return }
@@ -31,7 +29,7 @@ list_to_stack :: proc "contextless" (vm: ^VM, list: ^Object) -> (args: [^]Value,
 	n = int(elem_hdr(list).len)
 	args = vm.top
 	if stack_low(vm, args[n:]) { throw_stack_overflow(vm); return }
-	for i in 0 ..< n { args[i] = list.bf[i] }
+	copy_bytes(args, list.bf, n * size_of(Value))
 	vm.top = args[n:]
 	return args, n, true
 }

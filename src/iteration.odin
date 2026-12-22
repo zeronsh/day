@@ -94,6 +94,10 @@ array_next :: proc "contextless" (vm: ^VM, a: Value, i: int) -> (v: Value, done:
 
 iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, ok: bool) {
 	if it.next != EMPTY { return iter_step(vm, it.iter, it.next) }
+	if o := as_object(it.iter); .Slow_Elements not_in o.flags && u64(it.index) < u64(elem_hdr(o).len) && o.bf[it.index] != EMPTY {
+		it.index += 1
+		return o.bf[it.index - 1], false, true
+	}
 	if it.index < 0 { return UNDEFINED, true, true }
 	v, done, ok = array_next(vm, it.iter, it.index)
 	it.index = done ? -1 : it.index + 1
@@ -324,6 +328,28 @@ array_extend :: proc "contextless" (vm: ^VM, list: ^Object, vals: []Value) -> (o
 	return heap_ok(vm)
 }
 
+array_open :: proc "contextless" (vm: ^VM, list: ^Object, n: int) -> [^]Value {
+	at := int(elem_hdr(list).len)
+	if n <= 0 || at + n > DENSE_MAX || !is_dense(list) || !elems_reserve(vm, list, at + n, at == 0) { return nil }
+	return list.bf[at:]
+}
+
+array_close_at :: proc "contextless" (vm: ^VM, list: ^Object, end: [^]Value) {
+	elem_hdr(list).len = u32((uintptr(end) - uintptr(list.bf)) / size_of(Value))
+	barrier_cell(vm, list)
+}
+
+array_extend_chars :: proc "contextless" (vm: ^VM, list: ^Object, chars: []u8) -> (ok: bool) {
+	to := array_open(vm, list, len(chars))
+	if to == nil {
+		for c in chars { array_append(vm, list, from_cell(vm.atoms.chars[c])) or_return }
+		return true
+	}
+	for c, i in chars { to[i] = from_cell(vm.atoms.chars[c]) }
+	array_close_at(vm, list, to[len(chars):])
+	return true
+}
+
 @(private = "file")
 iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_Iterator) -> (ok: bool) {
 	if it.a == UNDEFINED { return true }
@@ -362,6 +388,16 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 		width := it.sub == .Set_Values ? 1 : 2
 		from := ([^]Value)(c.entries)
 		value := it.sub == .Map_Values ? 1 : 0
+		if to := array_open(vm, list, min(int(c.size), int(c.table.used) - int(it.index))); to != nil {
+			for ; it.index < i64(c.table.used); it.index += 1 {
+				e := from[int(it.index) * width:]
+				if e[0] == EMPTY { continue }
+				to[0] = e[value]
+				to = to[1:]
+			}
+			array_close_at(vm, list, to)
+			return true
+		}
 		for ; it.index < i64(c.table.used); it.index += 1 {
 			e := from[int(it.index) * width:]
 			if e[0] != EMPTY { array_append(vm, list, e[value]) or_return }
@@ -369,7 +405,9 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 	case .String:
 		v := str_view(vm, as_string(it.a))
 		if v.l1 == nil { return true }
-		for ; it.index < i64(v.len); it.index += 1 { array_append(vm, list, from_cell(vm.atoms.chars[v.l1[it.index]])) or_return }
+		at := int(it.index)
+		it.index = i64(v.len)
+		return array_extend_chars(vm, list, v.l1[at:v.len])
 	}
 	return true
 }

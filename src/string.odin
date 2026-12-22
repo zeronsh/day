@@ -560,9 +560,21 @@ str_concat_latin1 :: proc "contextless" (vm: ^VM, s: ^String, text: []u8, $after
 }
 
 STR_JOIN_MAX :: 1024
+STR_GATHER_MAX :: 128
 
 str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String, ok: bool) {
 	n, joined := 0, STR_LATIN1
+	if len(parts) <= STR_GATHER_MAX / 16 {
+		text: [STR_GATHER_MAX]u8 = ---
+		for v in parts {
+			s := as_string(v)
+			if str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 || s.len > 16 { n = -1; break }
+			store(&text[n], load_past_end(str_bytes(s)))
+			n += int(s.len)
+		}
+		if n >= 0 { return str_from_latin1(vm, text[:n]), true }
+		n = 0
+	}
 	for v in parts {
 		s := as_string(v)
 		n += int(s.len)

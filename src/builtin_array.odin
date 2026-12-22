@@ -519,6 +519,7 @@ array_reduce_right :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 array_push_method :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	if is_growable_array(vm, o) && len + i64(argc) < i64(max(u32)) {
+		if argc > 4 { return from_i64(len + i64(argc)), array_extend(vm, o, args[:argc]) }
 		for i in 0 ..< argc { array_push(vm, o, args[i]) }
 		return from_i64(len + i64(argc)), true
 	}
@@ -930,8 +931,16 @@ fill_values :: proc "contextless" (to: [^]Value, n: int, v: Value) {
 	for ; i < n; i += 1 { to[i] = v }
 }
 
-fill_holes :: #force_inline proc "contextless" (vals: []Value) {
-	for &v in vals { v = v == EMPTY ? UNDEFINED : v }
+fill_holes :: proc "contextless" (vals: []Value) {
+	LANES :: 8
+	V :: #simd[LANES]u64
+	i := 0
+	for ; i + LANES <= len(vals); i += LANES {
+		p := (^V)(&vals[i])
+		x := intrinsics.unaligned_load(p)
+		intrinsics.unaligned_store(p, x | intrinsics.simd_lanes_eq(x, V(u64(EMPTY))) & V(u64(UNDEFINED)))
+	}
+	for ; i < len(vals); i += 1 { if vals[i] == EMPTY { vals[i] = UNDEFINED } }
 }
 
 snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, ok: bool) {

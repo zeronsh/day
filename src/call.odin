@@ -112,10 +112,8 @@ spread_arguments :: #force_inline proc "contextless" (vm: ^VM, i: Ins, f: [^]Val
 		throw_stack_overflow(vm)
 		return 0, false
 	}
-	for j in 0 ..< argc {
-		v := list.bf[j]
-		f[1 + j] = v == EMPTY ? UNDEFINED : v
-	}
+	copy_bytes(&f[1], list.bf, argc * size_of(Value))
+	fill_holes(f[1:][:argc])
 	vm.argc = argc
 	return argc, true
 }

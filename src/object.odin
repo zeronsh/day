@@ -142,6 +142,18 @@ object_copy_shell :: proc "contextless" (vm: ^VM, from: ^Object, size: int, vals
 array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
 	h := elem_hdr(a)
 	n := h.len
+	if intrinsics.expect(i32(n) >= i32(h.cap) || a.gc & GC_BLACK != 0, false) {
+		array_push_slow(vm, a, v)
+		return
+	}
+	a.bf[n] = v
+	h.len = n + 1
+}
+
+@(private = "file")
+array_push_slow :: #force_no_inline proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
+	h := elem_hdr(a)
+	n := h.len
 	if i32(n) >= i32(h.cap) {
 		if h.cap & SPARSE_CAP != 0 {
 			elem_add(vm, a, n, v)

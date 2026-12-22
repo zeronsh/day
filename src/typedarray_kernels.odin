@@ -83,6 +83,19 @@ elems_copy :: proc "contextless" (dst: [^]u8, de: Elem_Type, src: [^]u8, se: Ele
 	}
 }
 
+@(private="file")
+narrow_ints :: proc "contextless" (dst: [^]u8, src: [^]Value, n: int, $T: typeid) -> int {
+	LANES :: 8
+	V :: #simd[LANES]u64
+	i := 0
+	for ; i + LANES <= n; i += LANES {
+		x := intrinsics.unaligned_load((^V)(&src[i]))
+		if intrinsics.simd_reduce_or(intrinsics.simd_lanes_lt(x, V(TAG_INT))) != 0 { break }
+		intrinsics.unaligned_store((^#simd[LANES]T)(&([^]T)(dst)[i]), (#simd[LANES]T)(x))
+	}
+	return i
+}
+
 elems_from_values :: proc "contextless" (dst: [^]u8, e: Elem_Type, src: [^]Value, n: int) -> (converted: int) {
 	if elem_is_big(e) {
 		for i in 0 ..< n {
@@ -92,7 +105,15 @@ elems_from_values :: proc "contextless" (dst: [^]u8, e: Elem_Type, src: [^]Value
 		return n
 	}
 	chunk: [CONVERT_CHUNK]f64 = ---
-	for i := 0; i < n; i += CONVERT_CHUNK {
+	first := 0
+	if e != .Uint8_Clamped {
+		switch elem_shift[e] {
+		case 0: first = narrow_ints(dst, src, n, u8)
+		case 1: if e != .Float16 { first = narrow_ints(dst, src, n, u16) }
+		case 2: if e != .Float32 { first = narrow_ints(dst, src, n, u32) }
+		}
+	}
+	for i := first; i < n; i += CONVERT_CHUNK {
 		m := min(CONVERT_CHUNK, n - i)
 		vals := src[i:]
 		numbers := true
