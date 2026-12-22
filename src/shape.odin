@@ -26,6 +26,7 @@ Shape :: struct {
 	edge:       u8,
 	sflags:     bit_set[Shape_Flag; u8],
 	for_kind:   Kind,
+	parent:     Shape_Id,
 }
 #assert(size_of(Shape) == 64)
 
@@ -238,6 +239,8 @@ children_new :: proc "contextless" (vm: ^VM, cap: u32) -> ^Shape_Children {
 
 @(private = "file")
 shape_link :: proc "contextless" (vm: ^VM, s, c: ^Shape) {
+	c.parent = shape_id(vm, s)
+	barrier_cell(vm, c)
 	if s.child == nil { s.child = c; return }
 	t: ^Shape_Children
 	if .Many_Children not_in s.sflags {
@@ -422,6 +425,7 @@ shape_trace :: proc "contextless" (vm: ^VM, s: ^Shape) {
 	h := &vm.heap
 	mark_cell(h, s.proto)
 	mark_cell(h, s.table)
+	if s.parent != 0 { mark_cell(h, shape_ptr(vm, s.parent)) }
 	if s.key > KEY_FIX_LENGTH { mark_cell(h, rawptr(uintptr(s.key))) }
 	if .Many_Children in s.sflags { mark_cell(h, s.child) }
 }
