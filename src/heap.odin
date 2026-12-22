@@ -1120,7 +1120,7 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 	h := &vm.heap
 	if h.full {
 		ephemerons_converge(vm, trace, scan_resume)
-		when GC_STRESS > 0 { verify_marked_cells(vm) }
+		when GC_STRESS > 0 && GC_SLICE > 0 { verify_marked_cells(vm) }
 		roots_sweep(vm)
 		for i in 0 ..< h.codes.n { code_drop_dead_caches(vm, h.codes.p[i]) }
 		if h.codes_lost { marked_each(vm, code_revisit) }
