@@ -1,0 +1,437 @@
+package day
+
+import "base:intrinsics"
+
+Iter :: struct { iter, next: Value, index: int }
+
+Iter_Guard :: struct {
+	epoch:       u32,
+	has_return:  bool,
+	array_shape: u32,
+	iter_slot:   ^Value,
+	next_slot:   ^Value,
+	iter_fn:     Value,
+	next_fn:     Value,
+}
+
+iter_guard_init :: proc(vm: ^VM) {
+	g := &vm.interp.iter
+	g.array_shape = new_array(vm, 0).shape
+	g.iter_fn, g.next_fn = EMPTY, EMPTY
+	if vm.protos[.Array] == nil || vm.protos[.Array_Iterator] == nil { return }
+	g.iter_fn = quiet_get(vm, vm.protos[.Array], vm.names.Symbol_iterator)
+	g.next_fn = quiet_get(vm, vm.protos[.Array_Iterator], vm.names.next)
+	iter_guard_refresh(vm)
+}
+
+@(private = "file")
+guarded_slot :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, missing: ^Value) -> ^Value {
+	mark_proto_cached(vm, o)
+	slot, attrs, found := shape_find(vm, Shape_Id(o.shape), key)
+	return found && .Accessor not_in attrs ? slot_ptr(o, slot) : missing
+}
+
+iter_guard_refresh :: #force_no_inline proc "contextless" (vm: ^VM) {
+	@(static, rodata) missing := UNDEFINED
+	g := &vm.interp.iter
+	g.iter_slot, g.next_slot = &missing, &missing
+	if g.iter_fn != EMPTY {
+		g.iter_slot = guarded_slot(vm, vm.protos[.Array], vm.names.Symbol_iterator, &missing)
+		g.next_slot = guarded_slot(vm, vm.protos[.Array_Iterator], vm.names.next, &missing)
+	}
+	g.has_return = false
+	for o := vm.protos[.Array_Iterator]; o != nil; o = obj_proto(vm, o) {
+		if o.kind == .Proxy { g.has_return = true; break }
+		mark_proto_cached(vm, o)
+		if _, _, found := shape_find(vm, Shape_Id(o.shape), vm.names.return_); found { g.has_return = true; break }
+	}
+	g.epoch = vm.proto_epoch
+}
+
+iter_guard_holds :: #force_inline proc "contextless" (vm: ^VM) -> bool {
+	g := &vm.interp.iter
+	return g.epoch == vm.proto_epoch && g.iter_slot^ == g.iter_fn && g.next_slot^ == g.next_fn
+}
+
+array_iteration_pristine :: proc "contextless" (vm: ^VM) -> bool {
+	if vm.interp.iter.epoch != vm.proto_epoch { iter_guard_refresh(vm) }
+	return iter_guard_holds(vm)
+}
+
+is_pristine_array :: proc "contextless" (vm: ^VM, v: Value) -> bool {
+	if !is_kind(v, .Array) || !array_iteration_pristine(vm) { return false }
+	o := as_object(v)
+	if o.shape == vm.interp.iter.array_shape { return true }
+	if obj_proto(vm, o) != vm.protos[.Array] { return false }
+	_, _, own := shape_find(vm, Shape_Id(o.shape), vm.names.Symbol_iterator)
+	return !own
+}
+
+iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (it: Iter, ok: bool) {
+	if is_pristine_array(vm, iterable) { return {iterable, EMPTY, 0}, true }
+	it.iter, it.next = iter_get(vm, iterable) or_return
+	return it, true
+}
+
+iter_open_with :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (it: Iter, ok: bool) {
+	if method == vm.interp.iter.iter_fn && is_kind(iterable, .Array) && array_iteration_pristine(vm) { return {iterable, EMPTY, 0}, true }
+	it.iter, it.next = iter_from_method(vm, iterable, method) or_return
+	return it, true
+}
+
+iter_get :: proc "contextless" (vm: ^VM, iterable: Value) -> (iter, next: Value, ok: bool) {
+	if is_nullish(iterable) { throw_type(vm, "%s is not iterable", iterable); return }
+	method := get(vm, iterable, vm.names.Symbol_iterator) or_return
+	if !is_callable(method) { throw_type(vm, "%s is not iterable", iterable); return }
+	return iter_from_method(vm, iterable, method)
+}
+
+iter_from_method :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (iter, next: Value, ok: bool) {
+	iter = call(vm, method, iterable) or_return
+	if !is_object(iter) { throw_type(vm, "Result of the Symbol.iterator method is not an object"); return }
+	next = get(vm, iter, vm.names.next) or_return
+	return iter, next, true
+}
+
+@(private = "file")
+array_next :: proc "contextless" (vm: ^VM, a: Value, i: int) -> (v: Value, done: bool, ok: bool) {
+	o := as_object(a)
+	if .Slow_Elements not_in o.flags && i < int(elem_hdr(o).len) && o.bf[i] != EMPTY { return o.bf[i], false, true }
+	n := length_of(vm, o) or_return
+	if i64(i) >= n { return UNDEFINED, true, true }
+	v = get_index(vm, a, i64(i)) or_return
+	return v, false, true
+}
+
+iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, ok: bool) {
+	if it.next != EMPTY { return iter_step(vm, it.iter, it.next) }
+	if it.index < 0 { return UNDEFINED, true, true }
+	v, done, ok = array_next(vm, it.iter, it.index)
+	it.index = done ? -1 : it.index + 1
+	return
+}
+
+@(private = "file")
+array_close :: #force_no_inline proc "contextless" (vm: ^VM, a: Value, index: int, throwing: bool) -> bool {
+	if vm.interp.iter.epoch != vm.proto_epoch { iter_guard_refresh(vm) }
+	if !vm.interp.iter.has_return { return !throwing }
+	it := new_builtin_iterator(vm, .Array_Iterator, .Array_Values, a)
+	it.index = i64(index)
+	return iterator_close(vm, from_cell(it), throwing)
+}
+
+iter_close :: proc "contextless" (vm: ^VM, it: ^Iter, throwing: bool) -> bool {
+	if it.next == EMPTY { return array_close(vm, it.iter, it.index, throwing) }
+	return iterator_close(vm, it.iter, throwing)
+}
+
+op_get_iter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	g := &vm.interp.iter
+	if ins_x(i) == 0 && u64(v) & m == 0 && v != EMPTY && as_cell(v).shape == g.array_shape && iter_guard_holds(vm) {
+		s := r[ins_a(i):]
+		s[0], s[1], s[2] = v, EMPTY, Value(t)
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+	return #must_tail op_get_iter_cold(i, pc, r, d, vm, k, t, m)
+}
+
+get_iter :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	v := r[ins_b(i)]
+	s := r[ins_a(i):]
+	if ins_x(i) == 0 && is_pristine_array(vm, v) {
+		s[0], s[1], s[2] = v, EMPTY, from_int(0)
+		return true
+	}
+	iter, method: Value
+	if ins_x(i) == 1 {
+		if is_nullish(v) { throw_type(vm, "%s is not async iterable", v); return false }
+		f := get(vm, v, vm.names.Symbol_asyncIterator) or_return
+		if is_nullish(f) {
+			iter, method = iter_get(vm, v) or_return
+			iter, method = async_from_sync_iterator(vm, iter, method) or_return
+		} else {
+			if !is_callable(f) { throw_type(vm, "%s is not async iterable", v); return false }
+			iter, method = iter_from_method(vm, v, f) or_return
+		}
+	} else {
+		iter, method = iter_get(vm, v) or_return
+	}
+	s[0], s[1], s[2] = iter, method, from_int(0)
+	return true
+}
+
+op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	s := r[ins_b(i):]
+	if s[1] == EMPTY && s[0] != EMPTY {
+		o := as_object(s[0])
+		at := u32(s[2])
+		if .Slow_Elements not_in o.flags && at < elem_hdr(o).len {
+			v := o.bf[at]
+			if v != EMPTY {
+				s[2] = Value(t | u64(at + 1))
+				r[ins_a(i)] = v
+				if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+				return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m)
+			}
+		}
+	}
+	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
+}
+
+iter_next_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
+	s := r[ins_b(i):]
+	destructuring := ins_x(i) != 0
+	if s[0] == EMPTY { r[ins_a(i)] = UNDEFINED; return 0, true }
+	v: Value
+	done: bool
+	if s[1] == EMPTY {
+		at := int(as_int(s[2]))
+		v, done, ok = array_next(vm, s[0], at)
+		s[2] = from_int(i32(at + 1))
+	} else {
+		v, done, ok = iter_step(vm, s[0], s[1])
+	}
+	if !ok || done {
+		if destructuring { s[0] = EMPTY }
+		if !ok { return 0, false }
+		r[ins_a(i)] = UNDEFINED
+		return 0, true
+	}
+	r[ins_a(i)] = v
+	return destructuring ? 0 : ins_sc(i), true
+}
+
+op_iter_close :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	s := r[ins_a(i):]
+	g := &vm.interp.iter
+	if s[0] == EMPTY || (s[1] == EMPTY && g.epoch == vm.proto_epoch && !g.has_return) { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+	return #must_tail op_iter_close_op_cold(i, pc, r, d, vm, k, t, m)
+}
+
+iter_close_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	s := r[ins_a(i):]
+	throwing := ins_x(i) != 0
+	it := Iter{s[0], s[1], s[1] == EMPTY ? int(as_int(s[2])) : 0}
+	return iter_close(vm, &it, throwing) || throwing
+}
+
+iter_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	s := r[ins_b(i):]
+	list := new_array(vm, 0)
+	it := Iter{s[0], s[1], s[1] == EMPTY ? int(as_int(s[2])) : 0}
+	s[0] = EMPTY
+	if it.iter != EMPTY { iter_append(vm, list, &it) or_return }
+	r[ins_a(i)] = from_cell(list)
+	return true
+}
+
+iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
+	for {
+		v, done := iter_next(vm, it) or_return
+		if done { return true }
+		array_push(vm, list, v)
+	}
+}
+
+array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	list := as_object(r[ins_a(i)])
+	v := r[ins_b(i)]
+	if is_pristine_array(vm, v) && .Slow_Elements not_in as_object(v).flags {
+		from := as_object(v)
+		for j := 0; j < int(elem_hdr(from).len); j += 1 {
+			x := from.bf[j]
+			if x == EMPTY { x = get_index(vm, v, i64(j)) or_return }
+			array_push(vm, list, x)
+		}
+		return true
+	}
+	it := iter_open(vm, v) or_return
+	return iter_append(vm, list, &it)
+}
+
+op_jump_iter_pristine :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	if iter_guard_holds(vm) { return #must_tail next(i, pc[ins_bc(i):], r, d, vm, k, t, m) }
+	return #must_tail op_jump_iter_pristine_cold(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+jump_iter_pristine :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
+	return array_iteration_pristine(vm) ? ins_bc(i) : 0, true
+}
+
+@(private = "file")
+op_get_iter_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !get_iter(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_iter_next_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	offset, ok := iter_next_op(vm, i, r, k)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_iter_close_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !iter_close_op(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_jump_iter_pristine_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	offset, ok := jump_iter_pristine(vm, i, r, k)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_for_in_next_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	offset, ok := for_in_next(vm, i, r, k)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[offset:], r, d, vm, k, t, m)
+}
+
+ENUM_CACHE_SIZE :: 64
+
+Enum_Cache_Entry :: struct { shape: u32, epoch: u32, keys: ^Object }
+
+For_In :: struct {
+	using cell: Cell,
+	object:     ^Object,
+	keys:       ^Object,
+	at:         u32,
+	n:          u32,
+	own_from:   u32,
+	own_to:     u32,
+}
+
+@(private = "file")
+enum_list_add :: proc "contextless" (vm: ^VM, list: ^Object, key: Value, seen: ^Object) {
+	if seen != nil {
+		k, _ := to_key(vm, key)
+		if own, ok := get_own(vm, seen, k); ok && own.found { return }
+	}
+	array_push(vm, list, key)
+}
+
+@(private = "file")
+chain_enumerates_nothing :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	for p := obj_proto(vm, o); p != nil; p = obj_proto(vm, p) {
+		if p.kind == .Proxy || p.kind == .String_Object || p.kind == .Typed_Array || p.kind == .Module_Namespace || p.kind == .Global || p.kind == .Arguments { return false }
+		if .Slow_Elements in p.flags || elem_hdr(p).len != 0 { return false }
+		mark_proto_cached(vm, p)
+		keys, ok := own_keys(vm, p, .Strings)
+		if !ok { vm.exception = EMPTY; return false }
+		for key in keys.bf[:elem_hdr(keys).len] {
+			k, _ := to_key(vm, key)
+			own, got := get_own(vm, p, k)
+			if !got { vm.exception = EMPTY; return false }
+			if own.found && .Enumerable in own.attrs { return false }
+		}
+	}
+	return true
+}
+
+@(private = "file")
+enum_collect :: proc "contextless" (vm: ^VM, o: ^Object, list: ^Object, seen: ^Object, last: bool) -> (ok: bool) {
+	keys := own_keys(vm, o, .Strings) or_return
+	for i in 0 ..< int(elem_hdr(keys).len) {
+		key := keys.bf[i]
+		k := to_key(vm, key) or_return
+		own := get_own(vm, o, k) or_return
+		if !own.found { continue }
+		if .Enumerable in own.attrs { enum_list_add(vm, list, key, seen) }
+		if !last { put(vm, seen, k, TRUE) }
+	}
+	return true
+}
+
+for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	v := r[ins_b(i)]
+	s := r[ins_a(i):]
+	if is_nullish(v) { s[0] = EMPTY; return true }
+	o := to_object(vm, v) or_return
+	st := (^For_In)(alloc(vm, size_of(For_In), .Internal))
+	st.object = o
+	s[0] = from_cell(st)
+	plain := (o.kind == .Object || o.kind == .Array) && .Slow_Elements not_in o.flags
+	cacheable := plain && elem_hdr(o).len == 0
+	entry := &vm.interp.enum_cache[o.shape % ENUM_CACHE_SIZE]
+	keys: ^Object
+	if cacheable && entry.shape == o.shape && entry.epoch == vm.proto_epoch && entry.keys != nil {
+		keys = entry.keys
+	} else {
+		keys = new_array(vm, 0)
+		if (plain || o.kind == .Function) && chain_enumerates_nothing(vm, o) {
+			enum_collect(vm, o, keys, nil, true) or_return
+			st.own_to = elem_hdr(keys).len
+			for st.own_from < st.own_to {
+				key, _ := to_key(vm, keys.bf[st.own_from])
+				if !key_is_index(key) { break }
+				st.own_from += 1
+			}
+			shape_find(vm, Shape_Id(o.shape), vm.names.empty)
+			if cacheable { entry^ = {o.shape, vm.proto_epoch, keys} }
+		} else {
+			seen := new_object(vm, nil, 0)
+			for p := o; p != nil; {
+				up := get_prototype_of(vm, p) or_return
+				enum_collect(vm, p, keys, seen, up == nil) or_return
+				p = up
+			}
+		}
+	}
+	if cacheable { st.own_to = elem_hdr(keys).len }
+	st.shape = o.shape
+	st.keys = keys
+	st.n = elem_hdr(keys).len
+	return true
+}
+
+op_for_in_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	if v != EMPTY {
+		st := (^For_In)(uintptr(v))
+		at := st.at
+		if at >= st.own_from && at < st.own_to && st.object.shape == st.shape {
+			r[ins_a(i)] = st.keys.bf[at]
+			st.at = at + 1
+			return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m)
+		}
+		if at < st.n { return #must_tail op_for_in_next_cold(i, pc, r, d, vm, k, t, m) }
+	}
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+still_enumerable :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (yes: bool, ok: bool) {
+	for p := o; p != nil; p = get_prototype_of(vm, p) or_return {
+		own := get_own(vm, p, key) or_return
+		if own.found { return .Enumerable in own.attrs, true }
+	}
+	return false, true
+}
+
+for_in_next :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
+	st := (^For_In)(uintptr(r[ins_b(i)]))
+	for st.at < st.n {
+		v := st.keys.bf[st.at]
+		st.at += 1
+		key := to_key(vm, v) or_return
+		present := still_enumerable(vm, st.object, key) or_return
+		if present {
+			r[ins_a(i)] = v
+			return ins_sc(i), true
+		}
+	}
+	return 0, true
+}
+
+_ :: intrinsics

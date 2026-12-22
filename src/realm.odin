@@ -58,6 +58,7 @@ realm_init :: proc(vm: ^VM) {
 	init_reflect(vm)
 	init_proxy(vm)
 	init_console(vm)
+	iter_guard_init(vm)
 }
 
 empty_string :: proc "contextless" (vm: ^VM) -> ^String { return str_from_latin1(vm, nil) }

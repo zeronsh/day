@@ -63,11 +63,6 @@ set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> bool { todo("s
 
 
 
-iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (Iter, bool) { todo("iter_open") }
-iter_open_with :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (Iter, bool) { todo("iter_open_with") }
-iter_next :: proc "contextless" (vm: ^VM, it: ^Iter) -> (v: Value, done: bool, ok: bool) { todo("iter_next") }
-iter_close :: proc "contextless" (vm: ^VM, it: ^Iter, throwing: bool) -> bool { todo("iter_close") }
-Iter :: struct { iter, next: Value, index: int }
 
 compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Syntax_Error)) { todo("compile") }
 disasm :: proc(vm: ^VM, code: ^Code) { todo("disasm") }
@@ -87,3 +82,5 @@ promise_resolve :: proc "contextless" (vm: ^VM, promise: ^Object, v: Value) { to
 promise_reject :: proc "contextless" (vm: ^VM, promise: ^Object, reason: Value) { todo("promise_reject") }
 promise_then :: proc "contextless" (vm: ^VM, promise: ^Object, on_fulfilled, on_rejected: Value) { todo("promise_then") }
 json_parse_source :: proc "contextless" (vm: ^VM, text: ^String) -> (Value, bool) { todo("json_parse_source") }
+async_from_sync_iterator :: proc "contextless" (vm: ^VM, iter, next: Value) -> (Value, Value, bool) { todo("async_from_sync_iterator") }
+elements_init :: proc "contextless" (vm: ^VM, o: ^Object, vals: []Value) { todo("elements_init") }

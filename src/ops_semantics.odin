@@ -1,4 +1,591 @@
 package day
 
+@(private = "file")
+fail :: #force_inline proc "contextless" (_: Value, _: bool) -> bool { return false }
+
+@(private = "file")
+word_offset :: #force_inline proc "contextless" (o: ^Object, slot: int) -> i32 {
+	cap := int(o.aux)
+	return i32(slot < cap ? 2 + slot : -2 - (slot - cap))
+}
+
+op_typeof :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	r[ins_a(i)] = from_cell(#force_inline type_of(vm, r[ins_b(i)]))
+	return #must_tail next(i, pc, r, d, vm, k, t, m)
+}
+
+op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	table := (^Jump_Table)(uintptr(k[ins_c(i)]))
+	x := i32(u32(v))
+	if u64(v) < t {
+		if u64(v) & t == 0 { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+		f := transmute(f64)(u64(v) + t)
+		x = i32(f)
+		if f64(x) != f { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+	}
+	at := u32(x) - u32(table.lo)
+	if at >= u32(table.n) { return #must_tail next(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[table.off[at]:], r, d, vm, k, t, m)
+}
+
+instance_of_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	yes := instance_of(vm, r[ins_b(i)], r[ins_c(i)]) or_return
+	r[ins_a(i)] = from_bool(yes)
+	return true
+}
+
+in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	o := r[ins_c(i)]
+	if !is_object(o) { return fail(throw_type(vm, "Cannot use 'in' operator to search for %s in %s", r[ins_b(i)], o)) }
+	key := to_key(vm, r[ins_b(i)]) or_return
+	yes := has_prop(vm, as_object(o), key) or_return
+	r[ins_a(i)] = from_bool(yes)
+	return true
+}
+
+STRICT :: u8(1)
+
+@(private = "file")
+delete_from :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, strict: bool) -> (res: Value, ok: bool) {
+	deleted := delete_prop(vm, o, key) or_return
+	if !deleted && strict { return throw_type(vm, "Cannot delete property '%s' of %s", key, o) }
+	return from_bool(deleted), true
+}
+
+del_prop :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	key := to_key(vm, k[ins_c(i)]) or_return
+	o := to_object(vm, r[ins_b(i)]) or_return
+	r[ins_a(i)] = delete_from(vm, o, key, ins_x(i) & STRICT != 0) or_return
+	return true
+}
+
+del_elem :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	o := to_object(vm, r[ins_b(i)]) or_return
+	key := to_key(vm, r[ins_c(i)]) or_return
+	r[ins_a(i)] = delete_from(vm, o, key, ins_x(i) & STRICT != 0) or_return
+	return true
+}
+
+del_global :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	key := to_key(vm, k[ins_bc(i)]) or_return
+	if box, _ := global_lexical(vm, key); box != nil {
+		r[ins_a(i)] = FALSE
+		return true
+	}
+	r[ins_a(i)] = delete_from(vm, vm.global, key, false) or_return
+	return true
+}
+
+@(private = "file")
+super_base :: proc "contextless" (vm: ^VM, r: [^]Value) -> (base: ^Object, ok: bool) {
+	home := frame_callee(r).home
+	if home == nil {
+		throw_syntax(vm, "'super' keyword unexpected here")
+		return nil, false
+	}
+	return get_prototype_of(vm, home)
+}
+
+get_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	base := super_base(vm, r) or_return
+	if base == nil { return fail(throw_type(vm, "Cannot read properties of null")) }
+	key := to_key(vm, r[ins_b(i)]) or_return
+	r[ins_a(i)] = get_from(vm, base, key, r[ins_c(i)]) or_return
+	return true
+}
+
+set_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	base := super_base(vm, r) or_return
+	if base == nil { return fail(throw_type(vm, "Cannot set properties of null")) }
+	key := to_key(vm, r[ins_a(i)]) or_return
+	done := set_on(vm, base, key, r[ins_b(i)], r[ins_c(i)]) or_return
+	if !done && ins_x(i) & STRICT != 0 { return fail(throw_type(vm, "Cannot assign to read only property '%s'", key)) }
+	return true
+}
+
+def_elem :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	key := to_key(vm, r[ins_b(i)]) or_return
+	return create_data(vm, as_object(r[ins_a(i)]), key, r[ins_c(i)])
+}
+
+Method_Kind :: enum u8 { Method, Getter, Setter, Field }
+
+@(private = "file")
+METHOD_PREFIX := [Method_Kind]string{ .Method = "", .Getter = "get", .Setter = "set", .Field = "" }
+
+set_function_name :: proc "contextless" (vm: ^VM, f: ^Object, key: Key, kind: Method_Kind) {
+	name := function_name_string(vm, key, METHOD_PREFIX[kind])
+	if f.kind == .Function && .Exotic in f.flags {
+		own := (^Function)(f).code.name
+		if own != nil && (own == name || str_eq(vm, own, name)) { return }
+	}
+	fn_materialize(vm, f)
+	put(vm, f, vm.names.name, from_cell(name), {.Configurable})
+}
+
+def_method :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	o := as_object(r[ins_a(i)])
+	key := to_key(vm, r[ins_b(i)]) or_return
+	v := r[ins_c(i)]
+	f := (^Function)(as_object(v))
+	kind := Method_Kind(ins_x(i) >> 1 & 3)
+	f.home = o
+	barrier(vm, f, from_cell(o))
+	set_function_name(vm, f, key, kind)
+	attrs: Prop_Attrs = {.Configurable}
+	if ins_x(i) & 1 != 0 { attrs += {.Enumerable} }
+	desc := Prop_Desc{mask = {.Enumerable, .Configurable}, attrs = attrs, value = EMPTY, get = EMPTY, set = EMPTY}
+	switch kind {
+	case .Method, .Field:
+		desc.value = v
+		desc.mask += {.Writable}
+		desc.attrs += {.Writable}
+	case .Getter: desc.get = v
+	case .Setter: desc.set = v
+	}
+	_, ok = define_own(vm, o, key, desc, true)
+	return
+}
+
+set_proto :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	p := r[ins_b(i)]
+	if p != NULL && !is_object(p) { return true }
+	_, ok = set_prototype_of(vm, as_object(r[ins_a(i)]), p == NULL ? nil : as_object(p))
+	return
+}
+
+set_fn_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	key := to_key(vm, r[ins_b(i)]) or_return
+	set_function_name(vm, as_object(r[ins_a(i)]), key, Method_Kind(ins_x(i)))
+	return true
+}
+
+set_home :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	f := (^Function)(as_object(r[ins_a(i)]))
+	f.home = as_object(r[ins_b(i)])
+	barrier(vm, f, r[ins_b(i)])
+	return true
+}
+
+copy_data_properties :: proc "contextless" (vm: ^VM, to: ^Object, source: Value, excluded: []Value) -> (ok: bool) {
+	if is_nullish(source) { return true }
+	from := to_object(vm, source) or_return
+	keys := own_keys(vm, from, .All) or_return
+	next_key: for i in 0 ..< int(elem_hdr(keys).len) {
+		key := to_key(vm, keys.bf[i]) or_return
+		for x in excluded {
+			skip := to_key(vm, x) or_return
+			if skip == key { continue next_key }
+		}
+		own := get_own(vm, from, key) or_return
+		if !own.found || .Enumerable not_in own.attrs { continue }
+		v := own.value
+		if .Accessor in own.attrs || from.kind == .Proxy { v = get_from(vm, from, key, from_cell(from)) or_return }
+		create_data(vm, to, key, v) or_return
+	}
+	return true
+}
+
+copy_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	return copy_data_properties(vm, as_object(r[ins_a(i)]), r[ins_b(i)], nil)
+}
+
+rest_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	if is_nullish(r[ins_b(i)]) { return fail(throw_type(vm, "Cannot destructure %s", r[ins_b(i)])) }
+	o := new_object(vm, vm.protos[.Object])
+	copy_data_properties(vm, o, r[ins_b(i)], r[ins_a(i) + 1:][:ins_c(i)]) or_return
+	r[ins_a(i)] = from_cell(o)
+	return true
+}
+
+new_priv_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	s := new_symbol(vm, k[ins_c(i)])
+	s.aux = PRIVATE_SYMBOL
+	r[ins_a(i)] = from_cell(s)
+	return true
+}
+
+@(private = "file")
+private_find :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (slot: ^Value, attrs: Prop_Attrs, offset: i32) {
+	s, a, found := shape_find(vm, Shape_Id(o.shape), key)
+	if !found { return nil, {}, 0 }
+	return slot_ptr(o, s), a, word_offset(o, s)
+}
+
+@(private = "file")
+private_key_name :: proc "contextless" (key: Key) -> Value { return (^Symbol)(uintptr(key)).desc }
+
+@(private = "file")
+private_missing :: #force_no_inline proc "contextless" (vm: ^VM, verb: string, key: Key, v: Value) -> bool {
+	name := private_key_name(key)
+	return fail(throw_type(vm, "Cannot %s private member %s: %s was not constructed by the declaring class", verb, is_string(name) ? as_string(name) : nil, v))
+}
+
+op_get_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_b(i)]
+	ic := u64(pc[0])
+	if u64(v) & m == 0 && v != EMPTY && u64(pc[1]) == u64(r[ins_c(i)]) && as_cell(v).shape == u32(ic) {
+		at := i64(ic) >> 32
+		r[ins_a(i)] = at >= 0 ? ([^]Value)(uintptr(v))[at] : as_object(v).bf[at]
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+	}
+	return #must_tail op_get_priv_cold(i, pc, r, d, vm, k, t, m)
+}
+
+get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	v := r[ins_b(i)]
+	key := Key(u64(r[ins_c(i)]))
+	if !is_object(v) { return private_missing(vm, "read", key, v) }
+	o := as_object(v)
+	slot, attrs, offset := private_find(vm, o, key)
+	if slot == nil { return private_missing(vm, "read", key, v) }
+	if .Accessor in attrs {
+		getter := (^Accessor)(uintptr(slot^)).get
+		if !is_cell(getter) { return fail(throw_type(vm, "'%s' was defined without a getter", private_key_name(key))) }
+		r[ins_a(i)] = call(vm, getter, v) or_return
+		return true
+	}
+	vm.pc[0] = Ins(u64(o.shape) | u64(u32(offset)) << 32)
+	vm.pc[1] = Ins(u64(key))
+	r[ins_a(i)] = slot^
+	return true
+}
+
+op_set_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	v := r[ins_a(i)]
+	ic := u64(pc[0])
+	if u64(v) & m == 0 && v != EMPTY && u64(pc[1]) == u64(r[ins_b(i)]) && as_cell(v).shape == u32(ic) && as_cell(v).gc & GC_BLACK == 0 {
+		at := i64(ic) >> 32
+		p := at >= 0 ? &([^]Value)(uintptr(v))[at] : &as_object(v).bf[at]
+		p^ = r[ins_c(i)]
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+	}
+	return #must_tail op_set_priv_cold(i, pc, r, d, vm, k, t, m)
+}
+
+set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	target := r[ins_a(i)]
+	key := Key(u64(r[ins_b(i)]))
+	v := r[ins_c(i)]
+	if !is_object(target) { return private_missing(vm, "write", key, target) }
+	o := as_object(target)
+	slot, attrs, offset := private_find(vm, o, key)
+	if slot == nil { return private_missing(vm, "write", key, target) }
+	if .Accessor in attrs {
+		setter := (^Accessor)(uintptr(slot^)).set
+		if !is_cell(setter) { return fail(throw_type(vm, "'%s' was defined without a setter", private_key_name(key))) }
+		_, ok = call(vm, setter, target, v)
+		return
+	}
+	if .Writable not_in attrs { return fail(throw_type(vm, "Private method '%s' is not writable", private_key_name(key))) }
+	slot^ = v
+	barrier(vm, o, v)
+	vm.pc[0] = Ins(u64(o.shape) | u64(u32(offset)) << 32)
+	vm.pc[1] = Ins(u64(key))
+	return true
+}
+
+def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	o := as_object(r[ins_a(i)])
+	key := Key(u64(r[ins_b(i)]))
+	v := r[ins_c(i)]
+	kind := Method_Kind(ins_x(i) >> 1 & 3)
+	slot, attrs, _ := private_find(vm, o, key)
+	if slot != nil {
+		if .Accessor in attrs && (kind == .Getter || kind == .Setter) {
+			acc := (^Accessor)(uintptr(slot^))
+			half := kind == .Getter ? &acc.get : &acc.set
+			if !is_cell(half^) {
+				half^ = v
+				barrier(vm, acc, v)
+				return true
+			}
+		}
+		return fail(throw_type(vm, "Cannot initialize %s twice on the same object", private_key_name(key)))
+	}
+	switch kind {
+	case .Field: put(vm, o, key, v, {.Writable})
+	case .Method: put(vm, o, key, v, {})
+	case .Getter, .Setter:
+		acc := (^Accessor)(alloc(vm, size_of(Accessor), .Internal))
+		acc.get = kind == .Getter ? v : UNDEFINED
+		acc.set = kind == .Setter ? v : UNDEFINED
+		put(vm, o, key, from_cell(acc), {.Accessor})
+	}
+	return true
+}
+
+in_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	o := r[ins_c(i)]
+	key := Key(u64(r[ins_b(i)]))
+	if !is_object(o) { return fail(throw_type(vm, "Cannot use 'in' operator to search for '%s' in %s", private_key_name(key), o)) }
+	slot, _, _ := private_find(vm, as_object(o), key)
+	r[ins_a(i)] = from_bool(slot != nil)
+	return true
+}
+
+closure_in_frame :: proc "contextless" (vm: ^VM, r: [^]Value, code: ^Code) -> ^Function {
+	parent := frame_callee(r)
+	f := new_closure(vm, code)
+	up := fn_upvals(f)
+	for u, j in code.upvals { up[j] = u.from_parent_reg ? r[u.index] : fn_upvals(parent)[u.index] }
+	return f
+}
+
+new_class :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	out := r[ins_a(i):]
+	heritage := r[ins_b(i)]
+	proto_parent, ctor_parent := vm.protos[.Object], vm.protos[.Function]
+	if heritage == NULL {
+		proto_parent = nil
+	} else if heritage != EMPTY {
+		if !is_constructor(heritage) { return fail(throw_type(vm, "Class extends value %s is not a constructor or null", heritage)) }
+		p := get(vm, heritage, vm.names.prototype) or_return
+		if p != NULL && !is_object(p) { return fail(throw_type(vm, "Class extends value does not have valid prototype property %s", p)) }
+		proto_parent = p == NULL ? nil : as_object(p)
+		ctor_parent = as_object(heritage)
+	}
+	proto := new_object(vm, proto_parent)
+	f := closure_in_frame(vm, r, frame_code(r).inner[ins_c(i)])
+	f.home = proto
+	if ctor_parent != vm.protos[.Function] { set_prototype_of(vm, f, ctor_parent) or_return }
+	fn_materialize(vm, f)
+	if ins_x(i) & 1 != 0 {
+		key := to_key(vm, out[0]) or_return
+		put(vm, f, vm.names.name, from_cell(function_name_string(vm, key, "")), {.Configurable})
+	}
+	put(vm, f, vm.names.prototype, from_cell(proto), {})
+	put(vm, proto, vm.names.constructor, from_cell(f), ATTR_HIDDEN)
+	out[0], out[1] = from_cell(f), from_cell(proto)
+	return true
+}
+
+Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee }
+
+create_args :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	kind := Args_Kind(ins_x(i))
+	callee := frame_callee(r)
+	n := frame_argc(vm, r)
+	params := int(callee.code.nparams)
+	mapped := kind == .Mapped ? min(n, params) : 0
+	o := (^Arguments)(new_object_kind(vm, .Arguments, size_of(Arguments) + mapped * size_of(^Box), vm.protos[.Object]))
+	o.n_mapped = mapped
+	elements_init(vm, o, r[1:][:n])
+	put(vm, o, vm.names.length, from_int(i32(n)), ATTR_HIDDEN)
+	put(vm, o, vm.names.Symbol_iterator, from_cell(vm.builtins.array_values), ATTR_HIDDEN)
+	if kind == .Unmapped {
+		thrower := from_cell(vm.builtins.throw_type_error)
+		define_own(vm, o, vm.names.callee, {mask = {.Enumerable, .Configurable}, value = EMPTY, get = thrower, set = thrower}, false)
+	} else {
+		put(vm, o, vm.names.callee, from_cell(callee), ATTR_HIDDEN)
+	}
+	if kind == .Mapped {
+		for j in 0 ..< params {
+			box := (^Box)(alloc(vm, size_of(Box), .Box))
+			box.value = r[1 + j]
+			r[1 + j] = from_cell(box)
+			if j < mapped {
+				arguments_boxes(o)[j] = box
+				barrier(vm, o, from_cell(box))
+			}
+		}
+		if mapped > 0 { o.flags += {.Exotic, .Slow_Elements} }
+	}
+	r[ins_a(i)] = from_cell(o)
+	return true
+}
+
+create_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	from := int(ins_b(i))
+	if ins_x(i) != 0 {
+		args := as_object(r[ins_c(i)])
+		n := int(elem_hdr(args).len)
+		r[ins_a(i)] = from_cell(new_array_from(vm, args.bf[min(from, n):n]))
+		return true
+	}
+	n := frame_argc(vm, r)
+	r[ins_a(i)] = from_cell(new_array_from(vm, r[1:][min(from, n):n]))
+	return true
+}
+
+to_object_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	r[ins_a(i)] = from_cell(to_object(vm, r[ins_b(i)]) or_return)
+	return true
+}
+
+jump_no_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
+	o := as_object(r[ins_a(i)])
+	key := to_key(vm, k[ins_b(i)]) or_return
+	found := has_prop(vm, o, key) or_return
+	if found && ins_x(i) == 0 {
+		blocked := get(vm, from_cell(o), vm.names.Symbol_unscopables) or_return
+		if is_object(blocked) {
+			b := get(vm, blocked, key) or_return
+			found = !to_bool(b)
+		}
+	}
+	return found ? 0 : ins_sc(i), true
+}
+
+get_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	o := as_object(r[ins_b(i)])
+	key := to_key(vm, k[ins_c(i)]) or_return
+	still := has_prop(vm, o, key) or_return
+	if !still {
+		if ins_x(i) & STRICT != 0 { return fail(throw_reference(vm, "%s is not defined", key)) }
+		r[ins_a(i)] = UNDEFINED
+		return true
+	}
+	r[ins_a(i)] = get(vm, from_cell(o), key) or_return
+	return true
+}
+
+set_dyn :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	o := as_object(r[ins_a(i)])
+	key := to_key(vm, k[ins_c(i)]) or_return
+	strict := ins_x(i) & STRICT != 0
+	still := has_prop(vm, o, key) or_return
+	if !still && strict { return fail(throw_reference(vm, "%s is not defined", key)) }
+	return set(vm, from_cell(o), key, r[ins_b(i)], strict)
+}
+
+throw_err :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	message := as_string(k[ins_c(i)])
+	switch Error_Kind(ins_a(i)) {
+	case .Type: throw_type(vm, "%s", message)
+	case .Reference: throw_reference(vm, "%s", message)
+	case .Syntax: throw_syntax(vm, "%s", message)
+	case .Range: throw_range(vm, "%s", message)
+	}
+	return false
+}
+
+check_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	v := r[ins_a(i)]
+	switch Check_Kind(ins_x(i)) {
+	case .Iter_Result: if !is_object(v) { return fail(throw_type(vm, "Iterator result %s is not an object", v)) }
+	case .Coercible: if is_nullish(v) { return fail(throw_type(vm, "Cannot destructure %s as it is %s", v, v)) }
+	}
+	return true
+}
+
+@(private = "file")
+can_declare_function :: proc "contextless" (vm: ^VM, key: Key) -> (yes: bool, ok: bool) {
+	own := get_own(vm, vm.global, key) or_return
+	if !own.found { return is_extensible(vm, vm.global) }
+	if .Configurable in own.attrs { return true, true }
+	return .Accessor not_in own.attrs && own.attrs >= {.Writable, .Enumerable}, true
+}
+
+@(private = "file")
+declare_global_var :: proc "contextless" (vm: ^VM, key: Key, deletable: bool) -> (ok: bool) {
+	own := get_own(vm, vm.global, key) or_return
+	if own.found { return true }
+	attrs: Prop_Attrs = {.Writable, .Enumerable}
+	if deletable { attrs += {.Configurable} }
+	_, ok = define_own(vm, vm.global, key, {mask = ATTR_DEFAULT, attrs = attrs, value = UNDEFINED, get = EMPTY, set = EMPTY}, true)
+	return
+}
+
+decl_globals :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	g := (^Global_Decls)(uintptr(k[ins_c(i)]))
+	is_declared :: proc "contextless" (vm: ^VM, key: Key) -> bool {
+		box, _ := global_lexical(vm, key)
+		return box != nil
+	}
+	for names in ([2][]Key{g.lets, g.consts}) {
+		for key in names {
+			own := get_own(vm, vm.global, key) or_return
+			if is_declared(vm, key) || (own.found && .Configurable not_in own.attrs) {
+				return fail(throw_syntax(vm, "Identifier '%s' has already been declared", key))
+			}
+		}
+	}
+	for names in ([2][]Key{g.vars, g.funcs}) {
+		for key in names { if is_declared(vm, key) { return fail(throw_syntax(vm, "Identifier '%s' has already been declared", key)) } }
+	}
+	for key in g.funcs {
+		yes := can_declare_function(vm, key) or_return
+		if !yes { return fail(throw_type(vm, "Cannot declare global function '%s'", key)) }
+	}
+	extensible := is_extensible(vm, vm.global) or_return
+	for key in g.vars {
+		own := get_own(vm, vm.global, key) or_return
+		if !own.found && !extensible { return fail(throw_type(vm, "Cannot declare global variable '%s'", key)) }
+	}
+	for key in g.annex_b {
+		yes := can_declare_function(vm, key) or_return
+		if yes && !is_declared(vm, key) { declare_global_var(vm, key, g.deletable) or_return }
+	}
+	for key in g.lets { global_lexical_declare(vm, key, true) }
+	for key in g.consts { global_lexical_declare(vm, key, false) }
+	for key in g.funcs {
+		own := get_own(vm, vm.global, key) or_return
+		d := Prop_Desc{value = UNDEFINED, get = EMPTY, set = EMPTY}
+		if !own.found || .Configurable in own.attrs {
+			d.mask = ATTR_DEFAULT
+			d.attrs = {.Writable, .Enumerable}
+			if g.deletable { d.attrs += {.Configurable} }
+		}
+		define_own(vm, vm.global, key, d, true) or_return
+	}
+	for key in g.vars { declare_global_var(vm, key, g.deletable) or_return }
+	return true
+}
+
+@(private = "file")
+op_get_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !get_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
+@(private = "file")
+op_set_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	if !set_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m)
+}
+
 register_semantic_ops :: proc(d: Dispatch) {
+	d[Op.Typeof] = op_typeof
+	d[Op.Switch] = op_switch
+	d[Op.InstanceOf] = slow(instance_of_op, 0)
+	d[Op.In] = slow(in_op, 0)
+	d[Op.DelProp] = slow(del_prop, 0)
+	d[Op.DelElem] = slow(del_elem, 0)
+	d[Op.DelGlobal] = slow(del_global, 0)
+	d[Op.DeclGlobals] = slow(decl_globals, 0)
+	d[Op.GetSuper] = slow(get_super, 0)
+	d[Op.SetSuper] = slow(set_super, 0)
+	d[Op.DefElem] = slow(def_elem, 0)
+	d[Op.DefMethod] = slow(def_method, 0)
+	d[Op.SetProto] = slow(set_proto, 0)
+	d[Op.SetFnName] = slow(set_fn_name, 0)
+	d[Op.SetHome] = slow(set_home, 0)
+	d[Op.CopyProps] = slow(copy_props, 0)
+	d[Op.RestProps] = slow(rest_props, 0)
+	d[Op.NewPrivName] = slow(new_priv_name, 0)
+	d[Op.GetPriv] = op_get_priv
+	d[Op.SetPriv] = op_set_priv
+	d[Op.DefPriv] = slow(def_priv, 0)
+	d[Op.InPriv] = slow(in_priv, 0)
+	d[Op.NewClass] = slow(new_class, 0)
+	d[Op.CreateArgs] = slow(create_args, 0)
+	d[Op.CreateRest] = slow(create_rest, 0)
+	d[Op.GetIter] = op_get_iter
+	d[Op.IterNext] = op_iter_next
+	d[Op.IterClose] = op_iter_close
+	d[Op.IterRest] = slow(iter_rest, 0)
+	d[Op.JIterPristine] = op_jump_iter_pristine
+	d[Op.ForInPrep] = slow(for_in_prep, 0)
+	d[Op.ForInNext] = op_for_in_next
+	d[Op.ArraySpread] = slow(array_spread, 0)
+	d[Op.ThrowErr] = slow(throw_err, 0)
+	d[Op.Check] = slow(check_op, 0)
+	d[Op.ToObject] = slow(to_object_op, 0)
+	d[Op.JNoDyn] = slow_jump(jump_no_dyn, 0)
+	d[Op.GetDyn] = slow(get_dyn, 0)
+	d[Op.SetDyn] = slow(set_dyn, 0)
 }

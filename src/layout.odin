@@ -64,6 +64,8 @@ Key :: distinct u64
 key_is_index :: #force_inline proc "contextless" (k: Key) -> bool { return u64(k) >= TAG_INT }
 key_index    :: #force_inline proc "contextless" (k: Key) -> u32 { return u32(k) }
 key_from_index :: #force_inline proc "contextless" (i: u32) -> Key { return Key(TAG_INT | u64(i)) }
+PRIVATE_SYMBOL :: u8(1)
+key_is_private :: #force_inline proc "contextless" (k: Key) -> bool { return key_is_symbol(k) && (^Cell)(uintptr(k)).aux == PRIVATE_SYMBOL }
 key_is_symbol :: #force_inline proc "contextless" (k: Key) -> bool { return !key_is_index(k) && (^Cell)(uintptr(k)).kind == .Symbol }
 
 Prop_Attr :: enum u8 { Writable, Enumerable, Configurable, Accessor }

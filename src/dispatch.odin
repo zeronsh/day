@@ -13,6 +13,8 @@ Interp_State :: struct {
 	gets, sets:     [^]Mega_Entry,
 	empty_shapes:   [MAX_CACHED_CAP + 1]u32,
 	function_shape: u32,
+	iter:           Iter_Guard,
+	enum_cache:     [ENUM_CACHE_SIZE]Enum_Cache_Entry,
 }
 
 Slow_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool

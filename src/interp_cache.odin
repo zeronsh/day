@@ -332,6 +332,7 @@ code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 		case .GetPropInline, .GetPropOOL, .GetPropProto: if dead(vm, u32(ic)) { requicken(pc, .GetProp) }
 		case .GetPropPoly: if dead(vm, u32(ic)) || dead(vm, u32(pc[1])) { requicken(pc, .GetProp) }
 		case .GetPropPrim: requicken(pc, .GetProp)
+		case .GetPriv, .SetPriv: if dead(vm, u32(ic)) { pc[0], pc[1] = 0, 0 }
 		case .SetPropInline, .SetPropOOL: if dead(vm, u32(ic)) { drop_set(pc) }
 		case .SetPropAdd: if dead(vm, u32(ic)) || dead(vm, u32(ic >> 32)) { drop_set(pc) }
 		case .GetGlobalBox: if !cell_is_live(vm, rawptr(uintptr(ic))) { requicken(pc, .GetGlobal) }
@@ -345,5 +346,6 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	intrinsics.mem_zero(vm.interp.gets, MEGA_ENTRIES * size_of(Mega_Entry))
 	intrinsics.mem_zero(vm.interp.sets, MEGA_ENTRIES * size_of(Mega_Entry))
 	vm.interp.empty_shapes = {}
+	vm.interp.enum_cache = {}
 	vm.interp.function_shape = 0
 }
