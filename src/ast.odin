@@ -130,6 +130,7 @@ Func :: struct {
 	param_scope, body_scope: ^Scope,
 	parent: ^Func, inner_count: i32, user: rawptr,
 	module: ^Module_Info,
+	ast, ast_last: ^Ast_Block,
 }
 Class :: struct { using node: Node, end: Pos, name: string, name_scope: ^Scope, heritage: Expr, ctor: ^Func , members: []Property, field_init, static_init: ^Func }
 Syntax_Error :: struct { pos: Pos, msg: string, is_reference: bool }

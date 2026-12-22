@@ -642,7 +642,7 @@ import "core:strings"
 		p.fn = own.outer
 	}
 	fn := p_function(p, .Normal, pos, name, name_pos, is_async, is_gen) or_return
-	if name != "" && scope_find(fn.param_scope, name) < 0 { scope_add(fn.param_scope, name, .Fn_Name, name_pos, pool = &p.decl_pool) }
+	if name != "" && scope_find(fn.param_scope, name) < 0 { scope_add(fn.param_scope, name, .Fn_Name, name_pos) }
 	e := mk(p, E_Func, pos)
 	e.fn = fn
 	return e, true
@@ -776,6 +776,7 @@ import "core:strings"
 		count += 1
 	}
 	fn.params = params[:count]
+	ast_enter(p, fn)
 	lex_next(p)
 	if p.tok.kind == .LBrace {
 		lex_next(p)
@@ -797,6 +798,7 @@ import "core:strings"
 		fn.expr_body = p_value(p, no_in) or_return
 		p.scope = outer_scope
 	}
+	ast_leave(p, fn)
 	p_leave(p, &st)
 	e := mk(p, E_Func, pos)
 	e.fn = fn

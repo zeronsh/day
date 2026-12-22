@@ -34,7 +34,14 @@ NO_POS :: max(Pos)
 @(private) Private_Ref :: struct { name: string, pos: Pos }
 @(private) Block_State :: struct { scope: ^Scope, vars, funcs: int }
 
-@(private) Bump :: struct { backing: runtime.Allocator, at, end: uintptr, chunk: uint }
+@(private) Bump :: struct { backing: runtime.Allocator, at, end: uintptr, chunk: uint, block: ^Ast_Block }
+
+AST_BLOCK :: 64 << 10
+AST_BLOCK_ALIGN :: 16 << 10
+AST_SPLIT_MIN :: #config(DAY_AST_SPLIT, 128 << 10)
+AST_LEVELS :: 8
+Ast_Block :: struct { next: ^Ast_Block, live: int }
+@(private) Ast_Level :: struct { bump: Bump, pool: Decl_Pool }
 
 Parser :: struct {
 	text: string,
@@ -66,6 +73,8 @@ Parser :: struct {
 	exported: map[string]Pos,
 	local_exports: [dynamic]Private_Ref,
 	decl_pool: Decl_Pool,
+	levels: []Ast_Level,
+	level: int,
 }
 
 @(private) bump_alloc :: #force_inline proc(b: ^Bump, size, align: int) -> rawptr {
@@ -77,6 +86,7 @@ Parser :: struct {
 
 @(private) bump_refill :: #force_no_inline proc(b: ^Bump, size, align: int) -> rawptr {
 	want := uint(size + align)
+	if b.chunk == AST_BLOCK_CHUNK { return bump_block(b, size, align) }
 	if want > b.chunk / 4 {
 		p, _ := runtime.mem_alloc_bytes(size, align, b.backing)
 		return raw_data(p)
@@ -86,6 +96,63 @@ Parser :: struct {
 	b.end = b.at + uintptr(b.chunk)
 	b.chunk = min(b.chunk * 2, 1 << 20)
 	return bump_alloc(b, size, align)
+}
+
+@(private) AST_BLOCK_CHUNK :: ~uint(0)
+
+@(private) bump_block :: proc(b: ^Bump, size, align: int) -> rawptr {
+	if size > AST_BLOCK / 8 {
+		p, _ := runtime.mem_alloc_bytes(size, align, b.backing)
+		return raw_data(p)
+	}
+	bytes, _ := runtime.mem_alloc_bytes(AST_BLOCK, AST_BLOCK_ALIGN, b.backing)
+	block := (^Ast_Block)(raw_data(bytes))
+	block.live = 1
+	if b.block != nil { b.block.next = block }
+	b.block = block
+	b.at, b.end = uintptr(block) + size_of(Ast_Block), uintptr(block) + AST_BLOCK
+	return bump_alloc(b, size, align)
+}
+
+@(private) ast_enter :: proc(p: ^Parser, fn: ^Func) {
+	if p.level + 1 >= len(p.levels) { return }
+	p.levels[p.level] = {p.bump^, p.decl_pool}
+	p.level += 1
+	p.bump^, p.decl_pool = p.levels[p.level].bump, {}
+	if p.bump.block == nil { bump_block(p.bump, 0, 1) } else { p.bump.block.live += 1 }
+	fn.ast = p.bump.block
+}
+
+@(private) ast_leave :: proc(p: ^Parser, fn: ^Func) {
+	if fn.ast == nil { return }
+	fn.ast_last = p.bump.block
+	p.levels[p.level].bump = p.bump^
+	p.level -= 1
+	p.bump^, p.decl_pool = p.levels[p.level].bump, p.levels[p.level].pool
+	p.tok.str, p.tok.raw = p_keep(p, p.tok.str), p_keep(p, p.tok.raw)
+}
+
+@(private) p_keep :: proc(p: ^Parser, s: string) -> string {
+	if s == "" || uintptr(raw_data(s)) - uintptr(raw_data(p.text)) < uintptr(len(p.text)) { return s }
+	return strings.clone(s)
+}
+
+ast_release :: proc "contextless" (fn: ^Func) {
+	if fn.ast == nil { return }
+	block, last := fn.ast, false
+	for !last {
+		next := block.next
+		last = block == fn.ast_last
+		block.live -= 1
+		if block.live == 0 {
+			when ODIN_DEBUG {
+				bytes := ([^]u8)(block)
+				for i in 0 ..< AST_BLOCK { bytes[i] = 0xdb }
+			} else { pages_clear(uintptr(block), AST_BLOCK) }
+		}
+		block = next
+	}
+	fn.ast = nil
 }
 
 @(private) bump_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, align: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
@@ -508,6 +575,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	}
 	outer_scope, outer_strict := p.scope, p.strict
 	p_enter(p, (^Fn_State)(uintptr(&st)), fn)
+	ast_enter(p, fn)
 	p.scope = p_new_scope(p, .Function_Params, fn, outer_scope)
 	fn.param_scope = p.scope
 	open := p.tok.pos
@@ -526,6 +594,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	if p.tok.kind != .RBrace { return nil, p_unexpected(p) }
 	p.scope, p.strict = outer_scope, outer_strict
 	lex_next(p)
+	ast_leave(p, fn)
 	p_leave(p, &st)
 	return fn, true
 }
@@ -596,6 +665,10 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 		strict = opts.strict || opts.goal == .Module,
 		outer_private = opts.private_names,
 		stack_floor = uintptr(&probe) - (uintptr(&probe) - native_stack_floor()) / 2,
+	}
+	if len(p.text) >= AST_SPLIT_MIN {
+		p.levels = make([]Ast_Level, AST_LEVELS)
+		for &l in p.levels { l.bump = {backing = b.backing, chunk = AST_BLOCK_CHUNK} }
 	}
 	heap := runtime.heap_allocator()
 	p.exprs.allocator, p.stmts.allocator, p.props.allocator, p.params.allocator, p.declarators.allocator = heap, heap, heap, heap, heap

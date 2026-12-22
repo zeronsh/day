@@ -39,7 +39,8 @@ Gen :: struct {
 	code: [dynamic]Ins,
 	k: [dynamic]Value,
 	k_index: Index,
-	inner: [dynamic]^Code,
+	inner, built: [dynamic]^Code,
+	replayed: int,
 	upvals: [dynamic]Upval_Desc,
 	upval_index: Index,
 	module_index: Index,
@@ -466,23 +467,25 @@ take_gen :: proc(r: ^Resolver) -> ^Gen {
 	g := new(Gen, r.keep)
 	append_one(&r.gens, g)
 	h := r.scratch.backing
-	g.code.allocator, g.k.allocator, g.inner.allocator, g.upvals.allocator, g.handlers.allocator, g.lines.allocator = h, h, h, h, h, h
+	g.code.allocator, g.k.allocator, g.inner.allocator, g.built.allocator, g.upvals.allocator, g.handlers.allocator, g.lines.allocator = h, h, h, h, h, h, h
 	g.labels.allocator, g.patches.allocator, g.tables.allocator, g.ctl.allocator, g.stubs.allocator = h, h, h, h, h
 	g.pending_labels.allocator, g.member_index.allocator = h, h
 	return g
 }
 
 free_gen :: proc(g: ^Gen) {
-	delete(g.code); delete(g.k); delete(g.inner); delete(g.upvals); delete(g.handlers); delete(g.lines); delete(g.labels)
+	delete(g.code); delete(g.k); delete(g.inner); delete(g.built); delete(g.upvals); delete(g.handlers); delete(g.lines); delete(g.labels)
 	delete(g.patches); delete(g.tables); delete(g.ctl); delete(g.stubs); delete(g.pending_labels); delete(g.member_index)
 	for ix in ([]Index{g.k_index, g.upval_index, g.module_index, g.cached}) { delete(ix.slots, g.r.scratch.backing) }
 }
 
-reset_gen :: proc(g: ^Gen) {
-	clear(&g.code); clear(&g.k); clear(&g.inner); clear(&g.upvals); clear(&g.handlers); clear(&g.lines); clear(&g.labels)
+reset_gen :: proc(g: ^Gen, retry: bool) {
+	if !retry { clear(&g.built); clear(&g.upvals); index_clear(&g.upval_index) }
+	g.replayed = 0
+	clear(&g.code); clear(&g.k); clear(&g.inner); clear(&g.handlers); clear(&g.lines); clear(&g.labels)
 	clear(&g.patches); clear(&g.tables); clear(&g.ctl); clear(&g.stubs); clear(&g.pending_labels)
 	if len(g.member_index) != 0 { clear(&g.member_index) }
-	index_clear(&g.k_index); index_clear(&g.upval_index); index_clear(&g.module_index); index_clear(&g.cached)
+	index_clear(&g.k_index); index_clear(&g.module_index); index_clear(&g.cached)
 	g.env = nil
 	g.next, g.high, g.local_top, g.line_pc, g.disposal, g.protected, g.last_op = 0, 0, 0, 0, 0, 0, 0
 }
@@ -495,7 +498,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 	mark := arena_mark(&r.scratch)
 	context.allocator = arena_allocator(&r.scratch)
 	attempt: for long in ([]bool{false, true}) {
-		reset_gen(g)
+		reset_gen(g, long)
 		g.vm, g.src, g.r, g.fn, g.func, g.parent, g.out, g.roots, g.err = vm, src, r, fn, fn.func, parent, out, roots, err
 		g.long_jumps, g.strict = long, fn.func.is_strict
 		g.completion, g.fresh = NO_REG, NO_REG

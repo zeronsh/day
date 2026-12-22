@@ -233,9 +233,18 @@ enter_body_scope :: proc(g: ^Gen) {
 }
 
 gen_inner :: proc(g: ^Gen, fn: ^Fn, name: string) -> int {
-	code := gen_function(g.vm, g.src, g.r, fn, g, g.roots, name, g.err)
-	append_one(&g.inner, code)
+	append_one(&g.inner, inner_code(g, fn, name))
 	return len(g.inner) - 1
+}
+
+inner_code :: proc(g: ^Gen, fn: ^Fn, name: string) -> ^Code {
+	if g.replayed == len(g.built) {
+		when ODIN_DEBUG { assert(fn.func.ast != nil || fn.func.ast_last == nil) }
+		append_one(&g.built, gen_function(g.vm, g.src, g.r, fn, g, g.roots, name, g.err))
+		if g.err^ == nil { ast_release(fn.func) }
+	}
+	g.replayed += 1
+	return g.built[g.replayed - 1]
 }
 
 gen_closure :: proc(g: ^Gen, func: ^Func, name: string, dst: int) {
@@ -251,7 +260,7 @@ create_functions :: proc(g: ^Gen, e: ^Env, index: int, cursor: ^int) {
 		if in_module_slot(b) {
 			slot := module_slot(g.vm, g.module, b.name)
 			if !b.reassigned { module_slot_const(g.module, slot) }
-			module_slot_function(g.vm, g.module, slot, gen_function(g.vm, g.src, g.r, (^Fn)(b.func.user), g, g.roots, b.name == DEFAULT_EXPORT_NAME ? "default" : b.name, g.err))
+			module_slot_function(g.vm, g.module, slot, inner_code(g, (^Fn)(b.func.user), b.name == DEFAULT_EXPORT_NAME ? "default" : b.name))
 			continue
 		}
 		if b.boxed || b.alias != nil || b.in_eval_vars {
