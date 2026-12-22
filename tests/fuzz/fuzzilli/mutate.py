@@ -195,11 +195,12 @@ def work(index, args, files, until):
         print(f"[{index}] {time.time() - started:.0f}s runs {runs} edges {bin(seen).count('1')} corpus {len(corpus)} {counts}", flush=True)
 
     def sync():
-        for name in os.listdir(shared_dir):
-            if name not in imported:
-                imported.add(name)
-                with open(os.path.join(shared_dir, name), "rb") as file:
-                    attempt(file.read().decode("utf8", "surrogatepass"), False)
+        fresh = [name for name in os.listdir(shared_dir) if name not in imported]
+        rng.shuffle(fresh)
+        for name in fresh[:200]:
+            imported.add(name)
+            with open(os.path.join(shared_dir, name), "rb") as file:
+                attempt(file.read().decode("utf8", "surrogatepass"), False)
 
     for name in files[index::args.jobs]:
         if time.time() > until:
