@@ -41,7 +41,7 @@ static const char *endless[] = {
 	"/((a|b)*)\\1d/.test('ab'.repeat(1 << 18))",
 	"/a[^b]*?b\\1()/.test('a'.repeat(1 << 21))",
 	"/a[^\\u0101]*\\u0101\\1()/.test('a\\u0100'.repeat(1 << 20))",
-	"/^(?=(a+)+b)/.test('a'.repeat(60))",
+	"/^(?=(a+)+\\1b)/.test('a'.repeat(60))",
 	"/(?:(a)|b)*\\1c/.test('ab'.repeat(1 << 18))",
 	"/(?:(ab)|c)*\\1d/.test('ab'.repeat(1 << 18))",
 	"/(\\u{61}|.)*?\\1\\1b/u.test('\\u0100'.repeat(5000))",
