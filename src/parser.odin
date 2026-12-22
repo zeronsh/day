@@ -9,11 +9,9 @@ Parse_Options :: struct {
 	strict, allow_new_target, allow_super_prop, allow_super_call, in_class_field: bool,
 	private_names: []string,
 	params_end: Pos,
-	stack_floor: uintptr,
 }
 
 NO_POS :: max(Pos)
-@(private) DEFAULT_PARSE_STACK :: 3 << 20
 @(private) INDEXED_SCOPE_SIZE :: 8
 
 @(private) Use :: enum u8 { Args, This, Super, New_Target, Direct_Eval }
@@ -50,6 +48,7 @@ Parser :: struct {
 	stack_floor: uintptr,
 	err: Maybe(Syntax_Error),
 	bump: ^Bump,
+	id_sets: [2]Re_Set,
 	exprs: [dynamic]Expr,
 	stmts: [dynamic]Stmt,
 	props: [dynamic]Property,
@@ -569,7 +568,7 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 		module = opts.goal == .Module,
 		strict = opts.strict || opts.goal == .Module,
 		outer_private = opts.private_names,
-		stack_floor = opts.stack_floor != 0 ? opts.stack_floor : uintptr(&probe) - DEFAULT_PARSE_STACK,
+		stack_floor = uintptr(&probe) - (uintptr(&probe) - native_stack_floor()) / 2,
 	}
 	if !p_program(&p, opts, &fn) || p.err != nil {
 		if p.err == nil { p_unexpected(&p) }

@@ -251,13 +251,13 @@ lex_next :: proc(p: ^Parser) {
 		if c == '\\' {
 			ok: bool
 			r, next, ok = lex_unicode_escape(text, i + 1)
-			if !ok || !(first ? is_id_start(r) : is_id_part(r)) { lex_fail(p, i, "Invalid Unicode escape sequence"); return }
+			if !ok || !(first ? p_is_id(p, r, true) : p_is_id(p, r, false)) { lex_fail(p, i, "Invalid Unicode escape sequence"); return }
 			escaped = true
 		} else {
 			w: int
 			r, w = utf8.decode_rune(text[i:])
 			next = i + w
-			if !(first ? is_id_start(r) : is_id_part(r)) {
+			if !(first ? p_is_id(p, r, true) : p_is_id(p, r, false)) {
 				if first { lex_fail(p, i, "Invalid or unexpected token"); return }
 				break
 			}
@@ -273,6 +273,14 @@ lex_next :: proc(p: ^Parser) {
 	if private { t.kind = .Private_Name; return }
 	t.kind = keyword_of(t.str)
 	if escaped && t.kind < FIRST_IDENT { t.kind = .Escaped_Keyword }
+}
+
+@(private) p_is_id :: proc(p: ^Parser, r: rune, first: bool) -> bool {
+	if r < 128 { return (first ? Char_Class.Id_Start : .Id_Part) in char_class[u8(r)] }
+	if !first && (r == 0x200c || r == 0x200d) { return true }
+	set := &p.id_sets[int(first)]
+	if len(set) == 0 { set^, _ = re_binary_property(first ? "ID_Start" : "ID_Continue") }
+	return re_set_has(set[:], u32(r))
 }
 
 @(private) hex_value :: #force_inline proc "contextless" (c: u8) -> u32 { return u32(c & 15) + (c > '9' ? 9 : 0) }
@@ -459,7 +467,7 @@ lex_regex :: proc(p: ^Parser) -> (pattern, flags: string, ok: bool) {
 	if seen & UNICODE == UNICODE || (i < len(text) && text[i] == '\\') { lex_fail(p, flags_start, "Invalid regular expression flags"); return }
 	if i < len(text) && text[i] >= 0x80 {
 		r, _ := utf8.decode_rune(text[i:])
-		if is_id_part(r) { lex_fail(p, i, "Invalid regular expression flags"); return }
+		if p_is_id(p, r, false) { lex_fail(p, i, "Invalid regular expression flags"); return }
 	}
 	if message, valid := re_validate(pattern, text[flags_start:i]); !valid {
 		lex_fail(p, start, strings.concatenate({"Invalid regular expression: /", pattern, "/: ", message}))
@@ -589,7 +597,7 @@ lex_regex :: proc(p: ^Parser) -> (pattern, flags: string, ok: bool) {
 		bad := .Id_Part in char_class[c] || c == '\\'
 		if c >= 0x80 {
 			r, _ := utf8.decode_rune(text[i:])
-			bad = is_id_start(r)
+			bad = p_is_id(p, r, true)
 		}
 		if bad { lex_fail(p, i, "Invalid or unexpected token"); return }
 	}

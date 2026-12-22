@@ -243,6 +243,7 @@ import "core:strings"
 		k := p.tok.kind
 		prec := int(binary_prec[k])
 		if prec < min_prec || prec == 0 || (no_in && k == .In) { return left, true }
+		if k == .Exp { p_check_depth(p) or_return }
 		lex_next(p)
 		right := p_binary(p, k == .Exp ? prec : prec + 1, no_in) or_return
 		if prec <= 3 {
