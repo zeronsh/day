@@ -40,6 +40,7 @@ means, and the frontier table: stripped binary size, startup time and peak memor
       --json PATH      write all measurements; - prints them as the last line
       --baseline PATH  take the other engines from a results file instead of running them
       --compare        interleave two day binaries; reports time and retired instructions
+      --profile        loop each selected test on day for 3 s and print its hottest functions (macOS sample)
       --rss            add a peak memory table per test
       --bless          recompute the expected value of the selected tests with node
       --list           list tests
@@ -61,6 +62,7 @@ const { values: opts, positionals } = parseArgs({
     json: { type: "string" },
     baseline: { type: "string" },
     compare: { type: "boolean" },
+    profile: { type: "boolean" },
     rss: { type: "boolean" },
     bless: { type: "boolean" },
     list: { type: "boolean" },
@@ -277,6 +279,24 @@ function save(data) {
   else writeFileSync(opts.json, JSON.stringify(data, null, 1) + "\n");
 }
 
+function profile(tests) {
+  for (const t of tests) {
+    const source = readFileSync(t.path, "utf8").replace(/^const expected =[\s\S]*$/m, "for (;;) main();\n");
+    if (/async function main/.test(source)) {
+      console.log(`${t.id}: asynchronous, skipped`);
+      continue;
+    }
+    const file = join(BUILD, `profile-${t.name}.js`), report = join(BUILD, `profile-${t.name}.txt`);
+    writeFileSync(file, source);
+    const child = spawn(ENGINES.day.command[0], [file], { stdio: "ignore" });
+    const r = spawnSync("sample", [String(child.pid), "3", "1", "-mayDie", "-file", report], { encoding: "utf8" });
+    child.kill("SIGKILL");
+    if (r.status !== 0 || !existsSync(report)) fail(`sample failed: ${r.stderr}`);
+    const top = /Sort by top of stack[^\n]*\n([\s\S]*?)\n\n/.exec(readFileSync(report, "utf8"));
+    console.log(`${t.id} (call graph in ${report})\n${top?.[1].split("\n").slice(0, 25).join("\n") ?? "no samples"}\n`);
+  }
+}
+
 function bless(tests) {
   for (const t of tests) {
     const source = readFileSync(t.path, "utf8");
@@ -305,6 +325,7 @@ async function main() {
   if (!tests.length) fail("no test matches");
   if (opts.list) return console.log(tests.map((t) => t.id).join("\n"));
   if (opts.bless) return bless(tests);
+  if (opts.profile) return profile(tests);
   if (!process.env.DAY_BENCH_LOCKED && existsSync(CACHE)) rerunUnderLock();
   const reps = Number(opts.reps ?? (opts.quick ? 2 : 3));
 

@@ -22,5 +22,5 @@ function defs(a, b = () => a, c = b()) { var a = 5; return [a, b(), c].join(); }
 function depth(n) { return n === 0 ? 0 : 1 + depth(n - 1); } log(depth(5000));
 try { (function r() { r(); })(); } catch (e) { log(e instanceof RangeError); }
 var fnExpr = function () {}; const arrowNamed = () => {}; log(fnExpr.name, arrowNamed.name, (class {}).name === "", ({ m() {} }).m.name, ({ get g() { return 1; } }).g);
-log(eval("1+2"), eval("var ev = 5; ev * 2"), typeof ev, (0, eval)("typeof o"), new Function("a", "b", "return a*b")(6, 7));
+log(eval("1+2"), eval("var ev = 5; ev * 2"), typeof ev, (0, eval)("typeof Math"), new Function("a", "b", "return a*b")(6, 7));
 function ev2() { let local = 3; eval("local = 4; var made = 1"); return local + made; } log(ev2());
