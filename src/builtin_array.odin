@@ -5,12 +5,6 @@ import "base:intrinsics"
 MAX_SAFE_LENGTH :: i64(1) << 53 - 1
 MAX_EAGER_LENGTH :: 1 << 25
 
-Callback :: struct { fn, this: Value }
-
-callback_init :: #force_inline proc "contextless" (vm: ^VM, fn, this: Value) -> Callback { return {fn, this} }
-callback_call :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback, a, b, c: Value) -> (Value, bool) { return call(vm, cb.fn, cb.this, a, b, c) }
-callback_compare :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback, a, b: Value) -> (Value, bool) { return call(vm, cb.fn, UNDEFINED, a, b) }
-
 Slot_Guard :: struct { object: ^Object, shape: u32, slot: int, value: Value }
 
 slot_guard :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> Slot_Guard {
@@ -301,11 +295,13 @@ array_at :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int)
 array_for_each :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { continue }
-		callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		callback_element(vm, &cb, v, i, o) or_return
 	}
 	return UNDEFINED, true
 }
@@ -314,11 +310,13 @@ array_map :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
 	a, fresh := species_create(vm, o, len) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { continue }
-		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		r := callback_element(vm, &cb, v, i, o) or_return
 		store_result(vm, a, fresh, i, r) or_return
 	}
 	return from_cell(a), true
@@ -328,12 +326,14 @@ array_filter :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
 	a, fresh := species_create(vm, o, 0) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	to := i64(0)
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { continue }
-		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		r := callback_element(vm, &cb, v, i, o) or_return
 		if r == FALSE || (r != TRUE && !to_bool(r)) { continue }
 		append_result(vm, a, fresh, to, v) or_return
 		to += 1
@@ -344,11 +344,13 @@ array_filter :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 array_some :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { continue }
-		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		r := callback_element(vm, &cb, v, i, o) or_return
 		if to_bool(r) { return TRUE, true }
 	}
 	return FALSE, true
@@ -357,11 +359,13 @@ array_some :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 array_every :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { continue }
-		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		r := callback_element(vm, &cb, v, i, o) or_return
 		if !to_bool(r) { return FALSE, true }
 	}
 	return TRUE, true
@@ -371,11 +375,13 @@ array_every :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 find_with :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $backward, $want_index: bool) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	for n := i64(0); n < len; n += 1 {
 		i := backward ? len - 1 - n : n
 		v := element_get(vm, o, i) or_return
-		r := callback_call(vm, &cb, v, from_i64(i), from_cell(o)) or_return
+		r := callback_element(vm, &cb, v, i, o) or_return
 		if to_bool(r) { return want_index ? from_i64(i) : v, true }
 	}
 	return want_index ? from_int(-1) : UNDEFINED, true
@@ -390,17 +396,20 @@ array_find_last_index :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 reduce_with :: #force_inline proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int, $backward: bool) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
-	fn := args[0]
 	n := i64(0)
 	acc := EMPTY
 	if argc > 1 { acc = args[1] }
 	for ; acc == EMPTY && n < len; n += 1 { acc = element_if_present(vm, o, backward ? len - 1 - n : n) or_return }
 	if acc == EMPTY { return throw_type(vm, "Reduce of empty array with no initial value") }
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], UNDEFINED, 4) or_return
+	defer callback_end(vm, &cb)
 	for ; n < len; n += 1 {
 		i := backward ? len - 1 - n : n
 		v := element_if_present(vm, o, i) or_return
 		if v == EMPTY { continue }
-		acc = call(vm, fn, UNDEFINED, acc, v, from_i64(i), from_cell(o)) or_return
+		cb.frame[1], cb.frame[2], cb.frame[3], cb.frame[4] = acc, v, from_i64(i), from_cell(o)
+		acc = callback_run(vm, &cb) or_return
 	}
 	return acc, true
 }
@@ -703,7 +712,7 @@ flatten_into :: proc "contextless" (vm: ^VM, out: ^Object, fresh: bool, src: ^Ob
 	for i := i64(0); i < len; i += 1 {
 		v := element_if_present(vm, src, i) or_return
 		if v == EMPTY { continue }
-		if mapper != nil { v = callback_call(vm, mapper, v, from_i64(i), from_cell(src)) or_return }
+		if mapper != nil { v = callback_element(vm, mapper, v, i, src) or_return }
 		nested := false
 		if depth > 0 { nested = is_array(vm, v) or_return }
 		if nested {
@@ -731,7 +740,9 @@ array_flat_map :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc
 	o, len := this_array(vm, this) or_return
 	require_callable(vm, arg(args, argc, 0)) or_return
 	a, fresh := species_create(vm, o, 0) or_return
-	cb := callback_init(vm, args[0], arg(args, argc, 1))
+	cb: Callback = ---
+	callback_init(vm, &cb, args[0], arg(args, argc, 1), 3) or_return
+	defer callback_end(vm, &cb)
 	flatten_into(vm, a, fresh, o, len, 0, 1, &cb) or_return
 	return from_cell(a), true
 }
@@ -857,7 +868,9 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	items, mapper := arg(args, argc, 0), arg(args, argc, 1)
 	mapping := mapper != UNDEFINED
 	if mapping { require_callable(vm, mapper) or_return }
-	cb := callback_init(vm, mapper, arg(args, argc, 2))
+	cb: Callback = ---
+	if mapping { callback_init(vm, &cb, mapper, arg(args, argc, 2), 2) or_return }
+	defer if mapping { callback_end(vm, &cb) }
 	method := get(vm, items, vm.names.Symbol_iterator) or_return
 	if !is_nullish(method) {
 		require_callable(vm, method) or_return
@@ -870,7 +883,7 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 				return from_cell(a), true
 			}
 			stored := true
-			if mapping { v, stored = call(vm, cb.fn, cb.this, v, from_i64(i)) }
+			if mapping { v, stored = callback_pair(vm, &cb, v, from_i64(i)) }
 			if stored { stored = append_result(vm, a, fresh, i, v) }
 			if !stored {
 				iter_close(vm, &it, true)
@@ -883,7 +896,7 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	a, fresh := construct_for(vm, this, len) or_return
 	for i := i64(0); i < len; i += 1 {
 		v := element_get(vm, src, i) or_return
-		if mapping { v = call(vm, cb.fn, cb.this, v, from_i64(i)) or_return }
+		if mapping { v = callback_pair(vm, &cb, v, from_i64(i)) or_return }
 		store_result(vm, a, fresh, i, v) or_return
 	}
 	if !fresh { set_length(vm, a, len) or_return }

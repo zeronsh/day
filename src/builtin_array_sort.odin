@@ -5,7 +5,7 @@ Compare_Context :: struct { vm: ^VM, cb: Callback }
 
 @(private="file")
 comparator_greater :: proc "contextless" (ctx: ^Compare_Context, a, b: Value) -> (greater: bool, ok: bool) {
-	r := callback_compare(ctx.vm, &ctx.cb, a, b) or_return
+	r := callback_pair(ctx.vm, &ctx.cb, a, b) or_return
 	if is_int(r) { return as_int(r) > 0, true }
 	f := to_number(ctx.vm, r) or_return
 	return f > 0, true
@@ -144,7 +144,10 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 			}
 		}
 		scratch := new_array(vm, u32(n / 2 + 1))
-		ctx := Compare_Context{vm, callback_init(vm, comparator, UNDEFINED)}
+		ctx: Compare_Context = ---
+		ctx.vm = vm
+		callback_init(vm, &ctx.cb, comparator, UNDEFINED, 2) or_return
+		defer callback_end(vm, &ctx.cb)
 		return merge_sort(&ctx, buf.bf, n, scratch.bf, comparator_greater)
 	}
 
