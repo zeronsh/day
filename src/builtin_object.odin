@@ -346,6 +346,7 @@ set_integrity :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> (done
 test_integrity :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> (yes: bool, ok: bool) {
 	extensible := is_extensible(vm, o) or_return
 	if extensible { return false, true }
+	if o.kind != .Proxy && o.kind != .Typed_Array && o.kind != .Module_Namespace && o.kind != .Global && integrity_known(vm, o, frozen) { return true, true }
 	keys := own_keys(vm, o, .All) or_return
 	for i in 0 ..< int(elem_hdr(keys).len) {
 		key := to_key(vm, keys.bf[i]) or_return

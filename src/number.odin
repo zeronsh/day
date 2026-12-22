@@ -222,16 +222,14 @@ num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String {
 			buf[end] = u8(d)
 			end += 1
 			frac -= f64(d)
-			if frac > 0.5 || (frac == 0.5 && d & 1 != 0) {
-				if frac + delta > 1 {
-					for {
-						end -= 1
-						if end == POINT { whole += 1; break }
-						c := int(buf[end])
-						if c + 1 < radix { buf[end] = u8(c + 1); end += 1; break }
-					}
-					break
+			if frac + delta > 1 && (frac > 0.5 || (frac == 0.5 && d & 1 != 0)) {
+				for {
+					end -= 1
+					if end == POINT { whole += 1; break }
+					c := int(buf[end])
+					if c + 1 < radix { buf[end] = u8(c + 1); end += 1; break }
 				}
+				break
 			}
 			if frac < delta { break }
 		}

@@ -1109,9 +1109,13 @@ prevent_extensions :: proc "contextless" (vm: ^VM, o: ^Object) -> (done: bool, o
 	return true, true
 }
 
+integrity_known :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> bool {
+	return (frozen ? Shape_Flag.Frozen_Elements : Shape_Flag.Sealed_Elements) in obj_shape(vm, o).sflags
+}
+
 set_integrity_ordinary :: proc "contextless" (vm: ^VM, o: ^Object, frozen: bool) -> (handled: bool) {
 	if o.kind == .Proxy || o.kind == .Typed_Array || o.kind == .Module_Namespace || o.kind == .Global { return false }
-	if (frozen ? Shape_Flag.Frozen_Elements : Shape_Flag.Sealed_Elements) not_in obj_shape(vm, o).sflags { restrict(vm, o, frozen ? KEY_FREEZE : KEY_SEAL) }
+	if !integrity_known(vm, o, frozen) { restrict(vm, o, frozen ? KEY_FREEZE : KEY_SEAL) }
 	return true
 }
 
@@ -1119,7 +1123,7 @@ own_keys :: proc "contextless" (vm: ^VM, o: ^Object, filter: Keys_Filter) -> (re
 	if o.kind == .Proxy { return proxy_own_keys(vm, (^Proxy)(o), filter) }
 	if o.kind == .Module_Namespace { return namespace_own_keys(vm, o, filter), true }
 	materialize(vm, o)
-	out := new_array(vm, 0)
+	out := new_array(vm, 0, filter == .Symbols || elem_is_sparse(o) ? 0 : obj_shape(vm, o).count + elem_hdr(o).len)
 	if filter != .Symbols {
 		n := o.kind == .String_Object ? int(as_string((^Wrapper)(o).value).len) : o.kind == .Typed_Array ? (^Typed_Array)(o).len : 0
 		for i in 0 ..< n { array_push(vm, out, key_to_value(vm, key_from_i64(vm, i64(i)))) }
