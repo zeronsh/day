@@ -5,6 +5,8 @@ import { patterns } from "./patterns.mjs";
 import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
 import { edges } from "./edges.mjs";
+import { early } from "./early.mjs";
+import { members } from "./members.mjs";
 import { modules } from "./modules.mjs";
 import { scopes } from "./scopes.mjs";
 import { sites } from "./sites.mjs";
@@ -36,6 +38,8 @@ export const PROFILES = {
   edges,
   modules,
   scopes,
+  members,
+  early,
 };
 
 export function generate(profile, seed) {
