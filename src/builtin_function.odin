@@ -235,7 +235,7 @@ function_proto_has_instance :: proc "contextless" (vm: ^VM, this: Value, args: [
 }
 
 throw_restricted :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	if is_kind(this, .Function) && (^Function)(as_object(this)).code.cflags & {.Strict, .Arrow, .Method, .Generator, .Async, .Class_Ctor} == {} { return UNDEFINED, true }
+	if is_kind(this, .Function) && (^Function)(as_object(this)).code.cflags & {.Strict, .Arrow, .Method, .Generator, .Async, .Class_Ctor} == {} { return NULL, true }
 	return throw_type(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
 }
 
