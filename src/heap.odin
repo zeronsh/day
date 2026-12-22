@@ -331,7 +331,7 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	gc_collect(vm, full)
 	if !full { return }
 	total = h.live + h.external + pending
-	if total < h.limit_at - h.limit_at >> 5 { h.limit_at = h.limit } else { heap_exhaust(vm) }
+	if total < h.limit - h.limit >> 5 { h.limit_at = h.limit } else if total >= h.limit_at - h.limit_at >> 5 { heap_exhaust(vm) }
 }
 
 HEAP_STEP :: 64 << 10

@@ -24,3 +24,11 @@ console.log(sparse.length, sparse[4000001], joined.length, joined.join("|"));
 let kept = 0;
 for (let i = 0; i < 300; i++) kept += new ArrayBuffer(1 << 18).byteLength === 1 << 18;
 console.log(kept);
+
+const held = [];
+let thrown = 0;
+try { while (limited || held.length < 9) held.push(new ArrayBuffer(1 << 20)); } catch (e) { thrown++; }
+for (let round = 0; round < 60; round++) {
+  try { for (let i = 0, s = 0; i < 3000; i++) s += [i, { i }, "k" + i].length; } catch (e) { thrown++; }
+}
+console.log("errors while the data is kept", thrown <= 2);
