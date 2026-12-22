@@ -176,6 +176,7 @@ resolve_program :: proc(func: ^Func, outer: ^Env = nil) -> (fn: ^Fn, r: ^Resolve
 	if outer != nil {
 		fn.parent = outer.fn
 		fn.in_field_init = outer.fn.in_field_init
+		fn.create_region, fn.create_tick = outer.fn.region, 1
 	}
 	r.fn = fn
 	fn.region = new(Region)
@@ -184,7 +185,7 @@ resolve_program :: proc(func: ^Func, outer: ^Env = nil) -> (fn: ^Fn, r: ^Resolve
 	declare_scope(r, fn.body_env)
 	if outer != nil && !func.is_strict { bind_eval_vars(r, fn) }
 	create_globals(r, fn.body_env)
-	walk_body(r, fn.body_env, func.body, func.kind == .Module)
+	walk_body(r, fn.body_env, func.body, func.kind == .Module || (outer != nil && !func.is_strict))
 	if func.kind == .Module { fix_module_bindings(r, fn) }
 	for b in r.self_refs { if b.reassigned { b.captured, b.boxed = true, true } }
 	return
@@ -209,7 +210,7 @@ bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 		b.global = at_global
 		b.alias = target
 		b.in_eval_vars = target == nil && !at_global
-		if b.in_eval_vars { fn.eval_vars = vars }
+		if b.in_eval_vars { fn.eval_vars = vars; touch(r, vars, .Read, 0) }
 	}
 }
 
@@ -936,7 +937,7 @@ capture_everything :: proc(r: ^Resolver, call: ^E_Call) {
 }
 
 eval_capture :: proc(r: ^Resolver, b: ^Binding) {
-	if b.kind == .This && b.fn.func.kind != .Derived_Ctor && b.fn == r.fn { return }
+	if b.kind == .This && b.fn.func.kind != .Derived_Ctor && b.fn == r.fn { b.touched = true; return }
 	if b.self_fn != nil && b.kind == .Fn_Name { b.self_fn = nil }
 	touch(r, b, .Capture_All, 0)
 	b.captured, b.boxed, b.reassigned = true, true, true

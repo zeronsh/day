@@ -53,6 +53,7 @@ gen_body :: proc(g: ^Gen) {
 	if func.is_generator { emit(g, .GenStart) }
 	if func.kind == .Script || func.kind == .Eval || func.kind == .Module { gen_program_prologue(g) }
 	if fn.body_env.scope != func.param_scope { enter_body_scope(g) }
+	if func.kind == .Eval && fn.eval_vars != nil { declare_eval_vars(g) }
 	if func.expr_body != nil {
 		mark := g.next
 		v := expr_any(g, func.expr_body)
@@ -227,6 +228,24 @@ create_functions :: proc(g: ^Gen, e: ^Env, index: int, cursor: ^int) {
 			store_function(g, b, t)
 			g.next = mark
 		} else { gen_closure(g, b.func, b.name, b.reg) }
+	}
+}
+
+declare_eval_vars :: proc(g: ^Gen) {
+	mark := g.next
+	defer g.next = mark
+	vars, v := temp(g), temp(g)
+	load_binding(g, g.fn.eval_vars, false, vars)
+	load_prim(g, v, UNDEFINED)
+	for &d in g.fn.body_env.scope.decls {
+		b := (^Binding)(d.user)
+		if b.kind != .Var || !b.in_eval_vars { continue }
+		define, done := new_label(g), new_label(g)
+		jump_ab(g, .JNoDyn, vars, name_k(g, b.name), define, 1)
+		jump(g, done)
+		bind(g, define)
+		set_named(g, vars, b.name, v)
+		bind(g, done)
 	}
 }
 
