@@ -37,7 +37,7 @@ means, and the frontier table: stripped binary size, startup time and peak memor
   -m, --metric NAME    compare ms (default), cycles or instructions; the last two hold up under load
   -t, --timeout SEC    limit for one run (default 20)
       --day PATH       day binary (default build/day-release)
-      --json PATH      write all measurements
+      --json PATH      write all measurements; - prints them as the last line
       --baseline PATH  take the other engines from a results file instead of running them
       --compare        interleave two day binaries; reports time and retired instructions
       --rss            add a peak memory table per test
@@ -91,10 +91,14 @@ function findTests() {
   ).filter((t) => (!wanted.length || wanted.some((w) => t.id.includes(w))) && (!opts.quick || QUICK.includes(t.name)));
 }
 
+const mac = platform() === "darwin";
+const PERF = ["perf", "stat", "-x,", "-e", "instructions:u,cycles:u"];
+const hasPerf = !mac && /\d+,,instructions:u/.test(spawnSync(PERF[0], [...PERF.slice(1), "true"], { encoding: "utf8" }).stderr ?? "");
+const MEASURE = [...(hasPerf ? PERF : []), "/usr/bin/time", mac ? "-l" : "-v"];
+
 function execute(engine, file, seconds) {
   return new Promise((done) => {
-    const mac = platform() === "darwin";
-    const child = spawn("/usr/bin/time", [mac ? "-l" : "-v", ...engine.command, file], {
+    const child = spawn(MEASURE[0], [...MEASURE.slice(1), ...engine.command, file], {
       detached: true,
       env: { ...process.env, ...engine.env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -118,8 +122,8 @@ function execute(engine, file, seconds) {
       done({
         ms: ms && code === 0 ? Number(ms[1]) : undefined,
         rss: mac ? number(/(\d+)\s+maximum resident set size/) : number(/Maximum resident set size \(kbytes\): (\d+)/, 1024),
-        instructions: number(/(\d+)\s+instructions retired/),
-        cycles: number(/(\d+)\s+cycles elapsed/),
+        instructions: number(/(\d+)(?:\s+instructions retired|,,instructions:u)/),
+        cycles: number(/(\d+)(?:\s+cycles elapsed|,,cycles:u)/),
         code,
         error: timedOut ? `timeout after ${seconds}s` : code !== 0 || (!ms && out) ? firstError(err, out, code) : undefined,
       });
@@ -268,6 +272,11 @@ function reportComparison(results, tests, [a, b]) {
   for (const name of [a, b]) for (const t of tests) if (results[name][t.id].error) console.log(`FAIL ${name} ${t.id}: ${results[name][t.id].error}`);
 }
 
+function save(data) {
+  if (opts.json === "-") console.log(JSON.stringify(data));
+  else writeFileSync(opts.json, JSON.stringify(data, null, 1) + "\n");
+}
+
 function bless(tests) {
   for (const t of tests) {
     const source = readFileSync(t.path, "utf8");
@@ -306,7 +315,7 @@ async function main() {
     const { results, seconds } = await measure(engines, tests, reps);
     reportComparison(results, tests, ["old", "new"]);
     console.log(`\nbest of ${reps}, ${seconds.toFixed(0)}s, load ${loadavg()[0].toFixed(1)}`);
-    if (opts.json) writeFileSync(opts.json, JSON.stringify({ binaries: positionals, reps, results }, null, 1));
+    if (opts.json) save({ binaries: positionals, reps, results });
     return;
   }
 
@@ -327,7 +336,7 @@ async function main() {
   console.log(`\nbest of ${reps}, ${seconds.toFixed(0)}s, load ${loadavg()[0].toFixed(1)}, ${cpus()[0].model}`);
   if (opts.json) {
     const environment = { cpu: cpus()[0].model, os: `${platform()} ${release()}`, date: new Date().toISOString(), node: process.version, reps };
-    writeFileSync(opts.json, JSON.stringify({ environment, footprints: Object.fromEntries(live.map((n) => [n, footprints[n]])), results }, null, 1) + "\n");
+    save({ environment, footprints: Object.fromEntries(live.map((n) => [n, footprints[n]])), results });
   }
 }
 
