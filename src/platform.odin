@@ -1,0 +1,204 @@
+package day
+
+import "base:runtime"
+
+when ODIN_OS == .Darwin {
+	foreign import platform_c "system:System"
+	@(default_calling_convention = "c")
+	foreign platform_c { dlsym :: proc(handle: rawptr, name: cstring) -> rawptr --- }
+	@(private = "file") RTLD_DEFAULT := rawptr(~uintptr(1))
+
+	@(private = "file") lazy_find :: #force_no_inline proc "contextless" (name: cstring) -> rawptr {
+		p := dlsym(RTLD_DEFAULT, name)
+		if p == nil { panic_contextless("missing system symbol", {}) }
+		return p
+	}
+
+	lazy_c :: #force_inline proc "contextless" ($name: cstring, $T: typeid) -> T {
+		@(static) address: rawptr
+		p := address
+		if p == nil {
+			p = lazy_find(name)
+			address = p
+		}
+		return transmute(T)p
+	}
+	@(private = "file") F1 :: #type proc "c" (x: f64) -> f64
+	@(private = "file") F2 :: #type proc "c" (x, y: f64) -> f64
+	c_acos  :: proc "c" (x: f64) -> f64 { return lazy_c("acos", F1)(x) }
+	c_acosh :: proc "c" (x: f64) -> f64 { return lazy_c("acosh", F1)(x) }
+	c_asin  :: proc "c" (x: f64) -> f64 { return lazy_c("asin", F1)(x) }
+	c_asinh :: proc "c" (x: f64) -> f64 { return lazy_c("asinh", F1)(x) }
+	c_atan  :: proc "c" (x: f64) -> f64 { return lazy_c("atan", F1)(x) }
+	c_atanh :: proc "c" (x: f64) -> f64 { return lazy_c("atanh", F1)(x) }
+	c_atan2 :: proc "c" (y, x: f64) -> f64 { return lazy_c("atan2", F2)(y, x) }
+	c_cbrt  :: proc "c" (x: f64) -> f64 { return lazy_c("cbrt", F1)(x) }
+	c_cos   :: proc "c" (x: f64) -> f64 { return lazy_c("cos", F1)(x) }
+	c_cosh  :: proc "c" (x: f64) -> f64 { return lazy_c("cosh", F1)(x) }
+	c_exp   :: proc "c" (x: f64) -> f64 { return lazy_c("exp", F1)(x) }
+	c_expm1 :: proc "c" (x: f64) -> f64 { return lazy_c("expm1", F1)(x) }
+	c_hypot :: proc "c" (x, y: f64) -> f64 { return lazy_c("hypot", F2)(x, y) }
+	c_log   :: proc "c" (x: f64) -> f64 { return lazy_c("log", F1)(x) }
+	c_log1p :: proc "c" (x: f64) -> f64 { return lazy_c("log1p", F1)(x) }
+	c_log10 :: proc "c" (x: f64) -> f64 { return lazy_c("log10", F1)(x) }
+	c_log2  :: proc "c" (x: f64) -> f64 { return lazy_c("log2", F1)(x) }
+	c_pow   :: proc "c" (x, y: f64) -> f64 { return lazy_c("pow", F2)(x, y) }
+	c_fmod  :: proc "c" (x, y: f64) -> f64 { return lazy_c("fmod", F2)(x, y) }
+	c_sin   :: proc "c" (x: f64) -> f64 { return lazy_c("sin", F1)(x) }
+	c_sinh  :: proc "c" (x: f64) -> f64 { return lazy_c("sinh", F1)(x) }
+	c_tan   :: proc "c" (x: f64) -> f64 { return lazy_c("tan", F1)(x) }
+	c_tanh  :: proc "c" (x: f64) -> f64 { return lazy_c("tanh", F1)(x) }
+	sys_getcwd      :: proc "contextless" (buf: [^]u8, n: uint) -> cstring { return lazy_c("getcwd", #type proc "c" (buf: [^]u8, n: uint) -> cstring)(buf, n) }
+	sys_nanosleep   :: proc "contextless" (t: ^[2]i64) { lazy_c("nanosleep", #type proc "c" (t, left: ^[2]i64) -> i32)(t, nil) }
+	sys_localtime_r :: proc "contextless" (at: ^i64, out: rawptr) -> rawptr { return lazy_c("localtime_r", #type proc "c" (at: ^i64, out: rawptr) -> rawptr)(at, out) }
+	sys_tzset       :: proc "contextless" () { lazy_c("tzset", #type proc "c" ())() }
+} else {
+	foreign import platform_m "system:m"
+	foreign import platform_c "system:c"
+	@(default_calling_convention = "c")
+	foreign platform_m {
+		@(link_name = "acos")  c_acos  :: proc(x: f64) -> f64 ---
+		@(link_name = "acosh") c_acosh :: proc(x: f64) -> f64 ---
+		@(link_name = "asin")  c_asin  :: proc(x: f64) -> f64 ---
+		@(link_name = "asinh") c_asinh :: proc(x: f64) -> f64 ---
+		@(link_name = "atan")  c_atan  :: proc(x: f64) -> f64 ---
+		@(link_name = "atanh") c_atanh :: proc(x: f64) -> f64 ---
+		@(link_name = "atan2") c_atan2 :: proc(y, x: f64) -> f64 ---
+		@(link_name = "cbrt")  c_cbrt  :: proc(x: f64) -> f64 ---
+		@(link_name = "cos")   c_cos   :: proc(x: f64) -> f64 ---
+		@(link_name = "cosh")  c_cosh  :: proc(x: f64) -> f64 ---
+		@(link_name = "exp")   c_exp   :: proc(x: f64) -> f64 ---
+		@(link_name = "expm1") c_expm1 :: proc(x: f64) -> f64 ---
+		@(link_name = "hypot") c_hypot :: proc(x, y: f64) -> f64 ---
+		@(link_name = "log")   c_log   :: proc(x: f64) -> f64 ---
+		@(link_name = "log1p") c_log1p :: proc(x: f64) -> f64 ---
+		@(link_name = "log10") c_log10 :: proc(x: f64) -> f64 ---
+		@(link_name = "log2")  c_log2  :: proc(x: f64) -> f64 ---
+		@(link_name = "pow")   c_pow   :: proc(x, y: f64) -> f64 ---
+		@(link_name = "fmod")  c_fmod  :: proc(x, y: f64) -> f64 ---
+		@(link_name = "sin")   c_sin   :: proc(x: f64) -> f64 ---
+		@(link_name = "sinh")  c_sinh  :: proc(x: f64) -> f64 ---
+		@(link_name = "tan")   c_tan   :: proc(x: f64) -> f64 ---
+		@(link_name = "tanh")  c_tanh  :: proc(x: f64) -> f64 ---
+	}
+	@(private = "file", default_calling_convention = "c")
+	foreign platform_c {
+		getcwd      :: proc(buf: [^]u8, n: uint) -> cstring ---
+		nanosleep   :: proc(t, left: ^[2]i64) -> i32 ---
+		localtime_r :: proc(at: ^i64, out: rawptr) -> rawptr ---
+		tzset       :: proc() ---
+	}
+	sys_getcwd      :: proc "contextless" (buf: [^]u8, n: uint) -> cstring { return getcwd(buf, n) }
+	sys_nanosleep   :: proc "contextless" (t: ^[2]i64) { nanosleep(t, nil) }
+	sys_localtime_r :: proc "contextless" (at: ^i64, out: rawptr) -> rawptr { return localtime_r(at, out) }
+	sys_tzset       :: proc "contextless" () { tzset() }
+}
+
+@(private = "file", default_calling_convention = "c")
+foreign platform_c {
+	@(link_name = "open")  c_open  :: proc(path: cstring, flags: i32, #c_vararg args: ..any) -> i32 ---
+	@(link_name = "close") c_close :: proc(fd: i32) -> i32 ---
+	@(link_name = "read")  c_read  :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
+	@(link_name = "write") c_write :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
+	@(link_name = "exit")  c_exit  :: proc(code: i32) -> ! ---
+}
+
+STDIN, STDOUT, STDERR :: 0, 1, 2
+READ_CHUNK :: 32 << 10
+
+sys_exit :: proc "contextless" (code: int) -> ! { c_exit(i32(code)) }
+
+sys_read :: proc "contextless" (fd: int, buf: []u8) -> int { return c_read(i32(fd), raw_data(buf), uint(len(buf))) }
+
+sys_write :: proc "contextless" (fd: int, parts: ..string) -> bool {
+	for part in parts {
+		rest := part
+		for len(rest) > 0 {
+			n := c_write(i32(fd), raw_data(rest), uint(len(rest)))
+			if n <= 0 { return false }
+			rest = rest[n:]
+		}
+	}
+	return true
+}
+
+read_file :: proc(path: string, allocator := context.allocator) -> (text: string, ok: bool) {
+	name := make([]u8, len(path) + 1)
+	defer delete(name)
+	copy(name, path)
+	fd := c_open(cstring(raw_data(name)), 0)
+	if fd < 0 { return }
+	defer c_close(fd)
+	data := make([dynamic]u8, READ_CHUNK, allocator)
+	used := 0
+	for {
+		n := sys_read(int(fd), data[used:])
+		if n < 0 {
+			delete(data)
+			return
+		}
+		if n == 0 { return string(data[:used]), true }
+		used += n
+		if len(data) - used < READ_CHUNK / 4 { resize(&data, len(data) * 2) }
+	}
+}
+
+ARENA_CHUNK_MIN :: 32 << 10
+ARENA_CHUNK_MAX :: 1 << 20
+Arena_Chunk :: struct { prev: ^Arena_Chunk, size: uintptr }
+Arena :: struct { chunk: ^Arena_Chunk, at, end: uintptr, backing: runtime.Allocator }
+
+arena_allocator :: proc(a: ^Arena) -> runtime.Allocator {
+	if a.backing.procedure == nil { a.backing = context.allocator }
+	return {arena_proc, a}
+}
+
+arena_destroy :: proc(a: ^Arena) {
+	for c := a.chunk; c != nil; {
+		prev := c.prev
+		free(c, a.backing)
+		c = prev
+	}
+	a^ = {}
+}
+
+@(private = "file") arena_take :: proc(a: ^Arena, size, align: int) -> [^]u8 {
+	at := (a.at + uintptr(align - 1)) &~ uintptr(align - 1)
+	if at + uintptr(size) > a.end || a.chunk == nil {
+		want := a.chunk == nil ? ARENA_CHUNK_MIN : min(int(a.chunk.size) * 2, ARENA_CHUNK_MAX)
+		want = max(want, size + align + size_of(Arena_Chunk))
+		bytes, err := runtime.mem_alloc_bytes(want, 16, a.backing)
+		if err != nil { return nil }
+		c := (^Arena_Chunk)(raw_data(bytes))
+		c^ = {a.chunk, uintptr(want)}
+		a.chunk = c
+		a.end = uintptr(c) + uintptr(want)
+		at = (uintptr(c) + size_of(Arena_Chunk) + uintptr(align - 1)) &~ uintptr(align - 1)
+	}
+	a.at = at + uintptr(size)
+	return ([^]u8)(at)
+}
+
+@(private = "file") arena_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, align: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	a := (^Arena)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if old != nil && size <= old_size { return ([^]byte)(old)[:size], nil }
+		if old != nil && uintptr(old) + uintptr(old_size) == a.at && uintptr(old) + uintptr(size) <= a.end {
+			a.at = uintptr(old) + uintptr(size)
+			return ([^]byte)(old)[:size], nil
+		}
+		p := arena_take(a, size, align)
+		if p == nil { return nil, .Out_Of_Memory }
+		if old != nil { copy(p[:old_size], ([^]byte)(old)[:old_size]) }
+		return p[:size], nil
+	case .Free: return nil, nil
+	case .Free_All:
+		arena_destroy(a)
+		return nil, nil
+	case .Query_Features:
+		(^runtime.Allocator_Mode_Set)(old)^ = {.Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed, .Free, .Free_All, .Query_Features}
+		return nil, nil
+	}
+	return nil, .Mode_Not_Implemented
+}

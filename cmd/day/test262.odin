@@ -1,10 +1,7 @@
 package main
 
-import "core:fmt"
-import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
 import day "../../src"
 
 FAILURE_MARK :: "\x1f"
@@ -20,12 +17,12 @@ Test262_Job :: struct {
 test262_worker :: proc(preloads: []string) {
 	vm := day.vm_create()
 	test262_host(vm)
-	for path in preloads { if !test262_run_file(vm, path, "") { os.exit(1) } }
+	for path in preloads { if !test262_run_file(vm, path, "") { day.sys_exit(1) } }
 	line := make([dynamic]u8)
 	chunk: [4096]u8
 	for {
-		n, err := os.read(os.stdin, chunk[:])
-		if err != nil || n <= 0 { return }
+		n := day.sys_read(day.STDIN, chunk[:])
+		if n <= 0 { return }
 		for b in chunk[:n] {
 			if b != '\n' { append(&line, b); continue }
 			test262_dispatch(vm, string(line[:]))
@@ -39,18 +36,35 @@ test262_dispatch :: proc(vm: ^day.VM, line: string) {
 	defer delete(fields)
 	seconds, _ := strconv.parse_int(fields[0])
 	job := Test262_Job{seconds, fields[1], fields[2], fields[3:]}
-	pid := posix.fork()
+	pid := sys_fork()
 	if pid == 0 {
-		posix.dup2(posix.STDOUT_FILENO, posix.STDERR_FILENO)
-		posix.alarm(u32(job.seconds))
-		posix._exit(test262_run_job(vm, job) ? 0 : 1)
+		sys_dup2(day.STDOUT, day.STDERR)
+		sys_alarm(u32(job.seconds))
+		sys_quit(test262_run_job(vm, job) ? 0 : 1)
 	}
 	status: i32
-	posix.waitpid(pid, &status, {})
-	if posix.WIFSIGNALED(status) {
-		fmt.printf(STATUS_MARK + "signal %d\n", i32(posix.WTERMSIG(status)))
-	} else {
-		fmt.printf(STATUS_MARK + "exit %d\n", posix.WEXITSTATUS(status))
+	sys_waitpid(pid, &status, 0)
+	kind, code := "exit ", status >> 8 & 0xff
+	if status & 0x7f != 0 { kind, code = "signal ", status & 0x7f }
+	buf: [16]u8
+	day.sys_write(day.STDOUT, STATUS_MARK, kind, strconv.write_int(buf[:], i64(code), 10), "\n")
+}
+
+when ODIN_OS == .Darwin {
+	sys_fork    :: proc() -> i32 { return day.lazy_c("fork", #type proc "c" () -> i32)() }
+	sys_dup2    :: proc(from, to: i32) { day.lazy_c("dup2", #type proc "c" (from, to: i32) -> i32)(from, to) }
+	sys_alarm   :: proc(seconds: u32) { day.lazy_c("alarm", #type proc "c" (seconds: u32) -> u32)(seconds) }
+	sys_quit    :: proc(code: i32) { day.lazy_c("_exit", #type proc "c" (code: i32))(code) }
+	sys_waitpid :: proc(pid: i32, status: ^i32, options: i32) { day.lazy_c("waitpid", #type proc "c" (pid: i32, status: ^i32, options: i32) -> i32)(pid, status, options) }
+} else {
+	foreign import libc "system:c"
+	@(default_calling_convention = "c")
+	foreign libc {
+		@(link_name = "fork")    sys_fork    :: proc() -> i32 ---
+		@(link_name = "dup2")    sys_dup2    :: proc(from, to: i32) -> i32 ---
+		@(link_name = "alarm")   sys_alarm   :: proc(seconds: u32) -> u32 ---
+		@(link_name = "_exit")   sys_quit    :: proc(code: i32) ---
+		@(link_name = "waitpid") sys_waitpid :: proc(pid: i32, status: ^i32, options: i32) -> i32 ---
 	}
 }
 
@@ -71,9 +85,9 @@ test262_run_job :: proc(preloaded: ^day.VM, job: Test262_Job) -> bool {
 }
 
 test262_run_file :: proc(vm: ^day.VM, path, prefix: string) -> bool {
-	data, err := os.read_entire_file(path, context.allocator)
-	if err != nil { return test262_failure(vm, "host", "cannot read file") }
-	text := prefix == "" ? string(data) : strings.concatenate({prefix, string(data)})
+	data, ok := day.read_file(path)
+	if !ok { return test262_failure(vm, "host", "cannot read file") }
+	text := prefix == "" ? data : strings.concatenate({prefix, data})
 	code, compiled := day.compile_source(vm, path, text, {goal = .Script})
 	if !compiled { return test262_exception(vm, "parse") }
 	if _, ok := day.call(vm, day.from_cell(day.new_closure(vm, code)), day.UNDEFINED); !ok { return test262_exception(vm, "runtime") }
@@ -98,7 +112,7 @@ test262_run_module :: proc(vm: ^day.VM, path: string) -> bool {
 }
 
 test262_failure :: proc(vm: ^day.VM, phase, message: string) -> bool {
-	fmt.printf(FAILURE_MARK + "%s\t\t%s\n", phase, message)
+	day.sys_write(day.STDOUT, FAILURE_MARK, phase, "\t\t", message, "\n")
 	return false
 }
 
@@ -115,7 +129,7 @@ test262_exception :: proc(vm: ^day.VM, phase: string) -> bool {
 	message := "unprintable exception"
 	if s, ok := day.to_str(vm, thrown); ok { message = day.str_to_utf8(vm, s) }
 	message, _ = strings.replace_all(message, "\n", " ")
-	fmt.printf(FAILURE_MARK + "%s\t%s\t%s\n", phase, name, message)
+	day.sys_write(day.STDOUT, FAILURE_MARK, phase, "\t", name, "\t", message, "\n")
 	return false
 }
 

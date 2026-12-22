@@ -2,7 +2,6 @@ package day
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:math"
 
 Label :: distinct int
 NO_LABEL :: Label(-1)
@@ -624,8 +623,8 @@ const_number :: proc(e: Expr) -> (v: f64, ok: bool) {
 
 js_to_int32 :: proc "contextless" (f: f64) -> i32 {
 	if f >= -2147483648 && f <= 2147483647 { return i32(f) }
-	if f != f || math.is_inf(f) { return 0 }
-	m := math.mod(math.trunc(f), 4294967296.0)
+	if f - f != 0 { return 0 }
+	m := c_fmod(f < 0 ? -f_floor(-f) : f_floor(f), 4294967296.0)
 	if m < 0 { m += 4294967296.0 }
 	return i32(u32(m))
 }

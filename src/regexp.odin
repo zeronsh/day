@@ -24,10 +24,10 @@ Re_Context :: struct {
 Re_Result :: enum u8 { No_Match, Match, Too_Complex }
 
 re_compile :: proc(pattern: []u16, flags: Re_Flags) -> (re: ^Regexp, err: string) {
-	arena: virtual.Arena
-	defer virtual.arena_destroy(&arena)
+	arena: Arena
+	defer arena_destroy(&arena)
 	heap := context.allocator
-	context.allocator = virtual.arena_allocator(&arena)
+	context.allocator = arena_allocator(&arena)
 	ast, message := re_parse(pattern, flags)
 	if message != "" { return nil, message }
 	context.allocator = heap

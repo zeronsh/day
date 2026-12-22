@@ -1,9 +1,7 @@
 package day
 
-import "core:os"
 import "core:strings"
 import "core:time"
-import "core:fmt"
 
 INSPECT_MAX_DEPTH :: 3
 INSPECT_MAX_ITEMS :: 100
@@ -29,16 +27,16 @@ performance_now :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 }
 
 console_log :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	console_write(vm, os.stdout, args[:argc])
+	console_write(vm, STDOUT, args[:argc])
 	return UNDEFINED, true
 }
 
 console_error :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
-	console_write(vm, os.stderr, args[:argc])
+	console_write(vm, STDERR, args[:argc])
 	return UNDEFINED, true
 }
 
-console_write :: proc "contextless" (vm: ^VM, file: ^os.File, args: []Value) {
+console_write :: proc "contextless" (vm: ^VM, fd: int, args: []Value) {
 	context = vm.ctx
 	sb := strings.builder_make()
 	defer strings.builder_destroy(&sb)
@@ -53,7 +51,26 @@ console_write :: proc "contextless" (vm: ^VM, file: ^os.File, args: []Value) {
 		}
 	}
 	strings.write_byte(&sb, '\n')
-	os.write(file, sb.buf[:])
+	sys_write(fd, string(sb.buf[:]))
+}
+
+@(private="file")
+write_all :: proc(sb: ^strings.Builder, parts: ..string) { for p in parts { strings.write_string(sb, p) } }
+
+@(private="file")
+write_counted :: proc(sb: ^strings.Builder, name: string, n: int) {
+	write_all(sb, name, "(")
+	strings.write_int(sb, n)
+	strings.write_string(sb, ") ")
+}
+
+@(private="file")
+count_text :: proc(before: string, n: int, after: string) -> string {
+	sb := strings.builder_make()
+	strings.write_string(&sb, before)
+	strings.write_int(&sb, n)
+	strings.write_string(&sb, after)
+	return strings.to_string(sb)
 }
 
 inspect :: proc(vm: ^VM, v: Value, allocator := context.allocator) -> string {
@@ -93,7 +110,9 @@ write_quoted :: proc(vm: ^VM, sb: ^strings.Builder, s: ^String) {
 		case c == '\\' || c == quote:
 			strings.write_byte(sb, '\\')
 			strings.write_byte(sb, c)
-		case c < 0x20: fmt.sbprintf(sb, "\\x%02x", c)
+		case c < 0x20:
+			strings.write_string(sb, c < 16 ? "\\x0" : "\\x1")
+			strings.write_byte(sb, c & 15 < 10 ? '0' + c & 15 : 'a' + c & 15 - 10)
 		case: strings.write_byte(sb, c)
 		}
 	}
@@ -154,7 +173,7 @@ inspect_value :: proc(it: ^Inspector, sb: ^strings.Builder, v: Value, depth: int
 		write_js_string(vm, sb, big_to_str(vm, (^BigInt)(uintptr(v))))
 		strings.write_byte(sb, 'n')
 	case is_object(v): inspect_object(it, sb, as_object(v), depth)
-	case: fmt.sbprintf(sb, "<internal %v>", cell_kind(v))
+	case: strings.write_string(sb, "<internal>")
 	}
 }
 
@@ -192,7 +211,7 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 	name := constructor_name(vm, o)
 	defer delete(name)
 	if depth > INSPECT_MAX_DEPTH && o.kind != .Error && .Callable not_in o.flags {
-		fmt.sbprintf(sb, "[%s]", name)
+		write_all(sb, "[", name, "]")
 		return
 	}
 	append(&it.stack, o)
@@ -210,11 +229,11 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		open, close = "[", "]"
 		skip_indices = true
 		n := int(elem_hdr(o).len)
-		if name != "Array" { fmt.sbprintf(&prefix, "%s(%d) ", name, n) }
+		if name != "Array" { write_counted(&prefix, name, int(n)) }
 		holes := 0
 		shown := 0
 		flush_holes :: proc(parts: ^[dynamic]string, holes: ^int) {
-			if holes^ > 0 { append(parts, fmt.aprintf("<%d empty item%s>", holes^, holes^ > 1 ? "s" : "")); holes^ = 0 }
+			if holes^ > 0 { append(parts, count_text("<", holes^, holes^ > 1 ? " empty items>" : " empty item>")); holes^ = 0 }
 		}
 		for i in 0 ..< n {
 			if shown >= INSPECT_MAX_ITEMS { break }
@@ -225,7 +244,7 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 			shown += 1
 		}
 		flush_holes(&parts, &holes)
-		if shown >= INSPECT_MAX_ITEMS && n > shown { append(&parts, fmt.aprintf("... %d more items", n - shown)) }
+		if shown >= INSPECT_MAX_ITEMS && n > shown { append(&parts, count_text("... ", n - shown, " more items")) }
 	case .Function, .Native_Function, .Bound_Function:
 		fname := own_data(vm, o, vm.names.name)
 		is_class := .Class_Ctor in o.flags
@@ -241,13 +260,13 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		inspect_error_header(vm, &prefix, o)
 		strings.write_byte(&prefix, ' ')
 	case .Boolean, .Number, .String_Object, .Symbol_Object, .BigInt_Object:
-		fmt.sbprintf(&prefix, "[%s: ", name)
+		write_all(&prefix, "[", name, ": ")
 		inspect_value(it, &prefix, (^Wrapper)(o).value, depth + 1)
 		strings.write_string(&prefix, "] ")
 		skip_indices = true
 	case .Date, .RegExp:
 		s, ok := to_str(vm, from_cell(o))
-		if ok { write_js_string(vm, &prefix, s); strings.write_byte(&prefix, ' ') } else { fmt.sbprintf(&prefix, "%s ", name) }
+		if ok { write_js_string(vm, &prefix, s); strings.write_byte(&prefix, ' ') } else { write_all(&prefix, name, " ") }
 	case .Map, .Set:
 		inspect_collection(it, &prefix, &parts, o, name, depth)
 	case .Typed_Array:
@@ -255,24 +274,24 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		skip_indices = true
 		n, ok := length_of(vm, o)
 		if ok {
-			fmt.sbprintf(&prefix, "%s(%d) ", name, n)
+			write_counted(&prefix, name, int(n))
 			for i in 0 ..< min(n, INSPECT_MAX_ITEMS) {
 				x, got := get_index(vm, from_cell(o), i)
 				if !got { break }
 				append(&parts, inspect_nested(it, x, depth))
 			}
-			if n > INSPECT_MAX_ITEMS { append(&parts, fmt.aprintf("... %d more items", n - INSPECT_MAX_ITEMS)) }
+			if n > INSPECT_MAX_ITEMS { append(&parts, count_text("... ", int(n) - INSPECT_MAX_ITEMS, " more items")) }
 		}
 	case .Arguments:
 		strings.write_string(&prefix, "[Arguments] ")
 	case:
-		if name != "Object" { fmt.sbprintf(&prefix, "%s ", name) }
+		if name != "Object" { write_all(&prefix, name, " ") }
 	}
 
 	tag := inherited_data(vm, o, vm.names.Symbol_toStringTag)
 	if is_string(tag) && o.kind != .Typed_Array {
 		text := str_to_utf8(vm, as_string(tag))
-		if text != name { fmt.sbprintf(&prefix, "[%s] ", text) }
+		if text != name { write_all(&prefix, "[", text, "] ") }
 		delete(text)
 	}
 
@@ -378,7 +397,7 @@ inspect_collection :: proc(it: ^Inspector, prefix: ^strings.Builder, parts: ^[dy
 	size, size_ok := get_from(vm, proto, vm.names.size, from_cell(o))
 	if !size_ok { return }
 	inspected := inspect_nested(it, size, depth)
-	fmt.sbprintf(prefix, "%s(%s) ", name, inspected)
+	write_all(prefix, name, "(", inspected, ") ")
 	delete(inspected)
 	entries, entries_ok := get(vm, from_cell(proto), vm.names.Symbol_iterator)
 	if !entries_ok { return }
@@ -397,7 +416,7 @@ inspect_collection :: proc(it: ^Inspector, prefix: ^strings.Builder, parts: ^[dy
 			k, _ := get_index(vm, value, 0)
 			v, _ := get_index(vm, value, 1)
 			ks, vs := inspect_nested(it, k, depth), inspect_nested(it, v, depth)
-			append(parts, fmt.aprintf("%s => %s", ks, vs))
+			append(parts, strings.concatenate({ks, " => ", vs}))
 			delete(ks)
 			delete(vs)
 		} else {

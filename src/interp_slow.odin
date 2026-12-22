@@ -1,6 +1,5 @@
 package day
 
-import "core:c/libc"
 
 op_arith_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	sync(vm, pc, r)
@@ -156,7 +155,7 @@ arith_f64 :: proc "contextless" (A: Arith, f, g: f64) -> f64 {
 	case .Sub: return f - g
 	case .Mul: return f * g
 	case .Div: return f / g
-	case .Mod: return libc.fmod(f, g)
+	case .Mod: return c_fmod(f, g)
 	case .Exp: return js_pow(f, g)
 	case .BitAnd: return f64(f64_to_int32(f) & f64_to_int32(g))
 	case .BitOr: return f64(f64_to_int32(f) | f64_to_int32(g))

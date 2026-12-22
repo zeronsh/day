@@ -3,35 +3,6 @@ package day
 import "base:intrinsics"
 import "core:time"
 
-when ODIN_OS == .Darwin { foreign import libm "system:System" } else { foreign import libm "system:m" }
-
-@(default_calling_convention="c")
-foreign libm {
-	@(link_name="acos")  c_acos  :: proc(x: f64) -> f64 ---
-	@(link_name="acosh") c_acosh :: proc(x: f64) -> f64 ---
-	@(link_name="asin")  c_asin  :: proc(x: f64) -> f64 ---
-	@(link_name="asinh") c_asinh :: proc(x: f64) -> f64 ---
-	@(link_name="atan")  c_atan  :: proc(x: f64) -> f64 ---
-	@(link_name="atanh") c_atanh :: proc(x: f64) -> f64 ---
-	@(link_name="atan2") c_atan2 :: proc(y, x: f64) -> f64 ---
-	@(link_name="cbrt")  c_cbrt  :: proc(x: f64) -> f64 ---
-	@(link_name="cos")   c_cos   :: proc(x: f64) -> f64 ---
-	@(link_name="cosh")  c_cosh  :: proc(x: f64) -> f64 ---
-	@(link_name="exp")   c_exp   :: proc(x: f64) -> f64 ---
-	@(link_name="expm1") c_expm1 :: proc(x: f64) -> f64 ---
-	@(link_name="hypot") c_hypot :: proc(x, y: f64) -> f64 ---
-	@(link_name="log")   c_log   :: proc(x: f64) -> f64 ---
-	@(link_name="log1p") c_log1p :: proc(x: f64) -> f64 ---
-	@(link_name="log10") c_log10 :: proc(x: f64) -> f64 ---
-	@(link_name="log2")  c_log2  :: proc(x: f64) -> f64 ---
-	@(link_name="pow")   c_pow   :: proc(x, y: f64) -> f64 ---
-	@(link_name="fmod")  c_fmod  :: proc(x, y: f64) -> f64 ---
-	@(link_name="sin")   c_sin   :: proc(x: f64) -> f64 ---
-	@(link_name="sinh")  c_sinh  :: proc(x: f64) -> f64 ---
-	@(link_name="tan")   c_tan   :: proc(x: f64) -> f64 ---
-	@(link_name="tanh")  c_tanh  :: proc(x: f64) -> f64 ---
-}
-
 js_pow :: proc "contextless" (x, y: f64) -> f64 {
 	if y == 2 { return x * x }
 	if y != y || (abs(x) == 1 && abs(y) == F64_INF) { return F64_NAN }
@@ -54,7 +25,7 @@ unary :: proc($F: proc "c" (x: f64) -> f64) -> Native_Fn {
 	}
 }
 
-@(private="file") f_floor :: proc "c" (x: f64) -> f64 { return intrinsics.simd_extract(intrinsics.simd_floor(#simd[1]f64{x}), 0) }
+f_floor :: proc "c" (x: f64) -> f64 { return intrinsics.simd_extract(intrinsics.simd_floor(#simd[1]f64{x}), 0) }
 @(private="file") f_ceil  :: proc "c" (x: f64) -> f64 { return intrinsics.simd_extract(intrinsics.simd_ceil(#simd[1]f64{x}), 0) }
 @(private="file") f_trunc :: proc "c" (x: f64) -> f64 { return intrinsics.simd_extract(intrinsics.simd_trunc(#simd[1]f64{x}), 0) }
 @(private="file") f_sqrt  :: proc "c" (x: f64) -> f64 { return intrinsics.sqrt(x) }

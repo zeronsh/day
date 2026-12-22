@@ -122,7 +122,7 @@ run_event_loop :: proc(vm: ^day.VM, report_rejections := true) -> bool {
 			if len(timers.pending) == 0 { continue }
 		}
 		t := timers.pending[best]
-		if wait := time.tick_diff(time.tick_now(), t.deadline); wait > 0 { time.sleep(wait) }
+		if wait := time.tick_diff(time.tick_now(), t.deadline); wait > 0 { day.sys_nanosleep(&{i64(wait) / 1e9, i64(wait) % 1e9}) }
 		record := day.as_object(vm.builtins.host_roots.bf[t.slot])
 		if t.repeat {
 			timers.pending[best].deadline = time.tick_add(time.tick_now(), max(t.interval, time.Millisecond))

@@ -7,9 +7,7 @@ when ODIN_OS == .Darwin { foreign import libc_time "system:System" } else { fore
 
 @(default_calling_convention="c", private="file")
 foreign libc_time {
-	localtime_r   :: proc(at: ^libc.time_t, out: ^libc.tm) -> ^libc.tm ---
 	clock_gettime :: proc(clock: i32, out: ^libc.timespec) -> i32 ---
-	tzset         :: proc() ---
 }
 
 MS_PER_DAY :: i64(86_400_000)
@@ -107,7 +105,7 @@ Zone_Cache :: struct { ready: bool, entries: [128]Zone_Entry }
 os_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: cstring) {
 	at := libc.time_t(sec)
 	tm: libc.tm = ---
-	if localtime_r(&at, &tm) == nil { return 0, nil }
+	if sys_localtime_r((^i64)(&at), &tm) == nil { return 0, nil }
 	return i32(tm.tm_gmtoff), cstring(tm.tm_zone)
 }
 
@@ -125,7 +123,7 @@ zone_offset :: #force_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
 zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64 {
 	zone := &vm.builtins.zone
 	if !zone.ready {
-		tzset()
+		sys_tzset()
 		zone.ready = true
 	}
 	page := t >> ZONE_PAGE

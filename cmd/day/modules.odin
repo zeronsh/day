@@ -1,7 +1,5 @@
 package main
 
-import "core:os"
-import "core:path/filepath"
 import "core:strings"
 import day "../../src"
 
@@ -16,19 +14,34 @@ module_path :: proc(vm: ^day.VM, specifier, referrer: string) -> (path: string, 
 		if referrer != "" && !strings.has_prefix(spec, "./") && !strings.has_prefix(spec, "../") && spec != "." && spec != ".." { return }
 		dir := referrer[:strings.last_index_byte(referrer, '/') + 1]
 		if !strings.has_prefix(dir, "/") {
-			cwd, err := os.get_working_directory(context.temp_allocator)
-			if err != nil { return }
+			buf: [4096]u8
+			cwd := string(day.sys_getcwd(&buf[0], len(buf)))
+			if cwd == "" { return }
 			dir = strings.concatenate({cwd, "/", dir}, context.temp_allocator)
 		}
 		spec = strings.concatenate({dir, spec}, context.temp_allocator)
 	}
-	clean, err := filepath.clean(spec)
-	return clean, err == nil
+	return clean_path(spec), true
+}
+
+clean_path :: proc(path: string) -> string {
+	out := make([dynamic]u8, 0, len(path))
+	rest := path
+	for part in strings.split_iterator(&rest, "/") {
+		switch part {
+		case "", ".":
+		case "..": resize(&out, max(strings.last_index_byte(string(out[:]), '/'), 0))
+		case:
+			append(&out, '/')
+			append(&out, part)
+		}
+	}
+	if len(out) == 0 { append(&out, '/') }
+	return string(out[:])
 }
 
 module_text :: proc(vm: ^day.VM, name, type: string) -> (text: string, ok: bool) {
-	data, err := os.read_entire_file(name, context.allocator)
-	return string(data), err == nil
+	return day.read_file(name)
 }
 
 module_meta :: proc(vm: ^day.VM, name: string, meta: ^day.Object) {

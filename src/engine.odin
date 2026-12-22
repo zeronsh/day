@@ -1,7 +1,6 @@
 package day
 
 import "base:runtime"
-import "core:mem/virtual"
 
 vm_create :: proc() -> ^VM {
 	vm := new(VM)
@@ -18,13 +17,13 @@ vm_create :: proc() -> ^VM {
 }
 
 compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options) -> (code: ^Code, ok: bool) {
-	arena: virtual.Arena
-	defer virtual.arena_destroy(&arena)
+	arena: Arena
+	defer arena_destroy(&arena)
 	src := new(Source)
 	src^ = {name = name, text = text}
 	err: Maybe(Syntax_Error)
 	{
-		context.allocator = virtual.arena_allocator(&arena)
+		context.allocator = arena_allocator(&arena)
 		fn, perr := parse(src, opts)
 		if perr == nil {
 			code, err = compile(vm, src, fn)

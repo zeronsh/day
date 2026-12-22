@@ -1,6 +1,5 @@
 package day
 
-import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 
@@ -73,13 +72,13 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 	context = vm.ctx
 	src := new(Source)
 	src^ = {name = strings.clone(name), text = text}
-	arena: virtual.Arena
-	defer virtual.arena_destroy(&arena)
+	arena: Arena
+	defer arena_destroy(&arena)
 	info: ^Module_Info
 	code: ^Code
 	has_await: bool
 	{
-		context.allocator = virtual.arena_allocator(&arena)
+		context.allocator = arena_allocator(&arena)
 		fn, err := parse(src, {goal = .Module})
 		if err == nil {
 			info = module_scan(vm, fn)
