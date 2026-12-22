@@ -25,7 +25,7 @@ array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, 
 list_to_stack :: proc "contextless" (vm: ^VM, list: ^Object) -> (args: [^]Value, n: int, ok: bool) {
 	n = int(elem_hdr(list).len)
 	args = vm.top
-	if uintptr(args[n:]) > uintptr(vm.stack_limit) { throw_range(vm, "Maximum call stack size exceeded"); return }
+	if uintptr(args[n:]) > uintptr(vm.stack_limit) { throw_stack_overflow(vm); return }
 	for i in 0 ..< n { args[i] = list.bf[i] }
 	vm.top = args[n:]
 	return args, n, true

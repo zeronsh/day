@@ -1,5 +1,6 @@
 package day
 
+import "base:intrinsics"
 import "core:sys/posix"
 
 NOT_CELL :: u64(NOT_CELL_MASK)
@@ -47,6 +48,7 @@ slow :: proc($F: Slow_Op, $WORDS: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		sync(vm, pc, r)
 		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m, 0)
 	}
 }
@@ -139,7 +141,7 @@ caller_frame :: proc "contextless" (vm: ^VM, r: [^]Value) -> Frame_Link {
 frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (f: [^]Value, ok: bool) {
 	f = vm.top[ENTRY_SLOTS:]
 	if uintptr(f) > uintptr(vm.stack_limit) || native_stack_low(vm) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return nil, false
 	}
 	f[-6] = Value(uintptr(vm.base))
@@ -151,6 +153,7 @@ frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (
 	return f, true
 }
 
+@(no_sanitize_address)
 frame_run :: proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins, throwing := false) -> (Value, bool) {
 	base, saved_pc, top := vm.base, vm.pc, vm.top
 	v: Value
@@ -208,6 +211,24 @@ native_stack_floor :: proc "contextless" () -> uintptr {
 	return low
 }
 
+stack_limits_reset :: proc "contextless" (vm: ^VM) {
+	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
+	vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
+}
+
+throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value, bool) {
+	if !vm.heap.exhausted { return throw_range(vm, "Maximum call stack size exceeded") }
+	vm.heap.exhausted = false
+	stack_limits_reset(vm)
+	return throw_range(vm, "Heap limit exceeded")
+}
+
+op_heap_exhausted :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	sync(vm, pc, r)
+	throw_stack_overflow(vm)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+}
+
 interp_init :: proc(vm: ^VM) {
 	region := vm_region(vm)
 	table := &region.handlers
@@ -223,8 +244,7 @@ interp_init :: proc(vm: ^VM) {
 	vm.base = nil
 	vm.pc = nil
 	vm.top = raw_data(vm.stack)
-	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
-	vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
+	stack_limits_reset(vm)
 	vm.interp.gets = raw_data(region.gets[:])
 	vm.interp.sets = raw_data(region.sets[:])
 	vm.interp.lexicals = new_object(vm, nil, 0)

@@ -311,7 +311,7 @@ iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bo
 	for {
 		v, done := iter_next(vm, it) or_return
 		if done { return true }
-		array_push(vm, list, v)
+		array_append(vm, list, v) or_return
 	}
 }
 
@@ -324,7 +324,7 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 			x := EMPTY
 			if .Slow_Elements not_in from.flags { x = from.bf[j] }
 			if x == EMPTY { x = get_index(vm, v, i64(j)) or_return }
-			array_push(vm, list, x)
+			array_append(vm, list, x) or_return
 		}
 		return true
 	}

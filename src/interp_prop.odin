@@ -184,6 +184,7 @@ op_set_prop_poly :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 op_set_prop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	if !set_and_cache(vm, i, pc, r[ins_a(i)], Key(k[ins_c(i)]), r[ins_b(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
 }
 
@@ -191,6 +192,7 @@ op_def_field :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	sync(vm, pc, r)
 	pc[-1] |= SET_DEFINES
 	if !set_and_cache(vm, pc[-1], pc, r[ins_a(i)], Key(k[ins_c(i)]), r[ins_b(i)]) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
 }
 
@@ -349,6 +351,7 @@ op_set_elem_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r
 	x := ins_op(i) == .SetElemI ? from_int(i32(ins_b(i))) : r[ins_b(i)]
 	if ins_x(i) & ELEM_KEPT_KEY != 0 && is_object(x) { x = r[ins_c(i) + 1] }
 	if !set_elem_generic(vm, r[ins_a(i)], x, r[ins_c(i)], ins_x(i) & 1 != 0) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 

@@ -110,10 +110,10 @@ Json_Container :: enum u8 { Top, Array, Object }
 
 @(private = "file") json_node_matches :: #force_inline proc "contextless" (n: ^Json_Node, p: [^]$T) -> bool {
 	when T == u8 {
-		a := load([2]u64, p)
+		a := load_pair_past_end(p)
 		if (a[0] ~ n.text[0]) & n.mask[0] | (a[1] ~ n.text[1]) & n.mask[1] != 0 { return false }
 	} else {
-		a := load(#simd[16]u16, p)
+		a := load_wide_past_end(p)
 		t := (#simd[16]u16)(transmute(simd.u8x16)n.text)
 		m := (#simd[16]u16)(transmute(simd.i8x16)n.mask)
 		if simd.reduce_or(simd.bit_and(simd.bit_xor(a, t), m)) != 0 { return false }
@@ -152,7 +152,7 @@ when ODIN_ARCH == .amd64 {
 
 @(private = "file") json_special :: #force_inline proc "contextless" (p: [^]$T) -> u64 {
 	V :: #simd[16 / size_of(T)]T
-	v := load(V, p)
+	v := transmute(V)load_past_end(p)
 	q := simd.lanes_eq(v, V('"'))
 	b := simd.lanes_eq(v, V('\\'))
 	c := simd.lanes_lt(v, V(0x20))
@@ -272,7 +272,7 @@ when ODIN_ARCH == .amd64 {
 				if k > 1 {
 					dst: [^]u8
 					s, dst = str_new_latin1(ps.vm, k)
-					store(dst, load(simd.u8x16, p[from:]))
+					store(dst, load_past_end(p[from:]))
 				} else { s = k == 0 ? str_empty(ps.vm) : ps.vm.atoms.chars[p[from]] }
 				return s, end + 1, true
 			}
@@ -666,7 +666,7 @@ when ODIN_ARCH == .amd64 {
 	case .Token: return throw_syntax(vm, "Unexpected token '%s' in JSON at position %d", str_char(vm, view_at(v, ps.at)), ps.at)
 	case .Control: return throw_syntax(vm, "Bad control character in string literal in JSON at position %d", ps.at)
 	case .Escape: return throw_syntax(vm, "Bad escaped character in JSON at position %d", ps.at)
-	case .Depth: return throw_range(vm, "Maximum call stack size exceeded")
+	case .Depth: return throw_stack_overflow(vm)
 	}
 	return throw_syntax(vm, "Unexpected end of JSON input")
 }
@@ -685,7 +685,7 @@ when ODIN_ARCH == .amd64 {
 json_parse_source :: proc "contextless" (vm: ^VM, text: ^String) -> (Value, bool) { return json_parse_view(vm, str_view(vm, text), nil) }
 
 @(private = "file") json_internalize :: proc "contextless" (vm: ^VM, text: ^String, reviver: Value, rec: ^Json_Recorder, holder: ^Object, key: Key, record: u32) -> (res: Value, ok: bool) {
-	if native_stack_low(vm) { return throw_range(vm, "Maximum call stack size exceeded") }
+	if native_stack_low(vm) { return throw_stack_overflow(vm) }
 	val := get(vm, from_cell(holder), key) or_return
 	id := record
 	if id != JSON_NO_RECORD && !same_value(vm, rec.values.bf[id * 2], val) { id = JSON_NO_RECORD }

@@ -1,5 +1,7 @@
 package day
 
+import "base:intrinsics"
+
 
 op_arith_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
@@ -7,6 +9,7 @@ op_arith_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	v, ok := arith_generic(vm, A, a, b)
 	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[ins_a(i)] = v
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 

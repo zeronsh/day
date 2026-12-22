@@ -21,6 +21,7 @@ op_new_object_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 	o := new_object(vm, vm.protos[.Object], cap)
 	if cap < MAX_CACHED_CAP && int(o.aux) == cap { vm.interp.empty_shapes[cap] = o.shape }
 	r[ins_a(i)] = from_cell(o)
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
@@ -44,6 +45,7 @@ op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: D
 op_new_object_lit_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	r[ins_a(i)] = from_cell(object_from_template(vm, (^Object_Template)(uintptr(k[ins_c(i)])), r[ins_b(i):]))
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
@@ -108,6 +110,7 @@ op_new_array_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	a := new_array_from(vm, r[ins_b(i):][:ins_c(i)])
 	vm.interp.array_header = vm.shapes.array.header
 	r[ins_a(i)] = from_cell(a)
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
@@ -120,7 +123,7 @@ op_array_push :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	o := as_object(r[ins_a(i)])
 	e := elem_hdr(o)
 	n := e.len
-	if ins_c(i) != 1 || n >= e.cap { return #must_tail op_array_push_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_c(i) != 1 || i32(n) >= i32(e.cap) { return #must_tail op_array_push_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o.bf[n] = r[ins_b(i)]
 	e.len = n + 1
 	if intrinsics.expect(header(o) & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(from_cell(o)), pc, r, d, vm, k, t, m, acc) }
@@ -131,5 +134,6 @@ op_array_push_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 	sync(vm, pc, r)
 	a := as_object(r[ins_a(i)])
 	for v in r[ins_b(i):][:ins_c(i)] { array_push(vm, a, v) }
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }

@@ -3,7 +3,7 @@ package day
 proxy_trap :: proc "contextless" (vm: ^VM, p: ^Proxy, name: Key) -> (trap: Value, target, handler: ^Object, ok: bool) {
 	marker: u8
 	if uintptr(&marker) < vm.native_limit {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return
 	}
 	target, handler = p.target, p.handler

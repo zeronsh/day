@@ -43,6 +43,7 @@ op_call_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	v, ok := fn.call(vm, f[0], f[1:], argc)
 	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[ins_a(i)] = v
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
@@ -77,7 +78,7 @@ spread_arguments :: proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: 
 	list := as_object(f[1])
 	argc = int(elem_hdr(list).len)
 	if uintptr(f[argc:]) > uintptr(vm.stack_limit) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return 0, false
 	}
 	for j in 0 ..< argc {
@@ -90,7 +91,7 @@ spread_arguments :: proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: 
 
 frame_enter :: proc "contextless" (vm: ^VM, f: [^]Value, argc: int, ret: [^]Ins) -> (code: ^Code, ok: bool) {
 	if uintptr(f) > uintptr(vm.stack_limit) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return nil, false
 	}
 	code = frame_code(f)
@@ -221,6 +222,7 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 			vm.top = f[1 + argc:]
 			v: Value
 			v, ok = construct_ptr(vm, callee, new_target, f[1:], argc)
+			if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 			if ok {
 				r[ins_a(i)] = v
 				return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
@@ -363,6 +365,7 @@ op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 	for u, j in code.upvals { up[j] = u.from_parent_reg ? r[u.index] : fn_upvals(parent)[u.index] }
 	if .Arrow in code.cflags { f.home = parent.home }
 	r[ins_a(i)] = from_cell(f)
+	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
@@ -403,7 +406,7 @@ construct :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: ..
 
 call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_callable(fn) { return throw_type(vm, "%s is not a function", fn) }
-	if native_stack_low(vm) { return throw_range(vm, "Maximum call stack size exceeded") }
+	if native_stack_low(vm) { return throw_stack_overflow(vm) }
 	#partial switch as_cell(fn).kind {
 	case .Function:
 		f := (^Function)(as_object(fn))
@@ -435,7 +438,7 @@ call_ptr :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: [^]Value,
 
 construct_ptr :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_constructor(fn) { return throw_type(vm, "%s is not a constructor", fn) }
-	if native_stack_low(vm) { return throw_range(vm, "Maximum call stack size exceeded") }
+	if native_stack_low(vm) { return throw_stack_overflow(vm) }
 	#partial switch as_cell(fn).kind {
 	case .Function:
 		f := (^Function)(as_object(fn))
@@ -479,7 +482,7 @@ prepend_bound :: proc "contextless" (vm: ^VM, f: ^Bound_Function, args: [^]Value
 	n = f.n_args + argc
 	merged = vm.top
 	if uintptr(merged[n:]) > uintptr(vm.stack_limit) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return nil, 0, false
 	}
 	#reverse for v, j in args[:argc] { merged[f.n_args + j] = v }
@@ -490,7 +493,7 @@ prepend_bound :: proc "contextless" (vm: ^VM, f: ^Bound_Function, args: [^]Value
 
 frame_arguments :: proc "contextless" (vm: ^VM, f: [^]Value, code: ^Code, this: Value, args: [^]Value, argc: int) -> bool {
 	if uintptr(f[argc:]) > uintptr(vm.stack_limit) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return false
 	}
 	f[0] = this

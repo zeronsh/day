@@ -120,6 +120,11 @@ re_exec :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, input: Str_View, s
 	return run(ctx, program, input.l1, input.len, start, sticky, false, captures)
 }
 
+@(private="file", no_sanitize_address)
+enter :: #force_inline proc "contextless" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+	return (transmute(Re_Op)pc[0])(pc[1:], p, end, start, bt, regs, limit)
+}
+
 @(private="file")
 run :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program, units: [^]$T, length, start: int, sticky, unicode: bool, captures: []i32) -> Re_Result {
 	for ctx.committed < (program.n_regs + 2 * RE_STACK_MARGIN) * 8 { if re_grow_stack(ctx) == nil { return .Too_Complex } }
@@ -140,7 +145,7 @@ run :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program,
 	bt[3] = u64(uintptr(program.final))
 	pc := sticky ? program.body : program.entry
 	top := pc == program.body ? bt[4:] : bt[2:]
-	end := (transmute(Re_Op)pc[0])(pc[1:], at, base[length:], base, top, regs, stack_limit(ctx))
+	end := enter(pc, at, base[length:], base, top, regs, stack_limit(ctx))
 	if ctx.committed > RE_STACK_KEEP {
 		pages_clear(uintptr(raw_data(ctx.stack)) + RE_STACK_KEEP, uint(ctx.committed - RE_STACK_KEEP))
 		ctx.committed = RE_STACK_KEEP

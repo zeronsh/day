@@ -241,7 +241,7 @@ helper_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value,
 		throw_type(vm, "Iterator helper is already running")
 		return
 	}
-	if native_stack_low(vm) { throw_range(vm, "Maximum call stack size exceeded"); return }
+	if native_stack_low(vm) { throw_stack_overflow(vm); return }
 	it.state = HELPER_RUNNING
 	#partial switch it.sub {
 	case .Helper_Map:      v, done, ok = map_step(vm, it)

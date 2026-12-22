@@ -156,7 +156,7 @@ Json_Writer :: struct {
 
 @(private = "file") json_escape_mask :: #force_inline proc "contextless" (p: [^]$S) -> (v: #simd[16 / size_of(S)]S, m: u64) {
 	V :: #simd[16 / size_of(S)]S
-	v = load(V, p)
+	v = transmute(V)load_past_end(p)
 	hit := simd.bit_or(simd.bit_or(simd.lanes_eq(v, V('"')), simd.lanes_eq(v, V('\\'))), simd.lanes_lt(v, V(0x20)))
 	when S == u16 { hit = simd.bit_or(hit, simd.lanes_eq(simd.bit_and(v, V(0xf800)), V(0xd800))) }
 	return v, json_mask(transmute(simd.u8x16)hit)
@@ -315,7 +315,7 @@ Json_Writer :: struct {
 	vm := w.vm
 	level := w.level == nil ? w.floor : (^Json_Level)(uintptr(w.level) + size_of(Json_Level))
 	if uintptr(level) + size_of(Json_Level) >= uintptr(vm.stack_limit) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return false
 	}
 	if w.level != nil {

@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:strconv"
 import "core:strings"
 import day "../../src"
 
@@ -10,10 +11,16 @@ main :: proc() {
 	for a, i in raw { args[i] = string(a) }
 	if len(args) > 0 && args[0] == "--test262" { test262_worker(args[1:]); return }
 	dump, is_module: bool
+	heap_limit := 0
 	for len(args) > 1 {
 		switch args[0] {
 		case "-d": dump = true
 		case "--module": is_module = true
+		case "--heap-limit":
+			megabytes, valid := strconv.parse_int(args[1])
+			if !valid || megabytes <= 0 || len(args) < 3 { usage() }
+			heap_limit = megabytes << 20
+			args = args[1:]
 		case: usage()
 		}
 		args = args[1:]
@@ -22,6 +29,7 @@ main :: proc() {
 	path := args[0]
 	is_module ||= strings.has_suffix(path, ".mjs")
 	vm := day.vm_create()
+	if heap_limit > 0 { day.heap_set_limit(vm, heap_limit) }
 	timers_init(vm)
 	modules_init(vm)
 	if is_module && !dump {
@@ -47,6 +55,6 @@ main :: proc() {
 }
 
 usage :: proc() -> ! {
-	day.sys_write(day.STDERR, "usage: day [-d] [--module] file\n")
+	day.sys_write(day.STDERR, "usage: day [-d] [--module] [--heap-limit MB] file\n")
 	day.sys_exit(2)
 }

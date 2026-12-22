@@ -121,13 +121,24 @@ object_copy_shell :: proc "contextless" (vm: ^VM, from: ^Object, size: int, vals
 array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
 	h := elem_hdr(a)
 	n := h.len
-	if n >= h.cap {
+	if i32(n) >= i32(h.cap) {
+		if h.cap & SPARSE_CAP != 0 {
+			elem_add(vm, a, n, v)
+			return
+		}
 		elems_reserve(vm, a, int(n) + 1)
 		h = elem_hdr(a)
 	}
 	a.bf[n] = v
 	h.len = n + 1
 	barrier(vm, a, v)
+}
+
+array_append :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, v: Value) -> bool {
+	array_push(vm, a, v)
+	if !vm.heap.exhausted { return true }
+	throw_stack_overflow(vm)
+	return false
 }
 
 bf_is_own :: #force_inline proc "contextless" (o: ^Object) -> bool { return uintptr(o.bf) - uintptr(o) == ARRAY_BF_OFFSET && o.kind == .Array }
@@ -974,6 +985,10 @@ put :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs := ATT
 }
 
 create_data :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> bool {
+	if vm.heap.exhausted {
+		throw_stack_overflow(vm)
+		return false
+	}
 	if o.kind == .Array && key_is_index(key) && .Slow_Elements not_in o.flags {
 		if i := key_index(key); i < elem_hdr(o).len {
 			o.bf[i] = v
@@ -1142,6 +1157,10 @@ set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool {
 			barrier(vm, o, x)
 			return true
 		}
+	}
+	if vm.heap.exhausted {
+		throw_stack_overflow(vm)
+		return false
 	}
 	return set(vm, v, key_from_i64(vm, i), x)
 }

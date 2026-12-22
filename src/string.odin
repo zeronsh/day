@@ -31,6 +31,14 @@ view_code_point :: #force_inline proc "contextless" (v: Str_View, i: int) -> (cp
 	return rune(c), 1
 }
 
+@(no_sanitize_address)
+load_past_end :: #force_inline proc "contextless" (p: rawptr) -> simd.u8x16 { return intrinsics.unaligned_load((^simd.u8x16)(p)) }
+
+@(no_sanitize_address)
+load_pair_past_end :: #force_inline proc "contextless" (p: rawptr) -> [2]u64 { return intrinsics.unaligned_load((^[2]u64)(p)) }
+@(no_sanitize_address)
+load_wide_past_end :: #force_inline proc "contextless" (p: rawptr) -> simd.u16x16 { return intrinsics.unaligned_load((^simd.u16x16)(p)) }
+
 load :: #force_inline proc "contextless" ($T: typeid, p: rawptr) -> T { return intrinsics.unaligned_load((^T)(p)) }
 store :: #force_inline proc "contextless" (p: rawptr, v: $T) { intrinsics.unaligned_store((^T)(p), v) }
 

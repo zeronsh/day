@@ -1,5 +1,7 @@
 package day
 
+import "base:intrinsics"
+
 Callback_Kind :: enum u8 { Script, Native, Other }
 
 Callback :: struct {
@@ -39,7 +41,7 @@ callback_init :: proc "contextless" (vm: ^VM, cb: ^Callback, fn, this: Value, ar
 	}
 	cb.top = cb.frame[1 + cb.nparams:]
 	if uintptr(cb.top) > uintptr(vm.stack_limit) || native_stack_low(vm) {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return false
 	}
 	for i in 1 ..= cb.nparams { cb.frame[i] = UNDEFINED }
@@ -49,7 +51,9 @@ callback_init :: proc "contextless" (vm: ^VM, cb: ^Callback, fn, this: Value, ar
 
 callback_end :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback) { vm.top = cb.outer }
 
+@(no_sanitize_address)
 callback_run :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback) -> (Value, bool) {
+	if intrinsics.expect(vm.heap.exhausted, false) { return throw_stack_overflow(vm) }
 	if cb.kind != .Script { return callback_run_other(vm, cb) }
 	f := cb.frame
 	f[-3] = cb.fn

@@ -102,6 +102,9 @@ Heap :: struct {
 	external:   int,
 	major_at:   int,
 	disabled:   int,
+	limit:      int,
+	limit_at:   int,
+	exhausted:  bool,
 	verifying:  ^Cell,
 	verifying_size: int,
 	full:       bool,
@@ -212,6 +215,7 @@ heap_init :: proc(vm: ^VM) {
 	h.young_limit = NURSERY_MIN
 	h.major_at = MAJOR_MIN
 	_, h.stack_base = native_stack_bounds()
+	heap_set_limit(vm, HEAP_LIMIT_DEFAULT)
 }
 
 heap_destroy :: proc(vm: ^VM) {
@@ -299,17 +303,45 @@ alloc_sized :: #force_no_inline proc "contextless" (vm: ^VM, size: int) -> ^Cell
 }
 
 @(private = "file")
-gc_poll :: proc "contextless" (vm: ^VM) {
+gc_poll :: proc "contextless" (vm: ^VM, pending := 0) {
 	h := &vm.heap
+	forced := false
 	when GC_STRESS > 0 {
 		h.stress += 1
-		if h.stress >= GC_STRESS && h.disabled == 0 {
-			h.stress = 0
-			gc_collect(vm, (h.stats.minor + h.stats.major) % 4 == 3)
-			return
-		}
+		forced = h.stress >= GC_STRESS
+		if forced && h.disabled == 0 { h.stress = 0 }
 	}
-	if h.young >= h.young_limit && h.disabled == 0 { gc_collect(vm, h.live + h.external >= h.major_at) }
+	if h.young + pending < h.young_limit && !forced || h.disabled != 0 { return }
+	total := h.live + h.external
+	full := total >= h.major_at || total + h.young + pending >= h.limit_at || forced && (h.stats.minor + h.stats.major) % 4 == 3
+	gc_collect(vm, full)
+	if !full { return }
+	total = h.live + h.external + pending
+	if total < h.limit_at - h.limit_at >> 5 {
+		h.limit_at = h.limit
+	} else {
+		h.limit_at = total + total >> 4 + NURSERY_MIN
+		h.exhausted = true
+		vm.stack_limit = nil
+		vm.native_limit = max(uintptr)
+	}
+}
+
+HEAP_LIMIT_DEFAULT :: 4 << 30
+HEAP_LIMIT_MIN :: 8 << 20
+
+heap_set_limit :: proc "contextless" (vm: ^VM, bytes: int) {
+	h := &vm.heap
+	h.limit = clamp(bytes, HEAP_LIMIT_MIN, int(h.max_blocks) << BLOCK_SHIFT / 4 * 3)
+	h.limit_at = h.limit
+	h.young_limit = min(h.young_limit, h.limit)
+}
+
+heap_admits :: proc "contextless" (vm: ^VM, bytes: int) -> bool {
+	h := &vm.heap
+	if h.live + h.external + h.young + bytes <= h.limit || h.disabled != 0 { return true }
+	gc_collect(vm, true)
+	return h.live + h.external + bytes <= h.limit
 }
 
 alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Cell {
@@ -394,7 +426,7 @@ take_blocks :: proc "contextless" (vm: ^VM, n: u32) -> u32 {
 		}
 		return start
 	}
-	if h.n_blocks + n > h.mapped && !heap_grow(h, h.n_blocks + n) { panic_contextless("out of memory") }
+	if h.n_blocks + n >= h.mapped && !heap_grow(h, h.n_blocks + n + 1) { panic_contextless("out of memory") }
 	start := h.n_blocks
 	h.n_blocks += n
 	for i in start ..< start + n { h.blocks[i].clean = true }
@@ -406,6 +438,7 @@ large_extend :: proc "contextless" (vm: ^VM, c: ^Cell, size: int) -> bool {
 	start := u32((uintptr(c) - h.base) >> BLOCK_SHIFT)
 	head := &h.blocks[start]
 	if head.state != .Large || u64(size) > u64(h.max_blocks) << BLOCK_SHIFT { return false }
+	gc_poll(vm, size - int(head.bytes))
 	n := u32((size + BLOCK_SIZE - 1) >> BLOCK_SHIFT)
 	at := start + head.link
 	if extra := n - head.link; n > head.link && !take_blocks_at(h, at, extra) { return false }
@@ -428,7 +461,7 @@ large_extend :: proc "contextless" (vm: ^VM, c: ^Cell, size: int) -> bool {
 @(private = "file")
 take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
 	if at == h.n_blocks {
-		if at + n > h.mapped && !heap_grow(h, at + n) { return false }
+		if at + n >= h.mapped && !heap_grow(h, at + n + 1) { return false }
 		h.n_blocks += n
 		for i in at ..< at + n { h.blocks[i].clean = true }
 		return true
@@ -453,8 +486,8 @@ take_blocks_at :: proc "contextless" (h: ^Heap, at, n: u32) -> bool {
 alloc_large :: proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 	h := &vm.heap
 	if u64(size) > u64(h.max_blocks) << BLOCK_SHIFT { panic_contextless("out of memory") }
+	gc_poll(vm, size)
 	h.young += size
-	gc_poll(vm)
 	n := u32((size + BLOCK_SIZE - 1) >> BLOCK_SHIFT)
 	start := take_blocks(vm, n)
 	p := h.base + uintptr(start) << BLOCK_SHIFT
@@ -477,7 +510,9 @@ alloc_large :: proc "contextless" (vm: ^VM, size: int) -> ^Cell {
 
 gc_external :: proc "contextless" (vm: ^VM, delta: int) {
 	vm.heap.external += delta
-	if delta > 0 { vm.heap.young += delta }
+	if delta <= 0 { return }
+	vm.heap.young += delta
+	if vm.heap.young >= vm.heap.young_limit { vm.heap.bump = {} }
 }
 
 gc_finalizer :: proc "contextless" (vm: ^VM, c: ^Cell, fn: Finalizer) {
@@ -583,7 +618,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 
 	total := h.live + h.external
 	h.young = 0
-	h.young_limit = clamp(total / 2, NURSERY_MIN, NURSERY_MAX)
+	h.young_limit = max(min(clamp(total / 2, NURSERY_MIN, NURSERY_MAX), h.limit_at - total), NURSERY_MIN)
 	if full { h.major_at = total * 2 + MAJOR_MIN }
 }
 
@@ -781,7 +816,7 @@ mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) 
 	}
 }
 
-@(private = "file")
+@(private = "file", no_sanitize_address)
 mark_shape_ids :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) {
 	for p := from &~ 3; p + 4 <= to; p += 4 {
 		id := (^u32)(p)^

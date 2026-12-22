@@ -18,7 +18,8 @@ for file in tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modu
   if [ $# -gt 0 ]; then case " $* " in *" $name "*) ;; *) continue ;; esac; fi
   if [ -n "$update" ]; then node "$file" > "$expected" || exit 1; continue; fi
   total=$((total + 1))
-  perl -e 'alarm 10; exec @ARGV' "$day" "$file" > "build/smoke/$name.out" 2> "build/smoke/$name.err"
+  case $name in heap_limit) limit="--heap-limit 64" ;; *) limit= ;; esac
+  perl -e 'alarm 10; exec @ARGV' "$day" $limit "$file" > "build/smoke/$name.out" 2> "build/smoke/$name.err"
   code=$?
   if [ $code -eq 0 ] && cmp -s "$expected" "build/smoke/$name.out"; then continue; fi
   failed=$((failed + 1))

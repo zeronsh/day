@@ -297,6 +297,7 @@ buffer_trace :: proc "contextless" (vm: ^VM, o: ^Object, weak: bool) {
 
 VIEW_UNITS :: size_of(Typed_Array) >> GRANULE_SHIFT
 
+@(no_sanitize_address)
 heap_each_view :: proc "contextless" (vm: ^VM, b: ^Array_Buffer, visit: proc "contextless" (ta: ^Typed_Array)) {
 	h := &vm.heap
 	for i in 1 ..< h.n_blocks {
@@ -315,7 +316,7 @@ buffer_new_empty :: proc "contextless" (vm: ^VM, proto: ^Object, extra := 0) -> 
 }
 
 buffer_new :: proc "contextless" (vm: ^VM, proto: ^Object, len: int, max_len := -1) -> (b: ^Array_Buffer, ok: bool) {
-	if len > MAX_BUFFER_BYTES || max_len > MAX_BUFFER_BYTES {
+	if len > MAX_BUFFER_BYTES || max_len > MAX_BUFFER_BYTES || !heap_admits(vm, len) {
 		throw_range(vm, "Array buffer allocation failed")
 		return nil, false
 	}

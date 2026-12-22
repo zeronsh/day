@@ -183,7 +183,7 @@ store_result :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, fresh: bo
 }
 
 append_result :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, fresh: bool, i: i64, v: Value) -> bool {
-	if fresh { array_push(vm, a, v); return true }
+	if fresh { return array_append(vm, a, v) }
 	return create_data(vm, a, index_key(vm, i), v)
 }
 
@@ -714,7 +714,7 @@ flatten_into :: proc "contextless" (vm: ^VM, out: ^Object, fresh: bool, src: ^Ob
 	at := start
 	here: u8
 	if uintptr(&here) < vm.native_limit {
-		throw_range(vm, "Maximum call stack size exceeded")
+		throw_stack_overflow(vm)
 		return
 	}
 	for i := i64(0); i < len; i += 1 {
