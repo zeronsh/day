@@ -61,9 +61,10 @@ test262_run_job :: proc(preloaded: ^day.VM, job: Test262_Job) -> bool {
 		test262_host(vm)
 	}
 	timers_init(vm)
+	modules_init(vm)
 	for include in job.includes { if !test262_run_file(vm, include, "") { return false } }
 	switch {
-	case strings.contains(job.mode, "module"): return test262_failure(vm, "unsupported", "modules are not implemented")
+	case strings.contains(job.mode, "module"): return test262_run_module(vm, job.path)
 	case strings.contains(job.mode, "strict"): return test262_run_file(vm, job.path, "\"use strict\";\n")
 	case: return test262_run_file(vm, job.path, "")
 	}
@@ -78,6 +79,22 @@ test262_run_file :: proc(vm: ^day.VM, path, prefix: string) -> bool {
 	if _, ok := day.call(vm, day.from_cell(day.new_closure(vm, code)), day.UNDEFINED); !ok { return test262_exception(vm, "runtime") }
 	if !run_event_loop(vm) { return test262_exception(vm, "runtime") }
 	return true
+}
+
+test262_run_module :: proc(vm: ^day.VM, path: string) -> bool {
+	m, parsed := day.module_fetch(vm, path, "", "")
+	if !parsed { return test262_exception(vm, "parse") }
+	if !day.module_load(vm, m) || !day.module_link(vm, m) { return test262_exception(vm, "resolution") }
+	promise := (^day.Promise)(day.module_evaluate(vm, m))
+	if !run_event_loop(vm) { return test262_exception(vm, "runtime") }
+	switch promise.state {
+	case .Fulfilled: return true
+	case .Rejected:
+		vm.exception = promise.result
+		return test262_exception(vm, "runtime")
+	case .Pending:
+	}
+	return test262_failure(vm, "runtime", "module evaluation never settled")
 }
 
 test262_failure :: proc(vm: ^day.VM, phase, message: string) -> bool {

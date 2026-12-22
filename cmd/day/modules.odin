@@ -1,0 +1,93 @@
+package main
+
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import day "../../src"
+
+FILE_URL :: "file://"
+
+modules_init :: proc(vm: ^day.VM) { vm.modules.host = {module_path, module_text, module_meta} }
+
+module_path :: proc(vm: ^day.VM, specifier, referrer: string) -> (path: string, ok: bool) {
+	spec := specifier
+	if strings.has_prefix(spec, FILE_URL) { spec = percent_decode(spec[len(FILE_URL):]) }
+	if !strings.has_prefix(spec, "/") {
+		if referrer != "" && !strings.has_prefix(spec, "./") && !strings.has_prefix(spec, "../") && spec != "." && spec != ".." { return }
+		dir := referrer[:strings.last_index_byte(referrer, '/') + 1]
+		if !strings.has_prefix(dir, "/") {
+			cwd, err := os.get_working_directory(context.temp_allocator)
+			if err != nil { return }
+			dir = strings.concatenate({cwd, "/", dir}, context.temp_allocator)
+		}
+		spec = strings.concatenate({dir, spec}, context.temp_allocator)
+	}
+	clean, err := filepath.clean(spec)
+	return clean, err == nil
+}
+
+module_text :: proc(vm: ^day.VM, name, type: string) -> (text: string, ok: bool) {
+	data, err := os.read_entire_file(name, context.allocator)
+	return string(data), err == nil
+}
+
+module_meta :: proc(vm: ^day.VM, name: string, meta: ^day.Object) {
+	put :: proc(vm: ^day.VM, meta: ^day.Object, key, value: string) {
+		day.put(vm, meta, day.atom(vm, key), day.from_cell(day.str_from_utf8(vm, value)))
+	}
+	put(vm, meta, "url", strings.concatenate({FILE_URL, percent_encode(name)}, context.temp_allocator))
+	put(vm, meta, "filename", name)
+	put(vm, meta, "dirname", name[:max(strings.last_index_byte(name, '/'), 1)])
+}
+
+percent_encode :: proc(path: string) -> string {
+	HEX := "0123456789ABCDEF"
+	out := make([dynamic]u8, context.temp_allocator)
+	for i in 0 ..< len(path) {
+		c := path[i]
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '/', '-', '_', '.', '!', '~', '*', '\'', '(', ')', ';', ',', '&', '=', '+', '$', '@', ':': append(&out, c)
+		case: append(&out, '%', HEX[c >> 4], HEX[c & 15])
+		}
+	}
+	return string(out[:])
+}
+
+percent_decode :: proc(url: string) -> string {
+	digit :: proc(c: u8) -> int {
+		switch c {
+		case '0' ..= '9': return int(c - '0')
+		case 'a' ..= 'f': return int(c - 'a') + 10
+		case 'A' ..= 'F': return int(c - 'A') + 10
+		}
+		return -1
+	}
+	out := make([dynamic]u8, context.temp_allocator)
+	for i := 0; i < len(url); i += 1 {
+		if url[i] == '%' && i + 2 < len(url) {
+			hi, lo := digit(url[i + 1]), digit(url[i + 2])
+			if hi >= 0 && lo >= 0 {
+				append(&out, u8(hi << 4 | lo))
+				i += 2
+				continue
+			}
+		}
+		append(&out, url[i])
+	}
+	return string(out[:])
+}
+
+run_module :: proc(vm: ^day.VM, path: string) -> bool {
+	main := day.module_main(vm, path) or_return
+	run_event_loop(vm) or_return
+	p := (^day.Promise)(main)
+	switch p.state {
+	case .Fulfilled: return true
+	case .Rejected:
+		vm.exception = p.result
+		return false
+	case .Pending:
+	}
+	day.throw_value(vm, day.from_cell(day.str_from_utf8(vm, "Top-level await never settled")))
+	return false
+}
