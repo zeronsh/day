@@ -229,8 +229,22 @@ new_context_raw :: proc "c" (rt: ^Runtime) -> ^Context {
 	ctx.protos = make([dynamic]JSValue)
 	append(&rt.contexts, ctx)
 	if len(rt.contexts) == 1 {
-		free_value(ctx, evaluate(ctx, day.UNDEFINED, raw_data(PRELUDE), len(PRELUDE), "<prelude>", 0))
+		size := rt.stack_size
+		set_max_stack_size(rt, 0)
+		done := evaluate(ctx, day.UNDEFINED, raw_data(PRELUDE), len(PRELUDE), "<prelude>", 0)
+		set_max_stack_size(rt, size)
+		free_value(ctx, done)
 		ballast_set(rt, int(rt.vm.heap.live + rt.vm.heap.external + rt.vm.heap.young))
+		if done.tag == TAG_EXCEPTION || rt.ballast == nil {
+			free_value(ctx, get_exception(ctx))
+			rt.vm.heap.refused = false
+			intrinsics.atomic_store(&rt.vm.heap.exhausted, false)
+			day.stack_limits_reset(rt.vm)
+			pop(&rt.contexts)
+			delete(ctx.protos)
+			rt.functions.free(rt.alloc_opaque, ctx)
+			return nil
+		}
 	}
 	return ctx
 }

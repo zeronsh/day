@@ -343,6 +343,72 @@ static void limits(void) {
 	CHECK(number("1 + 1") == 2);
 }
 
+typedef struct { size_t used, most, limit; int refused; } Budget;
+static bool fits(Budget *b, size_t size) {
+	if (b->used + size > b->limit) { b->refused++; return false; }
+	b->used += size;
+	if (b->used > b->most) b->most = b->used;
+	return true;
+}
+static size_t sized_usable(const void *p) { return p ? ((const size_t *)p)[-2] : 0; }
+static void *sized_calloc(void *b, size_t count, size_t size) {
+	size_t *p = fits(b, count * size) ? calloc(1, count * size + 16) : NULL;
+	if (!p) return NULL;
+	*p = count * size;
+	return p + 2;
+}
+static void *sized_malloc(void *b, size_t size) { return sized_calloc(b, 1, size); }
+static void sized_free(void *b, void *p) {
+	if (!p) return;
+	((Budget *)b)->used -= sized_usable(p);
+	free((size_t *)p - 2);
+}
+static void *sized_realloc(void *b, void *p, size_t size) {
+	void *to = sized_malloc(b, size);
+	if (!to) return NULL;
+	size_t old = sized_usable(p);
+	if (p) memcpy(to, p, old < size ? old : size);
+	sized_free(b, p);
+	return to;
+}
+
+static void refusals(void) {
+	JSContext *outer = ctx;
+	JSMallocFunctions functions = { sized_calloc, sized_malloc, sized_free, sized_realloc, sized_usable };
+	Budget budget = { .limit = 128 << 10 };
+	JSRuntime *small = JS_NewRuntime2(&functions, &budget);
+	CHECK(JS_NewContext(small) == NULL && JS_NewContext(small) == NULL && budget.refused >= 2);
+	budget.refused = 0;
+	budget.limit = 8 << 20;
+	ctx = JS_NewContext(small);
+	CHECK(ctx != NULL);
+	CHECK(number("let last; for (let i = 0; i < 2e4; i++) last = new Array(200).fill(i); typeof atob === 'function' ? last[0] : 0") == 19999);
+	CHECK(budget.refused == 0);
+	CHECK(number("let all = []; 0") == 0);
+	for (int i = 0; i < 4; i++) {
+		CHECK(JS_IsException(eval_as("while (all.length < 2e4) all.push(new Array(200).fill(0));", 0)));
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		JS_FreeValue(ctx, eval_as("all = [];", 0));
+	}
+	CHECK(budget.refused >= 4 && budget.most > 4 << 20 && budget.most <= 8 << 20);
+	JS_RunGC(small);
+	CHECK(budget.used < 2 << 20);
+	JS_FreeContext(ctx);
+	JS_FreeRuntime(small);
+	CHECK(budget.used == 0);
+	small = JS_NewRuntime();
+	JS_SetMaxStackSize(small, 512);
+	ctx = JS_NewContext(small);
+	CHECK(ctx != NULL);
+	JSValue deep = eval_as("1", 0);
+	JS_SetMaxStackSize(small, 0);
+	CHECK(throws(deep, "RangeError: Maximum call stack size exceeded"));
+	CHECK(number("atob('MQ==')") == 1);
+	JS_FreeContext(ctx);
+	JS_FreeRuntime(small);
+	ctx = outer;
+}
+
 static JSValue nested(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
 	JSRuntime *inner = JS_NewRuntime();
 	JSContext *other = JS_NewContext(inner);
@@ -409,6 +475,7 @@ int main(void) {
 	buffers();
 	interruption();
 	limits();
+	refusals();
 	stacks();
 	nesting();
 	int before = finalized;
