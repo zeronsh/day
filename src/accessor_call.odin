@@ -45,7 +45,7 @@ op_get_prop_getter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: 
 	fn := (^Function)(uintptr(getter))
 	if !header_is(header(fn), .Function) { return #must_tail op_native_getter(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
-	if code.nparams != 0 || uintptr(r) > uintptr(vm.stack_limit) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if code.nparams != 0 || uintptr(r[frame_code(r).nregs:]) > uintptr(vm.stack_limit) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	f := resume_frame(r, i & 0xffff_0000, pc[2:], getter, callee_k)
 	f[0] = v
@@ -76,7 +76,7 @@ op_set_prop_setter :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: 
 	fn := (^Function)(uintptr(setter))
 	if !header_is(header(fn), .Function) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
-	if code.nparams > 1 || uintptr(r) > uintptr(vm.stack_limit) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if code.nparams > 1 || uintptr(r[frame_code(r).nregs:]) > uintptr(vm.stack_limit) { return #must_tail op_set_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	x := r[ins_b(i)]
 	f := resume_frame(r, Ins(frame_code(r).nregs & 0xffff) << 16, pc[2:], setter, callee_k)

@@ -301,7 +301,7 @@ op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 	s := r[ins_b(i) + THIS_SLOT:]
 	argc := ins_c(i)
 	this := s[0]
-	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s) > uintptr(vm.stack_limit) {
+	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s[argc:]) > uintptr(vm.stack_limit) {
 		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
 	}
 	g := (^Generator)(uintptr(this))
