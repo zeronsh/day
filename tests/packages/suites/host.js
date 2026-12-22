@@ -772,10 +772,6 @@
     ["intl-getcanonicallocales/polyfill-force", "intl-locale/polyfill-force", "intl-pluralrules/polyfill-force", "intl-pluralrules/locale-data/en", "intl-numberformat/polyfill-force", "intl-numberformat/locale-data/en", "intl-listformat/polyfill-force", "intl-listformat/locale-data/en", "intl-relativetimeformat/polyfill-force", "intl-relativetimeformat/locale-data/en", "intl-datetimeformat/polyfill-force", "intl-datetimeformat/locale-data/en", "intl-datetimeformat/add-all-tz"].concat(config.locales || []).forEach(function (n) { dep("@formatjs/" + n + ".js"); });
     G.Intl.DateTimeFormat.__setDefaultTimeZone(config.zone || "UTC");
   }
-  if (config.framework === "qunit" || config.laxStack) {
-    var stack = Object.getOwnPropertyDescriptor(Error.prototype, "stack");
-    if (stack && stack.set) Object.defineProperty(Error.prototype, "stack", { get: stack.get, set: function (v) { if (typeof v === "string") stack.set.call(this, v); else Object.defineProperty(this, "stack", { value: v, writable: true, configurable: true }); }, configurable: true });
-  }
   var fw = config.framework || "mocha", qunit;
   if (fw !== "none") {
     define("describe", describe); define("context", describe); define("suite", describe); define("it", it); define("specify", it); define("test", it);

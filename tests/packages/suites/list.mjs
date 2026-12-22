@@ -267,7 +267,6 @@ const list = {
   long: { tests: "tests/index.js", transform: (t, p) => (p.endsWith("tests/index.js") ? t.slice(0, t.indexOf("\n];") + 3) + "\ntests.forEach(function (f) { it(f.name, f); });" : t) },
   jsonata: { known: { "a higher-order generator function will not work": "message names the callee, V8 quotes its source" }, tests: "test/{run-test-suite,implementation-tests,parser-recovery,async-function,parser-pluggable-regex}.js" },
   less: {
-    laxStack: true,
     tests: "packages/test-data/less/{_main,math/*,namespacing}/*.less",
     each: function (file) {
       var c = this, fs = this.fs(), css = file.replace("/test-data/less/", "/test-data/css/").replace(/less$/, "css");
@@ -339,7 +338,7 @@ const list = {
     tests: "lib/tests/*.js",
     prelude: (c) => { c.define("adapter", { deferred: function () { var d = {}; d.promise = new Promise(function (a, b) { d.resolve = a; d.reject = b; }); return d; }, resolved: function (v) { return Promise.resolve(v); }, rejected: function (v) { return Promise.reject(v); } }); },
   },
-  q: { known: { "does not choke on rejection reasons with an undefined `stack`": "assigns undefined to Error.prototype.stack, which test262 wants to throw" }, framework: "jasmine", tests: "spec/{q-spec,queue-spec}.js" },
+  q: { framework: "jasmine", tests: "spec/{q-spec,queue-spec}.js" },
   qs: { framework: "tape", tests: "test/{parse,stringify,utils}.js" },
   ramda: { known: { "natural comparator function out of the identity": "localeCompare with the numeric option of Intl" }, tests: "test/*.js", exclude: ["test/examplesRunner"], alias: { "../source/index.js": "/ramda/source/index.js", "^\\.\\./source/internal/(.*)$": "ramda/src/internal/$1" } },
   recast: { tests: "test/*.ts", exclude: ["test/run"] },

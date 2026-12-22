@@ -550,7 +550,6 @@ error_stack_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 error_stack_set :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_object(this) { return throw_type(vm, "Error.prototype.stack setter called on non-object %s", this) }
 	v := arg(args, argc, 0)
-	if !is_string(v) { return throw_type(vm, "Error.prototype.stack must be set to a string") }
 	o := as_object(this)
 	if o == vm.protos[.Error] { return throw_type(vm, "Cannot assign to Error.prototype.stack") }
 	own := get_own(vm, o, vm.names.stack) or_return
