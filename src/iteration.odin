@@ -458,6 +458,7 @@ For_In :: struct {
 	n:          u32,
 	own_from:   u32,
 	own_to:     u32,
+	layout:     ^Shape,
 }
 
 @(private = "file")
@@ -537,6 +538,7 @@ for_in_prep :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool
 		}
 	}
 	st.shape = o.shape
+	st.layout = obj_shape(vm, o)
 	st.keys = keys
 	st.n = elem_hdr(keys).len
 	barrier_cell(vm, st)
