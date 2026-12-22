@@ -462,7 +462,11 @@ dictionary_with_room :: proc "contextless" (vm: ^VM, s: ^Shape, room: u32) -> ^S
 }
 
 dictionary_touch :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
-	return .Cached in s.sflags ? shape_derive(vm, s, 0, 0) : s
+	if .Cached not_in s.sflags { return s }
+	d := shape_derive(vm, s, 0, 0)
+	s.table = nil
+	s.count = 0
+	return d
 }
 
 DICTIONARY_LARGE :: 1024

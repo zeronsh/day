@@ -11,6 +11,14 @@ ALLOWED = LIMIT * 1.5 + 16
 MB = 1 << 20
 
 CASES = {
+    "dropped_object": """
+  let room;
+  for (let turn = 0; turn < 3; turn++) {
+    (() => { const o = {}; for (let i = 0; i < 2e5; i++) o['k' + i] = i; })();
+    keep = [];
+    try { for (;;) keep.push(new ArrayBuffer(1 << 18)); } catch { room = keep.length; keep = undefined; }
+  }
+  if (room < 200) throw 'only ' + room + ' buffers fit';""",
     "split_chars": "keep = latin(M/8).split('')",
     "split_wide": "keep = wide(M/8).split('')",
     "split_regexp": "keep = latin(M/8).split(/(?:)/)",
