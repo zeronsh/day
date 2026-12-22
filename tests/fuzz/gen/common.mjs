@@ -1,4 +1,5 @@
-export const PRELUDE = `function E(e) { return e instanceof Error ? e.name : "thrown " + S(e, 1); }
+export const PRELUDE = `const BUILTIN = new Set([Object, Function, Array, Number, String, Boolean, Symbol, BigInt, Promise, Map, Set, WeakMap, WeakSet, RegExp, Date, Error, Iterator].map((f) => f.prototype));
+function E(e) { return e instanceof Error ? e.name : "thrown " + S(e, 1); }
 function K(k) { return typeof k === "symbol" ? k.toString() : k; }
 function S(v, d) {
   d = d | 0;
@@ -9,6 +10,8 @@ function S(v, d) {
   if (typeof v === "function") return "fn";
   if (v === null || typeof v !== "object") return "" + v;
   if (d > 2) return "..";
+  if (v === globalThis) return "global";
+  if (BUILTIN.has(v)) return "builtin";
   try {
     if (v instanceof Error) return v.name;
     var s = "", i, k, a = Array.isArray(v), n = a ? v.length : 0, keys = Reflect.ownKeys(v), c = 0;
@@ -26,7 +29,7 @@ function S(v, d) {
     return (a ? "[" : "{") + s + (a ? "]" : "}");
   } catch (e) { return "S!" + E(e); }
 }
-function P() { for (var s = "", i = 0; i < arguments.length; i++) s += (i ? " " : "") + S(arguments[i]); print(s); }
+function P() { for (var s = "", i = 0; i < arguments.length; i++) s += (i ? " " : "") + S(arguments[i]); print(s.isWellFormed() ? s : escape(s)); }
 function T(f) { try { return f(); } catch (e) { return E(e); } }
 `;
 

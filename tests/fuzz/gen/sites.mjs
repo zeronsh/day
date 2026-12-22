@@ -15,7 +15,7 @@ const HOOKS = [
 
 const valued = (r, v) => r.pick([`{ valueOf() { return ${v}; } }`, `{ valueOf() { L("v"); return ${v}; } }`, `{ [Symbol.toPrimitive](h) { L(h); return ${v}; } }`, `{ valueOf() { hook(); return ${v}; } }`, `{ toString() { hook(); return "${v}"; }, valueOf: null }`]);
 
-const KINDS = {
+export const KINDS = {
   int: (r) => r.pick(["0", "1", "2", "3", "5", "-1", "-3", "40", "100000", "2147483646", "2147483647", "-2147483648", "-2147483647"]),
   double: (r) => r.pick(["0.5", "1.5", "-2.25", "1e21", "-0", "0 / 0", "1 / 0", "-1 / 0", "2147483648", "4294967295", "4294967296", "9007199254740991", "5e-324", "1.7976931348623157e308", "3.0000000000000004"]),
   whole: (r) => r.pick(["1.5 + 1.5", "0.5 * 2", "7 / 7", "-0", "2 ** 31", "1e3 / 10"]),
@@ -29,9 +29,9 @@ const KINDS = {
   callable: (r) => r.pick(["(q) => q", "function (q) { return [this === undefined, q, arguments.length]; }", "Ka", "Kb", "Math.max", "Ka.prototype.m", "((p, q) => q).bind(null, 1)", "new Proxy(Ka, {})", "function* (q) { yield q; }", "async () => {}", "class { constructor(q) { this.q = q; } }", "(q, z = 3) => z", "(...q) => q.length", "String", "Array", "Object", "Function.prototype"]),
   proxy: (r) => r.pick(["new Proxy([1, 2, 3], {})", "new Proxy({ x: 1 }, { get(t, k) { L('get ' + String(k)); return t[k]; } })", "new Proxy({ x: 1 }, { set() { return false; }, has() { return true; } })", "new Proxy({}, { deleteProperty() { return false; }, get() { hook(); return 1; } })"]),
   collection: (r) => r.pick(["new Map([[1, 2], ['a', 'b'], [0.5, 1]])", "new Map([[1n, 1]])", "new Set([1, 'a', 2.5])", "new Set()", "new WeakMap()", "new WeakSet()", "new Map(Array.from({ length: 30 }, (_, i) => [i, i]))"]),
-  exotic: (r) => r.pick(["(function () { return arguments; })(1, 2, 3)", "(function (p, q) { q = 9; return arguments; })(1, 2)", "new String('str')", "new Number(5)", "Object(1n)", "Object(Symbol.iterator)", "new Boolean(false)", "/a/g", "new Date(0)", "globalThis", "[1, 2][Symbol.iterator]()", "new Error('e')", "(function* () { yield 1; yield 2; })()"]),
+  exotic: (r) => r.pick(["(function () { return arguments; })(1, 2, 3)", "(function (p, q) { q = 9; return arguments; })(1, 2)", "new String('str')", "new Number(5)", "Object(1n)", "Object(Symbol.iterator)", "new Boolean(false)", "/a/g", "new Date(NaN)", "globalThis", "[1, 2][Symbol.iterator]()", "new Error('e')", "(function* () { yield 1; yield 2; })()"]),
 };
-const FAMILIES = Object.keys(KINDS);
+export const FAMILIES = Object.keys(KINDS);
 const SCENARIOS = [["int"], ["double"], ["int", "double"], ["int", "whole"], ["string"], ["string", "int"], ["array"], ["object"], ["typed"], ["big"], ["callable"], ["collection"], ["array", "int"], ["object", "string"], ["typed", "int"], ["exotic"], ["int", "odd"]];
 
 class Kernel {
@@ -197,6 +197,7 @@ export function sites(r) {
   const out = [
     `var LOG = [], G = 1, U = 0, A, O, hook = () => {};`,
     `function L(...v) { if (LOG.length < 60) LOG.push(v.map((x) => S(x, 1)).join(" ")); return v[0]; }`,
+    `delete Object.getPrototypeOf(Int8Array.prototype).set;`,
     `function F1(p) { return p; }`,
     `function F2(p, q) { return ${r.pick(["p + q", "q", "[p, q]", "p * q", "p < q"])}; }`,
     `function F3(p, q, z) { ${r.pick(["", "'use strict';", "p = z;"])} return ${r.pick(["arguments.length", "arguments[0]", "z", "this"])}; }`,

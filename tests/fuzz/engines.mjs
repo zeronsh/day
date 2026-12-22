@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -10,8 +10,8 @@ const LIMIT = 4 << 20;
 process.env.TZ = "UTC";
 
 export const REFERENCES = {
-  ng: { command: [join(CACHE, "quickjs-ng/build/qjs"), "--script", "--stack-size", "4000"] },
-  jsc: { command: [JSC], env: { JSC_useJIT: "false" } },
+  ng: { command: [join(CACHE, "quickjs-ng/build/qjs"), "--script", "--stack-size", "4000"], module: ["-m", "--stack-size", "4000"] },
+  jsc: { command: [JSC], module: ["-m"], env: { JSC_useJIT: "false" } },
 };
 for (const k in REFERENCES) if (!existsSync(REFERENCES[k].command[0])) delete REFERENCES[k];
 
@@ -31,8 +31,21 @@ export function runNode(source, timeout = 1000) {
   return { status: out.length > LIMIT ? "timeout" : "ok", out };
 }
 
+const NODE = { command: [process.execPath] };
+
+export function unpack(source, dir) {
+  mkdirSync(dir, { recursive: true });
+  for (const part of source.split(/^### /m).slice(1)) {
+    const end = part.indexOf("\n");
+    writeFileSync(join(dir, part.slice(0, end)), part.slice(end + 1));
+  }
+  return join(dir, "main.mjs");
+}
+
+export const runModule = (file, timeout) => runEngine(NODE, file, timeout);
+
 export function runEngine(engine, file, timeout = 5000, rejections = false) {
-  const [exe, ...args] = engine.command;
+  const [exe, ...script] = engine.command, args = file.endsWith(".mjs") ? engine.module ?? script : script;
   const p = spawnSync(exe, [...args, file], { timeout, killSignal: "SIGKILL", maxBuffer: 2 * LIMIT, env: { ...process.env, ...engine.env }, encoding: "utf8" });
   const err = (p.stderr ?? "").slice(0, 4000);
   if (p.error?.code === "ETIMEDOUT") return { status: "timeout", out: p.stdout, err };

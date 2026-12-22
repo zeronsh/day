@@ -82,7 +82,21 @@ function edits(source, root) {
   });
 }
 
+function reduceLines(source, interesting, stop, keep) {
+  const head = source.slice(0, keep);
+  let lines = source.slice(keep).split("\n");
+  for (let size = lines.length >> 1; size > 0; size >>= 1) {
+    for (let i = 0; i < lines.length && Date.now() < stop; ) {
+      const rest = lines.toSpliced(i, size);
+      if (lines.slice(i, i + size).every((l) => !l.startsWith("### ")) && interesting(head + rest.join("\n"))) lines = rest;
+      else i += size;
+    }
+  }
+  return head + lines.join("\n");
+}
+
 export function reduce(source, interesting, budget = 20000, keep = 0) {
+  if (source.startsWith("### ")) return reduceLines(source, interesting, Date.now() + budget, keep);
   const stop = Date.now() + budget, tried = new Set([source]);
   const attempt = (candidate) => {
     if (tried.has(candidate)) return false;

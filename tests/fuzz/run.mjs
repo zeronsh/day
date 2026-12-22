@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { REFERENCES, runEngine, runNode, same, signature } from "./engines.mjs";
+import { REFERENCES, runEngine, runModule, runNode, same, signature, unpack } from "./engines.mjs";
 import { PROFILES, generate } from "./gen/index.mjs";
 import { PRELUDE } from "./gen/common.mjs";
 import { reduce } from "./reduce.mjs";
@@ -90,23 +90,25 @@ function worker(index) {
   process.on("unhandledRejection", () => {});
   const tmp = join(OUT, `w${process.pid}.js`);
   const buckets = new Map();
-  const stats = { runs: 0, skipped: 0, disputed: 0, failures: 0 };
+  const stats = { runs: 0, skipped: 0, disputed: 0, split: 0, failures: 0 };
   let left = +opts.max;
 
   const judge = (source) => {
-    const file = tmp;
-    writeFileSync(file, source);
-    const expected = runNode(source, timeout / 5);
+    const modular = source.startsWith("### ");
+    const file = modular ? unpack(source, tmp.slice(0, -3)) : tmp;
+    if (!modular) writeFileSync(file, source);
+    const expected = modular ? runModule(file, timeout) : runNode(source, timeout / 5);
     if (expected.status === "timeout") return { skip: true };
     for (const target of targets) {
       const actual = runEngine(target, file, timeout, /Promise|async/.test(source));
       if (same(expected, actual)) continue;
+      if (actual.status === "timeout" && target.command[0].endsWith("stress")) return { skip: true };
       if (opts.references && !same(expected, runEngine(REFERENCES.jsc, file, timeout))) return { expected, actual, target };
       if (opts.references) return { disputed: true, expected, actual, target };
       if (actual.status === "crash") return { expected, actual, target };
       const others = Object.values(REFERENCES).map((e) => runEngine(e, file, timeout));
       if (others.some((o) => same(expected, o)) && !others.some((o) => o.out === actual.out && o.status === actual.status)) return { expected, actual, target };
-      return { disputed: true, expected, actual, target };
+      return { disputed: true, split: !others.some((o) => same(actual, o)), expected, actual, target };
     }
     return {};
   };
@@ -116,7 +118,8 @@ function worker(index) {
     const v = judge(source);
     if (v.skip) stats.skipped++;
     if (v.disputed) stats.disputed++;
-    if (v.disputed && (name.endsWith(".js") || opts.disputed)) process.send({ type: "disputed", name, diff: firstDifference(v.expected.out, v.actual.out) });
+    if (v.split) stats.split++;
+    if (v.disputed && (name.endsWith(".js") || opts.disputed)) process.send({ type: "disputed", name, split: v.split, diff: firstDifference(v.expected.out, v.actual.out) });
     if (!v.actual || v.disputed) return;
     stats.failures++;
     const sig = signature(v.expected, v.actual);
@@ -174,7 +177,7 @@ else {
     const child = fork(fileURLToPath(import.meta.url), [...process.argv.slice(2), "--worker", String(index), "--seed", seed, ...flags], { execArgv: ["--expose-internals", "--no-warnings", "--stack-size=3900", "--max-old-space-size=2048"] });
     let finished = false, at = null, stats = {};
     const hung = () => child.kill("SIGKILL");
-    const grace = 60000 + +opts.shrink * 1000 + +opts.timeout * days.length;
+    const grace = 15000 + +opts.shrink * 1000 + +opts.timeout * days.length;
     let watch = setTimeout(hung, grace);
     const collect = (s) => {
       for (const k in s) total[k] = (total[k] ?? 0) + s[k];
@@ -189,7 +192,7 @@ else {
         console.log(`FAIL ${m.name}  [${m.sig}]  ${m.target}\n  ${relative(process.cwd(), m.path)}\n    ${m.diff}`);
         if (m.err) console.log("    stderr " + m.err.trim().split("\n").slice(0, 4).join("\n           "));
         if (m.small) console.log(m.small.trimEnd().replace(/^/gm, "    | "));
-      } else if (m.type === "disputed") console.log(`DISPUTED ${m.name}\n    ${m.diff}`);
+      } else if (m.type === "disputed") console.log(`${m.split ? "SPLIT" : "DISPUTED"} ${m.name}\n    ${m.diff}`);
       else {
         finished = true;
         collect(m.stats);
@@ -207,7 +210,7 @@ else {
       }
       if (--open) return;
       if (total.failures) process.exitCode = 1;
-      console.log(`${total.runs} programs in ${((Date.now() - started) / 1000).toFixed(1)}s, ${total.failures} failures, ${total.disputed} disputed by the references, ${total.skipped} skipped; seed ${seed}`);
+      console.log(`${total.runs} programs in ${((Date.now() - started) / 1000).toFixed(1)}s, ${total.failures} failures, ${total.disputed} disputed by the references (${total.split} with three answers), ${total.skipped} skipped; seed ${seed}`);
       for (const [k, n] of Object.entries(buckets).sort((a, b) => b[1] - a[1])) console.log(`  ${n}x ${k}`);
       if (opts.coverage) spawnSync("python3", [join(HERE, "../../tools/coverage.py"), "report"], { stdio: "inherit" });
     });

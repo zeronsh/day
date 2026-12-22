@@ -4,6 +4,8 @@ import { focused } from "./lang.mjs";
 import { patterns } from "./patterns.mjs";
 import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
+import { edges } from "./edges.mjs";
+import { modules } from "./modules.mjs";
 import { sites } from "./sites.mjs";
 import { arith, dates, json, numbers, regexp, strings } from "./values.mjs";
 
@@ -30,10 +32,13 @@ export const PROFILES = {
   gc,
   syntax,
   sites,
+  edges,
+  modules,
 };
 
 export function generate(profile, seed) {
   const body = PROFILES[profile](new Rng(`${profile}:${seed}`));
+  if (body.includes(PRELUDE)) return body + "\n";
   const strict = body.startsWith(`"use strict";`) ? `"use strict";\n` : "";
   return strict + PRELUDE + body.slice(strict.length) + "\n";
 }

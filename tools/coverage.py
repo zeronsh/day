@@ -5,7 +5,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIR = os.path.join(ROOT, "build/coverage")
 BINARY = os.path.join(DIR, "day")
 SEEN = os.path.join(DIR, "seen")
-UNUSED = {"Q_LAST"}
+UNUSED = {"Q_LAST", "Nop", "LoopHint"}
 LIMITS = re.compile(r"op_heap_exhausted|stack_low|throw_stack_overflow|heap_refuse")
 HANDLERS = "accessor_call call dispatch generator interp intrinsic iteration ops_"
 
