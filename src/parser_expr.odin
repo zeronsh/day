@@ -132,7 +132,7 @@ import "core:strings"
 	return nil, p_fail(p, expr_pos(e), "Invalid left-hand side in assignment")
 }
 
-@(private) p_to_target :: proc(p: ^Parser, e: Expr) -> (out: Pattern, ok: bool) {
+@(private) p_to_target :: proc(p: ^Parser, e: Expr, allow_call := true) -> (out: Pattern, ok: bool) {
 	#partial switch x in e {
 	case ^E_Array:
 		arr := mk(p, P_Array, x.pos)
@@ -141,7 +141,7 @@ import "core:strings"
 		if count > 0 {
 			if rest, is_rest := x.elems[count - 1].(^E_Spread); is_rest {
 				if rest.comma { return nil, p_fail(p, rest.pos, "Rest element must be last element") }
-				arr.rest = p_to_target(p, rest.x) or_return
+				arr.rest = p_to_target(p, rest.x, false) or_return
 				count -= 1
 			}
 		}
@@ -157,7 +157,7 @@ import "core:strings"
 		if count > 0 && x.props[count - 1].kind == .Spread {
 			rest := x.props[count - 1].value.(^E_Spread)
 			if rest.comma { return nil, p_fail(p, rest.pos, "Rest element must be last element") }
-			obj.rest = p_simple_target(p, rest.x) or_return
+			obj.rest = p_simple_target(p, rest.x, false) or_return
 			count -= 1
 		}
 		obj.props = make([]Pat_Prop, count)
@@ -174,12 +174,12 @@ import "core:strings"
 		}
 		return obj, true
 	}
-	return p_simple_target(p, e)
+	return p_simple_target(p, e, allow_call)
 }
 
 @(private) p_to_elem :: proc(p: ^Parser, e: Expr) -> (el: Pat_Elem, ok: bool) {
 	if a, assigned := e.(^E_Assign); assigned && a.kind == .None { return {a.target, a.value}, true }
-	el.target = p_to_target(p, e) or_return
+	el.target = p_to_target(p, e, false) or_return
 	return el, true
 }
 
