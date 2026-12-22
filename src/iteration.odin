@@ -155,7 +155,7 @@ get_iter :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 }
 
 op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	s := r[ins_b(i):]
+	s := r[at_b(i, pc):]
 	if s[1] == EMPTY && s[0] != EMPTY {
 		o := as_object(s[0])
 		at := u32(s[2])

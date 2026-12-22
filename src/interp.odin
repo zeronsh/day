@@ -79,20 +79,20 @@ move :: proc($COPY: int) -> Op_Handler {
 
 load_k :: proc($COPY: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		r[ins_a(i)] = k[u64(i) >> 32]
+		r[ins_a(i)] = k[at_bc(i, pc)]
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
 load_int :: proc($COPY: int) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		r[ins_a(i)] = Value(t | u64(i) >> 32)
+		r[ins_a(i)] = Value(t | at_bc(i, pc))
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
 
 op_load_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = Value(ins_b(i))
+	r[ins_a(i)] = Value(at_b(i, pc))
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
@@ -146,7 +146,7 @@ op_get_up_val :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 
 store_box :: proc($UPVAL, $CHECK: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		when UPVAL { box := (^Box)(uintptr(fn_upvals(frame_callee(r))[ins_a(i)])) } else { box := (^Box)(uintptr(r[ins_a(i)])) }
+		when UPVAL { box := (^Box)(uintptr(fn_upvals(frame_callee(r))[at_a(i, pc)])) } else { box := (^Box)(uintptr(r[at_a(i, pc)])) }
 		when CHECK {
 			if intrinsics.expect(ins_x(i) != 0 && box.value == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
 		}
@@ -203,7 +203,7 @@ arith_copy :: proc "contextless" ($A: Arith, $F: Form, $COPY: int) -> Op_Handler
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 		when F == .RI {
 			a := r[at_b(i, pc)]
-			y := i32(ins_sc(i))
+			y := i32(at_sc(i, pc))
 			ints := u64(a) >= t
 		} else {
 			when F == .RR { a, b := r[at_b(i, pc)], r[at_c(i, pc)] }
@@ -327,7 +327,7 @@ arith_copy :: proc "contextless" ($A: Arith, $F: Form, $COPY: int) -> Op_Handler
 op_scale :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	a := r[at_b(i, pc)]
 	if u64(a) >= t {
-		x, shift := i32(u32(a)), u32(ins_x(i))
+		x, shift := i32(u32(a)), u32(at_x(i, pc))
 		if shift != 0 && x & (i32(1) << (shift & 31) - 1) == 0 {
 			r[ins_a(i)] = Value(t | u64(u32(x >> (shift & 31))))
 			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
@@ -495,9 +495,9 @@ compare_value :: proc($C: Cmp) -> Op_Handler {
 
 compare_jump :: proc($C: Cmp, $NEGATE: bool, $F: Form) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		a := r[ins_a(i)]
+		a := r[at_a(i, pc)]
 		when F == .RI {
-			y := i32(ins_sb(i))
+			y := i32(at_sb(i, pc))
 			taken: bool
 			if intrinsics.expect(u64(a) >= t, true) {
 				taken = compare(C, i32(u32(a)), y)
@@ -525,12 +525,14 @@ op_jmp :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 
 op_post_step :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[at_b(i, pc)]
-	step := i32(i8(ins_x(i)))
-	z, o := intrinsics.overflow_add(i32(u32(v)), step)
-	if intrinsics.expect(u64(v) >= t && !o, true) {
-		r[ins_a(i)] = v
-		r[at_c(i, pc)] = Value(t | u64(u32(z)))
-		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	step := i32(i8(at_x(i, pc)))
+	if intrinsics.expect(u64(v) >= t, true) {
+		z, o := intrinsics.overflow_add(i32(u32(v)), step)
+		if intrinsics.expect(!o, true) {
+			r[ins_a(i)] = v
+			r[at_c(i, pc)] = Value(t | u64(u32(z)))
+			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+		}
 	}
 	if u64(v) & t == 0 { return #must_tail op_post_step_slow(i, pc, r, d, vm, k, t, m, acc) }
 	f := num(v, t)
@@ -543,7 +545,7 @@ Test :: enum u8 { True, False, Nullish, Not_Nullish, Is, Is_Not }
 
 test_jump :: proc($T: Test) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		v := r[ins_a(i)]
+		v := r[at_a(i, pc)]
 		when T == .True { taken := truthy(v, t, m) }
 		when T == .False { taken := !truthy(v, t, m) }
 		when T == .Nullish { taken := is_nullish(v) }
@@ -567,7 +569,7 @@ type_code :: #force_inline proc "contextless" (v: Value, t, m: u64) -> Type_Code
 
 typeof_jump :: proc($NEGATE: bool) -> Op_Handler {
 	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-		if (u64(type_code(r[ins_a(i)], t, m)) == ins_b(i)) != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
+		if (u64(type_code(r[at_a(i, pc)], t, m)) == ins_b(i)) != NEGATE { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }

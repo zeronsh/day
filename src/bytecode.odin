@@ -10,6 +10,15 @@ ins_c  :: #force_inline proc "contextless" (i: Ins) -> u64 { return u64(i >> 48)
 ins_sb :: #force_inline proc "contextless" (i: Ins) -> int { return int(i16(u16(i >> 32))) }
 ins_sc :: #force_inline proc "contextless" (i: Ins) -> int { return int(i64(i) >> 48) }
 ins_bc :: #force_inline proc "contextless" (i: Ins) -> int { return int(i64(i) >> 32) }
+at_a :: #force_inline proc "contextless" (i: Ins, pc: [^]Ins) -> u64 {
+	when ODIN_ARCH == .amd64 { return u64((^u16)(uintptr(pc) - 6)^) } else { return ins_a(i) }
+}
+at_x :: #force_inline proc "contextless" (i: Ins, pc: [^]Ins) -> u8 {
+	when ODIN_ARCH == .amd64 { return (^u8)(uintptr(pc) - 7)^ } else { return ins_x(i) }
+}
+at_bc :: #force_inline proc "contextless" (i: Ins, pc: [^]Ins) -> u64 {
+	when ODIN_ARCH == .amd64 { return u64((^u32)(uintptr(pc) - 4)^) } else { return u64(i) >> 32 }
+}
 at_b :: #force_inline proc "contextless" (i: Ins, pc: [^]Ins) -> u64 {
 	when ODIN_ARCH == .amd64 { return u64((^u16)(uintptr(pc) - 4)^) } else { return ins_b(i) }
 }
