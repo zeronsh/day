@@ -31,6 +31,7 @@ package day
 	v := str_view(vm, s)
 	first := set_run(set, v, 0)
 	if first == v.len { return from_cell(s), true }
+	if v.l1 != nil { return uri_encode_latin1(vm, v, first, set) }
 	n := first
 	for i := first; i < v.len; {
 		cp, units := view_code_point(v, i)
@@ -45,7 +46,7 @@ package day
 	}
 	if n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
 	r, p := str_new_latin1(vm, n)
-	if v.l1 != nil { copy_bytes(p, v.l1, first) } else { narrow(p, v.u16s, first) }
+	narrow(p, v.u16s, first)
 	k := first
 	for i := first; i < v.len; {
 		cp, units := view_code_point(v, i)
@@ -58,6 +59,34 @@ package day
 		bytes: [4]u8 = ---
 		for j in 0 ..< utf8_put(raw_data(&bytes), cp) {
 			put_percent(p[k:], bytes[j])
+			k += 3
+		}
+	}
+	return from_cell(r), true
+}
+
+@(private = "file") uri_encode_latin1 :: proc "contextless" (vm: ^VM, v: Str_View, first: int, set: Ascii_Set) -> (res: Value, ok: bool) {
+	n := v.len
+	for c in v.l1[first:v.len] { n += c >= 0x80 ? 5 : in_set(set, c) ? 0 : 2 }
+	if n > STR_MAX_LEN { return throw_range(vm, "Invalid string length") }
+	r, p := str_new_latin1(vm, n)
+	copy_bytes(p, v.l1, first)
+	k := first
+	for c in v.l1[first:v.len] {
+		if c >= 0x80 {
+			put_percent(p[k:], 0xc0 | c >> 6)
+			put_percent(p[k + 3:], 0x80 | c & 0x3f)
+			k += 6
+		} else if k + 4 <= n {
+			plain := in_set(set, c)
+			escape := u32('%') | u32(HEX_UPPER[c >> 4]) << 8 | u32(HEX_UPPER[c & 15]) << 16
+			store(p[k:], plain ? u32(c) : escape)
+			k += plain ? 1 : 3
+		} else if in_set(set, c) {
+			p[k] = c
+			k += 1
+		} else {
+			put_percent(p[k:], c)
 			k += 3
 		}
 	}

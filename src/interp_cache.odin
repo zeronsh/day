@@ -18,8 +18,10 @@ allows_named_lookup :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> boo
 		if key_is_symbol(key) { return true }
 		s := (^String)(uintptr(key))
 		if s.len == 0 || !str_is_latin1(s) || str_flags(s) & (STR_ROPE | STR_SLICE) != 0 { return false }
-		c := str_bytes(s)[0] | 0x20
-		return c >= 'a' && c <= 'z' && c != 'i' && c != 'n'
+		switch str_bytes(s)[0] {
+		case '-', '0' ..= '9', 'I', 'N': return false
+		}
+		return true
 	}
 	return false
 }

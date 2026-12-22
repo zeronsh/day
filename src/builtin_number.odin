@@ -260,6 +260,11 @@ limbs_shift_left_by :: proc "contextless" (a: [^]u64, n, count: int) -> int {
 
 @(private="file")
 write_u128 :: proc "contextless" (out: []u8, x: u128) -> int {
+	if x >> 64 == 0 {
+		n := decimal_len(u64(x))
+		put_digits(raw_data(out), u64(x), n)
+		return n
+	}
 	buf: [40]u8 = ---
 	at := len(buf)
 	x := x
@@ -385,39 +390,53 @@ number_proto_to_fixed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 	places := int(digits)
 	buf: [128]u8 = ---
 	n := f64_round_scaled(x, places, buf[:])
-	t: Text = ---
-	t.n = 0
-	if f < 0 { text_put(&t, '-') }
-	if n <= places {
-		text_put(&t, '0')
-	} else {
-		for d in buf[:n - places] { text_put(&t, d) }
-	}
+	whole := max(n - places, 0)
+	t := text_open(vm, f < 0, max(whole, 1) + (places > 0 ? places + 1 : 0))
+	if whole == 0 { text_put(&t, '0') }
+	for d in buf[:whole] { text_put(&t, d) }
 	if places > 0 {
 		text_put(&t, '.')
 		for _ in n ..< places { text_put(&t, '0') }
-		for d in buf[max(n - places, 0):n] { text_put(&t, d) }
+		for d in buf[whole:n] { text_put(&t, d) }
 	}
-	return from_cell(str_from_latin1(vm, t.buf[:t.n])), true
+	return text_finish(vm, &t), true
 }
 
 @(private="file")
-Text :: struct { buf: [160]u8, n: int }
+Text :: struct { str: ^String, p: [^]u8, n: int }
+
+@(private="file")
+text_open :: proc "contextless" (vm: ^VM, negative: bool, n: int) -> (t: Text) {
+	t.str, t.p = str_new_latin1(vm, n + int(negative))
+	if negative { text_put(&t, '-') }
+	return
+}
+
 @(private="file")
 text_put :: #force_inline proc "contextless" (t: ^Text, c: u8) {
-	t.buf[t.n] = c
+	t.p[t.n] = c
 	t.n += 1
 }
+
 @(private="file")
-text_exponential :: proc "contextless" (t: ^Text, digits: []u8, exponent: int) {
-	text_put(t, digits[0])
+text_finish :: #force_inline proc "contextless" (vm: ^VM, t: ^Text) -> Value {
+	return from_cell(t.n == 1 ? vm.atoms.chars[t.p[0]] : t.str)
+}
+
+@(private="file")
+text_exponential :: proc "contextless" (vm: ^VM, negative: bool, digits: []u8, exponent: int) -> Value {
+	size := u64(abs(exponent))
+	width := decimal_len(size)
+	t := text_open(vm, negative, len(digits) + int(len(digits) > 1) + 2 + width)
+	text_put(&t, digits[0])
 	if len(digits) > 1 {
-		text_put(t, '.')
-		for d in digits[1:] { text_put(t, d) }
+		text_put(&t, '.')
+		for d in digits[1:] { text_put(&t, d) }
 	}
-	text_put(t, 'e')
-	text_put(t, exponent < 0 ? '-' : '+')
-	t.n += write_u128(t.buf[t.n:], u128(abs(exponent)))
+	text_put(&t, 'e')
+	text_put(&t, exponent < 0 ? '-' : '+')
+	put_digits(t.p[t.n:], size, width)
+	return from_cell(t.str)
 }
 
 shortest_digits :: proc "contextless" (x: f64, out: []u8) -> (n, exponent: int) {
@@ -434,9 +453,6 @@ number_proto_to_exponential :: proc "contextless" (vm: ^VM, this: Value, args: [
 	if f - f != 0 { return non_finite_str(vm, f), true }
 	number_format_arg(vm, digits, 0, 100, "toExponential()") or_return
 	x := abs(f)
-	t: Text = ---
-	t.n = 0
-	if f < 0 { text_put(&t, '-') }
 	buf: [128]u8 = ---
 	n := int(digits) + 1
 	exponent := 0
@@ -448,8 +464,7 @@ number_proto_to_exponential :: proc "contextless" (vm: ^VM, this: Value, args: [
 	} else {
 		exponent = f64_precision_digits(x, n, buf[:])
 	}
-	text_exponential(&t, buf[:n], exponent)
-	return from_cell(str_from_latin1(vm, t.buf[:t.n])), true
+	return text_exponential(vm, f < 0, buf[:n], exponent), true
 }
 
 number_proto_to_precision :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
@@ -460,9 +475,6 @@ number_proto_to_precision :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 	number_format_arg(vm, digits, 1, 100, "toPrecision()") or_return
 	p := int(digits)
 	x := abs(f)
-	t: Text = ---
-	t.n = 0
-	if f < 0 { text_put(&t, '-') }
 	buf: [128]u8 = ---
 	exponent := 0
 	if x == 0 {
@@ -471,8 +483,10 @@ number_proto_to_precision :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 		exponent = f64_precision_digits(x, p, buf[:])
 	}
 	if exponent < -6 || exponent >= p {
-		text_exponential(&t, buf[:p], exponent)
-	} else if exponent >= 0 {
+		return text_exponential(vm, f < 0, buf[:p], exponent), true
+	}
+	t := text_open(vm, f < 0, exponent < 0 ? p + 1 - exponent : p + int(exponent + 1 < p))
+	if exponent >= 0 {
 		for i in 0 ..< p {
 			if i == exponent + 1 { text_put(&t, '.') }
 			text_put(&t, buf[i])
@@ -483,7 +497,7 @@ number_proto_to_precision :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 		for _ in 0 ..< -exponent - 1 { text_put(&t, '0') }
 		for d in buf[:p] { text_put(&t, d) }
 	}
-	return from_cell(str_from_latin1(vm, t.buf[:t.n])), true
+	return text_finish(vm, &t), true
 }
 
 init_number :: proc(vm: ^VM) {

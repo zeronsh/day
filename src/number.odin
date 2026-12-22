@@ -180,11 +180,35 @@ num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String {
 
 @(private = "file") num_to_radix :: proc "contextless" (vm: ^VM, f: f64, radix: int) -> ^String {
 	if f != f || abs(f) == F64_INF || f == 0 { return num_to_str(vm, f) }
-	buf: [2200]u8 = ---
-	POINT :: 1100
 	v := abs(f)
 	r := f64(radix)
 	whole := f64_floor(v)
+	if whole == v && v < f64(1 << 53) {
+		x, step := u64(v), u64(radix)
+		n := 1
+		for limit := step; x >= limit; limit *= step { n += 1 }
+		n += int(f < 0)
+		s, p := str_new_latin1(vm, n)
+		if f < 0 { p[0] = '-' }
+		if radix & (radix - 1) == 0 {
+			shift := uint(intrinsics.count_trailing_zeros(step))
+			for x != 0 {
+				n -= 1
+				p[n] = DIGITS[x & (step - 1)]
+				x >>= shift
+			}
+			return s
+		}
+		for x != 0 {
+			q := x / step
+			n -= 1
+			p[n] = DIGITS[x - q * step]
+			x = q
+		}
+		return s
+	}
+	buf: [2200]u8 = ---
+	POINT :: 1100
 	frac := v - whole
 	delta := max(0.5 * (transmute(f64)(transmute(u64)v + 1) - v), transmute(f64)u64(1))
 	end := POINT
@@ -211,7 +235,6 @@ num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String {
 			}
 			if frac < delta { break }
 		}
-		for i in POINT + 1 ..< end { buf[i] = DIGITS[buf[i]] }
 	}
 	start := POINT
 	if whole >= f64(1 << 53) {
@@ -222,20 +245,22 @@ num_to_str :: proc "contextless" (vm: ^VM, f: f64, radix := 10) -> ^String {
 		big_shl(&big, int(b >> 52) - 1075)
 		for big.n > 0 {
 			start -= 1
-			buf[start] = DIGITS[big_div_small(&big, u64(radix))]
+			buf[start] = u8(big_div_small(&big, u64(radix)))
 		}
 	} else {
 		w := u64(whole)
 		for {
 			q := w / u64(radix)
 			start -= 1
-			buf[start] = DIGITS[w - q * u64(radix)]
+			buf[start] = u8(w - q * u64(radix))
 			w = q
 			if q == 0 { break }
 		}
 	}
 	if f < 0 { start -= 1; buf[start] = '-' }
-	return str_from_latin1(vm, buf[start:end])
+	s, p := str_new_latin1(vm, end - start)
+	for c, i in buf[start:end] { p[i] = c < 36 ? DIGITS[c] : c }
+	return s
 }
 
 f64_floor :: #force_inline proc "contextless" (v: f64) -> f64 {

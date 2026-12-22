@@ -184,34 +184,22 @@ find_pattern_for :: proc "contextless" (e: Elem_Type, v: Value) -> (p: Find_Patt
 
 @(private="file")
 find_units :: proc "contextless" (p: [^]$T, n: int, pat: Find_Pattern) -> int {
-	LANES :: 16 / size_of(T)
+	LANES :: SCAN_BYTES / size_of(T)
 	V :: #simd[LANES]T
 	want, mask := V(T(pat.bits & pat.mask)), V(T(pat.mask))
 	i := 0
-	for ; i + 4 * LANES <= n; i += 4 * LANES {
-		a := simd.lanes_eq(simd.bit_and(load(V, p[i:]), mask), want)
-		b := simd.lanes_eq(simd.bit_and(load(V, p[i + LANES:]), mask), want)
-		c := simd.lanes_eq(simd.bit_and(load(V, p[i + 2 * LANES:]), mask), want)
-		d := simd.lanes_eq(simd.bit_and(load(V, p[i + 3 * LANES:]), mask), want)
-		any := transmute(simd.u64x2)simd.bit_or(simd.bit_or(a, b), simd.bit_or(c, d))
-		if simd.extract(any, 0) | simd.extract(any, 1) != 0 { break }
-	}
+	for ; i + LANES <= n; i += LANES { if simd.reduce_max(simd.lanes_eq(simd.bit_and(load(V, p[i:]), mask), want)) != 0 { break } }
 	for ; i < n; i += 1 { if intrinsics.unaligned_load(&p[i]) & T(pat.mask) == T(pat.bits & pat.mask) { return i } }
 	return -1
 }
 
 @(private="file")
 find_units_last :: proc "contextless" (p: [^]$T, n: int, pat: Find_Pattern) -> int {
-	LANES :: 16 / size_of(T)
+	LANES :: SCAN_BYTES / size_of(T)
 	V :: #simd[LANES]T
 	want, mask := V(T(pat.bits & pat.mask)), V(T(pat.mask))
 	i := n
-	for ; i >= 2 * LANES; i -= 2 * LANES {
-		a := simd.lanes_eq(simd.bit_and(load(V, p[i - LANES:]), mask), want)
-		b := simd.lanes_eq(simd.bit_and(load(V, p[i - 2 * LANES:]), mask), want)
-		any := transmute(simd.u64x2)simd.bit_or(a, b)
-		if simd.extract(any, 0) | simd.extract(any, 1) != 0 { break }
-	}
+	for ; i >= LANES; i -= LANES { if simd.reduce_max(simd.lanes_eq(simd.bit_and(load(V, p[i - LANES:]), mask), want)) != 0 { break } }
 	for i -= 1; i >= 0; i -= 1 { if intrinsics.unaligned_load(&p[i]) & T(pat.mask) == T(pat.bits & pat.mask) { return i } }
 	return -1
 }
