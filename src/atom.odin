@@ -36,7 +36,7 @@ Names :: struct {
 
 atoms_init :: proc(vm: ^VM) {
 	t := &vm.atoms
-	t.slots = make([]u64, ATOMS_MIN)
+	t.slots = vm_region(vm).atoms[:]
 	t.young = make([dynamic]^String, 0, 1024)
 	names := reflect.struct_field_names(Names)
 	fields := ([^]Key)(&vm.names)
@@ -52,7 +52,9 @@ atoms_init :: proc(vm: ^VM) {
 		switch {
 		case n == "empty":
 		case strings.has_prefix(n, "Symbol_"):
-			desc := str_from_utf8(vm, strings.concatenate({"Symbol.", n[7:]}, context.temp_allocator))
+			text: [32]u8
+			copy(text[copy(text[:], "Symbol."):], n[7:])
+			desc := str_from_utf8(vm, string(text[:len(n)]))
 			fields[i] = Key(uintptr(new_symbol(vm, from_cell(desc))))
 		case strings.has_suffix(n, "_") && !strings.has_suffix(n, "__"):
 			fields[i] = atom(vm, n[:len(n) - 1])
@@ -134,7 +136,7 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 	old := t.slots
 	t.slots = make([]u64, size)
 	for e in old { if e != 0 { atom_place(t, e, atom_ptr(e).shape) } }
-	delete(old)
+	if raw_data(old) != raw_data(vm_region(vm).atoms[:]) { delete(old) }
 }
 
 @(private = "file") HASH_S0 :: u64(0xa0761d6478bd642f)

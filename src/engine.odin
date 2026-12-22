@@ -2,8 +2,20 @@ package day
 
 import "base:runtime"
 
+VM_Region :: struct {
+	vm:         VM,
+	handlers:   [256]Op_Handler,
+	atoms:      [ATOMS_MIN]u64,
+	gets, sets: [MEGA_ENTRIES]Mega_Entry,
+	stack:      [STACK_SLOTS]Value,
+}
+
+vm_region :: proc "contextless" (vm: ^VM) -> ^VM_Region { return (^VM_Region)(vm) }
+
 vm_create :: proc() -> ^VM {
-	vm := new(VM)
+	region := (^VM_Region)(pages_map(size_of(VM_Region)))
+	if region == nil { panic("cannot reserve memory for a VM") }
+	vm := &region.vm
 	vm.ctx = context
 	vm.exception = EMPTY
 	vm.new_target = UNDEFINED

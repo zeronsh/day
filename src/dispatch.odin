@@ -197,7 +197,8 @@ when ODIN_OS == .Darwin {
 }
 
 interp_init :: proc(vm: ^VM) {
-	table := new([256]Op_Handler)
+	region := vm_region(vm)
+	table := &region.handlers
 	for &h in table { h = op_unimplemented }
 	register_core_ops(table)
 	register_semantic_ops(table)
@@ -206,13 +207,13 @@ interp_init :: proc(vm: ^VM) {
 	register_using_ops(table)
 	register_regexp_ops(table)
 	vm.disp = table
-	vm.stack = make([]Value, STACK_SLOTS)
+	vm.stack = region.stack[:]
 	vm.base = nil
 	vm.pc = nil
 	vm.top = raw_data(vm.stack)
 	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
 	vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
-	vm.interp.gets = raw_data(make([]Mega_Entry, MEGA_ENTRIES))
-	vm.interp.sets = raw_data(make([]Mega_Entry, MEGA_ENTRIES))
+	vm.interp.gets = raw_data(region.gets[:])
+	vm.interp.sets = raw_data(region.sets[:])
 	vm.interp.lexicals = new_object(vm, nil, 0)
 }
