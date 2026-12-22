@@ -471,6 +471,11 @@ big_to_str :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> ^String {
 	return s
 }
 
+big_to_text :: proc "contextless" (vm: ^VM, a: ^BigInt, radix := 10) -> (s: ^String, ok: bool) {
+	if a.n > 64 { str_fits(vm, limbs_digits_bound(big_limbs(a), int(a.n), radix) + 1) or_return }
+	return big_to_str(vm, a, radix), true
+}
+
 to_bigint :: proc "contextless" (vm: ^VM, v: Value) -> (result: ^BigInt, ok: bool) {
 	if is_bigint(v) { return as_bigint(v), true }
 	p := v

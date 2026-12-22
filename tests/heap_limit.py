@@ -131,6 +131,8 @@ CASES = {
     "bigint_growth": "keep = 3n; for (;;) keep *= keep",
     "bigint_kept": "keep = []; const b = 1n << 4000000n; for (;;) keep.push(b + BigInt(keep.length))",
     "bigint_as_uint": "keep = BigInt.asUintN(1e9, -1n)",
+    "bigint_to_string": "keep = (1n << BigInt(M - 10)).toString(2)",
+    "bigint_to_strings": "const b = 1n << BigInt(M/2); keep = []; for (;;) keep.push(b.toString(8))",
     "regexp_captures": "keep = []; const r = new RegExp('()'.repeat(5000)); for (;;) keep.push(r.exec(''))",
     "regexp_pattern": "keep = new RegExp('(?:a|b)'.repeat(M/100)); keep.test('a')",
     "regexp_classes": "keep = new RegExp('[\\\\p{L}\\\\p{N}]'.repeat(M/200), 'u'); keep.test('a')",

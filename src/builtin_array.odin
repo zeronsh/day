@@ -134,8 +134,10 @@ array_with_length :: proc "contextless" (vm: ^VM, n: i64) -> (a: ^Object, ok: bo
 
 grow_dense :: proc "contextless" (vm: ^VM, a: ^Object, len: i64) -> bool {
 	if .Fixed_Length in obj_shape(vm, a).sflags { return set_length(vm, a, len) }
-	if elems_reserve(vm, a, int(len), true) { elem_hdr(a).len = u32(len) } else { heap_refuse(vm) }
-	return heap_ok(vm)
+	if !elems_reserve(vm, a, int(len), true) { heap_refuse(vm) }
+	heap_ok(vm) or_return
+	elem_hdr(a).len = u32(len)
+	return true
 }
 
 new_dense :: proc "contextless" (vm: ^VM, len: int) -> (a: ^Object, ok: bool) {

@@ -43,12 +43,12 @@ radix_arg :: proc "contextless" (vm: ^VM, v: Value) -> (radix: int, ok: bool) {
 bigint_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	b := this_bigint(vm, this) or_return
 	radix := radix_arg(vm, arg(args, argc, 0)) or_return
-	return from_cell(big_to_str(vm, b, radix)), true
+	return from_cell(big_to_text(vm, b, radix) or_return), true
 }
 
 bigint_proto_to_locale_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	b := this_bigint(vm, this) or_return
-	v := str_view(vm, big_to_str(vm, b))
+	v := str_view(vm, big_to_text(vm, b) or_return)
 	sb: Str_Builder
 	sb_init(vm, &sb, v.len + v.len / 3)
 	for i in 0 ..< v.len {

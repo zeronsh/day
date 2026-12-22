@@ -134,7 +134,7 @@ to_str :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (ret: ^String,
 	case .Symbol:
 		throw_type(vm, "Cannot convert a Symbol value to a string")
 		return nil, false
-	case .BigInt: return big_to_str(vm, (^BigInt)(as_cell(v))), true
+	case .BigInt: return big_to_text(vm, (^BigInt)(as_cell(v)))
 	}
 	return to_str(vm, to_primitive(vm, v, .String) or_return)
 }
