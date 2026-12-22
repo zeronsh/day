@@ -68,19 +68,25 @@ op_nop :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_mov :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = r[ins_b(i)]
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+move :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		r[ins_a(i)] = r[ins_b(i)]
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
-op_load_k :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = k[u64(i) >> 32]
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+load_k :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		r[ins_a(i)] = k[u64(i) >> 32]
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
-op_load_int :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = Value(t | u64(i) >> 32)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+load_int :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		r[ins_a(i)] = Value(t | u64(i) >> 32)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
 op_load_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -602,9 +608,9 @@ register_core_ops :: proc(d: Dispatch) {
 	register_image_ops(d)
 	d[Op.Nop] = op_nop
 	d[Op.LoopHint] = op_nop
-	d[Op.Mov] = op_mov
-	d[Op.LoadK] = op_load_k
-	d[Op.LoadInt] = op_load_int
+	d[Op.Mov] = move(0)
+	d[Op.LoadK] = load_k(0)
+	d[Op.LoadInt] = load_int(0)
 	d[Op.LoadPrim] = op_load_prim
 	d[Op.LoadCallee] = op_load_callee
 	d[Op.ThisSloppy] = op_this_sloppy
@@ -776,6 +782,9 @@ register_core_ops :: proc(d: Dispatch) {
 @(private = "file")
 copy_handlers :: proc(d: Dispatch, $COPY: int) {
 	at :: 256 * COPY
+	d[at + int(Op.Mov)] = move(COPY)
+	d[at + int(Op.LoadK)] = load_k(COPY)
+	d[at + int(Op.LoadInt)] = load_int(COPY)
 	d[at + int(Op.Add)] = arith_copy(.Add, .RR, COPY)
 	d[at + int(Op.Sub)] = arith_copy(.Sub, .RR, COPY)
 	d[at + int(Op.Mul)] = arith_copy(.Mul, .RR, COPY)

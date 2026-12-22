@@ -154,7 +154,7 @@ COPIES :: #config(DAY_COPIES, 4 when ODIN_ARCH == .arm64 else 1)
 HANDLERS :: 256 * COPIES
 
 copied :: #force_inline proc "contextless" (op: Op) -> bool {
-	#partial switch op { case .Add, .Sub, .Mul, .AddI, .SubI, .BitAndI, .GetElem: return true }
+	#partial switch op { case .Mov, .LoadK, .LoadInt, .Add, .Sub, .Mul, .AddI, .SubI, .BitAndI, .GetElem: return true }
 	return false
 }
 
