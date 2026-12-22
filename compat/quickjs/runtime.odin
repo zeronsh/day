@@ -125,7 +125,6 @@ foreign libc {
 	malloc :: proc "c" (size: uint) -> rawptr ---
 	free :: proc "c" (p: rawptr) ---
 	realloc :: proc "c" (p: rawptr, size: uint) -> rawptr ---
-	nanosleep :: proc "c" (time, left: ^posix.timespec) -> i32 ---
 }
 when ODIN_OS == .Darwin {
 	foreign libc { @(link_name = "malloc_size") usable :: proc "c" (p: rawptr) -> uint --- }
@@ -348,8 +347,9 @@ ticker_main :: proc "c" (data: rawptr) -> rawptr {
 	t := &rt.ticker
 	idle := 0
 	for !intrinsics.atomic_load(&t.quit) {
-		time := posix.timespec{tv_nsec = TICK_NS}
-		nanosleep(&time, nil)
+		day.lock(&t.lock)
+		if !intrinsics.atomic_load(&t.quit) { day.signal_wait(&t.wake, &t.lock, TICK_NS) }
+		day.unlock(&t.lock)
 		if intrinsics.atomic_load(&t.active) {
 			idle = 0
 			day.interrupt_poll(rt.vm)

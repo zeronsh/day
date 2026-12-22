@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); _exit(1); } } while (0)
@@ -380,7 +381,23 @@ static void *thread(void *data) {
 	return NULL;
 }
 
+static double release_time(JSInterruptHandler *handler) {
+	double best = 1e9;
+	for (int i = 0; i < 10; i++) {
+		JSRuntime *other = JS_NewRuntime();
+		JS_SetInterruptHandler(other, handler, NULL);
+		usleep(1000);
+		struct timespec a, b;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		JS_FreeRuntime(other);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		best = fmin(best, (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6);
+	}
+	return best;
+}
+
 int main(void) {
+	CHECK(release_time(interrupt) < release_time(NULL) + 1.5);
 	rt = JS_NewRuntime();
 	ctx = JS_NewContext(rt);
 	classes();
