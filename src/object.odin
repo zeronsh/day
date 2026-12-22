@@ -1278,7 +1278,7 @@ set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool {
 
 length_of :: proc "contextless" (vm: ^VM, o: ^Object) -> (n: i64, ok: bool) {
 	if o.kind == .Array { return i64(elem_hdr(o).len), true }
-	v := get_from(vm, o, vm.names.length, from_cell(o)) or_return
+	v := arguments_untouched(vm, o) ? slot_ptr(o, ARGS_LENGTH)^ : get_from(vm, o, vm.names.length, from_cell(o)) or_return
 	return to_length(vm, v)
 }
 

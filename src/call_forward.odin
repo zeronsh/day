@@ -17,9 +17,7 @@ forwarded_list :: #force_inline proc "contextless" (vm: ^VM, v: Value, m: u64) -
 	#partial switch o.kind {
 	case .Array:
 	case .Arguments:
-		known := false
-		for template in vm.interp.args { known ||= template != nil && template.shape == o.shape }
-		if !known || slot_ptr(o, ARGS_LENGTH)^ != from_int(i32(n)) { return }
+		if !arguments_untouched(vm, o) || slot_ptr(o, ARGS_LENGTH)^ != from_int(i32(n)) { return }
 	case: return
 	}
 	if n > FORWARD_ARGS_MAX { return }

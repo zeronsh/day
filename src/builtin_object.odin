@@ -21,6 +21,10 @@ is_array :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, 
 }
 
 has_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (has: bool, ok: bool) {
+	if o.kind == .Object && !key_is_index(key) {
+		_, _, has = slot_find(vm, o, key)
+		return has, true
+	}
 	p := get_own(vm, o, key) or_return
 	return p.found, true
 }

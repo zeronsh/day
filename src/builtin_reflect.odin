@@ -5,13 +5,13 @@ MAX_SPREAD_ARGS :: 65535
 array_like_to_list :: proc "contextless" (vm: ^VM, v: Value) -> (list: ^Object, ok: bool) {
 	if !is_object(v) { throw_type(vm, "CreateListFromArrayLike called on non-object"); return }
 	o := as_object(v)
-	if o.kind == .Array && .Slow_Elements not_in o.flags {
-		n := elem_hdr(o).len
+	n := i64(elem_hdr(o).len)
+	if (o.kind == .Array || arguments_untouched(vm, o) && slot_ptr(o, ARGS_LENGTH)^ == from_i64(n)) && .Slow_Elements not_in o.flags {
 		dense := true
 		for i in 0 ..< n { if o.bf[i] == EMPTY { dense = false; break } }
 		if dense { return o, true }
 	}
-	n := length_of(vm, o) or_return
+	n = length_of(vm, o) or_return
 	if n > MAX_SPREAD_ARGS { throw_range(vm, "Too many arguments in function call"); return }
 	list = new_array(vm, 0, u32(n))
 	for i in 0 ..< n {

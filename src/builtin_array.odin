@@ -617,9 +617,9 @@ array_slice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 	end := relative_index(vm, arg(args, argc, 1), len, len) or_return
 	count := max(end - start, 0)
 	a: ^Object
-	fresh := species_is_pristine(vm, o)
+	fresh := o.kind == .Arguments || species_is_pristine(vm, o)
 	if !fresh { a, fresh = species_create(vm, o, count) or_return }
-	if fresh && is_plain_array(vm, o) && end <= i64(elem_hdr(o).len) {
+	if fresh && (o.kind == .Array || o.kind == .Arguments) && is_dense(o) && prototypes_have_no_elements(vm, o) && end <= i64(elem_hdr(o).len) {
 		return from_cell(new_array_copy(vm, o.bf[start:start + count]) or_return), true
 	}
 	if a == nil { a = array_with_length(vm, count) or_return }

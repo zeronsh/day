@@ -575,6 +575,12 @@ new_class :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 Args_Kind :: enum u8 { Unmapped, Mapped, Unmapped_Callee, Count }
 ARGS_LENGTH, ARGS_CALLEE :: 0, 2
 
+arguments_untouched :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	if o.kind != .Arguments { return false }
+	for template in vm.interp.args { if template != nil && template.shape == o.shape { return true } }
+	return false
+}
+
 @(private = "file")
 args_template :: #force_no_inline proc "contextless" (vm: ^VM, thrower: bool) -> ^Object {
 	o := new_object_kind(vm, .Arguments, size_of(Arguments), vm.protos[.Object])
