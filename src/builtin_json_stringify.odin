@@ -142,7 +142,6 @@ Json_Writer :: struct {
 }
 
 @(rodata, private = "file") JSON_SHORT_ESCAPES := "uuuuuuuubtnufruuuuuuuuuuuuuuuuuu"
-@(rodata, private = "file") JSON_HEX := "0123456789abcdef"
 
 @(private = "file") json_escape :: #force_inline proc "contextless" (dst: [^]$D, c: u16) -> int {
 	dst[0] = '\\'
@@ -150,8 +149,8 @@ Json_Writer :: struct {
 	short := c < 0x20 ? JSON_SHORT_ESCAPES[c] : 'u'
 	dst[1] = D(short)
 	if short != 'u' { return 2 }
-	dst[2], dst[3] = D(JSON_HEX[c >> 12]), D(JSON_HEX[c >> 8 & 15])
-	dst[4], dst[5] = D(JSON_HEX[c >> 4 & 15]), D(JSON_HEX[c & 15])
+	dst[2], dst[3] = D(DIGITS[c >> 12]), D(DIGITS[c >> 8 & 15])
+	dst[4], dst[5] = D(DIGITS[c >> 4 & 15]), D(DIGITS[c & 15])
 	return 6
 }
 

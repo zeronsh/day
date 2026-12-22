@@ -265,11 +265,14 @@ str_char :: #force_inline proc "contextless" (vm: ^VM, unit: u16) -> ^String {
 	return s
 }
 
+surrogates :: #force_inline proc "contextless" (cp: rune) -> (lead, trail: u16) {
+	return u16(0xd800 + (cp - 0x10000) >> 10), u16(0xdc00 + (cp - 0x10000) & 0x3ff)
+}
+
 str_code_point :: proc "contextless" (vm: ^VM, cp: rune) -> ^String {
 	if cp < 0x10000 { return str_char(vm, u16(cp)) }
 	s, p := str_new_utf16(vm, 2)
-	p[0] = u16(0xd800 + (cp - 0x10000) >> 10)
-	p[1] = u16(0xdc00 + (cp - 0x10000) & 0x3ff)
+	p[0], p[1] = surrogates(cp)
 	return s
 }
 
@@ -346,8 +349,7 @@ str_from_utf8 :: proc "contextless" (vm: ^VM, s: string) -> ^String {
 		i += n
 		when T == u16 {
 			if cp >= 0x10000 {
-				p[k] = u16(0xd800 + (cp - 0x10000) >> 10)
-				p[k + 1] = u16(0xdc00 + (cp - 0x10000) & 0x3ff)
+				p[k], p[k + 1] = surrogates(cp)
 				k += 2
 				continue
 			}
@@ -686,8 +688,9 @@ sb_unit :: proc "contextless" (sb: ^Str_Builder, u: u16) {
 
 sb_rune :: proc "contextless" (sb: ^Str_Builder, cp: rune) {
 	if cp >= 0x10000 {
-		sb_unit(sb, u16(0xd800 + (cp - 0x10000) >> 10))
-		sb_unit(sb, u16(0xdc00 + (cp - 0x10000) & 0x3ff))
+		lead, trail := surrogates(cp)
+		sb_unit(sb, lead)
+		sb_unit(sb, trail)
 	} else { sb_unit(sb, u16(cp)) }
 }
 

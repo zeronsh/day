@@ -389,10 +389,7 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 
 @(private = "file") trimmed :: proc "contextless" (vm: ^VM, this: Value, front, back: bool) -> (ret: Value, ok: bool) {
 	s := this_string(vm, this) or_return
-	v := str_view(vm, s)
-	i, n := 0, v.len
-	if front { for i < n && is_space(view_at(v, i)) { i += 1 } }
-	if back { for n > i && is_space(view_at(v, n - 1)) { n -= 1 } }
+	i, n := trim_bounds(str_view(vm, s), front, back)
 	return from_cell(str_slice(vm, s, i, n)), true
 }
 

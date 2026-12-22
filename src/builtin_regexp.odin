@@ -1271,8 +1271,7 @@ string_search :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 @(private = "file")
 sb_hex :: proc "contextless" (sb: ^Str_Builder, prefix: string, v: u32, digits: uint) {
 	sb_ascii(sb, prefix)
-	digit_chars := "0123456789abcdef"
-	for i := digits; i > 0; i -= 1 { sb_byte(sb, digit_chars[v >> ((i - 1) * 4) & 15]) }
+	for i := digits; i > 0; i -= 1 { sb_byte(sb, DIGITS[v >> ((i - 1) * 4) & 15]) }
 }
 
 @(private = "file")

@@ -317,9 +317,14 @@ is_space :: #force_inline proc "contextless" (c: u16) -> bool {
 	return false
 }
 
+trim_bounds :: proc "contextless" (v: Str_View, front, back: bool) -> (from, to: int) {
+	to = v.len
+	if front { for from < to && is_space(view_at(v, from)) { from += 1 } }
+	if back { for to > from && is_space(view_at(v, to - 1)) { to -= 1 } }
+	return
+}
+
 view_trim :: proc "contextless" (v: Str_View, front, back: bool) -> Str_View {
-	i, n := 0, v.len
-	if front { for i < n && is_space(view_at(v, i)) { i += 1 } }
-	if back { for n > i && is_space(view_at(v, n - 1)) { n -= 1 } }
-	return view_sub(v, i, n)
+	from, to := trim_bounds(v, front, back)
+	return view_sub(v, from, to)
 }
