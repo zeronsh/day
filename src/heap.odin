@@ -133,6 +133,7 @@ Heap :: struct {
 	lead:       int,
 	deadline:   i64,
 	budget:     i64,
+	begun:      int,
 	settled:    int,
 	purge:      Purge_Step,
 	purge_at:   int,
@@ -178,6 +179,7 @@ CARD_SHIFT :: 9
 CARD_BYTES :: 1 << CARD_SHIFT
 #assert(BLOCK_SIZE / CARD_BYTES == 64)
 FINAL_TRIES :: 8
+LATE_MIN :: 4 << 20
 TOUCH_FROM :: 32
 MARK_RING :: 16
 
@@ -983,6 +985,9 @@ gc_collect :: proc "contextless" (vm: ^VM, full: bool) { gc_enter(vm, full ? .Fu
 Gc_Request :: enum u8 { Minor, Full, Slice }
 
 @(private = "file")
+slices_late :: #force_no_inline proc "contextless" (h: ^Heap) -> int { return max(h.tries - FINAL_TRIES, (h.young - h.begun) / max(h.live + h.external, LATE_MIN)) }
+
+@(private = "file")
 gc_enter :: #force_no_inline proc "contextless" (vm: ^VM, request: Gc_Request, pending := 0, until := max(i64)) {
 	h := &vm.heap
 	if h.collecting { return }
@@ -994,7 +999,7 @@ gc_enter :: #force_no_inline proc "contextless" (vm: ^VM, request: Gc_Request, p
 	started := time.tick_now()
 	h.deadline = 0
 	if request == .Slice {
-		late := uint(clamp(h.tries - FINAL_TRIES, 0, 20))
+		late := uint(clamp(slices_late(h), 0, 20))
 		h.work = (GC_SLICE > 0 ? GC_SLICE : SLICE_WORK) << late + pending >> 7
 		if GC_STRESS == 0 { h.deadline = min(started._nsec + SLICE_NS << late + i64(pending >> 3), until) }
 		h.budget = h.deadline - started._nsec
@@ -1045,6 +1050,7 @@ cycle_begin :: proc "contextless" (vm: ^VM, full: bool) {
 	h.phase = .Mark
 	h.scanned = false
 	h.tries = 0
+	h.begun = h.young
 	h.done = 0
 	h.mark_stack.n = 0
 	h.weak.n = 0
