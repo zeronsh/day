@@ -48,7 +48,7 @@ Module :: struct {
 
 module_root :: proc "contextless" (vm: ^VM, v: Value) {
 	if vm.modules.roots == nil { vm.modules.roots = new_array(vm, 0) }
-	array_push(vm, vm.modules.roots, v)
+	array_keep(vm, vm.modules.roots, v)
 }
 
 @(private = "file") module_add :: proc(vm: ^VM, id: Module_Id, info: ^Module_Info) -> ^Module {
@@ -257,7 +257,7 @@ module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 		r := module_resolve(vm, m, name)
 		if r.status != .Found { continue }
 		text := key_to_value(vm, name)
-		array_push(vm, texts, text)
+		array_keep(vm, texts, text)
 		append_one(&entries, Namespace_Entry{as_string(text), name, r.box})
 	}
 	sort_stable(entries[:], vm, proc "contextless" (ctx: rawptr, a, b: ^Namespace_Entry) -> bool { return str_cmp((^VM)(ctx), a.text, b.text) > 0 })

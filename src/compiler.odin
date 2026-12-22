@@ -166,7 +166,7 @@ is_temp :: #force_inline proc(g: ^Gen, r: int) -> bool { return r >= g.local_top
 scratch :: #force_inline proc(g: ^Gen, dst: int) -> int { return is_temp(g, dst) ? dst : temp(g) }
 
 root :: proc(g: ^Gen, v: Value) -> Value {
-	if is_cell(v) { array_push(g.vm, g.roots, v) }
+	if is_cell(v) { array_keep(g.vm, g.roots, v) }
 	return v
 }
 
@@ -180,7 +180,7 @@ konst :: proc(g: ^Gen, v: Value) -> int {
 key_of :: proc(g: ^Gen, name: string) -> Key {
 	if k, ok := g.r.name_keys[name]; ok { return k }
 	k := atom(g.vm, name)
-	if !key_is_index(k) { array_push(g.vm, g.r.names, Value(k)) }
+	if !key_is_index(k) { array_keep(g.vm, g.r.names, Value(k)) }
 	kept := name
 	if at := uintptr(raw_data(name)) - uintptr(raw_data(g.src.text)); at >= uintptr(len(g.src.text)) { kept = concat_strings(name, "", g.r.keep) }
 	g.r.name_keys[kept] = k
@@ -515,7 +515,7 @@ reset_gen :: proc(g: ^Gen, retry: bool) {
 
 gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen, roots: ^Object, name: string, err: ^Maybe(Syntax_Error)) -> ^Code {
 	out := (^Code)(alloc(vm, size_of(Code), .Code))
-	array_push(vm, roots, from_cell(out))
+	array_keep(vm, roots, from_cell(out))
 	if src.owned {
 		src.refs += 1
 		out.source = src

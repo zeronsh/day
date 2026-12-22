@@ -67,8 +67,7 @@ sparse_move :: proc "contextless" (vm: ^VM, o: ^Object, from, to, count: i64) ->
 			continue
 		}
 		if beyond == nil { beyond = new_array(vm, 0) }
-		array_push(vm, beyond, from_i64(i))
-		array_push(vm, beyond, e.value)
+		array_push_all(vm, beyond, from_i64(i), e.value)
 	}
 	o.bf[0] = from_cell(moved)
 	if o.kind == .Array { elem_hdr(o).len = u32(length) }

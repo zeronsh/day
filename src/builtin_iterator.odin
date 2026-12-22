@@ -760,8 +760,7 @@ iterator_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 		if !is_object(args[i]) { return throw_type(vm, "%s is not an object", args[i]) }
 		method := get_method(vm, args[i], vm.names.Symbol_iterator) or_return
 		if method == UNDEFINED { return throw_type(vm, "%s is not iterable", args[i]) }
-		array_push(vm, items, args[i])
-		array_push(vm, items, method)
+		array_push_all(vm, items, args[i], method)
 	}
 	return helper_create(vm, .Helper_Concat, from_cell(items), UNDEFINED, UNDEFINED)
 }
@@ -786,8 +785,7 @@ zip_options :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int) -> (mode:
 
 @(private="file")
 record_push :: proc "contextless" (vm: ^VM, list: ^Object, r: Iter_Record) {
-	array_push(vm, list, r.iter)
-	array_push(vm, list, r.next)
+	array_push_all(vm, list, r.iter, r.next)
 }
 
 @(private="file")

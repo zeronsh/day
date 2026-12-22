@@ -141,7 +141,7 @@ grow_dense :: proc "contextless" (vm: ^VM, a: ^Object, len: i64) -> bool {
 }
 
 new_dense :: proc "contextless" (vm: ^VM, len: int) -> (a: ^Object, ok: bool) {
-	if len <= DENSE_MAX { return new_array(vm, u32(len)), heap_ok(vm) }
+	if len <= DENSE_MAX { return new_array_dense(vm, len) }
 	a = new_array(vm, 0)
 	grow_dense(vm, a, i64(len)) or_return
 	return a, true

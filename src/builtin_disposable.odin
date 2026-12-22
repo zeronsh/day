@@ -49,9 +49,7 @@ stack_active :: proc "contextless" (vm: ^VM, this: Value, async: bool) -> (s: ^D
 
 @(private="file")
 resource_push :: proc "contextless" (vm: ^VM, list: ^Object, kind: Dispose_Call, value, method: Value) {
-	array_push(vm, list, from_int(i32(kind)))
-	array_push(vm, list, value)
-	array_push(vm, list, method)
+	array_push_all(vm, list, from_int(i32(kind)), value, method)
 }
 
 @(private="file")

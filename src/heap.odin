@@ -407,6 +407,7 @@ alloc_data :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) 
 heap_admits :: proc "contextless" (vm: ^VM, bytes: int) -> bool {
 	h := &vm.heap
 	if h.live + h.external + h.young + bytes <= h.limit || h.disabled != 0 { return true }
+	if h.refused { return false }
 	gc_collect(vm, true)
 	if h.live + h.external + bytes <= h.limit { return true }
 	h.scrub = true

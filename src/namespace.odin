@@ -8,8 +8,8 @@ namespace_create :: proc "contextless" (vm: ^VM, entries: []Namespace_Entry) -> 
 	ns.names, ns.boxes = new_array(vm, 0), new_array(vm, 0)
 	barrier(vm, ns, from_cell(ns.names))
 	for e in entries {
-		array_push(vm, ns.names, from_cell(e.text))
-		array_push(vm, ns.boxes, from_cell(e.box))
+		array_keep(vm, ns.names, from_cell(e.text))
+		array_keep(vm, ns.boxes, from_cell(e.box))
 		if key_is_index(e.key) { ns.has_indices = true } else { slot_add(vm, ns, e.key, from_cell(e.box), {.Writable, .Enumerable}) }
 	}
 	slot_add(vm, ns, vm.names.Symbol_toStringTag, from_cell(str_from_utf8(vm, "Module")), {})

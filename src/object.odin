@@ -157,6 +157,24 @@ array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
 	barrier(vm, a, v)
 }
 
+array_push_all :: proc "contextless" (vm: ^VM, a: ^Object, vals: ..Value) -> bool {
+	if !elems_reserve(vm, a, int(elem_hdr(a).len) + len(vals)) {
+		heap_refuse(vm)
+		return false
+	}
+	for v in vals { array_push(vm, a, v) }
+	return true
+}
+
+array_keep :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
+	n := int(elem_hdr(a).len)
+	if !elems_reserve(vm, a, n + 1) {
+		heap_refuse(vm)
+		storage_grow(vm, a, obj_ool_cap(vm, a), n + n >> 1)
+	}
+	array_push(vm, a, v)
+}
+
 array_append :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, v: Value) -> bool {
 	array_push(vm, a, v)
 	return heap_ok(vm)
@@ -288,7 +306,8 @@ boot_reserve :: proc "contextless" (vm: ^VM, o: ^Object, n: int) {
 @(private = "file")
 slots_compact :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) -> ^Shape {
 	old := s.table
-	live := new_array(vm, 0, s.slots - dictionary_dead(s))
+	live := new_array(vm, 0)
+	storage_grow(vm, live, 0, int(s.slots - dictionary_dead(s)))
 	for e in table_entries(old)[:s.count] { if e.key != 0 { array_push(vm, live, slot_ptr(o, int(e.slot))^) } }
 	n := int(elem_hdr(live).len)
 	hdr := elem_hdr(o)^

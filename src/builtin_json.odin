@@ -487,8 +487,7 @@ when ODIN_ARCH == .amd64 {
 	id := u32(r.n)
 	r.spans[id] = {u32(start), u32(end), id + 1, r.current}
 	r.n += 1
-	array_push(ps.vm, r.values, v)
-	array_push(ps.vm, r.values, Value(key))
+	array_push_all(ps.vm, r.values, v, Value(key))
 	return id
 }
 
