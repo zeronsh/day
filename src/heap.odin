@@ -921,6 +921,7 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	case .Sparse: sparse_trace(h, (^Sparse)(c))
 	case .Box: mark_value(h, (^Box)(c).value)
 	case .Code: code_trace(vm, (^Code)(c))
+	case .Retired_Table: retired_table_trace(h, (^Hash_Table)(c))
 	case .Internal:
 		if h.full { mark_shape_ids(h, uintptr(c), uintptr(c) + 4) }
 		mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))

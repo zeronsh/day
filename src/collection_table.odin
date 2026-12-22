@@ -195,9 +195,26 @@ collection_find :: #force_inline proc "contextless" (vm: ^VM, m: ^Collection, $E
 		entries[i] = {}
 		if !dead { entries[i].key = NULL }
 	}
-	t.kind = .Internal
+	t.kind = .Retired_Table
+	t.aux = size_of(E) / size_of(Value)
 	t.next = next
 	barrier(vm, t, from_cell(next))
+}
+
+retired_table_trace :: proc "contextless" (h: ^Heap, t: ^Hash_Table) {
+	for n := t.next; n.kind == .Retired_Table && h.verifying == nil; n = t.next {
+		from := ([^]Value)(&table_slots(t)[t.cap * 2])
+		to := ([^]Value)(&table_slots(n)[n.cap * 2])
+		width := int(t.aux)
+		at := 0
+		for i in 0 ..< int(t.used) {
+			if from[i * width] == EMPTY { continue }
+			if at >= int(n.used) || to[at * width] == EMPTY { from[i * width] = EMPTY }
+			at += 1
+		}
+		t.next = n.next
+	}
+	mark_cell(h, t.next)
 }
 
 collection_rehash :: #force_no_inline proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, log2: u32) -> bool {

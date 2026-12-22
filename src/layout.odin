@@ -3,7 +3,7 @@ package day
 Kind :: enum u8 {
 	Free = 0,
 
-	Shape, Aux, Box, Code, Prop_Table, Internal, Bytes, Sparse,
+	Shape, Aux, Box, Code, Prop_Table, Internal, Bytes, Sparse, Retired_Table,
 
 	String, Symbol, BigInt,
 
