@@ -6,6 +6,7 @@ import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
 import { edges } from "./edges.mjs";
 import { early } from "./early.mjs";
+import { order } from "./order.mjs";
 import { members } from "./members.mjs";
 import { modules } from "./modules.mjs";
 import { scopes } from "./scopes.mjs";
@@ -40,6 +41,7 @@ export const PROFILES = {
   scopes,
   members,
   early,
+  order,
 };
 
 export function generate(profile, seed) {
