@@ -5,10 +5,14 @@ import "base:intrinsics"
 Op_Handler :: #type proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: ^[256]Op_Handler, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value
 Dispatch :: ^[256]Op_Handler
 
+handler :: #force_inline proc "contextless" (d: Dispatch, op: u8) -> Op_Handler {
+	when TSAN { return intrinsics.atomic_load_explicit(&d[op], .Acquire) } else { return d[op] }
+}
+
 next :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	n := pc[0]
 	op_record(u8(n))
-	return #must_tail d[u8(n)](n, pc[1:], r, d, vm, k, t, m, acc)
+	return #must_tail handler(d, u8(n))(n, pc[1:], r, d, vm, k, t, m, acc)
 }
 
 Arith :: enum u8 { Add, Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr }
@@ -349,7 +353,7 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 		when F == .RR {
 			if (u64(a) | u64(b)) & m == 0 { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
 		}
-		return #must_tail d[u8(BASE)](i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
+		return #must_tail handler(d, u8(BASE))(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
 	}
 }
 

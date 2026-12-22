@@ -65,8 +65,9 @@ Embed_State :: struct {
 	deadline:  i64,
 	wake:      Signal,
 	stack:     [2]uintptr,
+	bounds:    [2]uintptr,
 	owner:     rawptr,
-	outer:     ^VM,
+	away:      bool,
 	console:   Host_Console,
 	console_data: rawptr,
 	resolve:   Host_Resolve,
@@ -179,7 +180,7 @@ when EMBED {
 	}
 
 	handle_check :: proc "contextless" (vm: ^VM, ok: bool) -> bool {
-		if ok && !heap_spent(vm) { return true }
+		if ok && !vm.embed.stopping && !heap_spent(vm) { return true }
 		if ok { throw_stack_overflow(vm) }
 		handle_fail(vm)
 		return false
@@ -230,59 +231,88 @@ when EMBED {
 
 	embed_roots :: proc "contextless" (vm: ^VM) {
 		h, e := &vm.heap, &vm.embed
+		mark_value(h, e.pending)
+		mark_value(h, e.stopped)
 		for s in e.handles.slots[:e.handles.n] { mark_value(h, s.value) }
 		for s in e.refs.slots[:e.refs.n] { if s.stamp != 0 { mark_value(h, s.value) } }
 	}
 
-	enter :: #force_inline proc "contextless" (vm: ^VM) {
-		if vm.embed.depth == 0 { enter_outermost(vm) }
+	@(deferred_in_out = leave)
+	enter :: #force_inline proc "contextless" (vm: ^VM) -> (outer: ^VM) {
+		if vm.embed.depth == 0 || vm.embed.away { outer = enter_switching(vm) }
 		when ODIN_DEBUG { if vm.embed.owner != rawptr(&thread_mark) { misuse("a VM was used from two threads at once") } }
 		if intrinsics.expect(vm.heap.collecting, false) { misuse("a finalizer called into the VM") }
 		vm.embed.depth += 1
+		fp_enter(vm)
+		return
 	}
 
-	leave :: #force_inline proc "contextless" (vm: ^VM) {
+	leave :: #force_inline proc "contextless" (vm: ^VM, outer: ^VM) {
 		vm.embed.depth -= 1
-		if vm.embed.depth == 0 { leave_outermost(vm) }
+		if vm.embed.depth == 0 || outer != nil { leave_switching(vm, outer) }
+		fp_leave(vm)
 	}
+
+	@(private = "file")
+	fp_enter :: #force_inline proc "contextless" (vm: ^VM) {
+		mode := fp_get()
+		vm.embed.fp_foreign = mode & FP_MODE != FP_DEFAULT
+		if intrinsics.expect(vm.embed.fp_foreign, false) {
+			vm.embed.fp_host = mode
+			fp_set(FP_DEFAULT)
+		}
+	}
+
+	@(private = "file")
+	fp_leave :: #force_inline proc "contextless" (vm: ^VM) { if intrinsics.expect(vm.embed.fp_foreign, false) { fp_set(vm.embed.fp_host) } }
 
 	@(private = "file", thread_local) thread_mark: u8
 
 	@(private = "file")
-	enter_outermost :: #force_no_inline proc "contextless" (vm: ^VM) {
+	enter_switching :: #force_no_inline proc "contextless" (vm: ^VM) -> (outer: ^VM) {
 		e := &vm.embed
 		probe: u8 = ---
 		at := uintptr(&probe)
-		when ODIN_DEBUG { e.owner = &thread_mark }
-		if e.stack[1] != 0 { stack_override = e.stack }
+		outer = running_vm
+		if e.depth == 0 {
+			when ODIN_DEBUG { e.owner = &thread_mark }
+			e.bounds = e.stack[1] != 0 ? e.stack : stack_override
+		}
+		running_set(outer, vm)
 		low, high := native_stack_bounds()
 		if at < low || at >= high { misuse("this thread runs on a stack Day does not know; describe it with day_set_stack") }
+		if e.depth > 0 { return }
 		vm.heap.stack_base = high
-		e.outer, limb_vm = limb_vm, vm
-		if !vm.heap.exhausted { stack_limits_reset(vm) }
-		mode := fp_get()
-		if mode & FP_MODE != FP_DEFAULT {
-			e.fp_host, e.fp_foreign = mode, true
-			fp_set(FP_DEFAULT)
-		}
+		if !shared_load(&vm.heap.exhausted) { stack_limits_reset(vm) }
 		if e.limit_ns != 0 { deadline_start(vm) }
+		return
 	}
 
 	@(private = "file")
-	leave_outermost :: #force_no_inline proc "contextless" (vm: ^VM) {
+	running_set :: proc "contextless" (from, to: ^VM) {
+		if from != nil { from.embed.away = true }
+		if to != nil { to.embed.away = false }
+		running_vm = to
+		stack_override = to == nil ? {} : to.embed.bounds
+	}
+
+	@(private = "file")
+	leave_switching :: #force_no_inline proc "contextless" (vm, outer: ^VM) {
 		e := &vm.embed
-		limb_vm = e.outer
+		if e.depth > 0 {
+			running_set(vm, outer)
+			return
+		}
+		defer {
+			running_set(vm, outer)
+			e.away = false
+		}
 		if e.limit_ns != 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
 		if intrinsics.atomic_load(&e.arming) != 0 || intrinsics.atomic_load(&e.armed) {
 			if e.stopping { intrinsics.atomic_store(&e.requested, false) }
 			e.stopping = false
 			interrupt_settle(vm)
 		}
-		if e.fp_foreign {
-			fp_set(e.fp_host)
-			e.fp_foreign = false
-		}
-		if e.stack[1] != 0 { stack_override = {} }
 	}
 
 	interrupt_pending :: #force_inline proc "contextless" (vm: ^VM) -> bool {
@@ -301,11 +331,9 @@ when EMBED {
 	@(private = "file")
 	interrupt_arm :: proc "contextless" (vm: ^VM) {
 		intrinsics.atomic_store(&vm.embed.armed, true)
-		for &h in vm_region(vm).handlers { intrinsics.atomic_store_explicit(&h, op_interrupt, .Release) }
-		intrinsics.atomic_store(&vm.heap.exhausted, true)
-		intrinsics.atomic_store(&vm.stack_limit, nil)
-		intrinsics.atomic_store(&vm.native_limit, max(uintptr))
+		stack_limits_close(vm)
 		intrinsics.atomic_store(&vm.embed.cut, true)
+		for &h in vm_region(vm).handlers { intrinsics.atomic_store_explicit(&h, op_interrupt, .Release) }
 		signal_all(&vm.embed.wake)
 	}
 
@@ -343,7 +371,7 @@ when EMBED {
 		}
 		if !interrupt_pending(vm) {
 			interrupt_settle(vm)
-			return #must_tail d[u8(i)](i, pc, r, d, vm, k, t, m, acc)
+			return #must_tail handler(d, u8(i))(i, pc, r, d, vm, k, t, m, acc)
 		}
 		sync(vm, pc, r)
 		interrupt_throw(vm)
@@ -356,6 +384,7 @@ when EMBED {
 		if ns == 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
 		e.limit_ns = ns
 		if ns > 0 && e.depth > 0 { deadline_start(vm) }
+		if e.stopping && !interrupt_pending(vm) { e.stopping = false }
 		return true
 	}
 
@@ -493,11 +522,11 @@ when EMBED {
 
 	vm_destroy :: proc "contextless" (vm: ^VM) {
 		e := &vm.embed
-		if e.depth != 0 { misuse("a VM was freed while it was running") }
+		if e.depth != 0 || vm.heap.collecting { misuse("a VM was freed while it was running") }
 		watch_stop(vm)
+		for intrinsics.atomic_load(&e.arming) != 0 { posix.sched_yield() }
 		atomics_abandon(vm)
 		context = vm.ctx
-		for m in vm.modules.all { if m.body != nil { runtime.heap_free(raw_data(m.body.code.source.lines)) } }
 		vm.heap.collecting = true
 		heap_destroy(vm)
 		re_context_destroy(&vm.regexp)
@@ -514,7 +543,9 @@ when EMBED {
 
 	host_console_write :: proc "contextless" (vm: ^VM, fd: int, text: string) -> bool {
 		if vm.embed.console == nil { return false }
+		fp_leave(vm)
 		vm.embed.console(vm.embed.console_data, fd == STDERR, raw_data(text), len(text))
+		fp_enter(vm)
 		return true
 	}
 
@@ -533,12 +564,9 @@ when EMBED {
 		for v, i in args[:argc] { values[i] = handle_new(vm, v) }
 		info := Host_Arguments{f.user, handle_new(vm, self), handle_new(vm, target), values, uint(argc)}
 		e.floor = {u32(e.handles.n), level}
-		if e.fp_foreign { fp_set(e.fp_host) }
+		fp_leave(vm)
 		result := f.callback(vm, &info)
-		if e.fp_foreign {
-			e.fp_host = fp_get()
-			fp_set(FP_DEFAULT)
-		}
+		fp_enter(vm)
 		if argc > HOST_ARGS_INLINE { c_free(values) }
 		res, ok = handle_get(vm, result)
 		e.handles.n, e.floor, e.level = n, floor, level
@@ -638,7 +666,10 @@ when EMBED {
 		defer scope_close(vm, scope, UNDEFINED)
 		a, b := host_cstring(specifier), host_cstring(referrer)
 		defer { delete(a); delete(b) }
-		return host_text(vm, vm.embed.resolve(vm, vm.embed.loader_data, a, b))
+		fp_leave(vm)
+		given := vm.embed.resolve(vm, vm.embed.loader_data, a, b)
+		fp_enter(vm)
+		return host_text(vm, given)
 	}
 
 	@(private = "file")
@@ -647,7 +678,11 @@ when EMBED {
 		defer scope_close(vm, scope, UNDEFINED)
 		a, b := host_cstring(name), host_cstring(type)
 		defer { delete(a); delete(b) }
-		return host_text(vm, vm.embed.load(vm, vm.embed.loader_data, a, b))
+		if vm.embed.load == nil { return "", false }
+		fp_leave(vm)
+		given := vm.embed.load(vm, vm.embed.loader_data, a, b)
+		fp_enter(vm)
+		return host_text(vm, given)
 	}
 
 	@(private = "file")

@@ -131,7 +131,7 @@ mega_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> bo
 mega_getter :: #force_inline proc "contextless" (vm: ^VM, v: Value, e: ^Mega_Entry, r: [^]Value) -> ^Function {
 	if e.epoch != 0 || e.getter != vm.proto_epoch { return nil }
 	get := accessor_at(as_object(v), u64(e.where_)).get
-	if !is_kind(get, .Function) || (^Function)(uintptr(get)).code.nparams != 0 || uintptr(r[frame_code(r).nregs:]) > uintptr(vm.stack_limit) { return nil }
+	if !is_kind(get, .Function) || (^Function)(uintptr(get)).code.nparams != 0 || uintptr(r[frame_code(r).nregs:]) > uintptr(shared_load(&vm.stack_limit)) { return nil }
 	return (^Function)(uintptr(get))
 }
 

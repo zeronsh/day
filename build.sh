@@ -40,5 +40,8 @@ case $mode in
   lib-stress) library -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}"
     ar rcs "$out/libday.a" "$out/day"*.o
     rm "$out/day"*.o ;;
+  lib-tsan) library -debug -o:speed -sanitize:thread
+    ar rcs "$out/libday.a" "$out/day"*.o
+    rm "$out/day"*.o ;;
   *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac

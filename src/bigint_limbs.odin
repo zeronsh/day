@@ -10,8 +10,8 @@ RADIX_SPLIT_LIMBS   :: 20
 
 LIMBS_POLL :: 512
 when EMBED {
-	@(thread_local) limb_vm: ^VM
-	limbs_stopped :: proc "contextless" () -> bool { return limb_vm != nil && interrupt_cut(limb_vm) }
+	@(thread_local) running_vm: ^VM
+	limbs_stopped :: proc "contextless" () -> bool { return running_vm != nil && interrupt_cut(running_vm) }
 } else {
 	limbs_stopped :: #force_inline proc "contextless" () -> bool { return false }
 }

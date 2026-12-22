@@ -523,7 +523,7 @@ when ODIN_ARCH == .amd64 {
 @(private = "file") json_run :: proc "contextless" (ps: ^Json_Parser, p: [^]$T, n: int) -> (result: Value, end: int, ok: bool) {
 	vm := ps.vm
 	cache := ps.cache
-	hard := vm.stack_limit
+	hard := shared_load(&vm.stack_limit)
 	fp := vm.top[JSON_FRAME:]
 	sp := fp
 	limit := hard

@@ -291,7 +291,7 @@ in_delegation :: #force_inline proc "contextless" (g: ^Generator) -> bool { retu
 op_gen_iterate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	f := r[frame_code(r).nregs + GEN_SLOTS:]
 	g := (^Generator)(uintptr(r[ins_b(i)]))
-	if uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
 	if in_delegation(g) { return #must_tail op_gen_delegate(i, pc, r, d, vm, k, t, m, acc) }
 	start, consts := resume_inline(g, f, r, pc, UNDEFINED)
 	return #must_tail next(i, start, f, d, vm, consts, t, m, acc)
@@ -301,7 +301,7 @@ op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 	s := r[ins_b(i) + THIS_SLOT:]
 	argc := ins_c(i)
 	this := s[0]
-	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s[argc:]) > uintptr(vm.stack_limit) {
+	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s[argc:]) > uintptr(shared_load(&vm.stack_limit)) {
 		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
 	}
 	g := (^Generator)(uintptr(this))
@@ -458,7 +458,7 @@ op_yield_collect_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]I
 	sync(vm, pc, r)
 	array_push(vm, (^Object)((^Generator)(uintptr(r[F_OWNER])).owner), r[ins_b(i)])
 	r[ins_a(i)] = UNDEFINED
-	if intrinsics.expect(vm.heap.exhausted, false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	if intrinsics.expect(shared_load(&vm.heap.exhausted), false) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 

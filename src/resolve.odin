@@ -219,7 +219,7 @@ env_find :: proc(e: ^Env, name: string) -> ^Binding {
 resolve_program :: proc(vm: ^VM, func: ^Func, outer: ^Env) -> (fn: ^Fn, r: ^Resolver) {
 	r = new(Resolver)
 	r.keep = context.allocator
-	r.vm, r.stack_floor = vm, vm.native_limit
+	r.vm, r.stack_floor = vm, shared_load(&vm.native_limit)
 	arena := arena_of(r.keep)
 	if arena != nil { arena.floor = &r.stack_floor }
 	defer if arena != nil { arena.floor = nil }

@@ -200,7 +200,7 @@ op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	fn := (^Function)(uintptr(s[1]))
 	code := fn.code
 	f := r[frame_code(r).nregs + ENTRY_SLOTS:]
-	if .Class_Ctor in fn.flags || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if .Class_Ctor in fn.flags || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
 	f[F_LINK_BASE] = Value(uintptr(r))
 	f[F_LINK_PC] = Value(uintptr(pc))
 	f[F_OWNER] = EMPTY

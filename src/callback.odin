@@ -89,10 +89,10 @@ callback_pair :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback, a, b:
 call_pair :: #force_inline proc "contextless" (vm: ^VM, fn, a, b: Value) -> (Value, bool) {
 	o := as_object(fn)
 	f := vm.top[ENTRY_SLOTS:]
-	if o.kind != .Function || .Class_Ctor in o.flags || uintptr(f[3:]) > uintptr(vm.stack_limit) || native_stack_low(vm) { return call(vm, fn, UNDEFINED, a, b) }
+	if o.kind != .Function || .Class_Ctor in o.flags || uintptr(f[3:]) > uintptr(shared_load(&vm.stack_limit)) || native_stack_low(vm) { return call(vm, fn, UNDEFINED, a, b) }
 	code := (^Function)(o).code
 	n := int(code.nparams)
-	if uintptr(f[n + 1:]) > uintptr(vm.stack_limit) { return call(vm, fn, UNDEFINED, a, b) }
+	if uintptr(f[n + 1:]) > uintptr(shared_load(&vm.stack_limit)) { return call(vm, fn, UNDEFINED, a, b) }
 	base, pc, top := vm.base, vm.pc, vm.top
 	f[F_LINK_BASE] = Value(uintptr(base))
 	f[F_LINK_PC] = Value(uintptr(pc))

@@ -15,6 +15,7 @@ foreign libsystem {
 
 GC_STRESS :: #config(DAY_GC_STRESS, 0)
 ASAN :: .Address in ODIN_SANITIZER_FLAGS
+TSAN :: .Thread in ODIN_SANITIZER_FLAGS
 
 when ODIN_ARCH == .amd64 {
 	@(private = "file") read_rbp :: asm() -> (r: u64) [ #preserve %rbp ] {
@@ -341,9 +342,7 @@ heap_exhaust :: proc "contextless" (vm: ^VM) {
 	total := h.live + h.external
 	h.limit_at = total + max((h.limit + h.limit >> 3 - total) >> 1, HEAP_STEP)
 	h.young_limit = min(h.young_limit, h.limit_at - total)
-	h.exhausted = true
-	vm.stack_limit = nil
-	vm.native_limit = max(uintptr)
+	stack_limits_close(vm)
 }
 
 heap_over :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
@@ -353,20 +352,14 @@ heap_over :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
 	if h.young > 0 { gc_collect(vm, true) }
 	if h.live + h.external >= h.limit - h.limit >> 5 { return true }
 	h.limit_at = h.limit
-	h.exhausted = false
+	shared_store(&h.exhausted, false)
 	stack_limits_reset(vm)
-	when EMBED {
-		if interrupt_pending(vm) {
-			h.exhausted = true
-			return true
-		}
-	}
-	return false
+	return shared_load(&h.exhausted)
 }
 
-heap_spent :: #force_inline proc "contextless" (vm: ^VM) -> bool { return intrinsics.expect(vm.heap.exhausted, false) && heap_over(vm) }
+heap_spent :: #force_inline proc "contextless" (vm: ^VM) -> bool { return intrinsics.expect(shared_load(&vm.heap.exhausted), false) && heap_over(vm) }
 
-heap_ok :: #force_inline proc "contextless" (vm: ^VM) -> bool { return intrinsics.expect(!vm.heap.exhausted, true) || heap_recheck(vm) }
+heap_ok :: #force_inline proc "contextless" (vm: ^VM) -> bool { return intrinsics.expect(!shared_load(&vm.heap.exhausted), true) || heap_recheck(vm) }
 
 @(private = "file")
 heap_recheck :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
@@ -711,8 +704,8 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 		mark_guard_shapes(h, &vm.builtins.regexp.proto_shape)
 		mark_guard_shapes(h, &vm.builtins.regexp.species_guard)
 	}
-	mark_range(h, uintptr(vm), uintptr(&vm.heap))
-	mark_range(h, uintptr(&vm.shapes), uintptr(vm) + size_of(VM))
+	mark_range(h, uintptr(&vm.base), uintptr(&vm.heap))
+	mark_range(h, uintptr(&vm.shapes), uintptr(&vm.native_limit))
 	if len(vm.stack) > 0 { mark_range(h, uintptr(raw_data(vm.stack)), uintptr(vm.top)) }
 	for i in (full ? 0 : h.kept_old) ..< h.kept_alive.n { mark_cell(h, h.kept_alive.p[i]) }
 	h.kept_old = h.kept_alive.n

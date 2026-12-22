@@ -26,7 +26,7 @@ op_call :: proc($HAS_THIS: bool, $MOVES: bool) -> Op_Handler {
 		code := fn.code
 		entry := u64(pc[0])
 		if intrinsics.expect(code.entry != entry, false) { return #must_tail op_call_miss(i, pc, r, d, vm, k, t, m, acc) }
-		if intrinsics.expect(uintptr(f) > uintptr(vm.stack_limit), false) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(uintptr(f) > uintptr(shared_load(&vm.stack_limit)), false) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
 		callee_k := code.k
 		f[F_RET] = Value(uintptr(pc))
 		f[F_BASE] = Value(uintptr(r))
@@ -39,7 +39,7 @@ op_call_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	f := r[ins_b(i) + THIS_SLOT:]
 	code := (^Function)(uintptr(f[F_CALLEE])).code
 	entry, argc, wanted := code.entry, ins_c(i), u64(code.nparams)
-	if entry & ENTRY_CLASS != 0 || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if entry & ENTRY_CLASS != 0 || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
 	if argc >= wanted {
 		if wanted < ENTRY_PARAMS_MAX { pc[0] = Ins(entry) }
 	} else {
@@ -142,7 +142,7 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	code := fn.code
 	cache := &code.instance
 	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_derived(i, pc, r, d, vm, k, t, m, acc) }
-	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
 	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	(^u64)(o)^ = cache.header
@@ -160,7 +160,7 @@ op_new_derived :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	f := r[ins_b(i) + THIS_SLOT:]
 	callee := f[F_CALLEE]
 	code := (^Function)(uintptr(callee)).code
-	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	f[0] = EMPTY
 	f[F_RET] = Value(uintptr(pc))
@@ -191,7 +191,7 @@ op_super_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	fn := (^Function)(uintptr(callee))
 	if fn.kind != .Function || .Constructor not_in fn.flags { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
-	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	this := super_receiver(vm, code, new_target, m)
 	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
@@ -208,7 +208,7 @@ op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	parent := obj_proto(vm, frame_callee(r))
 	new_target := vm.new_target
 	above := max(uintptr(frame_code(r).nregs), argc + 1)
-	if parent == nil || parent.kind != .Function || .Constructor not_in parent.flags || uintptr(r[above + argc:]) > uintptr(vm.stack_limit) { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if parent == nil || parent.kind != .Function || .Constructor not_in parent.flags || uintptr(r[above + argc:]) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc) }
 	fn := (^Function)(parent)
 	code := fn.code
 	this := super_receiver(vm, code, new_target, m)

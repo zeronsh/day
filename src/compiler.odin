@@ -103,7 +103,7 @@ fail :: proc(g: ^Gen, msg: string) {
 
 within_stack :: #force_inline proc(g: ^Gen) -> bool {
 	probe: u8
-	if uintptr(&probe) > g.vm.native_limit { return true }
+	if uintptr(&probe) > shared_load(&g.vm.native_limit) { return true }
 	fail(g, TOO_DEEP)
 	return false
 }

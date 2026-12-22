@@ -2,7 +2,6 @@ package day
 
 import "base:intrinsics"
 
-@(private = "file") intrinsic_handlers: [Intrinsic]Op_Handler
 
 @(private = "file")
 round_with :: proc($OP: Intrinsic) -> Op_Handler {
@@ -219,7 +218,7 @@ is_array_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 
 op_call_intrinsic :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	fn := (^Native_Function)(uintptr(r[ins_b(i)]))
-	return #must_tail intrinsic_handlers[fn.intrinsic](i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail vm_region(vm).intrinsics[fn.intrinsic](i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")
@@ -237,7 +236,7 @@ intrinsic_sites := [?]Intrinsic_Site{
 }
 
 intrinsics_init :: proc(vm: ^VM) {
-	h := &intrinsic_handlers
+	h := &vm_region(vm).intrinsics
 	for &x in h { x = op_call_native }
 	h[.Generator_Next] = op_gen_call
 	h[.Math_Floor] = round_with(.Math_Floor)

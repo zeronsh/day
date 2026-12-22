@@ -321,7 +321,7 @@ Json_Writer :: struct {
 @(private = "file") json_enter :: #force_no_inline proc "contextless" (w: ^Json_Writer, o: ^Object) -> bool {
 	vm := w.vm
 	level := w.level == nil ? w.floor : (^Json_Level)(uintptr(w.level) + size_of(Json_Level))
-	if uintptr(level) + size_of(Json_Level) >= uintptr(vm.stack_limit) {
+	if uintptr(level) + size_of(Json_Level) >= uintptr(shared_load(&vm.stack_limit)) {
 		throw_stack_overflow(vm)
 		return false
 	}
@@ -344,7 +344,7 @@ Json_Writer :: struct {
 	parent := w.level
 	level := (^Json_Level)(uintptr(parent) + size_of(Json_Level))
 	n := i64(elem_hdr(o).len)
-	if intrinsics.expect(uintptr(level) + size_of(Json_Level) >= uintptr(w.vm.stack_limit) || w.list != nil || (plan != nil && !json_bare(o)), false) {
+	if intrinsics.expect(uintptr(level) + size_of(Json_Level) >= uintptr(shared_load(&w.vm.stack_limit)) || w.list != nil || (plan != nil && !json_bare(o)), false) {
 		return json_open(w, o, plan)
 	}
 	for l := parent;; l = (^Json_Level)(uintptr(l) - size_of(Json_Level)) {

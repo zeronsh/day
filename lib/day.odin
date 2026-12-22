@@ -109,7 +109,7 @@ heap_size :: proc "c" (vm: ^VM) -> uint { return uint(vm.heap.live + vm.heap.ext
 
 @(export, link_name = "day_collect")
 collect :: proc "c" (vm: ^VM) {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	day.gc_collect(vm, true)
 }
 
@@ -160,7 +160,7 @@ drop :: proc "c" (vm: ^VM, ref: Handle) { day.ref_drop(vm, ref) }
 
 @(export, link_name = "day_eval")
 eval :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	context = vm.ctx
 	fn, ok := compile(vm, name, source, length)
 	if !ok { return day.handle_fail(vm) }
@@ -169,14 +169,14 @@ eval :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle
 
 @(export, link_name = "day_compile")
 compile_script :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	context = vm.ctx
 	return day.handle_result(vm, compile(vm, name, source, length))
 }
 
 @(export, link_name = "day_eval_module")
 eval_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	context = vm.ctx
 	if !admit(vm, length) { return day.handle_fail(vm) }
 	label, text := own_text(name, source, length)
@@ -189,7 +189,7 @@ eval_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) ->
 
 @(export, link_name = "day_import")
 import_module :: proc "c" (vm: ^VM, specifier: cstring) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	context = vm.ctx
 	m, ok := day.module_fetch(vm, string(specifier), "", "")
 	if !ok { return day.handle_fail(vm) }
@@ -200,7 +200,7 @@ import_module :: proc "c" (vm: ^VM, specifier: cstring) -> Handle {
 
 @(export, link_name = "day_call")
 call :: proc "c" (vm: ^VM, function, self: Handle, arguments: [^]Handle, count: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	fn, ok := day.handle_get(vm, function)
 	this, valid := day.handle_get(vm, self)
 	if !ok || !valid { return FAILED }
@@ -213,7 +213,7 @@ call :: proc "c" (vm: ^VM, function, self: Handle, arguments: [^]Handle, count: 
 
 @(export, link_name = "day_construct")
 construct :: proc "c" (vm: ^VM, constructor: Handle, arguments: [^]Handle, count: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	fn, ok := day.handle_get(vm, constructor)
 	if !ok { return FAILED }
 	top := vm.top
@@ -225,7 +225,7 @@ construct :: proc "c" (vm: ^VM, constructor: Handle, arguments: [^]Handle, count
 
 @(export, link_name = "day_run_jobs")
 run_jobs :: proc "c" (vm: ^VM) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	if vm.builtins.waits.pending != nil { day.atomics_poll(vm, {}, true) }
 	return day.handle_check(vm, day.run_jobs(vm))
 }
@@ -249,7 +249,7 @@ throw :: proc "c" (vm: ^VM, error: Handle) -> Handle {
 
 @(export, link_name = "day_throw_error")
 throw_error :: proc "c" (vm: ^VM, kind: Error_Kind, message: cstring) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	proto := day.Proto.Error
 	switch kind {
 	case .Error:
@@ -281,26 +281,31 @@ number :: proc "c" (value: f64) -> Handle { return Handle(day.from_f64(value)) }
 
 @(export, link_name = "day_bigint")
 bigint :: proc "c" (vm: ^VM, value: i64) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	return day.handle_result(vm, day.from_cell(day.big_from_i64(vm, value)))
 }
 
 @(export, link_name = "day_string")
 string_value :: proc "c" (vm: ^VM, utf8: [^]u8, length: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	if !admit(vm, length) { return day.handle_fail(vm) }
-	return day.handle_result(vm, day.from_cell(day.str_from_utf8(vm, string(utf8[:length]))))
+	s := day.str_from_utf8(vm, string(utf8[:length]))
+	if int(s.len) > vm.heap.str_max {
+		day.throw_range(vm, "Invalid string length")
+		return day.handle_fail(vm)
+	}
+	return day.handle_result(vm, day.from_cell(s))
 }
 
 @(export, link_name = "day_object")
 object :: proc "c" (vm: ^VM) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	return day.handle_result(vm, day.from_cell(day.new_object(vm, vm.protos[.Object])))
 }
 
 @(export, link_name = "day_array")
 array :: proc "c" (vm: ^VM, values: [^]Handle, count: uint) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	list := day.new_array(vm, 0)
 	for i in 0 ..< count {
 		v, ok := day.handle_get(vm, values[i])
@@ -338,7 +343,7 @@ is_array :: proc "c" (vm: ^VM, value: Handle) -> bool {
 
 @(export, link_name = "day_equal")
 equal :: proc "c" (vm: ^VM, a, b: Handle) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	x, x_ok := day.handle_get(vm, a)
 	y, y_ok := day.handle_get(vm, b)
 	return x_ok && y_ok && day.strict_eq(vm, x, y)
@@ -352,7 +357,7 @@ to_boolean :: proc "c" (vm: ^VM, value: Handle) -> bool {
 
 @(export, link_name = "day_to_number")
 to_number :: proc "c" (vm: ^VM, value: Handle, number: ^f64) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	v, ok := day.handle_get(vm, value)
 	if !ok { return false }
 	n: f64
@@ -363,7 +368,7 @@ to_number :: proc "c" (vm: ^VM, value: Handle, number: ^f64) -> bool {
 
 @(export, link_name = "day_to_int64")
 to_int64 :: proc "c" (vm: ^VM, value: Handle, integer: ^i64) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	v, ok := day.handle_get(vm, value)
 	if !ok { return false }
 	if day.is_bigint(v) {
@@ -378,7 +383,7 @@ to_int64 :: proc "c" (vm: ^VM, value: Handle, integer: ^i64) -> bool {
 
 @(export, link_name = "day_to_string")
 to_string :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	context = vm.ctx
 	v, ok := day.handle_get(vm, value)
 	if !ok { return nil }
@@ -392,7 +397,7 @@ to_string :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
 
 @(export, link_name = "day_inspect")
 inspect :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	context = vm.ctx
 	v, ok := day.handle_get(vm, value)
 	if !ok { v = vm.embed.pending == day.EMPTY ? day.UNDEFINED : vm.embed.pending }
@@ -403,7 +408,7 @@ inspect :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
 
 @(export, link_name = "day_get")
 get :: proc "c" (vm: ^VM, object: Handle, name: cstring) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	o, ok := day.handle_get(vm, object)
 	if !ok { return FAILED }
 	return day.handle_result(vm, day.get(vm, o, day.atom(vm, string(name))))
@@ -411,7 +416,7 @@ get :: proc "c" (vm: ^VM, object: Handle, name: cstring) -> Handle {
 
 @(export, link_name = "day_get_key")
 get_key :: proc "c" (vm: ^VM, object, key: Handle) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	o, ok := day.handle_get(vm, object)
 	if !ok { return FAILED }
 	k, converted := key_of(vm, key)
@@ -421,7 +426,7 @@ get_key :: proc "c" (vm: ^VM, object, key: Handle) -> Handle {
 
 @(export, link_name = "day_set")
 set :: proc "c" (vm: ^VM, object: Handle, name: cstring, value: Handle) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	o, ok := day.handle_get(vm, object)
 	v, valid := day.handle_get(vm, value)
 	return ok && valid && day.handle_check(vm, day.set(vm, o, day.atom(vm, string(name)), v))
@@ -429,7 +434,7 @@ set :: proc "c" (vm: ^VM, object: Handle, name: cstring, value: Handle) -> bool 
 
 @(export, link_name = "day_set_key")
 set_key :: proc "c" (vm: ^VM, object, key, value: Handle) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	o, ok := day.handle_get(vm, object)
 	v, valid := day.handle_get(vm, value)
 	if !ok || !valid { return false }
@@ -440,14 +445,14 @@ set_key :: proc "c" (vm: ^VM, object, key, value: Handle) -> bool {
 
 @(export, link_name = "day_define")
 define_value :: proc "c" (vm: ^VM, object, key, value: Handle, flags: i32) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	v, ok := day.handle_get(vm, value)
 	return ok && define(vm, object, key, {mask = day.ATTR_DEFAULT, attrs = attributes(flags), value = v, get = day.EMPTY, set = day.EMPTY})
 }
 
 @(export, link_name = "day_define_accessor")
 define_accessor :: proc "c" (vm: ^VM, object, key, getter, setter: Handle, flags: i32) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	get, get_ok := day.handle_get(vm, getter)
 	set, set_ok := day.handle_get(vm, setter)
 	if !get_ok || !set_ok { return false }
@@ -461,13 +466,13 @@ define_accessor :: proc "c" (vm: ^VM, object, key, getter, setter: Handle, flags
 
 @(export, link_name = "day_function")
 function :: proc "c" (vm: ^VM, name: cstring, length: i32, callback: day.Host_Callback, data: rawptr, release: day.Host_Release) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	return day.handle_new(vm, day.from_cell(day.host_function_new(vm, string(name), int(length), callback, data, release)))
 }
 
 @(export, link_name = "day_constructor")
 constructor :: proc "c" (vm: ^VM, name: cstring, length: i32, callback: day.Host_Callback, data: rawptr, release: day.Host_Release, prototype: Handle) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	proto, ok := prototype_of(vm, prototype)
 	if !ok { return FAILED }
 	f := day.host_function_new(vm, string(name), int(length), callback, data, release)
@@ -477,7 +482,7 @@ constructor :: proc "c" (vm: ^VM, name: cstring, length: i32, callback: day.Host
 
 @(export, link_name = "day_host_object")
 host_object :: proc "c" (vm: ^VM, type: ^day.Host_Class, data: rawptr, prototype: Handle) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	p, ok := day.handle_get(vm, prototype)
 	if !ok { return FAILED }
 	proto := day.is_object(p) ? day.as_object(p) : p == day.NULL ? nil : vm.protos[.Object]
@@ -494,7 +499,7 @@ host_data :: proc "c" (vm: ^VM, value: Handle, type: ^day.Host_Class) -> rawptr 
 
 @(export, link_name = "day_promise")
 promise :: proc "c" (vm: ^VM, resolve, reject: ^Handle) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	p := day.promise_new(vm)
 	yes, no := day.new_resolvers(vm, p)
 	if resolve != nil { resolve^ = day.handle_new(vm, day.from_cell(yes)) }
@@ -521,7 +526,7 @@ promise_result :: proc "c" (vm: ^VM, promise: Handle) -> Handle {
 
 @(export, link_name = "day_array_buffer")
 array_buffer :: proc "c" (vm: ^VM, bytes: [^]u8, length: uint, release: day.Host_Release, data: rawptr) -> Handle {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	if length > day.MAX_BUFFER_BYTES {
 		day.throw_range(vm, "Array buffer allocation failed")
 		return day.handle_fail(vm)
@@ -539,7 +544,7 @@ array_buffer :: proc "c" (vm: ^VM, bytes: [^]u8, length: uint, release: day.Host
 
 @(export, link_name = "day_bytes")
 bytes :: proc "c" (vm: ^VM, buffer: Handle, length: ^uint) -> rawptr {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	store_size(length, 0)
 	v, ok := day.handle_get(vm, buffer)
 	if !ok || !day.is_cell(v) { return nil }
@@ -560,13 +565,18 @@ bytes :: proc "c" (vm: ^VM, buffer: Handle, length: ^uint) -> rawptr {
 
 @(export, link_name = "day_detach")
 detach :: proc "c" (vm: ^VM, buffer: Handle) -> bool {
-	day.enter(vm); defer day.leave(vm)
+	day.enter(vm)
 	v, ok := day.handle_get(vm, buffer)
 	if !ok { return false }
 	if !day.is_kind(v, .Array_Buffer) || .Immutable in (^day.Array_Buffer)(day.as_cell(v)).bflags {
 		day.throw_type(vm, "%s is not a detachable ArrayBuffer", v)
 		return day.handle_check(vm, false)
 	}
-	day.buffer_detach(vm, (^day.Array_Buffer)(day.as_cell(v)))
+	b := (^day.Array_Buffer)(day.as_cell(v))
+	if .Detached in b.bflags {
+		day.throw_type(vm, "The ArrayBuffer is already detached, its memory may belong to another one")
+		return day.handle_check(vm, false)
+	}
+	day.buffer_detach(vm, b)
 	return true
 }

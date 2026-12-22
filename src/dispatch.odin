@@ -189,22 +189,22 @@ frame_run :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins,
 
 native_stack_low :: #force_inline proc "contextless" (vm: ^VM) -> bool {
 	probe: u8 = ---
-	return intrinsics.expect(uintptr(&probe) < vm.native_limit, false) && native_stack_spent(vm)
+	return intrinsics.expect(uintptr(&probe) < shared_load(&vm.native_limit), false) && native_stack_spent(vm)
 }
 
 @(private = "file")
 native_stack_spent :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
 	probe: u8 = ---
-	return !vm.heap.exhausted || heap_over(vm) || uintptr(&probe) < vm.native_limit
+	return !shared_load(&vm.heap.exhausted) || heap_over(vm) || uintptr(&probe) < shared_load(&vm.native_limit)
 }
 
 @(private = "file")
 stack_spent :: #force_no_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
-	return !vm.heap.exhausted || heap_over(vm) || uintptr(top) > uintptr(vm.stack_limit)
+	return !shared_load(&vm.heap.exhausted) || heap_over(vm) || uintptr(top) > uintptr(shared_load(&vm.stack_limit))
 }
 
 stack_low :: #force_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
-	return intrinsics.expect(uintptr(top) > uintptr(vm.stack_limit), false) && stack_spent(vm, top)
+	return intrinsics.expect(uintptr(top) > uintptr(shared_load(&vm.stack_limit)), false) && stack_spent(vm, top)
 }
 
 native_stack_floor :: proc "contextless" () -> uintptr {
@@ -213,17 +213,35 @@ native_stack_floor :: proc "contextless" () -> uintptr {
 }
 
 stack_limits_reset :: proc "contextless" (vm: ^VM) {
-	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
 	when EMBED {
 		low, high := native_stack_bounds()
-		vm.native_limit = low + min(NATIVE_STACK_RESERVE, (high - low) / 2)
-	} else { vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE }
+		intrinsics.atomic_store(&vm.stack_limit, raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:])
+		intrinsics.atomic_store(&vm.native_limit, low + min(NATIVE_STACK_RESERVE, (high - low) / 2))
+		if interrupt_pending(vm) { stack_limits_close(vm) }
+	} else {
+		vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
+		vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
+	}
+}
+
+stack_limits_close :: proc "contextless" (vm: ^VM) {
+	shared_store(&vm.heap.exhausted, true)
+	shared_store(&vm.stack_limit, nil)
+	shared_store(&vm.native_limit, max(uintptr))
+}
+
+shared_load :: #force_inline proc "contextless" (at: ^$T) -> T {
+	when EMBED { return intrinsics.atomic_load_explicit(at, .Relaxed) } else { return at^ }
+}
+shared_store :: #force_inline proc "contextless" (at: ^$T, v: T) {
+	when EMBED { intrinsics.atomic_store(at, v) } else { at^ = v }
 }
 
 throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value, bool) {
 	when EMBED { if interrupt_pending(vm) { return interrupt_throw(vm) } }
-	if !vm.heap.exhausted { return throw_range(vm, "Maximum call stack size exceeded") }
-	vm.heap.exhausted, vm.heap.refused, vm.heap.scrub = false, false, true
+	if !shared_load(&vm.heap.exhausted) { return throw_range(vm, "Maximum call stack size exceeded") }
+	vm.heap.refused, vm.heap.scrub = false, true
+	shared_store(&vm.heap.exhausted, false)
 	stack_limits_reset(vm)
 	return throw_range(vm, "Heap limit exceeded")
 }

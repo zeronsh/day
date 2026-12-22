@@ -5,6 +5,7 @@ import "base:runtime"
 VM_Region :: struct {
 	vm:         VM,
 	handlers:   [256]Op_Handler,
+	intrinsics: [Intrinsic]Op_Handler,
 	atoms:      [ATOMS_MIN]u64,
 	gets, sets: [MEGA_ENTRIES]Mega_Entry,
 	verdicts:   [VERDICT_ENTRIES]Verdict_Entry,

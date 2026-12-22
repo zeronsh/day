@@ -41,7 +41,7 @@ forward :: proc($SPREAD: bool) -> Op_Handler {
 		fn := (^Function)(uintptr(target))
 		if !header_is(header(fn), .Function) { return #must_tail (SPREAD ? op_call_native : op_forward_native)(i, pc, r, d, vm, k, t, m, acc) }
 		code := fn.code
-		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(vm.stack_limit) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 		callee_k := code.k
 		f := resume_frame(r, i & 0xffff_0000, pc[1:], target, callee_k)
 		f[0] = this
@@ -82,7 +82,7 @@ op_call_bound :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	if fn.kind != .Function || .Class_Ctor in fn.flags || given > FORWARD_ARGS_MAX { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
 	code := fn.code
 	n := argc + given
-	if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + n) > uintptr(vm.stack_limit) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + n) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
 	f := resume_frame(r, i & 0xffff_0000, pc[1:], from_cell(fn), callee_k)
 	f[0] = bound.this

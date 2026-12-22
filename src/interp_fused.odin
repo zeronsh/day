@@ -61,7 +61,7 @@ inc_jump :: proc($C: Cmp, $F: Form) -> Op_Handler {
 		when F == .RK { b := k[ins_b(n)]; ints := u64(a) & u64(b) >= t }
 		when F == .RI { b := ins_sb(n); ints := u64(a) >= t }
 		z, o := intrinsics.overflow_add(i32(u32(a)), i32(1))
-		if intrinsics.expect(!ints || o, false) { return #must_tail d[u8(Op.Inc)](i &~ 0xff | Ins(Op.Inc), pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(!ints || o, false) { return #must_tail handler(d, u8(Op.Inc))(i &~ 0xff | Ins(Op.Inc), pc, r, d, vm, k, t, m, acc) }
 		r[ins_a(i)] = Value(t | u64(u32(z)))
 		if compare(C, z, i32(u32(b))) { return #must_tail next(i, pc[1 + ins_sc(n):], r, d, vm, k, t, m, acc) }
 		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
@@ -107,7 +107,7 @@ op_unfuse :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Va
 	plain := ins_op(i) == .MulAdd ? Op.Mul : Op.Inc
 	missed := ins_x(i) + 1
 	pc[-1] = missed < FUSED_MISSES ? i &~ 0xff00 | Ins(missed) << 8 : i &~ 0xffff | Ins(plain)
-	return #must_tail d[u8(plain)](i &~ 0xffff | Ins(plain), pc, r, d, vm, k, t, m, acc)
+	return #must_tail handler(d, u8(plain))(i &~ 0xffff | Ins(plain), pc, r, d, vm, k, t, m, acc)
 }
 
 register_fused_ops :: proc(d: ^[256]Op_Handler) {
