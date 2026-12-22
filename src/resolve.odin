@@ -53,7 +53,7 @@ Binding :: struct {
 		self_ref: bool | 1, reassigned: bool | 1, touched: bool | 1, read: bool | 1,
 		needs_undefined: bool | 1, creating: bool | 1, created: bool | 1, header_captured: bool | 1,
 		annexb: bool | 1, exported: bool | 1, uninit_let: bool | 1, in_eval_vars: bool | 1, hoisted_out: bool | 1,
-		absent: bool | 1,
+		absent: bool | 1, sorted: bool | 1,
 	},
 	pos: Pos,
 	init_tick, last_assign: i32,

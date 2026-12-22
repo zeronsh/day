@@ -69,6 +69,7 @@ Gen :: struct {
 }
 
 MAX_REGS :: 65000
+MAX_UPVALS :: 65536
 MAX_SHORT_JUMP :: 32000
 
 TOO_DEEP :: "Maximum nesting depth exceeded"
@@ -718,6 +719,7 @@ upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
 	if i, ok := index_find(&g.upval_index, u64(uintptr(b))); ok { return i }
 	d: Upval_Desc
 	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
+	if len(g.upvals) >= MAX_UPVALS || b.reg >= MAX_UPVALS { fail(g, "Function has too many variables"); return 0 }
 	i := len(g.upvals)
 	append_one(&g.upvals, d)
 	index_put(g.r, &g.upval_index, u64(uintptr(b)), i)
@@ -786,17 +788,20 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 	emit(g, .SetUp, upval_of(g, b), src, c, x)
 }
 
-const_number :: proc(e: Expr) -> (v: f64, ok: bool) {
+MAX_FOLDED_DEPTH :: 200
+
+const_number :: proc(e: Expr, depth := 0) -> (v: f64, ok: bool) {
+	if depth > MAX_FOLDED_DEPTH { return }
 	#partial switch tag(e) {
 	case .E_Num: x := (^E_Num)(e); return x.value, true
 	case .E_Ident:
 		x := (^E_Ident)(e)
 		n := as(known_literal(x), E_Num) or_return
 		return n.value, true
-	case .E_Paren: x := (^E_Paren)(e); return const_number(x.x)
+	case .E_Paren: x := (^E_Paren)(e); return const_number(x.x, depth + 1)
 	case .E_Unary:
 		x := (^E_Unary)(e)
-		n := const_number(x.x) or_return
+		n := const_number(x.x, depth + 1) or_return
 		#partial switch x.op {
 		case .Neg: return -n, true
 		case .Plus: return n, true
@@ -806,11 +811,11 @@ const_number :: proc(e: Expr) -> (v: f64, ok: bool) {
 		x := (^E_Binary)(e)
 		l, r: f64
 		if _, chained := as(x.l, E_Binary); chained {
-			r = const_number(x.r) or_return
-			l = const_number(x.l) or_return
+			r = const_number(x.r, depth + 1) or_return
+			l = const_number(x.l, depth + 1) or_return
 		} else {
-			l = const_number(x.l) or_return
-			r = const_number(x.r) or_return
+			l = const_number(x.l, depth + 1) or_return
+			r = const_number(x.r, depth + 1) or_return
 		}
 		#partial switch x.op {
 		case .Add: return l + r, true

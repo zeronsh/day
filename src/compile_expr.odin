@@ -50,16 +50,38 @@ const_k :: proc(g: ^Gen, e: Expr) -> (i: int, ok: bool) {
 	return i, i < 65536
 }
 
-written_in :: proc(b: ^Binding, from, to: Pos) -> bool {
-	if !b.reassigned { return false }
-	for p in list_of(b.uses) { if p >= USE_WRITES | from && p < USE_WRITES | to { return true } }
+FEW_USES :: 16
+
+uses_from :: proc(b: ^Binding, from: Pos) -> []Pos {
+	uses := list_of(b.uses)
+	if len(uses) <= FEW_USES { return uses }
+	if !b.sorted {
+		b.sorted = true
+		for i in 1 ..< len(uses) {
+			use, j := uses[i], i
+			for ; j > 0 && uses[j - 1] &~ USE_WRITES > use &~ USE_WRITES; j -= 1 { uses[j] = uses[j - 1] }
+			uses[j] = use
+		}
+	}
+	lo, hi := 0, len(uses)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if uses[mid] &~ USE_WRITES < from { lo = mid + 1 } else { hi = mid }
+	}
+	return uses[lo:]
+}
+
+used_in :: proc(b: ^Binding, from, to: Pos, writes: bool) -> bool {
+	for p in uses_from(b, from) {
+		at := p &~ USE_WRITES
+		if at >= from && at < to && (!writes || p != at) { return true }
+		if at >= to && b.sorted { return false }
+	}
 	return false
 }
 
-mentioned_in :: proc(b: ^Binding, from, to: Pos) -> bool {
-	for p in list_of(b.uses) { if p &~ USE_WRITES >= from && p &~ USE_WRITES < to { return true } }
-	return false
-}
+written_in :: proc(b: ^Binding, from, to: Pos) -> bool { return b.reassigned && used_in(b, from, to, true) }
+mentioned_in :: proc(b: ^Binding, from, to: Pos) -> bool { return used_in(b, from, to, false) }
 
 span :: proc(e: Expr) -> (Pos, Pos) {
 	return e.pos, node_end(e)
@@ -616,9 +638,10 @@ gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
 		cur = next
 	}
 	base := g.next
-	acc := NO_REG
+	acc, inner := NO_REG, NO_REG
 	#reverse for b, i in spine {
-		d := i == 0 ? dst : scratch(g, dst)
+		if i != 0 && inner == NO_REG { inner = scratch(g, dst) }
+		d := i == 0 ? dst : inner
 		if acc == NO_REG {
 			if commutes(b.op) {
 				if form, c, ok := const_operand(g, b.op, b.l); ok {
