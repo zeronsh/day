@@ -3,6 +3,7 @@
 #include <libgen.h>
 #include <limits.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 enum { SURVIVED = 0, POISONED = 20, SILENT = 21 };
@@ -22,7 +23,8 @@ static void write_console(void *data, bool error, const char *text, size_t lengt
 }
 
 static char *read_text(const char *path, size_t *length) {
-	FILE *f = fopen(path, "rb");
+	struct stat info;
+	FILE *f = stat(path, &info) == 0 && S_ISREG(info.st_mode) ? fopen(path, "rb") : NULL;
 	if (!f) return NULL;
 	fseek(f, 0, SEEK_END);
 	*length = (size_t)ftell(f);
