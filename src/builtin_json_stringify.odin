@@ -246,6 +246,11 @@ Json_Writer :: struct {
 	return c.array_clean
 }
 
+@(private = "file") json_bare :: #force_inline proc "contextless" (o: ^Object) -> bool {
+	h := elem_hdr(o)
+	return h.len | h.cap & SPARSE_CAP == 0
+}
+
 @(private = "file") json_plan_slot :: #force_inline proc "contextless" (id: u32) -> u32 { return id * 0x9E37_79B1 >> 26 }
 
 @(private = "file") json_plan :: #force_inline proc "contextless" (w: ^Json_Writer, o: ^Object) -> ^Json_Plan {
@@ -261,7 +266,7 @@ Json_Writer :: struct {
 		return nil
 	}
 	vm := w.vm
-	if elem_hdr(o).len != 0 || .Slow_Elements in o.flags || .Exotic in o.flags { return nil }
+	if !json_bare(o) || .Slow_Elements in o.flags || .Exotic in o.flags { return nil }
 	keys, ok := own_keys(vm, o, .Strings)
 	if !ok { return nil }
 	total := int(elem_hdr(keys).len)
@@ -332,7 +337,7 @@ Json_Writer :: struct {
 	parent := w.level
 	level := (^Json_Level)(uintptr(parent) + size_of(Json_Level))
 	n := i64(elem_hdr(o).len)
-	if intrinsics.expect(uintptr(level) + size_of(Json_Level) >= uintptr(w.vm.stack_limit) || w.list != nil || (plan != nil && n != 0), false) {
+	if intrinsics.expect(uintptr(level) + size_of(Json_Level) >= uintptr(w.vm.stack_limit) || w.list != nil || (plan != nil && !json_bare(o)), false) {
 		return json_open(w, o, plan)
 	}
 	for l := parent;; l = (^Json_Level)(uintptr(l) - size_of(Json_Level)) {
@@ -382,7 +387,7 @@ Json_Writer :: struct {
 		l.kind = .Listed_Object
 		l.keys = w.list
 		l.n = i64(elem_hdr(w.list).len)
-	case plan != nil && w.replacer == UNDEFINED && elem_hdr(o).len == 0:
+	case plan != nil && w.replacer == UNDEFINED && json_bare(o):
 		l.kind = .Planned
 		l.plan = plan
 		l.keys = plan.keys
