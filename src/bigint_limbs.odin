@@ -3,9 +3,9 @@ package day
 import "base:intrinsics"
 import "base:runtime"
 
-KARATSUBA_LIMBS     :: 40
-RECURSIVE_DIV_LIMBS :: 70
-RADIX_SPLIT_LIMBS   :: 32
+KARATSUBA_LIMBS     :: 28
+RECURSIVE_DIV_LIMBS :: 40
+RADIX_SPLIT_LIMBS   :: 24
 
 limb_scratch :: #force_inline proc "contextless" (n: int) -> [^]u64 {
 	return ([^]u64)(runtime.heap_alloc(max(n, 1) * 8, false))
@@ -126,11 +126,18 @@ limbs_addmul_1 :: proc "contextless" (r, a: [^]u64, n: int, m: u64) -> (carry: u
 }
 
 limbs_submul_1 :: proc "contextless" (r, a: [^]u64, n: int, m: u64) -> (carry: u64) {
-	for i in 0 ..< n {
-		t := u128(a[i]) * u128(m) + u128(carry)
-		d, borrow := intrinsics.overflow_sub(r[i], u64(t))
-		r[i] = d
-		carry = u64(t >> 64) + u64(borrow)
+	i := 0
+	for ; i + 2 <= n; i += 2 {
+		t := u128(a[i]) * u128(m) + u128(~r[i]) + u128(carry)
+		r[i] = ~u64(t)
+		u := u128(a[i + 1]) * u128(m) + u128(~r[i + 1]) + (t >> 64)
+		r[i + 1] = ~u64(u)
+		carry = u64(u >> 64)
+	}
+	if i < n {
+		t := u128(a[i]) * u128(m) + u128(~r[i]) + u128(carry)
+		r[i] = ~u64(t)
+		carry = u64(t >> 64)
 	}
 	return
 }
