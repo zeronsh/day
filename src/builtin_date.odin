@@ -95,8 +95,9 @@ widen_year :: #force_inline proc "contextless" (year: f64) -> f64 { return year 
 
 date_set_year :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	d := this_date(vm, this) or_return
+	before := d.value
 	year := to_number(vm, arg(args, argc, 0)) or_return
-	day, ms := ms_split(d.value == NAN_VALUE ? 0 : local_ms(vm, d.value))
+	day, ms := ms_split(before == NAN_VALUE ? 0 : local_ms(vm, before))
 	_, m, date := civil_from_days(day)
 	whole := make_day(widen_year(year), f64(m - 1), f64(date))
 	return date_store(d, utc_from_local(vm, make_date(whole, f64(ms)))), true
