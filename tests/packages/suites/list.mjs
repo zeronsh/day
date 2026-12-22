@@ -105,6 +105,49 @@ function typescriptCase(file) {
   });
 }
 
+function sassSpec(file) {
+  var c = this, fs = this.fs(), sass = c.require("sass/sass.default.cjs"), files = {}, base = file.replace("/sass/", "/").slice(0, -4), blocks = fs.readFileSync(file, "utf8").split(/^<=+>/m).slice(1);
+  blocks.forEach(function (b) { var end = b.indexOf("\n"), name = b.slice(0, end).trim(); if (name) files[base + "/" + name] = b.slice(end + 1).replace(/\n$/, ""); });
+  var read = function (p) { return files[p] !== undefined ? files[p] : fs.existsSync("/sass" + p) && fs.statSync("/sass" + p).isFile() ? fs.readFileSync("/sass" + p, "utf8") : undefined; };
+  var find = function (p) {
+    var at = p.lastIndexOf("/"), dir = p.slice(0, at + 1), name = p.slice(at + 1), names = /\.(scss|sass|css)$/.test(name) ? [name] : [name + ".sass", name + ".scss", name + ".css"];
+    for (var i = 0; i < names.length; i++) for (var j = 0; j < 2; j++) { var q = dir + (j ? "" : "_") + names[i]; if (read(q) !== undefined) return q; }
+    return null;
+  };
+  var locate = function (p) { return find(p) || find(p + "/index"); };
+  var importer = {
+    canonicalize: function (url) { if (/^spec:/.test(url)) { var p = locate(decodeURI(new URL(url).pathname)); return p && new URL("spec:" + encodeURI(p)); } if (/^\w+:/.test(url)) return null; var q = locate("/spec/" + url); return q && new URL("spec:" + encodeURI(q)); },
+    load: function (url) { var p = decodeURI(url.pathname), t = read(p); return t === undefined ? null : { contents: t, syntax: /\.sass$/.test(p) ? "indented" : /\.css$/.test(p) ? "css" : "scss" }; },
+  };
+  var tidy = function (s) { return s.replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim(); };
+  Object.keys(files).forEach(function (f) {
+    if (!/\/input\.(scss|sass)$/.test(f)) return;
+    var dir = f.slice(0, f.lastIndexOf("/") + 1);
+    c.it(dir.slice(6), function () {
+      var warnings = [], css, failure = null, logger = { warn: function (m) { warnings.push(m); }, debug: function (m) { warnings.push(m); } };
+      try { css = sass.compileString(files[f], { syntax: /sass$/.test(f) ? "indented" : "scss", url: new URL("spec:" + encodeURI(f)), importer: importer, importers: [importer], logger: logger }).css; } catch (e) { failure = e; }
+      c.digest(failure ? String(failure.message) : css);
+      c.digest(warnings.join("\n"));
+      if (files[dir + "output.css"] !== undefined) { if (failure) throw failure; c.require("assert").strictEqual(tidy(css), tidy(files[dir + "output.css"])); }
+      else c.require("assert")(failure);
+    });
+  });
+}
+
+function prettierFixture(file) {
+  var c = this, fs = this.fs();
+  if (/\.(snap|json|spec\.js|mjs)$|jsfmt|\/__snapshots__\//.test(file)) return;
+  this.it(file.replace("/prettier/tests/format/", ""), async function () {
+    var prettier = c.require("/deps/node_modules/prettier/standalone.js"), plugins = ["acorn", "angular", "babel", "estree", "flow", "glimmer", "graphql", "html", "markdown", "meriyah", "postcss", "typescript", "yaml"].map(function (n) { return c.require("/deps/node_modules/prettier/plugins/" + n + ".js"); });
+    var parser = { js: "babel", mjs: "babel", cjs: "babel", jsx: "babel", ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript", css: "css", less: "less", scss: "scss", json: "json", graphql: "graphql", hbs: "glimmer", html: "html", vue: "vue", md: "markdown", mdx: "mdx", yml: "yaml", yaml: "yaml", mjml: "mjml" }[file.slice(file.lastIndexOf(".") + 1)];
+    if (/\/flow(-repo)?\//.test(file)) parser = "flow";
+    var out;
+    try { out = await prettier.format(fs.readFileSync(file, "utf8"), { parser: parser, plugins: plugins }); } catch (e) { out = e.name + ": " + e.message; }
+    c.digest(out);
+    c.note(true);
+  });
+}
+
 const list = {
   acorn: {
     tests: "test/run.js", alias: { "../acorn": "acorn/dist/acorn.js", "../acorn-loose": "acorn-loose/dist/acorn-loose.js" },
@@ -115,6 +158,7 @@ const list = {
     modules: { "spec/JSON-Schema-Test-Suite": ["json-schema/JSON-Schema-Test-Suite", "e82bfdfa59c63cc74175d35fac81bb95e61db24b"], "spec/json-typedef-spec": ["jsontypedef/json-typedef-spec", "71ca275847318717c36f5a2322a8061070fe185d"] },
     alias: { "^(\\.\\.|\\./\\.\\.)$": "ajv", "^(\\.\\./)+dist/(.*)$": "ajv/dist/$2" }, prelude: ajvSetup,
   },
+  asciidoctor: { tests: "packages/core/spec/share/asciidoctor-spec.cjs", each: function (file) { var c = this, assert = c.require("chai"); assert.use(c.require("dirty-chai")); c.require(file)({ platform: "share", baseDir: "/asciidoctor/packages/core", coreVersion: { gte: function () { return true; }, lt: function () { return false; } } }, c.require("@asciidoctor/core/dist/node/asciidoctor.cjs")(), assert.expect); } },
   async: { tests: "test/*.js", virtualDate: true, prelude: useChai },
   babel: { tests: "packages/babel-parser/test/fixtures/**/input.{js,ts,tsx,jsx,mjs,cts,mts}", shards: 4, each: babelFixture },
   "big-integer": { framework: "jasmine", tests: "spec/spec.js", limit: 110, prelude: (c) => { c.define("bigInt", c.require("./BigInteger.js")); } },
@@ -222,6 +266,19 @@ const list = {
     known: { "should return `false` if `Buffer` is not defined": "the test reads Function.caller, an extension Day leaves out" }, framework: "qunit", virtualDate: true, argv: ["lodash.js"], tests: "test/test.js", alias: { "../node_modules/lodash/lodash.js": "/deps/node_modules/lodash/lodash.js" }, transform: (t, p) => (p.endsWith("test/test.js") ? t.replace("QUnit.config.noglobals = true;\n    QUnit.load();\n    QUnit.start();", "") : t) },
   long: { tests: "tests/index.js", transform: (t, p) => (p.endsWith("tests/index.js") ? t.slice(0, t.indexOf("\n];") + 3) + "\ntests.forEach(function (f) { it(f.name, f); });" : t) },
   jsonata: { known: { "a higher-order generator function will not work": "message names the callee, V8 quotes its source" }, tests: "test/{run-test-suite,implementation-tests,parser-recovery,async-function,parser-pluggable-regex}.js" },
+  less: {
+    laxStack: true,
+    tests: "packages/test-data/less/{_main,math/*,namespacing}/*.less",
+    each: function (file) {
+      var c = this, fs = this.fs(), css = file.replace("/test-data/less/", "/test-data/css/").replace(/less$/, "css");
+      this.it(file.replace(/^.*test-data\/less\//, ""), async function () {
+        var math = /\/math\/([\w-]+)/.exec(file), less = c.require("less"), out;
+        try { out = (await less.render(fs.readFileSync(file, "utf8"), { filename: file, silent: true, relativeUrls: true, javascriptEnabled: true, math: math ? math[1] : undefined, paths: ["/less/packages/test-data/data/", "/less/packages/test-data/less/import/"] })).css; } catch (e) { out = null; c.digest(e.message); if (!fs.existsSync(css)) return; throw e; }
+        c.digest(out);
+        if (fs.existsSync(css)) c.require("assert").strictEqual(out, fs.readFileSync(css, "utf8"));
+      });
+    },
+  },
   "lru-cache": { framework: "tap", tests: "test/*.ts", alias: { "^(\\.\\./)+(dist/(esm|commonjs)|src)/(.*)\\.js$": "/lru-cache/src/$4.ts", "^\\.\\./$": "/lru-cache/src/index.ts" } },
   luxon: { framework: "jest", intl: true, tests: "test/**/*.test.js", tz: "America/New_York" },
   "markdown-it": { tests: "test/*.mjs", exclude: ["pathological"] },
@@ -246,6 +303,7 @@ const list = {
   parsimmon: { tests: "test/{core,laws,buffer}/*.js", prelude: (c) => { c.require("./test/setup.js"); } },
   peggy: { framework: "jest", tests: ["test/api/*.js", "test/behavior/*.js", "test/unit/**/*.js"] },
   "path-to-regexp": { framework: "jest", vi: true, tests: "src/*.spec.ts" },
+  prettier: { tests: "tests/format/{angular,css,graphql,handlebars,html,js,jsx,less,lwc,markdown,mdx,mjml,scss,typescript,vue,yaml,flow-repo}/**/*.*", shards: 8, limit: 110, each: prettierFixture },
   prism: {
     prelude: (c) => { c.fs().writeFileSync("/prism/stub.js", "exports.JSDOM = function () {};"); }, alias: { jsdom: "/prism/stub.js", prettier: "/prism/stub.js" }, tests: ["tests/run.js", "tests/core/*.js", "tests/pattern-tests.js", "tests/identifier-test.js"] },
   redux: { framework: "jest", vi: true, tests: "test/*.spec.ts", alias: { "^redux$": "/redux/src/index.ts", "^@internal/(.*)$": "/redux/src/$1" } },
@@ -263,6 +321,10 @@ const list = {
         });
       });
     },
+  },
+  "sql.js": {
+    tests: "test/test_*.js", exclude: ["worker", "node_file", "modularization"],
+    each: function (file) { var c = this, assert = c.require("assert"), m = c.require(file); this.it(file.slice(file.lastIndexOf("/") + 1), async function () { await m.test(c.sql || (c.sql = await c.require("sql.js/dist/sql-asm.js")()), assert); }); },
   },
   superstruct: { framework: "jest", vi: true, tests: "test/index.test.ts" },
   three: { framework: "qunit", tests: "test/unit/three.source.unit.js" },
@@ -292,6 +354,7 @@ const list = {
       c.require("chai").use(c.require("sinon-chai"));
     },
   },
+  sass: { tests: "spec/**/*.hrx", shards: 8, limit: 110, prelude: (c) => { delete globalThis.URL; delete globalThis.URLSearchParams; c.require("core-js/web/url"); c.require("core-js/web/url-search-params"); }, each: sassSpec },
   semver: { framework: "tap", tests: "test/{classes,functions,internal,ranges}/*.js" },
   "source-map": { tests: "test/test-*.js", transform: (t, p) => (/test-[\w-]+\.js$/.test(p) ? `${t}\nObject.keys(exports).forEach(function (k) { it(k, function () { return exports[k](require("assert")); }); });` : t) },
   "temporal-polyfill": {
