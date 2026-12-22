@@ -5,8 +5,7 @@ mode=${1:-release}; out=${2:-build/day-$mode}
 mkdir -p "$(dirname "$out")"
 case $mode in
   debug)   exec odin build cmd/day -out:"$out" -debug -o:none ;;
-  release)
-    set -- -o:size -no-bounds-check -disable-assert -no-type-assert -microarch:native
+  release) set -- -o:size -no-bounds-check -disable-assert -no-type-assert -microarch:native
     [ "$(uname)" = Linux ] || exec odin build cmd/day -out:"$out" "$@"
     odin build cmd/day -out:"$out.o" -build-mode:obj -reloc-mode:pic "$@"
     set -- -pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro
