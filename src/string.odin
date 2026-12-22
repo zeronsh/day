@@ -501,7 +501,7 @@ str_concat_latin1 :: proc "contextless" (vm: ^VM, s: ^String, text: []u8, $after
 	f := str_flags(s)
 	if n > STR_COPY_MAX || f & (STR_LATIN1 | STR_ROPE) != STR_LATIN1 {
 		t := str_from_latin1(vm, text)
-		return after ? str_concat(vm, s, t) : str_concat(vm, t, s)
+		when after { return str_concat(vm, s, t) } else { return str_concat(vm, t, s) }
 	}
 	r, p := str_new_latin1(vm, n)
 	leaf_copy(p[after ? 0 : len(text):], s)
