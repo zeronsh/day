@@ -58,3 +58,8 @@ for (let i = 16300; i < 16420; i++) {
   if (/^x[^]*(b|\u0100)c/.test("x" + "a".repeat(400) + "\u0100" + "a".repeat(i >> 1) + "bd")) edges++;
 }
 out(edges);
+{
+  const re = new RegExp("^(?:(?:ab?|a)+)+(b)" + "(?:(?:cd|ce)*f?)".repeat(150) + "(g)");
+  const m = re.exec("a".repeat(200000) + "bcdg");
+  console.log(m.index, m[0].length, m[1], m[2]);
+}

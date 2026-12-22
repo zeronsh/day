@@ -277,6 +277,18 @@ str_new_latin1 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := t
 	return s, str_bytes(s)
 }
 
+STR_SHORT :: 16
+
+@(private = "file", rodata)
+SHORT_MASK := [32]u8{0 ..= 15 = 0xff}
+
+str_short :: #force_inline proc "contextless" (vm: ^VM, p: rawptr, n: int) -> ^String {
+	s, out := str_new_latin1(vm, STR_SHORT)
+	s.len = u32(n)
+	store(out, load_past_end(p) & load(simd.u8x16, &SHORT_MASK[STR_SHORT - n]))
+	return s
+}
+
 str_new_utf16 :: #force_inline proc "contextless" (vm: ^VM, n: int, filled := true) -> (^String, [^]u16) {
 	s := (^String)(alloc_leaf(vm, size_of(String) + n * 2, .String, filled))
 	s.len = u32(n)
@@ -454,6 +466,12 @@ str_view :: #force_inline proc "contextless" (vm: ^VM, s: ^String) -> Str_View {
 		return f & STR_LATIN1 != 0 ? Str_View{int(s.len), str_bytes(s), nil} : Str_View{int(s.len), nil, str_units(s)}
 	}
 	return str_view_indirect(vm, s)
+}
+
+str_data_indirect :: #force_no_inline proc "contextless" (vm: ^VM, s: ^String) -> uintptr {
+	if str_flags(s) & STR_ROPE != 0 { str_flatten(vm, s, int(s.len)) }
+	slice := str_slice_of(s)
+	return uintptr(str_payload(slice.parent)) + uintptr(slice.start) << (str_is_latin1(s) ? 0 : 1)
 }
 
 @(private = "file") str_view_indirect :: #force_no_inline proc "contextless" (vm: ^VM, s: ^String) -> Str_View {

@@ -11,10 +11,22 @@ Regexp :: struct {
 	has_backrefs: bool,
 	unlimited:    bool,
 	indirect:     bool,
+	spent:        bool,
 	depth:        i16,
 	n_groups:     int,
 	bytes:        int,
 }
+
+Re_Subject :: struct { data: uintptr, length: int, shift: uint }
+
+re_subject :: #force_inline proc "contextless" (vm: ^VM, s: ^String) -> Re_Subject {
+	f := str_flags(s)
+	data := uintptr(str_payload(s))
+	if intrinsics.expect(f & (STR_ROPE | STR_SLICE) != 0, false) { data = str_data_indirect(vm, s) }
+	return {data, int(s.len), uint(f & STR_LATIN1 ~ STR_LATIN1)}
+}
+
+re_view :: #force_inline proc "contextless" (s: Re_Subject) -> Str_View { return s.shift == 0 ? {s.length, ([^]u8)(s.data), nil} : {s.length, nil, ([^]u16)(s.data)} }
 
 Re_Context :: struct {
 	stack:     []u64,
@@ -22,29 +34,25 @@ Re_Context :: struct {
 	most:      int,
 	vm:        ^VM,
 	parsed:    Re_Parsed,
-	resume:    int,
 	fuel:      u64,
 	epoch:     u64,
 }
 
 Re_Run_State :: struct {
+	using subject: Re_Subject,
 	ctx:      ^Re_Context,
 	re:       ^Regexp,
-	input:    Str_View,
 	program:  ^Re_Program,
 	regs:     [^]u64,
 	top:      [^]u64,
-	pc:       [^]u64,
-	base:     uintptr,
 	epoch:    u64,
-	variant:  Re_Variant,
-	shift:    u8,
+	count:    int,
 	sticky:   bool,
 }
 
 Re_Parsed :: struct { re: ^Regexp, ast: Re_Ast, arena: Arena }
 
-Re_Result :: enum u8 { No_Match, Too_Complex, Spent, Match }
+Re_Result :: enum u8 { No_Match, Too_Complex, Match }
 
 @(private="file")
 parse_source :: proc(vm: ^VM, source: ^String, flags: Re_Flags) -> (ast: Re_Ast, message: string) {
@@ -112,6 +120,7 @@ re_release :: proc(re: ^Regexp) {
 }
 
 RE_FUEL :: #config(DAY_RE_FUEL, 1 << 16)
+RE_FUEL_AGAIN :: 256
 RE_STACK_RESERVE :: 256 << 20
 RE_STACK_LEAST :: 1 << 20
 RE_STACK_INITIAL :: 64 << 10
@@ -185,27 +194,33 @@ build :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, var
 @(private="file")
 program_of :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, variant: Re_Variant, length: int) -> ^Re_Program {
 	program := re.programs
-	for program != nil && program.variant != variant { program = program.next }
-	if program != nil && !program.quick { return program }
-	return program_prepare(ctx, re, program, variant, length)
+	if program != nil && program.variant == variant && !program.quick { return program }
+	return program_prepare(ctx, re, variant, length)
 }
 
 @(private="file")
-program_prepare :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, quick: ^Re_Program, variant: Re_Variant, length: int) -> ^Re_Program {
-	short := length <= RE_QUICK_LENGTH && .Guarded not_in variant
-	if quick == nil { return build(ctx, re, variant, short && RE_QUICK_RUNS > 0) }
-	quick.runs += 1
-	if short && quick.runs < RE_QUICK_RUNS { return quick }
-	program := build(ctx, re, variant, false)
-	if program == nil { return quick }
-	for link := &re.programs; link^ != nil; link = &link^.next {
-		if link^ != quick { continue }
-		link^ = quick.next
-		break
+program_prepare :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, variant: Re_Variant, length: int) -> ^Re_Program {
+	link := &re.programs
+	for link^ != nil && link^.variant != variant { link = &link^.next }
+	known := link^
+	if known != nil && !known.quick {
+		link^ = known.next
+		known.next = re.programs
+		re.programs = known
+		return known
 	}
-	re.bytes -= int(quick.bytes)
+	short := length <= RE_QUICK_LENGTH && .Guarded not_in variant
+	if known == nil { return build(ctx, re, variant, short && RE_QUICK_RUNS > 0) }
+	known.runs += 1
+	if short && known.runs < RE_QUICK_RUNS { return known }
+	program := build(ctx, re, variant, false)
+	if program == nil { return known }
+	link = &re.programs
+	for link^ != known { link = &link^.next }
+	link^ = known.next
+	re.bytes -= int(known.bytes)
 	context = ctx.vm.ctx
-	free(quick)
+	free(known)
 	return program
 }
 
@@ -223,24 +238,78 @@ build_job :: proc(data: rawptr) {
 	job.program = re_build(&job.ast, .Unicode in re.flags || .Unicode_Sets in re.flags, job.variant, job.quick)
 }
 
-re_begin :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, input: Str_View, sticky: bool, groups: int) -> (run: Re_Run_State) {
-	run.ctx, run.re, run.input, run.sticky = ctx, re, input, sticky
-	if input.l1 == nil {
-		run.variant += {.Wide}
-		run.shift = 1
-	}
-	if re.has_backrefs || (re.n_groups > 1 && groups > 1) { run.variant += {.Captures} }
+re_begin :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, subject: Re_Subject, sticky: bool, count: int) -> (run: Re_Run_State) {
+	run.ctx, run.re, run.sticky, run.count = ctx, re, sticky, count
+	run.data, run.length, run.shift = subject.data, subject.length, subject.shift
 	return run
 }
 
-re_exec :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, input: Str_View, start: int, sticky: bool, captures: []i32) -> Re_Result {
-	run := re_begin(ctx, re, input, sticky, len(captures) / 2)
-	program := program_of(ctx, re, run.variant, input.len)
+Re_Mode :: bit_field u64 { shift: uint | 1, sticky: bool | 1, count: int | 32 }
+
+re_exec :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, data: uintptr, length: int, start: int, captures: [^]i32, mode: Re_Mode) -> Re_Result {
+	shift, sticky, count := mode.shift, mode.sticky, mode.count
+	program := program_of(ctx, re, variant_of(re, shift, count), length)
 	if program == nil { return .Too_Complex }
-	if program.direct != .None && !sticky { return find_direct(program, input, start, captures) }
-	if !prepare(&run, program, 0) { return .Too_Complex }
-	result := match_from(run, start, captures, re.unlimited ? max(u64) : RE_FUEL)
-	return result != .Spent ? result : run_guarded(ctx, re, input, sticky, captures)
+	if program.direct != .None && !sticky { return find_direct(program, data, length, start, captures, count) }
+	if !has_room(ctx, program, 0) { return .Too_Complex }
+	regs, top := arrange(ctx, program, 0, sticky)
+	end := launch(ctx, re, program, regs, top, data, length, shift, start, sticky, fuel_of(re, length))
+	if end == 0 {
+		settle(ctx)
+		return .No_Match
+	}
+	if intrinsics.expect(end <= RE_SPENT, false) { return stopped(ctx, re, end, data, length, captures, mode, regs) }
+	settle(ctx)
+	return deliver(regs, data, shift, end, int(program.n_groups), captures, count)
+}
+
+re_next :: proc "contextless" (run: ^Re_Run_State, start: int, captures: [^]i32) -> Re_Result {
+	ctx, re := run.ctx, run.re
+	data, length, shift, sticky, count := run.data, run.length, run.shift, run.sticky, run.count
+	program := run.program
+	if program == nil || run.epoch != ctx.epoch || program.quick {
+		program = program_of(ctx, re, variant_of(re, shift, count), length)
+		if program == nil { return .Too_Complex }
+		run.program = program
+		if program.direct == .None || sticky {
+			if !has_room(ctx, program, 0) { return .Too_Complex }
+			run.regs, run.top = arrange(ctx, program, 0, sticky)
+		}
+		run.epoch = ctx.epoch
+	}
+	if program.direct != .None && !sticky { return find_direct(program, data, length, start, captures, count) }
+	regs := run.regs
+	end := launch(ctx, re, program, regs, run.top, data, length, shift, start, sticky, fuel_of(re, length))
+	if end == 0 {
+		settle(ctx)
+		return .No_Match
+	}
+	if intrinsics.expect(end <= RE_SPENT, false) { return stopped(ctx, re, end, data, length, captures, re_mode(shift, sticky, count), regs) }
+	settle(ctx)
+	return deliver(regs, data, shift, end, int(program.n_groups), captures, count)
+}
+
+re_mode :: #force_inline proc "contextless" (shift: uint, sticky: bool, count: int) -> Re_Mode { return Re_Mode(u64(shift & 1) | u64(sticky) << 1 | u64(count) << 2) }
+
+@(private="file")
+settle :: #force_inline proc "contextless" (ctx: ^Re_Context) { if intrinsics.expect(ctx.committed > RE_STACK_KEEP, false) { shrink(ctx) } }
+
+@(private="file")
+shrink :: #force_no_inline proc "contextless" (ctx: ^Re_Context) {
+	pages_clear(uintptr(raw_data(ctx.stack)) + RE_STACK_KEEP, uint(ctx.committed - RE_STACK_KEEP))
+	ctx.committed = RE_STACK_KEEP
+	ctx.epoch += 1
+}
+
+@(private="file")
+variant_of :: #force_inline proc "contextless" (re: ^Regexp, shift: uint, count: int) -> Re_Variant {
+	return transmute(Re_Variant)(u8(shift) | u8(count > 1 || re.has_backrefs) << 1)
+}
+
+@(private="file")
+fuel_of :: #force_inline proc "contextless" (re: ^Regexp, length: int) -> u64 {
+	if intrinsics.expect(re.spent, false) { return re.unlimited ? max(u64) : min(RE_FUEL, RE_FUEL_AGAIN + 2 * u64(length)) }
+	return RE_FUEL
 }
 
 re_direct :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, length: int) -> (direct: Re_Direct, operand: uintptr) {
@@ -251,45 +320,48 @@ re_direct :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, length: int) -> 
 }
 
 @(private="file")
-find_direct :: #force_inline proc "contextless" (program: ^Re_Program, input: Str_View, start: int, captures: []i32) -> Re_Result {
-	from, to := re_find_direct(program.direct, uintptr(program) + uintptr(program.operand), input.l1[start:], input.l1[input.len:])
+find_direct :: #force_inline proc "contextless" (program: ^Re_Program, base: uintptr, length, start: int, captures: [^]i32, count: int) -> Re_Result {
+	from, to := re_find_direct(program.direct, uintptr(program) + uintptr(program.operand), ([^]u8)(base)[start:], ([^]u8)(base)[length:])
 	if from == nil { return .No_Match }
-	pairs := ([^]u64)(raw_data(captures))
-	pairs[0] = u64(uintptr(from) - uintptr(input.l1)) | u64(uintptr(to) - uintptr(input.l1)) << 32
-	for g in 1 ..< len(captures) / 2 { pairs[g] = max(u64) }
+	pairs := ([^]u64)(captures)
+	pairs[0] = u64(uintptr(from) - base) | u64(uintptr(to) - base) << 32
+	for g in 1 ..< count { intrinsics.volatile_store(&pairs[g], max(u64)) }
 	return .Match
 }
 
-re_next :: proc "contextless" (run: ^Re_Run_State, start: int, captures: []i32) -> Re_Result {
-	if run.program == nil || run.epoch != run.ctx.epoch || run.program.quick {
-		program := program_of(run.ctx, run.re, run.variant, run.input.len)
-		if program == nil { return .Too_Complex }
-		if program.direct != .None && !run.sticky {
-			run.program, run.epoch = program, run.ctx.epoch
-		} else if !prepare(run, program, 0) { return .Too_Complex }
-	}
-	if run.program.direct != .None && !run.sticky { return find_direct(run.program, run.input, start, captures) }
-	result := match_from(run^, start, captures, run.re.unlimited ? max(u64) : RE_FUEL)
-	return result != .Spent ? result : run_guarded(run.ctx, run.re, run.input, run.sticky, captures)
-}
-
 @(private="file")
-run_guarded :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, input: Str_View, sticky: bool, captures: []i32) -> Re_Result {
-	run := re_begin(ctx, re, input, sticky, len(captures) / 2)
-	at := ctx.resume
-	program := program_of(ctx, re, run.variant, max(int))
+stopped :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, end, data: uintptr, length: int, captures: [^]i32, mode: Re_Mode, regs: [^]u64) -> Re_Result {
+	shift, sticky, count := mode.shift, mode.sticky, mode.count
+	at := int((uintptr(regs[0]) - data) >> shift)
+	settle(ctx)
+	when EMBED { if end == RE_SPENT && interrupt_pending(ctx.vm) { return .Too_Complex } }
+	if end == RE_TOO_COMPLEX {
+		if len(ctx.stack) < RE_STACK_RESERVE / 8 { stack_drop(ctx) }
+		return .Too_Complex
+	}
+	variant := variant_of(re, shift, count)
+	program := program_of(ctx, re, variant, max(int))
 	if program == nil { return .Too_Complex }
 	table := 0
 	if !re.unlimited {
-		if memoising := program_of(ctx, re, run.variant + {.Guarded}, input.len); memoising != nil {
-			program, table = memoising, (int(memoising.n_memo) * (input.len + 1) + 63) / 64
+		if memoising := program_of(ctx, re, variant + {.Guarded}, length); memoising != nil {
+			program, table = memoising, (int(memoising.n_memo) * (length + 1) + 63) / 64
 		} else if ctx.vm.heap.refused { return .Too_Complex } else { re.unlimited = true }
+		re.spent = true
 	}
 	for {
-		result := Re_Result.Too_Complex
-		if prepare(&run, program, table) { result = match_from(run, at, captures, max(u64)) }
-		if table == 0 || result != .Too_Complex || ctx.vm.heap.refused { return result }
-		program, table = program_of(ctx, re, run.variant, max(int)), 0
+		if has_room(ctx, program, table) {
+			regs, top := arrange(ctx, program, table, sticky)
+			end := launch(ctx, re, program, regs, top, data, length, shift, at, sticky, max(u64))
+			result := Re_Result.No_Match
+			if end > RE_SPENT { result = deliver(regs, data, shift, end, int(program.n_groups), captures, count) }
+			settle(ctx)
+			when EMBED { if end == RE_SPENT { return .Too_Complex } }
+			if end == 0 || end > RE_SPENT { return result }
+			if len(ctx.stack) < RE_STACK_RESERVE / 8 { stack_drop(ctx) }
+		}
+		if table == 0 || ctx.vm.heap.refused { return .Too_Complex }
+		program, table = program_of(ctx, re, variant, max(int)), 0
 	}
 }
 
@@ -299,27 +371,24 @@ enter :: #force_inline proc "contextless" (pc: [^]u64, p, end, start: rawptr, bt
 }
 
 @(private="file")
-prepare :: #force_inline proc "contextless" (run: ^Re_Run_State, program: ^Re_Program, table: int) -> bool {
-	ctx := run.ctx
-	for ctx.committed < (table + int(program.n_regs) + 2 * RE_STACK_MARGIN) * 8 { if re_grow_stack(ctx) == nil { return false } }
+has_room :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program, table: int) -> bool {
+	for intrinsics.expect(ctx.committed < (table + int(program.n_regs) + 2 * RE_STACK_MARGIN) * 8, false) { if re_grow_stack(ctx) == nil { return false } }
+	return true
+}
+
+@(private="file")
+arrange :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program, table: int, sticky: bool) -> (regs, top: [^]u64) {
 	ctx.epoch += 1
-	run.epoch = ctx.epoch
-	run.program = program
-	run.base = run.input.len == 0 ? uintptr(ctx) : run.shift == 0 ? uintptr(run.input.l1) : uintptr(run.input.u16s)
-	regs := raw_data(ctx.stack)[table + RE_FIXED_REGS:]
+	regs = raw_data(ctx.stack)[table + RE_FIXED_REGS:]
 	regs[-1] = u64(uintptr(ctx))
 	if table > 0 {
 		regs[-3] = u64(uintptr(raw_data(ctx.stack)))
 		runtime.mem_zero(raw_data(ctx.stack), min(table * 8, RE_STACK_KEEP))
 	}
 	bt := regs[program.n_regs:]
-	code := re_code(program)
-	final := u64(uintptr(code[program.final:]))
+	final := u64(uintptr(re_code(program)[program.final:]))
 	bt[0], bt[1], bt[2], bt[3] = 0, final, 0, final
-	run.regs = regs
-	run.pc = run.sticky ? code[program.body:] : code
-	run.top = run.sticky || program.body == 0 ? bt[4:] : bt[2:]
-	return true
+	return regs, sticky || program.body == 0 ? bt[4:] : bt[2:]
 }
 
 @(private="file")
@@ -328,40 +397,32 @@ splits_at :: proc "contextless" (units: [^]u16, length, start: int) -> bool {
 }
 
 @(private="file")
-match_from :: #force_inline proc "contextless" (run: Re_Run_State, start: int, captures: []i32, fuel: u64) -> Re_Result {
-	ctx, regs, base, shift := run.ctx, run.regs, run.base, u64(run.shift)
+launch :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, program: ^Re_Program, regs, top: [^]u64, base: uintptr, length: int, shift: uint, start: int, sticky: bool, fuel: u64) -> uintptr {
 	start := start
-	if shift != 0 && run.re.flags & {.Unicode, .Unicode_Sets} != {} && splits_at(run.input.u16s, run.input.len, start) { start -= 1 }
+	if shift != 0 && re.flags & {.Unicode, .Unicode_Sets} != {} && splits_at(([^]u16)(base), length, start) { start -= 1 }
 	when EMBED {
 		ctx.fuel = fuel
 		regs[-2] = RE_PORTION
 		regs[-4] = RE_STARTS
 	} else { regs[-2] = fuel }
-	at := base + uintptr(start) << shift
+	at := base + uintptr(start) << (shift & 1)
 	regs[0] = u64(at)
 	regs[1] = 0
-	n_groups := int(run.program.n_groups)
-	for i := 2; i < 2 * n_groups; i += 1 { intrinsics.volatile_store(&regs[i], 0) }
-	end := uintptr(enter(run.pc, rawptr(at), rawptr(base + uintptr(run.input.len) << shift), rawptr(base), run.top, regs, stack_limit(ctx)))
-	if intrinsics.expect(ctx.committed > RE_STACK_KEEP, false) {
-		pages_clear(uintptr(raw_data(ctx.stack)) + RE_STACK_KEEP, uint(ctx.committed - RE_STACK_KEEP))
-		ctx.committed = RE_STACK_KEEP
-		ctx.epoch += 1
-	}
-	if end <= RE_SPENT {
-		when EMBED { if end == RE_SPENT && interrupt_pending(ctx.vm) { return .Too_Complex } }
-		if end == RE_TOO_COMPLEX && len(ctx.stack) < RE_STACK_RESERVE / 8 { stack_drop(ctx) }
-		if end == RE_SPENT { ctx.resume = int((uintptr(regs[0]) - base) >> shift) }
-		return Re_Result(end)
-	}
-	pairs := ([^]u64)(raw_data(captures))
-	count := len(captures) / 2
-	pairs[0] = (regs[0] - u64(base)) >> shift | u64(end - base) >> shift << 32
+	for i := 2; i < 2 * int(program.n_groups); i += 1 { intrinsics.volatile_store(&regs[i], 0) }
+	code := re_code(program)
+	pc := sticky ? code[program.body:] : code
+	return uintptr(enter(pc, rawptr(at), rawptr(base + uintptr(length) << (shift & 1)), rawptr(base), top, regs, stack_limit(ctx)))
+}
+
+@(private="file")
+deliver :: #force_inline proc "contextless" (regs: [^]u64, base: uintptr, shift: uint, end: uintptr, n_groups: int, captures: [^]i32, count: int) -> Re_Result {
+	pairs, base, shift := ([^]u64)(captures), u64(base), shift & 1
+	pairs[0] = (regs[0] - base) >> shift | (u64(end) - base) >> shift << 32
 	for g := 1; g < count; g += 1 {
 		pair := max(u64)
 		if g < n_groups {
 			from, to := regs[2 * g], regs[2 * g + 1]
-			if from != 0 && to != 0 { pair = (from - u64(base)) >> shift | (to - u64(base)) >> shift << 32 }
+			if from != 0 && to != 0 { pair = (from - base) >> shift | (to - base) >> shift << 32 }
 		}
 		pairs[g] = pair
 	}

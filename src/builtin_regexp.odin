@@ -337,13 +337,13 @@ set_last_index :: #force_inline proc "contextless" (vm: ^VM, r: ^RegExp_Object, 
 }
 
 @(private = "file")
-match_at :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, re: ^Regexp, input: Str_View, start: int, sticky: bool, captures: []i32) -> (matched, ok: bool) {
-	return match_result(vm, p, re, re_exec(&vm.regexp, re, input, start, sticky, captures))
+match_at :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, re: ^Regexp, input: Re_Subject, start: int, sticky: bool, captures: []i32) -> (matched, ok: bool) {
+	return match_result(vm, p, re, re_exec(&vm.regexp, re, input.data, input.length, start, raw_data(captures), re_mode(input.shift, sticky, len(captures) / 2)))
 }
 
 @(private = "file")
 match_next :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, run: ^Re_Run_State, start: int, captures: []i32) -> (matched, ok: bool) {
-	return match_result(vm, p, run.re, re_next(run, start, captures))
+	return match_result(vm, p, run.re, re_next(run, start, raw_data(captures)))
 }
 
 @(private = "file")
@@ -375,16 +375,17 @@ advance :: #force_inline proc "contextless" (v: Str_View, i: int, unicode: bool)
 }
 
 @(private = "file")
-substring :: #force_inline proc "contextless" (vm: ^VM, s: ^String, v: Str_View, start, end: int) -> ^String {
-	if end - start >= STR_SLICE_MIN { return str_slice(vm, s, start, end) }
-	return str_from_view(vm, view_sub(v, start, end))
+substring :: #force_inline proc "contextless" (vm: ^VM, s: ^String, subject: Re_Subject, start, end: int) -> ^String {
+	n := end - start
+	if subject.shift == 0 && uint(n - 2) <= STR_SHORT - 2 { return str_short(vm, rawptr(subject.data + uintptr(start)), n) }
+	return str_slice(vm, s, start, end)
 }
 
 @(private = "file")
-capture_value :: #force_inline proc "contextless" (vm: ^VM, s: ^String, v: Str_View, captures: []i32, group: int) -> Value {
+capture_value :: #force_inline proc "contextless" (vm: ^VM, s: ^String, subject: Re_Subject, captures: []i32, group: int) -> Value {
 	start := captures[group * 2]
 	if start < 0 { return UNDEFINED }
-	return from_cell(substring(vm, s, v, int(start), int(captures[group * 2 + 1])))
+	return from_cell(substring(vm, s, subject, int(start), int(captures[group * 2 + 1])))
 }
 
 @(private = "file")
@@ -458,7 +459,7 @@ indices_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, captures: []i32) 
 MATCH_INDEX, MATCH_INPUT, MATCH_GROUPS, MATCH_INDICES :: 0, 1, 2, 3
 
 @(private = "file")
-match_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view: Str_View, captures: []i32) -> ^Object {
+match_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, subject: Re_Subject, captures: []i32) -> ^Object {
 	n := len(captures) / 2
 	has_indices := .Has_Indices in p.mode
 	shape := vm.builtins.regexp.match_shapes[int(has_indices)]
@@ -471,10 +472,10 @@ match_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view: S
 	slots[MATCH_INDICES - MATCH_INDEX] = from_int(captures[0])
 	slots[MATCH_INDICES - MATCH_INPUT] = from_cell(s)
 	for i in 0 ..< n {
-		bf[i] = capture_value(vm, s, view, captures, i)
+		bf[i] = capture_value(vm, s, subject, captures, i)
 		barrier(vm, a, bf[i])
 	}
-	slots[MATCH_INDICES - MATCH_GROUPS] = groups_object(vm, p, bf)
+	slots[MATCH_INDICES - MATCH_GROUPS] = len(p.re.names) == 0 ? UNDEFINED : groups_object(vm, p, bf)
 	barrier_cell(vm, a)
 	if has_indices { slots[0] = from_cell(indices_array(vm, p, captures)) }
 	barrier_cell(vm, a)
@@ -490,12 +491,12 @@ builtin_exec :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, $TES
 	stateful := p.mode & {.Global, .Sticky} != {}
 	if !stateful { last = 0 }
 	matched := false
-	captures: Captures = ---
-	view: Str_View
+	when TEST { captures: struct { list: [2]i32 } = --- } else { captures: Captures = --- }
+	subject: Re_Subject
 	if last <= i64(s.len) {
-		captures_init(vm, &captures, TEST ? 1 : re.n_groups)
-		view = str_view(vm, s)
-		matched = match_at(vm, p, re, view, int(last), .Sticky in p.mode, captures.list) or_return
+		when !TEST { captures_init(vm, &captures, re.n_groups) }
+		subject = re_subject(vm, s)
+		matched = match_at(vm, p, re, subject, int(last), .Sticky in p.mode, captures.list[:]) or_return
 	}
 	if !matched {
 		if stateful { set_last_index(vm, r, 0) or_return }
@@ -503,7 +504,7 @@ builtin_exec :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, $TES
 	}
 	if stateful { set_last_index(vm, r, int(captures.list[1])) or_return }
 	remember_match(vm, p, s, int(captures.list[0]))
-	when TEST { return TRUE, true } else { return from_cell(match_array(vm, p, s, view, captures.list)), true }
+	when TEST { return TRUE, true } else { return from_cell(match_array(vm, p, s, subject, captures.list[:])), true }
 }
 
 @(private = "file")
@@ -576,7 +577,7 @@ any_match :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -> (res
 	re := engine_of(vm, p) or_return
 	r.last_index = from_int(0)
 	bounds: [2]i32
-	matched := match_at(vm, p, re, str_view(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
+	matched := match_at(vm, p, re, re_subject(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
 	if !matched { return FALSE, true }
 	remember_match(vm, p, s, int(bounds[0]))
 	vm.builtins.regexp.last_repeats = true
@@ -736,19 +737,20 @@ match_all_texts :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -
 	p := r.program
 	re := engine_of(vm, p) or_return
 	r.last_index = from_int(0)
-	view := str_view(vm, s)
+	subject := re_subject(vm, s)
+	view := re_view(subject)
 	unicode, sticky := is_unicode(p.mode), .Sticky in p.mode
 	bounds: [2]i32
 	a: ^Object
 	last_start := 0
-	run := re_begin(&vm.regexp, re, view, sticky, 1)
+	run := re_begin(&vm.regexp, re, subject, sticky, 1)
 	for at := 0; at <= view.len; {
 		heap_ok(vm) or_return
 		matched := match_next(vm, p, &run, at, bounds[:]) or_return
 		if !matched { break }
 		if a == nil { a = new_array(vm, 0) }
 		start, end := int(bounds[0]), int(bounds[1])
-		array_append(vm, a, from_cell(substring(vm, s, view, start, end))) or_return
+		array_append(vm, a, from_cell(substring(vm, s, subject, start, end))) or_return
 		last_start = start
 		at = end > start ? end : advance(view, end, unicode)
 	}
@@ -792,7 +794,7 @@ regexp_search :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String) -> (res: V
 		p := (^RegExp_Object)(o).program
 		re := engine_of(vm, p) or_return
 		bounds: [2]i32
-		matched := match_at(vm, p, re, str_view(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
+		matched := match_at(vm, p, re, re_subject(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
 		if !matched { return from_int(-1), true }
 		remember_match(vm, p, s, int(bounds[0]))
 		return from_int(bounds[0]), true
@@ -1011,17 +1013,43 @@ sb_substitution :: #force_inline proc "contextless" (sb: ^Str_Builder, tpl, subj
 }
 
 @(private = "file")
-replace_direct :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view, plain: Str_View, direct: Re_Direct, operand: uintptr) -> (res: Value, ok: bool) {
-	end := view.l1[view.len:]
-	from, to := re_find_direct(direct, operand, view.l1, end)
-	if from == nil { return from_cell(s), true }
+Pieces :: struct { sb: Str_Builder, s: ^String, view: Str_View, subject: Re_Subject, from, to: int, started: bool }
+
+@(private = "file")
+pieces_keep :: #force_inline proc "contextless" (p: ^Pieces, from, to: int) {
+	if from == to { return }
+	if p.started { sb_view(&p.sb, view_sub(p.view, from, to)); return }
+	if p.from == p.to { p.from, p.to = from, to; return }
+	pieces_start(p)
+	sb_view(&p.sb, view_sub(p.view, from, to))
+}
+
+@(private = "file")
+pieces_start :: #force_no_inline proc "contextless" (p: ^Pieces) {
+	p.started = true
+	sb_init(p.sb.vm, &p.sb, p.view.len)
+	sb_view(&p.sb, view_sub(p.view, p.from, p.to))
+}
+
+@(private = "file")
+pieces_finish :: proc "contextless" (p: ^Pieces) -> (res: Value, ok: bool) {
+	if !p.started { return from_cell(substring(p.sb.vm, p.s, p.subject, p.from, p.to)), true }
+	out := sb_finish(&p.sb) or_return
+	return from_cell(out), true
+}
+
+@(private = "file")
+replace_direct :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, base: [^]u8, plain: Str_View, direct: Re_Direct, operand: uintptr, first, first_end: [^]u8) -> (res: Value, ok: bool) {
+	from, to := first, first_end
+	length := int(s.len)
+	end := base[length:]
 	sb: Str_Builder = ---
-	sb_init(vm, &sb, view.len)
+	sb_init(vm, &sb, length)
 	global := .Global in p.mode
 	vectors := global && direct == .Unit && plain.len <= 16
 	text: [16]u8
 	if vectors { copy_bytes(&text, plain.l1, plain.len) }
-	c := Re_Copy{from = view.l1}
+	c := Re_Copy{from = base}
 	for {
 		heap_ok(vm) or_return
 		n := int(uintptr(from) - uintptr(c.from))
@@ -1046,7 +1074,7 @@ replace_direct :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view
 		from, to = re_find_direct(direct, operand, c.from, end)
 		if from == nil { break }
 	}
-	remember_match(vm, p, s, int(uintptr(c.last) - uintptr(view.l1)))
+	remember_match(vm, p, s, int(uintptr(c.last) - uintptr(base)))
 	sb_view(&sb, {int(uintptr(end) - uintptr(c.from)), c.from, nil})
 	out := sb_finish(&sb) or_return
 	return from_cell(out), true
@@ -1056,87 +1084,95 @@ replace_direct :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, view
 replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, replacement: Value) -> (res: Value, ok: bool) {
 	p := r.program
 	re := engine_of(vm, p) or_return
+	subject := re_subject(vm, s)
+	plain: ^String
+	if is_string(replacement) { plain = as_string(replacement) }
+	at := 0
+	if .Global in p.mode { r.last_index = from_int(0) } else if .Sticky in p.mode { at = max(0, int(as_int(r.last_index))) }
+	if !re.indirect && plain != nil && subject.shift == 0 && .Sticky not_in p.mode && (plain.len == 0 || str_is_latin1(plain)) {
+		if direct, operand := re_direct(&vm.regexp, re, subject.length); direct != .None {
+			base := ([^]u8)(subject.data)
+			first, first_end := re_find_direct(direct, operand, base, base[subject.length:])
+			if first == nil { return from_cell(s), true }
+			view := str_view(vm, plain)
+			if view.len == 0 || dollar_in(vm, view) < 0 { return replace_direct(vm, p, s, base, view, direct, operand, first, first_end) }
+		}
+	}
+	captures: Captures = ---
+	count := 1
+	if re.n_groups > 1 && (plain == nil || plain.len > 0 && dollar_in(vm, str_view(vm, plain)) >= 0) { count = re.n_groups }
+	captures_init(vm, &captures, count)
+	if at <= subject.length {
+		matched := match_at(vm, p, re, subject, at, .Sticky in p.mode, captures.list) or_return
+		if matched { return replace_matches(vm, r, re, s, subject, replacement, captures.list) }
+	}
+	if .Sticky in p.mode { r.last_index = from_int(0) }
+	return from_cell(s), true
+}
+
+@(private = "file")
+replace_matches :: #force_no_inline proc "contextless" (vm: ^VM, r: ^RegExp_Object, re: ^Regexp, s: ^String, subject: Re_Subject, replacement: Value, captures: []i32) -> (res: Value, ok: bool) {
+	p := r.program
 	global, sticky, unicode := .Global in p.mode, .Sticky in p.mode, is_unicode(p.mode)
-	functional := is_callable(replacement)
+	functional := !is_string(replacement)
 	named := len(re.names) > 0
 	template: Template = ---
 	cb: Callback = ---
 	args: [^]Value
 	plain: Str_View
-	grouped := re.n_groups > 1
 	dollar := -1
-	if !functional {
-		plain = str_view(vm, as_string(replacement))
-		if grouped { dollar = dollar_in(vm, plain) }
-	}
-	view := str_view(vm, s)
-	if !functional && !grouped && !sticky && !re.indirect && view.l1 != nil && (plain.len == 0 || plain.l1 != nil) {
-		if direct, operand := re_direct(&vm.regexp, re, view.len); direct != .None {
-			dollar = dollar_in(vm, plain)
-			if dollar < 0 {
-				if global { r.last_index = from_int(0) }
-				return replace_direct(vm, p, s, view, plain, direct, operand)
-			}
-		}
-	}
 	defer if args != nil { callback_end(vm, &cb) }
-	captures: Captures = ---
-	captures_init(vm, &captures, functional || dollar >= 0 ? re.n_groups : 1)
-	at := 0
-	if global { r.last_index = from_int(0) } else if sticky { at = max(0, int(as_int(r.last_index))) }
-	sb: Str_Builder = ---
-	copied, count, last := 0, 0, 0
-	run := re_begin(&vm.regexp, re, view, sticky, len(captures.list) / 2)
-	for at <= view.len {
-		heap_ok(vm) or_return
-		matched := match_next(vm, p, &run, at, captures.list) or_return
-		if !matched { break }
-		start, end := int(captures.list[0]), int(captures.list[1])
-		if count == 0 {
-			sb_init(vm, &sb, view.len)
-			if functional {
-				callback_init(vm, &cb, replacement, UNDEFINED, re.n_groups + 2 + int(named)) or_return
-				args = cb.frame[1:]
-			} else {
-				if !grouped { dollar = dollar_in(vm, plain) }
-				if dollar >= 0 {
-					template_parse(vm, &template, plain, dollar, re.n_groups - 1, named)
-					template_bind_names(&template, re.names)
-				}
-			}
+	pieces: Pieces = ---
+	pieces.sb.vm, pieces.s, pieces.view, pieces.subject = vm, s, re_view(subject), subject
+	pieces.from, pieces.to, pieces.started = 0, 0, false
+	if functional {
+		callback_init(vm, &cb, replacement, UNDEFINED, re.n_groups + 2 + int(named)) or_return
+		args = cb.frame[1:]
+	} else {
+		plain = str_view(vm, as_string(replacement))
+		dollar = dollar_in(vm, plain)
+		if dollar >= 0 {
+			template_parse(vm, &template, plain, dollar, re.n_groups - 1, named)
+			template_bind_names(&template, re.names)
 		}
-		count += 1
+	}
+	copied, last := 0, int(captures[0])
+	run := re_begin(&vm.regexp, re, subject, sticky, len(captures) / 2)
+	if functional {
+		remember_match(vm, p, s, last)
+		vm.builtins.regexp.last_repeats = global
+	}
+	for {
+		start, end := int(captures[0]), int(captures[1])
 		if sticky && !global { r.last_index = from_int(i32(end)) }
-		if start > copied { sb_view(&sb, view_sub(view, copied, start)) }
+		pieces_keep(&pieces, copied, start)
 		copied, last = end, start
-		if functional && count == 1 {
-			remember_match(vm, p, s, start)
-			vm.builtins.regexp.last_repeats = global
-		}
 		if functional {
-			for i in 0 ..< re.n_groups { args[i] = capture_value(vm, s, view, captures.list, i) }
+			for i in 0 ..< re.n_groups { args[i] = capture_value(vm, s, subject, captures, i) }
 			args[re.n_groups] = from_int(i32(start))
 			args[re.n_groups + 1] = from_cell(s)
 			if named { args[re.n_groups + 2] = groups_object(vm, p, args) }
 			result := callback_run(vm, &cb) or_return
 			text := to_str(vm, result) or_return
-			sb_str(&sb, text)
-		} else if dollar < 0 {
-			if plain.len > 0 { sb_view(&sb, plain) }
-		} else {
-			template_expand(&sb, &template, view, captures.list, re.names)
+			if !pieces.started { pieces_start(&pieces) }
+			sb_str(&pieces.sb, text)
+		} else if dollar >= 0 {
+			if !pieces.started { pieces_start(&pieces) }
+			template_expand(&pieces.sb, &template, pieces.view, captures, re.names)
+		} else if plain.len > 0 {
+			if !pieces.started { pieces_start(&pieces) }
+			sb_view(&pieces.sb, plain)
 		}
-		if !global || sb.overflow { break }
-		at = end > start ? end : advance(view, end, unicode)
-	}
-	if count == 0 {
-		if sticky { r.last_index = from_int(0) }
-		return from_cell(s), true
+		if !global || pieces.started && pieces.sb.overflow { break }
+		at := end > start ? end : advance(pieces.view, end, unicode)
+		if at > subject.length { break }
+		heap_ok(vm) or_return
+		matched := match_next(vm, p, &run, at, captures) or_return
+		if !matched { break }
 	}
 	if !functional { remember_match(vm, p, s, last) }
-	sb_view(&sb, view_sub(view, copied, view.len))
-	out := sb_finish(&sb) or_return
-	return from_cell(out), true
+	pieces_keep(&pieces, copied, subject.length)
+	return pieces_finish(&pieces)
 }
 
 @(private = "file")
@@ -1251,17 +1287,18 @@ split_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, li
 	re := engine_of(vm, p) or_return
 	a := new_array(vm, 0)
 	if limit == 0 { return from_cell(a), true }
-	view := str_view(vm, s)
+	subject := re_subject(vm, s)
+	view := re_view(subject)
 	captures: Captures = ---
 	captures_init(vm, &captures, re.n_groups)
 	if view.len == 0 {
-		matched := match_at(vm, p, re, view, 0, true, captures.list) or_return
+		matched := match_at(vm, p, re, subject, 0, true, captures.list) or_return
 		if matched { remember_match(vm, p, s, 0) } else { array_append(vm, a, from_cell(s)) or_return }
 		return from_cell(a), true
 	}
 	unicode := is_unicode(p.mode)
 	piece, count := 0, u32(0)
-	run := re_begin(&vm.regexp, re, view, false, re.n_groups)
+	run := re_begin(&vm.regexp, re, subject, false, re.n_groups)
 	for at := 0; at < view.len; {
 		heap_ok(vm) or_return
 		matched := match_next(vm, p, &run, at, captures.list) or_return
@@ -1273,17 +1310,17 @@ split_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, li
 			at = advance(view, start, unicode)
 			continue
 		}
-		array_append(vm, a, from_cell(substring(vm, s, view, piece, start))) or_return
+		array_append(vm, a, from_cell(substring(vm, s, subject, piece, start))) or_return
 		count += 1
 		if count == limit { return from_cell(a), true }
 		piece, at = end, end
 		for i in 1 ..< re.n_groups {
-			array_append(vm, a, capture_value(vm, s, view, captures.list, i)) or_return
+			array_append(vm, a, capture_value(vm, s, subject, captures.list, i)) or_return
 			count += 1
 			if count == limit { return from_cell(a), true }
 		}
 	}
-	array_append(vm, a, from_cell(substring(vm, s, view, piece, view.len))) or_return
+	array_append(vm, a, from_cell(substring(vm, s, subject, piece, view.len))) or_return
 	return from_cell(a), true
 }
 
@@ -1497,12 +1534,13 @@ regexp_legacy_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	if s == nil { return throw_type(vm, "RegExp static property is not available") }
 	if which == .Input { return from_cell(s), true }
 	re := engine_of(vm, p) or_return
-	view := str_view(vm, s)
+	subject := re_subject(vm, s)
+	view := re_view(subject)
 	captures: Captures = ---
 	captures_init(vm, &captures, re.n_groups)
 	if st.last_repeats {
 		for at := st.last_start; at <= view.len; {
-			found := match_at(vm, p, re, view, at, .Sticky in p.mode, captures.list) or_return
+			found := match_at(vm, p, re, subject, at, .Sticky in p.mode, captures.list) or_return
 			if !found { break }
 			st.last_start = int(captures.list[0])
 			end := int(captures.list[1])
@@ -1510,18 +1548,18 @@ regexp_legacy_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 		}
 		st.last_repeats = false
 	}
-	matched := match_at(vm, p, re, view, st.last_start, true, captures.list) or_return
+	matched := match_at(vm, p, re, subject, st.last_start, true, captures.list) or_return
 	if !matched { return empty, true }
 	group := int(which)
 	#partial switch which {
-	case .Left:  return from_cell(substring(vm, s, view, 0, int(captures.list[0]))), true
-	case .Right: return from_cell(substring(vm, s, view, int(captures.list[1]), view.len)), true
+	case .Left:  return from_cell(substring(vm, s, subject, 0, int(captures.list[0]))), true
+	case .Right: return from_cell(substring(vm, s, subject, int(captures.list[1]), view.len)), true
 	case .Paren:
 		group = re.n_groups - 1
 		if group == 0 { return empty, true }
 	}
 	if group >= re.n_groups { return empty, true }
-	v := capture_value(vm, s, view, captures.list, group)
+	v := capture_value(vm, s, subject, captures.list, group)
 	return v == UNDEFINED ? empty : v, true
 }
 
