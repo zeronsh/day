@@ -238,6 +238,7 @@ intrinsic_sites := [?]Intrinsic_Site{
 intrinsics_init :: proc(vm: ^VM) {
 	h := &intrinsic_handlers
 	for &x in h { x = op_call_native }
+	h[.Generator_Next] = op_gen_call
 	h[.Math_Floor] = round_with(.Math_Floor)
 	h[.Math_Ceil] = round_with(.Math_Ceil)
 	h[.Math_Trunc] = round_with(.Math_Trunc)

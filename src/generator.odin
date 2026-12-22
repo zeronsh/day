@@ -214,10 +214,6 @@ can_resume_inline :: #force_inline proc "contextless" (vm: ^VM, iter, next: Valu
 	return next == vm.builtins.generator_next && iter != EMPTY && as_cell(iter).kind == .Generator && (^Generator)(as_object(iter)).state <= .Suspended
 }
 
-can_call_inline :: #force_inline proc "contextless" (vm: ^VM, fn: ^Native_Function, f: [^]Value) -> bool {
-	return fn.intrinsic == .Generator_Next && is_kind(f[0], .Generator) && (^Generator)(as_object(f[0])).state <= .Suspended && uintptr(f) <= uintptr(vm.stack_limit)
-}
-
 @(private="file")
 resume_inline :: #force_inline proc "contextless" (g: ^Generator, f, r: [^]Value, pc: [^]Ins, v: Value) -> (start: [^]Ins, consts: [^]Value) {
 	callee := g.callee
@@ -250,6 +246,10 @@ op_gen_iterate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	s := r[ins_b(i) + 3:]
 	argc := ins_c(i)
+	this := s[0]
+	if u64(this) & m != 0 || this == EMPTY || as_cell(this).kind != .Generator || (^Generator)(uintptr(this)).state > .Suspended || uintptr(s) > uintptr(vm.stack_limit) {
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+	}
 	start, consts := resume_inline((^Generator)(uintptr(s[0])), s[1 + argc + ENTRY_SLOTS:], r, pc, argc > 0 ? s[1] : UNDEFINED)
 	return #must_tail next(i, start, s[1 + argc + ENTRY_SLOTS:], d, vm, consts, t, m)
 }
@@ -261,7 +261,8 @@ op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, 
 	caller := ([^]Value)(uintptr(r[-6]))
 	back := ([^]Ins)(uintptr(r[-5]))
 	site := back[-1]
-	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 || ins_op(site) != .IterNext { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
+	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
+	if ins_op(site) != .IterNext { return #must_tail op_yield_result(i, pc, r, d, vm, k, t, m) }
 	copy_registers(gen_regs(g), r, g.n_regs)
 	g.pc = pc
 	g.state = .Suspended
@@ -269,6 +270,25 @@ op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, 
 	caller_k := ([^]Value)(uintptr(caller[-1]))
 	if ins_x(site) != 0 { return #must_tail next(i, back, caller, d, vm, caller_k, t, m) }
 	return #must_tail next(i, back[ins_sc(site):], caller, d, vm, caller_k, t, m)
+}
+
+@(private="file")
+op_yield_result :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	o := (^Iter_Result)(alloc_fast(vm, size_of(Iter_Result), .Object))
+	if o == nil { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
+	template := vm.builtins.iter_result
+	(^Cell_Header)(o).bits = (^Cell_Header)(template).bits &~ CELL_GC_BITS
+	o.bf = template.bf
+	o.value = r[ins_b(i)]
+	o.done = FALSE
+	g := (^Generator)(uintptr(r[-4]))
+	caller := ([^]Value)(uintptr(r[-6]))
+	back := ([^]Ins)(uintptr(r[-5]))
+	copy_registers(gen_regs(g), r, g.n_regs)
+	g.pc = pc
+	g.state = .Suspended
+	caller[ins_a(back[-1])] = from_cell(o)
+	return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
 }
 
 @(private="file")
