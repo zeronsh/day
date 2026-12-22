@@ -19,7 +19,7 @@ typedef struct { host *home; double tag; _Alignas(8) unsigned char bytes[56]; } 
 typedef struct { day_value values[VALUES]; int count; } frame;
 
 static host hosts[HOSTS];
-static _Atomic bool finished;
+static _Atomic bool finished, calm;
 static _Atomic long steps, freed, stopped, nested, sent, created;
 static __thread uint64_t state;
 static __thread bool mine[HOSTS];
@@ -449,7 +449,7 @@ static void *work(void *data) {
 
 static void *disturb(void *data) {
 	seed((uint64_t)(uintptr_t)data);
-	while (!finished) {
+	while (!calm) {
 		usleep((useconds_t)next(3000));
 		host *h = &hosts[next(HOSTS)];
 		pthread_mutex_lock(&h->gate);
@@ -470,7 +470,9 @@ int main(int count, char **arguments) {
 	for (int i = 0; i <= WORKERS; i++) CHECK(pthread_create(&threads[i], &attributes, i < WORKERS ? work : disturb, (void *)(first + (uintptr_t)i)) == 0);
 	while (now_ms() < until) usleep(10000);
 	finished = true;
-	for (int i = 0; i <= WORKERS; i++) pthread_join(threads[i], NULL);
+	for (int i = 0; i < WORKERS; i++) pthread_join(threads[i], NULL);
+	calm = true;
+	pthread_join(threads[WORKERS], NULL);
 	for (int i = 0; i < HOSTS; i++) if (hosts[i].vm) { inspect_vm(&hosts[i]); close_vm(&hosts[i]); }
 	CHECK(created == freed && steps > 0);
 	printf("sequence ok, %ld calls, %ld from callbacks, %ld VMs, %ld interrupts sent, %ld seen\n", steps, nested, created, sent, stopped);
