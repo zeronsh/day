@@ -31,12 +31,13 @@ f_floor :: proc "c" (x: f64) -> f64 { return intrinsics.simd_extract(intrinsics.
 @(private="file") f_sqrt  :: proc "c" (x: f64) -> f64 { return intrinsics.sqrt(x) }
 @(private="file") f_fround   :: proc "c" (x: f64) -> f64 { return f64(f32(x)) }
 @(private="file") f_f16round :: proc "c" (x: f64) -> f64 { return f64(f16(x)) }
+fused :: #force_inline proc "contextless" (x, y, z: f64) -> f64 { when FUSED_MULTIPLY { return intrinsics.fused_mul_add(x, y, z) } else { return c_fma(x, y, z) } }
 @(private="file") f_cbrt :: proc "c" (x: f64) -> f64 {
 	r := c_cbrt(x)
 	if !(abs(x) > 1e-250 && abs(x) < F64_INF) { return r }
 	square := r * r
-	low := intrinsics.fused_mul_add(r, r, -square)
-	excess := intrinsics.fused_mul_add(square, r, -x) + low * r
+	low := fused(r, r, -square)
+	excess := fused(square, r, -x) + low * r
 	return r - excess / (3 * square)
 }
 @(private="file") f_sign :: proc "c" (x: f64) -> f64 { return x > 0 ? 1 : x < 0 ? -1 : x }

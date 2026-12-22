@@ -1,20 +1,14 @@
 package day
 
 import "base:intrinsics"
-
-foreign import libc_alloc "system:c"
-@(private="file", default_calling_convention="c")
-foreign libc_alloc {
-	calloc :: proc(n, size: uint) -> rawptr ---
-	free :: proc(p: rawptr) ---
-}
+import "base:runtime"
 
 @(private="file") SHARED_BY_PAGES :: 1 << 20
 @(private="file") shared_block_size :: proc "contextless" (max_len: int) -> uint { return uint(size_of(Shared_Block) + max(max_len, 1)) }
 
 shared_block_new :: proc "contextless" (len, max_len: int) -> ^Shared_Block {
 	size := shared_block_size(max_len)
-	raw := ([^]u8)(size < SHARED_BY_PAGES ? calloc(1, size) : rawptr(pages_map(size)))
+	raw := ([^]u8)(size < SHARED_BY_PAGES ? runtime.heap_alloc(int(size)) : rawptr(pages_map(size)))
 	if raw == nil { return nil }
 	block := (^Shared_Block)(raw)
 	block.refs, block.len, block.max_len = 1, len, max_len
@@ -27,7 +21,7 @@ shared_block_release :: proc "contextless" (block: ^Shared_Block) {
 	if intrinsics.atomic_sub(&block.refs, 1) != 1 { return }
 	waiters_orphan(block)
 	size := shared_block_size(block.max_len)
-	if size < SHARED_BY_PAGES { free(block) } else { pages_unmap(uintptr(block), size) }
+	if size < SHARED_BY_PAGES { runtime.heap_free(block) } else { pages_unmap(uintptr(block), size) }
 }
 
 @(private="file")

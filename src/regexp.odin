@@ -93,12 +93,13 @@ stack_limit :: proc "contextless" (ctx: ^Re_Context) -> rawptr {
 
 re_grow_stack :: #force_no_inline proc "contextless" (ctx: ^Re_Context) -> rawptr {
 	if ctx.stack == nil {
-		memory := pages_map(RE_STACK_RESERVE)
+		memory := pages_reserve(RE_STACK_RESERVE)
 		if memory == 0 { return nil }
 		ctx.stack = ([^]u64)(memory)[:RE_STACK_RESERVE / 8]
 	}
 	size := max(ctx.committed * 2, RE_STACK_INITIAL)
 	if size > ctx.most { return nil }
+	if !pages_commit(uintptr(raw_data(ctx.stack)), uint(size)) { return nil }
 	ctx.committed = size
 	return stack_limit(ctx)
 }

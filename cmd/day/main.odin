@@ -1,15 +1,13 @@
 package main
 
-import "base:runtime"
 import "core:strconv"
 import "core:strings"
 import day "../../src"
 
 main :: proc() {
-	raw := runtime.args__.([]cstring)[1:]
-	args := make([]string, len(raw))
-	for a, i in raw { args[i] = string(a) }
+	args := arguments()
 	if len(args) > 0 && args[0] == "--test262" { test262_worker(args[1:]); return }
+	when ODIN_OS == .Windows { if len(args) > 1 && args[0] == "--test262-job" { test262_single(args[1], args[2:]) } }
 	dump, is_module, ignore_rejections: bool
 	heap_limit := 0
 	for len(args) > 1 {

@@ -1,14 +1,6 @@
 package day
 
 import "base:intrinsics"
-import "core:c/libc"
-
-when ODIN_OS == .Darwin { foreign import libc_time "system:System" } else { foreign import libc_time "system:c" }
-
-@(default_calling_convention="c", private="file")
-foreign libc_time {
-	clock_gettime :: proc(clock: i32, out: ^libc.timespec) -> i32 ---
-}
 
 MS_PER_DAY :: i64(86_400_000)
 DATE_MAX   :: f64(8.64e15)
@@ -92,9 +84,7 @@ make_date :: #force_inline proc "contextless" (day, ms: f64) -> f64 { return day
 time_clip :: #force_inline proc "contextless" (t: f64) -> f64 { return abs(t) <= DATE_MAX ? f64(i64(t)) : F64_NAN }
 
 date_now :: proc "contextless" () -> f64 {
-	ts: libc.timespec = ---
-	clock_gettime(0, &ts)
-	return f64(i64(ts.tv_sec) * 1000 + i64(ts.tv_nsec) / 1_000_000)
+	return f64(sys_wall_ms())
 }
 
 ZONE_PAGE :: 29
@@ -106,14 +96,6 @@ Zone_Cache :: struct {
 	names:   [ZONE_NAMES]string,
 	entries: [1024]Zone_Entry,
 	name_of: [1024][2]u8,
-}
-
-@(private="file")
-os_zone :: proc "contextless" (sec: i64) -> (offset: i32, name: string) {
-	at := libc.time_t(sec)
-	tm: libc.tm = ---
-	if sys_localtime_r((^i64)(&at), &tm) == nil { return 0, "" }
-	return i32(tm.tm_gmtoff), string(cstring(tm.tm_zone))
 }
 
 @(private="file")
@@ -132,7 +114,7 @@ zone_name :: proc "contextless" (vm: ^VM, t: i64) -> string {
 	at := t >> ZONE_PAGE & 1023
 	id := zone.name_of[at][t < zone.entries[at].split ? 0 : 1]
 	if id < ZONE_NAMES { return zone.names[id] }
-	_, name := os_zone(floor_1000(t))
+	_, name := sys_zone(floor_1000(t))
 	return name
 }
 
@@ -156,13 +138,13 @@ zone_offset_miss :: #force_no_inline proc "contextless" (vm: ^VM, t: i64) -> i64
 	page := t >> ZONE_PAGE
 	start := page << ZONE_PAGE
 	lo, hi := floor_1000(start), floor_1000(start + (1 << ZONE_PAGE) - 1)
-	a, before := os_zone(lo)
-	b, after := os_zone(hi)
+	a, before := sys_zone(lo)
+	b, after := sys_zone(hi)
 	split := start
 	if a != b || before != after {
 		for hi - lo > 1 {
 			mid := (lo + hi) >> 1
-			if o, name := os_zone(mid); o == a && name == before { lo = mid } else { hi = mid }
+			if o, name := sys_zone(mid); o == a && name == before { lo = mid } else { hi = mid }
 		}
 		split = hi * 1000
 	}

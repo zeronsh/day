@@ -5,23 +5,9 @@ import "base:runtime"
 import "base:sanitizer"
 import "core:time"
 
-foreign import libsystem "system:c"
-
-@(private = "file", default_calling_convention = "c")
-foreign libsystem {
-	realloc :: proc(p: rawptr, n: uint) -> rawptr ---
-	_setjmp :: proc(buf: rawptr) -> i32 ---
-}
-
 GC_STRESS :: #config(DAY_GC_STRESS, 0)
 ASAN :: .Address in ODIN_SANITIZER_FLAGS
 TSAN :: .Thread in ODIN_SANITIZER_FLAGS
-
-when ODIN_ARCH == .amd64 {
-	@(private = "file") read_rbp :: asm() -> (r: u64) [ #preserve %rbp ] {
-		mov r, %rbp
-	}
-}
 
 asan_poison :: #force_inline proc "contextless" (p: uintptr, size: int) { when ASAN { sanitizer.address_poison_rawptr(rawptr(p), size) } }
 asan_unpoison :: #force_inline proc "contextless" (p: uintptr, size: int) { when ASAN { sanitizer.address_unpoison_rawptr(rawptr(p), size) } }
@@ -33,7 +19,8 @@ BLOCK_GRANULES :: BLOCK_SIZE >> GRANULE_SHIFT
 BLOCK_MARK_WORDS :: BLOCK_GRANULES / 64
 RESERVE_BYTES :: 32 << 30
 MAX_BLOCKS :: RESERVE_BYTES >> BLOCK_SHIFT
-FIRST_BLOCKS :: 128 << 20 >> BLOCK_SHIFT
+FIRST_BLOCKS :: (16 << 20 when ODIN_OS == .Windows else 128 << 20) >> BLOCK_SHIFT
+GROW_BLOCKS :: FIRST_BLOCKS / 2
 HEAP_SLOT :: uintptr(64 << 30)
 HEAP_SLOTS :: 512
 HEAP_SPACE :: uintptr(0x2000_0000_0000)
@@ -143,17 +130,13 @@ vec_free :: proc "contextless" (v: ^Vec($T)) {
 @(private = "file")
 vec_grow :: #force_no_inline proc "contextless" (v: ^Vec($T)) {
 	v.cap = max(64, v.cap * 2)
-	v.p = ([^]T)(realloc(v.p, uint(v.cap * size_of(T))))
+	v.p = ([^]T)(runtime.heap_resize(v.p, v.cap * size_of(T)))
 	if v.p == nil { panic_contextless("out of memory") }
 }
 
 @(private = "file")
 region_extend :: proc "contextless" (base: uintptr, unit, from, to: u32) -> bool {
-	at, n := base + uintptr(from) * uintptr(unit), uint(to - from) * uint(unit)
-	p := pages_map(n, at)
-	if p == at { return true }
-	if p != 0 { pages_unmap(p, n) }
-	return false
+	return pages_claim(base + uintptr(from) * uintptr(unit), uint(to - from) * uint(unit))
 }
 
 @(private = "file")
@@ -162,7 +145,7 @@ heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
 	regions := [?]Region{{h.base, BLOCK_SIZE}, {uintptr(h.marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.last_marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.blocks), size_of(Heap_Block)}}
 	for r, i in regions {
 		if region_extend(r.base, r.unit, h.mapped, to) { continue }
-		for done in regions[:i] { pages_unmap(done.base + uintptr(h.mapped) * uintptr(done.unit), uint(to - h.mapped) * uint(done.unit)) }
+		for done in regions[:i] { pages_unclaim(done.base + uintptr(h.mapped) * uintptr(done.unit), uint(to - h.mapped) * uint(done.unit)) }
 		return false
 	}
 	h.mapped = to
@@ -173,9 +156,32 @@ heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
 heap_grow :: #force_no_inline proc "contextless" (h: ^Heap, need: u32) -> bool {
 	if need > h.max_blocks { return false }
 	if need <= h.mapped { return true }
-	least := min((need + 2047) &~ 2047, h.max_blocks)
-	return heap_extend(h, clamp(least, h.mapped * 2, h.max_blocks)) || heap_extend(h, least)
+	least := min((need + GROW_BLOCKS - 1) &~ (GROW_BLOCKS - 1), h.max_blocks)
+	ahead := h.mapped + GROW_BLOCKS * 8 when ODIN_OS == .Windows else h.mapped * 2
+	return heap_extend(h, clamp(least, ahead, h.max_blocks)) || heap_extend(h, least)
 }
+
+@(private = "file")
+heap_layout :: proc "contextless" (h: ^Heap, at: uintptr) {
+	h.max_blocks = MAX_BLOCKS
+	h.base, h.marks, h.last_marks, h.blocks = at, ([^]u64)(at + MARKS_AT), ([^]u64)(at + LAST_MARKS_AT), ([^]Heap_Block)(at + BLOCKS_AT)
+}
+
+when ODIN_OS == .Windows {
+
+@(private = "file")
+heap_place :: proc "contextless" (h: ^Heap) -> bool {
+	at := pages_reserve(uint(BLOCKS_AT) + MAX_BLOCKS * size_of(Heap_Block))
+	if at == 0 { return false }
+	heap_layout(h, at)
+	if heap_extend(h, FIRST_BLOCKS) { return true }
+	pages_unmap(at, 0)
+	return false
+}
+@(private = "file") heap_reserve :: proc "contextless" (h: ^Heap) -> bool { return false }
+@(private = "file") heap_unmap :: proc "contextless" (h: ^Heap) { pages_unmap(h.base, 0) }
+
+} else {
 
 @(private = "file") heap_slot: u64
 
@@ -185,10 +191,8 @@ heap_place :: proc "contextless" (h: ^Heap) -> bool {
 		probe: u8 = ---
 		intrinsics.atomic_compare_exchange_strong(&heap_slot, 0, u64(uintptr(h)) >> 4 ~ u64(uintptr(&probe)) >> 4 ~ u64(time.tick_now()._nsec) | 1)
 	}
-	h.max_blocks = MAX_BLOCKS
 	for _ in 0 ..< 4 {
-		at := HEAP_SPACE + uintptr(intrinsics.atomic_add(&heap_slot, 1) % HEAP_SLOTS) * HEAP_SLOT
-		h.base, h.marks, h.last_marks, h.blocks = at, ([^]u64)(at + MARKS_AT), ([^]u64)(at + LAST_MARKS_AT), ([^]Heap_Block)(at + BLOCKS_AT)
+		heap_layout(h, HEAP_SPACE + uintptr(intrinsics.atomic_add(&heap_slot, 1) % HEAP_SLOTS) * HEAP_SLOT)
 		if heap_extend(h, FIRST_BLOCKS) { return true }
 	}
 	return false
@@ -213,6 +217,17 @@ heap_reserve :: proc "contextless" (h: ^Heap) -> bool {
 	return h.marks != nil && h.last_marks != nil && h.blocks != nil
 }
 
+@(private = "file")
+heap_unmap :: proc "contextless" (h: ^Heap) {
+	size := uint(h.mapped) << BLOCK_SHIFT
+	pages_unmap(h.base, size)
+	pages_unmap(uintptr(h.marks), size >> 7)
+	pages_unmap(uintptr(h.last_marks), size >> 7)
+	pages_unmap(uintptr(h.blocks), uint(h.mapped) * size_of(Heap_Block))
+}
+
+}
+
 heap_init :: proc "contextless" (vm: ^VM) -> bool {
 	h := &vm.heap
 	c := 1
@@ -233,11 +248,7 @@ heap_init :: proc "contextless" (vm: ^VM) -> bool {
 heap_destroy :: proc(vm: ^VM) {
 	h := &vm.heap
 	for i in 0 ..< h.finals.n { h.finals.p[i].fn(vm, h.finals.p[i].cell) }
-	size := uint(h.mapped) << BLOCK_SHIFT
-	pages_unmap(h.base, size)
-	pages_unmap(uintptr(h.marks), size >> 7)
-	pages_unmap(uintptr(h.last_marks), size >> 7)
-	pages_unmap(uintptr(h.blocks), uint(h.mapped) * size_of(Heap_Block))
+	heap_unmap(h)
 	runtime.heap_free(h.spans.p)
 	runtime.heap_free(h.remembered.p)
 	runtime.heap_free(h.mark_stack.p)
@@ -661,9 +672,8 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 	h := &vm.heap
 	if h.collecting { return }
 	h.collecting = true
-	registers: [64]u64
-	_setjmp(&registers)
-	when ODIN_ARCH == .amd64 { registers[len(registers) - 1] = read_rbp() }
+	registers: Registers
+	registers_save(&registers)
 	started := time.tick_now()
 	collect(vm, full, uintptr(&registers))
 	ns := i64(time.tick_since(started))

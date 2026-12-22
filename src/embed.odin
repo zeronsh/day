@@ -2,7 +2,6 @@ package day
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:sys/posix"
 import "core:time"
 
 EMBED :: #config(DAY_EMBED, false)
@@ -38,7 +37,7 @@ DEADLINE_PASSED :: i64(1)
 Tracked_Block :: struct { prev, next: ^Tracked_Block, base: rawptr, _: uint }
 
 Watch :: struct {
-	thread:  posix.pthread_t,
+	thread:  Thread,
 	started: bool,
 	lock:    Lock,
 	changed: Signal,
@@ -87,14 +86,7 @@ when EMBED {
 		@(link_name = "calloc") c_calloc :: proc(n, size: uint) -> rawptr ---
 		@(link_name = "realloc") c_realloc :: proc(p: rawptr, n: uint) -> rawptr ---
 		@(link_name = "free") c_free :: proc(p: rawptr) ---
-		pthread_create :: proc(thread: ^posix.pthread_t, attr: rawptr, entry: Thread_Entry, data: rawptr) -> i32 ---
-		pthread_attr_init :: proc(attr: rawptr) -> i32 ---
-		pthread_attr_setstacksize :: proc(attr: rawptr, size: uint) -> i32 ---
-		pthread_attr_destroy :: proc(attr: rawptr) -> i32 ---
-		pthread_sigmask :: proc(how: i32, set, old: rawptr) -> i32 ---
 	}
-	@(private = "file") SIG_BLOCK :: i32(1) when ODIN_OS == .Darwin else i32(0)
-	@(private = "file") SIG_SETMASK :: i32(3) when ODIN_OS == .Darwin else i32(2)
 
 	misuse :: #force_no_inline proc "contextless" (what: string) -> ! {
 		sys_write(STDERR, "day: ", what, "\n")
@@ -369,7 +361,7 @@ when EMBED {
 
 	@(private = "file")
 	interrupt_settle :: proc "contextless" (vm: ^VM) {
-		for intrinsics.atomic_load(&vm.embed.arming) != 0 { posix.sched_yield() }
+		for intrinsics.atomic_load(&vm.embed.arming) != 0 { sys_yield() }
 		intrinsics.atomic_store(&vm.embed.cut, false)
 		intrinsics.atomic_store(&vm.embed.armed, false)
 		table: [256]Op_Handler = ---
@@ -463,16 +455,9 @@ when EMBED {
 
 	@(private = "file")
 	watch_start :: proc "contextless" (vm: ^VM) -> bool {
-		attr: [16]u64
-		all, old: [16]u64
-		for &word in all { word = ~u64(0) }
-		pthread_attr_init(&attr)
-		pthread_attr_setstacksize(&attr, WATCH_STACK)
-		pthread_sigmask(SIG_BLOCK, &all, &old)
-		vm.embed.watch.started = pthread_create(&vm.embed.watch.thread, &attr, watch_main, vm) == 0
-		pthread_sigmask(SIG_SETMASK, &old, nil)
-		pthread_attr_destroy(&attr)
-		return vm.embed.watch.started
+		w := &vm.embed.watch
+		w.thread, w.started = sys_thread_open(WATCH_STACK, watch_main, vm)
+		return w.started
 	}
 
 	@(private = "file")
@@ -483,7 +468,7 @@ when EMBED {
 		w.quit = true
 		signal_all(&w.changed)
 		unlock(&w.lock)
-		posix.pthread_join(w.thread, nil)
+		sys_thread_join(w.thread)
 	}
 
 	@(private = "file")
@@ -554,7 +539,7 @@ when EMBED {
 		e := &vm.embed
 		if e.depth != 0 || vm.heap.collecting { misuse("a VM was freed while it was running") }
 		watch_stop(vm)
-		for intrinsics.atomic_load(&e.arming) != 0 { posix.sched_yield() }
+		for intrinsics.atomic_load(&e.arming) != 0 { sys_yield() }
 		atomics_abandon(vm)
 		context = vm.ctx
 		vm.heap.collecting = true

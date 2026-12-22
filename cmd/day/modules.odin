@@ -10,10 +10,11 @@ modules_init :: proc(vm: ^day.VM) { vm.modules.host = {module_path, module_text,
 module_path :: proc(vm: ^day.VM, specifier, referrer: string) -> (path: string, ok: bool) {
 	spec := specifier
 	if strings.has_prefix(spec, FILE_URL) { spec = percent_decode(spec[len(FILE_URL):]) }
-	if !strings.has_prefix(spec, "/") {
+	spec = path_from(spec)
+	if path_root(spec) == 0 {
 		if referrer != "" && !strings.has_prefix(spec, "./") && !strings.has_prefix(spec, "../") && spec != "." && spec != ".." { return }
 		dir := referrer[:strings.last_index_byte(referrer, '/') + 1]
-		if !strings.has_prefix(dir, "/") {
+		if path_root(dir) == 0 {
 			buf: [4096]u8
 			cwd := string(day.sys_getcwd(&buf[0], len(buf)))
 			if cwd == "" { return }
@@ -26,17 +27,19 @@ module_path :: proc(vm: ^day.VM, specifier, referrer: string) -> (path: string, 
 
 clean_path :: proc(path: string) -> string {
 	out := make([dynamic]u8, 0, len(path))
-	rest := path
+	root := max(path_root(path), 1) - 1
+	append(&out, path[:root])
+	rest := path[root:]
 	for part in strings.split_iterator(&rest, "/") {
 		switch part {
 		case "", ".":
-		case "..": resize(&out, max(strings.last_index_byte(string(out[:]), '/'), 0))
+		case "..": resize(&out, max(strings.last_index_byte(string(out[:]), '/'), root))
 		case:
 			day.append_one(&out, '/')
 			append(&out, part)
 		}
 	}
-	if len(out) == 0 { day.append_one(&out, '/') }
+	if len(out) == root { day.append_one(&out, '/') }
 	return string(out[:])
 }
 
@@ -48,9 +51,9 @@ module_meta :: proc(vm: ^day.VM, name: string, meta: ^day.Object) {
 	put :: proc(vm: ^day.VM, meta: ^day.Object, key, value: string) {
 		day.put(vm, meta, day.atom(vm, key), day.from_cell(day.str_from_utf8(vm, value)))
 	}
-	put(vm, meta, "url", strings.concatenate({FILE_URL, percent_encode(name)}, context.temp_allocator))
-	put(vm, meta, "filename", name)
-	put(vm, meta, "dirname", name[:max(strings.last_index_byte(name, '/'), 1)])
+	put(vm, meta, "url", strings.concatenate({FILE_URL, percent_encode(url_from(name))}, context.temp_allocator))
+	put(vm, meta, "filename", path_shown(name))
+	put(vm, meta, "dirname", path_shown(name[:max(strings.last_index_byte(name, '/'), path_root(name))]))
 }
 
 percent_encode :: proc(path: string) -> string {
