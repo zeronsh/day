@@ -606,7 +606,7 @@ get_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (r: Own_Prop, o
 		if f, yes := canonical_numeric(vm, key); yes {
 			t := (^Typed_Array)(o)
 			i, valid := typed_index(t, f)
-			return valid ? Own_Prop{ATTR_DEFAULT, typed_array_get(vm, t, i), true} : {}, true
+			return typed_get_own(vm, t, valid ? i : -1), true
 		}
 	}
 	if key_is_index(key) {
@@ -753,11 +753,9 @@ set_on :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, v: Value, recei
 			if !yes { break }
 			t := (^Typed_Array)(o)
 			i, valid := typed_index(t, f)
-			if receiver == from_cell(o) {
-				typed_array_set(vm, t, valid ? i : -1, v) or_return
-				return true, true
-			}
-			if !valid { return true, true }
+			finished: bool
+			done, finished = typed_set_on(vm, t, valid ? i : -1, v, receiver) or_return
+			if finished { return done, true }
 			return set_on_receiver(vm, key, v, receiver)
 		case .Array:
 			if key != vm.names.length { break }
@@ -851,9 +849,8 @@ define_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, d: Prop_Desc, t
 		if !yes { break }
 		t := (^Typed_Array)(o)
 		i, valid := typed_index(t, f)
-		if !valid || accessor || ATTR_DEFAULT & d.mask & ~d.attrs != {} { return define_finish(vm, key, false, throw) }
-		if d.value != EMPTY { typed_array_set(vm, t, i, d.value) or_return }
-		return true, true
+		done = typed_define_own(vm, t, valid ? i : -1, d) or_return
+		return define_finish(vm, key, done, throw)
 	case .Module_Namespace:
 		done = namespace_define_own(vm, o, key, d) or_return
 		return define_finish(vm, key, done, throw)

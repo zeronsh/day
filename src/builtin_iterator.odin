@@ -138,7 +138,8 @@ def_iterator_proto :: proc "contextless" (vm: ^VM, p: Proto, tag: string, kinds:
 array_iterator_length :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object) -> (n: i64, ok: bool) {
 	if o.kind == .Typed_Array {
 		ta := (^Typed_Array)(o)
-		if ta.out_of_bounds || .Detached in ta.buffer.bflags {
+		typed_sync(vm, ta)
+		if ta.out_of_bounds {
 			throw_type(vm, "Cannot iterate a detached or out-of-bounds typed array")
 			return
 		}

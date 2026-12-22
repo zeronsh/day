@@ -13,6 +13,8 @@ Builtin_State :: struct {
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
 	throw_type_error: ^Object,
+	typed:            Typed_State,
+	waits:            Wait_State,
 	eval:             ^Object,
 	array_from_async: ^Object,
 	iter_result:      ^Object,
@@ -69,6 +71,10 @@ realm_init :: proc(vm: ^VM) {
 	init_date(vm)
 	init_array(vm)
 	init_collections(vm)
+	init_array_buffer(vm)
+	init_typed_array(vm)
+	init_data_view(vm)
+	init_atomics(vm)
 	init_reflect(vm)
 	init_proxy(vm)
 	init_json(vm)
