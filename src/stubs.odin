@@ -107,3 +107,7 @@ parse :: proc(src: ^Source, opts: Parse_Options) -> (fn: ^Func, err: Maybe(Synta
 
 compile :: proc(vm: ^VM, src: ^Source, fn: ^Func) -> (code: ^Code, err: Maybe(Syntax_Error)) { todo("compile") }
 disasm :: proc(vm: ^VM, code: ^Code) { todo("disasm") }
+code_pos :: proc "contextless" (code: ^Code, pc: int) -> Pos { todo("code_pos") }
+direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source: Value) -> (Value, bool) { todo("direct_eval") }
+import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, options: Value) -> (Value, bool) { todo("import_dynamic") }
+import_meta :: proc "contextless" (vm: ^VM, code: ^Code) -> (Value, bool) { todo("import_meta") }

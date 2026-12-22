@@ -26,7 +26,6 @@ Op :: enum u8 {
 	LoadK,
 	LoadInt,
 	LoadPrim,
-	LoadThis,
 	ThisSloppy,
 	LoadCallee,
 
@@ -39,12 +38,13 @@ Op :: enum u8 {
 	CheckTDZ,
 	GetGlobal,
 	SetGlobal,
+	DelGlobal,
 	DeclGlobals,
 
 	Add, Sub, Mul, Div, Mod, Exp,
 	BitAnd, BitOr, BitXor, Shl, Shr, UShr,
 	AddI, SubI, MulI, ModI, BitAndI, BitOrI, BitXorI, ShlI, ShrI, UShrI,
-	AddK, SubK, MulK, DivK, KSub, KDiv,
+	AddK, SubK, MulK, DivK, ModK, BitAndK, KSub, KDiv,
 	Neg, Plus, BitNot, Not, Inc, Dec, ToNumeric, Typeof, ToKey, ToStr,
 	Concat,
 
@@ -55,15 +55,17 @@ Op :: enum u8 {
 	JLt, JLe, JGt, JGe, JNLt, JNLe, JNGt, JNGe,
 	JEq, JNe, JSEq, JSNe,
 	JLtI, JLeI, JGtI, JGeI, JNLtI, JNLeI, JNGtI, JNGeI, JSEqI, JSNeI,
-	JSEqK, JSNeK,
+	JLtK, JLeK, JGtK, JGeK, JNLtK, JNLeK, JNGtK, JNGeK, JSEqK, JSNeK,
+	JTypeof, JNTypeof,
+	JIterPristine,
 	Switch,
 	LoopHint,
 
 	GetProp,
 	GetLength,
 	SetProp,
-	GetElem,
-	SetElem,
+	GetElem, GetElemI,
+	SetElem, SetElemI,
 	DelProp, DelElem,
 	GetSuper, SetSuper,
 	DefField,
@@ -79,26 +81,25 @@ Op :: enum u8 {
 
 	NewObject,
 	NewObjectLit,
-	NewArray,
+	NewArray, NewArrayK,
 	ArrayPush,
 	ArraySpread,
 	NewRegExp,
 	TemplateObj,
 	Closure,
 	NewClass,
-	InitFields,
 	CreateArgs,
 	CreateRest,
 
-	Call,
+	Call, CallThis,
 	CallSpread,
 	New,
 	NewSpread,
 	SuperCall,
 	SuperCallSpread,
+	NewResult,
 	SuperCtor,
 	CallEval,
-	CreateThis,
 	NewTarget,
 	CtorReturn,
 	Return, ReturnUndef,
@@ -112,19 +113,18 @@ Op :: enum u8 {
 
 	Throw, Catch,
 	ThrowErr,
+	Check,
 
 	GenStart,
 	Yield,
-
 	Await,
-	AsyncReturn,
+	GenReturn,
 
-	GetDyn, SetDyn, DelDyn, TypeofDyn, CallDyn, PushWith,
+	ToObject, JNoDyn, GetDyn, SetDyn,
 
 	ImportCall,
 	ImportMeta,
 	Debugger,
-	Wide,
 
 	Exit,
 	GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim,
@@ -135,7 +135,7 @@ Op :: enum u8 {
 
 op_words :: proc "contextless" (op: Op) -> int {
 	#partial switch op {
-	case .GetProp, .GetLength, .SetProp, .DefField,
+	case .GetProp, .GetLength, .SetProp, .DefField, .GetPriv, .SetPriv,
 	     .GetPropInline, .GetPropOOL, .GetPropProto, .GetPropPoly, .GetPropMega, .GetPropPrim,
 	     .SetPropInline, .SetPropOOL, .SetPropAdd, .SetPropPoly: return 2
 	case .GetGlobal, .SetGlobal, .GetGlobalBox, .SetGlobalBox, .CallEval: return 1
@@ -145,11 +145,13 @@ op_words :: proc "contextless" (op: Op) -> int {
 
 Handler :: struct { start, end, target: u32 }
 Upval_Desc :: struct { from_parent_reg: bool, index: u16 }
-Line_Entry :: struct { pc: u32, pos: u32 }
-Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Uses_Args, Uses_This, Has_Fields, Module, Eval, No_Construct }
+Code_Flag :: enum u16 { Strict, Arrow, Method, Generator, Async, Class_Ctor, Derived, Module, Eval, No_Construct, Uses_New_Target }
+Type_Code :: enum u8 { Undefined, Object, Boolean, Number, String, Symbol, BigInt, Function }
+Check_Kind :: enum u8 { Iter_Result, Coercible }
+Error_Kind :: enum u8 { Type, Reference, Syntax, Range }
 Object_Template :: struct { using cell: Cell, shape_id: Shape_Id, n: u32, keys: [^]Key }
 Jump_Table :: struct { using cell: Cell, lo, n: i32, off: [^]i32 }
-Global_Decls :: struct { using cell: Cell, lets, consts, vars, funcs: []Key }
+Global_Decls :: struct { using cell: Cell, deletable: bool, lets, consts, vars, annex_b, funcs: []Key }
 
 Code :: struct {
 	using cell: Cell,
@@ -165,13 +167,13 @@ Code :: struct {
 
 	name:     ^String,
 	n_ins, n_k: u32,
+	block:    rawptr,
 	inner:    []^Code,
 	upvals:   []Upval_Desc,
 	handlers: []Handler,
-	lines:    []Line_Entry,
+	lines:    []u8,
 	source:   ^Source,
 	pos, end: u32,
-	fields:   ^Code,
 	ctor_inline_hint: u8,
 }
 Source :: struct { name: string, text: string  }
