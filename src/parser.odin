@@ -14,7 +14,7 @@ Parse_Options :: struct {
 NO_POS :: max(Pos)
 @(private) INDEXED_SCOPE_SIZE :: 8
 
-@(private) Use :: enum u8 { Args, This, Super, New_Target, Direct_Eval }
+@(private) Fn_Use :: enum u8 { Args, This, Super, New_Target, Direct_Eval }
 
 @(private) Fn_State :: struct {
 	func: ^Func,
@@ -27,7 +27,7 @@ NO_POS :: max(Pos)
 	yield_pos, await_pos: Pos,
 }
 
-@(private) Label :: struct { name: string, target: Pos, is_loop: bool }
+@(private) Parse_Label :: struct { name: string, target: Pos, is_loop: bool }
 @(private) Hoisted_Var :: struct { name: string, pos: Pos }
 @(private) Hoist_Candidate :: struct { name: string, stmt: ^S_Func, scope: ^Scope }
 @(private) Private_Ref :: struct { name: string, pos: Pos }

@@ -214,7 +214,7 @@ import "core:strings"
 		l.target = p.tok.pos
 	}
 	mark := len(p.labels)
-	append(&p.labels, Label{id.name, p.tok.pos, false})
+	append(&p.labels, Parse_Label{id.name, p.tok.pos, false})
 	s := mk(p, S_Labeled, id.pos)
 	s.label = id.name
 	s.body = p_statement(p, in_list(place) || place == .Label_List ? .Label_List : .Label_Branch) or_return
