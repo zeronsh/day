@@ -38,7 +38,7 @@ main :: proc() {
 	if is_module && !dump {
 		if run_module(vm, path) { day.op_stats_write(); return }
 	} else {
-		text, readable := day.read_file(path)
+		text, readable := day.read_file(path, vm.ctx.allocator)
 		if !readable {
 			day.sys_write(day.STDERR, "cannot read ", path, "\n")
 			day.sys_exit(2)

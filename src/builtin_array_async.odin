@@ -1,5 +1,7 @@
 package day
 
+import "core:strings"
+
 FROM_ASYNC_SOURCE :: `(function (asyncIterator, iterator, apply, isConstructor, toObject, lengthOf, define, requireCallable, newArray) {
 "use strict";
 return async function (C, items, mapper, thisArg) {
@@ -78,7 +80,7 @@ helper_new_array :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, ar
 from_async_function :: proc "contextless" (vm: ^VM) -> (fn: Value, ok: bool) {
 	if vm.builtins.array_from_async != nil { return from_cell(vm.builtins.array_from_async), true }
 	context = vm.ctx
-	code := compile_source(vm, "Array.fromAsync", FROM_ASYNC_SOURCE, {goal = .Eval}) or_return
+	code := compile_source(vm, "Array.fromAsync", strings.clone(FROM_ASYNC_SOURCE), {goal = .Eval}, true) or_return
 	factory := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
 	helpers := new_array(vm, 0)
 	array_push(vm, helpers, Value(vm.names.Symbol_asyncIterator))

@@ -1,6 +1,7 @@
 package day
 
 import "base:runtime"
+import "core:strings"
 
 STACK_TRACE_LIMIT :: 10
 STACK_TRACE_MAX :: 200
@@ -400,7 +401,7 @@ return prepare.call(Error, error, sites);
 	defer vm.builtins.preparing_stack = false
 	if vm.builtins.prepare_stack == nil {
 		context = vm.ctx
-		code := compile_source(vm, "Error.prepareStackTrace", PREPARE_STACK_SOURCE, {goal = .Eval}) or_return
+		code := compile_source(vm, "Error.prepareStackTrace", strings.clone(PREPARE_STACK_SOURCE), {goal = .Eval}, true) or_return
 		fn := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
 		vm.builtins.prepare_stack = as_object(fn)
 	}

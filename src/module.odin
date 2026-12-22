@@ -14,6 +14,7 @@ Module_State :: struct {
 	all:      [dynamic]^Module,
 	registry: map[Module_Id]^Module,
 	order:    int,
+	walk:     int,
 }
 Module_Id :: struct { name, type: string }
 
@@ -26,7 +27,7 @@ Resolution :: struct { box: ^Box, status: Resolution_Status }
 
 Module :: struct {
 	id:            Module_Id,
-	index:         int,
+	index, walk:   int,
 	info:          ^Module_Info,
 	requested:     []^Module,
 	status:        Module_Status,
@@ -63,8 +64,10 @@ module_root :: proc "contextless" (vm: ^VM, v: Value) {
 
 module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool) {
 	context = vm.ctx
+	src := source_new(vm, strings.clone(name), text, true)
+	src.named = true
+	defer source_release(vm, src)
 	heap_ok(vm) or_return
-	src := source_new(vm, strings.clone(name), text, false)
 	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
 	info: ^Module_Info
@@ -118,12 +121,18 @@ module_synthetic :: proc(vm: ^VM, id: Module_Id, value: Value) -> ^Module {
 }
 
 module_fetch :: proc(vm: ^VM, specifier, referrer, type: string) -> (m: ^Module, ok: bool) {
+	context = vm.ctx
+	if native_stack_low(vm) {
+		throw_stack_overflow(vm)
+		return
+	}
 	s := &vm.modules
-	if s.host.resolve == nil {
+	host := s.host
+	if host.resolve == nil {
 		throw_type(vm, "Cannot load module '%s': no module loader", specifier)
 		return
 	}
-	name, found := s.host.resolve(vm, specifier, referrer)
+	name, found := host.resolve(vm, specifier, referrer)
 	if !found {
 		if vm.exception == EMPTY { throw_type(vm, "Cannot resolve module '%s' imported from '%s'", specifier, referrer) }
 		return
@@ -134,10 +143,15 @@ module_fetch :: proc(vm: ^VM, specifier, referrer, type: string) -> (m: ^Module,
 		throw_type(vm, "Unsupported module type '%s'", type)
 		return
 	}
-	text, read := s.host.load(vm, name, type)
+	text, read := host.load(vm, name, type)
 	if !read {
 		if vm.exception == EMPTY { throw_type(vm, "Cannot find module '%s' imported from '%s'", name, referrer) }
 		return
+	}
+	defer if type != "" { delete(text) }
+	if known, hit := s.registry[{name, type}]; hit {
+		if type == "" { delete(text) }
+		return known, true
 	}
 	switch type {
 	case "json":
@@ -155,15 +169,17 @@ module_fetch :: proc(vm: ^VM, specifier, referrer, type: string) -> (m: ^Module,
 module_load :: proc(vm: ^VM, root: ^Module) -> bool {
 	Edge :: struct { from: ^Module, request: int }
 	if root.loaded { return true }
+	vm.modules.walk += 1
+	walk := vm.modules.walk
 	work: [dynamic]Edge
 	visited: [dynamic]^Module
 	defer { delete(work); delete(visited) }
-	expand :: proc(work: ^[dynamic]Edge, visited: ^[dynamic]^Module, m: ^Module) {
-		m.loaded = true
+	expand :: proc(work: ^[dynamic]Edge, visited: ^[dynamic]^Module, m: ^Module, walk: int) {
+		m.walk = walk
 		append_one(visited, m)
 		#reverse for _, i in m.info.requests { append_one(work, Edge{m, i}) }
 	}
-	expand(&work, &visited, root)
+	expand(&work, &visited, root, walk)
 	for len(work) > 0 {
 		e := pop(&work)
 		m := e.from.requested[e.request]
@@ -172,14 +188,12 @@ module_load :: proc(vm: ^VM, root: ^Module) -> bool {
 			type, bad := request_type(r.attrs)
 			ok := bad == ""
 			if ok { m, ok = module_fetch(vm, r.specifier, e.from.id.name, type) } else { throw_syntax(vm, "Unsupported import attribute '%s'", bad) }
-			if !ok {
-				for v in visited { v.loaded = false }
-				return false
-			}
+			if !ok { return false }
 			e.from.requested[e.request] = m
 		}
-		if !m.loaded { expand(&work, &visited, m) }
+		if !m.loaded && m.walk != walk { expand(&work, &visited, m, walk) }
 	}
+	for v in visited { v.loaded = true }
 	return true
 }
 
@@ -326,7 +340,7 @@ module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 	w.index += 1
 	append_one(&w.stack, m)
 	if !native_stack_low(vm) { return true }
-	throw_range(vm, "Module graph is too deep")
+	throw_stack_overflow(vm)
 	return false
 }
 

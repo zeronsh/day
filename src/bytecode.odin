@@ -198,4 +198,4 @@ Code :: struct {
 	pos, end: u32,
 	ctor_inline_hint: u8,
 }
-Source :: struct { name, text, referrer: string, module: ^Module, lines: []u32, refs: int, owned: bool }
+Source :: struct { name, text, referrer: string, module: ^Module, lines: []u32, refs: int, owned, named: bool }

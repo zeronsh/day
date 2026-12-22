@@ -556,6 +556,7 @@ source_release :: proc "contextless" (vm: ^VM, src: ^Source) {
 	gc_external(vm, -(size_of(Source) + len(src.text)))
 	context = vm.ctx
 	delete(src.text)
+	if src.named { delete(src.name) }
 	runtime.heap_free(raw_data(src.lines))
 	free(src)
 }
