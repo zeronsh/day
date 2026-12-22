@@ -79,15 +79,12 @@ void day_quickjs_unback(void *from, size_t size) {
 #endif
 }
 
-size_t day_quickjs_memory(void) {
+size_t day_quickjs_resident(void) {
 #ifdef __APPLE__
     struct mach_task_basic_info info;
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
-    malloc_statistics_t heap;
-    malloc_zone_statistics(NULL, &heap);
-    size_t spare = heap.size_allocated - heap.size_in_use;
-    return info.resident_size > spare ? info.resident_size - spare : 1;
+    return info.resident_size;
 #elif defined(__linux__)
     char text[96];
     int file = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
@@ -98,15 +95,20 @@ size_t day_quickjs_memory(void) {
     text[n] = 0;
     char *rest;
     strtoul(text, &rest, 10);
-    size_t used = strtoul(rest, NULL, 10) * (size_t)sysconf(_SC_PAGESIZE), spare = 0;
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33)
-    spare = mallinfo2().fordblks;
-#endif
-    return used > spare ? used - spare : 1;
+    return strtoul(rest, NULL, 10) * (size_t)sysconf(_SC_PAGESIZE);
 #else
     return 0;
 #endif
 }
 
-void day_quickjs_unload(void);
-__attribute__((destructor)) static void unload(void) { day_quickjs_unload(); }
+size_t day_quickjs_spare(void) {
+#ifdef __APPLE__
+    malloc_statistics_t heap;
+    malloc_zone_statistics(NULL, &heap);
+    return heap.size_allocated - heap.size_in_use;
+#elif defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33)
+    return mallinfo2().fordblks;
+#else
+    return 0;
+#endif
+}

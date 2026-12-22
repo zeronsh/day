@@ -11,15 +11,18 @@ PRESS_EVERY :: 1024
 PRESS_FIRST :: 16
 PRESS_REST :: 50
 
-Pressure :: struct { until, every, made, finalized: int, base, before, seen, step: int, rested: i64, running: bool }
+Pressure :: struct { until, every, made, finalized: int, base, before, seen, step, resident, waited, each: int, rested: i64, running: bool }
 
-foreign { day_quickjs_memory :: proc "c" () -> uint --- }
+foreign {
+	day_quickjs_resident :: proc "c" () -> uint ---
+	day_quickjs_spare    :: proc "c" () -> uint ---
+}
 
 @(private = "file")
 host_bytes :: proc "contextless" (rt: ^Runtime) -> int {
 	h := &rt.vm.heap
-	used := int(day_quickjs_memory())
-	return used == 0 ? 0 : max(used - h.live - h.external - h.young, 1)
+	rt.pressure.resident = int(day_quickjs_resident())
+	return rt.pressure.resident == 0 ? 0 : max(rt.pressure.resident - int(day_quickjs_spare()) - h.live - h.external - h.young, 1)
 }
 
 pressure_note :: #force_inline proc "contextless" (rt: ^Runtime) {
@@ -40,10 +43,14 @@ pressure_sample :: #force_no_inline proc "contextless" (rt: ^Runtime) {
 	}
 	made := p.every
 	started := time.tick_now()._nsec
-	if started < p.rested {
+	if started < p.rested && (p.waited + made) * p.each < PRESS_STEP && int(day_quickjs_resident()) - p.resident < PRESS_STEP {
+		p.waited += made
+		p.every = min(made, PRESS_FIRST)
 		p.until = min(made, PRESS_FIRST) - 1
 		return
 	}
+	made += p.waited
+	p.waited = 0
 	p.made += made
 	host := host_bytes(rt)
 	p.rested = started + (time.tick_now()._nsec - started) * PRESS_REST
@@ -53,7 +60,7 @@ pressure_sample :: #force_no_inline proc "contextless" (rt: ^Runtime) {
 	}
 	if p.base == 0 { p.base, p.seen, p.step = host, host, PRESS_STEP }
 	each := max(host - p.seen, 0) / made
-	p.seen, p.base = host, min(p.base, host)
+	p.seen, p.base, p.each = host, min(p.base, host), each
 	p.every = min(made * 2, PRESS_EVERY, each == 0 ? PRESS_EVERY : max(PRESS_SAMPLE / each, 1))
 	p.until = p.every - 1
 	if host - p.base >= max(p.step, rt.vm.heap.live) {
