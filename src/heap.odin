@@ -600,7 +600,15 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	h.remembered.n = 0
 
 	mark_range(h, sp, h.stack_base)
-	if full { mark_shape_ids(h, sp, h.stack_base) }
+	if full {
+		mark_shape_ids(h, sp, h.stack_base)
+		mark_guard_shapes(h, &vm.builtins.array_ctor_guard)
+		mark_guard_shapes(h, &vm.builtins.array_species_guard)
+		mark_guard_shapes(h, &vm.builtins.promise.guard)
+		mark_guard_shapes(h, &vm.builtins.typed)
+		mark_guard_shapes(h, &vm.builtins.regexp.proto_shape)
+		mark_guard_shapes(h, &vm.builtins.regexp.species_guard)
+	}
 	mark_range(h, uintptr(vm), uintptr(vm) + size_of(VM))
 	if len(vm.stack) > 0 { mark_range(h, uintptr(raw_data(vm.stack)), uintptr(vm.top)) }
 	for i in (full ? 0 : h.kept_old) ..< h.kept_alive.n { mark_cell(h, h.kept_alive.p[i]) }
@@ -840,6 +848,9 @@ mark_range :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) 
 	}
 }
 
+@(private = "file")
+mark_guard_shapes :: proc "contextless" (h: ^Heap, guard: ^$T) { mark_shape_ids(h, uintptr(guard), uintptr(guard) + size_of(T)) }
+
 @(private = "file", no_sanitize_address)
 mark_shape_ids :: #force_no_inline proc "contextless" (h: ^Heap, from, to: uintptr) {
 	for p := from &~ 3; p + 4 <= to; p += 4 {
@@ -909,7 +920,10 @@ trace :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	case .Sparse: sparse_trace(h, (^Sparse)(c))
 	case .Box: mark_value(h, (^Box)(c).value)
 	case .Code: code_trace(vm, (^Code)(c))
-	case .Aux, .Internal: mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))
+	case .Internal:
+		if h.full { mark_shape_ids(h, uintptr(c), uintptr(c) + 4) }
+		mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))
+	case .Aux: mark_range(h, uintptr(c) + 8, uintptr(c) + uintptr(heap_cell_size(vm, c)))
 	case .Symbol: mark_value(h, (^Symbol)(c).desc)
 	case .String:
 		f := transmute(u8)c.flags
