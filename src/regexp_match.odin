@@ -115,7 +115,7 @@ load :: #force_inline proc "contextless" ($V: typeid, p: rawptr) -> V { return i
 
 @(private="file")
 stop_lanes :: #force_inline proc "contextless" ($V, $T: typeid, $K: Re_Scan_Kind, operand: u64, p: [^]T) -> V {
-	v := load(V, p)
+	v := transmute(V)load_past_end(p)
 	when K == .One { return transmute(V)simd.lanes_eq(v, V(T(operand))) }
 	else when K == .Few {
 		return transmute(V)(simd.lanes_eq(v, V(T(operand))) | simd.lanes_eq(v, V(T(operand >> 16))) | simd.lanes_eq(v, V(T(operand >> 32))) | simd.lanes_eq(v, V(T(operand >> 48))))
@@ -159,7 +159,7 @@ lane_bits :: #force_inline proc "contextless" (mask: Vec) -> u64 {
 LANE_SHIFT :: 0 when ODIN_ARCH == .amd64 else 2
 
 @(private="file")
-WARMUP :: 4
+WARMUP :: 2
 
 @(private="file")
 find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, operand: u64, from, end: [^]T) -> [^]T {
@@ -172,16 +172,17 @@ find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, ope
 	} else {
 		V :: Vec when T == u8 else Vec16
 		LANES :: 16 / size_of(T)
-		for _ in 0 ..< WARMUP {
-			if p == end || is_stop(T, K, operand, p[0]) { return p }
-			p = p[1:]
+		when WARMUP > 0 {
+			#unroll for _ in 0 ..< WARMUP {
+				if p == end || is_stop(T, K, operand, p[0]) { return p }
+				p = p[1:]
+			}
 		}
-		for uintptr(end) - uintptr(p) >= 16 {
-			if i, found := first_lane(stop_lanes(V, T, K, operand, p)); found { return p[i:] }
+		for {
+			if i, found := first_lane(stop_lanes(V, T, K, operand, p)); found { return ([^]T)(min(uintptr(p[i:]), uintptr(end))) }
 			p = p[LANES:]
+			if uintptr(p) >= uintptr(end) { return end }
 		}
-		for p != end && !is_stop(T, K, operand, p[0]) { p = p[1:] }
-		return p
 	}
 }
 
