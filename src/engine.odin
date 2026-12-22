@@ -19,6 +19,8 @@ vm_create :: proc() -> ^VM {
 	if region == nil { return nil }
 	vm := &region.vm
 	vm.ctx = context
+	when EMBED { vm_embed_init(vm) }
+	context = vm.ctx
 	vm.exception = EMPTY
 	vm.new_target = UNDEFINED
 	vm.proto_epoch = GC_STRESS > 0 ? EPOCH_SPENT - 2000 : 1

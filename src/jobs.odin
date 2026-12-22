@@ -87,6 +87,7 @@ run_jobs :: proc "contextless" (vm: ^VM) -> bool {
 			n := (^Native_Job)(cell)
 			n.fn(vm, UNDEFINED, ([^]Value)(&n.args), n.argc) or_return
 		}
+		when EMBED { if vm.embed.stopping { vm.exception = vm.embed.stopped; return false } }
 		gc_clear_kept(vm)
 	}
 	if q.mask >= JOB_RING_KEEP {

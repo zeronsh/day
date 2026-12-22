@@ -332,7 +332,9 @@ match_at :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, re: ^Reg
 	result := re_exec(&vm.regexp, re, input, start, sticky, captures)
 	if re.bytes != p.accounted { program_account(vm, p) }
 	if result == .Too_Complex {
-		if vm.heap.refused { throw_stack_overflow(vm) } else { throw_range(vm, "Regular expression too complex") }
+		stopped := vm.heap.refused
+		when EMBED { stopped ||= interrupt_pending(vm) }
+		if stopped { throw_stack_overflow(vm) } else { throw_range(vm, "Regular expression too complex") }
 		return false, false
 	}
 	return result == .Match, true

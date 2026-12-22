@@ -122,7 +122,9 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 	for {
 		code := frame_code(r)
 		at := u32((uintptr(pc) - uintptr(code.ins)) / size_of(Ins)) - 1
-		for h in code.handlers {
+		handlers := code.handlers
+		when EMBED { if vm.embed.stopping { handlers = nil } }
+		for h in handlers {
 			if at >= h.start && at < h.end {
 				vm.pc, vm.base = code.ins[h.target:], r
 				if vm.heap.scrub { stack_scrub(vm, r[h.live:]) }
@@ -212,10 +214,14 @@ native_stack_floor :: proc "contextless" () -> uintptr {
 
 stack_limits_reset :: proc "contextless" (vm: ^VM) {
 	vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
-	vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
+	when EMBED {
+		low, high := native_stack_bounds()
+		vm.native_limit = low + min(NATIVE_STACK_RESERVE, (high - low) / 2)
+	} else { vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE }
 }
 
 throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value, bool) {
+	when EMBED { if interrupt_pending(vm) { return interrupt_throw(vm) } }
 	if !vm.heap.exhausted { return throw_range(vm, "Maximum call stack size exceeded") }
 	vm.heap.exhausted, vm.heap.refused, vm.heap.scrub = false, false, true
 	stack_limits_reset(vm)
@@ -228,9 +234,7 @@ op_heap_exhausted :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 }
 
-interp_init :: proc(vm: ^VM) {
-	region := vm_region(vm)
-	table := &region.handlers
+handlers_fill :: proc(table: Dispatch) {
 	for &h in table { h = op_unimplemented }
 	register_core_ops(table)
 	register_semantic_ops(table)
@@ -238,7 +242,12 @@ interp_init :: proc(vm: ^VM) {
 	register_module_ops(table)
 	register_using_ops(table)
 	register_regexp_ops(table)
-	vm.disp = table
+}
+
+interp_init :: proc(vm: ^VM) {
+	region := vm_region(vm)
+	handlers_fill(&region.handlers)
+	vm.disp = &region.handlers
 	vm.stack = region.stack[:]
 	vm.base = nil
 	vm.pc = nil

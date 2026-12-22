@@ -1,0 +1,667 @@
+package day
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:sys/posix"
+import "core:time"
+
+EMBED :: #config(DAY_EMBED, false)
+
+Handle :: distinct u64
+Handle_Slot :: struct { value: Value, stamp: u64 }
+Handle_Table :: struct { slots: [^]Handle_Slot, n, cap, free: int, serial: u64 }
+Handle_Scope :: struct { n, level: u32 }
+
+FAILED :: Handle(EXC)
+HANDLE_INDEX_SHIFT :: 4
+HANDLE_SERIAL_SHIFT :: 28
+HANDLE_INDEX_MAX :: 1 << (HANDLE_SERIAL_SHIFT - HANDLE_INDEX_SHIFT) - 1
+HANDLE_SERIAL_MASK :: u64(1) << (49 - HANDLE_SERIAL_SHIFT) - 1
+
+Host_Arguments :: struct { data: rawptr, self, target: Handle, values: [^]Handle, count: uint }
+Host_Callback :: #type proc "c" (vm: ^VM, args: ^Host_Arguments) -> Handle
+Host_Release :: #type proc "c" (data: rawptr)
+Host_Console :: #type proc "c" (data: rawptr, error: bool, text: [^]u8, length: uint)
+Host_Resolve :: #type proc "c" (vm: ^VM, data: rawptr, specifier, referrer: cstring) -> Handle
+Host_Load :: #type proc "c" (vm: ^VM, data: rawptr, name, type: cstring) -> Handle
+
+Host_Class :: struct { finalize: Host_Release }
+Host_Object :: struct { using obj: Object, class: ^Host_Class, data: rawptr }
+Host_Function :: struct { using native: Native_Function, callback: Host_Callback, user: rawptr, release: Host_Release }
+Host_Memory :: struct { using cell: Cell, release: Host_Release, data: rawptr }
+
+HOST_ARGS_INLINE :: 16
+
+NO_DEADLINE :: i64(0)
+DEADLINE_PASSED :: i64(1)
+
+Tracked_Block :: struct { prev, next: ^Tracked_Block, base: rawptr, _: uint }
+
+Watch :: struct {
+	thread:  posix.pthread_t,
+	started: bool,
+	lock:    Lock,
+	changed: Signal,
+	quit:    bool,
+	until:   i64,
+}
+
+Embed_State :: struct {
+	handles:   Handle_Table,
+	refs:      Handle_Table,
+	pending:   Value,
+	stopped:   Value,
+	floor:     Handle_Scope,
+	level:     u32,
+	depth:     int,
+	stopping:  bool,
+	arming:    int,
+	armed:     bool,
+	cut:       bool,
+	requested: bool,
+	fp_foreign: bool,
+	fp_host:   u64,
+	limit_ns:  i64,
+	deadline:  i64,
+	wake:      Signal,
+	stack:     [2]uintptr,
+	owner:     rawptr,
+	outer:     ^VM,
+	console:   Host_Console,
+	console_data: rawptr,
+	resolve:   Host_Resolve,
+	load:      Host_Load,
+	loader_data: rawptr,
+	watch:     Watch,
+	blocks:    Tracked_Block,
+}
+when EMBED { Embed :: Embed_State } else { Embed :: struct {} }
+
+when EMBED {
+	foreign import embed_c "system:c"
+	@(private = "file", default_calling_convention = "c")
+	foreign embed_c {
+		@(link_name = "abort") c_abort :: proc() -> ! ---
+		@(link_name = "malloc") c_malloc :: proc(n: uint) -> rawptr ---
+		@(link_name = "calloc") c_calloc :: proc(n, size: uint) -> rawptr ---
+		@(link_name = "realloc") c_realloc :: proc(p: rawptr, n: uint) -> rawptr ---
+		@(link_name = "free") c_free :: proc(p: rawptr) ---
+		pthread_create :: proc(thread: ^posix.pthread_t, attr: rawptr, entry: Thread_Entry, data: rawptr) -> i32 ---
+		pthread_attr_init :: proc(attr: rawptr) -> i32 ---
+		pthread_attr_setstacksize :: proc(attr: rawptr, size: uint) -> i32 ---
+		pthread_attr_destroy :: proc(attr: rawptr) -> i32 ---
+		pthread_sigmask :: proc(how: i32, set, old: rawptr) -> i32 ---
+	}
+	@(private = "file") SIG_BLOCK :: i32(1) when ODIN_OS == .Darwin else i32(0)
+	@(private = "file") SIG_SETMASK :: i32(3) when ODIN_OS == .Darwin else i32(2)
+
+	misuse :: #force_no_inline proc "contextless" (what: string) -> ! {
+		sys_write(STDERR, "day: ", what, "\n")
+		c_abort()
+	}
+
+	when ODIN_ARCH == .amd64 {
+		@(private = "file") FP_DEFAULT :: u64(0x1f80)
+		@(private = "file") FP_MODE :: u64(0xffc0)
+		@(private = "file", default_calling_convention = "none")
+		foreign _ {
+			@(link_name = "llvm.x86.sse.stmxcsr") llvm_stmxcsr :: proc(at: rawptr) ---
+			@(link_name = "llvm.x86.sse.ldmxcsr") llvm_ldmxcsr :: proc(at: rawptr) ---
+		}
+		@(private = "file") fp_get :: proc "contextless" () -> u64 {
+			mode: u32
+			llvm_stmxcsr(&mode)
+			return u64(mode)
+		}
+		@(private = "file") fp_set :: proc "contextless" (mode: u64) {
+			mode := u32(mode)
+			llvm_ldmxcsr(&mode)
+		}
+	} else {
+		@(private = "file") FP_DEFAULT :: u64(0)
+		@(private = "file") FP_MODE :: u64(0x07f7_ff07)
+		@(private = "file", default_calling_convention = "none")
+		foreign _ {
+			@(link_name = "llvm.aarch64.get.fpcr") fp_get :: proc() -> u64 ---
+			@(link_name = "llvm.aarch64.set.fpcr") fp_set :: proc(mode: u64) ---
+		}
+	}
+
+	@(private = "file")
+	handles_grow :: #force_no_inline proc "contextless" (t: ^Handle_Table) {
+		if t.n >= HANDLE_INDEX_MAX { misuse("too many values are held; open and close a scope around repeated work") }
+		t.cap = max(64, t.cap * 2)
+		t.slots = ([^]Handle_Slot)(c_realloc(t.slots, uint(t.cap * size_of(Handle_Slot))))
+		if t.slots == nil { misuse("out of memory") }
+	}
+
+	@(private = "file")
+	handle_stamp :: #force_inline proc "contextless" (t: ^Handle_Table, index: int) -> u64 {
+		t.serial += 1
+		return (t.serial & HANDLE_SERIAL_MASK) << HANDLE_SERIAL_SHIFT | u64(index + 1) << HANDLE_INDEX_SHIFT
+	}
+
+	handle_new :: proc "contextless" (vm: ^VM, v: Value) -> Handle {
+		if !is_cell(v) { return Handle(v) }
+		t := &vm.embed.handles
+		if t.n == t.cap { handles_grow(t) }
+		stamp := handle_stamp(t, t.n)
+		t.slots[t.n] = {v, stamp}
+		t.n += 1
+		return Handle(stamp)
+	}
+
+	handle_get :: proc "contextless" (vm: ^VM, h: Handle) -> (v: Value, ok: bool) {
+		if !is_cell(Value(h)) {
+			v = Value(h)
+			switch {
+			case v == EMPTY: return UNDEFINED, true
+			case v == EXC: return EXC, false
+			case is_number(v): if !is_int(v) || u64(v) >> 32 == TAG_INT >> 32 { return v, true }
+			case v == UNDEFINED || v == NULL || is_bool(v): return v, true
+			}
+			misuse("not a value")
+		}
+		t := &vm.embed.handles
+		index := int(u64(h) >> HANDLE_INDEX_SHIFT & HANDLE_INDEX_MAX) - 1
+		if index < 0 || index >= t.n || t.slots[index].stamp != u64(h) { misuse("a value was used after its scope closed, or in another VM") }
+		return t.slots[index].value, true
+	}
+
+	handle_fail :: proc "contextless" (vm: ^VM) -> Handle {
+		vm.embed.pending = take_exception(vm)
+		return FAILED
+	}
+
+	handle_result :: proc "contextless" (vm: ^VM, v: Value, ok := true) -> Handle {
+		if !handle_check(vm, ok) { return FAILED }
+		return handle_new(vm, v)
+	}
+
+	handle_check :: proc "contextless" (vm: ^VM, ok: bool) -> bool {
+		if ok && !heap_spent(vm) { return true }
+		if ok { throw_stack_overflow(vm) }
+		handle_fail(vm)
+		return false
+	}
+
+	ref_new :: proc "contextless" (vm: ^VM, v: Value) -> Handle {
+		t := &vm.embed.refs
+		index := t.free - 1
+		if index < 0 {
+			if t.n == t.cap { handles_grow(t) }
+			index = t.n
+			t.n += 1
+		} else { t.free = int(u64(t.slots[index].value) >> 32) }
+		stamp := handle_stamp(t, index)
+		t.slots[index] = {v, stamp}
+		return Handle(stamp)
+	}
+
+	@(private = "file")
+	ref_slot :: proc "contextless" (vm: ^VM, ref: Handle) -> int {
+		t := &vm.embed.refs
+		index := int(u64(ref) >> HANDLE_INDEX_SHIFT & HANDLE_INDEX_MAX) - 1
+		if index < 0 || index >= t.n || t.slots[index].stamp != u64(ref) { misuse("a reference was used after it was dropped, or in another VM") }
+		return index
+	}
+
+	ref_get :: proc "contextless" (vm: ^VM, ref: Handle) -> Value { return ref == 0 ? UNDEFINED : vm.embed.refs.slots[ref_slot(vm, ref)].value }
+
+	ref_drop :: proc "contextless" (vm: ^VM, ref: Handle) {
+		if ref == 0 { return }
+		t := &vm.embed.refs
+		index := ref_slot(vm, ref)
+		t.slots[index] = {Value(u64(t.free) << 32 | u64(NULL)), 0}
+		t.free = index + 1
+	}
+
+	scope_open :: proc "contextless" (vm: ^VM) -> Handle_Scope {
+		vm.embed.level += 1
+		return {u32(vm.embed.handles.n), vm.embed.level}
+	}
+
+	scope_close :: proc "contextless" (vm: ^VM, scope: Handle_Scope, keep: Value) -> Handle {
+		e := &vm.embed
+		if scope.level > e.level || scope.level <= e.floor.level || int(scope.n) > e.handles.n || scope.n < e.floor.n { misuse("a scope was closed twice or out of order") }
+		e.handles.n, e.level = int(scope.n), scope.level - 1
+		return handle_new(vm, keep)
+	}
+
+	embed_roots :: proc "contextless" (vm: ^VM) {
+		h, e := &vm.heap, &vm.embed
+		for s in e.handles.slots[:e.handles.n] { mark_value(h, s.value) }
+		for s in e.refs.slots[:e.refs.n] { if s.stamp != 0 { mark_value(h, s.value) } }
+	}
+
+	enter :: #force_inline proc "contextless" (vm: ^VM) {
+		if vm.embed.depth == 0 { enter_outermost(vm) }
+		when ODIN_DEBUG { if vm.embed.owner != rawptr(&thread_mark) { misuse("a VM was used from two threads at once") } }
+		if intrinsics.expect(vm.heap.collecting, false) { misuse("a finalizer called into the VM") }
+		vm.embed.depth += 1
+	}
+
+	leave :: #force_inline proc "contextless" (vm: ^VM) {
+		vm.embed.depth -= 1
+		if vm.embed.depth == 0 { leave_outermost(vm) }
+	}
+
+	@(private = "file", thread_local) thread_mark: u8
+
+	@(private = "file")
+	enter_outermost :: #force_no_inline proc "contextless" (vm: ^VM) {
+		e := &vm.embed
+		probe: u8 = ---
+		at := uintptr(&probe)
+		when ODIN_DEBUG { e.owner = &thread_mark }
+		if e.stack[1] != 0 { stack_override = e.stack }
+		low, high := native_stack_bounds()
+		if at < low || at >= high { misuse("this thread runs on a stack Day does not know; describe it with day_set_stack") }
+		vm.heap.stack_base = high
+		e.outer, limb_vm = limb_vm, vm
+		if !vm.heap.exhausted { stack_limits_reset(vm) }
+		mode := fp_get()
+		if mode & FP_MODE != FP_DEFAULT {
+			e.fp_host, e.fp_foreign = mode, true
+			fp_set(FP_DEFAULT)
+		}
+		if e.limit_ns != 0 { deadline_start(vm) }
+	}
+
+	@(private = "file")
+	leave_outermost :: #force_no_inline proc "contextless" (vm: ^VM) {
+		e := &vm.embed
+		limb_vm = e.outer
+		if e.limit_ns != 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
+		if intrinsics.atomic_load(&e.arming) != 0 || intrinsics.atomic_load(&e.armed) {
+			if e.stopping { intrinsics.atomic_store(&e.requested, false) }
+			e.stopping = false
+			interrupt_settle(vm)
+		}
+		if e.fp_foreign {
+			fp_set(e.fp_host)
+			e.fp_foreign = false
+		}
+		if e.stack[1] != 0 { stack_override = {} }
+	}
+
+	interrupt_pending :: #force_inline proc "contextless" (vm: ^VM) -> bool {
+		return intrinsics.atomic_load(&vm.embed.requested) || intrinsics.atomic_load(&vm.embed.deadline) == DEADLINE_PASSED
+	}
+
+	interrupt_cut :: proc "contextless" (vm: ^VM) -> bool { return intrinsics.atomic_load(&vm.embed.cut) && interrupt_pending(vm) }
+
+	interrupt :: proc "contextless" (vm: ^VM) {
+		intrinsics.atomic_add(&vm.embed.arming, 1)
+		intrinsics.atomic_store(&vm.embed.requested, true)
+		interrupt_arm(vm)
+		intrinsics.atomic_sub(&vm.embed.arming, 1)
+	}
+
+	@(private = "file")
+	interrupt_arm :: proc "contextless" (vm: ^VM) {
+		intrinsics.atomic_store(&vm.embed.armed, true)
+		for &h in vm_region(vm).handlers { intrinsics.atomic_store_explicit(&h, op_interrupt, .Release) }
+		intrinsics.atomic_store(&vm.heap.exhausted, true)
+		intrinsics.atomic_store(&vm.stack_limit, nil)
+		intrinsics.atomic_store(&vm.native_limit, max(uintptr))
+		intrinsics.atomic_store(&vm.embed.cut, true)
+		signal_all(&vm.embed.wake)
+	}
+
+	@(private = "file")
+	interrupt_settle :: proc "contextless" (vm: ^VM) {
+		for intrinsics.atomic_load(&vm.embed.arming) != 0 { posix.sched_yield() }
+		intrinsics.atomic_store(&vm.embed.cut, false)
+		intrinsics.atomic_store(&vm.embed.armed, false)
+		table: [256]Op_Handler = ---
+		{
+			context = runtime.default_context()
+			handlers_fill(&table)
+		}
+		for h, i in table { intrinsics.atomic_store_explicit(&vm_region(vm).handlers[i], h, .Release) }
+		intrinsics.atomic_store(&vm.heap.exhausted, vm.heap.refused)
+		if !vm.heap.refused { stack_limits_reset(vm) }
+		if interrupt_pending(vm) { interrupt_arm(vm) }
+	}
+
+	interrupt_throw :: proc "contextless" (vm: ^VM) -> (Value, bool) {
+		e := &vm.embed
+		if !e.stopping {
+			e.stopping = true
+			timed := !intrinsics.atomic_load(&e.requested)
+			e.stopped = from_cell(new_error(vm, vm.protos[.Error], from_cell(str_from_utf8(vm, timed ? "Time limit exceeded" : "Interrupted"))))
+		}
+		return throw_value(vm, e.stopped)
+	}
+
+	op_interrupt :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		#partial switch ins_op(i) {
+		case .Nop: return #must_tail op_nop(i, pc, r, d, vm, k, t, m, acc)
+		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc)
+		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc)
+		}
+		if !interrupt_pending(vm) {
+			interrupt_settle(vm)
+			return #must_tail d[u8(i)](i, pc, r, d, vm, k, t, m, acc)
+		}
+		sync(vm, pc, r)
+		interrupt_throw(vm)
+		return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+	}
+
+	time_limit_set :: proc "contextless" (vm: ^VM, ns: i64) -> bool {
+		e := &vm.embed
+		if ns > 0 && !e.watch.started && !watch_start(vm) { return false }
+		if ns == 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
+		e.limit_ns = ns
+		if ns > 0 && e.depth > 0 { deadline_start(vm) }
+		return true
+	}
+
+	@(private = "file")
+	deadline_start :: proc "contextless" (vm: ^VM) {
+		e := &vm.embed
+		now := time.tick_now()._nsec
+		at := e.limit_ns > max(i64) - now ? max(i64) : now + e.limit_ns
+		intrinsics.atomic_store(&e.deadline, at)
+		if intrinsics.atomic_load(&e.watch.until) <= at { return }
+		watch_wake(vm)
+	}
+
+	@(private = "file")
+	watch_wake :: proc "contextless" (vm: ^VM) {
+		w := &vm.embed.watch
+		lock(&w.lock)
+		signal_all(&w.changed)
+		unlock(&w.lock)
+	}
+
+	@(private = "file")
+	watch_main :: proc "c" (data: rawptr) -> rawptr {
+		vm := (^VM)(data)
+		e, w := &vm.embed, &vm.embed.watch
+		lock(&w.lock)
+		for !w.quit {
+			at := intrinsics.atomic_load(&e.deadline)
+			running := at > DEADLINE_PASSED
+			now := time.tick_now()._nsec
+			if running && at <= now {
+				intrinsics.atomic_add(&e.arming, 1)
+				if _, late := intrinsics.atomic_compare_exchange_strong(&e.deadline, at, DEADLINE_PASSED); late { interrupt_arm(vm) }
+				intrinsics.atomic_sub(&e.arming, 1)
+				continue
+			}
+			intrinsics.atomic_store(&w.until, running ? at : max(i64))
+			if intrinsics.atomic_load(&e.deadline) != at { continue }
+			signal_wait(&w.changed, &w.lock, running ? at - now : 0)
+		}
+		unlock(&w.lock)
+		return nil
+	}
+
+	@(private = "file") WATCH_STACK :: 256 << 10
+
+	@(private = "file")
+	watch_start :: proc "contextless" (vm: ^VM) -> bool {
+		attr: [16]u64
+		all, old: [16]u64
+		for &word in all { word = ~u64(0) }
+		pthread_attr_init(&attr)
+		pthread_attr_setstacksize(&attr, WATCH_STACK)
+		pthread_sigmask(SIG_BLOCK, &all, &old)
+		vm.embed.watch.started = pthread_create(&vm.embed.watch.thread, &attr, watch_main, vm) == 0
+		pthread_sigmask(SIG_SETMASK, &old, nil)
+		pthread_attr_destroy(&attr)
+		return vm.embed.watch.started
+	}
+
+	@(private = "file")
+	watch_stop :: proc "contextless" (vm: ^VM) {
+		w := &vm.embed.watch
+		if !w.started { return }
+		lock(&w.lock)
+		w.quit = true
+		signal_all(&w.changed)
+		unlock(&w.lock)
+		posix.pthread_join(w.thread, nil)
+	}
+
+	@(private = "file")
+	tracked_link :: proc "contextless" (list, b: ^Tracked_Block) {
+		b.prev, b.next = list, list.next
+		if list.next != nil { list.next.prev = b }
+		list.next = b
+	}
+
+	@(private = "file")
+	tracked_unlink :: proc "contextless" (b: ^Tracked_Block) {
+		b.prev.next = b.next
+		if b.next != nil { b.next.prev = b.prev }
+	}
+
+	@(private = "file")
+	tracked_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, align: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+		list := (^Tracked_Block)(data)
+		b := old == nil ? nil : (^Tracked_Block)(uintptr(old) - size_of(Tracked_Block))
+		#partial switch mode {
+		case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+			zeroed := mode == .Alloc || mode == .Resize
+			if b != nil && align <= 16 && b.base == b {
+				tracked_unlink(b)
+				grown := (^Tracked_Block)(c_realloc(b, uint(size + size_of(Tracked_Block))))
+				tracked_link(list, grown == nil ? b : grown)
+				if grown == nil { return nil, .Out_Of_Memory }
+				grown.base = grown
+				out := ([^]byte)(uintptr(grown) + size_of(Tracked_Block))
+				if zeroed && size > old_size { runtime.mem_zero(out[old_size:], size - old_size) }
+				return out[:size], nil
+			}
+			slack := align > 16 ? align : 0
+			bytes := uint(size + size_of(Tracked_Block) + slack)
+			base := zeroed ? c_calloc(1, bytes) : c_malloc(bytes)
+			if base == nil { return nil, .Out_Of_Memory }
+			at := uintptr(base) + size_of(Tracked_Block)
+			if slack > 0 { at = (at + uintptr(align) - 1) &~ (uintptr(align) - 1) }
+			made := (^Tracked_Block)(at - size_of(Tracked_Block))
+			made.base = base
+			tracked_link(list, made)
+			if b != nil {
+				runtime.mem_copy_non_overlapping(rawptr(at), old, min(size, old_size))
+				tracked_unlink(b)
+				c_free(b.base)
+			}
+			return ([^]byte)(at)[:size], nil
+		case .Free:
+			if b == nil { return nil, nil }
+			tracked_unlink(b)
+			c_free(b.base)
+			return nil, nil
+		case .Query_Features:
+			(^runtime.Allocator_Mode_Set)(old)^ = {.Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed, .Free, .Query_Features}
+			return nil, nil
+		}
+		return nil, .Mode_Not_Implemented
+	}
+
+	vm_embed_init :: proc(vm: ^VM) {
+		vm.ctx.allocator = {tracked_proc, &vm.embed.blocks}
+		vm.ctx.temp_allocator = {tracked_proc, &vm.embed.blocks}
+		seed := u64(time.tick_now()._nsec) ~ u64(uintptr(vm)) >> 12
+		vm.embed.handles.serial, vm.embed.refs.serial = seed & HANDLE_SERIAL_MASK, seed >> 20 & HANDLE_SERIAL_MASK
+	}
+
+	vm_destroy :: proc "contextless" (vm: ^VM) {
+		e := &vm.embed
+		if e.depth != 0 { misuse("a VM was freed while it was running") }
+		watch_stop(vm)
+		atomics_abandon(vm)
+		context = vm.ctx
+		for m in vm.modules.all { if m.body != nil { runtime.heap_free(raw_data(m.body.code.source.lines)) } }
+		vm.heap.collecting = true
+		heap_destroy(vm)
+		re_context_destroy(&vm.regexp)
+		runtime.heap_free(vm.builtins.json_writer.buf)
+		c_free(e.handles.slots)
+		c_free(e.refs.slots)
+		for b := e.blocks.next; b != nil; {
+			next := b.next
+			c_free(b.base)
+			b = next
+		}
+		pages_unmap(uintptr(vm), size_of(VM_Region))
+	}
+
+	host_console_write :: proc "contextless" (vm: ^VM, fd: int, text: string) -> bool {
+		if vm.embed.console == nil { return false }
+		vm.embed.console(vm.embed.console_data, fd == STDERR, raw_data(text), len(text))
+		return true
+	}
+
+	@(private = "file")
+	host_invoke :: proc "contextless" (vm: ^VM, self, target: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+		if native_stack_low(vm) { return throw_stack_overflow(vm) }
+		e := &vm.embed
+		f := (^Host_Function)(vm.callee)
+		n, floor, level := e.handles.n, e.floor, e.level
+		inline: [HOST_ARGS_INLINE]Handle = ---
+		values := ([^]Handle)(&inline)
+		if argc > HOST_ARGS_INLINE {
+			values = ([^]Handle)(c_malloc(uint(argc) * size_of(Handle)))
+			if values == nil { return throw_range(vm, "Out of memory") }
+		}
+		for v, i in args[:argc] { values[i] = handle_new(vm, v) }
+		info := Host_Arguments{f.user, handle_new(vm, self), handle_new(vm, target), values, uint(argc)}
+		e.floor = {u32(e.handles.n), level}
+		if e.fp_foreign { fp_set(e.fp_host) }
+		result := f.callback(vm, &info)
+		if e.fp_foreign {
+			e.fp_host = fp_get()
+			fp_set(FP_DEFAULT)
+		}
+		if argc > HOST_ARGS_INLINE { c_free(values) }
+		res, ok = handle_get(vm, result)
+		e.handles.n, e.floor, e.level = n, floor, level
+		thrown := e.pending
+		e.pending = EMPTY
+		if ok { return }
+		if thrown == EMPTY { return throw_type(vm, "%s failed without an exception", f.name) }
+		return throw_value(vm, thrown)
+	}
+
+	@(private = "file")
+	host_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { return host_invoke(vm, this, UNDEFINED, args, argc) }
+
+	@(private = "file")
+	host_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+		name := (^Host_Function)(vm.callee).name
+		res = host_invoke(vm, UNDEFINED, this, args, argc) or_return
+		if !is_object(res) { return throw_type(vm, "Constructor %s must return an object", name) }
+		return res, true
+	}
+
+	@(private = "file")
+	host_function_finalize :: proc "contextless" (vm: ^VM, c: ^Cell) {
+		f := (^Host_Function)(c)
+		f.release(f.user)
+	}
+
+	host_function_new :: proc "contextless" (vm: ^VM, name: string, length: int, callback: Host_Callback, data: rawptr, release: Host_Release) -> ^Host_Function {
+		text := str_from_utf8(vm, name)
+		shape := shape_root(vm, vm.protos[.Function], .Native_Function, 0)
+		f := (^Host_Function)(alloc_uninit(vm, size_of(Host_Function)))
+		cell_set_header(f, shape.header)
+		f.bf = empty_elements()
+		f.call, f.name, f.length = host_call, text, u16(clamp(length, 0, int(max(u16))))
+		f.data = {UNDEFINED, UNDEFINED}
+		f.flags += {.Callable, .Exotic}
+		f.callback, f.user, f.release = callback, data, release
+		barrier_cell(vm, f)
+		if release != nil { gc_finalizer(vm, f, host_function_finalize) }
+		return f
+	}
+
+	host_constructor_init :: proc "contextless" (vm: ^VM, f: ^Host_Function, prototype: ^Object) {
+		f.construct = host_construct
+		f.flags += {.Constructor}
+		fn_materialize(vm, f)
+		put(vm, f, vm.names.prototype, from_cell(prototype), {})
+		put(vm, prototype, vm.names.constructor, from_cell(f), ATTR_HIDDEN)
+	}
+
+	@(private = "file")
+	host_object_finalize :: proc "contextless" (vm: ^VM, c: ^Cell) {
+		o := (^Host_Object)(c)
+		o.class.finalize(o.data)
+	}
+
+	host_object_new :: proc "contextless" (vm: ^VM, class: ^Host_Class, data: rawptr, proto: ^Object) -> ^Host_Object {
+		o := (^Host_Object)(new_object_kind(vm, .Host, size_of(Host_Object), proto))
+		o.class, o.data = class, data
+		if class.finalize != nil { gc_finalizer(vm, o, host_object_finalize) }
+		return o
+	}
+
+	@(private = "file")
+	host_memory_finalize :: proc "contextless" (vm: ^VM, c: ^Cell) {
+		m := (^Host_Memory)(c)
+		m.release(m.data)
+	}
+
+	host_buffer_new :: proc "contextless" (vm: ^VM, bytes: [^]u8, len: int, release: Host_Release, data: rawptr) -> ^Array_Buffer {
+		m := (^Host_Memory)(alloc(vm, size_of(Host_Memory), .Bytes))
+		m.release, m.data = release, data
+		b := buffer_new_empty(vm, vm.protos[.Array_Buffer])
+		b.data, b.store = bytes, m
+		b.len, b.cap, b.max_len = len, len, len
+		barrier(vm, b, from_cell(m))
+		if release != nil { gc_finalizer(vm, m, host_memory_finalize) }
+		return b
+	}
+
+	@(private = "file")
+	host_text :: proc(vm: ^VM, h: Handle) -> (text: string, ok: bool) {
+		v: Value
+		v, ok = handle_get(vm, h)
+		if !ok {
+			vm.exception = vm.embed.pending
+			vm.embed.pending = EMPTY
+			return
+		}
+		if v == UNDEFINED || v == NULL { return "", false }
+		return source_text(vm, to_str(vm, v) or_return)
+	}
+
+	@(private = "file")
+	host_module_resolve :: proc(vm: ^VM, specifier, referrer: string) -> (name: string, ok: bool) {
+		scope := scope_open(vm)
+		defer scope_close(vm, scope, UNDEFINED)
+		a, b := host_cstring(specifier), host_cstring(referrer)
+		defer { delete(a); delete(b) }
+		return host_text(vm, vm.embed.resolve(vm, vm.embed.loader_data, a, b))
+	}
+
+	@(private = "file")
+	host_module_load :: proc(vm: ^VM, name, type: string) -> (text: string, ok: bool) {
+		scope := scope_open(vm)
+		defer scope_close(vm, scope, UNDEFINED)
+		a, b := host_cstring(name), host_cstring(type)
+		defer { delete(a); delete(b) }
+		return host_text(vm, vm.embed.load(vm, vm.embed.loader_data, a, b))
+	}
+
+	@(private = "file")
+	host_module_meta :: proc(vm: ^VM, name: string, meta: ^Object) { put(vm, meta, vm.names.url, from_cell(str_from_utf8(vm, name))) }
+
+	@(private = "file")
+	host_cstring :: proc(s: string) -> cstring {
+		out := make([]u8, len(s) + 1)
+		copy(out, s)
+		return cstring(raw_data(out))
+	}
+
+	host_loader_set :: proc "contextless" (vm: ^VM, resolve: Host_Resolve, load: Host_Load, data: rawptr) {
+		vm.embed.resolve, vm.embed.load, vm.embed.loader_data = resolve, load, data
+		vm.modules.host = resolve == nil || load == nil ? {} : {host_module_resolve, host_module_load, host_module_meta}
+	}
+}

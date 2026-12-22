@@ -21,6 +21,7 @@ Re_Context :: struct {
 	vm:        ^VM,
 	parsed:    Re_Parsed,
 	resume:    int,
+	fuel:      u64,
 }
 
 Re_Parsed :: struct { re: ^Regexp, ast: Re_Ast, arena: Arena }
@@ -186,7 +187,11 @@ run_units :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Pr
 		if unicode && start > 0 && start < length && at[0] & 0xfc00 == 0xdc00 && at[-1] & 0xfc00 == 0xd800 { at = at[-1:] }
 	}
 	regs := raw_data(ctx.stack)[table + RE_FIXED_REGS:]
-	regs[-2] = fuel
+	when EMBED {
+		ctx.fuel = fuel
+		regs[-2] = RE_PORTION
+		regs[-4] = RE_STARTS
+	} else { regs[-2] = fuel }
 	if table > 0 {
 		regs[-3] = u64(uintptr(raw_data(ctx.stack)))
 		runtime.mem_zero(raw_data(ctx.stack), table * 8)
@@ -208,6 +213,7 @@ run_units :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Pr
 		ctx.committed = RE_STACK_KEEP
 	}
 	if uintptr(end) <= RE_SPENT {
+		when EMBED { if uintptr(end) == RE_SPENT && interrupt_pending(ctx.vm) { return .Too_Complex } }
 		if uintptr(end) == RE_SPENT { ctx.resume = int(uintptr(regs[0]) - uintptr(base)) / size_of(T) }
 		return Re_Result(uintptr(end))
 	}

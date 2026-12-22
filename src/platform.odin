@@ -158,6 +158,7 @@ when ODIN_OS == .Darwin {
 		pthread_get_stacksize_np :: proc(thread: posix.pthread_t) -> uint ---
 	}
 	native_stack_bounds :: proc "contextless" () -> (low, high: uintptr) {
+		when EMBED { if stack_override[1] != 0 { return stack_override[0], stack_override[1] } }
 		self := posix.pthread_self()
 		high = pthread_get_stackaddr_np(self)
 		return high - uintptr(pthread_get_stacksize_np(self)), high
@@ -194,6 +195,7 @@ when ODIN_OS == .Darwin {
 
 	@(private = "file", thread_local) thread_stack: [2]uintptr
 	native_stack_bounds :: proc "contextless" () -> (low, high: uintptr) {
+		when EMBED { if stack_override[1] != 0 { return stack_override[0], stack_override[1] } }
 		if thread_stack[1] == 0 {
 			ok: bool
 			low, high, ok = main_stack_bounds()
@@ -211,6 +213,8 @@ when ODIN_OS == .Darwin {
 		intrinsics.syscall(SYS_FUTEX, uintptr(at), FUTEX_WAKE_PRIVATE, all ? uintptr(max(i32)) : 1)
 	}
 }
+
+when EMBED { @(thread_local) stack_override: [2]uintptr }
 
 Thread_Entry :: #type proc "c" (data: rawptr) -> rawptr
 

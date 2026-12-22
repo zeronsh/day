@@ -42,6 +42,7 @@ console_method :: proc($FD: int, $FORMATTED: bool) -> Native_Fn {
 			write_plain(vm, &sb, v)
 		}
 		strings.write_byte(&sb, '\n')
+		when EMBED { if host_console_write(vm, FD, string(sb.buf[:])) { return UNDEFINED, true } }
 		sys_write(FD, string(sb.buf[:]))
 		return UNDEFINED, true
 	}

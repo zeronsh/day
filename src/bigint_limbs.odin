@@ -8,6 +8,14 @@ KARATSUBA_SQR_LIMBS :: 64
 RECURSIVE_DIV_LIMBS :: 40
 RADIX_SPLIT_LIMBS   :: 20
 
+LIMBS_POLL :: 512
+when EMBED {
+	@(thread_local) limb_vm: ^VM
+	limbs_stopped :: proc "contextless" () -> bool { return limb_vm != nil && interrupt_cut(limb_vm) }
+} else {
+	limbs_stopped :: #force_inline proc "contextless" () -> bool { return false }
+}
+
 limb_scratch :: #force_inline proc "contextless" (n: int) -> [^]u64 {
 	return ([^]u64)(runtime.heap_alloc(max(n, 1) * 8, false))
 }
@@ -214,6 +222,7 @@ limbs_mul_n :: proc "contextless" (r, a, b: [^]u64, n: int, scratch: [^]u64) {
 		limbs_mul_school(r, a, n, b, n)
 		return
 	}
+	if n >= LIMBS_POLL && limbs_stopped() { return }
 	h := (n + 1) / 2
 	l := n - h
 	negative := false
@@ -253,6 +262,7 @@ limbs_mul :: proc "contextless" (r, a: [^]u64, na: int, b: [^]u64, nb: int) {
 	}
 	scratch := limb_scratch(karatsuba_scratch(nb) + 2 * nb)
 	defer limb_release(scratch)
+	when EMBED { defer if limbs_stopped() { r[na + nb - 1] = max(u64) } }
 	limbs_mul_n(r, a, b, nb, scratch)
 	if na == nb { return }
 	part, rest := scratch, scratch[2 * nb:]
@@ -394,6 +404,7 @@ limbs_div_fix :: proc "contextless" (q: [^]u64, nq: int, a, d: [^]u64, nd: int, 
 
 limbs_div_recursive :: proc "contextless" (q, a, d: [^]u64, n: int, v: u64, scratch: [^]u64) -> (top: u64) {
 	if n < RECURSIVE_DIV_LIMBS { return limbs_div_school(q, a, 2 * n, d, n, v) }
+	if n >= LIMBS_POLL && limbs_stopped() { return 0 }
 	l := n / 2
 	h := n - l
 	top = limbs_div_recursive(q[l:], a[2 * l:], d[l:], h, v, scratch)
@@ -533,6 +544,7 @@ limbs_to_digits_school :: proc "contextless" (t: ^Radix_Tower, a: [^]u64, n: int
 }
 
 limbs_to_digits_split :: proc "contextless" (t: ^Radix_Tower, a: [^]u64, n, level: int, out: [^]u8, width: int) {
+	if limbs_stopped() { return }
 	n, level := limbs_trim(a, n), level
 	if n <= RADIX_SPLIT_LIMBS || level < 0 {
 		limbs_to_digits_school(t, a, n, out, width)
@@ -615,6 +627,7 @@ limbs_from_digits_school :: proc "contextless" (t: ^Radix_Tower, s: string, r: [
 }
 
 limbs_from_digits_split :: proc "contextless" (t: ^Radix_Tower, s: string, level: int, r: [^]u64) -> int {
+	if limbs_stopped() { return 0 }
 	if len(s) <= t.digits * RADIX_SPLIT_LIMBS || level < 0 { return limbs_from_digits_school(t, s, r) }
 	low := t.digits << uint(level)
 	if len(s) <= low { return limbs_from_digits_split(t, s, level - 1, r) }

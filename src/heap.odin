@@ -347,12 +347,19 @@ heap_exhaust :: proc "contextless" (vm: ^VM) {
 
 heap_over :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
 	h := &vm.heap
+	when EMBED { if interrupt_pending(vm) { return true } }
 	if h.refused { return true }
 	if h.young > 0 { gc_collect(vm, true) }
 	if h.live + h.external >= h.limit - h.limit >> 5 { return true }
 	h.limit_at = h.limit
 	h.exhausted = false
 	stack_limits_reset(vm)
+	when EMBED {
+		if interrupt_pending(vm) {
+			h.exhausted = true
+			return true
+		}
+	}
 	return false
 }
 
@@ -712,6 +719,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	shapes_mark_roots(vm)
 	atoms_roots(vm, full, visit_cell)
 	jobs_roots(vm, full, visit_cell)
+	when EMBED { embed_roots(vm) }
 	drain(vm)
 
 	if full {

@@ -39,4 +39,5 @@ VM :: struct {
 	ctx:         runtime.Context,
 	native_limit: uintptr,
 	host:        rawptr,
+	embed:       Embed,
 }

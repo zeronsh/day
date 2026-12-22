@@ -176,18 +176,18 @@ wait_result :: proc "contextless" (vm: ^VM, async: bool, value: Value) -> Value 
 }
 
 @(private="file")
-wait_blocking :: proc "contextless" (addr: rawptr, deadline: time.Tick, timed: bool) -> (notified: bool) {
-	cond: Signal
-	w := Waiter{addr = addr, wake = &cond}
+wait_blocking :: proc "contextless" (vm: ^VM, addr: rawptr, deadline: time.Tick, timed: bool) -> (notified: bool) {
+	own: Signal
+	cond := &own
+	when EMBED { cond = &vm.embed.wake }
+	w := Waiter{addr = addr, wake = cond}
 	waiter_append((^Waiter)(rawptr(&w)))
 	for !w.notified {
-		if !timed {
-			signal_wait(&cond, &waiters.mutex)
-			continue
-		}
-		left := time.tick_diff(time.tick_now(), deadline)
-		if left <= 0 { break }
-		signal_wait(&cond, &waiters.mutex, i64(left))
+		seen := intrinsics.atomic_load(cond)
+		when EMBED { if interrupt_pending(vm) { break } }
+		left := timed ? time.tick_diff(time.tick_now(), deadline) : 0
+		if timed && left <= 0 { break }
+		signal_wait_since(cond, seen, &waiters.mutex, i64(left))
 	}
 	if !w.notified { waiter_remove((^Waiter)(rawptr(&w))) }
 	return w.notified
@@ -238,8 +238,9 @@ do_wait :: proc "contextless" (vm: ^VM, args: [^]Value, argc: int, async: bool) 
 		return wait_result(vm, false, s), true
 	}
 	if !async {
-		notified := wait_blocking(addr, deadline, timed)
+		notified := wait_blocking(vm, addr, deadline, timed)
 		unlock(&waiters.mutex)
+		when EMBED { if !notified && interrupt_pending(vm) { return interrupt_throw(vm) } }
 		return wait_string(vm, notified ? "ok" : "timed-out"), true
 	}
 	if timed && ms == 0 {
@@ -332,6 +333,12 @@ atomics_poll :: proc "contextless" (vm: ^VM, until: time.Tick, bounded: bool) ->
 	}
 	if state.pending == nil && state.promises != nil { state.promises = nil }
 	return settled
+}
+
+atomics_abandon :: proc "contextless" (vm: ^VM) {
+	lock(&waiters.mutex)
+	for w := vm.builtins.waits.pending; w != nil; w = w.next_async { if !w.notified { waiter_remove(w) } }
+	unlock(&waiters.mutex)
 }
 
 init_atomics :: proc(vm: ^VM) {

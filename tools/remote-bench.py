@@ -42,7 +42,7 @@ def build(tree, label):
     path = os.path.join(out, label + ("" if not mode else ".o"))
     with open(os.path.join(tree, "build.sh")) as script:
         text = script.read()
-    options = re.findall(r"-(?:o|source-code-locations):\w+", re.search(r"release\).*", text)[0])
+    options = re.findall(r"-(?:o|source-code-locations):\w+", re.search(r"small=.*|release\).*", text)[0])
     unwind = r"-Wl,-no_compact_unwind" if target.startswith("darwin") else r"-Wl,-T,tools/no-unwind.ld|-Wl,--no-eh-frame-hdr"
     link[label] = " ".join(re.findall(unwind, text))
     subprocess.run(["odin", "build", os.path.join(tree, "cmd/day"), "-target:" + target, "-microarch:" + arch,

@@ -508,6 +508,15 @@ module_run :: proc(vm: ^VM, m: ^Module) -> (promise: ^Promise, ok: bool) {
 	return module_evaluate(vm, m), true
 }
 
+module_import :: proc(vm: ^VM, m: ^Module) -> (promise: ^Promise, ok: bool) {
+	context = vm.ctx
+	if m.id not_in vm.modules.registry { vm.modules.registry[m.id] = m }
+	done := module_run(vm, m) or_return
+	promise = promise_new(vm)
+	promise_perform_then(vm, done, module_callback(vm, m, import_fulfilled, from_cell(promise)), module_callback(vm, m, import_rejected, from_cell(promise)))
+	return promise, true
+}
+
 module_main :: proc(vm: ^VM, name: string) -> (promise: ^Promise, ok: bool) {
 	context = vm.ctx
 	m := module_fetch(vm, name, "", "") or_return
