@@ -127,6 +127,8 @@ Op :: enum u8 {
 	ImportMeta,
 	Debugger,
 
+	UsingOpen, UsingAdd, UsingFail, UsingStep,
+
 	Exit,
 	GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim,
 	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly,

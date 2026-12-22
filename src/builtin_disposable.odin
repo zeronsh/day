@@ -1,6 +1,6 @@
 package day
 
-Dispose_Call :: enum i32 { Method, Method_Ignore_Result, Adopted, Deferred, Await_Only }
+Dispose_Call :: enum i32 { Method, Method_Sync, Method_Ignore_Result, Adopted, Deferred, Await_Only }
 
 Disposable_Stack :: struct {
 	using obj: Object,
@@ -48,29 +48,35 @@ stack_active :: proc "contextless" (vm: ^VM, this: Value, async: bool) -> (s: ^D
 }
 
 @(private="file")
-resource_push :: proc "contextless" (vm: ^VM, s: ^Disposable_Stack, kind: Dispose_Call, value, method: Value) {
-	array_push(vm, s.resources, from_int(i32(kind)))
-	array_push(vm, s.resources, value)
-	array_push(vm, s.resources, method)
+resource_push :: proc "contextless" (vm: ^VM, list: ^Object, kind: Dispose_Call, value, method: Value) {
+	array_push(vm, list, from_int(i32(kind)))
+	array_push(vm, list, value)
+	array_push(vm, list, method)
 }
 
 @(private="file")
-stack_use :: proc "contextless" (vm: ^VM, this, value: Value, async: bool) -> (res: Value, ok: bool) {
-	s := stack_active(vm, this, async) or_return
+resource_add :: proc "contextless" (vm: ^VM, list: ^Object, value: Value, async: bool) -> (ok: bool) {
 	if is_nullish(value) {
-		if async { resource_push(vm, s, .Await_Only, UNDEFINED, UNDEFINED) }
-		return value, true
+		if async { resource_push(vm, list, .Await_Only, UNDEFINED, UNDEFINED) }
+		return true
 	}
-	if !is_object(value) { return throw_type(vm, "%s is not an object", value) }
-	kind := Dispose_Call.Method
+	if !is_object(value) { throw_type(vm, "%s is not an object", value); return false }
+	kind := async ? Dispose_Call.Method : .Method_Sync
 	method := UNDEFINED
 	if async { method = get_method(vm, value, vm.names.Symbol_asyncDispose) or_return }
 	if method == UNDEFINED {
 		if async { kind = .Method_Ignore_Result }
 		method = get_method(vm, value, vm.names.Symbol_dispose) or_return
 	}
-	if method == UNDEFINED { return throw_type(vm, "%s is not disposable", value) }
-	resource_push(vm, s, kind, value, method)
+	if method == UNDEFINED { throw_type(vm, "%s is not disposable", value); return false }
+	resource_push(vm, list, kind, value, method)
+	return true
+}
+
+@(private="file")
+stack_use :: proc "contextless" (vm: ^VM, this, value: Value, async: bool) -> (res: Value, ok: bool) {
+	s := stack_active(vm, this, async) or_return
+	resource_add(vm, s.resources, value, async) or_return
 	return value, true
 }
 
@@ -78,7 +84,7 @@ stack_use :: proc "contextless" (vm: ^VM, this, value: Value, async: bool) -> (r
 stack_adopt :: proc "contextless" (vm: ^VM, this, value, fn: Value, async: bool) -> (res: Value, ok: bool) {
 	s := stack_active(vm, this, async) or_return
 	require_callable(vm, fn) or_return
-	resource_push(vm, s, .Adopted, value, fn)
+	resource_push(vm, s.resources, .Adopted, value, fn)
 	return value, true
 }
 
@@ -86,7 +92,7 @@ stack_adopt :: proc "contextless" (vm: ^VM, this, value, fn: Value, async: bool)
 stack_defer :: proc "contextless" (vm: ^VM, this, fn: Value, async: bool) -> (res: Value, ok: bool) {
 	s := stack_active(vm, this, async) or_return
 	require_callable(vm, fn) or_return
-	resource_push(vm, s, .Deferred, UNDEFINED, fn)
+	resource_push(vm, s.resources, .Deferred, UNDEFINED, fn)
 	return UNDEFINED, true
 }
 
@@ -113,7 +119,7 @@ resource_pop :: proc "contextless" (list: ^Object) -> (kind: Dispose_Call, value
 
 resource_dispose :: proc "contextless" (vm: ^VM, kind: Dispose_Call, value, method: Value) -> (Value, bool) {
 	switch kind {
-	case .Method, .Method_Ignore_Result: return call(vm, method, value)
+	case .Method, .Method_Sync, .Method_Ignore_Result: return call(vm, method, value)
 	case .Adopted:    return call(vm, method, UNDEFINED, value)
 	case .Deferred:   return call(vm, method, UNDEFINED)
 	case .Await_Only:
@@ -127,6 +133,11 @@ take_exception :: proc "contextless" (vm: ^VM) -> Value {
 	return e
 }
 
+@(private="file")
+dispose_suppress :: proc "contextless" (vm: ^VM, pending, error: Value) -> Value {
+	return pending == EMPTY ? error : new_suppressed_error(vm, error, pending)
+}
+
 disposable_dispose :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	s := stack_brand(vm, this, false) or_return
 	if s.disposed { return UNDEFINED, true }
@@ -137,7 +148,7 @@ disposable_dispose :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 		if !found { break }
 		if _, called := resource_dispose(vm, kind, value, method); !called {
 			e := take_exception(vm)
-			pending = pending == EMPTY ? e : new_suppressed_error(vm, e, pending)
+			pending = dispose_suppress(vm, pending, e)
 		}
 	}
 	if pending != EMPTY { return throw_value(vm, pending) }
@@ -160,6 +171,69 @@ async_disposable_move :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 async_disposable_disposed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	s := stack_brand(vm, this, true) or_return
 	return from_bool(s.disposed), true
+}
+
+USING_LIST, USING_ERROR, USING_AWAIT :: 0, 1, 2
+Using_Await :: enum i32 { None, Needed, Done }
+
+op_using_open :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	s := r[ins_a(i):]
+	s[USING_LIST], s[USING_ERROR], s[USING_AWAIT] = from_cell(new_array(vm, 0)), EMPTY, from_int(i32(Using_Await.None))
+	return true
+}
+
+op_using_add :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	return resource_add(vm, as_object(r[ins_a(i)]), r[ins_b(i)], ins_x(i) != 0)
+}
+
+op_using_fail :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
+	s := r[ins_a(i):]
+	s[USING_ERROR] = dispose_suppress(vm, s[USING_ERROR], r[ins_b(i)])
+	return true
+}
+
+op_using_step :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (offset: int, ok: bool) {
+	s := r[ins_a(i):]
+	list := as_object(s[USING_LIST])
+	for {
+		n := elem_hdr(list).len
+		needed := Using_Await(as_int(s[USING_AWAIT])) == .Needed
+		if needed && (n == 0 || Dispose_Call(as_int(list.bf[n - DISPOSE_SLOTS + DISPOSE_KIND])) == .Method_Sync) {
+			s[USING_AWAIT] = from_int(i32(Using_Await.None))
+			r[ins_b(i)] = UNDEFINED
+			return ins_sc(i), true
+		}
+		kind, value, method, found := resource_pop(list)
+		if !found { break }
+		if kind == .Await_Only {
+			if Using_Await(as_int(s[USING_AWAIT])) == .None { s[USING_AWAIT] = from_int(i32(Using_Await.Needed)) }
+			continue
+		}
+		result, called := resource_dispose(vm, kind, value, method)
+		if !called && kind != .Method_Ignore_Result {
+			s[USING_ERROR] = dispose_suppress(vm, s[USING_ERROR], take_exception(vm))
+			continue
+		}
+		if kind == .Method_Sync { continue }
+		if kind == .Method_Ignore_Result { result = called ? UNDEFINED : dispose_rejected(vm, take_exception(vm)) }
+		s[USING_AWAIT] = from_int(i32(Using_Await.Done))
+		r[ins_b(i)] = result
+		return ins_sc(i), true
+	}
+	if s[USING_ERROR] != EMPTY {
+		throw_value(vm, s[USING_ERROR])
+		return 0, false
+	}
+	return 0, true
+}
+
+dispose_rejected :: proc "contextless" (vm: ^VM, reason: Value) -> Value { todo("dispose_rejected") }
+
+register_using_ops :: proc(d: Dispatch) {
+	d[Op.UsingOpen] = slow(op_using_open, 0)
+	d[Op.UsingAdd] = slow(op_using_add, 0)
+	d[Op.UsingFail] = slow(op_using_fail, 0)
+	d[Op.UsingStep] = slow_jump(op_using_step, 0)
 }
 
 init_disposable :: proc(vm: ^VM) {

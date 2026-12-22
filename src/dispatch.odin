@@ -185,6 +185,7 @@ interp_init :: proc(vm: ^VM) {
 	register_semantic_ops(table)
 	register_async_ops(table)
 	register_module_ops(table)
+	register_using_ops(table)
 	vm.disp = table
 	vm.stack = make([]Value, STACK_SLOTS)
 	vm.base = nil
