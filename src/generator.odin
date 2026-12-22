@@ -39,6 +39,18 @@ gen_new :: proc "contextless" (vm: ^VM, r: [^]Value, kind: Kind, proto: ^Object)
 }
 
 @(private="file")
+gen_trace :: proc "contextless" (vm: ^VM, o: ^Object, weak: bool) {
+	g := (^Generator)(o)
+	h := &vm.heap
+	mark_cell(h, g.callee)
+	mark_cell(h, g.next)
+	mark_cell(h, g.owner)
+	if g.state == .Done || g.state == .Draining || (g.state == .Running && g.wait == .None) { return }
+	regs := uintptr(gen_regs(g))
+	mark_range(h, regs, regs + uintptr(8 * g.n_regs))
+}
+
+@(private="file")
 gen_run :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v: Value) -> (res: Value, ok: bool) {
 	f := frame_open(vm, g.callee, from_cell(g)) or_return
 	copy_registers(f, gen_regs(g), g.n_regs)
@@ -157,6 +169,7 @@ yield_leave :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (res: Val
 			return UNDEFINED, true
 		}
 		gen_save(vm, g, r)
+		g.wait = .Hold
 		return v, true
 	}
 	gen_save(vm, g, r)
@@ -340,7 +353,7 @@ unwind_async :: proc "contextless" (vm: ^VM, r: [^]Value) -> bool {
 async_resume :: proc "contextless" (vm: ^VM, g: ^Generator, v: Value, rejected: bool) -> bool {
 	kind := rejected ? Gen_Resume.Throw : Gen_Resume.Next
 	wait := g.wait
-	g.wait = .None
+	g.wait = .Hold
 	if g.kind == .Generator {
 		res, ok := gen_run(vm, g, kind, v)
 		if g.wait == .Await { return true }
@@ -355,7 +368,7 @@ async_resume :: proc "contextless" (vm: ^VM, g: ^Generator, v: Value, rejected: 
 	case .Drain:
 		async_gen_complete(vm, g, v, true, rejected)
 		async_gen_drain(vm, g)
-	case .None:
+	case .None, .Hold:
 	}
 	return true
 }
@@ -411,6 +424,7 @@ async_gen_yield :: proc "contextless" (vm: ^VM, g: ^Generator, v: Value) {
 async_gen_resume :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v: Value) {
 	if kind == .Return && g.state != .Start && ins_x(g.pc[-1]) == 0 {
 		g.state = .Running
+		g.wait = .Hold
 		p, ok := await_target(vm, v)
 		if ok {
 			g.wait = .Return
@@ -432,7 +446,7 @@ async_gen_run :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v
 			async_gen_drain(vm, g)
 			return
 		}
-		if g.wait != .None { return }
+		if g.wait != .Hold { return }
 		async_gen_complete(vm, g, res, false, false)
 		q := request_first(g)
 		if q == nil {
@@ -582,6 +596,8 @@ register_async_ops :: proc(d: Dispatch) {
 }
 
 init_generator :: proc(vm: ^VM) {
+	gc_hooks(vm, .Generator, {trace = gen_trace})
+	gc_hooks(vm, .Async_Generator, {trace = gen_trace})
 	proto := vm.protos[.Generator]
 	vm.builtins.generator_next = from_cell(def_fn(vm, proto, "next", 1, generator_method(.Next), .Generator_Next))
 	def_fn(vm, proto, "return", 1, generator_method(.Return))

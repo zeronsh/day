@@ -443,10 +443,11 @@ promise_static_reject :: proc "contextless" (vm: ^VM, this: Value, args: [^]Valu
 @(private="file")
 promise_static_try :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	if !is_object(this) { return throw_type(vm, "Promise.try called on a non-object") }
-	c := new_capability(vm, this) or_return
 	v, called := call(vm, arg(args, argc, 0), UNDEFINED, ..args[min(1, argc):argc])
-	if !called { return capability_abrupt(vm, c) }
-	capability_settle(vm, c, v, false) or_return
+	if called { return promise_resolve_with(vm, this, v) }
+	reason := take_exception(vm)
+	c := new_capability(vm, this) or_return
+	capability_settle(vm, c, reason, true) or_return
 	return capability_promise(c), true
 }
 
