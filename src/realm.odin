@@ -8,6 +8,7 @@ Builtin_State :: struct {
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
 	throw_type_error: ^Object,
+	eval:             ^Object,
 	start:            time.Tick,
 }
 
@@ -33,6 +34,12 @@ realm_init :: proc(vm: ^VM) {
 	vm.builtins.host_roots = new_array(vm, 0)
 	jobs_init(vm)
 
+	init_function(vm)
+	init_object(vm)
+	init_error(vm)
+	init_boolean(vm)
+	init_reflect(vm)
+	init_proxy(vm)
 	init_console(vm)
 }
 

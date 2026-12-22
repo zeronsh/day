@@ -1,5 +1,8 @@
 package day
 
+import "core:strings"
+import "core:mem/virtual"
+
 fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 	if .Exotic not_in o.flags { return }
 	o.flags -= {.Exotic}
@@ -7,6 +10,10 @@ fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 	case .Native_Function:
 		f := (^Native_Function)(o)
 		put(vm, o, vm.names.length, from_int(i32(f.length)), {.Configurable})
+		put(vm, o, vm.names.name, from_cell(f.name), {.Configurable})
+	case .Bound_Function:
+		f := (^Bound_Function)(o)
+		put(vm, o, vm.names.length, f.length, {.Configurable})
 		put(vm, o, vm.names.name, from_cell(f.name), {.Configurable})
 	case .Function:
 		code := (^Function)(o).code
@@ -24,4 +31,261 @@ fn_materialize :: proc "contextless" (vm: ^VM, o: ^Object) {
 			put(vm, o, vm.names.prototype, from_cell(proto), {.Writable})
 		}
 	}
+}
+
+Dynamic_Kind :: enum u8 { Normal, Generator, Async, Async_Generator }
+
+@(rodata)
+DYNAMIC_PREFIX := [Dynamic_Kind]string{
+	.Normal          = "function anonymous(",
+	.Generator       = "function* anonymous(",
+	.Async           = "async function anonymous(",
+	.Async_Generator = "async function* anonymous(",
+}
+
+@(rodata)
+DYNAMIC_PROTO := [Dynamic_Kind]Proto{
+	.Normal          = .Function,
+	.Generator       = .Generator_Function,
+	.Async           = .Async_Function,
+	.Async_Generator = .Async_Generator_Function,
+}
+
+@(private="file")
+parses_alone :: proc(vm: ^VM, text: string) -> bool {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	src := Source{"anonymous", text}
+	context.allocator = virtual.arena_allocator(&arena)
+	_, err := parse(&src, {goal = .Script})
+	if e, bad := err.?; bad {
+		throw_syntax(vm, "%s", e.msg)
+		return false
+	}
+	return true
+}
+
+create_dynamic_function :: proc "contextless" (vm: ^VM, new_target: Value, args: [^]Value, argc: int, kind: Dynamic_Kind) -> (res: Value, ok: bool) {
+	new_target := new_target
+	if !is_object(new_target) { new_target = from_cell(vm.callee) }
+	sb: Str_Builder
+	sb_init(vm, &sb)
+	for i in 0 ..< argc - 1 {
+		if i > 0 { sb_unit(&sb, ',') }
+		s := to_str(vm, args[i]) or_return
+		sb_str(&sb, s)
+	}
+	params_str := sb_finish(&sb) or_return
+	body_str := empty_string(vm)
+	if argc > 0 { body_str = to_str(vm, args[argc - 1]) or_return }
+
+	context = vm.ctx
+	params, body := str_to_utf8(vm, params_str), str_to_utf8(vm, body_str)
+	defer delete(params)
+	defer delete(body)
+	prefix := DYNAMIC_PREFIX[kind]
+	if len(params) > 0 {
+		alone := strings.concatenate({"(", prefix, params, "\n) {\n})"})
+		defer delete(alone)
+		parses_alone(vm, alone) or_return
+	}
+	if len(body) > 0 {
+		alone := strings.concatenate({"(", prefix, "\n) {\n", body, "\n})"})
+		defer delete(alone)
+		parses_alone(vm, alone) or_return
+	}
+	text := strings.concatenate({"(", prefix, params, "\n) {\n", body, "\n})"})
+	code := compile_source(vm, "anonymous", text, {goal = .Eval}) or_return
+	fn := call(vm, from_cell(new_closure(vm, code)), UNDEFINED) or_return
+	proto := proto_from_ctor(vm, new_target, DYNAMIC_PROTO[kind]) or_return
+	if proto != vm.protos[DYNAMIC_PROTO[kind]] { set_prototype_of(vm, as_object(fn), proto) or_return }
+	return fn, true
+}
+
+function_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, this, args, argc, .Normal)
+}
+function_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, UNDEFINED, args, argc, .Normal)
+}
+generator_function_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, this, args, argc, .Generator)
+}
+generator_function_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, UNDEFINED, args, argc, .Generator)
+}
+async_function_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, this, args, argc, .Async)
+}
+async_function_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, UNDEFINED, args, argc, .Async)
+}
+async_generator_function_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, this, args, argc, .Async_Generator)
+}
+async_generator_function_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return create_dynamic_function(vm, UNDEFINED, args, argc, .Async_Generator)
+}
+
+indirect_eval :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	v := arg(args, argc, 0)
+	if !is_string(v) { return v, true }
+	context = vm.ctx
+	text := str_to_utf8(vm, as_string(v))
+	code := compile_source(vm, "eval", text, {goal = .Eval}) or_return
+	return call(vm, from_cell(new_closure(vm, code)), UNDEFINED)
+}
+
+function_proto_call :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	if !is_callable(this) { return throw_type(vm, "Function.prototype.call was called on %s, which is not a function", this) }
+	if argc == 0 { return call(vm, this, UNDEFINED) }
+	return call(vm, this, args[0], ..args[1:argc])
+}
+
+function_proto_apply :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	if !is_callable(this) { return throw_type(vm, "Function.prototype.apply was called on %s, which is not a function", this) }
+	list_arg := arg(args, argc, 1)
+	if is_nullish(list_arg) { return call(vm, this, arg(args, argc, 0)) }
+	list := array_like_to_list(vm, list_arg) or_return
+	return call(vm, this, arg(args, argc, 0), ..list.bf[:elem_hdr(list).len])
+}
+
+function_proto_bind :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	if !is_callable(this) { return throw_type(vm, "Bind must be called on a function") }
+	target := as_object(this)
+	proto := get_prototype_of(vm, target) or_return
+	n := max(argc - 1, 0)
+	bound := cast(^Bound_Function)new_object_kind(vm, .Bound_Function, size_of(Bound_Function) + n * size_of(Value), proto)
+	bound.target = target
+	bound.this = arg(args, argc, 0)
+	bound.name = empty_string(vm)
+	bound.length = from_int(0)
+	bound.n_args = n
+	for i in 0 ..< n { bound_args(bound)[i] = args[i + 1] }
+	bound.flags += {.Callable, .Exotic} + (target.flags & {.Constructor})
+	has := has_own(vm, target, vm.names.length) or_return
+	if has {
+		v := get_from(vm, target, vm.names.length, this) or_return
+		if is_number(v) {
+			length := to_integer(vm, v) or_return
+			bound.length = from_f64(max(length - f64(n), 0))
+		}
+	}
+	name := get_from(vm, target, vm.names.name, this) or_return
+	sb: Str_Builder
+	sb_init(vm, &sb)
+	sb_ascii(&sb, "bound ")
+	if is_string(name) { sb_str(&sb, as_string(name)) }
+	bound.name = sb_finish(&sb) or_return
+	barrier(vm, bound, from_cell(bound.name))
+	return from_cell(bound), true
+}
+
+function_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	if !is_callable(this) { return throw_type(vm, "Function.prototype.toString requires that 'this' be a Function") }
+	o := as_object(this)
+	if o.kind == .Function {
+		code := (^Function)(o).code
+		if code.source != nil && code.end > code.pos {
+			return from_cell(str_from_utf8(vm, code.source.text[code.pos:code.end])), true
+		}
+	}
+	sb: Str_Builder
+	sb_init(vm, &sb)
+	sb_ascii(&sb, "function ")
+	if o.kind == .Native_Function { sb_str(&sb, (^Native_Function)(o).name) }
+	sb_ascii(&sb, "() { [native code] }")
+	s := sb_finish(&sb) or_return
+	return from_cell(s), true
+}
+
+ordinary_has_instance :: proc "contextless" (vm: ^VM, c: Value, v: Value) -> (yes: bool, ok: bool) {
+	if !is_callable(c) { return false, true }
+	if as_object(c).kind == .Bound_Function { return instance_of(vm, v, from_cell((^Bound_Function)(as_object(c)).target)) }
+	if !is_object(v) { return false, true }
+	proto := get(vm, c, vm.names.prototype) or_return
+	if !is_object(proto) {
+		throw_type(vm, "Function has non-object prototype in instanceof check")
+		return false, false
+	}
+	o := as_object(v)
+	for {
+		o = get_prototype_of(vm, o) or_return
+		if o == nil { return false, true }
+		if o == as_object(proto) { return true, true }
+	}
+}
+
+instance_of :: proc "contextless" (vm: ^VM, v, c: Value) -> (yes: bool, ok: bool) {
+	if !is_object(c) {
+		throw_type(vm, "Right-hand side of 'instanceof' is not an object")
+		return false, false
+	}
+	method := get(vm, c, vm.names.Symbol_hasInstance) or_return
+	if !is_nullish(method) {
+		if !is_callable(method) {
+			throw_type(vm, "Symbol.hasInstance is not a function")
+			return false, false
+		}
+		r := call(vm, method, c, v) or_return
+		return to_bool(r), true
+	}
+	if !is_callable(c) {
+		throw_type(vm, "Right-hand side of 'instanceof' is not callable")
+		return false, false
+	}
+	return ordinary_has_instance(vm, c, v)
+}
+
+function_proto_has_instance :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
+	yes := ordinary_has_instance(vm, this, arg(args, argc, 0)) or_return
+	return from_bool(yes), true
+}
+
+throw_restricted :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	return throw_type(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
+}
+
+@(private="file")
+init_dynamic_kind :: proc(vm: ^VM, p: Proto, name: string, call_fn, construct_fn: Native_Fn, instance_proto: ^Object) {
+	proto := new_object(vm, vm.protos[.Function])
+	f := def_ctor_local(vm, p, name, 1, call_fn, construct_fn, proto)
+	set_prototype_of(vm, f, vm.ctors[.Function])
+	put(vm, proto, vm.names.constructor, from_cell(f), {.Configurable})
+	if instance_proto != nil {
+		put(vm, proto, vm.names.prototype, from_cell(instance_proto), {.Configurable})
+		put(vm, instance_proto, vm.names.constructor, from_cell(proto), {.Configurable})
+	}
+	def_tag(vm, proto, name)
+}
+
+init_function :: proc(vm: ^VM) {
+	proto := vm.protos[.Function]
+	def_ctor(vm, .Function, "Function", 1, function_call, function_construct, proto)
+	def_fn(vm, proto, "apply", 2, function_proto_apply)
+	def_fn(vm, proto, "bind", 1, function_proto_bind)
+	def_fn(vm, proto, "call", 1, function_proto_call)
+	def_fn(vm, proto, "toString", 0, function_proto_to_string)
+	has_instance := native_alloc(vm, str_from_utf8(vm, "[Symbol.hasInstance]"), 1, function_proto_has_instance)
+	put(vm, proto, vm.names.Symbol_hasInstance, from_cell(has_instance), {})
+
+	thrower := native_alloc(vm, empty_string(vm), 0, throw_restricted)
+	thrower.flags -= {.Exotic}
+	put(vm, thrower, vm.names.length, from_int(0), {})
+	put(vm, thrower, vm.names.name, from_cell(empty_string(vm)), {})
+	prevent_extensions(vm, thrower)
+	vm.builtins.throw_type_error = thrower
+	restricted := Prop_Desc{mask = {.Enumerable, .Configurable}, attrs = {.Configurable}, value = EMPTY, get = from_cell(thrower), set = from_cell(thrower)}
+	define_own(vm, proto, vm.names.caller, restricted, false)
+	define_own(vm, proto, vm.names.arguments, restricted, false)
+
+	vm.protos[.Iterator] = new_object(vm, vm.protos[.Object])
+	vm.protos[.Async_Iterator] = new_object(vm, vm.protos[.Object])
+	vm.protos[.Generator] = new_object(vm, vm.protos[.Iterator])
+	vm.protos[.Async_Generator] = new_object(vm, vm.protos[.Async_Iterator])
+	init_dynamic_kind(vm, .Generator_Function, "GeneratorFunction", generator_function_call, generator_function_construct, vm.protos[.Generator])
+	init_dynamic_kind(vm, .Async_Function, "AsyncFunction", async_function_call, async_function_construct, nil)
+	init_dynamic_kind(vm, .Async_Generator_Function, "AsyncGeneratorFunction", async_generator_function_call, async_generator_function_construct, vm.protos[.Async_Generator])
+
+	vm.builtins.eval = def_fn(vm, vm.global, "eval", 1, indirect_eval)
 }
