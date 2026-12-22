@@ -28,9 +28,18 @@ fn link(dir: &Path) {
     }
 }
 
+fn baseline(os: &str, arch: &str) -> &'static str {
+    match (os, arch) {
+        (_, "x86_64") => "x86-64-v2",
+        ("macos", _) => "apple-m1",
+        _ => "generic",
+    }
+}
+
 fn main() {
     println!("cargo::rerun-if-env-changed=DAY_LIB_DIR");
     println!("cargo::rerun-if-env-changed=DAY_LIB_MODE");
+    println!("cargo::rerun-if-env-changed=DAY_CPU");
     println!("cargo::rerun-if-changed=build.rs");
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         return;
@@ -56,8 +65,9 @@ fn main() {
         println!("cargo::rerun-if-changed={}", root.join(path).display());
     }
     let mode = env::var("DAY_LIB_MODE").unwrap_or_else(|_| "lib".into());
+    let cpu = env::var("DAY_CPU").unwrap_or_else(|_| baseline(&get("CARGO_CFG_TARGET_OS"), &get("CARGO_CFG_TARGET_ARCH")).into());
     let out = Path::new(&get("OUT_DIR")).join("day");
-    match Command::new("sh").arg("build.sh").arg(&mode).arg(&out).current_dir(&root).output() {
+    match Command::new("sh").arg("build.sh").arg(&mode).arg(&out).env("DAY_CPU", cpu).current_dir(&root).output() {
         Ok(output) if output.status.success() => link(&out),
         Ok(output) => fail(format!("./build.sh {mode} failed:\n{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))),
         Err(error) => fail(format!("./build.sh {mode} did not start: {error}")),
