@@ -716,12 +716,15 @@ JSON_SCANNED_LEVELS :: 64
 				if w.wide != (T == u16) { continue next }
 			}
 		}
-		array := l.kind == .Dense || l.kind == .Listed_Array
-		empty := array ? l.n == 0 : json_last(w) == '{'
+		last, empty := T('}'), false
+		#partial switch l.kind {
+		case .Dense, .Listed_Array: last, empty = ']', l.n == 0
+		case: empty = json_last(w) == '{'
+		}
 		json_leave(w)
 		if pretty && !empty { json_newline(w) }
 		json_reserve(w, 1)
-		([^]T)(w.buf)[w.n] = array ? ']' : '}'
+		([^]T)(w.buf)[w.n] = last
 		w.n += 1
 		if w.too_long { break }
 	}
