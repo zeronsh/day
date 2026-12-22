@@ -1,0 +1,56 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import vm from "node:vm";
+
+const CACHE = process.env.DAY_ENGINES ?? join(homedir(), ".cache/day-engines");
+const JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc";
+const LIMIT = 4 << 20;
+process.env.TZ = "UTC";
+
+export const REFERENCES = {
+  ng: { command: [join(CACHE, "quickjs-ng/build/qjs"), "--script", "--stack-size", "4000"] },
+  jsc: { command: [JSC], env: { JSC_useJIT: "false" } },
+};
+for (const k in REFERENCES) if (!existsSync(REFERENCES[k].command[0])) delete REFERENCES[k];
+
+export function runNode(source, timeout = 1000) {
+  const context = vm.createContext(vm.constants.DONT_CONTEXTIFY, { microtaskMode: "afterEvaluate" });
+  let out = "";
+  context.print = (s) => {
+    out += s + "\n";
+    if (out.length > LIMIT) throw new Error("output limit");
+  };
+  try {
+    new vm.Script(source, { filename: "program.js" }).runInContext(context, { timeout });
+  } catch (e) {
+    if (e?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || out.length > LIMIT) return { status: "timeout", out };
+    return { status: "error", out, err: String(e?.stack ?? e).slice(0, 2000) };
+  }
+  return { status: out.length > LIMIT ? "timeout" : "ok", out };
+}
+
+export function runEngine(engine, file, timeout = 5000) {
+  const [exe, ...args] = engine.command;
+  const p = spawnSync(exe, [...args, file], { timeout, killSignal: "SIGKILL", maxBuffer: 2 * LIMIT, env: { ...process.env, ...engine.env }, encoding: "utf8" });
+  const err = (p.stderr ?? "").slice(0, 4000);
+  if (p.error?.code === "ETIMEDOUT") return { status: "timeout", out: p.stdout, err };
+  if (p.signal) return { status: "crash", signal: p.signal, out: p.stdout ?? "", err };
+  if (p.error) throw p.error;
+  return { status: p.status === 0 || /unhandled promise/i.test(err) ? "ok" : "error", out: p.stdout, err };
+}
+
+const plain = (s) => s.replace(/\ufffd+/g, "\ufffd");
+export const same = (a, b) => a.status === b.status && (a.out === b.out || plain(a.out) === plain(b.out));
+
+export function signature(expected, actual) {
+  if (actual.status === "crash" || /runtime assertion|Invalid|panic|out of bounds|out of range|out of memory/i.test(actual.err)) {
+    const where = actual.err.match(/([\w-]+\.odin)[(:](\d+)/) ?? [];
+    const what = actual.err.split("\n").find((l) => l.trim()) ?? "";
+    return `crash ${actual.signal ?? ""} ${where[1] ?? ""}:${where[2] ?? ""} ${where[1] ? "" : what.slice(0, 80)}`.trim();
+  }
+  if (actual.status === "timeout") return "timeout";
+  if (actual.status !== expected.status) return `${actual.status} ${actual.err.split("\n")[0].replace(/\d+/g, "N").slice(0, 80)}`;
+  return "output";
+}

@@ -1,0 +1,30 @@
+import { Rng } from "./rng.mjs";
+import { PRELUDE } from "./common.mjs";
+import { focused } from "./lang.mjs";
+import { arrays, buffers, globals, ic } from "./objects.mjs";
+import { arith, dates, json, numbers, regexp, strings } from "./values.mjs";
+
+export const PROFILES = {
+  mixed: focused("mixed"),
+  capture: focused("capture"),
+  control: focused("control"),
+  calls: focused("calls"),
+  classes: focused("classes"),
+  gens: focused("gens"),
+  ic,
+  globals,
+  arrays,
+  buffers,
+  arith,
+  numbers,
+  strings,
+  regexp,
+  json,
+  dates,
+};
+
+export function generate(profile, seed) {
+  const body = PROFILES[profile](new Rng(`${profile}:${seed}`));
+  const strict = body.startsWith(`"use strict";`) ? `"use strict";\n` : "";
+  return strict + PRELUDE + body.slice(strict.length) + "\n";
+}

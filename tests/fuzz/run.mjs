@@ -1,0 +1,200 @@
+#!/usr/bin/env -S node --expose-internals --no-warnings
+import { fork } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { REFERENCES, runEngine, runNode, same, signature } from "./engines.mjs";
+import { PROFILES, generate } from "./gen/index.mjs";
+import { PRELUDE } from "./gen/common.mjs";
+import { reduce } from "./reduce.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BUILD = join(HERE, "../../build");
+const HELP = `usage: node --expose-internals tests/fuzz/run.mjs [options] [file.js ...]
+
+Runs programs on day and compares the output with node; when they differ, quickjs-ng and jsc have to
+back node for it to count. Without files: the corpus, then generated programs. Failures are grouped,
+shrunk and written to build/fuzz/.
+
+  -d, --day PATH       day binary, repeatable to test several builds (default build/day-debug)
+  -p, --profile LIST   ${Object.keys(PROFILES).join(",")} (default: all)
+  -s, --seed N         first seed (default: from the clock)
+  -n, --count N        programs instead of a time limit
+  -t, --time SEC       generated programs run this long (default 50)
+  -j, --jobs N         worker processes (default 2)
+      --timeout MS     limit per run (default 5000)
+      --shrink SEC     per failure (default 15, 0 turns it off)
+      --max N          distinct failures to shrink per worker (default 6)
+      --corpus         only the corpus
+      --no-corpus      only generated programs
+      --references     no day: report programs where neither quickjs-ng nor jsc backs node
+      --emit           print the program for -p and -s and exit`;
+
+const { values: opts, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    day: { type: "string", short: "d", multiple: true },
+    profile: { type: "string", short: "p" },
+    seed: { type: "string", short: "s" },
+    count: { type: "string", short: "n" },
+    time: { type: "string", short: "t", default: "50" },
+    jobs: { type: "string", short: "j", default: "2" },
+    timeout: { type: "string", default: "5000" },
+    shrink: { type: "string", default: "15" },
+    max: { type: "string", default: "6" },
+    corpus: { type: "boolean" },
+    "no-corpus": { type: "boolean" },
+    references: { type: "boolean" },
+    emit: { type: "boolean" },
+    worker: { type: "string" },
+    from: { type: "string" },
+    help: { type: "boolean", short: "h" },
+  },
+});
+
+const OUT = join(BUILD, "fuzz");
+const profiles = opts.profile?.split(",") ?? Object.keys(PROFILES);
+const timeout = +opts.timeout;
+const unknown = profiles.filter((p) => !PROFILES[p]);
+if (opts.help || unknown.length) {
+  console.error(unknown.length ? `unknown profile ${unknown}` : HELP);
+  process.exit(unknown.length ? 2 : 0);
+}
+if (opts.emit) {
+  process.stdout.write(generate(profiles[0], opts.seed ?? "0"));
+  process.exit();
+}
+
+const days = (opts.day ?? [join(BUILD, "day-debug")]).map((p) => ({ command: [resolve(p)] }));
+const targets = opts.references ? [REFERENCES.ng] : days;
+for (const t of targets) if (!existsSync(t.command[0])) {
+  console.error(`missing ${t.command[0]}`);
+  process.exit(2);
+}
+
+function firstDifference(a, b) {
+  const x = a.split("\n"), y = b.split("\n");
+  const i = x.findIndex((l, j) => l !== y[j]);
+  const at = i < 0 ? x.length - 1 : i;
+  return `line ${at + 1}\n      expected ${x[at]?.slice(0, 300)}\n      actual   ${y[at]?.slice(0, 300)}`;
+}
+
+function worker(index) {
+  process.on("unhandledRejection", () => {});
+  const tmp = join(OUT, `w${process.pid}.js`);
+  const buckets = new Map();
+  const stats = { runs: 0, skipped: 0, disputed: 0, failures: 0 };
+  let left = +opts.max;
+
+  const judge = (source, file) => {
+    if (!file) writeFileSync((file = tmp), source);
+    const expected = runNode(source, timeout / 5);
+    if (expected.status === "timeout") return { skip: true };
+    for (const target of targets) {
+      const actual = runEngine(target, file, timeout);
+      if (same(expected, actual)) continue;
+      if (opts.references && !same(expected, runEngine(REFERENCES.jsc, file, timeout))) return { expected, actual, target };
+      if (opts.references) return { disputed: true, expected, actual, target };
+      const agree = Object.values(REFERENCES).some((e) => same(expected, runEngine(e, file, timeout)));
+      if (agree || actual.status === "crash") return { expected, actual, target };
+      return { disputed: true, expected, actual, target };
+    }
+    return {};
+  };
+
+  const test = (name, source, file) => {
+    stats.runs++;
+    const v = judge(source, file);
+    if (v.skip) stats.skipped++;
+    if (v.disputed) stats.disputed++;
+    if (!v.actual || v.disputed) return;
+    stats.failures++;
+    const sig = signature(v.expected, v.actual);
+    const profile = name.split("-")[0];
+    const key = sig === "output" ? `output ${profile}` : sig;
+    buckets.set(key, (buckets.get(key) ?? 0) + 1);
+    if (buckets.get(key) > (sig === "output" ? 2 : 1)) return;
+    const path = join(OUT, `${basename(name, ".js")}.js`);
+    if (!file) writeFileSync(path, source);
+    const report = { type: "failure", name, sig, path: file ?? path, target: relative(process.cwd(), v.target.command[0]), err: v.actual.err, diff: firstDifference(v.expected.out, v.actual.out) };
+    if (+opts.shrink && left-- > 0) {
+      const prologue = source.includes(PRELUDE) ? source.indexOf(PRELUDE) + PRELUDE.length : 0;
+      const small = reduce(source, (s) => {
+        const w = judge(s);
+        return w.actual !== undefined && !w.disputed && signature(w.expected, w.actual) === sig;
+      }, +opts.shrink * 1000, prologue);
+      const w = judge(small);
+      report.path = join(OUT, `${basename(name, ".js")}.min.js`);
+      writeFileSync(report.path, small);
+      report.small = small.length - prologue < 1500 ? small.slice(0, prologue).replace(PRELUDE, "") + small.slice(prologue) : undefined;
+      if (w.actual) report.diff = firstDifference(w.expected.out, w.actual.out);
+    }
+    process.send(report);
+  };
+
+  const jobs = +opts.jobs;
+  const files = positionals.length ? positionals : opts["no-corpus"] ? [] : readdirSync(join(HERE, "corpus")).filter((f) => f.endsWith(".js")).sort().map((f) => join(HERE, "corpus", f));
+  for (let i = index; i < files.length && !opts.from; i += jobs) test(basename(files[i]), readFileSync(files[i], "utf8"), files[i]);
+  if (!positionals.length && !opts.corpus) {
+    const stop = Date.now() + +opts.time * 1000, count = opts.count ? +opts.count : Infinity;
+    for (let i = +(opts.from ?? index); i < count && (opts.count || Date.now() < stop); i += jobs) {
+      process.send({ type: "at", index: i, stats });
+      const profile = profiles[i % profiles.length], seed = +opts.seed + i;
+      test(`${profile}-${seed}`, generate(profile, seed));
+    }
+  }
+  process.send({ type: "done", stats, buckets: [...buckets] });
+}
+
+if (opts.worker) worker(+opts.worker);
+else {
+  mkdirSync(OUT, { recursive: true });
+  const seed = opts.seed ?? String(Math.floor(Date.now() / 1000) % 1e8);
+  const total = {}, buckets = {};
+  const started = Date.now();
+  let open = 0;
+  const deadline = started + +opts.time * 1000;
+  const start = (index, from) => {
+    open++;
+    const flags = from === undefined ? [] : ["--from", String(from), "--time", String(Math.max(0, (deadline - Date.now()) / 1000))];
+    const child = fork(fileURLToPath(import.meta.url), [...process.argv.slice(2), "--worker", String(index), "--seed", seed, ...flags], { execArgv: ["--expose-internals", "--no-warnings", "--stack-size=3900", "--max-old-space-size=2048"] });
+    let finished = false, at = null, stats = {};
+    const hung = () => child.kill("SIGKILL");
+    let watch = setTimeout(hung, 60000);
+    const collect = (s) => {
+      for (const k in s) total[k] = (total[k] ?? 0) + s[k];
+    };
+    child.on("message", (m) => {
+      clearTimeout(watch);
+      watch = setTimeout(hung, m.type === "at" ? 20000 + (+opts.shrink + timeout / 1000) * 1000 : 60000);
+      if (m.type === "at") {
+        at = m.index;
+        stats = m.stats;
+      } else if (m.type === "failure") {
+        console.log(`FAIL ${m.name}  [${m.sig}]  ${m.target}\n  ${relative(process.cwd(), m.path)}\n    ${m.diff}`);
+        if (m.err) console.log("    stderr " + m.err.trim().split("\n").slice(0, 4).join("\n           "));
+        if (m.small) console.log(m.small.trimEnd().replace(/^/gm, "    | "));
+      } else {
+        finished = true;
+        collect(m.stats);
+        for (const [k, n] of m.buckets) buckets[k] = (buckets[k] ?? 0) + n;
+      }
+    });
+    child.on("exit", (code, signal) => {
+      clearTimeout(watch);
+      if (!finished) {
+        collect(stats);
+        const where = at === null ? "" : `${profiles[at % profiles.length]}-${+seed + at}`;
+        console.log(`worker ${index} lost (${signal ?? code}) at ${where}: node itself died or hung`);
+        if (at === null) process.exitCode = 1;
+        else start(index, at + +opts.jobs);
+      }
+      if (--open) return;
+      if (total.failures) process.exitCode = 1;
+      console.log(`${total.runs} programs in ${((Date.now() - started) / 1000).toFixed(1)}s, ${total.failures} failures, ${total.disputed} disputed by the references, ${total.skipped} skipped; seed ${seed}`);
+      for (const [k, n] of Object.entries(buckets).sort((a, b) => b[1] - a[1])) console.log(`  ${n}x ${k}`);
+    });
+  };
+  for (let i = 0; i < +opts.jobs; i++) start(i);
+}
