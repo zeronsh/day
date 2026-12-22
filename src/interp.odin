@@ -18,6 +18,10 @@ num :: #force_inline proc "contextless" (v: Value, t: u64) -> f64 {
 	return u64(v) >= t ? f64(i32(u32(v))) : transmute(f64)(u64(v) + t)
 }
 
+as_f64 :: #force_inline proc "contextless" (v: Value, t: u64) -> f64 { return transmute(f64)(u64(v) + t) }
+
+both_double :: #force_inline proc "contextless" (a, b: Value, t: u64) -> bool { return u64(a) + t < t + t && u64(b) + t < t + t }
+
 box_num :: #force_inline proc "contextless" (f: f64, t: u64) -> Value { return Value(transmute(u64)f - t) }
 
 box_f64_narrow :: #force_inline proc "contextless" (f: f64, t: u64) -> Value {
@@ -196,6 +200,17 @@ arith :: proc($A: Arith, $F: Form) -> Op_Handler {
 			}
 		}
 		when A == .Add || A == .Sub || A == .Mul || A == .Div {
+			when F != .RI {
+				if both_double(a, b, t) {
+					f, g := as_f64(a, t), as_f64(b, t)
+					when A == .Add { z := f + g }
+					when A == .Sub { z := f - g }
+					when A == .Mul { z := f * g }
+					when A == .Div { z := f / g }
+					r[ins_a(i)] = box_num(z, t)
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+			}
 			when F == .RI { numbers := u64(a) & t != 0 } else { numbers := u64(a) & t != 0 && u64(b) & t != 0 }
 			if numbers {
 				when F == .RI { g := f64(y) } else { g := num(b, t) }
