@@ -36,6 +36,7 @@ op_new_object_lit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: D
 	from, to := r[ins_b(i):], obj_inline(o)
 	to[0], to[1] = from[0], from[1]
 	for j: uintptr = 2; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
+	if n & 1 != 0 { to[n] = EMPTY }
 	r[ins_a(i)] = from_cell(o)
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
@@ -86,6 +87,7 @@ op_new_array :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 	elem_hdr(a)^ = {u32(n), u32(cap)}
 	to[0] = from[0]
 	for j: uintptr = 1; intrinsics.expect(j < cap, false); j += 2 { to[j], to[j + 1] = from[j], from[j + 1] }
+	if n & 1 == 0 { to[n] = EMPTY }
 	r[ins_a(i)] = from_cell(a)
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
