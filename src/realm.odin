@@ -17,6 +17,7 @@ Builtin_State :: struct {
 	typed:            Typed_State,
 	waits:            Wait_State,
 	eval:             ^Object,
+	eval_denied:      bool,
 	array_from_async: ^Object,
 	prepare_stack:    ^Object,
 	preparing_stack:  bool,

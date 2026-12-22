@@ -54,6 +54,7 @@ DYNAMIC_PROTO := [Dynamic_Kind]Proto{
 create_dynamic_function :: proc "contextless" (vm: ^VM, new_target: Value, args: [^]Value, argc: int, kind: Dynamic_Kind) -> (res: Value, ok: bool) {
 	new_target := new_target
 	if !is_object(new_target) { new_target = from_cell(vm.callee) }
+	eval_allowed(vm) or_return
 	sb: Str_Builder
 	sb_init(vm, &sb)
 	for i in 0 ..< argc - 1 {
@@ -104,9 +105,15 @@ async_generator_function_call :: proc "contextless" (vm: ^VM, this: Value, args:
 	return create_dynamic_function(vm, UNDEFINED, args, argc, .Async_Generator)
 }
 
+eval_allowed :: proc "contextless" (vm: ^VM) -> bool {
+	if vm.builtins.eval_denied { throw_eval(vm, "Code generation from strings is not allowed here") }
+	return !vm.builtins.eval_denied
+}
+
 indirect_eval :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	v := arg(args, argc, 0)
 	if !is_string(v) { return v, true }
+	eval_allowed(vm) or_return
 	context = vm.ctx
 	text := source_text(vm, as_string(v)) or_return
 	code := compile_source(vm, "eval", text, {goal = .Eval}, true) or_return

@@ -318,8 +318,104 @@ static void limits(day_vm *vm) {
 	CHECK(eval_number(vm, "6 * 7") == 42);
 }
 
+static day_value enter_again(day_vm *vm, const day_arguments *a) {
+	day_vm *other = a->data, *outer = day_enter(other);
+	CHECK(outer == vm && eval_number(other, "6 * 7") == 42 && eval_number(vm, "6 * 8") == 48);
+	day_vm *back = day_enter(vm);
+	CHECK(back == other && eval_number(vm, "6 * 9") == 54);
+	day_leave(vm, back);
+	CHECK(eval_number(other, "6 * 7") == 42);
+	day_leave(other, outer);
+	return day_boolean(true);
+}
+
+static void visits(day_vm *vm) {
+	day_vm *other = day_new(), *outer = day_enter(vm);
+	CHECK(!outer);
+	put_global(vm, "enterAgain", day_function(vm, "", 0, enter_again, other, NULL));
+	CHECK(eval_number(vm, "enterAgain() ? 1 : 0") == 1);
+	CHECK(day_set_time_limit(vm, BUDGET));
+	CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION);
+	day_value error = day_take_exception(vm);
+	CHECK(day_is_interrupt(vm, error) && strncmp(day_inspect(vm, error, NULL), "Error: Time limit exceeded\n    at test.js:1:", 44) == 0);
+	CHECK(day_typeof(vm, eval(vm, "1")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+	day_leave(vm, outer);
+	CHECK(day_set_time_limit(vm, 0));
+	outer = day_enter(vm);
+	CHECK(eval_number(vm, "1") == 1);
+	day_leave(vm, outer);
+	CHECK(eval_number(vm, "enterAgain() ? 1 : 0") == 1);
+	day_free(other);
+}
+
+static void exchange(day_vm *vm) {
+	char buffer[16];
+	uint64_t words[3] = {5, 7, 0};
+	bool negative = false;
+	CHECK(day_utf8(vm, day_string(vm, "h\xc3\xa9", 3), buffer, 3) == 3 && memcmp(buffer, "h\xc3\xa9", 3) == 0);
+	buffer[0] = '-';
+	CHECK(day_utf8(vm, eval(vm, "'\\u20ac'.repeat(3) + 'ab'"), buffer, 10) == 11 && buffer[0] == '-');
+	CHECK(day_utf8(vm, day_string(vm, "", 0), NULL, 0) == 0 && day_utf8(vm, day_number(1), buffer, 16) == SIZE_MAX);
+	CHECK(is_text(vm, day_bigint_words(vm, true, words, 3), "-129127208515966861317"));
+	CHECK(day_equal(vm, day_bigint_words(vm, true, words + 2, 1), day_bigint(vm, 0)) && day_equal(vm, day_bigint_words(vm, false, NULL, 0), day_bigint(vm, 0)));
+	words[0] = words[1] = 0;
+	CHECK(day_bigint_read(vm, eval(vm, "-(7n * 2n ** 64n + 5n)"), &negative, words, 1) == 2 && negative && words[0] == 5 && words[1] == 0);
+	CHECK(day_bigint_read(vm, day_number(1), NULL, NULL, 0) == SIZE_MAX);
+	CHECK(day_typeof(vm, day_bigint_words(vm, false, words, (size_t)1 << 40)) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(is_text(vm, day_keys(vm, eval(vm, "({ b: 1, 2: 1, [Symbol()]: 1, get a() { throw 1 }, __proto__: { c: 1 } })")), "2,b,a"));
+	CHECK(throws(vm, day_keys(vm, eval(vm, "new Proxy({}, { ownKeys() { throw 'trap' } })")), "trap"));
+	CHECK(day_typeof(vm, day_keys(vm, day_null())) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	put_global(vm, "indirect", day_get(vm, day_global(vm), "eval"));
+	day_set_eval(vm, false);
+	const char *denied[] = {"eval('1')", "indirect('1')", "Function('1')", "new (async () => {}).constructor('1')", "(function* () {}).constructor('1')", "(() => { let x = 1; return eval('x') })()"};
+	for (size_t i = 0; i < sizeof denied / sizeof *denied; i++) CHECK(throws(vm, eval(vm, denied[i]), "EvalError: Code generation from strings is not allowed here"));
+	CHECK(eval_number(vm, "eval(5)") == 5);
+	day_set_eval(vm, true);
+	CHECK(eval_number(vm, "eval('2') + Function('return 3')()") == 5);
+	size_t size = day_heap_size(vm);
+	day_adjust_memory(vm, 1 << 20);
+	CHECK(day_heap_size(vm) >= size + (1 << 20));
+	day_adjust_memory(vm, -(1 << 20));
+	day_collect(vm);
+	CHECK(day_heap_size(vm) < size + (1 << 20));
+}
+
+static void crowds(day_vm *vm) {
+	day_scope scope = day_open_scope(vm);
+	int64_t held = 0;
+	while (day_typeof(vm, day_global(vm)) != DAY_EXCEPTION) held++;
+	CHECK(held > 1 << 20);
+	CHECK(day_typeof(vm, day_function(vm, "", 0, add, NULL, count_release)) == DAY_EXCEPTION);
+	CHECK(day_typeof(vm, day_host_object(vm, &point_class, NULL, day_undefined())) == DAY_EXCEPTION);
+	CHECK(eval_number(vm, "1 + 1") == 2);
+	day_close_scope(vm, scope, day_undefined());
+	scope = day_open_scope(vm);
+	while (day_typeof(vm, day_global(vm)) != DAY_EXCEPTION);
+	day_close_scope(vm, scope, day_take_exception(vm));
+	CHECK(eval_number(vm, "6 * 7") == 42);
+}
+
+static void frozen(day_vm *vm) {
+	put_global(vm, "add", day_function(vm, "add", 2, add, &(int){0}, NULL));
+	eval(vm, "globalThis.mine = { deep: { a: 1 } }; delete globalThis.Map; delete globalThis.Object");
+	day_value o = eval(vm, "({ a: 1, get b() { return 1 } })");
+	CHECK(day_delete(vm, o, day_string(vm, "a", 1)) && day_delete(vm, o, day_string(vm, "none", 4)) && is_text(vm, day_keys(vm, o), "b"));
+	CHECK(day_freeze(vm));
+	CHECK(!day_delete(vm, day_get(vm, day_global(vm), "mine"), day_string(vm, "deep", 4)) && is_text(vm, day_take_exception(vm), "TypeError: Cannot delete property \"deep\" of #<Object>"));
+	const char *kept[] = {"mine.deep.a = 2", "add.x = 1", "Array.prototype.push = 1", "Array = 1", "delete globalThis.Array", "Math.PI2 = 3",
+		"[][Symbol.iterator]().__proto__.next = 1", "(function* () {}).__proto__.prototype.next = 1", "(async () => {}).constructor.x = 1",
+		"(class { static { this.x = 1 } }).__proto__.y = 1", "({}).constructor.keys = 1", "Object.getOwnPropertyDescriptor"};
+	for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) {
+		char source[200];
+		snprintf(source, sizeof source, "'use strict'; { let r = 'changed'; try { %s } catch { r = 'kept' } r }", kept[i]);
+		if (!is_text(vm, eval(vm, source), "kept")) { fprintf(stderr, "%s\n", kept[i]); _exit(1); }
+	}
+	CHECK(eval_number(vm, "var fresh = [3, 1, 2]; fresh.sort(); fresh.push(4); class K extends Array {} const k = new K(1, 2); k.z = 1; fresh.join('').length + k.length + add(1, 2)") == 9);
+	CHECK(day_freeze(vm));
+}
+
 int main(int count, char **arguments) {
-	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, limits};
+	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, visits, exchange, crowds, limits, frozen};
 	size_t total = sizeof tests / sizeof *tests;
 	if (count == 2) {
 		day_vm *vm = day_new();

@@ -54,7 +54,8 @@ static void finalizer_calls(day_vm *vm) {
 	day_close_scope(vm, scope, day_undefined());
 	for (int i = 0; i < 5; i++) day_collect(vm);
 }
-static void too_many(day_vm *vm) { for (;;) day_global(vm); }
+static void left_twice(day_vm *vm) { day_vm *outer = day_enter(vm); day_leave(vm, outer); day_leave(vm, outer); }
+static void freed_inside(day_vm *vm) { day_enter(vm); day_free(vm); }
 
 static const struct { void (*run)(day_vm *); const char *says; } cases[] = {
 	{closed_scope, "day: a value was used after its scope closed, or in another VM\n"},
@@ -67,7 +68,8 @@ static const struct { void (*run)(day_vm *); const char *says; } cases[] = {
 	{garbage, "day: not a value\n"},
 	{freed_while_running, "day: a VM was freed while it was running\n"},
 	{finalizer_calls, "day: a finalizer called into the VM\n"},
-	{too_many, "day: too many values are held; open and close a scope around repeated work\n"},
+	{left_twice, "day: a VM was left more often than it was entered\n"},
+	{freed_inside, "day: a VM was freed while it was running\n"},
 };
 
 int main(void) {

@@ -205,6 +205,7 @@ hoist_conflict :: proc(func: ^Func, outer: ^Env) -> string {
 
 direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source: Value) -> (res: Value, ok: bool) {
 	if !is_string(source) { return source, true }
+	eval_allowed(vm) or_return
 	context = vm.ctx
 	s := (^Eval_Scope)(as_cell(scope))
 	code: ^Code

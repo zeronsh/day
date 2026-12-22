@@ -129,11 +129,28 @@ when EMBED {
 	}
 
 	@(private = "file")
-	handles_grow :: #force_no_inline proc "contextless" (t: ^Handle_Table) {
-		if t.n >= HANDLE_INDEX_MAX { misuse("too many values are held; open and close a scope around repeated work") }
-		t.cap = max(64, t.cap * 2)
-		t.slots = ([^]Handle_Slot)(c_realloc(t.slots, uint(t.cap * size_of(Handle_Slot))))
-		if t.slots == nil { misuse("out of memory") }
+	handles_grow :: #force_no_inline proc "contextless" (t: ^Handle_Table, room := 1) -> bool {
+		if t.n + room > HANDLE_INDEX_MAX { return false }
+		cap := max(64, t.cap)
+		for cap < t.n + room { cap *= 2 }
+		cap = min(cap, HANDLE_INDEX_MAX)
+		slots := ([^]Handle_Slot)(c_realloc(t.slots, uint(cap * size_of(Handle_Slot))))
+		if slots == nil { return false }
+		t.slots, t.cap = slots, cap
+		return true
+	}
+
+	handles_ready :: #force_inline proc "contextless" (vm: ^VM, room := 1) -> bool {
+		t := &vm.embed.handles
+		return intrinsics.expect(t.n + room <= t.cap, true) || handles_grow(t, room) || handles_refuse(vm)
+	}
+
+	@(private = "file")
+	handles_refuse :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
+		enter(vm)
+		throw_range(vm, "Too many values are held; open and close a scope around repeated work")
+		handle_fail(vm)
+		return false
 	}
 
 	@(private = "file")
@@ -145,7 +162,7 @@ when EMBED {
 	handle_new :: proc "contextless" (vm: ^VM, v: Value) -> Handle {
 		if !is_cell(v) { return Handle(v) }
 		t := &vm.embed.handles
-		if t.n == t.cap { handles_grow(t) }
+		if !handles_ready(vm) { return FAILED }
 		stamp := handle_stamp(t, t.n)
 		t.slots[t.n] = {v, stamp}
 		t.n += 1
@@ -190,7 +207,7 @@ when EMBED {
 		t := &vm.embed.refs
 		index := t.free - 1
 		if index < 0 {
-			if t.n == t.cap { handles_grow(t) }
+			if t.n == t.cap && !handles_grow(t) { misuse("too many references are held") }
 			index = t.n
 			t.n += 1
 		} else { t.free = int(u64(t.slots[index].value) >> 32) }
@@ -251,6 +268,19 @@ when EMBED {
 		vm.embed.depth -= 1
 		if vm.embed.depth == 0 || outer != nil { leave_switching(vm, outer) }
 		fp_leave(vm)
+	}
+
+	host_enter :: proc "contextless" (vm: ^VM) -> (outer: ^VM) {
+		if vm.embed.depth == 0 || vm.embed.away { outer = enter_switching(vm) }
+		if vm.heap.collecting { misuse("a finalizer called into the VM") }
+		vm.embed.depth += 1
+		return
+	}
+
+	host_leave :: proc "contextless" (vm, outer: ^VM) {
+		if vm.embed.depth == 0 { misuse("a VM was left more often than it was entered") }
+		vm.embed.depth -= 1
+		if vm.embed.depth == 0 || outer != nil { leave_switching(vm, outer) }
 	}
 
 	@(private = "file")
@@ -554,6 +584,11 @@ when EMBED {
 		if native_stack_low(vm) { return throw_stack_overflow(vm) }
 		e := &vm.embed
 		f := (^Host_Function)(vm.callee)
+		if !handles_ready(vm, argc + 2) {
+			thrown := e.pending
+			e.pending = EMPTY
+			return throw_value(vm, thrown)
+		}
 		n, floor, level := e.handles.n, e.floor, e.level
 		inline: [HOST_ARGS_INLINE]Handle = ---
 		values := ([^]Handle)(&inline)
@@ -693,6 +728,42 @@ when EMBED {
 		out := make([]u8, len(s) + 1)
 		copy(out, s)
 		return cstring(raw_data(out))
+	}
+
+	intrinsics_freeze :: proc(vm: ^VM) -> (ok: bool) {
+		seen: map[^Object]struct {}
+		work: [dynamic]^Object
+		defer { delete(seen); delete(work) }
+		add :: proc(seen: ^map[^Object]struct {}, work: ^[dynamic]^Object, v: Value) {
+			if !is_object(v) { return }
+			o := as_object(v)
+			if o in seen { return }
+			seen[o] = {}
+			append_one(work, o)
+		}
+		add(&seen, &work, from_cell(vm.global))
+		for p in vm.protos { if p != nil { add(&seen, &work, from_cell(p)) } }
+		for len(work) > 0 {
+			o := pop(&work)
+			keys := own_keys(vm, o, .All) or_return
+			for i in 0 ..< int(elem_hdr(keys).len) {
+				key := to_key(vm, keys.bf[i]) or_return
+				p := get_own(vm, o, key) or_return
+				if !p.found { continue }
+				if .Accessor in p.attrs {
+					a := (^Accessor)(uintptr(p.value))
+					add(&seen, &work, a.get)
+					add(&seen, &work, a.set)
+				} else { add(&seen, &work, p.value) }
+				if o != vm.global || .Configurable not_in p.attrs { continue }
+				d := Prop_Desc{mask = {.Configurable}, value = EMPTY, get = EMPTY, set = EMPTY}
+				if .Accessor not_in p.attrs { d.mask += {.Writable} }
+				define_own(vm, o, key, d, true) or_return
+			}
+			if o != vm.global && o.kind != .Typed_Array { set_integrity(vm, o, true) or_return }
+			if proto := get_prototype_of(vm, o) or_return; proto != nil { add(&seen, &work, from_cell(proto)) }
+		}
+		return true
 	}
 
 	host_loader_set :: proc "contextless" (vm: ^VM, resolve: Host_Resolve, load: Host_Load, data: rawptr) {
