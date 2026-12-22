@@ -44,15 +44,21 @@ link = {}
 
 
 def build(tree, label):
-    mode = [] if links_here else ["-build-mode:obj", "-reloc-mode:pic"]
-    path = os.path.join(out, label + ("" if not mode else ".o"))
     with open(os.path.join(tree, "build.sh")) as script:
         text = script.read()
+    aligned = "-mbranches-within-32B-boundaries"
+    padded = arch == "cascadelake" and aligned in text
+    mode = [] if links_here else ["-build-mode:asm" if padded else "-build-mode:obj", "-reloc-mode:pic"]
+    path = os.path.join(out, label + ("" if not mode else ".S" if padded else ".o"))
     options = re.findall(r"-(?:o|source-code-locations):\w+", re.search(r"small=.*|release\).*", text)[0])
     unwind = r"-Wl,-no_compact_unwind" if target.startswith("darwin") else r"-Wl,-T,tools/no-unwind.ld|-Wl,--no-eh-frame-hdr"
     link[label] = " ".join(re.findall(unwind, text))
     subprocess.run(["odin", "build", os.path.join(tree, "cmd/day"), "-target:" + target, "-microarch:" + arch,
                     *options, "-no-bounds-check", "-disable-assert", "-no-type-assert", "-out:" + path, *mode], check=True)
+    if padded:
+        subprocess.run(["clang", "-c", "-x", "assembler", "--target=x86_64-linux-gnu", "-march=" + arch, aligned, path, "-o", path[:-1] + "o"], check=True)
+        os.remove(path)
+        path = path[:-1] + "o"
     return path
 
 
