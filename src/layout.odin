@@ -20,14 +20,14 @@ Kind :: enum u8 {
 }
 
 Flag :: enum u8 {
-	Non_Extensible,
 	Slow_Elements,
+	Non_Extensible,
 	Callable,
 	Constructor,
+	Class_Ctor,
 	Exotic,
 	Is_Proto,
 	Proto_Cached,
-	Class_Ctor,
 }
 
 STR_LATIN1 :: u8(1)

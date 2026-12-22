@@ -14,6 +14,14 @@ gc_external :: proc "contextless" (vm: ^VM, delta: int) { todo("gc_external") }
 
 Shape_State :: struct { _: int }
 EMPTY_BF: [2]Value
+alloc_fast :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) -> ^Cell { return nil }
+shape_find :: proc "contextless" (vm: ^VM, id: Shape_Id, key: Key) -> (slot: int, attrs: Prop_Attrs, found: bool) { todo("shape_find") }
+shape_add :: proc "contextless" (vm: ^VM, id: Shape_Id, key: Key, attrs: Prop_Attrs) -> (next: Shape_Id, slot: int, needs_storage: bool) { todo("shape_add") }
+shape_proto :: proc "contextless" (vm: ^VM, id: Shape_Id) -> ^Object { todo("shape_proto") }
+shape_for :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap: int) -> Shape_Id { todo("shape_for") }
+shape_is_live :: proc "contextless" (vm: ^VM, id: Shape_Id) -> bool { todo("shape_is_live") }
+slot_ptr :: #force_inline proc "contextless" (o: ^Object, slot: int) -> ^Value { cap := int(o.aux); return slot < cap ? &obj_inline(o)[slot] : ([^]Value)(uintptr(o.bf) - uintptr(16 + 8 * (slot - cap))) }
+mark_proto_cached :: proc "contextless" (vm: ^VM, o: ^Object) { todo("mark_proto_cached") }
 shapes_init :: proc(vm: ^VM) { todo("shapes") }
 new_object :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap := 4) -> ^Object { todo("new_object") }
 
@@ -87,6 +95,10 @@ interp_init :: proc(vm: ^VM) { todo("interp") }
 
 call :: proc "contextless" (vm: ^VM, fn: Value, this: Value, args: ..Value) -> (Value, bool) { todo("call") }
 construct :: proc "contextless" (vm: ^VM, fn: Value, new_target: Value, args: ..Value) -> (Value, bool) { todo("construct") }
+code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) { todo("code_drop_dead_caches") }
+interp_drop_caches :: proc "contextless" (vm: ^VM) { todo("interp_drop_caches") }
+new_error :: proc "contextless" (vm: ^VM, proto: ^Object, message: Value) -> ^Object { todo("new_error") }
+error_capture_stack :: proc "contextless" (vm: ^VM, o: ^Object, skip_until: ^Object) { todo("error_capture_stack") }
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function { todo("new_closure") }
 is_constructor :: proc "contextless" (v: Value) -> bool { todo("is_constructor") }
 
