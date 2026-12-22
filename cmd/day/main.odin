@@ -10,7 +10,7 @@ main :: proc() {
 	args := make([]string, len(raw))
 	for a, i in raw { args[i] = string(a) }
 	if len(args) > 0 && args[0] == "--test262" { test262_worker(args[1:]); return }
-	dump, is_module: bool
+	dump, is_module, ignore_rejections: bool
 	heap_limit := 0
 	for len(args) > 1 {
 		switch args[0] {
@@ -18,6 +18,7 @@ main :: proc() {
 			when !day.DISASM { usage() }
 			dump = true
 		case "--module": is_module = true
+		case "--ignore-rejections": ignore_rejections = true
 		case "--heap-limit":
 			megabytes, valid := strconv.parse_int(args[1])
 			if !valid || megabytes <= 0 || len(args) < 3 { usage() }
@@ -50,13 +51,13 @@ main :: proc() {
 				if m, ok = day.module_from_source(vm, path, text); ok { code = m.body.code }
 			} else { code, ok = day.compile_source(vm, path, text, {}) }
 			if ok { when day.DISASM { day.disasm(vm, code) }; return }
-		} else if _, ok := day.eval_script(vm, path, text); ok && run_event_loop(vm) { day.op_stats_write(); return }
+		} else if _, ok := day.eval_script(vm, path, text); ok && run_event_loop(vm, !ignore_rejections) { day.op_stats_write(); return }
 	}
 	day.sys_write(day.STDERR, "Uncaught ", day.inspect(vm, vm.exception), "\n")
 	day.sys_exit(1)
 }
 
 usage :: proc() -> ! {
-	day.sys_write(day.STDERR, (day.DISASM ? "usage: day [-d] [--module]" : "usage: day [--module]"), " [--heap-limit MB] file\n")
+	day.sys_write(day.STDERR, (day.DISASM ? "usage: day [-d] [--module]" : "usage: day [--module]"), " [--ignore-rejections] [--heap-limit MB] file\n")
 	day.sys_exit(2)
 }
