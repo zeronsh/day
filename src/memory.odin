@@ -129,7 +129,7 @@ spare_take :: #force_no_inline proc "contextless" (vm: ^VM, size, align: int) ->
 	base := uintptr(&vm_region(vm).spare)
 	at := (base + uintptr(m.spare.used + align - 1)) &~ uintptr(align - 1)
 	end := int(at - base) + size
-	if !m.ready || end > SPARE_BYTES { out_of_memory(vm) }
+	if !m.ready || size > SPARE_BYTES || end > SPARE_BYTES { out_of_memory(vm) }
 	m.spare.used = end
 	m.spare.live += 1
 	if end > SPARE_BYTES / 2 { memory_refuse(vm) }

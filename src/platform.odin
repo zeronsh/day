@@ -69,7 +69,7 @@ read_file :: proc(path: string, allocator := context.allocator) -> (text: string
 	copy(name, path)
 	fd, size := sys_open(cstring(raw_data(name))) or_return
 	defer sys_close(fd)
-	data, _ := runtime.mem_alloc_non_zeroed(size > 0 ? size + 1 : READ_CHUNK / 4, 1, allocator)
+	data, _ := runtime.mem_alloc_non_zeroed(size > 0 && size < 1 << 40 ? size + 1 : READ_CHUNK / 4, 1, allocator)
 	used := 0
 	for {
 		n := sys_read(fd, data[used:])
