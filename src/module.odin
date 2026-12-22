@@ -1,6 +1,5 @@
 package day
 
-import "core:slice"
 import "core:strings"
 
 Module_Host :: struct {
@@ -261,8 +260,7 @@ module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 		array_push(vm, texts, text)
 		append(&entries, Namespace_Entry{as_string(text), name, r.box})
 	}
-	context.user_ptr = vm
-	slice.sort_by(entries[:], proc(a, b: Namespace_Entry) -> bool { return str_cmp((^VM)(context.user_ptr), a.text, b.text) < 0 })
+	sort_stable(entries[:], vm, proc "contextless" (ctx: rawptr, a, b: ^Namespace_Entry) -> bool { return str_cmp((^VM)(ctx), a.text, b.text) > 0 })
 	m.namespace = namespace_create(vm, entries[:])
 	module_root(vm, from_cell(m.namespace))
 	box_store(vm, module_namespace_box(vm, m), from_cell(m.namespace))
@@ -489,7 +487,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 	ready: [dynamic]^Module
 	defer delete(ready)
 	gather_ancestors(m, &ready)
-	slice.sort_by(ready[:], proc(a, b: ^Module) -> bool { return a.async_order < b.async_order })
+	sort_stable(ready[:], nil, proc "contextless" (ctx: rawptr, a, b: ^^Module) -> bool { return a^.async_order > b^.async_order })
 	for p in ready {
 		if p.status == .Evaluated { continue }
 		if p.has_await {

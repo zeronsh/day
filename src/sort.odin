@@ -126,3 +126,37 @@ merge_runs :: proc "contextless" (ctx: ^$C, base: [^]$T, start, na, nb: int, tmp
 	}
 	return true
 }
+
+sort_stable :: proc(items: []$T, ctx: rawptr, after: proc "contextless" (ctx: rawptr, a, b: ^T) -> bool) {
+	sort_erased(raw_data(items), len(items), size_of(T), ctx, transmute(proc "contextless" (ctx, a, b: rawptr) -> bool)after)
+}
+
+@(private = "file")
+sort_erased :: proc(items: rawptr, n, size: int, ctx: rawptr, after: proc "contextless" (ctx, a, b: rawptr) -> bool) {
+	if n < 2 { return }
+	base := uintptr(items)
+	order := make([]u32, n * 2)
+	defer delete(order)
+	from, to := order[:n], order[n:]
+	for &x, i in from { x = u32(i) }
+	for width := 1; width < n; width *= 2 {
+		for lo := 0; lo < n; lo += width * 2 {
+			mid, hi := min(lo + width, n), min(lo + width * 2, n)
+			i, j := lo, mid
+			for k in lo ..< hi {
+				if i < mid && (j == hi || !after(ctx, rawptr(base + uintptr(int(from[i]) * size)), rawptr(base + uintptr(int(from[j]) * size)))) {
+					to[k] = from[i]
+					i += 1
+				} else {
+					to[k] = from[j]
+					j += 1
+				}
+			}
+		}
+		from, to = to, from
+	}
+	copied := make([]u8, n * size)
+	defer delete(copied)
+	mem.copy_non_overlapping(raw_data(copied), items, n * size)
+	for at, i in from { mem.copy_non_overlapping(rawptr(base + uintptr(i * size)), &copied[int(at) * size], size) }
+}
