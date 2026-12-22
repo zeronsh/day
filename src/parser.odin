@@ -53,7 +53,7 @@ Parser :: struct {
 	stmts: [dynamic]Stmt,
 	props: [dynamic]Property,
 	scope_log: [dynamic]^Scope,
-	labels: [dynamic]Label,
+	labels: [dynamic]Parse_Label,
 	hoisted_vars: [dynamic]Hoisted_Var,
 	hoist_candidates: [dynamic]Hoist_Candidate,
 	private_refs: [dynamic]Private_Ref,
