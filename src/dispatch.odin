@@ -11,6 +11,7 @@ ENTRY_SLOTS :: 7
 Interp_State :: struct {
 	lexicals:       ^Object,
 	gets, sets:     [^]Mega_Entry,
+	cached:         u64,
 	empty_shapes:   [MAX_CACHED_CAP + 1]u32,
 	array_header: u64,
 	iter:           Iter_Guard,

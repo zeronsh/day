@@ -60,9 +60,15 @@ locate :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (loc: Location) {
 @(private = "file")
 requicken :: #force_inline proc "contextless" (pc: [^]Ins, op: Op) { pc[-1] = pc[-1] &~ 0xff | Ins(op) }
 
-mega_put :: proc "contextless" (table: [^]Mega_Entry, shape: u32, key: Key, where_: i64, epoch: u32) {
+cache_store :: #force_inline proc "contextless" (vm: ^VM, to: ^$T, entry: T) {
+	at := uintptr(to) - uintptr(vm.interp.gets)
+	vm.interp.cached |= 1 << (at >> CACHE_PAGE_SHIFT) | 1 << ((at + size_of(T) - 1) >> CACHE_PAGE_SHIFT)
+	to^ = entry
+}
+
+mega_put :: proc "contextless" (vm: ^VM, table: [^]Mega_Entry, shape: u32, key: Key, where_: i64, epoch: u32) {
 	tag := mega_tag(shape, key)
-	mega_entry(table, tag)^ = {tag = tag, where_ = where_, epoch = epoch}
+	cache_store(vm, mega_entry(table, tag), Mega_Entry{tag = tag, where_ = where_, epoch = epoch})
 }
 
 @(private = "file")
@@ -100,9 +106,9 @@ cache_get :: proc "contextless" (vm: ^VM, pc: [^]Ins, v: Value, key: Key, loc: L
 @(private = "file")
 mega_fill_get :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key, loc: Location) {
 	if loc.found == .Own {
-		mega_put(vm.interp.gets, as_cell(v).shape, key, i64(loc.offset), OWN_EPOCH)
+		mega_put(vm, vm.interp.gets, as_cell(v).shape, key, i64(loc.offset), OWN_EPOCH)
 	} else {
-		mega_put(vm.interp.gets, receiver_id(v), key, i64(uintptr(loc.slot)), cache_epoch(vm))
+		mega_put(vm, vm.interp.gets, receiver_id(v), key, i64(uintptr(loc.slot)), cache_epoch(vm))
 	}
 }
 
@@ -115,7 +121,7 @@ accessor_word :: proc "contextless" (o: ^Object, loc: Location) -> Ins {
 @(private = "file")
 mega_put_getter :: proc "contextless" (vm: ^VM, shape: u32, key: Key, word: Ins) {
 	tag := mega_tag(shape, key)
-	mega_entry(vm.interp.gets, tag)^ = {tag = tag, where_ = i64(word), getter = cache_epoch(vm)}
+	cache_store(vm, mega_entry(vm.interp.gets, tag), Mega_Entry{tag = tag, where_ = i64(word), getter = cache_epoch(vm)})
 }
 
 @(private = "file")
@@ -221,7 +227,7 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 				requicken(site, offset > 0 ? .SetPropInline : .SetPropOOL)
 			} else {
 				if site != nil { requicken(site, .SetPropPoly) }
-				if attrs == ATTR_DEFAULT { mega_put(vm.interp.sets, o.shape, key, i64(offset), OWN_EPOCH) }
+				if attrs == ATTR_DEFAULT { mega_put(vm, vm.interp.sets, o.shape, key, i64(offset), OWN_EPOCH) }
 			}
 			return true
 		case .Add:
@@ -237,14 +243,14 @@ store_named :: proc "contextless" (vm: ^VM, target: Value, key: Key, v: Value, s
 			if u32(next_shape) != o.shape || next_shape == 0 || needs_storage { return true }
 			offset := slot_offset(o, at)
 			if site == nil {
-				mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), cache_epoch(vm))
+				mega_put(vm, vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), cache_epoch(vm))
 			} else if set_site_is_fresh(site, old) {
 				site[0] = Ins(u64(old) | u64(next_shape) << 32)
 				site[1] = Ins(u64(u32(i32(offset))) | u64(cache_epoch(vm)) << 32)
 				requicken(site, .SetPropAdd)
 			} else {
 				requicken(site, .SetPropPoly)
-				if shared { mega_put(vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), cache_epoch(vm)) }
+				if shared { mega_put(vm, vm.interp.sets, old, key, i64(u64(next_shape) << 32 | u64(u32(i32(offset)))), cache_epoch(vm)) }
 			}
 			return true
 		case .Setter:
@@ -406,13 +412,19 @@ code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
 	drop_set :: proc "contextless" (pc: [^]Ins) { requicken(pc, pc[-1] & SET_DEFINES != 0 ? .DefField : .SetProp) }
 }
 
+CACHE_PAGE_SHIFT :: 12
+CACHE_BYTES :: int(offset_of(VM_Region, verdicts) - offset_of(VM_Region, gets)) + VERDICT_ENTRIES * size_of(Verdict_Entry)
+#assert(CACHE_BYTES <= 64 << CACHE_PAGE_SHIFT)
+
 interp_drop_caches :: proc "contextless" (vm: ^VM) {
-	intrinsics.mem_zero(vm.interp.gets, MEGA_ENTRIES * size_of(Mega_Entry))
-	intrinsics.mem_zero(vm.interp.sets, MEGA_ENTRIES * size_of(Mega_Entry))
+	for vm.interp.cached != 0 {
+		at := int(intrinsics.count_trailing_zeros(vm.interp.cached)) << CACHE_PAGE_SHIFT
+		intrinsics.mem_zero(rawptr(uintptr(vm.interp.gets) + uintptr(at)), min(1 << CACHE_PAGE_SHIFT, CACHE_BYTES - at))
+		vm.interp.cached &= vm.interp.cached - 1
+	}
 	vm.interp.empty_shapes = {}
 	vm.interp.enum_cache = {}
 	vm.interp.result_shapes = {}
-	intrinsics.mem_zero(&vm_region(vm).verdicts, VERDICT_ENTRIES * size_of(Verdict_Entry))
 	vm.interp.array_header = 0
 	if vm.proto_epoch < EPOCH_RENEW { return }
 	vm.proto_epoch = 1

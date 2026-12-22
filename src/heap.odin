@@ -37,6 +37,7 @@ BLOCKS_AT :: LAST_MARKS_AT + 1 << 30
 SMALL_DIRECT_MAX :: 128
 SMALL_MAX :: 16384
 CHUNK_GRANULES :: 1024
+FRESH_SHIFT :: 4
 
 @(private = "file", rodata)
 class_units := [?]u16{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 170, 256, 512, 682, 1024, 4}
@@ -50,6 +51,7 @@ Heap_Block :: struct {
 	state: Heap_Block_State,
 	class: u8,
 	clean: bool,
+	fresh: u8,
 	units: u16,
 	sweep: u16,
 	next:  u32,
@@ -73,6 +75,7 @@ Gc_Job :: struct { fn: Native_Fn, arg: ^Object }
 Heap :: struct {
 	base:       uintptr,
 	bump:       [N_CLASSES]Free_Run,
+	edge:       [N_CLASSES]bool,
 	marks:      [^]u64,
 	last_marks: [^]u64,
 	taken:      [^]u64,
@@ -99,6 +102,8 @@ Heap :: struct {
 	live:       int,
 	external:   int,
 	major_at:   int,
+	turned:     bool,
+	fills:      u8,
 	passing, passing_counted: int,
 	live_large: int,
 	survival:   int,
@@ -162,9 +167,14 @@ Gc_Swept :: struct { live, large, leaves, small_new, large_new: int }
 Gc_Stats :: struct { minor, major: int, total_ns, max_ns: i64 }
 
 NURSERY_MIN :: 1 << 19
+NURSERY_CALM :: 1 << 17
 NURSERY_MAX :: 64 << 20
 NURSERY_REFILLS :: 160
 MAJOR_MIN :: 1 << 20
+MAJOR_CALM :: 1 << 18
+NURSERY_STEPS :: 2
+BUSY_FILLS :: 4
+#assert(NURSERY_CALM << NURSERY_STEPS == NURSERY_MIN)
 MARK_WORK_HIGH :: 50
 SLICE_WORK :: 24000
 SLICE_BYTES :: 256 << 10
@@ -420,8 +430,8 @@ heap_init :: proc "contextless" (vm: ^VM) -> bool {
 	h.density = 16
 	h.spare = SPARE_BLOCKS
 	h.mark_stack = {p = raw_data(vm_region(vm).marks[:]), cap = MARKS_KEPT}
-	h.young_limit = NURSERY_MIN
-	h.major_at = MAJOR_MIN
+	h.young_limit = NURSERY_CALM
+	h.major_at = MAJOR_CALM
 	_, h.stack_base = native_stack_bounds()
 	if h.stack_base == 0 { return false }
 	heap_set_limit(vm, HEAP_LIMIT_DEFAULT)
@@ -522,6 +532,7 @@ gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 		if forced && h.disabled == 0 { h.stress = 0 }
 	}
 	if h.young + pending < h.young_limit && !forced || h.disabled != 0 || h.collecting { return }
+	if young_used(h) + pending < h.young_limit && !forced { return }
 	total := h.live + h.external
 	if h.phase != .Idle {
 		if total + h.young + pending < h.limit_at {
@@ -552,8 +563,8 @@ gc_idle :: proc "contextless" (vm: ^VM, ns: i64) -> (more: bool) {
 	if h.disabled != 0 || h.collecting { return false }
 	end := time.tick_now()._nsec + ns
 	for {
-		full := h.live + h.external + h.young - h.settled > h.settled >> 2 + MAJOR_MIN
-		if h.phase == .Idle && !full && h.young < NURSERY_MIN / 2 { return false }
+		full := h.live + h.external + h.young - h.settled > h.settled >> 2 + major_min(h)
+		if h.phase == .Idle && !full && h.young < NURSERY_CALM / 2 { return false }
 		if time.tick_now()._nsec >= end { return true }
 		if h.phase == .Idle { cycle_begin(vm, full) }
 		gc_enter(vm, .Slice, 0, end)
@@ -572,6 +583,19 @@ when QUICKJS {
 		gc_enter(vm, .Slice)
 		return h.phase == .Idle
 	}
+}
+
+@(private = "file") heap_busy :: #force_inline proc "contextless" (h: ^Heap) -> bool { return h.fills == BUSY_FILLS }
+
+@(private = "file") nursery_min :: #force_inline proc "contextless" (h: ^Heap) -> int { return NURSERY_CALM << min(h.fills, NURSERY_STEPS) }
+@(private = "file") major_min :: #force_inline proc "contextless" (h: ^Heap) -> int { return heap_busy(h) ? MAJOR_MIN : MAJOR_CALM }
+
+@(private = "file")
+gc_pace :: proc "contextless" (h: ^Heap) {
+	was := heap_busy(h)
+	h.fills = h.turned ? 0 : min(h.fills + 1, BUSY_FILLS)
+	h.turned = false
+	if !was && heap_busy(h) { h.major_at += MAJOR_MIN - MAJOR_CALM }
 }
 
 @(private = "file")
@@ -719,19 +743,24 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 			info.class = u8(class)
 			info.units = units
 			info.sweep = 0
+			info.fresh = info.clean ? 0 : u8(BLOCK_GRANULES >> FRESH_SHIFT)
 			info.next = 0
 			h.avail[class] = idx
 		}
 		if start, bytes, ok := next_run(h, idx); ok {
+			info := &h.blocks[idx]
 			when GC_STRESS > 0 {
-				info := &h.blocks[idx]
 				info.sweep -= u16((bytes - int(size)) >> GRANULE_SHIFT)
 				bytes = int(size)
 			}
-			if !h.blocks[idx].clean {
-				asan_unpoison(start, bytes)
-				intrinsics.mem_zero(rawptr(start), bytes)
+			block := h.base + uintptr(idx) << BLOCK_SHIFT
+			if used := min(int(block) + int(info.fresh) << (FRESH_SHIFT + GRANULE_SHIFT) - int(start), bytes); used > 0 {
+				asan_unpoison(start, used)
+				intrinsics.mem_zero(rawptr(start), used)
 			}
+			h.edge[class] = start + uintptr(bytes) - block >= uintptr(info.fresh) << (FRESH_SHIFT + GRANULE_SHIFT)
+			if h.edge[class] { info.fresh = fresh_to(start + uintptr(bytes) - block) }
+			when ODIN_DEBUG && !ASAN { for at := start; at < start + uintptr(bytes); at += 8 { assert_contextless((^u64)(at)^ == 0, "a run is not clear") } }
 			asan_poison(start, bytes)
 			asan_unpoison(start, int(size))
 			h.young += bytes
@@ -742,6 +771,26 @@ alloc_refill :: #force_no_inline proc "contextless" (vm: ^VM, class: int) -> ^Ce
 		}
 		h.avail[class] = h.blocks[idx].next
 	}
+}
+
+@(private = "file") fresh_to :: #force_inline proc "contextless" (off: uintptr) -> u8 { return u8((off + 1 << (FRESH_SHIFT + GRANULE_SHIFT) - 1) >> (FRESH_SHIFT + GRANULE_SHIFT)) }
+
+@(private = "file")
+young_used :: proc "contextless" (h: ^Heap) -> int {
+	unused := 0
+	for b in h.bump { unused += int(b.end - b.cur) }
+	return h.young - unused
+}
+
+@(private = "file")
+runs_close :: proc "contextless" (h: ^Heap) {
+	h.young = young_used(h)
+	for b, class in h.bump {
+		if b.cur == b.end || !h.edge[class] { continue }
+		idx := (b.cur - h.base) >> BLOCK_SHIFT
+		h.blocks[idx].fresh = fresh_to(b.cur - h.base - idx << BLOCK_SHIFT)
+	}
+	h.bump = {}
 }
 
 @(private = "file")
@@ -926,7 +975,7 @@ gc_external :: proc "contextless" (vm: ^VM, delta: int) {
 	vm.heap.external += delta
 	if delta <= 0 { return }
 	vm.heap.young += delta
-	if vm.heap.young >= vm.heap.young_limit { vm.heap.bump = {} }
+	if vm.heap.young >= vm.heap.young_limit && young_used(&vm.heap) >= vm.heap.young_limit { vm.heap.bump = {} }
 }
 
 finalizers_ready :: proc "contextless" (vm: ^VM) -> bool {
@@ -1179,12 +1228,13 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 	h.sweep_end = h.n_blocks
 	h.swept = {}
 	h.tails = {}
-	h.bump = {}
+	runs_close(h)
 	h.avail = {}
 	h.spans.n = 0
 	if h.full { h.passing_counted = h.passing }
 	h.survived = h.young
-	h.least = h.young_bytes > h.young / 2 ? 2 * NURSERY_MIN : h.refills < NURSERY_REFILLS ? NURSERY_MIN : 2 * NURSERY_MIN
+	gc_pace(h)
+	h.least = nursery_min(h) << uint(heap_busy(h) && (h.young_bytes > h.young / 2 || h.refills >= NURSERY_REFILLS))
 	h.refills, h.young_bytes = 0, 0
 	h.prior = h.live
 	h.live += h.young
@@ -1206,7 +1256,7 @@ sweep_done :: proc "contextless" (vm: ^VM) {
 	large = max(large - h.fleeting.large, 0)
 	h.live, h.live_large = h.swept.live, h.swept.large
 	steady := h.mark_work >= MARK_WORK_HIGH
-	if h.survived >= NURSERY_MIN / 2 {
+	if h.survived >= NURSERY_CALM / 2 {
 		h.survival = clamp((small + large) / (h.survived / 100), 0, 100)
 		h.mark_work = clamp(small / (h.survived / 100), 0, 100)
 	}
@@ -1214,11 +1264,12 @@ sweep_done :: proc "contextless" (vm: ^VM) {
 	if h.full {
 		h.stats.major += 1
 		h.density = h.done / (h.live / 1024 + 1)
-		h.major_at = total * 2 - h.swept.leaves / 4 * 3 + finals_weight(h) * 2 + MAJOR_MIN
+		growth := total - h.swept.leaves / 4 * 3 + finals_weight(h)
+		h.major_at = total + finals_weight(h) + (heap_busy(h) ? growth : growth / 2) + major_min(h)
 		h.lead = gc_lead(h, total + max(total - h.settled, 0))
 		h.settled = total
 		if total < h.limit - h.limit >> 5 { h.limit_at = h.limit }
-		release_memory(h, min(max((total + MAJOR_MIN) >> BLOCK_SHIFT, int(free_blocks(h) - h.sweep_free)), (h.limit - total) >> BLOCK_SHIFT))
+		release_memory(h, min(max((total + major_min(h)) >> BLOCK_SHIFT, int(free_blocks(h) - h.sweep_free)), (h.limit - total) >> BLOCK_SHIFT))
 	} else { h.stats.minor += 1 }
 	nursery := steady && h.mark_work >= MARK_WORK_HIGH && (!EMBED || h.finals.n == 0) ? max(int) : clamp((total - h.swept.leaves / 4 * 3) / 2, h.least, NURSERY_MAX)
 	h.young_limit = max(min(max(min(nursery, h.major_at - h.lead - total + h.fleeting.large), h.least), h.limit_at - total), HEAP_STEP)
@@ -1404,7 +1455,10 @@ sweep_blocks :: #force_no_inline proc "contextless" (vm: ^VM, count: u32) {
 					if h.avail[info.class] == 0 { h.avail[info.class] = i } else { h.blocks[h.tails[info.class]].next = i }
 					h.tails[info.class] = i
 				}
-				when GC_STRESS > 0 || ASAN { poison(h, i) }
+				when GC_STRESS > 0 || ASAN {
+					info.fresh = u8(BLOCK_GRANULES >> FRESH_SHIFT)
+					poison(h, i)
+				}
 			}
 		case .Large:
 			n = info.link

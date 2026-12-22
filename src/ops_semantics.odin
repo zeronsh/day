@@ -91,7 +91,7 @@ op_instance_of_walk :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins
 		found = o == as_object(proto)
 	}
 	obj_shape(vm, v).sflags += {.Cached}
-	verdict_entry(vm, v.shape, proto)^ = {u64(proto) | u64(found), v.shape, cache_epoch(vm)}
+	cache_store(vm, verdict_entry(vm, v.shape, proto), Verdict_Entry{u64(proto) | u64(found), v.shape, cache_epoch(vm)})
 	r[ins_a(i)] = from_bool(found)
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
 }
@@ -118,7 +118,7 @@ instance_of_learn :: proc "contextless" (vm: ^VM, c: Value, pc: [^]Ins) {
 	shape, offset := as_cell(c).shape, u64(u32(i32(own.offset))) << 32
 	pc[0] = Ins(u64(shape) | offset)
 	pc[1] = Ins(cache_epoch(vm))
-	verdict_entry(vm, shape, EMPTY)^ = {offset | CONSTRUCTOR, shape, cache_epoch(vm)}
+	cache_store(vm, verdict_entry(vm, shape, EMPTY), Verdict_Entry{offset | CONSTRUCTOR, shape, cache_epoch(vm)})
 }
 
 in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -433,7 +433,7 @@ get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 		r[ins_a(i)] = call(vm, getter, v) or_return
 		return true
 	}
-	private_learn(vm.pc, vm.interp.gets, o, key, offset)
+	private_learn(vm, vm.interp.gets, o, key, offset)
 	r[ins_a(i)] = slot^
 	return true
 }
@@ -467,7 +467,7 @@ set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	if .Writable not_in attrs { return fail(throw_type(vm, "Private method '%s' is not writable", private_key_name(key))) }
 	slot^ = v
 	barrier(vm, o, v)
-	private_learn(vm.pc, vm.interp.sets, o, key, offset)
+	private_learn(vm, vm.interp.sets, o, key, offset)
 	return true
 }
 
@@ -495,7 +495,7 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 		private_add(vm, o, key, v, {.Writable})
 		grown, at, needs_storage := shape_add(vm, Shape_Id(old), key, {.Writable})
 		if grown != 0 && u32(grown) == o.shape && !needs_storage {
-			mega_put(vm.interp.sets, old, key, i64(u64(grown) << 32 | u64(u32(i32(slot_offset(o, at))))), PRIVATE_ADD_EPOCH)
+			mega_put(vm, vm.interp.sets, old, key, i64(u64(grown) << 32 | u64(u32(i32(slot_offset(o, at))))), PRIVATE_ADD_EPOCH)
 		}
 	case .Method: private_add(vm, o, key, v, {})
 	case .Getter, .Setter:
@@ -508,13 +508,14 @@ def_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 DEFINES_FIELD :: u8(Method_Kind.Field) << 1
 
 @(private = "file")
-private_learn :: proc "contextless" (pc: [^]Ins, table: [^]Mega_Entry, o: ^Object, key: Key, offset: i32) {
+private_learn :: proc "contextless" (vm: ^VM, table: [^]Mega_Entry, o: ^Object, key: Key, offset: i32) {
+	pc := vm.pc
 	if u64(pc[0]) == 0 || (u32(pc[0]) == o.shape && u64(pc[1]) != u64(key)) {
 		pc[0] = Ins(u64(o.shape) | u64(u32(offset)) << 32)
 		pc[1] = Ins(u64(key))
 		return
 	}
-	mega_put(table, o.shape, key, i64(offset) * 8, OWN_EPOCH)
+	mega_put(vm, table, o.shape, key, i64(offset) * 8, OWN_EPOCH)
 }
 
 @(private = "file")

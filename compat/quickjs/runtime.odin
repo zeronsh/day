@@ -80,6 +80,7 @@ enter_outermost :: #force_inline proc "contextless" (rt: ^Runtime) {
 	probe: u8 = ---
 	if intrinsics.expect(current != rt || rt.thread != rawptr(&current), false) { thread_changed(rt) }
 	rt.vm.heap.stack_base = min(uintptr(&probe) + STACK_WINDOW, rt.high)
+	rt.vm.heap.turned = true
 	if rt.handler != nil { ticker_start(rt) }
 }
 

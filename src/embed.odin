@@ -353,6 +353,7 @@ when EMBED {
 		if at < low || at >= high { misuse("this thread runs on a stack Day does not know; describe it with day_set_stack") }
 		if e.depth > 0 { return }
 		vm.heap.stack_base = high
+		vm.heap.turned = true
 		if !shared_load(&vm.heap.exhausted) { stack_limits_set(vm, low, high) }
 		if e.limit_ns != 0 { deadline_start(vm) }
 		return
