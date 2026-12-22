@@ -22,10 +22,6 @@ string_greater :: proc "contextless" (ctx: ^String_Context, a, b: String_Entry) 
 	return str_cmp(ctx.vm, as_string(ctx.strings[a.index]), as_string(ctx.strings[b.index])) > 0, true
 }
 
-@(private="file")
-number_greater :: proc "contextless" (ctx: ^Compare_Context, a, b: Value) -> (greater: bool, ok: bool) { return as_num(a) > as_num(b), true }
-@(private="file")
-number_less :: proc "contextless" (ctx: ^Compare_Context, a, b: Value) -> (greater: bool, ok: bool) { return as_num(a) < as_num(b), true }
 
 @(private="file")
 Element_Class :: struct { ints, numbers, strings, irregular_number: bool }
@@ -165,7 +161,15 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 }
 
 numeric_comparator_order :: proc "contextless" (comparator: Value) -> int {
-	return 0
+	o := as_object(comparator)
+	if o.kind != .Function || .Class_Ctor in o.flags { return 0 }
+	code := (^Function)(o).code
+	if code.nparams != 2 || code.n_ins < 2 || code.cflags & {.Generator, .Async} != {} { return 0 }
+	difference, ret := code.ins[0], code.ins[1]
+	if ins_op(difference) != .Sub || ins_op(ret) != .Return || ins_a(difference) != ins_a(ret) { return 0 }
+	left, right := ins_b(difference), ins_c(difference)
+	if left == 1 && right == 2 { return 1 }
+	return left == 2 && right == 1 ? -1 : 0
 }
 
 array_sort :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {

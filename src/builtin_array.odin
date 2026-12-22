@@ -57,11 +57,16 @@ index_key :: proc "contextless" (vm: ^VM, i: i64) -> Key {
 	return key_from_str(vm, num_to_str(vm, f64(i)))
 }
 
+reads_as_absent :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> bool {
+	return is_dense(o) && !indexed_protos(vm) && i < i64(max(u32))
+}
+
 element_get :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: i64) -> (Value, bool) {
 	if is_dense(o) && i < i64(elem_hdr(o).len) {
 		v := o.bf[i]
 		if v != EMPTY { return v, true }
 	}
+	if reads_as_absent(vm, o, i) { return UNDEFINED, true }
 	return element_get_slow(vm, o, i)
 }
 
@@ -72,6 +77,7 @@ element_if_present :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: 
 		v := o.bf[i]
 		if v != EMPTY { return v, true }
 	}
+	if reads_as_absent(vm, o, i) { return EMPTY, true }
 	return element_if_present_slow(vm, o, i)
 }
 
