@@ -150,7 +150,7 @@ Op :: enum u8 {
 	SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly, SetPropSetter,
 	GetGlobalBox, SetGlobalBox, GetGlobalConst,
 	GetModBox, SetModBox,
-	IterResult,
+	IterResult, LoopStep,
 	GetElemI8, GetElemU8, GetElemI16, GetElemU16, GetElemI32, GetElemU32, GetElemF16, GetElemF32, GetElemF64,
 	SetElemU8, SetElemU8C, SetElemU16, SetElemU32, SetElemF16, SetElemF32, SetElemF64,
 	AddL, SubL, MulL, DivL, AddR, SubR, MulR, DivR, AddLK, SubLK, MulLK, DivLK, KSubR, KDivR,

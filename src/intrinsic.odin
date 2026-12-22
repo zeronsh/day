@@ -228,6 +228,9 @@ Intrinsic_Site :: struct { holder: Proto, on_ctor: bool, name: string, id: Intri
 intrinsic_sites := [?]Intrinsic_Site{
 	{.Function, false, "call", .Fn_Call}, {.Function, false, "apply", .Fn_Apply},
 	{.Array, false, "push", .Array_Push}, {.Array, false, "pop", .Array_Pop}, {.Array, true, "isArray", .Array_Is_Array},
+	{.Array, false, "forEach", .Array_For_Each}, {.Array, false, "map", .Array_Map}, {.Array, false, "filter", .Array_Filter},
+	{.Array, false, "some", .Array_Some}, {.Array, false, "every", .Array_Every}, {.Array, false, "find", .Array_Find},
+	{.Array, false, "findIndex", .Array_Find_Index}, {.Array, false, "reduce", .Array_Reduce},
 	{.String, false, "charCodeAt", .Char_Code_At}, {.String, false, "codePointAt", .Code_Point_At},
 	{.String, false, "charAt", .Char_At}, {.String, true, "fromCharCode", .From_Char_Code},
 	{.RegExp, false, "exec", .Regexp_Exec}, {.RegExp, false, "test", .Regexp_Test}, {.String, false, "match", .String_Match},
@@ -256,6 +259,7 @@ intrinsics_init :: proc(vm: ^VM) {
 	h[.Char_At] = char_at_fast
 	h[.From_Char_Code] = from_char_code_fast
 	collection_intrinsics(h)
+	loop_intrinsics(h)
 	forward_intrinsics(h)
 	regexp_intrinsics(h)
 }

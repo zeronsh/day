@@ -148,9 +148,10 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 			pc, r = ([^]Ins)(uintptr(r[F_LINK_PC])), ([^]Value)(uintptr(r[F_LINK_BASE]))
 			continue
 		}
-		if is_iterate_frame(r) {
-			pc, r = ([^]Ins)(uintptr(r[F_LINK_PC])), ([^]Value)(uintptr(r[F_LINK_BASE]))
-			iterate_abandon(r, pc[-1])
+		if is_builtin_frame(r) {
+			link, iterating := builtin_frame_link(r), is_iterate_frame(r)
+			r, pc = link.base, link.pc
+			if iterating { iterate_abandon(r, pc[-1]) }
 			continue
 		}
 		pc = ([^]Ins)(uintptr(r[F_RET]))
@@ -161,7 +162,8 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 
 Frame_Link :: struct { base: [^]Value, pc: [^]Ins }
 caller_frame :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value) -> Frame_Link {
-	if is_entry_frame(r) || is_resumed_inline(r) || is_iterate_frame(r) { return {([^]Value)(uintptr(r[F_LINK_BASE])), ([^]Ins)(uintptr(r[F_LINK_PC]))} }
+	if is_builtin_frame(r) { return builtin_frame_link(r) }
+	if is_entry_frame(r) || is_resumed_inline(r) { return {([^]Value)(uintptr(r[F_LINK_BASE])), ([^]Ins)(uintptr(r[F_LINK_PC]))} }
 	pc := ([^]Ins)(uintptr(r[F_RET]))
 	return {([^]Value)(uintptr(r[F_BASE])), resolve_return(vm, pc)}
 }

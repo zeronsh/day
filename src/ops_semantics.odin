@@ -649,7 +649,7 @@ op_create_args :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 		f := r
 		if n > params {
 			f = r[n + FRAME_SLOTS + 1:]
-			if is_entry_frame(r) || uintptr(f[code.nregs:]) > uintptr(shared_load(&vm.stack_limit)) { break }
+			if is_entry_frame(r) || is_iterate_frame(r) || uintptr(f[code.nregs:]) > uintptr(shared_load(&vm.stack_limit)) { break }
 			for j in -FRAME_SLOTS ..= params { intrinsics.volatile_store(&f[j], r[j]) }
 		}
 		f[ins_a(i)] = from_int(i32(n))
@@ -932,6 +932,7 @@ register_semantic_ops :: proc(d: Dispatch) {
 	d[Op.GetIter] = op_get_iter
 	d[Op.IterNext] = op_iter_next
 	d[Op.IterResult] = op_iter_result
+	d[Op.LoopStep] = op_loop_step
 	d[Op.IterClose] = op_iter_close
 	d[Op.IterRest] = slow(iter_rest, 0)
 	d[Op.JIterPristine] = op_jump_iter_pristine

@@ -179,9 +179,7 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 RESULT_SHAPES :: 4
 Result_Shape :: struct { shape, value, done: u32 }
 
-@(rodata) iterate_code := [3]Ins{Ins(u64(Op.Call) | 2 << 16), Ins(Op.Nop), Ins(Op.IterResult)}
-
-is_iterate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) == uintptr(&iterate_code[1]) }
+is_iterate_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) == uintptr(&builtin_code[0][1]) }
 
 iterate_abandon :: proc "contextless" (r: [^]Value, site: Ins) {
 	if ins_x(site) != 0 { r[ins_b(site)] = EMPTY }
@@ -197,7 +195,7 @@ op_iterate_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 	f[F_LINK_PC] = Value(uintptr(pc))
 	f[F_OWNER] = EMPTY
 	f[F_CALLEE] = s[1]
-	f[F_RET] = Value(uintptr(&iterate_code[1]))
+	f[F_RET] = Value(uintptr(&builtin_code[0][1]))
 	f[F_BASE] = Value(uintptr(&f[F_LINK_BASE]))
 	f[-1] = Value(uintptr(code.k))
 	f[0] = s[0]

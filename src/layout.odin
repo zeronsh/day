@@ -119,6 +119,8 @@ Intrinsic :: enum u16 {
 	Array_Push, Array_Pop, Array_Is_Array, Char_Code_At, Code_Point_At, Char_At, From_Char_Code,
 	Regexp_Exec, Regexp_Test, String_Match,
 	Map_Get, Map_Has, Map_Set, Map_Delete, Set_Has, Set_Add, Set_Delete, Weak_Map_Get, Weak_Map_Has, Weak_Set_Has,
+	Array_For_Each, Array_Map, Array_Filter, Array_Some, Array_Every, Array_Find, Array_Find_Index, Array_Reduce,
+	Loop_For_Each, Loop_Map, Loop_Filter, Loop_Some, Loop_Every, Loop_Find, Loop_Find_Index, Loop_Reduce,
 }
 
 Wrapper :: struct { using obj: Object, value: Value }

@@ -41,7 +41,7 @@ static day_value note_depth(day_vm *vm, const day_arguments *a) {
 }
 static const char *dive =
 	"enterSecond(); try { let keep = []; for (;;) keep.push(new Array(10000).fill(1)) } catch (e) { if (!(e instanceof RangeError)) throw e } enterSecond();"
-	"try { (function f() { noteDepth(); [1].map(f) })() } catch (e) { e instanceof RangeError ? 6 : 0 }";
+	"try { (function f() { noteDepth(); [1].flatMap(f) })() } catch (e) { e instanceof RangeError ? 6 : 0 }";
 
 __attribute__((noinline)) static void bounds(char *top) {
 	char *low = top - (1 << 20);

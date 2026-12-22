@@ -467,6 +467,7 @@ when EMBED {
 		case .Nop: return #must_tail op_nop(i, pc, r, d, vm, k, t, m, acc)
 		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc)
 		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc)
+		case .LoopStep: return #must_tail op_loop_step(i, pc, r, d, vm, k, t, m, acc)
 		}
 		sync(vm, pc, r)
 		if !interrupt_pending(vm) {
