@@ -203,7 +203,7 @@ species_constructor :: proc "contextless" (vm: ^VM, o: ^Object, fallback: ^Objec
 store_result :: #force_inline proc "contextless" (vm: ^VM, a: ^Object, fresh: bool, i: i64, v: Value) -> bool {
 	if fresh && is_dense(a) && i < i64(elem_hdr(a).len) {
 		a.bf[i] = v
-		barrier(vm, a, v)
+		barrier_at(vm, a, &a.bf[i], v)
 		return true
 	}
 	return create_data(vm, a, index_key(vm, i), v)
@@ -577,6 +577,7 @@ array_shift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 		v := o.bf[0]
 		if len >= TRIM_MIN_LENGTH && elems_trim_front(vm, o) { return v == EMPTY ? UNDEFINED : v, true }
 		intrinsics.mem_copy(&o.bf[0], &o.bf[1], int(len - 1) * size_of(Value))
+		barrier_moved(vm, o)
 		o.bf[len - 1] = EMPTY
 		elem_hdr(o).len = u32(len - 1)
 		return v == EMPTY ? UNDEFINED : v, true
@@ -600,6 +601,7 @@ array_unshift :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 		if len < TRIM_MIN_LENGTH || !elems_open_front(vm, o, argc) {
 			grow_dense(vm, o, len + n) or_return
 			intrinsics.mem_copy(&o.bf[n], &o.bf[0], int(len) * size_of(Value))
+			barrier_moved(vm, o)
 		}
 		copy_values(vm, o, o.bf, args, argc)
 		return from_i64(len + n), true
@@ -657,6 +659,7 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 	if fresh && is_growable_array(vm, o) && len == i64(elem_hdr(o).len) && new_len < MAX_EAGER_LENGTH && .Fixed_Length not_in obj_shape(vm, o).sflags {
 		out := new_array_copy(vm, o.bf[start:start + removed]) or_return
 		tail := int(len - start - removed)
+		if inserted != removed { barrier_moved(vm, o) }
 		if grown := int(inserted - removed); grown != 0 && int(start) + TRIM_MIN_LENGTH <= tail {
 			opened := grown > 0 && elems_open_front(vm, o, grown)
 			if opened { intrinsics.mem_copy(&o.bf[0], &o.bf[grown], int(start) * size_of(Value)) }
@@ -670,7 +673,10 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 			}
 		}
 		if inserted > removed { grow_dense(vm, o, new_len) or_return }
-		if inserted != removed && tail > 0 { intrinsics.mem_copy(&o.bf[start + inserted], &o.bf[start + removed], tail * size_of(Value)) }
+		if inserted != removed && tail > 0 {
+			intrinsics.mem_copy(&o.bf[start + inserted], &o.bf[start + removed], tail * size_of(Value))
+			barrier_moved(vm, o)
+		}
 		if inserted < removed { set_length(vm, o, new_len) or_return }
 		copy_values(vm, o, o.bf[start:], items, int(inserted))
 		return from_cell(out), true
@@ -804,6 +810,7 @@ array_reverse :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc:
 	o, len := this_array(vm, this) or_return
 	if is_growable_array(vm, o) {
 		elems_reverse(([^]u8)(o.bf), ([^]u8)(o.bf), 3, int(min(len, i64(elem_hdr(o).len))))
+		barrier_moved(vm, o)
 		return from_cell(o), true
 	}
 	if sparse_is_movable(vm, o) && len <= i64(max(u32)) {
@@ -854,6 +861,7 @@ array_copy_within :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	if count <= 0 { return from_cell(o), true }
 	if is_growable_array(vm, o) && len == i64(elem_hdr(o).len) {
 		intrinsics.mem_copy(&o.bf[to], &o.bf[from], int(count) * size_of(Value))
+		barrier_moved(vm, o)
 		return from_cell(o), true
 	}
 	move_range(vm, o, from, to, count, from < to && to < from + count) or_return

@@ -8,7 +8,7 @@ swift=swift-6.4.4-RELEASE
 tests=${DAY_ENGINES:-$HOME/.cache/day-engines}/test262/test
 usage() {
   echo "usage: tools/fuzzilli.sh setup" >&2
-  echo "       tools/fuzzilli.sh build fast|check|stress|asan|asan-check..." >&2
+  echo "       tools/fuzzilli.sh build fast|check|slice|stress|asan|asan-check|asan-slice..." >&2
   echo "       tools/fuzzilli.sh run VARIANT JOBS MINUTES [fuzzilli options]" >&2
   echo "       tools/fuzzilli.sh mutate VARIANT JOBS MINUTES [mutate.py options]" >&2
   echo "       tools/fuzzilli.sh triage VARIANT FILE-OR-DIRECTORY..." >&2
@@ -56,8 +56,10 @@ build() {
     fast)       set -- -o:speed ;;
     check)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-100}" ;;
     stress)     set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-3}" ;;
+    slice)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-50}" -define:DAY_GC_SLICE="${DAY_GC_SLICE:-10000}" -define:DAY_GC_VERIFY="${DAY_GC_VERIFY:-10}" ;;
     asan)       sanitize=-fsanitize=address; set -- -o:none -sanitize:address ;;
     asan-check) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-200}" ;;
+    asan-slice) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-200}" -define:DAY_GC_SLICE="${DAY_GC_SLICE:-20000}" -define:DAY_GC_VERIFY="${DAY_GC_VERIFY:-10}" ;;
     *) usage ;;
   esac
   rm -rf "$dir"; mkdir -p "$dir"
@@ -101,12 +103,12 @@ run() {
 mutate() {
   variant=$1; jobs=$2; minutes=$3; shift 3
   mkdir -p "$work"
-  cat tests/fuzz/fuzzilli/preload.js > "$work/preload.js"
+  cat tests/fuzz/fuzzilli/preload.js > "$work/preload-$variant.js"
   for name in assert sta compareArray propertyHelper deepEqual detachArrayBuffer testTypedArray isConstructor fnGlobalObject nativeFunctionMatcher asyncHelpers wellKnownIntrinsicObjects promiseHelper proxyTrapsHelper regExpUtils tcoHelper dateConstants decimalToHexString iteratorZipUtils resizableArrayBufferUtils compareIterator; do
-    cat "$tests/../harness/$name.js" >> "$work/preload.js"
+    cat "$tests/../harness/$name.js" >> "$work/preload-$variant.js"
   done
-  cat tests/fuzz/fuzzilli/reenter.js tests/fuzz/fuzzilli/texts.js >> "$work/preload.js"
-  python3 tests/fuzz/fuzzilli/mutate.py "$root/build/fuzzilli/$variant/day" "$tests" --out "$work/mutate-$variant" --jobs "$jobs" --seconds $((minutes * 60)) --seed "$(date +%s)" --template "reenter(SEED);" --template "texts(SEED);" --option=--preload="$work/preload.js" "$@"
+  cat tests/fuzz/fuzzilli/reenter.js tests/fuzz/fuzzilli/texts.js >> "$work/preload-$variant.js"
+  python3 tests/fuzz/fuzzilli/mutate.py "$root/build/fuzzilli/$variant/day" "$tests" --out "$work/mutate-$variant" --jobs "$jobs" --seconds $((minutes * 60)) --seed "$(date +%s)" --template "reenter(SEED);" --template "texts(SEED);" --option=--preload="$work/preload-$variant.js" "$@"
 }
 
 [ $# -ge 1 ] || usage

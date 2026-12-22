@@ -119,7 +119,7 @@ mega_store :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> bo
 	if e.tag != tag { return false }
 	if e.epoch == OWN_EPOCH {
 		at_offset(o, int(e.where_))^ = v
-		barrier(vm, o, v)
+		barrier_at(vm, o, at_offset(o, int(e.where_)), v)
 		return true
 	}
 	if e.epoch != vm.proto_epoch || h & HEADER_WATCHED != 0 { return false }
@@ -393,7 +393,7 @@ set_elem :: proc($IMMEDIATE: bool) -> Op_Handler {
 		if intrinsics.expect(n >= ([^]u32)(bf)[-2], false) { return #must_tail op_set_elem_append(i, pc, r, d, vm, k, t, m, acc) }
 		if intrinsics.expect(bf[n] == EMPTY, false) { return #must_tail op_set_elem_append(i, pc, r, d, vm, k, t, m, acc) }
 		bf[n] = r[ins_c(i)]
-		if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(v), pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(v), pc, r, d, vm, bf[n:], t, m, acc) }
 		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 	}
 }
@@ -405,7 +405,7 @@ op_set_elem_append :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 	if n > h.len || n >= h.cap || o.flags & {.Non_Extensible, .Is_Proto} != {} || indexed_protos(vm) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o.bf[n] = r[ins_c(i)]
 	h.len = max(h.len, n + 1)
-	if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(uintptr(o)), pc, r, d, vm, o.bf[n:], t, m, acc) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
@@ -418,7 +418,7 @@ op_set_elem_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 		n := u32(x)
 		if n < elem_hdr(o).len && o.bf[n] != EMPTY {
 			o.bf[n] = v
-			if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(uintptr(o)), pc, r, d, vm, k, t, m, acc) }
+			if intrinsics.expect(o.gc & GC_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(uintptr(o)), pc, r, d, vm, o.bf[n:], t, m, acc) }
 			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 		}
 	} else if u64(x) & m == 0 && o.kind >= .Object {

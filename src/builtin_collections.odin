@@ -524,6 +524,7 @@ weak_ref_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, 
 weak_ref_deref :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
 	if !is_kind(this, .Weak_Ref) { return receiver_error(vm, this) }
 	r := (^Weak_Ref)(as_object(this))
+	if is_cell(r.target) && gc_is_dead(vm, as_cell(r.target)) { r.target = UNDEFINED }
 	if r.target != UNDEFINED && r.kept != vm.heap.kept_epoch + 1 { weak_ref_keep(vm, r) }
 	return r.target, true
 }
@@ -677,7 +678,7 @@ weak_ref_trace :: proc "contextless" (vm: ^VM, o: ^Object, weak: bool) {
 @(private="file")
 weak_ref_sweep :: proc "contextless" (vm: ^VM, o: ^Object) {
 	r := (^Weak_Ref)(o)
-	if is_cell(r.target) && !gc_is_marked(vm, as_cell(r.target)) { r.target = UNDEFINED }
+	if is_cell(r.target) && !gc_is_live(vm, as_cell(r.target)) { r.target = UNDEFINED }
 }
 
 @(private="file")
@@ -705,8 +706,8 @@ registry_sweep :: proc "contextless" (vm: ^VM, o: ^Object) {
 	cells := final_cells(r.table)
 	for i in 1 ..< r.table.used {
 		c := &cells[i]
-		if is_cell(c.token) && !gc_is_marked(vm, as_cell(c.token)) { c.token = EMPTY }
-		if is_cell(c.target) && !gc_is_marked(vm, as_cell(c.target)) {
+		if is_cell(c.token) && !gc_is_live(vm, as_cell(c.token)) { c.token = EMPTY }
+		if is_cell(c.target) && !gc_is_live(vm, as_cell(c.target)) {
 			c.target = EMPTY
 			c.ready = r.ready
 			r.ready = i

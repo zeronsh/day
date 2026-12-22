@@ -59,6 +59,7 @@ gc_roots :: proc "contextless" (vm: ^VM) {
 	for i in 0 ..< rt.traced.n { class_mark(rt, rt.traced.p[i]) }
 	rt.marking = .Trace
 	rt.borrowed.n = 0
+	for i in 0 ..< rt.traced.n { if c := rt.traced.p[i]; day.gc_is_marked(vm, c) { class_mark(rt, c) } }
 }
 
 gc_swept :: proc "contextless" (vm: ^VM) {
@@ -173,7 +174,7 @@ compute_memory_usage :: proc "c" (rt: ^Runtime, out: ^Memory_Usage) {
 	out.memory_used_count = out.malloc_count
 	for i in 1 ..< h.n_blocks {
 		if h.blocks[i].state != .Small { continue }
-		for word, w in h.marks[int(i) * day.BLOCK_MARK_WORDS:][:day.BLOCK_MARK_WORDS] {
+		for word, w in h.taken[int(i) * day.BLOCK_MARK_WORDS:][:day.BLOCK_MARK_WORDS] {
 			for bits := word; bits != 0; bits &= bits - 1 {
 				g := int(i) * day.BLOCK_GRANULES + w * 64 + int(intrinsics.count_trailing_zeros(bits))
 				if cell_at(rt, u32(g)).kind >= .Object { out.obj_count += 1 }

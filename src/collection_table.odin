@@ -279,8 +279,8 @@ collection_insert :: #force_inline proc "contextless" (vm: ^VM, m: ^Collection, 
 	t.used = n + 1
 	m.size += 1
 	when CONTENT { t.content = true }
-	barrier(vm, m, e.key)
-	when E == Map_Entry { barrier(vm, m, e.value) }
+	barrier_at(vm, m, (^Value)(&([^]E)(m.entries)[n]), e.key)
+	when E == Map_Entry { barrier_at(vm, m, (^Value)(&([^]E)(m.entries)[n]), e.value) }
 	return true
 }
 
@@ -297,7 +297,7 @@ collection_insert :: #force_inline proc "contextless" (vm: ^VM, m: ^Collection, 
 	if e == nil { return collection_insert(vm, m, E, x, slot, true) }
 	when E == Map_Entry {
 		e.value = x.value
-		barrier(vm, m, x.value)
+		barrier_at(vm, m, &e.key, x.value)
 	}
 	return true
 }
@@ -307,7 +307,7 @@ collection_insert :: #force_inline proc "contextless" (vm: ^VM, m: ^Collection, 
 	if e == nil { return collection_insert(vm, m, E, x, slot, false) }
 	when E == Map_Entry {
 		e.value = x.value
-		barrier(vm, m, x.value)
+		barrier_at(vm, m, &e.key, x.value)
 	}
 	return true
 }
@@ -476,6 +476,10 @@ cursor_close :: #force_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E
 	if t == nil || table_is_static(t) { return }
 	mark_cell(h, t)
 	if weak { return }
+	if int(t.used) > MARK_LONG && h.verifying == nil {
+		mark_long(h, o, m.entries)
+		return
+	}
 	if o.kind == .Map || o.kind == .Weak_Map {
 		entries := ([^]Map_Entry)(m.entries)
 		for i in t.first ..< t.used {
@@ -520,6 +524,9 @@ cursor_close :: #force_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E
 
 @(private = "file") ephemerons_exhaust :: #force_no_inline proc "contextless" (vm: ^VM) {
 	h := &vm.heap
+	work, deadline := h.work, h.deadline
+	h.work, h.deadline = max(int), 0
+	defer h.work, h.deadline = work, deadline
 	for {
 		drain(vm)
 		for i in 0 ..< h.weak.n { if o := h.weak.p[i]; o.kind == .Weak_Map { ephemerons_mark(vm, (^Collection)(o)) } }
@@ -527,7 +534,7 @@ cursor_close :: #force_inline proc "contextless" (c: ^Cursor, m: ^Collection, $E
 	}
 }
 
-ephemerons_converge :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (vm: ^VM, c: ^Cell)) {
+ephemerons_converge :: proc "contextless" (vm: ^VM, $visit, $resume: proc "contextless" (vm: ^VM, c: ^Cell)) {
 	h := &vm.heap
 	p: Pending
 	defer { vec_free(&p.entries); vec_free(&p.heads) }
@@ -565,6 +572,10 @@ ephemerons_converge :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (
 		for h.mark_stack.n > 0 {
 			h.mark_stack.n -= 1
 			c := h.mark_stack.p[h.mark_stack.n]
+			if uintptr(c) & SCAN_OF != 0 {
+				resume(vm, c)
+				continue
+			}
 			for i := p.heads.p[identity_hash(from_cell(c)) >> (64 - p.log2)]; i != 0; i = p.entries.p[i].next {
 				if e := p.entries.p[i]; e.key == c { mark_cell(h, e.value) }
 			}
@@ -578,7 +589,7 @@ ephemerons_converge :: proc "contextless" (vm: ^VM, $visit: proc "contextless" (
 	if table_is_static(t) { return }
 	entries := ([^]E)(m.entries)
 	for i in t.first ..< t.used {
-		if is_cell(entries[i].key) && !gc_is_marked(vm, as_cell(entries[i].key)) {
+		if is_cell(entries[i].key) && !gc_is_live(vm, as_cell(entries[i].key)) {
 			entries[i] = {}
 			m.size -= 1
 		}

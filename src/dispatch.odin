@@ -84,6 +84,7 @@ slow_leave :: proc($F: Value_Op) -> Op_Handler {
 
 op_unwind :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	if !unwind(vm) { return EXC }
+	if vm.heap.scrub_from != nil { return #must_tail op_scrub(i, vm.pc, vm.base, d, vm, k, t, m, acc) }
 	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc)
 }
 
@@ -101,12 +102,19 @@ op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) - uintptr(&exit_code) < size_of(exit_code) }
 
 @(private = "file")
-stack_scrub :: #force_no_inline proc "contextless" (vm: ^VM, from: [^]Value) {
+op_scrub :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	CHUNK :: 4096
 	native: [CHUNK]u8 = ---
 	intrinsics.mem_zero_volatile(&native, CHUNK)
-	vm.heap.scrub = false
-	at, end := from, raw_data(vm.stack)[len(vm.stack):]
+	stack_scrub(vm)
+	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc)
+}
+
+@(private = "file")
+stack_scrub :: #force_no_inline proc "contextless" (vm: ^VM) {
+	CHUNK :: 4096
+	at, end := vm.heap.scrub_from, raw_data(vm.stack)[len(vm.stack):]
+	vm.heap.scrub, vm.heap.scrub_from = false, nil
 	for uintptr(at) < uintptr(end) {
 		words := at[:min(CHUNK, (int(uintptr(end)) - int(uintptr(at))) / size_of(Value))]
 		used := Value(0)
@@ -127,7 +135,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 		for h in handlers {
 			if at >= h.start && at < h.end {
 				vm.pc, vm.base = code.ins[h.target:], r
-				if vm.heap.scrub { stack_scrub(vm, r[h.live:]) }
+				if vm.heap.scrub { vm.heap.scrub_from = r[h.live:] }
 				return true
 			}
 		}

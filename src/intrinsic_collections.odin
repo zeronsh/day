@@ -92,7 +92,7 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 					if content { table.content = true }
 				} else { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 				r[ins_a(i)] = this
-				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier(Ins(this), pc[1:], r, d, vm, k, t, m, acc) }
+				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(this), pc[1:], r, d, vm, ([^]Value)(e), t, m, acc) }
 				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 			}
 		}

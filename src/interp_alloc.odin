@@ -126,7 +126,7 @@ op_array_push :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	if ins_c(i) != 1 || i32(n) >= i32(e.cap) { return #must_tail op_array_push_slow(i, pc, r, d, vm, k, t, m, acc) }
 	o.bf[n] = r[ins_b(i)]
 	e.len = n + 1
-	if intrinsics.expect(header(o) & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(from_cell(o)), pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(header(o) & HEADER_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(from_cell(o)), pc, r, d, vm, o.bf[n:], t, m, acc) }
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 

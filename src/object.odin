@@ -155,7 +155,7 @@ array_push :: proc "contextless" (vm: ^VM, a: ^Object, v: Value) {
 	}
 	a.bf[n] = v
 	h.len = n + 1
-	barrier(vm, a, v)
+	barrier_at(vm, a, &a.bf[n], v)
 }
 
 array_push_all :: proc "contextless" (vm: ^VM, a: ^Object, vals: ..Value) -> bool {
@@ -218,6 +218,7 @@ elems_open_front :: proc "contextless" (vm: ^VM, o: ^Object, n: int) -> bool {
 		if !own && spare >= len >> 3 && spare > 0 {
 			to := n + spare >> 1
 			intrinsics.mem_copy(&o.bf[to - front], &o.bf[0], len * size_of(Value))
+			barrier_moved(vm, o)
 			elems_set_front(o, front, to)
 			front = to
 		} else {
@@ -322,7 +323,7 @@ slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: 
 		dictionary_add(vm, s, key, attrs)
 		object_changed(vm, o)
 		slot_ptr(o, int(slot))^ = v
-		barrier(vm, o, v)
+		barrier_at(vm, o, slot_ptr(o, int(slot)), v)
 		return
 	}
 	if next == nil {
@@ -454,7 +455,7 @@ elem_own :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (r
 @(private = "file")
 elem_write :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32, p: ^Value, v: Value) {
 	p^ = v
-	barrier(vm, o, v)
+	barrier_at(vm, o, p, v)
 	if b := arguments_box(o, i); b != nil { box_store(vm, b^, v) }
 }
 
@@ -480,7 +481,7 @@ elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := 
 				h.len = i + 1
 			}
 			o.bf[i] = v
-			barrier(vm, o, v)
+			barrier_at(vm, o, &o.bf[i], v)
 			return
 		}
 		if !elems_to_sparse(vm, o) { return }
@@ -637,7 +638,13 @@ sparse_rehash :: proc "contextless" (vm: ^VM, s: ^Sparse, want: u32) -> ^Sparse 
 	return r
 }
 
-sparse_trace :: proc "contextless" (h: ^Heap, s: ^Sparse) { for e in sparse_entries(s)[:s.cap] { mark_value(h, e.value) } }
+sparse_trace :: proc "contextless" (h: ^Heap, o: ^Object, s: ^Sparse) {
+	if int(s.cap) > MARK_LONG && h.verifying == nil {
+		mark_long(h, o, &sparse_entries(s)[0].value)
+		return
+	}
+	for e in sparse_entries(s)[:s.cap] { mark_value(h, e.value) }
+}
 
 @(private = "file")
 sort_indices :: proc "contextless" (p: []u32) {
@@ -683,11 +690,14 @@ object_trace :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
 	hdr := elem_hdr(o)
 	if hdr.cap & SPARSE_CAP != 0 {
 		mark_only(h, obj_sparse(o))
-		sparse_trace(h, obj_sparse(o))
+		sparse_trace(h, o, obj_sparse(o))
+	} else if int(hdr.len) > MARK_LONG && h.verifying == nil {
+		mark_long(h, o, o.bf)
 	} else {
 		mark_values(h, o.bf, int(hdr.len))
 	}
-	for j in 0 ..< int(s.slots) - int(o.aux) { mark_value(h, o.bf[-2 - j]) }
+	n := int(s.slots) - int(o.aux)
+	if n > MARK_LONG && h.verifying == nil { mark_long(h, o, &o.bf[-1 - n]) } else { for j in 0 ..< n { mark_value(h, o.bf[-2 - j]) } }
 }
 
 array_set_length :: proc "contextless" (vm: ^VM, o: ^Object, n: u32) -> (done: bool) {
@@ -1136,7 +1146,7 @@ create_data :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> b
 	if o.kind == .Array && key_is_index(key) && .Slow_Elements not_in o.flags {
 		if i := key_index(key); i < elem_hdr(o).len {
 			o.bf[i] = v
-			barrier(vm, o, v)
+			barrier_at(vm, o, &o.bf[i], v)
 		} else { elem_add(vm, o, i, v) }
 		return true
 	}
@@ -1148,7 +1158,7 @@ create_data :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value) -> b
 		}
 		if attrs == ATTR_DEFAULT {
 			p^ = v
-			barrier(vm, o, v)
+			barrier_at(vm, o, p, v)
 			return true
 		}
 	}

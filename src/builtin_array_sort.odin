@@ -3,10 +3,14 @@ package day
 import "base:intrinsics"
 
 @(private="file")
-Compare_Context :: struct { vm: ^VM, cb: Callback }
+Compare_Context :: struct { vm: ^VM, buf, scratch: ^Object, cb: Callback }
 
 @(private="file")
 comparator_greater :: proc "contextless" (ctx: ^Compare_Context, a, b: Value) -> (greater: bool, ok: bool) {
+	if intrinsics.expect((ctx.buf.gc | ctx.scratch.gc) & GC_BLACK != 0, false) {
+		barrier_cell(ctx.vm, ctx.buf)
+		barrier_cell(ctx.vm, ctx.scratch)
+	}
 	r := callback_pair(ctx.vm, &ctx.cb, a, b) or_return
 	if is_int(r) { return as_int(r) > 0, true }
 	f := to_number(ctx.vm, r) or_return
@@ -220,7 +224,9 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 		n += 1
 	}
 	for i in n ..< total { buf.bf[i] = UNDEFINED }
+	barrier_moved(vm, buf)
 	if n < 2 { return true }
+	defer barrier_moved(vm, buf)
 	vals := buf.bf[:n]
 
 	heap_require(vm, n * 24) or_return
@@ -235,7 +241,7 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 		}
 		scratch := new_dense(vm, n / 2 + 1) or_return
 		ctx: Compare_Context = ---
-		ctx.vm = vm
+		ctx.vm, ctx.buf, ctx.scratch = vm, buf, scratch
 		callback_init(vm, &ctx.cb, comparator, UNDEFINED, 2) or_return
 		defer callback_end(vm, &ctx.cb)
 		return merge_sort(&ctx, buf.bf, n, scratch.bf, comparator_greater)

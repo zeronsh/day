@@ -92,7 +92,7 @@ table_new :: proc "contextless" (vm: ^VM, min_cap: u32) -> ^Prop_Table {
 table_push :: #force_inline proc "contextless" (vm: ^VM, t: ^Prop_Table, e: Prop_Entry) {
 	table_entries(t)[t.n] = e
 	t.n += 1
-	barrier_cell(vm, t)
+	barrier_at(vm, t, (^Value)(&table_entries(t)[t.n - 1]), Value(e.key))
 	if t.cap > SHAPE_LINEAR_MAX {
 		index := table_index(t)
 		mask := t.cap * 2 - 1
@@ -178,7 +178,6 @@ roots_grow :: #force_no_inline proc "contextless" (vm: ^VM) {
 	memory_refuse(vm)
 }
 
-@(private = "file")
 roots_sweep :: proc "contextless" (vm: ^VM) {
 	st := &vm.shapes
 	n := len(st.roots)
@@ -249,6 +248,12 @@ shape_child :: #force_inline proc "contextless" (s: ^Shape, key: Key, edge: u8) 
 }
 
 @(private = "file")
+shape_next :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape, key: Key, edge: u8) -> ^Shape {
+	if vm.heap.phase == .Purge { shape_sweep_children(vm, s) }
+	return shape_child(s, key, edge)
+}
+
+@(private = "file")
 children_insert :: #force_inline proc "contextless" (t: ^Shape_Children, c: ^Shape) {
 	list := children_list(t)
 	mask := t.cap - 1
@@ -290,7 +295,7 @@ shape_link :: proc "contextless" (vm: ^VM, s, c: ^Shape) {
 
 shape_extend :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key, attrs: Prop_Attrs) -> ^Shape {
 	edge := transmute(u8)attrs
-	if c := shape_child(s, key, edge); c != nil { return c }
+	if c := shape_next(vm, s, key, edge); c != nil { return c }
 	if s.count >= SHAPE_MAX_SHARED { return nil }
 	table := s.table
 	if table == nil || table.n != s.count || table.n == table.cap { table = table_copy(vm, table, s.count, s.count + 1) }
@@ -343,7 +348,7 @@ shape_mark_edge :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key) -> ^Shape {
 		if rewrite { for &e in table_entries(d.table)[:d.count] { if e.key != 0 { e.attrs = integrity_attrs(e, key) } } }
 		return d
 	}
-	if c := shape_child(s, key, 0); c != nil { return c }
+	if c := shape_next(vm, s, key, 0); c != nil { return c }
 	table := s.table
 	if rewrite {
 		table = table_copy(vm, table, s.count, s.count)
@@ -364,7 +369,7 @@ shape_redefine :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key, attrs: Prop_
 		return d
 	}
 	edge := transmute(u8)attrs | SHAPE_REDEFINE
-	if c := shape_child(s, key, edge); c != nil { return c }
+	if c := shape_next(vm, s, key, edge); c != nil { return c }
 	table := table_copy(vm, s.table, s.count, s.count)
 	table_entries(table)[table_find(table, s.count, key)].attrs = attrs
 	c := shape_derive(vm, s, key, edge)
@@ -466,6 +471,10 @@ shape_trace :: proc "contextless" (vm: ^VM, s: ^Shape) {
 }
 
 table_trace :: proc "contextless" (h: ^Heap, t: ^Prop_Table) {
+	if int(t.n) > MARK_LONG && h.verifying == nil {
+		mark_long(h, t, table_entries(t))
+		return
+	}
 	for e in table_entries(t)[:t.n] { if e.key != 0 { mark_cell(h, rawptr(uintptr(e.key))) } }
 }
 
@@ -476,11 +485,11 @@ shapes_mark_roots :: proc "contextless" (vm: ^VM) {
 	mark_cell(&vm.heap, vm.shapes.blank)
 }
 
-shapes_sweep :: proc "contextless" (vm: ^VM) {
+shapes_sweep :: proc "contextless" (vm: ^VM, from, to: int) {
 	h := &vm.heap
-	for b in 1 ..< h.n_blocks {
+	for b in from ..< to {
 		if h.blocks[b].state != .Small || h.blocks[b].class != CLASS_SHAPE { continue }
-		words := h.marks[int(b) * BLOCK_MARK_WORDS:]
+		words := h.marks[b * BLOCK_MARK_WORDS:]
 		for w in 0 ..< BLOCK_MARK_WORDS {
 			for bits := words[w]; bits != 0; bits &= bits - 1 {
 				g := uintptr(w << 6 + int(intrinsics.count_trailing_zeros(bits)))
@@ -488,14 +497,13 @@ shapes_sweep :: proc "contextless" (vm: ^VM) {
 			}
 		}
 	}
-	roots_sweep(vm)
 }
 
 @(private = "file")
 shape_sweep_children :: proc "contextless" (vm: ^VM, s: ^Shape) {
 	if s.child == nil { return }
 	if .Many_Children not_in s.sflags {
-		if !gc_is_marked(vm, s.child) { s.child = nil }
+		if !gc_is_live(vm, s.child) { s.child = nil }
 		return
 	}
 	t := (^Shape_Children)(s.child)
@@ -503,7 +511,7 @@ shape_sweep_children :: proc "contextless" (vm: ^VM, s: ^Shape) {
 	dead := 0
 	first_empty := -1
 	for i in 0 ..< int(t.cap) {
-		if list[i] != nil && !gc_is_marked(vm, list[i]) { list[i] = nil; dead += 1 }
+		if list[i] != nil && !gc_is_live(vm, list[i]) { list[i] = nil; dead += 1 }
 		if list[i] == nil && first_empty < 0 { first_empty = i }
 	}
 	if dead == 0 { return }

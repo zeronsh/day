@@ -383,6 +383,7 @@ windows_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value
 		}
 		if n == it.index {
 			intrinsics.mem_copy(window.bf, window.bf[1:], int(n - 1) * size_of(Value))
+			barrier_moved(vm, window)
 			array_store(vm, window, int(n - 1), v)
 		} else {
 			array_append(vm, window, v) or_return

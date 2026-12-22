@@ -171,7 +171,7 @@ array_push_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 			o.bf[n] = f[1]
 			e.len = n + 1
 			r[ins_a(i)] = Value(t | u64(n + 1))
-			if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(this), pc[1:], r, d, vm, k, t, m, acc) }
+			if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(this), pc[1:], r, d, vm, o.bf[n:], t, m, acc) }
 			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 		}
 	}

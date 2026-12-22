@@ -15,6 +15,7 @@ Atom_Table :: struct {
 	registry: ^Object,
 	settled:  bool,
 	young:    [dynamic]^String,
+	resized:  bool,
 	norm:     ^Norm_Table,
 }
 Number_Cache_Entry :: struct { bits: u64, str: ^String }
@@ -96,33 +97,27 @@ atoms_roots :: proc "contextless" (vm: ^VM, full: bool, $visit: proc "contextles
 	if vm.atoms.registry != nil { visit(vm, vm.atoms.registry) }
 }
 
-atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless" (vm: ^VM, c: ^Cell) -> bool) {
+atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, young: int, at: ^int, count: int) -> bool {
 	t := &vm.atoms
-	t.numbers = {}
-	mask := len(t.slots) - 1
-	if !full {
-		for s in t.young { if !live(vm, s) { atom_remove(t, s) } }
-	} else {
-		dead := 0
-		first_empty := -1
-		for &e, i in t.slots {
-			if e != 0 && !live(vm, atom_ptr(e)) { e = 0; dead += 1 }
-			if e == 0 && first_empty < 0 { first_empty = i }
-		}
-		t.count -= dead
-		small := len(t.slots) > ATOMS_MIN && t.count * 8 < len(t.slots)
-		if !(small && atoms_resize(vm, max(ATOMS_MIN, len(t.slots) / 4))) && dead > 0 {
-			for k in 1 ..= mask {
-				i := (first_empty + k) & mask
-				e := t.slots[i]
-				if e == 0 { continue }
-				t.slots[i] = 0
-				atom_place(t, e, atom_ptr(e).shape)
-			}
-		}
-	}
 	context = vm.ctx
-	clear(&t.young)
+	if !full {
+		end := min(at^ + min(count, young), young)
+		for s in t.young[at^:end] { if !gc_is_marked(vm, s) { atom_remove(t, atom_slot(t, s)) } }
+		at^ = end
+		if end < young { return false }
+	} else {
+		if t.resized { t.resized = false; at^ = 0 }
+		end := min(at^ + min(count, len(t.slots)), len(t.slots))
+		i := at^
+		for i < end {
+			if e := t.slots[i]; e != 0 && !gc_is_live(vm, atom_ptr(e)) { atom_remove(t, i) } else { i += 1 }
+		}
+		at^ = end
+		if end < len(t.slots) { return false }
+		if len(t.slots) > ATOMS_MIN && t.count * 8 < len(t.slots) { atoms_resize(vm, max(ATOMS_MIN, len(t.slots) / 4)) }
+	}
+	remove_range(&t.young, 0, young)
+	return true
 }
 
 @(private = "file") atom_ptr :: #force_inline proc "contextless" (e: u64) -> ^String { return (^String)(uintptr(e & ATOM_PTR_MASK)) }
@@ -134,10 +129,16 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 	t.slots[i] = e
 }
 
-@(private = "file") atom_remove :: proc "contextless" (t: ^Atom_Table, s: ^String) {
+@(private = "file") atom_slot :: proc "contextless" (t: ^Atom_Table, s: ^String) -> int {
 	mask := u64(len(t.slots) - 1)
 	i := u64(s.shape) & mask
 	for atom_ptr(t.slots[i]) != s { i = (i + 1) & mask }
+	return int(i)
+}
+
+@(private = "file") atom_remove :: proc "contextless" (t: ^Atom_Table, at: int) {
+	mask := u64(len(t.slots) - 1)
+	i := u64(at)
 	hole := i
 	for {
 		i = (i + 1) & mask
@@ -162,6 +163,7 @@ atoms_sweep :: proc "contextless" (vm: ^VM, full: bool, $live: proc "contextless
 		t.slots = old
 		return false
 	}
+	t.resized = true
 	gc_external(vm, size * 8)
 	for e in old { if e != 0 { atom_place(t, e, atom_ptr(e).shape) } }
 	if raw_data(old) != raw_data(vm_region(vm).atoms[:]) {
@@ -246,7 +248,10 @@ parse_index :: #force_inline proc "contextless" (v: Str_View) -> u32 {
 @(private = "file") intern_view :: proc "contextless" (vm: ^VM, v: Str_View, reuse: ^String = nil, known_hash: u32 = 0, has_hash := false) -> ^String {
 	t := &vm.atoms
 	hash := has_hash ? known_hash : v.l1 != nil ? hash_bytes(v.l1, v.len) : hash_bytes(([^]u8)(v.u16s), v.len * 2)
-	if s := atom_find(t, v, hash); s != nil { return s }
+	if s := atom_find(t, v, hash); s != nil {
+		if gc_is_dead(vm, s) { gc_revive(vm, s) }
+		return s
+	}
 	s := reuse
 	if s == nil {
 		if v.l1 != nil {

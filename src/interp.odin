@@ -90,6 +90,11 @@ op_barrier :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]V
 	return #must_tail next(i, pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, acc)
 }
 
+op_barrier_at :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	gc_remember_at(vm, (^Cell)(uintptr(i)), &k[0])
+	return #must_tail next(i, pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, acc)
+}
+
 op_new_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	box := (^Box)(alloc_fast(vm, size_of(Box), .Box))
 	if box == nil { return #must_tail op_new_box_slow(i, pc, r, d, vm, k, t, m, acc) }

@@ -6,6 +6,7 @@ case $mode in lib*|quickjs*) out=${2:-build/$mode} ;; esac
 mkdir -p "$(dirname "$out")"
 set --
 case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin"|"fuzz-image Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
+gc="-define:DAY_GC_SLICE=${DAY_GC_SLICE:-0} -define:DAY_GC_VERIFY=${DAY_GC_VERIFY:-1}"
 small="-o:size -no-bounds-check -disable-assert -no-type-assert -source-code-locations:none"
 [ $mode != flags ] || { echo "$small"; exit; }
 small="$small -microarch:${DAY_CPU:-native}"
@@ -37,10 +38,10 @@ case $mode in
     clang "$out.o" -o "$out" -pie $hardened
     rm "$out.o" ;;
   roundtrip) exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_ROUNDTRIP=true ;;
-  asan)    exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" "$@" ;;
+  asan)    exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" $gc "$@" ;;
   embed-asan) exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_EMBED=true "$@" ;;
   fuzz-image) exec odin build tests/image -out:"$out" -debug -o:none -sanitize:address -define:DAY_EMBED=true -define:DAY_VERIFY=false "$@" ;;
-  stress)  exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}" ;;
+  stress)  exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}" $gc ;;
   lib)     library $small
     if [ "$(uname)" = Linux ]; then
       clang -shared "$out/day.o" -o "$out/libday.so" -s -Wl,-soname,libday.so -Wl,--version-script,tools/exports.map $hardened
@@ -48,10 +49,10 @@ case $mode in
     else clang -dynamiclib "$out/day.o" -o "$out/libday.dylib" -install_name @rpath/libday.dylib -Wl,-exported_symbol,'_day_*' -Wl,-no_compact_unwind; fi
     ar rcs "$out/libday.a" "$out/day.o"
     rm "$out/day.o" ;;
-  lib-asan) library -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}"
+  lib-asan) library -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" $gc
     ar rcs "$out/libday.a" "$out/day"*.o
     rm "$out/day"*.o ;;
-  lib-stress) library -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}"
+  lib-stress) library -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}" $gc
     ar rcs "$out/libday.a" "$out/day"*.o
     rm "$out/day"*.o ;;
   lib-tsan) library -debug -o:speed -sanitize:thread

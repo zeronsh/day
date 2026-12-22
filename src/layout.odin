@@ -47,7 +47,9 @@ Cell :: struct {
 #assert(size_of(Cell) == 8)
 
 GC_BLACK :: u8(1)
-GC_PENDING :: u8(4)
+GC_CARDED :: u8(4)
+GC_CELLS :: u8(8)
+GC_PENDING :: u8(16)
 
 Shape_Id :: distinct u32
 
