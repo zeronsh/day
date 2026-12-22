@@ -346,6 +346,9 @@ arith_held :: proc($A: Arith, $F: Form, $HELD_RIGHT: bool, $BASE: Op) -> Op_Hand
 				return #must_tail next(i, pc, r, d, vm, k, t, m, z)
 			}
 		}
+		when F == .RR {
+			if (u64(a) | u64(b)) & m == 0 { return #must_tail op_arith_cells(i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc) }
+		}
 		return #must_tail d[u8(BASE)](i &~ 0xff | Ins(BASE), pc, r, d, vm, k, t, m, acc)
 	}
 }
