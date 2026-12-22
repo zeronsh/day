@@ -134,9 +134,16 @@ vec_grow :: #force_no_inline proc "contextless" (v: ^Vec($T)) {
 	if v.p == nil { panic_contextless("out of memory") }
 }
 
+CLAIM_UNIT :: uintptr(64 << 10)
+@(private = "file")
+claimed :: #force_inline proc "contextless" (base: uintptr, unit, n: u32) -> uintptr {
+	return (base + uintptr(n) * uintptr(unit) + CLAIM_UNIT - 1) &~ (CLAIM_UNIT - 1)
+}
+
 @(private = "file")
 region_extend :: proc "contextless" (base: uintptr, unit, from, to: u32) -> bool {
-	return pages_claim(base + uintptr(from) * uintptr(unit), uint(to - from) * uint(unit))
+	at, end := claimed(base, unit, from), claimed(base, unit, to)
+	return at == end || pages_claim(at, uint(end - at))
 }
 
 @(private = "file")
@@ -145,7 +152,10 @@ heap_extend :: proc "contextless" (h: ^Heap, to: u32) -> bool {
 	regions := [?]Region{{h.base, BLOCK_SIZE}, {uintptr(h.marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.last_marks), BLOCK_MARK_WORDS * 8}, {uintptr(h.blocks), size_of(Heap_Block)}}
 	for r, i in regions {
 		if region_extend(r.base, r.unit, h.mapped, to) { continue }
-		for done in regions[:i] { pages_unclaim(done.base + uintptr(h.mapped) * uintptr(done.unit), uint(to - h.mapped) * uint(done.unit)) }
+		for done in regions[:i] {
+			at := claimed(done.base, done.unit, h.mapped)
+			pages_unclaim(at, uint(claimed(done.base, done.unit, to) - at))
+		}
 		return false
 	}
 	h.mapped = to
@@ -193,7 +203,10 @@ heap_place :: proc "contextless" (h: ^Heap) -> bool {
 	}
 	for _ in 0 ..< 4 {
 		heap_layout(h, HEAP_SPACE + uintptr(intrinsics.atomic_add(&heap_slot, 1) % HEAP_SLOTS) * HEAP_SLOT)
-		if heap_extend(h, FIRST_BLOCKS) { return true }
+		if heap_extend(h, FIRST_BLOCKS) {
+			pages_keep_small(h.base, FIRST_BLOCKS << BLOCK_SHIFT)
+			return true
+		}
 	}
 	return false
 }
@@ -213,7 +226,7 @@ heap_reserve :: proc "contextless" (h: ^Heap) -> bool {
 	h.mapped = h.max_blocks
 	h.marks = ([^]u64)(pages_map(size >> 7))
 	h.last_marks = ([^]u64)(pages_map(size >> 7))
-	h.blocks = ([^]Heap_Block)(pages_map(uint(h.max_blocks) * size_of(Heap_Block)))
+	h.blocks = ([^]Heap_Block)(pages_map(uint(claimed(0, size_of(Heap_Block), h.max_blocks))))
 	return h.marks != nil && h.last_marks != nil && h.blocks != nil
 }
 
@@ -223,7 +236,7 @@ heap_unmap :: proc "contextless" (h: ^Heap) {
 	pages_unmap(h.base, size)
 	pages_unmap(uintptr(h.marks), size >> 7)
 	pages_unmap(uintptr(h.last_marks), size >> 7)
-	pages_unmap(uintptr(h.blocks), uint(h.mapped) * size_of(Heap_Block))
+	pages_unmap(uintptr(h.blocks), uint(claimed(0, size_of(Heap_Block), h.mapped)))
 }
 
 }

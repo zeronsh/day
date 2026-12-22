@@ -32,15 +32,20 @@ signal_all :: proc "contextless" (s: ^Signal) {
 
 CLEAR_BY_PAGES :: 16 << 20
 memory_clear :: proc "contextless" (p: rawptr, n: int) {
-	PAGE :: uintptr(16 << 10)
-	at, end := uintptr(p), uintptr(p) + uintptr(n)
-	from, to := (at + PAGE - 1) &~ (PAGE - 1), end &~ (PAGE - 1)
-	if n < CLEAR_BY_PAGES || !pages_clear(from, uint(to - from)) {
-		intrinsics.mem_zero(p, n)
-		return
+	if n < CLEAR_BY_PAGES || !pages_clear(uintptr(p), uint(n)) { intrinsics.mem_zero(p, n) }
+}
+
+pages_clear :: proc "contextless" (at: uintptr, n: uint) -> bool {
+	page, end := page_size(), at + uintptr(n)
+	from, to := (at + page - 1) &~ (page - 1), end &~ (page - 1)
+	if from >= to {
+		intrinsics.mem_zero(rawptr(at), int(n))
+		return true
 	}
-	intrinsics.mem_zero(p, int(from - at))
-	intrinsics.mem_zero(rawptr(to), int(end - to))
+	if !pages_renew(from, uint(to - from)) { return false }
+	if from != at { intrinsics.mem_zero(rawptr(at), int(from - at)) }
+	if to != end { intrinsics.mem_zero(rawptr(to), int(end - to)) }
+	return true
 }
 
 STDIN, STDOUT, STDERR :: 0, 1, 2

@@ -249,7 +249,18 @@ pages_claim :: proc "contextless" (at: uintptr, n: uint) -> bool {
 }
 pages_unclaim :: #force_inline proc "contextless" (at: uintptr, n: uint) { pages_unmap(at, n) }
 pages_unmap :: proc "contextless" (at: uintptr, n: uint) { munmap(at, n) }
-pages_clear :: proc "contextless" (at: uintptr, n: uint) -> bool { return mmap(at, n, PROT_READ_WRITE, MAP_PRIVATE_ANON_NORESERVE | MAP_FIXED, -1, 0) == at }
+when ODIN_OS == .Linux && ODIN_ARCH != .amd64 {
+	@(private = "file") AT_PAGESZ :: uint(6)
+	page_size :: #force_inline proc "contextless" () -> uintptr { return getauxval(AT_PAGESZ) }
+	@(private = "file") MADV_NOHUGEPAGE :: uintptr(15)
+	pages_keep_small :: proc "contextless" (at: uintptr, n: uint) {
+		if page_size() > 4 << 10 { intrinsics.syscall(SYS_MADVISE, at, uintptr(n), MADV_NOHUGEPAGE) }
+	}
+} else {
+	page_size :: #force_inline proc "contextless" () -> uintptr { return ODIN_ARCH == .amd64 ? 4 << 10 : 16 << 10 }
+	pages_keep_small :: #force_inline proc "contextless" (at: uintptr, n: uint) {}
+}
+pages_renew :: proc "contextless" (at: uintptr, n: uint) -> bool { return mmap(at, n, PROT_READ_WRITE, MAP_PRIVATE_ANON_NORESERVE | MAP_FIXED, -1, 0) == at }
 
 when ODIN_OS == .Linux {
 	@(private = "file") SYS_MADVISE :: uintptr(28) when ODIN_ARCH == .amd64 else uintptr(233)
