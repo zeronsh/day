@@ -13,6 +13,10 @@ undefined_ident :: proc(e: Expr) -> bool {
 const_value :: proc(g: ^Gen, e: Expr) -> (v: Value, ok: bool) {
 	if undefined_ident(e) { return UNDEFINED, true }
 	#partial switch x in e {
+	case ^E_Ident:
+		literal := known_literal(x)
+		if literal == nil { return EMPTY, false }
+		return const_value(g, literal)
 	case ^E_Num: return from_f64(x.value), true
 	case ^E_Str: return string_value(g, x.value), true
 	case ^E_Paren: return const_value(g, x.x)
@@ -881,6 +885,7 @@ const_truth :: proc(g: ^Gen, e: Expr) -> Truth {
 		case .True: return .True
 		}
 	case ^E_Str: return x.value == "" ? .False : .True
+	case ^E_Ident: if literal := known_literal(x); literal != nil { return const_truth(g, literal) }
 	case ^E_Paren: return const_truth(g, x.x)
 	case ^E_Unary:
 		if x.op == .Not {
@@ -923,6 +928,7 @@ is_const_expr :: proc(e: Expr) -> bool {
 	#partial switch x in e {
 	case ^E_Num, ^E_Str: return true
 	case ^E_Lit: return x.kind != .This
+	case ^E_Ident: return known_literal(x) != nil
 	case ^E_Paren: return is_const_expr(x.x)
 	}
 	_, ok := const_number(e)
@@ -1076,6 +1082,7 @@ is_plain_literal :: proc(e: Expr) -> bool {
 	#partial switch x in e {
 	case ^E_Num, ^E_Str: return true
 	case ^E_Lit: return x.kind != .This
+	case ^E_Ident: return known_literal(x) != nil
 	}
 	_, ok := const_number(e)
 	return ok

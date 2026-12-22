@@ -272,7 +272,7 @@ open_loop :: proc(g: ^Gen, node: rawptr) -> (s: Loop_State) {
 	l := (^Loop)(g.r.notes[node])
 	if l == nil { return }
 	for b in l.hoist {
-		if b.boxed || b.global || in_module_slot(b) || b in g.cached { continue }
+		if b.boxed || b.global || b.literal != nil || in_module_slot(b) || b in g.cached { continue }
 		if _, ok := through_callee(g, b); ok { continue }
 		r := temp(g)
 		load_binding(g, b, false, r)

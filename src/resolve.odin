@@ -25,6 +25,7 @@ Binding :: struct {
 	plain, checked: Ref,
 	reg: int,
 	alias: ^Binding,
+	literal: Expr,
 	in_eval_vars: bool,
 }
 
@@ -449,6 +450,24 @@ parameter_behind :: proc(fn: ^Fn, params: ^Env, name: string) -> ^Binding {
 	return name == "arguments" ? fn.args_b : nil
 }
 
+known_literal :: #force_inline proc(x: ^E_Ident) -> Expr {
+	if x.ref == nil || x.ref.b == nil || x.ref.tdz || len(x.ref.dyn) != 0 { return nil }
+	return x.ref.b.literal
+}
+
+literal_of :: proc(e: Expr) -> Expr {
+	#partial switch x in e {
+	case ^E_Num, ^E_Str: return e
+	case ^E_Lit: return x.kind == .This ? nil : e
+	case ^E_Paren: return literal_of(x.x)
+	case ^E_Ident: return known_literal(x)
+	}
+	n, ok := const_number(e)
+	if !ok { return nil }
+	from, to := span(e)
+	return new_clone(E_Num{pos = from, end = to, value = n})
+}
+
 walk_function :: proc(r: ^Resolver, fn: ^Fn) {
 	func := fn.func
 	saved_env, saved_fn, saved_header := r.env, r.fn, r.header_env
@@ -589,6 +608,7 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 				continue
 			}
 			declare_pattern(r, d.target)
+			if id, simple := simple_target(d.target); simple && s.kind == .Const && !id.ref.b.global { id.ref.b.literal = literal_of(d.init) }
 		}
 	case ^S_Func:
 		if s.annexb_hoist {

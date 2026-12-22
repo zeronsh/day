@@ -606,24 +606,6 @@ binding_reg :: proc(g: ^Gen, b: ^Binding, tdz: bool) -> int {
 	return NO_REG
 }
 
-hoist_loop :: proc(g: ^Gen, node: rawptr) -> []^Binding {
-	l := (^Loop)(g.r.notes[node])
-	if l == nil { return nil }
-	hoisted: [dynamic]^Binding
-	for b in l.hoist {
-		if b.global || b.boxed || b.fn == g.fn || in_module_slot(b) || b in g.cached { continue }
-		if _, ok := through_callee(g, b); ok { continue }
-		r := temp(g)
-		load_binding(g, b, false, r)
-		g.cached[b] = r
-		append(&hoisted, b)
-	}
-	g.local_top = g.next
-	return hoisted[:]
-}
-
-unhoist :: proc(g: ^Gen, hoisted: []^Binding) { for b in hoisted { delete_key(&g.cached, b) } }
-
 store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 	if b == nil || b.global { emit_bc(g, .SetGlobal, src, name_k(g, name), g.strict ? 1 : 0); return }
 	#partial switch b.kind {
@@ -650,6 +632,9 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 const_number :: proc(e: Expr) -> (v: f64, ok: bool) {
 	#partial switch x in e {
 	case ^E_Num: return x.value, true
+	case ^E_Ident:
+		n := known_literal(x).(^E_Num) or_return
+		return n.value, true
 	case ^E_Paren: return const_number(x.x)
 	case ^E_Unary:
 		n := const_number(x.x) or_return
