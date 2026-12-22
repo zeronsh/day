@@ -186,7 +186,7 @@ operands := #partial [Op]Operands{
 	.AddI ..= .UShrI = {a = .Out, b = .In, c = .Imm}, .GetElemI = {a = .Out, b = .In, c = .Imm},
 	.AddK ..= .MulK = {a = .Out, b = .In, c = .Const}, .ScaleK = {a = .Out, b = .In, c = .Number}, .DivK ..= .KDiv = {a = .Out, b = .In, c = .Const},
 	.AddLK ..= .KDivR = {a = .Out, b = .In, c = .Number},
-	.Neg ..= .ToStr = {a = .Out, b = .In}, .ToObject = {a = .Out, b = .In}, .SuperCtor = {a = .Out, b = .In}, .Await = {a = .Out, b = .In}, .GetLength = {a = .Out, b = .In}, .IncJLt ..= .IncLengthJLt = {a = .Out, b = .In},
+	.Neg ..= .ToStr = {a = .Out, b = .In}, .ToObject = {a = .Out, b = .In}, .SuperCtor = {a = .Out, b = .In}, .Await = {a = .Out, b = .In}, .GetLength = {a = .Out, b = .In, c = .Name}, .IncJLt ..= .IncLengthJLt = {a = .Out, b = .In},
 	.MovGetProp ..= .MovCallThis = {a = .Reg, b = .Maybe},
 	.Concat = {a = .Reg, b = .Reg, c = .Num}, .NewArray = {a = .Reg, b = .Reg, c = .Num}, .ArrayPush = {a = .Reg, b = .Reg, c = .Num}, .RestProps = {a = .Out, b = .In, c = .Num},
 	.Jmp = {b = .Jump, wide = true}, .JIterPristine = {b = .Jump, wide = true},
@@ -254,5 +254,6 @@ Code :: struct {
 	source:   ^Source,
 	pos, end: u32,
 	ctor_inline_hint: u8,
+	body: u32,
 }
-Source :: struct { name, text, referrer: string, module: ^Module, lines: []u32, refs: int, owned, named: bool }
+Source :: struct { name, text, referrer: string, module: ^Module, lines: []u32, image: []u8, refs: int, owned, named: bool, how: bit_set[Image_Load; u8] }

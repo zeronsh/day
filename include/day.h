@@ -19,6 +19,7 @@ typedef enum day_type {
 } day_type;
 typedef enum day_error { DAY_ERROR, DAY_TYPE_ERROR, DAY_RANGE_ERROR, DAY_SYNTAX_ERROR, DAY_REFERENCE_ERROR } day_error;
 typedef enum day_promise_state { DAY_NOT_A_PROMISE, DAY_PENDING, DAY_FULFILLED, DAY_REJECTED } day_promise_state;
+enum { DAY_STRIP_SOURCE = 1, DAY_STRIP_LINES = 3, DAY_TRUSTED = 1, DAY_BORROWED = 2 };
 enum { DAY_WRITABLE = 1, DAY_ENUMERABLE = 2, DAY_CONFIGURABLE = 4 };
 
 typedef struct day_arguments {
@@ -65,6 +66,9 @@ day_value day_eval(day_vm *vm, const char *name, const char *source, size_t leng
 day_value day_compile(day_vm *vm, const char *name, const char *source, size_t length);
 day_value day_eval_module(day_vm *vm, const char *name, const char *source, size_t length);
 day_value day_import(day_vm *vm, const char *specifier);
+day_value day_compile_module(day_vm *vm, const char *name, const char *source, size_t length);
+day_value day_save(day_vm *vm, day_value function, unsigned flags);
+day_value day_load(day_vm *vm, const void *bytes, size_t length, unsigned flags);
 day_value day_call(day_vm *vm, day_value function, day_value self, const day_value *arguments, size_t count);
 day_value day_construct(day_vm *vm, day_value constructor, const day_value *arguments, size_t count);
 

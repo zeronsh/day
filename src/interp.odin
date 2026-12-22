@@ -541,6 +541,7 @@ op_new_result :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 }
 
 register_core_ops :: proc(d: Dispatch) {
+	register_image_ops(d)
 	d[Op.Nop] = op_nop
 	d[Op.LoopHint] = op_nop
 	d[Op.Mov] = op_mov

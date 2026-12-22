@@ -149,13 +149,14 @@ code_pos :: proc "contextless" (code: ^Code, pc: int) -> Pos {
 	pos := i32(code.pos)
 	varint :: #force_inline proc "contextless" (b: []u8, i: ^int) -> u32 {
 		v, shift: u32
-		for {
+		for i^ < len(b) {
 			x := b[i^]
 			i^ += 1
 			v |= u32(x & 0x7f) << shift
 			if x < 0x80 { return v }
 			shift += 7
 		}
+		return v
 	}
 	for i < len(code.lines) {
 		at += int(varint(code.lines, &i))
@@ -548,7 +549,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 		peephole(g.code[:], g.k[:])
 		fuse_pairs(g.code[:])
 		finish_code(g, out, name)
-		when VERIFY { verify(vm, out, nil) }
+		when VERIFY { verify(vm, out) }
 		break
 	}
 	elem_hdr(roots).len = rooted
@@ -560,26 +561,30 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 source_new :: proc(vm: ^VM, name, text: string, owned: bool) -> ^Source {
 	src := new(Source)
 	src.name, src.text, src.owned, src.refs = name, text, owned, 1
-	if owned { gc_external(vm, size_of(Source) + len(text)) }
+	if owned { gc_external(vm, source_size(src)) }
 	return src
+}
+
+source_size :: proc "contextless" (src: ^Source) -> int {
+	return size_of(Source) + (src.image == nil ? len(src.text) : .Borrowed in src.how ? 0 : len(src.image))
 }
 
 source_release :: proc "contextless" (vm: ^VM, src: ^Source) {
 	src.refs -= 1
 	if !src.owned || src.refs > 0 { return }
-	gc_external(vm, -(size_of(Source) + len(src.text)))
+	gc_external(vm, -source_size(src))
 	context = vm.ctx
-	delete(src.text)
+	if src.image == nil { delete(src.text) } else if .Borrowed not_in src.how { delete(src.image) }
 	if src.named { delete(src.name) }
 	runtime.heap_free(raw_data(src.lines))
 	free(src)
 }
 
-@(private = "file")
 code_release :: proc "contextless" (vm: ^VM, c: ^Cell) {
 	code := (^Code)(c)
 	if code.block != nil {
-		sizes := int(code.n_ins + code.n_k) * 8 + len(code.inner) * 8 + len(code.handlers) * size_of(Handler) + len(code.upvals) * size_of(Upval_Desc) + len(code.lines)
+		sizes := int(code.n_ins + code.n_k) * 8 + len(code.inner) * 8 + len(code.handlers) * size_of(Handler)
+		if code.source.image == nil { sizes += len(code.upvals) * size_of(Upval_Desc) + len(code.lines) }
 		gc_external(vm, -sizes)
 		context = vm.ctx
 		free(code.block)

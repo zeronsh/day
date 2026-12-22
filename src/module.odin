@@ -4,7 +4,7 @@ import "core:strings"
 
 Module_Host :: struct {
 	resolve: proc(vm: ^VM, specifier, referrer: string) -> (name: string, ok: bool),
-	load:    proc(vm: ^VM, name, type: string) -> (text: string, ok: bool),
+	load:    proc(vm: ^VM, name, type: string) -> (text: string, m: ^Module, ok: bool),
 	meta:    proc(vm: ^VM, name: string, meta: ^Object),
 }
 
@@ -65,6 +65,16 @@ module_add :: proc(vm: ^VM, id: Module_Id, info: ^Module_Info) -> ^Module {
 	return m
 }
 
+module_create :: proc(vm: ^VM, name: string, src: ^Source, info: ^Module_Info, code: ^Code) -> ^Module {
+	m := module_add(vm, {name = name}, info)
+	src.module = m
+	m.has_await = code.cflags & {.Async, .Generator} == {.Async}
+	m.requested = make([]^Module, len(info.requests))
+	m.body = new_closure(vm, code)
+	module_root(vm, from_cell(m.body))
+	return m
+}
+
 module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool) {
 	context = vm.ctx
 	src := source_new(vm, strings.clone(name), text, true)
@@ -73,7 +83,7 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 	heap_ok(vm) or_return
 	arena := Arena{vm = vm}
 	defer arena_destroy(&arena)
-	Job :: struct { vm: ^VM, src: ^Source, arena: ^Arena, info: ^Module_Info, code: ^Code, has_await: bool, err: Maybe(Syntax_Error) }
+	Job :: struct { vm: ^VM, src: ^Source, arena: ^Arena, info: ^Module_Info, code: ^Code, err: Maybe(Syntax_Error) }
 	job := Job{vm = vm, src = src, arena = &arena}
 	compile_attempt(vm, &job, proc(data: rawptr) {
 		job := (^Job)(data)
@@ -83,7 +93,6 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 		if job.err != nil { return }
 		job.info = module_scan(job.vm, fn)
 		fn.module = job.info
-		job.has_await = fn.is_async
 		job.code, job.err = compile(job.vm, job.src, fn)
 		delete(job.info.members)
 		job.info.members = nil
@@ -92,13 +101,11 @@ module_from_source :: proc(vm: ^VM, name, text: string) -> (m: ^Module, ok: bool
 		compile_failed(vm, name, text, e)
 		return nil, false
 	}
-	m = module_add(vm, {name = name}, job.info)
-	src.module = m
-	m.has_await = job.has_await
-	m.requested = make([]^Module, len(job.info.requests))
-	m.body = new_closure(vm, job.code)
-	module_root(vm, from_cell(m.body))
-	return m, true
+	when ROUNDTRIP {
+		_, m = image_again(vm, job.code, job.info)
+		return m, m != nil
+	}
+	return module_create(vm, name, src, job.info, job.code), true
 }
 
 module_synthetic :: proc(vm: ^VM, id: Module_Id, value: Value) -> ^Module {
@@ -146,7 +153,7 @@ module_fetch :: proc(vm: ^VM, specifier, referrer, type: string) -> (m: ^Module,
 		throw_type(vm, "Unsupported module type '%s'", type)
 		return
 	}
-	text, read := host.load(vm, name, type)
+	text, given, read := host.load(vm, name, type)
 	if !read {
 		if vm.exception == EMPTY { throw_type(vm, "Cannot find module '%s' imported from '%s'", name, referrer) }
 		return
@@ -155,6 +162,13 @@ module_fetch :: proc(vm: ^VM, specifier, referrer, type: string) -> (m: ^Module,
 	if known, hit := s.registry[{name, type}]; hit {
 		if type == "" { delete(text) }
 		return known, true
+	}
+	if given != nil {
+		if given.id in s.registry { throw_type(vm, "Module '%s' was loaded before as '%s'", name, given.id.name); return }
+		delete(given.id.name)
+		given.id.name = strings.clone(name)
+		s.registry[given.id] = given
+		return given, true
 	}
 	switch type {
 	case "json":
@@ -551,6 +565,24 @@ module_import :: proc(vm: ^VM, m: ^Module) -> (promise: ^Promise, ok: bool) {
 	promise = promise_new(vm)
 	promise_perform_then(vm, done, module_callback(vm, m, import_fulfilled, from_cell(promise)), module_callback(vm, m, import_rejected, from_cell(promise)))
 	return promise, true
+}
+
+module_function :: proc "contextless" (vm: ^VM, m: ^Module) -> Value {
+	f := native_alloc(vm, empty_string(vm), 0, module_start)
+	f.data = {from_int(i32(m.index)), UNDEFINED}
+	return from_cell(f)
+}
+
+module_of :: proc "contextless" (vm: ^VM, v: Value) -> ^Module {
+	if !is_kind(v, .Native_Function) { return nil }
+	f := (^Native_Function)(as_object(v))
+	return f.call == module_start ? vm.modules.all[as_int(f.data[0])] : nil
+}
+
+@(private = "file") module_start :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) {
+	context = vm.ctx
+	promise, ok := module_import(vm, module_of(vm, from_cell(vm.callee)))
+	return from_cell(promise), ok
 }
 
 module_main :: proc(vm: ^VM, name: string) -> (promise: ^Promise, ok: bool) {

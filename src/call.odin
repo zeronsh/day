@@ -314,7 +314,7 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 op_ctor_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	v := r[ins_a(i)]
 	if u64(v) & m != 0 || as_cell(v).kind < .Object {
-		if v != UNDEFINED || r[ins_b(i)] == EMPTY { return #must_tail op_ctor_return_error(i, pc, r, d, vm, k, t, m, acc) }
+		if v != UNDEFINED || !is_object(r[ins_b(i)]) { return #must_tail op_ctor_return_error(i, pc, r, d, vm, k, t, m, acc) }
 		v = r[ins_b(i)]
 	}
 	r[ins_a(i)] = v

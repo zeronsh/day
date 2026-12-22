@@ -69,13 +69,23 @@ static day_vm *start(void) {
 	return vm;
 }
 
+static day_value through_image(day_vm *vm, bool module, const char *name, const char *text, size_t length) {
+	day_value function = module ? day_compile_module(vm, name, text, length) : day_compile(vm, name, text, length);
+	if (day_typeof(vm, function) == DAY_EXCEPTION) return function;
+	day_value image = day_save(vm, function, 0);
+	size_t size;
+	void *bytes = day_bytes(vm, image, &size);
+	if (bytes) function = day_load(vm, bytes, size, 0);
+	return bytes && day_typeof(vm, function) != DAY_EXCEPTION ? day_call(vm, function, day_undefined(), NULL, 0) : bytes ? function : image;
+}
+
 static void perform(day_vm *vm, const char *path, const char *text, size_t length) {
 	day_scope scope = day_open_scope(vm);
 	size_t name = strlen(path);
 	bool module = name > 4 && strcmp(path + name - 4, ".mjs") == 0;
 	char full[PATH_MAX];
 	if (!realpath(path, full)) snprintf(full, sizeof full, "%s", path);
-	day_value v = module ? day_eval_module(vm, full, text, length) : day_eval(vm, full, text, length);
+	day_value v = getenv("SAVED") ? through_image(vm, module, full, text, length) : module ? day_eval_module(vm, full, text, length) : day_eval(vm, full, text, length);
 	if (day_typeof(vm, v) == DAY_EXCEPTION) told |= blame(vm);
 	for (int i = 0; i < 50 && !day_run_jobs(vm); i++) told |= blame(vm);
 	day_value reason;

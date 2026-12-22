@@ -267,26 +267,23 @@ bind_eval_vars :: proc(r: ^Resolver, fn: ^Fn) {
 		if b.absent { continue }
 		vars: ^Binding
 		target: ^Binding
-		at_global := true
 		separate_params := false
 		search: for e := r.outer_env; e != nil; e = e.parent {
 			if e.kind == .Eval_Vars {
 				if d.name == "arguments" && !separate_params && has_arguments_object(e) { target = e.fn.args_b }
 				vars = e.obj
-				at_global = false
 				break
 			}
 			if e.scope == nil { continue }
 			#partial switch e.scope.kind {
 			case .Function_Body, .Function_Params:
-				at_global = false
 				if e.scope.kind == .Function_Params { separate_params = true }
 				if t := env_find(e, d.name); t != nil && t.kind != .Fn_Name { target = t; break search }
 			}
 		}
-		b.global = at_global
+		b.global = target == nil && vars == nil
 		b.alias = target
-		b.in_eval_vars = target == nil && !at_global
+		b.in_eval_vars = target == nil && vars != nil
 		b.hoisted_out = true
 		if b.in_eval_vars { fn.eval_vars = vars; touch(r, vars, .Read, 0) }
 	}

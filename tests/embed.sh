@@ -29,20 +29,22 @@ programs() {
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads misuse host nested storm chaos sequence; do
+  for t in api interrupt threads misuse host nested storm chaos sequence saved; do
     $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
 ./build.sh embed "$work/day" &
 ./build.sh embed-asan "$work/day-asan" &
+./build.sh fuzz-image "$work/image" &
 for v in $variants; do [ "$v" = shared ] || library "$v" & done; wait
 for v in $variants; do programs "$v" & done; wait
 
 {
 echo smoke day
 echo smoke day-asan
+i=0; while [ $i -lt $shards ]; do echo "image $((i * 150)) 150"; i=$((i + 1)); done
 for v in $variants; do
-  for t in api misuse threads host interrupt; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
+  for t in api misuse threads host interrupt saved; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5; do echo "$v-nested $i"; done
   for i in 0 1 2 3; do echo "$v-storm $i"; done
@@ -60,7 +62,7 @@ if [ "$1" = smoke ]; then
   sh tests/smoke.sh "$(dirname "$0")/$binary" "$@" > "$log" 2>&1 && echo "ok smoke $binary" && exit 0
   echo "FAILED smoke $binary"; tail -20 "$log"; exit 1
 fi
-case $1 in *-storm)
+case $1 in image) set -- "$@" $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v 'heap_limit\|gc_stress\|chained_oper') ;; *-storm)
   shard=$2
   set -- "$1" "$2" 2 $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | awk "NR % 4 == $shard && !/hostile|heap_limit/") ;;
 esac

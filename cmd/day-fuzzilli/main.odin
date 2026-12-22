@@ -176,12 +176,12 @@ module_name :: proc(vm: ^day.VM, specifier, referrer: string) -> (string, bool) 
 	if len(specifier) == 0 || specifier[0] != '.' { return "", false }
 	return strings.clone(specifier), true
 }
-module_text :: proc(vm: ^day.VM, name, type: string) -> (string, bool) {
-	if name == MAIN_MODULE && program != "" { return strings.clone(program), true }
-	if type == "json" || strings.contains(name, "json") { return strings.clone(`{"a":[1,{"b":null}]}`), true }
-	if strings.contains(name, "async") { return strings.clone(ASYNC_TEXT), true }
-	if strings.contains(name, "throw") { return strings.clone(`import "./async"; throw new Error("module")`), true }
-	return strings.clone(MODULE_TEXT), true
+module_text :: proc(vm: ^day.VM, name, type: string) -> (string, ^day.Module, bool) {
+	if name == MAIN_MODULE && program != "" { return strings.clone(program), nil, true }
+	if type == "json" || strings.contains(name, "json") { return strings.clone(`{"a":[1,{"b":null}]}`), nil, true }
+	if strings.contains(name, "async") { return strings.clone(ASYNC_TEXT), nil, true }
+	if strings.contains(name, "throw") { return strings.clone(`import "./async"; throw new Error("module")`), nil, true }
+	return strings.clone(MODULE_TEXT), nil, true
 }
 
 collect :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (day.Value, bool) {

@@ -78,6 +78,7 @@ eval_scope :: proc(g: ^Gen, env: ^Env) -> int {
 	if ci := host.class; ci != nil && ci.has_fields && !ci.fields_inline && .Super_Call in flags { init = add_entry(&w, ci.init_b) }
 	size := size_of(Eval_Scope) + len(w.envs) * size_of(Eval_Env) + len(w.entries) * size_of(Eval_Entry) + len(w.privates) * size_of(Eval_Private) + 16
 	s := (^Eval_Scope)(alloc(g.vm, size, .Internal))
+	s.aux = u8(Constant.Eval_Scope)
 	s.modes, s.this, s.new_target, s.callee, s.arguments, s.field_init = flags, this, new_target, callee, arguments, init
 	at := uintptr(s) + size_of(Eval_Scope)
 	s.entries = ([^]Eval_Entry)(at)[:len(w.entries)]
@@ -234,7 +235,6 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 			job.conflict = hoist_conflict(func, outer)
 			if job.conflict != "" { return }
 			job.code, job.err = compile_in(job.vm, job.src, func, outer)
-			when VERIFY { if job.err == nil { verify_eval(job.vm, job.code, s) } }
 		})
 		if !ok { return EXC, false }
 		if job.conflict != "" { return throw_syntax(vm, "Identifier '%s' has already been declared", job.conflict) }
@@ -243,6 +243,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 			return EXC, false
 		}
 		code = job.code
+		for u in code.upvals { if u.from_parent_reg || int(u.index) >= len(s.entries) || u.boxed != s.entries[u.index].boxed { return throw_syntax(vm, "eval captures a variable that does not exist") } }
 	}
 	callee := frame_callee(base)
 	f := new_closure(vm, code)

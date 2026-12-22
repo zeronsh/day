@@ -756,7 +756,7 @@ gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 	for c, i in s.cases { if c.test == nil { fallback = bodies[i] } }
 	if dense {
 		table := (^Jump_Table)(alloc(g.vm, size_of(Jump_Table) + n * size_of(i32), .Internal))
-		table.lo, table.n = i32(lo), i32(n)
+		table.aux, table.lo, table.n = u8(Constant.Jump_Table), i32(lo), i32(n)
 		table.off = ([^]i32)(uintptr(table) + size_of(Jump_Table))
 		targets := make([]Label, n)
 		for &t in targets { t = fallback }
@@ -840,7 +840,7 @@ gen_program_prologue :: proc(g: ^Gen) {
 	}
 	if total == 0 { return }
 	decls := (^Global_Decls)(alloc(g.vm, size_of(Global_Decls) + total * size_of(Key), .Internal))
-	decls.deletable = g.func.kind == .Eval
+	decls.aux, decls.deletable = u8(Constant.Globals), g.func.kind == .Eval
 	at := ([^]Key)(uintptr(decls) + size_of(Global_Decls))
 	lists: [Group][]Key
 	for list, group in names {

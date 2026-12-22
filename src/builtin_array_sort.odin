@@ -225,7 +225,7 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 
 	heap_require(vm, n * 24) or_return
 	if comparator != UNDEFINED {
-		if order := numeric_comparator_order(comparator); order != 0 {
+		if order := numeric_comparator_order(vm, comparator); order != 0 {
 			c := classify(vals)
 			if c.numbers && !c.irregular_number {
 				context = vm.ctx
@@ -256,10 +256,11 @@ sort_values :: proc "contextless" (vm: ^VM, buf: ^Object, comparator: Value) -> 
 	return sort_by_strings(vm, vals, converted, new_array_copy(vm, vals) or_return)
 }
 
-numeric_comparator_order :: proc "contextless" (comparator: Value) -> int {
+numeric_comparator_order :: proc "contextless" (vm: ^VM, comparator: Value) -> int {
 	o := as_object(comparator)
 	if o.kind != .Function || .Class_Ctor in o.flags { return 0 }
 	code := (^Function)(o).code
+	if !code_load(vm, code) { vm.exception = EMPTY }
 	if code.nparams != 2 || code.n_ins < 2 || code.cflags & {.Generator, .Async} != {} { return 0 }
 	difference, ret := code.ins[0], code.ins[1]
 	if ins_op(difference) != .Sub || ins_op(ret) != .Return || ins_a(difference) != ins_a(ret) { return 0 }

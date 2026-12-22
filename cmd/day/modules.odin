@@ -43,8 +43,13 @@ clean_path :: proc(path: string) -> string {
 	return string(out[:])
 }
 
-module_text :: proc(vm: ^day.VM, name, type: string) -> (text: string, ok: bool) {
-	return day.read_file(name)
+module_text :: proc(vm: ^day.VM, name, type: string) -> (text: string, m: ^day.Module, ok: bool) {
+	text = day.read_file(name) or_return
+	if type != "" || !day.is_image(text) { return text, nil, true }
+	defer delete(text)
+	_, m = day.image_load(vm, text, {}) or_return
+	if m == nil { day.throw_type(vm, "Compiled script '%s' was loaded as a module", name) }
+	return "", m, m != nil
 }
 
 module_meta :: proc(vm: ^day.VM, name: string, meta: ^day.Object) {
@@ -94,7 +99,10 @@ percent_decode :: proc(url: string) -> string {
 }
 
 run_module :: proc(vm: ^day.VM, path: string) -> bool {
-	main := day.module_main(vm, path) or_return
+	return finish_module(vm, day.module_main(vm, path) or_return)
+}
+
+finish_module :: proc(vm: ^day.VM, main: ^day.Promise) -> bool {
 	run_event_loop(vm) or_return
 	switch main.state {
 	case .Fulfilled: return true

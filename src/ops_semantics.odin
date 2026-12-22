@@ -253,7 +253,7 @@ set_proto :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 
 set_fn_name :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	key := to_key(vm, r[ins_b(i)]) or_return
-	set_function_name(vm, expect_object(vm, r[ins_a(i)]) or_return, key, Method_Kind(ins_x(i)))
+	set_function_name(vm, expect_object(vm, r[ins_a(i)], true) or_return, key, Method_Kind(ins_x(i)))
 	return true
 }
 

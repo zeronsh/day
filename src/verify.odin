@@ -8,13 +8,15 @@ VERIFY :: #config(DAY_VERIFY, ODIN_DEBUG)
 @(private = "file") NOTHING :: Held(0)
 @(private = "file") VALUE :: Held(1)
 @(private = "file") MAYBE :: Held(2)
-@(private = "file") FRESH_ARRAY :: Held(3)
-@(private = "file") BOX :: Held(4)
-@(private = "file") ITERATOR :: Held(5)
-@(private = "file") ITERATOR_REST :: Held(6)
-@(private = "file") KEYS :: Held(7)
-@(private = "file") USING :: Held(8)
-@(private = "file") USING_REST :: Held(9)
+@(private = "file") STRING :: Held(3)
+@(private = "file") FRESH_ARRAY :: Held(4)
+@(private = "file") BOX :: Held(5)
+@(private = "file") ITERATOR :: Held(6)
+@(private = "file") ITERATOR_REST :: Held(7)
+@(private = "file") KEYS :: Held(8)
+@(private = "file") USING :: Held(9)
+@(private = "file") USING_REST :: Held(10)
+@(private = "file") CONSTRUCTED :: Held(11)
 @(private = "file") KEPT :: Held(16)
 
 @(private = "file") AT_ENTRY, STARTED, CAUGHT, PSEUDO :: 0, 1, 2, 3
@@ -28,7 +30,6 @@ Block :: struct { start, handler: i32, reached, queued: bool, state: [^]Held }
 Verifier :: struct {
 	vm: ^VM,
 	code: ^Code,
-	tags: []Constant,
 	block_at: []i32,
 	blocks: []Block,
 	state, thrown: [^]Held,
@@ -38,36 +39,36 @@ Verifier :: struct {
 }
 
 @(private = "file")
-broken :: proc "contextless" (v: ^Verifier, why: string) {
+broken :: #force_inline proc "contextless" (v: ^Verifier, why: string) {
 	when VERIFY { if !v.failed { v.why = why } }
 	v.failed = true
 }
 
 @(private = "file")
-merge :: proc "contextless" (a, b: Held) -> Held {
+merge :: #force_no_inline proc "contextless" (a, b: Held) -> Held {
 	if a == b { return a }
 	if max(a, b) > FRESH_ARRAY || min(a, b) == NOTHING { return NOTHING }
 	return a == MAYBE || b == MAYBE ? MAYBE : VALUE
 }
 
 @(private = "file")
-def :: proc "contextless" (v: ^Verifier, r: int, h := VALUE) {
-	if uint(r) >= uint(v.nregs) { broken(v, "register out of range"); return }
+def :: #force_no_inline proc "contextless" (v: ^Verifier, r: int, h := VALUE) {
+	if uint(r - 1) >= uint(v.nregs - 1) { broken(v, "register out of range"); return }
 	v.state[r] = h
 	if r < v.live { v.thrown[r] = merge(v.thrown[r], h) }
 	if v.keeps { for &k, j in v.state[:v.nregs] { if k == KEPT + Held(r) { k = NOTHING; if j < v.live { v.thrown[j] = NOTHING } } } }
 }
 
 @(private = "file")
-expect :: proc "contextless" (v: ^Verifier, r: int, h: Held) {
+expect :: #force_no_inline proc "contextless" (v: ^Verifier, r: int, h: Held) {
 	if uint(r) >= uint(v.nregs) { broken(v, "register out of range") } else if v.state[r] != h { broken(v, "a register holds the wrong kind of state") }
 }
 
 @(private = "file")
-use :: proc "contextless" (v: ^Verifier, r: int, empty := false) {
+use :: #force_no_inline proc "contextless" (v: ^Verifier, r: int, empty := false) {
 	if uint(r) >= uint(v.nregs) { broken(v, "register out of range"); return }
 	switch v.state[r] {
-	case VALUE:
+	case VALUE, STRING:
 	case FRESH_ARRAY: def(v, r)
 	case MAYBE: if !empty { broken(v, "a register may be uninitialized") }
 	case NOTHING: broken(v, "a register is read before it is written")
@@ -76,44 +77,28 @@ use :: proc "contextless" (v: ^Verifier, r: int, empty := false) {
 }
 
 @(private = "file")
-use_range :: proc "contextless" (v: ^Verifier, from, n: int, empty := false) { for r in from ..< from + n { use(v, r, empty) } }
+use_range :: #force_no_inline proc "contextless" (v: ^Verifier, from, n: int, empty := false) { for r in from ..< from + n { use(v, r, empty) } }
 
 @(private = "file")
-triple :: proc "contextless" (v: ^Verifier, r: int, head: Held) { for j in 0 ..< 3 { expect(v, r + j, head + Held(min(j, 1))) } }
+triple :: #force_no_inline proc "contextless" (v: ^Verifier, r: int, head: Held) { for j in 0 ..< 3 { expect(v, r + j, head + Held(min(j, 1))) } }
 
 @(private = "file")
-def_triple :: proc "contextless" (v: ^Verifier, r: int, head: Held) { for j in 0 ..< 3 { def(v, r + j, head + Held(min(j, 1))) } }
+def_triple :: #force_no_inline proc "contextless" (v: ^Verifier, r: int, head: Held) { for j in 0 ..< 3 { def(v, r + j, head + Held(min(j, 1))) } }
 
 @(private = "file")
-upvalue :: proc "contextless" (v: ^Verifier, i: int, boxed: bool) {
+upvalue :: #force_no_inline proc "contextless" (v: ^Verifier, i: int, boxed: bool) {
 	if i >= len(v.code.upvals) || v.code.upvals[i].boxed != boxed { broken(v, "wrong upvalue") }
 }
 
 @(private = "file")
-constant :: proc "contextless" (v: ^Verifier, i: int, allowed: bit_set[Constant; u32]) -> Value {
+constant :: #force_no_inline proc "contextless" (v: ^Verifier, i: int, allowed: bit_set[Constant; u32]) -> Value {
 	if uint(i) >= uint(v.code.n_k) { broken(v, "constant out of range"); return EMPTY }
-	k := v.code.k[i]
-	if v.tags != nil { if v.tags[i] not_in allowed { broken(v, "constant of the wrong kind") } } else {
-		when VERIFY {
-			fits := false
-			switch {
-			case i > 0 && is_kind(v.code.k[i - 1], .Box): fits = .Module_Name in allowed
-			case k == EMPTY: fits = .Hole in allowed
-			case is_string(k): fits = (str_is_atom(as_string(k)) ? Constant.Atom : .String) in allowed || .Module_Name in allowed
-			case is_bigint(k): fits = .BigInt in allowed
-			case is_number(k): fits = (is_int(k) ? Constant.Int : .Double) in allowed
-			case is_kind(k, .Box): fits = .Module in allowed
-			case is_kind(k, .RegExp): fits = .RegExp in allowed
-			case is_cell(k): fits = allowed & {.Template_Site, .Object_Template, .Jump_Table, .Globals, .Eval_Scope} != {}
-			case: fits = .Primitive in allowed || k == UNDEFINED && .Module in allowed
-			}
-			if !fits { broken(v, "constant of the wrong kind") }
-		}
-	}
-	return k
+	if constant_kind(v.code, i) not_in allowed { broken(v, "constant of the wrong kind") }
+	return v.code.k[i]
 }
 
 @(private = "file") VALUES :: bit_set[Constant; u32]{.Primitive, .Int, .Double, .Atom, .String, .BigInt}
+@(private = "file") STRINGS :: bit_set[Constant; u32]{.Atom, .String}
 
 @(private = "file")
 closure :: proc "contextless" (v: ^Verifier, i: int) {
@@ -121,6 +106,12 @@ closure :: proc "contextless" (v: ^Verifier, i: int) {
 	for u in v.code.inner[i].upvals {
 		if !u.from_parent_reg { upvalue(v, int(u.index), u.boxed) } else if u.boxed { expect(v, int(u.index), BOX) } else { use(v, int(u.index)) }
 	}
+}
+
+@(private = "file")
+constructed :: proc "contextless" (v: ^Verifier, next, a, b: int) {
+	def(v, b + THIS_SLOT, CONSTRUCTED)
+	if v.code.ins[next] != mk_ins(.NewResult, a, b) { broken(v, "the result of a constructor is not used at once") }
 }
 
 @(private = "file")
@@ -132,13 +123,17 @@ arguments_intact :: proc "contextless" (v: ^Verifier) {
 
 @(private = "file")
 eval_sees :: proc "contextless" (v: ^Verifier, scope: ^Eval_Scope) {
+	sound := scope.this >= 0 && (scope.arguments >= 0 ? scope.callee >= 0 && (scope.new_target >= 0 || .Field_Init in scope.modes) : .Super_Call not_in scope.modes)
+	for e in scope.envs { sound &&= (e.kind == .With || e.kind == .Eval_Vars) == (e.object >= 0) }
+	for p in scope.privates { sound &&= p.bindings[0] >= 0 }
+	if !sound { broken(v, "eval lacks a variable it needs") }
 	for e in scope.entries {
 		at := int(e.index)
 		switch e.location {
 		case .None: broken(v, "eval sees a variable without a place")
 		case .Register: if e.boxed { expect(v, at, BOX) } else { use(v, at, e.early) }
 		case .Upvalue: upvalue(v, at, e.boxed)
-		case .Constant: constant(v, at, {.Module})
+		case .Constant: constant(v, at, {.Module}); if !e.boxed { broken(v, "eval sees a variable without its box") }
 		}
 	}
 }
@@ -192,12 +187,14 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 		case EMPTY: def(v, a, MAYBE)
 		case: broken(v, "not a primitive")
 		}
-	case .ThisSloppy: use(v, 0); def(v, 0)
+	case .ThisSloppy: use(v, 0)
 	case .NewBox: def(v, a, BOX)
 	case .GetBox, .GetUp: def(v, a, x == MAY_BE_EMPTY ? MAYBE : VALUE)
 	case .CheckTDZ: use(v, a, true); def(v, a)
 	case .NewTarget: if entry == NOTHING { broken(v, "new.target is read after code ran") }
-	case .Concat: use_range(v, b, c); def(v, a)
+	case .Concat: for r in b ..< b + c { expect(v, r, STRING) }; result = STRING
+	case .ToStr: result = STRING
+	case .LoadK: if !v.failed && constant_kind(code, b) in STRINGS { result = STRING }
 	case .NewArray: use_range(v, b, c, true); def(v, a, FRESH_ARRAY)
 	case .NewArrayK:
 		for j in b ..< b + c { constant(v, j, VALUES + {.Hole}) }
@@ -242,19 +239,19 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 		arguments_intact(v)
 		if .Derived not_in code.cflags { broken(v, "not a derived constructor") }
 		def(v, a)
-		def(v, a + THIS_SLOT)
+		constructed(v, at + 1, a, a)
 	case .Call, .CallThis, .CallSpread, .New, .NewSpread, .SuperCall, .SuperCallSpread, .CallEval:
 		spread := op == .CallSpread || op == .NewSpread || op == .SuperCallSpread || op == .CallEval && x & 1 != 0
 		use(v, b)
 		if op == .CallThis || op == .CallSpread || op == .SuperCall || op == .SuperCallSpread || op == .CallEval && x & 2 != 0 { use(v, b + THIS_SLOT) }
 		if spread { expect(v, b + FRAME_SLOTS, FRESH_ARRAY) } else { use_range(v, b + FRAME_SLOTS, c) }
 		if op == .CallEval { if s := (^Eval_Scope)(uintptr(constant(v, ins_bc(code.ins[at + 1]), {.Eval_Scope}))); !v.failed { eval_sees(v, s) } }
-		if b + THIS_SLOT >= v.nregs { broken(v, "the frame of a call is out of range"); return }
+		if b == 0 || b + THIS_SLOT >= v.nregs { broken(v, "the frame of a call is out of range"); return }
 		for r in b ..< v.nregs { v.state[r] = NOTHING; if r < v.live { v.thrown[r] = NOTHING } }
 		if v.keeps { for r in 0 ..< b { if v.state[r] >= KEPT + Held(b) { def(v, r, NOTHING) } } }
-		if op == .New || op == .NewSpread || op == .SuperCall || op == .SuperCallSpread { def(v, b + THIS_SLOT) }
 		def(v, a)
-	case .NewResult: use(v, a); use(v, b + THIS_SLOT); def(v, a)
+		if op == .New || op == .NewSpread || op == .SuperCall || op == .SuperCallSpread { constructed(v, at + 2, a, b) }
+	case .NewResult: expect(v, b + THIS_SLOT, CONSTRUCTED); def(v, a); if a != b + THIS_SLOT { def(v, b + THIS_SLOT, NOTHING) }
 	case .Return, .ReturnUndef, .CtorReturn: if generator || async || op != .CtorReturn && .Derived in code.cflags { broken(v, "this kind of function does not return so") }
 	case .GetIter: if x != 0 { for r in a ..< a + 3 { def(v, r) } } else { def_triple(v, a, ITERATOR) }
 	case .IterNext: triple(v, b, ITERATOR); def(v, a)
@@ -277,7 +274,7 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 	case: if o == {} { broken(v, "unexpected instruction") }
 	}
 	if op != .CreateArgs && op != .CreateRest && op != .NewTarget { pseudo[AT_ENTRY] = NOTHING }
-	if o.a == .Out { def(v, a) }
+	if o.a == .Out || op == .Concat { def(v, a, result) }
 }
 
 @(private = "file")
@@ -336,7 +333,7 @@ verify_flow :: proc(v: ^Verifier) {
 		if ins_op(i) == .Switch {
 			if t := (^Jump_Table)(uintptr(constant(v, ins_bc(i), {.Jump_Table}))); !v.failed { for j in 0 ..< int(t.n) { lead(v, next + int(t.off[j])) } }
 		}
-		if jumps || !falls { v.block_at[next] = 1 }
+		if jumps || !falls || ins_op(i) == .Switch { v.block_at[next] = 1 }
 		if plain := plain_op(ins_op(i)); plain != ins_op(i) && fused_op(code.ins[:n], at, plain) != ins_op(i) { broken(v, "instructions fused in the wrong place") }
 		at = next
 	}
@@ -408,11 +405,11 @@ verify_flow :: proc(v: ^Verifier) {
 	}
 }
 
-verify :: proc(vm: ^VM, code: ^Code, tags: []Constant) -> bool {
-	v := Verifier{vm = vm, code = code, tags = tags}
+verify :: proc(vm: ^VM, code: ^Code) -> bool {
+	v := Verifier{vm = vm, code = code}
 	verify_flow(&v)
 	when VERIFY {
-		if v.failed && tags == nil {
+		if v.failed && (code.source.image == nil || ROUNDTRIP) {
 			sb := strings.builder_make()
 			strings.write_string(&sb, "bytecode verifier: ")
 			strings.write_string(&sb, v.why)
@@ -427,10 +424,4 @@ verify :: proc(vm: ^VM, code: ^Code, tags: []Constant) -> bool {
 		}
 	}
 	return !v.failed
-}
-
-when VERIFY {
-	verify_eval :: proc(vm: ^VM, code: ^Code, scope: ^Eval_Scope) {
-		for u in code.upvals { if u.from_parent_reg || int(u.index) >= len(scope.entries) || u.boxed != scope.entries[u.index].boxed { panic("eval captures a variable that does not exist") } }
-	}
 }

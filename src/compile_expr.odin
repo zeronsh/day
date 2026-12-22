@@ -1161,6 +1161,7 @@ gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 
 gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 	site := (^Template_Site)(alloc(g.vm, size_of(Template_Site), .Internal))
+	site.aux = u8(Constant.Template_Site)
 	k := len(g.k)
 	append_one(&g.k, root(g, from_cell(site)))
 	site.n, site.first = u32(len(x.raw)), u32(k + 1)
@@ -1275,7 +1276,7 @@ gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
 	mark := g.next
 	if run > 0 {
 		t := (^Object_Template)(alloc(g.vm, size_of(Object_Template) + run * size_of(Key), .Internal))
-		t.n = u32(run)
+		t.aux, t.n = u8(Constant.Object_Template), u32(run)
 		t.keys = ([^]Key)(uintptr(t) + size_of(Object_Template))
 		tv := root(g, from_cell(t))
 		first := alloc_regs(g, run)
@@ -1285,7 +1286,7 @@ gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
 			p := &x.props[i]
 			name, _ := static_key(g, &p.key)
 			t.keys[i] = key_of(g, name)
-			konst(g, Value(t.keys[i]))
+			barrier_cell(g.vm, t)
 			saved := g.next
 			g.next = first + i + 1
 			expr_named(g, p.value, name, first + i)

@@ -28,6 +28,7 @@ callback_init :: proc "contextless" (vm: ^VM, cb: ^Callback, fn, this: Value, ar
 		f := (^Function)(o)
 		cb.kind = .Script
 		cb.nparams = max(argc, int(f.code.nparams))
+		if !code_load(vm, f.code) { vm.exception = EMPTY }
 		cb.frame = frame_open(vm, f, EMPTY) or_return
 		cb.ins, cb.k = f.code.ins, f.code.k
 	} else {

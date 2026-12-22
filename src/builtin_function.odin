@@ -206,7 +206,8 @@ function_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]V
 	sb: Str_Builder
 	sb_init(vm, &sb)
 	sb_ascii(&sb, "function ")
-	if o.kind == .Native_Function && is_property_name(vm, (^Native_Function)(o).name) { sb_str(&sb, (^Native_Function)(o).name) }
+	name := o.kind == .Native_Function ? (^Native_Function)(o).name : o.kind == .Function ? (^Function)(o).code.name : nil
+	if name != nil && is_property_name(vm, name) { sb_str(&sb, name) }
 	sb_ascii(&sb, "() { [native code] }")
 	s := sb_finish(&sb) or_return
 	return from_cell(s), true

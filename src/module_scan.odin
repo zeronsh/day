@@ -29,6 +29,11 @@ new_box :: proc "contextless" (vm: ^VM, v: Value) -> ^Box {
 	return b
 }
 
+UNBOUND :: u64(0x42)
+unbound :: proc "contextless" (slot: int) -> Value { return Value(u64(slot) << 8 | UNBOUND) }
+is_unbound :: proc "contextless" (v: Value) -> bool { return u64(v) & 0xff == UNBOUND && !is_number(v) }
+unbound_slot :: proc "contextless" (v: Value) -> int { return int(u64(v) >> 8) }
+
 module_slot :: proc(vm: ^VM, info: ^Module_Info, name: string, initial := EMPTY) -> int {
 	key := module_key(vm, name)
 	if slot, found := info.by_name[key]; found { return slot }
@@ -61,7 +66,7 @@ module_ref :: proc(info: ^Module_Info, code: ^Code, k, slot: int) -> (box: Value
 	b := info.slots[slot].box
 	if b == nil {
 		append_one(&info.refs, Module_Ref{code, u32(k), u32(slot)})
-		return UNDEFINED
+		return unbound(slot)
 	}
 	return from_cell(b)
 }
@@ -116,9 +121,8 @@ module_key :: proc(vm: ^VM, name: string) -> Key {
 }
 
 module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
-	persistent := vm.ctx.allocator
-	info := new(Module_Info, persistent)
-	context.allocator = persistent
+	context.allocator = vm.ctx.allocator
+	info := new(Module_Info)
 	info.slots, info.refs, info.imports = make([dynamic]Module_Slot), make([dynamic]Module_Ref), make([dynamic]Module_Import)
 	info.by_name, info.members = make(map[Key]int), make(map[Module_Member]int)
 	vars: map[string]bool

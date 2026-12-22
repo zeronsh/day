@@ -828,19 +828,21 @@ when EMBED {
 	}
 
 	@(private = "file")
-	host_module_load :: proc(vm: ^VM, name, type: string) -> (text: string, ok: bool) {
+	host_module_load :: proc(vm: ^VM, name, type: string) -> (text: string, m: ^Module, ok: bool) {
 		scope := scope_open(vm)
 		defer scope_close(vm, scope, UNDEFINED)
 		a := host_cstring(vm, name) or_return
 		defer delete(a)
 		b := host_cstring(vm, type) or_return
 		defer delete(b)
-		if vm.embed.load == nil { return "", false }
+		if vm.embed.load == nil { return }
 		fp_leave(vm)
 		given := vm.embed.load(vm, vm.embed.loader_data, a, b)
 		fp_enter(vm)
 		if vm.memory.poisoned { out_of_memory(vm) }
-		return host_text(vm, given)
+		if v, valid := handle_get(vm, given); valid && type == "" { if m = module_of(vm, v); m != nil { return "", m, true } }
+		text, ok = host_text(vm, given)
+		return
 	}
 
 	@(private = "file")

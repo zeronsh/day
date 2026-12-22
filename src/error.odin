@@ -256,7 +256,7 @@ format_string :: proc "contextless" (vm: ^VM, format: string, args: ..Msg_Arg) -
 			for {
 				if text[start] == '(' { depth += 1 } else if text[start] == ')' { depth -= 1 }
 				start += 1
-				if depth == 0 { break }
+				if depth == 0 || start == end { break }
 			}
 		}
 		next := start
@@ -274,7 +274,8 @@ throw_callee :: proc "contextless" (vm: ^VM, i: Ins, callee: Value, format: stri
 	if ins_x(i) & NAMED_CALLEE != 0 {
 		code := frame_code(vm.base)
 		at := (uintptr(vm.pc) - uintptr(code.ins)) / size_of(Ins) - 1
-		if msg_callee(&m, code.source.text, int(code_pos(code, int(at)))) { return throw_type(vm, format, transmute(string)runtime.Raw_String{raw_data(m.buf[:]), m.n}) }
+		pos := int(code_pos(code, int(at)))
+		if pos < len(code.source.text) && msg_callee(&m, code.source.text, pos) { return throw_type(vm, format, transmute(string)runtime.Raw_String{raw_data(m.buf[:]), m.n}) }
 	}
 	return throw_type(vm, format, callee)
 }
@@ -454,6 +455,10 @@ error_capture_stack_trace :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 
 @(private = "file") source_lines :: proc "contextless" (source: ^Source) -> []u32 {
 	if source.lines != nil { return source.lines }
+	if source.image != nil && source.text == "" {
+		source.lines = image_lines(source)
+		return source.lines
+	}
 	n := 1 + count_bytes(source.text, 0xff, '\n')
 	starts := ([^]u32)(runtime.heap_alloc(n * size_of(u32), false))
 	if starts == nil { return nil }
@@ -469,8 +474,9 @@ error_capture_stack_trace :: proc "contextless" (vm: ^VM, this: Value, args: [^]
 }
 
 source_line_col :: proc "contextless" (source: ^Source, pos: Pos) -> (line, col: int) {
-	end := min(int(pos), len(source.text))
+	end := source.text != "" ? min(int(pos), len(source.text)) : int(pos)
 	lines := source_lines(source)
+	if len(lines) == 0 && source.text == "" { return }
 	if lines == nil {
 		start := end
 		for start > 0 && source.text[start - 1] != '\n' { start -= 1 }
@@ -482,7 +488,7 @@ source_line_col :: proc "contextless" (source: ^Source, pos: Pos) -> (line, col:
 		if int(lines[mid]) <= end { low = mid } else { high = mid }
 	}
 	start := int(lines[low])
-	return low + 1, 1 + end - start - count_bytes(source.text[start:end], 0xc0, 0x80)
+	return low + 1, 1 + end - start - (source.text != "" ? count_bytes(source.text[start:end], 0xc0, 0x80) : 0)
 }
 
 @(private = "file") error_trace :: proc "contextless" (vm: ^VM, e: ^Error_Object) -> ^Trace {

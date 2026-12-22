@@ -231,6 +231,48 @@ eval_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) ->
 	return day.handle_result(vm, day.from_cell(promise), ok)
 }
 
+@(export, link_name = "day_compile_module")
+compile_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
+	r: day.Host_Rescue = ---
+	alive := day.begin(vm, &r)
+	if !alive { return FAILED }
+	context = vm.ctx
+	if !admit(vm, length) { return day.handle_fail(vm) }
+	label, text, copied := own_text(vm, name, source, length)
+	if !copied { return day.handle_fail(vm) }
+	m, ok := day.module_from_source(vm, label, text)
+	if !ok { return day.handle_fail(vm) }
+	return day.handle_result(vm, day.module_function(vm, m))
+}
+
+@(export, link_name = "day_save")
+save :: proc "c" (vm: ^VM, function: Handle, flags: u32) -> Handle {
+	r: day.Host_Rescue = ---
+	alive := day.begin(vm, &r)
+	if !alive { return FAILED }
+	context = vm.ctx
+	fn, valid := day.handle_get(vm, function)
+	if !valid { return FAILED }
+	image, ok := day.image_save(vm, fn, transmute(bit_set[day.Image_Strip; u8])u8(flags & 3))
+	if !ok { return day.handle_fail(vm) }
+	defer delete(image)
+	b, made := day.buffer_new(vm, vm.protos[.Array_Buffer], len(image))
+	if made { copy(b.data[:len(image)], image) }
+	return day.handle_result(vm, day.from_cell(b), made)
+}
+
+@(export, link_name = "day_load")
+load :: proc "c" (vm: ^VM, bytes: [^]u8, length: uint, flags: u32) -> Handle {
+	r: day.Host_Rescue = ---
+	alive := day.begin(vm, &r)
+	if !alive { return FAILED }
+	context = vm.ctx
+	if !admit(vm, 0) { return day.handle_fail(vm) }
+	fn, m, ok := day.image_load(vm, string(bytes[:min(length, uint(max(i32)))]), transmute(bit_set[day.Image_Load; u8])u8(flags & 3))
+	if !ok { return day.handle_fail(vm) }
+	return day.handle_result(vm, m != nil ? day.module_function(vm, m) : day.from_cell(fn))
+}
+
 @(export, link_name = "day_import")
 import_module :: proc "c" (vm: ^VM, specifier: cstring) -> Handle {
 	r: day.Host_Rescue = ---

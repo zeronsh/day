@@ -5,7 +5,7 @@ mode=${1:-release}; out=${2:-build/day-$mode}
 case $mode in lib*|quickjs*) out=${2:-build/$mode} ;; esac
 mkdir -p "$(dirname "$out")"
 set --
-case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
+case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin"|"fuzz-image Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
 small="-o:size -no-bounds-check -disable-assert -no-type-assert -source-code-locations:none"
 [ $mode != flags ] || { echo "$small"; exit; }
 small="$small -microarch:${DAY_CPU:-native}"
@@ -36,8 +36,10 @@ case $mode in
     odin build cmd/day -out:"$out.o" -build-mode:obj -reloc-mode:pic "$@"
     clang "$out.o" -o "$out" -pie $hardened
     rm "$out.o" ;;
+  roundtrip) exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_ROUNDTRIP=true ;;
   asan)    exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" "$@" ;;
   embed-asan) exec odin build cmd/day -out:"$out" -debug -o:none -sanitize:address -define:DAY_EMBED=true "$@" ;;
+  fuzz-image) exec odin build tests/image -out:"$out" -debug -o:none -sanitize:address -define:DAY_EMBED=true -define:DAY_VERIFY=false "$@" ;;
   stress)  exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}" ;;
   lib)     library $small
     if [ "$(uname)" = Linux ]; then

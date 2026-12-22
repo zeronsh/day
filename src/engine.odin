@@ -99,6 +99,7 @@ compile_source :: proc(vm: ^VM, name, text: string, opts: Parse_Options, owned :
 		compile_failed(vm, name, text, e)
 		return nil, false
 	}
+	when ROUNDTRIP { if opts.goal == .Script { code, _ = image_again(vm, job.code, nil); return code, code != nil } }
 	return job.code, true
 }
 

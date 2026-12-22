@@ -26,7 +26,7 @@ node tests/packages/run.mjs --bench "$work/packages" > "$work/packages.log" 2>&1
 
 for v in $variants; do
   echo "$v create 0"
-  case $v in asan) kinds="corpus packages chaos" ;; stress) kinds="corpus chaos" ;; *) kinds="corpus packages limits chaos" ;; esac
+  case $v in asan) kinds="corpus saved packages chaos" ;; stress) kinds="corpus saved chaos" ;; *) kinds="corpus saved packages limits chaos" ;; esac
   i=0; while [ $i -lt $shards ]; do
     for kind in $kinds; do echo "$v $kind $i"; done
     i=$((i + 1))
@@ -39,6 +39,7 @@ pick() { ls "\$@" | awk "NR % $shards == \$i"; }
 case \$kind in
   create)   set -- "$work/\$v-sweep" $seconds create ;;
   corpus)   set -- "$work/\$v-sweep" $seconds tests/faults/work.js \$(pick tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v heap_limit) ;;
+  saved)    export SAVED=1; set -- "$work/\$v-sweep" $seconds \$(pick tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v heap_limit) ;;
   packages) set -- "$work/\$v-sweep" $seconds \$(find $work/packages -name '*.js' | sort | awk "NR % $shards == \$i") ;;
   limits)   export LIMITS=2; set -- "$work/\$v-sweep" $seconds \$(pick $work/limits/*.js) ;;
   chaos)    set -- "$work/\$v-chaos" \$SEED ${seconds}000 ;;
