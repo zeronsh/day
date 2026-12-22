@@ -13,6 +13,7 @@ Atom_Table :: struct {
 	numbers:  [256]Number_Cache_Entry,
 	registry: ^Object,
 	young:    [dynamic]^String,
+	norm:     ^Norm_Table,
 }
 Number_Cache_Entry :: struct { bits: u64, str: ^String }
 
