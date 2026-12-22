@@ -1,0 +1,338 @@
+#include "check.h"
+
+static int released;
+static void count_release(void *data) { released += data ? *(int *)data : 1; }
+
+static void values(day_vm *vm) {
+	double n = 0;
+	int64_t i = 0;
+	size_t length = 0;
+	day_value zero = {0};
+	CHECK(day_typeof(vm, zero) == DAY_UNDEFINED);
+	CHECK(day_typeof(vm, day_undefined()) == DAY_UNDEFINED);
+	CHECK(day_typeof(vm, day_null()) == DAY_NULL);
+	CHECK(day_typeof(vm, day_boolean(true)) == DAY_BOOLEAN);
+	CHECK(day_typeof(vm, day_number(1.5)) == DAY_NUMBER);
+	CHECK(day_typeof(vm, day_string(vm, "x", 1)) == DAY_STRING);
+	CHECK(day_typeof(vm, day_bigint(vm, -5)) == DAY_BIGINT);
+	CHECK(day_typeof(vm, day_object(vm)) == DAY_OBJECT);
+	CHECK(day_typeof(vm, eval(vm, "Symbol('s')")) == DAY_SYMBOL);
+	CHECK(day_typeof(vm, eval(vm, "() => 1")) == DAY_FUNCTION);
+	CHECK(day_to_number(vm, day_number(-0.0), &n) && n == 0 && signbit(n));
+	CHECK(day_to_number(vm, day_number(NAN), &n) && isnan(n));
+	CHECK(day_to_number(vm, day_number(1e300), &n) && n == 1e300);
+	CHECK(day_to_number(vm, day_string(vm, " 42 ", 4), &n) && n == 42);
+	CHECK(!day_to_number(vm, day_bigint(vm, 1), &n) && throws(vm, day_throw(vm, day_take_exception(vm)), "TypeError: Cannot convert a BigInt value to a number"));
+	CHECK(day_to_int64(vm, day_bigint(vm, INT64_MIN), &i) && i == INT64_MIN);
+	CHECK(day_to_int64(vm, day_number(1e30), &i) && i == INT64_MAX);
+	CHECK(day_to_int64(vm, day_number(-7.9), &i) && i == -7);
+	CHECK(day_to_boolean(vm, day_string(vm, "a", 1)) && !day_to_boolean(vm, day_string(vm, "", 0)));
+	const char *text = day_to_string(vm, day_string(vm, "a\0\xc3\xa9\xf0\x9f\x98\x80", 8), &length);
+	CHECK(length == 8 && memcmp(text, "a\0\xc3\xa9\xf0\x9f\x98\x80", 9) == 0);
+	CHECK(is_text(vm, day_string(vm, "\xff", 1), "\xef\xbf\xbd"));
+	CHECK(day_equal(vm, day_string(vm, "ab", 2), eval(vm, "'a' + 'b'")) && day_equal(vm, day_number(1), day_number(1)));
+	CHECK(!day_equal(vm, day_object(vm), day_object(vm)) && !day_equal(vm, day_number(NAN), day_number(NAN)));
+	CHECK(day_equal(vm, day_bigint(vm, 5), eval(vm, "5n")));
+	CHECK(!day_to_string(vm, eval(vm, "Symbol('s')"), NULL) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(day_typeof(vm, day_take_exception(vm)) == DAY_UNDEFINED);
+}
+
+static void properties(day_vm *vm) {
+	day_value o = day_object(vm), key = eval(vm, "globalThis.sym = Symbol('k')");
+	CHECK(day_set(vm, o, "a", day_number(1)) && day_set_key(vm, o, day_number(3), day_number(4)) && day_set_key(vm, o, key, day_number(5)));
+	put_global(vm, "o", o);
+	CHECK(eval_number(vm, "o.a * 100 + o[3] * 10 + o[sym]") == 145);
+	CHECK(day_equal(vm, day_get(vm, o, "3"), day_number(4)) && day_equal(vm, day_get_key(vm, o, key), day_number(5)));
+	CHECK(day_typeof(vm, day_get(vm, o, "none")) == DAY_UNDEFINED);
+	CHECK(day_define(vm, o, day_string(vm, "fixed", 5), day_number(7), DAY_ENUMERABLE));
+	CHECK(!day_set(vm, o, "fixed", day_number(8)) && throws(vm, day_throw(vm, day_take_exception(vm)), "TypeError: Cannot assign to read only property 'fixed'"));
+	CHECK(!day_define(vm, o, day_string(vm, "fixed", 5), day_number(9), 0) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(day_define_accessor(vm, o, day_string(vm, "twice", 5), eval(vm, "(function () { return this.a * 2 })"), eval(vm, "(function (v) { this.a = v })"), DAY_CONFIGURABLE));
+	CHECK(eval_number(vm, "o.a = 21; o.twice") == 42 && eval_number(vm, "o.twice = 4; o.a") == 4);
+	CHECK(!day_define_accessor(vm, o, day_string(vm, "bad", 3), day_number(1), day_undefined(), 0) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(is_text(vm, eval(vm, "Object.keys(o).join()"), "3,a,fixed"));
+	CHECK(throws(vm, day_get(vm, day_null(), "x"), "TypeError: Cannot read properties of null (reading 'x')"));
+	CHECK(!day_set(vm, day_undefined(), "x", o) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(throws(vm, day_get_key(vm, o, eval(vm, "({ toString() { throw 'key' } })")), "key"));
+	day_value list[3] = {day_number(1), day_string(vm, "two", 3), o};
+	day_value array = day_array(vm, list, 3);
+	CHECK(day_is_array(vm, array) && !day_is_array(vm, o) && day_equal(vm, day_get(vm, array, "length"), day_number(3)));
+	CHECK(day_equal(vm, day_get_key(vm, array, day_number(2)), o));
+}
+
+static void running(day_vm *vm) {
+	day_value sum = eval(vm, "(function (...a) { return a.reduce((x, y) => x + y, this.start) })");
+	day_value self = eval(vm, "({ start: 1000 })"), many[100];
+	for (int i = 0; i < 100; i++) many[i] = day_number(i);
+	CHECK(day_equal(vm, day_call(vm, sum, self, many, 100), day_number(5950)));
+	CHECK(day_equal(vm, day_call(vm, sum, self, NULL, 0), day_number(1000)));
+	day_value date = day_construct(vm, day_get(vm, day_global(vm), "Date"), &many[7], 1);
+	CHECK(day_equal(vm, day_call(vm, day_get(vm, date, "getTime"), date, NULL, 0), day_number(7)));
+	CHECK(day_typeof(vm, day_construct(vm, day_number(1), NULL, 0)) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(day_typeof(vm, day_call(vm, day_undefined(), day_undefined(), NULL, 0)) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(day_typeof(vm, day_call(vm, day_get(vm, day_null(), "f"), day_undefined(), NULL, 0)) == DAY_EXCEPTION);
+	CHECK(is_text(vm, day_take_exception(vm), "TypeError: Cannot read properties of null (reading 'f')"));
+	const char *source = "globalThis.runs = (globalThis.runs || 0) + 1";
+	day_value script = day_compile(vm, "counter.js", source, strlen(source));
+	for (int i = 1; i <= 50; i++) CHECK(day_equal(vm, day_call(vm, script, day_undefined(), NULL, 0), day_number(i)));
+	CHECK(day_typeof(vm, day_eval(vm, NULL, "", 0)) == DAY_UNDEFINED);
+	CHECK(day_typeof(vm, eval(vm, "let 1")) == DAY_EXCEPTION && is_text(vm, day_get(vm, day_take_exception(vm), "name"), "SyntaxError"));
+	CHECK(day_typeof(vm, eval(vm, "\nfunction deep() { throw new RangeError('no') }\ndeep()")) == DAY_EXCEPTION);
+	day_value error = day_take_exception(vm);
+	CHECK(is_text(vm, day_get(vm, error, "stack"), "RangeError: no\n    at deep (test.js:2:25)\n    at test.js:3:1"));
+	CHECK(strstr(day_inspect(vm, error, NULL), "RangeError: no\n    at deep (test.js:2:25)"));
+	CHECK(strcmp(day_inspect(vm, eval(vm, "({ a: [1, 'x'] })"), NULL), "{ a: [ 1, 'x' ] }") == 0);
+	CHECK(throws(vm, day_throw_error(vm, DAY_RANGE_ERROR, "100% \xc3\xa9"), "RangeError: 100% \xc3\xa9"));
+	CHECK(throws(vm, eval(vm, "(function f() { f() })()"), "RangeError: Maximum call stack size exceeded"));
+}
+
+static day_value add(day_vm *vm, const day_arguments *a) {
+	double total = 0, n;
+	for (size_t i = 0; i < a->count; i++) {
+		if (!day_to_number(vm, a->values[i], &n)) return day_throw(vm, day_take_exception(vm));
+		total += n;
+	}
+	return day_number(total + *(int *)a->data);
+}
+static day_value call_back(day_vm *vm, const day_arguments *a) {
+	for (int i = 0; i < 1000; i++) day_object(vm);
+	return day_call(vm, a->values[0], a->self, a->values + 1, a->count - 1);
+}
+static day_value forgetful(day_vm *vm, const day_arguments *a) { return day_call(vm, a->values[0], a->self, NULL, 0); }
+static day_value silent(day_vm *vm, const day_arguments *a) { return day_get(vm, day_throw(vm, day_undefined()), a->count ? "x" : "y"); }
+static day_value recurse(day_vm *vm, const day_arguments *a) { return day_call(vm, day_get(vm, day_global(vm), "recurse"), a->self, a->values, a->count); }
+
+static void functions(day_vm *vm) {
+	static int bias = 100, one = 1;
+	released = 0;
+	put_global(vm, "add", day_function(vm, "add", 2, add, &bias, count_release));
+	put_global(vm, "callBack", day_function(vm, "callBack", 1, call_back, NULL, NULL));
+	put_global(vm, "forgetful", day_function(vm, "forgetful", 1, forgetful, NULL, NULL));
+	put_global(vm, "silent", day_function(vm, "silent", 0, silent, NULL, NULL));
+	put_global(vm, "recurse", day_function(vm, "recurse", 0, recurse, NULL, NULL));
+	CHECK(eval_number(vm, "add(1, 2, 3) + add.length + (add.name === 'add')") == 109);
+	CHECK(eval_number(vm, "add(...Array(5000).fill(1))") == 5100);
+	CHECK(eval_number(vm, "callBack.call({ k: 3 }, function (x) { return this.k * x }, 14)") == 42);
+	CHECK(eval_number(vm, "[3, 1, 2].map(x => callBack(y => y + 1, x)).reduce((a, b) => a + b)") == 9);
+	CHECK(eval_number(vm, "try { callBack(() => { throw 5 }) } catch (e) { e }") == 5);
+	CHECK(eval_number(vm, "try { add(1n) } catch (e) { e instanceof TypeError ? 1 : 0 }") == 1);
+	CHECK(eval_number(vm, "try { forgetful(() => { throw 6 }) } catch (e) { e }") == 6);
+	CHECK(eval_number(vm, "try { silent(1) } catch (e) { e === undefined ? 2 : 0 }") == 2);
+	CHECK(eval_number(vm, "try { new add } catch (e) { e instanceof TypeError ? 3 : 0 }") == 3);
+	CHECK(eval_number(vm, "try { recurse() } catch (e) { e instanceof RangeError ? 4 : 0 }") == 4);
+	day_function(vm, NULL, 0, add, &one, count_release);
+}
+
+typedef struct { double x, y; } point;
+static int points;
+static void point_free(void *data) { points--; free(data); }
+static const day_class point_class = {point_free}, other_class = {NULL};
+
+static day_value point_new(day_vm *vm, const day_arguments *a) {
+	if (day_typeof(vm, a->target) == DAY_UNDEFINED) return day_throw_error(vm, DAY_TYPE_ERROR, "Point needs new");
+	point *p = malloc(sizeof *p);
+	p->x = p->y = 0;
+	if (a->count > 0) CHECK(day_to_number(vm, a->values[0], &p->x));
+	if (a->count > 1) CHECK(day_to_number(vm, a->values[1], &p->y));
+	day_value o = day_host_object(vm, &point_class, p, day_get(vm, a->target, "prototype"));
+	if (day_typeof(vm, o) == DAY_EXCEPTION) free(p); else points++;
+	return o;
+}
+static day_value point_length(day_vm *vm, const day_arguments *a) {
+	point *p = day_host_data(vm, a->self, &point_class);
+	if (!p) return day_throw_error(vm, DAY_TYPE_ERROR, "not a Point");
+	return day_number(sqrt(p->x * p->x + p->y * p->y));
+}
+
+static void host_objects(day_vm *vm) {
+	day_value proto = day_object(vm);
+	CHECK(day_define_accessor(vm, proto, day_string(vm, "length", 6), day_function(vm, "length", 0, point_length, NULL, NULL), day_undefined(), DAY_CONFIGURABLE));
+	put_global(vm, "Point", day_constructor(vm, "Point", 2, point_new, NULL, NULL, proto));
+	CHECK(eval_number(vm, "new Point(3, 4).length") == 5);
+	CHECK(eval_number(vm, "class P3 extends Point { constructor() { super(6, 8); this.z = 1 } get twice() { return this.length * 2 } } new P3().twice") == 20);
+	CHECK(eval_number(vm, "const p = new Point(1); p instanceof Point && p.constructor === Point && !(p instanceof P3) ? 1 : 0") == 1);
+	CHECK(throws(vm, eval(vm, "Point(1)"), "TypeError: Point needs new"));
+	CHECK(throws(vm, eval(vm, "Point.prototype.length"), "TypeError: not a Point"));
+	day_value p = eval(vm, "p");
+	CHECK(day_host_data(vm, p, &point_class) && !day_host_data(vm, p, &other_class) && !day_host_data(vm, day_object(vm), &point_class) && !day_host_data(vm, day_number(1), &point_class));
+	CHECK(eval_number(vm, "p.tag = { deep: 11 }; for (let i = 0; i < 2000; i++) new Point(i); p.tag.deep") == 11);
+	day_collect(vm);
+	CHECK(points < 1000);
+	day_value null_proto = day_host_object(vm, &other_class, NULL, day_null());
+	put_global(vm, "bare", null_proto);
+	CHECK(eval_number(vm, "Object.getPrototypeOf(bare) === null ? 1 : 0") == 1);
+}
+
+static void scopes(day_vm *vm) {
+	day_scope outer = day_open_scope(vm);
+	day_value kept = day_undefined();
+	for (int i = 0; i < 1000; i++) {
+		day_scope inner = day_open_scope(vm);
+		day_value o = day_object(vm);
+		CHECK(day_set(vm, o, "i", day_number(i)));
+		kept = day_close_scope(vm, inner, o);
+	}
+	day_collect(vm);
+	CHECK(day_equal(vm, day_get(vm, kept, "i"), day_number(999)));
+	day_ref refs[200];
+	for (int i = 0; i < 200; i++) {
+		day_value o = day_object(vm);
+		CHECK(day_set(vm, o, "i", day_number(i)));
+		refs[i] = day_hold(vm, o);
+	}
+	for (int i = 0; i < 200; i += 2) day_drop(vm, refs[i]);
+	for (int i = 0; i < 200; i += 4) refs[i] = day_hold(vm, day_number(i));
+	day_close_scope(vm, outer, day_undefined());
+	day_collect(vm);
+	double n;
+	for (int i = 0; i < 200; i++) {
+		if (i % 4 == 2) continue;
+		if (i % 4 == 0) CHECK(day_equal(vm, day_held(vm, refs[i]), day_number(i)));
+		else CHECK(day_to_number(vm, day_get(vm, day_held(vm, refs[i]), "i"), &n) && n == i);
+		day_drop(vm, refs[i]);
+	}
+	day_drop(vm, (day_ref){0});
+	CHECK(day_typeof(vm, day_held(vm, (day_ref){0})) == DAY_UNDEFINED);
+	outer = day_open_scope(vm);
+	day_open_scope(vm);
+	day_close_scope(vm, outer, day_undefined());
+}
+
+static void promises(day_vm *vm) {
+	day_value resolve, reject, reason;
+	day_value p = day_promise(vm, &resolve, &reject);
+	put_global(vm, "given", p);
+	CHECK(day_promise_status(vm, p) == DAY_PENDING && day_promise_status(vm, day_number(1)) == DAY_NOT_A_PROMISE);
+	day_value q = eval(vm, "(async () => { const v = await given; return v + 1 })()");
+	day_value forty = day_number(41);
+	day_call(vm, resolve, day_undefined(), &forty, 1);
+	day_call(vm, reject, day_undefined(), &forty, 1);
+	CHECK(day_has_jobs(vm) && day_promise_status(vm, q) == DAY_PENDING);
+	CHECK(day_run_jobs(vm) && !day_has_jobs(vm));
+	CHECK(day_promise_status(vm, q) == DAY_FULFILLED && day_equal(vm, day_promise_result(vm, q), day_number(42)));
+	CHECK(!day_next_rejection(vm, &reason));
+	eval(vm, "Promise.reject('lost'); Promise.reject('found').catch(() => 0)");
+	CHECK(day_run_jobs(vm) && day_next_rejection(vm, &reason) && is_text(vm, reason, "lost") && !day_next_rejection(vm, &reason));
+	eval(vm, "globalThis.order = []; queueMicrotask(() => { throw 'job' }); queueMicrotask(() => order.push(1))");
+	CHECK(!day_run_jobs(vm) && is_text(vm, day_take_exception(vm), "job"));
+	CHECK(day_run_jobs(vm) && eval_number(vm, "order.length") == 1);
+	eval(vm, "globalThis.woken = 0; const shared = new Int32Array(new SharedArrayBuffer(8)); Atomics.waitAsync(shared, 0, 0).value.then(v => { woken = v }); Atomics.notify(shared, 0)");
+	CHECK(day_has_jobs(vm) && day_run_jobs(vm) && is_text(vm, eval(vm, "woken"), "ok"));
+}
+
+static day_value resolve_module(day_vm *vm, void *data, const char *specifier, const char *referrer) {
+	(void)data;
+	if (strcmp(specifier, "missing") == 0) return day_undefined();
+	if (strcmp(specifier, "denied") == 0) return day_throw_error(vm, DAY_ERROR, referrer);
+	return day_string(vm, specifier, strlen(specifier));
+}
+static day_value load_module(day_vm *vm, void *data, const char *name, const char *type) {
+	++*(int *)data;
+	const char *text = strcmp(type, "json") == 0 ? "{\"n\": 5}"
+		: strcmp(name, "a") == 0 ? "import { b } from 'b'; import data from 'c' with { type: 'json' }; export const a = b + data.n; export let hits = 0; export const hit = () => ++hits"
+		: strcmp(name, "b") == 0 ? "export const b = 10; export const where = import.meta.url"
+		: strcmp(name, "bad") == 0 ? "export const = 1"
+		: strcmp(name, "throws") == 0 ? "throw new Error('body')"
+		: strcmp(name, "late") == 0 ? "await null; export const late = 1" : NULL;
+	return text ? day_string(vm, text, strlen(text)) : day_undefined();
+}
+
+static void modules(day_vm *vm) {
+	int loads = 0;
+	const char *main = "import { a } from 'a'; import * as b from 'b'; export const total = a + b.b; export const where = b.where; globalThis.dynamic = import('late')";
+	CHECK(day_typeof(vm, day_import(vm, "a")) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	day_set_modules(vm, resolve_module, load_module, &loads);
+	day_value p = day_eval_module(vm, "main", main, strlen(main));
+	CHECK(day_run_jobs(vm) && day_promise_status(vm, p) == DAY_FULFILLED);
+	day_value ns = day_promise_result(vm, p);
+	CHECK(day_equal(vm, day_get(vm, ns, "total"), day_number(25)) && is_text(vm, day_get(vm, ns, "where"), "b") && loads == 4);
+	CHECK(day_equal(vm, day_get(vm, day_promise_result(vm, eval(vm, "dynamic")), "late"), day_number(1)));
+	p = day_import(vm, "a");
+	CHECK(day_run_jobs(vm) && day_promise_status(vm, p) == DAY_FULFILLED && loads == 4);
+	ns = day_promise_result(vm, p);
+	day_call(vm, day_get(vm, ns, "hit"), day_undefined(), NULL, 0);
+	CHECK(day_equal(vm, day_get(vm, ns, "hits"), day_number(1)));
+	p = day_import(vm, "main");
+	CHECK(day_run_jobs(vm) && day_promise_status(vm, p) == DAY_FULFILLED && loads == 4);
+	CHECK(throws(vm, day_import(vm, "missing"), "TypeError: Cannot resolve module 'missing' imported from ''"));
+	CHECK(throws(vm, day_eval_module(vm, "m2", "import 'denied'", 15), "Error: m2"));
+	CHECK(day_typeof(vm, day_import(vm, "bad")) == DAY_EXCEPTION && is_text(vm, day_get(vm, day_take_exception(vm), "name"), "SyntaxError"));
+	CHECK(day_typeof(vm, day_import(vm, "unknown")) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	p = day_import(vm, "throws");
+	CHECK(day_run_jobs(vm) && day_promise_status(vm, p) == DAY_REJECTED && is_text(vm, day_promise_result(vm, p), "Error: body"));
+	CHECK(eval_number(vm, "globalThis.r = 0; import('missing').catch(() => { r = 1 }); 0") == 0 && day_run_jobs(vm) && eval_number(vm, "r") == 1);
+	day_set_modules(vm, NULL, NULL, NULL);
+}
+
+static void buffers(day_vm *vm) {
+	static double memory[4] = {1.5, 2.5, 0, 0};
+	size_t length;
+	released = 0;
+	day_scope scope = day_open_scope(vm);
+	day_value buffer = day_array_buffer(vm, memory, sizeof memory, count_release, NULL);
+	put_global(vm, "buffer", buffer);
+	CHECK(eval_number(vm, "var view = new Float64Array(buffer); view[2] = view[0] + view[1]; view.length") == 4 && memory[2] == 4);
+	CHECK(day_bytes(vm, buffer, &length) == (void *)memory && length == 32);
+	CHECK(day_bytes(vm, eval(vm, "view.subarray(1, 3)"), &length) == (void *)(memory + 1) && length == 16);
+	CHECK(day_bytes(vm, eval(vm, "new DataView(buffer, 4, 6)"), &length) == (void *)((char *)memory + 4) && length == 6);
+	CHECK(!day_bytes(vm, day_object(vm), &length) && length == 0);
+	CHECK(eval_number(vm, "var moved = buffer.transfer(); buffer.detached && moved.byteLength === 32 && new Float64Array(moved)[1]") == 2.5);
+	day_collect(vm);
+	CHECK(released == 0);
+	CHECK(day_detach(vm, eval(vm, "moved")) && eval_number(vm, "moved.byteLength + view.length") == 0);
+	CHECK(!day_detach(vm, day_object(vm)) && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	day_close_scope(vm, scope, day_undefined());
+	for (int i = 0; i < 3 && released == 0; i++) day_collect(vm);
+	CHECK(released == 1);
+	day_value own = day_array_buffer(vm, NULL, 1000, NULL, NULL);
+	unsigned char *bytes = day_bytes(vm, own, &length);
+	CHECK(bytes && length == 1000 && bytes[999] == 0);
+	CHECK(day_typeof(vm, day_array_buffer(vm, (char *)memory + 1, 8, count_release, NULL)) == DAY_EXCEPTION && released == 1);
+	day_take_exception(vm);
+}
+
+static size_t heard;
+static bool heard_error;
+static void hear(void *data, bool error, const char *text, size_t length) { heard += length; heard_error = error; if (data) CHECK(memcmp(text, data, length) == 0); }
+
+static void limits(day_vm *vm) {
+	heard = 0;
+	eval(vm, "console.log('nobody listens')");
+	day_set_console(vm, hear, "a 1 [ 2 ]\n");
+	eval(vm, "console.error('a', 1, [2])");
+	CHECK(heard == 10 && heard_error);
+	day_set_console(vm, NULL, NULL);
+	eval(vm, "console.log('quiet again')");
+	CHECK(heard == 10);
+	day_set_heap_limit(vm, 16 << 20);
+	CHECK(throws(vm, eval(vm, "{ let keep = []; for (;;) keep.push(new Array(1000).fill(1.5)) }"), "RangeError: Heap limit exceeded"));
+	CHECK(throws(vm, eval(vm, "'x'.repeat(1 << 24)"), "RangeError: Invalid string length"));
+	day_collect(vm);
+	CHECK(day_heap_size(vm) < 16 << 20 && eval_number(vm, "1 + 1") == 2);
+	char *big = malloc(64 << 20);
+	memset(big, 'a', 64 << 20);
+	CHECK(day_typeof(vm, day_string(vm, big, 64 << 20)) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	CHECK(day_typeof(vm, day_eval(vm, "big", big, 64 << 20)) == DAY_EXCEPTION && day_typeof(vm, day_take_exception(vm)) == DAY_OBJECT);
+	free(big);
+	CHECK(eval_number(vm, "6 * 7") == 42);
+}
+
+int main(int count, char **arguments) {
+	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, limits};
+	size_t total = sizeof tests / sizeof *tests;
+	if (count == 2) {
+		day_vm *vm = day_new();
+		tests[atoi(arguments[1]) % total](vm);
+		day_free(vm);
+		CHECK(points == 0);
+	} else {
+		day_vm *shared = day_new();
+		CHECK(shared);
+		for (size_t i = 0; i < total; i++) tests[i](shared);
+		day_free(shared);
+		CHECK(points == 0);
+	}
+	day_free(NULL);
+	puts("api ok");
+	return 0;
+}

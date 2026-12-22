@@ -1,0 +1,195 @@
+#include "check.h"
+
+static const char *endless[] = {
+	"for (;;);",
+	"while (true) {}",
+	"do {} while (1)",
+	"let i = 0; for (;;) i++",
+	"let i = 0; for (;;) { i += 1.5; if (i > 1e6) i = 0 }",
+	"var g = 0; while (g < 1) g += 0",
+	"const o = {n: 0}; for (;;) o.n = o.n + 1 | 0",
+	"const f = x => x + 1; let n = 0; for (;;) n = f(n) & 1023",
+	"const f = n => n ? f(n - 1) : 0; for (;;) f(50)",
+	"class A { m() { return 1 } } const a = new A; for (;;) a.m()",
+	"for (;;) try { throw 1 } catch {}",
+	"for (;;) try { for (;;); } catch {} finally { continue }",
+	"function f() { try { for (;;); } finally { return 1 } } for (;;) f()",
+	"function f() { for (;;) { try { return 1 } finally { continue } } } f()",
+	"label: for (;;) { for (const x of [1, 2, 3]) continue label }",
+	"for (const x of { [Symbol.iterator]() { return { next() { return { value: 1, done: false } } } } });",
+	"for (const x of { [Symbol.iterator]() { return { next() { return { value: 1, done: false } }, return() { for (;;); } } } }) for (;;);",
+	"for (const x of (function* () { for (;;) yield 1 })());",
+	"for (const x of (function* () { for (;;) try { yield 1 } finally { continue } })());",
+	"[...(function* () { for (;;) yield })()]",
+	"new Set((function* () { for (;;) yield 1 })())",
+	"Array.from({ length: 1e9 }, () => 1)",
+	"[1, 2, 3].sort(() => { for (;;); })",
+	"const a = []; for (;;) { a.push(1); if (a.length > 1000) a.length = 0 }",
+	"for (;;) [3, 1, 2].map(x => x * 2).filter(x => x > 2)",
+	"let s = ''; for (;;) { s += 'x'; if (s.length > 1000) s = '' }",
+	"for (;;) JSON.parse('[1, 2, {\"a\": 3}]')",
+	"new Proxy({}, { get() { for (;;); } }).x",
+	"`${{ toString() { for (;;); } }}`",
+	"({ get x() { for (;;); } }).x",
+	"eval('for (;;);')",
+	"new Function('for (;;);')()",
+	"/^(a+)+\\1$/.test('a'.repeat(60) + 'b')",
+	"/(x+x+)+\\1y/.exec('x'.repeat(100))",
+	"'x'.repeat(60).replace(/(x+)+\\1y/g, '')",
+	"for (;;) /a+b/.test('aaab')",
+	"/^(a|a?)+\\1$/.test('a'.repeat(60) + 'b')",
+	"/^(?=(a+)+b)/.test('a'.repeat(60))",
+	"/a[^b]*b/.test('a'.repeat(1 << 20))",
+	"/(?:a[^b]*b|c)/.test('a'.repeat(1 << 20))",
+	"/(\\u{61}|.)*?\\1\\1b/u.test('\\u0100'.repeat(5000))",
+	"Atomics.wait(new Int32Array(new SharedArrayBuffer(8)), 0, 0)",
+	"for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(8)), 0, 0, 1)",
+	"let n = 0n; for (;;) n = n + 1n & 255n",
+	"for (;;) new Array(100).fill(0)",
+	"for (;;) ({}).toString()",
+	"for (;;) { using x = { [Symbol.dispose]() {} } }",
+	"hostCall(() => { for (;;); })",
+	"for (;;) hostCall(() => 1)",
+	"hostCall(() => { try { hostCall(() => { for (;;); }) } catch {} for (;;); })",
+	"hostSwallow(() => { for (;;); }); for (;;);",
+	"Array.prototype.indexOf.call({ length: 2 ** 53 - 1 }, 1)",
+	"Array.prototype.includes.call({ length: 2 ** 53 - 1 }, 1)",
+	"Array.prototype.lastIndexOf.call({ length: 2 ** 53 - 1 }, 1)",
+	"Array.prototype.forEach.call({ length: 2 ** 53 - 1 }, () => 1)",
+	"Array.prototype.every.call({ length: 2 ** 53 - 1 }, () => 1)",
+	"Array.prototype.reduce.call({ length: 2 ** 53 - 1, 0: 1 }, () => 1)",
+	"Array.prototype.fill.call({ length: 2 ** 53 - 1, set 0(v) {} }, 1)",
+	"Array.prototype.reverse.call({ length: 2 ** 53 - 1 })",
+	"Array.prototype.copyWithin.call({ length: 2 ** 53 - 1 }, 0, 1)",
+	"Array.prototype.shift.call({ length: 2 ** 53 - 1 })",
+	"Array.prototype.unshift.call({ length: 2 ** 53 - 2 }, 1)",
+	"Array.prototype.splice.call({ length: 2 ** 53 - 1 }, 0, 1)",
+	"Array.prototype.join.call({ length: 2 ** 53 - 1 }, '')",
+	"Array.prototype.sort.call({ length: 2 ** 53 - 1 })",
+	"Array.prototype.flat.call({ length: 2 ** 53 - 1 })",
+	"Array.prototype.concat.call([], { length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true })",
+	"Array.prototype.find.call({ length: 2 ** 53 - 1 }, () => 0)",
+	"Array.prototype.findLast.call({ length: 2 ** 53 - 1 }, () => 0)",
+	"new Array(2 ** 32 - 1).fill(1)",
+	"JSON.stringify({ get a() { for (;;); } })",
+	"Object.groupBy((function* () { for (;;) yield 1 })(), x => x)",
+	"Iterator.from({ next() { return { done: false } } }).toArray()",
+	"Iterator.from({ next() { return { done: false } } }).filter(() => false).next()",
+	"(2n ** 4000000n).toString()",
+	"3n ** 30000000n",
+	"BigInt('9'.repeat(5000000))",
+	"const x = 7n ** 3000000n, y = 3n ** 1000000n; for (;;) x / y",
+	"const x = 7n ** 3000000n; for (;;) x % (x >> 4000000n)",
+};
+enum { ENDLESS = sizeof endless / sizeof *endless };
+
+typedef struct stopper { day_vm *vm; int delay; } stopper;
+static void *stop(void *data) {
+	stopper *s = data;
+	usleep(s->delay * 1000);
+	day_interrupt(s->vm);
+	return NULL;
+}
+
+static day_value host_call(day_vm *vm, const day_arguments *a) { return day_call(vm, a->values[0], day_undefined(), NULL, 0); }
+static day_value host_swallow(day_vm *vm, const day_arguments *a) {
+	if (day_typeof(vm, day_call(vm, a->values[0], day_undefined(), NULL, 0)) == DAY_EXCEPTION) CHECK(day_is_interrupt(vm, day_take_exception(vm)));
+	return day_undefined();
+}
+
+static day_vm *prepared(void) {
+	day_vm *vm = day_new();
+	put_global(vm, "hostCall", day_function(vm, "hostCall", 1, host_call, NULL, NULL));
+	put_global(vm, "hostSwallow", day_function(vm, "hostSwallow", 1, host_swallow, NULL, NULL));
+	return vm;
+}
+
+static void stopped(day_vm *vm, day_value v, const char *message, const char *what, uint64_t began, uint64_t delay) {
+	uint64_t took = now_ms() - began;
+	CHECK(day_set_time_limit(vm, 0));
+	if (day_typeof(vm, v) != DAY_EXCEPTION) { fprintf(stderr, "finished: %s\n", what); _exit(1); }
+	day_value error = day_take_exception(vm);
+	if (!day_is_interrupt(vm, error) || !is_text(vm, error, message)) { fprintf(stderr, "%s: %s\n", what, day_inspect(vm, error, NULL)); _exit(1); }
+	if (took > delay + SLACK) { fprintf(stderr, "%llu ms: %s\n", (unsigned long long)took, what); _exit(1); }
+	CHECK(eval_number(vm, "{ let total = 0; for (let i = 0; i < 1000; i++) total += i; total + (/^(a+)+$/.test('aaa') ? 1 : 0) }") == 499501);
+}
+
+static void run(int from, int step) {
+	day_vm *vm = prepared();
+	for (int i = from; i < ENDLESS; i += step) {
+		char source[512];
+		snprintf(source, sizeof source, "{ %s }", endless[i]);
+		if (getenv("VERBOSE")) fprintf(stderr, "%s\n", source);
+		day_scope scope = day_open_scope(vm);
+		CHECK(day_set_time_limit(vm, 20));
+		uint64_t began = now_ms();
+		stopped(vm, eval(vm, source), "Error: Time limit exceeded", source, began, 20);
+		stopper s = {vm, 20};
+		pthread_t thread;
+		CHECK(pthread_create(&thread, NULL, stop, &s) == 0);
+		began = now_ms();
+		stopped(vm, eval(vm, source), "Error: Interrupted", source, began, 20);
+		pthread_join(thread, NULL);
+		day_close_scope(vm, scope, day_undefined());
+	}
+	day_free(vm);
+}
+
+static void sticky(void) {
+	day_vm *vm = prepared();
+	day_interrupt(vm);
+	CHECK(throws(vm, eval(vm, "1"), "Error: Interrupted"));
+	CHECK(eval_number(vm, "2") == 2);
+	CHECK(day_set_time_limit(vm, BUDGET));
+	usleep((BUDGET + 10) * 1000);
+	for (int i = 0; i < 200 / LOAD; i++) CHECK(eval_number(vm, "3") == 3);
+	day_interrupt(vm);
+	day_free(vm);
+}
+
+static void jobs(void) {
+	day_vm *vm = prepared();
+	eval(vm, "globalThis.after = 0; Promise.resolve().then(() => { for (;;); }); Promise.resolve().then(() => { after = 1 })");
+	CHECK(day_set_time_limit(vm, BUDGET) && !day_run_jobs(vm) && day_is_interrupt(vm, day_take_exception(vm)));
+	CHECK(day_run_jobs(vm) && eval_number(vm, "after") == 1);
+	eval(vm, "globalThis.spin = () => Promise.resolve().then(spin); spin()");
+	CHECK(!day_run_jobs(vm) && day_is_interrupt(vm, day_take_exception(vm)));
+	eval(vm, "spin = 0");
+	while (!day_run_jobs(vm)) day_take_exception(vm);
+	eval(vm, "globalThis.seen = 0; (async () => { try { await null; for (;;); } catch { seen = 1 } finally { seen += 2 } })()");
+	CHECK(!day_run_jobs(vm) && day_is_interrupt(vm, day_take_exception(vm)) && eval_number(vm, "seen") == 0);
+	const char *source = "for (;;);";
+	CHECK(throws(vm, day_eval_module(vm, "endless", source, strlen(source)), "Error: Time limit exceeded"));
+	day_free(vm);
+}
+
+static void storm(void) {
+	day_vm *vm = prepared();
+	const char *work = "{ let n = 0; const o = { v: 1 }; for (let i = 0; i < 20000; i++) { n += o.v; if (i % 100 === 0) /(a|b)+c/.test('ababab') } n }";
+	int finished = 0, cut = 0;
+	for (int i = 0; i < 300 / LOAD; i++) {
+		day_scope scope = day_open_scope(vm);
+		stopper s = {vm, 0};
+		pthread_t thread;
+		CHECK(pthread_create(&thread, NULL, stop, &s) == 0);
+		day_value v = eval(vm, work);
+		if (day_typeof(vm, v) == DAY_EXCEPTION) { CHECK(day_is_interrupt(vm, day_take_exception(vm))); cut++; }
+		else { CHECK(day_equal(vm, v, day_number(20000))); finished++; }
+		pthread_join(thread, NULL);
+		v = eval(vm, "1");
+		if (day_typeof(vm, v) == DAY_EXCEPTION) CHECK(day_is_interrupt(vm, day_take_exception(vm)));
+		CHECK(eval_number(vm, work) == 20000);
+		day_close_scope(vm, scope, day_undefined());
+	}
+	CHECK(finished + cut == 300 / LOAD && cut > 0);
+	day_free(vm);
+}
+
+int main(int count, char **arguments) {
+	if (count == 3) { run(atoi(arguments[1]), atoi(arguments[2])); puts("interrupt ok"); return 0; }
+	sticky();
+	jobs();
+	storm();
+	puts("interrupt ok");
+	return 0;
+}

@@ -1,0 +1,100 @@
+#include "check.h"
+#include <sys/wait.h>
+
+static day_value kept;
+static day_vm *other;
+
+static void closed_scope(day_vm *vm) {
+	day_scope scope = day_open_scope(vm);
+	day_value v = day_object(vm);
+	day_close_scope(vm, scope, day_undefined());
+	day_object(vm);
+	day_get(vm, v, "x");
+}
+static void foreign_value(day_vm *vm) { day_get(vm, day_object(other), "x"); }
+static day_value keep(day_vm *vm, const day_arguments *a) { kept = a->values[0]; (void)vm; return day_undefined(); }
+static void kept_argument(day_vm *vm) {
+	put_global(vm, "keep", day_function(vm, "keep", 1, keep, NULL, NULL));
+	eval(vm, "keep({})");
+	day_typeof(vm, kept);
+}
+static void dropped(day_vm *vm) {
+	day_ref ref = day_hold(vm, day_object(vm));
+	day_drop(vm, ref);
+	day_hold(vm, day_object(vm));
+	day_held(vm, ref);
+}
+static void dropped_twice(day_vm *vm) {
+	day_ref ref = day_hold(vm, day_object(vm));
+	day_drop(vm, ref);
+	day_drop(vm, ref);
+}
+static void scopes_crossed(day_vm *vm) {
+	day_scope a = day_open_scope(vm);
+	day_scope b = day_open_scope(vm);
+	day_close_scope(vm, a, day_undefined());
+	day_close_scope(vm, b, day_undefined());
+}
+static day_scope outer_scope;
+static day_value close_outer(day_vm *vm, const day_arguments *a) { (void)a; day_close_scope(vm, outer_scope, day_undefined()); return day_undefined(); }
+static void scope_of_the_caller(day_vm *vm) {
+	outer_scope = day_open_scope(vm);
+	day_call(vm, day_function(vm, "", 0, close_outer, NULL, NULL), day_undefined(), NULL, 0);
+}
+static void garbage(day_vm *vm) { day_typeof(vm, (day_value){day_undefined().bits + 0x1000}); }
+static day_value free_it(day_vm *vm, const day_arguments *a) { (void)a; day_free(vm); return day_undefined(); }
+static void freed_while_running(day_vm *vm) { day_call(vm, day_function(vm, "", 0, free_it, NULL, NULL), day_undefined(), NULL, 0); }
+static day_vm *finalizing;
+static void call_back(void *data) { (void)data; day_object(finalizing); }
+static const day_class calls_back = {call_back};
+static void finalizer_calls(day_vm *vm) {
+	finalizing = vm;
+	day_scope scope = day_open_scope(vm);
+	for (int i = 0; i < 100; i++) day_host_object(vm, &calls_back, NULL, day_undefined());
+	day_close_scope(vm, scope, day_undefined());
+	for (int i = 0; i < 5; i++) day_collect(vm);
+}
+static void too_many(day_vm *vm) { for (;;) day_global(vm); }
+
+static const struct { void (*run)(day_vm *); const char *says; } cases[] = {
+	{closed_scope, "day: a value was used after its scope closed, or in another VM\n"},
+	{foreign_value, "day: a value was used after its scope closed, or in another VM\n"},
+	{kept_argument, "day: a value was used after its scope closed, or in another VM\n"},
+	{dropped, "day: a reference was used after it was dropped, or in another VM\n"},
+	{dropped_twice, "day: a reference was used after it was dropped, or in another VM\n"},
+	{scopes_crossed, "day: a scope was closed twice or out of order\n"},
+	{scope_of_the_caller, "day: a scope was closed twice or out of order\n"},
+	{garbage, "day: not a value\n"},
+	{freed_while_running, "day: a VM was freed while it was running\n"},
+	{finalizer_calls, "day: a finalizer called into the VM\n"},
+	{too_many, "day: too many values are held; open and close a scope around repeated work\n"},
+};
+
+int main(void) {
+	for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+		int ends[2];
+		char said[512];
+		size_t length = 0;
+		CHECK(pipe(ends) == 0);
+		pid_t child = fork();
+		if (child == 0) {
+			dup2(ends[1], 2);
+			signal(SIGABRT, SIG_DFL);
+			other = day_new();
+			cases[i].run(day_new());
+			_exit(0);
+		}
+		close(ends[1]);
+		for (ssize_t n; (n = read(ends[0], said + length, sizeof said - 1 - length)) > 0; ) length += (size_t)n;
+		close(ends[0]);
+		said[length] = 0;
+		int status;
+		waitpid(child, &status, 0);
+		if (strncmp(said, cases[i].says, strlen(cases[i].says)) != 0 || !(WIFSIGNALED(status) || WEXITSTATUS(status) != 0)) {
+			fprintf(stderr, "case %zu: status %x, said: %s\nexpected: %s", i, status, said, cases[i].says);
+			return 1;
+		}
+	}
+	puts("misuse ok");
+	return 0;
+}
