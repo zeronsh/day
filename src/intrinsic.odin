@@ -1,0 +1,262 @@
+package day
+
+import "base:intrinsics"
+
+@(private = "file") intrinsic_handlers: [Intrinsic]Op_Handler
+
+@(private = "file")
+to_double :: #force_inline proc "contextless" (v: Value, t: u64) -> f64 { return num(v, t) }
+
+@(private = "file")
+round_with :: proc($OP: Intrinsic) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		v := r[ins_b(i) + 4]
+		if ins_c(i) != 0 {
+			if u64(v) >= t {
+				r[ins_a(i)] = v
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+			if u64(v) & t != 0 {
+				x := #simd[2]f64{as_f64(v, t), 0}
+				when OP == .Math_Floor { y := intrinsics.simd_floor(x) }
+				when OP == .Math_Ceil { y := intrinsics.simd_ceil(x) }
+				when OP == .Math_Trunc { y := intrinsics.simd_trunc(x) }
+				r[ins_a(i)] = box_f64_narrow(intrinsics.simd_extract(y, 0), t)
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+@(private = "file")
+extremum_with :: proc($LARGEST: bool) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+		f := r[ins_b(i) + 4:]
+		a, b := f[0], f[1]
+		if ins_c(i) == 2 {
+			if u64(a) & u64(b) >= t {
+				x, y := i32(u32(a)), i32(u32(b))
+				if (x > y) == LARGEST { r[ins_a(i)] = a } else { r[ins_a(i)] = b }
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+			if u64(a) & t != 0 && u64(b) & t != 0 {
+				x, y := num(a, t), num(b, t)
+				if x > y {
+					r[ins_a(i)] = LARGEST ? a : b
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+				if x < y {
+					r[ins_a(i)] = LARGEST ? b : a
+					return #must_tail next(i, pc, r, d, vm, k, t, m)
+				}
+			}
+		}
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+	}
+}
+
+@(private = "file")
+math_sqrt_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) != 0 && u64(f[1]) & t != 0 {
+		r[ins_a(i)] = box_f64_narrow(intrinsics.sqrt(num(f[1], t)), t)
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+math_abs_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	v := f[1]
+	if ins_c(i) != 0 {
+		if u64(v) >= t {
+			x := i32(u32(v))
+			if x != min(i32) {
+				r[ins_a(i)] = Value(t | u64(u32(abs(x))))
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		} else if u64(v) & t != 0 {
+			r[ins_a(i)] = box_num(abs(as_f64(v, t)), t)
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+math_imul_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) >= 2 && u64(f[1]) & u64(f[2]) >= t {
+		r[ins_a(i)] = Value(t | u64(u32(f[1]) * u32(f[2])))
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+flat_string :: #force_inline proc "contextless" (v: Value, m: u64) -> (s: ^String, start: u64, ok: bool) {
+	if u64(v) & m != 0 || as_cell(v).kind != .String { return }
+	s = as_string(v)
+	if str_flags(s) & STR_SLICE != 0 {
+		slice := str_slice_of(s)
+		return slice.parent, slice.start, true
+	}
+	return s, 0, str_flags(s) & STR_ROPE == 0
+}
+
+@(private = "file")
+code_unit :: #force_inline proc "contextless" (this, at: Value, t, m: u64) -> (unit: u16, ok: bool) {
+	if u64(at) < t { return }
+	s, start := flat_string(this, m) or_return
+	n := u32(at)
+	if n >= as_string(this).len { return 0, false }
+	if str_is_latin1(s) { return u16(str_bytes(s)[start + u64(n)]), true }
+	return str_units(s)[start + u64(n)], true
+}
+
+@(private = "file")
+char_code_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) != 0 {
+		if unit, ok := code_unit(f[0], f[1], t, m); ok {
+			r[ins_a(i)] = Value(t | u64(unit))
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+code_point_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) != 0 {
+		if unit, ok := code_unit(f[0], f[1], t, m); ok && unit & 0xf800 != 0xd800 {
+			r[ins_a(i)] = Value(t | u64(unit))
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+char_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) != 0 {
+		if unit, ok := code_unit(f[0], f[1], t, m); ok && unit < 256 {
+			r[ins_a(i)] = from_cell(vm.atoms.chars[unit])
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+from_char_code_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) == 1 && u64(f[1]) >= t && u32(f[1]) < 256 {
+		r[ins_a(i)] = from_cell(vm.atoms.chars[u32(f[1])])
+		return #must_tail next(i, pc, r, d, vm, k, t, m)
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+array_push_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	this := f[0]
+	if ins_c(i) == 1 && u64(this) & m == 0 {
+		o := as_object(this)
+		h := header(o)
+		e := elem_hdr(o)
+		if header_is(h, .Array) && h & HEADER_SEALED == 0 && e.len < e.cap && !indexed_protos(vm) {
+			n := e.len
+			o.bf[n] = f[1]
+			e.len = n + 1
+			r[ins_a(i)] = Value(t | u64(n + 1))
+			if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier(Ins(this), pc, r, d, vm, k, t, m) }
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+array_pop_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	this := f[0]
+	if u64(this) & m == 0 {
+		o := as_object(this)
+		if header_is(header(o), .Array) {
+			e := elem_hdr(o)
+			if e.len != 0 && o.bf[e.len - 1] != EMPTY {
+				n := e.len - 1
+				v := o.bf[n]
+				o.bf[n] = EMPTY
+				e.len = n
+				r[ins_a(i)] = v
+				return #must_tail next(i, pc, r, d, vm, k, t, m)
+			}
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+is_array_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[ins_b(i) + 3:]
+	if ins_c(i) != 0 {
+		v := f[1]
+		if u64(v) & m != 0 {
+			r[ins_a(i)] = FALSE
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+		if as_cell(v).kind != .Proxy {
+			r[ins_a(i)] = from_bool(as_cell(v).kind == .Array)
+			return #must_tail next(i, pc, r, d, vm, k, t, m)
+		}
+	}
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+op_call_intrinsic :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	fn := (^Native_Function)(uintptr(r[ins_b(i)]))
+	return #must_tail intrinsic_handlers[fn.intrinsic](i, pc, r, d, vm, k, t, m)
+}
+
+@(private = "file")
+Intrinsic_Site :: struct { holder: Proto, on_ctor: bool, name: string, id: Intrinsic }
+
+@(private = "file", rodata)
+intrinsic_sites := [?]Intrinsic_Site{
+	{.Array, false, "push", .Array_Push}, {.Array, false, "pop", .Array_Pop}, {.Array, true, "isArray", .Array_Is_Array},
+	{.String, false, "charCodeAt", .Char_Code_At}, {.String, false, "codePointAt", .Code_Point_At},
+	{.String, false, "charAt", .Char_At}, {.String, true, "fromCharCode", .From_Char_Code},
+}
+
+intrinsics_init :: proc(vm: ^VM) {
+	h := &intrinsic_handlers
+	for &x in h { x = op_call_native }
+	h[.Math_Floor] = round_with(.Math_Floor)
+	h[.Math_Ceil] = round_with(.Math_Ceil)
+	h[.Math_Trunc] = round_with(.Math_Trunc)
+	h[.Math_Sqrt] = math_sqrt_fast
+	h[.Math_Abs] = math_abs_fast
+	h[.Math_Imul] = math_imul_fast
+	h[.Math_Max] = extremum_with(true)
+	h[.Math_Min] = extremum_with(false)
+	h[.Array_Push] = array_push_fast
+	h[.Array_Pop] = array_pop_fast
+	h[.Array_Is_Array] = is_array_fast
+	h[.Char_Code_At] = char_code_at_fast
+	h[.Code_Point_At] = code_point_at_fast
+	h[.Char_At] = char_at_fast
+	h[.From_Char_Code] = from_char_code_fast
+	for s in intrinsic_sites {
+		holder := s.on_ctor ? vm.ctors[s.holder] : vm.protos[s.holder]
+		if holder == nil { continue }
+		slot, _, found := shape_find(vm, Shape_Id(holder.shape), atom(vm, s.name))
+		if found { (^Native_Function)(uintptr(slot_ptr(holder, slot)^)).intrinsic = s.id }
+	}
+}

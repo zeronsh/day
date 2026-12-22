@@ -14,7 +14,7 @@ header_shape :: #force_inline proc "contextless" (h: Header) -> u32 { return u32
 header_is :: #force_inline proc "contextless" (h: Header, kind: Kind) -> bool { return u32(h >> 32) & 0x3ff == u32(kind) }
 HEADER_BLACK :: Header(GC_BLACK) << 48
 HEADER_WATCHED :: Header(1) << (40 + uint(Flag.Proto_Cached)) | HEADER_BLACK
-HEADER_FROZEN_LENGTH :: Header(1) << (40 + uint(Flag.Non_Extensible))
+HEADER_SEALED :: Header(1) << (40 + uint(Flag.Non_Extensible))
 #assert(uint(Flag.Slow_Elements) == 0 && uint(Flag.Class_Ctor) == 1 && uint(Flag.Proto_Cached) == 7)
 
 slot_offset :: #force_inline proc "contextless" (o: ^Object, slot: int) -> int {

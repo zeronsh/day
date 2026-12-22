@@ -22,10 +22,15 @@ op_call :: proc($HAS_THIS: bool) -> Op_Handler {
 }
 
 op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	fn := (^Native_Function)(uintptr(r[ins_b(i)]))
+	if fn.kind != .Native_Function { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
+	if fn.intrinsic != .None { return #must_tail op_call_intrinsic(i, pc, r, d, vm, k, t, m) }
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m)
+}
+
+op_call_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	f := r[ins_b(i) + 3:]
 	fn := (^Native_Function)(uintptr(f[-3]))
-	if fn.kind != .Native_Function { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m) }
-	if can_call_inline(vm, fn, f) { return #must_tail op_gen_call(i, pc, r, d, vm, k, t, m) }
 	argc := int(ins_c(i))
 	vm.pc = pc
 	vm.base = r
