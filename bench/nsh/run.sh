@@ -2,8 +2,9 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd)
 work=${NSH_WORK:-${DAY_ENGINES:-$HOME/.cache/day-engines}/nsh}
-ng=${QUICKJS_NG:-${DAY_ENGINES:-$HOME/.cache/day-engines}/quickjs-ng}
+ng=${QUICKJS_NG:-$work/quickjs-ng}
 commit=b584e5c
+ng_commit=664effea99bd2d0dcb22e7359e10c724dedf10f3
 crate=quickjs-jit-sys-0.15.2
 sum=70dfe86989855c86b122816d700870d5b9be8c074a897726b69e0de17fc2cff2
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
@@ -14,6 +15,9 @@ put() { cmp -s "$1" "$2" || cp "$1" "$2"; }
 fetch() {
   [ -d nsh/.git ] || git clone -q --no-checkout https://github.com/longbridge/nsh nsh
   git -C nsh checkout -q --detach "$commit"
+  if [ ! -f "$ng/quickjs.c" ]; then
+    git init -q "$ng"; git -C "$ng" fetch -q --depth 1 https://github.com/quickjs-ng/quickjs "$ng_commit"; git -C "$ng" checkout -q --detach FETCH_HEAD
+  fi
   if [ ! -d day/sys ]; then
     curl -sSfL -o "$crate.crate" "https://static.crates.io/crates/quickjs-jit-sys/$crate.crate"
     echo "$sum  $crate.crate" | shasum -a 256 -c - > /dev/null

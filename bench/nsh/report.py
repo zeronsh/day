@@ -34,7 +34,7 @@ def bench(name, side):
     if r.returncode:
         sys.exit(f"{side} {name}: {r.stdout[-2000:]}{r.stderr[-2000:]}")
     for line in (r.stdout + r.stderr).splitlines():
-        if not re.search(r"\d(ns|µs|ms|s)\b", line) or line.startswith("test result"):
+        if not re.search(r"\d ?(ns|µs|ms|s)\b", line) or line.startswith("test result"):
             continue
         found = NUMBER.findall(line)
         key = (name, NUMBER.sub(lambda m: "#" if m[2] in SCALE else m[1] if m[2] == "" and name != "gc" else "#", line.strip()))
