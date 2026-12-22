@@ -1,21 +1,38 @@
 package day
 
+import "base:intrinsics"
+
+@(rodata) resume_code := [2]Ins{Ins(Op.Nop), Ins(Op.Nop)}
+
+is_resumed_inline :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[-2]) == uintptr(&resume_code[1]) }
+
 frame_owner :: #force_inline proc "contextless" (r: [^]Value) -> ^Generator {
-	return is_entry_frame(r) ? (^Generator)(uintptr(r[-4])) : nil
+	return is_entry_frame(r) || is_resumed_inline(r) ? (^Generator)(uintptr(r[-4])) : nil
+}
+
+COPY_GROUP :: 4
+
+copy_registers :: #force_inline proc "contextless" (to, from: [^]Value, n: u32) {
+	Group :: #simd[COPY_GROUP]u64
+	#no_bounds_check for i := 0; i < int(n); i += COPY_GROUP {
+		intrinsics.unaligned_store((^Group)(&to[i]), intrinsics.unaligned_load((^Group)(&from[i])))
+	}
 }
 
 @(private="file")
 gen_save :: #force_inline proc "contextless" (vm: ^VM, g: ^Generator, r: [^]Value) {
-	regs := gen_regs(g)
-	for i in 0 ..< int(g.n_regs) { regs[i] = r[i] }
+	copy_registers(gen_regs(g), r, g.n_regs)
 	g.pc = vm.pc
 	barrier(vm, g, from_cell(g))
 }
 
 @(private="file")
+mem_round :: #force_inline proc "contextless" (n: int) -> int { return (n + COPY_GROUP - 1) &~ (COPY_GROUP - 1) }
+
+@(private="file")
 gen_new :: proc "contextless" (vm: ^VM, r: [^]Value, kind: Kind, proto: ^Object) -> ^Generator {
 	code := frame_code(r)
-	g := (^Generator)(new_object_kind(vm, kind, size_of(Generator) + 8 * int(code.nregs), proto))
+	g := (^Generator)(new_object_kind(vm, kind, size_of(Generator) + 8 * mem_round(int(code.nregs)), proto))
 	g.callee = frame_callee(r)
 	g.n_regs = code.nregs
 	return g
@@ -24,8 +41,7 @@ gen_new :: proc "contextless" (vm: ^VM, r: [^]Value, kind: Kind, proto: ^Object)
 @(private="file")
 gen_run :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v: Value) -> (res: Value, ok: bool) {
 	f := frame_open(vm, g.callee, from_cell(g)) or_return
-	regs := gen_regs(g)
-	for i in 0 ..< int(g.n_regs) { f[i] = regs[i] }
+	copy_registers(f, gen_regs(g), g.n_regs)
 	pc := g.pc
 	throwing := false
 	if g.state != .Start {
@@ -180,6 +196,132 @@ gen_return :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (res: Valu
 	return from_cell(p), true
 }
 
+
+can_resume_inline :: #force_inline proc "contextless" (vm: ^VM, iter, next: Value) -> bool {
+	return next == vm.builtins.generator_next && iter != EMPTY && as_cell(iter).kind == .Generator && (^Generator)(as_object(iter)).state <= .Suspended
+}
+
+can_call_inline :: #force_inline proc "contextless" (vm: ^VM, fn: ^Native_Function, f: [^]Value) -> bool {
+	return fn.intrinsic == .Generator_Next && is_kind(f[0], .Generator) && (^Generator)(as_object(f[0])).state <= .Suspended && uintptr(f) <= uintptr(vm.stack_limit)
+}
+
+@(private="file")
+resume_inline :: #force_inline proc "contextless" (g: ^Generator, f, r: [^]Value, pc: [^]Ins, v: Value) -> (start: [^]Ins, consts: [^]Value) {
+	callee := g.callee
+	consts = callee.code.k
+	f[-6] = Value(uintptr(r))
+	f[-5] = Value(uintptr(pc))
+	f[-4] = from_cell(g)
+	f[-3] = from_cell(callee)
+	f[-2] = Value(uintptr(&resume_code[1]))
+	f[-1] = Value(uintptr(consts))
+	copy_registers(f, gen_regs(g), g.n_regs)
+	start = g.pc
+	if g.state == .Suspended {
+		site := start[-1]
+		a := ins_a(site)
+		f[a] = v
+		if ins_x(site) != 0 { f[a + 1] = from_int(0) }
+	}
+	g.state = .Running
+	return
+}
+
+op_gen_iterate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	f := r[frame_code(r).nregs + ENTRY_SLOTS:]
+	if uintptr(f) > uintptr(vm.stack_limit) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m) }
+	start, consts := resume_inline((^Generator)(uintptr(r[ins_b(i)])), f, r, pc, UNDEFINED)
+	return #must_tail next(i, start, f, d, vm, consts, t, m)
+}
+
+op_gen_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	s := r[ins_b(i) + 3:]
+	argc := ins_c(i)
+	start, consts := resume_inline((^Generator)(uintptr(s[0])), s[1 + argc + ENTRY_SLOTS:], r, pc, argc > 0 ? s[1] : UNDEFINED)
+	return #must_tail next(i, start, s[1 + argc + ENTRY_SLOTS:], d, vm, consts, t, m)
+}
+
+@(private="file")
+op_yield :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	if !is_resumed_inline(r) { return #must_tail op_yield_leave(i, pc, r, d, vm, k, t, m) }
+	g := (^Generator)(uintptr(r[-4]))
+	caller := ([^]Value)(uintptr(r[-6]))
+	back := ([^]Ins)(uintptr(r[-5]))
+	site := back[-1]
+	if ins_x(i) != 0 || g.gc & GC_BLACK != 0 || ins_op(site) != .IterNext { return #must_tail op_yield_inline_slow(i, pc, r, d, vm, k, t, m) }
+	copy_registers(gen_regs(g), r, g.n_regs)
+	g.pc = pc
+	g.state = .Suspended
+	caller[ins_a(site)] = r[ins_b(i)]
+	caller_k := ([^]Value)(uintptr(caller[-1]))
+	if ins_x(site) != 0 { return #must_tail next(i, back, caller, d, vm, caller_k, t, m) }
+	return #must_tail next(i, back[ins_sc(site):], caller, d, vm, caller_k, t, m)
+}
+
+@(private="file")
+op_yield_leave :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	v, ok := yield_leave(vm, i, r, k)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m) }
+	return v
+}
+
+@(private="file")
+op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	v, _ := yield_leave(vm, i, r, k)
+	caller := ([^]Value)(uintptr(r[-6]))
+	back := ([^]Ins)(uintptr(r[-5]))
+	sync(vm, back, caller)
+	offset, ok := deliver_inline(vm, back[-1], caller, v, false, ins_x(i) != 0)
+	if !ok { return #must_tail op_unwind(i, back, caller, d, vm, k, t, m) }
+	return #must_tail next(i, back[offset:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+}
+
+@(private="file")
+deliver_inline :: proc "contextless" (vm: ^VM, site: Ins, caller: [^]Value, v: Value, done, raw: bool) -> (offset: int, ok: bool) {
+	if ins_op(site) != .IterNext {
+		caller[ins_a(site)] = raw ? v : iter_result(vm, v, done)
+		return 0, true
+	}
+	v, done := v, done
+	destructuring := ins_x(site) != 0
+	if raw {
+		v, done, ok = iter_unpack(vm, v)
+		if !ok {
+			if destructuring { caller[ins_b(site)] = EMPTY }
+			return
+		}
+	}
+	if done {
+		if destructuring { caller[ins_b(site)] = EMPTY }
+		caller[ins_a(site)] = UNDEFINED
+		return 0, true
+	}
+	caller[ins_a(site)] = v
+	return destructuring ? 0 : ins_sc(site), true
+}
+
+@(private="file")
+op_gen_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
+	sync(vm, pc, r)
+	v, ok := gen_return(vm, i, r, k)
+	if is_resumed_inline(r) {
+		caller := ([^]Value)(uintptr(r[-6]))
+		back := ([^]Ins)(uintptr(r[-5]))
+		sync(vm, back, caller)
+		deliver_inline(vm, back[-1], caller, v, true, false)
+		return #must_tail next(i, back, caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m)
+	}
+	if frame_owner(r) != nil { return v }
+	return #must_tail return_value(Ins(v), pc, r, d, vm, k, t, m)
+}
+
+unwind_inline :: proc "contextless" (r: [^]Value) {
+	(^Generator)(uintptr(r[-4])).state = .Done
+	site := ([^]Ins)(uintptr(r[-5]))[-1]
+	if ins_op(site) == .IterNext && ins_x(site) != 0 { ([^]Value)(uintptr(r[-6]))[ins_b(site)] = EMPTY }
+}
 
 unwind_async :: proc "contextless" (vm: ^VM, r: [^]Value) -> bool {
 	code := frame_code(r)
@@ -434,14 +576,14 @@ from_sync_throw :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 
 register_async_ops :: proc(d: Dispatch) {
 	d[Op.GenStart] = op_gen_start
-	d[Op.Yield] = slow_leave(yield_leave)
+	d[Op.Yield] = op_yield
 	d[Op.Await] = async_op(await_leave)
-	d[Op.GenReturn] = async_op(gen_return)
+	d[Op.GenReturn] = op_gen_return
 }
 
 init_generator :: proc(vm: ^VM) {
 	proto := vm.protos[.Generator]
-	vm.builtins.generator_next = from_cell(def_fn(vm, proto, "next", 1, generator_method(.Next)))
+	vm.builtins.generator_next = from_cell(def_fn(vm, proto, "next", 1, generator_method(.Next), .Generator_Next))
 	def_fn(vm, proto, "return", 1, generator_method(.Return))
 	def_fn(vm, proto, "throw", 1, generator_method(.Throw))
 	def_tag(vm, proto, "Generator")

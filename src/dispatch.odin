@@ -109,6 +109,11 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 		}
 		if unwind_async(vm, r) { return true }
 		if is_entry_frame(r) { return false }
+		if is_resumed_inline(r) {
+			unwind_inline(r)
+			pc, r = ([^]Ins)(uintptr(r[-5])), ([^]Value)(uintptr(r[-6]))
+			continue
+		}
 		pc = ([^]Ins)(uintptr(r[-2]))
 		r = ([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3)))
 	}
@@ -116,7 +121,7 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 
 Frame_Link :: struct { base: [^]Value, pc: [^]Ins }
 caller_frame :: proc "contextless" (r: [^]Value) -> Frame_Link {
-	if is_entry_frame(r) { return {([^]Value)(uintptr(r[-6])), ([^]Ins)(uintptr(r[-5]))} }
+	if is_entry_frame(r) || is_resumed_inline(r) { return {([^]Value)(uintptr(r[-6])), ([^]Ins)(uintptr(r[-5]))} }
 	pc := ([^]Ins)(uintptr(r[-2]))
 	return {([^]Value)(uintptr(r) - uintptr(8 * (ins_b(pc[-1]) + 3))), pc}
 }

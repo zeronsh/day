@@ -176,6 +176,7 @@ op_iter_next :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispat
 			}
 		}
 	}
+	if can_resume_inline(vm, s[0], s[1]) { return #must_tail op_gen_iterate(i, pc, r, d, vm, k, t, m) }
 	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m)
 }
 
@@ -267,7 +268,6 @@ op_get_iter_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r
 	return #must_tail next(i, pc, r, d, vm, k, t, m)
 }
 
-@(private = "file")
 op_iter_next_op_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64) -> Value {
 	sync(vm, pc, r)
 	offset, ok := iter_next_op(vm, i, r, k)

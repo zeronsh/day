@@ -109,7 +109,7 @@ Native_Function :: struct {
 	intrinsic: Intrinsic,
 	data:      [2]Value,
 }
-Intrinsic :: enum u16 { None,  }
+Intrinsic :: enum u16 { None, Generator_Next,  }
 
 Wrapper :: struct { using obj: Object, value: Value }
 
