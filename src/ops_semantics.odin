@@ -486,6 +486,28 @@ create_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	return true
 }
 
+template_strings :: proc "contextless" (vm: ^VM, strings: ^Object) -> (o: ^Object, ok: bool) {
+	n := int(elem_hdr(strings).len) / 2
+	raw := new_array_from(vm, strings.bf[n:][:n])
+	set_integrity(vm, raw, true) or_return
+	o = new_array_from(vm, strings.bf[:n])
+	define_own(vm, o, vm.names.raw, {mask = ATTR_DEFAULT, value = from_cell(raw), get = EMPTY, set = EMPTY}, true) or_return
+	set_integrity(vm, o, true) or_return
+	return o, true
+}
+
+template_object :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
+	site := &k[ins_c(i)]
+	o := as_object(site^)
+	if .Non_Extensible not_in o.flags {
+		o = template_strings(vm, o) or_return
+		site^ = from_cell(o)
+		barrier_cell(vm, frame_code(r))
+	}
+	r[ins_a(i)] = from_cell(o)
+	return true
+}
+
 to_object_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	r[ins_a(i)] = from_cell(to_object(vm, r[ins_b(i)]) or_return)
 	return true
@@ -650,6 +672,7 @@ register_semantic_ops :: proc(d: Dispatch) {
 	d[Op.InPriv] = slow(in_priv, 0)
 	d[Op.NewClass] = slow(new_class, 0)
 	d[Op.CreateArgs] = slow(create_args, 0)
+	d[Op.TemplateObj] = slow(template_object, 0)
 	d[Op.CreateRest] = slow(create_rest, 0)
 	d[Op.GetIter] = op_get_iter
 	d[Op.IterNext] = op_iter_next
