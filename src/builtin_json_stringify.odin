@@ -142,12 +142,11 @@ Json_Writer :: struct {
 	w.n += w.wide ? json_indent(w, ([^]u16)(w.buf)[w.n:]) : json_indent(w, w.buf[w.n:])
 }
 
-@(rodata, private = "file") JSON_SHORT_ESCAPES := "uuuuuuuubtnufruuuuuuuuuuuuuuuuuu"
+@(rodata, private = "file") JSON_SHORT_ESCAPES := "uuuuuuuubtnufruuuuuuuuuuuuuuuuuu\x00\x00\"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\\"
 
 @(private = "file") json_escape :: #force_inline proc "contextless" (dst: [^]$D, c: u16) -> int {
 	dst[0] = '\\'
-	if c == '"' || c == '\\' { dst[1] = D(c); return 2 }
-	short := c < 0x20 ? JSON_SHORT_ESCAPES[c] : 'u'
+	short := c <= '\\' ? JSON_SHORT_ESCAPES[c] : 'u'
 	dst[1] = D(short)
 	if short != 'u' { return 2 }
 	dst[2], dst[3] = D(DIGITS[c >> 12]), D(DIGITS[c >> 8 & 15])
@@ -166,31 +165,37 @@ Json_Writer :: struct {
 @(private = "file") json_escape_run :: #force_no_inline proc "contextless" (out: [^]$D, p: [^]$S, n: int) -> int {
 	W :: 16 / size_of(S)
 	i, k := 0, 0
-	for i < n {
+	window: for i < n {
 		v, m := json_escape_mask(p[i:])
 		when size_of(D) == size_of(S) { store(out[k:], v) } else { store(out[k:], (#simd[W]D)(v)) }
-		if m == 0 {
-			i += W
-			k += W
-			continue
-		}
-		run := int(intrinsics.count_trailing_zeros(m)) / (JSON_LANE_BITS * size_of(S))
-		if i + run >= n { return k + n - i }
-		i += run
-		k += run
-		c := u16(p[i])
-		i += 1
-		when S == u16 {
-			if c & 0xfc00 == 0xd800 && i < n && p[i] & 0xfc00 == 0xdc00 {
-				out[k], out[k + 1] = D(c), D(p[i])
-				i += 1
+		at := i
+		for ; m != 0; m &= ~u64(0) << uint((at - i) * JSON_LANE_BITS * size_of(S)) {
+			run := i + int(intrinsics.count_trailing_zeros(m)) / (JSON_LANE_BITS * size_of(S))
+			if run >= n { return k + n - at }
+			k += run - at
+			at = run
+			c := u16(p[at])
+			at += 1
+			paired := false
+			when S == u16 { paired = c & 0xfc00 == 0xd800 && at < n && p[at] & 0xfc00 == 0xdc00 }
+			if paired {
+				out[k], out[k + 1] = D(c), D(p[at])
 				k += 2
-				continue
+				at += 1
+			} else { k += json_escape(out[k:], c) }
+			if at >= i + W {
+				i = at
+				continue window
 			}
+			if at >= n { return k }
+			v = transmute(#simd[W]S)load_past_end(p[at:])
+			when size_of(D) == size_of(S) { store(out[k:], v) } else { store(out[k:], (#simd[W]D)(v)) }
 		}
-		k += json_escape(out[k:], c)
+		if i + W >= n { return k + n - at }
+		k += i + W - at
+		i += W
 	}
-	return k + n - i
+	return k
 }
 
 @(private = "file") json_quote_body :: proc "contextless" (w: ^Json_Writer, $D: typeid, p: [^]$S, n: int) {

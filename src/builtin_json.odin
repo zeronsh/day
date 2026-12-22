@@ -191,64 +191,101 @@ when ODIN_ARCH == .amd64 {
 	return r
 }
 
+@(rodata, private = "file") JSON_UNESCAPES := "\x22\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x2f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x5c\x00\x00\x00\x00\x00\x08\x00\x00\x00\x0c\x00\x00\x00\x00\x00\x00\x00\x0a\x00\x00\x00\x0d\x00\x09"
+
 @(private = "file") json_escape_unit :: #force_inline proc "contextless" (c: u16) -> u16 {
-	switch c {
-	case '"', '\\', '/': return c
-	case 'b': return 8
-	case 'f': return 12
-	case 'n': return 10
-	case 'r': return 13
-	case 't': return 9
-	}
-	return 0
+	k := c - '"'
+	return k < 83 ? u16(JSON_UNESCAPES[k]) : 0
 }
 
-@(private = "file") json_unescape :: proc "contextless" (dst: [^]$D, p: [^]$T, from, end: int) {
+@(private = "file") json_lanes_from :: #force_inline proc "contextless" ($T: typeid, k: int) -> u64 {
+	return ~u64(0) << uint(k * JSON_LANE_BITS * size_of(T))
+}
+
+@(private = "file") json_unescape :: proc "contextless" (dst: [^]$D, p: [^]$T, from, units: int) {
+	W :: 16 / size_of(T)
+	V :: #simd[W]T
 	i, k := from, 0
-	for i < end {
+	window: for k + W <= units {
+		v := intrinsics.unaligned_load((^V)(p[i:]))
+		m := json_mask(transmute(simd.u8x16)simd.lanes_eq(v, V('\\')))
+		when size_of(D) == size_of(T) { store(dst[k:], v) } else { store(dst[k:], (#simd[W]D)(v)) }
+		at := i
+		for m != 0 {
+			run := i + int(intrinsics.count_trailing_zeros(m)) / (JSON_LANE_BITS * size_of(T))
+			k += run - at
+			if p[run + 1] == 'u' {
+				dst[k] = D(json_hex4(p[run + 2:]))
+				at = run + 6
+			} else {
+				dst[k] = D(json_escape_unit(u16(p[run + 1])))
+				at = run + 2
+			}
+			k += 1
+			if at >= i + W || k + W > units {
+				i = at
+				continue window
+			}
+			m &= json_lanes_from(T, at - i)
+			v = intrinsics.unaligned_load((^V)(p[at:]))
+			when size_of(D) == size_of(T) { store(dst[k:], v) } else { store(dst[k:], (#simd[W]D)(v)) }
+		}
+		k += i + W - at
+		i += W
+	}
+	for ; k < units; k += 1 {
 		c := p[i]
 		if c != '\\' {
-			run := unit_find(p, end, '\\', i + 1)
-			if run < 0 { run = end }
-			copy_units(dst[k:], p[i:], run - i)
-			k += run - i
-			i = run
-			continue
-		}
-		if p[i + 1] == 'u' {
+			dst[k] = D(c)
+			i += 1
+		} else if p[i + 1] == 'u' {
 			dst[k] = D(json_hex4(p[i + 2:]))
 			i += 6
 		} else {
 			dst[k] = D(json_escape_unit(u16(p[i + 1])))
 			i += 2
 		}
-		k += 1
 	}
 }
 
 @(private = "file") json_string_long :: #force_no_inline proc "contextless" (ps: ^Json_Parser, p: [^]$T, from, n: int) -> (s: ^String, next: int, ok: bool) {
+	W :: 16 / size_of(T)
 	i := from
 	drop := 0
 	wide := false
-	for {
-		i = json_plain_end(p, i, n)
+	scan: for {
 		if i >= n { json_fail(ps, .End, n); return }
-		c := p[i]
-		if c == '"' { break }
-		if c != '\\' { json_fail(ps, .Control, i); return }
-		if i + 1 >= n { json_fail(ps, .End, n); return }
-		if p[i + 1] == 'u' {
-			for k in 2 ..< 6 {
-				if i + k >= n { json_fail(ps, .End, n); return }
-				if unit_digit(u16(p[i + k])) > 15 { json_fail(ps, .Escape, i + k); return }
+		base := i
+		m := json_special(p[base:])
+		i += W
+		for m != 0 {
+			at := base + int(intrinsics.count_trailing_zeros(m)) / (JSON_LANE_BITS * size_of(T))
+			if at >= n { json_fail(ps, .End, n); return }
+			c := p[at]
+			if c == '"' {
+				i = at
+				break scan
 			}
-			wide |= json_hex4(p[i + 2:]) > 0xff
-			drop += 5
-			i += 6
-		} else {
-			if json_escape_unit(u16(p[i + 1])) == 0 { json_fail(ps, .Escape, i + 1); return }
-			drop += 1
-			i += 2
+			if c != '\\' { json_fail(ps, .Control, at); return }
+			if at + 1 >= n { json_fail(ps, .End, n); return }
+			after := at + 2
+			if p[at + 1] == 'u' {
+				for k in 2 ..< 6 {
+					if at + k >= n { json_fail(ps, .End, n); return }
+					if unit_digit(u16(p[at + k])) > 15 { json_fail(ps, .Escape, at + k); return }
+				}
+				wide |= json_hex4(p[at + 2:]) > 0xff
+				drop += 5
+				after = at + 6
+			} else {
+				if json_escape_unit(u16(p[at + 1])) == 0 { json_fail(ps, .Escape, at + 1); return }
+				drop += 1
+			}
+			if after >= base + W {
+				i = after
+				break
+			}
+			m &= json_lanes_from(T, after - base)
 		}
 	}
 	vm := ps.vm
@@ -262,12 +299,12 @@ when ODIN_ARCH == .amd64 {
 	if wide {
 		dst: [^]u16
 		s, dst = str_new_utf16(vm, units)
-		json_unescape(dst, p, from, i)
+		json_unescape(dst, p, from, units)
 		return
 	}
 	dst: [^]u8
 	s, dst = str_new_latin1(vm, units)
-	json_unescape(dst, p, from, i)
+	json_unescape(dst, p, from, units)
 	if units == 1 { s = vm.atoms.chars[dst[0]] }
 	return
 }
@@ -277,7 +314,7 @@ when ODIN_ARCH == .amd64 {
 		if m := json_special(p[from:]); m != 0 {
 			k := int(intrinsics.count_trailing_zeros(m)) / JSON_LANE_BITS
 			end := from + k
-			if p[end] == '"' && end < n {
+			if end < n && p[end] == '"' {
 				if k > 1 {
 					dst: [^]u8
 					s, dst = str_new_latin1(ps.vm, k)
