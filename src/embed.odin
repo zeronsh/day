@@ -51,14 +51,7 @@ DEADLINE_PASSED :: i64(1)
 
 Tracked_Block :: struct { prev, next: ^Tracked_Block, base: rawptr, _: uint }
 
-Watch :: struct {
-	thread:  Thread,
-	started: bool,
-	lock:    Lock,
-	changed: Signal,
-	quit:    bool,
-	until:   i64,
-}
+Watch :: struct { next, prev: ^VM, on: bool }
 
 Embed_State :: struct {
 	handles:   Handle_Table,
@@ -461,7 +454,7 @@ when EMBED {
 
 	time_limit_set :: proc "contextless" (vm: ^VM, ns: i64) -> bool {
 		e := &vm.embed
-		if ns > 0 && !e.watch.started && !watch_start(vm) { return false }
+		if ns > 0 && !e.watch.on && !watch_add(vm) { return false }
 		if ns == 0 { intrinsics.atomic_store(&e.deadline, NO_DEADLINE) }
 		e.limit_ns = ns
 		if ns > 0 && e.depth > 0 { deadline_start(vm) }
@@ -475,59 +468,84 @@ when EMBED {
 		now := time.tick_now()._nsec
 		at := e.limit_ns > max(i64) - now ? max(i64) : now + e.limit_ns
 		intrinsics.atomic_store(&e.deadline, at)
-		if intrinsics.atomic_load(&e.watch.until) <= at { return }
-		watch_wake(vm)
+		if intrinsics.atomic_load(&watch.until) <= at { return }
+		watch_wake()
 	}
 
 	@(private = "file")
-	watch_wake :: proc "contextless" (vm: ^VM) {
-		w := &vm.embed.watch
-		lock(&w.lock)
-		signal_all(&w.changed)
-		unlock(&w.lock)
+	watch: struct { lock: Lock, changed: Signal, until: i64, first: ^VM, thread: Thread, run: uint }
+
+	@(private = "file")
+	watch_wake :: proc "contextless" () {
+		lock(&watch.lock)
+		signal_all(&watch.changed)
+		unlock(&watch.lock)
+	}
+
+	@(private = "file")
+	watch_scan :: proc "contextless" (now: i64) -> (next: i64) {
+		next = max(i64)
+		for vm := watch.first; vm != nil; vm = vm.embed.watch.next {
+			e := &vm.embed
+			at := intrinsics.atomic_load(&e.deadline)
+			if at <= DEADLINE_PASSED { continue }
+			if at > now {
+				next = min(next, at)
+				continue
+			}
+			intrinsics.atomic_add(&e.arming, 1)
+			if _, late := intrinsics.atomic_compare_exchange_strong(&e.deadline, at, DEADLINE_PASSED); late { interrupt_arm(vm) }
+			intrinsics.atomic_sub(&e.arming, 1)
+		}
+		return
 	}
 
 	@(private = "file")
 	watch_main :: proc "c" (data: rawptr) -> rawptr {
-		vm := (^VM)(data)
-		e, w := &vm.embed, &vm.embed.watch
-		lock(&w.lock)
-		for !w.quit {
-			at := intrinsics.atomic_load(&e.deadline)
-			running := at > DEADLINE_PASSED
+		lock(&watch.lock)
+		for watch.run == uint(uintptr(data)) {
 			now := time.tick_now()._nsec
-			if running && at <= now {
-				intrinsics.atomic_add(&e.arming, 1)
-				if _, late := intrinsics.atomic_compare_exchange_strong(&e.deadline, at, DEADLINE_PASSED); late { interrupt_arm(vm) }
-				intrinsics.atomic_sub(&e.arming, 1)
-				continue
-			}
-			intrinsics.atomic_store(&w.until, running ? at : max(i64))
-			if intrinsics.atomic_load(&e.deadline) != at { continue }
-			signal_wait(&w.changed, &w.lock, running ? at - now : 0)
+			at := watch_scan(now)
+			intrinsics.atomic_store(&watch.until, at)
+			if watch_scan(now) < at { continue }
+			signal_wait(&watch.changed, &watch.lock, at == max(i64) ? 0 : at - now)
 		}
-		unlock(&w.lock)
+		unlock(&watch.lock)
 		return nil
 	}
 
 	@(private = "file") WATCH_STACK :: 256 << 10
 
 	@(private = "file")
-	watch_start :: proc "contextless" (vm: ^VM) -> bool {
-		w := &vm.embed.watch
-		w.thread, w.started = sys_thread_open(WATCH_STACK, watch_main, vm)
-		return w.started
+	watch_add :: proc "contextless" (vm: ^VM) -> bool {
+		lock(&watch.lock)
+		defer unlock(&watch.lock)
+		if watch.first == nil {
+			watch.run += 1
+			t, started := sys_thread_open(WATCH_STACK, watch_main, rawptr(uintptr(watch.run)))
+			if !started { return false }
+			watch.thread = t
+		}
+		vm.embed.watch = {next = watch.first, on = true}
+		if watch.first != nil { watch.first.embed.watch.prev = vm }
+		watch.first = vm
+		return true
 	}
 
 	@(private = "file")
-	watch_stop :: proc "contextless" (vm: ^VM) {
+	watch_remove :: proc "contextless" (vm: ^VM) {
 		w := &vm.embed.watch
-		if !w.started { return }
-		lock(&w.lock)
-		w.quit = true
-		signal_all(&w.changed)
-		unlock(&w.lock)
-		sys_thread_join(w.thread)
+		if !w.on { return }
+		lock(&watch.lock)
+		if w.prev != nil { w.prev.embed.watch.next = w.next } else { watch.first = w.next }
+		if w.next != nil { w.next.embed.watch.prev = w.prev }
+		last, t := watch.first == nil, watch.thread
+		if last {
+			watch.run += 1
+			signal_all(&watch.changed)
+		}
+		unlock(&watch.lock)
+		if last { sys_thread_join(t) }
 	}
 
 	@(private = "file")
@@ -597,7 +615,7 @@ when EMBED {
 	vm_destroy :: proc "contextless" (vm: ^VM) {
 		e := &vm.embed
 		if e.depth != 0 || vm.heap.collecting { misuse("a VM was freed while it was running") }
-		watch_stop(vm)
+		watch_remove(vm)
 		for intrinsics.atomic_load(&e.arming) != 0 { sys_yield() }
 		atomics_abandon(vm)
 		context = vm.ctx
