@@ -15,13 +15,13 @@ class_bindings :: proc(ci: ^Class_Info) -> []^Binding {
 	out: [dynamic]^Binding
 	append(&out, ci.brand, ci.static_brand, ci.init_b)
 	for &m in ci.class.members {
-		if b, ok := ci.computed[&m]; ok { append(&out, b) }
+		if b, ok := ci.computed[&m]; ok { append_one(&out, b) }
 		if m.key.kind != .Private || m.kind == .Static_Block { continue }
 		p := ci.env.privates[m.key.name]
-		if m.kind == .Set && p.getter != nil { append(&out, p.setter); continue }
+		if m.kind == .Set && p.getter != nil { append_one(&out, p.setter); continue }
 		append(&out, p.method, p.getter)
-		if p.getter == nil { append(&out, p.setter) }
-		if is_field(&m) { append(&out, p.key) }
+		if p.getter == nil { append_one(&out, p.setter) }
+		if is_field(&m) { append_one(&out, p.key) }
 	}
 	return out[:]
 }

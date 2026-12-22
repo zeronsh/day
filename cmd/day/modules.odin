@@ -32,11 +32,11 @@ clean_path :: proc(path: string) -> string {
 		case "", ".":
 		case "..": resize(&out, max(strings.last_index_byte(string(out[:]), '/'), 0))
 		case:
-			append(&out, '/')
+			day.append_one(&out, '/')
 			append(&out, part)
 		}
 	}
-	if len(out) == 0 { append(&out, '/') }
+	if len(out) == 0 { day.append_one(&out, '/') }
 	return string(out[:])
 }
 
@@ -59,7 +59,7 @@ percent_encode :: proc(path: string) -> string {
 	for i in 0 ..< len(path) {
 		c := path[i]
 		switch c {
-		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '/', '-', '_', '.', '!', '~', '*', '\'', '(', ')', ';', ',', '&', '=', '+', '$', '@', ':': append(&out, c)
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '/', '-', '_', '.', '!', '~', '*', '\'', '(', ')', ';', ',', '&', '=', '+', '$', '@', ':': day.append_one(&out, c)
 		case: append(&out, '%', HEX[c >> 4], HEX[c & 15])
 		}
 	}
@@ -80,12 +80,12 @@ percent_decode :: proc(url: string) -> string {
 		if url[i] == '%' && i + 2 < len(url) {
 			hi, lo := digit(url[i + 1]), digit(url[i + 2])
 			if hi >= 0 && lo >= 0 {
-				append(&out, u8(hi << 4 | lo))
+				day.append_one(&out, u8(hi << 4 | lo))
 				i += 2
 				continue
 			}
 		}
-		append(&out, url[i])
+		day.append_one(&out, url[i])
 	}
 	return string(out[:])
 }

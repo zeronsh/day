@@ -89,7 +89,7 @@ Json_Writer :: struct {
 	if w.n + extra + JSON_MARGIN > w.cap { json_grow(w, extra) }
 }
 
-@(private = "file") json_unit :: proc "contextless" (w: ^Json_Writer, c: u8) {
+@(private = "file") json_unit :: #force_inline proc "contextless" (w: ^Json_Writer, c: u8) {
 	json_reserve(w, 1)
 	if w.wide { ([^]u16)(w.buf)[w.n] = u16(c) } else { w.buf[w.n] = c }
 	w.n += 1
@@ -137,7 +137,7 @@ Json_Writer :: struct {
 	return total + 1
 }
 
-@(private = "file") json_newline :: proc "contextless" (w: ^Json_Writer) {
+@(private = "file") json_newline :: #force_inline proc "contextless" (w: ^Json_Writer) {
 	json_reserve(w, w.depth * w.gap.len + 1)
 	w.n += w.wide ? json_indent(w, ([^]u16)(w.buf)[w.n:]) : json_indent(w, w.buf[w.n:])
 }

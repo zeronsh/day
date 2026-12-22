@@ -96,7 +96,7 @@ op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
 }
 
-spread_arguments :: proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: int, ok: bool) {
+spread_arguments :: #force_inline proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: int, ok: bool) {
 	#partial switch ins_op(i) {
 	case .CallSpread, .NewSpread, .SuperCallSpread:
 	case .CallEval: if ins_x(i) == 0 { return int(ins_c(i)), true }
@@ -116,7 +116,7 @@ spread_arguments :: proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: 
 	return argc, true
 }
 
-frame_enter :: proc "contextless" (vm: ^VM, f: [^]Value, argc: int, ret: [^]Ins) -> (code: ^Code, ok: bool) {
+frame_enter :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, argc: int, ret: [^]Ins) -> (code: ^Code, ok: bool) {
 	if uintptr(f) > uintptr(vm.stack_limit) {
 		throw_stack_overflow(vm)
 		return nil, false

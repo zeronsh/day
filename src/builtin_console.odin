@@ -257,7 +257,7 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		write_all(sb, "[", name, "]")
 		return
 	}
-	append(&it.stack, o)
+	append_one(&it.stack, o)
 	defer pop(&it.stack)
 
 	parts: [dynamic]string
@@ -276,18 +276,18 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		holes := 0
 		shown := 0
 		flush_holes :: proc(parts: ^[dynamic]string, holes: ^int) {
-			if holes^ > 0 { append(parts, count_text("<", holes^, holes^ > 1 ? " empty items>" : " empty item>")); holes^ = 0 }
+			if holes^ > 0 { append_one(parts, count_text("<", holes^, holes^ > 1 ? " empty items>" : " empty item>")); holes^ = 0 }
 		}
 		for i in 0 ..< n {
 			if shown >= INSPECT_MAX_ITEMS { break }
 			p, ok := get_own(vm, o, key_from_index(u32(i)))
 			if !ok || !p.found { holes += 1; if holes > 1 << 16 { holes += n - i - 1; break }; continue }
 			flush_holes(&parts, &holes)
-			append(&parts, inspect_property(it, p, depth))
+			append_one(&parts, inspect_property(it, p, depth))
 			shown += 1
 		}
 		flush_holes(&parts, &holes)
-		if shown >= INSPECT_MAX_ITEMS && n > shown { append(&parts, count_text("... ", n - shown, " more items")) }
+		if shown >= INSPECT_MAX_ITEMS && n > shown { append_one(&parts, count_text("... ", n - shown, " more items")) }
 	case .Function, .Native_Function, .Bound_Function:
 		fname := own_data(vm, o, vm.names.name)
 		is_class := .Class_Ctor in o.flags
@@ -326,9 +326,9 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 			for i in 0 ..< min(n, INSPECT_MAX_ITEMS) {
 				x, got := get_index(vm, from_cell(o), i)
 				if !got { break }
-				append(&parts, inspect_nested(it, x, depth))
+				append_one(&parts, inspect_nested(it, x, depth))
 			}
-			if n > INSPECT_MAX_ITEMS { append(&parts, count_text("... ", int(n) - INSPECT_MAX_ITEMS, " more items")) }
+			if n > INSPECT_MAX_ITEMS { append_one(&parts, count_text("... ", int(n) - INSPECT_MAX_ITEMS, " more items")) }
 		}
 	case .Arguments:
 		strings.write_string(&prefix, "[Arguments] ")
@@ -338,10 +338,10 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 		write_all(&prefix, name, " ")
 		p := (^Promise)(o)
 		if p.state == .Pending {
-			append(&parts, strings.clone("<pending>"))
+			append_one(&parts, strings.clone("<pending>"))
 		} else {
 			value := inspect_nested(it, p.value, depth)
-			append(&parts, p.state == .Rejected ? strings.concatenate({"<rejected> ", value}) : strings.clone(value))
+			append_one(&parts, p.state == .Rejected ? strings.concatenate({"<rejected> ", value}) : strings.clone(value))
 			delete(value)
 		}
 	case:
@@ -365,7 +365,7 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 			if !key_ok || (key_is_index(key) && skip_indices) { continue }
 			p, own_ok := get_own(vm, o, key)
 			if !own_ok || !p.found || .Enumerable not_in p.attrs { continue }
-			if shown >= INSPECT_MAX_ITEMS { append(&parts, strings.clone("...")); break }
+			if shown >= INSPECT_MAX_ITEMS { append_one(&parts, strings.clone("...")); break }
 			shown += 1
 			b := strings.builder_make()
 			if is_symbol(kv) {
@@ -381,7 +381,7 @@ inspect_object :: proc(it: ^Inspector, sb: ^strings.Builder, o: ^Object, depth: 
 			value := inspect_property(it, p, depth)
 			strings.write_string(&b, value)
 			delete(value)
-			append(&parts, strings.to_string(b))
+			append_one(&parts, strings.to_string(b))
 		}
 	}
 
@@ -470,17 +470,17 @@ inspect_collection :: proc(it: ^Inspector, prefix: ^strings.Builder, parts: ^[dy
 		if !ok || !is_object(result) { return }
 		done, _ := get(vm, result, vm.names.done)
 		if to_bool(done) { return }
-		if shown >= INSPECT_MAX_ITEMS { append(parts, strings.clone("...")); return }
+		if shown >= INSPECT_MAX_ITEMS { append_one(parts, strings.clone("...")); return }
 		value, _ := get(vm, result, vm.names.value)
 		if is_map {
 			k, _ := get_index(vm, value, 0)
 			v, _ := get_index(vm, value, 1)
 			ks, vs := inspect_nested(it, k, depth), inspect_nested(it, v, depth)
-			append(parts, strings.concatenate({ks, " => ", vs}))
+			append_one(parts, strings.concatenate({ks, " => ", vs}))
 			delete(ks)
 			delete(vs)
 		} else {
-			append(parts, inspect_nested(it, value, depth))
+			append_one(parts, inspect_nested(it, value, depth))
 		}
 	}
 }

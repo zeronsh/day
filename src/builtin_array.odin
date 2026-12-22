@@ -20,7 +20,7 @@ guard_holds :: #force_inline proc "contextless" (g: ^Slot_Guard) -> bool {
 
 is_dense :: #force_inline proc "contextless" (o: ^Object) -> bool { return .Slow_Elements not_in o.flags }
 
-prototypes_have_no_elements :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+prototypes_have_no_elements :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
 	if !indexed_protos(vm) { return true }
 	for p := obj_proto(vm, o); p != nil; p = obj_proto(vm, p) {
 		if .Slow_Elements in p.flags || elem_hdr(p).len != 0 { return false }
@@ -54,7 +54,7 @@ this_array :: #force_inline proc "contextless" (vm: ^VM, this: Value) -> (o: ^Ob
 	return o, len, true
 }
 
-index_key :: proc "contextless" (vm: ^VM, i: i64) -> Key {
+index_key :: #force_inline proc "contextless" (vm: ^VM, i: i64) -> Key {
 	if i < i64(max(u32)) { return key_from_index(u32(i)) }
 	return key_from_str(vm, num_to_str(vm, f64(i)))
 }
@@ -128,7 +128,7 @@ array_with_length :: proc "contextless" (vm: ^VM, n: i64) -> (a: ^Object, ok: bo
 	return a, true
 }
 
-species_is_pristine :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+species_is_pristine :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool {
 	return o.shape == vm.builtins.array_shape && guard_holds(&vm.builtins.array_ctor_guard) && guard_holds(&vm.builtins.array_species_guard)
 }
 
@@ -193,7 +193,7 @@ copy_values :: #force_inline proc "contextless" (vm: ^VM, owner: ^Object, dst: [
 	barrier_range(vm, owner, dst[:n])
 }
 
-find_pattern :: proc "contextless" (vals: []Value, patterns: [3]Value) -> int {
+find_pattern :: #force_inline proc "contextless" (vals: []Value, patterns: [3]Value) -> int {
 	LANES :: 8
 	V :: #simd[LANES]u64
 	p0, p1, p2 := V(u64(patterns[0])), V(u64(patterns[1])), V(u64(patterns[2]))
@@ -512,7 +512,7 @@ array_pop :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int
 	return v, true
 }
 
-move_element :: proc "contextless" (vm: ^VM, o: ^Object, from, to: i64) -> (ok: bool) {
+move_element :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, from, to: i64) -> (ok: bool) {
 	v := element_if_present(vm, o, from) or_return
 	if v == EMPTY { return element_delete(vm, o, to) }
 	return set_index(vm, from_cell(o), to, v)

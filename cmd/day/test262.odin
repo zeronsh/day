@@ -24,7 +24,7 @@ test262_worker :: proc(preloads: []string) {
 		n := day.sys_read(day.STDIN, chunk[:])
 		if n <= 0 { return }
 		for b in chunk[:n] {
-			if b != '\n' { append(&line, b); continue }
+			if b != '\n' { day.append_one(&line, b); continue }
 			test262_dispatch(vm, string(line[:]))
 			clear(&line)
 		}

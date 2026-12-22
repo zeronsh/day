@@ -3,7 +3,7 @@ package day
 import "base:runtime"
 import "core:simd"
 
-@(private = "file") run_lookup :: proc "contextless" (runs: []Case_Run, c: u32) -> u32 {
+@(private = "file") run_lookup :: #force_inline proc "contextless" (runs: []Case_Run, c: u32) -> u32 {
 	lo, hi := 0, len(runs)
 	for lo < hi {
 		mid := (lo + hi) / 2
@@ -275,7 +275,7 @@ Norm_Table :: struct {
 	if c - 0xac00 < 11172 {
 		s := c - 0xac00
 		append(out, Norm_Char{0x1100 + s / 588, 0}, Norm_Char{0x1161 + s % 588 / 28, 0})
-		if s % 28 != 0 { append(out, Norm_Char{0x11a7 + s % 28, 0}) }
+		if s % 28 != 0 { append_one(out, Norm_Char{0x11a7 + s % 28, 0}) }
 		return
 	}
 	if c >= 0xa0 {
@@ -290,7 +290,7 @@ Norm_Table :: struct {
 		}
 	}
 	class := combining_class(t, c)
-	append(out, Norm_Char{c, class})
+	append_one(out, Norm_Char{c, class})
 	if class == 0 { return }
 	i := len(out) - 1
 	for ; i > 0 && out[i - 1].class > class; i -= 1 { out[i] = out[i - 1] }

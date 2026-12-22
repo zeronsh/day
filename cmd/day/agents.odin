@@ -49,7 +49,7 @@ agent_start :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Va
 	a := new(Agent)
 	a.source = day.str_to_utf8(vm, source)
 	day.lock_scope(&agents.mutex)
-	append(&agents.list, a)
+	day.append_one(&agents.list, a)
 	intrinsics.atomic_add(&agents.running, 1)
 	if !day.sys_thread(AGENT_STACK, agent_main, a) {
 		intrinsics.atomic_sub(&agents.running, 1)
@@ -78,7 +78,7 @@ agent_main :: proc "c" (data: rawptr) -> rawptr {
 
 agent_send :: proc(message: string) {
 	day.lock_scope(&agents.mutex)
-	append(&agents.reports, message)
+	day.append_one(&agents.reports, message)
 }
 
 agent_broadcast :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (result: day.Value, ok: bool) {

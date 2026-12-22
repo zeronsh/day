@@ -26,7 +26,7 @@ slot_ptr :: #force_inline proc "contextless" (o: ^Object, slot: int) -> ^Value {
 mark_proto_cached :: proc "contextless" (vm: ^VM, o: ^Object) { o.flags += {.Proto_Cached} }
 indexed_protos :: #force_inline proc "contextless" (vm: ^VM) -> bool { return vm.shapes.indexed_protos }
 
-note_proto :: proc "contextless" (vm: ^VM, p: ^Object) {
+note_proto :: #force_inline proc "contextless" (vm: ^VM, p: ^Object) {
 	if p == nil || .Is_Proto in p.flags { return }
 	p.flags += {.Is_Proto}
 	h := elem_hdr(p)^
@@ -58,7 +58,7 @@ new_object :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap := 4) -> ^
 	return new_object_shaped(vm, s)
 }
 
-new_object_kind :: proc "contextless" (vm: ^VM, kind: Kind, size: int, proto: ^Object) -> ^Object {
+new_object_kind :: #force_inline proc "contextless" (vm: ^VM, kind: Kind, size: int, proto: ^Object) -> ^Object {
 	s := shape_root(vm, proto, kind, 0)
 	o := (^Object)(alloc_uninit(vm, size))
 	cell_set_header(o, s.header)
@@ -94,7 +94,7 @@ new_array :: proc "contextless" (vm: ^VM, len: u32, cap: u32 = 0) -> ^Object {
 	return a
 }
 
-new_array_from :: proc "contextless" (vm: ^VM, vals: []Value) -> ^Object {
+new_array_from :: #force_inline proc "contextless" (vm: ^VM, vals: []Value) -> ^Object {
 	a := new_array(vm, 0, u32(len(vals)))
 	intrinsics.mem_copy_non_overlapping(a.bf, raw_data(vals), len(vals) * 8)
 	if len(vals) > 0 { elem_hdr(a).len = u32(len(vals)) }
@@ -164,7 +164,7 @@ obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
 	return ool_cap_for(s, s.slots)
 }
 
-storage_alloc :: proc "contextless" (vm: ^VM, ool, elems: int) -> (bf: [^]Value, cap: u32) {
+storage_alloc :: #force_inline proc "contextless" (vm: ^VM, ool, elems: int) -> (bf: [^]Value, cap: u32) {
 	size := alloc_usable(16 + 8 * ool + 8 * max(elems, 1))
 	c := alloc(vm, size, .Aux)
 	return ([^]Value)(uintptr(c) + uintptr(16 + 8 * ool)), u32((size - 16 - 8 * ool) / 8)
@@ -196,7 +196,7 @@ storage_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, ool, e
 	barrier_cell(vm, o)
 }
 
-elems_reserve :: proc "contextless" (vm: ^VM, o: ^Object, need: int, exact := false) {
+elems_reserve :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, need: int, exact := false) {
 	h := elem_hdr(o)
 	if need <= int(h.cap) { return }
 	if .Is_Proto in o.flags { vm.shapes.indexed_protos = true }
@@ -318,7 +318,7 @@ elements_attrs :: #force_inline proc "contextless" (s: ^Shape) -> Prop_Attrs {
 elem_is_sparse :: #force_inline proc "contextless" (o: ^Object) -> bool { return elem_hdr(o).cap & SPARSE_CAP != 0 }
 obj_sparse :: #force_inline proc "contextless" (o: ^Object) -> ^Sparse { return (^Sparse)(uintptr(o.bf[0])) }
 
-elem_find :: proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (p: ^Value, attrs: Prop_Attrs, found: bool) {
+elem_find :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (p: ^Value, attrs: Prop_Attrs, found: bool) {
 	h := elem_hdr(o)
 	if h.cap & SPARSE_CAP != 0 {
 		e := sparse_find(obj_sparse(o), i)
@@ -346,7 +346,7 @@ elem_own :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32) -> (r
 }
 
 @(private = "file")
-elem_write :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, p: ^Value, v: Value) {
+elem_write :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, i: u32, p: ^Value, v: Value) {
 	p^ = v
 	barrier(vm, o, v)
 	if b := arguments_box(o, i); b != nil { box_store(vm, b^, v) }
@@ -469,7 +469,7 @@ sparse_new :: proc "contextless" (vm: ^VM, want: u32) -> ^Sparse {
 	return s
 }
 
-sparse_find :: proc "contextless" (s: ^Sparse, i: u32) -> ^Sparse_Entry {
+sparse_find :: #force_inline proc "contextless" (s: ^Sparse, i: u32) -> ^Sparse_Entry {
 	list := sparse_entries(s)
 	for k := sparse_hash(i) & (s.cap - 1);; k = (k + 1) & (s.cap - 1) {
 		e := &list[k]
@@ -680,7 +680,7 @@ get_from :: proc "contextless" (vm: ^VM, start: ^Object, key: Key, receiver: Val
 	return UNDEFINED, true
 }
 
-proto_of_primitive :: proc "contextless" (vm: ^VM, v: Value) -> ^Object {
+proto_of_primitive :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> ^Object {
 	if is_number(v) { return vm.protos[.Number] }
 	if is_bool(v) { return vm.protos[.Boolean] }
 	if is_cell(v) {
@@ -1136,7 +1136,7 @@ key_from_i64 :: proc "contextless" (vm: ^VM, i: i64) -> Key {
 	return key_from_str(vm, num_to_str(vm, f64(i)))
 }
 
-get_index :: proc "contextless" (vm: ^VM, v: Value, i: i64) -> (Value, bool) {
+get_index :: #force_inline proc "contextless" (vm: ^VM, v: Value, i: i64) -> (Value, bool) {
 	if is_object(v) {
 		o := as_object(v)
 		if .Slow_Elements not_in o.flags && u64(i) < u64(elem_hdr(o).len) {

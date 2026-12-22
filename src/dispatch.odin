@@ -132,13 +132,13 @@ unwind :: proc "contextless" (vm: ^VM) -> bool {
 }
 
 Frame_Link :: struct { base: [^]Value, pc: [^]Ins }
-caller_frame :: proc "contextless" (vm: ^VM, r: [^]Value) -> Frame_Link {
+caller_frame :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value) -> Frame_Link {
 	if is_entry_frame(r) || is_resumed_inline(r) || is_iterate_frame(r) { return {([^]Value)(uintptr(r[F_LINK_BASE])), ([^]Ins)(uintptr(r[F_LINK_PC]))} }
 	pc := ([^]Ins)(uintptr(r[F_RET]))
 	return {([^]Value)(uintptr(r[F_BASE])), resolve_return(vm, pc)}
 }
 
-frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (f: [^]Value, ok: bool) {
+frame_open :: #force_inline proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (f: [^]Value, ok: bool) {
 	f = vm.top[ENTRY_SLOTS:]
 	if uintptr(f) > uintptr(vm.stack_limit) || native_stack_low(vm) {
 		throw_stack_overflow(vm)
@@ -155,7 +155,7 @@ frame_open :: proc "contextless" (vm: ^VM, callee: ^Function, owner: Value) -> (
 }
 
 @(no_sanitize_address)
-frame_run :: proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins, throwing := false) -> (Value, bool) {
+frame_run :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins, throwing := false) -> (Value, bool) {
 	base, saved_pc, top := vm.base, vm.pc, vm.top
 	v: Value
 	k := ([^]Value)(uintptr(f[-1]))

@@ -257,7 +257,7 @@ append_joined :: proc(kids: ^[dynamic]^Ir, n: ^Ir) {
 		kids[len(kids) - 1] = text_ir(slice.concatenate([][]u16{last.units, n.units}), slice.concatenate([][]u16{last.masks, n.masks}))
 		return
 	}
-	append(kids, n)
+	append_one(kids, n)
 }
 
 @(private="file")
@@ -306,7 +306,7 @@ lower_alt :: proc(b: ^Builder, node: ^Re_Node) -> ^Ir {
 				continue
 			}
 		}
-		append(&kids, n)
+		append_one(&kids, n)
 	}
 	return alternation(kids[:], b.backward ? FACTOR_DEPTH : 0)
 }
@@ -358,13 +358,13 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 	by_unit := make(map[u16]int)
 	flush :: proc(out: ^[dynamic]^Ir, groups: ^[dynamic]Group, by_unit: ^map[u16]int, depth: int) {
 		for g in groups {
-			if len(g.members) == 1 { append(out, g.members[0]); continue }
+			if len(g.members) == 1 { append_one(out, g.members[0]); continue }
 			head := leading_text(g.members[0])
 			tails := make([]^Ir, len(g.members))
 			for m, i in g.members { tails[i] = drop_prefix(m, g.shared) }
 			joined := new_ir(.Seq)
 			joined.kids = slice.clone([]^Ir{text_ir(head.units[:g.shared], head.masks[:g.shared]), alternation(tails, depth + 1)})
-			append(out, joined)
+			append_one(out, joined)
 		}
 		clear(groups)
 		clear(by_unit)
@@ -373,7 +373,7 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 		text := leading_text(k)
 		if text == nil {
 			flush(&out, &groups, &by_unit, depth)
-			append(&out, k)
+			append_one(&out, k)
 			continue
 		}
 		key := text.units[0] | 32
@@ -384,7 +384,7 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 			same := 0
 			for same < min(g.shared, len(text.units)) && head.units[same] == text.units[same] && head.masks[same] == text.masks[same] { same += 1 }
 			if same > 0 {
-				append(&g.members, k)
+				append_one(&g.members, k)
 				g.shared = same
 				continue
 			}
@@ -392,8 +392,8 @@ factor_prefixes :: proc(kids: []^Ir, depth: int) -> []^Ir {
 		}
 		by_unit[key] = len(groups)
 		members := make([dynamic]^Ir)
-		append(&members, k)
-		append(&groups, Group{members, len(text.units)})
+		append_one(&members, k)
+		append_one(&groups, Group{members, len(text.units)})
 	}
 	flush(&out, &groups, &by_unit, depth)
 	return out[:]
@@ -536,7 +536,7 @@ mark_leading_run :: proc(n: ^Ir) {
 
 @(private="file")
 skip_word :: proc(b: ^Builder, n: ^Ir) {
-	append(&b.skip_words, Fixup{len(b.code), n.leading ? .Label : .Data, 0})
+	append_one(&b.skip_words, Fixup{len(b.code), n.leading ? .Label : .Data, 0})
 	word(b, 0)
 }
 
@@ -561,7 +561,7 @@ op :: proc(f: Re_Op) -> u64 { return u64(uintptr(rawptr(f))) }
 word :: proc(b: ^Builder, values: ..u64) { append(&b.code, ..values) }
 @(private="file")
 new_label :: proc(b: ^Builder) -> Label {
-	append(&b.labels, -1)
+	append_one(&b.labels, -1)
 	return Label(len(b.labels) - 1)
 }
 @(private="file")
@@ -574,23 +574,23 @@ here :: proc(b: ^Builder) -> Label {
 }
 @(private="file")
 label_word :: proc(b: ^Builder, l: Label) {
-	append(&b.fixups, Fixup{len(b.code), .Label, int(l)})
+	append_one(&b.fixups, Fixup{len(b.code), .Label, int(l)})
 	word(b, 0)
 }
 @(private="file")
 data_word :: proc(b: ^Builder, offset: int) {
-	append(&b.fixups, Fixup{len(b.code), .Data, offset})
+	append_one(&b.fixups, Fixup{len(b.code), .Data, offset})
 	word(b, 0)
 }
 @(private="file")
 restore_word :: proc(b: ^Builder, r: int) {
-	append(&b.fixups, Fixup{len(b.code), .Restore, r})
+	append_one(&b.fixups, Fixup{len(b.code), .Restore, r})
 	word(b, 0)
 }
 
 @(private="file")
 add_data :: proc(b: ^Builder, bytes: []u8, align := 16) -> int {
-	for len(b.data) % align != 0 { append(&b.data, 0) }
+	for len(b.data) % align != 0 { append_one(&b.data, 0) }
 	offset := len(b.data)
 	append(&b.data, ..bytes)
 	return offset
@@ -601,7 +601,7 @@ bits_word :: proc(b: ^Builder, bits: Re_Bits) {
 	for s in b.bit_sets { if s.bits == bits { data_word(b, s.offset); return } }
 	bits := bits
 	offset := add_data(b, slice.bytes_from_ptr(&bits, size_of(bits)), 8)
-	append(&b.bit_sets, Interned_Bits{bits, offset})
+	append_one(&b.bit_sets, Interned_Bits{bits, offset})
 	data_word(b, offset)
 }
 
@@ -618,8 +618,8 @@ make_class :: proc(b: ^Builder, ranges: []Re_Range) -> (class: Re_Class, wide: [
 	if !b.wide { return }
 	for r in ranges {
 		if r.lo <= 0xffff && r.hi >= 256 {
-			append(&wide, u16(max(r.lo, 256)))
-			if r.hi < 0xffff { append(&wide, u16(r.hi + 1)) }
+			append_one(&wide, u16(max(r.lo, 256)))
+			if r.hi < 0xffff { append_one(&wide, u16(r.hi + 1)) }
 		}
 		if r.hi > 0xffff { append(&astral, max(r.lo, 0x10000), r.hi + 1) }
 	}
@@ -634,7 +634,7 @@ make_class :: proc(b: ^Builder, ranges: []Re_Range) -> (class: Re_Class, wide: [
 			for known, i in blocks { if known == block { index = i; break } }
 			if index < 0 {
 				index = len(blocks)
-				append(&blocks, block)
+				append_one(&blocks, block)
 			}
 			pages[page] = u8(index)
 		}
@@ -649,7 +649,7 @@ add_class :: proc(b: ^Builder, ranges: []Re_Range) -> int {
 	offset := add_data(b, slice.bytes_from_ptr(&class, size_of(class)))
 	link :: proc(b: ^Builder, at: int, bytes: []u8) {
 		if len(bytes) == 0 { return }
-		append(&b.data_fixups, Fixup{at, .Data, add_data(b, bytes, 8)})
+		append_one(&b.data_fixups, Fixup{at, .Data, add_data(b, bytes, 8)})
 	}
 	link(b, offset + int(offset_of(Re_Class, wide)), slice.to_bytes(wide[:]))
 	link(b, offset + int(offset_of(Re_Class, astral)), slice.to_bytes(astral[:]))
@@ -672,9 +672,9 @@ classify :: proc(b: ^Builder, stop: Re_Set) -> Scan {
 		if stop[0].lo == 0 && stop[0].hi == limit { return {kind = .Always} }
 	}
 	members := make([dynamic]u64)
-	for r in stop { for c in r.lo ..= min(r.hi, r.lo + 4) { append(&members, u64(c)) } }
+	for r in stop { for c in r.lo ..= min(r.hi, r.lo + 4) { append_one(&members, u64(c)) } }
 	if len(members) <= 4 {
-		for len(members) < 4 { append(&members, members[0]) }
+		for len(members) < 4 { append_one(&members, members[0]) }
 		return {kind = .Few, value = members[0] | members[1] << 16 | members[2] << 32 | members[3] << 48}
 	}
 	if len(stop) == 1 { return {kind = .Inside, value = u64(stop[0].lo) | u64(stop[0].hi - stop[0].lo) << 32} }
@@ -945,7 +945,7 @@ emit_dispatch :: proc(b: ^Builder, firsts: []Re_Bits, labels: []Label) -> bool {
 	if len(firsts) > 64 { return false }
 	Target :: struct { mask: u64, label: Label }
 	targets := make([dynamic]Target)
-	append(&targets, Target{0, b.fail_label})
+	append_one(&targets, Target{0, b.fail_label})
 	table := make([]u8, RE_END_INDEX + 1)
 	selective := false
 	for &entry, index in table {
@@ -957,7 +957,7 @@ emit_dispatch :: proc(b: ^Builder, firsts: []Re_Bits, labels: []Label) -> bool {
 		if found < 0 {
 			found = len(targets)
 			if found > 255 { return false }
-			append(&targets, Target{mask, new_label(b)})
+			append_one(&targets, Target{mask, new_label(b)})
 		}
 		entry = u8(found)
 	}
@@ -981,7 +981,7 @@ emit_dispatch :: proc(b: ^Builder, firsts: []Re_Bits, labels: []Label) -> bool {
 			for other in targets { if other.mask == rest { next = other.label; break } }
 			if next < 0 {
 				next = new_label(b)
-				append(&targets, Target{rest, next})
+				append_one(&targets, Target{rest, next})
 			}
 		}
 		word(b, op(re_op_split))

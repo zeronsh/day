@@ -94,7 +94,7 @@ in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 STRICT :: u8(1)
 
 @(private = "file")
-delete_from :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, strict: bool) -> (res: Value, ok: bool) {
+delete_from :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, key: Key, strict: bool) -> (res: Value, ok: bool) {
 	deleted := delete_prop(vm, o, key) or_return
 	if !deleted && strict { return throw_type(vm, "Cannot delete property '%s' of %s", key, o) }
 	return from_bool(deleted), true

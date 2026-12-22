@@ -32,7 +32,7 @@ module_slot :: proc(vm: ^VM, info: ^Module_Info, name: string, initial := EMPTY)
 	if slot, found := info.by_name[key]; found { return slot }
 	box := new_box(vm, initial)
 	module_root(vm, from_cell(box))
-	append(&info.slots, Module_Slot{box = box, name = key})
+	append_one(&info.slots, Module_Slot{box = box, name = key})
 	info.by_name[key] = len(info.slots) - 1
 	return len(info.slots) - 1
 }
@@ -48,16 +48,16 @@ module_member_slot :: proc(vm: ^VM, info: ^Module_Info, namespace, member: strin
 	request := info.namespaces[module_key(vm, namespace)] or_return
 	name := module_key(vm, member)
 	for i in info.imports { if i.request == request && i.name == name { return i.slot, true } }
-	append(&info.slots, Module_Slot{name = name})
+	append_one(&info.slots, Module_Slot{name = name})
 	slot = len(info.slots) - 1
-	append(&info.imports, Module_Import{request = request, name = name, slot = slot, pos = NO_IMPORT_POS})
+	append_one(&info.imports, Module_Import{request = request, name = name, slot = slot, pos = NO_IMPORT_POS})
 	return slot, true
 }
 
 module_ref :: proc(info: ^Module_Info, code: ^Code, k, slot: int) -> (box: Value) {
 	b := info.slots[slot].box
 	if b == nil {
-		append(&info.refs, Module_Ref{code, u32(k), u32(slot)})
+		append_one(&info.refs, Module_Ref{code, u32(k), u32(slot)})
 		return UNDEFINED
 	}
 	return from_cell(b)
@@ -83,7 +83,7 @@ NO_IMPORT_POS :: max(Pos)
 	}
 	kept := make([][2]string, len(attrs))
 	for a, i in attrs { kept[i] = {clone_string(a[0]), clone_string(a[1])} }
-	append(&info.requests, Module_Request{clone_string(from), kept, pos})
+	append_one(&info.requests, Module_Request{clone_string(from), kept, pos})
 	return len(info.requests) - 1
 }
 
@@ -95,7 +95,7 @@ NO_IMPORT_POS :: max(Pos)
 
 @(private = "file") add_export :: proc(info: ^Module_Info, e: Module_Export) {
 	if e.kind != .Star { info.exported[e.name] = len(info.exports) }
-	append(&info.exports, e)
+	append_one(&info.exports, e)
 }
 
 @(private = "file") add_local :: proc(vm: ^VM, info: ^Module_Info, spec: Export_Spec, initial: Value) {
@@ -132,10 +132,10 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 					module_slot_const(info, slot)
 				} else {
 					name = module_key(vm, spec.imported)
-					append(&info.slots, Module_Slot{name = local})
+					append_one(&info.slots, Module_Slot{name = local})
 					info.by_name[local] = slot
 				}
-				append(&info.imports, Module_Import{request, name, slot, spec.pos})
+				append_one(&info.imports, Module_Import{request, name, slot, spec.pos})
 			}
 		case ^S_Export:
 			if x.has_from { add_request(info, x.from, x.attrs, x.pos) }

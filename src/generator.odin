@@ -460,7 +460,7 @@ op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]In
 }
 
 @(private="file")
-deliver_inline :: proc "contextless" (vm: ^VM, site: Ins, caller: [^]Value, v: Value, done, raw: bool) -> (offset: int, ok: bool) {
+deliver_inline :: #force_inline proc "contextless" (vm: ^VM, site: Ins, caller: [^]Value, v: Value, done, raw: bool) -> (offset: int, ok: bool) {
 	if ins_op(site) != .IterNext {
 		caller[ins_a(site)] = raw ? v : iter_result(vm, v, done)
 		return 1, true

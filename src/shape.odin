@@ -86,7 +86,7 @@ table_new :: proc "contextless" (vm: ^VM, min_cap: u32) -> ^Prop_Table {
 }
 
 @(private = "file")
-table_push :: proc "contextless" (vm: ^VM, t: ^Prop_Table, e: Prop_Entry) {
+table_push :: #force_inline proc "contextless" (vm: ^VM, t: ^Prop_Table, e: Prop_Entry) {
 	table_entries(t)[t.n] = e
 	t.n += 1
 	barrier_cell(vm, t)
@@ -150,7 +150,7 @@ shape_root :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_ca
 }
 
 @(private = "file")
-root_insert :: proc "contextless" (st: ^Shape_State, s: ^Shape) {
+root_insert :: #force_inline proc "contextless" (st: ^Shape_State, s: ^Shape) {
 	mask := u64(len(st.roots) - 1)
 	i := root_hash(s.proto, s.for_kind, s.aux) & mask
 	for st.roots[i].shape != nil { i = (i + 1) & mask }
@@ -176,14 +176,14 @@ shape_for :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap: int) -> Sh
 shape_proto :: proc "contextless" (vm: ^VM, id: Shape_Id) -> ^Object { return shape_ptr(vm, id).proto }
 shape_is_live :: proc "contextless" (vm: ^VM, id: Shape_Id) -> bool { return gc_is_marked(vm, shape_ptr(vm, id)) }
 
-shape_find :: proc "contextless" (vm: ^VM, id: Shape_Id, key: Key) -> (slot: int, attrs: Prop_Attrs, found: bool) {
+shape_find :: #force_inline proc "contextless" (vm: ^VM, id: Shape_Id, key: Key) -> (slot: int, attrs: Prop_Attrs, found: bool) {
 	s := shape_ptr(vm, id)
 	s.sflags += {.Cached}
 	e := shape_lookup(s, key) or_return
 	return int(e.slot), e.attrs, true
 }
 
-shape_add :: proc "contextless" (vm: ^VM, id: Shape_Id, key: Key, attrs: Prop_Attrs) -> (next: Shape_Id, slot: int, needs_storage: bool) {
+shape_add :: #force_inline proc "contextless" (vm: ^VM, id: Shape_Id, key: Key, attrs: Prop_Attrs) -> (next: Shape_Id, slot: int, needs_storage: bool) {
 	s := shape_ptr(vm, id)
 	if s.sflags & {.Dictionary, .Fixed_Length} != {} || .Non_Extensible in (transmute(Cell)s.header).flags { return }
 	c := shape_extend(vm, s, key, attrs)
@@ -202,7 +202,7 @@ ool_cap_for :: #force_inline proc "contextless" (s: ^Shape, slots: u32) -> int {
 @(private = "file") edge_hash :: #force_inline proc "contextless" (key: Key, edge: u8) -> u32 { return key_hash(key) + u32(edge) }
 
 @(private = "file")
-shape_child :: proc "contextless" (s: ^Shape, key: Key, edge: u8) -> ^Shape {
+shape_child :: #force_inline proc "contextless" (s: ^Shape, key: Key, edge: u8) -> ^Shape {
 	if s.child == nil { return nil }
 	if .Many_Children not_in s.sflags {
 		c := (^Shape)(s.child)
@@ -219,7 +219,7 @@ shape_child :: proc "contextless" (s: ^Shape, key: Key, edge: u8) -> ^Shape {
 }
 
 @(private = "file")
-children_insert :: proc "contextless" (t: ^Shape_Children, c: ^Shape) {
+children_insert :: #force_inline proc "contextless" (t: ^Shape_Children, c: ^Shape) {
 	list := children_list(t)
 	mask := t.cap - 1
 	i := edge_hash(c.key, c.edge) & mask
@@ -272,7 +272,7 @@ shape_extend :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key, attrs: Prop_At
 }
 
 @(private = "file")
-shape_derive :: proc "contextless" (vm: ^VM, s: ^Shape, key: Key, edge: u8) -> ^Shape {
+shape_derive :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape, key: Key, edge: u8) -> ^Shape {
 	c := shape_new(vm, s.proto, s.for_kind, s.aux, (transmute(Cell)s.header).flags)
 	c.key = key
 	c.edge = edge
@@ -367,7 +367,7 @@ shape_to_dictionary :: proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	return d
 }
 
-dictionary_touch :: proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
+dictionary_touch :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Shape {
 	return .Cached in s.sflags ? shape_derive(vm, s, 0, 0) : s
 }
 

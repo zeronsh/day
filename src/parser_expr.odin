@@ -39,10 +39,10 @@ import "core:strings"
 	first := p_value(p, no_in) or_return
 	if p.tok.kind != .Comma { return first, true }
 	mark := len(p.exprs)
-	append(&p.exprs, first)
+	append_one(&p.exprs, first)
 	for p_eat(p, .Comma) {
 		x := p_value(p, no_in) or_return
-		append(&p.exprs, x)
+		append_one(&p.exprs, x)
 	}
 	seq := mk(p, E_Seq, pos)
 	seq.exprs = take(p, &p.exprs, mark)
@@ -334,7 +334,7 @@ import "core:strings"
 }
 
 @(private) p_use_private :: proc(p: ^Parser) -> bool {
-	append(&p.private_refs, Private_Ref{p.tok.str, p.tok.pos})
+	append_one(&p.private_refs, Private_Ref{p.tok.str, p.tok.pos})
 	if p.class_depth == 0 && !p_private_visible(p, p.tok.str) { return p_undeclared_private(p, p.private_refs[len(p.private_refs) - 1]) }
 	lex_next(p)
 	return true
@@ -391,7 +391,7 @@ import "core:strings"
 	mark := len(p.exprs)
 	for p.tok.kind != .RParen {
 		x := p_spreadable(p) or_return
-		append(&p.exprs, x)
+		append_one(&p.exprs, x)
 		if p.tok.kind != .RParen {
 			p_expect(p, .Comma) or_return
 			if s, is_spread := x.(^E_Spread); is_spread { s.comma = true }
@@ -455,14 +455,14 @@ import "core:strings"
 	for {
 		if p.tok.bad_escape {
 			if tag == nil { return nil, p_fail(p, p.tok.pos, "Invalid escape sequence in template") }
-			append(&cooked, nil)
-		} else { append(&cooked, p.tok.str) }
-		append(&raw, p.tok.raw)
+			append_one(&cooked, nil)
+		} else { append_one(&cooked, p.tok.str) }
+		append_one(&raw, p.tok.raw)
 		tail := p.tok.tail
 		lex_next(p)
 		if tail { break }
 		x := p_expr(p) or_return
-		append(&p.exprs, x)
+		append_one(&p.exprs, x)
 		if p.tok.kind != .RBrace { return nil, p_unexpected(p) }
 		lex_template(p, int(p.tok.pos))
 		if p.tok.kind != .Template { return nil, false }
@@ -688,7 +688,7 @@ import "core:strings"
 	for p.tok.kind != .RParen {
 		is_rest := p.tok.kind == .Ellipsis
 		x := p_spreadable(p) or_return
-		append(&p.exprs, x)
+		append_one(&p.exprs, x)
 		if is_rest { arrow_only = true; break }
 		if p.tok.kind == .RParen { break }
 		p_expect(p, .Comma) or_return
@@ -801,9 +801,9 @@ import "core:strings"
 	lex_next(p)
 	mark := len(p.exprs)
 	for p.tok.kind != .RBracket {
-		if p_eat(p, .Comma) { append(&p.exprs, nil); continue }
+		if p_eat(p, .Comma) { append_one(&p.exprs, nil); continue }
 		x := p_spreadable(p) or_return
-		append(&p.exprs, x)
+		append_one(&p.exprs, x)
 		if p.tok.kind != .RBracket {
 			p_expect(p, .Comma) or_return
 			if s, is_spread := x.(^E_Spread); is_spread { s.comma = true }
@@ -861,7 +861,7 @@ import "core:strings"
 			d = u8(carry % 10)
 			carry /= 10
 		}
-		for ; carry > 0; carry /= 10 { append(&out, u8(carry % 10)) }
+		for ; carry > 0; carry /= 10 { append_one(&out, u8(carry % 10)) }
 	}
 	for i in 0 ..< len(out) / 2 { out[i], out[len(out) - 1 - i] = out[len(out) - 1 - i], out[i] }
 	for &d in out { d += '0' }
@@ -950,7 +950,7 @@ import "core:strings"
 			}
 		}
 		prop.end = p.prev_end
-		append(&p.props, prop)
+		append_one(&p.props, prop)
 		if p.tok.kind != .RBrace {
 			p_expect(p, .Comma) or_return
 			if prop.kind == .Spread { prop.value.(^E_Spread).comma = true }
@@ -1065,10 +1065,10 @@ import "core:strings"
 			pair := (d.kind == .Get && m.kind == .Set) || (d.kind == .Set && m.kind == .Get)
 			if !pair || d.is_static != m.is_static { return p_redeclared(p, h.key.name, h.key.pos) }
 		}
-		append(privates, Private_Decl{h.key.name, m.kind, m.is_static})
+		append_one(privates, Private_Decl{h.key.name, m.kind, m.is_static})
 	}
 	m.end = p.prev_end
-	append(&p.props, m)
+	append_one(&p.props, m)
 	return true
 }
 
@@ -1108,6 +1108,6 @@ import "core:strings"
 	e.fn = fn
 	m.value = e
 	m.end = p.prev_end
-	append(&p.props, m^)
+	append_one(&p.props, m^)
 	return true
 }

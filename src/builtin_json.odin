@@ -137,7 +137,7 @@ json_cache_remember :: proc "contextless" (vm: ^VM) {
 
 @(private = "file") json_is_ws :: #force_inline proc "contextless" (c: $T) -> bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
 
-@(private = "file") json_skip :: proc "contextless" (p: [^]$T, from, n: int) -> int {
+@(private = "file") json_skip :: #force_inline proc "contextless" (p: [^]$T, from, n: int) -> int {
 	i := from
 	for i < n && json_is_ws(p[i]) {
 		i += 1
@@ -371,7 +371,7 @@ when ODIN_ARCH == .amd64 {
 	}
 }
 
-@(private = "file") json_materialize :: proc "contextless" (vm: ^VM, vals: [^]Value, node: ^Json_Node, room: int) -> ^Object {
+@(private = "file") json_materialize :: #force_inline proc "contextless" (vm: ^VM, vals: [^]Value, node: ^Json_Node, room: int) -> ^Object {
 	o := new_object(vm, vm.protos[.Object], int(node.depth) + room)
 	path: [JSON_MAX_LAYOUT + 1]^Json_Node = ---
 	for n := node; n.depth > 0; n = n.parent { path[n.depth - 1] = n }

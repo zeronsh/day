@@ -125,7 +125,7 @@ ascii_prefix :: proc "contextless" (p: [^]u8, n: int) -> int {
 	return n
 }
 
-bytes_equal :: proc "contextless" (a, b: rawptr, n: int) -> bool {
+bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool {
 	a, b := ([^]u8)(a), ([^]u8)(b)
 	if n >= 16 {
 		i := 0
@@ -263,7 +263,7 @@ view_last_index_of :: proc "contextless" (h, p: Str_View, from: int) -> int {
 	return -1
 }
 
-str_new_latin1 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) {
+str_new_latin1 :: #force_inline proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) {
 	s := (^String)(alloc_data(vm, size_of(String) + n, .String))
 	str_set_flags(s, STR_LATIN1)
 	s.len = u32(n)
@@ -271,7 +271,7 @@ str_new_latin1 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u8) {
 	return s, str_bytes(s)
 }
 
-str_new_utf16 :: proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u16) {
+str_new_utf16 :: #force_inline proc "contextless" (vm: ^VM, n: int) -> (^String, [^]u16) {
 	s := (^String)(alloc_data(vm, size_of(String) + n * 2, .String))
 	s.len = u32(n)
 	s.idx = NO_INDEX
@@ -323,7 +323,7 @@ str_from_utf16 :: proc "contextless" (vm: ^VM, s: []u16) -> ^String {
 	return r
 }
 
-str_from_view :: proc "contextless" (vm: ^VM, v: Str_View) -> ^String {
+str_from_view :: #force_inline proc "contextless" (vm: ^VM, v: Str_View) -> ^String {
 	return v.l1 != nil ? str_from_latin1(vm, v.l1[:v.len]) : str_from_utf16(vm, v.u16s[:v.len])
 }
 
@@ -385,7 +385,7 @@ str_from_utf8 :: proc "contextless" (vm: ^VM, s: string) -> ^String {
 	}
 }
 
-utf8_put :: proc "contextless" (dst: [^]u8, cp: rune) -> int {
+utf8_put :: #force_inline proc "contextless" (dst: [^]u8, cp: rune) -> int {
 	switch {
 	case cp < 0x80:
 		dst[0] = u8(cp)
@@ -731,7 +731,7 @@ sb_view :: proc "contextless" (sb: ^Str_Builder, v: Str_View) {
 	sb.len += v.len
 }
 
-sb_str :: proc "contextless" (sb: ^Str_Builder, s: ^String) {
+sb_str :: #force_inline proc "contextless" (sb: ^Str_Builder, s: ^String) {
 	n := int(s.len)
 	if str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 && !sb.wide && n <= 16 && sb.len + 16 <= sb.cap {
 		store(([^]u8)(sb.data)[sb.len:], load_past_end(str_bytes(s)))

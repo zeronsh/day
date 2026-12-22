@@ -197,7 +197,7 @@ gen_literal_pattern :: proc(g: ^Gen, p: Pattern, e: Expr, mode: Pattern_Mode) ->
 	fast, done := new_label(g), new_label(g)
 	g.pos = values.pos
 	at := emit_bc(g, .JIterPristine, 0, 0)
-	append(&g.patches, Patch{fast, u32(at), true})
+	append_one(&g.patches, Patch{fast, u32(at), true})
 	after := g.next
 	list := temp(g)
 	first := alloc_regs(g, len(regs))

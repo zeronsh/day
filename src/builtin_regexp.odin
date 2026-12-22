@@ -641,7 +641,7 @@ generic_step_over_empty :: proc "contextless" (g: ^Generic) -> (ok: bool) {
 }
 
 @(private = "file")
-match_text :: proc "contextless" (vm: ^VM, result: Value) -> (s: ^String, ok: bool) {
+match_text :: #force_inline proc "contextless" (vm: ^VM, result: Value) -> (s: ^String, ok: bool) {
 	v := get_index(vm, result, 0) or_return
 	return to_str(vm, v)
 }
@@ -914,7 +914,7 @@ template_expand :: proc "contextless" (sb: ^Str_Builder, t: ^Template, subject: 
 	}
 }
 
-sb_substitution :: proc "contextless" (sb: ^Str_Builder, tpl, subject: Str_View, start, end: int) {
+sb_substitution :: #force_inline proc "contextless" (sb: ^Str_Builder, tpl, subject: Str_View, start, end: int) {
 	t: Template = ---
 	template_parse(sb.vm, &t, tpl, 0, false)
 	template_expand(sb, &t, subject, {i32(start), i32(end)}, nil)

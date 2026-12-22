@@ -92,7 +92,7 @@ re_units_from_wtf8 :: proc(text: string) -> []u16 {
 		b := u32(text[i])
 		n := b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4
 		if n == 1 || i + n > len(text) {
-			append(&out, u16(b))
+			append_one(&out, u16(b))
 			i += 1
 			continue
 		}
@@ -102,7 +102,7 @@ re_units_from_wtf8 :: proc(text: string) -> []u16 {
 		if c >= 0x10000 {
 			append(&out, u16(0xd800 + (c - 0x10000) >> 10), u16(0xdc00 + (c - 0x10000) & 0x3ff))
 		} else {
-			append(&out, u16(c))
+			append_one(&out, u16(c))
 		}
 	}
 	return out[:]
@@ -126,7 +126,7 @@ re_parse :: proc(src: []u16, flags: Re_Flags) -> (ast: Re_Ast, err: string) {
 	if !ok { return {}, p.err }
 	ast = {root = root, n_groups = p.n_groups, has_backrefs = p.has_backrefs}
 	names := make([dynamic]Re_Name)
-	for g in p.groups { append(&names, Re_Name{g.name, g.group}) }
+	for g in p.groups { append_one(&names, Re_Name{g.name, g.group}) }
 	ast.names = names[:]
 	return ast, ""
 }
@@ -214,16 +214,16 @@ parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	defer p.depth -= 1
 	if p.depth > MAX_DEPTH { return nil, fail(p, "Regular expression too large") }
 	p.disjunctions += 1
-	append(&p.path, Branch{p.disjunctions, 0})
+	append_one(&p.path, Branch{p.disjunctions, 0})
 	defer pop(&p.path)
 	level := len(p.path) - 1
 	first := parse_alternative(p) or_return
 	if peek(p) != '|' { return first, true }
 	kids := make([dynamic]^Re_Node)
-	append(&kids, first)
+	append_one(&kids, first)
 	for accept(p, '|') {
 		p.path[level].alternative += 1
-		append(&kids, parse_alternative(p) or_return)
+		append_one(&kids, parse_alternative(p) or_return)
 	}
 	node = new_node(.Alt)
 	node.kids = kids[:]
@@ -234,7 +234,7 @@ parse_disjunction :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 parse_alternative :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 	kids := make([dynamic]^Re_Node)
 	for p.i < len(p.src) && peek(p) != '|' && peek(p) != ')' {
-		append(&kids, parse_term(p) or_return)
+		append_one(&kids, parse_term(p) or_return)
 	}
 	switch len(kids) {
 	case 0: return new_node(.Empty), true
@@ -393,7 +393,7 @@ parse_group :: proc(p: ^Parser) -> (node: ^Re_Node, quantifiable: bool, ok: bool
 				for g in p.groups {
 					if g.name == name && !exclusive(g.path, p.path[:]) { return nil, false, fail(p, "Duplicate capture group name") }
 				}
-				append(&p.groups, Named_Group{name, p.n_groups, slice.clone(p.path[:])})
+				append_one(&p.groups, Named_Group{name, p.n_groups, slice.clone(p.path[:])})
 				node = parse_capture(p) or_return
 			}
 		case:
@@ -497,7 +497,7 @@ re_is_name_char :: proc(c: u32, first: bool) -> bool {
 resolve_refs :: proc(p: ^Parser) -> bool {
 	for node in p.pending_refs {
 		refs := make([dynamic]int)
-		for g in p.groups { if g.name == node.name { append(&refs, g.group) } }
+		for g in p.groups { if g.name == node.name { append_one(&refs, g.group) } }
 		if len(refs) == 0 { return fail(p, "Invalid named capture referenced") }
 		node.refs = refs[:]
 	}
@@ -628,7 +628,7 @@ parse_property :: proc(p: ^Parser, negated: bool, strings: ^[dynamic][]u32) -> (
 			continue
 		}
 		if !is_letter(c) && !is_digit(c) && c != '_' { return nil, false, fail(p, "Invalid property name") }
-		append(&text, u8(c))
+		append_one(&text, u8(c))
 	}
 	name, value := string(text[:]), ""
 	if equals >= 0 { name, value = string(text[:equals]), string(text[equals:]) }
@@ -713,7 +713,7 @@ parse_atom_escape :: proc(p: ^Parser) -> (node: ^Re_Node, ok: bool) {
 		if !accept(p, '<') { return nil, fail(p, "Invalid named reference") }
 		node = backref_node(p)
 		node.name = parse_group_name(p) or_return
-		append(&p.pending_refs, node)
+		append_one(&p.pending_refs, node)
 		return node, true
 	case '1' ..= '9':
 		start := p.i
@@ -832,7 +832,7 @@ parse_class_set :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 		}
 		re_set_normalize(&class.set)
 		kept := make([dynamic][]u32)
-		for s in class.strings { if contains_string(operand.strings[:], s) == (op == .Intersection) { append(&kept, s) } }
+		for s in class.strings { if contains_string(operand.strings[:], s) == (op == .Intersection) { append_one(&kept, s) } }
 		class.strings = kept
 		if op == .Intersection {
 			class.set = re_set_intersect(class.set[:], operand.set[:])
@@ -859,7 +859,7 @@ contains_string :: proc(list: [][]u32, s: []u32) -> bool {
 add_strings :: proc(list: ^[dynamic][]u32, more: [][]u32) {
 	if len(list) == 0 { append(list, ..more); return }
 	n := len(list)
-	for s in more { if !contains_string(list[:n], s) { append(list, s) } }
+	for s in more { if !contains_string(list[:n], s) { append_one(list, s) } }
 }
 
 @(private="file")
@@ -936,7 +936,7 @@ parse_string_disjunction :: proc(p: ^Parser) -> (class: Class, ok: bool) {
 			continue
 		}
 		c := parse_class_set_char(p) or_return
-		append(&text, p.ignore_case ? re_canonicalize(c, true) : c)
+		append_one(&text, p.ignore_case ? re_canonicalize(c, true) : c)
 	}
 	re_set_normalize(&class.set)
 	return class, true
@@ -960,12 +960,12 @@ strings_node :: proc(p: ^Parser, set: Re_Set, strings: [][]u32) -> ^Re_Node {
 			seq := new_node(.Seq)
 			seq.kids = make([]^Re_Node, len(s))
 			for c, i in s { seq.kids[i] = char_node(p, c) }
-			append(&kids, seq)
+			append_one(&kids, seq)
 		}
 		length = shorter
 	}
-	if len(set) > 0 { append(&kids, closed_set_node(p, set)) }
-	if has_empty { append(&kids, new_node(.Empty)) }
+	if len(set) > 0 { append_one(&kids, closed_set_node(p, set)) }
+	if has_empty { append_one(&kids, new_node(.Empty)) }
 	if len(kids) == 1 { return kids[0] }
 	node := new_node(.Alt)
 	node.kids = kids[:]

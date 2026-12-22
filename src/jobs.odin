@@ -114,7 +114,7 @@ track_rejection :: proc "contextless" (vm: ^VM, p: ^Promise) {
 		resize(&q.rejected, n)
 		q.compact_at = n * 2
 	}
-	append(&q.rejected, p)
+	append_one(&q.rejected, p)
 }
 
 unhandled_rejection :: proc "contextless" (vm: ^VM) -> (reason: Value, found: bool) {

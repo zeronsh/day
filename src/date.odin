@@ -173,7 +173,7 @@ put_small :: proc "contextless" (p: [^]u8, v: i32) -> [^]u8 { return v < 10 ? pu
 @(private="file")
 put_4 :: #force_inline proc "contextless" (p: [^]u8, v: i32) -> [^]u8 { return put_2(put_2(p, v / 100), v % 100) }
 @(private="file")
-put_year :: proc "contextless" (p: [^]u8, year: i32) -> [^]u8 {
+put_year :: #force_inline proc "contextless" (p: [^]u8, year: i32) -> [^]u8 {
 	p := p
 	if year < 0 { p = put_char(p, '-') }
 	y := abs(year)

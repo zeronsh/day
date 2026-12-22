@@ -24,16 +24,23 @@ if "--ref" in args:
     del args[at:at + 2]
 
 root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
-name = re.sub(r"[^A-Za-z0-9_-]", "-", os.path.basename(root))
 out = os.path.join(root, "build", "remote", device)
 os.makedirs(out, exist_ok=True)
+marker = os.path.join(root, "build", "remote", "name")
+if not os.path.exists(marker):
+    with open(marker, "w") as f:
+        f.write(re.sub(r"[^A-Za-z0-9_-]", "-", os.path.basename(root)) + "-" + os.urandom(4).hex())
+with open(marker) as f:
+    name = f.read()
 
 
 def build(tree, label):
     mode = [] if links_here else ["-build-mode:obj"]
     path = os.path.join(out, label + ("" if not mode else ".o"))
+    with open(os.path.join(tree, "build.sh")) as script:
+        level = re.search(r"release\).*?(-o:\w+)", script.read())[1]
     subprocess.run(["odin", "build", os.path.join(tree, "cmd/day"), "-target:" + target, "-microarch:" + arch,
-                    "-o:speed", "-no-bounds-check", "-disable-assert", "-no-type-assert", "-out:" + path, *mode], check=True)
+                    level, "-no-bounds-check", "-disable-assert", "-no-type-assert", "-out:" + path, *mode], check=True)
     return path
 
 

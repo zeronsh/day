@@ -27,7 +27,7 @@ string_greater :: proc "contextless" (ctx: ^String_Context, a, b: String_Entry) 
 Element_Class :: struct { ints, numbers, strings, irregular_number: bool }
 
 @(private="file")
-classify :: proc "contextless" (vals: []Value) -> Element_Class {
+classify :: #force_inline proc "contextless" (vals: []Value) -> Element_Class {
 	c := Element_Class{true, true, true, false}
 	for v in vals {
 		if is_int(v) { c.strings = false; continue }

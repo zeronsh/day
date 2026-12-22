@@ -242,7 +242,7 @@ lex_next :: proc(p: ^Parser) {
 		first := i == start
 		if c < 0x80 && c != '\\' {
 			if (first ? Char_Class.Id_Start : .Id_Part) not_in char_class[c] { break }
-			append(&p.buf, c)
+			append_one(&p.buf, c)
 			i += 1
 			continue
 		}
@@ -313,7 +313,7 @@ lex_next :: proc(p: ^Parser) {
 @(private) push_rune :: proc(buf: ^[dynamic]u8, r: rune) {
 	c := u32(r)
 	n := len(buf)
-	if c < 0x80 { append(buf, u8(c)); return }
+	if c < 0x80 { append_one(buf, u8(c)); return }
 	if c < 0x800 { append(buf, u8(0xc0 | c >> 6), u8(0x80 | c & 63)); return }
 	if c >= 0xdc00 && c < 0xe000 && n >= 3 && buf[n - 3] == 0xed && buf[n - 2] >= 0xa0 && buf[n - 2] < 0xb0 {
 		hi := u32(0xd000) | u32(buf[n - 2] & 63) << 6 | u32(buf[n - 1] & 63)
@@ -331,12 +331,12 @@ lex_next :: proc(p: ^Parser) {
 	c := text[i]
 	i += 1
 	switch c {
-	case 'n': append(&p.buf, '\n')
-	case 't': append(&p.buf, '\t')
-	case 'r': append(&p.buf, '\r')
-	case 'b': append(&p.buf, 8)
-	case 'f': append(&p.buf, 12)
-	case 'v': append(&p.buf, 11)
+	case 'n': append_one(&p.buf, '\n')
+	case 't': append_one(&p.buf, '\t')
+	case 'r': append_one(&p.buf, '\r')
+	case 'b': append_one(&p.buf, 8)
+	case 'f': append_one(&p.buf, 12)
+	case 'v': append_one(&p.buf, 11)
 	case '\r': if i < len(text) && text[i] == '\n' { i += 1 }
 	case '\n':
 	case 'x':
@@ -350,10 +350,10 @@ lex_next :: proc(p: ^Parser) {
 		i = end
 	case '0' ..= '9':
 		followed := i < len(text) && .Digit in char_class[text[i]]
-		if c == '0' && !followed { append(&p.buf, 0); break }
+		if c == '0' && !followed { append_one(&p.buf, 0); break }
 		if template { return i, false }
 		p.tok.octal = true
-		if c >= '8' { append(&p.buf, c); break }
+		if c >= '8' { append_one(&p.buf, c); break }
 		v := u32(c - '0')
 		for limit := c <= '3' ? 2 : 1; limit > 0 && i < len(text) && text[i] >= '0' && text[i] <= '7'; limit -= 1 {
 			v = v * 8 + u32(text[i] - '0')
@@ -362,7 +362,7 @@ lex_next :: proc(p: ^Parser) {
 		push_rune(&p.buf, rune(v))
 	case:
 		if at_line_break(text, i - 1) { return i + 2, true }
-		append(&p.buf, c)
+		append_one(&p.buf, c)
 	}
 	return i, true
 }
@@ -413,7 +413,7 @@ lex_template :: proc(p: ^Parser, start: int) {
 		append(&p.buf, text[chunk:i])
 		if c == '\r' {
 			returns = true
-			append(&p.buf, '\n')
+			append_one(&p.buf, '\n')
 			i += i + 1 < len(text) && text[i + 1] == '\n' ? 2 : 1
 		} else {
 			if i + 1 < len(text) && text[i + 1] == '\r' { returns = true }

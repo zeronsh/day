@@ -225,7 +225,7 @@ strict_eq :: #force_inline proc "contextless" (vm: ^VM, a, b: Value) -> bool {
 	return cells_equal(vm, a, b)
 }
 
-@(private = "file") cells_equal :: proc "contextless" (vm: ^VM, a, b: Value) -> bool {
+@(private = "file") cells_equal :: #force_inline proc "contextless" (vm: ^VM, a, b: Value) -> bool {
 	k := cell_kind(a)
 	if k != cell_kind(b) { return false }
 	if k == .String { return str_eq(vm, as_string(a), as_string(b)) }
@@ -310,21 +310,21 @@ is_space :: #force_inline proc "contextless" (c: u16) -> bool {
 	return is_space_wide(c)
 }
 
-@(private = "file") is_space_wide :: proc "contextless" (c: u16) -> bool {
+@(private = "file") is_space_wide :: #force_inline proc "contextless" (c: u16) -> bool {
 	switch c {
 	case 0xa0, 0x1680, 0x2000 ..= 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff: return true
 	}
 	return false
 }
 
-trim_bounds :: proc "contextless" (v: Str_View, front, back: bool) -> (from, to: int) {
+trim_bounds :: #force_inline proc "contextless" (v: Str_View, front, back: bool) -> (from, to: int) {
 	to = v.len
 	if front { for from < to && is_space(view_at(v, from)) { from += 1 } }
 	if back { for to > from && is_space(view_at(v, to - 1)) { to -= 1 } }
 	return
 }
 
-view_trim :: proc "contextless" (v: Str_View, front, back: bool) -> Str_View {
+view_trim :: #force_inline proc "contextless" (v: Str_View, front, back: bool) -> Str_View {
 	from, to := trim_bounds(v, front, back)
 	return view_sub(v, from, to)
 }

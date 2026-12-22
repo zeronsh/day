@@ -233,7 +233,7 @@ enter_body_scope :: proc(g: ^Gen) {
 
 gen_inner :: proc(g: ^Gen, fn: ^Fn, name: string) -> int {
 	code := gen_function(g.vm, g.src, g.r, fn, g, g.roots, name, g.err)
-	append(&g.inner, code)
+	append_one(&g.inner, code)
 	return len(g.inner) - 1
 }
 

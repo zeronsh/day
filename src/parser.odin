@@ -208,7 +208,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	s.kind = kind
 	s.parent = parent
 	s.func = func
-	append(&p.scope_log, s)
+	append_one(&p.scope_log, s)
 	return s
 }
 
@@ -258,7 +258,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 			case: return p_redeclared(p, name, pos)
 			}
 		}
-		if p.scope != vs { append(&p.hoisted_vars, Hoisted_Var{name, pos}) }
+		if p.scope != vs { append_one(&p.hoisted_vars, Hoisted_Var{name, pos}) }
 		return true
 	}
 	if scope_find(p.scope, name) >= 0 || p_shadowed_by_params(p, name) { return p_redeclared(p, name, pos) }
@@ -291,7 +291,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		if p_shadowed_by_params(p, name) { return p_redeclared(p, name, pos) }
 		scope_add(s, name, .Function, pos, fn)
 	}
-	if plain && s != p.fn.var_scope { append(&p.hoist_candidates, Hoist_Candidate{name, stmt, s}) }
+	if plain && s != p.fn.var_scope { append_one(&p.hoist_candidates, Hoist_Candidate{name, stmt, s}) }
 	return true
 }
 
@@ -359,12 +359,12 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		arr := mk(p, P_Array, pos)
 		elems := make([dynamic]Maybe(Pat_Elem), 0, 4)
 		for p.tok.kind != .RBracket {
-			if p_eat(p, .Comma) { append(&elems, nil); continue }
+			if p_eat(p, .Comma) { append_one(&elems, nil); continue }
 			if p_eat(p, .Ellipsis) {
 				arr.rest = p_binding(p, kind) or_return
 				break
 			}
-			append(&elems, p_binding_elem(p, kind) or_return)
+			append_one(&elems, p_binding_elem(p, kind) or_return)
 			if p.tok.kind != .RBracket { p_expect(p, .Comma) or_return }
 		}
 		p_expect(p, .RBracket) or_return
@@ -393,7 +393,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 				prop.value.target = p_declared_ident(p, word.str, word.pos, kind) or_return
 				if p_eat(p, .Assign) { prop.value.init = p_value(p) or_return }
 			}
-			append(&props, prop)
+			append_one(&props, prop)
 			if p.tok.kind != .RBrace { p_expect(p, .Comma) or_return }
 		}
 		p_expect(p, .RBrace) or_return
@@ -469,7 +469,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 		if e.init != nil { seen_default = true }
 		if !seen_default { fn.length += 1 }
 		if _, plain := e.target.(Expr); !plain || e.init != nil { fn.simple_params = false }
-		append(&p.params, Param{e.target, e.init})
+		append_one(&p.params, Param{e.target, e.init})
 		if p.tok.kind != .RParen { p_expect(p, .Comma) or_return }
 	}
 	fn.params = take(p, &p.params, mark)
@@ -548,7 +548,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	for p.tok.kind == .Str {
 		if p.tok.octal { octal = min(octal, p.tok.pos) }
 		s := p_statement(p, .List) or_return
-		append(&p.stmts, s)
+		append_one(&p.stmts, s)
 		x := s.(^S_Expr) or_break
 		str := x.x.(^E_Str) or_break
 		if str.value != "use strict" || str.escaped { continue }
@@ -558,7 +558,7 @@ scope_add :: proc(s: ^Scope, name: string, kind: Decl_Kind, pos: Pos, fn: ^Func 
 	}
 	for p.tok.kind != end {
 		s := p_statement(p, .List) or_return
-		append(&p.stmts, s)
+		append_one(&p.stmts, s)
 	}
 	return take(p, &p.stmts, mark), true
 }

@@ -14,7 +14,7 @@ re_set_of :: proc(ranges: ..Re_Range) -> Re_Set {
 	return s
 }
 
-re_set_add :: #force_inline proc(s: ^Re_Set, lo, hi: u32) { append(s, Re_Range{lo, hi}) }
+re_set_add :: #force_inline proc(s: ^Re_Set, lo, hi: u32) { append_one(s, Re_Range{lo, hi}) }
 
 @(private="file")
 merge_sort_ranges :: proc(s: []Re_Range) {
@@ -342,7 +342,7 @@ re_property :: proc(name, value: string, has_value: bool) -> (Re_Set, bool) {
 RE_TONE_FIRST :: u32(0x1f3fb)
 
 @(private="file")
-add_sequence :: proc(out: ^[dynamic][]u32, cps: ..u32) { append(out, slice.clone(cps)) }
+add_sequence :: proc(out: ^[dynamic][]u32, cps: ..u32) { append_one(out, slice.clone(cps)) }
 
 re_string_property :: proc(name: string, singles: ^Re_Set, out: ^[dynamic][]u32) -> bool {
 	switch name {
@@ -370,10 +370,10 @@ re_string_property :: proc(name: string, singles: ^Re_Set, out: ^[dynamic][]u32)
 		for tag in strings.split_iterator(&rest, ";") {
 			if tag == "" { continue }
 			seq := make([dynamic]u32)
-			append(&seq, 0x1f3f4)
-			for c in tag { append(&seq, 0xe0000 + u32(c)) }
-			append(&seq, 0xe007f)
-			append(out, seq[:])
+			append_one(&seq, 0x1f3f4)
+			for c in tag { append_one(&seq, 0xe0000 + u32(c)) }
+			append_one(&seq, 0xe007f)
+			append_one(out, seq[:])
 		}
 	case "RGI_Emoji_ZWJ_Sequence":
 		start := 0
@@ -396,7 +396,7 @@ re_string_property :: proc(name: string, singles: ^Re_Set, out: ^[dynamic][]u32)
 						seq[k] = UCD_EMOJI_ZWJ_ALPHABET[t - 1]
 					}
 				}
-				append(out, seq)
+				append_one(out, seq)
 			}
 		}
 	case "RGI_Emoji":

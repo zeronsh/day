@@ -24,7 +24,7 @@ decimal_len :: #force_inline proc "contextless" (v: u64) -> int {
 	return t + 1 - int(v < POW10_U64[t] && t > 0)
 }
 
-put_digits :: proc "contextless" (p: [^]u8, v: u64, n: int) {
+put_digits :: #force_inline proc "contextless" (p: [^]u8, v: u64, n: int) {
 	v, i := v, n
 	for v >= 100000000 {
 		q := v / 100000000

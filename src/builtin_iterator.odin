@@ -26,7 +26,7 @@ Zip_Mode :: enum i64 { Shortest, Longest, Strict }
 
 FLAT_FN, FLAT_ITER, FLAT_NEXT :: 0, 1, 2
 
-iter_result :: proc "contextless" (vm: ^VM, value: Value, done: bool) -> Value {
+iter_result :: #force_inline proc "contextless" (vm: ^VM, value: Value, done: bool) -> Value {
 	r := (^Iter_Result)(alloc(vm, size_of(Iter_Result), .Object))
 	template := vm.builtins.iter_result
 	cell_set_header(r, (^Cell_Header)(template).bits)
@@ -78,7 +78,7 @@ iter_skip :: proc "contextless" (vm: ^VM, iter, next: Value) -> (done: bool, ok:
 	return to_bool(d), true
 }
 
-get_method :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (fn: Value, ok: bool) {
+get_method :: #force_inline proc "contextless" (vm: ^VM, v: Value, key: Key) -> (fn: Value, ok: bool) {
 	fn = get(vm, v, key) or_return
 	if is_nullish(fn) { return UNDEFINED, true }
 	require_callable(vm, fn) or_return
@@ -393,7 +393,7 @@ windows_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value
 }
 
 @(private="file")
-close_all :: proc "contextless" (vm: ^VM, iters: ^Object, throwing := false) -> (ok: bool) {
+close_all :: #force_inline proc "contextless" (vm: ^VM, iters: ^Object, throwing := false) -> (ok: bool) {
 	ok = !throwing
 	for i := int(elem_hdr(iters).len) - 2; i >= 0; i -= 2 {
 		if iters.bf[i] != EMPTY { ok = iterator_close(vm, iters.bf[i], !ok) }

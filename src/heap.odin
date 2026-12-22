@@ -281,7 +281,7 @@ alloc_fast :: #force_inline proc "contextless" (vm: ^VM, size: int, kind: Kind) 
 	return c
 }
 
-gc_tenure :: proc "contextless" (vm: ^VM, c: ^Cell) {
+gc_tenure :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) {
 	g := (uintptr(c) - vm.heap.base) >> GRANULE_SHIFT
 	w := &vm.heap.marks[g >> 6]
 	bit := u64(1) << (g & 63)
@@ -305,7 +305,7 @@ alloc_sized :: #force_no_inline proc "contextless" (vm: ^VM, size: int) -> ^Cell
 }
 
 @(private = "file")
-gc_poll :: proc "contextless" (vm: ^VM, pending := 0) {
+gc_poll :: #force_inline proc "contextless" (vm: ^VM, pending := 0) {
 	h := &vm.heap
 	forced := false
 	when GC_STRESS > 0 {
@@ -700,7 +700,7 @@ when GC_STRESS > 0 {
 }
 
 @(private = "file")
-visit_cell :: proc "contextless" (vm: ^VM, c: ^Cell) { mark_cell(&vm.heap, c) }
+visit_cell :: #force_inline proc "contextless" (vm: ^VM, c: ^Cell) { mark_cell(&vm.heap, c) }
 @(private = "file")
 visit_live :: proc "contextless" (vm: ^VM, c: ^Cell) -> bool { return gc_is_marked(vm, c) }
 

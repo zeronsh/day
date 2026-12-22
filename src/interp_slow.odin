@@ -98,7 +98,7 @@ arith_operands :: proc "contextless" (i: Ins, r, k: [^]Value) -> (A: Arith, a, b
 	return A, a, from_int(i32(ins_sc(i)))
 }
 
-compare_operands :: proc "contextless" (i: Ins, r, k: [^]Value) -> (C: Cmp, negate: bool, b: Value) {
+compare_operands :: #force_inline proc "contextless" (i: Ins, r, k: [^]Value) -> (C: Cmp, negate: bool, b: Value) {
 	op := ins_op(i)
 	#partial switch op {
 	case .JLt ..= .JNGe:

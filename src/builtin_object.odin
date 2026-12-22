@@ -6,7 +6,7 @@ data_desc :: #force_inline proc "contextless" (v: Value, attrs := ATTR_DEFAULT) 
 }
 object_or_null :: #force_inline proc "contextless" (o: ^Object) -> Value { return o == nil ? NULL : from_cell(o) }
 
-is_array :: proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, ok: bool) {
+is_array :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, ok: bool) {
 	if !is_object(v) { return false, true }
 	o := as_object(v)
 	for o.kind == .Proxy {
@@ -25,7 +25,7 @@ has_own :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (has: bool, ok:
 	return p.found, true
 }
 
-own_value :: proc "contextless" (vm: ^VM, p: Own_Prop, receiver: Value) -> (Value, bool) {
+own_value :: #force_inline proc "contextless" (vm: ^VM, p: Own_Prop, receiver: Value) -> (Value, bool) {
 	if .Accessor not_in p.attrs { return p.value, true }
 	getter := (^Accessor)(uintptr(p.value)).get
 	if !is_callable(getter) { return UNDEFINED, true }
@@ -194,7 +194,7 @@ object_get_own_property_symbols :: proc "contextless" (vm: ^VM, this: Value, arg
 
 Enumerate_Mode :: enum u8 { Keys, Values, Entries }
 
-plain_entries :: proc "contextless" (vm: ^VM, o: ^Object) -> (entries: []Prop_Entry, plain: bool) {
+plain_entries :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> (entries: []Prop_Entry, plain: bool) {
 	if o.kind != .Object || .Exotic in o.flags { return }
 	if .Slow_Elements in o.flags && elem_hdr(o)^ != {} { return }
 	s := obj_shape(vm, o)

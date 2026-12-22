@@ -4,13 +4,13 @@ package day
 error_kind :: proc "contextless" (vm: ^VM) -> Proto { return Proto(as_int((^Native_Function)(vm.callee).data[0])) }
 
 @(private="file")
-error_allocate :: proc "contextless" (vm: ^VM, new_target: Value) -> (o: ^Object, ok: bool) {
+error_allocate :: #force_inline proc "contextless" (vm: ^VM, new_target: Value) -> (o: ^Object, ok: bool) {
 	proto := proto_from_ctor(vm, new_target, error_kind(vm)) or_return
 	return new_error_object(vm, proto), true
 }
 
 @(private="file")
-error_install_message :: proc "contextless" (vm: ^VM, o: ^Object, message: Value) -> (ok: bool) {
+error_install_message :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, message: Value) -> (ok: bool) {
 	if message == UNDEFINED { return true }
 	s := to_str(vm, message) or_return
 	put(vm, o, vm.names.message, from_cell(s), ATTR_HIDDEN)
@@ -18,7 +18,7 @@ error_install_message :: proc "contextless" (vm: ^VM, o: ^Object, message: Value
 }
 
 @(private="file")
-error_install_cause :: proc "contextless" (vm: ^VM, o: ^Object, options: Value) -> (ok: bool) {
+error_install_cause :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, options: Value) -> (ok: bool) {
 	if !is_object(options) { return true }
 	has := has_prop(vm, as_object(options), vm.names.cause) or_return
 	if !has { return true }

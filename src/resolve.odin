@@ -336,7 +336,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 	inner: ^Fn
 	for f := r.fn; f != b.env.fn && f != nil; f = f.parent {
 		if f == b.self_fn {
-			if !b.self_ref { b.self_ref = true; append(&r.self_refs, b) }
+			if !b.self_ref { b.self_ref = true; append_one(&r.self_refs, b) }
 			if mode != .Read { b.reassigned = true }
 			if f != r.fn { capture_callee(r, f) }
 			return false
@@ -401,7 +401,7 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
 		#partial switch e.kind {
 		case .With, .Eval_Vars:
 			touch(r, e.obj, .Read, pos)
-			append(&dyn, e.obj)
+			append_one(&dyn, e.obj)
 			continue
 		case .Fn_Top:
 			if name == "arguments" && fn_has_arguments(e.fn) {

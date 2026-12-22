@@ -10,7 +10,7 @@ import "core:strings"
 	mark := len(p.stmts)
 	for p.tok.kind != end {
 		s := p_statement(p, .List) or_return
-		append(&p.stmts, s)
+		append_one(&p.stmts, s)
 	}
 	return take(p, &p.stmts, mark), true
 }
@@ -214,7 +214,7 @@ import "core:strings"
 		l.target = p.tok.pos
 	}
 	mark := len(p.labels)
-	append(&p.labels, Parse_Label{id.name, p.tok.pos, false})
+	append_one(&p.labels, Parse_Label{id.name, p.tok.pos, false})
 	s := mk(p, S_Labeled, id.pos)
 	s.label = id.name
 	s.body = p_statement(p, in_list(place) || place == .Label_List ? .Label_List : .Label_Branch) or_return
@@ -278,7 +278,7 @@ import "core:strings"
 			_, plain := d.target.(Expr)
 			if kind >= .Const || !plain { return nil, p_fail(p, p.tok.pos, plain ? "Missing initializer in const declaration" : "Missing initializer in destructuring declaration") }
 		}
-		append(&p.declarators, d)
+		append_one(&p.declarators, d)
 		if !p_eat(p, .Comma) { break }
 	}
 	s.decls = take(p, &p.declarators, mark)
@@ -401,10 +401,10 @@ import "core:strings"
 		p.cover_error = saved
 		if p.tok.kind == .Comma {
 			mark := len(p.exprs)
-			append(&p.exprs, left)
+			append_one(&p.exprs, left)
 			for p_eat(p, .Comma) {
 				x := p_value(p, true) or_return
-				append(&p.exprs, x)
+				append_one(&p.exprs, x)
 			}
 			seq := mk(p, E_Seq, head)
 			seq.exprs = take(p, &p.exprs, mark)
@@ -495,10 +495,10 @@ import "core:strings"
 		mark := len(p.stmts)
 		for p.tok.kind != .Case && p.tok.kind != .Default && p.tok.kind != .RBrace {
 			x := p_statement(p, .Case_List) or_return
-			append(&p.stmts, x)
+			append_one(&p.stmts, x)
 		}
 		c.body = take(p, &p.stmts, mark)
-		append(&cases, c)
+		append_one(&cases, c)
 	}
 	s.cases = cases[:]
 	p.fn.breakables -= 1
@@ -544,7 +544,7 @@ import "core:strings"
 			p_expect(p, .Colon) or_return
 			if p.tok.kind != .Str { return "", nil, p_unexpected(p) }
 			for a in list { if a[0] == key { return "", nil, p_fail(p, key_pos, "Import attributes has a duplicate key") } }
-			append(&list, [2]string{key, p.tok.str})
+			append_one(&list, [2]string{key, p.tok.str})
 			lex_next(p)
 			if p.tok.kind != .RBrace { p_expect(p, .Comma) or_return }
 		}
@@ -561,14 +561,14 @@ import "core:strings"
 		more := true
 		if p.tok.kind >= .Escaped_Keyword {
 			local, local_pos := p_binding_name(p) or_return
-			append(&specs, Import_Spec{imported = "default", local = local, pos = local_pos})
+			append_one(&specs, Import_Spec{imported = "default", local = local, pos = local_pos})
 			more = p_eat(p, .Comma)
 		}
 		if more {
 			if p_eat(p, .Mul) {
 				p_expect_word(p, .As) or_return
 				local, local_pos := p_binding_name(p) or_return
-				append(&specs, Import_Spec{imported = "*", local = local, pos = local_pos, star = true})
+				append_one(&specs, Import_Spec{imported = "*", local = local, pos = local_pos, star = true})
 			} else {
 				p_expect(p, .LBrace) or_return
 				for p.tok.kind != .RBrace {
@@ -582,7 +582,7 @@ import "core:strings"
 						if word.kind < .Escaped_Keyword { return nil, p_fail(p, word.pos, "Unexpected token in import specifier") }
 						if e := p_binding_word_error(p, &word); e != "" { return nil, p_fail(p, word.pos, e) }
 					}
-					append(&specs, spec)
+					append_one(&specs, spec)
 					if p.tok.kind != .RBrace { p_expect(p, .Comma) or_return }
 				}
 				lex_next(p)
@@ -600,7 +600,7 @@ import "core:strings"
 @(private) p_add_export :: proc(p: ^Parser, specs: ^[dynamic]Export_Spec, spec: Export_Spec) -> bool {
 	if spec.exported in p.exported { return p_fail(p, spec.pos, strings.concatenate({"Duplicate export of '", spec.exported, "'"})) }
 	p.exported[spec.exported] = spec.pos
-	append(specs, spec)
+	append_one(specs, spec)
 	return true
 }
 
@@ -636,7 +636,7 @@ import "core:strings"
 			name := p_module_name(p) or_return
 			p_add_export(p, &specs, {local = "*", exported = name, pos = name_pos, star = true}) or_return
 		} else {
-			append(&specs, Export_Spec{pos = at, star = true})
+			append_one(&specs, Export_Spec{pos = at, star = true})
 		}
 		p_expect_word(p, .From) or_return
 		s.has_from = true
@@ -646,7 +646,7 @@ import "core:strings"
 		words := make([dynamic]Token)
 		for p.tok.kind != .RBrace {
 			word := p.tok
-			append(&words, word)
+			append_one(&words, word)
 			spec := Export_Spec{pos = word.pos}
 			spec.local = p_module_name(p) or_return
 			spec.exported = spec.local
@@ -666,7 +666,7 @@ import "core:strings"
 			for &word, i in words {
 				if word.kind < .Escaped_Keyword { return nil, p_fail(p, word.pos, "Unexpected token in export specifier") }
 				if e := p_word_error(p, &word); e != "" { return nil, p_fail(p, word.pos, e) }
-				append(&p.local_exports, Private_Ref{specs[i].local, word.pos})
+				append_one(&p.local_exports, Private_Ref{specs[i].local, word.pos})
 			}
 			p_semi(p) or_return
 		}

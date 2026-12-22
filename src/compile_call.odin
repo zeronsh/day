@@ -223,7 +223,7 @@ gen_yield :: proc(g: ^Gen, x: ^E_Yield, dst: int) {
 		bind(g, returned)
 		leave_to(g, Exit{is_return = true, target = -1}, out)
 		bind(g, over)
-	} else { append(&g.stubs, Stub{kind = .Generator_Return, label = returned, reg = out, value = out, pos = g.pos}) }
+	} else { append_one(&g.stubs, Stub{kind = .Generator_Return, label = returned, reg = out, value = out, pos = g.pos}) }
 	mov(g, dst, out)
 }
 

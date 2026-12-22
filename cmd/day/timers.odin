@@ -66,13 +66,13 @@ add_timer :: proc "contextless" (vm: ^day.VM, args: [^]day.Value, argc, first_ar
 	id := timers.next_id
 	timers.next_id += 1
 	delay := time.Duration(ms * f64(time.Millisecond))
-	append(&timers.pending, Timer{time.tick_add(time.tick_now(), delay), delay, id, slot, id, repeat})
+	day.append_one(&timers.pending, Timer{time.tick_add(time.tick_now(), delay), delay, id, slot, id, repeat})
 	return day.from_i64(i64(id)), true
 }
 
 release_slot :: proc(vm: ^day.VM, slot: int) {
 	vm.builtins.host_roots.bf[slot] = day.UNDEFINED
-	append(&timers.free_slots, slot)
+	day.append_one(&timers.free_slots, slot)
 }
 
 clear_timer :: proc "contextless" (vm: ^day.VM, this: day.Value, args: [^]day.Value, argc: int) -> (day.Value, bool) {

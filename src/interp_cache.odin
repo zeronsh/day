@@ -110,7 +110,7 @@ accessor_word :: proc "contextless" (o: ^Object, loc: Location) -> Ins {
 }
 
 @(private = "file")
-call_getter :: proc "contextless" (vm: ^VM, slot: ^Value, receiver: Value) -> (Value, bool) {
+call_getter :: #force_inline proc "contextless" (vm: ^VM, slot: ^Value, receiver: Value) -> (Value, bool) {
 	getter := (^Accessor)(uintptr(slot^)).get
 	if !is_cell(getter) { return UNDEFINED, true }
 	return call(vm, getter, receiver)

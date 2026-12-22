@@ -67,7 +67,7 @@ is_pristine_array :: proc "contextless" (vm: ^VM, v: Value) -> bool {
 	return !own
 }
 
-iter_open :: proc "contextless" (vm: ^VM, iterable: Value) -> (it: Iter, ok: bool) {
+iter_open :: #force_inline proc "contextless" (vm: ^VM, iterable: Value) -> (it: Iter, ok: bool) {
 	if is_pristine_array(vm, iterable) { return {iterable, EMPTY, 0}, true }
 	it.iter, it.next = iter_get(vm, iterable) or_return
 	return it, true
@@ -307,7 +307,7 @@ iter_rest :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) 
 	return true
 }
 
-iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
+iter_append :: #force_inline proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
 	for {
 		v, done := iter_next(vm, it) or_return
 		if done { return true }

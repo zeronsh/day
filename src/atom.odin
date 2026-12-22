@@ -161,14 +161,14 @@ hash_short :: #force_inline proc "contextless" (p: [^]u8, n: int) -> u32 {
 	return hash_finish(a, b, HASH_S0 ~ u64(n))
 }
 
-hash_bytes :: proc "contextless" (p: [^]u8, n: int) -> u32 {
+hash_bytes :: #force_inline proc "contextless" (p: [^]u8, n: int) -> u32 {
 	if n <= 16 { return hash_short(p, n) }
 	seed := HASH_S0 ~ u64(n)
 	for i := 0; i + 16 < n; i += 16 { seed = hash_fold(load(u64, p[i:]) ~ HASH_S1, load(u64, p[i + 8:]) ~ seed) }
 	return hash_finish(load(u64, p[n - 16:]), load(u64, p[n - 8:]), seed)
 }
 
-parse_index :: proc "contextless" (v: Str_View) -> u32 {
+parse_index :: #force_inline proc "contextless" (v: Str_View) -> u32 {
 	if v.len == 0 || v.len > 10 { return NO_INDEX }
 	c := view_at(v, 0) - '0'
 	if c > 9 { return NO_INDEX }
@@ -219,7 +219,7 @@ parse_index :: proc "contextless" (v: Str_View) -> u32 {
 	atom_place(t, u64(uintptr(s)) | u64(hash >> 16) << 48, hash)
 	t.count += 1
 	context = vm.ctx
-	append(&t.young, s)
+	append_one(&t.young, s)
 	return s
 }
 

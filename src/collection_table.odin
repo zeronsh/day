@@ -105,7 +105,7 @@ when ODIN_ARCH == .arm64 && intrinsics.has_target_feature("crc") {
 	}
 }
 
-@(private = "file") content_hash :: proc "contextless" (vm: ^VM, key: Value) -> u64 {
+@(private = "file") content_hash :: #force_inline proc "contextless" (vm: ^VM, key: Value) -> u64 {
 	if cell_kind(key) == .String { return u64(str_hash(vm, as_string(key))) * HASH_MULTIPLIER }
 	b := as_bigint(key)
 	h := u64(b.aux)

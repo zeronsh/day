@@ -180,11 +180,11 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 	case ^E_BigInt:
 		b, ok := big_parse(g.vm, x.digits)
 		if !ok { fail(g, "Invalid BigInt literal"); return }
-		append(&g.k, root(g, from_cell(b)))
+		append_one(&g.k, root(g, from_cell(b)))
 		emit_bc(g, .LoadK, dst, len(g.k) - 1)
 	case ^E_Regex:
 		flags, _ := re_parse_flags(x.flags)
-		append(&g.k, root(g, from_cell(regexp_literal(g.vm, str_from_utf8(g.vm, x.pattern), flags))))
+		append_one(&g.k, root(g, from_cell(regexp_literal(g.vm, str_from_utf8(g.vm, x.pattern), flags))))
 		emit(g, .NewRegExp, dst, 0, len(g.k) - 1)
 	case ^E_Template: gen_template(g, x, dst)
 	case ^E_Lit: load_binding(g, this_binding(g.r, g.fn), x.tdz, dst)
@@ -574,7 +574,7 @@ gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
 	spine: [dynamic]^E_Binary
 	cur := x
 	for {
-		append(&spine, cur)
+		append_one(&spine, cur)
 		next, ok := cur.l.(^E_Binary)
 		if !ok { break }
 		if _, folded := const_number(next); folded { break }
@@ -1077,7 +1077,7 @@ gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 	site := (^Template_Site)(alloc(g.vm, size_of(Template_Site), .Internal))
 	k := len(g.k)
-	append(&g.k, root(g, from_cell(site)))
+	append_one(&g.k, root(g, from_cell(site)))
 	site.n, site.first = u32(len(x.raw)), u32(k + 1)
 	for raw, i in x.raw {
 		v, ok := x.cooked[i].?
@@ -1108,7 +1108,7 @@ gen_array :: proc(g: ^Gen, x: ^E_Array, dst: int) {
 		for e in x.elems {
 			v := EMPTY
 			if e != nil { v, _ = const_value(g, e) }
-			append(&g.k, root(g, v))
+			append_one(&g.k, root(g, v))
 		}
 		emit(g, .NewArrayK, dst, k, n)
 		return
@@ -1204,7 +1204,7 @@ gen_object :: proc(g: ^Gen, x: ^E_Object, dst: int) {
 			expr_named(g, p.value, name, first + i)
 			g.next = saved
 		}
-		append(&g.k, tv)
+		append_one(&g.k, tv)
 		if len(g.k) > 65535 { fail(g, "Function has too many constants") }
 		g.pos = x.pos
 		emit(g, .NewObjectLit, out, first, len(g.k) - 1)

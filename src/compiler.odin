@@ -109,8 +109,8 @@ emit_ins :: proc(g: ^Gen, i: Ins) -> int {
 	at := len(g.code)
 	if g.pos != g.line_pos { note_line(g, at) }
 	g.last_op = at
-	append(&g.code, i)
-	for _ in 0 ..< op_words(ins_op(i)) { append(&g.code, Ins(0)) }
+	append_one(&g.code, i)
+	for _ in 0 ..< op_words(ins_op(i)) { append_one(&g.code, Ins(0)) }
 	return at
 }
 emit :: proc(g: ^Gen, op: Op, a := 0, b := 0, c := 0, x := 0) -> int { return emit_ins(g, mk_ins(op, a, b, c, x)) }
@@ -118,11 +118,11 @@ emit_bc :: proc(g: ^Gen, op: Op, a, bc: int, x := 0) -> int { return emit_ins(g,
 
 put_varint :: proc(out: ^[dynamic]u8, v: u32) {
 	x := v
-	for x >= 0x80 { append(out, u8(x) | 0x80); x >>= 7 }
-	append(out, u8(x))
+	for x >= 0x80 { append_one(out, u8(x) | 0x80); x >>= 7 }
+	append_one(out, u8(x))
 }
 
-note_line :: proc(g: ^Gen, at: int) {
+note_line :: #force_inline proc(g: ^Gen, at: int) {
 	put_varint(&g.lines, u32(at - g.line_pc))
 	d := i32(g.pos) - i32(g.line_pos)
 	put_varint(&g.lines, u32(d << 1) ~ u32(d >> 31))
@@ -170,7 +170,7 @@ root :: proc(g: ^Gen, v: Value) -> Value {
 
 konst :: proc(g: ^Gen, v: Value) -> int {
 	if i, ok := index_find(&g.k_index, u64(v)); ok { return i }
-	append(&g.k, root(g, v))
+	append_one(&g.k, root(g, v))
 	index_put(g.r, &g.k_index, u64(v), len(g.k) - 1)
 	return len(g.k) - 1
 }
@@ -201,7 +201,7 @@ name_k :: proc(g: ^Gen, name: string) -> int {
 }
 tdz_name :: proc(g: ^Gen, name: string) -> int { i := name_k(g, name); return i < 65536 ? i : 0 }
 
-new_label :: proc(g: ^Gen) -> Label { append(&g.labels, -1); return Label(len(g.labels) - 1) }
+new_label :: proc(g: ^Gen) -> Label { append_one(&g.labels, -1); return Label(len(g.labels) - 1) }
 bind :: proc(g: ^Gen, l: Label) { g.labels[l], g.last_bound = len(g.code), len(g.code) }
 unreachable_here :: proc(g: ^Gen) -> bool {
 	if len(g.code) == 0 || g.last_bound == len(g.code) { return false }
@@ -215,24 +215,24 @@ is_bound :: proc(g: ^Gen, l: Label) -> bool { return g.labels[l] >= 0 }
 jump :: proc(g: ^Gen, l: Label) {
 	if unreachable_here(g) { return }
 	at := emit_bc(g, .Jmp, 0, 0)
-	append(&g.patches, Patch{l, u32(at), true})
+	append_one(&g.patches, Patch{l, u32(at), true})
 }
 
 jump_a :: proc(g: ^Gen, op: Op, a: int, l: Label) {
 	at := emit_bc(g, op, a, 0)
-	append(&g.patches, Patch{l, u32(at), true})
+	append_one(&g.patches, Patch{l, u32(at), true})
 }
 
 jump_ab :: proc(g: ^Gen, op: Op, a, b: int, l: Label, x := 0) {
 	if !g.long_jumps {
 		at := emit(g, op, a, b, 0, x)
-		append(&g.patches, Patch{l, u32(at), false})
+		append_one(&g.patches, Patch{l, u32(at), false})
 		return
 	}
 	emit(g, op, a, b, 1, x)
 	emit_bc(g, .Jmp, 0, 1)
 	at := emit_bc(g, .Jmp, 0, 0)
-	append(&g.patches, Patch{l, u32(at), true})
+	append_one(&g.patches, Patch{l, u32(at), true})
 }
 
 resolve_jumps :: proc(g: ^Gen) -> bool {
@@ -278,17 +278,17 @@ range_open :: proc(g: ^Gen, c: ^Ctl) { c.open, c.range_start = true, len(g.code)
 range_close :: proc(g: ^Gen, c: ^Ctl) {
 	if !c.open { return }
 	c.open = false
-	if len(g.code) > c.range_start { append(&g.handlers, Handler{u32(c.range_start), u32(len(g.code)), u32(c.handler)}) }
+	if len(g.code) > c.range_start { append_one(&g.handlers, Handler{u32(c.range_start), u32(len(g.code)), u32(c.handler)}) }
 }
 
 outer_handlers :: proc(g: ^Gen) -> []Label {
 	out: [dynamic]Label
-	#reverse for c in g.ctl { if c.open { append(&out, c.handler) } }
+	#reverse for c in g.ctl { if c.open { append_one(&out, c.handler) } }
 	return out[:]
 }
 
 push_ctl :: proc(g: ^Gen, c: Ctl) -> int {
-	append(&g.ctl, c)
+	append_one(&g.ctl, c)
 	top := &g.ctl[len(g.ctl) - 1]
 	if c.kind >= .Iterator { range_open(g, top); g.protected += 1 }
 	return len(g.ctl) - 1
@@ -302,7 +302,7 @@ pop_ctl :: proc(g: ^Gen) {
 
 exit_index :: proc(c: ^Ctl, e: Exit) -> int {
 	for x, i in c.exits { if x == e { return i + 2 } }
-	append(c.exits, e)
+	append_one(c.exits, e)
 	return len(c.exits) + 1
 }
 
@@ -369,7 +369,7 @@ close_async_iterator :: proc(g: ^Gen, reg: int, swallow: bool) {
 
 iterator_stub :: proc(g: ^Gen, async: bool, reg: int) -> Label {
 	l := new_label(g)
-	append(&g.stubs, Stub{kind = async ? .Close_Async_Iterator : .Close_Iterator, label = l, reg = reg, value = g.next, outer = outer_handlers(g), pos = g.pos})
+	append_one(&g.stubs, Stub{kind = async ? .Close_Async_Iterator : .Close_Iterator, label = l, reg = reg, value = g.next, outer = outer_handlers(g), pos = g.pos})
 	reserve(g, 1 + (async ? FRAME_SLOTS + 1 : 0))
 	return l
 }
@@ -391,7 +391,7 @@ emit_stubs :: proc(g: ^Gen) {
 			swallow, rethrow := new_label(g), new_label(g)
 			from := len(g.code)
 			close_async_iterator(g, s.reg, true)
-			append(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(swallow)})
+			append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(swallow)})
 			jump(g, rethrow)
 			bind(g, swallow)
 			emit(g, .Catch, s.value + 1)
@@ -404,7 +404,7 @@ emit_stubs :: proc(g: ^Gen) {
 		case .Generator_Return:
 			emit(g, .GenReturn, s.reg)
 		}
-		for h in s.outer { append(&g.handlers, Handler{u32(start), u32(len(g.code)), u32(h)}) }
+		for h in s.outer { append_one(&g.handlers, Handler{u32(start), u32(len(g.code)), u32(h)}) }
 	}
 }
 
@@ -425,7 +425,7 @@ INDEX_MIN :: 16
 
 index_hash :: #force_inline proc "contextless" (ix: ^Index, key: u64) -> u64 { return (key * 0x9e3779b97f4a7c15 >> 32) & u64(len(ix.slots) - 1) }
 
-index_find :: proc "contextless" (ix: ^Index, key: u64) -> (value: int, ok: bool) {
+index_find :: #force_inline proc "contextless" (ix: ^Index, key: u64) -> (value: int, ok: bool) {
 	if ix.count == 0 { return }
 	for i := index_hash(ix, key); ix.slots[i].epoch == ix.epoch; i = (i + 1) & u64(len(ix.slots) - 1) {
 		if ix.slots[i].key == key { return int(ix.slots[i].value), true }
@@ -459,7 +459,7 @@ cache_reg :: proc(g: ^Gen, b: ^Binding, reg: int) { index_put(g.r, &g.cached, u6
 take_gen :: proc(r: ^Resolver) -> ^Gen {
 	if len(r.spare) != 0 { return pop(&r.spare) }
 	g := new(Gen, r.keep)
-	append(&r.gens, g)
+	append_one(&r.gens, g)
 	h := r.scratch.backing
 	g.code.allocator, g.k.allocator, g.inner.allocator, g.upvals.allocator, g.handlers.allocator, g.lines.allocator = h, h, h, h, h, h
 	g.labels.allocator, g.patches.allocator, g.tables.allocator, g.ctl.allocator, g.stubs.allocator = h, h, h, h, h
@@ -508,7 +508,7 @@ gen_function :: proc(vm: ^VM, src: ^Source, r: ^Resolver, fn: ^Fn, parent: ^Gen,
 	}
 	elem_hdr(roots).len = rooted
 	arena_rewind(&r.scratch, mark)
-	append(&r.spare, g)
+	append_one(&r.spare, g)
 	return out
 }
 
@@ -628,7 +628,8 @@ module_pair :: proc(g: ^Gen, b: ^Binding) -> int {
 	slot := module_slot(g.vm, g.module, b.name, b.kind == .Var ? UNDEFINED : EMPTY)
 	if b.kind == .Const || (!b.reassigned && b.kind != .Var && b.kind != .Import) { module_slot_const(g.module, slot) }
 	k := len(g.k)
-	append(&g.k, UNDEFINED, root(g, string_value(g, b.name)))
+	append_one(&g.k, UNDEFINED)
+	append_one(&g.k, root(g, string_value(g, b.name)))
 	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
 	index_put(g.r, &g.module_index, u64(uintptr(b)), k)
 	return k
@@ -641,7 +642,8 @@ namespace_member :: proc(g: ^Gen, x: ^E_Member) -> (k: int, ok: bool) {
 	if at, known := g.member_index[{id.name, x.name}]; known { return at, true }
 	slot := module_member_slot(g.vm, g.module, id.name, x.name) or_return
 	k = len(g.k)
-	append(&g.k, UNDEFINED, root(g, string_value(g, x.name)))
+	append_one(&g.k, UNDEFINED)
+	append_one(&g.k, root(g, string_value(g, x.name)))
 	g.k[k] = root(g, module_ref(g.module, g.out, k, slot))
 	g.member_index[{id.name, x.name}] = k
 	return k, true
@@ -652,7 +654,7 @@ upval_of :: proc(g: ^Gen, b: ^Binding) -> int {
 	d: Upval_Desc
 	if g.parent == nil { d = {from_parent_reg = false, index = u16(b.reg)} } else if b.env.fn == g.parent.fn { d = {from_parent_reg = true, index = u16(b.reg)} } else { d = {from_parent_reg = false, index = u16(upval_of(g.parent, b))} }
 	i := len(g.upvals)
-	append(&g.upvals, d)
+	append_one(&g.upvals, d)
 	index_put(g.r, &g.upval_index, u64(uintptr(b)), i)
 	return i
 }

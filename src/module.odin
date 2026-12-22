@@ -57,7 +57,7 @@ module_root :: proc "contextless" (vm: ^VM, v: Value) {
 	m.info = info
 	m.value, m.error = UNDEFINED, UNDEFINED
 	m.index = len(vm.modules.all)
-	append(&vm.modules.all, m)
+	append_one(&vm.modules.all, m)
 	return m
 }
 
@@ -99,7 +99,7 @@ module_synthetic :: proc(vm: ^VM, id: Module_Id, value: Value) -> ^Module {
 	slot := module_slot(vm, info, DEFAULT_BINDING)
 	module_slot_const(info, slot)
 	info.exported[vm.names.default_] = 0
-	append(&info.exports, Module_Export{kind = .Local, name = vm.names.default_, slot = slot})
+	append_one(&info.exports, Module_Export{kind = .Local, name = vm.names.default_, slot = slot})
 	m := module_add(vm, id, info)
 	m.value = value
 	module_root(vm, value)
@@ -158,8 +158,8 @@ module_load :: proc(vm: ^VM, root: ^Module) -> bool {
 	defer { delete(work); delete(visited) }
 	expand :: proc(work: ^[dynamic]Edge, visited: ^[dynamic]^Module, m: ^Module) {
 		m.loaded = true
-		append(visited, m)
-		#reverse for _, i in m.info.requests { append(work, Edge{m, i}) }
+		append_one(visited, m)
+		#reverse for _, i in m.info.requests { append_one(work, Edge{m, i}) }
 	}
 	expand(&work, &visited, root)
 	for len(work) > 0 {
@@ -258,7 +258,7 @@ module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 		if r.status != .Found { continue }
 		text := key_to_value(vm, name)
 		array_push(vm, texts, text)
-		append(&entries, Namespace_Entry{as_string(text), name, r.box})
+		append_one(&entries, Namespace_Entry{as_string(text), name, r.box})
 	}
 	sort_stable(entries[:], vm, proc "contextless" (ctx: rawptr, a, b: ^Namespace_Entry) -> bool { return str_cmp((^VM)(ctx), a.text, b.text) > 0 })
 	m.namespace = namespace_create(vm, entries[:])
@@ -320,7 +320,7 @@ module_namespace :: proc(vm: ^VM, m: ^Module) -> ^Object {
 	m.status = status
 	m.dfs_index, m.dfs_ancestor = w.index, w.index
 	w.index += 1
-	append(&w.stack, m)
+	append_one(&w.stack, m)
 	if !native_stack_low(vm) { return true }
 	throw_range(vm, "Module graph is too deep")
 	return false
@@ -406,7 +406,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 		}
 		if r.async_order > ORDER_UNSET {
 			m.pending += 1
-			append(&r.async_parents, m)
+			append_one(&r.async_parents, m)
 		}
 	}
 	if m.pending > 0 || m.has_await {
@@ -474,7 +474,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 		if p.pending == 0 || p.failed || p.cycle_root == nil || p.cycle_root.failed { continue }
 		p.pending -= 1
 		if p.pending > 0 { continue }
-		append(ready, p)
+		append_one(ready, p)
 		if !p.has_await { gather_ancestors(p, ready) }
 	}
 }

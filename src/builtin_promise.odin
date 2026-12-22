@@ -12,7 +12,7 @@ Promise_State_VM :: struct {
 	absent: [8]Absent_Then,
 }
 
-promise_new :: proc "contextless" (vm: ^VM) -> ^Promise {
+promise_new :: #force_inline proc "contextless" (vm: ^VM) -> ^Promise {
 	return (^Promise)(new_object_kind(vm, .Promise, size_of(Promise), vm.protos[.Promise]))
 }
 
@@ -321,7 +321,7 @@ promise_of :: proc "contextless" (vm: ^VM, v: Value) -> (p: ^Promise, ok: bool) 
 	return p, true
 }
 
-await_target :: proc "contextless" (vm: ^VM, v: Value) -> (p: ^Promise, ok: bool) {
+await_target :: #force_inline proc "contextless" (vm: ^VM, v: Value) -> (p: ^Promise, ok: bool) {
 	if !is_object(v) || (as_cell(v).kind != .Promise && then_absent(vm, as_object(v))) { return nil, true }
 	return promise_of(vm, v)
 }

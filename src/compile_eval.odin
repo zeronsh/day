@@ -31,7 +31,7 @@ add_entry :: proc(w: ^Scope_Writer, b: ^Binding) -> i32 {
 	case b.env.fn == g.fn: e.location, e.index = .Register, u32(b.reg)
 	case: e.location, e.index = .Upvalue, u32(upval_of(g, b))
 	}
-	append(&w.entries, e)
+	append_one(&w.entries, e)
 	return i32(len(w.entries) - 1)
 }
 
@@ -54,14 +54,14 @@ eval_scope :: proc(g: ^Gen, env: ^Env) -> int {
 		out.entries[1] = u32(len(w.entries))
 		out.privates[0] = u32(len(w.privates))
 		if e.privates != nil do for name, p in e.privates {
-			append(&w.privates, Eval_Private{
+			append_one(&w.privates, Eval_Private{
 				name = eval_key(g, name), kind = p.kind, is_static = p.is_static,
 				bindings = {add_entry(&w, p.key), add_entry(&w, p.method), add_entry(&w, p.getter), add_entry(&w, p.setter)},
 			})
 			root(g, Value(w.privates[len(w.privates) - 1].name))
 		}
 		out.privates[1] = u32(len(w.privates))
-		append(&w.envs, out)
+		append_one(&w.envs, out)
 	}
 	kind := host.func.kind
 	flags: bit_set[Eval_Flag; u32]
@@ -212,7 +212,7 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 		context.allocator = arena_allocator(&arena)
 		outer := rebuild_scope(vm, s)
 		names: [dynamic]string
-		for e := outer; e != nil; e = e.parent { if e.privates != nil { for name in e.privates { append(&names, name) } } }
+		for e := outer; e != nil; e = e.parent { if e.privates != nil { for name in e.privates { append_one(&names, name) } } }
 		func, err := parse(src, {
 			goal = .Eval, strict = .Strict in s.modes, allow_new_target = .New_Target in s.modes, allow_super_prop = .Super_Prop in s.modes,
 			allow_super_call = .Super_Call in s.modes, in_class_field = .Field_Init in s.modes, private_names = names[:],

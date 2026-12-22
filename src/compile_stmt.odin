@@ -254,7 +254,7 @@ take_labels :: proc(g: ^Gen) -> []string {
 }
 
 gen_labelled :: proc(g: ^Gen, s: ^S_Labeled) {
-	append(&g.pending_labels, s.label)
+	append_one(&g.pending_labels, s.label)
 	#partial switch _ in s.body {
 	case ^S_Labeled, ^S_For, ^S_ForIn, ^S_ForOf, ^S_While, ^S_DoWhile, ^S_Switch: gen_stmt(g, s.body); return
 	}
@@ -277,7 +277,7 @@ open_loop :: proc(g: ^Gen, node: rawptr) -> (s: Loop_State) {
 		r := temp(g)
 		load_binding(g, b, false, r)
 		cache_reg(g, b, r)
-		append(&s.hoisted, b)
+		append_one(&s.hoisted, b)
 	}
 	g.local_top = g.next
 	return
@@ -633,7 +633,7 @@ close_disposal :: proc(g: ^Gen, d: ^Disposal) {
 	if d.awaits {
 		from := len(g.code)
 		emit(g, .Await, t, t)
-		append(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(failed)})
+		append_one(&g.handlers, Handler{u32(from), u32(len(g.code)), u32(failed)})
 		jump(g, d.fin.entry)
 	}
 	bind(g, failed)
@@ -651,7 +651,7 @@ gen_try :: proc(g: ^Gen, s: ^S_Try) {
 	if s.finalizer == nil { gen_catch(g, s); return }
 	f := open_finally(g)
 	handler := new_label(g)
-	append(&g.stubs, Stub{kind = .Enter_Finally, label = handler, next = f.entry, value = f.value, state = f.state, outer = outer_handlers(g), pos = s.finalizer.pos})
+	append_one(&g.stubs, Stub{kind = .Enter_Finally, label = handler, next = f.entry, value = f.value, state = f.state, outer = outer_handlers(g), pos = s.finalizer.pos})
 	push_ctl(g, Ctl{kind = .Finally, handler = handler, brk = f.entry, value = f.value, state = f.state, exits = &f.exits})
 	if s.handler != nil { gen_catch(g, s) } else { gen_block(g, s.block.scope, s.block.body) }
 	pop_ctl(g)
@@ -753,10 +753,10 @@ gen_switch :: proc(g: ^Gen, s: ^S_Switch) {
 		targets := make([]Label, n)
 		for &t in targets { t = fallback }
 		#reverse for c, i in s.cases { if c.test != nil { if x, small := case_int(g, c.test); small { targets[x - lo] = bodies[i] } } }
-		append(&g.k, root(g, from_cell(table)))
+		append_one(&g.k, root(g, from_cell(table)))
 		if len(g.k) > 65535 { fail(g, "Function has too many constants") }
 		at := emit(g, .Switch, v, 0, len(g.k) - 1)
-		append(&g.tables, Table_Patch{table, targets, u32(at)})
+		append_one(&g.tables, Table_Patch{table, targets, u32(at)})
 	}
 	for c, i in s.cases {
 		if c.test == nil { continue }
@@ -828,7 +828,7 @@ gen_program_prologue :: proc(g: ^Gen) {
 		case .Function: group = .Funcs
 		case .Var: if b.annexb { group = .Annex_B }
 		}
-		append(&names[group], key_of(g, b.name))
+		append_one(&names[group], key_of(g, b.name))
 		total += 1
 	}
 	if total == 0 { return }
@@ -842,7 +842,7 @@ gen_program_prologue :: proc(g: ^Gen) {
 		at = at[len(list):]
 	}
 	decls.lets, decls.consts, decls.vars, decls.annex_b, decls.funcs = lists[.Lets], lists[.Consts], lists[.Vars], lists[.Annex_B], lists[.Funcs]
-	append(&g.k, root(g, from_cell(decls)))
+	append_one(&g.k, root(g, from_cell(decls)))
 	emit(g, .DeclGlobals, 0, 0, len(g.k) - 1)
 	mark := g.next
 	t := temp(g)
