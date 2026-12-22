@@ -211,7 +211,6 @@ can_be_held_weakly :: #force_inline proc "contextless" (v: Value) -> bool {
 	return is_object(v) || (is_symbol(v) && !symbol_is_registered(v))
 }
 
-@(private="file")
 is_native :: #force_inline proc "contextless" (v: Value, fn: Native_Fn) -> bool {
 	return is_kind(v, .Native_Function) && (^Native_Function)(as_object(v)).call == fn
 }
@@ -263,12 +262,15 @@ constructor :: proc "contextless" ($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Na
 		iterable := arg(args, argc, 0)
 		m := collection_new(vm, K, proto)
 		if is_nullish(iterable) { return from_cell(m), true }
-		adder := get(vm, from_cell(m), IS_MAP ? vm.names.set : vm.names.add) or_return
+		adder := get_known(vm, from_cell(m), IS_MAP ? vm.names.set : vm.names.add) or_return
 		require_callable(vm, adder) or_return
 		fast := is_native(adder, ADDER)
 		it := iter_open(vm, iterable) or_return
 		when K == .Map { if fast && (adopt_entries(vm, m, &it, Map_Entry, .Map_Entries) or_return) { return from_cell(m), true } }
 		when K == .Set { if fast && (adopt_entries(vm, m, &it, Set_Entry, .Set_Values) or_return) { return from_cell(m), true } }
+		when K == .Map || K == .Set {
+			if fast && it.next == EMPTY { collection_presize(vm, m, Map_Entry when K == .Map else Set_Entry, elem_hdr(as_object(it.iter)).len) }
+		}
 		for {
 			item, done := iter_next(vm, &it) or_return
 			if done { return from_cell(m), true }

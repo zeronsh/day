@@ -290,9 +290,21 @@ key_to_property_value :: #force_inline proc "contextless" (vm: ^VM, key: Key) ->
 	return key_to_value(vm, key)
 }
 
-op_to_str :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	r[ins_a(i)] = from_cell(to_str(vm, r[ins_b(i)]) or_return)
-	return true
+op_to_str :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	v := r[ins_b(i)]
+	if !is_int(v) && !is_string(v) { return #must_tail op_to_str_slow(i, pc, r, d, vm, k, t, m, acc) }
+	r[ins_a(i)] = v
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
+@(private = "file")
+op_to_str_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	sync(vm, pc, r)
+	s, ok := to_str(vm, r[ins_b(i)])
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	r[ins_a(i)] = from_cell(s)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
 }
 
 op_concat :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {

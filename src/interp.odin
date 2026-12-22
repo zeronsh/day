@@ -680,7 +680,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.Dec] = unary(.Dec)
 	d[Op.PostStep] = op_post_step
 	d[Op.ToKey] = slow(op_to_key, 0)
-	d[Op.ToStr] = slow(op_to_str, 0)
+	d[Op.ToStr] = op_to_str
 	d[Op.Concat] = slow(op_concat, 0)
 	d[Op.Not] = op_not
 	d[Op.Lt] = compare_value(.Lt)

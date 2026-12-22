@@ -133,17 +133,30 @@ ascii_prefix :: proc "contextless" (p: [^]u8, n: int) -> int {
 
 bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool {
 	a, b := ([^]u8)(a), ([^]u8)(b)
+	if n > 32 { return bytes_equal_long(a, b, n) }
 	if n >= 16 {
-		i := 0
-		for ; i + 16 <= n; i += 16 {
-			if simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) != 0 { return false }
-		}
-		return simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))) == 0
+		x := simd.bit_xor(load(simd.u8x16, a), load(simd.u8x16, b))
+		y := simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))
+		return simd.reduce_max(simd.bit_or(x, y)) == 0
 	}
 	if n >= 8 { return (load(u64, a) ~ load(u64, b)) | (load(u64, a[n - 8:]) ~ load(u64, b[n - 8:])) == 0 }
 	if n >= 4 { return (load(u32, a) ~ load(u32, b)) | (load(u32, a[n - 4:]) ~ load(u32, b[n - 4:])) == 0 }
 	if n == 0 { return true }
 	return (a[0] ~ b[0]) | (a[n >> 1] ~ b[n >> 1]) | (a[n - 1] ~ b[n - 1]) == 0
+}
+
+@(private = "file") bytes_differ_64 :: #force_inline proc "contextless" (a, b: [^]u8) -> bool {
+	V :: #simd[32]u8
+	return simd.reduce_max(simd.bit_or(simd.bit_xor(load(V, a), load(V, b)), simd.bit_xor(load(V, a[32:]), load(V, b[32:])))) != 0
+}
+
+@(private = "file") bytes_equal_long :: #force_no_inline proc "contextless" (a, b: [^]u8, n: int) -> bool {
+	i := 0
+	for ; i + 64 <= n; i += 64 { if bytes_differ_64(a[i:], b[i:]) { return false } }
+	for ; i + 16 <= n; i += 16 {
+		if simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) != 0 { return false }
+	}
+	return simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))) == 0
 }
 
 units_equal :: #force_inline proc "contextless" (a: [^]$A, b: [^]$B, n: int) -> bool {
@@ -173,6 +186,7 @@ view_sub :: #force_inline proc "contextless" (v: Str_View, start, end: int) -> S
 	i := 0
 	when A == B {
 		W :: 8 / size_of(A)
+		for i + 8 * W <= n && !bytes_differ_64(([^]u8)(a[i:]), ([^]u8)(b[i:])) { i += 8 * W }
 		for ; i + W <= n; i += W {
 			x, y := load(u64, a[i:]), load(u64, b[i:])
 			if x != y {
@@ -550,6 +564,14 @@ str_concat :: proc "contextless" (vm: ^VM, a, b: ^String) -> (^String, bool) {
 	if b.len == 0 { return a, true }
 	fa, fb := str_flags(a), str_flags(b)
 	if n <= STR_COPY_MAX && (fa | fb) & STR_ROPE == 0 {
+		if fa & fb & STR_LATIN1 != 0 && (fa | fb) & STR_SLICE == 0 && a.len <= 16 && b.len <= 16 {
+			r := (^String)(alloc_leaf(vm, size_of(String) + n, .String))
+			x, y := load(simd.u8x16, rawptr(uintptr(a) + uintptr(a.len))), load(simd.u8x16, rawptr(uintptr(b) + uintptr(b.len)))
+			store(rawptr(uintptr(r) + uintptr(n)), y)
+			store(rawptr(uintptr(r) + uintptr(a.len)), x)
+			r^ = {kind = .String, flags = transmute(bit_set[Flag; u8])STR_LATIN1, len = u32(n), idx = NO_INDEX}
+			return r, true
+		}
 		if fa & fb & STR_LATIN1 != 0 {
 			r, p := str_new_latin1(vm, n)
 			leaf_copy(p, a)
@@ -578,33 +600,46 @@ str_concat_latin1 :: proc "contextless" (vm: ^VM, s: ^String, text: []u8, $after
 }
 
 STR_JOIN_MAX :: 1024
-STR_GATHER_MAX :: 128
 
 str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String, ok: bool) {
-	n, joined := 0, STR_LATIN1
-	if len(parts) <= STR_GATHER_MAX / 16 {
-		text: [STR_GATHER_MAX]u8 = ---
-		for v in parts {
-			s := as_string(v)
-			if str_flags(s) & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 || s.len > 16 { n = -1; break }
-			store(&text[n], load_past_end(str_bytes(s)))
-			n += int(s.len)
-		}
-		if n >= 0 { return str_from_latin1(vm, text[:n]), true }
-		n = 0
-	}
+	n, digits, differs := 0, 0, u8(0)
 	for v in parts {
+		if is_int(v) { digits += i32_len(as_int(v)); continue }
 		s := as_string(v)
 		n += int(s.len)
-		joined &= str_flags(s)
+		differs |= str_flags(s) ~ STR_LATIN1
 	}
+	n += digits
+	if len(parts) == 1 { return is_int(parts[0]) ? int_to_str(vm, as_int(parts[0])) : as_string(parts[0]), true }
+	if differs & (STR_LATIN1 | STR_ROPE | STR_SLICE) == 0 && n >= 2 && n <= STR_JOIN_MAX {
+		r := (^String)(alloc_leaf(vm, size_of(String) + n, .String))
+		end := uintptr(r) + uintptr(n)
+		#reverse for v in parts {
+			if is_int(v) {
+				end -= uintptr(i32_len(as_int(v)))
+				i32_write(([^]u8)(end + size_of(String)), as_int(v))
+				continue
+			}
+			s := as_string(v)
+			if s.len <= 16 {
+				store(rawptr(end), load(simd.u8x16, rawptr(uintptr(s) + uintptr(s.len))))
+				end -= uintptr(s.len)
+			} else {
+				end -= uintptr(s.len)
+				copy_bytes(rawptr(end + size_of(String)), str_bytes(s), int(s.len))
+			}
+		}
+		r^ = {kind = .String, flags = transmute(bit_set[Flag; u8])STR_LATIN1, len = u32(n), idx = NO_INDEX}
+		return r, true
+	}
+	if digits > 0 { for &v in parts { if is_int(v) { v = from_cell(int_to_str(vm, as_int(v))) } } }
 	if n > STR_JOIN_MAX || n == 0 {
 		ret = str_empty(vm)
 		for v in parts { ret = str_concat(vm, ret, as_string(v)) or_return }
 		return ret, true
 	}
 	for v in parts { str_view(vm, as_string(v)) }
-	if joined != 0 {
+	if differs & STR_LATIN1 == 0 {
 		r, p := str_new_latin1(vm, n)
 		for v in parts {
 			leaf_copy(p, as_string(v))

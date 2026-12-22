@@ -180,7 +180,7 @@ to_primitive :: #force_inline proc "contextless" (vm: ^VM, v: Value, hint := Hin
 
 @(private = "file") to_primitive_slow :: #force_no_inline proc "contextless" (vm: ^VM, v: Value, hint: Hint) -> (ret: Value, ok: bool) {
 	if hint == .Number { if n := date_as_number(vm, as_object(v)); n != EMPTY { return n, true } }
-	exotic := get(vm, v, vm.names.Symbol_toPrimitive) or_return
+	exotic := get_known(vm, v, vm.names.Symbol_toPrimitive) or_return
 	if !is_nullish(exotic) {
 		if !is_callable(exotic) { return throw_type(vm, "Symbol.toPrimitive is not a function") }
 		if is_kind(exotic, .Native_Function) && (^Native_Function)(as_object(exotic)).call == date_to_primitive {
@@ -198,7 +198,7 @@ ordinary_to_primitive :: proc "contextless" (vm: ^VM, v: Value, hint: Hint) -> (
 	order := [2]Key{vm.names.valueOf, vm.names.toString}
 	if hint == .String { order = {vm.names.toString, vm.names.valueOf} }
 	for name in order {
-		f := get(vm, v, name) or_return
+		f := get_known(vm, v, name) or_return
 		if is_callable(f) {
 			r := call(vm, f, v) or_return
 			if !is_object(r) { return r, true }

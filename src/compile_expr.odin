@@ -1203,7 +1203,7 @@ gen_template :: proc(g: ^Gen, x: ^E_Template, dst: int) {
 		}
 	}
 	g.pos = x.pos
-	if n == 1 { mov(g, dst, first) } else { emit(g, .Concat, dst, first, n) }
+	if n == 1 && len(x.exprs) == 0 { mov(g, dst, first) } else { emit(g, .Concat, dst, first, n) }
 }
 
 gen_template_object :: proc(g: ^Gen, x: ^E_Template, dst: int) {

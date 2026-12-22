@@ -220,6 +220,14 @@ retired_table_trace :: proc "contextless" (h: ^Heap, t: ^Hash_Table) {
 	mark_cell(h, t.next)
 }
 
+TABLE_PRESIZE_MAX :: 64
+
+collection_presize :: proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, n: u32) {
+	n := min(n, TABLE_PRESIZE_MAX)
+	if n <= 1 << (TABLE_MIN_LOG2 - 1) { return }
+	collection_rehash(vm, m, E, 33 - u32(intrinsics.count_leading_zeros(n - 1)))
+}
+
 collection_rehash :: #force_no_inline proc "contextless" (vm: ^VM, m: ^Collection, $E: typeid, log2: u32) -> bool {
 	if log2 > TABLE_MAX_LOG2 { return false }
 	cap := u32(1) << (log2 - 1)

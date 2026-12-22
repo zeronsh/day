@@ -53,6 +53,10 @@ u64_write :: #force_inline proc "contextless" (p: [^]u8, v: u64) -> int {
 	return n
 }
 
+i32_len :: #force_inline proc "contextless" (i: i32) -> int {
+	return decimal_len(u64(abs(i64(i)))) + int(i < 0)
+}
+
 i32_write :: #force_inline proc "contextless" (p: [^]u8, i: i32) -> int {
 	if i >= 0 { return u64_write(p, u64(i)) }
 	p[0] = '-'

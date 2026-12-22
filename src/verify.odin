@@ -18,6 +18,7 @@ VERIFY :: #config(DAY_VERIFY, ODIN_DEBUG)
 @(private = "file") USING_REST :: Held(10)
 @(private = "file") CONSTRUCTED :: Held(11)
 @(private = "file") ARGUMENTS :: Held(12)
+@(private = "file") STRING_OR_INT :: Held(13)
 @(private = "file") KEPT :: Held(16)
 
 @(private = "file") AT_ENTRY, STARTED, CAUGHT, PSEUDO :: 0, 1, 2, 3
@@ -193,8 +194,8 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 	case .GetBox, .GetUp: def(v, a, x == MAY_BE_EMPTY ? MAYBE : VALUE)
 	case .CheckTDZ: use(v, a, true); def(v, a)
 	case .NewTarget: if entry == NOTHING { broken(v, "new.target is read after code ran") }
-	case .Concat: for r in b ..< b + c { expect(v, r, STRING) }; result = STRING
-	case .ToStr: result = STRING
+	case .Concat: for r in b ..< b + c { if uint(r) >= uint(v.nregs) || v.state[r] != STRING_OR_INT { expect(v, r, STRING) } }; result = STRING
+	case .ToStr: result = STRING_OR_INT
 	case .PostStep: if a == c { broken(v, "both values of a step in one register") } else { def(v, a); def(v, c); if x != 1 && x != 255 { broken(v, "not a step") } }
 	case .LoadK: if !v.failed && constant_kind(code, b) in STRINGS { result = STRING }
 	case .NewArray: use_range(v, b, c, true); def(v, a, FRESH_ARRAY)

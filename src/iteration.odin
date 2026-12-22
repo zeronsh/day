@@ -69,7 +69,7 @@ iter_open_with :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (it: 
 
 iter_get :: proc "contextless" (vm: ^VM, iterable: Value) -> (iter, next: Value, ok: bool) {
 	if is_nullish(iterable) { throw_type(vm, "%s is not iterable", iterable); return }
-	method := get(vm, iterable, vm.names.Symbol_iterator) or_return
+	method := get_known(vm, iterable, vm.names.Symbol_iterator) or_return
 	if !is_callable(method) { throw_type(vm, "%s is not iterable", iterable); return }
 	return iter_from_method(vm, iterable, method)
 }
@@ -77,7 +77,7 @@ iter_get :: proc "contextless" (vm: ^VM, iterable: Value) -> (iter, next: Value,
 iter_from_method :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (iter, next: Value, ok: bool) {
 	iter = call(vm, method, iterable) or_return
 	if !is_object(iter) { throw_type(vm, "Result of the Symbol.iterator method is not an object"); return }
-	next = get(vm, iter, vm.names.next) or_return
+	next = get_known(vm, iter, vm.names.next) or_return
 	return iter, next, true
 }
 

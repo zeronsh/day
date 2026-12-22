@@ -24,6 +24,7 @@ Builtin_State :: struct {
 	prepare_stack:    ^Object,
 	preparing_stack:  bool,
 	iter_result:      ^Object,
+	desc_epoch:       u32,
 	generator_next:   Value,
 	async_from_sync_next: Value,
 	promise:          Promise_State_VM,
@@ -276,7 +277,7 @@ proto_open :: proc "contextless" (vm: ^VM, o: ^Object, n: int) -> (p: Proto) {
 
 proto_from_ctor :: proc "contextless" (vm: ^VM, new_target: Value, fallback: Proto) -> (proto: ^Object, ok: bool) {
 	if !is_object(new_target) || as_object(new_target) == vm.ctors[fallback] { return vm.protos[fallback], true }
-	p := get(vm, new_target, vm.names.prototype) or_return
+	p := get_known(vm, new_target, vm.names.prototype) or_return
 	if is_object(p) { return as_object(p), true }
 	o := as_object(new_target)
 	for {

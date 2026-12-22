@@ -170,6 +170,14 @@ get_and_cache :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, v: Value, key:
 	return get(vm, v, key)
 }
 
+get_known :: proc "contextless" (vm: ^VM, v: Value, key: Key) -> (Value, bool) {
+	if p := mega_find(vm, v, key); p != nil { return p^, true }
+	loc := locate(vm, v, key)
+	if loc.found != .Own && loc.found != .Proto { return get(vm, v, key) }
+	mega_fill_get(vm, v, key, loc)
+	return loc.slot^, true
+}
+
 get_elem_generic :: proc "contextless" (vm: ^VM, base, x: Value) -> (res: Value, ok: bool) {
 	if is_int(x) && as_int(x) >= 0 && is_object(base) { return get_index(vm, base, i64(as_int(x))) }
 	if is_nullish(base) {
@@ -451,4 +459,5 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	vm.proto_epoch = 1
 	vm.interp.iter.epoch = 0
 	vm.builtins.json_writer.array_epoch = 0
+	vm.builtins.desc_epoch = 0
 }

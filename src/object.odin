@@ -324,6 +324,21 @@ slots_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, want: in
 	return true
 }
 
+slots_adopt :: proc "contextless" (vm: ^VM, to, from: ^Object, entries: []Prop_Entry) -> bool {
+	s := obj_shape(vm, to)
+	if s.count != 0 || s.slots != 0 || .Dictionary in s.sflags || len(entries) > SHAPE_MAX_SHARED { return false }
+	next := s
+	for e in entries {
+		if e.attrs != ATTR_DEFAULT || key_is_symbol(e.key) { return false }
+		next = shape_extend(vm, next, e.key, ATTR_DEFAULT)
+	}
+	want := ool_cap_for(next, next.slots)
+	if want > 0 && !slots_grow(vm, to, want) { return false }
+	for e, j in entries { slot_ptr(to, j)^ = slot_ptr(from, int(e.slot))^ }
+	set_shape(vm, to, next)
+	return true
+}
+
 slot_add :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, v: Value, attrs: Prop_Attrs) {
 	s := obj_shape(vm, o)
 	next: ^Shape
@@ -1301,7 +1316,15 @@ own_keys :: proc "contextless" (vm: ^VM, o: ^Object, filter: Keys_Filter) -> (re
 	if s.count == 0 { return out, true }
 	entries := table_entries(s.table)[:s.count]
 	symbols := false
-	for e in entries {
+	if to := filter != .Symbols && o.kind != .Global ? array_open(vm, out, len(entries)) : nil; to != nil {
+		for e in entries {
+			if e.key == 0 { continue }
+			if key_is_symbol(e.key) { symbols = true; continue }
+			to[0] = from_cell(rawptr(uintptr(e.key)))
+			to = to[1:]
+		}
+		array_close_at(vm, out, to)
+	} else do for e in entries {
 		if e.key == 0 { continue }
 		if key_is_symbol(e.key) { symbols = true; continue }
 		if filter == .Symbols { continue }

@@ -708,7 +708,7 @@ array_splice :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: 
 @(private="file")
 concat_spreadable :: proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, ok: bool) {
 	if !is_object(v) { return false, true }
-	s := get(vm, v, vm.names.Symbol_isConcatSpreadable) or_return
+	s := get_known(vm, v, vm.names.Symbol_isConcatSpreadable) or_return
 	if s != UNDEFINED { return to_bool(s), true }
 	return is_array(vm, v)
 }
@@ -777,7 +777,7 @@ join_elements :: proc "contextless" (vm: ^VM, o: ^Object, len: i64, sep: ^String
 			continue
 		}
 		if locale {
-			fn := get(vm, v, vm.names.toLocaleString) or_return
+			fn := get_known(vm, v, vm.names.toLocaleString) or_return
 			require_callable(vm, fn) or_return
 			v = call(vm, fn, v) or_return
 		}
@@ -797,8 +797,9 @@ array_join :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 
 array_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o := to_object(vm, this) or_return
-	fn := get_from(vm, o, vm.names.join, from_cell(o)) or_return
+	fn := get_known(vm, from_cell(o), vm.names.join) or_return
 	if !is_callable(fn) { return object_proto_to_string(vm, from_cell(o), nil, 0) }
+	if is_native(fn, array_join) { return array_join(vm, from_cell(o), nil, 0) }
 	return call(vm, fn, from_cell(o))
 }
 
@@ -1075,7 +1076,7 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	cb: Callback = ---
 	if mapping { callback_init(vm, &cb, mapper, arg(args, argc, 2), 2) or_return }
 	defer if mapping { callback_end(vm, &cb) }
-	method := get(vm, items, vm.names.Symbol_iterator) or_return
+	method := get_known(vm, items, vm.names.Symbol_iterator) or_return
 	if !is_nullish(method) {
 		require_callable(vm, method) or_return
 		a, fresh := construct_for(vm, this, -1) or_return

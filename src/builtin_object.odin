@@ -39,10 +39,27 @@ own_value :: #force_inline proc "contextless" (vm: ^VM, p: Own_Prop, receiver: V
 @(private="file")
 read_desc_flag :: proc "contextless" (vm: ^VM, o: ^Object, key: Key, attr: Prop_Attr, d: ^Prop_Desc) -> bool {
 	if has_prop(vm, o, key) or_return {
-		v := get_from(vm, o, key, from_cell(o)) or_return
-		d.mask += {attr}
-		if to_bool(v) { d.attrs += {attr} }
+		desc_flag(d, attr, get_from(vm, o, key, from_cell(o)) or_return)
 	}
+	return true
+}
+
+@(private="file")
+desc_flag :: #force_inline proc "contextless" (d: ^Prop_Desc, attr: Prop_Attr, v: Value) {
+	d.mask += {attr}
+	if to_bool(v) { d.attrs += {attr} }
+}
+
+@(private="file")
+inherits_no_desc_names :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	proto := obj_proto(vm, o)
+	if proto != vm.protos[.Object] { return proto == nil }
+	if vm.builtins.desc_epoch == vm.proto_epoch { return true }
+	for key in ([?]Key{vm.names.value, vm.names.enumerable, vm.names.configurable, vm.names.writable, vm.names.get, vm.names.set}) {
+		if _, _, found := shape_find(vm, Shape_Id(proto.shape), key); found { return false }
+	}
+	mark_proto_cached(vm, proto)
+	vm.builtins.desc_epoch = cache_epoch(vm)
 	return true
 }
 
@@ -50,18 +67,29 @@ to_prop_desc :: proc "contextless" (vm: ^VM, v: Value) -> (d: Prop_Desc, ok: boo
 	if !is_object(v) { throw_type(vm, "Property description must be an object: %s", v); return }
 	o := as_object(v)
 	d = {value = EMPTY, get = EMPTY, set = EMPTY}
-	read_desc_flag(vm, o, vm.names.enumerable, .Enumerable, &d) or_return
-	read_desc_flag(vm, o, vm.names.configurable, .Configurable, &d) or_return
-	if has_prop(vm, o, vm.names.value) or_return { d.value = get_from(vm, o, vm.names.value, v) or_return }
-	read_desc_flag(vm, o, vm.names.writable, .Writable, &d) or_return
-	if has_prop(vm, o, vm.names.get) or_return {
-		d.get = get_from(vm, o, vm.names.get, v) or_return
-		if d.get != UNDEFINED && !is_callable(d.get) { throw_type(vm, "Getter must be a function: %s", d.get); return }
+	if entries, plain := plain_entries(vm, o); plain && inherits_no_desc_names(vm, o) {
+		for e in entries {
+			x := slot_ptr(o, int(e.slot))^
+			switch e.key {
+			case vm.names.value: d.value = x
+			case vm.names.enumerable: desc_flag(&d, .Enumerable, x)
+			case vm.names.configurable: desc_flag(&d, .Configurable, x)
+			case vm.names.writable: desc_flag(&d, .Writable, x)
+			case vm.names.get: d.get = x
+			case vm.names.set: d.set = x
+			}
+		}
+	} else {
+		read_desc_flag(vm, o, vm.names.enumerable, .Enumerable, &d) or_return
+		read_desc_flag(vm, o, vm.names.configurable, .Configurable, &d) or_return
+		if has_prop(vm, o, vm.names.value) or_return { d.value = get_from(vm, o, vm.names.value, v) or_return }
+		read_desc_flag(vm, o, vm.names.writable, .Writable, &d) or_return
+		if has_prop(vm, o, vm.names.get) or_return { d.get = get_from(vm, o, vm.names.get, v) or_return }
+		if d.get != EMPTY && d.get != UNDEFINED && !is_callable(d.get) { throw_type(vm, "Getter must be a function: %s", d.get); return }
+		if has_prop(vm, o, vm.names.set) or_return { d.set = get_from(vm, o, vm.names.set, v) or_return }
 	}
-	if has_prop(vm, o, vm.names.set) or_return {
-		d.set = get_from(vm, o, vm.names.set, v) or_return
-		if d.set != UNDEFINED && !is_callable(d.set) { throw_type(vm, "Setter must be a function: %s", d.set); return }
-	}
+	if d.get != EMPTY && d.get != UNDEFINED && !is_callable(d.get) { throw_type(vm, "Getter must be a function: %s", d.get); return }
+	if d.set != EMPTY && d.set != UNDEFINED && !is_callable(d.set) { throw_type(vm, "Setter must be a function: %s", d.set); return }
 	if is_accessor_desc(d) && (d.value != EMPTY || .Writable in d.mask) {
 		throw_type(vm, "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute")
 		return
@@ -74,14 +102,14 @@ from_own_prop :: proc "contextless" (vm: ^VM, p: Own_Prop) -> Value {
 	o := new_object(vm, vm.protos[.Object], 4)
 	if .Accessor in p.attrs {
 		a := (^Accessor)(uintptr(p.value))
-		put(vm, o, vm.names.get, a.get == EMPTY ? UNDEFINED : a.get)
-		put(vm, o, vm.names.set, a.set == EMPTY ? UNDEFINED : a.set)
+		slot_add(vm, o, vm.names.get, a.get == EMPTY ? UNDEFINED : a.get, ATTR_DEFAULT)
+		slot_add(vm, o, vm.names.set, a.set == EMPTY ? UNDEFINED : a.set, ATTR_DEFAULT)
 	} else {
-		put(vm, o, vm.names.value, p.value)
-		put(vm, o, vm.names.writable, from_bool(.Writable in p.attrs))
+		slot_add(vm, o, vm.names.value, p.value, ATTR_DEFAULT)
+		slot_add(vm, o, vm.names.writable, from_bool(.Writable in p.attrs), ATTR_DEFAULT)
 	}
-	put(vm, o, vm.names.enumerable, from_bool(.Enumerable in p.attrs))
-	put(vm, o, vm.names.configurable, from_bool(.Configurable in p.attrs))
+	slot_add(vm, o, vm.names.enumerable, from_bool(.Enumerable in p.attrs), ATTR_DEFAULT)
+	slot_add(vm, o, vm.names.configurable, from_bool(.Configurable in p.attrs), ATTR_DEFAULT)
 	return from_cell(o)
 }
 
@@ -297,6 +325,7 @@ assign_plain :: proc "contextless" (vm: ^VM, to, from: ^Object) -> bool {
 		_, plain := sets_plainly(vm, to, e.key)
 		if !plain { return false }
 	}
+	if slots_adopt(vm, to, from, entries) { return true }
 	for e in entries {
 		if e.key == 0 || .Enumerable not_in e.attrs || key_is_symbol(e.key) { continue }
 		v := slot_ptr(from, int(e.slot))^
@@ -528,7 +557,7 @@ object_proto_to_string :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 		case .RegExp:        builtin = "RegExp"
 		}
 	}
-	tag := get_from(vm, o, vm.names.Symbol_toStringTag, from_cell(o)) or_return
+	tag := get_known(vm, from_cell(o), vm.names.Symbol_toStringTag) or_return
 	sb: Str_Builder
 	sb_init(vm, &sb)
 	sb_ascii(&sb, "[object ")
