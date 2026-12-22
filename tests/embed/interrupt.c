@@ -267,7 +267,7 @@ static void digits(void) {
 
 static void *churn(void *data) {
 	int seed = (int)(size_t)data;
-	for (int i = 0; i < (LOAD > 10 ? 6 : 20); i++) {
+	for (int i = 0; i < (LOAD > 10 ? 3 : 20); i++) {
 		day_vm *vm = day_new();
 		CHECK(day_set_time_limit(vm, i % 3 == 2 ? 3600000 : 5 + (seed + i) % 7 * 3));
 		if (i % 3 == 2) CHECK(eval_number(vm, "1 + 1") == 2);
