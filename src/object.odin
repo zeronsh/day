@@ -4,6 +4,7 @@ import "base:intrinsics"
 
 EMPTY_BF: [2]Value
 SPARSE_CAP :: u32(1) << 31
+BLANK_MIN :: 512
 DENSE_MAX :: 1 << 25
 DENSE_FILL_MAX :: 1 << 27
 ARRAY_BF_OFFSET :: 24
@@ -182,9 +183,9 @@ obj_ool_cap :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> int {
 	return ool_cap_for(s, s.slots)
 }
 
-storage_alloc :: #force_inline proc "contextless" (vm: ^VM, ool, elems: int) -> (bf: [^]Value, cap: u32) {
+storage_alloc :: #force_inline proc "contextless" (vm: ^VM, ool, elems: int, zeroed := true) -> (bf: [^]Value, cap: u32) {
 	size := alloc_usable(16 + 8 * ool + 8 * max(elems, 1))
-	c := alloc(vm, size, .Aux)
+	c := zeroed ? alloc(vm, size, .Aux) : alloc_data(vm, size, .Aux)
 	return ([^]Value)(uintptr(c) + uintptr(16 + 8 * ool)), u32((size - 16 - 8 * ool) / 8)
 }
 
@@ -420,7 +421,11 @@ elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := 
 		h = elem_hdr(o)
 	}
 	s := obj_sparse(o)
-	if (s.used + 1) * 4 > s.cap * 3 {
+	if attrs == ATTR_DEFAULT && elems_settle(vm, o) {
+		elem_add(vm, o, i, v)
+		return
+	}
+	if s == vm.shapes.blank || (s.used + 1) * 4 > s.cap * 3 {
 		if attrs == ATTR_DEFAULT && elems_to_dense(vm, o, s) {
 			elem_add(vm, o, i, v)
 			return
@@ -439,6 +444,27 @@ elem_add :: proc "contextless" (vm: ^VM, o: ^Object, i: u32, v: Value, attrs := 
 elems_live :: proc "contextless" (o: ^Object) -> (live: int) {
 	for v in o.bf[:elem_hdr(o).len] { live += v != EMPTY ? 1 : 0 }
 	return
+}
+
+new_array_blank :: proc "contextless" (vm: ^VM, len: u32) -> ^Object {
+	if vm.shapes.blank == nil { vm.shapes.blank = sparse_new(vm, 1) }
+	a := new_array(vm, 0, 1)
+	elem_hdr(a)^ = {len, SPARSE_CAP}
+	a.bf[0] = from_cell(vm.shapes.blank)
+	a.flags += {.Slow_Elements}
+	return a
+}
+
+elems_blank :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> bool { return elem_is_sparse(o) && obj_sparse(o) == vm.shapes.blank }
+
+elems_settle :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, zeroed := true) -> bool {
+	return .Slow_Elements in o.flags && blank_to_dense(vm, o, zeroed)
+}
+
+@(private = "file")
+blank_to_dense :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, zeroed: bool) -> bool {
+	n := elem_hdr(o).len
+	return elems_blank(vm, o) && elems_to_dense(vm, o, vm.shapes.blank, n <= DENSE_MAX ? int(n) : 0, zeroed)
 }
 
 elems_to_sparse :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
@@ -461,7 +487,7 @@ elems_to_sparse :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
 	return true
 }
 
-elems_to_dense :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Sparse, pending := 0) -> bool {
+elems_to_dense :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Sparse, pending := 0, zeroed := true) -> bool {
 	if (o.kind != .Array && o.kind != .Object) || .Non_Extensible in o.flags || .Fixed_Length in obj_shape(vm, o).sflags { return false }
 	top, bottom := u32(0), max(u32)
 	for e in sparse_entries(s)[:s.cap] {
@@ -475,7 +501,7 @@ elems_to_dense :: proc "contextless" (vm: ^VM, o: ^Object, s: ^Sparse, pending :
 	}
 	if !heap_admits(vm, int(length) * 8) { return false }
 	ool := obj_ool_cap(vm, o)
-	bf, cap := storage_alloc(vm, ool, int(length))
+	bf, cap := storage_alloc(vm, ool, int(length), zeroed)
 	if ool > 0 { intrinsics.mem_copy_non_overlapping(&bf[-1 - ool], &o.bf[-1 - ool], ool * 8) }
 	for e in sparse_entries(s)[:s.cap] { if e.state == .Live { bf[e.index] = e.value } }
 	(^Elem_Hdr)(&bf[-1])^ = {length, cap}
@@ -1195,6 +1221,16 @@ get_index :: #force_inline proc "contextless" (vm: ^VM, v: Value, i: i64) -> (Va
 		if .Slow_Elements not_in o.flags && u64(i) < u64(elem_hdr(o).len) {
 			if x := o.bf[i]; x != EMPTY { return x, true }
 		}
+		if o.kind == .Array { return get_index_absent(vm, v, i) }
+	}
+	return get(vm, v, key_from_i64(vm, i))
+}
+
+get_index_absent :: #force_no_inline proc "contextless" (vm: ^VM, v: Value, i: i64) -> (Value, bool) {
+	if !indexed_protos(vm) {
+		o := as_object(v)
+		elems_settle(vm, o)
+		if .Slow_Elements not_in o.flags && u64(i) < u64(max(u32)) { return u64(i) < u64(elem_hdr(o).len) && o.bf[i] != EMPTY ? o.bf[i] : UNDEFINED, true }
 	}
 	return get(vm, v, key_from_i64(vm, i))
 }
@@ -1202,7 +1238,7 @@ get_index :: #force_inline proc "contextless" (vm: ^VM, v: Value, i: i64) -> (Va
 set_index :: proc "contextless" (vm: ^VM, v: Value, i: i64, x: Value) -> bool {
 	if is_object(v) {
 		o := as_object(v)
-		if .Slow_Elements not_in o.flags && u64(i) < u64(elem_hdr(o).len) && o.bf[i] != EMPTY {
+		if .Slow_Elements not_in o.flags && u64(i) < u64(elem_hdr(o).len) && (o.bf[i] != EMPTY || o.kind == .Array && o.flags & {.Non_Extensible, .Is_Proto} == {} && !indexed_protos(vm)) {
 			o.bf[i] = x
 			barrier(vm, o, x)
 			return true

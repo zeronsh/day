@@ -96,6 +96,7 @@ iter_from_method :: proc "contextless" (vm: ^VM, iterable, method: Value) -> (it
 @(private = "file")
 array_next :: proc "contextless" (vm: ^VM, a: Value, i: int) -> (v: Value, done: bool, ok: bool) {
 	o := as_object(a)
+	elems_settle(vm, o)
 	if .Slow_Elements not_in o.flags && i < int(elem_hdr(o).len) && o.bf[i] != EMPTY { return o.bf[i], false, true }
 	n := length_of(vm, o) or_return
 	if i64(i) >= n { return UNDEFINED, true, true }
@@ -339,8 +340,17 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 	if it.a == UNDEFINED { return true }
 	at := it.index
 	#partial switch it.sub {
+	case .Array_Keys:
+		o := as_object(it.a)
+		first, n := int(elem_hdr(list).len), int(elem_hdr(o).len) - int(at)
+		if o.kind != .Array || n <= 0 || first + n > DENSE_MAX || !is_dense(list) { return true }
+		if !elems_reserve(vm, list, first + n, first == 0) { return true }
+		for j in 0 ..< n { list.bf[first + j] = from_int(i32(int(at) + j)) }
+		elem_hdr(list).len = u32(first + n)
+		it.index = i64(elem_hdr(o).len)
 	case .Array_Values:
 		o := as_object(it.a)
+		elems_settle(vm, o)
 		if o.kind == .Typed_Array {
 			ta := (^Typed_Array)(o)
 			typed_sync(vm, ta)
@@ -378,6 +388,7 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 iter_append :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Iter) -> (ok: bool) {
 	if it.next == EMPTY {
 		o := as_object(it.iter)
+		elems_settle(vm, o)
 		if it.index >= 0 && is_dense(o) && !indexed_protos(vm) {
 			n := int(elem_hdr(o).len)
 			from := it.index

@@ -387,6 +387,7 @@ Json_Writer :: struct {
 	if o.kind == .Proxy { array = is_array(vm, from_cell(o)) or_return }
 	switch {
 	case array:
+		if o.kind == .Array { elems_settle(w.vm, o) }
 		dense := o.kind == .Array && .Slow_Elements not_in o.flags
 		l.kind = dense && w.replacer == UNDEFINED ? .Dense : .Listed_Array
 		l.n = dense ? i64(elem_hdr(o).len) : length_of(vm, o) or_return

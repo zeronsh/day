@@ -802,9 +802,13 @@ array_fill :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	v := arg(args, argc, 0)
 	start := relative_index(vm, arg(args, argc, 1), len, 0) or_return
 	end := relative_index(vm, arg(args, argc, 2), len, len) or_return
+	if elems_blank(vm, o) && start < end {
+		whole := start == 0 && end == i64(elem_hdr(o).len) && .Is_Proto not_in o.flags && prototypes_have_no_elements(vm, o)
+		elems_settle(vm, o, !whole)
+	}
 	if o.kind == .Array && elem_is_sparse(o) && start < end && end <= i64(elem_hdr(o).len) { elems_to_dense(vm, o, obj_sparse(o), int(end - start)) }
 	if is_growable_array(vm, o) && end <= i64(elem_hdr(o).len) {
-		for i in start ..< end { o.bf[i] = v }
+		if end > start { fill_values(o.bf[start:], int(end - start), v) }
 		barrier(vm, o, v)
 		return from_cell(o), true
 	}
@@ -881,11 +885,20 @@ copy_target :: proc "contextless" (vm: ^VM, len: i64) -> (a: ^Object, ok: bool) 
 	return new_array(vm, 0, u32(min(len, MAX_EAGER_LENGTH))), true
 }
 
+fill_values :: proc "contextless" (to: [^]Value, n: int, v: Value) {
+	LANES :: 8
+	V :: #simd[LANES]u64
+	i := 0
+	for ; i + LANES <= n; i += LANES { intrinsics.unaligned_store((^V)(&to[i]), V(u64(v))) }
+	for ; i < n; i += 1 { to[i] = v }
+}
+
 fill_holes :: #force_inline proc "contextless" (vals: []Value) {
 	for &v in vals { v = v == EMPTY ? UNDEFINED : v }
 }
 
 snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, ok: bool) {
+	elems_settle(vm, o)
 	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
 		a = new_array_copy(vm, elements(o)) or_return
 		fill_holes(elements(a))
@@ -901,6 +914,7 @@ snapshot :: proc "contextless" (vm: ^VM, o: ^Object, len: i64) -> (a: ^Object, o
 
 array_to_reversed :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o, len := this_array(vm, this) or_return
+	elems_settle(vm, o)
 	if is_plain_array(vm, o) && len <= MAX_EAGER_LENGTH {
 		a := new_array_dense(vm, int(len)) or_return
 		elems_reverse(([^]u8)(a.bf), ([^]u8)(o.bf), 3, int(len))
@@ -950,6 +964,7 @@ array_with :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	if f < 0 { f += f64(len) }
 	if f < 0 || f >= f64(len) { return throw_range(vm, "Invalid index : %s", arg(args, argc, 0)) }
 	if len > i64(max(u32)) { return throw_range(vm, "Invalid array length") }
+	elems_settle(vm, o)
 	if is_plain_array(vm, o) && len == i64(elem_hdr(o).len) {
 		a := snapshot(vm, o, len) or_return
 		store_result(vm, a, true, i64(f), arg(args, argc, 1)) or_return
@@ -971,7 +986,7 @@ array_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 		if is_number(args[0]) {
 			f := as_num(args[0])
 			if f < 0 || f > f64(max(u32)) || f != f64(u32(f)) { return throw_range(vm, "Invalid array length") }
-			a = array_with_length(vm, i64(f)) or_return
+			a = f > BLANK_MIN && f <= DENSE_MAX ? new_array_blank(vm, u32(f)) : array_with_length(vm, i64(f)) or_return
 		} else {
 			a = new_array_from(vm, args[:1])
 		}

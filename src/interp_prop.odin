@@ -208,9 +208,9 @@ op_get_elem :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatc
 	if !header_is(header(o), .Array) || u64(x) < t { return #must_tail op_get_elem_other(i, pc, r, d, vm, k, t, m, acc) }
 	bf := o.bf
 	n := u32(x)
-	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
 	e := bf[n]
-	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = e
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
@@ -225,10 +225,17 @@ op_get_elem_i :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	}
 	bf := o.bf
 	n := u32(ins_c(i))
-	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if n >= ([^]u32)(bf)[-2] { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
 	e := bf[n]
-	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(e == EMPTY, false) { return #must_tail op_get_elem_absent(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = e
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
+op_get_elem_absent :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	n := ins_op(i) == .GetElemI ? i32(ins_c(i)) : i32(u32(r[ins_c(i)]))
+	if n < 0 || indexed_protos(vm) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	r[ins_a(i)] = UNDEFINED
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 

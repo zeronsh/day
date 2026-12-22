@@ -45,6 +45,7 @@ Shape_State :: struct {
 	object:     ^Shape,
 	array:      ^Shape,
 	native:     ^Shape,
+	blank:      ^Sparse,
 	booting:    bool,
 	indexed_protos: bool,
 }
@@ -440,6 +441,7 @@ shapes_mark_roots :: proc "contextless" (vm: ^VM) {
 	mark_cell(&vm.heap, vm.shapes.object)
 	mark_cell(&vm.heap, vm.shapes.array)
 	mark_cell(&vm.heap, vm.shapes.native)
+	mark_cell(&vm.heap, vm.shapes.blank)
 }
 
 shapes_sweep :: proc "contextless" (vm: ^VM) {
