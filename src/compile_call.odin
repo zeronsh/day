@@ -105,6 +105,7 @@ gen_call_with :: proc(g: ^Gen, x: ^E_Call, dst: int, template: ^E_Template) {
 	if s, ok := x.callee.(^E_Super); ok { gen_super_call(g, x, s, dst); return }
 	f := frame_at(g, dst)
 	with_this := gen_callee(g, x.callee, f)
+	g.next = f + FRAME_SLOTS
 	if x.optional { jump_a(g, .JNullish, f, g.chain) }
 	if template != nil {
 		gen_template_object(g, template, temp(g))
