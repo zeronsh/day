@@ -448,25 +448,18 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	return from_cell(it), true
 }
 
-string_iterator_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool) {
-	if !is_string(it.a) { return UNDEFINED, true }
+string_iterator_step :: proc "contextless" (vm: ^VM, it: ^Builtin_Iterator) -> (v: Value, done: bool, ok: bool) {
+	if !is_string(it.a) { return UNDEFINED, true, true }
 	s := as_string(it.a)
 	i := int(it.index)
 	if i >= int(s.len) {
 		it.a = UNDEFINED
-		return UNDEFINED, true
+		return UNDEFINED, true, true
 	}
 	view := str_view(vm, s)
 	cp, n := view_code_point(view, i)
 	it.index += i64(n)
-	return from_cell(str_code_point(vm, cp)), false
-}
-
-@(private = "file") string_iterator_next :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
-	it := (^Builtin_Iterator)(uintptr(u64(this)))
-	if !is_kind(this, .Iterator) || it.sub != .String { return throw_type(vm, "next method called on incompatible receiver") }
-	v, done := string_iterator_step(vm, it)
-	return iter_result(vm, v, done), true
+	return from_cell(str_code_point(vm, cp)), false, true
 }
 
 init_string :: proc(vm: ^VM) {
@@ -492,15 +485,5 @@ init_string :: proc(vm: ^VM) {
 	for h, i in HTML {
 		def_fn(vm, proto, h.name, html_has_value(h) ? 1 : 0, string_html).data[0] = from_int(i32(i))
 	}
-	iterator := new_object(vm, vm.protos[.Iterator])
-	vm.protos[.String_Iterator] = iterator
-	def_fn(vm, iterator, "next", 0, string_iterator_next)
-	def_tag(vm, iterator, "String Iterator")
-}
-
-iter_result :: proc "contextless" (vm: ^VM, value: Value, done: bool) -> Value {
-	o := new_object(vm, vm.protos[.Object], 2)
-	put(vm, o, vm.names.value, value)
-	put(vm, o, vm.names.done, from_bool(done))
-	return from_cell(o)
+	def_iterator_proto(vm, .String_Iterator, "String Iterator", {.String}, string_iterator_step)
 }

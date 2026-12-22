@@ -15,7 +15,7 @@ Kind :: enum u8 {
 	Arguments, Date, RegExp, Map, Set, Weak_Map, Weak_Set, Weak_Ref, Finalization_Registry,
 	Array_Buffer, Shared_Array_Buffer, Typed_Array, Data_View,
 	Promise, Generator, Async_Generator, Proxy, Global, Module_Namespace,
-	Iterator,
+	Iterator, Disposable_Stack,
 	Host,
 }
 
@@ -120,7 +120,7 @@ Iterator_Kind :: enum u8 {
 	Array_Keys, Array_Values, Array_Entries,
 	Map_Keys, Map_Values, Map_Entries, Set_Values, Set_Entries,
 	String, RegExp_String,
-	Wrap, Helper_Map, Helper_Filter, Helper_Take, Helper_Drop, Helper_Flat_Map, Helper_Concat, Helper_Zip,
+	Wrap, Helper_Map, Helper_Filter, Helper_Take, Helper_Drop, Helper_Flat_Map, Helper_Concat, Helper_Zip, Helper_Chunks, Helper_Windows, Helper_Windows_Partial,
 }
 Builtin_Iterator :: struct {
 	using obj: Object,

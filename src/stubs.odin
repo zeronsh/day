@@ -74,9 +74,6 @@ direct_eval :: proc "contextless" (vm: ^VM, base: [^]Value, scope: Value, source
 import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, options: Value) -> (Value, bool) { todo("import_dynamic") }
 import_meta :: proc "contextless" (vm: ^VM, code: ^Code) -> (Value, bool) { todo("import_meta") }
 
-array_keys :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_keys") }
-array_values :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_values") }
-array_entries :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("array_entries") }
 
 Re_Method :: enum u8 { Replace, Replace_All, Split }
 string_match :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (Value, bool) { todo("string_match") }
