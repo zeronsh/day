@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,9 +71,10 @@ export function bundle(entry, { full = false, transform = (s) => s } = {}) {
     const resolver = createRequire(from ?? join(PACKAGES, "index.js"));
     for (const [, , name] of text.matchAll(REQUIRE)) {
       try {
-        if (name.startsWith("text:")) {
-          const file = join(PACKAGES, "node_modules", name.slice(5));
-          links[id][name] = add(name, `module.exports = ${JSON.stringify(readFileSync(file, "utf8")).replace(/\u2028|\u2029/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"))};`);
+        if (/^(text|tree):/.test(name)) {
+          const at = join(PACKAGES, "node_modules", name.slice(5));
+          const data = name.startsWith("text:") ? readFileSync(at, "utf8") : Object.fromEntries(readdirSync(at, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).sort().map((f) => [f, readFileSync(join(at, f), "utf8")]));
+          links[id][name] = add(name, `module.exports = ${JSON.stringify(data).replace(/\u2028|\u2029/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"))};`);
         } else {
           const direct = join(PACKAGES, "node_modules", name);
           const path = !name.startsWith(".") && statSync(direct, { throwIfNoEntry: false })?.isFile() ? direct : resolver.resolve(name);
