@@ -72,6 +72,7 @@ enqueue_job :: proc "contextless" (vm: ^VM, fn: Native_Fn, args: ..Value) {
 
 run_jobs :: proc "contextless" (vm: ^VM) -> bool {
 	q := &vm.jobs
+	gc_clear_kept(vm)
 	for q.head != q.tail {
 		j := q.ring[q.head & q.mask]
 		q.head += 1
@@ -85,6 +86,7 @@ run_jobs :: proc "contextless" (vm: ^VM) -> bool {
 			n := (^Native_Job)(cell)
 			n.fn(vm, UNDEFINED, ([^]Value)(&n.args), n.argc) or_return
 		}
+		gc_clear_kept(vm)
 	}
 	if q.mask >= JOB_RING_KEEP {
 		context = vm.ctx

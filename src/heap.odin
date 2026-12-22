@@ -80,6 +80,7 @@ Heap :: struct {
 	base:       uintptr,
 	bump:       [N_CLASSES]Free_Run,
 	marks:      [^]u64,
+	last_marks: [^]u64,
 	blocks:     [^]Heap_Block,
 	n_blocks:   u32,
 	max_blocks: u32,
@@ -150,9 +151,11 @@ heap_init :: proc(vm: ^VM) {
 	h.base = (raw + BLOCK_SIZE - 1) &~ (BLOCK_SIZE - 1)
 	h.max_blocks = u32(size >> BLOCK_SHIFT)
 	h.marks = ([^]u64)(map_pages(size >> 7))
+	h.last_marks = ([^]u64)(map_pages(size >> 7))
 	h.blocks = ([^]Heap_Block)(map_pages(uint(h.max_blocks) * size_of(Heap_Block)))
-	if h.marks == nil || h.blocks == nil { panic("cannot reserve heap") }
+	if h.marks == nil || h.last_marks == nil || h.blocks == nil { panic("cannot reserve heap") }
 	h.n_blocks = 1
+	h.disabled = 1
 	h.young_limit = NURSERY_MIN
 	h.major_at = MAJOR_MIN
 	h.stack_base = native_stack_base()
@@ -164,6 +167,7 @@ heap_destroy :: proc(vm: ^VM) {
 	size := uint(h.max_blocks) << BLOCK_SHIFT
 	munmap(rawptr(h.base), size)
 	munmap(h.marks, size >> 7)
+	munmap(h.last_marks, size >> 7)
 	munmap(h.blocks, uint(h.max_blocks) * size_of(Heap_Block))
 	realloc(h.spans.p, 0)
 	realloc(h.remembered.p, 0)
@@ -259,7 +263,7 @@ gc_poll :: proc "contextless" (vm: ^VM) {
 		h.stress += 1
 		if h.stress >= GC_STRESS && h.disabled == 0 {
 			h.stress = 0
-			gc_collect(vm, h.stats.minor % 4 == 3)
+			gc_collect(vm, (h.stats.minor + h.stats.major) % 4 == 3)
 			return
 		}
 	}
@@ -437,6 +441,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	h.full = full
 	h.bump = {}
 	if full {
+		h.marks, h.last_marks = h.last_marks, h.marks
 		intrinsics.mem_zero(h.marks, int(h.n_blocks) * BLOCK_MARK_WORDS * 8)
 	} else {
 		for i in 0 ..< h.remembered.n { vec_push(&h.mark_stack, h.remembered.p[i]) }
@@ -626,7 +631,12 @@ mark_conservative :: proc "contextless" (h: ^Heap, off: uintptr) {
 		g -= g % units
 		if g + units > BLOCK_GRANULES { return }
 		c := (^Cell)(h.base + uintptr(idx) << BLOCK_SHIFT + uintptr(g) << GRANULE_SHIFT)
-		if g < u32(info.sweep) && c.kind != .Free { mark_cell(h, c) }
+		live := c.kind != .Free
+		if g >= u32(info.sweep) {
+			at := idx * BLOCK_GRANULES + g
+			live = h.full && h.last_marks[at >> 6] >> (at & 63) & 1 != 0
+		}
+		if live { mark_cell(h, c) }
 	}
 }
 
@@ -637,7 +647,7 @@ drain :: proc "contextless" (vm: ^VM) {
 	ring: [RING]^Cell
 	i := 0
 	idle := 0
-	for idle < RING {
+	for idle < RING || h.mark_stack.n > 0 {
 		c: ^Cell
 		if h.mark_stack.n > 0 {
 			h.mark_stack.n -= 1

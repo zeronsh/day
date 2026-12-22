@@ -12,6 +12,7 @@ vm_create :: proc() -> ^VM {
 	atoms_init(vm)
 	shapes_init(vm)
 	interp_init(vm)
+	vm.heap.disabled = 0
 	realm_init(vm)
 	return vm
 }
