@@ -71,25 +71,29 @@ enqueue_job :: proc "contextless" (vm: ^VM, fn: Native_Fn, args: ..Value) {
 	job_push(vm, .Native, j, UNDEFINED)
 }
 
+run_job :: #force_inline proc "contextless" (vm: ^VM) -> bool {
+	q := &vm.jobs
+	j := q.ring[q.head & q.mask]
+	q.head += 1
+	cell := (^Cell)(uintptr(j.cell &~ JOB_KIND_MASK))
+	switch Job_Kind(j.cell & JOB_KIND_MASK) {
+	case .Fulfilled: run_reaction(vm, cell, j.arg, false) or_return
+	case .Rejected:  run_reaction(vm, cell, j.arg, true) or_return
+	case .Adopt:     promise_adopt(vm, (^Promise)(cell), (^Promise)(as_object(j.arg))) or_return
+	case .Callback:  call(vm, from_cell(cell), UNDEFINED) or_return
+	case .Native:
+		n := (^Native_Job)(cell)
+		n.fn(vm, UNDEFINED, ([^]Value)(&n.args), n.argc) or_return
+	}
+	when EMBED { if vm.embed.stopping { vm.exception = vm.embed.stopped; return false } }
+	gc_clear_kept(vm)
+	return true
+}
+
 run_jobs :: proc "contextless" (vm: ^VM) -> bool {
 	q := &vm.jobs
 	gc_clear_kept(vm)
-	for q.head != q.tail {
-		j := q.ring[q.head & q.mask]
-		q.head += 1
-		cell := (^Cell)(uintptr(j.cell &~ JOB_KIND_MASK))
-		switch Job_Kind(j.cell & JOB_KIND_MASK) {
-		case .Fulfilled: run_reaction(vm, cell, j.arg, false) or_return
-		case .Rejected:  run_reaction(vm, cell, j.arg, true) or_return
-		case .Adopt:     promise_adopt(vm, (^Promise)(cell), (^Promise)(as_object(j.arg))) or_return
-		case .Callback:  call(vm, from_cell(cell), UNDEFINED) or_return
-		case .Native:
-			n := (^Native_Job)(cell)
-			n.fn(vm, UNDEFINED, ([^]Value)(&n.args), n.argc) or_return
-		}
-		when EMBED { if vm.embed.stopping { vm.exception = vm.embed.stopped; return false } }
-		gc_clear_kept(vm)
-	}
+	for q.head != q.tail { run_job(vm) or_return }
 	if q.mask >= JOB_RING_KEEP {
 		context = vm.ctx
 		delete(q.ring[:q.mask + 1])
@@ -109,6 +113,10 @@ queue_microtask :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 }
 
 track_rejection :: proc "contextless" (vm: ^VM, p: ^Promise) {
+	when QUICKJS {
+		vm.embed.compat.rejection(vm, p, false)
+		return
+	}
 	q := &vm.jobs
 	context = vm.ctx
 	if len(q.rejected) >= max(q.compact_at, REJECTED_MIN) {

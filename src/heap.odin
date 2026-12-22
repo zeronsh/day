@@ -681,6 +681,7 @@ gc_collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool) {
 	h.stats.max_ns = max(h.stats.max_ns, ns)
 	if full { h.stats.major += 1 } else { h.stats.minor += 1 }
 	h.collecting = false
+	when QUICKJS { if vm.embed.compat.rt != nil { vm.embed.compat.collected(vm) } }
 	for h.after.n > 0 {
 		h.after.n -= 1
 		job := h.after.p[h.after.n]
@@ -739,6 +740,7 @@ collect :: #force_no_inline proc "contextless" (vm: ^VM, full: bool, sp: uintptr
 	}
 	atoms_sweep(vm, full, visit_live)
 	run_finalizers(vm, full ? 0 : h.finals_old)
+	when QUICKJS { if vm.embed.compat.rt != nil { vm.embed.compat.swept(vm) } }
 	free_before := free_blocks(h)
 	live, live_large := h.live, h.live_large
 	small, large := rebuild_blocks(h)

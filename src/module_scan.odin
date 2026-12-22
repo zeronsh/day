@@ -68,7 +68,7 @@ module_ref :: proc(info: ^Module_Info, code: ^Code, k, slot: int) -> (box: Value
 
 NO_IMPORT_POS :: max(Pos)
 
-@(private = "file") module_key :: proc(vm: ^VM, name: string) -> Key {
+module_key :: proc(vm: ^VM, name: string) -> Key {
 	key := atom(vm, name)
 	if !key_is_index(key) { module_root(vm, from_cell(rawptr(uintptr(key)))) }
 	return key

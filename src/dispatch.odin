@@ -243,7 +243,7 @@ throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value,
 	vm.heap.refused, vm.heap.scrub = false, true
 	shared_store(&vm.heap.exhausted, false)
 	stack_limits_reset(vm)
-	return throw_range(vm, "Heap limit exceeded")
+	return throw_range(vm, QUICKJS ? "out of memory" : "Heap limit exceeded")
 }
 
 op_heap_exhausted :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

@@ -7,7 +7,7 @@ import "core:strings"
 Parse_Goal :: enum u8 { Script, Module, Eval, Function_Body }
 Parse_Options :: struct {
 	goal: Parse_Goal,
-	strict, allow_new_target, allow_super_prop, allow_super_call, in_class_field: bool,
+	strict, allow_new_target, allow_super_prop, allow_super_call, in_class_field, allow_await: bool,
 	private_names: []string,
 	params_end: Pos,
 }
@@ -771,7 +771,7 @@ stacks_free :: proc(s: ^Parser_Stacks) {
 	}
 	fn.simple_params = true
 	st := Fn_State{
-		is_async = p.module, no_arguments = opts.in_class_field, allow_new_target = opts.allow_new_target,
+		is_async = p.module || opts.allow_await, no_arguments = opts.in_class_field, allow_new_target = opts.allow_new_target,
 		allow_super_prop = opts.allow_super_prop, allow_super_call = opts.allow_super_call,
 	}
 	p_enter(p, (^Fn_State)(uintptr(&st)), fn)
@@ -793,7 +793,7 @@ stacks_free :: proc(s: ^Parser_Stacks) {
 	}
 	p_hoist_block_functions(p, 0)
 	fn.is_strict = p.strict
-	fn.is_async = p.module && st.await_pos != 0
+	fn.is_async = st.is_async && st.await_pos != 0
 	p_leave(p, &st)
 	fn.end = Pos(len(p.text))
 	out^ = fn

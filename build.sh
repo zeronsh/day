@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")"
 mode=${1:-release}; out=${2:-build/day-$mode}
-case $mode in lib*) out=${2:-build/$mode} ;; esac
+case $mode in lib*|quickjs*) out=${2:-build/$mode} ;; esac
 mkdir -p "$(dirname "$out")"
 set --
 case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
@@ -16,8 +16,17 @@ if [ "$(uname)" = Linux ]; then
 fi
 library() {
   mkdir -p "$out"
-  odin build lib -out:"$out/day.o" -build-mode:obj -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true "$@"
+  odin build lib -out:"$out/day.o" -build-mode:obj -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true -define:DAY_HOST_STATS="${DAY_HOST_STATS:-false}" "$@"
   rm -f "$out/libday.a"
+}
+quickjs() {
+  headers=${QUICKJS_HEADERS:?set it to the folder with quickjs-atom.h of the QuickJS version to stand in for}
+  mkdir -p "$out"
+  odin build compat/quickjs -out:"$out/day.o" -build-mode:obj -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true -define:DAY_QUICKJS=true -define:DAY_HOST_STATS="${DAY_HOST_STATS:-false}" "$@"
+  clang -c compat/quickjs/helpers.c -o "$out/helpers.o" -O2 -fPIC -I"$headers"
+  rm -f "$out/libquickjs.a"
+  ar rcs "$out/libquickjs.a" "$out"/*.o
+  rm "$out"/*.o
 }
 case $mode in
   debug)   exec odin build cmd/day -out:"$out" -debug -o:none ;;
@@ -46,5 +55,8 @@ case $mode in
   lib-tsan) library -debug -o:speed -sanitize:thread
     ar rcs "$out/libday.a" "$out/day"*.o
     rm "$out/day"*.o ;;
+  quickjs) quickjs $small ;;
+  quickjs-asan) quickjs -debug -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-0}" ;;
+  quickjs-stress) quickjs -debug -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-1}" ;;
   *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac

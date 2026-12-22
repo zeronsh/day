@@ -101,6 +101,7 @@ reaction_next :: #force_inline proc "contextless" (c: ^Cell) -> ^^Cell {
 }
 
 promise_react :: proc "contextless" (vm: ^VM, p: ^Promise, r: ^Cell) {
+	when QUICKJS { if p.state == .Rejected && !p.handled { vm.embed.compat.rejection(vm, p, true) } }
 	p.handled = true
 	switch p.state {
 	case .Fulfilled: job_push(vm, .Fulfilled, r, p.value)

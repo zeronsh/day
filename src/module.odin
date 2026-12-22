@@ -45,14 +45,17 @@ Module :: struct {
 	async_parents: [dynamic]^Module,
 	capability:    ^Promise,
 	error:         Value,
+	native:        Module_Native,
 }
+Module_Native_Info :: struct { run: proc(vm: ^VM, m: ^Module) -> bool, init: rawptr, private: Value }
+when QUICKJS { Module_Native :: Module_Native_Info } else { Module_Native :: struct {} }
 
 module_root :: proc "contextless" (vm: ^VM, v: Value) {
 	if vm.modules.roots == nil { vm.modules.roots = new_array(vm, 0) }
 	array_keep(vm, vm.modules.roots, v)
 }
 
-@(private = "file") module_add :: proc(vm: ^VM, id: Module_Id, info: ^Module_Info) -> ^Module {
+module_add :: proc(vm: ^VM, id: Module_Id, info: ^Module_Info) -> ^Module {
 	m := new(Module)
 	m.id = {strings.clone(id.name), strings.clone(id.type)}
 	m.info = info
@@ -185,9 +188,12 @@ module_load :: proc(vm: ^VM, root: ^Module) -> bool {
 		m := e.from.requested[e.request]
 		if m == nil {
 			r := e.from.info.requests[e.request]
-			type, bad := request_type(r.attrs)
-			ok := bad == ""
-			if ok { m, ok = module_fetch(vm, r.specifier, e.from.id.name, type) } else { throw_syntax(vm, "Unsupported import attribute '%s'", bad) }
+			ok: bool
+			when QUICKJS { m, ok = vm.embed.compat.fetch(vm, r.specifier, e.from.id.name, r.attrs) } else {
+				type, bad := request_type(r.attrs)
+				ok = bad == ""
+				if ok { m, ok = module_fetch(vm, r.specifier, e.from.id.name, type) } else { throw_syntax(vm, "Unsupported import attribute '%s'", bad) }
+			}
 			if !ok { return false }
 			e.from.requested[e.request] = m
 		}
@@ -396,6 +402,7 @@ module_evaluate :: proc(vm: ^VM, m: ^Module) -> ^Promise {
 
 @(private = "file") module_execute :: proc(vm: ^VM, m: ^Module) -> (Value, bool) {
 	if m.body == nil {
+		when QUICKJS { if m.native.run != nil { return UNDEFINED, m.native.run(vm, m) } }
 		box_store(vm, m.info.slots[0].box, m.value)
 		return UNDEFINED, true
 	}
@@ -578,6 +585,23 @@ import_dynamic :: proc "contextless" (vm: ^VM, referrer: ^Code, specifier, optio
 	return from_cell(promise), true
 }
 
+when QUICKJS {
+	@(private = "file") import_attributes :: proc(vm: ^VM, options: Value) -> (with: ^Object, ok: bool) {
+		if options == UNDEFINED { return nil, true }
+		if !is_object(options) {
+			throw_type(vm, "The second argument of import() must be an object")
+			return
+		}
+		v := get(vm, options, atom(vm, "with")) or_return
+		if v == UNDEFINED { return nil, true }
+		if !is_object(v) {
+			throw_type(vm, "The 'with' option of import() must be an object")
+			return
+		}
+		return as_object(v), true
+	}
+}
+
 @(private = "file") import_type :: proc(vm: ^VM, options: Value) -> (type: ^String, ok: bool) {
 	if options == UNDEFINED { return nil, true }
 	if !is_object(options) {
@@ -618,6 +642,12 @@ source_path :: proc "contextless" (s: ^Source) -> string {
 
 @(private = "file") import_begin :: proc(vm: ^VM, referrer: ^Code, specifier, options: Value) -> (m: ^Module, ok: bool) {
 	name := to_str(vm, specifier) or_return
+	when QUICKJS {
+		with := import_attributes(vm, options) or_return
+		text := str_to_utf8(vm, name)
+		defer delete(text)
+		return vm.embed.compat.fetch(vm, text, source_path(referrer.source), with)
+	}
 	type := import_type(vm, options) or_return
 	path := str_to_utf8(vm, name)
 	kind := type == nil ? "" : str_to_utf8(vm, type)

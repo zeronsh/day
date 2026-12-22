@@ -1,0 +1,406 @@
+#include "quickjs.h"
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); _exit(1); } } while (0)
+
+static JSRuntime *rt;
+static JSContext *ctx;
+static JSClassID node_id, call_id, exotic_id;
+static int finalized, buffers_freed, tracked, handled;
+
+typedef struct { JSValue value; JSContext *ctx; } Node;
+
+static void node_finalize(JSRuntime *r, JSValueConst v) {
+	Node *n = JS_GetOpaque(v, node_id);
+	finalized++;
+	if (!n) return;
+	JS_FreeValueRT(r, n->value);
+	js_free_rt(r, n);
+}
+static void node_mark(JSRuntime *r, JSValueConst v, JS_MarkFunc *mark) {
+	Node *n = JS_GetOpaque(v, node_id);
+	if (!n) return;
+	CHECK(mark != NULL);
+	mark(r, (JSGCObjectHeader *)n->ctx);
+	JS_MarkValue(r, n->value, mark);
+}
+static JSValue node_new(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+	JSValue o = JS_NewObjectClass(c, node_id);
+	Node *n = js_malloc(c, sizeof *n);
+	n->value = JS_DupValue(c, argv[0]);
+	n->ctx = c;
+	JS_SetOpaque(o, n);
+	return o;
+}
+static JSValue node_value(JSContext *c, JSValueConst self) {
+	Node *n = JS_GetOpaque2(c, self, node_id);
+	return n ? JS_DupValue(c, n->value) : JS_EXCEPTION;
+}
+static JSValue called(JSContext *c, JSValueConst fn, JSValueConst self, int argc, JSValueConst *argv, int flags) {
+	CHECK(JS_GetOpaque(fn, call_id) == &call_id);
+	return JS_NewInt32(c, argc * 10 + (flags & JS_CALL_FLAG_CONSTRUCTOR ? 1 : 0));
+}
+
+static JSValue eval_as(const char *source, int flags) { return JS_Eval(ctx, source, strlen(source), "test.js", flags); }
+
+static double number(const char *source) {
+	JSValue v = eval_as(source, JS_EVAL_TYPE_GLOBAL);
+	double d = NAN;
+	if (JS_IsException(v)) {
+		JSValue e = JS_GetException(ctx);
+		const char *s = JS_ToCString(ctx, e);
+		fprintf(stderr, "%s: %s\n", source, s);
+		_exit(1);
+	}
+	JS_ToFloat64(ctx, &d, v);
+	JS_FreeValue(ctx, v);
+	return d;
+}
+
+static int is(JSValue v, const char *expected) {
+	const char *s = JS_ToCString(ctx, v);
+	int same = s && strcmp(s, expected) == 0;
+	if (!same) fprintf(stderr, "got %s, expected %s\n", s ? s : "an exception", expected);
+	JS_FreeCString(ctx, s);
+	JS_FreeValue(ctx, v);
+	return same;
+}
+
+static int throws(JSValue v, const char *expected) {
+	if (!JS_IsException(v)) { fprintf(stderr, "nothing thrown, expected %s\n", expected); return 0; }
+	return is(JS_GetException(ctx), expected);
+}
+
+static void global(const char *name, JSValue v) {
+	JSValue g = JS_GetGlobalObject(ctx);
+	CHECK(JS_SetPropertyStr(ctx, g, name, v) == 1);
+	JS_FreeValue(ctx, g);
+}
+
+static void drain(void) {
+	JSContext *c;
+	while (JS_ExecutePendingJob(rt, &c) > 0) {}
+}
+
+static __attribute__((noinline)) void clean_stack(void) {
+	volatile char bytes[1 << 14];
+	memset((void *)bytes, 0, sizeof bytes);
+}
+
+static void collect(void) {
+	clean_stack();
+	JS_RunGC(rt);
+}
+
+static void classes(void) {
+	JSClassDef node = {"Node", .finalizer = node_finalize, .gc_mark = node_mark};
+	JSClassDef callable = {"Callable", .call = called};
+	JS_NewClassID(rt, &node_id);
+	JS_NewClassID(rt, &call_id);
+	CHECK(node_id != call_id);
+	CHECK(JS_NewClass(rt, node_id, &node) == 0);
+	CHECK(JS_NewClass(rt, call_id, &callable) == 0);
+	JSValue proto = JS_NewObject(ctx);
+	JSAtom name = JS_NewAtom(ctx, "value");
+	JS_DefinePropertyGetSet(ctx, proto, name, JS_NewCFunction2(ctx, (JSCFunction *)(void *)node_value, "value", 0, JS_CFUNC_getter, 0), JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+	JS_FreeAtom(ctx, name);
+	JS_SetClassProto(ctx, node_id, proto);
+	global("node", JS_NewCFunction(ctx, node_new, "node", 1));
+	number("for (let i = 0; i < 1000; i++) { const o = {}; o.node = node(o); } globalThis.kept = node({ x: 42 }); 0");
+	collect();
+	CHECK(finalized >= 990 && finalized <= 1000);
+	CHECK(number("kept.value.x") == 42);
+	JSValue held = eval_as("node({ y: 7 })", 0);
+	collect();
+	global("back", JS_DupValue(ctx, held));
+	CHECK(number("back.value.y") == 7);
+	JS_FreeValue(ctx, held);
+	CHECK(throws(eval_as("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(kept), 'value').get.call({})", 0), "TypeError: Node object expected"));
+
+	JSValue fn = JS_NewObjectClass(ctx, call_id);
+	JS_SetOpaque(fn, &call_id);
+	CHECK(JS_IsFunction(ctx, fn));
+	global("callable", fn);
+	CHECK(number("callable(1, 2)") == 20);
+}
+
+static int exotic_own(JSContext *c, JSPropertyDescriptor *d, JSValueConst self, JSAtom name) {
+	const char *s = JS_AtomToCString(c, name);
+	int found = s && s[0] == 'x';
+	if (found && d) {
+		d->flags = JS_PROP_ENUMERABLE;
+		d->value = JS_NewInt32(c, (int)strlen(s));
+		d->getter = d->setter = JS_UNDEFINED;
+	}
+	JS_FreeCString(c, s);
+	return found;
+}
+
+static void exotics(void) {
+	static JSClassExoticMethods methods = {.get_own_property = exotic_own};
+	JSClassDef def = {"Exotic", .exotic = &methods};
+	JS_NewClassID(rt, &exotic_id);
+	JS_NewClass(rt, exotic_id, &def);
+	JSValue v = JS_NewObjectClass(ctx, exotic_id);
+	JS_SetOpaque(v, &exotic_id);
+	CHECK(JS_GetOpaque(v, exotic_id) == &exotic_id);
+	global("exotic", v);
+	CHECK(number("exotic.xyz + ('xy' in exotic ? 10 : 0) + (exotic.other === undefined ? 100 : 0)") == 113);
+}
+
+static void values(void) {
+	JSAtom a = JS_NewAtom(ctx, "length"), b = JS_NewAtomLen(ctx, "length", 6), i = JS_NewAtom(ctx, "17");
+	CHECK(a == b);
+	CHECK(is(JS_AtomToString(ctx, i), "17"));
+
+	JS_FreeAtom(ctx, a);
+	JS_FreeAtom(ctx, b);
+	JS_FreeAtom(ctx, i);
+	char wide[] = "a\xc3\xa9\xf0\x9f\x98\x80";
+	CHECK(is(JS_NewString(ctx, wide), wide));
+	JSValue many = JS_NewObject(ctx);
+	for (int n = 0; n < 100000; n++) JS_DupValue(ctx, many);
+	for (int n = 0; n < 100000; n++) JS_FreeValue(ctx, many);
+	JS_SetPropertyStr(ctx, many, "x", JS_NewFloat64(ctx, 1.5));
+	collect();
+	JSValue x = JS_GetPropertyStr(ctx, many, "x");
+	CHECK(JS_VALUE_GET_TAG(x) == JS_TAG_FLOAT64 && JS_VALUE_GET_FLOAT64(x) == 1.5);
+	JSValue left = eval_as("'ab' + 'c'.repeat(300)", 0), right = eval_as("'abc' + 'c'.repeat(299)", 0);
+	CHECK(JS_IsSameValue(NULL, left, right) && !JS_IsSameValue(NULL, left, many));
+	JS_FreeValue(ctx, left);
+	JS_FreeValue(ctx, right);
+	JS_FreeValue(ctx, many);
+	int64_t big;
+	JSValue v = eval_as("2n ** 62n", 0);
+	CHECK(JS_ToBigInt64(ctx, &big, v) == 0 && big == (int64_t)1 << 62);
+	JS_FreeValue(ctx, v);
+	CHECK(number("typeof console === 'undefined' && typeof print === 'undefined' ? 1 : 0") == 1);
+	CHECK(number("btoa('day') === 'ZGF5' && atob('ZGF5') === 'day' && new DOMException('m', 'AbortError').code") == 20);
+	CHECK(throws(JS_ThrowDOMException(ctx, "SyntaxError", "at %d", 3), "SyntaxError: at 3"));
+}
+
+static void errors(void) {
+	CHECK(throws(eval_as("null.x", 0), "TypeError: Cannot read properties of null (reading 'x')"));
+	CHECK(is(eval_as("function thrower() { throw new Error('m'); }\ntry { thrower(); } catch (e) { e.stack }", 0), "    at thrower (test.js:1:28)\n    at <anonymous> (test.js:2:7)\n"));
+	CHECK(throws(JS_ThrowRangeError(ctx, "%s %d", "limit", 5), "RangeError: limit 5"));
+	CHECK(!JS_HasException(ctx));
+	JSValue v = eval_as("(function f() { f(); })()", 0);
+	CHECK(JS_IsException(v));
+	JSValue e = JS_GetException(ctx);
+	CHECK(JS_IsError(e));
+	JS_FreeValue(ctx, e);
+	JS_ThrowInternalError(ctx, "stop");
+	e = JS_GetException(ctx);
+	JS_SetUncatchableError(ctx, e);
+	global("fatal", JS_DupValue(ctx, e));
+	CHECK(JS_IsUncatchableError(e));
+	JS_FreeValue(ctx, e);
+}
+
+static void tracker(JSContext *c, JSValueConst promise, JSValueConst reason, bool is_handled, void *data) {
+	CHECK(data == &tracked);
+	if (is_handled) handled++; else tracked++;
+}
+
+static JSValue job(JSContext *c, int argc, JSValueConst *argv) {
+	JSValue r = JS_Call(c, argv[0], JS_UNDEFINED, 0, NULL);
+	return r;
+}
+
+static void promises(void) {
+	JS_SetHostPromiseRejectionTracker(rt, tracker, &tracked);
+	JSValue v = eval_as("globalThis.order = []; const p = Promise.reject(1); Promise.resolve().then(() => order.push(1)); p", 0);
+	CHECK(tracked == 1 && JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED);
+	JS_FreeValue(ctx, v);
+	v = eval_as("(() => order.push(2))", 0);
+	CHECK(JS_EnqueueJob(ctx, job, 1, &v) == 0);
+	JS_FreeValue(ctx, v);
+	number("p.catch(() => order.push(3)); 0");
+	CHECK(handled == 1 && JS_IsJobPending(rt));
+	drain();
+	CHECK(is(eval_as("order.join()", 0), "1,2,3"));
+	JSValue resolvers[2], promise = JS_NewPromiseCapability(ctx, resolvers), five = JS_NewInt32(ctx, 5);
+	JS_FreeValue(ctx, JS_Call(ctx, resolvers[0], JS_UNDEFINED, 1, &five));
+	CHECK(JS_PromiseState(ctx, promise) == JS_PROMISE_FULFILLED && is(JS_PromiseResult(ctx, promise), "5"));
+	JS_FreeValue(ctx, resolvers[0]);
+	JS_FreeValue(ctx, resolvers[1]);
+	JS_FreeValue(ctx, promise);
+	JS_SetHostPromiseRejectionTracker(rt, NULL, NULL);
+}
+
+static int native_init(JSContext *c, JSModuleDef *m) { return JS_SetModuleExport(c, m, "answer", JS_NewInt32(c, 42)); }
+
+static JSModuleDef *load(JSContext *c, const char *name, void *opaque) {
+	if (strcmp(name, "native") == 0) {
+		JSModuleDef *m = JS_NewCModule(c, name, native_init);
+		JS_AddModuleExport(c, m, "answer");
+		return m;
+	}
+	if (strcmp(name, "./dep.js") != 0) {
+		JS_ThrowReferenceError(c, "no module %s", name);
+		return NULL;
+	}
+	const char *source = "import { answer } from 'native'; export const twice = answer * 2; export const url = import.meta.url;";
+	JSValue v = JS_Eval(c, source, strlen(source), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	if (JS_IsException(v)) return NULL;
+	JSModuleDef *m = JS_VALUE_GET_PTR(v);
+	JSValue meta = JS_GetImportMeta(c, m);
+	JS_DefinePropertyValueStr(c, meta, "url", JS_NewString(c, "day:dep"), JS_PROP_C_W_E);
+	JS_FreeValue(c, meta);
+	JS_FreeValue(c, v);
+	return m;
+}
+static char *normalize(JSContext *c, const char *base, const char *name, void *opaque) { return js_strdup(c, name); }
+
+static void modules(void) {
+	JS_SetModuleLoaderFunc(rt, normalize, load, NULL);
+	JSValue v = eval_as("import { twice, url } from './dep.js'; globalThis.result = url + twice;", JS_EVAL_TYPE_MODULE);
+	CHECK(!JS_IsException(v));
+	JS_FreeValue(ctx, v);
+	drain();
+	CHECK(is(eval_as("result", 0), "day:dep84"));
+	v = eval_as("import('missing').catch(e => { globalThis.failure = String(e); })", 0);
+	JS_FreeValue(ctx, v);
+	drain();
+	CHECK(is(eval_as("failure", 0), "ReferenceError: no module missing"));
+
+	v = eval_as("import { twice } from './dep.js'; globalThis.stored = twice + 1;", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	size_t size;
+	uint8_t *bytes = JS_WriteObject(ctx, &size, v, JS_WRITE_OBJ_BYTECODE);
+	CHECK(bytes && size > 0);
+	JS_FreeValue(ctx, v);
+	v = JS_ReadObject(ctx, bytes, size, JS_READ_OBJ_BYTECODE);
+	js_free(ctx, bytes);
+	CHECK(!JS_IsException(v) && JS_ResolveModule(ctx, v) == 0);
+	v = JS_EvalFunction(ctx, v);
+	CHECK(!JS_IsException(v));
+	JS_FreeValue(ctx, v);
+	drain();
+	CHECK(number("stored") == 85);
+}
+
+static void buffer_free(JSRuntime *r, void *opaque, void *data) {
+	buffers_freed++;
+	free(data);
+}
+
+static void *buffer_resize(JSRuntime *r, void *opaque, void *data, size_t size) {
+	CHECK(size == 0);
+	buffer_free(r, opaque, data);
+	return NULL;
+}
+
+static void buffers(void) {
+	enum { SIZE = 1 << 20 };
+	for (int i = 0; i < 400; i++) {
+		void *data = calloc(1, SIZE);
+		JSValue v = JS_NewArrayBuffer(ctx, data, SIZE, 0, buffer_resize, NULL, false);
+		size_t size;
+		CHECK(JS_GetArrayBuffer(ctx, &size, v) == data && size == SIZE);
+		JS_FreeValue(ctx, v);
+	}
+	CHECK(buffers_freed > 100);
+	collect();
+	CHECK(buffers_freed >= 395);
+}
+
+static int interrupts, patient;
+static int interrupt(JSContext *c, void *opaque) { return ++interrupts % 3 == 0 && !patient; }
+
+static void interruption(void) {
+	JS_SetInterruptHandler(rt, interrupt, NULL);
+	JSValue v = eval_as("try { for (;;) {} } catch { globalThis.caught = 1; }", 0);
+	CHECK(JS_IsException(v));
+	JSValue e = JS_GetException(ctx);
+	CHECK(JS_IsUncatchableError(e) && interrupts >= 3);
+	CHECK(is(e, "InternalError: interrupted"));
+	JS_SetHostPromiseRejectionTracker(rt, tracker, &tracked);
+	tracked = 0;
+	CHECK(throws(eval_as("(async () => { try { for (;;) {} } catch {} })()", 0), "InternalError: interrupted"));
+	JS_FreeValue(ctx, eval_as("(async () => { await null; for (;;) {} })()", 0));
+	JSContext *c;
+	CHECK(JS_ExecutePendingJob(rt, &c) < 0 && throws(JS_EXCEPTION, "InternalError: interrupted"));
+	CHECK(JS_ExecutePendingJob(rt, &c) == 0 && tracked == 0);
+	patient = 1;
+	for (int i = 0; i < 200; i++) number("eval('let deep = ' + '['.repeat(200) + ']'.repeat(200)); 0");
+	JS_SetHostPromiseRejectionTracker(rt, NULL, NULL);
+	JS_SetInterruptHandler(rt, NULL, NULL);
+	CHECK(number("typeof caught === 'undefined' ? 1 : 0") == 1);
+}
+
+static void limits(void) {
+	JS_SetMemoryLimit(rt, 32 << 20);
+	JSValue v = eval_as("const all = []; for (;;) all.push(new Array(1000).fill(all.length));", 0);
+	CHECK(throws(v, "RangeError: out of memory"));
+	JS_SetMemoryLimit(rt, 0);
+	collect();
+	CHECK(number("1 + 1") == 2);
+}
+
+static JSValue nested(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+	JSRuntime *inner = JS_NewRuntime();
+	JSContext *other = JS_NewContext(inner);
+	const char *source = "(2n ** 3000n).toString().length";
+	JSValue v = JS_Eval(other, source, strlen(source), "inner.js", 0);
+	int n = 0;
+	JS_ToInt32(other, &n, v);
+	JS_FreeContext(other);
+	JS_FreeRuntime(inner);
+	return JS_NewInt32(c, n);
+}
+
+static void stacks(void) {
+	JS_SetMaxStackSize(rt, 1);
+	JSValue v = eval_as("[1].map(x => [x].map(x => x))", 0);
+	JS_SetMaxStackSize(rt, 0);
+	CHECK(throws(v, "RangeError: Maximum call stack size exceeded"));
+	CHECK(number("[1].map(x => x + 1)[0]") == 2);
+}
+
+static void nesting(void) {
+	global("nested", JS_NewCFunction(ctx, nested, "nested", 0));
+	CHECK(number("nested() + (3n ** 2000n).toString().length") == 904 + 955);
+}
+
+static void *thread(void *data) {
+	JSRuntime *r = JS_NewRuntime();
+	JSContext *c = JS_NewContext(r);
+	const char *source = "let s = 0; for (const x of Array.from({ length: 1000 }, (_, i) => ({ i }))) s += x.i; s";
+	JSValue v = JS_Eval(c, source, strlen(source), "thread.js", 0);
+	int n = 0;
+	JS_ToInt32(c, &n, v);
+	CHECK(n == 499500);
+	JS_FreeContext(c);
+	JS_FreeRuntime(r);
+	return NULL;
+}
+
+int main(void) {
+	rt = JS_NewRuntime();
+	ctx = JS_NewContext(rt);
+	classes();
+	exotics();
+	values();
+	errors();
+	promises();
+	modules();
+	buffers();
+	interruption();
+	limits();
+	stacks();
+	nesting();
+	int before = finalized;
+	JS_FreeContext(ctx);
+	JS_FreeRuntime(rt);
+	CHECK(finalized == 1002 && before <= 1001);
+	pthread_t threads[4];
+	for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, thread, NULL);
+	for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
+	puts("layer ok");
+	return 0;
+}

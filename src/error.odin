@@ -505,29 +505,33 @@ source_line_col :: proc "contextless" (source: ^Source, pos: Pos) -> (line, col:
 	for f in trace_frames(t)[:t.n] {
 		sb_ascii(sb, "\n    at ")
 		named := f.code.name != nil && f.code.name.len > 0
-		if named {
-			sb_str(sb, f.code.name)
+		if named || QUICKJS {
+			if named { sb_str(sb, f.code.name) } else { sb_ascii(sb, "<anonymous>") }
 			sb_ascii(sb, " (")
 		}
 		if f.code.source != nil {
 			line, col := source_line_col(f.code.source, code_pos(f.code, int(f.at)))
 			sb_str(sb, format_string(vm, "%s:%d:%d", f.code.source.name, line, col))
 		} else { sb_ascii(sb, "<anonymous>") }
-		if named { sb_ascii(sb, ")") }
+		if named || QUICKJS { sb_ascii(sb, ")") }
 	}
 }
 
 error_stack_string :: proc "contextless" (vm: ^VM, o: ^Object, t: ^Trace) -> ^String {
 	sb: Str_Builder
 	sb_init(vm, &sb)
-	name, message := quiet_get(vm, o, vm.names.name), quiet_get(vm, o, vm.names.message)
-	if is_string(name) { sb_str(&sb, as_string(name)) } else { sb_ascii(&sb, "Error") }
-	if is_string(message) && as_string(message).len > 0 {
-		if !is_string(name) || as_string(name).len > 0 { sb_ascii(&sb, ": ") }
-		sb_str(&sb, as_string(message))
+	when !QUICKJS {
+		name, message := quiet_get(vm, o, vm.names.name), quiet_get(vm, o, vm.names.message)
+		if is_string(name) { sb_str(&sb, as_string(name)) } else { sb_ascii(&sb, "Error") }
+		if is_string(message) && as_string(message).len > 0 {
+			if !is_string(name) || as_string(name).len > 0 { sb_ascii(&sb, ": ") }
+			sb_str(&sb, as_string(message))
+		}
 	}
 	trace_write(vm, &sb, t)
+	when QUICKJS { sb_ascii(&sb, "\n") }
 	s, ok := sb_finish(&sb)
+	when QUICKJS { if ok && s.len > 0 { return str_slice(vm, s, 1, int(s.len)) } }
 	if !ok {
 		vm.exception = EMPTY
 		return empty_string(vm)
