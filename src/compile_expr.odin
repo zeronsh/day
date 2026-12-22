@@ -321,7 +321,7 @@ store_target :: proc(g: ^Gen, target: Expr, src: int) {
 }
 
 Place_Kind :: enum u8 { Ident, Named, Element, Element_Imm, Super, Private, Invalid }
-Place :: struct { kind: Place_Kind, obj, key: int, name: string, ident: ^E_Ident, priv: ^Private_Name, dyn: int, converts_key: bool, pos: Pos }
+Place :: struct { kind: Place_Kind, obj, key: int, name: string, ident: ^E_Ident, priv: ^Private_Name, dyn: int, converts_key, fixed_base: bool, pos: Pos }
 
 index_name :: proc(g: ^Gen, e: Expr) -> (name: string, ok: bool) {
 	s := as(strip_parens(e), E_Str) or_return
@@ -347,6 +347,7 @@ gen_place :: proc(g: ^Gen, e: Expr, value: Expr) -> (p: Place) {
 		if s, is_super := as(x.obj, E_Super); is_super {
 			p.kind, p.obj, p.key = .Super, super_receiver(g, s), temp(g)
 			load_string(g, p.key, x.name)
+			if value == nil || !runs_nothing(value) { fix_super_base(g, &p) }
 			return
 		}
 		p.kind, p.obj = .Named, expr_stable(g, x.obj, NO_REG, value)
@@ -356,6 +357,7 @@ gen_place :: proc(g: ^Gen, e: Expr, value: Expr) -> (p: Place) {
 		if s, is_super := as(x.obj, E_Super); is_super {
 			p.kind, p.obj = .Super, super_receiver(g, s)
 			p.key = expr_stable(g, x.index, NO_REG, value)
+			if value == nil || !runs_nothing(value) { fix_super_base(g, &p) }
 			return
 		}
 		p.obj = expr_stable(g, x.obj, NO_REG, x.index, value)
@@ -411,10 +413,23 @@ set_named :: proc(g: ^Gen, obj: int, name: string, src: int) {
 
 settle_key :: proc(g: ^Gen, p: ^Place) {
 	p.converts_key = p.kind == .Element
-	if p.kind != .Super || p.key >= g.local_top { return }
-	key := temp(g)
-	emit(g, .Mov, key, p.key)
-	p.key = key
+	if p.kind == .Super { fix_super_base(g, p) }
+}
+
+fix_super_base :: proc(g: ^Gen, p: ^Place) {
+	if p.fixed_base { return }
+	p.fixed_base = true
+	if !is_temp(g, p.key) || p.key != g.next - 1 {
+		key := temp(g)
+		mov(g, key, p.key)
+		p.key = key
+	}
+	emit(g, .GetSuper, temp(g), 0, 0, SUPER_TAKE_BASE)
+}
+
+runs_nothing :: proc(e: Expr) -> bool {
+	if id, ok := as(strip_parens(e), E_Ident); ok { return id.ref != nil && id.ref.dyn_count == 0 && !id.ref.b.global }
+	return is_inert(e)
 }
 
 read_modify_reg :: proc(g: ^Gen, p: ^Place, dst: int) -> int {
@@ -438,7 +453,7 @@ place_get :: proc(g: ^Gen, p: ^Place, dst: int) {
 	case .Named: get_named(g, dst, p.obj, p.name)
 	case .Element: emit(g, .GetElem, dst, p.obj, p.key, p.converts_key ? ELEM_KEEPS_KEY : 0)
 	case .Element_Imm: emit(g, .GetElemI, dst, p.obj, p.key)
-	case .Super: emit(g, .GetSuper, dst, p.key, p.obj)
+	case .Super: emit(g, .GetSuper, dst, p.key, p.obj, p.fixed_base ? SUPER_FIXED_BASE : 0)
 	case .Private: get_private(g, dst, p.obj, p.priv)
 	case .Invalid:
 	}
@@ -452,7 +467,7 @@ place_set :: proc(g: ^Gen, p: ^Place, src: int) {
 	case .Named: set_named(g, p.obj, p.name, src)
 	case .Element: emit(g, .SetElem, p.obj, p.key, src, p.converts_key ? x | ELEM_KEPT_KEY : x)
 	case .Element_Imm: emit(g, .SetElemI, p.obj, p.key, src, x)
-	case .Super: emit(g, .SetSuper, p.key, src, p.obj, x)
+	case .Super: emit(g, .SetSuper, p.key, src, p.obj, p.fixed_base ? x | SUPER_FIXED_BASE : x)
 	case .Private: set_private(g, p.obj, p.priv, src)
 	case .Invalid:
 	}

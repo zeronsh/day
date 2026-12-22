@@ -26,8 +26,9 @@ data_view_construct :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 	if .Detached in b.bflags { return throw_type(vm, "Cannot construct a DataView on a detached ArrayBuffer") }
 	if offset > i64(b.len) { return throw_range(vm, "Start offset %s is outside the bounds of the buffer", from_i64(offset)) }
 	if l := arg(args, argc, 2); l != UNDEFINED {
+		limit := i64(b.len)
 		length = to_index(vm, l) or_return
-		if offset + length > i64(b.len) { return throw_range(vm, "Invalid DataView length %s", from_i64(length)) }
+		if offset + length > limit { return throw_range(vm, "Invalid DataView length %s", from_i64(length)) }
 	}
 	proto := proto_from_ctor(vm, this, .Data_View) or_return
 	buffer_sync(vm, b)

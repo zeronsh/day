@@ -357,9 +357,9 @@ set_proto_difference :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 	s, r := set_operands(vm, this, args, argc) or_return
 	if f64(s.size) <= r.size {
 		out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set])
-		c := cursor_open(s)
+		c := cursor_open(out)
 		for {
-			e := cursor_next(&c, s, Set_Entry)
+			e := cursor_next(&c, out, Set_Entry)
 			if e == nil { return from_cell(out), true }
 			v := e.key
 			has := record_has(vm, &r, v) or_return

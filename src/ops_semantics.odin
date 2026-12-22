@@ -148,16 +148,25 @@ super_base :: proc "contextless" (vm: ^VM, r: [^]Value) -> (base: ^Object, ok: b
 	return get_prototype_of(vm, home)
 }
 
+SUPER_FIXED_BASE :: 2
+SUPER_TAKE_BASE :: 4
+
 get_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	base := super_base(vm, r) or_return
+	fixed := ins_x(i) & SUPER_FIXED_BASE != 0
+	base := fixed ? as_object(r[ins_b(i) + 1]) : super_base(vm, r) or_return
+	if ins_x(i) & SUPER_TAKE_BASE != 0 {
+		r[ins_a(i)] = Value(uintptr(base))
+		return true
+	}
 	if base == nil { return fail(throw_type(vm, "Cannot read properties of null")) }
 	key := to_key(vm, r[ins_b(i)]) or_return
+	if fixed { r[ins_b(i)] = key_to_property_value(vm, key) }
 	r[ins_a(i)] = get_from(vm, base, key, r[ins_c(i)]) or_return
 	return true
 }
 
 set_super :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	base := super_base(vm, r) or_return
+	base := ins_x(i) & SUPER_FIXED_BASE != 0 ? as_object(r[ins_a(i) + 1]) : super_base(vm, r) or_return
 	if base == nil { return fail(throw_type(vm, "Cannot set properties of null")) }
 	key := to_key(vm, r[ins_a(i)]) or_return
 	done := set_on(vm, base, key, r[ins_b(i)], r[ins_c(i)]) or_return

@@ -22,7 +22,6 @@ const HELP = `usage: node tests/test262.mjs [options]
   -s, --shard I/N       run part I of N, for example 1/4
   -t, --timeout SEC     limit per test (default 10)
   -m, --mode MODE       only sloppy, strict, module, raw or raw-module
-      --staging         include test/staging
       --with FEATURE    run a feature that is on the skip list
       --skips           print the skip list with reasons and counts
   -l, --list            print every failure
@@ -44,7 +43,6 @@ const { values: opts, positionals } = parseArgs({
     shard: { type: "string", short: "s", default: "1/1" },
     timeout: { type: "string", short: "t", default: "10" },
     mode: { type: "string", short: "m" },
-    staging: { type: "boolean" },
     with: { type: "string", multiple: true, default: [] },
     skips: { type: "boolean" },
     list: { type: "boolean", short: "l" },
@@ -66,6 +64,21 @@ const SKIPPED_FEATURES = {
   "canonical-tz": "Intl",
   "intl-normative-optional": "Intl",
 };
+
+const FUNCTION_CALLER_TESTS = [
+  "Function/function-caller-restrictions",
+  "extensions/arguments-property-access-in-function",
+  "extensions/censor-strict-caller",
+  "extensions/function-caller-skips-eval-frames",
+  "extensions/function-properties",
+  "regress/regress-577648-1",
+  "regress/regress-577648-2",
+  "regress/regress-584355",
+  "regress/regress-586482-1",
+  "regress/regress-586482-2",
+  "regress/regress-586482-3",
+  "regress/regress-586482-4",
+].map((name) => `test/staging/sm/${name}.js`);
 
 const TIMEOUT_SIGNAL = 14;
 const HARNESS = ["assert.js", "sta.js"];
@@ -121,7 +134,7 @@ function loadIndex(root) {
 
 function skipReason(test, reasons) {
   if (test.path.startsWith("test/intl402/")) return "Intl";
-  if (test.path.startsWith("test/staging/") && !opts.staging) return "staging (enable with --staging)";
+  if (FUNCTION_CALLER_TESTS.includes(test.path)) return "function.caller and function.arguments: poisoned accessors in the standard, live values only in SpiderMonkey and V8";
   for (const f of test.features) {
     if (Object.hasOwn(reasons, f)) return `${f}: ${reasons[f]}`;
     if (f.startsWith("Intl")) return "Intl";

@@ -178,7 +178,10 @@ import "core:strings"
 }
 
 @(private) p_to_elem :: proc(p: ^Parser, e: Expr) -> (el: Pat_Elem, ok: bool) {
-	if a, assigned := as(e, E_Assign); assigned && a.kind == .None { return {a.target, a.value}, true }
+	if a, assigned := as(e, E_Assign); assigned && a.kind == .None {
+		if x, simple := pattern_expr(a.target); simple { p_simple_target(p, x, false) or_return }
+		return {a.target, a.value}, true
+	}
 	el.target = p_to_target(p, e, false) or_return
 	return el, true
 }
