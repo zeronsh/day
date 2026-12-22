@@ -69,7 +69,7 @@ import "core:strings"
 		p_reset(p, mark)
 	case .Using, .Await:
 		kind := p_using_kind(p, false) or_break
-		if place != .List || p.scope.kind == .Script { return nil, p_unexpected(p) }
+		if place != .List || p.scope.kind == .Script || p.scope.kind == .Eval { return nil, p_unexpected(p) }
 		if kind == .Await_Using {
 			if p.fn.no_await { return nil, p_unexpected(p) }
 			p.fn.await_pos = pos + 1

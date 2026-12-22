@@ -112,6 +112,8 @@ module_scan :: proc(vm: ^VM, fn: ^Func) -> ^Module_Info {
 	persistent := vm.ctx.allocator
 	info := new(Module_Info, persistent)
 	context.allocator = persistent
+	info.slots, info.refs, info.imports = make([dynamic]Module_Slot), make([dynamic]Module_Ref), make([dynamic]Module_Import)
+	info.by_name = make(map[Key]int)
 	vars: map[string]bool
 	defer delete(vars)
 	for d in fn.body_scope.decls { if d.kind == .Var { vars[d.name] = true } }

@@ -62,6 +62,7 @@ Fn :: struct {
 	create_tick: int,
 	create_loop: ^Loop,
 	create_region: ^Region,
+	create_header: ^Env,
 	loop: ^Loop,
 	region: ^Region,
 	this_b, nt_b, callee_b, args_b, eval_vars: ^Binding,
@@ -225,7 +226,10 @@ fix_module_bindings :: proc(r: ^Resolver, fn: ^Fn) {
 	}
 }
 
-export_binding :: proc(b: ^Binding) { b.exported, b.boxed, b.captured, b.early, b.touched, b.read = true, true, true, true, true, true }
+export_binding :: proc(b: ^Binding) {
+	if b == nil { return }
+	b.exported, b.boxed, b.captured, b.early, b.touched, b.read = true, true, true, true, true, true
+}
 
 for_each_declared :: proc(s: Stmt, e: ^Env, f: proc(b: ^Binding)) {
 	#partial switch d in s {
@@ -315,7 +319,7 @@ touch :: proc(r: ^Resolver, b: ^Binding, mode: Use_Mode, pos: Pos) -> (tdz: bool
 		if mode != .Read { b.boxed, b.reassigned = true, true }
 		if b.last_assign > inner.create_tick { b.boxed = true }
 		if b.assign_loop != nil && b.assign_loop == outer_loop(inner.create_loop, b.env.enter_tick) { b.boxed = true }
-		if r.header_env != nil && b.env == r.header_env { b.header_captured = true }
+		if b.env == inner.create_header { b.header_captured = true }
 		if (b.kind == .Var || b.uninit_let) && !region_contains(b.def_region, region) { b.needs_undefined = true }
 		for f := r.fn; f != b.fn; f = f.parent {
 			if f == r.fn && f.loop != nil {
@@ -373,6 +377,7 @@ ref_name :: proc(r: ^Resolver, name: string, mode: Use_Mode, pos: Pos) -> ^Ref {
 		}
 		if b := env_find(e, name); b != nil {
 			if b.in_eval_vars { continue }
+			if b.kind == .Var && name == "arguments" && e == e.fn.body_env && fn_has_arguments(e.fn) { continue }
 			if b.alias != nil { b = b.alias }
 			found = b
 			break search
@@ -415,6 +420,7 @@ new_fn :: proc(r: ^Resolver, func: ^Func) -> ^Fn {
 	fn.func, fn.parent = func, r.fn
 	func.user = fn
 	fn.create_tick, fn.create_loop, fn.create_region = r.tick, r.fn.loop, r.fn.region
+	fn.create_header = r.header_env
 	return fn
 }
 
@@ -634,8 +640,8 @@ walk_stmt :: proc(r: ^Resolver, stmt: Stmt) {
 			if s.param_scope != nil && len(s.param_scope.decls) != 0 {
 				e := push_env(r, .Scope, s.param_scope)
 				declare_scope(r, e)
-				declare_pattern(r, s.param)
 			}
+			if s.param != nil { declare_pattern(r, s.param) }
 			walk_stmt(r, s.handler)
 			r.env = saved
 			r.fn.region = old
