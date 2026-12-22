@@ -43,7 +43,7 @@ op_instance_of :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 	v, c := r[ins_b(i)], r[ins_c(i)]
 	if u64(c) & m != 0 { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
 	ic, epoch := u64(pc[0]), vm.proto_epoch
-	if intrinsics.expect(as_cell(c).shape != u32(ic) || u32(pc[1]) != epoch, false) { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(as_cell(c).shape != u32(ic) || u32(pc[1]) != epoch, false) { return #must_tail op_instance_of_site(i, pc, r, d, vm, k, t, m, acc) }
 	if u64(v) & m != 0 || as_cell(v).kind < .Object {
 		r[ins_a(i)] = FALSE
 		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
@@ -54,6 +54,18 @@ op_instance_of :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 	if intrinsics.expect(e.shape != shape || e.epoch != epoch || e.proto &~ 1 != u64(proto), false) { return #must_tail op_instance_of_walk(i, pc, r, d, vm, k, t, m, acc) }
 	r[ins_a(i)] = Value(6 | e.proto & 1)
 	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+}
+
+CONSTRUCTOR :: 8
+
+@(private = "file")
+op_instance_of_site :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	shape := as_cell(r[ins_c(i)]).shape
+	e := verdict_entry(vm, shape, EMPTY)
+	if e.shape != shape || e.epoch != vm.proto_epoch || e.proto & 15 != CONSTRUCTOR { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
+	pc[0] = Ins(u64(shape) | e.proto >> 32 << 32)
+	pc[1] = Ins(e.epoch)
+	return #must_tail op_instance_of(i, pc, r, d, vm, k, t, m, acc)
 }
 
 @(private = "file")
@@ -92,8 +104,10 @@ instance_of_learn :: proc "contextless" (vm: ^VM, c: Value, pc: [^]Ins) {
 	method := locate(vm, c, vm.names.Symbol_hasInstance)
 	if method.found != .Proto || !is_kind(method.slot^, .Native_Function) { return }
 	if (^Native_Function)(uintptr(method.slot^)).call != function_proto_has_instance { return }
-	pc[0] = Ins(u64(as_cell(c).shape) | u64(u32(i32(own.offset))) << 32)
+	shape, offset := as_cell(c).shape, u64(u32(i32(own.offset))) << 32
+	pc[0] = Ins(u64(shape) | offset)
 	pc[1] = Ins(vm.proto_epoch)
+	verdict_entry(vm, shape, EMPTY)^ = {offset | CONSTRUCTOR, shape, vm.proto_epoch}
 }
 
 in_op :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {

@@ -162,3 +162,28 @@ show('collected classes', () => {
   }
   return wrong;
 });
+
+function changes(make, ...steps) {
+  const K = make(), o = new K(), others = [class { static a = 1; }, class { static b = 1; }, Map, Error];
+  const seen = [];
+  const at = () => { for (let i = 0; i < 8; i++) { seen.push(+is(o, K)); is(o, others[i & 3]); } };
+  at();
+  for (const step of steps) { step(K); at(); }
+  return seen.join('');
+}
+function crowded(K) {
+  for (let i = 0; i < 3000; i++) K['p' + i] = i;
+  for (let i = 0; i < 2000; i++) delete K['p' + i];
+  return K;
+}
+const never = { value: () => false, configurable: true };
+const plain = () => class { static x = 1; };
+for (const [kind, make] of [['shared site', plain], ['shared site, dictionary', () => crowded(plain())]]) {
+  show(kind + ', hasInstance', () => changes(make, K => Object.defineProperty(K, Symbol.hasInstance, never), K => delete K[Symbol.hasInstance]));
+  show(kind + ', parent', () => changes(make, K => Object.setPrototypeOf(K, Object.defineProperty(class {}, Symbol.hasInstance, never)), K => Object.setPrototypeOf(K, Function.prototype)));
+  show(kind + ', hasInstance on the parent', () => {
+    const P = make();
+    return changes(() => class extends P {}, () => Object.defineProperty(P, Symbol.hasInstance, never), () => delete P[Symbol.hasInstance]);
+  });
+  show(kind + ', prototype', () => changes(() => { const f = function () {}; f.y = 1; return f; }, K => { K.prototype = {}; }, K => { K.prototype = Array.prototype; }));
+}
