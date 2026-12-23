@@ -341,10 +341,10 @@ global_lexical_declare :: proc "contextless" (vm: ^VM, key: Key, mutable: bool) 
 	if shadowed, _ := global_box(vm, key); shadowed != nil { global_box_detach(vm, key) }
 }
 
-GLOBAL_TYPEOF :: u8(1)
-GLOBAL_PRESENT :: u8(2)
-GLOBAL_STRICT :: u8(1)
-GLOBAL_INITIALISE :: u8(2)
+GLOBAL_TYPEOF :: u8(4)
+GLOBAL_PRESENT :: u8(8)
+GLOBAL_STRICT :: u8(4)
+GLOBAL_INITIALISE :: u8(8)
 
 get_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key) -> (Value, bool) {
 	box, mutable := global_lexical(vm, key)

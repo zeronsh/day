@@ -314,7 +314,7 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 
 load_ref :: proc(g: ^Gen, x: ^E_Ident, dst: int, in_typeof: bool) {
 	ref := x.ref
-	if ref == 0 { emit_bc(g, .GetGlobal, dst, name_k(g, ident_name(x)), in_typeof ? 1 : 0); return }
+	if ref == 0 { emit_bc(g, .GetGlobal, dst, name_k(g, ident_name(x)), in_typeof ? int(GLOBAL_TYPEOF) : 0); return }
 	done := new_label(g)
 	for o in ref_scopes(ref) {
 		mark := g.next
@@ -327,7 +327,7 @@ load_ref :: proc(g: ^Gen, x: ^E_Ident, dst: int, in_typeof: bool) {
 		bind(g, next)
 		g.next = mark
 	}
-	if ref_binding(ref) == nil || ref_binding(ref).global { emit_bc(g, .GetGlobal, dst, name_k(g, ident_name(x)), in_typeof ? 1 : 0) } else { load_binding(g, ref_binding(ref), ref_tdz(ref), dst) }
+	if ref_binding(ref) == nil || ref_binding(ref).global { emit_bc(g, .GetGlobal, dst, name_k(g, ident_name(x)), in_typeof ? int(GLOBAL_TYPEOF) : 0) } else { load_binding(g, ref_binding(ref), ref_tdz(ref), dst) }
 	bind(g, done)
 }
 

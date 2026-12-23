@@ -175,6 +175,11 @@ copied :: #force_inline proc "contextless" (op: Op) -> bool {
 	return false
 }
 
+fills_register :: #force_inline proc "contextless" (op: Op) -> bool {
+	#partial switch op { case .GetBox, .GetUp, .GetUpVal, .GetGlobal, .GetProp: return true }
+	return false
+}
+
 op_words :: #force_inline proc "contextless" (op: Op) -> int { return int(extra_words[op]) }
 
 @(rodata)
@@ -183,7 +188,8 @@ extra_words := #partial [Op]u8{
 	.GetGlobal = 1, .SetGlobal = 1, .GetGlobalBox = 1, .SetGlobalBox = 1, .GetGlobalConst = 1, .Call = 1, .CallThis = 1, .CallSpread = 1, .CallEval = 1, .New = 1, .NewSpread = 1, .SuperCall = 1, .SuperCallSpread = 1,
 }
 
-MAY_BE_EMPTY :: 2
+TDZ_NAMED :: 4
+MAY_BE_EMPTY :: 8
 OBJECT_CAP_HINT :: 32
 
 Operand :: enum u8 { None, Num, Imm, Jump, Reg, In, Maybe, Boxed, Out, Const, Number, Name, Text, Label, Cell, Pair, Up_Box, Up_Value }

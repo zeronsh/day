@@ -736,7 +736,7 @@ boxed_at_entry :: proc(b: ^Binding) -> bool { return b.boxed && (b.early || b.ki
 init_binding :: proc(g: ^Gen, b: ^Binding, src: int) {
 	if b == nil || (!b.touched && !b.global) { return }
 	if b.global {
-		k := emit_bc(g, .SetGlobal, src, name_k(g, b.name), 2)
+		k := emit_bc(g, .SetGlobal, src, name_k(g, b.name), int(GLOBAL_INITIALISE))
 		_ = k
 		return
 	}
@@ -828,7 +828,7 @@ load_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, dst: int) {
 	}
 	if b.literal != nil && !tdz && b.env.fn != g.fn { if v, ok := const_value(g, b.literal^); ok { load_const(g, dst, v); return } }
 	if in_module_slot(b) { emit_bc(g, .GetMod, dst, module_pair(g, b)); return }
-	x := tdz ? 1 : 0
+	x := tdz ? TDZ_NAMED : 0
 	c := tdz ? tdz_name(g, b.name) : 0
 	if b.env.fn == g.fn {
 		if b.boxed { emit(g, .GetBox, dst, b.reg, c, x); return }
@@ -854,7 +854,7 @@ binding_reg :: proc(g: ^Gen, b: ^Binding, tdz: bool) -> int {
 }
 
 store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
-	if b == nil || b.global { emit_bc(g, .SetGlobal, src, name_k(g, name), g.strict ? 1 : 0); return }
+	if b == nil || b.global { emit_bc(g, .SetGlobal, src, name_k(g, name), g.strict ? int(GLOBAL_STRICT) : 0); return }
 	#partial switch b.kind {
 	case .Fn_Name:
 		if g.strict { throw_error(g, .Type, "Assignment to constant variable.") }
@@ -865,7 +865,7 @@ store_binding :: proc(g: ^Gen, b: ^Binding, tdz: bool, src: int, name: string) {
 		return
 	}
 	if in_module_slot(b) { emit_bc(g, .SetMod, src, module_pair(g, b)); return }
-	x := tdz ? 1 : 0
+	x := tdz ? TDZ_NAMED : 0
 	c := tdz ? tdz_name(g, b.name) : 0
 	if b.env.fn == g.fn {
 		if b.boxed { emit(g, .SetBox, b.reg, src, c, x); return }

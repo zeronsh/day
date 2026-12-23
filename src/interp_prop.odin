@@ -48,31 +48,37 @@ mega_recall :: #force_inline proc "contextless" (table: [^]Mega_Entry, tag: u64)
 	return true
 }
 
-op_get_prop_inline :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := r[at_b(i, pc)]
-	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
-	ic := u64(pc[0])
-	if intrinsics.expect(as_cell(v).shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = (^Value)(uintptr(v) + uintptr(ic >> 32))^
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+get_prop_inline :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v := r[at_b(i, pc)]
+		if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+		ic := u64(pc[0])
+		if intrinsics.expect(as_cell(v).shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = (^Value)(uintptr(v) + uintptr(ic >> 32))^
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	}
 }
 
-op_get_prop_ool :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := r[at_b(i, pc)]
-	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
-	ic := u64(pc[0])
-	if intrinsics.expect(as_cell(v).shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = (^Value)(uintptr(as_object(v).bf) + uintptr(i64(ic) >> 32))^
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+get_prop_ool :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v := r[at_b(i, pc)]
+		if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+		ic := u64(pc[0])
+		if intrinsics.expect(as_cell(v).shape != u32(ic), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = (^Value)(uintptr(as_object(v).bf) + uintptr(i64(ic) >> 32))^
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	}
 }
 
-op_get_prop_proto :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := r[at_b(i, pc)]
-	if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
-	ic := u64(pc[0])
-	if intrinsics.expect(as_cell(v).shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = (^Value)(uintptr(pc[1]))^
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+get_prop_proto :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v := r[at_b(i, pc)]
+		if intrinsics.expect(u64(v) & m != 0, false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+		ic := u64(pc[0])
+		if intrinsics.expect(as_cell(v).shape != u32(ic) || vm.proto_epoch != u32(ic >> 32), false) { return #must_tail op_get_prop_slow(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = (^Value)(uintptr(pc[1]))^
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	}
 }
 
 op_get_prop_prim :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {

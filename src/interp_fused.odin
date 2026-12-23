@@ -42,7 +42,9 @@ fuse_pairs :: proc(code: []Ins) {
 		op := fused_op(code, at, ins_op(code[at]))
 		code[at] = code[at] &~ 0xff | Ins(op)
 		when COPIES > 1 {
-			if copied(op) {
+			if fills_register(op) {
+				code[at] |= Ins(ins_a(code[at]) % COPIES) << 8
+			} else if copied(op) {
 				code[at] |= Ins(sites[op] % COPIES) << 8
 				sites[op] += 1
 			}

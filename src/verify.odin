@@ -160,7 +160,7 @@ operand :: proc "contextless" (v: ^Verifier, o: Operand, op: Op, x, n: int) {
 	case .Number: constant(v, n, op == .ScaleK ? {.Double} : {.Int, .Double})
 	case .Name: constant(v, n, {.Atom})
 	case .Text: constant(v, n, {.Atom, .String})
-	case .Label: if x == 1 || op == .CheckTDZ { constant(v, n, VALUES) }
+	case .Label: if x & TDZ_NAMED != 0 || op == .CheckTDZ { constant(v, n, VALUES) }
 	case .Pair: constant(v, n, {.Module}); constant(v, n + 1, {.Module_Name})
 	case .Up_Box: upvalue(v, n, true)
 	case .Up_Value: upvalue(v, n, false)
@@ -192,7 +192,7 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 		}
 	case .ThisSloppy: use(v, 0)
 	case .NewBox: def(v, a, BOX)
-	case .GetBox, .GetUp: def(v, a, x == MAY_BE_EMPTY ? MAYBE : VALUE)
+	case .GetBox, .GetUp: def(v, a, x & MAY_BE_EMPTY != 0 ? MAYBE : VALUE)
 	case .CheckTDZ: use(v, a, true); def(v, a)
 	case .NewTarget: if entry == NOTHING { broken(v, "new.target is read after code ran") }
 	case .Concat: for r in b ..< b + c { if uint(r) >= uint(v.nregs) || v.state[r] != STRING_OR_INT { expect(v, r, STRING) } }; result = STRING

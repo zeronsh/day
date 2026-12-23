@@ -125,23 +125,29 @@ op_new_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch
 	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
 }
 
-op_get_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := (^Box)(uintptr(r[at_b(i, pc)])).value
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+get_box :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v := (^Box)(uintptr(r[at_b(i, pc)])).value
+		if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = v
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
-op_get_up :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := (^Box)(uintptr(fn_upvals(frame_callee(r))[at_b(i, pc)])).value
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+get_up :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v := (^Box)(uintptr(fn_upvals(frame_callee(r))[at_b(i, pc)])).value
+		if intrinsics.expect(v == EMPTY, false) { return #must_tail op_tdz(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = v
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
-op_get_up_val :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	r[ins_a(i)] = fn_upvals(frame_callee(r))[at_b(i, pc)]
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+get_up_val :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		r[ins_a(i)] = fn_upvals(frame_callee(r))[at_b(i, pc)]
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
 }
 
 store_box :: proc($UPVAL, $CHECK: bool) -> Op_Handler {
@@ -166,11 +172,13 @@ op_get_global_const :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d:
 	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
 }
 
-op_get_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	v := (^Box)(uintptr(pc[0])).value
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_get_global(i, pc, r, d, vm, k, t, m, acc) }
-	r[ins_a(i)] = v
-	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+get_global_box :: proc($COPY: int) -> Op_Handler {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+		v := (^Box)(uintptr(pc[0])).value
+		if intrinsics.expect(v == EMPTY, false) { return #must_tail op_get_global(i, pc, r, d, vm, k, t, m, acc) }
+		r[ins_a(i)] = v
+		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+	}
 }
 
 op_set_global_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
@@ -619,11 +627,11 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.LoadCallee] = op_load_callee
 	d[Op.ThisSloppy] = op_this_sloppy
 	d[Op.NewBox] = op_new_box
-	d[Op.GetBox] = op_get_box
+	d[Op.GetBox] = get_box(0)
 	d[Op.SetBox] = store_box(false, true)
-	d[Op.GetUp] = op_get_up
+	d[Op.GetUp] = get_up(0)
 	d[Op.SetUp] = store_box(true, true)
-	d[Op.GetUpVal] = op_get_up_val
+	d[Op.GetUpVal] = get_up_val(0)
 	d[Op.CheckTDZ] = op_check_tdz
 	d[Op.GetGlobal] = op_get_global
 	d[Op.GetGlobalConst] = op_get_global_const
@@ -641,7 +649,7 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.DivLK] = arith_held(.Div, .RK, false, .DivK)
 	d[Op.KSubR] = arith_held(.Sub, .KR, true, .KSub)
 	d[Op.KDivR] = arith_held(.Div, .KR, true, .KDiv)
-	d[Op.GetGlobalBox] = op_get_global_box
+	d[Op.GetGlobalBox] = get_global_box(0)
 	d[Op.SetGlobal] = op_set_global
 	d[Op.SetGlobalBox] = op_set_global_box
 	d[Op.Add] = arith(.Add, .RR)
@@ -735,9 +743,9 @@ register_core_ops :: proc(d: Dispatch) {
 	d[Op.JTypeof] = typeof_jump(false)
 	d[Op.JNTypeof] = typeof_jump(true)
 	d[Op.GetProp] = op_get_prop_slow
-	d[Op.GetPropInline] = op_get_prop_inline
-	d[Op.GetPropOOL] = op_get_prop_ool
-	d[Op.GetPropProto] = op_get_prop_proto
+	d[Op.GetPropInline] = get_prop_inline(0)
+	d[Op.GetPropOOL] = get_prop_ool(0)
+	d[Op.GetPropProto] = get_prop_proto(0)
 	d[Op.GetPropPrim] = op_get_prop_prim
 	d[Op.GetPropPoly] = op_get_prop_poly
 	d[Op.GetPropGetter] = op_get_prop_getter
@@ -796,6 +804,13 @@ copy_handlers :: proc(d: Dispatch, $COPY: int) {
 	d[at + int(Op.SubI)] = arith_copy(.Sub, .RI, COPY)
 	d[at + int(Op.BitAndI)] = arith_copy(.BitAnd, .RI, COPY)
 	d[at + int(Op.GetElem)] = get_elem(COPY)
+	d[at + int(Op.GetBox)] = get_box(COPY)
+	d[at + int(Op.GetUp)] = get_up(COPY)
+	d[at + int(Op.GetUpVal)] = get_up_val(COPY)
+	d[at + int(Op.GetGlobalBox)] = get_global_box(COPY)
+	d[at + int(Op.GetPropInline)] = get_prop_inline(COPY)
+	d[at + int(Op.GetPropOOL)] = get_prop_ool(COPY)
+	d[at + int(Op.GetPropProto)] = get_prop_proto(COPY)
 }
 
 register_copies :: proc(d: Dispatch) {
