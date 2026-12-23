@@ -101,7 +101,7 @@ shortest_decimal :: proc "contextless" (f: f64) -> (digits: u64, exp10: int) {
 	return s + u64(vb > mid || (vb == mid && s & 1 != 0)), k
 }
 
-F64_CHARS :: 32
+F64_CHARS :: 40
 
 f64_write :: proc "contextless" (out: [^]u8, f: f64) -> int {
 	word :: #force_inline proc "contextless" (p: [^]u8, s: string) -> int { copy_bytes(p, raw_data(s), len(s)); return len(s) }
@@ -128,8 +128,11 @@ f64_write :: proc "contextless" (out: [^]u8, f: f64) -> int {
 		for i in n ..< point { p[i] = '0' }
 		return sign + point
 	case point > 0 && point <= 21:
-		put_digits(p[1:], d, n)
-		for i in 0 ..< point { p[i] = p[i + 1] }
+		unit := POW10_U64[-e]
+		whole := d / unit
+		store(p[point + 1:], simd.u8x16('0'))
+		put_digits(p, whole, point)
+		put_digits(p[point + 1:], d - whole * unit, -e)
 		p[point] = '.'
 		return sign + n + 1
 	case point > -6 && point <= 0:
@@ -152,11 +155,8 @@ int_to_str :: proc "contextless" (vm: ^VM, i: i32) -> ^String {
 	if u32(i) < 256 {
 		if s := vm.atoms.small[i]; s != nil { return s }
 	}
-	buf: [16]u8 = ---
-	p := raw_data(&buf)
-	n := i32_write(p, i)
-	s, dst := str_new_latin1(vm, n)
-	store(dst, load(simd.u8x16, p))
+	s, dst := str_new_latin1(vm, i32_len(i))
+	i32_write(dst, i)
 	if i >= 0 { s.idx = u32(i) }
 	if u32(i) < 256 { vm.atoms.small[i] = s }
 	return s

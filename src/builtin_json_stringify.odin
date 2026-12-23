@@ -537,6 +537,11 @@ JSON_SCANNED_LEVELS :: 64
 	case v == TRUE: json_ascii(w, "true")
 	case v == FALSE: json_ascii(w, "false")
 	case is_number(v):
+		if !w.wide {
+			json_reserve(w, F64_CHARS)
+			if w.n + F64_CHARS <= w.cap { w.n += json_number_text(w.buf[w.n:], v) }
+			break
+		}
 		text: [F64_CHARS]u8 = ---
 		json_view(w, {json_number_text(raw_data(&text), v), raw_data(&text), nil})
 	case is_string(v): json_quote(w, as_string(v))

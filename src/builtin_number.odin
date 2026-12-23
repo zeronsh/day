@@ -71,6 +71,7 @@ NAN_VALUE :: Value(0x7ff8_0000_0000_0000 + DOUBLE_OFFSET)
 global_parse_float :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	v := arg(args, argc, 0)
 	if is_int(v) { return v, true }
+	if is_double(v) { return from_f64(as_double(v) + 0), true }
 	view := view_trim(str_view(vm, to_str(vm, v) or_return), true, false)
 	text: string
 	small: [512]u8 = ---
