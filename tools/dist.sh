@@ -60,10 +60,11 @@ build() {
       cp "$work/float.o" "$out/lib/float.o" ;;
     macos-*)
       mkdir -p "$work/sdk/usr/lib"
-      cp "$(dirname "$(readlink -f "$(command -v zig)")")/lib/libc/darwin/libSystem.tbd" "$work/sdk/usr/lib"
+      cp "$(zig env | sed -n 's/.*lib_dir"* *[:=] *"\([^"]*\)".*/\1/p')/libc/darwin/libSystem.tbd" "$work/sdk/usr/lib"
       for o in day lib; do "$llvm/llvm-objcopy" --remove-section __TEXT,__eh_frame --remove-section __LD,__compact_unwind "$work/$o.o"; done
       [ "$1" != macos-arm64 ] || for o in day lib; do python3 tools/space-handlers.py "$work/$o.o" "$work/$o.o"; done
-      link="$llvm/ld64.lld -arch $arch -platform_version macos 11.0 11.0 -syslibroot $work/sdk -lSystem -dead_strip -x -S -adhoc_codesign"
+      ld=$llvm/ld64.lld; [ -x "$ld" ] || ld=ld64.lld
+      link="$ld -arch $arch -platform_version macos 11.0 11.0 -syslibroot $work/sdk -lSystem -dead_strip -x -S -adhoc_codesign"
       $link "$work/day.o" -o "$out/bin/day" -e _main
       $link -dylib "$work/lib.o" -o "$out/lib/$shared" -install_name "@rpath/$shared" -exported_symbol "_day_*" ;;
   esac
@@ -71,6 +72,7 @@ build() {
   members="$work/lib.o"; [ ! -f "$out/lib/float.o" ] || { members="$members $out/lib/float.o"; }
   llvm-ar rcs --format=$format "$out/lib/$static" $members
   rm -f "$out/lib/float.o"
+  cp "$out/lib/$static" "$dist/libday-$1.a"
   pack "$1"
 }
 
@@ -129,6 +131,6 @@ for t in "$@"; do describe "$t"; done
 spread() { printf '%s\n' "$@" | xargs -P "${DAY_JOBS:-3}" -I{} sh tools/dist.sh {}; }
 DAY_DIST_ONE=build spread "$@"
 [ -z "$check" ] || DAY_DIST_ONE=try spread "$@"
-(cd "$dist"; sha256sum day-*.tar.gz day-*.zip 2>/dev/null > SHA256SUMS || true)
-for t in "$@"; do (cd "$dist/day-$t"; find . -type f ! -name day.h -printf "$t %P %s\n" | sort); done
+(cd "$dist"; sha256sum day-*.tar.gz day-*.zip libday-*.a 2>/dev/null > SHA256SUMS || true)
+for t in "$@"; do (cd "$dist/day-$t"; find . -type f ! -name day.h | sort | while read -r f; do echo "$t ${f#./} $(($(wc -c < "$f")))"; done); done
 ls -l "$dist"/day-*.tar.gz "$dist"/day-*.zip 2>/dev/null | awk '{print $NF, $5}'

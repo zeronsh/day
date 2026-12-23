@@ -33,7 +33,9 @@ fn link(dir: &Path) {
     println!("cargo::rustc-link-search=native={}", dir.display());
     println!("cargo::rustc-link-lib={kind}=day");
     let windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    let musl = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "musl");
     let libraries: &[&str] = match kind {
+        _ if musl => &[],
         _ if !windows => &["m", "dl", "pthread"],
         "static" => &["synchronization", "bcrypt"],
         _ => &[],
@@ -41,6 +43,106 @@ fn link(dir: &Path) {
     for library in libraries {
         println!("cargo::rustc-link-lib={library}");
     }
+}
+
+const ROUNDS: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74,
+    0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d,
+    0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e,
+    0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+    0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+fn sha256(bytes: &[u8]) -> String {
+    let mut state: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut padded = bytes.to_vec();
+    padded.push(0x80);
+    padded.resize((bytes.len() + 9).next_multiple_of(64) - 8, 0);
+    padded.extend((bytes.len() as u64 * 8).to_be_bytes());
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (to, from) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *to = u32::from_be_bytes([from[0], from[1], from[2], from[3]]);
+        }
+        for i in 16..64 {
+            let (a, b) = (w[i - 15], w[i - 2]);
+            let low = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+            let high = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+            w[i] = w[i - 16].wrapping_add(low).wrapping_add(w[i - 7]).wrapping_add(high);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..64 {
+            let high = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let one = h.wrapping_add(high).wrapping_add(e & f ^ !e & g).wrapping_add(ROUNDS[i]).wrapping_add(w[i]);
+            let low = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let two = low.wrapping_add(a & b ^ a & c ^ b & c);
+            (h, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(one), c, b, a, one.wrapping_add(two));
+        }
+        for (to, from) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *to = to.wrapping_add(from);
+        }
+    }
+    state.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+fn source_hash(root: &Path) -> Option<String> {
+    let mut lines = String::new();
+    for dir in ["lib", "src"] {
+        let mut files: Vec<_> = std::fs::read_dir(root.join(dir)).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
+        files.retain(|name| name.ends_with(".odin"));
+        files.sort();
+        for name in files {
+            let mut text = std::fs::read(root.join(dir).join(&name)).ok()?;
+            text.retain(|&byte| byte != b'\r');
+            lines += &format!("{dir}/{name} {}\n", sha256(&text));
+        }
+    }
+    Some(sha256(lines.as_bytes()))
+}
+
+fn platform(target: &str) -> Option<&'static str> {
+    Some(match target {
+        "aarch64-apple-darwin" => "macos-arm64",
+        "x86_64-apple-darwin" => "macos-amd64",
+        "aarch64-unknown-linux-gnu" => "linux-arm64",
+        "x86_64-unknown-linux-gnu" => "linux-amd64",
+        "aarch64-unknown-linux-musl" => "linux-arm64-musl",
+        "x86_64-unknown-linux-musl" => "linux-amd64-musl",
+        "x86_64-pc-windows-msvc" => "windows-amd64",
+        _ => return None,
+    })
+}
+
+fn download(root: &Path, target: &str) -> Result<PathBuf, String> {
+    let list = include_str!("prebuilt.txt");
+    let find = |name: &str| list.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
+    let platform = platform(target).ok_or_else(|| format!("There is no prebuilt library for {target}."))?;
+    let sum = find(platform).ok_or_else(|| format!("This version has no prebuilt library for {target}."))?;
+    if source_hash(root).as_deref() != find("source") {
+        return Err("The engine source differs from the last release, so its prebuilt library does not fit.".into());
+    }
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("prebuilt");
+    let file = dir.join("libday.a");
+    let good = || std::fs::read(&file).is_ok_and(|bytes| sha256(&bytes) == sum);
+    if good() {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let base = env::var("DAY_DOWNLOAD").unwrap_or_else(|_| format!("https://github.com/zeronsh/day/releases/download/v{}", env!("CARGO_PKG_VERSION")));
+    let url = format!("{base}/libday-{platform}.a");
+    let said = match Command::new("curl").args(["-sSfL", "--retry", "3", "-o"]).arg(&file).arg(&url).output() {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        Err(error) => Some(format!("curl did not start: {error}")),
+    };
+    if let Some(said) = said {
+        return Err(format!("Downloading {url} failed: {said}"));
+    }
+    if !good() {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("{url} does not match its checksum."));
+    }
+    Ok(dir)
 }
 
 fn baseline(os: &str, arch: &str) -> &'static str {
@@ -55,7 +157,10 @@ fn main() {
     println!("cargo::rerun-if-env-changed=DAY_LIB_DIR");
     println!("cargo::rerun-if-env-changed=DAY_LIB_MODE");
     println!("cargo::rerun-if-env-changed=DAY_CPU");
+    println!("cargo::rerun-if-env-changed=DAY_DOWNLOAD");
+    println!("cargo::rerun-if-env-changed=DAY_FROM_SOURCE");
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=prebuilt.txt");
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         return;
     }
@@ -65,19 +170,28 @@ fn main() {
         return link(&dir);
     }
     let get = |name: &str| env::var(name).unwrap_or_default();
-    if get("TARGET") != get("HOST") {
-        fail(format!("Day is built for the machine it is built on, not for {}.\nBuild it there with ./build.sh lib and set DAY_LIB_DIR to the directory with libday.a.", get("TARGET")));
-    }
     let root = Path::new(&get("CARGO_MANIFEST_DIR")).join("../..");
     let Ok(root) = root.canonicalize() else { fail("the Day repository was not found") };
     if !root.join("build.sh").is_file() {
         fail(format!("{} is not the Day repository.\nSet DAY_LIB_DIR to a directory with libday.a.", root.display()));
     }
-    if !on_path("odin") {
-        fail("Day is written in Odin, and no `odin` is on PATH.\nInstall it with tools/setup-linux.sh or from https://odin-lang.org,\nor set DAY_LIB_DIR to a directory with a libday.a built by ./build.sh lib.");
-    }
     for path in ["src", "lib", "build.sh"] {
         println!("cargo::rerun-if-changed={}", root.join(path).display());
+    }
+    let own = ["DAY_FROM_SOURCE", "DAY_LIB_MODE", "DAY_CPU"].iter().any(|name| env::var_os(name).is_some());
+    let missing = if own {
+        "A build from source was asked for.".into()
+    } else {
+        match download(&root, &get("TARGET")) {
+            Ok(dir) => return link(&dir),
+            Err(reason) => reason,
+        }
+    };
+    if get("TARGET") != get("HOST") {
+        fail(format!("{missing}\nFrom source, Day is built for the machine it is built on, not for {}.\nBuild it there with ./build.sh lib and set DAY_LIB_DIR to the directory with libday.a.", get("TARGET")));
+    }
+    if !on_path("odin") {
+        fail(format!("{missing}\nBuilding it from source needs `odin` on PATH, from https://odin-lang.org.\nOr set DAY_LIB_DIR to a directory with a libday.a."));
     }
     let mode = env::var("DAY_LIB_MODE").unwrap_or_else(|_| "lib".into());
     let cpu = env::var("DAY_CPU").unwrap_or_else(|_| baseline(&get("CARGO_CFG_TARGET_OS"), &get("CARGO_CFG_TARGET_ARCH")).into());
