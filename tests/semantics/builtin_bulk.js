@@ -109,3 +109,45 @@ Object.defineProperty(Set.prototype, "size", { get() { trace.push("measured"); r
 new Set([1]).isSubsetOf(new Set([1, 2]));
 Object.defineProperty(Set.prototype, "size", size);
 show(trace.join(), all() === before);
+{
+  const seen = [];
+  for (let n = 1; n < 80; n += 3) {
+    const a = Array.from({ length: n }, (_, i) => ((i * 7919) % 41) - 20);
+    const b = a.map((x) => x * 0.37);
+    const slow = (list) => list.slice().sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)).join();
+    seen.push(a.slice().sort((x, y) => x - y).join() === slow(a) && a.slice().sort((x, y) => y - x).join() === slow(a).split(",").reverse().join());
+    seen.push(b.slice().sort((x, y) => x - y).join() === slow(b) && Float64Array.from(b).sort().join() === slow(b));
+    seen.push(a.slice().sort().join() === a.map(String).sort().join());
+  }
+  console.log("small sorts", seen.length, seen.every(Boolean), [0, -0, 1, -0, 0, 2, 0, -0, 3, 4].sort((x, y) => x - y).map((x) => Object.is(x, -0)).join());
+}
+{
+  const m = new Map([["a", 1], ["b", 2]]);
+  const e = new Map();
+  m.delete("a");
+  console.log("maps", [...m].join(), [...e].length, [0, ...m, 9].join(), new Map(m).get("b"), new Map(e).size, new Set(new Set([3])).size, Array.from(m).join());
+  const proto = Object.getPrototypeOf(m[Symbol.iterator]());
+  const next = proto.next;
+  let steps = 0;
+  proto.next = function () { steps++; return next.call(this); };
+  console.log("patched", [...m].join(), new Map(m).size, steps);
+  proto.next = next;
+  const own = Object.assign(new Map(m), { [Symbol.iterator]: function* () { yield ["z", 26]; } });
+  console.log("own", [...own].join(), [...new Map(own)].join());
+}
+{
+  const spread = { length: 2, 0: "x", 1: "y", [Symbol.isConcatSpreadable]: true };
+  const holes = [, 1, , 2];
+  console.log("concat", [1].concat(2, [3, [4]], "s").join("|"), [].concat(spread, holes).length, 0 in [].concat(holes), [].concat().length, [].concat(...Array(5).fill([1, 2])).join(""));
+  const { a, ...rest } = { a: 1, b: 2, 7: 3, c: 4, [Symbol.for("q")]: 5 };
+  console.log("rest", JSON.stringify(rest), rest[Symbol.for("q")], JSON.stringify(Object.keys([, 1, , 2])), Object.keys({ 300: 1, 4: 2, b: 3 }).join());
+}
+{
+  const far = "ab".repeat(100);
+  const marks = [];
+  for (const at of [0, 1, 63, 64, 126, 127, 128, 129, 198]) {
+    const s = far.slice(0, at) + "zq" + far.slice(at);
+    marks.push(s.indexOf("zq") === at && (s + "\u0436").indexOf("zq") === at && s.toUpperCase().toLowerCase() === s && (far.slice(0, at) + "Q" + far).toLowerCase()[at] === "q");
+  }
+  console.log("find", marks.every(Boolean), far.indexOf("zq"), far.indexOf("bab"), far.toLowerCase() === far);
+}

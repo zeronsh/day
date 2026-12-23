@@ -11,6 +11,7 @@ Builtin_State :: struct {
 	date:             Date_Guards,
 	array_values:     ^Object,
 	set_values:       Value,
+	map_entries:      Value,
 	array_to_string:  ^Object,
 	object_to_string: ^Object,
 	throw_type_error: ^Object,

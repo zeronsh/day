@@ -35,13 +35,14 @@ rune_upper :: proc "contextless" (c: u32) -> (mapped: [3]u16, simple: u32) {
 	return {}, run_lookup(UPPER_EXTRA_RUNS[:], c)
 }
 
-@(private = "file") latin1_case_mask :: #force_inline proc "contextless" (v: simd.u8x16, $upper: bool) -> simd.u8x16 {
+@(private = "file") latin1_case_mask :: #force_inline proc "contextless" (v: #simd[$N]u8, $upper: bool) -> #simd[N]u8 {
+	V :: #simd[N]u8
 	when upper { D :: 0x20 } else { D :: 0 }
 	A, B, X :: 'A' + D, 0xc0 + D, 0xd7 + D
-	ascii := simd.lanes_lt(simd.sub(v, simd.u8x16(A)), simd.u8x16(26))
-	high := simd.lanes_lt(simd.sub(v, simd.u8x16(B)), simd.u8x16(31))
-	high = simd.bit_and(high, simd.lanes_ne(v, simd.u8x16(X)))
-	return simd.bit_and(simd.bit_or(ascii, high), simd.u8x16(0x20))
+	ascii := simd.lanes_lt(simd.sub(v, V(A)), V(26))
+	high := simd.lanes_lt(simd.sub(v, V(B)), V(31))
+	high = simd.bit_and(high, simd.lanes_ne(v, V(X)))
+	return simd.bit_and(simd.bit_or(ascii, high), V(0x20))
 }
 
 @(private = "file") latin1_flips :: #force_inline proc "contextless" (c: u8, $upper: bool) -> bool {
@@ -52,6 +53,7 @@ rune_upper :: proc "contextless" (c: u32) -> (mapped: [3]u16, simple: u32) {
 
 @(private = "file") latin1_case :: proc "contextless" (vm: ^VM, s: ^String, v: Str_View, $upper: bool) -> ^String {
 	first := 0
+	for ; first + 64 <= v.len; first += 64 { if any_set(latin1_case_mask(load(#simd[64]u8, v.l1[first:]), upper)) { break } }
 	for ; first + 16 <= v.len; first += 16 {
 		if simd.reduce_max(latin1_case_mask(load(simd.u8x16, v.l1[first:]), upper)) != 0 { break }
 	}

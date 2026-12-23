@@ -148,11 +148,14 @@ import "core:simd"
 	return at < 0 ? v.len : at
 }
 
+@(private = "file", rodata) HEX_DIGITS := [128]u8{0 ..= 47 = 255, 48 = 0, 49 = 1, 50 = 2, 51 = 3, 52 = 4, 53 = 5, 54 = 6, 55 = 7, 56 = 8, 57 = 9, 58 ..= 64 = 255, 65 = 10, 66 = 11, 67 = 12, 68 = 13, 69 = 14, 70 = 15, 71 ..= 96 = 255, 97 = 10, 98 = 11, 99 = 12, 100 = 13, 101 = 14, 102 = 15, 103 ..= 127 = 255}
+
 @(private = "file") hex_pair :: #force_inline proc "contextless" (v: Str_View, at: int) -> (byte: u32, ok: bool) {
-	HEX_SET :: Ascii_Set{0x03ff000000000000, 0x0000007e0000007e}
 	if at + 2 > v.len { return }
 	a, b := u32(view_at(v, at)), u32(view_at(v, at + 1))
-	return ((a & 15) + (a >> 6) * 9) << 4 | ((b & 15) + (b >> 6) * 9), in_set(HEX_SET, a) && in_set(HEX_SET, b)
+	if a | b > 127 { return }
+	high, low := HEX_DIGITS[a], HEX_DIGITS[b]
+	return u32(high) << 4 | u32(low), high | low < 16
 }
 
 @(private = "file") decode :: proc "contextless" (vm: ^VM, value: Value, uri: bool, keep: Ascii_Set = {}) -> (res: Value, ok: bool) {

@@ -1,8 +1,9 @@
 package day
 
+import "base:intrinsics"
 import "core:mem"
 
-RADIX_THRESHOLD :: 40
+RADIX_THRESHOLD :: 64
 MIN_MERGE :: 32
 MAX_RUNS :: 64
 
@@ -15,8 +16,10 @@ sort_scratch_free :: proc "contextless" (vm: ^VM, scratch: rawptr) {
 }
 
 radix_sort :: proc(keys: []u64, scratch: [^]u64) {
-	if len(keys) < RADIX_THRESHOLD {
-		for i in 1 ..< len(keys) {
+	LANES :: 8
+	n := len(keys)
+	if n <= LANES {
+		for i in 1 ..< n {
 			k := keys[i]
 			j := i
 			for ; j > 0 && keys[j - 1] > k; j -= 1 { keys[j] = keys[j - 1] }
@@ -31,6 +34,21 @@ radix_sort :: proc(keys: []u64, scratch: [^]u64) {
 		sorted &= keys[i - 1] <= keys[i]
 	}
 	if sorted { return }
+	if n < RADIX_THRESHOLD {
+		V :: #simd[LANES]u64
+		from: [RADIX_THRESHOLD + LANES]u64 = max(u64)
+		mem.copy_non_overlapping(&from, raw_data(keys), n * size_of(u64))
+		taken := u64(0)
+		for k in from[:n] {
+			below: V
+			for j := 0; j < n; j += LANES { below -= intrinsics.simd_lanes_lt(intrinsics.unaligned_load((^V)(&from[j])), V(k)) }
+			at := intrinsics.simd_reduce_add_ordered(below)
+			at += intrinsics.count_trailing_zeros(~(taken >> at))
+			taken |= 1 << at
+			keys[at] = k
+		}
+		return
+	}
 	src, dst := raw_data(keys), scratch
 	for shift := uint(0); shift < 64; shift += 8 {
 		if varying >> shift & 0xff == 0 { continue }

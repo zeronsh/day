@@ -158,8 +158,9 @@ inherits_constructor :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object
 	return !own
 }
 
-species_create :: proc "contextless" (vm: ^VM, o: ^Object, n: i64) -> (a: ^Object, fresh: bool, ok: bool) {
+species_create :: proc "contextless" (vm: ^VM, o: ^Object, n: i64, room := 0) -> (a: ^Object, fresh: bool, ok: bool) {
 	if species_is_pristine(vm, o) {
+		if room > 0 { return new_array(vm, 0, u32(min(room, DENSE_MAX))), true, true }
 		a = array_with_length(vm, n) or_return
 		return a, true, true
 	}
@@ -722,9 +723,14 @@ concat_spreadable :: proc "contextless" (vm: ^VM, v: Value) -> (yes: bool, ok: b
 	return is_array(vm, v)
 }
 
+@(private="file")
+dense_len :: #force_inline proc "contextless" (o: ^Object) -> int { return o.kind == .Array && is_dense(o) ? int(elem_hdr(o).len) : 0 }
+
 array_concat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (res: Value, ok: bool) {
 	o := to_object(vm, this) or_return
-	a, fresh := species_create(vm, o, 0) or_return
+	room := dense_len(o)
+	for v in args[:argc] { room += is_object(v) ? dense_len(as_object(v)) : 1 }
+	a, fresh := species_create(vm, o, 0, room) or_return
 	n := i64(0)
 	for i in -1 ..< argc {
 		item := i < 0 ? from_cell(o) : args[i]

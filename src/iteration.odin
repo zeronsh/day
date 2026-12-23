@@ -430,16 +430,28 @@ array_extend_text :: proc "contextless" (vm: ^VM, list: ^Object, v: Str_View, fr
 	return true
 }
 
-append_directly :: proc "contextless" (vm: ^VM, list: ^Object, v: Value) -> (done, ok: bool) {
-	text := is_string(v)
-	if !text && !is_kind(v, .Set) { return false, true }
+known_source :: proc "contextless" (vm: ^VM, v: Value) -> (kind: Iterator_Kind, known: bool) {
+	if !is_cell(v) { return }
+	proto: Proto
+	want: Value
+	#partial switch as_cell(v).kind {
+	case .String: kind, proto = .String, .String_Iterator
+	case .Set: kind, proto, want = .Set_Values, .Set_Iterator, vm.builtins.set_values
+	case .Map: kind, proto, want = .Map_Entries, .Map_Iterator, vm.builtins.map_entries
+	case: return
+	}
 	method := known_slot(vm, v, vm.names.Symbol_iterator)
-	if method == nil || (text ? !is_native(method^, string_iterator) : method^ != vm.builtins.set_values) { return false, true }
-	next := known_slot(vm, from_cell(vm.protos[text ? .String_Iterator : .Set_Iterator]), vm.names.next)
-	if next == nil || next^ != vm.builtins.iter_methods[text ? .String : .Set_Values].next { return false, true }
-	if text { return true, array_extend_text(vm, list, str_view(vm, as_string(v)), 0) }
+	if method == nil || (kind == .String ? !is_native(method^, string_iterator) : method^ != want) { return }
+	next := known_slot(vm, from_cell(vm.protos[proto]), vm.names.next)
+	return kind, next != nil && next^ == vm.builtins.iter_methods[kind].next
+}
+
+append_directly :: proc "contextless" (vm: ^VM, list: ^Object, v: Value) -> (done, ok: bool) {
+	kind, known := known_source(vm, v)
+	if !known { return false, true }
+	if kind == .String { return true, array_extend_text(vm, list, str_view(vm, as_string(v)), 0) }
 	t := (^Collection)(as_object(v)).table
-	it := Builtin_Iterator{sub = .Set_Values, a = v, b = table_value(t), index = i64(t.first)}
+	it := Builtin_Iterator{sub = kind, a = v, b = table_value(t), index = i64(t.first)}
 	return true, table_is_static(t) || iter_append_known(vm, list, &it)
 }
 

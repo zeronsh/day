@@ -257,7 +257,9 @@ enumerate_plain :: proc "contextless" (vm: ^VM, o: ^Object, entries: []Prop_Entr
 	for i in 0 ..< n {
 		v := o.bf[i]
 		if v == EMPTY { continue }
-		enumerate_item(vm, out, mode == .Values ? EMPTY : key_to_value(vm, key_from_index(i)), v, mode) or_return
+		key := i < 256 ? vm.atoms.small[i] : nil
+		if key == nil && mode != .Values { key = int_to_str(vm, i32(i)) }
+		enumerate_item(vm, out, from_cell(key), v, mode) or_return
 	}
 	if to := mode == .Entries ? nil : array_open(vm, out, len(entries)); to != nil {
 		for e in entries {

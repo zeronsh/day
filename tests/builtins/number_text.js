@@ -16,3 +16,13 @@ for (const v of [0, -0, 0.5, -0.5, 1.005, 1.45, 9.995, 0.0001, -0.0001, 999999.9
 console.log(Object.is(parseFloat(-0), 0), parseFloat(NaN), parseFloat(-Infinity), parseFloat(1e300), parseFloat(-1.5));
 for (let i = -300; i < 300; i += 7) mix(String(i) + `${i * 1000003}` + [i, -i].join("|"));
 console.log(sum, String(-2147483648), String(2147483647), Object.keys([0]).concat(Object.keys({ 300: 1, 70000: 1, 4294967295: 1 })).join());
+{
+  const out = [];
+  let sum = 0;
+  for (let i = 1; i < 4000; i += 13) for (const d of [2, 4, 8, 64, 1024, 32768, 65536, 1 << 20]) {
+    const s = String(i / d) + String(-i * 12345.5) + String(i * 1e9 + 1 / d);
+    for (let j = 0; j < s.length; j++) sum = (sum * 31 + s.charCodeAt(j)) | 0;
+    if (+String(i / d) !== i / d) out.push(i / d);
+  }
+  console.log(sum, out.length, 0.5, 0.25, 0.1 + 0.2, 1.5e-7, 999999999999999.5, 99999999999999.875, 4503599627370495.5, 1 / 32768, 1 / 65536, 0.0000152587890625);
+}

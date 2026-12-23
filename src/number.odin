@@ -70,7 +70,15 @@ shortest_decimal :: proc "contextless" (f: f64) -> (digits: u64, exp10: int) {
 	c, q := frac, -1074
 	if be != 0 {
 		c, q = frac | 1 << 52, be - 1075
-		if q <= 0 && q > -53 && c & (1 << uint(-q) - 1) == 0 { return c >> uint(-q), 0 }
+		if q <= 0 && q > -53 {
+			if c & (1 << uint(-q) - 1) == 0 { return c >> uint(-q), 0 }
+			low := intrinsics.count_trailing_zeros(c)
+			places := -q - int(low)
+			if places < 16 {
+				exact := u128(c >> low) * u128(POW10_U64[places] >> uint(places))
+				if exact < 1e15 { return u64(exact), -places }
+			}
+		}
 	}
 	odd := c & 1
 	closer := u64(frac == 0 && be > 1)

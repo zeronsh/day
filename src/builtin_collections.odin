@@ -264,6 +264,14 @@ constructor :: proc "contextless" ($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Na
 		adder := get_known(vm, from_cell(m), IS_MAP ? vm.names.set : vm.names.add) or_return
 		require_callable(vm, adder) or_return
 		fast := is_native(adder, ADDER)
+		when K == .Map || K == .Set {
+			if fast && is_kind(iterable, K) {
+				if _, known := known_source(vm, iterable); known {
+					collection_copy(vm, m, as_collection(iterable), Map_Entry when K == .Map else Set_Entry) or_return
+					return from_cell(m), true
+				}
+			}
+		}
 		it := iter_open(vm, iterable) or_return
 		when K == .Map { if fast && (adopt_entries(vm, m, &it, Map_Entry, .Map_Entries) or_return) { return from_cell(m), true } }
 		when K == .Set { if fast && (adopt_entries(vm, m, &it, Set_Entry, .Set_Values) or_return) { return from_cell(m), true } }
@@ -811,6 +819,7 @@ build_map_proto :: proc "contextless" (vm: ^VM, o: ^Object) {
 	methods_open(vm, o, methods[:], 3)
 	entries := def_fn(vm, o, "entries", 0, iterator_method(.Map, .Map_Iterator, .Map_Entries))
 	put(vm, o, vm.names.Symbol_iterator, from_cell(entries), ATTR_HIDDEN)
+	vm.builtins.map_entries = from_cell(entries)
 	def_getter(vm, o, "size", size_getter(.Map))
 }
 

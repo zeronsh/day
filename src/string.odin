@@ -275,13 +275,17 @@ unit_find :: proc "contextless" (h: [^]$H, n: int, c: H, from: int) -> int {
 @(private = "file") units_find :: proc "contextless" (h: [^]$H, hn: int, p: [^]$N, pn: int, from: int) -> int {
 	W :: Lanes / size_of(H)
 	V :: #simd[W]H
+	S :: SCAN_BYTES / size_of(H)
 	last := hn - pn
 	if from > last { return -1 }
 	a, z := H(p[0]), H(p[pn - 1])
 	va, vz := V(a), V(z)
 	i := from
 	for ; i + pn - 1 + W <= hn; i += W {
-		for i + pn - 1 + SCAN_BYTES / size_of(H) <= hn && simd.reduce_max(simd.bit_and(scan_equal(h[i:], a), scan_equal(h[i + pn - 1:], z))) == 0 { i += SCAN_BYTES / size_of(H) }
+		for i + pn - 1 + 2 * S <= hn {
+			if simd.reduce_max(simd.bit_or(simd.bit_and(scan_equal(h[i:], a), scan_equal(h[i + pn - 1:], z)), simd.bit_and(scan_equal(h[i + S:], a), scan_equal(h[i + S + pn - 1:], z)))) != 0 { break }
+			i += 2 * S
+		}
 		if i + pn - 1 + W > hn { break }
 		m := mask_bits(simd.bit_and(match_mask(h[i:], va), match_mask(h[i + pn - 1:], vz)))
 		for m != 0 {

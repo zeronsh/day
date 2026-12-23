@@ -319,7 +319,7 @@ clone_plain :: proc "contextless" (vm: ^VM, from: ^Object) -> ^Object {
 EXCLUDED_MAX :: 16
 
 @(private = "file")
-copy_plain :: proc "contextless" (vm: ^VM, to, from: ^Object, excluded: []Value) -> (handled: bool, ok: bool) {
+copy_plain :: proc "contextless" (vm: ^VM, to, from: ^Object, excluded: []Value, fresh := false) -> (handled: bool, ok: bool) {
 	if len(excluded) > EXCLUDED_MAX { return false, true }
 	skip: [EXCLUDED_MAX]Key
 	for x, j in excluded { skip[j] = to_key(vm, x) or_return }
@@ -338,6 +338,10 @@ copy_plain :: proc "contextless" (vm: ^VM, to, from: ^Object, excluded: []Value)
 		if e.key == 0 || .Enumerable not_in e.attrs || key_is_private(e.key) { continue }
 		for x in skip[:len(excluded)] { if x == e.key { continue next_entry } }
 		v := slot_ptr(from, int(e.slot))^
+		if fresh {
+			slot_add(vm, to, e.key, v, ATTR_DEFAULT)
+			continue
+		}
 		p, attrs, found := slot_find(vm, to, e.key)
 		switch {
 		case !found: slot_add(vm, to, e.key, v, ATTR_DEFAULT)
@@ -371,7 +375,7 @@ rest_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool)
 	if is_nullish(r[ins_b(i)]) { return fail(throw_type(vm, "Cannot destructure %s", r[ins_b(i)])) }
 	o := new_object(vm, vm.protos[.Object])
 	if is_plain_source(r[ins_b(i)]) {
-		handled := copy_plain(vm, o, as_object(r[ins_b(i)]), r[ins_a(i) + 1:][:ins_c(i)]) or_return
+		handled := copy_plain(vm, o, as_object(r[ins_b(i)]), r[ins_a(i) + 1:][:ins_c(i)], true) or_return
 		if handled {
 			r[ins_a(i)] = from_cell(o)
 			return true
