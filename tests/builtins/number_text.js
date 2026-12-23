@@ -3,7 +3,7 @@ const mix = (s) => { for (let i = 0; i < s.length; i++) sum = (Math.imul(sum, 31
 let x = 88172645;
 const next = () => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return x >>> 0; };
 for (let i = 0; i < 20000; i++) {
-  const m = next() * 2 ** (next() % 21), d = 10 ** (next() % 24), v = (i & 1 ? -1 : 1) * m / d;
+  const m = next() * 2 ** (next() % 21), d = Number("1e" + next() % 24), v = (i & 1 ? -1 : 1) * m / d;
   const places = next() % 21;
   mix(String(v)); mix(JSON.stringify([v])); mix(v.toFixed(places)); mix([v, 1].join()); mix(JSON.stringify({ v, big: "k" }));
   mix(String(parseFloat(v)));
