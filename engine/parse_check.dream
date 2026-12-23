@@ -1,0 +1,484 @@
+use ast.{ClassId, FuncId, HeadKind, Id, List, PropKind, RequestId, ScopeId, Tree}
+use names.Name
+use parser.{Goal, Options, parse}
+
+struct Dump {
+    out: Vec<u8> = []
+}
+
+@inline
+fn flag(x: bool) -> u32 { if x { 1 } else { 0 } }
+
+impl Dump {
+    fn put(mut self, s: str)
+        needs Alloc
+    {
+        self.out.extend(s.bytes())
+    }
+    fn text(mut self, s: [u8])
+        needs Alloc
+    {
+        self.put("\"")
+        for c in s {
+            if c > 32 && c < 127 && c != b'"' && c != b'\\' {
+                self.out.push(c)
+            } else {
+                self.put("\\{c};")
+            }
+        }
+        self.put("\"")
+    }
+    fn name(mut self, t: Tree, n: Name)
+        needs Alloc
+    {
+        self.text(t.name_bytes(n))
+    }
+    fn scope(mut self, t: Tree, id: ScopeId)
+        needs Alloc
+    {
+        if id.is_none() { self.put(" _"); return }
+        let s = t.scope(id)
+        self.put(" [{s.kind as u8} {flag(s.has_direct_eval)} f{t.func(s.func).pos}")
+        if s.parent.is_some() {
+            let up = t.scope(s.parent)
+            self.put(" u{up.kind as u8},{up.count},{t.func(up.func).pos}")
+        }
+        for id in t.decls_of(id) {
+            let d = t.decl(id)
+            self.put(" ")
+            self.name(t, d.name)
+            self.put("{d.kind as u8},{flag(d.annexb)},{d.pos}")
+            if d.func.is_some() { self.put(",{t.func(d.func).pos}") }
+        }
+        self.put("]")
+    }
+    fn func(mut self, t: Tree, id: FuncId)
+        needs Alloc
+    {
+        if id.is_none() { self.put(" _"); return }
+        let f = t.func(id)
+        self.put(" (func {f.pos} {f.end} {f.params_pos} k{f.kind as u8} n")
+        self.name(t, f.name)
+        self.put(" l{f.length} c{f.inner_count} ")
+        for x in [
+            f.is_async,
+            f.is_generator,
+            f.is_strict,
+            f.simple_params,
+            f.has_dup_params,
+            f.called,
+            f.uses_args(),
+            f.uses_this(),
+            f.uses_super(),
+            f.uses_new_target(),
+            f.has_direct_eval()
+        ] {
+            self.put("{flag(x)}")
+        }
+        if f.parent.is_some() { self.put(" p{t.func(f.parent).pos},{t.func(f.parent).kind as u8}") }
+        self.scope(t, f.param_scope)
+        if f.body_scope != f.param_scope { self.scope(t, f.body_scope) }
+        self.list(t, f.params)
+        self.node(t, f.rest)
+        self.node(t, f.expr_body)
+        self.list(t, f.body)
+        self.put(")")
+    }
+    fn class(mut self, t: Tree, id: ClassId)
+        needs Alloc
+    {
+        let c = t.class(id)
+        self.put(" (class {c.pos} {c.end} ")
+        self.name(t, c.name)
+        self.scope(t, c.name_scope)
+        self.node(t, c.heritage)
+        self.func(t, c.ctor)
+        self.func(t, c.field_init)
+        self.func(t, c.static_init)
+        for m in t.items(c.members) { self.node(t, m) }
+        self.put(")")
+    }
+    fn list(mut self, t: Tree, xs: List)
+        needs Alloc
+    {
+        self.put(" (")
+        for x in t.items(xs) { self.node(t, x) }
+        self.put(")")
+    }
+    fn many(mut self, t: Tree, xs: [Id])
+        needs Alloc
+    {
+        for x in xs { self.node(t, x) }
+    }
+    fn bits(mut self, low: u32, high: u32)
+        needs Alloc
+    {
+        self.put("{high as u64 << 32 | low as u64}")
+    }
+    fn key(mut self, t: Tree, k: Id)
+        needs Alloc
+    {
+        self.put(" (key {t.pos(k)} ")
+        match t.what(k) {
+            Key { quoted, name } => {
+                self.put("{flag(quoted)} ")
+                self.name(t, name)
+            }
+            Num { low, high } => {
+                self.put("2 ")
+                self.bits(low, high)
+            }
+            Computed { x } => {
+                self.put("3 ")
+                self.node(t, x)
+            }
+            PrivateName { name, .. } => {
+                self.put("4 ")
+                self.name(t, name)
+            }
+            _ => self.put("?")
+        }
+        self.put(")")
+    }
+    fn from(mut self, t: Tree, id: RequestId)
+        needs Alloc
+    {
+        let r = t.request(id)
+        self.put(" (from {r.pos} ")
+        self.text(t.text(r.specifier))
+        var i = 0usize
+        while i < t.count(r.attrs) {
+            self.put(" ")
+            self.text(t.text_of(t.item(r.attrs, i)))
+            self.text(t.text_of(t.item(r.attrs, i + 1)))
+            i += 2
+        }
+        self.put(")")
+    }
+    fn some_text(mut self, t: Tree, x: Id)
+        needs Alloc
+    {
+        if x.is_none() { self.put("_") } else { self.text(t.text_of(x)) }
+    }
+    fn node(mut self, t: Tree, x: Id)
+        needs Alloc
+    {
+        if x.is_none() { self.put(" _"); return }
+        match t.what(x) {
+            Default { target, init } => {
+                self.put(" (def")
+                self.many(t, [target, init])
+                self.put(")")
+                return
+            }
+            Declarator { target, init } => {
+                self.put(" ({t.pos(x)}")
+                self.many(t, [target, init])
+                self.put(")")
+                return
+            }
+            Prop { kind, fixed, key, value } => {
+                let k = kind as u8
+                self.put(" (prop {t.pos(x)} {if k < 5 { k } else if kind == Field { 6 } else { 8 }} {flag(fixed)}")
+                if key.is_some() { self.key(t, key) }
+                self.node(t, value)
+                self.put(")")
+                return
+            }
+            _ => {}
+        }
+        self.put(" ({t.pos(x)} ")
+        match t.what(x) {
+            Ident { name, .. } => { self.put("id "); self.name(t, name) }
+            Num { low, high } => { self.put("num "); self.bits(low, high) }
+            Str { text } => { self.put("str "); self.text(t.text(text)) }
+            BigInt { digits } => { self.put("big "); self.text(t.text(digits)) }
+            Regex { .. } => {
+                let (pattern, flags) = t.regex(x)
+                self.put("re ")
+                self.text(pattern)
+                self.text(flags)
+            }
+            Template { parts } => {
+                self.put("tpl")
+                for i in 0..t.count(parts) {
+                    let part = t.item(parts, i)
+                    if i % 2 == 0 {
+                        self.put(" ");
+                        self.some_text(t, part)
+                    } else {
+                        self.node(t, part)
+                    }
+                }
+            }
+            Tagged { tag, parts } => {
+                self.put("tag")
+                self.node(t, tag)
+                for i in 0..t.count(parts) {
+                    let part = t.item(parts, i)
+                    if i % 3 == 0 { self.put(" ") }
+                    if i % 3 == 2 { self.node(t, part) } else { self.some_text(t, part) }
+                }
+            }
+            Undefined => self.put("lit 0")
+            Null => self.put("lit 1")
+            True => self.put("lit 2")
+            False => self.put("lit 3")
+            This { .. } => self.put("lit 4")
+            Super { .. } => self.put("super")
+            Array { items } => { self.put("arr"); self.list(t, items) }
+            Object { props } => { self.put("obj"); for p in t.items(props) { self.node(t, p) } }
+            Function { func } => { self.put("fn"); self.func(t, func) }
+            Class { class } => { self.put("cls"); self.class(t, class) }
+            Unary { op, x } => { self.put("un {op as u8}"); self.node(t, x) }
+            Update { inc, prefix, x } => {
+                self.put("up {flag(inc)}{flag(prefix)}");
+                self.node(t, x)
+            }
+            Binary { op, l, r } => { self.put("bin {op as u8}"); self.many(t, [l, r]) }
+            Logical { op, l, r } => { self.put("log {op as u8}"); self.many(t, [l, r]) }
+            Assign { target, value } => { self.put("set"); self.many(t, [target, value]) }
+            AssignBinary { op, target, value } => {
+                self.put("set2 {op as u8}");
+                self.many(t, [target, value])
+            }
+            AssignLogical { op, target, value } => {
+                self.put("set3 {op as u8}");
+                self.many(t, [target, value])
+            }
+            Cond { test, arms } => {
+                self.put("cond");
+                self.many(t, [test, t.pair(arms).0, t.pair(arms).1])
+            }
+            Call { optional, callee, args } => {
+                self.put("call {flag(optional)}");
+                self.node(t, callee);
+                self.list(t, args)
+            }
+            New { callee, args } => { self.put("new"); self.node(t, callee); self.list(t, args) }
+            Member { optional, obj, name } => {
+                self.put("mem {t.start(x)} {flag(optional)}")
+                self.node(t, obj)
+                self.put(" ")
+                self.name(t, name)
+            }
+            Index { optional, obj, index } => {
+                self.put("idx {flag(optional)}");
+                self.many(t, [obj, index])
+            }
+            Private { optional, obj, name } => {
+                self.put("priv {flag(optional)}")
+                self.node(t, obj)
+                self.put(" ")
+                self.private_name(t, name)
+            }
+            PrivateIn { name, obj } => {
+                self.put("privin ")
+                self.private_name(t, name)
+                self.node(t, obj)
+            }
+            Chain { x } => { self.put("chain"); self.node(t, x) }
+            Seq { items } => { self.put("seq"); self.list(t, items) }
+            Spread { x, .. } => { self.put("spread"); self.node(t, x) }
+            Yield { delegate, x } => { self.put("yield {flag(delegate)}"); self.node(t, x) }
+            Await { x } => { self.put("await"); self.node(t, x) }
+            NewTarget => self.put("meta 0")
+            ImportMeta => self.put("meta 1")
+            ImportCall { spec, options } => { self.put("import"); self.many(t, [spec, options]) }
+            Paren { x } => { self.put("paren"); self.node(t, x) }
+            ArrayPattern { items, rest } => {
+                self.put("parr")
+                for e in t.items(items) { self.node(t, e) }
+                self.put(" ...")
+                self.node(t, rest)
+            }
+            ObjectPattern { props, rest } => {
+                self.put("pobj")
+                for p in t.items(props) {
+                    if t.what(p) is Prop { key, value, .. } {
+                        self.key(t, key);
+                        self.node(t, value)
+                    }
+                }
+                self.put(" ...")
+                self.node(t, rest)
+            }
+            Expr { x } => { self.put("expr"); self.node(t, x) }
+            Var { kind, decls } => {
+                self.put("var {kind as u8}");
+                for d in t.items(decls) { self.node(t, d) }
+            }
+            FuncDecl { hoist, func } => { self.put("fdecl {flag(hoist)}"); self.func(t, func) }
+            ClassDecl { class } => { self.put("cdecl"); self.class(t, class) }
+            Block { body, scope } => { self.put("block"); self.scope(t, scope); self.list(t, body) }
+            If { test, arms } => {
+                self.put("if");
+                self.many(t, [test, t.pair(arms).0, t.pair(arms).1])
+            }
+            For { head } => {
+                let l = t.loop_of(head)
+                self.put("for")
+                self.many(t, [l.init, l.test, l.update, l.body])
+                self.scope(t, l.scope)
+            }
+            ForIn { kind, each } => {
+                let l = t.each_of(each)
+                self.put("forin {kind as u8}")
+                self.many(t, [l.target, l.init, l.x, l.body])
+                self.scope(t, l.scope)
+            }
+            ForOf { kind, waits, each } => {
+                let l = t.each_of(each)
+                self.put("forof {kind as u8} {flag(waits)}")
+                self.many(t, [l.target, l.x, l.body])
+                self.scope(t, l.scope)
+            }
+            While { test, body } => { self.put("while"); self.many(t, [test, body]) }
+            DoWhile { body, test } => { self.put("do"); self.many(t, [body, test]) }
+            Return { x } => { self.put("ret"); self.node(t, x) }
+            Break { label } => { self.put("break "); self.name(t, label) }
+            Continue { label } => { self.put("cont "); self.name(t, label) }
+            Throw { x } => { self.put("throw"); self.node(t, x) }
+            Try { parts } => {
+                let p = t.try_of(parts)
+                self.put("try")
+                self.node(t, p.block)
+                self.scope(t, p.scope)
+                self.many(t, [p.param, p.handler, p.finalizer])
+            }
+            Switch { x, block } => {
+                self.put("switch")
+                self.node(t, x)
+                if t.what(block) is Block { body, scope } {
+                    self.scope(t, scope)
+                    for c in t.items(body) {
+                        if t.what(c) is Case { test, body } {
+                            self.put(" (case")
+                            self.node(t, test)
+                            self.list(t, body)
+                            self.put(")")
+                        }
+                    }
+                }
+            }
+            Labeled { label, body } => {
+                self.put("label ");
+                self.name(t, label);
+                self.node(t, body)
+            }
+            With { obj, block } => {
+                self.put("with")
+                self.node(t, obj)
+                if t.what(block) is Scoped { body, scope } {
+                    self.scope(t, scope);
+                    self.node(t, body)
+                }
+            }
+            Empty => self.put("empty")
+            Debugger => self.put("debugger")
+            Import { specs, request } => {
+                self.put("imp")
+                for s in t.items(specs) { self.spec(t, s) }
+                self.from(t, request)
+            }
+            Export { is_default, decl, specs } => {
+                self.put("exp {flag(is_default)}")
+                self.node(t, decl)
+                for s in t.items(specs) { self.spec(t, s) }
+            }
+            ExportFrom { specs, request } => {
+                self.put("exp 0 _")
+                for s in t.items(specs) { self.spec(t, s) }
+                self.from(t, request)
+            }
+            _ => self.put("?")
+        }
+        self.put(")")
+    }
+    fn private_name(mut self, t: Tree, x: Id)
+        needs Alloc
+    {
+        if t.what(x) is PrivateName { name, .. } { self.name(t, name) }
+    }
+    fn spec(mut self, t: Tree, x: Id)
+        needs Alloc
+    {
+        self.put(" ({t.pos(x)} ")
+        match t.what(x) {
+            ImportSpec { imported, local } => {
+                self.put("0 ");
+                self.name(t, imported);
+                self.name(t, local)
+            }
+            ImportStar { local } => { self.put("1 "); self.name(t, local) }
+            ExportSpec { local, exported } => {
+                self.put("0 ");
+                self.name(t, local);
+                self.name(t, exported)
+            }
+            ExportStar => self.put("1 ")
+            ExportNamespace { exported } => { self.put("1 "); self.name(t, exported) }
+            _ => self.put("?")
+        }
+        self.put(")")
+    }
+}
+
+fn run(mut d: Dump, path: str, text: [u8], options: Options, tag: str, whole: bool)
+    needs Alloc
+{
+    d.put("{path} {tag} ")
+    let tree = parse(text, options) catch {
+        e => {
+            d.put("{e.pos} ")
+            d.out.extend(e.message)
+            d.put("\n")
+            return
+        }
+    }
+    if whole { d.func(tree, tree.root) } else { d.put("ok") }
+    d.put("\n")
+}
+
+fn sizes(tree: Tree)
+    needs Out
+{
+    Out.println("nodes {tree.nodes.len} words {tree.words.len} funcs {tree.funcs.len} scopes {tree.scopes.len} decls {tree.decls.len} names {tree.names.count()}")
+}
+
+fn load(path: str) -> Vec<u8>
+    needs Alloc, Fs
+    fails IoError
+{
+    let file = Fs.open(path)?
+    defer Fs.close(move file)
+    Fs.read_bytes(file)?
+}
+
+fn main(args: [str])
+    needs Alloc, Fs, Out
+    fails IoError
+{
+    let mode = args.at(1) else { "check" }
+    let path = args.at(2) else { "" }
+    if mode == "time" || mode == "sizes" {
+        let data = load(path)?
+        let n = if args.at(3) is Some(a) { a.to_usize() else { 1 } } else { 1 }
+        for i in 0..n {
+            provide Alloc = Arena(1.mib())
+            let tree = parse(data) else { return Out.println("rejected") }
+            if mode == "sizes" { sizes(tree) }
+        }
+        return
+    }
+    let list = Fs.read_text(path)?
+    for path in list.lines() {
+        provide Alloc = Arena(1.mib())
+        let data = load(path) else { continue }
+        var d = Dump {}
+        run(mut d, path, data, Options {}, "script", mode == "dump")
+        run(mut d, path, data, Options { strict: true }, "strict", mode == "dump")
+        run(mut d, path, data, Options { goal: Module }, "module", mode == "dump")
+        Out.write(d.out)
+    }
+}

@@ -1,0 +1,977 @@
+use ast.{DeclKind, FuncId, HeadKind, Id, List, Pair, Request, RequestId, ScopeId, VarKind, What}
+use lexer.{Bad, Tok, Token}
+use names.{ASYNC, DEFAULT, DEFAULT_EXPORT, Name, Text}
+use parser.{Block, Label, Mark, Mention, NO_POS, Parser, set}
+
+@derive(Eq)
+pub enum Place { List, CaseList, Branch, IfBranch, LabelList, LabelBranch }
+
+impl Place {
+    @inline
+    fn in_list(self) -> bool { self == List || self == CaseList }
+}
+
+struct Using {
+    kind: VarKind
+}
+
+const NOT_ALONE: str = "Lexical declaration cannot appear in a single-statement context"
+
+fn head_of(kind: VarKind) -> HeadKind {
+    match kind {
+        Var => Var
+        Let => Let
+        Const => Const
+        Using => Using
+        AwaitUsing => AwaitUsing
+    }
+}
+
+impl Parser {
+    pub fn statements(mut self, end: Tok) -> List
+        needs Alloc
+        fails Bad
+    {
+        self.statements_to(end, self.stack.len)?
+    }
+
+    pub fn statements_to(mut self, end: Tok, mark: usize) -> List
+        needs Alloc
+        fails Bad
+    {
+        while self.tok.kind != end {
+            let s = self.statement(List)?
+            self.push(s)
+        }
+        self.take(mark)
+    }
+
+    fn block(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        self.expect(LBrace)?
+        let block = self.open_block(Block)
+        let body = self.statements(RBrace)?
+        self.close_block(block)?
+        self.lex_next()?
+        self.node(pos, Block { body, scope: block.scope })
+    }
+
+    fn paren_expr(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        self.expect(LParen)?
+        let x = self.expr()?
+        self.expect(RParen)?
+        x
+    }
+
+    fn loop_body(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        self.now.loops += 1
+        self.now.breakables += 1
+        let s = self.statement(Branch)?
+        self.now.loops -= 1
+        self.now.breakables -= 1
+        s
+    }
+
+    pub fn statement(mut self, place: Place) -> Id
+        needs Alloc
+        fails Bad
+    {
+        self.check_depth()?
+        let pos = self.tok.pos
+        match self.tok.kind {
+            LBrace => return self.block()?
+            Semi => {
+                self.lex_next()?
+                return self.node(pos, Empty)
+            }
+            Var => {
+                self.lex_next()?
+                return self.var_statement(Var, pos)?
+            }
+            Const => {
+                if !place.in_list() { fail self.unexpected() }
+                self.lex_next()?
+                return self.var_statement(Const, pos)?
+            }
+            Let => if !self.tok.escaped {
+                let mark = self.mark()
+                self.lex_next()?
+                let k = self.tok.kind
+                if k == LBracket ||
+                    (k == LBrace || k.is_word()) && (place.in_list() || !self.tok.nl)
+                {
+                    if !place.in_list() { fail self.fault(pos, NOT_ALONE) }
+                    return self.var_statement(Let, pos)?
+                }
+                self.reset(mark)
+            }
+            Using | Await => if self.using_kind(false)? is Some(kind) {
+                let around = self.tree.scope(self.scope).kind
+                if place != List || around == Script || around == Eval { fail self.unexpected() }
+                if kind == AwaitUsing { self.await_using()? }
+                self.lex_next()?
+                return self.var_statement(kind, pos)?
+            }
+            Function => return self.function_statement(place, pos, false)?
+            Async => if !self.tok.escaped {
+                let mark = self.mark()
+                self.lex_next()?
+                if self.tok.kind == Function && !self.tok.nl {
+                    return self.function_statement(place, pos, true)?
+                }
+                self.reset(mark)
+            }
+            Class => {
+                if !place.in_list() { fail self.unexpected() }
+                let class = self.class(true, false)?
+                self.declare(self.tree.class(class).name, Class, pos)?
+                return self.node(pos, ClassDecl { class })
+            }
+            If => {
+                self.lex_next()?
+                let test = self.paren_expr()?
+                let yes = self.statement(IfBranch)?
+                let no = if self.eat(Else)? { self.statement(IfBranch)? } else { Id {} }
+                let arms = self.pair(yes, no)
+                return self.node(pos, If { test, arms })
+            }
+            For => return self.for_statement()?
+            While => {
+                self.mark_loop_labels(pos)
+                self.lex_next()?
+                let test = self.paren_expr()?
+                let body = self.loop_body()?
+                return self.node(pos, While { test, body })
+            }
+            Do => {
+                self.mark_loop_labels(pos)
+                self.lex_next()?
+                let body = self.loop_body()?
+                self.expect(While)?
+                let test = self.paren_expr()?
+                self.eat(Semi)?
+                return self.node(pos, DoWhile { body, test })
+            }
+            Return => {
+                if !self.now.can_return { fail self.fault(pos, "Illegal return statement") }
+                self.lex_next()?
+                let k = self.tok.kind
+                let x = if k != Semi && k != RBrace && k != End && !self.tok.nl {
+                    self.expr()?
+                } else {
+                    Id {}
+                }
+                self.semi()?
+                return self.node(pos, Return { x })
+            }
+            Break => {
+                self.lex_next()?
+                let label = self.jump_label(false)?
+                if label.is_none() && self.now.breakables == 0 {
+                    fail self.fault(pos, "Illegal break statement")
+                }
+                return self.node(pos, Break { label })
+            }
+            Continue => {
+                self.lex_next()?
+                let label = self.jump_label(true)?
+                if self.now.loops == 0 {
+                    fail self.fault(
+                        pos,
+                        "Illegal continue statement: no surrounding iteration statement"
+                    )
+                }
+                return self.node(pos, Continue { label })
+            }
+            Throw => {
+                self.lex_next()?
+                if self.tok.nl { fail self.fault(self.tok.pos, "Illegal newline after throw") }
+                let x = self.expr()?
+                self.semi()?
+                return self.node(pos, Throw { x })
+            }
+            Try => return self.try_statement()?
+            Switch => return self.switch_statement()?
+            With => {
+                if self.strict {
+                    fail self.fault(pos, "Strict mode code may not include a with statement")
+                }
+                self.lex_next()?
+                let obj = self.paren_expr()?
+                let at = self.tok.pos
+                let block = self.open_block(With)
+                let body = self.statement(Branch)?
+                self.close_block(block)?
+                let inner = self.node(at, Scoped { body, scope: block.scope })
+                return self.node(pos, With { obj, block: inner })
+            }
+            Debugger => {
+                self.lex_next()?
+                self.semi()?
+                return self.node(pos, Debugger)
+            }
+            Import => {
+                let mark = self.mark()
+                self.lex_next()?
+                if self.tok.kind != LParen && self.tok.kind != Dot {
+                    if !self.at_module_level(place) {
+                        fail self.fault(pos, "Cannot use import statement outside a module")
+                    }
+                    return self.import_statement(pos)?
+                }
+                self.reset(mark)
+            }
+            Arguments => if self.now.no_arguments {
+                let mark = self.mark()
+                self.lex_next()?
+                if self.tok.kind == Colon { return self.labeled(pos, mark.tok.name, place)? }
+                self.reset(mark)
+            }
+            Export => {
+                if !self.at_module_level(place) { fail self.unexpected() }
+                return self.export_statement()?
+            }
+            _ => {}
+        }
+        let x = self.expr()?
+        if self.tok.kind == Colon && self.what(x) is Ident { name, .. } {
+            return self.labeled(self.tree.pos(x), name, place)?
+        }
+        self.semi()?
+        self.node(pos, Expr { x })
+    }
+
+    fn at_module_level(self, place: Place) -> bool {
+        self.module && self.tree.scope(self.scope).kind == Module && place.in_list()
+    }
+
+    fn await_using(mut self)
+        needs Alloc
+        fails Bad
+    {
+        if self.now.no_await { fail self.unexpected() }
+        self.now.await_pos = self.tok.pos + 1
+        self.lex_next()?
+    }
+
+    fn mark_loop_labels(mut self, pos: u32) {
+        var i = self.labels.len
+        while i > self.now.label_base {
+            i -= 1
+            if self.labels[i].target != pos { break }
+            self.labels[i].is_loop = true
+        }
+    }
+
+    fn labeled(mut self, pos: u32, name: Name, place: Place) -> Id
+        needs Alloc
+        fails Bad
+    {
+        for i in self.now.label_base..self.labels.len {
+            if self.labels[i].name == name {
+                fail self.fault_name(pos, "Label '", name, "' has already been declared")
+            }
+        }
+        self.lex_next()?
+        let mark = self.labels.len
+        let target = self.tok.pos
+        var i = mark
+        while i > self.now.label_base {
+            i -= 1
+            if self.labels[i].target != pos { break }
+            self.labels[i].target = target
+        }
+        self.labels.push(Label { name, target, is_loop: false })
+        let body = self.statement(
+            if place.in_list() || place == LabelList { LabelList } else { LabelBranch }
+        )?
+        self.labels.truncate(mark)
+        self.node(pos, Labeled { label: name, body })
+    }
+
+    fn jump_label(mut self, needs_loop: bool) -> Name
+        needs Alloc
+        fails Bad
+    {
+        var label = Name {}
+        if self.tok.kind.is_word() && !self.tok.nl {
+            self.check_word(self.tok)?
+            label = self.tok.name
+            var found = false
+            for i in self.now.label_base..self.labels.len {
+                let l = self.labels[i]
+                if l.name == label && (l.is_loop || !needs_loop) { found = true }
+            }
+            if !found { fail self.fault_name(self.tok.pos, "Undefined label '", label, "'") }
+            self.lex_next()?
+        }
+        self.semi()?
+        label
+    }
+
+    fn using_kind(mut self, in_for: bool) -> VarKind?
+        needs Alloc
+        fails Bad
+    {
+        if self.tok.escaped { return None }
+        if self.tok.kind == Await && !self.now.is_async { return None }
+        let mark = self.mark()
+        let kind = self.using_ahead(in_for)?
+        self.reset(mark)
+        kind
+    }
+
+    fn using_ahead(mut self, in_for: bool) -> VarKind?
+        needs Alloc
+        fails Bad
+    {
+        var kind = VarKind.Using
+        if self.tok.kind == Await {
+            self.lex_next()?
+            if !self.is_word(Using) || self.tok.nl { return None }
+            kind = AwaitUsing
+        }
+        self.lex_next()?
+        if self.tok.nl || !self.tok.kind.is_word() { return None }
+        if in_for && kind == Using && self.is_word(Of) {
+            self.lex_next()?
+            if self.tok.kind != Assign { return None }
+        }
+        Some(kind)
+    }
+
+    fn var_list(mut self, kind: VarKind, in_for: bool) -> List
+        needs Alloc
+        fails Bad
+    {
+        let decl_kind: DeclKind = match kind {
+            Var => Var
+            Let => Let
+            _ => Const
+        }
+        let uses = kind == Using || kind == AwaitUsing
+        let mark = self.stack.len
+        loop {
+            let pos = self.tok.pos
+            if uses && !self.tok.kind.is_word() { fail self.unexpected() }
+            let target = self.binding(decl_kind)?
+            var init = Id {}
+            if self.eat(Assign)? {
+                init = self.value(in_for)?
+            } else if !(in_for &&
+                self.stack.len == mark &&
+                (self.tok.kind == In || self.is_word(Of)))
+            {
+                if self.is_pattern(target) {
+                    fail self.fault(
+                        self.tok.pos,
+                        "Missing initializer in destructuring declaration"
+                    )
+                }
+                if decl_kind == Const {
+                    fail self.fault(self.tok.pos, "Missing initializer in const declaration")
+                }
+            }
+            let d = self.node(pos, Declarator { target, init })
+            self.push(d)
+            if !self.eat(Comma)? { break }
+        }
+        self.take(mark)
+    }
+
+    fn var_statement(mut self, kind: VarKind, pos: u32) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let decls = self.var_list(kind, false)?
+        self.semi()?
+        self.node(pos, Var { kind, decls })
+    }
+
+    fn function_statement(mut self, place: Place, pos: u32, is_async: bool) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let wrap = place == IfBranch
+        if !place.in_list() && (self.strict || is_async || !wrap && place != LabelList) {
+            fail self.fault(
+                pos,
+                "Function declarations are not allowed in a single-statement context"
+            )
+        }
+        self.lex_next()?
+        let is_gen = self.tok.kind == Mul
+        if is_gen {
+            if !place.in_list() { fail self.unexpected() }
+            self.lex_next()?
+        }
+        let name = self.binding_name()?
+        if !wrap { return self.function_named(pos, name, is_async, is_gen)? }
+        let block = self.open_block(Block)
+        let s = self.function_named(pos, name, is_async, is_gen)?
+        let mark = self.stack.len
+        self.push(s)
+        let body = self.take(mark)
+        self.close_block(block)?
+        self.node(pos, Block { body, scope: block.scope })
+    }
+
+    fn function_named(mut self, pos: u32, name: Mention, is_async: bool, is_gen: bool) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let func = self.function(Normal, pos, name, is_async, is_gen)?
+        let s = self.node(pos, FuncDecl { hoist: false, func })
+        self.declare_function(s, func, name.pos)?
+        s
+    }
+
+    fn for_kind(mut self) -> VarKind?
+        needs Alloc
+        fails Bad
+    {
+        match self.tok.kind {
+            Var => Some(Var)
+            Const => Some(Const)
+            Let => {
+                if self.tok.escaped { return None }
+                let mark = self.mark()
+                self.lex_next()?
+                let k = self.tok.kind
+                var declares = k == LBracket || k == LBrace || k.is_word()
+                if declares && self.is_word(Of) {
+                    self.lex_next()?
+                    declares = match self.tok.kind {
+                        Assign | Semi | Comma | In => true
+                        _ => self.is_word(Of)
+                    }
+                }
+                self.reset(mark)
+                if declares { Some(Let) } else { None }
+            }
+            Using | Await => self.using_kind(true)?
+            _ => None
+        }
+    }
+
+    fn for_statement(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        self.mark_loop_labels(pos)
+        self.lex_next()?
+        var is_await = false
+        if self.tok.kind == Await {
+            if !self.now.is_async || self.tok.escaped || self.now.no_await {
+                fail self.unexpected()
+            }
+            self.now.await_pos = self.tok.pos + 1
+            is_await = true
+            self.lex_next()?
+        }
+        self.expect(LParen)?
+        let head = self.tok.pos
+        var block = Block {}
+        var init = Id {}
+        if self.for_kind()? is Some(kind) {
+            if kind == AwaitUsing { self.await_using()? }
+            self.lex_next()?
+            if kind != Var { block = self.open_block(Block) }
+            let decls = self.var_list(kind, true)?
+            if self.tok.kind == In || self.is_word(Of) {
+                if self.tree.count(decls) != 1 {
+                    fail self.fault(
+                        head,
+                        "Invalid left-hand side in for-loop: must have a single binding"
+                    )
+                }
+                let is_in = self.tok.kind == In
+                let Declarator { target, init } = self.what(self.tree.item(decls, 0)) else {
+                    fail self.unexpected()
+                }
+                if init.is_some() &&
+                    (!is_in || kind != Var || self.strict || self.is_pattern(target))
+                {
+                    fail self.fault(
+                        head,
+                        "for-loop variable declaration may not have an initializer"
+                    )
+                }
+                if is_in && (kind == Using || kind == AwaitUsing) { fail self.unexpected() }
+                return self.for_each(pos, head_of(kind), target, init, is_await, block)?
+            }
+            init = self.node(head, Var { kind, decls })
+        } else if self.tok.kind != Semi {
+            let first = self.tok
+            let saved = self.cover
+            self.cover = NO_POS
+            var left = self.assign(true)?
+            if self.tok.kind == In || self.is_word(Of) {
+                if self.tok.kind == Of && !first.escaped {
+                    if first.kind == Let {
+                        fail self.fault(
+                            first.pos,
+                            "The left-hand side of a for-of loop may not be 'let'"
+                        )
+                    }
+                    if !is_await && self.what(left) is Ident { name, .. } && name == ASYNC {
+                        fail self.fault(
+                            first.pos,
+                            "The left-hand side of a for-of loop may not be 'async'"
+                        )
+                    }
+                }
+                self.to_target(left)?
+                if !self.is_pattern(left) { self.cover_ok()? }
+                self.cover = saved
+                return self.for_each(pos, Target, left, Id {}, is_await, block)?
+            }
+            self.cover_ok()?
+            self.cover = saved
+            if self.tok.kind == Comma { left = self.seq(head, left, true)? }
+            init = self.node(head, Expr { x: left })
+        }
+        if is_await { fail self.unexpected() }
+        self.expect(Semi)?
+        let test = if self.tok.kind != Semi { self.expr()? } else { Id {} }
+        self.expect(Semi)?
+        let update = if self.tok.kind != RParen { self.expr()? } else { Id {} }
+        self.expect(RParen)?
+        let body = self.loop_body()?
+        if block.scope.is_some() { self.close_block(block)? }
+        let parts = self.words([init.at, test.at, update.at, body.at, block.scope.at])
+        self.node(pos, For { head: parts })
+    }
+
+    fn for_each(
+        mut self,
+        pos: u32,
+        kind: HeadKind,
+        target: Id,
+        init: Id,
+        waits: bool,
+        block: Block
+    ) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let is_in = self.tok.kind == In
+        if is_in && waits { fail self.unexpected() }
+        self.lex_next()?
+        let x = if is_in { self.expr()? } else { self.value()? }
+        self.expect(RParen)?
+        let body = self.loop_body()?
+        if block.scope.is_some() { self.close_block(block)? }
+        let each = self.words([target.at, init.at, x.at, body.at, block.scope.at])
+        self.node(pos, if is_in { ForIn { kind, each } } else { ForOf { kind, waits, each } })
+    }
+
+    fn try_statement(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        self.lex_next()?
+        let body = self.block()?
+        var param = Id {}
+        var handler = Id {}
+        var scope = ScopeId {}
+        if self.eat(Catch)? {
+            let block = self.open_block(Catch)
+            scope = block.scope
+            if self.eat(LParen)? {
+                param = self.binding(CatchParam)?
+                self.expect(RParen)?
+            }
+            handler = self.block()?
+            self.close_block(block, !self.is_pattern(param) && param.is_some())?
+        }
+        let finalizer = if self.eat(Finally)? { self.block()? } else { Id {} }
+        if handler.is_none() && finalizer.is_none() {
+            fail self.fault(self.tok.pos, "Missing catch or finally after try")
+        }
+        let parts = self.words([body.at, param.at, handler.at, finalizer.at, scope.at])
+        self.node(pos, Try { parts })
+    }
+
+    fn switch_statement(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        self.lex_next()?
+        let x = self.paren_expr()?
+        let open = self.tok.pos
+        self.expect(LBrace)?
+        let block = self.open_block(Block)
+        self.now.breakables += 1
+        let mark = self.stack.len
+        var seen_default = false
+        while self.tok.kind != RBrace {
+            let at = self.tok.pos
+            var test = Id {}
+            if self.eat(Case)? {
+                test = self.expr()?
+            } else {
+                if self.tok.kind != Default { fail self.unexpected() }
+                if seen_default {
+                    fail self.fault(at, "More than one default clause in switch statement")
+                }
+                seen_default = true
+                self.lex_next()?
+            }
+            self.expect(Colon)?
+            let inner = self.stack.len
+            while self.tok.kind != Case && self.tok.kind != Default && self.tok.kind != RBrace {
+                let s = self.statement(CaseList)?
+                self.push(s)
+            }
+            let body = self.take(inner)
+            let c = self.node(at, Case { test, body })
+            self.push(c)
+        }
+        let body = self.take(mark)
+        self.now.breakables -= 1
+        self.close_block(block)?
+        self.lex_next()?
+        let inner = self.node(open, Block { body, scope: block.scope })
+        self.node(pos, Switch { x, block: inner })
+    }
+
+    fn expect_word(mut self, k: Tok)
+        needs Alloc
+        fails Bad
+    {
+        if !self.is_word(k) { fail self.unexpected() }
+        self.lex_next()?
+    }
+
+    fn module_name(mut self) -> Name
+        needs Alloc
+        fails Bad
+    {
+        var name = self.tok.name
+        if self.tok.kind == Str {
+            if !is_well_formed(self.tree.text(self.tok.text)) {
+                fail self.fault(
+                    self.tok.pos,
+                    "Invalid module export name: contains unpaired surrogate character"
+                )
+            }
+            name = self.tree.names.intern_value(self.tok.text)
+        } else if !self.tok.kind.is_name() {
+            fail self.unexpected()
+        }
+        self.lex_next()?
+        name
+    }
+
+    fn from_clause(mut self, pos: u32) -> RequestId
+        needs Alloc
+        fails Bad
+    {
+        if self.tok.kind != Str { fail self.unexpected() }
+        let specifier = self.tok.text
+        self.lex_next()?
+        let mark = self.stack.len
+        if self.eat(With)? {
+            self.expect(LBrace)?
+            while self.tok.kind != RBrace {
+                let at = self.tok.pos
+                let key = if self.tok.kind == Str {
+                    self.tree.names.intern_value(self.tok.text)
+                } else {
+                    if !self.tok.kind.is_name() { fail self.unexpected() }
+                    self.tok.name
+                }
+                self.lex_next()?
+                self.expect(Colon)?
+                if self.tok.kind != Str { fail self.unexpected() }
+                var i = mark
+                while i < self.stack.len {
+                    if self.what(Id { at: self.stack[i] }) is Key { name, .. } && name == key {
+                        fail self.fault(at, "Import attributes has a duplicate key")
+                    }
+                    i += 2
+                }
+                let k = self.node(at, Key { quoted: true, name: key })
+                let v = self.node(self.tok.pos, Str { text: self.tok.text })
+                self.push(k)
+                self.push(v)
+                self.lex_next()?
+                if self.tok.kind != RBrace { self.expect(Comma)? }
+            }
+            self.lex_next()?
+        }
+        let attrs = self.take(mark)
+        self.semi()?
+        self.tree.requests.push(Request { specifier, attrs, pos })
+        RequestId { at: self.tree.requests.len as u32 - 1 }
+    }
+
+    fn import_statement(mut self, pos: u32) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let mark = self.stack.len
+        if self.tok.kind == Str {
+            let request = self.from_clause(pos)?
+            return self.node(pos, Import { specs: List {}, request })
+        }
+        var more = true
+        if self.tok.kind.is_word() {
+            let local = self.binding_name()?
+            let s = self.node(local.pos, ImportSpec { imported: DEFAULT, local: local.name })
+            self.push(s)
+            more = self.eat(Comma)?
+        }
+        if more {
+            if self.eat(Mul)? {
+                self.expect_word(As)?
+                let local = self.binding_name()?
+                let s = self.node(local.pos, ImportStar { local: local.name })
+                self.push(s)
+            } else {
+                self.expect(LBrace)?
+                while self.tok.kind != RBrace {
+                    let word = self.tok
+                    let imported = self.module_name()?
+                    var local = Mention { name: imported, pos: word.pos }
+                    if self.is_word(As) {
+                        self.lex_next()?
+                        local = self.binding_name()?
+                    } else {
+                        if !word.kind.is_word() {
+                            fail self.fault(word.pos, "Unexpected token in import specifier")
+                        }
+                        self.check_binding_word(word)?
+                    }
+                    let s = self.node(local.pos, ImportSpec { imported, local: local.name })
+                    self.push(s)
+                    if self.tok.kind != RBrace { self.expect(Comma)? }
+                }
+                self.lex_next()?
+            }
+        }
+        for i in mark..self.stack.len {
+            let s = Id { at: self.stack[i] }
+            let local = match self.what(s) {
+                ImportSpec { local, .. } => local
+                ImportStar { local } => local
+                _ => continue
+            }
+            self.declare(local, Import, self.tree.pos(s))?
+        }
+        let specs = self.take(mark)
+        self.expect_word(From)?
+        let request = self.from_clause(pos)?
+        self.node(pos, Import { specs, request })
+    }
+
+    fn add_export(mut self, local: Name, exported: Name, pos: u32)
+        needs Alloc
+        fails Bad
+    {
+        self.note_export(exported, pos)?
+        let s = self.node(pos, ExportSpec { local, exported })
+        self.push(s)
+    }
+
+    fn note_export(mut self, exported: Name, pos: u32)
+        needs Alloc
+        fails Bad
+    {
+        if self.exported.at(exported.at as usize) else { false } {
+            fail self.fault_name(pos, "Duplicate export of '", exported, "'")
+        }
+        set(mut self.exported, exported.at as usize, true, false)
+    }
+
+    fn export_targets(mut self, x: Id)
+        needs Alloc
+        fails Bad
+    {
+        match self.what(x) {
+            Ident { name, .. } => self.add_export(name, name, self.tree.pos(x))?
+            Default { target, .. } => self.export_targets(target)?
+            Declarator { target, .. } => self.export_targets(target)?
+            Prop { value, .. } => self.export_targets(value)?
+            ArrayPattern { items, rest } => {
+                for i in 0..self.tree.count(items) {
+                    self.export_targets(self.tree.item(items, i))?
+                }
+                self.export_targets(rest)?
+            }
+            ObjectPattern { props, rest } => {
+                for i in 0..self.tree.count(props) {
+                    self.export_targets(self.tree.item(props, i))?
+                }
+                self.export_targets(rest)?
+            }
+            _ => {}
+        }
+    }
+
+    fn export_statement(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        self.lex_next()?
+        let mark = self.stack.len
+        let at = self.tok.pos
+        var decl = Id {}
+        var is_default = false
+        match self.tok.kind {
+            Mul => {
+                self.lex_next()?
+                if self.is_word(As) {
+                    self.lex_next()?
+                    let name_pos = self.tok.pos
+                    let exported = self.module_name()?
+                    self.note_export(exported, name_pos)?
+                    let s = self.node(name_pos, ExportNamespace { exported })
+                    self.push(s)
+                } else {
+                    let s = self.node(at, ExportStar)
+                    self.push(s)
+                }
+                return self.export_from(pos, mark)?
+            }
+            LBrace => {
+                self.lex_next()?
+                let first = self.mark()
+                while self.tok.kind != RBrace {
+                    let spec_pos = self.tok.pos
+                    let local = self.module_name()?
+                    var exported = local
+                    if self.is_word(As) {
+                        self.lex_next()?
+                        exported = self.module_name()?
+                    }
+                    self.add_export(local, exported, spec_pos)?
+                    if self.tok.kind != RBrace { self.expect(Comma)? }
+                }
+                self.lex_next()?
+                if self.is_word(From) { return self.export_from(pos, mark)? }
+                self.check_locals(first)?
+                self.semi()?
+            }
+            Default => {
+                self.lex_next()?
+                is_default = true
+                let after = self.tok.pos
+                let (x, local) = self.export_default(after)?
+                decl = x
+                self.add_export(local, DEFAULT, at)?
+            }
+            Var | Const | Let | Class | Function | Async => {
+                decl = self.statement(List)?
+                match self.what(decl) {
+                    Var { decls, .. } => for i in 0..self.tree.count(decls) {
+                        self.export_targets(self.tree.item(decls, i))?
+                    }
+                    FuncDecl { func, .. } => {
+                        let name = self.tree.func(func).name
+                        self.add_export(name, name, at)?
+                    }
+                    ClassDecl { class } => {
+                        let name = self.tree.class(class).name
+                        self.add_export(name, name, at)?
+                    }
+                    _ => fail self.fault(at, "Unexpected token after export")
+                }
+            }
+            _ => fail self.unexpected()
+        }
+        let specs = self.take(mark)
+        self.node(pos, Export { is_default, decl, specs })
+    }
+
+    fn export_from(mut self, pos: u32, mark: usize) -> Id
+        needs Alloc
+        fails Bad
+    {
+        self.expect_word(From)?
+        let request = self.from_clause(pos)?
+        let specs = self.take(mark)
+        self.node(pos, ExportFrom { specs, request })
+    }
+
+    fn check_locals(mut self, first: Mark)
+        needs Alloc
+        fails Bad
+    {
+        let after = self.mark()
+        self.reset(first)
+        while self.tok.kind != RBrace {
+            let word = self.tok
+            if !word.kind.is_word() {
+                fail self.fault(word.pos, "Unexpected token in export specifier")
+            }
+            self.check_word(word)?
+            self.local_exports.push(Mention { name: word.name, pos: word.pos })
+            self.lex_next()?
+            if self.is_word(As) {
+                self.lex_next()?
+                self.lex_next()?
+            }
+            self.eat(Comma)?
+        }
+        self.reset(after)
+    }
+
+    fn export_default(mut self, pos: u32) -> (Id, Name)
+        needs Alloc
+        fails Bad
+    {
+        var is_async = false
+        if self.is_word(Async) {
+            let mark = self.mark()
+            self.lex_next()?
+            is_async = self.tok.kind == Function && !self.tok.nl
+            if !is_async { self.reset(mark) }
+        }
+        if self.tok.kind == Function {
+            self.lex_next()?
+            let is_gen = self.eat(Mul)?
+            if self.tok.kind != LParen {
+                let name = self.binding_name()?
+                return (self.function_named(pos, name, is_async, is_gen)?, name.name)
+            }
+            let func = self.function(Normal, pos, Mention { name: Name {}, pos }, is_async, is_gen)?
+            self.add_decl(self.scope, DEFAULT_EXPORT, Function, pos, func)
+            return (self.node(pos, FuncDecl { hoist: false, func }), DEFAULT_EXPORT)
+        }
+        if self.tok.kind == Class {
+            let class = self.class(true, true)?
+            let name = self.tree.class(class).name
+            let local = if name.is_none() { DEFAULT_EXPORT } else { name }
+            self.declare(local, Class, pos)?
+            return (self.node(pos, ClassDecl { class }), local)
+        }
+        let x = self.value()?
+        self.add_decl(self.scope, DEFAULT_EXPORT, Let, pos, FuncId {})
+        self.semi()?
+        (x, DEFAULT_EXPORT)
+    }
+}
+
+fn is_well_formed(text: [u8]) -> bool {
+    var before = 0u8
+    for c in text {
+        if before == 0xed && c >= 0xa0 { return false }
+        before = c
+    }
+    true
+}

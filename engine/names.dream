@@ -163,6 +163,20 @@ impl Names {
         self.kept.extend(bytes)
         Text { from, len: bytes.len as u32 }
     }
+    pub fn text_of(mut self, name: Name) -> Text
+        needs Alloc
+    {
+        if name.at < FIRST_OWN { return self.keep(WORDS[name.at as usize].bytes()) }
+        self.entries[(name.at - FIRST_OWN) as usize].text
+    }
+    pub fn intern_value(mut self, text: Text) -> Name
+        needs Alloc
+    {
+        if text.len == 0 { return Name {} }
+        let word = word_of(self.text(text))
+        if word != 0 { return Name { at: word as u32 } }
+        self.intern_text(text)
+    }
     pub fn intern(mut self, bytes: [u8]) -> Name
         needs Alloc
     {

@@ -1,0 +1,1140 @@
+use ast.{
+    ClassId, DIRECT_EVAL, Decl, DeclId, DeclKind, Func, FuncId, FuncKind, Id, List, Node, Pair,
+    PropKind, Scope, ScopeId, ScopeKind, Tree, What
+}
+use here.here
+use lexer.{Bad, Tok, Token, at, skip_line, tok_of}
+use names.{ARGUMENTS, EVAL, LET, Name, Text}
+use parser_expr
+use parser_stmt
+
+@derive(Eq, Debug)
+pub enum Goal { Script, Module, Eval, FunctionBody }
+
+pub struct Options {
+    pub goal: Goal = Script
+    pub strict: bool = false
+    pub allow_new_target: bool = false
+    pub allow_super_prop: bool = false
+    pub allow_super_call: bool = false
+    pub in_class_field: bool = false
+    pub allow_await: bool = false
+    pub private_names: [[u8]] = []
+    pub params_end: u32 = 0
+    pub stack: usize = DEFAULT_STACK
+}
+
+pub struct Form {
+    pub kind: FuncKind
+    pub name: [u8]
+    pub is_async: bool
+    pub is_generator: bool
+    pub strict: bool
+    pub module: bool
+    pub named_expression: bool
+    pub pos: u32
+    pub params_pos: u32
+    pub end: u32
+}
+
+pub struct SyntaxError {
+    pub pos: u32
+    pub message: Vec<u8>
+}
+
+pub const DEFAULT_STACK: usize = 262144
+pub const NO_POS: u32 = u32.MAX
+const TOO_DEEP: str = "Maximum nesting depth exceeded"
+
+pub struct Fault {
+    pos: u32 = 0
+    before: str = ""
+    what: Text = Text {}
+    after: str = ""
+    why: str = ""
+}
+
+pub struct FnState {
+    pub func: FuncId = FuncId {}
+    pub var_scope: ScopeId = ScopeId {}
+    pub loops: u32 = 0
+    pub breakables: u32 = 0
+    pub label_base: usize = 0
+    pub yield_pos: u32 = 0
+    pub await_pos: u32 = 0
+    pub uses: u8 = 0
+    pub is_async: bool = false
+    pub is_gen: bool = false
+    pub no_await: bool = false
+    pub no_arguments: bool = false
+    pub can_return: bool = false
+    pub allow_new_target: bool = false
+    pub allow_super_prop: bool = false
+    pub allow_super_call: bool = false
+}
+
+pub struct Label {
+    pub name: Name
+    pub target: u32
+    pub is_loop: bool
+}
+
+pub struct Mention {
+    pub name: Name
+    pub pos: u32
+}
+
+pub struct Candidate {
+    name: Name
+    stmt: Id
+    scope: ScopeId
+}
+
+pub struct PrivateDecl {
+    pub name: Name
+    pub before: u32
+    pub kind: PropKind
+    pub fixed: bool
+    pub paired: bool
+}
+
+pub struct Block {
+    pub scope: ScopeId = ScopeId {}
+    vars: usize = 0
+    funcs: usize = 0
+}
+
+pub struct Mark {
+    pos: usize
+    prev_end: u32
+    pub tok: Token
+}
+
+pub struct Parser {
+    pub text: [u8]
+    pub pos: usize
+    pub prev_end: u32
+    pub tok: Token
+    pub module: bool
+    pub strict: bool
+    pub checked: bool
+    pub cover: u32
+    pub scope: ScopeId
+    pub floor: usize
+    pub now: FnState
+    pub tree: Tree
+    pub buf: Vec<u8>
+    pub stack: Vec<u32>
+    pub labels: Vec<Label>
+    hoisted: Vec<Mention>
+    candidates: Vec<Candidate>
+    tops: Vec<u32>
+    pub private_refs: Vec<Mention>
+    pub privates: Vec<PrivateDecl>
+    pub private_tops: Vec<u32>
+    pub outer_private: Vec<Name>
+    pub class_depth: u32
+    pub params_end: u32
+    pub exported: Vec<bool>
+    pub local_exports: Vec<Mention>
+    fault: Fault
+}
+
+pub fn set<T: Copy>(mut table: Vec<T>, i: usize, value: T, rest: T)
+    needs Alloc
+{
+    if i >= table.len { table.resize(max(i + 1, table.len * 2), rest) }
+    table[i] = value
+}
+
+pub fn check_regex(pattern: [u8], flags: [u8]) -> str? { None }
+
+impl Parser {
+    fn new(text: [u8], stack: usize) -> Parser
+        needs Alloc
+    {
+        Parser {
+            text,
+            pos: 0,
+            prev_end: 0,
+            tok: Token {},
+            module: false,
+            strict: false,
+            checked: false,
+            cover: NO_POS,
+            scope: ScopeId {},
+            floor: here() -| stack,
+            now: FnState {},
+            tree: Tree.new(text),
+            buf: [],
+            stack: [],
+            labels: [],
+            hoisted: [],
+            candidates: [],
+            tops: [],
+            private_refs: [],
+            privates: [],
+            private_tops: [],
+            outer_private: [],
+            class_depth: 0,
+            params_end: 0,
+            exported: [],
+            local_exports: [],
+            fault: Fault {}
+        }
+    }
+
+    @cold
+    @noinline
+    pub fn fault(mut self from before, pos: u32, before: str) -> Bad {
+        self.fault = Fault { pos, before }
+        Bad {}
+    }
+
+    @cold
+    @noinline
+    pub fn fault_about(
+        mut self from (before, after),
+        pos: u32,
+        before: str,
+        what: Text,
+        after: str
+    ) -> Bad {
+        self.fault = Fault { pos, before, what, after }
+        Bad {}
+    }
+
+    @cold
+    @noinline
+    pub fn fault_name(
+        mut self from (before, after),
+        pos: u32,
+        before: str,
+        name: Name,
+        after: str
+    ) -> Bad
+        needs Alloc
+    {
+        let what = self.tree.names.text_of(name)
+        self.fault_about(pos, before, what, after)
+    }
+
+    pub fn fault_regex(mut self from why, pattern: Text, why: str) -> Bad {
+        self.fault = Fault {
+            pos: self.tok.pos,
+            before: "Invalid regular expression: /",
+            what: pattern,
+            after: "/: ",
+            why
+        }
+        Bad {}
+    }
+
+    fn error(self) -> SyntaxError
+        needs Alloc
+    {
+        var message: Vec<u8> = []
+        message.extend(self.fault.before.bytes())
+        message.extend(self.tree.names.text(self.fault.what))
+        message.extend(self.fault.after.bytes())
+        message.extend(self.fault.why.bytes())
+        SyntaxError { pos: self.fault.pos, message: move message }
+    }
+
+    @cold
+    @noinline
+    pub fn unexpected(mut self) -> Bad {
+        let pos = self.tok.pos
+        match self.tok.kind {
+            End => self.fault(pos, "Unexpected end of input")
+            Str => self.fault(pos, "Unexpected string")
+            Num | BigInt => self.fault(pos, "Unexpected number")
+            Template => self.fault(pos, "Unexpected template string")
+            _ => self.fault_about(
+                pos,
+                "Unexpected token '",
+                Text { from: pos, len: self.tok.end - pos },
+                "'"
+            )
+        }
+    }
+
+    @cold
+    fn redeclared(mut self, name: Name, pos: u32) -> Bad
+        needs Alloc
+    {
+        self.fault_name(pos, "Identifier '", name, "' has already been declared")
+    }
+
+    @cold
+    @noinline
+    pub fn redeclared_private(mut self, name: Name, pos: u32) -> Bad
+        needs Alloc
+    {
+        self.redeclared(name, pos)
+    }
+
+    pub fn expect(mut self, kind: Tok)
+        needs Alloc
+        fails Bad
+    {
+        if self.tok.kind != kind { fail self.unexpected() }
+        self.lex_next()?
+    }
+
+    @inline
+    pub fn eat(mut self, kind: Tok) -> bool
+        needs Alloc
+        fails Bad
+    {
+        if self.tok.kind != kind { return false }
+        self.lex_next()?
+        true
+    }
+
+    @inline
+    pub fn is_word(self, kind: Tok) -> bool { self.tok.kind == kind && !self.tok.escaped }
+
+    pub fn semi(mut self)
+        needs Alloc
+        fails Bad
+    {
+        match self.tok.kind {
+            Semi => self.lex_next()?
+            RBrace | End => {}
+            _ => if !self.tok.nl { fail self.unexpected() }
+        }
+    }
+
+    pub fn mark(self) -> Mark { Mark { pos: self.pos, prev_end: self.prev_end, tok: self.tok } }
+
+    pub fn reset(mut self, mark: Mark) {
+        self.pos = mark.pos
+        self.prev_end = mark.prev_end
+        self.tok = mark.tok
+    }
+
+    @inline
+    pub fn check_depth(mut self)
+        fails Bad
+    {
+        if here() < self.floor { fail self.fault(self.tok.pos, TOO_DEEP) }
+    }
+
+    pub fn check_octal(mut self)
+        fails Bad
+    {
+        if self.tok.octal && self.strict {
+            fail self.fault(
+                self.tok.pos,
+                "Octal literals and octal escape sequences are not allowed in strict mode"
+            )
+        }
+    }
+
+    @inline
+    pub fn node(mut self, pos: u32, what: What) -> Id
+        needs Alloc
+    {
+        let at = self.tree.nodes.len as u32
+        self.tree.nodes.push(Node { pos, what })
+        Id { at }
+    }
+
+    @inline
+    pub fn what(self, x: Id) -> What { self.tree.what(x) }
+
+    @inline
+    pub fn change(mut self, x: Id, what: What) { self.tree.nodes[x.at as usize].what = what }
+
+    @inline
+    pub fn push(mut self, x: Id)
+        needs Alloc
+    {
+        self.stack.push(x.at)
+    }
+
+    pub fn take(mut self, mark: usize) -> List
+        needs Alloc
+    {
+        let count = self.stack.len - mark
+        if count == 0 { return List {} }
+        let at = self.tree.words.len as u32
+        self.tree.words.push(count as u32)
+        self.tree.words.extend(self.stack[mark..])
+        self.stack.truncate(mark)
+        List { at }
+    }
+
+    pub fn words(mut self, words: [u32]) -> Pair
+        needs Alloc
+    {
+        let at = self.tree.words.len as u32
+        self.tree.words.extend(words)
+        Pair { at }
+    }
+
+    pub fn pair(mut self, a: Id, b: Id) -> Pair
+        needs Alloc
+    {
+        self.words([a.at, b.at])
+    }
+
+    pub fn ident(mut self, pos: u32, name: Name) -> Id
+        needs Alloc
+    {
+        let slot = self.tree.slots
+        self.tree.slots = slot + 1
+        self.node(pos, Ident { name, slot })
+    }
+
+    pub fn slot(mut self) -> u32 {
+        let slot = self.tree.slots
+        self.tree.slots = slot + 1
+        slot
+    }
+
+    pub fn new_func(mut self, func: Func) -> FuncId
+        needs Alloc
+    {
+        self.tree.funcs.push(func)
+        FuncId { at: self.tree.funcs.len as u32 - 1 }
+    }
+
+    pub fn find(self, s: ScopeId, name: Name) -> DeclId {
+        var d = self.tops.at(name.at as usize) else { 0 }
+        while d != 0 {
+            let decl = self.tree.decls[d as usize]
+            if decl.scope.at <= s.at {
+                return if decl.scope == s { DeclId { at: d } } else { DeclId {} }
+            }
+            d = decl.shadowed.at
+        }
+        DeclId {}
+    }
+
+    pub fn declares(self, s: ScopeId, name: Name) -> bool { self.find(s, name).is_some() }
+
+    pub fn add_decl(
+        mut self,
+        s: ScopeId,
+        name: Name,
+        kind: DeclKind,
+        pos: u32,
+        func: FuncId
+    ) -> DeclId
+        needs Alloc
+    {
+        let id = DeclId { at: self.tree.decls.len as u32 }
+        var above = DeclId {}
+        var below = DeclId { at: self.tops.at(name.at as usize) else { 0 } }
+        while below.is_some() && self.tree.decl(below).scope.at > s.at {
+            above = below
+            below = self.tree.decl(below).shadowed
+        }
+        self.tree.decls.push(Decl { name, pos, func, scope: s, shadowed: below, kind })
+        if above.is_none() {
+            set(mut self.tops, name.at as usize, id.at, 0)
+        } else {
+            self.tree.decls[above.at as usize].shadowed = id
+        }
+        let last = self.tree.scopes[s.at as usize].last
+        if last.is_none() {
+            self.tree.scopes[s.at as usize].first = id
+        } else {
+            self.tree.decls[last.at as usize].next = id
+        }
+        self.tree.scopes[s.at as usize].last = id
+        self.tree.scopes[s.at as usize].count += 1
+        id
+    }
+
+    fn close_scope(mut self, s: ScopeId) {
+        var d = self.tree.scope(s).first
+        while d.is_some() {
+            let decl = self.tree.decl(d)
+            let (name, below, next) = (decl.name, decl.shadowed, decl.next)
+            if below.is_none() || self.tree.decl(below).scope != s {
+                self.tops[name.at as usize] = below.at
+            }
+            d = next
+        }
+    }
+
+    pub fn new_scope(mut self, kind: ScopeKind, func: FuncId, parent: ScopeId) -> ScopeId
+        needs Alloc
+    {
+        self.tree.scopes.push(Scope { kind, func, parent })
+        ScopeId { at: self.tree.scopes.len as u32 - 1 }
+    }
+
+    pub fn open_block(mut self, kind: ScopeKind) -> Block
+        needs Alloc
+    {
+        self.scope = self.new_scope(kind, self.now.func, self.scope)
+        Block { scope: self.scope, vars: self.hoisted.len, funcs: self.candidates.len }
+    }
+
+    pub fn close_block(mut self, b: Block, vars_may_shadow: bool = false)
+        needs Alloc
+        fails Bad
+    {
+        let s = b.scope
+        self.scope = self.tree.scope(s).parent
+        if self.tree.scope(s).count == 0 { return }
+        if !vars_may_shadow {
+            for i in b.vars..self.hoisted.len {
+                let v = self.hoisted[i]
+                if self.declares(s, v.name) { fail self.redeclared(v.name, v.pos) }
+            }
+            var kept = b.funcs
+            for i in b.funcs..self.candidates.len {
+                let c = self.candidates[i]
+                if c.scope != s && self.declares(s, c.name) { continue }
+                self.candidates[kept] = c
+                kept += 1
+            }
+            self.candidates.truncate(kept)
+        }
+        self.close_scope(s)
+    }
+
+    fn shadowed_by_params(self, name: Name) -> bool {
+        let s = self.tree.scope(self.scope)
+        if s.parent.is_none() { return false }
+        let outer = self.tree.scope(s.parent)
+        if outer.func != s.func { return false }
+        if outer.kind == Catch { return self.declares(s.parent, name) }
+        self.scope == self.now.var_scope &&
+            outer.kind == FunctionParams &&
+            self.declares(s.parent, name)
+    }
+
+    pub fn declare(mut self, name: Name, kind: DeclKind, pos: u32)
+        needs Alloc
+        fails Bad
+    {
+        if kind == Var {
+            let vs = self.now.var_scope
+            let d = self.find(vs, name)
+            if d.is_none() {
+                self.add_decl(vs, name, Var, pos, FuncId {})
+            } else {
+                match self.tree.decl(d).kind {
+                    Var | Param => {}
+                    Function => if self.tree.scope(vs).kind == Module {
+                        fail self.redeclared(name, pos)
+                    }
+                    _ => fail self.redeclared(name, pos)
+                }
+            }
+            if self.scope != vs { self.hoisted.push(Mention { name, pos }) }
+            return
+        }
+        if self.declares(self.scope, name) || self.shadowed_by_params(name) {
+            fail self.redeclared(name, pos)
+        }
+        self.add_decl(self.scope, name, kind, pos, FuncId {})
+    }
+
+    pub fn declare_function(mut self, stmt: Id, func: FuncId, pos: u32)
+        needs Alloc
+        fails Bad
+    {
+        let f = self.tree.func(func)
+        let name = f.name
+        let plain = !self.strict && !f.is_async && !f.is_generator
+        let s = self.scope
+        let d = self.find(s, name)
+        if s == self.now.var_scope && self.tree.scope(s).kind != Module {
+            if d.is_none() {
+                self.add_decl(s, name, Function, pos, func)
+                return
+            }
+            match self.tree.decl(d).kind {
+                Param => {}
+                Var | Function => self.tree.decls[d.at as usize].kind = Function
+                _ => fail self.redeclared(name, pos)
+            }
+            self.tree.decls[d.at as usize].func = func
+            return
+        }
+        if d.is_some() {
+            let old = self.tree.decl(d)
+            let before = self.tree.func(old.func)
+            if !plain || old.kind != Function || before.is_async || before.is_generator {
+                fail self.redeclared(name, pos)
+            }
+            self.tree.decls[d.at as usize].func = func
+        } else {
+            if self.shadowed_by_params(name) { fail self.redeclared(name, pos) }
+            self.add_decl(s, name, Function, pos, func)
+        }
+        if plain && s != self.now.var_scope {
+            self.candidates.push(Candidate { name, stmt, scope: s })
+        }
+    }
+
+    fn hoist_block_functions(mut self, from: usize)
+        needs Alloc
+    {
+        let vs = self.now.var_scope
+        let scope = self.tree.scope(vs)
+        let parent = scope.parent
+        let has_params = parent.is_some() &&
+            scope.kind == FunctionBody &&
+            self.tree.scope(parent).kind == FunctionParams &&
+            self.tree.scope(parent).func == scope.func
+        for i in from..self.candidates.len {
+            let c = self.candidates[i]
+            if has_params && self.declares(parent, c.name) { continue }
+            let d = self.find(vs, c.name)
+            var hoist = true
+            if d.is_some() {
+                let kind = self.tree.decl(d).kind
+                hoist = kind == Var || kind == Function
+            } else {
+                let pos = self.tree.pos(c.stmt)
+                let added = self.add_decl(vs, c.name, Var, pos, FuncId {})
+                self.tree.decls[added.at as usize].annexb = true
+            }
+            if hoist && self.what(c.stmt) is FuncDecl { func, .. } {
+                self.change(c.stmt, FuncDecl { hoist, func })
+            }
+        }
+        self.candidates.truncate(from)
+    }
+
+    pub fn note_direct_eval(mut self) {
+        self.now.uses |= DIRECT_EVAL
+        var s = self.scope
+        while s.is_some() && !self.tree.scope(s).has_direct_eval {
+            self.tree.scopes[s.at as usize].has_direct_eval = true
+            s = self.tree.scope(s).parent
+        }
+    }
+
+    pub fn check_binding_word(mut self, t: Token)
+        fails Bad
+    {
+        if self.strict && (t.kind == Eval || t.kind == Arguments) {
+            fail self.fault(t.pos, "Unexpected eval or arguments in strict mode")
+        }
+        self.check_word(t)?
+    }
+
+    @inline
+    pub fn check_word(mut self, t: Token)
+        fails Bad
+    {
+        if t.kind != Ident { self.check_special_word(t.kind, t.pos)? }
+    }
+
+    @noinline
+    fn check_special_word(mut self, kind: Tok, pos: u32)
+        fails Bad
+    {
+        if !kind.is_ident() {
+            fail self.fault(pos, if kind == EscapedKeyword {
+                "Keyword must not contain escaped characters"
+            } else {
+                "Unexpected token"
+            })
+        }
+        if kind.is_strict_word() {
+            if self.strict { fail self.fault(pos, "Unexpected strict mode reserved word") }
+            if kind == Yield && self.now.is_gen {
+                fail self.fault(pos, "Unexpected identifier 'yield'")
+            }
+            return
+        }
+        if kind == Await && (self.module || self.now.is_async || self.now.no_await) {
+            fail self.fault(pos, "Unexpected reserved word 'await'")
+        }
+    }
+
+    pub fn binding_name(mut self) -> Mention
+        needs Alloc
+        fails Bad
+    {
+        if !self.tok.kind.is_word() { fail self.unexpected() }
+        self.check_binding_word(self.tok)?
+        let found = Mention { name: self.tok.name, pos: self.tok.pos }
+        if self.tok.kind == Await { self.now.await_pos = found.pos + 1 }
+        self.lex_next()?
+        found
+    }
+
+    fn check_strict_name(mut self, name: Name, pos: u32)
+        fails Bad
+    {
+        if name == EVAL || name == ARGUMENTS {
+            fail self.fault(pos, "Unexpected eval or arguments in strict mode")
+        }
+        if tok_of(name.at).is_strict_word() {
+            fail self.fault(pos, "Unexpected strict mode reserved word")
+        }
+    }
+
+    pub fn binding(mut self, kind: DeclKind) -> Id
+        needs Alloc
+        fails Bad
+    {
+        self.check_depth()?
+        let pos = self.tok.pos
+        let mark = self.stack.len
+        var rest = Id {}
+        match self.tok.kind {
+            LBracket => {
+                self.lex_next()?
+                while self.tok.kind != RBracket {
+                    if self.eat(Comma)? {
+                        self.push(Id {})
+                        continue
+                    }
+                    if self.eat(Ellipsis)? {
+                        rest = self.binding(kind)?
+                        break
+                    }
+                    let x = self.binding_elem(kind)?
+                    self.push(x)
+                    if self.tok.kind != RBracket { self.expect(Comma)? }
+                }
+                self.expect(RBracket)?
+                let items = self.take(mark)
+                self.node(pos, ArrayPattern { items, rest })
+            }
+            LBrace => {
+                self.lex_next()?
+                while self.tok.kind != RBrace {
+                    if self.eat(Ellipsis)? {
+                        let b = self.binding_name()?
+                        rest = self.declared_ident(b, kind)?
+                        break
+                    }
+                    let word = self.tok
+                    let key = self.prop_name(false)?
+                    var how = PropKind.Init
+                    let value = if self.eat(Colon)? {
+                        self.binding_elem(kind)?
+                    } else {
+                        if key.kind != Word { fail self.unexpected() }
+                        self.check_binding_word(word)?
+                        if word.kind == Await { self.now.await_pos = word.pos + 1 }
+                        how = Shorthand
+                        let target =
+                            self.declared_ident(Mention { name: word.name, pos: word.pos }, kind)?
+                        self.with_default(target)?
+                    }
+                    let prop =
+                        self.node(word.pos, Prop { kind: how, fixed: false, key: key.node, value })
+                    self.push(prop)
+                    if self.tok.kind != RBrace { self.expect(Comma)? }
+                }
+                self.expect(RBrace)?
+                let props = self.take(mark)
+                self.node(pos, ObjectPattern { props, rest })
+            }
+            _ => {
+                let b = self.binding_name()?
+                self.declared_ident(b, kind)?
+            }
+        }
+    }
+
+    fn with_default(mut self, target: Id) -> Id
+        needs Alloc
+        fails Bad
+    {
+        if !self.eat(Assign)? { return target }
+        let init = self.value()?
+        let pos = self.tree.pos(target)
+        self.node(pos, Default { target, init })
+    }
+
+    fn binding_elem(mut self, kind: DeclKind) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let target = self.binding(kind)?
+        self.with_default(target)?
+    }
+
+    fn declared_ident(mut self, b: Mention, kind: DeclKind) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let x = self.ident(b.pos, b.name)
+        self.declare_target(b.name, b.pos, kind)?
+        x
+    }
+
+    pub fn declare_target(mut self, name: Name, pos: u32, kind: DeclKind)
+        needs Alloc
+        fails Bad
+    {
+        if kind == Param {
+            if self.declares(self.scope, name) {
+                let func = self.tree.scope(self.scope).func
+                self.tree.funcs[func.at as usize].has_dup_params = true
+            }
+            self.add_decl(self.scope, name, Param, pos, FuncId {})
+            return
+        }
+        if (kind == Let || kind == Const) && name == LET {
+            fail self.fault(pos, "let is disallowed as a lexically bound name")
+        }
+        self.declare(name, kind, pos)?
+    }
+
+    pub fn enter(mut self, func: FuncId, state: FnState) -> FnState {
+        let outer = self.now
+        if outer.func.is_some() {
+            self.tree.funcs[func.at as usize].parent = outer.func
+            self.tree.funcs[outer.func.at as usize].inner_count += 1
+        }
+        self.now = state
+        self.now.func = func
+        self.now.label_base = self.labels.len
+        outer
+    }
+
+    pub fn leave(mut self, outer: FnState) {
+        let uses = self.now.uses
+        let end = self.prev_end
+        let f = self.now.func
+        self.tree.funcs[f.at as usize].uses |= uses
+        self.tree.funcs[f.at as usize].end = end
+        let arrow = self.tree.func(f).kind == Arrow
+        self.now = outer
+        if arrow { self.now.uses |= uses }
+    }
+
+    pub fn is_pattern(self, x: Id) -> bool {
+        match self.what(x) {
+            ArrayPattern { .. } | ObjectPattern { .. } => true
+            _ => false
+        }
+    }
+
+    fn params(mut self, func: FuncId)
+        needs Alloc
+        fails Bad
+    {
+        self.expect(LParen)?
+        let mark = self.stack.len
+        var simple = true
+        var seen_default = false
+        var length = 0u32
+        while self.tok.kind != RParen {
+            if self.eat(Ellipsis)? {
+                simple = false
+                let rest = self.binding(Param)?
+                self.tree.funcs[func.at as usize].rest = rest
+                break
+            }
+            let x = self.binding_elem(Param)?
+            if self.what(x) is Default { .. } { seen_default = true }
+            if !seen_default { length += 1 }
+            if !(self.what(x) is Ident { .. }) { simple = false }
+            self.push(x)
+            if self.tok.kind != RParen { self.expect(Comma)? }
+        }
+        let params = self.take(mark)
+        self.tree.funcs[func.at as usize].params = params
+        self.tree.funcs[func.at as usize].simple_params = simple
+        self.tree.funcs[func.at as usize].length = length
+    }
+
+    pub fn function(
+        mut self,
+        kind: FuncKind,
+        pos: u32,
+        name: Mention,
+        is_async: bool,
+        is_generator: bool,
+        own_name: bool = false
+    ) -> FuncId
+        needs Alloc
+        fails Bad
+    {
+        let open = self.tok.pos
+        let func = self.new_func(Func {
+            pos,
+            params_pos: open,
+            name: name.name,
+            kind,
+            is_async,
+            is_generator
+        })
+        let method = kind != Normal
+        let (scope, strict) = (self.scope, self.strict)
+        let outer = self.enter(func, FnState {
+            is_async,
+            is_gen: is_generator,
+            can_return: true,
+            allow_new_target: true,
+            allow_super_prop: method,
+            allow_super_call: kind == DerivedCtor
+        })
+        self.scope = self.new_scope(FunctionParams, func, scope)
+        self.tree.funcs[func.at as usize].param_scope = self.scope
+        self.params(func)?
+        if self.now.yield_pos > open {
+            fail self.fault(self.now.yield_pos, "Yield expression not allowed in formal parameter")
+        }
+        if is_async && self.now.await_pos > open {
+            fail self.fault(self.now.await_pos, "Illegal await-expression in formal parameters")
+        }
+        if self.tok.kind != RParen { fail self.unexpected() }
+        if self.params_end != 0 && outer.func == self.tree.root && self.tok.pos != self.params_end {
+            fail self.unexpected()
+        }
+        if kind == Getter || kind == Setter {
+            let f = self.tree.func(func)
+            let count = self.tree.count(f.params)
+            if kind == Getter && (count != 0 || f.rest.is_some()) {
+                fail self.fault(open, "Getter must not have any formal parameters")
+            }
+            if kind == Setter && (count != 1 || f.rest.is_some()) {
+                fail self.fault(open, "Setter must have exactly one formal parameter")
+            }
+        }
+        self.lex_next()?
+        if self.tok.kind != LBrace { fail self.unexpected() }
+        self.lex_next()?
+        self.function_body(name)?
+        if self.tok.kind != RBrace { fail self.unexpected() }
+        let params = self.tree.func(func).param_scope
+        if own_name && !self.declares(params, name.name) {
+            self.add_decl(params, name.name, FnName, name.pos, FuncId {})
+        }
+        self.close_function(func)
+        self.scope = scope
+        self.strict = strict
+        self.lex_next()?
+        self.leave(outer)
+        func
+    }
+
+    pub fn close_function(mut self, func: FuncId) {
+        let f = self.tree.func(func)
+        let (params, body) = (f.param_scope, f.body_scope)
+        if body != params { self.close_scope(body) }
+        self.close_scope(params)
+    }
+
+    pub fn open_body(mut self, func: FuncId)
+        needs Alloc
+    {
+        let params = self.tree.func(func).param_scope
+        let body = if self.tree.func(func).simple_params {
+            self.tree.scopes[params.at as usize].kind = FunctionBody
+            params
+        } else {
+            self.new_scope(FunctionBody, func, params)
+        }
+        self.tree.funcs[func.at as usize].body_scope = body
+        self.scope = body
+        self.now.var_scope = body
+    }
+
+    pub fn function_body(mut self, name: Mention)
+        needs Alloc
+        fails Bad
+    {
+        let func = self.now.func
+        self.open_body(func)
+        let (vars, funcs) = (self.hoisted.len, self.candidates.len)
+        let was_strict = self.strict
+        let body = self.body(RBrace)?
+        self.tree.funcs[func.at as usize].body = body
+        self.tree.funcs[func.at as usize].is_strict = self.strict
+        if self.strict && !was_strict {
+            if name.name.is_some() { self.check_strict_name(name.name, name.pos)? }
+            var d = self.tree.scope(self.tree.func(func).param_scope).first
+            while d.is_some() {
+                let decl = self.tree.decl(d)
+                let (kind, bound, pos, next) = (decl.kind, decl.name, decl.pos, decl.next)
+                if kind == Param { self.check_strict_name(bound, pos)? }
+                d = next
+            }
+        }
+        self.check_dup_params(func)?
+        self.hoist_block_functions(funcs)
+        self.hoisted.truncate(vars)
+    }
+
+    pub fn static_body(mut self) -> List
+        needs Alloc
+        fails Bad
+    {
+        let (vars, funcs) = (self.hoisted.len, self.candidates.len)
+        let body = self.statements(RBrace)?
+        self.hoist_block_functions(funcs)
+        self.hoisted.truncate(vars)
+        body
+    }
+
+    pub fn check_dup_params(mut self, func: FuncId)
+        fails Bad
+    {
+        let f = self.tree.func(func)
+        if !f.has_dup_params || f.kind == Normal && f.simple_params && !f.is_strict { return }
+        fail self.fault(f.pos, "Duplicate parameter name not allowed in this context")
+    }
+
+    fn body(mut self, end: Tok) -> List
+        needs Alloc
+        fails Bad
+    {
+        let mark = self.stack.len
+        var octal = NO_POS
+        while self.tok.kind == Str {
+            if self.tok.octal { octal = min(octal, self.tok.pos) }
+            let s = self.statement(List)?
+            self.push(s)
+            let Expr { x } = self.what(s) else { break }
+            let Str { text } = self.what(x) else { break }
+            if self.tree.text(text) != b"use strict" || text.from as usize >= self.text.len {
+                continue
+            }
+            if !self.tree.func(self.now.func).simple_params {
+                fail self.fault(
+                    self.tree.pos(x),
+                    "Illegal 'use strict' directive in function with non-simple parameter list"
+                )
+            }
+            self.strict = true
+            if octal != NO_POS {
+                fail self.fault(octal, "Octal escape sequences are not allowed in strict mode")
+            }
+        }
+        self.statements_to(end, mark)?
+    }
+
+    fn program(mut self, options: Options)
+        needs Alloc
+        fails Bad
+    {
+        let (kind, scope_kind): (FuncKind, ScopeKind) = match options.goal {
+            Script | FunctionBody => (Script, Script)
+            Module => (Module, Module)
+            Eval => (Eval, Eval)
+        }
+        let func = self.new_func(Func { kind, simple_params: true })
+        self.tree.root = func
+        let outer = self.enter(func, FnState {
+            is_async: self.module || options.allow_await,
+            no_arguments: options.in_class_field,
+            allow_new_target: options.allow_new_target,
+            allow_super_prop: options.allow_super_prop,
+            allow_super_call: options.allow_super_call
+        })
+        self.root_scope(func, scope_kind)
+        if options.goal != FunctionBody && self.text.starts_with(b"#!") {
+            self.pos = skip_line(self.text, 2)
+        }
+        self.lex_next()?
+        let body = if options.goal == FunctionBody {
+            self.dynamic_function(options.params_end)?
+        } else {
+            self.body(End)?
+        }
+        self.tree.funcs[func.at as usize].body = body
+        for i in 0..self.local_exports.len {
+            let e = self.local_exports[i]
+            if !self.declares(self.scope, e.name) {
+                fail self.fault_name(e.pos, "Export '", e.name, "' is not defined in module")
+            }
+        }
+        self.hoist_block_functions(0)
+        self.tree.funcs[func.at as usize].is_strict = self.strict
+        self.tree.funcs[func.at as usize].is_async = self.now.is_async && self.now.await_pos != 0
+        self.leave(outer)
+        self.tree.funcs[func.at as usize].end = self.text.len as u32
+    }
+
+    fn root_scope(mut self, func: FuncId, kind: ScopeKind)
+        needs Alloc
+    {
+        let scope = self.new_scope(kind, func, ScopeId {})
+        self.tree.funcs[func.at as usize].param_scope = scope
+        self.tree.funcs[func.at as usize].body_scope = scope
+        self.now.var_scope = scope
+        self.scope = scope
+    }
+
+    fn function_again(mut self, form: Form)
+        needs Alloc
+        fails Bad
+    {
+        let outer = self.new_func(Func { pos: form.pos })
+        self.enter(outer, FnState {
+            allow_new_target: true,
+            allow_super_prop: true,
+            allow_super_call: true
+        })
+        self.root_scope(outer, Script)
+        self.pos = form.params_pos as usize
+        self.lex_next()?
+        if form.kind == Arrow {
+            let x = self.primary(true, false)?
+            if self.what(x) is Function { func } { self.tree.root = func }
+            return
+        }
+        let name = Mention { name: self.tree.names.intern(form.name), pos: form.pos }
+        self.tree.root = self.function(
+            form.kind,
+            form.pos,
+            name,
+            form.is_async,
+            form.is_generator,
+            form.named_expression
+        )?
+    }
+
+    fn dynamic_function(mut self, params_end: u32) -> List
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        let is_async = self.is_word(Async)
+        if is_async { self.lex_next()? }
+        self.expect(Function)?
+        let is_gen = self.eat(Mul)?
+        let name = Mention { name: self.tok.name, pos: self.tok.pos }
+        self.expect(Ident)?
+        self.params_end = params_end
+        let func = self.function(Normal, pos, name, is_async, is_gen)?
+        if self.tok.kind != End { fail self.unexpected() }
+        let x = self.node(pos, Function { func })
+        let s = self.node(pos, Expr { x })
+        self.push(s)
+        self.take(0)
+    }
+}
+
+pub fn parse(text: [u8], options: Options = Options {}) -> Tree
+    needs Alloc
+    fails SyntaxError
+{
+    var p = Parser.new(text, options.stack)
+    p.module = options.goal == Module
+    p.strict = options.strict || p.module
+    for name in options.private_names { p.outer_private.push(p.tree.names.intern(name)) }
+    p.program(options) catch { _ => fail p.error() }
+    move p.tree
+}
+
+pub fn parse_again(text: [u8], form: Form, stack: usize = DEFAULT_STACK) -> Tree
+    needs Alloc
+    fails SyntaxError
+{
+    var p = Parser.new(text[..min(form.end as usize, text.len)], stack)
+    p.module = form.module
+    p.strict = form.strict
+    p.checked = true
+    p.function_again(form) catch { _ => fail p.error() }
+    move p.tree
+}
