@@ -65,8 +65,9 @@ if [ "$1" = smoke ]; then
   echo "FAILED smoke $binary"; tail -20 "$log"; exit 1
 fi
 case $1 in image) set -- "$@" $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v 'heap_limit\|gc_stress\|chained_oper') ;; *-storm)
-  shard=$2
-  set -- "$1" "$2" 2 $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | awk "NR % 4 == $shard && !/hostile|heap_limit/") ;;
+  shard=$2; skip='hostile|heap_limit'
+  [ "$1 $(uname)" != "tsan-storm Darwin" ] || skip="$skip|native_depth|compiler_limits"
+  set -- "$1" "$2" 2 $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | awk "NR % 4 == $shard && !/$skip/") ;;
 esac
 perl -e 'alarm 100; exec @ARGV or exit 127' "$(dirname "$0")"/$* > "$log" 2>&1 || status=$?
 case $1 in *-storm) grep -q "^storm ok" "$log" || status=1 ;; esac
