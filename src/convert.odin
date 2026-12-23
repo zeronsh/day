@@ -323,11 +323,24 @@ is_space :: #force_inline proc "contextless" (c: u16) -> bool {
 	return false
 }
 
-trim_bounds :: #force_inline proc "contextless" (v: Str_View, front, back: bool) -> (from, to: int) {
-	to = v.len
-	if front { for from < to && is_space(view_at(v, from)) { from += 1 } }
-	if back { for to > from && is_space(view_at(v, to - 1)) { to -= 1 } }
+@(private = "file") trim_units :: proc "contextless" (p: [^]$T, n: int, front, back: bool) -> (from, to: int) {
+	W :: 8 / size_of(T)
+	SPACES :: u64(0x2020_2020_2020_2020) when size_of(T) == 1 else u64(0x0020_0020_0020_0020)
+	to = n
+	if front {
+		for from + W <= to && load(u64, p[from:]) == SPACES { from += W }
+		for from < to && is_space(u16(p[from])) { from += 1 }
+	}
+	if back {
+		for to - W >= from && load(u64, p[to - W:]) == SPACES { to -= W }
+		for to > from && is_space(u16(p[to - 1])) { to -= 1 }
+	}
 	return
+}
+
+trim_bounds :: #force_inline proc "contextless" (v: Str_View, front, back: bool) -> (from, to: int) {
+	if v.l1 != nil { return trim_units(v.l1, v.len, front, back) }
+	return trim_units(v.u16s, v.len, front, back)
 }
 
 view_trim :: #force_inline proc "contextless" (v: Str_View, front, back: bool) -> Str_View {

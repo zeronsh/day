@@ -218,9 +218,7 @@ symbol_descriptive_string :: proc "contextless" (vm: ^VM, s: ^Symbol) -> (ret: ^
 @(private = "file") string_locale_compare :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
 	s := this_string(vm, this) or_return
 	p := to_str(vm, arg(args, argc, 0)) or_return
-	a := str_normalize(vm, s, .NFC) or_return
-	b := str_normalize(vm, p, .NFC) or_return
-	order := str_cmp(vm, a, b)
+	order := str_canonical_cmp(vm, s, p) or_return
 	return from_int(order < 0 ? -1 : order > 0 ? 1 : 0), true
 }
 
@@ -243,7 +241,12 @@ symbol_descriptive_string :: proc "contextless" (vm: ^VM, s: ^Symbol) -> (ret: ^
 @(private = "file") fill_repeated :: proc "contextless" (dst: [^]$T, v: Str_View, n: int) {
 	if n == 0 { return }
 	first := min(v.len, n)
-	if v.l1 != nil { copy_units(dst, v.l1, first) } else { copy_units(dst, v.u16s, first) }
+	if T == u8 && v.len == 1 {
+		first = min(n, 256)
+		i := 0
+		for ; i + 16 <= first; i += 16 { store(dst[i:], (#simd[16]u8)(v.l1[0])) }
+		for ; i < first; i += 1 { dst[i] = T(v.l1[0]) }
+	} else if v.l1 != nil { copy_units(dst, v.l1, first) } else { copy_units(dst, v.u16s, first) }
 	for done := first; done < n; {
 		step := min(done, n - done)
 		copy_bytes(dst[done:], dst, step * size_of(T))
@@ -440,7 +443,7 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	h := HTML[as_int((^Native_Function)(vm.callee).data[0])]
 	s := this_string(vm, this) or_return
 	sb: Str_Builder
-	sb_init(vm, &sb)
+	sb_init(vm, &sb, int(s.len) + 40)
 	sb_ascii(&sb, h.open)
 	if html_has_value(h) {
 		v := str_view(vm, to_str(vm, arg(args, argc, 0)) or_return)
@@ -454,7 +457,7 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	return string_value(sb_finish(&sb))
 }
 
-@(private = "file") string_iterator :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
+string_iterator :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: int) -> (ret: Value, ok: bool) {
 	s := this_string(vm, this) or_return
 	it := (^Builtin_Iterator)(new_object_kind(vm, .Iterator, size_of(Builtin_Iterator), vm.protos[.String_Iterator]))
 	it.sub = .String

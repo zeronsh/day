@@ -1430,6 +1430,7 @@ cycle_finish :: proc "contextless" (vm: ^VM) {
 		h.codes.n = 0
 	}
 	vm.atoms.numbers = {}
+	vm.atoms.wide = {}
 	h.taken = h.marks
 	h.phase = .Purge
 	h.purge = h.full ? .Weak : .Atoms

@@ -218,7 +218,9 @@ Norm_Table :: struct {
 	pairs:   [2048]u16,
 	ccc:     [CCC_RUNS]struct { first, last: u32, class: u8 },
 	page:    [NORM_PAGES + 1]struct { entry, run: u16 },
+	inert:   [Norm_Form][INERT_END >> 6]u64,
 }
+@(private = "file") INERT_END :: 0x3400
 @(private = "file") NORM_PAGES :: 0x30000 >> NORM_PAGE_SHIFT
 @(private = "file") NORM_PAGE_SHIFT :: 7
 
@@ -288,7 +290,53 @@ Norm_Table :: struct {
 		for run < len(t.ccc) && t.ccc[run].last < first { run += 1 }
 		page = {u16(entry), u16(run)}
 	}
+	for &set in t.inert { for &word in set { word = max(u64) } }
+	for c, i in t.cps {
+		at := t.starts[i]
+		pair := t.starts[i + 1] - at == 2 && !t.compat[i]
+		composed := pair && compose_pair(t, t.targets[at], t.targets[at + 1]) == c
+		if composed { inert_clear(t, t.targets[at + 1], {.NFC, .NFKC}) }
+		inert_clear(t, c, t.compat[i] ? {.NFKC, .NFKD} : composed ? {.NFD, .NFKC, .NFKD} : ~{})
+	}
+	for run in t.ccc { for c in run.first ..= run.last { inert_clear(t, c, ~{}) } }
+	for c in u32(0x1161) ..= 0x11c2 { inert_clear(t, c, {.NFC, .NFKC}) }
 	return t, true
+}
+
+@(private = "file") inert_clear :: proc "contextless" (t: ^Norm_Table, c: u32, forms: bit_set[Norm_Form]) {
+	if c < INERT_END { for form in forms { t.inert[form][c >> 6] &~= 1 << (c & 63) } }
+}
+
+@(private = "file") is_inert :: #force_inline proc "contextless" (t: ^Norm_Table, form: Norm_Form, c: u16) -> bool {
+	if c < INERT_END { return t.inert[form][c >> 6] >> (c & 63) & 1 != 0 }
+	return c < 0xa000 || ((form == .NFC || form == .NFKC) && c - 0xac00 < 11172)
+}
+
+@(private = "file") canonical_start :: proc "contextless" (vm: ^VM, v: Str_View, i: int) -> (yes: bool, ok: bool) {
+	if i >= v.len || view_at(v, i) < 0x300 { return true, true }
+	t := norm_table(vm) or_return
+	return is_inert(t, .NFC, view_at(v, i)), true
+}
+
+str_canonical_cmp :: proc "contextless" (vm: ^VM, a, b: ^String) -> (order: int, ok: bool) {
+	x, y := str_view(vm, a), str_view(vm, b)
+	if x.l1 != nil && y.l1 != nil { return view_cmp(x, y), true }
+	i := view_prefix(x, y)
+	if i == x.len && i == y.len { return 0, true }
+	start: bool
+	for ;; i -= 1 {
+		start = canonical_start(vm, x, i) or_return
+		if start { start = canonical_start(vm, y, i) or_return }
+		if start || i == 0 { break }
+	}
+	if start && (i >= min(x.len, y.len) || view_at(x, i) != view_at(y, i)) {
+		start = canonical_start(vm, x, i + 1) or_return
+		if start { start = canonical_start(vm, y, i + 1) or_return }
+		if start { return view_cmp(view_sub(x, i, x.len), view_sub(y, i, y.len)), true }
+	}
+	p := str_normalize(vm, str_slice(vm, a, i, x.len), .NFC) or_return
+	q := str_normalize(vm, str_slice(vm, b, i, y.len), .NFC) or_return
+	return str_cmp(vm, p, q), true
 }
 
 @(private = "file") combining_class :: proc "contextless" (t: ^Norm_Table, c: u32) -> u8 {
@@ -344,7 +392,8 @@ str_normalize :: proc "contextless" (vm: ^VM, s: ^String, form: Norm_Form) -> (r
 		if form == .NFC || ascii_prefix(v.l1, v.len) == v.len { return s, true }
 	} else if form == .NFC {
 		all: u16
-		for u in v.u16s[:v.len] { all = max(all, u) }
+		for u in v.u16s[:min(v.len, 64)] { all = max(all, u) }
+		if v.len > 64 && all < 0x300 { for u in v.u16s[64:v.len] { all = max(all, u) } }
 		if all < 0x300 { return s, true }
 	}
 	t := norm_table(vm) or_return
@@ -356,14 +405,14 @@ str_normalize :: proc "contextless" (vm: ^VM, s: ^String, form: Norm_Form) -> (r
 	for i := 0; i < v.len; {
 		plain := i
 		if v.l1 != nil { plain += ascii_prefix(v.l1[i:], v.len - i) } else {
-			for plain + 16 <= v.len && simd.reduce_max(load(simd.u16x16, v.u16s[plain:])) < 0x80 { plain += 16 }
-			for plain < v.len && v.u16s[plain] < 0x80 { plain += 1 }
+			for plain < v.len && is_inert(t, form, v.u16s[plain]) { plain += 1 }
+			if plain - i == v.len { return s, true }
 		}
 		from := plain == v.len ? plain : max(i, plain - 1)
 		sb_view(&sb, view_sub(v, i, from))
 		i = from
 		clear(&chars)
-		for i < v.len && (i <= plain || view_at(v, i) >= 0x80) {
+		for i < v.len && (i <= plain || !is_inert(t, form, view_at(v, i))) {
 			c, n := view_code_point(v, i)
 			if len(chars) + NORM_EXPANSION > cap(chars) {
 				heap_require(vm, cap(chars) * 32) or_return

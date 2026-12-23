@@ -12,6 +12,7 @@ Atom_Table :: struct {
 	chars:    [256]^String,
 	small:    [256]^String,
 	numbers:  [256]Number_Cache_Entry,
+	wide:     [128]^String,
 	registry: ^Object,
 	settled:  bool,
 	young:    [dynamic]^String,

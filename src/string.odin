@@ -50,6 +50,10 @@ unit_past_end :: proc{latin1_past_end, utf16_past_end}
 load :: #force_inline proc "contextless" ($T: typeid, p: rawptr) -> T { return intrinsics.unaligned_load((^T)(p)) }
 store :: #force_inline proc "contextless" (p: rawptr, v: $T) { intrinsics.unaligned_store((^T)(p), v) }
 
+any_set :: #force_inline proc "contextless" (x: #simd[$N]$T) -> bool {
+	when ODIN_ARCH == .amd64 { return simd.reduce_or(transmute(#simd[N * size_of(T) / 8]u64)x) != 0 } else { return simd.reduce_max(x) != 0 }
+}
+
 mask_bits :: #force_inline proc "contextless" (m: simd.u8x16) -> u64 {
 	w := transmute(simd.u16x8)m
 	return transmute(u64)(#simd[8]u8)(simd.shr(w, simd.u16x8(4)))
@@ -109,7 +113,7 @@ copy_units :: #force_inline proc "contextless" (dst: [^]$D, src: [^]$S, n: int) 
 units_are_latin1 :: proc "contextless" (p: [^]u16, n: int) -> bool {
 	i := 0
 	for ; i + 16 <= n; i += 16 {
-		if simd.reduce_max(simd.bit_or(load(simd.u16x8, p[i:]), load(simd.u16x8, p[i + 8:]))) > 0xff { return false }
+		if any_set(simd.bit_and(simd.bit_or(load(simd.u16x8, p[i:]), load(simd.u16x8, p[i + 8:])), simd.u16x8(0xff00))) { return false }
 	}
 	acc: u16
 	for ; i < n; i += 1 { acc |= p[i] }
@@ -118,9 +122,8 @@ units_are_latin1 :: proc "contextless" (p: [^]u16, n: int) -> bool {
 
 ascii_prefix :: proc "contextless" (p: [^]u8, n: int) -> int {
 	i := 0
-	for ; i + 16 <= n; i += 16 {
-		if simd.reduce_max(load(simd.u8x16, p[i:])) >= 0x80 { break }
-	}
+	for ; i + SCAN_BYTES <= n; i += SCAN_BYTES { if any_set(simd.bit_and(load(#simd[SCAN_BYTES]u8, p[i:]), 0x80)) { break } }
+	for ; i + 16 <= n; i += 16 { if any_set(simd.bit_and(load(simd.u8x16, p[i:]), 0x80)) { break } }
 	if n - i >= 4 && n - i < 16 {
 		HIGH :: u64(0x8080_8080_8080_8080)
 		rest := p[i:]
@@ -136,13 +139,13 @@ bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool {
 @(private = "file") bytes_match :: #force_inline proc "contextless" (a, b: rawptr, n: int, $CALLS: bool) -> bool {
 	a, b := ([^]u8)(a), ([^]u8)(b)
 	if n > 32 {
-		when CALLS { return bytes_equal_long(a, b, n) } else { for i := 0; i + 32 < n; i += 16 { if simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) != 0 { return false } } }
-		return simd.reduce_max(simd.bit_or(simd.bit_xor(load(simd.u8x16, a[n - 32:]), load(simd.u8x16, b[n - 32:])), simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:])))) == 0
+		when CALLS { return bytes_equal_long(a, b, n) } else { for i := 0; i + 32 < n; i += 16 { if any_set(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) { return false } } }
+		return !any_set(simd.bit_or(simd.bit_xor(load(simd.u8x16, a[n - 32:]), load(simd.u8x16, b[n - 32:])), simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))))
 	}
 	if n >= 16 {
 		x := simd.bit_xor(load(simd.u8x16, a), load(simd.u8x16, b))
 		y := simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))
-		return simd.reduce_max(simd.bit_or(x, y)) == 0
+		return !any_set(simd.bit_or(x, y))
 	}
 	if n >= 8 { return (load(u64, a) ~ load(u64, b)) | (load(u64, a[n - 8:]) ~ load(u64, b[n - 8:])) == 0 }
 	if n >= 4 { return (load(u32, a) ~ load(u32, b)) | (load(u32, a[n - 4:]) ~ load(u32, b[n - 4:])) == 0 }
@@ -152,16 +155,16 @@ bytes_equal :: #force_inline proc "contextless" (a, b: rawptr, n: int) -> bool {
 
 @(private = "file") bytes_differ_64 :: #force_inline proc "contextless" (a, b: [^]u8) -> bool {
 	V :: #simd[32]u8
-	return simd.reduce_max(simd.bit_or(simd.bit_xor(load(V, a), load(V, b)), simd.bit_xor(load(V, a[32:]), load(V, b[32:])))) != 0
+	return any_set(simd.bit_or(simd.bit_xor(load(V, a), load(V, b)), simd.bit_xor(load(V, a[32:]), load(V, b[32:]))))
 }
 
 @(private = "file") bytes_equal_long :: #force_no_inline proc "contextless" (a, b: [^]u8, n: int) -> bool {
 	i := 0
 	for ; i + 64 <= n; i += 64 { if bytes_differ_64(a[i:], b[i:]) { return false } }
 	for ; i + 16 <= n; i += 16 {
-		if simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) != 0 { return false }
+		if any_set(simd.bit_xor(load(simd.u8x16, a[i:]), load(simd.u8x16, b[i:]))) { return false }
 	}
-	return simd.reduce_max(simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:]))) == 0
+	return !any_set(simd.bit_xor(load(simd.u8x16, a[n - 16:]), load(simd.u8x16, b[n - 16:])))
 }
 
 units_equal :: #force_inline proc "contextless" (a: [^]$A, b: [^]$B, n: int) -> bool { return units_match(a, b, n, true) }
@@ -206,6 +209,17 @@ view_sub :: #force_inline proc "contextless" (v: Str_View, start, end: int) -> S
 	return 0
 }
 
+view_prefix :: proc "contextless" (a, b: Str_View) -> int {
+	n, i := min(a.len, b.len), 0
+	if a.l1 != nil && b.l1 != nil {
+		for i + 64 <= n && !bytes_differ_64(a.l1[i:], b.l1[i:]) { i += 64 }
+	} else if a.l1 == nil && b.l1 == nil {
+		for i + 32 <= n && !bytes_differ_64(([^]u8)(a.u16s[i:]), ([^]u8)(b.u16s[i:])) { i += 32 }
+	}
+	for i < n && view_at(a, i) == view_at(b, i) { i += 1 }
+	return i
+}
+
 view_cmp :: proc "contextless" (a, b: Str_View) -> int {
 	n := min(a.len, b.len)
 	c: int
@@ -235,7 +249,8 @@ unit_find :: proc "contextless" (h: [^]$H, n: int, c: H, from: int) -> int {
 	V :: #simd[W]H
 	i := from
 	splat := V(c)
-	for ; i + SCAN_BYTES / size_of(H) <= n; i += SCAN_BYTES / size_of(H) { if simd.reduce_max(scan_equal(h[i:], c)) != 0 { break } }
+	S :: SCAN_BYTES / size_of(H)
+	for ; i + 2 * S <= n; i += 2 * S { if simd.reduce_max(simd.bit_or(scan_equal(h[i:], c), scan_equal(h[i + S:], c))) != 0 { break } }
 	for ; i + W <= n; i += W {
 		if m := mask_bits(match_mask(h[i:], splat)); m != 0 { return i + int(intrinsics.count_trailing_zeros(m)) / (4 * size_of(H)) }
 	}
@@ -344,8 +359,11 @@ str_char :: #force_inline proc "contextless" (vm: ^VM, unit: u16) -> ^String {
 }
 
 @(private = "file") str_wide_char :: #force_no_inline proc "contextless" (vm: ^VM, unit: u16) -> ^String {
+	e := &vm.atoms.wide[unit & 127]
+	if e^ != nil && str_units(e^)[0] == unit { return e^ }
 	s, p := str_new_utf16(vm, 1)
 	p[0] = unit
+	e^ = s
 	return s
 }
 
