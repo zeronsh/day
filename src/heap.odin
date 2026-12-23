@@ -1244,7 +1244,7 @@ gc_clear_kept :: proc "contextless" (vm: ^VM) {
 	vm.heap.kept_epoch += 1
 }
 
-cell_is_live :: proc "contextless" (vm: ^VM, c: rawptr) -> bool { return gc_is_marked(vm, c) }
+cell_is_live :: proc "contextless" (vm: ^VM, c: rawptr) -> bool { return gc_is_marked(vm, c) && (^Cell)(c).gc & GC_FLEETING == 0 }
 gc_is_marked :: #force_inline proc "contextless" (vm: ^VM, c: rawptr) -> bool { return gc_marked(&vm.heap, c) }
 gc_marked :: #force_inline proc "contextless" (h: ^Heap, c: rawptr) -> bool {
 	g := (uintptr(c) - h.base) >> GRANULE_SHIFT

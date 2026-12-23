@@ -39,4 +39,18 @@ delete globalThis.gv; try { readGv(); } catch (e) { out.push(e.name); } globalTh
 function F() {} const len = f => f.length, name = f => f.name; out.push(repeat(() => len(F)), name(F)); Object.defineProperty(F, "name", { value: "G" }); out.push(name(F)); delete F.length; out.push(len(F)); F.length = 5; out.push(len(F));
 Object.defineProperty(F, "length", { value: 6 }); out.push(len(F), keys(F));
 out.push(keys(function f(a, b) {}), keys(() => {}), keys(class { static s() {} }), keys(Math.max), keys(F.bind()));
+let stale = 0;
+const readBack = () => gone, writeBack = x => { gone = x; };
+for (let n = 0; n < 80; n++) {
+  globalThis.gone = 1; readBack(); writeBack(2); delete globalThis.gone;
+  try { readBack(); } catch { stale += 0; }
+  for (let j = 0; j < n % 23; j++) ({ j });
+  globalThis.gone = n;
+  for (let j = 0; j < n % 29; j++) [j];
+  if (readBack() !== n) stale++;
+  writeBack(n + 1);
+  if (globalThis.gone !== n + 1) stale++;
+  delete globalThis.gone;
+}
+out.push(stale);
 console.log(out.join("\n"));
