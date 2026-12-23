@@ -1,7 +1,7 @@
 @trusted
 
 use frame.{Pc, Regs}
-use std.intrinsics.int_to_ptr
+use std.intrinsics.{int_to_ptr, size_of}
 use value.Value
 
 pub const FREE: u8 = 0
@@ -148,6 +148,161 @@ impl Text {
 }
 
 @ordered
+pub struct Shape {
+    pub cell: Cell
+    pub header: u64
+    pub proto: Link<Object>
+    pub table: Link<PropTable>
+    pub child: u64
+    pub key: u64
+    pub count: u32
+    pub slots: u32
+    pub edge: u8
+    pub sflags: u8
+    pub for_kind: u8
+    pub asked: u8
+    pub parent: u32
+}
+
+pub const SHAPE_DICTIONARY: u8 = 1
+pub const SHAPE_CACHED: u8 = 2
+pub const SHAPE_SEALED: u8 = 4
+pub const SHAPE_FROZEN: u8 = 8
+pub const SHAPE_FIXED_LENGTH: u8 = 16
+pub const SHAPE_MANY_CHILDREN: u8 = 32
+pub const SHAPE_UNBUILT: u8 = 64
+pub const SHAPE_KEYS: u64 = 4
+
+@ordered
+pub struct PropTable {
+    pub cell: Cell
+    pub n: u32
+    pub cap: u32
+}
+
+@ordered
+pub struct PropEntry {
+    pub key: u64
+    pub slot: u32
+    pub attrs: u8
+}
+
+@ordered
+pub struct Sparse {
+    pub cell: Cell
+    pub n: u32
+    pub used: u32
+    pub cap: u32
+    rest: [u32; 3]
+}
+
+@ordered
+pub struct SparseEntry {
+    pub index: u32
+    pub attrs: u8
+    pub state: u8
+    pub value: Value
+}
+
+pub const SPARSE_CAP: u32 = 0x8000_0000
+pub const OWN_ELEMENTS: u64 = 24
+
+@ordered
+pub struct Box {
+    pub cell: Cell
+    pub value: Value
+}
+
+@ordered
+pub struct Symbol {
+    pub cell: Cell
+    pub desc: Value
+}
+
+@ordered
+pub struct Rope {
+    pub text: Text
+    pub left: Link<Text>
+    pub right: Link<Text>
+}
+
+@ordered
+pub struct Slice {
+    pub text: Text
+    pub parent: Link<Text>
+    pub start: u64
+}
+
+@ordered
+pub struct Table {
+    pub cell: Cell
+    pub next: Link<Table>
+    pub cap: u32
+    pub used: u32
+    pub first: u32
+    pub cursors: u16
+    pub cleared: bool
+    pub content: bool
+}
+
+@ordered
+pub struct Collection {
+    pub object: Object
+    pub table: Link<Table>
+    pub entries: u64
+    pub size: u32
+    pub shift: u32
+}
+
+@ordered
+pub struct WeakRef {
+    pub object: Object
+    pub target: Value
+    pub kept: u32
+}
+
+@ordered
+pub struct FinalTable {
+    pub cell: Cell
+    pub cap: u32
+    pub used: u32
+}
+
+@ordered
+pub struct FinalCell {
+    pub target: Value
+    pub held: Value
+    pub token: Value
+    pub next: u32
+    pub prev: u32
+    pub ready: u32
+}
+
+@ordered
+pub struct Registry {
+    pub object: Object
+    pub callback: Value
+    pub table: Link<FinalTable>
+    pub tokens: Link<Collection>
+    pub free: u32
+    pub ready: u32
+    pub scheduled: bool
+}
+
+@ordered
+pub struct Generator {
+    pub object: Object
+    pub pc: Pc
+    pub callee: Link<Function>
+    pub n_regs: u32
+    pub state: u8
+    pub wait: u8
+    pub raw: bool
+    pub next: Link<Cell>
+    pub owner: Link<Cell>
+}
+
+@ordered
 pub struct Code {
     pub cell: Cell
     pub start: Pc
@@ -163,3 +318,26 @@ pub struct Function {
 }
 
 pub struct Thrown {}
+
+comptime fn hold(sizes: bool) -> bool {
+    if !sizes { panic("a cell has another size than its image") }
+    sizes
+}
+
+pub const SIZES_HOLD: bool = hold(
+    size_of<Cell>() == 8 &&
+        size_of<Object>() == 16 &&
+        size_of<Text>() == 16 &&
+        size_of<Shape>() == 64 &&
+        size_of<PropTable>() == 16 &&
+        size_of<PropEntry>() == 16 &&
+        size_of<Sparse>() == 32 &&
+        size_of<SparseEntry>() == 16 &&
+        size_of<Box>() == 16 &&
+        size_of<Rope>() == 32 &&
+        size_of<Slice>() == 32 &&
+        size_of<Table>() == 32 &&
+        size_of<Collection>() == 40 &&
+        size_of<FinalCell>() == 40 &&
+        size_of<Generator>() == 56
+)
