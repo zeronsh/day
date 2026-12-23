@@ -331,7 +331,7 @@ str_repeat :: proc "contextless" (vm: ^VM, s: ^String, count: f64) -> (ret: ^Str
 	require_coercible(vm, this) or_return
 	pattern, replacement := arg(args, argc, 0), arg(args, argc, 1)
 	if is_object(pattern) {
-		res, handled := string_regexp_delegate(vm, all ? .Replace_All : .Replace, this, pattern, replacement) or_return
+		res, handled := string_replace_regexp(vm, this, pattern, replacement, all) or_return
 		if handled { return res, true }
 	}
 	s := to_str(vm, this) or_return

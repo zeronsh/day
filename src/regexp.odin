@@ -252,7 +252,7 @@ re_exec :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, data: uintptr, len
 	if program == nil { return .Too_Complex }
 	if program.direct != .None && !sticky { return find_direct(program, data, length, start, captures, count) }
 	if !has_room(ctx, program, 0) { return .Too_Complex }
-	regs, top := arrange(ctx, program, 0, sticky)
+	regs, top := arrange(ctx, program, 0)
 	end := launch(ctx, re, program, regs, top, data, length, shift, start, sticky, fuel_of(re, length))
 	if end == 0 {
 		settle(ctx)
@@ -261,6 +261,26 @@ re_exec :: proc "contextless" (ctx: ^Re_Context, re: ^Regexp, data: uintptr, len
 	if intrinsics.expect(end <= RE_SPENT, false) { return stopped(ctx, re, end, data, length, captures, mode, regs) }
 	settle(ctx)
 	return deliver(regs, data, shift, end, int(program.n_groups), captures, count)
+}
+
+RE_NONE :: max(u64)
+RE_UNDECIDED :: max(u64) - 1
+
+re_probe :: #force_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, subject: Re_Subject, start: int, sticky: bool) -> u64 {
+	program := re.programs
+	if program == nil || program.quick || program.variant != variant_of(re, subject.shift, 1) || re.spent { return RE_UNDECIDED }
+	base, length, shift := subject.data, subject.length, subject.shift
+	if program.direct != .None && !sticky {
+		from, to := re_find_direct(program.direct, uintptr(program) + uintptr(program.operand), ([^]u8)(base)[start:], ([^]u8)(base)[length:])
+		return from == nil ? RE_NONE : u64(uintptr(from) - base) | u64(uintptr(to) - base) << 32
+	}
+	if ctx.committed < (int(program.n_regs) + 2 * RE_STACK_MARGIN) * 8 { return RE_UNDECIDED }
+	regs, top := arrange(ctx, program, 0)
+	end := launch(ctx, re, program, regs, top, base, length, shift, start, sticky, RE_FUEL)
+	settle(ctx)
+	if end == 0 { return RE_NONE }
+	if intrinsics.expect(end <= RE_SPENT, false) { return RE_UNDECIDED }
+	return (regs[0] - u64(base)) >> (shift & 1) | (u64(end) - u64(base)) >> (shift & 1) << 32
 }
 
 re_next :: proc "contextless" (run: ^Re_Run_State, start: int, captures: [^]i32) -> Re_Result {
@@ -273,7 +293,7 @@ re_next :: proc "contextless" (run: ^Re_Run_State, start: int, captures: [^]i32)
 		run.program = program
 		if program.direct == .None || sticky {
 			if !has_room(ctx, program, 0) { return .Too_Complex }
-			run.regs, run.top = arrange(ctx, program, 0, sticky)
+			run.regs, run.top = arrange(ctx, program, 0)
 		}
 		run.epoch = ctx.epoch
 	}
@@ -351,7 +371,7 @@ stopped :: #force_no_inline proc "contextless" (ctx: ^Re_Context, re: ^Regexp, e
 	}
 	for {
 		if has_room(ctx, program, table) {
-			regs, top := arrange(ctx, program, table, sticky)
+			regs, top := arrange(ctx, program, table)
 			end := launch(ctx, re, program, regs, top, data, length, shift, at, sticky, max(u64))
 			result := Re_Result.No_Match
 			if end > RE_SPENT { result = deliver(regs, data, shift, end, int(program.n_groups), captures, count) }
@@ -377,7 +397,7 @@ has_room :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Pro
 }
 
 @(private="file")
-arrange :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program, table: int, sticky: bool) -> (regs, top: [^]u64) {
+arrange :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Program, table: int) -> (regs, top: [^]u64) {
 	ctx.epoch += 1
 	regs = raw_data(ctx.stack)[table + RE_FIXED_REGS:]
 	regs[-1] = u64(uintptr(ctx))
@@ -386,9 +406,8 @@ arrange :: #force_inline proc "contextless" (ctx: ^Re_Context, program: ^Re_Prog
 		runtime.mem_zero(raw_data(ctx.stack), min(table * 8, RE_STACK_KEEP))
 	}
 	bt := regs[program.n_regs:]
-	final := u64(uintptr(re_code(program)[program.final:]))
-	bt[0], bt[1], bt[2], bt[3] = 0, final, 0, final
-	return regs, sticky || program.body == 0 ? bt[4:] : bt[2:]
+	bt[1] = u64(uintptr(re_code(program)[program.final:]))
+	return regs, bt[2:]
 }
 
 @(private="file")

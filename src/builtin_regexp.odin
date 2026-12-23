@@ -361,11 +361,38 @@ match_result :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, re: 
 @(private = "file")
 remember_match :: #force_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, start: int) {
 	st := &vm.builtins.regexp
-	st.last_input = p.legacy ? s : nil
+	st.last_input = s
 	st.last_program = p
 	st.last_start = start
 	st.last_repeats = false
 	st.legacy_input = EMPTY
+}
+
+@(private = "file")
+RE_THREW :: RE_UNDECIDED
+
+@(private = "file")
+probe :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, start: int, sticky: bool) -> (found: u64) {
+	if p.re == nil { return probe_slow(vm, p, s, start, sticky) }
+	found = re_probe(&vm.regexp, p.re, re_subject(vm, s), start, sticky)
+	if found >= RE_UNDECIDED {
+		if found == RE_UNDECIDED { return probe_slow(vm, p, s, start, sticky) }
+		return found
+	}
+	remember_match(vm, p, s, int(u32(found)))
+	return found
+}
+
+@(private = "file")
+probe_slow :: #force_no_inline proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, start: int, sticky: bool) -> u64 {
+	re, ready := engine_of(vm, p)
+	if !ready { return RE_THREW }
+	bounds: [2]i32
+	matched, ok := match_at(vm, p, re, re_subject(vm, s), start, sticky, bounds[:])
+	if !ok { return RE_THREW }
+	if !matched { return RE_NONE }
+	remember_match(vm, p, s, int(bounds[0]))
+	return transmute(u64)bounds
 }
 
 @(private = "file")
@@ -377,7 +404,10 @@ advance :: #force_inline proc "contextless" (v: Str_View, i: int, unicode: bool)
 @(private = "file")
 substring :: #force_inline proc "contextless" (vm: ^VM, s: ^String, subject: Re_Subject, start, end: int) -> ^String {
 	n := end - start
-	if subject.shift == 0 && uint(n - 2) <= STR_SHORT - 2 { return str_short(vm, rawptr(subject.data + uintptr(start)), n) }
+	if subject.shift == 0 && uint(n - 1) <= STR_SHORT - 1 {
+		text := ([^]u8)(subject.data + uintptr(start))
+		return n == 1 ? vm.atoms.chars[text[0]] : str_short(vm, text, n)
+	}
 	return str_slice(vm, s, start, end)
 }
 
@@ -483,28 +513,39 @@ match_array :: proc "contextless" (vm: ^VM, p: ^Regexp_Cell, s: ^String, subject
 }
 
 @(private = "file")
+STATEFUL :: Re_Flags{.Global, .Sticky}
+
+@(private = "file")
 builtin_exec :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, $TEST: bool) -> (res: Value, ok: bool) {
 	last: i64
 	if is_int(r.last_index) { last = max(0, i64(as_int(r.last_index))) } else { last = to_length(vm, r.last_index) or_return }
 	p := r.program
-	re := engine_of(vm, p) or_return
-	stateful := p.mode & {.Global, .Sticky} != {}
+	stateful := p.mode & STATEFUL != {}
 	if !stateful { last = 0 }
-	matched := false
-	when TEST { captures: struct { list: [2]i32 } = --- } else { captures: Captures = --- }
-	subject: Re_Subject
-	if last <= i64(s.len) {
-		when !TEST { captures_init(vm, &captures, re.n_groups) }
-		subject = re_subject(vm, s)
-		matched = match_at(vm, p, re, subject, int(last), .Sticky in p.mode, captures.list[:]) or_return
+	when TEST {
+		found := RE_NONE
+		if last <= i64(s.len) { found = probe(vm, p, s, int(last), .Sticky in p.mode) }
+		if found == RE_THREW { return EXC, false }
+		if stateful { set_last_index(vm, r, found == RE_NONE ? 0 : int(found >> 32)) or_return }
+		return from_bool(found != RE_NONE), true
+	} else {
+		re := engine_of(vm, p) or_return
+		matched := false
+		captures: Captures = ---
+		subject: Re_Subject
+		if last <= i64(s.len) {
+			captures_init(vm, &captures, re.n_groups)
+			subject = re_subject(vm, s)
+			matched = match_at(vm, p, re, subject, int(last), .Sticky in p.mode, captures.list[:]) or_return
+		}
+		if !matched {
+			if stateful { set_last_index(vm, r, 0) or_return }
+			return NULL, true
+		}
+		if stateful { set_last_index(vm, r, int(captures.list[1])) or_return }
+		remember_match(vm, p, s, int(captures.list[0]))
+		return from_cell(match_array(vm, p, s, subject, captures.list[:])), true
 	}
-	if !matched {
-		if stateful { set_last_index(vm, r, 0) or_return }
-		return TEST ? FALSE : NULL, true
-	}
-	if stateful { set_last_index(vm, r, int(captures.list[1])) or_return }
-	remember_match(vm, p, s, int(captures.list[0]))
-	when TEST { return TRUE, true } else { return from_cell(match_array(vm, p, s, subject, captures.list[:])), true }
 }
 
 @(private = "file")
@@ -548,6 +589,13 @@ regexp_call :: proc($M: Intrinsic) -> Op_Handler {
 		when M == .String_Match { fits := tested && regexp_is_pristine(vm, o) }
 		if !fits { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
 		vm.pc, vm.base, vm.top = pc, r, f[1 + ins_c(i):]
+		if (M == .Regexp_Test || tested) && o.program.mode & STATEFUL == {} {
+			found := probe(vm, o.program, as_string(subject), 0, false)
+			if intrinsics.expect(found == RE_THREW, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+			when M == .Regexp_Test { r[ins_a(i)] = from_bool(found != RE_NONE) } else { r[ins_a(i)] = found == RE_NONE ? NULL : TRUE }
+			if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+		}
 		v: Value
 		ok: bool
 		when M == .String_Match {
@@ -574,12 +622,10 @@ regexp_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {
 @(private = "file")
 any_match :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String) -> (res: Value, ok: bool) {
 	p := r.program
-	re := engine_of(vm, p) or_return
+	found := probe(vm, p, s, 0, .Sticky in p.mode)
+	if found == RE_THREW { return EXC, false }
 	r.last_index = from_int(0)
-	bounds: [2]i32
-	matched := match_at(vm, p, re, re_subject(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
-	if !matched { return FALSE, true }
-	remember_match(vm, p, s, int(bounds[0]))
+	if found == RE_NONE { return FALSE, true }
 	vm.builtins.regexp.last_repeats = true
 	return TRUE, true
 }
@@ -801,12 +847,9 @@ regexp_symbol_match :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value,
 regexp_search :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String) -> (res: Value, ok: bool) {
 	if exec_is_pristine(vm, o) && is_int((^RegExp_Object)(o).last_index) {
 		p := (^RegExp_Object)(o).program
-		re := engine_of(vm, p) or_return
-		bounds: [2]i32
-		matched := match_at(vm, p, re, re_subject(vm, s), 0, .Sticky in p.mode, bounds[:]) or_return
-		if !matched { return from_int(-1), true }
-		remember_match(vm, p, s, int(bounds[0]))
-		return from_int(bounds[0]), true
+		found := probe(vm, p, s, 0, .Sticky in p.mode)
+		if found == RE_THREW { return EXC, false }
+		return from_int(i32(found)), true
 	}
 	self := from_cell(o)
 	previous := get_from(vm, o, vm.names.lastIndex, self) or_return
@@ -1108,15 +1151,49 @@ replace_pristine :: proc "contextless" (vm: ^VM, r: ^RegExp_Object, s: ^String, 
 		}
 	}
 	captures: Captures = ---
-	count := 1
-	if re.n_groups > 1 && (plain == nil || plain.len > 0 && dollar_in(vm, str_view(vm, plain)) >= 0) { count = re.n_groups }
-	captures_init(vm, &captures, count)
-	if at <= subject.length {
-		matched := match_at(vm, p, re, subject, at, .Sticky in p.mode, captures.list) or_return
-		if matched { return replace_matches(vm, r, re, s, subject, replacement, captures.list) }
+	sticky := .Sticky in p.mode
+	if re.n_groups > 1 && (plain == nil || has_dollar(vm, plain)) {
+		captures_init(vm, &captures, re.n_groups)
+		if at <= subject.length {
+			matched := match_at(vm, p, re, subject, at, sticky, captures.list) or_return
+			if matched { return replace_matches(vm, r, re, s, subject, replacement, captures.list) }
+		}
+	} else if at <= subject.length {
+		found := probe(vm, p, s, at, sticky)
+		if found == RE_THREW { return EXC, false }
+		if found != RE_NONE {
+			captures.list = captures.small[:2]
+			(^u64)(&captures.small)^ = found
+			if p.mode & STATEFUL == {} && plain != nil && (re.n_groups > 1 || !has_dollar(vm, plain)) {
+				if res, done := replace_once(vm, s, subject, int(captures.list[0]), int(captures.list[1]), plain); done { return res, true }
+			}
+			return replace_matches(vm, r, re, s, subject, replacement, captures.list)
+		}
 	}
-	if .Sticky in p.mode { r.last_index = from_int(0) }
+	if sticky { r.last_index = from_int(0) }
 	return from_cell(s), true
+}
+
+@(private = "file")
+has_dollar :: #force_inline proc "contextless" (vm: ^VM, plain: ^String) -> bool { return plain.len > 0 && dollar_in(vm, str_view(vm, plain)) >= 0 }
+
+@(private = "file")
+REPLACE_ONCE_MAX :: 1024
+
+@(private = "file")
+replace_once :: #force_inline proc "contextless" (vm: ^VM, s: ^String, subject: Re_Subject, start, end: int, plain: ^String) -> (res: Value, done: bool) {
+	if plain.len == 0 && (start == 0 || end == subject.length) {
+		if start == 0 { return from_cell(substring(vm, s, subject, end, subject.length)), true }
+		return from_cell(substring(vm, s, subject, 0, start)), true
+	}
+	length := subject.length - (end - start) + int(plain.len)
+	if subject.shift != 0 || length < 2 || length > REPLACE_ONCE_MAX || str_flags(plain) & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 { return UNDEFINED, false }
+	made, out := str_new_latin1(vm, length)
+	base := ([^]u8)(subject.data)
+	copy_bytes(out, base, start)
+	copy_bytes(out[start:], str_bytes(plain), int(plain.len))
+	copy_bytes(out[start + int(plain.len):], base[end:], subject.length - end)
+	return from_cell(made), true
 }
 
 @(private = "file")
@@ -1272,15 +1349,14 @@ replace_generic :: proc "contextless" (vm: ^VM, o: ^Object, s: ^String, replacem
 }
 
 @(private = "file")
-regexp_replace :: proc "contextless" (vm: ^VM, o: ^Object, subject, replacement: Value, pristine := false) -> (res: Value, ok: bool) {
+regexp_replace :: proc "contextless" (vm: ^VM, o: ^Object, subject, replacement: Value) -> (res: Value, ok: bool) {
 	s := to_str(vm, subject) or_return
-	raw := replacement
 	replacement := replacement
 	if !is_callable(replacement) {
 		text := to_str(vm, replacement) or_return
 		replacement = from_cell(text)
 	}
-	if pristine && is_string(subject) && raw == replacement || regexp_is_pristine(vm, o) { return replace_pristine(vm, (^RegExp_Object)(o), s, replacement) }
+	if regexp_is_pristine(vm, o) { return replace_pristine(vm, (^RegExp_Object)(o), s, replacement) }
 	return replace_generic(vm, o, s, replacement)
 }
 
@@ -1409,7 +1485,7 @@ method_key :: proc "contextless" (vm: ^VM, m: Re_Method) -> Key {
 @(private = "file")
 run_method :: proc "contextless" (vm: ^VM, m: Re_Method, o: ^Object, subject, extra: Value) -> (res: Value, ok: bool) {
 	#partial switch m {
-	case .Replace, .Replace_All: return regexp_replace(vm, o, subject, extra, true)
+	case .Replace, .Replace_All: return regexp_replace(vm, o, subject, extra)
 	case .Split:                 return regexp_split(vm, o, subject, extra)
 	}
 	s := to_str(vm, subject) or_return
@@ -1431,6 +1507,17 @@ require_global :: proc "contextless" (vm: ^VM, pattern: Value, method: string) -
 	}
 	throw_type(vm, "String.prototype.%s called with a non-global RegExp argument", method)
 	return false
+}
+
+string_replace_regexp :: proc "contextless" (vm: ^VM, this, pattern, replacement: Value, all: bool) -> (res: Value, handled: bool, ok: bool) {
+	if is_string(this) && is_kind(pattern, .RegExp) && (is_string(replacement) || is_callable(replacement)) {
+		r := as_regexp(pattern)
+		if (!all || .Global in r.program.mode) && regexp_is_pristine(vm, r) {
+			res = replace_pristine(vm, r, as_string(this), replacement) or_return
+			return res, true, true
+		}
+	}
+	return string_regexp_delegate(vm, all ? .Replace_All : .Replace, this, pattern, replacement)
 }
 
 string_regexp_delegate :: proc "contextless" (vm: ^VM, m: Re_Method, this, pattern, extra: Value) -> (res: Value, handled: bool, ok: bool) {
@@ -1540,7 +1627,7 @@ regexp_legacy_get :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, a
 	if which == .Input && st.legacy_input != EMPTY { return st.legacy_input, true }
 	s, p := st.last_input, st.last_program
 	if p == nil { return empty, true }
-	if s == nil { return throw_type(vm, "RegExp static property is not available") }
+	if !p.legacy { return throw_type(vm, "RegExp static property is not available") }
 	if which == .Input { return from_cell(s), true }
 	re := engine_of(vm, p) or_return
 	subject := re_subject(vm, s)
