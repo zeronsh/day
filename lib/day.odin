@@ -152,7 +152,7 @@ set_eval :: proc "c" (vm: ^VM, allowed: bool) { vm.builtins.eval_denied = !allow
 @(export, link_name = "day_freeze")
 freeze :: proc "c" (vm: ^VM) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	return day.handle_check(vm, day.intrinsics_freeze(vm))
 }
@@ -205,7 +205,7 @@ drop :: proc "c" (vm: ^VM, ref: Handle) { day.ref_drop(vm, ref) }
 @(export, link_name = "day_eval")
 eval :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	fn, ok := compile(vm, name, source, length)
@@ -216,7 +216,7 @@ eval :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle
 @(export, link_name = "day_compile")
 compile_script :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	return day.handle_result(vm, compile(vm, name, source, length))
@@ -225,7 +225,7 @@ compile_script :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint)
 @(export, link_name = "day_eval_module")
 eval_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	if !admit(vm, length) { return day.handle_fail(vm) }
@@ -241,7 +241,7 @@ eval_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) ->
 @(export, link_name = "day_compile_module")
 compile_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	if !admit(vm, length) { return day.handle_fail(vm) }
@@ -255,7 +255,7 @@ compile_module :: proc "c" (vm: ^VM, name: cstring, source: [^]u8, length: uint)
 @(export, link_name = "day_save")
 save :: proc "c" (vm: ^VM, function: Handle, flags: u32) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	fn, valid := day.handle_get(vm, function)
@@ -271,7 +271,7 @@ save :: proc "c" (vm: ^VM, function: Handle, flags: u32) -> Handle {
 @(export, link_name = "day_load")
 load :: proc "c" (vm: ^VM, bytes: [^]u8, length: uint, flags: u32) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	if !admit(vm, 0) { return day.handle_fail(vm) }
@@ -283,7 +283,7 @@ load :: proc "c" (vm: ^VM, bytes: [^]u8, length: uint, flags: u32) -> Handle {
 @(export, link_name = "day_import")
 import_module :: proc "c" (vm: ^VM, specifier: cstring) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	context = vm.ctx
 	m, ok := day.module_fetch(vm, string(specifier), "", "")
@@ -296,7 +296,7 @@ import_module :: proc "c" (vm: ^VM, specifier: cstring) -> Handle {
 @(export, link_name = "day_call")
 call :: proc "c" (vm: ^VM, function, self: Handle, arguments: [^]Handle, count: uint) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	fn, ok := day.handle_get(vm, function)
 	this, valid := day.handle_get(vm, self)
@@ -311,7 +311,7 @@ call :: proc "c" (vm: ^VM, function, self: Handle, arguments: [^]Handle, count: 
 @(export, link_name = "day_construct")
 construct :: proc "c" (vm: ^VM, constructor: Handle, arguments: [^]Handle, count: uint) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	fn, ok := day.handle_get(vm, constructor)
 	if !ok { return FAILED }
@@ -325,7 +325,7 @@ construct :: proc "c" (vm: ^VM, constructor: Handle, arguments: [^]Handle, count
 @(export, link_name = "day_run_jobs")
 run_jobs :: proc "c" (vm: ^VM) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	if vm.builtins.waits.pending != nil { day.atomics_poll(vm, {}, true) }
 	return day.handle_check(vm, day.run_jobs(vm))
@@ -502,7 +502,7 @@ to_number :: proc "c" (vm: ^VM, value: Handle, number: ^f64) -> bool {
 		return true
 	}
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	v, ok := day.handle_get(vm, value)
 	if !ok { return false }
@@ -515,7 +515,7 @@ to_number :: proc "c" (vm: ^VM, value: Handle, number: ^f64) -> bool {
 @(export, link_name = "day_to_int64")
 to_int64 :: proc "c" (vm: ^VM, value: Handle, integer: ^i64) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	v, ok := day.handle_get(vm, value)
 	if !ok { return false }
@@ -532,7 +532,7 @@ to_int64 :: proc "c" (vm: ^VM, value: Handle, integer: ^i64) -> bool {
 @(export, link_name = "day_to_string")
 to_string :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return nil }
 	context = vm.ctx
 	v, ok := day.handle_get(vm, value)
@@ -560,7 +560,7 @@ utf8 :: proc "c" (vm: ^VM, text: Handle, buffer: [^]u8, capacity: uint) -> uint 
 @(export, link_name = "day_inspect")
 inspect :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return no_text(length) }
 	context = vm.ctx
 	v, ok := day.handle_get(vm, value)
@@ -583,7 +583,7 @@ inspect :: proc "c" (vm: ^VM, value: Handle, length: ^uint) -> cstring {
 @(export, link_name = "day_get")
 get :: proc "c" (vm: ^VM, object: Handle, name: cstring) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	o, ok := day.handle_get(vm, object)
 	if !ok { return FAILED }
@@ -595,7 +595,7 @@ get :: proc "c" (vm: ^VM, object: Handle, name: cstring) -> Handle {
 @(export, link_name = "day_get_key")
 get_key :: proc "c" (vm: ^VM, object, key: Handle) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	o, ok := day.handle_get(vm, object)
 	if !ok { return FAILED }
@@ -607,7 +607,7 @@ get_key :: proc "c" (vm: ^VM, object, key: Handle) -> Handle {
 @(export, link_name = "day_keys")
 keys :: proc "c" (vm: ^VM, object: Handle) -> Handle {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return FAILED }
 	v, ok := day.handle_get(vm, object)
 	if !ok { return FAILED }
@@ -620,7 +620,7 @@ keys :: proc "c" (vm: ^VM, object: Handle) -> Handle {
 @(export, link_name = "day_set")
 set :: proc "c" (vm: ^VM, object: Handle, name: cstring, value: Handle) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	o, ok := day.handle_get(vm, object)
 	v, valid := day.handle_get(vm, value)
@@ -632,7 +632,7 @@ set :: proc "c" (vm: ^VM, object: Handle, name: cstring, value: Handle) -> bool 
 @(export, link_name = "day_set_key")
 set_key :: proc "c" (vm: ^VM, object, key, value: Handle) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	o, ok := day.handle_get(vm, object)
 	v, valid := day.handle_get(vm, value)
@@ -645,7 +645,7 @@ set_key :: proc "c" (vm: ^VM, object, key, value: Handle) -> bool {
 @(export, link_name = "day_delete")
 delete_key :: proc "c" (vm: ^VM, object, key: Handle) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	v, ok := day.handle_get(vm, object)
 	if !ok { return false }
@@ -666,7 +666,7 @@ delete_key :: proc "c" (vm: ^VM, object, key: Handle) -> bool {
 @(export, link_name = "day_define")
 define_value :: proc "c" (vm: ^VM, object, key, value: Handle, flags: i32) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	v, ok := day.handle_get(vm, value)
 	return ok && define(vm, object, key, {mask = day.ATTR_DEFAULT, attrs = attributes(flags), value = v, get = day.EMPTY, set = day.EMPTY})
@@ -675,7 +675,7 @@ define_value :: proc "c" (vm: ^VM, object, key, value: Handle, flags: i32) -> bo
 @(export, link_name = "day_define_accessor")
 define_accessor :: proc "c" (vm: ^VM, object, key, getter, setter: Handle, flags: i32) -> bool {
 	r: day.Host_Rescue = ---
-	alive := day.begin(vm, &r)
+	alive := day.begin(vm, &r, day._setjmp(day.host_open(vm, &r)))
 	if !alive { return false }
 	get, get_ok := day.handle_get(vm, getter)
 	set, set_ok := day.handle_get(vm, setter)

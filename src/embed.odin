@@ -864,21 +864,17 @@ when EMBED {
 	Host_Rescue :: struct { using rescue: Rescue, from: ^VM, scope: Handle_Scope, floor: Handle_Scope, depth: int, alive: bool }
 
 	@(deferred_in = finish)
-	begin :: #force_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) -> bool {
-		host_open(vm, r)
-		if _setjmp(&r.buf) != 0 { return host_unwind(r) }
-		return r.alive
-	}
+	begin :: #force_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue, jumped: i32) -> bool { return jumped != 0 ? host_unwind(r) : r.alive }
 
-	@(private = "file")
-	host_open :: #force_no_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) {
+	host_open :: #force_no_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) -> rawptr {
 		r.from, r.alive = enter_unscoped(vm)
 		rescue_open(vm, r, false)
 		e := &vm.embed
 		r.scope, r.floor, r.depth = {u32(e.handles.n), e.level}, e.floor, e.depth
+		return &r.buf
 	}
 
-	finish :: #force_no_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue) {
+	finish :: #force_no_inline proc "contextless" (vm: ^VM, r: ^Host_Rescue, _: i32) {
 		r.vm.memory.rescue = r.outer
 		leave(r.vm, r.from, r.alive)
 	}
