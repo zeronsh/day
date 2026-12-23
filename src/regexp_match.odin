@@ -160,10 +160,16 @@ LANE_SHIFT :: 0 when ODIN_ARCH == .amd64 else 2
 
 @(private="file")
 WARMUP :: 2
+@(private="file")
+WIDE_WARMUP :: 6
 
 @(private="file")
 find_wide_stop :: proc "contextless" (class: ^Re_Class, from, end: [^]u16) -> [^]u16 {
 	p := from
+	#unroll for _ in 0 ..< WIDE_WARMUP {
+		if p == end || class_has_unit(class, p[0]) { return p }
+		p = p[1:]
+	}
 	above := Vec16(class.n_wide == 0 ? 0 : 0xffff)
 	for {
 		for ; p != end && p[0] >= 256; p = p[1:] { if wide_has(class, u32(p[0])) { return p } }
@@ -187,10 +193,6 @@ find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, ope
 	when K == .Never { return end }
 	else when K == .Always { return p }
 	else when K == .Set && T == u16 {
-		#unroll for _ in 0 ..< WARMUP {
-			if p == end || is_stop(T, K, operand, p[0]) { return p }
-			p = p[1:]
-		}
 		return find_wide_stop((^Re_Class)(uintptr(operand)), p, end)
 	} else {
 		V :: Vec when T == u8 else Vec16
@@ -289,6 +291,22 @@ re_replace_units :: proc "contextless" (operand: uintptr, end, room: [^]u8, text
 }
 
 @(private="file")
+BLOCK :: 64
+
+@(private="file")
+skip_pairs :: #force_no_inline proc "contextless" ($T: typeid, pair: ^Re_Pair, from, stop: [^]T) -> [^]T {
+	V :: #simd[BLOCK / size_of(T)]T
+	a, b := int(pair.offsets[0]), int(pair.offsets[1])
+	va, vb, ma, mb := V(T(pair.values[0])), V(T(pair.values[1])), V(T(pair.masks[0])), V(T(pair.masks[1]))
+	p := from
+	for ; uintptr(stop) - uintptr(p) >= BLOCK; p = p[BLOCK / size_of(T):] {
+		hits := simd.lanes_eq(load(V, p[a:]) | ma, va) & simd.lanes_eq(load(V, p[b:]) | mb, vb)
+		if simd.reduce_or(transmute(#simd[BLOCK / 8]u64)hits) != 0 { break }
+	}
+	return p
+}
+
+@(private="file")
 find_start :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, operand: u64, from, end, start: [^]T) -> [^]T {
 	p := from
 	V :: Vec when T == u8 else Vec16
@@ -303,7 +321,9 @@ find_start :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, op
 		a, b := int(pair.offsets[0]), int(pair.offsets[1])
 		va, vb, ma, mb := T(pair.values[0]), T(pair.values[1]), T(pair.masks[0]), T(pair.masks[1])
 		stop := end[-int(pair.last):]
+		far := p[BLOCK / size_of(T):]
 		for ; uintptr(p) < uintptr(stop); p = p[LANES:] {
+			if p == far { if p = skip_pairs(T, pair, p, stop); uintptr(p) >= uintptr(stop) { break } }
 			hit := simd.lanes_eq(transmute(V)load_past_end(p[a:]) | V(ma), V(va)) & simd.lanes_eq(transmute(V)load_past_end(p[b:]) | V(mb), V(vb))
 			if i, found := first_lane(transmute(V)hit); found { return uintptr(p[i:]) < uintptr(stop) ? p[i:] : nil }
 		}
