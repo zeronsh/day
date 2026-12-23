@@ -1,0 +1,67 @@
+@trusted
+
+use bytecode.Ins
+use std.intrinsics.{int_to_ptr, slice_ptr}
+use value.Value
+
+pub struct Regs { pub at: u64 }
+
+impl Regs {
+    @inline
+    pub fn get(self, n: u16) -> Value {
+        int_to_ptr<Value>((self.at +% n as u64 * 8) as usize).load()
+    }
+    @inline
+    pub fn set(self, n: u16, v: Value) {
+        int_to_ptr<Value>((self.at +% n as u64 * 8) as usize).store(v)
+    }
+    @inline
+    pub fn above(self, n: u64) -> Regs { Regs { at: self.at +% n *% 8 } }
+    @inline
+    pub fn below(self, n: u64) -> Regs { Regs { at: self.at -% n *% 8 } }
+}
+
+pub struct Pc { pub at: u64 }
+
+impl Pc {
+    @inline
+    pub fn ins(self) -> Ins { int_to_ptr<Ins>(self.at as usize).load() }
+    @inline
+    pub fn site(self) -> Ins { self.back(1).ins() }
+    @inline
+    pub fn word(self, n: u64) -> u64 { self.on(n).ins().bits }
+    @inline
+    pub fn on(self, n: u64) -> Pc { Pc { at: self.at +% n *% 8 } }
+    @inline
+    pub fn back(self, n: u64) -> Pc { Pc { at: self.at -% n *% 8 } }
+    @inline
+    pub fn jump(self, by: i64) -> Pc { Pc { at: self.at +% (by *% 8) as u64 } }
+    @inline
+    pub fn put(self, n: u64, word: u64) {
+        int_to_ptr<u64>(self.on(n).at as usize).store(word)
+    }
+}
+
+pub struct Slot { pub at: u64 }
+
+impl Slot {
+    @inline
+    pub fn get(self) -> Value { int_to_ptr<Value>(self.at as usize).load() }
+    @inline
+    pub fn set(self, v: Value) { int_to_ptr<Value>(self.at as usize).store(v) }
+}
+
+@inline
+pub fn header(cell: u64) -> u64 { int_to_ptr<u64>(cell as usize).load() }
+
+@inline
+pub fn table_of<T>(entries: [T]) -> Table<T> {
+    Table { at: slice_ptr(entries).address() as u64 }
+}
+
+pub struct Table<T> { pub at: u64 }
+
+impl<T: Copy> Table<T> {
+    @inline
+    pub fn entry(self, n: u8) -> T { int_to_ptr<T>(self.at as usize).add(n as usize).load() }
+}
