@@ -100,15 +100,16 @@ fn source_hash(root: &Path) -> Option<String> {
     Some(sha256(lines.as_bytes()))
 }
 
-fn platform(target: &str) -> Option<&'static str> {
-    Some(match target {
-        "aarch64-apple-darwin" => "macos-arm64",
-        "x86_64-apple-darwin" => "macos-amd64",
-        "aarch64-unknown-linux-gnu" => "linux-arm64",
-        "x86_64-unknown-linux-gnu" => "linux-amd64",
-        "aarch64-unknown-linux-musl" => "linux-arm64-musl",
-        "x86_64-unknown-linux-musl" => "linux-amd64-musl",
-        "x86_64-pc-windows-msvc" => "windows-amd64",
+fn platform() -> Option<&'static str> {
+    let get = |name: &str| env::var(name).unwrap_or_default();
+    Some(match (&*get("CARGO_CFG_TARGET_OS"), &*get("CARGO_CFG_TARGET_ARCH"), &*get("CARGO_CFG_TARGET_ENV")) {
+        ("macos", "aarch64", _) => "macos-arm64",
+        ("macos", "x86_64", _) => "macos-amd64",
+        ("linux", "aarch64", "gnu") if get("CARGO_CFG_TARGET_ENDIAN") == "little" => "linux-arm64",
+        ("linux", "x86_64", "gnu") if get("CARGO_CFG_TARGET_POINTER_WIDTH") == "64" => "linux-amd64",
+        ("linux", "aarch64", "musl") => "linux-arm64-musl",
+        ("linux", "x86_64", "musl") => "linux-amd64-musl",
+        ("windows", "x86_64", "msvc") => "windows-amd64",
         _ => return None,
     })
 }
@@ -116,7 +117,7 @@ fn platform(target: &str) -> Option<&'static str> {
 fn download(root: &Path, target: &str) -> Result<PathBuf, String> {
     let list = include_str!("prebuilt.txt");
     let find = |name: &str| list.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
-    let platform = platform(target).ok_or_else(|| format!("There is no prebuilt library for {target}."))?;
+    let platform = platform().ok_or_else(|| format!("There is no prebuilt library for {target}."))?;
     let sum = find(platform).ok_or_else(|| format!("This version has no prebuilt library for {target}."))?;
     if source_hash(root).as_deref() != find("source") {
         return Err("The engine source differs from the last release, so its prebuilt library does not fit.".into());
