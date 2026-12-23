@@ -1,0 +1,155 @@
+use frame.Pc
+use heap.heap_new
+use layout.{Cell, GC_BLACK, Gc, OBJECT, Thrown}
+use sizes.{CLASS_LEAF, SMALL_MOST, class_for, class_units, units_for}
+use space.{put_word, word_at}
+use std.cpu.unlikely
+use value.{EMPTY, Value}
+use vm.Vm
+
+pub struct Cycle {
+    pub phase: u8 = 0
+    pub full: bool = false
+}
+
+@cold
+@noinline
+pub fn alloc_slow(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
+    fails Thrown
+{
+    let at = cell_of(mut vm, size, false, true)?
+    put_word(at, kind as u64 << 32)
+    Gc.at(at)
+}
+
+@cold
+@noinline
+pub fn alloc_slow_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool) -> Gc<Cell>
+    fails Thrown
+{
+    let at = cell_of(mut vm, size, true, zeroed)?
+    put_word(at, kind as u64 << 32)
+    Gc.at(at)
+}
+
+@inline
+pub fn alloc(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
+    fails Thrown
+{
+    if vm.heap.alloc_fast(size, kind) is Some(cell) { return cell }
+    alloc_slow(mut vm, size, kind)?
+}
+
+@inline
+pub fn alloc_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool = false) -> Gc<Cell>
+    fails Thrown
+{
+    if vm.heap.alloc_fast_leaf(size, kind) is Some(cell) { return cell }
+    alloc_slow_leaf(mut vm, size, kind, zeroed)?
+}
+
+fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
+    fails Thrown
+{
+    if size > SMALL_MOST { return large_of(mut vm, size, zeroed)? }
+    let units = max(units_for(size), 1)
+    let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
+    loop {
+        let at = vm.heap.refill(class)
+        if at != 0 { return at }
+        if !vm.heap.open_block(class) { fail Thrown {} }
+    }
+}
+
+fn large_of(mut vm: Vm, size: usize, zeroed: bool) -> u64
+    fails Thrown
+{
+    let at = vm.heap.take_large(size, zeroed)
+    if at == 0 { fail Thrown {} }
+    at
+}
+
+@inline
+pub fn barrier(mut vm: Vm, owner: Gc<Cell>, value: Value) {
+    if unlikely(owner.gc & GC_BLACK != 0) && value.is_cell() { gc_remember(mut vm, owner) }
+}
+
+@inline
+pub fn barrier_cell(mut vm: Vm, owner: Gc<Cell>) {
+    if unlikely(owner.gc & GC_BLACK != 0) { gc_remember(mut vm, owner) }
+}
+
+@cold
+@noinline
+pub fn gc_remember(mut vm: Vm, owner: Gc<Cell>) {
+    owner.now().gc &= ~GC_BLACK
+    if !vm.heap.remembered.push(owner.bits) { vm.heap.forgetful = true }
+}
+
+pub fn external(mut vm: Vm, bytes: i64) {
+    vm.heap.outside += bytes
+    if bytes > 0 { vm.heap.young += bytes }
+}
+
+@inline
+pub fn heap_spent(vm: Vm) -> bool { unlikely(vm.heap.exhausted) }
+
+pub fn collect(mut vm: Vm) { vm.heap.runs_close() }
+
+pub fn buffer_new(mut vm: Vm, bytes: usize, kind: u8, zeroed: bool = true) -> Gc<Cell>
+    fails Thrown
+{
+    if bytes <= SMALL_MOST || zeroed { return alloc(mut vm, bytes, kind)? }
+    let at = large_of(mut vm, bytes, false)?
+    put_word(at, kind as u64 << 32)
+    Gc.at(at)
+}
+
+@inline
+pub fn buffer_room(bytes: usize) -> usize {
+    if bytes <= SMALL_MOST && bytes > 0 { return class_units_of(bytes) * 16 }
+    (bytes + 0x3fff) / 0x4000 * 0x4000
+}
+
+fn class_units_of(bytes: usize) -> usize
+    requires bytes > 0 && bytes <= SMALL_MOST
+{
+    class_units(class_for(units_for(bytes)))
+}
+
+pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize) -> bool {
+    vm.heap.extend_large(cell.bits, bytes)
+}
+
+pub fn buffer_free(mut vm: Vm, cell: Gc<Cell>) { vm.heap.free_large(cell.bits) }
+
+fn test_vm() -> Vm {
+    Vm {
+        stack_limit: u64.MAX,
+        base: 0,
+        pc: Pc { at: 0 },
+        top: 0,
+        exception: EMPTY,
+        proto_epoch: 0,
+        heap: heap_new() else { panic("no memory") }
+    }
+}
+
+test "cells of all sizes are apart, aligned and zero"(sizes: [u16]) {
+    var vm = test_vm()
+    var ends: Map<u64, u64> = Map.new()
+    for n in sizes {
+        for size in [n as usize, n as usize % 200 + 1, n as usize * 3] {
+            let cell = alloc(mut vm, size, OBJECT) catch { _ => panic("no memory") }
+            let bytes = vm.heap.cell_bytes(cell.bits)
+            expect cell.bits % 16 == 0 && bytes >= size as u64
+            for at in 1..size as u64 / 8 { expect word_at(cell.bits + at * 8) == 0 }
+            for at in 1..size as u64 / 8 { put_word(cell.bits + at * 8, cell.bits) }
+            expect ends.insert(cell.bits, bytes) is None
+        }
+    }
+    var order: Vec<(u64, u64)> = ends.iter().collect()
+    order.sort()
+    for two in order.windows(2) { expect two[0].0 + two[0].1 <= two[1].0 }
+    vm.heap.free()
+}

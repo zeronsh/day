@@ -1,0 +1,240 @@
+@trusted
+
+use std.intrinsics.{addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, switch_stack}
+use std.sys
+use std.windows.commit
+
+pub const PAGE_MOST: usize = 0x1_0000
+const CLEAR_BY_PAGES: usize = 0x100_0000
+const STACK_LIMIT: usize = 3
+const STACK_MOST: u64 = 0x400_0000
+const STACK_USUAL: usize = 0x80_0000
+const ROOM_WORDS: usize = 280
+const FRAME_ON_ARM: usize = 20
+const FRAME_ON_X64: usize = 7
+
+@inline
+pub fn on_mac() -> bool { sys.again() == -35 }
+
+@inline
+pub fn on_linux() -> bool { sys.moves_between_sockets() }
+
+@inline
+pub fn on_windows() -> bool { !on_mac() && !on_linux() }
+
+@inline
+fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
+
+@inline
+pub fn page_size() -> usize { if on_windows() { 4096 } else { sys.page_bytes() } }
+
+pub fn pages_reserve(bytes: usize) -> usize {
+    let at = sys.map_reserved(bytes)
+    if sys.failed(at) { 0 } else { at as usize }
+}
+
+pub fn pages_map(bytes: usize) -> usize {
+    let at = pages_reserve(bytes)
+    if at != 0 && !pages_commit(at, bytes) { return 0 }
+    at
+}
+
+@inline
+pub fn pages_commit(at: usize, bytes: usize) -> bool {
+    !on_windows() || !sys.failed(commit(at, bytes))
+}
+
+pub fn pages_unmap(at: usize, bytes: usize) { sys.unmap(at, bytes) }
+
+fn pages_renew(at: usize, bytes: usize) -> bool {
+    if on_mac() {
+        const READ_WRITE: i32 = 3
+        const FRESH_IN_PLACE: i32 = 0x1052
+        let again: usize = foreign("mmap", (at, bytes, READ_WRITE, FRESH_IN_PLACE, -1i32, 0u64))
+        return again == at
+    }
+    sys.forget_pages(at, bytes)
+    pages_commit(at, bytes)
+}
+
+pub fn pages_clear(at: usize, bytes: usize) -> bool {
+    let page = page_size()
+    let end = at + bytes
+    let from = (at + page - 1) / page * page
+    let to = end / page * page
+    if from >= to {
+        memory_clear(at, bytes)
+        return true
+    }
+    if !pages_renew(from, to - from) { return false }
+    memory_clear(at, from - at)
+    memory_clear(to, end - to)
+    true
+}
+
+@inline
+pub fn memory_clear(at: usize, bytes: usize) { ptr_set(int_to_ptr<u8>(at), 0, bytes) }
+
+pub fn memory_renew(at: usize, bytes: usize) {
+    if bytes < CLEAR_BY_PAGES || !pages_clear(at, bytes) { memory_clear(at, bytes) }
+}
+
+@inline
+pub fn memory_copy(to: usize, from: usize, bytes: usize) {
+    int_to_ptr<u8>(to).copy_from(int_to_ptr<u8>(from), bytes)
+}
+
+@noinline
+pub fn stack_here() -> usize {
+    var here = 0u64
+    addr_of_mut(mut here).address()
+}
+
+@derive(Debug)
+pub struct Bounds {
+    pub low: usize
+    pub high: usize
+}
+
+@cold
+pub fn stack_bounds() -> Bounds {
+    if on_mac() {
+        let me: usize = foreign("pthread_self", ())
+        let high: usize = foreign("pthread_get_stackaddr_np", (me,))
+        let size: usize = foreign("pthread_get_stacksize_np", (me,))
+        return Bounds { low: high - size, high }
+    }
+    if on_linux() { return stack_from_maps(stack_here()) }
+    var bounds = Bounds { low: 0, high: 0 }
+    let at = addr_of_mut(mut bounds).address()
+    foreign<(usize, usize), ()>("GetCurrentThreadStackLimits@kernel32", (at, at + 8))
+    bounds
+}
+
+fn stack_from_maps(here: usize) -> Bounds {
+    let guess = Bounds { low: here -| STACK_USUAL * 7 / 8, high: here }
+    const READ_ONLY: usize = 0
+    let name = b"/proc/self/maps\0"
+    let file = sys.linux(257, -100 as usize, addr_of(name[0]).address(), READ_ONLY, 0, 0, 0)
+    if file < 0 { return guess }
+    var room = [0u8; 1024]
+    var found = guess
+    var (low, high, field) = (0usize, 0usize, 0u32)
+    while found.high == here {
+        let got = sys.read(file as usize, addr_of_mut(mut room).address(), 1024)
+        if got <= 0 { break }
+        for i in 0..min(got as usize, 1024) {
+            let b = room[i]
+            if b == b'\n' {
+                (low, high, field) = (0, 0, 0)
+            } else if field < 2 {
+                if hex_digit(b) is Some(d) {
+                    if field == 0 { low = low << 4 | d } else { high = high << 4 | d }
+                } else {
+                    field += 1
+                    if field == 2 && low <= here && here < high { found = Bounds { low, high } }
+                }
+            }
+        }
+    }
+    sys.close(file as usize)
+    if found.high != here && is_first_thread() {
+        var limit = [0u64; 2]
+        sys.linux(302, 0, STACK_LIMIT, 0, addr_of_mut(mut limit).address(), 0, 0)
+        found.low = found.high - min(limit[0], STACK_MOST) as usize
+    }
+    found
+}
+
+fn hex_digit(b: u8) -> usize? {
+    if b >= b'0' && b <= b'9' { return Some((b - b'0') as usize) }
+    if b >= b'a' && b <= b'f' { Some((b - b'a') as usize + 10) } else { None }
+}
+
+fn is_first_thread() -> bool {
+    sys.linux(39, 0, 0, 0, 0, 0, 0) == sys.linux(186, 0, 0, 0, 0, 0, 0)
+}
+
+pub const REGISTER_WORDS: usize = 160
+
+@align(16)
+pub struct Registers { pub words: [u64; REGISTER_WORDS] = [0; REGISTER_WORDS] }
+
+@ordered
+struct Side {
+    away: usize
+    back: usize
+    into: usize
+}
+
+foreign fn landing(side: view Side) {
+    let from = int_to_ptr<u64>(side.away)
+    let into = int_to_ptr<u64>(side.into)
+    for i in 0.. if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 } {
+        into.add(i).store(from.add(i).load())
+    }
+    switch_stack(addr_of(side.back), side.away, 0)
+}
+
+@cold
+@noinline
+pub fn registers_save(mut registers: Registers) {
+    let into = addr_of_mut(mut registers).address()
+    if on_windows() {
+        foreign<(usize,), ()>("RtlCaptureContext@kernel32", (into,))
+        return
+    }
+    @align(16)
+    struct Room { words: [usize; ROOM_WORDS] }
+    var room = Room { words: [0; ROOM_WORDS] }
+    let start = foreign_entry(landing).address()
+    let frame = ROOM_WORDS - if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 + 1 }
+    room.words[frame + if on_arm() { 1 } else { FRAME_ON_X64 - 1 }] = start
+    var side = Side { away: 0, back: 0, into }
+    let at = addr_of_mut(mut side)
+    switch_stack(at.cast<usize>(), addr_of(room.words[frame]).address(), at.address())
+}
+
+@inline
+pub fn clock_nanos() -> u64 { sys.nanos(Steady) }
+
+pub fn wall_millis() -> i64 { (sys.nanos(Wall) / 1_000_000) as i64 }
+
+pub fn random_seed() -> u64 {
+    var seed = 0u64
+    sys.random(addr_of_mut(mut seed).address(), 8)
+    seed ^ clock_nanos()
+}
+
+test "pages come back zeroed" {
+    let page = page_size()
+    let at = pages_map(page * 4)
+    expect at != 0
+    int_to_ptr<u64>(at + 8).store(5)
+    int_to_ptr<u64>(at + page).store(6)
+    int_to_ptr<u64>(at + page * 2 + 8).store(7)
+    expect pages_clear(at + 8, page * 2)
+    expect int_to_ptr<u64>(at + 8).load() == 0
+    expect int_to_ptr<u64>(at + page).load() == 0
+    expect int_to_ptr<u64>(at + page * 2 + 8).load() == 7
+    pages_unmap(at, page * 4)
+}
+
+test "a local lies on the stack" {
+    let Bounds { low, high } = stack_bounds()
+    let here = stack_here()
+    expect low < here && here < high
+}
+
+@noinline
+fn mixed(seed: u64) -> u64 { seed *% 0x9e37_79b9_7f4a_7c15 +% 1 }
+
+test "registers are saved and kept"(seed: u64) {
+    let (a, b, c, d) = (mixed(seed), mixed(seed ^ 2), mixed(seed ^ 3), mixed(seed ^ 4))
+    var registers = Registers {}
+    registers_save(mut registers)
+    let sum = mixed(a) ^ mixed(b) ^ mixed(c) ^ mixed(d)
+    registers_save(mut registers)
+    expect sum == mixed(a) ^ mixed(b) ^ mixed(c) ^ mixed(d)
+    expect registers.words[..20].iter().any(|w| w != 0)
+}

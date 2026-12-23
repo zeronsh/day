@@ -1,0 +1,142 @@
+pub const GRANULE: u64 = 16
+pub const BLOCK: u64 = 0x8000
+pub const BLOCK_GRANULES: u64 = 2048
+pub const MARK_WORDS: u64 = 32
+pub const WORD_BYTES: u64 = 1024
+pub const DIRECT_MOST: usize = 128
+pub const SMALL_MOST: usize = 16384
+pub const DIRECT_UNITS: usize = 8
+pub const SMALL_UNITS: usize = 1024
+pub const CLASSES: usize = 38
+pub const CLASS_SHAPE: usize = 29
+pub const CLASS_LEAF: usize = 30
+pub const FRESH_UNITS: u64 = 16
+
+pub const SIZED_CLASSES: usize = 29
+
+const SIZED_UNITS: [u16; SIZED_CLASSES] = [
+    1, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 160, 224,
+    320, 512, 672, 1024
+]
+
+const BY_TWOS: [u8; 16] = [9, 9, 9, 9, 9, 10, 11, 12, 13, 13, 14, 14, 15, 15, 16, 16]
+const BY_EIGHTS: [u8; 16] = [8, 12, 14, 16, 17, 18, 19, 19, 20, 20, 21, 21, 22, 22, 22, 22]
+
+const BY_THIRTY_TWOS: [u8; 32] = [
+    16, 19, 21, 22, 23, 24, 24, 25, 25, 25, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 27, 28, 28, 28,
+    28, 28, 28, 28, 28, 28, 28, 28
+]
+
+@inline
+pub fn units_for(size: usize) -> usize
+    requires size <= 0x1000_0000_0000
+    ensures result * 16 >= size && result * 16 < size + 16
+{
+    (size + 15) / 16
+}
+
+ghost fn units_in(class: usize) -> usize {
+    if class >= CLASS_LEAF {
+        class - CLASS_LEAF + 1
+    } else if class == CLASS_SHAPE {
+        4
+    } else if 1 <= class && class <= DIRECT_UNITS {
+        class
+    } else {
+        SIZED_UNITS[class] as usize
+    }
+}
+
+ghost fn fits(units: usize, class: usize, above: usize) -> bool {
+    class >= 1 &&
+        class < SIZED_CLASSES &&
+        SIZED_UNITS[class] as usize >= units &&
+        SIZED_UNITS[class] as usize < above * 2
+}
+
+@inline
+pub fn class_for(units: usize) -> usize
+    requires units >= 1 && units <= SMALL_UNITS
+    ensures result >= 1 && result < SIZED_CLASSES
+    ensures units_in(result) >= units
+    ensures units_in(result) < units * 2
+{
+    if units <= DIRECT_UNITS { return units }
+    if units <= 32 {
+        assert forall i in 4..16: fits(i * 2 + 2, BY_TWOS[i] as usize, i * 2 + 1)
+        return BY_TWOS[(units - 1) / 2] as usize
+    }
+    if units <= 128 {
+        assert forall i in 4..16: fits(i * 8 + 8, BY_EIGHTS[i] as usize, i * 8 + 1)
+        return BY_EIGHTS[(units - 1) / 8] as usize
+    }
+    assert forall i in 4..32: fits(i * 32 + 32, BY_THIRTY_TWOS[i] as usize, i * 32 + 1)
+    BY_THIRTY_TWOS[(units - 1) / 32] as usize
+}
+
+@inline
+pub fn class_units(class: usize) -> usize
+    requires class < CLASSES
+    ensures result >= 1 && result <= SMALL_UNITS
+    ensures result == units_in(class)
+{
+    if class >= CLASS_LEAF { return class - CLASS_LEAF + 1 }
+    if class == CLASS_SHAPE { return 4 }
+    assert forall i in 1..9: SIZED_UNITS[i] as usize == i
+    assert forall i in 0..SIZED_CLASSES: SIZED_UNITS[i] >= 1 && SIZED_UNITS[i] <= 1024
+    SIZED_UNITS[class] as usize
+}
+
+law a_leaf_cell_has_the_units_asked_for {
+    any units: usize
+    1 <= units && units <= DIRECT_UNITS implies
+        units_in(CLASS_LEAF + units - 1) == units && CLASS_LEAF + units - 1 < CLASSES
+}
+
+@inline
+pub fn block_of(offset: u64) -> u64
+    ensures result * BLOCK <= offset && offset < result * BLOCK + BLOCK
+{
+    offset / BLOCK
+}
+
+@inline
+pub fn mark_word(offset: u64) -> u64
+    ensures result == offset / WORD_BYTES
+{
+    offset / WORD_BYTES
+}
+
+@inline
+pub fn mark_bit(offset: u64) -> u64
+    ensures result < 64
+{
+    offset / GRANULE % 64
+}
+
+law marks_of_a_block_are_its_own {
+    any offset: u64
+    mark_word(offset) >= block_of(offset) * MARK_WORDS &&
+        mark_word(offset) < block_of(offset) * MARK_WORDS + MARK_WORDS
+}
+
+law a_granule_has_one_mark {
+    any offset: u64
+    (mark_word(offset) * 64 + mark_bit(offset)) * GRANULE == offset - offset % GRANULE
+}
+
+@inline
+pub fn cell_start(granule: u64, units: u64) -> u64
+    requires units > 0 && granule < BLOCK_GRANULES
+    ensures result <= granule && granule < result + units && result % units == 0
+{
+    granule - granule % units
+}
+
+test "tables of classes agree with a search" {
+    for units in 1..SMALL_UNITS + 1 {
+        var class = 1usize
+        while class < SIZED_CLASSES && class_units(class) < units { class += 1 }
+        expect class_for(units) == class
+    }
+}

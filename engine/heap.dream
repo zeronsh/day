@@ -1,0 +1,509 @@
+use gc.Cycle
+use layout.{Cell, Gc}
+use platform.{
+    memory_clear, on_windows, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap,
+    stack_bounds
+}
+use sizes.{
+    BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
+    MARK_WORDS, SMALL_MOST, class_for, class_units, units_for
+}
+use space.{List, Row, put_word, word_at}
+use std.cpu.{likely, unlikely}
+
+pub const FREE_BLOCK: u8 = 0
+pub const SMALL: u8 = 1
+pub const LARGE: u8 = 2
+pub const TAIL: u8 = 3
+
+pub const IDLE: u8 = 0
+pub const MARK: u8 = 1
+pub const PURGE: u8 = 2
+pub const SWEEP: u8 = 3
+
+const RESERVE: usize = 0x8_0000_0000
+const RESERVE_LEAST: usize = 0x400_0000
+const TABLES_PER_BLOCK: usize = 544
+const NEAR_BLOCKS: usize = 32
+const COMMIT_BLOCKS: u32 = 64
+const CHUNK_GRANULES: u64 = 1024
+const FRESH_BYTES: u64 = 256
+const FRESH_ALL: u8 = 128
+pub const MARKS_AT: usize = 7168
+pub const STACK_AT: usize = 15360
+pub const STACK_ROOM: usize = 1024
+pub const LAST_AT: usize = 23552
+
+pub const NURSERY_CALM: i64 = 0x2_0000
+pub const MAJOR_CALM: i64 = 0x2_0000
+pub const LIMIT_USUAL: i64 = 0x1_0000_0000
+pub const LIMIT_LEAST: i64 = 0x80_0000
+pub const STEP_BYTES: i64 = 0x1_0000
+
+pub struct Run {
+    pub cur: u64
+    pub end: u64
+}
+
+@ordered
+pub struct Block {
+    pub state: u8
+    pub class: u8
+    pub clean: bool
+    pub fresh: u8
+    pub units: u16
+    pub sweep: u16
+    pub next: u32
+    pub link: u32
+    pub bytes: u64
+    pub dirty: u64
+}
+
+pub struct Span {
+    pub start: u32
+    pub count: u32
+}
+
+pub struct Final {
+    pub cell: u64
+    pub how: u64
+}
+
+pub struct Tables {
+    pub marks: Row<u64>
+    pub last: Row<u64>
+    pub blocks: Row<Block>
+    pub held: usize
+    invariant marks.len == held * 32 && last.len == held * 32
+    invariant blocks.len == held && held <= 0x10_0000
+}
+
+pub struct Heap {
+    pub bump: [Run; CLASSES]
+    pub base: u64
+    pub tables: Tables
+    pub count: u32
+    pub most: u32
+    pub committed: u32
+    pub avail: [u32; CLASSES] = [0; CLASSES]
+    pub lent: [u8; CLASSES] = [0; CLASSES]
+    pub spans: List<Span>
+    pub remembered: List<u64>
+    pub carded: List<u64>
+    pub stack: List<u64>
+    pub finals: List<Final>
+    pub weak: List<u64>
+    pub codes: List<u64>
+    pub kept: List<u64>
+    pub stack_base: u64
+    pub reserved: usize
+    pub young: i64 = 0
+    pub young_limit: i64 = NURSERY_CALM
+    pub live: i64 = 0
+    pub outside: i64 = 0
+    pub limit: i64 = LIMIT_USUAL
+    pub limit_at: i64 = LIMIT_USUAL
+    pub disabled: u32 = 0
+    pub refills: u32 = 0
+    pub stress: u32 = 0
+    pub taken_last: bool = false
+    pub exhausted: bool = false
+    pub forgetful: bool = false
+    pub cycle: Cycle = Cycle {}
+}
+
+const LENDERS: [u8; 30] = [
+    0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 0, 24, 24, 24, 24, 0, 0,
+    0, 0, 0, 0
+]
+
+const LOANS: [u8; 30] = [
+    0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 0, 2, 2, 2, 2, 0, 0, 0, 0,
+    0, 0
+]
+
+const LEAF_LOANS: u8 = 200
+
+fn lender(class: usize) -> usize {
+    if class >= CLASS_LEAF { class - CLASS_LEAF + 1 } else { LENDERS[class] as usize }
+}
+
+fn loans(class: usize) -> u8 { if class >= CLASS_LEAF { LEAF_LOANS } else { LOANS[class] } }
+
+impl Tables {
+    fn over(at: usize, marks: usize, last: usize, blocks: usize) -> Tables
+        requires blocks <= 0x10_0000
+    {
+        Tables {
+            marks: Row.over(at + marks, blocks * 32),
+            last: Row.over(at + last, blocks * 32),
+            blocks: Row.over(at, blocks),
+            held: blocks
+        }
+    }
+}
+
+@cold
+pub fn heap_new() -> Heap? {
+    var reserve = RESERVE
+    var at = pages_reserve(reserve + far_bytes(reserve))
+    while at == 0 {
+        reserve /= 2
+        if reserve < RESERVE_LEAST { return None }
+        at = pages_reserve(reserve + far_bytes(reserve))
+    }
+    if on_windows() && !pages_commit(at, COMMIT_BLOCKS as usize * BLOCK as usize) {
+        pages_unmap(at, reserve + far_bytes(reserve))
+        return None
+    }
+    let most = (reserve / BLOCK as usize) as u32
+    Some(Heap {
+        bump: [Run { cur: 0, end: 0 }; CLASSES],
+        base: at as u64,
+        tables: Tables.over(at, MARKS_AT, LAST_AT, NEAR_BLOCKS),
+        count: 1,
+        most,
+        committed: if on_windows() { COMMIT_BLOCKS } else { most },
+        spans: List.over(at + 1024, 128),
+        remembered: List.over(at + 2048, 256),
+        carded: List.over(at + 4096, 64),
+        finals: List.over(at + 4608, 64),
+        weak: List.over(at + 5632, 64),
+        codes: List.over(at + 6144, 64),
+        kept: List.over(at + 6656, 64),
+        stack: List.over(at + STACK_AT, STACK_ROOM),
+        stack_base: stack_bounds().high as u64,
+        reserved: reserve + far_bytes(reserve)
+    })
+}
+
+fn far_bytes(reserve: usize) -> usize { reserve / BLOCK as usize * TABLES_PER_BLOCK }
+
+impl Heap {
+    pub fn free(mut self) {
+        self.spans.free()
+        self.remembered.free()
+        self.carded.free()
+        self.finals.free()
+        self.weak.free()
+        self.codes.free()
+        self.kept.free()
+        self.stack.free()
+        pages_unmap(self.base as usize, self.reserved)
+    }
+    @inline
+    pub fn alloc_fast(mut self, size: usize, kind: u8) -> Gc<Cell>? {
+        if size > DIRECT_MOST { return None }
+        let at = self.bump_run(units_for(size), units_for(size))
+        if unlikely(at == 0) { return None }
+        put_word(at, kind as u64 << 32)
+        Some(Gc.at(at))
+    }
+    @inline
+    pub fn alloc_fast_leaf(mut self, size: usize, kind: u8) -> Gc<Cell>? {
+        if size > DIRECT_MOST || size == 0 { return None }
+        let at = self.bump_run(CLASS_LEAF - 1 + units_for(size), units_for(size))
+        if unlikely(at == 0) { return None }
+        put_word(at, kind as u64 << 32)
+        Some(Gc.at(at))
+    }
+    @inline
+    fn bump_run(mut self, class: usize, units: usize) -> u64
+        requires class < CLASSES
+    {
+        let at = self.bump[class].cur
+        let next = at +% units as u64 *% GRANULE
+        if unlikely(next > self.bump[class].end) { return 0 }
+        self.bump[class].cur = next
+        at
+    }
+    @inline
+    pub fn offset(self, at: u64) -> u64 { at -% self.base }
+    @inline
+    pub fn limit_bytes(self) -> u64 { self.count as u64 *% BLOCK }
+    @inline
+    pub fn block(self, b: u32) -> mut Block { self.tables.blocks.pick(b as usize) }
+    @inline
+    pub fn block_at(self, b: u32) -> u64 { self.base +% b as u64 *% BLOCK }
+    @inline
+    pub fn taken(self) -> Row<u64> {
+        if self.taken_last { self.tables.last } else { self.tables.marks }
+    }
+    pub fn young_used(self) -> i64 {
+        var unused = 0u64
+        for run in self.bump { unused +%= run.end -% run.cur }
+        self.young - unused as i64
+    }
+    pub fn runs_close(mut self) {
+        self.young = self.young_used()
+        for class in 0..CLASSES {
+            let run = self.bump[class]
+            if run.cur != run.end && class < CLASS_LEAF {
+                let at = run.cur -% self.base
+                let b = (at / BLOCK) as u32
+                if self.block(b).fresh as u64 * FRESH_BYTES >= run.end -% self.block_at(b) {
+                    self.block(b).fresh = fresh_to(at % BLOCK)
+                }
+            }
+            self.bump[class] = Run { cur: 0, end: 0 }
+        }
+    }
+    @cold
+    @noinline
+    pub fn refill(mut self, class: usize) -> u64
+        requires class < CLASSES
+    {
+        loop {
+            let b = self.avail[class]
+            if b == 0 { return 0 }
+            let found = self.next_run(b)
+            if found.end > found.cur {
+                let units = self.block(b).units as u64
+                var end = found.end
+                if self.stress != 0 {
+                    self.block(b).sweep -= ((end -% found.cur) / GRANULE -% units) as u16
+                    end = found.cur + units * GRANULE
+                }
+                let start = self.block_at(b)
+                let fresh = start + self.block(b).fresh as u64 * FRESH_BYTES
+                if class < CLASS_LEAF && fresh > found.cur {
+                    memory_clear(found.cur as usize, (min(fresh, end) - found.cur) as usize)
+                }
+                if end > fresh { self.block(b).fresh = fresh_to(end - start) }
+                self.young += (end - found.cur) as i64
+                self.refills +%= 1
+                self.bump[class] = Run { cur: found.cur + units * GRANULE, end }
+                return found.cur
+            }
+            self.avail[class] = self.block(b).next
+        }
+    }
+    fn next_run(mut self, b: u32) -> Run {
+        let units = max(self.block(b).units as u64, 1)
+        let usable = BLOCK_GRANULES / units * units
+        let words = self.taken()
+        let first = b as usize * MARK_WORDS as usize
+        var from = self.block(b).sweep as u64
+        while from < usable && words.read(first + (from / 64) as usize) >> (from % 64) & 1 != 0 {
+            from += units
+        }
+        if from >= usable {
+            self.block(b).sweep = BLOCK_GRANULES as u16
+            return Run { cur: 0, end: 0 }
+        }
+        let most = min(usable, from + CHUNK_GRANULES / units * units)
+        var to = from
+        var word = words.read(first + (to / 64) as usize) >> (to % 64) << (to % 64)
+        while word == 0 {
+            to = to / 64 * 64 + 64
+            if to >= most { break }
+            word = words.read(first + (to / 64) as usize)
+        }
+        if to < most && word != 0 { to = to / 64 * 64 + word.trailing_zeros() as u64 }
+        to = min(to, most)
+        self.block(b).sweep = to as u16
+        let start = self.block_at(b)
+        Run { cur: start + from * GRANULE, end: start + to * GRANULE }
+    }
+    pub fn borrowed_class(mut self, class: usize) -> usize {
+        if class == CLASS_SHAPE || lender(class) == 0 || self.lent[class] >= loans(class) {
+            return 0
+        }
+        self.lent[class] += 1
+        lender(class)
+    }
+    pub fn open_block(mut self, class: usize) -> bool
+        requires class < CLASSES
+    {
+        let b = self.take_blocks(1)
+        if b == 0 { return false }
+        let clean = self.block(b).clean
+        self.block(b).state = SMALL
+        self.block(b).class = class as u8
+        self.block(b).units = class_units(class) as u16
+        self.block(b).sweep = 0
+        self.block(b).link = 0
+        self.block(b).fresh = if clean { 0 } else { FRESH_ALL }
+        self.block(b).clean = false
+        self.block(b).dirty = 0
+        self.block(b).next = self.avail[class]
+        self.avail[class] = b
+        true
+    }
+    pub fn take_blocks(mut self, n: u32) -> u32 {
+        for i in 0..self.spans.len {
+            let span = self.spans.get(i)
+            if span.count < n { continue }
+            if span.count == n {
+                self.spans.remove(i)
+            } else {
+                self.spans.put(i, Span { start: span.start + n, count: span.count - n })
+                self.block(span.start + n).link = span.count - n
+            }
+            return span.start
+        }
+        let start = self.count
+        if n >= self.most - start || !self.commit(start + n) || !self.tables_reach(start + n) {
+            return 0
+        }
+        self.count = start + n
+        for b in start..start + n { self.block(b).clean = true }
+        start
+    }
+    pub fn has_room(self, n: u32) -> bool {
+        n < self.most - self.count || self.spans.items().iter().any(|span| span.count >= n)
+    }
+    fn commit(mut self, to: u32) -> bool {
+        if likely(to <= self.committed) { return true }
+        let goal = min(self.most, max(to, self.committed +| min(self.committed, 2048)))
+        let from = self.block_at(self.committed) as usize
+        if !pages_commit(from, (goal - self.committed) as usize * BLOCK as usize) { return false }
+        self.committed = goal
+        true
+    }
+    fn tables_reach(mut self, to: u32) -> bool {
+        if likely(to as usize <= self.tables.held) { return true }
+        let most = self.most as usize
+        let near = self.tables.held
+        if most > 0x10_0000 || most < near { return false }
+        let at = self.base as usize + most * BLOCK as usize
+        if !pages_commit(at, most * TABLES_PER_BLOCK) { return false }
+        let far = Tables.over(at, most * 32, most * 288, most)
+        self.tables.blocks.copy_to(far.blocks, near)
+        self.tables.marks.copy_to(far.marks, near * 32)
+        self.tables.last.copy_to(far.last, near * 32)
+        self.tables = far
+        true
+    }
+    pub fn take_large(mut self, size: usize, zeroed: bool) -> u64 {
+        if size > self.most as usize * BLOCK as usize { return 0 }
+        let n = ((size + BLOCK as usize - 1) / BLOCK as usize) as u32
+        let start = self.take_blocks(n)
+        if start == 0 { return 0 }
+        for b in start..start + n {
+            if zeroed && !self.block(b).clean {
+                memory_clear(
+                    self.block_at(b) as usize,
+                    min(BLOCK as usize, size - (b - start) as usize * BLOCK as usize)
+                )
+            }
+            self.block(b).state = TAIL
+            self.block(b).class = 0
+            self.block(b).clean = false
+            self.block(b).link = start
+            self.block(b).dirty = 0
+        }
+        self.block(start).state = LARGE
+        self.block(start).link = n
+        self.block(start).bytes = size as u64
+        self.young += size as i64
+        self.block_at(start)
+    }
+    pub fn extend_large(mut self, at: u64, size: usize) -> bool {
+        let start = (self.offset(at) / BLOCK) as u32
+        let old = self.block(start).bytes as usize
+        let held = self.block(start).link
+        if self.block(start).state != LARGE ||
+            size < old ||
+            size > self.most as usize * BLOCK as usize
+        {
+            return false
+        }
+        let n = ((size + BLOCK as usize - 1) / BLOCK as usize) as u32
+        if n > held && !self.take_blocks_at(start + held, n - held) { return false }
+        memory_clear(at as usize + old, min(size, held as usize * BLOCK as usize) - old)
+        for b in start + held..start + max(n, held) {
+            if !self.block(b).clean {
+                memory_clear(
+                    self.block_at(b) as usize,
+                    min(BLOCK as usize, size - (b - start) as usize * BLOCK as usize)
+                )
+            }
+            self.block(b).state = TAIL
+            self.block(b).class = 0
+            self.block(b).clean = false
+            self.block(b).link = start
+            self.block(b).dirty = 0
+        }
+        self.block(start).link = max(n, held)
+        self.block(start).bytes = size as u64
+        self.young += (size - old) as i64
+        true
+    }
+    fn take_blocks_at(mut self, at: u32, n: u32) -> bool {
+        if at == self.count {
+            if n >= self.most - at || !self.commit(at + n) || !self.tables_reach(at + n) {
+                return false
+            }
+            self.count = at + n
+            for b in at..at + n { self.block(b).clean = true }
+            return true
+        }
+        if at > self.count || self.block(at).state != FREE_BLOCK { return false }
+        for i in 0..self.spans.len {
+            let span = self.spans.get(i)
+            if span.start != at { continue }
+            if span.count < n { return false }
+            if span.count == n {
+                self.spans.remove(i)
+            } else {
+                self.spans.put(i, Span { start: at + n, count: span.count - n })
+                self.block(at + n).link = span.count - n
+            }
+            return true
+        }
+        false
+    }
+    pub fn give_span(mut self, start: u32, count: u32) -> bool {
+        var at = 0usize
+        while at < self.spans.len && self.spans.get(at).start < start
+            invariant at <= self.spans.len
+        {
+            at += 1
+        }
+        if !self.spans.insert(at, Span { start, count }) { return false }
+        self.join_span(at)
+        if at > 0 && self.join_span(at - 1) { at -= 1 }
+        if at < self.spans.len {
+            let joined = self.spans.get(at)
+            self.block(joined.start).link = joined.count
+        }
+        true
+    }
+    fn join_span(mut self, at: usize) -> bool {
+        if at + 1 >= self.spans.len { return false }
+        let (one, next) = (self.spans.get(at), self.spans.get(at + 1))
+        if one.start + one.count != next.start { return false }
+        self.spans.put(at, Span { start: one.start, count: one.count + next.count })
+        self.spans.remove(at + 1)
+        true
+    }
+    pub fn free_large(mut self, at: u64) {
+        let start = (self.offset(at) / BLOCK) as u32
+        if self.block(start).state != LARGE || self.cycle.phase >= PURGE || self.is_marked(at) {
+            return
+        }
+        if self.cycle.full &&
+            self.cycle.phase == MARK &&
+            self.tables.last.read(start as usize * 32) & 1 != 0
+        {
+            return
+        }
+        let n = self.block(start).link
+        self.young = max(self.young - self.block(start).bytes as i64, 0)
+        for b in start..start + n { self.block(b).state = FREE_BLOCK }
+        self.give_span(start, n)
+    }
+    pub fn cell_bytes(self, at: u64) -> u64 {
+        let info = self.block((self.offset(at) / BLOCK) as u32)
+        if info.state == SMALL { info.units as u64 * GRANULE } else { info.bytes }
+    }
+    @inline
+    pub fn is_marked(self, at: u64) -> bool {
+        let offset = self.offset(at)
+        self.tables.marks.read((offset / 1024) as usize) >> (offset / 16 % 64) & 1 != 0
+    }
+}
+
+@inline
+fn fresh_to(offset: u64) -> u8 { ((offset + FRESH_BYTES - 1) / FRESH_BYTES) as u8 }

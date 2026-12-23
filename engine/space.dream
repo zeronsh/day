@@ -1,0 +1,172 @@
+@trusted
+
+use platform.{pages_map, pages_unmap}
+use std.intrinsics.{addr_of, int_to_ptr, simd_load, size_of, slice_from_raw}
+use std.memory.{aligned, inside, ready}
+
+const FIRST_BYTES: usize = 0x4000
+
+pub struct Row<T> {
+    pub at: usize
+    pub len: usize
+    invariant aligned<T>(at)
+    invariant ready(int_to_ptr<T>(at), len) && inside(int_to_ptr<T>(at), len)
+}
+
+impl<T> Copy for Row<T> {}
+
+impl<T: Copy> Row<T> {
+    pub fn over(address: usize, len: usize) -> Row<T>
+        ensures result.len == len
+    {
+        Row { at: address, len }
+    }
+    @inline
+    pub fn get(self, i: usize) -> T
+        requires i < self.len
+    {
+        int_to_ptr<T>(self.at).add(i).load()
+    }
+    @inline
+    pub fn put(self, i: usize, value: T)
+        requires i < self.len
+    {
+        int_to_ptr<T>(self.at).add(i).store(value)
+    }
+    @inline
+    pub fn it(self, i: usize) -> mut T
+        requires i < self.len
+    {
+        int_to_ptr<T>(self.at).add(i).place()
+    }
+    @inline
+    pub fn pick(self, i: usize) -> mut T {
+        if i >= self.len { panic("the heap is damaged") }
+        self.it(i)
+    }
+    @inline
+    pub fn read(self, i: usize) -> T {
+        if i >= self.len { panic("the heap is damaged") }
+        self.get(i)
+    }
+    pub fn copy_to(self, other: Row<T>, count: usize)
+        requires count <= self.len && count <= other.len
+    {
+        for i in 0..count { other.put(i, self.get(i)) }
+    }
+}
+
+pub struct List<T> {
+    row: Row<T>
+    pub len: usize = 0
+    mapped: usize = 0
+    invariant len <= row.len
+}
+
+impl<T: Copy> List<T> {
+    pub fn over(address: usize, room: usize) -> List<T> { List { row: Row.over(address, room) } }
+    @inline
+    pub fn push(mut self, value: T) -> bool
+        ensures result implies self.len == old(self.len) + 1
+    {
+        if self.len >= self.row.len && !self.grow() { return false }
+        if self.len >= self.row.len { return false }
+        self.row.put(self.len, value)
+        self.len += 1
+        true
+    }
+    @inline
+    pub fn pop(mut self) -> T? {
+        if self.len == 0 { return None }
+        self.len -= 1
+        Some(self.row.get(self.len))
+    }
+    @inline
+    pub fn get(self, i: usize) -> T
+        requires i < self.len
+    {
+        self.row.get(i)
+    }
+    @inline
+    pub fn put(mut self, i: usize, value: T)
+        requires i < self.len
+        ensures self.len == old(self.len)
+    {
+        self.row.put(i, value)
+    }
+    @inline
+    pub fn cut(mut self, len: usize)
+        ensures self.len <= len && self.len <= old(self.len)
+    {
+        if len < self.len { self.len = len }
+    }
+    pub fn insert(mut self, i: usize, value: T) -> bool
+        requires i <= self.len
+        ensures result implies self.len == old(self.len) + 1
+    {
+        if !self.push(value) { return false }
+        for j in (i + 1..self.len).rev() { self.row.put(j, self.row.get(j - 1)) }
+        self.row.put(i, value)
+        true
+    }
+    pub fn remove(mut self, i: usize)
+        requires i < self.len
+    {
+        for j in i + 1..self.len { self.row.put(j - 1, self.row.get(j)) }
+        self.len -= 1
+    }
+    @inline
+    pub fn items(self) -> [T] { slice_from_raw(int_to_ptr<T>(self.row.at), self.len) }
+    @cold
+    @noinline
+    fn grow(mut self) -> bool
+        ensures self.len == old(self.len)
+    {
+        if self.row.len > 1 << 34 { return false }
+        let bytes = if self.mapped == 0 { FIRST_BYTES } else { self.mapped +| self.mapped }
+        let room = bytes / size_of<T>()
+        if room <= self.row.len { return false }
+        let at = pages_map(bytes)
+        if at == 0 { return false }
+        let row = Row<T>.over(at, room)
+        self.row.copy_to(row, self.len)
+        self.free()
+        self.row = row
+        self.mapped = bytes
+        true
+    }
+    pub fn free(mut self)
+        ensures self.len == old(self.len) && self.row.len == old(self.row).len
+    {
+        if self.mapped != 0 { pages_unmap(self.row.at, self.mapped) }
+        self.mapped = 0
+    }
+}
+
+@inline
+pub fn any_inside(at: u64, base: u64, limit: u64) -> bool {
+    let words: Simd<u64, 8> = simd_load(int_to_ptr<u64>(at as usize))
+    let bases: Simd<u64, 8> = Simd.splat(base)
+    let limits: Simd<u64, 8> = Simd.splat(limit)
+    (words - bases).lanes_lt(limits).any()
+}
+
+@inline
+pub fn word_at(at: u64) -> u64 { int_to_ptr<u64>(at as usize).load() }
+
+@inline
+pub fn half_at(at: u64) -> u32 { int_to_ptr<u32>(at as usize).load() }
+
+@inline
+pub fn put_word(at: u64, word: u64) { int_to_ptr<u64>(at as usize).store(word) }
+
+test "a list keeps what is pushed"(xs: [u32]) {
+    var room = [0u32; 4]
+    var list: List<u32> = List.over(addr_of(room[0]).address(), 4)
+    for _ in 0..200 { for x in xs { expect list.push(x) } }
+    expect list.len == xs.len * 200
+    for i in 0..list.len { expect list.get(i) == xs[i % xs.len] }
+    for i in (0..list.len).rev() { expect list.pop() == Some(xs[i % xs.len]) }
+    expect list.pop() is None
+    list.free()
+}
