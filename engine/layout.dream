@@ -1,0 +1,149 @@
+@trusted
+
+use std.intrinsics.int_to_ptr
+use value.Value
+
+pub const FREE: u8 = 0
+pub const SHAPE: u8 = 1
+pub const AUX: u8 = 2
+pub const BOX: u8 = 3
+pub const CODE: u8 = 4
+pub const PROP_TABLE: u8 = 5
+pub const INTERNAL: u8 = 6
+pub const BYTES: u8 = 7
+pub const SPARSE: u8 = 8
+pub const RETIRED_TABLE: u8 = 9
+pub const STRING: u8 = 10
+pub const SYMBOL: u8 = 11
+pub const BIGINT: u8 = 12
+pub const OBJECT: u8 = 13
+pub const ARRAY: u8 = 14
+pub const FUNCTION: u8 = 15
+pub const NATIVE_FUNCTION: u8 = 16
+pub const BOUND_FUNCTION: u8 = 17
+pub const ERROR: u8 = 18
+pub const BOOLEAN: u8 = 19
+pub const NUMBER: u8 = 20
+pub const STRING_OBJECT: u8 = 21
+pub const SYMBOL_OBJECT: u8 = 22
+pub const BIGINT_OBJECT: u8 = 23
+pub const ARGUMENTS: u8 = 24
+pub const DATE: u8 = 25
+pub const REGEXP: u8 = 26
+pub const MAP: u8 = 27
+pub const SET: u8 = 28
+pub const WEAK_MAP: u8 = 29
+pub const WEAK_SET: u8 = 30
+pub const WEAK_REF: u8 = 31
+pub const FINALIZATION_REGISTRY: u8 = 32
+pub const ARRAY_BUFFER: u8 = 33
+pub const SHARED_ARRAY_BUFFER: u8 = 34
+pub const TYPED_ARRAY: u8 = 35
+pub const DATA_VIEW: u8 = 36
+pub const PROMISE: u8 = 37
+pub const GENERATOR: u8 = 38
+pub const ASYNC_GENERATOR: u8 = 39
+pub const PROXY: u8 = 40
+pub const GLOBAL: u8 = 41
+pub const MODULE_NAMESPACE: u8 = 42
+pub const ITERATOR: u8 = 43
+pub const DISPOSABLE_STACK: u8 = 44
+pub const RAW_JSON: u8 = 45
+pub const HOST: u8 = 46
+
+pub const SLOW_ELEMENTS: u8 = 1
+pub const CLASS_CTOR: u8 = 2
+pub const NON_EXTENSIBLE: u8 = 4
+pub const CALLABLE: u8 = 8
+pub const CONSTRUCTOR: u8 = 16
+pub const EXOTIC: u8 = 32
+pub const IS_PROTO: u8 = 64
+pub const PROTO_CACHED: u8 = 128
+
+pub const STR_LATIN1: u8 = 1
+pub const STR_ATOM: u8 = 2
+pub const STR_ROPE: u8 = 4
+pub const STR_SLICE: u8 = 8
+pub const STR_HASHED: u8 = 16
+pub const STR_NOT_INDEX: u8 = 32
+
+pub const GC_BLACK: u8 = 1
+pub const GC_CARDED: u8 = 4
+pub const GC_CELLS: u8 = 8
+pub const GC_PENDING: u8 = 16
+
+@lends(it)
+pub struct Gc<T> { pub bits: u64 }
+
+impl<T> Copy for Gc<T> {}
+
+impl<T> Eq for Gc<T> {
+    @inline
+    fn eq(self, other: Gc<T>) -> bool { self.bits == other.bits }
+}
+
+impl<T> Gc<T> {
+    @inline
+    pub fn at(bits: u64) -> Gc<T> { Gc { bits } }
+    @inline
+    pub fn it(self) -> view T { int_to_ptr<T>(self.bits as usize).peek() }
+    @inline
+    pub fn now(self) -> mut T { int_to_ptr<T>(self.bits as usize).place() }
+    @inline
+    pub fn value(self) -> Value { Value { bits: self.bits } }
+    @inline
+    pub fn link(self) -> Link<T> { Link { bits: self.bits } }
+    @inline
+    pub fn cell(self) -> Gc<Cell> { Gc { bits: self.bits } }
+}
+
+pub struct Link<T> { pub bits: u64 }
+
+impl<T> Copy for Link<T> {}
+
+impl<T> Link<T> {
+    @inline
+    pub fn none() -> Link<T> { Link { bits: 0 } }
+    @inline
+    pub fn is_none(self) -> bool { self.bits == 0 }
+    @inline
+    pub fn get(self) -> Gc<T>? {
+        if self.bits == 0 { None } else { Some(Gc { bits: self.bits }) }
+    }
+}
+
+@ordered
+pub struct Cell {
+    pub shape: u32
+    pub kind: u8
+    pub flags: u8
+    pub gc: u8
+    pub aux: u8
+}
+
+@ordered
+@lends(head)
+pub struct Object {
+    pub cell: Cell
+    pub bf: usize
+}
+
+impl Object {
+    @inline
+    pub fn head(self) -> view Cell { self.cell }
+}
+
+@ordered
+@lends(head)
+pub struct Text {
+    pub cell: Cell
+    pub len: u32
+    pub idx: u32
+}
+
+impl Text {
+    @inline
+    pub fn head(self) -> view Cell { self.cell }
+}
+
+pub struct Thrown {}

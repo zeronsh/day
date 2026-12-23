@@ -1,0 +1,414 @@
+@derive(Eq, Debug)
+pub enum Op {
+    Nop, Mov, LoadK, LoadInt, LoadPrim, ThisSloppy, LoadCallee, NewBox, GetBox, SetBox, GetUp,
+    SetUp, GetUpVal, CheckTDZ, GetGlobal, SetGlobal, DelGlobal, DeclGlobals, GetMod, SetMod, Add,
+    Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr, AddI, SubI, MulI, ModI, BitAndI,
+    BitOrI, BitXorI, ShlI, ShrI, UShrI, AddK, SubK, MulK, ScaleK, DivK, ModK, BitAndK, KSub, KDiv,
+    Neg, Plus, BitNot, Not, Inc, Dec, PostStep, Typeof, ToKey, ToStr, Concat, Lt, Le, Gt, Ge, Eq,
+    Ne, SEq, SNe, InstanceOf, In, Jmp, JTrue, JFalse, JNullish, JNotNullish, JIs, JIsNot, JLt, JLe,
+    JGt, JGe, JNLt, JNLe, JNGt, JNGe, JEq, JNe, JSEq, JSNe, JLtI, JLeI, JGtI, JGeI, JNLtI, JNLeI,
+    JNGtI, JNGeI, JSEqI, JSNeI, JLtK, JLeK, JGtK, JGeK, JNLtK, JNLeK, JNGtK, JNGeK, JSEqK, JSNeK,
+    JTypeof, JNTypeof, JIterPristine, Switch, Tier, GetProp, GetLength, SetProp, GetElem, GetElemI,
+    SetElem, SetElemI, DelProp, DelElem, GetSuper, SetSuper, DefField, DefElem, DefMethod, SetProto,
+    SetFnName, SetHome, CopyProps, RestProps, NewPrivName, GetPriv, SetPriv, DefPriv, InPriv,
+    NewObject, NewObjectLit, NewArray, NewArrayK, ArrayPush, ArraySpread, NewRegExp, TemplateObj,
+    Closure, NewClass, CreateArgs, CreateRest, Call, CallThis, CallSpread, New, NewSpread,
+    SuperCall, SuperCallSpread, NewResult, SuperCtor, SuperForward, CallEval, NewTarget, CtorReturn,
+    Return, ReturnUndef, GetIter, IterNext, IterClose, IterRest, ForInPrep, ForInNext, Throw, Catch,
+    ThrowErr, Check, GenStart, Yield, Await, GenReturn, ToObject, JNoDyn, GetDyn, SetDyn,
+    ImportCall, ImportMeta, LoadBody, UsingOpen, UsingAdd, UsingFail, UsingStep, Exit, Resume,
+    GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim, GetPropGetter,
+    SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly, SetPropSetter, GetGlobalBox, SetGlobalBox,
+    GetGlobalConst, GetModBox, SetModBox, IterResult, LoopStep, GetElemI8, GetElemU8, GetElemI16,
+    GetElemU16, GetElemI32, GetElemU32, GetElemF16, GetElemF32, GetElemF64, SetElemU8, SetElemU8C,
+    SetElemU16, SetElemU32, SetElemF16, SetElemF32, SetElemF64, AddL, SubL, MulL, DivL, AddR, SubR,
+    MulR, DivR, AddLK, SubLK, MulLK, DivLK, KSubR, KDivR, MovGetProp, MovCall, MovCallThis, IncJLt,
+    IncJLe, IncJLtI, IncJLeI, IncJLtK, IncJLeK, IncLengthJLt, MulAdd
+}
+
+pub const OPS: [Op; 254] = [
+    Nop, Mov, LoadK, LoadInt, LoadPrim, ThisSloppy, LoadCallee, NewBox, GetBox, SetBox, GetUp,
+    SetUp, GetUpVal, CheckTDZ, GetGlobal, SetGlobal, DelGlobal, DeclGlobals, GetMod, SetMod, Add,
+    Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr, AddI, SubI, MulI, ModI, BitAndI,
+    BitOrI, BitXorI, ShlI, ShrI, UShrI, AddK, SubK, MulK, ScaleK, DivK, ModK, BitAndK, KSub, KDiv,
+    Neg, Plus, BitNot, Not, Inc, Dec, PostStep, Typeof, ToKey, ToStr, Concat, Lt, Le, Gt, Ge, Eq,
+    Ne, SEq, SNe, InstanceOf, In, Jmp, JTrue, JFalse, JNullish, JNotNullish, JIs, JIsNot, JLt, JLe,
+    JGt, JGe, JNLt, JNLe, JNGt, JNGe, JEq, JNe, JSEq, JSNe, JLtI, JLeI, JGtI, JGeI, JNLtI, JNLeI,
+    JNGtI, JNGeI, JSEqI, JSNeI, JLtK, JLeK, JGtK, JGeK, JNLtK, JNLeK, JNGtK, JNGeK, JSEqK, JSNeK,
+    JTypeof, JNTypeof, JIterPristine, Switch, Tier, GetProp, GetLength, SetProp, GetElem, GetElemI,
+    SetElem, SetElemI, DelProp, DelElem, GetSuper, SetSuper, DefField, DefElem, DefMethod, SetProto,
+    SetFnName, SetHome, CopyProps, RestProps, NewPrivName, GetPriv, SetPriv, DefPriv, InPriv,
+    NewObject, NewObjectLit, NewArray, NewArrayK, ArrayPush, ArraySpread, NewRegExp, TemplateObj,
+    Closure, NewClass, CreateArgs, CreateRest, Call, CallThis, CallSpread, New, NewSpread,
+    SuperCall, SuperCallSpread, NewResult, SuperCtor, SuperForward, CallEval, NewTarget, CtorReturn,
+    Return, ReturnUndef, GetIter, IterNext, IterClose, IterRest, ForInPrep, ForInNext, Throw, Catch,
+    ThrowErr, Check, GenStart, Yield, Await, GenReturn, ToObject, JNoDyn, GetDyn, SetDyn,
+    ImportCall, ImportMeta, LoadBody, UsingOpen, UsingAdd, UsingFail, UsingStep, Exit, Resume,
+    GetPropInline, GetPropOOL, GetPropProto, GetPropPoly, GetPropMega, GetPropPrim, GetPropGetter,
+    SetPropInline, SetPropOOL, SetPropAdd, SetPropPoly, SetPropSetter, GetGlobalBox, SetGlobalBox,
+    GetGlobalConst, GetModBox, SetModBox, IterResult, LoopStep, GetElemI8, GetElemU8, GetElemI16,
+    GetElemU16, GetElemI32, GetElemU32, GetElemF16, GetElemF32, GetElemF64, SetElemU8, SetElemU8C,
+    SetElemU16, SetElemU32, SetElemF16, SetElemF32, SetElemF64, AddL, SubL, MulL, DivL, AddR, SubR,
+    MulR, DivR, AddLK, SubLK, MulLK, DivLK, KSubR, KDivR, MovGetProp, MovCall, MovCallThis, IncJLt,
+    IncJLe, IncJLtI, IncJLeI, IncJLtK, IncJLeK, IncLengthJLt, MulAdd
+]
+
+pub struct Ins { pub bits: u64 }
+
+impl Ins {
+    @inline
+    pub fn of(op: Op, a: u16 = 0, b: u16 = 0, c: u16 = 0, x: u8 = 0) -> Ins {
+        Ins.pack(op as u8, x, a, b, c)
+    }
+    @inline
+    pub fn pack(op: u8, x: u8, a: u16, b: u16, c: u16) -> Ins
+        ensures result.op_byte() == op && result.x() == x
+        ensures result.a() == a && result.b() == b && result.c() == c
+    {
+        Ins {
+            bits: op as u64 +
+                x as u64 * 0x100 +
+                a as u64 * 0x1_0000 +
+                b as u64 * 0x1_0000_0000 +
+                c as u64 * 0x1_0000_0000_0000
+        }
+    }
+    @inline
+    pub fn wide(op: Op, a: u16, bc: i32, x: u8 = 0) -> Ins {
+        Ins {
+            bits: op as u64 +
+                x as u64 * 0x100 +
+                a as u64 * 0x1_0000 +
+                (bc as u32) as u64 * 0x1_0000_0000
+        }
+    }
+    @inline
+    pub fn op_byte(self) -> u8
+        ensures result as u64 == self.bits % 0x100
+    {
+        (self.bits % 0x100) as u8
+    }
+    @inline
+    pub fn op(self) -> Op? { OPS.at(self.op_byte() as usize) }
+    @inline
+    pub fn x(self) -> u8
+        ensures result as u64 == self.bits / 0x100 % 0x100
+    {
+        (self.bits / 0x100 % 0x100) as u8
+    }
+    @inline
+    pub fn a(self) -> u16
+        ensures result as u64 == self.bits / 0x1_0000 % 0x1_0000
+    {
+        (self.bits / 0x1_0000 % 0x1_0000) as u16
+    }
+    @inline
+    pub fn b(self) -> u16
+        ensures result as u64 == self.bits / 0x1_0000_0000 % 0x1_0000
+    {
+        (self.bits / 0x1_0000_0000 % 0x1_0000) as u16
+    }
+    @inline
+    pub fn c(self) -> u16
+        ensures result as u64 == self.bits / 0x1_0000_0000_0000
+    {
+        (self.bits / 0x1_0000_0000_0000) as u16
+    }
+    @inline
+    pub fn sb(self) -> i16 { self.b() as i16 }
+    @inline
+    pub fn sc(self) -> i16 { self.c() as i16 }
+    @inline
+    pub fn bc(self) -> i32 { (self.bits / 0x1_0000_0000) as u32 as i32 }
+}
+
+@derive(Eq, Debug)
+pub enum Operand {
+    Nothing, Num, Imm, Jump, Reg, Input, Maybe, Boxed, Result, Const, Number, Name, Text, Label,
+    Cell, Pair, Up_Box, Up_Value
+}
+
+pub struct Shape {
+    pub a: Operand
+    pub b: Operand
+    pub c: Operand
+    pub wide: bool
+    pub words: u8
+}
+
+pub const SHAPES: [Shape; 254] = [
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Maybe, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Const, c: Nothing, wide: true, words: 0 },
+    Shape { a: Result, b: Num, c: Nothing, wide: true, words: 0 },
+    Shape { a: Reg, b: Num, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Maybe, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Boxed, c: Label, wide: false, words: 0 },
+    Shape { a: Boxed, b: Maybe, c: Label, wide: false, words: 0 },
+    Shape { a: Reg, b: Up_Box, c: Label, wide: false, words: 0 },
+    Shape { a: Up_Box, b: Input, c: Label, wide: false, words: 0 },
+    Shape { a: Result, b: Up_Value, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Nothing, c: Label, wide: false, words: 0 },
+    Shape { a: Result, b: Name, c: Nothing, wide: true, words: 1 },
+    Shape { a: Input, b: Name, c: Nothing, wide: true, words: 1 },
+    Shape { a: Result, b: Name, c: Nothing, wide: true, words: 0 },
+    Shape { a: Nothing, b: Cell, c: Nothing, wide: true, words: 0 },
+    Shape { a: Result, b: Pair, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Pair, c: Nothing, wide: true, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Const, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Reg, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 2 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Nothing, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Imm, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Const, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Num, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Num, c: Jump, wide: false, words: 0 },
+    Shape { a: Nothing, b: Jump, c: Nothing, wide: true, words: 0 },
+    Shape { a: Input, b: Cell, c: Nothing, wide: true, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Name, wide: false, words: 2 },
+    Shape { a: Result, b: Input, c: Name, wide: false, words: 2 },
+    Shape { a: Input, b: Input, c: Name, wide: false, words: 2 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Imm, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Input, b: Num, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Name, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Reg, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Name, wide: false, words: 2 },
+    Shape { a: Input, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Num, wide: false, words: 0 },
+    Shape { a: Result, b: Name, c: Nothing, wide: true, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 2 },
+    Shape { a: Input, b: Input, c: Input, wide: false, words: 2 },
+    Shape { a: Input, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Num, c: Num, wide: false, words: 0 },
+    Shape { a: Result, b: Reg, c: Cell, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 0 },
+    Shape { a: Reg, b: Num, c: Num, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 0 },
+    Shape { a: Reg, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Cell, c: Nothing, wide: true, words: 0 },
+    Shape { a: Result, b: Cell, c: Nothing, wide: true, words: 0 },
+    Shape { a: Result, b: Num, c: Nothing, wide: true, words: 0 },
+    Shape { a: Reg, b: Maybe, c: Num, wide: false, words: 0 },
+    Shape { a: Result, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Num, c: Num, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Reg, b: Reg, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Num, wide: false, words: 1 },
+    Shape { a: Result, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Maybe, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Jump, wide: false, words: 0 },
+    Shape { a: Reg, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Reg, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Jump, wide: false, words: 0 },
+    Shape { a: Input, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Num, b: Text, c: Nothing, wide: true, words: 0 },
+    Shape { a: Reg, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Jump, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Input, b: Name, c: Jump, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Name, wide: false, words: 0 },
+    Shape { a: Input, b: Input, c: Name, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Reg, c: Jump, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 2 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 1 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 1 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 1 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Nothing, b: Nothing, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Number, wide: false, words: 0 },
+    Shape { a: Reg, b: Maybe, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Maybe, c: Nothing, wide: false, words: 0 },
+    Shape { a: Reg, b: Maybe, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Nothing, wide: false, words: 0 },
+    Shape { a: Result, b: Input, c: Input, wide: false, words: 0 },
+]
+
+pub const TDZ_NAMED: u8 = 4
+pub const MAY_BE_EMPTY: u8 = 8
+pub const OBJECT_CAP_HINT: u8 = 32
+
+pub const THIS_SLOT: usize = 4
+pub const FRAME_SLOTS: usize = 5
+pub const MAX_REGS: usize = 65000
+pub const MAX_UPVALS: usize = 65536
+pub const MAX_SHORT_JUMP: usize = 32000
+
+test "every byte below 254 names one operation" {
+    for (i, op) in OPS.iter().enumerate() { expect op as usize == i }
+}
+
+test "an instruction keeps what it was made from"(op: u8, x: u8, a: u16, b: u16, c: u16) {
+    let i = Ins.pack(op, x, a, b, c)
+    expect i.op_byte() == op && i.x() == x && i.a() == a && i.b() == b && i.c() == c
+    expect i.bc() as u32 == b as u32 | (c as u32) << 16
+}

@@ -1,0 +1,127 @@
+use layout.{ARRAY, BIGINT, Cell, FUNCTION, Gc, OBJECT, Object, STRING, SYMBOL, Text}
+
+pub const TAG_INT: u64 = 0xfffe_0000_0000_0000
+pub const DOUBLE_OFFSET: u64 = 0x0002_0000_0000_0000
+pub const NOT_CELL: u64 = 0xfffe_0000_0000_0002
+pub const NAN_BITS: u64 = 0x7ff8_0000_0000_0000
+
+pub const EMPTY: Value = Value { bits: 0x00 }
+pub const NULL: Value = Value { bits: 0x02 }
+pub const FALSE: Value = Value { bits: 0x06 }
+pub const TRUE: Value = Value { bits: 0x07 }
+pub const UNDEFINED: Value = Value { bits: 0x0a }
+
+pub struct Value { pub bits: u64 }
+
+impl Eq for Value {
+    @inline
+    fn eq(self, other: Value) -> bool { self.bits == other.bits }
+}
+
+impl Value {
+    @inline
+    pub fn int(i: i32) -> Value
+        ensures result.is_int() && result.to_int() == i
+    {
+        Value { bits: TAG_INT + (i as u32) as u64 }
+    }
+    @inline
+    pub fn is_int(self) -> bool
+        ensures result == (self.bits >= TAG_INT)
+    {
+        self.bits >= TAG_INT
+    }
+    @inline
+    pub fn to_int(self) -> i32
+        ensures result == (self.bits % 0x1_0000_0000) as u32 as i32
+    {
+        (self.bits % 0x1_0000_0000) as u32 as i32
+    }
+    @inline
+    pub fn bool(b: bool) -> Value { if b { TRUE } else { FALSE } }
+    @inline
+    pub fn is_bool(self) -> bool { self.bits & ~1 == 6 }
+    @inline
+    pub fn double(f: f64) -> Value {
+        Value { bits: (if f != f { NAN_BITS } else { f.to_bits() }) +% DOUBLE_OFFSET }
+    }
+    @inline
+    pub fn number(f: f64) -> Value {
+        let i = f as i32
+        if i as f64 == f && (i != 0 || f.to_bits() == 0) { Value.int(i) } else { Value.double(f) }
+    }
+    @inline
+    pub fn long(i: i64) -> Value {
+        if i == (i as i32) as i64 { Value.int(i as i32) } else { Value.double(i as f64) }
+    }
+    @inline
+    pub fn is_number(self) -> bool { self.bits & TAG_INT != 0 }
+    @inline
+    pub fn is_double(self) -> bool { self.bits & TAG_INT != 0 && self.bits < TAG_INT }
+    @inline
+    pub fn to_double(self) -> f64 { f64.from_bits(self.bits -% DOUBLE_OFFSET) }
+    @inline
+    pub fn as_number(self) -> f64? {
+        if self.is_int() { return Some(self.to_int() as f64) }
+        if self.is_number() { Some(self.to_double()) } else { None }
+    }
+    @inline
+    pub fn is_undefined(self) -> bool { self.bits == UNDEFINED.bits }
+    @inline
+    pub fn is_null(self) -> bool { self.bits == NULL.bits }
+    @inline
+    pub fn is_nullish(self) -> bool { self.bits & ~8 == 2 }
+    @inline
+    pub fn is_empty(self) -> bool { self.bits == 0 }
+    @inline
+    pub fn is_cell(self) -> bool { self.bits & NOT_CELL == 0 && self.bits != 0 }
+    @inline
+    pub fn cell(self) -> Gc<Cell>? {
+        if self.is_cell() { Some(Gc.at(self.bits)) } else { None }
+    }
+    @inline
+    pub fn of_kind<T>(self, kind: u8) -> Gc<T>? {
+        if self.cell() is Some(c) && c.kind == kind { Some(Gc.at(self.bits)) } else { None }
+    }
+    @inline
+    pub fn object(self) -> Gc<Object>? {
+        if self.cell() is Some(c) && c.kind >= OBJECT { Some(Gc.at(self.bits)) } else { None }
+    }
+    @inline
+    pub fn string(self) -> Gc<Text>? { self.of_kind(STRING) }
+    @inline
+    pub fn is_object(self) -> bool { self.object() is Some(_) }
+    @inline
+    pub fn is_string(self) -> bool { self.string() is Some(_) }
+    @inline
+    pub fn is_symbol(self) -> bool { self.cell() is Some(c) && c.kind == SYMBOL }
+    @inline
+    pub fn is_bigint(self) -> bool { self.cell() is Some(c) && c.kind == BIGINT }
+    @inline
+    pub fn array(self) -> Gc<Object>? { self.of_kind(ARRAY) }
+    @inline
+    pub fn is_script_function(self) -> bool { self.cell() is Some(c) && c.kind == FUNCTION }
+}
+
+law an_int_comes_back {
+    any i: i32
+    Value.int(i).is_int() && Value.int(i).to_int() == i
+}
+
+law ints_are_told_apart {
+    any a: i32, b: i32
+    Value.int(a).bits == Value.int(b).bits implies a == b
+}
+
+test "a double comes back"(f: f64) {
+    let v = Value.double(f)
+    expect v.is_double() && !v.is_int() && !v.is_cell()
+    expect v.to_double() == f || f != f
+}
+
+test "a number is an int exactly when it can be"(f: f64) {
+    let v = Value.number(f)
+    expect v.is_number() && !v.is_cell()
+    let Some(back) = v.as_number() else { return }
+    expect back == f && back.to_bits() == f.to_bits() || f != f
+}
