@@ -1,5 +1,7 @@
 #include "check.h"
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 
 static day_value kept;
 static day_vm *other;
@@ -79,28 +81,49 @@ static const struct { void (*run)(day_vm *); const char *says; } cases[] = {
 	{crossed_visits, "day: visits to VMs have to end in the reverse order\n"},
 };
 
-int main(void) {
+static void misbehave(size_t i) {
+	signal(SIGABRT, SIG_DFL);
+	other = day_new();
+	cases[i].run(day_new());
+}
+
+#ifdef _WIN32
+static bool dies(const char *self, size_t i, char *said, size_t room) {
+	char command[1024];
+	snprintf(command, sizeof command, "\"\"%s\" %zu 2>&1\"", self, i);
+	FILE *child = _popen(command, "r");
+	CHECK(child != NULL);
+	said[fread(said, 1, room - 1, child)] = 0;
+	return _pclose(child) != 0;
+}
+#else
+static bool dies(const char *self, size_t i, char *said, size_t room) {
+	(void)self;
+	int ends[2], status;
+	size_t length = 0;
+	CHECK(pipe(ends) == 0);
+	pid_t child = fork();
+	if (child == 0) {
+		dup2(ends[1], 2);
+		misbehave(i);
+		_exit(0);
+	}
+	close(ends[1]);
+	for (ssize_t n; (n = read(ends[0], said + length, room - 1 - length)) > 0; ) length += (size_t)n;
+	close(ends[0]);
+	said[length] = 0;
+	waitpid(child, &status, 0);
+	return status != 0;
+}
+#endif
+
+int main(int count, char **arguments) {
+	if (count == 2) { misbehave((size_t)atoi(arguments[1])); return 0; }
 	for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
-		int ends[2];
 		char said[512];
-		size_t length = 0;
-		CHECK(pipe(ends) == 0);
-		pid_t child = fork();
-		if (child == 0) {
-			dup2(ends[1], 2);
-			signal(SIGABRT, SIG_DFL);
-			other = day_new();
-			cases[i].run(day_new());
-			_exit(0);
-		}
-		close(ends[1]);
-		for (ssize_t n; (n = read(ends[0], said + length, sizeof said - 1 - length)) > 0; ) length += (size_t)n;
-		close(ends[0]);
-		said[length] = 0;
-		int status;
-		waitpid(child, &status, 0);
-		if (strncmp(said, cases[i].says, strlen(cases[i].says)) != 0 || !(WIFSIGNALED(status) || WEXITSTATUS(status) != 0)) {
-			fprintf(stderr, "case %zu: status %x, said: %s\nexpected: %s", i, status, said, cases[i].says);
+		bool died = dies(arguments[0], i, said, sizeof said);
+		if (!died || strncmp(said, cases[i].says, strlen(cases[i].says)) != 0) {
+			fprintf(stderr, "case %zu: %s, said: %s\nexpected: %s", i, died ? "died" : "went on", said, cases[i].says);
 			return 1;
 		}
 	}

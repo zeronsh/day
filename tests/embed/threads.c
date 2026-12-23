@@ -74,9 +74,23 @@ static day_value nested(day_vm *vm, const day_arguments *a) {
 	return day_number(eval_number(vm, "10") + 1);
 }
 
+#ifdef _WIN32
+static void remember_signals(void) {}
+static void signals_untouched(void) {}
+#else
+static struct sigaction before[32];
+static void remember_signals(void) { for (int i = 1; i < 32; i++) sigaction(i, NULL, before + i); }
+static void signals_untouched(void) {
+	struct sigaction after;
+	for (int i = 1; i < 32; i++) {
+		if (sigaction(i, NULL, &after) != 0) continue;
+		CHECK(after.sa_handler == before[i].sa_handler);
+	}
+}
+#endif
+
 int main(void) {
-	struct sigaction before[32], after;
-	for (int i = 1; i < 32; i++) sigaction(i, NULL, before + i);
+	remember_signals();
 	expected = once();
 	pthread_t threads[8];
 	for (int i = 0; i < 8; i++) CHECK(pthread_create(threads + i, NULL, independent, NULL) == 0);
@@ -95,10 +109,7 @@ int main(void) {
 	day_free(vm);
 
 	floating_point();
-	for (int i = 1; i < 32; i++) {
-		if (sigaction(i, NULL, &after) != 0) continue;
-		CHECK(after.sa_handler == before[i].sa_handler);
-	}
+	signals_untouched();
 	puts("threads ok");
 	return 0;
 }

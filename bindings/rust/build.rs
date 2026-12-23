@@ -16,10 +16,10 @@ fn link(dir: &Path) {
     let has = |name: &str| dir.join(name).is_file();
     let kind = if has("libday.a") {
         "static"
-    } else if has("libday.so") || has("libday.dylib") {
+    } else if has("libday.so") || has("libday.dylib") || has("day.lib") {
         "dylib"
     } else {
-        fail(format!("{} holds no libday.a, libday.so or libday.dylib", dir.display()))
+        fail(format!("{} holds no libday.a, libday.so, libday.dylib or day.lib", dir.display()))
     };
     let mut dir = dir.to_path_buf();
     if kind == "static" {
@@ -32,7 +32,13 @@ fn link(dir: &Path) {
     }
     println!("cargo::rustc-link-search=native={}", dir.display());
     println!("cargo::rustc-link-lib={kind}=day");
-    for library in ["m", "dl", "pthread"] {
+    let windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    let libraries: &[&str] = match kind {
+        _ if !windows => &["m", "dl", "pthread"],
+        "static" => &["synchronization", "bcrypt"],
+        _ => &[],
+    };
+    for library in libraries {
         println!("cargo::rustc-link-lib={library}");
     }
 }

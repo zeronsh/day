@@ -1,7 +1,11 @@
 #include "check.h"
 #include <sched.h>
 #include <stdatomic.h>
+#ifdef _WIN32
+#define NO_THREADS_AFTER_FORK
+#else
 #include <sys/wait.h>
+#endif
 
 static const char *endless[] = {
 	"for (;;);",

@@ -1,5 +1,9 @@
 #include "check.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 enum { FIELD_VERSION = 4, FIELD_SUM = 12 };
 
@@ -113,18 +117,31 @@ static void modules(void) {
 	free(main.bytes), free(parts[0].bytes), free(parts[1].bytes);
 }
 
+#ifdef _WIN32
+static void *pages(size_t size) { return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
+static bool read_only(void *page, size_t size) { DWORD old; return VirtualProtect(page, size, PAGE_READONLY, &old); }
+static void unmap(void *page, size_t size) { (void)size; VirtualFree(page, 0, MEM_RELEASE); }
+#else
+static void *pages(size_t size) {
+	void *page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	return page == MAP_FAILED ? NULL : page;
+}
+static bool read_only(void *page, size_t size) { return mprotect(page, size, PROT_READ) == 0; }
+static void unmap(void *page, size_t size) { munmap(page, size); }
+#endif
+
 static void in_place(void) {
 	image saved = compile("app.js", program, false, 0);
 	size_t size = (saved.length + 65535) & ~(size_t)65535;
-	void *page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-	CHECK(page != MAP_FAILED);
+	void *page = pages(size);
+	CHECK(page != NULL);
 	memcpy(page, saved.bytes, saved.length);
-	CHECK(mprotect(page, size, PROT_READ) == 0);
+	CHECK(read_only(page, size));
 	image mapped = {page, saved.length};
 	day_vm *vm = day_new();
 	CHECK(is_text(vm, run(vm, mapped, DAY_BORROWED), expected));
 	day_free(vm);
-	munmap(page, size);
+	unmap(page, size);
 	unsigned char *odd = malloc(saved.length + 1);
 	memcpy(odd + 1, saved.bytes, saved.length);
 	vm = day_new();

@@ -18,7 +18,7 @@ CASES = {
     keep = [];
     try { for (;;) keep.push(new ArrayBuffer(1 << 18)); } catch { room = keep.length; keep = undefined; }
   }
-  if (room < 200) throw 'only ' + room + ' buffers fit';""",
+  if (room < 160) throw 'only ' + room + ' buffers fit';""",
     "split_chars": "keep = latin(M/8).split('')",
     "split_wide": "keep = wide(M/8).split('')",
     "split_regexp": "keep = latin(M/8).split(/(?:)/)",

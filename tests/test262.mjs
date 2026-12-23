@@ -110,7 +110,7 @@ function describe(root, path) {
   const source = readFileSync(path, "utf8");
   const meta = (/\/\*---([\s\S]*?)---\*\//.exec(source)?.[1] ?? "").replace(/\r\n?/g, "\n");
   const negative = /^negative:\s*\n((?:[ \t]+.*\n?)+)/m.exec(meta)?.[1];
-  const test = { path: relative(root, path), flags: yamlList(meta, "flags"), features: yamlList(meta, "features"), includes: yamlList(meta, "includes") };
+  const test = { path: relative(root, path).replaceAll("\\", "/"), flags: yamlList(meta, "flags"), features: yamlList(meta, "features"), includes: yamlList(meta, "includes") };
   if (negative) test.negative = { phase: /phase:\s*(\w+)/.exec(negative)[1], type: /type:\s*(\w+)/.exec(negative)[1] };
   if (/\$262\.agent/.test(source) || test.includes.includes("atomicsHelper.js")) test.features.push("agents");
   if (/createRealm/.test(source)) test.features.push("cross-realm");
