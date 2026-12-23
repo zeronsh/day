@@ -62,6 +62,7 @@ build() {
       mkdir -p "$work/sdk/usr/lib"
       cp "$(dirname "$(readlink -f "$(command -v zig)")")/lib/libc/darwin/libSystem.tbd" "$work/sdk/usr/lib"
       for o in day lib; do "$llvm/llvm-objcopy" --remove-section __TEXT,__eh_frame --remove-section __LD,__compact_unwind "$work/$o.o"; done
+      [ "$1" != macos-arm64 ] || for o in day lib; do python3 tools/space-handlers.py "$work/$o.o" "$work/$o.o"; done
       link="$llvm/ld64.lld -arch $arch -platform_version macos 11.0 11.0 -syslibroot $work/sdk -lSystem -dead_strip -x -S -adhoc_codesign"
       $link "$work/day.o" -o "$out/bin/day" -e _main
       $link -dylib "$work/lib.o" -o "$out/lib/$shared" -install_name "@rpath/$shared" -exported_symbol "_day_*" ;;

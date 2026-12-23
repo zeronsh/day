@@ -17,7 +17,6 @@ if len(sys.argv) < 2 or sys.argv[1] not in TARGETS:
     sys.exit(USAGE)
 device, args = sys.argv[1], sys.argv[2:]
 target, arch = TARGETS[device]
-links_here = target.startswith("darwin") and sys.platform == "darwin" and "DAY_LINK_THERE" not in os.environ
 ref = None
 if "--ref" in args:
     at = args.index("--ref")
@@ -48,8 +47,8 @@ def build(tree, label):
         text = script.read()
     aligned = "-mbranches-within-32B-boundaries"
     padded = arch == "cascadelake" and aligned in text
-    mode = [] if links_here else ["-build-mode:asm" if padded else "-build-mode:obj", "-reloc-mode:pic"]
-    path = os.path.join(out, label + ("" if not mode else ".S" if padded else ".o"))
+    mode = ["-build-mode:asm" if padded else "-build-mode:obj", "-reloc-mode:pic"]
+    path = os.path.join(out, label + (".S" if padded else ".o"))
     options = re.findall(r"-(?:o|source-code-locations):\w+", re.search(r"small=.*|release\).*", text)[0])
     unwind = r"-Wl,-no_compact_unwind" if target.startswith("darwin") else r"-Wl,-T,tools/no-unwind.ld|-Wl,--no-eh-frame-hdr"
     link[label] = " ".join(re.findall(unwind, text))
@@ -59,6 +58,9 @@ def build(tree, label):
         subprocess.run(["clang", "-c", "-x", "assembler", "--target=x86_64-linux-gnu", "-march=" + arch, aligned, path, "-o", path[:-1] + "o"], check=True)
         os.remove(path)
         path = path[:-1] + "o"
+    spacer = os.path.join(tree, "tools/space-handlers.py")
+    if target == "darwin_arm64" and os.path.exists(spacer):
+        subprocess.run([sys.executable, spacer, path, path], check=True)
     return path
 
 
@@ -99,9 +101,8 @@ for i in range(0, len(data), 90000):
         sys.exit(text)
 
 steps = [f'cd "{where}"', f'[ "$(wc -c < in.b64)" -eq {len(data)} ]', "rm -rf bench tools", "base64 -d < in.b64 | tar -xJf -", "rm in.b64"]
-if not links_here:
-    flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs" if target.startswith("linux") else "-Wl,-dead_strip"
-    steps += [f"cc {label}.o -o {label} {flags} {link[label]}" for label, _ in builds]
+flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs" if target.startswith("linux") else "-Wl,-dead_strip"
+steps += [f"cc {label}.o -o {label} {flags} {link[label]}" for label, _ in builds]
 which = ["--compare", "day-old", "day-new"] if ref else ["--day", "day-new"]
 run = " ".join(shlex.quote(a) for a in ["node", script_name, *which, *args])
 lock = """perl -MFcntl=:flock -e 'open F,">>","$ENV{HOME}/.cache/day-bench/lock"; flock F,LOCK_EX; exit(system(@ARGV)>>8)'"""

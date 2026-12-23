@@ -15,6 +15,7 @@ if [ "$(uname)" = Linux ]; then
   libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
   [ "$(printf '%s\n' "glibc 2.36" "$libc" | sort -V | head -1)" != "glibc 2.36" ] || hardened="$hardened -Wl,-z,pack-relative-relocs"
 fi
+space() { [ "$(uname -sm)" != "Darwin arm64" ] || python3 tools/space-handlers.py "$1" "$1"; }
 object() {
   object=$1; shift
   case "$* $(clang -march="${DAY_CPU:-native}" -### -c -x c /dev/null 2>&1)" in
@@ -23,7 +24,7 @@ object() {
       odin build "$@" -out:"${object%.o}.S" -build-mode:asm -reloc-mode:pic
       clang -c -x assembler -march="${DAY_CPU:-native}" -mbranches-within-32B-boundaries "${object%.o}.S" -o "$object"
       rm "${object%.o}.S" ;;
-    *) odin build "$@" -out:"$object" -build-mode:obj -reloc-mode:pic ;;
+    *) odin build "$@" -out:"$object" -build-mode:obj -reloc-mode:pic; space "$object" ;;
   esac
 }
 library() {
@@ -35,6 +36,7 @@ quickjs() {
   headers=${QUICKJS_HEADERS:?set it to the folder with quickjs-atom.h of the QuickJS version to stand in for}
   mkdir -p "$out"
   odin build compat/quickjs -out:"$out/day.o" -build-mode:obj -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true -define:DAY_QUICKJS=true -define:DAY_HOST_STATS="${DAY_HOST_STATS:-false}" "$@"
+  case " $* " in *" -debug "*) ;; *) space "$out/day.o" ;; esac
   clang -c compat/quickjs/helpers.c -o "$out/helpers.o" -O2 -fPIC -I"$headers"
   rm -f "$out/libquickjs.a"
   ar rcs "$out/libquickjs.a" "$out"/*.o
@@ -44,8 +46,9 @@ case $mode in
   debug)   exec odin build cmd/day -out:"$out" -debug -o:none ;;
   release|embed) set -- $small
     [ $mode = release ] || set -- "$@" -define:DAY_EMBED=true
-    [ "$(uname)" = Linux ] || exec odin build cmd/day -out:"$out" "$@" -extra-linker-flags:-Wl,-no_compact_unwind
+    [ "$(uname -sm)" != "Darwin x86_64" ] || exec odin build cmd/day -out:"$out" "$@" -extra-linker-flags:-Wl,-no_compact_unwind
     object "$out.o" cmd/day "$@"
+    [ "$(uname)" = Linux ] || hardened="-Wl,-dead_strip -Wl,-no_compact_unwind"
     clang "$out.o" -o "$out" -pie $hardened
     rm "$out.o" ;;
   boundary) exec odin build cmd/day -out:"$out" -debug -o:speed -define:DAY_BOUNDARY=true ;;
