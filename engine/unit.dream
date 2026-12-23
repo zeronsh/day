@@ -1,0 +1,358 @@
+use bytecode.Ins
+
+pub const NONE: u32 = 0xffff_ffff
+
+pub const STRICT: u16 = 1
+pub const ARROW: u16 = 2
+pub const METHOD: u16 = 4
+pub const GENERATOR: u16 = 8
+pub const ASYNC: u16 = 16
+pub const CLASS_CTOR: u16 = 32
+pub const DERIVED: u16 = 64
+pub const MODULE: u16 = 128
+pub const EVAL: u16 = 256
+pub const NO_CONSTRUCT: u16 = 512
+pub const USES_NEW_TARGET: u16 = 1024
+pub const LAZY: u16 = 2048
+
+@derive(Eq, Debug)
+pub enum Kind {
+    Primitive, Hole, Int, Double, Atom, String, BigInt, RegExp, TemplateSite, ObjectTemplate,
+    JumpTable, Globals, EvalScope, Module, ModuleName
+}
+
+pub const KINDS: [Kind; 15] = [
+    Primitive, Hole, Int, Double, Atom, String, BigInt, RegExp, TemplateSite, ObjectTemplate,
+    JumpTable, Globals, EvalScope, Module, ModuleName
+]
+
+pub const FIRST_DOUBLE: u64 = 0x0002_0000_0000_0000
+pub const FIRST_INT: u64 = 0xfffe_0000_0000_0000
+pub const NAN_BITS: u64 = 0x7ff8_0000_0000_0000
+
+pub const HOLE: Constant = Constant { bits: 0x00 }
+pub const NULL: Constant = Constant { bits: 0x02 }
+pub const FALSE: Constant = Constant { bits: 0x06 }
+pub const TRUE: Constant = Constant { bits: 0x07 }
+pub const UNDEFINED: Constant = Constant { bits: 0x0a }
+
+pub struct Constant { pub bits: u64 }
+
+impl Eq for Constant {
+    @inline
+    fn eq(self, other: Constant) -> bool { self.bits == other.bits }
+}
+
+impl Constant {
+    @inline
+    pub fn int(i: i32) -> Constant
+        ensures result.is_int() && result.to_int() == i
+    {
+        Constant { bits: FIRST_INT + (i as u32) as u64 }
+    }
+    @inline
+    pub fn double(f: f64) -> Constant {
+        Constant { bits: (if f != f { NAN_BITS } else { f.to_bits() }) +% FIRST_DOUBLE }
+    }
+    @inline
+    pub fn number(f: f64) -> Constant {
+        let i = f as i32
+        if i as f64 == f && (i != 0 || f.to_bits() == 0) {
+            Constant.int(i)
+        } else {
+            Constant.double(f)
+        }
+    }
+    @inline
+    pub fn of(kind: Kind, index: u32) -> Constant
+        requires kind as u64 >= 4
+        ensures result.bits / 0x1_0000_0000 == kind as u64 && result.index() == index
+    {
+        Constant { bits: kind as u64 * 0x1_0000_0000 + index as u64 }
+    }
+    @inline
+    pub fn is_int(self) -> bool
+        ensures result == (self.bits >= FIRST_INT)
+    {
+        self.bits >= FIRST_INT
+    }
+    @inline
+    pub fn is_number(self) -> bool
+        ensures result == (self.bits >= FIRST_DOUBLE)
+    {
+        self.bits >= FIRST_DOUBLE
+    }
+    @inline
+    pub fn is_double(self) -> bool { self.is_number() && !self.is_int() }
+    @inline
+    pub fn to_int(self) -> i32
+        ensures result == (self.bits % 0x1_0000_0000) as u32 as i32
+    {
+        (self.bits % 0x1_0000_0000) as u32 as i32
+    }
+    @inline
+    pub fn to_double(self) -> f64 { f64.from_bits(self.bits -% FIRST_DOUBLE) }
+    @inline
+    pub fn as_number(self) -> f64? {
+        if self.is_int() { return Some(self.to_int() as f64) }
+        if self.is_number() { Some(self.to_double()) } else { None }
+    }
+    @inline
+    pub fn is_simple(self) -> bool { self.bits < 0x20 }
+    pub fn kind(self) -> Kind {
+        if self.bits >= FIRST_INT { return Int }
+        if self.bits >= FIRST_DOUBLE { return Double }
+        let kind = self.bits / 0x1_0000_0000
+        if kind == 0 { return if self.bits == 0 { Hole } else { Primitive } }
+        if kind < 15 { KINDS[kind as usize] } else { Hole }
+    }
+    @inline
+    pub fn index(self) -> u32
+        ensures result as u64 == self.bits % 0x1_0000_0000
+    {
+        (self.bits % 0x1_0000_0000) as u32
+    }
+}
+
+pub const UPVALUE_LAST: u8 = 1
+pub const UPVALUE_BOXED: u8 = 2
+
+@ordered
+pub struct Upvalue {
+    pub from_register: bool
+    pub flags: u8
+    pub index: u16
+}
+
+impl Upvalue {
+    @inline
+    pub fn of(from_register: bool, boxed: bool, index: u16) -> Upvalue
+        ensures result.index == index && result.from_register == from_register
+        ensures result.boxed() == boxed && !result.last()
+    {
+        Upvalue { from_register, flags: if boxed { UPVALUE_BOXED } else { 0 }, index }
+    }
+    @inline
+    pub fn last(self) -> bool
+        ensures result == (self.flags % 2 == 1)
+    {
+        self.flags % 2 == 1
+    }
+    @inline
+    pub fn boxed(self) -> bool
+        ensures result == (self.flags / 2 % 2 == 1)
+    {
+        self.flags / 2 % 2 == 1
+    }
+}
+
+pub struct Handler {
+    pub start: u32
+    pub end: u32
+    pub target: u32
+    pub live: u32
+}
+
+pub struct Span {
+    pub from: u32 = 0
+    pub to: u32 = 0
+}
+
+pub struct Function {
+    pub name: Constant
+    pub flags: u16
+    pub parameters: u16
+    pub length: u16
+    pub inline_hint: u8 = 0
+    pub registers: u32
+    pub start: u32
+    pub end: u32
+    pub code: Span = Span {}
+    pub constants: Span = Span {}
+    pub inner: Span = Span {}
+    pub upvalues: Span = Span {}
+    pub handlers: Span = Span {}
+    pub lines: Span = Span {}
+}
+
+pub struct RegExp {
+    pub flags: u8
+    pub source: [u8]
+}
+
+pub struct Globals {
+    pub deletable: bool
+    pub lets: Vec<u32> = []
+    pub consts: Vec<u32> = []
+    pub vars: Vec<u32> = []
+    pub annex_b: Vec<u32> = []
+    pub functions: Vec<u32> = []
+}
+
+@derive(Eq, Debug)
+pub enum Place { Nowhere, Register, Upvalue, Constant }
+
+pub const EVAL_STRICT: u32 = 1
+pub const EVAL_FIELD_INIT: u32 = 2
+pub const EVAL_NEW_TARGET: u32 = 4
+pub const EVAL_SUPER_PROPERTY: u32 = 8
+pub const EVAL_SUPER_CALL: u32 = 16
+
+pub struct EvalEntry {
+    pub name: Constant
+    pub kind: u8
+    pub place: Place
+    pub boxed: bool
+    pub early: bool
+    pub index: u32
+}
+
+pub struct EvalPrivate {
+    pub name: Constant
+    pub kind: u8
+    pub is_static: bool
+    pub key: u32
+    pub method: u32
+    pub getter: u32
+    pub setter: u32
+}
+
+pub struct EvalEnv {
+    pub kind: u8
+    pub scope_kind: u8
+    pub has_scope: bool
+    pub object: u32
+    pub entries: Span
+    pub privates: Span
+}
+
+pub struct EvalScope {
+    pub modes: u32
+    pub this: u32
+    pub new_target: u32
+    pub callee: u32
+    pub arguments: u32
+    pub field_init: u32
+    pub entries: Vec<EvalEntry> = []
+    pub privates: Vec<EvalPrivate> = []
+    pub envs: Vec<EvalEnv> = []
+}
+
+pub struct Request {
+    pub specifier: [u8]
+    pub attributes: Vec<([u8], [u8])> = []
+    pub position: u32
+}
+
+pub struct Import {
+    pub request: u32
+    pub name: u32
+    pub slot: u32
+    pub position: u32
+}
+
+@derive(Eq, Debug)
+pub enum ExportKind { Local, Indirect, Star, Namespace }
+
+pub struct Export {
+    pub kind: ExportKind
+    pub name: u32 = NONE
+    pub import_name: u32 = NONE
+    pub request: u32 = 0
+    pub slot: u32 = 0
+    pub position: u32
+}
+
+pub struct Slot {
+    pub name: u32
+    pub is_boxed: bool = false
+    pub is_const: bool = false
+    pub starts_undefined: bool = false
+    pub function: u32 = NONE
+}
+
+pub struct Module {
+    pub requests: Vec<Request> = []
+    pub imports: Vec<Import> = []
+    pub exports: Vec<Export> = []
+    pub slots: Vec<Slot> = []
+}
+
+pub struct Unit {
+    pub functions: Vec<Function> = []
+    pub code: Vec<Ins> = []
+    pub constants: Vec<Constant> = []
+    pub inner: Vec<u32> = []
+    pub upvalues: Vec<Upvalue> = []
+    pub handlers: Vec<Handler> = []
+    pub lines: Vec<u8> = []
+    pub texts: Vec<[u8]> = []
+    pub lists: Vec<u32> = []
+    pub limbs: Vec<u64> = []
+    pub regexps: Vec<RegExp> = []
+    pub globals: Vec<Globals> = []
+    pub scopes: Vec<EvalScope> = []
+    pub module: Module? = None
+    pub root: u32 = 0
+}
+
+@inline
+fn part<T>(all: [T], span: Span) -> [T] {
+    let (from, to) = (span.from as usize, span.to as usize)
+    if from <= to && to <= all.len { all[from..to] } else { all[0..0] }
+}
+
+impl Unit {
+    @inline
+    pub fn code_of(self, f: Function) -> [Ins] { part(self.code, f.code) }
+    @inline
+    pub fn constants_of(self, f: Function) -> [Constant] { part(self.constants, f.constants) }
+    @inline
+    pub fn inner_of(self, f: Function) -> [u32] { part(self.inner, f.inner) }
+    @inline
+    pub fn upvalues_of(self, f: Function) -> [Upvalue] { part(self.upvalues, f.upvalues) }
+    @inline
+    pub fn handlers_of(self, f: Function) -> [Handler] { part(self.handlers, f.handlers) }
+    @inline
+    pub fn lines_of(self, f: Function) -> [u8] { part(self.lines, f.lines) }
+    pub fn list(self, c: Constant) -> [u32] {
+        let at = c.index() as usize
+        if at >= self.lists.len { return self.lists[0..0] }
+        let from = at + 1
+        let to = from + self.lists[at] as usize
+        if to <= self.lists.len { self.lists[from..to] } else { self.lists[0..0] }
+    }
+    pub fn limbs_of(self, c: Constant) -> [u64] {
+        let list = self.list(c)
+        if list is [from, to] { part(self.limbs, Span { from, to }) } else { self.limbs[0..0] }
+    }
+}
+
+law an_int_comes_back {
+    any i: i32
+    Constant.int(i).is_int() && Constant.int(i).to_int() == i
+}
+
+test "a number comes back"(f: f64) {
+    let c = Constant.number(f)
+    let Some(back) = c.as_number() else { return }
+    expect back.to_bits() == f.to_bits() || f != f
+    expect c.kind() == Int || c.kind() == Double
+}
+
+test "a list is found where it was put"(items: [u32]) {
+    var u = Unit {}
+    u.lists.push(7)
+    let c = Constant.of(ObjectTemplate, u.lists.len as u32)
+    u.lists.push(items.len as u32)
+    u.lists.extend(items)
+    expect u.list(c) == items && c.kind() == ObjectTemplate
+}
+
+test "every kind comes back" {
+    for (i, kind) in KINDS.iter().enumerate() {
+        expect kind as usize == i
+        if i >= 4 { expect Constant.of(kind, 77).kind() == kind }
+    }
+    expect HOLE.kind() == Hole && UNDEFINED.kind() == Primitive
+}
