@@ -219,6 +219,37 @@ find_wide_stop :: proc "contextless" (class: ^Re_Class, from, end: [^]u16) -> [^
 }
 
 @(private="file")
+BLOCK :: 64
+
+@(private="file")
+skip_unit :: #force_no_inline proc "contextless" ($T: typeid, value, mask: T, from, stop: [^]T) -> [^]T {
+	N :: BLOCK / size_of(T)
+	V :: #simd[N]T
+	v, m := V(value), V(mask)
+	p := from
+	for ; uintptr(stop) - uintptr(p) >= 4 * BLOCK; p = p[4 * N:] {
+		near := simd.min((load(V, p) | m) ~ v, (load(V, p[N:]) | m) ~ v)
+		next := simd.min((load(V, p[2 * N:]) | m) ~ v, (load(V, p[3 * N:]) | m) ~ v)
+		if simd.reduce_or(transmute(#simd[BLOCK / 8]u64)simd.lanes_eq(simd.min(near, next), V(0))) != 0 { break }
+	}
+	return p
+}
+
+@(private="file")
+skip_pairs :: #force_no_inline proc "contextless" ($T: typeid, pair: ^Re_Pair, from, stop: [^]T) -> [^]T {
+	V :: #simd[BLOCK / size_of(T)]T
+	a, b := int(pair.offsets[0]), int(pair.offsets[1])
+	if a == b { return skip_unit(T, T(pair.values[0]), T(pair.masks[0]), from[a:], stop[a:])[-a:] }
+	va, vb, ma, mb := V(T(pair.values[0])), V(T(pair.values[1])), V(T(pair.masks[0])), V(T(pair.masks[1]))
+	p := from
+	for ; uintptr(stop) - uintptr(p) >= BLOCK; p = p[BLOCK / size_of(T):] {
+		hits := simd.lanes_eq(load(V, p[a:]) | ma, va) & simd.lanes_eq(load(V, p[b:]) | mb, vb)
+		if simd.reduce_or(transmute(#simd[BLOCK / 8]u64)hits) != 0 { break }
+	}
+	return p
+}
+
+@(private="file")
 find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, operand: u64, from, end: [^]T) -> [^]T {
 	p := from
 	when K == .Never { return end }
@@ -234,7 +265,9 @@ find_stop :: #force_inline proc "contextless" ($T: typeid, $K: Re_Scan_Kind, ope
 				p = p[1:]
 			}
 		}
+		when K == .One { far := p[BLOCK / size_of(T):] }
 		for {
+			when K == .One { if p == far { if p = skip_unit(T, T(operand), 0, p, end); p == end { return end } } }
 			if i, found := first_lane(stop_lanes(V, T, K, operand, p)); found { return ([^]T)(min(uintptr(p[i:]), uintptr(end))) }
 			p = p[LANES:]
 			if uintptr(p) >= uintptr(end) { return end }
@@ -319,22 +352,6 @@ re_replace_units :: proc "contextless" (operand: uintptr, end, room: [^]u8, text
 		p = p[16:]
 	}
 	c.from, c.to = p, out
-}
-
-@(private="file")
-BLOCK :: 64
-
-@(private="file")
-skip_pairs :: #force_no_inline proc "contextless" ($T: typeid, pair: ^Re_Pair, from, stop: [^]T) -> [^]T {
-	V :: #simd[BLOCK / size_of(T)]T
-	a, b := int(pair.offsets[0]), int(pair.offsets[1])
-	va, vb, ma, mb := V(T(pair.values[0])), V(T(pair.values[1])), V(T(pair.masks[0])), V(T(pair.masks[1]))
-	p := from
-	for ; uintptr(stop) - uintptr(p) >= BLOCK; p = p[BLOCK / size_of(T):] {
-		hits := simd.lanes_eq(load(V, p[a:]) | ma, va) & simd.lanes_eq(load(V, p[b:]) | mb, vb)
-		if simd.reduce_or(transmute(#simd[BLOCK / 8]u64)hits) != 0 { break }
-	}
-	return p
 }
 
 @(private="file")

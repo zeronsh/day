@@ -1877,7 +1877,7 @@ emit_scan :: proc(b: ^Builder, root: ^Ir, body: Label) {
 	TOO_COMMON :: 700
 	if only_at_start(root, true) {
 		kind = .Line
-	} else if best[1] >= 0 || best[0] > 0 {
+	} else if best[1] >= 0 || best[0] > 0 || best[0] == 0 && b.wide {
 		if best[1] < 0 { best[1] = best[0] }
 		pair: Re_Pair
 		for at, i in best {
