@@ -15,7 +15,7 @@ Rescue :: struct #align (16) {
 	clean:      bool,
 }
 
-SPARE_BYTES :: 1 << 20
+SPARE_BYTES :: #config(DAY_SPARE_BYTES, 256 << 10 when ODIN_OS == .Windows else 1 << 20)
 SPARE_SMALL :: 4 << 10
 SCRAP_BYTES :: 128 << 10
 Spare :: struct { used, live: int }

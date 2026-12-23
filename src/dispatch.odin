@@ -5,6 +5,8 @@ import "base:intrinsics"
 NOT_CELL :: u64(NOT_CELL_MASK)
 STACK_SLOTS :: 1 << 19
 STACK_SLACK :: 1 << 16 + 1 << 12
+STACK_STEPS :: #config(DAY_STACK_STEPS, ODIN_OS == .Windows || ASAN)
+STACK_FIRST :: STACK_SLACK + 12 << 10 when STACK_STEPS else STACK_SLOTS
 NATIVE_STACK_RESERVE :: 256 << 10
 ENTRY_SLOTS :: 7
 
@@ -217,11 +219,50 @@ native_stack_spent :: #force_no_inline proc "contextless" (vm: ^VM) -> bool {
 
 @(private = "file")
 stack_spent :: #force_no_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
-	return !shared_load(&vm.heap.exhausted) || heap_over(vm) || uintptr(top) > uintptr(shared_load(&vm.stack_limit))
+	if shared_load(&vm.heap.exhausted) && heap_over(vm) { return true }
+	return uintptr(top) > uintptr(shared_load(&vm.stack_limit)) && !stack_extend(vm, top)
 }
 
 stack_low :: #force_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
 	return intrinsics.expect(uintptr(top) > uintptr(shared_load(&vm.stack_limit)), false) && stack_spent(vm, top)
+}
+
+stack_top :: #force_inline proc "contextless" (vm: ^VM) -> [^]Value { return raw_data(vm.stack)[len(vm.stack) - STACK_SLACK:] }
+
+@(private = "file")
+stack_extend :: #force_no_inline proc "contextless" (vm: ^VM, top: [^]Value) -> bool {
+	when STACK_STEPS {
+		need := int(uintptr(top) - uintptr(raw_data(vm.stack))) / size_of(Value) + STACK_SLACK
+		if need > STACK_SLOTS { return false }
+		if need <= len(vm.stack) { return true }
+		least := min((need + STACK_ALIGN - 1) &~ (STACK_ALIGN - 1), STACK_SLOTS)
+		return stack_claim(vm, clamp(len(vm.stack) * 2, least, STACK_SLOTS)) || stack_claim(vm, least)
+	} else { return false }
+}
+
+@(private = "file")
+stack_claim :: proc "contextless" (vm: ^VM, slots: int) -> bool {
+	at, more := uintptr(raw_data(vm.stack)[len(vm.stack):]), (slots - len(vm.stack)) * size_of(Value)
+	if !pages_commit(at, uint(more)) { return false }
+	asan_unpoison(at, more)
+	stack_resize(vm, slots)
+	return true
+}
+
+@(private = "file")
+stack_resize :: proc "contextless" (vm: ^VM, slots: int) {
+	vm.stack = raw_data(vm.stack)[:slots]
+	if shared_load(&vm.heap.exhausted) { return }
+	shared_store(&vm.stack_limit, stack_top(vm))
+	when EMBED { if interrupt_pending(vm) { stack_limits_close(vm) } }
+}
+
+stack_trim :: proc "contextless" (vm: ^VM) {
+	if len(vm.stack) == STACK_FIRST || uintptr(vm.top) > uintptr(raw_data(vm.stack)[STACK_FIRST - STACK_SLACK:]) { return }
+	at, less := uintptr(raw_data(vm.stack)[STACK_FIRST:]), (len(vm.stack) - STACK_FIRST) * size_of(Value)
+	stack_resize(vm, STACK_FIRST)
+	pages_retire(at, uint(less))
+	asan_poison(at, less)
 }
 
 native_stack_floor :: proc "contextless" () -> uintptr {
@@ -231,13 +272,13 @@ native_stack_floor :: proc "contextless" () -> uintptr {
 
 stack_limits_reset :: proc "contextless" (vm: ^VM) {
 	when EMBED { stack_limits_set(vm, native_stack_bounds()) } else {
-		vm.stack_limit = raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:]
+		vm.stack_limit = stack_top(vm)
 		vm.native_limit = native_stack_floor() + NATIVE_STACK_RESERVE
 	}
 }
 
 stack_limits_set :: proc "contextless" (vm: ^VM, low, high: uintptr) {
-	top, floor := raw_data(vm.stack)[STACK_SLOTS - STACK_SLACK:], low + min(NATIVE_STACK_RESERVE, (high - low) / 2)
+	top, floor := stack_top(vm), low + min(NATIVE_STACK_RESERVE, (high - low) / 2)
 	if shared_load(&vm.stack_limit) == top && shared_load(&vm.native_limit) == floor { return }
 	shared_store(&vm.stack_limit, top)
 	shared_store(&vm.native_limit, floor)
@@ -291,7 +332,7 @@ interp_init :: proc(vm: ^VM) {
 	region := vm_region(vm)
 	handlers_fill(&region.handlers)
 	vm.disp = &region.handlers
-	vm.stack = region.stack[:]
+	vm.stack = region.stack[:STACK_FIRST]
 	vm.base = nil
 	vm.pc = nil
 	vm.top = raw_data(vm.stack)

@@ -23,9 +23,10 @@ BLOCK_GRANULES :: BLOCK_SIZE >> GRANULE_SHIFT
 BLOCK_MARK_WORDS :: BLOCK_GRANULES / 64
 RESERVE_BYTES :: 31 << 30
 MAX_BLOCKS :: RESERVE_BYTES >> BLOCK_SHIFT
-FIRST_BLOCKS :: #config(DAY_FIRST_BLOCKS, (6 << 20 when ODIN_OS == .Windows else 128 << 20) >> BLOCK_SHIFT)
+FIRST_BLOCKS :: #config(DAY_FIRST_BLOCKS, (2 << 20 when ODIN_OS == .Windows else 128 << 20) >> BLOCK_SHIFT)
 GROW_BLOCKS :: #config(DAY_GROW_BLOCKS, FIRST_BLOCKS / 2)
-SPARE_BLOCKS :: 128
+SPARE_BLOCKS :: #config(DAY_SPARE_BLOCKS, 32 when ODIN_OS == .Windows else 128)
+AHEAD_BLOCKS :: 2048 when ODIN_OS == .Windows else MAX_BLOCKS
 SPARE_BLOCKS_LOW :: SPARE_BLOCKS / 2
 MARKS_KEPT :: 1024
 HEAP_SLOT :: uintptr(32 << 30)
@@ -311,7 +312,7 @@ heap_grow :: #force_no_inline proc "contextless" (h: ^Heap, need: u32) -> bool {
 	if need > h.max_blocks || need < h.n_blocks { return false }
 	if need <= h.mapped { return true }
 	least := min((need + GROW_BLOCKS - 1) &~ (GROW_BLOCKS - 1), h.max_blocks)
-	ahead := h.mapped + GROW_BLOCKS * 8 when ODIN_OS == .Windows else h.mapped * 2
+	ahead := h.mapped + min(h.mapped, AHEAD_BLOCKS)
 	return GROW_BLOCKS * 2 == FIRST_BLOCKS && heap_extend(h, clamp(least, ahead, h.max_blocks)) || heap_extend(h, least)
 }
 

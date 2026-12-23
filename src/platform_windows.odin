@@ -144,6 +144,7 @@ pages_renew :: proc "contextless" (at: uintptr, n: uint) -> bool {
 	if !pages_commit(at, n) { memory_lost("out of memory") }
 	return true
 }
+pages_retire :: proc "contextless" (at: uintptr, n: uint) { VirtualFree(at, n, MEM_DECOMMIT) }
 pages_touch :: #force_inline proc "contextless" (at: uintptr, n: uint) {}
 
 @(private = "file") handle_of :: proc "contextless" (fd: int) -> rawptr {

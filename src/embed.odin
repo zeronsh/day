@@ -684,7 +684,7 @@ when EMBED {
 			c_free(b.base)
 			b = next
 		}
-		pages_unmap(uintptr(vm), size_of(VM_Region))
+		region_close(vm)
 	}
 
 	host_console_write :: proc "contextless" (vm: ^VM, fd: int, text: string) -> bool {

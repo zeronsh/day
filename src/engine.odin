@@ -25,10 +25,31 @@ VM_Region :: struct {
 	scrap:      [SCRAP_BYTES]u8,
 }
 
+@(private = "file")
+region_open :: proc "contextless" () -> ^VM_Region {
+	when STACK_STEPS {
+		at := pages_reserve(size_of(VM_Region))
+		if at == 0 { return nil }
+		first := uint(offset_of(VM_Region, stack)) + STACK_FIRST * size_of(Value)
+		rest := uint(offset_of(VM_Region, marks))
+		if !pages_commit(at, first) || !pages_commit(at + uintptr(rest), size_of(VM_Region) - rest) {
+			pages_unmap(at, size_of(VM_Region))
+			return nil
+		}
+		asan_poison(at + uintptr(first), int(rest - first))
+		return (^VM_Region)(at)
+	} else { return (^VM_Region)(pages_map(size_of(VM_Region))) }
+}
+
+region_close :: proc "contextless" (vm: ^VM) {
+	asan_unpoison(uintptr(vm), size_of(VM_Region))
+	pages_unmap(uintptr(vm), size_of(VM_Region))
+}
+
 vm_region :: proc "contextless" (vm: ^VM) -> ^VM_Region { return (^VM_Region)(vm) }
 
 vm_create :: proc() -> ^VM {
-	region := (^VM_Region)(pages_map(size_of(VM_Region)))
+	region := region_open()
 	if region == nil { return nil }
 	vm := &region.vm
 	vm.ctx = context
@@ -39,7 +60,7 @@ vm_create :: proc() -> ^VM {
 	vm.new_target = UNDEFINED
 	vm.proto_epoch = GC_STRESS > 0 ? EPOCH_SPENT - 2000 : 1
 	if !heap_init(vm) {
-		pages_unmap(uintptr(region), size_of(VM_Region))
+		region_close(vm)
 		return nil
 	}
 	if !attempt(vm, vm_populate, vm) {
@@ -67,7 +88,7 @@ vm_abandon :: proc(vm: ^VM) {
 		atoms_destroy(vm)
 		delete(vm.shapes.roots)
 		heap_destroy(vm)
-		pages_unmap(uintptr(vm), size_of(VM_Region))
+		region_close(vm)
 	}
 }
 

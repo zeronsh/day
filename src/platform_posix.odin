@@ -265,6 +265,7 @@ when ODIN_OS == .Linux && ODIN_ARCH != .amd64 {
 	page_size :: #force_inline proc "contextless" () -> uintptr { return ODIN_ARCH == .amd64 ? 4 << 10 : 16 << 10 }
 	pages_keep_small :: #force_inline proc "contextless" (at: uintptr, n: uint) {}
 }
+pages_retire :: proc "contextless" (at: uintptr, n: uint) { pages_renew(at, n) }
 pages_renew :: proc "contextless" (at: uintptr, n: uint) -> bool { return mmap(at, n, PROT_READ_WRITE, MAP_PRIVATE_ANON_NORESERVE | MAP_FIXED, -1, 0) == at }
 
 when ODIN_OS == .Linux {

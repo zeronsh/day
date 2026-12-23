@@ -439,14 +439,26 @@ CACHE_PAGE_SHIFT :: 12
 CACHE_BYTES :: int(offset_of(VM_Region, verdicts) - offset_of(VM_Region, gets)) + VERDICT_ENTRIES * size_of(Verdict_Entry)
 #assert(CACHE_BYTES <= 64 << CACHE_PAGE_SHIFT)
 
+@(private = "file")
+span_clear :: proc "contextless" (from, to, page: uintptr) {
+	at := (from + page - 1) &~ (page - 1)
+	if at < to { pages_clear(at, uint(to - at)) }
+}
+
 caches_trim :: proc "contextless" (vm: ^VM) {
 	if vm.interp.cached != 0 { return }
 	region, page := vm_region(vm), page_size()
 	from, to := uintptr(vm.interp.gets), (uintptr(vm.interp.gets) + uintptr(CACHE_BYTES)) &~ (page - 1)
 	if vm.heap.mark_stack.n == 0 { from = uintptr(&region.marks) }
-	when EMBED { if vm.embed.depth <= 1 && vm.base == nil { from = uintptr(vm.top) } }
-	from = (from + page - 1) &~ (page - 1)
-	if from < to { pages_clear(from, uint(to - from)) }
+	when EMBED {
+		if vm.embed.depth <= 1 && vm.base == nil {
+			when STACK_STEPS {
+				stack_trim(vm)
+				span_clear(uintptr(vm.top), uintptr(raw_data(vm.stack)[len(vm.stack):]), page)
+			} else { from = uintptr(vm.top) }
+		}
+	}
+	span_clear(from, to, page)
 }
 
 interp_drop_caches :: proc "contextless" (vm: ^VM) {

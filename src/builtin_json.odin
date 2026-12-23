@@ -531,19 +531,26 @@ when ODIN_ARCH == .amd64 {
 	return uintptr(full) < uintptr(hard) ? full : hard
 }
 
+@(private = "file") json_deepen :: #force_no_inline proc "contextless" (vm: ^VM, sp: [^]Value) -> (hard: [^]Value, ok: bool) {
+	if stack_low(vm, sp[1:]) { return nil, false }
+	return shared_load(&vm.stack_limit), true
+}
+
 @(private = "file") json_run :: proc "contextless" (ps: ^Json_Parser, p: [^]$T, n: int) -> (result: Value, end: int, ok: bool) {
 	vm := ps.vm
 	cache := ps.cache
 	hard := shared_load(&vm.stack_limit)
 	fp := vm.top[JSON_FRAME:]
 	sp := fp
+	fits := true
+	if uintptr(fp) >= uintptr(hard) { hard, fits = json_deepen(vm, fp) }
+	if !fits { end, _ = json_fail(ps, .Depth, 0); return }
 	limit := hard
 	kind := Json_Container.Top
 	node: ^Json_Node
 	hint := &cache.top
 	i := 0
 	want_key := false
-	if uintptr(fp) >= uintptr(hard) { end, _ = json_fail(ps, .Depth, 0); return }
 
 	value: for {
 		c := unit_past_end(p, i)
@@ -603,7 +610,8 @@ when ODIN_ARCH == .amd64 {
 				if ps.rec != nil { json_record_close(ps, v, false) }
 				break
 			}
-			if uintptr(sp) >= uintptr(hard) { end, _ = json_fail(ps, .Depth, i); return }
+			if uintptr(sp) >= uintptr(hard) { hard, fits = json_deepen(vm, sp) }
+			if !fits { end, _ = json_fail(ps, .Depth, i); return }
 			sp[0] = Value(u64(uintptr(fp)) | u64(kind))
 			sp[1] = Value(uintptr(hint))
 			sp[2] = Value(uintptr(node))
@@ -658,8 +666,13 @@ when ODIN_ARCH == .amd64 {
 			if kind == .Array {
 				if t == ',' {
 					if intrinsics.expect(uintptr(sp) >= uintptr(limit), false) {
-						if uintptr(sp) - uintptr(fp) < JSON_FLUSH * size_of(Value) { end, _ = json_fail(ps, .Depth, i); return }
 						vm.top = sp
+						if uintptr(sp) - uintptr(fp) < JSON_FLUSH * size_of(Value) {
+							hard, fits = json_deepen(vm, sp)
+							if !fits { end, _ = json_fail(ps, .Depth, i); return }
+							limit = json_array_limit(fp, hard)
+							continue value
+						}
 						json_flush(vm, (^^Object)(&fp[-1]), fp[:JSON_FLUSH], JSON_FLUSH)
 						sp = fp
 						vm.top = sp

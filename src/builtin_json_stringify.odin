@@ -400,7 +400,7 @@ JSON_SCANNED_LEVELS :: 64
 @(private = "file") json_enter :: #force_no_inline proc "contextless" (w: ^Json_Writer, o: ^Object) -> bool {
 	vm := w.vm
 	level := w.level == nil ? w.floor : (^Json_Level)(uintptr(w.level) + size_of(Json_Level))
-	if uintptr(level) + size_of(Json_Level) >= uintptr(shared_load(&vm.stack_limit)) {
+	if stack_low(vm, ([^]Value)(uintptr(level) + size_of(Json_Level) + size_of(Value))) {
 		throw_stack_overflow(vm)
 		return false
 	}
