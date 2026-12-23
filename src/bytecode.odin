@@ -263,7 +263,6 @@ Code :: struct {
 	length:   u16,
 	hot:      u32,
 	closure_header: u64,
-	instance: Instance_Cache,
 	ins:      [^]Ins,
 
 	name:     ^String,

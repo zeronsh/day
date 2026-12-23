@@ -312,6 +312,7 @@ elems_clear :: #force_inline proc "contextless" (o: ^Object, from, to: u32) {
 set_shape :: #force_inline proc "contextless" (vm: ^VM, o: ^Object, s: ^Shape) {
 	object_changed(vm, o)
 	o.shape = u32(shape_id(vm, s))
+	o.aux = s.aux
 	barrier_cell(vm, o)
 }
 
@@ -332,6 +333,7 @@ slots_adopt :: proc "contextless" (vm: ^VM, to, from: ^Object, entries: []Prop_E
 		if e.attrs != ATTR_DEFAULT || key_is_symbol(e.key) { return false }
 		next = shape_extend(vm, next, e.key, ATTR_DEFAULT)
 	}
+	to.aux = s.aux
 	want := ool_cap_for(next, next.slots)
 	if want > 0 && !slots_grow(vm, to, want) { return false }
 	for e, j in entries { slot_ptr(to, j)^ = slot_ptr(from, int(e.slot))^ }

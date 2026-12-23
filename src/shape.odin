@@ -26,6 +26,7 @@ Shape :: struct {
 	edge:       u8,
 	sflags:     bit_set[Shape_Flag; u8],
 	for_kind:   Kind,
+	asked:      u8,
 	parent:     Shape_Id,
 }
 #assert(size_of(Shape) == 64)
@@ -192,10 +193,11 @@ shape_root :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_ca
 	i := root_hash(vm, proto, kind, inline_cap) & mask
 	for st.roots[i].shape != nil {
 		s := st.roots[i].shape
-		if s.proto == proto && s.for_kind == kind && s.aux == inline_cap { return s }
+		if s.proto == proto && s.for_kind == kind && s.asked == inline_cap { return s }
 		i = (i + 1) & mask
 	}
-	s := shape_new(vm, proto, kind, inline_cap, {})
+	s := shape_new(vm, proto, kind, inline_cap == INSTANCE_ROOT ? INSTANCE_CAP_MAX : inline_cap, {})
+	s.asked = inline_cap
 	note_proto(vm, proto)
 	if (st.n_roots + 1) * 2 > len(st.roots) { roots_grow(vm) }
 	root_insert(vm, s)
@@ -206,7 +208,7 @@ shape_root :: proc "contextless" (vm: ^VM, proto: ^Object, kind: Kind, inline_ca
 root_insert :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) {
 	st := &vm.shapes
 	mask := u64(len(st.roots) - 1)
-	i := root_hash(vm, s.proto, s.for_kind, s.aux) & mask
+	i := root_hash(vm, s.proto, s.for_kind, s.asked) & mask
 	for st.roots[i].shape != nil { i = (i + 1) & mask }
 	st.roots[i] = {s.proto, s}
 	st.n_roots += 1
@@ -225,6 +227,44 @@ roots_grow :: #force_no_inline proc "contextless" (vm: ^VM) {
 	}
 	if st.n_roots * 8 > len(old) * 7 { out_of_memory(vm) }
 	memory_refuse(vm)
+}
+
+INSTANCE_ROOT :: 0xff
+INSTANCE_CAP_MAX :: 14
+INSTANCES_TALLIED :: 8
+
+instance_root :: proc "contextless" (vm: ^VM, proto: ^Object, hint: int) -> (root: ^Shape, settled: bool) {
+	s := shape_root(vm, proto, .Object, INSTANCE_ROOT)
+	if s.edge == INSTANCES_TALLIED { return s, true }
+	s.edge += 1
+	if s.edge < INSTANCES_TALLIED { return s, false }
+	shape_fit(vm, s, u8(min((max(shape_most(vm, s), hint, 2) + 1) &~ 1, INSTANCE_CAP_MAX)))
+	return s, true
+}
+
+@(private = "file")
+shape_most :: proc "contextless" (vm: ^VM, s: ^Shape) -> int {
+	most := int(s.slots)
+	for c in shape_children(vm, s) { if c != nil { most = max(most, shape_most(vm, c)) } }
+	return most
+}
+
+@(private = "file")
+shape_fit :: proc "contextless" (vm: ^VM, s: ^Shape, cap: u8) {
+	for c in shape_children(vm, s) { if c != nil { shape_fit(vm, c, cap) } }
+	h := transmute(Cell)s.header
+	h.aux = cap
+	s.header = transmute(u64)h
+	s.aux = cap
+}
+
+@(private = "file")
+shape_children :: proc "contextless" (vm: ^VM, s: ^Shape) -> []^Shape {
+	if vm.heap.phase == .Purge { shape_sweep_children(vm, s) }
+	if s.child == nil { return nil }
+	if .Many_Children not_in s.sflags { return ([^]^Shape)(&s.child)[:1] }
+	t := (^Shape_Children)(s.child)
+	return children_list(t)[:t.cap]
 }
 
 roots_sweep :: proc "contextless" (vm: ^VM) {

@@ -411,7 +411,6 @@ set_global :: proc "contextless" (vm: ^VM, i: Ins, pc: [^]Ins, key: Key, v: Valu
 }
 
 code_drop_dead_caches :: proc "contextless" (vm: ^VM, code: ^Code) {
-	code.instance = {}
 	code.closure_header = 0
 	dead :: #force_inline proc "contextless" (vm: ^VM, id: u32) -> bool { return !shape_is_live(vm, Shape_Id(id)) || vm.proto_epoch >= EPOCH_RENEW }
 	for at := 0; at < int(code.n_ins); {
