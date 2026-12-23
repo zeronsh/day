@@ -400,22 +400,44 @@ iter_append_known :: proc "contextless" (vm: ^VM, list: ^Object, it: ^Builtin_It
 			e := from[int(it.index) * width:]
 			if e[0] != EMPTY { array_append(vm, list, e[value]) or_return }
 		}
+	case .Map_Entries, .Set_Entries:
+		c := (^Collection)(as_object(it.a))
+		if uintptr(it.b) != uintptr(c.table) { return true }
+		width := it.sub == .Set_Entries ? 1 : 2
+		from := ([^]Value)(c.entries)
+		if first, n := int(elem_hdr(list).len), int(c.size); is_dense(list) && first + n <= DENSE_MAX { elems_reserve(vm, list, first + n, first == 0) }
+		for ; it.index < i64(c.table.used); it.index += 1 {
+			e := from[int(it.index) * width:]
+			if e[0] != EMPTY { array_append(vm, list, pair(vm, e[0], e[width - 1])) or_return }
+		}
 	case .String:
-		v := str_view(vm, as_string(it.a))
-		if v.l1 == nil { return true }
 		at := int(it.index)
-		it.index = i64(v.len)
-		return array_extend_chars(vm, list, v.l1[at:v.len])
+		it.index = i64(as_string(it.a).len)
+		return array_extend_text(vm, list, str_view(vm, as_string(it.a)), at)
 	}
 	return true
 }
 
-set_append :: proc "contextless" (vm: ^VM, list: ^Object, v: Value) -> (done, ok: bool) {
-	if !is_kind(v, .Set) { return false, true }
+@(private = "file")
+array_extend_text :: proc "contextless" (vm: ^VM, list: ^Object, v: Str_View, from: int) -> (ok: bool) {
+	if v.l1 != nil { return array_extend_chars(vm, list, v.l1[from:v.len]) }
+	if first := int(elem_hdr(list).len); is_dense(list) && first + v.len - from <= DENSE_MAX { elems_reserve(vm, list, first + v.len - from, first == 0) }
+	for i := from; i < v.len; {
+		cp, n := view_code_point(v, i)
+		i += n
+		array_append(vm, list, from_cell(str_code_point(vm, cp))) or_return
+	}
+	return true
+}
+
+append_directly :: proc "contextless" (vm: ^VM, list: ^Object, v: Value) -> (done, ok: bool) {
+	text := is_string(v)
+	if !text && !is_kind(v, .Set) { return false, true }
 	method := known_slot(vm, v, vm.names.Symbol_iterator)
-	if method == nil || method^ != vm.builtins.set_values { return false, true }
-	next := known_slot(vm, from_cell(vm.protos[.Set_Iterator]), vm.names.next)
-	if next == nil || next^ != vm.builtins.iter_methods[.Set_Values].next { return false, true }
+	if method == nil || (text ? !is_native(method^, string_iterator) : method^ != vm.builtins.set_values) { return false, true }
+	next := known_slot(vm, from_cell(vm.protos[text ? .String_Iterator : .Set_Iterator]), vm.names.next)
+	if next == nil || next^ != vm.builtins.iter_methods[text ? .String : .Set_Values].next { return false, true }
+	if text { return true, array_extend_text(vm, list, str_view(vm, as_string(v)), 0) }
 	t := (^Collection)(as_object(v)).table
 	it := Builtin_Iterator{sub = .Set_Values, a = v, b = table_value(t), index = i64(t.first)}
 	return true, table_is_static(t) || iter_append_known(vm, list, &it)
@@ -456,7 +478,7 @@ array_spread :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 		}
 		return true
 	}
-	if set_append(vm, list, v) or_return { return true }
+	if append_directly(vm, list, v) or_return { return true }
 	it := iter_open(vm, v) or_return
 	return iter_append(vm, list, &it)
 }

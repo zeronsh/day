@@ -325,13 +325,22 @@ slots_grow :: #force_no_inline proc "contextless" (vm: ^VM, o: ^Object, want: in
 	return true
 }
 
+layout_for_copy :: proc "contextless" (vm: ^VM, from: ^Object) -> ^Shape {
+	s := obj_shape(vm, from)
+	if .Non_Extensible in from.flags || s.sflags & {.Sealed_Elements, .Frozen_Elements, .Fixed_Length} != {} { return nil }
+	if .Dictionary not_in s.sflags { return s }
+	return s.table != nil && s.table.shape == 0 && s.slots == s.count ? dictionary_with_room(vm, s, 0) : nil
+}
+
 slots_adopt :: proc "contextless" (vm: ^VM, to, from: ^Object, entries: []Prop_Entry) -> bool {
 	s := obj_shape(vm, to)
-	if s.count != 0 || s.slots != 0 || .Dictionary in s.sflags || len(entries) > SHAPE_MAX_SHARED { return false }
-	next := s
-	for e in entries {
-		if e.attrs != ATTR_DEFAULT || key_is_symbol(e.key) { return false }
-		next = shape_extend(vm, next, e.key, ATTR_DEFAULT)
+	if s.count != 0 || s.slots != 0 || .Dictionary in s.sflags { return false }
+	for e in entries { if e.attrs != ATTR_DEFAULT || key_is_symbol(e.key) || e.key == 0 { return false } }
+	next := layout_for_copy(vm, from)
+	if next == nil || next.proto != s.proto || from.aux != to.aux || next.for_kind != s.for_kind {
+		if len(entries) > SHAPE_MAX_SHARED { return false }
+		next = s
+		for e in entries { next = shape_extend(vm, next, e.key, ATTR_DEFAULT) }
 	}
 	to.aux = s.aux
 	want := ool_cap_for(next, next.slots)

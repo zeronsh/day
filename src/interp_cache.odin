@@ -459,9 +459,11 @@ interp_drop_caches :: proc "contextless" (vm: ^VM) {
 	vm.interp.enum_cache = {}
 	vm.interp.result_shapes = {}
 	vm.interp.array_header = 0
+	vm.builtins.sets.epoch = 0
 	if vm.proto_epoch < EPOCH_RENEW { return }
 	vm.proto_epoch = 1
 	vm.interp.iter.epoch = 0
 	vm.builtins.json_writer.array_epoch = 0
 	vm.builtins.desc_epoch = 0
+	vm.builtins.plain_epoch = 0
 }

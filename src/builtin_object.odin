@@ -252,11 +252,21 @@ enumerate_item :: #force_inline proc "contextless" (vm: ^VM, out: ^Object, key, 
 @(private="file")
 enumerate_plain :: proc "contextless" (vm: ^VM, o: ^Object, entries: []Prop_Entry, mode: Enumerate_Mode) -> (out: ^Object, ok: bool) {
 	n := elem_hdr(o).len
+	if mode == .Values && len(entries) == 0 && has_no_holes(o.bf[:n]) { return new_array_copy(vm, o.bf[:n]) }
 	out = new_array(vm, 0, n + u32(len(entries)))
 	for i in 0 ..< n {
 		v := o.bf[i]
 		if v == EMPTY { continue }
 		enumerate_item(vm, out, mode == .Values ? EMPTY : key_to_value(vm, key_from_index(i)), v, mode) or_return
+	}
+	if to := mode == .Entries ? nil : array_open(vm, out, len(entries)); to != nil {
+		for e in entries {
+			if !enumerable_name(e) { continue }
+			to[0] = mode == .Keys ? from_cell(rawptr(uintptr(e.key))) : slot_ptr(o, int(e.slot))^
+			to = to[1:]
+		}
+		array_close_at(vm, out, to)
+		return out, true
 	}
 	for e in entries {
 		if enumerable_name(e) { enumerate_item(vm, out, from_cell(rawptr(uintptr(e.key))), slot_ptr(o, int(e.slot))^, mode) or_return }
@@ -266,6 +276,7 @@ enumerate_plain :: proc "contextless" (vm: ^VM, o: ^Object, entries: []Prop_Entr
 
 enumerable_own :: proc "contextless" (vm: ^VM, o: ^Object, mode: Enumerate_Mode) -> (out: ^Object, ok: bool) {
 	if entries, plain := plain_entries(vm, o); plain { return enumerate_plain(vm, o, entries, mode) }
+	if o.kind == .Array && is_dense(o) && obj_shape(vm, o).count == 0 { return enumerate_plain(vm, o, nil, mode) }
 	keys := own_keys(vm, o, .Strings) or_return
 	n := elem_hdr(keys).len
 	out = new_array(vm, 0, n)
@@ -316,12 +327,29 @@ sets_plainly :: proc "contextless" (vm: ^VM, o: ^Object, key: Key) -> (own: ^Val
 }
 
 @(private="file")
+inherits_only_plain :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	s := obj_shape(vm, o)
+	if s.count != 0 || .Unbuilt in s.sflags || s.proto != vm.protos[.Object] { return false }
+	if vm.builtins.plain_epoch == vm.proto_epoch { return true }
+	object_ready(vm, s.proto)
+	table := obj_shape(vm, s.proto)
+	for e in table_entries(table.table)[:table.count] {
+		if e.key != 0 && e.key != vm.names.__proto__ && (.Accessor in e.attrs || .Writable not_in e.attrs) { return false }
+	}
+	mark_proto_cached(vm, s.proto)
+	vm.builtins.plain_epoch = cache_epoch(vm)
+	return true
+}
+
+@(private="file")
 assign_plain :: proc "contextless" (vm: ^VM, to, from: ^Object) -> bool {
 	entries := plain_entries(vm, from) or_return
 	if to == from || to.kind != .Object || .Non_Extensible in to.flags || .Exotic in to.flags || elem_hdr(from).len != 0 { return false }
+	fresh := inherits_only_plain(vm, to)
 	for e in entries {
 		if e.key == 0 || .Enumerable not_in e.attrs || key_is_private(e.key) { continue }
 		if key_is_symbol(e.key) { return false }
+		if fresh && e.key != vm.names.__proto__ { continue }
 		_, plain := sets_plainly(vm, to, e.key)
 		if !plain { return false }
 	}

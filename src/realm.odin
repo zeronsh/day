@@ -25,6 +25,8 @@ Builtin_State :: struct {
 	preparing_stack:  bool,
 	iter_result:      ^Object,
 	desc_epoch:       u32,
+	plain_epoch:      u32,
+	sets:             Set_Guard,
 	generator_next:   Value,
 	async_from_sync_next: Value,
 	promise:          Promise_State_VM,

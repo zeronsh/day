@@ -140,7 +140,6 @@ iterator_advance :: #force_inline proc "contextless" (vm: ^VM, it: ^Builtin_Iter
 	return e
 }
 
-@(private="file")
 pair :: #force_inline proc "contextless" (vm: ^VM, a, b: Value) -> Value {
 	values := [2]Value{a, b}
 	array := new_array_from(vm, values[:])
@@ -286,6 +285,11 @@ constructor :: proc "contextless" ($K: Kind, $P: Proto, $ADDER: Native_Fn) -> Na
 set_record :: proc "contextless" (vm: ^VM, v: Value) -> (r: Set_Record, ok: bool) {
 	if !is_object(v) { throw_type(vm, "%s is not an object", v); return }
 	r.obj = v
+	if set_is_pristine(vm, as_object(v)) {
+		r.fast = as_collection(v)
+		r.size = f64(r.fast.size)
+		return r, true
+	}
 	raw := get(vm, v, vm.names.size) or_return
 	size := to_number(vm, raw) or_return
 	if size != size { throw_type(vm, "The 'size' property must be a number"); return }
@@ -295,8 +299,47 @@ set_record :: proc "contextless" (vm: ^VM, v: Value) -> (r: Set_Record, ok: bool
 	require_callable(vm, r.has) or_return
 	r.keys = get(vm, v, vm.names.keys) or_return
 	require_callable(vm, r.keys) or_return
-	if is_kind(v, .Set) && is_native(r.has, set_proto_has) && r.keys == vm.builtins.set_values { r.fast = (^Collection)(as_object(v)) }
 	return r, true
+}
+
+@(private="file")
+set_is_pristine :: proc "contextless" (vm: ^VM, o: ^Object) -> bool {
+	g := &vm.builtins.sets
+	if o.kind != .Set || o.shape != g.shape || g.epoch != vm.proto_epoch {
+		if o.kind != .Set || obj_proto(vm, o) != vm.protos[.Set] || obj_shape(vm, o).count != 0 { return false }
+		proto, iterator := vm.protos[.Set], vm.protos[.Set_Iterator]
+		for name, i in ([4]Key{vm.names.has, vm.names.keys, vm.names.size, vm.names.next}) {
+			slot, attrs, found := slot_find(vm, i == 3 ? iterator : proto, name)
+			if !found || (.Accessor in attrs) != (i == 2) { return false }
+			g.slots[i] = slot
+		}
+		for p := iterator; p != nil; p = obj_proto(vm, p) {
+			if p.kind == .Proxy { return false }
+			if _, _, closes := slot_find(vm, p, vm.names.return_); closes { return false }
+			mark_proto_cached(vm, p)
+		}
+		mark_proto_cached(vm, proto)
+		g.shape, g.epoch = o.shape, cache_epoch(vm)
+	}
+	return is_native(g.slots[0]^, set_proto_has) && g.slots[1]^ == vm.builtins.set_values && is_native((^Accessor)(uintptr(g.slots[2]^)).get, size_getter(.Set)) && g.slots[3]^ == vm.builtins.iter_methods[.Set_Values].next
+}
+
+Set_Guard :: struct { shape, epoch: u32, slots: [4]^Value }
+
+@(private="file") Set_Keys :: struct { set: ^Collection, cursor: Cursor, it: Iter_Record }
+
+@(private="file")
+keys_next :: #force_inline proc "contextless" (vm: ^VM, k: ^Set_Keys) -> (v: Value, done: bool, ok: bool) {
+	if k.set == nil { return iter_step(vm, k.it.iter, k.it.next) }
+	e := cursor_next(&k.cursor, k.set, Set_Entry)
+	return e == nil ? UNDEFINED : e.key, e == nil, true
+}
+
+@(private="file")
+keys_close :: proc "contextless" (vm: ^VM, k: ^Set_Keys) -> bool {
+	if k.set == nil { return iterator_close(vm, k.it.iter) }
+	cursor_close(&k.cursor, k.set, Set_Entry)
+	return true
 }
 
 @(private="file")
@@ -307,11 +350,12 @@ record_has :: #force_inline proc "contextless" (vm: ^VM, r: ^Set_Record, v: Valu
 }
 
 @(private="file")
-record_keys :: proc "contextless" (vm: ^VM, r: ^Set_Record) -> (it: Iter_Record, ok: bool) {
-	it.iter = call(vm, r.keys, r.obj) or_return
-	if !is_object(it.iter) { throw_type(vm, "%s is not an object", it.iter); return }
-	it.next = get(vm, it.iter, vm.names.next) or_return
-	return it, true
+record_keys :: proc "contextless" (vm: ^VM, r: ^Set_Record) -> (k: Set_Keys, ok: bool) {
+	if r.fast != nil { return {set = r.fast, cursor = cursor_open(r.fast)}, true }
+	k.it.iter = call(vm, r.keys, r.obj) or_return
+	if !is_object(k.it.iter) { throw_type(vm, "%s is not an object", k.it.iter); return }
+	k.it.next = get(vm, k.it.iter, vm.names.next) or_return
+	return k, true
 }
 
 @(private="file")
@@ -327,7 +371,7 @@ set_proto_union :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, arg
 	it := record_keys(vm, &r) or_return
 	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 	for {
-		v, done := iter_step(vm, it.iter, it.next) or_return
+		v, done := keys_next(vm, &it) or_return
 		if done { return from_cell(out), true }
 		set_put(vm, out, v) or_return
 	}
@@ -349,7 +393,7 @@ set_proto_intersection :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 	it := record_keys(vm, &r) or_return
 	out := collection_new(vm, .Set, vm.protos[.Set])
 	for {
-		v, done := iter_step(vm, it.iter, it.next) or_return
+		v, done := keys_next(vm, &it) or_return
 		if done { return from_cell(out), true }
 		if collection_has(vm, s, Set_Entry, v) { set_put(vm, out, v) or_return }
 	}
@@ -371,7 +415,7 @@ set_proto_difference :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value
 	it := record_keys(vm, &r) or_return
 	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 	for {
-		v, done := iter_step(vm, it.iter, it.next) or_return
+		v, done := keys_next(vm, &it) or_return
 		if done { return from_cell(out), true }
 		collection_remove(vm, out, Set_Entry, v)
 	}
@@ -382,7 +426,7 @@ set_proto_symmetric_difference :: proc "contextless" (vm: ^VM, this: Value, args
 	it := record_keys(vm, &r) or_return
 	out := collection_clone(vm, s, Set_Entry, .Set, vm.protos[.Set]) or_return
 	for {
-		v, done := iter_step(vm, it.iter, it.next) or_return
+		v, done := keys_next(vm, &it) or_return
 		if done { return from_cell(out), true }
 		if collection_has(vm, s, Set_Entry, v) {
 			collection_remove(vm, out, Set_Entry, v)
@@ -400,7 +444,10 @@ set_proto_is_subset_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]Val
 		e := cursor_next(&c, s, Set_Entry)
 		if e == nil { return TRUE, true }
 		has := record_has(vm, &r, e.key) or_return
-		if !has { return FALSE, true }
+		if !has {
+			cursor_close(&c, s, Set_Entry)
+			return FALSE, true
+		}
 	}
 }
 
@@ -409,9 +456,9 @@ set_proto_is_superset_of :: proc "contextless" (vm: ^VM, this: Value, args: [^]V
 	if f64(s.size) < r.size { return FALSE, true }
 	it := record_keys(vm, &r) or_return
 	for {
-		v, done := iter_step(vm, it.iter, it.next) or_return
+		v, done := keys_next(vm, &it) or_return
 		if done { return TRUE, true }
-		if !collection_has(vm, s, Set_Entry, v) { return FALSE, iterator_close(vm, it.iter) }
+		if !collection_has(vm, s, Set_Entry, v) { return FALSE, keys_close(vm, &it) }
 	}
 }
 
@@ -423,14 +470,17 @@ set_proto_is_disjoint_from :: proc "contextless" (vm: ^VM, this: Value, args: [^
 			e := cursor_next(&c, s, Set_Entry)
 			if e == nil { return TRUE, true }
 			has := record_has(vm, &r, e.key) or_return
-			if has { return FALSE, true }
+			if has {
+				cursor_close(&c, s, Set_Entry)
+				return FALSE, true
+			}
 		}
 	}
 	it := record_keys(vm, &r) or_return
 	for {
-		v, done := iter_step(vm, it.iter, it.next) or_return
+		v, done := keys_next(vm, &it) or_return
 		if done { return TRUE, true }
-		if collection_has(vm, s, Set_Entry, v) { return FALSE, iterator_close(vm, it.iter) }
+		if collection_has(vm, s, Set_Entry, v) { return FALSE, keys_close(vm, &it) }
 	}
 }
 

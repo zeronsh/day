@@ -110,6 +110,15 @@ table_push :: #force_inline proc "contextless" (vm: ^VM, t: ^Prop_Table, e: Prop
 @(private = "file")
 table_copy :: proc "contextless" (vm: ^VM, t: ^Prop_Table, count, min_cap: u32) -> ^Prop_Table {
 	r := table_new(vm, min_cap)
+	if t != nil && r.cap == t.cap && count == t.n && t.shape == 0 {
+		if t.cap > SHAPE_LINEAR_MAX {
+			intrinsics.mem_copy_non_overlapping(table_index(r), table_index(t), int(t.cap) * 8)
+		}
+		intrinsics.mem_copy_non_overlapping(table_entries(r), table_entries(t), int(count) * size_of(Prop_Entry))
+		r.n = count
+		barrier_cell(vm, r)
+		return r
+	}
 	if t != nil { for e in table_entries(t)[:count] { if e.key != 0 { table_push(vm, r, e) } } }
 	return r
 }

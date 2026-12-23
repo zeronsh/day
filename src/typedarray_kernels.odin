@@ -442,13 +442,16 @@ sort_bytes :: #force_no_inline proc "contextless" (p: [^]u8, n: int, flip: u8) {
 		for i in 0 ..< n { p[i] ~= flip }
 		return
 	}
-	counts: [256]int
+	counts: [256]u32
 	for i in 0 ..< n { counts[p[i]] += 1 }
 	at := 0
 	for i in 0 ..< 256 {
 		b := u8(i) ~ flip
-		mem.set(p[at:], b, counts[b])
-		at += counts[b]
+		c := int(counts[b])
+		if c == 0 { continue }
+		if at + 16 <= n { store(p[at:], simd.u8x16(b)) }
+		if c > 16 || at + 16 > n { mem.set(p[at:], b, c) }
+		at += c
 	}
 }
 

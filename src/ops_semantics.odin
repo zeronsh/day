@@ -302,11 +302,15 @@ is_plain_source :: #force_inline proc "contextless" (v: Value) -> bool {
 @(private = "file")
 clone_plain :: proc "contextless" (vm: ^VM, from: ^Object) -> ^Object {
 	s := obj_shape(vm, from)
-	if s.proto != vm.protos[.Object] || .Dictionary in s.sflags || .Non_Extensible in from.flags || elem_hdr(from).len != 0 { return nil }
+	if s.proto != vm.protos[.Object] || .Non_Extensible in from.flags || elem_hdr(from).len != 0 { return nil }
 	if s.count > 0 {
 		for e in table_entries(s.table)[:s.count] { if e.attrs != ATTR_DEFAULT || key_is_private(e.key) { return nil } }
 	}
+	layout := layout_for_copy(vm, from)
+	if layout == nil { return nil }
+	if bytes := int(s.slots) * size_of(Value); bytes >= HEAP_STEP && !heap_claim(vm, bytes) { return nil }
 	o := object_copy_shell(vm, from, size_of(Object) + 8 * int(from.aux), nil)
+	if layout != s { set_shape(vm, o, layout) }
 	for j in 0 ..< int(from.aux) { obj_inline(o)[j] = obj_inline(from)[j] }
 	barrier_cell(vm, o)
 	return o

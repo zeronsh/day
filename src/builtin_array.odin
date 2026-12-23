@@ -236,6 +236,8 @@ find_pattern :: #force_inline proc "contextless" (vals: []Value, patterns: [3]Va
 	return -1
 }
 
+has_no_holes :: #force_no_inline proc "contextless" (vals: []Value) -> bool { return find_pattern(vals, {EMPTY, EMPTY, EMPTY}) < 0 }
+
 number_patterns :: proc "contextless" (needle: Value) -> [3]Value {
 	f := as_num(needle)
 	normal, raw := from_f64(f), box_double(f == 0 ? 0 : f)
@@ -267,8 +269,15 @@ find_flat_string :: proc "contextless" (vm: ^VM, vals: []Value, s: ^String) -> i
 	n := int(s.len)
 	mask := n >= 8 ? ~u64(0) : u64(1) << uint(8 * n) - 1
 	head := load_pair_past_end(str_bytes(s))[0] & mask
-	for v, i in vals {
-		if !is_string(v) { continue }
+	i := 0
+	for ; i < len(vals); i += 1 {
+		v := vals[i]
+		if !is_string(v) {
+			LANES :: 8
+			V :: #simd[LANES]u64
+			for i + LANES < len(vals) && intrinsics.simd_reduce_or(intrinsics.simd_lanes_eq(intrinsics.unaligned_load((^V)(&vals[i + 1])) & V(NOT_CELL_MASK), V(0))) == 0 { i += LANES }
+			continue
+		}
 		e := as_string(v)
 		if e.len != s.len { continue }
 		if str_flags(e) & FLAT == STR_LATIN1 {
@@ -765,6 +774,14 @@ join_elements :: proc "contextless" (vm: ^VM, o: ^Object, len: i64, sep: ^String
 	sb: Str_Builder
 	sb_init(vm, &sb)
 	w: Hole_Walk
+	if !locale && len > 1 && o.kind == .Array && len == i64(elem_hdr(o).len) && !indexed_protos(vm) {
+		blank := i64(0)
+		if elems_blank(vm, o) { blank = len } else if is_dense(o) { for blank < len && o.bf[blank] == EMPTY { blank += 1 } }
+		if blank == len {
+			s := str_repeat(vm, sep, f64(len - 1)) or_return
+			return from_cell(s), true
+		}
+	}
 	comma := sep.len == 1 && str_is_latin1(sep)
 	sep_unit := comma ? u8(str_at(vm, sep, 0)) : 0
 	for i := i64(0); i < len && !sb.overflow; i += 1 {
@@ -876,6 +893,10 @@ flatten_into :: proc "contextless" (vm: ^VM, out: ^Object, fresh: bool, src: ^Ob
 	if native_stack_low(vm) {
 		throw_stack_overflow(vm)
 		return
+	}
+	if len > 8 && fresh && depth <= 0 && mapper == nil && src.kind == .Array && is_dense(src) && len == i64(elem_hdr(src).len) && has_no_holes(elements(src)) {
+		array_extend(vm, out, elements(src)) or_return
+		return start + len, true
 	}
 	w: Hole_Walk
 	for i := i64(0); i < len; i += 1 {
@@ -1073,6 +1094,13 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	items, mapper := arg(args, argc, 0), arg(args, argc, 1)
 	mapping := mapper != UNDEFINED
 	if mapping { require_callable(vm, mapper) or_return }
+	if !mapping && this == from_cell(vm.ctors[.Array]) && is_pristine_array(vm, items) {
+		if o := as_object(items); is_dense(o) && !indexed_protos(vm) {
+			a := new_array_copy(vm, elements(o)) or_return
+			fill_holes(elements(a))
+			return from_cell(a), true
+		}
+	}
 	cb: Callback = ---
 	if mapping { callback_init(vm, &cb, mapper, arg(args, argc, 2), 2) or_return }
 	defer if mapping { callback_end(vm, &cb) }
@@ -1080,7 +1108,7 @@ array_from :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	if !is_nullish(method) {
 		require_callable(vm, method) or_return
 		a, fresh := construct_for(vm, this, -1) or_return
-		if fresh && !mapping && method == vm.builtins.set_values && (set_append(vm, a, items) or_return) { return from_cell(a), true }
+		if fresh && !mapping && (append_directly(vm, a, items) or_return) { return from_cell(a), true }
 		it := iter_open_with(vm, items, method) or_return
 		if fresh && !mapping {
 			iter_append(vm, a, &it) or_return
