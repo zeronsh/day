@@ -48,8 +48,9 @@ object_changed :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) {
 obj_proto :: #force_inline proc "contextless" (vm: ^VM, o: ^Object) -> ^Object { return obj_shape(vm, o).proto }
 
 new_object_shaped :: #force_inline proc "contextless" (vm: ^VM, s: ^Shape) -> ^Object {
+	header := s.header
 	o := (^Object)(alloc_uninit(vm, size_of(Object) + int(s.aux) * 8))
-	cell_set_header(o, s.header)
+	cell_set_header(o, header)
 	o.bf = empty_elements()
 	return o
 }
@@ -64,9 +65,9 @@ new_object :: proc "contextless" (vm: ^VM, proto: ^Object, inline_cap := 4) -> ^
 }
 
 new_object_kind :: #force_inline proc "contextless" (vm: ^VM, kind: Kind, size: int, proto: ^Object) -> ^Object {
-	s := shape_root(vm, proto, kind, 0)
+	header := shape_root(vm, proto, kind, 0).header
 	o := (^Object)(alloc_uninit(vm, size))
-	cell_set_header(o, s.header)
+	cell_set_header(o, header)
 	o.bf = empty_elements()
 	return o
 }

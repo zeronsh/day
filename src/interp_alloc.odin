@@ -76,8 +76,9 @@ object_from_template :: proc "contextless" (vm: ^VM, t: ^Object_Template, vals: 
 		s = shape_root(vm, vm.protos[.Object], .Object, u8(cap))
 		for j in 0 ..< n { s = shape_extend(vm, s, t.keys[j], ATTR_DEFAULT) }
 	} else { s = shape_ptr(vm, t.shape_id) }
+	header := s.header
 	o := (^Object)(alloc(vm, 16 + 8 * cap, .Object))
-	cell_set_header(o, s.header)
+	cell_set_header(o, header)
 	t.shape_id = shape_id(vm, s)
 	if n > 0 && size_of(Object) + cap * size_of(Value) <= SMALL_DIRECT_MAX { t.head = u64(t.shape_id) | u64(Kind.Object) << 32 | u64(cap) << 56 }
 	o.bf = empty_elements()
