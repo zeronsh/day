@@ -35,7 +35,7 @@ build() {
   describe "$1"
   out=$dist/day-$1; work=$dist/work/$1
   rm -rf "$out" "$work"; mkdir -p "$out/bin" "$out/lib" "$out/include" "$work"
-  cp include/day.h "$out/include"
+  cp include/day.h "$out/include"; cp LICENSE "$out"
   options="-target:$odin -microarch:${DAY_CPU:-$cpu} $small $define -build-mode:obj"
   odin build cmd/day -out:"$work/day.o" $options -reloc-mode:pic & program_job=$!
   odin build lib -out:"$work/lib.o" $options -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true
