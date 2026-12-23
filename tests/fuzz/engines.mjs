@@ -46,7 +46,7 @@ export const runModule = (file, timeout) => runEngine(NODE, file, timeout);
 
 export function runEngine(engine, file, timeout = 5000, rejections = false) {
   const [exe, ...script] = engine.command, args = file.endsWith(".mjs") ? engine.module ?? script : script;
-  const p = spawnSync(exe, [...args, file], { timeout, killSignal: "SIGKILL", maxBuffer: 2 * LIMIT, env: { ...process.env, ...engine.env }, encoding: "utf8" });
+  const p = spawnSync("sh", ["-c", `ulimit -t ${Math.ceil(timeout / 250)}; exec "$0" "$@"`, exe, ...args, file], { timeout, killSignal: "SIGKILL", maxBuffer: 2 * LIMIT, env: { ...process.env, ...engine.env }, encoding: "utf8" });
   const err = (p.stderr ?? "").slice(0, 4000);
   if (p.error?.code === "ETIMEDOUT") return { status: "timeout", out: p.stdout, err };
   if (p.signal) return { status: "crash", signal: p.signal, out: p.stdout ?? "", err };

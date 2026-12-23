@@ -154,7 +154,7 @@ class Worker {
 
 function launch(command, args) {
   return new Promise((done) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("sh", ["-c", `ulimit -t ${4 * Number(opts.timeout)}; exec "$0" "$@"`, command, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (d) => (output = (output + d).slice(-20000)));
     child.stderr.on("data", (d) => (output = (output + d).slice(-20000)));
