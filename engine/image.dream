@@ -1,0 +1,650 @@
+use bytecode.{Ins, MAX_REGS, Op, SHAPES}
+use names.hash_bytes
+use unit.{
+    ARROW, ASYNC, CLASS_CTOR, Constant, FALSE, Kind, NULL, TRUE, UNDEFINED, UPVALUE_LAST, EvalEntry,
+    EvalEnv, EvalPrivate, EvalScope, Export, ExportKind, Function, GENERATOR, Globals, HOLE,
+    Handler, Import, KINDS, LAZY, METHOD, Module, NONE, Place, RegExp, Request, Slot, Span, Unit,
+    Upvalue
+}
+
+pub const MAGIC: u32 = 0x59414400
+pub const MAGIC_SWAPPED: u32 = 0x00444159
+pub const VERSION: u32 = 0xe5670de9
+pub const HEADER: usize = 48
+pub const TAIL: usize = 16
+
+pub const IS_MODULE: u32 = 1
+pub const HAS_SOURCE: u32 = 2
+
+const MOST_BIND_KIND: u32 = 15
+const MOST_PROPERTY_KIND: u32 = 8
+const MOST_ENV_KIND: u32 = 5
+const MOST_SCOPE_KIND: u32 = 8
+
+const PLACES: [Place; 4] = [Nowhere, Register, Upvalue, Constant]
+const EXPORT_KINDS: [ExportKind; 4] = [Local, Indirect, Star, Namespace]
+
+@derive(Eq, Debug)
+pub enum Damage {
+    SomethingElse
+    OtherByteOrder
+    OtherVersion
+    Damaged
+}
+
+pub enum Text {
+    Latin1([u8])
+    Utf16([u8])
+}
+
+struct Reader {
+    bytes: [u8]
+    at: usize
+    invariant bytes.len >= TAIL && at <= bytes.len - TAIL
+}
+
+impl Reader {
+    fn new(bytes: [u8], at: usize) -> Reader
+        fails Damage
+        requires bytes.len >= TAIL
+    {
+        if at > bytes.len - TAIL { fail Damaged }
+        Reader { bytes, at }
+    }
+    @inline
+    fn left(self) -> usize { self.bytes.len - TAIL - self.at }
+    fn long(mut self) -> u64
+        fails Damage
+    {
+        var x = 0u64
+        var scale = 0u32
+        while self.at < self.bytes.len - TAIL && scale < 64
+            invariant self.at <= self.bytes.len - TAIL
+            decreases self.bytes.len - self.at
+        {
+            let b = self.bytes[self.at]
+            self.at += 1
+            x = x | (b & 0x7f) as u64 << scale
+            if b < 0x80 { return x }
+            scale += 7
+        }
+        fail Damaged
+    }
+    @inline
+    fn upto(mut self, most: u32) -> u32
+        fails Damage
+        ensures result <= most
+    {
+        let x = self.long()?
+        if x > most as u64 { fail Damaged }
+        x as u32
+    }
+    @inline
+    fn word(mut self) -> u32
+        fails Damage
+    {
+        self.upto(NONE)?
+    }
+    fn index(mut self, count: usize) -> u32
+        fails Damage
+        ensures result == NONE || (result as usize) < count
+    {
+        let x = self.long()?
+        if x == 0 { return NONE }
+        if x > count as u64 || x > NONE as u64 { fail Damaged }
+        (x - 1) as u32
+    }
+    fn count(mut self) -> usize
+        fails Damage
+        ensures result <= self.bytes.len
+    {
+        let n = self.long()?
+        if n > self.left() as u64 { fail Damaged }
+        n as usize
+    }
+    fn flag(mut self) -> bool
+        fails Damage
+    {
+        self.upto(1)? == 1
+    }
+    fn range(mut self, count: usize) -> Span
+        fails Damage
+    {
+        if count > NONE as usize { fail Damaged }
+        Span { from: self.upto(count as u32)?, to: self.upto(count as u32)? }
+    }
+    fn part(mut self, n: u64) -> [u8]
+        fails Damage
+    {
+        if n > self.left() as u64 { fail Damaged }
+        let from = self.at
+        self.at += n as usize
+        self.bytes[from..self.at]
+    }
+    fn text(mut self) -> [u8]
+        fails Damage
+    {
+        let n = self.long()?
+        self.part(n)?
+    }
+    fn position(mut self) -> u32
+        fails Damage
+    {
+        self.word()?
+    }
+    fn name(mut self, image: Image) -> u32
+        fails Damage
+    {
+        let at = self.word()?
+        if at == 0 { fail Damaged }
+        image.checked_text(at)?
+        at
+    }
+    fn key(mut self, image: Image) -> u32
+        fails Damage
+    {
+        let at = self.word()?
+        if at == 0 { return NONE }
+        image.checked_text(at)?
+        at
+    }
+    fn atom(mut self, image: Image) -> u32
+        fails Damage
+    {
+        let at = self.word()?
+        if at == 0 || is_index(image.checked_text(at)?) { fail Damaged }
+        at
+    }
+    fn atoms(mut self, image: Image, count: usize) -> Vec<u32>
+        needs Alloc
+        fails Damage
+    {
+        var all: Vec<u32> = Vec.with_capacity(count)
+        for _ in 0..count { all.push(self.atom(image)?) }
+        all
+    }
+}
+
+fn unit_at(text: Text, at: usize) -> u32 {
+    match text {
+        Latin1(bytes) => if bytes.at(at) is Some(b) { b as u32 } else { NONE }
+        Utf16(bytes) => {
+            if at < bytes.len / 2 {
+                bytes[at * 2] as u32 | (bytes[at * 2 + 1] as u32) << 8
+            } else {
+                NONE
+            }
+        }
+    }
+}
+
+pub fn is_index(text: Text) -> bool {
+    let len = text.len()
+    if len == 0 || len > 10 { return false }
+    if unit_at(text, 0) == b'0' as u32 { return len == 1 }
+    var number = 0u64
+    for i in 0..len
+        invariant number <= 0xffff_ffff_ffff
+    {
+        let digit = unit_at(text, i) -% b'0' as u32
+        if digit > 9 || number > 0xffff_ffff { return false }
+        number = number * 10 + digit as u64
+    }
+    number < 0xffff_ffff
+}
+
+impl Text {
+    pub fn len(self) -> usize {
+        match self {
+            Latin1(bytes) => bytes.len
+            Utf16(bytes) => bytes.len / 2
+        }
+    }
+}
+
+pub struct Image {
+    pub bytes: [u8]
+    pub flags: u32
+    pub root: u32
+    pub name: [u8]
+    pub source: [u8]
+    lines: u32
+    line_count: u32
+    module: u32
+    invariant bytes.len >= HEADER + TAIL && bytes.len <= 0x7fff_ffff
+}
+
+pub fn is_image(bytes: [u8]) -> bool {
+    if bytes.len < 4 { return false }
+    let magic: u32 = bytes.read(0)
+    magic == MAGIC || magic == MAGIC_SWAPPED
+}
+
+pub fn open(bytes: [u8], trusted: bool) -> Image
+    fails Damage
+{
+    if !is_image(bytes) { fail SomethingElse }
+    if bytes.read<u32>(0) != MAGIC { fail OtherByteOrder }
+    if bytes.len < HEADER + TAIL { fail Damaged }
+    if bytes.read<u32>(4) != VERSION { fail OtherVersion }
+    let size = bytes.read<u32>(8) as usize
+    if size > bytes.len || size < HEADER + TAIL || size > 0x7fff_ffff { fail Damaged }
+    let bytes = bytes[..size]
+    if !trusted && bytes.read<u32>(12) != hash_bytes(bytes[16..]) { fail Damaged }
+    let flags = bytes.read<u32>(16)
+    let name = Reader.new(bytes, bytes.read<u32>(24) as usize)?.text()?
+    var source = bytes[0..0]
+    if flags & HAS_SOURCE != 0 {
+        source = Reader.new(bytes, bytes.read<u32>(28) as usize)?.part(bytes.read<u32>(32) as u64)?
+    }
+    Image {
+        bytes
+        flags
+        root: bytes.read(20)
+        name
+        source
+        lines: bytes.read(36)
+        line_count: bytes.read(40)
+        module: bytes.read(44)
+    }
+}
+
+impl Image {
+    fn reader(self, at: u32) -> Reader
+        fails Damage
+    {
+        Reader.new(self.bytes, at as usize)?
+    }
+    pub fn checked_text(self, at: u32) -> Text
+        fails Damage
+    {
+        var r = self.reader(at)?
+        let n = r.long()?
+        if n % 2 == 0 { return Latin1(r.part(n / 2)?) }
+        if r.at % 2 != 0 { r.part(1)? }
+        Utf16(r.part(n - 1)?)
+    }
+    pub fn text(self, at: u32) -> Text { self.checked_text(at) else { Latin1(self.bytes[0..0]) } }
+    pub fn is_module(self) -> bool { self.flags & IS_MODULE != 0 }
+    pub fn line_starts(self) -> Vec<u32>
+        needs Alloc
+    {
+        var starts: Vec<u32> = []
+        if self.lines == 0 { return starts }
+        var r = self.reader(self.lines) else { return starts }
+        var at = 0u32
+        starts.push(0)
+        for _ in 0..self.line_count {
+            at = at +% (r.word() else { break })
+            starts.push(at)
+        }
+        starts
+    }
+    pub fn lines_of(self, f: Function) -> [u8] {
+        let (from, to) = (f.lines.from as usize, f.lines.to as usize)
+        if from <= to && to <= self.bytes.len { self.bytes[from..to] } else { self.bytes[0..0] }
+    }
+    pub fn read_root(self, mut unit: Unit)
+        needs Alloc
+        fails Damage
+    {
+        unit.root = self.read_stub(self.root, 0, mut unit)?
+        if unit.functions.last() is Some(f) && f.upvalues.from != f.upvalues.to { fail Damaged }
+    }
+    fn read_stub(self, at: u32, outer: u32, mut unit: Unit) -> u32
+        needs Alloc
+        fails Damage
+    {
+        if (at as usize) < HEADER { fail Damaged }
+        var r = self.reader(at)?
+        let flags = r.upto(LAZY as u32 - 1)? as u16
+        let parameters = r.upto(0xffff)? as u16
+        let registers = r.upto(MAX_REGS as u32)?
+        let length = r.upto(0xffff)? as u16
+        let inline_hint = r.upto(0xff)? as u8
+        let name = r.name(self)?
+        let upvalues = self.read_upvalues(at, r.upto(0xffff)?, mut unit)?
+        let from = r.word()?
+        let long = r.word()?
+        let lines = r.long()?
+        let lines_from = r.at as u32
+        r.part(lines)?
+        let start = outer +% from
+        let end = start +% long
+        if registers <= parameters as u32 || end < start { fail Damaged }
+        if self.source.len != 0 && end as usize > self.source.len { fail Damaged }
+        if flags & CLASS_CTOR != 0 && flags & (GENERATOR | ASYNC | ARROW | METHOD) != 0 {
+            fail Damaged
+        }
+        if unit.functions.len >= NONE as usize { fail Damaged }
+        unit.functions.push(Function {
+            name: Constant.of(String, name)
+            flags
+            parameters
+            length
+            inline_hint
+            registers
+            start
+            end: if self.source.len == 0 { start } else { end }
+            upvalues
+            lines: Span { from: lines_from, to: r.at as u32 }
+            body: r.at as u32
+        })
+        (unit.functions.len - 1) as u32
+    }
+    fn read_upvalues(self, at: u32, count: u32, mut unit: Unit) -> Span
+        needs Alloc
+        fails Damage
+    {
+        let from = unit.upvalues.len
+        if count != 0 {
+            let size = count as usize * 4
+            let at = at as usize
+            if at % 4 != 0 || size > at -| HEADER || at > self.bytes.len { fail Damaged }
+            for raw in self.bytes[at - size..at].chunks(4) {
+                let [source, flags, low, high] = raw else { fail Damaged }
+                if source > 1 { fail Damaged }
+                unit.upvalues.push(Upvalue {
+                    from_register: source == 1
+                    flags
+                    index: low as u16 + high as u16 * 0x100
+                })
+                if (flags & UPVALUE_LAST != 0) != (unit.upvalues.len - from == count as usize) {
+                    fail Damaged
+                }
+            }
+        }
+        span(from, unit.upvalues.len)?
+    }
+    pub fn read_body(self, f: u32, mut unit: Unit)
+        needs Alloc
+        fails Damage
+    {
+        let Some(stub) = unit.functions.at(f as usize) else { fail Damaged }
+        let (start, body, lines) = (stub.start, stub.body, stub.lines)
+        var r = self.reader(body)?
+        let inner = r.count()?
+        let words = r.upto(NONE)? as usize
+        let constants = r.count()?
+        let handlers = r.count()?
+        if words == 0 || words > 2 * self.bytes.len { fail Damaged }
+        let inner_from = unit.inner.len
+        for _ in 0..inner {
+            let back = r.word()?
+            if back > body { fail Damaged }
+            let i = self.read_stub(body - back, start, mut unit)?
+            unit.inner.push(i)
+        }
+        let handlers_from = unit.handlers.len
+        for _ in 0..handlers {
+            unit.handlers.push(Handler {
+                start: r.word()?
+                end: r.word()?
+                target: r.word()?
+                live: r.word()?
+            })
+        }
+        let constants_from = unit.constants.len
+        for _ in 0..constants { unit.constants.push(self.read_constant(mut r, mut unit)?) }
+        let code_from = unit.code.len
+        read_instructions(mut r, words, mut unit.code)?
+        let read = Read {
+            code: span(code_from, unit.code.len)?
+            constants: span(constants_from, unit.constants.len)?
+            inner: span(inner_from, unit.inner.len)?
+            handlers: span(handlers_from, unit.handlers.len)?
+        }
+        if f as usize < unit.functions.len {
+            unit.functions[f as usize].code = read.code
+            unit.functions[f as usize].constants = read.constants
+            unit.functions[f as usize].inner = read.inner
+            unit.functions[f as usize].handlers = read.handlers
+        }
+    }
+    fn read_constant(self, mut r: Reader, mut unit: Unit) -> Constant
+        needs Alloc
+        fails Damage
+    {
+        let kind = r.upto(KINDS.len as u32 - 1)?
+        match KINDS[kind as usize] {
+            Hole => HOLE
+            Primitive => {
+                let c = Constant { bits: r.long()? }
+                if c != UNDEFINED && c != NULL && c != TRUE && c != FALSE { fail Damaged }
+                c
+            }
+            Int => {
+                let z = r.word()?
+                Constant.int((z >> 1) as i32 ^ -((z & 1) as i32))
+            }
+            Double => Constant.double(f64.from_bits(r.long()?.swap_bytes()))
+            Atom => Constant.of(Atom, r.atom(self)?)
+            String => Constant.of(String, r.name(self)?)
+            ModuleName => Constant.of(ModuleName, r.name(self)?)
+            BigInt => {
+                let n = r.long()?
+                let count = max(n >> 1, 1)
+                if count > r.left() as u64 { fail Damaged }
+                let from = unit.limbs.len
+                for _ in 0..count { unit.limbs.push(if n > 1 { r.long()? } else { 0 }) }
+                let limbs = span(from, unit.limbs.len)?
+                unit.put_list(BigInt, [limbs.from, limbs.to, (n & 1) as u32])
+            }
+            RegExp => {
+                let flags = r.upto(0xff)? as u8
+                if flags & 0x60 == 0x60 { fail Damaged }
+                unit.regexps.push(RegExp { flags, source: r.name(self)? })
+                last(RegExp, unit.regexps.len)?
+            }
+            TemplateSite => {
+                let (n, first) = (r.word()?, r.word()?)
+                unit.put_list(TemplateSite, [n, first])
+            }
+            ObjectTemplate => {
+                let n = r.count()?
+                let keys = r.atoms(self, n)?
+                unit.put_list(ObjectTemplate, keys)
+            }
+            JumpTable => {
+                let n = r.count()?
+                var table: Vec<u32> = Vec.with_capacity(n + 1)
+                for _ in 0..n + 1 { table.push(r.word()?) }
+                unit.put_list(JumpTable, table)
+            }
+            Globals => {
+                let (lets, consts, vars, annex_b, functions) = (
+                    r.count()?,
+                    r.count()?,
+                    r.count()?,
+                    r.count()?,
+                    r.count()?
+                )
+                unit.globals.push(Globals {
+                    deletable: r.flag()?
+                    lets: r.atoms(self, lets)?
+                    consts: r.atoms(self, consts)?
+                    vars: r.atoms(self, vars)?
+                    annex_b: r.atoms(self, annex_b)?
+                    functions: r.atoms(self, functions)?
+                })
+                last(Globals, unit.globals.len)?
+            }
+            EvalScope => {
+                unit.scopes.push(self.read_scope(mut r)?)
+                last(EvalScope, unit.scopes.len)?
+            }
+            Module => {
+                let slot = r.word()?
+                let Some(m) = unit.module else { fail Damaged }
+                if m.slots.at(slot as usize) is Some(s) && s.is_boxed {} else { fail Damaged }
+                Constant.of(Module, slot)
+            }
+        }
+    }
+    fn read_scope(self, mut r: Reader) -> EvalScope
+        needs Alloc
+        fails Damage
+    {
+        let entries = r.count()?
+        let privates = r.count()?
+        let envs = r.count()?
+        var s = EvalScope {
+            modes: r.upto(31)?
+            this: r.index(entries)?
+            new_target: r.index(entries)?
+            callee: r.index(entries)?
+            arguments: r.index(entries)?
+            field_init: r.index(entries)?
+        }
+        for _ in 0..entries {
+            s.entries.push(EvalEntry {
+                name: Constant.of(String, r.name(self)?)
+                kind: r.upto(MOST_BIND_KIND)? as u8
+                place: PLACES[r.upto(3)? as usize]
+                boxed: r.flag()?
+                early: r.flag()?
+                index: r.word()?
+            })
+        }
+        for _ in 0..privates {
+            s.privates.push(EvalPrivate {
+                name: Constant.of(String, r.name(self)?)
+                kind: r.upto(MOST_PROPERTY_KIND)? as u8
+                is_static: r.flag()?
+                key: r.index(entries)?
+                method: r.index(entries)?
+                getter: r.index(entries)?
+                setter: r.index(entries)?
+            })
+        }
+        for _ in 0..envs {
+            s.envs.push(EvalEnv {
+                kind: r.upto(MOST_ENV_KIND)? as u8
+                scope_kind: r.upto(MOST_SCOPE_KIND)? as u8
+                has_scope: r.flag()?
+                object: r.index(entries)?
+                entries: r.range(entries)?
+                privates: r.range(privates)?
+            })
+        }
+        s
+    }
+    pub fn read_module(self, mut unit: Unit from self)
+        needs Alloc
+        fails Damage
+    {
+        var r = self.reader(self.module)?
+        var m = Module {}
+        for _ in 0..r.count()? {
+            let specifier = r.text()?
+            var attributes: Vec<([u8], [u8])> = []
+            for _ in 0..r.count()? { attributes.push((r.text()?, r.text()?)) }
+            m.requests.push(Request { specifier, move attributes, position: r.word()? })
+        }
+        let slots = r.count()?
+        for _ in 0..slots { m.slots.push(Slot { name: r.key(self)? }) }
+        for mut s in mut m.slots {
+            let bits = r.upto(7)?
+            s.is_boxed = bits & 1 != 0
+            s.is_const = bits & 2 != 0
+            s.starts_undefined = bits & 4 != 0
+            let at = r.word()?
+            if at != 0 {
+                if !s.is_boxed { fail Damaged }
+                s.function = self.read_stub(at, 0, mut unit)?
+                if unit.functions.last() is Some(f) && f.upvalues.from != f.upvalues.to {
+                    fail Damaged
+                }
+            }
+        }
+        let requests = m.requests.len as u32
+        for _ in 0..r.count()? {
+            let request = r.word()?
+            let name = r.key(self)?
+            let slot = r.word()?
+            let position = r.word()?
+            let Some(s) = m.slots.at(slot as usize) else { fail Damaged }
+            if request >= requests || name == NONE && !s.is_boxed { fail Damaged }
+            m.imports.push(Import { request, name, slot, position })
+        }
+        for _ in 0..r.count()? {
+            let kind = EXPORT_KINDS[r.upto(3)? as usize]
+            let name = r.key(self)?
+            let import_name = r.key(self)?
+            let request = r.word()?
+            let slot = r.word()?
+            let position = r.word()?
+            if kind == Local {
+                if m.slots.at(slot as usize) is Some(s) && s.is_boxed {} else { fail Damaged }
+            } else if request >= requests {
+                fail Damaged
+            }
+            if kind != Star && (name == NONE || kind == Indirect && import_name == NONE) {
+                fail Damaged
+            }
+            m.exports.push(Export { kind, name, import_name, request, slot, position })
+        }
+        unit.module = Some(move m)
+    }
+}
+
+struct Read {
+    code: Span
+    constants: Span
+    inner: Span
+    handlers: Span
+}
+
+fn span(from: usize, to: usize) -> Span
+    fails Damage
+{
+    if from > to || to > NONE as usize { fail Damaged }
+    Span { from: from as u32, to: to as u32 }
+}
+
+fn last(kind: Kind, count: usize) -> Constant
+    fails Damage
+    requires kind as u64 >= 4
+{
+    if count == 0 || count > NONE as usize { fail Damaged }
+    Constant.of(kind, (count - 1) as u32)
+}
+
+fn read_instructions(mut r: Reader, words: usize, mut code: Vec<Ins>)
+    needs Alloc
+    fails Damage
+{
+    let from = code.len
+    while code.len - from < words
+        invariant code.len >= from
+    {
+        if r.left() == 0 { fail Damaged }
+        let op = r.bytes[r.at]
+        if op as usize >= SHAPES.len { fail Damaged }
+        var bits = op as u64
+        var mask = r.bytes[r.at + 1] >> 1
+        var n = 2usize
+        var place = 8u32
+        for _ in 0..7
+            invariant n <= 9 && place <= 64
+        {
+            if mask == 0 { break }
+            if mask & 1 != 0 {
+                bits = bits | (r.bytes[r.at + n] as u64) << place
+                n += 1
+            }
+            mask = mask >> 1
+            place += 8
+        }
+        r.part(n as u64)?
+        code.push(Ins { bits })
+        let extra = SHAPES[op as usize].words
+        if extra > 0 {
+            code.push(Ins {
+                bits: if op == Op.CallEval as u8 { r.word()? as u64 * 0x1_0000_0000 } else { 0 }
+            })
+        }
+        if extra > 1 { code.push(Ins { bits: 0 }) }
+    }
+    if code.len - from != words { fail Damaged }
+}

@@ -173,11 +173,12 @@ pub struct Function {
     pub upvalues: Span = Span {}
     pub handlers: Span = Span {}
     pub lines: Span = Span {}
+    pub body: u32 = 0
 }
 
 pub struct RegExp {
     pub flags: u8
-    pub source: [u8]
+    pub source: u32
 }
 
 pub struct Globals {
@@ -315,6 +316,16 @@ impl Unit {
     pub fn handlers_of(self, f: Function) -> [Handler] { part(self.handlers, f.handlers) }
     @inline
     pub fn lines_of(self, f: Function) -> [u8] { part(self.lines, f.lines) }
+    pub fn put_list(mut self, kind: Kind, items: [u32]) -> Constant
+        needs Alloc
+        requires kind as u64 >= 4
+    {
+        let at = self.lists.len
+        if at > NONE as usize || items.len > NONE as usize { panic("too many constants") }
+        self.lists.push(items.len as u32)
+        self.lists.extend(items)
+        Constant.of(kind, at as u32)
+    }
     pub fn list(self, c: Constant) -> [u32] {
         let at = c.index() as usize
         if at >= self.lists.len { return self.lists[0..0] }
@@ -324,7 +335,7 @@ impl Unit {
     }
     pub fn limbs_of(self, c: Constant) -> [u64] {
         let list = self.list(c)
-        if list is [from, to] { part(self.limbs, Span { from, to }) } else { self.limbs[0..0] }
+        if list is [from, to, _] { part(self.limbs, Span { from, to }) } else { self.limbs[0..0] }
     }
 }
 
@@ -343,9 +354,7 @@ test "a number comes back"(f: f64) {
 test "a list is found where it was put"(items: [u32]) {
     var u = Unit {}
     u.lists.push(7)
-    let c = Constant.of(ObjectTemplate, u.lists.len as u32)
-    u.lists.push(items.len as u32)
-    u.lists.extend(items)
+    let c = u.put_list(ObjectTemplate, items)
     expect u.list(c) == items && c.kind() == ObjectTemplate
 }
 

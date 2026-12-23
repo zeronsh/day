@@ -1,0 +1,132 @@
+pub struct Run {
+    pub at: u32 = 0
+    pub len: u32 = 0
+    room: u32 = 0
+}
+
+pub struct Pool { words: Vec<u32> = [] }
+
+impl Pool {
+    @inline
+    pub fn of(self, run: Run) -> [u32] {
+        self.words[run.at as usize..run.at as usize + run.len as usize]
+    }
+    @inline
+    pub fn of_mut(mut self, run: Run) -> mut [u32] {
+        self.words[run.at as usize..run.at as usize + run.len as usize]
+    }
+    @inline
+    pub fn add(mut self, mut run: Run, value: u32)
+        needs Alloc
+    {
+        if run.len == run.room { self.grow(mut run) }
+        self.words[run.at as usize + run.len as usize] = value
+        run.len += 1
+    }
+    @noinline
+    fn grow(mut self, mut run: Run)
+        needs Alloc
+    {
+        let room = max(run.room * 2, 4)
+        let (from, old) = (run.at as usize, run.room as usize)
+        if from + old != self.words.len {
+            run.at = self.words.len as u32
+            self.words.extend_within(from, from + old)
+        }
+        self.words.resize(self.words.len + (room as usize - old), 0)
+        run.room = room
+    }
+}
+
+struct Slot {
+    key: u64
+    value: u32
+    epoch: u32
+}
+
+const FEWEST: usize = 16
+
+pub struct Index {
+    slots: Vec<Slot> = []
+    count: usize = 0
+    epoch: u32 = 1
+}
+
+@inline
+fn place(key: u64) -> usize { (key *% 0x9e37_79b9_7f4a_7c15 >> 32) as usize }
+
+impl Index {
+    @inline
+    pub fn find(self, key: u64) -> u32? {
+        if self.count == 0 || self.slots.len == 0 { return None }
+        let mask = self.slots.len - 1
+        var at = place(key) & mask
+        loop {
+            let slot = self.slots[at]
+            if slot.epoch != self.epoch { return None }
+            if slot.key == key { return Some(slot.value) }
+            at = (at + 1) & mask
+        }
+    }
+    @inline
+    pub fn has(self, key: u64) -> bool { self.find(key).is_some() }
+    pub fn put(mut self, key: u64, value: u32)
+        needs Alloc
+    {
+        if (self.count + 1) * 2 > self.slots.len { self.grow() }
+        self.place(key, value)
+    }
+    fn place(mut self, key: u64, value: u32) {
+        if self.slots.len == 0 { return }
+        let mask = self.slots.len - 1
+        var at = place(key) & mask
+        while self.slots[at].epoch == self.epoch && self.slots[at].key != key {
+            at = (at + 1) & mask
+        }
+        if self.slots[at].epoch != self.epoch { self.count += 1 }
+        self.slots[at] = Slot { key, value, epoch: self.epoch }
+    }
+    @noinline
+    fn grow(mut self)
+        needs Alloc
+    {
+        let size = max(self.slots.len * 2, FEWEST)
+        let old = move self.slots
+        self.slots = [Slot { key: 0, value: 0, epoch: 0 }; size]
+        self.count = 0
+        for s in old { if s.epoch == self.epoch { self.place(s.key, s.value) } }
+    }
+    pub fn clear(mut self) {
+        self.count = 0
+        self.epoch += 1
+    }
+}
+
+test "an index keeps the last value of every key"(pairs: [(u8, u32)], more: [(u8, u32)]) {
+    var ix = Index {}
+    for round in [pairs, more] {
+        var last: Vec<u32?> = [None; 256]
+        for (k, v) in round {
+            ix.put(k as u64 * 0x1_0000_0001, v)
+            last[k as usize] = Some(v)
+        }
+        for k in 0..256 { expect ix.find(k as u64 * 0x1_0000_0001) == last[k] }
+        ix.clear()
+    }
+}
+
+test "runs grow side by side"(steps: [bool]) {
+    var pool = Pool {}
+    var (a, b) = (Run {}, Run {})
+    var (xs, ys): (Vec<u32>, Vec<u32>) = ([], [])
+    for (i, first) in steps.iter().enumerate() {
+        if first {
+            pool.add(mut a, i as u32)
+            xs.push(i as u32)
+        } else {
+            pool.add(mut b, i as u32)
+            ys.push(i as u32)
+        }
+        expect pool.of(a) == xs && pool.of(b) == ys
+    }
+}
