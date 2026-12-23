@@ -110,7 +110,9 @@ re_build :: proc(ast: ^Re_Ast, unicode: bool, variant: Re_Variant, quick: bool) 
 	if !b.has_references { mark_leading_run(root) }
 	b.fail_label = new_label(&b)
 	direct, operand := emit_direct(&b, root)
-	if direct == .None { emit_scan(&b, root) }
+	start := new_label(&b)
+	if direct == .None { emit_scan(&b, root, start) }
+	place(&b, start)
 	body := len(b.code)
 	closed := make_list(bool, ast.n_groups)
 	b.straight = !reads_open_group(root, closed)
@@ -1787,17 +1789,69 @@ past_start :: proc(n: ^Ir) -> ^Ir {
 }
 
 @(private="file")
-emit_scan :: proc(b: ^Builder, root: ^Ir) {
+Tail :: struct { run: ^Ir, before, after: i32, ended: bool }
+
+@(private="file")
+PRINTABLE :: [2]u64{0xffff_ffff_0000_0000, 0x7fff_ffff_ffff_ffff}
+
+@(private="file")
+tail_of :: proc(n: ^Ir, t: ^Tail) -> bool {
+	#partial switch n.kind {
+	case .Line_End:
+		if !t.ended { t.ended = !n.multiline }
+		return t.ended
+	case .Group: return tail_of(n.kids[0], t)
+	case .Seq:
+		#reverse for k in n.kids { if !tail_of(k, t) { return false } }
+		return true
+	}
+	if n.max_len == 0 { return true }
+	if !t.ended { return false }
+	if n.max_len < RE_INFINITY {
+		t.before = add_length(t.before, n.max_len)
+		return true
+	}
+	if n.kind != .Repeat || t.run != nil || !is_unit(n.kids[0]) { return false }
+	bits := n.kids[0].first.bits
+	if bits[0] & PRINTABLE[0] == PRINTABLE[0] && bits[1] & PRINTABLE[1] == PRINTABLE[1] { return false }
+	t.run, t.after, t.before = n.kids[0], t.before, 0
+	return true
+}
+
+@(private="file")
+emit_tail :: proc(b: ^Builder, root: ^Ir) {
+	t: Tail
+	if !tail_of(root, &t) || !t.ended || add_length(t.before, t.after) >= RE_INFINITY / 2 { return }
+	if t.run == nil {
+		word(b, op(re_op_near_end), u64(int(t.before) * unit_size(b)))
+		return
+	}
+	word(b, sized(b, re_op_near_last_run(u8), re_op_near_last_run(u16)))
+	set := unit_ranges(t.run) or_else nil
+	data_word(b, b.wide ? add_class(b, set[:]) : add_narrow_class(b, t.run.first.bits))
+	word(b, u64(int(t.before) * unit_size(b)), u64(int(t.after) * unit_size(b)))
+}
+
+@(private="file")
+emit_scan :: proc(b: ^Builder, root: ^Ir, body: Label) {
 	if only_at_start(root, false) { return }
 	root := root
 	b.shortened ||= b.quick
 	if !b.quick {
+		later := past_start(root)
+		if later == root { emit_tail(b, root) }
 		emit_require(b, root)
-		if later := past_start(root); later != root {
+		if later != root {
 			if later.kind == .Never { return }
 			analyze(b, later)
 			root = later
+			next := new_label(b)
 			word(b, op(re_op_first_start))
+			label_word(b, next)
+			label_word(b, body)
+			word(b, sized(b, re_op_advance(u8), re_op_advance(u16)))
+			place(b, next)
+			emit_tail(b, root)
 		}
 	}
 	min_bytes := u64(min(i64(root.min_len) * i64(unit_size(b)), i64(max(i32))))

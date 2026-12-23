@@ -159,6 +159,37 @@ lane_bits :: #force_inline proc "contextless" (mask: Vec) -> u64 {
 LANE_SHIFT :: 0 when ODIN_ARCH == .amd64 else 2
 
 @(private="file")
+last_lane :: #force_inline proc "contextless" (mask: Vec) -> (index: int, found: bool) {
+	when ODIN_ARCH == .amd64 {
+		bits := transmute(u16)simd.extract_msbs(mask)
+		return 15 - int(intrinsics.count_leading_zeros(bits)), bits != 0
+	} else {
+		bits := transmute(u64)(#simd[8]u8)(simd.shr(transmute(#simd[8]u16)mask, (#simd[8]u16)(4)))
+		return 15 - int(intrinsics.count_leading_zeros(bits) >> 2), bits != 0
+	}
+}
+
+@(private="file")
+run_before :: #force_no_inline proc "contextless" ($T: typeid, class: ^Re_Class, p, end: [^]T) -> [^]T {
+	LANES :: 16 / size_of(T)
+	q := end
+	for uintptr(q) - uintptr(p) >= 16 {
+		v := load(Vec, q[-LANES:])
+		when T == u8 {
+			if i, found := last_lane(transmute(Vec)simd.lanes_eq(set_lanes(class, v), Vec(0))); found { return q[i + 1 - LANES:] }
+		} else {
+			members := simd.lanes_ne(transmute(Vec16)set_lanes(class, v) & Vec16(0xff), Vec16(0)) & simd.lanes_lt(transmute(Vec16)v, Vec16(256))
+			if _, found := first_lane(transmute(Vec)simd.lanes_eq(members, Vec16(0))); found {
+				for i in 1 ..= LANES { if !class_has_unit(class, q[-i]) { return q[1 - i:] } }
+			}
+		}
+		q = q[-LANES:]
+	}
+	for q != p && class_has_unit(class, q[-1]) { q = q[-1:] }
+	return q
+}
+
+@(private="file")
 WARMUP :: 2
 @(private="file")
 WIDE_WARMUP :: 6
@@ -1117,9 +1148,40 @@ re_op_line_end :: proc "contextless" ($T: typeid, $MULTILINE: bool) -> Re_Op {
 }
 
 re_op_first_start :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
-	if p != start { return #must_tail op_at(pc)(pc[1:], p, end, start, bt, regs, limit) }
+	if p != start {
+		later := to_pc(pc[0])
+		return #must_tail op_at(later)(later[1:], p, end, start, bt, regs, limit)
+	}
 	regs[0] = to_word(p)
-	return #must_tail op_at(pc[4:])(pc[5:], p, end, start, push(bt, p, pc[3:]), regs, limit)
+	body := to_pc(pc[1])
+	return #must_tail op_at(body)(body[1:], p, end, start, push(bt, p, pc[2:]), regs, limit)
+}
+
+re_op_advance :: proc "contextless" ($T: typeid) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		if p == end { return nil }
+		return #must_tail op_at(pc)(pc[1:], ([^]T)(p)[1:], end, start, bt, regs, limit)
+	}
+}
+
+re_op_near_end :: proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+	p := p
+	if uintptr(end) - uintptr(p) > uintptr(pc[0]) { p = rawptr(uintptr(end) - uintptr(pc[0])) }
+	return #must_tail op_at(pc[1:])(pc[2:], p, end, start, bt, regs, limit)
+}
+
+re_op_near_last_run :: proc "contextless" ($T: typeid) -> Re_Op {
+	return proc "preserve/none" (pc: [^]u64, p, end, start: rawptr, bt, regs: [^]u64, limit: rawptr) -> rawptr {
+		before, after := uintptr(pc[1]), uintptr(pc[2])
+		p := p
+		if uintptr(end) - uintptr(p) > before + after {
+			last := rawptr(uintptr(end) - after)
+			run := run_before(T, (^Re_Class)(to_ptr(pc[0])), ([^]T)(p), ([^]T)(last))
+			if is_spent_on_scan(regs, run, last) { return #must_tail overrun(pc[-1:], p, end, start, bt, regs, limit) }
+			if uintptr(run) - uintptr(p) > before { p = rawptr(uintptr(run) - before) }
+		}
+		return #must_tail op_at(pc[3:])(pc[4:], p, end, start, bt, regs, limit)
+	}
 }
 
 RE_REQUIRE_LENGTH :: #config(DAY_RE_REQUIRE_LENGTH, 64)
