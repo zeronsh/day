@@ -4,11 +4,11 @@ import "base:intrinsics"
 
 Big_Pair :: struct { header, n, low, high: u64 }
 
-op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	a, b := r[ins_b(i)], r[ins_c(i)]
-	if (u64(a) | u64(b)) & m != 0 { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if (u64(a) | u64(b)) & m != 0 { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	p, q := (^Big_Pair)(uintptr(a)), (^Big_Pair)(uintptr(b))
-	if as_cell(a).kind != .BigInt || as_cell(b).kind != .BigInt { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if as_cell(a).kind != .BigInt || as_cell(b).kind != .BigInt { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	op := ins_op(i)
 	pn, qn := as_bigint(a).n, as_bigint(b).n
 	p_neg, q_neg := p.header >> 56, q.header >> 56
@@ -57,37 +57,37 @@ op_arith_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	case:
 		fits = false
 	}
-	if !fits { return #must_tail op_arith_big(i, pc, r, d, vm, k, t, m, acc) }
+	if !fits { return #must_tail op_arith_big(i, pc, r, d, vm, k, t, m, acc, prev) }
 	c := (^Big_Pair)(alloc_fast(vm, size_of(Big_Pair), .BigInt))
-	if intrinsics.expect(c == nil, false) { return #must_tail op_arith_big(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(c == nil, false) { return #must_tail op_arith_big(i, pc, r, d, vm, k, t, m, acc, prev) }
 	low, high := u64(z), u64(z >> 64)
 	c.header = u64(Kind.BigInt) << 32 | (z == 0 ? 0 : negative << 56)
 	c.n = u64(z != 0) + u64(high != 0)
 	c.low, c.high = low, high
 	r[ins_a(i)] = from_cell(c)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_arith_big :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_arith_big :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	op := ins_op(i)
-	if op == .UShr { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if op == .UShr { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	sync(vm, pc, r)
 	v, ok := big_binary(vm, Big_Op(op - .Add), as_bigint(r[ins_b(i)]), as_bigint(r[ins_c(i)]))
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = from_cell(v)
-	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_unary_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_unary_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	a := r[ins_b(i)]
 	op := ins_op(i)
-	if u64(a) & m != 0 || as_cell(a).kind != .BigInt || op == .Plus { return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if u64(a) & m != 0 || as_cell(a).kind != .BigInt || op == .Plus { return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	p := (^Big_Pair)(uintptr(a))
 	negative := p.header >> 56
-	if as_bigint(a).n > 1 || p.low == max(u64) { return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if as_bigint(a).n > 1 || p.low == max(u64) { return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	c := (^Big_Pair)(alloc_fast(vm, size_of(Big_Pair), .BigInt))
-	if intrinsics.expect(c == nil, false) { return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(c == nil, false) { return #must_tail op_unary_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	z := p.low
 	#partial switch op {
 	case .Neg: negative ~= 1
@@ -99,7 +99,7 @@ op_unary_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	c.n = u64(z != 0)
 	c.low, c.high = z, 0
 	r[ins_a(i)] = from_cell(c)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 ORDERS_OF_CMP := [Cmp]u8{.Lt = 1, .Le = 3, .Gt = 4, .Ge = 6, .Eq = 2, .Ne = 5, .SEq = 2, .SNe = 5}
@@ -138,17 +138,17 @@ test_cells :: #force_inline proc "contextless" (C: Cmp, a, b: Value, m: u64) -> 
 	return Verdict(ORDERS_OF_CMP[C] >> order & 1)
 }
 
-op_compare_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_compare_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := test_cells(Cmp(ins_op(i) - .Lt), r[ins_b(i)], r[ins_c(i)], m)
-	if v == .Unknown { return #must_tail op_compare_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if v == .Unknown { return #must_tail op_compare_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	r[ins_a(i)] = Value(6 | u64(v))
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_compare_jump_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_compare_jump_cells :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	C, negate, b := compare_operands(i, r, k)
 	v := test_cells(C, r[ins_a(i)], b, m)
-	if v == .Unknown { return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m, acc) }
-	if (v == .Yes) != negate { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	if v == .Unknown { return #must_tail op_compare_jump_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
+	if (v == .Yes) != negate { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc, prev) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }

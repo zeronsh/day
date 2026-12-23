@@ -35,24 +35,24 @@ op_set_mod :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {
 	return true
 }
 
-op_get_mod_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_get_mod_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	r[ins_a(i)] = (^Box)(uintptr(k[ins_bc(i)])).value
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_set_mod_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_mod_box :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	box := (^Box)(uintptr(k[ins_bc(i)]))
-	if box.gc & GC_BLACK != 0 { return #must_tail op_set_mod_barrier(i, pc, r, d, vm, k, t, m, acc) }
+	if box.gc & GC_BLACK != 0 { return #must_tail op_set_mod_barrier(i, pc, r, d, vm, k, t, m, acc, prev) }
 	box.value = r[ins_a(i)]
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_set_mod_barrier :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_mod_barrier :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	box := (^Box)(uintptr(k[ins_bc(i)]))
 	v := r[ins_a(i)]
 	box.value = v
 	barrier(vm, box, v)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 op_import_call :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> bool {

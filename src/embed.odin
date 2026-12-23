@@ -462,21 +462,21 @@ when EMBED {
 		return throw_value(vm, e.stopped)
 	}
 
-	op_interrupt :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	op_interrupt :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		#partial switch ins_op(i) {
-		case .Nop: return #must_tail op_nop(i, pc, r, d, vm, k, t, m, acc)
-		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc)
-		case .Resume: return #must_tail op_resume(i, pc, r, d, vm, k, t, m, acc)
-		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc)
-		case .LoopStep: return #must_tail op_loop_step(i, pc, r, d, vm, k, t, m, acc)
+		case .Nop: return #must_tail op_nop(i, pc, r, d, vm, k, t, m, acc, prev)
+		case .Exit: return #must_tail op_exit(i, pc, r, d, vm, k, t, m, acc, prev)
+		case .Resume: return #must_tail op_resume(i, pc, r, d, vm, k, t, m, acc, prev)
+		case .IterResult: return #must_tail op_iter_result(i, pc, r, d, vm, k, t, m, acc, prev)
+		case .LoopStep: return #must_tail op_loop_step(i, pc, r, d, vm, k, t, m, acc, prev)
 		}
 		sync(vm, pc, r)
 		if !interrupt_pending(vm) {
 			interrupt_settle(vm)
-			return #must_tail next(i, pc[-1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[-1:], r, d, vm, k, t, m, acc, prev)
 		}
 		interrupt_throw(vm)
-		return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+		return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 	}
 
 	@(private = "file")

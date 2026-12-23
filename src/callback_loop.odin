@@ -45,11 +45,11 @@ loop_enter :: #force_inline proc "contextless" (r: [^]Value, first: u64) -> ^Cod
 }
 
 @(private = "file")
-loop_finish :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+loop_finish :: #force_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	base := ([^]Value)(uintptr(r[0]))
 	back := ([^]Ins)(uintptr(r[1]))
 	base[ins_a(back[-1])] = r[L_RESULT]
-	return #must_tail next(i, back[1:], base, d, vm, ([^]Value)(uintptr(base[-1])), t, m, acc)
+	return #must_tail next(i, back[1:], base, d, vm, ([^]Value)(uintptr(base[-1])), t, m, acc, prev)
 }
 
 @(private = "file")
@@ -66,7 +66,7 @@ loop_element :: #force_inline proc "contextless" (r: [^]Value, kind: Loop_Kind, 
 
 @(private = "file")
 loop_step :: proc($KIND: Loop_Kind) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		v := r[L_RESULT]
 		at := u64(r[L_INDEX])
 		when KIND == .Reduce { r[L_OUT] = v }
@@ -74,39 +74,39 @@ loop_step :: proc($KIND: Loop_Kind) -> Op_Handler {
 			out := as_object(r[L_OUT])
 			slot := &out.bf[u32(at)]
 			slot^ = v
-			if intrinsics.expect(out.gc & GC_BLACK != 0, false) { return #must_tail op_loop_slow(i, pc, r, d, vm, k, t, m, acc) }
+			if intrinsics.expect(out.gc & GC_BLACK != 0, false) { return #must_tail op_loop_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 		}
 		when KIND >= .Filter && KIND <= .Find_Index {
-			if intrinsics.expect(u64(v) &~ 1 != u64(FALSE), false) { return #must_tail op_loop_slow(i, pc, r, d, vm, k, t, m, acc) }
+			if intrinsics.expect(u64(v) &~ 1 != u64(FALSE), false) { return #must_tail op_loop_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 			if v == TRUE {
 				when KIND == .Filter {
 					out := as_object(r[L_OUT])
 					e := elem_hdr(out)
 					n := e.len
-					if intrinsics.expect(n >= e.cap || out.gc & GC_BLACK != 0, false) { return #must_tail op_loop_slow(i, pc, r, d, vm, k, t, m, acc) }
+					if intrinsics.expect(n >= e.cap || out.gc & GC_BLACK != 0, false) { return #must_tail op_loop_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 					out.bf[n] = r[L_ITEM]
 					e.len = n + 1
 				} else {
 					when KIND == .Find { r[L_RESULT] = r[L_ITEM] }
 					when KIND == .Find_Index { r[L_RESULT] = Value(at) }
-					when KIND == .Every {} else { return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, acc) }
+					when KIND == .Every {} else { return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, acc, prev) }
 				}
 			} else {
-				when KIND == .Every { return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, acc) }
+				when KIND == .Every { return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, acc, prev) }
 			}
 		}
 		at += 1
 		if at == u64(r[L_LENGTH]) {
 			r[L_RESULT] = r[L_OUT]
-			return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, acc)
+			return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, acc, prev)
 		}
 		o := as_object(r[L_ARRAY])
-		if .Slow_Elements in o.flags || u32(at) >= elem_hdr(o).len { return #must_tail op_loop_seek(i, pc, r, d, vm, k, t, m, acc) }
+		if .Slow_Elements in o.flags || u32(at) >= elem_hdr(o).len { return #must_tail op_loop_seek(i, pc, r, d, vm, k, t, m, acc, prev) }
 		item := o.bf[u32(at)]
-		if item == EMPTY { return #must_tail op_loop_seek(i, pc, r, d, vm, k, t, m, acc) }
+		if item == EMPTY { return #must_tail op_loop_seek(i, pc, r, d, vm, k, t, m, acc, prev) }
 		loop_element(r, KIND, Value(at), item)
 		code := loop_enter(r, KIND == .Reduce ? 5 : 4)
-		return #must_tail next(i, code.ins, r[L_FRAME:], d, vm, code.k, t, m, acc)
+		return #must_tail next(i, code.ins, r[L_FRAME:], d, vm, code.k, t, m, acc, prev)
 	}
 }
 
@@ -118,20 +118,20 @@ loop_sync :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value) {
 }
 
 @(private = "file")
-op_loop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_loop_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	kind := Loop_Kind(ins_a(i))
 	v := r[L_RESULT]
 	out := as_object(r[L_OUT])
 	if kind == .Map {
 		barrier_at(vm, out, &out.bf[u32(r[L_INDEX])], v)
-		return #must_tail op_loop_seek(i, pc, r, d, vm, k, t, m, 0)
+		return #must_tail op_loop_seek(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 	}
 	if v == TRUE {
 		loop_sync(vm, r)
-		if !array_append(vm, out, r[L_ITEM]) { return #must_tail op_unwind(i, vm.pc, vm.base, d, vm, k, t, m, 0) }
+		if !array_append(vm, out, r[L_ITEM]) { return #must_tail op_unwind(i, vm.pc, vm.base, d, vm, k, t, m, 0, EMPTY) }
 		r[L_RESULT] = FALSE
 	} else { r[L_RESULT] = from_bool(to_bool(v)) }
-	return #must_tail op_loop_step(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_loop_step(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 @(private = "file")
@@ -151,13 +151,13 @@ loop_seek :: proc "contextless" (vm: ^VM, r: [^]Value, kind: Loop_Kind) -> (foun
 }
 
 @(private = "file")
-op_loop_seek :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_loop_seek :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	loop_sync(vm, r)
 	found, ok := loop_seek(vm, r, Loop_Kind(ins_a(i)))
-	if !ok { return #must_tail op_unwind(i, vm.pc, vm.base, d, vm, k, t, m, 0) }
-	if !found { return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, vm.pc, vm.base, d, vm, k, t, m, 0, EMPTY) }
+	if !found { return #must_tail loop_finish(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	code := loop_enter(r, Loop_Kind(ins_a(i)) == .Reduce ? 5 : 4)
-	return #must_tail next(i, code.ins, r[L_FRAME:], d, vm, code.k, t, m, 0)
+	return #must_tail next(i, code.ins, r[L_FRAME:], d, vm, code.k, t, m, 0, EMPTY)
 }
 
 @(private = "file")
@@ -200,19 +200,19 @@ loop_open :: proc "contextless" (vm: ^VM, kind: Loop_Kind, base, site: [^]Value,
 }
 
 @(private = "file")
-op_loop_start :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_loop_start :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	argc := int(ins_c(i))
 	kind := Loop_Kind(u16((^Native_Function)(uintptr(f[F_CALLEE])).intrinsic) - u16(Intrinsic.Array_For_Each))
 	vm.pc, vm.base, vm.top = pc, r, f[1 + argc:]
 	s := loop_open(vm, kind, r, f, argc, pc)
-	if s == nil || heap_spent(vm) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, 0) }
+	if s == nil || heap_spent(vm) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	code := loop_enter(s, kind == .Reduce ? 5 : 4)
-	return #must_tail next(i, code.ins, s[L_FRAME:], d, vm, code.k, t, m, 0)
+	return #must_tail next(i, code.ins, s[L_FRAME:], d, vm, code.k, t, m, 0, EMPTY)
 }
 
-op_loop_step :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	return #must_tail vm_region(vm).intrinsics[Intrinsic(ins_a(i) + u64(Intrinsic.Loop_For_Each))](i, pc, r, d, vm, k, t, m, acc)
+op_loop_step :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
+	return #must_tail vm_region(vm).intrinsics[Intrinsic(ins_a(i) + u64(Intrinsic.Loop_For_Each))](i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 loop_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {

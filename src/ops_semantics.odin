@@ -11,35 +11,35 @@ word_offset :: #force_inline proc "contextless" (o: ^Object, slot: int) -> i32 {
 	return i32(slot < cap ? 2 + slot : -2 - (slot - cap))
 }
 
-op_typeof :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_typeof :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	r[ins_a(i)] = from_cell(#force_inline type_of(vm, r[ins_b(i)]))
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_switch :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_a(i)]
 	table := (^Jump_Table)(uintptr(k[u64(i) >> 32]))
 	x := i32(u32(v))
 	if u64(v) < t {
 		if u64(v) & t == 0 {
-			if ins_x(i) == 0 || u64(v) & m != 0 || as_cell(v).kind != .String { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
-			if intrinsics.expect(str_flags(as_string(v)) & STR_HASHED == 0, false) { return #must_tail op_switch_hash(i, pc, r, d, vm, k, t, m, acc) }
-			return #must_tail next(i, pc[table.off[as_string(v).shape & u32(table.n - 1)]:], r, d, vm, k, t, m, acc)
+			if ins_x(i) == 0 || u64(v) & m != 0 || as_cell(v).kind != .String { return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev) }
+			if intrinsics.expect(str_flags(as_string(v)) & STR_HASHED == 0, false) { return #must_tail op_switch_hash(i, pc, r, d, vm, k, t, m, acc, prev) }
+			return #must_tail next(i, pc[table.off[as_string(v).shape & u32(table.n - 1)]:], r, d, vm, k, t, m, acc, prev)
 		}
 		f := transmute(f64)(u64(v) + t)
 		x = i32(f)
-		if f64(x) != f { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
+		if f64(x) != f { return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev) }
 	}
 	at := u32(x) - u32(table.lo)
-	if at >= u32(table.n) { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
-	return #must_tail next(i, pc[table.off[at]:], r, d, vm, k, t, m, acc)
+	if at >= u32(table.n) { return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev) }
+	return #must_tail next(i, pc[table.off[at]:], r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-op_switch_hash :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_switch_hash :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	str_hash(vm, as_string(r[ins_a(i)]))
-	return #must_tail op_switch(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_switch(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 VERDICT_ENTRIES :: 512
@@ -50,61 +50,61 @@ verdict_entry :: #force_inline proc "contextless" (vm: ^VM, shape: u32, proto: V
 	return &vm_region(vm).verdicts[(shape ~ p ~ p >> 9) & (VERDICT_ENTRIES - 1)]
 }
 
-op_instance_of :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_instance_of :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v, c := r[ins_b(i)], r[ins_c(i)]
-	if u64(c) & m != 0 { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if u64(c) & m != 0 { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	ic, epoch := u64(pc[0]), vm.proto_epoch
-	if intrinsics.expect(as_cell(c).shape != u32(ic) || u32(pc[1]) != epoch, false) { return #must_tail op_instance_of_site(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(as_cell(c).shape != u32(ic) || u32(pc[1]) != epoch, false) { return #must_tail op_instance_of_site(i, pc, r, d, vm, k, t, m, acc, prev) }
 	if u64(v) & m != 0 || as_cell(v).kind < .Object {
 		r[ins_a(i)] = FALSE
-		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 	}
 	shape := as_cell(v).shape
 	proto := at_offset(as_object(c), int(i64(ic) >> 32))^
 	e := verdict_entry(vm, shape, proto)
-	if intrinsics.expect(e.shape != shape || e.epoch != epoch || e.proto &~ 1 != u64(proto), false) { return #must_tail op_instance_of_walk(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(e.shape != shape || e.epoch != epoch || e.proto &~ 1 != u64(proto), false) { return #must_tail op_instance_of_walk(i, pc, r, d, vm, k, t, m, acc, prev) }
 	r[ins_a(i)] = Value(6 | e.proto & 1)
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 }
 
 CONSTRUCTOR :: 8
 
 @(private = "file")
-op_instance_of_site :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_instance_of_site :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	shape := as_cell(r[ins_c(i)]).shape
 	e := verdict_entry(vm, shape, EMPTY)
-	if e.shape != shape || e.epoch != vm.proto_epoch || e.proto & 15 != CONSTRUCTOR { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if e.shape != shape || e.epoch != vm.proto_epoch || e.proto & 15 != CONSTRUCTOR { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	pc[0] = Ins(u64(shape) | e.proto >> 32 << 32)
 	pc[1] = Ins(e.epoch)
-	return #must_tail op_instance_of(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_instance_of(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-op_instance_of_walk :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_instance_of_walk :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := as_object(r[ins_b(i)])
 	proto := at_offset(as_object(r[ins_c(i)]), int(i64(pc[0]) >> 32))^
-	if !is_object(proto) || v.kind == .Proxy { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if !is_object(proto) || v.kind == .Proxy { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	found := false
 	for o := obj_proto(vm, v); o != nil && !found; o = obj_proto(vm, o) {
-		if o.kind == .Proxy { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc) }
+		if o.kind == .Proxy { return #must_tail op_instance_of_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 		mark_proto_cached(vm, o)
 		found = o == as_object(proto)
 	}
 	obj_shape(vm, v).sflags += {.Cached}
 	cache_store(vm, verdict_entry(vm, v.shape, proto), Verdict_Entry{u64(proto) | u64(found), v.shape, cache_epoch(vm)})
 	r[ins_a(i)] = from_bool(found)
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-op_instance_of_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_instance_of_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	c := r[ins_c(i)]
 	yes, ok := instance_of(vm, r[ins_b(i)], c)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = from_bool(yes)
 	instance_of_learn(vm, c, pc)
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0, EMPTY)
 }
 
 @(private = "file")
@@ -409,15 +409,15 @@ private_missing :: #force_no_inline proc "contextless" (vm: ^VM, verb: string, k
 	return fail(throw_type(vm, "Cannot %s private member %s: %s was not constructed by the declaring class", verb, is_string(name) ? as_string(name) : nil, v))
 }
 
-op_get_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_get_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_b(i)]
 	ic := u64(pc[0])
 	if u64(v) & m == 0 && v != EMPTY && u64(pc[1]) == u64(r[ins_c(i)]) && as_cell(v).shape == u32(ic) {
 		at := i64(ic) >> 32
 		r[ins_a(i)] = at >= 0 ? ([^]Value)(uintptr(v))[at] : as_object(v).bf[at]
-		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 	}
-	return #must_tail op_get_priv_mega(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_get_priv_mega(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -438,16 +438,16 @@ get_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
 	return true
 }
 
-op_set_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_a(i)]
 	ic := u64(pc[0])
 	if u64(v) & m == 0 && v != EMPTY && u64(pc[1]) == u64(r[ins_b(i)]) && as_cell(v).shape == u32(ic) && as_cell(v).gc & GC_BLACK == 0 {
 		at := i64(ic) >> 32
 		p := at >= 0 ? &([^]Value)(uintptr(v))[at] : &as_object(v).bf[at]
 		p^ = r[ins_c(i)]
-		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 	}
-	return #must_tail op_set_priv_mega(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_set_priv_mega(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 set_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -527,37 +527,37 @@ private_entry :: #force_inline proc "contextless" (table: [^]Mega_Entry, v, name
 }
 
 @(private = "file")
-op_get_priv_mega :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_get_priv_mega :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_b(i)]
 	e := private_entry(vm.interp.gets, v, r[ins_c(i)], m, OWN_EPOCH)
-	if e == nil { return #must_tail op_get_priv_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if e == nil { return #must_tail op_get_priv_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	r[ins_a(i)] = at_offset(as_object(v), int(e.where_))^
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-op_set_priv_mega :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_priv_mega :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_a(i)]
 	e := private_entry(vm.interp.sets, v, r[ins_b(i)], m, OWN_EPOCH)
-	if e == nil || header(as_cell(v)) & HEADER_BLACK != 0 { return #must_tail op_set_priv_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if e == nil || header(as_cell(v)) & HEADER_BLACK != 0 { return #must_tail op_set_priv_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	at_offset(as_object(v), int(e.where_))^ = r[ins_c(i)]
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, acc, prev)
 }
 
-op_def_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_def_priv :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_a(i)]
 	e := private_entry(vm.interp.sets, v, r[ins_b(i)], m, PRIVATE_ADD_EPOCH)
-	if e == nil || ins_x(i) != DEFINES_FIELD || header(as_cell(v)) & HEADER_WATCHED != 0 { return #must_tail op_def_priv_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if e == nil || ins_x(i) != DEFINES_FIELD || header(as_cell(v)) & HEADER_WATCHED != 0 { return #must_tail op_def_priv_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	at_offset(as_object(v), int(i32(e.where_)))^ = r[ins_c(i)]
 	as_cell(v).shape = u32(u64(e.where_) >> 32)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-op_def_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_def_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
-	if !def_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if !def_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 in_priv :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
@@ -640,7 +640,7 @@ kept_arguments :: #force_inline proc "contextless" (code: ^Code, r: [^]Value, n:
 	return n > uintptr(code.nparams) ? ([^]Value)(uintptr(r) - (n + FRAME_SLOTS) * size_of(Value)) : r[1:]
 }
 
-op_create_args :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_create_args :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	#partial switch Args_Kind(ins_x(i)) {
 	case .Keep:
 		n := frame_argc(vm, r)
@@ -653,17 +653,17 @@ op_create_args :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 			for j in -FRAME_SLOTS ..= params { intrinsics.volatile_store(&f[j], r[j]) }
 		}
 		f[ins_a(i)] = from_int(i32(n))
-		return #must_tail next(i, pc, f, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc, f, d, vm, k, t, m, acc, prev)
 	case .Pass:
 		kept := r[ins_b(i)]
 		apply := r[ins_a(i) - FRAME_SLOTS - 1]
 		if u64(kept) >= t && u64(apply) & m == 0 && as_cell(apply).kind == .Native_Function && (^Native_Function)(uintptr(apply)).intrinsic == .Fn_Apply {
 			vm.argc = int(u32(kept))
 			r[ins_a(i)] = EMPTY
-			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail slow(create_args, 0)(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail slow(create_args, 0)(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
@@ -889,17 +889,17 @@ decl_globals :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: boo
 }
 
 @(private = "file")
-op_get_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_get_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
-	if !get_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
+	if !get_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0, EMPTY)
 }
 
 @(private = "file")
-op_set_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_priv_cold :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
-	if !set_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0)
+	if !set_priv(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc[2:], r, d, vm, k, t, m, 0, EMPTY)
 }
 
 register_semantic_ops :: proc(d: Dispatch) {

@@ -169,6 +169,7 @@ Op :: enum u8 {
 
 COPIES :: #config(DAY_COPIES, 4 when ODIN_ARCH == .arm64 else 1)
 HANDLERS :: 256 * COPIES
+HELD :: 2
 
 copied :: #force_inline proc "contextless" (op: Op) -> bool {
 	#partial switch op { case .Mov, .LoadK, .LoadInt, .Add, .Sub, .Mul, .AddI, .SubI, .BitAndI, .GetElem: return true }

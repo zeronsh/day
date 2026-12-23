@@ -5,12 +5,12 @@ import "base:intrinsics"
 
 @(private = "file")
 round_with :: proc($OP: Intrinsic) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		v := r[ins_b(i) + FRAME_SLOTS]
 		if ins_c(i) != 0 {
 			if u64(v) >= t {
 				r[ins_a(i)] = v
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 			}
 			if u64(v) & t != 0 {
 				x := #simd[2]f64{double_at(&r[ins_b(i) + FRAME_SLOTS], t), 0}
@@ -18,52 +18,52 @@ round_with :: proc($OP: Intrinsic) -> Op_Handler {
 				when OP == .Math_Ceil { y := intrinsics.simd_ceil(x) }
 				when OP == .Math_Trunc { y := intrinsics.simd_trunc(x) }
 				put_narrow(&r[ins_a(i)], intrinsics.simd_extract(y, 0), t)
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 			}
 		}
-		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
 @(private = "file")
 extremum_with :: proc($LARGEST: bool) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		f := r[ins_b(i) + FRAME_SLOTS:]
 		a, b := f[0], f[1]
 		if ins_c(i) == 2 {
 			if u64(a) & u64(b) >= t {
 				x, y := i32(u32(a)), i32(u32(b))
 				if (x > y) == LARGEST { r[ins_a(i)] = a } else { r[ins_a(i)] = b }
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 			}
 			if u64(a) & t != 0 && u64(b) & t != 0 {
 				x, y := num(a, t), num(b, t)
 				if x > y {
 					r[ins_a(i)] = LARGEST ? a : b
-					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 				}
 				if x < y {
 					r[ins_a(i)] = LARGEST ? b : a
-					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 				}
 			}
 		}
-		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
 @(private = "file")
-math_sqrt_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+math_sqrt_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) != 0 && u64(f[1]) & t != 0 {
 		put_narrow(&r[ins_a(i)], intrinsics.sqrt(u64(f[1]) < t ? double_at(&f[1], t) : f64(i32(u32(f[1])))), t)
-		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-math_abs_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+math_abs_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	v := f[1]
 	if ins_c(i) != 0 {
@@ -71,24 +71,24 @@ math_abs_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 			x := i32(u32(v))
 			if x != min(i32) {
 				r[ins_a(i)] = Value(t | u64(u32(abs(x))))
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 			}
 		} else if u64(v) & t != 0 {
 			double_put(&r[ins_a(i)], abs(double_at(&f[1], t)), t)
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-math_imul_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+math_imul_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) >= 2 && u64(f[1]) & u64(f[2]) >= t {
 		r[ins_a(i)] = Value(t | u64(u32(f[1]) * u32(f[2])))
-		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
@@ -113,53 +113,53 @@ code_unit :: #force_inline proc "contextless" (this, at: Value, t, m: u64) -> (u
 }
 
 @(private = "file")
-char_code_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+char_code_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) != 0 {
 		if unit, ok := code_unit(f[0], f[1], t, m); ok {
 			r[ins_a(i)] = Value(t | u64(unit))
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-code_point_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+code_point_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) != 0 {
 		if unit, ok := code_unit(f[0], f[1], t, m); ok && unit & 0xf800 != 0xd800 {
 			r[ins_a(i)] = Value(t | u64(unit))
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-char_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+char_at_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) != 0 {
 		if unit, ok := code_unit(f[0], f[1], t, m); ok && unit < 256 {
 			r[ins_a(i)] = from_cell(vm.atoms.chars[unit])
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-from_char_code_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+from_char_code_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) == 1 && u64(f[1]) >= t && u32(f[1]) < 256 {
 		r[ins_a(i)] = from_cell(vm.atoms.chars[u32(f[1])])
-		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-array_push_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+array_push_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	this := f[0]
 	if ins_c(i) == 1 && u64(this) & m == 0 {
@@ -171,15 +171,15 @@ array_push_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 			o.bf[n] = f[1]
 			e.len = n + 1
 			r[ins_a(i)] = Value(t | u64(n + 1))
-			if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(this), pc[1:], r, d, vm, o.bf[n:], t, m, acc) }
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			if intrinsics.expect(h & HEADER_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(this), pc[1:], r, d, vm, o.bf[n:], t, m, acc, prev) }
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-array_pop_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+array_pop_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	this := f[0]
 	if u64(this) & m == 0 {
@@ -192,33 +192,33 @@ array_pop_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Disp
 				o.bf[n] = EMPTY
 				e.len = n
 				r[ins_a(i)] = v
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 			}
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-is_array_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+is_array_fast :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_c(i) != 0 {
 		v := f[1]
 		if u64(v) & m != 0 {
 			r[ins_a(i)] = FALSE
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 		if as_cell(v).kind != .Proxy {
 			r[ins_a(i)] = from_bool(as_cell(v).kind == .Array)
-			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+			return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 		}
 	}
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_call_intrinsic :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_call_intrinsic :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	fn := (^Native_Function)(uintptr(r[ins_b(i)]))
-	return #must_tail vm_region(vm).intrinsics[fn.intrinsic](i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail vm_region(vm).intrinsics[fn.intrinsic](i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")

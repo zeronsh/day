@@ -48,7 +48,7 @@ probe :: #force_inline proc "contextless" (c: ^Collection, $E: typeid, key: Valu
 
 @(private = "file")
 lookup_fast :: proc($K: Kind, $E: typeid, $GET: bool) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		f := r[ins_b(i) + THIS_SLOT:]
 		this := f[0]
 		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
@@ -56,21 +56,21 @@ lookup_fast :: proc($K: Kind, $E: typeid, $GET: bool) -> Op_Handler {
 				e, _, state := probe((^Collection)(as_object(this)), E, f[1], h, content)
 				if state == .Hit {
 					when GET { r[ins_a(i)] = e.value } else { r[ins_a(i)] = TRUE }
-					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 				}
 				if state == .Miss {
 					r[ins_a(i)] = GET ? UNDEFINED : FALSE
-					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 				}
 			}
 		}
-		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
 @(private = "file")
 store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		IS_MAP :: E == Map_Entry
 		f := r[ins_b(i) + THIS_SLOT:]
 		this := f[0]
@@ -90,19 +90,19 @@ store_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 					table.used = n + 1
 					c.size += 1
 					if content { table.content = true }
-				} else { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+				} else { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev) }
 				r[ins_a(i)] = this
-				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(this), pc[1:], r, d, vm, ([^]Value)(e), t, m, acc) }
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+				if intrinsics.expect(c.gc & GC_BLACK != 0, false) { return #must_tail op_barrier_at(Ins(this), pc[1:], r, d, vm, ([^]Value)(e), t, m, acc, prev) }
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 			}
 		}
-		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
 @(private = "file")
 remove_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		f := r[ins_b(i) + THIS_SLOT:]
 		this := f[0]
 		if ins_c(i) != 0 && u64(this) & m == 0 && as_cell(this).kind == K {
@@ -111,17 +111,17 @@ remove_fast :: proc($K: Kind, $E: typeid) -> Op_Handler {
 				e, slot, state := probe(c, E, f[1], h, content)
 				if state == .Miss {
 					r[ins_a(i)] = FALSE
-					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 				}
 				table := c.table
 				if state == .Hit && (table.cap <= 16 || c.size > table.cap >> 3) {
 					collection_drop(c, table, e, slot)
 					r[ins_a(i)] = TRUE
-					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc)
+					return #must_tail next(i, pc[1:], r, d, vm, k, t, m, acc, prev)
 				}
 			}
 		}
-		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
@@ -135,18 +135,18 @@ is_collection_iterator :: #force_inline proc "contextless" (vm: ^VM, iter, next:
 
 INDEXED_ITERATORS :: bit_set[Iterator_Kind]{.Array_Keys, .Array_Values, .Array_Entries, .String}
 
-op_iterate_builtin :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_iterate_builtin :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	s := r[ins_b(i):]
 	sub := (^Builtin_Iterator)(as_object(s[0])).sub
 	if vm.builtins.iter_methods[sub].next == s[1] {
-		if sub in COLLECTION_ITERATORS { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m, acc) }
-		if sub in INDEXED_ITERATORS { return #must_tail op_iterate_indexed(i, pc, r, d, vm, k, t, m, acc) }
+		if sub in COLLECTION_ITERATORS { return #must_tail op_iterate_collection(i, pc, r, d, vm, k, t, m, acc, prev) }
+		if sub in INDEXED_ITERATORS { return #must_tail op_iterate_indexed(i, pc, r, d, vm, k, t, m, acc, prev) }
 	}
-	if is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m, acc) }
-	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc)
+	if is_kind(s[1], .Function) { return #must_tail op_iterate_call(i, pc, r, d, vm, k, t, m, acc, prev) }
+	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_iterate_indexed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_iterate_indexed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	it := (^Builtin_Iterator)(as_object(r[ins_b(i)]))
 	at := u64(it.index)
 	v := EMPTY
@@ -181,14 +181,14 @@ op_iterate_indexed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins,
 			}
 		}
 	}
-	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc) }
+	if intrinsics.expect(v == EMPTY, false) { return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc, prev) }
 	it.index = i64(at + 1)
 	r[ins_a(i)] = v
-	if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
-	return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc)
+	if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev) }
+	return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc, prev)
 }
 
-op_iterate_collection :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_iterate_collection :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	it := (^Builtin_Iterator)(as_object(r[ins_b(i)]))
 	if it.a != UNDEFINED {
 		c := (^Collection)(as_object(it.a))
@@ -215,15 +215,15 @@ op_iterate_collection :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]I
 					}
 					it.index = at + 1
 					r[ins_a(i)] = v
-					if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc) }
-					return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc)
+					if ins_x(i) != 0 { return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev) }
+					return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, acc, prev)
 				}
 				at += 1
 				p += uintptr(width)
 			}
 		}
 	}
-	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_iter_next_op_cold(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 collection_intrinsics :: proc(h: ^[Intrinsic]Op_Handler) {

@@ -59,7 +59,7 @@ callback_run :: #force_inline proc "contextless" (vm: ^VM, cb: ^Callback) -> (Va
 	f[0] = cb.this
 	for i in cb.argc + 1 ..= cb.nparams { f[i] = UNDEFINED }
 	vm.argc = cb.argc
-	v := next(0, cb.ins, f, vm.disp, vm, cb.k, TAG_INT, NOT_CELL, 0)
+	v := next(0, cb.ins, f, vm.disp, vm, cb.k, TAG_INT, NOT_CELL, 0, EMPTY)
 	vm.base, vm.pc, vm.top = cb.base, cb.pc, cb.top
 	return v, v != EXC
 }
@@ -105,7 +105,7 @@ call_pair :: #force_inline proc "contextless" (vm: ^VM, fn, a, b: Value) -> (Val
 	f[0], f[1], f[2] = UNDEFINED, a, b
 	for j in 3 ..= n { f[j] = UNDEFINED }
 	vm.argc = 2
-	v := next(0, code.start, f, vm.disp, vm, code.k, TAG_INT, NOT_CELL, 0)
+	v := next(0, code.start, f, vm.disp, vm, code.k, TAG_INT, NOT_CELL, 0, EMPTY)
 	vm.base, vm.pc, vm.top = base, pc, top
 	return v, v != EXC
 }

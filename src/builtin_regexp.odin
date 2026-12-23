@@ -536,17 +536,17 @@ regexp_test :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: i
 
 @(private = "file")
 regexp_call :: proc($M: Intrinsic) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		f := r[ins_b(i) + THIS_SLOT:]
 		tested := ins_x(i) & RESULT_TESTED != 0
 		matcher, subject := f[0], f[1]
 		when M == .String_Match { matcher, subject = subject, matcher }
-		if ins_c(i) == 0 || !is_string(subject) || !is_kind(matcher, .RegExp) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		if ins_c(i) == 0 || !is_string(subject) || !is_kind(matcher, .RegExp) { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev) }
 		o := (^RegExp_Object)(uintptr(matcher))
 		when M == .Regexp_Exec { fits := is_int(o.last_index) }
 		when M == .Regexp_Test { fits := is_int(o.last_index) && exec_is_pristine(vm, o) }
 		when M == .String_Match { fits := tested && regexp_is_pristine(vm, o) }
-		if !fits { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc) }
+		if !fits { return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev) }
 		vm.pc, vm.base, vm.top = pc, r, f[1 + ins_c(i):]
 		v: Value
 		ok: bool
@@ -557,11 +557,11 @@ regexp_call :: proc($M: Intrinsic) -> Op_Handler {
 		} else {
 			if tested { v, ok = builtin_exec(vm, o, as_string(subject), true) } else { v, ok = builtin_exec(vm, o, as_string(subject), false) }
 		}
-		if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 		when M != .Regexp_Test { if v == FALSE { v = NULL } }
 		r[ins_a(i)] = v
-		if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+		if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+		return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0, EMPTY)
 	}
 }
 

@@ -13,7 +13,7 @@ ENTRY_PARAMS_MAX :: 1 << 15 - 1
 ENTRY_CLASS :: 2
 
 op_call :: proc($HAS_THIS: bool, $MOVES: bool) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		when MOVES {
 			r[ins_a(i)] = r[at_b(i, pc)]
 			i, pc := pc[0], pc[1:]
@@ -21,26 +21,26 @@ op_call :: proc($HAS_THIS: bool, $MOVES: bool) -> Op_Handler {
 		f := r[at_b(i, pc) + THIS_SLOT:]
 		callee := f[F_CALLEE]
 		when !HAS_THIS { f[0] = UNDEFINED }
-		if u64(callee) & m != 0 { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if u64(callee) & m != 0 { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 		fn := (^Function)(uintptr(callee))
-		if fn.kind != .Function { return #must_tail op_call_other(i, pc, r, d, vm, k, t, m, acc) }
+		if fn.kind != .Function { return #must_tail op_call_other(i, pc, r, d, vm, k, t, m, acc, prev) }
 		code := fn.code
 		entry := u64(pc[0])
-		if intrinsics.expect(code.entry != entry, false) { return #must_tail op_call_miss(i, pc, r, d, vm, k, t, m, acc) }
-		if intrinsics.expect(uintptr(f) > uintptr(shared_load(&vm.stack_limit)), false) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if intrinsics.expect(code.entry != entry, false) { return #must_tail op_call_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
+		if intrinsics.expect(uintptr(f) > uintptr(shared_load(&vm.stack_limit)), false) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 		callee_k := code.k
 		f[F_RET] = Value(uintptr(pc))
 		f[F_BASE] = Value(uintptr(r))
 		f[-1] = Value(uintptr(callee_k))
-		return #must_tail next(i, ([^]Ins)(uintptr(entry &~ m)), f, d, vm, callee_k, t, m, acc)
+		return #must_tail next(i, ([^]Ins)(uintptr(entry &~ m)), f, d, vm, callee_k, t, m, acc, prev)
 	}
 }
 
-op_call_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_call_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	code := (^Function)(uintptr(f[F_CALLEE])).code
 	entry, argc, wanted := code.entry, ins_c(i), u64(code.nparams)
-	if entry & ENTRY_CLASS != 0 || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if entry & ENTRY_CLASS != 0 || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	if argc >= wanted {
 		if wanted < ENTRY_PARAMS_MAX { pc[0] = Ins(entry) }
 	} else {
@@ -50,18 +50,18 @@ op_call_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	f[F_RET] = Value(uintptr(pc))
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
-	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc, prev)
 }
 
-op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_call_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	fn := (^Native_Function)(uintptr(r[ins_b(i)]))
-	if fn.kind == .Bound_Function { return #must_tail op_call_bound(i, pc, r, d, vm, k, t, m, acc) }
-	if fn.kind != .Native_Function { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
-	if fn.intrinsic != .None { return #must_tail op_call_intrinsic(i, pc, r, d, vm, k, t, m, acc) }
-	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc)
+	if fn.kind == .Bound_Function { return #must_tail op_call_bound(i, pc, r, d, vm, k, t, m, acc, prev) }
+	if fn.kind != .Native_Function { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
+	if fn.intrinsic != .None { return #must_tail op_call_intrinsic(i, pc, r, d, vm, k, t, m, acc, prev) }
+	return #must_tail op_call_native(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_call_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_call_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[at_b(i, pc) + THIS_SLOT:]
 	fn := (^Native_Function)(uintptr(f[F_CALLEE]))
 	argc := int(at_c(i, pc))
@@ -70,13 +70,13 @@ op_call_native :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 	vm.top = f[1 + argc:]
 	vm.callee = fn
 	v, ok := fn.call(vm, f[0], f[1:], argc)
-	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if intrinsics.expect(!ok, false) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = v
-	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	sync(vm, pc, r)
 	argc, ok := spread_arguments(vm, i, f)
@@ -86,19 +86,19 @@ op_call_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 			throw_callee(vm, i, callee, "%s is not a function")
 		} else if is_kind(callee, .Function) && .Class_Ctor not_in as_cell(callee).flags {
 			code, entered := frame_enter(vm, f, argc, pc)
-			if entered { return #must_tail next(i, code.start, f, d, vm, code.k, t, m, 0) }
+			if entered { return #must_tail next(i, code.start, f, d, vm, code.k, t, m, 0, EMPTY) }
 		} else {
 			vm.top = f[1 + argc:]
 			v: Value
 			v, ok = call_ptr(vm, callee, f[0], f[1:], argc)
 			if ok {
 				r[ins_a(i)] = v
-				if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+				if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0, EMPTY)
 			}
 		}
 	}
-	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 spread_arguments :: #force_inline proc "contextless" (vm: ^VM, i: Ins, f: [^]Value) -> (argc: int, ok: bool) {
@@ -132,18 +132,18 @@ frame_enter :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, argc: int
 	return code, true
 }
 
-op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[at_b(i, pc) + THIS_SLOT:]
 	callee := f[F_CALLEE]
-	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	fn := (^Function)(uintptr(callee))
-	if fn.kind != .Function { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if fn.kind != .Function { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	code := fn.code
 	cache := &code.instance
-	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
-	if at_c(i, pc) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc) }
+	if cache.fn_shape != fn.shape || (^Value)(uintptr(fn.bf) + uintptr(cache.proto_offset))^ != cache.proto { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc, prev) }
+	if at_c(i, pc) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_other(i, pc, r, d, vm, k, t, m, acc, prev) }
 	o := (^Object)(alloc_bump(vm, uintptr(cache.size)))
-	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if o == nil { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	(^u64)(o)^ = cache.header
 	o.bf = empty_elements()
 	callee_k := code.k
@@ -152,21 +152,21 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
-	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc, prev)
 }
 
-op_new_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new_other :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	callee := f[F_CALLEE]
 	code := (^Function)(uintptr(callee)).code
-	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_shared(i, pc, r, d, vm, k, t, m, acc) }
+	if .Derived not_in code.cflags || ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_shared(i, pc, r, d, vm, k, t, m, acc, prev) }
 	callee_k := code.k
 	f[0] = EMPTY
 	f[F_RET] = Value(uintptr(pc))
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
-	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc, prev)
 }
 
 @(private = "file")
@@ -186,14 +186,14 @@ instance_shared :: #force_no_inline proc "contextless" (vm: ^VM, fn: ^Function) 
 	return from_cell(o)
 }
 
-op_new_shared :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new_shared :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	callee := f[F_CALLEE]
 	fn := (^Function)(uintptr(callee))
 	code := fn.code
-	if uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	this := .Derived in code.cflags ? EMPTY : instance_shared(vm, fn)
-	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	for j := ins_c(i); intrinsics.expect(j < u64(code.nparams), false); j += 1 { intrinsics.volatile_store(&f[1 + j], UNDEFINED) }
 	callee_k := code.k
 	f[0] = this
@@ -201,7 +201,7 @@ op_new_shared :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
-	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc, prev)
 }
 
 @(private = "file")
@@ -218,35 +218,35 @@ super_receiver :: #force_inline proc "contextless" (vm: ^VM, code: ^Code, new_ta
 	return from_cell(o)
 }
 
-op_super_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_super_call :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	callee, new_target := f[F_CALLEE], f[0]
-	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if u64(callee) & m != 0 { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	fn := (^Function)(uintptr(callee))
-	if fn.kind != .Function || .Constructor not_in fn.flags { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if fn.kind != .Function || .Constructor not_in fn.flags { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	code := fn.code
-	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if ins_c(i) < u64(code.nparams) || uintptr(f) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	this := super_receiver(vm, code, new_target, m)
-	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if this == UNDEFINED { return #must_tail op_new_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	callee_k := code.k
 	f[0] = this
 	f[F_RET] = Value(uintptr(pc))
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = new_target
-	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc, prev)
 }
 
-op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	argc := uintptr(frame_argc(vm, r))
 	parent := obj_proto(vm, frame_callee(r))
 	new_target := vm.new_target
 	above := max(uintptr(frame_code(r).nregs), argc + 1)
-	if parent == nil || parent.kind != .Function || .Constructor not_in parent.flags || uintptr(r[above + argc:]) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if parent == nil || parent.kind != .Function || .Constructor not_in parent.flags || uintptr(r[above + argc:]) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	fn := (^Function)(parent)
 	code := fn.code
 	this := super_receiver(vm, code, new_target, m)
-	if this == UNDEFINED { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if this == UNDEFINED { return #must_tail op_super_forward_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	callee_k := code.k
 	f := link_frame(r, above, i & 0xffff_0000 | Ins(Op.NewSpread), pc, from_cell(fn), callee_k)
 	f[0] = this
@@ -254,21 +254,21 @@ op_super_forward :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 	for j := argc + 1; intrinsics.expect(j <= uintptr(code.nparams), false); j += 1 { f[j] = UNDEFINED }
 	r[ins_a(i) + THIS_SLOT] = this
 	vm.argc = int(argc)
-	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc, prev)
 }
 
-op_super_forward_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_super_forward_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	argc := frame_argc(vm, r)
 	sync(vm, pc, r)
 	parent := obj_proto(vm, frame_callee(r))
 	vm.top = r[max(int(frame_code(r).nregs), argc + 1):]
 	v, ok := construct_ptr(vm, parent == nil ? NULL : from_cell(parent), vm.new_target, r[1:], argc)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	sync(vm, pc, r)
 	super := ins_op(i) == .SuperCall || ins_op(i) == .SuperCallSpread
@@ -285,20 +285,20 @@ op_new_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]
 				vm.new_target = new_target
 				vm.argc = argc
 				code, entered := frame_enter(vm, f, argc, pc)
-				if entered { return #must_tail next(i, code.start, f, d, vm, code.k, t, m, 0) }
+				if entered { return #must_tail next(i, code.start, f, d, vm, code.k, t, m, 0, EMPTY) }
 			}
 		} else {
 			vm.top = f[1 + argc:]
 			v: Value
 			v, ok = construct_ptr(vm, callee, new_target, f[1:], argc)
-			if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
+			if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 			if ok {
 				r[ins_a(i)] = v
-				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+				return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0, EMPTY)
 			}
 		}
 	}
-	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 INSTANCE_ENTRIES :: 32
@@ -350,48 +350,48 @@ receiver_for :: proc "contextless" (vm: ^VM, fn: ^Function, new_target: Value) -
 	return from_cell(new_object(vm, proto)), true
 }
 
-op_ctor_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_ctor_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_a(i)]
 	if u64(v) & m != 0 || as_cell(v).kind < .Object {
-		if v != UNDEFINED || !is_object(r[ins_b(i)]) { return #must_tail op_ctor_return_error(i, pc, r, d, vm, k, t, m, acc) }
+		if v != UNDEFINED || !is_object(r[ins_b(i)]) { return #must_tail op_ctor_return_error(i, pc, r, d, vm, k, t, m, acc, prev) }
 		v = r[ins_b(i)]
 	}
 	r[ins_a(i)] = v
-	return #must_tail op_return(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail op_return(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_ctor_return_error :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_ctor_return_error :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	if r[ins_a(i)] != UNDEFINED {
 		throw_type(vm, "Derived constructors may only return object or undefined")
 	} else {
 		throw_reference(vm, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
 	}
-	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_super_ctor :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_super_ctor :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_b(i)]
 	p := is_object(v) ? obj_proto(vm, as_object(v)) : nil
 	r[ins_a(i)] = p == nil ? NULL : from_cell(p)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_new_target :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new_target :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := UNDEFINED
 	#partial switch ins_op(([^]Ins)(uintptr(r[F_RET]))[-1]) {
 	case .New, .NewSpread, .SuperCall, .SuperCallSpread: v = vm.new_target
 	}
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	f := r[ins_b(i) + THIS_SLOT:]
 	if ins_x(i) & 2 == 0 { f[0] = UNDEFINED }
 	spread := ins_x(i) & 1 != 0
 	if f[F_CALLEE] != from_cell(vm.builtins.eval) {
-		return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, 0)
+		return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 	}
 	sync(vm, pc, r)
 	argc := int(ins_c(i))
@@ -402,19 +402,19 @@ op_call_eval :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^
 	}
 	v, ok := UNDEFINED, true
 	if argc != 0 { v, ok = direct_eval(vm, r, k[ins_bc(pc[0])], f[1]) }
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc[1:], r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_closure :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_closure :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	parent := frame_callee(r)
 	code := parent.code.inner[ins_bc(i)]
 	size := size_of(Function) + 8 * uintptr(code.n_upvals)
 	h := code.closure_header
-	if h == 0 || size > SMALL_DIRECT_MAX { return #must_tail op_closure_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if h == 0 || size > SMALL_DIRECT_MAX { return #must_tail op_closure_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	f := (^Function)(alloc_bump(vm, size))
-	if f == nil { return #must_tail op_closure_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if f == nil { return #must_tail op_closure_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	(^u64)(f)^ = h
 	f.bf = empty_elements()
 	f.code = code
@@ -428,10 +428,10 @@ op_closure :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch
 		}
 	}
 	r[ins_a(i)] = from_cell(f)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	parent := frame_callee(r)
 	code := parent.code.inner[ins_bc(i)]
@@ -440,8 +440,8 @@ op_closure_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r:
 	for u, j in code.upvals { up[j] = u.from_parent_reg ? r[u.index] : fn_upvals(parent)[u.index] }
 	if .Arrow in code.cflags { f.home = parent.home }
 	r[ins_a(i)] = from_cell(f)
-	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 new_closure :: proc "contextless" (vm: ^VM, code: ^Code) -> ^Function {

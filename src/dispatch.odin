@@ -45,56 +45,56 @@ sync :: #force_inline proc "contextless" (vm: ^VM, pc: [^]Ins, r: [^]Value) {
 }
 
 slow :: proc "contextless" ($F: Slow_Op, $WORDS: int) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		sync(vm, pc, r)
-		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-		if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m, 0)
+		if !F(vm, i, r, k) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+		if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+		return #must_tail next(i, pc[WORDS:], r, d, vm, k, t, m, 0, EMPTY)
 	}
 }
 
 slow_jump :: proc($F: Jump_Op, $WORDS: int) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		sync(vm, pc, r)
 		offset, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-		return #must_tail next(i, pc[WORDS + offset:], r, d, vm, k, t, m, 0)
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+		return #must_tail next(i, pc[WORDS + offset:], r, d, vm, k, t, m, 0, EMPTY)
 	}
 }
 
 slow_return :: proc($F: Value_Op) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		sync(vm, pc, r)
 		v, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 		ret := ([^]Ins)(uintptr(r[F_RET]))
 		site := ret[-1]
 		caller := ([^]Value)(uintptr(r[F_BASE]))
 		caller[ins_a(site)] = v
-		return #must_tail next(i, ret[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0)
+		return #must_tail next(i, ret[1:], caller, d, vm, ([^]Value)(uintptr(caller[-1])), t, m, 0, EMPTY)
 	}
 }
 
 slow_leave :: proc($F: Value_Op) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		sync(vm, pc, r)
 		v, ok := F(vm, i, r, k)
-		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+		if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 		return v
 	}
 }
 
-op_unwind :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_unwind :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	if !unwind(vm) { return EXC }
-	if vm.heap.scrub_from != nil { return #must_tail op_scrub(i, vm.pc, vm.base, d, vm, k, t, m, acc) }
-	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc)
+	if vm.heap.scrub_from != nil { return #must_tail op_scrub(i, vm.pc, vm.base, d, vm, k, t, m, acc, prev) }
+	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc, prev)
 }
 
-op_exit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_exit :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	return r[0]
 }
 
-op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	context = vm.ctx
 	panic("opcode not implemented")
 }
@@ -104,12 +104,12 @@ op_unimplemented :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Di
 is_entry_frame :: #force_inline proc "contextless" (r: [^]Value) -> bool { return uintptr(r[F_RET]) - uintptr(&exit_code) < size_of(exit_code) }
 
 @(private = "file")
-op_scrub :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_scrub :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	CHUNK :: 4096
 	native: [CHUNK]u8 = ---
 	intrinsics.mem_zero_volatile(&native, CHUNK)
 	stack_scrub(vm)
-	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc)
+	return #must_tail next(i, vm.pc, vm.base, d, vm, ([^]Value)(uintptr(vm.base[-1])), t, m, acc, prev)
 }
 
 @(private = "file")
@@ -191,9 +191,9 @@ frame_run :: #force_inline proc "contextless" (vm: ^VM, f: [^]Value, pc: [^]Ins,
 	k := ([^]Value)(uintptr(f[-1]))
 	if throwing {
 		vm.base, vm.pc = f, pc
-		v = op_unwind(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL, 0)
+		v = op_unwind(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL, 0, EMPTY)
 	} else {
-		v = next(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL, 0)
+		v = next(0, pc, f, vm.disp, vm, k, TAG_INT, NOT_CELL, 0, EMPTY)
 	}
 	vm.base, vm.pc, vm.top = base, saved_pc, top
 	return v, v != EXC
@@ -265,10 +265,10 @@ throw_stack_overflow :: #force_no_inline proc "contextless" (vm: ^VM) -> (Value,
 	return throw_range(vm, QUICKJS ? "out of memory" : "Out of memory")
 }
 
-op_heap_exhausted :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_heap_exhausted :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	throw_stack_overflow(vm)
-	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 handlers_fill :: proc(table: Dispatch) {

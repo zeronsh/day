@@ -33,91 +33,91 @@ same_load :: #force_inline proc "contextless" ($E: Elem_Type, e: Elem_Type) -> b
 
 @(private="file")
 get_typed :: proc($E: Elem_Type) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		v := r[at_b(i, pc)]
-		if u64(v) & m != 0 { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
+		if u64(v) & m != 0 { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
 		ta := (^Typed_Array)(as_object(v))
-		if ta.kind != .Typed_Array { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
+		if ta.kind != .Typed_Array { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
 		n := u64(r[at_c(i, pc)]) - t
-		if !same_load(E, ta.get_elem) || n >= u64(ta.len) { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
+		if !same_load(E, ta.get_elem) || n >= u64(ta.len) { return #must_tail op_get_typed_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
 		r[ins_a(i)] = elem_load_as(E, ta.data[n << elem_log(E):], t)
-		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
 @(private="file")
 set_typed :: proc($E: Elem_Type) -> Op_Handler {
-	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	return proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 		o, v := r[ins_a(i)], r[at_c(i, pc)]
-		if u64(o) & m != 0 || u64(v) & t == 0 { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
+		if u64(o) & m != 0 || u64(v) & t == 0 { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
 		ta := (^Typed_Array)(as_object(o))
-		if ta.kind != .Typed_Array { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
+		if ta.kind != .Typed_Array { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
 		n := u64(r[at_b(i, pc)]) - t
-		if !same_store(E, ta.set_elem) || n >= u64(ta.len) { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc) }
+		if !same_store(E, ta.set_elem) || n >= u64(ta.len) { return #must_tail op_set_typed_miss(i, pc, r, d, vm, k, t, m, acc, prev) }
 		p := ta.data[n << elem_log(E):]
 		when E == .Uint8 || E == .Uint16 || E == .Uint32 {
 			x := u32(v)
 			if u64(v) < t {
 				f := transmute(f64)(u64(v) + t)
-				if !(abs(f) < 9223372036854775808.0) { return #must_tail op_set_typed_huge(i, pc, r, d, vm, k, t, m, acc) }
+				if !(abs(f) < 9223372036854775808.0) { return #must_tail op_set_typed_huge(i, pc, r, d, vm, k, t, m, acc, prev) }
 				x = u32(i64(f))
 			}
 			when E == .Uint8 { p[0] = u8(x) }
 			when E == .Uint16 { (^u16)(p)^ = u16(x) }
 			when E == .Uint32 { (^u32)(p)^ = x }
 		} else { elem_store_as(E, p, v, t) }
-		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 }
 
 @(private="file")
-op_set_typed_huge :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_typed_huge :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	ta := (^Typed_Array)(as_object(r[ins_a(i)]))
 	n := ins_op(i) == .SetElemI ? ins_b(i) : u64(r[ins_b(i)]) - t
 	elem_store_num(ta.data[n << ta.shift:], ta.elem, r[ins_c(i)])
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private="file")
-op_get_typed_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_get_typed_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_b(i)]
 	if u64(v) & m == 0 && as_cell(v).kind == .Typed_Array {
 		e := (^Typed_Array)(as_object(v)).elem
-		if get_ops[e] == ins_op(i) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if get_ops[e] == ins_op(i) { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	}
 	pc[-1] = i &~ 0xff | POLY_ELEM | Ins(Op.GetElem)
-	return #must_tail get_elem(0)(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail get_elem(0)(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private="file")
-op_set_typed_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_typed_miss :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_a(i)]
 	if u64(v) & m == 0 && as_cell(v).kind == .Typed_Array {
 		e := (^Typed_Array)(as_object(v)).elem
-		if set_ops[e] == ins_op(i) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+		if set_ops[e] == ins_op(i) { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	}
 	pc[-1] = i &~ 0xff | POLY_ELEM | Ins(Op.SetElem)
-	return #must_tail set_elem(false)(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail set_elem(false)(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_get_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_get_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	ta := (^Typed_Array)(as_object(r[ins_b(i)]))
 	immediate := ins_op(i) == .GetElemI
 	n := immediate ? ins_c(i) : u64(r[ins_c(i)]) - t
 	e := ta.get_elem
-	if n >= u64(ta.len) || e >= .BigInt64 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if n >= u64(ta.len) || e >= .BigInt64 { return #must_tail op_get_elem_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	if !immediate && i & POLY_ELEM == 0 { pc[-1] = i &~ 0xff | Ins(get_ops[e]) }
 	r[ins_a(i)] = elem_load_num(ta.data[n << ta.shift:], e)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
-op_set_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_set_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	ta := (^Typed_Array)(as_object(r[ins_a(i)]))
 	immediate := ins_op(i) == .SetElemI
 	n := immediate ? ins_b(i) : u64(r[ins_b(i)]) - t
 	v := r[ins_c(i)]
 	e := ta.set_elem
-	if n >= u64(ta.len) || e >= .BigInt64 || u64(v) & t == 0 { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if n >= u64(ta.len) || e >= .BigInt64 || u64(v) & t == 0 { return #must_tail op_set_elem_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	if !immediate && i & POLY_ELEM == 0 { pc[-1] = i &~ 0xff | Ins(set_ops[e]) }
 	p := ta.data[n << ta.shift:]
 	if e == .Uint8_Clamped || e >= .Float16 {
@@ -127,12 +127,12 @@ op_set_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 		case .Float32:       elem_store_as(.Float32, p, v, t)
 		case:                elem_store_as(.Float64, p, v, t)
 		}
-		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 	}
 	x := u32(v)
 	if u64(v) < t {
 		f := transmute(f64)(u64(v) + t)
-		if !(abs(f) < 9223372036854775808.0) { return #must_tail op_set_typed_huge(i, pc, r, d, vm, k, t, m, acc) }
+		if !(abs(f) < 9223372036854775808.0) { return #must_tail op_set_typed_huge(i, pc, r, d, vm, k, t, m, acc, prev) }
 		x = u32(i64(f))
 	}
 	switch ta.shift {
@@ -140,7 +140,7 @@ op_set_elem_typed :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, 
 	case 1: (^u16)(p)^ = u16(x)
 	case:   (^u32)(p)^ = x
 	}
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 register_typed_ops :: proc(d: Dispatch) {

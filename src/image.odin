@@ -601,14 +601,14 @@ code_load :: proc "contextless" (vm: ^VM, code: ^Code) -> bool {
 }
 
 @(private = "file")
-op_load_body :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_load_body :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	code := frame_code(r)
 	vm.pc, vm.base = pc, r
 	vm.top = r[max(int(code.nregs), frame_argc(vm, r) + 1):]
-	if !code_load(vm, code) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !code_load(vm, code) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[-1] = Value(uintptr(code.k))
-	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, code.ins[1:], r, d, vm, code.k, t, m, 0) }
-	return #must_tail next(i, code.start, r, d, vm, code.k, t, m, 0)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, code.ins[1:], r, d, vm, code.k, t, m, 0, EMPTY) }
+	return #must_tail next(i, code.start, r, d, vm, code.k, t, m, 0, EMPTY)
 }
 
 register_image_ops :: proc(d: Dispatch) { d[Op.LoadBody] = op_load_body }

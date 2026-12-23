@@ -3,66 +3,66 @@ package day
 import "base:intrinsics"
 
 
-op_arith_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_arith_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	A, a, b := arith_operands(i, r, k)
 	v, ok := arith_generic(vm, A, a, b)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = v
-	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 FUSED_MULTIPLY :: ODIN_ARCH == .arm64 || intrinsics.has_target_feature("fma")
 
-op_mod_numbers :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_mod_numbers :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	op := ins_op(i)
 	f := num(r[ins_b(i)], t)
 	g := op == .ModI ? f64(ins_sc(i)) : num(op == .ModK ? k[ins_c(i)] : r[ins_c(i)], t)
 	x, y := abs(f), abs(g)
 	quotient := x / y
-	if !(quotient < f64(1 << 53)) || y > max(f64) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if !(quotient < f64(1 << 53)) || y > max(f64) { return #must_tail op_arith_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	z := intrinsics.fused_mul_add(-f64(i64(quotient)), y, x)
 	if z < 0 { z += y }
 	z = f64_copysign(z, f)
 	put_narrow(&r[ins_a(i)], z, t)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, z)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, z, prev)
 }
 
-op_unary_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_unary_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	v, ok := unary_generic(vm, ins_op(i), r[ins_b(i)])
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_compare_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_compare_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	v, ok := compare_generic(vm, Cmp(ins_op(i) - .Lt), r[ins_b(i)], r[ins_c(i)])
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = from_bool(v)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_compare_jump_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_compare_jump_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	C, negate, b := compare_operands(i, r, k)
 	v, ok := compare_generic(vm, C, r[ins_a(i)], b)
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	if v != negate { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	if v != negate { return #must_tail next(i, pc[ins_sc(i):], r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_new_box_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_new_box_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	box := (^Box)(alloc(vm, size_of(Box), .Box))
 	box.value = r[ins_b(i)]
 	r[ins_a(i)] = from_cell(box)
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_this_sloppy_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_this_sloppy_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	if is_nullish(r[0]) {
 		r[0] = from_cell(vm.global)
@@ -70,21 +70,21 @@ op_this_sloppy_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins
 		o, _ := to_object(vm, r[0])
 		r[0] = from_cell(o)
 	}
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
-op_tdz :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_tdz :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	#partial switch ins_op(i) {
 	case .GetBox, .GetUp:
 		if ins_x(i) == MAY_BE_EMPTY {
 			r[ins_a(i)] = EMPTY
-			return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+			return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 		}
 	}
 	sync(vm, pc, r)
 	named := (ins_x(i) == 1 || ins_op(i) == .CheckTDZ) && is_string(k[ins_c(i)])
 	throw_reference(vm, "Cannot access '%s' before initialization", named ? Key(k[ins_c(i)]) : vm.names.empty)
-	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0)
+	return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 @(private = "file")
@@ -264,10 +264,10 @@ ordered :: #force_inline proc "contextless" (C: Cmp, order: int) -> bool {
 	return order >= 0
 }
 
-op_post_step_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_post_step_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
-	if !post_step(vm, i, r) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if !post_step(vm, i, r) { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 @(private = "file")
@@ -290,21 +290,21 @@ key_to_property_value :: #force_inline proc "contextless" (vm: ^VM, key: Key) ->
 	return key_to_value(vm, key)
 }
 
-op_to_str :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_to_str :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	v := r[ins_b(i)]
-	if !is_int(v) && !is_string(v) { return #must_tail op_to_str_slow(i, pc, r, d, vm, k, t, m, acc) }
+	if !is_int(v) && !is_string(v) { return #must_tail op_to_str_slow(i, pc, r, d, vm, k, t, m, acc, prev) }
 	r[ins_a(i)] = v
-	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc, prev)
 }
 
 @(private = "file")
-op_to_str_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+op_to_str_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64, prev: Value) -> Value {
 	sync(vm, pc, r)
 	s, ok := to_str(vm, r[ins_b(i)])
-	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
+	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
 	r[ins_a(i)] = from_cell(s)
-	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
-	return #must_tail next(i, pc, r, d, vm, k, t, m, 0)
+	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0, EMPTY) }
+	return #must_tail next(i, pc, r, d, vm, k, t, m, 0, EMPTY)
 }
 
 op_concat :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
