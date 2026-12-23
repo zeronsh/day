@@ -1,0 +1,2562 @@
+use ast.Loop as ForParts
+use ast.{
+    Class, ClassId, DeclId, DeclKind, Each, Func, FuncId, FuncKind, HeadKind, Id, List, PropKind,
+    Scope, ScopeId, ScopeKind, Tree, VarKind, What
+}
+use fold
+use here.here
+use names.{ARGUMENTS, CALLEE, DEFAULT_EXPORT, EVAL, EVAL_VARS, NEW_TARGET, Name, THIS}
+use pool.{Index, Pool, Run}
+
+@derive(Eq, Debug)
+pub enum BindKind {
+    Var, Param, Let, Const, Class, Function, CatchParam, FnName, Import, Arguments, This, NewTarget,
+    Callee, ScopeObject, EvalVars, Hidden
+}
+
+impl BindKind {
+    pub fn is_lexical(self) -> bool {
+        match self {
+            Param | Let | Const | Class | Import | This | CatchParam => true
+            _ => false
+        }
+    }
+}
+
+@derive(Eq, Debug)
+pub enum EnvKind { Scope, With, EvalVars, FnTop, Class, Header }
+
+@derive(Eq, Debug)
+pub enum UseMode { Read, Write, CaptureAll }
+
+@derive(Eq, Debug)
+pub struct BindingId { pub at: u32 = 0 }
+
+@derive(Eq, Debug)
+pub struct EnvId { pub at: u32 = 0 }
+
+@derive(Eq, Debug)
+pub struct FnId { pub at: u32 = 0 }
+
+@derive(Eq, Debug)
+pub struct RegionId { pub at: u32 = 0 }
+
+@derive(Eq, Debug)
+pub struct LoopId { pub at: u32 = 0 }
+
+@derive(Eq, Debug)
+pub struct PrivateId { pub at: u32 = 0 }
+
+@derive(Eq, Debug)
+pub struct Ref { pub bits: u32 = 0 }
+
+impl BindingId {
+    @inline
+    pub fn is_some(self) -> bool { self.at != 0 }
+    @inline
+    pub fn is_none(self) -> bool { self.at == 0 }
+}
+
+impl EnvId {
+    @inline
+    pub fn is_some(self) -> bool { self.at != 0 }
+    @inline
+    pub fn is_none(self) -> bool { self.at == 0 }
+}
+
+impl FnId {
+    @inline
+    pub fn is_some(self) -> bool { self.at != 0 }
+    @inline
+    pub fn is_none(self) -> bool { self.at == 0 }
+}
+
+impl Ref {
+    @inline
+    pub fn to(b: BindingId, tdz: bool) -> Ref { Ref { bits: b.at << 2 | tdz as u32 } }
+    @inline
+    pub fn is_some(self) -> bool { self.bits != 0 }
+    @inline
+    pub fn is_none(self) -> bool { self.bits == 0 }
+    @inline
+    pub fn tdz(self) -> bool { self.bits & 1 != 0 }
+    @inline
+    pub fn dynamic(self) -> bool { self.bits & 2 != 0 }
+}
+
+pub const NO_REG: u32 = 0xffff_ffff
+pub const USE_WRITES: u32 = 0x8000_0000
+
+pub struct Binding {
+    pub name: Name = Name {}
+    pub kind: BindKind = Var
+    pub global: bool = false
+    pub captured: bool = false
+    pub boxed: bool = false
+    pub early: bool = false
+    pub self_ref: bool = false
+    pub reassigned: bool = false
+    pub touched: bool = false
+    pub needs_undefined: bool = false
+    pub creating: bool = false
+    pub created: bool = false
+    pub header_captured: bool = false
+    pub annexb: bool = false
+    pub exported: bool = false
+    pub uninit_let: bool = false
+    pub in_eval_vars: bool = false
+    pub hoisted_out: bool = false
+    pub absent: bool = false
+    pub sorted: bool = false
+    pub guarded: bool = false
+    pub init_tick: u32 = 0
+    pub last_assign: u32 = 0
+    pub noted: u32 = 0
+    pub reg: u32 = NO_REG
+    pub env: EnvId = EnvId {}
+    pub func: FuncId = FuncId {}
+    pub self_fn: FnId = FnId {}
+    pub assign_loop: LoopId = LoopId {}
+    pub init_region: RegionId = RegionId {}
+    pub def_region: RegionId = RegionId {}
+    pub alias: BindingId = BindingId {}
+    pub literal: Id = Id {}
+    pub owned_next: BindingId = BindingId {}
+    pub uses: Run = Run {}
+}
+
+pub struct Private {
+    pub name: Name
+    pub kind: PropKind
+    pub fixed: bool
+    pub key: BindingId = BindingId {}
+    pub method: BindingId = BindingId {}
+    pub getter: BindingId = BindingId {}
+    pub setter: BindingId = BindingId {}
+    pub next: PrivateId = PrivateId {}
+}
+
+impl Private {
+    @inline
+    pub fn bindings(self) -> [BindingId; 4] { [self.key, self.method, self.getter, self.setter] }
+}
+
+struct Region {
+    parent: RegionId = RegionId {}
+    jump: RegionId = RegionId {}
+    depth: u32 = 0
+}
+
+struct Loop {
+    parent: LoopId = LoopId {}
+    start_tick: u32 = 0
+    hoist: Run = Run {}
+}
+
+pub struct Env {
+    pub parent: EnvId = EnvId {}
+    pub fn_id: FnId = FnId {}
+    pub scope: ScopeId = ScopeId {}
+    pub obj: BindingId = BindingId {}
+    pub first: u32 = 0
+    pub count: u32 = 0
+    pub privates: PrivateId = PrivateId {}
+    pub last_private: PrivateId = PrivateId {}
+    pub kind: EnvKind = Scope
+    pub hashed: bool = false
+    enter_tick: u32 = 0
+    stmt_tick: u32 = 0
+    stmt_index: u32 = 0
+    on_loop: LoopId = LoopId {}
+    pub region: RegionId = RegionId {}
+    pub creations: Run = Run {}
+}
+
+pub struct ClassInfo {
+    pub class: ClassId = ClassId {}
+    pub env: EnvId = EnvId {}
+    pub name_b: BindingId = BindingId {}
+    pub init_b: BindingId = BindingId {}
+    pub brand: BindingId = BindingId {}
+    pub static_brand: BindingId = BindingId {}
+    pub name_late: bool = false
+    pub fields_inline: bool = false
+    pub has_fields: bool = false
+    pub has_static: bool = false
+    pub fields_walked: bool = false
+    pub ctor: FnId = FnId {}
+    pub field_fn: FnId = FnId {}
+    pub static_fn: FnId = FnId {}
+}
+
+pub struct Fn {
+    pub func: FuncId = FuncId {}
+    pub parent: FnId = FnId {}
+    pub create_tick: u32 = 0
+    create_loop: LoopId = LoopId {}
+    pub create_region: RegionId = RegionId {}
+    create_header: EnvId = EnvId {}
+    on_loop: LoopId = LoopId {}
+    pub region: RegionId = RegionId {}
+    pub this_b: BindingId = BindingId {}
+    pub nt_b: BindingId = BindingId {}
+    pub callee_b: BindingId = BindingId {}
+    pub args_b: BindingId = BindingId {}
+    pub eval_vars: BindingId = BindingId {}
+    pub body_vars: BindingId = BindingId {}
+    pub class: u32 = 0
+    pub top: EnvId = EnvId {}
+    pub body_env: EnvId = EnvId {}
+    pub in_field_init: bool = false
+    pub args_escape: bool = false
+    pub default_ctor: bool = false
+    pub args_counted: bool = false
+    pub waits: bool = false
+    pub waiting: u32 = 0
+    pub field_count: u32 = 0
+    pub count_reads: u32 = 0
+    pub pass_reads: u32 = 0
+    pub args_reg: u32 = 0
+    pub owned: BindingId = BindingId {}
+    pub free: Run = Run {}
+}
+
+struct Dynamic {
+    binding: BindingId
+    scopes: Run
+}
+
+pub const NOTE_LOOP: u64 = 0x1_0000_0000
+pub const NOTE_HOIST: u64 = 0x2_0000_0000
+pub const NOTE_WITH: u64 = 0x3_0000_0000
+pub const NOTE_CALL: u64 = 0x4_0000_0000
+pub const NOTE_SUPER: u64 = 0x5_0000_0000
+pub const NOTE_HEADER: u64 = 0x6_0000_0000
+pub const NOTE_KEY: u64 = 0x7_0000_0000
+
+const FEW_NAMES: u32 = 12
+
+pub struct Words {
+    pub undefined: Name
+    pub length: Name
+    pub apply: Name
+    pub with: Name
+    pub key: Name
+    pub fields: Name
+}
+
+pub service World {
+    fn writes_plainly(name: [u8]) -> bool
+    fn has_lexical(name: [u8]) -> bool
+}
+
+pub struct Resolver {
+    pub tree: Tree
+    pub words: Words
+    pub refs: Vec<Ref>
+    pub bindings: Vec<Binding>
+    bound: Vec<u32>
+    pub envs: Vec<Env>
+    pub fns: Vec<Fn>
+    pub classes: Vec<ClassInfo>
+    pub privates: Vec<Private>
+    regions: Vec<Region>
+    loops: Vec<Loop>
+    dynamics: Vec<Dynamic>
+    pub fn_of: Vec<FnId>
+    pub env_of: Vec<EnvId>
+    pub pool: Pool = Pool {}
+    pub notes: Index = Index {}
+    big: Index = Index {}
+    pub now: FnId = FnId {}
+    pub env: EnvId = EnvId {}
+    tick: u32 = 1
+    header_env: EnvId = EnvId {}
+    header_update: bool = false
+    pub outer_env: EnvId = EnvId {}
+    self_refs: Vec<BindingId> = []
+    pub floor: usize
+    pub too_deep: bool = false
+    code_ran: bool = false
+    pub module: bool = false
+    pub defers: bool = false
+    pub again: bool = false
+}
+
+impl Resolver {
+    pub fn new(move tree: Tree, stack: usize) -> Resolver
+        needs Alloc
+    {
+        var tree = move tree
+        let words = Words {
+            undefined: tree.names.intern(b"undefined")
+            length: tree.names.intern(b"length")
+            apply: tree.names.intern(b"apply")
+            with: tree.names.intern(b"%with")
+            key: tree.names.intern(b"%key")
+            fields: tree.names.intern(b"%fields")
+        }
+        let (slots, scopes, funcs, classes) = (
+            tree.slots as usize,
+            tree.scopes.len,
+            tree.funcs.len,
+            tree.classes.len
+        )
+        Resolver {
+            tree: move tree
+            words
+            refs: [Ref {}; slots]
+            bindings: [Binding {}]
+            bound: [0]
+            envs: [Env {}]
+            fns: [Fn {}]
+            classes: [ClassInfo {}; classes]
+            privates: [Private { name: Name {}, kind: Init, fixed: false }]
+            regions: [Region {}]
+            loops: [Loop {}]
+            dynamics: [Dynamic { binding: BindingId {}, scopes: Run {} }]
+            fn_of: [FnId {}; funcs]
+            env_of: [EnvId {}; scopes]
+            floor: here() -| stack
+        }
+    }
+
+    @inline
+    pub fn at(self, b: BindingId) -> view Binding { self.bindings[b.at as usize] }
+    @inline
+    pub fn edit(mut self, b: BindingId, change: once fn(mut Binding)) {
+        change(mut self.bindings[b.at as usize])
+    }
+    @inline
+    pub fn env_at(self, e: EnvId) -> view Env { self.envs[e.at as usize] }
+    @inline
+    pub fn fn_at(self, f: FnId) -> view Fn { self.fns[f.at as usize] }
+    @inline
+    pub fn func_of(self, f: FnId) -> view Func { self.tree.func(self.fn_at(f).func) }
+    @inline
+    pub fn kind_of(self, f: FnId) -> FuncKind { self.func_of(f).kind }
+    @inline
+    pub fn home(self, b: BindingId) -> FnId { self.env_at(self.at(b).env).fn_id }
+    @inline
+    fn region_of(self, f: FnId) -> RegionId { self.fn_at(f).region }
+
+    @inline
+    pub fn ref_binding(self, r: Ref) -> BindingId {
+        if r.dynamic() { return self.dynamics[(r.bits >> 2) as usize].binding }
+        BindingId { at: r.bits >> 2 }
+    }
+    pub fn ref_scopes(self, r: Ref) -> [u32] {
+        if !r.dynamic() { return self.pool.of(Run {}) }
+        self.pool.of(self.dynamics[(r.bits >> 2) as usize].scopes)
+    }
+    fn dynamic(mut self, binding: BindingId, scopes: Run, tdz: bool) -> Ref
+        needs Alloc
+    {
+        self.dynamics.push(Dynamic { binding, scopes })
+        Ref { bits: (self.dynamics.len as u32 - 1) << 2 | 2 | tdz as u32 }
+    }
+    @inline
+    pub fn ref_of(self, x: Id) -> Ref {
+        if self.tree.what(x) is Ident { slot, .. } { self.refs[slot as usize] } else { Ref {} }
+    }
+    @inline
+    pub fn name_of(self, x: Id) -> Name {
+        if self.tree.what(x) is Ident { name, .. } { name } else { Name {} }
+    }
+    @inline
+    fn set_ref(mut self, x: Id, r: Ref) {
+        if self.tree.what(x) is Ident { slot, .. } { self.refs[slot as usize] = r }
+    }
+
+    pub fn new_binding(mut self, name: Name, kind: BindKind, env: EnvId) -> BindingId
+        needs Alloc
+    {
+        let id = BindingId { at: self.bindings.len as u32 }
+        let f = self.env_at(env).fn_id
+        let owned_next = self.fn_at(f).owned
+        self.bindings.push(Binding { name, kind, env, owned_next })
+        self.bound.push(name.at)
+        self.fns[f.at as usize].owned = id
+        id
+    }
+
+    fn initialised(mut self, b: BindingId) {
+        self.tick += 1
+        let (tick, region) = (self.tick, self.region_of(self.now))
+        self.edit(b) |mut b| {
+            b.init_tick = tick
+            b.init_region = region
+            if b.def_region.at == 0 { b.def_region = region }
+        }
+    }
+
+    fn known_at(mut self, b: BindingId, tick: u32, region: RegionId) {
+        self.edit(b) |mut b| {
+            b.init_tick = tick
+            b.init_region = region
+            b.def_region = region
+        }
+    }
+
+    fn new_region(mut self, region: Region) -> RegionId
+        needs Alloc
+    {
+        self.regions.push(region)
+        RegionId { at: self.regions.len as u32 - 1 }
+    }
+
+    fn region_push(mut self) -> RegionId
+        needs Alloc
+    {
+        let old = self.region_of(self.now)
+        if old.at == 0 {
+            let first = self.new_region(Region {})
+            self.fns[self.now.at as usize].region = first
+            return old
+        }
+        let here = self.regions[old.at as usize]
+        var jump = old
+        if here.jump.at != 0 {
+            let back = self.regions[here.jump.at as usize]
+            if back.jump.at != 0 &&
+                here.depth - back.depth == back.depth - self.regions[back.jump.at as usize].depth
+            {
+                jump = back.jump
+            }
+        }
+        let inner = self.new_region(Region { parent: old, jump, depth: here.depth + 1 })
+        self.fns[self.now.at as usize].region = inner
+        old
+    }
+
+    fn region_pop(mut self, old: RegionId) { self.fns[self.now.at as usize].region = old }
+
+    pub fn region_contains(self, outer: RegionId, inner: RegionId) -> bool {
+        if outer.at == 0 { return false }
+        let depth = self.regions[outer.at as usize].depth
+        var x = inner
+        while x.at != 0 {
+            let here = self.regions[x.at as usize]
+            if here.depth <= depth { break }
+            x = if self.regions[here.jump.at as usize].depth >= depth {
+                here.jump
+            } else {
+                here.parent
+            }
+        }
+        x == outer
+    }
+
+    fn outer_loop(self, from: LoopId, enter_tick: u32) -> LoopId {
+        var found = LoopId {}
+        var x = from
+        while x.at != 0 && self.loops[x.at as usize].start_tick > enter_tick {
+            found = x
+            x = self.loops[x.at as usize].parent
+        }
+        found
+    }
+
+    fn push_env(mut self, kind: EnvKind, scope: ScopeId) -> EnvId
+        needs Alloc
+    {
+        self.tick += 1
+        let f = self.fn_at(self.now)
+        let env = Env {
+            parent: self.env
+            fn_id: self.now
+            scope
+            kind
+            enter_tick: self.tick
+            stmt_tick: self.tick
+            on_loop: f.on_loop
+            region: f.region
+        }
+        self.envs.push(env)
+        let e = EnvId { at: self.envs.len as u32 - 1 }
+        self.env = e
+        if scope.is_some() { self.env_of[scope.at as usize] = e }
+        e
+    }
+
+    fn declare_scope(mut self, e: EnvId)
+        needs Alloc
+    {
+        let env = self.env_at(e)
+        let (home, tick, region) = (env.fn_id, env.enter_tick, env.region)
+        let scope = self.tree.scope(env.scope)
+        let owner = self.func_of(home)
+        let sloppy_eval = scope.kind == Eval && self.outer_env.is_none() && !owner.is_strict
+        let script = scope.kind == Script
+        let first = self.bindings.len as u32
+        var d = scope.first
+        while d.is_some() {
+            let decl = self.tree.decl(d)
+            let (name, annexb, func, next) = (decl.name, decl.annexb, decl.func, decl.next)
+            let kind: BindKind = match decl.kind {
+                Var => Var
+                Param => if func.is_some() { Function } else { Param }
+                Let => Let
+                Const => Const
+                Class => Class
+                Function => Function
+                CatchParam => CatchParam
+                FnName => FnName
+                Import => Import
+            }
+            let b = self.new_binding(name, kind, e)
+            let global = script || sloppy_eval && (kind == Var || kind == Function)
+            self.edit(b) |mut made| {
+                made.annexb = annexb
+                made.global = global
+                match kind {
+                    Function => made.func = func
+                    FnName => {
+                        made.self_fn = home
+                        made.init_tick = tick
+                        made.init_region = region
+                    }
+                    Import => {
+                        made.boxed = true
+                        made.captured = true
+                    }
+                    _ => {}
+                }
+            }
+            d = next
+        }
+        self.open_names(e, first)
+    }
+
+    pub fn open_names(mut self, e: EnvId, first: u32)
+        needs Alloc
+    {
+        let count = self.bindings.len as u32 - first
+        self.envs[e.at as usize].first = first
+        self.envs[e.at as usize].count = count
+        if count > FEW_NAMES {
+            self.envs[e.at as usize].hashed = true
+            for i in first..first + count {
+                self.big.put(big_key(e, Name { at: self.bound[i as usize] }), i)
+            }
+        }
+    }
+
+    pub fn find(self, e: EnvId, name: Name) -> BindingId {
+        let env = self.env_at(e)
+        if env.hashed {
+            return BindingId { at: self.big.find(big_key(e, name)) else { 0 } }
+        }
+        let first = env.first as usize
+        let names = self.bound[first..first + env.count as usize]
+        var i = names.len
+        while i > 0 {
+            i -= 1
+            if names[i] == name.at { return BindingId { at: (first + i) as u32 } }
+        }
+        BindingId {}
+    }
+
+    pub fn names_in(self, e: EnvId, name: Name) -> usize {
+        let env = self.env_at(e)
+        let first = env.first as usize
+        self.bound[first..first + env.count as usize].count(name.at)
+    }
+
+    @inline
+    pub fn bindings_in(self, e: EnvId) -> Iter<BindingId> {
+        let env = self.env_at(e)
+        for i in env.first..env.first + env.count { yield BindingId { at: i } }
+    }
+
+    @inline
+    pub fn scope_kind(self, e: EnvId) -> ScopeKind? {
+        let scope = self.env_at(e).scope
+        if scope.is_none() { None } else { Some(self.tree.scope(scope).kind) }
+    }
+
+    fn new_fn(mut self, func: FuncId) -> FnId
+        needs Alloc
+    {
+        let outer = self.fn_at(self.now)
+        let made = Fn {
+            func
+            parent: self.now
+            create_tick: self.tick
+            create_loop: outer.on_loop
+            create_region: outer.region
+            create_header: self.header_env
+        }
+        self.fns.push(made)
+        let f = FnId { at: self.fns.len as u32 - 1 }
+        self.fn_of[func.at as usize] = f
+        f
+    }
+
+    fn open_fn(mut self, f: FnId)
+        needs Alloc
+    {
+        self.now = f
+        let region = self.new_region(Region {})
+        self.fns[f.at as usize].region = region
+        let top = self.push_env(FnTop, ScopeId {})
+        self.fns[f.at as usize].top = top
+    }
+
+    pub fn resolve_program(mut self, outer: EnvId) -> FnId
+        needs Alloc, World
+    {
+        let root = self.tree.root
+        let func = self.tree.func(root)
+        let (kind, strict, scope, body) = (func.kind, func.is_strict, func.body_scope, func.body)
+        self.outer_env = outer
+        self.module = kind == Module
+        self.env = outer
+        var made = Fn { func: root }
+        if outer.is_some() {
+            let around = self.env_at(outer).fn_id
+            made.parent = around
+            made.in_field_init = self.fn_at(around).in_field_init
+            made.create_region = self.region_of(around)
+            made.create_tick = 1
+        }
+        self.fns.push(made)
+        let f = FnId { at: self.fns.len as u32 - 1 }
+        self.fn_of[root.at as usize] = f
+        self.open_fn(f)
+        let env = self.push_env(Scope, scope)
+        self.fns[f.at as usize].body_env = env
+        self.declare_scope(env)
+        if kind != Module && !strict { self.drop_shadowed_functions(env) }
+        if outer.is_some() && !strict { self.bind_eval_vars(f, env) }
+        if kind == Script { self.mark_guarded(env) }
+        self.create_globals(env)
+        self.walk_body(env, body, kind == Module || outer.is_some() && !strict)
+        if kind == Module { self.fix_module_bindings(env, body) }
+        self.settle_self_refs()
+        f
+    }
+
+    fn settle_self_refs(mut self) {
+        for i in 0..self.self_refs.len {
+            self.edit(self.self_refs[i]) |mut b| {
+                if b.reassigned {
+                    b.captured = true
+                    b.boxed = true
+                }
+            }
+        }
+    }
+
+    fn mark_guarded(mut self, e: EnvId)
+        needs World
+    {
+        for b in self.ids_in(e) {
+            if self.at(b).kind != Var { continue }
+            let plain = World.writes_plainly(self.tree.name_bytes(self.at(b).name))
+            self.bindings[b.at as usize].guarded = !plain
+        }
+    }
+
+    @inline
+    fn ids_in(self, e: EnvId) -> Bindings {
+        let env = self.env_at(e)
+        Bindings { at: env.first, end: env.first + env.count }
+    }
+
+    fn drop_shadowed_functions(mut self, e: EnvId)
+        needs World
+    {
+        for b in self.ids_in(e) {
+            if !self.at(b).annexb { continue }
+            let name = self.at(b).name
+            var (shadowed, reaches_global) = self.hoist_conflicts(self.outer_env, name)
+            if !shadowed && reaches_global {
+                shadowed = World.has_lexical(self.tree.name_bytes(name))
+            }
+            if shadowed {
+                self.bindings[b.at as usize].absent = true
+                self.bindings[b.at as usize].global = false
+            }
+        }
+    }
+
+    pub fn has_arguments_object(self, vars: EnvId) -> bool {
+        if vars.is_none() { return false }
+        let e = self.env_at(vars)
+        e.kind == EvalVars &&
+            e.parent.is_some() &&
+            self.env_at(e.parent).kind == FnTop &&
+            self.fn_at(e.fn_id).args_b.is_some()
+    }
+
+    pub fn hoist_conflicts(self, outer: EnvId, name: Name) -> (bool, bool) {
+        var e = outer
+        while e.is_some() {
+            let env = self.env_at(e)
+            if env.kind == EvalVars { return (false, false) }
+            let Some(kind) = self.scope_kind(e) else {
+                e = env.parent
+                continue
+            }
+            let b = self.find(e, name)
+            let found = self.at(b).kind
+            if kind == FunctionParams {
+                let taken = b.is_some() && found != FnName ||
+                    name == ARGUMENTS && self.has_arguments_object(env.parent)
+                return (taken, false)
+            }
+            if b.is_some() {
+                match found {
+                    Let | Const | Class => return (true, false)
+                    Function => if kind != FunctionBody { return (true, false) }
+                    _ => {}
+                }
+            }
+            match kind {
+                FunctionBody | Module => return (false, false)
+                Script => return (false, true)
+                _ => {}
+            }
+            e = env.parent
+        }
+        (false, true)
+    }
+
+    fn bind_eval_vars(mut self, f: FnId, own: EnvId)
+        needs Alloc
+    {
+        for b in self.ids_in(own) {
+            let made = self.at(b)
+            if made.kind != Var && made.kind != Function || made.absent { continue }
+            let name = made.name
+            var vars = BindingId {}
+            var target = BindingId {}
+            var separate_params = false
+            var e = self.outer_env
+            while e.is_some() {
+                let env = self.env_at(e)
+                if env.kind == EvalVars {
+                    if name == ARGUMENTS && !separate_params && self.has_arguments_object(e) {
+                        target = self.fn_at(env.fn_id).args_b
+                    }
+                    vars = env.obj
+                    break
+                }
+                let kind = self.scope_kind(e)
+                if kind == Some(FunctionBody) || kind == Some(FunctionParams) {
+                    if kind == Some(FunctionParams) { separate_params = true }
+                    let t = self.find(e, name)
+                    if t.is_some() && self.at(t).kind != FnName {
+                        target = t
+                        break
+                    }
+                }
+                e = env.parent
+            }
+            self.edit(b) |mut made| {
+                made.global = target.is_none() && vars.is_none()
+                made.alias = target
+                made.in_eval_vars = target.is_none() && vars.is_some()
+                made.hoisted_out = true
+            }
+            if self.at(b).in_eval_vars {
+                self.fns[f.at as usize].eval_vars = vars
+                self.touch(vars, Read, 0)
+            }
+        }
+    }
+
+    pub fn resolve_function(
+        mut self,
+        func: FuncId,
+        outer: EnvId,
+        parent: FnId,
+        itself: [BindingId]
+    ) -> FnId
+        needs Alloc
+    {
+        self.env = outer
+        self.now = parent
+        self.defers = true
+        self.again = true
+        let f = self.new_fn(func)
+        for b in itself { self.bindings[b.at as usize].self_fn = f }
+        self.walk_function(f)
+        self.settle_self_refs()
+        f
+    }
+
+    fn fix_module_bindings(mut self, e: EnvId, body: List) {
+        for i in 0..self.tree.count(body) {
+            let Export { specs, .. } = self.tree.what(self.tree.item(body, i)) else { continue }
+            for j in 0..self.tree.count(specs) {
+                let ExportSpec { local, .. } = self.tree.what(self.tree.item(specs, j)) else {
+                    continue
+                }
+                let b = self.find(e, local)
+                if b.is_none() { continue }
+                self.edit(b) |mut b| {
+                    b.exported = true
+                    b.boxed = true
+                    b.captured = true
+                    b.early = true
+                    b.touched = true
+                }
+            }
+        }
+    }
+
+    pub fn this_fn(self, f: FnId) -> FnId {
+        var x = f
+        while self.kind_of(x) == Arrow { x = self.fn_at(x).parent }
+        x
+    }
+
+    pub fn host_fn(self, f: FnId) -> FnId {
+        var t = self.this_fn(f)
+        while self.kind_of(t) == Eval && self.fn_at(t).parent.is_some() {
+            t = self.this_fn(self.fn_at(t).parent)
+        }
+        t
+    }
+
+    fn at_top(mut self, b: BindingId, f: FnId) {
+        let top = self.env_at(self.fn_at(f).top)
+        let (tick, region) = (top.enter_tick, top.region)
+        self.known_at(b, tick, region)
+    }
+
+    pub fn this_binding(mut self, f: FnId) -> BindingId
+        needs Alloc
+    {
+        let t = self.host_fn(f)
+        let known = self.fn_at(t).this_b
+        if known.is_some() { return known }
+        let b = self.new_binding(THIS, This, self.fn_at(t).top)
+        self.fns[t.at as usize].this_b = b
+        if self.kind_of(t) != DerivedCtor {
+            self.at_top(b, t)
+            self.bindings[b.at as usize].reg = 0
+        }
+        b
+    }
+
+    pub fn pseudo_binding(mut self, f: FnId, kind: BindKind) -> BindingId
+        needs Alloc
+    {
+        let t = self.host_fn(f)
+        let owner = self.fn_at(t)
+        let (known, name) = match kind {
+            Callee => (owner.callee_b, CALLEE)
+            Arguments => (owner.args_b, ARGUMENTS)
+            _ => (owner.nt_b, NEW_TARGET)
+        }
+        if known.is_some() { return known }
+        let b = self.new_binding(name, kind, owner.top)
+        self.at_top(b, t)
+        edit(mut self.fns[t.at as usize]) |mut owner| {
+            match kind {
+                Callee => owner.callee_b = b
+                Arguments => owner.args_b = b
+                _ => owner.nt_b = b
+            }
+        }
+        b
+    }
+
+    pub fn touch(mut self, b: BindingId, mode: UseMode, pos: u32) -> bool
+        needs Alloc
+    {
+        self.bindings[b.at as usize].touched = true
+        let was = self.at(b)
+        let (kind, own_env) = (was.kind, was.env)
+        let home = self.env_at(own_env).fn_id
+        let now = self.now
+        if was.global {
+            if now != home && (kind == Const || mode == Write && self.func_of(now).is_strict) {
+                self.note_free(b, false)
+            }
+            return false
+        }
+        if kind == Function && was.func.is_some() { self.create_hoisted(b) }
+        let self_fn = self.at(b).self_fn
+        var inner = FnId {}
+        var f = now
+        while f != home && f.is_some() {
+            if f == self_fn {
+                if !self.at(b).self_ref {
+                    self.bindings[b.at as usize].self_ref = true
+                    self.self_refs.push(b)
+                }
+                if mode != Read { self.bindings[b.at as usize].reassigned = true }
+                if f != now { self.capture_callee(f) }
+                self.note_free(b, false)
+                return false
+            }
+            inner = f
+            f = self.fn_at(f).parent
+        }
+        if kind == Import {
+            if inner.is_some() { self.note_free(b, true) }
+            return true
+        }
+        if inner.is_none() && kind == FnName { return false }
+        if inner.is_some() { return self.touch_captured(b, mode, inner, home) }
+        self.touch_local(b, mode, pos)
+    }
+
+    fn touch_captured(mut self, b: BindingId, mode: UseMode, inner: FnId, home: FnId) -> bool
+        needs Alloc
+    {
+        let made = self.fn_at(inner)
+        let was = self.at(b)
+        let is_init =
+            was.init_tick != 0 && self.region_contains(was.init_region, made.create_region)
+        let lexical = was.kind.is_lexical()
+        let own = self.env_at(was.env)
+        let looped = was.assign_loop.at != 0 &&
+            was.assign_loop == self.outer_loop(made.create_loop, own.enter_tick)
+        let unseen = (was.kind == Var || was.uninit_let) &&
+            !self.region_contains(was.def_region, made.create_region)
+        let (create_tick, header) = (made.create_tick, made.create_header)
+        var tdz = false
+        self.edit(b) |mut b| {
+            b.captured = true
+            if !is_init || b.init_tick > create_tick {
+                b.boxed = true
+                if lexical {
+                    b.early = true
+                    tdz = true
+                }
+            }
+            if mode != Read {
+                b.boxed = true
+                b.reassigned = true
+            }
+            if b.last_assign > create_tick || looped { b.boxed = true }
+            if b.env == header { b.header_captured = true }
+            if unseen { b.needs_undefined = true }
+        }
+        let now = self.now
+        if now != home {
+            var l = self.fn_at(now).on_loop
+            if l.at != 0 {
+                while self.loops[l.at as usize].parent.at != 0 {
+                    l = self.loops[l.at as usize].parent
+                }
+                if !self.pool.of(self.loops[l.at as usize].hoist).contains(b.at) {
+                    self.pool.add(mut self.loops[l.at as usize].hoist, b.at)
+                }
+            }
+        }
+        self.note_free(b, tdz)
+        tdz
+    }
+
+    fn touch_local(mut self, b: BindingId, mode: UseMode, pos: u32) -> bool
+        needs Alloc
+    {
+        let here = self.fn_at(self.now)
+        let (region, on_loop) = (here.region, here.on_loop)
+        let was = self.at(b)
+        let is_init = was.init_tick != 0 && self.region_contains(was.init_region, region)
+        let undefined = was.kind == Var || was.uninit_let
+        let defined = undefined && self.region_contains(was.def_region, region)
+        var tdz = false
+        if !is_init && was.kind.is_lexical() {
+            self.bindings[b.at as usize].early = true
+            tdz = true
+        }
+        if !is_init && self.at(b).kind == Hidden { self.bindings[b.at as usize].early = true }
+        self.pool.add(
+            mut self.bindings[b.at as usize].uses,
+            if mode == Write { pos | USE_WRITES } else { pos }
+        )
+        if mode != Write {
+            if undefined && !defined { self.bindings[b.at as usize].needs_undefined = true }
+            return tdz
+        }
+        let in_header = self.header_update && self.at(b).env == self.header_env
+        let loop_of = self.outer_loop(on_loop, self.env_at(self.at(b).env).enter_tick)
+        if !in_header { self.tick += 1 }
+        let tick = self.tick
+        self.edit(b) |mut b| {
+            b.reassigned = true
+            if undefined {
+                if b.def_region.at == 0 {
+                    b.def_region = region
+                } else if !defined {
+                    b.needs_undefined = true
+                }
+            }
+            if b.captured && !in_header || b.header_captured && in_header { b.boxed = true }
+            if !in_header {
+                b.assign_loop = loop_of
+                b.last_assign = tick
+            }
+        }
+        tdz
+    }
+
+    @inline
+    fn note_free(mut self, b: BindingId, tdz: bool)
+        needs Alloc
+    {
+        if self.defers { self.note_free_in(self.now, b, tdz) }
+    }
+
+    fn note_free_in(mut self, f: FnId, b: BindingId, tdz: bool)
+        needs Alloc
+    {
+        let noted = self.at(b).noted
+        if noted == f.at { return }
+        self.pool.add(mut self.fns[f.at as usize].free, b.at)
+        self.pool.add(mut self.fns[f.at as usize].free, noted << 1 | tdz as u32)
+        self.bindings[b.at as usize].noted = f.at
+    }
+
+    fn pass_free(mut self, f: FnId)
+        needs Alloc
+    {
+        let outer = self.fn_at(f).parent
+        let waits = self.may_wait(f)
+        self.fns[f.at as usize].waits = waits
+        let func = self.func_of(f)
+        self.fns[outer.at as usize].waiting += if waits {
+            func.end - func.pos
+        } else {
+            self.fn_at(f).waiting
+        }
+        let free = self.fn_at(f).free
+        var i = 0
+        while i + 1 < free.len as usize {
+            let list = self.pool.of(free)
+            let (b, bits) = (BindingId { at: list[i] }, list[i + 1])
+            let before = bits >> 1
+            self.bindings[b.at as usize].noted = before
+            if before != outer.at && self.home(b) != outer {
+                self.pool.add(mut self.fns[outer.at as usize].free, b.at)
+                self.pool.add(mut self.fns[outer.at as usize].free, before << 1 | bits & 1)
+                self.bindings[b.at as usize].noted = outer.at
+            }
+            i += 2
+        }
+    }
+
+    fn may_wait(self, f: FnId) -> bool {
+        if !self.defers { return false }
+        let made = self.fn_at(f)
+        let func = self.func_of(f)
+        let size = func.end - func.pos
+        if self.again && made.waiting as u64 * LAZY_NEST > size as u64 { return false }
+        if func.called || made.class != 0 || made.in_field_init { return false }
+        if self.tree.scope(func.param_scope).has_direct_eval { return false }
+        match func.kind {
+            Normal | Method | Getter | Setter => {}
+            Arrow => if func.uses_super() { return false }
+            _ => return false
+        }
+        for (i, at) in self.pool.of(made.free).iter().enumerate() {
+            if i % 2 != 0 { continue }
+            let b = self.at(BindingId { at })
+            if b.in_eval_vars || b.alias.is_some() { return false }
+            match b.kind {
+                Hidden | ScopeObject | EvalVars => return false
+                _ => {}
+            }
+        }
+        made.free.len < 1 << 13
+    }
+
+    fn capture_callee(mut self, f: FnId)
+        needs Alloc
+    {
+        var b = self.fn_at(f).callee_b
+        if b.is_none() {
+            b = self.new_binding(CALLEE, Callee, self.fn_at(f).top)
+            self.at_top(b, f)
+            self.fns[f.at as usize].callee_b = b
+        }
+        self.touch(b, Read, 0)
+    }
+
+    pub fn has_arguments(self, f: FnId) -> bool {
+        match self.kind_of(f) {
+            Normal | Method | Getter | Setter | ClassCtor | DerivedCtor => true
+            _ => false
+        }
+    }
+
+    fn ref_name(mut self, name: Name, mode: UseMode, pos: u32) -> Ref
+        needs Alloc
+    {
+        var scopes = Run {}
+        var found = BindingId {}
+        var e = self.env
+        while e.is_some() {
+            let env = self.env_at(e)
+            let (kind, parent, home, obj) = (env.kind, env.parent, env.fn_id, env.obj)
+            match kind {
+                With | EvalVars => {
+                    self.touch(obj, Read, pos)
+                    self.pool.add(mut scopes, obj.at)
+                    e = parent
+                    continue
+                }
+                FnTop => {
+                    if name == ARGUMENTS && self.has_arguments(home) {
+                        found = self.pseudo_binding(home, Arguments)
+                        if mode == Write { self.fns[home.at as usize].args_escape = true }
+                        break
+                    }
+                    e = parent
+                    continue
+                }
+                _ => {}
+            }
+            var b = self.find(e, name)
+            e = parent
+            if b.is_none() { continue }
+            let at = self.at(b)
+            if at.hoisted_out || at.absent { continue }
+            if at.kind == FnName {
+                if name == ARGUMENTS && self.has_arguments(home) { continue }
+                if parent.is_some() && self.env_at(parent).kind == EvalVars {
+                    let vars = self.env_at(parent).obj
+                    self.touch(vars, Read, pos)
+                    self.pool.add(mut scopes, vars.at)
+                }
+            }
+            let alias = self.at(b).alias
+            if alias.is_some() {
+                b = alias
+                if self.at(b).kind == Arguments && mode == Write {
+                    let owner = self.home(b)
+                    self.fns[owner.at as usize].args_escape = true
+                }
+            }
+            found = b
+            break
+        }
+        if found.is_none() {
+            if scopes.len == 0 { return Ref {} }
+            return self.dynamic(BindingId {}, scopes, false)
+        }
+        if self.at(found).kind == Arguments { self.create_aliased_functions(self.home(found)) }
+        let defined = self.at(found).def_region
+        let tdz = self.touch(found, mode, pos)
+        if scopes.len != 0 {
+            self.bindings[found.at as usize].def_region = defined
+            return self.dynamic(found, scopes, tdz)
+        }
+        Ref.to(found, tdz)
+    }
+
+    fn create_aliased_functions(mut self, f: FnId)
+        needs Alloc
+    {
+        let func = self.func_of(f)
+        let e = self.fn_at(f).body_env
+        if func.is_strict || !func.simple_params || e.is_none() { return }
+        let params = func.params
+        for i in 0..self.tree.count(params) {
+            let b = self.find(e, self.name_of(self.tree.item(params, i)))
+            if b.is_some() && self.at(b).func.is_some() {
+                self.bindings[b.at as usize].touched = true
+                self.create_hoisted(b)
+            }
+        }
+    }
+
+    fn create_hoisted(mut self, b: BindingId)
+        needs Alloc
+    {
+        let was = self.at(b)
+        if was.creating || was.created { return }
+        let (e, func) = (was.env, was.func)
+        self.bindings[b.at as usize].creating = true
+        let saved = (self.env, self.now, self.header_env, self.header_update)
+        let env = self.env_at(e)
+        let (tick, on_loop, region, index) = (
+            env.stmt_tick,
+            env.on_loop,
+            env.region,
+            env.stmt_index
+        )
+        self.env = e
+        self.now = env.fn_id
+        self.header_env = EnvId {}
+        let f = self.new_fn(func)
+        edit(mut self.fns[f.at as usize]) |mut made| {
+            made.create_tick = tick
+            made.create_loop = on_loop
+            made.create_region = region
+        }
+        self.bindings[b.at as usize].self_fn = f
+        self.walk_function(f)
+        self.pool.add(mut self.envs[e.at as usize].creations, index)
+        self.pool.add(mut self.envs[e.at as usize].creations, b.at)
+        self.known_at(b, tick, region)
+        self.bindings[b.at as usize].created = true
+        self.bindings[b.at as usize].creating = false
+        self.env = saved.0
+        self.now = saved.1
+        self.header_env = saved.2
+        self.header_update = saved.3
+    }
+
+    fn walk_closure(mut self, func: FuncId)
+        needs Alloc
+    {
+        let f = self.new_fn(func)
+        let inherits = self.tree.func(func).kind == Arrow && self.fn_at(self.now).in_field_init
+        self.fns[f.at as usize].in_field_init = inherits
+        self.walk_function(f)
+    }
+
+    pub fn parameter_behind(self, f: FnId, params: EnvId, name: Name) -> BindingId {
+        let outer = self.find(params, name)
+        if outer.is_some() && self.at(outer).kind == Param { return outer }
+        if name == ARGUMENTS { self.fn_at(f).args_b } else { BindingId {} }
+    }
+
+    pub fn known_literal(self, x: Id) -> Id {
+        let r = self.ref_of(x)
+        if r.is_none() || r.tdz() || r.dynamic() { return Id {} }
+        self.at(self.ref_binding(r)).literal
+    }
+
+    fn push_eval_vars(mut self) -> BindingId
+        needs Alloc
+    {
+        let e = self.push_env(EvalVars, ScopeId {})
+        let b = self.new_binding(EVAL_VARS, EvalVars, e)
+        self.envs[e.at as usize].obj = b
+        self.initialised(b)
+        b
+    }
+
+    fn walk_function(mut self, f: FnId)
+        needs Alloc
+    {
+        let id = self.fn_at(f).func
+        let func = self.tree.func(id)
+        let (kind, strict, simple, pos) = (func.kind, func.is_strict, func.simple_params, func.pos)
+        let (param_scope, body_scope) = (func.param_scope, func.body_scope)
+        let (params, rest, body, expr_body) = (func.params, func.rest, func.body, func.expr_body)
+        let evals = func.has_direct_eval()
+        let saved = (self.env, self.now, self.header_env)
+        self.header_env = EnvId {}
+        self.open_fn(f)
+        if kind == DerivedCtor { self.this_binding(f) }
+        let class = self.fn_at(f).class
+        if class != 0 && self.classes[class as usize].fields_inline { self.walk_field_inits(class) }
+        if evals && !strict {
+            let vars = self.push_eval_vars()
+            self.fns[f.at as usize].eval_vars = vars
+        }
+        let arguments = self.has_arguments(f)
+        if evals && arguments {
+            self.pseudo_binding(f, Arguments)
+            self.fns[f.at as usize].args_escape = true
+        }
+        let param_env = self.push_env(Scope, param_scope)
+        self.declare_scope(param_env)
+        let named = self.find(param_env, ARGUMENTS)
+        if named.is_some() && self.at(named).kind == Var && arguments {
+            let alias = self.pseudo_binding(f, Arguments)
+            self.bindings[named.at as usize].alias = alias
+        }
+        if simple {
+            let (tick, region) = (self.tick, self.region_of(f))
+            for i in 0..self.tree.count(params) {
+                let b = self.find(param_env, self.name_of(self.tree.item(params, i)))
+                if self.at(b).func.is_none() { self.known_at(b, tick, region) }
+            }
+        } else {
+            for i in 0..self.tree.count(params) { self.declare_element(self.tree.item(params, i)) }
+            self.declare_pattern(rest)
+        }
+        self.fns[f.at as usize].body_env = param_env
+        if body_scope != param_scope && body_scope.is_some() {
+            if self.fn_at(f).eval_vars.is_some() {
+                let vars = self.push_eval_vars()
+                self.fns[f.at as usize].body_vars = vars
+            }
+            let body_env = self.push_env(Scope, body_scope)
+            self.fns[f.at as usize].body_env = body_env
+            self.declare_scope(body_env)
+            for b in self.ids_in(body_env) {
+                let (kind, name) = (self.at(b).kind, self.at(b).name)
+                if kind != Var { continue }
+                if name == ARGUMENTS && arguments { self.pseudo_binding(f, Arguments) }
+                let outer = self.parameter_behind(f, param_env, name)
+                if outer.is_some() {
+                    self.touch(outer, Read, pos)
+                    let (tick, region) = (self.tick, self.region_of(f))
+                    self.known_at(b, tick, region)
+                    self.bindings[b.at as usize].touched = true
+                }
+            }
+        }
+        if expr_body.is_some() {
+            self.walk_expr(expr_body)
+        } else {
+            self.walk_body(self.fn_at(f).body_env, body, evals)
+        }
+        self.env = saved.0
+        self.now = saved.1
+        self.header_env = saved.2
+        self.pass_free(f)
+    }
+
+    fn walk_body(mut self, e: EnvId, body: List, hoist_all: bool)
+        needs Alloc
+    {
+        self.envs[e.at as usize].stmt_index = 0
+        let scope = self.env_at(e).scope
+        if hoist_all || scope.is_some() && self.tree.scope(scope).has_direct_eval {
+            self.create_all(e)
+        }
+        for i in 0..self.tree.count(body) {
+            self.tick += 1
+            let tick = self.tick
+            edit(mut self.envs[e.at as usize]) |mut env| {
+                env.stmt_index = i as u32
+                env.stmt_tick = tick
+            }
+            self.walk_stmt(self.tree.item(body, i))
+        }
+    }
+
+    fn create_all(mut self, e: EnvId)
+        needs Alloc
+    {
+        for b in self.ids_in(e) {
+            let at = self.at(b)
+            if at.kind == Function && at.func.is_some() && !at.global {
+                self.bindings[b.at as usize].touched = true
+                self.create_hoisted(b)
+            }
+        }
+    }
+
+    fn create_globals(mut self, e: EnvId)
+        needs Alloc
+    {
+        for b in self.ids_in(e) {
+            let at = self.at(b)
+            if at.kind == Function && at.func.is_some() && at.global {
+                self.walk_closure(at.func)
+                self.pool.add(mut self.envs[e.at as usize].creations, 0)
+                self.pool.add(mut self.envs[e.at as usize].creations, b.at)
+            }
+        }
+    }
+
+    @inline
+    pub fn declares(self, scope: ScopeId) -> bool {
+        scope.is_some() && self.tree.scope(scope).count != 0
+    }
+
+    fn enter(mut self, scope: ScopeId, kind: EnvKind = Scope) -> EnvId
+        needs Alloc
+    {
+        let e = self.push_env(kind, scope)
+        self.declare_scope(e)
+        e
+    }
+
+    fn walk_scoped(mut self, scope: ScopeId, body: List)
+        needs Alloc
+    {
+        let saved = self.env
+        if self.declares(scope) {
+            let e = self.enter(scope)
+            self.walk_body(e, body, false)
+        } else {
+            for i in 0..self.tree.count(body) { self.walk_stmt(self.tree.item(body, i)) }
+        }
+        self.env = saved
+    }
+
+    fn loop_open(mut self) -> (LoopId, RegionId)
+        needs Alloc
+    {
+        self.tick += 1
+        let parent = self.fn_at(self.now).on_loop
+        self.loops.push(Loop { parent, start_tick: self.tick })
+        let l = LoopId { at: self.loops.len as u32 - 1 }
+        self.fns[self.now.at as usize].on_loop = l
+        self.tick += 1
+        (l, self.region_push())
+    }
+
+    fn loop_close(mut self, l: LoopId, region: RegionId, node: Id)
+        needs Alloc
+    {
+        self.tick += 1
+        let parent = self.loops[l.at as usize].parent
+        self.fns[self.now.at as usize].on_loop = parent
+        self.region_pop(region)
+        if self.loops[l.at as usize].hoist.len != 0 {
+            self.notes.put(NOTE_LOOP | node.at as u64, l.at)
+        }
+    }
+
+    pub fn hoisted_in(self, node: Id) -> Run {
+        if self.notes.find(NOTE_LOOP | node.at as u64) is Some(l) {
+            self.loops[l as usize].hoist
+        } else {
+            Run {}
+        }
+    }
+
+    fn walk_branch(mut self, s: Id)
+        needs Alloc
+    {
+        if s.is_none() { return }
+        let old = self.region_push()
+        self.walk_stmt(s)
+        self.region_pop(old)
+    }
+
+    fn conditional_expr(mut self, x: Id)
+        needs Alloc
+    {
+        let old = self.region_push()
+        self.walk_expr(x)
+        self.region_pop(old)
+    }
+
+    fn runs_no_code(self, x: Id) -> bool {
+        match self.tree.what(x) {
+            Nothing | Function { .. } | Regex { .. } | BigInt { .. } => return true
+            Paren { x } => return self.runs_no_code(x)
+            Array { items } => {
+                for i in self.tree.items(items) { if !self.runs_no_code(i) { return false } }
+                return true
+            }
+            Object { props } => {
+                for p in self.tree.items(props) {
+                    let Prop { key, value, .. } = self.tree.what(p) else { return false }
+                    if self.tree.what(key) is Computed { .. } || !self.runs_no_code(value) {
+                        return false
+                    }
+                }
+                return true
+            }
+            _ => {}
+        }
+        self.is_literal(x)
+    }
+
+    fn is_literal(self, x: Id) -> bool {
+        match self.tree.what(self.tree.bare(x)) {
+            Num { .. } | Str { .. } | Undefined | Null | True | False => true
+            Ident { .. } => self.known_literal(self.tree.bare(x)).is_some()
+            _ => self.const_number(x).is_some()
+        }
+    }
+
+    fn class_runs_no_code(self, c: ClassId) -> bool {
+        let class = self.tree.class(c)
+        if class.heritage.is_some() { return false }
+        for m in self.tree.items(class.members) {
+            let Prop { kind, fixed, key, value } = self.tree.what(m) else { return false }
+            if self.tree.what(key) is Computed { .. } || kind == StaticBlock { return false }
+            if fixed && value.is_some() && !self.runs_no_code(value) { return false }
+        }
+        true
+    }
+
+    fn runs_code(self, stmt: Id) -> bool {
+        match self.tree.what(stmt) {
+            FuncDecl { .. } | Empty => false
+            Var { kind, decls } => {
+                if kind != Var { return false }
+                for d in self.tree.items(decls) {
+                    let Declarator { target, init } = self.tree.what(d) else { return true }
+                    if !(self.tree.what(target) is Ident { .. }) || !self.runs_no_code(init) {
+                        return true
+                    }
+                    let b = self.find(self.env, self.name_of(target))
+                    if self.at(b).guarded { return true }
+                }
+                false
+            }
+            ClassDecl { class } => !self.class_runs_no_code(class)
+            Expr { x } => !self.runs_no_code(x)
+            _ => true
+        }
+    }
+
+    fn walk_stmt(mut self, stmt: Id)
+        needs Alloc
+    {
+        let at_script = self.scope_kind(self.env) == Some(Script)
+        if !self.code_ran && at_script && self.runs_code(stmt) { self.code_ran = true }
+        match self.tree.what(stmt) {
+            Expr { x } => self.walk_expr(x)
+            Var { kind, decls } => {
+                for i in 0..self.tree.count(decls) {
+                    if self.tree.what(self.tree.item(decls, i)) is Declarator { target, init } {
+                        self.walk_declarator(kind, target, init, at_script)
+                    }
+                }
+            }
+            FuncDecl { hoist, func } => if hoist { self.walk_hoisted(stmt, func) }
+            ClassDecl { class } => {
+                self.walk_class(class)
+                let name = self.tree.class(class).name
+                let b = if name.is_some() { self.find(self.env, name) } else { BindingId {} }
+                if b.is_some() { self.initialised(b) }
+            }
+            Block { body, scope } => self.walk_scoped(scope, body)
+            If { test, arms } => {
+                self.walk_expr(test)
+                let (yes, no) = self.tree.pair(arms)
+                self.walk_branch(yes)
+                self.walk_branch(no)
+            }
+            For { head } => self.walk_for(stmt, self.tree.loop_of(head))
+            ForIn { kind, each } => self.walk_for_each(stmt, kind, self.tree.each_of(each))
+            ForOf { kind, each, .. } => self.walk_for_each(stmt, kind, self.tree.each_of(each))
+            While { test, body } => {
+                let (l, region) = self.loop_open()
+                self.walk_expr(test)
+                self.walk_branch(body)
+                self.loop_close(l, region, stmt)
+            }
+            DoWhile { body, test } => {
+                let (l, region) = self.loop_open()
+                self.walk_branch(body)
+                self.conditional_expr(test)
+                self.loop_close(l, region, stmt)
+            }
+            Return { x } => {
+                self.walk_expr(x)
+                if self.kind_of(self.now) == DerivedCtor {
+                    let b = self.this_binding(self.now)
+                    self.touch(b, Read, self.tree.pos(stmt))
+                }
+            }
+            Throw { x } => self.walk_expr(x)
+            Try { parts } => {
+                let t = self.tree.try_of(parts)
+                self.walk_branch(t.block)
+                if t.handler.is_some() {
+                    let old = self.region_push()
+                    let saved = self.env
+                    if self.declares(t.scope) { self.enter(t.scope) }
+                    self.declare_pattern(t.param)
+                    self.walk_stmt(t.handler)
+                    self.env = saved
+                    self.region_pop(old)
+                }
+                self.walk_branch(t.finalizer)
+            }
+            Switch { x, block } => {
+                self.walk_expr(x)
+                if self.tree.what(block) is Block { body, scope } { self.walk_cases(body, scope) }
+            }
+            Labeled { body, .. } => self.walk_branch(body)
+            With { obj, block } => {
+                self.walk_expr(obj)
+                let saved = self.env
+                let e = self.push_env(With, ScopeId {})
+                let b = self.new_binding(self.words.with, ScopeObject, e)
+                self.envs[e.at as usize].obj = b
+                self.initialised(b)
+                self.notes.put(NOTE_WITH | stmt.at as u64, b.at)
+                if self.tree.what(block) is Scoped { body, .. } { self.walk_branch(body) }
+                self.env = saved
+            }
+            Export { is_default, decl, .. } => {
+                if decl.is_none() { return }
+                match self.tree.what(decl) {
+                    ClassDecl { class } => {
+                        self.walk_stmt(decl)
+                        if self.tree.class(class).name.is_none() { self.module_default() }
+                    }
+                    FuncDecl { .. } | Var { .. } => self.walk_stmt(decl)
+                    _ => if is_default {
+                        self.walk_expr(decl)
+                        self.module_default()
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_declarator(mut self, kind: VarKind, target: Id, init: Id, at_script: bool)
+        needs Alloc
+    {
+        self.walk_expr(init)
+        if kind == Var {
+            if init.is_some() { self.assign_pattern(target) }
+            return
+        }
+        let simple = self.tree.what(target) is Ident { .. }
+        if init.is_none() {
+            let b = self.find(self.env, self.name_of(target))
+            let global = self.at(b).global
+            self.bindings[b.at as usize].uninit_let = !global
+            self.set_ref(target, Ref.to(b, false))
+            self.initialised(b)
+            self.edit(b) |mut b| {
+                b.def_region = RegionId {}
+                if b.captured {
+                    b.boxed = true
+                    b.needs_undefined = true
+                }
+            }
+            return
+        }
+        self.declare_pattern(target)
+        if at_script && !(simple && self.runs_no_code(init)) { self.code_ran = true }
+        if simple && kind == Const {
+            let b = self.ref_binding(self.ref_of(target))
+            if self.at(b).global && self.code_ran { return }
+            let known = self.literal_of(init)
+            self.bindings[b.at as usize].literal = known
+        }
+    }
+
+    fn walk_hoisted(mut self, stmt: Id, func: FuncId)
+        needs Alloc
+    {
+        let name = self.tree.func(func).name
+        let pos = self.tree.pos(stmt)
+        var v = self.find(self.fn_at(self.now).body_env, name)
+        if v.is_some() && self.at(v).absent {
+            self.tree.nodes[stmt.at as usize].what = FuncDecl { hoist: false, func }
+            return
+        }
+        self.touch(self.find(self.env, name), Read, pos)
+        var ref = Ref {}
+        if v.is_some() && self.at(v).in_eval_vars {
+            let vars = self.fn_at(self.now).eval_vars
+            self.touch(vars, Read, pos)
+            var scopes = Run {}
+            self.pool.add(mut scopes, vars.at)
+            ref = self.dynamic(BindingId {}, scopes, false)
+        } else if v.is_some() && self.at(v).hoisted_out {
+            let alias = self.at(v).alias
+            if alias.is_some() { v = alias }
+            if self.at(v).kind == Arguments {
+                let owner = self.home(v)
+                self.fns[owner.at as usize].args_escape = true
+            }
+            ref = Ref.to(v, self.touch(v, Write, pos))
+        } else {
+            let saved = self.env
+            self.env = self.fn_at(self.now).body_env
+            ref = self.ref_name(name, Write, pos)
+            self.env = saved
+        }
+        self.notes.put(NOTE_HOIST | stmt.at as u64, ref.bits)
+    }
+
+    fn walk_cases(mut self, cases: List, scope: ScopeId)
+        needs Alloc
+    {
+        let saved = self.env
+        if self.declares(scope) {
+            let e = self.enter(scope)
+            self.create_all(e)
+        }
+        let n = self.tree.count(cases)
+        for i in 0..n {
+            if self.tree.what(self.tree.item(cases, i)) is Case { test, .. } && test.is_some() {
+                self.conditional_expr(test)
+            }
+        }
+        for i in 0..n {
+            let Case { body, .. } = self.tree.what(self.tree.item(cases, i)) else { continue }
+            let old = self.region_push()
+            for j in 0..self.tree.count(body) { self.walk_stmt(self.tree.item(body, j)) }
+            self.region_pop(old)
+        }
+        self.env = saved
+    }
+
+    fn walk_for(mut self, stmt: Id, l: ForParts)
+        needs Alloc
+    {
+        let saved = (self.env, self.header_env, self.header_update)
+        var e = EnvId {}
+        if self.declares(l.scope) {
+            e = self.enter(l.scope, Header)
+            self.header_env = e
+        }
+        if l.init.is_some() { self.walk_stmt(l.init) }
+        let (on, region) = self.loop_open()
+        self.walk_expr(l.test)
+        var inner = self.region_push()
+        self.header_env = saved.1
+        self.walk_stmt(l.body)
+        self.region_pop(inner)
+        if l.update.is_some() {
+            inner = self.region_push()
+            if e.is_some() {
+                self.header_env = e
+                self.header_update = true
+            }
+            self.walk_expr(l.update)
+            self.header_update = saved.2
+            self.region_pop(inner)
+        }
+        self.loop_close(on, region, stmt)
+        if e.is_some() {
+            for b in self.ids_in(e) {
+                self.edit(b) |mut b| {
+                    if b.header_captured && b.reassigned { b.boxed = true }
+                }
+            }
+        }
+        self.env = saved.0
+        self.header_env = saved.1
+    }
+
+    fn walk_for_each(mut self, stmt: Id, kind: HeadKind, each: Each)
+        needs Alloc
+    {
+        let saved = self.env
+        if each.init.is_some() {
+            self.walk_expr(each.init)
+            self.assign_pattern(each.target)
+        }
+        let lexical = kind != Target && kind != Var && self.declares(each.scope)
+        if lexical {
+            let e = self.enter(each.scope, Header)
+            self.walk_expr(each.x)
+            for b in self.ids_in(e) {
+                if self.at(b).touched { self.notes.put(NOTE_HEADER | each.scope.at as u64, e.at) }
+            }
+            self.env = saved
+        } else {
+            self.walk_expr(each.x)
+        }
+        let (l, region) = self.loop_open()
+        if lexical {
+            self.enter(each.scope)
+            self.declare_pattern(each.target)
+        } else {
+            self.assign_pattern(each.target)
+        }
+        self.walk_branch(each.body)
+        self.env = saved
+        self.loop_close(l, region, stmt)
+    }
+
+    fn module_default(mut self) {
+        let b = self.find(self.fn_at(self.now).body_env, DEFAULT_EXPORT)
+        if b.is_some() { self.initialised(b) }
+    }
+
+    fn walk_computed(mut self, key: Id)
+        needs Alloc
+    {
+        if self.tree.what(key) is Computed { x } { self.walk_expr(x) }
+    }
+
+    fn declare_element(mut self, x: Id)
+        needs Alloc
+    {
+        if self.tree.what(x) is Default { target, init } {
+            self.conditional_expr(init)
+            self.declare_pattern(target)
+        } else {
+            self.declare_pattern(x)
+        }
+    }
+
+    fn declare_pattern(mut self, x: Id)
+        needs Alloc
+    {
+        match self.tree.what(x) {
+            Ident { name, .. } => {
+                let b = self.find(self.env, name)
+                self.set_ref(x, Ref.to(b, false))
+                if self.at(b).captured { self.bindings[b.at as usize].boxed = true }
+                self.initialised(b)
+            }
+            ArrayPattern { items, rest } => {
+                for i in 0..self.tree.count(items) {
+                    self.declare_element(self.tree.item(items, i))
+                }
+                self.declare_pattern(rest)
+            }
+            ObjectPattern { props, rest } => {
+                for i in 0..self.tree.count(props) {
+                    let Prop { key, value, .. } = self.tree.what(self.tree.item(props, i)) else {
+                        continue
+                    }
+                    self.walk_computed(key)
+                    self.declare_element(value)
+                }
+                self.declare_pattern(rest)
+            }
+            _ => {}
+        }
+    }
+
+    fn assign_element(mut self, x: Id)
+        needs Alloc
+    {
+        if self.tree.what(x) is Default { target, init } {
+            self.conditional_expr(init)
+            self.assign_pattern(target)
+        } else {
+            self.assign_pattern(x)
+        }
+    }
+
+    fn assign_pattern(mut self, target: Id)
+        needs Alloc
+    {
+        match self.tree.what(target) {
+            Nothing => {}
+            ArrayPattern { items, rest } => {
+                for i in 0..self.tree.count(items) { self.assign_element(self.tree.item(items, i)) }
+                self.assign_pattern(rest)
+            }
+            ObjectPattern { props, rest } => {
+                for i in 0..self.tree.count(props) {
+                    let Prop { key, value, .. } = self.tree.what(self.tree.item(props, i)) else {
+                        continue
+                    }
+                    self.walk_computed(key)
+                    self.assign_element(value)
+                }
+                self.assign_pattern(rest)
+            }
+            _ => {
+                let x = self.tree.bare(target)
+                if self.tree.what(x) is Ident { name, .. } {
+                    let ref = self.ref_name(name, Write, self.tree.pos(x))
+                    self.set_ref(x, ref)
+                } else {
+                    self.args_written(x)
+                    self.walk_expr(x)
+                }
+            }
+        }
+    }
+
+    @inline
+    pub fn is_arguments(self, x: Id) -> bool { self.name_of(x) == ARGUMENTS }
+
+    pub fn passes_arguments(self, callee: Id, args: List) -> bool {
+        let Member { optional, obj, name } = self.tree.what(callee) else { return false }
+        !optional &&
+            name == self.words.apply &&
+            self.tree.count(args) == 2 &&
+            self.is_arguments(self.tree.item(args, 1)) &&
+            !(self.tree.what(self.tree.item(args, 0)) is Spread { .. }) &&
+            !(self.tree.what(obj) is Super { .. })
+    }
+
+    fn walk_arguments_read(mut self, x: Id, counts_only: bool, passes: bool)
+        needs Alloc
+    {
+        let t = self.this_fn(self.now)
+        let was = self.fn_at(t).args_escape
+        let ref = self.ref_name(ARGUMENTS, Read, self.tree.pos(x))
+        self.set_ref(x, ref)
+        edit(mut self.fns[t.at as usize]) |mut t| {
+            t.args_escape = was
+            if t.args_b.is_some() && ref == Ref.to(t.args_b, false) {
+                if counts_only { t.count_reads += 1 }
+                if passes { t.pass_reads += 1 }
+            } else if passes {
+                t.args_escape = true
+            }
+        }
+    }
+
+    fn walk_list(mut self, xs: List)
+        needs Alloc
+    {
+        for i in 0..self.tree.count(xs) { self.walk_expr(self.tree.item(xs, i)) }
+    }
+
+    fn walk_object_of(mut self, obj: Id, counts_only: bool)
+        needs Alloc
+    {
+        if self.is_arguments(obj) {
+            self.walk_arguments_read(obj, counts_only, false)
+        } else {
+            self.walk_expr(obj)
+        }
+    }
+
+    pub fn walk_expr(mut self, x: Id)
+        needs Alloc
+    {
+        if here() < self.floor {
+            self.too_deep = true
+            return
+        }
+        match self.tree.what(x) {
+            Ident { name, slot } => {
+                if name == self.words.undefined && self.is_global_name(name) { return }
+                let ref = self.ref_name(name, Read, self.tree.pos(x))
+                self.refs[slot as usize] = ref
+                let b = self.ref_binding(ref)
+                if self.at(b).kind == Arguments {
+                    let owner = self.home(b)
+                    self.fns[owner.at as usize].args_escape = true
+                }
+            }
+            Template { parts } => self.walk_list(parts)
+            Tagged { tag, parts } => {
+                self.walk_expr(tag)
+                self.walk_list(parts)
+            }
+            This { slot } => self.touch_this(slot, self.tree.pos(x))
+            Super { slot } => self.touch_this(slot, self.tree.pos(x))
+            Array { items } => self.walk_list(items)
+            Object { props } => {
+                for i in 0..self.tree.count(props) {
+                    let p = self.tree.item(props, i)
+                    if self.tree.what(p) is Prop { key, value, .. } {
+                        self.walk_computed(key)
+                        self.walk_expr(value)
+                    } else {
+                        self.walk_expr(p)
+                    }
+                }
+            }
+            Function { func } => self.walk_closure(func)
+            Class { class } => self.walk_class(class)
+            Unary { op, x } => {
+                if op == Delete { self.args_written(x) }
+                self.walk_expr(x)
+            }
+            Update { x, .. } => {
+                self.walk_expr(x)
+                let target = self.tree.bare(x)
+                if self.tree.what(target) is Ident { .. } {
+                    let b = self.ref_binding(self.ref_of(target))
+                    if b.is_some() { self.touch(b, Write, self.tree.pos(target)) }
+                } else {
+                    self.args_written(target)
+                }
+            }
+            Binary { l, r, .. } => {
+                self.walk_expr(l)
+                self.walk_expr(r)
+            }
+            Logical { l, r, .. } => {
+                self.walk_expr(l)
+                self.conditional_expr(r)
+            }
+            Assign { target, value } => self.walk_assign(target, value, false, false)
+            AssignBinary { target, value, .. } => self.walk_assign(target, value, true, false)
+            AssignLogical { target, value, .. } => self.walk_assign(target, value, true, true)
+            Cond { test, arms } => {
+                self.walk_expr(test)
+                let (yes, no) = self.tree.pair(arms)
+                self.conditional_expr(yes)
+                self.conditional_expr(no)
+            }
+            Call { optional, callee, args } => self.walk_call(x, optional, callee, args)
+            New { callee, args } => {
+                self.walk_expr(callee)
+                self.walk_list(args)
+            }
+            Member { optional, obj, name } => {
+                self.walk_object_of(obj, name == self.words.length)
+                if optional { self.region_push() }
+            }
+            Index { optional, obj, index } => {
+                self.walk_object_of(obj, false)
+                if optional { self.region_push() }
+                self.walk_expr(index)
+            }
+            Private { optional, obj, name } => {
+                self.walk_expr(obj)
+                if optional { self.region_push() }
+                self.ref_private(name)
+            }
+            PrivateIn { name, obj } => {
+                self.walk_expr(obj)
+                self.ref_private(name)
+            }
+            Chain { x } => {
+                let old = self.region_of(self.now)
+                self.walk_expr(x)
+                self.region_pop(old)
+            }
+            Seq { items } => self.walk_list(items)
+            Spread { x, .. } => self.walk_expr(x)
+            Yield { x, .. } => self.walk_expr(x)
+            Await { x } => self.walk_expr(x)
+            NewTarget => if !self.fn_at(self.now).in_field_init {
+                let b = self.pseudo_binding(self.now, NewTarget)
+                self.touch(b, Read, self.tree.pos(x))
+            }
+            ImportCall { spec, options } => {
+                self.walk_expr(spec)
+                self.walk_expr(options)
+            }
+            Paren { x } => self.walk_expr(x)
+            _ => {}
+        }
+    }
+
+    fn walk_assign(mut self, target: Id, value: Id, reads: bool, logical: bool)
+        needs Alloc
+    {
+        match self.tree.what(target) {
+            ArrayPattern { .. } | ObjectPattern { .. } => {
+                self.walk_expr(value)
+                self.assign_pattern(target)
+                return
+            }
+            _ => {}
+        }
+        let x = self.tree.bare(target)
+        if self.tree.what(x) is Ident { name, .. } {
+            if reads { self.walk_expr(x) }
+            let old = if logical { self.region_push() } else { RegionId {} }
+            self.walk_expr(value)
+            let ref = self.ref_name(name, Write, self.tree.pos(x))
+            self.set_ref(x, ref)
+            if logical { self.region_pop(old) }
+            return
+        }
+        self.walk_expr(x)
+        self.args_written(x)
+        if logical { self.conditional_expr(value) } else { self.walk_expr(value) }
+    }
+
+    fn walk_call(mut self, x: Id, optional: bool, callee: Id, args: List)
+        needs Alloc
+    {
+        if self.tree.what(callee) is Super { slot } {
+            self.walk_super_call(x, slot, args)
+            return
+        }
+        self.walk_expr(callee)
+        if optional { self.region_push() }
+        if !optional && self.passes_arguments(callee, args) {
+            self.walk_expr(self.tree.item(args, 0))
+            self.walk_arguments_read(self.tree.item(args, 1), false, true)
+            return
+        }
+        self.walk_list(args)
+        if !optional && self.name_of(self.tree.bare(callee)) == EVAL { self.capture_everything(x) }
+    }
+
+    fn args_written(mut self, x: Id) {
+        match self.tree.what(x) {
+            Paren { x } => self.args_written(x)
+            Chain { x } => self.args_written(x)
+            Index { obj, .. } => self.args_changed(obj)
+            Member { obj, .. } => self.args_changed(obj)
+            _ => {}
+        }
+    }
+
+    fn args_changed(mut self, obj: Id) {
+        if self.is_arguments(obj) {
+            let t = self.this_fn(self.now)
+            self.fns[t.at as usize].args_escape = true
+        }
+    }
+
+    fn is_global_name(self, name: Name) -> bool {
+        var e = self.env
+        while e.is_some() {
+            let env = self.env_at(e)
+            if env.kind == With || env.kind == EvalVars || self.find(e, name).is_some() {
+                return false
+            }
+            e = env.parent
+        }
+        true
+    }
+
+    fn touch_this(mut self, slot: u32, pos: u32)
+        needs Alloc
+    {
+        let b = self.this_binding(self.now)
+        let tdz = self.touch(b, Read, pos)
+        self.refs[slot as usize] = Ref { bits: tdz as u32 }
+    }
+
+    pub fn private_in(self, e: EnvId, name: Name) -> PrivateId {
+        var p = self.env_at(e).privates
+        while p.at != 0 && self.privates[p.at as usize].name != name {
+            p = self.privates[p.at as usize].next
+        }
+        p
+    }
+
+    fn ref_private(mut self, x: Id)
+        needs Alloc
+    {
+        let PrivateName { name, slot } = self.tree.what(x) else { return }
+        let p = self.touch_private(name, self.tree.pos(x))
+        self.refs[slot as usize] = Ref { bits: p.at }
+    }
+
+    fn touch_private(mut self, name: Name, pos: u32) -> PrivateId
+        needs Alloc
+    {
+        var e = self.env
+        while e.is_some() {
+            let p = self.private_in(e, name)
+            if p.at != 0 {
+                for b in self.privates[p.at as usize].bindings() {
+                    if b.is_some() { self.touch(b, Read, pos) }
+                }
+                return p
+            }
+            e = self.env_at(e).parent
+        }
+        PrivateId {}
+    }
+
+    fn walk_super_call(mut self, x: Id, slot: u32, args: List)
+        needs Alloc
+    {
+        let pos = self.tree.pos(x)
+        let now = self.now
+        let t = self.this_fn(now)
+        let nt = self.pseudo_binding(now, NewTarget)
+        self.touch(nt, Read, pos)
+        if t != now || self.kind_of(t) == Eval {
+            let callee = self.pseudo_binding(now, Callee)
+            self.touch(callee, Read, pos)
+        }
+        self.walk_list(args)
+        let b = self.this_binding(now)
+        let direct = self.home(b) == now
+        let here = self.fn_at(now)
+        let first = self.at(b).init_tick == 0 && !self.at(b).early
+        let sure = direct &&
+            here.region == self.env_at(self.fn_at(t).top).region &&
+            here.on_loop.at == 0 &&
+            first
+        self.bindings[b.at as usize].touched = true
+        var tdz = false
+        if direct {
+            self.edit(b) |mut this| {
+                if this.init_tick != 0 || this.captured || this.early || !sure {
+                    this.early = true
+                    tdz = true
+                }
+                if this.captured { this.boxed = true }
+            }
+            self.initialised(b)
+        } else {
+            self.touch(b, Write, pos)
+            self.bindings[b.at as usize].boxed = true
+            self.bindings[b.at as usize].early = true
+            tdz = true
+        }
+        self.refs[slot as usize] = Ref { bits: tdz as u32 }
+        let class = self.fn_at(t).class
+        if class == 0 { return }
+        let c = class as usize
+        if self.classes[c].has_fields && !self.classes[c].fields_walked {
+            if sure {
+                self.classes[c].fields_inline = true
+                self.walk_field_inits(class)
+                self.notes.put(NOTE_SUPER | x.at as u64, class)
+            }
+            self.classes[c].fields_walked = true
+        }
+        if self.classes[c].has_fields && !self.classes[c].fields_inline {
+            self.touch(self.classes[c].init_b, Read, pos)
+        }
+    }
+
+    fn capture_everything(mut self, call: Id)
+        needs Alloc
+    {
+        self.notes.put(NOTE_CALL | call.at as u64, self.env.at)
+        var e = self.env
+        while e.is_some() {
+            let obj = self.env_at(e).obj
+            if obj.is_some() { self.eval_capture(obj) }
+            for b in self.ids_in(e) {
+                if !self.at(b).global && !self.at(b).absent { self.eval_capture(b) }
+            }
+            var p = self.env_at(e).privates
+            while p.at != 0 {
+                let private = self.privates[p.at as usize]
+                for b in private.bindings() { if b.is_some() { self.eval_capture(b) } }
+                p = private.next
+            }
+            e = self.env_at(e).parent
+        }
+        let t = self.host_fn(self.now)
+        let kind = self.kind_of(t)
+        let arguments = self.has_arguments(t)
+        let this = self.this_binding(t)
+        self.eval_capture(this)
+        if arguments || kind == FieldInit || kind == StaticBlock {
+            let nt = self.pseudo_binding(t, NewTarget)
+            self.eval_capture(nt)
+            let callee = self.pseudo_binding(t, Callee)
+            self.eval_capture(callee)
+        }
+        if arguments {
+            let args = self.pseudo_binding(t, Arguments)
+            self.eval_capture(args)
+        }
+        let class = self.classes[self.fn_at(t).class as usize]
+        if self.fn_at(t).class != 0 &&
+            class.has_fields &&
+            kind == DerivedCtor &&
+            !class.fields_inline
+        {
+            self.eval_capture(class.init_b)
+        }
+    }
+
+    fn eval_capture(mut self, b: BindingId)
+        needs Alloc
+    {
+        let home = self.home(b)
+        let was = self.at(b)
+        if was.kind == This && self.kind_of(home) != DerivedCtor && home == self.now {
+            self.bindings[b.at as usize].touched = true
+            return
+        }
+        if self.outer_env.is_some() && home == self.env_at(self.outer_env).fn_id && !was.boxed {
+            self.touch(b, Read, 0)
+            return
+        }
+        if was.kind == FnName { self.bindings[b.at as usize].self_fn = FnId {} }
+        self.touch(b, CaptureAll, 0)
+        let region = self.env_at(self.at(b).env).region
+        let seen = self.region_contains(self.at(b).def_region, region)
+        self.edit(b) |mut b| {
+            b.captured = true
+            b.boxed = true
+            b.reassigned = true
+            if b.kind.is_lexical() && b.init_tick == 0 { b.early = true }
+            if b.kind == Var || b.uninit_let { b.needs_undefined = b.needs_undefined || !seen }
+        }
+    }
+
+    fn key_runs_no_code(self, x: Id, class_name: Name) -> bool {
+        match self.tree.what(x) {
+            Ident { name, .. } => name != class_name
+            Str { .. } | Num { .. } => true
+            Member { obj, .. } => self.key_runs_no_code(obj, class_name)
+            Paren { x } => self.key_runs_no_code(x, class_name)
+            _ => false
+        }
+    }
+
+    fn declare_private(mut self, class: u32, m: Id, name: Name, kind: PropKind, fixed: bool)
+        needs Alloc
+    {
+        let c = class as usize
+        let e = self.classes[c].env
+        var p = self.private_in(e, name)
+        if p.at == 0 {
+            p = PrivateId { at: self.privates.len as u32 }
+            self.privates.push(Private { name, kind, fixed })
+            let last = self.env_at(e).last_private
+            if last.at == 0 {
+                self.envs[e.at as usize].privates = p
+            } else {
+                self.privates[last.at as usize].next = p
+            }
+            self.envs[e.at as usize].last_private = p
+        }
+        if kind == Field {
+            let key = self.new_binding(name, Hidden, e)
+            self.privates[p.at as usize].key = key
+            self.initialised(key)
+            return
+        }
+        var brand = if fixed { self.classes[c].static_brand } else { self.classes[c].brand }
+        if brand.is_none() {
+            brand = self.new_binding(name, Hidden, e)
+            if fixed { self.classes[c].static_brand = brand } else { self.classes[c].brand = brand }
+            self.initialised(brand)
+        }
+        let b = self.new_binding(name, Hidden, e)
+        edit(mut self.privates[p.at as usize]) |mut private| {
+            private.key = brand
+            match kind {
+                Get => private.getter = b
+                Set => private.setter = b
+                _ => private.method = b
+            }
+        }
+        if fixed { self.classes[c].has_static = true } else { self.classes[c].has_fields = true }
+    }
+
+    fn walk_class(mut self, id: ClassId)
+        needs Alloc
+    {
+        let class = self.tree.class(id)
+        let (name, name_scope, heritage, members, ctor) = (
+            class.name,
+            class.name_scope,
+            class.heritage,
+            class.members,
+            class.ctor
+        )
+        let (at, c) = (id.at, id.at as usize)
+        let saved = self.env
+        let e = self.enter(name_scope, Class)
+        self.classes[c].class = id
+        self.classes[c].env = e
+        if self.env_at(e).count != 0 {
+            self.classes[c].name_b = BindingId { at: self.env_at(e).first }
+        }
+        for i in 0..self.tree.count(members) {
+            let m = self.tree.item(members, i)
+            let Prop { kind, fixed, key, .. } = self.tree.what(m) else { continue }
+            if kind == Field || kind == StaticBlock {
+                if fixed {
+                    self.classes[c].has_static = true
+                } else {
+                    self.classes[c].has_fields = true
+                }
+            }
+            match self.tree.what(key) {
+                PrivateName { name, .. } => self.declare_private(at, m, name, kind, fixed)
+                Computed { x } => {
+                    if kind == Field {
+                        let b = self.new_binding(self.words.key, Hidden, e)
+                        self.notes.put(NOTE_KEY | m.at as u64, b.at)
+                    }
+                    if !self.key_runs_no_code(x, name) { self.classes[c].name_late = true }
+                }
+                _ => {}
+            }
+        }
+        if heritage.is_some() && self.env_at(e).privates.at != 0 {
+            self.hide_privates(e, heritage)
+        } else {
+            self.walk_expr(heritage)
+        }
+        self.env = e
+        let name_b = self.classes[c].name_b
+        if name_b.is_some() {
+            if self.at(name_b).touched { self.classes[c].name_late = true }
+            if !self.classes[c].name_late { self.initialised(name_b) }
+        }
+        let name_known = name_b.is_some() && !self.classes[c].name_late
+        if self.classes[c].has_fields {
+            let b = self.new_binding(self.words.fields, Hidden, e)
+            self.classes[c].init_b = b
+        }
+        if ctor.is_some() {
+            let f = self.new_fn(ctor)
+            self.classes[c].ctor = f
+            self.fns[f.at as usize].class = at
+            if name_known { self.bindings[name_b.at as usize].self_fn = f }
+            if heritage.is_none() && self.classes[c].has_fields {
+                self.classes[c].fields_inline = true
+                self.classes[c].fields_walked = true
+            }
+            self.walk_function(f)
+        } else {
+            let f = self.synthetic_fn(id, if heritage.is_some() { DerivedCtor } else { ClassCtor })
+            self.classes[c].ctor = f
+            if name_known { self.bindings[name_b.at as usize].self_fn = f }
+            if self.classes[c].has_fields {
+                self.classes[c].fields_inline = true
+                self.classes[c].fields_walked = true
+            }
+            self.walk_synthetic(f, at, false)
+        }
+        for i in 0..self.tree.count(members) {
+            let m = self.tree.item(members, i)
+            let Prop { kind, key, value, .. } = self.tree.what(m) else { continue }
+            if self.tree.what(key) is Computed { x } {
+                self.walk_expr(x)
+                if kind == Field { self.initialised(self.computed_key(m)) }
+            }
+            if kind != Method && kind != Get && kind != Set { continue }
+            if self.tree.what(value) is Function { func } { self.walk_closure(func) }
+            if self.tree.what(key) is PrivateName { name, .. } {
+                let p = self.privates[self.private_in(e, name).at as usize]
+                self.initialised(match kind {
+                    Get => p.getter
+                    Set => p.setter
+                    _ => p.method
+                })
+            }
+        }
+        if name_b.is_some() && self.classes[c].name_late { self.initialised(name_b) }
+        if self.classes[c].has_fields && !self.classes[c].fields_inline {
+            let f = self.synthetic_fn(id, FieldInit)
+            self.classes[c].field_fn = f
+            self.walk_synthetic(f, at, false)
+            self.initialised(self.classes[c].init_b)
+        }
+        if self.classes[c].has_static {
+            let f = self.synthetic_fn(id, StaticBlock)
+            self.classes[c].static_fn = f
+            self.walk_synthetic(f, at, true)
+        }
+        self.env = saved
+    }
+
+    fn hide_privates(mut self, e: EnvId, heritage: Id)
+        needs Alloc
+    {
+        var outside = self.env_at(e)
+        outside.privates = PrivateId {}
+        if outside.hashed { self.open_names_again(outside) }
+        self.envs.push(outside)
+        self.env = EnvId { at: self.envs.len as u32 - 1 }
+        self.walk_expr(heritage)
+    }
+
+    fn open_names_again(mut self, env: Env)
+        needs Alloc
+    {
+        let e = EnvId { at: self.envs.len as u32 }
+        for i in env.first..env.first + env.count {
+            self.big.put(big_key(e, Name { at: self.bound[i as usize] }), i)
+        }
+    }
+
+    @inline
+    pub fn computed_key(self, m: Id) -> BindingId {
+        BindingId { at: self.notes.find(NOTE_KEY | m.at as u64) else { 0 } }
+    }
+
+    fn synthetic_fn(mut self, c: ClassId, kind: FuncKind) -> FnId
+        needs Alloc
+    {
+        let class = self.tree.class(c)
+        self.tree.funcs.push(Func {
+            kind
+            name: class.name
+            is_strict: true
+            simple_params: true
+            pos: class.pos
+            end: class.end
+        })
+        self.fn_of.push(FnId {})
+        let f = self.new_fn(FuncId { at: self.tree.funcs.len as u32 - 1 })
+        edit(mut self.fns[f.at as usize]) |mut made| {
+            made.class = c.at
+            made.default_ctor = kind == ClassCtor || kind == DerivedCtor
+        }
+        f
+    }
+
+    fn walk_synthetic(mut self, f: FnId, class: u32, fixed: bool)
+        needs Alloc
+    {
+        let saved = (self.env, self.now, self.header_env)
+        self.env = self.classes[class as usize].env
+        self.header_env = EnvId {}
+        self.open_fn(f)
+        self.fns[f.at as usize].body_env = self.fn_at(f).top
+        let kind = self.kind_of(f)
+        if kind == DerivedCtor {
+            let this = self.this_binding(f)
+            self.initialised(this)
+        }
+        if fixed {
+            self.walk_static_inits(class)
+        } else if kind == FieldInit || self.classes[class as usize].fields_inline {
+            self.walk_field_inits(class)
+        }
+        self.env = saved.0
+        self.now = saved.1
+        self.header_env = saved.2
+        self.pass_free(f)
+    }
+
+    fn walk_static_inits(mut self, class: u32)
+        needs Alloc
+    {
+        let f = self.now
+        self.fns[f.at as usize].in_field_init = true
+        let info = self.classes[class as usize]
+        if info.static_brand.is_some() { self.touch(info.static_brand, Read, 0) }
+        let members = self.tree.class(info.class).members
+        for i in 0..self.tree.count(members) {
+            let m = self.tree.item(members, i)
+            let Prop { kind, fixed, value, .. } = self.tree.what(m) else { continue }
+            if !fixed { continue }
+            if kind == Field { self.walk_field(m) }
+            if kind != StaticBlock { continue }
+            let Function { func } = self.tree.what(value) else { continue }
+            let (scope, body) = (self.tree.func(func).body_scope, self.tree.func(func).body)
+            let (saved, outer) = (self.env, self.fn_at(f).body_env)
+            let e = self.enter(scope)
+            self.fns[f.at as usize].body_env = e
+            self.walk_body(e, body, false)
+            self.fns[f.at as usize].body_env = outer
+            self.env = saved
+        }
+    }
+
+    fn walk_field(mut self, m: Id)
+        needs Alloc
+    {
+        let pos = self.tree.pos(m)
+        let this = self.this_binding(self.now)
+        self.touch(this, Read, pos)
+        let Prop { key, value, .. } = self.tree.what(m) else { return }
+        if self.tree.what(key) is PrivateName { name, .. } { self.touch_private(name, pos) }
+        let b = self.computed_key(m)
+        if b.is_some() { self.touch(b, Read, pos) }
+        self.walk_expr(value)
+    }
+
+    fn walk_field_inits(mut self, class: u32)
+        needs Alloc
+    {
+        let info = self.classes[class as usize]
+        let f = self.now
+        let (saved, was) = (self.env, self.fn_at(f).in_field_init)
+        self.env = info.env
+        self.fns[f.at as usize].in_field_init = true
+        self.fns[f.at as usize].field_count = 0
+        if info.brand.is_some() {
+            self.touch(info.brand, Read, 0)
+            let this = self.this_binding(f)
+            self.touch(this, Read, 0)
+        }
+        let members = self.tree.class(info.class).members
+        for i in 0..self.tree.count(members) {
+            let m = self.tree.item(members, i)
+            if self.tree.what(m) is Prop { kind, fixed, .. } && kind == Field && !fixed {
+                self.fns[f.at as usize].field_count += 1
+                self.walk_field(m)
+            }
+        }
+        self.env = saved
+        self.fns[f.at as usize].in_field_init = was
+    }
+}
+
+const LAZY_NEST: u64 = 4
+
+@inline
+fn big_key(e: EnvId, name: Name) -> u64 { e.at as u64 << 32 | name.at as u64 }
+
+struct Bindings {
+    at: u32
+    end: u32
+}
+
+impl Bindings {
+    fn iter(self) -> Iter<BindingId> { for i in self.at..self.end { yield BindingId { at: i } } }
+}
+
+@inline
+fn edit<T>(mut place: T, change: once fn(mut T)) { change(mut place) }
