@@ -627,7 +627,7 @@ str_concat_latin1 :: proc "contextless" (vm: ^VM, s: ^String, text: []u8, $after
 
 STR_JOIN_MAX :: 1024
 
-str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String, ok: bool) {
+str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value, appends := false) -> (ret: ^String, ok: bool) {
 	n, digits, differs := 0, 0, u8(0)
 	for v in parts {
 		if is_int(v) { digits += i32_len(as_int(v)); continue }
@@ -637,7 +637,7 @@ str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String,
 	}
 	n += digits
 	if len(parts) == 1 { return is_int(parts[0]) ? int_to_str(vm, as_int(parts[0])) : as_string(parts[0]), true }
-	if differs & (STR_LATIN1 | STR_ROPE | STR_SLICE) == 0 && n >= 2 && n <= STR_JOIN_MAX {
+	if differs & (STR_LATIN1 | STR_ROPE | STR_SLICE) == 0 && n >= 2 && n <= STR_JOIN_MAX && !appends {
 		r := (^String)(alloc_leaf(vm, size_of(String) + n, .String))
 		end := uintptr(r) + uintptr(n)
 		#reverse for v in parts {
@@ -659,7 +659,7 @@ str_concat_all :: proc "contextless" (vm: ^VM, parts: []Value) -> (ret: ^String,
 		return r, true
 	}
 	if digits > 0 { for &v in parts { if is_int(v) { v = from_cell(int_to_str(vm, as_int(v))) } } }
-	if n > STR_JOIN_MAX || n == 0 {
+	if n > STR_JOIN_MAX || n == 0 || appends {
 		ret = str_empty(vm)
 		for v in parts { ret = str_concat(vm, ret, as_string(v)) or_return }
 		return ret, true

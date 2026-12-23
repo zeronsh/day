@@ -262,6 +262,11 @@ expr_to :: proc(g: ^Gen, e: Expr, dst: int) {
 			expr_to(g, t == .True ? x.then : x.else_, dst)
 			return
 		}
+		if same_binding(x.test, x.then) {
+			either := E_Logical{node = x.node, op = .Or, l = x.then, r = x.else_}
+			gen_logical(g, &either, dst)
+			return
+		}
 		other, done := new_label(g), new_label(g)
 		cond_jump(g, x.test, false, other)
 		expr_to(g, x.then, dst)
@@ -657,6 +662,48 @@ binary_with :: proc(g: ^Gen, op: Binary_Op, l: int, r: Expr, dst: int, pos: Pos)
 	emit(g, BINARY_RR[op], dst, l, rr)
 }
 
+JOIN_PARTS :: 16
+
+gen_joined :: proc(g: ^Gen, spine: []^E_Binary, dst: int) -> bool {
+	known_string :: proc(g: ^Gen, e: Expr) -> bool {
+		if t, ok := as(strip_parens(e), E_Template); ok { return t.tag == nil }
+		v, ok := const_value(g, e)
+		return ok && is_string(v)
+	}
+	adds := 0
+	for adds < len(spine) && spine[adds].op == .Add { adds += 1 }
+	if adds < 2 { return false }
+	at := adds - 1
+	leads := known_string(g, spine[at].l)
+	if !leads { for at >= 0 && !known_string(g, spine[at].r) { at -= 1 } }
+	if at < 1 { return false }
+	base := g.next
+	first := temp(g)
+	if leads { expr_to(g, spine[at].l, first) } else { part(g, spine[at].l, first, spine[at].pos) }
+	n, x := 1, leads ? 0 : 1
+	#reverse for b in spine[:at + 1] {
+		if n == JOIN_PARTS {
+			emit(g, .Concat, first, first, n, x)
+			n, x = 1, 1
+			g.next = first + 1
+		}
+		part(g, b.r, temp(g), b.pos)
+		n += 1
+	}
+	emit(g, .Concat, dst, first, n, x)
+	g.next = base
+	return true
+
+	part :: proc(g: ^Gen, e: Expr, t: int, pos: Pos) {
+		if v, ok := const_value(g, e); ok && is_string(v) { load_const(g, t, v); return }
+		value := t
+		if ident_binding(e) != nil { value = expr_any(g, e) } else { expr_to(g, e, t) }
+		g.pos = pos
+		emit(g, .ToStr, t, value, 0, 1)
+		g.next = t + 1
+	}
+}
+
 gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
 	spine: [dynamic]^E_Binary
 	cur := x
@@ -667,6 +714,7 @@ gen_binary :: proc(g: ^Gen, x: ^E_Binary, dst: int) {
 		if _, folded := const_number(next); folded { break }
 		cur = next
 	}
+	if x.op == .Add && gen_joined(g, spine[:], dst) { return }
 	base := g.next
 	acc, inner := NO_REG, NO_REG
 	#reverse for b, i in spine {
@@ -852,6 +900,14 @@ gen_logical :: proc(g: ^Gen, x: ^E_Logical, dst: int) {
 	expr_to(g, x.r, t)
 	bind(g, done)
 	mov(g, dst, t)
+}
+
+same_binding :: proc(a, b: Expr) -> bool {
+	x := as(strip_parens(a), E_Ident) or_return
+	y := as(strip_parens(b), E_Ident) or_return
+	if x.ref == 0 || y.ref == 0 || ref_dynamic(x.ref) || ref_dynamic(y.ref) { return false }
+	found := ref_binding(x.ref)
+	return found != nil && found == ref_binding(y.ref) && !found.global
 }
 
 simple_local :: proc(g: ^Gen, e: Expr) -> (b: ^Binding, tdz, ok: bool) {

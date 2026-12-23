@@ -300,7 +300,10 @@ op_to_str :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch,
 @(private = "file")
 op_to_str_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
-	s, ok := to_str(vm, r[ins_b(i)])
+	v, ok := r[ins_b(i)], true
+	if ins_x(i) != 0 { v, ok = to_primitive(vm, v) }
+	s: ^String
+	if ok { s, ok = to_str(vm, v) }
 	if !ok { return #must_tail op_unwind(i, pc, r, d, vm, k, t, m, 0) }
 	r[ins_a(i)] = from_cell(s)
 	if heap_spent(vm) { return #must_tail op_heap_exhausted(i, pc, r, d, vm, k, t, m, 0) }
@@ -308,6 +311,7 @@ op_to_str_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 }
 
 op_concat :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool) {
-	r[ins_a(i)] = from_cell(str_concat_all(vm, r[ins_b(i):][:ins_c(i)]) or_return)
+	parts := r[ins_b(i):][:ins_c(i)]
+	r[ins_a(i)] = from_cell(str_concat_all(vm, parts, ins_x(i) != 0 && is_string(parts[0]) && as_string(parts[0]).len > STR_COPY_MAX) or_return)
 	return true
 }
