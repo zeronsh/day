@@ -28,11 +28,16 @@ Value_Op :: #type proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (Value
 frame_code :: #force_inline proc "contextless" (r: [^]Value) -> ^Code { return (^Function)(uintptr(r[F_CALLEE])).code }
 frame_callee :: #force_inline proc "contextless" (r: [^]Value) -> ^Function { return (^Function)(uintptr(r[F_CALLEE])) }
 
-frame_argc :: proc "contextless" (vm: ^VM, r: [^]Value) -> int {
+is_forwarded_frame :: #force_inline proc "contextless" (r: [^]Value, site: Ins) -> bool {
+	return ([^]Value)(uintptr(r[F_BASE]))[ins_b(site) + THIS_SLOT:] != r && !is_builtin_frame(r)
+}
+
+frame_argc :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value) -> int {
 	if is_entry_frame(r) { return vm.argc }
 	site := ([^]Ins)(uintptr(r[F_RET]))[-1]
 	#partial switch ins_op(site) {
-	case .Call, .CallThis, .New, .SuperCall: return int(ins_c(site))
+	case .Call, .CallThis: if !is_forwarded_frame(r, site) { return int(ins_c(site)) }
+	case .New, .SuperCall: return int(ins_c(site))
 	case .CallEval: if ins_x(site) & 1 == 0 { return int(ins_c(site)) }
 	}
 	return vm.argc

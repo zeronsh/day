@@ -149,6 +149,7 @@ op_new :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm
 	f[F_BASE] = Value(uintptr(r))
 	f[-1] = Value(uintptr(callee_k))
 	vm.new_target = callee
+	if Op(u8(code.start[0])) == .ThisSloppy { return #must_tail next(i, code.start[1:], f, d, vm, callee_k, t, m, acc) }
 	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 

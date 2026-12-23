@@ -46,7 +46,7 @@ forward :: proc($SPREAD: bool) -> Op_Handler {
 		code := fn.code
 		if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + list.n) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail native(i, pc, r, d, vm, k, t, m, acc) }
 		callee_k := code.k
-		f := resume_frame(r, i & 0xffff_0000, pc[1:], target, callee_k)
+		f := forward_frame(r, pc, target, callee_k)
 		f[0] = this
 		for j: uintptr = 0; intrinsics.expect(j < list.n, true); j += 1 {
 			v := list.args[j]
@@ -98,13 +98,36 @@ op_call_bound :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [
 	n := argc + given
 	if uintptr(r) + 8 * (uintptr(frame_code(r).nregs) + n) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_call_slow(i, pc, r, d, vm, k, t, m, acc) }
 	callee_k := code.k
-	f := resume_frame(r, i & 0xffff_0000, pc[1:], from_cell(fn), callee_k)
+	f := forward_frame(r, pc, from_cell(fn), callee_k)
 	f[0] = bound.this
 	first := bound_args(bound)
 	for j: uintptr = 0; intrinsics.expect(j < given, false); j += 1 { f[1 + j] = first[j] }
 	for j: uintptr = 0; intrinsics.expect(j < argc, true); j += 1 { f[1 + given + j] = site[1 + j] }
 	for j := n; j < uintptr(code.nparams); j += 1 { f[1 + j] = UNDEFINED }
 	vm.argc = int(n)
+	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
+}
+
+op_pass_arguments :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	kept := r[ins_b(i)]
+	site := r[ins_a(i) - FRAME_SLOTS - 1:]
+	apply, target, this := site[0], site[THIS_SLOT], site[FRAME_SLOTS]
+	if u64(kept) < t || u64(apply) & m != 0 || as_cell(apply).kind != .Native_Function || (^Native_Function)(uintptr(apply)).intrinsic != .Fn_Apply { return #must_tail op_create_args_slow(i, pc, r, d, vm, k, t, m, acc) }
+	n := uintptr(u32(kept))
+	vm.argc = int(n)
+	caller := frame_code(r)
+	if u64(target) & m != 0 || !header_is(header(as_cell(target)), .Function) || uintptr(r) + 8 * (uintptr(caller.nregs) + n) > uintptr(shared_load(&vm.stack_limit)) {
+		r[ins_a(i)] = EMPTY
+		return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+	}
+	code := (^Function)(uintptr(target)).code
+	callee_k := code.k
+	from := kept_arguments(caller, r, n)
+	f := forward_frame(r, pc[1:], target, callee_k)
+	f[0] = this
+	for j: uintptr = 0; intrinsics.expect(j < n, true); j += 1 { f[1 + j] = intrinsics.volatile_load(&from[j]) }
+	for j := n; intrinsics.expect(j < uintptr(code.nparams), false); j += 1 { intrinsics.volatile_store(&f[1 + j], UNDEFINED) }
+	if Op(u8(code.start[0])) == .ThisSloppy && u64(this) & m == 0 && as_cell(this).kind >= .Object { return #must_tail next(i, code.start[1:], f, d, vm, callee_k, t, m, acc) }
 	return #must_tail next(i, code.start, f, d, vm, callee_k, t, m, acc)
 }
 

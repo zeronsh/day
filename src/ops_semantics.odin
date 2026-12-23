@@ -636,33 +636,35 @@ protect_arguments :: #force_inline proc "contextless" (vm: ^VM, r: [^]Value, n: 
 	if uintptr(r[1 + n:]) > uintptr(vm.top) { vm.top = r[1 + n:] }
 }
 
+KEPT_ROOM :: 4
+
 kept_arguments :: #force_inline proc "contextless" (code: ^Code, r: [^]Value, n: uintptr) -> [^]Value {
-	return n > uintptr(code.nparams) ? ([^]Value)(uintptr(r) - (n + FRAME_SLOTS) * size_of(Value)) : r[1:]
+	return n > uintptr(code.nparams) + KEPT_ROOM ? ([^]Value)(uintptr(r) - (n + FRAME_SLOTS) * size_of(Value)) : r[1:]
 }
 
 op_create_args :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
-	#partial switch Args_Kind(ins_x(i)) {
-	case .Keep:
-		n := frame_argc(vm, r)
-		code := frame_code(r)
-		params := int(code.nparams)
-		f := r
-		if n > params {
-			f = r[n + FRAME_SLOTS + 1:]
-			if is_entry_frame(r) || is_iterate_frame(r) || uintptr(f[code.nregs:]) > uintptr(shared_load(&vm.stack_limit)) { break }
-			for j in -FRAME_SLOTS ..= params { intrinsics.volatile_store(&f[j], r[j]) }
-		}
-		f[ins_a(i)] = from_int(i32(n))
-		return #must_tail next(i, pc, f, d, vm, k, t, m, acc)
-	case .Pass:
-		kept := r[ins_b(i)]
-		apply := r[ins_a(i) - FRAME_SLOTS - 1]
-		if u64(kept) >= t && u64(apply) & m == 0 && as_cell(apply).kind == .Native_Function && (^Native_Function)(uintptr(apply)).intrinsic == .Fn_Apply {
-			vm.argc = int(u32(kept))
-			r[ins_a(i)] = EMPTY
-			return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
-		}
-	}
+	kind := Args_Kind(ins_x(i))
+	if kind == .Pass { return #must_tail op_pass_arguments(i, pc, r, d, vm, k, t, m, acc) }
+	if kind != .Keep { return #must_tail op_create_args_slow(i, pc, r, d, vm, k, t, m, acc) }
+	n := frame_argc(vm, r)
+	vm.argc = n
+	if intrinsics.expect(n > int(frame_code(r).nparams) + KEPT_ROOM, false) { return #must_tail op_keep_above(i, pc, r, d, vm, k, t, m, acc) }
+	r[ins_a(i)] = from_int(i32(n))
+	return #must_tail next(i, pc, r, d, vm, k, t, m, acc)
+}
+
+@(private = "file")
+op_keep_above :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
+	n := vm.argc
+	code := frame_code(r)
+	f := r[n + FRAME_SLOTS + 1:]
+	if is_entry_frame(r) || is_iterate_frame(r) || uintptr(f[code.nregs:]) > uintptr(shared_load(&vm.stack_limit)) { return #must_tail op_create_args_slow(i, pc, r, d, vm, k, t, m, acc) }
+	for j in -FRAME_SLOTS ..= int(code.nparams) { intrinsics.volatile_store(&f[j], r[j]) }
+	f[ins_a(i)] = from_int(i32(n))
+	return #must_tail next(i, pc, f, d, vm, k, t, m, acc)
+}
+
+op_create_args_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	return #must_tail slow(create_args, 0)(i, pc, r, d, vm, k, t, m, acc)
 }
 

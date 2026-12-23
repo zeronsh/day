@@ -12,6 +12,7 @@ gen_body :: proc(g: ^Gen) {
 	if kept { fn.args_counted = fn.count_reads > 0 }
 	mapped := !fn.args_counted && !kept && maps_arguments(g)
 	forwarded := fn.default_ctor && func.kind == .Derived_Ctor ? forward_to_parent(g) : NO_REG
+	if kept { alloc_regs(g, KEPT_ROOM) }
 	extras := alloc_pseudo(g, fn.args_b)
 	if kept {
 		fn.args_reg = fn.args_counted ? temp(g) : extras

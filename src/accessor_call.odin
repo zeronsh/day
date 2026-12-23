@@ -21,6 +21,15 @@ link_frame :: #force_inline proc "contextless" (r: [^]Value, above: uintptr, sit
 	return s[RESUME_SLOTS:]
 }
 
+forward_frame :: #force_inline proc "contextless" (r: [^]Value, pc: [^]Ins, callee: Value, callee_k: [^]Value) -> [^]Value {
+	f := r[uintptr(frame_code(r).nregs) + THIS_SLOT:]
+	f[F_CALLEE] = callee
+	f[F_RET] = Value(uintptr(pc))
+	f[F_BASE] = Value(uintptr(r))
+	f[-1] = Value(uintptr(callee_k))
+	return f
+}
+
 resume_frame :: #force_inline proc "contextless" (r: [^]Value, result: Ins, pc: [^]Ins, callee: Value, callee_k: [^]Value) -> [^]Value {
 	return link_frame(r, uintptr(frame_code(r).nregs), result, pc, callee, callee_k)
 }

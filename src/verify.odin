@@ -35,7 +35,7 @@ Verifier :: struct {
 	block_at: []i32,
 	blocks: []Block,
 	state, thrown: [^]Held,
-	nregs, live, at, queued: int,
+	nregs, live, at, queued, kept_to: int,
 	keeps, failed: bool,
 	why: string,
 }
@@ -56,6 +56,7 @@ merge :: #force_no_inline proc "contextless" (a, b: Held) -> Held {
 @(private = "file")
 def :: #force_no_inline proc "contextless" (v: ^Verifier, r: int, h := VALUE) {
 	if uint(r - 1) >= uint(v.nregs - 1) { broken(v, "register out of range"); return }
+	if r <= v.kept_to { broken(v, "a kept argument is overwritten"); return }
 	v.state[r] = h
 	if r < v.live { v.thrown[r] = merge(v.thrown[r], h) }
 	if v.keeps { for &k, j in v.state[:v.nregs] { if k == KEPT + Held(r) { k = NOTHING; if j < v.live { v.thrown[j] = NOTHING } } } }
@@ -263,7 +264,7 @@ step :: proc "contextless" (v: ^Verifier, at: int) {
 		if op == .CallThis || op == .CallSpread || op == .SuperCall || op == .SuperCallSpread || op == .CallEval && x & 2 != 0 { use(v, b + THIS_SLOT) }
 		if spread { expect(v, b + FRAME_SLOTS, FRESH_ARRAY) } else { use_range(v, b + FRAME_SLOTS, c) }
 		if op == .CallEval { if s := (^Eval_Scope)(uintptr(constant(v, ins_bc(code.ins[at + 1]), {.Eval_Scope}))); !v.failed { eval_sees(v, s) } }
-		if b == 0 || b + THIS_SLOT >= v.nregs { broken(v, "the frame of a call is out of range"); return }
+		if b <= v.kept_to || b + THIS_SLOT >= v.nregs { broken(v, "the frame of a call is out of range"); return }
 		for r in b ..< v.nregs { v.state[r] = NOTHING; if r < v.live { v.thrown[r] = NOTHING } }
 		if v.keeps { for r in 0 ..< b { if v.state[r] >= KEPT + Held(b) { def(v, r, NOTHING) } } }
 		def(v, a)
@@ -352,8 +353,10 @@ verify_flow :: proc(v: ^Verifier) {
 		}
 		if jumps || !falls || ins_op(i) == .Switch { v.block_at[next] = 1 }
 		if plain := plain_op(ins_op(i)); plain != ins_op(i) && fused_op(code.ins[:n], at, plain) != ins_op(i) { broken(v, "instructions fused in the wrong place") }
+		if ins_op(i) == .CreateArgs && Args_Kind(ins_x(i)) == .Keep { v.kept_to = int(code.nparams) + KEPT_ROOM }
 		at = next
 	}
+	if v.kept_to >= v.nregs { broken(v, "no room for the kept arguments"); return }
 	for h in code.handlers {
 		if h.start >= h.end || int(h.end) > n || h.live > code.nregs { broken(v, "handler out of range"); return }
 		lead(v, int(h.start)); lead(v, int(h.target))
