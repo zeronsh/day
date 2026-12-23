@@ -1,0 +1,292 @@
+use names.hash_bytes
+
+@derive(Debug)
+pub enum Chars {
+    Narrow([u8])
+    Wide([u16])
+}
+
+pub const NO_INDEX: u32 = 0xffff_ffff
+
+impl Chars {
+    @inline
+    pub fn len(self) -> usize {
+        match self {
+            Narrow(s) => s.len
+            Wide(s) => s.len
+        }
+    }
+    @inline
+    pub fn at(self, i: usize) -> u16
+        requires i < self.len()
+    {
+        match self {
+            Narrow(s) => s[i] as u16
+            Wide(s) => s[i]
+        }
+    }
+    @inline
+    pub fn sub(self, from: usize, to: usize) -> Chars
+        requires from <= to && to <= self.len()
+        ensures result.len() == to - from
+    {
+        match self {
+            Narrow(s) => Narrow(s[from..to])
+            Wide(s) => Wide(s[from..to])
+        }
+    }
+    @inline
+    pub fn code_point(self, i: usize) -> (u32, usize)
+        requires i < self.len()
+        ensures result.1 >= 1 && result.1 <= 2 && result.1 <= self.len() - i
+    {
+        let c = self.at(i) as u32
+        if c / 1024 == 54 && i + 1 < self.len() {
+            let d = self.at(i + 1) as u32
+            if d / 1024 == 55 { return ((c - 0xd800) * 1024 + (d - 0xdc00) + 0x10000, 2) }
+        }
+        (c, 1)
+    }
+    pub fn equal(self, other: Chars) -> bool {
+        self.len() == other.len() && self.prefix(other) == self.len()
+    }
+    pub fn compare(self, other: Chars) -> i32 {
+        let n = self.prefix(other)
+        if n < self.len() && n < other.len() {
+            self.at(n) as i32 - other.at(n) as i32
+        } else if n < self.len() {
+            1
+        } else if n < other.len() {
+            -1
+        } else {
+            0
+        }
+    }
+    pub fn prefix(self, other: Chars) -> usize
+        ensures result <= self.len() && result <= other.len()
+    {
+        var i = 0usize
+        while i < self.len() && i < other.len()
+            invariant i <= self.len() && i <= other.len()
+            decreases self.len() - i
+        {
+            if self.at(i) != other.at(i) { break }
+            i += 1
+        }
+        i
+    }
+    pub fn find(self, wanted: Chars, from: usize) -> usize? {
+        if wanted.len() > self.len() { return None }
+        let last = self.len() - wanted.len()
+        var i = from
+        while i <= last {
+            if self.sub(i, i + wanted.len()).equal(wanted) { return Some(i) }
+            i += 1
+        }
+        None
+    }
+    pub fn find_last(self, wanted: Chars, from: usize) -> usize? {
+        if wanted.len() > self.len() { return None }
+        var i = min(from, self.len() - wanted.len()) + 1
+        while i > 0
+            invariant i <= self.len() - wanted.len() + 1
+            decreases i
+        {
+            i -= 1
+            if self.sub(i, i + wanted.len()).equal(wanted) { return Some(i) }
+        }
+        None
+    }
+    @inline
+    pub fn hash(self) -> u32 {
+        match self {
+            Narrow(s) => hash_bytes(s)
+            Wide(s) => hash_bytes(s.as_bytes())
+        }
+    }
+    pub fn index(self) -> u32? {
+        let n = self.len()
+        if n == 0 || n > 10 { return None }
+        if self.at(0) == b'0' as u16 && n > 1 { return None }
+        var value = 0u64
+        for i in 0..n
+            invariant value <= 0xffff_ffff_ffff
+        {
+            let d = self.at(i) as u64
+            if d < 48 || d > 57 { return None }
+            value = (value * 10 + (d - 48)) % 0x1_0000_0000_0000
+        }
+        if value < NO_INDEX as u64 { Some(value as u32) } else { None }
+    }
+    pub fn utf8_len(self) -> usize {
+        var (i, n) = (0usize, 0usize)
+        while i < self.len() {
+            let (c, units) = self.code_point(i)
+            i += units
+            n += utf8_size(c)
+        }
+        n
+    }
+    pub fn utf8_into(self, mut to: [u8]) -> usize {
+        var (i, n) = (0usize, 0usize)
+        while i < self.len() {
+            let (c, units) = self.code_point(i)
+            i += units
+            n += utf8_put(c, mut to[n..])
+        }
+        n
+    }
+}
+
+@inline
+pub fn utf8_size(c: u32) -> usize
+    ensures result >= 1 && result <= 4
+{
+    if c < 0x80 {
+        1
+    } else if c < 0x800 {
+        2
+    } else if c < 0x10000 {
+        3
+    } else {
+        4
+    }
+}
+
+@inline
+pub fn utf8_put(c: u32, mut to: [u8]) -> usize
+    ensures result == utf8_size(c)
+{
+    if c < 0x80 {
+        to[0] = c as u8
+        1
+    } else if c < 0x800 {
+        to[0] = (0xc0 | c >> 6) as u8
+        to[1] = (0x80 | c & 0x3f) as u8
+        2
+    } else if c < 0x10000 {
+        to[0] = (0xe0 | c >> 12) as u8
+        to[1] = (0x80 | c >> 6 & 0x3f) as u8
+        to[2] = (0x80 | c & 0x3f) as u8
+        3
+    } else {
+        to[0] = (0xf0 | c >> 18 & 7) as u8
+        to[1] = (0x80 | c >> 12 & 0x3f) as u8
+        to[2] = (0x80 | c >> 6 & 0x3f) as u8
+        to[3] = (0x80 | c & 0x3f) as u8
+        4
+    }
+}
+
+pub fn ascii_prefix(bytes: [u8]) -> usize
+    ensures result <= bytes.len
+{
+    for i in 0..bytes.len { if bytes[i] >= 0x80 { return i } }
+    bytes.len
+}
+
+pub fn is_latin1(units: [u16]) -> bool {
+    for u in units { if u > 0xff { return false } }
+    true
+}
+
+pub fn widen(from: [u8], mut to: [u16])
+    requires to.len >= from.len
+{
+    for i in 0..from.len { to[i] = from[i] as u16 }
+}
+
+pub fn narrow(from: [u16], mut to: [u8])
+    requires to.len >= from.len
+{
+    for i in 0..from.len { to[i] = from[i] as u8 }
+}
+
+@inline
+fn follows(bytes: [u8], i: usize) -> bool { i < bytes.len && bytes[i] / 64 == 2 }
+
+pub fn utf8_decode(bytes: [u8], i: usize) -> (u32, usize)
+    requires i < bytes.len
+    ensures result.1 >= 1 && result.1 <= 4 && result.1 <= bytes.len - i
+    ensures result.0 < 0x110000
+{
+    let b = bytes[i] as u32
+    if b < 0x80 { return (b, 1) }
+    if b >= 0xc2 && b < 0xe0 && follows(bytes, i + 1) {
+        return ((b - 0xc0) * 64 + bytes[i + 1] as u32 % 64, 2)
+    }
+    if b >= 0xe0 && b < 0xf0 && follows(bytes, i + 1) && follows(bytes, i + 2) {
+        let c = (b - 0xe0) * 4096 + bytes[i + 1] as u32 % 64 * 64 + bytes[i + 2] as u32 % 64
+        if c >= 0x800 { return (c, 3) }
+    }
+    if b >= 0xf0 &&
+        b < 0xf5 &&
+        follows(bytes, i + 1) &&
+        follows(bytes, i + 2) &&
+        follows(bytes, i + 3)
+    {
+        let c = (b - 0xf0) * 0x40000 +
+            bytes[i + 1] as u32 % 64 * 4096 +
+            bytes[i + 2] as u32 % 64 * 64 +
+            bytes[i + 3] as u32 % 64
+        if c >= 0x10000 && c < 0x110000 { return (c, 4) }
+    }
+    (0xfffd, 1)
+}
+
+pub fn utf8_measure(bytes: [u8]) -> (usize, bool) {
+    var (i, units, wide) = (0usize, 0usize, false)
+    while i < bytes.len {
+        let (c, size) = utf8_decode(bytes, i)
+        i += size
+        units += if c >= 0x10000 { 2 } else { 1 }
+        if c > 0xff { wide = true }
+    }
+    (units, wide)
+}
+
+pub fn utf8_narrow(bytes: [u8], mut to: [u8]) {
+    var (i, k) = (0usize, 0usize)
+    while i < bytes.len {
+        let (c, size) = utf8_decode(bytes, i)
+        i += size
+        to[k] = c as u8
+        k += 1
+    }
+}
+
+pub fn utf8_wide(bytes: [u8], mut to: [u16]) {
+    var (i, k) = (0usize, 0usize)
+    while i < bytes.len {
+        let (c, size) = utf8_decode(bytes, i)
+        i += size
+        if c >= 0x10000 {
+            let (lead, trail) = surrogates(c)
+            to[k] = lead
+            to[k + 1] = trail
+            k += 2
+        } else {
+            to[k] = c as u16
+            k += 1
+        }
+    }
+}
+
+@inline
+pub fn surrogates(c: u32) -> (u16, u16)
+    requires c >= 0x10000 && c < 0x110000
+{
+    ((0xd800 + (c - 0x10000) / 1024) as u16, (0xdc00 + c % 1024) as u16)
+}
+
+test "utf8 comes back"(units: [u16]) {
+    let all = Chars.Wide(units)
+    let bytes: Vec<u8> = [0; all.utf8_len()]
+    var bytes = move bytes
+    expect all.utf8_into(mut bytes) == bytes.len
+    let (count, wide) = utf8_measure(bytes)
+    expect count == units.len && wide == !is_latin1(units)
+    var back: Vec<u16> = [0; count]
+    utf8_wide(bytes, mut back)
+    expect back == units
+}
