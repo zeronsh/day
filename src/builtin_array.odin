@@ -927,7 +927,7 @@ array_flat :: proc "contextless" (vm: ^VM, this: Value, args: [^]Value, argc: in
 	o, len := this_array(vm, this) or_return
 	depth := f64(1)
 	if v := arg(args, argc, 0); v != UNDEFINED { depth = max(to_integer(vm, v) or_return, 0) }
-	a, fresh := species_create(vm, o, 0) or_return
+	a, fresh := species_create(vm, o, 0, dense_len(o)) or_return
 	flatten_into(vm, a, fresh, o, len, 0, depth, nil) or_return
 	return from_cell(a), true
 }
