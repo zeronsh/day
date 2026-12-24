@@ -661,10 +661,10 @@ impl Writer {
             if level.pick(0).bits == sought { return false }
             let side = level.at +% 26 +% (turns >> 63) *% 3
             turns = turns.rotate_left(1)
-            let next = load_at<u32>(side) as u64 & 0xff_ffff
+            let next = u32.from_le_bytes(load_at<[u8; 4]>(side)) as u64 & 0xff_ffff
             at = if next > self.noted { 0 } else { next }
             if at == 0 && place != 0 {
-                put_at<u16>(side, place as u16)
+                put_at(side, (place as u16).to_le_bytes())
                 put_at<u8>(side +% 2, (place >> 16) as u8)
             }
         }
