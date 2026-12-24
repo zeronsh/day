@@ -1,5 +1,5 @@
 use layout.{Link, Object}
-use raw.{items_at, place_of, place_of_mut, store_nth}
+use raw.{part_store, parts_of}
 
 @ordered
 pub struct Protos {
@@ -128,12 +128,12 @@ pub const ASYNC_DISPOSABLE_STACK: u8 = 58
 
 impl Protos {
     pub fn all(self) -> [Link<Object>] from self {
-        items_at<Link<Object>>(place_of(self), PROTOS)
+        parts_of<Protos, Link<Object>>(self, PROTOS)
     }
     pub fn at(self, i: u8) -> Link<Object> { self.all().at(i as usize) else { Link.none() } }
     pub fn put(mut self, i: usize, o: Link<Object>)
         requires i < PROTOS
     {
-        store_nth(place_of_mut(mut self), i as u64, o)
+        part_store(mut self, i as u64 * 8, o)
     }
 }

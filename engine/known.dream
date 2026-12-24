@@ -1,5 +1,5 @@
 use key.{Key, NONE}
-use raw.{items_at, place_of, place_of_mut, store_nth}
+use raw.{part_store, parts_of}
 use std.intrinsics.size_of
 
 @ordered
@@ -335,18 +335,20 @@ pub const ALL_THERE: bool = size_of<Known>() == KNOWN * 8
 impl Known {
     pub fn blank() -> Known { Known {} }
     pub fn all(self) -> [Key] from self {
-        items_at<Key>(place_of(self), KNOWN)
+        parts_of<Known, Key>(self, KNOWN)
     }
     @inline
     pub fn type_name(self, code: u16) -> Key { self.all()[TYPES + code as usize % 8] }
     pub fn put(mut self, i: usize, key: Key)
         requires i < KNOWN
     {
-        store_nth(place_of_mut(mut self), i as u64, key)
+        part_store(mut self, i as u64 * 8, key)
     }
 }
 
 test "names of types lie side by side" {
-    let names = ["undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"]
+    let names = [
+        "undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"
+    ]
     for i in 0..names.len { expect WORDS[TYPES + i] == names[i] }
 }

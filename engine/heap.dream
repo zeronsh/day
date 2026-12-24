@@ -1,4 +1,4 @@
-use raw.{load_beside, place_of, room, store_beside}
+use raw.{part_load, part_store, place_of, room}
 use passing.Passing
 use gc.{Cycle, Pace, Stats, Swept}
 use layout.{Cell, Gc, Object}
@@ -315,12 +315,11 @@ pub fn units_like(head: u64) -> u64 { (head >> 57) +% 1 }
 @inline
 pub fn bump_like(mut vm: Vm, head: u64) -> Gc<Object>? {
     let more = (head >> 53 & 0x70) +% GRANULE
-    let run = place_of(vm) +% more
-    let at = load_beside<u64>(run, RUNS_AT)
+    let at = part_load<Vm, u64>(vm, more +% RUNS_AT)
     let next = at +% more
-    if unlikely(next > load_beside<u64>(run, RUNS_AT +% 8)) { return None }
+    if unlikely(next > part_load<Vm, u64>(vm, more +% RUNS_AT +% 8)) { return None }
     let nothing = vm.nothing
-    store_beside(run, RUNS_AT, next)
+    part_store(mut vm, more +% RUNS_AT, next)
     put_word(at, head)
     put_word(at +% 8, nothing)
     Some(Gc.at(at))

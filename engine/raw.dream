@@ -3,8 +3,8 @@
 use std.intrinsics.{
     addr_of, atomic_add, atomic_and, atomic_cas, atomic_change, atomic_load, atomic_or, atomic_peek,
     atomic_put, atomic_replace, atomic_store, atomic_sub, atomic_xchg, foreign_pointer, int_to_ptr,
-    mut_slice_from_raw, prefetch, ptr_cast, ptr_set, simd_load, simd_store, size_of, slice_from_raw,
-    slice_ptr, watch_table, addr_of_mut
+    loose_cast, mut_slice_from_raw, prefetch, ptr_cast, ptr_set, simd_load, simd_store, size_of,
+    slice_from_raw, slice_ptr, watch_table, addr_of_mut
 }
 use layout.Cell
 use std.memory.{alone, inside, ready}
@@ -189,7 +189,30 @@ pub fn place_of<T>(it: T) -> u64 {
 }
 
 @inline
-pub fn place_of_mut<T>(mut it: T) -> u64 { addr_of_mut(mut it).address() as u64 }
+fn part<T, U>(it: ptr<T>, skip: u64, n: usize) -> ptr<U>
+    ensures ready(result, n) && inside(result, n)
+{
+    reach(loose_cast<u8, U>(reach(loose_cast<T, u8>(it), skip as usize, n)), 0, n)
+}
+
+@inline
+pub fn parts_of<T, U>(it: T, n: usize) -> [U] from it
+    ensures result.len == n
+{
+    if size_of<T>() <= PASSED_BY_VALUE { panic("a copy has another place") }
+    slice_from_raw(part<T, U>(addr_of(it), 0, n), n)
+}
+
+@inline
+pub fn part_load<T, U: Copy>(it: T, skip: u64) -> U {
+    if size_of<T>() <= PASSED_BY_VALUE { panic("a copy has another place") }
+    part<T, U>(addr_of(it), skip, 1).load()
+}
+
+@inline
+pub fn part_store<T, U: Copy>(mut it: T, skip: u64, value: U) {
+    part<T, U>(addr_of_mut(mut it), skip, 1).store(value)
+}
 
 @inline
 pub fn here() -> usize {
@@ -304,7 +327,7 @@ test "a large thing is asked for its own place" {
     var pair = Pair { one: Large { words: [1; 7] }, two: Large { words: [2; 7] } }
     let at = place_of(pair.two)
     expect at == addr_of(pair.two).address() as u64 && at == place_of(pair.one) + 56
-    store_nth<u64>(place_of_mut(mut pair.one), 8, 5)
+    part_store(mut pair.one, 64, 5u64)
     expect pair.two.words[1] == 5 && load_nth<u64>(at, 1) == 5
 }
 
