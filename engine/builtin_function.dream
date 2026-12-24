@@ -4,6 +4,7 @@ use compile.compile_function
 use frame.Regs
 use function.{BOUND_BYTES, bound_args, proto_from}
 use gc.barrier_cell
+use keys.prototype_of
 use layout.{
     ARRAY, ASYNC_GENERATOR, BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, EXOTIC,
     FUNCTION as SCRIPT, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, PROXY, SLOW_ELEMENTS,
@@ -254,7 +255,7 @@ fn function_bind(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     if !this.is_callable() { fail type_error(mut vm, "Bind must be called on a function") }
     let Some(target) = this.object() else { return UNDEFINED }
-    let above = above_of(mut vm, target)?
+    let above = prototype_of(mut vm, target)?
     let n = args.len -| 1
     let o = vm.object_of_kind(BOUND_FUNCTION, BOUND_BYTES as usize + n * 8, above)?
     let b: Gc<Bound> = o.to()
@@ -333,13 +334,6 @@ fn function_has_instance(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.bool(ordinary_has_instance(mut vm, this, arg(args, 0))?)
 }
 
-fn above_of(mut vm: Vm, o: Gc<Object>) -> Link<Object>
-    fails Thrown
-{
-    if o.kind() == PROXY { fail type_error(mut vm, "not there yet") }
-    vm.proto_of(o)
-}
-
 pub fn ordinary_has_instance(mut vm: Vm, c: Value, v: Value) -> bool
     fails Thrown
 {
@@ -354,10 +348,10 @@ pub fn ordinary_has_instance(mut vm: Vm, c: Value, v: Value) -> bool
     let Some(proto) = vm.get(c, prototype)?.object() else {
         fail type_error(mut vm, "Function has non-object prototype in instanceof check")
     }
-    var at = above_of(mut vm, o)?
+    var at = prototype_of(mut vm, o)?
     while at.get() is Some(above) {
         if above == proto { return true }
-        at = above_of(mut vm, above)?
+        at = prototype_of(mut vm, above)?
     }
     false
 }

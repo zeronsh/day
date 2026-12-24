@@ -1,15 +1,14 @@
-use calls.{call, native_low, op_unwind, too_deep}
+use builtin_function.{instance_of, ordinary_has_instance}
+use calls.op_unwind
 use frame.{Pc, Slot}
 use iterate.is_quick
 use key.Key
-use keys.prototype_of
 use layout.{
-    BOUND_FUNCTION, Bound, Cell, FUNCTION, Gc, Link, NATIVE_FUNCTION, OBJECT, Object, PROXY,
+    Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY,
     SLOW_ELEMENTS, Thrown
 }
-use native.arg
 use property.{
-    OWN, at_offset, cache_epoch, entry, get_known, is_ready_key, known_slot, locate, mega_fill,
+    OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill,
     mega_find, neighbor, pack, shape_in, tag_of, undefined_slot
 }
 use quick
@@ -94,56 +93,10 @@ fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> bool
                 pc.put(0, pack(o.cell.shape, offset as i32 as u32))
                 pc.put(1, epoch as u64)
             }
-            return is_instance(mut vm, c, v)?
+            return ordinary_has_instance(mut vm, c, v)?
         }
     }
     instance_of(mut vm, v, c)?
-}
-
-pub fn instance_of(mut vm: Vm, v: Value, c: Value) -> bool
-    fails Thrown
-{
-    if !c.is_object() {
-        fail type_error(mut vm, "Right-hand side of 'instanceof' is not an object")
-    }
-    let method = vm.get(c, vm.names.Symbol_hasInstance)?
-    if !method.is_nullish() {
-        if !method.is_callable() {
-            fail type_error(mut vm, "Symbol.hasInstance is not a function")
-        }
-        return call(mut vm, method, c, [v])?.truthy()
-    }
-    if !c.is_callable() {
-        fail type_error(mut vm, "Right-hand side of 'instanceof' is not callable")
-    }
-    is_instance(mut vm, c, v)?
-}
-
-pub fn is_instance(mut vm: Vm, c: Value, v: Value) -> bool
-    fails Thrown
-{
-    if !c.is_callable() { return false }
-    if c.of_kind<Bound>(BOUND_FUNCTION) is Some(bound) {
-        if native_low(vm) { fail too_deep(mut vm) }
-        return instance_of(mut vm, v, Value { bits: bound.target.bits })?
-    }
-    let Some(o) = v.object() else { return false }
-    let wanted = get_known(mut vm, c, vm.names.prototype)?
-    if !wanted.is_object() {
-        fail type_error(mut vm, "Function has non-object prototype in instanceof check")
-    }
-    var at = prototype_of(mut vm, o)?
-    while at.get() is Some(p) {
-        if p.bits == wanted.bits { return true }
-        at = prototype_of(mut vm, p)?
-    }
-    false
-}
-
-pub fn has_instance(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    Value.bool(is_instance(mut vm, this, arg(args, 0))?)
 }
 
 @op

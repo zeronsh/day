@@ -1,3 +1,4 @@
+use builtin_function.restricted
 use bytecode.Ins
 use calls.{arguments_fill, frame_argc, is_entry, op_unwind, stack_low}
 use create.{copy_pairs, fill_array}
@@ -8,13 +9,11 @@ use layout.{
     ARGUMENTS, Arguments, BOX, Box, CLASS_CTOR, Cell, Code, EXOTIC, FUNCTION, Function, Gc, Link,
     NATIVE_FUNCTION, NativeFunction, Object, SLOW_ELEMENTS, Shape, Thrown
 }
-use native.native_new
 use object.accessor_new
 use quick
-use shape.{ACCESSOR, FREEZE, HIDDEN}
+use shape.{ACCESSOR, HIDDEN}
 use std.cpu.{likely, unlikely}
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
-use throw.type_error
 use value.{EMPTY, Value}
 use vm.Vm
 
@@ -35,32 +34,10 @@ const NAMED_SLOTS: u8 = 3
 
 pub struct Kit {
     pub values: Value = EMPTY
-    pub thrower: Value = EMPTY
     guard: Value = EMPTY
     strict: Link<Shape> = Link.none()
     sloppy: Link<Shape> = Link.none()
     heads: [u64; 2] = [0, 0]
-}
-
-fn refuse(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail type_error(
-        mut vm,
-        "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"
-    )
-}
-
-pub fn thrower(mut vm: Vm) -> Value
-    fails Thrown
-{
-    let held = vm.arguments.thrower
-    if held.object() is Some(o) && vm.proto_of(o).bits == vm.protos.function.bits { return held }
-    let name = vm.empty()
-    let f = native_new(mut vm, name, 0, refuse)?
-    vm.restrict(f.to(), FREEZE)?
-    vm.arguments.thrower = f.value()
-    f.value()
 }
 
 fn shape_with(mut vm: Vm, last: u8) -> Gc<Shape>
@@ -84,7 +61,7 @@ fn kit_open(mut vm: Vm)
     fails Thrown
 {
     if vm.protos.array.get() is Some(array) { vm.materialize(array)? }
-    let f = thrower(mut vm)?
+    let f = restricted(mut vm)?
     vm.arguments.guard = accessor_new(mut vm, f, f)?.value()
     let strict = shape_with(mut vm, ACCESSOR)?
     let sloppy = shape_with(mut vm, HIDDEN)?
