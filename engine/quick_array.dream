@@ -26,7 +26,11 @@ pub fn op_array_push() {
     if head & (KINDS | FIXED) != ARRAY as u32 { jump! { op_call_instead } }
     let held = o.extent()
     let n = held.len
-    if unlikely(vm.shapes.indexed_protos) { jump! { op_call_instead } }
+    if unlikely(vm.shapes.indexed_protos) &&
+        o.cell.shape != vm.array_header as u32
+    {
+        jump! { op_call_instead }
+    }
     if unlikely(n as i32 >= held.cap as i32) { jump! { op_push_grow } }
     let (x, grown) = (f.get(5), n +% 1)
     o.element_put(n, x)

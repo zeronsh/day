@@ -362,7 +362,7 @@ pub fn is_dense_array(mut vm: Vm, o: Gc<Object>) -> bool
     fails Thrown
 {
     vm.elements_settle(o)?
-    o.kind() == ARRAY && !o.is_sparse() && !vm.shapes.indexed_protos
+    o.kind() == ARRAY && !o.is_sparse() && vm.bare_above(o)
 }
 
 fn extend_from(mut vm: Vm, list: Gc<Object>, o: Gc<Object>, from: u32)
@@ -408,7 +408,7 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     if cell.kind == ARGUMENTS {
         let o: Gc<Object> = Gc.at(v.bits)
         let n = arguments_shown(vm, o)
-        if n == 0 || vm.shapes.indexed_protos { return false }
+        if n == 0 || !vm.bare_above(o) { return false }
         vm.array_extend(list, Regs { at: o.element(0).at }.values(n as u64), true)?
         return true
     }

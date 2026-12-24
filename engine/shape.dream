@@ -58,6 +58,7 @@ pub struct Shapes {
     pub blank: Link<Sparse> = Link.none()
     pub booting: bool = false
     pub indexed_protos: bool = false
+    pub arrays_raised: bool = false
     pub building: u64 = 0
     pub room: usize = 0
 }
@@ -382,7 +383,33 @@ impl Vm {
         let Some(p) = proto.get() else { return }
         if p.cell.flags & IS_PROTO != 0 { return }
         p.now().cell.flags |= IS_PROTO
-        if self.has_elements(p) { self.shapes.indexed_protos = true } else { p.forget_room() }
+        if self.has_elements(p) { self.proto_indexed(p) } else { p.forget_room() }
+    }
+
+    @inline
+    pub fn is_above_arrays(self, p: Gc<Object>) -> bool {
+        p.bits == self.protos.array.bits || p.bits == self.protos.object.bits
+    }
+
+    @cold
+    @noinline
+    pub fn proto_indexed(mut self, p: Gc<Object>) {
+        self.shapes.indexed_protos = true
+        if self.is_above_arrays(p) { self.arrays_raise() }
+    }
+
+    @cold
+    pub fn arrays_raise(mut self)
+        ensures self.array_header == 0
+    {
+        self.shapes.arrays_raised = true
+        self.array_header = 0
+    }
+
+    pub fn array_header_known(mut self, s: Gc<Shape>)
+        ensures self.shapes.arrays_raised implies self.array_header == 0
+    {
+        self.array_header = if self.shapes.arrays_raised { 0 } else { s.header }
     }
 
     pub fn shape_extend(mut self, s: Gc<Shape>, key: Key, attrs: u8) -> Gc<Shape>?

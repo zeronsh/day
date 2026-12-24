@@ -258,7 +258,7 @@ impl Vm {
         let s = self.shape_root(proto, ARRAY, 0)?
         if !proto.is_none() {
             self.shapes.array = s.link()
-            self.array_header = s.header
+            self.array_header_known(s)
         }
         s
     }
@@ -389,7 +389,9 @@ impl Vm {
     }
     fn storage_put(mut self, o: Gc<Object>, fresh: Storage, len: u32) {
         o.now().bf = fresh.bf as usize
-        let hides = o.has(IS_PROTO) && !self.shapes.indexed_protos
+        let open = self.shapes.arrays_raised ||
+            self.shapes.indexed_protos && !self.is_above_arrays(o)
+        let hides = o.has(IS_PROTO) && !open && fresh.cap & SPARSE_CAP == 0
         o.extent().write(Extent { len, cap: if hides { 0 } else { fresh.cap } })
         self.object_changed(o)
         barrier_cell(mut self, o.cell())
@@ -418,7 +420,7 @@ impl Vm {
         fails Thrown
     {
         if o.has(IS_PROTO) {
-            self.shapes.indexed_protos = true
+            self.proto_indexed(o)
             self.object_changed(o)
         }
         var want = need
@@ -596,7 +598,7 @@ impl Vm {
         fails Thrown
     {
         if o.has(IS_PROTO) {
-            self.shapes.indexed_protos = true
+            self.proto_indexed(o)
             self.object_changed(o)
         }
         if !o.is_sparse() {

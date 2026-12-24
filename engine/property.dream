@@ -950,6 +950,13 @@ fn store_past(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value, how: u8) ->
     2
 }
 
+@noinline
+fn resized(mut vm: Vm, o: Gc<Object>, v: Value) -> bool
+    fails Thrown
+{
+    o.kind() == ARRAY && v.is_int() && v.to_int() >= 0 && vm.array_set_length(o, v.to_int() as u32)?
+}
+
 pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site: Pc?)
     fails Thrown
 {
@@ -959,6 +966,7 @@ pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site:
             vm.materialize(o)?
             if !o.has(EXOTIC) && mega_store(mut vm, o, key, v) { return }
         }
+        if key == vm.names.length && resized(mut vm, o, v)? { return }
         if outgrown_far(mut vm, o, key, v)? { return }
         match locate_store(mut vm, o, key, defines)? {
             Mine(slot, attrs) => {
@@ -1260,7 +1268,16 @@ fn op_get_elem_absent() {
         r.get(pc.third(i))
     }
     if x.bits < t { jump! { op_get_elem_other } }
-    if x.to_int() < 0 || vm.shapes.indexed_protos { jump! { op_get_elem_slow } }
+    if x.to_int() < 0 { jump! { op_get_elem_slow } }
+    if unlikely(vm.shapes.indexed_protos) { jump! { op_get_elem_beyond } }
+    r.set(i.target(), UNDEFINED)
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_elem_beyond() {
+    if !vm.bare_above(Gc.at(r.get(pc.second(i)).bits)) { jump! { op_get_elem_slow } }
     r.set(i.target(), UNDEFINED)
     go! {}
 }

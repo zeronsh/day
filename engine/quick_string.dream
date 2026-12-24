@@ -16,15 +16,20 @@ pub const POINT: usize = 1
 pub const CHAR: usize = 2
 pub const AT: usize = 3
 
-pub const NARROW_HEAD: u64 = (STRING as u64 | (STR_LATIN1 as u64) << 8) << 32
-pub const NARROW_HEADS: u64 = (0xff | (STR_LATIN1 | STR_ROPE) as u64 << 8) << 32
+const NARROW: u64 = STRING as u64 | STR_LATIN1 as u64 << 8
+const FORMS: u64 = 0x100 * (STR_LATIN1 | STR_ROPE) as u64 + 0x100
 pub const SLICE_BIT: u64 = STR_SLICE as u64 << 40
 
 const NO_UNIT: u32 = u32.MAX
 
+law no_other_flag_is_part_of_the_form { FORMS == 0x400 && STR_LATIN1 | STR_ROPE == 3 }
+
+@inline
+fn leaf_form(head: u64) -> u64 { head / 0x1_0000_0000 % FORMS }
+
 @inline
 pub fn is_narrow_at(head: u64, v: Value, n: u32) -> bool {
-    head & NARROW_HEADS == NARROW_HEAD && n < Gc<Text>.at(v.bits).len
+    leaf_form(head) == NARROW && n < Gc<Text>.at(v.bits).len
 }
 
 @inline
@@ -38,9 +43,19 @@ pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
 }
 
 @inline
+fn wide_unit(head: u64, v: Value, n: u32) -> u32 {
+    let from = if head & SLICE_BIT == 0 {
+        v.bits
+    } else {
+        word_at(v.bits +% 16) +% word_at(v.bits +% 24) *% 2
+    }
+    Gc<Text>.at(from).wide(n as usize, 1)[0] as u32
+}
+
+@inline
 pub fn narrow_at(s: Gc<Text>) -> u64? {
     let head = word_at(s.bits)
-    if head & NARROW_HEADS != NARROW_HEAD { None } else { Some(bytes_from(head, s.value())) }
+    if leaf_form(head) != NARROW { None } else { Some(bytes_from(head, s.value())) }
 }
 
 @inline
@@ -74,28 +89,22 @@ pub fn op_unit<const WHAT: usize>() {
     let head = word_at(v.bits)
     var n = x.bits as u32
     if WHAT == AT && n >> 31 != 0 { n +%= Gc<Text>.at(v.bits).len }
-    if !is_narrow_at(head, v, n) || pc.third(i) == 0 {
-        if WHAT >= CHAR { jump! { op_call_instead } }
-        jump! { op_unit_far<WHAT> }
+    if unlikely(n >= Gc<Text>.at(v.bits).len) || pc.third(i) == 0 { jump! { op_call_instead } }
+    let unit = if likely(leaf_form(head) == NARROW) {
+        narrow_unit(head, v, n) as u32
+    } else {
+        if leaf_form(head) != STRING as u64 { jump! { op_call_instead } }
+        let unit = wide_unit(head, v, n)
+        if WHAT >= CHAR && unit >= 256 || WHAT == POINT && unit / 0x800 == 27 {
+            jump! { op_call_instead }
+        }
+        unit
     }
-    let unit = narrow_unit(head, v, n)
     r.set(i.target(), if WHAT >= CHAR {
         Value { bits: vm.atoms.chars[unit as usize].bits }
     } else {
         Value { bits: t | unit as u64 }
     })
-    let pc = pc.on(1)
-    go! {}
-}
-
-@op
-@noinline
-fn op_unit_far<const WHAT: usize>() {
-    let f = r.above(pc.second(i) as u64 + 4)
-    if pc.third(i) == 0 { jump! { op_call_instead } }
-    let unit = unit_at(f.get(0), f.get(1), t, m)
-    if unit == NO_UNIT || WHAT == POINT && unit / 0x800 == 27 { jump! { op_call_instead } }
-    r.set(i.target(), Value { bits: t | unit as u64 })
     let pc = pc.on(1)
     go! {}
 }
@@ -118,7 +127,7 @@ pub fn op_cut() {
     let (v, from) = (f.get(0), f.get(1).bits -% t)
     if v.bits & m != 0 || pc.third(i) -% 1 > 1 { jump! { op_call_instead } }
     let (head, len) = (word_at(v.bits), Gc<Text>.at(v.bits).len as u64)
-    if head & NARROW_HEADS != NARROW_HEAD { jump! { op_call_instead } }
+    if leaf_form(head) != NARROW { jump! { op_call_instead } }
     var end = len
     if pc.third(i) == 2 {
         let to = f.get(2).bits -% t
@@ -193,8 +202,8 @@ pub fn op_search() {
     if (v.bits | p.bits) & m != 0 || count -% 1 > 1 { jump! { op_call_instead } }
     let (head, other) = (word_at(v.bits), word_at(p.bits))
     let (n, w) = (Gc<Text>.at(v.bits).len as u64, Gc<Text>.at(p.bits).len as u64)
-    if head & NARROW_HEADS != NARROW_HEAD ||
-        other & NARROW_HEADS != NARROW_HEAD ||
+    if leaf_form(head) != NARROW ||
+        leaf_form(other) != NARROW ||
         w == 0
     {
         jump! { op_call_instead }
