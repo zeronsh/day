@@ -922,27 +922,45 @@ fn string_split(mut vm: Vm, this: Value, args: [Value]) -> Value
     if wanted.len() == 0 {
         return split_units(mut vm, text, min(text.len(), limit as usize))?.value()
     }
+    if wanted.len() > 1 { return split_far(mut vm, s, text, wanted, limit as usize)?.value() }
     var spots = Spots.of(text, wanted.at(0))
-    let one = wanted.len() == 1
-    var (n, room) = (limit as usize, 0u32)
-    if one {
-        var counted = spots
-        n = counted.count(n - 1) + 1
-        room = n as u32
-    }
-    let a = vm.array_new(0, room)?
+    var counted = spots
+    let n = counted.count(limit as usize - 1) + 1
+    if n == 1 && limit > 1 { return vm.array_of([s.value()])?.value() }
+    let a = vm.array_new(0, n as u32)?
     var done = 0usize
     for _ in 0..n
         invariant done <= text.len()
     {
-        let next = if one { spots.one() } else { text.find(wanted, done) }
+        let next = spots.one()
+        let end = min(next.or(text.len()), text.len())
+        let part = piece(mut vm, s, text, done, end)?
+        vm.array_push(a, part.value())?
+        if next is None { break }
+        done = min(end + 1, text.len())
+    }
+    a.value()
+}
+
+@noinline
+fn split_far(mut vm: Vm, s: Gc<Text>, text: Chars, wanted: Chars, most: usize) -> Gc<Object>
+    fails Thrown
+{
+    var next = text.find(wanted, 0)
+    if next is None { return vm.array_of([s.value()])? }
+    let a = vm.array_new(0, 3)?
+    var done = 0usize
+    for _ in 0..most
+        invariant done <= text.len()
+    {
         let end = min(next.or(text.len()), text.len())
         let part = piece(mut vm, s, text, done, end)?
         vm.array_push(a, part.value())?
         if next is None { break }
         done = min(end + wanted.len(), text.len())
+        next = text.find(wanted, done)
     }
-    a.value()
+    a
 }
 
 fn turned(mut vm: Vm, this: Value, up: bool) -> Value
