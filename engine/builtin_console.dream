@@ -45,11 +45,14 @@ fn console_error(mut vm: Vm, this: Value, args: [Value]) -> Value
     console_write(mut vm, ERRORS, true, args)?
 }
 
+const SMALL: usize = 0x1000
+
 fn console_write(mut vm: Vm, file: usize, formats: bool, args: [Value]) -> Value
     fails Thrown
 {
     let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
+    var wide = true
+    defer vm.scratch.close(wide)
     provide Alloc = Fixed { buffer: mut mark.place() }
     var out: Vec<u8> = []
     var used = 0usize
@@ -62,6 +65,7 @@ fn console_write(mut vm: Vm, file: usize, formats: bool, args: [Value]) -> Value
     }
     out.push(b'\n')
     put_out(file, out)
+    wide = out.len > SMALL
     UNDEFINED
 }
 

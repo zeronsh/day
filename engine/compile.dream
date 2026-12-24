@@ -398,7 +398,7 @@ fn source_of(mut vm: Vm, name: [u8], text: Gc<Text>) -> Gc<Source>
     fails Thrown
 {
     let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
+    defer vm.scratch.close(text.len as u64 > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place() }
     let bytes = bytes_of(mut vm, text)?
     let source = source_new(mut vm, name, bytes, [])?
@@ -434,7 +434,8 @@ fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -
     fails Thrown
 {
     let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
+    var wide = true
+    defer vm.scratch.close(wide)
     provide Alloc = Fixed { buffer: mut mark.place() }
     let mode = generator as usize + is_async as usize * 2
     var text = PREFIXES[mode].bytes().to_vec()
@@ -453,6 +454,7 @@ fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -
     text.extend(b"\n}")
     let source = source_new(mut vm, b"anonymous", text, [])?
     refer(vm, source)
+    wide = source.bytes > SMALL
     (source, params_end)
 }
 

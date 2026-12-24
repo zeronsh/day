@@ -425,12 +425,13 @@ fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32
     fails Thrown
 {
     let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
+    defer vm.scratch.close(a.len() > SMALL || b.len() > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place() }
     vm.forms.compare(a, b)
 }
 
 const NORMAL_WORK: i64 = 16
+const SMALL: usize = 0x1000
 const NAMES: [str; 4] = ["NFC", "NFD", "NFKC", "NFKD"]
 const FORMS: [Form; 4] = [Nfc, Nfd, Nfkc, Nfkd]
 
@@ -458,7 +459,7 @@ fn normalized(mut vm: Vm, s: Gc<Text>, form: Form) -> Gc<Text>
     if surely_normal(text, form) == text.len() { return s }
     if !claim(mut vm, text.len() as i64 * NORMAL_WORK) { fail ran_out(mut vm) }
     let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
+    defer vm.scratch.close(text.len() > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place() }
     let Some(units) = vm.forms.normalize(text, form) else { return s }
     text_of(mut vm, Wide(units))?
