@@ -1,0 +1,243 @@
+use builtin_json.text_parsed
+use callback.{Callback, callback_open}
+use calls.{native_low, too_deep}
+use json_parse.{Source, string_long}
+use json_text.{number, skip, string_scan}
+use key.{Key, NONE}
+use keys.{STRINGS, own_keys}
+use layout.{Gc, Link, Object, Text, Thrown}
+use object.{DATA, Desc}
+use property.get_known
+use shape.ENUMERABLE
+use string.slice
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+const PARTS: i64 = 4
+const VALUE: i64 = 0
+const NAME: i64 = 1
+const START: i64 = 2
+const NEXT: i64 = 3
+const NO_RECORD: i64 = -1
+const REPEATED: i32 = -1
+
+@inline
+fn part(list: Gc<Object>, record: i64, which: i64) -> Value {
+    list.element((record *% PARTS +% which) as u32).get()
+}
+
+@inline
+fn next_of(list: Gc<Object>, record: i64) -> i64 { part(list, record, NEXT).to_int() as i64 }
+
+fn unit<T: Source>(text: [T], i: usize) -> u32
+    ensures result != 0 implies i < text.len
+{
+    if i < text.len { text[i].code() } else { 0 }
+}
+
+fn word_len(c: u32) -> usize { if c == b'f' as u32 { 5 } else { 4 } }
+
+fn value_end<T: Source>(text: [T], i: usize) -> usize {
+    let c = unit(text, i)
+    if c == 0 { return text.len }
+    if c == b'"' as u32 {
+        let body = string_scan(text, i + 1) catch { _ => return text.len }
+        return body.end + 1
+    }
+    if c < b'a' as u32 {
+        let (_, end) = number(text, i) catch { _ => return text.len }
+        return end
+    }
+    i +% word_len(c)
+}
+
+fn held(mut vm: Vm, v: Value, key: Key) -> Value
+    fails Thrown
+{
+    if v.object() is Some(o) && vm.get_own(o, key)? is Some(own) { own.value } else { EMPTY }
+}
+
+fn past<T: Source>(text: [T], i: usize) -> usize {
+    if i >= text.len { return text.len }
+    skip(text, i)
+}
+
+fn recorded<T: Source>(
+    mut vm: Vm,
+    text: [T],
+    list: Gc<Object>,
+    from: usize,
+    v: Value,
+    key: Key
+) -> usize
+    fails Thrown
+{
+    if native_low(vm) { fail too_deep(mut vm) }
+    let start = past(text, from)
+    let record = list.count() / PARTS
+    vm.array_extend(list, [v, key.value(), Value.int(start as i32), Value.int(0)])?
+    let c = unit(text, start)
+    var i = start
+    if c == b'{' as u32 || c == b'[' as u32 {
+        var n = 0u32
+        i = past(text, start +% 1)
+        while i < text.len && unit(text, i) != c + 2 {
+            var name = Key.of_index(n)
+            if c == b'{' as u32 {
+                let (s, after) = string_long(mut vm, text, i + 1)?
+                name = vm.key_of(s)?
+                i = past(text, after) +% 1
+            }
+            let child = held(mut vm, v, name)?
+            i = past(text, recorded(mut vm, text, list, i, child, name)?)
+            n +%= 1
+            if unit(text, i) == b',' as u32 { i = past(text, i +% 1) }
+        }
+        i +%= 1
+        if c == b'{' as u32 && v.object() is Some(o) {
+            if own_keys(mut vm, o, STRINGS)?.count() != n as i64 {
+                list.element((record *% PARTS +% START) as u32).set(Value.int(REPEATED))
+            }
+        }
+    } else {
+        i = value_end(text, start)
+    }
+    let after = Value.int((list.count() / PARTS) as i32)
+    list.element((record *% PARTS +% NEXT) as u32).set(after)
+    i
+}
+
+struct Reviver {
+    run: Callback
+    text: Gc<Text>
+    list: Gc<Object>
+}
+
+struct Children {
+    list: Gc<Object>
+    record: i64
+    first: i64
+    at: i64
+    stop: i64
+    index: Link<Object> = Link.none()
+}
+
+impl Children {
+    fn of(list: Gc<Object>, record: i64) -> Children {
+        let (at, stop) = if record < 0 { (0, 0) } else { (record +% 1, next_of(list, record)) }
+        Children { list, record, first: at, at, stop }
+    }
+    fn next(mut self) -> i64 {
+        if self.at >= self.stop { return NO_RECORD }
+        let found = self.at
+        self.at = next_of(self.list, found)
+        found
+    }
+    fn named(mut self, mut vm: Vm, key: Key) -> i64
+        fails Thrown
+    {
+        if self.first >= self.stop { return NO_RECORD }
+        if self.index.is_none() {
+            let repeats = part(self.list, self.record, START) == Value.int(REPEATED)
+            let near = self.at < self.stop && part(self.list, self.at, NAME) == key.value()
+            if near && !repeats { return self.next() }
+            let index = vm.object_new(Link.none(), 0)?
+            var record = self.first
+            while record < self.stop {
+                vm.put(index, Key { bits: part(self.list, record, NAME).bits }, Value.long(record))?
+                record = next_of(self.list, record)
+            }
+            self.index = index.link()
+        }
+        let Some(index) = self.index.get() else { return NO_RECORD }
+        let found = held(mut vm, index.value(), key)?
+        if found.is_int() { found.to_int() as i64 } else { NO_RECORD }
+    }
+}
+
+pub fn shown_names(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
+    fails Thrown
+{
+    let all = own_keys(mut vm, o, STRINGS)?
+    let shown = vm.array_new(0)?
+    for i in 0..all.count() {
+        let v = all.element(i as u32).get()
+        if vm.get_own(o, Key { bits: v.bits })? is Some(own) && own.attrs & ENUMERABLE != 0 {
+            vm.array_push(shown, v)?
+        }
+    }
+    shown
+}
+
+impl Reviver {
+    fn source(self, mut vm: Vm, record: i64) -> Value
+        fails Thrown
+    {
+        let text = self.text
+        let from = part(self.list, record, START).to_int() as usize
+        let to = match vm.chars(text)? {
+            Narrow(bytes) => value_end(bytes, from)
+            Wide(units) => value_end(units, from)
+        }
+        if from > to || to > text.len as usize { return UNDEFINED }
+        slice(mut vm, text, from, to)?.value()
+    }
+    fn revived(self, mut vm: Vm, holder: Gc<Object>, key: Key, from: i64) -> Value
+        fails Thrown
+    {
+        if native_low(vm) { fail too_deep(mut vm) }
+        let v = vm.get(holder.value(), key)?
+        var record = from
+        if record >= 0 && !vm.same_value(part(self.list, record, VALUE), v)? { record = NO_RECORD }
+        let context = vm.object_new(vm.protos.object, 2)?
+        if v.object() is Some(o) {
+            var children = Children.of(self.list, record)
+            if vm.is_array(v)? {
+                for i in 0..vm.length_of(o)? {
+                    let name = vm.key_of_long(i)?
+                    self.member(mut vm, o, name, children.next())?
+                }
+            } else {
+                let names = shown_names(mut vm, o)?
+                for i in 0..names.count() {
+                    let name = Key { bits: names.element(i as u32).get().bits }
+                    self.member(mut vm, o, name, children.named(mut vm, name)?)?
+                }
+            }
+        } else if record >= 0 {
+            let source = self.source(mut vm, record)?
+            vm.put(context, vm.names.source, source)?
+        }
+        var run = self.run
+        run.this = holder.value()
+        let name = vm.key_value(key)?
+        run.three(mut vm, name, v, context.value())?
+    }
+    fn member(self, mut vm: Vm, o: Gc<Object>, key: Key, record: i64)
+        fails Thrown
+    {
+        let v = self.revived(mut vm, o, key, record)?
+        if v.is_undefined() {
+            let _ = vm.delete_prop(o, key)?
+        } else {
+            let _ = vm.define_own(o, key, Desc { value: v, ..DATA }, false)?
+        }
+    }
+}
+
+pub fn text_revived(mut vm: Vm, text: Gc<Text>, reviver: Value) -> Value
+    fails Thrown
+{
+    let v = text_parsed(mut vm, text)?
+    let list = vm.array_new(0)?
+    let _ = match vm.chars(text)? {
+        Narrow(bytes) => recorded(mut vm, bytes, list, 0, v, NONE)?
+        Wide(units) => recorded(mut vm, units, list, 0, v, NONE)?
+    }
+    let root = vm.object_new(vm.protos.object, 1)?
+    vm.put(root, vm.names.empty, v)?
+    let run = callback_open(mut vm, reviver, UNDEFINED, 3)?
+    let done = Reviver { run, text, list }.revived(mut vm, root, vm.names.empty, 0)?
+    run.close(mut vm)
+    done
+}

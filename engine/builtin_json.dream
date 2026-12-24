@@ -1,10 +1,18 @@
 use json_parse.parsed
-use layout.{Gc, Text, Thrown}
+use json_revive.text_revived
+use layout.{Gc, Link, RAW_JSON, Text, Thrown, Wrapper}
 use native.{Member, arg, method, tag}
+use shape.{ENUMERABLE, FREEZE}
+use throw.syntax_error
 use value.Value
 use vm.Vm
 
-pub const JSON: [Member; 2] = [method("parse", 2, json_parse), tag("JSON")]
+pub const JSON: [Member; 4] = [
+    method("parse", 2, json_parse),
+    method("rawJSON", 1, json_raw),
+    method("isRawJSON", 1, json_is_raw),
+    tag("JSON")
+]
 
 pub fn text_parsed(mut vm: Vm, text: Gc<Text>) -> Value
     fails Thrown
@@ -19,5 +27,37 @@ fn json_parse(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let text = vm.to_text(arg(args, 0))?
+    let reviver = arg(args, 1)
+    if reviver.is_callable() { return text_revived(mut vm, text, reviver)? }
     text_parsed(mut vm, text)?
+}
+
+fn is_outside(unit: u16) -> bool {
+    match unit {
+        9 | 10 | 13 | 32 | 91 | 123 => true
+        _ => false
+    }
+}
+
+fn json_raw(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    if text.len == 0 { fail syntax_error(mut vm, "Unexpected end of JSON input") }
+    let units = vm.chars(text)?
+    if is_outside(units.at_or(0)) || is_outside(units.at_or(text.len as usize - 1)) {
+        fail syntax_error(mut vm, "Invalid value for JSON.rawJSON")
+    }
+    let _ = text_parsed(mut vm, text)?
+    let o = vm.object_of_kind(RAW_JSON, 24, Link.none())?
+    o.to<Wrapper>().now().value = text.value()
+    vm.put(o, vm.names.rawJSON, text.value(), ENUMERABLE)?
+    vm.restrict(o, FREEZE)?
+    o.value()
+}
+
+fn json_is_raw(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(arg(args, 0).of_kind<Wrapper>(RAW_JSON) is Some(_))
 }
