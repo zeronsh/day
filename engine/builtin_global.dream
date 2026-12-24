@@ -1,3 +1,21 @@
-use native.Member
+use builtin_number.{global_is_finite, global_is_nan, parse_float_function, parse_int_function}
+use layout.Thrown
+use native.{Member, frozen, made, method, real}
+use value.{UNDEFINED, Value}
+use vm.Vm
 
-pub const GLOBALS: [Member; 0] = []
+pub const GLOBALS: [Member; 7] = [
+    frozen("undefined", undefined_itself),
+    real("NaN", f64.NAN),
+    real("Infinity", f64.INFINITY),
+    made("parseFloat", parse_float_function),
+    made("parseInt", parse_int_function),
+    method("isFinite", 1, global_is_finite),
+    method("isNaN", 1, global_is_nan)
+]
+
+fn undefined_itself(mut vm: Vm) -> Value
+    fails Thrown
+{
+    UNDEFINED
+}

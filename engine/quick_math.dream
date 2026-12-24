@@ -1,0 +1,83 @@
+use calls.op_call_native
+use frame.Regs
+use interp.{as_double, as_number, from_double, narrowed}
+use step.{go, jump, op}
+use value.Value
+use vm.Vm
+
+pub const FLOOR: usize = 0
+pub const CEIL: usize = 1
+pub const TRUNC: usize = 2
+
+@op
+pub fn op_round<const F: usize>() {
+    let v = r.pick(i.b() as u64 + 5)
+    if i.c() == 0 || v.bits & t == 0 { jump! { op_call_native } }
+    if v.bits >= t {
+        r.set(i.a(), v)
+        let pc = pc.on(1)
+        go! {}
+    }
+    let x = as_double(v, t)
+    let y = match F {
+        FLOOR => x.floor()
+        CEIL => x.ceil()
+        _ => x.trunc()
+    }
+    r.set(i.a(), narrowed(y, t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_sqrt() {
+    let v = r.pick(i.b() as u64 + 5)
+    if i.c() == 0 || v.bits & t == 0 { jump! { op_call_native } }
+    r.set(i.a(), narrowed(as_number(v, t).sqrt(), t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_abs() {
+    let v = r.pick(i.b() as u64 + 5)
+    if i.c() == 0 || v.bits & t == 0 { jump! { op_call_native } }
+    if v.bits >= t {
+        let x = v.bits as u32 as i32
+        if x == i32.MIN { jump! { op_call_native } }
+        r.set(i.a(), Value { bits: t | x.magnitude() as u64 })
+        let pc = pc.on(1)
+        go! {}
+    }
+    r.set(i.a(), from_double(as_double(v, t).abs(), t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_imul() {
+    let f = r.above(i.b() as u64 + 5)
+    let (a, b) = (f.get(0), f.get(1))
+    if i.c() < 2 || a.bits & b.bits < t { jump! { op_call_native } }
+    r.set(i.a(), Value { bits: t | (a.bits as u32 *% b.bits as u32) as u64 })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_extremum<const LARGEST: bool>() {
+    let f = r.above(i.b() as u64 + 5)
+    let (a, b) = (f.get(0), f.get(1))
+    if i.c() != 2 || a.bits & t == 0 || b.bits & t == 0 { jump! { op_call_native } }
+    if a.bits & b.bits >= t {
+        let (x, y) = (a.bits as u32 as i32, b.bits as u32 as i32)
+        r.set(i.a(), if (x > y) == LARGEST { a } else { b })
+        let pc = pc.on(1)
+        go! {}
+    }
+    let (x, y) = (as_number(a, t), as_number(b, t))
+    if !(x > y || x < y) { jump! { op_call_native } }
+    r.set(i.a(), if (x > y) == LARGEST { a } else { b })
+    let pc = pc.on(1)
+    go! {}
+}

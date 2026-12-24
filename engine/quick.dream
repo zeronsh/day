@@ -1,4 +1,5 @@
 use calls.op_call_native
+use quick_math.{CEIL, FLOOR, TRUNC, op_abs, op_extremum, op_imul, op_round, op_sqrt}
 use step.Handler
 
 pub const NONE: u8 = 0
@@ -54,6 +55,14 @@ const COUNT: usize = 256
 
 comptime fn quick_table() -> [Handler; COUNT] {
     var table = [Handler { run: op_call_native }; COUNT]
+    table[MATH_FLOOR as usize] = Handler { run: op_round<FLOOR> }
+    table[MATH_CEIL as usize] = Handler { run: op_round<CEIL> }
+    table[MATH_TRUNC as usize] = Handler { run: op_round<TRUNC> }
+    table[MATH_SQRT as usize] = Handler { run: op_sqrt }
+    table[MATH_ABS as usize] = Handler { run: op_abs }
+    table[MATH_IMUL as usize] = Handler { run: op_imul }
+    table[MATH_MAX as usize] = Handler { run: op_extremum<true> }
+    table[MATH_MIN as usize] = Handler { run: op_extremum<false> }
     table
 }
 

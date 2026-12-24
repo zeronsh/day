@@ -1,0 +1,50 @@
+use calls.call
+use layout.Thrown
+use throw.type_error
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+pub struct Iterate {
+    pub iterator: Value
+    pub next: Value
+}
+
+pub fn iterate_open(mut vm: Vm, items: Value) -> Iterate
+    fails Thrown
+{
+    let key = vm.names.Symbol_iterator
+    let method = if items.is_nullish() { UNDEFINED } else { vm.get(items, key)? }
+    if !method.is_callable() { fail type_error(mut vm, "% is not iterable", items) }
+    let iterator = call(mut vm, method, items, [])?
+    if !iterator.is_object() {
+        fail type_error(mut vm, "Result of the Symbol.iterator method is not an object")
+    }
+    let key = vm.names.next
+    Iterate { iterator, next: vm.get(iterator, key)? }
+}
+
+pub fn iterate_next(mut vm: Vm, it: Iterate) -> Value?
+    fails Thrown
+{
+    let r = call(mut vm, it.next, it.iterator, [])?
+    if !r.is_object() { fail type_error(mut vm, "Iterator result % is not an object", r) }
+    let key = vm.names.done
+    if vm.get(r, key)?.truthy() { return None }
+    let key = vm.names.value
+    Some(vm.get(r, key)?)
+}
+
+pub fn iterate_close(mut vm: Vm, it: Iterate, wrong: Thrown) -> Thrown {
+    let pending = vm.exception
+    let _ = try returned(mut vm, it)
+    vm.exception = pending
+    wrong
+}
+
+fn returned(mut vm: Vm, it: Iterate)
+    fails Thrown
+{
+    let key = vm.names.return_
+    let method = vm.get(it.iterator, key)?
+    if !method.is_nullish() { call(mut vm, method, it.iterator, [])? }
+}
