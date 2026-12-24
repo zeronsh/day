@@ -316,10 +316,15 @@ fn pair<S: Read>(text: [S], at: usize) -> u32
     ensures result <= 0xff implies text.len >= 2 && at <= text.len - 2
 {
     if text.len < 2 || at > text.len - 2 { return u32.MAX }
-    let (a, b) = (text[at].unit(), text[at + 1].unit())
-    if a | b > 0xff { return u32.MAX }
-    let (high, low) = (HEX_VALUES[a as usize % 256], HEX_VALUES[b as usize % 256])
-    if high | low > 15 { u32.MAX } else { high as u32 * 16 | low as u32 }
+    let c = hex_pair(text[at], text[at + 1])
+    if c > 0xff { u32.MAX } else { c }
+}
+
+@inline
+fn hex_pair<S: Read>(a: S, b: S) -> u32 {
+    let (a, b) = (a.unit(), b.unit())
+    let (high, low) = (HEX_VALUES[a as usize % 256] as u32, HEX_VALUES[b as usize % 256] as u32)
+    if a | b > 0xff || high | low > 15 { 0xffff } else { high * 16 | low }
 }
 
 @inline
@@ -337,15 +342,14 @@ fn uri_point<S: Read>(text: [S], i: usize, kept: Kept) -> (u32, usize)?
     if first < 0x80 { return Some(if kept.has(first) { (0x25, 1) } else { (first, 3) }) }
     if first -% 0xc2 > 0x32 { return None }
     let more = if first >= 0xf0 { 3usize } else if first >= 0xe0 { 2 } else { 1 }
+    let size = more * 3 + 3
+    if text.len - i < size { return None }
+    let at = text[i..][..size]
     var c = first & 0x3f >> more as u32
-    var size = 3usize
-    for _ in 0..more
-        invariant size >= 3 && size <= text.len - i
-    {
-        let b = pair(text, i +| size +| 1)
-        if b > 0xff || !is_unit(text, i +| size, b'%') || b & 0xc0 != 0x80 { return None }
+    for k in 1..more + 1 {
+        let b = hex_pair(at[k * 3 + 1], at[k * 3 + 2])
+        if at[k * 3].unit() != 0x25 || b & 0xffc0 != 0x80 { return None }
         c = c << 6 | b & 0x3f
-        size +|= 3
     }
     if more == 2 && (c < 0x800 || c / 0x800 == 27) { return None }
     if more == 3 && c < 0x10000 || c > 0x10ffff { return None }
