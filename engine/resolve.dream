@@ -9,7 +9,10 @@ use compile_eval.BIND_KINDS
 use raw.{here, place}
 use nested.{KNOWN_WORD, KNOWN_WRITTEN, known_at}
 use lexer.word_end
-use names.{ARGUMENTS, CALLEE, DEFAULT_EXPORT, EVAL, EVAL_VARS, NEW_TARGET, Name, THIS, Text}
+use names.{
+    APPLY, ARGUMENTS, CALLEE, DEFAULT_EXPORT, EVAL, EVAL_VARS, FIELDS, FIELD_KEY, LENGTH,
+    NEW_TARGET, Name, THIS, Text, UNDEFINED_NAME, WITH_OBJECT
+}
 use parser.MOSTLY_CALLED
 use pool.{Index, Pool, Run}
 
@@ -261,15 +264,6 @@ struct Veil {
     below: u32
 }
 
-pub struct Words {
-    pub undefined: Name
-    pub length: Name
-    pub apply: Name
-    pub with: Name
-    pub key: Name
-    pub fields: Name
-}
-
 pub service World {
     fn writes_plainly(name: [u8]) -> bool
     fn has_lexical(name: [u8]) -> bool
@@ -277,7 +271,6 @@ pub service World {
 
 pub struct Resolver {
     pub tree: Tree
-    pub words: Words
     pub refs: Vec<Ref>
     pub bindings: Vec<Binding>
     blank: Binding = Binding {}
@@ -332,15 +325,6 @@ impl Resolver {
     pub fn new(move tree: Tree, stack: usize) -> Resolver
         needs Alloc
     {
-        var tree = move tree
-        let words = Words {
-            undefined: tree.names.intern(b"undefined")
-            length: tree.names.intern(b"length")
-            apply: tree.names.intern(b"apply")
-            with: tree.names.intern(b"%with")
-            key: tree.names.intern(b"%key")
-            fields: tree.names.intern(b"%fields")
-        }
         let (slots, scopes, funcs, classes) = (
             tree.slots as usize,
             tree.scopes.len,
@@ -351,7 +335,6 @@ impl Resolver {
         Resolver {
             mostly_called: tree.names.source.len >= MOSTLY_CALLED
             tree: move tree
-            words
             refs: [Ref {}; slots]
             bindings: begun(span, 48, Binding {})
             bound: begun(span, 48, Bound { name: Name {} })
@@ -1806,7 +1789,7 @@ impl Resolver {
                 let saved = self.env
                 let e = self.push_env(With, ScopeId {})
                 self.winding = true
-                let b = self.new_binding(self.words.with, ScopeObject, e)
+                let b = self.new_binding(WITH_OBJECT, ScopeObject, e)
                 self.envs[e.at as usize].obj = b
                 self.initialised(b)
                 self.notes.put(NOTE_WITH | stmt.at as u64, b.at)
@@ -2085,7 +2068,7 @@ impl Resolver {
     pub fn passes_arguments(self, callee: Id, args: List) -> bool {
         let Member { optional, obj, name } = self.tree.what(callee) else { return false }
         !optional &&
-            name == self.words.apply &&
+            name == APPLY &&
             self.tree.count(args) == 2 &&
             self.is_arguments(self.tree.item(args, 1)) &&
             !(self.tree.what(self.tree.item(args, 0)) is Spread { .. }) &&
@@ -2135,7 +2118,7 @@ impl Resolver {
         }
         match self.tree.what(x) {
             Ident { name, slot } => {
-                if name == self.words.undefined && self.is_global_name(name) { return }
+                if name == UNDEFINED_NAME && self.is_global_name(name) { return }
                 let ref = self.ref_name(name, Read, self.tree.pos(x))
                 self.refs[slot as usize] = ref
                 let b = self.ref_binding(ref)
@@ -2199,7 +2182,7 @@ impl Resolver {
                 self.walk_list(args)
             }
             Member { optional, obj, name } => {
-                self.walk_object_of(obj, name == self.words.length)
+                self.walk_object_of(obj, name == LENGTH)
                 if optional { self.region_push() }
             }
             Index { optional, obj, index } => {
@@ -2625,7 +2608,7 @@ impl Resolver {
                 PrivateName { name, .. } => self.declare_private(at, m, name, kind, fixed)
                 Computed { x } => {
                     if kind == Field {
-                        let b = self.new_binding(self.words.key, Hidden, e)
+                        let b = self.new_binding(FIELD_KEY, Hidden, e)
                         self.notes.put(NOTE_KEY | m.at as u64, b.at)
                     }
                     if !self.key_runs_no_code(x, name) { late = true }
@@ -2643,7 +2626,7 @@ impl Resolver {
         let name_known = name_b.is_some() && !late
         if name_known { self.initialised(name_b) }
         let init_b = if has_fields {
-            self.new_binding(self.words.fields, Hidden, e)
+            self.new_binding(FIELDS, Hidden, e)
         } else {
             BindingId {}
         }

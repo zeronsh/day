@@ -267,6 +267,27 @@ pub struct EvalEnv {
     pub privates: Span
 }
 
+pub struct Told {
+    pub bytes: Vec<u8> = []
+    ends: Vec<u32> = []
+}
+
+impl Told {
+    pub fn end(mut self) -> Constant
+        needs Alloc
+    {
+        self.ends.push(self.bytes.len as u32)
+        Constant.of(String, self.ends.len as u32 - 1)
+    }
+    pub fn of(self, k: Constant) -> [u8] {
+        let at = k.index() as usize
+        let Some(end) = self.ends.at(at) else { return b"" }
+        let from = if at == 0 { 0 } else { self.ends[at - 1] as usize }
+        let to = end as usize
+        if from <= to && to <= self.bytes.len { self.bytes[from..to] } else { b"" }
+    }
+}
+
 pub struct EvalScope {
     pub modes: u32
     pub this: u32

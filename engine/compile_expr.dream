@@ -3,7 +3,7 @@ use bytecode.Op
 use compiler.{
     Compiler, FRAME, GLOBAL_PRESENT, GLOBAL_TYPEOF, REFERENCE_ERROR, THIS, TYPE_ERROR, is_index
 }
-use names.{Name, PROTO, Text}
+use names.{LENGTH, Name, PROTO, Text, UNDEFINED_NAME}
 use number.f64_write
 use resolve.{Binding, BindingId, NO_REG, PrivateId, Ref, USE_WRITES}
 use texts.is_single
@@ -100,7 +100,7 @@ impl Compiler {
     pub fn is_undefined(self, x: Id) -> bool {
         match self.what(x) {
             Ident { name, slot } =>
-                self.r.refs[slot as usize].is_none() && name == self.r.words.undefined
+                self.r.refs[slot as usize].is_none() && name == UNDEFINED_NAME
             Unary { op, x } => op == Void && self.r.const_number(x) is Some(_)
             Undefined => true
             Paren { x } => self.is_undefined(x)
@@ -233,7 +233,7 @@ impl Compiler {
         let f = self.r.fn_at(self.g.fn_id)
         if !f.args_counted { return NO_REG }
         let Member { obj, name, .. } = self.what(x) else { return NO_REG }
-        if name != self.r.words.length || !self.r.is_arguments(obj) { return NO_REG }
+        if name != LENGTH || !self.r.is_arguments(obj) { return NO_REG }
         if self.r.ref_of(obj) == Ref.to(f.args_b, false) {
             self.r.bindings[f.args_b.at as usize].reg
         } else {
@@ -833,7 +833,7 @@ impl Compiler {
             self.g.next = mark
             return
         }
-        self.emit(if name == self.r.words.length { GetLength } else { GetProp }, dst, obj, k)
+        self.emit(if name == LENGTH { GetLength } else { GetProp }, dst, obj, k)
     }
 
     pub fn set_named(mut self, obj: u32, name: Name, src: u32)

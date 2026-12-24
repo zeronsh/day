@@ -10,7 +10,7 @@ use resolve.{
 }
 use unit.{
     Constant, EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY,
-    EvalEntry, EvalEnv, EvalPrivate, EvalScope, NONE, Span
+    EvalEntry, EvalEnv, EvalPrivate, EvalScope, NONE, Span, Told
 }
 
 pub const BIND_KINDS: [BindKind; 16] = [
@@ -179,7 +179,7 @@ impl Compiler {
 }
 
 impl Resolver {
-    pub fn rebuild_scope(mut self, s: EvalScope, name_of: fn(Constant) -> Vec<u8>) -> EnvId
+    pub fn rebuild_scope(mut self, s: EvalScope, told: Told) -> EnvId
         needs Alloc
     {
         let kind: FuncKind = if s.arguments == NONE {
@@ -213,7 +213,7 @@ impl Resolver {
         var made: Vec<BindingId> = [BindingId {}; s.entries.len]
         for i in 0..s.entries.len {
             if order[i] == NONE {
-                made[i] = self.outer_binding(s.entries[i], i as u32, root, region, name_of)
+                made[i] = self.outer_binding(s.entries[i], i as u32, root, region, told)
             }
         }
         var outermost = EnvId {}
@@ -246,7 +246,7 @@ impl Resolver {
             }
             for i in env.entries.from..env.entries.to {
                 made[i as usize] =
-                    self.outer_binding(s.entries[i as usize], i, home, region, name_of)
+                    self.outer_binding(s.entries[i as usize], i, home, region, told)
             }
             self.open_names(id, first)
             if env.object != NONE { self.envs[id.at as usize].obj = made[env.object as usize] }
@@ -257,7 +257,7 @@ impl Resolver {
             let id = EnvId { at: root.at + (s.envs.len - i) as u32 }
             for j in env.privates.from..env.privates.to {
                 let p = s.privates[j as usize]
-                let name = self.tree.names.intern(name_of(p.name))
+                let name = self.tree.names.intern(told.of(p.name))
                 self.add_private(id, Private {
                     name
                     kind: PRIVATE_KINDS[p.kind as usize]
@@ -291,11 +291,11 @@ impl Resolver {
         reg: u32,
         env: EnvId,
         region: RegionId,
-        name_of: fn(Constant) -> Vec<u8>
+        told: Told
     ) -> BindingId
         needs Alloc
     {
-        let name = self.tree.names.intern(name_of(e.name))
+        let name = self.tree.names.intern(told.of(e.name))
         var kind = BIND_KINDS[e.kind as usize]
         if kind == Import { kind = Const }
         let lexical = kind == Let ||

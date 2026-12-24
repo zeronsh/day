@@ -6,13 +6,13 @@ use ast.{Func, OWN_NAME}
 use ast.{Node, FuncId, FuncKind, Id, ScopeId}
 use compiler.Compiler
 use nested.{HEAD, KNOWN_FAR, KNOWN_WORD, KNOWN_WRITTEN, KnownFunction, known_at}
-use names.{ARGUMENTS, CALLEE, FIRST_OWN, NEW_TARGET, Name, THIS}
+use names.{ARGUMENTS, CALLEE, FIRST_OWN, NEW_TARGET, Name, THIS, WITH_OBJECT}
 use compile_eval.BIND_KINDS
 use resolve.{Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver}
 use unit.{
     Constant, FALSE, FREE_BOXED, FREE_GLOBAL, FREE_LITERAL, FREE_MODULE, FREE_REASSIGNED, FREE_SELF,
-    FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, UPVALUE_LAST, Upvalue,
-    Waiting
+    FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told, UPVALUE_LAST,
+    Upvalue, Waiting
 }
 
 pub struct Outside {
@@ -229,6 +229,7 @@ impl Compiler {
             let name = self.r.name_at(b)
             let b = self.r.at(b)
             if b.kind == Callee { continue }
+            if name.at < FIRST_OWN && name.at >= WITH_OBJECT.at { return false }
             let word = if name.at < FIRST_OWN {
                 name.at << 2 | KNOWN_WORD
             } else {
@@ -294,14 +295,14 @@ impl Resolver {
         id
     }
 
-    fn literal_node(mut self, c: Constant, text_of: fn(Constant) -> Vec<u8>) -> Id
+    fn literal_node(mut self, c: Constant, told: Told) -> Id
         needs Alloc
     {
         let what = if c.as_number() is Some(f) {
             let bits = f.to_bits()
             What.Num { low: bits as u32, high: (bits >> 32) as u32 }
         } else if c.is_text() {
-            What.Str { text: self.tree.names.keep(text_of(c)) }
+            What.Str { text: self.tree.names.keep(told.of(c)) }
         } else if c == NULL {
             What.Null
         } else if c == TRUE {
@@ -321,7 +322,7 @@ impl Resolver {
         frees: [Free],
         upvalues: usize,
         host: FuncKind,
-        text_of: fn(Constant) -> Vec<u8>
+        told: Told
     ) -> Outside
         needs Alloc
     {
@@ -342,14 +343,14 @@ impl Resolver {
                     if in_module { outermost } else { env },
                     region,
                     mut out,
-                    text_of
+                    told
                 )
             }
             self.open_names(if in_module { outermost } else { env }, first)
         }
         for free in frees {
             if free.flags & FREE_SELF == 0 || free.upvalue == NO_UPVALUE { continue }
-            let name = self.tree.names.intern(text_of(free.name))
+            let name = self.tree.names.intern(told.of(free.name))
             let b = self.find(env, name)
             let f = self.outer_fn(out.parent, Arrow, region)
             out.parent = f
@@ -378,7 +379,7 @@ impl Resolver {
         env: EnvId,
         region: RegionId,
         mut out: Outside,
-        text_of: fn(Constant) -> Vec<u8>
+        told: Told
     )
         needs Alloc
     {
@@ -388,7 +389,7 @@ impl Resolver {
             This => THIS
             NewTarget => NEW_TARGET
             Arguments => ARGUMENTS
-            _ => self.tree.names.intern(text_of(free.name))
+            _ => self.tree.names.intern(told.of(free.name))
         }
         let ready = free.flags & FREE_TDZ == 0
         var made = Binding {
@@ -407,7 +408,7 @@ impl Resolver {
             made.init_region = region
         }
         if free.flags & FREE_MODULE != 0 { made.reg = free.value.index() }
-        if free.flags & FREE_LITERAL != 0 { made.literal = self.literal_node(free.value, text_of) }
+        if free.flags & FREE_LITERAL != 0 { made.literal = self.literal_node(free.value, told) }
         let b = self.known_binding(name, move made)
         match kind {
             This => self.fns[base.at as usize].this_b = b

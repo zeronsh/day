@@ -17,14 +17,15 @@ pub struct Text {
     pub len: u32 = 0
 }
 
-const WORDS: [str; 66] = [
+const WORDS: [str; 72] = [
     "", "instanceof", "in", "break", "case", "catch", "class", "const", "continue", "debugger",
     "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for",
     "function", "if", "import", "new", "null", "return", "super", "switch", "this", "throw", "true",
     "try", "typeof", "var", "void", "while", "with", "as", "async", "await", "from", "get", "of",
     "set", "using", "meta", "target", "eval", "arguments", "let", "static", "yield", "implements",
     "interface", "package", "private", "protected", "public", "constructor", "prototype",
-    "__proto__", "*default*", "*", "new.target", "%callee", "%vars"
+    "__proto__", "undefined", "length", "apply", "*default*", "*", "new.target", "%callee", "%vars",
+    "%with", "%key", "%fields"
 ]
 
 pub const DEFAULT: Name = Name { at: 10 }
@@ -37,35 +38,41 @@ pub const STATIC: Name = Name { at: 50 }
 pub const CONSTRUCTOR: Name = Name { at: 58 }
 pub const PROTOTYPE: Name = Name { at: 59 }
 pub const PROTO: Name = Name { at: 60 }
-pub const DEFAULT_EXPORT: Name = Name { at: 61 }
-pub const NAMESPACE: Name = Name { at: 62 }
-pub const NEW_TARGET: Name = Name { at: 63 }
-pub const CALLEE: Name = Name { at: 64 }
-pub const EVAL_VARS: Name = Name { at: 65 }
+pub const UNDEFINED_NAME: Name = Name { at: 61 }
+pub const LENGTH: Name = Name { at: 62 }
+pub const APPLY: Name = Name { at: 63 }
+pub const DEFAULT_EXPORT: Name = Name { at: 64 }
+pub const NAMESPACE: Name = Name { at: 65 }
+pub const NEW_TARGET: Name = Name { at: 66 }
+pub const CALLEE: Name = Name { at: 67 }
+pub const EVAL_VARS: Name = Name { at: 68 }
+pub const WITH_OBJECT: Name = Name { at: 69 }
+pub const FIELD_KEY: Name = Name { at: 70 }
+pub const FIELDS: Name = Name { at: 71 }
 
-pub const LEXED_WORDS: usize = 61
-pub const FIRST_OWN: u32 = 66
+pub const LEXED_WORDS: usize = 64
+pub const FIRST_OWN: u32 = 72
 
 pub const SHORT: usize = 16
 
-comptime fn spelled() -> [[u8; 16]; 66] {
-    var table = [[0u8; 16]; 66]
-    for i in 0..66 {
+comptime fn spelled() -> [[u8; 16]; 72] {
+    var table = [[0u8; 16]; 72]
+    for i in 0..72 {
         let word = WORDS[i].bytes()
         for j in 0..word.len { table[i][j] = word[j] }
     }
     table
 }
 
-const SPELLED: [[u8; 16]; 66] = spelled()
+const SPELLED: [[u8; 16]; 72] = spelled()
 
-comptime fn sizes() -> [u8; 66] {
-    var table = [0u8; 66]
-    for i in 0..66 { table[i] = WORDS[i].len as u8 }
+comptime fn sizes() -> [u8; 72] {
+    var table = [0u8; 72]
+    for i in 0..72 { table[i] = WORDS[i].len as u8 }
     table
 }
 
-const SIZES: [u8; 66] = sizes()
+const SIZES: [u8; 72] = sizes()
 
 comptime fn covers() -> [u8; 32] {
     var table = [0u8; 32]
@@ -84,7 +91,7 @@ pub fn cover(len: usize) -> Simd<u8, 16>
 
 @noinline
 fn spelling(at: usize) -> [u8]
-    requires at < 66
+    requires at < 72
 {
     SPELLED[at][..min(SIZES[at] as usize, SHORT)]
 }

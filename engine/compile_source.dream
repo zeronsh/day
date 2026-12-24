@@ -8,8 +8,8 @@ use raw.{here, place}
 use parser.{Form, Options, parse, parse_again}
 use resolve.{EnvId, Resolver, World}
 use unit.{
-    Constant, EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY,
-    EvalScope, FRESH, Free, Unit
+    EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY, EvalScope,
+    FRESH, Free, Told, Unit
 }
 
 const NODE_WEIGHT: usize = 36
@@ -127,7 +127,7 @@ pub struct Inside {
 pub fn compile_waiting(
     text: [u8],
     inside: Inside,
-    text_of: fn(Constant) -> Vec<u8>,
+    told: Told,
     stack: usize
 ) -> Compiled from (text, inside)
     needs Alloc
@@ -139,7 +139,7 @@ pub fn compile_waiting(
     let func = tree.root
     var given: Vec<BindingId> = []
     var r = Resolver.new(move tree, stack)
-    let out = r.rebuild_outside(inside.free, inside.upvalues, inside.host, text_of)
+    let out = r.rebuild_outside(inside.free, inside.upvalues, inside.host, told)
     r.module = inside.form.module
     r.known = inside.known
     let f = r.resolve_function(func, out.env, out.parent, out.itself)
@@ -151,16 +151,14 @@ pub fn compile_waiting(
 pub fn compile_eval(
     text: [u8],
     scope: EvalScope,
-    text_of: fn(Constant) -> Vec<u8>,
+    told: Told,
     stack: usize
 ) -> Compiled from text
     needs Alloc, World
     fails Refused
 {
-    var privates: Vec<Vec<u8>> = []
-    for p in scope.privates { privates.push(text_of(p.name)) }
     var names: Vec<[u8]> = []
-    for p in privates { names.push(p) }
+    for p in scope.privates { names.push(told.of(p.name)) }
     let tree = parse(text, Options {
         goal: Eval
         strict: scope.modes & EVAL_STRICT != 0
@@ -173,7 +171,7 @@ pub fn compile_eval(
     }) catch { e => fail Refused { pos: e.pos, message: move e.message } }
     var r = Resolver.new(move tree, stack)
     r.defers = text.len >= LAZY_FROM
-    let outer = r.rebuild_scope(scope, text_of)
+    let outer = r.rebuild_scope(scope, told)
     let taken = r.hoist_conflict(outer)
     if taken.is_some() {
         var message = b"Identifier '".to_vec()

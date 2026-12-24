@@ -33,7 +33,7 @@ use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
     ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_MODULE, Free, GENERATOR, LAZY,
-    METHOD, STRICT
+    METHOD, STRICT, Told
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -258,17 +258,20 @@ const MIDDLE: u32 = 0x2000
 const WORTH_GIVING: usize = 0x10_0000
 const KEPT_MOST: u64 = 0x1000_0000
 
-struct Words { all: Vec<Vec<u8>> = [] }
-
-impl Words {
-    fn put(mut self, mut vm: Vm, v: Value) -> Constant
-        needs Alloc
-        fails Thrown
-    {
-        let Some(text) = v.string() else { return Constant { bits: v.bits } }
-        self.all.push(bytes_of(mut vm, text)?)
-        Constant.of(String, self.all.len as u32 - 1)
+fn told_put(mut told: Told, mut vm: Vm, v: Value) -> Constant
+    needs Alloc
+    fails Thrown
+{
+    let Some(text) = v.string() else { return Constant { bits: v.bits } }
+    let chars = vm.chars(text)?
+    if chars is Narrow(plain) && ascii_prefix(plain) == plain.len {
+        told.bytes.extend(plain)
+    } else {
+        let from = told.bytes.len
+        told.bytes.resize(from + chars.utf8_len(), 0)
+        chars.utf8_into(mut told.bytes[from..])
     }
+    told.end()
 }
 
 fn compile_again(mut vm: Vm, c: Gc<Code>)
@@ -284,16 +287,16 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     let mark = scratch_open(mut vm, own as usize + wait.inside().len)?
     defer vm.scratch.close(own > MIDDLE)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
-    var words = Words {}
+    var told = Told {}
     var free: Vec<Free> = []
     for x in wait.known() {
         let value = if x.flags & FREE_MODULE != 0 {
             Constant.of(Module, x.value.to_int() as u32)
         } else {
-            words.put(mut vm, x.value)?
+            told_put(mut told, mut vm, x.value)?
         }
         let (kind, flags, upvalue) = (x.kind, x.flags, x.upvalue)
-        free.push(Free { name: words.put(mut vm, x.name)?, value, kind, flags, upvalue })
+        free.push(Free { name: told_put(mut told, mut vm, x.name)?, value, kind, flags, upvalue })
     }
     work_claim(mut vm, source, c.from as u64, c.to as u64, own as u64)?
     let name: Vec<u8> = if c.name.string() is Some(text) { bytes_of(mut vm, text)? } else { [] }
@@ -322,12 +325,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         upvalues: c.n_upvals as usize
         known: wait.inside()
     }
-    let text_of = |k: Constant| if words.all.at(k.index() as usize) is Some(w) {
-        w.to_vec()
-    } else {
-        []
-    }
-    let made = compile_waiting(source.told(), inside, text_of, room(vm)) catch {
+    let made = compile_waiting(source.told(), inside, told, room(vm)) catch {
         e => fail refused(mut vm, source, e, false)
     }
     room_back(mark, made.from, made.done)
@@ -356,7 +354,7 @@ pub fn op_load_body() {
     go! {}
 }
 
-fn scope_of(mut vm: Vm, s: Gc<Scope>, mut words: Words) -> EvalScope
+fn scope_of(mut vm: Vm, s: Gc<Scope>, mut told: Told) -> EvalScope
     needs Alloc
     fails Thrown
 {
@@ -369,12 +367,12 @@ fn scope_of(mut vm: Vm, s: Gc<Scope>, mut words: Words) -> EvalScope
         field_init: s.field_init
     }
     for e in s.entry_list() {
-        out.entries.push(EvalEntry { ..e, name: words.put(mut vm, Value { bits: e.name.bits })? })
+        out.entries.push(EvalEntry { ..e, name: told_put(mut told, mut vm, Value { bits: e.name.bits })? })
     }
     for p in s.private_list() {
         out.privates.push(EvalPrivate {
             ..p,
-            name: words.put(mut vm, Value { bits: p.name.bits })?
+            name: told_put(mut told, mut vm, Value { bits: p.name.bits })?
         })
     }
     for e in s.env_list() { out.envs.push(e) }
@@ -393,14 +391,9 @@ fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> 
     source.now().module = from.module
     source.now().referrer = path_of(from)
     work_claim(mut vm, source, 0, source.bytes)?
-    var words = Words {}
-    let scope = scope_of(mut vm, s, mut words)?
-    let text_of = |k: Constant| if words.all.at(k.index() as usize) is Some(w) {
-        w.to_vec()
-    } else {
-        []
-    }
-    let made = eval_made(mut vm, source, scope, text_of) catch {
+    var told = Told {}
+    let scope = scope_of(mut vm, s, mut told)?
+    let made = eval_made(mut vm, source, scope, told) catch {
         e => fail refused(mut vm, source, e, false)
     }
     load_made(mut vm, made, source)?
@@ -416,14 +409,14 @@ fn eval_made(
     mut vm: Vm,
     source: Gc<Source>,
     scope: EvalScope,
-    text_of: fn(Constant) -> Vec<u8>
+    told: Told
 ) -> Compiled from source
     needs Alloc
     fails Refused
 {
     let stack = room(vm)
     provide World = Realm { vm: mut vm }
-    compile_eval(source.told(), scope, text_of, stack)?
+    compile_eval(source.told(), scope, told, stack)?
 }
 
 @noinline
