@@ -12,7 +12,7 @@ use frame.{Pc, Regs, Slot, value_at}
 use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
-    iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain, array_extend,
+    iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain,
     is_plain_array, pair_quick, step_by
 }
 use layout.{
@@ -409,7 +409,8 @@ fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
         let more = Gc<Object>.at(v.bits).extent().len
         if (held as u64 + more as u64) -% 1 < JOINED_MOST && !list.is_sparse() {
             let made = vm.array_new(0, held + more)?
-            array_extend(mut vm, made, Regs { at: list.element(0).at }, held)?
+            for j in 0..held { made.element_put(j, list.element_get(j)) }
+            made.extent().now().len = held
             array_spread(mut vm, made, v)?
             return made.value()
         }
