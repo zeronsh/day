@@ -1,0 +1,284 @@
+use bytecode.{Ins, Op}
+use calls.{arguments_fill, op_call_native, op_unwind, stack_low}
+use frame.{Pc, Regs, table_of}
+use gc.barrier_at
+use layout.{
+    ARRAY, CLASS_CTOR, Cell, FUNCTION, Function, GC_BLACK, Gc, NATIVE_FUNCTION, NativeFunction,
+    Object, SLOW_ELEMENTS, Thrown
+}
+use quick.{ARRAY_FOR_EACH, ARRAY_REDUCE}
+use std.cpu.{likely, unlikely}
+use step.{Handler, go, jump, op}
+use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
+use vm.Vm
+use walk.Holes
+
+const EACH: usize = 0
+const MAP: usize = 1
+const FILTER: usize = 2
+const SOME: usize = 3
+const EVERY: usize = 4
+const FIND: usize = 5
+const FIND_INDEX: usize = 6
+const REDUCE: usize = 7
+
+const RESULT: u64 = 0
+const OUT: u64 = 1
+const LIST: u64 = 2
+const INDEX: u64 = 3
+const LENGTH: u64 = 4
+const THIS: u64 = 5
+const ITEM: u64 = 6
+const FRAME: u64 = 11
+const HEAD: u64 = 3
+const LONGEST: i64 = 1 << 25
+
+@inline
+fn wanted(how: usize) -> u64 { if how == REDUCE { 4 } else { 3 } }
+
+@inline
+fn hand_over(s: Regs, how: usize, at: Value, item: Value) {
+    let f = s.above(FRAME)
+    s.put(INDEX, at)
+    if how == REDUCE {
+        f.put(0, UNDEFINED)
+        f.put(1, s.pick(OUT))
+        f.put(2, item)
+        f.put(3, at)
+        f.put(4, s.pick(LIST))
+        return
+    }
+    if how == FILTER || how == FIND { s.put(ITEM, item) }
+    f.put(0, s.pick(THIS))
+    f.put(1, item)
+    f.put(2, at)
+    f.put(3, s.pick(LIST))
+}
+
+@op
+fn loop_step<const HOW: usize>() {
+    let s = Regs { at: pc.at }
+    let v = s.get(0)
+    let at = s.pick(INDEX)
+    if HOW == REDUCE { s.put(OUT, v) }
+    if HOW == MAP {
+        let out: Gc<Object> = Gc.at(s.pick(OUT).bits)
+        out.element(at.bits as u32).set(v)
+        if unlikely(out.cell.gc & GC_BLACK != 0) { jump! { op_loop_slow } }
+    }
+    if HOW >= FILTER && HOW <= FIND_INDEX {
+        if unlikely(v.bits & ~1 != FALSE.bits & ~1) { jump! { op_loop_slow } }
+        if v == TRUE {
+            if HOW == FILTER {
+                let out: Gc<Object> = Gc.at(s.pick(OUT).bits)
+                let n = out.extent().len
+                if unlikely(n as i32 >= out.extent().cap as i32 || out.cell.gc & GC_BLACK != 0) {
+                    jump! { op_loop_slow }
+                }
+                out.element(n).set(s.pick(ITEM))
+                out.extent().now().len = n + 1
+            } else if HOW != EVERY {
+                if HOW == FIND { s.put(RESULT, s.pick(ITEM)) }
+                if HOW == FIND_INDEX { s.put(RESULT, at) }
+                jump! { op_loop_finish }
+            }
+        } else if HOW == EVERY {
+            jump! { op_loop_finish }
+        }
+    }
+    let next = Value { bits: at.bits +% 1 }
+    if next == s.pick(LENGTH) {
+        s.put(RESULT, s.pick(OUT))
+        jump! { op_loop_finish }
+    }
+    let o: Gc<Object> = Gc.at(s.pick(LIST).bits)
+    if unlikely(o.has(SLOW_ELEMENTS) || next.bits as u32 >= o.extent().len) {
+        jump! { op_loop_seek }
+    }
+    let item = o.element(next.bits as u32).get()
+    if unlikely(item == EMPTY) { jump! { op_loop_seek } }
+    hand_over(s, HOW, next, item)
+    let r = s.above(FRAME)
+    let code = Gc<Function>.at(r.link(4).bits).code
+    r.set_link(1, Value { bits: code.k.at })
+    if unlikely(code.nparams as u64 > wanted(HOW)) { jump! { op_loop_enter } }
+    let (pc, k) = (code.start, code.k)
+    go! {}
+}
+
+@op
+@noinline
+fn op_loop_enter() {
+    let code = Gc<Function>.at(r.link(4).bits).code
+    let argc = Pc { at: r.link(3).bits }.site().c() as u64
+    arguments_fill(r, argc, code.nparams as u64)
+    let (pc, k) = (code.start, code.k)
+    go! {}
+}
+
+@op
+fn op_loop_finish() {
+    let s = Regs { at: pc.at }
+    let back = Pc { at: s.link(2).bits }
+    r.set(back.result(), s.get(0))
+    let pc = back.on(1)
+    go! {}
+}
+
+@inline
+fn loop_sync(mut vm: Vm, s: Regs, r: Regs) {
+    vm.pc = Pc { at: s.link(2).bits }
+    vm.base = r.at
+    vm.top = s.above(FRAME + 5).at
+}
+
+@op
+@noinline
+fn op_loop_slow() {
+    let s = Regs { at: pc.at }
+    let v = s.get(0)
+    let out: Gc<Object> = Gc.at(s.pick(OUT).bits)
+    let acc = 0.0
+    if i.x() as usize == MAP {
+        let slot = out.element(s.pick(INDEX).bits as u32)
+        barrier_at(mut vm, out.cell(), slot.at, v)
+        jump! { op_loop_seek }
+    }
+    var yes = v.truthy()
+    if yes && i.x() as usize == FILTER {
+        loop_sync(mut vm, s, r)
+        if try vm.array_push(out, s.pick(ITEM)) is Err(_) { jump! { op_unwind } }
+        yes = false
+    }
+    s.put(RESULT, Value.bool(yes))
+    jump! { op_loop_step }
+}
+
+fn sought(mut vm: Vm, s: Regs, how: usize) -> bool
+    fails Thrown
+{
+    let o: Gc<Object> = Gc.at(s.pick(LIST).bits)
+    let len = s.pick(LENGTH).to_int() as i64
+    var holes = Holes {}
+    var at = max(s.pick(INDEX).to_int() as i64, 0) + 1
+    while at < len
+        invariant 0 <= at
+    {
+        let item = if how == FIND || how == FIND_INDEX {
+            vm.element_read(o, at)?
+        } else {
+            vm.element_seen(o, at)?
+        }
+        if item != EMPTY {
+            hand_over(s, how, Value.int(at as i32), item)
+            return true
+        }
+        at = holes.skip(mut vm, o, at, len)? + 1
+    }
+    s.put(RESULT, s.pick(OUT))
+    false
+}
+
+@op
+@noinline
+fn op_loop_seek() {
+    let s = Regs { at: pc.at }
+    loop_sync(mut vm, s, r)
+    let acc = 0.0
+    match try sought(mut vm, s, i.x() as usize) {
+        Ok(true) => {
+            let r = s.above(FRAME)
+            r.set_link(1, Value { bits: Gc<Function>.at(r.link(4).bits).code.k.at })
+            jump! { op_loop_enter }
+        }
+        Ok(false) => jump! { op_loop_finish }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
+    fails Thrown
+{
+    let f = r.above(i.b() as u64 + 4)
+    let (argc, list) = (i.c() as u64, f.get(0))
+    let Some(o) = list.of_kind<Object>(ARRAY) else { return false }
+    if argc == 0 || o.has(SLOW_ELEMENTS) || o.count() == 0 || o.count() > LONGEST { return false }
+    let Some(callee) = f.get(1).of_kind<Object>(FUNCTION) else { return false }
+    if callee.has(CLASS_CTOR) || stack_low(vm, top.above(HEAD + FRAME)) { return false }
+    var (at, first) = (0u32, UNDEFINED)
+    if how == REDUCE {
+        if argc > 1 {
+            first = f.get(2)
+        } else {
+            first = o.element(0).get()
+            at = 1
+            if first == EMPTY || o.count() == 1 { return false }
+        }
+    }
+    let item = o.element(at).get()
+    if item == EMPTY { return false }
+    let s = top.above(HEAD)
+    s.put(OUT, match how {
+        MAP | FILTER => {
+            if !vm.species_untouched(o)? { return false }
+            vm.array_new(if how == MAP { o.count() as u32 } else { 0 })?.value()
+        }
+        SOME => FALSE
+        EVERY => TRUE
+        FIND_INDEX => Value.int(-1)
+        _ => first
+    })
+    s.put(LIST, list)
+    s.put(LENGTH, Value.int(o.count() as i32))
+    s.put(THIS, if argc > 1 { f.get(2) } else { UNDEFINED })
+    s.put(ITEM, EMPTY)
+    s.put(RESULT, UNDEFINED)
+    let to = ((s.at -% r.at) / 8) as u16
+    let below = Ins.of(Op.Call, to, to +% (FRAME - 4) as u16, wanted(how) as u16)
+    s.set_link(3, Value { bits: below.bits })
+    s.set_link(2, Value { bits: pc.at })
+    s.set_link(1, Value { bits: Ins.of(Op.LoopStep, to, 0, 0, how as u8).bits })
+    let frame = s.above(FRAME)
+    frame.set_link(4, f.get(1))
+    frame.set_link(3, Value { bits: s.below(2).at })
+    frame.set_link(2, Value { bits: r.at })
+    frame.set_link(1, Value { bits: callee.to<Function>().code.k.at })
+    hand_over(s, how, Value.int(at as i32), item)
+    true
+}
+
+@op
+@noinline
+pub fn op_loop_start() {
+    let f = r.above(i.b() as u64 + 4)
+    let quick = Gc<NativeFunction>.at(f.link(4).bits).quick
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + i.c() as u64).at
+    let top = r.above(k.link(1).bits / 8)
+    let acc = 0.0
+    match try begun(mut vm, i, pc, r, top, quick as usize -% ARRAY_FOR_EACH as usize) {
+        Ok(true) => {
+            let r = top.above(HEAD + FRAME)
+            jump! { op_loop_enter }
+        }
+        Ok(false) => jump! { op_call_native }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+const STEPS: [Handler; 8] = [
+    Handler { run: loop_step<EACH> },
+    Handler { run: loop_step<MAP> },
+    Handler { run: loop_step<FILTER> },
+    Handler { run: loop_step<SOME> },
+    Handler { run: loop_step<EVERY> },
+    Handler { run: loop_step<FIND> },
+    Handler { run: loop_step<FIND_INDEX> },
+    Handler { run: loop_step<REDUCE> }
+]
+
+@op
+pub fn op_loop_step() {
+    become table_of<Handler>(STEPS).entry(i.x() as u64).run(i, pc, r, d, mut vm, k, t, m, acc)
+}

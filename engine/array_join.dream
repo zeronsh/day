@@ -4,12 +4,14 @@ use calls.{call, native_low, too_deep}
 use callback.{Callback, callback_open, require_callable}
 use chars.Chars
 use elements.{DENSE_MOST}
-use layout.{ARRAY, Gc, Link, Object, Text, Thrown}
+use layout.{ARRAY, Gc, Link, Object, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use native.arg
-use number.{INT_ROOM, i32_write}
+use gc.alloc_leaf
+use join.{int_len, put_all_before, put_int_before}
+use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
 use property.get_known
 use species.Made
-use string.{TEXT_MOST, char_text, too_long}
+use string.{TEXT_MOST, char_text, narrow_head, too_long}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -17,7 +19,6 @@ use walk.{Holes, SAFE_LENGTH}
 
 const COMMA: u16 = 44
 const EAGER: i64 = 1 << 25
-const FEW: i64 = 8
 
 @cold
 fn too_far(mut vm: Vm) -> Thrown {
@@ -53,6 +54,45 @@ impl Vm {
     }
 }
 
+fn width_of(v: Value) -> u64? {
+    if v.is_int() { return Some(int_len(v.to_int()) as u64) }
+    if v.string() is Some(s) {
+        let flat = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
+        return if flat { Some(s.len as u64) } else { None }
+    }
+    if v.is_nullish() || v == EMPTY { Some(0) } else { None }
+}
+
+fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
+    fails Thrown
+{
+    let Some(gap) = width_of(between.value()) else { return None }
+    var n = (o.count() -| 1) as u64 *% gap
+    for v in o.values() {
+        let Some(width) = width_of(v) else { return None }
+        n +|= width
+    }
+    if n < 2 || n > TEXT_MOST as u64 { return None }
+    let out = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
+    var end = out.bits +% n
+    for i in (0..o.extent().len).rev() {
+        let v = o.element(i).get()
+        if v.is_int() {
+            end = put_int_before(end +% 16, v.to_int()) -% 16
+        } else if v.is_cell() {
+            let s: Gc<Text> = Gc.at(v.bits)
+            put_all_before(end, s)
+            end = end -% s.len as u64
+        }
+        if gap != 0 && i != 0 {
+            put_all_before(end, between)
+            end = end -% gap
+        }
+    }
+    narrow_head(out, n as u32)
+    Some(out)
+}
+
 fn joined(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Gc<Text>
     fails Thrown
 {
@@ -70,6 +110,13 @@ fn joined(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -
         if v.is_int() && !local && (single || i == 0) {
             var digits = [comma; INT_ROOM + 1]
             let n = i32_write(mut digits[1..], v.to_int())
+            out.bytes(mut vm, digits[(i == 0) as usize..n + 1])?
+            i += 1
+            continue
+        }
+        if v.is_double() && !local && (single || i == 0) {
+            var digits = [comma; F64_ROOM + 1]
+            let n = f64_write(mut digits[1..], v.to_double())
             out.bytes(mut vm, digits[(i == 0) as usize..n + 1])?
             i += 1
             continue
@@ -107,6 +154,9 @@ fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> 
     if len == 0 || vm.is_joining(o) { return vm.empty().value() }
     if !local && len > 1 && len == o.count() && vm.is_blank(o) {
         return repeated(mut vm, between, (len - 1) as f64)?.value()
+    }
+    if !local && vm.is_plain(o) && len == o.count() && woven(mut vm, o, between)? is Some(s) {
+        return s.value()
     }
     if native_low(vm) { fail too_deep(mut vm) }
     let depth = vm.joining_count()
@@ -227,7 +277,7 @@ fn flatten(
     fails Thrown
 {
     if native_low(vm) { fail too_deep(mut vm) }
-    let whole = len > FEW && made.fresh && depth <= 0.0 && by is None && vm.is_plain(from)
+    let whole = made.fresh && depth <= 0.0 && by is None && vm.is_plain(from)
     if whole && len == from.count() && !has_holes(from.values()) {
         vm.array_extend(made.a, from.values())?
         return start +| len
