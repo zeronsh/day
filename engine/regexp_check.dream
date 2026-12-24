@@ -1,0 +1,117 @@
+use regexp.{Machine, Outcome, Regexp}
+use regexp_parse.STICKY
+
+fn digit(c: u8) -> u8 { if c >= b'a' { c -% b'a' +% 10 } else { c -% b'0' } }
+
+fn unhex(text: [u8]) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    for pair in text.chunks(2) { if pair is [a, b] { out.push(digit(a) *% 16 +% digit(b)) } }
+    out
+}
+
+fn number(text: [u8]) -> usize {
+    var n = 0usize
+    for c in text { n = n *% 10 +% digit(c) as usize }
+    n
+}
+
+fn show(mut out: String, m: Machine, groups: u32)
+    needs Alloc
+{
+    for g in 0..groups as usize {
+        if g > 0 { out.push_str(";") }
+        if m.capture(g) is Some((a, b)) { out.push_str("{a},{b}") } else { out.push_str("-") }
+    }
+}
+
+fn answer(mut out: String, mut m: Machine, line: [u8])
+    needs Alloc
+{
+    let parts = line.split(b' ').collect()
+    if parts.len < 6 { return }
+    let flags = number(parts[2]) as u8
+    let (wide, start, count) = (parts[3] == b"1", number(parts[4]), number(parts[5]))
+    var re = Regexp.new(unhex(parts[1]), flags, 0) catch {
+        e => {
+            out.push_str(e.message())
+            return
+        }
+    }
+    let text = if parts.len > 6 { unhex(parts[6]) } else { [] }
+    let sticky = flags & STICKY != 0
+    if parts[0] == b"b" {
+        var sum = 0usize
+        for _ in 0..count {
+            if m.exec(mut re, text, wide, start, sticky, true, || false) == Hit {
+                sum +%= m.span().1
+            }
+        }
+        out.push_str("{sum} {re.size()}")
+        return
+    }
+    if parts[0] == b"g" {
+        var sum = 0usize
+        for _ in 0..count {
+            var at = start
+            while m.exec(mut re, text, wide, at, sticky, false, || false) == Hit {
+                let (from, end) = m.span()
+                sum +%= end
+                at = if end == from { end + 1 } else { end }
+            }
+        }
+        out.push_str("{sum} {re.size()}")
+        return
+    }
+    if parts[0] == b"c" {
+        var sum = 0usize
+        for _ in 0..count {
+            var other = Regexp.new(re.pattern, flags, 0) catch { _ => return }
+            if m.exec(mut other, text, wide, start, sticky, true, || false) == Hit {
+                sum +%= m.span().1
+            }
+        }
+        out.push_str("{sum}")
+        return
+    }
+    var at = start
+    for i in 0..count {
+        if i > 0 { out.push_str(" ") }
+        match m.exec(mut re, text, wide, at, sticky, true, || false) {
+            Hit => show(mut out, m, re.groups)
+            Miss => {
+                out.push_str("miss")
+                break
+            }
+            _ => {
+                out.push_str("stop")
+                break
+            }
+        }
+        let (from, end) = m.span()
+        at = if end == from { end + 1 } else { end }
+    }
+    if parts[0] == b"d" {
+        for variant in 0..8usize {
+            if re.program(variant) is Some(p) {
+                out.push_str("\n program {variant} body {p.body} regs {p.regs} memos {p.memos} last {p.last}\n")
+                for (i, word) in p.code.iter().enumerate() { out.push_str(" {i}:{word}") }
+            }
+        }
+    }
+}
+
+fn main()
+    needs Alloc, In, Out
+{
+    let input = In.read_all() catch { _ => return }
+    var out = String.new()
+    var m = Machine {}
+    for line in input.bytes().split(b'\n') {
+        if line.len == 0 { continue }
+        answer(mut out, mut m, line)
+        out.push_str("\n")
+    }
+    Out.print(out)
+}

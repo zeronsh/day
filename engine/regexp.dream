@@ -1,0 +1,358 @@
+use here.here
+use regexp_code.{Direct, MOST_TEXT, Program, UNSET, both}
+use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
+use regexp_match.{Here, State, find_text, go}
+use regexp_parse.{GroupName, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags}
+use regexp_scan.{find, splits_pair}
+
+const FUEL: u64 = 1 << 16
+const FUEL_AGAIN: u64 = 256
+const PORTION: u64 = 1 << 20
+const STARTS: u32 = 4096
+const STACK_FIRST: usize = 8 << 10
+const STACK_KEPT: usize = 512 << 10
+const STACK_SPARE: usize = 16
+pub const STACK_MOST: usize = 32 << 20
+
+@derive(Eq, Debug)
+pub enum Outcome { Miss, Hit, Stopped, TooComplex }
+
+pub struct Regexp {
+    pub pattern: Vec<u8>
+    pub flags: u8
+    pub groups: u32
+    references: bool
+    spent: bool = false
+    unlimited: bool = false
+    names: Vec<GroupName>
+    letters: Vec<u8>
+    tree: Tree? = None
+    programs: [Program?; 8] = [None; 8]
+}
+
+pub struct Machine {
+    stack: Vec<u64> = []
+    state: State = State {}
+    pub most: usize = STACK_MOST
+    pub floor: usize = 0
+    from: usize = 0
+    end: usize = 0
+    groups: usize = 0
+    wide: bool = false
+}
+
+impl Regexp {
+    pub fn new(pattern: [u8], flags: u8, floor: usize) -> Regexp
+        fails RegexpError
+        needs Alloc
+    {
+        var tree = parse(pattern, flags, floor)?
+        Regexp {
+            pattern: pattern.to_vec()
+            flags
+            groups: tree.groups
+            references: tree.references
+            names: replace(mut tree.names, [])
+            letters: replace(mut tree.letters, [])
+            tree: Some(move tree)
+        }
+    }
+    pub fn names(self) -> Iter<([u8], u32)> {
+        for n in self.names {
+            yield (self.letters[n.from as usize..n.from as usize + n.len as usize], n.group)
+        }
+    }
+    pub fn program(self, variant: usize) -> Program?
+        needs Alloc
+    {
+        self.programs[variant % 8].clone()
+    }
+    pub fn has_names(self) -> bool { self.names.len > 0 }
+    pub fn size(self) -> usize {
+        var sum = self.pattern.len + self.letters.len + self.names.len * 12
+        for slot in self.programs { if slot is Some(p) { sum += p.code.len * 8 } }
+        sum
+    }
+    @cold
+    @noinline
+    fn build(mut self, variant: u8, floor: usize)
+        needs Alloc
+    {
+        var tree = replace(mut self.tree, None)
+        if tree.is_none() {
+            tree = Some(parse(self.pattern, self.flags, floor) catch { _ => return })
+        }
+        let made = tree else { return }
+        self.programs[variant as usize % 8] = compile(move made, variant, floor)
+    }
+}
+
+impl Machine {
+    pub fn exec(
+        mut self,
+        mut re: Regexp,
+        text: [u8],
+        wide: bool,
+        start: usize,
+        sticky: bool,
+        captures: bool,
+        stop: fn() -> bool
+    ) -> Outcome
+        needs Alloc
+    {
+        if text.len > MOST_TEXT { return TooComplex }
+        let width = if wide { 2usize } else { 1 }
+        if start > text.len / width { return Miss }
+        var at = start * width
+        if wide &&
+            re.flags & (UNICODE | UNICODE_SETS) != 0 &&
+            at <= text.len &&
+            splits_pair(text, at)
+        {
+            at -= 2
+        }
+        let variant = if wide { WIDE } else { 0 } |
+            if captures && re.groups > 1 || re.references { CAPTURES } else { 0 }
+        self.wide = wide
+        if re.programs[variant as usize].is_none() { re.build(variant, self.floor) }
+        match self.first(re, variant as usize, text, at, sticky, stop) {
+            Hit => Hit
+            Miss => Miss
+            Stopped => Stopped
+            Spent => self.again(mut re, text, variant, sticky, stop)
+            TooComplex => self.refuse()
+        }
+    }
+    @cold
+    @noinline
+    fn refuse(mut self) -> Outcome {
+        self.stack = []
+        TooComplex
+    }
+    @inline
+    fn first(
+        mut self,
+        re: Regexp,
+        variant: usize,
+        text: [u8],
+        at: usize,
+        sticky: bool,
+        stop: fn() -> bool
+    ) -> Ended
+        needs Alloc
+    {
+        if re.programs[variant % 8] is Some(program) {
+            if program.direct != None && !sticky { return self.direct(program, text, at) }
+            let fuel = if re.spent && !re.unlimited {
+                min(FUEL, FUEL_AGAIN + 2 * text.len as u64)
+            } else {
+                FUEL
+            }
+            if self.arrange(program, at, sticky, fuel) {
+                return self.run(program, text, re.unlimited, stop)
+            }
+        }
+        TooComplex
+    }
+    pub fn span(self) -> (usize, usize) {
+        if self.wide { (self.from / 2, self.end / 2) } else { (self.from, self.end) }
+    }
+    pub fn capture(self, group: usize) -> (usize, usize)? {
+        if group == 0 { return Some(self.span()) }
+        if group >= self.groups { return None }
+        let (from, end) = (self.stack[group * 2] as usize, self.stack[group * 2 + 1] as usize)
+        if from == UNSET as usize || end == UNSET as usize { return None }
+        Some(if self.wide { (from / 2, end / 2) } else { (from, end) })
+    }
+    fn direct(mut self, program: Program, text: [u8], at: usize) -> Ended {
+        let (code, x) = (program.code.as_slice(), program.operand as usize)
+        self.groups = 1
+        if at > text.len || x > 0xffff_ffff { return Miss }
+        if program.direct == Text {
+            let p = find_text<1>(text, at, code, x) else { return Miss }
+            self.from = p
+            self.end = p + code[x + 3] as usize
+            return Hit
+        }
+        let p = find<1, 1>(text, at, code, x)
+        if p >= text.len { return Miss }
+        self.from = p
+        self.end = if program.direct == Unit { p + 1 } else { find<1, 0>(text, p, code, x) }
+        Hit
+    }
+    fn arrange(mut self, program: Program, at: usize, sticky: bool, fuel: u64) -> bool
+        needs Alloc
+    {
+        let regs = program.regs as usize
+        while self.stack.len < regs + STACK_SPARE { if !self.grow() { return false } }
+        for r in 0..regs { self.stack[r] = UNSET as u64 }
+        self.stack[0] = at as u64
+        self.stack[regs] = both(0, program.last)
+        self.state.wide = self.wide
+        self.state.memos = program.memos
+        self.state.fuel = fuel
+        self.state.starts = STARTS
+        self.state.base = if sticky || program.body == 0 { usize.MAX } else { regs + 1 }
+        self.state.pc = if sticky { program.body as usize } else { 0 }
+        self.state.p = at
+        self.state.top = regs + 1
+        self.groups = program.groups as usize
+        true
+    }
+    @cold
+    @noinline
+    fn grow(mut self) -> bool
+        needs Alloc
+    {
+        let size = max(self.stack.len * 2, STACK_FIRST)
+        if size > self.most { return false }
+        self.stack.resize(size, 0)
+        true
+    }
+    fn run(mut self, program: Program, text: [u8], refill: bool, stop: fn() -> bool) -> Ended
+        needs Alloc
+    {
+        loop {
+            let (pc, p, top) = (self.state.pc, self.state.p, self.state.top)
+            if p > text.len { return TooComplex }
+            match go(program.code, pc, Here { text, p }, mut self.stack, top, mut self.state) {
+                Found(e) => {
+                    self.from = self.stack[0] as usize
+                    self.end = e
+                    self.settle()
+                    return Hit
+                }
+                Nothing => {
+                    self.settle()
+                    return Miss
+                }
+                Broken => return TooComplex
+                Full => if !self.grow() { return TooComplex }
+                Starts => {
+                    if stop() { return Stopped }
+                    self.state.starts = STARTS
+                }
+                Spent => {
+                    if stop() { return Stopped }
+                    if !refill { return Spent }
+                    self.state.fuel = PORTION + text.len as u64 / 64
+                }
+            }
+        }
+    }
+    @cold
+    @noinline
+    fn again(
+        mut self,
+        mut re: Regexp,
+        text: [u8],
+        variant: u8,
+        sticky: bool,
+        stop: fn() -> bool
+    ) -> Outcome
+        needs Alloc
+    {
+        re.spent = true
+        let at = self.stack[0] as usize
+        let guarded = (variant | GUARDED) as usize % 8
+        if re.programs[guarded].is_none() { re.build(variant | GUARDED, self.floor) }
+        var chosen = guarded
+        if re.programs[guarded] is Some(p) {
+            let bits = p.memos as usize * (text.len / (if self.wide { 2 } else { 1 }) + 1)
+            if bits / 64 < self.most {
+                self.state.memo = [0; bits / 64 + 1]
+            } else {
+                chosen = variant as usize % 8
+            }
+        } else {
+            re.unlimited = true
+            chosen = variant as usize % 8
+        }
+        var ended = Ended.TooComplex
+        if re.programs[chosen] is Some(program) {
+            if self.arrange(program, at, sticky, PORTION) {
+                ended = self.run(program, text, true, stop)
+            }
+        }
+        self.state.memo = []
+        match ended {
+            Hit => Hit
+            Miss => Miss
+            Stopped => Stopped
+            _ => self.refuse()
+        }
+    }
+    @inline
+    fn settle(mut self)
+        needs Alloc
+    {
+        if self.stack.len > STACK_KEPT { self.shrink() }
+    }
+    @cold
+    @noinline
+    fn shrink(mut self)
+        needs Alloc
+    {
+        self.stack.truncate(STACK_KEPT)
+        self.stack.shrink_to_fit()
+    }
+}
+
+enum Ended { Hit, Miss, Stopped, Spent, TooComplex }
+
+fn shown(pattern: str, flags: str, text: str) -> String
+    needs Alloc
+{
+    var out = String.new()
+    let bits = parse_flags(flags.bytes()) else { 0 }
+    var re = Regexp.new(pattern.bytes(), bits, 0) catch {
+        e => {
+            out.push_str(e.message())
+            return out
+        }
+    }
+    var m = Machine {}
+    match m.exec(mut re, text.bytes(), false, 0, bits & STICKY != 0, true, || false) {
+        Hit => for g in 0..re.groups as usize {
+            if g > 0 { out.push_str(",") }
+            if m.capture(g) is Some((a, b)) { out.push_str(text[a..b]) } else { out.push_str("-") }
+        }
+        Miss => out.push_str("miss")
+        _ => out.push_str("stop")
+    }
+    out
+}
+
+test "matches" {
+    let cases: [(str, str, str, str)] = [
+        ("abc", "", "xxabcx", "abc"),
+        ("a|b", "", "xb", "b"),
+        ("(a+)(b*)c", "", "zaabbc", "aabbc,aa,bb"),
+        ("(a*)*", "", "b", ",-"),
+        ("(?:a|ab)(?:c|bcd)(d*)", "", "abcd", "abcd,"),
+        ("(z)((a+)?(b+)?(c))*", "", "zaacbbbcac", "zaacbbbcac,z,ac,a,-,c"),
+        ("(?<=(\\d+)(\\d+))$", "", "1053", ",1,053"),
+        ("(?<=\\1(.))x", "", "aax", "x,a"),
+        ("^(?:(a)|b)*$", "", "ab", "ab,-"),
+        ("(?=(a+))a*b\\1", "", "baaabac", "aba,a"),
+        ("(.*?)a(?!(a+)b\\2c)\\2(.*)", "", "baaabaac", "baaabaac,ba,-,abaac"),
+        ("\\bfoo\\b", "i", "a FOO b", "FOO"),
+        ("a\{2,3\}?b", "", "aaaab", "aaab"),
+        ("(?:ab)\{3\}", "", "ababxababab", "ababab"),
+        ("x$", "m", "ax\nb", "x"),
+        ("^b", "m", "a\nb", "b"),
+        ("[^a-c]+", "", "abcdefa", "def"),
+        ("\\w+@\\w+\\.com", "", "mail bob@site.com now", "bob@site.com"),
+        ("(a+)+$", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "miss"),
+        ("(?:one|two|three|four)!", "", "one two three!", "three!"),
+        ("(?<!a)b", "", "abb", "b"),
+        (".*foo", "", "xxfooyfooz", "xxfooyfoo"),
+        ("a.*?c", "", "xabcabc", "abc"),
+        ("(\\w+)\\s\\1", "", "say hello hello you", "hello hello,hello")
+    ]
+    for (pattern, flags, text, want) in cases {
+        let got = shown(pattern, flags, text)
+        if got != want { Out.println("/{pattern}/{flags} on {text}: {got} but not {want}") }
+        assert got == want
+    }
+}
