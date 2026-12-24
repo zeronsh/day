@@ -1924,6 +1924,16 @@ impl Builder {
         self.wide_op(Op.Next, 0, 0)
     }
     @cold
+    fn leave(mut self, f: Fixup) {
+        let word = self.code[f.word as usize]
+        if f.from != f.word + 1 || word % 256 != Op.Jump as u64 { return }
+        let by = (word >> 32) as u32
+        let to = (f.from as i64 +% (by as i32 / 8) as i64) as usize
+        if to >= self.code.len || self.code[to] % 256 != Op.Straight as u64 { return }
+        self.code[f.word as usize] =
+            self.code[to] - Op.Straight as u64 + Op.Leave as u64 | (by +% 8) as u64 << 32
+    }
+    @cold
     fn fuse(mut self, body: usize) {
         if body < HEADER + 3 || body + 1 >= self.code.len { return }
         let (scan, run) = (self.code[body - 3], self.code[body])
@@ -1965,6 +1975,7 @@ impl Builder {
                 both(0, by)
             }
         }
+        for i in 0..self.fixups.len { self.leave(self.fixups[i]) }
         self.fuse(body as usize)
         let header = Header {
             body
