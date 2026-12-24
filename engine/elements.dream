@@ -383,12 +383,14 @@ impl Vm {
             if !(self.shapes.booting && s.count >= 8) { next = self.shape_extend(s, key, attrs)? }
         }
         if next is None {
+            let before = s.bits
             s = self.shape_to_dictionary(s)?
-            self.set_shape(o, s)
+            if s.bits != before { self.set_shape(o, s) }
             let dead = s.dead()
             if dead > 16 && dead * 2 > s.slots { s = self.slots_compact(o, s)? }
+            let held = s.bits
             s = self.dictionary_reserve(s)?
-            self.set_shape(o, s)
+            if s.bits != held { self.set_shape(o, s) }
         }
         let slot = s.slots
         let want = ool_cap_for(s, slot + 1)

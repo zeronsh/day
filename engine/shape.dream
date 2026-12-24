@@ -111,16 +111,19 @@ fn root_hash(base: u64, proto: u64, kind: u8, cap: u8) -> usize {
     ((at ^ kind as u64 << 32 ^ cap as u64 << 40) *% 0x9e37_79b9_7f4a_7c15 >> 40) as usize
 }
 
+@inline
 pub fn ool_cap(n: usize) -> usize {
     if n == 0 { return 0 }
-    if n <= 5 { return 5 }
-    var cap = 13usize
-    while cap < n && cap < 1 << 40
-        decreases (1 << 41) - cap
-    {
-        cap = cap * 2 + 3
+    let least = min(max(n, 5) +| 2, 1 << 40)
+    (1usize << (64 - least.leading_zeros())) -% 3
+}
+
+test "storage of slots grows from 5 to twice as much and 3 more" {
+    var cap = 5usize
+    for n in 1..=200_000usize {
+        if n > cap { cap = cap * 2 + 3 }
+        expect ool_cap(n) == cap
     }
-    cap
 }
 
 @inline
