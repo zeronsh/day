@@ -1,5 +1,4 @@
-use quick_string.{NARROW_HEAD, NARROW_HEADS, SLICE_BIT}
-use space.{byte_at, word_at}
+use space.word_at
 use layout.CLASS_CTOR
 use buffer.TRACKING
 use element.shift_of
@@ -22,7 +21,7 @@ use layout.{
     STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
-use quick_string.unit_at
+use quick_string.{is_narrow_at, narrow_unit, unit_at}
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
@@ -1057,22 +1056,15 @@ fn op_get_elem_absent() {
 fn op_get_elem_other() {
     let (v, x) = (r.get(i.b()), r.get(i.c()))
     if x.bits < t { jump! { op_get_elem_named } }
-    let head = word_at(v.bits)
-    if head & NARROW_HEADS == NARROW_HEAD && (x.bits as u32) < Gc<Text>.at(v.bits).len {
-        let at = (x.bits as u32) as u64
-        let from = if head & SLICE_BIT == 0 {
-            v.bits +% at
-        } else {
-            word_at(v.bits +% 16) +% word_at(v.bits +% 24) +% at
-        }
-        let unit = byte_at(from +% 16)
+    let (head, n) = (word_at(v.bits), x.bits as u32)
+    if is_narrow_at(head, v, n) {
+        let unit = narrow_unit(head, v, n)
         r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
         go! {}
     }
     let o: Gc<Object> = Gc.at(v.bits)
     let kind = o.kind()
     if kind == TYPED_ARRAY { jump! { op_get_elem_typed } }
-    let n = x.to_int() as u32
     if kind == STRING {
         let unit = unit_at(v, x, t, m)
         if unit < 256 {

@@ -17,6 +17,21 @@ pub const SLICE_BIT: u64 = STR_SLICE as u64 << 40
 const NO_UNIT: u32 = u32.MAX
 
 @inline
+pub fn is_narrow_at(head: u64, v: Value, n: u32) -> bool {
+    head & NARROW_HEADS == NARROW_HEAD && n < Gc<Text>.at(v.bits).len
+}
+
+@inline
+pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
+    let from = if head & SLICE_BIT == 0 {
+        v.bits
+    } else {
+        word_at(v.bits +% 16) +% word_at(v.bits +% 24)
+    }
+    byte_at(from +% n as u64 +% 16)
+}
+
+@inline
 fn unit_of(s: Gc<Text>, at: u64) -> u32 {
     if s.flags & STR_LATIN1 != 0 {
         s.narrow(at as usize, 1)[0] as u32
@@ -25,7 +40,7 @@ fn unit_of(s: Gc<Text>, at: u64) -> u32 {
     }
 }
 
-@inline
+@noinline
 pub fn unit_at(this: Value, at: Value, t: u64, m: u64) -> u32 {
     if at.bits < t || this.bits & m != 0 { return NO_UNIT }
     let s: Gc<Text> = Gc.at(this.bits)
@@ -44,17 +59,9 @@ pub fn op_unit<const WHAT: usize>() {
     let f = r.above(i.b() as u64 + 4)
     let (v, x) = (f.get(0), f.get(1))
     if v.bits & m != 0 || x.bits < t { jump! { op_unit_far<WHAT> } }
-    let head = word_at(v.bits)
-    if head & NARROW_HEADS != NARROW_HEAD || x.bits as u32 >= Gc<Text>.at(v.bits).len || i.c() == 0 {
-        jump! { op_unit_far<WHAT> }
-    }
-    let at = (x.bits as u32) as u64
-    let from = if head & SLICE_BIT == 0 {
-        v.bits +% at
-    } else {
-        word_at(v.bits +% 16) +% word_at(v.bits +% 24) +% at
-    }
-    let unit = byte_at(from +% 16)
+    let (head, n) = (word_at(v.bits), x.bits as u32)
+    if !is_narrow_at(head, v, n) || i.c() == 0 { jump! { op_unit_far<WHAT> } }
+    let unit = narrow_unit(head, v, n)
     r.set(i.a(), if WHAT == CHAR {
         Value { bits: vm.atoms.chars[unit as usize].bits }
     } else {

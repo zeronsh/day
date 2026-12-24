@@ -20,8 +20,9 @@ use layout.{
     STR_ROPE, STR_SLICE, Text, Thrown
 }
 use property.shape_in
-use quick_string.unit_at
+use quick_string.{is_narrow_at, narrow_unit, unit_at}
 use shape.ACCESSOR
+use space.word_at
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use step
@@ -93,9 +94,12 @@ pub fn op_iter_next() {
 }
 
 @inline
-fn text_unit(mut vm: Vm, s: Value, at: u64, t: u64, m: u64) -> Value {
-    let unit = unit_at(s, Value { bits: t | at }, t, m)
-    if unlikely(unit >= 256) { DONE } else { vm.atoms.char(unit as u8).value() }
+fn text_unit(mut vm: Vm, v: Value, at: u64, t: u64, m: u64) -> Value {
+    if unlikely(v.bits & m != 0) { return DONE }
+    let (head, n) = (word_at(v.bits), at as u32)
+    if likely(is_narrow_at(head, v, n)) { return vm.atoms.char(narrow_unit(head, v, n)).value() }
+    let unit = unit_at(v, Value { bits: t | at }, t, m)
+    if unit >= 256 { DONE } else { vm.atoms.char(unit as u8).value() }
 }
 
 @inline
