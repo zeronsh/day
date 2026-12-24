@@ -563,7 +563,7 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
     }
     let grows =
         appends && !parts.get(0).is_int() && Gc<Text>.at(parts.get(0).bits).len as usize > COPY_MOST
-    if likely(differs & (STR_LATIN1 | STR_ROPE | STR_SLICE) == 0 && n -% 2 < WEAVE_MOST && !grows) {
+    if likely(differs & (STR_LATIN1 | STR_ROPE) == 0 && n -% 2 < WEAVE_MOST && !grows) {
         let r = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
         var end = r.bits +% n
         for j in 0..count {
@@ -572,7 +572,9 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
                 end = put_int_before(end +% 16, v.to_int()) -% 16
             } else {
                 let s: Gc<Text> = Gc.at(v.bits)
-                put_all_before(end, s)
+                let slice = s.to<Slice>()
+                let held = if s.is_slice() { slice.parent.bits +% slice.start } else { s.bits }
+                put_all_before(end, held, s.len)
                 end = end -% s.len as u64
             }
         }
