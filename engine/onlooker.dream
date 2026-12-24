@@ -23,7 +23,7 @@ const FOUND: u64 = AFTER + 4
 const INSIDE: u64 = AFTER + 5
 const TURNS: u64 = AFTER + 6
 const KEPT: u64 = AFTER + 7
-pub const ROOM: usize = HANDLERS + 8
+pub const NOTES: usize = 8
 const BETWEEN: u64 = 1 << 16
 
 const FROM_LEFT: usize = 1
@@ -45,14 +45,11 @@ const LOOKS: [Handler; 4] = [
     Handler { run: looked<3> }
 ]
 
-pub fn onlooker_open(mut vm: Vm, mut room: [u64]) -> Onlooker
-    requires room.len >= ROOM
-{
-    let seen = Table<Handler> { at: table_of(room).at }
+pub fn onlooker_open(vm: Vm) -> Onlooker {
+    let seen = vm.handlers
     let looks = table_of(LOOKS)
     for i in 0..HANDLERS as u64 { seen.put_word(i, looks.word(i / 256)) }
-    for i in AFTER..ROOM as u64 { seen.put_word(i, 0) }
-    vm.handlers = seen
+    for i in AFTER..AFTER + NOTES as u64 { seen.put_word(i, 0) }
     Onlooker { seen }
 }
 
@@ -74,16 +71,13 @@ fn apart(op: Op) -> Op {
     }
 }
 
-pub fn steps_apart(mut vm: Vm, mut room: [u64])
-    requires room.len >= ROOM
-{
-    let (seen, whole) = (Table<Handler> { at: table_of(room).at }, table_of(TABLE))
+pub fn steps_apart(vm: Vm) {
+    let (seen, whole) = (vm.handlers, table_of(TABLE))
     for i in 0..HANDLERS as u64 {
         let byte = i % 256
         let op = OPS.at(byte as usize)
         seen.put_word(i, whole.word(if op is Some(op) { apart(op) as u64 } else { byte }))
     }
-    vm.handlers = seen
 }
 
 @op
@@ -163,6 +157,16 @@ fn look(
 
 fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: Value) {
     let before = Ins { bits: d.word(BEFORE) }
+    if before.does(Return) || before.does(ReturnUndef) {
+        let back = Pc { at: pc.at -% 16 }
+        if r.get(back.result()) != last {
+            panic("a return gave {last.bits:x} and stored something else")
+        }
+        if takes(op, mark) && r.get(if mark % 2 == FROM_LEFT { i.b() } else { i.c() }) != last {
+            panic("{op:?} takes {last.bits:x} from a return")
+        }
+        return
+    }
     let words = SHAPES[before.op_byte() as usize].words as u64
     let next = Pc { at: d.word(AFTER) }.on(words + 1).at
     if next != pc.at || d.word(FRAME) != r.at {

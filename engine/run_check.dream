@@ -8,7 +8,7 @@ use load.load_image
 use module.{module_import, module_of}
 use module_files.{FILES, module_file_run, module_finish}
 use native.{members, method}
-use onlooker.{ROOM, onlooker_open, steps_apart}
+use onlooker.{onlooker_open, steps_apart}
 use platform.write_out
 use realm.realm_open
 use std.alloc.Arena
@@ -75,10 +75,9 @@ fn main(args: [str])
     let bytes = file_read(path.bytes()) else { return }
     var vm = vm_new() else { return }
     vm.heap.stress = stress as u32
-    var room: Vec<u64> = [0; ROOM]
-    if args.at(3) == Some("apart") { steps_apart(mut vm, mut room) }
+    if args.at(3) == Some("apart") { steps_apart(vm) }
     let seen = if args.at(3) == Some("watched") {
-        Some(onlooker_open(mut vm, mut room))
+        Some(onlooker_open(vm))
     } else {
         None
     }

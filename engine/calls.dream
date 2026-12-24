@@ -20,7 +20,7 @@ use roots.scrub
 use halting.stop_throw
 use space.half_at
 use step
-use step.{Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
+use step.{plain_row, Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
 use unit.{ARROW, DERIVED}
@@ -35,9 +35,24 @@ pub const NATIVE_RESERVE: usize = 256 << 10
 pub const ENTRY_SLOTS: u64 = 7
 const RESUME_SLOTS: u64 = 7
 
-pub const CODE_ENTRY_CLASS: u64 = 2
-pub const CODE_PARAMETERS: u32 = 49
-pub const PARAMETERS_MOST: u16 = 0x7fff
+pub const CODE_ENTRY_CLASS: u64 = 0x4000_0000_0000_0000
+pub const FORETOLD_MOST: u64 = 0x10_0000_0000
+
+@inline
+pub fn entry_at(entry: u64) -> u64
+    ensures result == entry % 0x1_0000_0000 * 16
+{
+    entry % 0x1_0000_0000 * 16
+}
+
+pub fn entry_word(offset: u64, nparams: u16) -> u64
+    requires offset % 16 == 0 && offset < 0x10_0000_0000
+    ensures result % 0x1_0000_0000 * 16 == offset && result / 0x1_0000_0000 == nparams as u64
+    ensures nparams < 16 implies result < FORETOLD_MOST
+    ensures result < CODE_ENTRY_CLASS
+{
+    offset / 16 + nparams as u64 * 0x1_0000_0000
+}
 
 pub const NEXT_JOB: u8 = 254
 pub const FAIL: u8 = 255
@@ -141,17 +156,19 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     let k = code.k
     c.set(1, Value { bits: pc.at })
     c.set(2, Value { bits: r.at })
+    let to = Pc { at: d.at +% entry_at(entry) }
+    let n = to.ins()
     c.set(3, Value { bits: k.at })
     if !THIS { c.set(4, UNDEFINED) }
-    let (pc, r) = (Pc { at: entry & ~m }, c.above(4))
-    if THIS && pc.ins().does(ThisSloppy) {
+    let r = c.above(4)
+    if THIS && n.does(ThisSloppy) {
         let this = c.get(4)
         if likely(this.bits & m == 0) && Gc<Cell>.at(this.bits).kind >= OBJECT {
-            let pc = pc.on(1)
+            let pc = to.on(1)
             go! {}
         }
     }
-    go! {}
+    become d.entry(plain_row(n)).run(n, to.on(1), r, d, mut vm, k, t, m, acc, last)
 }
 
 @op
@@ -162,9 +179,7 @@ fn op_call_miss() {
     let code = callee_of(f).code
     let (argc, wanted) = (pc.third(i) as u64, code.nparams as u64)
     if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, f) { jump! { op_call_slow } }
-    if argc >= wanted {
-        if wanted < PARAMETERS_MOST as u64 { pc.put(0, code.entry) }
-    }
+    if argc >= wanted { pc.put(0, code.entry) }
     arguments_fill(f, argc, wanted)
     let (back, base, k) = (pc, r, code.k)
     link_call(c, back, base, k)

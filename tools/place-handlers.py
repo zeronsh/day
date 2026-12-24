@@ -52,6 +52,10 @@ def writes(w, register):
     return w & 31 == register and (w & 0xFFC00000 in (0x91000000, 0xD1000000) or w & 0xFF200000 in (0x8B000000, 0x8A200000))
 
 
+def foretold(w, register):
+    return w & 0xFFE0FFFF == 0x8B2052C0 | register
+
+
 def next_of(pair):
     mask, load = pair
     if mask & 0xFFFFFFE0 not in (0x92401E60, 0x92402660) or load & 0xFFFFFFE0 != 0xF8607AC0 | (mask & 31) << 16: return None
@@ -77,6 +81,10 @@ def shorter(code, targets):
                 out += [(at, w & ~31 | spare), code[i + 1], (code[i + 3][0], boxed)]
                 i += 4
                 continue
+        if plain(2) and w & 0xFFFFFC00 == 0xD37C7C00 and window[1] == 0x8B0002C0 | (w & 31) << 16 | w & 31:
+            out.append((at, 0x8B2052C0 | (w >> 5 & 31) << 16 | w & 31))
+            i += 2
+            continue
         base = w & 31
         if plain(7) and base < 19 and writes(w, base) and window[1] == 0xF9400013 | base << 5 and window[4] == 0x91002014 | base << 5 and window[6] == 0xD61F0200 and next_of(window[2:4]) == window[5] and window[2] & 31 != base:
             out += [(at, w & ~31 | 20), (code[i + 1][0], 0xF8408693), code[i + 2], code[i + 3], (code[i + 6][0], 0xD61F0000 | window[3] << 5 & 0x3E0)]
@@ -105,6 +113,16 @@ def shorter(code, targets):
             continue
         out.append(code[i])
         i += 1
+    for j in range(1, len(out)):
+        base = out[j][1] >> 5 & 31
+        if out[j][1] != 0x91002014 | base << 5 or base > 17: continue
+        load = next((n for n in range(j - 1, max(0, j - 12), -1) if out[n][1] == 0xF9400013 | base << 5), 0)
+        if not load or not writes(out[load - 1][1], base) and not foretold(out[load - 1][1], base): continue
+        if any(a in targets for a, _ in out[load:j + 1]) or any(r in (base, 20) for _, w in out[load + 1:j] for r in (w & 31, w >> 5 & 31, w >> 10 & 31, w >> 16 & 31)): continue
+        if not any(w & 0xFFFFFC1F == 0xD61F0000 for _, w in out[j + 1:j + 2]): continue
+        out[load - 1], out[load] = (out[load - 1][0], out[load - 1][1] & ~31 | 20), (out[load][0], 0xF8408693)
+        del out[j]
+        break
     for j in range(8, len(out) - 1):
         if out[j + 1][1] == 0xF9400A93 and out[j + 1][0] not in targets and out[j][0] not in targets and out[j][1] & 0xFFE00C00 == 0xF8200800 and stream(out[j - 7][1]): out[j], out[j + 1] = out[j + 1], out[j]
     return out

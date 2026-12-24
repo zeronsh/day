@@ -1,4 +1,5 @@
 use cache.CODE_BYTES
+use calls.{CODE_ENTRY_CLASS, entry_word}
 use scratch.scratch_open
 use bigint.bigint_of_limbs
 use builtin_regexp.regexp_literal
@@ -26,10 +27,6 @@ use unit.{
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.{Vm, vm_new}
-
-const ENTRY_CLASS: u64 = 2
-const PARAMETERS_AT: u32 = 49
-const PARAMETERS_MOST: u16 = 0x7fff
 
 pub struct Jumps {
     pub cell: Cell
@@ -408,30 +405,31 @@ struct Sizes {
 fn block(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], s: Sizes)
     fails Thrown
 {
-    let words = s.k + s.inner + s.ins
+    let inner = s.inner + (s.k + s.inner) % 2
+    let words = s.k + inner + s.ins
     let size = 16 + words * 8 + upvalues.len * 4 + s.handlers * 16 + s.lines
     let block = alloc_leaf(mut vm, size, BYTES, true)?
     let k = Regs { at: block.bits + 16 }
     k.set_link(1, Value { bits: registers as u64 * 8 })
-    block.room<u64>(16, s.k + s.inner).fill(EMPTY.bits)
-    let ins = Pc { at: k.above((s.k + s.inner) as u64).at }
+    block.room<u64>(16, s.k + inner).fill(EMPTY.bits)
+    let ins = Pc { at: k.above((s.k + inner) as u64).at }
     c.now().k = k
     c.now().start = ins
     c.now().n_k = s.k as u32
-    c.now().n_inner = s.inner as u32
+    c.now().n_inner = inner as u32
     c.now().n_ins = s.ins as u32
     c.now().n_upvals = upvalues.len as u16
     c.now().n_handlers = s.handlers as u32
     c.now().n_lines = s.lines as u32
-    c.now().entry = entry_of(c, ins)
+    c.now().entry = entry_of(vm, c, ins)
     copy_all<Upvalue>(mut c.room_at<Upvalue>(ins.on(s.ins as u64).at, upvalues.len), upvalues)
     barrier_cell(mut vm, c.cell())
 }
 
-fn entry_of(c: Gc<Code>, ins: Pc) -> u64 {
-    ins.at +
-        (min(c.nparams, PARAMETERS_MOST) as u64 << PARAMETERS_AT) +
-        if c.flags & CLASS != 0 { ENTRY_CLASS } else { 0 }
+fn entry_of(vm: Vm, c: Gc<Code>, ins: Pc) -> u64 {
+    let offset = ins.at -% vm.handlers.at
+    if offset % 16 != 0 || offset >= 0x10_0000_0000 { panic("code lies at no place for calls") }
+    entry_word(offset, c.nparams) + if c.flags & CLASS != 0 { CODE_ENTRY_CLASS } else { 0 }
 }
 
 fn unloaded(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], k: usize)
