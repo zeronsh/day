@@ -21,6 +21,7 @@ use value.{UNDEFINED, Value}
 use vm.{Vm, vm_new}
 use weak.{PURGE_ATOMS, PURGE_WEAK, ephemerons_converge, purge, registries_schedule}
 
+const LEAVES_GATHERED: i64 = 0x2_0000
 const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
@@ -165,13 +166,15 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
     } else {
         grown
     }
+    let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
+    let gathered = min(vm.heap.total() - vm.heap.pace.settled, vm.heap.swept.leaves)
     let full = urgent ||
         vm.heap.wanted ||
+        small && gathered >= LEAVES_GATHERED ||
         caches_worn(vm) ||
         vm.heap.total() + kept + finals_weight(vm.heap) >=
             vm.heap.pace.major_at - vm.heap.pace.lead ||
         forced && (vm.heap.stats.minor + vm.heap.stats.major) % 4 == 3
-    let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
     if urgent || pending >= ONE_STEP_BYTES && small {
         gc_enter(mut vm, if full { FULL } else { MINOR }, 0, NEVER)
     } else {
