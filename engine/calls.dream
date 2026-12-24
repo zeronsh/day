@@ -5,6 +5,7 @@ use frame.{Pc, Regs, Slot, table_of}
 use function.{closure_new, handlers_of, receiver_for, upvalues_of}
 use here.here
 use instance.{instance_alloc, instance_find, instance_is_current}
+use loops.iterate_give_up
 use layout.{
     BOUND_FUNCTION, Bound, CLASS_CTOR, CONSTRUCTOR, Cell, Code, FUNCTION, Function, Gc, Instance,
     Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, Thrown
@@ -47,7 +48,7 @@ pub fn native_low(vm: Vm) -> bool { unlikely(here() < vm.native_limit) }
 pub fn too_deep(mut vm: Vm) -> Thrown { range_error(mut vm, "Maximum call stack size exceeded") }
 
 @inline
-fn arguments_fill(f: Regs, from: u64, to: u64) {
+pub fn arguments_fill(f: Regs, from: u64, to: u64) {
     var j = from
     while unlikely(j < to) {
         f.put(1 + j, UNDEFINED)
@@ -425,8 +426,10 @@ fn unwind(mut vm: Vm) -> bool {
         }
         if unwind_async(mut vm, r) { return true }
         if is_entry(r) { return false }
-        pc = resolve_return(vm, Pc { at: r.link(3).bits })
+        let back = Pc { at: r.link(3).bits }
+        pc = resolve_return(vm, back)
         r = Regs { at: r.link(2).bits }
+        if pc.at != back.at { iterate_give_up(back.word(1), r) }
     }
 }
 

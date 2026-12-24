@@ -1,50 +1,431 @@
+use builtin_generator.{async_from_sync, generator_step}
 use calls.call
-use layout.Thrown
+use cursor.{ARRAY_VALUES, DONE, FAMILIES, SUBS, cursor_new, family_of, outcome_open}
+use elements.{DENSE_MOST, nothing}
+use frame.{Regs, Slot}
+use gc.barrier_cell
+use key.Key
+use layout.{
+    ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction, Object,
+    PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
+}
+use property.{cache_epoch, get_known, known_slot, undefined_slot}
+use quick
+use shape.ACCESSOR
+use std.cpu.{likely, unlikely}
+use string.code_point_text
 use throw.type_error
-use value.{UNDEFINED, Value}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
+
+pub const GENERATED: i32 = 255
+
+pub struct Iteration {
+    pub epoch: u32 = 0
+    pub array_shape: u32 = 0
+    pub returns: bool = true
+    iter_slot: Slot = Slot { at: 0 }
+    next_slot: Slot = Slot { at: 0 }
+    iter_fn: Value = EMPTY
+    next_fn: Value = EMPTY
+    pub results: [u64; 4] = [0; 4]
+}
 
 pub struct Iterate {
     pub iterator: Value
     pub next: Value
+    pub index: u32 = 0
 }
 
-pub fn iterate_open(mut vm: Vm, items: Value) -> Iterate
+impl Iteration {
+    @inline
+    pub fn holds(self, epoch: u32) -> bool {
+        self.epoch == epoch &&
+            self.iter_slot.get() == self.iter_fn &&
+            self.next_slot.get() == self.next_fn
+    }
+}
+
+@inline
+pub fn is_quick(v: Value, quick: u8) -> bool {
+    v.of_kind<NativeFunction>(NATIVE_FUNCTION) is Some(f) && f.quick == quick as u16
+}
+
+fn guarded(mut vm: Vm, o: Link<Object>, key: Key, quick: u8) -> Slot
     fails Thrown
 {
+    let Some(o) = o.get() else { return undefined_slot() }
+    vm.object_ready(o)?
+    o.mark(PROTO_CACHED)
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_find(s, key)?.get() else { return undefined_slot() }
+    if e.attrs & ACCESSOR != 0 || !is_quick(o.slot(e.slot).get(), quick) { return undefined_slot() }
+    o.slot(e.slot)
+}
+
+fn has_return(mut vm: Vm) -> bool
+    fails Thrown
+{
+    var at = vm.protos.array_iterator
+    while at.get() is Some(o) {
+        if o.kind() == PROXY { return true }
+        o.mark(PROTO_CACHED)
+        let s = vm.shape_of(o)
+        if !vm.shape_find(s, vm.names.return_)?.is_none() { return true }
+        at = vm.proto_of(o)
+    }
+    false
+}
+
+@cold
+@noinline
+fn guard_refresh(mut vm: Vm)
+    fails Thrown
+{
+    let (arrays, iterators) = (vm.protos.array, vm.protos.array_iterator)
+    let (iterator, next) = (vm.names.Symbol_iterator, vm.names.next)
+    let from = guarded(mut vm, arrays, iterator, quick.ARRAY_VALUES)?
+    let to = guarded(mut vm, iterators, next, quick.ARRAY_NEXT)?
+    let returns = has_return(mut vm)?
+    let plain = from.get() != UNDEFINED && to.get() != UNDEFINED
+    let shape = vm.array_new(0)?.cell.shape
+    let epoch = cache_epoch(vm)
+    vm.iteration.iter_slot = from
+    vm.iteration.next_slot = to
+    vm.iteration.iter_fn = if plain { from.get() } else { EMPTY }
+    vm.iteration.next_fn = to.get()
+    vm.iteration.returns = returns
+    vm.iteration.array_shape = if plain { shape } else { 0 }
+    vm.iteration.epoch = epoch
+}
+
+@inline
+pub fn iteration_is_plain(mut vm: Vm) -> bool
+    fails Thrown
+{
+    if unlikely(vm.iteration.epoch != vm.proto_epoch) { guard_refresh(mut vm)? }
+    vm.iteration.holds(vm.proto_epoch)
+}
+
+pub fn is_plain_array(mut vm: Vm, v: Value) -> bool
+    fails Thrown
+{
+    let Some(o) = v.array() else { return false }
+    if !iteration_is_plain(mut vm)? { return false }
+    if o.cell.shape == vm.iteration.array_shape { return true }
+    if vm.proto_of(o).bits != vm.protos.array.bits { return false }
+    let s = vm.shape_of(o)
+    vm.shape_find(s, vm.names.Symbol_iterator)?.is_none()
+}
+
+fn known(iter: Value, next: Value) -> Value {
+    if family_of(iter, next) is Some(_) {
+        return Value.int(Gc<Cursor>.at(iter.bits).sub as i32)
+    }
+    if iter.of_kind<Object>(GENERATOR) is Some(_) && is_quick(next, quick.GENERATOR_NEXT) {
+        return Value.int(GENERATED)
+    }
+    next
+}
+
+fn known_open(it: Iterate) -> Iterate {
+    Iterate { iterator: it.iterator, next: known(it.iterator, it.next) }
+}
+
+@cold
+pub fn not_iterable(mut vm: Vm, v: Value) -> Thrown { type_error(mut vm, "% is not iterable", v) }
+
+pub fn iterate_open(mut vm: Vm, iterable: Value) -> Iterate
+    fails Thrown
+{
+    if is_plain_array(mut vm, iterable)? { return Iterate { iterator: iterable, next: EMPTY } }
+    known_open(iterate_open_sync(mut vm, iterable)?)
+}
+
+pub fn iterate_open_with(mut vm: Vm, iterable: Value, method: Value) -> Iterate
+    fails Thrown
+{
+    if iterable.array() is Some(_) &&
+        is_quick(method, quick.ARRAY_VALUES) &&
+        iteration_is_plain(mut vm)?
+    {
+        return Iterate { iterator: iterable, next: EMPTY }
+    }
+    known_open(iter_from(mut vm, iterable, method)?)
+}
+
+pub fn iterate_open_sync(mut vm: Vm, iterable: Value) -> Iterate
+    fails Thrown
+{
+    if iterable.is_nullish() { fail not_iterable(mut vm, iterable) }
     let key = vm.names.Symbol_iterator
-    let method = if items.is_nullish() { UNDEFINED } else { vm.get(items, key)? }
-    if !method.is_callable() { fail type_error(mut vm, "% is not iterable", items) }
-    let iterator = call(mut vm, method, items, [])?
-    if !iterator.is_object() {
+    let method = get_known(mut vm, iterable, key)?
+    if !method.is_callable() { fail not_iterable(mut vm, iterable) }
+    iter_from(mut vm, iterable, method)?
+}
+
+fn iter_from(mut vm: Vm, iterable: Value, method: Value) -> Iterate
+    fails Thrown
+{
+    let iter = call(mut vm, method, iterable, [])?
+    if !iter.is_object() {
         fail type_error(mut vm, "Result of the Symbol.iterator method is not an object")
     }
     let key = vm.names.next
-    Iterate { iterator, next: vm.get(iterator, key)? }
+    let next = get_known(mut vm, iter, key)?
+    Iterate { iterator: iter, next }
 }
 
-pub fn iterate_next(mut vm: Vm, it: Iterate) -> Value?
+pub fn iterate_open_async(mut vm: Vm, v: Value) -> Iterate
     fails Thrown
 {
-    let r = call(mut vm, it.next, it.iterator, [])?
+    let key = vm.names.Symbol_asyncIterator
+    let method = if v.is_nullish() { EMPTY } else { get_known(mut vm, v, key)? }
+    if method.is_nullish() {
+        let it = iterate_open_sync(mut vm, v)?
+        let (iter, next) = async_from_sync(mut vm, it.iterator, it.next)?
+        return Iterate { iterator: iter, next }
+    }
+    if !method.is_callable() { fail type_error(mut vm, "% is not async iterable", v) }
+    iter_from(mut vm, v, method)?
+}
+
+pub fn array_at(mut vm: Vm, o: Gc<Object>, i: u32) -> Value
+    fails Thrown
+{
+    vm.elements_settle(o)?
+    if i >= o.extent().len { return DONE }
+    vm.element_read(o, i as i64)?
+}
+
+pub fn iterate_next(mut vm: Vm, mut it: Iterate) -> Value?
+    fails Thrown
+{
+    let v = if it.next == EMPTY {
+        let o: Gc<Object> = Gc.at(it.iterator.bits)
+        let i = it.index
+        it.index = i +| 1
+        if likely(!o.has(SLOW_ELEMENTS) && i < o.extent().len) {
+            let v = o.element(i).get()
+            if likely(v != EMPTY) { return Some(v) }
+        }
+        array_at(mut vm, o, i)?
+    } else {
+        step_by(mut vm, it.iterator, it.next)?
+    }
+    if v == DONE { None } else { Some(v) }
+}
+
+pub fn step_by(mut vm: Vm, iter: Value, next: Value, skips: bool = false) -> Value
+    fails Thrown
+{
+    if next.is_int() {
+        if next.to_int() == GENERATED { return generator_step(mut vm, Gc.at(iter.bits))? }
+        let step = FAMILIES[next.to_int() as u32 as usize % SUBS].step
+        return step(mut vm, Gc.at(iter.bits))?
+    }
+    let r = call(mut vm, next, iter, [])?
+    if skips { return if iterate_skip(mut vm, r)? { DONE } else { UNDEFINED } }
+    outcome_open(mut vm, r)?
+}
+
+pub fn iterate_skip(mut vm: Vm, r: Value) -> bool
+    fails Thrown
+{
     if !r.is_object() { fail type_error(mut vm, "Iterator result % is not an object", r) }
     let key = vm.names.done
-    if vm.get(r, key)?.truthy() { return None }
-    let key = vm.names.value
-    Some(vm.get(r, key)?)
+    get_known(mut vm, r, key)?.truthy()
+}
+
+pub fn iterate_end(mut vm: Vm, it: Iterate)
+    fails Thrown
+{
+    let iter = close_target(mut vm, it)?
+    if iter != EMPTY { iterator_close(mut vm, iter)? }
 }
 
 pub fn iterate_close(mut vm: Vm, it: Iterate, wrong: Thrown) -> Thrown {
-    let pending = vm.exception
-    let _ = try returned(mut vm, it)
-    vm.exception = pending
+    let held = vm.exception
+    if try close_target(mut vm, it) is Ok(iter) && iter != EMPTY { iterator_abandon(mut vm, iter) }
+    vm.exception = held
     wrong
 }
 
-fn returned(mut vm: Vm, it: Iterate)
+fn close_target(mut vm: Vm, it: Iterate) -> Value
+    fails Thrown
+{
+    if it.next != EMPTY || it.iterator == EMPTY { return it.iterator }
+    if vm.iteration.epoch != vm.proto_epoch { guard_refresh(mut vm)? }
+    if !vm.iteration.returns { return EMPTY }
+    let above = vm.protos.array_iterator
+    let o = cursor_new(mut vm, above, ARRAY_VALUES, it.iterator)?
+    o.now().index = it.index as i64
+    o.value()
+}
+
+pub fn get_method(mut vm: Vm, v: Value, key: Key) -> Value
+    fails Thrown
+{
+    let f = get_known(mut vm, v, key)?
+    if f.is_nullish() { return UNDEFINED }
+    if !f.is_callable() { fail type_error(mut vm, "% is not a function", f) }
+    f
+}
+
+pub fn iterator_close(mut vm: Vm, iter: Value)
     fails Thrown
 {
     let key = vm.names.return_
-    let method = vm.get(it.iterator, key)?
-    if !method.is_nullish() { call(mut vm, method, it.iterator, [])? }
+    let f = get_method(mut vm, iter, key)?
+    if f == UNDEFINED { return }
+    let r = call(mut vm, f, iter, [])?
+    if !r.is_object() { fail type_error(mut vm, "% is not an object", r) }
+}
+
+pub fn iterator_abandon(mut vm: Vm, iter: Value) {
+    let held = vm.exception
+    let key = vm.names.return_
+    if try get_method(mut vm, iter, key) is Ok(f) && f != UNDEFINED {
+        let _ = try call(mut vm, f, iter, [])
+    }
+    vm.exception = held
+}
+
+fn list_open(mut vm: Vm, list: Gc<Object>, n: usize) -> bool
+    fails Thrown
+{
+    let held = list.extent().len as usize
+    if list.has(SLOW_ELEMENTS) || held + n > DENSE_MOST { return false }
+    vm.elements_reserve(list, held + n, held == 0)?
+    true
+}
+
+pub fn array_extend(mut vm: Vm, list: Gc<Object>, from: Regs, n: u32)
+    fails Thrown
+{
+    if !list_open(mut vm, list, n as usize)? {
+        for j in 0..n as u64 {
+            let v = from.pick(j)
+            vm.array_push(list, if v == EMPTY { UNDEFINED } else { v })?
+        }
+        return
+    }
+    let held = list.extent().len
+    let to = Regs { at: list.element(held).at }
+    for j in 0..n as u64 {
+        let v = from.pick(j)
+        to.put(j, if v == EMPTY { UNDEFINED } else { v })
+    }
+    if n != 0 { list.extent().now().len = held + n }
+    barrier_cell(mut vm, list.cell())
+}
+
+fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
+    fails Thrown
+{
+    let units = vm.chars(s)?
+    let n = units.len()
+    if units is Narrow(bytes) && from <= n && list_open(mut vm, list, n - from)? {
+        let held = list.extent().len
+        let to = Regs { at: list.element(held).at }
+        for (j, unit) in bytes[from..].iter().enumerate() {
+            to.put(j as u64, vm.atoms.char(unit).value())
+        }
+        if n > from { list.extent().now().len = held + (n - from) as u32 }
+        barrier_cell(mut vm, list.cell())
+        return
+    }
+    var i = from
+    while i < units.len() {
+        let (c, wide) = units.code_point(i)
+        i += max(wide, 1)
+        let text = code_point_text(mut vm, c)?
+        vm.array_push(list, text.value())?
+    }
+}
+
+pub fn is_dense_array(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    vm.elements_settle(o)?
+    o.kind() == ARRAY && !o.is_sparse() && !vm.shapes.indexed_protos
+}
+
+fn extend_from(mut vm: Vm, list: Gc<Object>, o: Gc<Object>, from: u32)
+    fails Thrown
+{
+    let n = o.extent().len -| from
+    array_extend(mut vm, list, Regs { at: o.element(from).at }, n)?
+}
+
+fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
+    fails Thrown
+{
+    let Some(cell) = v.cell() else { return false }
+    let (wanted, following, above) = match cell.kind {
+        STRING => (quick.STRING_VALUES, quick.STRING_NEXT, vm.protos.string_iterator)
+        SET => (quick.SET_VALUES, quick.SET_NEXT, vm.protos.set_iterator)
+        _ => return false
+    }
+    let (iterator, next) = (vm.names.Symbol_iterator, vm.names.next)
+    let Some(from) = known_slot(mut vm, v, iterator)? else { return false }
+    if !is_quick(from.get(), wanted) { return false }
+    let Some(to) = known_slot(mut vm, Value { bits: above.bits }, next)? else { return false }
+    if !is_quick(to.get(), following) { return false }
+    if cell.kind == STRING {
+        array_extend_text(mut vm, list, Gc.at(v.bits), 0)?
+        return true
+    }
+    let set: Gc<Collection> = Gc.at(v.bits)
+    let Some(t) = set.table.get() else { return true }
+    if !list_open(mut vm, list, set.size as usize)? { return false }
+    let held = list.extent().len
+    let (from, to) = (Regs { at: set.entries }, Regs { at: list.element(held).at })
+    var n = 0u32
+    for j in t.first as u64..t.used as u64 {
+        let key = from.pick(j)
+        if key == EMPTY || n >= set.size { continue }
+        to.put(n as u64, key)
+        n += 1
+    }
+    if n != 0 { list.extent().now().len = held + n }
+    barrier_cell(mut vm, list.cell())
+    true
+}
+
+pub fn iterate_append(mut vm: Vm, list: Gc<Object>, from: Iterate)
+    fails Thrown
+{
+    var it = from
+    if it.next == EMPTY {
+        let o: Gc<Object> = Gc.at(it.iterator.bits)
+        if is_dense_array(mut vm, o)? {
+            if it.index < o.extent().len { extend_from(mut vm, list, o, it.index)? }
+            return
+        }
+    }
+    while iterate_next(mut vm, mut it)? is Some(v) { vm.array_push(list, v)? }
+}
+
+pub fn array_spread(mut vm: Vm, list: Gc<Object>, v: Value)
+    fails Thrown
+{
+    if is_plain_array(mut vm, v)? || !append_directly(mut vm, list, v)? {
+        let it = iterate_open(mut vm, v)?
+        iterate_append(mut vm, list, it)?
+    }
+}
+
+@inline
+pub fn pair_quick(mut vm: Vm, a: Value, b: Value) -> Gc<Object>? {
+    let head = vm.array_header
+    if unlikely(head == 0) { return None }
+    let o: Gc<Object> = vm.heap.bump_run(3, 3, head)?.to()
+    let to = Regs { at: o.bits + 24 }
+    o.now().bf = to.at as usize
+    to.set_link(1, Value { bits: 2 | 3 << 32 })
+    to.put(0, a)
+    to.put(1, b)
+    to.put(2, EMPTY)
+    Some(o)
 }

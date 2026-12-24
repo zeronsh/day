@@ -4,6 +4,10 @@ use create.{op_array_push, op_new_array, op_new_array_k, op_new_object, op_new_o
 use interp.{ADD, AND, DEC, DIV, EQ, EXP, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH, IF_TRUE, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB, USHR, XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, get_box, get_up, get_up_value, op_jmp, op_load_callee, load_int, load_k, op_load_prim, mov, op_new_box, op_nop, op_not, op_post_step, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text, store_box, test_jump, typeof_jump, unary}
 use property.{op_def_field, get_elem, op_get_elem_i, op_get_global, get_global_box, op_get_global_const, op_get_length, op_get_prop_getter, get_prop_inline, op_get_prop_mega, get_prop_ool, op_get_prop_poly, op_get_prop_primitive, get_prop_proto, op_get_prop_slow, op_mov_get_prop, op_set_elem, op_set_global, op_set_global_box, op_set_prop_add, op_set_prop_inline, op_set_prop_ool, op_set_prop_poly, op_set_prop_setter, op_set_prop_slow, op_to_key}
 use calls.op_unwind
+use loops.{
+    op_array_spread, op_get_iter, op_iter_close, op_iter_next, op_iter_rest, op_iter_result,
+    op_jump_if_plain
+}
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
 use fused.{inc_jump, op_inc_length_jump, op_mul_add}
 use step.{HANDLERS, Handler, op, sync, jump}
@@ -192,6 +196,13 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.Switch as usize] = Handler { run: op_switch }
     t[Op.Concat as usize] = Handler { run: op_concat }
     t[Op.DeclGlobals as usize] = Handler { run: op_declare_globals }
+    t[Op.GetIter as usize] = Handler { run: op_get_iter }
+    t[Op.IterNext as usize] = Handler { run: op_iter_next }
+    t[Op.IterResult as usize] = Handler { run: op_iter_result }
+    t[Op.IterClose as usize] = Handler { run: op_iter_close }
+    t[Op.IterRest as usize] = Handler { run: op_iter_rest }
+    t[Op.ArraySpread as usize] = Handler { run: op_array_spread }
+    t[Op.JIterPristine as usize] = Handler { run: op_jump_if_plain }
     t[Op.IncJLt as usize] = Handler { run: inc_jump<LT, RR> }
     t[Op.IncJLe as usize] = Handler { run: inc_jump<LE, RR> }
     t[Op.IncJLtI as usize] = Handler { run: inc_jump<LT, RI> }

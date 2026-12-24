@@ -1,0 +1,348 @@
+use bytecode.{Ins, Op}
+use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
+use cursor.{
+    ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_VALUES,
+    STRING_POINTS, outcome_open
+}
+use frame.{Pc, Regs, Slot}
+use iterate.{
+    GENERATED, Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end,
+    iterate_open, iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain,
+    pair_quick, step_by
+}
+use layout.{
+    ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STR_LATIN1,
+    STR_ROPE, STR_SLICE, Text, Thrown
+}
+use property.shape_in
+use shape.ACCESSOR
+use std.cpu.{likely, unlikely}
+use step.{go, jump, op, slow, slow_set, sync}
+use value.{EMPTY, FALSE, UNDEFINED, Value}
+use vm.Vm
+
+const LOOPS: u8 = 0
+const SKIPS: u8 = 2
+
+const ASYNC: u8 = 1
+const SHOWN: u8 = 2
+
+@inline
+fn finish(s: Regs) {
+    s.put(0, EMPTY)
+    s.put(1, UNDEFINED)
+}
+
+@op
+pub fn op_get_iter() {
+    let v = r.get(i.b())
+    if unlikely(i.x() != 0 || v.bits & m != 0) { jump! { op_get_iter_slow } }
+    if unlikely(shape_in(v) != vm.iteration.array_shape || !vm.iteration.holds(vm.proto_epoch)) {
+        jump! { op_get_iter_slow }
+    }
+    let s = r.above(i.a() as u64)
+    s.put(0, v)
+    s.put(1, EMPTY)
+    s.put(2, Value { bits: t })
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_iter_slow() { slow! { open_loop(mut vm, i, r) } }
+
+fn open_loop(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let v = r.get(i.b())
+    let it = match i.x() {
+        ASYNC => iterate_open_async(mut vm, v)?
+        SHOWN => iterate_open_sync(mut vm, v)?
+        _ => iterate_open(mut vm, v)?
+    }
+    let s = r.above(i.a() as u64)
+    s.put(0, it.iterator)
+    s.put(1, it.next)
+    s.put(2, Value.int(0))
+}
+
+@op
+pub fn op_iter_next() {
+    let s = r.above(i.b() as u64)
+    if s.get(1) != EMPTY { jump! { op_iterate_other } }
+    let o: Gc<Object> = Gc.at(s.get(0).bits)
+    let at = s.get(2).bits
+    if unlikely(o.has(SLOW_ELEMENTS) || at as u32 >= o.extent().len) {
+        jump! { op_iter_next_slow }
+    }
+    let v = o.element(at as u32).get()
+    if unlikely(v == EMPTY) { jump! { op_iter_next_slow } }
+    s.put(2, Value { bits: t | (at as u32 +% 1) as u64 })
+    r.set(i.a(), v)
+    if i.x() != LOOPS { go! {} }
+    let pc = pc.jump(i.far_c())
+    go! {}
+}
+
+@inline
+fn text_unit(mut vm: Vm, s: Gc<Text>, at: u64) -> Value {
+    if s.cell.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 || at >= s.len as u64 {
+        return DONE
+    }
+    vm.atoms.char(s.narrow(at as usize, 1)[0]).value()
+}
+
+@inline
+fn array_item(mut vm: Vm, it: Gc<Cursor>, at: u64, t: u64) -> Value {
+    let o: Gc<Object> = Gc.at(it.a.bits)
+    if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) || at >= o.extent().len as u64 { return DONE }
+    if it.sub == ARRAY_KEYS { return Value { bits: t | at } }
+    let v = o.element(at as u32).get()
+    if v == EMPTY || it.sub == ARRAY_VALUES { return v }
+    if pair_quick(mut vm, Value { bits: t | at }, v) is Some(o) { o.value() } else { DONE }
+}
+
+@inline
+fn entry_item(mut vm: Vm, it: Gc<Cursor>, entry: Regs) -> Value {
+    if it.sub == MAP_VALUES { return entry.get(1) }
+    if it.sub != MAP_ENTRIES { return entry.get(0) }
+    if pair_quick(mut vm, entry.get(0), entry.get(1)) is Some(o) { o.value() } else { DONE }
+}
+
+@op
+@noinline
+fn op_iterate_other() {
+    let s = r.above(i.b() as u64)
+    let next = s.get(1)
+    if next.bits < t { jump! { op_iterate_call } }
+    let code = next.bits as u32
+    if code == GENERATED as u32 { jump! { op_iter_next_slow } }
+    let it: Gc<Cursor> = Gc.at(s.get(0).bits)
+    if it.a == UNDEFINED { jump! { op_iter_next_slow } }
+    var at = it.index as u64
+    var v = DONE
+    if code >= MAP_KEYS as u32 && code <= SET_VALUES as u32 {
+        let c: Gc<Collection> = Gc.at(it.a.bits)
+        let Some(table) = c.table.get() else { jump! { op_iter_next_slow } }
+        if it.b.bits != table.bits { jump! { op_iter_next_slow } }
+        let wide = if code == SET_VALUES as u32 { 1u64 } else { 2 }
+        let end = table.used as u64
+        let entries = Regs { at: c.entries }
+        while at < end && entries.pick(at *% wide) == EMPTY { at += 1 }
+        if at >= end { jump! { op_iter_next_slow } }
+        v = entry_item(mut vm, it, entries.above(at *% wide))
+    } else if code <= ARRAY_ENTRIES as u32 {
+        v = array_item(mut vm, it, at, t)
+    } else if code == STRING_POINTS as u32 {
+        v = text_unit(mut vm, Gc.at(it.a.bits), at)
+    }
+    if v == DONE { jump! { op_iter_next_slow } }
+    it.now().index = at as i64 +% 1
+    r.set(i.a(), v)
+    if i.x() != LOOPS { go! {} }
+    let pc = pc.jump(i.far_c())
+    go! {}
+}
+
+@op
+@noinline
+fn op_iterate_call() {
+    let s = r.above(i.b() as u64)
+    let next = s.get(1)
+    if s.get(0) == EMPTY { jump! { op_iter_next_slow } }
+    let Some(f) = next.of_kind<Function>(FUNCTION) else { jump! { op_iter_next_slow } }
+    let code = f.code
+    let top = r.above(k.link(1).bits / 8)
+    if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, top) { jump! { op_iter_next_slow } }
+    let site = Ins { bits: i.bits & 0xffff_0000 }
+    let f = resume_frame(r, top.at, site, pc, next, code.k)
+    f.below(5).set(0, Value { bits: i.bits & ~0xff | Op.IterResult as u64 })
+    f.set(0, s.get(0))
+    arguments_fill(f, 0, code.nparams as u64)
+    vm.argc = 0
+    let (r, k, pc) = (f, code.k, code.start)
+    go! {}
+}
+
+pub fn iterate_give_up(word: u64, r: Regs) {
+    let i = Ins { bits: word }
+    if i.op_byte() == Op.IterResult as u8 && i.x() != LOOPS { finish(r.above(i.b() as u64)) }
+}
+
+@op
+pub fn op_iter_result() {
+    let pc = Pc { at: pc.back(2).word(0) }
+    let v = r.get(i.a())
+    if v.bits & m == 0 {
+        let shape = shape_in(v)
+        let seen = vm.iteration.results[shape as usize % 4]
+        if likely(seen as u32 == shape && Slot { at: v.bits +% (seen >> 48) }.get() == FALSE) {
+            r.set(i.a(), Slot { at: v.bits +% (seen >> 32 & 0xffff) }.get())
+            if i.x() != LOOPS { go! {} }
+            let pc = pc.jump(i.far_c())
+            go! {}
+        }
+    }
+    jump! { op_iter_result_slow }
+}
+
+@op
+@noinline
+fn op_iter_result_slow() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try result_next(mut vm, i, r) {
+        Ok(by) => {
+            let pc = pc.jump(by)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn result_next(mut vm: Vm, i: Ins, r: Regs) -> i64
+    fails Thrown
+{
+    let v = r.get(i.a())
+    result_learn(mut vm, v)?
+    let got = if i.x() == SKIPS {
+        try result_skip(mut vm, v)
+    } else {
+        try outcome_open(mut vm, v)
+    }
+    settle(i, r, got)?
+}
+
+fn result_skip(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    if iterate_skip(mut vm, v)? { DONE } else { UNDEFINED }
+}
+
+fn settle(i: Ins, r: Regs, got: Result<Value, Thrown>) -> i64
+    fails Thrown
+{
+    if i.x() != LOOPS && !(got is Ok(v) && v != DONE) { finish(r.above(i.b() as u64)) }
+    let v = got?
+    r.set(i.a(), if v == DONE { UNDEFINED } else { v })
+    if v == DONE || i.x() != LOOPS { 0 } else { i.far_c() }
+}
+
+fn result_learn(mut vm: Vm, v: Value)
+    fails Thrown
+{
+    let Some(o) = v.of_kind<Object>(OBJECT) else { return }
+    let s = vm.shape_of(o)
+    let held = o.cell.aux as u32
+    let Some(done) = vm.shape_find(s, vm.names.done)?.get() else { return }
+    let (done_at, attrs) = (done.slot, done.attrs)
+    let Some(value) = vm.shape_find(s, vm.names.value)?.get() else { return }
+    if (attrs | value.attrs) & ACCESSOR != 0 || max(done_at, value.slot) >= held { return }
+    let shape = o.cell.shape
+    vm.iteration.results[shape as usize % 4] = shape as u64 |
+        (16 + 8 * value.slot as u64) << 32 |
+        (16 + 8 * done_at as u64) << 48
+}
+
+@op
+@noinline
+fn op_iter_next_slow() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try step_loop(mut vm, i, r) {
+        Ok(by) => {
+            let pc = pc.jump(by)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn step_loop(mut vm: Vm, i: Ins, r: Regs) -> i64
+    fails Thrown
+{
+    let s = r.above(i.b() as u64)
+    if s.get(0) == EMPTY {
+        r.set(i.a(), UNDEFINED)
+        return 0
+    }
+    let got = if s.get(1) == EMPTY {
+        let at = s.get(2).to_int() as u32
+        s.put(2, Value.int((at +% 1) as i32))
+        try array_at(mut vm, Gc.at(s.get(0).bits), at)
+    } else {
+        try step_by(mut vm, s.get(0), s.get(1), i.x() == SKIPS)
+    }
+    settle(i, r, got)?
+}
+
+@inline
+fn held_by(s: Regs) -> Iterate {
+    Iterate { iterator: s.get(0), next: s.get(1), index: s.get(2).bits as u32 }
+}
+
+@op
+pub fn op_iter_close() {
+    let s = r.above(i.a() as u64)
+    if s.get(1) == EMPTY && vm.iteration.epoch == vm.proto_epoch && !vm.iteration.returns {
+        go! {}
+    }
+    if s.get(0) == EMPTY { go! {} }
+    jump! { op_iter_close_slow }
+}
+
+@op
+@noinline
+fn op_iter_close_slow() { slow! { close_loop(mut vm, i, r) } }
+
+fn close_loop(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let it = held_by(r.above(i.a() as u64))
+    if i.x() != 0 {
+        let _ = iterate_close(mut vm, it, Thrown {})
+        return
+    }
+    iterate_end(mut vm, it)?
+}
+
+@op
+@noinline
+pub fn op_iter_rest() { slow_set! { rest_of(mut vm, r.above(i.b() as u64)) } }
+
+fn rest_of(mut vm: Vm, s: Regs) -> Value
+    fails Thrown
+{
+    let list = vm.array_new(0)?
+    let it = held_by(s)
+    finish(s)
+    if it.iterator != EMPTY { iterate_append(mut vm, list, it)? }
+    list.value()
+}
+
+@op
+@noinline
+pub fn op_array_spread() { slow! { array_spread(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) } }
+
+@op
+pub fn op_jump_if_plain() {
+    if unlikely(vm.iteration.returns || !vm.iteration.holds(vm.proto_epoch)) {
+        jump! { op_jump_if_plain_slow }
+    }
+    let pc = pc.jump(i.far_bc())
+    go! {}
+}
+
+@op
+@noinline
+fn op_jump_if_plain_slow() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try iteration_is_plain(mut vm) {
+        Ok(plain) => {
+            let pc = if plain && !vm.iteration.returns { pc.jump(i.far_bc()) } else { pc }
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
