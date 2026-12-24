@@ -1,37 +1,336 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use builtin_map.{collected, value_in}
+use calls.call
+use callback.require_callable
+use collection.{collection_new, find, put, remove}
+use function.proto_from
+use gc.{alloc, barrier, is_dead, keep_alive}
+use jobs.registry_ready
+use layout.{
+    BYTES, Collection, FINALIZATION_REGISTRY as REGISTRY_KIND, FinalCell, FinalTable, Gc, Registry,
+    SYMBOL_REGISTERED, Thrown, WEAK_MAP as MAP_KIND, WEAK_REF as REF_KIND, WEAK_SET as SET_KIND,
+    WeakRef
+}
+use native.{Member, arg, method, tag, wrong_receiver}
+use platform.memory_copy
+use quick
+use throw.type_error
+use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
 
-pub const WEAK_MAP: [Member; 0] = []
+pub const WEAK_MAP: [Member; 7] = [
+    method("delete", 1, delete<true>),
+    method("get", 1, weak_get, quick.WEAK_MAP_GET),
+    method("set", 2, weak_set, quick.WEAK_MAP_SET),
+    method("has", 1, has<true>, quick.WEAK_MAP_HAS),
+    method("getOrInsert", 2, weak_get_or_insert),
+    method("getOrInsertComputed", 2, weak_get_or_insert_computed),
+    tag("WeakMap")
+]
+
 pub const WEAK_MAP_CTOR: [Member; 0] = []
-pub const WEAK_SET: [Member; 0] = []
+
+pub const WEAK_SET: [Member; 4] = [
+    method("delete", 1, delete<false>),
+    method("has", 1, has<false>, quick.WEAK_SET_HAS),
+    method("add", 1, weak_add, quick.WEAK_SET_ADD),
+    tag("WeakSet")
+]
+
 pub const WEAK_SET_CTOR: [Member; 0] = []
-pub const WEAK_REF: [Member; 0] = []
+pub const WEAK_REF: [Member; 2] = [method("deref", 0, weak_ref_deref), tag("WeakRef")]
 pub const WEAK_REF_CTOR: [Member; 0] = []
-pub const FINALIZATION_REGISTRY: [Member; 0] = []
+
+pub const FINALIZATION_REGISTRY: [Member; 3] = [
+    method("register", 2, registry_register),
+    method("unregister", 1, registry_unregister),
+    tag("FinalizationRegistry")
+]
+
 pub const FINALIZATION_REGISTRY_CTOR: [Member; 0] = []
+
+const CELLS_AT: u64 = 16
+const CELL_BYTES: u64 = 40
+const FEWEST: u32 = 4
+
+@inline
+pub fn is_held_weakly(v: Value) -> bool {
+    v.is_object() || v.is_symbol() && v.cell() is Some(s) && s.aux & SYMBOL_REGISTERED == 0
+}
+
+fn weak_key(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    if !is_held_weakly(v) { fail type_error(mut vm, "% cannot be held weakly", v) }
+    v
+}
+
+@inline
+fn receiver<const PAIRS: bool>(mut vm: Vm, this: Value) -> Gc<Collection>
+    fails Thrown
+{
+    let kind = if PAIRS { MAP_KIND } else { SET_KIND }
+    let Some(c) = this.of_kind<Collection>(kind) else { fail wrong_receiver(mut vm, this) }
+    c
+}
+
+fn has<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<PAIRS>(mut vm, this)?
+    Value.bool(find<PAIRS>(mut vm, c, arg(args, 0))?.entry != 0)
+}
+
+fn delete<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<PAIRS>(mut vm, this)?
+    Value.bool(remove<PAIRS>(mut vm, c, arg(args, 0))?)
+}
+
+fn weak_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let found = find<true>(mut vm, c, arg(args, 0))?.entry
+    if found == 0 { UNDEFINED } else { value_in(found) }
+}
+
+fn weak_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let key = weak_key(mut vm, arg(args, 0))?
+    put<true>(mut vm, c, key, arg(args, 1))?
+    this
+}
+
+fn weak_add(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<false>(mut vm, this)?
+    let key = weak_key(mut vm, arg(args, 0))?
+    put<false>(mut vm, c, key, EMPTY)?
+    this
+}
+
+fn weak_get_or_insert(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let key = weak_key(mut vm, arg(args, 0))?
+    let found = find<true>(mut vm, c, key)?.entry
+    if found != 0 { return value_in(found) }
+    put<true>(mut vm, c, key, arg(args, 1))?
+    arg(args, 1)
+}
+
+fn weak_get_or_insert_computed(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let (key, f) = (weak_key(mut vm, arg(args, 0))?, arg(args, 1))
+    require_callable(mut vm, f)?
+    let found = find<true>(mut vm, c, key)?.entry
+    if found != 0 { return value_in(found) }
+    let value = call(mut vm, f, UNDEFINED, [key])?
+    put<true>(mut vm, c, key, value)?
+    value
+}
 
 pub fn weak_map_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let above = vm.protos.weak_map
+    let proto = proto_from(mut vm, this, above)?
+    collected<true>(mut vm, MAP_KIND, proto, args, quick.WEAK_MAP_SET, is_held_weakly)?
 }
 
 pub fn weak_set_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let above = vm.protos.weak_set
+    let proto = proto_from(mut vm, this, above)?
+    collected<false>(mut vm, SET_KIND, proto, args, quick.WEAK_SET_ADD, is_held_weakly)?
+}
+
+fn keep(mut vm: Vm, r: Gc<WeakRef>) {
+    let Some(target) = r.target.cell() else { return }
+    r.now().kept = vm.heap.kept_epoch +% 1
+    keep_alive(mut vm, target)
 }
 
 pub fn weak_ref_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let target = weak_key(mut vm, arg(args, 0))?
+    let above = vm.protos.weak_ref
+    let proto = proto_from(mut vm, this, above)?
+    let r = vm.object_of_kind(REF_KIND, 32, proto)?.to<WeakRef>()
+    r.now().target = target
+    keep(mut vm, r)
+    r.value()
+}
+
+fn weak_ref_deref(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(r) = this.of_kind<WeakRef>(REF_KIND) else { fail wrong_receiver(mut vm, this) }
+    if r.target.is_cell() && is_dead(vm, r.target.bits) { r.now().target = UNDEFINED }
+    if r.kept != vm.heap.kept_epoch +% 1 { keep(mut vm, r) }
+    r.target
+}
+
+@inline
+fn cell_at(table: Gc<FinalTable>, i: u32) -> Gc<FinalCell> {
+    Gc.at(table.bits + CELLS_AT + i as u64 * CELL_BYTES)
+}
+
+fn table_bytes(cap: u32) -> u64 { CELLS_AT + cap as u64 * CELL_BYTES }
+
+fn registry_of(mut vm: Vm, this: Value) -> Gc<Registry>
+    fails Thrown
+{
+    let Some(r) = this.of_kind<Registry>(REGISTRY_KIND) else { fail wrong_receiver(mut vm, this) }
+    r
 }
 
 pub fn finalization_registry_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let f = arg(args, 0)
+    require_callable(mut vm, f)?
+    let above = vm.protos.finalization_registry
+    let proto = proto_from(mut vm, this, above)?
+    let r = vm.object_of_kind(REGISTRY_KIND, 56, proto)?.to<Registry>()
+    r.now().callback = f
+    r.value()
+}
+
+fn room_for_one(mut vm: Vm, r: Gc<Registry>) -> u32
+    fails Thrown
+{
+    let full = if r.table.get() is Some(t) { t.used == t.cap } else { true }
+    if r.free == 0 && full {
+        let cap = if r.table.get() is Some(t) { t.cap *% 2 } else { FEWEST }
+        let table = alloc(mut vm, table_bytes(cap) as usize, BYTES)?.to<FinalTable>()
+        table.now().cap = cap
+        table.now().used = 1
+        if r.table.get() is Some(old) {
+            table.now().used = old.used
+            let filled = old.used as usize * CELL_BYTES as usize
+            memory_copy(cell_at(table, 0).bits as usize, cell_at(old, 0).bits as usize, filled)
+        }
+        r.now().table = table.link()
+        barrier(mut vm, r.cell(), table.value())
+    }
+    let Some(table) = r.table.get() else { return 0 }
+    let i = r.free
+    if i != 0 {
+        r.now().free = cell_at(table, i).next
+        return i
+    }
+    table.now().used += 1
+    table.used - 1
+}
+
+fn registry_register(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let r = registry_of(mut vm, this)?
+    let (target, held) = (weak_key(mut vm, arg(args, 0))?, arg(args, 1))
+    if target == held { fail type_error(mut vm, "The held value must not be the target") }
+    let token = if arg(args, 2) == UNDEFINED { EMPTY } else { weak_key(mut vm, arg(args, 2))? }
+    if token != EMPTY && r.tokens.is_none() {
+        let above = vm.protos.object
+        let tokens = collection_new(mut vm, MAP_KIND, above)?
+        r.now().tokens = tokens.link()
+        barrier(mut vm, r.cell(), tokens.value())
+    }
+    let i = room_for_one(mut vm, r)?
+    let Some(table) = r.table.get() else { return UNDEFINED }
+    var after = 0u32
+    if token != EMPTY && r.tokens.get() is Some(tokens) {
+        let found = find<true>(mut vm, tokens, token)?.entry
+        if found != 0 { after = value_in(found).to_int() as u32 }
+        put<true>(mut vm, tokens, token, Value.int(i as i32))?
+    }
+    cell_at(table, i).write(FinalCell { target, held, token, next: after, prev: 0, ready: 0 })
+    if after != 0 { cell_at(table, after).now().prev = i }
+    barrier(mut vm, r.cell(), target)
+    barrier(mut vm, r.cell(), held)
+    barrier(mut vm, r.cell(), token)
+    UNDEFINED
+}
+
+fn give_back(r: Gc<Registry>, table: Gc<FinalTable>, i: u32) {
+    cell_at(table, i).write(FinalCell {
+        target: EMPTY,
+        held: EMPTY,
+        token: EMPTY,
+        next: r.free,
+        prev: 0,
+        ready: 0
+    })
+    r.now().free = i
+}
+
+fn registry_unregister(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let r = registry_of(mut vm, this)?
+    let token = weak_key(mut vm, arg(args, 0))?
+    let (Some(tokens), Some(table)) = (r.tokens.get(), r.table.get()) else { return FALSE }
+    let found = find<true>(mut vm, tokens, token)?.entry
+    if found == 0 { return FALSE }
+    var i = value_in(found).to_int() as u32
+    remove<true>(mut vm, tokens, token)?
+    while i != 0 {
+        let cell = cell_at(table, i)
+        let after = cell.next
+        if cell.target == EMPTY {
+            cell.now().held = EMPTY
+            cell.now().token = EMPTY
+            cell.now().next = 0
+            cell.now().prev = 0
+        } else {
+            give_back(r, table, i)
+        }
+        i = after
+    }
+    TRUE
+}
+
+fn unlink(mut vm: Vm, r: Gc<Registry>, table: Gc<FinalTable>, i: u32)
+    fails Thrown
+{
+    let cell = cell_at(table, i)
+    if cell.next != 0 { cell_at(table, cell.next).now().prev = cell.prev }
+    if cell.prev != 0 {
+        cell_at(table, cell.prev).now().next = cell.next
+    } else if cell.token != EMPTY && r.tokens.get() is Some(tokens) {
+        if cell.next != 0 {
+            put<true>(mut vm, tokens, cell.token, Value.int(cell.next as i32))?
+        } else {
+            remove<true>(mut vm, tokens, cell.token)?
+        }
+    }
+}
+
+pub fn registry_clean(mut vm: Vm, r: Gc<Registry>)
+    fails Thrown
+{
+    r.now().scheduled = false
+    while r.ready != 0 {
+        let Some(table) = r.table.get() else { return }
+        let i = r.ready
+        let held = cell_at(table, i).held
+        r.now().ready = cell_at(table, i).ready
+        unlink(mut vm, r, table, i)?
+        give_back(r, table, i)
+        if held == EMPTY { continue }
+        if try call(mut vm, r.callback, UNDEFINED, [held]) is Err(e) {
+            if r.ready != 0 && !r.scheduled { registry_ready(mut vm, r) }
+            fail e
+        }
+    }
 }
