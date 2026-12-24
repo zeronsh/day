@@ -2,7 +2,9 @@ use bytecode.Ins
 use convert.f64_to_int32
 use frame.{Pc, Regs, Slot}
 use gc.gc_remember
-use layout.{BOX, Box, CALLABLE, Cell, Function, Gc, OBJECT, STR_ATOM, STRING, SYMBOL, BIGINT, Text}
+use layout.{
+    BOX, Box, CALLABLE, Cell, Function, Gc, OBJECT, STR_UNIQUE, STRING, SYMBOL, BIGINT, Text
+}
 use slow.{
     op_arith_slow, op_compare_jump_slow, op_compare_slow, op_mod_slow, op_post_step_slow, op_tdz,
     op_this_slow, op_to_text_slow, op_unary_slow, op_new_box_slow
@@ -488,7 +490,7 @@ macro unlike(c: Tokens) -> Code {
                 let (x, y) = (box_at($a).cell, box_at($b).cell)
                 if x.kind != y.kind || (x.kind != STRING && x.kind != BIGINT) {
                     verdict($c == SNE)
-                } else if x.kind == STRING && x.flags & y.flags & STR_ATOM != 0 {
+                } else if x.kind == STRING && x.flags & y.flags & STR_UNIQUE != 0 {
                     verdict($c == SNE)
                 } else {
                     UNKNOWN
@@ -504,7 +506,7 @@ macro unlike(c: Tokens) -> Code {
             let (x, y) = (box_at($a).cell, box_at($b).cell)
             if x.kind >= OBJECT && y.kind >= OBJECT {
                 verdict($c == NE)
-            } else if x.kind == STRING && y.kind == STRING && x.flags & y.flags & STR_ATOM != 0 {
+            } else if x.kind == STRING && y.kind == STRING && x.flags & y.flags & STR_UNIQUE != 0 {
                 verdict($c == NE)
             } else {
                 UNKNOWN

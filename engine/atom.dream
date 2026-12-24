@@ -1,12 +1,12 @@
 use roots.starved
 use chars.{Chars, ascii_prefix, is_latin1}
 use key.Key
-use names.{SHORT, hash_short, padded}
+use names.{SHORT, cover, hash_short, padded}
 use near.{drop_at, lanes_at}
 use known.{FIRST_SYMBOL, KNOWN, WORDS}
 use layout.{
-    Gc, Link, STR_ATOM, STR_HASHED, STR_LATIN1, STR_NOT_INDEX, STR_SLICE, SYMBOL, Slice, Symbol,
-    Text, Thrown
+    Gc, Link, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_NOT_INDEX, STR_SLICE, STR_UNIQUE,
+    SYMBOL, Slice, Symbol, Text, Thrown
 }
 use gc.{alloc, barrier, is_dead, revive}
 use platform.pages_unmap
@@ -161,6 +161,7 @@ impl Vm {
                 self.atom_put(s, atom_chars(s).hash())?
             } else {
                 s.now().idx = (i - b'0' as usize) as u32
+                s.now().cell.flags |= STR_UNIQUE
             }
         }
         for i in 0..KNOWN {
@@ -184,7 +185,7 @@ impl Vm {
         if (self.atoms.count + 1) * 2 > self.atoms.slots.len { self.atoms_grow()? }
         var to = s.now()
         to.cell.shape = hash
-        to.cell.flags |= STR_ATOM | STR_HASHED | STR_NOT_INDEX
+        to.cell.flags |= STR_ATOM | STR_UNIQUE | STR_HASHED | STR_NOT_INDEX
         self.atoms.place(s.bits + hash as u64 / 0x1_0000 * PLACE, hash)
         self.atoms.count += 1
         if !self.atoms.young.push(s.bits) { self.heap.forgetful = true }
@@ -265,7 +266,21 @@ impl Vm {
     fn key_of_new(mut self, s: Gc<Text>) -> Key
         fails Thrown
     {
-        if s.len == 0 { return self.names.empty }
+        let n = s.len as usize
+        if n == 0 { return self.names.empty }
+        if n <= SHORT &&
+            s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 &&
+            s.narrow(0, 1)[0] -% 48 > 9
+        {
+            let text = lanes_at<u8, 16>(s.bits +% 16) & cover(n)
+            let hash = hash_short(text)
+            if self.atoms.find_short(text, n, hash) is Some(atom) {
+                if unlikely(is_dead(self, atom.bits)) { revive(mut self, atom.cell()) }
+                return Key.of(atom)
+            }
+            self.atom_put(s, hash)?
+            return Key.of(s)
+        }
         if s.flags & STR_SLICE != 0 {
             let slice = s.to<Slice>()
             if slice.start == 0 && slice.parent.len == s.len && slice.parent.flags & STR_ATOM != 0 {

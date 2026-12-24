@@ -7,7 +7,7 @@ use gc.{alloc, alloc_leaf, barrier, buffer_grow, buffer_trim, keep_alive}
 use frame.Regs
 use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
 use layout.{
-    Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown
+    Gc, Rope, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, STR_UNIQUE, Slice, Text, Thrown
 }
 use near.{drop_at, look}
 use space.put_word
@@ -465,7 +465,7 @@ pub fn equal(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> bool
     if a == b { return true }
     if a.len != b.len { return false }
     let both = a.flags & b.flags
-    if both & STR_ATOM != 0 || (both & STR_HASHED != 0 && a.shape != b.shape) { return false }
+    if both & STR_UNIQUE != 0 || (both & STR_HASHED != 0 && a.shape != b.shape) { return false }
     let left = vm.chars_near(a)?
     left.equal(vm.chars_near(b)?)
 }
