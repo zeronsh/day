@@ -756,7 +756,7 @@ pub fn op_get_length() {
 
 @inline
 pub fn view_length(vm: Vm, v: Value, site: Pc, t: u64, m: u64) -> Value {
-    if v.bits & m != 0 { return EMPTY }
+    if v.bits & m != 0 || !site.ins().does(GetLength) { return EMPTY }
     let (view, ic): (Gc<TypedArray>, _) = (Gc.at(v.bits), site.word(0))
     if shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32 { return EMPTY }
     if view.cell().kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return EMPTY }
