@@ -253,9 +253,10 @@ pub fn enter(how: u64, program: Program, mut s: State, d: Table<Handler>, h: Her
     let (first, code, regs) = (s.first(), program.words(), program.regs())
     let unset: Simd<u64, 4> = Simd.splat(UNSET)
     store_lanes(first.at, unset)
-    if regs > 4 {
+    store_lanes(first.on(4).at, unset)
+    if regs > 8 {
         if first.on(regs + 2).at > s.limit { return CROWDED }
-        var r = 4usize
+        var r = 8usize
         while r < regs
             decreases regs -| r
         {
