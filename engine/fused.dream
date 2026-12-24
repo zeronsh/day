@@ -2,7 +2,6 @@ use bytecode.{Ins, Op}
 use interp.{
     ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, as_double, boxed, from_double, holds, raised, unary
 }
-use calls.op_call
 use property.{NO_LENGTH, get_elem, small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
@@ -105,17 +104,6 @@ fn op_unfuse() {
     let i = Ins { bits: i.bits & ~0xffff | plain }
     if times { jump! { arith<MUL, RR, 0> } }
     jump! { unary<INC> }
-}
-
-@op
-pub fn op_sub_call() {
-    let a = r.get(pc.second(i))
-    if unlikely(a.bits < t) { jump! { arith<SUB, RI, 0> } }
-    let x = a.bits as u32 as i32
-    let Some(z) = x.checked_sub(pc.far_third(i) as i32) else { jump! { arith<SUB, RI, 0> } }
-    r.set(i.target(), boxed(t, z))
-    let (i, pc) = (pc.ins(), pc.on(1))
-    jump! { op_call<false, false> }
 }
 
 @op

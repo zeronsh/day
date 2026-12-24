@@ -41,7 +41,7 @@ use loops.{
 use quick_loop.op_loop_step
 use quick_regexp.op_new_regexp
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
-use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul_add, op_sub_call}
+use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul_add}
 use frame.table_of
 use peephole.{takes_turns, trusts_either, trusts_first}
 use step.{HANDLERS, Handler, op, sync, jump}
@@ -349,7 +349,6 @@ comptime fn given_first(mut t: [Handler; HANDLERS]) {
 }
 
 comptime fn paired(mut t: [Handler; HANDLERS]) {
-    t[3 * 256 + Op.SubI as usize] = Handler { run: op_sub_call }
     t[3 * 256 + Op.Add as usize] = Handler { run: op_add_whole }
     t[3 * 256 + Op.BitAndI as usize] = Handler { run: op_masked_element }
 }
@@ -401,7 +400,7 @@ fn written_as(op: Op) -> Op {
 }
 
 fn runs_two(op: Op, mark: usize) -> bool {
-    mark == 3 && (op == SubI || op == Add || op == BitAndI)
+    mark == 3 && (op == Add || op == BitAndI)
 }
 
 fn reads_last(op: Op, mark: usize) -> bool {
