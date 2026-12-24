@@ -270,9 +270,25 @@ pub fn trusts_either(op: Op) -> bool {
 
 pub fn trusts_first(op: Op) -> bool {
     match op {
-        AddI | SubI | BitAndI | ShrI | ShlI | GetProp | GetLength => true
+        AddI | SubI | BitAndI | ShrI | ShlI | GetLength => true
         _ => false
     }
+}
+
+pub fn takes_turns(op: Op) -> bool {
+    match op {
+        Mov | GetProp => true
+        _ => false
+    }
+}
+
+@inline
+fn in_turn(i: Ins, given: u32, turn: u32) -> u64
+    ensures result < 4
+    ensures result % 2 == FROM_LEFT implies i.b() as u32 == given
+{
+    let copy = (turn % 2) as u64 * 2
+    if i.b() as u32 == given { copy + FROM_LEFT } else { copy }
 }
 
 @inline
@@ -282,12 +298,13 @@ pub fn mark_in(i: Ins) -> u64
     i.bits / 0x100 % 4
 }
 
-pub fn mark_of(i: Ins, op: Op, given: u32) -> u64
+pub fn mark_of(i: Ins, op: Op, given: u32, turn: u32) -> u64
     ensures result < 4
     ensures trusts_either(op) && result == FROM_LEFT implies i.b() as u32 == given
     ensures trusts_either(op) && result == FROM_RIGHT implies i.c() as u32 == given
     ensures trusts_either(op) implies result < 3
     ensures trusts_first(op) && result != 0 implies result == FROM_LEFT && i.b() as u32 == given
+    ensures takes_turns(op) && result % 2 == FROM_LEFT implies i.b() as u32 == given
 {
     match op {
         Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
@@ -299,9 +316,9 @@ pub fn mark_of(i: Ins, op: Op, given: u32) -> u64
                 0
             }
         }
-        AddI | SubI | BitAndI | ShrI | ShlI | GetProp => {
-            if i.b() as u32 == given { FROM_LEFT } else { 0 }
-        }
+        AddI | SubI | BitAndI | ShrI | ShlI => if i.b() as u32 == given { FROM_LEFT } else { 0 }
+        GetProp => in_turn(i, given, turn)
+        Mov => in_turn(i, given, i.a() as u32)
         GetUp | GetUpVal | GetBox => (i.b() % 4) as u64
         GetGlobal => (i.a() % 4) as u64
         GetLength => 0
@@ -325,7 +342,7 @@ fn marked(i: Ins, mark: u64) -> Ins
 pub fn fuse_pairs(mut code: [Ins])
     ensures forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
 {
-    var given = NOBODY
+    var (given, turn) = (NOBODY, 0u32)
     var at = 0usize
     while at < code.len
         invariant forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
@@ -337,8 +354,9 @@ pub fn fuse_pairs(mut code: [Ins])
             _ => was
         }
         let i = code[at]
-        code[at] = renamed(marked(i, mark_of(i, was, given)), op)
+        code[at] = renamed(marked(i, mark_of(i, was, given, turn)), op)
         given = i.a() as u32
+        if was == GetProp { turn = turn +% 1 }
         at += 1 + SHAPES[op as usize].words as usize
     }
 }

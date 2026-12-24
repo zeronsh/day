@@ -76,7 +76,7 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.LoadBody as usize] = Handler { run: op_load_body }
     t[Op.CallEval as usize] = Handler { run: op_call_eval }
     t[Op.Nop as usize] = Handler { run: op_nop }
-    t[Op.Mov as usize] = Handler { run: mov }
+    t[Op.Mov as usize] = Handler { run: mov<0> }
     t[Op.LoadK as usize] = Handler { run: load_k }
     t[Op.LoadInt as usize] = Handler { run: load_int }
     t[Op.LoadPrim as usize] = Handler { run: op_load_prim }
@@ -347,10 +347,17 @@ comptime fn given_first(mut t: [Handler; HANDLERS]) {
 }
 
 comptime fn copies<const C: usize>(mut t: [Handler; HANDLERS]) {
+    t[C * 256 + Op.Mov as usize] = Handler { run: mov<C> }
     t[C * 256 + Op.GetUp as usize] = Handler { run: get_up<C> }
     t[C * 256 + Op.GetUpVal as usize] = Handler { run: get_up_value<C> }
     t[C * 256 + Op.GetBox as usize] = Handler { run: get_box<C> }
     t[C * 256 + Op.GetGlobalBox as usize] = Handler { run: get_global_box<C> }
+}
+
+comptime fn property_copies<const C: usize>(mut t: [Handler; HANDLERS]) {
+    t[C * 256 + Op.GetPropInline as usize] = Handler { run: get_prop_inline<C> }
+    t[C * 256 + Op.GetPropOOL as usize] = Handler { run: get_prop_ool<C> }
+    t[C * 256 + Op.GetPropProto as usize] = Handler { run: get_prop_proto<C> }
 }
 
 comptime fn spread() -> [Handler; HANDLERS] {
@@ -363,6 +370,8 @@ comptime fn spread() -> [Handler; HANDLERS] {
     copies<1>(mut t)
     copies<2>(mut t)
     copies<3>(mut t)
+    property_copies<2>(mut t)
+    property_copies<3>(mut t)
     t
 }
 

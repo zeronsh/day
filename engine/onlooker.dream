@@ -123,9 +123,8 @@ pub fn takes(op: Op, mark: usize) -> bool {
         Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
             mark == FROM_LEFT || mark == FROM_RIGHT
         }
-        AddI | SubI | BitAndI | ShrI | ShlI | GetPropInline | GetPropOOL | GetPropProto => {
-            mark == FROM_LEFT
-        }
+        AddI | SubI | BitAndI | ShrI | ShlI => mark == FROM_LEFT
+        GetPropInline | GetPropOOL | GetPropProto | Mov => mark % 2 == FROM_LEFT
         _ => false
     }
 }
@@ -173,7 +172,7 @@ fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: 
         panic("{before.op():?} gave {last.bits:x} to {op:?} and stored something else")
     }
     if !takes(op, mark) { return }
-    let from = if mark == FROM_LEFT { i.b() } else { i.c() }
+    let from = if mark % 2 == FROM_LEFT { i.b() } else { i.c() }
     if r.get(from) != last { panic("{op:?} takes {last.bits:x} for register {from}") }
     count(d, GIVEN)
 }
