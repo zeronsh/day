@@ -1,6 +1,8 @@
 use calls.too_deep
 use layout.Thrown
-use platform.{pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap}
+use platform.{
+    addresses, pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap
+}
 use raw.{held_at, items_at, room_at}
 use roots.{ran_out, starved}
 use sharing.{SCRATCH as SHARED, Sharing, alone}
@@ -93,8 +95,15 @@ fn room_new(bytes: usize) -> Room {
     Room {}
 }
 
+fn usual_for(addresses: usize) -> usize { if addresses < ENOUGH { SHORT_PLACE } else { PLACE } }
+
+pub fn rooms_drop(sharing: Sharing) {
+    let usual = usual_for(addresses())
+    sharing.drain(SHARED, |at| pages_unmap(at, usual))
+}
+
 pub fn scratch_over(spare: usize, near: usize, addresses: usize) -> Scratch {
-    let usual = if addresses < ENOUGH { SHORT_PLACE } else { PLACE }
+    let usual = usual_for(addresses)
     var made = Scratch { usual, near, sharing: alone() }
     made.rooms[SPARE] = Room { at: spare, bytes: SPARE_BYTES }
     made

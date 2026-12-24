@@ -7,7 +7,10 @@ use frame.Regs
 use gc.{limit_set, poll}
 use handles.{HELD_BYTES, Handles, INDEX_MOST}
 use raw.here
-use spare_rooms.{blank, spare_rooms}
+use regexp_room.shared_drop
+use scratch.rooms_drop
+use sharing.HOME
+use spare_rooms.{blank, spare_rooms, vm_made, was_last}
 use layout.Thrown
 use platform.{Bounds, stack_bounds}
 use raw
@@ -87,15 +90,15 @@ pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
 pub fn vm_taken(home: usize) -> Vm { raw.taken_out<Vm>(home as u64) }
 
 pub fn embed_new() -> usize {
-    let home = vm_home((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES)
+    let home = vm_home((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
     if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }
 }
 
 fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
     stop_open(mut vm)
-    vm.scratch.sharing = spare_rooms()
     vm.blank = blank()
+    vm_made()
     vm.caches_blank()
     let seed = clock_nanos() ^ home as u64 >> 12
     let first = vm.held
@@ -131,7 +134,14 @@ pub fn embed_free(mut vm: Vm) {
     }
     stop_close(mut vm)
     vm.heap.cycle.running = true
+    let (home, placed) = (place_of(vm) as usize, vm.heap.placed)
     vm.close()
+    let sharing = spare_rooms()
+    if placed { sharing.left(HOME, home) }
+    if was_last() {
+        shared_drop(sharing)
+        rooms_drop(sharing)
+    }
 }
 
 @inline

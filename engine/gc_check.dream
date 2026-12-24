@@ -7,10 +7,10 @@ use layout.{
     Link, NUMBER, Registry, INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF,
     WEAK_SET
 }
-
+use property.{MISSES, entry, remember, tag_of}
 use space.{put_word, word_at}
 use value.{TAG_INT, UNDEFINED, Value}
-use vm.{Vm, vm_new}
+use vm.{CACHE_BYTES, Vm, vm_new}
 use watch.watch
 use weak.finals_release
 
@@ -584,6 +584,34 @@ test "idle time ends the work and gives pages back"(seed: u64) {
     let _ = check(m)
     grow(mut vm, mut m, 1500)
     let _ = check(m)
+    close(mut vm)
+}
+
+test "what caches learn goes to the own ones, whatever was read before" {
+    var (vm, _) = open(1)
+    let blank = vm.stack + 0x10_0000
+    vm.blank = blank
+    vm.cached = false
+    vm.caches_blank()
+    let (gets, sets, key) = (vm.gets, vm.sets, vm.names.length)
+    expect gets.at == blank && sets.at != blank
+    for i in 1..MISSES { remember(mut vm, gets, i * 4, key, i as u64, 1) }
+    expect !vm.cached && vm.gets.at == blank
+    remember(mut vm, sets, 4, key, 7, 1)
+    expect vm.cached && vm.gets.at == vm.megas
+    expect entry(vm.sets, tag_of(4, key)).at == 7 && entry(vm.gets, tag_of(4, key)).tag == 0
+    remember(mut vm, gets, 8, key, 8, 1)
+    expect entry(vm.gets, tag_of(8, key)).at == 8 && entry(vm.sets, tag_of(8, key)).tag == 0
+    let (near, far) = (vm.gets, vm.sets)
+    collect(mut vm)
+    trim(mut vm)
+    expect !vm.cached && vm.gets.at == blank && vm.sets.at == sets.at
+    for i in 0..CACHE_BYTES as u64 / 8 { expect word_at(vm.megas + i * 8) == 0 }
+    for i in 1..MISSES { remember(mut vm, far, i * 4, key, i as u64, 1) }
+    remember(mut vm, near, 12, key, 9, 1)
+    expect vm.cached && entry(vm.gets, tag_of(12, key)).at == 9
+    expect entry(vm.sets, tag_of(12, key)).tag == 0
+    for i in 0..CACHE_BYTES as u64 / 16 { expect word_at(blank + i * 8) == 0 }
     close(mut vm)
 }
 

@@ -55,6 +55,7 @@ use step.{Work, no_work}
 use value.{EMPTY, UNDEFINED, Value}
 use date.Fields
 use zone.Zone
+use sharing.{HOME, Sharing, alone}
 
 const HANDLER_BYTES: usize = HANDLERS * 8
 pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
@@ -216,12 +217,12 @@ fn places(more: usize) -> Places
     }
 }
 
-fn space_found(p: Places, all: usize) -> Space? {
+fn space_found(p: Places, all: usize, left: usize = 0) -> Space? {
     var reserve = min(RESERVE, all / RESERVE_STEP * RESERVE_STEP)
     while reserve >= RESERVE_LEAST
         decreases reserve
     {
-        if space_new(p.end, p.stack + STACK_FIRST, reserve, ROOMS_BYTES) is Some(space) {
+        if space_new(p.end, p.stack + STACK_FIRST, reserve, ROOMS_BYTES, left) is Some(space) {
             let last = p.spare + SPARE_FIRST - p.late
             if pages_commit(space.at + p.late, last) { return Some(space) }
             space.free()
@@ -232,14 +233,15 @@ fn space_found(p: Places, all: usize) -> Space? {
 }
 
 @cold
-pub fn vm_home(more: usize) -> usize {
+pub fn vm_home(more: usize, sharing: Sharing = alone()) -> usize {
     if more > MORE_MOST { return 0 }
     let p = places(more)
     let all = addresses()
-    let space = space_found(p, all) else { return 0 }
+    let space = space_found(p, all, sharing.taken(HOME)) else { return 0 }
     var vm = vm_at(space.at)
     vm.heap = heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late)
     vm.scratch = scratch_over(space.at + p.spare, if space.placed { space.at } else { 0 }, all)
+    vm.scratch.sharing = sharing
     vm.fields_open(space.at, p)
     if try vm.atoms_open() is Err(_) {
         vm.close()

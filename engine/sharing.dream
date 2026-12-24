@@ -1,5 +1,6 @@
 pub const SCRATCH: u32 = 0
 pub const REGEXP: u32 = 1
+pub const HOME: u32 = 2
 const MOST: usize = 4
 
 pub struct Sharing {
@@ -23,6 +24,14 @@ impl Sharing {
     pub fn left(self, kind: u32, at: usize) -> bool {
         let left = self.left
         at != 0 && left(kind, at)
+    }
+    @noinline
+    pub fn drain(self, kind: u32, drop: fn(usize)) {
+        for _ in 0..MOST {
+            let at = self.taken(kind)
+            if at == 0 { return }
+            drop(at)
+        }
     }
     @noinline
     pub fn rest(self, kind: u32, clean: fn(usize), drop: fn(usize)) {

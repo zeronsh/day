@@ -20,7 +20,7 @@
 #endif
 #endif
 
-enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8, KINDS = 2, ROOMS = 4, BLANK_WORDS = 3 * 1025 };
+enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8, KINDS = 3, ROOMS = 4, BLANK_WORDS = 3 * 1025 };
 _Static_assert(offsetof(stop, stack_limit) == 16 && offsetof(stop, handlers) == 32 && offsetof(stop, caught) == 40, "stop.dream has another order");
 _Static_assert(offsetof(stop, deadline) == 48 && offsetof(stop, wake) == 56 && offsetof(stop, requested) == 60, "stop.dream has another order");
 _Static_assert(offsetof(stop, arming) == 64 && offsetof(stop, armed) == 68 && offsetof(stop, cut) == 72 && offsetof(stop, watched) == 76, "stop.dream has another order");
@@ -46,6 +46,7 @@ static struct {
 } watch;
 static _Atomic size_t stop_offset;
 static _Atomic uint64_t rooms[KINDS][ROOMS];
+static _Atomic size_t vms;
 #ifdef _WIN32
 #include "outside_windows.c"
 #else
@@ -58,6 +59,9 @@ uint64_t own_blank(void) {
 	static _Alignas(64) uint64_t blank[BLANK_WORDS];
 	return (uint64_t)blank;
 }
+
+void own_vm_made(void) { atomic_fetch_add_explicit(&vms, 1, memory_order_relaxed); }
+bool own_vm_was_last(void) { return atomic_fetch_sub_explicit(&vms, 1, memory_order_acq_rel) == 1; }
 
 uint64_t own_room_taken(uint32_t kind) {
 	for (size_t i = 0; i < ROOMS; i++) {

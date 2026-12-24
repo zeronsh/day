@@ -7,7 +7,7 @@ use json_plan.Writers
 use later.{later_age, later_drop}
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
-use platform.{page_size, pages_clear, pages_give_back, stack_wipe}
+use platform.{memory_clear, page_size, pages_clear, pages_give_back, stack_wipe}
 use space.{bytes_of, place_of, put_word, word_at}
 use stop.stop_throw
 use throw.range_error
@@ -71,7 +71,9 @@ pub fn roots_trim(mut vm: Vm) {
     if vm.atoms.young.len == 0 { vm.atoms.young.empty() }
     let page = page_size()
     span_clear(vm.top as usize, vm.stack as usize + STACK_BYTES, page)
-    if vm.cached { pages_clear(vm.megas as usize, CACHE_BYTES) }
+    if vm.cached && !pages_clear(vm.megas as usize, CACHE_BYTES) {
+        memory_clear(vm.megas as usize, CACHE_BYTES)
+    }
     vm.cached = false
     vm.caches_blank()
     vm.regexps.room.trim()

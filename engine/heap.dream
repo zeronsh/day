@@ -219,8 +219,19 @@ fn first_blocks(reserve: usize) -> usize {
 }
 
 @cold
-pub fn space_new(front: usize, first: usize, reserve: usize, ahead: usize) -> Space? {
-    let slot = pages_placed(front + first_blocks(reserve) * BLOCK as usize, ahead)
+pub fn space_new(
+    front: usize,
+    first: usize,
+    reserve: usize,
+    ahead: usize,
+    left: usize = 0
+) -> Space? {
+    let opened = front + first_blocks(reserve) * BLOCK as usize
+    let slot = if left != 0 && pages_claim(left, opened) {
+        left
+    } else {
+        pages_placed(opened, ahead)
+    }
     if slot != 0 { return Some(Space { at: slot, front, reserve, placed: true }) }
     let bytes = front + reserve + far_bytes(reserve)
     let at = room_above(bytes)
