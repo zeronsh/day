@@ -87,33 +87,6 @@ impl Unit for u16 {
 }
 
 @inline
-fn digits_read<T: Unit>(text: [T], from: usize, start: u64) -> (u64, usize)
-    requires from <= text.len
-    ensures from <= result.1 && result.1 <= text.len
-{
-    var i = from
-    var value = start
-    while size_of<T>() == 1 && text.len - i >= 8
-        invariant from <= i && i <= text.len
-        decreases text.len - i
-    {
-        let word = T.word(text, i) ^ ZEROS
-        if (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 != 0 { break }
-        value = value *% E8 +% eight_value(word)
-        i += 8
-    }
-    while i < text.len
-        invariant from <= i && i <= text.len
-    {
-        let digit = text[i].code() -% 48
-        if digit > 9 { break }
-        value = value *% 10 +% digit as u64
-        i += 1
-    }
-    (value, i)
-}
-
-@inline
 pub fn eight_value(word: u64) -> u64 {
     let pairs = word *% 10 +% (word >> 8)
     let left = (pairs & 0x0000_00ff_0000_00ff) *% 0x000f_4240_0000_0064
@@ -197,11 +170,25 @@ fn long_scan<T: Unit>(text: [T], start: usize) -> (u64, usize, i32, usize)
     requires start <= text.len
     ensures start <= result.3 && result.3 <= text.len && -FAR <= result.2 && result.2 <= 0
 {
-    let (value, dot) = digits_read(text, start, 0)
-    if at(text, dot) != 46 { return (value, dot - start, 0, dot) }
-    let (value, i) = digits_read(text, dot + 1, value)
+    var value = 0u64
+    var i = start
+    var dot = text.len
+    while i < text.len
+        invariant start <= i && i <= text.len && dot <= text.len
+    {
+        let code = text[i].code()
+        let digit = code -% 48
+        if digit <= 9 {
+            value = value *% 10 +% digit as u64
+        } else {
+            if code != 46 || dot < text.len { break }
+            dot = i
+        }
+        i += 1
+    }
+    if dot >= i { return (value, i - start, 0, i) }
     let places = i - dot - 1
-    (value, dot - start + places, -(min(places, FAR as usize) as i32), i)
+    (value, i - start -| 1, -(min(places, FAR as usize) as i32), i)
 }
 
 @noinline
@@ -268,8 +255,9 @@ pub fn decimal_to_f64(digits: u64, ten: i32) -> f64 { decimal(digits, ten) }
 @inline
 fn decimal(digits: u64, ten: i32) -> f64 {
     if ten == 0 { return digits as f64 }
-    if digits < E15 && -22 <= ten && ten < 0 {
-        return digits as i64 as f64 / EXACT[-ten as usize]
+    if digits < E15 && -22 <= ten && ten <= 22 {
+        let whole = digits as i64 as f64
+        return if ten < 0 { whole / EXACT[-ten as usize] } else { whole * EXACT[ten as usize] }
     }
     rounded(digits, ten)
 }
