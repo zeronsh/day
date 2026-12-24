@@ -99,12 +99,6 @@ fn ascii(mut vm: Vm, s: Gc<Text>) -> Gc<Text>
     to
 }
 
-@cold
-fn bad_base64(mut vm: Vm) -> Thrown { syntax_error(mut vm, "Invalid base64 string") }
-
-@cold
-fn bad_hex(mut vm: Vm) -> Thrown { syntax_error(mut vm, "Invalid hex string") }
-
 fn told(mut vm: Vm, read: usize, written: usize) -> Value
     fails Thrown
 {
@@ -116,64 +110,67 @@ fn told(mut vm: Vm, read: usize, written: usize) -> Value
     o.value()
 }
 
-pub fn from_base64(mut vm: Vm, this: Value, args: [Value]) -> Value
+fn decoded(mut vm: Vm, s: Gc<Text>, to: Gc<TypedArray>, how: How?) -> (usize, usize)
     fails Thrown
 {
-    let s = text_given(mut vm, args)?
-    let how = how_of(mut vm, arg(args, 1))?
-    let s = ascii(mut vm, s)?
-    let to = typed_new(mut vm, UINT8, s.len as i64 / 4 * 3 + 3, zeroed: false)?
-    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
-    var n = 0usize
-    match try decode(bytes, mut to.bytes(), how.url, how.last) {
-        Ok(done) => n = done.1
-        Err(_) => fail bad_base64(mut vm)
+    let Narrow(bytes) = vm.chars(s)? else { return (0, 0) }
+    let Some(how) = how else {
+        match try hex_decode(bytes, mut to.bytes()) {
+            Ok(n) => return (n *% 2, n)
+            Err(_) => fail syntax_error(mut vm, "Invalid hex string")
+        }
     }
+    match try decode(bytes, mut to.bytes(), how.url, how.last) {
+        Ok(done) => done
+        Err(_) => fail syntax_error(mut vm, "Invalid base64 string")
+    }
+}
+
+fn read_text(mut vm: Vm, this: Value, args: [Value], is_hex: bool, sets: bool) -> Value
+    fails Thrown
+{
+    let view = if sets { Some(open_receiver(mut vm, this)?) } else { None }
+    let s = text_given(mut vm, args)?
+    let how = if is_hex { None } else { Some(how_of(mut vm, arg(args, 1))?) }
+    if view is Some(view) { require_inside(mut vm, view)? }
+    let s = ascii(mut vm, s)?
+    if is_hex && s.len % 2 != 0 {
+        fail syntax_error(mut vm, "Hex string must have an even length")
+    }
+    if view is Some(view) {
+        let (read, written) = decoded(mut vm, s, view, how)?
+        return told(mut vm, read, written)?
+    }
+    let most = if is_hex { s.len as i64 / 2 } else { s.len as i64 / 4 * 3 + 3 }
+    let to = typed_new(mut vm, UINT8, most, zeroed: false)?
+    let (_, n) = decoded(mut vm, s, to, how)?
     to.now().len = n as u32
     to.now().fixed = n as u32
     to.value()
 }
 
+pub fn from_base64(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    read_text(mut vm, this, args, false, false)?
+}
+
 pub fn set_from_base64(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let view = open_receiver(mut vm, this)?
-    let s = text_given(mut vm, args)?
-    let how = how_of(mut vm, arg(args, 1))?
-    require_inside(mut vm, view)?
-    let s = ascii(mut vm, s)?
-    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
-    match try decode(bytes, mut view.bytes(), how.url, how.last) {
-        Ok(done) => told(mut vm, done.0, done.1)?
-        Err(_) => fail bad_base64(mut vm)
-    }
+    read_text(mut vm, this, args, false, true)?
 }
 
 pub fn from_hex(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = text_given(mut vm, args)?
-    let s = ascii(mut vm, s)?
-    if s.len % 2 != 0 { fail syntax_error(mut vm, "Hex string must have an even length") }
-    let to = typed_new(mut vm, UINT8, s.len as i64 / 2)?
-    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
-    if try hex_decode(bytes, mut to.bytes()) is Err(_) { fail bad_hex(mut vm) }
-    to.value()
+    read_text(mut vm, this, args, true, false)?
 }
 
 pub fn set_from_hex(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let view = open_receiver(mut vm, this)?
-    let s = text_given(mut vm, args)?
-    require_inside(mut vm, view)?
-    let s = ascii(mut vm, s)?
-    if s.len % 2 != 0 { fail syntax_error(mut vm, "Hex string must have an even length") }
-    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
-    match try hex_decode(bytes, mut view.bytes()) {
-        Ok(n) => told(mut vm, n *% 2, n)?
-        Err(_) => fail bad_hex(mut vm)
-    }
+    read_text(mut vm, this, args, true, true)?
 }
 
 pub fn to_base64(mut vm: Vm, this: Value, args: [Value]) -> Value

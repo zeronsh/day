@@ -116,6 +116,7 @@ fn not_a_buffer(mut vm: Vm, kind: u8, name: str) -> Thrown {
     type_error(mut vm, "SharedArrayBuffer.prototype.% called on incompatible receiver", told)
 }
 
+@noinline
 fn require_attached(mut vm: Vm, b: Gc<ArrayBuffer>)
     fails Thrown
 {
@@ -355,8 +356,15 @@ fn transferred(mut vm: Vm, this: Value, wanted: Value, how: usize) -> Value
     to.value()
 }
 
-fn no_view(mut vm: Vm) -> Thrown {
-    type_error(mut vm, "Cannot construct a DataView on a detached ArrayBuffer")
+@noinline
+fn require_start(mut vm: Vm, b: Gc<ArrayBuffer>, offset: i64, end: i64)
+    fails Thrown
+{
+    buffer_sync(mut vm, b)
+    if b.is(DETACHED) {
+        fail type_error(mut vm, "Cannot construct a DataView on a detached ArrayBuffer")
+    }
+    if end > b.count() { fail bad_start(mut vm, offset) }
 }
 
 fn bad_start(mut vm: Vm, offset: i64) -> Thrown {
@@ -372,9 +380,7 @@ pub fn data_view_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     let b: Gc<ArrayBuffer> = Gc.at(v.bits)
     let offset = vm.to_index(arg(args, 1))?
-    buffer_sync(mut vm, b)
-    if b.is(DETACHED) { fail no_view(mut vm) }
-    if offset > b.count() { fail bad_start(mut vm, offset) }
+    require_start(mut vm, b, offset, offset)?
     var n = -1i64
     let limit = b.count()
     if arg(args, 2) != UNDEFINED {
@@ -385,14 +391,12 @@ pub fn data_view_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     let fallback = vm.protos.data_view
     let proto = proto_from(mut vm, this, fallback)?
-    buffer_sync(mut vm, b)
-    if b.is(DETACHED) { fail no_view(mut vm) }
-    if offset + max(n, 0) > b.count() { fail bad_start(mut vm, offset) }
+    require_start(mut vm, b, offset, offset + max(n, 0))?
     if n < 0 && !b.is(RESIZABLE) { n = b.count() - offset }
     data_view(mut vm, b, offset, n, proto)?.value()
 }
 
-@inline
+@noinline
 fn this_view(mut vm: Vm, this: Value) -> Gc<TypedArray>
     fails Thrown
 {

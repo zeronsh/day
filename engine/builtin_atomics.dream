@@ -1,7 +1,6 @@
 use bigint.{bigint_to_u64, to_bigint}
 use buffer.{SHARED, is_big, is_float, typed_new}
 use builtin_typed.{no_change, require_inside}
-use convert.f64_to_int32
 use element.{BIGINT64, INT32, NAMES, UINT8_CLAMPED, load_element, shift_of, store_number}
 use gc.barrier_cell
 use layout.{Gc, Link, Object, PROMISE, Promise, TYPED_ARRAY, Thrown, TypedArray}
@@ -220,16 +219,15 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
         fail type_error(mut vm, "Atomics.wait requires a typed array on a SharedArrayBuffer")
     }
     let i = index_in(mut vm, view, arg(args, 1))?
-    let expected = if is_big(view.elem) {
-        let big = to_bigint(mut vm, arg(args, 2))?
-        bigint_to_u64(big)
-    } else {
-        f64_to_int32(vm.to_number(arg(args, 2))?) as u32 as u64
-    }
+    let expected = operand(mut vm, view.elem, arg(args, 2))?.bits
     let ms = vm.to_number(arg(args, 3))?
     let at = spot_of(mut vm, view, i)?
     let due = due_after(ms)
-    if !later { return wait_now(mut vm, block, at, shift_of(view.elem), expected, due)? }
+    let shift = shift_of(view.elem)
+    if !later {
+        let how = waited(block, at, shift, expected, due)
+        return told(mut vm, ENDS[how % 3], true)?
+    }
     let p = promise_new(mut vm)?
     let holder = typed_new(mut vm, 1, WAITER_BYTES)?
     let bell = bell_of(mut vm)?
@@ -238,7 +236,7 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
     vm.array_push(records, p.value())?
     vm.array_push(records, holder.value())?
     block_lock(block)
-    let same = atomic_read(at, shift_of(view.elem)) == expected
+    let same = atomic_read(at, shift) == expected
     let waits = same && !(ms <= 0.0)
     if waits {
         shared_retain(block)
@@ -250,18 +248,21 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
     told(mut vm, if same { "timed-out" } else { "not-equal" }, false)?
 }
 
-fn wait_now(mut vm: Vm, block: u64, at: u64, shift: u32, expected: u64, due: u64) -> Value
-    fails Thrown
-{
+const ENDS: [str; 3] = ["ok", "timed-out", "not-equal"]
+
+@noinline
+fn waited(block: u64, at: u64, shift: u32, expected: u64, due: u64) -> usize {
     var (own, bell) = ([0u64; 7], [0u32])
     block_lock(block)
-    if atomic_read(at, shift) != expected {
-        block_unlock(block)
-        return told(mut vm, "not-equal", true)?
+    let how = if atomic_read(at, shift) != expected {
+        2
+    } else if wait_here(room(mut own), Waiter { at, bell: room(mut bell), block, due }) {
+        0
+    } else {
+        1
     }
-    let notified = wait_here(room(mut own), Waiter { at, bell: room(mut bell), block, due })
     block_unlock(block)
-    told(mut vm, if notified { "ok" } else { "timed-out" }, true)?
+    how
 }
 
 fn atomics_notify(mut vm: Vm, this: Value, args: [Value]) -> Value
