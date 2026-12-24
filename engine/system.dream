@@ -8,6 +8,7 @@ pub const INPUT: usize = 0
 pub const OUTPUT: usize = 1
 pub const ERRORS: usize = 2
 const CHUNK: usize = 0x2000
+const STEP: usize = 0x4_0000
 const BILLION: u64 = 1_000_000_000
 
 pub enum Ended {
@@ -49,7 +50,7 @@ pub fn file_read(path: [u8]) -> Vec<u8>?
     var is_whole = false
     loop {
         if bytes.len - min(n, bytes.len) < CHUNK / 2 {
-            bytes.resize(max(CHUNK, bytes.len * 2), 0)
+            bytes.resize(bytes.len + max(CHUNK, min(n, STEP)), 0)
         }
         let Some(got) = take_in(file as usize, mut bytes[min(n, bytes.len)..]) else { break }
         if got == 0 { is_whole = true; break }

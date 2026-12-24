@@ -2,7 +2,7 @@ use compile
 use gc.limit_set
 use image.is_image
 use calls.call
-use error_trace.put_text
+use error_trace.say
 use function.closure_new
 use image_write.Keep
 use scratch.scratch_open
@@ -134,16 +134,14 @@ fn uncaught(mut vm: Vm) {
     defer vm.scratch.close(false)
     provide Alloc = Fixed { buffer: mut mark.place() }
     var out: Vec<u8> = []
-    out.extend(b"Uncaught ")
+    say(mut out, b"Uncaught ")
     let _ = try inspect(mut vm, mut out, thrown)
-    out.push(b'\n')
+    say(mut out, b"\n")
     put_out(ERRORS, out)
     leave(1)
 }
 
-pub fn program(args: [str])
-    needs Alloc
-{
+pub fn program(args: [str]) {
     if args.at(1) is Some("--test262") { return test262_serve(args[2..]) }
     let w = wishes_of(args) else {
         put_out(ERRORS, USAGE)

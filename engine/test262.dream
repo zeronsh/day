@@ -4,7 +4,7 @@ use throw.type_error
 use compile.script_run
 use compile
 use calls.call
-use error_trace.{put_count, put_text}
+use error_trace.{put_count, put_text, say}
 use function.closure_new
 use gc.collect
 use layout.{ARRAY_BUFFER, ArrayBuffer, Code, Gc, Object, Thrown}
@@ -15,6 +15,7 @@ use module_files.{FILES, module_finish}
 use native.{Member, arg, members, method}
 use parser.Options
 use realm.realm_open
+use scratch.scratch_open
 use shape.{HIDDEN, PLAIN}
 use system.{Ended, INPUT, OUTPUT, file_read, isolated, leave, put_out, take_in}
 use timers.{TIMERS, events_run, jobs_drain}
@@ -36,8 +37,10 @@ const HOST: [Member; 4] = [
 fn eval_script(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    provide Alloc = Arena(4.kib())
     let text = vm.to_text(arg(args, 0))?
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var source: Vec<u8> = []
     put_text(mut vm, mut source, text)?
     script_run(mut vm, b"evalScript", source)?
@@ -83,18 +86,22 @@ fn host_open(mut vm: Vm)
     agent_open(mut vm, host)?
 }
 
-fn told(phase: [u8], name: [u8], message: [u8]) -> bool {
-    provide Alloc = Arena(1.kib())
+fn told(mut vm: Vm, phase: [u8], name: [u8], message: [u8]) -> bool {
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var line: Vec<u8> = []
-    for part in [FAILED, phase, b"\t", name, b"\t"] { line.extend(part) }
-    for b in message { line.push(if b == b'\n' { b' ' } else { b }) }
-    line.push(b'\n')
+    for part in [FAILED, phase, b"\t", name, b"\t", message] { say(mut line, part) }
+    for i in 0..line.len { if line[i] == b'\n' { line[i] = b' ' } }
+    say(mut line, b"\n")
     put_out(OUTPUT, line)
     false
 }
 
 fn told_thrown(mut vm: Vm, phase: [u8]) -> bool {
-    provide Alloc = Arena(1.kib())
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let thrown = vm.exception
     vm.exception = EMPTY
     var name: Vec<u8> = []
@@ -109,22 +116,39 @@ fn told_thrown(mut vm: Vm, phase: [u8]) -> bool {
     }
     match try vm.to_text(thrown) {
         Ok(text) => { let _ = try put_text(mut vm, mut message, text) }
-        Err(_) => message.extend(b"unprintable exception")
+        Err(_) => say(mut message, b"unprintable exception")
     }
-    told(phase, name, message)
+    told(mut vm, phase, name, message)
 }
 
-fn file_run(mut vm: Vm, path: [u8], before: [u8]) -> bool
-    needs Alloc
-{
-    let Some(text) = file_read(path) else { return told(b"host", b"", b"cannot read file") }
-    var source: Vec<u8> = []
-    if before.len > 0 {
-        source.extend(before)
-        source.extend(text)
-    } else {
-        source = move text
+fn file_run(mut vm: Vm, path: [u8], before: [u8], may_be_crowd: bool) -> bool {
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
+    let Some(text) = file_read(path) else {
+        return told(mut vm, b"host", b"", b"cannot read file")
     }
+    var source: Vec<u8> = []
+    say(mut source, before)
+    say(mut source, text)
+    if may_be_crowd && names_agent(text) {
+        return crowd_around(mut vm, |mut vm| text_run(mut vm, path, source), vm_of_agent, leave)
+    }
+    text_run(mut vm, path, source)
+}
+
+fn vm_of_agent() -> Vm? { preload([]) }
+
+const AGENT: [u8] = b"$262.agent"
+
+fn names_agent(text: [u8]) -> bool {
+    for i in 0..text.len -| AGENT.len {
+        if text[i] == b'$' && text[i..i + AGENT.len] == AGENT { return true }
+    }
+    false
+}
+
+fn text_run(mut vm: Vm, path: [u8], source: [u8]) -> bool {
     let code = try compile.compile_code(mut vm, path, source) catch {
         _ => return told_thrown(mut vm, b"parse")
     }
@@ -132,9 +156,7 @@ fn file_run(mut vm: Vm, path: [u8], before: [u8]) -> bool
     true
 }
 
-fn module_job(mut vm: Vm, path: [u8]) -> bool
-    needs Alloc
-{
+fn module_job(mut vm: Vm, path: [u8]) -> bool {
     let m = try module_named(mut vm, path) catch { _ => return told_thrown(mut vm, b"parse") }
     if try module_prepared(mut vm, m) is Err(_) { return told_thrown(mut vm, b"resolution") }
     let done = try module_evaluate(mut vm, m) catch {
@@ -160,48 +182,32 @@ fn code_run(mut vm: Vm, code: Gc<Code>)
     events_run(mut vm, false)?
 }
 
-fn preload(paths: [str]) -> Vm?
-    needs Alloc
-{
+fn preload(paths: [str]) -> Vm? {
     var vm = vm_new()?
     if try host_open(mut vm) is Err(_) { return None }
-    for path in paths { if !file_run(mut vm, path.bytes(), b"") { return None } }
+    for path in paths { if !file_run(mut vm, path.bytes(), b"", false) { return None } }
     Some(move vm)
 }
 
-fn job_run(mut vm: Vm, mode: [u8], path: [u8], includes: [[u8]]) -> bool
-    needs Alloc
-{
-    for include in includes { if !file_run(mut vm, include, b"") { return false } }
+fn job_run(mut vm: Vm, line: [u8]) -> bool {
+    var fields = line.split(b'\t')
+    fields.next()
+    let mode = fields.next() else { return false }
+    let path = fields.next() else { return false }
+    for include in fields { if !file_run(mut vm, include, b"", false) { return false } }
     if mode.ends_with(b"module") { return module_job(mut vm, path) }
-    let before = if mode == b"strict" { STRICT } else { b"" }
-    if !needs_agents(path) { return file_run(mut vm, path, before) }
-    crowd_around(mut vm, |mut vm| file_run(mut vm, path, before), vm_of_agent, leave)
+    file_run(mut vm, path, if mode == b"strict" { STRICT } else { b"" }, true)
 }
 
-fn vm_of_agent() -> Vm? {
-    provide Alloc = Arena(4.kib())
-    preload([])
-}
-
-fn needs_agents(path: [u8]) -> bool
-    needs Alloc
-{
-    let Some(text) = file_read(path) else { return false }
-    text.find_bytes(b"$262.agent") is Some(_)
-}
-
-fn job_start(mut vm: Vm, line: [u8]) -> bool
-    needs Alloc
-{
-    var fields: Vec<[u8]> = []
-    for field in line.split(b'\t') { fields.push(field) }
-    if fields.len < 3 { return false }
-    if !fields[1].starts_with(b"raw") {
-        return job_run(mut vm, fields[1], fields[2], fields[3..])
-    }
+fn job_start(mut vm: Vm, line: [u8]) -> bool {
+    if !names_raw(line) { return job_run(mut vm, line) }
     var fresh = preload([]) else { return false }
-    job_run(mut fresh, fields[1], fields[2], fields[3..])
+    job_run(mut fresh, line)
+}
+
+fn names_raw(line: [u8]) -> bool {
+    let Some(at) = line.iter().position(|b| b == b'\t') else { return false }
+    line[at + 1..].starts_with(b"raw")
 }
 
 fn seconds_of(line: [u8]) -> usize {
@@ -213,11 +219,12 @@ fn seconds_of(line: [u8]) -> usize {
     n
 }
 
-pub fn test262_serve(paths: [str])
-    needs Alloc
-{
+pub fn test262_serve(paths: [str]) {
     var vm = preload(paths) else { leave(1); return }
+    let mark = vm.scratch.open_surely()
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var line: Vec<u8> = []
+    var answer: Vec<u8> = []
     var chunk = [0u8; CHUNK]
     loop {
         let n = take_in(INPUT, mut chunk) else { 0 }
@@ -225,14 +232,16 @@ pub fn test262_serve(paths: [str])
         for b in chunk[..min(n, CHUNK)] {
             if b != b'\n' { line.push(b); continue }
             let ended = isolated(seconds_of(line), || job_start(mut vm, line))
-            var answer: Vec<u8> = []
-            answer.extend(ENDED)
-            match ended {
-                Exit(code) => { answer.extend(b"exit "); put_count(mut answer, code as u64) }
-                Signal(code) => { answer.extend(b"signal "); put_count(mut answer, code as u64) }
+            let (word, code) = match ended {
+                Exit(code) => (b"exit ", code)
+                Signal(code) => (b"signal ", code)
             }
-            answer.push(b'\n')
+            say(mut answer, ENDED)
+            say(mut answer, word)
+            put_count(mut answer, code as u64)
+            say(mut answer, b"\n")
             put_out(OUTPUT, answer)
+            answer.clear()
             line.clear()
         }
     }

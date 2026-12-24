@@ -1,7 +1,7 @@
 use buffer.{RESIZABLE, SHARED, shared_buffer}
 use calls.call
 use compile.script_run
-use error_trace.put_text
+use error_trace.{put_text, say}
 use layout.{ArrayBuffer, Gc, Object, SHARED_ARRAY_BUFFER, Text, Thrown}
 use native.{Member, arg, members, method}
 use platform.{clock_nanos, pages_map}
@@ -132,9 +132,11 @@ fn agent_run(mut vm: Vm, at: u64, n: usize) {
 }
 
 fn agent_send(mut vm: Vm, before: [u8], s: Gc<Text>) {
-    provide Alloc = Arena(1.kib())
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var bytes: Vec<u8> = []
-    bytes.extend(before)
+    say(mut bytes, before)
     let _ = try put_text(mut vm, mut bytes, s)
     let at = kept(bytes)
     if at == 0 { return }
@@ -162,7 +164,9 @@ fn agent_start(mut vm: Vm, this: Value, args: [Value]) -> Value
     if crowd == 0 || load<u64>(data +% COUNT) >= AGENTS {
         fail type_error(mut vm, "cannot start an agent")
     }
-    provide Alloc = Arena(4.kib())
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var bytes: Vec<u8> = []
     put_text(mut vm, mut bytes, s)?
     let text = kept(bytes)
