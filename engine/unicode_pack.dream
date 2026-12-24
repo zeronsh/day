@@ -1,6 +1,8 @@
 const SLOTS: usize = 128
 const RAW: usize = 127
 const HALF: u16 = 2048
+const LEAST: i32 = 31
+const MOST: i32 = 4095
 
 pub struct Packed {
     data: [u8]
@@ -36,32 +38,29 @@ impl Packed {
             invariant node < 64 && size < 32
         {
             let place = model * SLOTS + slot
-            let odds = self.odds[place] ^ HALF
+            let odds = (self.odds[place] ^ HALF) as i32
             let bound = (range >> 12) *% odds as u32
-            let high = code >= bound
-            if high {
+            var (bit, toward) = (0u32, MOST)
+            if code >= bound {
+                (bit, toward) = (1, LEAST)
                 code = code -% bound
                 range = range -% bound
             } else {
                 range = bound
             }
             if slot != RAW {
-                let next = if high { odds -% odds / 16 } else { odds +% (4096u16 -% odds) / 16 }
-                self.odds[place] = next ^ HALF
+                self.odds[place] = (odds +% (toward -% odds >> 4)) as u16 ^ HALF
             }
-            for _ in 0..2 {
-                if range >= 1 << 24 { break }
-                let next = if at < self.data.len { self.data[at] as u32 } else { 0 }
+            if range < 1 << 24 {
                 range <<= 8
-                code = code << 8 | next
+                code = code << 8 | (if at < self.data.len { self.data[at] as u32 } else { 0 })
                 at = at +% 1
             }
             left -= 1
-            let bit = if high { 1u32 } else { 0 }
             if size != 0 {
                 value = value *% 2 +% bit
             } else if node == 0 {
-                if !high { break }
+                if bit == 0 { break }
                 node = 1
                 slot = 1
                 continue

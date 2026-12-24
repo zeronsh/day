@@ -191,7 +191,7 @@ for c in range(0x1f80, 0x1fb0):
     assert special.pop(c) == iota(c)
 tails = sorted({tuple((m + [0])[1:3]) for m in special.values()})
 
-RATE, HALF, SLOTS = 4, 2048, 128
+RATE, HALF, SLOTS, LEAST, MOST = 4, 2048, 128, 31, 4095
 
 class Coder:
     def __init__(self):
@@ -202,13 +202,13 @@ class Coder:
         if b:
             self.low += bound
             self.range -= bound
-            p -= p >> RATE
+            p += LEAST - p >> RATE
         else:
             self.range = bound
-            p += 4096 - p >> RATE
+            p += MOST - p >> RATE
         if slot is not None:
             self.odds[slot] = p
-        while self.range < 1 << 24:
+        if self.range < 1 << 24:
             self.low <<= 8
             self.range <<= 8
             self.shifts += 1
@@ -244,17 +244,16 @@ class Decoder:
         if b:
             self.code -= bound
             self.range -= bound
-            p -= p >> RATE
+            p += LEAST - p >> RATE
         else:
             self.range = bound
-            p += 4096 - p >> RATE
+            p += MOST - p >> RATE
         if slot is not None:
             self.odds[slot] = p
-        for _ in range(2):
-            if self.range < 1 << 24:
-                self.range <<= 8
-                self.code = self.code << 8 | self.data[self.at]
-                self.at += 1
+        if self.range < 1 << 24:
+            self.range <<= 8
+            self.code = self.code << 8 | self.data[self.at]
+            self.at += 1
         assert self.code < self.range and self.range >> 24
         return int(b)
     def number(self, model):
