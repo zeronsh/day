@@ -21,7 +21,7 @@ use iterate.{
     append_directly, Iterate, iterate_append, iterate_close, iterate_next, iterate_open_with,
     is_plain_array
 }
-use layout.{ARRAY as ARRAY_KIND, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
+use layout.{ARRAY as ARRAY_KIND, OBJECT, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
 use native.{Member, arg, kept, key_named, method, same, species, tag}
 use property.get_known
 use quick
@@ -298,10 +298,13 @@ fn drawn(
     fails Thrown
 {
     var i = 0i64
+    let o: Gc<Object> = Gc.at(from.bits)
+    let simple = o.kind() == OBJECT && len <= INDEXES
     while i != len {
         var v = UNDEFINED
         if len >= 0 {
-            v = vm.element_read(Gc.at(from.bits), i)?
+            let bare = simple && o.extent().len == 0 && o.is_dense() && !vm.shapes.indexed_protos
+            if !bare { v = vm.element_read(o, i)? }
         } else {
             let Some(next) = iterate_next(mut vm, mut it)? else { break }
             v = next
