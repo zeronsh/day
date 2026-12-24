@@ -7,7 +7,7 @@ use regexp_code.{
 use regexp_parse.STICKY
 use near.ahead
 use regexp_scan.{
-    alike, edge, lanes_at, equals_of, find, find_back, find_last_run, find_pair, find_set,
+    alike, edge, lanes_at, within, equals_of, find, find_back, find_last_run, find_pair, find_set,
     find_three, find_text, find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail,
     members_of, point_at, same_text, splits_pair, unit_at
 }
@@ -706,7 +706,7 @@ fn op_span_near<const K: usize>(
     }
     var p = h.p
     var stops = 0u32
-    while stops == 0
+    while p < text.len
         invariant h.p <= p && p <= text.len
         decreases text.len - p
     {
@@ -751,7 +751,7 @@ fn op_push_near<const K: usize>(
         } else {
             holds! { c, operand, first }
         }
-        if !starts {
+        if !starts || h.p >= text.len {
             if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
                 k[s.base] = k[s.base] >> 32 << 32 | h.p as u64
             }
@@ -762,7 +762,7 @@ fn op_push_near<const K: usize>(
         var v: Simd<u8, 16> = Simd.splat(0u8)
         var stops = 0u32
         loop
-            invariant h.p <= p && p <= text.len
+            invariant h.p <= p && p < text.len
             decreases text.len - p
         {
             v = lanes_at! { text, p }
@@ -807,7 +807,7 @@ fn op_exactly_near(
     mut s: State
 ) -> Found {
     let n = low_half(c[pc])
-    if n <= NEAR && has_room(h, n) {
+    if n <= NEAR && has_room(h, n) && h.p < h.text.len {
         let members = members_of(lanes_at! { h.text, h.p }, c, high_half(i))
         if ((members ^ 0xffff) as u64) << (64 - n as u32) == 0 {
             go! { c, pc + 1, on(h, n), mut k, top, mut s }
@@ -827,7 +827,8 @@ fn op_scan_near<const K: usize>(
     mut s: State
 ) -> Found {
     let least = low_half(c[pc])
-    if top < k.len && k.len > 0 {
+    if h.p >= h.text.len && least > 0 { return MISS }
+    if top < k.len && k.len > 0 && h.p < h.text.len {
         let v = lanes_at! { h.text, h.p }
         let hits = hits_of! { K, v, c, high_half(i) }
         if hits != 0 {
