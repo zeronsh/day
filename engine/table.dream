@@ -41,7 +41,7 @@ use loops.{
 use quick_loop.op_loop_step
 use quick_regexp.op_new_regexp
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
-use fused.{inc_jump, op_inc_length_jump, op_mul_add}
+use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul_add, op_sub_call}
 use frame.table_of
 use peephole.{takes_turns, trusts_either, trusts_first}
 use step.{HANDLERS, Handler, op, sync, jump}
@@ -348,6 +348,12 @@ comptime fn given_first(mut t: [Handler; HANDLERS]) {
     t[256 + Op.GetPropProto as usize] = Handler { run: get_prop_proto<1> }
 }
 
+comptime fn paired(mut t: [Handler; HANDLERS]) {
+    t[3 * 256 + Op.SubI as usize] = Handler { run: op_sub_call }
+    t[3 * 256 + Op.Add as usize] = Handler { run: op_add_whole }
+    t[3 * 256 + Op.BitAndI as usize] = Handler { run: op_masked_element }
+}
+
 comptime fn copies<const C: usize>(mut t: [Handler; HANDLERS]) {
     t[C * 256 + Op.Mov as usize] = Handler { run: mov<C> }
     t[C * 256 + Op.GetUp as usize] = Handler { run: get_up<C> }
@@ -369,6 +375,7 @@ comptime fn spread() -> [Handler; HANDLERS] {
     given<1>(mut t)
     given<2>(mut t)
     given_first(mut t)
+    paired(mut t)
     copies<1>(mut t)
     copies<2>(mut t)
     copies<3>(mut t)
@@ -393,6 +400,10 @@ fn written_as(op: Op) -> Op {
     }
 }
 
+fn runs_two(op: Op, mark: usize) -> bool {
+    mark == 3 && (op == SubI || op == Add || op == BitAndI)
+}
+
 fn reads_last(op: Op, mark: usize) -> bool {
     trusts_either(op) && mark < 3 || trusts_first(op) && mark == 1 || takes_turns(written_as(op))
 }
@@ -407,7 +418,7 @@ test "a marked row differs from the plain one only where the mark is proven" {
             let at = byte + mark * 256
             if table.word(at as u64) == plain { continue }
             let Some(op) = OPS.at(byte) else { panic("{byte} is no instruction") }
-            if !copies_only(op) && !reads_last(op, mark) { panic("{op:?} under {mark}") }
+            if !copies_only(op) && !reads_last(op, mark) && !runs_two(op, mark) { panic("{op:?} under {mark}") }
         }
         if OPS.at(byte) is Some(op) && plain == missing && op != Tier { panic("{op:?} is missing") }
     }

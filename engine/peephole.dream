@@ -265,6 +265,7 @@ pub fn fused_op(code: [Ins], at: usize, op: Op) -> Op
 
 const FROM_LEFT: u64 = 1
 const FROM_RIGHT: u64 = 2
+const PAIRED: u64 = 3
 
 pub fn trusts_either(op: Op) -> bool {
     match op {
@@ -303,15 +304,28 @@ pub fn mark_in(i: Ins) -> u64
     i.bits / 0x100 % 4
 }
 
+@inline
+pub fn is_paired(i: Ins, op: Op, n: Ins) -> bool {
+    match op {
+        SubI => n.op_byte() == Op.Call as u8
+        Add => n.op_byte() == Op.BitOrI as u8 && n.b() == i.a()
+        BitAndI => n.op_byte() == Op.GetElem as u8 && n.c() == i.a() && n.b() != i.a()
+        _ => false
+    }
+}
+
 @noinline
-pub fn mark_of(i: Ins, op: Op, given: u32, turn: u32) -> u64
+pub fn mark_of(i: Ins, op: Op, given: u32, turn: u32, n: Ins) -> u64
     ensures result < 4
     ensures trusts_either(op) && result == FROM_LEFT implies i.b() as u32 == given
     ensures trusts_either(op) && result == FROM_RIGHT implies i.c() as u32 == given
-    ensures trusts_either(op) implies result < 3
-    ensures trusts_first(op) && result != 0 implies result == FROM_LEFT && i.b() as u32 == given
+    ensures result == PAIRED && !takes_turns(op) && (trusts_either(op) || trusts_first(op)) implies
+        is_paired(i, op, n)
+    ensures trusts_first(op) && result == FROM_LEFT implies i.b() as u32 == given
+    ensures trusts_first(op) implies result != FROM_RIGHT
     ensures takes_turns(op) && result % 2 == FROM_LEFT implies i.b() as u32 == given
 {
+    if is_paired(i, op, n) { return PAIRED }
     match op {
         Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
             if i.b() as u32 == given {
@@ -357,7 +371,8 @@ pub fn fuse_pairs(mut code: [Ins])
         let was = op_at(code, at)
         let op = if was == Mov || was == Mul || was == Inc { fused_op(code, at, was) } else { was }
         let i = code[at]
-        code[at] = renamed(marked(i, mark_of(i, was, given, turn)), op)
+        let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
+        code[at] = renamed(marked(i, mark_of(i, was, given, turn, n)), op)
         given = i.a() as u32
         if was == GetProp { turn = turn +% 1 }
         at += 1 + SHAPES[op as usize].words as usize

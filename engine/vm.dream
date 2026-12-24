@@ -224,7 +224,14 @@ fn same_at_rest(a: u64, b: u64) -> bool {
     a == b || min(a, b) >> 32 != 0 || is_flag
 }
 
-test "a VM made in fresh pages has every value its fields begin with" {
+@noinline
+fn zeros_below(n: usize) -> u64 {
+    let room: [u64; 8192] = [0; 8192]
+    room[n % 8192]
+}
+
+@noinline
+fn fresh_compared() {
     let home = pages_map(front_bytes(0) + HOME_BYTES)
     let region = home + front_bytes(0)
     fn of_heap() -> Heap { heap_new(RESERVE_LEAST) else { panic("no memory") } }
@@ -253,4 +260,9 @@ test "a VM made in fresh pages has every value its fields begin with" {
     }
     made.close()
     told.close()
+}
+
+test "a VM made in fresh pages has every value its fields begin with" {
+    expect zeros_below(1) == 0
+    fresh_compared()
 }

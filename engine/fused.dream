@@ -1,6 +1,7 @@
 use bytecode.{Ins, Op}
-use interp.{INC, MUL, RI, RK, RR, arith, as_double, boxed, from_double, holds, raised, unary}
-use property.{NO_LENGTH, small_length, view_length}
+use interp.{ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, as_double, boxed, from_double, holds, raised, unary}
+use calls.op_call
+use property.{NO_LENGTH, get_elem, small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
@@ -102,4 +103,38 @@ fn op_unfuse() {
     let i = Ins { bits: i.bits & ~0xffff | plain }
     if times { jump! { arith<MUL, RR, 0> } }
     jump! { unary<INC> }
+}
+
+@op
+pub fn op_sub_call() {
+    let a = r.get(pc.second(i))
+    if unlikely(a.bits < t) { jump! { arith<SUB, RI, 0> } }
+    let x = a.bits as u32 as i32
+    let Some(z) = x.checked_sub(pc.far_third(i) as i32) else { jump! { arith<SUB, RI, 0> } }
+    r.set(i.target(), boxed(t, z))
+    let (i, pc) = (pc.ins(), pc.on(1))
+    jump! { op_call<false, false> }
+}
+
+@op
+pub fn op_add_whole() {
+    let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    if unlikely(a.bits & b.bits < t) { jump! { arith<ADD, RR, 0> } }
+    let Some(z) = (a.bits as u32 as i32).checked_add(b.bits as u32 as i32) else {
+        jump! { arith<ADD, RR, 0> }
+    }
+    r.set(i.target(), boxed(t, z))
+    let (i, pc) = (pc.ins(), pc.on(1))
+    r.set(i.target(), boxed(t, z | pc.far_third(i) as i32))
+    go! {}
+}
+
+@op
+pub fn op_masked_element() {
+    let a = r.get(pc.second(i))
+    if unlikely(a.bits < t) { jump! { arith<AND, RI, 0> } }
+    let last = boxed(t, a.bits as u32 as i32 & pc.far_third(i) as i32)
+    r.set(i.target(), last)
+    let (i, pc) = (pc.ins(), pc.on(1))
+    become get_elem<2>(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
