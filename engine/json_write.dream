@@ -119,20 +119,23 @@ pub struct Writer {
 @inline
 fn is_text(c: Gc<Cell>) -> bool { c.kind == STRING }
 
-@inline
-fn clean_quote<T: Sink>(at: u64, s: Gc<Text>) -> u64 {
-    if s.flags & FORM != STR_LATIN1 { return 0 }
-    if unlikely(s.len >= SHORT) { return 0 }
-    let to = at +% size<T>()
-    let end = to +% s.len as u64 *% size<T>()
-    put_at<T>(at, T.of(34))
-    let (units, more) = (look<u8, 32>(s.narrow(0, 0), 0), look<u8, 32>(s.narrow(0, 0), 32))
-    T.all(to, units)
-    T.all(to +% 32 *% size<T>(), more)
-    let found = special(units).mask() as u64 | (special(more).mask() as u64) << 32
-    if unlikely(found & (1u64 << s.len) - 1 != 0) { return 0 }
-    T.two(end, 34, 44)
-    end +% 2 *% size<T>()
+macro short_quote(s: Tokens) -> Code {
+    let (at, t) = (Code.ident("at"), Code.ident("T"))
+    quote {
+        if $s.flags & FORM != STR_LATIN1 || $s.len >= SHORT {
+            0
+        } else {
+            let to = $at +% size<$t>()
+            let end = to +% $s.len as u64 *% size<$t>()
+            put_at<$t>($at, $t.of(34))
+            let (units, more) = (look<u8, 32>($s.narrow(0, 0), 0), look<u8, 32>($s.narrow(0, 0), 32))
+            $t.all(to, units)
+            $t.all(to +% 32 *% size<$t>(), more)
+            $t.two(end, 34, 44)
+            let found = special(units).mask() as u64 | (special(more).mask() as u64) << 32
+            if likely(found & (1u64 << $s.len) - 1 == 0) { end +% 2 *% size<$t>() } else { 0 }
+        }
+    }
 }
 
 @noinline
@@ -315,20 +318,19 @@ fn scalar<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
     if v.is_double() { return real<T>(at, v.to_double()) }
     if v.cell() is Some(c) {
         if !is_text(c) { return 0 }
-        let end = clean_quote<T>(at, c.to())
-        return if likely(end != 0) { end } else { long_quote<T>(mut vm, mut w, at, c.to())? }
+        let s: Gc<Text> = c.to()
+        let end = short_quote! { s }
+        return if likely(end != 0) { end } else { long_quote<T>(mut vm, mut w, at, s)? }
     }
+    named_word<T>(at, v)
+}
+
+@inline
+fn named_word<T: Sink>(at: u64, v: Value) -> u64 {
     if v.bits >= WORDS.len as u64 { return 0 }
     let word = WORDS[v.bits as usize]
     T.lanes(at, Simd.load(word))
     if word[15] == 0 { 0 } else { at +% word[15] as u64 *% size<T>() }
-}
-
-@noinline
-fn scalar_far<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
-    fails Thrown
-{
-    scalar<T>(mut vm, mut w, at, v)?
 }
 
 @noinline
@@ -379,16 +381,16 @@ fn nested<T: Sink>(mut vm: Vm, mut w: Writer, to: u64, v: Value) -> u64
     to +% size<T>()
 }
 
-@inline
-fn key_name<T: Sink>(to: u64, key: Key) -> u64 {
+@noinline
+fn key_name<T: Sink>(at: u64, key: Key) -> u64 {
     if key.is_index() {
-        put_at<T>(to, T.of(34))
-        let end = T.whole(to +% size<T>(), key.index() as i32)
+        put_at<T>(at, T.of(34))
+        let end = T.whole(at +% size<T>(), key.index() as i32)
         T.two(end, 34, 58)
         return end +% 2 *% size<T>()
     }
     let Some(s) = key.text() else { return 0 }
-    let end = clean_quote<T>(to, s)
+    let end = short_quote! { s }
     if likely(end != 0) { put_at<T>(end -% size<T>(), T.of(58)) }
     end
 }
@@ -424,138 +426,111 @@ fn run<T: Sink>(mut vm: Vm, mut w: Writer)
         let n = span >> 32
         var i = span & 0xffff_ffff
         let kind = level.pick(3).bits
-        let line = w.indent() +% 1
-        if kind == PLANNED && Gc<Plan>.at(level.pick(1).bits).shape == o.cell.shape {
-            let plan: Gc<Plan> = Gc.at(level.pick(1).bits)
-            loop {
-                if i >= n {
-                    at = closed<T>(mut vm, mut w, at)?
-                    break
-                }
-                if unlikely(at > w.limit) {
-                    w.at = at
-                    w.grow(mut vm, 0)?
-                    at = w.at
-                }
-                let e = plan.entry(i)
-                let v = o.slot(e.slot as u32).get()
-                i += 1
-                if unlikely(v == UNDEFINED) { continue }
-                var to = at
-                if w.pretty {
-                    (at, to) = lined<T>(mut vm, mut w, at, line)?
-                }
-                if unlikely(e.len as usize > NAME_LANES) {
-                    (at, to) = long_name<T>(mut vm, mut w, at, to, plan, i - 1)?
-                } else {
-                    T.lanes(to, Simd.load(e.text))
-                    to = to +% e.len as u64 *% size<T>()
-                }
-                put_at<T>(to, T.of(32))
-                to = to +% w.pretty as u64 *% size<T>()
-                let end = scalar<T>(mut vm, mut w, to, v)?
-                if likely(end != 0) {
-                    at = end
-                    continue
-                }
-                progress(level, i, n)
-                let inside = nested<T>(mut vm, mut w, to, v)?
-                if likely(inside != 0) {
-                    at = inside
-                    break
-                }
-                w.at = at
-                member(mut vm, mut w, o.value(), e.key, v, false)?
-                at = w.at
-                break
-            }
-        } else if kind == DENSE && o.is_dense() && o.extent().len as u64 == n {
-            let items = Regs { at: o.it().bf as u64 }
-            loop {
-                if i >= n {
-                    at = closed<T>(mut vm, mut w, at)?
-                    break
-                }
-                if unlikely(at > w.limit) {
-                    w.at = at
-                    w.grow(mut vm, 0)?
-                    at = w.at
-                }
-                let v = items.pick(i)
-                i += 1
-                var to = at
-                if w.pretty {
-                    (at, to) = lined<T>(mut vm, mut w, at, line)?
-                }
-                let end = scalar<T>(mut vm, mut w, to, v)?
-                if likely(end != 0) {
-                    at = end
-                    continue
-                }
-                progress(level, i, n)
-                let inside = nested<T>(mut vm, mut w, to, v)?
-                if likely(inside != 0) {
-                    at = inside
-                    break
-                }
-                w.at = at
-                row_member(mut vm, mut w, o, i - 1, v)?
-                at = w.at
-                break
-            }
-        } else if kind == LISTED && o.kind() == OBJECT && w.replacer == UNDEFINED {
-            let names: Gc<Object> = Gc.at(level.pick(1).bits)
-            let shift = if o.is_dense() { o.extent().len as u64 } else { 0 }
-            loop {
-                if i >= n {
-                    at = closed<T>(mut vm, mut w, at)?
-                    break
-                }
-                if unlikely(at > w.limit) {
-                    w.at = at
-                    w.grow(mut vm, 0)?
-                    at = w.at
-                }
-                let key = Key { bits: names.element_get(i as u32).bits }
-                let v = held_member(mut vm, o, key, i -% shift)?
-                i += 1
-                if unlikely(v == UNDEFINED) { continue }
-                var to = at
-                if w.pretty {
-                    (at, to) = lined<T>(mut vm, mut w, at, line)?
-                }
-                to = if v == EMPTY { 0 } else { key_name<T>(to, key) }
-                if likely(to != 0) && to <= w.limit {
-                    put_at<T>(to, T.of(32))
-                    to = to +% w.pretty as u64 *% size<T>()
-                    let end = scalar_far<T>(mut vm, mut w, to, v)?
-                    if likely(end != 0) {
-                        at = end
-                        continue
-                    }
-                    progress(level, i, n)
-                    let inside = nested<T>(mut vm, mut w, to, v)?
-                    if inside != 0 {
-                        at = inside
-                        break
-                    }
-                }
-                progress(level, i, n)
-                w.at = at
-                listed_member(mut vm, mut w, o, i - 1)?
-                at = w.at
-                break
-            }
-        } else if i >= n {
-            at = closed<T>(mut vm, mut w, at)?
-        } else {
+        if i < n && !is_quick(w, o, kind, Gc.at(level.pick(1).bits), n) {
             w.at = at
             progress(level, i + 1, n)
             listed_member(mut vm, mut w, o, i)?
             at = w.at
+            continue
+        }
+        let line = w.indent() +% 1
+        let plan: Gc<Plan> = Gc.at(level.pick(1).bits)
+        let items = Regs { at: o.it().bf as u64 }
+        let (near, held) = (Regs { at: o.bits +% 16 }, o.cell.aux as u64)
+        loop {
+            if i >= n {
+                at = closed<T>(mut vm, mut w, at)?
+                break
+            }
+            if unlikely(at > w.limit) {
+                w.at = at
+                w.grow(mut vm, 0)?
+                at = w.at
+            }
+            let e = plan.entry(i)
+            var v = EMPTY
+            if kind == PLANNED {
+                let slot = e.slot as u64
+                v = if likely(slot < held) { near.pick(slot) } else { o.slot(slot as u32).get() }
+            } else if kind == DENSE {
+                v = items.pick(i)
+            } else {
+                v = listed_value(mut vm, o, plan.cell().to(), i)?
+            }
+            i += 1
+            if v == UNDEFINED && kind != DENSE { continue }
+            var to = at
+            if w.pretty { (at, to) = lined<T>(mut vm, mut w, at, line)? }
+            if kind != DENSE {
+                if kind == PLANNED && likely(e.len as usize <= NAME_LANES) {
+                    T.lanes(to, Simd.load(e.text))
+                    to = to +% e.len as u64 *% size<T>()
+                } else if kind == PLANNED {
+                    (at, to) = long_name<T>(mut vm, mut w, at, to, plan, i - 1)?
+                } else {
+                    to = if v == EMPTY { 0 } else { key_name<T>(to, listed_key(plan, i - 1)) }
+                    if unlikely(to == 0 || to > w.limit) {
+                        progress(level, i, n)
+                        w.at = at
+                        listed_member(mut vm, mut w, o, i - 1)?
+                        at = w.at
+                        break
+                    }
+                }
+                put_at<T>(to, T.of(32))
+                to = to +% w.pretty as u64 *% size<T>()
+            }
+            let end = scalar<T>(mut vm, mut w, to, v)?
+            if likely(end != 0) {
+                at = end
+                continue
+            }
+            progress(level, i, n)
+            let inside = nested<T>(mut vm, mut w, to, v)?
+            if likely(inside != 0) {
+                at = inside
+                break
+            }
+            w.at = at
+            other_member(mut vm, mut w, o, i - 1, v)?
+            at = w.at
+            break
         }
     }
     w.at = at
+}
+
+@inline
+fn is_quick(w: Writer, o: Gc<Object>, kind: u64, plan: Gc<Plan>, n: u64) -> bool {
+    if kind == PLANNED { return plan.shape == o.cell.shape }
+    if kind == DENSE { return o.is_dense() && o.extent().len as u64 == n }
+    kind == LISTED && o.kind() == OBJECT && w.replacer == UNDEFINED
+}
+
+@inline
+fn listed_key(names: Gc<Plan>, i: u64) -> Key {
+    let names: Gc<Object> = names.cell().to()
+    Key { bits: names.element_get(i as u32).bits }
+}
+
+@noinline
+fn listed_value(mut vm: Vm, o: Gc<Object>, names: Gc<Object>, i: u64) -> Value
+    fails Thrown
+{
+    let shift = if o.is_dense() { o.extent().len as u64 } else { 0 }
+    held_member(mut vm, o, Key { bits: names.element_get(i as u32).bits }, i -% shift)?
+}
+
+@noinline
+fn other_member(mut vm: Vm, mut w: Writer, o: Gc<Object>, i: u64, v: Value)
+    fails Thrown
+{
+    let level = w.level
+    let kind = level.pick(3).bits
+    if kind == DENSE { return row_member(mut vm, mut w, o, i, v)? }
+    if kind == LISTED { return listed_member(mut vm, mut w, o, i)? }
+    let plan: Gc<Plan> = Gc.at(level.pick(1).bits)
+    let _ = member(mut vm, mut w, o.value(), plan.entry(i).key, v, false)?
 }
 
 @noinline
@@ -669,10 +644,11 @@ fn member(mut vm: Vm, mut w: Writer, holder: Value, key: Key, value: Value, in_r
         }
     } else {
         let shown = if absent { NULL } else { v }
-        w.at = if w.wide {
-            scalar_far<u16>(mut vm, mut w, w.at, shown)?
+        if shown.as_number() is Some(x) {
+            w.at = if w.wide { real<u16>(w.at, x) } else { real<u8>(w.at, x) }
         } else {
-            scalar_far<u8>(mut vm, mut w, w.at, shown)?
+            let word = WORDS[shown.bits as usize % WORDS.len]
+            for k in 0..word[15] as usize % 16 { w.unit(word[k]) }
         }
     }
     true
