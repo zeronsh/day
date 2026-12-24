@@ -1,3 +1,4 @@
+use builtin_string.text_replaced
 use regexp_exec.matched
 use calls.{op_call_instead, op_unwind}
 use elements.nothing
@@ -213,6 +214,15 @@ fn op_replace_called() {
     go! {}
 }
 
+fn replaced_in(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, with: Value) -> Value
+    fails Thrown
+{
+    if o.cell().kind == STRING {
+        return text_replaced(mut vm, s, Gc.at(o.bits), Gc.at(with.bits), false)?.value()
+    }
+    replace_known(mut vm, o, s, with, Found.NONE)?
+}
+
 @op
 @noinline
 fn op_replace_any() {
@@ -231,12 +241,13 @@ fn op_replace_any() {
         is_whole(vm, EXEC) &&
         is_whole(vm, REPLACE) &&
         vm.regexps.flags_whole
-    if !likely(fit) { jump! { op_call_instead } }
+    let texts = o.cell().kind == STRING && s.cell.kind == STRING && with.string() is Some(_)
+    if !fit && !texts { jump! { op_call_instead } }
     vm.pc = pc
     vm.base = r.at
     vm.top = f.above(1 + pc.third(i) as u64).at
     let acc = 0.0
-    match try replace_known(mut vm, o, s, with, Found.NONE) {
+    match try replaced_in(mut vm, o, s, with) {
         Ok(v) => {
             r.set(i.target(), v)
             let pc = pc.on(1)
