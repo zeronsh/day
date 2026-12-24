@@ -1,9 +1,12 @@
 use roots.starved
 use chars.{Chars, ascii_prefix, is_latin1}
 use key.Key
+use names.{SHORT, hash_short, padded}
+use near.{drop_at, lanes_at}
 use known.{FIRST_SYMBOL, KNOWN, WORDS}
 use layout.{
-    Gc, Link, STR_ATOM, STR_HASHED, STR_NOT_INDEX, STR_SLICE, SYMBOL, Slice, Symbol, Text, Thrown
+    Gc, Link, STR_ATOM, STR_HASHED, STR_LATIN1, STR_NOT_INDEX, STR_SLICE, SYMBOL, Slice, Symbol,
+    Text, Thrown
 }
 use gc.{alloc, barrier, is_dead, revive}
 use platform.pages_unmap
@@ -51,6 +54,34 @@ impl Atoms {
     pub fn char(self, unit: u8) -> Gc<Text> { Gc.at(self.chars[unit as usize].bits) }
     @inline
     fn find(self, text: Chars, hash: u32) -> Gc<Text>? {
+        if text is Narrow(bytes) && bytes.len <= SHORT {
+            return self.find_short(padded(bytes), bytes.len, hash)
+        }
+        self.find_long(text, hash)
+    }
+    @inline
+    fn find_short(self, key: Simd<u8, 16>, n: usize, hash: u32) -> Gc<Text>?
+        requires n <= 16
+    {
+        let mask = self.slots.len -% 1
+        let tag = hash as u64 / 0x1_0000
+        let want = (1u32 << n as u32) - 1
+        var i = hash as usize & mask
+        loop {
+            let entry = self.slots.read(i)
+            if entry == 0 { return None }
+            if entry / PLACE == tag {
+                let s = atom_at(entry)
+                let same = lanes_at<u8, 16>(s.bits +% 16).lanes_eq(key).mask()
+                if ~same & want == 0 && s.len as usize == n && s.flags & STR_LATIN1 != 0 {
+                    return Some(s)
+                }
+            }
+            i = (i +% 1) & mask
+        }
+    }
+    @noinline
+    fn find_long(self, text: Chars, hash: u32) -> Gc<Text>? {
         let mask = self.slots.len -% 1
         let tag = hash as u64 / 0x1_0000
         var i = hash as usize & mask
@@ -181,6 +212,21 @@ impl Vm {
         self.atom_put(s, hash)?
         s
     }
+    @noinline
+    pub fn key_short(mut self, text: Simd<u8, 16>, n: usize) -> Key
+        requires n > 0 && n <= 16
+        fails Thrown
+    {
+        let hash = hash_short(text)
+        if self.atoms.find_short(text, n, hash) is Some(s) {
+            if unlikely(is_dead(self, s.bits)) { revive(mut self, s.cell()) }
+            return Key.of(s)
+        }
+        let s = new_narrow(mut self, n)?
+        drop_at(s.bits +% 16, text)
+        self.atom_put(s, hash)?
+        Key.of(s)
+    }
     pub fn key_of_chars(mut self, text: Chars) -> Key
         fails Thrown
     {
@@ -192,6 +238,7 @@ impl Vm {
         } else if n == 1 && first < 256 {
             return Key.of(self.atoms.char(first as u8))
         }
+        if text is Narrow(bytes) && n <= SHORT { return self.key_short(padded(bytes), n)? }
         if text is Wide(units) && is_latin1(units) {
             let s = new_text(mut self, text)?
             return self.key_of(s)?

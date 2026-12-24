@@ -75,7 +75,7 @@ comptime fn covers() -> [u8; 32] {
 const COVERS: [u8; 32] = covers()
 
 @inline
-fn cover(len: usize) -> Simd<u8, 16>
+pub fn cover(len: usize) -> Simd<u8, 16>
     requires len <= SHORT
 {
     Simd.load(COVERS[SHORT - len..])
@@ -104,20 +104,28 @@ fn finish(a: u64, b: u64) -> u32 {
 }
 
 @inline
-fn hash_short(key: Simd<u8, 16>) -> u32 {
+pub fn hash_short(key: Simd<u8, 16>) -> u32 {
     let halves = key.view_as<u64, 2>()
     hash_halves(halves.lane(0), halves.lane(1))
 }
 
 @inline
 pub fn hash_halves(low: u64, high: u64) -> u32 {
-    ((low ^ high.rotate_left(29)) *% S0 >> 32) as u32
+    fold(low ^ high.rotate_left(29), S0) as u32
 }
 
 pub fn hash_bytes(bytes: [u8]) -> u32 {
     if bytes.len > SHORT { return hash_long(bytes) }
     let (low, high) = short_halves(bytes)
     hash_halves(low, high)
+}
+
+@inline
+pub fn padded(bytes: [u8]) -> Simd<u8, 16>
+    requires bytes.len <= SHORT
+{
+    let (low, high) = short_halves(bytes)
+    Simd<u64, 2>.load([low, high]).view_as<u8, 16>()
 }
 
 @inline
