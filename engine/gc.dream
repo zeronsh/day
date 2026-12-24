@@ -9,7 +9,7 @@ use mark.{cards_drain, cards_forget, drain}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
 }
-use roots.{around_heap, ran_out, roots_drop_dead, roots_mark, roots_trim}
+use roots.{ran_out, roots_drop_dead, roots_mark, roots_trim, stack_mark}
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
     class_for, class_units, units_for
@@ -307,7 +307,7 @@ fn roots_scan(mut vm: Vm) {
     }
     vm.heap.remembered.cut(0)
     let to = vm.heap.stack_base
-    around_heap(mut vm.heap, from, to)
+    stack_mark(mut vm, from, to)
     let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
     for i in old..vm.heap.kept.len { if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) } }
     vm.heap.kept_old = vm.heap.kept.len

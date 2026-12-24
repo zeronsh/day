@@ -6,6 +6,7 @@ use calls.call
 use error_trace.put_text
 use function.closure_new
 use image_write.Keep
+use here.here
 use inspect.inspect
 use layout.{Gc, Source, Thrown}
 use module.{module_import, module_of}
@@ -114,6 +115,14 @@ pub fn program(args: [str])
         put_out(ERRORS, b"cannot reserve memory for a VM\n")
         return leave(2)
     }
+    vm.heap.stack_base = here() as u64
+    begin(mut vm, w, path, text)
+}
+
+@noinline
+fn begin(mut vm: Vm, w: Wishes, path: [u8], text: [u8])
+    needs Alloc
+{
     if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
     if try realm_open(mut vm) is Err(_) { return uncaught(mut vm) }
     if w.shows_code || w.saves {
