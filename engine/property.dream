@@ -99,6 +99,16 @@ fn index_of(tag: u64) -> usize {
 }
 
 @inline
+pub fn verdict_tag(shape: u32, above: Value) -> u64
+    ensures result / 0x1_0000_0000 == (shape +% 1) as u64
+{
+    let id = shape +% 1
+    let tag = tag_of(id, Key { bits: above.bits })
+    assert tag / 0x1_0000_0000 == id as u64
+    tag
+}
+
+@inline
 pub fn entry(all: Megas, tag: u64) -> Gc<Mega> { all.cell(index_of(tag)) }
 
 @inline
@@ -1625,4 +1635,30 @@ test "what is remembered is found under its tag alone"(steps: [u16], spread: u8)
         expect entry(all, e.tag).bits == e.bits || neighbor(all, e.tag).bits == e.bits
     }
     vm.close()
+}
+
+law a_verdict_is_no_property {
+    any shape: u32, other: u32
+    shape < 0x4000_0000 && other < 0x4000_0000 implies shape * 4 + 1 != other * 4
+}
+
+test "a verdict has a tag of its own"(shape: u32, other: u32, x: u32, y: u32) {
+    let (a, b) = (shape / 4 * 4, other / 4 * 4)
+    let tag = verdict_tag(a, Value { bits: x as u64 * 16 })
+    expect tag != tag_of(b, Key { bits: y as u64 * 16 }) &&
+        tag != tag_of(a, Key { bits: x as u64 * 16 })
+}
+
+test "every shape begins at a multiple of four"(turns: u8) {
+    var vm = vm_new() else { return }
+    for _ in 0..turns {
+        let o = try vm.object_new(vm.protos.object) else { return }
+        for i in 0..5u32 {
+            let _ = try vm.slot_add(o, Key.of_index(i + turns as u32 * 8), UNDEFINED, PLAIN)
+        }
+        expect o.cell.shape % 4 == 0
+    }
+    for p in [vm.protos.object, vm.protos.array, vm.protos.function] {
+        if p.get() is Some(o) { expect o.cell.shape % 4 == 0 }
+    }
 }

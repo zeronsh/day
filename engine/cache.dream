@@ -68,7 +68,8 @@ pub fn caches_drop_dead(mut vm: Vm) {
             let e = vm.sets.cell(i)
             if e.tag == 0 { continue }
             let next = if e.epoch == OWN { 0 } else { (e.at >> 32) as u32 }
-            if judge.drops(vm.heap, (e.tag >> 32) as u32) || judge.drops(vm.heap, next) {
+            let shape = (e.tag >> 32) as u32 / 4 * 4
+            if judge.drops(vm.heap, shape) || judge.drops(vm.heap, next) {
                 e.now().tag = 0
             }
         }

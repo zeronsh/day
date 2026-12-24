@@ -3,8 +3,8 @@ use calls.{RESUMED_END, exit_code}
 use frame.{Pc, Regs, Table, table_of}
 use key.Key
 use layout.{
-    BOOLEAN, Box, Code, FUNCTION, Gc, HOST, Link, Mega, NUMBER, Object, PropEntry, PropTable, SHAPE,
-    SHAPE_DICTIONARY, SHAPE_UNBUILT, STRING, SYMBOL, Shape
+    BOOLEAN, Box, Code, FUNCTION, Gc, HOST, Link, Mega, NUMBER, Object, PROXY, PropEntry, PropTable,
+    SHAPE, SHAPE_DICTIONARY, SHAPE_UNBUILT, STRING, SYMBOL, Shape
 }
 use property.{
     MEGAS, OWN, at_offset, entry, offset_of, receiver_id, shape_in, tag_of, undefined_slot
@@ -432,6 +432,18 @@ pub fn audit(vm: Vm) -> usize {
     sound
 }
 
+fn kept_verdict(vm: Vm, s: Gc<Shape>, wanted: Value, told: Value) -> str {
+    if s.cell.kind != SHAPE { return "a verdict on a shape that is none" }
+    if s.has(SHAPE_DICTIONARY) && s.count == 0 { return "" }
+    var (at, yes) = (s.proto, false)
+    while at.get() is Some(o) && !yes {
+        if o.kind() == PROXY { return "a verdict past a proxy" }
+        yes = o.value() == wanted
+        at = vm.proto_of(o)
+    }
+    if told == Value.bool(yes) { "" } else { "another verdict" }
+}
+
 fn kept_get(vm: Vm, e: Gc<Mega>) -> str {
     let (id, key) = ((e.tag >> 32) as u32, key_in(vm, e.tag))
     if e.epoch != OWN && max(e.epoch, e.getter) != vm.proto_epoch { return "" }
@@ -476,7 +488,12 @@ fn kept_get(vm: Vm, e: Gc<Mega>) -> str {
 }
 
 fn kept_set(vm: Vm, e: Gc<Mega>) -> str {
-    let (s, key) = (vm.shape_at((e.tag >> 32) as u32), key_in(vm, e.tag))
+    let (id, key) = ((e.tag >> 32) as u32, key_in(vm, e.tag))
+    if id % 4 == 1 {
+        if e.epoch != vm.proto_epoch { return "" }
+        return kept_verdict(vm, vm.shape_at(id - 1), key.value(), Value { bits: e.at })
+    }
+    let s = vm.shape_at(id)
     if s.cell.kind != SHAPE { return "a shape that is none" }
     if s.has(SHAPE_DICTIONARY) && s.count == 0 { return "" }
     if e.epoch == OWN {

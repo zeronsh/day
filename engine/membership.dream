@@ -5,10 +5,11 @@ use exotic.proxy_has
 use frame.{Pc, Regs, Slot}
 use iterate.is_quick
 use key.Key
-use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY, Thrown}
+use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
 use property.{
-    OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill, mega_find,
-    mega_get, neighbor, numbered, pack, shape_in, tag_of, undefined_slot
+    recall, remember, verdict_tag, OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot,
+    locate, mega_fill, mega_find, mega_get, neighbor, numbered, pack, shape_in, tag_of,
+    undefined_slot
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -36,20 +37,64 @@ pub fn op_instance_of() {
     let wanted = at_offset(Gc.at(c.bits), ic as i64 >> 32).get()
     let shapes = Regs { at: vm.heap.base }
     var o: Gc<Object> = Gc.at(v.bits)
-    loop {
-        let above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
-        if above == wanted {
-            r.set(i.target(), TRUE)
+    var above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
+    if above != wanted && !above.is_empty() {
+        o = Gc.at(above.bits)
+        above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
+        if above != wanted && !above.is_empty() {
+            let tag = verdict_tag(shape_in(v), wanted)
+            let e = entry(vm.sets, tag)
+            if e.tag != tag || e.epoch != vm.proto_epoch { jump! { op_instance_of_walk } }
+            r.set(i.target(), Value { bits: e.at })
             let pc = pc.on(2)
             go! {}
         }
-        if above.is_empty() { break }
-        o = Gc.at(above.bits)
     }
-    if o.kind() == PROXY || !wanted.is_object() { jump! { op_instance_of_slow } }
-    r.set(i.target(), FALSE)
+    if above != wanted && (o.kind() == PROXY || !wanted.is_object()) {
+        jump! { op_instance_of_slow }
+    }
+    r.set(i.target(), Value.bool(above == wanted))
     let pc = pc.on(2)
     go! {}
+}
+
+@op
+@noinline
+fn op_instance_of_walk() {
+    let (v, c) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    let wanted = at_offset(Gc.at(c.bits), pc.word(0) as i64 >> 32).get()
+    let (kept, tag) = (vm.sets, verdict_tag(shape_in(v), wanted))
+    if !wanted.is_object() { jump! { op_instance_of_slow } }
+    if !recall(kept, tag) || entry(kept, tag).epoch != vm.proto_epoch {
+        let Some(yes) = is_above(vm, Gc.at(v.bits), wanted) else { jump! { op_instance_of_slow } }
+        let epoch = cache_epoch(vm)
+        remember(
+            mut vm,
+            kept,
+            shape_in(v) +% 1,
+            Key { bits: wanted.bits },
+            Value.bool(yes).bits,
+            epoch
+        )
+        r.set(i.target(), Value.bool(yes))
+        let pc = pc.on(2)
+        go! {}
+    }
+    r.set(i.target(), Value { bits: entry(kept, tag).at })
+    let pc = pc.on(2)
+    go! {}
+}
+
+fn is_above(vm: Vm, first: Gc<Object>, wanted: Value) -> bool? {
+    var o = first
+    vm.shape_of(o).watch()
+    loop {
+        if o.kind() == PROXY { return None }
+        let Some(above) = vm.proto_of(o).get() else { return Some(false) }
+        above.mark(PROTO_CACHED)
+        if above.value() == wanted { return Some(true) }
+        o = above
+    }
 }
 
 @op
