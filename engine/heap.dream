@@ -808,20 +808,30 @@ fn free_holes(words: Row<u64>, b: usize, start: u64, units: u64) -> Holes
     if from + units > BLOCK_GRANULES {
         return Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
     }
-    let usable = BLOCK_GRANULES / units * units
-    let most = max(from + units, min(usable, from + CHUNK_GRANULES / units * units))
+    let end = min(BLOCK_GRANULES, from + CHUNK_GRANULES)
     var to = from
     var word = words.read(first +% (to / 64) as usize) >> (to % 64) << (to % 64)
     while word == 0
-        invariant to >= from && to < most
-        decreases most - to
+        invariant to >= from && to < end
+        decreases end - to
     {
         to = to / 64 * 64 + 64
-        if to >= most { break }
+        if to >= end { break }
         word = words.read(first +% (to / 64) as usize)
     }
-    if word != 0 && to < most { to = to / 64 * 64 + word.trailing_zeros() as u64 }
-    Holes { from, to: max(from, min(min(to, most), BLOCK_GRANULES)) }
+    if word != 0 && to < end { to = to / 64 * 64 + word.trailing_zeros() as u64 }
+    if unlikely(to >= end) { return Holes { from, to: capped(from, to, units) } }
+    Holes { from, to: max(from, to) }
+}
+
+@noinline
+fn capped(from: u64, to: u64, units: u64) -> u64
+    requires units >= 1 && units <= BLOCK_GRANULES && from + units <= BLOCK_GRANULES
+    ensures result >= from && result <= BLOCK_GRANULES
+{
+    let usable = BLOCK_GRANULES / units * units
+    let most = max(from + units, min(usable, from + CHUNK_GRANULES / units * units))
+    max(from, min(min(to, most), BLOCK_GRANULES))
 }
 
 @inline
