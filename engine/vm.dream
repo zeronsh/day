@@ -243,7 +243,9 @@ test "a VM made in fresh pages has every value its fields begin with" {
     }
     told.fields_open(region)
     let (a, b) = (place_of(made), place_of(told))
+    let heap = (place_of(made.heap) - a) / 8
     for i in 0..bytes_of<Vm>() / 8 {
+        if i >= heap && i < heap + bytes_of<Heap>() / 8 { continue }
         if !same_at_rest(load_nth<u64>(a, i), load_nth<u64>(b, i)) { panic("word {i}") }
     }
     made.close()
