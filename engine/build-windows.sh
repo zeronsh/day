@@ -1,0 +1,61 @@
+#!/bin/sh
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:-$root/build/windows}
+case $out in /*) ;; *) out=$PWD/$out ;; esac
+dream=${DREAM:-dream}
+for tool in "$dream" clang lld-link llvm-dlltool llvm-nm python3; do
+  command -v "$tool" > /dev/null || { echo "engine/build-windows.sh needs $tool" >&2; exit 2; }
+done
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$out" "$work/program" "$work/library" "$work/engine"
+flags="/nologo /machine:x64 /nodefaultlib /highentropyva:no /dynamicbase /nxcompat /opt:noref /Brepro"
+
+compiled() { "$dream" build $3 -O --small --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
+object() {
+  python3 "$root/tools/settle-elf.py" "$1/day.elf" "$1/day.elf" || echo "the object stays as the compiler made it" >&2
+  python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"
+}
+libraries() { for d in "$1"/*.def; do llvm-dlltool -m i386:x86-64 -d "$d" -l "${d%.def}.lib"; done; }
+
+program() {
+  cd "$root/engine"
+  compiled main.dream "$work/program/whole.exe"
+  if ! python3 "$root/tools/pe-object.py" open "$work/program/whole.exe" "$work/program/day.elf" "$work/program"; then
+    echo "day.exe stays as the compiler made it" >&2
+    cp "$work/program/whole.exe" "$out/day.exe"
+    return
+  fi
+  object "$work/program"
+  libraries "$work/program"
+  lld-link $flags /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work/program/day.obj" "$work"/program/*.lib
+}
+
+library() {
+  cp -R "$root"/engine/[!.]* "$work/engine"
+  cd "$work/engine"
+  {
+    printf '\nfn main() {\n    var kept = 0usize\n'
+    sed -n 's/^pub foreign fn \(day_[a-z0-9_]*\).*/    kept ^= foreign_entry(\1).address()/p' library.dream
+    printf '    raw.store<u64>(kept as u64, 0)\n}\n'
+  } > "$work/main"
+  cat "$work/main" >> library.dream
+  compiled library.dream "$work/library/whole.exe" --accept-assume
+  python3 "$root/tools/pe-object.py" open "$work/library/whole.exe" "$work/library/day.elf" "$work/library" --library
+  object "$work/library"
+  clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -c outside.c -o "$work/library/own.obj"
+  llvm-nm -u "$work/library/own.obj" | sed -n 's/.*__imp_//p' > "$work/used"
+  cat "$work"/library/*.def > "$work/told"
+  grep -vxFf "$work/told" "$work/used" >> "$work/library/kernel32.def" || true
+  libraries "$work/library"
+  { printf 'LIBRARY day.dll\nEXPORTS\nday_interrupt\n'; cat "$work/library/exports"; } > "$work/day.def"
+  lld-link $flags /dll /entry:DllMain /base:0x10000000 "/def:$work/day.def" "/implib:$out/day.lib" "/out:$out/day.dll" "$work/library/day.obj" "$work/library/own.obj" "$work"/library/*.lib
+}
+
+program &
+first=$!
+library
+wait $first
+cp "$root/include/day.h" "$out"
+ls -l "$out"

@@ -16,7 +16,7 @@ use heap.Heap
 use space.{bytes_of, place_of}
 use std.c.{Foreign, Outside}
 use std.cpu.{likely, unlikely}
-use std.intrinsics.{addr_of, foreign}
+use std.intrinsics.addr_of
 use stop.{limits_open, stop_begin, stop_close, stop_leave, stop_open, stop_throw}
 use system.{ERRORS, put_out}
 use throw.range_error
@@ -62,13 +62,15 @@ foreign "day_own" {
         needs ()
     fn own_uncalm(mode: u64)
         needs ()
+    fn own_end()
+        needs ()
 }
 
 @cold
 @noinline
 pub fn misuse(what: str) {
     for part in ["day: ", what, "\n"] { put_out(ERRORS, part.bytes()) }
-    foreign<(), ()>("abort", ())
+    own_end()
 }
 
 pub fn embed_mark(mut h: Heap, e: Embed) {

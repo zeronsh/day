@@ -54,7 +54,7 @@ def modrm(code, at):
 def read(code, start):
     at, wide, repeats, lock = start, False, False, False
     b = code[at]
-    while b in (0x66, 0xF2, 0xF3, 0xF0, 0x64):
+    while b in (0x66, 0xF2, 0xF3, 0xF0, 0x64, 0x65):
         wide, repeats, lock = wide or b == 0x66, repeats or b in (0xF2, 0xF3), lock or b == 0xF0
         at += 1
         b = code[at]
@@ -166,9 +166,14 @@ def read_item(code, at, end, ties, traps):
         return stop, Item(bytes((condition,)), BRANCH, stop + number(code, field, 1 if near else 4), (), at)
     if kind == TRAP: return stop, Item(code[at:stop], TRAP, None, traps.get(at, ()), at)
     if field is None:
-        if stop - 4 not in ties: return stop, Item(code[at:stop], kind, None, (), at)
-        if loads_address(code[at:stop]) is None: raise Odd("a relocation of a number")
-        return stop, Item(code[at:stop - 4] + bytes(4), PLAIN, None, (stop - 4 - at,) + ties[stop - 4], at)
+        if stop - 4 in ties: field = stop - 4
+        else:
+            field = next((p for p in range(at + 1, stop - 4) if p in ties), None) if len(ties) > 0 and stop - at > 5 else None
+            if field is None: return stop, Item(code[at:stop], kind, None, (), at)
+        tie, text = ties[field], code[at:field] + bytes(4) + code[field + 4:stop]
+        if tie[1] is None: return stop, Item(text, PLACE, tie[2], (field - at, ABS32), at)
+        if tie[0] != ABS32: raise Odd("a relocation of a number")
+        return stop, Item(text, kind, None, (field - at,) + tie, at)
     tie = ties.get(field)
     if kind in (JUMP, CALL) and tie is None:
         aim = stop + number(code, field, stop - field)
@@ -182,6 +187,7 @@ class Function:
     def __init__(self, start, items):
         self.start, self.items, self.became, self.known = start, items, {}, {i.old for i in items}
         self.landings = {i.aim for i in items if i.kind == PLACE and i.aim in self.known and i.aim != start}
+        self.held = frozenset()
 
     def label(self, a):
         while a in self.became: a = self.became[a]
@@ -193,7 +199,7 @@ class Function:
 
     def key(self, item): return item.key, self.aim_of(item)
 
-    def used(self): return {self.aim_of(i) for i in self.items if self.inside(i)} | {self.label(self.start)}
+    def used(self): return {self.aim_of(i) for i in self.items if self.inside(i)} | {self.label(self.start)} | {self.label(a) for a in self.held}
 
     def sweep(self):
         while True:
@@ -441,7 +447,7 @@ class Object:
         for a in self.order + [len(code)]:
             if a < last or code[last:a].strip(b"\xcc") and code[last:a].strip(b"\0"): raise Odd("code of no function")
             last = a + self.starts[a][0] if a in self.starts else a
-        if not self.order or self.order[0] != 0 or self.starts[0][1] != "dream_attach": raise Odd("the start of the library")
+        if not self.order or self.order[0] != 0 or self.starts[0][1] not in ("dream_attach", "dream_windows_begin"): raise Odd("the start of the library")
 
     def name(self, symbol):
         strings = self.bodies[self.strings]
@@ -455,14 +461,18 @@ class Object:
     def ties(self):
         out = {}
         for at, kind, symbol, add in self.relocations[self.text][1]:
-            if self.in_text(symbol, 0) is not None: raise Odd("a relocation to the code in the code")
+            goal = self.in_text(symbol, add)
+            if goal is not None:
+                if at < self.starts[0][0] and kind == PC32 and self.symbols[symbol][1] & 15 == 2: continue
+                if at < self.starts[0][0] or kind != ABS32 or goal not in self.starts: raise Odd("a relocation to the code in the code")
+                symbol, add = None, goal
             if kind not in (PC32, PLT32, ABS32, SLOT) and at >= self.starts[0][0]: raise Odd("a kind of relocation")
             if at in out: raise Odd("two relocations of a place")
             out[at] = kind, symbol, add
         return out
 
     def trap_table(self):
-        places = [(at, symbol, add) for at, kind, symbol, add in self.relocations[self.text][1] if kind == PC64 and self.symbols[symbol][3] == self.readonly]
+        places = [(at, symbol, add) for at, kind, symbol, add in self.relocations[self.text][1] if at < self.starts[0][0] and kind in (PC64, PC32) and self.symbols[symbol][3] == self.readonly]
         if len(places) != 2 or any(at >= self.starts[0][0] or self.symbols[s][1] & 15 != 3 for at, s, _ in places): raise Odd("the places of the traps")
         first, names = places[0][2] - places[0][0], places[1][2] - places[1][0]
         data, at, out = self.bodies[self.readonly], first, []
@@ -496,7 +506,7 @@ class Object:
         if at != names or not 0 <= first <= names <= len(data): raise Odd("the end of the traps")
         for i, (_, rows) in self.relocations.items():
             for where, kind, symbol, add in rows:
-                if i == self.readonly or self.symbols[symbol][3] == self.readonly and (i != self.text or where >= self.starts[0][0]) and self.symbols[symbol][4] + add + (4 if kind == PC32 else 0) > first: raise Odd("a relocation about the traps")
+                if i == self.readonly and where >= first or self.symbols[symbol][3] == self.readonly and (i != self.text or where >= self.starts[0][0]) and self.symbols[symbol][4] + add + (4 if kind == PC32 else 0) > first: raise Odd("a relocation about the traps")
         return first, names, out
 
 
@@ -517,6 +527,7 @@ def settle(obj, fixed):
     first, names, trap_rows = obj.trap_table()
     traps = {at: ("trap",) + what for _, rows in trap_rows for at, what in rows}
     head, functions = obj.starts[0][0], []
+    doors = {obj.in_text(s, add) for i, (_, rows) in obj.relocations.items() if i != obj.text for _, _, s, add in rows} - {None} - obj.starts.keys()
     for start in obj.order[1:]:
         end, at, items = start + obj.starts[start][0], start, []
         while at < end:
@@ -525,6 +536,9 @@ def settle(obj, fixed):
             items.append(item)
         if items[-1].kind not in ENDS: raise Odd(f"{obj.starts[start][1]} does not end")
         f = Function(start, items)
+        f.held = frozenset(a for a in doors if start < a < end)
+        f.landings |= f.held
+        if not f.held <= f.known: raise Odd(f"an address inside an instruction of {obj.starts[start][1]}")
         for item in items:
             if item.aim is not None and item.aim not in obj.starts and (item.kind == CALL or item.aim not in f.known): raise Odd(f"{obj.starts[start][1]} reaches into a function")
         functions.append(f)
@@ -576,6 +590,9 @@ def settle(obj, fixed):
     if size > len(code): raise Odd("nothing to win")
     if size >= 1 << 30: raise Odd("too large")
     places = {f.start: f.place for f in functions}
+    for f in functions:
+        for a in f.held: places[a] = f.place + f.seats[f.label(a)].seat
+    if doors - places.keys(): raise Odd("an address of no function")
     places[0] = 0
     body, rows, kept_traps = bytearray(b"\xcc" * size), [r for r in obj.relocations[obj.text][1] if r[0] < head], {}
     body[:head] = code[:head]
@@ -616,7 +633,7 @@ def settle(obj, fixed):
     readonly = obj.bodies[obj.readonly]
     win = names - first - len(table)
     readonly = readonly[:first] + bytes(table) + readonly[names:]
-    rows = [(a, k, s, add - win) if k == PC64 and obj.symbols[s][3] == obj.readonly and add - a == names else (a, k, s, add) for a, k, s, add in rows]
+    rows = [(a, k, s, add - win) if a < head and k in (PC64, PC32) and obj.symbols[s][3] == obj.readonly and add - a == names else (a, k, s, add) for a, k, s, add in rows]
     stats["handlers"] = f"{len(hot)}/{len(heat)}"
     stats["code"] = f"{len(code)} -> {size}"
     stats["padding"] = padding
@@ -718,14 +735,15 @@ def same(old, new):
     for (i, (_, rows)), (j, (_, others)) in zip(old.relocations.items(), new.relocations.items()):
         if i != j: raise Odd("relocations")
         if i == old.text:
-            x, y = ([(at, kind, add - at if kind == PC64 else add, n[s]) for at, kind, s, add in r if at < head] for r, n in ((rows, names_a), (others, names_b)))
-            if len(x) != len(y) or any(p != q and not (p[0] == q[0] and p[1] == q[1] == PC64 and p[3] == q[3] and (p[2], q[2]) == (end_a, end_b)) for p, q in zip(x, y)): raise Odd("the start of the library changed")
+            x, y = ([(at, kind, add - at if kind in (PC64, PC32) else add, n[s]) for at, kind, s, add in r if at < head] for r, n in ((rows, names_a), (others, names_b)))
+            if len(x) != len(y) or any(p != q and not (p[0] == q[0] and p[1] == q[1] and p[1] in (PC64, PC32) and p[3] == q[3] and (p[2], q[2]) == (end_a, end_b)) for p, q in zip(x, y)): raise Odd("the start of the library changed")
             continue
         if len(rows) != len(others): raise Odd("relocations of data")
         for (at, kind, s, add), (at_b, kind_b, s_b, add_b) in zip(rows, others):
             goal, goal_b = old.in_text(s, add), new.in_text(s_b, add_b)
             if (at, kind) != (at_b, kind_b) or (goal is None) != (goal_b is None): raise Odd("relocations of data")
-            if goal is None and (add, names_a[s]) != (add_b, names_b[s_b]) or goal is not None and begins.get(goal) != goal_b: raise Odd("relocations of data")
+            if goal is not None and goal not in begins: meet(goal, goal_b)
+            elif goal is None and (add, names_a[s]) != (add_b, names_b[s_b]) or goal is not None and begins[goal] != goal_b: raise Odd("relocations of data")
     if len(old.names) != len(new.names): raise Odd("the number of sections")
     for i, name in enumerate(old.names):
         if new.names[i] not in (name, FIXED_NAME.decode() if name == ".data.rel.ro" else name): raise Odd("the names of sections")
@@ -759,10 +777,10 @@ def same(old, new):
             continue
         fine = p.text == q.text and kind == q.kind and trap_a == trap_b
         if fine and p.tie and kind != TRAP:
-            if len(p.tie) != len(q.tie) or p.tie[0] != q.tie[0] or len(p.tie) > 1 and (p.tie[1], p.tie[3], names_a[p.tie[2]]) != (q.tie[1], q.tie[3], names_b[q.tie[2]]): fine = False
+            if len(p.tie) != len(q.tie) or p.tie[:2] != q.tie[:2] or len(p.tie) > 2 and (p.tie[1], p.tie[3], names_a[p.tie[2]]) != (q.tie[1], q.tie[3], names_b[q.tie[2]]): fine = False
         register = leads_to(p.text)
         if not fine and register is not None and register == loads_address(q.text) and kind in (PLAIN, PLACE) and q.tie and q.tie[1] == ABS32:
-            goal = new.in_text(*q.tie[2:])
+            goal = q.aim if q.kind == PLACE else None
             if kind == PLAIN: fine = p.tie[1] == PC32 and goal is None and (names_a[p.tie[2]], p.tie[3] + 4) == (names_b[q.tie[2]], q.tie[3])
             elif p.aim in begins: fine = begins[p.aim] == goal
             elif goal is not None:
@@ -782,7 +800,8 @@ def new_ties(new):
     out = {}
     for at, kind, symbol, add in new.relocations[new.text][1]:
         if at in out: raise Odd("two relocations of a place")
-        out[at] = kind, symbol, add
+        goal = new.in_text(symbol, add) if kind == ABS32 and at >= new.starts[0][0] else None
+        out[at] = (kind, symbol, add) if goal is None else (kind, None, goal)
     return out
 
 

@@ -1,11 +1,15 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#ifdef _WIN32
+#include "outside_windows.h"
+#else
 #include "outside.h"
 #include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -14,6 +18,7 @@
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #endif
+#endif
 
 enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8 };
 _Static_assert(offsetof(stop, stack_limit) == 16 && offsetof(stop, handlers) == 32 && offsetof(stop, caught) == 40, "stop.dream has another order");
@@ -21,24 +26,41 @@ _Static_assert(offsetof(stop, deadline) == 48 && offsetof(stop, wake) == 56 && o
 _Static_assert(offsetof(stop, arming) == 64 && offsetof(stop, armed) == 68 && offsetof(stop, cut) == 72 && offsetof(stop, watched) == 76, "stop.dream has another order");
 static const int64_t NO_DEADLINE = 0, PASSED = 1;
 
+#ifdef _WIN32
+typedef place lock, bell;
+typedef void *thread;
+#else
+typedef pthread_mutex_t lock;
+typedef pthread_cond_t bell;
+typedef pthread_t thread;
+static _Atomic pid_t process;
+#endif
 static struct {
-	pthread_mutex_t lock;
-	pthread_cond_t changed;
+	lock lock;
+	bell changed;
 	_Atomic int64_t until;
 	stop *first;
-	pthread_t thread;
+	thread thread;
 	size_t run;
 	bool running;
-	_Atomic pid_t process;
 } watch;
 static _Atomic size_t stop_offset;
+#ifdef _WIN32
+#include "outside_windows.c"
+#else
 static _Thread_local uint64_t mine[WORDS];
-
 uint64_t *own_words(void) { return mine; }
+#endif
 void own_stop_offset(size_t offset) { atomic_store_explicit(&stop_offset, offset, memory_order_relaxed); }
 
 static int64_t now(void) {
-#ifdef __APPLE__
+#ifdef _WIN32
+	const uint64_t second = 1000000000;
+	uint64_t count, speed;
+	QueryPerformanceCounter(&count);
+	QueryPerformanceFrequency(&speed);
+	return (int64_t)(count / speed * second + count % speed * second / speed);
+#elif defined(__APPLE__)
 	return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #else
 	struct timespec t;
@@ -49,7 +71,9 @@ static int64_t now(void) {
 
 static void ring(_Atomic uint32_t *bell) {
 	atomic_fetch_add(bell, 1);
-#ifdef __APPLE__
+#ifdef _WIN32
+	WakeByAddressAll((void *)bell);
+#elif defined(__APPLE__)
 	os_sync_wake_by_address_all((void *)bell, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
 #else
 	syscall(SYS_futex, bell, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
@@ -73,6 +97,26 @@ void day_interrupt(char *vm) {
 	atomic_fetch_sub(&s->arming, 1);
 }
 
+#ifdef _WIN32
+static void turn_to(lock *l) { AcquireSRWLockExclusive(l); }
+static void turn_from(lock *l) { ReleaseSRWLockExclusive(l); }
+static void tell(bell *b) { WakeAllConditionVariable(b); }
+static void step_aside(void) { SwitchToThread(); }
+static void owned(void) {}
+static void joined(thread t) {
+	WaitForSingleObject(t, UINT32_MAX);
+	CloseHandle(t);
+}
+static void rest(int64_t nanos) {
+	int64_t ms = nanos < 0 || nanos / 1000000 >= UINT32_MAX - 1 ? UINT32_MAX : nanos / 1000000 + 1;
+	SleepConditionVariableSRW(&watch.changed, &watch.lock, (uint32_t)ms, 0);
+}
+#else
+static void turn_to(lock *l) { pthread_mutex_lock(l); }
+static void turn_from(lock *l) { pthread_mutex_unlock(l); }
+static void tell(bell *b) { pthread_cond_broadcast(b); }
+static void step_aside(void) { sched_yield(); }
+static void joined(thread t) { pthread_join(t, NULL); }
 static void renewed(void) {
 #ifdef __APPLE__
 	watch.changed = (pthread_cond_t)PTHREAD_COND_INITIALIZER;
@@ -89,30 +133,14 @@ static void renewed(void) {
 
 static void owned(void) {
 	pid_t me = getpid();
-	for (pid_t owner = atomic_load(&watch.process); owner != me; owner = atomic_load(&watch.process)) {
-		if (owner >= 0 && atomic_compare_exchange_strong(&watch.process, &owner, -1)) {
+	for (pid_t owner = atomic_load(&process); owner != me; owner = atomic_load(&process)) {
+		if (owner >= 0 && atomic_compare_exchange_strong(&process, &owner, -1)) {
 			renewed();
-			atomic_store(&watch.process, me);
+			atomic_store(&process, me);
 			return;
 		}
-		sched_yield();
+		step_aside();
 	}
-}
-
-static int64_t scan(int64_t at) {
-	int64_t next = INT64_MAX;
-	for (stop *s = watch.first; s; s = s->next) {
-		int64_t due = atomic_load(&s->deadline);
-		if (due <= PASSED) continue;
-		if (due > at) {
-			if (due < next) next = due;
-			continue;
-		}
-		atomic_fetch_add(&s->arming, 1);
-		if (atomic_compare_exchange_strong(&s->deadline, &due, PASSED)) own_arm(s);
-		atomic_fetch_sub(&s->arming, 1);
-	}
-	return next;
 }
 
 static void rest(int64_t nanos) {
@@ -130,20 +158,46 @@ static void rest(int64_t nanos) {
 	pthread_cond_timedwait(&watch.changed, &watch.lock, &t);
 #endif
 }
+#endif
 
+static int64_t scan(int64_t at) {
+	int64_t next = INT64_MAX;
+	for (stop *s = watch.first; s; s = s->next) {
+		int64_t due = atomic_load(&s->deadline);
+		if (due <= PASSED) continue;
+		if (due > at) {
+			if (due < next) next = due;
+			continue;
+		}
+		atomic_fetch_add(&s->arming, 1);
+		if (atomic_compare_exchange_strong(&s->deadline, &due, PASSED)) own_arm(s);
+		atomic_fetch_sub(&s->arming, 1);
+	}
+	return next;
+}
+
+#ifdef _WIN32
+static uint32_t watched(void *run) {
+#else
 static void *watched(void *run) {
-	pthread_mutex_lock(&watch.lock);
+#endif
+	turn_to(&watch.lock);
 	while (watch.run == (size_t)run) {
 		int64_t at = now(), next = scan(at);
 		atomic_store(&watch.until, next);
 		if (scan(at) < next) continue;
 		rest(next == INT64_MAX ? -1 : next - at);
 	}
-	pthread_mutex_unlock(&watch.lock);
-	return NULL;
+	turn_from(&watch.lock);
+	return 0;
 }
 
 static bool begun(void) {
+#ifdef _WIN32
+	const uint32_t only_reserved = 0x10000;
+	watch.thread = CreateThread(NULL, WATCH_STACK, watched, (void *)++watch.run, only_reserved, NULL);
+	return watch.running = watch.thread != NULL;
+#else
 	pthread_attr_t attributes;
 	sigset_t all, before;
 	watch.run++;
@@ -155,11 +209,12 @@ static bool begun(void) {
 	pthread_sigmask(SIG_SETMASK, &before, NULL);
 	pthread_attr_destroy(&attributes);
 	return watch.running;
+#endif
 }
 
 bool own_watch(stop *s) {
 	owned();
-	pthread_mutex_lock(&watch.lock);
+	turn_to(&watch.lock);
 	bool ready = watch.running || begun();
 	if (ready && !s->watched) {
 		s->watched = true;
@@ -168,28 +223,28 @@ bool own_watch(stop *s) {
 		if (watch.first) watch.first->previous = s;
 		watch.first = s;
 	}
-	pthread_mutex_unlock(&watch.lock);
+	turn_from(&watch.lock);
 	return ready;
 }
 
 void own_unwatch(stop *s) {
 	if (s->watched) {
 		owned();
-		pthread_mutex_lock(&watch.lock);
+		turn_to(&watch.lock);
 		if (s->previous) s->previous->next = s->next;
 		else watch.first = s->next;
 		if (s->next) s->next->previous = s->previous;
-		pthread_t thread = watch.thread;
+		thread last_thread = watch.thread;
 		bool last = !watch.first && watch.running;
 		if (last) {
 			watch.run++;
 			watch.running = false;
-			pthread_cond_broadcast(&watch.changed);
+			tell(&watch.changed);
 		}
-		pthread_mutex_unlock(&watch.lock);
-		if (last) pthread_join(thread, NULL);
+		turn_from(&watch.lock);
+		if (last) joined(last_thread);
 	}
-	while (atomic_load(&s->arming)) sched_yield();
+	while (atomic_load(&s->arming)) step_aside();
 }
 
 void own_deadline(stop *s, int64_t nanos) {
@@ -201,9 +256,9 @@ void own_deadline(stop *s, int64_t nanos) {
 	at = nanos > INT64_MAX - at ? INT64_MAX : at + nanos;
 	atomic_store(&s->deadline, at);
 	if (atomic_load(&watch.until) <= at) return;
-	pthread_mutex_lock(&watch.lock);
-	pthread_cond_broadcast(&watch.changed);
-	pthread_mutex_unlock(&watch.lock);
+	turn_to(&watch.lock);
+	tell(&watch.changed);
+	turn_from(&watch.lock);
 }
 
 #if defined(__aarch64__)
@@ -234,6 +289,11 @@ uint64_t own_called(host_callback callback, void *vm, const void *arguments, uin
 	return made;
 }
 void own_uncalm(uint64_t was) { set_mode(was & ~SAVED); }
+#ifdef _WIN32
+void own_end(void) { __asm__ volatile("int $0x29" : : "c"(7)); }
+#else
+void own_end(void) { abort(); }
+#endif
 
 int own_quiet(void) { return 0; }
 int own_quietly(void) { return 0; }

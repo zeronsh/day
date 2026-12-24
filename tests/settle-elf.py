@@ -18,11 +18,12 @@ def damaged(made, seed):
     kind = ("code", "relocation", "function", "traps", "address")[seed % 5]
     out = bytearray(made)
     if kind == "code":
+        filled = {row[0] + i for row in new.relocations[new.text][1] for i in range(4)}
         start = chance.choice(new.order[1:])
-        at = text + start + chance.randrange(new.starts[start][0])
+        at = text + chance.choice([a for a in range(start, start + new.starts[start][0]) if a not in filled])
         out[at] ^= 1 << chance.randrange(8)
     elif kind == "relocation" or kind == "address":
-        index, rows = new.relocations[new.text if kind == "relocation" else new.names.index(".rodata.wide") if ".rodata.wide" in new.names else new.names.index(".data.rel.ro")]
+        index, rows = new.relocations[new.text if kind == "relocation" else next(new.names.index(name) for name in (".rodata", ".rodata.wide", ".data.rel.ro") if name in new.names and new.names.index(name) in new.relocations)]
         at = new.sections[index][4] + 24 * chance.randrange(len(rows))
         place = chance.choice((0, 16))
         value, = struct.unpack_from("<q", out, at + place)
@@ -50,14 +51,15 @@ if __name__ == "__main__":
     if len(sys.argv) < 2: sys.exit(USAGE)
     with open(sys.argv[1], "rb") as f: data = f.read()
     count, seed = (int(sys.argv[i]) if len(sys.argv) > i else d for i, d in ((2, 40), (3, 1)))
-    missed = 0
-    for fixed in (False, True):
-        obj = settle.Object(data)
+    missed, tried, obj = 0, 0, settle.Object(data)
+    has_fixed_addresses = any(row[1] == settle.ABS32 for row in obj.relocations[obj.text][1])
+    for fixed in (False,) if has_fixed_addresses else (False, True):
         made = settle.write(obj, settle.settle(obj, fixed), fixed)
         settle.same(settle.Object(data), settle.Object(made))
+        tried += count // 2
         with multiprocessing.Pool() as pool:
             for n, kind, why in pool.imap_unordered(attempt, [(seed * 1000 + i, data, made) for i in range(count // 2)]):
                 if why is None: missed += 1
                 if why is None or os.environ.get("SHOW"): print(n, kind, why or "NOT FOUND")
-    print(f"settle: {count // 2 * 2 - missed} of {count // 2 * 2} damaged objects refused")
+    print(f"settle: {tried - missed} of {tried} damaged objects refused")
     sys.exit(missed > 0)

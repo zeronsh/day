@@ -1,6 +1,8 @@
 use calls.too_deep
 use layout.Thrown
-use platform.{addresses, pages_claim, pages_give_back, pages_placed, pages_reserve, pages_unmap}
+use platform.{
+    addresses, pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap
+}
 use raw.{held_at, items_at, room_at}
 use roots.ran_out
 use vm.Vm
@@ -75,7 +77,10 @@ fn room_new(bytes: usize) -> Room {
     {
         let placed = pages_placed(left)
         let at = if placed != 0 { placed } else { pages_reserve(left) }
-        if at != 0 { return Room { at, bytes: left } }
+        if at != 0 {
+            pages_commit(at, STEP)
+            return Room { at, bytes: left }
+        }
         left /= 4
     }
     Room {}
