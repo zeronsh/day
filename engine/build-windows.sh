@@ -4,6 +4,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$root/build/windows}
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 dream=${DREAM:-dream}
+for tools in /opt/homebrew/opt/lld /opt/homebrew/opt/llvm /opt/homebrew/opt/lld@22 /opt/homebrew/opt/llvm@22; do PATH=$PATH:$tools/bin; done
+export PATH
 for tool in "$dream" clang lld-link llvm-dlltool llvm-nm python3; do
   command -v "$tool" > /dev/null || { echo "engine/build-windows.sh needs $tool" >&2; exit 2; }
 done
