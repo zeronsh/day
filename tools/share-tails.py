@@ -10,7 +10,7 @@ stay as they are. On Linux the instruction handlers also jump without a copy of 
 tools/place-handlers.py does that later.
 Prints what it did; without OUTPUT the object stays as it is."""
 
-RET, FAILED, DONE, UNSIGNED, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 10, 4
+RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
 WORTH, FAR_WORTH = 5, 6
 
 sys.dont_write_bytecode = True
@@ -428,7 +428,11 @@ def rewrite(data):
     for i in range(nreloc):
         a, info = struct.unpack_from("<iI", data, reloff + 8 * i)
         a = stays(a)
-        if a is not None: kept.append((a, info))
+        if a is None: continue
+        if info >> 28 in (UNSIGNED, SUBTRACTOR) and info >> 25 & 3 == 3:
+            if any(body[a:a + 8]) or (symbols[info & 0xFFFFFF][2] == 1) != (info >> 28 == SUBTRACTOR): sys.exit("unexpected distance")
+            info ^= 1 << 25
+        kept.append((a, info))
 
     def renumber(info):
         if info >> 27 & 1 and info >> 28 != ADDEND and info & 0xFFFFFF >= nlocal: return info + len(fresh)
@@ -453,9 +457,13 @@ def rewrite(data):
     for i, (name, kind, section, extra, value) in enumerate(symbols):
         if kind & 0xE == 0xE: struct.pack_into("<Q", data, symoff + 16 * i + 8, moved(value))
 
+    told = b"l_day$tlv$init\0\0"
+    for i, (name, kind, section, extra, value) in enumerate(symbols):
+        if kind & 0xE == 0xE and data[sections[section - 1] + 64] in (0x11, 0x12): struct.pack_into("<I", data, symoff + 16 * i, strsize)
+
     old_symbols = bytes(data[symoff:symoff + 16 * nsyms])
     new_symbols = old_symbols[:16 * nlocal] + b"".join(struct.pack("<IBBHQ", *s) for s in fresh) + old_symbols[16 * nlocal:]
-    pieces = [(offset, size, bytes(body)), (reloff, 8 * nreloc, new_text_relocs), (symoff, 16 * nsyms, new_symbols)]
+    pieces = [(offset, size, bytes(body)), (reloff, 8 * nreloc, new_text_relocs), (symoff, 16 * nsyms, new_symbols), (stroff + strsize, 0, told)]
     pieces.sort()
     result, last, cuts = bytearray(), 0, []
     for start, length, piece in pieces:
@@ -473,7 +481,7 @@ def rewrite(data):
     struct.pack_into("<I", result, text + 60, len(kept))
     for field, change in ((32, total), (48, total)):
         struct.pack_into("<Q", result, segment + field, struct.unpack_from("<Q", data, segment + field)[0] + change)
-    struct.pack_into("<4I", result, commands[2] + 8, shifted(symoff), nsyms + len(fresh), shifted(stroff), strsize)
+    struct.pack_into("<4I", result, commands[2] + 8, shifted(symoff), nsyms + len(fresh), shifted(stroff), strsize + len(told))
     struct.pack_into("<I", result, dynamic + 12, nlocal + len(fresh))
     struct.pack_into("<I", result, dynamic + 16, iext + len(fresh))
     struct.pack_into("<I", result, dynamic + 24, iundef + len(fresh))

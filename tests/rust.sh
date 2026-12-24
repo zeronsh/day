@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")/.."
 work=$PWD/build/rust; variants=${1:-"debug release clippy asan tsan miri miri-tree"}
 mkdir -p "$work"
-export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=1 TSAN_OPTIONS=halt_on_error=1
+export RUSTUP_AUTO_INSTALL=0 ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=1 TSAN_OPTIONS=halt_on_error=1
 target=$(rustc -vV | sed -n 's/^host: //p')
 asan=$work/lib-asan tsan=$work/lib-tsan stress=
 weighed=0
