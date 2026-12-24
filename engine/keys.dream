@@ -113,7 +113,13 @@ pub fn names_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, symbols: bool) -> 
     let entries = vm.shape_of(o).entries()
     let is_global = o.kind() == GLOBAL
     var at = out.extent().len
-    vm.elements_reserve(out, at as usize + entries.len, true)?
+    var room = entries.len
+    if symbols {
+        room = 0
+        for e in entries { room +%= (Key { bits: e.key }).is_symbol() as usize }
+        if room == 0 { return false }
+    }
+    vm.elements_reserve(out, at as usize + room, true)?
     var skipped = false
     if !symbols && !is_global {
         let to = Regs { at: out.element(0).at }
