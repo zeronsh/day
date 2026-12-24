@@ -1,4 +1,3 @@
-use scratch.scratch_open
 use builtin_json.text_parsed
 use calls.{call, too_deep}
 use compile.{compile_in, path_of}
@@ -58,6 +57,7 @@ pub struct Modules {
     registry: Link<Object> = Link.none()
     walk: u32 = 0
     order: u32 = 0
+    entered: u32 = 0
 }
 
 @ordered
@@ -412,102 +412,111 @@ fn static_kind(mut vm: Vm, attributes: Link<Object>) -> Value
     kind
 }
 
+fn pile(mut vm: Vm, first: Gc<Module>) -> Gc<Object>
+    fails Thrown
+{
+    vm.array_of([first.value()])?
+}
+
+@noinline
+fn taken(list: Gc<Object>) -> Value {
+    let n = list.extent().len
+    if n == 0 { return EMPTY }
+    let v = list.element_get(n - 1)
+    list.element_put(n - 1, EMPTY)
+    list.extent().now().len = n - 1
+    v
+}
+
+@noinline
+fn module_taken(list: Gc<Object>) -> Gc<Module>? { module_of(taken(list)) }
+
 pub fn module_load(mut vm: Vm, first: Gc<Module>)
     fails Thrown
 {
     if first.loaded { return }
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
     let walk = walk_next(mut vm)
-    var seen: Vec<Gc<Module>> = []
-    put_module(mut seen, first)
-    var work: Vec<Asked> = []
-    put_asked(mut work, first, Value.int(0))
+    let (seen, work) = (pile(mut vm, first)?, pile(mut vm, first)?)
     first.now().walk = walk
-    while work.pop() is Some((from, asked)) {
-        let i = asked.to_int()
-        let Some(wanted) = from.wanted(i as usize) else { continue }
-        put_asked(mut work, from, Value.int(i + 1))
+    first.now().index = 0
+    while module_taken(work) is Some(from) {
+        let i = from.index as usize
+        let Some(wanted) = from.wanted(i) else { continue }
+        from.now().index +%= 1
+        vm.array_push(work, from.value())?
         var target = wanted.module
         if target.is_none() {
             let kind = static_kind(mut vm, wanted.attributes)?
             let specifier = vm.to_text(wanted.specifier)?
             let referrer = vm.to_text(from.name)?
             target = module_fetch(mut vm, specifier, referrer, kind)?.link()
-            if from.wanted_place(i as usize) is Some(at) { at.now().module = target }
+            if from.wanted_place(i) is Some(at) { at.now().module = target }
             barrier_cell(mut vm, from.cell())
         }
         let Some(m) = target.get() else { continue }
         if !m.loaded && m.walk != walk {
             m.now().walk = walk
-            put_module(mut seen, m)
-            put_asked(mut work, m, Value.int(0))
+            m.now().index = 0
+            vm.array_push(seen, m.value())?
+            vm.array_push(work, m.value())?
         }
     }
-    for m in seen { m.now().loaded = true }
-}
-
-type Asked = (Gc<Module>, Value)
-
-@noinline
-fn put_asked(mut list: Vec<Asked>, m: Gc<Module>, asked: Value)
-    needs Alloc
-{
-    list.push((m, asked))
-}
-
-@noinline
-fn put_module(mut list: Vec<Gc<Module>>, m: Gc<Module>)
-    needs Alloc
-{
-    list.push(m)
+    while module_taken(seen) is Some(m) { m.now().loaded = true }
 }
 
 struct Visits {
     walk: u32
-    work: Vec<Asked> = []
-    others: Vec<Asked> = []
+    work: Gc<Object>
+    others: Gc<Object>
 }
 
 impl Visits {
-    fn is_new(mut self, m: Gc<Module>, name: Value) -> bool
-        needs Alloc
+    @noinline
+    fn ask(self, mut vm: Vm, m: Gc<Module>, name: Value)
+        fails Thrown
+    {
+        vm.array_push(self.work, name)?
+        vm.array_push(self.work, m.value())?
+    }
+    fn is_new(self, mut vm: Vm, m: Gc<Module>, name: Value) -> bool
+        fails Thrown
     {
         if m.walk != self.walk {
             m.now().walk = self.walk
             m.now().asked = name
+            barrier(mut vm, m.cell(), name)
             return true
         }
         if m.asked == name { return false }
-        for (other, asked) in self.others {
-            if other.bits == m.bits && asked == name { return false }
+        let others = self.others.values()
+        for i in 0..others.len / 2 {
+            if others[i * 2] == m.value() && others[i * 2 + 1] == name { return false }
         }
-        put_asked(mut self.others, m, name)
+        vm.array_push(self.others, m.value())?
+        vm.array_push(self.others, name)?
         true
     }
-}
-
-fn step(mut vm: Vm, m: Gc<Module>, name: Value, mut visits: Visits) -> Value
-    needs Alloc
-    fails Thrown
-{
-    let v = noted(mut vm, m, name)?
-    if v.is_int() {
-        let Some(e) = m.export_list().at(v.to_int() as usize) else { return UNDEFINED }
-        let Some(target) = m.target(e.request) else { return UNDEFINED }
-        if e.kind == Namespace { return space_box(mut vm, target)?.value() }
-        put_asked(mut visits.work, target, e.other)
-        return UNDEFINED
-    }
-    if v != EMPTY { return v }
-    if name == vm.names.default_.value() { return UNDEFINED }
-    for e in m.export_list() {
-        if e.kind == Star && m.target(e.request) is Some(target) {
-            put_asked(mut visits.work, target, name)
+    fn step(self, mut vm: Vm, m: Gc<Module>, name: Value) -> Value
+        fails Thrown
+    {
+        let v = noted(mut vm, m, name)?
+        if v.is_int() {
+            let Some(e) = m.export_list().at(v.to_int() as usize) else { return UNDEFINED }
+            let Some(target) = m.target(e.request) else { return UNDEFINED }
+            if e.kind == Namespace { return space_box(mut vm, target)?.value() }
+            self.ask(mut vm, target, e.other)?
+            return UNDEFINED
         }
+        if v != EMPTY { return v }
+        if name == vm.names.default_.value() { return UNDEFINED }
+        for i in 0..m.export_list().len {
+            let Some(e) = m.export_list().at(i) else { break }
+            if e.kind == Star && m.target(e.request) is Some(target) {
+                self.ask(mut vm, target, name)?
+            }
+        }
+        UNDEFINED
     }
-    UNDEFINED
 }
 
 pub fn module_resolve(mut vm: Vm, m: Gc<Module>, name: Value) -> Value
@@ -515,15 +524,17 @@ pub fn module_resolve(mut vm: Vm, m: Gc<Module>, name: Value) -> Value
 {
     let known = noted(mut vm, m, name)?
     if known != EMPTY && !known.is_int() { return known }
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var visits = Visits { walk: walk_next(mut vm) }
-    put_asked(mut visits.work, m, name)
+    let visits = Visits {
+        walk: walk_next(mut vm),
+        work: vm.array_new(0)?,
+        others: vm.array_new(0)?
+    }
+    visits.ask(mut vm, m, name)?
     var answer = UNDEFINED
-    while visits.work.pop() is Some((at, wanted)) {
-        if !visits.is_new(at, wanted) { continue }
-        let v = step(mut vm, at, wanted, mut visits)?
+    while module_taken(visits.work) is Some(at) {
+        let wanted = taken(visits.work)
+        if !visits.is_new(mut vm, at, wanted)? { continue }
+        let v = visits.step(mut vm, at, wanted)?
         if v == UNDEFINED { continue }
         if v == NULL || answer != UNDEFINED && answer != v {
             answer = NULL
@@ -549,24 +560,20 @@ pub fn space_box(mut vm: Vm, m: Gc<Module>) -> Gc<Box>
 pub fn exported_names(mut vm: Vm, first: Gc<Module>) -> Gc<Object>
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
     let default_name = vm.names.default_.value()
     let known = vm.object_new(Link.none())?
     let names = vm.array_new(0)?
     let walk = walk_next(mut vm)
-    var work: Vec<Gc<Module>> = []
-    put_module(mut work, first)
+    let work = pile(mut vm, first)?
     first.now().walk = walk
-    while work.pop() is Some(m) {
+    while module_taken(work) is Some(m) {
         for i in 0..m.export_list().len {
             let Some(e) = m.export_list().at(i) else { break }
             if e.kind == Star {
                 let Some(target) = m.target(e.request) else { continue }
                 if target.walk != walk {
                     target.now().walk = walk
-                    put_module(mut work, target)
+                    vm.array_push(work, target.value())?
                 }
                 continue
             }
@@ -640,23 +647,15 @@ fn module_bind(mut vm: Vm, m: Gc<Module>)
     }
 }
 
-struct Walk {
-    stack: Vec<Gc<Module>> = []
-    index: u32 = 0
-}
-
-impl Walk {
-    fn enter(mut self, mut vm: Vm, m: Gc<Module>, status: u8)
-        needs Alloc
-        fails Thrown
-    {
-        m.now().status = status
-        m.now().index = self.index
-        m.now().ancestor = self.index
-        self.index += 1
-        put_module(mut self.stack, m)
-        if here() < vm.native_limit { fail too_deep(mut vm) }
-    }
+fn enter(mut vm: Vm, stack: Gc<Object>, m: Gc<Module>, status: u8)
+    fails Thrown
+{
+    if here() < vm.native_limit { fail too_deep(mut vm) }
+    vm.array_push(stack, m.value())?
+    vm.modules.entered = vm.modules.entered +% 1
+    m.now().status = status
+    m.now().index = vm.modules.entered
+    m.now().ancestor = vm.modules.entered
 }
 
 @noinline
@@ -665,29 +664,25 @@ fn join(m: Gc<Module>, other: Gc<Module>) { m.now().ancestor = min(m.ancestor, o
 pub fn module_link(mut vm: Vm, m: Gc<Module>)
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var walk = Walk {}
-    if try link_inner(mut vm, mut walk, m) is Ok(_) { return }
-    for x in walk.stack { x.now().status = UNLINKED }
+    let stack = vm.array_new(0)?
+    if try link_inner(mut vm, stack, m) is Ok(_) { return }
+    while module_taken(stack) is Some(x) { x.now().status = UNLINKED }
     fail Thrown {}
 }
 
-fn link_inner(mut vm: Vm, mut walk: Walk, m: Gc<Module>)
-    needs Alloc
+fn link_inner(mut vm: Vm, stack: Gc<Object>, m: Gc<Module>)
     fails Thrown
 {
     if m.status != UNLINKED { return }
-    walk.enter(mut vm, m, LINKING)?
+    enter(mut vm, stack, m, LINKING)?
     for i in 0..m.requests {
         let Some(other) = m.target(i) else { continue }
-        link_inner(mut vm, mut walk, other)?
+        link_inner(mut vm, stack, other)?
         if other.status == LINKING { join(m, other) }
     }
     module_bind(mut vm, m)?
     if m.ancestor != m.index { return }
-    while walk.stack.pop() is Some(x) {
+    while module_taken(stack) is Some(x) {
         x.now().status = LINKED
         if x.bits == m.bits { break }
     }
@@ -710,13 +705,10 @@ pub fn module_evaluate(mut vm: Vm, first: Gc<Module>) -> Link<Promise>
     var m = first
     if m.status >= WAITING && m.root.get() is Some(root) { m = root }
     if m.status < EVALUATING {
-        let mark = scratch_open(mut vm)?
-        defer vm.scratch.close(false)
-        provide Alloc = Fixed { buffer: mut mark.place() }
-        var walk = Walk {}
-        if try evaluate_inner(mut vm, mut walk, m) is Err(_) {
+        let stack = vm.array_new(0)?
+        if try evaluate_inner(mut vm, stack, m) is Err(_) {
             let error = vm.exception
-            for x in walk.stack { module_fail(mut vm, x, error) }
+            while module_taken(stack) is Some(x) { module_fail(mut vm, x, error) }
             fail Thrown {}
         }
     }
@@ -746,17 +738,16 @@ fn module_execute(mut vm: Vm, m: Gc<Module>) -> Value
     UNDEFINED
 }
 
-fn evaluate_inner(mut vm: Vm, mut walk: Walk, m: Gc<Module>)
-    needs Alloc
+fn evaluate_inner(mut vm: Vm, stack: Gc<Object>, m: Gc<Module>)
     fails Thrown
 {
     if m.failed { fail failure(mut vm, m) }
     if m.status >= EVALUATING { return }
-    walk.enter(mut vm, m, EVALUATING)?
+    enter(mut vm, stack, m, EVALUATING)?
     m.now().pending = 0
     for i in 0..m.requests {
         var other = m.target(i) else { continue }
-        evaluate_inner(mut vm, mut walk, other)?
+        evaluate_inner(mut vm, stack, other)?
         if other.status == EVALUATING {
             join(m, other)
         } else {
@@ -776,7 +767,7 @@ fn evaluate_inner(mut vm: Vm, mut walk: Walk, m: Gc<Module>)
         module_execute(mut vm, m)?
     }
     if m.ancestor != m.index { return }
-    while walk.stack.pop() is Some(x) {
+    while module_taken(stack) is Some(x) {
         x.now().status = if x.order == NEVER_WAITED { EVALUATED } else { WAITING }
         x.now().root = m.link()
         barrier_cell(mut vm, x.cell())
@@ -830,17 +821,13 @@ fn awaited(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
 fn async_reject(mut vm: Vm, first: Gc<Module>, error: Value)
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var work: Vec<Gc<Module>> = []
-    put_module(mut work, first)
-    while work.pop() is Some(m) {
+    let work = pile(mut vm, first)?
+    while module_taken(work) is Some(m) {
         if m.status == EVALUATED { continue }
         module_fail(mut vm, m, error)
         m.now().order = WAITED
         if m.capability.get() is Some(p) { promise_settle(mut vm, p, error, true)? }
-        for v in parents_of(m).rev() { if module_of(v) is Some(parent) { put_module(mut work, parent) } }
+        for v in parents_of(m).rev() { vm.array_push(work, v)? }
     }
 }
 
@@ -856,37 +843,33 @@ fn is_lost(m: Gc<Module>) -> bool {
     if m.root.get() is Some(root) { root.failed } else { true }
 }
 
-fn ancestors_ready(m: Gc<Module>, mut ready: Vec<Gc<Module>>)
-    needs Alloc
+fn ancestors_ready(mut vm: Vm, m: Gc<Module>) -> Gc<Object>
+    fails Thrown
 {
-    var at = m
-    var i = 0usize
-    loop {
-        if at.bits == m.bits || !at.has_await {
-            for v in parents_of(at) {
-                let Some(parent) = module_of(v) else { continue }
-                if parent.pending == 0 || parent.failed || is_lost(parent) { continue }
-                parent.now().pending -= 1
-                if parent.pending == 0 { put_module(mut ready, parent) }
-            }
+    let ready = pile(mut vm, m)?
+    for i in 0.. {
+        if i >= ready.extent().len { break }
+        let Some(at) = module_of(ready.element_get(i)) else { break }
+        if i > 0 && at.has_await { continue }
+        for v in parents_of(at) {
+            let Some(parent) = module_of(v) else { continue }
+            if parent.pending == 0 || parent.failed || is_lost(parent) { continue }
+            parent.now().pending -= 1
+            if parent.pending == 0 { vm.array_push(ready, v)? }
         }
-        at = ready.at(i) else { return }
-        i += 1
     }
+    ready
 }
 
-fn in_order(mut list: [Gc<Module>]) {
-    for i in 1..list.len {
-        let x = list[i]
-        var at = i
-        while at > 0 && at < list.len && list[at - 1].order > x.order
-            decreases at
-        {
-            list[at] = list[at - 1]
-            at -= 1
-        }
-        if at < list.len { list[at] = x }
+fn first_taken(ready: Gc<Object>) -> Gc<Module>? {
+    var (first, place): (Gc<Module>?, u32) = (None, 0)
+    for i in 0..ready.extent().len {
+        let Some(m) = module_of(ready.element_get(i)) else { continue }
+        if m.status == EVALUATED || first is Some(known) && known.order <= m.order { continue }
+        (first, place) = (Some(m), i)
     }
+    if first is Some(_) { ready.element_put(place, EMPTY) }
+    first
 }
 
 fn async_fulfil(mut vm: Vm, m: Gc<Module>)
@@ -894,14 +877,8 @@ fn async_fulfil(mut vm: Vm, m: Gc<Module>)
 {
     if m.status == EVALUATED { return }
     async_finish(mut vm, m)?
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var ready: Vec<Gc<Module>> = []
-    ancestors_ready(m, mut ready)
-    in_order(mut ready)
-    for x in ready {
-        if x.status == EVALUATED { continue }
+    let ready = ancestors_ready(mut vm, m)?
+    while first_taken(ready) is Some(x) {
         if x.has_await {
             execute_async(mut vm, x)?
         } else if try module_execute(mut vm, x) is Ok(_) {
