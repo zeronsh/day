@@ -5,7 +5,10 @@ use layout.{Cell, Gc, Object, REGEXP, RegExp, STRING, Text, Thrown}
 use quick
 use regexp_parse.{GLOBAL, STICKY}
 use regexp_replace.replace_ours
-use regexps.{EXEC, MATCH, REPLACE, is_found, is_plain, is_whole, regexp_quick, search_open}
+use regexp.begin_in
+use regexps.{
+    EXEC, MATCH, REPLACE, Watched, hit_told, is_found, is_plain, is_whole, regexp_quick, search_open
+}
 use std.cpu.{likely, unlikely}
 use step
 use step.{go, jump, op, slow_set, sync}
@@ -68,8 +71,51 @@ fn run(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, how: u8, tested: bool) -> Value
 }
 
 @op
-@noinline
 pub fn op_regexp_call<const HOW: u8>() {
+    let f = r.above(i.b() as u64 + 4)
+    let swapped = HOW == quick.STRING_MATCH
+    let matcher = f.get(if swapped { 1 } else { 0 })
+    let subject = f.get(if swapped { 0 } else { 1 })
+    let tested = HOW == quick.REGEXP_TEST || i.x() as u32 & RESULT_TESTED != 0
+    if !tested || i.c() == 0 || (matcher.bits | subject.bits) & m != 0 {
+        jump! { op_regexp_any<HOW> }
+    }
+    let o: Gc<RegExp> = Gc.at(matcher.bits)
+    let s: Gc<Text> = Gc.at(subject.bits)
+    if o.object.cell.kind != REGEXP ||
+        s.cell.kind != STRING ||
+        !(s.is_flat() && s.is_latin1()) ||
+        !o.last_index.is_int() ||
+        !vm.regexps.room.is_open()
+    {
+        jump! { op_regexp_any<HOW> }
+    }
+    if HOW != quick.REGEXP_EXEC {
+        let whole = vm.regexps.is_current(vm.proto_epoch) &&
+            is_plain(vm, o.to()) &&
+            is_whole(vm, EXEC) &&
+            (HOW == quick.REGEXP_TEST || is_whole(vm, MATCH))
+        if !whole { jump! { op_regexp_any<HOW> } }
+    }
+    let p = o.pattern
+    if p.has(GLOBAL | STICKY) { jump! { op_regexp_any<HOW> } }
+    let re = Watched { p, halt: vm.halt() }
+    let found = begin_in(vm.regexps.room, re, s.narrow(0, s.len as usize), 0, 0)
+    if found.is_miss() {
+        r.set(i.a(), if HOW == quick.REGEXP_TEST { FALSE } else { NULL })
+        let pc = pc.on(1)
+        go! {}
+    }
+    if !found.is_hit() { jump! { op_regexp_any<HOW> } }
+    hit_told(mut vm, p, s, found)
+    r.set(i.a(), TRUE)
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@noinline
+fn op_regexp_any<const HOW: u8>() {
     let f = r.above(i.b() as u64 + 4)
     let argc = i.c() as u64
     if argc == 0 { jump! { op_call_native } }
@@ -110,8 +156,57 @@ pub fn op_regexp_call<const HOW: u8>() {
 }
 
 @op
-@noinline
 pub fn op_string_replace() {
+    let f = r.above(i.b() as u64 + 4)
+    if i.c() < 2 { jump! { op_call_native } }
+    let (subject, matcher, with) = (f.get(0), f.get(1), f.get(2))
+    if (subject.bits | matcher.bits | with.bits) & m != 0 { jump! { op_call_native } }
+    let s: Gc<Text> = Gc.at(subject.bits)
+    let o: Gc<RegExp> = Gc.at(matcher.bits)
+    let put: Gc<Text> = Gc.at(with.bits)
+    if o.object.cell.kind != REGEXP ||
+        s.cell.kind != STRING ||
+        put.cell.kind != STRING ||
+        !(s.is_flat() && s.is_latin1()) ||
+        !o.last_index.is_int() ||
+        !vm.regexps.room.is_open() ||
+        !vm.regexps.is_current(vm.proto_epoch) ||
+        !is_plain(vm, o.to()) ||
+        !is_whole(vm, EXEC) ||
+        !is_whole(vm, REPLACE) ||
+        !vm.regexps.flags_whole
+    {
+        jump! { op_replace_any }
+    }
+    let p = o.pattern
+    if p.has(STICKY) { jump! { op_replace_any } }
+    let re = Watched { p, halt: vm.halt() }
+    let found = begin_in(vm.regexps.room, re, s.narrow(0, s.len as usize), 0, 0)
+    if !found.is_miss() {
+        if !found.is_hit() { jump! { op_replace_any } }
+        let f = r.above(i.b() as u64 + 4)
+        vm.pc = pc
+        vm.base = r.at
+        vm.top = f.above(1 + i.c() as u64).at
+        let acc = 0.0
+        match try replace_ours(mut vm, o, s, with, found) {
+            Ok(v) => {
+                r.set(i.a(), v)
+                let pc = pc.on(1)
+                go! {}
+            }
+            Err(_) => jump! { op_unwind }
+        }
+    }
+    if p.has(GLOBAL) { o.now().last_index = Value.int(0) }
+    r.set(i.a(), s.value())
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@noinline
+fn op_replace_any() {
     let f = r.above(i.b() as u64 + 4)
     if i.c() < 2 { jump! { op_call_native } }
     let (subject, matcher, with) = (f.get(0), f.get(1), f.get(2))

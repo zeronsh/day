@@ -1,4 +1,5 @@
 use builtin_string.spliced
+use regexp_code.Found
 use regexp_compile.CAPTURES
 use builder.Builder
 use builtin_regexp.{Walk, exec_any, flags_shown, text_matched}
@@ -347,7 +348,7 @@ fn fill(mut to: [u8], text: [u8], spots: [u32], runs: Runs, with: [u8]) -> usize
     last
 }
 
-fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars) -> Value
+fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars, known: Found) -> Value
     fails Thrown
 {
     let p = r.pattern
@@ -355,7 +356,8 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars) -> Val
     let at = if every || sticky == 0 { 0 } else { max(r.last_index.to_int(), 0) as usize }
     if every { r.now().last_index = Value.int(0) }
     var found = search_open(mut vm, p, s)?
-    if !found.find(mut vm, at, sticky)? {
+    found.found = known
+    if !known.is_hit() && !found.find(mut vm, at, sticky)? {
         if sticky != 0 { r.now().last_index = Value.int(0) }
         return s.value()
     }
@@ -392,13 +394,19 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars) -> Val
     }
 }
 
-pub fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
+pub fn replace_ours(
+    mut vm: Vm,
+    r: Gc<RegExp>,
+    s: Gc<Text>,
+    replacement: Value,
+    known: Found = Found.NONE
+) -> Value
     fails Thrown
 {
     let plain = replacement.string()
     let template = if plain is Some(t) { vm.chars(t)? } else { Narrow([]) }
     if plain is Some(_) && template.find(DOLLAR, 0) is None {
-        return replace_plain(mut vm, r, s, template)?
+        return replace_plain(mut vm, r, s, template, known)?
     }
     let p = r.pattern
     let (every, sticky) = (p.has(GLOBAL), p.flags & STICKY)
