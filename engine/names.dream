@@ -98,6 +98,8 @@ fn spelling(at: usize) -> [u8]
 
 const S0: u64 = 0xa076_1d64_78bd_642f
 const S1: u64 = 0xe703_7ed1_a0b4_28db
+const S2: u64 = 0x8ebc_6af0_9c88_c6e3
+const S3: u64 = 0x5899_65cc_7537_4cc3
 
 @inline
 fn fold(a: u64, b: u64) -> u64 {
@@ -168,6 +170,19 @@ fn hash_long(bytes: [u8]) -> u32
     let n = bytes.len
     var seed = S0 ^ n as u64
     var i = 0usize
+    if n > 48 {
+        var (second, third) = (seed, seed)
+        while n - i > 48
+            invariant i <= n
+            decreases n - i
+        {
+            seed = fold(bytes.read<u64>(i) ^ S1, bytes.read<u64>(i + 8) ^ seed)
+            second = fold(bytes.read<u64>(i + 16) ^ S2, bytes.read<u64>(i + 24) ^ second)
+            third = fold(bytes.read<u64>(i + 32) ^ S3, bytes.read<u64>(i + 40) ^ third)
+            i += 48
+        }
+        seed ^= second ^ third
+    }
     while n - i > 16
         invariant i <= n
         decreases n - i
