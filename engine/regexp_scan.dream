@@ -504,6 +504,21 @@ fn skip_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
     p
 }
 
+@inline
+pub fn find_few<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var p = from
+    while p < text.len && in_low(set, text[p] as u32) != (WANT == 1)
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        p += 1
+    }
+    p
+}
+
 @noinline
 pub fn find_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len

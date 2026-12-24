@@ -4,8 +4,8 @@ use std.intrinsics.size_of
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op,
     PAGED, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
-    RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS,
-    UNSET, apart, both, ins, register
+    REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS,
+    MOST_REGISTERS, UNSET, apart, both, ins, register
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -312,8 +312,7 @@ pub fn compile(move tree: Tree, variant: u8, bounds: Bounds) -> Vec<u64>?
     b.straight = !b.opens.contains(true)
     b.emit(root, Follow { accept: true }, false)
     if b.broken || b.guarded && b.memos == 0 { return None }
-    b.op(Op.Match, 0, 0)
-    b.op(Op.No, 0, 0)
+    b.wide_op(Op.Match, 0, 0)
     b.place(b.failing)
     b.op(Op.Fail, 0, 0)
     b.finish(start, direct, operand)
@@ -1082,7 +1081,8 @@ impl Builder {
                 }
                 let flags = if node.is(FOLD) { REFER_FOLDED } else { 0 } |
                     if self.tree.unicode { REFER_POINTS } else { 0 } |
-                    if back { REFER_BEHIND } else { 0 }
+                    if back { REFER_BEHIND } else { 0 } |
+                    if self.wide { REFER_WIDE } else { 0 }
                 self.op(Op.Reference, flags, groups.len as u32)
                 for g in groups { self.word(register(g * 2) as u64) }
             }
@@ -2203,7 +2203,6 @@ impl Builder {
             groups: if self.captures { self.tree.groups } else { 1 }
             memos: self.memos
             operand: if direct == None { 0 } else { data + (operand & ~DATA) }
-            last: self.labels[self.failing as usize] - 1
             direct
         }
         self.code[..HEADER].copy_from(header.words(self.code.len))

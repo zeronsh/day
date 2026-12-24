@@ -17,7 +17,7 @@ use property.{cache_epoch, undefined_slot}
 use quick
 use raw.peek
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
-use regexp_code.{Found, HEADER, Program, crosses}
+use regexp_code.{Found, HEADER, Program}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, Kept, Kind, Node, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.{Runs, short_runs}
@@ -127,12 +127,7 @@ fn program_new(mut vm: Vm, code: [u64]) -> Gc<ProgramCell>
     fails Thrown
 {
     let size = PROGRAM_BYTES + code.len * 8
-    var c = alloc_leaf(mut vm, size, BYTES)?.to<ProgramCell>()
-    if crosses(c.bits, size) {
-        let kept = c
-        c = alloc_leaf(mut vm, size, BYTES)?.to<ProgramCell>()
-        if crosses(c.bits, size) || c.bits == kept.bits { fail too_complex(mut vm) }
-    }
+    let c = alloc_leaf(mut vm, size, BYTES)?.to<ProgramCell>()
     c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
     c
 }

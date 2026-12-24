@@ -1,9 +1,9 @@
 use raw.{load, load_nth, place, store, store_nth}
 
 pub enum Op {
-    No, Match, Fail, Jump, Broken, Char, CharWide, Masked, MaskedWide, Set, SetWide, Any, AnyWide,
-    Two, Three, Four, Middle, Long, TwoMasked, ThreeMasked, FourMasked, MiddleMasked, LongMasked,
-    Text, Optional, OptionalWide, Peek, PeekWide, Exactly, ExactlyWide, Point, SpanUnit,
+    No, Match, MatchWide, Fail, Jump, Broken, Char, CharWide, Masked, MaskedWide, Set, SetWide, Any,
+    AnyWide, Two, Three, Four, Middle, Long, TwoMasked, ThreeMasked, FourMasked, MiddleMasked,
+    LongMasked, Text, Optional, OptionalWide, Peek, PeekWide, Exactly, ExactlyWide, Point, SpanUnit,
     SpanUnitWide, SpanSet, SpanSetWide, SpanAny, SpanAnyWide, PushUnit, PushUnitWide, PushSet,
     PushSetWide, PushAny, PushAnyWide, PushPoints, Retry, RetryWide, LazyUnit, LazyUnitWide,
     LazySet, LazySetWide, AgainUnit, AgainUnitWide, AgainSet, AgainSetWide, Capture, Straight,
@@ -27,6 +27,7 @@ pub const PEEK_NOT: u32 = 2
 pub const REFER_FOLDED: u32 = 1
 pub const REFER_POINTS: u32 = 2
 pub const REFER_BEHIND: u32 = 4
+pub const REFER_WIDE: u32 = 8
 
 pub const NOT_BOUNDARY: u32 = 1
 pub const BOUNDARY_FOLDED: u32 = 2
@@ -47,7 +48,7 @@ pub const UNSET: u64 = 0xffff_ffff
 pub const ANY_COUNT: u32 = 0xffff_fffe
 pub const MOST_CODE: usize = 1 << 23
 pub const MOST_REGISTERS: u32 = 1 << 20
-pub const MOST_TEXT: usize = 0xffff_fff0
+pub const MOST_TEXT: usize = 1 << 31
 
 pub const PAIR_WORDS: usize = 3
 pub const TEXT_WORDS: usize = 4
@@ -102,6 +103,12 @@ impl Words {
     @inline
     pub fn back(self, n: usize) -> Words { Words { at: self.at -% n as u64 *% 8 } }
     @inline
+    pub fn push(self, kept: u64, to: Words) -> Words {
+        self.put(0, kept)
+        self.put(1, to.at)
+        self.on(2)
+    }
+    @inline
     fn moved(self, bytes: i64) -> Words { Words { at: self.at +% bytes as u64 } }
     @inline
     pub fn high(self, word: u64) -> Words { self.moved(word as i64 >> 32) }
@@ -116,12 +123,6 @@ impl Words {
 }
 
 @inline
-pub fn frame(p: usize, to: Words) -> u64 { p as u64 | to.at << 32 }
-
-@inline
-pub fn crosses(at: u64, bytes: usize) -> bool { (at ^ at +% (bytes -| 1) as u64) >> 32 != 0 }
-
-@inline
 pub fn apart(from: u32, to: u32) -> u32 { (to -% from) *% 8 }
 
 test "a place is found again from the half that was kept"(code: [u64], from: u16, to: u16, p: u32) {
@@ -129,8 +130,6 @@ test "a place is found again from the half that was kept"(code: [u64], from: u16
     let start = Words.over(code)
     let (from, to) = (from as usize % code.len, to as usize % code.len)
     let (here, there) = (start.on(from), start.on(to))
-    let f = frame(p as usize, there)
-    expect low_half(f) == p as usize && (f >> 32) as u32 == there.at as u32
     let by = apart(from as u32, to as u32)
     expect here.high(both(p, by)).at == there.at && here.low(both(by, p)).at == there.at
     expect here.middle(ins(Op.No, (to as u32 -% from as u32) & 0xff_ffff, p)).at == there.at
@@ -143,6 +142,7 @@ test "a place is found again from the half that was kept"(code: [u64], from: u16
 pub enum Direct { None, Unit, Run, Text }
 
 pub const HEADER: usize = 4
+pub const LAST: usize = 3
 
 pub struct Header {
     pub body: u32
@@ -150,7 +150,6 @@ pub struct Header {
     pub groups: u32
     pub memos: u32
     pub operand: u32
-    pub last: u32
     pub direct: Direct
 }
 
@@ -160,7 +159,7 @@ impl Header {
             both(len as u32, self.body),
             both(self.regs, self.groups),
             both(self.memos, self.operand),
-            both(self.last, self.direct as u32)
+            both(Op.No as u32, self.direct as u32)
         ]
     }
 }
@@ -178,7 +177,7 @@ impl Program {
     @inline
     pub fn body(self) -> usize { high_half(self.code[0]) }
     @inline
-    pub fn regs(self) -> usize { low_half(self.code[1]) }
+    pub fn regs(self) -> usize { load<u32>(self.words().on(1).at) as usize }
     @inline
     pub fn groups(self) -> usize { high_half(self.code[1]) }
     @inline
@@ -188,13 +187,11 @@ impl Program {
     @inline
     pub fn words(self) -> Words { Words.over(self.code) }
     @inline
-    pub fn crosses(self) -> bool {
-        crosses(place(self.code), self.code.len * 8)
-    }
+    pub fn is_all_direct(self) -> bool { self.code[LAST] != 0 }
     @inline
-    pub fn last(self) -> u32 { self.code[3] as u32 }
+    pub fn has_last(self) -> bool { self.code[LAST] as u32 == Op.No as u32 }
     @inline
-    pub fn is_direct(self, how: Direct) -> bool { self.code[3] >> 32 == how as u64 }
+    pub fn is_direct(self, how: Direct) -> bool { self.code[LAST] >> 32 == how as u64 }
     @inline
     pub fn is_letter(self) -> bool {
         let set = self.data()

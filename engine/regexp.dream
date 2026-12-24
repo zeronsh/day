@@ -14,13 +14,13 @@ use regexp_room.Room
 use regexp_scan.find_text
 use regexp_sound.is_sound
 use regexp_runs.{Runs, Spans, ends_of}
-use regexp_scan.{find, find_unit, splits_pair}
+use regexp_scan.{find, find_few, find_unit, splits_pair}
 use space.Row
 use std.alloc.Arena
 
 const FUEL: u64 = 1 << 16
-const FUEL_AGAIN: u64 = 256
 const PORTION: u64 = 1 << 15
+const FEW: usize = 4
 
 pub const REFERENCES: u8 = 1
 pub const SPENT: u8 = 2
@@ -39,27 +39,23 @@ pub trait Patterns {
 }
 
 @noinline
-pub fn begin<P: Patterns>(how: u64, re: P, mut s: State, h: Here) -> Found {
-    let Some(program) = re.program((how % 4) as u8) else { return Found.wanting((how % 4) as u8) }
+pub fn begin<P: Patterns>(how: u64, re: P, mut s: State, text: [u8], start: usize) -> Found {
+    let Some(program) = re.program((how % 8) as u8) else { return Found.wanting((how % 8) as u8) }
     let wide = how & WIDE as u64 != 0
-    let text = h.text
-    var at = h.p << wide as u32
+    var at = start << wide as u32
     if at > text.len { return MISS }
-    if !program.is_direct(None) && how & STICKY as u64 == 0 { become direct(program, text, at) }
-    if text.len > MOST_TEXT { return BROKEN }
+    if program.is_all_direct() && how & STICKY as u64 == 0 { become direct(program, text, at) }
+    if text.len / MOST_TEXT != 0 { return BROKEN }
     let traits = re.traits()
     if wide && traits.flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) { at -|= 2 }
-    let tired = traits.marks & (SPENT | UNLIMITED) == SPENT
-    s.fuel = if tired { FUEL_AGAIN } else { FUEL }
-    s.memo = Row.over(0, 0)
+    s.fuel = FUEL >> (traits.marks & SPENT) as u32 * 4
     become enter(how, program, mut s, Here { text, p: at })
 }
 
 @inline
 pub fn begin_in<P: Patterns>(room: Room, re: P, text: [u8], start: usize, how: u8) -> Found {
     if !room.is_open() { return CLOSED }
-    if start > text.len { return MISS }
-    begin(how as u64, re, mut room.state(), Here { text, p: start })
+    begin(how as u64, re, mut room.state(), text, start)
 }
 
 pub fn search<P: Patterns>(room: Room, mut re: P, text: [u8], start: usize, how: u8) -> Found {
@@ -121,9 +117,11 @@ fn direct(program: Program, text: [u8], at: usize) -> Found
         let p = find_text<1>(text, at, set) else { return MISS }
         return Found.span(p, p + low_half(set.word(3)))
     }
-    let p = find<1, 1>(text, at, set)
+    let few = text.len - at <= FEW
+    let p = if few { find_few<1>(text, at, set) } else { find<1, 1>(text, at, set) }
     if p >= text.len { return MISS }
-    Found.span(p, if program.is_direct(Unit) { p + 1 } else { find<1, 0>(text, p, set) })
+    if program.is_direct(Unit) { return Found.span(p, p + 1) }
+    Found.span(p, if few { find_few<0>(text, p, set) } else { find<1, 0>(text, p, set) })
 }
 
 @cold
@@ -142,8 +140,8 @@ fn follow<P: Patterns>(
         if found == FULL {
             if !room.grow() { return BROKEN }
         } else if found == STARTS_SPENT {
-            if re.stop() { return STOPPED }
             room.state().starts = STARTS
+            if re.stop() { return STOPPED }
         } else if found == FUEL_SPENT {
             if re.stop() { return STOPPED }
             if !refill { return FUEL_SPENT }
@@ -164,22 +162,24 @@ fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8) -> Found
     var chosen = how & ~GUARDED
     var kept: Row<u64> = Row.over(0, 0)
     if re.program(how % 4 | GUARDED) is Some(program) {
-        let bits = program.memos() as usize * ((text.len >> (how & WIDE) as u32) + 1)
+        let memos = program.memos()
+        let bits = memos as usize * ((text.len >> (how & WIDE) as u32) + 1)
         if room.memo(bits / 64 + 1) is Some(memo) {
             kept = memo
             chosen |= GUARDED
+            room.state().memos = memos
+            room.state().wide = how & WIDE != 0
         }
     }
+    room.state().memo = kept
+    let start = at >> (how & WIDE) as u32
     var found = CROWDED
     while found == CROWDED {
-        let Some(program) = re.program(chosen % 8) else { return BROKEN }
-        room.state().fuel = PORTION
-        room.state().memo = kept
-        let h = Here { text, p: at }
-        found = enter(how as u64, program, mut room.state(), h)
+        found = begin_in(room, re, text, start, chosen)
         if found == CROWDED && !room.grow() { return BROKEN }
     }
     found = follow(room, mut re, text, chosen, true, found)
+    room.state().memo = Row.over(0, 0)
     room.forget(kept)
     found
 }

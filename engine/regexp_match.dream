@@ -1,10 +1,10 @@
 use frame.{Table, table_of}
-use raw.{load, place_of, place_of_mut, store_lanes}
+use raw.{load, place_of, store_lanes}
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, MISS, Program,
-    REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY, Op, PEEK_BEHIND,
-    PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS,
-    RUN_LAZY, UNSET, Words, both, field_a, frame, high_half, low_half
+    ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, LAST, MISS,
+    Program, REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY, Op,
+    PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE,
+    RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, UNSET, Words, both, field_a, high_half, low_half
 }
 use regexp_parse.STICKY
 use near.ahead
@@ -22,12 +22,10 @@ pub struct State {
     pub fuel: u64 = 0
     pub starts: u32 = 0
     pub memos: u32 = 0
+    pub wide: bool = false
     pub memo: Row<u64> = Row.over(0, 0)
     pub limit: u64 = 0
-    pub wide: bool = false
     base: Words = Words { at: 0 }
-    unread: u64 = 0
-    high: u64 = 0
     pc: Words = Words { at: 0 }
     p: usize = 0
     top: Words = Words { at: 0 }
@@ -36,8 +34,6 @@ pub struct State {
 impl State {
     @inline
     fn reg(self, at: usize) -> Words { Words { at: place_of(self) +% at as u64 } }
-    @inline
-    fn far(self, frame: u64) -> Words { Words { at: self.high | frame >> 32 } }
     @inline
     fn first(self) -> Words { self.reg(REGISTERS) }
 }
@@ -54,6 +50,7 @@ pub struct Handler { run: Run }
 
 const NEAR: usize = 16
 const CLOSE: usize = 6
+const FEW: usize = 3
 pub const STARTS: u32 = 4096
 const LONG_SPAN: usize = 1024
 const REQUIRE_LENGTH: usize = 64
@@ -63,7 +60,8 @@ comptime fn handlers() -> [Handler; 256] {
     var t = [Handler { run: op_broken }; 256]
     let all: [(Op, Run)] = [
         (Op.No, op_no),
-        (Op.Match, op_match),
+        (Op.Match, op_match<1>),
+        (Op.MatchWide, op_match<2>),
         (Op.Fail, op_fail),
         (Op.Jump, op_jump),
         (Op.Char, op_char<1>),
@@ -107,14 +105,14 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.PushPoints, op_push<2>),
         (Op.Retry, op_retry<1>),
         (Op.RetryWide, op_retry<2>),
-        (Op.LazyUnit, op_lazy<1>),
+        (Op.LazyUnit, op_lazy_near<UNIT>),
         (Op.LazyUnitWide, op_lazy<2>),
-        (Op.LazySet, op_lazy<1>),
+        (Op.LazySet, op_lazy_near<SET>),
         (Op.LazySetWide, op_lazy<2>),
-        (Op.AgainUnit, op_again<1>),
-        (Op.AgainUnitWide, op_again<2>),
-        (Op.AgainSet, op_again<1>),
-        (Op.AgainSetWide, op_again<2>),
+        (Op.AgainUnit, op_again<1, UNIT>),
+        (Op.AgainUnitWide, op_again<2, UNIT>),
+        (Op.AgainSet, op_again<1, SET>),
+        (Op.AgainSetWide, op_again<2, UNIT>),
         (Op.Capture, op_capture),
         (Op.Straight, op_straight),
         (Op.Restore, op_restore),
@@ -228,11 +226,10 @@ macro undo(input: Tokens) -> Code {
     let (i, pc, s) = (Code.ident("i"), Code.ident("pc"), Code.ident("s"))
     let (d, h, top) = (Code.ident("d"), Code.ident("h"), Code.ident("top"))
     quote {
-        let $top = $top.back(1)
-        let f = $top.word(0)
-        let $pc = $s.far(f)
+        let $top = $top.back(2)
+        let (kept, $pc) = ($top.word(0) as usize, Words { at: $top.word(1) })
         let $i = $pc.word(0)
-        let $h = Here { text: $h.text, p: min(low_half(f), $h.text.len) }
+        let $h = Here { text: $h.text, p: min(kept, $h.text.len) }
         become $d.entry($i % 256).run($i, $pc.on(1), mut $s, $d, $h, $top)
     }
 }
@@ -247,28 +244,31 @@ pub fn follow_on(text: [u8], mut s: State) -> Found {
     next(0, s.pc, mut s, table_of(HANDLERS), Here { text, p: s.p }, s.top)
 }
 
+@inline
 pub fn enter(how: u64, program: Program, mut s: State, h: Here) -> Found {
-    let (first, code) = (s.first(), program.words())
-    let regs = program.regs()
-    if first.on(regs + 1).at > s.limit { return CROWDED }
-    s.high = code.at >> 32 << 32
+    let (first, code, regs) = (s.first(), program.words(), program.regs())
     let unset: Simd<u64, 4> = Simd.splat(UNSET)
-    var r = 0usize
-    while r < regs
-        decreases regs -| r
-    {
-        store_lanes(first.on(r).at, unset)
-        r += 4
+    store_lanes(first.at, unset)
+    if regs > 4 {
+        if first.on(regs + 2).at > s.limit { return CROWDED }
+        var r = 4usize
+        while r < regs
+            decreases regs -| r
+        {
+            store_lanes(first.on(r).at, unset)
+            r += 4
+        }
     }
+    let top = first.on(regs + 2)
     first.put(0, h.p as u64)
-    let top = first.on(regs + 1)
-    first.put(regs, frame(0, code.on(program.last() as usize)))
-    let fixed = how & STICKY as u64 != 0
-    s.starts = STARTS
-    s.memos = program.memos()
-    s.wide = how % 2 != 0
-    s.base = if fixed { Words { at: place_of_mut(mut s.unread) } } else { top }
-    let pc = code.on(if fixed { program.body() } else { HEADER })
+    top.back(1).put(0, code.on(LAST).at)
+    s.base = top
+    let pc = if how & STICKY as u64 != 0 {
+        s.base = top.back(2)
+        code.on(program.body())
+    } else {
+        code.on(HEADER)
+    }
     become next(0, pc, mut s, table_of(HANDLERS), h, top)
 }
 
@@ -279,10 +279,9 @@ fn op_no() { MISS }
 fn op_broken() { BROKEN }
 
 @op
-fn op_match() {
-    let from = s.first().word(0)
-    let shift = s.wide as u32
-    Found.span(from as usize >> shift, h.p >> shift)
+fn op_match<const W: usize>() {
+    let from = s.first().word(0) as usize
+    if W == 2 { Found.span(from / 2, h.p / 2) } else { Found.span(from, h.p) }
 }
 
 @op
@@ -708,8 +707,8 @@ fn op_push_near<const K: usize>() {
                 go! {}
             }
             top.put(0, low as u64)
-            top.put(1, frame(there.p, pc.on(1)))
-            let (pc, h, top) = (pc.on(2), there, top.on(2))
+            let top = top.on(1).push(there.p as u64, pc.on(1))
+            let (pc, h) = (pc.on(2), there)
             go! {}
         }
     }
@@ -718,15 +717,25 @@ fn op_push_near<const K: usize>() {
 
 @op
 fn op_exactly_near() {
-    let n = low_half(pc.word(0))
-    let first = letter! { 1, h }
-    if n > 0 && (first == PAST || !holds! { pc.high(i), first }) { undo! {} }
-    if n <= NEAR && has_room(h, n) && h.p < h.text.len {
-        if outside_of(lanes_at! { h.text, h.p }, pc.high(i)).first() >= n {
-            let (pc, h) = (pc.on(1), on(h, n))
-            go! {}
+    let (n, set) = (low_half(pc.word(0)), pc.high(i))
+    if !has_room(h, n) { undo! {} }
+    if n <= FEW {
+        let (text, end) = (h.text, h.p + n)
+        var p = h.p
+        while p < end && holds! { set, text[p] as u32 }
+            invariant p <= end
+            decreases end - p
+        {
+            p += 1
         }
-        undo! {}
+        if p < end { undo! {} }
+        let (pc, h) = (pc.on(1), Here { text, p })
+        go! {}
+    }
+    if n <= NEAR && ahead<u8, 16>(h.text, h.p) is Some(v) {
+        if outside_of(v, set).first() < n { undo! {} }
+        let (pc, h) = (pc.on(1), on(h, n))
+        go! {}
     }
     to! { op_exactly<1> }
 }
@@ -735,20 +744,22 @@ fn op_exactly_near() {
 fn op_scan_near<const K: usize>() {
     let least = low_half(pc.word(0))
     if h.p >= h.text.len && least > 0 { return MISS }
-    if !is_full(s, top) && h.p < h.text.len {
-        let v = lanes_at! { h.text, h.p }
-        let hits = hits_of! { K, v, high_half(i), pc.high(i) }
-        if hits.any() {
-            let there = Here {
-                text: h.text
-                p: h.p + min(hits.first(), h.text.len - h.p)
-            }
-            if h.text.len - there.p < least { return MISS }
-            s.first().put(0, there.p as u64)
-            top.put(0, frame(there.p, pc.on(1)))
-            let (pc, h, top) = (pc.on(2), there, top.on(1))
-            go! {}
+    let text = h.text
+    if !is_full(s, top) && h.p < text.len {
+        let (unit, set) = (text[h.p] as u32, pc.high(i))
+        var there = h
+        if if K == UNIT { unit != high_half(i) as u32 } else { !holds! { set, unit } } {
+            within(text, h.p)
+            let Some(v) = ahead<u8, 16>(text, h.p) else { to! { op_scan<1> } }
+            let hits = hits_of! { K, v, high_half(i), set }
+            if !hits.any() { to! { op_scan<1> } }
+            there = Here { text, p: h.p + min(hits.first(), text.len - h.p) }
         }
+        if text.len - there.p < least { return MISS }
+        s.first().put(0, there.p as u64)
+        let top = top.push(there.p as u64, pc.on(1))
+        let (pc, h) = (pc.on(2), there)
+        go! {}
     }
     to! { op_scan<1> }
 }
@@ -758,8 +769,8 @@ fn op_scan_all() {
     if is_full(s, top) { to! { full } }
     if h.text.len - h.p < low_half(pc.word(0)) { return MISS }
     s.first().put(0, h.p as u64)
-    top.put(0, frame(h.p, pc.on(1)))
-    let (pc, top) = (pc.on(2), top.on(1))
+    let top = top.push(h.p as u64, pc.on(1))
+    let pc = pc.on(2)
     go! {}
 }
 
@@ -782,8 +793,8 @@ fn op_scan_run() {
                 n <= high_half(count)
             {
                 s.first().put(0, from as u64)
-                top.put(0, frame(from + n, pc.on(1)))
-                let (pc, h, top) = (pc.on(4), Here { text, p: min(from + n, text.len) }, top.on(1))
+                let top = top.push((from + n) as u64, pc.on(1))
+                let (pc, h) = (pc.on(4), Here { text, p: min(from + n, text.len) })
                 go! {}
             }
         }
@@ -813,12 +824,12 @@ fn op_scan_mark() {
         if text.len - from < least { return MISS }
         s.first().put(0, from as u64)
         if field_a(i) as u32 & MARKS_BODY != 0 {
-            top.put(0, frame(q, pc.on(1)))
-            let (pc, h, top) = (pc.on(4), Here { text, p: q }, top.on(1))
+            let top = top.push(q as u64, pc.on(1))
+            let (pc, h) = (pc.on(4), Here { text, p: q })
             go! {}
         }
-        top.put(0, frame(from, pc.on(1)))
-        let (pc, h, top) = (pc.on(2), Here { text, p: from }, top.on(1))
+        let top = top.push(from as u64, pc.on(1))
+        let (pc, h) = (pc.on(2), Here { text, p: from })
         go! {}
     }
 }
@@ -851,8 +862,8 @@ fn op_scan_pair() {
     let there = Here { text, p: p + min(hits.first(), text.len - p) }
     if text.len - there.p < max(low_half(pc.word(0)), last + 1) { return MISS }
     s.first().put(0, there.p as u64)
-    top.put(0, frame(there.p, pc.on(1)))
-    let (pc, h, top) = (pc.on(2), there, top.on(1))
+    let top = top.push(there.p as u64, pc.on(1))
+    let (pc, h) = (pc.on(2), there)
     go! {}
 }
 
@@ -891,8 +902,8 @@ fn op_push<const W: usize>() {
                     go! {}
                 }
                 top.put(0, low as u64)
-                top.put(1, frame(p, pc.on(1)))
-                let (pc, h, top) = (pc.on(2), there, top.on(2))
+                let top = top.on(1).push(p as u64, pc.on(1))
+                let (pc, h) = (pc.on(2), there)
                 go! {}
             }
         }
@@ -922,8 +933,8 @@ fn op_retry<const W: usize>() {
                 let (h, top) = (there, top.back(1))
                 go! {}
             }
-            top.put(0, frame(p, pc.back(1)))
-            let (h, top) = (there, top.on(1))
+            let top = top.push(p as u64, pc.back(1))
+            let h = there
             go! {}
         }
     }
@@ -943,52 +954,59 @@ fn retry_far<const W: usize>() {
             let (h, top) = (there, top.back(1))
             go! {}
         }
-        top.put(0, frame(p, pc.back(1)))
-        let (h, top) = (there, top.on(1))
+        let top = top.push(p as u64, pc.back(1))
+        let h = there
         go! {}
     }
     let top = top.back(1)
     undo! {}
 }
 
-@inline
-fn lazy<const W: usize>(
-    i: u64,
-    pc: Words,
-    mut s: State,
-    d: Table<Handler>,
-    h: Here,
-    top: Words,
-    from: usize
-) -> Found
-    requires from <= h.text.len && h.p <= from
-{
-    let sets = pc.word(0)
-    let units = kind_of(i, Op.LazyUnit) == UNIT
-    var there = Here { text: h.text, p: from }
-    var unit = letter! { W, there }
-    let stops = if from >= h.text.len || h.text.len - from < W {
-        false
-    } else if units {
-        unit_at<W>(h.text, from) == high_half(i) as u32
-    } else {
-        is_member<W>(pc.high(i), unit_at<W>(h.text, from))
-    }
-    if !stops {
-        let e = if units {
-            find_unit<W>(h.text, from, high_half(i) as u32)
-        } else {
-            find<W, 1>(h.text, from, pc.high(i))
+@op
+fn op_lazy_near<const K: usize>() {
+    let text = h.text
+    if !is_full(s, top) && h.p < text.len {
+        let (sets, stops) = (pc.word(0), pc.high(i))
+        var (unit, there) = (text[h.p] as u32, h)
+        if if K == UNIT { unit != high_half(i) as u32 } else { !holds! { stops, unit } } {
+            within(text, h.p)
+            let Some(v) = ahead<u8, 16>(text, h.p) else { to! { op_lazy<1> } }
+            let (hits, left) = (hits_of! { K, v, high_half(i), stops }, text.len - h.p)
+            if !hits.any() && left > NEAR { to! { op_lazy<1> } }
+            there = Here { text, p: h.p + min(hits.first(), left) }
+            unit = letter! { 1, there }
         }
-        if is_spent_on(mut s, e - h.p) { to! { spent } }
-        there = Here { text: h.text, p: e }
-        unit = letter! { W, there }
+        if holds! { pc.low(sets), unit } {
+            if holds! { pc.high(sets), unit } {
+                let top = top.push(there.p as u64, pc.on(1))
+                let (pc, h) = (pc.on(2), there)
+                go! {}
+            }
+            let (pc, h) = (pc.on(2), there)
+            go! {}
+        }
+        remember(i, s, there.p)
+        undo! {}
     }
+    to! { op_lazy<1> }
+}
+
+@op
+fn op_lazy<const W: usize>() {
+    if is_full(s, top) { to! { full } }
+    let sets = pc.word(0)
+    let e = if kind_of(i, Op.LazyUnit) == UNIT {
+        find_unit<W>(h.text, h.p, high_half(i) as u32)
+    } else {
+        find<W, 1>(h.text, h.p, pc.high(i))
+    }
+    if is_spent_on(mut s, e - h.p) { to! { spent } }
+    let there = Here { text: h.text, p: e }
+    let unit = letter! { W, there }
     if holds! { pc.low(sets), unit } {
         if holds! { pc.high(sets), unit } {
-            if is_full(s, top) { to! { full } }
-            top.put(0, frame(there.p, pc.on(1)))
-            let (pc, h, top) = (pc.on(2), there, top.on(1))
+            let top = top.push(there.p as u64, pc.on(1))
+            let (pc, h) = (pc.on(2), there)
             go! {}
         }
         let (pc, h) = (pc.on(2), there)
@@ -999,13 +1017,7 @@ fn lazy<const W: usize>(
 }
 
 @op
-fn op_lazy<const W: usize>() {
-    if is_full(s, top) { to! { full } }
-    become lazy<W>(i, pc, mut s, d, h, top, h.p)
-}
-
-@op
-fn op_again<const W: usize>() {
+fn op_again<const W: usize, const K: usize>() {
     if is_spent(mut s) { to! { spent } }
     if h.p >= h.text.len || !has_room(h, W) { return BROKEN }
     if W == 2 {
@@ -1014,17 +1026,17 @@ fn op_again<const W: usize>() {
             undo! {}
         }
     }
-    let first = pc.back(3).word(0)
-    become lazy<W>(first, pc.back(2), mut s, d, h, top, h.p + W)
+    let (i, pc, h) = (pc.back(3).word(0), pc.back(2), on(h, W))
+    if W == 1 { to! { op_lazy_near<K> } }
+    to! { op_lazy<W> }
 }
 
 @op
 fn op_capture() {
     if is_full(s, top) { to! { full } }
     let r = s.reg(field_a(i))
-    top.put(0, frame(low_half(r.word(0)), pc.high(i)))
+    let top = top.push(r.word(0), pc.high(i))
     r.put(0, h.p as u64)
-    let top = top.on(1)
     go! {}
 }
 
@@ -1042,7 +1054,7 @@ fn op_leave() {
 
 @op
 fn op_restore() {
-    s.reg(field_a(i)).put(0, low_half(top.word(0)) as u64)
+    s.reg(field_a(i)).put(0, top.word(0))
     undo! {}
 }
 
@@ -1068,7 +1080,7 @@ fn op_save<const SET: usize>() {
         let pc = pc.on(1)
         go! {}
     }
-    at.put(0, frame(0, pc))
+    at.put(0, pc.at)
     let (pc, top) = (pc.on(1), at.on(1))
     go! {}
 }
@@ -1077,17 +1089,16 @@ fn op_save<const SET: usize>() {
 fn op_open() {
     if is_full(s, top) { to! { full } }
     let pair = s.reg(field_a(pc.word(0)))
-    top.put(0, both(pair.word(0) as u32, pair.word(1) as u32))
-    top.put(1, frame(0, pc))
+    let top = top.push(both(pair.word(0) as u32, pair.word(1) as u32), pc)
     s.reg(field_a(i)).put(0, h.p as u64)
-    let (pc, top) = (pc.on(1), top.on(2))
+    let pc = pc.on(1)
     go! {}
 }
 
 @op
 fn op_put_back() {
     let from = s.reg(field_a(i))
-    var (at, n) = (top, high_half(i))
+    var (at, n) = (top.on(1), high_half(i))
     loop {
         at = at.back(1)
         n -%= 2
@@ -1104,8 +1115,8 @@ fn op_put_back() {
 fn op_split() {
     if is_full(s, top) { to! { full } }
     if is_spent(mut s) { to! { spent } }
-    top.put(0, frame(h.p, pc.high(i)))
-    let (top, pc) = (top.on(1), pc.middle(i))
+    let top = top.push(h.p as u64, pc.high(i))
+    let pc = pc.middle(i)
     go! {}
 }
 
@@ -1126,8 +1137,8 @@ fn op_choose<const W: usize>() {
     let second = holds! { pc.low(sets), unit }
     if holds! { pc.high(sets), unit } {
         if second {
-            top.put(0, frame(h.p, pc.high(i)))
-            let (top, pc) = (top.on(1), pc.middle(i))
+            let top = top.push(h.p as u64, pc.high(i))
+            let pc = pc.middle(i)
             go! {}
         }
         let pc = pc.high(i)
@@ -1181,8 +1192,8 @@ fn op_memo() {
     if is_known(s, memo_bit(s, memo_id(i, pc.word(0), s), h.p)) {
         undo! {}
     }
-    top.put(0, frame(h.p, pc.on(1)))
-    let (pc, top) = (pc.on(2), top.on(1))
+    let top = top.push(h.p as u64, pc.on(1))
+    let pc = pc.on(2)
     go! {}
 }
 
@@ -1257,27 +1268,27 @@ fn op_memo_run() {
             undo! {}
         }
         Unknown => {
-            top.put(0, frame(h.p, pc.on(2)))
-            let (pc, top) = (pc.on(3), top.on(1))
+            let top = top.push(h.p as u64, pc.on(2))
+            let pc = pc.on(3)
             go! {}
         }
         Single(e) | Several(e) => {
-            top.put(0, frame(h.p, pc.on(2)))
+            let top = top.push(h.p as u64, pc.on(2))
             let to = pc.high(pc.word(1))
             if e > h.text.len { return BROKEN }
             let there = Here { text: h.text, p: e }
             if (pc.word(1) % 256) as u32 == RUN_LAZY {
-                let (pc, h, top) = (to, there, top.on(1))
+                let (pc, h) = (to, there)
                 go! {}
             }
             let low = h.p + high_half(pc.word(0))
             if e == low {
-                let (pc, h, top) = (to.on(1), there, top.on(1))
+                let (pc, h) = (to.on(1), there)
                 go! {}
             }
-            top.put(1, low as u64)
-            top.put(2, frame(e, to))
-            let (pc, h, top) = (to.on(1), there, top.on(3))
+            top.put(0, low as u64)
+            let top = top.on(1).push(e as u64, to)
+            let (pc, h) = (to.on(1), there)
             go! {}
         }
     }
@@ -1303,9 +1314,9 @@ fn op_memo_run_failed() {
 fn op_counter_zero() {
     if is_full(s, top) { to! { full } }
     let r = s.reg(field_a(i))
-    top.put(0, frame(low_half(r.word(0)), pc.high(i)))
+    let top = top.push(r.word(0), pc.high(i))
     r.put(0, (low_half(pc.word(0)) -| (h.text.len +| 2)) as u64)
-    let (pc, top) = (pc.on(1), top.on(1))
+    let pc = pc.on(1)
     go! {}
 }
 
@@ -1322,16 +1333,15 @@ fn op_counter<const GREEDY: usize>() {
             go! {}
         }
         if GREEDY == 0 {
-            top.put(0, frame(h.p, pc.on(2)))
-            let (pc, top) = (pc.high(to), top.on(1))
+            let top = top.push(h.p as u64, pc.on(2))
+            let pc = pc.high(to)
             go! {}
         }
-        top.put(0, frame(h.p, pc.high(to)))
-        at = top.on(1)
+        at = top.push(h.p as u64, pc.high(to))
     }
-    at.put(0, frame(low_half(n), pc.high(i)))
+    let top = at.push(n, pc.high(i))
     r.put(0, n +% 1)
-    let (pc, top) = (pc.low(to), at.on(1))
+    let pc = pc.low(to)
     go! {}
 }
 
@@ -1342,9 +1352,9 @@ fn op_counter_enter() {
     let first = pc.back(4).word(0)
     let r = s.reg(field_a(first))
     let n = r.word(0)
-    top.put(0, frame(low_half(n), from.high(first)))
+    let top = top.push(n, from.high(first))
     r.put(0, n +% 1)
-    let (pc, top) = (from.low(from.word(1)), top.on(1))
+    let pc = from.low(from.word(1))
     go! {}
 }
 
@@ -1385,8 +1395,7 @@ fn op_refute_begin() {
     if is_full(s, top) { to! { full } }
     let r = s.reg(field_a(i))
     r.put(0, top.at -% r.at)
-    top.put(0, frame(h.p, pc.high(i)))
-    let top = top.on(1)
+    let top = top.push(h.p as u64, pc.high(i))
     go! {}
 }
 
@@ -1445,7 +1454,19 @@ fn op_same() {
     let r = s.reg(field_a(i))
     let (from, to) = (low_half(r.word(0)), low_half(r.word(1)))
     if to > h.text.len || from >= to { go! {} }
-    let n = to - from
+    let (n, text) = (to - from, h.text)
+    if n <= FEW && has_room(h, n) {
+        var k = 0usize
+        while k < n && text[from + k] == text[h.p + k]
+            invariant k <= n
+            decreases n - k
+        {
+            k += 1
+        }
+        if k < n { undo! {} }
+        let h = on(h, n)
+        go! {}
+    }
     if has_room(h, n) {
         let same = same_length(h.text, from, h.p, n)
         if is_spent_on(mut s, same) { to! { spent } }
@@ -1489,7 +1510,8 @@ fn same_folded(text: [u8], a: usize, b: usize, n: usize, wide: bool, points: boo
 fn refer(i: u64, pc: Words, s: State, h: Here) -> (usize?, usize)
     ensures result.0 is Some(p) implies p <= h.text.len
 {
-    let (flags, text, wide) = (field_a(i) as u32, h.text, s.wide)
+    let (flags, text) = (field_a(i) as u32, h.text)
+    let wide = flags & REFER_WIDE != 0
     for n in 0..high_half(i) {
         let r = s.reg(low_half(pc.word(n)))
         let (from, to) = (low_half(r.word(0)), low_half(r.word(1)))
@@ -1589,8 +1611,8 @@ fn op_first_start() {
     }
     if is_full(s, top) { to! { full } }
     s.first().put(0, 0)
-    top.put(0, frame(0, pc))
-    let (pc, top) = (pc.high(i), top.on(1))
+    let top = top.push(0, pc)
+    let pc = pc.high(i)
     go! {}
 }
 
@@ -1673,8 +1695,8 @@ fn op_scan<const W: usize>() {
         break
     }
     s.first().put(0, p as u64)
-    top.put(0, frame(p, pc.on(1)))
-    let (pc, h, top) = (pc.on(2), Here { text: h.text, p }, top.on(1))
+    let top = top.push(p as u64, pc.on(1))
+    let (pc, h) = (pc.on(2), Here { text: h.text, p })
     go! {}
 }
 

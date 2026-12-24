@@ -1,20 +1,26 @@
-use regexp_exec.exec_ours
+use builtin_regexp.STATEFUL
+use regexp_exec.matched
 use calls.{op_call_instead, op_unwind}
 use elements.nothing
-use layout.{Cell, Gc, Object, REGEXP, RegExp, STRING, Text, Thrown}
+use frame.Regs
+use layout.{Cell, Gc, Object, REGEXP, RegExp, STRING, STR_LATIN1, Slice, Text, Thrown}
 use quick
-use regexp_compile.CAPTURES
+use raw.items_at
+use regexp_compile.{CAPTURES, WIDE}
 use regexp_parse.{GLOBAL, STICKY}
 use regexp_near.replace_known
 use regexp_called.replace_called
 use regexp_code.Found
 use regexp.begin_in
-use regexps.{EXEC, MATCH, REPLACE, Watched, is_plain, is_whole, regexp_quick, search_open, tell}
+use regexps.{
+    EXEC, MATCH, REPLACE, Told, Watched, is_plain, is_whole, regexp_quick, search_open, tell
+}
 use std.cpu.{likely, unlikely}
+use std.macros.{Code, Tokens}
 use step
 use string.bytes_near
-use step.{go, jump, op, slow_set, sync}
-use value.{FALSE, NULL, TRUE, Value}
+use step.{go, jump, op, slow_past, slow_set, sync}
+use value.{FALSE, NOT_CELL, NULL, TAG_INT, TRUE, Value}
 use vm.Vm
 
 const RESULT_TESTED: u32 = 8
@@ -43,9 +49,10 @@ fn copied(mut vm: Vm, from: Gc<RegExp>) -> Value
     regexp_quick(mut vm, from.pattern)?.value()
 }
 
-fn matches_any(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>) -> Value
+fn matches_any(mut vm: Vm, f: Regs) -> Value
     fails Thrown
 {
+    let (s, o): (Gc<Text>, Gc<RegExp>) = (Gc.at(f.get(0).bits), Gc.at(f.get(1).bits))
     let p = o.pattern
     var found = search_open(mut vm, p, s)?
     o.now().last_index = Value.int(0)
@@ -53,6 +60,27 @@ fn matches_any(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>) -> Value
     found.told(mut vm)
     vm.regexps.told.repeats = true
     TRUE
+}
+
+@op
+@noinline
+fn op_matches_any() {
+    slow_past! { 1, matches_any(mut vm, r.above(pc.second(i) as u64 + 4)) }
+}
+
+macro units_of(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    let (s, wide) = (parts[0].clone(), parts[1].clone())
+    quote {
+        items_at<u8>(
+            if $s.is_slice() {
+                $s.to<Slice>().parent.bits +% ($s.to<Slice>().start << $wide)
+            } else {
+                $s.bits
+            } +% 16,
+            ($s.len as usize) << $wide
+        )
+    }
 }
 
 @op
@@ -65,26 +93,53 @@ pub fn op_regexp_call<const HOW: u8>() {
     if argc == 0 || (matcher.bits | subject.bits) & m != 0 { jump! { op_call_instead } }
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let s: Gc<Text> = Gc.at(subject.bits)
-    if o.cell().kind != REGEXP || s.cell.kind != STRING { jump! { op_call_instead } }
-    if HOW != quick.REGEXP_EXEC {
-        let whole = vm.regexps.is_current(vm.proto_epoch) &&
-            is_plain(vm, o.to()) &&
-            is_whole(vm, EXEC) &&
-            (HOW == quick.REGEXP_TEST || is_whole(vm, MATCH) && o.last_index.is_int())
-        if !whole { jump! { op_call_instead } }
+    let fit = o.cell().kind == REGEXP &&
+        s.cell.kind == STRING &&
+        !s.is_rope() &&
+        is_plain(vm, o.to()) &&
+        o.last_index.is_int() &&
+        (HOW == quick.REGEXP_EXEC ||
+            vm.regexps.is_current(vm.proto_epoch) &&
+                is_whole(vm, EXEC) &&
+                (HOW == quick.REGEXP_TEST || is_whole(vm, MATCH)))
+    if !fit { jump! { op_call_instead } }
+    let p = o.pattern
+    let tested = HOW == quick.REGEXP_TEST || pc.extra(i) as u32 & RESULT_TESTED != 0
+    if HOW == quick.STRING_MATCH && p.has(GLOBAL) {
+        if tested { jump! { op_matches_any } }
+        jump! { op_call_instead }
+    }
+    let moves = p.has(STATEFUL)
+    let at = if moves { max(o.last_index.to_int(), 0) as usize } else { 0 }
+    let wide = (s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
+    let bytes = units_of! { s, wide }
+    let how = p.flags & STICKY | (if tested { 0 } else { CAPTURES }) | wide as u8 * WIDE
+    let found = begin_in(vm.regexps.room, Watched { p, halt: vm.halt() }, bytes, at, how)
+    let (d, t, m, acc) = (vm.handlers, TAG_INT, NOT_CELL, 0.0)
+    let k = Regs { at: r.link(1).bits }
+    if !found.is_hit() {
+        if !found.is_miss() { jump! { op_call_instead } }
+        if moves { o.now().last_index = Value.int(0) }
+        let last = if HOW == quick.REGEXP_TEST { FALSE } else { NULL }
+        r.set(i.target(), last)
+        let pc = pc.on(1)
+        go! {}
+    }
+    if moves { o.now().last_index = Value.int(found.end() as i32) }
+    vm.regexps.told = Told { text: s.link(), pattern: p.link(), from: found.from() }
+    if tested {
+        let last = TRUE
+        r.set(i.target(), last)
+        let pc = pc.on(1)
+        go! {}
     }
     vm.pc = pc
     vm.base = r.at
-    vm.top = f.above(1 + argc).at
-    let tested = HOW == quick.REGEXP_TEST || pc.extra(i) as u32 & RESULT_TESTED != 0
-    let made = if HOW == quick.STRING_MATCH && o.pattern.has(GLOBAL) {
-        if !tested { jump! { op_call_instead } }
-        try matches_any(mut vm, o, s)
-    } else {
-        try exec_ours(mut vm, o, s, if tested { 0 } else { CAPTURES })
-    }
-    let Ok(v) = made else { jump! { op_unwind } }
-    r.set(i.target(), if HOW != quick.REGEXP_TEST && v == FALSE { NULL } else { v })
+    vm.top = r.above(pc.second(i) as u64 + 5 + pc.third(i) as u64).at
+    let Ok(last) = try matched(mut vm, p, s, bytes, wide, found) else { jump! { op_unwind } }
+    let (d, t, m, acc) = (vm.handlers, TAG_INT, NOT_CELL, 0.0)
+    let k = Regs { at: r.link(1).bits }
+    r.set(i.target(), last)
     let pc = pc.on(1)
     go! {}
 }

@@ -479,13 +479,14 @@ fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
             }
         }
     }
+    found.told(mut vm)
     loop {
         let (from, end) = (found.found.from(), found.found.end())
-        found.told(mut vm)
+        vm.regexps.told.from = from
         let v = found.piece(mut vm, from, end)?
         vm.array_push(a, v)?
         let next = found.after()
-        if !found.find(mut vm, next, sticky)? { return a.value() }
+        if !found.find_here(mut vm, next, sticky)? { return a.value() }
     }
 }
 

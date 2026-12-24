@@ -82,7 +82,7 @@ impl Walk {
     {
         let (i, w, pc) = (self.word(at), self.word(at + 1), at + 1)
         let (a, high) = (field_a(i), high_half(i))
-        if is_op(i, Op.No) || is_op(i, Op.Match) || is_op(i, Op.Fail) { return }
+        if is_among(i, Op.No, Op.Fail) { return }
         self.other(i, w, pc, a, high)
     }
     fn plain(self, i: u64) -> bool {
@@ -347,7 +347,7 @@ pub fn is_sound(program: Program) -> bool
         left: []
     }
     walk.must(program.groups() * 2 <= walk.regs)
-    walk.must(!program.crosses())
+    walk.must(program.has_last())
     if !program.is_direct(None) {
         let x = high_half(program.code[2])
         if program.is_direct(Text) { walk.holds_text(x) } else { walk.holds_set(x, 0) }
@@ -355,7 +355,6 @@ pub fn is_sound(program: Program) -> bool
         walk.goes(HEADER)
     }
     walk.goes(program.body())
-    walk.goes(program.last() as usize)
     while walk.left.pop() is Some(at) { walk.step(at) }
     walk.is_sound
 }

@@ -2,15 +2,14 @@ use builtin_regexp.{STATEFUL, seek}
 use elements.Extent
 use frame.{Regs, Slot}
 use gc.{alloc_headed, barrier, barrier_cell}
-use layout.{Gc, Link, Object, Pattern, RegExp, STR_LATIN1, Text, Thrown}
-use raw.{items_at, peek}
-use regexp.begin_in
+use layout.{Gc, Link, Object, Pattern, RegExp, Text, Thrown}
+use raw.{peek, store_lanes}
 use regexp_code.{Found, UNSET, Words}
-use regexp_compile.{CAPTURES, WIDE}
+use regexp_compile.CAPTURES
 use regexp_parse.{INDICES, STICKY}
 use regexp_room.bytes_of
-use regexps.{NAMES_INLINE, Search, Told, Watched, find_again, search_open}
-use std.cpu.{likely, unlikely}
+use regexps.{NAMES_INLINE, Search, search_open}
+use std.cpu.unlikely
 use string.{short_piece_near, slice}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
@@ -86,17 +85,25 @@ pub fn pieces<const WAY: u8>(
 )
     fails Thrown
 {
-    let most = (NEAR - 1) >> wide * 8
+    let most = (NEAR - 1) >> (wide & 1) * 8
     var (at, to) = (words, to)
     loop {
         let (low, high) = (at.word(0) as usize, at.word(1) as usize)
         let size = high -% low
         var made: Gc<Text>? = None
         if size -% 2 < most { made = short_piece_near(mut vm, bytes, low, size) }
+        if low | high == UNSET as usize {
+            loop {
+                Slot { at: to }.set(UNDEFINED)
+                to +%= 8
+                if to == end { return }
+                at = at.on(2)
+                if at.word(0) != UNSET { break }
+            }
+            continue
+        }
         let v = if made is Some(made) {
             made.value()
-        } else if low | high == UNSET as usize {
-            UNDEFINED
         } else if size == 1 && wide == 0 {
             vm.atoms.char(peek(bytes, low)).value()
         } else if size == 0 {
@@ -184,23 +191,28 @@ fn array_far(mut vm: Vm, n: usize, extra: usize) -> Gc<Object>
     vm.storage_grow(a, MATCH_SLOTS, n)?
     a.to<u64>().write(vm.regexps.match_heads[extra % 2])
     barrier_cell(mut vm, a.cell())
-    for i in 0..n { a.element(i as u32).set(EMPTY) }
+    let empty: Simd<u64, 4> = Simd.splat(EMPTY.bits)
+    let (all, some) = (a.element(0).at, n & ~3)
+    for i in 0..some / 4 { store_lanes(all +% i as u64 *% 32, empty) }
+    for i in some..n { a.element(i as u32).set(EMPTY) }
     a.extent().now().len = n as u32
     a
 }
 
-@inline
-fn match_array(
+@noinline
+pub fn matched(
     mut vm: Vm,
     p: Gc<Pattern>,
     s: Gc<Text>,
     bytes: [u8],
     wide: u32,
-    words: Words,
     found: Found
 ) -> Value
     fails Thrown
 {
+    let room = vm.regexps.room
+    if !room.is_open() { return NULL }
+    let words = room.first()
     let (n, extra) = (p.groups as usize, p.flags % 2)
     let head = vm.regexps.match_heads[extra as usize]
     let a = if array_near(mut vm, n, head) is Some(a) {
@@ -237,23 +249,12 @@ pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8) -> Value
     let p = r.pattern
     let moves = p.has(STATEFUL)
     let at = if !moves { 0 } else if last.is_int() { max(last.to_int(), 0) as usize } else { far }
-    var (bytes, wide) = (items_at<u8>(s.bits +% 16, 0), 0u32)
-    if likely(s.is_flat()) {
-        wide = (s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
-        bytes = items_at<u8>(s.bits +% 16, (s.len as usize) << wide)
-    } else {
-        let (far, both) = bytes_of(vm.chars(s)?)
-        bytes = far
-        wide = both as u32
-    }
-    let how = p.flags & STICKY | ask | wide as u8 * WIDE
-    var found = begin_in(vm.regexps.room, Watched { p, halt: vm.halt() }, bytes, at, how)
-    if unlikely(!found.is_hit() && !found.is_miss()) {
-        found = find_again(mut vm, p, s, at, how, found)?
-    }
-    if moves { seek(mut vm, r, if found.is_hit() { found.end() } else { 0 })? }
-    let room = vm.regexps.room
-    if !found.is_hit() || !room.is_open() { return if ask == 0 { FALSE } else { NULL } }
-    vm.regexps.told = Told { text: s.link(), pattern: p.link(), from: found.from() }
-    if ask == 0 { TRUE } else { match_array(mut vm, p, s, bytes, wide, room.first(), found)? }
+    var search = search_open(mut vm, p, s)?
+    let hit = search.find(mut vm, at, p.flags & STICKY | ask)?
+    if moves { seek(mut vm, r, if hit { search.found.end() } else { 0 })? }
+    if !hit { return if ask == 0 { FALSE } else { NULL } }
+    search.told(mut vm)
+    if ask == 0 { return TRUE }
+    let (bytes, wide) = bytes_of(search.text)
+    matched(mut vm, p, s, bytes, wide as u32, search.found)?
 }
