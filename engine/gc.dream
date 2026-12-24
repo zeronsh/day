@@ -41,7 +41,7 @@ const SLICE_BYTES: i64 = 0x8000
 const SLICE_NANOS: u64 = 1_000_000
 const ONE_STEP_WORK: i64 = 24000
 const ONE_STEP_BYTES: i64 = 0x4_0000
-const SLICE_BLOCKS: u32 = 256
+const SLICE_BLOCKS: u32 = 64
 const SWEEP_STEP: u32 = 64
 const SPARE_MOST: i64 = 64
 pub const WORK_SHARE: usize = 4
@@ -307,7 +307,10 @@ fn cycle_begin(mut vm: Vm, full: bool) {
     vm.heap.codes.cut(0)
     passing_lift(mut vm.heap, full)
     if !full { return }
+    var used = vm.heap.count
     if !vm.heap.taken_last {
+        used = min(vm.heap.last_used, used)
+        vm.heap.last_used = vm.heap.count
         let tables = vm.heap.tables
         vm.heap.tables = Tables {
             marks: tables.last,
@@ -317,7 +320,7 @@ fn cycle_begin(mut vm: Vm, full: bool) {
         }
         vm.heap.taken_last = true
     }
-    vm.heap.tables.marks.clear(vm.heap.count as usize * MARK_WORDS as usize)
+    vm.heap.tables.marks.clear(used as usize * MARK_WORDS as usize)
     vm.heap.remembered.cut(0)
     cards_forget(mut vm.heap)
 }
