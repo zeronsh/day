@@ -407,10 +407,18 @@ pub fn op_get_prop_poly() {
 
 @op
 pub fn op_get_prop_mega() {
-    let Some(slot) = mega_get(vm, r.get(i.b()), Key { bits: k.get(i.c()).bits }, m) else {
-        jump! { op_get_prop_mega_miss }
+    let v = r.get(i.b())
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
+    let tag = tag_of(shape_in(v), Key { bits: k.get(i.c()).bits })
+    let e = entry(vm.gets, tag)
+    if unlikely(e.tag != tag) { jump! { op_get_prop_mega_miss } }
+    if e.epoch != OWN {
+        if unlikely(e.epoch != vm.proto_epoch) { jump! { op_get_prop_mega_miss } }
+        let given = Slot { at: e.at }.get()
+        let pc = pc.on(2)
+        give! { given }
     }
-    let given = slot.get()
+    let given = at_offset(Gc.at(v.bits), e.at as i64).get()
     let pc = pc.on(2)
     give! { given }
 }

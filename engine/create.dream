@@ -45,18 +45,18 @@ macro pairs(input: Tokens) -> Code {
     quote {
         {
             let (from, to, pairs) = ($(parts[0]), $(parts[1]), $(parts[2]))
-            if likely(pairs > 0) {
-                copy_pair(from, to, 0)
-                if pairs > 1 {
-                    copy_pair(from, to, 2)
-                    if unlikely(pairs > 2) { copy_long(from, to, pairs) }
-                }
+            copy_pair(from, to, 0)
+            if pairs > 1 {
+                copy_pair(from, to, 2)
+                if unlikely(pairs > 2) { copy_long(from, to, pairs) }
             }
         }
     }
 }
 
-pub fn copy_pairs(from: Regs, to: Regs, pairs: u64) { pairs! { from, to, pairs } }
+pub fn copy_pairs(from: Regs, to: Regs, pairs: u64) {
+    if likely(pairs > 0) { pairs! { from, to, pairs } }
+}
 
 pub const FEW: u64 = 8
 pub const ROW: u64 = 24
@@ -201,7 +201,7 @@ pub fn op_new_array() {
     a.now().bf = to.at as usize
     to.set_link(1, Value { bits: n | (n | 1) << 32 })
     to.put(0, values.pick(0))
-    pairs! { values.above(1), to.above(1), n / 2 }
+    if likely(n > 1) { pairs! { values.above(1), to.above(1), n / 2 } }
     if n % 2 == 0 { to.put(n, EMPTY) }
     go! {}
 }
