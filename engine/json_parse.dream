@@ -1,13 +1,13 @@
 use calls.{stack_low, too_deep}
 use chars.{Chars, is_latin1}
+use chars.Chars.{Narrow, Wide}
 use create.array_from
 use elements.nothing
 use frame.Regs
 use gc.alloc_headed
 use json_node.{LOOSE, Node, ROOT}
 use json_text.{
-    Body, JsonError, Letter, Number, is_space, number, plain_end, skip, skip_run, special,
-    string_scan, unescape, word
+    Body, JsonError, Number, number, plain_end, skip, skip_run, special, string_scan, unescape, word
 }
 use key.Key
 use layout.{Gc, Object, Text, Thrown}
@@ -30,53 +30,64 @@ const TRUE_TEXT: [u8] = b"true"
 const FALSE_TEXT: [u8] = b"false"
 const NULL_TEXT: [u8] = b"null"
 
-pub trait Source: Letter {
-    fn chars(text: [Self]) -> Chars
-    fn start(text: [Self], at: usize) -> Simd<u8, 16>
-    fn short(mut vm: Vm, text: [Self], from: usize) -> (Value, usize)?
-        requires from <= text.len
-        ensures result is Some(r) implies r.1 <= text.len
-        fails Thrown
+pub struct Source {
+    pub text: [u8]
+    pub whole: Chars
+    invariant whole.len() == text.len
 }
 
-impl Source for u8 {
-    @inline
-    fn chars(text: [u8]) -> Chars { Chars.Narrow(text) }
-    @inline
-    fn start(text: [u8], at: usize) -> Simd<u8, 16> { look(text, at) }
-    @inline
-    fn short(mut vm: Vm, text: [u8], from: usize) -> (Value, usize)?
-        fails Thrown
-    {
-        let units = look<u8, 32>(text, from)
-        let n = special(units).mask().trailing_zeros() as usize
-        if unlikely(from + n >= text.len || text[from + n] != b'"') { return None }
-        if n <= 1 {
-            return Some((
-                if n == 0 { vm.empty().value() } else { vm.atoms.char(text[from]).value() },
-                from + n + 1
-            ))
-        }
-        let s = new_narrow(mut vm, n)?
-        drop_at(s.bits + 16, look<u8, 16>(text, from))
-        if n > 16 { drop_at(s.bits + 32, look<u8, 16>(text, from + 16)) }
-        Some((s.value(), from + n + 1))
+pub fn source_of(mut vm: Vm, s: Gc<Text>) -> Source from s
+    fails Thrown
+{
+    let whole = vm.chars(s)?
+    match whole {
+        Narrow(text) => Source { text, whole }
+        Wide(units) => Source { text: narrowed(mut vm, units)?, whole }
     }
 }
 
-impl Source for u16 {
-    @inline
-    fn chars(text: [u16]) -> Chars { Chars.Wide(text) }
-    @inline
-    fn start(text: [u16], at: usize) -> Simd<u8, 16> {
-        look<u16, 16>(text, at).min(Simd.splat(255)).to<u8>()
-    }
-    @inline
-    fn short(mut vm: Vm, text: [u16], from: usize) -> (Value, usize)?
-        fails Thrown
+@noinline
+fn narrowed(mut vm: Vm, units: [u16]) -> [u8] from units
+    ensures result.len == units.len
+    fails Thrown
+{
+    let twin = new_narrow(mut vm, units.len)?
+    var i = 0usize
+    while i < units.len
+        decreases units.len - i
     {
-        None
+        let few = look<u16, 16>(units, i).min(Simd.splat(255)).to<u8>()
+        drop_at(twin.bits +% 16 +% i as u64, few)
+        i += 16
     }
+    twin.narrow(0, units.len)
+}
+
+@inline
+fn short(mut vm: Vm, text: [u8], from: usize, wide: bool) -> (Value, usize)?
+    requires from <= text.len
+    ensures result is Some(r) implies r.1 <= text.len
+    fails Thrown
+{
+    let units = look<u8, 32>(text, from)
+    let n = special(units).mask().trailing_zeros() as usize
+    if unlikely(from + n >= text.len || text[from + n] != b'"') { return None }
+    if unlikely(wide) && has_far(units, n) { return None }
+    if n <= 1 {
+        return Some((
+            if n == 0 { vm.empty().value() } else { vm.atoms.char(text[from]).value() },
+            from + n + 1
+        ))
+    }
+    let s = new_narrow(mut vm, n)?
+    drop_at(s.bits + 16, look<u8, 16>(text, from))
+    if n > 16 { drop_at(s.bits + 32, look<u8, 16>(text, from + 16)) }
+    Some((s.value(), from + n + 1))
+}
+
+@inline
+fn has_far(units: Simd<u8, 32>, n: usize) -> bool {
+    units.lanes_eq(Simd.splat(255)).mask() as u64 & (1u64 << n as u32 % 64) - 1 != 0
 }
 
 struct Found {
@@ -86,10 +97,10 @@ struct Found {
 }
 
 @inline
-fn unit<T: Letter>(text: [T], i: usize) -> u32
+fn unit(text: [u8], i: usize) -> u32
     ensures result != 0 implies i < text.len
 {
-    if likely(i < text.len) { text[i].code() } else { 0 }
+    if likely(i < text.len) { text[i] as u32 } else { 0 }
 }
 
 @cold
@@ -121,10 +132,10 @@ pub fn refused(mut vm: Vm, text: Chars, why: JsonError) -> Thrown {
 }
 
 macro same_name(n: Tokens) -> Code {
-    let (text, t, at) = (Code.ident("text"), Code.ident("T"), Code.ident("i"))
+    let (text, at) = (Code.ident("text"), Code.ident("i"))
     quote {
         if $at <= $text.len &&
-            ~$t.start($text, $at).lanes_eq(Simd.load($n.text)).mask() & $n.want as u32 == 0
+            ~look<u8, 16>($text, $at).lanes_eq(Simd.load($n.text)).mask() & $n.want as u32 == 0
         {
             if unlikely($n.step > 16) {
                 hits_long($text, $at, $n)
@@ -138,22 +149,23 @@ macro same_name(n: Tokens) -> Code {
 }
 
 @noinline
-fn hits_long<T: Source>(text: [T], at: usize, n: Gc<Node>) -> bool {
+fn hits_long(text: [u8], at: usize, n: Gc<Node>) -> bool {
     let Some(s) = n.key.text() else { return false }
     let len = s.len as usize
     if !n.plain || at >= text.len || text.len - at < len + 3 { return false }
-    T.chars(text[at + 1..at + 1 + len]).equal(Chars.Narrow(s.narrow(0, len))) &&
-        text[at + 1 + len].code() == QUOTE &&
-        text[at + 2 + len].code() == b':' as u32
+    text[at + 1..at + 1 + len] == s.narrow(0, len) &&
+        text[at + 1 + len] == b'"' &&
+        text[at + 2 + len] == b':'
 }
 
 @noinline
-fn key_find<T: Source>(mut vm: Vm, text: [T], i: usize, parent: u32) -> Found
-    requires i <= text.len
+fn key_find(mut vm: Vm, source: Source, i: usize, parent: u32) -> Found
+    requires i <= source.text.len
     fails Thrown
 {
-    if i == text.len { fail refused(mut vm, T.chars(text), JsonError.End) }
-    if text[i].code() != QUOTE { fail refused(mut vm, T.chars(text), JsonError.Token(i)) }
+    let text = source.text
+    if i == text.len { fail refused(mut vm, source.whole, JsonError.End) }
+    if text[i] != b'"' { fail refused(mut vm, source.whole, JsonError.Token(i)) }
     if parent != LOOSE {
         var n = vm.node(parent).child as u32
         for _ in 0..TRIES {
@@ -167,62 +179,65 @@ fn key_find<T: Source>(mut vm: Vm, text: [T], i: usize, parent: u32) -> Found
     }
     let end = plain_end(text, i + 1)
     var next = end + 1
-    let key = if end < text.len && text[end].code() == QUOTE {
-        vm.key_of_chars(T.chars(text[i + 1..end]))?
+    let key = if end < text.len && text[end] == b'"' {
+        vm.key_of_chars(source.whole.sub(i + 1, end))?
     } else {
-        let (s, after) = string_long(mut vm, text, i + 1)?
+        let (s, after) = string_long(mut vm, source, i + 1)?
         next = after
         vm.key_of(s)?
     }
-    placed(mut vm, T.chars(text), next, parent, key)?
+    placed(mut vm, source, next, parent, key)?
 }
 
 @noinline
-fn placed(mut vm: Vm, text: Chars, from: usize, parent: u32, key: Key) -> Found
+fn placed(mut vm: Vm, source: Source, from: usize, parent: u32, key: Key) -> Found
     fails Thrown
 {
-    var next = from
-    while is_space(text.at_or(next) as u32) { next +%= 1 }
-    if text.at_or(next) != b':' as u16 {
-        let why = if next < text.len() { JsonError.Token(next) } else { JsonError.End }
-        fail refused(mut vm, text, why)
+    let text = source.text
+    var next = skip(text, min(from, text.len))
+    if unit(text, next) != b':' as u32 {
+        let why = if next < text.len { JsonError.Token(next) } else { JsonError.End }
+        fail refused(mut vm, source.whole, why)
     }
-    next +%= 1
+    next += 1
     if parent == LOOSE || key.is_index() { return Found { node: LOOSE, key, at: next } }
     let known = vm.node_find(parent, key)
     Found { node: if known != 0 { known } else { vm.node_new(parent, key)? }, key, at: next }
 }
 
 @noinline
-pub fn string_long<T: Source>(mut vm: Vm, text: [T], from: usize) -> (Gc<Text>, usize)
-    requires from <= text.len
-    ensures result.1 <= text.len
+pub fn string_long(mut vm: Vm, source: Source, from: usize) -> (Gc<Text>, usize)
+    requires from <= source.text.len
+    ensures result.1 <= source.text.len
     fails Thrown
 {
-    let body = string_scan(text, from) catch { why => fail refused(mut vm, T.chars(text), why) }
-    (string_made(mut vm, T.chars(text[from..body.end]), body)?, body.end + 1)
+    let text = source.text
+    let body = string_scan(text, from) catch { why => fail refused(mut vm, source.whole, why) }
+    let units = source.whole.sub(from, body.end)
+    let made = if likely(body.units == units.len()) {
+        text_of(mut vm, units)?
+    } else {
+        string_spelled(mut vm, text[from..body.end], units, body)?
+    }
+    (made, body.end + 1)
 }
 
 @noinline
-fn string_made(mut vm: Vm, units: Chars, body: Body) -> Gc<Text>
+fn string_spelled(mut vm: Vm, text: [u8], whole: Chars, body: Body) -> Gc<Text>
     fails Thrown
 {
-    if body.units == units.len() { return text_of(mut vm, units)? }
-    if body.wide || units is Wide(all) && !is_latin1(all) {
+    if whole is Wide(units) && units.len == text.len && !is_latin1(units) {
         let s = new_wide(mut vm, body.units)?
-        var room = s.wide_room(0, body.units)
-        match units {
-            Narrow(bytes) => unescape(bytes, mut room)
-            Wide(all) => unescape(all, mut room)
-        }
+        unescape(text, units, mut s.wide_room(0, body.units))
+        return s
+    }
+    if body.wide {
+        let s = new_wide(mut vm, body.units)?
+        unescape(text, text, mut s.wide_room(0, body.units))
         return s
     }
     let s = new_narrow(mut vm, body.units)?
-    var room = s.narrow_room(0, body.units)
-    match units {
-        Narrow(bytes) => unescape(bytes, mut room)
-        Wide(all) => unescape(all, mut room)
-    }
+    unescape(text, text, mut s.narrow_room(0, body.units))
     if body.units == 1 { return vm.atoms.char(s.narrow(0, 1)[0]) }
     s
 }
@@ -294,7 +309,7 @@ fn top_at(mut vm: Vm, sp: Regs) { vm.top = sp.at }
 fn span(from: Regs, to: Regs) -> u64 { (to.at -% from.at) / 8 }
 
 @inline
-fn solid<T: Source>(text: [T], i: usize) -> (usize, u32)
+fn solid(text: [u8], i: usize) -> (usize, u32)
     ensures result.1 != 0 implies result.0 < text.len
 {
     let c = unit(text, i)
@@ -304,11 +319,11 @@ fn solid<T: Source>(text: [T], i: usize) -> (usize, u32)
 }
 
 @noinline
-fn opened<T: Source>(mut vm: Vm, text: [T], i: usize, home: u32, sp: Regs) -> (u32, usize)
+fn opened(mut vm: Vm, source: Source, i: usize, home: u32, sp: Regs) -> (u32, usize)
     fails Thrown
 {
-    if i > text.len { fail refused(mut vm, T.chars(text), JsonError.End) }
-    let found = key_find(mut vm, text, i, ROOT)?
+    if i > source.text.len { fail refused(mut vm, source.whole, JsonError.End) }
+    let found = key_find(mut vm, source, i, ROOT)?
     if found.node == LOOSE {
         sp.set_link(1, vm.object_new(vm.protos.object)?.value())
         sp.put(0, found.key.value())
@@ -319,18 +334,11 @@ fn opened<T: Source>(mut vm: Vm, text: [T], i: usize, home: u32, sp: Regs) -> (u
 }
 
 @noinline
-fn followed<T: Source>(
-    mut vm: Vm,
-    text: [T],
-    i: usize,
-    parent: u32,
-    fp: Regs,
-    sp: Regs
-) -> (u32, usize)
+fn followed(mut vm: Vm, source: Source, i: usize, parent: u32, fp: Regs, sp: Regs) -> (u32, usize)
     fails Thrown
 {
-    if i > text.len { fail refused(mut vm, T.chars(text), JsonError.End) }
-    let found = key_find(mut vm, text, i, parent)?
+    if i > source.text.len { fail refused(mut vm, source.whole, JsonError.End) }
+    let found = key_find(mut vm, source, i, parent)?
     if found.node != LOOSE {
         vm.node(parent).now().next = found.node as u16
     } else {
@@ -364,9 +372,11 @@ fn flushed(mut vm: Vm, fp: Regs, count: u64) -> Value
     fp.link(1)
 }
 
-pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
+pub fn parsed(mut vm: Vm, source: Source) -> Value
     fails Thrown
 {
+    let text = source.text
+    let wide = source.whole is Wide(_)
     vm.nodes_open()?
     let base = Regs { at: vm.top }
     var (fp, sp) = (base, base)
@@ -390,10 +400,10 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                 if first && c == 125 {
                     v = blank(mut vm, false)?
                 } else if first {
-                    (node, i) = opened(mut vm, text, i, node, sp)?
+                    (node, i) = opened(mut vm, source, i, node, sp)?
                     if node == LOOSE { sp = sp.above(1) }
                 } else {
-                    (node, i) = followed(mut vm, text, i, node, fp, sp)?
+                    (node, i) = followed(mut vm, source, i, node, fp, sp)?
                     if node == LOOSE { sp = fp.above(1) }
                 }
             }
@@ -402,17 +412,17 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
             (i, c) = solid(text, i)
             if c == QUOTE {
                 top_at(mut vm, sp)
-                if T.short(mut vm, text, i + 1)? is Some((s, next)) {
+                if short(mut vm, text, i + 1, wide)? is Some((s, next)) {
                     v = s
                     i = next
                 } else {
-                    let (s, next) = string_long(mut vm, text, i + 1)?
+                    let (s, next) = string_long(mut vm, source, i + 1)?
                     v = s.value()
                     i = next
                 }
             } else if c -% 48 <= 9 || c == 45 {
                 let (x, next) = number(text, i) catch {
-                    why => fail refused(mut vm, T.chars(text), why)
+                    why => fail refused(mut vm, source.whole, why)
                 }
                 v = match x {
                     Whole(whole) => Value.int(whole)
@@ -445,9 +455,9 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                 } else if c == b'n' as u32 {
                     (NULL_TEXT, NULL)
                 } else {
-                    fail refused(mut vm, T.chars(text), JsonError.Token(i))
+                    fail refused(mut vm, source.whole, JsonError.Token(i))
                 }
-                i = word(text, i, wanted) catch { why => fail refused(mut vm, T.chars(text), why) }
+                i = word(text, i, wanted) catch { why => fail refused(mut vm, source.whole, why) }
                 v = named
                 c = 0
             }
@@ -467,7 +477,7 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
             sp = sp.above(1)
             if node >= ROW {
                 if node >= TOP {
-                    if i < text.len { fail refused(mut vm, T.chars(text), JsonError.Token(i)) }
+                    if i < text.len { fail refused(mut vm, source.whole, JsonError.Token(i)) }
                     top_at(mut vm, base)
                     return v
                 }
@@ -480,7 +490,7 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                     }
                     break
                 }
-                if t != 93 { fail refused(mut vm, T.chars(text), JsonError.Token(i)) }
+                if t != 93 { fail refused(mut vm, source.whole, JsonError.Token(i)) }
                 top_at(mut vm, sp)
                 v = if likely(fp.link(1).is_empty()) {
                     array_from(mut vm, fp, span(fp, sp))?
@@ -498,7 +508,7 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                     awaited = NEXT_KEY
                     break
                 }
-                if t != 125 { fail refused(mut vm, T.chars(text), JsonError.Token(i)) }
+                if t != 125 { fail refused(mut vm, source.whole, JsonError.Token(i)) }
                 if likely(node != LOOSE) {
                     sp.put(0, EMPTY)
                     v = object_made(mut vm, fp, node)?

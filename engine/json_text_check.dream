@@ -91,31 +91,51 @@ fn text_for(mut dice: Dice, wide: bool) -> Vec<u16>
     text
 }
 
-fn check_string<T: Letter>(text: [T], wide: [u16], from: usize)
+fn saturated(text: [u16]) -> Vec<u8>
     needs Alloc
 {
-    if from > text.len { panic("too far") }
-    let after = followed_by_junk(text)
-    let found = try string_scan(after[..text.len], from)
+    var bytes: Vec<u8> = [34; text.len + JUNK]
+    for i in 0..text.len { bytes[i] = min(text[i], 255) as u8 }
+    bytes
+}
+
+fn check_unescape<S: Letter>(text: [u8], whole: [S], units: [u16], narrow: bool)
+    requires whole.len == text.len
+    needs Alloc
+{
+    let n = units.len
+    var room: Vec<u16> = [7; n + 3]
+    unescape(text, whole, mut room[..n])
+    expect room[..n] == units && room[n..] == [7, 7, 7]
+    if !narrow { return }
+    var bytes: Vec<u8> = [7; n + 3]
+    unescape(text, whole, mut bytes[..n])
+    for i in 0..n { expect bytes[i] as u16 == units[i] }
+    expect bytes[n..] == [7, 7, 7]
+}
+
+fn check_string(wide: [u16], from: usize)
+    needs Alloc
+{
+    if from > wide.len { panic("too far") }
+    let all = saturated(wide)
+    let text = all[..wide.len]
+    let found = try string_scan(text, from)
     match try plain_string(wide, from) {
         Err(e) => expect found == Err(e)
         Ok(units) => {
             let body = found else { panic("refused") }
             let n = units.len - 1
             expect body.units == n && body.end as u16 == units[n] - 1
-            let all = followed_by_junk(text[from..body.end])
-            let written = all[..body.end - from]
-            var room: Vec<u16> = [7; n + 3]
-            unescape(written, mut room[..n])
-            expect room[..n] == units[..n] && room[n..] == [7, 7, 7]
-            if !body.wide && T.of(0xffff).code() == 255 {
-                for x in units[..n] { expect x < 256 }
-                var narrow: Vec<u8> = [7; n + 3]
-                unescape(written, mut narrow[..n])
-                for i in 0..n { expect narrow[i] as u16 == units[i] }
-                expect narrow[n..] == [7, 7, 7]
+            let far = wide[from..body.end].iter().any(|c| c > 255)
+            let whole = followed_by_junk(wide[from..body.end])
+            let size = body.end - from
+            check_unescape<u16>(text[from..body.end], whole[..size], units[..n], false)
+            if !far {
+                let bytes = text[from..body.end]
+                check_unescape<u8>(bytes, bytes, units[..n], !body.wide)
             }
-            expect body.wide == (body.end - from != n && escapes_wide(wide[from..body.end]))
+            expect body.wide == (size != n && escapes_wide(wide[from..body.end]))
         }
     }
 }
@@ -134,13 +154,7 @@ test "strings are read as by the plain reader" {
     var dice = Dice { state: 3 }
     for round in 0..40000usize {
         let text = text_for(mut dice, round % 2 == 1)
-        let from = dice.next(text.len + 1)
-        check_string<u16>(text, text, from)
-        if round % 2 == 0 {
-            var bytes: Vec<u8> = []
-            for c in text { bytes.push(c as u8) }
-            check_string<u8>(bytes, text, from)
-        }
+        check_string(text, dice.next(text.len + 1))
     }
 }
 
@@ -171,17 +185,8 @@ test "white space" {
         while i < text.len && (text[i] == 32 || text[i] == 10 || text[i] == 13 || text[i] == 9) {
             i += 1
         }
-        var wide: Vec<u16> = []
-        for c in text { wide.push(c as u16) }
-        let n = text.len
-        let narrow = followed_by_junk(text)
-        wide = followed_by_junk(wide)
-        expect skip<u8>(narrow[..n], from) == i && skip<u16>(wide[..n], from) == i
-        if from < n {
-            wide[from] += 0x2000
-            expect skip<u16>(wide[..n], from) == from
-            expect plain_end<u16>(wide[..n], from) > from
-        }
+        let (n, all) = (text.len, followed_by_junk(text))
+        expect skip(all[..n], from) == i
     }
 }
 
@@ -202,19 +207,16 @@ fn check_number(text: str, wanted: Result<(Number, usize), JsonError>)
     let spaces = "                    "
     for tail in ["", ",", "]", spaces] {
         let whole = "{text}{tail}"
-        var wide: Vec<u16> = []
-        for c in whole.bytes() { wide.push(c as u16) }
-        if whole.bytes().len == 0 || wide.len == 0 { panic("empty") }
-        let (n, narrow) = (wide.len, followed_by_junk(whole.bytes()))
-        wide = followed_by_junk(wide)
-        for found in [try number<u8>(narrow[..n], 0), try number<u16>(wide[..n], 0)] {
-            match (found, wanted) {
-                (Ok((a, i)), Ok((b, k))) => expect same(a, b) && i == k
-                (Err(End), Err(End)) => expect tail.len == 0
-                (Err(e), Err(End)) => expect tail.len > 0 && e == Token(text.len)
-                (Err(a), Err(b)) => expect a == b
-                _ => panic("{whole}: {found:?}")
-            }
+        let n = whole.len
+        if n == 0 { panic("empty") }
+        let all = followed_by_junk(whole.bytes())
+        let found = try number(all[..n], 0)
+        match (found, wanted) {
+            (Ok((a, i)), Ok((b, k))) => expect same(a, b) && i == k
+            (Err(End), Err(End)) => expect tail.len == 0
+            (Err(e), Err(End)) => expect tail.len > 0 && e == Token(text.len)
+            (Err(a), Err(b)) => expect a == b
+            _ => panic("{whole}: {found:?}")
         }
     }
 }
@@ -289,17 +291,14 @@ test "words" {
         for tail in ["", ",", "         "] {
             let whole = "{wanted}{tail}"
             for k in 0..wanted.len {
-                expect (try word<u8>(whole.bytes()[..k + 1], 0, wanted.bytes())) ==
+                expect (try word(whole.bytes()[..k + 1], 0, wanted.bytes())) ==
                     (if k + 1 == wanted.len { Ok(wanted.len) } else { Err(End) })
                 var bad: Vec<u8> = whole.bytes().to_vec()
                 if k == 0 { continue }
                 bad[k] = b'_'
-                expect (try word<u8>(bad, 0, wanted.bytes())) == Err(Token(k))
+                expect (try word(bad, 0, wanted.bytes())) == Err(Token(k))
             }
-            var wide: Vec<u16> = []
-            for c in whole.bytes() { wide.push(c as u16) }
-            expect (try word<u16>(wide, 0, wanted.bytes())) == Ok(wanted.len)
-            expect (try word<u8>(whole.bytes(), 0, wanted.bytes())) == Ok(wanted.len)
+            expect (try word(whole.bytes(), 0, wanted.bytes())) == Ok(wanted.len)
         }
     }
 }

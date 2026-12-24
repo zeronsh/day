@@ -1,8 +1,7 @@
-use builtin_json.text_parsed
 use callback.{Callback, callback_open}
 use calls.{native_low, too_deep}
-use chars.Chars
-use json_parse.string_long
+use json_parse.{Source, parsed, source_of, string_long}
+use json_text.skip
 use key.{Key, NONE}
 use keys.{STRINGS, own_keys}
 use layout.{Gc, Link, OBJECT, Object, SLOW_ELEMENTS, Text, Thrown}
@@ -29,21 +28,21 @@ fn part(list: Gc<Object>, record: i64, which: i64) -> Value {
 @inline
 fn next_of(list: Gc<Object>, record: i64) -> i64 { part(list, record, NEXT).to_int() as i64 }
 
-fn unit(text: Chars, i: usize) -> u32 { text.at_or(i) as u32 }
+fn unit(text: [u8], i: usize) -> u32 { if i < text.len { text[i] as u32 } else { 0 } }
 
 fn is_digital(c: u32) -> bool { c -% 48 <= 9 || c == 43 || c == 45 || c == 46 || c | 32 == 101 }
 
-fn value_end(text: Chars, i: usize) -> usize {
+fn value_end(text: [u8], i: usize) -> usize {
     let c = unit(text, i)
     var end = i +| 1
     if c == b'"' as u32 {
-        while end < text.len() && unit(text, end) != c {
+        while end < text.len && unit(text, end) != c {
             end +|= if unit(text, end) == b'\\' as u32 { 2 } else { 1 }
         }
         return end +| 1
     }
     let named = c >= b'a' as u32
-    while end < text.len() && (is_digital(unit(text, end)) || named && unit(text, end) -% 97 < 26) {
+    while end < text.len && (is_digital(unit(text, end)) || named && unit(text, end) -% 97 < 26) {
         end += 1
     }
     end
@@ -55,16 +54,13 @@ fn held(mut vm: Vm, v: Value, key: Key) -> Value
     if v.object() is Some(o) && vm.get_own(o, key)? is Some(own) { own.value } else { EMPTY }
 }
 
-fn past(text: Chars, from: usize) -> usize {
-    var i = from
-    while i < text.len() && unit(text, i) <= 32 { i += 1 }
-    i
-}
+fn past(text: [u8], from: usize) -> usize { skip(text, min(from, text.len)) }
 
-fn recorded(mut vm: Vm, text: Chars, list: Gc<Object>, from: usize, v: Value, key: Key) -> usize
+fn recorded(mut vm: Vm, source: Source, list: Gc<Object>, from: usize, v: Value, key: Key) -> usize
     fails Thrown
 {
     if native_low(vm) { fail too_deep(mut vm) }
+    let text = source.text
     let start = past(text, from)
     let record = list.count() / PARTS
     vm.array_extend(list, [v, key.value(), Value.int(start as i32), Value.int(0)])?
@@ -76,15 +72,12 @@ fn recorded(mut vm: Vm, text: Chars, list: Gc<Object>, from: usize, v: Value, ke
         while i < text.len && unit(text, i) != c + 2 {
             var name = Key.of_index(n)
             if c == b'{' as u32 {
-                let (s, after) = match text {
-                    Narrow(bytes) => string_long(mut vm, bytes, i + 1)?
-                    Wide(units) => string_long(mut vm, units, i + 1)?
-                }
+                let (s, after) = string_long(mut vm, source, min(i + 1, text.len))?
                 name = vm.key_of(s)?
                 i = past(text, after) +% 1
             }
             let child = held(mut vm, v, name)?
-            i = past(text, recorded(mut vm, text, list, i, child, name)?)
+            i = past(text, recorded(mut vm, source, list, i, child, name)?)
             n +%= 1
             if unit(text, i) == b',' as u32 { i = past(text, i +% 1) }
         }
@@ -105,6 +98,7 @@ fn recorded(mut vm: Vm, text: Chars, list: Gc<Object>, from: usize, v: Value, ke
 struct Reviver {
     run: Callback
     text: Gc<Text>
+    units: [u8]
     list: Gc<Object>
 }
 
@@ -197,8 +191,7 @@ impl Reviver {
     {
         let text = self.text
         let from = part(self.list, record, START).to_int() as usize
-        let units = vm.chars(text)?
-        let to = min(value_end(units, from), units.len())
+        let to = min(value_end(self.units, from), self.units.len)
         if from > to { return UNDEFINED }
         slice(mut vm, text, from, to)?.value()
     }
@@ -248,14 +241,15 @@ impl Reviver {
 pub fn text_revived(mut vm: Vm, text: Gc<Text>, reviver: Value) -> Value
     fails Thrown
 {
-    let v = text_parsed(mut vm, text)?
+    let source = source_of(mut vm, text)?
+    let v = parsed(mut vm, source)?
     let list = vm.array_new(0)?
-    let units = vm.chars(text)?
-    let _ = recorded(mut vm, units, list, 0, v, NONE)?
+    let _ = recorded(mut vm, source, list, 0, v, NONE)?
     let root = vm.object_new(vm.protos.object, 1)?
     vm.put(root, vm.names.empty, v)?
     let run = callback_open(mut vm, reviver, UNDEFINED, 3)?
-    let done = Reviver { run, text, list }.revived(mut vm, root, vm.names.empty, 0)?
+    let done =
+        Reviver { run, text, units: source.text, list }.revived(mut vm, root, vm.names.empty, 0)?
     run.close(mut vm)
     done
 }

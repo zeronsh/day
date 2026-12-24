@@ -1,5 +1,5 @@
 use chars.Chars
-use json_parse.parsed
+use json_parse.{parsed, source_of}
 use json_revive.text_revived
 use json_write.written
 use layout.{Gc, Link, NUMBER, Object, RAW_JSON, STRING_OBJECT, Text, Thrown, Wrapper}
@@ -26,10 +26,8 @@ pub const JSON: [Member; 5] = [
 pub fn text_parsed(mut vm: Vm, text: Gc<Text>) -> Value
     fails Thrown
 {
-    match vm.chars(text)? {
-        Narrow(bytes) => parsed(mut vm, bytes)?
-        Wide(units) => parsed(mut vm, units)?
-    }
+    let source = source_of(mut vm, text)?
+    parsed(mut vm, source)?
 }
 
 fn json_parse(mut vm: Vm, this: Value, args: [Value]) -> Value

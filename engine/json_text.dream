@@ -1,5 +1,5 @@
 use base64.hex_value
-use chars.Chars
+use chars.Chars.Narrow
 use near.look
 use number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
@@ -63,35 +63,35 @@ fn lanes<T: Letter, const N: usize>(c: u8) -> Simd<T, N> { Simd<u8, N>.splat(c).
 pub fn is_space(c: u32) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
 
 @inline
-fn at<T: Letter>(text: [T], i: usize) -> u32
+fn at(text: [u8], i: usize) -> u32
     ensures result != 0 implies i < text.len
 {
-    if i < text.len { text[i].code() } else { 0 }
+    if i < text.len { text[i] as u32 } else { 0 }
 }
 
 trait Search {
-    fn stops<S: Letter>(v: Simd<S, 32>) -> u32
+    fn stops(v: Simd<u8, 32>) -> u32
 }
 
 struct Special {}
 
 impl Search for Special {
     @inline
-    fn stops<S: Letter>(v: Simd<S, 32>) -> u32 { special(v).mask() }
+    fn stops(v: Simd<u8, 32>) -> u32 { special(v).mask() }
 }
 
 struct Solid {}
 
 impl Search for Solid {
     @inline
-    fn stops<S: Letter>(v: Simd<S, 32>) -> u32 {
+    fn stops(v: Simd<u8, 32>) -> u32 {
         let spaces = v.lanes_eq(lanes(32)) | v.lanes_eq(lanes(13))
         ~(spaces | (v - lanes(9)).lanes_lt(lanes(2))).mask()
     }
 }
 
 @inline
-fn seek<X: Search, T: Letter>(text: [T], from: usize) -> usize
+fn seek<X: Search>(text: [u8], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
@@ -100,7 +100,7 @@ fn seek<X: Search, T: Letter>(text: [T], from: usize) -> usize
         invariant from <= i
         decreases text.len - i
     {
-        let found = X.stops<T>(look(text, i))
+        let found = X.stops(look(text, i))
         if likely(found != 0) { return min(i + found.trailing_zeros() as usize, text.len) }
         i += LANES
     }
@@ -108,7 +108,7 @@ fn seek<X: Search, T: Letter>(text: [T], from: usize) -> usize
 }
 
 @inline
-pub fn skip<T: Letter>(text: [T], from: usize) -> usize
+pub fn skip(text: [u8], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
@@ -116,12 +116,12 @@ pub fn skip<T: Letter>(text: [T], from: usize) -> usize
 }
 
 @noinline
-pub fn skip_run<T: Letter>(text: [T], from: usize) -> usize
+pub fn skip_run(text: [u8], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     if at(text, from) == 32 && at(text, from + 1) > 32 { return from + 1 }
-    seek<Solid, T>(text, from)
+    seek<Solid>(text, from)
 }
 
 @inline
@@ -130,15 +130,15 @@ pub fn special<T: Letter, const N: usize>(v: Simd<T, N>) -> Simd<T, N> {
 }
 
 @noinline
-pub fn plain_end<T: Letter>(text: [T], from: usize) -> usize
+pub fn plain_end(text: [u8], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    seek<Special, T>(text, from)
+    seek<Special>(text, from)
 }
 
 @inline
-pub fn string_scan<T: Letter>(text: [T], from: usize) -> Body
+pub fn string_scan(text: [u8], from: usize) -> Body
     requires from <= text.len
     ensures from <= result.end && result.end < text.len && result.units <= result.end - from
     fails JsonError
@@ -149,7 +149,7 @@ pub fn string_scan<T: Letter>(text: [T], from: usize) -> Body
 }
 
 @noinline
-fn string_rest<T: Letter>(text: [T], from: usize, first: usize) -> Body
+fn string_rest(text: [u8], from: usize, first: usize) -> Body
     requires from <= first && first <= text.len
     ensures from <= result.end && result.end < text.len && result.units <= result.end - from
     fails JsonError
@@ -160,14 +160,14 @@ fn string_rest<T: Letter>(text: [T], from: usize, first: usize) -> Body
         decreases text.len - i
     {
         let base = i
-        var found = Special.stops<T>(look(text, base))
+        var found = Special.stops(look(text, base))
         i += min(LANES, text.len - i)
         while found != 0
             invariant from <= base && base < i && i <= text.len
         {
             let at = base + found.trailing_zeros() as usize
             if at >= text.len { break }
-            let c = text[at].code()
+            let c = text[at] as u32
             if c == QUOTE { return Body { end: at, units: at - from -| dropped, wide } }
             if c != SLASH { fail Control(at) }
             let (next, big) = escape_end(text, at)?
@@ -184,7 +184,7 @@ fn string_rest<T: Letter>(text: [T], from: usize, first: usize) -> Body
 }
 
 @inline
-fn escape_end<T: Letter>(text: [T], i: usize) -> (usize, bool)
+fn escape_end(text: [u8], i: usize) -> (usize, bool)
     requires i < text.len
     ensures (result.0 == i + 2 || result.0 == i + 6) && result.0 <= text.len
     fails JsonError
@@ -203,10 +203,10 @@ fn escape_end<T: Letter>(text: [T], i: usize) -> (usize, bool)
 
 @cold
 @noinline
-fn bad_escape<T: Letter>(text: [T], from: usize) -> JsonError {
+fn bad_escape(text: [u8], from: usize) -> JsonError {
     if at(text, from) != b'u' as u32 { return if from < text.len { Escape(from) } else { End } }
     var i = from + 1
-    while i < text.len && is_hex(text[i].code()) { i += 1 }
+    while i < text.len && is_hex(text[i] as u32) { i += 1 }
     if i < text.len { Escape(i) } else { End }
 }
 
@@ -214,14 +214,14 @@ fn bad_escape<T: Letter>(text: [T], from: usize) -> JsonError {
 fn is_hex(c: u32) -> bool { c < 128 && hex_value(c as u8) < 16 }
 
 @inline
-fn hex_unit<T: Letter>(c: T) -> u32
+fn hex_unit(c: u8) -> u32
     ensures result <= 16
 {
-    if c.code() < 128 { hex_value(c.code() as u8) as u32 } else { 16 }
+    if c < 128 { hex_value(c) as u32 } else { 16 }
 }
 
 @noinline
-fn hex_four<T: Letter>(text: [T], i: usize) -> u32
+fn hex_four(text: [u8], i: usize) -> u32
     requires i <= text.len && text.len - i >= 4
 {
     let (a, b) = (hex_unit(text[i]), hex_unit(text[i + 1]))
@@ -231,14 +231,14 @@ fn hex_four<T: Letter>(text: [T], i: usize) -> u32
 }
 
 @inline
-pub fn word<T: Letter>(text: [T], from: usize, wanted: [u8]) -> usize
+pub fn word(text: [u8], from: usize, wanted: [u8]) -> usize
     requires from < text.len && wanted.len >= 4 && wanted.len <= 5
     ensures result == from + wanted.len && result <= text.len
     fails JsonError
 {
     let last = wanted.len - 4
     if likely(text.len - from >= wanted.len) {
-        if likely(T.four(text, from + last) == wanted.read<u32>(last)) {
+        if likely(text.read<u32>(from + last) == wanted.read<u32>(last)) {
             return from + wanted.len
         }
     }
@@ -246,7 +246,7 @@ pub fn word<T: Letter>(text: [T], from: usize, wanted: [u8]) -> usize
 }
 
 @noinline
-fn word_rest<T: Letter>(text: [T], from: usize, wanted: [u8]) -> usize
+fn word_rest(text: [u8], from: usize, wanted: [u8]) -> usize
     requires from < text.len
     ensures result == from + wanted.len && result <= text.len
     fails JsonError
@@ -255,68 +255,68 @@ fn word_rest<T: Letter>(text: [T], from: usize, wanted: [u8]) -> usize
         invariant from + k <= text.len
     {
         if from + k == text.len { fail End }
-        if text[from + k].code() != wanted[k] as u32 { fail Token(from + k) }
+        if text[from + k] as u32 != wanted[k] as u32 { fail Token(from + k) }
     }
     from + wanted.len
 }
 
 @inline
-pub fn number<T: Letter>(text: [T], from: usize) -> (Number, usize)
+pub fn number(text: [u8], from: usize) -> (Number, usize)
     requires from < text.len
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    let minus = text[from].code() == 45
+    let minus = text[from] as u32 == 45
     if minus && from + 1 == text.len { fail End }
     number_at(text, from, from + minus as usize, minus)?
 }
 
 @inline
-fn number_at<T: Letter>(text: [T], from: usize, start: usize, minus: bool) -> (Number, usize)
+fn number_at(text: [u8], from: usize, start: usize, minus: bool) -> (Number, usize)
     requires from <= start && start < text.len
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    if unlikely(text.len - start < 8) { return number_rest(T.read(text), from, start, start)? }
-    let word = T.eight(text, start) ^ ZEROS
+    if unlikely(text.len - start < 8) { return number_rest(text, from, start, start)? }
+    let word = text.read<u64>(start) ^ ZEROS
     let count = other_places(word).trailing_zeros() / 8
     if unlikely(count == 0) { fail Token(start) }
     let end = start + count as usize
     let next = at(text, end)
     if unlikely(count == 8 || next | 32 == 101 || word & 0xff == 0 && (count > 1 || minus)) {
-        return number_rest(T.read(text), from, start, start)?
+        return number_rest(text, from, start, start)?
     }
     let value = eight_value(word << 64 - count * 8)
     if next == 46 {
-        if T.decimal(text, end + 1, value, DIGITS_MOST - count as usize) is Some((size, end)) {
+        if places_read(text, end + 1, value, DIGITS_MOST - count as usize) is Some((size, end)) {
             return (settled(if minus { -size } else { size }), end)
         }
-        return number_rest(T.read(text), from, start, end)?
+        return number_rest(text, from, start, end)?
     }
     (Whole(if minus { 0 -% value as i32 } else { value as i32 }), end)
 }
 
 @noinline
-fn number_rest(text: Chars, from: usize, start: usize, read: usize) -> (Number, usize)
-    requires from <= start && start < text.len() && start <= read && read <= text.len()
-    ensures from < result.1 && result.1 <= text.len()
+fn number_rest(text: [u8], from: usize, start: usize, read: usize) -> (Number, usize)
+    requires from <= start && start < text.len && start <= read && read <= text.len
+    ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    if at_or(text, start) -% 48 > 9 { fail Token(start) }
-    let second = at_or(text, start + 1)
-    if at_or(text, start) == 48 && second != 46 && second | 32 != 101 {
+    if at(text, start) -% 48 > 9 { fail Token(start) }
+    let second = at(text, start + 1)
+    if at(text, start) == 48 && second != 46 && second | 32 != 101 {
         return (if start == from { Whole(0) } else { Real(-0.0) }, start + 1)
     }
     var dot = read
-    if unlikely(at_or(text, read) -% 48 <= 9) { dot = digits_end(text, read) }
-    if at_or(text, dot) == 46 && at_or(text, dot + 1) -% 48 > 9 { fail stop(text, dot + 1) }
-    let (value, used) = parse_f64(text.sub(from, text.len()))
+    if unlikely(at(text, read) -% 48 <= 9) { dot = digits_end(text, read) }
+    if at(text, dot) == 46 && at(text, dot + 1) -% 48 > 9 { fail stop(text, dot + 1) }
+    let (value, used) = parse_f64(Narrow(text[from..]))
     if used == 0 { fail Token(start) }
     let end = from + used
-    if unlikely(at_or(text, end) | 32 == 101) &&
-        (dot == end || at_or(text, dot) == 46 && digits_end(text, dot + 1) == end)
+    if unlikely(at(text, end) | 32 == 101) &&
+        (dot == end || at(text, dot) == 46 && digits_end(text, dot + 1) == end)
     {
-        let sign = at_or(text, end + 1)
+        let sign = at(text, end + 1)
         fail stop(text, end + 1 + (sign == 43 || sign == 45) as usize)
     }
     (settled(value), end)
@@ -359,17 +359,14 @@ fn places_read(text: [u8], from: usize, whole: u64, most: usize) -> (f64, usize)
 @inline
 fn other_places(word: u64) -> u64 { (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 }
 
-@inline
-fn at_or(text: Chars, i: usize) -> u32 { text.at_or(i) as u32 }
-
 @noinline
-fn digits_end(text: Chars, from: usize) -> usize
-    requires from <= text.len()
-    ensures from <= result && result <= text.len()
+fn digits_end(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
 {
     var i = from
-    while i < text.len() && at_or(text, i) -% 48 <= 9
-        invariant from <= i && i <= text.len()
+    while i < text.len && at(text, i) -% 48 <= 9
+        invariant from <= i && i <= text.len
     {
         i += 1
     }
@@ -377,57 +374,24 @@ fn digits_end(text: Chars, from: usize) -> usize
 }
 
 @cold
-fn stop(text: Chars, i: usize) -> JsonError { if i < text.len() { Token(i) } else { End } }
+fn stop(text: [u8], i: usize) -> JsonError { if i < text.len { Token(i) } else { End } }
 
 pub trait Letter: Unit {
     fn of(c: u32) -> Self
-    fn four(text: [Self], from: usize) -> u32
-        requires from <= text.len && text.len - from >= 4
-    fn eight(text: [Self], from: usize) -> u64
-        requires from <= text.len && text.len - from >= 8
-    fn decimal(text: [Self], from: usize, whole: u64, most: usize) -> (f64, usize)?
-        requires from <= text.len
-        ensures result is Some(r) implies from < r.1 && r.1 <= text.len
 }
 
 impl Letter for u8 {
     @inline
     fn of(c: u32) -> u8 { c as u8 }
-    @inline
-    fn four(text: [u8], from: usize) -> u32 { text.read<u32>(from) }
-    @inline
-    fn eight(text: [u8], from: usize) -> u64 { text.read<u64>(from) }
-    @inline
-    fn decimal(text: [u8], from: usize, whole: u64, most: usize) -> (f64, usize)? {
-        places_read(text, from, whole, most)
-    }
 }
 
 impl Letter for u16 {
     @inline
     fn of(c: u32) -> u16 { c as u16 }
-    @inline
-    fn four(text: [u16], from: usize) -> u32 {
-        let v: Simd<u16, 4> = Simd.load(text[from..])
-        let halves = v.min(Simd.splat(255)).to<u8>().view_as<u16, 2>()
-        halves.lane(0) as u32 | (halves.lane(1) as u32) << 16
-    }
-    @inline
-    fn eight(text: [u16], from: usize) -> u64 {
-        let v: Simd<u16, 8> = Simd.load(text[from..])
-        let halves = v.min(Simd.splat(255)).to<u8>().view_as<u32, 2>()
-        halves.lane(0) as u64 | (halves.lane(1) as u64) << 32
-    }
-    @noinline
-    fn decimal(text: [u16], from: usize, whole: u64, most: usize) -> (f64, usize)? {
-        let few = look<u16, 32>(text, from).min(Simd.splat(255)).to<u8>().to_array()
-        let (value, end) = places_read(few[..min(text.len - from, LANES)], 0, whole, most)?
-        Some((value, from + end))
-    }
 }
 
 @inline
-fn unescaped<T: Letter>(text: [T], i: usize) -> (u32, usize)
+fn unescaped(text: [u8], i: usize) -> (u32, usize)
     ensures result.1 >= 2 && result.1 <= 6
 {
     let c = at(text, i +| 1)
@@ -438,20 +402,21 @@ fn unescaped<T: Letter>(text: [T], i: usize) -> (u32, usize)
 }
 
 @noinline
-pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) {
+pub fn unescape<S: Letter, D: Letter>(text: [u8], whole: [S], mut to: [D])
+    requires whole.len == text.len
+{
     var (i, k) = (0usize, 0usize)
     while to.len - k >= STEP
         invariant k <= to.len
     {
-        let units = look<S, 16>(from, i)
-        units.to<D>().store(mut to[k..])
-        var found = units.lanes_eq(lanes(92)).mask()
+        look<S, 16>(whole, i).to<D>().store(mut to[k..])
+        var found = look<u8, 16>(text, i).lanes_eq(lanes(92)).mask()
         var left = STEP
         while found != 0
             invariant k <= to.len && to.len - k >= STEP && left <= STEP
         {
             let step = found.trailing_zeros() as usize % STEP
-            let (unit, read) = unescaped(from, i +% step)
+            let (unit, read) = unescaped(text, i +% step)
             to[k + step] = D.of(unit)
             k += step + 1
             i = i +% (step + read)
@@ -461,7 +426,7 @@ pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) {
                 break
             }
             found = found >> (step + read) as u32
-            look<S, 16>(from, i).to<D>().store(mut to[k..])
+            look<S, 16>(whole, i).to<D>().store(mut to[k..])
         }
         i = i +% left
         k += left
@@ -469,8 +434,12 @@ pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) {
     while k < to.len
         decreases to.len - k
     {
-        let c = at(from, i)
-        let (unit, read) = if c == SLASH { unescaped(from, i) } else { (c, 1usize) }
+        let slash = at(text, i) == SLASH
+        let (unit, read) = if slash {
+            unescaped(text, i)
+        } else {
+            (if i < whole.len { whole[i].code() } else { 0 }, 1usize)
+        }
         to[k] = D.of(unit)
         i = i +% read
         k += 1
