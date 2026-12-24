@@ -1,8 +1,6 @@
 use create.EMPTY_SHAPES
 use frame.{Regs, Slot, table_of}
-use gc.{
-    alloc, alloc_headed, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_new, buffer_room
-}
+use gc.{alloc, alloc_headed, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_room}
 use layout.{
     ARGUMENTS, ARRAY, AUX, Arguments, BYTES, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, IS_PROTO,
     Link, MODULE_NAMESPACE, NON_EXTENSIBLE, OBJECT, OWN_ELEMENTS, Object, PROTO_CACHED, PROXY,
@@ -270,10 +268,14 @@ impl Vm {
     {
         let n = max(len, room)
         let head = self.array_header
-        if likely(head != 0) && n > 0 && n <= OWN_MOST {
+        if likely(head != 0) && n <= OWN_MOST {
             let cap = n | 1
-            if self.heap.alloc_headed(24 + cap as usize * 8, head) is Some(cell) {
-                return own_row(cell, len, cap)
+            let room = if n == 0 { 16 } else { 24 + cap as usize * 8 }
+            if self.heap.alloc_headed(room, head) is Some(cell) {
+                if n > 0 { return own_row(cell, len, cap) }
+                let a: Gc<Object> = cell.to()
+                a.now().bf = nothing()
+                return a
             }
         }
         self.array_made(len, n)?
@@ -358,7 +360,7 @@ impl Vm {
         let body = ool +| max(elements, 1)
         if unlikely(body >= 1 << 40) { fail starved(mut self) }
         let size = buffer_room(16 + 8 * body)
-        let c = buffer_new(mut self, size, AUX)?
+        let c = alloc(mut self, size, AUX)?
         Storage { bf: c.bits +% 16 +% 8 * ool as u64, cap: (size / 8 - 2 - ool) as u32 }
     }
     @noinline
