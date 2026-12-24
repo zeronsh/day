@@ -306,12 +306,28 @@ pub struct Tree {
     pub using: bool = false
 }
 
-pub fn roomy<T>(span: usize, each: usize) -> Vec<T>
+pub fn roomy<T>(wanted: usize) -> Vec<T>
     needs Alloc
-    requires each > 0
     ensures result.len == 0
 {
-    Vec.with_capacity(min(span / each, 1 << 22) + 8)
+    Vec.with_capacity(min(wanted, 1 << 22) + 8)
+}
+
+@inline
+pub fn put<T>(mut v: Vec<T>, wanted: usize, move x: T)
+    needs Alloc
+{
+    if v.len == v.capacity() { widen(mut v, wanted) }
+    v.push(move x)
+}
+
+@cold
+@noinline
+pub fn widen<T>(mut v: Vec<T>, wanted: usize)
+    needs Alloc
+    ensures v.len == old(v.len)
+{
+    v.reserve(max(min(wanted, 1 << 22) -| v.len, 1))
 }
 
 @noinline
@@ -320,35 +336,41 @@ pub fn all_before(at: usize, places: [u64]) -> bool {
     true
 }
 
-pub fn begun<T>(span: usize, each: usize, move first: T) -> Vec<T>
+pub fn begun<T>(wanted: usize, move first: T) -> Vec<T>
     needs Alloc
-    requires each > 0
 {
-    var out: Vec<T> = roomy(span, each)
+    var out: Vec<T> = roomy(wanted)
     out.push(move first)
     out
 }
 
+const FEW_WORDS: usize = 504
+
 impl Tree {
+    pub fn words_wanted(self) -> usize { self.span / 32 * 5 }
     @noinline
     pub fn new(text: [u8], span: usize) -> Tree
         needs Alloc
     {
         let names = Names.new(text, span)
+        let funcs = begun(8, Func {})
+        let classes = begun(0, Class {})
+        let scopes = begun(24, Scope {})
+        let decls = begun(24, Decl {})
         var nodes: Vec<Node> = Vec.with_capacity(span / 16 * 5 + 8)
         nodes.push(Node { pos: 0, what: Nothing })
-        var words: Vec<u32> = Vec.with_capacity(span / 32 * 5 + 8)
+        var words: Vec<u32> = roomy(min(span / 32 * 5, FEW_WORDS))
         words.push(0)
         words.push(0)
         Tree {
             names: move names,
             nodes: move nodes,
             words: move words,
-            funcs: begun(span, 128, Func {}),
-            classes: begun(span, 256, Class {}),
-            scopes: begun(span, 64, Scope {}),
-            decls: begun(span, 64, Decl {}),
-            requests: roomy(span, 256),
+            funcs: move funcs,
+            classes: move classes,
+            scopes: move scopes,
+            decls: move decls,
+            requests: [],
             slots: 0,
             root: FuncId {},
             span

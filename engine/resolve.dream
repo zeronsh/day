@@ -331,24 +331,24 @@ impl Resolver {
             tree.funcs.len,
             tree.classes.len
         )
-        let span = tree.span
+        let (nodes, bound) = (tree.nodes.len, (tree.decls.len + funcs) / 4 * 5)
         Resolver {
             mostly_called: tree.names.source.len >= MOSTLY_CALLED
             tree: move tree
             refs: [Ref {}; slots]
-            bindings: begun(span, 48, Binding {})
-            bound: begun(span, 48, Bound { name: Name {} })
+            bindings: begun(bound, Binding {})
+            bound: begun(bound, Bound { name: Name {} })
             veils: [Veil { from: 0, to: 0, below: 0 }]
-            envs: begun(span, 64, Env {})
-            fns: begun(span, 128, Fn {})
+            envs: begun((scopes + funcs) / 8 * 9, Env {})
+            fns: begun(funcs / 8 * 9, Fn {})
             classes: [ClassInfo {}; classes]
             privates: [Private { name: Name {}, kind: Init, fixed: false }]
-            regions: begun(span, 32, Region {})
-            loops: begun(span, 128, Loop {})
+            regions: begun(nodes / 4, Region {})
+            loops: begun(scopes / 4, Loop {})
             dynamics: [Dynamic { binding: BindingId {}, scopes: Run {} }]
             fn_of: [FnId {}; funcs]
             env_of: [EnvId {}; scopes]
-            pool: Pool { words: roomy(span, 2) }
+            pool: Pool { words: roomy(slots * 6) }
             floor: here() -| stack
         }
     }

@@ -168,11 +168,11 @@ impl Gen {
         needs Alloc
     {
         Gen {
-            code: roomy(span, 4)
-            k: roomy(span, 16)
-            lines: roomy(span, 4)
-            labels: roomy(span, 16)
-            patches: roomy(span, 32)
+            code: roomy(span / 4)
+            k: roomy(span / 16)
+            lines: roomy(span / 4)
+            labels: roomy(span / 16)
+            patches: roomy(span / 32)
         }
     }
 }
@@ -239,22 +239,22 @@ impl Compiler {
     fn program(mut self, root: FnId, name: Name)
         needs Alloc
     {
-        let span = self.r.tree.span
-        self.unit.code = roomy(span, 4)
-        self.first = place(self.unit.code) as usize
-        self.unit.constants = roomy(span, 8)
-        self.unit.functions = roomy(span, 128)
-        self.unit.lines = roomy(span, 4)
-        self.unit.inner = roomy(span, 128)
-        self.unit.upvalues = roomy(span, 32)
-        self.unit.free = roomy(span, 32)
-        self.unit.known = roomy(span, 16)
-        if self.r.defers { self.unit.waiting = roomy(span, 128) }
-        self.unit.texts = roomy(span, 32)
+        let (nodes, fns) = (self.r.tree.nodes.len, self.r.fns.len)
+        self.unit.functions = roomy(fns)
+        self.first = place(self.unit.functions) as usize
+        self.unit.inner = roomy(fns)
+        if self.r.defers { self.unit.waiting = roomy(fns) }
+        self.unit.upvalues = roomy(fns * 4)
+        self.unit.free = roomy(fns * 2)
+        self.unit.known = roomy(fns * 4)
+        self.unit.constants = roomy(nodes / 2)
+        self.unit.lines = roomy(nodes)
+        self.unit.code = roomy(nodes / 4 * 3)
+        self.unit.texts = roomy(nodes / 8)
         self.last = place(self.unit.texts) as usize
-        if span >= COPIES_FROM {
-            self.gens.push(Gen.roomy(span))
-            self.gens.push(Gen.roomy(span))
+        if self.r.tree.span >= COPIES_FROM {
+            self.gens.push(Gen.roomy(self.r.tree.span))
+            self.gens.push(Gen.roomy(self.r.tree.span))
             swap(mut self.g, mut self.gens[0])
         }
         if self.r.too_deep {
