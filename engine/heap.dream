@@ -32,7 +32,8 @@ pub const RESERVE_STEP: usize = 0x10_0000
 const LOWEST: u64 = 0x1_0000_0000
 const TABLES_PER_BLOCK: usize = 544
 const NEAR_BLOCKS: usize = 32
-const COMMIT_BLOCKS: u32 = 8
+const COMMIT_BLOCKS: u32 = 4
+const CAREFUL_BLOCKS: u32 = 64
 const FIRST_BLOCKS: u32 = 4096
 const CHUNK_GRANULES: u64 = 1024
 pub const CARD_BYTES: u64 = 512
@@ -224,8 +225,8 @@ pub fn space_new(front: usize, first: usize, reserve: usize, ahead: usize) -> Sp
     let bytes = front + reserve + far_bytes(reserve)
     let at = room_above(bytes)
     if at == 0 { return None }
-    let most = COMMIT_BLOCKS as usize * BLOCK as usize
-    if !pages_commit(at, first) || !pages_commit(at + front, most) {
+    let most = (COMMIT_BLOCKS as usize - 1) * BLOCK as usize
+    if !pages_commit(at, first) || !pages_commit(at + front + BLOCK as usize, most) {
         pages_unmap(at, bytes)
         return None
     }
@@ -665,7 +666,12 @@ impl Heap {
     }
     fn commit(mut self, to: u32) -> bool {
         if likely(to < self.committed) { return true }
-        let far = min(self.most, max(to + 1, self.committed +| min(self.committed, 2048)))
+        let more = if self.committed < CAREFUL_BLOCKS {
+            max(self.committed / 2, 2)
+        } else {
+            min(self.committed, 2048)
+        }
+        let far = min(self.most, max(to + 1, self.committed +| more))
         self.commit_to(far) || self.commit_to(min(self.most, to + 1))
     }
     fn commit_to(mut self, goal: u32) -> bool {
