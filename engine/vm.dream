@@ -25,7 +25,8 @@ use shape.Shapes
 use species.Arrays
 use forms_kept.KeptForms
 use frame.{Pc, Table, table_of}
-use step.Handler
+use step.{HANDLERS, Handler}
+use stale.handlers_open
 use stop.Stop
 use table.TABLE
 use generator.Delegation
@@ -47,6 +48,7 @@ use date.Fields
 use zone.Zone
 
 const REGION: usize = 0x4000
+const HANDLER_BYTES: usize = HANDLERS * 8
 pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
 const MEGA_BYTES: usize = MEGAS * 24
 pub const CACHE_BYTES: usize = MEGA_BYTES * 2 + 0x400
@@ -127,20 +129,21 @@ pub fn vm_new() -> Vm? {
 
 fn vm_within(reserve: usize) -> Vm? {
     var heap = heap_new(reserve)?
-    let (region, stack, caches) = (
+    let (region, table, caches) = (
         pages_map(REGION),
-        pages_map(STACK_BYTES),
+        pages_map(HANDLER_BYTES + STACK_BYTES),
         pages_map(CACHE_BYTES)
     )
     var scratch = scratch_new(reserve)
-    if region == 0 || stack == 0 || caches == 0 || scratch.is_empty() {
+    if region == 0 || table == 0 || caches == 0 || scratch.is_empty() {
         if region != 0 { pages_unmap(region, REGION) }
-        if stack != 0 { pages_unmap(stack, STACK_BYTES) }
+        if table != 0 { pages_unmap(table, HANDLER_BYTES + STACK_BYTES) }
         if caches != 0 { pages_unmap(caches, CACHE_BYTES) }
         scratch.free()
         heap.free()
         return None
     }
+    let stack = table + HANDLER_BYTES
     var vm = Vm {
         heap: move heap,
         atoms: Atoms.over(region),
@@ -158,6 +161,7 @@ fn vm_within(reserve: usize) -> Vm? {
         handlers: table_of(TABLE),
         region
     }
+    handlers_open(mut vm, table as u64)
     if try vm.atoms_open() is Err(_) {
         vm.close()
         return None
@@ -178,7 +182,7 @@ impl Vm {
         self.heap.free()
         self.scratch.free()
         pages_unmap(self.region, REGION)
-        pages_unmap(self.stack as usize, STACK_BYTES)
+        pages_unmap(self.stack as usize - HANDLER_BYTES, HANDLER_BYTES + STACK_BYTES)
         pages_unmap(self.gets.at as usize, CACHE_BYTES)
     }
 }

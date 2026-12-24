@@ -7,9 +7,10 @@ use frame.{Table, table_of}
 use halt.Halt
 use layout.Thrown
 use platform.Bounds
+use stale.{handlers_restore, wiped}
 use space.place_of
 use std.intrinsics.{addr_of, addr_of_mut, atomic_load, atomic_store, int_to_ptr}
-use step.{HANDLERS, Handler, go, jump, op, sync}
+use step.{Handler, go, jump, op, sync}
 use string.text_of_bytes
 use table.TABLE
 use value.{EMPTY, Value}
@@ -24,7 +25,7 @@ pub struct Stop {
     stack_limit: u64 = 0
     native_limit: u64 = 0
     handlers: u64 = 0
-    caught: u64 = 0
+    pub caught: u64 = 0
     deadline: i64 = 0
     pub wake: u32 = 0
     requested: u32 = 0
@@ -76,11 +77,6 @@ pub fn stop_open(mut vm: Vm, handlers: u64) {
 }
 
 pub fn stop_close(mut vm: Vm) { own_unwatch(addr_of_mut(mut vm.stop)) }
-
-fn handlers_restore(vm: Vm) {
-    let from = table_of(TABLE)
-    for i in 0..HANDLERS as u64 { vm.handlers.put_word(i, from.word(i)) }
-}
 
 pub fn limits_open(mut vm: Vm, bounds: Bounds) {
     vm.stop.floor = bounds.low + min(NATIVE_RESERVE, (bounds.high -| bounds.low) / 2)
@@ -183,6 +179,7 @@ fn op_interrupt() {
     }
     if !vm.stop_wanted() {
         stop_settle(mut vm)
+        wiped(mut vm)
         let pc = pc.back(1)
         go! {}
     }

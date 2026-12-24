@@ -10,6 +10,7 @@ use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
 }
 use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack_mark}
+use stale.wipe_ask
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
     class_for, class_units, units_for
@@ -96,6 +97,8 @@ pub struct Pace {
     pub rested: i64 = 0
     pub trimmed: bool = false
     pub tidied: bool = false
+    pub wiping: bool = false
+    pub wiped_at: i64 = 0
 }
 
 pub struct Stats {
@@ -242,7 +245,16 @@ fn gc_turn(mut vm: Vm, request: u8, pending: i64, until: u64) {
     }
     vm.heap.cycle.running = false
     vm.heap.cycle.paced = vm.heap.young
+    if vm.heap.cycle.phase == IDLE { wipe_plan(mut vm) }
     registries_schedule(mut vm)
+}
+
+fn wipe_plan(mut vm: Vm) {
+    let total = vm.heap.total()
+    let grown = total - vm.heap.pace.wiped_at
+    if !vm.heap.cycle.full && grown < vm.heap.pace.wiped_at / 8 { return }
+    vm.heap.pace.wiped_at = total
+    if !vm.heap.pace.wiping { wipe_ask(mut vm) }
 }
 
 fn cycle_begin(mut vm: Vm, full: bool) {

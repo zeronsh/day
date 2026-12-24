@@ -1,0 +1,42 @@
+use frame.{Table, table_of}
+use platform.stack_wipe
+use step
+use step.{HANDLERS, Handler, op}
+use table.TABLE
+use vm.Vm
+
+pub fn handlers_open(mut vm: Vm, at: u64) {
+    vm.stop.caught = table_of([Handler { run: op_wipe }]).word(0)
+    vm.handlers = Table { at }
+    handlers_restore(vm)
+}
+
+pub fn handlers_restore(vm: Vm) {
+    let from = table_of(TABLE)
+    for i in 0..HANDLERS as u64 { vm.handlers.put_word(i, from.word(i)) }
+}
+
+@cold
+@noinline
+pub fn wipe_ask(mut vm: Vm) {
+    vm.heap.pace.wiping = true
+    for i in 0..HANDLERS as u64 { vm.handlers.put_word(i, vm.stop.caught) }
+}
+
+@cold
+@noinline
+pub fn wiped(mut vm: Vm) {
+    if !vm.heap.pace.wiping { return }
+    stack_wipe<512>()
+    vm.heap.pace.wiping = false
+}
+
+@op
+@cold
+@noinline
+fn op_wipe() {
+    handlers_restore(vm)
+    wiped(mut vm)
+    let which = i.op_byte()
+    become table_of<Handler>(TABLE).entry(which as u64).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+}
