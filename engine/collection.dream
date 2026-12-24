@@ -440,6 +440,27 @@ fn detach(table: Gc<Table>) {
     if table.bits != blank_table() && table.cursors != CURSORS_MOST { table.now().cursors -%= 1 }
 }
 
+pub fn collapse(table: Gc<Table>) {
+    let width = table.cell.aux as u64 + 1
+    let from = entries_of(table)
+    while table.next.get() is Some(later) && later.cell.kind == RETIRED_TABLE {
+        let to = entries_of(later)
+        var at = 0u64
+        for i in 0..table.used as u64 {
+            let entry = from +% i *% width *% 8
+            if word_at(entry) == EMPTY.bits { continue }
+            if at >= later.used as u64 || word_at(to +% at *% width *% 8) == EMPTY.bits {
+                put_word(entry, EMPTY.bits)
+            }
+            at += 1
+        }
+        table.now().next = later.next
+    }
+}
+
+@inline
+fn entries_of(table: Gc<Table>) -> u64 { table.bits + HEAD + table.cap as u64 * 8 }
+
 pub fn walk(c: Gc<Collection>) -> Walk {
     attach(c.held())
     Walk { table: c.table.bits, index: c.held().first as u64 }
@@ -472,7 +493,7 @@ impl Walk {
                 index = c.held().first as u64
                 break
             }
-            let entries = table.bits + HEAD + table.cap as u64 * 8
+            let entries = entries_of(table)
             var gone = 0u64
             for at in 0..index {
                 if word_at(entries +% at *% entry_bytes(PAIRS)) == EMPTY.bits { gone += 1 }
