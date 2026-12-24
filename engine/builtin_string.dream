@@ -113,6 +113,14 @@ pub fn this_text(mut vm: Vm, this: Value) -> Gc<Text>
     this_text_other(mut vm, this)?
 }
 
+@inline
+fn text_in(mut vm: Vm, v: Value) -> Gc<Text>
+    fails Thrown
+{
+    if v.string() is Some(s) { return s }
+    vm.to_text(v)?
+}
+
 @noinline
 fn this_text_other(mut vm: Vm, this: Value) -> Gc<Text>
     fails Thrown
@@ -324,7 +332,7 @@ fn searched(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
     if how <= HOLDS && is_regexp(mut vm, v)? {
         fail type_error(mut vm, "First argument must not be a regular expression")
     }
-    let p = vm.to_text(v)?
+    let p = text_in(mut vm, v)?
     var at = 0u32
     if place != UNDEFINED {
         if how == LAST && !place.is_int() {
@@ -549,7 +557,9 @@ fn cut(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
         return slice(mut vm, s, from as usize, (from + count) as usize)?.value()
     }
     let to = index_of(mut vm, v, n, n, ahead)?
-    if how == SUBSTRING && to < from { return slice(mut vm, s, to as usize, from as usize)?.value() }
+    if how == SUBSTRING && to < from {
+        return slice(mut vm, s, to as usize, from as usize)?.value()
+    }
     slice(mut vm, s, from as usize, to as usize)?.value()
 }
 
@@ -706,8 +716,8 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
         let how = if all { Through.ReplaceAll } else { Through.Replace }
         if string_delegate(mut vm, how, this, pattern, replacement)? is Some(v) { return v }
     }
-    let s = vm.to_text(this)?
-    let p = vm.to_text(pattern)?
+    let s = text_in(mut vm, this)?
+    let p = text_in(mut vm, pattern)?
     let runs = replacement.is_callable()
     let t = if runs { vm.empty() } else { vm.to_text(replacement)? }
     let text = vm.chars_near(s)?
@@ -818,9 +828,9 @@ fn string_split(mut vm: Vm, this: Value, args: [Value]) -> Value
     if separator.is_object() {
         if string_delegate(mut vm, Split, this, separator, most)? is Some(v) { return v }
     }
-    let s = vm.to_text(this)?
+    let s = text_in(mut vm, this)?
     let limit = if most == UNDEFINED { u32.MAX } else { vm.to_uint32(most)? }
-    let p = vm.to_text(separator)?
+    let p = text_in(mut vm, separator)?
     if limit == 0 { return vm.array_new(0)?.value() }
     if separator == UNDEFINED { return vm.array_of([s.value()])?.value() }
     let text = vm.chars_near(s)?

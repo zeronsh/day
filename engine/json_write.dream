@@ -697,6 +697,12 @@ impl Writer {
     fn newline(mut self, mut vm: Vm)
         fails Thrown
     {
+        let n = self.indent()
+        if likely(self.blank && n < 32) {
+            drop_at(self.at, look<u8, 32>(LINE, 0))
+            self.at = self.at +% n as u64 +% 1
+            return
+        }
         self.unit(10)
         var l = self.level
         while l.at > self.floor.at {
