@@ -1,0 +1,40 @@
+use key.Key
+use keys.own_keys
+use layout.{Gc, Object, Thrown}
+use object.Own
+use shape.ENUMERABLE
+use vm.Vm
+
+pub struct Walk {
+    from: Gc<Object>
+    keys: Gc<Object>
+    at: u32 = 0
+}
+
+pub struct Held {
+    pub key: Key
+    pub own: Own
+}
+
+pub fn walk_of(mut vm: Vm, from: Gc<Object>, which: u8, at: u32 = 0) -> Walk
+    fails Thrown
+{
+    let keys = own_keys(mut vm, from, which)?
+    Walk { from, keys, at }
+}
+
+impl Walk {
+    pub fn extent(self) -> u32 { self.keys.extent().len }
+    @noinline
+    pub fn next(mut self, mut vm: Vm, attrs: u8 = ENUMERABLE) -> Held?
+        fails Thrown
+    {
+        while self.at < self.keys.extent().len {
+            let key = Key { bits: self.keys.element_get(self.at).bits }
+            self.at = self.at +| 1
+            let Some(own) = vm.get_own(self.from, key)? else { continue }
+            if own.attrs & attrs == attrs { return Some(Held { key, own }) }
+        }
+        None
+    }
+}

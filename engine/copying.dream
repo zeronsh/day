@@ -1,13 +1,14 @@
 use bytecode.Ins
 use calls.op_unwind
 use create.copy_values
+use describe.own_read
 use elements.nothing
 use frame.{Regs, Slot}
 use gc.barrier_cell
 use key.Key
 use keys.own_keys
 use layout.{
-    Gc, NON_EXTENSIBLE, OBJECT, Object, PROXY, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
+    Gc, NON_EXTENSIBLE, OBJECT, Object, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
     SHAPE_SEALED, SLOW_ELEMENTS, Thrown
 }
 use property.is_ready_key
@@ -44,11 +45,7 @@ pub fn copy_data(mut vm: Vm, to: Gc<Object>, source: Value, left_out: [Value] = 
         if is_left_out(left_out, key) { continue }
         let Some(own) = vm.get_own(from, key)? else { continue }
         if own.attrs & ENUMERABLE == 0 { continue }
-        let v = if own.attrs & ACCESSOR != 0 || from.kind() == PROXY {
-            vm.get_from(from.link(), key, from.value())?
-        } else {
-            own.value
-        }
+        let v = own_read(mut vm, from, key, own)?
         vm.create_data(to, key, v)?
     }
 }

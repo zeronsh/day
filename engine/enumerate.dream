@@ -9,6 +9,7 @@ use key.Key
 use keys.{STRINGS, names_listed, names_noted, own_keys}
 use layout.{ARRAY, EXOTIC, Gc, Link, OBJECT, Object, PropEntry, SLOW_ELEMENTS, Thrown}
 use object.Desc
+use own.{Held, walk_of}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN}
 use string.text_of_int
 use value.{EMPTY, Value}
@@ -112,13 +113,9 @@ pub fn parts_of(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
     fails Thrown
 {
     if is_plain(mut vm, o)? { return plain_parts(mut vm, o, part)? }
-    let keys = own_keys(mut vm, o, STRINGS)?
-    let n = keys.extent().len
-    let out = vm.array_new(0, min(n, DENSE_MOST as u32))?
-    for i in 0..n {
-        let key = Key { bits: keys.element_get(i).bits }
-        let Some(own) = vm.get_own(o, key)? else { continue }
-        if own.attrs & ENUMERABLE == 0 { continue }
+    var walk = walk_of(mut vm, o, STRINGS)?
+    let out = vm.array_new(0, min(walk.extent(), DENSE_MOST as u32))?
+    while walk.next(mut vm)? is Some(Held { key, own }) {
         let v = if part == Name { EMPTY } else { own_read(mut vm, o, key, own)? }
         let name = if part == Content { EMPTY } else { vm.key_value(key)? }
         part_push(mut vm, out, name, v, part)?

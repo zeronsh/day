@@ -3,12 +3,13 @@ use describe.{is_above_writable, own_read}
 use frame.Regs
 use gc.{barrier, barrier_cell}
 use key.Key
-use keys.own_keys
+use keys.{EVERY, own_keys}
 use layout.{
     EXOTIC, Gc, Link, NON_EXTENSIBLE, OBJECT, Object, PropEntry, SHAPE_DICTIONARY,
     SHAPE_FIXED_LENGTH, SHAPE_FROZEN, SHAPE_SEALED, Shape, Thrown
 }
 use object.Desc
+use own.{Held, walk_of}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, PREVENT_EXTENSIONS, WRITABLE, ool_cap_for}
 use string.text_of_int
 use value.Value
@@ -54,13 +55,12 @@ fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
         vm.storage_grow(to, wide, elements)?
     }
     vm.set_shape(to, next)
+    var held = 0u32
     if next.cell.aux == s.cell.aux {
-        let held = min(s.slots, s.cell.aux as u32)
+        held = min(s.slots, s.cell.aux as u32)
         copy_values(Regs { at: from.bits + 16 }, Regs { at: to.bits + 16 }, held as u64)
-        for j in held..s.slots { to.slot(j).set(from.slot(j).get()) }
-    } else {
-        for j in 0..s.slots { to.slot(j).set(from.slot(j).get()) }
     }
+    for j in held..s.slots { to.slot(j).set(from.slot(j).get()) }
     true
 }
 
@@ -117,11 +117,8 @@ pub fn assign_from(mut vm: Vm, to: Gc<Object>, from: Gc<Object>)
         done = assign_plainly(mut vm, to, from)?
         if done == ALL { return }
     }
-    let keys = own_keys(mut vm, from)?
-    for i in done..keys.extent().len {
-        let key = Key { bits: keys.element_get(i).bits }
-        let Some(own) = vm.get_own(from, key)? else { continue }
-        if own.attrs & ENUMERABLE == 0 { continue }
+    var walk = walk_of(mut vm, from, EVERY, done)?
+    while walk.next(mut vm)? is Some(Held { key, own }) {
         let v = own_read(mut vm, from, key, own)?
         vm.set(to.value(), key, v)?
     }

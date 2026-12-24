@@ -1,5 +1,5 @@
 use builtin_function.{Passed, list_open}
-use builtin_object.{or_null, proto_given}
+use builtin_object.{key_at, or_null, proto_given}
 use calls.{call, construct, is_constructor}
 use describe.{own_object, to_desc}
 use keys.{keys_shown, own_keys, prototype_of, put_prototype}
@@ -26,6 +26,7 @@ pub const REFLECT: [Member; 14] = [
     tag("Reflect")
 ]
 
+@noinline
 fn target_of(mut vm: Vm, args: [Value]) -> Gc<Object>
     fails Thrown
 {
@@ -69,7 +70,7 @@ fn define_property(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = target_of(mut vm, args)?
-    let key = vm.to_key(arg(args, 1))?
+    let key = key_at(mut vm, args, 1)?
     let d = to_desc(mut vm, arg(args, 2))?
     Value.bool(vm.define_own(o, key, d, false)?)
 }
@@ -78,7 +79,7 @@ fn delete_property(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = target_of(mut vm, args)?
-    let key = vm.to_key(arg(args, 1))?
+    let key = key_at(mut vm, args, 1)?
     Value.bool(vm.delete_prop(o, key)?)
 }
 
@@ -86,7 +87,7 @@ fn get(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = target_of(mut vm, args)?
-    let key = vm.to_key(arg(args, 1))?
+    let key = key_at(mut vm, args, 1)?
     vm.get_from(o.link(), key, args.at(2) else { o.value() })?
 }
 
@@ -94,7 +95,7 @@ fn own_descriptor(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = target_of(mut vm, args)?
-    let key = vm.to_key(arg(args, 1))?
+    let key = key_at(mut vm, args, 1)?
     let own = vm.get_own(o, key)?
     own_object(mut vm, own)?
 }
@@ -110,7 +111,7 @@ fn has(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = target_of(mut vm, args)?
-    let key = vm.to_key(arg(args, 1))?
+    let key = key_at(mut vm, args, 1)?
     Value.bool(vm.has_prop(o, key)?)
 }
 
@@ -140,7 +141,7 @@ fn set(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = target_of(mut vm, args)?
-    let key = vm.to_key(arg(args, 1))?
+    let key = key_at(mut vm, args, 1)?
     let receiver = args.at(3) else { o.value() }
     Value.bool(vm.set_on(o.link(), key, arg(args, 2), receiver)?)
 }
