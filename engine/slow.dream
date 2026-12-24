@@ -1,3 +1,4 @@
+use add_text.op_add_text
 use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
 use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
 use calls.op_unwind
@@ -11,7 +12,7 @@ use interp.{
 use layout.{BOX, Box, Gc, Text, Thrown}
 use platform.on_arm
 use step.{go, jump, op, slow, slow_set, sync}
-use string.{compare, concat, text_of_int}
+use string.{compare, concat}
 use throw.{reference_error, type_error}
 use value.{EMPTY, Value}
 use vm.Vm
@@ -25,22 +26,23 @@ fn named(i: Ins, name: usize) -> Ins { Ins { bits: i.bits & ~0xff | name as u64 
 @inline
 pub fn op_arith_slow<const A: usize, const F: usize>() {
     let i = named(i, A + F * 16)
+    if A == ADD { jump! { op_add_text } }
     jump! { op_arith_any }
 }
 
 @op
 @cold
 @noinline
-fn op_arith_any() {
+pub fn op_arith_any() {
     let (a, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
     slow_set! { arith_any(mut vm, a, left_of(i, r, k, form), right_of(i, r, k, form)) }
 }
 
-fn left_of(i: Ins, r: Regs, k: Regs, form: usize) -> Value {
+pub fn left_of(i: Ins, r: Regs, k: Regs, form: usize) -> Value {
     if form == KR { k.get(i.c()) } else { r.get(i.b()) }
 }
 
-fn right_of(i: Ins, r: Regs, k: Regs, form: usize) -> Value {
+pub fn right_of(i: Ins, r: Regs, k: Regs, form: usize) -> Value {
     if form == RI { return Value.int(i.sc() as i32) }
     if form == RK { k.get(i.c()) } else if form == KR { r.get(i.b()) } else { r.get(i.c()) }
 }
@@ -57,10 +59,6 @@ fn add_any(mut vm: Vm, a: Value, b: Value) -> Value
 {
     if a.string() is Some(s) {
         if b.string() is Some(u) { return concat(mut vm, s, u)?.value() }
-        if b.is_int() {
-            let u = text_of_int(mut vm, b.to_int() as i64)?
-            return concat(mut vm, s, u)?.value()
-        }
     }
     let x = vm.to_primitive(a)?
     let y = vm.to_primitive(b)?
@@ -79,10 +77,7 @@ fn numeric_any(mut vm: Vm, a: usize, left: Value, right: Value) -> Value
     let y = vm.to_numeric(right)?
     if x.as_number() is Some(f) && y.as_number() is Some(g) { return Value.number(reals(a, f, g)) }
     if x.is_number() || y.is_number() {
-        fail type_error(
-            mut vm,
-            "Cannot mix BigInt and other types, use explicit conversions"
-        )
+        fail type_error(mut vm, "Cannot mix BigInt and other types, use explicit conversions")
     }
     if a == USHR {
         fail type_error(mut vm, "BigInts have no unsigned right shift, use >> instead")

@@ -10,7 +10,7 @@ use property.{global_lexical, global_lexical_declare}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
 use std.cpu.unlikely
 use step.{go, jump, op, slow, slow_set, sync}
-use string.concat
+use string.concat_all
 use throw.{syntax_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -64,17 +64,15 @@ fn op_switch_text() {
 
 @op
 @noinline
-pub fn op_concat() { slow_set! { concat_all(mut vm, r.above(i.b() as u64).values(i.c() as u64)) } }
+pub fn op_concat() {
+    slow_set! { joined(mut vm, r.above(i.b() as u64), i.c() as u64, i.x() != 0) }
+}
 
-fn concat_all(mut vm: Vm, parts: [Value]) -> Value
+@inline
+fn joined(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Value
     fails Thrown
 {
-    var out = vm.empty()
-    for part in parts {
-        let text = vm.to_text(part)?
-        out = concat(mut vm, out, text)?
-    }
-    out.value()
+    concat_all(mut vm, parts, count, appends)?.value()
 }
 
 @op
@@ -139,11 +137,16 @@ fn declare_globals(mut vm: Vm, g: Gc<Declared>)
             None => true
         }
         let attrs = WRITABLE | ENUMERABLE | if deletable { CONFIGURABLE } else { 0 }
-        vm.define_own(global, key, Desc {
-            value: UNDEFINED,
-            mask: if fresh { PLAIN } else { 0 },
-            attrs: if fresh { attrs } else { 0 }
-        }, true)?
+        vm.define_own(
+            global,
+            key,
+            Desc {
+                value: UNDEFINED,
+                mask: if fresh { PLAIN } else { 0 },
+                attrs: if fresh { attrs } else { 0 }
+            },
+            true
+        )?
     }
     for j in vars..loose {
         declare_var(mut vm, global, Key { bits: keys.pick(j).bits }, deletable)?
@@ -162,7 +165,12 @@ fn declare_var(mut vm: Vm, global: Gc<Object>, key: Key, deletable: bool)
     fails Thrown
 {
     if vm.get_own(global, key)? is Some(_) || !vm.is_extensible(global)? { return }
-    vm.put(global, key, UNDEFINED, WRITABLE | ENUMERABLE | if deletable { CONFIGURABLE } else { 0 })?
+    vm.put(
+        global,
+        key,
+        UNDEFINED,
+        WRITABLE | ENUMERABLE | if deletable { CONFIGURABLE } else { 0 }
+    )?
 }
 
 impl Vm {

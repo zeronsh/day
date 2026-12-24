@@ -10,3 +10,95 @@ pub fn put_before(end: u64, s: Gc<Text>) {
     let from = int_to_ptr<u8>((s.bits +% s.len as u64) as usize)
     simd_store<u8, 16>(int_to_ptr<u8>(end as usize), simd_load<u8, 16>(from))
 }
+
+@inline
+pub fn put_ahead(to: u64, s: Gc<Text>) {
+    let from = int_to_ptr<u8>((s.bits +% 16) as usize)
+    simd_store<u8, 16>(int_to_ptr<u8>(to as usize), simd_load<u8, 16>(from))
+}
+
+const POWERS: [u32; 10] = [
+    0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000
+]
+
+comptime fn pairs() -> [[u8; 2]; 100] {
+    var t = [[0u8; 2]; 100]
+    for i in 0..100usize { t[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8] }
+    t
+}
+
+const PAIRS: [[u8; 2]; 100] = pairs()
+
+@inline
+pub fn int_digits(x: u32) -> u32
+    ensures result >= 1 && result <= 10
+{
+    let guess = (32 - (x | 1).leading_zeros()) * 1233 / 4096
+    if guess > 9 { return 10 }
+    guess + (x >= POWERS[guess as usize]) as u32
+}
+
+@inline
+pub fn int_len(x: i32) -> u32
+    ensures result >= 1 && result <= 11
+{
+    int_digits(x.magnitude() as u32) + (x as u32 >> 31)
+}
+
+@inline
+pub fn put_int_before(end: u64, x: i32) -> u64 {
+    var at = end
+    var left = x.magnitude() as u32
+    while left >= 100
+        decreases left
+    {
+        at = at -% 2
+        int_to_ptr<[u8; 2]>(at as usize).store(PAIRS[(left % 100) as usize])
+        left /= 100
+    }
+    int_to_ptr<[u8; 2]>((at -% 2) as usize).store(PAIRS[left as usize])
+    at = at -% (if left >= 10 { 2u64 } else { 1 })
+    if x < 0 {
+        at = at -% 1
+        int_to_ptr<u8>(at as usize).store(b'-')
+    }
+    at
+}
+
+@inline
+pub fn append_int(to: u64, digits: u32, x: i32) {
+    let last = int_to_ptr<u8>((to -% 1) as usize)
+    let kept = last.load()
+    put_int_before(to +% digits as u64, x)
+    last.store(kept)
+}
+
+@inline
+pub fn put_all_before(end: u64, s: Gc<Text>) {
+    var (to, from) = (end, s.bits +% s.len as u64)
+    var left = s.len
+    loop
+        decreases left
+    {
+        simd_store<u8, 16>(
+            int_to_ptr<u8>(to as usize),
+            simd_load<u8, 16>(int_to_ptr<u8>(from as usize))
+        )
+        if left <= JOIN_MOST { break }
+        left -= JOIN_MOST
+        to = to -% JOIN_MOST as u64
+        from = from -% JOIN_MOST as u64
+    }
+}
+
+test "the number of digits"(x: u32) {
+    for y in [x, x % 1000, x % 100000, 0, 9, 10, 99, 100, 999999999, 1000000000, u32.MAX] {
+        var n = 1u32
+        var left = y
+        while left > 9 {
+            left /= 10
+            n += 1
+        }
+        expect int_digits(y) == n
+    }
+}

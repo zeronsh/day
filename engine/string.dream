@@ -1,13 +1,16 @@
 use atom.atom_chars
+use builder.Builder
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
 }
 use gc.{alloc, alloc_leaf, barrier, keep_alive}
-use join.{JOIN_MOST, put_before}
+use frame.Regs
+use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
 use layout.{
-    Cell, Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text,
+    Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text,
     Thrown
 }
+use space.put_word
 use std.cpu.{likely, unlikely}
 use throw.range_error
 use vm.{Vm, vm_new}
@@ -16,7 +19,7 @@ pub const NO_INDEX: u32 = u32.MAX
 pub const TEXT_MOST: usize = 0x1fff_ffe8
 const COPY_MOST: usize = 48
 const SLICE_LEAST: usize = 64
-const BUFFER: u8 = 1
+pub const BUFFER: u8 = 1
 
 impl Text {
     @inline
@@ -165,6 +168,14 @@ pub fn code_point_text(mut vm: Vm, c: u32) -> Gc<Text>
 pub fn text_of_int(mut vm: Vm, value: i64) -> Gc<Text>
     fails Thrown
 {
+    let x = value as i32
+    if x as i64 == value && value != (value % 10) {
+        let n = int_len(x)
+        let s = new_narrow(mut vm, n as usize)?
+        put_int_before(s.bits +% 16 +% n as u64, x)
+        narrow_head(s, n)
+        return s
+    }
     var digits = [0u8; 20]
     var at = 20usize
     var left = value.magnitude()
@@ -270,6 +281,12 @@ fn fill<U: Unit>(mut to: [U], s: Gc<Text>) {
 }
 
 @inline
+pub fn narrow_head(s: Gc<Text>, n: u32) {
+    put_word(s.bits, STRING as u64 << 32 | STR_LATIN1 as u64 << 40)
+    put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
+}
+
+@inline
 pub fn concat(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> Gc<Text>
     fails Thrown
 {
@@ -285,10 +302,7 @@ pub fn concat(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> Gc<Text>
         let s = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
         put_before(s.bits +% n as u64, b)
         put_before(s.bits +% a.len as u64, a)
-        var to = s.now()
-        to.cell = Cell { shape: 0, kind: STRING, flags: STR_LATIN1, gc: 0, aux: 0 }
-        to.len = n
-        to.idx = NO_INDEX
+        narrow_head(s, n)
         return s
     }
     concat_any(mut vm, a, b)?
@@ -392,6 +406,62 @@ pub fn compare(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> i32
     if a == b { return 0 }
     let left = vm.chars(a)?
     left.compare(vm.chars(b)?)
+}
+
+pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text>
+    fails Thrown
+{
+    var n = 0u64
+    var differs = 0u8
+    for j in 0..count {
+        let v = parts.pick(j)
+        if v.is_int() {
+            n +|= int_len(v.to_int()) as u64
+        } else {
+            let s: Gc<Text> = Gc.at(v.bits)
+            n +|= s.len as u64
+            differs |= s.flags ^ STR_LATIN1
+        }
+    }
+    let grows =
+        appends && !parts.get(0).is_int() && Gc<Text>.at(parts.get(0).bits).len as usize > COPY_MOST
+    if likely(differs & (STR_LATIN1 | STR_ROPE | STR_SLICE) == 0 && n -% 2 < WEAVE_MOST && !grows) {
+        let r = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
+        var end = r.bits +% n
+        for j in 0..count {
+            let v = parts.pick(count - 1 - j)
+            if v.is_int() {
+                end = put_int_before(end +% 16, v.to_int()) -% 16
+            } else {
+                let s: Gc<Text> = Gc.at(v.bits)
+                put_all_before(end, s)
+                end = end -% s.len as u64
+            }
+        }
+        narrow_head(r, n as u32)
+        return r
+    }
+    weave(mut vm, parts, count, n, grows, differs & STR_LATIN1 != 0)?
+}
+
+const WEAVE_MOST: u64 = 1024
+
+@noinline
+fn weave(mut vm: Vm, parts: Regs, count: u64, n: u64, grows: bool, wide: bool) -> Gc<Text>
+    fails Thrown
+{
+    for j in 0..count {
+        let v = parts.pick(j)
+        if v.is_int() { parts.put(j, text_of_int(mut vm, v.to_int() as i64)?.value()) }
+    }
+    if n > WEAVE_MOST || grows || n < 2 {
+        var all = vm.empty()
+        for j in 0..count { all = concat(mut vm, all, Gc.at(parts.pick(j).bits))? }
+        return all
+    }
+    var out = Builder.with_room(mut vm, n as usize, wide)?
+    for j in 0..count { out.text(mut vm, Gc.at(parts.pick(j).bits))? }
+    out.finish(mut vm)?
 }
 
 fn plain(mut vm: Vm, s: Gc<Text>) -> Vec<u16>
