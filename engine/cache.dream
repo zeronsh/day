@@ -22,7 +22,7 @@ const HOW: u8 = 4
 comptime fn sites() -> [u8; 256] {
     var t = [0u8; 256]
     for (i, shape) in SHAPES.iter().enumerate() { t[i] = shape.words }
-    for op in [Op.GetPropInline, GetPropOOL, GetPropProto, GetPropPrim, GetPropGetter] {
+    for op in [Op.GetPropInline, GetPropOOL, GetPropProto, GetPropPrim, GetPropGetter, GetLength] {
         t[op as usize] += ONE * HOW
     }
     for op in [Op.SetPropInline, SetPropOOL, SetPropSetter] { t[op as usize] += ONE * HOW }
@@ -132,6 +132,8 @@ fn sites_drop_dead(h: Heap, code: Gc<Code>, judge: Judge) {
         if how == LOOKUP {
             pc.put(1, 0)
             pc.put(2, 0)
+        } else if i.does(GetLength) {
+            pc.put(1, 0)
         } else {
             pc.put(0, i.bits & ~0xff | plain(i.op_byte(), i.x()) as u64)
         }

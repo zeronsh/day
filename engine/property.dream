@@ -269,6 +269,11 @@ fn get_and_cache(mut vm: Vm, i: Ins, pc: Pc, v: Value, key: Key) -> Value
         if v.is_object() {
             let (shape, word, epoch) = (shape_in(v), accessor_word(found), cache_epoch(vm))
             let first = i.op() is Some(GetProp | GetLength)
+            let seen = pc.word(0) as u32
+            if i.does(GetLength) && (seen == 0 || seen == shape) && tells_length(v, found) {
+                pc.put(0, pack(shape, epoch))
+                return call_getter(mut vm, found.slot, v)?
+            }
             if !first {
                 let gets = vm.gets
                 remember(mut vm, gets, shape, key, word, 0, epoch)
@@ -369,7 +374,7 @@ pub fn op_mov_get_prop() {
     let v = r.get(pc.second(i))
     r.set(i.target(), v)
     let n = pc.ins()
-    if likely(n.op_byte() == Op.GetPropProto as u8 && v.bits & m == 0) {
+    if likely(n.does(GetPropProto) && v.bits & m == 0) {
         let ic = pc.word(1)
         if likely(shape_in(v) == ic as u32 && vm.proto_epoch == (ic >> 32) as u32) {
             r.set(n.a(), Slot { at: pc.word(2) }.get())
@@ -595,6 +600,34 @@ pub fn op_set_prop_setter() {
 pub fn op_get_length() {
     let v = r.get(pc.second(i))
     let n = small_length! { v }
+    if unlikely(n == EMPTY) { jump! { op_get_view_length } }
+    r.set(i.target(), n)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@inline
+pub fn view_length(vm: Vm, v: Value, site: Pc, t: u64, m: u64) -> Value {
+    if v.bits & m != 0 { return EMPTY }
+    let (view, ic): (Gc<TypedArray>, _) = (Gc.at(v.bits), site.word(0))
+    if shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32 { return EMPTY }
+    if view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return EMPTY }
+    let n = view.len
+    if n as i32 >= 0 { Value { bits: t | n as u64 } } else { EMPTY }
+}
+
+fn tells_length(v: Value, found: Found) -> bool {
+    let getter = Gc<Accessor>.at(found.slot.get().bits).getter
+    let Some(f) = getter.of_kind<NativeFunction>(NATIVE_FUNCTION) else { return false }
+    f.quick == TYPED_LENGTH as u16 &&
+        found.offset == 0 &&
+        v.of_kind<TypedArray>(TYPED_ARRAY) is Some(_)
+}
+
+@op
+@noinline
+fn op_get_view_length() {
+    let n = view_length(vm, r.get(pc.second(i)), pc, t, m)
     if unlikely(n == EMPTY) { jump! { op_get_prop_slow } }
     r.set(i.target(), n)
     let pc = pc.on(2)
@@ -1049,7 +1082,7 @@ fn op_get_fixed_other() {
 @op
 @noinline
 fn op_get_elem_absent() {
-    let x = if i.op_byte() == Op.GetElemI as u8 {
+    let x = if i.does(GetElemI) {
         Value.int(pc.third(i) as i32)
     } else {
         r.get(pc.third(i))
@@ -1154,7 +1187,7 @@ pub fn op_get_elem_slow() { slow_set! { get_elem_value(mut vm, i, r) } }
 fn get_elem_value(mut vm: Vm, i: Ins, r: Regs) -> Value
     fails Thrown
 {
-    var x = if i.op_byte() == Op.GetElemI as u8 {
+    var x = if i.does(GetElemI) {
         Value.int(i.c() as i32)
     } else {
         r.get(i.c())
@@ -1275,7 +1308,7 @@ pub fn op_barrier_at() {
 }
 
 fn fixed_index(i: Ins, r: Regs) -> Value {
-    if i.op_byte() == Op.SetElemI as u8 { Value.int(i.b() as i32) } else { r.get(i.b()) }
+    if i.does(SetElemI) { Value.int(i.b() as i32) } else { r.get(i.b()) }
 }
 
 @op

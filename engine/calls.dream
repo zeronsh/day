@@ -115,7 +115,6 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     if MOVES { r.set(i.target(), r.get(pc.second(i))) }
     let (i, pc) = if MOVES { (pc.ins(), pc.on(1)) } else { (i, pc) }
     let c = r.above(i.b() as u64)
-    let f = c.above(4)
     let callee = c.get(0)
     if !THIS { c.set(4, UNDEFINED) }
     if unlikely(callee.bits & m != 0) { jump! { op_call_slow } }
@@ -124,13 +123,14 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     let code = function.code
     let entry = pc.word(0)
     if unlikely(code.entry != entry) { jump! { op_call_miss } }
+    let f = c.above(4)
     if stack_low(vm, f) { jump! { op_call_slow } }
     let k = code.k
     c.set(1, Value { bits: pc.at })
     c.set(2, Value { bits: r.at })
     c.set(3, Value { bits: k.at })
     let (pc, r) = (Pc { at: entry & ~m }, f)
-    if THIS && pc.ins().op_byte() == Op.ThisSloppy as u8 {
+    if THIS && pc.ins().does(ThisSloppy) {
         let this = c.get(4)
         if likely(this.bits & m == 0) && Gc<Cell>.at(this.bits).kind >= OBJECT {
             let pc = pc.on(1)
@@ -288,7 +288,6 @@ fn frame_enter(mut vm: Vm, f: Regs, argc: u64, back: Pc, r: Regs) -> Gc<Code>
 @op
 pub fn op_new() {
     let c = r.above(pc.second(i) as u64)
-    let f = c.above(4)
     let callee = c.get(0)
     let e: Link<Instance> = Link { bits: pc.word(0) }
     let Some(e) = e.get() else { jump! { op_new_other } }
@@ -296,14 +295,17 @@ pub fn op_new() {
     let function: Gc<Function> = Gc.at(callee.bits)
     if unlikely(!instance_is_current(e, function)) { jump! { op_new_other } }
     let code = function.code
-    if unlikely((pc.third(i)) < code.nparams) || stack_low(vm, f) { jump! { op_new_other } }
+    let f = c.above(4)
+    if unlikely((pc.third(i) as u64) < code.nparams as u64) || stack_low(vm, f) {
+        jump! { op_new_other }
+    }
     let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
     c.set(4, o.value())
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
     link_call(c, back, base, k)
     let (pc, r, last) = (code.start, f, EMPTY)
-    if pc.ins().op_byte() == Op.ThisSloppy as u8 {
+    if pc.ins().does(ThisSloppy) {
         let pc = pc.on(1)
         go! {}
     }

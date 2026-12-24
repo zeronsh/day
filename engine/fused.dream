@@ -1,6 +1,6 @@
 use bytecode.{Ins, Op}
 use interp.{INC, MUL, RI, RK, RR, arith, as_double, boxed, from_double, holds, raised, unary}
-use property.small_length
+use property.{small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
@@ -40,10 +40,28 @@ pub fn op_inc_length_jump() {
     let Some(z) = raised(a, t) else { jump! { op_unfuse } }
     let v = r.get(pc.on(1).second(n))
     let length = small_length! { v }
-    if unlikely(length == EMPTY) { jump! { op_unfuse } }
+    if unlikely(length == EMPTY) { jump! { op_inc_view_jump } }
     r.set(i.target(), z)
     r.set(n.target(), length)
     if (z.bits as u32 as i32) < length.bits as u32 as i32 {
+        let pc = pc.jump(4 + pc.on(4).far_third(pc.on(3).ins()))
+        go! {}
+    }
+    let pc = pc.on(4)
+    go! {}
+}
+
+@op
+@noinline
+fn op_inc_view_jump() {
+    let n = pc.ins()
+    let (a, v) = (r.get(pc.second(i)), r.get(pc.on(1).second(n)))
+    let length = view_length(vm, v, pc.on(1), t, m)
+    if unlikely(length == EMPTY) { jump! { op_unfuse } }
+    let z = a.bits +% 1
+    r.set(i.target(), Value { bits: z })
+    r.set(n.target(), length)
+    if (z as u32 as i32) < length.bits as u32 as i32 {
         let pc = pc.jump(4 + pc.on(4).far_third(pc.on(3).ins()))
         go! {}
     }
