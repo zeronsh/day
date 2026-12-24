@@ -3,7 +3,9 @@ use parser.MOSTLY_CALLED
 use vm.Vm
 
 const SLACK: i64 = 0x20_0000
-const SAME_LENGTH: u64 = 1024
+const SAME_LENGTH: u64 = 16
+const SELDOM_ASKED: u64 = 8
+const REPEATS: u32 = 3
 const AGE_MOST: u32 = 8
 const GROWN_MOST: usize = 0x10_0000
 
@@ -18,6 +20,13 @@ pub struct Later {
     age: u32 = 0
     busy: bool = false
     highest: i64 = 0
+    past: Past = Past {}
+}
+
+struct Past {
+    length: u64 = 0
+    asked: u64 = 0
+    times: u32 = 0
 }
 
 impl Later {
@@ -43,24 +52,39 @@ pub fn later_fits(vm: Vm, bytes: u64, weight: usize) -> bool {
 
 pub fn later_keep(mut vm: Vm, later: Later) {
     let slack = min(later.weight / 2, SLACK)
-    let full = vm.heap.total() +| later.weight +| slack
+    let full = vm.heap.total() +| vm.heap.young +| later.weight +| slack
     let highest = max(vm.later.highest, full)
-    vm.later = Later { ..later, highest, most: later.used +| later.used / 2 +| GROWN_MOST }
+    let (past, most) = (vm.later.past, later.used +| later.used / 2 +| GROWN_MOST)
+    vm.later = Later { ..later, highest, past, most }
+}
+
+fn forget(mut vm: Vm) {
+    vm.later = Later { highest: vm.later.highest, past: vm.later.past }
 }
 
 pub fn later_drop(mut vm: Vm) {
     if vm.later.at == 0 || vm.later.busy { return }
-    vm.later = Later { highest: vm.later.highest }
+    forget(mut vm)
     vm.scratch.drop_aside()
 }
 
-pub fn later_leaves(mut vm: Vm, bytes: u64) {
-    if vm.later.at == 0 || vm.later.busy { return }
-    let Some(source) = vm.later.source.get() else { return later_drop(mut vm) }
-    if source.bytes.abs_diff(bytes) > bytes / SAME_LENGTH { return later_drop(mut vm) }
-    vm.later = Later { highest: vm.later.highest }
-    vm.scratch.take_aside()
+pub fn later_next(mut vm: Vm, bytes: u64) -> bool {
+    let past = vm.later.past
+    let same = past.length.abs_diff(bytes) <= bytes / SAME_LENGTH
+    let times = if same && past.asked <= bytes / SELDOM_ASKED { past.times +| 1 } else { 0 }
+    vm.later.past = Past { length: bytes, times }
+    let repeats = times >= REPEATS
+    if vm.later.at == 0 || vm.later.busy { return repeats }
+    if same {
+        forget(mut vm)
+        vm.scratch.take_aside()
+    } else {
+        later_drop(mut vm)
+    }
+    repeats
 }
+
+pub fn later_asked(mut vm: Vm, bytes: u64) { vm.later.past.asked +|= bytes }
 
 pub fn later_check(mut vm: Vm) {
     let full = vm.heap.total() +| vm.heap.young +| vm.later.weight

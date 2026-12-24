@@ -10,7 +10,7 @@ use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use nested.own_length
 use raw.{held_at, here, place}
-use later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
+use later.{Later, later_asked, later_check, later_drop, later_fits, later_keep, later_next}
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
@@ -151,12 +151,17 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
     work_claim(mut vm, source, 0, source.bytes)?
-    if source.bytes > SMALL { later_leaves(mut vm, source.bytes) }
+    let repeats = source.bytes > SMALL && later_next(mut vm, source.bytes)
     let mark = scratch_open(mut vm, source.bytes as usize)?
     defer vm.scratch.close(source.bytes > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let stack = room(vm)
-    let made = made_of(mut vm, source, Options { ..options, stack, room: mark.room() }) catch {
+    let made = made_of(mut vm, source, Options {
+        ..options,
+        stack,
+        room: mark.room(),
+        repeats
+    }) catch {
         e => fail refused(mut vm, source, e)
     }
     if made.rest is Some(_) &&
@@ -268,11 +273,12 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
 {
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
     let source: Gc<Source> = Gc.at(c.source.bits)
+    let own = own_length(wait.inside(), c.to - c.from)
+    later_asked(mut vm, own as u64)
     if wait.f != 0 && vm.later.has(source.link()) {
         work_claim(mut vm, source, c.from as u64, c.to as u64)?
         if vm.later.has(source.link()) { return compile_later(mut vm, c, wait.f)? }
     }
-    let own = own_length(wait.inside(), c.to - c.from)
     let mark = scratch_open(mut vm, own as usize + wait.inside().len)?
     defer vm.scratch.close(own > MIDDLE)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }

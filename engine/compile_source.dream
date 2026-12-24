@@ -5,7 +5,7 @@ use names.Name
 use compiler.{Compiler, generate}
 use names.Names
 use raw.{here, place}
-use parser.{Form, Options, parse, parse_again}
+use parser.{Form, MOSTLY_CALLED, Options, parse, parse_again}
 use resolve.{EnvId, Resolver, World}
 use unit.{
     Constant, EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY,
@@ -110,7 +110,7 @@ pub fn compile(text: [u8], options: Options = Options {}, whole: bool = false) -
         e => fail Refused { pos: e.pos, message: move e.message }
     }
     var r = Resolver.new(move tree, options.stack)
-    r.defers = !whole && text.len >= LAZY_FROM
+    r.defers = !whole && text.len >= if options.repeats { LAZY_FROM } else { MOSTLY_CALLED }
     let root = r.resolve_program(EnvId {})
     finish(move r, root)?
 }
@@ -172,7 +172,7 @@ pub fn compile_eval(
         stack
     }) catch { e => fail Refused { pos: e.pos, message: move e.message } }
     var r = Resolver.new(move tree, stack)
-    r.defers = text.len >= LAZY_FROM
+    r.defers = text.len >= MOSTLY_CALLED
     let outer = r.rebuild_scope(scope, text_of)
     let taken = r.hoist_conflict(outer)
     if taken.is_some() {
