@@ -447,3 +447,43 @@ test "runs are what a search finds one after the other"(which: u8, letters: [u8]
         (i, count, units, at) = (i + 1, count + 1, units + end - from, end)
     }
 }
+
+test "letters swapped in one go are those of the runs"(which: u8, letters: [u8], from: u8, n: u8) {
+    if letters.len > 400 { return }
+    let patterns: [str] = ["[ab]", "[^a]", "\\s", "[;,]", ".", "[^\\n]", "\\d", "[é_]"]
+    var re = Regexp.new(patterns[which as usize % 8].bytes(), 0, 0) catch {
+        _ => panic("no pattern")
+    }
+    var text: Vec<u8> = []
+    for l in letters { text.push(b"aaaaaaaabbbcccc \n_1\xe9zA;,"[l as usize % 24]) }
+    let len = text.len
+    text.extend([97; 16])
+    let text = text[..len]
+    let code = if re.program(0) is Some(found) { found.code.to_vec() } else { [] }
+    let Some(program) = Program.over(code) else { return }
+    let start = min(from as usize, text.len)
+    let Some(runs) = Runs.over(text, program, start) else { return }
+    let n = n as usize % 17
+    let with = b"0123456789ABCDEF"
+    var wanted: Vec<u8> = []
+    var (spans, seen, copied): (Spans, Runs, usize) = ([0; 128], runs.again(), start)
+    while !seen.is_done() {
+        let found = seen.gather(mut spans)
+        for span in spans[..found] {
+            let (from, end) = ends_of(span)
+            wanted.extend(text[copied..from])
+            wanted.extend(with[..n])
+            copied = end
+        }
+    }
+    wanted.extend(text[copied..])
+    expect runs.tally() == runs.rest().0
+    var swapped = runs.again()
+    var to: Vec<u8> = [0; text.len - start + runs.tally() * n]
+    let (at, last) = swapped.swap(mut to, 0, Simd.load(with), n)
+    let place = swapped.place()
+    expect at <= wanted.len && place <= text.len && to[..at] == wanted[..at]
+    expect last < max(place, start + 1)
+    let ahead = runs.tally() - swapped.tally()
+    expect at == place - start - ahead + ahead * n
+}
