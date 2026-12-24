@@ -1,3 +1,4 @@
+use frame.Regs
 use calls.call
 use key.Key
 use layout.{Accessor, EXOTIC, Gc, NON_EXTENSIBLE, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
@@ -165,6 +166,16 @@ fn function_checked(mut vm: Vm, v: Value, wrong: str)
 pub fn desc_object(mut vm: Vm, d: Desc) -> Value
     fails Thrown
 {
+    let whole = d.mask == PLAIN && !d.value.is_empty()
+    if whole && vm.shapes.described.get() is Some(s) {
+        let o = vm.object_shaped(s)?
+        let to = Regs { at: o.bits +% 16 }
+        to.put(0, d.value)
+        to.put(1, Value.bool(d.attrs & WRITABLE != 0))
+        to.put(2, Value.bool(d.attrs & ENUMERABLE != 0))
+        to.put(3, Value.bool(d.attrs & CONFIGURABLE != 0))
+        return o.value()
+    }
     let above = vm.protos.object
     let o = vm.object_new(above)?
     let names = described(vm)
@@ -179,6 +190,7 @@ pub fn desc_object(mut vm: Vm, d: Desc) -> Value
     for i in 0..told.len {
         if !told[i].is_empty() { vm.slot_add(o, names[i], told[i], PLAIN)? }
     }
+    if whole { vm.shapes.described = vm.shape_of(o).link() }
     o.value()
 }
 
