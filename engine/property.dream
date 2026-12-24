@@ -5,6 +5,7 @@ use quick.{TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
+use dictionary.{dictionary_get, dictionary_put, is_dictionary}
 use elements.EPOCH_SPENT
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
@@ -584,7 +585,9 @@ pub fn op_get_length() {
 
 @op
 @noinline
-pub fn op_get_prop_slow() { slow_past! { 2, get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) } }
+pub fn op_get_prop_slow() {
+    slow_past! { 2, get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) }
+}
 
 @op
 pub fn op_set_prop_inline() {
@@ -967,7 +970,9 @@ pub fn op_set_global_box() {
 
 @op
 @noinline
-pub fn op_get_global() { slow_past! { 1, get_global(mut vm, i, pc, Key { bits: k.pick(i.bits >> 32).bits }) } }
+pub fn op_get_global() {
+    slow_past! { 1, get_global(mut vm, i, pc, Key { bits: k.pick(i.bits >> 32).bits }) }
+}
 
 @op
 @noinline
@@ -1074,6 +1079,7 @@ fn op_get_elem_named() {
 @noinline
 fn op_get_elem_far() {
     let (v, key) = (r.get(i.b()), Key { bits: r.get(i.c()).bits })
+    if is_dictionary(vm, Gc.at(v.bits)) { jump! { op_get_elem_dictionary } }
     if mega_get(vm, v, key, m) is Some(slot) {
         r.set(i.a(), slot.get())
         go! {}
@@ -1092,6 +1098,16 @@ fn op_get_elem_far() {
         go! {}
     }
     jump! { op_get_elem_slow }
+}
+
+@op
+@noinline
+fn op_get_elem_dictionary() {
+    let o: Gc<Object> = Gc.at(r.get(i.b()).bits)
+    let x = dictionary_get(vm, o, Key { bits: r.get(i.c()).bits })
+    if unlikely(x == EMPTY) { jump! { op_get_elem_slow } }
+    r.set(i.a(), x)
+    go! {}
 }
 
 @inline
@@ -1133,6 +1149,10 @@ pub fn get_element(mut vm: Vm, base: Value, x: Value) -> Value
     }
     let key = vm.to_key(x)?
     if key.is_index() { return vm.get(base, key)? }
+    if base.object() is Some(o) && is_dictionary(vm, o) {
+        let held = dictionary_get(vm, o, key)
+        if held != EMPTY { return held }
+    }
     if (key.value() != x || !base.is_object()) && mega_find(vm, base, key) is Some(slot) {
         return slot.get()
     }
@@ -1258,7 +1278,7 @@ fn op_set_elem_other() {
             go! {}
         }
     } else if x.bits & m == 0 && is_ready_key(x) {
-        if mega_store(mut vm, o, Key { bits: x.bits }, v) {
+        if !is_dictionary(vm, o) && mega_store(mut vm, o, Key { bits: x.bits }, v) {
             let acc = 0.0
             go! {}
         }
@@ -1292,7 +1312,14 @@ pub fn set_element(mut vm: Vm, base: Value, x: Value, v: Value, strict: bool)
     }
     let key = vm.to_key(x)?
     if key.is_index() { return vm.set(base, key, v, strict)? }
-    if key.value() != x && base.object() is Some(o) && mega_store(mut vm, o, key, v) { return }
+    if base.object() is Some(o) {
+        let done = if is_dictionary(vm, o) {
+            dictionary_put(mut vm, o, key, v)?
+        } else {
+            key.value() != x && mega_store(mut vm, o, key, v)
+        }
+        if done { return }
+    }
     store_named(mut vm, base, key, v, if strict { STRICT } else { 0 }, None)?
 }
 

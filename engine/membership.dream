@@ -1,15 +1,13 @@
 use builtin_function.{instance_of, ordinary_has_instance}
+use dictionary.{dictionary_place, is_dictionary}
 use calls.op_unwind
 use frame.{Pc, Regs, Slot}
 use iterate.is_quick
 use key.Key
-use layout.{
-    Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY,
-    SLOW_ELEMENTS, Thrown
-}
+use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY, SLOW_ELEMENTS, Thrown}
 use property.{
-    OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill,
-    mega_get, neighbor, pack, shape_in, tag_of, undefined_slot
+    OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill, mega_get,
+    neighbor, pack, shape_in, tag_of, undefined_slot
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -55,7 +53,9 @@ pub fn op_instance_of() {
 
 @op
 @noinline
-fn op_instance_of_slow() { slow_past! { 2, instance_asked(mut vm, pc, r.get(i.b()), r.get(i.c())) } }
+fn op_instance_of_slow() {
+    slow_past! { 2, instance_asked(mut vm, pc, r.get(i.b()), r.get(i.c())) }
+}
 
 fn own_offset(mut vm: Vm, v: Value, key: Key) -> i64?
     fails Thrown
@@ -121,7 +121,13 @@ fn is_in(mut vm: Vm, x: Value, v: Value) -> Value
         fail type_error(mut vm, "Cannot use 'in' operator to search for '%' in %v", x, v)
     }
     let key = vm.to_key(x)?
-    if !key.is_index() && known_slot(mut vm, v, key)? is Some(slot) {
+    if !key.is_index() && is_dictionary(vm, o) {
+        match dictionary_place(vm, o, key) {
+            Unknown => {}
+            Absent => return FALSE
+            Held(_, _) => return TRUE
+        }
+    } else if !key.is_index() && known_slot(mut vm, v, key)? is Some(slot) {
         return Value.bool(slot.at != undefined_slot().at)
     }
     Value.bool(vm.has_prop(o, key)?)

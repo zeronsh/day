@@ -152,6 +152,11 @@ impl Gc<Shape> {
         self.it().table_entries(self)
     }
     @inline
+    pub fn has_table_room(self) -> bool {
+        let t: Gc<PropTable> = Gc.at(self.it().table.bits)
+        t.n < t.cap && t.cell.shape == 0
+    }
+    @inline
     fn head_flags(self) -> u8 { (self.it().header / 0x100_0000_0000 % 256) as u8 }
 }
 
@@ -178,7 +183,7 @@ impl Gc<PropTable> {
             self.it().cap as usize *% 2
         )
     }
-    fn find(self, count: u32, key: Key) -> Link<PropEntry> { self.find_here(count, key) }
+    pub fn find(self, count: u32, key: Key) -> Link<PropEntry> { self.find_here(count, key) }
     @inline
     pub fn find_here(self, count: u32, key: Key) -> Link<PropEntry> {
         if self.it().cap <= LINEAR_MOST {

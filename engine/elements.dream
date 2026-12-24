@@ -398,6 +398,16 @@ impl Vm {
                 return
             }
         }
+        if s.has(SHAPE_DICTIONARY) && !s.has(SHAPE_CACHED) && s.has_table_room() {
+            let slot = s.slots
+            if ool_cap_for(s, slot) == ool_cap_for(s, slot +% 1) {
+                self.dictionary_add(s, key, attrs)
+                self.object_changed(o)
+                barrier_cell(mut self, o.cell())
+                o.slot(slot).set(v)
+                return
+            }
+        }
         self.slot_add_slow(o, key, v, attrs)?
     }
     @noinline
