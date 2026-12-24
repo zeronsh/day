@@ -8,7 +8,7 @@ use cursor.{
     GENERATED, ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES,
     SET_VALUES, STRING_POINTS, outcome_open
 }
-use frame.{Pc, Regs, Slot, value_at}
+use frame.{Pc, Regs, Slot, table_of, value_at}
 use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
@@ -23,8 +23,9 @@ use property.shape_in
 use quick_string.unit_at
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
+use std.macros.{Code, Tokens}
 use step
-use step.{go, jump, op, slow, slow_set, sync, slow_by}
+use step.{Handler, go, jump, op, slow, slow_set, sync, slow_by}
 use value.{EMPTY, FALSE, UNDEFINED, Value}
 use vm.Vm
 
@@ -118,39 +119,75 @@ fn entry_item(mut vm: Vm, it: Gc<Cursor>, entry: Regs) -> Value {
 @op
 @noinline
 fn op_iterate_other() {
-    let s = r.above(i.b() as u64)
-    let next = s.get(1)
+    let next = r.above(i.b() as u64).get(1)
     if next.bits < t { jump! { op_iterate_call } }
-    let code = next.bits as u32
-    if code == GENERATED as u32 { jump! { op_gen_iterate } }
-    let it: Gc<Cursor> = Gc.at(s.get(0).bits)
+    let handler = table_of<Handler>(ITERATES).entry(next.bits as u32 as u64 % KINDS as u64)
+    become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
+}
+
+const KINDS: usize = 32
+
+comptime fn iterates() -> [Handler; KINDS] {
+    var table = [Handler { run: op_iter_next_slow }; KINDS]
+    for kind in 0..=ARRAY_ENTRIES as usize { table[kind] = Handler { run: op_iterate_array } }
+    for kind in MAP_KEYS as usize..=SET_VALUES as usize {
+        table[kind] = Handler { run: op_iterate_entries }
+    }
+    table[STRING_POINTS as usize] = Handler { run: op_iterate_text }
+    table[GENERATED as usize] = Handler { run: op_gen_iterate }
+    table
+}
+
+const ITERATES: [Handler; KINDS] = iterates()
+
+macro iterated(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    let (i, r, pc) = (Code.ident("i"), Code.ident("r"), Code.ident("pc"))
+    quote {
+        let (it, at, v) = ($(parts[0]), $(parts[1]), $(parts[2]))
+        if v == DONE { jump! { op_iter_next_slow } }
+        it.now().index = at as i64 +% 1
+        $r.set($i.a(), v)
+        if $i.bits & HOW != 0 { go! {} }
+        let $pc = $pc.jump($i.far_c())
+        go! {}
+    }
+}
+
+@op
+@noinline
+fn op_iterate_entries() {
+    let it: Gc<Cursor> = Gc.at(r.get(i.b()).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
-    if code <= ARRAY_ENTRIES as u32 && Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY {
-        jump! { op_iterate_typed }
-    }
+    let c: Gc<Collection> = Gc.at(it.a.bits)
+    let Some(table) = c.table.get() else { jump! { op_iter_next_slow } }
+    if it.b.bits != table.ticket.bits { jump! { op_iter_next_slow } }
+    let wide = if it.sub == SET_VALUES { 1u64 } else { 2 }
+    let end = table.used as u64
     var at = it.index as u64
-    var v = DONE
-    if code >= MAP_KEYS as u32 && code <= SET_VALUES as u32 {
-        let c: Gc<Collection> = Gc.at(it.a.bits)
-        let Some(table) = c.table.get() else { jump! { op_iter_next_slow } }
-        if it.b.bits != table.ticket.bits { jump! { op_iter_next_slow } }
-        let wide = if code == SET_VALUES as u32 { 1u64 } else { 2 }
-        let end = table.used as u64
-        let entries = Regs { at: c.entries }
-        while at < end && entries.pick(at *% wide) == EMPTY { at += 1 }
-        if at >= end { jump! { op_iter_next_slow } }
-        v = entry_item(mut vm, it, entries.above(at *% wide))
-    } else if code <= ARRAY_ENTRIES as u32 {
-        v = array_item(mut vm, it, at, t)
-    } else if code == STRING_POINTS as u32 {
-        v = text_unit(mut vm, it.a, at, t, m)
-    }
-    if v == DONE { jump! { op_iter_next_slow } }
-    it.now().index = at as i64 +% 1
-    r.set(i.a(), v)
-    if i.bits & HOW != 0 { go! {} }
-    let pc = pc.jump(i.far_c())
-    go! {}
+    let entries = Regs { at: c.entries }
+    while at < end && entries.pick(at *% wide) == EMPTY { at += 1 }
+    if at >= end { jump! { op_iter_next_slow } }
+    iterated! { it, at, entry_item(mut vm, it, entries.above(at *% wide)) }
+}
+
+@op
+@noinline
+fn op_iterate_text() {
+    let it: Gc<Cursor> = Gc.at(r.get(i.b()).bits)
+    if it.a == UNDEFINED { jump! { op_iter_next_slow } }
+    let at = it.index as u64
+    iterated! { it, at, text_unit(mut vm, it.a, at, t, m) }
+}
+
+@op
+@noinline
+fn op_iterate_array() {
+    let it: Gc<Cursor> = Gc.at(r.get(i.b()).bits)
+    if it.a == UNDEFINED { jump! { op_iter_next_slow } }
+    if Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY { jump! { op_iterate_typed } }
+    let at = it.index as u64
+    iterated! { it, at, array_item(mut vm, it, at, t) }
 }
 
 @op
