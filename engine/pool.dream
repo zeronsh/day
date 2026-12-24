@@ -6,6 +6,8 @@ pub struct Run {
     room: u32 = 0
 }
 
+const FIRST_ROOM: usize = 4
+
 pub struct Pool { pub words: Vec<u32> = [] }
 
 impl Pool {
@@ -51,7 +53,13 @@ impl Pool {
     fn grow(mut self, mut run: Run)
         needs Alloc
     {
-        let room = max(run.room * 2, 4)
+        if run.room == 0 {
+            run.at = self.words.len as u32
+            self.words.extend([0; FIRST_ROOM])
+            run.room = FIRST_ROOM as u32
+            return
+        }
+        let room = run.room * 2
         let (from, old) = (run.at as usize, run.room as usize)
         if from + old != self.words.len {
             run.at = self.words.len as u32
