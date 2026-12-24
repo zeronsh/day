@@ -610,13 +610,11 @@ fn utf8_put_last(packed: u32, size: usize, mut to: [u8])
 }
 
 fn high_bytes(bytes: [u8]) -> usize {
-    var (rest, count) = (bytes, 0usize)
-    while rest.len > 0
-        decreases rest.len
-    {
-        let v: Simd<u8, 32> = Simd.load_part(rest, Simd.splat(0))
-        count = count +% (v & Simd.splat(0x80)).mask().count_ones() as usize
-        rest = rest[min(32, rest.len)..]
+    var count = 0usize
+    for part in bytes.chunks(128) {
+        var here = 0u8
+        for c in part { here = here +% c / 128 }
+        count = count +% here as usize
     }
     count
 }

@@ -1,4 +1,4 @@
-use chars.Spots
+use chars.{Chars, Spots}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
 use string.text_of_bytes
@@ -57,7 +57,7 @@ fn line_in(starts: [u32], pos: u32) -> usize
     low
 }
 
-pub fn source_new(mut vm: Vm, name: [u8], text: [u8], starts: [u32]) -> Gc<Source>
+pub fn source_room(mut vm: Vm, name: [u8], size: usize) -> Gc<Source>
     fails Thrown
 {
     let told = text_of_bytes(mut vm, name)?
@@ -76,12 +76,25 @@ pub fn source_new(mut vm: Vm, name: [u8], text: [u8], starts: [u32]) -> Gc<Sourc
         referrer: Link.none()
         trusted: true
     })
-    if text.len > 0 {
-        let kept = alloc_leaf(mut vm, CELL_HEAD + text.len, BYTES)?
+    if size == 0 { return s }
+    let kept = alloc_leaf(mut vm, CELL_HEAD + size, BYTES)?
+    s.now().text = kept.link()
+    s.now().bytes = size as u64
+    barrier_cell(mut vm, cell)
+    s
+}
+
+pub fn put_source(s: Gc<Source>, at: usize, part: Chars) -> usize {
+    let Some(kept) = s.text.get() else { return at }
+    at +% part.utf8_into(mut kept.room<u8>(CELL_HEAD +% at, s.bytes as usize -| at))
+}
+
+pub fn source_new(mut vm: Vm, name: [u8], text: [u8], starts: [u32]) -> Gc<Source>
+    fails Thrown
+{
+    let s = source_room(mut vm, name, text.len)?
+    if s.text.get() is Some(kept) {
         kept.room<u8>(CELL_HEAD, text.len).copy_from(text)
-        s.now().text = kept.link()
-        s.now().bytes = text.len as u64
-        barrier_cell(mut vm, cell)
     } else if starts.len > 0 {
         starts_room(mut vm, s, starts.len)?.copy_from(starts)
     }

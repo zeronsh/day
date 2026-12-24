@@ -19,11 +19,10 @@ use shape.{ACCESSOR, WRITABLE}
 use roots.ran_out
 use std.alloc.Arena
 use step.{callee_of, go, jump, op, sync}
-use string.text_of_bytes
+use string.{TEXT_MOST, text_of_bytes, too_long}
 use throw.syntax_error
-use trace_lines.{line_of, source_new}
+use trace_lines.{line_of, put_source, source_new, source_room}
 use bytecode.Op
-use builder.Builder
 use calls.op_call_slow
 use gc.{barrier_cell, claim}
 use quick.EVAL
@@ -459,6 +458,9 @@ const PREFIXES: [str; 4] = [
     "async function* anonymous("
 ]
 
+const AFTER_PARAMS: [u8] = b"\n) {\n"
+const AFTER_BODY: [u8] = b"\n}"
+
 fn texts_held(mut vm: Vm, args: [Value]) -> Regs
     fails Thrown
 {
@@ -500,32 +502,32 @@ pub fn compile_function(mut vm: Vm, generator: bool, is_async: bool, args: [Valu
 fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -> (Gc<Source>, u32)
     fails Thrown
 {
-    let mode = generator as usize + is_async as usize * 2
-    var out = Builder {}
-    out.bytes(mut vm, PREFIXES[mode].bytes())?
-    var params_end = 0u32
+    let prefix = PREFIXES[generator as usize + is_async as usize * 2].bytes()
+    var (units, size) = (0usize, prefix.len + AFTER_PARAMS.len + AFTER_BODY.len +% (args.len -| 2))
+    for v in args {
+        let text = vm.chars(Gc.at(v.bits))?
+        units = units +| text.len()
+        size = size +% text.utf8_len()
+    }
+    if units > TEXT_MOST { fail too_long(mut vm) }
+    let source = source_room(mut vm, b"anonymous", size)?
+    var (at, params_end) = (0usize, 0usize)
+    at = put_source(source, at, Narrow(prefix))
     let n = max(args.len, 1)
     for i in 0..n {
         if i + 1 == n {
-            params_end = out.said().utf8_len() as u32 +% 1
-            out.bytes(mut vm, b"\n) {\n")?
+            params_end = at +% 1
+            at = put_source(source, at, Narrow(AFTER_PARAMS))
         } else if i > 0 {
-            out.bytes(mut vm, b",")?
+            at = put_source(source, at, Narrow(b","))
         }
         if i < args.len {
-            let part = vm.to_text(args[i])?
-            out.text(mut vm, part)?
+            at = put_source(source, at, vm.chars(Gc.at(args[i].bits))?)
         }
     }
-    out.bytes(mut vm, b"\n}")?
-    let whole = out.finish(mut vm)?
-    let mark = scratch_open(mut vm, whole.len as usize)?
-    defer vm.scratch.close(whole.len as u64 > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
-    let text = bytes_of(mut vm, whole)?
-    let source = source_new(mut vm, b"anonymous", text, [])?
+    at = put_source(source, at, Narrow(AFTER_BODY))
     refer(vm, source)
-    (source, params_end)
+    (source, params_end as u32)
 }
 
 pub fn script_run(mut vm: Vm, name: [u8], text: [u8]) -> Value
