@@ -5,12 +5,12 @@ use layout.{
     ARGUMENTS, ARRAY, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_FIXED_LENGTH,
     SLOW_ELEMENTS, Sparse, TYPED_ARRAY, Thrown
 }
-use property.{get_index, get_known, set_index}
-use shape.PLAIN
+use property.{get_index, get_known, mega_get, set_index}
+use shape.{ACCESSOR, PLAIN, WRITABLE}
 use space.Row
 use std.cpu.{likely, unlikely}
 use throw.type_error
-use value.{EMPTY, UNDEFINED, Value}
+use value.{EMPTY, NOT_CELL, UNDEFINED, Value}
 use vm.Vm
 
 pub const SAFE_LENGTH: i64 = 9007199254740991
@@ -79,8 +79,10 @@ impl Vm {
         fails Thrown
         ensures result >= 0
     {
-        let v = get_known(mut self, o.value(), self.names.length)?
-        self.to_length(v)?
+        let (v, key) = (o.value(), self.names.length)
+        let held = mega_get(self, v, key, NOT_CELL)
+        let n = if held is Some(slot) { slot.get() } else { get_known(mut self, v, key)? }
+        self.to_length(n)?
     }
     @inline
     pub fn receiver(mut self, this: Value) -> (Gc<Object>, i64)
@@ -95,7 +97,7 @@ impl Vm {
         fails Thrown
         ensures result.1 >= 0
     {
-        let o = self.to_object(this)?
+        let o = if this.object() is Some(o) { o } else { self.to_object(this)? }
         (o, self.length_of(o)?)
     }
     @inline
@@ -157,6 +159,12 @@ impl Vm {
     pub fn length_put(mut self, o: Gc<Object>, n: i64)
         fails Thrown
     {
+        if o.kind() == OBJECT || o.kind() == ARGUMENTS {
+            let at = self.slot_find(o, self.names.length)?
+            if at is Some(p) && p.attrs & (ACCESSOR | WRITABLE) == WRITABLE {
+                return p.at.set(Value.long(n))
+            }
+        }
         self.set(o.value(), self.names.length, Value.long(n), true)?
     }
     @noinline
