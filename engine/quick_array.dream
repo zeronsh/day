@@ -36,8 +36,15 @@ pub fn op_array_push() {
 }
 
 @op
+@noinline
+fn op_push_grow() {
+    if vm.widened(Gc.at(r.above(pc.second(i) as u64).get(4).bits)) { jump! { op_array_push } }
+    jump! { op_push_grow_far }
+}
+
+@op
 @cold
-fn op_push_grow() { slow_past! { 1, pushed(mut vm, r.above(i.b() as u64 + 4)) } }
+fn op_push_grow_far() { slow_past! { 1, pushed(mut vm, r.above(i.b() as u64 + 4)) } }
 
 fn pushed(mut vm: Vm, f: Regs) -> Value
     fails Thrown

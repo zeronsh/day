@@ -1343,8 +1343,15 @@ fn op_set_elem_append() {
 }
 
 @op
+@noinline
+fn op_set_elem_grow() {
+    if vm.widened(Gc.at(r.get(pc.first(i)).bits)) { jump! { op_set_elem_append } }
+    jump! { op_set_elem_grow_far }
+}
+
+@op
 @cold
-fn op_set_elem_grow() { slow! { grown_by(mut vm, r.get(pc.first(i)), r.get(pc.third(i))) } }
+fn op_set_elem_grow_far() { slow! { grown_by(mut vm, r.get(pc.first(i)), r.get(pc.third(i))) } }
 
 pub fn grown_by(mut vm: Vm, a: Value, v: Value)
     fails Thrown

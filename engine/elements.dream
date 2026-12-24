@@ -1,6 +1,8 @@
 use create.EMPTY_SHAPES
 use frame.{Regs, Slot, table_of}
-use gc.{alloc, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_new, buffer_room}
+use gc.{
+    alloc, alloc_headed, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_new, buffer_room
+}
 use layout.{
     ARGUMENTS, ARRAY, AUX, Arguments, BYTES, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, IS_PROTO,
     Link, MODULE_NAMESPACE, NON_EXTENSIBLE, OBJECT, OWN_ELEMENTS, Object, PROTO_CACHED, PROXY,
@@ -25,6 +27,7 @@ pub const DENSE_MOST: usize = 1 << 25
 const DENSE_FILL_MOST: usize = 1 << 27
 const OWN_MOST: u32 = 29
 const LARGE_ELEMENTS: usize = 4096
+const WIDENED_MOST: usize = 7
 const DICTIONARY_LARGE: u32 = 1024
 pub const EPOCH_SPENT: u32 = 0xffff_fff0
 
@@ -139,6 +142,14 @@ struct Storage {
     cap: u32
 }
 
+@inline
+fn own_row(cell: Gc<Cell>, len: u32, cap: u32) -> Gc<Object> {
+    let a: Gc<Object> = cell.to()
+    a.now().bf = a.bits as usize +% 24
+    a.extent().write(Extent { len, cap })
+    a
+}
+
 impl Vm {
     pub fn has_elements(self, o: Gc<Object>) -> bool {
         let held = o.extent().it()
@@ -216,18 +227,26 @@ impl Vm {
     pub fn array_new(mut self, len: u32, room: u32 = 0) -> Gc<Object>
         fails Thrown
     {
-        let s = self.array_shape()?
         let n = max(len, room)
+        let head = self.array_header
+        if likely(head != 0) && n > 0 && n <= OWN_MOST {
+            let cap = n | 1
+            if self.heap.alloc_headed(24 + cap as usize * 8, head) is Some(cell) {
+                return own_row(cell, len, cap)
+            }
+        }
+        self.array_made(len, n)?
+    }
+    @noinline
+    fn array_made(mut self, len: u32, n: u32) -> Gc<Object>
+        fails Thrown
+    {
+        let head = self.array_shape()?.header
         if n > 0 && n <= OWN_MOST {
             let cap = n | 1
-            let a = alloc(mut self, 24 + cap as usize * 8, ARRAY)?.to<Object>()
-            self.adopt_header(a, s)
-            a.now().bf = a.bits as usize +% 24
-            a.extent().write(Extent { len, cap })
-            return a
+            return own_row(alloc_headed(mut self, 24 + cap as usize * 8, head)?, len, cap)
         }
-        let a = alloc(mut self, 16, ARRAY)?.to<Object>()
-        self.adopt_header(a, s)
+        let a = alloc_headed(mut self, 16, head)?.to<Object>()
         a.now().bf = nothing()
         if n == 0 { return a }
         if n as usize > DENSE_MOST {
@@ -269,6 +288,29 @@ impl Vm {
         let s = self.shape_of(o)
         ool_cap_for(s, s.slots)
     }
+    @inline
+    pub fn widened(mut self, o: Gc<Object>) -> bool {
+        let n = o.extent().len as usize
+        let head = self.array_header
+        if (Slot { at: o.bits }.get().bits) != head || n > WIDENED_MOST { return false }
+        let units = if n < 6 { 4 } else { n + 1 }
+        let Some(row) = self.heap.bump_run(units, units, AUX as u64 << 32) else { return false }
+        let (from, to) = (Regs { at: o.it().bf as u64 }, Regs { at: row.bits +% 16 })
+        var at = 0u64
+        while at + 1 < n as u64
+            invariant at <= n as u64
+            decreases n as u64 - at
+        {
+            to.put(at, from.pick(at))
+            to.put(at +% 1, from.pick(at +% 1))
+            at += 2
+        }
+        if n % 2 == 1 { to.put(at, from.pick(at)) }
+        o.now().bf = to.at as usize
+        o.extent().write(Extent { len: n as u32, cap: (units * 2 - 2) as u32 })
+        true
+    }
+
     fn storage_new(mut self, ool: usize, elements: usize) -> Storage
         fails Thrown
     {
