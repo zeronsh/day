@@ -440,6 +440,11 @@ fn run(mut vm: Vm, mut w: Writer)
         let items = Regs { at: o.it().bf as u64 }
         let (near, held) = (Regs { at: o.bits +% 16 }, o.cell.aux as u64)
         var drift = 0u64
+        let straight = kind == LISTED && w.list.is_none()
+        let row = if straight { vm.shape_of(o).entries() } else { [] }
+        let list = if straight { plan.cell().to<Object>() } else { o }
+        let names = Regs { at: list.it().bf as u64 }
+        let before = if o.is_dense() { o.extent().len as u64 } else { 0 }
         loop {
             if i >= n {
                 at = closed(mut vm, mut w, at, kind)?
@@ -454,11 +459,30 @@ fn run(mut vm: Vm, mut w: Writer)
             var v = EMPTY
             if kind == PLANNED {
                 let slot = e.slot as u64
-                v = if likely(slot < held) { near.pick(slot) } else { o.slot(slot as u32).get() }
+                v = if likely(slot < held) {
+                    near.pick(slot)
+                } else {
+                    o.slot_here(slot as u32).get()
+                }
             } else if kind == DENSE {
                 v = items.pick(i)
             } else {
-                v = listed_value(mut vm, o, plan.cell().to(), i, mut drift, w.list)?
+                var place = (i -% before +% drift) as usize
+                while place < row.len && row[place].key == 0
+                    decreases row.len - place
+                {
+                    place += 1
+                    drift = drift +% 1
+                }
+                if place < row.len && row[place].key == names.pick(i).bits {
+                    let e = row[place]
+                    let slot = e.slot as u64
+                    if e.attrs & ACCESSOR == 0 {
+                        v = if slot < held { near.pick(slot) } else { o.slot_here(e.slot).get() }
+                    }
+                } else {
+                    v = listed_value(mut vm, o, plan.cell().to(), i, mut drift, w.list)?
+                }
             }
             i += 1
             var to = at
