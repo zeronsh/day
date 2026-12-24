@@ -140,6 +140,14 @@ fn op_arguments_object() {
     go! {}
 }
 
+@inline
+fn has_run(mut vm: Vm, units: usize) -> bool
+    requires 1 <= units && units <= DIRECT_UNITS
+{
+    let run = vm.heap.bump[units]
+    likely(run.cur +% units as u64 *% 16 <= run.end) || vm.heap.refilled(units as u64)
+}
+
 @op
 @noinline
 fn op_arguments_mapped() {
@@ -149,18 +157,22 @@ fn op_arguments_mapped() {
     let mapped = min(n, wanted)
     let shown = BARE + mapped * 8
     let units = ((shown + (n | 1) * 8 + 8) / 16) as usize
-    let boxes_run = vm.heap.bump[1]
-    if units > DIRECT_UNITS || unlikely(boxes_run.cur +% wanted *% 16 > boxes_run.end) {
-        jump! { op_create_args_slow }
-    }
-    let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_args_slow } }
-    let first = boxes_run.cur
-    vm.heap.bump[1].cur = first +% wanted *% 16
+    if units > DIRECT_UNITS || !has_run(mut vm, units) { jump! { op_create_args_slow } }
     let from = r.above(1)
-    for j in 0..wanted {
-        let box = Regs { at: first +% j *% 16 }
-        box.put(0, Value { bits: BOXED })
-        box.put(1, from.pick(j))
+    var made = 0u64
+    while made < wanted
+        decreases wanted - made
+    {
+        if !has_run(mut vm, 1) { break }
+        let Some(cell) = vm.heap.bump_run(1, 1, BOXED) else { break }
+        cell.to<Box>().now().value = from.pick(made)
+        from.put(made, cell.value())
+        made += 1
+    }
+    let object = if made == wanted { vm.heap.bump_run(units, units, head) } else { None }
+    let Some(cell) = object else {
+        for j in 0..made { from.put(j, Gc<Box>.at(from.pick(j).bits).value) }
+        jump! { op_create_args_slow }
     }
     arguments_write(vm, cell.to(), callee_of(r).value(), MAPPED, n, mapped)
     let to = Regs { at: cell.bits + shown }
@@ -168,8 +180,11 @@ fn op_arguments_mapped() {
     to.set_link(1, Value { bits: n | (n | 1) << 32 })
     fill_slots(from, to, n)
     let boxes = Regs { at: cell.bits + BARE - 8 }
-    for j in 0..mapped { boxes.put(j, Value { bits: first +% j *% 16 }) }
-    for j in 0..wanted { from.put(j, Value { bits: first +% j *% 16 }) }
+    for j in 0..mapped {
+        let box = from.pick(j)
+        boxes.put(j, box)
+        to.put(j, Gc<Box>.at(box.bits).value)
+    }
     if mapped > 0 { cell.to<Object>().mark(EXOTIC | SLOW_ELEMENTS) }
     r.set(i.target(), cell.value())
     let acc = 0.0
