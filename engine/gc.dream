@@ -91,6 +91,7 @@ pub struct Pace {
     pub large: i64 = 0
     pub rested: i64 = 0
     pub trimmed: bool = false
+    pub tidied: bool = false
 }
 
 pub struct Stats {
@@ -355,11 +356,13 @@ fn cycle_finish(mut vm: Vm) {
     vm.heap.pace.turned = false
     if !was_busy && vm.heap.busy() { vm.heap.pace.major_at += MAJOR_MIN - MAJOR_CALM }
     vm.heap.pace.least = vm.heap.nursery_least()
-    if vm.heap.busy() &&
-        (vm.heap.refills >= NURSERY_REFILLS || vm.heap.young_bytes > vm.heap.pace.survived / 2)
-    {
+    let scattered = vm.heap.refills >= NURSERY_REFILLS
+    if scattered && !vm.heap.pace.tidied && vm.heap.live < NURSERY_MIN {
+        vm.heap.wanted = !full
+    } else if vm.heap.busy() && (scattered || vm.heap.young_bytes > vm.heap.pace.survived / 2) {
         vm.heap.pace.least *= 2
     }
+    vm.heap.pace.tidied = full
     vm.heap.refills = 0
     vm.heap.young_bytes = 0
     vm.heap.pace.prior = vm.heap.live
@@ -831,7 +834,9 @@ test "large cells grow and shrink where they are"(sizes: [u32]) {
         expect vm.heap.large_bytes(cell.bits) == bytes
         let last = cell.bits + (bytes as u64 - 8) / 8 * 8
         put_word(last, cell.bits)
-        let other = alloc(mut vm, 9_000 + n as usize % 20_000, OBJECT) catch { _ => panic("no memory") }
+        let other = alloc(mut vm, 9_000 + n as usize % 20_000, OBJECT) catch {
+            _ => panic("no memory")
+        }
         expect other.bits >= cell.bits + bytes as u64 || other.bits < cell.bits
         for at in others { expect at != other.bits }
         others.push(other.bits)
