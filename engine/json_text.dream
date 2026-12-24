@@ -1,19 +1,16 @@
 use base64.hex_value
-use near.{ahead, is_near, look}
+use near.look
 use number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
-use std.intrinsics.size_of
 
 const LANES: usize = 32
+const STEP: usize = 16
 const QUOTE: u32 = 34
 const SLASH: u32 = 92
-const ROOM: usize = 8
-const SPARE: usize = 80
-const REACH: usize = 72
 const DIGITS_MOST: usize = 19
 const ZEROS: u64 = 0x3030_3030_3030_3030
 const TENS: [u32; 8] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000]
-const LETTERS: [u8] = b"0123456789abcdef"
+pub const LETTERS: [u8] = b"0123456789abcdef"
 
 @derive(Eq, Debug)
 pub enum JsonError {
@@ -450,161 +447,55 @@ impl Letter for u16 {
     }
 }
 
-trait Rewrite {
-    fn found<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N>
-    fn put<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize)
-        requires from.len > 0 && to.len >= ROOM
-        ensures 0 < result.0 && result.0 <= from.len && result.1 <= ROOM
-}
-
-struct Unescaped {}
-
-impl Rewrite for Unescaped {
-    @inline
-    fn found<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N> { v.lanes_eq(lanes(92)) }
-    @inline
-    fn put<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize) {
-        let c = at(from, 1)
-        if c == b'u' as u32 && from.len >= 6 {
-            to[0] = D.of(hex_four(from, 2))
-            return (6, 1)
-        }
-        to[0] = D.of(meaning(c) as u32)
-        (min(2, from.len), 1)
+@inline
+fn unescaped<T: Letter>(text: [T], i: usize) -> (u32, usize)
+    ensures result.1 >= 2 && result.1 <= 6
+{
+    let c = at(text, i +| 1)
+    if unlikely(c == b'u' as u32 && i < text.len && text.len - i >= 6) {
+        return (hex_four(text, i + 2), 6)
     }
-}
-
-struct Escaped {}
-
-impl Rewrite for Escaped {
-    @inline
-    fn found<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N> {
-        if size_of<S>() == 1 { return special(v) }
-        special(v) | (v & Simd.splat(S.of(0xf800))).lanes_eq(Simd.splat(S.of(0xd800)))
-    }
-    @inline
-    fn put<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize) {
-        let c = from[0].code()
-        if size_of<S>() == 2 && c >= 0xd800 { return half(from, mut to) }
-        let known = KNOWN[min(c, OTHERS) as usize]
-        Simd<u8, 8>.load(known).to<D>().store(mut to)
-        (1, min(known[7], 6) as usize)
-    }
+    (meaning(c) as u32, 2)
 }
 
 @noinline
-fn half<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize)
-    requires from.len > 0 && to.len >= ROOM
-    ensures result.0 > 0 && result.0 <= from.len && result.1 > 0 && result.1 <= ROOM
-{
-    let c = from[0].code()
-    if c / 1024 == 54 && at(from, 1) / 1024 == 55 {
-        to[0] = D.of(c)
-        to[1] = D.of(at(from, 1))
-        return (2, 2)
-    }
-    to[0] = D.of(SLASH)
-    to[1] = D.of(b'u' as u32)
-    for k in 0..4usize {
-        to[2 + k] = D.of(LETTERS[(c >> (12 - 4 * k as u32)) as usize % 16] as u32)
-    }
-    (1, 6)
-}
-
-@inline
-fn lanes_at<S: Letter>(text: [S], i: usize) -> Simd<S, 32>
-    requires i <= text.len
-{
-    if ahead<S, 32>(text, i) is Some(v) { v } else { Simd.load_part(text[i..], lanes(0)) }
-}
-
-@inline
-fn window<X: Rewrite, S: Letter, D: Letter>(
-    from: [S],
-    start: usize,
-    mut to: [D],
-    at: usize
-) -> (usize, usize)
-    requires start < from.len && at <= to.len && to.len - at >= SPARE
-    ensures start < result.0 && result.0 <= from.len && result.1 <= to.len
-{
-    let left = min(from.len - start, LANES)
-    let units = look<S, 32>(from, start)
-    units.to<D>().store(mut to[at..])
-    var found = X.found(units).mask() as u64 & (1u64 << left as u32) - 1
-    if likely(found == 0) { return (start + left, at + left) }
-    var (i, k) = (start, at)
-    loop
-        invariant start <= i && i <= from.len && k <= to.len && to.len - k >= LANES
-        invariant found == 0 implies start < i
-        decreases from.len - i
-    {
-        let step = found.trailing_zeros() as usize
-        if step >= from.len - i || step >= LANES || to.len - k < SPARE { break }
-        i += step
-        let (read, written) = X.put(from[i..], mut to[k + step..])
-        i += read
-        k += step + written
-        found = found >> step as u32 >> min(read, 8) as u32
-        look<S, 32>(from, i).to<D>().store(mut to[k..])
-        if found == 0 { break }
-    }
-    if found != 0 { return (max(i, start + 1), k) }
-    let rest = min(start + left -| i, LANES)
-    (i + rest, k + rest)
-}
-
-fn rewrite<X: Rewrite, S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize)
-    ensures result.0 <= from.len && result.1 <= to.len
-{
+pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) {
     var (i, k) = (0usize, 0usize)
-    while i < from.len && k < to.len
-        invariant i <= from.len && k <= to.len
-        decreases from.len - i
+    while to.len - k >= STEP
+        invariant k <= to.len
     {
-        if likely(to.len - k >= SPARE && is_near(from, i, REACH)) {
-            (i, k) = window<X, S, D>(from, i, mut to, k)
-            continue
-        }
-        let units = lanes_at(from, i)
-        let found = X.found(units).mask() as u64 | 1u64 << min(from.len - i, LANES) as u32
-        let run = min(min(found.trailing_zeros() as usize, LANES), from.len - i)
-        let room = to.len - k
-        let put = units.to<D>()
-        if likely(room >= LANES) {
-            put.store(mut to[k..])
-        } else {
-            let part = min(run, room)
-            if room >= 16 && run <= 16 {
-                Simd<S, 16>.load(units.to_array()[..16]).to<D>().store(mut to[k..])
-            } else {
-                put.store_part(mut to[k..k + part])
+        let units = look<S, 16>(from, i)
+        units.to<D>().store(mut to[k..])
+        var found = units.lanes_eq(lanes(92)).mask()
+        var left = STEP
+        while found != 0
+            invariant k <= to.len && to.len - k >= STEP && left <= STEP
+        {
+            let step = found.trailing_zeros() as usize % STEP
+            let (unit, read) = unescaped(from, i +% step)
+            to[k + step] = D.of(unit)
+            k += step + 1
+            i = i +% (step + read)
+            left = left -| (step + read)
+            if left == 0 || to.len - k < STEP {
+                left = 0
+                break
             }
-            if part < run { return (i + part, k + part) }
+            found = found >> (step + read) as u32
+            look<S, 16>(from, i).to<D>().store(mut to[k..])
         }
-        i += run
-        k += run
-        if run == LANES || i >= from.len || k >= to.len { continue }
-        var few = [D.of(0); ROOM]
-        let (read, written) = X.put(from[i..], mut few)
-        if written > to.len - k { break }
-        to[k..k + written].copy_from(few[..written])
-        i += read
-        k += written
+        i = i +% left
+        k += left
     }
-    (i, k)
-}
-
-pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) -> usize
-    ensures result <= to.len
-{
-    rewrite<Unescaped, S, D>(from, mut to).1
-}
-
-pub fn escape<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize)
-    ensures result.0 <= from.len && result.1 <= to.len
-{
-    rewrite<Escaped, S, D>(from, mut to)
+    while k < to.len
+        decreases to.len - k
+    {
+        let c = at(from, i)
+        let (unit, read) = if c == SLASH { unescaped(from, i) } else { (c, 1usize) }
+        to[k] = D.of(unit)
+        i = i +% read
+        k += 1
+    }
 }
 
 pub const OTHERS: u32 = 35

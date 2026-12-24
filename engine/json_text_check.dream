@@ -1,5 +1,5 @@
 use json_text.{
-    Body, JsonError, Letter, Number, escape, number, plain_end, skip, string_scan, unescape, word
+    Body, JsonError, Letter, Number, number, plain_end, skip, string_scan, unescape, word
 }
 use json_text.JsonError.{Control, End, Escape, Token}
 use json_text.Number.{Real, Whole}
@@ -105,12 +105,12 @@ fn check_string<T: Letter>(text: [T], wide: [u16], from: usize)
             let all = followed_by_junk(text[from..body.end])
             let written = all[..body.end - from]
             var room: Vec<u16> = [7; n + 3]
-            expect unescape(written, mut room[..n]) == n
+            unescape(written, mut room[..n])
             expect room[..n] == units[..n] && room[n..] == [7, 7, 7]
             if !body.wide && T.of(0xffff).code() == 255 {
                 for x in units[..n] { expect x < 256 }
                 var narrow: Vec<u8> = [7; n + 3]
-                expect unescape(written, mut narrow[..n]) == n
+                unescape(written, mut narrow[..n])
                 for i in 0..n { expect narrow[i] as u16 == units[i] }
                 expect narrow[n..] == [7, 7, 7]
             }
@@ -143,31 +143,6 @@ test "strings are read as by the plain reader" {
     }
 }
 
-fn plain_escape(text: [u16]) -> Vec<u16>
-    needs Alloc
-{
-    var out: Vec<u16> = []
-    for i in 0..text.len {
-        let c = text[i]
-        let lead = c / 1024 == 54 && i + 1 < text.len && text[i + 1] / 1024 == 55
-        let trail = c / 1024 == 55 && i > 0 && text[i - 1] / 1024 == 54
-        let place = [34u16, 92, 8, 12, 10, 13, 9].iter().position(|d| d == c)
-        if place is Some(k) {
-            out.push(92)
-            out.push(b"\"\\bfnrt"[k] as u16)
-        } else if c < 32 || c / 2048 == 27 && !lead && !trail {
-            out.push(92)
-            out.push(117)
-            for k in 0..4u32 {
-                out.push(b"0123456789abcdef"[(c >> (12 - 4 * k)) as usize % 16] as u16)
-            }
-        } else {
-            out.push(c)
-        }
-    }
-    out
-}
-
 const JUNK: usize = 80
 
 fn followed_by_junk<S: Letter>(text: [S]) -> Vec<S>
@@ -176,65 +151,6 @@ fn followed_by_junk<S: Letter>(text: [S]) -> Vec<S>
     var all: Vec<S> = [S.of(34); text.len + JUNK]
     for i in 0..text.len { all[i] = text[i] }
     all
-}
-
-fn check_escape<S: Letter, D: Letter>(text: [S], wanted: [u16], mut dice: Dice)
-    needs Alloc
-{
-    let all = followed_by_junk(text)
-    var out: Vec<D> = [D.of(1); wanted.len + 11]
-    let step = if dice.next(2) == 0 { wanted.len + 8 } else { 8 + dice.next(60) }
-    var (i, k) = (0usize, 0usize)
-    while i < text.len {
-        let top = min(k + step, wanted.len + 8)
-        let (read, written) = escape(all[i..text.len], mut out[k..top])
-        expect read > 0
-        i += read
-        k += written
-    }
-    expect k == wanted.len
-    for j in 0..k { expect out[j].code() == wanted[j] as u32 }
-    for j in k + 8..out.len { expect out[j].code() == 1 }
-}
-
-test "strings are written as by the plain writer" {
-    var dice = Dice { state: 9 }
-    for round in 0..40000usize {
-        let (calm, wide) = ([1usize, 3, 12, 80][dice.next(4)], round % 2 == 1)
-        var text: Vec<u16> = []
-        for _ in 0..dice.next(100) {
-            text.push(
-                if dice.next(calm + 1) != 0 {
-                    93 + dice.next(120)
-                } else if wide {
-                    0xd7ff + dice.next(0x802)
-                } else {
-                    dice.next(93)
-                } as u16
-            )
-        }
-        let wanted = plain_escape(text)
-        check_escape<u16, u16>(text, wanted, mut dice)
-        if !wide {
-            var bytes: Vec<u8> = []
-            for c in text { bytes.push(c as u8) }
-            check_escape<u8, u8>(bytes, wanted, mut dice)
-            check_escape<u8, u16>(bytes, wanted, mut dice)
-            check_escape<u16, u8>(text, wanted, mut dice)
-        }
-    }
-}
-
-test "what is escaped comes back"(text: [u16]) {
-    var out: Vec<u16> = [0; text.len * 6 + 9 + JUNK]
-    let all = followed_by_junk(text)
-    let (read, written) = escape(all[..text.len], mut out)
-    expect read == text.len
-    out[written] = 34
-    let body = (try string_scan<u16>(out, 0)) else { panic("refused") }
-    expect body.end == written && body.units == text.len
-    var back: Vec<u16> = [0; text.len]
-    expect unescape<u16, u16>(out[..written], mut back) == text.len && back == text
 }
 
 test "white space" {

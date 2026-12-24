@@ -6,7 +6,8 @@ use frame.Regs
 use gc.alloc_headed
 use json_node.{LOOSE, Node, ROOT}
 use json_text.{
-    JsonError, Letter, Number, number, plain_end, skip, skip_run, special, string_scan, unescape, word
+    JsonError, Letter, Number, number, plain_end, skip, skip_run, special, string_scan, unescape,
+    word
 }
 use key.Key
 use layout.{Gc, Object, Text, Thrown}
@@ -197,11 +198,11 @@ pub fn string_long<T: Source>(mut vm: Vm, text: [T], from: usize) -> (Gc<Text>, 
     if body.units == body.end - from { return (text_of(mut vm, units)?, next) }
     if body.wide || units is Wide(all) && !is_latin1(all) {
         let s = new_wide(mut vm, body.units)?
-        let _ = unescape<T, u16>(text[from..body.end], mut s.wide_room(0, body.units))
+        unescape<T, u16>(text[from..body.end], mut s.wide_room(0, body.units))
         return (s, next)
     }
     let s = new_narrow(mut vm, body.units)?
-    let _ = unescape<T, u8>(text[from..body.end], mut s.narrow_room(0, body.units))
+    unescape<T, u8>(text[from..body.end], mut s.narrow_room(0, body.units))
     if body.units == 1 { return (vm.atoms.char(s.narrow(0, 1)[0]), next) }
     (s, next)
 }

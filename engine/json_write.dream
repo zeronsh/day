@@ -5,7 +5,7 @@ use elements.nothing
 use frame.Regs
 use json_plan.{BARREN, NAME_LANES, Plan}
 use json_revive.shown_names
-use json_text.{KNOWN, Letter, OTHERS, escape, special}
+use json_text.{KNOWN, LETTERS, Letter, OTHERS, special}
 use key.Key
 use layout.{
     ARRAY, BIGINT_OBJECT, BOOLEAN, Cell, Gc, Link, NUMBER, OBJECT, Object, PROXY, RAW_JSON,
@@ -53,7 +53,7 @@ impl Sink for u8 {
     @inline
     fn all(at: u64, units: Simd<u8, 32>) { drop_at(at, units) }
     @inline
-    fn two(at: u64, a: u8, b: u8) { put_at<u16>(at, a as u16 | (b as u16) << 8) }
+    fn two(at: u64, a: u8, b: u8) { room_at<u8>(at, 2).write<u16>(0, a as u16 | (b as u16) << 8) }
     @inline
     fn whole(at: u64, x: i32) -> u64 {
         at +% i32_write(mut room_at<u8>(at, INT_ROOM), x) as u64
@@ -72,7 +72,7 @@ impl Sink for u16 {
     @inline
     fn all(at: u64, units: Simd<u8, 32>) { drop_at(at, units.to<u16>()) }
     @inline
-    fn two(at: u64, a: u8, b: u8) { put_at<u32>(at, a as u32 | (b as u32) << 16) }
+    fn two(at: u64, a: u8, b: u8) { room_at<u8>(at, 4).write<u32>(0, a as u32 | (b as u32) << 16) }
     @inline
     fn whole(at: u64, x: i32) -> u64 { u16.real(at, x as f64) }
     @inline
@@ -143,16 +143,16 @@ fn long_quote<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, s: Gc<Text>) -> u64
     fails Thrown
 {
     match vm.chars(s)? {
-        Narrow(bytes) => narrow_quote<T>(mut vm, mut w, at, bytes)?
+        Narrow(bytes) => quoted<u8, T>(mut vm, mut w, at, bytes)?
         Wide(units) => {
-            if size_of<T>() == 1 && !is_latin1(units) { return 0 }
-            escaped<T>(mut vm, mut w, at, units)?
+            if size_of<T>() == 1 { return 0 }
+            quoted<u16, T>(mut vm, mut w, at, units)?
         }
     }
 }
 
 @inline
-fn narrow_quote<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u8]) -> u64
+fn quoted<S: Letter, T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [S]) -> u64
     fails Thrown
 {
     put_at<T>(from, T.of(34))
@@ -166,20 +166,29 @@ fn narrow_quote<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u8]) -> u6
             w.grow(mut vm, text.len - i +| WINDOW as usize)?
             at = w.at
         }
-        let units = look<u8, 32>(text, i)
-        T.all(at, units)
+        let units = look<S, 32>(text, i)
+        drop_at(at, units.to<T>())
         let left = min(text.len - i, 32)
-        var found = special(units).mask() as u64 & (1u64 << left as u32) - 1
+        var stops = special(units)
+        if size_of<S>() == 2 {
+            stops |= (units & Simd.splat(S.of(0xf800))).lanes_eq(Simd.splat(S.of(0xd800)))
+        }
+        var found = stops.mask() as u64 & (1u64 << left as u32) - 1
         while found != 0
             decreases found
         {
             let step = found.trailing_zeros() as usize
-            let known = KNOWN[min(peek(text, i +% step) as u32, OTHERS) as usize]
+            let c = peek(text, i +% step).code()
+            found = found & found - 1
+            var known = KNOWN[min(c, OTHERS) as usize]
+            if size_of<S>() == 2 && c >= 0xd800 {
+                if is_paired(text, i + step) { continue }
+                known = lone(c)
+            }
             let to = at +% step as u64 *% size<T>()
             T.few(to, Simd.load(known))
-            T.all(to +% known[7] as u64 *% size<T>(), look<u8, 32>(text, i +% step +% 1))
+            drop_at(to +% known[7] as u64 *% size<T>(), look<S, 32>(text, i +% step +% 1).to<T>())
             at = at +% (known[7] as u64 -% 1) *% size<T>()
-            found = found & found - 1
         }
         i += left
         at = at +% left as u64 *% size<T>()
@@ -188,25 +197,19 @@ fn narrow_quote<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u8]) -> u6
     at +% 2 *% size<T>()
 }
 
-@inline
-fn escaped<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u16]) -> u64
-    fails Thrown
-{
-    put_at<T>(from, T.of(34))
-    var at = from +% size<T>()
-    var i = 0usize
-    loop {
-        let room = ((w.limit +% (MARGIN - 2) as u64 *% size<T>() -% at) / size<T>()) as usize
-        let (read, written) = escape<u16, T>(text[i..], mut room_at<T>(at, room))
-        i += read
-        at = at +% written as u64 *% size<T>()
-        if likely(i >= text.len) { break }
-        w.at = at
-        w.grow(mut vm, (text.len - i) *% 2)?
-        at = w.at
-    }
-    T.two(at, 34, 44)
-    at +% 2 *% size<T>()
+@noinline
+fn is_paired<S: Letter>(text: [S], i: usize) -> bool {
+    if i >= text.len { return false }
+    if text[i].code() < 0xdc00 { return i + 1 < text.len && text[i + 1].code() / 1024 == 55 }
+    i > 0 && text[i - 1].code() / 1024 == 54
+}
+
+@cold
+@noinline
+fn lone(c: u32) -> [u8; 8] {
+    var units = KNOWN[0]
+    for k in 2..6u32 { units[k as usize] = LETTERS[(c >> (20 - 4 * k)) as usize % 16] }
+    units
 }
 
 @noinline
@@ -663,7 +666,11 @@ fn entered(mut vm: Vm, mut w: Writer, o: Gc<Object>)
     var kind = LISTED
     var n = 0i64
     if vm.is_array(o.value())? {
-        kind = if o.kind() == ARRAY && o.is_dense() && w.replacer == UNDEFINED { DENSE } else { ROW }
+        kind = if o.kind() == ARRAY && o.is_dense() && w.replacer == UNDEFINED {
+            DENSE
+        } else {
+            ROW
+        }
         n = vm.length_of(o)?
         w.careful = w.careful || kind == ROW
     } else {
