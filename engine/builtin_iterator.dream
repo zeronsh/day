@@ -13,9 +13,11 @@ use iterate.{
     iterator_close, not_iterable, step_by
 }
 use key.Key
+use keys.own_keys
 use layout.{Cursor, Gc, ITERATOR as ITERATOR_KIND, Link, Object, Thrown}
 use native.{Member, arg, method, pair, tag, this_itself}
 use quick
+use shape.ENUMERABLE
 use string.{char_text, equal, text_of_bytes}
 use throw.{range_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
@@ -43,10 +45,11 @@ pub const ITERATOR: [Member; 19] = [
     pair("@@toStringTag", tag_get, tag_set)
 ]
 
-pub const ITERATOR_CTOR: [Member; 3] = [
+pub const ITERATOR_CTOR: [Member; 4] = [
     method("from", 1, from),
     method("concat", 0, concat),
-    method("zip", 1, zip)
+    method("zip", 1, zip),
+    method("zipKeyed", 1, zip_keyed)
 ]
 
 pub const ITERATOR_HELPER: [Member; 3] = [
@@ -871,6 +874,59 @@ fn zip(mut vm: Vm, this: Value, args: [Value]) -> Value
         ZIPPED,
         Iterate { iterator: iters.value(), next: pads },
         UNDEFINED,
+        mode
+    )?
+}
+
+fn key_collect(mut vm: Vm, from: Gc<Object>, name: Value, keys: Gc<Object>, iters: Gc<Object>)
+    fails Thrown
+{
+    let key = vm.to_key(name)?
+    let Some(own) = vm.get_own(from, key)? else { return }
+    if own.attrs & ENUMERABLE == 0 { return }
+    let v = vm.get(from.value(), key)?
+    if v == UNDEFINED { return }
+    let of = flattened(mut vm, v, false)?
+    vm.array_push(keys, name)?
+    record(mut vm, iters, of)?
+}
+
+fn keyed_padding(mut vm: Vm, padding: Value, keys: Gc<Object>) -> Value
+    fails Thrown
+{
+    let list = vm.array_new(0, keys.extent().len)?
+    for i in 0..keys.extent().len {
+        var v = UNDEFINED
+        if padding != UNDEFINED {
+            let key = vm.to_key(keys.element(i).get())?
+            v = vm.get(padding, key)?
+        }
+        vm.array_push(list, v)?
+    }
+    list.value()
+}
+
+fn zip_keyed(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (mode, padding) = zip_options(mut vm, args)?
+    let from: Gc<Object> = Gc.at(arg(args, 0).bits)
+    let (iters, keys) = (vm.array_new(0)?, vm.array_new(0)?)
+    let names = own_keys(mut vm, from)?
+    for i in 0..names.extent().len {
+        key_collect(mut vm, from, names.element(i).get(), keys, iters) catch {
+            e => fail all_abandon(mut vm, iters, e)
+        }
+    }
+    var pads = UNDEFINED
+    if mode == LONGEST {
+        pads = keyed_padding(mut vm, padding, keys) catch { e => fail all_abandon(mut vm, iters, e) }
+    }
+    helper_new(
+        mut vm,
+        ZIPPED,
+        Iterate { iterator: iters.value(), next: pads },
+        keys.value(),
         mode
     )?
 }
