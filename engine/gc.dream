@@ -30,6 +30,8 @@ const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
 const MARK_WORK_HIGH: i64 = 50
 const THRIVING: i64 = 75
+const DYING: i64 = 10
+const DYING_MOST: i64 = 0x40_0000
 const NUMBERS_TRIES: i64 = 8
 const STORE_COVERS: u64 = 16
 const SLICE_WORK: i64 = 8000
@@ -527,7 +529,7 @@ fn sweep_done(mut h: Heap) {
     }
     let nursery = if thriving { max(nursery, min(total, NURSERY_MOST)) } else { nursery }
     let room = h.pace.major_at - h.pace.lead - total
-    let room = if h.pace.survival < 10 { max(room, total / 4) } else { room }
+    let room = if h.pace.survival < DYING { max(room, min(total / 4, DYING_MOST)) } else { room }
     let ahead = max(min(nursery, room), h.pace.least)
     h.young_limit = max(min(ahead, h.limit_at - total), STEP_BYTES)
 }
