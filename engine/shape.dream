@@ -160,6 +160,8 @@ fn head_bits(id: u32, kind: u8, flags: u8, aux: u8) -> u64 {
 
 impl Gc<Shape> {
     @inline
+    pub fn watch(self) { self.now().sflags |= SHAPE_CACHED }
+    @inline
     pub fn has(self, flags: u8) -> bool { self.it().sflags & flags != 0 }
     @inline
     pub fn entries(self) -> [PropEntry] from self {
@@ -517,7 +519,7 @@ impl Vm {
     pub fn shape_find(mut self, s: Gc<Shape>, key: Key) -> Link<PropEntry>
         fails Thrown
     {
-        s.now().sflags |= SHAPE_CACHED
+        s.watch()
         self.shape_lookup(s, key)?
     }
     @inline

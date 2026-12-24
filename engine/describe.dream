@@ -41,17 +41,12 @@ fn above_refresh(mut vm: Vm)
         vm.object_ready(o)?
         o.mark(PROTO_CACHED)
         let s = vm.shape_of(o)
-        let proto_key = vm.names.__proto__
-        for name in described(vm) {
-            if !vm.shape_find(s, name)?.is_none() { above.describes = true }
-        }
+        let (proto_key, names) = (vm.names.__proto__, described(vm))
+        s.watch()
         for e in s.entries() {
-            if e.key != 0 &&
-                e.key != proto_key.bits &&
-                e.attrs & (ACCESSOR | WRITABLE) != WRITABLE
-            {
-                above.writes = false
-            }
+            for name in names { if e.key == name.bits { above.describes = true } }
+            let is_open = e.attrs & (ACCESSOR | WRITABLE) == WRITABLE
+            if !is_open && e.key != 0 && e.key != proto_key.bits { above.writes = false }
         }
     }
     vm.above = above
@@ -100,6 +95,9 @@ impl Desc {
         self.mask |= attr
         if v.truthy() { self.attrs |= attr }
     }
+    fn told(self, attr: u8) -> Value {
+        if self.mask & attr == 0 { EMPTY } else { Value.bool(self.attrs & attr != 0) }
+    }
     fn part(mut self, names: [Key; 6], key: u64, v: Value) {
         if key == names[0].bits {
             self.value = v
@@ -129,19 +127,17 @@ pub fn to_desc(mut vm: Vm, v: Value) -> Desc
     var d = Desc {}
     if is_described_alone(mut vm, o)? {
         for e in vm.shape_of(o).entries() { d.part(names, e.key, o.slot(e.slot).get()) }
-        getter_checked(mut vm, d)?
     } else {
         for n in ASKED {
             let key = names[n as usize % 6]
             if !vm.has_prop(o, key)? { continue }
             let x = vm.get_from(o.link(), key, v)?
             d.part(names, key.bits, x)
-            if n == 2 { getter_checked(mut vm, d)? }
+            if n == 2 { function_checked(mut vm, d.getter, "Getter must be a function: %v")? }
         }
     }
-    if !is_function_or_none(d.setter) {
-        fail type_error(mut vm, "Setter must be a function: %v", d.setter)
-    }
+    function_checked(mut vm, d.getter, "Getter must be a function: %v")?
+    function_checked(mut vm, d.setter, "Setter must be a function: %v")?
     if d.is_accessor() && (!d.value.is_empty() || d.mask & WRITABLE != 0) {
         fail type_error(
             mut vm,
@@ -151,13 +147,11 @@ pub fn to_desc(mut vm: Vm, v: Value) -> Desc
     d
 }
 
-fn is_function_or_none(v: Value) -> bool { v.is_empty() || v == UNDEFINED || v.is_callable() }
-
-fn getter_checked(mut vm: Vm, d: Desc)
+@noinline
+fn function_checked(mut vm: Vm, v: Value, wrong: str)
     fails Thrown
 {
-    if is_function_or_none(d.getter) { return }
-    fail type_error(mut vm, "Getter must be a function: %v", d.getter)
+    if !v.is_empty() && v != UNDEFINED && !v.is_callable() { fail type_error(mut vm, wrong, v) }
 }
 
 pub fn desc_object(mut vm: Vm, d: Desc) -> Value
@@ -166,17 +160,16 @@ pub fn desc_object(mut vm: Vm, d: Desc) -> Value
     let above = vm.protos.object
     let o = vm.object_new(above)?
     let names = described(vm)
-    if !d.value.is_empty() { vm.slot_add(o, names[0], d.value, PLAIN)? }
-    if d.mask & WRITABLE != 0 {
-        vm.slot_add(o, names[1], Value.bool(d.attrs & WRITABLE != 0), PLAIN)?
-    }
-    if !d.getter.is_empty() { vm.slot_add(o, names[2], d.getter, PLAIN)? }
-    if !d.setter.is_empty() { vm.slot_add(o, names[3], d.setter, PLAIN)? }
-    if d.mask & ENUMERABLE != 0 {
-        vm.slot_add(o, names[4], Value.bool(d.attrs & ENUMERABLE != 0), PLAIN)?
-    }
-    if d.mask & CONFIGURABLE != 0 {
-        vm.slot_add(o, names[5], Value.bool(d.attrs & CONFIGURABLE != 0), PLAIN)?
+    let told = [
+        d.value,
+        d.told(WRITABLE),
+        d.getter,
+        d.setter,
+        d.told(ENUMERABLE),
+        d.told(CONFIGURABLE)
+    ]
+    for i in 0..told.len {
+        if !told[i].is_empty() { vm.slot_add(o, names[i], told[i], PLAIN)? }
     }
     o.value()
 }
