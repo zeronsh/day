@@ -1445,6 +1445,13 @@ fn op_get_elem_other() {
         go! {}
     }
     let o: Gc<Object> = Gc.at(v.bits)
+    if kind_and_flags(o) & 0x1ff == ARGUMENTS as u32 && n < o.extent().len {
+        let e = o.element_get(n)
+        if likely(e != EMPTY) {
+            r.set(i.target(), e)
+            go! {}
+        }
+    }
     let kind = o.kind()
     if kind == TYPED_ARRAY { jump! { op_get_elem_typed } }
     if kind == STRING {
