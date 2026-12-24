@@ -1363,8 +1363,24 @@ pub fn multiply(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32
     assert value(r) == value(a) * value(b) by whole_product(r, a, b, n + m, n)
 }
 
+pub fn multiply_any(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires a.len > 0 && b.len > 0 && r.len == a.len + b.len && r.len < isize.MAX as usize / 16
+    requires a.len >= b.len implies t.len >= multiply_scratch(a.len, b.len)
+    requires a.len < b.len implies t.len >= multiply_scratch(b.len, a.len)
+    ensures value(r) == value(a) * value(b)
+{
+    if a.len < b.len {
+        multiply(mut r, b, a, mut t, stop)?
+        assert value(r) == value(a) * value(b) by turned(r, b, a, a)
+    } else {
+        multiply(mut r, a, b, mut t, stop)?
+    }
+}
+
 pub fn square_scratch(n: usize) -> usize
     requires n < isize.MAX as usize / 16
+    ensures result <= 3 * n
 {
     if n < SQUARE_KARATSUBA { 0 } else { 3 * n }
 }
@@ -1742,22 +1758,6 @@ fn guess_high(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: 
 }
 
 @inline
-fn take_product(mut t: [u64], q: [u64], d: [u64], stop: Atomic<u32>)
-    fails Stopped
-    requires q.len > 0 && d.len > 0 && t.len >= 5 * (q.len + d.len)
-    requires q.len + d.len < isize.MAX as usize / 16
-    ensures value(t[..q.len + d.len]) == value(q) * value(d)
-{
-    let n = q.len + d.len
-    if q.len < d.len {
-        multiply(mut t[..n], d, q, mut t[n..], stop)?
-        assert value(t[..n]) == value(q) * value(d) by turned(t[..n], d, q, q)
-    } else {
-        multiply(mut t[..n], q, d, mut t[n..], stop)?
-    }
-}
-
-@inline
 fn settle(mut q: [u64], mut u: [u64], d: [u64], over: bool, short: bool)
     requires u.len == d.len && (short == over && value(u) < value(d) || short && !over)
     requires short as u64 * power(d.len) <=
@@ -1803,7 +1803,7 @@ fn correct(
     ensures value(u) < value(d)
 {
     let n = d.len
-    take_product(mut t, q, d[..s], stop)?
+    multiply_any(mut t[..n], q, d[..s], mut t[n..], stop)?
     ghost let w = t[..n]
     ghost let g = u
     let short = sub_from(mut u, t[..n])
@@ -2119,4 +2119,305 @@ pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64]
         g,
         low
     )
+}
+
+pub struct Signed {
+    len: usize
+    negative: bool
+}
+
+@inline
+fn signed(r: [u64], negative: bool) -> Signed
+    ensures result.len <= r.len && value(r[..result.len]) == value(r)
+    ensures whole(r[..result.len], result.negative) == whole(r, negative)
+    ensures result.len == 0 || r[result.len - 1] != 0
+    ensures result.len == 0 implies !result.negative
+{
+    let len = limbs_trim(r)
+    Signed { len, negative: negative && len > 0 }
+}
+
+pub fn limbs_cmp_sized(a: [u64], b: [u64]) -> Ordering
+    requires a.len == 0 || a[a.len - 1] != 0
+    requires b.len == 0 || b[b.len - 1] != 0
+    ensures result == Less implies value(a) < value(b)
+    ensures result == Equal implies value(a) == value(b)
+    ensures result == Greater implies value(a) > value(b)
+    ensures result != Less implies value(b) <= value(a)
+{
+    if a.len < b.len {
+        assert value(a) < value(b) by shorter(a, b)
+        return Less
+    }
+    if a.len > b.len {
+        assert value(b) < value(a) by shorter(b, a)
+        return Greater
+    }
+    limbs_cmp(a, b)
+}
+
+pub fn big_cmp(a: [u64], minus: bool, b: [u64], other: bool) -> Ordering
+    requires a.len == 0 && !minus || a.len > 0 && a[a.len - 1] != 0
+    requires b.len == 0 && !other || b.len > 0 && b[b.len - 1] != 0
+    ensures result == Less implies whole(a, minus) < whole(b, other)
+    ensures result == Equal implies whole(a, minus) == whole(b, other)
+    ensures result == Greater implies whole(a, minus) > whole(b, other)
+{
+    if minus != other {
+        if minus {
+            assert value(a) > 0 by never_zero(a)
+            return Less
+        }
+        assert value(b) > 0 by never_zero(b)
+        return Greater
+    }
+    if minus { limbs_cmp_sized(b, a) } else { limbs_cmp_sized(a, b) }
+}
+
+@noinline
+fn add_wide(mut r: [u64], a: [u64], b: [u64])
+    requires b.len <= a.len && r.len == a.len + 1
+    ensures value(r) == value(a) + value(b)
+{
+    let n = a.len
+    let c = limbs_add(mut r[..n], a, b)
+    ghost let low = r[..n]
+    r[n] = c as u64
+    assert value(low) + c as u64 * power(n) == value(a) + value(b) by same_carry(
+        low,
+        a,
+        b,
+        c,
+        low.len,
+        n
+    )
+    assert value(r) == value(low) + c as u64 * power(n) by topped_limb(r, low, c as u64, n)
+}
+
+pub fn big_add(mut r: [u64], a: [u64], minus: bool, b: [u64], other: bool) -> Signed
+    requires a.len == 0 || a[a.len - 1] != 0
+    requires b.len == 0 || b[b.len - 1] != 0
+    requires r.len > a.len && r.len > b.len && r.len < isize.MAX as usize
+    ensures result.len <= r.len
+    ensures whole(r[..result.len], result.negative) == whole(a, minus) + whole(b, other)
+    ensures result.len == 0 || r[result.len - 1] != 0
+    ensures result.len == 0 implies !result.negative
+{
+    if minus == other {
+        if a.len < b.len {
+            add_wide(mut r[..b.len + 1], b, a)
+            return signed(r[..b.len + 1], minus)
+        }
+        add_wide(mut r[..a.len + 1], a, b)
+        return signed(r[..a.len + 1], minus)
+    }
+    if limbs_cmp_sized(a, b) == Less {
+        assert a.len <= b.len by not_longer(a, b)
+        let c = limbs_sub(mut r[..b.len], b, a)
+        assert !c && value(r[..b.len]) + value(a) == value(b) by no_borrow(r[..b.len], b, a, c)
+        return signed(r[..b.len], other)
+    }
+    assert b.len <= a.len by not_longer(b, a)
+    let c = limbs_sub(mut r[..a.len], a, b)
+    assert !c && value(r[..a.len]) + value(b) == value(a) by no_borrow(r[..a.len], a, b, c)
+    signed(r[..a.len], minus)
+}
+
+pub fn big_not(mut r: [u64], a: [u64], minus: bool) -> Signed
+    requires a.len == 0 && !minus || a.len > 0 && a[a.len - 1] != 0
+    requires r.len > a.len && r.len > 1 && r.len < isize.MAX as usize
+    ensures result.len <= r.len
+    ensures whole(r[..result.len], result.negative) + whole(a, minus) + 1 == 0
+{
+    ghost let one = [1u64]
+    assert value(one) == 1 by single(one)
+    let x = big_add(mut r, a, minus, [1], false)
+    if x.len == 0 {
+        assert value(r[..x.len]) == 0
+        return x
+    }
+    Signed { len: x.len, negative: !x.negative }
+}
+
+pub fn big_mul(
+    mut r: [u64],
+    a: [u64],
+    minus: bool,
+    b: [u64],
+    other: bool,
+    mut t: [u64],
+    stop: Atomic<u32>
+) -> Signed
+    fails Stopped
+    requires r.len == a.len + b.len && r.len < isize.MAX as usize / 16
+    requires a.len > 0 && b.len > 0
+    requires a.len >= b.len implies t.len >= multiply_scratch(a.len, b.len)
+    requires a.len < b.len implies t.len >= multiply_scratch(b.len, a.len)
+    ensures result.len <= r.len
+    ensures whole(r[..result.len], result.negative) == whole(a, minus) * whole(b, other)
+{
+    multiply_any(mut r, a, b, mut t, stop)?
+    assert whole(r, minus != other) == whole(a, minus) * whole(b, other) by signed_product(
+        r,
+        a,
+        minus,
+        b,
+        other
+    )
+    signed(r, minus != other)
+}
+
+pub fn big_div_mod(
+    mut q: [u64],
+    mut r: [u64],
+    a: [u64],
+    minus: bool,
+    d: [u64],
+    other: bool,
+    mut t: [u64],
+    stop: Atomic<u32>
+) -> (Signed, Signed)
+    fails Stopped
+    requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
+    requires r.len == d.len && q.len + d.len == a.len + 1
+    requires t.len >= divide_scratch(a.len, d.len)
+    ensures result.0.len <= q.len && result.1.len <= r.len
+    ensures whole(a, minus) ==
+        whole(q[..result.0.len], result.0.negative) * whole(d, other) +
+            whole(r[..result.1.len], result.1.negative)
+    ensures value(r[..result.1.len]) < value(d)
+    ensures result.1.negative implies minus
+{
+    limbs_divrem(mut q, mut r, a, d, mut t, stop)?
+    let (x, y) = (signed(q, minus != other), signed(r, minus))
+    assert whole(a, minus) ==
+        whole(q, minus != other) * whole(d, other) + whole(r, minus) by signed_division(
+            a,
+            minus,
+            q,
+            r,
+            d,
+            other
+        )
+    assert whole(q[..x.len], x.negative) * whole(d, other) ==
+        whole(q, minus != other) * whole(d, other) by same_whole(
+            q[..x.len],
+            x.negative,
+            q,
+            minus != other,
+            d,
+            other
+        )
+    (x, y)
+}
+
+pub fn big_from_u64(mut r: [u64], x: u64, negative: bool) -> Signed
+    requires r.len > 0
+    ensures result.len <= 1
+    ensures whole(r[..result.len], result.negative) == (if negative { 0 - x } else { x })
+{
+    r[0] = x
+    assert r[..1][0] == x
+    assert value(r[..1]) == r[..1][0] by single(r[..1])
+    signed(r[..1], negative)
+}
+
+@inline
+fn less_one(a: [u64]) -> usize
+    requires a.len >= 2
+    ensures 0 < result && result <= a.len && value(a[..result]) == value(a)
+{
+    let n = a.len - 1
+    if a[n] != 0 {
+        assert a[..a.len] == a
+        return a.len
+    }
+    assert value(a) == value(a[..n]) + a[n] * power(n) by unfolded(a, n)
+    n
+}
+
+@inline
+fn take_back(mut r: [u64], t: [u64], w: usize) -> usize
+    requires w >= 2 && w <= t.len && w <= r.len
+    ensures 0 < result && result <= r.len && value(r[..result]) == value(t[..w])
+{
+    let m = less_one(t[..w])
+    assert t[..w][..m] == t[..m]
+    copy(mut r[..m], t[..m])
+    assert value(r[..m]) == value(t[..m]) by same_value(r[..m], t[..m])
+    m
+}
+
+fn square_back(mut r: [u64], n: usize, mut t: [u64], stop: Atomic<u32>) -> usize
+    fails Stopped
+    requires n > 0 && 2 * n <= r.len && r.len < isize.MAX as usize / 16 && t.len >= 5 * r.len
+    ensures 0 < result && result <= r.len
+    ensures value(r[..result]) == value(old(r)[..n]) * value(old(r)[..n])
+{
+    let w = 2 * n
+    square(mut t[..w], r[..n], mut t[w..], stop)?
+    take_back(mut r, t, w)
+}
+
+fn multiply_back(mut r: [u64], n: usize, a: [u64], mut t: [u64], stop: Atomic<u32>) -> usize
+    fails Stopped
+    requires n > 0 && a.len > 0 && n + a.len <= r.len
+    requires r.len < isize.MAX as usize / 16 && t.len >= 5 * r.len
+    ensures 0 < result && result <= r.len
+    ensures value(r[..result]) == value(old(r)[..n]) * value(a)
+{
+    let w = n + a.len
+    multiply_any(mut t[..w], r[..n], a, mut t[w..], stop)?
+    take_back(mut r, t, w)
+}
+
+pub fn limbs_exp(mut r: [u64], a: [u64], e: u64, mut t: [u64], stop: Atomic<u32>) -> usize?
+    fails Stopped
+    requires a.len > 0 && a.len <= r.len && e > 0
+    requires r.len < isize.MAX as usize / 16 && t.len >= 5 * r.len
+    ensures result is Some(n) implies n <= r.len && value(r[..n]) == to_the(a, e)
+{
+    var n = a.len
+    copy(mut r[..n], a)
+    assert value(r[..n]) == value(a) by same_value(r[..n], a)
+    assert to_the(a, 1) == value(a) by first_power(a)
+    var done = 1u64
+    var i = 63 - e.leading_zeros() as i32
+    while i > 0
+        invariant 0 < n && n <= r.len && done > 0 && value(r[..n]) == to_the(a, done)
+        decreases i
+    {
+        i -= 1
+        let odd = e >> (i as u32 & 63) & 1 == 1
+        ghost let k = done
+        ghost let x = r[..n]
+        if done >= 1 << 62 { return None }
+        if 2 * n > r.len { return None }
+        n = square_back(mut r, n, mut t, stop)?
+        assert value(r[..n]) == to_the(a, 2 * k) by doubled_power(a, k, x, r[..n])
+        if odd {
+            if n + a.len > r.len { return None }
+            ghost let y = r[..n]
+            n = multiply_back(mut r, n, a, mut t, stop)?
+            assert value(r[..n]) == to_the(a, 2 * k + 1) by next_power(a, 2 * k, y, r[..n])
+        }
+        done = 2 * done + odd as u64
+    }
+    if done == e { Some(n) } else { None }
+}
+
+pub fn limbs_exp_size(a: [u64], e: u64, most: u64) -> usize?
+    requires most < 1 << 40 && a.len < 1 << 50
+    ensures result is Some(n) implies n < 1 << 36
+{
+    let (bits, c) = (limbs_bit_length(a) as u64).mul_full(e)
+    if c != 0 || bits >= most + 64 { return None }
+    Some(bits as usize / 64 + 2)
+}
+
+pub fn limbs_bit_length(a: [u64]) -> usize
+    requires a.len < 1 << 50
+    ensures result < 1 << 56
+{
+    if a.len == 0 { 0 } else { a.len * 64 - min(a[a.len - 1].leading_zeros() as usize, 64) }
 }

@@ -1906,3 +1906,94 @@ ghost fn below_divisor(l: u64, h: u64, q: u64, d: u64)
 {
     assert q * d < HALF * HALF * d
 }
+
+ghost fn whole(a: [u64], negative: bool) -> u64 {
+    if negative { 0 - value(a) } else { value(a) }
+}
+
+ghost fn never_zero(a: [u64])
+    requires a.len > 0 && a[a.len - 1] != 0
+    ensures value(a) > 0
+{
+    assert power(a.len - 1) <= value(a) by at_least_one(a, a.len - 1)
+}
+
+ghost fn shorter(a: [u64], b: [u64])
+    requires a.len < b.len && b[b.len - 1] != 0
+    ensures value(a) < value(b)
+{
+    assert power(b.len - 1) <= value(b) by at_least_one(b, b.len - 1)
+    assert value(a) + 1 <= power(a.len) by bounded(a)
+    assert power(a.len) <= power(b.len - 1) by grows(a.len, b.len - 1)
+}
+
+ghost fn not_longer(a: [u64], b: [u64])
+    requires a.len == 0 || a[a.len - 1] != 0
+    requires value(a) <= value(b)
+    ensures a.len <= b.len
+{
+    if b.len < a.len { shorter(b, a) }
+}
+
+ghost fn same_carry(low: [u64], a: [u64], b: [u64], c: bool, i: usize, n: usize)
+    requires value(low) + c as u64 * power(i) == value(a) + value(b) && i == n
+    ensures value(low) + c as u64 * power(n) == value(a) + value(b)
+{}
+
+ghost fn signed_product(r: [u64], a: [u64], minus: bool, b: [u64], other: bool)
+    requires value(r) == value(a) * value(b)
+    ensures whole(r, minus != other) == whole(a, minus) * whole(b, other)
+{}
+
+ghost fn signed_division(a: [u64], minus: bool, q: [u64], r: [u64], d: [u64], other: bool)
+    requires value(a) == value(q) * value(d) + value(r)
+    ensures whole(a, minus) == whole(q, minus != other) * whole(d, other) + whole(r, minus)
+{
+    ghost let n = minus != other
+    if minus { if other {} }
+}
+
+ghost fn same_whole(a: [u64], minus: bool, b: [u64], other: bool, d: [u64], third: bool)
+    requires whole(a, minus) == whole(b, other)
+    ensures whole(a, minus) * whole(d, third) == whole(b, other) * whole(d, third)
+{}
+
+pub ghost fn to_the(a: [u64], e: u64) -> u64
+    ensures result >= 0
+{
+    if e <= 0 { 1 } else { value(a) * to_the(a, e - 1) }
+}
+
+ghost fn first_power(a: [u64])
+    ensures to_the(a, 1) == value(a)
+{
+    assert to_the(a, 1) == value(a) * to_the(a, 0)
+    assert to_the(a, 0) == 1
+}
+
+ghost fn powers_join(a: [u64], i: u64, k: u64)
+    requires i + k < 1 << 63
+    ensures to_the(a, i + k) == to_the(a, i) * to_the(a, k)
+{
+    if k > 0 {
+        assert to_the(a, i + (k - 1)) == to_the(a, i) * to_the(a, k - 1) by powers_join(a, i, k - 1)
+        assert to_the(a, i + k) == value(a) * to_the(a, i + (k - 1))
+        assert to_the(a, k) == value(a) * to_the(a, k - 1)
+    } else {
+        assert to_the(a, 0) == 1
+    }
+}
+
+ghost fn doubled_power(a: [u64], k: u64, x: [u64], r: [u64])
+    requires k < 1 << 62 && value(x) == to_the(a, k) && value(r) == value(x) * value(x)
+    ensures value(r) == to_the(a, 2 * k)
+{
+    assert to_the(a, k + k) == to_the(a, k) * to_the(a, k) by powers_join(a, k, k)
+}
+
+ghost fn next_power(a: [u64], k: u64, x: [u64], r: [u64])
+    requires k < 1 << 63 && value(x) == to_the(a, k) && value(r) == value(x) * value(a)
+    ensures value(r) == to_the(a, k + 1)
+{
+    assert to_the(a, k + 1) == value(a) * to_the(a, k)
+}
