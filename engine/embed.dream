@@ -3,12 +3,11 @@
 use std.intrinsics.foreign_entry
 use std.intrinsics.foreign_pointer
 use value.TAG_INT
-use value.NOT_CELL
 use realm.realm_open
 use platform.clock_nanos
 use frame.Regs
 use gc.{limit_set, poll}
-use handles.{Handles, INDEX_MOST}
+use handles.{HELD_BYTES, Handles, INDEX_MOST}
 use here.here
 use inspect.shown_text
 use layout.Thrown
@@ -43,15 +42,15 @@ const THREAD_HIGH: usize = 4
 type Told = static fn(mut Vm, bool, [u8])
 
 pub struct Embed {
-    pub handles: Handles = Handles.over(8, 8, 0, 0)
-    pub refs: Handles = Handles.over(8, 8, 0, 0)
+    pub handles: Handles = Handles.over(8, 0, 0)
+    pub refs: Handles = Handles.over(8, 0, 0)
     pub pending: Value = EMPTY
     pub floor_count: u32 = 0
     pub floor_level: u32 = 0
     pub level: u32 = 0
     pub depth: u32 = 0
     away: bool = false
-    mode: u64 = 0
+    pub mode: u64 = 0
     own: Bounds = Bounds { low: 0, high: 0 }
     bounds: Bounds = Bounds { low: 0, high: 0 }
     pub told: Told? = None
@@ -80,14 +79,18 @@ pub fn misuse(what: str) {
 
 pub fn embed_mark(mut h: Heap, e: Embed) {
     for held in [e.handles, e.refs] {
-        let from = held.values.row.at as u64
-        mark_range(mut h, from, from + held.values.len as u64 * 8)
+        let from = held.list.row.at as u64
+        mark_range(mut h, from, from + (held.list.len * HELD_BYTES) as u64)
     }
 }
 
 fn home_bytes() -> usize {
-    let used = own_bytes() + HANDLER_BYTES + FIRST_HELD * 12 + FIRST_REFS * 12
+    let used = own_bytes() + HANDLER_BYTES + (FIRST_HELD + FIRST_REFS) * HELD_BYTES
     (used + PLACE - 1) / PLACE * PLACE
+}
+
+fn first_held() -> usize {
+    (home_bytes() - own_bytes() - HANDLER_BYTES) / HELD_BYTES - FIRST_REFS
 }
 
 fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
@@ -109,9 +112,9 @@ foreign fn set_up(mut vm: Vm) -> bool {
     stop_open(mut vm, table as u64)
     let seed = clock_nanos() ^ home as u64 >> 12
     let first = table + HANDLER_BYTES
-    let refs = first + FIRST_HELD * 12
-    vm.embed.handles = Handles.over(first, first + FIRST_HELD * 8, FIRST_HELD, seed)
-    vm.embed.refs = Handles.over(refs, refs + FIRST_REFS * 8, FIRST_REFS, seed >> 20)
+    let refs = first + first_held() * HELD_BYTES
+    vm.embed.handles = Handles.over(first, first_held(), seed)
+    vm.embed.refs = Handles.over(refs, FIRST_REFS, seed >> 20)
     vm.embed.told = Some(told_quietly)
     vm.shows = Some(shown_text)
     let outer = enter(mut vm)
@@ -263,28 +266,37 @@ pub fn stack_set(mut vm: Vm, low: usize, high: usize) {
     vm.embed.own = Bounds { low, high }
 }
 
+const NUMBERS_FROM: u64 = 0x0002_0000_0000_0000
+const NUMBERS: u64 = TAG_INT + 0x1_0000_0000 - NUMBERS_FROM
+
+@inline
+pub fn known(vm: Vm, handle: u64) -> Value? {
+    if handle -% NUMBERS_FROM < NUMBERS { return Some(Value { bits: handle }) }
+    vm.embed.handles.get(handle)
+}
+
 @inline
 pub fn given(mut vm: Vm, handle: u64) -> Value
     fails Thrown
 {
-    if unlikely(handle & NOT_CELL != 0) || unlikely(handle == 0) { return plain(mut vm, handle)? }
-    if vm.embed.handles.get(handle) is Some(v) { return v }
-    misuse("a value was used after its scope closed, or in another VM")
-    fail Thrown {}
+    if known(vm, handle) is Some(v) { return v }
+    plain(mut vm, handle)?
 }
 
+@noinline
 fn plain(mut vm: Vm, handle: u64) -> Value
     fails Thrown
 {
     let v = Value { bits: handle }
     if handle == 0 { return UNDEFINED }
-    if v.is_number() && (!v.is_int() || handle >> 32 == TAG_INT >> 32) ||
-        v.is_nullish() ||
-        v.is_bool()
-    {
-        return v
+    if v.is_nullish() || v.is_bool() { return v }
+    if handle != FAILED {
+        misuse(if v.is_cell() {
+            "a value was used after its scope closed, or in another VM"
+        } else {
+            "not a value"
+        })
     }
-    if handle != FAILED { misuse("not a value") }
     vm.exception = EMPTY
     fail Thrown {}
 }
@@ -292,7 +304,18 @@ fn plain(mut vm: Vm, handle: u64) -> Value
 @inline
 pub fn kept(mut vm: Vm, v: Value) -> u64 {
     if !v.is_cell() { return v.bits }
-    if vm.embed.handles.add(v) is Some(handle) { return handle }
+    vm.embed.handles.add(v) else { unkept(mut vm) }
+}
+
+@inline
+pub fn kept_surely(mut vm: Vm, v: Value) -> u64 {
+    if !v.is_cell() { return v.bits }
+    vm.embed.handles.add(v) else { FAILED }
+}
+
+@cold
+@noinline
+fn unkept(mut vm: Vm) -> u64 {
     let _ = crowded(mut vm, 1)
     failed(mut vm)
 }

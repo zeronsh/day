@@ -1,7 +1,9 @@
 @trusted
 
+use std.intrinsics.addr_of_mut
+use std.intrinsics.addr_of
 use calls.{native_low, stack_low, too_deep}
-use embed.{calm, given, kept, room_for, scope_close, scope_open, uncalm}
+use embed.{calm, given, kept_surely, room_for, scope_close, scope_open, uncalm}
 use frame.{Regs, table_of}
 use function.fn_materialize
 use gc.{alloc_leaf, barrier_cell, external, finalizer}
@@ -53,6 +55,11 @@ struct HostMemory {
     bytes: i64
 }
 
+foreign "day_own" {
+    fn own_called(callback: usize, vm: u64, info: u64, mode: u64) -> u64
+        needs ()
+}
+
 fn release_call(release: usize, data: usize) {
     if release != 0 { foreign_pointer<(usize,), ()>(int_to_ptr<u8>(release), (data,)) }
 }
@@ -62,7 +69,7 @@ fn values_put(mut vm: Vm, at: Regs, args: [Value])
 {
     if stack_low(vm, at.above(args.len as u64)) || native_low(vm) { fail too_deep(mut vm) }
     room_for(mut vm, args.len + 2)?
-    for i in 0..args.len { at.put(i as u64, Value { bits: kept(mut vm, args[i]) }) }
+    for i in 0..args.len { at.put(i as u64, Value { bits: kept_surely(mut vm, args[i]) }) }
 }
 
 fn host_run(mut vm: Vm, this: Value, target: Value, args: [Value]) -> Value
@@ -75,8 +82,8 @@ fn host_run(mut vm: Vm, this: Value, target: Value, args: [Value]) -> Value
     values_put(mut vm, values, args)?
     let info = Arguments {
         data: f.data
-        self_: kept(mut vm, this)
-        target: kept(mut vm, target)
+        self_: kept_surely(mut vm, this)
+        target: kept_surely(mut vm, target)
         values: values.at
         count: args.len
     }
@@ -84,9 +91,9 @@ fn host_run(mut vm: Vm, this: Value, target: Value, args: [Value]) -> Value
     vm.embed.floor_count = vm.embed.handles.count() as u32
     vm.embed.floor_level = level
     uncalm(vm)
-    let answer =
-        foreign_pointer<(u64, u64), u64>(int_to_ptr<u8>(f.callback), (place_of(vm), place_of(info)))
-    calm(mut vm)
+    vm.embed.mode = 0
+    let mode = addr_of(vm.embed.mode).address() as u64
+    let answer = own_called(f.callback, place_of(vm), place_of(info), mode)
     let made = try given(mut vm, answer)
     vm.top = top
     vm.embed.handles.cut(count)

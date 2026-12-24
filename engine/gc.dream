@@ -22,6 +22,7 @@ use weak.{PURGE_ATOMS, PURGE_WEAK, ephemerons_converge, purge, registries_schedu
 
 const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
+const FINAL_WEIGHT: i64 = 256
 const MARK_WORK_HIGH: i64 = 50
 const SLICE_WORK: i64 = 8000
 const SLICE_BYTES: i64 = 0x8000
@@ -130,6 +131,9 @@ impl Heap {
     fn time_left(self) -> u64 { self.cycle.deadline -| clock_nanos() }
 }
 
+@inline
+fn finals_weight(h: Heap) -> i64 { h.finals.len as i64 *% FINAL_WEIGHT }
+
 pub fn poll(mut vm: Vm, pending: i64) -> bool {
     var forced = false
     if vm.heap.stress != 0 {
@@ -159,7 +163,8 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
     let full = urgent ||
         vm.heap.wanted ||
         caches_worn(vm) ||
-        vm.heap.total() + kept >= vm.heap.pace.major_at - vm.heap.pace.lead ||
+        vm.heap.total() + kept + finals_weight(vm.heap) >=
+            vm.heap.pace.major_at - vm.heap.pace.lead ||
         forced && (vm.heap.stats.minor + vm.heap.stats.major) % 4 == 3
     let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
     if urgent || pending >= ONE_STEP_BYTES && small {
@@ -451,9 +456,12 @@ fn sweep_done(mut h: Heap) {
     if h.cycle.full {
         h.stats.major += 1
         h.pace.density = h.cycle.done / (h.live / 1024 + 1)
-        let growth = total - swept.leaves / 4 * 3
-        h.pace.major_at =
-            total + (if h.busy() { growth - growth / 32 } else { growth / 2 }) + h.major_least()
+        let weight = finals_weight(h)
+        let growth = total - swept.leaves / 4 * 3 + weight
+        h.pace.major_at = total +
+            weight +
+            (if h.busy() { growth - growth / 32 } else { growth / 2 }) +
+            h.major_least()
         let work = (total + max(total - h.pace.settled, 0)) / 1024 * h.pace.density
         h.pace.lead = if work < ONE_STEP_WORK {
             0
@@ -468,7 +476,7 @@ fn sweep_done(mut h: Heap) {
     } else {
         h.stats.minor += 1
     }
-    let nursery = if steady && h.pace.mark_work >= MARK_WORK_HIGH {
+    let nursery = if steady && h.pace.mark_work >= MARK_WORK_HIGH && h.finals.len == 0 {
         i64.MAX
     } else {
         ((total - swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)

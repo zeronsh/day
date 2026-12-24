@@ -3,13 +3,19 @@ use value.{EMPTY, Value}
 
 const PLACE_OF_SERIAL: u64 = 0x1000_0000
 const SERIALS: u32 = 0x20_0000
-const FREE: u32 = 0xffff_ffff
 pub const INDEX_MOST: usize = 0xff_ffff
 pub const CROWD: usize = INDEX_MOST - 4096
 
+@ordered
+pub struct Held {
+    pub value: Value
+    pub serial: Value
+}
+
+pub const HELD_BYTES: usize = 16
+
 pub struct Handles {
-    pub values: List<Value>
-    pub serials: List<u32>
+    pub list: List<Held>
     pub room: usize
     pub most: usize = CROWD
     pub serial: u32
@@ -37,27 +43,25 @@ law handles_are_told_apart {
 }
 
 impl Handles {
-    pub fn over(values: usize, serials: usize, room: usize, seed: u64) -> Handles {
+    pub fn over(address: usize, room: usize, seed: u64) -> Handles {
         Handles {
-            values: List.over(values, room),
-            serials: List.over(serials, room),
+            list: List.over(address, room),
             room: min(room, CROWD),
             serial: (seed % SERIALS as u64) as u32
         }
     }
     @inline
-    pub fn count(self) -> usize { self.values.len }
+    pub fn count(self) -> usize { self.list.len }
     @inline
     pub fn ready(mut self, more: usize) -> bool {
-        if self.values.len +| more <= self.room { return true }
+        if self.list.len +| more <= self.room { return true }
         self.grow(more)
     }
     @cold
     @noinline
     fn grow(mut self, more: usize) -> bool {
-        if self.values.len +| more > self.most { return false }
-        if !self.values.reserve(more) || !self.serials.reserve(more) { return false }
-        self.room = min(min(self.values.row.len, self.serials.row.len), self.most)
+        if self.list.len +| more > self.most || !self.list.reserve(more) { return false }
+        self.room = min(self.list.row.len, self.most)
         true
     }
     @inline
@@ -69,29 +73,31 @@ impl Handles {
     }
     @inline
     pub fn add(mut self, v: Value) -> u64? {
-        if !self.ready(1) { return None }
-        let index = self.values.len
+        let index = self.list.len
+        if index >= self.room && !self.grow(1) { return None }
         let serial = self.next_serial()
-        if index >= INDEX_MOST { return None }
-        if !self.values.push(v) || !self.serials.push(serial) { return None }
+        if index >= INDEX_MOST || index >= self.list.row.len { return None }
+        self.list.row.put(index, Held { value: v, serial: Value.int(serial as i32) })
+        self.list.len = index + 1
         Some(packed(serial, index))
     }
     @inline
     fn index_of(self, handle: u64) -> usize? {
         let index = (handle % PLACE_OF_SERIAL / 16) as usize -% 1
-        if index >= self.values.len || index >= self.serials.len { return None }
-        if self.serials.get(index) as u64 != handle / PLACE_OF_SERIAL { return None }
+        if index >= self.list.len { return None }
+        if self.list.get(index).serial != Value.int((handle / PLACE_OF_SERIAL) as i32) {
+            return None
+        }
         Some(index)
     }
     @inline
     pub fn get(self, handle: u64) -> Value? {
         let index = self.index_of(handle)?
-        if index < self.values.len { Some(self.values.get(index)) } else { None }
+        if index < self.list.len { Some(self.list.get(index).value) } else { None }
     }
     @inline
     pub fn cut(mut self, count: usize) {
-        self.values.cut(count)
-        self.serials.cut(count)
+        self.list.cut(count)
         if self.most > CROWD && count < CROWD { self.calm() }
     }
     @cold
@@ -99,36 +105,30 @@ impl Handles {
         self.most = CROWD
         self.room = min(self.room, CROWD)
     }
-    pub fn is_crowded(self, more: usize) -> bool { self.values.len +| more > CROWD }
+    pub fn is_crowded(self, more: usize) -> bool { self.list.len +| more > CROWD }
     pub fn widen(mut self) { self.most = INDEX_MOST }
     pub fn hold(mut self, v: Value) -> u64? {
         if self.free == 0 { return self.add(v) }
         let index = self.free - 1
         let serial = self.next_serial()
-        if index >= self.values.len || index >= self.serials.len || index >= INDEX_MOST {
-            return None
-        }
-        self.free = self.values.get(index).to_int() as u32 as usize
-        self.values.put(index, v)
-        self.serials.put(index, serial)
+        if index >= self.list.len || index >= INDEX_MOST { return None }
+        self.free = self.list.get(index).value.to_int() as u32 as usize
+        self.list.put(index, Held { value: v, serial: Value.int(serial as i32) })
         Some(packed(serial, index))
     }
     pub fn drop(mut self, handle: u64) -> bool {
         let Some(index) = self.index_of(handle) else { return false }
-        if index >= self.values.len || index >= self.serials.len { return false }
-        self.values.put(index, Value.int(self.free as u32 as i32))
-        self.serials.put(index, FREE)
+        if index >= self.list.len { return false }
+        let next = Value.int(self.free as u32 as i32)
+        self.list.put(index, Held { value: next, serial: EMPTY })
         self.free = index + 1
         true
     }
-    pub fn free_pages(mut self) {
-        self.values.free()
-        self.serials.free()
-    }
+    pub fn free_pages(mut self) { self.list.free() }
 }
 
 fn some_handles(seed: u64) -> Handles {
-    Handles.over(8, 8, 0, seed)
+    Handles.over(8, 0, seed)
 }
 
 test "handles give back what they were given"(steps: [u8], seed: u64) {
@@ -180,7 +180,7 @@ test "references are used again, their old names are not"(steps: [u8], seed: u64
 
 test "a crowd is refused until there is more room"(seed: u64) {
     var h = some_handles(seed)
-    h.values.len = 0
+    h.list.len = 0
     expect !h.ready(CROWD + 1) && h.is_crowded(CROWD + 1) && !h.is_crowded(CROWD)
     h.widen()
     expect h.most == INDEX_MOST

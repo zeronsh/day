@@ -226,6 +226,11 @@ uint64_t own_calm(void) {
 	set_mode(CALM);
 	return was | SAVED;
 }
+uint64_t own_called(host_callback callback, void *vm, const void *arguments, uint64_t *was) {
+	uint64_t made = callback(vm, arguments);
+	if (__builtin_expect((mode() & MODES) != CALM, 0)) *was = own_calm();
+	return made;
+}
 void own_uncalm(uint64_t was) { set_mode(was & ~SAVED); }
 
 int own_quiet(void) { return 0; }

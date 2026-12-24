@@ -21,6 +21,8 @@ bool own_watch(stop *s);
 void own_unwatch(stop *s);
 void own_deadline(stop *s, int64_t nanos);
 uint64_t own_calm(void);
+typedef uint64_t (*host_callback)(void *vm, const void *arguments);
+uint64_t own_called(host_callback callback, void *vm, const void *arguments, uint64_t *was);
 void own_uncalm(uint64_t was);
 int own_quiet(void);
 int own_quietly(void);

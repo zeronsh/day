@@ -6,7 +6,7 @@ use builtin_atomics.{waits_due, waits_settle}
 use calls.{GONE, call, construct, stack_low, too_deep}
 use compile.{compile_in, compile_image}
 use embed.{
-    FAILED, embed_free, embed_new, enter, failed, finished, given, kept, leave, passed,
+    FAILED, embed_free, embed_new, enter, failed, finished, given, kept, known, leave, passed,
     reference_drop, reference_get, reference_new, firm_close, firm_open, granted, scope_close,
     scope_open, stack_set, told_quietly, visit, visit_end
 }
@@ -41,6 +41,7 @@ use shape.{CONFIGURABLE, ENUMERABLE, PLAIN}
 use std.alloc.Fixed
 use std.c.CStr
 use std.intrinsics.{foreign_entry, foreign_pointer, int_to_ptr}
+use space.place_of
 use stop.{limits_loosen, limits_restore, time_limit}
 use string.text_of_bytes
 use throw.{range_error, type_error}
@@ -63,6 +64,19 @@ fn spot(at: usize) -> Spot { Spot { at: max(at, 8) as u64 } }
 
 fn name_at(at: usize) -> CStr {
     CStr.at(int_to_ptr<u8>(if at == 0 { raw.place(b"\0") as usize } else { at }))
+}
+
+foreign fn value_slow(mut vm: Vm, value: u64) -> u64 {
+    let v = try given(mut vm, value) else { EMPTY }
+    v.bits
+}
+
+@inline
+fn seen(vm: Vm, value: u64) -> Value {
+    if known(vm, value) is Some(v) { return v }
+    Value {
+        bits: foreign_pointer<(u64, u64), u64>(foreign_entry(value_slow), (place_of(vm), value))
+    }
 }
 
 fn admit(mut vm: Vm, bytes: usize)
@@ -183,7 +197,7 @@ pub foreign fn day_set_time_limit(mut vm: Vm, milliseconds: u64) -> bool {
 }
 
 pub foreign fn day_is_interrupt(mut vm: Vm, error: u64) -> bool {
-    let v = try given(mut vm, error) else { return false }
+    let v = seen(vm, error)
     v.is_cell() && v == vm.stop.stopped
 }
 
@@ -518,7 +532,8 @@ pub foreign fn day_global(mut vm: Vm) -> u64 {
 }
 
 pub foreign fn day_typeof(mut vm: Vm, value: u64) -> i32 {
-    let v = try given(mut vm, value) else { return 0 }
+    let v = seen(vm, value)
+    if v.is_empty() { return 0 }
     if v.is_undefined() { return 1 }
     if v.is_null() { return 2 }
     if v.is_bool() { return 3 }
@@ -532,8 +547,7 @@ pub foreign fn day_typeof(mut vm: Vm, value: u64) -> i32 {
 }
 
 pub foreign fn day_is_array(mut vm: Vm, value: u64) -> bool {
-    let v = try given(mut vm, value) else { return false }
-    v.kind() == ARRAY
+    seen(vm, value).kind() == ARRAY
 }
 
 fn equal(mut vm: Vm, a: u64, b: u64) -> bool
@@ -556,8 +570,8 @@ pub foreign fn day_equal(mut vm: Vm, a: u64, b: u64) -> bool {
 }
 
 pub foreign fn day_to_boolean(mut vm: Vm, value: u64) -> bool {
-    let v = try given(mut vm, value) else { return false }
-    v.truthy()
+    let v = seen(vm, value)
+    !v.is_empty() && v.truthy()
 }
 
 fn number_put(mut vm: Vm, value: u64, to: usize)
@@ -567,15 +581,22 @@ fn number_put(mut vm: Vm, value: u64, to: usize)
     raw.store(to as u64, vm.to_number(v)?)
 }
 
+foreign fn number_slow(mut vm: Vm, value: u64, to: usize) -> bool {
+    let outer = enter(mut vm)
+    defer leave(mut vm, outer)
+    let done = try number_put(mut vm, value, to)
+    passed(mut vm, done)
+}
+
 pub foreign fn day_to_number(mut vm: Vm, value: u64, to: usize) -> bool {
     if (Value { bits: value }).as_number() is Some(n) && !vm.is_stopping() && !heap_spent(vm) {
         raw.store(to as u64, n)
         return true
     }
-    let outer = enter(mut vm)
-    defer leave(mut vm, outer)
-    let done = try number_put(mut vm, value, to)
-    passed(mut vm, done)
+    foreign_pointer<(u64, u64, usize), bool>(
+        foreign_entry(number_slow),
+        (place_of(vm), value, to)
+    )
 }
 
 fn whole_put(mut vm: Vm, value: u64, to: usize)
@@ -897,8 +918,7 @@ pub foreign fn day_host_object(mut vm: Vm, class: usize, data: usize, prototype:
 }
 
 pub foreign fn day_host_data(mut vm: Vm, value: u64, class: usize) -> usize {
-    let v = try given(mut vm, value) else { return 0 }
-    host_data(v, class)
+    host_data(seen(vm, value), class)
 }
 
 fn promise_made(mut vm: Vm, resolve: usize, reject: usize) -> Value
@@ -920,18 +940,17 @@ pub foreign fn day_promise(mut vm: Vm, resolve: usize, reject: usize) -> u64 {
     granted(mut vm, made)
 }
 
-fn promise_given(mut vm: Vm, handle: u64) -> Gc<Promise>? {
-    let v = try given(mut vm, handle) else { return None }
-    v.of_kind<Promise>(PROMISE)
+fn promise_given(vm: Vm, handle: u64) -> Gc<Promise>? {
+    seen(vm, handle).of_kind<Promise>(PROMISE)
 }
 
 pub foreign fn day_promise_status(mut vm: Vm, promise: u64) -> i32 {
-    let Some(p) = promise_given(mut vm, promise) else { return 0 }
+    let Some(p) = promise_given(vm, promise) else { return 0 }
     p.state as i32 + 1
 }
 
 pub foreign fn day_promise_result(mut vm: Vm, promise: u64) -> u64 {
-    let Some(p) = promise_given(mut vm, promise) else { return UNDEFINED.bits }
+    let Some(p) = promise_given(vm, promise) else { return UNDEFINED.bits }
     if p.state == 0 { return UNDEFINED.bits }
     p.now().handled = true
     kept(mut vm, p.value)
