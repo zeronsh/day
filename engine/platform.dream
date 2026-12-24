@@ -15,7 +15,6 @@ const SLOT: usize = 0x10_0000_0000
 const SLOTS: usize = 1024
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
-const STACK_USUAL: usize = 0x80_0000
 const ROOM_WORDS: usize = 280
 const FRAME_ON_ARM: usize = 20
 const FRAME_ON_X64: usize = 7
@@ -125,6 +124,7 @@ pub fn memory_copy(to: usize, from: usize, bytes: usize) {
 }
 
 @derive(Debug)
+@ordered
 pub struct Bounds {
     pub low: usize
     pub high: usize
@@ -133,7 +133,7 @@ pub struct Bounds {
 @cold
 pub fn stack_bounds() -> Bounds {
     if on_mac() {
-        let me: usize = foreign("pthread_self", ())
+        let me = this_thread()
         let high: usize = foreign("pthread_get_stackaddr_np", (me,))
         let size: usize = foreign("pthread_get_stacksize_np", (me,))
         return Bounds { low: high - size, high }
@@ -144,7 +144,7 @@ pub fn stack_bounds() -> Bounds {
             let first = first_stack()
             if first.low < at && at < first.high { return first }
         }
-        return stack_from_maps(at)
+        return thread_stack()
     }
     var bounds = Bounds { low: 0, high: 0 }
     let at = addr_of_mut(mut bounds).address()
@@ -152,34 +152,20 @@ pub fn stack_bounds() -> Bounds {
     bounds
 }
 
-fn stack_from_maps(here: usize) -> Bounds {
-    let guess = Bounds { low: here -| STACK_USUAL * 7 / 8, high: here }
-    const READ_ONLY: usize = 0
-    let name = b"/proc/self/maps\0"
-    let file = sys.linux(257, -100 as usize, addr_of(name[0]).address(), READ_ONLY, 0, 0, 0)
-    if file < 0 { return guess }
-    var room = [0u8; 1024]
-    var found = guess
-    var (low, high, field) = (0usize, 0usize, 0u32)
-    while found.high == here {
-        let got = sys.read(file as usize, addr_of_mut(mut room).address(), 1024)
-        if got <= 0 { break }
-        for i in 0..min(got as usize, 1024) {
-            let b = room[i]
-            if b == b'\n' {
-                (low, high, field) = (0, 0, 0)
-            } else if field < 2 {
-                if hex_digit(b) is Some(d) {
-                    if field == 0 { low = low << 4 | d } else { high = high << 4 | d }
-                } else {
-                    field += 1
-                    if field == 2 && low <= here && here < high { found = Bounds { low, high } }
-                }
-            }
-        }
+fn this_thread() -> usize { foreign("pthread_self", ()) }
+
+fn thread_stack() -> Bounds {
+    var words = [0usize; 8]
+    var bounds = Bounds { low: 0, high: 0 }
+    let about = addr_of_mut(mut words).address()
+    let at = addr_of_mut(mut bounds).address()
+    if foreign<(usize, usize), i32>("pthread_getattr_np", (this_thread(), about)) != 0 {
+        return bounds
     }
-    sys.close(file as usize)
-    found
+    foreign<(usize, usize, usize), i32>("pthread_attr_getstack", (about, at, at + 8))
+    foreign<(usize,), i32>("pthread_attr_destroy", (about,))
+    bounds.high += bounds.low
+    bounds
 }
 
 fn first_stack() -> Bounds {
@@ -191,11 +177,6 @@ fn first_stack() -> Bounds {
     var limit = [0u64; 2]
     sys.linux(302, 0, STACK_LIMIT, 0, addr_of_mut(mut limit).address(), 0, 0)
     Bounds { low: high - min(limit[0], STACK_MOST) as usize, high }
-}
-
-fn hex_digit(b: u8) -> usize? {
-    if b >= b'0' && b <= b'9' { return Some((b - b'0') as usize) }
-    if b >= b'a' && b <= b'f' { Some((b - b'a') as usize + 10) } else { None }
 }
 
 fn is_first_thread() -> bool {
@@ -310,10 +291,22 @@ test "a local lies on the stack" {
 @noinline
 fn mixed(seed: u64) -> u64 { seed *% 0x9e37_79b9_7f4a_7c15 +% 1 }
 
+test "every thread lies on its own stack" {
+    use std.thread.threads
+    threads() |mut started| {
+        for _ in 0..8 {
+            started.start(|| {
+                let (bounds, at) = (stack_bounds(), here())
+                expect bounds.low < at && at < bounds.high && bounds.high - at < 0x1_0000
+            })
+        }
+    }
+}
+
 test "the first stack ends where the system says" {
     let first = first_stack()
-    var bounds = stack_from_maps(first.high - 1)
-    expect bounds.high == first.high && bounds.low > first.low
+    let bounds = thread_stack()
+    expect bounds.high <= first.high && first.high - bounds.high < 16 * PAGE_LEAST
 }
 
 test "registers are saved and kept"(seed: u64) {
