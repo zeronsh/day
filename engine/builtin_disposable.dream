@@ -13,7 +13,8 @@ use promise.{
     promise_settle, reaction_new
 }
 use protos
-use step.{go, jump, op, slow, sync}
+use step
+use step.{go, jump, op, slow, sync, slow_by}
 use throw.{reference_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -367,17 +368,7 @@ fn using_fail(mut vm: Vm, s: Regs, error: Value)
 
 @op
 @noinline
-pub fn op_using_step() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try using_step(mut vm, i, r) {
-        Ok(by) => {
-            let pc = pc.jump(by)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+pub fn op_using_step() { slow_by! { using_step(mut vm, i, r) } }
 
 fn using_step(mut vm: Vm, i: Ins, r: Regs) -> i64
     fails Thrown

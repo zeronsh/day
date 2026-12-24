@@ -16,6 +16,7 @@ use quick.QUICK
 use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
 use stop.stop_throw
+use step
 use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
@@ -224,6 +225,8 @@ pub fn op_call_slow() {
 fn enter_any(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
     fails Thrown
 {
+    let forced = i.op() is Some(SuperCall | SuperCallSpread)
+    if forced || i.op() is Some(New | NewSpread) { return enter_new(mut vm, i, pc, r, f, forced)? }
     let argc = spread_arguments(mut vm, i, f)?
     let callee = f.link(4)
     let Some(o) = callee.object() else {
@@ -280,7 +283,7 @@ pub fn op_new() {
     if unlikely(!instance_is_current(e, function)) { jump! { op_new_other } }
     let code = function.code
     if unlikely((i.c()) < code.nparams) || stack_low(vm, f) { jump! { op_new_other } }
-    let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_slow } }
+    let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
     c.set(4, o.value())
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
@@ -309,11 +312,11 @@ fn op_new_other() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
     let callee = c.get(0)
-    if callee.bits & m != 0 { jump! { op_new_slow } }
+    if callee.bits & m != 0 { jump! { op_call_slow } }
     let cell = callee_of(f).object.cell
     if cell.kind == NATIVE_FUNCTION && cell.flags & CONSTRUCTOR != 0 { jump! { op_new_native } }
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 || stack_low(vm, f) {
-        jump! { op_new_slow }
+        jump! { op_call_slow }
     }
     let code = callee_of(f).code
     if code.flags & DERIVED == 0 || i.c() < code.nparams { jump! { op_new_first } }
@@ -332,7 +335,7 @@ fn op_new_first() {
     let f = c.above(4)
     let callee = c.get(0)
     let code = callee_of(f).code
-    let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_new_slow } }
+    let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_call_slow } }
     arguments_fill(f, i.c() as u64, code.nparams as u64)
     f.set(0, this)
     vm.new_target = callee
@@ -373,11 +376,11 @@ pub fn op_super_call() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
     let (callee, target) = (c.get(0), c.get(4))
-    if callee.bits & m != 0 { jump! { op_new_slow } }
+    if callee.bits & m != 0 { jump! { op_call_slow } }
     let cell = callee_of(f).object.cell
-    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_new_slow } }
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
     let code = callee_of(f).code
-    if (i.c()) < code.nparams || stack_low(vm, f) { jump! { op_new_slow } }
+    if (i.c()) < code.nparams || stack_low(vm, f) { jump! { op_call_slow } }
     if code.flags & DERIVED != 0 {
         f.set(0, EMPTY)
     } else {
@@ -386,7 +389,7 @@ pub fn op_super_call() {
         if unlikely(e.callee != target || target.is_empty() || !instance_is_current(e, function)) {
             jump! { op_super_first }
         }
-        let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_slow } }
+        let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
         f.set(0, o.value())
     }
     vm.new_target = target
@@ -401,38 +404,18 @@ pub fn op_super_call() {
 fn op_super_first() {
     let target = r.get(i.b() + 4)
     if !target.is_script_function() || !instance_nearer(vm, Gc.at(target.bits)) {
-        jump! { op_new_slow }
+        jump! { op_call_slow }
     }
     jump! { op_super_call }
-}
-
-@op
-@noinline
-pub fn op_new_slow() {
-    sync(mut vm, pc, r, k)
-    let f = r.above(i.b() as u64 + 4)
-    let acc = 0.0
-    match try enter_new(mut vm, i, pc, r, f) {
-        Ok(Script(pc, k)) => {
-            let r = f
-            go! {}
-        }
-        Ok(Done(v)) => {
-            r.set(i.a(), v)
-            let pc = pc.on(1)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
 }
 
 @inline
 pub fn is_constructor(v: Value) -> bool { v.object() is Some(o) && o.has(CONSTRUCTOR) }
 
-fn enter_new(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
+fn enter_new(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs, forced: bool) -> Entered
     fails Thrown
 {
-    let target = if i.op() is Some(SuperCall | SuperCallSpread) { f.get(0) } else { f.link(4) }
+    let target = if forced { f.get(0) } else { f.link(4) }
     let argc = spread_arguments(mut vm, i, f)?
     let callee = f.link(4)
     if !is_constructor(callee) { fail not_callable(mut vm, i, callee, "% is not a constructor") }

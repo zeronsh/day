@@ -1,14 +1,15 @@
 use calls.{
-    arguments_pad, construct, frame_argc, link_call, op_call_slow, op_new_slow, op_unwind,
+    arguments_pad, construct, frame_argc, link_call, op_call_slow, op_unwind,
     resume_frame, stack_low
 }
 use create.copy_values
 use bytecode.{Ins, Op}
 use frame.{Pc, Regs}
 use instance.{instance_alloc, instance_find}
-use layout.{CLASS_CTOR, CONSTRUCTOR, Code, FUNCTION, Function, Gc, Object}
+use layout.{CLASS_CTOR, CONSTRUCTOR, Code, FUNCTION, Function, Gc, Object, Thrown}
 use std.cpu.unlikely
-use step.{callee_of, go, jump, op, sync}
+use step
+use step.{callee_of, go, jump, op, sync, slow_past}
 use unit.DERIVED
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.Vm
@@ -68,14 +69,14 @@ pub fn op_new_spread<const SUPER: bool>() {
     let f = c.above(4)
     let callee = c.get(0)
     let target = if SUPER { f.get(0) } else { callee }
-    if callee.bits & m != 0 { jump! { op_new_slow } }
+    if callee.bits & m != 0 { jump! { op_call_slow } }
     let cell = callee_of(f).object.cell
-    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_new_slow } }
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
     let code = callee_of(f).code
     let list: Gc<Object> = Gc.at(f.get(1).bits)
     let n = list.extent().len as u64
-    if stack_low(vm, f.above(n)) { jump! { op_new_slow } }
-    let Some(this) = this_for(mut vm, code, target) else { jump! { op_new_slow } }
+    if stack_low(vm, f.above(n)) { jump! { op_call_slow } }
+    let Some(this) = this_for(mut vm, code, target) else { jump! { op_call_slow } }
     f.set(0, this)
     spread_out(list, f, n)
     if unlikely(n < code.nparams as u64) { arguments_pad(f, n, code.nparams as u64) }
@@ -114,18 +115,16 @@ pub fn op_super_forward() {
 @op
 @noinline
 fn op_super_forward_slow() {
+    slow_past! { 0, forwarded(mut vm, r) }
+}
+
+fn forwarded(mut vm: Vm, r: Regs) -> Value
+    fails Thrown
+{
     let n = frame_argc(vm, r)
-    sync(mut vm, pc, r, k)
     vm.top = max(vm.top, r.above(n + 1).at)
-    let acc = 0.0
     let above = vm.proto_of(callee_of(r).to())
     let parent = if above.is_none() { NULL } else { Value { bits: above.bits } }
     let target = vm.new_target
-    match try construct(mut vm, parent, target, r.above(1).values(n)) {
-        Ok(v) => {
-            r.set(i.a(), v)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    construct(mut vm, parent, target, r.above(1).values(n))?
 }

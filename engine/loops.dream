@@ -23,7 +23,8 @@ use property.shape_in
 use quick_string.unit_at
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op, slow, slow_set, sync}
+use step
+use step.{go, jump, op, slow, slow_set, sync, slow_by}
 use value.{EMPTY, FALSE, UNDEFINED, Value}
 use vm.Vm
 
@@ -194,17 +195,7 @@ pub fn op_iter_result() {
 
 @op
 @noinline
-fn op_iter_result_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try result_next(mut vm, i, r) {
-        Ok(by) => {
-            let pc = pc.jump(by)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+fn op_iter_result_slow() { slow_by! { result_next(mut vm, i, r) } }
 
 fn result_next(mut vm: Vm, i: Ins, r: Regs) -> i64
     fails Thrown
@@ -251,17 +242,7 @@ fn result_learn(mut vm: Vm, v: Value)
 
 @op
 @noinline
-pub fn op_iter_next_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try step_loop(mut vm, i, r) {
-        Ok(by) => {
-            let pc = pc.jump(by)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+pub fn op_iter_next_slow() { slow_by! { step_loop(mut vm, i, r) } }
 
 fn step_loop(mut vm: Vm, i: Ins, r: Regs) -> i64
     fails Thrown
@@ -431,13 +412,11 @@ pub fn op_jump_if_plain() {
 @op
 @noinline
 fn op_jump_if_plain_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try iteration_is_plain(mut vm) {
-        Ok(plain) => {
-            let pc = if plain && !vm.iteration.returns { pc.jump(i.far_bc()) } else { pc }
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    slow_by! { plain_by(mut vm, i.far_bc()) }
+}
+
+fn plain_by(mut vm: Vm, by: i64) -> i64
+    fails Thrown
+{
+    if iteration_is_plain(mut vm)? && !vm.iteration.returns { by } else { 0 }
 }

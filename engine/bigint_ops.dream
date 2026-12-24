@@ -1,9 +1,12 @@
 use bigint.bigint_binary
+use bytecode.Ins
+use frame.Regs
 use interp.{ADD, AND, DEC, DIV, INC, KR, MOD, MUL, NEG, OR, PLUS, RR, SHL, SHR, SUB, XOR}
-use layout.{BIGINT, Cell, Gc}
+use layout.{BIGINT, Cell, Gc, Thrown}
 use sizes.CLASS_LEAF
 use slow.{left_of, op_arith_any, op_unary_any, right_of}
 use std.cpu.unlikely
+use step
 use step.{go, jump, op, slow_set}
 use value.Value
 use vm.Vm
@@ -119,8 +122,13 @@ pub fn op_arith_cells<const A: usize>() {
 @op
 @noinline
 fn op_arith_big() {
-    let (code, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
-    slow_set! { bigint_binary(mut vm, code, left_of(i, r, k, form), right_of(i, r, k, form)) }
+    slow_set! { bigint_binary_of(mut vm, i, i.op_byte() as usize / 16, r, k) }
+}
+
+fn bigint_binary_of(mut vm: Vm, i: Ins, form: usize, r: Regs, k: Regs) -> Value
+    fails Thrown
+{
+    bigint_binary(mut vm, i.op_byte() as usize % 16, left_of(i, r, k, form), right_of(i, r, k, form))?
 }
 
 @op

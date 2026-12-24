@@ -13,7 +13,8 @@ use property.{
 }
 use quick
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op, slow_set, sync}
+use step
+use step.{go, jump, op, slow_set, sync, slow_past}
 use throw.type_error
 use value.{EMPTY, FALSE, TRUE, Value}
 use vm.Vm
@@ -54,18 +55,7 @@ pub fn op_instance_of() {
 
 @op
 @noinline
-fn op_instance_of_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try instance_asked(mut vm, pc, r.get(i.b()), r.get(i.c())) {
-        Ok(yes) => {
-            r.set(i.a(), Value.bool(yes))
-            let pc = pc.on(2)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+fn op_instance_of_slow() { slow_past! { 2, instance_asked(mut vm, pc, r.get(i.b()), r.get(i.c())) } }
 
 fn own_offset(mut vm: Vm, v: Value, key: Key) -> i64?
     fails Thrown
@@ -80,7 +70,7 @@ fn own_offset(mut vm: Vm, v: Value, key: Key) -> i64?
     Some(found.offset)
 }
 
-fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> bool
+fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> Value
     fails Thrown
 {
     let Some(o) = c.object() else {
@@ -95,10 +85,10 @@ fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> bool
                 pc.put(0, pack(o.cell.shape, offset as i32 as u32))
                 pc.put(1, epoch as u64)
             }
-            return ordinary_has_instance(mut vm, c, v)?
+            return Value.bool(ordinary_has_instance(mut vm, c, v)?)
         }
     }
-    instance_of(mut vm, v, c)?
+    Value.bool(instance_of(mut vm, v, c)?)
 }
 
 @op

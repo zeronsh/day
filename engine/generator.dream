@@ -25,7 +25,8 @@ use promise.{
 use property.locate
 use quick
 use std.cpu.{likely, unlikely}
-use step.{Handler, callee_of, go, jump, op, sync}
+use step
+use step.{Handler, callee_of, go, jump, op, sync, slow_past}
 use table.TABLE
 use throw.type_error
 use unit.{ASYNC as ASYNC_CODE, GENERATOR as GENERATOR_CODE}
@@ -505,18 +506,7 @@ fn op_yield_outcome() {
 
 @op
 @noinline
-fn op_yield_outcome_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try outcome(mut vm, r.get(i.a()), false) {
-        Ok(v) => {
-            r.set(i.a(), v)
-            let pc = pc.on(1)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+fn op_yield_outcome_slow() { slow_past! { 1, outcome(mut vm, r.get(i.a()), false) } }
 
 fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
     fails Thrown

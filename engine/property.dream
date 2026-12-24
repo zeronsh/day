@@ -22,7 +22,8 @@ use quick_string.unit_at
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
-use step.{callee_of, give, go, jump, op, slow, slow_set, sync}
+use step
+use step.{callee_of, give, go, jump, op, slow, slow_set, sync, slow_past, slow_by}
 use string.text_of_int
 use throw.{reference_error, type_error}
 use typed_ops.{op_get_elem_typed, op_set_elem_typed}
@@ -542,21 +543,14 @@ fn op_call_getter() {
         let pc = pc.on(2)
         go! {}
     }
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    if !getter.is_cell() {
-        r.set(i.a(), UNDEFINED)
-        let pc = pc.on(2)
-        go! {}
-    }
-    match try call(mut vm, getter, v, []) {
-        Ok(x) => {
-            r.set(i.a(), x)
-            let pc = pc.on(2)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    slow_past! { 2, got(mut vm, pc, r.get(i.b())) }
+}
+
+fn got(mut vm: Vm, pc: Pc, v: Value) -> Value
+    fails Thrown
+{
+    let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
+    if getter.is_cell() { call(mut vm, getter, v, [])? } else { UNDEFINED }
 }
 
 @op
@@ -590,18 +584,7 @@ pub fn op_get_length() {
 
 @op
 @noinline
-pub fn op_get_prop_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) {
-        Ok(v) => {
-            r.set(i.a(), v)
-            let pc = pc.on(2)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+pub fn op_get_prop_slow() { slow_past! { 2, get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) } }
 
 @op
 pub fn op_set_prop_inline() {
@@ -692,14 +675,7 @@ fn op_set_prop_poly_miss() {
 @op
 @noinline
 pub fn op_set_prop_slow() {
-    let key = Key { bits: k.get(i.c()).bits }
-    let site = pc
-    sync(mut vm, pc, r, k)
-    let (acc, pc) = (0.0, pc.on(2))
-    if try store_named(mut vm, r.get(i.a()), key, r.get(i.b()), i.x(), Some(site)) is Err(_) {
-        jump! { op_unwind }
-    }
-    go! {}
+    slow_by! { store_past(mut vm, pc, r.get(i.a()), Key { bits: k.get(i.c()).bits }, r.get(i.b()), i.x()) }
 }
 
 @op
@@ -760,6 +736,13 @@ fn is_fresh(site: Pc, shape: u32) -> bool {
         Some(SetPropAdd | SetPropInline | SetPropOOL) => site.word(0) as u32 == shape
         _ => false
     }
+}
+
+fn store_past(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value, how: u8) -> i64
+    fails Thrown
+{
+    store_named(mut vm, target, key, v, how, Some(pc))?
+    2
 }
 
 pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site: Pc?)
@@ -984,18 +967,7 @@ pub fn op_set_global_box() {
 
 @op
 @noinline
-pub fn op_get_global() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try get_global(mut vm, i, pc, Key { bits: k.pick(i.bits >> 32).bits }) {
-        Ok(v) => {
-            r.set(i.a(), v)
-            let pc = pc.on(1)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+pub fn op_get_global() { slow_past! { 1, get_global(mut vm, i, pc, Key { bits: k.pick(i.bits >> 32).bits }) } }
 
 @op
 @noinline

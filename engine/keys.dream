@@ -15,7 +15,8 @@ use layout.{
 use property.cache_epoch
 use shape.{ACCESSOR, ENUMERABLE, PLAIN}
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op, slow, sync}
+use step
+use step.{go, jump, op, slow, sync, slow_by}
 use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -321,28 +322,22 @@ pub fn op_for_in_next() {
 @op
 @noinline
 fn op_for_in_next_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try visit_next(mut vm, Gc.at(r.get(i.b()).bits)) {
-        Ok(v) => {
-            if v == EMPTY { go! {} }
-            r.set(i.a(), v)
-            let pc = pc.jump(i.far_c())
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    slow_by! { visit_by(mut vm, i, r) }
 }
 
-fn visit_next(mut vm: Vm, visit: Gc<Visit>) -> Value
+fn visit_by(mut vm: Vm, i: Ins, r: Regs) -> i64
     fails Thrown
 {
+    let visit: Gc<Visit> = Gc.at(r.get(i.b()).bits)
     while visit.at < visit.n {
         let key = key_in(visit.keys, visit.at)
         visit.now().at += 1
-        if is_enumerated(mut vm, visit.object, key)? { return vm.key_value(key)? }
+        if is_enumerated(mut vm, visit.object, key)? {
+            r.set(i.a(), vm.key_value(key)?)
+            return i.far_c()
+        }
     }
-    EMPTY
+    0
 }
 
 fn is_enumerated(mut vm: Vm, o: Gc<Object>, key: Key) -> bool

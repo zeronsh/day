@@ -14,7 +14,8 @@ use property.{
 }
 use shape.{ACCESSOR, WRITABLE, ool_cap_for}
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op, slow, slow_set, sync}
+use step
+use step.{go, jump, op, slow, slow_set, sync, slow_past, slow_by}
 use throw.type_error
 use value.{EMPTY, FALSE, TRUE, Value}
 use vm.Vm
@@ -117,18 +118,7 @@ fn op_get_private_other() {
 
 @op
 @noinline
-fn op_get_private_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try get_private(mut vm, pc, r.get(i.b()), Key { bits: r.get(i.c()).bits }) {
-        Ok(v) => {
-            r.set(i.a(), v)
-            let pc = pc.on(2)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+fn op_get_private_slow() { slow_past! { 2, get_private(mut vm, pc, r.get(i.b()), Key { bits: r.get(i.c()).bits }) } }
 
 fn get_private(mut vm: Vm, pc: Pc, v: Value, key: Key) -> Value
     fails Thrown
@@ -184,17 +174,10 @@ fn op_set_private_other() {
 @op
 @noinline
 fn op_set_private_slow() {
-    sync(mut vm, pc, r, k)
-    let site = pc
-    let (acc, pc) = (0.0, pc.on(2))
-    let key = Key { bits: r.get(i.b()).bits }
-    if try set_private(mut vm, site, r.get(i.a()), key, r.get(i.c())) is Err(_) {
-        jump! { op_unwind }
-    }
-    go! {}
+    slow_by! { set_private(mut vm, pc, r.get(i.a()), Key { bits: r.get(i.b()).bits }, r.get(i.c())) }
 }
 
-fn set_private(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value)
+fn set_private(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value) -> i64
     fails Thrown
 {
     let Some(o) = target.object() else { fail not_there(mut vm, NOT_WRITTEN, key, target) }
@@ -207,7 +190,7 @@ fn set_private(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value)
             fail type_error(mut vm, "'%v' was defined without a setter", told(key))
         }
         call(mut vm, setter, target, [v])?
-        return
+        return 2
     }
     if held.attrs & WRITABLE == 0 {
         fail type_error(mut vm, "Private method '%v' is not writable", told(key))
@@ -216,6 +199,7 @@ fn set_private(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value)
     barrier(mut vm, o.cell(), v)
     let sets = vm.sets
     learn(mut vm, pc, sets, o, key, held.offset)
+    2
 }
 
 @op

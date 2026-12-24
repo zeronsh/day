@@ -1,7 +1,7 @@
 use bytecode.Ins
 use calls.op_unwind
 use frame.{Pc, Regs, Table}
-use layout.{Function, Gc}
+use layout.{Function, Gc, Thrown}
 use std.macros.{Code, Item, Tokens}
 use value.Value
 use vm.Vm
@@ -92,31 +92,70 @@ pub macro give(input: Tokens) -> Code {
 
 pub macro jump(input: Tokens) -> Code { tail(quote { $input }) }
 
-pub macro slow(input: Tokens) -> Code {
-    let (pc, r, k, acc) = (Code.ident("pc"), Code.ident("r"), Code.ident("k"), Code.ident("acc"))
-    let done = tail(quote { next })
-    let gone = tail(quote { op_unwind })
+pub type Machine = Vm
+pub type Place = Pc
+pub type Word = Ins
+pub type Row = Regs
+pub type Done = Result<i64, Thrown>
+pub type Work = static fn(mut Vm, Pc, Ins, Regs, Regs) -> Result<i64, Thrown>
+
+pub fn no_work(mut vm: Vm, pc: Pc, i: Ins, r: Regs, k: Regs) -> Result<i64, Thrown> { Ok(0) }
+
+@op
+@noinline
+pub fn op_work() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    let work = vm.work
+    match work(mut vm, pc, i, r, k) {
+        Ok(by) => {
+            let pc = pc.jump(by)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+comptime fn worked(input: Code) -> Code {
+    let (vm, pc, i, r, k) =
+        (Code.ident("vm"), Code.ident("pc"), Code.ident("i"), Code.ident("r"), Code.ident("k"))
+    let done = tail(quote { step.op_work })
     quote {
-        sync(mut $(Code.ident("vm")), $pc, $r, $k)
-        let $acc = 0.0
-        if try $input is Err(_) { $gone }
+        fn work(
+            mut $vm: step.Machine,
+            $pc: step.Place,
+            $i: step.Word,
+            $r: step.Row,
+            $k: step.Row
+        ) -> step.Done {
+            $input
+        }
+        $vm.work = work
         $done
     }
 }
 
-pub macro slow_set(input: Tokens) -> Code {
-    let (pc, r, k, acc) = (Code.ident("pc"), Code.ident("r"), Code.ident("k"), Code.ident("acc"))
-    let done = tail(quote { next })
-    let gone = tail(quote { op_unwind })
-    quote {
-        sync(mut $(Code.ident("vm")), $pc, $r, $k)
-        let $acc = 0.0
+comptime fn set_and_skip(input: Code, words: Code) -> Code {
+    worked(quote {
         match try $input {
             Ok(v) => {
-                $r.set($(Code.ident("i")).a(), v)
-                $done
+                $(Code.ident("r")).set($(Code.ident("i")).a(), v)
+                Result.Ok($words)
             }
-            Err(_) => $gone
+            Err(e) => Result.Err(e)
         }
-    }
+    })
+}
+
+pub macro slow_by(input: Tokens) -> Code { worked(quote { try $input }) }
+
+pub macro slow(input: Tokens) -> Code {
+    worked(quote { if try $input is Err(e) { Result.Err(e) } else { Result.Ok(0) } })
+}
+
+pub macro slow_set(input: Tokens) -> Code { set_and_skip(quote { $input }, quote { 0 }) }
+
+pub macro slow_past(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    set_and_skip(quote { $(parts[1]) }, quote { $(parts[0]) })
 }
