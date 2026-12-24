@@ -294,10 +294,14 @@ fn guard_refresh(mut vm: Vm)
     vm.object_ready(ctor)?
     proto.mark(PROTO_CACHED)
     ctor.mark(PROTO_CACHED)
-    let n = vm.names
     let keys = [
-        n.exec, n.Symbol_match, n.Symbol_matchAll, n.Symbol_replace, n.Symbol_search,
-        n.Symbol_split, n.constructor
+        vm.names.exec,
+        vm.names.Symbol_match,
+        vm.names.Symbol_matchAll,
+        vm.names.Symbol_replace,
+        vm.names.Symbol_search,
+        vm.names.Symbol_split,
+        vm.names.constructor
     ]
     for (i, key) in keys.iter().enumerate() {
         let slot = slot_of(mut vm, proto, key, 0)?
@@ -306,16 +310,16 @@ fn guard_refresh(mut vm: Vm)
         vm.regexps.slots[i] = slot
         vm.regexps.whole[i] = if ours { v } else { EMPTY }
     }
-    var whole = has_getter(mut vm, proto, n.flags, quick.REGEXP_FLAGS)?
+    var whole = has_getter(mut vm, proto, vm.names.flags, quick.REGEXP_FLAGS)?
     let flags = [
-        n.hasIndices, n.global, n.ignoreCase, n.multiline, n.dotAll, n.unicode, n.unicodeSets,
-        n.sticky
+        vm.names.hasIndices, vm.names.global, vm.names.ignoreCase, vm.names.multiline,
+        vm.names.dotAll, vm.names.unicode, vm.names.unicodeSets, vm.names.sticky
     ]
     for (i, key) in flags.iter().enumerate() {
         whole = has_getter(mut vm, proto, key, quick.REGEXP_FLAG + i as u8)? && whole
     }
     vm.regexps.flags_whole = whole
-    vm.regexps.species_whole = has_getter(mut vm, ctor, n.Symbol_species, quick.SPECIES)?
+    vm.regexps.species_whole = has_getter(mut vm, ctor, vm.names.Symbol_species, quick.SPECIES)?
     vm.regexps.epoch = cache_epoch(vm)
 }
 
@@ -505,10 +509,9 @@ fn match_heads_ready(mut vm: Vm)
     fails Thrown
 {
     let a = vm.array_new(0)?
-    let n = vm.names
-    for key in [n.index, n.input, n.groups] { vm.put(a, key, UNDEFINED)? }
+    for key in [vm.names.index, vm.names.input, vm.names.groups] { vm.put(a, key, UNDEFINED)? }
     vm.regexps.match_heads[0] = vm.shape_of(a).header
-    vm.put(a, n.indices, UNDEFINED)?
+    vm.put(a, vm.names.indices, UNDEFINED)?
     vm.regexps.match_heads[1] = vm.shape_of(a).header
 }
 
