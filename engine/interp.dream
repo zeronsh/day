@@ -256,7 +256,7 @@ fn mixed<const A: usize, const F: usize>() {
 pub fn arith<const A: usize, const F: usize>() {
     let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
     let b = if F == RI {
-        boxed(t, i.sc() as i32)
+        boxed(t, i.far_c() as i32)
     } else if F == RK {
         k.get(i.c())
     } else if F == KR {
@@ -264,7 +264,7 @@ pub fn arith<const A: usize, const F: usize>() {
     } else {
         r.get(i.c())
     }
-    let y = if F == RI { i.sc() as i32 } else { low(b) }
+    let y = if F == RI { i.far_c() as i32 } else { low(b) }
     let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
     if A != DIV && A != EXP && likely(ints) && whole<A>(low(a), y) is Some(z) {
         r.set(i.a(), boxed(t, z))
@@ -474,21 +474,21 @@ pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
         let y = i.sb() as i32
         if likely(a.bits >= t) {
             if holds<C, i32>(low(a), y) != NEGATED {
-                let pc = pc.jump(i.sc() as i64)
+                let pc = pc.jump(i.far_c())
                 go! {}
             }
             go! {}
         }
         if a.bits & t != 0 {
             if holds<C, f64>(as_double(a, t), y as f64) != NEGATED {
-                let pc = pc.jump(i.sc() as i64)
+                let pc = pc.jump(i.far_c())
                 go! {}
             }
             go! {}
         }
         if C == SEQ { go! {} }
         if C == SNE {
-            let pc = pc.jump(i.sc() as i64)
+            let pc = pc.jump(i.far_c())
             go! {}
         }
         jump! { op_compare_jump_slow<C, NEGATED, F> }
@@ -497,7 +497,7 @@ pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
     let v = test<C>(a, b, t, m)
     if unlikely(v == UNKNOWN) { jump! { op_compare_jump_slow<C, NEGATED, F> } }
     if (v == YES) != NEGATED {
-        let pc = pc.jump(i.sc() as i64)
+        let pc = pc.jump(i.far_c())
         go! {}
     }
     go! {}
@@ -505,7 +505,7 @@ pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
 
 @op
 pub fn op_jmp() {
-    let pc = pc.jump(i.bc() as i64)
+    let pc = pc.jump(i.far_bc())
     go! {}
 }
 
@@ -533,7 +533,7 @@ pub fn test_jump<const T: usize>() {
         v.bits != i.x() as u64
     }
     if taken {
-        let pc = pc.jump(i.bc() as i64)
+        let pc = pc.jump(i.far_bc())
         go! {}
     }
     go! {}
@@ -564,7 +564,7 @@ pub fn type_code(v: Value, t: u64, m: u64) -> u16 {
 @op
 pub fn typeof_jump<const NEGATED: bool>() {
     if (type_code(r.get(i.a()), t, m) == i.b()) != NEGATED {
-        let pc = pc.jump(i.sc() as i64)
+        let pc = pc.jump(i.far_c())
         go! {}
     }
     go! {}
