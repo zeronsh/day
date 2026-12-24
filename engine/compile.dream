@@ -15,8 +15,9 @@ use later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
-use parser.{Form, Options}
+use parser.{Form, Goal, Options}
 use resolve.World
+use seen_code.WHOLE
 use shape.{ACCESSOR, WRITABLE}
 use roots.ran_out
 use std.alloc.Arena
@@ -429,6 +430,32 @@ pub fn eval_allowed(mut vm: Vm)
     }
 }
 
+fn eval_code(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> Gc<Code>
+    fails Thrown
+{
+    let by = path_of(Gc.at(caller.source.bits))
+    let site = s.cell().link()
+    if vm.chars(text)? is Narrow(plain) &&
+        vm.seen_code.find(site, plain, WHOLE, by) is Some(code)
+    {
+        return code
+    }
+    let code = eval_compiled(mut vm, caller, s, text)?
+    vm.seen_code.note(site, WHOLE, Gc.at(code.source.bits), code)
+    code
+}
+
+fn source_code(mut vm: Vm, source: Gc<Source>, goal: Goal, split: u32) -> Gc<Code>
+    fails Thrown
+{
+    let found = vm.seen_code.find(Link.none(), source.told(), split, source.referrer)
+    if found is Some(code) { return code }
+    let params_end = if split == WHOLE { 0 } else { split }
+    let code = compile_in(mut vm, source, Options { goal, params_end })?
+    vm.seen_code.note(Link.none(), split, source, code)
+    code
+}
+
 @noinline
 fn direct_eval(mut vm: Vm, r: Regs, s: Gc<Scope>, v: Value) -> Value
     fails Thrown
@@ -436,7 +463,7 @@ fn direct_eval(mut vm: Vm, r: Regs, s: Gc<Scope>, v: Value) -> Value
     let Some(text) = v.string() else { return v }
     eval_allowed(mut vm)?
     let caller = callee_of(r)
-    let code = eval_compiled(mut vm, caller.code, s, text)?
+    let code = eval_code(mut vm, caller.code, s, text)?
     let f = closure_new(mut vm, code)?
     let entries = s.entry_list()
     let to = Regs { at: f.bits + 32 }
@@ -505,7 +532,7 @@ pub fn indirect_eval(mut vm: Vm, this: Value, args: [Value]) -> Value
     let Some(text) = arg(args, 0).string() else { return arg(args, 0) }
     eval_allowed(mut vm)?
     let source = source_of(mut vm, b"eval", text)?
-    let code = compile_in(mut vm, source, Options { goal: Eval })?
+    let code = source_code(mut vm, source, Eval, WHOLE)?
     let f = closure_new(mut vm, code)?
     call(mut vm, f.value(), UNDEFINED, [])?
 }
@@ -570,7 +597,7 @@ pub fn compile_function(mut vm: Vm, generator: bool, is_async: bool, args: [Valu
     }
     vm.top = outer
     let (source, params_end) = made?
-    let code = compile_in(mut vm, source, Options { goal: FunctionBody, params_end })?
+    let code = source_code(mut vm, source, FunctionBody, params_end)?
     let maker = closure_new(mut vm, code)?
     let f = call(mut vm, maker.value(), UNDEFINED, [])?
     Gc.at(f.bits)

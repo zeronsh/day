@@ -10,6 +10,7 @@ use later.{later_age, later_drop}
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
 use platform.{memory_clear, page_size, pages_clear, pages_give_back, stack_wipe}
+use seen_code.SeenCode
 use space.{bytes_of, place_of, put_word, word_at}
 use halting.stop_throw
 use throw.range_error
@@ -20,6 +21,7 @@ use vm.{CACHE_BYTES, STACK_BYTES, Vm}
 const CHUNK: u64 = 4096
 
 pub fn roots_mark(mut vm: Vm, first: bool) {
+    vm.seen_code = SeenCode {}
     if vm.heap.cycle.full {
         vm.atoms.wide = [Link.none(); 128]
         if vm.atoms.counted {
