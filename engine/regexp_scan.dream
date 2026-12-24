@@ -1,4 +1,5 @@
 use regexp_code.{TEXT_WORDS, PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
+use near.ahead
 use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
@@ -119,24 +120,25 @@ fn splat<const W: usize>(unit: u32) -> Simd<u8, 16> {
     Simd.splat(unit as u8)
 }
 
+@cold
 @noinline
-pub fn short(text: [u8]) -> Simd<u8, 16>
-    requires text.len < LANES
+pub fn edge(text: [u8], at: usize) -> Simd<u8, 16>
+    requires at <= text.len
 {
-    let n = text.len
-    var (low, high) = (0u64, 0u64)
-    if n >= 8 {
-        low = text.read<u64>(0)
-        high = text.read<u64>(n - 8) >> 8 >> ((15 - n) * 8) as u32
-    } else if n >= 4 {
-        low = text.read<u32>(0) as u64 | (text.read<u32>(n - 4) as u64) << ((n - 4) * 8) as u32
-    } else if n > 0 {
-        low = text[0] as u64 |
-            (text[n / 2] as u64) << (n / 2 * 8) as u32 |
-            (text[n - 1] as u64) << ((n - 1) * 8) as u32
+    var room = [0u8; LANES]
+    let n = min(text.len - at, LANES)
+    room[..n].copy_from(text[at..at + n])
+    Simd.load(room)
+}
+
+pub macro lanes_at(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        match ahead<u8, 16>($(parts[0]), $(parts[1])) {
+            Some(v) => v
+            None => edge($(parts[0]), $(parts[1]))
+        }
     }
-    let halves: Simd<u64, 2> = Simd.splat(low).with_lane(1, high)
-    halves.view_as()
 }
 
 @inline
@@ -231,7 +233,7 @@ impl DoubleTable {
 
 @inline
 fn low_ones(n: usize) -> u64
-    requires n < LANES
+    requires n < WORD
 {
     (1u64 << n as u32) - 1
 }
@@ -245,10 +247,6 @@ pub fn members_word(text: [u8], from: usize, code: [u64], x: usize) -> u64
         let low = table.others(Simd.load(text[from..from + 32])).mask()
         let high = table.others(Simd.load(text[from + 32..from + WORD])).mask()
         return ~(low as u64 | (high as u64) << 32)
-    }
-    let n = text.len - from
-    if text.len < LANES {
-        return (members_of(short(text), code, x) >> from as u32) as u64 & low_ones(n)
     }
     let table = Table.of(code, x)
     tail_word(text, from, |v| table.others(v) ^ 0xffff)
@@ -265,11 +263,6 @@ pub fn equals_word(text: [u8], from: usize, unit: u8, blind: u8) -> u64
         let high: Simd<u8, 32> = Simd.load(text[from + 32..from + WORD])
         return (low | same).lanes_eq(wanted).mask() as u64 |
             ((high | same).lanes_eq(wanted).mask() as u64) << 32
-    }
-    let n = text.len - from
-    if text.len < LANES {
-        let v = short(text) | splat<1>(blind as u32)
-        return (equals_of(v, unit as u32) >> from as u32) as u64 & low_ones(n)
     }
     let (wanted, same) = (splat<1>(unit as u32), splat<1>(blind as u32))
     tail_word(text, from, |v| equal_mask<1>(v | same, wanted))
@@ -374,21 +367,18 @@ pub fn pairs_word(text: [u8], from: usize, pair: Pair) -> u64
 
 @inline
 fn tail_word(text: [u8], from: usize, mask: fn(Simd<u8, 16>) -> u32) -> u64
-    requires from <= text.len && text.len - from < WORD && text.len >= LANES
+    requires from <= text.len && text.len - from < WORD
 {
     let n = text.len - from
     var (word, i) = (0u64, 0usize)
-    while n - i >= LANES
-        invariant i <= n && i <= 48 && i % LANES == 0
-        decreases n - i
+    while i < n
+        invariant i % LANES == 0 && i <= WORD
+        decreases WORD - i
     {
-        word |= mask(Simd.load(text[from + i..from + i + LANES])) as u64 << i as u32
+        word |= mask(lanes_at! { text, from + i }) as u64 << i as u32
         i += LANES
     }
-    let last = text.len - LANES
-    let left = n - i
-    if left == 0 { return word }
-    word | (mask(Simd.load(text[last..])) as u64 >> (LANES - left) as u32) << i as u32
+    word & low_ones(n)
 }
 
 @inline
@@ -405,27 +395,18 @@ pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
     ensures from <= result && result <= text.len
 {
     var p = from
-    if text.len < LANES {
-        return start_of(text, p, equal_mask<W>(short(text), splat<W>(unit)) >> p as u32)
-    }
     let wanted = splat<W>(unit)
     let far = p +| BLOCK
-    while text.len - p >= LANES
+    while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let mask = equal_mask<W>(Simd.load(text[p..p + LANES]), wanted)
+        let mask = equal_mask<W>(lanes_at! { text, p }, wanted)
         if mask != 0 { return start_of(text, p, mask) }
-        p += LANES
+        p += min(LANES, text.len - p)
         if p == far { p = skip_unit<W>(text, p, unit) }
     }
-    let last = text.len - LANES
-    if p <= last || p - last >= LANES { return text.len }
-    start_of(
-        text,
-        p,
-        equal_mask<W>(Simd.load(text[last..last + LANES]), wanted) >> (p - last) as u32
-    )
+    text.len
 }
 
 @noinline
@@ -467,27 +448,18 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usiz
 {
     var p = from
     let flip = if WANT == 1 { 0xffffu32 } else { 0 }
-    if text.len < LANES {
-        return start_of(text, p, (Table.of(code, x).others(short(text)) ^ flip) >> p as u32)
-    }
     let far = p +| BLOCK
     let table = Table.of(code, x)
-    while text.len - p >= LANES
+    while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let mask = table.others(Simd.load(text[p..p + LANES])) ^ flip
+        let mask = table.others(lanes_at! { text, p }) ^ flip
         if mask != 0 { return start_of(text, p, mask) }
-        p += LANES
+        p += min(LANES, text.len - p)
         if p == far { p = skip_set<WANT>(text, p, code, x) }
     }
-    let last = text.len - LANES
-    if p <= last || p - last >= LANES { return text.len }
-    start_of(
-        text,
-        p,
-        (table.others(Simd.load(text[last..last + LANES])) ^ flip) >> (p - last) as u32
-    )
+    text.len
 }
 
 @noinline
@@ -563,20 +535,6 @@ pub fn find_set_wide(text: [u8], from: usize, code: [u64], x: usize, want: bool)
         }
     }
     text.len
-}
-
-@inline
-pub fn members_near(text: [u8], p: usize, code: [u64], x: usize) -> u32
-    requires p <= text.len && text.len - p >= LANES && x <= 0xffff_ffff
-{
-    Table.of(code, x).others(Simd.load(text[p..p + LANES])) ^ 0xffff
-}
-
-@inline
-pub fn equals_near(text: [u8], p: usize, unit: u32) -> u32
-    requires p <= text.len && text.len - p >= LANES
-{
-    equal_mask<1>(Simd.load(text[p..p + LANES]), splat<1>(unit))
 }
 
 @noinline
@@ -711,60 +669,30 @@ pub fn pair_at(code: [u64], x: usize) -> Pair
     pair_of! { code, x }
 }
 
-macro both_of(input: Tokens) -> Code {
-    let parts = input.parts(",")
-    quote {
-        equal_mask<$(parts[0])>($(parts[1]) | $(parts[2]), $(parts[3])) >> $(parts[4]) &
-            equal_mask<$(parts[0])>($(parts[5]) | $(parts[6]), $(parts[7])) >> $(parts[8])
-    }
-}
-
 @noinline
 pub fn find_pair<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
     requires from <= text.len && x <= 0xffff_ffff
     ensures from <= result && result <= text.len
 {
     let pair = pair_of! { code, x }
-    if text.len - from < pair.last { return text.len }
-    let end = text.len - pair.last
     let (first, second) = (splat<W>(pair.first), splat<W>(pair.second))
     let (blind, dull) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
     var p = from
-    if end < LANES {
-        var near = 0u32
-        if text.len < LANES {
-            let v = short(text)
-            near = both_of! { W, v, blind, first, pair.a as u32, v, dull, second, pair.b as u32 }
-        } else {
-            let last = text.len - LANES
-            let (a, b) = (min(pair.a, last), min(pair.b, last))
-            let v: Simd<u8, 16> = Simd.load(text[a..a + LANES])
-            let w: Simd<u8, 16> = Simd.load(text[b..b + LANES])
-            near = both_of! { W, v, blind, first, (pair.a - a) as u32, w, dull, second, (pair.b - b) as u32 }
-        }
-        let q = p + (near >> p as u32).trailing_zeros() as usize
-        return if q < end { q } else { text.len }
-    }
-    let last = end - LANES
     let far = p +| BLOCK
-    var skip = 0u32
-    loop
+    while text.len - p > pair.last
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        if p > last {
-            if p - last >= LANES { return text.len }
-            skip = (p - last) as u32
+        let mask = equal_mask<W>(lanes_at! { text, p + pair.a } | blind, first) &
+            equal_mask<W>(lanes_at! { text, p + pair.b } | dull, second)
+        if mask != 0 {
+            let q = start_of(text, p, mask)
+            return if text.len - q > pair.last { q } else { text.len }
         }
-        let at = min(p, last)
-        let v: Simd<u8, 16> = Simd.load(text[at + pair.a..at + pair.a + LANES])
-        let w: Simd<u8, 16> = Simd.load(text[at + pair.b..at + pair.b + LANES])
-        let mask = both_of! { W, v, blind, first, 0u32, w, dull, second, 0u32 } >> skip
-        if mask != 0 { return start_of(text, p, mask) }
-        if p >= last { return text.len }
-        p += LANES
-        if p == far && p <= last { p = skip_pairs<W>(text, p, code, x) }
+        p += min(LANES, text.len - p)
+        if p == far { p = skip_pairs<W>(text, p, code, x) }
     }
+    text.len
 }
 
 @inline
@@ -861,40 +789,20 @@ pub fn find_three(text: [u8], from: usize, code: [u64], x: usize, y: usize, z: u
     ensures from <= result && result <= text.len
 {
     let gap = if code[z + 4] == 1 { 1usize } else { 2 }
-    if text.len < gap { return text.len }
-    let end = text.len - gap
+    let (one, two, three) = (Table.of(code, x), Table.of(code, y), Table.of(code, z))
     var p = from
-    if end >= LANES {
-        let (one, two, three) = (Table.of(code, x), Table.of(code, y), Table.of(code, z))
-        while end >= p && end - p >= LANES
-            invariant from <= p && p <= text.len
-            decreases text.len - p
-        {
-            let mask = one.others(Simd.load(text[p..p + LANES])) |
-                two.others(Simd.load(text[p + 1..p + 1 + LANES])) |
-                three.others(Simd.load(text[p + gap..p + gap + LANES]))
-            if mask != 0xffff { return start_of(text, p, mask ^ 0xffff) }
-            p += LANES
-        }
-        let last = end - LANES
-        if p <= last || p - last >= LANES { return text.len }
-        let mask = one.others(Simd.load(text[last..last + LANES])) |
-            two.others(Simd.load(text[last + 1..last + 1 + LANES])) |
-            three.others(Simd.load(text[last + gap..last + gap + LANES]))
-        let kept = (mask ^ 0xffff) >> (p - last) as u32
-        return if kept != 0 { start_of(text, p, kept) } else { text.len }
-    }
-    while p < end
+    while text.len - p > gap
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        if in_low(code, x, text[p] as u32) &&
-            in_low(code, y, text[p + 1] as u32) &&
-            in_low(code, z, text[p + gap] as u32)
-        {
-            return p
+        let mask = one.others(lanes_at! { text, p }) |
+            two.others(lanes_at! { text, p + 1 }) |
+            three.others(lanes_at! { text, p + gap })
+        if mask != 0xffff {
+            let q = start_of(text, p, mask ^ 0xffff)
+            return if text.len - q > gap { q } else { text.len }
         }
-        p += 1
+        p += min(LANES, text.len - p)
     }
     text.len
 }
@@ -925,8 +833,14 @@ pub fn same_text(text: [u8], p: usize, n: usize, code: [u64], x: usize) -> bool
 @inline
 fn both_halves(low: u64, high: u64) -> u64 { low | high << 32 }
 
-test "a short text fills a vector"(text: [u8]) {
-    if text.len >= LANES { return }
-    let lanes = short(text).to_array()
-    for i in 0..LANES { expect lanes[i] == (if i < text.len { text[i] } else { 0 }) }
+test "a window is the text and then anything"(text: [u8], at: u8) {
+    if at as usize > text.len { return }
+    var room = text.to_vec()
+    room.extend([7; 16])
+    let text = room[..text.len]
+    let (from, near) = (at as usize, lanes_at! { text, at as usize })
+    let (seen, kept) = (near.to_array(), edge(text, from).to_array())
+    for i in 0..min(text.len - from, LANES) {
+        expect seen[i] == text[from + i] && kept[i] == text[from + i]
+    }
 }

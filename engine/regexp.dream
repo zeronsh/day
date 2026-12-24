@@ -361,6 +361,10 @@ test "what must hold between runs"(picks: [u8], bits: u8, letters: [u8], from: u
         text.push(c)
         wide.extend([c, 0])
     }
+    let n = text.len
+    text.extend([97; 16])
+    wide.extend([97; 16])
+    let (text, wide) = (text[..n], wide[..2 * n])
     let start = min(from as usize, text.len)
     re.turns = 40
     var room = Room {}
@@ -415,6 +419,9 @@ test "runs are what a search finds one after the other"(which: u8, letters: [u8]
     var re = Regexp.new(pattern.bytes(), flags, 0) catch { _ => panic("no pattern") }
     var text: Vec<u8> = []
     for l in letters { text.push(b"aaaaaaaabbbcccc \n_1\xe9zAB"[l as usize % 23]) }
+    let n = text.len
+    text.extend([97; 16])
+    let text = text[..n]
     let code = if re.program(0) is Some(found) { found.code.to_vec() } else { [] }
     let Some(program) = Program.over(code) else { return }
     var at = min(from as usize, text.len)
