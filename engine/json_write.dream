@@ -88,9 +88,34 @@ macro short_quote(s: Tokens) -> Code {
             drop_at(to +% 32, more)
             two(end, 34, $close)
             let found = special(units).mask() as u64 | (special(more).mask() as u64) << 32
-            if likely(found & (1u64 << $s.len) - 1 == 0) { end +% 2 } else { 0 }
+            let stops = found & (1u64 << $s.len) - 1
+            if likely(stops == 0) {
+                end +% 2
+            } else if $s.len <= 32 && stops.count_ones() <= 2 {
+                escaped_few(to, $s, stops, $close)
+            } else {
+                0
+            }
         }
     }
+}
+
+@noinline
+fn escaped_few(to: u64, s: Gc<Text>, stops: u64, close: u8) -> u64 {
+    var (at, left) = (to, stops)
+    while left != 0
+        decreases left
+    {
+        let step = left.trailing_zeros() as u64
+        left = left & left - 1
+        let known = KNOWN[min(load_at<u8>(s.bits +% 16 +% step) as u32, OTHERS) as usize]
+        drop_at<u8, 8>(at +% step, Simd.load(known))
+        at = at +% known[7] as u64 -% 1
+        drop_at(at +% step +% 1, look<u8, 32>(s.narrow(0, 0), step as usize + 1))
+    }
+    let end = at +% s.len as u64
+    two(end, 34, close)
+    end +% 2
 }
 
 @noinline
@@ -256,21 +281,31 @@ fn kind_of(level: Regs) -> u64 { load_at<u16>(level.at +% 24) as u64 }
 @inline
 fn progress(level: Regs, i: u64, n: u64) { level.put(2, Value { bits: i | n << 32 }) }
 
-@noinline
-fn closed(mut vm: Vm, mut w: Writer, from: u64)
+@inline
+fn closed(mut vm: Vm, mut w: Writer, from: u64, kind: u64) -> u64
     fails Thrown
 {
-    let bracket = if kind_of(w.level) & 1 != 0 { 93u8 } else { 125 }
     vm.top = w.level.at
     w.level = w.level.below(LEVEL)
+    var at = from
+    if unlikely(w.pretty) || unlikely(at > w.limit) { at = ended(mut vm, mut w, at)? }
+    let filled = load_at<u8>(at -% 1) == 44
+    at -%= filled as u64
+    two(at, if kind & 1 != 0 { 93 } else { 125 }, 44)
+    at +% 2
+}
+
+@noinline
+fn ended(mut vm: Vm, mut w: Writer, from: u64) -> u64
+    fails Thrown
+{
     w.at = from
     w.reserve(mut vm, 0, 0)?
-    if load_at<u8>(w.at -% 1) == 44 {
+    if w.pretty && load_at<u8>(w.at -% 1) == 44 {
         w.at = w.at -% 1
-        if w.pretty { w.newline(mut vm)? }
+        w.newline(mut vm)?
     }
-    two(w.at, bracket, 44)
-    w.at = w.at +% 2
+    w.at
 }
 
 @inline
@@ -400,8 +435,7 @@ fn run(mut vm: Vm, mut w: Writer)
         let (near, held) = (Regs { at: o.bits +% 16 }, o.cell.aux as u64)
         loop {
             if i >= n {
-                closed(mut vm, mut w, at)?
-                at = w.at
+                at = closed(mut vm, mut w, at, kind)?
                 break
             }
             if unlikely(at > w.limit) {
@@ -420,7 +454,6 @@ fn run(mut vm: Vm, mut w: Writer)
                 v = listed_value(mut vm, o, plan.cell().to(), i)?
             }
             i += 1
-            if v == UNDEFINED && kind != DENSE { continue }
             var to = at
             if w.pretty { (at, to) = lined(mut vm, mut w, at, line)? }
             if kind != DENSE {
@@ -447,6 +480,7 @@ fn run(mut vm: Vm, mut w: Writer)
                 at = end
                 continue
             }
+            if v == UNDEFINED && kind != DENSE { continue }
             progress(level, i, n)
             let inside = nested(mut vm, mut w, to, v)?
             if likely(inside != 0) {

@@ -7,7 +7,8 @@ use frame.Regs
 use gc.alloc_headed
 use json_node.{LOOSE, Node, ROOT}
 use json_text.{
-    Body, JsonError, Number, number, plain_end, skip, skip_run, special, string_scan, unescape, word
+    Body, JsonError, Number, meaning, number, plain_end, skip, skip_run, special, string_scan,
+    unescape, word
 }
 use key.Key
 use layout.{Gc, Object, Text, Thrown}
@@ -71,7 +72,11 @@ fn short(mut vm: Vm, text: [u8], from: usize, wide: bool) -> (Value, usize)?
 {
     let units = look<u8, 32>(text, from)
     let n = special(units).mask().trailing_zeros() as usize
-    if unlikely(from + n >= text.len || text[from + n] != b'"') { return None }
+    if unlikely(from + n >= text.len) { return None }
+    if text[from + n] != b'"' {
+        if wide || text[from + n] != b'\\' { return None }
+        return short_escaped(mut vm, text, from)?
+    }
     if unlikely(wide) && has_far(units, n) { return None }
     if n <= 1 {
         return Some((
@@ -83,6 +88,45 @@ fn short(mut vm: Vm, text: [u8], from: usize, wide: bool) -> (Value, usize)?
     drop_at(s.bits + 16, look<u8, 16>(text, from))
     if n > 16 { drop_at(s.bits + 32, look<u8, 16>(text, from + 16)) }
     Some((s.value(), from + n + 1))
+}
+
+@noinline
+fn short_escaped(mut vm: Vm, text: [u8], from: usize) -> (Value, usize)?
+    requires from <= text.len
+    ensures result is Some(r) implies r.1 <= text.len
+    fails Thrown
+{
+    if text.len - from <= 32 { return None }
+    let units = look<u8, 32>(text, from)
+    let slashes = units.lanes_eq(Simd.splat(b'\\')).mask()
+    if units.lanes_eq(Simd.splat(b'"')).mask() & ~(slashes << 1) == 0 { return None }
+    var out = [0u8; 64]
+    units.store(mut out)
+    var stops = special(units).mask()
+    var dropped = 0usize
+    loop
+        invariant dropped <= 32
+        decreases stops
+    {
+        if stops == 0 { return None }
+        let at = stops.trailing_zeros() as usize % 32
+        let c = text[from + at]
+        if c == b'"' {
+            let n = at -| dropped
+            if n <= 1 { return Some((vm.atoms.char(out[0]).value(), from + at + 1)) }
+            let s = new_narrow(mut vm, n)?
+            drop_at(s.bits + 16, look<u8, 16>(out, 0))
+            if n > 16 { drop_at(s.bits + 32, look<u8, 16>(out, 16)) }
+            return Some((s.value(), from + at + 1))
+        }
+        let unit = meaning(text[from + at + 1] as u32)
+        if c != b'\\' || unit == 0 || at >= 30 || dropped >= 31 { return None }
+        let to = at -| dropped
+        out[to] = unit
+        look<u8, 32>(text, from + at + 2).store(mut out[to + 1..])
+        dropped += 1
+        stops = stops & stops - 1 & u32.MAX << (at + 2) as u32
+    }
 }
 
 @inline

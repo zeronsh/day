@@ -9,6 +9,7 @@ const HIDDEN: u64 = 0x10_0000_0000_0000
 const HALF: u64 = 0x8000_0000_0000_0000
 const TEN: u64 = 0xa000_0000_0000_0000
 const ZEROS: u64 = 0x3030_3030_3030_3030
+const E12: u64 = 1000000000000
 const E8: u64 = 100_000_000
 const E16: u64 = 10_000_000_000_000_000
 const POINT_ZEROS: u64 = 0x3030_3030_3030_2e30
@@ -26,6 +27,16 @@ fn eight(x: u64) -> u64
     let hundreds = fours *% 10486 >> 20 & 0x0000_007f_0000_007f
     let twos = hundreds | fours -% hundreds *% 100 << 16
     let tens = twos *% 103 >> 10 & 0x000f_000f_000f_000f
+    tens | twos -% tens *% 10 << 8
+}
+
+@inline
+fn four(x: u32) -> u32
+    requires x < 10000
+{
+    let hundreds = x * 5243 >> 19
+    let twos = hundreds | x -% hundreds *% 100 << 16
+    let tens = twos *% 103 >> 10 & 0x000f_000f
     tens | twos -% tens *% 10 << 8
 }
 
@@ -128,7 +139,11 @@ pub fn shortest(x: f64) -> Decimal
     let above = ones << 60 | rest >> 4
     let half = power >> 5 - h
     let sum = above +% half
-    if unlikely(rest == HALF) || unlikely(above == half) || unlikely(TEN -% sum <= 1) || unlikely(fraction == 0 && above | rest != 0) {
+    if unlikely(rest == HALF) ||
+        unlikely(above == half) ||
+        unlikely(TEN -% sum <= 1) ||
+        unlikely(fraction == 0 && above | rest != 0)
+    {
         return seventeen(shortest_slow(fraction, exponent))
     }
     let tens = whole -% ones +% if sum >= TEN { 10 } else { 0 }
@@ -268,7 +283,25 @@ pub fn f64_write(mut out: [u8], x: f64) -> usize
     if whole as f64 == x && whole.magnitude() < 2 * HIDDEN {
         return minus + u64_write(mut out[minus..], whole.magnitude())
     }
+    let size = if x < 0.0 { 0.0 - x } else { x }
+    let scaled = size * 10000.0
+    let parts = scaled as i64
+    if parts as f64 == scaled && parts.magnitude() < E12 && scaled / 10000.0 == size {
+        return minus + price_write(mut out[minus..], parts.magnitude())
+    }
     minus + place(mut out[minus..], shortest(x))
+}
+
+@inline
+fn price_write(mut out: [u8], parts: u64) -> usize
+    requires out.len >= F64_ROOM - 1 && parts < E12
+    ensures result <= 13
+{
+    let n = few_write(mut out, parts / 10000)
+    let digits = four((parts % 10000) as u32)
+    out[n] = b'.'
+    out.write<u32>(n + 1, digits | ZEROS as u32)
+    n + 5 - (digits.leading_zeros() / 8) as usize
 }
 
 @cold

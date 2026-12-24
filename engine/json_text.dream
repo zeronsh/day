@@ -1,6 +1,6 @@
 use base64.hex_value
 use chars.Chars.Narrow
-use near.look
+use near.{look, peek}
 use number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
 
@@ -54,7 +54,7 @@ comptime fn meanings() -> [u8; 128] {
 const MEANINGS: [u8; 128] = meanings()
 
 @inline
-fn meaning(c: u32) -> u8 { if c < 128 { MEANINGS[c as usize] } else { 0 } }
+pub fn meaning(c: u32) -> u8 { if c < 128 { MEANINGS[c as usize] } else { 0 } }
 
 @inline
 fn lanes<T: Letter, const N: usize>(c: u8) -> Simd<T, N> { Simd<u8, N>.splat(c).to<T>() }
@@ -126,7 +126,8 @@ pub fn skip_run(text: [u8], from: usize) -> usize
 
 @inline
 pub fn special<T: Letter, const N: usize>(v: Simd<T, N>) -> Simd<T, N> {
-    v.min(lanes(31)).lanes_eq(v) | (v.lanes_eq(lanes(34)) | v.lanes_eq(lanes(92)))
+    let turned = v ^ lanes(2)
+    turned.min(lanes(32)).lanes_eq(turned) | v.lanes_eq(lanes(92))
 }
 
 @noinline
@@ -159,6 +160,13 @@ fn string_rest(text: [u8], from: usize, first: usize) -> Body
         invariant from <= i && i <= text.len
         decreases text.len - i
     {
+        let (step, count) = plain_escapes(text, i)
+        if step != 0 && step < text.len - i {
+            i += step
+            dropped = dropped +% count
+            if text[i] == b'"' { return Body { end: i, units: i - from -| dropped, wide } }
+            continue
+        }
         let base = i
         var found = Special.stops(look(text, base))
         i += min(LANES, text.len - i)
@@ -181,6 +189,30 @@ fn string_rest(text: [u8], from: usize, first: usize) -> Body
         }
     }
     fail End
+}
+
+@noinline
+fn plain_escapes(text: [u8], from: usize) -> (usize, usize)
+    requires from <= text.len
+    ensures result.0 <= 32
+{
+    let v = look<u8, 32>(text, from)
+    let slashes = v.lanes_eq(lanes(92)).mask()
+    let after = slashes << 1
+    let odd = slashes & 0xaaaa_aaaa & ~after
+    let taken = (0x5555_5555 ^ (odd +% slashes) << 1) & after
+    let ends = special(v).mask() & ~slashes & ~taken
+    let open = (slashes & ~taken) >> 31
+    let step = min(ends.trailing_zeros(), 32 - open)
+    var left = taken & ((1u64 << step) - 1) as u32
+    let count = left.count_ones() as usize
+    while left != 0
+        decreases left
+    {
+        if meaning(peek(text, from +% left.trailing_zeros() as usize) as u32) == 0 { return (0, 0) }
+        left = left & left - 1
+    }
+    (step as usize, count)
 }
 
 @inline
@@ -416,7 +448,12 @@ pub fn unescape<S: Letter, D: Letter>(text: [u8], whole: [S], mut to: [D])
             invariant k <= to.len && to.len - k >= STEP && left <= STEP
         {
             let step = found.trailing_zeros() as usize % STEP
-            let (unit, read) = unescaped(text, i +% step)
+            let simple = meaning(peek(text, i +% step +% 1) as u32) as u32
+            let (unit, read) = if likely(simple != 0) {
+                (simple, 2usize)
+            } else {
+                unescaped(text, i +% step)
+            }
             to[k + step] = D.of(unit)
             k += step + 1
             i = i +% (step + read)

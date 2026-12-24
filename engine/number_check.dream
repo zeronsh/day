@@ -448,3 +448,30 @@ test "every power of ten is exact to 128 bits" {
         if -NEAR_TEN <= k && k <= NEAR_TEN { expect near_power(k) == high }
     }
 }
+
+test "fractions of few decimals are written digit by digit"(seed: u64, wide: u8) {
+    var state = seed
+    for step in 0..400u64 {
+        state = state *% 6364136223846793005 +% 1442695040888963407
+        let parts = (state >> 20) % (1u64 << 4 + wide as u32 % 38)
+        let x = parts as f64 / 10000.0
+        var text = "{parts / 10000}"
+        let part = parts % 10000
+        if part % 1000 == 0 && part != 0 {
+            text = "{text}.{part / 1000}"
+        } else if part % 100 == 0 && part != 0 {
+            text = "{text}.{part / 1000}{part / 100 % 10}"
+        } else if part % 10 == 0 && part != 0 {
+            text = "{text}.{part / 1000}{part / 100 % 10}{part / 10 % 10}"
+        } else if part != 0 {
+            text = "{text}.{part / 1000}{part / 100 % 10}{part / 10 % 10}{part % 10}"
+        }
+        var out = [0u8; F64_ROOM]
+        let n = f64_write(mut out, x)
+        expect out[..n] == text.bytes()
+        if parts != 0 {
+            let minus = f64_write(mut out, 0.0 - x)
+            expect out[0] == b'-' && out[1..minus] == text.bytes()
+        }
+    }
+}
