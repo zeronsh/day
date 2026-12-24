@@ -37,6 +37,11 @@ fn is_kind(v: Value, m: u64, kind: u8) -> bool {
 }
 
 @inline
+fn is_text(key: Value) -> bool {
+    key.bits >> 48 == 0 && key.bits > UNDEFINED.bits && Gc<Cell>.at(key.bits).kind == STRING
+}
+
+@inline
 fn is_owner(key: Value, m: u64) -> bool {
     key.bits & m == 0 && Gc<Cell>.at(key.bits).kind >= OBJECT
 }
@@ -165,21 +170,63 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
             if likely(word_at(entry) == key.bits) {
                 r.set(i.a(), if WHAT == GET { Value { bits: word_at(entry +% 8) } } else { TRUE })
-                let pc = pc.on(1)
+                let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
                 go! {}
             }
-            if !is_weak(KIND) && word != key.bits {
+            if !is_weak(KIND) && is_text(key) {
                 let k = Regs { at: entry }
                 jump! { op_text_known<WHAT> }
             }
         }
         if slot == 0 {
             r.set(i.a(), if WHAT == GET { UNDEFINED } else { FALSE })
-            let pc = pc.on(1)
+            let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
             go! {}
         }
         at = (at +% 1) & mask
     }
+}
+
+@op
+@noinline
+fn op_entry_new<const PAIRS: bool>() {
+    let (at, tag) = (k.at, t as u32)
+    let (k, t) = (Regs { at: r.link(1).bits }, TAG_INT)
+    let f = r.above(i.b() as u64 + 4)
+    let (this, key) = (f.get(0), f.get(1))
+    let c: Gc<Collection> = Gc.at(this.bits)
+    let table = c.held()
+    let used = table.used
+    if unlikely(used == table.cap) { jump! { op_grow<PAIRS> } }
+    put_half(slot_place(table.bits, at), tag | used +% 1)
+    let entry = c.entries +% used as u64 *% entry_bytes(PAIRS)
+    put_word(entry, key.bits)
+    if PAIRS { put_word(entry +% 8, f.get(2).bits) }
+    table.now().used = used +% 1
+    c.now().size +%= 1
+    if key.is_string() { table.now().content = true }
+    r.set(i.a(), this)
+    let pc = pc.on(1)
+    if unlikely(c.object.cell.gc & GC_BLACK != 0) {
+        let (i, k) = (Ins { bits: this.bits }, Regs { at: entry })
+        jump! { op_entry_barrier }
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_entry_kept<const PAIRS: bool>() {
+    let (entry, f) = (k, r.above(i.b() as u64 + 4))
+    let (this, k) = (f.get(0), Regs { at: r.link(1).bits })
+    if PAIRS { entry.set(1, f.get(2)) }
+    r.set(i.a(), this)
+    let pc = pc.on(1)
+    if PAIRS && unlikely(Gc<Cell>.at(this.bits).gc & GC_BLACK != 0) {
+        let (i, k) = (Ins { bits: this.bits }, entry)
+        jump! { op_entry_barrier }
+    }
+    go! {}
 }
 
 @op
@@ -188,56 +235,51 @@ pub fn op_store<const KIND: u8>() {
     let (this, key) = (f.get(0), f.get(1))
     let argc = if has_pairs(KIND) { 2 } else { 1 }
     if i.c() < argc || !is_kind(this, m, KIND) { jump! { op_call_native } }
-    if is_weak(KIND) && !is_owner(key, m) {
-        jump! { op_call_native }
-    }
+    if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_native } }
     let word = if is_weak(KIND) { key.bits } else { word_of(key, t, m) }
     if word == FRESH_TEXT { jump! { op_text_hash } }
     if word == NATIVE { jump! { op_call_native } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
     let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
-    let (tag, table) = (slot_with(h, mask, u32.MAX), c.held())
-    let size = entry_bytes(has_pairs(KIND))
+    let (tag, table) = (slot_with(h, mask, u32.MAX), c.table.bits)
     var at = h >> (c.shift % 64)
-    var entry = 0u64
     loop {
-        let slot = half_at(slot_place(table.bits, at))
+        let slot = half_at(slot_place(table, at))
         let index = (slot ^ tag) as u64 -% 1
         if index < mask {
-            entry = c.entries +% index *% size
-            if likely(word_at(entry) == key.bits) { break }
-            if !is_weak(KIND) && word != key.bits {
+            let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
+            if likely(word_at(entry) == key.bits) {
+                let k = Regs { at: entry }
+                if has_pairs(KIND) { jump! { op_entry_kept<true> } }
+                jump! { op_entry_kept<false> }
+            }
+            if !is_weak(KIND) && is_text(key) {
                 let k = Regs { at: entry }
                 if has_pairs(KIND) { jump! { op_text_known<STORE_PAIR> } }
                 jump! { op_text_known<STORE> }
             }
         }
         if slot == 0 {
-            let used = table.used
-            if unlikely(used == table.cap) {
-                let k = Regs { at: r.link(1).bits }
-                if has_pairs(KIND) { jump! { op_grow<true> } }
-                jump! { op_grow<false> }
-            }
-            put_half(slot_place(table.bits, at), tag | used +% 1)
-            entry = c.entries +% used as u64 *% size
-            put_word(entry, key.bits)
-            table.now().used = used +% 1
-            c.now().size +%= 1
-            if !is_weak(KIND) && word != key.bits { table.now().content = true }
-            break
+            let (k, t) = (Regs { at }, tag as u64)
+            if has_pairs(KIND) { jump! { op_entry_new<true> } }
+            jump! { op_entry_new<false> }
         }
         at = (at +% 1) & mask
     }
-    if has_pairs(KIND) { put_word(entry +% 8, r.pick(i.b() as u64 + 6).bits) }
-    let this = Value { bits: c.bits }
-    r.set(i.a(), this)
+}
+
+@op
+@noinline
+fn op_entry_gone<const KIND: u8>() {
+    let found = Found { entry: k.at, slot: t }
+    let (k, t) = (Regs { at: r.link(1).bits }, TAG_INT)
+    let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
+    let cap = c.held().cap
+    if cap > 16 && c.size <= cap / 8 { jump! { op_call_native } }
+    if KIND == MAP { drop_entry<true>(c, found) } else { drop_entry<false>(c, found) }
+    r.set(i.a(), TRUE)
     let pc = pc.on(1)
-    if unlikely(c.object.cell.gc & GC_BLACK != 0) {
-        let (i, k) = (Ins { bits: this.bits }, Regs { at: entry })
-        jump! { op_entry_barrier }
-    }
     go! {}
 }
 
@@ -252,29 +294,25 @@ pub fn op_drop<const KIND: u8>() {
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
     let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
-    let (tag, table) = (slot_with(h, mask, u32.MAX), c.held())
+    let (tag, table) = (slot_with(h, mask, u32.MAX), c.table.bits)
     var at = h >> (c.shift % 64)
     loop {
-        let slot = half_at(slot_place(table.bits, at))
+        let slot = half_at(slot_place(table, at))
         let index = (slot ^ tag) as u64 -% 1
         if index < mask {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
             if likely(word_at(entry) == key.bits) {
-                if table.cap > 16 && c.size <= table.cap / 8 { jump! { op_call_native } }
-                let found = Found { entry, slot: at }
-                if KIND == MAP { drop_entry<true>(c, found) } else { drop_entry<false>(c, found) }
-                r.set(i.a(), TRUE)
-                let pc = pc.on(1)
-                go! {}
+                let (k, t) = (Regs { at: entry }, at)
+                jump! { op_entry_gone<KIND> }
             }
-            if !is_weak(KIND) && word != key.bits {
+            if !is_weak(KIND) && is_text(key) {
                 let k = Regs { at: entry }
                 jump! { op_text_known<DROP> }
             }
         }
         if slot == 0 {
             r.set(i.a(), FALSE)
-            let pc = pc.on(1)
+            let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
             go! {}
         }
         at = (at +% 1) & mask
