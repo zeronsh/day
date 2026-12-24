@@ -1,3 +1,4 @@
+use platform.on_arm
 use regexp_code.{TEXT_WORDS, PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
 use near.ahead
 use std.macros.{Code, Tokens}
@@ -153,7 +154,14 @@ pub macro lanes_at(input: Tokens) -> Code {
 pub fn members_of(v: Simd<u8, 16>, code: [u64], x: usize) -> u32
     requires x <= 0xffff_ffff
 {
-    Table.of(code, x).others(v) ^ 0xffff
+    Table.of(code, x).members(v)
+}
+
+@inline
+pub fn others_of(v: Simd<u8, 16>, code: [u64], x: usize) -> u32
+    requires x <= 0xffff_ffff
+{
+    Table.of(code, x).others(v)
 }
 
 pub macro alike(input: Tokens) -> Code {
@@ -200,6 +208,15 @@ impl Table {
     }
     @inline
     pub fn others(self, v: Simd<u8, 16>) -> u32 {
+        self.marked(v).lanes_eq(Simd.splat(0u8)).mask()
+    }
+    @inline
+    pub fn members(self, v: Simd<u8, 16>) -> u32 {
+        if !on_arm() { return self.others(v) ^ 0xffff }
+        self.marked(v).lanes_ne(Simd.splat(0u8)).mask()
+    }
+    @inline
+    fn marked(self, v: Simd<u8, 16>) -> Simd<u8, 16> {
         let halves: Simd<u16, 8> = v.view_as()
         let shifted: Simd<u8, 16> = (halves >> 3).view_as()
         let row = shifted & Simd.splat(15u8)
@@ -207,7 +224,7 @@ impl Table {
         let above: Simd<u8, 16> = signs.lanes_lt(Simd.splat(0i8)).view_as()
         let kept = above.select(self.high.lookup(row), self.low.lookup(row))
         let powers: Simd<u8, 16> = Simd.load(POWERS)
-        (kept & powers.lookup(v & Simd.splat(7u8))).lanes_eq(Simd.splat(0u8)).mask()
+        kept & powers.lookup(v & Simd.splat(7u8))
     }
 }
 
@@ -252,7 +269,7 @@ pub fn members_word(text: [u8], from: usize, code: [u64], x: usize) -> u64
         return ~(low as u64 | (high as u64) << 32)
     }
     let table = Table.of(code, x)
-    tail_word(text, from, |v| table.others(v) ^ 0xffff)
+    tail_word(text, from, |v| table.members(v))
 }
 
 @noinline
@@ -450,14 +467,14 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usiz
     ensures from <= result && result <= text.len
 {
     var p = from
-    let flip = if WANT == 1 { 0xffffu32 } else { 0 }
     let far = p +| BLOCK
     let table = Table.of(code, x)
     while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let mask = table.others(lanes_at! { text, p }) ^ flip
+        let v = lanes_at! { text, p }
+        let mask = if WANT == 1 { table.members(v) } else { table.others(v) }
         if mask != 0 { return start_of(text, p, mask) }
         p += min(LANES, text.len - p)
         if p == far { p = skip_set<WANT>(text, p, code, x) }
@@ -560,7 +577,7 @@ pub fn find_back<const W: usize>(
         decreases p
     {
         let v: Simd<u8, 16> = Simd.load(text[p - LANES..p])
-        var mask = table.others(v) ^ 0xffff
+        var mask = table.members(v)
         if W == 2 {
             let halves: Simd<u16, 8> = v.view_as()
             let large: Simd<u8, 16> = (halves >> 8).lanes_ne(Simd.splat(0u16)).view_as()

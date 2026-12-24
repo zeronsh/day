@@ -9,7 +9,7 @@ use near.ahead
 use regexp_scan.{
     alike, edge, lanes_at, within, equals_of, find, find_back, find_last_run, find_pair, find_set,
     find_three, find_text, find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail,
-    members_of, point_at, same_text, splits_pair, unit_at
+    members_of, others_of, point_at, same_text, splits_pair, unit_at
 }
 use space.Row
 use unicode.canonicalize
@@ -670,6 +670,17 @@ macro hits_of(input: Tokens) -> Code {
     }
 }
 
+macro stops_of(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        if $(parts[0]) == UNIT {
+            equals_of($(parts[1]), $(parts[3]) as u32)
+        } else {
+            others_of($(parts[1]), $(parts[2]), $(parts[3]))
+        }
+    }
+}
+
 fn op_span_near<const K: usize>(
     i: u64,
     c: [u64],
@@ -691,8 +702,7 @@ fn op_span_near<const K: usize>(
     if h.p < text.len {
         within(text, h.p)
         if ahead<u8, 16>(text, h.p) is Some(v) {
-            let hits = hits_of! { K, v, c, operand }
-            let stops = if K == UNIT { hits } else { hits ^ 0xffff }
+            let stops = stops_of! { K, v, c, operand }
             let left = text.len - h.p
             if stops != 0 || left <= NEAR {
                 let n = min(stops.trailing_zeros() as usize, left)
@@ -744,8 +754,7 @@ fn op_push_near<const K: usize>(
             decreases text.len - p
         {
             v = lanes_at! { text, p }
-            let hits = hits_of! { K, v, c, operand }
-            stops = if K == UNIT { hits } else { hits ^ 0xffff }
+            stops = stops_of! { K, v, c, operand }
             if stops != 0 || text.len - p <= NEAR { break }
             p += NEAR
             if p - h.p >= LONG_SPAN { become op_push<1>(i, c, pc, h, mut k, top, mut s) }
