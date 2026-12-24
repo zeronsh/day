@@ -1,0 +1,575 @@
+use ast.{DeclKind, Func, FuncId, Id, List, ScopeId, Tree, What}
+use names.{DEFAULT_EXPORT, Name}
+use parser.{Form, Options, parse, parse_again}
+
+fn accepts(text: [u8], options: Options = Options {}) -> bool
+    needs Alloc
+{
+    let tree = parse(text, options) else { return false }
+    sound(tree, text.len)
+}
+
+fn rejects(text: [u8], options: Options = Options {}) -> bool
+    needs Alloc
+{
+    parse(text, options) catch { e => return e.pos as usize <= text.len }
+    false
+}
+
+fn sound(t: Tree, len: usize) -> bool {
+    for i in 1..t.nodes.len {
+        let x = Id { at: i as u32 }
+        if t.pos(x) as usize > len || t.end(x) as usize > len + 1 || t.start(x) > t.end(x) {
+            return false
+        }
+    }
+    for i in 1..t.funcs.len {
+        let f = t.funcs[i]
+        if f.pos > f.end || f.end as usize > len || f.parent.at as usize >= i { return false }
+    }
+    for i in 1..t.scopes.len { if t.scopes[i].parent.at as usize >= i { return false } }
+    for i in 1..t.decls.len {
+        let d = t.decls[i]
+        if d.pos as usize > len || d.next.is_some() && d.next.at as usize <= i { return false }
+        if t.decl(d.shadowed).scope.at > d.scope.at { return false }
+    }
+    true
+}
+
+fn tree(text: [u8], options: Options = Options {}) -> Tree
+    needs Alloc
+{
+    parse(text, options) else { panic("rejected") }
+}
+
+fn statement(t: Tree, list: List, i: usize) -> Id {
+    let s = t.item(list, i)
+    if t.what(s) is Expr { x } { t.bare(x) } else { s }
+}
+
+fn first(t: Tree, i: usize = 0) -> Id { statement(t, t.func(t.root).body, i) }
+
+fn func_of(t: Tree, x: Id) -> FuncId {
+    match t.what(x) {
+        Function { func } => func
+        FuncDecl { func, .. } => func
+        Labeled { body, .. } => func_of(t, body)
+        _ => FuncId {}
+    }
+}
+
+fn init_of(t: Tree, x: Id) -> Id { if t.what(x) is Default { init, .. } { init } else { Id {} } }
+
+fn kind_of(t: Tree, s: ScopeId, name: str) -> DeclKind? {
+    for d in t.decls_of(s) {
+        if t.name_bytes(t.decl(d).name) == name.bytes() { return Some(t.decl(d).kind) }
+    }
+    None
+}
+
+fn block_of(t: Tree, x: Id) -> List {
+    if t.what(x) is Block { body, .. } { body } else { List {} }
+}
+
+fn hoists(t: Tree, x: Id) -> bool { t.what(x) is FuncDecl { hoist, .. } && hoist }
+
+test "arrow parameters adopt inner scopes" {
+    let t = tree(b"((a, b = () => { this; eval('') }, {c, d: [e] = []}, ...f) => a)")
+    let root = t.root
+    let arrow = func_of(t, first(t))
+    let f = t.func(arrow)
+    let inner = func_of(t, init_of(t, t.item(f.params, 1)))
+    let g = t.func(inner)
+    expect t.count(f.params) == 3 && f.length == 1
+    expect !f.simple_params && f.rest.is_some()
+    expect g.parent == arrow && f.parent == root
+    expect t.scope(g.param_scope).parent == f.param_scope
+    expect t.scope(f.param_scope).parent == t.func(root).body_scope
+    expect f.body_scope != f.param_scope && t.scope(f.body_scope).parent == f.param_scope
+    expect t.func(root).inner_count == 1 && f.inner_count == 1
+    expect f.uses_this() && t.func(root).uses_this()
+    expect f.has_direct_eval() && t.func(root).has_direct_eval()
+    expect t.scope(f.param_scope).has_direct_eval
+    expect t.scope(t.func(root).body_scope).has_direct_eval
+    for name in ["a", "b", "c", "e", "f"] { expect kind_of(t, f.param_scope, name) == Some(Param) }
+    expect kind_of(t, f.param_scope, "d") == None
+}
+
+test "uses stop at ordinary functions" {
+    let t = tree(b"function f() { (() => { arguments; new.target })() } function g() {}")
+    let root = t.func(t.root)
+    let id = func_of(t, first(t))
+    let f = t.func(id)
+    expect f.uses_args() && f.uses_new_target() && !f.uses_this() && !root.uses_args()
+    expect t.decl(t.scope(root.body_scope).first).func == id
+    expect kind_of(t, root.body_scope, "g") == Some(Function)
+    expect root.inner_count == 2
+}
+
+test "functions in blocks are hoisted as Annex B says" {
+    let t = tree(
+        b"{ function a() {} } { function b() {} } let b; { let c; { function c() {} } } function p(q) { { function q() {} } }"
+    )
+    let scope = t.func(t.root).body_scope
+    expect hoists(t, statement(t, block_of(t, first(t)), 0))
+    expect kind_of(t, scope, "a") == Some(Var)
+    expect !hoists(t, statement(t, block_of(t, first(t, 1)), 0))
+    expect kind_of(t, scope, "c") == None
+    let p = t.func(func_of(t, first(t, 4)))
+    expect !hoists(t, statement(t, block_of(t, t.item(p.body, 0)), 0))
+    expect kind_of(t, p.body_scope, "q") == Some(Param)
+}
+
+test "vars go up through blocks" {
+    let t = tree(b"{ for (var i of []) { var {x, ...y} = i } } try {} catch (e) { var e }")
+    for name in ["i", "x", "y", "e"] {
+        expect kind_of(t, t.func(t.root).body_scope, name) == Some(Var)
+    }
+    expect accepts(b"{ var a } { let a }")
+    expect rejects(b"{ var a; let a }")
+    expect rejects(b"{ { var a } let a }")
+    expect rejects(b"let a; { var a }")
+    expect rejects(b"for (let a of []) { var a }")
+    expect rejects(b"try {} catch ([e]) { var e }")
+    expect rejects(b"function f(a = 0) { let a }")
+}
+
+test "calls as targets" {
+    expect accepts(b"f() = 1; f()++; for (f() of []) ;")
+    expect rejects(b"'use strict'; f() = 1")
+    expect rejects(b"[f()] = []")
+    expect rejects(b"({a: f()} = {})")
+    expect rejects(b"[...f()] = []")
+}
+
+test "many names in one scope" {
+    let t = tree(b"let a,b,c,d,e,f,g,h,i,j,k,l; var m")
+    let scope = t.func(t.root).body_scope
+    expect t.scope(scope).count == 13
+    for d in t.decls_of(scope) { expect t.find(scope, t.decl(d).name) == d }
+    expect kind_of(t, scope, "z") == None
+    expect rejects(b"let a,b,c,d,e,f,g,h,i,j,k,a")
+    let twice = tree(b"function f(a, b, a) {}")
+    let f = twice.func(func_of(twice, first(twice)))
+    let last = twice.scope(f.param_scope).last
+    expect f.has_dup_params && twice.find(f.param_scope, twice.decl(last).name) == last
+}
+
+test "class initialisers" {
+    let t = tree(
+        b"class A extends B { #x = () => this; y = 1; static z = () => 2; static { var v } constructor() { super() } get #g() {} static async *m() {} }"
+    )
+    let root = t.func(t.root)
+    let class = match t.what(first(t)) {
+        ClassDecl { class } => class
+        _ => panic("no class")
+    }
+    let c = t.class(class)
+    fn value(t: Tree, x: Id) -> FuncId {
+        if t.what(x) is Prop { value, .. } { func_of(t, value) } else { FuncId {} }
+    }
+    expect t.count(c.members) == 6
+    expect t.func(c.ctor).kind == DerivedCtor && t.func(c.ctor).uses_this()
+    expect t.func(c.field_init).uses_this() && !t.func(c.static_init).uses_this()
+    expect t.func(value(t, t.item(c.members, 0))).parent == c.field_init
+    expect t.func(value(t, t.item(c.members, 2))).parent == c.static_init
+    expect t.scope(t.func(c.field_init).body_scope).parent == c.name_scope
+    expect kind_of(t, c.name_scope, "A") == Some(Const)
+    expect kind_of(t, root.body_scope, "A") == Some(Class)
+    let block = t.func(value(t, t.item(c.members, 3)))
+    expect block.kind == StaticBlock && kind_of(t, block.body_scope, "v") == Some(Var)
+    expect kind_of(t, root.body_scope, "v") == None
+    expect root.inner_count == 6
+}
+
+test "function names" {
+    let t = tree(b"(function f() {}); (function g(g) {}); (function h() { var h })")
+    let want: [(str, DeclKind); 3] = [("f", FnName), ("g", Param), ("h", Var)]
+    for i in 0..3 {
+        let f = t.func(func_of(t, first(t, i)))
+        expect kind_of(t, f.param_scope, want[i].0) == Some(want[i].1)
+    }
+}
+
+test "numbers" {
+    let numbers: [([u8], f64); 14] = [
+        (b"0x1fffffffffffff8", 144115188075855864.0),
+        (b"0x20000000000001", 9007199254740992.0),
+        (b"0x20000000000003", 9007199254740996.0),
+        (b"0x80000000000004000000001", f64.from_bits(0x45a0_0000_0000_0001)),
+        (b"0x80000000000004000000000", f64.from_bits(0x45a0_0000_0000_0000)),
+        (b"1_000.5e-1_0", 1000.5e-10),
+        (b"0.1", 0.1),
+        (b"123456789012345", 123456789012345.0),
+        (b"1234567890123456", 1234567890123456.0),
+        (b"123456789012345678901234567890", 123456789012345678901234567890.0),
+        (b"5e-324", 5e-324),
+        (b"017", 15.0),
+        (b"019.5", 19.5),
+        (b".5", 0.5)
+    ]
+    for (text, want) in numbers {
+        let t = tree(text)
+        expect t.number(first(t)) == want
+    }
+}
+
+test "texts" {
+    let texts: [([u8], [u8]); 3] = [
+        (b"'\\x41\\u{1F600}\\ud83d\\ude00\\101\\0'", b"A\xf0\x9f\x98\x80\xf0\x9f\x98\x80A\0"),
+        (b"'\\ud83d'", b"\xed\xa0\xbd"),
+        (b"'a\\\r\nb\\\xe2\x80\xa8c'", b"abc")
+    ]
+    for (text, want) in texts {
+        let t = parse(text) else { panic("rejected") }
+        expect t.what(t.item(t.func(t.root).body, 0)) is Expr { x } && t.text_of(x) == want
+    }
+    let t = tree(b"tag`a\r\n\\u{${1}\\n`; ({0x10n: 1, 0b11n: 2})")
+    if t.what(first(t)) is Tagged { parts, .. } {
+        expect t.count(parts) == 5 && t.item(parts, 0).is_none()
+        expect t.text_of(t.item(parts, 1)) == b"a\n\\u{"
+        expect t.text_of(t.item(parts, 3)) == b"\n" && t.text_of(t.item(parts, 4)) == b"\\n"
+    } else {
+        expect false
+    }
+    if t.what(first(t, 1)) is Object { props } && t.what(t.item(props, 0)) is Prop { key, .. } {
+        expect t.text_of(key) == b"16"
+    } else {
+        expect false
+    }
+}
+
+test "module items" {
+    let t = tree(
+        b"import d, * as ns from 'm' with {type: 'json'}; export const {a, b: [c]} = d; export default class {} export * from 'x'; await 0",
+        Options { goal: Module }
+    )
+    let root = t.func(t.root)
+    expect root.is_async && root.is_strict
+    let request = t.requests[0]
+    expect t.text(request.specifier) == b"m" && t.count(request.attrs) == 2
+    expect t.text_of(t.item(request.attrs, 1)) == b"json"
+    if t.what(first(t, 1)) is Export { specs, .. } {
+        expect t.count(specs) == 2
+    } else {
+        expect false
+    }
+    expect t.decl(t.find(root.body_scope, DEFAULT_EXPORT)).kind == Class
+    expect t.what(first(t, 2)) is Export { is_default, .. } && is_default
+    expect accepts(b"function await() {}")
+    expect rejects(b"export {x}", Options { goal: Module })
+}
+
+fn dynamic(params: str, body: str) -> bool
+    needs Alloc
+{
+    let head = "function anonymous("
+    let text = "{head}{params}\n) \{\n{body}\n\}"
+    accepts(text.bytes(), Options {
+        goal: FunctionBody,
+        params_end: (head.len + params.len + 1) as u32
+    })
+}
+
+test "dynamic functions keep to their parts" {
+    expect dynamic("a, b = function(c) \{\}", "return a //")
+    expect dynamic("a //", "")
+    expect !dynamic("a = 1 /*", "*/ ) \{")
+    expect !dynamic("a) \{ \}, function(", "")
+    expect !dynamic("", "\}, function() \{")
+    expect !dynamic("", "super()")
+}
+
+test "what eval sees" {
+    expect accepts(b"new.target; super.x; this.#p", Options {
+        goal: Eval,
+        allow_new_target: true,
+        allow_super_prop: true,
+        private_names: [b"p"]
+    })
+    expect rejects(b"this.#q", Options { goal: Eval, private_names: [b"p"] })
+    expect rejects(b"arguments", Options { goal: Eval, in_class_field: true })
+    expect rejects(b"super()", Options { goal: Eval, allow_super_prop: true })
+}
+
+test "the end lies behind the last name and before what follows" {
+    let sources = [
+        "a.b.c;",
+        "f(a, b).g;",
+        "[a, , b];",
+        "new A(b);",
+        "a ? b : c;",
+        "(a, b.c);",
+        "x = y.z;",
+        "a[b];",
+        "`a$\{b\}`;",
+        "tag`$\{b\}`;",
+        "class \{ m() \{ \} \};"
+    ]
+    for text in sources {
+        let t = tree("({text[..text.len - 1]});".bytes())
+        let x = first(t)
+        let end = t.end(x) as usize
+        expect end > 1 && end <= text.len
+        let word = |c: u8| c >= b'a' && c <= b'z'
+        for i in end..text.len { expect !word(text.bytes()[i - 1]) }
+    }
+}
+
+test "deep nesting fails cleanly" {
+    let units = [
+        b"(",
+        b"[",
+        b"{",
+        b"a=>",
+        b"!",
+        b"new ",
+        b"a?b:",
+        b"if(1)",
+        b"x:{",
+        b"`${",
+        b"class A extends ",
+        b"f(",
+        b"{a:",
+        b"function f(){",
+        b"-(",
+        b"await ",
+        b"[...",
+        b"a=",
+        b"a**",
+        b"for(;;)",
+        b"({[",
+        b"let[",
+        b"({a:",
+        b"a.b(",
+        b"class A{[",
+        b"async()=>",
+        b"x={get a(){",
+        b"import(",
+        b"yield ",
+        b"`${a[",
+        b"do ",
+        b"with(a)",
+        b"case a:",
+        b"try{",
+        b"a=>{",
+        b"while(a)",
+        b"x:",
+        b"a[",
+        b"?.(",
+        b"!(",
+        b"(a={b:",
+        b"for(let[",
+        b"for(a of ",
+        b"function f(a=",
+        b"({...",
+        b"static{",
+        b"return ("
+    ]
+    for unit in units {
+        provide Alloc = Arena(1.mib())
+        var text: Vec<u8> = []
+        for _ in 0..100000 { text.extend(unit) }
+        expect rejects(text)
+        expect rejects(text, Options { goal: Module })
+    }
+}
+
+const PIECES: [[u8]; 132] = [
+    b"a",
+    b"b",
+    b"x",
+    b"f",
+    b"async",
+    b"await",
+    b"yield",
+    b"let",
+    b"static",
+    b"of",
+    b"get",
+    b"set",
+    b"using",
+    b"from",
+    b"as",
+    b"eval",
+    b"arguments",
+    b"function",
+    b"class",
+    b"extends",
+    b"super",
+    b"this",
+    b"new",
+    b"new.target",
+    b"import",
+    b"import.meta",
+    b"export",
+    b"default",
+    b"var",
+    b"const",
+    b"if",
+    b"else",
+    b"for",
+    b"while",
+    b"do",
+    b"switch",
+    b"case",
+    b"break",
+    b"continue",
+    b"return",
+    b"throw",
+    b"try",
+    b"catch",
+    b"finally",
+    b"with",
+    b"typeof",
+    b"delete",
+    b"void",
+    b"in",
+    b"instanceof",
+    b"null",
+    b"true",
+    b"debugger",
+    b"enum",
+    b"constructor",
+    b"__proto__",
+    b"'use strict'",
+    b"'s'",
+    b"\"\\u{61}\"",
+    b"'\\01'",
+    b"1",
+    b"010",
+    b"1n",
+    b"0x1f",
+    b"1.5e3",
+    b"1_0",
+    b".5",
+    b"`t`",
+    b"`a${",
+    b"}b`",
+    b"}c${",
+    b"/r/g",
+    b"/[/]/u",
+    b"/",
+    b"/=",
+    b"(",
+    b")",
+    b"(",
+    b")",
+    b"{",
+    b"}",
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b";",
+    b";",
+    b",",
+    b",",
+    b".",
+    b"...",
+    b"=>",
+    b"?",
+    b"?.",
+    b":",
+    b"~",
+    b"!",
+    b"++",
+    b"--",
+    b"=",
+    b"+=",
+    b"&&=",
+    b"??=",
+    b"**",
+    b"**=",
+    b"+",
+    b"-",
+    b"*",
+    b"%",
+    b"<",
+    b">",
+    b">>>",
+    b"==",
+    b"!==",
+    b"&",
+    b"|",
+    b"^",
+    b"&&",
+    b"||",
+    b"??",
+    b"#p",
+    b"\n",
+    b"\n",
+    b"//c\n",
+    b"/*\n*/",
+    b"<!--",
+    b"-->",
+    b"@",
+    b"\\u0061",
+    b"\\u{69}f",
+    b"\xc3\xa9",
+    b"\xe2\x80\xa8"
+]
+
+test "any bytes give a tree or an error"(text: [u8], module: bool) {
+    let options = Options { goal: if module { Module } else { Script } }
+    let t = parse(text, options) catch {
+        e => {
+            expect e.pos as usize <= text.len
+            return
+        }
+    }
+    expect sound(t, text.len)
+}
+
+test "any words give a tree or an error"(picks: [u8], strict: bool, spaced: bool) {
+    var text: Vec<u8> = []
+    for p in picks {
+        text.extend(PIECES[p as usize % 132])
+        if spaced || p >= 132 { text.push(b' ') }
+    }
+    let t = parse(text, Options { strict, goal: if spaced { Script } else { Module } }) catch {
+        e => {
+            expect e.pos as usize <= text.len
+            return
+        }
+    }
+    expect sound(t, text.len)
+}
+
+fn again(text: [u8]) -> bool
+    needs Alloc
+{
+    let t = parse(text) else { return false }
+    for i in 2..t.funcs.len {
+        let f = t.funcs[i]
+        if f.kind != Normal && f.kind != Arrow { continue }
+        let form = Form {
+            kind: f.kind,
+            name: t.name_bytes(f.name),
+            is_async: f.is_async,
+            is_generator: f.is_generator,
+            strict: f.is_strict,
+            module: false,
+            named_expression: false,
+            pos: f.pos,
+            params_pos: f.params_pos,
+            end: f.end
+        }
+        let alone = parse_again(text, form) else { return false }
+        let g = alone.func(alone.root)
+        if g.end != f.end || g.length != f.length || g.kind != f.kind { return false }
+        if alone.count(g.body) != t.count(f.body) || alone.count(g.params) != t.count(f.params) {
+            return false
+        }
+        if g.uses_args() != f.uses_args() || g.uses_this() != f.uses_this() { return false }
+    }
+    true
+}
+
+test "a function read alone is the same" {
+    expect again(b"function f(a, {b}, ...c) { return function g(d) { 'use strict'; return this } }")
+    expect again(b"x = async (a = 1) => { await a; arguments }; y = b => b + 1; z = async c => c")
+    expect again(
+        b"function* g(a) { yield a; (() => this)() } async function* h() { for await (a of b); }"
+    )
+}
