@@ -1,4 +1,4 @@
-use names.{Name, Text, word_of}
+use names.{Name, SHORT, Text}
 use parser.{Parser, check_regex}
 use std.float.parse_f64
 use std.simd.scan
@@ -61,7 +61,7 @@ const START: u8 = 1
 const PART: u8 = 2
 const DIGIT: u8 = 4
 const HEX: u8 = 8
-const STOP: u8 = 16
+const GAP: u8 = 16
 
 comptime fn classes() -> [u8; 256] {
     var t = [0u8; 256]
@@ -73,12 +73,80 @@ comptime fn classes() -> [u8; 256] {
         }
         if c >= b'0' && c <= b'9' { t[i] = PART | DIGIT | HEX }
         if c == b'$' || c == b'_' { t[i] = START | PART }
-        if c == b'"' || c == b'\'' || c == b'\\' || c == b'\n' || c == b'\r' { t[i] = STOP }
+        if c == b' ' || c >= 9 && c <= 13 || c >= 0x80 || c == b'/' || c == b'<' || c == b'-' {
+            t[i] = GAP
+        }
     }
     t
 }
 
 const CLASS: [u8; 256] = classes()
+
+comptime fn singles() -> [Tok; 128] {
+    var t: [Tok; 128] = [Invalid; 128]
+    t[40] = LParen
+    t[41] = RParen
+    t[123] = LBrace
+    t[125] = RBrace
+    t[91] = LBracket
+    t[93] = RBracket
+    t[59] = Semi
+    t[44] = Comma
+    t[58] = Colon
+    t[126] = Tilde
+    t
+}
+
+const SINGLES: [Tok; 128] = singles()
+
+const BY_LOW: [u8; 16] = [
+    0x14, 0x15, 0x15, 0x15, 0x1d, 0x15, 0x15, 0x15, 0x15, 0x15, 0x11, 0x01, 0x01, 0x01, 0x01, 0x03
+]
+
+const BY_HIGH: [u8; 16] = [0, 0, 8, 4, 1, 18, 1, 16, 0, 0, 0, 0, 0, 0, 0, 0]
+const SPACES: u64 = 0x2020_2020_2020_2020
+
+@inline
+fn first_lane(kept: Simd<u8, 16>) -> usize
+    ensures result <= 16
+{
+    let nibbles = (kept.view_as<u16, 8>() >> 4).to<u8>()
+    let bits = nibbles.join<16>(nibbles).view_as<u64, 2>().lane(0)
+    min(bits.trailing_zeros() as usize / 4, 16)
+}
+
+@inline
+fn name_length(wide: Simd<u8, 16>) -> usize
+    ensures result <= 16
+{
+    let low: Simd<u8, 16> = Simd.load(BY_LOW)
+    let high: Simd<u8, 16> = Simd.load(BY_HIGH)
+    let parts = low.lookup(wide & Simd.splat(15)) & high.lookup(wide >> 4)
+    first_lane(parts.lanes_eq(Simd.splat(0)))
+}
+
+@inline
+fn skip_spaces(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var i = from
+    while text.len - i >= 8
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        let other = text.read<u64>(i) ^ SPACES
+        if other != 0 { return min(i + other.trailing_zeros() as usize / 8, text.len) }
+        i += 8
+    }
+    while i < text.len && text[i] == b' '
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        i += 1
+    }
+    i
+}
 
 @inline
 fn has(c: u8, class: u8) -> bool { CLASS[c as usize] & class != 0 }
@@ -89,6 +157,9 @@ pub fn at(text: [u8], i: usize) -> u8
 {
     if i < text.len { text[i] } else { 0 }
 }
+
+@inline
+fn goes_on(c: u8) -> bool { has(c, PART) || c == b'\\' || c >= 0x80 }
 
 @inline
 fn hex_value(c: u8) -> u32 { (c & 15) as u32 + if c > b'9' { 9 } else { 0 } }
@@ -263,6 +334,20 @@ pub fn push_rune(mut out: Vec<u8>, r: u32)
     out.push((0x80 | c & 63) as u8)
 }
 
+@inline
+fn near_end(text: [u8], from: usize, mark: u8) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    if text.len - from < SHORT { return from }
+    let x: Simd<u8, 16> = Simd.load(text[from..from + SHORT])
+    let stops = x.lanes_eq(Simd.splat(mark)) |
+        x.lanes_eq(Simd.splat(b'\\')) |
+        x.lanes_eq(Simd.splat(b'\n')) |
+        x.lanes_eq(Simd.splat(b'\r'))
+    from + first_lane(stops)
+}
+
 struct Digits {
     end: usize
     separated: bool
@@ -305,26 +390,71 @@ impl Parser {
         fails Bad
     {
         let text = self.text
-        let n = text.len
         var i = self.pos
-        let line_start = self.tok.kind == Invalid
         self.prev_end = self.tok.end
-        var nl = false
-        while i < n {
-            match text[i] {
-                b' ' | b'\t' | 0x0b | 0x0c => {
-                    i += 1
-                    while i < n && text[i] == b' ' { i += 1 }
+        self.tok.nl = false
+        self.tok.escaped = false
+        if i < text.len && text[i] == b' ' { i += 1 }
+        if i < text.len && has(text[i], GAP) { i = self.skip_gap(text, i)? }
+        self.tok.pos = i as u32
+        if i >= text.len { return self.lex_end() }
+        let c = text[i]
+        if has(c, START) {
+            if text.len - i > SHORT {
+                let wide: Simd<u8, 16> = Simd.load(text[i..i + SHORT])
+                let len = name_length(wide)
+                if !goes_on(text[i + len]) {
+                    let name =
+                        self.tree.names.intern_short(wide, Text { from: i as u32, len: len as u32 })
+                    self.tok.name = name
+                    self.tok.kind = tok_of(name.at)
+                    self.tok.end = (i + len) as u32
+                    self.pos = i + len
+                    return
                 }
+            }
+            return self.lex_name(text, i)?
+        }
+        if c < 128 && SINGLES[c as usize] != Invalid {
+            self.tok.kind = SINGLES[c as usize]
+            self.tok.end = (i + 1) as u32
+            self.pos = i + 1
+            return
+        }
+        self.lex_mark(text, i)?
+    }
+
+    @noinline
+    fn lex_end(mut self) {
+        self.tok.kind = End
+        self.tok.end = self.text.len as u32
+        self.pos = self.text.len
+    }
+
+    @noinline
+    fn skip_gap(mut self, text: [u8], from: usize) -> usize
+        fails Bad
+        requires from <= text.len
+        ensures from <= result && result <= text.len
+    {
+        let n = text.len
+        var i = from
+        let line_start = self.tok.kind == Invalid
+        var nl = false
+        while i < n
+            invariant from <= i && i <= n
+        {
+            match text[i] {
+                b' ' | b'\t' | 0x0b | 0x0c => i = skip_spaces(text, i + 1)
                 b'\n' | b'\r' => {
                     nl = true
-                    i += 1
+                    i = skip_spaces(text, i + 1)
                 }
                 b'/' => {
-                    let next = at(text, i + 1)
-                    if next == b'/' {
+                    if n - i < 2 { break }
+                    if text[i + 1] == b'/' {
                         i = skip_line(text, i + 2)
-                    } else if next == b'*' {
+                    } else if text[i + 1] == b'*' {
                         let Some(c) = skip_comment(text, i + 2) else {
                             self.tok.pos = i as u32
                             fail self.fault(i as u32, "Unterminated comment")
@@ -336,11 +466,15 @@ impl Parser {
                     }
                 }
                 b'<' => {
-                    if self.module || !text[i..].starts_with(b"<!--") { break }
+                    if self.module || n - i < 4 || !text[i..].starts_with(b"<!--") { break }
                     i = skip_line(text, i + 4)
                 }
                 b'-' => {
-                    if self.module || !(nl || line_start) || !text[i..].starts_with(b"-->") {
+                    if self.module ||
+                        !(nl || line_start) ||
+                        n - i < 3 ||
+                        !text[i..].starts_with(b"-->")
+                    {
                         break
                     }
                     i = skip_line(text, i + 3)
@@ -354,46 +488,18 @@ impl Parser {
             }
         }
         self.tok.nl = nl
-        self.tok.escaped = false
-        self.tok.pos = i as u32
-        if i >= n {
-            self.tok.kind = End
-            self.tok.end = n as u32
-            self.pos = n
-            return
-        }
+        i
+    }
+
+    @noinline
+    fn lex_mark(mut self, text: [u8], i: usize)
+        needs Alloc
+        fails Bad
+        requires i < text.len
+    {
         let c = text[i]
-        if has(c, START) {
-            var j = i + 1
-            while j < n && has(text[j], PART) { j += 1 }
-            if j < n && (text[j] >= 0x80 || text[j] == b'\\') {
-                return self.lex_name_slow(i, false)?
-            }
-            let word = word_of(text[i..j]) as u32
-            if word != 0 {
-                self.tok.name = Name { at: word }
-                self.tok.kind = tok_of(word)
-            } else {
-                self.tok.name =
-                    self.tree.names.intern_text(Text { from: i as u32, len: (j - i) as u32 })
-                self.tok.kind = Ident
-            }
-            self.tok.end = j as u32
-            self.pos = j
-            return
-        }
         let c1 = at(text, i + 1)
         let (kind, width): (Tok, usize) = match c {
-            b'(' => (LParen, 1)
-            b')' => (RParen, 1)
-            b'{' => (LBrace, 1)
-            b'}' => (RBrace, 1)
-            b'[' => (LBracket, 1)
-            b']' => (RBracket, 1)
-            b';' => (Semi, 1)
-            b',' => (Comma, 1)
-            b':' => (Colon, 1)
-            b'~' => (Tilde, 1)
             b'0'..=b'9' => return self.lex_number(i)?
             b'"' | b'\'' => return self.lex_string(i)?
             b'`' => return self.lex_template(i)?
@@ -495,6 +601,29 @@ impl Parser {
     @cold
     fn bad_token(mut self, i: usize) -> Bad {
         self.fault(i as u32, "Invalid or unexpected token")
+    }
+
+    @noinline
+    fn lex_name(mut self, text: [u8], start: usize)
+        needs Alloc
+        fails Bad
+        requires start <= text.len
+    {
+        var i = start
+        while text.len - i >= SHORT
+            invariant start <= i && i <= text.len
+        {
+            let len = name_length(Simd.load(text[i..i + SHORT]))
+            i += len
+            if len < SHORT { break }
+        }
+        while i < text.len && has(text[i], PART) { i += 1 }
+        if i < text.len && goes_on(text[i]) { return self.lex_name_slow(start, false)? }
+        self.tok.name =
+            self.tree.names.intern_text(Text { from: start as u32, len: (i - start) as u32 })
+        self.tok.kind = tok_of(self.tok.name.at)
+        self.tok.end = i as u32
+        self.pos = i
     }
 
     @noinline
@@ -617,7 +746,17 @@ impl Parser {
         var chunk = i
         self.tok.octal = false
         loop {
-            while i < text.len && !has(text[i], STOP) { i += 1 }
+            if i > text.len { fail self.bad_token(start) }
+            i = near_end(text, i, mark)
+            if i < text.len && text[i] == mark { break }
+            i = scan(
+                text,
+                i,
+                |x| x.lanes_eq(Simd.splat(mark)) |
+                    x.lanes_eq(Simd.splat(b'\\')) |
+                    x.lanes_eq(Simd.splat(b'\n')) |
+                    x.lanes_eq(Simd.splat(b'\r'))
+            )
             if i >= text.len { fail self.bad_token(start) }
             let c = text[i]
             if c == mark { break }
@@ -811,6 +950,23 @@ impl Parser {
         self.tok.kind = Num
         self.tok.octal = false
         var i = start
+        var small = 0u64
+        while i < text.len && i < start + 15 && has(text[i], DIGIT) {
+            small = small *% 10 +% (text[i] & 15) as u64
+            i += 1
+        }
+        if i < text.len &&
+            !goes_on(text[i]) &&
+            text[i] != b'.' &&
+            i > start &&
+            (text[start] != b'0' || i == start + 1)
+        {
+            self.tok.num = small as f64
+            self.tok.end = i as u32
+            self.pos = i
+            return
+        }
+        i = start
         var big_allowed = true
         if text[i] == b'0' && i + 1 < text.len {
             let next = text[i + 1]
@@ -939,4 +1095,21 @@ impl Parser {
 fn is_id(c: u32, first: bool) -> bool {
     if c < 0x80 { return has(c as u8, if first { START } else { PART }) }
     if first { is_id_start(c) } else { c == 0x200c || c == 0x200d || is_id_continue(c) }
+}
+
+test "a name ends where its letters end"(bytes: [u8; 16]) {
+    var len = 0usize
+    while len < 16 && has(bytes[len], PART) { len += 1 }
+    expect name_length(Simd.load(bytes)) == len
+    var named = bytes
+    for i in 0..16 { named[i] = b"azAZ09_$mM5.,q w"[(bytes[i] % 16) as usize] }
+    len = 0
+    while len < 16 && has(named[len], PART) { len += 1 }
+    expect name_length(Simd.load(named)) == len
+}
+
+test "every byte is told apart" {
+    for c in 0..256usize {
+        expect name_length(Simd.splat(c as u8)) == if has(c as u8, PART) { 16 } else { 0 }
+    }
 }

@@ -14,7 +14,7 @@ pub struct Text {
     pub len: u32 = 0
 }
 
-pub const WORDS: [str; 66] = [
+const WORDS: [str; 66] = [
     "", "instanceof", "in", "break", "case", "catch", "class", "const", "continue", "debugger",
     "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for",
     "function", "if", "import", "new", "null", "return", "super", "switch", "this", "throw", "true",
@@ -43,30 +43,47 @@ pub const EVAL_VARS: Name = Name { at: 65 }
 pub const LEXED_WORDS: usize = 61
 pub const FIRST_OWN: u32 = 66
 
-@inline
-fn word_slot(first: u8, second: u8, last: u8, len: usize) -> usize
-    ensures result < 256
-{
-    (first as usize + second as usize * 2 + last as usize * 57 + len) % 256
-}
+pub const SHORT: usize = 16
 
-comptime fn word_slots() -> [u8; 256] {
-    var slots = [0u8; 256]
-    for i in 1..LEXED_WORDS {
-        let w = WORDS[i].bytes()
-        slots[word_slot(w[0], w[1], w[w.len - 1], w.len)] = i as u8
+comptime fn spelled() -> [[u8; 16]; 66] {
+    var table = [[0u8; 16]; 66]
+    for i in 0..66 {
+        let word = WORDS[i].bytes()
+        for j in 0..word.len { table[i][j] = word[j] }
     }
-    slots
+    table
 }
 
-const SLOTS: [u8; 256] = word_slots()
+const SPELLED: [[u8; 16]; 66] = spelled()
+
+comptime fn sizes() -> [u8; 66] {
+    var table = [0u8; 66]
+    for i in 0..66 { table[i] = WORDS[i].len as u8 }
+    table
+}
+
+const SIZES: [u8; 66] = sizes()
+
+comptime fn covers() -> [u8; 32] {
+    var table = [0u8; 32]
+    for i in 0..16 { table[i] = 0xff }
+    table
+}
+
+const COVERS: [u8; 32] = covers()
 
 @inline
-pub fn word_of(bytes: [u8]) -> u8 {
-    let n = bytes.len
-    if n < 2 || n > 11 { return 0 }
-    let at = SLOTS[word_slot(bytes[0], bytes[1], bytes[n - 1], n)]
-    if at != 0 && WORDS[at as usize].bytes() == bytes { at } else { 0 }
+fn cover(len: usize) -> Simd<u8, 16>
+    requires len <= SHORT
+{
+    Simd.load(COVERS[SHORT - len..])
+}
+
+@inline
+fn spelling(at: usize) -> [u8]
+    requires at < 66
+{
+    SPELLED[at][..min(SIZES[at] as usize, SHORT)]
 }
 
 const S0: u64 = 0xa076_1d64_78bd_642f
@@ -79,23 +96,22 @@ fn fold(a: u64, b: u64) -> u64 {
 }
 
 @inline
-fn finish(a: u64, b: u64, seed: u64) -> u32 {
-    let h = fold(a ^ S1, b ^ seed)
-    h as u32 ^ (h >> 32) as u32 | 0x8000_0000
+fn finish(a: u64, b: u64) -> u32 {
+    let h = fold(a ^ S0, b ^ S1)
+    h as u32 ^ (h >> 32) as u32
 }
 
 @inline
+fn hash_short(key: Simd<u8, 16>) -> u32 {
+    let halves = key.view_as<u64, 2>()
+    finish(halves.lane(0), halves.lane(1))
+}
+
 pub fn hash_bytes(bytes: [u8]) -> u32 {
-    let n = bytes.len
-    if n > 16 { return hash_long(bytes) }
-    let seed = S0 ^ n as u64
-    if n >= 8 { return finish(bytes.read<u64>(0), bytes.read<u64>(n - 8), seed) }
-    if n >= 4 {
-        return finish(bytes.read<u32>(0) as u64, bytes.read<u32>(n - 4) as u64, seed)
-    }
-    if n == 0 { return finish(0, 0, seed) }
-    let (first, middle, last) = (bytes[0] as u64, bytes[n / 2] as u64, bytes[n - 1] as u64)
-    finish(first << 16 | middle << 8 | last, 0, seed)
+    if bytes.len > SHORT { return hash_long(bytes) }
+    var key = [0u8; 16]
+    key[..bytes.len].copy_from(bytes)
+    hash_short(Simd.load(key))
 }
 
 @noinline
@@ -112,7 +128,7 @@ fn hash_long(bytes: [u8]) -> u32
         seed = fold(bytes.read<u64>(i) ^ S1, bytes.read<u64>(i + 8) ^ seed)
         i += 16
     }
-    finish(bytes.read<u64>(n - 16), bytes.read<u64>(n - 8), seed)
+    finish(bytes.read<u64>(n - 16) ^ seed, bytes.read<u64>(n - 8))
 }
 
 struct Entry {
@@ -120,7 +136,7 @@ struct Entry {
     hash: u32
 }
 
-const FEWEST_SLOTS: usize = 64
+const FEWEST_SLOTS: usize = 256
 
 pub struct Names {
     pub source: [u8]
@@ -133,7 +149,9 @@ impl Names {
     pub fn new(source: [u8]) -> Names
         needs Alloc
     {
-        Names { source, kept: [], entries: [], slots: [0; FEWEST_SLOTS] }
+        var names = Names { source, kept: [], entries: [], slots: [0; FEWEST_SLOTS] }
+        names.place_words()
+        names
     }
     @inline
     pub fn count(self) -> usize { self.entries.len + FIRST_OWN as usize }
@@ -148,12 +166,12 @@ impl Names {
     pub fn length(self, text: Text) -> usize { text.len as usize }
     @inline
     pub fn bytes(self, name: Name) -> [u8] {
-        if name.at < FIRST_OWN { return WORDS[name.at as usize].bytes() }
+        if name.at < FIRST_OWN { return spelling(name.at as usize) }
         self.text(self.entries[(name.at - FIRST_OWN) as usize].text)
     }
     @inline
     pub fn hash(self, name: Name) -> u32 {
-        if name.at < FIRST_OWN { return hash_bytes(WORDS[name.at as usize].bytes()) }
+        if name.at < FIRST_OWN { return hash_bytes(spelling(name.at as usize)) }
         self.entries[(name.at - FIRST_OWN) as usize].hash
     }
     pub fn keep(mut self, bytes: [u8]) -> Text
@@ -166,36 +184,58 @@ impl Names {
     pub fn text_of(mut self, name: Name) -> Text
         needs Alloc
     {
-        if name.at < FIRST_OWN { return self.keep(WORDS[name.at as usize].bytes()) }
+        if name.at < FIRST_OWN { return self.keep(spelling(name.at as usize)) }
         self.entries[(name.at - FIRST_OWN) as usize].text
-    }
-    pub fn intern_value(mut self, text: Text) -> Name
-        needs Alloc
-    {
-        if text.len == 0 { return Name {} }
-        let word = word_of(self.text(text))
-        if word != 0 { return Name { at: word as u32 } }
-        self.intern_text(text)
     }
     pub fn intern(mut self, bytes: [u8]) -> Name
         needs Alloc
     {
         if bytes.len == 0 { return Name {} }
-        let word = word_of(bytes)
-        if word != 0 { return Name { at: word as u32 } }
         let hash = hash_bytes(bytes)
         if self.find(bytes, hash) is Some(name) { return name }
         let text = self.keep(bytes)
         self.add(text, hash)
     }
-    @inline
+    @noinline
     pub fn intern_text(mut self, text: Text) -> Name
         needs Alloc
     {
+        if text.len == 0 { return Name {} }
         let bytes = self.text(text)
         let hash = hash_bytes(bytes)
         if self.find(bytes, hash) is Some(name) { return name }
         self.add(text, hash)
+    }
+    @inline
+    pub fn intern_short(mut self, wide: Simd<u8, 16>, text: Text) -> Name
+        needs Alloc
+        requires text.len <= 16
+    {
+        let cover = cover(text.len as usize)
+        let key = wide & cover
+        let hash = hash_short(key)
+        let mask = self.slots.len - 1
+        var at = hash as usize & mask
+        loop {
+            let slot = self.slots[at]
+            if slot == 0 { return self.add(text, hash) }
+            if (slot >> 32) as u32 == hash {
+                let name = Name { at: slot as u32 }
+                if self.is_short(name, key, cover, text) { return name }
+            }
+            at = (at + 1) & mask
+        }
+    }
+    @inline
+    fn is_short(self, name: Name, key: Simd<u8, 16>, cover: Simd<u8, 16>, text: Text) -> bool {
+        if name.at < FIRST_OWN {
+            return key.lanes_eq(Simd.load(SPELLED[name.at as usize])).all()
+        }
+        let own = self.entries[(name.at - FIRST_OWN) as usize].text
+        let from = own.from as usize
+        if own.len != text.len { return false }
+        if from + SHORT > self.source.len { return self.text(own) == self.text(text) }
+        key.lanes_eq(Simd.load(self.source[from..from + SHORT]) & cover).all()
     }
     @inline
     fn find(self, bytes: [u8], hash: u32) -> Name? {
@@ -215,11 +255,17 @@ impl Names {
     fn add(mut self, text: Text, hash: u32) -> Name
         needs Alloc
     {
-        if (self.entries.len + 1) * 2 > self.slots.len { self.grow() }
+        if (self.entries.len + LEXED_WORDS) * 2 > self.slots.len { self.grow() }
         let name = Name { at: self.entries.len as u32 + FIRST_OWN }
         self.entries.push(Entry { text, hash })
         self.place(name, hash)
         name
+    }
+    @noinline
+    fn place_words(mut self) {
+        for i in 1..LEXED_WORDS {
+            self.place(Name { at: i as u32 }, hash_short(Simd.load(SPELLED[i])))
+        }
     }
     fn place(mut self, name: Name, hash: u32) {
         let mask = self.slots.len - 1
@@ -231,7 +277,8 @@ impl Names {
     fn grow(mut self)
         needs Alloc
     {
-        self.slots = [0; self.slots.len * 2]
+        self.slots = [0; self.slots.len * 4]
+        self.place_words()
         for i in 0..self.entries.len {
             self.place(Name { at: i as u32 + FIRST_OWN }, self.entries[i].hash)
         }
@@ -239,9 +286,10 @@ impl Names {
 }
 
 test "every word is found" {
-    for i in 1..LEXED_WORDS { expect word_of(WORDS[i].bytes()) as usize == i }
+    var names = Names.new(b"")
+    for i in 0..LEXED_WORDS { expect names.intern(WORDS[i].bytes()).at as usize == i }
     for i in 0..FIRST_OWN as usize {
-        expect Names.new(b"").bytes(Name { at: i as u32 }) == WORDS[i].bytes()
+        expect names.bytes(Name { at: i as u32 }) == WORDS[i].bytes()
     }
     expect WORDS[DEFAULT.at as usize] == "default" && WORDS[THIS.at as usize] == "this"
     expect WORDS[ASYNC.at as usize] == "async" && WORDS[EVAL.at as usize] == "eval"
