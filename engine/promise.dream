@@ -3,11 +3,11 @@ use cursor.outcome
 use elements.nothing
 use frame.Slot
 use gc.{alloc, alloc_headed, barrier, barrier_cell}
-use iterate.is_quick
+use iterate.{is_quick, watched}
 use jobs.{What, job_push, job_take, rejection_take, rejection_track}
 use key.Key
 use layout.{
-    Accessor, Capability, Cell, Gc, INTERNAL, Link, NativeClosure, Object, PROMISE, PROTO_CACHED,
+    Accessor, Capability, Cell, Gc, INTERNAL, Link, NativeClosure, Object, PROMISE,
     Promise, Reaction, Settled, Thrown
 }
 use native.{arg, held, native_closure}
@@ -69,10 +69,7 @@ fn is_plain(vm: Vm, o: Gc<Object>) -> bool { o.cell.shape == vm.promises.header 
 fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key, attrs: u8) -> Slot
     fails Thrown
 {
-    vm.object_ready(o)?
-    o.mark(PROTO_CACHED)
-    let s = vm.shape_of(o)
-    let Some(e) = vm.shape_find(s, key)?.get() else { return undefined_slot() }
+    let Some(e) = watched(mut vm, o, key)?.get() else { return undefined_slot() }
     if e.attrs & ACCESSOR == attrs { o.slot(e.slot) } else { undefined_slot() }
 }
 
@@ -80,10 +77,8 @@ fn then_above(mut vm: Vm) -> bool
     fails Thrown
 {
     let Some(o) = vm.protos.object.get() else { return true }
-    vm.object_ready(o)?
-    o.mark(PROTO_CACHED)
-    let s = vm.shape_of(o)
-    !vm.shape_find(s, vm.names.then)?.is_none()
+    let key = vm.names.then
+    !watched(mut vm, o, key)?.is_none()
 }
 
 @cold
@@ -353,7 +348,7 @@ pub fn capability_new(mut vm: Vm, ctor: Value) -> Gc<Cell>
     fails Thrown
 {
     if ctor.bits == vm.ctors.promise.bits { return promise_new(mut vm)?.cell() }
-    if !is_constructor(ctor) { fail type_error(mut vm, "% is not a constructor", ctor) }
+    if !is_constructor(ctor) { fail type_error(mut vm, "%v is not a constructor", ctor) }
     let c = alloc(mut vm, 32, INTERNAL)?.to<Capability>()
     c.write(Capability { cell: c.cell, promise: UNDEFINED, resolve: UNDEFINED, reject: UNDEFINED })
     let empty = vm.empty()
@@ -443,7 +438,7 @@ pub fn species_constructor(mut vm: Vm, o: Value, usual: Value) -> Value
     let key = vm.names.Symbol_species
     let s = vm.get(c, key)?
     if s.is_nullish() { return usual }
-    if !is_constructor(s) { fail type_error(mut vm, "% is not a constructor", s) }
+    if !is_constructor(s) { fail type_error(mut vm, "%v is not a constructor", s) }
     s
 }
 

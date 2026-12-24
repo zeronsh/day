@@ -12,9 +12,9 @@ use elements.{DENSE_MOST, nothing}
 use frame.{Regs, Slot}
 use gc.barrier_cell
 use key.Key
-use generator.{generator_collect}
+use generator.generator_collect
 use layout.{
-    ARGUMENTS, ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction,
+    ARGUMENTS, ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction, PropEntry,
     Object, PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
 }
 use property.{cache_epoch, get_known, known_slot, undefined_slot}
@@ -64,14 +64,21 @@ pub fn is_quick(v: Value, quick: u8) -> bool {
     v.of_kind<NativeFunction>(NATIVE_FUNCTION) is Some(f) && f.quick == quick as u16
 }
 
+@noinline
+pub fn watched(mut vm: Vm, o: Gc<Object>, key: Key) -> Link<PropEntry>
+    fails Thrown
+{
+    vm.object_ready(o)?
+    o.mark(PROTO_CACHED)
+    let s = vm.shape_of(o)
+    vm.shape_find(s, key)?
+}
+
 fn guarded(mut vm: Vm, o: Link<Object>, key: Key, quick: u8) -> Slot
     fails Thrown
 {
     let Some(o) = o.get() else { return undefined_slot() }
-    vm.object_ready(o)?
-    o.mark(PROTO_CACHED)
-    let s = vm.shape_of(o)
-    let Some(e) = vm.shape_find(s, key)?.get() else { return undefined_slot() }
+    let Some(e) = watched(mut vm, o, key)?.get() else { return undefined_slot() }
     if e.attrs & ACCESSOR != 0 || !is_quick(o.slot(e.slot).get(), quick) { return undefined_slot() }
     o.slot(e.slot)
 }
@@ -79,12 +86,10 @@ fn guarded(mut vm: Vm, o: Link<Object>, key: Key, quick: u8) -> Slot
 fn has_return(mut vm: Vm) -> bool
     fails Thrown
 {
+    let key = vm.names.return_
     var at = vm.protos.array_iterator
     while at.get() is Some(o) {
-        if o.kind() == PROXY { return true }
-        o.mark(PROTO_CACHED)
-        let s = vm.shape_of(o)
-        if !vm.shape_find(s, vm.names.return_)?.is_none() { return true }
+        if o.kind() == PROXY || !watched(mut vm, o, key)?.is_none() { return true }
         at = vm.proto_of(o)
     }
     false

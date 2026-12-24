@@ -20,22 +20,22 @@ use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 pub const DISPOSABLE_STACK: [Member; 8] = [
-    method("adopt", 2, adopt<false>),
-    method("defer", 1, defer_to<false>),
+    method("adopt", 2, take_up<false, ADOPTED>),
+    method("defer", 1, take_up<false, DEFERRED>),
     method("dispose", 0, dispose),
     method("move", 0, move_out<false>),
-    method("use", 1, take_up<false>),
+    method("use", 1, take_up<false, METHOD>),
     getter("disposed", disposed<false>),
     same("@@dispose", "dispose"),
     tag("DisposableStack")
 ]
 
 pub const ASYNC_DISPOSABLE_STACK: [Member; 8] = [
-    method("adopt", 2, adopt<true>),
-    method("defer", 1, defer_to<true>),
+    method("adopt", 2, take_up<true, ADOPTED>),
+    method("defer", 1, take_up<true, DEFERRED>),
     method("disposeAsync", 0, dispose_async),
     method("move", 0, move_out<true>),
-    method("use", 1, take_up<true>),
+    method("use", 1, take_up<true, METHOD>),
     getter("disposed", disposed<true>),
     same("@@asyncDispose", "disposeAsync"),
     tag("AsyncDisposableStack")
@@ -92,9 +92,9 @@ fn stack_of(mut vm: Vm, this: Value, waits: bool) -> Gc<Disposables>
 {
     if this.of_kind<Disposables>(STACK_KIND) is Some(s) && s.waits == waits { return s }
     let message = if waits {
-        "% is not an AsyncDisposableStack"
+        "%v is not an AsyncDisposableStack"
     } else {
-        "% is not a DisposableStack"
+        "%v is not a DisposableStack"
     }
     fail type_error(mut vm, message, this)
 }
@@ -134,7 +134,7 @@ fn add(mut vm: Vm, list: Gc<Object>, v: Value, waits: bool)
         }
         return
     }
-    if !v.is_object() { fail type_error(mut vm, "% is not an object", v) }
+    if !v.is_object() { fail type_error(mut vm, "%v is not an object", v) }
     var kind = if waits { METHOD } else { METHOD_SYNC }
     var f = UNDEFINED
     if waits { f = get_method(mut vm, v, vm.names.Symbol_asyncDispose)? }
@@ -142,7 +142,7 @@ fn add(mut vm: Vm, list: Gc<Object>, v: Value, waits: bool)
         if waits { kind = METHOD_UNHEARD }
         f = get_method(mut vm, v, vm.names.Symbol_dispose)?
     }
-    if f == UNDEFINED { fail type_error(mut vm, "% is not disposable", v) }
+    if f == UNDEFINED { fail type_error(mut vm, "%v is not disposable", v) }
     push(mut vm, list, Resource { kind, value: v, method: f })?
 }
 
@@ -171,41 +171,40 @@ fn rejected_with(mut vm: Vm, reason: Value) -> Value
     p.value()
 }
 
-fn take_up<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+fn take_up<const WAITS: bool, const KIND: i32>(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let list = active(mut vm, this, WAITS)?
+    taken_up(mut vm, this, args, WAITS, KIND)?
+}
+
+fn taken_up(mut vm: Vm, this: Value, args: [Value], waits: bool, kind: i32) -> Value
+    fails Thrown
+{
+    let list = active(mut vm, this, waits)?
     let v = arg(args, 0)
-    add(mut vm, list, v, WAITS)?
-    v
-}
-
-fn adopt<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let list = active(mut vm, this, WAITS)?
-    let (value, method) = (arg(args, 0), arg(args, 1))
+    if kind == METHOD {
+        add(mut vm, list, v, waits)?
+        return v
+    }
+    let value = if kind == ADOPTED { v } else { UNDEFINED }
+    let method = if kind == ADOPTED { arg(args, 1) } else { v }
     require_callable(mut vm, method)?
-    push(mut vm, list, Resource { kind: ADOPTED, value, method })?
+    push(mut vm, list, Resource { kind, value, method })?
     value
-}
-
-fn defer_to<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let list = active(mut vm, this, WAITS)?
-    let method = arg(args, 0)
-    require_callable(mut vm, method)?
-    push(mut vm, list, Resource { kind: DEFERRED, value: UNDEFINED, method })?
-    UNDEFINED
 }
 
 fn move_out<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let list = active(mut vm, this, WAITS)?
+    moved_out(mut vm, this, WAITS)?
+}
+
+fn moved_out(mut vm: Vm, this: Value, waits: bool) -> Value
+    fails Thrown
+{
+    let list = active(mut vm, this, waits)?
     let empty = vm.array_new(0)?
-    let moved = stack_new(mut vm, UNDEFINED, WAITS)?
+    let moved = stack_new(mut vm, UNDEFINED, waits)?
     Gc<Disposables>.at(moved.bits).now().resources = list.link()
     barrier(mut vm, Gc.at(moved.bits), list.value())
     let s: Gc<Disposables> = Gc.at(this.bits)

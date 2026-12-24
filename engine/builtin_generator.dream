@@ -15,9 +15,9 @@ use value.{UNDEFINED, Value}
 use vm.Vm
 
 pub const ASYNC_FROM_SYNC_ITERATOR: [Member; 3] = [
-    method("next", 1, from_sync_next),
-    method("return", 1, from_sync_return),
-    method("throw", 1, from_sync_throw)
+    method("next", 1, from_sync<NEXT>),
+    method("return", 1, from_sync<RETURN>),
+    method("throw", 1, from_sync<THROW>)
 ]
 
 pub const GENERATOR: [Member; 5] = [
@@ -58,7 +58,7 @@ fn generator_stepped(mut vm: Vm, this: Value, kind: u8, v: Value) -> Value
     fails Thrown
 {
     let Some(g) = this.of_kind<Generator>(GENERATOR_KIND) else {
-        fail type_error(mut vm, "Generator method called on incompatible receiver %", this)
+        fail type_error(mut vm, "Generator method called on incompatible receiver %v", this)
     }
     let out = generator_resume(mut vm, g, kind, v)?
     let done = g.state == ENDED
@@ -93,7 +93,7 @@ fn follow(mut vm: Vm, p: Gc<Promise>, result: Value, iter: Value, closes: bool)
     fails Thrown
 {
     if !result.is_object() {
-        fail type_error(mut vm, "Iterator result % is not an object", result)
+        fail type_error(mut vm, "Iterator result %v is not an object", result)
     }
     let (done, value) = (vm.names.done, vm.names.value)
     let done = vm.get(result, done)?.truthy()
@@ -111,65 +111,33 @@ fn follow(mut vm: Vm, p: Gc<Promise>, result: Value, iter: Value, closes: bool)
     await_on(mut vm, target, v, r.cell())?
 }
 
-fn answered(mut vm: Vm, p: Gc<Promise>, got: Result<(), Thrown>) -> Value
+fn from_sync<const KIND: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    if got is Err(_) { promise_reject(mut vm, p)? }
+    from_sync_sent(mut vm, inner_of(this), args[..min(args.len, 1)], KIND)?
+}
+
+fn from_sync_sent(mut vm: Vm, it: Gc<Cursor>, args: [Value], kind: u8) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    if try sent_on(mut vm, p, it, args, kind) is Err(_) { promise_reject(mut vm, p)? }
     p.value()
 }
 
-fn next_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
+fn sent_on(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value], kind: u8)
     fails Thrown
 {
-    let r = call(mut vm, it.b, it.a, args)?
-    follow(mut vm, p, r, it.a, true)?
-}
-
-fn from_sync_next(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let p = promise_new(mut vm)?
-    let got = try next_followed(mut vm, p, inner_of(this), args[..min(args.len, 1)])
-    answered(mut vm, p, got)?
-}
-
-fn return_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
-    fails Thrown
-{
-    let key = vm.names.return_
-    let f = get_method(mut vm, it.a, key)?
-    if f == UNDEFINED {
-        return promise_tell(mut vm, p, arg(args, 0), true)?
+    var f = it.b
+    if kind != NEXT {
+        let key = if kind == RETURN { vm.names.return_ } else { vm.names.throw_ }
+        f = get_method(mut vm, it.a, key)?
+        if f == UNDEFINED {
+            if kind == RETURN { return promise_tell(mut vm, p, arg(args, 0), true)? }
+            iterator_close(mut vm, it.a)?
+            fail type_error(mut vm, "The iterator does not provide a 'throw' method")
+        }
     }
     let r = call(mut vm, f, it.a, args)?
-    follow(mut vm, p, r, it.a, false)?
-}
-
-fn from_sync_return(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let p = promise_new(mut vm)?
-    let got = try return_followed(mut vm, p, inner_of(this), args[..min(args.len, 1)])
-    answered(mut vm, p, got)?
-}
-
-fn throw_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
-    fails Thrown
-{
-    let key = vm.names.throw_
-    let f = get_method(mut vm, it.a, key)?
-    if f == UNDEFINED {
-        iterator_close(mut vm, it.a)?
-        fail type_error(mut vm, "The iterator does not provide a 'throw' method")
-    }
-    let r = call(mut vm, f, it.a, args)?
-    follow(mut vm, p, r, it.a, true)?
-}
-
-fn from_sync_throw(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let p = promise_new(mut vm)?
-    let got = try throw_followed(mut vm, p, inner_of(this), args[..min(args.len, 1)])
-    answered(mut vm, p, got)?
+    follow(mut vm, p, r, it.a, kind != RETURN)?
 }
