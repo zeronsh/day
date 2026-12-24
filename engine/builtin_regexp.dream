@@ -457,20 +457,27 @@ pub fn text_matched(mut vm: Vm, result: Value) -> Gc<Text>
 }
 
 @noinline
-fn pieces_at(mut vm: Vm, found: Search, hits: u64, joined: bool) -> Value
+fn pieces_at(mut vm: Vm, found: Search, hits: u64, joined: bool, between: bool, limit: u32) -> Value
     fails Thrown
 {
-    if hits == 0 { return NULL }
     let starts = if joined { hits & ~(hits << 1) } else { hits }
-    let a = vm.array_new(0, starts.count_ones())?
-    var left = starts
-    while left != 0 {
+    let count = min(starts.count_ones() + between as u32, limit)
+    let a = vm.array_new(0, count)?
+    var (left, done) = (starts, 0u32)
+    for i in 0..count {
+        if left == 0 {
+            let v = found.piece(mut vm, done as usize, found.text.len())?
+            vm.array_push(a, v)?
+            break
+        }
         let from = left.trailing_zeros()
         let n = if joined { (~(hits >> from)).trailing_zeros() } else { 1 }
-        let v = found.piece(mut vm, from as usize, (from + n) as usize)?
+        let (start, end) = if between { (done, from) } else { (from, from + n) }
+        let v = found.piece(mut vm, start as usize, end as usize)?
         vm.array_push(a, v)?
+        done = from + n
         left &= left - 1
-        if left == 0 { found.told_at(mut vm, from as usize) }
+        if left == 0 || i + 1 == count { found.told_at(mut vm, from as usize) }
     }
     a.value()
 }
@@ -483,26 +490,17 @@ fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
     var found = search_open(mut vm, p, s)?
     let sticky = p.flags & STICKY
     if sticky == 0 && found.text is Narrow(text) && short_hits(p, text) is Some((hits, joined)) {
-        return pieces_at(mut vm, found, hits, joined)?
+        if hits == 0 { return NULL }
+        return pieces_at(mut vm, found, hits, joined, false, u32.MAX)?
     }
     if !found.find(mut vm, 0, sticky)? { return NULL }
     let a = vm.array_new(0)?
-    if found.runs() is Some(runs) {
-        var runs = runs
-        found.told(mut vm)
-        var spans: Spans = [0; 128]
-        loop {
-            let n = runs.gather(mut spans)
-            if n == 0 { return a.value() }
-            for span in spans[..n] {
-                let (from, end) = ends_of(span)
-                let v = found.piece(mut vm, from, end)?
-                vm.array_push(a, v)?
-                vm.regexps.told.from = from
-            }
-        }
-    }
     found.told(mut vm)
+    if found.runs() is Some(runs) {
+        var out = Pieces { a, left: u32.MAX }
+        runs_at(mut vm, found, runs, mut out, false)?
+        return out.a.value()
+    }
     loop {
         let (from, end) = (found.found.from(), found.found.end())
         vm.regexps.told.from = from
@@ -723,10 +721,19 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
     fails Thrown
 {
     let p = r.pattern
+    var found = search_open(mut vm, p, s)?
+    if limit > 0 &&
+        p.groups <= 1 &&
+        found.text is Narrow(text) &&
+        text.len > 0 &&
+        short_hits(p, text) is Some((hits, joined))
+    {
+        if hits == 0 { return vm.array_of([s.value()])?.value() }
+        return pieces_at(mut vm, found, hits, joined, true, limit)?
+    }
     let a = vm.array_new(0, 5)?
     if limit == 0 { return a.value() }
     var out = Pieces { a, left: limit }
-    var found = search_open(mut vm, p, s)?
     let size = found.text.len()
     var (piece, at) = (0usize, 0usize)
     while at < max(size, 1) && found.find_here(mut vm, at, CAPTURES)? {
@@ -735,7 +742,7 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
         found.told(mut vm)
         if size == 0 { return a.value() }
         if at == 0 && p.groups <= 1 && found.runs() is Some(runs) {
-            piece = split_runs(mut vm, found, runs, mut out)?
+            piece = runs_at(mut vm, found, runs, mut out, true)?
             if out.left == 0 { return out.a.value() }
             break
         }
@@ -757,7 +764,8 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
     out.a.value()
 }
 
-fn split_runs(mut vm: Vm, found: Search, runs: Runs, mut out: Pieces) -> usize
+@noinline
+fn runs_at(mut vm: Vm, found: Search, runs: Runs, mut out: Pieces, between: bool) -> usize
     fails Thrown
 {
     var (runs, piece) = (runs, 0usize)
@@ -765,11 +773,15 @@ fn split_runs(mut vm: Vm, found: Search, runs: Runs, mut out: Pieces) -> usize
     loop {
         let n = runs.gather(mut spans)
         if n == 0 { return piece }
-        if piece == 0 { out.a = vm.array_new(0, min(n as u32 + 1, out.left))? }
+        if piece == 0 { out.a = vm.array_new(0, min(n as u32 + between as u32, out.left))? }
         for span in spans[..n] {
             let (from, end) = ends_of(span)
             vm.regexps.told.from = from
-            let v = found.piece(mut vm, piece, from)?
+            let v = if between {
+                found.piece(mut vm, piece, from)?
+            } else {
+                found.piece(mut vm, from, end)?
+            }
             if out.push(mut vm, v)? { return piece }
             piece = end
         }
