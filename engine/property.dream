@@ -19,6 +19,7 @@ use std.cpu.{likely, unlikely}
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
 use string.text_of_int
 use throw.{reference_error, type_error}
+use typed_ops.{op_get_elem_typed, op_set_elem_typed}
 use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -102,7 +103,15 @@ impl Gc<Mega> {
     }
 }
 
-pub fn remember(mut vm: Vm, all: Megas, shape: u32, key: Key, at: u64, epoch: u32, getter: u32 = 0) {
+pub fn remember(
+    mut vm: Vm,
+    all: Megas,
+    shape: u32,
+    key: Key,
+    at: u64,
+    epoch: u32,
+    getter: u32 = 0
+) {
     let tag = tag_of(shape, key)
     let near = entry(all, tag)
     let to = if near.tag == 0 || tag <= near.tag { near } else { neighbor(all, tag) }
@@ -267,12 +276,7 @@ fn get_and_cache(mut vm: Vm, i: Ins, pc: Pc, v: Value, key: Key) -> Value
         requicken(pc, GetPropMega)
     }
     if v.is_nullish() {
-        fail type_error(
-            mut vm,
-            "Cannot read properties of % (reading '%')",
-            v,
-            key.value()
-        )
+        fail type_error(mut vm, "Cannot read properties of % (reading '%')", v, key.value())
     }
     vm.get(v, key)?
 }
@@ -597,9 +601,7 @@ pub fn op_set_prop_add() {
     let head = Gc<u64>.at(v.bits).it()
     let (one, two) = (pc.word(0), pc.word(1))
     if unlikely(
-        head as u32 != one as u32 ||
-            vm.proto_epoch != (two >> 32) as u32 ||
-            head & WATCHED != 0
+        head as u32 != one as u32 || vm.proto_epoch != (two >> 32) as u32 || head & WATCHED != 0
     ) {
         jump! { op_set_prop_slow }
     }
@@ -753,12 +755,7 @@ pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site:
         if defines { return vm.create_data(o, key, v)? }
     }
     if target.is_nullish() {
-        fail type_error(
-            mut vm,
-            "Cannot set properties of % (setting '%')",
-            target,
-            key.value()
-        )
+        fail type_error(mut vm, "Cannot set properties of % (setting '%')", target, key.value())
     }
     vm.set(target, key, v, strict)?
 }
@@ -857,11 +854,7 @@ fn get_global(mut vm: Vm, i: Ins, pc: Pc, key: Key) -> Value
     }
     if lexical is Some((box, mutable)) {
         if box.value == EMPTY {
-            fail reference_error(
-                mut vm,
-                "Cannot access '%' before initialization",
-                key.value()
-            )
+            fail reference_error(mut vm, "Cannot access '%' before initialization", key.value())
         }
         if !mutable && !box.value.is_cell() {
             pc.put(0, box.value.bits)
@@ -892,11 +885,7 @@ fn set_global(mut vm: Vm, i: Ins, pc: Pc, key: Key, v: Value)
     if global_lexical(mut vm, key)? is Some((box, mutable)) {
         if i.x() & INITIALISES == 0 {
             if box.value == EMPTY {
-                fail reference_error(
-                    mut vm,
-                    "Cannot access '%' before initialization",
-                    key.value()
-                )
+                fail reference_error(mut vm, "Cannot access '%' before initialization", key.value())
             }
             if !mutable {
                 fail type_error(mut vm, "Assignment to constant variable '%'", key.value())
@@ -1001,13 +990,20 @@ pub fn op_get_elem_i() {
     let v = r.get(i.b())
     if v.bits & m != 0 { jump! { op_get_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    if !is_quick_array(o) { jump! { op_get_elem_slow } }
+    if !is_quick_array(o) { jump! { op_get_fixed_other } }
     let n = i.c() as u32
     if n >= o.extent().len { jump! { op_get_elem_absent } }
     let e = o.element(n).get()
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
     r.set(i.a(), e)
     go! {}
+}
+
+@op
+@noinline
+fn op_get_fixed_other() {
+    if Gc<Object>.at(r.get(i.b()).bits).kind() == TYPED_ARRAY { jump! { op_get_elem_typed } }
+    jump! { op_get_elem_slow }
 }
 
 @op
@@ -1027,6 +1023,7 @@ fn op_get_elem_other() {
     let o: Gc<Object> = Gc.at(v.bits)
     let kind = o.kind()
     if x.bits >= t {
+        if kind == TYPED_ARRAY { jump! { op_get_elem_typed } }
         let n = x.to_int() as u32
         if kind == STRING {
             let unit = unit_at(v, x, t, m)
@@ -1034,7 +1031,7 @@ fn op_get_elem_other() {
                 r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
                 go! {}
             }
-        } else if kind >= OBJECT && kind != TYPED_ARRAY && !o.has(SLOW_ELEMENTS) {
+        } else if kind >= OBJECT && !o.has(SLOW_ELEMENTS) {
             if n < o.extent().len && o.element(n).get() != EMPTY {
                 r.set(i.a(), o.element(n).get())
                 go! {}
@@ -1099,12 +1096,7 @@ pub fn get_element(mut vm: Vm, base: Value, x: Value) -> Value
     if base.is_nullish() {
         if x.is_object() { fail type_error(mut vm, "Cannot read properties of %", base) }
         let about = vm.to_key(x)?.value()
-        fail type_error(
-            mut vm,
-            "Cannot read properties of % (reading '%')",
-            base,
-            about
-        )
+        fail type_error(mut vm, "Cannot read properties of % (reading '%')", base, about)
     }
     let key = vm.to_key(x)?
     if key.is_index() { return vm.get(base, key)? }
@@ -1147,9 +1139,8 @@ pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value)
 {
     if v.object() is Some(o) && !o.has(SLOW_ELEMENTS) && n >= 0 && n < o.extent().len as i64 {
         let slot = o.element(n as u32)
-        let open = o.kind() == ARRAY &&
-            !o.has(NON_EXTENSIBLE | IS_PROTO) &&
-            !vm.shapes.indexed_protos
+        let open =
+            o.kind() == ARRAY && !o.has(NON_EXTENSIBLE | IS_PROTO) && !vm.shapes.indexed_protos
         if slot.get() != EMPTY || open {
             slot.set(x)
             barrier(mut vm, o.cell(), x)
@@ -1222,7 +1213,8 @@ fn op_set_elem_append() {
 fn op_set_elem_other() {
     let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
     let (x, v) = (fixed_index(i, r), r.get(i.c()))
-    if o.kind() < OBJECT || o.kind() == TYPED_ARRAY { jump! { op_set_elem_slow } }
+    if o.kind() == TYPED_ARRAY { jump! { op_set_elem_typed } }
+    if o.kind() < OBJECT { jump! { op_set_elem_slow } }
     if x.bits >= t && !o.has(SLOW_ELEMENTS) {
         let n = x.to_int() as u32
         if n < o.extent().len && o.element(n).get() != EMPTY {
@@ -1264,12 +1256,7 @@ pub fn set_element(mut vm: Vm, base: Value, x: Value, v: Value, strict: bool)
     if base.is_nullish() {
         if x.is_object() { fail type_error(mut vm, "Cannot set properties of %", base) }
         let about = vm.to_key(x)?.value()
-        fail type_error(
-            mut vm,
-            "Cannot set properties of % (setting '%')",
-            base,
-            about
-        )
+        fail type_error(mut vm, "Cannot set properties of % (setting '%')", base, about)
     }
     let key = vm.to_key(x)?
     if key.is_index() { return vm.set(base, key, v, strict)? }

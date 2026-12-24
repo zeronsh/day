@@ -1,8 +1,10 @@
+use element.{F16, F32, F64, I16, I32, I8, U16, U32, U8, U8C}
+use typed_ops.{get_typed, set_typed}
 use builtin_disposable.{op_using_add, op_using_fail, op_using_open, op_using_step}
 use bytecode.Op
 use calls.{
-    FAIL, NEXT_JOB, op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result, op_new_slow,
-    op_new_target, op_resume, op_super_call, op_super_ctor, op_throw
+    FAIL, NEXT_JOB, op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result,
+    op_new_slow, op_new_target, op_resume, op_super_call, op_super_ctor, op_throw
 }
 use create.{op_array_push, op_new_array, op_new_array_k, op_new_object, op_new_object_lit}
 use generator.{op_await, op_fail, op_gen_return, op_gen_start, op_next_job, op_yield}
@@ -121,6 +123,22 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.GetElemI as usize] = Handler { run: op_get_elem_i }
     t[Op.SetElem as usize] = Handler { run: op_set_elem<false> }
     t[Op.SetElemI as usize] = Handler { run: op_set_elem<true> }
+    t[Op.GetElemI8 as usize] = Handler { run: get_typed<I8> }
+    t[Op.GetElemU8 as usize] = Handler { run: get_typed<U8> }
+    t[Op.GetElemI16 as usize] = Handler { run: get_typed<I16> }
+    t[Op.GetElemU16 as usize] = Handler { run: get_typed<U16> }
+    t[Op.GetElemI32 as usize] = Handler { run: get_typed<I32> }
+    t[Op.GetElemU32 as usize] = Handler { run: get_typed<U32> }
+    t[Op.GetElemF16 as usize] = Handler { run: get_typed<F16> }
+    t[Op.GetElemF32 as usize] = Handler { run: get_typed<F32> }
+    t[Op.GetElemF64 as usize] = Handler { run: get_typed<F64> }
+    t[Op.SetElemU8 as usize] = Handler { run: set_typed<U8> }
+    t[Op.SetElemU8C as usize] = Handler { run: set_typed<U8C> }
+    t[Op.SetElemU16 as usize] = Handler { run: set_typed<U16> }
+    t[Op.SetElemU32 as usize] = Handler { run: set_typed<U32> }
+    t[Op.SetElemF16 as usize] = Handler { run: set_typed<F16> }
+    t[Op.SetElemF32 as usize] = Handler { run: set_typed<F32> }
+    t[Op.SetElemF64 as usize] = Handler { run: set_typed<F64> }
     t[Op.NewObject as usize] = Handler { run: op_new_object }
     t[Op.NewObjectLit as usize] = Handler { run: op_new_object_lit }
     t[Op.NewArray as usize] = Handler { run: op_new_array }

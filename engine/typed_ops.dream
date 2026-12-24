@@ -1,0 +1,161 @@
+use bytecode.{Ins, Op}
+use convert.f64_to_int32
+use element.{
+    F16, F32, F64, FLOAT16, FLOAT32, FLOAT64, I16, I32, I8, INT16, INT32, INT8, U16, U32, U8, U8C,
+    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_as, load_number, low_bits,
+    number_in, shift_of, store_as, store_whole
+}
+use frame.{Pc, Regs}
+use layout.{Gc, TYPED_ARRAY, TypedArray}
+use property.{get_elem, op_get_elem_slow, op_set_elem, op_set_elem_slow}
+use raw.store
+use std.cpu.unlikely
+use step.{go, jump, op}
+use value.Value
+use vm.Vm
+
+const MIXED: u64 = 0x8000
+
+const GETS: [Op; 10] = [
+    GetElemI8, GetElemU8, GetElemU8, GetElemI16, GetElemU16, GetElemI32, GetElemU32, GetElemF16,
+    GetElemF32, GetElemF64
+]
+
+const SETS: [Op; 10] = [
+    SetElemU8, SetElemU8, SetElemU8C, SetElemU16, SetElemU16, SetElemU32, SetElemU32, SetElemF16,
+    SetElemF32, SetElemF64
+]
+
+@inline
+fn is_typed(v: Value, m: u64) -> bool {
+    v.bits & m == 0 && Gc<TypedArray>.at(v.bits).cell.kind == TYPED_ARRAY
+}
+
+@op
+pub fn get_typed<const E: usize>() {
+    let v = r.get(pc.second())
+    if v.bits & m != 0 { jump! { op_get_typed_miss } }
+    let view: Gc<TypedArray> = Gc.at(v.bits)
+    if view.object.cell.kind != TYPED_ARRAY || view.reads != E as u8 {
+        jump! { op_get_typed_miss }
+    }
+    let n = r.get(pc.third()).bits -% t
+    if n >= view.len as u64 { jump! { op_get_typed_miss } }
+    r.set(i.a(), load_as<E>(view.data +% (n << shift_of(E as u8)), t))
+    go! {}
+}
+
+@op
+pub fn set_typed<const E: usize>() {
+    let (o, v) = (r.get(i.a()), r.get(pc.third()))
+    if o.bits & m != 0 || v.bits & t == 0 { jump! { op_set_typed_miss } }
+    let view: Gc<TypedArray> = Gc.at(o.bits)
+    if view.object.cell.kind != TYPED_ARRAY || view.writes != E as u8 {
+        jump! { op_set_typed_miss }
+    }
+    let n = r.get(pc.second()).bits -% t
+    if n >= view.len as u64 { jump! { op_set_typed_miss } }
+    let at = view.data +% (n << shift_of(E as u8))
+    if E == U8 || E == U16 || E == U32 {
+        if v.bits >= t {
+            store_whole<E>(at, v.bits as u32)
+        } else {
+            let f = f64.from_bits(v.bits +% t)
+            if unlikely(!is_near(f)) { jump! { op_set_typed_huge } }
+            store_whole<E>(at, low_bits(f))
+        }
+    } else {
+        store_as<E>(at, v, t)
+    }
+    go! {}
+}
+
+@inline
+fn index_of(fixed: bool, n: u16, r: Regs, t: u64) -> u64 {
+    if fixed { n as u64 } else { r.get(n).bits -% t }
+}
+
+@op
+@noinline
+fn op_set_typed_huge() {
+    let view: Gc<TypedArray> = Gc.at(r.get(i.a()).bits)
+    let n = index_of(i.op_byte() == Op.SetElemI as u8, i.b(), r, t)
+    let x = f64_to_int32(number_in(r.get(i.c()), t)) as u32
+    let at = view.data +% (n << (view.shift % 4) as u32)
+    match view.shift {
+        0 => store(at, x as u8)
+        1 => store(at, x as u16)
+        _ => store(at, x)
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_typed_miss() {
+    let v = r.get(i.b())
+    if is_typed(v, m) {
+        let elem = Gc<TypedArray>.at(v.bits).elem
+        if elem < 10 && GETS[elem as usize] as u8 == i.op_byte() { jump! { op_get_elem_slow } }
+    }
+    pc.back(1).put(0, i.bits & ~0xff | MIXED | Op.GetElem as u64)
+    jump! { get_elem<0> }
+}
+
+@op
+@noinline
+fn op_set_typed_miss() {
+    let v = r.get(i.a())
+    if is_typed(v, m) {
+        let elem = Gc<TypedArray>.at(v.bits).elem
+        if elem < 10 && SETS[elem as usize] as u8 == i.op_byte() { jump! { op_set_elem_slow } }
+    }
+    pc.back(1).put(0, i.bits & ~0xff | MIXED | Op.SetElem as u64)
+    jump! { op_set_elem<false> }
+}
+
+@op
+@noinline
+pub fn op_get_elem_typed() {
+    let view: Gc<TypedArray> = Gc.at(r.get(i.b()).bits)
+    let fixed = i.op_byte() == Op.GetElemI as u8
+    let n = index_of(fixed, i.c(), r, t)
+    let elem = view.reads
+    if n >= view.len as u64 || elem >= 10 { jump! { op_get_elem_slow } }
+    if !fixed && i.bits & MIXED == 0 {
+        pc.back(1).put(0, i.bits & ~0xff | GETS[elem as usize] as u64)
+    }
+    r.set(i.a(), load_number(view.data +% (n << (view.shift % 4) as u32), elem))
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_set_elem_typed() {
+    let view: Gc<TypedArray> = Gc.at(r.get(i.a()).bits)
+    let fixed = i.op_byte() == Op.SetElemI as u8
+    let (n, v) = (index_of(fixed, i.b(), r, t), r.get(i.c()))
+    let elem = view.writes
+    if n >= view.len as u64 || elem >= 10 || v.bits & t == 0 { jump! { op_set_elem_slow } }
+    if !fixed && i.bits & MIXED == 0 {
+        pc.back(1).put(0, i.bits & ~0xff | SETS[elem as usize] as u64)
+    }
+    let at = view.data +% (n << (view.shift % 4) as u32)
+    match elem {
+        UINT8_CLAMPED => store_as<U8C>(at, v, t)
+        FLOAT16 => store_as<F16>(at, v, t)
+        FLOAT32 => store_as<F32>(at, v, t)
+        FLOAT64 => store_as<F64>(at, v, t)
+        _ => {
+            let f = number_in(v, t)
+            if unlikely(!is_near(f)) { jump! { op_set_typed_huge } }
+            let x = low_bits(f)
+            match view.shift {
+                0 => store(at, x as u8)
+                1 => store(at, x as u16)
+                _ => store(at, x)
+            }
+        }
+    }
+    go! {}
+}

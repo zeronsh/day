@@ -1,4 +1,7 @@
-use element.{BIGINT64, FLOAT16, FLOAT64, shift_of}
+use element.{
+    BIGINT64, FLOAT16, FLOAT32, FLOAT64, INT16, INT32, INT8, UINT16, UINT32, UINT8, UINT8_CLAMPED,
+    shift_of
+}
 use gc.{admits, alloc_leaf, barrier_cell, external, finalizer}
 use heap.SMALL
 use layout.{
@@ -6,7 +9,6 @@ use layout.{
     SHARED_ARRAY_BUFFER, SLOW_ELEMENTS, TYPED_ARRAY, Thrown, TypedArray
 }
 use platform.{memory_clear, page_size}
-use protos.INT8
 use raw.move_bytes
 use shared.{shared_data, shared_len, shared_most, shared_new, shared_release}
 use sizes.{BLOCK_GRANULES, GRANULE}
@@ -21,6 +23,14 @@ const BYTES_HEAD: usize = 16
 const OWN_MOST: i64 = 512
 const LISTED_MOST: u8 = 8
 const VIEW_UNITS: u32 = 4
+
+const READS: [u8; 10] = [
+    INT8, UINT8, UINT8, INT16, UINT16, INT32, UINT32, FLOAT16, FLOAT32, FLOAT64
+]
+
+const WRITES: [u8; 10] = [
+    UINT8, UINT8, UINT8_CLAMPED, UINT16, UINT16, UINT32, UINT32, FLOAT16, FLOAT32, FLOAT64
+]
 
 pub const DETACHED: u8 = 1
 pub const RESIZABLE: u8 = 2
@@ -76,8 +86,12 @@ impl Gc<TypedArray> {
     fn paths(self) {
         let elem = self.it().elem
         let plain = elem < BIGINT64 && self.it().len <= 0x7fff_ffff
-        self.now().reads = if plain { elem } else { SLOWLY }
-        self.now().writes = if plain && !self.is_immutable() { elem } else { SLOWLY }
+        self.now().reads = if plain { READS[elem as usize] } else { SLOWLY }
+        self.now().writes = if plain && !self.is_immutable() {
+            WRITES[elem as usize]
+        } else {
+            SLOWLY
+        }
     }
     fn refresh(self, b: Gc<ArrayBuffer>) {
         let (offset, shift) = (self.it().offset as i64, (self.it().shift % 8) as u32)
