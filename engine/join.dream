@@ -1,0 +1,12 @@
+@trusted
+
+use layout.{Gc, Text}
+use std.intrinsics.{int_to_ptr, simd_load, simd_store}
+
+pub const JOIN_MOST: u32 = 16
+
+@inline
+pub fn put_before(end: u64, s: Gc<Text>) {
+    let from = int_to_ptr<u8>((s.bits +% s.len as u64) as usize)
+    simd_store<u8, 16>(int_to_ptr<u8>(end as usize), simd_load<u8, 16>(from))
+}

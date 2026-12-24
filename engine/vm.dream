@@ -1,13 +1,32 @@
+use atom.Atoms
 use frame.Pc
-use heap.Heap
-use value.Value
+use heap.{Heap, heap_new}
+use known.Known
+use value.{EMPTY, Value}
 
 pub struct Vm {
-    pub stack_limit: u64
-    pub base: u64
-    pub pc: Pc
-    pub top: u64
-    pub exception: Value
-    pub proto_epoch: u32
+    pub stack_limit: u64 = u64.MAX
+    pub base: u64 = 0
+    pub pc: Pc = Pc { at: 0 }
+    pub top: u64 = 0
+    pub exception: Value = EMPTY
+    pub proto_epoch: u32 = 0
     pub heap: Heap
+    pub atoms: Atoms
+    pub names: Known = Known {}
+}
+
+pub fn vm_new() -> Vm? {
+    let heap = heap_new()?
+    let atoms = Atoms.new()?
+    var vm = Vm { heap: move heap, atoms: move atoms }
+    if try vm.atoms_open() is Err(_) { return None }
+    Some(move vm)
+}
+
+impl Vm {
+    pub fn close(mut self) {
+        self.atoms.free()
+        self.heap.free()
+    }
 }

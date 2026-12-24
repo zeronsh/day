@@ -1,0 +1,50 @@
+use layout.{Cell, Gc, SYMBOL, Text}
+use value.{TAG_INT, Value}
+
+pub const PRIVATE_SYMBOL: u8 = 2
+
+pub const NONE: Key = Key { bits: 0 }
+
+pub struct Key { pub bits: u64 }
+
+impl Eq for Key {
+    @inline
+    fn eq(self, other: Key) -> bool { self.bits == other.bits }
+}
+
+impl Key {
+    @inline
+    pub fn of_index(i: u32) -> Key
+        ensures result.is_index() && result.index() == i
+    {
+        Key { bits: TAG_INT + i as u64 }
+    }
+    @inline
+    pub fn of(atom: Gc<Text>) -> Key { Key { bits: atom.bits } }
+    @inline
+    pub fn is_none(self) -> bool { self.bits == 0 }
+    @inline
+    pub fn is_index(self) -> bool { self.bits >= TAG_INT }
+    @inline
+    pub fn index(self) -> u32 { (self.bits % 0x1_0000_0000) as u32 }
+    @inline
+    pub fn cell(self) -> Gc<Cell>? {
+        if self.bits == 0 || self.is_index() { None } else { Some(Gc.at(self.bits)) }
+    }
+    @inline
+    pub fn value(self) -> Value { Value { bits: self.bits } }
+    @inline
+    pub fn is_symbol(self) -> bool { self.cell() is Some(c) && c.kind == SYMBOL }
+    @inline
+    pub fn is_private(self) -> bool {
+        self.cell() is Some(c) && c.kind == SYMBOL && c.aux == PRIVATE_SYMBOL
+    }
+    @inline
+    pub fn text(self) -> Gc<Text>? {
+        if self.cell() is Some(c) && c.kind != SYMBOL { Some(c.to<Text>()) } else { None }
+    }
+    @inline
+    pub fn hash(self) -> u32 {
+        (self.bits / 16 *% 0x9e37_79b9_7f4a_7c15 / 0x1_0000_0000) as u32
+    }
+}

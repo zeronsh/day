@@ -1,11 +1,9 @@
-use frame.Pc
-use heap.heap_new
 use layout.{Cell, GC_BLACK, Gc, OBJECT, Thrown}
 use sizes.{CLASS_LEAF, SMALL_MOST, class_for, class_units, units_for}
 use space.{put_word, word_at}
 use std.cpu.unlikely
-use value.{EMPTY, Value}
-use vm.Vm
+use value.Value
+use vm.{Vm, vm_new}
 
 pub struct Cycle {
     pub phase: u8 = 0
@@ -123,17 +121,7 @@ pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize) -> bool {
 
 pub fn buffer_free(mut vm: Vm, cell: Gc<Cell>) { vm.heap.free_large(cell.bits) }
 
-fn test_vm() -> Vm {
-    Vm {
-        stack_limit: u64.MAX,
-        base: 0,
-        pc: Pc { at: 0 },
-        top: 0,
-        exception: EMPTY,
-        proto_epoch: 0,
-        heap: heap_new() else { panic("no memory") }
-    }
-}
+fn test_vm() -> Vm { vm_new() else { panic("no memory") } }
 
 test "cells of all sizes are apart, aligned and zero"(sizes: [u16]) {
     var vm = test_vm()

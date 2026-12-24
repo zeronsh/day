@@ -1,7 +1,7 @@
 @trusted
 
 use frame.{Pc, Regs}
-use std.intrinsics.{int_to_ptr, size_of}
+use std.intrinsics.{int_to_ptr, mut_slice_from_raw, size_of, slice_from_raw}
 use value.Value
 
 pub const FREE: u8 = 0
@@ -96,6 +96,59 @@ impl<T> Gc<T> {
     pub fn link(self) -> Link<T> { Link { bits: self.bits } }
     @inline
     pub fn cell(self) -> Gc<Cell> { Gc { bits: self.bits } }
+    @inline
+    pub fn to<U>(self) -> Gc<U> { Gc { bits: self.bits } }
+    @inline
+    pub fn items<U>(self, skip: usize, n: usize) -> [U]
+        ensures result.len == n
+    {
+        slice_from_raw(int_to_ptr<U>(self.bits as usize +% skip), n)
+    }
+    @inline
+    pub fn room<U>(self, skip: usize, n: usize) -> mut [U]
+        ensures result.len == n
+    {
+        mut_slice_from_raw(int_to_ptr<U>(self.bits as usize +% skip), n)
+    }
+}
+
+impl Gc<Text> {
+    @inline
+    pub fn narrow(self, from: usize, n: usize) -> [u8]
+        ensures result.len == n
+    {
+        self.items<u8>(16 +% from, n)
+    }
+    @inline
+    pub fn wide(self, from: usize, n: usize) -> [u16]
+        ensures result.len == n
+    {
+        self.items<u16>(16 +% from *% 2, n)
+    }
+    @inline
+    pub fn bytes_of(self, parent: Gc<Text>, from: usize, n: usize) -> [u8] from self
+        ensures result.len == n
+    {
+        slice_from_raw(int_to_ptr<u8>(parent.bits as usize +% 16 +% from), n)
+    }
+    @inline
+    pub fn units_of(self, parent: Gc<Text>, from: usize, n: usize) -> [u16] from self
+        ensures result.len == n
+    {
+        slice_from_raw(int_to_ptr<u16>(parent.bits as usize +% 16 +% from *% 2), n)
+    }
+    @inline
+    pub fn narrow_room(self, from: usize, n: usize) -> mut [u8]
+        ensures result.len == n
+    {
+        self.room<u8>(16 +% from, n)
+    }
+    @inline
+    pub fn wide_room(self, from: usize, n: usize) -> mut [u16]
+        ensures result.len == n
+    {
+        self.room<u16>(16 +% from *% 2, n)
+    }
 }
 
 pub struct Link<T> { pub bits: u64 }
@@ -222,14 +275,14 @@ pub struct Symbol {
 @ordered
 pub struct Rope {
     pub text: Text
-    pub left: Link<Text>
-    pub right: Link<Text>
+    pub left: Gc<Text>
+    pub right: Gc<Text>
 }
 
 @ordered
 pub struct Slice {
     pub text: Text
-    pub parent: Link<Text>
+    pub parent: Gc<Text>
     pub start: u64
 }
 

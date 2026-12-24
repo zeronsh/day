@@ -1,0 +1,267 @@
+use chars.{Chars, ascii_prefix, is_latin1}
+use key.Key
+use known.{FIRST_SYMBOL, KNOWN, WORDS}
+use layout.{
+    Gc, Link, STR_ATOM, STR_HASHED, STR_NOT_INDEX, STR_SLICE, SYMBOL, Slice, Symbol, Text, Thrown
+}
+use gc.{alloc, barrier}
+use platform.{pages_map, pages_unmap}
+use space.{List, Row}
+use std.cpu.{likely, unlikely}
+use string.{NO_INDEX, new_narrow, new_text, text_of_bytes, text_of_int}
+use value.Value
+use vm.Vm
+
+const PLACE: u64 = 0x1_0000_0000_0000
+const FEWEST: usize = 2048
+
+pub struct Atoms {
+    slots: Row<u64>
+    count: usize = 0
+    pub chars: [Link<Text>; 256] = [Link.none(); 256]
+    pub wide: [Link<Text>; 128] = [Link.none(); 128]
+    pub young: List<u64>
+    pub resized: bool = false
+    pub settled: bool = false
+}
+
+fn slots_new(size: usize) -> Row<u64>? {
+    let at = pages_map(size * 8)
+    if at == 0 { None } else { Some(Row.over(at, size)) }
+}
+
+@inline
+fn atom_at(entry: u64) -> Gc<Text> { Gc.at(entry % PLACE) }
+
+@inline
+pub fn atom_chars(s: Gc<Text>) -> Chars from s {
+    let n = s.len as usize
+    if s.is_latin1() { Narrow(s.narrow(0, n)) } else { Wide(s.wide(0, n)) }
+}
+
+impl Atoms {
+    pub fn new() -> Atoms? {
+        Some(Atoms { slots: slots_new(FEWEST)?, young: List.over(8, 0) })
+    }
+    pub fn free(mut self) {
+        pages_unmap(self.slots.at, self.slots.len * 8)
+        self.young.free()
+    }
+    @inline
+    pub fn char(self, unit: u8) -> Gc<Text> { Gc.at(self.chars[unit as usize].bits) }
+    @inline
+    fn find(self, text: Chars, hash: u32) -> Gc<Text>? {
+        let mask = self.slots.len -% 1
+        let tag = hash as u64 / 0x1_0000
+        var i = hash as usize & mask
+        loop {
+            let entry = self.slots.read(i)
+            if entry == 0 { return None }
+            if entry / PLACE == tag {
+                let s = atom_at(entry)
+                if s.len as usize == text.len() && atom_chars(s).equal(text) { return Some(s) }
+            }
+            i = (i +% 1) & mask
+        }
+    }
+    fn place(mut self, entry: u64, hash: u32) {
+        let mask = self.slots.len -% 1
+        var i = hash as usize & mask
+        while self.slots.read(i) != 0 { i = (i +% 1) & mask }
+        self.slots.write(i, entry)
+    }
+    fn resize(mut self, size: usize) -> bool {
+        let Some(fresh) = slots_new(size) else { return false }
+        let old = self.slots
+        self.slots = fresh
+        self.resized = true
+        for i in 0..old.len {
+            let entry = old.read(i)
+            if entry != 0 { self.place(entry, atom_at(entry).shape) }
+        }
+        pages_unmap(old.at, old.len * 8)
+        true
+    }
+    pub fn len(self) -> usize { self.count }
+    pub fn slot_count(self) -> usize { self.slots.len }
+    pub fn slot(self, i: usize) -> Gc<Text>? {
+        let entry = self.slots.read(i)
+        if entry == 0 { None } else { Some(atom_at(entry)) }
+    }
+    pub fn slot_of(self, atom: Gc<Text>) -> usize {
+        let mask = self.slots.len -% 1
+        var i = atom.shape as usize & mask
+        while self.slots.read(i) % PLACE != atom.bits { i = (i +% 1) & mask }
+        i
+    }
+    pub fn remove(mut self, at: usize) {
+        let mask = self.slots.len -% 1
+        var hole = at
+        var i = at
+        loop {
+            i = (i +% 1) & mask
+            let entry = self.slots.read(i)
+            if entry == 0 { break }
+            let home = atom_at(entry).shape as usize & mask
+            if (i -% home) & mask >= (i -% hole) & mask {
+                self.slots.write(hole, entry)
+                hole = i
+            }
+        }
+        self.slots.write(hole, 0)
+        self.count -= 1
+    }
+    pub fn shrink(mut self) {
+        let size = self.slots.len
+        if size > FEWEST && self.count * 8 < size { self.resize(max(FEWEST, size / 4)) }
+    }
+}
+
+impl Vm {
+    pub fn atoms_open(mut self)
+        fails Thrown
+    {
+        for i in 0..256usize {
+            let s = new_narrow(mut self, 1)?
+            put_byte(s, i as u8)
+            self.atoms.chars[i] = s.link()
+            if i < b'0' as usize || i > b'9' as usize {
+                self.atom_put(s, atom_chars(s).hash())?
+            } else {
+                s.now().idx = (i - b'0' as usize) as u32
+            }
+        }
+        for i in 0..KNOWN {
+            let word = WORDS[i].bytes()
+            if word.len == 0 {
+                let empty = new_narrow(mut self, 0)?
+                self.atom_put(empty, atom_chars(empty).hash())?
+                self.names.put(i, Key.of(empty))
+            } else if i >= FIRST_SYMBOL {
+                let desc = text_of_bytes(mut self, word)?
+                self.names.put(i, Key { bits: new_symbol(mut self, desc.value())?.bits })
+            } else {
+                let key = self.key_of_bytes(word)?
+                self.names.put(i, key)
+            }
+        }
+    }
+    fn atom_put(mut self, s: Gc<Text>, hash: u32)
+        fails Thrown
+    {
+        if (self.atoms.count + 1) * 2 > self.atoms.slots.len { self.atoms_grow()? }
+        var to = s.now()
+        to.cell.shape = hash
+        to.cell.flags |= STR_ATOM | STR_HASHED | STR_NOT_INDEX
+        self.atoms.place(s.bits + hash as u64 / 0x1_0000 * PLACE, hash)
+        self.atoms.count += 1
+        if !self.atoms.young.push(s.bits) { self.heap.forgetful = true }
+    }
+    @cold
+    @noinline
+    fn atoms_grow(mut self)
+        fails Thrown
+    {
+        let size = self.atoms.slots.len
+        if self.atoms.resize(size * 2) { return }
+        if self.atoms.count * 8 > size * 7 { fail Thrown {} }
+    }
+    fn intern(mut self, text: Chars, hash: u32) -> Gc<Text>
+        fails Thrown
+    {
+        if self.atoms.find(text, hash) is Some(s) { return s }
+        let s = new_text(mut self, text)?
+        self.atom_put(s, hash)?
+        s
+    }
+    pub fn key_of_chars(mut self, text: Chars) -> Key
+        fails Thrown
+    {
+        let n = text.len()
+        if n == 0 { return self.names.empty }
+        let first = text.at(0)
+        if n == 1 && first < 256 && !(first >= b'0' as u16 && first <= b'9' as u16) {
+            return Key.of(self.atoms.char(first as u8))
+        }
+        if text.index() is Some(i) { return Key.of_index(i) }
+        if text is Wide(units) && is_latin1(units) {
+            let s = new_text(mut self, text)?
+            return self.key_of(s)?
+        }
+        let hash = text.hash()
+        Key.of(self.intern(text, hash)?)
+    }
+    pub fn key_of_bytes(mut self, utf8: [u8]) -> Key
+        fails Thrown
+    {
+        if ascii_prefix(utf8) == utf8.len { return self.key_of_chars(Narrow(utf8))? }
+        let s = text_of_bytes(mut self, utf8)?
+        self.key_of(s)?
+    }
+    @inline
+    pub fn key_of(mut self, s: Gc<Text>) -> Key
+        fails Thrown
+    {
+        if likely(s.flags & STR_ATOM != 0) { return Key.of(s) }
+        if s.idx != NO_INDEX { return Key.of_index(s.idx) }
+        self.key_of_new(s)?
+    }
+    @noinline
+    fn key_of_new(mut self, s: Gc<Text>) -> Key
+        fails Thrown
+    {
+        if s.len == 0 { return self.names.empty }
+        if s.flags & STR_SLICE != 0 {
+            let slice = s.to<Slice>()
+            if slice.start == 0 && slice.parent.len == s.len && slice.parent.flags & STR_ATOM != 0 {
+                return Key.of(slice.parent)
+            }
+        }
+        let text = self.chars(s)?
+        if s.flags & STR_NOT_INDEX == 0 {
+            if text.index() is Some(i) {
+                s.now().idx = i
+                return Key.of_index(i)
+            }
+            s.now().cell.flags |= STR_NOT_INDEX
+        }
+        if text is Wide(units) && is_latin1(units) { return self.key_of_chars(text)? }
+        let hash = if s.flags & STR_HASHED != 0 { s.shape } else { text.hash() }
+        s.now().cell.shape = hash
+        s.now().cell.flags |= STR_HASHED
+        if self.atoms.find(text, hash) is Some(atom) {
+            if s.flags & STR_SLICE != 0 { self.slice_onto(s, atom) }
+            return Key.of(atom)
+        }
+        if s.flags & STR_SLICE == 0 {
+            self.atom_put(s, hash)?
+            return Key.of(s)
+        }
+        let atom = new_text(mut self, text)?
+        self.atom_put(atom, hash)?
+        self.slice_onto(s, atom)
+        Key.of(atom)
+    }
+    fn slice_onto(mut self, s: Gc<Text>, atom: Gc<Text>) {
+        var slice = s.to<Slice>().now()
+        slice.parent = atom
+        slice.start = 0
+        barrier(mut self, s.cell(), atom.value())
+    }
+    pub fn key_value(mut self, key: Key) -> Value
+        fails Thrown
+    {
+        if unlikely(key.is_index()) { return text_of_int(mut self, key.index() as i64)?.value() }
+        key.value()
+    }
+}
+
+fn put_byte(s: Gc<Text>, byte: u8) { s.narrow_room(0, 1).fill(byte) }
+
+pub fn new_symbol(mut vm: Vm, desc: Value) -> Gc<Symbol>
+    fails Thrown
+{
+    let s = alloc(mut vm, 16, SYMBOL)?.to<Symbol>()
+    s.now().desc = desc
+    s
+}
