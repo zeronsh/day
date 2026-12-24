@@ -836,6 +836,20 @@ fn ancestors_ready(m: Gc<Module>, mut ready: Vec<Gc<Module>>)
     }
 }
 
+fn in_order(mut list: [Gc<Module>]) {
+    for i in 1..list.len {
+        let x = list[i]
+        var at = i
+        while at > 0 && at < list.len && list[at - 1].order > x.order
+            decreases at
+        {
+            list[at] = list[at - 1]
+            at -= 1
+        }
+        if at < list.len { list[at] = x }
+    }
+}
+
 fn async_fulfil(mut vm: Vm, m: Gc<Module>)
     fails Thrown
 {
@@ -846,7 +860,7 @@ fn async_fulfil(mut vm: Vm, m: Gc<Module>)
     provide Alloc = Fixed { buffer: mut mark.place() }
     var ready: Vec<Gc<Module>> = []
     ancestors_ready(m, mut ready)
-    ready.sort_by_key(|x| x.order)
+    in_order(mut ready)
     for x in ready {
         if x.status == EVALUATED { continue }
         if x.has_await {

@@ -1,7 +1,6 @@
 use compile
-use disasm.disasm
 use gc.limit_set
-use image.{Damage, is_image, open}
+use image.is_image
 use calls.call
 use error_trace.put_text
 use function.closure_new
@@ -22,12 +21,11 @@ use timers.{TIMERS, events_run}
 use value.UNDEFINED
 use vm.{Vm, vm_new}
 
-const USAGE: [u8] = b"usage: day [-d] [--module] [--ignore-rejections] [--heap-limit MB] file
+const USAGE: [u8] = b"usage: day [--module] [--ignore-rejections] [--heap-limit MB] file
        day --compile [--strip | --strip-all] [--module] file > compiled
 "
 
 struct Wishes {
-    shows_code: bool = false
     is_module: bool = false
     reports: bool = true
     saves: bool = false
@@ -42,7 +40,6 @@ fn wishes_of(args: [str]) -> Wishes? {
     var i = 1usize
     while i + 1 < args.len {
         match args[i] {
-            "-d" => w.shows_code = true
             "--module" => w.is_module = true
             "--compile" => w.saves = true
             "--strip" => w.strips = true
@@ -124,26 +121,11 @@ fn image_made(mut vm: Vm, w: Wishes, path: [u8]) {
         Keep.Source
     }
     let options = Options { goal: if w.is_module { Module } else { Script } }
-    var is_shown = true
     let done = try compile.compile_image(mut vm, path, text, options, keep, |_vm, image| {
-        if w.saves {
-            put_out(OUTPUT, image)
-        } else if try shown_code(image) is Ok(shown) {
-            put_out(OUTPUT, shown.bytes())
-        } else {
-            is_shown = false
-        }
+        put_out(OUTPUT, image)
         UNDEFINED
     })
-    if done is Err(_) { return uncaught(mut vm) }
-    if !is_shown { leave(2) }
-}
-
-fn shown_code(image: [u8]) -> String
-    needs Alloc
-    fails Damage
-{
-    disasm(open(image, true)?)?
+    if done is Err(_) { uncaught(mut vm) }
 }
 
 fn uncaught(mut vm: Vm) {
@@ -181,7 +163,7 @@ fn begin(mut vm: Vm, w: Wishes, path: [u8]) {
     vm.shows = Some(shown_text)
     if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
     if try realm_open(mut vm, TIMERS) is Err(_) { return uncaught(mut vm) }
-    if w.shows_code || w.saves { return image_made(mut vm, w, path) }
+    if w.saves { return image_made(mut vm, w, path) }
     match try file_run(mut vm, w, path) {
         Ok(true) => {}
         Ok(false) => missing(path)

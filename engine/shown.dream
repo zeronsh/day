@@ -1,0 +1,16 @@
+use disasm.disasm
+use image.open
+use system.{ERRORS, OUTPUT, file_read, leave, put_out}
+
+fn main(args: [str])
+    needs Alloc
+{
+    let Some(path) = args.at(1) else {
+        put_out(ERRORS, b"usage: day-shown compiled\n")
+        return leave(2)
+    }
+    let Some(image) = file_read(path.bytes()) else { return leave(2) }
+    let whole = open(image, true) catch { _ => return leave(3) }
+    let shown = disasm(whole) catch { _ => return leave(3) }
+    put_out(OUTPUT, shown.bytes())
+}

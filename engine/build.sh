@@ -10,6 +10,7 @@ case ${1:-release} in
   debug) exec "$dream" build main.dream -o "$out" ;;
   fast)  exec "$dream" build -O --accept-assume main.dream -o "$out" ;;
   release) ;;
+  shown) exec "$dream" build -O --small --accept-assume shown.dream -o "$out" ;;
   embed)
     exec sh "$root/engine/build.sh" release "$out" ;;
   lib|lib-stress)
@@ -40,7 +41,7 @@ case ${1:-release} in
     fi
     ar rcs "$out/libday.a" "$work/day.o"
     exit ;;
-  *) echo "usage: engine/build.sh [release | fast | debug | embed | lib | lib-stress] [OUTPUT]" >&2; exit 2 ;;
+  *) echo "usage: engine/build.sh [release | fast | debug | shown | embed | lib | lib-stress] [OUTPUT]" >&2; exit 2 ;;
 esac
 [ "$(uname -sm)" = "Darwin arm64" ] || exec "$dream" build -O --small --accept-assume main.dream -o "$out"
 work=$(mktemp -d)
