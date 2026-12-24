@@ -250,6 +250,7 @@ pub fn compile(move tree: Tree, variant: u8, bounds: Bounds) -> Vec<u64>?
     b.fixups = Vec.with_capacity(16)
     b.kept = Vec.with_capacity(8)
     b.code.extend([0; HEADER])
+    if !captures && b.tree.groups > 1 { b.merge_units() }
     b.facts = b.analyzed(false)
     let root = b.tree.root
     if !b.tree.references { b.mark_leading(root) }
@@ -447,6 +448,42 @@ impl Builder {
         var at = n
         while !self.captures && self.tree.node(at).kind == Group { at = self.tree.node(at).from }
         at
+    }
+    @cold
+    @noinline
+    fn merge_units(mut self)
+        needs Alloc
+    {
+        for n in 0..self.tree.nodes.len {
+            let node = self.tree.nodes[n]
+            if node.kind != Alt { continue }
+            var kids: Vec<u32> = []
+            for i in 0..node.len {
+                let k = self.bare(self.tree.data[(node.from + i) as usize])
+                let last = if kids.len > 0 { kids[kids.len - 1] } else { NONE }
+                if last == NONE || !self.is_unit(k, []) || !self.is_unit(last, []) {
+                    kids.push(k)
+                    continue
+                }
+                var set = self.edges_of(last)
+                set.unite(self.edges_of(k).view())
+                let from = self.tree.data.len as u32
+                self.tree.data.extend(set.view())
+                self.tree.nodes[last as usize] = Node {
+                    kind: Units,
+                    from,
+                    len: self.tree.data.len as u32 - from
+                }
+            }
+            if kids is [only] {
+                self.tree.nodes[n] = self.tree.nodes[only as usize]
+            } else if kids.len < node.len as usize {
+                for (i, k) in kids.iter().enumerate() {
+                    self.tree.data[node.from as usize + i] = k
+                }
+                self.tree.nodes[n].len = kids.len as u32
+            }
+        }
     }
     @cold
     fn is_unit(self, n: u32, facts: [Facts]) -> bool {

@@ -1,0 +1,2 @@
+const S=["a,b;c","x;y,,z;",",","abcdefghijklmnopqrstuvwxyz,;"];
+for(const r of [/(,)|(;)/,/(,)|(;)/g,/(,)/,/(,)|;/g]) for(const s of S){r.lastIndex=0;const o=[r.test(s),r.lastIndex];r.lastIndex=0;o.push(JSON.stringify(s.split(r)),s.replace(r,"<$1|$2>"),s.replace(r,"-"),JSON.stringify(s.match(r)),s.search(r),JSON.stringify(r.exec(s)),s.replace(r,(m,a,b)=>a+"/"+b),JSON.stringify(s.split(r,2)));console.log(String(r),o.join(" "))}
