@@ -106,7 +106,6 @@ fn program_of(p: Gc<Pattern>, variant: u8) -> Program? from p {
 
 pub struct Watched {
     pub p: Gc<Pattern>
-    pub halt: Halt
 }
 
 impl Patterns for Watched {
@@ -117,7 +116,7 @@ impl Patterns for Watched {
     fn mark(mut self, mark: u8) { self.p.now().marks |= mark }
     @inline
     fn program(self, variant: u8) -> Program? { program_of(self.p, variant) }
-    fn stop(mut self) -> bool { self.halt.wanted() }
+    fn stop(mut self, halt: Halt) -> bool { halt.wanted() }
 }
 
 const WORK_PER_LETTER: i64 = 512
@@ -534,12 +533,12 @@ pub fn find_again(
     let (bytes, _) = bytes_of(vm.chars(s)?)
     var found = left
     loop {
-        var p = Watched { p: pattern, halt: vm.halt() }
-        found = resume(vm.regexps.room, mut p, bytes, from, how, found)
+        var p = Watched { p: pattern }
+        found = resume(vm.regexps.room, mut p, bytes, from, how, found, vm.halt())
         if found.is_hit() || found.is_miss() { return found }
         let Some(variant) = found.wanted() else { fail too_complex(mut vm) }
         prepare(mut vm, pattern, Some(variant))?
-        let again = Watched { p: pattern, halt: vm.halt() }
+        let again = Watched { p: pattern }
         found = begin_in(vm.regexps.room, again, bytes, from, how)
     }
 }
@@ -582,7 +581,7 @@ impl Search {
     {
         let (bytes, wide) = bytes_of(self.text)
         let how = how | if wide { WIDE } else { 0 }
-        let p = Watched { p: self.pattern, halt: vm.halt() }
+        let p = Watched { p: self.pattern }
         self.found = begin_in(vm.regexps.room, p, bytes, from, how)
         if likely(self.found.is_hit()) { return true }
         if self.found.is_miss() { return false }

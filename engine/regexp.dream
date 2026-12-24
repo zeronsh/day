@@ -1,12 +1,14 @@
 use bounds.Bounds
 use regexp_parse.IGNORE_CASE
+use frame.Table
+use halt.{Halt, NEVER}
 use raw.here
 use regexp_code.{
     CLOSED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, STOPPED, Direct,
     MOST_TEXT, Program, UNSET, high_half, low_half
 }
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_match.{Here, STARTS, State, enter, follow_on}
+use regexp_match.{Handler, Here, STARTS, State, enter, follow_on, rows}
 use regexp_parse.{
     GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
 }
@@ -19,12 +21,16 @@ use space.Row
 use std.alloc.Arena
 
 const FUEL: u64 = 1 << 16
+const FUEL_AGAIN: u64 = 256
 const PORTION: u64 = 1 << 15
 const FEW: usize = 4
 
 pub const REFERENCES: u8 = 1
 pub const SPENT: u8 = 2
 pub const UNLIMITED: u8 = 4
+
+const ONCE: u8 = 0
+const ALWAYS: u8 = 1
 
 pub struct Traits {
     pub flags: u8
@@ -35,33 +41,39 @@ pub trait Patterns {
     fn traits(self) -> Traits
     fn mark(mut self, mark: u8)
     fn program(self, variant: u8) -> Program?
-    fn stop(mut self) -> bool
+    fn stop(mut self, halt: Halt) -> bool
 }
 
 @noinline
-pub fn begin<P: Patterns>(how: u64, re: P, mut s: State, text: [u8], start: usize) -> Found {
+pub fn begin<P: Patterns>(
+    how: u64,
+    re: P,
+    mut s: State,
+    d: Table<Handler>,
+    text: [u8],
+    start: usize
+) -> Found {
     let Some(program) = re.program((how % 8) as u8) else { return Found.wanting((how % 8) as u8) }
-    let wide = how & WIDE as u64 != 0
-    var at = start << wide as u32
+    var at = start << (how % 2) as u32
     if at > text.len { return MISS }
     if program.is_all_direct() && how & STICKY as u64 == 0 { become direct(program, text, at) }
-    if text.len / MOST_TEXT != 0 { return BROKEN }
-    let traits = re.traits()
-    if wide && traits.flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) { at -|= 2 }
-    s.fuel = FUEL >> (traits.marks & SPENT) as u32 * 4
-    become enter(how, program, mut s, Here { text, p: at })
+    if how % 2 != 0 && re.traits().flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) {
+        at -|= 2
+    }
+    become enter(how, program, mut s, d, Here { text, p: at })
 }
 
 @inline
 pub fn begin_in<P: Patterns>(room: Room, re: P, text: [u8], start: usize, how: u8) -> Found {
     if !room.is_open() { return CLOSED }
-    begin(how as u64, re, mut room.state(), text, start)
+    begin(how as u64, re, mut room.state(), rows(), text, start)
 }
 
 pub fn search<P: Patterns>(room: Room, mut re: P, text: [u8], start: usize, how: u8) -> Found {
+    if text.len >= MOST_TEXT { return BROKEN }
     let found = begin_in(room, re, text, start, how)
     if found.is_hit() || found.is_miss() { return found }
-    resume(room, mut re, text, start, how, found)
+    resume(room, mut re, text, start, how, found, NEVER)
 }
 
 @cold
@@ -72,7 +84,8 @@ pub fn resume<P: Patterns>(
     text: [u8],
     start: usize,
     how: u8,
-    left: Found
+    left: Found,
+    halt: Halt
 ) -> Found {
     if left.wanted() is Some(_) || !room.is_open() { return left }
     var found = if left == CLOSED { begin_in(room, re, text, start, how) } else { left }
@@ -80,13 +93,14 @@ pub fn resume<P: Patterns>(
         if !room.grow() { return BROKEN }
         found = begin_in(room, re, text, start, how)
     }
-    let refill = re.traits().marks & UNLIMITED != 0
-    found = follow(room, mut re, text, how, refill, found)
+    let refill = if re.traits().marks & UNLIMITED != 0 { ALWAYS } else { ONCE }
+    found = follow(room, mut re, text, refill, halt, found)
     if found == FUEL_SPENT {
         re.mark(SPENT)
         let guarded = how % 4 | GUARDED
         if re.program(guarded) is None { return Found.wanting(guarded) }
-        found = again(room, mut re, text, how)
+        found = again(room, mut re, text, how, halt)
+        if room.is_open() { room.state().fuel = FUEL_AGAIN }
     }
     room.settle()
     found
@@ -129,23 +143,25 @@ fn follow<P: Patterns>(
     room: Room,
     mut re: P,
     text: [u8],
-    how: u8,
-    refill: bool,
+    refill: u8,
+    halt: Halt,
     left: Found
 ) -> Found
     requires room.is_open()
 {
     var found = left
+    var refills = refill != ONCE || re.traits().marks & SPENT == 0
     loop {
         if found == FULL {
             if !room.grow() { return BROKEN }
         } else if found == STARTS_SPENT {
             room.state().starts = STARTS
-            if re.stop() { return STOPPED }
+            if re.stop(halt) { return STOPPED }
         } else if found == FUEL_SPENT {
-            if re.stop() { return STOPPED }
-            if !refill { return FUEL_SPENT }
-            room.state().fuel = PORTION + text.len as u64 / 64
+            if re.stop(halt) { return STOPPED }
+            if !refills { return FUEL_SPENT }
+            refills = refill == ALWAYS
+            room.state().fuel = if refills { PORTION + text.len as u64 / 64 } else { FUEL }
         } else {
             return found
         }
@@ -154,7 +170,7 @@ fn follow<P: Patterns>(
 }
 
 @cold
-fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8) -> Found
+fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8, halt: Halt) -> Found
     requires room.is_open()
 {
     let at = room.words()[0] as usize
@@ -178,7 +194,7 @@ fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8) -> Found
         found = begin_in(room, re, text, start, chosen)
         if found == CROWDED && !room.grow() { return BROKEN }
     }
-    found = follow(room, mut re, text, chosen, true, found)
+    found = follow(room, mut re, text, ALWAYS, halt, found)
     room.state().memo = Row.over(0, 0)
     room.forget(kept)
     found
@@ -251,7 +267,7 @@ impl Patterns for Regexp {
         if at >= self.programs.len { return None }
         Program.over(self.programs[at])
     }
-    fn stop(mut self) -> bool {
+    fn stop(mut self, _: Halt) -> bool {
         self.turns -|= 1
         self.turns == 0
     }

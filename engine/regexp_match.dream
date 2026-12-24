@@ -48,6 +48,9 @@ pub type Run = static fn(u64, Words, mut State, Table<Handler>, Here, Words) -> 
 
 pub struct Handler { run: Run }
 
+@inline
+pub fn rows() -> Table<Handler> { table_of(HANDLERS) }
+
 const NEAR: usize = 16
 const CLOSE: usize = 6
 const FEW: usize = 3
@@ -117,6 +120,7 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.Straight, op_straight),
         (Op.Restore, op_restore),
         (Op.PutBack, op_put_back),
+        (Op.Reset, op_reset),
         (Op.Save, op_save<0>),
         (Op.SaveSet, op_save<1>),
         (Op.Open, op_open),
@@ -241,11 +245,11 @@ fn is_full(s: State, top: Words) -> bool { unlikely(top.at >= s.limit) }
 
 pub fn follow_on(text: [u8], mut s: State) -> Found {
     if s.p > text.len { return BROKEN }
-    next(0, s.pc, mut s, table_of(HANDLERS), Here { text, p: s.p }, s.top)
+    next(0, s.pc, mut s, rows(), Here { text, p: s.p }, s.top)
 }
 
 @inline
-pub fn enter(how: u64, program: Program, mut s: State, h: Here) -> Found {
+pub fn enter(how: u64, program: Program, mut s: State, d: Table<Handler>, h: Here) -> Found {
     let (first, code, regs) = (s.first(), program.words(), program.regs())
     let unset: Simd<u64, 4> = Simd.splat(UNSET)
     store_lanes(first.at, unset)
@@ -269,7 +273,7 @@ pub fn enter(how: u64, program: Program, mut s: State, h: Here) -> Found {
     } else {
         code.on(HEADER)
     }
-    become next(0, pc, mut s, table_of(HANDLERS), h, top)
+    become next(0, pc, mut s, d, h, top)
 }
 
 @op
@@ -658,8 +662,8 @@ fn op_span_near<const K: usize>() {
 
 @op
 fn op_push_near<const K: usize>() {
-    let least = (pc.word(0) -% ((ANY_COUNT as u64) << 32)) as usize
-    if least <= NEAR && !is_full(s, top) {
+    let (least, most) = (low_half(pc.word(0)), high_half(pc.word(0)))
+    if least <= NEAR && (most < NEAR || most == ANY_COUNT as usize) && !is_full(s, top) {
         let (operand, set) = (high_half(i), pc.high(i))
         let text = h.text
         let first = letter! { 1, h }
@@ -683,12 +687,12 @@ fn op_push_near<const K: usize>() {
         {
             v = lanes_at! { text, p }
             stops = stops_of! { K, v, operand, set }
-            if stops.any() || text.len - p <= NEAR { break }
+            if stops.any() || text.len - p <= NEAR || most < NEAR { break }
             p += NEAR
             if p - h.p >= LONG_SPAN { to! { op_push<1> } }
         }
         let left = min(text.len - p, NEAR)
-        let n = min(stops.first(), left)
+        let n = min(min(stops.first(), left), most)
         let follow = pc.on(2).high(pc.word(1))
         let past = if p == h.p { least } else { 0 }
         let e = if n == left && follow.word(4) / END_BIT % 2 != 0 {
@@ -1088,8 +1092,9 @@ fn op_save<const SET: usize>() {
 @op
 fn op_open() {
     if is_full(s, top) { to! { full } }
-    let pair = s.reg(field_a(pc.word(0)))
-    let top = top.push(both(pair.word(0) as u32, pair.word(1) as u32), pc)
+    let pair = s.reg(field_a(i) & ~15)
+    top.put(0, pair.word(0))
+    let top = top.on(1).push(pair.word(1), pc)
     s.reg(field_a(i)).put(0, h.p as u64)
     let pc = pc.on(1)
     go! {}
@@ -1108,6 +1113,15 @@ fn op_put_back() {
         if n == 0 { break }
     }
     let top = at
+    undo! {}
+}
+
+@op
+fn op_reset() {
+    let (pair, top) = (s.reg(field_a(i)), top.back(1))
+    let (start, end) = (top.word(0), top.word(1))
+    pair.put(0, start)
+    pair.put(1, end)
     undo! {}
 }
 

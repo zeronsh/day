@@ -24,7 +24,7 @@ pub fn joined(a: [u32], b: [u32], join: Join) -> Set
     requires ascending(a) && ascending(b)
 {
     var out: Vec<u32> = []
-    var (i, j, inside) = (0usize, 0usize, false)
+    var (i, j) = (0usize, 0usize)
     while i < a.len || j < b.len
         invariant i <= a.len && j <= b.len
         invariant ascending(a) && ascending(b) && ascending(out)
@@ -32,18 +32,25 @@ pub fn joined(a: [u32], b: [u32], join: Join) -> Set
             (j < b.len implies out[k] < b[j])
         decreases a.len - i + (b.len - j)
     {
-        let (from_a, from_b) = (
-            i < a.len && (j >= b.len || a[i] <= b[j]),
-            j < b.len && (i >= a.len || b[j] <= a[i])
-        )
-        let at = if from_a { a[i] } else { b[j] }
-        if from_a { i += 1 }
-        if from_b { j += 1 }
-        let now = holds(join, i % 2 == 1, j % 2 == 1)
-        if now != inside {
-            out.push(at)
-            inside = now
+        let (in_a, in_b) = (i % 2 == 1, j % 2 == 1)
+        if i < a.len && (j >= b.len || a[i] < b[j]) {
+            let counts = holds(join, true, in_b) != holds(join, false, in_b)
+            loop
+                invariant i < a.len && j <= b.len && (j < b.len implies a[i] < b[j])
+                invariant ascending(a) && ascending(b) && ascending(out)
+                invariant forall k in 0..out.len: out[k] < a[i] && (j < b.len implies out[k] < b[j])
+                decreases a.len - i
+            {
+                if counts { out.push(a[i]) }
+                i += 1
+                if i >= a.len || j < b.len && a[i] >= b[j] { break }
+            }
+            continue
         }
+        let at = b[j]
+        if i < a.len && a[i] == at { i += 1 }
+        j += 1
+        if holds(join, i % 2 == 1, j % 2 == 1) != holds(join, in_a, in_b) { out.push(at) }
     }
     Set { edges: move out }
 }

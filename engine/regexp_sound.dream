@@ -176,10 +176,11 @@ impl Walk {
             return self.goes(pc + 1)
         }
         if is_op(i, Op.Open) {
-            self.must(is_op(w, Op.PutBack) && (a == field_a(w) || a == field_a(w) + 8))
+            self.must(is_op(w, Op.Reset) && a & ~15 == field_a(w))
             self.goes(pc)
             return self.goes(pc + 1)
         }
+        if is_op(i, Op.Reset) { return self.holds_registers(a, 2) }
         if is_op(i, Op.PutBack) {
             self.must(high >= 2 && high % 2 == 0)
             return self.holds_registers(a, high)

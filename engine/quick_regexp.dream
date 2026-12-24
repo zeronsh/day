@@ -69,28 +69,32 @@ fn op_matches_any() {
 }
 
 macro units_of(input: Tokens) -> Code {
-    let parts = input.parts(",")
-    let (s, wide) = (parts[0].clone(), parts[1].clone())
+    let s = input.parts(",")[0].clone()
     quote {
-        items_at<u8>(
-            if $s.is_slice() {
-                $s.to<Slice>().parent.bits +% ($s.to<Slice>().start << $wide)
-            } else {
-                $s.bits
-            } +% 16,
-            ($s.len as usize) << $wide
-        )
+        {
+            let wide = ($s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
+            let slice = $s.to<Slice>()
+            let at = if $s.is_slice() { slice.parent.bits +% (slice.start << wide) } else { $s.bits }
+            (items_at<u8>(at +% 16, ($s.len as usize) << wide), wide)
+        }
+    }
+}
+
+macro args_of(input: Tokens) -> Code {
+    let how = input.parts(",")[0].clone()
+    let (i, pc, r) = (Code.ident("i"), Code.ident("pc"), Code.ident("r"))
+    quote {
+        {
+            let f = $r.above($pc.second($i) as u64 + 4)
+            if $how == quick.STRING_MATCH { (f.get(1), f.get(0)) } else { (f.get(0), f.get(1)) }
+        }
     }
 }
 
 @op
 pub fn op_regexp_call<const HOW: u8>() {
-    let f = r.above(pc.second(i) as u64 + 4)
-    let argc = pc.third(i) as u64
-    let swapped = HOW == quick.STRING_MATCH
-    let matcher = f.get(if swapped { 1 } else { 0 })
-    let subject = f.get(if swapped { 0 } else { 1 })
-    if argc == 0 || (matcher.bits | subject.bits) & m != 0 { jump! { op_call_instead } }
+    let (matcher, subject) = args_of! { HOW }
+    if pc.third(i) == 0 || (matcher.bits | subject.bits) & m != 0 { jump! { op_call_instead } }
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let s: Gc<Text> = Gc.at(subject.bits)
     let fit = o.cell().kind == REGEXP &&
@@ -109,25 +113,26 @@ pub fn op_regexp_call<const HOW: u8>() {
         if tested { jump! { op_matches_any } }
         jump! { op_call_instead }
     }
-    let moves = p.has(STATEFUL)
-    let at = if moves { max(o.last_index.to_int(), 0) as usize } else { 0 }
-    let wide = (s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
-    let bytes = units_of! { s, wide }
+    let at = if p.has(STATEFUL) { max(o.last_index.to_int(), 0) as usize } else { 0 }
+    let (bytes, wide) = units_of! { s }
     let how = p.flags & STICKY | (if tested { 0 } else { CAPTURES }) | wide as u8 * WIDE
-    let found = begin_in(vm.regexps.room, Watched { p, halt: vm.halt() }, bytes, at, how)
+    let found = begin_in(vm.regexps.room, Watched { p }, bytes, at, how)
     let (d, t, m, acc) = (vm.handlers, TAG_INT, NOT_CELL, 0.0)
     let k = Regs { at: r.link(1).bits }
+    let (matcher, subject) = args_of! { HOW }
+    let (o, s): (Gc<RegExp>, Gc<Text>) = (Gc.at(matcher.bits), Gc.at(subject.bits))
+    let p = o.pattern
     if !found.is_hit() {
         if !found.is_miss() { jump! { op_call_instead } }
-        if moves { o.now().last_index = Value.int(0) }
+        if p.has(STATEFUL) { o.now().last_index = Value.int(0) }
         let last = if HOW == quick.REGEXP_TEST { FALSE } else { NULL }
         r.set(i.target(), last)
         let pc = pc.on(1)
         go! {}
     }
-    if moves { o.now().last_index = Value.int(found.end() as i32) }
+    if p.has(STATEFUL) { o.now().last_index = Value.int(found.end() as i32) }
     vm.regexps.told = Told { text: s.link(), pattern: p.link(), from: found.from() }
-    if tested {
+    if HOW == quick.REGEXP_TEST || pc.extra(i) as u32 & RESULT_TESTED != 0 {
         let last = TRUE
         r.set(i.target(), last)
         let pc = pc.on(1)
@@ -136,6 +141,7 @@ pub fn op_regexp_call<const HOW: u8>() {
     vm.pc = pc
     vm.base = r.at
     vm.top = r.above(pc.second(i) as u64 + 5 + pc.third(i) as u64).at
+    let (bytes, wide) = units_of! { s }
     let Ok(last) = try matched(mut vm, p, s, bytes, wide, found) else { jump! { op_unwind } }
     let (d, t, m, acc) = (vm.handlers, TAG_INT, NOT_CELL, 0.0)
     let k = Regs { at: r.link(1).bits }
@@ -184,7 +190,7 @@ pub fn op_string_replace() {
     let Some(text) = bytes_near(s) else { jump! { op_replace_any } }
     let p = o.pattern
     if p.has(STICKY) { jump! { op_replace_any } }
-    let re = Watched { p, halt: vm.halt() }
+    let re = Watched { p }
     let found = begin_in(vm.regexps.room, re, text, 0, if p.groups == 1 { 0 } else { CAPTURES })
     if !found.is_miss() {
         if !found.is_hit() { jump! { op_replace_any } }
