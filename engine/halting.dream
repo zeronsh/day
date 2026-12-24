@@ -57,6 +57,8 @@ pub fn stop_throw(mut vm: Vm) -> Thrown {
 fn stop_error(mut vm: Vm, message: str) -> Value
     fails Thrown
 {
+    vm.heap.disabled += 1
+    defer vm.heap.disabled -= 1
     let text = text_of_bytes(mut vm, message.bytes())?
     let proto = vm.protos.error
     error_new(mut vm, proto, text.value())?.value()

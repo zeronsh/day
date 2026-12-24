@@ -104,8 +104,8 @@ impl Error {
         if unsafe { raw::day_is_interrupt(vm, value.raw()) } {
             let text = value.inspect(scope);
             let (first, stack) = text.split_once('\n').unwrap_or((&text, ""));
-            let message = first.strip_prefix("Error: ").unwrap_or(first);
-            let kind = if message.starts_with("Time limit") { ErrorKind::TimeLimit } else { ErrorKind::Interrupted };
+            let timed = first.contains("Time limit") || !first.contains("Interrupted") && core.timed.get();
+            let (kind, message) = if timed { (ErrorKind::TimeLimit, "Time limit exceeded") } else { (ErrorKind::Interrupted, "Interrupted") };
             let mut error = Error::new(kind, "Error", message);
             error.0.stack = stack.into();
             return error;
@@ -123,14 +123,18 @@ impl Error {
                 let part = raw::day_get(vm, value.raw(), name.as_ptr());
                 if raw::day_typeof(vm, part) == raw::DAY_EXCEPTION {
                     raw::day_take_exception(vm);
-                    return String::new();
+                    return None;
                 }
-                Value::new(part).string(scope).unwrap_or_default()
+                Some(Value::new(part).string(scope).unwrap_or_default())
             };
-            error.0.name = part(c"name");
-            error.0.message = part(c"message");
-            let stack = part(c"stack");
-            error.0.stack = stack.find("\n    at ").map_or(String::new(), |at| stack[at + 1..].into());
+            let trace = |text: &str| text.find("\n    at ").map_or(String::new(), |at| text[at + 1..].into());
+            let (name, message, stack) = (part(c"name"), part(c"message"), part(c"stack"));
+            let told = if name.is_none() || message.is_none() || stack.is_none() { value.inspect(scope) } else { String::new() };
+            let first = told.split("\n    at ").next().unwrap_or_default();
+            let (told_name, told_message) = first.split_once(": ").filter(|(name, _)| name.chars().all(char::is_alphanumeric)).unwrap_or(("", first));
+            error.0.name = name.unwrap_or_else(|| told_name.into());
+            error.0.message = message.unwrap_or_else(|| told_message.into());
+            error.0.stack = trace(stack.as_ref().unwrap_or(&told));
         }
         if error.0.name.is_empty() && error.0.message.is_empty() {
             error.0.message = value.string(scope).unwrap_or_else(|| value.inspect(scope));

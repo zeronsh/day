@@ -387,6 +387,20 @@ fn limits() {
 }
 
 #[test]
+fn an_error_is_told_when_the_time_ends_with_it() {
+    let mut vm = Vm::new().unwrap();
+    vm.set_time_limit(Some(Duration::from_millis(20))).unwrap();
+    for part in ["name", "message", "stack"] {
+        let source = format!("{{ const late = new RangeError('late'); Object.defineProperty(late, '{part}', {{ get() {{ for (;;); }} }}); throw late }}");
+        let error = fails(&mut vm, &source);
+        assert_eq!(error.kind(), ErrorKind::Exception);
+        assert!(error.message().contains("late") || part == "message", "{error:?}");
+        assert!(error.name().ends_with("Error") && !error.message().contains('\n'), "{error:?}");
+    }
+    assert_eq!(fails(&mut vm, "throw new Proxy({}, { get() { for (;;); } })").message(), "[Proxy]");
+}
+
+#[test]
 fn numbers_out_of_all_measure() {
     let mut vm = Vm::new().unwrap();
     vm.enter(|scope| {

@@ -28,6 +28,7 @@ pub(crate) struct Core {
     pub console: RefCell<Option<Console>>,
     pub classes: RefCell<HashMap<TypeId, raw::day_ref>>,
     pub tasks: Tasks,
+    pub timed: Cell<bool>,
 }
 
 pub struct Vm {
@@ -84,6 +85,7 @@ impl Vm {
             console: RefCell::new(None),
             classes: RefCell::new(HashMap::new()),
             tasks: Tasks::default(),
+            timed: Cell::new(false),
         };
         Ok(Vm { core: NonNull::from(Box::leak(Box::new(core))) })
     }
@@ -150,6 +152,7 @@ impl Vm {
 pub(crate) fn set_time_limit(core: &Core, limit: Option<Duration>) -> Result<()> {
     let milliseconds = limit.map_or(0, |limit| (limit.as_micros().div_ceil(1000)).clamp(1, u64::MAX as u128) as u64);
     if unsafe { raw::day_set_time_limit(core.raw, milliseconds) } {
+        core.timed.set(limit.is_some());
         return Ok(());
     }
     Err(Error::new(ErrorKind::Create, "Error", "the thread that watches the time limit could not be started"))

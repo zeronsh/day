@@ -396,7 +396,8 @@ fn pace(vm: &mut Vm) -> Duration {
         assert_eq!(vm.enter(|scope| scope.eval("pace", work)?.to_number(scope)).unwrap(), 40_000.0);
         from.elapsed()
     };
-    (0..12).map(run).min().unwrap()
+    let from = Instant::now();
+    (0..12).take_while(|turn| *turn == 0 || from.elapsed() < Duration::from_millis(100)).map(run).min().unwrap()
 }
 
 fn live(world: &Arc<World>, pool: &Mutex<Vec<Plugin>>, seed: u64, until: Instant) {
