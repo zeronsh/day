@@ -1,0 +1,483 @@
+use chars.{Chars, surrogates}
+use unicode.{code_point_before, within}
+use unicode_data.{CANONICAL, CANONICAL_ROOM, CLASS_RUNS, COMPATIBLE, FORMS, MOST_PARTS, WHOLE_ROOM}
+use unicode_pack.Packed
+
+@derive(Eq, Clone, Debug, Sample)
+pub enum Form {
+    Nfc
+    Nfd
+    Nfkc
+    Nfkd
+}
+
+impl Form {
+    @inline
+    pub fn composes(self) -> bool { self == Nfc || self == Nfkc }
+    @inline
+    pub fn is_compatible(self) -> bool { self == Nfkc || self == Nfkd }
+}
+
+const LEAF: usize = 32
+const REACH: u32 = 0x30000
+const PAIRS: usize = 2048
+const RESTLESS: u16 = 0x8000
+const MARK: u16 = 0xff00
+const NOTHING: u32 = 0xffff_ffff
+
+const GAP: usize = 0
+const SHAPE: usize = 2
+const PART: usize = 4
+const CLASS_GAP: usize = 12
+const CLASS_LAST: usize = 13
+const CLASS: usize = 14
+const MODELS: usize = 15
+
+const PAIR: u32 = 1
+const EXCLUDED: u32 = 2
+const UNSTABLE: u32 = 3
+
+const ROOT: usize = 192
+
+pub struct Norm {
+    root: Vec<u8>
+    middles: Vec<u16>
+    leaves: Vec<u16>
+    parts: Vec<u16>
+    pairs: Vec<u16>
+    invariant root.len == ROOT && pairs.len == PAIRS
+    invariant forall i in 0..root.len: root[i] as usize * LEAF + LEAF <= middles.len
+    invariant forall i in 0..middles.len: middles[i] as usize * LEAF + LEAF <= leaves.len
+}
+
+struct Draft {
+    root: Vec<u8>
+    middles: Vec<u16>
+    leaves: Vec<u16>
+    parts: Vec<u16>
+    pairs: Vec<u16>
+    invariant root.len == ROOT && pairs.len == PAIRS
+    invariant middles.len >= LEAF && leaves.len >= LEAF && parts.len >= 1
+}
+
+@inline
+fn pair_slot(a: u32, b: u32) -> usize
+    ensures result < PAIRS
+{
+    ((a *% 0x9e37_79b1 ^ b *% 0x85eb_ca6b) / 0x20_0000) as usize
+}
+
+@inline
+fn is_syllable(c: u32) -> bool { c -% 0xac00 < 11172 }
+
+impl Draft {
+    fn finish(move self) -> Norm {
+        let Draft { root, middles, leaves, parts, pairs } = move self
+        var (root, middles) = (move root, move middles)
+        for i in 0..root.len
+            invariant root.len == ROOT && middles.len >= LEAF
+            invariant forall j in 0..i: root[j] as usize * LEAF + LEAF <= middles.len
+        {
+            if root[i] as usize * LEAF + LEAF > middles.len { root[i] = 0 }
+        }
+        for i in 0..middles.len
+            invariant leaves.len >= LEAF
+            invariant forall j in 0..i: middles[j] as usize * LEAF + LEAF <= leaves.len
+        {
+            if middles[i] as usize * LEAF + LEAF > leaves.len { middles[i] = 0 }
+        }
+        Norm {
+            root: move root,
+            middles: move middles,
+            leaves: move leaves,
+            parts: move parts,
+            pairs: move pairs
+        }
+    }
+
+    fn new(compatible: bool) -> Draft
+        needs Alloc
+    {
+        let (some, more, most) = if compatible { WHOLE_ROOM } else { CANONICAL_ROOM }
+        var (middles, leaves): (Vec<u16>, Vec<u16>) = ([], [])
+        middles.reserve(some * LEAF)
+        middles.resize(LEAF, 0)
+        leaves.reserve(more * LEAF)
+        leaves.resize(LEAF, 0)
+        var parts: Vec<u16> = []
+        parts.reserve(most)
+        parts.push(0)
+        var norm = Draft {
+            root: [0; ROOT],
+            middles: move middles,
+            leaves: move leaves,
+            parts: move parts,
+            pairs: [0; PAIRS]
+        }
+        var packed: Packed<MODELS> = Packed.new(FORMS)
+        var at = 0u32
+        for _ in 0..CLASS_RUNS {
+            at = at +% packed.number(CLASS_GAP)
+            let count = packed.number(CLASS_LAST) % 256 + 1
+            let class = packed.number(CLASS) as u16 % 256
+            for _ in 0..count {
+                norm.put(at, MARK + class)
+                at = at +% 1
+            }
+        }
+        for c in 0x1161..0x1176 { norm.put(c, MARK) }
+        for c in 0x11a8..0x11c3 { norm.put(c, MARK) }
+        var latest: [u32; MOST_PARTS] = [0; MOST_PARTS]
+        var moved: [u32; 2] = [0; 2]
+        var (gap, shape) = (0u32, 0u32)
+        for whole in [false, true] {
+            if whole && !compatible { break }
+            at = 0
+            for _ in 0.. if whole { COMPATIBLE } else { CANONICAL } {
+                gap = packed.number(GAP + min(gap, 1) as usize)
+                at = at +% gap
+                shape = packed.number(SHAPE + min(shape, 1) as usize)
+                let count =
+                    min((if whole { shape } else { min(shape, 1) }) as usize + 1, MOST_PARTS)
+                let start = norm.parts.len
+                norm.parts.push(0)
+                var planes = 0u32
+                for i in 0..count {
+                    let later = min(i, 1)
+                    let model =
+                        PART + later * 4 + min(count - 1, 1) * 2 + min(moved[later], 1) as usize
+                    let coded = packed.number(model)
+                    moved[later] = coded
+                    latest[i] = latest[i] +% (if coded % 2 == 0 { coded / 2 } else { ~(coded / 2) })
+                    norm.parts.push((latest[i] % 0x10000) as u16)
+                    let plane = latest[i] / 0x10000 % 16
+                    planes = if i == 0 { plane * 0x1100 } else { planes % 0x1000 + plane * 0x1000 }
+                }
+                norm.parts[start] = (planes % 0x10000) as u16 | count as u16
+                let stable = !whole && (shape == PAIR || shape == UNSTABLE && !compatible)
+                norm.put(at, start as u16 % RESTLESS + if stable { 0 } else { RESTLESS })
+                if !whole && count == 2 && shape != EXCLUDED {
+                    norm.parts.push((at % 0x10000) as u16)
+                    norm.pair(start as u16, latest[0], latest[1])
+                }
+                at = at +% 1
+            }
+        }
+        norm
+    }
+
+    fn pair(mut self, start: u16, a: u32, b: u32)
+        needs Alloc
+    {
+        self.put(b, MARK, true)
+        var slot = pair_slot(a, b)
+        for _ in 0..PAIRS {
+            if self.pairs[slot] == 0 { break }
+            slot = (slot + 1) % PAIRS
+        }
+        self.pairs[slot] = start
+    }
+
+    fn put(mut self, c: u32, value: u16, only_empty: bool = false)
+        needs Alloc
+    {
+        if c >= REACH { return }
+        let c = c as usize
+        if self.root[c / 1024] == 0 {
+            self.root[c / 1024] = (self.middles.len / LEAF) as u8
+            self.middles.resize(self.middles.len + LEAF, 0)
+        }
+        let middle = self.root[c / 1024] as usize * LEAF + c / LEAF % LEAF
+        if self.middles[middle] == 0 {
+            self.middles[middle] = (self.leaves.len / LEAF) as u16
+            self.leaves.resize(self.leaves.len + LEAF, 0)
+        }
+        let leaf = self.middles[middle] as usize * LEAF + c % LEAF
+        if self.leaves[leaf] == 0 || !only_empty { self.leaves[leaf] = value }
+    }
+}
+
+impl Norm {
+    @noinline
+    pub fn new(compatible: bool) -> Norm
+        needs Alloc
+    {
+        Draft.new(compatible).finish()
+    }
+
+    @inline
+    fn value(self, c: u32) -> u16 {
+        if c >= REACH { return 0 }
+        let c = c as usize
+        let middle = self.middles[self.root[c / 1024] as usize * LEAF + c / LEAF % LEAF]
+        self.leaves[middle as usize * LEAF + c % LEAF]
+    }
+
+    @inline
+    fn rests(self, c: u32, composes: bool) -> bool {
+        let v = self.value(c)
+        if composes { v < RESTLESS } else { v == 0 && !is_syllable(c) }
+    }
+
+    fn compose(self, a: u32, b: u32) -> u32 {
+        if a -% 0x1100 < 19 && b -% 0x1161 < 21 {
+            return 0xac00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28
+        }
+        if is_syllable(a) && (a - 0xac00) % 28 == 0 && b -% 0x11a8 < 27 { return a + (b - 0x11a7) }
+        var slot = pair_slot(a, b)
+        for _ in 0..PAIRS {
+            let start = self.pairs[slot] as usize
+            if start == 0 || start + 4 > self.parts.len { break }
+            let head = self.parts[start]
+            if self.parts[start + 1] as u32 == a % 0x10000 &&
+                self.parts[start + 2] as u32 == b % 0x10000 &&
+                head as u32 / 0x1000 == b / 0x10000 &&
+                head as u32 / 256 % 16 == a / 0x10000
+            {
+                return a / 0x10000 * 0x10000 + self.parts[start + 3] as u32
+            }
+            slot = (slot + 1) % PAIRS
+        }
+        NOTHING
+    }
+}
+
+struct Run {
+    composes: bool
+    starter: u32 = NOTHING
+    place: usize = 0
+    end: usize = 0
+    kept: u32 = 0
+    lowest: u32 = NOTHING
+    marks: Vec<u32> = []
+}
+
+@inline
+fn put_point(mut out: Vec<u16>, c: u32)
+    needs Alloc
+{
+    if c < 0x10000 || c >= 0x110000 { return out.push(c as u16) }
+    let (lead, trail) = surrogates(c)
+    out.push(lead)
+    out.push(trail)
+}
+
+impl Run {
+    fn settle(mut self, norm: Norm, mut out: Vec<u16>)
+        needs Alloc
+    {
+        var class = self.lowest
+        while class < 256 {
+            var next = NOTHING
+            for i in 0..self.marks.len {
+                let mark = self.marks[i]
+                let other = mark / 0x100_0000
+                if other == class {
+                    let c = mark % 0x100_0000
+                    if self.starter != NOTHING && self.kept != class {
+                        let both = norm.compose(self.starter, c)
+                        if both != NOTHING {
+                            self.starter = both
+                            continue
+                        }
+                    }
+                    self.kept = class
+                    put_point(mut out, c)
+                } else if other > class {
+                    next = min(next, other)
+                }
+            }
+            class = next
+        }
+        self.marks.clear()
+        self.lowest = NOTHING
+    }
+
+    fn finish(mut self, norm: Norm, mut out: Vec<u16>)
+        needs Alloc
+    {
+        self.settle(norm, mut out)
+        let c = self.starter
+        if c == NOTHING { return }
+        self.starter = NOTHING
+        if self.place >= out.len { return }
+        if c < 0x10000 || c >= 0x110000 {
+            out[self.place] = c as u16
+        } else if self.place + 1 < out.len {
+            let (lead, trail) = surrogates(c)
+            out[self.place] = lead
+            out[self.place + 1] = trail
+        }
+    }
+
+    fn take(mut self, norm: Norm, c: u32, mut out: Vec<u16>)
+        needs Alloc
+    {
+        if is_syllable(c) {
+            let s = c - 0xac00
+            self.start(norm, 0x1100 + s / 588, mut out)
+            self.start(norm, 0x1161 + s % 588 / 28, mut out)
+            if s % 28 != 0 { self.start(norm, 0x11a7 + s % 28, mut out) }
+            return
+        }
+        let value = norm.value(c)
+        if value == 0 || value == MARK { return self.start(norm, c, mut out) }
+        if value > MARK {
+            let class = (value - MARK) as u32
+            self.lowest = min(self.lowest, class)
+            self.marks.push(class * 0x100_0000 + c % 0x100_0000)
+            return
+        }
+        let start = (value % RESTLESS) as usize
+        let head = norm.parts[start] as u32
+        self.take(norm, head / 256 % 16 * 0x10000 + norm.parts[start + 1] as u32, mut out)
+        for i in 2..(head % 256) as usize + 1 {
+            self.take(norm, head / 0x1000 * 0x10000 + norm.parts[start + i] as u32, mut out)
+        }
+    }
+
+    fn start(mut self, norm: Norm, c: u32, mut out: Vec<u16>)
+        needs Alloc
+    {
+        self.settle(norm, mut out)
+        if self.composes {
+            if self.starter != NOTHING && out.len == self.end {
+                let both = norm.compose(self.starter, c)
+                if both != NOTHING {
+                    self.starter = both
+                    return
+                }
+            }
+            self.finish(norm, mut out)
+            self.starter = c
+            self.place = out.len
+            self.kept = 0
+        }
+        put_point(mut out, c)
+        self.end = out.len
+    }
+}
+
+const SURE: [[(u16, u16); 4]; 4] = [
+    [(0, 0x300), (0x388, 0xfb), (0x309b, 0x75d4), (0xac00, 0x2ba4)],
+    [(0, 0xc0), (0x400, 0), (0x3400, 0x6c00), (0xac00, 0)],
+    [(0, 0xa0), (0x400, 0x83), (0x3400, 0x6c00), (0xac00, 0x2ba4)],
+    [(0, 0xa0), (0x400, 0), (0x3400, 0x6c00), (0xac00, 0)]
+]
+
+@inline
+fn is_sure(u: u16, form: Form) -> bool {
+    for (first, count) in SURE[form as usize] { if u -% first < count { return true } }
+    false
+}
+
+@inline
+fn all_sure(x: Simd<u16, 16>, form: Form) -> bool {
+    var sure: Simd<u16, 16> = Simd.splat(0)
+    for (first, count) in SURE[form as usize] { sure = sure | within(x, first, count) }
+    sure.all()
+}
+
+pub fn surely_normal(text: Chars, form: Form, from: usize = 0) -> usize
+    ensures result <= text.len()
+{
+    var i = min(from, text.len())
+    match text {
+        Narrow(s) => {
+            if form == Nfc { return s.len }
+            let low: u8 = if form == Nfd { 0xc0 } else { 0xa0 }
+            while s.len - i >= 32
+                invariant i <= s.len
+                decreases s.len - i
+            {
+                let x: Simd<u8, 32> = Simd.load(s[i..])
+                if x.lanes_ge(Simd.splat(low)).any() { break }
+                i += 32
+            }
+            while i < s.len && s[i] < low
+                invariant i <= s.len
+                decreases s.len - i
+            {
+                i += 1
+            }
+        }
+        Wide(s) => {
+            while s.len - i >= 16
+                invariant i <= s.len
+                decreases s.len - i
+            {
+                if !all_sure(Simd.load(s[i..]), form) { break }
+                i += 16
+            }
+            while i < s.len && is_sure(s[i], form)
+                invariant i <= s.len
+                decreases s.len - i
+            {
+                i += 1
+            }
+        }
+    }
+    i
+}
+
+impl Norm {
+    pub fn normal_prefix(self, text: Chars, form: Form, from: usize = 0) -> usize
+        ensures result <= text.len()
+    {
+        var i = min(from, text.len())
+        while i < text.len()
+            invariant i <= text.len()
+            decreases text.len() - i
+        {
+            let near = i
+            let sure = surely_normal(text, form, i)
+            i = max(sure, i)
+            while i < text.len() && i - near < 32
+                invariant i >= near && i <= text.len()
+                decreases text.len() - i
+            {
+                let (c, size) = text.code_point(i)
+                if !self.rests(c, form.composes()) { return i }
+                i += size
+            }
+        }
+        i
+    }
+
+    pub fn normalize(self, text: Chars, form: Form, mut out: Vec<u16>)
+        needs Alloc
+    {
+        out.reserve(text.len())
+        var run = Run { composes: form.composes() }
+        var i = 0usize
+        while i < text.len()
+            invariant i <= text.len()
+            decreases text.len() - i
+        {
+            let still = max(self.normal_prefix(text, form, i), i)
+            var from = still
+            if run.composes && still > i && still < text.len() {
+                from = match text {
+                    Narrow(_) => still - 1
+                    Wide(s) => still - code_point_before(s, still).1
+                }
+                from = max(from, i)
+            }
+            match text {
+                Narrow(s) => for b in s[i..from] { out.push(b as u16) }
+                Wide(s) => out.extend(s[i..from])
+            }
+            i = from
+            while i < text.len()
+                invariant i <= text.len()
+                decreases text.len() - i
+            {
+                let (c, size) = text.code_point(i)
+                if i > still && self.rests(c, run.composes) { break }
+                run.take(self, c, mut out)
+                i += size
+            }
+            run.finish(self, mut out)
+        }
+    }
+}

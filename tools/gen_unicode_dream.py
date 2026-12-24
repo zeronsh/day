@@ -39,7 +39,7 @@ folded = {int(f[0], 16): int(f[2], 16) for f in rows('CaseFolding.txt') if f[1] 
 has = {}
 for name in ('PropList.txt', 'DerivedCoreProperties.txt', 'DerivedNormalizationProps.txt'):
     for f in rows(name):
-        if len(f) == 2 or f[1] == 'NFKC_QC':
+        if len(f) == 2 or f[1] in ('NFC_QC', 'NFKC_QC'):
             a, b = span(f[0])
             has.setdefault('+'.join(f[1:]), set()).update(range(a, b + 1))
 del lower[0x130]
@@ -195,7 +195,7 @@ RATE, HALF, SLOTS = 4, 2048, 128
 
 class Coder:
     def __init__(self):
-        self.odds, self.low, self.range, self.shifts = {}, 0, 0xffffffff, 0
+        self.odds, self.low, self.range, self.shifts, self.log = {}, 0, 0xffffffff, 0, []
     def bit(self, slot, b):
         p = HALF if slot is None else self.odds.get(slot, HALF)
         bound = (self.range >> 12) * p
@@ -213,6 +213,7 @@ class Coder:
             self.range <<= 8
             self.shifts += 1
     def number(self, model, v):
+        self.log.append((model, v))
         base = model * SLOTS
         self.bit(base, int(v != 0))
         if v == 0:
@@ -231,8 +232,52 @@ class Coder:
     def bytes(self):
         return self.low.to_bytes(self.shifts + 4, 'big').rstrip(b'\0')
 
+class Decoder:
+    def __init__(self, data):
+        self.odds, self.range, self.at = {}, 0xffffffff, 4
+        self.data = data + bytes(8)
+        self.code = int.from_bytes(self.data[:4], 'big')
+    def bit(self, slot):
+        p = HALF if slot is None else self.odds.get(slot, HALF)
+        bound = (self.range >> 12) * p
+        b = self.code >= bound
+        if b:
+            self.code -= bound
+            self.range -= bound
+            p -= p >> RATE
+        else:
+            self.range = bound
+            p += 4096 - p >> RATE
+        if slot is not None:
+            self.odds[slot] = p
+        for _ in range(2):
+            if self.range < 1 << 24:
+                self.range <<= 8
+                self.code = self.code << 8 | self.data[self.at]
+                self.at += 1
+        assert self.code < self.range and self.range >> 24
+        return int(b)
+    def number(self, model):
+        base, node, v = model * SLOTS, 1, 1
+        if not self.bit(base):
+            return 0
+        for _ in range(5):
+            node = node * 2 + self.bit(base + node)
+        for _ in range(node - 33):
+            v = v * 2 + self.bit(base + 32 + (node - 32) * 4 + v if v < 4 else None)
+        return v
+
 GAP, SHAPE, PART, CLASS_GAP, CLASS_LAST, CLASS = 0, 2, 4, 12, 13, 14
-SINGLE, PAIR, EXCLUDED, UNSTABLE = 0, 1, 2, 3
+SINGLE, PAIR, EXCLUDED, UNSTABLE, RESTLESS = 0, 1, 2, 3, 4
+
+def pair_shape(c):
+    if c in excluded:
+        return EXCLUDED
+    if c in has['NFC_QC+M']:
+        return RESTLESS
+    assert c not in has['NFC_QC+N'] and c not in has['NFKC_QC+M']
+    return UNSTABLE if c in has['NFKC_QC+N'] else PAIR
+
 coder = Coder()
 class_runs = []
 for c in sorted(combining):
@@ -251,6 +296,7 @@ excluded = has['Full_Composition_Exclusion']
 canonical = [c for c in sorted(decomposition) if not decomposition[c][0]]
 compatible = [c for c in sorted(decomposition) if decomposition[c][0]]
 shape, gap, moved = 0, 0, [0, 0]
+assert all(len({t >> 16 for t in ts[1:]}) < 2 for _, ts in decomposition.values())
 MOST_PARTS = max(len(t) for _, t in decomposition.values())
 latest = [0] * MOST_PARTS
 for group in (canonical, compatible):
@@ -264,7 +310,7 @@ for group in (canonical, compatible):
         if not compat:
             assert now < 2
             if now:
-                now = EXCLUDED if c in excluded else UNSTABLE if c in has.get('NFKC_QC+N', ()) else PAIR
+                now = pair_shape(c)
             else:
                 assert c in excluded
         coder.number(SHAPE + min(shape, 1), now)
@@ -276,14 +322,16 @@ for group in (canonical, compatible):
             coder.number(PART + later * 4 + min(len(target) - 1, 1) * 2 + min(moved[later], 1), coded)
             latest[i], moved[later] = t, coded
 packed = coder.bytes()
+decoder = Decoder(packed)
+assert all(decoder.number(model) == v for model, v in coder.log)
 
 seconds = {t[1] for c, (k, t) in decomposition.items() if not k and len(t) == 2 and c not in excluded}
 
-def blocks(keys):
-    return len({k >> 5 for k in keys})
+seconds |= {*range(0x1161, 0x1176), *range(0x11a8, 0x11c3)}
 
-def units(entries):
-    return sum(2 + (c > 0xffff) + sum(1 + (t > 0xffff) for t in decomposition[c][1]) for c in entries)
+def places(entries):
+    keys = set(entries) | set(combining) | seconds
+    return len({k >> 10 for k in keys}) + 1, len({k >> 5 for k in keys}) + 1, sum(1 + len(decomposition[c][1]) + (not decomposition[c][0] and len(decomposition[c][1]) == 2 and c not in excluded) for c in entries) + 1
 
 out = []
 
@@ -309,12 +357,10 @@ emit('LONGER_FIRST', 'u16', [special[c][0] for c in sorted(special)])
 emit('LONGER_REST', 'u8', [tails.index(tuple((special[c] + [0])[1:3])) for c in sorted(special)])
 emit('LONGER_TAILS', '(u16, u16)', [f'({a}, {b})' for a, b in tails])
 emit('FORMS', 'u8', packed)
-for name, value in (('CLASS_RUNS', len(class_runs)), ('CANONICAL', len(canonical)), ('COMPATIBLE', len(compatible)),
-                    ('CANONICAL_PAIRS', sum(len(decomposition[c][1]) == 2 and c not in excluded for c in canonical)),
-                    ('CANONICAL_BLOCKS', blocks(set(canonical) | set(combining) | seconds)),
-                    ('ALL_BLOCKS', blocks(set(decomposition) | set(combining) | seconds)),
-                    ('CANONICAL_UNITS', units(canonical)), ('ALL_UNITS', units(decomposition))):
+for name, value in (('CLASS_RUNS', len(class_runs)), ('CANONICAL', len(canonical)), ('COMPATIBLE', len(compatible)), ('MOST_PARTS', MOST_PARTS)):
     out.append(f'pub const {name}: usize = {value}')
+for name, entries in (('CANONICAL_ROOM', canonical), ('WHOLE_ROOM', decomposition)):
+    out.append(f'pub const {name}: (usize, usize, usize) = {places(entries)}')
 open(out_path, 'w').write('\n'.join(out) + '\n')
 sizes = dict(categories=len(data), starts=len(starts) * 4, cases=len(runs) * 6, longer=len(special) * 5 + len(tails) * 4, forms=len(packed))
 print(sizes, sum(sizes.values()), out[-8:])

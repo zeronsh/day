@@ -1,4 +1,5 @@
 use chars.{Chars, surrogates}
+use unicode_norm.{Form, Norm}
 use unicode.{
     canonicalize, category, change_case, fold, is_id_continue, is_id_start, is_space,
     narrow_upper_wide, wide_case
@@ -75,9 +76,55 @@ fn every_code_point(mut out: Vec<u8>)
     Out.write(out)
 }
 
-fn main()
+fn units_of(line: str) -> Vec<u16>
+    needs Alloc
+{
+    var units: Vec<u16> = []
+    var n = 0u32
+    for b in line.bytes() {
+        if b == b'.' {
+            units.push(n as u16)
+            n = 0
+        } else {
+            n = n % 0x1000 * 16 + (if b >= b'a' { b - b'a' + 10 } else { b -% b'0' }) as u32
+        }
+    }
+    units
+}
+
+fn every_form(text: str, mut out: Vec<u8>)
     needs Alloc, Out
 {
+    let norms = [Norm.new(false), Norm.new(true)]
+    for line in text.lines() {
+        let units = units_of(line)
+        for (i, form) in [Form.Nfc, Nfd, Nfkc, Nfkd].iter().enumerate() {
+            var made: Vec<u16> = []
+            norms[i / 2].normalize(Wide(units), form, mut made)
+            put_units(mut out, made)
+        }
+        for up in [false, true] {
+            var to: Vec<u16> = [0; units.len * 3]
+            let made = wide_case(units, up, mut to)
+            put_units(mut out, to[..min(made.len, to.len)])
+        }
+        out.push(b'\n')
+        if out.len > 1 << 16 {
+            Out.write(out)
+            out.clear()
+        }
+    }
+    Out.write(out)
+}
+
+fn main(args: [str])
+    needs Alloc, Out, Fs
+    fails IoError
+{
     var out: Vec<u8> = []
-    every_code_point(mut out)
+    if args.at(1) is Some(path) {
+        every_form(Fs.read_text(path)?, mut out)
+    } else {
+        every_code_point(mut out)
+    }
 }
