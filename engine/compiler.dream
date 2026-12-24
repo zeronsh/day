@@ -46,6 +46,7 @@ pub const REFERENCE_ERROR: u32 = 1
 const TOO_DEEP: str = "Maximum nesting depth exceeded"
 const TOO_MANY_VARIABLES: str = "Function has too many variables"
 const MOST_INTERNED: usize = 64
+const COPIES_FROM: usize = 0x40_0000
 
 pub struct Patch {
     pub label: u32
@@ -161,6 +162,21 @@ pub struct Gen {
     pub last_bound: u32 = NONE
 }
 
+impl Gen {
+    @noinline
+    fn roomy(span: usize) -> Gen
+        needs Alloc
+    {
+        Gen {
+            code: roomy(span, 4)
+            k: roomy(span, 16)
+            lines: roomy(span, 4)
+            labels: roomy(span, 16)
+            patches: roomy(span, 32)
+        }
+    }
+}
+
 pub struct Refusal {
     pub pos: u32
     pub message: str
@@ -236,6 +252,11 @@ impl Compiler {
         if self.r.defers { self.unit.waiting = roomy(span, 128) }
         self.unit.texts = roomy(span, 32)
         self.last = place(self.unit.texts) as usize
+        if span >= COPIES_FROM {
+            self.gens.push(Gen.roomy(span))
+            self.gens.push(Gen.roomy(span))
+            swap(mut self.g, mut self.gens[0])
+        }
         if self.r.too_deep {
             self.g.pos = self.r.func_of(root).pos
             return self.refuse(TOO_DEEP)

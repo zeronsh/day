@@ -1,4 +1,5 @@
 use layout.{Cell, Link, Source}
+use parser.MOSTLY_CALLED
 use vm.Vm
 
 const SLACK: i64 = 0x20_0000
@@ -33,6 +34,11 @@ impl Later {
         self.used = used
         used < self.most
     }
+}
+
+pub fn later_fits(vm: Vm, bytes: u64, weight: usize) -> bool {
+    bytes < MOSTLY_CALLED as u64 ||
+        vm.heap.total() +| vm.heap.young +| weight as i64 +| bytes as i64 <= vm.later.highest
 }
 
 pub fn later_keep(mut vm: Vm, later: Later) {

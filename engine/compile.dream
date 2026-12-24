@@ -10,7 +10,7 @@ use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use nested.own_length
 use raw.{held_at, here, place}
-use later.{Later, later_check, later_drop, later_keep, later_leaves}
+use later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
@@ -159,7 +159,11 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     let made = made_of(mut vm, source, Options { ..options, stack, room: mark.room() }) catch {
         e => fail refused(mut vm, source, e)
     }
-    if made.rest is Some(_) && mark.room() == PLACE && source.bytes <= KEPT_MOST {
+    if made.rest is Some(_) &&
+        mark.room() == PLACE &&
+        source.bytes <= KEPT_MOST &&
+        later_fits(vm, source.bytes, made.weight())
+    {
         return kept_load(mut vm, move made, source, mark)?
     }
     room_back(mark, made.from, made.done)
