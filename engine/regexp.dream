@@ -1,4 +1,5 @@
 use bounds.Bounds
+use regexp_parse.IGNORE_CASE
 use here.here
 use regexp_code.{
     CLOSED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, STOPPED, Direct, HEADER,
@@ -421,11 +422,29 @@ test "what must hold between runs"(picks: [u8], bits: u8, letters: [u8], from: u
 
 test "runs are what a search finds one after the other"(which: u8, letters: [u8], from: u8) {
     if letters.len > 200 { return }
-    let patterns: [str] = ["a", "[ab]", "[ab]+", "\\w+", "[^a]", "\\W+", "[^\\n]+", "é", "."]
-    let pattern = patterns[which as usize % 9]
-    var re = Regexp.new(pattern.bytes(), 0, 0) catch { _ => panic("no pattern") }
+    let patterns: [str] = [
+        "a",
+        "[ab]",
+        "[ab]+",
+        "\\w+",
+        "[^a]",
+        "\\W+",
+        "[^\\n]+",
+        "é",
+        ".",
+        "aa",
+        "aba",
+        "ab",
+        "aab",
+        "bbbb",
+        "aaaaaaaaa",
+        "abababababababababab"
+    ]
+    let pattern = patterns[which as usize % 16]
+    let flags = if which >= 128 { IGNORE_CASE } else { 0 }
+    var re = Regexp.new(pattern.bytes(), flags, 0) catch { _ => panic("no pattern") }
     var text: Vec<u8> = []
-    for l in letters { text.push(b"aaaaaaaabbbcccc \n_1\xe9z"[l as usize % 21]) }
+    for l in letters { text.push(b"aaaaaaaabbbcccc \n_1\xe9zAB"[l as usize % 23]) }
     let code = if re.program(0) is Some(found) { found.code.to_vec() } else { [] }
     let Some(program) = Program.over(code) else { return }
     var at = min(from as usize, text.len)
@@ -435,6 +454,14 @@ test "runs are what a search finds one after the other"(which: u8, letters: [u8]
     var room = Room {}
     room.open()
     defer room.close()
+    let first = search(room, mut re, text, at, 0)
+    if first.is_hit() {
+        var plain = Runs.over(text, program, at) else { panic("no runs") }
+        var later = Runs.after(text, program, first) else { panic("no runs") }
+        expect later.measured() == measured
+        while plain.next() is Some(it) { expect later.next() == Some(it) }
+        expect later.next() is None
+    }
     loop {
         let found = search(room, mut re, text, at, 0)
         let Some((from, end)) = runs.next() else {

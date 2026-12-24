@@ -1,10 +1,10 @@
-use regexp_code.{Program, low_half}
-use regexp_scan.{equals_word, members_word}
+use regexp_code.{Found, Program, TEXT_WORDS, low_half}
+use regexp_scan.{Pair, equals_word, members_word, pair_at, pairs_word, same_text}
 
 const WORD: usize = 64
 
 @derive(Eq)
-pub enum Shape { Letter, Unit, Run }
+pub enum Shape { Letter, Unit, Run, Words }
 
 pub struct Runs {
     text: [u8]
@@ -15,6 +15,10 @@ pub struct Runs {
     base: usize
     edges: u64
     inside: bool = false
+    free: usize = 0
+    ready: bool = false
+    len: u32 = 0
+    pair: Pair = Pair {}
     invariant base <= text.len && x <= 0xffff_ffff
 }
 
@@ -30,10 +34,14 @@ impl Runs {
         } else if program.is_letter() {
             letter = code[x + 1] as u8
             Shape.Letter
+        } else if program.is_direct(Text) && x <= 0xffff_0000 {
+            Shape.Words
         } else {
             return None
         }
-        var w = Runs { text, code, x, shape, letter, base: from, edges: 0 }
+        let len = if shape == Words { code[x + 3] as u32 } else { 0 }
+        var w = Runs { text, code, x, shape, letter, base: from, edges: 0, len }
+        if shape == Words { w.pair = pair_at(code, x) }
         w.load()
         Some(w)
     }
@@ -42,7 +50,11 @@ impl Runs {
         ensures self.base == old(self.base) && self.text.len == old(self.text.len)
     {
         if self.shape == Letter {
-            self.edges = equals_word(self.text, self.base, self.letter)
+            self.edges = equals_word(self.text, self.base, self.letter, 0)
+            return
+        }
+        if self.shape == Words {
+            self.edges = pairs_word(self.text, self.base, self.pair)
             return
         }
         let word = members_word(self.text, self.base, self.code, self.x)
@@ -70,11 +82,62 @@ impl Runs {
     }
     @inline
     pub fn next(mut self) -> (usize, usize)? {
+        if self.shape == Words {
+            if self.ready {
+                self.ready = false
+                return Some((self.base - self.len as usize, self.base))
+            }
+            return self.word()
+        }
         let from = self.edge()
         if from >= self.text.len { return None }
         Some((from, if self.shape == Run { self.edge() } else { from + 1 }))
     }
+    @noinline
+    fn word(mut self) -> (usize, usize)?
+        ensures result is Some(it) implies it.0 <= it.1 && it.1 <= self.text.len
+    {
+        let (n, x) = (self.len as usize, min(self.x, 0xffff_0000) + TEXT_WORDS)
+        loop {
+            if self.edges == 0 {
+                if self.text.len - self.base <= WORD { return None }
+                self.base += WORD
+                self.edges = pairs_word(self.text, self.base, self.pair)
+                continue
+            }
+            let from =
+                self.base + min(self.edges.trailing_zeros() as usize, self.text.len - self.base)
+            self.edges &= self.edges -% 1
+            if self.text.len - from < n { return None }
+            if from >= self.free && same_text(self.text, from, n, self.code, x) {
+                self.free = from + n
+                return Some((from, from + n))
+            }
+        }
+    }
+    pub fn spotted(mut self, mut spots: [u32]) -> usize
+        ensures result <= spots.len
+    {
+        if self.shape != Words { return 0 }
+        var kept = 0usize
+        while kept < spots.len
+            invariant kept <= spots.len
+        {
+            let Some((from, _)) = self.next() else { break }
+            spots[kept] = from as u32
+            kept += 1
+        }
+        kept
+    }
+    pub fn after(text: [u8], program: Program, found: Found) -> Runs? from (text, program) {
+        let whole = program.is_direct(Text) && !program.is_letter()
+        var w = Runs.over(text, program, if whole { found.end() } else { found.from() })?
+        w.ready = whole
+        Some(w)
+    }
+    pub fn width(self) -> usize { self.len as usize }
     pub fn measured(self) -> (usize, usize) {
+        if self.shape == Words { return self.counted() }
         var w = Runs {
             text: self.text
             code: self.code
@@ -97,5 +160,23 @@ impl Runs {
             w.base += WORD
         }
         (if self.shape == Run { count } else { units }, units)
+    }
+    fn counted(self) -> (usize, usize) {
+        var w = Runs {
+            text: self.text
+            code: self.code
+            x: self.x
+            shape: self.shape
+            letter: self.letter
+            base: self.base
+            edges: self.edges
+            free: self.free
+            ready: self.ready
+            len: self.len
+            pair: self.pair
+        }
+        var count = 0usize
+        while w.next() is Some(_) { count +%= 1 }
+        (count, count *% self.len as usize)
     }
 }

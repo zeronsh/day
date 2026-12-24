@@ -4,7 +4,8 @@ use elements.nothing
 use layout.{Cell, Gc, Object, REGEXP, RegExp, STRING, Text, Thrown}
 use quick
 use regexp_parse.{GLOBAL, STICKY}
-use regexps.{EXEC, MATCH, is_found, is_plain, is_whole, regexp_quick, search_open}
+use regexp_replace.replace_ours
+use regexps.{EXEC, MATCH, REPLACE, is_found, is_plain, is_whole, regexp_quick, search_open}
 use std.cpu.{likely, unlikely}
 use step
 use step.{go, jump, op, slow_set, sync}
@@ -100,6 +101,37 @@ pub fn op_regexp_call<const HOW: u8>() {
     match try run(mut vm, o, s, HOW, tested) {
         Ok(v) => {
             let v = if v == FALSE { miss } else { v }
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+@noinline
+pub fn op_string_replace() {
+    let f = r.above(i.b() as u64 + 4)
+    if i.c() < 2 { jump! { op_call_native } }
+    let (subject, matcher, with) = (f.get(0), f.get(1), f.get(2))
+    if (subject.bits | matcher.bits | with.bits) & m != 0 { jump! { op_call_native } }
+    let s: Gc<Text> = Gc.at(subject.bits)
+    let o: Gc<RegExp> = Gc.at(matcher.bits)
+    let put: Gc<Text> = Gc.at(with.bits)
+    let fit = o.object.cell.kind == REGEXP &&
+        s.cell.kind == STRING &&
+        put.cell.kind == STRING &&
+        is_fit(vm, o, quick.REGEXP_TEST, true) &&
+        is_whole(vm, REPLACE) &&
+        vm.regexps.flags_whole
+    if !likely(fit) { jump! { op_call_native } }
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + i.c() as u64).at
+    let acc = 0.0
+    match try replace_ours(mut vm, o, s, with) {
+        Ok(v) => {
             r.set(i.a(), v)
             let pc = pc.on(1)
             go! {}

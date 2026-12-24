@@ -210,23 +210,35 @@ pub fn members_word(text: [u8], from: usize, code: [u64], x: usize) -> u64
 }
 
 @noinline
-pub fn equals_word(text: [u8], from: usize, unit: u8) -> u64
+pub fn equals_word(text: [u8], from: usize, unit: u8, blind: u8) -> u64
     requires from <= text.len
 {
     if text.len - from >= WORD {
         let wanted: Simd<u8, 32> = Simd.splat(unit)
+        let same: Simd<u8, 32> = Simd.splat(blind)
         let low: Simd<u8, 32> = Simd.load(text[from..from + 32])
         let high: Simd<u8, 32> = Simd.load(text[from + 32..from + WORD])
-        return low.lanes_eq(wanted).mask() as u64 | (high.lanes_eq(wanted).mask() as u64) << 32
+        return (low | same).lanes_eq(wanted).mask() as u64 |
+            ((high | same).lanes_eq(wanted).mask() as u64) << 32
     }
     let n = text.len - from
     if text.len < LANES {
         var word = 0u64
-        for i in 0..n { word |= (text[from + i] == unit) as u64 << i as u32 }
+        for i in 0..n { word |= (text[from + i] | blind == unit) as u64 << i as u32 }
         return word
     }
-    let wanted = splat<1>(unit as u32)
-    tail_word(text, from, |v| equal_mask<1>(v, wanted))
+    let (wanted, same) = (splat<1>(unit as u32), splat<1>(blind as u32))
+    tail_word(text, from, |v| equal_mask<1>(v | same, wanted))
+}
+
+pub fn pairs_word(text: [u8], from: usize, pair: Pair) -> u64
+    requires from <= text.len
+{
+    if text.len - from <= pair.last { return 0 }
+    let n = text.len - pair.last
+    let first = equals_word(text[pair.a..][..n], from, pair.first as u8, pair.first_mask as u8)
+    if first == 0 { return 0 }
+    first & equals_word(text[pair.b..][..n], from, pair.second as u8, pair.second_mask as u8)
 }
 
 @inline
@@ -540,19 +552,19 @@ pub fn find_last_run<const W: usize>(
     q
 }
 
-struct Pair {
-    a: usize
-    b: usize
-    last: usize
-    first: u32
-    second: u32
-    first_mask: u32
-    second_mask: u32
+pub struct Pair {
+    a: usize = 0
+    b: usize = 0
+    last: usize = 0
+    first: u32 = 0
+    second: u32 = 0
+    first_mask: u32 = 0
+    second_mask: u32 = 0
     invariant a <= last && b <= last && last <= 0xffff_ffff
 }
 
 @inline
-fn pair_at(code: [u64], x: usize) -> Pair
+pub fn pair_at(code: [u64], x: usize) -> Pair
     requires x <= 0xffff_ffff
 {
     let (offsets, units, last) = (code[x], code[x + 1], low_half(code[x + 2]))

@@ -20,6 +20,7 @@ const DOLLAR: Chars = Narrow(b"$")
 const CLOSE: Chars = Narrow(b">")
 const NEAR: usize = 16
 const PARTS: usize = 12
+const SPOTS: usize = 64
 
 @derive(Eq, Debug)
 pub enum Part {
@@ -240,22 +241,33 @@ fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -
     fails Thrown
 {
     found.told(mut vm)
-    let (count, units) = runs.measured()
-    let size = text.len -| units +| count.checked_mul(with.len).or(usize.MAX)
+    var runs = runs
+    var spots = [0u32; SPOTS]
+    let kept = runs.spotted(mut spots)
+    let (more, units) = runs.measured()
+    let gone = units +| kept * runs.width()
+    let size = text.len -| gone +| (kept +| more).checked_mul(with.len).or(usize.MAX)
     let s = new_narrow(mut vm, size)?
-    let last = fill(mut s.narrow_room(0, size), text, runs, with)
+    let last = fill(mut s.narrow_room(0, size), text, spots[..kept], runs, with)
     vm.regexps.told.from = last
     if size <= 1 { text_of(mut vm, Narrow(s.narrow(0, size)))?.value() } else { s.value() }
 }
 
 @noinline
-fn fill(mut to: [u8], text: [u8], runs: Runs, with: [u8]) -> usize {
+fn fill(mut to: [u8], text: [u8], spots: [u32], runs: Runs, with: [u8]) -> usize {
     var runs = runs
     var near = [0u8; NEAR]
     let n = with.len
     if n <= NEAR { near[..n].copy_from(with) }
     let with = if n <= NEAR { near[..] } else { with }
     var (at, copied, last) = (0usize, 0usize, 0usize)
+    for spot in spots {
+        let from = spot as usize
+        at = put(mut to, at, text, copied, from)
+        at = put(mut to, at, with, 0, n)
+        copied = from +| runs.width()
+        last = from
+    }
     while runs.next() is Some((from, end)) {
         at = put(mut to, at, text, copied, from)
         at = put(mut to, at, with, 0, n)
@@ -306,7 +318,7 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars) -> Val
     }
 }
 
-fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
+pub fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
     fails Thrown
 {
     let plain = replacement.string()
