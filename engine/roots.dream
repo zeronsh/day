@@ -3,10 +3,11 @@ use heap.Heap
 use jobs.jobs_mark
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
+use platform.{page_size, pages_clear}
 use space.{bytes_of, place_of}
 use throw.range_error
 use value.UNDEFINED
-use vm.Vm
+use vm.{CACHE_BYTES, STACK_BYTES, Vm}
 
 pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full { vm.atoms.wide = [Link.none(); 128] }
@@ -24,7 +25,19 @@ pub fn roots_drop_dead(mut vm: Vm) {
     caches_drop_dead(mut vm)
 }
 
-pub fn roots_trim(mut vm: Vm) { if vm.atoms.young.len == 0 { vm.atoms.young.empty() } }
+pub fn roots_trim(mut vm: Vm) {
+    if vm.atoms.young.len == 0 { vm.atoms.young.empty() }
+    let page = page_size()
+    span_clear(vm.top as usize, vm.stack as usize + STACK_BYTES, page)
+    if vm.cached { span_clear(vm.gets.at as usize, vm.gets.at as usize + CACHE_BYTES, page) }
+    vm.cached = false
+}
+
+fn span_clear(from: usize, to: usize, page: usize) {
+    let first = (from +| page - 1) / page * page
+    let last = to / page * page
+    if first < last { pages_clear(first, last - first) }
+}
 
 pub fn shape_drop_dead(h: Heap, shape: Gc<Shape>) {
     if shape.child == 0 || shape.sflags & SHAPE_UNBUILT != 0 { return }

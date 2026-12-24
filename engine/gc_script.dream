@@ -1,7 +1,7 @@
 use calls.call
 use compile.compile_code
 use function.closure_new
-use gc.collect
+use gc.{collect, idle}
 use image.is_image
 use layout.Thrown
 use load.load_image
@@ -31,6 +31,17 @@ fn gc(mut vm: Vm, this: Value, args: [Value]) -> Value
     UNDEFINED
 }
 
+fn rest(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    var (turns, calm) = (0, 0)
+    while turns < 1000 && calm < 3 {
+        if !idle(mut vm, 1_000_000) { calm += 1 }
+        turns += 1
+    }
+    Value.int(turns)
+}
+
 struct Trial {
     stress: u32 = 0
     slice: i64 = 0
@@ -49,7 +60,11 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     if trial.epoch != 0 { vm.proto_epoch = trial.epoch }
     realm_open(mut vm)?
     let Some(global) = vm.global.get() else { return }
-    members(mut vm, global, [method("print", 1, print), method("gc", 0, gc)])?
+    members(mut vm, global, [
+        method("print", 1, print),
+        method("gc", 0, gc),
+        method("rest", 0, rest)
+    ])?
     let code = if is_image(source) {
         load_image(mut vm, source)?
     } else {
