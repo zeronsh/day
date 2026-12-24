@@ -390,6 +390,8 @@ fn lone_gap(edges: [u32]) -> u32 {
     NONE
 }
 
+fn lead_of(c: u32) -> u32 { 0xd800 + (c -| 0x1_0000) / 1024 }
+
 fn single_of(edges: [u32]) -> u32 { if edges is [low, end] && end == low + 1 { low } else { NONE } }
 
 impl Builder {
@@ -827,6 +829,53 @@ impl Builder {
             }
         }
         set
+    }
+    @cold
+    fn starting(self, n: u32, mut set: Set) -> bool
+        needs Alloc
+    {
+        if self.facts()[n as usize].never { return false }
+        let node = self.tree.node(n)
+        match node.kind {
+            Never => false
+            Reference => {
+                set.unite([0, 0x1_0000])
+                true
+            }
+            Empty | Look | LineStart | LineEnd | Boundary => true
+            Text => {
+                if self.tree.part(node) is [u, ..] {
+                    let (c, mask) = (u & 0xffff, u >> 16)
+                    set.add(c ^ mask, c ^ mask)
+                    set.add(c, c)
+                }
+                false
+            }
+            Units | Points => {
+                var own = Set.new()
+                for pair in self.tree.part(node).chunks(2) {
+                    if pair is [low, end] {
+                        own.add(low, min(end, 0x1_0000) -| 1)
+                        if end > 0x1_0000 {
+                            own.add(lead_of(max(low, 0x1_0000)), lead_of(end - 1))
+                        }
+                    }
+                }
+                set.unite(own.view())
+                false
+            }
+            Group => self.starting(node.from, mut set)
+            Repeat => self.starting(node.from, mut set) || node.least == 0
+            Seq => {
+                for k in self.tree.part(node) { if !self.starting(k, mut set) { return false } }
+                true
+            }
+            Alt => {
+                var through = false
+                for k in self.tree.part(node) { through = self.starting(k, mut set) || through }
+                through
+            }
+        }
     }
     @cold
     fn class_of(mut self, n: u32) -> u32
@@ -2157,10 +2206,17 @@ impl Builder {
             self.wide_op_to(Op.ScanPair, points, pair)
         } else {
             let set = h.sets[0]
+            var exact = Set.new()
+            if self.wide && set.edge & WIDE_BIT != 0 && self.starting(root, mut exact) {
+                exact = Set.new()
+            }
+            let lone = single_of(exact.view())
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
             let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT })
             if full {
                 self.wide_op(Op.ScanAll, points, 0)
+            } else if lone != NONE {
+                self.wide_op(Op.ScanUnit, points, lone)
             } else if single {
                 self.wide_op(Op.ScanUnit, points, set.first())
             } else if !self.wide &&
@@ -2176,7 +2232,13 @@ impl Builder {
                 let two = self.keep(words)
                 self.op_to(Op.ScanBoth, 0, two)
             } else {
-                let class = if self.wide { self.class(set.edges().view()) } else { self.set(set) }
+                let class = if exact.view().len > 0 {
+                    self.class(exact.view())
+                } else if self.wide {
+                    self.class(set.edges().view())
+                } else {
+                    self.set(set)
+                }
                 self.wide_op_to(Op.ScanSet, points, class)
             }
         }
