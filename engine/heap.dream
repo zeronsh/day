@@ -10,7 +10,7 @@ use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
     MARK_WORDS, SMALL_MOST, WORD_BYTES, cell_start, class_for, class_units, units_for
 }
-use space.{List, Row, any_inside, put_word, word_at}
+use space.{List, Row, any_inside, put_word, row_free, row_new, word_at}
 use std.cpu.{likely, unlikely}
 use vm.Vm
 
@@ -37,6 +37,12 @@ pub const CARD_BYTES: u64 = 512
 const POISON: u64 = 0x0000_dead_dead_dea0
 const FRESH_BYTES: u64 = 256
 const FRESH_ALL: u8 = 128
+
+const EACH: [u64; DIRECT_UNITS + 1] = [
+    0, 0xffff_ffff_ffff_ffff, 0x5555_5555_5555_5555, 0x9249_2492_4924_9249, 0x1111_1111_1111_1111,
+    0x1084_2108_4210_8421, 0x1041_0410_4104_1041, 0x8102_0408_1020_4081, 0x0101_0101_0101_0101
+]
+
 pub const MARKS_AT: usize = 7168
 pub const STACK_AT: usize = 15360
 pub const STACK_ROOM: usize = 1024
@@ -264,7 +270,12 @@ fn clear_run(from: u64, to: u64) {
         put_word(at +% 8, 0)
         at = at +% GRANULE
     }
-    memory_clear(at as usize, (to -% at) as usize)
+    if to -% at > 256 { return memory_clear(at as usize, (to -% at) as usize) }
+    while at < to {
+        put_word(at, 0)
+        put_word(at +% 8, 0)
+        at = at +% GRANULE
+    }
 }
 
 impl Heap {
@@ -351,14 +362,39 @@ impl Heap {
         }
         self.edges = 0
     }
-    @cold
-    @noinline
     @inline
     pub fn refilled(mut self, units: u64) -> bool {
-        if units > DIRECT_UNITS as u64 || self.young >= self.young_limit || self.stress != 0 {
-            return false
+        units <= DIRECT_UNITS as u64 && self.refill_quick(units as usize)
+    }
+    @noinline
+    pub fn refill_quick(mut self, class: usize) -> bool
+        requires class < CLASSES
+    {
+        if self.young >= self.young_limit || self.stress != 0 { return false }
+        let marks = self.taken().at as u64
+        loop {
+            let b = self.avail[class]
+            if b == 0 { return false }
+            var block = self.block(b)
+            let units = block.units as u64
+            if block.fresh != FRESH_ALL || units -% 1 >= DIRECT_UNITS as u64 { return false }
+            let hole = short_hole(marks +% b as u64 *% (MARK_WORDS * 8), block.sweep as u64, units)
+            if hole.from == BLOCK_GRANULES {
+                block.sweep = BLOCK_GRANULES as u16
+                self.avail[class] = block.next
+                continue
+            }
+            if hole.to -% hole.from -% 1 >= CHUNK_GRANULES { return false }
+            block.sweep = hole.to as u16
+            let start = self.block_at(b)
+            let (from, end) = (start +% hole.from *% GRANULE, start +% hole.to *% GRANULE)
+            if class < CLASS_LEAF { clear_run(from, end) }
+            self.edges &= ~(1 << class as u32)
+            self.young += (end -% from) as i64
+            self.refills +%= 1
+            self.bump[class] = Run { cur: from, end }
+            return true
         }
-        self.refill(units as usize)
     }
     @noinline
     pub fn refill(mut self, class: usize) -> bool
@@ -832,6 +868,39 @@ fn free_holes(words: Row<u64>, b: usize, start: u64, units: u64) -> Holes
     Holes { from, to: max(from, to) }
 }
 
+@inline
+fn short_hole(row: u64, start: u64, units: u64) -> Holes
+    requires units >= 1 && units <= DIRECT_UNITS as u64
+    ensures result.from <= BLOCK_GRANULES && result.to <= BLOCK_GRANULES
+{
+    let each = EACH[units as usize]
+    var from = start
+    loop {
+        if from + units > BLOCK_GRANULES {
+            return Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
+        }
+        let shift = from % 64
+        let starts = each & u64.MAX >> shift
+        let free = ~(word_at(row +% from / 64 *% 8) >> shift) & starts
+        if free != 0 {
+            from += free.trailing_zeros() as u64
+            break
+        }
+        from += units * starts.count_ones() as u64
+    }
+    if from + units > BLOCK_GRANULES {
+        return Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
+    }
+    var to = from
+    var word = word_at(row +% to / 64 *% 8) >> (to % 64) << (to % 64)
+    while word == 0 {
+        to = to / 64 * 64 + 64
+        if to >= BLOCK_GRANULES { return Holes { from, to: from } }
+        word = word_at(row +% to / 64 *% 8)
+    }
+    Holes { from, to: min(to / 64 * 64 + word.trailing_zeros() as u64, BLOCK_GRANULES) }
+}
+
 @noinline
 fn capped(from: u64, to: u64, units: u64) -> u64
     requires units >= 1 && units <= BLOCK_GRANULES && from + units <= BLOCK_GRANULES
@@ -844,3 +913,31 @@ fn capped(from: u64, to: u64, units: u64) -> u64
 
 @inline
 fn fresh_to(offset: u64) -> u8 { ((offset + FRESH_BYTES - 1) / FRESH_BYTES) as u8 }
+
+test "a short hole lies between marked cells"(kept: [u8], from: u16) {
+    let Some(marks) = row_new<u64>(MARK_WORDS as usize) else { return }
+    for units in 1..DIRECT_UNITS as u64 + 1 {
+        let cells = BLOCK_GRANULES / units
+        for i in 0..MARK_WORDS as usize { marks.write(i, 0) }
+        var free: Vec<bool> = [true; cells as usize]
+        for (i, k) in kept.iter().enumerate() {
+            let cell = (i as u64 * 37 + k as u64 * 11) % cells
+            let at = cell * units
+            free[cell as usize] = false
+            marks.write((at / 64) as usize, marks.read((at / 64) as usize) | 1 << at % 64)
+        }
+        let start = from as u64 % (cells + 1)
+        var first = start
+        while first < cells && !free[first as usize] { first += 1 }
+        var last = first
+        while last < cells && free[last as usize] { last += 1 }
+        let hole = short_hole(marks.at as u64, start * units, units)
+        if first == cells {
+            expect hole.from == BLOCK_GRANULES
+        } else {
+            expect hole.from == first * units
+            expect hole.to == (if last == cells { hole.from } else { last * units })
+        }
+    }
+    row_free(marks)
+}

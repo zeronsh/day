@@ -13,8 +13,8 @@ use platform.{
 use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack_mark}
 use stale.wipe_ask
 use sizes.{
-    BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
-    class_for, class_units, units_for
+    BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, DIRECT_UNITS, GRANULE, MARK_WORDS,
+    SMALL_MOST, class_for, class_units, units_for
 }
 use space.{put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -499,7 +499,7 @@ fn sweep_done(mut h: Heap) {
         h.pace.major_at = total +
             weight +
             (if h.busy() { growth + growth / 32 } else { growth / 2 }) +
-            (if thriving { growth } else { 0 }) +
+            (if thriving { growth / 3 } else { 0 }) +
             h.major_least()
         let work = (total + max(total - h.pace.settled, 0)) / 1024 * h.pace.density
         h.pace.lead = if work < ONE_STEP_WORK {
@@ -524,7 +524,9 @@ fn sweep_done(mut h: Heap) {
         ((total - swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
     }
     let nursery = if thriving { max(nursery, min(total, NURSERY_MOST)) } else { nursery }
-    let ahead = max(min(nursery, h.pace.major_at - h.pace.lead - total), h.pace.least)
+    let room = h.pace.major_at - h.pace.lead - total
+    let room = if h.pace.survival < 10 { max(room, total / 4) } else { room }
+    let ahead = max(min(nursery, room), h.pace.least)
     h.young_limit = max(min(ahead, h.limit_at - total), STEP_BYTES)
 }
 
@@ -533,8 +535,16 @@ fn sweep_done(mut h: Heap) {
 pub fn alloc_slow(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
     fails Thrown
 {
+    let head = kind as u64 << 32
+    let units = units_for(min(size, SMALL_MOST))
+    if units <= DIRECT_UNITS &&
+        vm.heap.refill_quick(units) &&
+        vm.heap.bump_run(units, units, head) is Some(cell)
+    {
+        return cell
+    }
     let at = cell_of(mut vm, size, false, true)?
-    put_word(at, kind as u64 << 32)
+    put_word(at, head)
     Gc.at(at)
 }
 
