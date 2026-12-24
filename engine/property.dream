@@ -25,9 +25,9 @@ use vm.Vm
 pub const MEGAS: usize = 1024
 pub type Megas = Grid<Mega, MEGAS>
 
-const OWN: u32 = 0xffff_ffff
-const BLACK_BIT: u64 = 1 << 48
-const WATCHED: u64 = 1 << 47 | BLACK_BIT
+pub const OWN: u32 = 0xffff_ffff
+pub const BLACK_BIT: u64 = 1 << 48
+pub const WATCHED: u64 = 1 << 47 | BLACK_BIT
 const UNDEFINED_SLOT: [u64; 1] = [0x0a]
 
 const STRICT: u8 = 1
@@ -55,13 +55,13 @@ const NOWHERE: Found = Found { how: Unknown, offset: 0, slot: Slot { at: 0 } }
 pub fn undefined_slot() -> Slot { Slot { at: table_of(UNDEFINED_SLOT).at } }
 
 @inline
-fn offset_of(o: Gc<Object>, slot: u32) -> i64 {
+pub fn offset_of(o: Gc<Object>, slot: u32) -> i64 {
     let held = o.cell.aux as u32
     if slot < held { 16 + 8 * slot as i64 } else { -(16 + 8 * (slot - held) as i64) }
 }
 
 @inline
-fn at_offset(o: Gc<Object>, offset: i64) -> Slot {
+pub fn at_offset(o: Gc<Object>, offset: i64) -> Slot {
     Slot { at: (if offset >= 0 { o.bits } else { o.bf as u64 }) +% offset as u64 }
 }
 
@@ -72,7 +72,7 @@ pub fn shape_in(v: Value) -> u32 { Gc<Cell>.at(v.bits).shape }
 pub fn cache_epoch(vm: Vm) -> u32 { if vm.proto_epoch < EPOCH_SPENT { vm.proto_epoch } else { 0 } }
 
 @inline
-fn tag_of(shape: u32, key: Key) -> u64 { shape as u64 << 32 | (key.bits >> 4) as u32 as u64 }
+pub fn tag_of(shape: u32, key: Key) -> u64 { shape as u64 << 32 | (key.bits >> 4) as u32 as u64 }
 
 @inline
 fn index_of(tag: u64) -> usize {
@@ -80,10 +80,10 @@ fn index_of(tag: u64) -> usize {
 }
 
 @inline
-fn entry(all: Megas, tag: u64) -> Gc<Mega> { all.cell(index_of(tag)) }
+pub fn entry(all: Megas, tag: u64) -> Gc<Mega> { all.cell(index_of(tag)) }
 
 @inline
-fn neighbor(all: Megas, tag: u64) -> Gc<Mega> { all.cell((index_of(tag) ^ 1) % MEGAS) }
+pub fn neighbor(all: Megas, tag: u64) -> Gc<Mega> { all.cell((index_of(tag) ^ 1) % MEGAS) }
 
 fn recall(all: Megas, tag: u64) -> bool {
     let from = neighbor(all, tag)
@@ -102,7 +102,7 @@ impl Gc<Mega> {
     }
 }
 
-fn remember(mut vm: Vm, all: Megas, shape: u32, key: Key, at: u64, epoch: u32, getter: u32 = 0) {
+pub fn remember(mut vm: Vm, all: Megas, shape: u32, key: Key, at: u64, epoch: u32, getter: u32 = 0) {
     let tag = tag_of(shape, key)
     let near = entry(all, tag)
     let to = if near.tag == 0 || tag <= near.tag { near } else { neighbor(all, tag) }
@@ -173,9 +173,9 @@ pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
 fn requicken(pc: Pc, op: Op) { pc.back(1).put(0, pc.site().bits & ~0xff | op as u64) }
 
 @inline
-fn pack(low: u32, high: u32) -> u64 { low as u64 | high as u64 << 32 }
+pub fn pack(low: u32, high: u32) -> u64 { low as u64 | high as u64 << 32 }
 
-fn mega_fill(mut vm: Vm, v: Value, key: Key, found: Found) {
+pub fn mega_fill(mut vm: Vm, v: Value, key: Key, found: Found) {
     let gets = vm.gets
     if found.how == Own {
         remember(mut vm, gets, shape_in(v), key, found.offset as u64, OWN)
@@ -293,7 +293,7 @@ pub fn get_known(mut vm: Vm, v: Value, key: Key) -> Value
     if known_slot(mut vm, v, key)? is Some(slot) { slot.get() } else { vm.get(v, key)? }
 }
 
-fn mega_find(vm: Vm, v: Value, key: Key) -> Slot? {
+pub fn mega_find(vm: Vm, v: Value, key: Key) -> Slot? {
     let tag = tag_of(receiver_id(v), key)
     var e = entry(vm.gets, tag)
     if e.tag != tag { e = neighbor(vm.gets, tag) }
@@ -1065,7 +1065,7 @@ fn op_get_elem_other() {
 }
 
 @inline
-fn is_ready_key(x: Value) -> bool {
+pub fn is_ready_key(x: Value) -> bool {
     let c: Gc<Cell> = Gc.at(x.bits)
     c.kind == SYMBOL || (c.kind == STRING && c.flags & STR_ATOM != 0)
 }

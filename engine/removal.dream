@@ -1,0 +1,29 @@
+use calls.op_unwind
+use key.Key
+use layout.{Gc, Object, Thrown}
+use step.{go, op, slow_set, sync}
+use throw.type_error
+use value.{FALSE, TRUE, Value}
+use vm.Vm
+
+const STRICT: u8 = 1
+
+fn remove(mut vm: Vm, v: Value, name: Value, how: u8) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(v)?
+    let key = vm.to_key(name)?
+    if vm.delete_prop(o, key)? { return TRUE }
+    if how & STRICT != 0 {
+        fail type_error(mut vm, "Cannot delete property '%' of %", key.value(), o.value())
+    }
+    FALSE
+}
+
+@op
+@noinline
+pub fn op_del_prop() { slow_set! { remove(mut vm, r.get(i.b()), k.get(i.c()), i.x()) } }
+
+@op
+@noinline
+pub fn op_del_elem() { slow_set! { remove(mut vm, r.get(i.b()), r.get(i.c()), i.x()) } }

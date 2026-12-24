@@ -1,0 +1,93 @@
+use bytecode.Ins
+use calls.op_unwind
+use frame.Regs
+use gc.barrier
+use key.Key
+use layout.{Cell, Gc, INTERNAL, Object, Thrown}
+use load.Site
+use object.Desc
+use shape.{FREEZE, PLAIN}
+use step.{callee_of, go, jump, op, slow, slow_set, sync}
+use throw.{reference_error, type_error}
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+const RESULT: u8 = 0
+const COERCIBLE: u8 = 1
+const STRICT: u8 = 1
+
+@op
+pub fn op_check() {
+    let v = r.get(i.a())
+    let fine = match i.x() {
+        RESULT => v.is_object()
+        COERCIBLE => !v.is_nullish()
+        _ => v == EMPTY
+    }
+    if fine { go! {} }
+    jump! { op_check_failed }
+}
+
+@op
+@cold
+@noinline
+fn op_check_failed() { slow! { check_failed(mut vm, r.get(i.a()), i.x()) } }
+
+fn check_failed(mut vm: Vm, v: Value, what: u8)
+    fails Thrown
+{
+    fail match what {
+        RESULT => type_error(mut vm, "Iterator result %v is not an object", v)
+        COERCIBLE => type_error(mut vm, "Cannot destructure %v as it is %v", v, v)
+        _ => reference_error(mut vm, "Super constructor may only be called once")
+    }
+}
+
+@op
+pub fn op_to_object() {
+    let v = r.get(i.b())
+    if !v.is_object() { jump! { op_to_object_slow } }
+    r.set(i.a(), v)
+    go! {}
+}
+
+@op
+@noinline
+fn op_to_object_slow() { slow_set! { wrapped(mut vm, r.get(i.b())) } }
+
+fn wrapped(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    vm.to_object(v)?.value()
+}
+
+@op
+pub fn op_template_object() {
+    let v = k.pick(i.bits >> 32)
+    if Gc<Cell>.at(v.bits).kind == INTERNAL { jump! { op_template_object_slow } }
+    r.set(i.a(), v)
+    go! {}
+}
+
+@op
+@cold
+@noinline
+fn op_template_object_slow() { slow_set! { template_built(mut vm, i, r, k) } }
+
+fn template_built(mut vm: Vm, i: Ins, r: Regs, k: Regs) -> Value
+    fails Thrown
+{
+    let site: Gc<Site> = Gc.at(k.pick(i.bits >> 32).bits)
+    let parts = k.above(site.first as u64)
+    let (o, raw) = (vm.array_new(0)?, vm.array_new(0)?)
+    for j in 0..site.n as u64 {
+        vm.array_push(o, parts.pick(2 * j))?
+        vm.array_push(raw, parts.pick(2 * j + 1))?
+    }
+    vm.restrict(raw, FREEZE)?
+    vm.define_own(o, vm.names.raw, Desc { mask: PLAIN, value: raw.value() }, true)?
+    vm.restrict(o, FREEZE)?
+    k.put(i.bits >> 32, o.value())
+    barrier(mut vm, callee_of(r).code.cell(), o.value())
+    o.value()
+}

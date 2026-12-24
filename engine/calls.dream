@@ -692,9 +692,15 @@ fn op_closure_slow() {
 fn closure_value(mut vm: Vm, i: Ins, r: Regs) -> Value
     fails Thrown
 {
+    closure_here(mut vm, r, i.bc() as u32)?.value()
+}
+
+pub fn closure_here(mut vm: Vm, r: Regs, n: u32) -> Gc<Function>
+    fails Thrown
+{
     let parent = callee_of(r)
-    let code = parent.code.inner(i.bc() as u32)
+    let code = parent.code.inner(n)
     let f = closure_new(mut vm, code)?
     closure_fill(f, code, parent, r)
-    f.value()
+    f
 }

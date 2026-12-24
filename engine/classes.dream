@@ -1,0 +1,163 @@
+use bytecode.Ins
+use calls.{closure_here, is_constructor, op_unwind}
+use frame.Regs
+use function.fn_materialize
+use gc.{barrier, barrier_cell}
+use key.Key
+use keys.put_prototype
+use layout.{EXOTIC, FUNCTION, Function, Gc, Link, Object, Thrown}
+use native.shown_name
+use object.Desc
+use shape.{CONFIGURABLE, ENUMERABLE, HIDDEN, PLAIN, WRITABLE}
+use step.{go, op, slow, sync}
+use throw.type_error
+use value.{EMPTY, NULL, Value}
+use vm.Vm
+
+pub const METHOD: u8 = 0
+pub const GETTER: u8 = 1
+pub const SETTER: u8 = 2
+pub const FIELD: u8 = 3
+
+const NAMED: u8 = 1
+
+fn name_function(mut vm: Vm, o: Gc<Object>, key: Key, kind: u8)
+    fails Thrown
+{
+    let before = match kind {
+        GETTER => "get "
+        SETTER => "set "
+        _ => ""
+    }
+    let own = if o.kind() == FUNCTION && o.has(EXOTIC) { o.to<Function>().code.name } else { EMPTY }
+    if before == "" && own == key.value() { return }
+    let name = shown_name(mut vm, key, before)?.value()
+    if !own.is_empty() && vm.strict_equal(own, name)? { return }
+    fn_materialize(mut vm, o)?
+    vm.put(o, vm.names.name, name, CONFIGURABLE)?
+}
+
+@op
+@noinline
+pub fn op_def_method() { slow! { def_method(mut vm, i, r) } }
+
+fn def_method(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let key = vm.to_key(r.get(i.b()))?
+    let v = r.get(i.c())
+    let f: Gc<Function> = Gc.at(v.bits)
+    let kind = i.x() / 2 % 4
+    f.now().home = o.link()
+    barrier(mut vm, f.cell(), o.value())
+    name_function(mut vm, f.to(), key, kind)?
+    let shown = CONFIGURABLE | if i.x() % 2 != 0 { ENUMERABLE } else { 0 }
+    var d = Desc { mask: ENUMERABLE | CONFIGURABLE, attrs: shown }
+    match kind {
+        GETTER => d.getter = v
+        SETTER => d.setter = v
+        _ => {
+            d.value = v
+            d.mask = PLAIN
+            d.attrs = shown | WRITABLE
+        }
+    }
+    vm.define_own(o, key, d, true)?
+}
+
+@op
+@noinline
+pub fn op_def_elem() {
+    slow! { def_elem(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b()), r.get(i.c())) }
+}
+
+fn def_elem(mut vm: Vm, o: Gc<Object>, name: Value, v: Value)
+    fails Thrown
+{
+    let key = vm.to_key(name)?
+    vm.create_data(o, key, v)?
+}
+
+@op
+@noinline
+pub fn op_set_proto() { slow! { set_literal_proto(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) } }
+
+fn set_literal_proto(mut vm: Vm, o: Gc<Object>, v: Value)
+    fails Thrown
+{
+    if !v.is_object() && v != NULL { return }
+    let above = if v.object() is Some(p) { p.link() } else { Link.none() }
+    let _ = put_prototype(mut vm, o, above)?
+}
+
+@op
+@noinline
+pub fn op_set_fn_name() {
+    slow! { set_fn_name(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b()), i.x()) }
+}
+
+fn set_fn_name(mut vm: Vm, f: Gc<Object>, name: Value, kind: u8)
+    fails Thrown
+{
+    let key = vm.to_key(name)?
+    name_function(mut vm, f, key, kind)?
+}
+
+@op
+pub fn op_set_home() {
+    let f: Gc<Function> = Gc.at(r.get(i.a()).bits)
+    f.now().home = Link { bits: r.get(i.b()).bits }
+    barrier(mut vm, f.cell(), r.get(i.b()))
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_new_class() { slow! { new_class(mut vm, i, r) } }
+
+fn new_class(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let out = r.above(i.a() as u64)
+    let heritage = r.get(i.b())
+    let (constructor, prototype) = (vm.names.constructor, vm.names.prototype)
+    var (above, ctor_above) = (vm.protos.object, vm.protos.function)
+    if heritage == NULL {
+        above = Link.none()
+    } else if !heritage.is_empty() {
+        if !is_constructor(heritage) {
+            fail type_error(
+                mut vm,
+                "Class extends value %v is not a constructor or null",
+                heritage
+            )
+        }
+        let p = vm.get(heritage, prototype)?
+        if p != NULL && !p.is_object() {
+            fail type_error(
+                mut vm,
+                "Class extends value does not have valid prototype property %v",
+                p
+            )
+        }
+        above = Link { bits: if p == NULL { 0 } else { p.bits } }
+        ctor_above = Link { bits: heritage.bits }
+    }
+    let proto = vm.object_new(above)?
+    let f = closure_here(mut vm, r, i.c() as u32)?
+    let o: Gc<Object> = f.to()
+    f.now().home = proto.link()
+    barrier_cell(mut vm, f.cell())
+    if ctor_above.bits != vm.protos.function.bits { let _ = put_prototype(mut vm, o, ctor_above)? }
+    fn_materialize(mut vm, o)?
+    if i.x() % 2 == NAMED {
+        let key = vm.to_key(out.get(0))?
+        let name = shown_name(mut vm, key)?
+        vm.put(o, vm.names.name, name.value(), CONFIGURABLE)?
+    }
+    vm.put(o, prototype, proto.value(), 0)?
+    vm.put(proto, constructor, f.value(), HIDDEN)?
+    out.put(0, f.value())
+    out.put(1, proto.value())
+}

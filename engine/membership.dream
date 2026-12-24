@@ -1,0 +1,183 @@
+use calls.{call, native_low, op_unwind, too_deep}
+use frame.{Pc, Slot}
+use iterate.is_quick
+use key.Key
+use keys.prototype_of
+use layout.{
+    BOUND_FUNCTION, Bound, Cell, FUNCTION, Gc, Link, NATIVE_FUNCTION, OBJECT, Object, PROXY,
+    SLOW_ELEMENTS, Thrown
+}
+use native.arg
+use property.{
+    OWN, at_offset, cache_epoch, entry, get_known, is_ready_key, known_slot, locate, mega_fill,
+    mega_find, neighbor, pack, shape_in, tag_of, undefined_slot
+}
+use quick
+use std.cpu.{likely, unlikely}
+use step.{go, jump, op, slow_set, sync}
+use throw.type_error
+use value.{EMPTY, FALSE, TRUE, Value}
+use vm.Vm
+
+@op
+pub fn op_instance_of() {
+    let (v, c) = (r.get(i.b()), r.get(i.c()))
+    let ic = pc.word(0)
+    if unlikely(c.bits & m != 0) { jump! { op_instance_of_slow } }
+    if unlikely(shape_in(c) != ic as u32 || pc.word(1) as u32 != vm.proto_epoch) {
+        jump! { op_instance_of_slow }
+    }
+    if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT {
+        r.set(i.a(), FALSE)
+        let pc = pc.on(2)
+        go! {}
+    }
+    let wanted = at_offset(Gc.at(c.bits), ic as i64 >> 32).get()
+    var o: Gc<Object> = Gc.at(v.bits)
+    loop {
+        if unlikely(o.kind() == PROXY) { jump! { op_instance_of_slow } }
+        let above = vm.shape_of(o).proto
+        if above.bits == wanted.bits {
+            r.set(i.a(), TRUE)
+            let pc = pc.on(2)
+            go! {}
+        }
+        if above.is_none() { break }
+        o = Gc.at(above.bits)
+    }
+    if !wanted.is_object() { jump! { op_instance_of_slow } }
+    r.set(i.a(), FALSE)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+@noinline
+fn op_instance_of_slow() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try instance_asked(mut vm, pc, r.get(i.b()), r.get(i.c())) {
+        Ok(yes) => {
+            r.set(i.a(), Value.bool(yes))
+            let pc = pc.on(2)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn own_offset(mut vm: Vm, v: Value, key: Key) -> i64?
+    fails Thrown
+{
+    let tag = tag_of(shape_in(v), key)
+    let near = entry(vm.gets, tag)
+    let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
+    if e.tag == tag && e.epoch == OWN { return Some(e.at as i64) }
+    let found = locate(mut vm, v, key)?
+    if found.how != Own { return None }
+    mega_fill(mut vm, v, key, found)
+    Some(found.offset)
+}
+
+fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> bool
+    fails Thrown
+{
+    let Some(o) = c.object() else {
+        fail type_error(mut vm, "Right-hand side of 'instanceof' is not an object")
+    }
+    if o.kind() == FUNCTION || o.kind() == NATIVE_FUNCTION {
+        if known_slot(mut vm, c, vm.names.Symbol_hasInstance)? is Some(slot) &&
+            is_quick(slot.get(), quick.HAS_INSTANCE)
+        {
+            let epoch = cache_epoch(vm)
+            if own_offset(mut vm, c, vm.names.prototype)? is Some(offset) {
+                pc.put(0, pack(o.cell.shape, offset as i32 as u32))
+                pc.put(1, epoch as u64)
+            }
+            return is_instance(mut vm, c, v)?
+        }
+    }
+    instance_of(mut vm, v, c)?
+}
+
+pub fn instance_of(mut vm: Vm, v: Value, c: Value) -> bool
+    fails Thrown
+{
+    if !c.is_object() {
+        fail type_error(mut vm, "Right-hand side of 'instanceof' is not an object")
+    }
+    let method = vm.get(c, vm.names.Symbol_hasInstance)?
+    if !method.is_nullish() {
+        if !method.is_callable() {
+            fail type_error(mut vm, "Symbol.hasInstance is not a function")
+        }
+        return call(mut vm, method, c, [v])?.truthy()
+    }
+    if !c.is_callable() {
+        fail type_error(mut vm, "Right-hand side of 'instanceof' is not callable")
+    }
+    is_instance(mut vm, c, v)?
+}
+
+pub fn is_instance(mut vm: Vm, c: Value, v: Value) -> bool
+    fails Thrown
+{
+    if !c.is_callable() { return false }
+    if c.of_kind<Bound>(BOUND_FUNCTION) is Some(bound) {
+        if native_low(vm) { fail too_deep(mut vm) }
+        return instance_of(mut vm, v, Value { bits: bound.target.bits })?
+    }
+    let Some(o) = v.object() else { return false }
+    let wanted = get_known(mut vm, c, vm.names.prototype)?
+    if !wanted.is_object() {
+        fail type_error(mut vm, "Function has non-object prototype in instanceof check")
+    }
+    var at = prototype_of(mut vm, o)?
+    while at.get() is Some(p) {
+        if p.bits == wanted.bits { return true }
+        at = prototype_of(mut vm, p)?
+    }
+    false
+}
+
+pub fn has_instance(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(is_instance(mut vm, this, arg(args, 0))?)
+}
+
+@op
+pub fn op_in() {
+    let (x, v) = (r.get(i.b()), r.get(i.c()))
+    if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT { jump! { op_in_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if x.bits >= t {
+        let n = x.bits as u32
+        if o.has(SLOW_ELEMENTS) || n >= o.extent().len || o.element(n).get() == EMPTY {
+            jump! { op_in_slow }
+        }
+        r.set(i.a(), TRUE)
+        go! {}
+    }
+    if x.bits & m != 0 || !is_ready_key(x) { jump! { op_in_slow } }
+    let Some(slot) = mega_find(vm, v, Key { bits: x.bits }) else { jump! { op_in_slow } }
+    r.set(i.a(), Value.bool(slot.at != undefined_slot().at))
+    go! {}
+}
+
+@op
+@noinline
+fn op_in_slow() { slow_set! { is_in(mut vm, r.get(i.b()), r.get(i.c())) } }
+
+fn is_in(mut vm: Vm, x: Value, v: Value) -> Value
+    fails Thrown
+{
+    let Some(o) = v.object() else {
+        fail type_error(mut vm, "Cannot use 'in' operator to search for '%' in %v", x, v)
+    }
+    let key = vm.to_key(x)?
+    if !key.is_index() && known_slot(mut vm, v, key)? is Some(slot) {
+        return Value.bool(slot.at != undefined_slot().at)
+    }
+    Value.bool(vm.has_prop(o, key)?)
+}

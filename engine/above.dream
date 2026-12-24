@@ -1,0 +1,79 @@
+use bytecode.Ins
+use calls.op_unwind
+use frame.Regs
+use key.Key
+use keys.prototype_of
+use layout.{Gc, Link, Object, Thrown}
+use property.{is_ready_key, known_slot, mega_find}
+use std.cpu.unlikely
+use step.{callee_of, go, jump, op, slow, sync}
+use throw.{syntax_error, type_error, unwritable}
+use value.{EMPTY, Value}
+use vm.Vm
+
+const STRICT: u8 = 1
+const FIXED_BASE: u8 = 2
+const TAKE_BASE: u8 = 4
+
+fn base_of(mut vm: Vm, r: Regs, how: u8, held: Value) -> Link<Object>
+    fails Thrown
+{
+    if how & FIXED_BASE != 0 {
+        return if held.object() is Some(o) { o.link() } else { Link.none() }
+    }
+    let Some(home) = callee_of(r).home.get() else {
+        fail syntax_error(mut vm, "'super' keyword unexpected here")
+    }
+    prototype_of(mut vm, home)?
+}
+
+@op
+pub fn op_get_super() {
+    let x = r.get(i.b())
+    if i.x() != 0 || x.bits & m != 0 || !is_ready_key(x) { jump! { op_get_super_slow } }
+    let Some(home) = callee_of(r).home.get() else { jump! { op_get_super_slow } }
+    let base = vm.proto_of(home)
+    if base.is_none() { jump! { op_get_super_slow } }
+    let Some(slot) = mega_find(vm, Value { bits: base.bits }, Key { bits: x.bits }) else {
+        jump! { op_get_super_slow }
+    }
+    r.set(i.a(), slot.get())
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_super_slow() { slow! { get_super(mut vm, i, r) } }
+
+fn get_super(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let how = i.x()
+    let key_at = r.above(i.b() as u64)
+    let base = base_of(mut vm, r, how, if how & FIXED_BASE != 0 { key_at.get(1) } else { EMPTY })?
+    if how & TAKE_BASE != 0 { return r.set(i.a(), Value { bits: base.bits }) }
+    let Some(o) = base.get() else { fail type_error(mut vm, "Cannot read properties of null") }
+    let key = vm.to_key(key_at.get(0))?
+    if how & FIXED_BASE != 0 { key_at.put(0, vm.key_value(key)?) }
+    if !key.is_index() && known_slot(mut vm, o.value(), key)? is Some(slot) {
+        return r.set(i.a(), slot.get())
+    }
+    r.set(i.a(), vm.get_from(base, key, r.get(i.c()))?)
+}
+
+@op
+@noinline
+pub fn op_set_super() { slow! { set_super(mut vm, i, r) } }
+
+fn set_super(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let how = i.x()
+    let key_at = r.above(i.a() as u64)
+    let base = base_of(mut vm, r, how, if how & FIXED_BASE != 0 { key_at.get(1) } else { EMPTY })?
+    if base.is_none() { fail type_error(mut vm, "Cannot set properties of null") }
+    let key = vm.to_key(key_at.get(0))?
+    let receiver = r.get(i.c())
+    let done = vm.set_on(base, key, r.get(i.b()), receiver)?
+    if !done && how & STRICT != 0 { fail unwritable(mut vm, receiver, key) }
+}

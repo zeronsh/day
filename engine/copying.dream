@@ -1,0 +1,137 @@
+use bytecode.Ins
+use calls.op_unwind
+use elements.nothing
+use frame.{Regs, Slot}
+use gc.barrier_cell
+use key.Key
+use keys.own_keys
+use layout.{
+    Gc, NON_EXTENSIBLE, OBJECT, Object, PROXY, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
+    SHAPE_SEALED, SLOW_ELEMENTS, Thrown
+}
+use shape.{ACCESSOR, ENUMERABLE, PLAIN, ool_cap_for}
+use step.{go, op, slow, sync}
+use throw.type_error
+use value.{EMPTY, Value}
+use vm.Vm
+
+const SPECIAL: u8 = SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH
+
+@inline
+fn is_left_out(left_out: [Value], key: Key) -> bool {
+    for x in left_out { if x.bits == key.bits { return true } }
+    false
+}
+
+pub fn copy_data(mut vm: Vm, to: Gc<Object>, source: Value, left_out: [Value] = [])
+    fails Thrown
+{
+    if source.is_nullish() { return }
+    let from = vm.to_object(source)?
+    let keys = own_keys(mut vm, from)?
+    for j in 0..keys.extent().len {
+        let key = Key { bits: keys.element(j).get().bits }
+        if is_left_out(left_out, key) { continue }
+        let Some(own) = vm.get_own(from, key)? else { continue }
+        if own.attrs & ENUMERABLE == 0 { continue }
+        let v = if own.attrs & ACCESSOR != 0 || from.kind() == PROXY {
+            vm.get_from(from.link(), key, from.value())?
+        } else {
+            own.value
+        }
+        vm.create_data(to, key, v)?
+    }
+}
+
+fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
+    fails Thrown
+{
+    let s = vm.shape_of(from)
+    if s.has(SPECIAL) || s.proto.bits != vm.protos.object.bits || from.extent().len != 0 {
+        return None
+    }
+    for e in s.entries() { if e.attrs != PLAIN { return None } }
+    let above = vm.protos.object
+    let wide = ool_cap_for(s, s.slots)
+    let o = if wide == 0 {
+        vm.object_shaped(s)?
+    } else {
+        let blank = vm.object_new(above, from.cell.aux as usize)?
+        vm.storage_grow(blank, wide, 0)?
+        blank
+    }
+    if o.cell.aux != from.cell.aux { return None }
+    for j in 0..s.slots { o.slot(j).set(from.slot(j).get()) }
+    for j in s.slots..o.cell.aux as u32 { o.slot(j).set(EMPTY) }
+    if wide != 0 { vm.set_shape(o, s) }
+    barrier_cell(mut vm, o.cell())
+    Some(o)
+}
+
+fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], fresh: bool) -> bool
+    fails Thrown
+{
+    vm.object_ready(from)?
+    let entries = vm.shape_of(from).entries()
+    for e in entries { if e.attrs & ACCESSOR != 0 && !(Key { bits: e.key }).is_private() { return false } }
+    for j in 0..from.extent().len {
+        let v = from.element(j).get()
+        let key = Key.of_index(j)
+        if v == EMPTY || is_left_out(left_out, key) { continue }
+        vm.create_data(to, key, v)?
+    }
+    for e in entries {
+        let key = Key { bits: e.key }
+        if key.is_none() || e.attrs & ENUMERABLE == 0 { continue }
+        if key.is_private() || is_left_out(left_out, key) { continue }
+        let v = from.slot(e.slot).get()
+        if fresh { vm.slot_add(to, key, v, PLAIN)? } else { vm.create_data(to, key, v)? }
+    }
+    true
+}
+
+@inline
+fn plain_source(v: Value) -> Gc<Object>? {
+    let o: Gc<Object> = v.of_kind(OBJECT)?
+    if o.has(SLOW_ELEMENTS | NON_EXTENSIBLE) { None } else { Some(o) }
+}
+
+@op
+@noinline
+pub fn op_copy_props() { slow! { copy_props(mut vm, i, r) } }
+
+fn copy_props(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let to: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let source = r.get(i.b())
+    if plain_source(source) is Some(from) {
+        let s = vm.shape_of(to)
+        let blank = s.count == 0 && s.proto.bits == vm.protos.object.bits && to.extent().len == 0
+        if blank && clone_plain(mut vm, from)? is Some(o) { return r.set(i.a(), o.value()) }
+        if copy_plain(mut vm, to, from, [], blank)? { return }
+    }
+    copy_data(mut vm, to, source)?
+}
+
+@op
+@noinline
+pub fn op_rest_props() { slow! { rest_props(mut vm, i, r) } }
+
+fn rest_props(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let source = r.get(i.b())
+    if source.is_nullish() { fail type_error(mut vm, "Cannot destructure %v", source) }
+    let above = vm.protos.object
+    let o = vm.object_new(above)?
+    let names = r.above(i.a() as u64 + 1)
+    let n = i.c() as u64
+    for j in 0..n { names.put(j, vm.to_key(names.pick(j))?.value()) }
+    let left_out = names.values(n)
+    if plain_source(source) is Some(from) && copy_plain(mut vm, o, from, left_out, true)? {
+        return r.set(i.a(), o.value())
+    }
+    copy_data(mut vm, o, source, left_out)?
+    r.set(i.a(), o.value())
+}

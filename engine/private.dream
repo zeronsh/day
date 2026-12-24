@@ -1,0 +1,312 @@
+use atom.new_symbol
+use calls.{call, op_unwind}
+use bytecode.Ins
+use classes.{FIELD, GETTER, METHOD, SETTER}
+use frame.{Pc, Regs, Slot}
+use gc.barrier
+use interp.op_barrier
+use key.{Key, PRIVATE_SYMBOL}
+use layout.{Accessor, Gc, Mega, Object, SHAPE_DICTIONARY, Symbol, Thrown}
+use object.accessor_new
+use property.{
+    BLACK_BIT, Megas, OWN, WATCHED, at_offset, entry, neighbor, offset_of, pack, remember, shape_in,
+    tag_of
+}
+use shape.{ACCESSOR, WRITABLE, ool_cap_for}
+use std.cpu.{likely, unlikely}
+use step.{go, jump, op, slow, slow_set, sync}
+use throw.type_error
+use value.{EMPTY, FALSE, TRUE, Value}
+use vm.Vm
+
+pub const PRIVATE_ADD: u32 = 0xffff_fffe
+
+@op
+@noinline
+pub fn op_new_private_name() { slow_set! { private_name(mut vm, k.pick(i.bits >> 32)) } }
+
+fn private_name(mut vm: Vm, told: Value) -> Value
+    fails Thrown
+{
+    let s = new_symbol(mut vm, told)?
+    s.now().cell.aux = PRIVATE_SYMBOL
+    s.value()
+}
+
+struct Held {
+    slot: Slot
+    attrs: u8
+    offset: i64
+}
+
+fn held_private(mut vm: Vm, o: Gc<Object>, key: Key) -> Held?
+    fails Thrown
+{
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_find(s, key)?.get() else { return None }
+    Some(Held { slot: o.slot(e.slot), attrs: e.attrs, offset: offset_of(o, e.slot) })
+}
+
+@inline
+fn told(key: Key) -> Value { Gc<Symbol>.at(key.bits).desc }
+
+@cold
+fn not_there(mut vm: Vm, message: str, key: Key, v: Value) -> Thrown {
+    let name = told(key)
+    let sign = if name.string() is Some(s) && s.len > 0 {
+        match try vm.chars(s) {
+            Ok(units) => units.at_or(0)
+            Err(thrown) => return thrown
+        }
+    } else {
+        0
+    }
+    if sign != b'#' as u16 {
+        return type_error(
+            mut vm,
+            "Receiver must be an instance of the class that declares the private method"
+        )
+    }
+    type_error(mut vm, message, name, v)
+}
+
+const NOT_READ: str = "Cannot read private member %: %v was not constructed by the declaring class"
+const NOT_WRITTEN: str = "Cannot write private member %: %v was not constructed by the declaring class"
+
+fn learn(mut vm: Vm, pc: Pc, all: Megas, o: Gc<Object>, key: Key, offset: i64) {
+    let shape = o.cell.shape
+    let first = pc.word(0)
+    if first == 0 || (first as u32 == shape && pc.word(1) != key.bits) {
+        pc.put(0, pack(shape, offset as i32 as u32))
+        pc.put(1, key.bits)
+        return
+    }
+    remember(mut vm, all, shape, key, offset as u64, OWN)
+}
+
+@inline
+fn mega_private(all: Megas, v: Value, name: Value, epoch: u32) -> Gc<Mega>? {
+    let tag = tag_of(shape_in(v), Key { bits: name.bits })
+    let near = entry(all, tag)
+    if likely(near.tag == tag) { return if near.epoch == epoch { Some(near) } else { None } }
+    let next = neighbor(all, tag)
+    if next.tag == tag && next.epoch == epoch { Some(next) } else { None }
+}
+
+@op
+pub fn op_get_private() {
+    let v = r.get(i.b())
+    let ic = pc.word(0)
+    if unlikely(v.bits & m != 0 || pc.word(1) != r.get(i.c()).bits || shape_in(v) != ic as u32) {
+        jump! { op_get_private_other }
+    }
+    r.set(i.a(), at_offset(Gc.at(v.bits), ic as i64 >> 32).get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_private_other() {
+    let v = r.get(i.b())
+    if v.bits & m == 0 && mega_private(vm.gets, v, r.get(i.c()), OWN) is Some(e) {
+        r.set(i.a(), at_offset(Gc.at(v.bits), e.at as i64).get())
+        let pc = pc.on(2)
+        go! {}
+    }
+    jump! { op_get_private_slow }
+}
+
+@op
+@noinline
+fn op_get_private_slow() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try get_private(mut vm, pc, r.get(i.b()), Key { bits: r.get(i.c()).bits }) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(2)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn get_private(mut vm: Vm, pc: Pc, v: Value, key: Key) -> Value
+    fails Thrown
+{
+    let Some(o) = v.object() else { fail not_there(mut vm, NOT_READ, key, v) }
+    let Some(held) = held_private(mut vm, o, key)? else { fail not_there(mut vm, NOT_READ, key, v) }
+    if held.attrs & ACCESSOR != 0 {
+        let getter = Gc<Accessor>.at(held.slot.get().bits).getter
+        if !getter.is_cell() {
+            fail type_error(mut vm, "'%v' was defined without a getter", told(key))
+        }
+        return call(mut vm, getter, v, [])?
+    }
+    let gets = vm.gets
+    learn(mut vm, pc, gets, o, key, held.offset)
+    held.slot.get()
+}
+
+@op
+pub fn op_set_private() {
+    let v = r.get(i.a())
+    let ic = pc.word(0)
+    if unlikely(v.bits & m != 0 || pc.word(1) != r.get(i.b()).bits) {
+        jump! { op_set_private_other }
+    }
+    let head = Gc<u64>.at(v.bits).it()
+    if unlikely(head as u32 != ic as u32) { jump! { op_set_private_other } }
+    at_offset(Gc.at(v.bits), ic as i64 >> 32).set(r.get(i.c()))
+    let pc = pc.on(2)
+    if unlikely(head & BLACK_BIT != 0) {
+        let i = Ins { bits: v.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_set_private_other() {
+    let v = r.get(i.a())
+    if v.bits & m == 0 && mega_private(vm.sets, v, r.get(i.b()), OWN) is Some(e) {
+        at_offset(Gc.at(v.bits), e.at as i64).set(r.get(i.c()))
+        let (i, pc) = (Ins { bits: v.bits }, pc.on(2))
+        jump! { op_barrier }
+    }
+    jump! { op_set_private_slow }
+}
+
+@op
+@noinline
+fn op_set_private_slow() {
+    sync(mut vm, pc, r, k)
+    let site = pc
+    let (acc, pc) = (0.0, pc.on(2))
+    let key = Key { bits: r.get(i.b()).bits }
+    if try set_private(mut vm, site, r.get(i.a()), key, r.get(i.c())) is Err(_) {
+        jump! { op_unwind }
+    }
+    go! {}
+}
+
+fn set_private(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value)
+    fails Thrown
+{
+    let Some(o) = target.object() else { fail not_there(mut vm, NOT_WRITTEN, key, target) }
+    let Some(held) = held_private(mut vm, o, key)? else {
+        fail not_there(mut vm, NOT_WRITTEN, key, target)
+    }
+    if held.attrs & ACCESSOR != 0 {
+        let setter = Gc<Accessor>.at(held.slot.get().bits).setter
+        if !setter.is_cell() {
+            fail type_error(mut vm, "'%v' was defined without a setter", told(key))
+        }
+        call(mut vm, setter, target, [v])?
+        return
+    }
+    if held.attrs & WRITABLE == 0 {
+        fail type_error(mut vm, "Private method '%v' is not writable", told(key))
+    }
+    held.slot.set(v)
+    barrier(mut vm, o.cell(), v)
+    let sets = vm.sets
+    learn(mut vm, pc, sets, o, key, held.offset)
+}
+
+@op
+pub fn op_def_private() {
+    let v = r.get(i.a())
+    if i.x() != FIELD * 2 || v.bits & m != 0 { jump! { op_def_private_slow } }
+    let Some(e) = mega_private(vm.sets, v, r.get(i.b()), PRIVATE_ADD) else {
+        jump! { op_def_private_slow }
+    }
+    let head = Gc<u64>.at(v.bits).it()
+    if unlikely(head & WATCHED != 0) { jump! { op_def_private_slow } }
+    at_offset(Gc.at(v.bits), e.at as u32 as i32 as i64).set(r.get(i.c()))
+    Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | e.at >> 32)
+    go! {}
+}
+
+@op
+@noinline
+fn op_def_private_slow() {
+    slow! {
+        def_private(
+            mut vm,
+            Gc.at(r.get(i.a()).bits),
+            Key { bits: r.get(i.b()).bits },
+            r.get(i.c()),
+            i.x() / 2 % 4
+        )
+    }
+}
+
+fn def_private(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, kind: u8)
+    fails Thrown
+{
+    if held_private(mut vm, o, key)? is Some(held) {
+        if held.attrs & ACCESSOR != 0 && (kind == GETTER || kind == SETTER) {
+            let a: Gc<Accessor> = Gc.at(held.slot.get().bits)
+            if !(if kind == GETTER { a.getter } else { a.setter }).is_cell() {
+                if kind == GETTER { a.now().getter = v } else { a.now().setter = v }
+                barrier(mut vm, a.cell(), v)
+                return
+            }
+        }
+        fail type_error(mut vm, "Cannot initialize %v twice on the same object", told(key))
+    }
+    vm.object_ready(o)?
+    match kind {
+        FIELD => add_field(mut vm, o, key, v)?
+        METHOD => vm.slot_add(o, key, v, 0)?
+        _ => {
+            let empty = EMPTY
+            let a = if kind == GETTER {
+                accessor_new(mut vm, v, empty)?
+            } else {
+                accessor_new(mut vm, empty, v)?
+            }
+            vm.slot_add(o, key, a.value(), ACCESSOR)?
+        }
+    }
+}
+
+fn add_field(mut vm: Vm, o: Gc<Object>, key: Key, v: Value)
+    fails Thrown
+{
+    let old = o.cell.shape
+    let before = vm.shape_at(old)
+    let held = before.slots
+    vm.slot_add(o, key, v, WRITABLE)?
+    let after = vm.shape_of(o)
+    if before.has(SHAPE_DICTIONARY) || after.has(SHAPE_DICTIONARY) { return }
+    if held >= o.cell.aux as u32 && ool_cap_for(after, held + 1) != ool_cap_for(before, held) {
+        return
+    }
+    let sets = vm.sets
+    let at = pack(offset_of(o, held) as i32 as u32, o.cell.shape)
+    remember(mut vm, sets, old, key, at, PRIVATE_ADD)
+}
+
+@op
+@noinline
+pub fn op_in_private() {
+    slow_set! { has_private(mut vm, r.get(i.c()), Key { bits: r.get(i.b()).bits }) }
+}
+
+fn has_private(mut vm: Vm, v: Value, key: Key) -> Value
+    fails Thrown
+{
+    let Some(o) = v.object() else {
+        fail type_error(
+            mut vm,
+            "Cannot use 'in' operator to search for '%v' in %v",
+            told(key),
+            v
+        )
+    }
+    if held_private(mut vm, o, key)? is Some(_) { TRUE } else { FALSE }
+}

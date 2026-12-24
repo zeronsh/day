@@ -21,6 +21,14 @@ use property.{
     op_set_prop_ool, op_set_prop_poly, op_set_prop_setter, op_set_prop_slow, op_to_key
 }
 use calls.op_unwind
+use keys.{op_for_in_next, op_for_in_open}
+use membership.{op_instance_of, op_in}
+use removal.{op_del_prop, op_del_elem}
+use above.{op_get_super, op_set_super}
+use classes.{op_def_elem, op_def_method, op_set_proto, op_set_fn_name, op_set_home, op_new_class}
+use copying.{op_copy_props, op_rest_props}
+use private.{op_new_private_name, op_get_private, op_set_private, op_def_private, op_in_private}
+use checks.{op_template_object, op_check, op_to_object}
 use loops.{
     op_array_spread, op_get_iter, op_iter_close, op_iter_next, op_iter_rest, op_iter_result,
     op_jump_if_plain
@@ -40,7 +48,7 @@ fn op_missing() {
 }
 
 use compile.{op_call_eval, op_load_body}
-use dynamic.{op_del_global, op_get_dyn, op_jump_no_dyn, op_set_dyn, op_to_object}
+use dynamic.{op_del_global, op_get_dyn, op_jump_no_dyn, op_set_dyn}
 
 comptime fn handlers() -> [Handler; 256] {
     var t = [Handler { run: op_missing }; 256]
@@ -48,7 +56,6 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.GetDyn as usize] = Handler { run: op_get_dyn }
     t[Op.SetDyn as usize] = Handler { run: op_set_dyn }
     t[Op.DelGlobal as usize] = Handler { run: op_del_global }
-    t[Op.ToObject as usize] = Handler { run: op_to_object }
     t[Op.LoadBody as usize] = Handler { run: op_load_body }
     t[Op.CallEval as usize] = Handler { run: op_call_eval }
     t[Op.Nop as usize] = Handler { run: op_nop }
@@ -237,6 +244,30 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.IterRest as usize] = Handler { run: op_iter_rest }
     t[Op.ArraySpread as usize] = Handler { run: op_array_spread }
     t[Op.JIterPristine as usize] = Handler { run: op_jump_if_plain }
+    t[Op.ForInPrep as usize] = Handler { run: op_for_in_open }
+    t[Op.ForInNext as usize] = Handler { run: op_for_in_next }
+    t[Op.InstanceOf as usize] = Handler { run: op_instance_of }
+    t[Op.In as usize] = Handler { run: op_in }
+    t[Op.DelProp as usize] = Handler { run: op_del_prop }
+    t[Op.DelElem as usize] = Handler { run: op_del_elem }
+    t[Op.GetSuper as usize] = Handler { run: op_get_super }
+    t[Op.SetSuper as usize] = Handler { run: op_set_super }
+    t[Op.DefElem as usize] = Handler { run: op_def_elem }
+    t[Op.DefMethod as usize] = Handler { run: op_def_method }
+    t[Op.SetProto as usize] = Handler { run: op_set_proto }
+    t[Op.SetFnName as usize] = Handler { run: op_set_fn_name }
+    t[Op.SetHome as usize] = Handler { run: op_set_home }
+    t[Op.NewClass as usize] = Handler { run: op_new_class }
+    t[Op.CopyProps as usize] = Handler { run: op_copy_props }
+    t[Op.RestProps as usize] = Handler { run: op_rest_props }
+    t[Op.NewPrivName as usize] = Handler { run: op_new_private_name }
+    t[Op.GetPriv as usize] = Handler { run: op_get_private }
+    t[Op.SetPriv as usize] = Handler { run: op_set_private }
+    t[Op.DefPriv as usize] = Handler { run: op_def_private }
+    t[Op.InPriv as usize] = Handler { run: op_in_private }
+    t[Op.TemplateObj as usize] = Handler { run: op_template_object }
+    t[Op.Check as usize] = Handler { run: op_check }
+    t[Op.ToObject as usize] = Handler { run: op_to_object }
     t[Op.IncJLt as usize] = Handler { run: inc_jump<LT, RR> }
     t[Op.IncJLe as usize] = Handler { run: inc_jump<LE, RR> }
     t[Op.IncJLtI as usize] = Handler { run: inc_jump<LT, RI> }
