@@ -204,8 +204,8 @@ pub fn op_new_array() {
     let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_new_array_slow } }
     let (values, to) = (r.above(pc.second(i) as u64), Regs { at: cell.bits +% 24 })
     if n > 1 { copy_pair(values, to, 0) }
-    let tail = n -% 2
-    copy_pair(values.above(tail), to.above(tail), 0)
+    let (from, end) = (values.at +% n *% 8 -% 16, to.at +% n *% 8 -% 16)
+    copy_pair(Regs { at: from }, Regs { at: end }, 0)
     row_open(cell.to(), n)
     give! { cell.value() }
 }
