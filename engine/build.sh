@@ -10,13 +10,18 @@ case ${1:-release} in
   debug) exec "$dream" build main.dream -o "$out" ;;
   fast)  exec "$dream" build -O --accept-assume main.dream -o "$out" ;;
   release) ;;
-  lib)
-    out=${2:-$root/build/lib}
+  embed)
+    exec sh "$0" release "$out" ;;
+  lib|lib-stress)
+    out=${2:-$root/build/$1}
     case $out in /*) ;; *) out=$PWD/$out ;; esac
     mkdir -p "$out"
     work=$(mktemp -d)
-    trap 'cp "$work/assume" dream.assume; rm -rf "$work"' EXIT
-    cp dream.assume "$work/assume"
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/engine"
+    cp -R ./[!.]* "$work/engine"
+    cd "$work/engine"
+    [ "$1" = lib ] || perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream
     clang -O2 -fPIC -c outside.c -o "$work/own.o"
     case $(uname) in
       Darwin) clang -dynamiclib "$work/own.o" -o "$work/libday_own.dylib" ;;
@@ -24,7 +29,7 @@ case ${1:-release} in
     esac
     "$dream" build -O --small --accept-assume --library-path="$work" library.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
     (cd "$work" && ar x libday.a)
-    if [ "$(uname -sm)" = "Darwin arm64" ]; then python3 ../tools/place-handlers.py "$work/dream.o" "$work/dream.o"; fi
+    if [ "$(uname -sm)" = "Darwin arm64" ]; then python3 "$root/tools/place-handlers.py" "$work/dream.o" "$work/dream.o"; fi
     perl -pi -e 's/\0(_?)sigaction\0/\0$1own_quiet\0/g; s/\0(_?)sigaltstack\0/\0$1own_quietly\0/g' "$work/dream.o"
     rm -f "$out/libday.a"
     if [ "$(uname)" = Darwin ]; then
@@ -33,11 +38,11 @@ case ${1:-release} in
     else
       ld -r "$work/dream.o" "$work/own.o" -o "$work/day.o"
       objcopy -w --keep-global-symbol='day_*' "$work/day.o"
-      clang -shared "$work/day.o" -o "$out/libday.so" -s -Wl,-soname,libday.so -Wl,--version-script,../tools/exports.map -lm -ldl -lpthread
+      clang -shared "$work/day.o" -o "$out/libday.so" -s -Wl,-soname,libday.so -Wl,--version-script,"$root/tools/exports.map" -lm -ldl -lpthread
     fi
     ar rcs "$out/libday.a" "$work/day.o"
     exit ;;
-  *) echo "usage: engine/build.sh [release | fast | debug | lib] [OUTPUT]" >&2; exit 2 ;;
+  *) echo "usage: engine/build.sh [release | fast | debug | embed | lib | lib-stress] [OUTPUT]" >&2; exit 2 ;;
 esac
 [ "$(uname -sm)" = "Darwin arm64" ] || exec "$dream" build -O --small --accept-assume main.dream -o "$out"
 work=$(mktemp -d)
