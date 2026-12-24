@@ -22,6 +22,8 @@ const YOUNG_FIRST: usize = 512
 const RECENT: usize = 64
 pub const SMALL: usize = 256
 pub const NUMBERS: usize = 256
+const SMALL_BYTES: usize = SMALL * 8
+pub const COUNTED_BYTES: usize = SMALL_BYTES + NUMBERS * 16
 pub const SLOTS_BYTES: usize = FEWEST * 8
 pub const YOUNG_BYTES: usize = YOUNG_FIRST * 8
 
@@ -41,8 +43,8 @@ pub struct Atoms {
     count: usize = 0
     pub chars: [Link<Text>; 256] = [Link.none(); 256]
     pub wide: [Link<Text>; 128] = [Link.none(); 128]
-    pub small: [Link<Text>; SMALL] = [Link.none(); SMALL]
-    pub numbers: [Counted; NUMBERS] = [Counted {}; NUMBERS]
+    pub small: Row<Link<Text>>
+    pub numbers: Row<Counted>
     pub counted: bool = false
     pub young: List<u64>
     pub resized: bool = false
@@ -72,8 +74,13 @@ impl Atoms {
         if self.seen { self.recent = [Seen {}; RECENT] }
         self.seen = false
     }
-    pub fn over(slots: usize, young: usize) -> Atoms {
-        Atoms { slots: Row.over(slots, FEWEST), young: List.over(young, YOUNG_FIRST) }
+    pub fn over(slots: usize, counted: usize, young: usize) -> Atoms {
+        Atoms {
+            slots: Row.over(slots, FEWEST),
+            small: Row.over(counted, SMALL),
+            numbers: Row.over(counted + SMALL_BYTES, NUMBERS),
+            young: List.over(young, YOUNG_FIRST)
+        }
     }
     pub fn free(mut self) {
         if self.mapped { pages_unmap(self.slots.at, self.slots.len * 8) }

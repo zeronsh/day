@@ -29,12 +29,12 @@ pub fn number_text(mut vm: Vm, f: f64) -> Gc<Text>
 {
     let bits = f.to_bits()
     let at = (bits ^ bits >> 32 ^ bits >> 48) as usize % NUMBERS
-    let known = vm.atoms.numbers[at]
+    let known = vm.atoms.numbers.read(at)
     if known.bits == bits && known.text.get() is Some(s) { return s }
     var out = [0u8; F64_ROOM]
     let n = f64_write(mut out, f)
     let s = text_of(mut vm, Narrow(out[..n]))?
-    vm.atoms.numbers[at] = Counted { bits, text: s.link() }
+    vm.atoms.numbers.write(at, Counted { bits, text: s.link() })
     vm.atoms.counted = true
     s
 }

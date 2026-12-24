@@ -1,4 +1,4 @@
-use atom.{Counted, NUMBERS, SMALL}
+use atom.{COUNTED_BYTES, NUMBERS, SMALL}
 use cache.{caches_drop_dead, instances_drop_dead}
 use embed.embed_mark
 use function.FunctionShapes
@@ -25,8 +25,8 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full {
         vm.atoms.wide = [Link.none(); 128]
         if vm.atoms.counted {
-            vm.atoms.small = [Link.none(); SMALL]
-            vm.atoms.numbers = [Counted {}; NUMBERS]
+            vm.atoms.small.clear(SMALL)
+            vm.atoms.numbers.clear(NUMBERS)
         }
         vm.atoms.counted = false
         if first {
@@ -45,6 +45,10 @@ pub fn fields_mark(mut vm: Vm) {
     let (shared, own) = vm.stop.shared()
     around_heap(mut vm.heap, from, shared)
     around_heap(mut vm.heap, own, from + bytes_of<Vm>())
+    if vm.atoms.counted {
+        let counted = vm.atoms.small.at as u64
+        mark_range(mut vm.heap, counted, counted + COUNTED_BYTES as u64)
+    }
 }
 
 pub fn stack_mark(mut vm: Vm, from: u64, to: u64) {

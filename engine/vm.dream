@@ -1,6 +1,6 @@
 use arguments.Kit
 use elements.nothing
-use atom.{Atoms, SLOTS_BYTES, YOUNG_BYTES}
+use atom.{Atoms, COUNTED_BYTES, SLOTS_BYTES, YOUNG_BYTES}
 use calls.{NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS}
 use create.EMPTY_SHAPES
 use instance.Instances
@@ -153,6 +153,7 @@ struct Places {
     held: usize
     young: usize
     marks: usize
+    counted: usize
     instances: usize
     stack: usize
     caches: usize
@@ -184,8 +185,9 @@ fn places(more: usize) -> Places
     ensures result.handlers + HANDLER_BYTES <= result.near &&
         result.near + NEAR_BYTES <= result.held
     ensures result.held + more <= result.young && result.young + YOUNG_BYTES <= result.marks
-    ensures result.marks + MARKS_BYTES <= result.instances &&
-        result.instances + INSTANCES_BYTES <= result.stack
+    ensures result.marks + MARKS_BYTES <= result.counted &&
+        result.counted + COUNTED_BYTES <= result.instances
+    ensures result.instances + INSTANCES_BYTES <= result.stack
     ensures result.stack + STACK_BYTES <= result.caches
     ensures result.caches + CACHE_BYTES <= result.late && result.late + LATE_BYTES <= result.spare
     ensures result.spare + SPARE_BYTES <= result.end && result.end % BLOCK as usize == 0
@@ -197,7 +199,8 @@ fn places(more: usize) -> Places
     let held = near + NEAR_BYTES
     let young = rounded(held + more, LINE)
     let marks = young + YOUNG_BYTES
-    let instances = marks + MARKS_BYTES
+    let counted = marks + MARKS_BYTES
+    let instances = counted + COUNTED_BYTES
     let stack = instances + INSTANCES_BYTES
     let caches = stack + STACK_BYTES
     let late = rounded(caches + CACHE_BYTES, PAGE)
@@ -211,6 +214,7 @@ fn places(more: usize) -> Places
         held,
         young,
         marks,
+        counted,
         instances,
         stack,
         caches,
@@ -276,7 +280,7 @@ impl Vm {
         self.caches_own()
         self.instances = Instances { at: (home + p.instances) as u64 }
         self.born = clock_nanos()
-        self.atoms = Atoms.over(home + p.atoms, home + p.young)
+        self.atoms = Atoms.over(home + p.atoms, home + p.counted, home + p.young)
         self.shapes = Shapes.over(home + p.roots)
         self.held = home + p.held
         self.nothing = nothing() as u64
@@ -335,7 +339,7 @@ fn differences(mut found: [u64]) {
     var told = Vm {
         heap: of_heap(space, p),
         nothing: 0,
-        atoms: Atoms.over(home, home),
+        atoms: Atoms.over(home, home, home),
         shapes: Shapes.over(home),
         gets: Megas { at: 0 },
         sets: Megas { at: 0 },
