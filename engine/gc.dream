@@ -179,12 +179,13 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
         grown
     }
     let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
-    let gathered = vm.heap.swept.leaves - vm.heap.pace.leaves
+    let passing = vm.heap.passing.texts
+    let gathered = vm.heap.swept.leaves - vm.heap.pace.leaves - passing
     let full = urgent ||
         vm.heap.wanted ||
         small && gathered >= LEAVES_GATHERED + (vm.heap.live - vm.heap.swept.leaves) ||
         caches_worn(vm) ||
-        vm.heap.total() + kept + finals_weight(vm.heap) >=
+        vm.heap.total() - passing + kept + finals_weight(vm.heap) >=
             vm.heap.pace.major_at - vm.heap.pace.lead ||
         forced && (vm.heap.stats.minor + vm.heap.stats.major) % 4 == 3
     if urgent || pending >= ONE_STEP_BYTES && small {
@@ -482,8 +483,10 @@ fn sweep_done(mut h: Heap) {
     let (small, large) = if h.cycle.full {
         (swept.small_new, swept.large_new)
     } else {
-        (swept.live - swept.large - (h.pace.prior - h.pace.large), swept.large - h.pace.large)
+        let large = swept.large - h.pace.large + h.passing.passed
+        (swept.live - swept.large - (h.pace.prior - h.pace.large), large)
     }
+    let large = large - h.passing.texts
     h.live = swept.live
     h.pace.large = swept.large
     let steady = h.pace.mark_work >= MARK_WORK_HIGH
@@ -524,7 +527,7 @@ fn sweep_done(mut h: Heap) {
     } else {
         ((total - swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
     }
-    let room = h.pace.major_at - h.pace.lead - total
+    let room = h.pace.major_at - h.pace.lead - total + h.passing.texts
     let room = if h.pace.survival < DYING { max(room, min(total / 4, DYING_MOST)) } else { room }
     let ahead = max(min(nursery, room), h.pace.least)
     h.young_limit = max(min(ahead, h.limit_at - total), STEP_BYTES)

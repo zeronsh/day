@@ -1,5 +1,5 @@
 use gc.{alloc, alloc_leaf, barrier_cell, collect, collect_young, tenure}
-use heap.{Heap, SMALL}
+use heap.{Heap, LARGE, SMALL}
 use layout.{ARRAY, AUX, BIGINT, BOX, FUNCTION, GC_BLACK, Gc, INTERNAL, OBJECT, STRING, STR_ATOM}
 use platform.stack_wipe
 use mark.{drain, resume}
@@ -18,6 +18,8 @@ pub struct Passing {
     n_aside: usize = 0
     pub asking: bool = false
     pub lifted: bool = false
+    pub texts: i64 = 0
+    pub passed: i64 = 0
     invariant n_cells <= MOST && n_aside <= MOST
 }
 
@@ -32,6 +34,8 @@ fn may_pass(head: u64) -> bool {
         kind == BIGINT
 }
 
+fn is_text(head: u64) -> bool { (head / 0x1_0000_0000 % 256) as u8 == STRING }
+
 fn put_mark(h: Heap, cell: u64, marked: bool) {
     let off = h.offset(cell)
     let (word, bit) = ((off / 1024) as usize, 1u64 << (off / GRANULE % 64))
@@ -45,7 +49,9 @@ impl Heap {
     }
     @noinline
     pub fn set_aside(mut self, cell: u64) -> bool {
-        if !may_pass(word_at(cell)) { return false }
+        let head = word_at(cell)
+        if !may_pass(head) { return false }
+        if self.cycle.full && (head / 0x1_0000_0000 % 256) as u8 == FUNCTION { return false }
         let n = self.passing.n_aside
         for held in self.passing.aside[..n] { if held == cell { return true } }
         if n == MOST { return false }
@@ -67,14 +73,20 @@ pub fn passing_stays(mut h: Heap, cell: u64) -> bool {
         if h.passing.cells[i] != cell { continue }
         h.passing.cells[i] = h.passing.cells[n - 1]
         h.passing.n_cells = n - 1
+        h.passing.texts -= text_bytes(h, cell)
         return true
     }
     false
 }
 
+fn text_bytes(h: Heap, cell: u64) -> i64 {
+    let info = h.block((h.offset(cell) / BLOCK) as u32)
+    if info.state == LARGE && is_text(word_at(cell)) { info.bytes as i64 } else { 0 }
+}
+
 pub fn passing_ask(mut h: Heap) {
     h.passing.n_aside = 0
-    h.passing.asking = !h.cycle.full && h.finals.len == 0
+    h.passing.asking = h.finals.len == 0
 }
 
 pub fn passing_lift(mut h: Heap, full: bool) {
@@ -117,7 +129,7 @@ pub fn passing_settle(mut h: Heap) -> bool {
     h.cycle.work = i64.MAX
     var count = 0usize
     var room = max(h.young, ROOM_LEAST)
-    var whole = !h.cycle.overflowed
+    var whole = !h.cycle.overflowed && (!h.cycle.full || h.weak.len == 0)
     while whole {
         let cell = h.stack.pop() else { break }
         if cell % 8 != 0 {
@@ -127,7 +139,7 @@ pub fn passing_settle(mut h: Heap) -> bool {
         let storage = storage_of(h, cell)
         whole = may_pass(word_at(cell)) && count + 2 <= MOST
         trace_cell(mut h, cell)
-        room -= h.cell_bytes(cell) as i64
+        if !is_text(word_at(cell)) { room -= h.cell_bytes(cell) as i64 }
         if storage != 0 { room -= h.cell_bytes(storage) as i64 }
         whole = whole && room >= 0 && !h.cycle.overflowed
         if !whole { break }
@@ -141,10 +153,13 @@ pub fn passing_settle(mut h: Heap) -> bool {
     h.cycle.work = work
     if !drain(mut h) { return false }
     h.passing.lifted = false
+    h.passing.passed = h.passing.texts
+    h.passing.texts = 0
     h.passing.n_cells = if whole { count } else { 0 }
     if !whole { return true }
     for cell in h.passing.aside[..count] {
         put_word(cell, word_at(cell) & ~((GC_BLACK as u64) << 48))
+        h.passing.texts += text_bytes(h, cell)
     }
     h.passing.cells = h.passing.aside
     true
