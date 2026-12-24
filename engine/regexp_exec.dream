@@ -1,5 +1,4 @@
 use builtin_regexp.{STATEFUL, seek}
-use chars.Chars.Wide
 use elements.Extent
 use frame.{Regs, Slot}
 use gc.{alloc_headed, barrier, barrier_cell}
@@ -12,13 +11,16 @@ use regexp_parse.{INDICES, STICKY}
 use regexp_room.bytes_of
 use regexps.{NAMES_INLINE, Search, Told, Watched, find_again, search_open}
 use std.cpu.{likely, unlikely}
-use string.{piece, short_piece_near}
+use string.{short_piece_near, slice}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
-const GROUPS_NEAR: usize = 7
+const GROUPS_NEAR: usize = 8
 const NEAR: usize = 16
 const MATCH_SLOTS: usize = 5
+pub const LOOSE: u8 = 0
+pub const OWNED: u8 = 1
+const FAR: u8 = 2
 
 pub fn groups_object(mut vm: Vm, p: Gc<Pattern>, values: Regs) -> Value
     fails Thrown
@@ -27,7 +29,7 @@ pub fn groups_object(mut vm: Vm, p: Gc<Pattern>, values: Regs) -> Value
     let o = if p.n_names <= NAMES_INLINE {
         let s = vm.shape_of(template)
         let o = vm.object_shaped(s)?
-        for i in 0..s.slots { o.slot(i).set(UNDEFINED) }
+        for i in 0..s.slots { o.slot_here(i).set(UNDEFINED) }
         o
     } else {
         let o = vm.object_new(Link.none(), 0)?
@@ -36,7 +38,7 @@ pub fn groups_object(mut vm: Vm, p: Gc<Pattern>, values: Regs) -> Value
     }
     for name in p.named() {
         let v = values.pick(name.group as u64)
-        if v != UNDEFINED { o.slot(name.slot).set(v) }
+        if v != UNDEFINED { o.slot_here(name.slot).set(v) }
     }
     barrier_cell(mut vm, o.cell())
     o.value()
@@ -72,7 +74,7 @@ fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
 }
 
 @inline
-pub fn pieces<const OWNED: bool>(
+pub fn pieces<const WAY: u8>(
     mut vm: Vm,
     s: Gc<Text>,
     bytes: [u8],
@@ -80,31 +82,31 @@ pub fn pieces<const OWNED: bool>(
     words: Words,
     owner: Link<Object>,
     to: u64,
-    n: usize
+    end: u64
 )
     fails Thrown
 {
-    let most = NEAR >> wide * 8
+    let most = (NEAR - 1) >> wide * 8
     var (at, to) = (words, to)
-    let end = to +% n as u64 *% 8
     loop {
         let (low, high) = (at.word(0) as usize, at.word(1) as usize)
         let size = high -% low
-        let v = if low | high == UNSET as usize {
+        var made: Gc<Text>? = None
+        if size -% 2 < most { made = short_piece_near(mut vm, bytes, low, size) }
+        let v = if made is Some(made) {
+            made.value()
+        } else if low | high == UNSET as usize {
             UNDEFINED
-        } else if size -% 1 >= most {
-            if size != 0 {
-                let owner = if OWNED { owner } else { Link.none() }
-                return pieces_far(mut vm, s, owner, at, to, end)?
-            }
-            vm.empty().value()
-        } else if size == 1 {
+        } else if size == 1 && wide == 0 {
             vm.atoms.char(peek(bytes, low)).value()
+        } else if size == 0 {
+            vm.empty().value()
+        } else if WAY != FAR {
+            let owner = if WAY == OWNED { owner } else { Link.none() }
+            return pieces_far(mut vm, s, owner, at, to, end)?
         } else {
-            let Some(made) = short_piece_near(mut vm, bytes, low, size) else {
-                let owner = if OWNED { owner } else { Link.none() }
-                return pieces_far(mut vm, s, owner, at, to, end)?
-            }
+            let made = slice(mut vm, s, low >> wide, high >> wide)?
+            if owner.get() is Some(a) { barrier_cell(mut vm, a.cell()) }
             made.value()
         }
         Slot { at: to }.set(v)
@@ -118,21 +120,8 @@ pub fn pieces<const OWNED: bool>(
 fn pieces_far(mut vm: Vm, s: Gc<Text>, owner: Link<Object>, words: Words, to: u64, end: u64)
     fails Thrown
 {
-    let text = vm.chars(s)?
-    let shift = (text is Wide(_)) as u32
-    var (at, to) = (words, to)
-    while to != end {
-        let (low, high) = (at.word(0) as usize, at.word(1) as usize)
-        let v = if low | high == UNSET as usize {
-            UNDEFINED
-        } else {
-            piece(mut vm, s, text, low >> shift, high >> shift)?.value()
-        }
-        if owner.get() is Some(a) { barrier_cell(mut vm, a.cell()) }
-        Slot { at: to }.set(v)
-        at = at.on(2)
-        to +%= 8
-    }
+    let (bytes, wide) = bytes_of(vm.chars(s)?)
+    pieces<FAR>(mut vm, s, bytes, wide as u32, words, owner, to, end)?
 }
 
 @cold
@@ -161,7 +150,7 @@ fn placed(mut vm: Vm, p: Gc<Pattern>, s: Gc<Text>, a: Gc<Object>, found: Found)
 @inline
 fn units_with(n: usize) -> usize
     requires n <= GROUPS_NEAR
-    ensures result <= 8 && result >= 4
+    ensures result <= 8 && result * 16 >= 64 + n * 8
 {
     (n + 9) / 2
 }
@@ -225,7 +214,7 @@ fn match_array(
     Slot { at: at -% 32 }.set(UNDEFINED)
     words.put(0, (found.from() << wide) as u64)
     words.put(1, (found.end() << wide) as u64)
-    pieces<true>(mut vm, s, bytes, wide, words, a.link(), at, n)?
+    pieces<OWNED>(mut vm, s, bytes, wide, words, a.link(), at, at +% n as u64 *% 8)?
     if p.n_names > 0 { named(mut vm, p, a)? }
     if extra != 0 { placed(mut vm, p, s, a, found)? }
     a.value()
