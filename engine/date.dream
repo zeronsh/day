@@ -1,0 +1,840 @@
+use chars.Chars
+use platform.wall_millis
+use zone.{MS_PER_DAY, NAME_MOST, OFFSET_MOST, TIME_MOST, Zone}
+
+const YEAR_BIAS: i32 = 400 * 700
+const DAY_BIAS: i32 = 719_468 + 146_097 * 700
+const DAY_MOST: i32 = 100_500_000
+const DAY_SHIFT: i64 = 100_000_002
+pub const TEXT_MOST: usize = 80
+
+@derive(Eq, Debug)
+pub struct Civil {
+    pub year: i32
+    pub month: i32
+    pub date: i32
+}
+
+@inline
+pub fn civil_from_days(day: i32) -> Civil
+    requires -DAY_MOST <= day && day <= DAY_MOST
+    ensures 1 <= result.month && result.month <= 12
+    ensures 1 <= result.date && result.date <= 31
+    ensures -274_000 <= result.year && result.year <= 278_000
+{
+    let quarters = 4 * (day + DAY_BIAS) as u32 + 3
+    let century = quarters / 146_097
+    let rest = quarters % 146_097 / 4 * 4 + 3
+    let scaled = rest as u64 * 2_939_745
+    let year = (scaled / 0x1_0000_0000) as u32
+    let day_of_year = (scaled % 0x1_0000_0000) as u32 / 2_939_745 / 4
+    let turned = 2141 * day_of_year + 197_913
+    let wrap = (day_of_year >= 306) as i32
+    Civil {
+        year: (100 * century + year) as i32 - YEAR_BIAS + wrap,
+        month: (turned / 65536) as i32 - 12 * wrap,
+        date: (turned % 65536 / 2141) as i32 + 1
+    }
+}
+
+@inline
+pub fn days_from_civil(year: i32, month: i32) -> i32
+    requires -YEAR_BIAS < year && year <= 300_000
+    requires 1 <= month && month <= 12
+{
+    let early = (month <= 2) as i32
+    let y = (year - early + YEAR_BIAS) as u32
+    let c = y / 100
+    let m = (month + 12 * early) as u32
+    (1461 * y / 4 - c + c / 4 + (979 * m - 2919) / 32) as i32 - DAY_BIAS
+}
+
+@inline
+pub fn week_day(day: i32) -> i32
+    requires -700_000_000 <= day && day <= 700_000_000
+    ensures 0 <= result && result <= 6
+{
+    ((day + 700_000_004) as u32 % 7) as i32
+}
+
+@derive(Eq, Debug)
+pub enum Field {
+    Year
+    Month
+    Date
+    Hours
+    Minutes
+    Seconds
+    Millis
+    Day
+}
+
+@derive(Eq, Debug)
+pub struct Time {
+    pub ms: i64
+    invariant -TIME_MOST <= ms && ms <= TIME_MOST
+}
+
+@derive(Eq, Debug)
+pub struct Moment {
+    pub day: i32
+    pub ms: i32
+    invariant -100_000_002 <= day && day <= 100_000_002
+    invariant 0 <= ms && ms < 86_400_000
+}
+
+@inline
+fn split(t: i64) -> Moment
+    requires -TIME_MOST - OFFSET_MOST * 1000 <= t && t <= TIME_MOST + OFFSET_MOST * 1000
+    ensures result.day as i64 * MS_PER_DAY + result.ms as i64 == t
+{
+    let shifted = (t + DAY_SHIFT * MS_PER_DAY) as u64
+    let days = shifted / MS_PER_DAY as u64
+    Moment {
+        day: days as i32 - DAY_SHIFT as i32,
+        ms: (shifted - days * MS_PER_DAY as u64) as i32
+    }
+}
+
+impl Time {
+    @inline
+    pub fn clip(t: f64) -> Time? {
+        let ms = t as i64
+        if t != t || ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
+    }
+    @inline
+    pub fn now() -> Time { Time { ms: max(0, min(wall_millis(), TIME_MOST)) } }
+    @inline
+    pub fn utc(self) -> Moment { split(self.ms) }
+    @inline
+    pub fn local(self, mut zone: Zone) -> Moment { split(self.ms + zone.offset(self.ms)) }
+    @inline
+    pub fn zone_minutes(self, mut zone: Zone) -> f64 {
+        (0 - zone.offset(self.ms)) as f64 / 60_000.0
+    }
+}
+
+impl Moment {
+    @inline
+    pub fn field(self, field: Field) -> i32
+        ensures -274_000 <= result && result <= 278_000
+    {
+        match field {
+            Year => civil_from_days(self.day).year
+            Month => civil_from_days(self.day).month - 1
+            Date => civil_from_days(self.day).date
+            Hours => self.ms / 3_600_000
+            Minutes => self.ms / 60_000 % 60
+            Seconds => self.ms / 1000 % 60
+            Millis => self.ms % 1000
+            Day => week_day(self.day)
+        }
+    }
+}
+
+@inline
+fn make_time(hours: f64, minutes: f64, seconds: f64, ms: f64) -> f64 {
+    hours.trunc() * 3_600_000.0 + minutes.trunc() * 60_000.0 + seconds.trunc() * 1000.0 + ms.trunc()
+}
+
+fn make_day(year: f64, month: f64, date: f64) -> f64 {
+    let (y, m) = (year.trunc(), month.trunc())
+    if !(y.abs() < 1e7 && m.abs() < 1e8) { return f64.NAN }
+    let months = (y as i64 *% 12 +% m as i64) as i32 as i64 + 12 * 200_000_000
+    let years = months / 12 - 200_000_000
+    if years <= -YEAR_BIAS as i64 || years > 300_000 { return f64.NAN }
+    days_from_civil(years as i32, (months % 12) as i32 + 1) as f64 + (date.trunc() - 1.0)
+}
+
+@inline
+fn make_date(day: f64, ms: f64) -> f64 { day * MS_PER_DAY as f64 + ms }
+
+pub fn utc_from_local(local: f64, mut zone: Zone) -> Time? {
+    let t = local as i64
+    if local != local || t < -TIME_MOST - MS_PER_DAY || t > TIME_MOST + MS_PER_DAY { return None }
+    let ms = zone.utc_from_local(t)
+    if ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
+}
+
+@inline
+pub fn widen_year(year: f64) -> f64 {
+    if year > -1.0 && year < 100.0 { year.trunc() + 1900.0 } else { year }
+}
+
+pub fn from_parts(given: [f64]) -> f64 {
+    var p = [f64.NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..min(given.len, 7) { p[i] = given[i] }
+    make_date(make_day(widen_year(p[0]), p[1], p[2]), make_time(p[3], p[4], p[5], p[6]))
+}
+
+pub fn with_fields(t: Time?, first: Field, given: [f64], is_utc: bool, mut zone: Zone) -> Time? {
+    let before = t else {
+        if first != Year { return None }
+        Time { ms: 0 }
+    }
+    let m = if is_utc || t is None { before.utc() } else { before.local(mut zone) }
+    let pick = |field: Field, old: i32| {
+        let i = field as usize -% first as usize
+        if i < given.len { given[i] } else { old as f64 }
+    }
+    let total = if first as usize <= Date as usize {
+        let c = civil_from_days(m.day)
+        let day = make_day(pick(Year, c.year), pick(Month, c.month - 1), pick(Date, c.date))
+        make_date(day, m.ms as f64)
+    } else {
+        let ms = make_time(
+            pick(Hours, m.ms / 3_600_000),
+            pick(Minutes, m.ms / 60_000 % 60),
+            pick(Seconds, m.ms / 1000 % 60),
+            pick(Millis, m.ms % 1000)
+        )
+        make_date(m.day as f64, ms)
+    }
+    if is_utc { Time.clip(total) } else { utc_from_local(total, mut zone) }
+}
+
+@derive(Eq, Debug)
+pub enum Style {
+    Local
+    Locale
+    Utc
+    Iso
+}
+
+@derive(Eq, Debug)
+pub enum Parts {
+    Both
+    OnlyDate
+    OnlyTime
+}
+
+const DAY_NAMES: str = "SunMonTueWedThuFriSat "
+const MONTH_NAMES: str = "JanFebMarAprMayJunJulAugSepOctNovDec "
+
+@inline
+fn pair(v: i32) -> u64
+    requires 0 <= v && v < 100
+    ensures result <= 9 * 256 + 9
+{
+    let v = v as u64
+    v / 10 + v % 10 * 256
+}
+
+@inline
+fn put_two(mut out: [u8; TEXT_MOST], at: usize, v: i32) -> usize
+    requires at <= TEXT_MOST - 2
+    requires 0 <= v && v < 100
+    ensures result == at + 2
+{
+    out.write<u16>(at, (0x3030 + pair(v)) as u16)
+    at + 2
+}
+
+@inline
+fn put_small(mut out: [u8; TEXT_MOST], at: usize, v: i32) -> usize
+    requires at <= TEXT_MOST - 2
+    requires 0 <= v && v < 100
+    ensures result <= at + 2 && result > at
+{
+    if v >= 10 { return put_two(mut out, at, v) }
+    out[at] = v as u8 + 48
+    at + 1
+}
+
+@inline
+fn put_byte(mut out: [u8; TEXT_MOST], at: usize, b: u8) -> usize
+    requires at < TEXT_MOST
+    ensures result == at + 1
+{
+    out[at] = b
+    at + 1
+}
+
+@inline
+fn put_name(mut out: [u8; TEXT_MOST], at: usize, name: u32, after: u8) -> usize
+    requires at <= TEXT_MOST - 4
+    ensures result == at + 4
+{
+    out.write<u32>(at, name)
+    out[at + 3] = after
+    at + 4
+}
+
+@inline
+fn day_name(day: i32) -> u32
+    requires -700_000_000 <= day && day <= 700_000_000
+{
+    DAY_NAMES.bytes().read<u32>(week_day(day) as usize * 3)
+}
+
+@inline
+fn month_name(month: i32) -> u32
+    requires 1 <= month && month <= 12
+{
+    MONTH_NAMES.bytes().read<u32>((month - 1) as usize * 3)
+}
+
+fn put_year(mut out: [u8; TEXT_MOST], at: usize, year: i32) -> usize
+    requires at <= TEXT_MOST - 7
+    requires -300_000 <= year && year <= 300_000
+    ensures result <= at + 7 && result >= at + 4
+{
+    var end = at
+    if year < 0 { end = put_byte(mut out, end, b'-') }
+    let y = if year < 0 { -year } else { year }
+    if y >= 10_000 { end = put_small(mut out, end, y / 10_000) }
+    end = put_two(mut out, end, y / 100 % 100)
+    put_two(mut out, end, y % 100)
+}
+
+@inline
+fn put_clock(mut out: [u8; TEXT_MOST], at: usize, ms: i32) -> usize
+    requires at <= TEXT_MOST - 8
+    requires 0 <= ms && ms < 86_400_000
+    ensures result == at + 8
+{
+    let s = ms / 1000
+    let digits = pair(s / 3600) + pair(s / 60 % 60) * 0x100_0000 + pair(s % 60) * 0x1_0000_0000_0000
+    out.write<u64>(at, 0x3030_3a30_303a_3030 + digits)
+    at + 8
+}
+
+pub fn text(mut out: [u8; TEXT_MOST], t: Time, style: Style, parts: Parts, mut zone: Zone) -> usize
+    ensures result <= TEXT_MOST
+{
+    match style {
+        Local => text_local(mut out, t, parts, mut zone)
+        Locale => text_locale(mut out, t.local(mut zone), parts)
+        Utc => text_utc(mut out, t.utc())
+        Iso => text_iso(mut out, t.utc())
+    }
+}
+
+pub fn text_iso(mut out: [u8; TEXT_MOST], m: Moment) -> usize
+    ensures result == 24 || result == 27
+{
+    let c = civil_from_days(m.day)
+    var at = 0usize
+    var y = c.year
+    if y < 0 || y > 9999 {
+        out[0] = if y < 0 { b'-' } else { b'+' }
+        if y < 0 { y = -y }
+        at = put_two(mut out, 1, y / 10_000)
+        y = y % 10_000
+    }
+    let (minutes, ms) = (m.ms / 60_000, m.ms % 60_000)
+    let year = pair(y / 100) + pair(y % 100) * 0x1_0000 + pair(c.month) * 0x100_0000_0000
+    let hour =
+        pair(c.date) + pair(minutes / 60) * 0x100_0000 + pair(minutes % 60) * 0x1_0000_0000_0000
+    let rest = pair(ms / 1000) * 0x100 +
+        (ms % 1000 / 100) as u64 * 0x1_0000_0000 +
+        pair(ms % 100) * 0x100_0000_0000
+    out.write<u64>(at, 0x2d30_302d_3030_3030 + year)
+    out.write<u64>(at + 8, 0x3030_3a30_3054_3030 + hour)
+    out.write<u64>(at + 16, 0x5a30_3030_2e30_303a + rest)
+    at + 24
+}
+
+fn text_utc(mut out: [u8; TEXT_MOST], m: Moment) -> usize
+    ensures result <= TEXT_MOST
+{
+    let c = civil_from_days(m.day)
+    var at = put_name(mut out, 0, day_name(m.day), b',')
+    at = put_byte(mut out, at, b' ')
+    at = put_two(mut out, at, c.date)
+    at = put_byte(mut out, at, b' ')
+    at = put_name(mut out, at, month_name(c.month), b' ')
+    at = put_year(mut out, at, c.year)
+    at = put_byte(mut out, at, b' ')
+    at = put_clock(mut out, at, m.ms)
+    out.write<u32>(at, 0x544d_4720)
+    at + 4
+}
+
+fn text_local(mut out: [u8; TEXT_MOST], t: Time, parts: Parts, mut zone: Zone) -> usize
+    ensures result <= TEXT_MOST
+{
+    let kind = zone.span(t.ms).kind
+    let offset = kind.offset
+    let m = split(t.ms + offset as i64 * 1000)
+    var at = 0usize
+    if parts != OnlyTime {
+        let c = civil_from_days(m.day)
+        at = put_name(mut out, at, day_name(m.day), b' ')
+        at = put_name(mut out, at, month_name(c.month), b' ')
+        at = put_two(mut out, at, c.date)
+        at = put_byte(mut out, at, b' ')
+        at = put_year(mut out, at, c.year)
+        if parts == OnlyDate { return at }
+        at = put_byte(mut out, at, b' ')
+    }
+    at = put_clock(mut out, at, m.ms)
+    out.write<u32>(at, 0x544d_4720)
+    at = put_byte(mut out, at + 4, if offset < 0 { b'-' } else { b'+' })
+    let minutes = (if offset < 0 { -offset } else { offset }) / 60
+    at = put_two(mut out, at, minutes / 60)
+    at = put_two(mut out, at, minutes % 60)
+    let name = zone.name(kind)
+    if name.len == 0 { return at }
+    out.write<u16>(at, 0x2820)
+    out[at + 2..at + 2 + name.len].copy_from(name)
+    put_byte(mut out, at + 2 + name.len, b')')
+}
+
+fn text_locale(mut out: [u8; TEXT_MOST], m: Moment, parts: Parts) -> usize
+    ensures result <= TEXT_MOST
+{
+    var at = 0usize
+    if parts != OnlyTime {
+        let c = civil_from_days(m.day)
+        at = put_small(mut out, at, c.month)
+        at = put_byte(mut out, at, b'/')
+        at = put_small(mut out, at, c.date)
+        at = put_byte(mut out, at, b'/')
+        at = put_count(mut out, at, if c.year > 0 { c.year } else { 1 - c.year })
+        if parts == OnlyDate { return at }
+        out.write<u16>(at, 0x202c)
+        at += 2
+    }
+    let hour = m.ms / 3_600_000
+    at = put_small(mut out, at, (hour + 11) % 12 + 1)
+    at = put_byte(mut out, at, b':')
+    at = put_two(mut out, at, m.ms / 60_000 % 60)
+    at = put_byte(mut out, at, b':')
+    at = put_two(mut out, at, m.ms / 1000 % 60)
+    out[at] = b' '
+    out[at + 1] = if hour < 12 { b'A' } else { b'P' }
+    out[at + 2] = b'M'
+    at + 3
+}
+
+fn put_count(mut out: [u8; TEXT_MOST], at: usize, count: i32) -> usize
+    requires at <= TEXT_MOST - 6
+    requires 1 <= count && count < 1_000_000
+    ensures result <= at + 6
+{
+    var step = 100_000
+    var end = at
+    while step > count
+        invariant 1 <= step && step <= 100_000
+        decreases step
+    {
+        step = max(step / 10, 1)
+        if step == 1 { break }
+    }
+    for i in 0..6
+        invariant end == at + i && 1 <= step && step <= 100_000
+    {
+        out[end] = (count / step % 10) as u8 + 48
+        end += 1
+        if step == 1 { break }
+        step = max(step / 10, 1)
+    }
+    end
+}
+
+const NOTHING: u8 = 0
+const NOON: u8 = 16
+const WEST: u8 = 32
+
+const WORDS: [(str, u8); 26] = [
+    ("jan", 1),
+    ("feb", 2),
+    ("mar", 3),
+    ("apr", 4),
+    ("may", 5),
+    ("jun", 6),
+    ("jul", 7),
+    ("aug", 8),
+    ("sep", 9),
+    ("oct", 10),
+    ("nov", 11),
+    ("dec", 12),
+    ("am ", 16),
+    ("pm ", 28),
+    ("z  ", 32),
+    ("ut ", 32),
+    ("utc", 32),
+    ("gmt", 32),
+    ("edt", 36),
+    ("est", 37),
+    ("cdt", 37),
+    ("cst", 38),
+    ("mdt", 38),
+    ("mst", 39),
+    ("pdt", 39),
+    ("pst", 40)
+]
+
+@inline
+fn word_slot(key: u32) -> usize
+    ensures result < 64
+{
+    (key *% 0x5b6_e6e3 / 0x400_0000) as usize
+}
+
+comptime fn known_words() -> [u32; 64] {
+    var table = [0u32; 64]
+    for (word, code) in WORDS {
+        let w = word.bytes()
+        let key = w[0] as u32 + w[1] as u32 * 256 + w[2] as u32 * 65536
+        table[word_slot(key)] = key + code as u32 * 0x100_0000
+    }
+    table
+}
+
+const KNOWN_WORDS: [u32; 64] = known_words()
+
+fn word_code(text: Chars, from: usize, end: usize) -> u8 {
+    let len = end -| from
+    let second = if len > 1 { peek(text, from + 1) } else { 0 }
+    let third = if len > 2 { peek(text, from + 2) } else { 0 }
+    let key = (peek(text, from) as u32 + second as u32 * 256 + third as u32 * 65536) | 0x20_2020
+    let known = KNOWN_WORDS[word_slot(key)]
+    let code = (known / 0x100_0000) as u8
+    if known % 0x100_0000 != key || len > 3 && code >= NOON { NOTHING } else { code }
+}
+
+fn squeezed(c: u16) -> u8 {
+    if c < 0x80 { return c as u8 }
+    match c {
+        0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff =>
+            b' '
+        _ => 0x7f
+    }
+}
+
+@inline
+fn peek(text: Chars, i: usize) -> u8 {
+    match text {
+        Narrow(s) => if i < s.len { s[i] } else { 0 }
+        Wide(s) => if i < s.len { squeezed(s[i]) } else { 0 }
+    }
+}
+
+@inline
+fn is_space(b: u8) -> bool { b == b' ' || b >= 9 && b <= 13 || b == 0xa0 }
+
+fn two_digits(text: Chars, i: usize) -> i32
+    ensures -1 <= result && result <= 99
+{
+    let (a, b) = (peek(text, i), peek(text, i +% 1))
+    if a.is_digit() && b.is_digit() { (a as i32 - 48) * 10 + (b as i32 - 48) } else { -1 }
+}
+
+struct Prefix {
+    parts: [i32; 3] = [0; 3]
+    count: usize = 0
+    end: usize = 0
+    invariant count <= 3
+}
+
+enum Reading {
+    Done(Time?)
+    Legacy
+}
+
+@inline
+fn clipped(ms: i64) -> Time? {
+    if ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
+}
+
+fn from_zone(ms: i64, mut zone: Zone) -> Time? {
+    if ms < -TIME_MOST - MS_PER_DAY || ms > TIME_MOST + MS_PER_DAY { return None }
+    clipped(zone.utc_from_local(ms))
+}
+
+pub fn parse(text: Chars, mut zone: Zone) -> Time? {
+    if text is Narrow(s) && s.len >= 16 {
+        let (a, b) = (
+            s.read<u64>(0) ^ 0x2d30_302d_3030_3030,
+            s.read<u64>(8) ^ 0x3030_3a30_3054_3030
+        )
+        const HIGH: u64 = 0x8080_8080_8080_8080
+        let wrong = a +% 0x7f76_767f_7676_7676 | a | b +% 0x7676_7f76_767f_7676 | b
+        if wrong & HIGH == 0 {
+            let (a, b) = (a *% 10 +% a / 256, b *% 10 +% b / 256)
+            let (year, month) = (
+                (a % 256 * 100 + a / 0x1_0000 % 256) as i32,
+                (a / 0x100_0000_0000 % 256) as i32
+            )
+            let (date, hour) = ((b % 256) as i32, (b / 0x100_0000 % 256) as i32)
+            let minute = (b / 0x1_0000_0000_0000 % 256) as i32
+            if month >= 1 && month <= 12 && date >= 1 && date <= 31 {
+                let day = days_from_civil(year, month) + date - 1
+                return iso_clock(text, day, hour, minute, 16, mut zone)
+            }
+        }
+    }
+    var prefix = Prefix {}
+    match parse_iso(text, mut prefix, mut zone) {
+        Done(t) => t
+        Legacy => parse_legacy(text, prefix, mut zone)
+    }
+}
+
+fn parse_iso(text: Chars, mut prefix: Prefix, mut zone: Zone) -> Reading {
+    var at = 0usize
+    let sign = peek(text, 0)
+    var year = 0i32
+    if sign == b'+' || sign == b'-' {
+        year = two_digits(text, 1)
+        if year < 0 { return Legacy }
+        at = 3
+    }
+    let (high, low) = (two_digits(text, at), two_digits(text, at + 2))
+    if high < 0 || low < 0 || peek(text, at + 4).is_digit() { return Legacy }
+    at += 4
+    year = year * 10_000 + high * 100 + low
+    if sign == b'-' {
+        if year == 0 { return Done(None) }
+        year = -year
+    }
+    if at == 7 { prefix = Prefix { parts: [year, 1, 1], count: 1, end: at } }
+    var (month, date) = (1i32, 1i32)
+    if peek(text, at) == b'-' {
+        month = two_digits(text, at + 1)
+        if month < 1 || month > 12 || peek(text, at + 3).is_digit() { return Legacy }
+        at += 3
+        if peek(text, at) == b'-' {
+            date = two_digits(text, at + 1)
+            if date < 1 || date > 31 || peek(text, at + 3).is_digit() { return Legacy }
+            at += 3
+            prefix = Prefix { parts: [year, month, date], count: 3, end: at }
+        }
+    }
+    if year < -272_000 || year > 276_000 { return Done(None) }
+    let day = days_from_civil(year, month) + date - 1
+    if at == text.len() { return Done(clipped(day as i64 * MS_PER_DAY)) }
+    if peek(text, at) | 0x20 != b't' { return Legacy }
+    let (hour, minute) = (two_digits(text, at + 1), two_digits(text, at + 4))
+    if hour < 0 || minute < 0 || peek(text, at + 3) != b':' { return Done(None) }
+    Done(iso_clock(text, day, hour, minute, at + 6, mut zone))
+}
+
+fn iso_clock(text: Chars, day: i32, hour: i32, minute: i32, from: usize, mut zone: Zone) -> Time?
+    requires -110_000_000 <= day && day <= 110_000_000
+    requires 0 <= hour && 0 <= minute && from <= 100
+{
+    if hour > 24 || minute > 59 { return None }
+    var at = from
+    var (second, ms) = (0i32, 0i32)
+    if peek(text, at) == b':' {
+        second = two_digits(text, at + 1)
+        if second < 0 || second > 59 { return None }
+        at += 3
+        if peek(text, at) == b'.' {
+            if !peek(text, at + 1).is_digit() { return None }
+            (ms, at) = fraction(text, at + 1)
+        }
+    }
+    if hour == 24 && (minute != 0 || second != 0 || ms != 0) { return None }
+    let t = day as i64 * MS_PER_DAY + (((hour * 60 + minute) * 60 + second) * 1000 + ms) as i64
+    let n = text.len()
+    if at >= n { return from_zone(t, mut zone) }
+    let c = peek(text, at)
+    if c | 0x20 == b'z' { return if at + 1 == n { clipped(t) } else { None } }
+    if c != b'+' && c != b'-' { return None }
+    let hours = two_digits(text, at + 1)
+    let colon = (at + 3 < n && peek(text, at + 3) == b':') as usize
+    if at + 5 + colon != n { return None }
+    let minutes = two_digits(text, at + 3 + colon)
+    if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 { return None }
+    let offset = ((hours * 60 + minutes) * 60_000) as i64
+    clipped(if c == b'-' { t + offset } else { t - offset })
+}
+
+fn fraction(text: Chars, from: usize) -> (i32, usize)
+    requires from <= text.len()
+    ensures 0 <= result.0 && result.0 <= 999
+    ensures from <= result.1 && result.1 <= text.len()
+{
+    let n = text.len()
+    var (ms, weight, i) = (0i32, 100i32, from)
+    while i < n && peek(text, i).is_digit()
+        invariant from <= i && i <= n && 0 <= ms
+        invariant weight == 100 && ms == 0 ||
+            weight == 10 && ms <= 900 ||
+            weight == 1 && ms <= 990 ||
+            weight == 0 && ms <= 999
+        decreases n - i
+    {
+        ms += (peek(text, i) as i32 - 48) * weight
+        weight /= 10
+        i += 1
+    }
+    (ms, i)
+}
+
+fn number(text: Chars, from: usize) -> (i32, usize)
+    requires from <= text.len()
+    ensures 0 <= result.0 && result.0 <= 100_000_000
+    ensures from <= result.1 && result.1 <= text.len()
+    ensures from < text.len() && peek(text, from).is_digit() implies result.1 > from
+{
+    let n = text.len()
+    var (value, i) = (0i32, from)
+    while i < n && peek(text, i).is_digit()
+        invariant from <= i && i <= n && 0 <= value && value <= 100_000_000
+        decreases n - i
+    {
+        value = min(value * 10 + (peek(text, i) as i32 - 48), 100_000_000)
+        i += 1
+    }
+    (value, i)
+}
+
+fn behind_parens(text: Chars, from: usize) -> usize
+    requires from < text.len()
+    ensures from < result && result <= text.len()
+{
+    var depth = 0usize
+    for i in from..text.len() {
+        let b = peek(text, i)
+        if b == b'(' {
+            depth = depth +% 1
+        } else if b == b')' {
+            depth = depth -% 1
+            if depth == 0 { return i + 1 }
+        }
+    }
+    text.len()
+}
+
+fn is_day(n: i32) -> bool
+    ensures result == (1 <= n && n <= 31)
+{
+    n >= 1 && n <= 31
+}
+
+@noinline
+fn parse_legacy(text: Chars, prefix: Prefix, mut zone: Zone) -> Time? {
+    let len = text.len()
+    var (parts, count) = (prefix.parts, prefix.count)
+    var (clock, clocks) = ([0i32; 4], 0usize)
+    var (month, noon) = (0i32, -1i32)
+    var (is_zoned, wants_minute, seen) = (false, false, count != 0)
+    var (is_west, zone_hour, zone_minute) = (false, 0i32, 0i32)
+    var i = min(prefix.end, len)
+    if count == 1 && peek(text, i) == b'-' && i < len { i += 1 }
+    while i < len
+        invariant i <= len && count <= 3 && clocks <= 4
+        invariant 0 <= month && month <= 12 && -1 <= noon && noon <= 12
+        invariant 0 <= zone_hour &&
+            zone_hour <= 100_000_000 &&
+            0 <= zone_minute &&
+            zone_minute <= 100
+        invariant forall k in 0..4: 0 <= clock[k] && clock[k] <= 100_000_000
+        decreases len - i
+    {
+        let c = peek(text, i)
+        if c.is_digit() {
+            let (n, end) = number(text, i)
+            i = end
+            seen = true
+            let next = peek(text, i)
+            let is_sixtieth = n < 60 && (clocks == 1 || clocks == 2)
+            if next == b':' {
+                if clocks == 4 { return None }
+                clock[clocks] = n
+                clocks += 1
+                if i < len { i += 1 }
+            } else if next == b'.' && is_sixtieth {
+                if i + 1 >= len || !peek(text, i + 1).is_digit() { return None }
+                clock[clocks] = n
+                let (ms, end) = fraction(text, i + 1)
+                clock[3] = ms
+                i = end
+                clocks = 4
+            } else if wants_minute && n < 60 {
+                zone_minute = n
+                wants_minute = false
+            } else if is_sixtieth || clocks == 3 && n < 1000 {
+                clock[clocks] = n
+                clocks = 4
+                let ends = i == len ||
+                    is_space(next) ||
+                    next | 0x20 == b'z' ||
+                    next == b'+' ||
+                    next == b'-'
+                if !ends { return None }
+            } else {
+                if count == 3 { return None }
+                parts[count] = n
+                count += 1
+                if (next == b'.' || next == b'-') && i < len { i += 1 }
+            }
+        } else if c.is_alpha() {
+            let from = i
+            i += 1
+            while i < len && peek(text, i).is_alpha()
+                invariant from < i && i <= len
+                decreases len - i
+            {
+                i += 1
+            }
+            let code = word_code(text, from, i)
+            if code >= WEST && seen {
+                is_zoned = true
+                is_west = code > WEST
+                (zone_hour, zone_minute) = (code as i32 - 32, 0)
+            } else if code >= NOON && code < WEST && clocks != 0 {
+                noon = min(code as i32 - 16, 12)
+            } else if code > NOTHING && code <= 12 {
+                month = code as i32
+                if i < len && peek(text, i) == b'-' { i += 1 }
+            } else if seen || peek(text, i).is_digit() {
+                return None
+            }
+        } else if (c == b'+' || c == b'-') &&
+            (is_zoned && zone_hour == 0 && zone_minute == 0 || clocks != 0)
+        {
+            let from = i + 1
+            let (n, end) = number(text, from)
+            i = end
+            is_zoned = true
+            seen = true
+            is_west = c == b'-'
+            (zone_hour, zone_minute) = (n, 0)
+            if i < len && peek(text, i) == b':' {
+                i += 1
+                wants_minute = true
+            } else if i - from == 3 || i - from == 4 {
+                (zone_hour, zone_minute) = (n / 100, n % 100)
+            } else if i - from != 1 && i - from != 2 {
+                return None
+            }
+        } else if (c == b'+' || c == b'-' || c == b')') && seen {
+            return None
+        } else if c == b'(' {
+            i = behind_parens(text, i)
+        } else {
+            i += 1
+        }
+    }
+    if count == 0 { return None }
+    for k in count..3 { parts[k] = 1 }
+    var (year, date) = (parts[2], parts[1])
+    let day_first = is_day(parts[0])
+    if month != 0 {
+        (year, date) = if day_first { (parts[1], parts[0]) } else { (parts[0], parts[1]) }
+    } else if day_first {
+        month = parts[0]
+    } else {
+        (year, month, date) = (parts[0], parts[1], parts[2])
+    }
+    if year >= 0 && year < 100 { year += if year < 50 { 2000 } else { 1900 } }
+    if month < 1 || month > 12 || !is_day(date) || year < -272_000 || year > 276_000 { return None }
+    if noon >= 0 {
+        if clock[0] > 12 { return None }
+        clock[0] = clock[0] % 12 + noon
+    }
+    let [hour, minute, second, ms] = clock
+    if hour > 24 || minute > 59 || second > 59 || ms > 999 { return None }
+    if hour == 24 && (minute != 0 || second != 0 || ms != 0) { return None }
+    let day = days_from_civil(year, month) + date - 1
+    let t = day as i64 * MS_PER_DAY + (((hour * 60 + minute) * 60 + second) * 1000 + ms) as i64
+    if !is_zoned { return from_zone(t, mut zone) }
+    let offset = zone_hour as i64 * 3_600_000 + zone_minute as i64 * 60_000
+    clipped(if is_west { t + offset } else { t - offset })
+}

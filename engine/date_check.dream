@@ -1,0 +1,66 @@
+use chars.Chars
+use date.{
+    Field, Parts, Style, TEXT_MOST, Time, from_parts, parse, text, utc_from_local, with_fields
+}
+use zone.Zone
+
+fn show(t: Time?)
+    needs Out, Alloc
+{
+    if t is Some(t) { Out.print(" {t.ms}") } else { Out.print(" NaN") }
+}
+
+fn check_time(ms: f64, mut zone: Zone)
+    needs Out, Alloc
+{
+    let Some(t) = Time.clip(ms) else {
+        Out.println("NaN")
+        return
+    }
+    var room = [0u8; TEXT_MOST]
+    for style in [Style.Local, Style.Locale, Style.Utc, Style.Iso] {
+        for parts in [Parts.Both, Parts.OnlyDate, Parts.OnlyTime] {
+            if parts != Parts.Both && (style == Style.Utc || style == Style.Iso) { continue }
+            let n = text(mut room, t, style, parts, mut zone)
+            Out.print("{str.from_utf8(room[..n]).or("?")}|")
+        }
+    }
+    let (utc, local) = (t.utc(), t.local(mut zone))
+    for field in [
+        Field.Year, Field.Month, Field.Date, Field.Hours, Field.Minutes, Field.Seconds,
+        Field.Millis, Field.Day
+    ] {
+        Out.print("{utc.field(field)} {local.field(field)} ")
+    }
+    Out.print("{t.zone_minutes(mut zone)}")
+    show(utc_from_local(ms, mut zone))
+    let x = (t.ms % 97) as f64
+    show(with_fields(Some(t), Year, [1900.0 + x, x, -x], false, mut zone))
+    show(with_fields(Some(t), Month, [x - 40.0], false, mut zone))
+    show(with_fields(Some(t), Date, [x], true, mut zone))
+    show(with_fields(Some(t), Hours, [x, x * 7.0], false, mut zone))
+    show(with_fields(Some(t), Minutes, [x * 31.0, x, -x], false, mut zone))
+    show(with_fields(Some(t), Seconds, [x + 0.7], true, mut zone))
+    show(with_fields(Some(t), Millis, [x * 1e6], false, mut zone))
+    show(Time.clip(from_parts([x, x, x, x, x])))
+    Out.println("")
+}
+
+fn main(args: [str])
+    needs Alloc, In, Out, Proc
+    fails IoError
+{
+    var zone = Zone {}
+    if args.at(1) == Some("parse") {
+        var input: Vec<u8> = []
+        while In.read_more(mut input)? > 0 {}
+        for line in input[..input.len -| 1].split(b'\n') {
+            show(parse(Narrow(line), mut zone))
+            let wide: Vec<u16> = line.iter().map(|b| b as u16).collect()
+            show(parse(Wide(wide), mut zone))
+            Out.println("")
+        }
+        return
+    }
+    for line in In.read_all()?.lines() { if line.to_f64() is Some(ms) { check_time(ms, mut zone) } }
+}

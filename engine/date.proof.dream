@@ -1,0 +1,261 @@
+ghost fn is_leap(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+ghost fn length_of_month(year: i32, month: i32) -> i32
+    requires -YEAR_BIAS < year && year < 300_000
+{
+    if month == 2 {
+        if is_leap((year + YEAR_BIAS) as i64) { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+ghost fn whole_years(y: i64) -> i64 { 1461 * y / 4 - y / 100 + y / 100 / 4 }
+ghost fn whole_months(m: i64) -> i64 { (979 * m - 2919) / 32 }
+ghost fn rest_of(count: i64) -> i64 { (4 * count + 3) % 146_097 / 4 * 4 + 3 }
+ghost fn year_of(count: i64) -> i64 { 100 * ((4 * count + 3) / 146_097) + rest_of(count) / 1461 }
+ghost fn day_of(count: i64) -> i64 { rest_of(count) % 1461 / 4 }
+ghost fn month_of(day: i64) -> i64 { (2141 * day + 197_913) / 65536 }
+ghost fn date_of(day: i64) -> i64 { (2141 * day + 197_913) % 65536 / 2141 }
+
+ghost fn one_product_divides(rest: i64)
+    requires 0 <= rest && rest < 146_100
+    ensures rest * 2_939_745 / 0x1_0000_0000 == rest / 1461
+    ensures rest * 2_939_745 % 0x1_0000_0000 / 2_939_745 / 4 == rest % 1461 / 4
+{
+    let z = rest / 1461
+    let e = rest % 1461
+    assert rest == 1461 * z + e
+    assert z < 100
+    assert rest * 2_939_745 == 0x1_0000_0000 * z + 149 * z + 2_939_745 * e
+    assert 149 * z + 2_939_745 * e < 0x1_0000_0000
+    assert rest * 2_939_745 / 0x1_0000_0000 == z
+    assert rest * 2_939_745 % 0x1_0000_0000 == 149 * z + 2_939_745 * e
+    assert (149 * z + 2_939_745 * e) / 2_939_745 == e
+}
+
+ghost fn civil_is(day: i32)
+    requires -DAY_MOST <= day && day <= DAY_MOST
+    ensures day_of((day + DAY_BIAS) as i64) >= 0 && day_of((day + DAY_BIAS) as i64) < 366
+    ensures civil_from_days(day).year as i64 + YEAR_BIAS as i64 ==
+        year_of((day + DAY_BIAS) as i64) +
+            if day_of((day + DAY_BIAS) as i64) >= 306 { 1 } else { 0 }
+    ensures civil_from_days(day).month as i64 ==
+        month_of(day_of((day + DAY_BIAS) as i64)) -
+            if day_of((day + DAY_BIAS) as i64) >= 306 { 12 } else { 0 }
+    ensures civil_from_days(day).date as i64 - 1 == date_of(day_of((day + DAY_BIAS) as i64))
+{
+    let rest = rest_of((day + DAY_BIAS) as i64)
+    assert rest * 2_939_745 / 0x1_0000_0000 == rest / 1461 by one_product_divides(rest)
+    assert rest * 2_939_745 % 0x1_0000_0000 / 2_939_745 / 4 ==
+        rest % 1461 / 4 by one_product_divides(rest)
+}
+
+ghost fn a_count_splits(count: i64)
+    requires 0 <= count && count < 210_000_000
+    ensures whole_years(year_of(count)) + day_of(count) == count
+{
+    let c = (4 * count + 3) / 146_097
+    let r = (4 * count + 3) % 146_097
+    let e = r / 4 * 4 + 3
+    let z = e / 1461
+    let d = e % 1461 / 4
+    assert 4 * count + 3 == 146_097 * c + r
+    assert 1461 * (100 * c + z) / 4 == 36525 * c + 1461 * z / 4
+    assert e == 1461 * z + e % 1461
+    assert 1461 * z / 4 + d == e / 4
+    assert e / 4 == r / 4
+    assert 36524 * c + c / 4 + r / 4 == count
+    assert (100 * c + z) / 100 == c
+}
+
+ghost fn a_day_splits(day: i64)
+    requires 0 <= day && day < 366
+    ensures whole_months(month_of(day)) + date_of(day) == day
+    ensures day >= 306 implies month_of(day) >= 13
+    ensures day < 306 implies month_of(day) <= 12
+{}
+
+ghost fn a_day_comes_back(day: i32)
+    requires -DAY_MOST <= day && day <= DAY_MOST
+    ensures days_from_civil(civil_from_days(day).year, civil_from_days(day).month) +
+        civil_from_days(day).date -
+        1 == day
+{
+    let count = (day + DAY_BIAS) as i64
+    let d = day_of(count)
+    let year = civil_from_days(day).year
+    let month = civil_from_days(day).month
+    let date = civil_from_days(day).date
+    assert 0 <= d && d < 366 by civil_is(day)
+    assert year as i64 + YEAR_BIAS as i64 ==
+        year_of(count) + if d >= 306 { 1 } else { 0 } by civil_is(day)
+    assert month as i64 == month_of(d) - if d >= 306 { 12 } else { 0 } by civil_is(day)
+    assert date as i64 - 1 == date_of(d) by civil_is(day)
+    assert d >= 306 implies month_of(d) >= 13 by a_day_splits(d)
+    assert d < 306 implies month_of(d) <= 12 by a_day_splits(d)
+    assert (month <= 2) == (d >= 306)
+    assert whole_months(month_of(d)) + date_of(d) == d by a_day_splits(d)
+    assert whole_years(year_of(count)) + d == count by a_count_splits(count)
+}
+
+ghost fn months_add_up(m: i64)
+    requires 3 <= m && m < 14
+    ensures whole_months(m + 1) - whole_months(m) ==
+        if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+{}
+
+ghost fn next_in_cycle(q: i64, r: i64)
+    requires 0 <= q && q < 1500 && 0 <= r && r < 400
+    ensures (400 * q + r + 1) % 400 == (r + 1) % 400
+{
+    if r == 399 { assert 400 * q + r + 1 == 400 * (q + 1) }
+}
+
+ghost fn years_add_up(y: i64)
+    requires 0 <= y && y < 600_000
+    ensures whole_years(y + 1) - whole_years(y) == if is_leap(y + 1) { 366 } else { 365 }
+{
+    let q = y / 400
+    let k = y % 400 / 4
+    let s = y % 4
+    let r = 4 * k + s
+    assert y == 400 * q + r
+    assert 1461 * y / 4 == 146_100 * q + 1461 * k + 365 * s + s / 4
+    assert 1461 * (y + 1) / 4 == 146_100 * q + 1461 * k + 365 * (s + 1) + (s + 1) / 4
+    assert y / 100 == 4 * q + r / 100
+    assert (y + 1) / 100 == 4 * q + (r + 1) / 100
+    assert y / 100 / 4 == q + r / 100 / 4
+    assert (y + 1) / 100 / 4 == q + (r + 1) / 100 / 4
+    assert (y + 1) % 4 == (r + 1) % 4
+    assert (y + 1) % 100 == (r + 1) % 100
+    assert (y + 1) % 400 == (r + 1) % 400 by next_in_cycle(q, r)
+    assert (r + 1) / 100 - r / 100 == if (r + 1) % 100 == 0 { 1 } else { 0 }
+    assert (r + 1) / 100 / 4 - r / 100 / 4 == if (r + 1) % 400 == 0 { 1 } else { 0 }
+    let (by_four, by_hundred, by_all) = ((r + 1) % 4 == 0, (r + 1) % 100 == 0, (r + 1) % 400 == 0)
+    if s == 3 { assert r + 1 == 4 * (k + 1) } else { assert (4 * k + (s + 1)) % 4 == s + 1 }
+    assert by_four == (s == 3)
+    assert by_hundred implies by_four
+    assert by_all implies by_hundred
+    assert is_leap(y + 1) == (by_four && (!by_hundred || by_all))
+    assert s / 4 == 0
+    assert (s + 1) / 4 == if by_four { 1 } else { 0 }
+}
+
+ghost fn a_century_ends(c: i64, w: i64)
+    requires 0 <= c && c < 6000 && w == 100 * c + 100
+    requires is_leap(w)
+    ensures c % 4 == 3
+{
+    let k = c / 4
+    let s = c % 4
+    assert w == 400 * k + 100 * (s + 1)
+    assert w / 100 == c + 1
+    assert w % 100 == 0
+    assert w % 400 == 0
+    if s < 3 { assert (400 * k + 100 * (s + 1)) % 400 == 100 * (s + 1) }
+}
+
+ghost fn a_leap_year_ends(c: i64, z: i64)
+    requires 0 <= c && c < 6000 && 0 <= z && z < 100
+    requires is_leap(100 * c + z + 1)
+    ensures z % 4 == 3
+    ensures z == 99 implies c % 4 == 3
+{
+    let w = 100 * c + z + 1
+    assert w % 4 == 0
+    let (f, g) = (z / 4, z % 4)
+    assert w == 4 * (25 * c + f) + (g + 1)
+    if g != 3 { assert w % 4 == g + 1 }
+    assert g == 3
+    if z == 99 {
+        assert c % 4 == 3 by a_century_ends(c, w)
+    }
+}
+
+ghost fn a_date_is_found(m: i64, date: i64, leap: bool)
+    requires 3 <= m && m <= 14
+    requires 1 <= date
+    requires date <= if m == 14 {
+        if leap { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 {
+        30
+    } else {
+        31
+    }
+    ensures month_of(whole_months(m) + date - 1) == m
+    ensures date_of(whole_months(m) + date - 1) == date - 1
+    ensures whole_months(m) + date - 1 >= 0
+    ensures whole_months(m) + date - 1 <= if leap { 365 } else { 364 }
+    ensures (whole_months(m) + date - 1 >= 306) == (m >= 13)
+{}
+
+ghost fn a_count_is_found(y: i64, day: i64)
+    requires 0 <= y && y < 600_000
+    requires 0 <= day && day <= if is_leap(y + 1) { 365 } else { 364 }
+    ensures year_of(whole_years(y) + day) == y
+    ensures day_of(whole_years(y) + day) == day
+{
+    let c = y / 100
+    let z = y % 100
+    let count = whole_years(y) + day
+    let r = 1461 * z + 4 * day + 3 - c % 4 - z % 4
+    assert y == 100 * c + z
+    assert 1461 * y / 4 == 36_525 * c + 1461 * z / 4
+    assert 4 * (1461 * z / 4) == 1461 * z - z % 4
+    assert 4 * (c / 4) == c - c % 4
+    assert 4 * count + 3 == 146_097 * c + r
+    if day == 365 {
+        assert is_leap(100 * c + z + 1)
+        assert z % 4 == 3 && (z == 99 implies c % 4 == 3) by a_leap_year_ends(c, z)
+    }
+    assert 0 <= r && r < 146_097
+    assert (4 * count + 3) / 146_097 == c
+    assert (4 * count + 3) % 146_097 == r
+    assert r == 4 * (1461 * z / 4 + day) + 3 - c % 4
+    assert r / 4 == 1461 * z / 4 + day
+    let rest = r / 4 * 4 + 3
+    assert rest == 1461 * z + (4 * day + 3 - z % 4)
+    assert rest / 1461 == z
+    assert rest % 1461 == 4 * day + 3 - z % 4
+}
+
+ghost fn a_date_comes_back(year: i32, month: i32, date: i32)
+    requires -273_000 <= year && year <= 277_000
+    requires 1 <= month && month <= 12
+    requires 1 <= date && date <= length_of_month(year, month)
+    ensures -DAY_MOST <= days_from_civil(year, month) + date - 1
+    ensures days_from_civil(year, month) + date - 1 <= DAY_MOST
+    ensures civil_from_days(days_from_civil(year, month) + date - 1).year == year
+    ensures civil_from_days(days_from_civil(year, month) + date - 1).month == month
+    ensures civil_from_days(days_from_civil(year, month) + date - 1).date == date
+{
+    let early = month <= 2
+    let y = (year + YEAR_BIAS) as i64 - if early { 1 } else { 0 }
+    let m = month as i64 + if early { 12 } else { 0 }
+    let leap = is_leap(y + 1)
+    let of_year = whole_months(m) + date as i64 - 1
+    if month == 2 { assert y + 1 == (year + YEAR_BIAS) as i64 }
+    assert month_of(of_year) == m by a_date_is_found(m, date as i64, leap)
+    assert date_of(of_year) == date as i64 - 1 by a_date_is_found(m, date as i64, leap)
+    assert 0 <= of_year && of_year <= if leap { 365 } else { 364 } by a_date_is_found(
+        m,
+        date as i64,
+        leap
+    )
+    assert (of_year >= 306) == early by a_date_is_found(m, date as i64, leap)
+    let count = whole_years(y) + of_year
+    let day = days_from_civil(year, month) + date - 1
+    assert (day + DAY_BIAS) as i64 == count
+    assert year_of(count) == y by a_count_is_found(y, of_year)
+    assert day_of(count) == of_year by a_count_is_found(y, of_year)
+    assert civil_from_days(day).year as i64 + YEAR_BIAS as i64 ==
+        year_of(count) + if of_year >= 306 { 1 } else { 0 } by civil_is(day)
+    assert civil_from_days(day).month as i64 ==
+        month_of(of_year) - if of_year >= 306 { 12 } else { 0 } by civil_is(day)
+    assert civil_from_days(day).date as i64 - 1 == date_of(of_year) by civil_is(day)
+}
+
+law the_epoch { days_from_civil(1970, 1) == 0 }

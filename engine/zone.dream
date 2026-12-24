@@ -1,0 +1,523 @@
+use date.{civil_from_days, days_from_civil, week_day}
+use platform.on_windows
+use std.cpu.unlikely
+use zone_here.{
+    File, file_close, file_open, file_read, information_of_year, information_on_windows, setting
+}
+
+pub const MS_PER_DAY: i64 = 86_400_000
+pub const TIME_MOST: i64 = 8_640_000_000_000_000
+pub const OFFSET_MOST: i64 = 93_600
+pub const NAME_MOST: usize = 32
+const SECONDS_MOST: i64 = 8_683_000_000_000
+const DAY: i64 = 86_400
+const SPANS: usize = 64
+const SPAN_MS: i64 = 0x2_0000_0000
+const BODY: usize = 6144
+const HEAD: usize = 44
+const USUAL_RULES: str = ",M3.2.0,M11.1.0"
+
+@derive(Eq)
+pub enum Counted {
+    FromZero
+    WithoutLeapDay
+    InMonth
+    OnDate
+}
+
+pub struct Rule {
+    counted: Counted = FromZero
+    month: i32 = 1
+    week: i32 = 1
+    day: i32 = 0
+    seconds: i32 = 7200
+    invariant 1 <= month && month <= 12 && 1 <= week && week <= 5
+    invariant 0 <= day && day <= 999 && -4_000_000 <= seconds && seconds <= 4_000_000
+}
+
+pub struct Kind {
+    offset: i32 = 0
+    name: u16 = 0
+    len: u16 = 0
+    invariant -OFFSET_MOST <= offset as i64 && offset as i64 <= OFFSET_MOST
+}
+
+pub struct Span {
+    from: i64 = 0
+    until: i64 = 0
+    kind: Kind = Kind {}
+}
+
+pub struct Zone {
+    spans: [Span; SPANS] = [Span {}; SPANS]
+    is_ready: bool = false
+    has_rules: bool = false
+    has_summer: bool = false
+    times: u32 = 0
+    kinds: u32 = 0
+    usual: Kind = Kind {}
+    summer: Kind = Kind {}
+    start: Rule = Rule {}
+    end: Rule = Rule {}
+    body: [u8; BODY] = [0; BODY]
+    invariant times as usize * 9 + kinds as usize * 6 <= BODY
+}
+
+fn within(offset: i64) -> i32
+    ensures -OFFSET_MOST <= result as i64 && result as i64 <= OFFSET_MOST
+{
+    max(-OFFSET_MOST, min(offset, OFFSET_MOST)) as i32
+}
+
+fn day_of(seconds: i64) -> i32
+    requires -SECONDS_MOST <= seconds && seconds <= SECONDS_MOST
+    ensures result as i64 * DAY <= seconds && seconds < result as i64 * DAY + DAY
+    ensures -100_500_000 <= result && result <= 100_500_000
+{
+    const SHIFT: i64 = 100_500_000
+    ((seconds + SHIFT * DAY) / DAY - SHIFT) as i32
+}
+
+fn second_of(t: i64) -> i64
+    requires -TIME_MOST - 2 * MS_PER_DAY <= t && t <= TIME_MOST + 2 * MS_PER_DAY
+    ensures result * 1000 <= t && t < result * 1000 + 1000
+{
+    const SHIFT: i64 = 9_000_000_000_000
+    (t + SHIFT * 1000) / 1000 - SHIFT
+}
+
+impl Rule {
+    fn seconds_in(self, year: i32) -> i64
+        requires -274_000 <= year && year <= 278_000
+        ensures -SECONDS_MOST * 2 <= result && result <= SECONDS_MOST * 2
+    {
+        let first = days_from_civil(
+            year,
+            if self.counted == InMonth || self.counted == OnDate { self.month } else { 1 }
+        )
+        let day = match self.counted {
+            FromZero => first + self.day
+            WithoutLeapDay => {
+                let is_leap = days_from_civil(year, 3) - first == 60
+                first + self.day - 1 + (is_leap && self.day >= 60) as i32
+            }
+            InMonth => {
+                let day = first + (self.day + 7 - week_day(first)) % 7 + (self.week - 1) * 7
+                let next = if self.month == 12 {
+                    first + 31
+                } else {
+                    days_from_civil(year, self.month + 1)
+                }
+                if day >= next { day - 7 } else { day }
+            }
+            OnDate => first + self.day - 1
+        }
+        day as i64 * DAY + self.seconds as i64
+    }
+}
+
+impl Zone {
+    @inline
+    pub fn span(mut self, t: i64) -> Span
+        requires -TIME_MOST - 2 * MS_PER_DAY <= t && t <= TIME_MOST + 2 * MS_PER_DAY
+    {
+        let at = ((t + TIME_MOST * 2) / SPAN_MS % SPANS as i64) as usize
+        let span = self.spans[at]
+        if unlikely(t < span.from || t >= span.until) { return self.miss(t, at) }
+        span
+    }
+    @inline
+    pub fn offset(mut self, t: i64) -> i64
+        requires -TIME_MOST - 2 * MS_PER_DAY <= t && t <= TIME_MOST + 2 * MS_PER_DAY
+        ensures -OFFSET_MOST * 1000 <= result && result <= OFFSET_MOST * 1000
+    {
+        self.span(t).kind.offset as i64 * 1000
+    }
+    @inline
+    pub fn utc_from_local(mut self, local: i64) -> i64
+        requires -TIME_MOST - MS_PER_DAY <= local && local <= TIME_MOST + MS_PER_DAY
+        ensures local - OFFSET_MOST * 1000 <= result && result <= local + OFFSET_MOST * 1000
+    {
+        let span = self.span(local)
+        if unlikely(local - MS_PER_DAY < span.from || local + MS_PER_DAY >= span.until) {
+            return self.near_change(local)
+        }
+        local - span.kind.offset as i64 * 1000
+    }
+    @noinline
+    fn near_change(mut self, local: i64) -> i64
+        requires -TIME_MOST - MS_PER_DAY <= local && local <= TIME_MOST + MS_PER_DAY
+        ensures local - OFFSET_MOST * 1000 <= result && result <= local + OFFSET_MOST * 1000
+    {
+        let (early, late) = (self.offset(local - MS_PER_DAY), self.offset(local + MS_PER_DAY))
+        let is_late = early != late && !self.fits(local, early) && self.fits(local, late)
+        local - if is_late { late } else { early }
+    }
+    fn fits(mut self, local: i64, offset: i64) -> bool
+        requires -TIME_MOST - MS_PER_DAY <= local && local <= TIME_MOST + MS_PER_DAY
+        requires -OFFSET_MOST * 1000 <= offset && offset <= OFFSET_MOST * 1000
+    {
+        let t = local - offset
+        if t < -TIME_MOST - 2 * MS_PER_DAY || t > TIME_MOST + 2 * MS_PER_DAY { return false }
+        self.offset(t) == offset
+    }
+    pub fn name(self, kind: Kind) -> [u8]
+        ensures result.len <= NAME_MOST
+    {
+        let (from, len) = (kind.name as usize, kind.len as usize)
+        if len > NAME_MOST || from + len > BODY { return [] }
+        self.body[from..from + len]
+    }
+    @cold
+    @noinline
+    fn miss(mut self, t: i64, at: usize) -> Span
+        requires at < SPANS
+        requires -TIME_MOST - 2 * MS_PER_DAY <= t && t <= TIME_MOST + 2 * MS_PER_DAY
+    {
+        if !self.is_ready { self.load() }
+        let span = self.search(second_of(t))
+        let bounded = |seconds: i64| max(-SECONDS_MOST, min(seconds, SECONDS_MOST)) * 1000
+        let span = Span { from: bounded(span.from), until: bounded(span.until), kind: span.kind }
+        self.spans[at] = span
+        span
+    }
+    fn time(self, i: usize) -> i64
+        requires i < self.times as usize
+    {
+        self.body.read_be<i64>(i * 8)
+    }
+    fn kind(self, i: usize) -> Kind {
+        let (times, kinds) = (self.times as usize, self.kinds as usize)
+        if i >= kinds { return Kind {} }
+        let at = times * 9 + i * 6
+        let letters = times * 9 + kinds * 6
+        let from = min(letters + self.body[at + 5] as usize, BODY)
+        let name = self.body[from..]
+        Kind {
+            offset: within(self.body.read_be<i32>(at) as i64),
+            name: from as u16,
+            len: min(name.find(0).or(0), 0xffff) as u16
+        }
+    }
+    fn search(mut self, t: i64) -> Span
+        requires -SECONDS_MOST <= t && t <= SECONDS_MOST
+    {
+        let n = self.times as usize
+        if n > 0 && t < self.time(n - 1) {
+            var (low, high) = (0usize, n - 1)
+            while low < high
+                invariant low <= high && high < n
+                decreases high - low
+            {
+                let middle = (low + high) / 2
+                if self.time(middle) <= t { low = middle + 1 } else { high = middle }
+            }
+            let kind = self.kind(if low == 0 { 0 } else { self.body[n * 8 + low - 1] as usize })
+            return Span {
+                from: if low == 0 { i64.MIN } else { self.time(low - 1) },
+                until: self.time(low),
+                kind
+            }
+        }
+        let from = if n > 0 { self.time(n - 1) } else { i64.MIN }
+        if on_windows() { return self.by_year(t) }
+        if self.has_rules { return self.by_rules(t, from) }
+        Span {
+            from,
+            until: i64.MAX,
+            kind: self.kind(if n > 0 { self.body[n * 9 - 1] as usize } else { 0 })
+        }
+    }
+    fn by_rules(self, t: i64, from: i64) -> Span
+        requires -SECONDS_MOST <= t && t <= SECONDS_MOST
+    {
+        if !self.has_summer { return Span { from, until: i64.MAX, kind: self.usual } }
+        let year = civil_from_days(day_of(t)).year
+        if year < -273_000 || year > 277_000 {
+            return Span { from: t, until: t + 1, kind: self.usual }
+        }
+        let begins = days_from_civil(year, 1) as i64 * DAY
+        let ends = days_from_civil(year + 1, 1) as i64 * DAY
+        let start = self.start.seconds_in(year) - self.usual.offset as i64
+        let end = self.end.seconds_in(year) - self.summer.offset as i64
+        let (low, high) = (min(start, end), max(start, end))
+        let is_summer = (t >= low && t < high) == (start <= end)
+        Span {
+            from: max(
+                from,
+                max(begins, if t >= high { high } else if t >= low { low } else { begins })
+            ),
+            until: min(ends, if t < low { low } else if t < high { high } else { ends }),
+            kind: if is_summer { self.summer } else { self.usual }
+        }
+    }
+    @cold
+    fn load(mut self) {
+        self.is_ready = true
+        if on_windows() {
+            self.load_on_windows()
+            return
+        }
+        var text = [0u8; 256]
+        let Some(len) = setting(mut text) else {
+            if !self.read(b"/etc/localtime\0") { self.set_utc() }
+            return
+        }
+        self.set(text[..len])
+    }
+    pub fn set(mut self, text: [u8]) {
+        self.spans = [Span {}; SPANS]
+        self.is_ready = true
+        let text = if text.len > 0 && text[0] == b':' { text[1..] } else { text }
+        if text.len == 0 || text.len > 256 {
+            self.set_utc()
+            return
+        }
+        const FOLDER: str = "/usr/share/zoneinfo/"
+        var path = [0u8; 280]
+        let skip = if text[0] == b'/' { 0 } else { FOLDER.len }
+        path[..skip].copy_from(FOLDER.bytes()[..skip])
+        path[skip..skip + text.len].copy_from(text)
+        if self.read(path[..skip + text.len + 1]) { return }
+        self.clear()
+        self.body[..text.len].copy_from(text)
+        if !self.read_rules(0, text.len) { self.set_utc() }
+    }
+    fn clear(mut self) {
+        self.times = 0
+        self.kinds = 0
+        self.has_rules = false
+        self.has_summer = false
+        self.usual = Kind {}
+    }
+    fn set_utc(mut self) {
+        self.clear()
+        self.has_rules = true
+        self.body[..3].copy_from(b"UTC")
+        self.usual = Kind { len: 3 }
+    }
+    fn read(mut self, path: [u8]) -> bool
+        requires path.len > 0
+    {
+        if path[path.len - 1] != 0 { return false }
+        let Some(file) = file_open(path) else { return false }
+        defer file_close(file)
+        self.clear()
+        var head = [0u8; HEAD]
+        if !read_head(file, 0, mut head) || head[4] < b'2' { return false }
+        let start = HEAD + size_of_tables(head, 4)
+        if !read_head(file, start, mut head) { return false }
+        let (times, kinds) = (count_in(head, 3), count_in(head, 4))
+        let end = size_of_tables(head, 8)
+        if end >= BODY || kinds == 0 { return false }
+        let got = file_read(file, start + HEAD, mut self.body)
+        if got < end || times * 9 + kinds * 6 > end { return false }
+        self.times = times as u32
+        self.kinds = kinds as u32
+        if got <= end || self.body[end] != b'\n' { return true }
+        let rest = self.body[end + 1..got]
+        if rest.find(b'\n') is Some(len) && len > 0 { self.read_rules(end + 1, end + 1 + len) }
+        true
+    }
+    fn read_rules(mut self, at: usize, end: usize) -> bool
+        requires at <= end && end <= BODY
+    {
+        var p = Letters { at, end }
+        let usual = p.name(self.body)
+        if usual.len < 3 { return false }
+        self.has_rules = true
+        self.has_summer = false
+        self.usual = usual
+        let Some(away) = p.offset(self.body, 24) else { return true }
+        self.usual.offset = within(-away as i64)
+        let summer = p.name(self.body)
+        if summer.len < 3 { return true }
+        self.summer = summer
+        self.summer.offset = within(self.usual.offset as i64 + 3600)
+        if p.offset(self.body, 24) is Some(away) { self.summer.offset = within(-away as i64) }
+        if p.at < p.end {
+            self.read_changes(mut p)
+        } else {
+            let usual = USUAL_RULES.bytes()
+            let from = BODY - usual.len
+            self.body[from..].copy_from(usual)
+            var q = Letters { at: from, end: BODY }
+            self.read_changes(mut q)
+        }
+        true
+    }
+    fn read_changes(mut self, mut p: Letters) {
+        let Some(start) = p.rule(self.body) else { return }
+        let Some(end) = p.rule(self.body) else { return }
+        self.start = start
+        self.end = end
+        self.has_summer = true
+    }
+    @cold
+    fn load_on_windows(mut self) {
+        var zone = [0u64; 54]
+        information_on_windows(mut zone)
+        self.body[..432].copy_from(zone.as_bytes()[..432])
+        let (usual, summer) = (self.name_on_windows(4, 432), self.name_on_windows(88, 496))
+        self.usual = Kind { name: 432, len: usual }
+        self.summer = Kind { name: 496, len: summer }
+        self.has_rules = true
+    }
+    fn name_on_windows(mut self, from: usize, to: usize) -> u16
+        requires from <= 88 && to <= 496
+    {
+        for i in 0..NAME_MOST {
+            let unit = self.body.read<u16>(from + i * 2)
+            if unit == 0 { return i as u16 }
+            self.body[to + i] = if unit > 0xff { b'?' } else { unit as u8 }
+        }
+        NAME_MOST as u16
+    }
+    fn by_year(mut self, t: i64) -> Span
+        requires -SECONDS_MOST <= t && t <= SECONDS_MOST
+    {
+        const FIRST: i64 = -11_612_678_400
+        const LAST: i64 = 900_000_000_000
+        var (zone, of_year) = ([0u64; 54], [0u64; 54])
+        for i in 0..54 { zone[i] = self.body.read<u64>(i * 8) }
+        let minutes = |bytes: [u8], at: usize| if at + 4 <= bytes.len {
+            bytes.read<i32>(at) as i64
+        } else {
+            0
+        }
+        let bytes = zone.as_bytes()
+        self.usual.offset = within((minutes(bytes, 0) + minutes(bytes, 84)) * -60)
+        self.has_summer = false
+        if t < FIRST { return Span { from: i64.MIN, until: FIRST, kind: self.usual } }
+        if t >= LAST { return Span { from: LAST, until: i64.MAX, kind: self.usual } }
+        let year = civil_from_days(day_of(t)).year
+        if year < 1602 || year > 30_490 || !information_of_year(year as u16, zone, mut of_year) {
+            return Span { from: t, until: t + 1, kind: self.usual }
+        }
+        let bytes = of_year.as_bytes()
+        self.usual.offset = within((minutes(bytes, 0) + minutes(bytes, 84)) * -60)
+        self.summer.offset = within((minutes(bytes, 0) + minutes(bytes, 168)) * -60)
+        if bytes.len == 432 &&
+            rule_on_windows(bytes[152..168]) is Some(start) &&
+            rule_on_windows(bytes[68..84]) is Some(end)
+        {
+            self.start = start
+            self.end = end
+            self.has_summer = true
+            return self.by_rules(t, i64.MIN)
+        }
+        let begins = days_from_civil(year, 1) as i64 * DAY
+        Span { from: begins, until: begins + 365 * DAY, kind: self.usual }
+    }
+}
+
+fn rule_on_windows(date: [u8]) -> Rule?
+    requires date.len == 16
+{
+    let part = |i: usize| if i < 8 { date.read<u16>(i * 2) as i32 % 10_000 } else { 0 }
+    let (year, month, week_day, day) = (part(0), part(1), part(2), part(3))
+    if month < 1 || month > 12 || day < 1 || day > 31 || week_day < 0 || week_day > 6 {
+        return None
+    }
+    let seconds = part(4) * 3600 + part(5) * 60 + part(6)
+    if seconds < 0 || seconds > DAY as i32 { return None }
+    if year != 0 { return Some(Rule { counted: OnDate, month, day, seconds }) }
+    Some(Rule { counted: InMonth, month, week: min(day, 5), day: week_day, seconds })
+}
+
+fn read_head(file: File, position: usize, mut head: [u8; HEAD]) -> bool {
+    file_read(file, position, mut head) == HEAD && head.starts_with(b"TZif")
+}
+
+fn count_in(head: [u8; HEAD], i: usize) -> usize
+    requires i < 6
+    ensures result < 0x1_0000
+{
+    min(head.read_be<u32>(20 + i * 4), 0xffff) as usize
+}
+
+fn size_of_tables(head: [u8; HEAD], wide: usize) -> usize
+    requires wide <= 8
+    ensures result <= 0x200_0000
+{
+    count_in(head, 3) * (wide + 1) +
+        count_in(head, 4) * 6 +
+        count_in(head, 5) +
+        count_in(head, 2) * (wide + 4) +
+        count_in(head, 1) +
+        count_in(head, 0)
+}
+
+struct Letters {
+    at: usize
+    end: usize
+    invariant at <= end && end <= BODY
+}
+
+impl Letters {
+    fn peek(self, text: [u8; BODY]) -> u8 { if self.at < self.end { text[self.at] } else { 0 } }
+    fn take(mut self, text: [u8; BODY], b: u8) -> bool {
+        if self.at >= self.end || text[self.at] != b { return false }
+        self.at += 1
+        true
+    }
+    fn name(mut self, text: [u8; BODY]) -> Kind {
+        let is_quoted = self.take(text, b'<')
+        let from = self.at
+        while self.at < self.end &&
+            (if is_quoted { text[self.at] != b'>' } else { text[self.at].is_alpha() })
+            invariant from <= self.at && self.at <= self.end && self.end <= BODY
+            decreases self.end - self.at
+        {
+            self.at += 1
+        }
+        let len = self.at - from
+        if is_quoted { self.take(text, b'>') }
+        Kind { name: from as u16, len: len as u16 }
+    }
+    fn number(mut self, text: [u8; BODY], most: i32) -> i32?
+        requires 0 <= most && most <= 999
+        ensures result is Some(n) implies 0 <= n && n <= most
+    {
+        if !self.peek(text).is_digit() { return None }
+        var n = 0i32
+        while self.peek(text).is_digit() && self.at < self.end
+            invariant 0 <= n && n <= 999
+            decreases self.end - self.at
+        {
+            n = min(n * 10 + (self.peek(text) as i32 - 48), 999)
+            if n < 0 { n = 0 }
+            self.at += 1
+        }
+        Some(min(n, most))
+    }
+    fn offset(mut self, text: [u8; BODY], most: i32) -> i32?
+        requires 0 <= most && most <= 999
+        ensures result is Some(n) implies -4_000_000 <= n && n <= 4_000_000
+    {
+        let is_negative = self.take(text, b'-')
+        if !is_negative { self.take(text, b'+') }
+        var seconds = self.number(text, most)? * 3600
+        if self.take(text, b':') { seconds += (self.number(text, 59) else { 0 }) * 60 }
+        if self.take(text, b':') { seconds += self.number(text, 59) else { 0 } }
+        Some(if is_negative { -seconds } else { seconds })
+    }
+    fn rule(mut self, text: [u8; BODY]) -> Rule? {
+        if !self.take(text, b',') { return None }
+        var rule = Rule {}
+        if self.take(text, b'M') {
+            let month = self.number(text, 999)?
+            if !self.take(text, b'.') { return None }
+            let week = self.number(text, 999)?
+            if !self.take(text, b'.') { return None }
+            let day = self.number(text, 999)?
+            if month < 1 || month > 12 || week < 1 || week > 5 || day > 6 { return None }
+            rule = Rule { counted: InMonth, month, week, day }
+        } else {
+            let counted = if self.take(text, b'J') { WithoutLeapDay } else { FromZero }
+            rule = Rule { counted, day: self.number(text, 366)? }
+        }
+        if self.take(text, b'/') { rule.seconds = self.offset(text, 999)? }
+        Some(rule)
+    }
+}
