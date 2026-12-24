@@ -206,7 +206,7 @@ pub fn op_check_tdz() {
 fn tagged(t: u64, u: u32) -> Value { Value { bits: t | u as u64 } }
 
 @inline
-fn whole<const A: usize>(a: Value, b: Value, y: i32, t: u64) -> Value? {
+fn whole<const A: usize, const F: usize>(a: Value, b: Value, y: i32, t: u64) -> Value? {
     let x = low(a)
     if A == ADD {
         if unlikely(x.checked_add(y) is None) { return None }
@@ -218,11 +218,17 @@ fn whole<const A: usize>(a: Value, b: Value, y: i32, t: u64) -> Value? {
     }
     if A == MUL {
         let w = x as i64 * y as i64
-        if unlikely(w != (w as i32) as i64 || w == 0 && x | y < 0) { return None }
+        if unlikely(w != (w as i32) as i64) { return None }
+        if unlikely(w == 0) && x | y < 0 { return None }
         return Some(tagged(t, x as u32 *% y as u32))
     }
     if A == MOD {
         return if x >= 0 && y > 0 { Some(tagged(t, x as u32 % y as u32)) } else { None }
+    }
+    if F == RI {
+        if A == AND { return Some(Value { bits: t | (a.bits & y as i64 as u64) }) }
+        if A == OR { return Some(tagged(t, (x | y) as u32)) }
+        if A == XOR { return Some(tagged(t, (x ^ y) as u32)) }
     }
     if A == AND { return Some(Value { bits: a.bits & b.bits }) }
     if A == OR { return Some(Value { bits: a.bits | b.bits }) }
@@ -284,7 +290,7 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
     }
     let y = if F == RI { i.far_c() as i32 } else { low(b) }
     let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
-    if A != DIV && A != EXP && likely(ints) && whole<A>(a, b, y, t) is Some(z) {
+    if A != DIV && A != EXP && likely(ints) && whole<A, F>(a, b, y, t) is Some(z) {
         give! { z }
     }
     if A == MOD {
@@ -356,7 +362,7 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool, const HELD: usize
         r.get(i.c())
     }
     let (kept, other) = if RIGHT { (b, a) } else { (a, b) }
-    if F == RR && A != DIV && likely(both_ints(a, b, t)) && whole<A>(a, b, low(b), t) is Some(z) {
+    if F == RR && A != DIV && likely(both_ints(a, b, t)) && whole<A, RR>(a, b, low(b), t) is Some(z) {
         give! { z }
     }
     if likely(acc.to_bits() == kept.bits +% t) {
@@ -388,7 +394,7 @@ fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
 @inline
 pub fn raised(a: Value, t: u64) -> Value? {
     let x = low(a)
-    if unlikely(x == i32.MAX) { None } else { Some(tagged(t, x as u32 +% 1)) }
+    if unlikely(x.checked_add(1) is None) { None } else { Some(tagged(t, x as u32 +% 1)) }
 }
 
 @op

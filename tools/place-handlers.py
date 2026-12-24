@@ -66,10 +66,10 @@ def shorter(code, targets):
         window = [c for _, c in code[i:i + 7]]
         plain = lambda n: len(window) >= n and not any(a in targets for a, _ in code[i + 1:i + n])
         if w == 0xD503201F and at not in targets: i += 1; continue
-        if plain(4) and spare is not None and w & 0x7FE0FC1F in (0x2B00001F, 0x6B00001F) and window[1] & 0xFF00001F == 0x54000006:
+        if plain(4) and spare is not None and (w & 0x7FE0FC1F in (0x2B00001F, 0x6B00001F) or w & 0xFFC0001F in (0x3100001F, 0x7100001F)) and window[1] & 0xFF00001F == 0x54000006:
             other = w ^ 0x20000000
             again = window[2] ^ window[2] & 31
-            sums = again == other & ~31 or w & 0x40000000 == 0 and again == other & ~0x1F03E0 & ~31 | (other >> 5 & 31) << 16 | (other >> 16 & 31) << 5
+            sums = again == other & ~31 or w & 0x7F000000 == 0x2B000000 and again == other & ~0x1F03E0 & ~31 | (other >> 5 & 31) << 16 | (other >> 16 & 31) << 5
             result, boxed = window[2] & 31, window[3]
             if sums and boxed & 0xFFE0FC1F == 0xAA000000 | result and result in (boxed >> 5 & 31, boxed >> 16 & 31) and boxed >> 5 & 31 != boxed >> 16 & 31:
                 boxed = boxed & ~(31 << 5) | spare << 5 if boxed >> 5 & 31 == result else boxed & ~(31 << 16) | spare << 16
@@ -87,6 +87,17 @@ def shorter(code, targets):
                 out += [(at, 0xF8408693), code[i + 1], code[i + 2], (code[i + 5][0], 0xD61F0000 | target << 5)]
                 i += 6
                 continue
+        if plain(3) and w & 0xFFE0FFFF == 0xAA0003F0 and window[1] & 0xFFE0FFE0 == 0xAA0003E0 and window[2] == 0xD61F0200:
+            target, into, step = w >> 16 & 31, window[1] & 31, len(out) > 3 and out[-1][1] == 0x91002294
+            load = -2 if step else -1
+            if into == target and window[1] >> 16 & 31 != target and len(out) > 3 and at not in targets and out[load][1] & 0xFFE00C1F == 0xF8600800 | target:
+                out[load] = out[load][0], out[load][1] & ~31 | 16
+                if step and out[-4][1] == 0xF9400293 and not {a for a, _ in out[-3:]} & targets:
+                    out[-4] = out[-4][0], 0xF8408693
+                    out.pop()
+                out += code[i + 1:i + 3]
+                i += 3
+                continue
         if plain(2) and w & 0xFFE0FFFF == 0xAA0003F0 and window[1] == 0xD61F0200:
             out.append((code[i + 1][0], 0xD61F0000 | w >> 11 & 0x3E0))
             i += 2
@@ -100,8 +111,13 @@ def shorter(code, targets):
 
 def shorten(words, start, end):
     first, last = start // 4, end // 4
+    pools = [branch_target(w, 4 * i) // 4 for i, w in enumerate(words[first:last], first) if w & 0x3B000000 == 0x18000000]
+    pool = min(pools, default=last)
+    if not all(first < p < end // 4 for p in pools): return {}, last
+    whole, last = last, pool
     code = [(i, words[i]) for i in range(first, last)]
     inside = {i: branch_target(w, 4 * i) for i, w in code}
+    end = 4 * last
     targets = {t // 4 for t in inside.values() if t is not None and start <= t < end}
     code = shorter(code, targets)
     place = {}
@@ -114,13 +130,14 @@ def shorten(words, start, end):
             w = reaching(w, t - 4 * (first + j))
         code[j] = place[old], w
     words[first:last] = [w for _, w in code] + [NOP] * (last - first - len(code))
-    return {4 * old: 4 * new for old, new in place.items() if old != new}, first + len(code)
+    return {4 * old: 4 * new for old, new in place.items() if old != new}, first + len(code) if last == whole else whole
 
 
 def reaching(w, distance):
     q = distance >> 2
     if w & 0x7C000000 == 0x14000000: return w & 0xFC000000 | q & 0x3FFFFFF
     if (w & 0xFF000010 == 0x54000000 or w & 0x7E000000 == 0x34000000) and -(1 << 18) <= q < 1 << 18: return w & ~(0x7FFFF << 5) | (q & 0x7FFFF) << 5
+    if w & 0x3B000000 == 0x18000000: return w & ~(0x7FFFF << 5) | (q & 0x7FFFF) << 5
     if w & 0x7E000000 == 0x36000000 and -(1 << 13) <= q < 1 << 13: return w & ~(0x3FFF << 5) | (q & 0x3FFF) << 5
     if w & 0x9F000000 == 0x10000000: return w & 0x9F00001F | (distance & 3) << 29 | (q & 0x7FFFF) << 5
     sys.exit(f"{w:#x} cannot reach {distance}")
@@ -261,8 +278,7 @@ def space(data):
     names = {s[4]: re.sub(r"\.link$", "", text_of(s[0])).replace(",_", ", ") for s in symbols if s[1] & 0xE == 0xE and s[2] == 1 and s[4] < size}
     ends, shifts, relocated = dict(zip(starts, starts[1:] + [size])), {}, {struct.unpack_from("<i", data, reloff + 8 * i)[0] for i in range(nreloc)}
     for start in starts:
-        body = words[start // 4:ends[start] // 4]
-        if not dispatches(body) or any(w & 0x3B000000 == 0x18000000 for w in body): continue
+        if not dispatches(words[start // 4:ends[start] // 4]): continue
         shift, ends[start] = shorten(words, start, ends[start])
         ends[start] *= 4
         shifts.update(shift)
