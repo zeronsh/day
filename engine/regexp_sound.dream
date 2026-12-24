@@ -1,0 +1,363 @@
+use regexp.compiled
+use regexp_code.{
+    ANY_COUNT, HEADER, MARKS_BODY, Op, PAGED, PAGE_WORDS, Program, REGISTERS, RUN_EXCLUSIVE,
+    RUN_LAZY, SET_WORDS, TEXT_WORDS, field_a, high_half, low_half
+}
+use regexp_compile.CAPTURES
+
+const DISPATCHED: usize = 258
+const PAIR: usize = 3
+const THREE_SETS: usize = 13
+
+struct Walk {
+    code: [u64]
+    regs: usize
+    memos: usize
+    seen: Vec<bool>
+    left: Vec<usize>
+    is_sound: bool = true
+}
+
+@inline
+fn is_op(word: u64, op: Op) -> bool { word % 256 == op as u64 }
+
+@inline
+fn is_among(word: u64, first: Op, last: Op) -> bool {
+    word % 256 >= first as u64 && word % 256 <= last as u64
+}
+
+impl Walk {
+    fn must(mut self, holds: bool) { self.is_sound = self.is_sound && holds }
+    fn word(self, at: usize) -> u64 { if at < self.code.len { self.code[at] } else { 0 } }
+    fn has(mut self, at: usize, words: usize) {
+        self.must(at <= self.code.len && self.code.len -| at >= words)
+    }
+    fn goes(mut self, at: usize)
+        needs Alloc
+    {
+        self.must(at >= HEADER)
+        self.has(at, 1)
+        if at < self.seen.len && !self.seen[at] {
+            self.seen[at] = true
+            self.left.push(at)
+        }
+    }
+    fn far(mut self, from: usize, half: usize) -> usize {
+        let by = half as u32 as i32
+        self.must(by % 8 == 0)
+        (from as i64 +% by as i64 / 8) as usize
+    }
+    fn middle(self, from: usize, word: u64) -> usize {
+        (from as i64 +% (word as i32 >> 8) as i64) as usize
+    }
+    fn holds_set(mut self, from: usize, half: usize) {
+        let x = self.far(from, half)
+        self.has(x, SET_WORDS)
+        let head = self.word(x + 4)
+        let count = (head >> 16) as usize % 0x1_0000
+        let edges = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 3) / 4 }
+        self.has(x, SET_WORDS + edges + (high_half(head) + 1) / 2)
+        if head & PAGED != 0 {
+            for page in 0..256usize {
+                let entry = self.word(x + SET_WORDS + page / 8) >> (page % 8 * 8) as u32 & 255
+                self.must((entry as usize) < count)
+            }
+        }
+    }
+    fn holds_registers(mut self, at: usize, count: usize) {
+        self.must(at >= REGISTERS && at % 8 == 0 && (at -| REGISTERS) / 8 + count <= self.regs)
+    }
+    fn restores(mut self, from: usize, word: u64, count: usize)
+        needs Alloc
+    {
+        let to = self.far(from, high_half(word))
+        for n in 0..count {
+            let restore = self.word(to +| n)
+            self.must(is_among(restore, Op.Restore, Op.RestoreCount))
+            self.goes(to +| n)
+        }
+    }
+    fn step(mut self, at: usize)
+        needs Alloc
+    {
+        let (i, w, pc) = (self.word(at), self.word(at + 1), at + 1)
+        let (a, high) = (field_a(i), high_half(i))
+        if is_op(i, Op.No) || is_op(i, Op.Match) || is_op(i, Op.Fail) { return }
+        self.other(i, w, pc, a, high)
+    }
+    fn plain(self, i: u64) -> bool {
+        is_among(i, Op.Char, Op.MaskedWide) ||
+            is_among(i, Op.Any, Op.Four) ||
+            is_among(i, Op.StepBack, Op.StepBackPoint) ||
+            is_among(i, Op.Boundary, Op.LineEndWide) ||
+            is_among(i, Op.Advance, Op.NearEnd)
+    }
+    fn other(mut self, i: u64, w: u64, pc: usize, a: usize, high: usize)
+        needs Alloc
+    {
+        if self.plain(i) { return self.goes(pc) }
+        if is_op(i, Op.Jump) {
+            let to = self.far(pc, high)
+            return self.goes(to)
+        }
+        if is_among(i, Op.Set, Op.SetWide) ||
+            is_among(i, Op.Optional, Op.PeekWide) ||
+            is_op(i, Op.Point) ||
+            is_among(i, Op.Retry, Op.RetryWide)
+        {
+            self.holds_set(pc, high)
+            return self.goes(pc)
+        }
+        if is_among(i, Op.Middle, Op.LongMasked) {
+            let words = if is_op(i, Op.Middle) {
+                1usize
+            } else if is_op(i, Op.Long) || is_op(i, Op.MiddleMasked) {
+                2
+            } else if is_op(i, Op.LongMasked) {
+                4
+            } else {
+                1
+            }
+            self.must(is_among(i, Op.TwoMasked, Op.FourMasked) || a > 4 && a <= 16)
+            return self.goes(pc + words)
+        }
+        if is_op(i, Op.Text) {
+            self.must(high > 16)
+            return self.goes(pc + (high + 7) / 8 * 2)
+        }
+        if is_among(i, Op.Exactly, Op.ExactlyWide) ||
+            is_among(i, Op.NearLastRun, Op.NearLastRunWide)
+        {
+            self.holds_set(pc, high)
+            return self.goes(pc + 1)
+        }
+        if is_among(i, Op.SpanUnit, Op.SpanAnyWide) {
+            if is_among(i, Op.SpanSet, Op.SpanSetWide) { self.holds_set(pc, high) }
+            return self.goes(pc + 1)
+        }
+        if is_among(i, Op.PushUnit, Op.PushPoints) {
+            if is_among(i, Op.PushSet, Op.PushSetWide) || is_op(i, Op.PushPoints) {
+                self.holds_set(pc, high)
+            }
+            let retry = self.word(pc + 1)
+            self.must(is_among(retry, Op.Retry, Op.RetryWide) && high_half(w) != 0)
+            self.goes(pc + 1)
+            return self.goes(pc + 2)
+        }
+        if is_among(i, Op.LazyUnit, Op.LazySetWide) {
+            if is_among(i, Op.LazySet, Op.LazySetWide) { self.holds_set(pc, high) }
+            self.holds_set(pc, low_half(w))
+            self.holds_set(pc, high_half(w))
+            let again = self.word(pc + 1)
+            self.must(is_among(again, Op.AgainUnit, Op.AgainSetWide))
+            self.goes(pc + 1)
+            return self.goes(pc + 2)
+        }
+        if is_among(i, Op.AgainUnit, Op.AgainSetWide) {
+            let lazy = self.word(pc -| 3)
+            self.must(is_among(lazy, Op.LazyUnit, Op.LazySetWide))
+            self.must(lazy % 256 + 4 == i % 256)
+            return self.goes(pc)
+        }
+        if is_op(i, Op.Capture) {
+            self.holds_registers(a, 1)
+            self.restores(pc, i, 1)
+            return self.goes(pc)
+        }
+        if is_op(i, Op.Straight) {
+            self.holds_registers(a, 1)
+            return self.goes(pc)
+        }
+        if is_among(i, Op.Restore, Op.RestoreCount) { return self.holds_registers(a, 1) }
+        if is_op(i, Op.Save) {
+            self.holds_registers(a, low_half(w))
+            self.restores(pc, i, low_half(w))
+            return self.goes(pc + 1)
+        }
+        if is_op(i, Op.Split) || is_among(i, Op.Branch, Op.ChooseWide) || is_op(i, Op.FirstStart) {
+            self.goes(self.middle(pc, i))
+            let to = self.far(pc, high)
+            self.goes(to)
+            if is_op(i, Op.FirstStart) { return self.goes(pc) }
+            if !is_op(i, Op.Split) { self.holds_set(pc, low_half(w)) }
+            if is_among(i, Op.Choose, Op.ChooseWide) { self.holds_set(pc, high_half(w)) }
+            return
+        }
+        self.rare(i, w, pc, a, high)
+    }
+    fn rare(mut self, i: u64, w: u64, pc: usize, a: usize, high: usize)
+        needs Alloc
+    {
+        if is_among(i, Op.Dispatch, Op.DispatchWide) {
+            let table = self.far(pc, high)
+            self.has(table, (DISPATCHED + 7) / 8)
+            for n in 0..DISPATCHED {
+                let entry = (self.word(table + n / 8) >> (n % 8 * 8) as u32 & 255) as usize
+                self.has(pc, entry / 2 + 1)
+                let both = self.word(pc + entry / 2)
+                let to = self.far(pc, if entry % 2 == 0 { low_half(both) } else { high_half(both) })
+                self.goes(to)
+            }
+            return
+        }
+        if is_op(i, Op.Memo) {
+            if a != 0 { self.holds_registers(low_half(w), 1) }
+            self.must(high + if a != 0 { high_half(w) } else { 0 } < self.memos)
+            self.must(is_op(self.word(pc + 1), Op.MemoFailed))
+            self.goes(pc + 1)
+            return self.goes(pc + 2)
+        }
+        if is_op(i, Op.MemoFailed) { return self.must(is_op(self.word(pc -| 3), Op.Memo)) }
+        if is_op(i, Op.MemoRun) {
+            let next = self.word(pc + 1)
+            if a != 0 { self.holds_registers(a, 1) }
+            self.must(high + if a != 0 { low_half(next) / 256 } else { 0 } < self.memos)
+            self.holds_set(pc, low_half(w))
+            self.must(is_op(self.word(pc + 2), Op.MemoRunFailed))
+            self.goes(pc + 2)
+            let to = self.far(pc, high_half(next))
+            let kind = (next % 256) as u32
+            if kind == RUN_LAZY { self.goes(to) }
+            if kind > RUN_EXCLUSIVE {
+                self.must(is_among(self.word(to), Op.Retry, Op.RetryWide))
+                self.goes(to)
+                self.goes(to +| 1)
+            }
+            return self.goes(pc + 3)
+        }
+        if is_op(i, Op.MemoRunFailed) { return self.must(is_op(self.word(pc -| 4), Op.MemoRun)) }
+        if is_op(i, Op.CounterZero) {
+            self.holds_registers(a, 1)
+            self.restores(pc, i, 1)
+            return self.goes(pc + 1)
+        }
+        if is_among(i, Op.CounterGreedy, Op.CounterLazy) {
+            self.holds_registers(a, 1)
+            self.restores(pc, i, 1)
+            let next = self.word(pc + 1)
+            self.must(is_op(self.word(pc + 2), Op.CounterEnter))
+            self.goes(pc + 2)
+            for half in [low_half(next), high_half(next)] {
+                let to = self.far(pc, half)
+                self.goes(to)
+            }
+            return
+        }
+        if is_op(i, Op.CounterEnter) {
+            return self.must(is_among(self.word(pc -| 4), Op.CounterGreedy, Op.CounterLazy))
+        }
+        if is_among(i, Op.Progress, Op.ProgressCounted) {
+            self.holds_registers(a, 1)
+            if is_op(i, Op.Progress) { return self.goes(pc) }
+            self.holds_registers(high, 1)
+            return self.goes(pc + 1)
+        }
+        if is_among(i, Op.LookBegin, Op.LookEnd) || is_op(i, Op.Same) {
+            self.holds_registers(a, 2)
+            return self.goes(pc)
+        }
+        if is_among(i, Op.RefuteBegin, Op.RefuteEnd) {
+            self.holds_registers(a, 1)
+            if is_op(i, Op.RefuteEnd) { return }
+            let to = self.far(pc, high)
+            self.goes(to)
+            return self.goes(pc)
+        }
+        if is_op(i, Op.Reference) {
+            self.has(pc, high)
+            for n in 0..high { self.holds_registers(low_half(self.word(pc + n)), 2) }
+            return self.goes(pc + high)
+        }
+        if is_among(i, Op.Require, Op.RequireWide) {
+            let x = self.far(pc, high)
+            self.holds_text(x)
+            return self.goes(pc)
+        }
+        self.scan(i, w, pc, a, high)
+    }
+    fn holds_text(mut self, x: usize) {
+        self.has(x, TEXT_WORDS)
+        let n = low_half(self.word(x + 3))
+        self.must(n > 0)
+        self.has(x, TEXT_WORDS + (n + 7) / 8 * 2)
+        self.holds_pair(x)
+    }
+    fn holds_pair(mut self, x: usize) {
+        self.has(x, PAIR)
+        let (offsets, last) = (self.word(x), low_half(self.word(x + 2)))
+        self.must(low_half(offsets) <= last && high_half(offsets) <= last)
+    }
+    fn scan(mut self, i: u64, w: u64, pc: usize, a: usize, high: usize)
+        needs Alloc
+    {
+        if is_among(i, Op.Next, Op.NextWide) {
+            let scan = self.word(pc -| 3)
+            self.must(
+                is_among(scan, Op.ScanUnit, Op.ScanBoth) || is_among(scan, Op.ScanRun, Op.ScanMark)
+            )
+            return self.goes(pc -| 3)
+        }
+        let x = self.far(pc, if high % 8 == 0 { high } else { 0 })
+        if is_among(i, Op.ScanPair, Op.ScanPairWide) {
+            self.holds_pair(x)
+        } else if is_op(i, Op.ScanBoth) {
+            self.has(x, THREE_SETS)
+        } else if is_among(i, Op.ScanSet, Op.ScanSetWide) ||
+            is_among(i, Op.ScanLine, Op.ScanLineWide) ||
+            is_among(i, Op.ScanRun, Op.ScanMark)
+        {
+            self.holds_set(pc, high)
+        } else {
+            self.must(is_among(i, Op.ScanUnit, Op.ScanAllWide))
+        }
+        self.must(is_among(self.word(pc + 1), Op.Next, Op.NextWide))
+        self.goes(pc + 1)
+        self.goes(pc + 2)
+        if is_op(i, Op.ScanRun) || is_op(i, Op.ScanMark) && a as u32 & MARKS_BODY != 0 {
+            self.must(is_op(self.word(pc + 2), Op.SpanSet))
+            self.must(is_op(i, Op.ScanRun) || high_half(self.word(pc + 3)) == ANY_COUNT as usize)
+            self.goes(pc + 4)
+        }
+    }
+}
+
+pub fn is_sound(program: Program) -> bool
+    needs Alloc
+{
+    var walk = Walk {
+        code: program.code
+        regs: program.regs()
+        memos: program.memos() as usize
+        seen: [false; program.code.len]
+        left: []
+    }
+    walk.must(program.groups() * 2 <= walk.regs)
+    if !program.is_direct(None) {
+        let x = high_half(program.code[2])
+        if program.is_direct(Text) { walk.holds_text(x) } else { walk.holds_set(x, 0) }
+    } else {
+        walk.goes(HEADER)
+    }
+    walk.goes(program.body())
+    walk.goes(program.last() as usize)
+    while walk.left.pop() is Some(at) { walk.step(at) }
+    walk.is_sound
+}
+
+test "a step that nobody knows, a set cut off and a register too many are found"(at: u8) {
+    var kept: Vec<u64> = []
+    compiled(b"(a|b)+[c-e]", 0, CAPTURES, 0, |code| { kept.extend(code) })
+    let is_kept = |code: [u64]| match Program.over(code) {
+        Some(program) => is_sound(program)
+        None => false
+    }
+    expect is_kept(kept)
+    let body = high_half(kept[0])
+    var bent = kept.clone()
+    bent[body] = Op.Broken as u64
+    expect !is_kept(bent)
+    expect !is_kept(kept[..kept.len - 1 - at as usize % (kept.len - 1)])
+    bent = kept.clone()
+    bent[1] -= 1
+    expect !is_kept(bent)
+}
