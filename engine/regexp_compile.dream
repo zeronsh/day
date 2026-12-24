@@ -1,0 +1,1695 @@
+use here.here
+use regexp_code.{
+    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MOST_CODE, NOT_BOUNDARY, Op, PAGED,
+    PEEK_BEHIND, PEEK_NOT, POINTS, Program, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE,
+    RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, both, ins
+}
+use regexp_parse.{
+    BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
+}
+use regexp_set.{LIMIT, Set, ascending, joined}
+
+pub const WIDE: u8 = 1
+pub const CAPTURES: u8 = 2
+pub const GUARDED: u8 = 4
+
+const POSSESSIVE: u8 = 64
+const LEADS: u8 = 128
+const UNROLL_LIMIT: u32 = 96
+const MOST_MEMOS: u32 = 4096
+const MOST_KEPT: usize = 64
+const HEADS: usize = 4
+const TOO_COMMON: u32 = 700
+const TEXT_MOST: usize = 64
+const PAGES: usize = 256
+
+const A: u8 = 0
+const LOW: u8 = 1
+const HIGH: u8 = 2
+const DATA: u32 = 0x4000_0000
+const RESTORE: u32 = 0x8000_0000
+
+@derive(Eq)
+struct Bits {
+    low: [u64; 4] = [0; 4]
+    edge: u64 = 0
+}
+
+const ALL: Bits = Bits { low: [u64.MAX; 4], edge: WIDE_BIT | END_BIT }
+
+impl Bits {
+    @inline
+    fn or(self, other: Bits) -> Bits {
+        var out = self
+        for i in 0..4 { out.low[i] |= other.low[i] }
+        out.edge |= other.edge
+        out
+    }
+    @inline
+    fn and(self, other: Bits) -> Bits {
+        var out = self
+        for i in 0..4 { out.low[i] &= other.low[i] }
+        out.edge &= other.edge
+        out
+    }
+    fn inverted(self) -> Bits {
+        var out = self
+        for i in 0..4 { out.low[i] = ~out.low[i] }
+        out.edge = 0
+        out
+    }
+    @inline
+    fn is_disjoint(self, other: Bits) -> bool {
+        let both = self.and(other)
+        both.low[0] | both.low[1] | both.low[2] | both.low[3] | both.edge == 0
+    }
+    fn fill(mut self, low: u32, end: u32) {
+        var c = low
+        while c < min(end, 256) {
+            let next = min(min(end, 256), (c / 64 + 1) * 64)
+            self.low[(c / 64) as usize] |= u64.MAX >> (64 - (next - c)) << (c % 64)
+            c = next
+        }
+        if end > 256 { self.edge |= WIDE_BIT }
+    }
+    fn of(edges: [u32]) -> Bits {
+        var out = Bits {}
+        for pair in edges.chunks(2) { if pair is [low, end] { out.fill(low, end) } }
+        out
+    }
+    @inline
+    fn add(mut self, unit: u32) {
+        let (c, mask) = (unit & 0xffff, unit >> 16)
+        self.fill(c, c + 1)
+        if mask != 0 { self.fill(c ^ mask, (c ^ mask) + 1) }
+    }
+    fn count(self) -> u32 { self.low.iter().map(|w| w.count_ones()).sum() }
+    fn first(self) -> u32 {
+        for i in 0..4 {
+            if self.low[i] != 0 { return i as u32 * 64 + self.low[i].trailing_zeros() }
+        }
+        256
+    }
+    fn unit(self) -> u32 {
+        let count = self.count()
+        if count == 0 || count > 2 { return NONE }
+        let c = self.first()
+        if count == 1 { return c }
+        var pair = Bits {}
+        pair.add(c | 32 | 32 << 16)
+        if pair.low == self.low { c | 32 | 32 << 16 } else { NONE }
+    }
+    fn edges(self) -> Set
+        needs Alloc
+    {
+        var set = Set.new()
+        for c in 0..256u32 {
+            if self.low[(c / 64) as usize] >> (c % 64) & 1 != 0 { set.add(c, c) }
+        }
+        if self.edge & WIDE_BIT != 0 { set.add(256, 0xffff) }
+        set
+    }
+}
+
+struct Facts {
+    first: Bits = Bits {}
+    through: Bits = Bits {}
+    least: u32 = 0
+    most: u32 = 0
+    size: u32 = 4
+    unit: u32 = NONE
+    never: bool = false
+}
+
+struct Follow {
+    bits: Bits = ALL
+    accept: bool = false
+}
+
+struct Fixup {
+    word: u32
+    field: u8
+    target: u32
+}
+
+struct Search {
+    unit: u32 = NONE
+    any: bool = false
+    data: u32 = 0
+}
+
+struct Heads {
+    sets: [Bits; HEADS] = [Bits {}; HEADS]
+    units: [u32; HEADS] = [NONE; HEADS]
+    count: usize = 0
+    exact: bool = true
+}
+
+struct Tail {
+    run: u32 = NONE
+    before: u32 = 0
+    after: u32 = 0
+    ended: bool = false
+}
+
+struct Builder {
+    tree: Tree
+    facts: Vec<Facts> = []
+    wide: bool
+    captures: bool
+    guarded: bool
+    straight: bool = true
+    floor: usize
+    broken: bool = false
+    code: Vec<u64> = []
+    data: Vec<u64> = []
+    kept: Vec<(u32, u32)> = []
+    labels: Vec<u32> = []
+    fixups: Vec<Fixup> = []
+    counts: Vec<u32> = []
+    regs: u32
+    restored: (u32, u32) = (NONE, 0)
+    failing: u32 = 0
+    unmemoized: u32
+    memos: u32 = 0
+    counter: u32 = NONE
+    count_most: u32 = 0
+    run_word: usize = 0
+    run_label: u32 = 0
+}
+
+pub fn compile(move tree: Tree, variant: u8, floor: usize) -> Program?
+    needs Alloc
+{
+    let captures = variant & CAPTURES != 0
+    var b = Builder {
+        regs: if captures { tree.groups * 2 } else { 2 }
+        unmemoized: if tree.references { 1 } else { 0 }
+        wide: variant & WIDE != 0
+        captures
+        guarded: variant & GUARDED != 0
+        floor
+        tree: move tree
+    }
+    b.facts = b.analyzed(false)
+    let root = b.tree.root
+    if !b.tree.references { b.mark_leading(root) }
+    b.failing = b.new_label()
+    let (direct, operand) = b.direct(root)
+    let body = b.new_label()
+    if direct == None { b.scan(root, body) }
+    b.place(body)
+    let start = b.code.len as u32
+    var closed: Vec<bool> = [false; b.tree.groups as usize]
+    b.straight = !b.reads_open_group(root, mut closed)
+    b.emit(root, Follow { accept: true }, false)
+    if b.broken || b.guarded && b.memos == 0 { return None }
+    b.op(Op.Match, 0, 0)
+    b.op(Op.No, 0, 0)
+    b.place(b.failing)
+    b.op(Op.Fail, 0, 0)
+    b.finish(start, direct, operand)
+}
+
+@inline
+fn times(a: u32, n: u32) -> u32 {
+    if a == 0 || n == 0 { 0 } else { min(a as u64 * n as u64, ENDLESS as u64) as u32 }
+}
+
+const COMMON: u64 = letters(b"etaoinsr")
+const PRINTABLE_LOW: u64 = 0x77ff_f384_0000_0400
+const PRINTABLE_HIGH: u64 = 0x07ff_fffe_87ff_fffe
+const LOWER: u64 = 0x07ff_fffe_0000_0000
+
+comptime fn letters(text: [u8]) -> u64 {
+    var word = 0u64
+    for c in text { word |= 1 << (c & 63) as u32 }
+    word
+}
+
+fn frequency(bits: Bits) -> u32 {
+    let (a, b) = (bits.low[0], bits.low[1])
+    let (common, letter) = (b & COMMON, b & LOWER & ~COMMON)
+    let space = a >> 32 & 1
+    let (low, high) = (a & PRINTABLE_LOW, b & PRINTABLE_HIGH & ~LOWER)
+    let rest = (a & ~PRINTABLE_LOW & ~(1 << 32)).count_ones() + (b & ~PRINTABLE_HIGH).count_ones()
+    (common.count_ones() + space as u32) * 60 +
+        letter.count_ones() * 18 +
+        (low.count_ones() + high.count_ones()) * 5 +
+        rest +
+        bits.low[2].count_ones() +
+        bits.low[3].count_ones() +
+        if bits.edge & WIDE_BIT != 0 { 40 } else { 0 }
+}
+
+fn single_of(edges: [u32]) -> u32 { if edges is [low, end] && end == low + 1 { low } else { NONE } }
+
+impl Builder {
+    fn analyzed(self, later: bool) -> Vec<Facts>
+        needs Alloc
+    {
+        var facts: Vec<Facts> = Vec.with_capacity(self.tree.nodes.len + 8)
+        for (n, node) in self.tree.nodes.iter().enumerate() {
+            var f = if later && node.kind == Look {
+                self.facts[n]
+            } else {
+                self.facts_of(node, facts, later)
+            }
+            if !self.wide {
+                f.first.edge &= ~WIDE_BIT
+                f.through.edge &= ~WIDE_BIT
+            }
+            facts.push(f)
+        }
+        facts
+    }
+    fn facts_of(self, node: Node, facts: [Facts], later: bool) -> Facts {
+        let part = self.tree.part(node)
+        var f = Facts {}
+        match node.kind {
+            Empty => {
+                f.through = ALL
+                f.size = 0
+            }
+            Never => f.never = true
+            Text => {
+                if part.len == 0 { return f }
+                f.first.add(part[0])
+                f.least = node.len
+                f.most = node.len
+                if node.len == 1 { f.unit = part[0] }
+                if !self.wide { f.never = part.iter().any(|u| u & 0xffff > 0xff) }
+            }
+            Units | Points => {
+                f.first = Bits.of(part)
+                f.least = 1
+                f.most = if node.kind == Points && self.wide { 2 } else { 1 }
+                if !self.wide {
+                    f.unit = f.first.unit()
+                    f.never = f.first.count() == 0
+                }
+            }
+            Seq => {
+                f.through = ALL
+                f.size = 0
+                for n in part {
+                    let k = facts[n as usize]
+                    f.first = f.first.or(f.through.and(k.first))
+                    f.through = f.through.and(k.through)
+                    f.least = more(f.least, k.least)
+                    f.most = more(f.most, k.most)
+                    f.size = more(f.size, k.size)
+                    f.never = f.never || k.never
+                }
+            }
+            Alt => {
+                f.least = ENDLESS
+                f.never = true
+                for n in part {
+                    let k = facts[n as usize]
+                    if k.never { continue }
+                    f.never = false
+                    f.first = f.first.or(k.first)
+                    f.through = f.through.or(k.through)
+                    f.least = min(f.least, k.least)
+                    f.most = max(f.most, k.most)
+                    f.size = more(f.size, more(k.size, 8))
+                }
+            }
+            Group => {
+                f = facts[node.from as usize]
+                if self.captures {
+                    f.size = more(f.size, 6)
+                    f.unit = NONE
+                }
+            }
+            Repeat => {
+                let k = facts[node.from as usize]
+                if k.never {
+                    f.never = node.least > 0
+                    f.through = ALL
+                    return f
+                }
+                f.first = k.first
+                f.through = if node.least == 0 { ALL } else { k.through }
+                f.least = times(k.least, node.least)
+                f.most = times(k.most, node.most)
+                f.size = if unrolls(node, k) {
+                    times(more(k.size, 12), copies(node, k))
+                } else {
+                    more(k.size, 24)
+                }
+            }
+            Look => {
+                let k = facts[node.from as usize]
+                f.through = ALL
+                f.never = k.never && !node.is(NEGATED)
+                f.size = more(k.size, 10)
+                if node.is(BEHIND) || k.never { return f }
+                if !node.is(NEGATED) {
+                    f.through = k.first.or(k.through)
+                } else if self.is_unit(node.from, facts) {
+                    f.through = k.first.inverted()
+                    f.through.edge = WIDE_BIT | END_BIT
+                }
+            }
+            LineStart => {
+                f.through = ALL
+                f.never = later && !node.is(LINES)
+            }
+            LineEnd => {
+                if node.is(LINES) { f.through = Bits.of([10, 11, 13, 14, 0x2028, 0x202a]) }
+                f.through.edge |= END_BIT
+            }
+            Boundary => f.through = ALL
+            Reference => {
+                f.first = ALL
+                f.through = ALL
+                f.most = ENDLESS
+            }
+        }
+        f
+    }
+    fn bare(self, n: u32) -> u32 {
+        var at = n
+        while !self.captures && self.tree.node(at).kind == Group { at = self.tree.node(at).from }
+        at
+    }
+    fn is_unit(self, n: u32, facts: [Facts]) -> bool {
+        let node = self.tree.node(self.bare(n))
+        match node.kind {
+            Text => node.len == 1
+            Units => true
+            Points => !self.wide
+            _ => false
+        }
+    }
+    @inline
+    fn is_plain(self, n: u32) -> bool { self.is_unit(n, self.facts) }
+    @inline
+    fn width(self) -> u32 { if self.wide { 2 } else { 1 } }
+    fn bytes(self, units: u32) -> u32 {
+        min(units as u64 * self.width() as u64, ANY_COUNT as u64) as u32
+    }
+    fn mark_leading(mut self, root: u32) {
+        var n = root
+        loop {
+            let node = self.tree.node(n)
+            match node.kind {
+                Group => n = node.from
+                Seq => {
+                    var next = NONE
+                    for k in self.tree.part(node) {
+                        if self.facts[k as usize].most > 0 {
+                            next = k
+                            break
+                        }
+                    }
+                    if next == NONE { return }
+                    n = next
+                }
+                Repeat => {
+                    if node.most == ENDLESS { self.tree.nodes[n as usize].flags |= LEADS }
+                    return
+                }
+                _ => return
+            }
+        }
+    }
+    fn op(mut self, op: Op, a: u32, b: u32)
+        needs Alloc
+    {
+        self.code.push(ins(op, a, b))
+    }
+    fn wide_op(mut self, op: Op, a: u32, b: u32)
+        needs Alloc
+    {
+        self.code.push(ins(op, a, b) + if self.wide { 1 } else { 0 })
+    }
+    fn aim(mut self, field: u8, target: u32)
+        needs Alloc
+    {
+        self.fixups.push(Fixup { word: self.code.len as u32 -| 1, field, target })
+    }
+    fn restore(mut self, r: u32, count: u32)
+        needs Alloc
+    {
+        self.restored = (min(self.restored.0, r), max(self.restored.1, r + count))
+        self.aim(HIGH, RESTORE | r)
+    }
+    fn new_label(mut self) -> u32
+        needs Alloc
+    {
+        self.labels.push(NONE)
+        (self.labels.len - 1) as u32
+    }
+    fn place(mut self, label: u32) { self.labels[label as usize] = self.code.len as u32 }
+    fn register(mut self, count: u32) -> u32 {
+        self.regs += count
+        self.regs - count
+    }
+    fn keep(mut self, words: [u64]) -> u32
+        needs Alloc
+    {
+        for (at, len) in self.kept {
+            if len as usize == words.len &&
+                self.data[at as usize..at as usize + words.len] == words
+            {
+                return DATA | at
+            }
+        }
+        let at = self.data.len as u32
+        self.data.extend(words)
+        if self.kept.len < MOST_KEPT { self.kept.push((at, words.len as u32)) }
+        DATA | at
+    }
+    fn set(mut self, bits: Bits) -> u32
+        needs Alloc
+    {
+        self.keep([bits.low[0], bits.low[1], bits.low[2], bits.low[3], bits.edge])
+    }
+    fn class(mut self, edges: [u32]) -> u32
+        needs Alloc
+    {
+        let bits = Bits.of(edges)
+        if !self.wide || bits.edge == 0 { return self.set(bits) }
+        var (near, far): (Vec<u32>, Vec<u32>) = ([], [])
+        for pair in edges.chunks(2) {
+            if pair is [low, end] {
+                if low < 0x1_0000 && end > 256 {
+                    near.push(max(low, 256))
+                    if end < 0x1_0000 { near.push(end) }
+                }
+                if end > 0x1_0000 { far.extend([max(low, 0x1_0000), end]) }
+            }
+        }
+        var words: Vec<u64> = [bits.low[0], bits.low[1], bits.low[2], bits.low[3], 0]
+        var head = WIDE_BIT | (far.len as u64) << 32
+        if near.len > 16 {
+            let blocks = add_pages(mut words, edges)
+            head |= PAGED | blocks << 16
+        } else {
+            head |= (near.len as u64) << 16
+            for group in near.chunks(4) {
+                var word = 0u64
+                for (i, c) in group.iter().enumerate() { word |= (c as u64) << (i * 16) as u32 }
+                words.push(word)
+            }
+        }
+        words[4] = head
+        for pair in far.chunks(2) { if pair is [low, end] { words.push(both(low, end)) } }
+        self.keep(words)
+    }
+    fn edges_of(self, n: u32) -> Set
+        needs Alloc
+    {
+        let node = self.tree.node(self.bare(n))
+        var set = Set.new()
+        if node.kind == Text {
+            for u in self.tree.part(node) {
+                let (c, mask) = (u & 0xffff, u >> 16)
+                set.add(c ^ mask, c ^ mask)
+                set.add(c, c)
+            }
+        } else {
+            for pair in self.tree.part(node).chunks(2) {
+                if pair is [low, end] { set.add(low, end -| 1) }
+            }
+        }
+        set
+    }
+    fn class_of(mut self, n: u32) -> u32
+        needs Alloc
+    {
+        if !self.wide { return self.set(self.facts[n as usize].first) }
+        self.class(self.edges_of(n).view())
+    }
+    fn outside(mut self, n: u32) -> Search
+        needs Alloc
+    {
+        if !self.wide {
+            let others = self.facts[n as usize].first.inverted()
+            let count = others.count()
+            if count == 0 { return Search { any: true } }
+            if count == 1 { return Search { unit: others.first() } }
+        } else {
+            let others = self.edges_of(n).inverted().both(Set.of([(0, 0xffff)]))
+            if others.view().len == 0 { return Search { any: true } }
+            let unit = single_of(others.view())
+            if unit != NONE { return Search { unit } }
+        }
+        Search { data: self.class_of(n) }
+    }
+    fn searched(mut self, op: Op, a: u32, found: Search)
+        needs Alloc
+    {
+        if found.unit != NONE { return self.wide_op(op, a, found.unit) }
+        if found.any { return self.shifted(op, 4, a, 0) }
+        self.shifted(op, 2, a, 0)
+        self.aim(HIGH, found.data)
+    }
+    fn shifted(mut self, op: Op, by: u64, a: u32, b: u32)
+        needs Alloc
+    {
+        self.code.push(ins(op, a, b) + by + if self.wide { 1 } else { 0 })
+    }
+    fn packed(self, units: [u32], from: usize, shift: u32) -> u64 {
+        var word = 0u64
+        let width = self.width() as usize
+        for i in 0..8usize {
+            let at = from + i
+            if at >= units.len * width { break }
+            let unit = units[at / width] >> shift & 0xffff
+            word |= (unit >> (at % width * 8) as u32 & 255) as u64 << (i * 8) as u32
+        }
+        word
+    }
+    fn text_words(self, units: [u32], shift: u32) -> Vec<u64>
+        needs Alloc
+    {
+        let n = units.len * self.width() as usize
+        if n < 2 { return [0] }
+        if n < 4 {
+            return [
+                self.packed(units, 0, shift) & 0xffff |
+                    (self.packed(units, n - 2, shift) & 0xffff) << 32
+            ]
+        }
+        if n < 8 {
+            return [
+                self.packed(units, 0, shift) & 0xffff_ffff | self.packed(units, n - 4, shift) << 32
+            ]
+        }
+        var words: Vec<u64> = []
+        for k in 0..(n - 1) / 8 { words.push(self.packed(units, k * 8, shift)) }
+        words.push(self.packed(units, n - 8, shift))
+        words
+    }
+    fn text(mut self, units: [u32], back: bool)
+        needs Alloc
+    {
+        if units.len == 0 { return }
+        let n = self.bytes(units.len as u32)
+        if back { self.op(Op.StepBack, 0, n) }
+        self.text_op(units, n)
+        if back { self.op(Op.StepBack, 0, n) }
+    }
+    fn text_op(mut self, units: [u32], n: u32)
+        needs Alloc
+    {
+        let masked = units.iter().any(|u| u >> 16 != 0)
+        if units.len == 1 {
+            return self.wide_op(
+                if masked { Op.Masked } else { Op.Char },
+                units[0] >> 16,
+                units[0] & 0xffff
+            )
+        }
+        if n <= 4 {
+            let op = if n == 2 { Op.Two } else if n == 3 { Op.Three } else { Op.Four }
+            self.code.push(ins(op, 0, self.packed(units, 0, 0) as u32) + if masked { 5 } else { 0 })
+            if masked { self.code.push(self.packed(units, 0, 16)) }
+            return
+        }
+        let (values, masks) = (self.text_words(units, 0), self.text_words(units, 16))
+        let long = n > 16
+        if long {
+            self.op(Op.Text, 0, n)
+        } else {
+            self.code.push(
+                ins(if n <= 8 { Op.Middle } else { Op.Long }, n, 0) + if masked { 5 } else { 0 }
+            )
+        }
+        self.code.extend(values)
+        if masked || long { self.code.extend(masks) }
+    }
+    fn unit(mut self, n: u32, back: bool)
+        needs Alloc
+    {
+        let node = self.tree.node(n)
+        let points = node.kind == Points && self.wide
+        if back { self.step_back(points) }
+        if points {
+            self.op(Op.Point, 0, 0)
+            let class = self.class_of(n)
+            self.aim(HIGH, class)
+        } else if self.outside(n).any {
+            self.wide_op(Op.Any, 0, 0)
+        } else {
+            let class = self.class_of(n)
+            self.wide_op(Op.Set, 0, 0)
+            self.aim(HIGH, class)
+        }
+        if back { self.step_back(points) }
+    }
+    fn step_back(mut self, points: bool)
+        needs Alloc
+    {
+        if points { self.op(Op.StepBackPoint, 0, 0) } else { self.op(Op.StepBack, 0, self.width()) }
+    }
+    fn capture(mut self, r: u32)
+        needs Alloc
+    {
+        if self.straight { return self.op(Op.Straight, r, 0) }
+        self.op(Op.Capture, r, 0)
+        self.restore(r, 1)
+    }
+    fn reads_open_group(self, n: u32, mut closed: Vec<bool>) -> bool {
+        let node = self.tree.node(n)
+        match node.kind {
+            Seq | Alt => {
+                for k in self.tree.part(node) {
+                    if self.reads_open_group(k, mut closed) { return true }
+                }
+                false
+            }
+            Group => {
+                if self.reads_open_group(node.from, mut closed) { return true }
+                closed[node.group as usize] = true
+                false
+            }
+            Repeat | Look => self.reads_open_group(node.from, mut closed)
+            Reference => self.tree.part(node).iter().any(|g| !closed[g as usize])
+            _ => false
+        }
+    }
+    fn follow_through(self, n: u32, follow: Follow) -> Follow {
+        if self.tree.node(n).kind == Empty { return follow }
+        let f = self.facts[n as usize]
+        Follow { bits: f.first.or(f.through.and(follow.bits)), accept: false }
+    }
+    fn emit(mut self, given: u32, follow: Follow, back: bool)
+        needs Alloc
+    {
+        if self.broken || here() < self.floor || self.code.len > MOST_CODE {
+            self.broken = true
+            return
+        }
+        let n = self.bare(given)
+        let (node, f) = (self.tree.node(n), self.facts[n as usize])
+        if f.never { return self.op(Op.Fail, 0, 0) }
+        if f.unit != NONE { return self.text([f.unit], back) }
+        match node.kind {
+            Empty | Never => {}
+            Text => {
+                let units = self.tree.part(node).to_vec()
+                self.text(units, back)
+            }
+            Units | Points => self.unit(n, back)
+            Seq => self.sequence(node, follow, back)
+            Alt => self.alternatives(node, follow, back)
+            Group => {
+                let r = node.group as u32 * 2
+                self.capture(if back { r + 1 } else { r })
+                self.emit(node.from, follow, back)
+                self.capture(if back { r } else { r + 1 })
+            }
+            Repeat => self.repeat(n, follow, back)
+            Look => self.look(node)
+            LineStart => if node.is(LINES) {
+                self.wide_op(Op.LineStart, 0, 0)
+            } else {
+                self.op(Op.Start, 0, 0)
+            }
+            LineEnd => if node.is(LINES) {
+                self.wide_op(Op.LineEnd, 0, 0)
+            } else {
+                self.op(Op.End, 0, 0)
+            }
+            Boundary => {
+                let flags = if node.is(NEGATED) { NOT_BOUNDARY } else { 0 } |
+                    if node.is(FOLD) { BOUNDARY_FOLDED } else { 0 }
+                self.wide_op(Op.Boundary, flags, 0)
+            }
+            Reference => {
+                let groups = self.tree.part(node).to_vec()
+                if groups is [g] && !node.is(FOLD) && !self.tree.unicode && !back {
+                    return self.op(Op.Same, g * 2, 0)
+                }
+                let flags = if node.is(FOLD) { REFER_FOLDED } else { 0 } |
+                    if self.tree.unicode { REFER_POINTS } else { 0 } |
+                    if back { REFER_BEHIND } else { 0 }
+                self.op(Op.Reference, flags, groups.len as u32)
+                for g in groups { self.code.push(g as u64) }
+            }
+        }
+    }
+    fn sequence(mut self, node: Node, follow: Follow, back: bool)
+        needs Alloc
+    {
+        let kids = self.tree.part(node).to_vec()
+        if back {
+            for k in kids.rev() { self.emit(k, Follow {}, true) }
+            return
+        }
+        var follows: Vec<Follow> = [follow; kids.len]
+        var next = follow
+        for i in (0..kids.len).rev() {
+            follows[i] = next
+            next = self.follow_through(kids[i], next)
+        }
+        var units: Vec<u32> = []
+        for (i, given) in kids.iter().enumerate() {
+            let k = self.bare(given)
+            let (kid, f) = (self.tree.node(k), self.facts[k as usize])
+            if f.unit != NONE {
+                units.push(f.unit)
+            } else if kid.kind == Text {
+                units.extend(self.tree.part(kid))
+            } else {
+                self.text(units, false)
+                units.clear()
+                self.emit(k, follows[i], false)
+            }
+        }
+        self.text(units, false)
+    }
+    fn is_full(self, bits: Bits) -> bool {
+        bits.low == ALL.low && bits.edge | (if self.wide { 0 } else { WIDE_BIT }) == ALL.edge
+    }
+    fn jump(mut self, to: u32)
+        needs Alloc
+    {
+        self.op(Op.Jump, 0, 0)
+        self.aim(HIGH, to)
+    }
+    fn split(mut self, x: u32, y: u32)
+        needs Alloc
+    {
+        self.op(Op.Split, 0, 0)
+        self.aim(A, x)
+        self.aim(HIGH, y)
+    }
+    fn choice(mut self, x: Bits, y: Bits, to_x: u32, to_y: u32, repeats: bool)
+        needs Alloc
+    {
+        let apart = x.is_disjoint(y)
+        if !apart && self.is_full(x) { return self.split(to_x, to_y) }
+        self.wide_op(if apart { Op.Branch } else { Op.Choose }, 0, 0)
+        self.aim(A, to_x)
+        self.aim(HIGH, to_y)
+        let set = self.set(x)
+        let other = if apart { 0 } else { self.set(y) }
+        self.code.push(if apart && repeats { both(0, 1) } else { 0 })
+        self.aim(LOW, set)
+        if !apart { self.aim(HIGH, other) }
+    }
+    fn alternatives(mut self, node: Node, follow: Follow, back: bool)
+        needs Alloc
+    {
+        self.straight = false
+        var kids: Vec<u32> = []
+        for k in self.tree.part(node) { if !self.facts[k as usize].never { kids.push(k) } }
+        if kids is [only] { return self.emit(only, follow, back) }
+        var (firsts, labels): (Vec<Bits>, Vec<u32>) = ([], [])
+        for k in kids {
+            firsts.push(if back { ALL } else { self.follow_through(k, follow).bits })
+            labels.push(self.new_label())
+        }
+        let done = self.new_label()
+        var rest: Vec<Bits> = [Bits {}; kids.len + 1]
+        for i in (0..kids.len).rev() { rest[i] = rest[i + 1].or(firsts[i]) }
+        let dispatched = kids.len > 2 && !back && self.dispatch(firsts, labels)
+        for (i, k) in kids.iter().enumerate() {
+            let last = i + 1 == kids.len
+            if !dispatched && !last {
+                let next = if i + 2 == kids.len { labels[i + 1] } else { self.new_label() }
+                self.choice(firsts[i], rest[i + 1], labels[i], next, false)
+                self.place(labels[i])
+                self.emit(k, follow, back)
+                self.jump(done)
+                if next != labels[i + 1] { self.place(next) }
+                continue
+            }
+            self.place(labels[i])
+            self.emit(k, follow, back)
+            if !last { self.jump(done) }
+        }
+        self.place(done)
+        let id = self.new_memo()
+        self.memo(id)
+    }
+    fn dispatch(mut self, firsts: [Bits], labels: [u32]) -> bool
+        needs Alloc
+    {
+        if firsts.len > 64 { return false }
+        var masks = [0u64; 258]
+        for (i, f) in firsts.iter().enumerate() {
+            let bit = 1u64 << i as u32
+            for w in 0..4 {
+                var word = f.low[w]
+                while word != 0 {
+                    masks[w * 64 + word.trailing_zeros() as usize] |= bit
+                    word = word & (word -% 1)
+                }
+            }
+            if f.edge & WIDE_BIT != 0 { masks[256] |= bit }
+            if f.edge & END_BIT != 0 { masks[257] |= bit }
+        }
+        var targets: Vec<(u64, u32)> = [(0, self.failing)]
+        var table = [0u64; 33]
+        var (selective, last) = (false, 0usize)
+        for (at, mask) in masks.iter().enumerate() {
+            if at == 0 || mask != masks[at - 1] {
+                selective = selective || mask.count_ones() as usize < firsts.len
+                last = self.target(mut targets, labels, mask)
+                if last > 255 { return false }
+            }
+            table[at / 8] |= (last as u64) << (at % 8 * 8) as u32
+        }
+        if !selective { return false }
+        let data = self.keep(table)
+        self.wide_op(Op.Dispatch, 0, 0)
+        self.aim(HIGH, data)
+        for (i, target) in targets.iter().enumerate() {
+            if i % 2 == 0 { self.code.push(0) }
+            self.aim(if i % 2 == 0 { LOW } else { HIGH }, target.1)
+        }
+        var i = 1usize
+        while i < targets.len {
+            let (mask, label) = targets[i]
+            i += 1
+            let rest = mask & (mask -% 1)
+            if rest == 0 { continue }
+            self.place(label)
+            let next = self.target(mut targets, labels, rest)
+            self.split(labels[mask.trailing_zeros() as usize], targets[next].1)
+        }
+        true
+    }
+    fn target(mut self, mut targets: Vec<(u64, u32)>, labels: [u32], mask: u64) -> usize
+        needs Alloc
+    {
+        for (i, t) in targets.iter().enumerate() { if t.0 == mask { return i } }
+        let single = mask & (mask -% 1) == 0
+        let label = if single { labels[mask.trailing_zeros() as usize] } else { self.new_label() }
+        targets.push((mask, label))
+        targets.len - 1
+    }
+    fn always_captures(self, n: u32) -> u32 {
+        let node = self.tree.node(n)
+        match node.kind {
+            Group => 1 + self.always_captures(node.from)
+            Seq => {
+                var sum = 0u32
+                for k in self.tree.part(node) { sum += self.always_captures(k) }
+                sum
+            }
+            _ => 0
+        }
+    }
+    fn save(mut self, node: Node, clears: bool)
+        needs Alloc
+    {
+        let (from, end) = (node.group as u32 * 2, node.groups_end as u32 * 2)
+        self.op(Op.Save, from, 0)
+        self.restore(from, end - from)
+        self.code.push(both(end - from, if clears { 1 } else { 0 }))
+    }
+    fn new_memo(mut self) -> u32 {
+        let count = if self.counter == NONE { 1 } else { self.count_most }
+        if !self.guarded || self.unmemoized > 0 || more(self.memos, count) > MOST_MEMOS {
+            return NONE
+        }
+        self.memos += count
+        self.memos - count
+    }
+    fn memo(mut self, id: u32)
+        needs Alloc
+    {
+        if id == NONE { return }
+        let counted = self.counter != NONE
+        self.op(Op.Memo, if counted { 1 } else { 0 }, id)
+        self.code.push(if counted { both(self.counter, self.count_most - 1) } else { 0 })
+        self.op(Op.MemoFailed, 0, 0)
+    }
+    fn memo_run(mut self, node: Node)
+        needs Alloc
+    {
+        self.run_word = 0
+        let kid = self.tree.node(self.bare(node.from))
+        let points =
+            self.wide && kid.kind == Points && kid.is(CLOSED) && node.is(GREEDY) && node.least == 0
+        if !self.guarded || self.counter != NONE || node.is(LEADS) || node.most != ENDLESS {
+            return
+        }
+        if !self.is_plain(node.from) && !points { return }
+        let id = self.new_memo()
+        if id == NONE { return }
+        let class = self.class_of(node.from)
+        self.op(Op.MemoRun, 0, id)
+        self.code.push(both(0, self.bytes(node.least)))
+        self.aim(LOW, class)
+        self.run_word = self.code.len
+        self.run_label = self.new_label()
+        self.code.push(RUN_LAZY as u64)
+        self.aim(HIGH, self.run_label)
+        self.op(Op.MemoRunFailed, 0, 0)
+    }
+    fn place_run(mut self, kind: u32) {
+        if self.run_word == 0 { return }
+        self.code[self.run_word] = kind as u64
+        self.place(self.run_label)
+        self.run_word = 0
+    }
+    fn with_unit_runs(mut self, n: u32, follow: Follow) -> u32
+        needs Alloc
+    {
+        let node = self.tree.node(n)
+        let alt_id = self.bare(node.from)
+        let alt = self.tree.node(alt_id)
+        if alt.kind != Alt ||
+            node.most != ENDLESS ||
+            node.least > 1 ||
+            follow.accept && !node.is(GREEDY)
+        {
+            return n
+        }
+        let inside = Follow { bits: self.follow_through(alt_id, follow).bits.or(follow.bits) }
+        var kids = self.tree.part(alt).to_vec()
+        var changed = false
+        for i in 0..kids.len {
+            let k = self.bare(kids[i])
+            let kid = self.tree.node(k)
+            if self.facts[k as usize].never ||
+                !self.is_plain(k) && !(kid.kind == Points && kid.is(CLOSED))
+            {
+                continue
+            }
+            var others = if follow.accept { Bits {} } else { follow.bits }
+            for (j, other) in kids.iter().enumerate() {
+                if j != i && !self.facts[other as usize].never {
+                    others = others.or(self.follow_through(other, inside).bits)
+                }
+            }
+            if !self.facts[k as usize].first.is_disjoint(others) { continue }
+            let f = self.facts[k as usize]
+            kids[i] = self.add(
+                Node { kind: Repeat, flags: GREEDY | POSSESSIVE, from: k, least: 1, most: ENDLESS },
+                Facts { first: f.first, least: 1, most: ENDLESS, size: f.size + 12 }
+            )
+            changed = true
+        }
+        if !changed { return n }
+        let from = self.tree.data.len as u32
+        self.tree.data.extend(kids)
+        let f = self.facts[alt_id as usize]
+        let loop_facts = self.facts[n as usize]
+        let kid = self.add(Node { from, ..alt }, f)
+        self.add(Node { from: kid, ..node }, loop_facts)
+    }
+    fn add(mut self, node: Node, facts: Facts) -> u32
+        needs Alloc
+    {
+        self.tree.nodes.push(node)
+        self.facts.push(facts)
+        (self.facts.len - 1) as u32
+    }
+    fn repeat(mut self, given: u32, follow: Follow, back: bool)
+        needs Alloc
+    {
+        let n = if back { given } else { self.with_unit_runs(given, follow) }
+        let node = self.tree.node(n)
+        let kid = self.bare(node.from)
+        let k = self.facts[kid as usize]
+        if k.never { return }
+        let greedy = node.is(GREEDY)
+        if !back {
+            self.memo_run(node)
+            if self.unit_repeat(node, kid, follow) {
+                let points = self.wide && self.tree.node(kid).kind == Points
+                if node.least != node.most &&
+                    !node.is(POSSESSIVE) &&
+                    (points || !follow.accept && !k.first.is_disjoint(follow.bits))
+                {
+                    let id = self.new_memo()
+                    self.memo(id)
+                }
+                return
+            }
+        }
+        let nullable = k.least == 0
+        let groups = if self.captures { (node.groups_end - node.group) as u32 } else { 0 }
+        let clears = groups > 0 && (self.tree.references || self.always_captures(kid) != groups)
+        let body = if back { ALL } else { self.follow_through(kid, follow).bits }
+        let after = if back { ALL } else { follow.bits }
+        let inside = Follow { bits: body.or(after) }
+        let exit = self.new_label()
+        self.straight = false
+        if unrolls(node, k) {
+            let last = self.new_label()
+            for i in 0..node.least {
+                if i + 1 == node.least { self.place(last) }
+                if clears && (i > 0 || i + 1 == node.least && node.most == ENDLESS) {
+                    self.save(node, true)
+                }
+                self.emit(kid, inside, back)
+            }
+            let position = if nullable { self.register(1) } else { NONE }
+            if node.most == ENDLESS {
+                let head = self.new_memo()
+                self.memo(head)
+                if node.least > 0 && !nullable {
+                    self.choose(greedy, body, after, last, exit, true)
+                } else {
+                    let enter = self.new_label()
+                    self.choose(greedy, body, after, enter, exit, false)
+                    self.place(enter)
+                    self.optional(node, kid, inside, back, clears, position)
+                    self.memo(head)
+                    self.choose(greedy, body, after, enter, exit, true)
+                }
+            } else {
+                for _ in node.least..node.most {
+                    let enter = self.new_label()
+                    let id = self.new_memo()
+                    self.memo(id)
+                    self.choose(greedy, body, after, enter, exit, false)
+                    self.place(enter)
+                    self.optional(node, kid, inside, back, clears, position)
+                }
+            }
+            self.place(exit)
+            return
+        }
+        let counter = self.register(1)
+        self.counts.push(counter)
+        let position = if nullable { self.register(1) } else { NONE }
+        self.op(Op.CounterZero, counter, 0)
+        self.restore(counter, 1)
+        self.code.push(if nullable { node.least as u64 } else { 0 })
+        let head = self.new_label()
+        self.place(head)
+        let nested = self.counter != NONE
+        if nested {
+            self.unmemoized += 1
+        } else {
+            self.counter = counter
+            self.count_most =
+                more(if node.most == ENDLESS { more(node.least, 1) } else { node.most }, 1)
+        }
+        let id = self.new_memo()
+        self.memo(id)
+        let enter = self.new_label()
+        self.op(if greedy { Op.CounterGreedy } else { Op.CounterLazy }, counter, 0)
+        self.restore(counter, 1)
+        self.code.push(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
+        self.code.push(0)
+        self.aim(LOW, enter)
+        self.aim(HIGH, exit)
+        self.op(Op.CounterEnter, 0, 0)
+        self.place(enter)
+        if clears { self.save(node, true) }
+        if nullable { self.capture(position) }
+        self.emit(kid, inside, back)
+        if nullable {
+            self.op(Op.ProgressCounted, position, counter)
+            self.code.push(node.least as u64)
+        }
+        self.jump(head)
+        self.place(exit)
+        if nested { self.unmemoized -= 1 } else { self.counter = NONE }
+    }
+    fn choose(mut self, greedy: bool, body: Bits, after: Bits, enter: u32, exit: u32, repeats: bool)
+        needs Alloc
+    {
+        if greedy {
+            self.choice(body, after, enter, exit, repeats)
+        } else {
+            self.choice(after, body, exit, enter, repeats)
+        }
+    }
+    fn optional(
+        mut self,
+        node: Node,
+        kid: u32,
+        inside: Follow,
+        back: bool,
+        clears: bool,
+        position: u32
+    )
+        needs Alloc
+    {
+        if clears { self.save(node, true) }
+        if position != NONE { self.capture(position) }
+        self.emit(kid, inside, back)
+        if position != NONE { self.op(Op.Progress, position, 0) }
+    }
+    fn span(mut self, op: Op, flags: u32, found: Search, least: u32, most: u32)
+        needs Alloc
+    {
+        self.searched(op, flags, found)
+        self.code.push(both(
+            self.bytes(least),
+            if most == ENDLESS { ANY_COUNT } else { self.bytes(most) }
+        ))
+    }
+    fn unit_repeat(mut self, node: Node, kid: u32, follow: Follow) -> bool
+        needs Alloc
+    {
+        let k = self.facts[kid as usize]
+        let (least, most) = (node.least, node.most)
+        let exclusive = node.is(POSSESSIVE) || follow.accept || k.first.is_disjoint(follow.bits)
+        let leading = if node.is(LEADS) { LEADING } else { 0 }
+        if !exclusive && least != most { self.straight = false }
+        let points = self.wide && self.tree.node(kid).kind == Points
+        let after = if follow.accept { ALL } else { follow.bits }
+        if points {
+            let whole = self.tree.node(kid).is(CLOSED) && least <= 1 && most == ENDLESS
+            if !node.is(GREEDY) {
+                if !whole || least != 0 || follow.bits.edge & WIDE_BIT != 0 { return false }
+                self.lazy(node, kid, follow, exclusive)
+                return true
+            }
+            if least == most { return false }
+            if whole && exclusive {
+                let found = self.outside(kid)
+                self.span(Op.SpanUnit, 0, found, least, most)
+                self.place_run(RUN_EXCLUSIVE)
+                return true
+            }
+            if whole {
+                let found = self.outside(kid)
+                self.span(Op.PushUnit, leading | POINTS, found, least, most)
+            } else {
+                self.straight = false
+                let class = self.class_of(kid)
+                self.op(Op.PushPoints, leading | POINTS, 0)
+                self.aim(HIGH, class)
+                self.code.push(both(
+                    self.bytes(least),
+                    if most == ENDLESS { ANY_COUNT } else { self.bytes(most) }
+                ))
+            }
+            let set = self.set(after)
+            self.code.push(0)
+            self.aim(HIGH, set)
+            self.place_run(RUN_GREEDY_POINTS)
+            self.wide_op(Op.Retry, POINTS, 0)
+            self.aim(HIGH, set)
+            return true
+        }
+        if !self.is_plain(kid) { return false }
+        if least == most || !node.is(GREEDY) {
+            if least != most && most != ENDLESS { return false }
+            if least > 0 {
+                let class = self.class_of(kid)
+                self.wide_op(Op.Exactly, 0, 0)
+                self.aim(HIGH, class)
+                self.code.push(self.bytes(least) as u64)
+            }
+            if least != most { self.lazy(node, kid, follow, exclusive) }
+            return true
+        }
+        if exclusive && least == 0 && most == 1 {
+            let class = self.class_of(kid)
+            self.wide_op(Op.Optional, 0, 0)
+            self.aim(HIGH, class)
+            return true
+        }
+        let found = self.outside(kid)
+        if exclusive {
+            self.span(Op.SpanUnit, if follow.accept { 0 } else { leading }, found, least, most)
+            self.place_run(RUN_EXCLUSIVE)
+            return true
+        }
+        self.span(Op.PushUnit, leading, found, least, most)
+        let set = self.set(after)
+        self.code.push(0)
+        self.aim(HIGH, set)
+        self.place_run(RUN_GREEDY)
+        self.wide_op(Op.Retry, 0, 0)
+        self.aim(HIGH, set)
+        true
+    }
+    fn lazy(mut self, node: Node, kid: u32, follow: Follow, exclusive: bool)
+        needs Alloc
+    {
+        var (stop, unit) = (0u32, NONE)
+        if self.wide {
+            var stops = self.edges_of(kid).inverted()
+            stops.unite(follow.bits.edges().view())
+            let near = stops.both(Set.of([(0, 0xffff)]))
+            unit = single_of(near.view())
+            if unit == NONE { stop = self.class(near.view()) }
+        } else {
+            let stops = self.facts[kid as usize].first.inverted().or(follow.bits)
+            if stops.count() == 1 {
+                unit = stops.first()
+            } else {
+                var bits = stops
+                bits.edge = 0
+                stop = self.set(bits)
+            }
+        }
+        let found = Search { unit, data: stop }
+        let after = self.set(follow.bits)
+        let members = if exclusive { self.set(Bits {}) } else { self.class_of(kid) }
+        self.searched(Op.LazyUnit, if node.is(LEADS) { LEADING } else { 0 }, found)
+        self.code.push(0)
+        self.aim(LOW, after)
+        self.aim(HIGH, members)
+        self.searched(Op.AgainUnit, 0, found)
+        self.place_run(RUN_LAZY)
+    }
+    fn has(self, n: u32, kind: Kind) -> bool {
+        let node = self.tree.node(n)
+        if node.kind == kind && (kind != Repeat || node.groups_end > node.group) { return true }
+        match node.kind {
+            Seq | Alt => self.tree.part(node).iter().any(|k| self.has(k, kind))
+            Group | Repeat | Look => self.has(node.from, kind)
+            _ => false
+        }
+    }
+    fn look(mut self, node: Node)
+        needs Alloc
+    {
+        let kid = self.bare(node.from)
+        let k = self.facts[kid as usize]
+        if k.never { return }
+        let (behind, negated) = (node.is(BEHIND), node.is(NEGATED))
+        if self.is_plain(kid) {
+            let class = self.class_of(kid)
+            let flags = if behind { PEEK_BEHIND } else { 0 } | if negated { PEEK_NOT } else { 0 }
+            self.wide_op(Op.Peek, flags, 0)
+            self.aim(HIGH, class)
+            return
+        }
+        self.straight = false
+        let fixed = behind &&
+            k.least == k.most &&
+            !self.has(kid, Reference) &&
+            !(self.wide && self.has(kid, Points)) &&
+            !(self.captures && self.has(kid, Repeat))
+        let r = self.register(2)
+        if behind { self.unmemoized += 1 }
+        if self.captures && node.groups_end > node.group { self.save(node, false) }
+        let after = self.new_label()
+        self.op(if negated { Op.RefuteBegin } else { Op.LookBegin }, r, 0)
+        if negated { self.aim(HIGH, after) }
+        if fixed && k.least > 0 { self.op(Op.StepBack, 0, self.bytes(k.least)) }
+        self.emit(kid, Follow { accept: true }, behind && !fixed)
+        self.op(if negated { Op.RefuteEnd } else { Op.LookEnd }, r, 0)
+        self.place(after)
+        if behind { self.unmemoized -= 1 }
+    }
+    fn heads(self, n: u32, facts: [Facts], mut h: Heads)
+        needs Alloc
+    {
+        let node = self.tree.node(n)
+        let f = facts[n as usize]
+        if f.unit != NONE { return add_head(mut h, f.first, f.unit) }
+        match node.kind {
+            Empty | Look | LineStart | LineEnd | Boundary => {}
+            Never | Reference => h.exact = false
+            Text => for unit in self.tree.part(node) {
+                if h.count == HEADS { return h.exact = false }
+                var bits = Bits {}
+                bits.add(unit)
+                add_head(mut h, bits, unit)
+            }
+            Units | Points => {
+                add_head(mut h, f.first, NONE)
+                if self.wide && node.kind == Points { h.exact = false }
+            }
+            Group => self.heads(node.from, facts, mut h)
+            Seq => for k in self.tree.part(node) {
+                if !h.exact { return }
+                self.heads(k, facts, mut h)
+            }
+            Alt => {
+                var merged: Heads? = None
+                for k in self.tree.part(node) {
+                    if facts[k as usize].never { continue }
+                    var other = Heads {}
+                    self.heads(k, facts, mut other)
+                    if merged is Some(m) { other = merge_heads(m, other) }
+                    merged = Some(other)
+                }
+                if merged is Some(m) { append_heads(mut h, m) }
+            }
+            Repeat => {
+                if facts[node.from as usize].never { return }
+                var kid = Heads {}
+                self.heads(node.from, facts, mut kid)
+                for _ in 0..min(node.least, HEADS as u32) {
+                    append_heads(mut h, kid)
+                    if !h.exact { return }
+                }
+                h.exact = node.least == node.most && node.least <= HEADS as u32
+            }
+        }
+    }
+    fn only_at_start(self, n: u32, facts: [Facts], lines: bool) -> bool {
+        let node = self.tree.node(n)
+        match node.kind {
+            LineStart => !node.is(LINES) || lines
+            Seq => self.only_at_start(self.tree.part(node)[0], facts, lines)
+            Group => self.only_at_start(node.from, facts, lines)
+            Repeat => node.least > 0 && self.only_at_start(node.from, facts, lines)
+            Alt => {
+                for k in self.tree.part(node) {
+                    if !facts[k as usize].never && !self.only_at_start(k, facts, lines) {
+                        return false
+                    }
+                }
+                true
+            }
+            _ => false
+        }
+    }
+    fn rare_pair(self, units: [u32]) -> ([u64; 3], u32) {
+        var (at, least) = ([0usize, 0], [u32.MAX, u32.MAX])
+        for (i, unit) in units.iter().enumerate() {
+            var bits = Bits {}
+            bits.add(unit)
+            let count = frequency(bits)
+            if count >= least[1] { continue }
+            if count < least[0] {
+                least[1] = least[0]
+                at[1] = at[0]
+                least[0] = count
+                at[0] = i
+            } else {
+                least[1] = count
+                at[1] = i
+            }
+        }
+        if units.len == 1 { at[1] = at[0] }
+        (self.pair_words(units, at[0], at[1], units.len - 1), least[0])
+    }
+    fn pair_words(self, units: [u32], a: usize, b: usize, last: usize) -> [u64; 3] {
+        let width = self.width() as usize
+        let (x, y) = (units[a], units[b])
+        [
+            both((a * width) as u32, (b * width) as u32),
+            (x & 0xffff) as u64 |
+                ((y & 0xffff) as u64) << 16 |
+                ((x >> 16) as u64) << 32 |
+                ((y >> 16) as u64) << 48,
+            (last * width) as u64
+        ]
+    }
+    fn rarest_text(self, n: u32, mut best: (u32, u32)) {
+        let node = self.tree.node(n)
+        match node.kind {
+            Text => {
+                let units = self.tree.part(node)
+                let count = self.rare_pair(units).1
+                if count < best.1 && units.len <= TEXT_MOST { best = (n, count) }
+            }
+            Seq => for k in self.tree.part(node) { self.rarest_text(k, mut best) }
+            Group => self.rarest_text(node.from, mut best)
+            Repeat => if node.least > 0 { self.rarest_text(node.from, mut best) }
+            _ => {}
+        }
+    }
+    fn text_data(mut self, units: [u32]) -> u32
+        needs Alloc
+    {
+        var words: Vec<u64> = self.rare_pair(units).0.to_vec()
+        words.push(units.len as u64 * self.width() as u64)
+        words.extend(self.text_words(units, 0))
+        words.extend(self.text_words(units, 16))
+        self.keep(words)
+    }
+    fn direct(mut self, root: u32) -> (Direct, u32)
+        needs Alloc
+    {
+        if self.wide || self.guarded { return (None, 0) }
+        let n = self.bare(root)
+        let (node, f) = (self.tree.node(n), self.facts[n as usize])
+        if f.never { return (None, 0) }
+        if node.kind == Repeat {
+            if !node.is(GREEDY) ||
+                node.least != 1 ||
+                node.most != ENDLESS ||
+                !self.is_plain(node.from)
+            {
+                return (None, 0)
+            }
+            return (Run, self.class_of(node.from))
+        }
+        if node.kind == Text && node.len as usize <= TEXT_MOST {
+            let units = self.tree.part(node).to_vec()
+            return (Text, self.text_data(units))
+        }
+        if self.is_plain(n) { return (Unit, self.class_of(n)) }
+        (None, 0)
+    }
+    fn tail(self, n: u32, facts: [Facts], mut t: Tail) -> bool {
+        let (node, f) = (self.tree.node(n), facts[n as usize])
+        match node.kind {
+            LineEnd => {
+                if !t.ended { t.ended = !node.is(LINES) }
+                return t.ended
+            }
+            Group => return self.tail(node.from, facts, mut t)
+            Seq => {
+                for k in self.tree.part(node).rev() {
+                    if !self.tail(k, facts, mut t) { return false }
+                }
+                return true
+            }
+            _ => {}
+        }
+        if f.most == 0 { return true }
+        if !t.ended { return false }
+        if f.most < ENDLESS {
+            t.before = more(t.before, f.most)
+            return true
+        }
+        if node.kind != Repeat || t.run != NONE || !self.is_plain(node.from) { return false }
+        let bits = f.first
+        if bits.low[0] >> 32 == 0xffff_ffff && bits.low[1] | 1 << 63 == u64.MAX { return false }
+        t.run = node.from
+        t.after = t.before
+        t.before = 0
+        true
+    }
+    fn near_end(mut self, root: u32, facts: [Facts])
+        needs Alloc
+    {
+        var t = Tail {}
+        if !self.tail(root, facts, mut t) || !t.ended || more(t.before, t.after) >= ENDLESS / 2 {
+            return
+        }
+        if t.run == NONE { return self.op(Op.NearEnd, 0, self.bytes(t.before)) }
+        let class = self.class_of(t.run)
+        self.wide_op(Op.NearLastRun, 0, 0)
+        self.aim(HIGH, class)
+        self.code.push(both(self.bytes(t.before), self.bytes(t.after)))
+    }
+    fn require(mut self, root: u32)
+        needs Alloc
+    {
+        let f = self.facts[root as usize]
+        var best = (NONE, frequency(f.first.or(f.through)) / 4)
+        self.rarest_text(root, mut best)
+        if best.0 == NONE { return }
+        var h = Heads {}
+        self.heads(root, self.facts, mut h)
+        for i in 0..h.count { if h.units[i] != NONE { return } }
+        let units = self.tree.part(self.tree.node(best.0)).to_vec()
+        let data = self.text_data(units)
+        self.wide_op(Op.Require, 0, 0)
+        self.aim(HIGH, data)
+    }
+    fn scan(mut self, root: u32, body: u32)
+        needs Alloc
+    {
+        if self.facts[root as usize].never || self.only_at_start(root, self.facts, false) { return }
+        var later: Vec<Facts>? = None
+        for node in self.tree.nodes {
+            if node.kind == LineStart && !node.is(LINES) && !node.is(BEHIND) {
+                later = Some(self.analyzed(true))
+                break
+            }
+        }
+        if later is Some(facts) {
+            self.require(root)
+            if facts[root as usize].never { return }
+            let next = self.new_label()
+            self.op(Op.FirstStart, 0, 0)
+            self.aim(A, next)
+            self.aim(HIGH, body)
+            self.wide_op(Op.Advance, 0, 0)
+            self.place(next)
+            self.near_end(root, facts)
+            return self.scan_with(root, facts)
+        }
+        let facts = self.facts.clone()
+        self.near_end(root, facts)
+        self.require(root)
+        self.scan_with(root, facts)
+    }
+    fn scan_with(mut self, root: u32, facts: [Facts])
+        needs Alloc
+    {
+        let f = facts[root as usize]
+        var h = Heads {}
+        self.heads(root, facts, mut h)
+        if h.count == 0 {
+            h.count = 1
+            h.sets[0] = f.first.or(f.through)
+        }
+        let points = if self.wide && self.tree.unicode { POINTS } else { 0 }
+        var best = [NONE, NONE]
+        for i in 0..h.count {
+            if h.units[i] == NONE { continue }
+            let rare = |at: u32| at == NONE || frequency(h.sets[i]) < frequency(h.sets[at as usize])
+            if rare(best[0]) {
+                best = [i as u32, best[0]]
+            } else if rare(best[1]) {
+                best[1] = i as u32
+            }
+        }
+        if self.only_at_start(root, facts, true) {
+            let class = self.class([10, 11, 13, 14, 0x2028, 0x202a])
+            self.wide_op(Op.ScanLine, points, 0)
+            self.aim(HIGH, class)
+        } else if best[1] != NONE || best[0] != NONE && (best[0] > 0 || self.wide) {
+            let (a, b) = (
+                best[0] as usize,
+                if best[1] == NONE { best[0] } else { best[1] } as usize
+            )
+            let pair = self.keep(self.pair_words(h.units, a, b, max(a, b)))
+            self.wide_op(Op.ScanPair, points, 0)
+            self.aim(HIGH, pair)
+        } else {
+            let set = h.sets[0]
+            let common = frequency(set)
+            let single = set.count() == 1 && set.edge & WIDE_BIT == 0
+            let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT })
+            if full || common >= TOO_COMMON && !self.wide {
+                self.wide_op(Op.ScanAll, points, 0)
+            } else if single {
+                self.wide_op(Op.ScanUnit, points, set.first())
+            } else if !self.wide &&
+                h.count > 1 &&
+                common > 60 &&
+                frequency(h.sets[1]) < TOO_COMMON
+            {
+                let two = self.keep([
+                    set.low[0],
+                    set.low[1],
+                    set.low[2],
+                    set.low[3],
+                    h.sets[1].low[0],
+                    h.sets[1].low[1],
+                    h.sets[1].low[2],
+                    h.sets[1].low[3]
+                ])
+                self.op(Op.ScanBoth, 0, 0)
+                self.aim(HIGH, two)
+            } else {
+                let class = if self.wide { self.class(set.edges().view()) } else { self.set(set) }
+                self.wide_op(Op.ScanSet, points, 0)
+                self.aim(HIGH, class)
+            }
+        }
+        self.code.push(self.bytes(f.least) as u64)
+        self.wide_op(Op.Next, 0, 0)
+    }
+    fn finish(move self, body: u32, direct: Direct, operand: u32) -> Program?
+        needs Alloc
+    {
+        var self = move self
+        let restores = self.code.len as u32
+        for r in self.restored.0..self.restored.1 {
+            self.op(if self.counts.contains(r) { Op.RestoreCount } else { Op.Restore }, r, 0)
+        }
+        let data = self.code.len as u32
+        if self.code.len + self.data.len > MOST_CODE { return None }
+        self.code.extend(self.data)
+        for f in self.fixups {
+            let target = if f.target & RESTORE != 0 {
+                restores + (f.target & ~RESTORE) - self.restored.0
+            } else if f.target & DATA != 0 {
+                data + (f.target & ~DATA)
+            } else {
+                self.labels[f.target as usize]
+            }
+            let shift = if f.field == A { 8u32 } else if f.field == LOW { 0 } else { 32 }
+            self.code[f.word as usize] |= (target as u64) << shift
+        }
+        self.code.shrink_to_fit()
+        Some(Program {
+            code: move self.code
+            body
+            regs: self.regs
+            groups: if self.captures { self.tree.groups } else { 1 }
+            memos: self.memos
+            direct
+            operand: if direct == None { 0 } else { data + (operand & ~DATA) }
+            last: self.labels[self.failing as usize] - 1
+        })
+    }
+}
+
+@inline
+fn copies(node: Node, kid: Facts) -> u32 {
+    if node.most != ENDLESS { return node.most }
+    if kid.least == 0 { more(node.least, 1) } else { max(node.least, 1) }
+}
+
+@inline
+fn unrolls(node: Node, kid: Facts) -> bool {
+    let n = copies(node, kid)
+    n == 1 || n as u64 * (kid.size as u64 + 12) <= UNROLL_LIMIT as u64
+}
+
+fn add_head(mut h: Heads, bits: Bits, unit: u32) {
+    if h.count == HEADS { return h.exact = false }
+    h.sets[h.count] = bits
+    h.units[h.count] = unit
+    h.count += 1
+}
+
+fn append_heads(mut h: Heads, tail: Heads) {
+    for i in 0..tail.count {
+        if h.count == HEADS { return h.exact = false }
+        add_head(mut h, tail.sets[i], tail.units[i])
+    }
+    h.exact = tail.exact
+}
+
+fn merge_heads(a: Heads, b: Heads) -> Heads {
+    var out = Heads {
+        count: min(a.count, b.count),
+        exact: a.exact && b.exact && a.count == b.count
+    }
+    for i in 0..out.count {
+        out.sets[i] = a.sets[i].or(b.sets[i])
+        out.units[i] = if a.units[i] == b.units[i] { a.units[i] } else { NONE }
+    }
+    out
+}
+
+fn add_pages(mut words: Vec<u64>, edges: [u32]) -> u64
+    needs Alloc
+{
+    var plane: Vec<u64> = [0; 1024]
+    for pair in edges.chunks(2) {
+        if pair is [low, end] {
+            var c = low
+            let last = min(end, 0x1_0000)
+            while c < last {
+                let next = min(last, (c / 64 + 1) * 64)
+                plane[(c / 64) as usize] |= u64.MAX >> (64 - (next - c)) << (c % 64)
+                c = next
+            }
+        }
+    }
+    let table = words.len
+    for _ in 0..PAGES / 8 { words.push(0) }
+    let blocks = words.len
+    for page in 0..PAGES {
+        let block = plane[page * 4..page * 4 + 4]
+        var at = blocks
+        while at < words.len && words[at..at + 4] != block { at += 4 }
+        if at == words.len { words.extend(block) }
+        words[table + page / 8] |= ((at - blocks) / 4) as u64 << (page % 8 * 8) as u32
+    }
+    ((words.len - blocks) / 4) as u64
+}

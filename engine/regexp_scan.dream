@@ -1,0 +1,518 @@
+use regexp_code.{PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
+
+const LANES: usize = 16
+const BLOCK: usize = 128
+const POWERS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]
+
+@inline
+pub fn unit_at<const W: usize>(text: [u8], p: usize) -> u32
+    requires p < text.len && text.len - p >= W
+    ensures result < 0x1_0000
+{
+    if W == 2 { text.read<u16>(p) as u32 } else { text[p] as u32 }
+}
+
+@inline
+pub fn in_low(code: [u64], x: usize, c: u32) -> bool
+    requires x <= 0xffff_ffff
+{
+    code[x + (c / 64) as usize] >> (c % 64) & 1 != 0
+}
+
+@inline
+fn half_word(code: [u64], x: usize, n: u32) -> u32
+    requires x <= 0x1_ffff_ffff
+{
+    (code[x + (n / 4) as usize] >> (n % 4 * 16)) as u32 & 0xffff
+}
+
+@inline
+fn whole_word(code: [u64], x: usize, n: u32) -> u32
+    requires x <= 0x1_ffff_ffff
+{
+    (code[x + (n / 2) as usize] >> (n % 2 * 32)) as u32
+}
+
+@noinline
+pub fn in_wide(code: [u64], x: usize, c: u32) -> bool
+    requires x <= 0xffff_ffff
+{
+    let head = code[x + 4]
+    if head & WIDE_BIT == 0 { return false }
+    let table = x + SET_WORDS
+    if head & PAGED != 0 {
+        let page = (code[table + (c / 2048 % 32) as usize] >> (c / 256 % 8 * 8) & 255) as usize
+        return code[table + PAGE_WORDS + page * 4 + (c / 64 % 4) as usize] >> (c % 64) & 1 != 0
+    }
+    var (low, high) = (0u32, (head >> 16) as u32 & 0xffff)
+    while low < high
+        invariant high <= 0xffff
+        decreases high - low
+    {
+        let middle = (low + high) / 2
+        if half_word(code, table, middle) <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}
+
+@inline
+pub fn in_set(code: [u64], x: usize, c: u32) -> bool
+    requires x <= 0xffff_ffff
+{
+    if c < 256 { in_low(code, x, c) } else { in_wide(code, x, c) }
+}
+
+@noinline
+pub fn in_points(code: [u64], x: usize, c: u32) -> bool
+    requires x <= 0xffff_ffff
+{
+    if c < 0x1_0000 { return in_set(code, x, c) }
+    let head = code[x + 4]
+    let count = (head >> 16) as usize % 0x1_0000
+    let edges = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 3) / 4 }
+    let table = x + SET_WORDS + edges
+    var (low, high) = (0u32, (head >> 32) as u32)
+    while low < high
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2
+        if whole_word(code, table, middle) <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}
+
+@inline
+pub fn is_lead(c: u32) -> bool { c & 0xfc00 == 0xd800 }
+
+@inline
+pub fn is_trail(c: u32) -> bool { c & 0xfc00 == 0xdc00 }
+
+@inline
+pub fn splits_pair(text: [u8], p: usize) -> bool
+    requires p <= text.len
+    ensures result implies p >= 2 && text.len - p >= 2
+{
+    p >= 2 && text.len - p >= 2 && is_trail(unit_at<2>(text, p)) && is_lead(unit_at<2>(text, p - 2))
+}
+
+@inline
+pub fn point_at(text: [u8], p: usize) -> (u32, usize)
+    requires p < text.len && text.len - p >= 2
+    ensures result.1 <= text.len - p && result.1 >= 2
+{
+    let c = unit_at<2>(text, p)
+    if is_lead(c) && text.len - p >= 4 {
+        let low = unit_at<2>(text, p + 2)
+        if is_trail(low) { return (0x1_0000 + (c & 0x3ff) * 1024 + (low & 0x3ff), 4) }
+    }
+    (c, 2)
+}
+
+@inline
+fn splat<const W: usize>(unit: u32) -> Simd<u8, 16> {
+    if W == 2 {
+        let lanes: Simd<u16, 8> = Simd.splat(unit as u16)
+        return lanes.view_as()
+    }
+    Simd.splat(unit as u8)
+}
+
+@inline
+fn equal_mask<const W: usize>(a: Simd<u8, 16>, b: Simd<u8, 16>) -> u32 {
+    if W == 2 {
+        let lanes: Simd<u16, 8> = a.view_as()
+        let same: Simd<u8, 16> = lanes.lanes_eq(b.view_as()).view_as()
+        return same.mask()
+    }
+    a.lanes_eq(b).mask()
+}
+
+@inline
+fn half_table(code: [u64], x: usize) -> Simd<u8, 16>
+    requires x <= 0xffff_ffff + 2
+{
+    let words: Simd<u64, 2> = Simd.load(code[x..x + 2])
+    words.view_as()
+}
+
+struct Table {
+    low: Simd<u8, 16>
+    high: Simd<u8, 16>
+}
+
+impl Table {
+    @inline
+    fn of(code: [u64], x: usize) -> Table
+        requires x <= 0xffff_ffff
+    {
+        Table { low: half_table(code, x), high: half_table(code, x + 2) }
+    }
+    @inline
+    fn others(self, v: Simd<u8, 16>) -> u32 {
+        let row = v >> 3
+        let powers: Simd<u8, 16> = Simd.load(POWERS)
+        let kept = self.low.lookup(row) | self.high.lookup(row ^ Simd.splat(16u8))
+        (kept & powers.lookup(v & Simd.splat(7u8))).lanes_eq(Simd.splat(0u8)).mask()
+    }
+}
+
+@inline
+fn first(text: [u8], p: usize, mask: u32) -> usize
+    requires p <= text.len
+    ensures p <= result && result <= text.len
+{
+    p + min(mask.trailing_zeros() as usize, text.len - p)
+}
+
+@inline
+pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var p = from
+    if text.len < LANES {
+        while text.len - p >= W && p < text.len
+            invariant from <= p && p <= text.len
+            decreases text.len - p
+        {
+            if unit_at<W>(text, p) == unit { return p }
+            p += max(W, 1)
+        }
+        return text.len
+    }
+    let wanted = splat<W>(unit)
+    let far = p +| BLOCK
+    while text.len - p >= LANES
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        let mask = equal_mask<W>(Simd.load(text[p..p + LANES]), wanted)
+        if mask != 0 { return first(text, p, mask) }
+        p += LANES
+        if p == far { p = skip_unit<W>(text, p, unit) }
+    }
+    let last = text.len - LANES
+    if p <= last || p - last >= LANES { return text.len }
+    first(text, p, equal_mask<W>(Simd.load(text[last..last + LANES]), wanted) >> (p - last) as u32)
+}
+
+@noinline
+fn skip_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var p = from
+    let wanted: Simd<u8, 32> = splat<W>(unit).join(splat<W>(unit))
+    while text.len - p >= BLOCK
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        let at = text[p..p + BLOCK]
+        let a: Simd<u8, 32> = Simd.load(at)
+        let b: Simd<u8, 32> = Simd.load(at[32..])
+        let c: Simd<u8, 32> = Simd.load(at[64..])
+        let d: Simd<u8, 32> = Simd.load(at[96..])
+        let low = (a ^ wanted).min(b ^ wanted)
+        let high = (c ^ wanted).min(d ^ wanted)
+        if W == 2 {
+            let x: Simd<u16, 16> = (a ^ wanted).view_as()
+            let y: Simd<u16, 16> = (b ^ wanted).view_as()
+            let z: Simd<u16, 16> = (c ^ wanted).view_as()
+            let w: Simd<u16, 16> = (d ^ wanted).view_as()
+            if x.min(y).min(z.min(w)).lanes_eq(Simd.splat(0u16)).any() { return p }
+        } else if low.min(high).lanes_eq(Simd.splat(0u8)).any() {
+            return p
+        }
+        p += BLOCK
+    }
+    p
+}
+
+@inline
+pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
+    requires from <= text.len && x <= 0xffff_ffff
+    ensures from <= result && result <= text.len
+{
+    var p = from
+    let flip = if WANT == 1 { 0xffffu32 } else { 0 }
+    if text.len < LANES {
+        while p < text.len
+            invariant from <= p && p <= text.len
+            decreases text.len - p
+        {
+            if in_low(code, x, text[p] as u32) == (WANT == 1) { return p }
+            p += 1
+        }
+        return p
+    }
+    let table = Table.of(code, x)
+    while text.len - p >= LANES
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        let mask = table.others(Simd.load(text[p..p + LANES])) ^ flip
+        if mask != 0 { return first(text, p, mask) }
+        p += LANES
+    }
+    let last = text.len - LANES
+    if p <= last || p - last >= LANES { return text.len }
+    first(text, p, (table.others(Simd.load(text[last..last + LANES])) ^ flip) >> (p - last) as u32)
+}
+
+@noinline
+pub fn find_set_wide(text: [u8], from: usize, code: [u64], x: usize, want: bool) -> usize
+    requires from <= text.len && x <= 0xffff_ffff
+    ensures from <= result && result <= text.len
+{
+    var p = from
+    let table = Table.of(code, x)
+    let flip = if want { 0xffffu32 } else { 0 }
+    let above = code[x + 4] & WIDE_BIT != 0 || !want
+    while text.len - p >= 2
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        if text.len - p >= LANES {
+            let v: Simd<u8, 16> = Simd.load(text[p..p + LANES])
+            let halves: Simd<u16, 8> = v.view_as()
+            let large: Simd<u8, 16> = (halves >> 8).lanes_ne(Simd.splat(0u16)).view_as()
+            let big = large.mask()
+            let small = (table.others(v) ^ flip) & 0x5555 & (big ^ 0xffff)
+            let mask = small | if above { big } else { 0 }
+            if mask == 0 {
+                p += LANES
+                continue
+            }
+            p = first(text, p, mask)
+            if text.len - p < 2 { return text.len }
+        }
+        if in_set(code, x, unit_at<2>(text, p)) == want { return p }
+        p += 2
+    }
+    text.len
+}
+
+@inline
+pub fn find<const W: usize, const WANT: usize>(
+    text: [u8],
+    from: usize,
+    code: [u64],
+    x: usize
+) -> usize
+    requires from <= text.len && x <= 0xffff_ffff
+    ensures from <= result && result <= text.len
+{
+    if W == 1 { return find_set<WANT>(text, from, code, x) }
+    if text.len - from < 2 { return text.len }
+    if in_set(code, x, unit_at<2>(text, from)) == (WANT == 1) { return from }
+    find_set_wide(text, from + 2, code, x, WANT == 1)
+}
+
+@noinline
+pub fn find_last_run<const W: usize>(
+    text: [u8],
+    from: usize,
+    end: usize,
+    code: [u64],
+    x: usize
+) -> usize
+    requires from <= end && end <= text.len && x <= 0xffff_ffff
+    ensures from <= result && result <= end
+{
+    var q = end
+    if W == 1 {
+        let table = Table.of(code, x)
+        while q - from >= LANES
+            invariant from <= q && q <= end
+            decreases q - from
+        {
+            let mask = table.others(Simd.load(text[q - LANES..q]))
+            if mask != 0 {
+                let after = min((mask << 16).leading_zeros() as usize, LANES)
+                return q - after
+            }
+            q -= LANES
+        }
+    }
+    while q > from && q - from >= W && q - from >= max(W, 1)
+        invariant from <= q && q <= end
+        decreases q - from
+    {
+        if !in_set(code, x, unit_at<W>(text[..q], q - max(W, 1))) { return q }
+        q -= max(W, 1)
+    }
+    q
+}
+
+struct Pair {
+    a: usize
+    b: usize
+    last: usize
+    first: u32
+    second: u32
+    first_mask: u32
+    second_mask: u32
+    invariant a <= last && b <= last && last <= 0xffff_ffff
+}
+
+@inline
+fn pair_at(code: [u64], x: usize) -> Pair
+    requires x <= 0xffff_ffff
+{
+    let (offsets, units, last) = (code[x], code[x + 1], low_half(code[x + 2]))
+    Pair {
+        a: min(low_half(offsets), last)
+        b: min(high_half(offsets), last)
+        last
+        first: units as u32 & 0xffff
+        second: (units >> 16) as u32 & 0xffff
+        first_mask: (units >> 32) as u32 & 0xffff
+        second_mask: (units >> 48) as u32
+    }
+}
+
+@inline
+fn pair_mask<const W: usize>(text: [u8], p: usize, pair: Pair) -> u32
+    requires p <= text.len && text.len - p >= pair.last && text.len - p - pair.last >= LANES
+{
+    let v: Simd<u8, 16> = Simd.load(text[p + pair.a..p + pair.a + LANES])
+    let w: Simd<u8, 16> = Simd.load(text[p + pair.b..p + pair.b + LANES])
+    equal_mask<W>(v | splat<W>(pair.first_mask), splat<W>(pair.first)) &
+        equal_mask<W>(w | splat<W>(pair.second_mask), splat<W>(pair.second))
+}
+
+@inline
+pub fn find_pair<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
+    requires from <= text.len && x <= 0xffff_ffff
+    ensures from <= result && result <= text.len
+{
+    let pair = pair_at(code, x)
+    if text.len - from < pair.last { return text.len }
+    let end = text.len - pair.last
+    var p = from
+    if end < LANES {
+        while p < end && end - p >= W
+            invariant from <= p && p <= end
+            decreases end - p
+        {
+            if unit_at<W>(text, p + pair.a) | pair.first_mask == pair.first &&
+                unit_at<W>(text, p + pair.b) | pair.second_mask == pair.second
+            {
+                return p
+            }
+            p += max(W, 1)
+        }
+        return text.len
+    }
+    let far = p +| BLOCK
+    while end - p >= LANES
+        invariant from <= p && p <= end
+        decreases end - p
+    {
+        let mask = pair_mask<W>(text, p, pair)
+        if mask != 0 { return first(text, p, mask) }
+        p += LANES
+        if p == far { p = skip_pairs<W>(text, p, pair) }
+    }
+    let last = end - LANES
+    if p <= last || p - last >= LANES { return text.len }
+    let mask = pair_mask<W>(text, last, pair) >> (p - last) as u32
+    if mask != 0 { first(text, p, mask) } else { text.len }
+}
+
+@inline
+fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -> Simd<u8, 32>
+    requires at.len >= 32
+{
+    let v = (Simd.load(at) | mask) ^ unit
+    if W == 1 { return v.lanes_eq(Simd.splat(0u8)) }
+    let lanes: Simd<u16, 16> = v.view_as()
+    lanes.lanes_eq(Simd.splat(0u16)).view_as()
+}
+
+@noinline
+fn skip_pairs<const W: usize>(text: [u8], from: usize, pair: Pair) -> usize
+    requires from <= text.len && text.len - from >= pair.last
+    ensures from <= result && result <= text.len - pair.last
+{
+    var p = from
+    let end = text.len - pair.last
+    let first: Simd<u8, 32> = splat<W>(pair.first).join(splat<W>(pair.first))
+    let second: Simd<u8, 32> = splat<W>(pair.second).join(splat<W>(pair.second))
+    let first_mask: Simd<u8, 32> = splat<W>(pair.first_mask).join(splat<W>(pair.first_mask))
+    let second_mask: Simd<u8, 32> = splat<W>(pair.second_mask).join(splat<W>(pair.second_mask))
+    while end - p >= 64
+        invariant from <= p && p <= end
+        decreases end - p
+    {
+        let (a, b) = (text[p + pair.a..p + pair.a + 64], text[p + pair.b..p + pair.b + 64])
+        let near = wide_mask<W>(a, first, first_mask) & wide_mask<W>(b, second, second_mask)
+        let next =
+            wide_mask<W>(a[32..], first, first_mask) & wide_mask<W>(b[32..], second, second_mask)
+        if (near | next).any() { return p }
+        p += 64
+    }
+    p
+}
+
+@inline
+pub fn find_both(text: [u8], from: usize, code: [u64], x: usize, y: usize) -> usize
+    requires from <= text.len && x <= 0xffff_ffff && y <= 0xffff_ffff
+    ensures from <= result && result <= text.len
+{
+    if text.len == 0 { return 0 }
+    let end = text.len - 1
+    var p = from
+    if end >= LANES {
+        let (one, other) = (Table.of(code, x), Table.of(code, y))
+        while end >= p && end - p >= LANES
+            invariant from <= p && p <= text.len
+            decreases text.len - p
+        {
+            let mask = one.others(Simd.load(text[p..p + LANES])) |
+                other.others(Simd.load(text[p + 1..p + 1 + LANES]))
+            if mask != 0xffff { return first(text, p, mask ^ 0xffff) }
+            p += LANES
+        }
+        let last = end - LANES
+        if p <= last || p - last >= LANES { return text.len }
+        let mask = one.others(Simd.load(text[last..last + LANES])) |
+            other.others(Simd.load(text[last + 1..last + 1 + LANES]))
+        let kept = (mask ^ 0xffff) >> (p - last) as u32
+        return if kept != 0 { first(text, p, kept) } else { text.len }
+    }
+    while p < end
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        if in_low(code, x, text[p] as u32) && in_low(code, y, text[p + 1] as u32) { return p }
+        p += 1
+    }
+    text.len
+}
+
+@inline
+pub fn same_text(text: [u8], p: usize, n: usize, code: [u64], x: usize) -> bool
+    requires p <= text.len && n <= text.len - p && x <= 0xffff_ffff && n <= 0xffff_ffff
+{
+    if n < 8 {
+        let v = if n >= 4 {
+            both_halves(text.read<u32>(p) as u64, text.read<u32>(p + n - 4) as u64)
+        } else if n >= 2 {
+            both_halves(text.read<u16>(p) as u64, text.read<u16>(p + n - 2) as u64)
+        } else {
+            return true
+        }
+        return v | code[x + 1] == code[x]
+    }
+    let words = (n - 1) / 8
+    for k in 0..words
+        invariant words * 8 <= n - 1
+    {
+        if text.read<u64>(p + k * 8) | code[x + words + 1 + k] != code[x + k] { return false }
+    }
+    text.read<u64>(p + n - 8) | code[x + words * 2 + 1] == code[x + words]
+}
+
+@inline
+fn both_halves(low: u64, high: u64) -> u64 { low | high << 32 }

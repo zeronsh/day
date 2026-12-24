@@ -1,0 +1,90 @@
+pub enum Op {
+    No, Match, Fail, Jump, Broken, Char, CharWide, Masked, MaskedWide, Set, SetWide, Any, AnyWide,
+    Two, Three, Four, Middle, Long, TwoMasked, ThreeMasked, FourMasked, MiddleMasked, LongMasked,
+    Text, Optional, OptionalWide, Peek, PeekWide, Exactly, ExactlyWide, Point, SpanUnit,
+    SpanUnitWide, SpanSet, SpanSetWide, SpanAny, SpanAnyWide, PushUnit, PushUnitWide, PushSet,
+    PushSetWide, PushAny, PushAnyWide, PushPoints, Retry, RetryWide, LazyUnit, LazyUnitWide,
+    LazySet, LazySetWide, AgainUnit, AgainUnitWide, AgainSet, AgainSetWide, Capture, Straight,
+    Restore, RestoreCount, Save, Split, Branch, BranchWide, Choose, ChooseWide, Dispatch,
+    DispatchWide, Memo, MemoFailed, MemoRun, MemoRunFailed, CounterZero, CounterGreedy, CounterLazy,
+    CounterEnter, Progress, ProgressCounted, LookBegin, LookEnd, RefuteBegin, RefuteEnd, StepBack,
+    StepBackPoint, Same, Reference, Boundary, BoundaryWide, Start, End, LineStart, LineStartWide,
+    LineEnd, LineEndWide, FirstStart, Advance, AdvanceWide, NearEnd, NearLastRun, NearLastRunWide,
+    Require, RequireWide, ScanUnit, ScanUnitWide, ScanSet, ScanSetWide, ScanPair, ScanPairWide,
+    ScanBoth, ScanAll, ScanAllWide, ScanLine, ScanLineWide, Next, NextWide
+}
+
+pub const POINTS: u32 = 1
+pub const LEADING: u32 = 2
+
+pub const PEEK_BEHIND: u32 = 1
+pub const PEEK_NOT: u32 = 2
+
+pub const REFER_FOLDED: u32 = 1
+pub const REFER_POINTS: u32 = 2
+pub const REFER_BEHIND: u32 = 4
+
+pub const NOT_BOUNDARY: u32 = 1
+pub const BOUNDARY_FOLDED: u32 = 2
+
+pub const RUN_LAZY: u32 = 0
+pub const RUN_EXCLUSIVE: u32 = 1
+pub const RUN_GREEDY: u32 = 2
+pub const RUN_GREEDY_POINTS: u32 = 3
+
+pub const WIDE_BIT: u64 = 1
+pub const END_BIT: u64 = 2
+pub const PAGED: u64 = 4
+pub const SET_WORDS: usize = 5
+pub const PAGE_WORDS: usize = 32
+
+pub const UNSET: u64 = 0xffff_ffff
+pub const ANY_COUNT: u32 = 0xffff_fffe
+pub const MOST_CODE: usize = 1 << 23
+pub const MOST_TEXT: usize = 0xffff_fff0
+
+pub const PAIR_WORDS: usize = 3
+pub const TEXT_WORDS: usize = 4
+
+@inline
+pub fn ins(op: Op, a: u32, b: u32) -> u64 {
+    op as u64 | (a as u64 & 0xff_ffff) << 8 | (b as u64) << 32
+}
+
+@inline
+pub fn both(low: u32, high: u32) -> u64 { low as u64 | (high as u64) << 32 }
+
+@inline
+pub fn field_a(i: u64) -> usize
+    ensures result < 0x100_0000
+{
+    (i / 256 % 0x100_0000) as usize
+}
+
+@inline
+pub fn low_half(i: u64) -> usize
+    ensures result <= 0xffff_ffff
+{
+    (i % 0x1_0000_0000) as usize
+}
+
+@inline
+pub fn high_half(i: u64) -> usize
+    ensures result <= 0xffff_ffff
+{
+    (i / 0x1_0000_0000) as usize
+}
+
+@derive(Eq, Debug)
+pub enum Direct { None, Unit, Run, Text }
+
+pub struct Program {
+    pub code: Vec<u64>
+    pub body: u32
+    pub regs: u32
+    pub groups: u32
+    pub memos: u32
+    pub direct: Direct
+    pub operand: u32
+    pub last: u32
+}
