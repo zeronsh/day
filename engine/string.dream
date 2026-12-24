@@ -1,4 +1,5 @@
 use atom.atom_chars
+use sizes.CLASS_LEAF
 use builder.Builder
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
@@ -19,6 +20,7 @@ pub const NO_INDEX: u32 = u32.MAX
 pub const TEXT_MOST: usize = 0x1fff_ffe8
 pub const COPY_MOST: usize = 48
 const SLICE_LEAST: usize = 64
+const NARROW_HEAD: u64 = STRING as u64 << 32 | STR_LATIN1 as u64 << 40
 pub const BUFFER: u8 = 1
 
 impl Text {
@@ -328,7 +330,7 @@ fn fill<U: Unit>(mut to: [U], s: Gc<Text>) {
 
 @inline
 pub fn narrow_head(s: Gc<Text>, n: u32) {
-    put_word(s.bits, STRING as u64 << 32 | STR_LATIN1 as u64 << 40)
+    put_word(s.bits, NARROW_HEAD)
     put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
 }
 
@@ -430,14 +432,11 @@ fn new_slice(mut vm: Vm, parent: Gc<Text>, start: usize, n: usize) -> Gc<Text>
 }
 
 @inline
-pub fn short_piece(mut vm: Vm, bytes: [u8], from: usize, n: usize) -> Gc<Text>
-    requires n <= 16
-    fails Thrown
-{
-    let made = alloc_leaf(mut vm, 32, STRING)?.to<Text>()
-    narrow_head(made, n as u32)
+pub fn short_piece_near(mut vm: Vm, bytes: [u8], from: usize, n: usize) -> Gc<Text>? {
+    let made = vm.heap.bump_run(CLASS_LEAF + 1, 2, NARROW_HEAD)?.to<Text>()
+    put_word(made.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
     drop_at(made.bits +% 16, look<u8, 16>(bytes, from))
-    made
+    Some(made)
 }
 
 pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc<Text>

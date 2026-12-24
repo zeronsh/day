@@ -1,0 +1,259 @@
+use builtin_regexp.{STATEFUL, seek}
+use chars.Chars.Wide
+use elements.Extent
+use frame.{Regs, Slot}
+use gc.{alloc_headed, barrier, barrier_cell}
+use layout.{Gc, Link, Object, Pattern, RegExp, STR_LATIN1, Text, Thrown}
+use raw.{items_at, peek}
+use regexp.begin_in
+use regexp_code.{Found, UNSET, Words}
+use regexp_compile.{CAPTURES, WIDE}
+use regexp_parse.{INDICES, STICKY}
+use regexp_room.bytes_of
+use regexps.{NAMES_INLINE, Search, Told, Watched, find_again, search_open}
+use std.cpu.{likely, unlikely}
+use string.{piece, short_piece_near}
+use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
+use vm.Vm
+
+const GROUPS_NEAR: usize = 7
+const NEAR: usize = 16
+const MATCH_SLOTS: usize = 5
+
+pub fn groups_object(mut vm: Vm, p: Gc<Pattern>, values: Regs) -> Value
+    fails Thrown
+{
+    let Some(template) = p.template.get() else { return UNDEFINED }
+    let o = if p.n_names <= NAMES_INLINE {
+        let s = vm.shape_of(template)
+        let o = vm.object_shaped(s)?
+        for i in 0..s.slots { o.slot(i).set(UNDEFINED) }
+        o
+    } else {
+        let o = vm.object_new(Link.none(), 0)?
+        for name in p.named() { vm.put(o, name.key, UNDEFINED)? }
+        o
+    }
+    for name in p.named() {
+        let v = values.pick(name.group as u64)
+        if v != UNDEFINED { o.slot(name.slot).set(v) }
+    }
+    barrier_cell(mut vm, o.cell())
+    o.value()
+}
+
+@cold
+@noinline
+fn match_heads_ready(mut vm: Vm)
+    fails Thrown
+{
+    let a = vm.array_new(0)?
+    for key in [vm.names.index, vm.names.input, vm.names.groups] { vm.put(a, key, UNDEFINED)? }
+    vm.regexps.match_heads[0] = vm.shape_of(a).header
+    vm.put(a, vm.names.indices, UNDEFINED)?
+    vm.regexps.match_heads[1] = vm.shape_of(a).header
+}
+
+fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
+    fails Thrown
+{
+    let a = vm.array_new(0, n as u32)?
+    for g in 0..n {
+        var v = UNDEFINED
+        if found.group(vm, g) is Some((from, end)) {
+            v = vm.array_of([Value.int(from as i32), Value.int(end as i32)])?.value()
+        }
+        vm.array_push(a, v)?
+    }
+    let key = vm.names.groups
+    let groups = groups_object(mut vm, found.pattern, Regs { at: a.element(0).at })?
+    vm.put(a, key, groups)?
+    a.value()
+}
+
+@inline
+fn piece_near(mut vm: Vm, bytes: [u8], most: usize, low: usize, high: usize) -> Value? {
+    if low | high == UNSET as usize { return Some(UNDEFINED) }
+    let size = high -% low
+    if size -% 1 >= most { return if size == 0 { Some(vm.empty().value()) } else { None } }
+    if size == 1 { return Some(vm.atoms.char(peek(bytes, low)).value()) }
+    Some(short_piece_near(mut vm, bytes, low, size)?.value())
+}
+
+@inline
+fn pieces(mut vm: Vm, s: Gc<Text>, bytes: [u8], wide: u32, words: Words, a: Gc<Object>, n: usize)
+    fails Thrown
+{
+    let most = NEAR >> wide * 8
+    var (at, to) = (words, a.bf as u64)
+    let end = to +% n as u64 *% 8
+    loop {
+        let Some(v) =
+            piece_near(mut vm, bytes, most, at.word(0) as usize, at.word(1) as usize) else {
+                return pieces_far(mut vm, s, a, at, to, end)?
+            }
+        Slot { at: to }.set(v)
+        at = at.on(2)
+        to +%= 8
+        if to == end { return }
+    }
+}
+
+@noinline
+fn pieces_far(mut vm: Vm, s: Gc<Text>, a: Gc<Object>, words: Words, to: u64, end: u64)
+    fails Thrown
+{
+    let text = vm.chars(s)?
+    let shift = (text is Wide(_)) as u32
+    var (at, to) = (words, to)
+    while to != end {
+        let (low, high) = (at.word(0) as usize, at.word(1) as usize)
+        let v = if low | high == UNSET as usize {
+            UNDEFINED
+        } else {
+            piece(mut vm, s, text, low >> shift, high >> shift)?.value()
+        }
+        barrier_cell(mut vm, a.cell())
+        Slot { at: to }.set(v)
+        at = at.on(2)
+        to +%= 8
+    }
+}
+
+@cold
+@noinline
+fn named(mut vm: Vm, p: Gc<Pattern>, a: Gc<Object>)
+    fails Thrown
+{
+    let at = a.bf as u64
+    let v = groups_object(mut vm, p, Regs { at })?
+    Slot { at: at -% 32 }.set(v)
+    barrier(mut vm, a.cell(), v)
+}
+
+@cold
+@noinline
+fn placed(mut vm: Vm, p: Gc<Pattern>, s: Gc<Text>, a: Gc<Object>, found: Found)
+    fails Thrown
+{
+    var search = search_open(mut vm, p, s)?
+    search.found = found
+    let v = indices_array(mut vm, search, p.groups as usize)?
+    Slot { at: a.bf as u64 -% 40 }.set(v)
+    barrier(mut vm, a.cell(), v)
+}
+
+@inline
+fn units_with(n: usize) -> usize
+    requires n <= GROUPS_NEAR
+    ensures result <= 8 && result >= 4
+{
+    (n + 9) / 2
+}
+
+@inline
+fn headed(a: Gc<Object>, n: usize) -> Gc<Object> {
+    a.now().bf = a.bits as usize +% 64
+    a.extent().write(Extent { len: n as u32, cap: n as u32 })
+    a
+}
+
+@inline
+fn array_near(mut vm: Vm, n: usize, head: u64) -> Gc<Object>? {
+    if n > GROUPS_NEAR || head == 0 { return None }
+    let units = units_with(n)
+    Some(headed(vm.heap.bump_run(units, units, head)?.to(), n))
+}
+
+@noinline
+fn array_far(mut vm: Vm, n: usize, extra: usize) -> Gc<Object>
+    fails Thrown
+{
+    if vm.regexps.match_heads[extra % 2] == 0 { match_heads_ready(mut vm)? }
+    if n <= GROUPS_NEAR {
+        let head = vm.regexps.match_heads[extra % 2]
+        let a = alloc_headed(mut vm, units_with(n) * 16, head)?.to<Object>()
+        barrier_cell(mut vm, a.cell())
+        return headed(a, n)
+    }
+    let a = vm.array_new(0)?
+    vm.storage_grow(a, MATCH_SLOTS, n)?
+    a.to<u64>().write(vm.regexps.match_heads[extra % 2])
+    barrier_cell(mut vm, a.cell())
+    for i in 0..n { a.element(i as u32).set(EMPTY) }
+    a.extent().now().len = n as u32
+    a
+}
+
+@inline
+fn match_array(
+    mut vm: Vm,
+    p: Gc<Pattern>,
+    s: Gc<Text>,
+    bytes: [u8],
+    wide: u32,
+    words: Words,
+    found: Found
+) -> Value
+    fails Thrown
+{
+    let (n, extra) = (p.groups as usize, p.flags % 2)
+    let head = vm.regexps.match_heads[extra as usize]
+    let a = if array_near(mut vm, n, head) is Some(a) {
+        a
+    } else {
+        array_far(mut vm, n, extra as usize)?
+    }
+    let at = a.bf as u64
+    Slot { at: at -% 16 }.set(Value.int(found.from() as i32))
+    Slot { at: at -% 24 }.set(s.value())
+    Slot { at: at -% 32 }.set(UNDEFINED)
+    words.put(0, (found.from() << wide) as u64)
+    words.put(1, (found.end() << wide) as u64)
+    pieces(mut vm, s, bytes, wide, words, a, n)?
+    if p.n_names > 0 { named(mut vm, p, a)? }
+    if extra != 0 { placed(mut vm, p, s, a, found)? }
+    a.value()
+}
+
+@cold
+@noinline
+fn place_kept(mut vm: Vm, r: Gc<RegExp>) -> usize
+    fails Thrown
+{
+    vm.to_length(r.last_index)? as usize
+}
+
+@inline
+fn units_of(mut vm: Vm, s: Gc<Text>) -> ([u8], u32) from s
+    fails Thrown
+{
+    if likely(s.is_flat()) {
+        let wide = (s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
+        return (items_at<u8>(s.bits +% 16, (s.len as usize) << wide), wide)
+    }
+    let (bytes, wide) = bytes_of(vm.chars(s)?)
+    (bytes, wide as u32)
+}
+
+@noinline
+pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8) -> Value
+    fails Thrown
+{
+    let last = r.last_index
+    let far = if unlikely(!last.is_int()) { place_kept(mut vm, r)? } else { 0 }
+    let p = r.pattern
+    let moves = p.has(STATEFUL)
+    let at = if !moves { 0 } else if last.is_int() { max(last.to_int(), 0) as usize } else { far }
+    let (bytes, wide) = units_of(mut vm, s)?
+    let how = p.flags & STICKY | ask | wide as u8 * WIDE
+    var found = begin_in(vm.regexps.room, Watched { p, halt: vm.halt() }, bytes, at, how)
+    if unlikely(!found.is_hit() && !found.is_miss()) {
+        found = find_again(mut vm, p, s, at, how, found)?
+    }
+    if moves { seek(mut vm, r, if found.is_hit() { found.end() } else { 0 })? }
+    let room = vm.regexps.room
+    if !found.is_hit() || !room.is_open() { return if ask == 0 { FALSE } else { NULL } }
+    vm.regexps.told = Told { text: s.link(), pattern: p.link(), from: found.from() }
+    if ask == 0 { TRUE } else { match_array(mut vm, p, s, bytes, wide, room.first(), found)? }
+}

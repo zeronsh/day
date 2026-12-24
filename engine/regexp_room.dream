@@ -3,7 +3,7 @@ use platform.{
     addresses, memory_renew, page_size, pages_clear, pages_commit, pages_give_back, pages_reserve,
     pages_unmap
 }
-use regexp_code.REGISTERS
+use regexp_code.{REGISTERS, Words}
 use regexp_match.State
 use space.Row
 use raw.{bytes_of_units, held_at, items_at, room_at}
@@ -65,6 +65,12 @@ impl Room {
         requires self.is_open()
     {
         held_at<State>(self.at as u64 + 16)
+    }
+    @inline
+    pub fn first(self) -> Words
+        requires self.is_open()
+    {
+        Words { at: self.at as u64 +% HEAD as u64 *% 8 }
     }
     @inline
     pub fn words(self) -> [u64]

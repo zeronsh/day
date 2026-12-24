@@ -14,11 +14,12 @@ use promise.species_constructor
 use property.get_index
 use quick
 use regexp_parse.{GLOBAL, STICKY, UNICODE, UNICODE_SETS, parse_flags}
+use regexp_exec.exec_ours
 use regexp_replace.regexp_replace
 use regexp_runs.{Runs, Spans, ends_of}
 use regexps.{
     Search, LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species,
-    has_our_match, is_found, is_plain, is_pristine, is_whole, match_array, pattern_for, pattern_new,
+    has_our_match, is_found, is_plain, is_pristine, is_whole, pattern_for, pattern_new,
     regexp_object, regexp_quick, search_open
 }
 use std.cpu.likely
@@ -28,7 +29,7 @@ use unicode.is_space
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
-const STATEFUL: u8 = GLOBAL | STICKY
+pub const STATEFUL: u8 = GLOBAL | STICKY
 const POINTS: u8 = UNICODE | UNICODE_SETS
 
 const LAST_PAREN: usize = 10
@@ -208,8 +209,7 @@ fn regexp_compile(mut vm: Vm, this: Value, args: [Value]) -> Value
 }
 
 @inline
-@inline
-fn seek(mut vm: Vm, r: Gc<RegExp>, at: usize)
+pub fn seek(mut vm: Vm, r: Gc<RegExp>, at: usize)
     fails Thrown
 {
     if likely(is_plain(vm, r.to())) {
@@ -227,42 +227,20 @@ fn seek_any(mut vm: Vm, r: Gc<RegExp>, at: usize)
     let _ = vm.set(r.value(), key, Value.int(at as i32), true)?
 }
 
-pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, tested: bool) -> Value
-    fails Thrown
-{
-    let last = r.last_index
-    var at = if last.is_int() { max(last.to_int(), 0) as i64 } else { vm.to_length(last)? }
-    let p = r.pattern
-    let moves = p.has(STATEFUL)
-    if !moves { at = 0 }
-    if at <= s.len as i64 {
-        var found = Search { pattern: p, s, text: vm.chars_near(s)? }
-        if found.find_here(
-            mut vm,
-            at as usize,
-            p.flags & STICKY | if tested { 0 } else { CAPTURES }
-        )? {
-            if moves { seek(mut vm, r, found.found.end())? }
-            found.told(mut vm)
-            return if tested { TRUE } else { match_array(mut vm, found)? }
-        }
-    }
-    if moves { seek(mut vm, r, 0)? }
-    if tested { FALSE } else { NULL }
-}
-
 fn regexp_exec(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let r = this_regexp(mut vm, this, "RegExp.prototype.exec called on incompatible receiver")?
     let s = vm.to_text(arg(args, 0))?
-    exec_ours(mut vm, r, s, false)?
+    exec_ours(mut vm, r, s, CAPTURES)?
 }
 
 pub fn exec_any(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, tested: bool) -> Value
     fails Thrown
 {
-    if has_our_exec(mut vm, o)? { return exec_ours(mut vm, o.to(), s, tested)? }
+    if has_our_exec(mut vm, o)? {
+        return exec_ours(mut vm, o.to(), s, if tested { 0 } else { CAPTURES })?
+    }
     let key = vm.names.exec
     let exec = vm.get(o.value(), key)?
     if exec.is_callable() && !(is_quick(exec, quick.REGEXP_EXEC) && o.kind() == layout.REGEXP) {
@@ -273,7 +251,7 @@ pub fn exec_any(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, tested: bool) -> Value
         return if tested { Value.bool(v != NULL) } else { v }
     }
     let r = this_regexp(mut vm, o.value(), "RegExp.prototype.exec called on incompatible receiver")?
-    exec_ours(mut vm, r, s, tested)?
+    exec_ours(mut vm, r, s, if tested { 0 } else { CAPTURES })?
 }
 
 fn regexp_test(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -496,7 +474,7 @@ pub fn regexp_match(mut vm: Vm, o: Gc<Object>, s: Gc<Text>) -> Value
     if is_pristine(mut vm, o)? {
         let r = o.to<RegExp>()
         if r.pattern.has(GLOBAL) { return match_texts(mut vm, r, s)? }
-        return exec_ours(mut vm, r, s, false)?
+        return exec_ours(mut vm, r, s, CAPTURES)?
     }
     let flags = flags_shown(mut vm, o)?.flags
     if flags & GLOBAL == 0 { return exec_any(mut vm, o, s, false)? }
@@ -617,7 +595,7 @@ pub fn matches_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     let (Some(o), Some(s)) = (it.a.object(), it.b.string()) else { return DONE }
     if it.state & EVERY != 0 && has_our_exec(mut vm, o)? {
         let r = o.to<RegExp>()
-        let v = exec_ours(mut vm, r, s, false)?
+        let v = exec_ours(mut vm, r, s, CAPTURES)?
         let ended = r.last_index == Value.int(vm.regexps.told.from as i32)
         if v != NULL && r.pattern.has(STATEFUL) && !ended { return v }
         return matches_settle(mut vm, it, o, s, v)?

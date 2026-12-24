@@ -17,7 +17,7 @@ use property.{cache_epoch, undefined_slot}
 use quick
 use raw.peek
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
-use regexp_code.{Found, Program, UNSET, Words, crosses}
+use regexp_code.{Found, HEADER, Program, crosses}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, Kept, Kind, Node, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.{Runs, short_runs}
@@ -26,7 +26,7 @@ use shape.{ACCESSOR, WRITABLE}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.size_of
 use stop.stop_throw
-use string.{piece, short_piece, text_of_bytes}
+use string.{piece, text_of_bytes}
 use throw.{range_error, syntax_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -36,10 +36,8 @@ const READ: u8 = 128
 
 const CACHED: usize = 64
 const NEAR: usize = 16
-const NAMES_INLINE: u32 = 30
-const GROUPS_INLINE: usize = 29
+pub const NAMES_INLINE: u32 = 30
 const PROGRAM_BYTES: usize = 8
-const MATCH_SLOTS: usize = 5
 const PROGRAMS_AT: u64 = 64
 const TREE_BYTES: usize = 32
 const SET_BYTES: usize = 24
@@ -62,7 +60,7 @@ pub struct Regexps {
     flags_whole: bool = false
     species_whole: bool = false
     pub head: u64 = 0
-    match_heads: [u64; 2] = [0; 2]
+    pub match_heads: [u64; 2] = [0; 2]
     slots: [Slot; WATCHED] = [NO_SLOT; WATCHED]
     whole: [Value; WATCHED] = [EMPTY; WATCHED]
     cache: [Link<Pattern>; CACHED] = [Link.none(); CACHED]
@@ -103,8 +101,7 @@ pub struct Told {
 @inline
 fn program_of(p: Gc<Pattern>, variant: u8) -> Program? from p {
     let link: Link<ProgramCell> = Link { bits: p.program_slot(variant as usize % 8).get().bits }
-    let c = link.get()?
-    Program.over(p.items_at<u64>(c.bits, PROGRAM_BYTES, c.len as usize))
+    Program.over(p.items_at<u64>(link.get()?.bits, PROGRAM_BYTES, HEADER))
 }
 
 pub struct Watched {
@@ -524,7 +521,7 @@ pub fn search_open(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> Search from
 
 @cold
 @noinline
-fn find_again(
+pub fn find_again(
     mut vm: Vm,
     pattern: Gc<Pattern>,
     s: Gc<Text>,
@@ -604,8 +601,6 @@ impl Search {
         captured(vm.regexps.room, self.found, group, self.text is Wide(_))
     }
     @inline
-    fn bytes_at(self, at: usize) -> u64 { (at << (self.text is Wide(_)) as u32) as u64 }
-    @inline
     pub fn told(self, mut vm: Vm) { self.told_at(mut vm, self.found.from()) }
     @inline
     pub fn told_at(self, mut vm: Vm, from: usize) { tell(mut vm, self.pattern, self.s, from) }
@@ -635,154 +630,4 @@ impl Search {
         let (from, end) = (self.found.from(), self.found.end())
         if end > from { end } else { self.after_empty(end) }
     }
-}
-
-pub fn groups_object(mut vm: Vm, p: Gc<Pattern>, values: Regs) -> Value
-    fails Thrown
-{
-    let Some(template) = p.template.get() else { return UNDEFINED }
-    let o = if p.n_names <= NAMES_INLINE {
-        let s = vm.shape_of(template)
-        let o = vm.object_shaped(s)?
-        for i in 0..s.slots { o.slot(i).set(UNDEFINED) }
-        o
-    } else {
-        let o = vm.object_new(Link.none(), 0)?
-        for name in p.named() { vm.put(o, name.key, UNDEFINED)? }
-        o
-    }
-    for name in p.named() {
-        let v = values.pick(name.group as u64)
-        if v != UNDEFINED { o.slot(name.slot).set(v) }
-    }
-    barrier_cell(mut vm, o.cell())
-    o.value()
-}
-
-@cold
-@noinline
-fn match_heads_ready(mut vm: Vm)
-    fails Thrown
-{
-    let a = vm.array_new(0)?
-    for key in [vm.names.index, vm.names.input, vm.names.groups] { vm.put(a, key, UNDEFINED)? }
-    vm.regexps.match_heads[0] = vm.shape_of(a).header
-    vm.put(a, vm.names.indices, UNDEFINED)?
-    vm.regexps.match_heads[1] = vm.shape_of(a).header
-}
-
-@cold
-@noinline
-fn match_array_large(mut vm: Vm, n: usize, head: u64) -> Gc<Object>
-    fails Thrown
-{
-    let a = vm.array_new(0)?
-    vm.storage_grow(a, MATCH_SLOTS, n)?
-    a.to<u64>().write(head)
-    barrier_cell(mut vm, a.cell())
-    for i in 0..n { a.element(i as u32).set(EMPTY) }
-    a.extent().now().len = n as u32
-    a
-}
-
-fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
-    fails Thrown
-{
-    let a = vm.array_new(0, n as u32)?
-    for g in 0..n {
-        var v = UNDEFINED
-        if found.group(vm, g) is Some((from, end)) {
-            v = vm.array_of([Value.int(from as i32), Value.int(end as i32)])?.value()
-        }
-        vm.array_push(a, v)?
-    }
-    let key = vm.names.groups
-    let groups = groups_object(mut vm, found.pattern, Regs { at: a.element(0).at })?
-    vm.put(a, key, groups)?
-    a.value()
-}
-
-@noinline
-fn pieces(mut vm: Vm, s: Gc<Text>, text: Chars, words: Words, a: Gc<Object>, n: usize)
-    fails Thrown
-{
-    let wide = text is Wide(_)
-    var (at, to) = (words, a.element(0).at)
-    let end = to +% n as u64 *% 8
-    while to != end {
-        let (low, high) = (at.word(0) as usize, at.word(1) as usize)
-        var v = UNDEFINED
-        if low != UNSET as usize && high != UNSET as usize {
-            v = if text is Narrow(bytes) && high -% low -% 1 <= 15 {
-                if high -% low == 1 {
-                    vm.atoms.char(peek(bytes, low)).value()
-                } else {
-                    short_piece(mut vm, bytes, low, high -% low)?.value()
-                }
-            } else {
-                piece(mut vm, s, text, low >> wide as u32, high >> wide as u32)?.value()
-            }
-        }
-        Slot { at: to }.set(v)
-        barrier(mut vm, a.cell(), v)
-        at = at.on(2)
-        to +%= 8
-    }
-}
-
-@noinline
-pub fn matched(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>, hit: Found) -> Value
-    fails Thrown
-{
-    var found = search_open(mut vm, pattern, s)?
-    found.found = hit
-    found.told(mut vm)
-    match_array(mut vm, found)?
-}
-
-@noinline
-pub fn match_array(mut vm: Vm, found: Search) -> Value
-    fails Thrown
-{
-    let p = found.pattern
-    let n = p.groups as usize
-    if unlikely(vm.regexps.match_heads[0] == 0) { match_heads_ready(mut vm)? }
-    let indices = p.has(INDICES)
-    let head = vm.regexps.match_heads[indices as usize]
-    let a = if likely(n <= GROUPS_INLINE) {
-        let units = (n + 9) / 2
-        let a = alloc_headed(mut vm, units * 16, head)?.to<Object>()
-        a.now().bf = a.bits as usize +% 64
-        a.extent().write(Extent { len: n as u32, cap: units as u32 * 2 - 8 })
-        a
-    } else {
-        match_array_large(mut vm, n, head)?
-    }
-    let at = a.bf as u64
-    Slot { at: at -% 16 }.set(Value.int(found.found.from() as i32))
-    Slot { at: at -% 24 }.set(found.s.value())
-    Slot { at: at -% 32 }.set(UNDEFINED)
-    barrier(mut vm, a.cell(), found.s.value())
-    let room = vm.regexps.room
-    if n > 1 && room.is_open() {
-        let words = Words.over(room.words())
-        words.put(0, found.bytes_at(found.found.from()))
-        words.put(1, found.bytes_at(found.found.end()))
-        pieces(mut vm, found.s, found.text, words, a, n)?
-    } else {
-        let v = found.piece(mut vm, found.found.from(), found.found.end())?
-        a.element(0).set(v)
-        barrier(mut vm, a.cell(), v)
-    }
-    if p.n_names > 0 {
-        let v = groups_object(mut vm, p, Regs { at })?
-        Slot { at: at -% 32 }.set(v)
-        barrier(mut vm, a.cell(), v)
-    }
-    if indices {
-        let v = indices_array(mut vm, found, n)?
-        Slot { at: at -% 40 }.set(v)
-        barrier(mut vm, a.cell(), v)
-    }
-    a.value()
 }
