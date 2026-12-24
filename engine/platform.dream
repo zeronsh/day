@@ -16,7 +16,7 @@ const SLOTS: usize = 832
 const IMAGES: usize = 0x5555_0000_0000
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
-const ROOM_WORDS: usize = 280
+const OUT_OF_REACH: u64 = 16 << 10
 const FRAME_ON_ARM: usize = 20
 const FRAME_ON_X64: usize = 7
 
@@ -234,15 +234,15 @@ pub fn registers_save(mut registers: Registers) {
         foreign<(usize,), ()>("RtlCaptureContext@kernel32", (into,))
         return
     }
-    @align(16)
-    struct Room { words: [usize; ROOM_WORDS] }
-    var room = Room { words: [0; ROOM_WORDS] }
-    let start = foreign_entry(landing).address()
-    let frame = ROOM_WORDS - if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 + 1 }
-    room.words[frame + if on_arm() { 1 } else { FRAME_ON_X64 - 1 }] = start
     var side = Side { away: 0, back: 0, into }
     let at = addr_of_mut(mut side)
-    switch_stack(addr_of_mut(mut side.away), addr_of(room.words[frame]).address(), at.address())
+    let frame = (at.address() as u64 -% OUT_OF_REACH) & ~15u64
+    store_nth<u64>(
+        frame,
+        if on_arm() { 1 } else { FRAME_ON_X64 as u64 - 1 },
+        foreign_entry(landing).address() as u64
+    )
+    switch_stack(addr_of_mut(mut side.away), frame as usize, at.address())
 }
 
 @inline
