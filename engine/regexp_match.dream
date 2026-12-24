@@ -1,7 +1,8 @@
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, END_BIT, LEADING, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS,
-    REFER_BEHIND, REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY,
-    TEXT_WORDS, UNSET, WIDE_BIT, field_a, high_half, low_half
+    ANY_COUNT, BOUNDARY_FOLDED, BROKEN, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, END_BIT,
+    LEADING, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED,
+    REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, TEXT_WORDS, UNSET, WIDE_BIT, field_a,
+    high_half, low_half
 }
 use regexp_scan.{
     equals_near, find, find_back, find_last_run, find_pair, find_three, find_unit, in_low,
@@ -11,15 +12,7 @@ use regexp_scan.{
 use space.Row
 use unicode.canonicalize
 use std.cpu.unlikely
-
-pub enum Leave {
-    Nothing
-    Found(usize)
-    Broken
-    Full
-    Spent
-    Starts
-}
+use std.macros.{Code, Tokens}
 
 pub struct State {
     pub fuel: u64 = 0
@@ -39,7 +32,7 @@ pub struct Here {
     invariant p <= text.len
 }
 
-pub type Run = static fn(u64, [u64], usize, Here, mut [u64], usize, mut State) -> Leave
+pub type Run = static fn(u64, [u64], usize, Here, mut [u64], usize, mut State) -> Found
 
 struct Handler { run: Run }
 
@@ -184,8 +177,25 @@ fn kind_of(i: u64, first: Op) -> usize { ((i % 256) as usize -% first as usize) 
 @inline
 fn frame(p: usize, pc: usize) -> u64 { p as u64 | (pc as u64) << 32 }
 
+macro go(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        let at = $(parts[1])
+        let word = $(parts[0])[at]
+        become HANDLERS[(word % 256) as usize].run(
+            word,
+            $(parts[0]),
+            at + 1,
+            $(parts[2]),
+            $(parts[3]),
+            $(parts[4]),
+            $(parts[5])
+        )
+    }
+}
+
 @inline
-pub fn go(code: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+pub fn launch(code: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     let i = code[pc]
     become HANDLERS[(i % 256) as usize].run(i, code, pc + 1, h, mut k, top, mut s)
 }
@@ -198,7 +208,7 @@ fn op_no(
     mut _k: [u64],
     _top: usize,
     mut _s: State
-) -> Leave { Nothing }
+) -> Found { MISS }
 
 fn op_broken(
     _i: u64,
@@ -208,48 +218,52 @@ fn op_broken(
     mut _k: [u64],
     _top: usize,
     mut _s: State
-) -> Leave { Broken }
+) -> Found { BROKEN }
 
 fn op_match(
     _i: u64,
     _c: [u64],
     _pc: usize,
     h: Here,
-    mut _k: [u64],
+    mut k: [u64],
     _top: usize,
-    mut _s: State
-) -> Leave { Found(h.p) }
+    mut s: State
+) -> Found {
+    let from = if k.len > 0 { k[0] } else { 0 }
+    let shift = s.wide as u32
+    Found.span(from as usize >> shift, h.p >> shift)
+}
 
-fn op_fail(i: u64, c: [u64], _pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
-    if top -% 1 >= k.len { return Broken }
+fn op_fail(i: u64, c: [u64], _pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
+    if top -% 1 >= k.len { return BROKEN }
     let f = k[top - 1]
     let (p, pc) = (low_half(f), high_half(f))
     if p > h.text.len { become unset(i, c, pc, h, mut k, top - 1, mut s) }
-    become go(c, pc, Here { text: h.text, p }, mut k, top - 1, mut s)
+    go! { c, pc, Here { text: h.text, p }, mut k, top - 1, mut s }
 }
 
 @noinline
-fn unset(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn unset(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     k[field_a(c[pc])] = UNSET
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
 @cold
 @noinline
-fn full(_i: u64, _c: [u64], pc: usize, h: Here, mut _k: [u64], top: usize, mut s: State) -> Leave {
+fn full(_i: u64, _c: [u64], pc: usize, h: Here, mut _k: [u64], top: usize, mut s: State) -> Found {
     s.pc = pc -| 1
     s.p = h.p
     s.top = top
-    Full
+    FULL
 }
 
 @cold
 @noinline
-fn spent(_i: u64, _c: [u64], pc: usize, h: Here, mut _k: [u64], top: usize, mut s: State) -> Leave {
+fn spent(_i: u64, _c: [u64], pc: usize, h: Here, mut _k: [u64], top: usize, mut s: State) -> Found {
     s.pc = pc -| 1
     s.p = h.p
     s.top = top
-    if s.starts == 0 { Starts } else { Spent }
+    if s.starts == 0 { STARTS_SPENT } else { FUEL_SPENT }
 }
 
 @inline
@@ -298,8 +312,8 @@ fn is_member<const W: usize>(c: [u64], x: usize, unit: u32) -> bool
     if W == 2 { in_set(c, x, unit) } else { in_low(c, x, unit) }
 }
 
-fn op_jump(i: u64, c: [u64], _pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
-    become go(c, high_half(i), h, mut k, top, mut s)
+fn op_jump(i: u64, c: [u64], _pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
+    go! { c, high_half(i), h, mut k, top, mut s }
 }
 
 fn op_char<const W: usize>(
@@ -310,9 +324,9 @@ fn op_char<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p < h.text.len && has_room(h, W) && unit_at<W>(h.text, h.p) == (i >> 32) as u32 {
-        become go(c, pc, on(h, W), mut k, top, mut s)
+        go! { c, pc, on(h, W), mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -325,12 +339,12 @@ fn op_masked<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p < h.text.len &&
         has_room(h, W) &&
         unit_at<W>(h.text, h.p) | field_a(i) as u32 == (i >> 32) as u32
     {
-        become go(c, pc, on(h, W), mut k, top, mut s)
+        go! { c, pc, on(h, W), mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -343,12 +357,12 @@ fn op_set<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p < h.text.len &&
         has_room(h, W) &&
         is_member<W>(c, high_half(i), unit_at<W>(h.text, h.p))
     {
-        become go(c, pc, on(h, W), mut k, top, mut s)
+        go! { c, pc, on(h, W), mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -361,8 +375,8 @@ fn op_any<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if has_room(h, W) { become go(c, pc, on(h, W), mut k, top, mut s) }
+) -> Found {
+    if has_room(h, W) { go! { c, pc, on(h, W), mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -386,7 +400,7 @@ fn op_literal<const N: usize, const MASKED: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let n = if N <= 4 { N } else { field_a(i) }
     if has_room(h, n) {
         if N == 9 {
@@ -398,27 +412,27 @@ fn op_literal<const N: usize, const MASKED: usize>(
                     b |= c[pc + 3]
                 }
                 if (a ^ c[pc]) | (b ^ c[pc + 1]) == 0 {
-                    become go(c, pc + 2 + 2 * MASKED, on(h, n), mut k, top, mut s)
+                    go! { c, pc + 2 + 2 * MASKED, on(h, n), mut k, top, mut s }
                 }
             }
         } else {
             let v = literal<N>(h, n)
             if N == 5 {
                 if (if MASKED == 1 { v | c[pc + 1] } else { v }) == c[pc] {
-                    become go(c, pc + 1 + MASKED, on(h, n), mut k, top, mut s)
+                    go! { c, pc + 1 + MASKED, on(h, n), mut k, top, mut s }
                 }
             } else if (if MASKED == 1 { v | c[pc] } else { v }) == i >> 32 {
-                become go(c, pc + MASKED, on(h, n), mut k, top, mut s)
+                go! { c, pc + MASKED, on(h, n), mut k, top, mut s }
             }
         }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
-fn op_text(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn op_text(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     let n = high_half(i)
     if pc <= 0xffff_ffff && has_room(h, n) && same_text(h.text, h.p, n, c, pc) {
-        become go(c, pc + (n + 7) / 8 * 2, on(h, n), mut k, top, mut s)
+        go! { c, pc + (n + 7) / 8 * 2, on(h, n), mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -431,14 +445,14 @@ fn op_optional<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p < h.text.len &&
         has_room(h, W) &&
         is_member<W>(c, high_half(i), unit_at<W>(h.text, h.p))
     {
-        become go(c, pc, on(h, W), mut k, top, mut s)
+        go! { c, pc, on(h, W), mut k, top, mut s }
     }
-    become go(c, pc, h, mut k, top, mut s)
+    go! { c, pc, h, mut k, top, mut s }
 }
 
 fn op_peek<const W: usize>(
@@ -449,7 +463,7 @@ fn op_peek<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let flags = field_a(i) as u32
     let at = if flags & PEEK_BEHIND == 0 {
         h.p
@@ -461,7 +475,7 @@ fn op_peek<const W: usize>(
     let hit = at < h.text.len &&
         h.text.len - at >= W &&
         is_member<W>(c, high_half(i), unit_at<W>(h.text, at))
-    if hit != (flags & PEEK_NOT != 0) { become go(c, pc, h, mut k, top, mut s) }
+    if hit != (flags & PEEK_NOT != 0) { go! { c, pc, h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -473,21 +487,21 @@ fn op_exactly<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let n = low_half(c[pc])
     if has_room(h, n) {
         let end = h.p + n
         let e = find<W, 0>(h.text[..end], h.p, c, high_half(i))
         if is_spent_on(mut s, e - h.p) { become spent(i, c, pc, h, mut k, top, mut s) }
-        if e == end { become go(c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s) }
+        if e == end { go! { c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s } }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
-fn op_point(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn op_point(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     if has_room(h, 2) {
         let (point, width) = point_at(h.text, h.p)
-        if in_points(c, high_half(i), point) { become go(c, pc, on(h, width), mut k, top, mut s) }
+        if in_points(c, high_half(i), point) { go! { c, pc, on(h, width), mut k, top, mut s } }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -530,13 +544,13 @@ fn op_span<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let count = c[pc]
     let e = span_end<W>(h, kind_of(i, Op.SpanUnit), high_half(count), c, high_half(i))
     if is_spent_on(mut s, e - h.p) { become spent(i, c, pc, h, mut k, top, mut s) }
     if e - h.p >= low_half(count) {
         if field_a(i) as u32 & LEADING != 0 { remember(mut k, s.base, e) }
-        become go(c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s)
+        go! { c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -596,7 +610,7 @@ fn op_span_near<const K: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if has_room(h, NEAR) {
         let stops = stops_near<K>(h, c, high_half(i))
         let n = min(stops.trailing_zeros(), 16) as usize
@@ -605,7 +619,7 @@ fn op_span_near<const K: usize>(
             if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
                 k[s.base] = k[s.base] >> 32 << 32 | (h.p + n) as u64
             }
-            become go(c, pc + 1, on(h, n), mut k, top, mut s)
+            go! { c, pc + 1, on(h, n), mut k, top, mut s }
         }
     }
     become op_span<1>(i, c, pc, h, mut k, top, mut s)
@@ -619,7 +633,7 @@ fn op_push_near<const K: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let least = low_half(c[pc])
     if least <= 1 && high_half(c[pc]) == ANY_COUNT as usize && has_room(h, NEAR) && top < k.len {
         let stops = stops_near<K>(h, c, high_half(i))
@@ -632,11 +646,11 @@ fn op_push_near<const K: usize>(
             }
             if kept == 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
             let n = min(31 -% kept.leading_zeros(), 15) as usize
-            if n == 0 { become go(c, pc + 2, on(h, least), mut k, top, mut s) }
+            if n == 0 { go! { c, pc + 2, on(h, least), mut k, top, mut s } }
             let there = on(h, min(n + least, NEAR))
             k[top] = (h.p + least) as u64
             k[top + 1] = frame(there.p, pc + 1)
-            become go(c, pc + 2, there, mut k, top + 2, mut s)
+            go! { c, pc + 2, there, mut k, top + 2, mut s }
         }
     }
     become op_push<1>(i, c, pc, h, mut k, top, mut s)
@@ -650,12 +664,12 @@ fn op_exactly_near(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let n = low_half(c[pc])
     if n <= NEAR && has_room(h, NEAR) {
         let members = members_near(h.text, h.p, c, high_half(i))
         if ((members ^ 0xffff) as u64) << (64 - n as u32) == 0 {
-            become go(c, pc + 1, on(h, n), mut k, top, mut s)
+            go! { c, pc + 1, on(h, n), mut k, top, mut s }
         }
         become op_fail(i, c, pc, h, mut k, top, mut s)
     }
@@ -670,7 +684,7 @@ fn op_scan_near<const K: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let least = low_half(c[pc])
     if top < k.len && has_room(h, NEAR) && k.len > 0 {
         let hits = if K == UNIT {
@@ -680,10 +694,10 @@ fn op_scan_near<const K: usize>(
         }
         if hits != 0 {
             let there = on(h, min(hits.trailing_zeros(), 15) as usize)
-            if h.text.len - there.p < least { return Nothing }
+            if h.text.len - there.p < least { return MISS }
             k[0] = there.p as u64
             k[top] = frame(there.p, pc + 1)
-            become go(c, pc + 2, there, mut k, top + 1, mut s)
+            go! { c, pc + 2, there, mut k, top + 1, mut s }
         }
     }
     become op_scan<1>(i, c, pc, h, mut k, top, mut s)
@@ -697,7 +711,7 @@ fn op_push<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len || k.len - top < 2 { become full(i, c, pc, h, mut k, top, mut s) }
     let (count, flags) = (c[pc], field_a(i) as u32)
     let e = span_end<W>(h, kind_of(i, Op.PushUnit), high_half(count), c, high_half(i))
@@ -710,10 +724,10 @@ fn op_push<const W: usize>(
             let end = Here { text: h.text, p: e }
             if retreat<W>(end, low, c, high_half(c[pc + 1]), flags & POINTS != 0) is Some(p) {
                 let there = Here { text: h.text, p }
-                if p == low { become go(c, pc + 2, there, mut k, top, mut s) }
+                if p == low { go! { c, pc + 2, there, mut k, top, mut s } }
                 k[top] = low as u64
                 k[top + 1] = frame(p, pc + 1)
-                become go(c, pc + 2, there, mut k, top + 2, mut s)
+                go! { c, pc + 2, there, mut k, top + 2, mut s }
             }
         }
     }
@@ -728,8 +742,8 @@ fn op_retry<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if top -% 1 >= k.len || top >= k.len || h.p < max(W, 1) { return Broken }
+) -> Found {
+    if top -% 1 >= k.len || top >= k.len || h.p < max(W, 1) { return BROKEN }
     let low = low_half(k[top - 1])
     let last = Here { text: h.text, p: h.p - max(W, 1) }
     if retreat<W>(last, low, c, high_half(i), field_a(i) as u32 & POINTS != 0) is Some(p) {
@@ -737,9 +751,9 @@ fn op_retry<const W: usize>(
             become spent(i, c, pc, h, mut k, top, mut s)
         }
         let there = Here { text: h.text, p }
-        if p <= low { become go(c, pc, there, mut k, top - 1, mut s) }
+        if p <= low { go! { c, pc, there, mut k, top - 1, mut s } }
         k[top] = frame(p, pc - 1)
-        become go(c, pc, there, mut k, top + 1, mut s)
+        go! { c, pc, there, mut k, top + 1, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top - 1, mut s)
 }
@@ -754,7 +768,7 @@ fn lazy<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave
+) -> Found
     requires from <= h.text.len && h.p <= from
 {
     let sets = c[pc]
@@ -769,9 +783,9 @@ fn lazy<const W: usize>(
         if fits<W>(c, high_half(sets), there) {
             if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
             k[top] = frame(e, pc + 1)
-            become go(c, pc + 2, there, mut k, top + 1, mut s)
+            go! { c, pc + 2, there, mut k, top + 1, mut s }
         }
-        become go(c, pc + 2, there, mut k, top, mut s)
+        go! { c, pc + 2, there, mut k, top, mut s }
     }
     if field_a(i) as u32 & LEADING != 0 { remember(mut k, s.base, e) }
     become op_fail(i, c, pc, h, mut k, top, mut s)
@@ -785,7 +799,7 @@ fn op_lazy<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     become lazy<W>(i, c, pc, h.p, h, mut k, top, mut s)
 }
@@ -798,9 +812,9 @@ fn op_again<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
-    if pc < 3 || h.p >= h.text.len || !has_room(h, W) { return Broken }
+    if pc < 3 || h.p >= h.text.len || !has_room(h, W) { return BROKEN }
     if W == 2 {
         let unit = unit_at<W>(h.text, h.p)
         if unit >= 256 && !in_wide(c, high_half(c[pc - 2]), unit) {
@@ -819,12 +833,12 @@ fn op_capture(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let r = field_a(i)
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     k[top] = k[r] % 0x1_0000_0000 | i >> 32 << 32
     k[r] = h.p as u64
-    become go(c, pc, h, mut k, top + 1, mut s)
+    go! { c, pc, h, mut k, top + 1, mut s }
 }
 
 fn op_straight(
@@ -835,9 +849,9 @@ fn op_straight(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     k[field_a(i)] = h.p as u64
-    become go(c, pc, h, mut k, top, mut s)
+    go! { c, pc, h, mut k, top, mut s }
 }
 
 fn op_restore(
@@ -848,7 +862,7 @@ fn op_restore(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     k[field_a(i)] = h.p as u64
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -861,13 +875,13 @@ fn op_restore_count(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if top -% 1 >= k.len { return Broken }
+) -> Found {
+    if top -% 1 >= k.len { return BROKEN }
     k[field_a(i)] = k[top - 1]
     become op_fail(i, c, pc, h, mut k, top - 1, mut s)
 }
 
-fn op_save(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn op_save(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     let (from, count, clears) = (field_a(i), low_half(c[pc]), high_half(c[pc]) != 0)
     if top > k.len || k.len - top < count { become full(i, c, pc, h, mut k, top, mut s) }
     var at = top
@@ -880,14 +894,14 @@ fn op_save(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s
         if clears { k[from + n] = UNSET }
         at += 1
     }
-    become go(c, pc + 1, h, mut k, at, mut s)
+    go! { c, pc + 1, h, mut k, at, mut s }
 }
 
-fn op_split(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn op_split(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     if is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
     k[top] = h.p as u64 | i >> 32 << 32
-    become go(c, field_a(i), h, mut k, top + 1, mut s)
+    go! { c, field_a(i), h, mut k, top + 1, mut s }
 }
 
 fn op_branch<const W: usize>(
@@ -898,10 +912,10 @@ fn op_branch<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if high_half(c[pc]) != 0 && is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
     let to = if fits<W>(c, low_half(c[pc]), h) { field_a(i) } else { high_half(i) }
-    become go(c, to, h, mut k, top, mut s)
+    go! { c, to, h, mut k, top, mut s }
 }
 
 fn op_choose<const W: usize>(
@@ -912,18 +926,18 @@ fn op_choose<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     if is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
     let sets = c[pc]
     if fits<W>(c, high_half(sets), h) {
         if fits<W>(c, low_half(sets), h) {
             k[top] = h.p as u64 | i >> 32 << 32
-            become go(c, field_a(i), h, mut k, top + 1, mut s)
+            go! { c, field_a(i), h, mut k, top + 1, mut s }
         }
-        become go(c, high_half(i), h, mut k, top, mut s)
+        go! { c, high_half(i), h, mut k, top, mut s }
     }
-    if fits<W>(c, low_half(sets), h) { become go(c, field_a(i), h, mut k, top, mut s) }
+    if fits<W>(c, low_half(sets), h) { go! { c, field_a(i), h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -935,7 +949,7 @@ fn op_dispatch<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let index = if h.p >= h.text.len || h.text.len - h.p < W {
         257
     } else {
@@ -943,7 +957,7 @@ fn op_dispatch<const W: usize>(
     }
     let entry = (c[high_half(i) + index / 8] >> (index % 8 * 8) as u32 & 255) as usize
     let to = (c[pc + entry / 2] >> (entry % 2 * 32) as u32) as u32 as usize
-    become go(c, to, h, mut k, top, mut s)
+    go! { c, to, h, mut k, top, mut s }
 }
 
 @inline
@@ -969,13 +983,13 @@ fn memo_id(i: u64, w: u64, k: [u64]) -> u64 {
     (i >> 32) + min(k[low_half(w)], high_half(w) as u64)
 }
 
-fn op_memo(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn op_memo(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     if is_known(s, memo_bit(s, memo_id(i, c[pc], k), h.p)) {
         become op_fail(i, c, pc, h, mut k, top, mut s)
     }
     k[top] = frame(h.p, pc + 1)
-    become go(c, pc + 2, h, mut k, top + 1, mut s)
+    go! { c, pc + 2, h, mut k, top + 1, mut s }
 }
 
 fn op_memo_failed(
@@ -986,8 +1000,8 @@ fn op_memo_failed(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if pc < 3 { return Broken }
+) -> Found {
+    if pc < 3 { return BROKEN }
     let bit = memo_bit(s, memo_id(c[pc - 3], c[pc - 2], k), h.p)
     learn(s, bit)
     become op_fail(i, c, pc, h, mut k, top, mut s)
@@ -1055,7 +1069,7 @@ fn op_memo_run(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len || k.len - top < 3 { become full(i, c, pc, h, mut k, top, mut s) }
     let id = run_id(i, c[pc + 1], k)
     let bit = memo_bit(s, id, h.p)
@@ -1067,21 +1081,21 @@ fn op_memo_run(
         }
         Unknown => {
             k[top] = frame(h.p, pc + 2)
-            become go(c, pc + 3, h, mut k, top + 1, mut s)
+            go! { c, pc + 3, h, mut k, top + 1, mut s }
         }
         Single(e) | Several(e) => {
             k[top] = frame(h.p, pc + 2)
             let to = high_half(c[pc + 1])
-            if e > h.text.len { return Broken }
+            if e > h.text.len { return BROKEN }
             let there = Here { text: h.text, p: e }
             if (c[pc + 1] % 256) as u32 == RUN_LAZY {
-                become go(c, to, there, mut k, top + 1, mut s)
+                go! { c, to, there, mut k, top + 1, mut s }
             }
             let low = h.p + high_half(c[pc])
-            if e == low { become go(c, to + 1, there, mut k, top + 1, mut s) }
+            if e == low { go! { c, to + 1, there, mut k, top + 1, mut s } }
             k[top + 1] = low as u64
             k[top + 2] = frame(e, to)
-            become go(c, to + 1, there, mut k, top + 3, mut s)
+            go! { c, to + 1, there, mut k, top + 3, mut s }
         }
     }
 }
@@ -1094,8 +1108,8 @@ fn op_memo_run_failed(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if pc < 4 { return Broken }
+) -> Found {
+    if pc < 4 { return BROKEN }
     let (id, x) = (run_id(c[pc - 4], c[pc - 2], k), low_half(c[pc - 3]))
     var p = h.p
     loop {
@@ -1116,13 +1130,13 @@ fn op_counter_zero(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len || k.len - top < 2 { become full(i, c, pc, h, mut k, top, mut s) }
     let r = field_a(i)
     k[top] = k[r]
     k[top + 1] = h.p as u64 | i >> 32 << 32
     k[r] = (low_half(c[pc]) -| (h.text.len +| 2)) as u64
-    become go(c, pc + 1, h, mut k, top + 2, mut s)
+    go! { c, pc + 1, h, mut k, top + 2, mut s }
 }
 
 fn op_counter<const GREEDY: usize>(
@@ -1133,17 +1147,17 @@ fn op_counter<const GREEDY: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len || k.len - top < 3 { become full(i, c, pc, h, mut k, top, mut s) }
     if is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
     let (r, count, to) = (field_a(i), c[pc], c[pc + 1])
     let n = k[r]
     var at = top
     if n >= low_half(count) as u64 {
-        if n >= high_half(count) as u64 { become go(c, high_half(to), h, mut k, top, mut s) }
+        if n >= high_half(count) as u64 { go! { c, high_half(to), h, mut k, top, mut s } }
         if GREEDY == 0 {
             k[top] = frame(h.p, pc + 2)
-            become go(c, high_half(to), h, mut k, top + 1, mut s)
+            go! { c, high_half(to), h, mut k, top + 1, mut s }
         }
         k[top] = frame(h.p, high_half(to))
         at = top + 1
@@ -1151,7 +1165,7 @@ fn op_counter<const GREEDY: usize>(
     k[at] = n
     k[at + 1] = h.p as u64 | i >> 32 << 32
     k[r] = n +% 1
-    become go(c, low_half(to), h, mut k, at + 2, mut s)
+    go! { c, low_half(to), h, mut k, at + 2, mut s }
 }
 
 fn op_counter_enter(
@@ -1162,15 +1176,15 @@ fn op_counter_enter(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len || k.len - top < 2 { become full(i, c, pc, h, mut k, top, mut s) }
-    if pc < 4 { return Broken }
+    if pc < 4 { return BROKEN }
     let first = c[pc - 4]
     let r = field_a(first)
     k[top] = k[r]
     k[top + 1] = h.p as u64 | first >> 32 << 32
     k[r] = k[r] +% 1
-    become go(c, low_half(c[pc - 2]), h, mut k, top + 2, mut s)
+    go! { c, low_half(c[pc - 2]), h, mut k, top + 2, mut s }
 }
 
 fn op_progress(
@@ -1181,8 +1195,8 @@ fn op_progress(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if k[field_a(i)] != h.p as u64 { become go(c, pc, h, mut k, top, mut s) }
+) -> Found {
+    if k[field_a(i)] != h.p as u64 { go! { c, pc, h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -1194,9 +1208,9 @@ fn op_progress_counted(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if k[field_a(i)] != h.p as u64 || k[high_half(i)] <= c[pc] {
-        become go(c, pc + 1, h, mut k, top, mut s)
+        go! { c, pc + 1, h, mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1209,11 +1223,11 @@ fn op_look_begin(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let r = field_a(i)
     k[r] = top as u64
     k[r + 1] = h.p as u64
-    become go(c, pc, h, mut k, top, mut s)
+    go! { c, pc, h, mut k, top, mut s }
 }
 
 fn op_look_end(
@@ -1224,11 +1238,11 @@ fn op_look_end(
     mut k: [u64],
     _top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let r = field_a(i)
     let (top, p) = (k[r] as usize, k[r + 1] as usize)
-    if p > h.text.len { return Broken }
-    become go(c, pc, Here { text: h.text, p }, mut k, top, mut s)
+    if p > h.text.len { return BROKEN }
+    go! { c, pc, Here { text: h.text, p }, mut k, top, mut s }
 }
 
 fn op_refute_begin(
@@ -1239,11 +1253,11 @@ fn op_refute_begin(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     k[field_a(i)] = top as u64
     k[top] = h.p as u64 | i >> 32 << 32
-    become go(c, pc, h, mut k, top + 1, mut s)
+    go! { c, pc, h, mut k, top + 1, mut s }
 }
 
 fn op_refute_end(
@@ -1254,7 +1268,7 @@ fn op_refute_end(
     mut k: [u64],
     _top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let top = k[field_a(i)] as usize
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1267,9 +1281,9 @@ fn op_step_back(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let n = high_half(i)
-    if h.p >= n { become go(c, pc, Here { text: h.text, p: h.p - n }, mut k, top, mut s) }
+    if h.p >= n { go! { c, pc, Here { text: h.text, p: h.p - n }, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -1281,11 +1295,11 @@ fn op_step_back_point(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p >= 2 {
         let p = h.p - 2
         let back = if splits_pair(h.text, p) { p - 2 } else { p }
-        become go(c, pc, Here { text: h.text, p: back }, mut k, top, mut s)
+        go! { c, pc, Here { text: h.text, p: back }, mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1312,15 +1326,15 @@ fn same_length(text: [u8], a: usize, b: usize, n: usize) -> usize
     i
 }
 
-fn op_same(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
+fn op_same(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     let r = field_a(i)
     let (from, to) = (low_half(k[r]), low_half(k[r + 1]))
-    if to > h.text.len || from >= to { become go(c, pc, h, mut k, top, mut s) }
+    if to > h.text.len || from >= to { go! { c, pc, h, mut k, top, mut s } }
     let n = to - from
     if has_room(h, n) {
         let same = same_length(h.text, from, h.p, n)
         if is_spent_on(mut s, same) { become spent(i, c, pc, h, mut k, top, mut s) }
-        if same == n { become go(c, pc, on(h, n), mut k, top, mut s) }
+        if same == n { go! { c, pc, on(h, n), mut k, top, mut s } }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1389,11 +1403,11 @@ fn op_reference(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let (found, compared) = refer(i, c, pc, h, k, s.wide)
     if is_spent_on(mut s, compared) { become spent(i, c, pc, h, mut k, top, mut s) }
     if found is Some(p) {
-        become go(c, pc + high_half(i), Here { text: h.text, p }, mut k, top, mut s)
+        go! { c, pc + high_half(i), Here { text: h.text, p }, mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1414,22 +1428,22 @@ fn op_boundary<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let flags = field_a(i) as u32
     let folded = W == 2 && flags & BOUNDARY_FOLDED != 0
     let before = h.p >= max(W, 1) && is_word(unit_at<W>(h.text, h.p - max(W, 1)), folded)
     let after = h.p < h.text.len && has_room(h, W) && is_word(unit_at<W>(h.text, h.p), folded)
-    if (before != after) != (flags & NOT_BOUNDARY != 0) { become go(c, pc, h, mut k, top, mut s) }
+    if (before != after) != (flags & NOT_BOUNDARY != 0) { go! { c, pc, h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
-fn op_start(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
-    if h.p == 0 { become go(c, pc, h, mut k, top, mut s) }
+fn op_start(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
+    if h.p == 0 { go! { c, pc, h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
-fn op_end(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Leave {
-    if h.p == h.text.len { become go(c, pc, h, mut k, top, mut s) }
+fn op_end(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
+    if h.p == h.text.len { go! { c, pc, h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -1444,9 +1458,9 @@ fn op_line_start<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p < max(W, 1) || is_newline(unit_at<W>(h.text, h.p - max(W, 1))) {
-        become go(c, pc, h, mut k, top, mut s)
+        go! { c, pc, h, mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1459,9 +1473,9 @@ fn op_line_end<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.p >= h.text.len || !has_room(h, W) || is_newline(unit_at<W>(h.text, h.p)) {
-        become go(c, pc, h, mut k, top, mut s)
+        go! { c, pc, h, mut k, top, mut s }
     }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
@@ -1474,12 +1488,12 @@ fn op_first_start(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if h.p != 0 { become go(c, field_a(i), h, mut k, top, mut s) }
+) -> Found {
+    if h.p != 0 { go! { c, field_a(i), h, mut k, top, mut s } }
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     k[0] = 0
     k[top] = frame(0, pc)
-    become go(c, high_half(i), h, mut k, top + 1, mut s)
+    go! { c, high_half(i), h, mut k, top + 1, mut s }
 }
 
 fn op_advance<const W: usize>(
@@ -1490,9 +1504,9 @@ fn op_advance<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if h.p >= h.text.len || !has_room(h, W) { return Nothing }
-    become go(c, pc, on(h, W), mut k, top, mut s)
+) -> Found {
+    if h.p >= h.text.len || !has_room(h, W) { return MISS }
+    go! { c, pc, on(h, W), mut k, top, mut s }
 }
 
 fn op_near_end(
@@ -1503,9 +1517,9 @@ fn op_near_end(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let p = max(h.p, h.text.len -| high_half(i))
-    become go(c, pc, Here { text: h.text, p }, mut k, top, mut s)
+    go! { c, pc, Here { text: h.text, p }, mut k, top, mut s }
 }
 
 fn op_near_last_run<const W: usize>(
@@ -1516,7 +1530,7 @@ fn op_near_last_run<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     let (before, after) = (low_half(c[pc]), high_half(c[pc]))
     var p = h.p
     if h.text.len - p > before + after {
@@ -1525,7 +1539,7 @@ fn op_near_last_run<const W: usize>(
         if is_spent_on(mut s, last - run) { become spent(i, c, pc, h, mut k, top, mut s) }
         if run - p > before { p = run - before }
     }
-    become go(c, pc + 1, Here { text: h.text, p }, mut k, top, mut s)
+    go! { c, pc + 1, Here { text: h.text, p }, mut k, top, mut s }
 }
 
 @noinline
@@ -1557,16 +1571,16 @@ fn op_require<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if h.text.len - h.p >= REQUIRE_LENGTH {
         let x = high_half(i)
         if low_half(c[x + 3]) == W && c[x + 1] >> 32 == 0 {
-            if find_unit<W>(h.text, h.p, c[x + 1] as u32 & 0xffff) >= h.text.len { return Nothing }
+            if find_unit<W>(h.text, h.p, c[x + 1] as u32 & 0xffff) >= h.text.len { return MISS }
         } else if find_text<W>(h.text, h.p, c, x).is_none() {
-            return Nothing
+            return MISS
         }
     }
-    become go(c, pc, h, mut k, top, mut s)
+    go! { c, pc, h, mut k, top, mut s }
 }
 
 @inline
@@ -1597,7 +1611,7 @@ fn op_scan<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
+) -> Found {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     let least = low_half(c[pc])
     var p = h.p
@@ -1605,9 +1619,9 @@ fn op_scan<const W: usize>(
         invariant p <= h.text.len
         decreases h.text.len - p
     {
-        if h.text.len - p < least { return Nothing }
+        if h.text.len - p < least { return MISS }
         p = find_start<W>(kind_of(i, Op.ScanUnit), h, p, c, high_half(i))
-        if h.text.len - p < least { return Nothing }
+        if h.text.len - p < least { return MISS }
         if W == 2 && field_a(i) as u32 & POINTS != 0 && splits_pair(h.text, p) {
             p += 2
             continue
@@ -1616,7 +1630,7 @@ fn op_scan<const W: usize>(
     }
     k[0] = p as u64
     k[top] = frame(p, pc + 1)
-    become go(c, pc + 2, Here { text: h.text, p }, mut k, top + 1, mut s)
+    go! { c, pc + 2, Here { text: h.text, p }, mut k, top + 1, mut s }
 }
 
 fn op_next<const W: usize>(
@@ -1627,8 +1641,8 @@ fn op_next<const W: usize>(
     mut k: [u64],
     top: usize,
     mut s: State
-) -> Leave {
-    if h.p >= h.text.len || !has_room(h, W) || pc < 3 { return Nothing }
+) -> Found {
+    if h.p >= h.text.len || !has_room(h, W) || pc < 3 { return MISS }
     if unlikely(s.starts == 0) { become spent(i, c, pc, h, mut k, top, mut s) }
     s.starts -= 1
     let first = c[pc - 3]
@@ -1636,5 +1650,5 @@ fn op_next<const W: usize>(
         if W == 1 { become op_scan_near<SET>(first, c, pc - 2, on(h, W), mut k, top, mut s) }
         become op_scan<W>(first, c, pc - 2, on(h, W), mut k, top, mut s)
     }
-    become go(c, pc - 3, on(h, W), mut k, top, mut s)
+    go! { c, pc - 3, on(h, W), mut k, top, mut s }
 }

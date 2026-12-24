@@ -19,7 +19,9 @@ use vm.Vm
 const DOLLAR: Chars = Narrow(b"$")
 const CLOSE: Chars = Narrow(b">")
 const NEAR: usize = 16
+const PARTS: usize = 12
 
+@derive(Eq, Debug)
 pub enum Part {
     Literal(usize, usize)
     Whole
@@ -90,40 +92,83 @@ fn group_named(mut vm: Vm, found: Search, name: Chars) -> usize?
     any
 }
 
-fn expand(mut out: Builder, mut vm: Vm, t: Chars, found: Search)
+struct Parts {
+    words: [u64; PARTS] = [0; PARTS]
+    count: usize = 0
+    rest: usize = 0
+}
+
+fn packed(part: Part) -> u64 {
+    let (kind, a, b) = match part {
+        Literal(a, b) => (0u64, a, b)
+        Whole => (1, 0, 0)
+        Group(n) => (1, n, 0)
+        Named(a, b) => (2, a, b)
+        Before => (3, 0, 0)
+        After => (4, 0, 0)
+    }
+    kind << 60 | a as u64 % 0x4000_0000 << 30 | b as u64 % 0x4000_0000
+}
+
+fn unpacked(word: u64) -> Part {
+    let (a, b) = ((word >> 30) as usize % 0x4000_0000, word as usize % 0x4000_0000)
+    match word >> 60 {
+        0 => Literal(a, b)
+        1 => Group(a)
+        2 => Named(a, b)
+        3 => Before
+        _ => After
+    }
+}
+
+fn parts_of(t: Chars, p: Gc<Pattern>) -> Parts {
+    var parts = Parts {}
+    while parts.rest < t.len() && parts.count < PARTS
+        decreases t.len() - parts.rest
+    {
+        let (part, next) = part_at(t, parts.rest, p.groups as usize -| 1, p.n_names > 0)
+        parts.words[parts.count] = packed(part)
+        parts.count += 1
+        parts.rest = next
+    }
+    parts
+}
+
+fn expand(mut out: Builder, mut vm: Vm, t: Chars, parts: Parts, found: Search)
     fails Thrown
 {
-    let (from, end) = (found.found.from(), found.found.end())
+    for word in parts.words[..min(parts.count, PARTS)] {
+        put_part(mut out, mut vm, t, unpacked(word), found)?
+    }
+    var i = parts.rest
     let p = found.pattern
-    var i = 0usize
     while i < t.len()
         decreases t.len() - i
     {
         let (part, next) = part_at(t, i, p.groups as usize -| 1, p.n_names > 0)
+        put_part(mut out, mut vm, t, part, found)?
         i = next
-        var group = 0usize
-        match part {
-            Literal(a, b) => {
-                out.chars(mut vm, cut(t, a, b))?
-                continue
-            }
-            Whole => {}
-            Before => {
-                out.chars(mut vm, cut(found.text, 0, from))?
-                continue
-            }
-            After => {
-                out.chars(mut vm, cut(found.text, end, found.text.len()))?
-                continue
-            }
-            Group(n) => group = n
-            Named(a, b) => match group_named(mut vm, found, cut(t, a, b))? {
-                Some(n) => group = n
-                None => continue
-            }
-        }
-        if found.group(vm, group) is Some((a, b)) { out.chars(mut vm, cut(found.text, a, b))? }
     }
+}
+
+fn put_part(mut out: Builder, mut vm: Vm, t: Chars, part: Part, found: Search)
+    fails Thrown
+{
+    var group = 0usize
+    match part {
+        Literal(a, b) => return out.chars(mut vm, cut(t, a, b))?
+        Whole => {}
+        Before => return out.chars(mut vm, cut(found.text, 0, found.found.from()))?
+        After => {
+            return out.chars(mut vm, cut(found.text, found.found.end(), found.text.len()))?
+        }
+        Group(n) => group = n
+        Named(a, b) => match group_named(mut vm, found, cut(t, a, b))? {
+            Some(n) => group = n
+            None => return
+        }
+    }
+    if found.group(vm, group) is Some((a, b)) { out.chars(mut vm, cut(found.text, a, b))? }
 }
 
 struct Pieces {
@@ -299,6 +344,7 @@ fn replace_each(mut vm: Vm, mut out: Builder, first: Search, cb: Callback?, temp
 {
     var found = first
     let (every, how) = (found.pattern.has(GLOBAL), found.pattern.flags & STICKY | CAPTURES)
+    let parts = parts_of(template, found.pattern)
     var copied = 0usize
     loop {
         let (from, end) = (found.found.from(), found.found.end())
@@ -309,7 +355,7 @@ fn replace_each(mut vm: Vm, mut out: Builder, first: Search, cb: Callback?, temp
             let made = called(mut vm, cb, found)?
             out.text(mut vm, made)?
         } else {
-            expand(mut out, mut vm, template, found)?
+            expand(mut out, mut vm, template, parts, found)?
         }
         if !every || !found.find(mut vm, next, how)? { break }
         if cb is None { found.told(mut vm) }
@@ -431,4 +477,16 @@ pub fn regexp_replace(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, replacement: Value
     }
     if is_pristine(mut vm, o)? { return replace_ours(mut vm, o.to(), s, with)? }
     replace_any(mut vm, o, s, with)?
+}
+
+test "a part of a template survives its packing"(kind: u8, a: u32, b: u32) {
+    let (a, b) = (a as usize % 0x4000_0000, b as usize % 0x4000_0000)
+    let part = match kind % 5 {
+        0 => Literal(a, b)
+        1 => Group(a)
+        2 => Named(a, b)
+        3 => Before
+        _ => After
+    }
+    expect unpacked(packed(part)) == part
 }

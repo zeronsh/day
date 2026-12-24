@@ -12,7 +12,8 @@ use layout.{
 }
 use property.{cache_epoch, undefined_slot}
 use quick
-use regexp.{Found, Patterns, REFERENCES, Traits, UNLIMITED, captured, search}
+use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
+use regexp_code.Found
 use regexp_code.Program
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
@@ -351,17 +352,26 @@ pub fn search_open(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> Search from
 
 @cold
 @noinline
-fn find_again(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>, from: usize, how: u8) -> Found
+fn find_again(
+    mut vm: Vm,
+    pattern: Gc<Pattern>,
+    s: Gc<Text>,
+    from: usize,
+    how: u8,
+    left: Found
+) -> Found
     fails Thrown
 {
     if !vm.regexps.room.open() { fail range_error(mut vm, "Out of memory") }
     let (bytes, _) = bytes_of(vm.chars(s)?)
     var p = pattern
+    var found = left
     loop {
-        let found = search(vm.regexps.room, mut p, bytes, from, how)
+        found = resume(vm.regexps.room, mut p, bytes, from, how, found)
         if found.is_hit() || found.is_miss() { return found }
         let Some(variant) = found.wanted() else { fail too_complex(mut vm) }
         prepare(mut vm, p, Some(variant))?
+        found = begin_in(vm.regexps.room, p, bytes, from, how)
     }
 }
 
@@ -382,11 +392,11 @@ impl Search {
     {
         let (bytes, wide) = bytes_of(self.text)
         let how = how | if wide { WIDE } else { 0 }
-        var p = self.pattern
-        self.found = search(vm.regexps.room, mut p, bytes, from, how)
+        let p = self.pattern
+        self.found = begin_in(vm.regexps.room, p, bytes, from, how)
         if likely(self.found.is_hit()) { return true }
         if self.found.is_miss() { return false }
-        self.found = find_again(mut vm, p, self.s, from, how)?
+        self.found = find_again(mut vm, p, self.s, from, how, self.found)?
         self.found.is_hit()
     }
     pub fn runs(self) -> Runs? from self {

@@ -135,3 +135,40 @@ impl Program {
         self.is_direct(Text) && low_half(self.code[x + 3]) == 1 && self.code[x + 1] >> 32 == 0
     }
 }
+
+@derive(Eq, Debug)
+pub struct Found { bits: u64 }
+
+const SPECIAL: u64 = 0xffff_ffff_0000_0000
+const WANTING: u64 = 8
+
+pub const MISS: Found = Found { bits: SPECIAL }
+pub const STOPPED: Found = Found { bits: SPECIAL + 1 }
+pub const BROKEN: Found = Found { bits: SPECIAL + 2 }
+pub const FULL: Found = Found { bits: SPECIAL + 3 }
+pub const FUEL_SPENT: Found = Found { bits: SPECIAL + 4 }
+pub const STARTS_SPENT: Found = Found { bits: SPECIAL + 5 }
+pub const CROWDED: Found = Found { bits: SPECIAL + 6 }
+pub const CLOSED: Found = Found { bits: SPECIAL + 7 }
+
+impl Found {
+    pub const NONE: Found = MISS
+    @inline
+    pub fn span(from: usize, end: usize) -> Found { Found { bits: both(from as u32, end as u32) } }
+    @inline
+    pub fn wanting(variant: u8) -> Found {
+        Found { bits: SPECIAL + WANTING + variant as u64 % WANTING }
+    }
+    @inline
+    pub fn is_hit(self) -> bool { self.bits < SPECIAL }
+    @inline
+    pub fn is_miss(self) -> bool { self.bits == SPECIAL }
+    pub fn wanted(self) -> u8? {
+        if self.is_hit() || self.bits & WANTING == 0 { return None }
+        Some((self.bits % WANTING) as u8)
+    }
+    @inline
+    pub fn from(self) -> usize { low_half(self.bits) }
+    @inline
+    pub fn end(self) -> usize { high_half(self.bits) }
+}

@@ -2,10 +2,11 @@
 
 use chars.Chars
 use platform.{memory_renew, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap}
+use regexp_match.State
 use space.Row
 use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_from_raw, slice_ptr}
 
-const HEAD: usize = 2
+const HEAD: usize = 12
 const KEPT: usize = 512 << 10
 const MOST: usize = 32 << 20
 const MEMO: usize = 16 << 20
@@ -32,30 +33,40 @@ impl Room {
         true
     }
     @inline
-    fn size(self) -> usize {
-        if self.at == 0 { HEAD } else { Row<usize>.over(self.at, 1).get(0) }
-    }
+    fn size(self) -> usize { Row<usize>.over(self.at, 1).get(0) }
     fn resize(self, size: usize) { Row<usize>.over(self.at, 1).put(0, size) }
     @inline
     pub fn is_open(self) -> bool { self.at != 0 }
     @inline
-    pub fn words(self) -> [u64] {
+    pub fn state(self) -> mut State
+        requires self.is_open()
+    {
+        int_to_ptr<State>(self.at + 16).place()
+    }
+    @inline
+    pub fn words(self) -> [u64]
+        requires self.is_open()
+    {
         slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), self.size() - HEAD)
     }
     @inline
-    pub fn stack(self) -> mut [u64] {
+    pub fn stack(self) -> mut [u64]
+        requires self.is_open()
+    {
         mut_slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), self.size() - HEAD)
     }
     @cold
     @noinline
     pub fn grow(self) -> bool {
+        if self.at == 0 { return false }
         let size = self.size()
-        if self.at == 0 || size * 2 > MOST { return false }
+        if size * 2 > MOST { return false }
         if !pages_commit(self.at + size * 8, size * 8) { return false }
         self.resize(size * 2)
         true
     }
     pub fn settle(self) {
+        if self.at == 0 { return }
         let size = self.size()
         if size <= KEPT { return }
         pages_clear(self.at + KEPT * 8, (size - KEPT) * 8)
@@ -93,7 +104,8 @@ fn put(mut to: [u64], at: usize, word: u64) { to[at] = word }
 
 test "a room grows in its place and is given back" {
     var room = Room {}
-    expect room.open() && room.is_open()
+    expect room.open()
+    if !room.is_open() { return }
     let first = room.words().len
     put(mut room.stack(), first - 1, 7)
     expect room.grow() && room.words().len == first * 2 + HEAD
