@@ -3,12 +3,13 @@
 use std.intrinsics.{
     addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, slice_ptr, switch_stack
 }
-use raw.{clear_bytes, load, load_nth, move_bytes, store, store_nth}
+use raw.{clear_bytes, here, load, load_nth, move_bytes, store, store_nth}
 use std.sys
 use std.windows.commit
 
 pub const PAGE_MOST: usize = 0x1_0000
 const CLEAR_BY_PAGES: usize = 0x100_0000
+const PAGE_LEAST: usize = 0x1000
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
 const STACK_USUAL: usize = 0x80_0000
@@ -116,9 +117,12 @@ pub fn stack_bounds() -> Bounds {
         return Bounds { low: high - size, high }
     }
     if on_linux() {
-        var registers = Registers {}
-        registers_save(mut registers)
-        return stack_from_maps(registers_at(registers))
+        let at = here()
+        if is_first_thread() {
+            let first = first_stack()
+            if first.low < at && at < first.high { return first }
+        }
+        return stack_from_maps(at)
     }
     var bounds = Bounds { low: 0, high: 0 }
     let at = addr_of_mut(mut bounds).address()
@@ -153,12 +157,18 @@ fn stack_from_maps(here: usize) -> Bounds {
         }
     }
     sys.close(file as usize)
-    if found.high != here && is_first_thread() {
-        var limit = [0u64; 2]
-        sys.linux(302, 0, STACK_LIMIT, 0, addr_of_mut(mut limit).address(), 0, 0)
-        found.low = found.high - min(limit[0], STACK_MOST) as usize
-    }
     found
+}
+
+fn first_stack() -> Bounds {
+    const PROGRAM_NAME: usize = 31
+    var high: usize = foreign("getauxval", (PROGRAM_NAME,))
+    if high == 0 { return Bounds { low: 0, high: 0 } }
+    while load<u8>(high as u64) != 0 { high += 1 }
+    high = (high / PAGE_LEAST + 1) * PAGE_LEAST
+    var limit = [0u64; 2]
+    sys.linux(302, 0, STACK_LIMIT, 0, addr_of_mut(mut limit).address(), 0, 0)
+    Bounds { low: high - min(limit[0], STACK_MOST) as usize, high }
 }
 
 fn hex_digit(b: u8) -> usize? {
@@ -271,12 +281,18 @@ test "a local lies on the stack" {
     let Bounds { low, high } = stack_bounds()
     var registers = Registers {}
     registers_save(mut registers)
-    let here = registers_at(registers)
-    expect low < here && here < high
+    let at = registers_at(registers)
+    expect low < at && at < high
 }
 
 @noinline
 fn mixed(seed: u64) -> u64 { seed *% 0x9e37_79b9_7f4a_7c15 +% 1 }
+
+test "the first stack ends where the system says" {
+    let first = first_stack()
+    var bounds = stack_from_maps(first.high - 1)
+    expect bounds.high == first.high && bounds.low > first.low
+}
 
 test "registers are saved and kept"(seed: u64) {
     let (a, b, c, d) = (mixed(seed), mixed(seed ^ 2), mixed(seed ^ 3), mixed(seed ^ 4))

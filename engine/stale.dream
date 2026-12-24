@@ -3,6 +3,7 @@ use platform.stack_wipe
 use step
 use step.{HANDLERS, Handler, op}
 use table.TABLE
+use platform.memory_copy
 use vm.Vm
 
 pub fn handlers_open(mut vm: Vm, at: u64) {
@@ -12,8 +13,7 @@ pub fn handlers_open(mut vm: Vm, at: u64) {
 }
 
 pub fn handlers_restore(vm: Vm) {
-    let from = table_of(TABLE)
-    for i in 0..HANDLERS as u64 { vm.handlers.put_word(i, from.word(i)) }
+    memory_copy(vm.handlers.at as usize, table_of(TABLE).at as usize, HANDLERS * 8)
 }
 
 @cold

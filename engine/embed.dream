@@ -8,7 +8,7 @@ use gc.{limit_set, poll}
 use handles.{HELD_BYTES, Handles, INDEX_MOST}
 use raw.here
 use layout.Thrown
-use platform.{Bounds, pages_map, pages_unmap, stack_bounds}
+use platform.{Bounds, stack_bounds}
 use raw
 use roots.ran_out
 use mark.mark_range
@@ -21,7 +21,7 @@ use stop.{limits_open, stop_begin, stop_close, stop_leave, stop_open, stop_throw
 use system.{ERRORS, put_out}
 use throw.range_error
 use value.{EMPTY, UNDEFINED, Value}
-use vm.{Vm, vm_new}
+use vm.{Vm, vm_home}
 use calls.GONE
 
 pub const FAILED: u64 = GONE.bits
@@ -78,18 +78,16 @@ pub fn embed_mark(mut h: Heap, e: Embed) {
     }
 }
 
-fn home_bytes() -> usize { own_bytes() + (FIRST_HELD + FIRST_REFS) * HELD_BYTES }
-
 fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
 
 @inline
 pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
 
+pub fn vm_taken(home: usize) -> Vm { raw.taken_out<Vm>(home as u64) }
+
 pub fn embed_new() -> usize {
-    var made = vm_new(home_bytes()) else { return 0 }
-    let home = made.spare_room()
-    raw.put_new<Vm>(home as u64, move made)
-    if set_up(mut vm_at(home)) { home } else { 0 }
+    let home = vm_home((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES)
+    if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }
 }
 
 fn set_up(mut vm: Vm) -> bool {
@@ -129,8 +127,6 @@ pub fn embed_free(mut vm: Vm) {
     }
     stop_close(mut vm)
     vm.heap.cycle.running = true
-    vm.embed.handles.free_pages()
-    vm.embed.refs.free_pages()
     vm.close()
 }
 

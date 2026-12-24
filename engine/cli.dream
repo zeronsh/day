@@ -4,6 +4,7 @@ use image.is_image
 use calls.call
 use function.closure_new
 use image_write.Keep
+use embed.vm_at
 use scratch.scratch_open
 use trace_lines.source_new
 use raw.here
@@ -18,7 +19,7 @@ use system.{ERRORS, OUTPUT, file_read, leave, put_out}
 use test262.test262_serve
 use timers.{TIMERS, events_run}
 use value.UNDEFINED
-use vm.{Vm, vm_new}
+use vm.{Vm, vm_home}
 
 const USAGE: [u8] = b"usage: day [--module] [--ignore-rejections] [--heap-limit MB] file
        day --compile [--strip | --strip-all] [--module] file > compiled
@@ -145,10 +146,12 @@ pub fn program(args: [str]) {
         return leave(2)
     }
     let path = w.path.bytes()
-    var vm = vm_new() else {
+    let home = vm_home(0)
+    if home == 0 {
         put_out(ERRORS, b"cannot reserve memory for a VM\n")
         return leave(2)
     }
+    var vm = vm_at(home)
     vm.heap.stack_base = here() as u64
     begin(mut vm, w, path)
 }

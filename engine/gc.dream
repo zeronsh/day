@@ -563,12 +563,8 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
     fails Thrown
 {
     if vm.heap.bump_run(class, class_units(class), 0) is Some(cell) { return cell.bits }
-    if vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0 {
-        let at = vm.heap.refill(class)
-        if at != 0 { return at }
-    } else if !poll(mut vm, 0) {
-        fail ran_out(mut vm)
-    }
+    let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
+    if !calm && !poll(mut vm, 0) { fail ran_out(mut vm) }
     var tried = false
     loop {
         let at = vm.heap.refill(class)

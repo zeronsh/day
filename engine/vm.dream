@@ -11,7 +11,9 @@ use convert
 use describe.Above
 use elements
 use function.FunctionShapes
-use embed.Embed
+use embed.{Embed, vm_at, vm_taken}
+use space.{bytes_of, place_of}
+use raw.load_nth
 use error_trace.{Errors, Prepared}
 use object
 use layout.{Link, NativeFunction, Object}
@@ -54,6 +56,12 @@ pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
 const MEGA_BYTES: usize = MEGAS * 24
 pub const CACHE_BYTES: usize = MEGA_BYTES * 2 + 0x400
 const HOME_BYTES: usize = REGION + HANDLER_BYTES + STACK_BYTES + CACHE_BYTES
+const LINE: usize = 0x1000
+
+struct Region {
+    at: usize = 0
+    bytes: usize = 0
+}
 
 pub struct Vm {
     pub stack_limit: u64 = u64.MAX
@@ -118,62 +126,83 @@ pub struct Vm {
     pub regexps: Regexps = Regexps {}
     pub functions: FunctionShapes = FunctionShapes {}
     pub above: Above = Above {}
-    region: usize
-    region_bytes: usize
+    region: Region
 }
 
-pub fn vm_new(more: usize = 0) -> Vm? {
+pub fn vm_new() -> Vm? {
+    let home = vm_home(0)
+    if home == 0 { return None }
+    Some(vm_taken(home))
+}
+
+fn front_bytes(more: usize) -> usize {
+    (bytes_of<Vm>() as usize + more + LINE - 1) / LINE * LINE
+}
+
+@cold
+pub fn vm_home(more: usize) -> usize {
+    let front = front_bytes(more)
+    let bytes = front + HOME_BYTES
+    let home = pages_map(bytes)
+    if home == 0 { return 0 }
     var reserve = RESERVE
     while reserve >= RESERVE_LEAST {
-        if vm_within(reserve, more) is Some(vm) { return Some(move vm) }
-        reserve /= 2
+        var heap = heap_new(reserve) else {
+            reserve /= 2
+            continue
+        }
+        let scratch = scratch_new(reserve)
+        if scratch.is_empty() {
+            heap.free()
+            reserve /= 2
+            continue
+        }
+        var vm = vm_at(home)
+        vm.heap = move heap
+        vm.scratch = move scratch
+        vm.region = Region { at: home, bytes }
+        vm.fields_open(home + front)
+        if try vm.atoms_open() is Err(_) {
+            vm.close()
+            return 0
+        }
+        vm.heap.runs_close()
+        return home
     }
-    None
-}
-
-fn vm_within(reserve: usize, more: usize) -> Vm? {
-    let region_bytes = HOME_BYTES + more
-    var heap = heap_new(reserve)?
-    let region = pages_map(region_bytes)
-    var scratch = scratch_new(reserve)
-    if region == 0 || scratch.is_empty() {
-        if region != 0 { pages_unmap(region, region_bytes) }
-        scratch.free()
-        heap.free()
-        return None
-    }
-    let stack = region + REGION + HANDLER_BYTES + more
-    let caches = stack + STACK_BYTES
-    var vm = Vm {
-        heap: move heap,
-        nothing: nothing() as u64,
-        atoms: Atoms.over(region),
-        shapes: Shapes.over(region + ATOMS_BYTES),
-        gets: Megas { at: caches as u64 },
-        sets: Megas { at: caches as u64 + MEGA_BYTES as u64 },
-        instances: Instances { at: caches as u64 + MEGA_BYTES as u64 * 2 },
-        stack: stack as u64,
-        top: stack as u64,
-        stack_limit: stack as u64 + (STACK_SLOTS - STACK_SLACK) * 8,
-        native_limit: stack_bounds().low + NATIVE_RESERVE,
-        proto_epoch: 1,
-        born: clock_nanos(),
-        scratch: move scratch,
-        handlers: table_of(TABLE),
-        region,
-        region_bytes
-    }
-    handlers_open(mut vm, (region + REGION) as u64)
-    if try vm.atoms_open() is Err(_) {
-        vm.close()
-        return None
-    }
-    vm.heap.runs_close()
-    Some(move vm)
+    pages_unmap(home, bytes)
+    0
 }
 
 impl Vm {
-    pub fn spare_room(self) -> usize { self.region + REGION + HANDLER_BYTES }
+    fn fields_open(mut self, region: usize) {
+        let bounds = stack_bounds()
+        let stack = region + REGION + HANDLER_BYTES
+        let caches = (stack + STACK_BYTES) as u64
+        self.heap.stack_base = bounds.high as u64
+        self.native_limit = bounds.low + NATIVE_RESERVE
+        self.stack = stack as u64
+        self.top = stack as u64
+        self.stack_limit = stack as u64 + (STACK_SLOTS - STACK_SLACK) * 8
+        self.gets = Megas { at: caches }
+        self.sets = Megas { at: caches + MEGA_BYTES as u64 }
+        self.instances = Instances { at: caches + MEGA_BYTES as u64 * 2 }
+        self.born = clock_nanos()
+        self.atoms = Atoms.over(region)
+        self.shapes = Shapes.over(region + ATOMS_BYTES)
+        self.nothing = nothing() as u64
+        self.work = no_work
+        self.proto_epoch = 1
+        self.new_target = UNDEFINED
+        self.spare_error = UNDEFINED
+        self.timers = Timers {}
+        self.iteration = Iteration {}
+        self.numbers = Shared {}
+        self.arrays = Arrays {}
+        self.jobs = Jobs {}
+        self.promises = Promises {}
+        self.embed = Embed {}
+        handlers_open(mut self, (stack - HANDLER_BYTES) as u64)
+    }
     pub fn close(mut self) {
         waits_abandon(mut self)
         finals_release(mut self)
@@ -184,6 +213,39 @@ impl Vm {
         self.jobs.free()
         self.heap.free()
         self.scratch.free()
-        pages_unmap(self.region, self.region_bytes)
+        self.embed.handles.free_pages()
+        self.embed.refs.free_pages()
+        pages_unmap(self.region.at, self.region.bytes)
     }
+}
+
+fn same_at_rest(a: u64, b: u64) -> bool { a == b || min(a, b) >> 32 != 0 }
+
+test "a VM made in fresh pages has every value its fields begin with" {
+    let home = pages_map(front_bytes(0) + HOME_BYTES)
+    let region = home + front_bytes(0)
+    fn of_heap() -> Heap { heap_new(RESERVE_LEAST) else { panic("no memory") } }
+    var made = vm_at(home)
+    made.heap = of_heap()
+    made.scratch = scratch_new(RESERVE_LEAST)
+    made.fields_open(region)
+    var told = Vm {
+        heap: of_heap(),
+        nothing: 0,
+        atoms: Atoms.over(region),
+        shapes: Shapes.over(region),
+        gets: Megas { at: 0 },
+        sets: Megas { at: 0 },
+        instances: Instances { at: 0 },
+        scratch: scratch_new(RESERVE_LEAST),
+        handlers: table_of(TABLE),
+        region: Region {}
+    }
+    told.fields_open(region)
+    let (a, b) = (place_of(made), place_of(told))
+    for i in 0..bytes_of<Vm>() / 8 {
+        if !same_at_rest(load_nth<u64>(a, i), load_nth<u64>(b, i)) { panic("word {i}") }
+    }
+    made.close()
+    told.close()
 }
