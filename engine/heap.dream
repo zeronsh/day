@@ -256,6 +256,17 @@ pub fn bump_like(mut vm: Vm, head: u64) -> Gc<Object>? {
     Some(Gc.at(at))
 }
 
+@inline
+fn clear_run(from: u64, to: u64) {
+    var at = from
+    if at / GRANULE % 2 == 1 {
+        put_word(at, 0)
+        put_word(at +% 8, 0)
+        at = at +% GRANULE
+    }
+    memory_clear(at as usize, (to -% at) as usize)
+}
+
 impl Heap {
     pub fn free(mut self) {
         self.spans.free()
@@ -365,7 +376,7 @@ impl Heap {
                 let start = self.block_at(b)
                 let fresh = start + self.block(b).fresh as u64 * FRESH_BYTES
                 if class < CLASS_LEAF && fresh > found.cur {
-                    memory_clear(found.cur as usize, (min(fresh, end) - found.cur) as usize)
+                    clear_run(found.cur, min(fresh, end))
                 }
                 self.edges &= ~(1 << class as u32)
                 if end >= fresh {
