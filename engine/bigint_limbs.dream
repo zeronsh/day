@@ -2640,11 +2640,16 @@ pub fn digit_value(c: u8) -> u64 {
     }
 }
 
+const TEN_9: u64 = 1_000_000_000
+const TEN_19: u64 = 10_000_000_000_000_000_000
+
 struct Radix {
     radix: u64
     digits: usize
     chunk: u64
-    invariant radix >= 2 && radix <= 36 && digits > 0 && digits <= 64
+    shift: u32
+    near: u64
+    invariant radix >= 2 && radix <= 36 && digits > 0 && digits <= 64 && shift < 64
     invariant chunk > 0 && chunk == places(radix, digits)
 }
 
@@ -2652,6 +2657,10 @@ fn radix_of(radix: u64) -> Radix
     requires radix >= 2 && radix <= 36
     ensures result.radix == radix
 {
+    if radix == 10 {
+        assert places(10, 19) == TEN_19 by nineteen_places(10)
+        return Radix { radix, digits: 19, chunk: TEN_19, shift: 0, near: 0xd83c_94fb_6d2a_c34a }
+    }
     let most = u64.MAX / radix
     var (chunk, digits) = (radix, 1usize)
     assert places(radix, 1) == radix by one_place(radix)
@@ -2667,13 +2676,51 @@ fn radix_of(radix: u64) -> Radix
         chunk *= radix
         digits += 1
     }
-    Radix { radix, digits, chunk }
+    let shift = chunk.leading_zeros() & 63
+    Radix { radix, digits, chunk, shift, near: reciprocal(chunk <<% shift | 1 << 63) }
+}
+
+@inline
+fn ten_value(s: [u8]) -> u64
+    requires s.len <= 10 && (forall c in s: digit_value(c) < 10)
+    ensures result == reading(s, 10) && result < places(10, s.len)
+{
+    var x = 0u64
+    for i in 0..s.len
+        invariant x == reading(s[..i], 10) && x < places(10, i)
+    {
+        assert digit_value(s[i]) < 10
+        let d = s[i] as u64 - 48
+        assert reading(s[..i + 1], 10) == reading(s[..i], 10) * 10 + d by read_on(s, i, 10)
+        assert x * 10 + d < places(10, i + 1) by place_grows(x, d, 10, i)
+        assert places(10, i + 1) <= places(10, 19) by places_grow(10, i + 1, 19)
+        assert places(10, 19) == TEN_19 by nineteen_places(10)
+        x = x * 10 + d
+    }
+    assert s[..s.len] == s
+    x
+}
+
+@inline
+fn nineteen_value(s: [u8]) -> u64
+    requires s.len == 19 && (forall c in s: digit_value(c) < 10)
+    ensures result == reading(s, 10) && result < places(10, s.len)
+{
+    let (x, y) = (ten_value(s[..10]), ten_value(s[10..]))
+    assert x * TEN_9 + y == reading(s, 10) && x * TEN_9 + y < places(10, 19) by nineteen_read(
+        s,
+        x,
+        y
+    )
+    assert places(10, 19) == TEN_19 by nineteen_places(10)
+    x * TEN_9 + y
 }
 
 fn chunk_value(s: [u8], by: Radix) -> u64
     requires s.len <= by.digits && (forall c in s: digit_value(c) < by.radix)
     ensures result == reading(s, by.radix) && result < places(by.radix, s.len)
 {
+    if by.radix == 10 && s.len == 19 { return nineteen_value(s) }
     var x = 0u64
     for i in 0..s.len
         invariant x == reading(s[..i], by.radix) && x < places(by.radix, i)
@@ -3038,11 +3085,82 @@ fn digit_char(d: u64) -> u8
     if d < 10 { 48 + d as u8 } else { 87 + d as u8 }
 }
 
+@inline
+fn write_ten(mut out: [u8], x: u64)
+    fails Stopped
+    ensures reading(out, 10) == x
+{
+    var rest = x
+    var i = out.len
+    assert places(10, 0) == 1 && reading(out[i..], 10) == 0
+    assert rest * places(10, out.len - i) == rest by at_no_place(rest, 10, out.len - i)
+    while i > 1
+        invariant i <= out.len
+        invariant reading(out[i..], 10) + rest * places(10, out.len - i) == x
+        decreases i
+    {
+        let k = i
+        i -= 2
+        let q = rest / 100
+        let d = rest - q * 100
+        ghost let b = out
+        out[i] = 48 + (d / 10) as u8
+        out[i + 1] = 48 + (d % 10) as u8
+        assert out[k..] == b[k..]
+        assert reading(out[i..], 10) + q * places(10, out.len - i) ==
+            reading(b[k..], 10) + rest * places(10, out.len - k) by pair_ahead(
+                out[i..],
+                b[k..],
+                rest,
+                q,
+                d
+            )
+        rest = q
+    }
+    if i == 1 {
+        let q = rest / 10
+        let d = rest - q * 10
+        ghost let b = out
+        out[0] = 48 + d as u8
+        assert out[1..] == b[1..]
+        assert reading(out[0..], 10) + q * places(10, out.len - 0) ==
+            reading(b[1..], 10) + rest * places(10, out.len - 1) by digit_ahead(
+                out[0..],
+                b[1..],
+                rest,
+                q,
+                d,
+                10
+            )
+        rest = q
+        i = 0
+    }
+    assert out[0..] == out
+    if rest != 0 { fail Stopped {} }
+    assert rest * places(10, out.len - i) == 0 by none_left(rest, 10, out.len - i)
+}
+
+fn write_decimal(mut out: [u8], x: u64)
+    fails Stopped
+    ensures reading(out, 10) == x
+{
+    if out.len < 12 { return write_ten(mut out, x)? }
+    let at = out.len - 9
+    let q = x / TEN_9
+    let r = x - q * TEN_9
+    write_ten(mut out[..at], q)?
+    ghost let o = out[..at]
+    write_ten(mut out[at..], r)?
+    assert out[..at] == o
+    assert reading(out, 10) == x by nine_ahead(out, at, q, r)
+}
+
 fn write_chunk(mut out: [u8], x: u64, radix: u64)
     fails Stopped
     requires radix >= 2 && radix <= 36
     ensures reading(out, radix) == x
 {
+    if radix == 10 { return write_decimal(mut out, x)? }
     var rest = x
     var i = out.len
     assert places(radix, 0) == 1 && reading(out[i..], radix) == 0
@@ -3085,16 +3203,16 @@ fn write_zeros(mut out: [u8], radix: u64)
     assert reading(out, radix) == 0 by zeros_read(out, radix)
 }
 
-fn print_school(mut out: [u8], mut a: [u64], by: Radix, s: u32, v: u64)
+fn print_school(mut out: [u8], mut a: [u64], by: Radix)
     fails Stopped
-    requires out.len < isize.MAX as usize && s < 64
+    requires out.len < isize.MAX as usize
     ensures reading(out, by.radix) == value(old(a))
 {
     let n = limbs_trim(a)
     ghost let b = a[..n]
     if n == 0 { return write_zeros(mut out, by.radix) }
     if out.len == 0 { fail Stopped {} }
-    let x = divide_one_by(mut a[..n], by.chunk, s, v)
+    let x = divide_one_by(mut a[..n], by.chunk, by.shift, by.near)
     ghost let c = a[..n]
     assert value(b) == value(c) * by.chunk + x
     if out.len < by.digits {
@@ -3106,7 +3224,7 @@ fn print_school(mut out: [u8], mut a: [u64], by: Radix, s: u32, v: u64)
     let at = out.len - by.digits
     write_chunk(mut out[at..], x, by.radix)?
     ghost let o = out[at..]
-    print_school(mut out[..at], mut a[..n], by, s, v)?
+    print_school(mut out[..at], mut a[..n], by)?
     assert out[at..] == o
     assert reading(out, by.radix) == value(b) by chunk_ahead(
         out,
@@ -3168,10 +3286,7 @@ fn print_split(
     ensures reading(out, w.by.radix) == value(old(a))
 {
     let n = limbs_trim(a)
-    if level == 0 || n <= TEXT_LEAF {
-        let s = w.by.chunk.leading_zeros() & 63
-        return print_school(mut out, mut a, w.by, s, reciprocal(w.by.chunk <<% s | 1 << 63))?
-    }
+    if level == 0 || n <= TEXT_LEAF { return print_school(mut out, mut a, w.by)? }
     let k = level - 1
     let (from, to, wide) = tower_level(w, k, p.len)?
     assert standing(p, w.at, w.wide, w.by.radix, k)
@@ -3309,6 +3424,13 @@ pub fn limbs_to_digits(
 {
     let by = radix_of(radix)
     let n = a.len
+    if out.len / by.digits < TEXT_LEAF {
+        copy(mut t[..n], a)
+        assert value(t[..n]) == value(a) by same_value(t[..n], a)
+        print_school(mut out, mut t[..n], by)?
+        assert reading(out, radix) == value(a)
+        return first_digit(out, radix)
+    }
     let (w, levels) = tower_of(mut p, by, out.len, mut t, stop)?
     copy(mut t[..n], a)
     assert value(t[..n]) == value(a) by same_value(t[..n], a)
@@ -3338,8 +3460,15 @@ pub fn limbs_from_digits(
     ensures result <= r.len && value(r[..result]) == reading(s, radix)
 {
     let by = radix_of(radix)
-    let (w, levels) = tower_of(mut p, by, s.len, mut t, stop)?
-    parse_split(mut r, s, p, w, levels, mut t, stop)?
+    let n = if s.len / by.digits < TEXT_LEAF {
+        parse_school(mut r, s, by)?
+    } else {
+        let (w, levels) = tower_of(mut p, by, s.len, mut t, stop)?
+        parse_split(mut r, s, p, w, levels, mut t, stop)?
+    }
+    let m = limbs_trim(r[..n])
+    assert r[..n][..m] == r[..m]
+    m
 }
 
 pub struct Digits {

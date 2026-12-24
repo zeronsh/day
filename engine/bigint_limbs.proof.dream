@@ -2444,3 +2444,76 @@ ghost fn zero_ahead(s: [u8], radix: u64)
     assert reading(s[..1], radix) == digit_value(s[..1][0]) by read_one(s[..1], radix)
     assert reading(s, radix) == reading(s[1..], radix) by read_empty(s, 1, radix)
 }
+
+ghost fn nine_places(radix: u64)
+    requires radix == 10
+    ensures places(radix, 9) == TEN_9 && places(radix, 10) == TEN_9 * 10
+{
+    assert places(radix, 0) == 1
+    assert places(radix, 1) == 10
+    assert places(radix, 2) == 100
+    assert places(radix, 3) == 1000
+    assert places(radix, 4) == 10000
+    assert places(radix, 5) == 100000
+    assert places(radix, 6) == 1000000
+    assert places(radix, 7) == 10000000
+    assert places(radix, 8) == 100000000
+    assert places(radix, 9) == TEN_9
+}
+
+ghost fn nineteen_places(radix: u64)
+    requires radix == 10
+    ensures places(radix, 19) == TEN_19
+{
+    assert places(radix, 9) == TEN_9 && places(radix, 10) == TEN_9 * 10 by nine_places(radix)
+    assert places(radix, 10 + 9) == places(radix, 10) * places(radix, 9) by places_join(
+        radix,
+        10,
+        9
+    )
+}
+
+ghost fn nineteen_read(s: [u8], x: u64, y: u64)
+    requires s.len == 19 && x == reading(s[..10], 10) && y == reading(s[10..], 10)
+    requires x < places(10, 10) && y < places(10, 9)
+    ensures x * TEN_9 + y == reading(s, 10) && x * TEN_9 + y < places(10, 19)
+{
+    assert places(10, 9) == TEN_9 && places(10, 10) == TEN_9 * 10 by nine_places(10)
+    assert places(10, 19) == TEN_19 by nineteen_places(10)
+    assert reading(s, 10) ==
+        reading(s[..10], 10) * places(10, s.len - 10) + reading(s[10..], 10) by read_joined(
+            s,
+            10,
+            10
+        )
+}
+
+ghost fn nine_ahead(s: [u8], at: usize, q: u64, r: u64)
+    requires at <= s.len &&
+        s.len - at == 9 &&
+        reading(s[..at], 10) == q &&
+        reading(s[at..], 10) == r
+    ensures reading(s, 10) == q * TEN_9 + r
+{
+    assert places(10, 9) == TEN_9 && places(10, 10) == TEN_9 * 10 by nine_places(10)
+    assert reading(s, 10) ==
+        reading(s[..at], 10) * places(10, s.len - at) + reading(s[at..], 10) by read_joined(
+            s,
+            at,
+            10
+        )
+}
+
+ghost fn pair_ahead(s: [u8], b: [u8], rest: u64, q: u64, d: u64)
+    requires s.len > 1 && s[2..] == b && rest == q * 100 + d && d < 100
+    requires digit_value(s[0]) == d / 10 && digit_value(s[1]) == d % 10
+    ensures reading(s, 10) + q * places(10, s.len) == reading(b, 10) + rest * places(10, s.len - 2)
+{
+    let t = s[1..]
+    let m = q * 10 + d / 10
+    assert t[1..] == b && t[0] == s[1]
+    assert reading(t, 10) + m * places(10, t.len) ==
+        reading(b, 10) + rest * places(10, t.len - 1) by digit_ahead(t, b, rest, m, d % 10, 10)
+    assert reading(s, 10) + q * places(10, s.len) ==
+        reading(t, 10) + m * places(10, s.len - 1) by digit_ahead(s, t, m, q, d / 10, 10)
+}
