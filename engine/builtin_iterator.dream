@@ -1,16 +1,915 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use builder.Builder
+use builtin_disposable.async_iterator_dispose
+use callback.{Callback, callback_open}
+use calls.{call, native_low, too_deep}
+use cursor.{
+    CHAINED, CHUNKED, DONE, DROPPED, FILTERED, FLATTENED, HELPERS_END, MAPPED, TAKEN, WINDOWED,
+    WINDOWED_PARTLY, WRAPPED, ZIPPED, cursor_new, cursor_next, outcome
+}
+use function.proto_from
+use gc.{barrier, barrier_moved}
+use iterate.{
+    Iterate, get_method, iterate_append, iterate_direct, iterate_next, iterator_abandon,
+    iterator_close, not_iterable, step_by
+}
+use key.Key
+use layout.{Cursor, Gc, ITERATOR as ITERATOR_KIND, Link, Object, Thrown}
+use native.{Member, arg, method, pair, tag, this_itself}
+use quick
+use string.{char_text, equal, text_of_bytes}
+use throw.{range_error, type_error}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-pub const ITERATOR: [Member; 0] = []
-pub const ITERATOR_CTOR: [Member; 0] = []
-pub const ITERATOR_HELPER: [Member; 0] = []
-pub const WRAP_FOR_ITERATOR: [Member; 0] = []
-pub const ASYNC_ITERATOR: [Member; 0] = []
+pub const ITERATOR: [Member; 19] = [
+    method("reduce", 1, reduce),
+    method("toArray", 0, to_array),
+    method("forEach", 1, walked<EACH>),
+    method("some", 1, walked<SOME>),
+    method("every", 1, walked<EVERY>),
+    method("find", 1, walked<FIND>),
+    method("map", 1, with_callback<MAPPED>),
+    method("filter", 1, with_callback<FILTERED>),
+    method("take", 1, with_limit<TAKEN>),
+    method("drop", 1, with_limit<DROPPED>),
+    method("flatMap", 1, with_callback<FLATTENED>),
+    method("chunks", 1, chunks),
+    method("windows", 1, windows),
+    method("includes", 1, includes),
+    method("join", 1, join),
+    method("@@iterator", 0, this_itself),
+    method("@@dispose", 0, dispose),
+    pair("constructor", constructor_get, constructor_set),
+    pair("@@toStringTag", tag_get, tag_set)
+]
+
+pub const ITERATOR_CTOR: [Member; 3] = [
+    method("from", 1, from),
+    method("concat", 0, concat),
+    method("zip", 1, zip)
+]
+
+pub const ITERATOR_HELPER: [Member; 3] = [
+    method("next", 0, cursor_next, quick.HELPER_NEXT),
+    tag("Iterator Helper"),
+    method("return", 0, helper_return)
+]
+
+pub const WRAP_FOR_ITERATOR: [Member; 2] = [
+    method("next", 0, wrap_next, quick.WRAP_NEXT),
+    method("return", 0, wrap_return)
+]
+
+pub const ASYNC_ITERATOR: [Member; 2] = [
+    method("@@asyncIterator", 0, this_itself),
+    method("@@asyncDispose", 0, async_iterator_dispose)
+]
+
+const START: u8 = 0
+const YIELDED: u8 = 1
+const RUNNING: u8 = 2
+const COMPLETED: u8 = 3
+
+const EACH: u8 = 0
+const SOME: u8 = 1
+const EVERY: u8 = 2
+const FIND: u8 = 3
+
+const SHORTEST: i64 = 0
+const LONGEST: i64 = 1
+const STRICT: i64 = 2
+
+const FOREVER: i64 = 0x7fff_ffff_ffff_ffff
+const SAFE_MOST: f64 = 9007199254740991.0
+const F64_MOST: f64 = 1.7976931348623157e308
+const FEW: i64 = 16
+const MAPPER: u32 = 0
+const INNER: u32 = 1
+const INNER_NEXT: u32 = 2
 
 pub fn iterator_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    if this == UNDEFINED || this.bits == vm.ctors.iterator.bits {
+        fail type_error(mut vm, "Abstract class Iterator not directly constructable")
+    }
+    let fallback = vm.protos.iterator
+    let proto = proto_from(mut vm, this, fallback)?
+    vm.object_new(proto)?.value()
+}
+
+@inline
+fn fits(f: f64) -> bool { f - f == 0.0 && f.trunc() == f }
+
+fn received(mut vm: Vm, this: Value)
+    fails Thrown
+{
+    if !this.is_object() {
+        fail type_error(mut vm, "Iterator method called on incompatible receiver %", this)
+    }
+}
+
+fn received_with(mut vm: Vm, this: Value, f: Value) -> Iterate
+    fails Thrown
+{
+    received(mut vm, this)?
+    if !f.is_callable() {
+        fail abandoned(mut vm, this, type_error(mut vm, "% is not a function", f))
+    }
+    iterate_direct(mut vm, this)?
+}
+
+@cold
+@noinline
+fn abandoned(mut vm: Vm, iter: Value, wrong: Thrown) -> Thrown {
+    iterator_abandon(mut vm, iter)
+    wrong
+}
+
+fn step(mut vm: Vm, it: Iterate) -> Value
+    fails Thrown
+{
+    step_by(mut vm, it.iterator, it.next)?
+}
+
+fn helper_new(mut vm: Vm, sub: u8, of: Iterate, c: Value, index: i64) -> Value
+    fails Thrown
+{
+    let above = vm.protos.iterator_helper
+    let it = cursor_new(mut vm, above, sub, of.iterator)?
+    it.now().b = of.next
+    it.now().c = c
+    it.now().index = index
+    it.value()
+}
+
+fn store(mut vm: Vm, list: Gc<Object>, i: u32, v: Value) {
+    list.element(i).set(v)
+    barrier(mut vm, list.cell(), v)
+}
+
+fn list_of(v: Value) -> Gc<Object> { Gc.at(v.bits) }
+
+pub fn helper_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if it.state >= RUNNING {
+        if it.state == COMPLETED { return DONE }
+        fail type_error(mut vm, "Iterator helper is already running")
+    }
+    if native_low(vm) { fail too_deep(mut vm) }
+    it.now().state = RUNNING
+    let got = match it.sub {
+        MAPPED => try map_step(mut vm, it)
+        FILTERED => try filter_step(mut vm, it)
+        TAKEN => try take_step(mut vm, it)
+        DROPPED => try drop_step(mut vm, it)
+        FLATTENED => try flat_step(mut vm, it)
+        CHAINED => try chain_step(mut vm, it)
+        ZIPPED => try zip_step(mut vm, it)
+        CHUNKED => try chunk_step(mut vm, it)
+        _ => try window_step(mut vm, it)
+    }
+    if got is Ok(v) && v != DONE {
+        it.now().state = YIELDED
+        return v
+    }
+    helper_finish(it)
+    got?
+}
+
+fn helper_finish(it: Gc<Cursor>) {
+    it.now().state = COMPLETED
+    it.now().a = UNDEFINED
+    it.now().b = UNDEFINED
+    it.now().c = UNDEFINED
+}
+
+@inline
+fn counted(it: Gc<Cursor>) -> Value {
+    let i = it.index
+    it.now().index = i +% 1
+    Value.long(i)
+}
+
+fn asked(mut vm: Vm, it: Gc<Cursor>, f: Value, v: Value) -> Value
+    fails Thrown
+{
+    call(mut vm, f, UNDEFINED, [v, counted(it)]) catch {
+        e => fail abandoned(mut vm, it.a, e)
+    }
+}
+
+fn map_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    let v = step_by(mut vm, it.a, it.b)?
+    if v == DONE { DONE } else { asked(mut vm, it, it.c, v)? }
+}
+
+fn filter_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    loop {
+        let v = step_by(mut vm, it.a, it.b)?
+        if v == DONE || asked(mut vm, it, it.c, v)?.truthy() { return v }
+    }
+}
+
+fn take_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if it.index <= 0 {
+        iterator_close(mut vm, it.a)?
+        return DONE
+    }
+    if it.index != FOREVER { it.now().index = it.index - 1 }
+    step_by(mut vm, it.a, it.b)?
+}
+
+fn drop_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    while it.index > 0 {
+        if it.index != FOREVER { it.now().index = it.index - 1 }
+        if step_by(mut vm, it.a, it.b, true)? == DONE { return DONE }
+    }
+    step_by(mut vm, it.a, it.b)?
+}
+
+fn flat_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    let held = list_of(it.c)
+    loop {
+        let inner = held.element(INNER).get()
+        if inner != EMPTY {
+            let v = step_by(mut vm, inner, held.element(INNER_NEXT).get()) catch {
+                e => fail abandoned(mut vm, it.a, e)
+            }
+            if v != DONE { return v }
+            held.element(INNER).set(EMPTY)
+            held.element(INNER_NEXT).set(EMPTY)
+        }
+        let v = step_by(mut vm, it.a, it.b)?
+        if v == DONE { return DONE }
+        let mapped = asked(mut vm, it, held.element(MAPPER).get(), v)?
+        let next = flattened(mut vm, mapped, false) catch {
+            e => fail abandoned(mut vm, it.a, e)
+        }
+        store(mut vm, held, INNER, next.iterator)
+        store(mut vm, held, INNER_NEXT, next.next)
+    }
+}
+
+fn chain_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    let items = list_of(it.a)
+    loop {
+        if it.b != UNDEFINED {
+            let v = step_by(mut vm, it.b, it.c)?
+            if v != DONE { return v }
+            it.now().b = UNDEFINED
+            it.now().c = UNDEFINED
+        }
+        let i = it.index as u32
+        if i +| 1 >= items.extent().len { return DONE }
+        it.now().index = i as i64 + 2
+        let opened = call(mut vm, items.element(i + 1).get(), items.element(i).get(), [])?
+        if !opened.is_object() { fail type_error(mut vm, "% is not an object", opened) }
+        let next = iterate_direct(mut vm, opened)?
+        it.now().b = opened
+        it.now().c = next.next
+        barrier(mut vm, it.cell(), opened)
+        barrier(mut vm, it.cell(), next.next)
+    }
+}
+
+fn chunk_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if it.a == UNDEFINED { return DONE }
+    var v = step_by(mut vm, it.a, it.b)?
+    if v == DONE { return DONE }
+    let chunk = vm.array_new(0, max(min(it.index, FEW), 0) as u32)?
+    vm.array_push(chunk, v)?
+    for _ in 1..it.index {
+        v = step_by(mut vm, it.a, it.b)?
+        if v == DONE {
+            it.now().a = UNDEFINED
+            break
+        }
+        vm.array_push(chunk, v)?
+    }
+    chunk.value()
+}
+
+fn window_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if it.a == UNDEFINED { return DONE }
+    let window = list_of(it.c)
+    loop {
+        let v = step_by(mut vm, it.a, it.b)?
+        let n = window.extent().len
+        if v == DONE {
+            if it.sub != WINDOWED_PARTLY || n == 0 || n as i64 >= it.index { return DONE }
+            it.now().a = UNDEFINED
+            return window.value()
+        }
+        if n as i64 == it.index && n > 0 {
+            for i in 1..n { window.element(i - 1).set(window.element(i).get()) }
+            barrier_moved(mut vm, window.cell())
+            store(mut vm, window, n - 1, v)
+        } else {
+            vm.array_push(window, v)?
+        }
+        if window.extent().len as i64 == it.index { return vm.array_of(window.values())?.value() }
+    }
+}
+
+fn all_close(mut vm: Vm, iters: Gc<Object>, wrong: Thrown?)
+    fails Thrown
+{
+    var failed = wrong
+    var i = iters.extent().len / 2
+    while i > 0
+        decreases i
+    {
+        i -= 1
+        let iter = iters.element(i *% 2).get()
+        if iter == EMPTY { continue }
+        if failed is Some(_) {
+            iterator_abandon(mut vm, iter)
+        } else if try iterator_close(mut vm, iter) is Err(e) {
+            failed = Some(e)
+        }
+    }
+    if failed is Some(e) { fail e }
+}
+
+fn all_abandon(mut vm: Vm, iters: Gc<Object>, wrong: Thrown) -> Thrown {
+    match try all_close(mut vm, iters, Some(wrong)) {
+        Ok(_) => wrong
+        Err(e) => e
+    }
+}
+
+fn zip_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    let iters = list_of(it.a)
+    let n = iters.extent().len / 2
+    if n == 0 { return DONE }
+    let results = vm.array_new(0, n)?
+    for i in 0..n {
+        let iter = iters.element(2 *% i).get()
+        var v = DONE
+        if iter != EMPTY {
+            v = step_by(mut vm, iter, iters.element(2 *% i +% 1).get()) catch {
+                e => {
+                    iters.element(2 *% i).set(EMPTY)
+                    fail all_abandon(mut vm, iters, e)
+                }
+            }
+            if v == DONE {
+                iters.element(2 *% i).set(EMPTY)
+                match it.index {
+                    SHORTEST => {
+                        all_close(mut vm, iters, None)?
+                        return DONE
+                    }
+                    STRICT => {
+                        zip_end(mut vm, iters, i, n)?
+                        return DONE
+                    }
+                    _ => {}
+                }
+                if !zip_open(iters, n) { return DONE }
+            }
+        }
+        vm.array_push(results, if v == DONE { list_of(it.b).element(i).get() } else { v })?
+    }
+    if it.c == UNDEFINED { return results.value() }
+    let keys = list_of(it.c)
+    let out = vm.object_new(Link.none(), min(n, 8) as usize)?
+    for i in 0..n {
+        let key = vm.to_key(keys.element(i).get())?
+        vm.create_data(out, key, results.element(i).get())?
+    }
+    out.value()
+}
+
+fn zip_open(iters: Gc<Object>, n: u32) -> bool {
+    for i in 0..n { if iters.element(2 *% i).get() != EMPTY { return true } }
+    false
+}
+
+fn zip_end(mut vm: Vm, iters: Gc<Object>, first: u32, n: u32)
+    fails Thrown
+{
+    var uneven = first != 0
+    if !uneven {
+        for i in 1..n {
+            let (iter, next) = (iters.element(2 *% i).get(), iters.element(2 *% i +% 1).get())
+            let v = step_by(mut vm, iter, next, true) catch {
+                e => {
+                    iters.element(2 *% i).set(EMPTY)
+                    fail all_abandon(mut vm, iters, e)
+                }
+            }
+            if v != DONE {
+                uneven = true
+                break
+            }
+            iters.element(2 *% i).set(EMPTY)
+        }
+    }
+    if uneven {
+        let wrong = type_error(mut vm, "Iterator.zip: iterators have different lengths")
+        fail all_abandon(mut vm, iters, wrong)
+    }
+}
+
+fn helper_close(mut vm: Vm, it: Gc<Cursor>)
+    fails Thrown
+{
+    match it.sub {
+        CHAINED => {
+            if it.b != UNDEFINED { iterator_close(mut vm, it.b)? }
+            return
+        }
+        ZIPPED => return all_close(mut vm, list_of(it.a), None)?
+        FLATTENED => {
+            let inner = list_of(it.c).element(INNER).get()
+            if inner != EMPTY {
+                iterator_close(mut vm, inner) catch { e => fail abandoned(mut vm, it.a, e) }
+            }
+        }
+        _ => {}
+    }
+    if it.a != UNDEFINED { iterator_close(mut vm, it.a)? }
+}
+
+fn received_as(mut vm: Vm, this: Value, least: u8, message: str) -> Gc<Cursor>
+    fails Thrown
+{
+    if this.of_kind<Cursor>(ITERATOR_KIND) is Some(it) {
+        if it.sub == least || least == MAPPED && it.sub > MAPPED { return it }
+    }
+    fail type_error(mut vm, message, this)
+}
+
+fn helper_return(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let it = received_as(mut vm, this, MAPPED, "return method called on incompatible receiver %")?
+    if it.state == RUNNING { fail type_error(mut vm, "Iterator helper is already running") }
+    if it.state != COMPLETED {
+        it.now().state = if it.state == START { COMPLETED } else { RUNNING }
+        let closed = try helper_close(mut vm, it)
+        helper_finish(it)
+        closed?
+    }
+    outcome(mut vm, UNDEFINED, true)?
+}
+
+fn with_callback<const SUB: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    let of = received_with(mut vm, this, f)?
+    let c = if SUB == FLATTENED { vm.array_of([f, EMPTY, EMPTY])?.value() } else { f }
+    helper_new(mut vm, SUB, of, c, 0)?
+}
+
+fn limit_of(mut vm: Vm, limit: Value) -> i64
+    fails Thrown
+{
+    let f = vm.to_number(limit)?
+    if !(f > -1.0) || f > SAFE_MOST && f - f == 0.0 {
+        fail range_error(mut vm, "% is out of range", limit)
+    }
+    if f > SAFE_MOST { FOREVER } else { f as i64 }
+}
+
+fn with_limit<const SUB: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    received(mut vm, this)?
+    let n = limit_of(mut vm, arg(args, 0)) catch { e => fail abandoned(mut vm, this, e) }
+    let of = iterate_direct(mut vm, this)?
+    helper_new(mut vm, SUB, of, UNDEFINED, n)?
+}
+
+fn size_of(mut vm: Vm, size: Value) -> i64
+    fails Thrown
+{
+    let f = size.as_number() else { 0.5 }
+    if !fits(f) { fail type_error(mut vm, "% is not an integer", size) }
+    if f < 1.0 || f > 4294967295.0 { fail range_error(mut vm, "% is out of range", size) }
+    f as i64
+}
+
+fn chunks(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    received(mut vm, this)?
+    let n = size_of(mut vm, arg(args, 0)) catch { e => fail abandoned(mut vm, this, e) }
+    let of = iterate_direct(mut vm, this)?
+    helper_new(mut vm, CHUNKED, of, UNDEFINED, n)?
+}
+
+fn says(mut vm: Vm, v: Value, word: str) -> bool
+    fails Thrown
+{
+    let Some(s) = v.string() else { return false }
+    let t = text_of_bytes(mut vm, word.bytes())?
+    equal(mut vm, s, t)?
+}
+
+fn window_kind(mut vm: Vm, undersized: Value) -> u8
+    fails Thrown
+{
+    if says(mut vm, undersized, "allow-partial")? { return WINDOWED_PARTLY }
+    if undersized != UNDEFINED && !says(mut vm, undersized, "only-full")? {
+        fail type_error(mut vm, "% is not a valid undersized option", undersized)
+    }
+    WINDOWED
+}
+
+fn windows(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    received(mut vm, this)?
+    let n = size_of(mut vm, arg(args, 0)) catch { e => fail abandoned(mut vm, this, e) }
+    let sub = window_kind(mut vm, arg(args, 1)) catch { e => fail abandoned(mut vm, this, e) }
+    let of = iterate_direct(mut vm, this)?
+    let window = vm.array_new(0, max(min(n, FEW), 0) as u32)?
+    helper_new(mut vm, sub, of, window.value(), n)?
+}
+
+fn to_array(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    received(mut vm, this)?
+    let of = iterate_direct(mut vm, this)?
+    let list = vm.array_new(0)?
+    iterate_append(mut vm, list, of)?
+    list.value()
+}
+
+fn walked<const HOW: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, arg(args, 0), HOW)?
+}
+
+fn walk(mut vm: Vm, this: Value, f: Value, how: u8) -> Value
+    fails Thrown
+{
+    let of = received_with(mut vm, this, f)?
+    let by = callback_open(mut vm, f, UNDEFINED, 2)?
+    let got = try walk_on(mut vm, of, by, how)
+    by.close(mut vm)
+    got?
+}
+
+fn walk_on(mut vm: Vm, of: Iterate, by: Callback, how: u8) -> Value
+    fails Thrown
+{
+    var i = 0i64
+    loop {
+        let v = step(mut vm, of)?
+        if v == DONE {
+            return if how == SOME || how == EVERY { Value.bool(how == EVERY) } else { UNDEFINED }
+        }
+        let said = by.pair(mut vm, v, Value.long(i)) catch {
+            e => fail abandoned(mut vm, of.iterator, e)
+        }
+        if how != EACH && said.truthy() != (how == EVERY) {
+            iterator_close(mut vm, of.iterator)?
+            return if how == FIND { v } else { Value.bool(how == SOME) }
+        }
+        i +%= 1
+    }
+}
+
+fn reduce(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    let of = received_with(mut vm, this, f)?
+    var so_far = arg(args, 1)
+    if args.len < 2 {
+        so_far = step(mut vm, of)?
+        if so_far == DONE {
+            fail type_error(mut vm, "Reduce of a done iterator with no initial value")
+        }
+    }
+    let by = callback_open(mut vm, f, UNDEFINED, 3)?
+    let got = try reduce_on(mut vm, of, by, so_far, (args.len < 2) as i64)
+    by.close(mut vm)
+    got?
+}
+
+fn reduce_on(mut vm: Vm, of: Iterate, by: Callback, first: Value, from: i64) -> Value
+    fails Thrown
+{
+    var so_far = first
+    var i = from
+    loop {
+        let v = step(mut vm, of)?
+        if v == DONE { return so_far }
+        so_far = by.three(mut vm, so_far, v, Value.long(i)) catch {
+            e => fail abandoned(mut vm, of.iterator, e)
+        }
+        i +%= 1
+    }
+}
+
+fn skip_of(mut vm: Vm, skipped: Value) -> f64
+    fails Thrown
+{
+    if skipped == UNDEFINED { return 0.0 }
+    let f = skipped.as_number() else { 0.5 }
+    if !fits(f) && f.abs() <= F64_MOST || f != f {
+        fail type_error(mut vm, "% is not an integer", skipped)
+    }
+    if f < 0.0 || f > SAFE_MOST && fits(f) {
+        fail range_error(mut vm, "% is out of range", skipped)
+    }
+    f
+}
+
+fn includes(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    received(mut vm, this)?
+    var skip = skip_of(mut vm, arg(args, 1)) catch { e => fail abandoned(mut vm, this, e) }
+    let wanted = arg(args, 0)
+    let of = iterate_direct(mut vm, this)?
+    loop {
+        let v = step(mut vm, of)?
+        if v == DONE { return Value.bool(false) }
+        if skip > 0.0 {
+            skip -= 1.0
+        } else if vm.same_value_zero(v, wanted)? {
+            iterator_close(mut vm, this)?
+            return Value.bool(true)
+        }
+    }
+}
+
+fn join(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    received(mut vm, this)?
+    let v = arg(args, 0)
+    let between = if v == UNDEFINED {
+        char_text(mut vm, b',' as u16)?
+    } else {
+        vm.to_text(v) catch { e => fail abandoned(mut vm, this, e) }
+    }
+    let of = iterate_direct(mut vm, this)?
+    var out = Builder {}
+    var first = true
+    loop {
+        let v = step(mut vm, of)?
+        if v == DONE { break }
+        if !first { out.text(mut vm, between)? }
+        first = false
+        if v.is_nullish() { continue }
+        let s = vm.to_text(v) catch { e => fail abandoned(mut vm, this, e) }
+        out.text(mut vm, s)?
+    }
+    out.finish(mut vm)?.value()
+}
+
+fn dispose(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let key = vm.names.return_
+    let f = get_method(mut vm, this, key)?
+    if f != UNDEFINED { call(mut vm, f, this, [])? }
+    UNDEFINED
+}
+
+pub fn wrap_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if native_low(vm) { fail too_deep(mut vm) }
+    step_by(mut vm, it.a, it.c)?
+}
+
+fn wrapped(mut vm: Vm, this: Value) -> Gc<Cursor>
+    fails Thrown
+{
+    let message = "Wrapped iterator method called on incompatible receiver %"
+    received_as(mut vm, this, WRAPPED, message)?
+}
+
+fn wrap_next(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let it = wrapped(mut vm, this)?
+    call(mut vm, it.b, it.a, [])?
+}
+
+fn wrap_return(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let it = wrapped(mut vm, this)?
+    let key = vm.names.return_
+    let f = get_method(mut vm, it.a, key)?
+    if f == UNDEFINED { return outcome(mut vm, UNDEFINED, true)? }
+    call(mut vm, f, it.a, [])?
+}
+
+fn flattened(mut vm: Vm, v: Value, texts: bool) -> Iterate
+    fails Thrown
+{
+    if !v.is_object() && !(texts && v.is_string()) {
+        fail type_error(mut vm, "% is not an object", v)
+    }
+    let key = vm.names.Symbol_iterator
+    let f = get_method(mut vm, v, key)?
+    let iter = if f == UNDEFINED { v } else { call(mut vm, f, v, [])? }
+    if !iter.is_object() { fail type_error(mut vm, "% is not an object", iter) }
+    iterate_direct(mut vm, iter)?
+}
+
+fn descends(vm: Vm, v: Value) -> bool {
+    var at = v.object()
+    while at is Some(o) {
+        at = vm.proto_of(o).get()
+        if at is Some(p) && p.bits == vm.protos.iterator.bits { return true }
+    }
+    false
+}
+
+fn from(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let of = flattened(mut vm, arg(args, 0), true)?
+    if descends(vm, of.iterator) { return of.iterator }
+    let above = vm.protos.wrap_for_iterator
+    let it = cursor_new(mut vm, above, WRAPPED, of.iterator)?
+    it.now().c = of.next
+    let key = vm.names.next
+    it.now().b = if of.next.is_int() { vm.get(of.iterator, key)? } else { of.next }
+    it.value()
+}
+
+fn concat(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let items = vm.array_new(0, (2 *% args.len) as u32)?
+    let key = vm.names.Symbol_iterator
+    for v in args {
+        if !v.is_object() { fail type_error(mut vm, "% is not an object", v) }
+        let f = get_method(mut vm, v, key)?
+        if f == UNDEFINED { fail not_iterable(mut vm, v) }
+        vm.array_push(items, v)?
+        vm.array_push(items, f)?
+    }
+    helper_new(
+        mut vm,
+        CHAINED,
+        Iterate { iterator: items.value(), next: UNDEFINED },
+        UNDEFINED,
+        0
+    )?
+}
+
+fn zip_options(mut vm: Vm, args: [Value]) -> (i64, Value)
+    fails Thrown
+{
+    let (iterables, options) = (arg(args, 0), arg(args, 1))
+    if !iterables.is_object() { fail type_error(mut vm, "% is not an object", iterables) }
+    if options == UNDEFINED { return (SHORTEST, UNDEFINED) }
+    if !options.is_object() { fail type_error(mut vm, "% is not an object", options) }
+    let key = vm.names.mode
+    let mode = vm.get(options, key)?
+    if mode == UNDEFINED || says(mut vm, mode, "shortest")? { return (SHORTEST, UNDEFINED) }
+    if says(mut vm, mode, "strict")? { return (STRICT, UNDEFINED) }
+    if !says(mut vm, mode, "longest")? { fail type_error(mut vm, "% is not a valid mode", mode) }
+    let key = vm.key_of_bytes(b"padding")?
+    let padding = vm.get(options, key)?
+    if padding != UNDEFINED && !padding.is_object() {
+        fail type_error(mut vm, "% is not an object", padding)
+    }
+    (LONGEST, padding)
+}
+
+fn opened(mut vm: Vm, v: Value) -> Iterate
+    fails Thrown
+{
+    let key = vm.names.Symbol_iterator
+    let f = get_method(mut vm, v, key)?
+    if f == UNDEFINED { fail not_iterable(mut vm, v) }
+    let iter = call(mut vm, f, v, [])?
+    if !iter.is_object() { fail type_error(mut vm, "% is not an object", iter) }
+    iterate_direct(mut vm, iter)?
+}
+
+fn record(mut vm: Vm, iters: Gc<Object>, of: Iterate)
+    fails Thrown
+{
+    vm.array_push(iters, of.iterator)?
+    vm.array_push(iters, of.next)?
+}
+
+fn zip_collect(mut vm: Vm, iterables: Value, iters: Gc<Object>)
+    fails Thrown
+{
+    let from = opened(mut vm, iterables)?
+    loop {
+        let v = step(mut vm, from) catch { e => fail all_abandon(mut vm, iters, e) }
+        if v == DONE { return }
+        let of = flattened(mut vm, v, false) catch {
+            e => {
+                let wrong = all_abandon(mut vm, iters, e)
+                fail abandoned(mut vm, from.iterator, wrong)
+            }
+        }
+        record(mut vm, iters, of)?
+    }
+}
+
+fn zip_padding(mut vm: Vm, padding: Value, n: u32) -> Value
+    fails Thrown
+{
+    let list = vm.array_new(0, n)?
+    var from: Iterate? = if padding == UNDEFINED { None } else { Some(opened(mut vm, padding)?) }
+    for _ in 0..n {
+        var v = DONE
+        if from is Some(it) {
+            v = step(mut vm, it)?
+            if v == DONE { from = None }
+        }
+        vm.array_push(list, if v == DONE { UNDEFINED } else { v })?
+    }
+    if from is Some(it) { iterator_close(mut vm, it.iterator)? }
+    list.value()
+}
+
+fn zip(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (mode, padding) = zip_options(mut vm, args)?
+    let iters = vm.array_new(0)?
+    zip_collect(mut vm, arg(args, 0), iters)?
+    var pads = UNDEFINED
+    if mode == LONGEST {
+        let n = iters.extent().len / 2
+        pads = zip_padding(mut vm, padding, n) catch { e => fail all_abandon(mut vm, iters, e) }
+    }
+    helper_new(
+        mut vm,
+        ZIPPED,
+        Iterate { iterator: iters.value(), next: pads },
+        UNDEFINED,
+        mode
+    )?
+}
+
+fn put_past(mut vm: Vm, this: Value, key: Key, v: Value) -> Value
+    fails Thrown
+{
+    let Some(o) = this.object() else { fail type_error(mut vm, "% is not an object", this) }
+    if o.bits == vm.protos.iterator.bits {
+        fail type_error(mut vm, "Cannot assign to this property on Iterator.prototype")
+    }
+    if vm.get_own(o, key)? is Some(_) {
+        vm.set(this, key, v)?
+    } else {
+        vm.create_data(o, key, v)?
+    }
+    UNDEFINED
+}
+
+fn constructor_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value { bits: vm.ctors.iterator.bits }
+}
+
+fn constructor_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    put_past(mut vm, this, vm.names.constructor, arg(args, 0))?
+}
+
+fn tag_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    text_of_bytes(mut vm, b"Iterator")?.value()
+}
+
+fn tag_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    put_past(mut vm, this, vm.names.Symbol_toStringTag, arg(args, 0))?
 }

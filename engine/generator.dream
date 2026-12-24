@@ -1,3 +1,4 @@
+use builtin_weak.registry_clean
 use async_generator.{async_finish, async_job, async_yield}
 use bytecode.{Ins, Op}
 use calls.{
@@ -708,6 +709,8 @@ fn job_run(mut vm: Vm, job: Job, r: Regs)
     let rejected = job.what() == Rejected
     if job.what() == Callback {
         call(mut vm, cell.value(), UNDEFINED, [])?
+    } else if job.what() == Cleanup {
+        registry_clean(mut vm, cell.to())?
     } else if cell.kind == ASYNC_GENERATOR {
         return async_job(mut vm, cell.to(), r, v, rejected)?
     } else if cell.kind == GENERATOR {

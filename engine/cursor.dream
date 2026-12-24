@@ -1,6 +1,7 @@
 use calls.call
 use gc.alloc
 use builtin_array.array_step
+use builtin_iterator.{helper_step, wrap_step}
 use builtin_map.{map_step, set_step}
 use builtin_string.string_step
 use elements.nothing
@@ -26,8 +27,18 @@ pub const SET_ENTRIES: u8 = 7
 pub const STRING_POINTS: u8 = 8
 pub const REGEXP_MATCHES: u8 = 9
 pub const WRAPPED: u8 = 10
-pub const HELPED: u8 = 11
-pub const FROM_SYNC: u8 = 12
+pub const FROM_SYNC: u8 = 11
+pub const MAPPED: u8 = 12
+pub const FILTERED: u8 = 13
+pub const TAKEN: u8 = 14
+pub const DROPPED: u8 = 15
+pub const FLATTENED: u8 = 16
+pub const CHAINED: u8 = 17
+pub const ZIPPED: u8 = 18
+pub const CHUNKED: u8 = 19
+pub const WINDOWED: u8 = 20
+pub const WINDOWED_PARTLY: u8 = 21
+pub const HELPERS_END: u8 = 22
 pub const SUBS: usize = 32
 
 pub const DONE: Value = EMPTY
@@ -57,6 +68,10 @@ comptime fn families() -> [Family; SUBS] {
         t[sub as usize] = Family { next: quick.SET_NEXT, step: set_step }
     }
     t[STRING_POINTS as usize] = Family { next: quick.STRING_NEXT, step: string_step }
+    t[WRAPPED as usize] = Family { next: quick.WRAP_NEXT, step: wrap_step }
+    for sub in MAPPED..HELPERS_END {
+        t[sub as usize] = Family { next: quick.HELPER_NEXT, step: helper_step }
+    }
     t
 }
 

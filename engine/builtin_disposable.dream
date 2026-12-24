@@ -1,21 +1,415 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use builtin_error.new_suppressed_error
+use bytecode.Ins
+use calls.{call, op_unwind}
+use callback.require_callable
+use frame.Regs
+use function.proto_from
+use gc.barrier
+use iterate.get_method
+use layout.{
+    DISPOSABLE_STACK as STACK_KIND, Disposables, Gc, Object, Promise, Reaction, Thrown
+}
+use native.{Member, arg, getter, method, same, tag}
+use promise.{
+    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve,
+    promise_settle, reaction_new
+}
+use protos
+use step.{go, jump, op, slow, sync}
+use throw.{reference_error, type_error}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-pub const DISPOSABLE_STACK: [Member; 0] = []
+pub const DISPOSABLE_STACK: [Member; 8] = [
+    method("adopt", 2, adopt<false>),
+    method("defer", 1, defer_to<false>),
+    method("dispose", 0, dispose),
+    method("move", 0, move_out<false>),
+    method("use", 1, take_up<false>),
+    getter("disposed", disposed<false>),
+    same("@@dispose", "dispose"),
+    tag("DisposableStack")
+]
+
+pub const ASYNC_DISPOSABLE_STACK: [Member; 8] = [
+    method("adopt", 2, adopt<true>),
+    method("defer", 1, defer_to<true>),
+    method("disposeAsync", 0, dispose_async),
+    method("move", 0, move_out<true>),
+    method("use", 1, take_up<true>),
+    getter("disposed", disposed<true>),
+    same("@@asyncDispose", "disposeAsync"),
+    tag("AsyncDisposableStack")
+]
+
 pub const DISPOSABLE_STACK_CTOR: [Member; 0] = []
-pub const ASYNC_DISPOSABLE_STACK: [Member; 0] = []
 pub const ASYNC_DISPOSABLE_STACK_CTOR: [Member; 0] = []
+
+const METHOD: i32 = 0
+const METHOD_SYNC: i32 = 1
+const METHOD_UNHEARD: i32 = 2
+const ADOPTED: i32 = 3
+const DEFERRED: i32 = 4
+const AWAIT_ONLY: i32 = 5
+const SLOTS: u32 = 3
+
+const NO_AWAIT: i32 = 0
+const NEEDED: i32 = 1
+const AWAITED: i32 = 2
+
+struct Resource {
+    kind: i32
+    value: Value
+    method: Value
+}
+
+fn stack_new(mut vm: Vm, target: Value, waits: bool) -> Value
+    fails Thrown
+{
+    let i = if waits { protos.ASYNC_DISPOSABLE_STACK } else { protos.DISPOSABLE_STACK }
+    let fallback = vm.protos.at(i)
+    let proto = proto_from(mut vm, target, fallback)?
+    let s = vm.object_of_kind(STACK_KIND, 32, proto)?.to<Disposables>()
+    s.now().waits = waits
+    let list = vm.array_new(0)?
+    s.now().resources = list.link()
+    s.value()
+}
 
 pub fn disposable_stack_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    stack_new(mut vm, this, false)?
 }
 
 pub fn async_disposable_stack_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    stack_new(mut vm, this, true)?
+}
+
+fn stack_of(mut vm: Vm, this: Value, waits: bool) -> Gc<Disposables>
+    fails Thrown
+{
+    if this.of_kind<Disposables>(STACK_KIND) is Some(s) && s.waits == waits { return s }
+    let message = if waits { "% is not an AsyncDisposableStack" } else { "% is not a DisposableStack" }
+    fail type_error(mut vm, message, this)
+}
+
+fn active(mut vm: Vm, this: Value, waits: bool) -> Gc<Object>
+    fails Thrown
+{
+    let s = stack_of(mut vm, this, waits)?
+    if s.resources.get() is Some(list) && !s.disposed { return list }
+    fail reference_error(mut vm, "Stack has already been disposed")
+}
+
+fn push(mut vm: Vm, list: Gc<Object>, x: Resource)
+    fails Thrown
+{
+    for v in [Value.int(x.kind), x.value, x.method] { vm.array_push(list, v)? }
+}
+
+fn pop(list: Gc<Object>) -> Resource? {
+    let n = list.extent().len
+    if n < SLOTS { return None }
+    let at = n - SLOTS
+    let kind = list.element(at).get().to_int()
+    let x = Resource { kind, value: list.element(at + 1).get(), method: list.element(at + 2).get() }
+    for i in at..n { list.element(i).set(EMPTY) }
+    list.extent().now().len = at
+    Some(x)
+}
+
+fn add(mut vm: Vm, list: Gc<Object>, v: Value, waits: bool)
+    fails Thrown
+{
+    if v.is_nullish() {
+        if waits {
+            push(mut vm, list, Resource { kind: AWAIT_ONLY, value: UNDEFINED, method: UNDEFINED })?
+        }
+        return
+    }
+    if !v.is_object() { fail type_error(mut vm, "% is not an object", v) }
+    var kind = if waits { METHOD } else { METHOD_SYNC }
+    var f = UNDEFINED
+    if waits { f = get_method(mut vm, v, vm.names.Symbol_asyncDispose)? }
+    if f == UNDEFINED {
+        if waits { kind = METHOD_UNHEARD }
+        f = get_method(mut vm, v, vm.names.Symbol_dispose)?
+    }
+    if f == UNDEFINED { fail type_error(mut vm, "% is not disposable", v) }
+    push(mut vm, list, Resource { kind, value: v, method: f })?
+}
+
+fn release(mut vm: Vm, x: Resource) -> Value
+    fails Thrown
+{
+    match x.kind {
+        ADOPTED => call(mut vm, x.method, UNDEFINED, [x.value])?
+        DEFERRED => call(mut vm, x.method, UNDEFINED, [])?
+        AWAIT_ONLY => UNDEFINED
+        _ => call(mut vm, x.method, x.value, [])?
+    }
+}
+
+fn joined(mut vm: Vm, pending: Value, error: Value) -> Value
+    fails Thrown
+{
+    if pending == EMPTY { error } else { new_suppressed_error(mut vm, error, pending)? }
+}
+
+fn rejected_with(mut vm: Vm, reason: Value) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    promise_settle(mut vm, p, reason, true)?
+    p.value()
+}
+
+fn take_up<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let list = active(mut vm, this, WAITS)?
+    let v = arg(args, 0)
+    add(mut vm, list, v, WAITS)?
+    v
+}
+
+fn adopt<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let list = active(mut vm, this, WAITS)?
+    let (value, method) = (arg(args, 0), arg(args, 1))
+    require_callable(mut vm, method)?
+    push(mut vm, list, Resource { kind: ADOPTED, value, method })?
+    value
+}
+
+fn defer_to<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let list = active(mut vm, this, WAITS)?
+    let method = arg(args, 0)
+    require_callable(mut vm, method)?
+    push(mut vm, list, Resource { kind: DEFERRED, value: UNDEFINED, method })?
+    UNDEFINED
+}
+
+fn move_out<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let list = active(mut vm, this, WAITS)?
+    let empty = vm.array_new(0)?
+    let moved = stack_new(mut vm, UNDEFINED, WAITS)?
+    Gc<Disposables>.at(moved.bits).now().resources = list.link()
+    let s: Gc<Disposables> = Gc.at(this.bits)
+    s.now().disposed = true
+    s.now().resources = empty.link()
+    barrier(mut vm, s.cell(), empty.value())
+    moved
+}
+
+fn disposed<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(stack_of(mut vm, this, WAITS)?.disposed)
+}
+
+fn dispose(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = stack_of(mut vm, this, false)?
+    if s.disposed { return UNDEFINED }
+    let Some(list) = s.resources.get() else { return UNDEFINED }
+    s.now().disposed = true
+    var pending = EMPTY
+    while pop(list) is Some(x) {
+        if try release(mut vm, x) is Err(_) {
+            let error = exception_take(mut vm)
+            pending = joined(mut vm, pending, error)?
+        }
+    }
+    if pending == EMPTY { return UNDEFINED }
+    vm.exception = pending
+    fail Thrown {}
+}
+
+fn dispose_await(mut vm: Vm, p: Gc<Promise>, list: Gc<Object>, pending: Value, v: Value)
+    fails Thrown
+{
+    let target = await_target(mut vm, v)?
+    let r = reaction_new(mut vm, dispose_on, p.cell().link(), pending, list.value())?
+    await_on(mut vm, target, v, r.cell())?
+}
+
+fn dispose_on(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let pending = if rejected { joined(mut vm, r.first, v)? } else { r.first }
+    advance(mut vm, Gc.at(r.target.bits), Gc.at(r.second.bits), pending, true)?
+}
+
+fn advance(mut vm: Vm, p: Gc<Promise>, list: Gc<Object>, before: Value, awaited: bool)
+    fails Thrown
+{
+    var pending = before
+    var needed = false
+    while pop(list) is Some(x) {
+        if x.kind == AWAIT_ONLY {
+            needed = true
+            continue
+        }
+        if try step_out(mut vm, p, list, pending, x) is Ok(_) { return }
+        let error = exception_take(mut vm)
+        pending = joined(mut vm, pending, error)?
+    }
+    if needed && !awaited { return dispose_await(mut vm, p, list, pending, UNDEFINED)? }
+    if pending == EMPTY {
+        promise_settle(mut vm, p, UNDEFINED, false)?
+    } else {
+        promise_settle(mut vm, p, pending, true)?
+    }
+}
+
+fn step_out(mut vm: Vm, p: Gc<Promise>, list: Gc<Object>, pending: Value, x: Resource)
+    fails Thrown
+{
+    let got = result_of(mut vm, x)?
+    dispose_await(mut vm, p, list, pending, got)?
+}
+
+fn result_of(mut vm: Vm, x: Resource) -> Value
+    fails Thrown
+{
+    let got = try release(mut vm, x)
+    if x.kind != METHOD_UNHEARD { return got? }
+    if got is Ok(_) { return UNDEFINED }
+    let error = exception_take(mut vm)
+    rejected_with(mut vm, error)?
+}
+
+fn dispose_async(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    let s = stack_of(mut vm, this, true) catch {
+        _ => {
+            promise_reject(mut vm, p)?
+            return p.value()
+        }
+    }
+    if s.resources.get() is Some(list) && !s.disposed {
+        s.now().disposed = true
+        advance(mut vm, p, list, EMPTY, false)?
+    } else {
+        promise_settle(mut vm, p, UNDEFINED, false)?
+    }
+    p.value()
+}
+
+fn returned(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    promise_settle(mut vm, Gc.at(r.target.bits), if rejected { v } else { UNDEFINED }, rejected)?
+}
+
+fn return_awaited(mut vm: Vm, p: Gc<Promise>, this: Value)
+    fails Thrown
+{
+    let f = get_method(mut vm, this, vm.names.return_)?
+    if f == UNDEFINED { return promise_settle(mut vm, p, UNDEFINED, false)? }
+    let v = call(mut vm, f, this, [])?
+    let target = await_target(mut vm, v)?
+    let r = reaction_new(mut vm, returned, p.cell().link(), UNDEFINED, UNDEFINED)?
+    await_on(mut vm, target, v, r.cell())?
+}
+
+pub fn async_iterator_dispose(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    if try return_awaited(mut vm, p, this) is Err(_) { promise_reject(mut vm, p)? }
+    p.value()
+}
+
+@op
+@noinline
+pub fn op_using_open() { slow! { using_open(mut vm, r.above(i.a() as u64)) } }
+
+fn using_open(mut vm: Vm, s: Regs)
+    fails Thrown
+{
+    s.put(0, vm.array_new(0)?.value())
+    s.put(1, EMPTY)
+    s.put(2, Value.int(NO_AWAIT))
+}
+
+@op
+@noinline
+pub fn op_using_add() {
+    slow! { add(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b()), i.x() != 0) }
+}
+
+@op
+@noinline
+pub fn op_using_fail() { slow! { using_fail(mut vm, r.above(i.a() as u64), r.get(i.b())) } }
+
+fn using_fail(mut vm: Vm, s: Regs, error: Value)
+    fails Thrown
+{
+    s.put(1, joined(mut vm, s.get(1), error)?)
+}
+
+@op
+@noinline
+pub fn op_using_step() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try using_step(mut vm, i, r) {
+        Ok(by) => {
+            let pc = pc.jump(by)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn using_step(mut vm: Vm, i: Ins, r: Regs) -> i64
+    fails Thrown
+{
+    let s = r.above(i.a() as u64)
+    let list: Gc<Object> = Gc.at(s.get(0).bits)
+    loop {
+        let n = list.extent().len
+        let waits = s.get(2).to_int()
+        if waits == NEEDED &&
+            (n < SLOTS || list.element(n - SLOTS).get() == Value.int(METHOD_SYNC))
+        {
+            s.put(2, Value.int(NO_AWAIT))
+            r.set(i.b(), UNDEFINED)
+            return i.far_c()
+        }
+        let Some(x) = pop(list) else { break }
+        if x.kind == AWAIT_ONLY {
+            if waits == NO_AWAIT { s.put(2, Value.int(NEEDED)) }
+            continue
+        }
+        match try result_of(mut vm, x) {
+            Ok(v) => {
+                if x.kind == METHOD_SYNC { continue }
+                s.put(2, Value.int(AWAITED))
+                r.set(i.b(), v)
+                return i.far_c()
+            }
+            Err(_) => {
+                let error = exception_take(mut vm)
+                using_fail(mut vm, s, error)?
+            }
+        }
+    }
+    let pending = s.get(1)
+    if pending == EMPTY { return 0 }
+    vm.exception = pending
+    fail Thrown {}
 }
