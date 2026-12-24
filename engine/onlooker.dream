@@ -1,0 +1,484 @@
+use bytecode.{Ins, OPS, Op, Operand, SHAPES}
+use calls.{RESUMED_END, exit_code}
+use frame.{Pc, Regs, Table, table_of}
+use key.Key
+use layout.{
+    BOOLEAN, Box, Code, FUNCTION, Gc, HOST, Link, Mega, NUMBER, Object, PropEntry, PropTable, SHAPE,
+    SHAPE_DICTIONARY, SHAPE_UNBUILT, STRING, SYMBOL, Shape
+}
+use property.{
+    MEGAS, OWN, at_offset, entry, offset_of, receiver_id, shape_in, tag_of, undefined_slot
+}
+use shape.{ACCESSOR, PLAIN, WRITABLE}
+use step.{HANDLERS, Handler, callee_of, op}
+use table.TABLE
+use value.{EMPTY, NOT_CELL, TAG_INT, Value}
+use vm.Vm
+
+const AFTER: u64 = HANDLERS as u64
+const BEFORE: u64 = AFTER + 1
+const FRAME: u64 = AFTER + 2
+const GIVEN: u64 = AFTER + 3
+const FOUND: u64 = AFTER + 4
+const INSIDE: u64 = AFTER + 5
+const TURNS: u64 = AFTER + 6
+const KEPT: u64 = AFTER + 7
+pub const ROOM: usize = HANDLERS + 8
+const BETWEEN: u64 = 1 << 16
+
+const FROM_LEFT: usize = 1
+const FROM_RIGHT: usize = 2
+
+pub struct Onlooker { seen: Table<Handler> }
+
+impl Onlooker {
+    pub fn given(self) -> u64 { self.seen.word(GIVEN) }
+    pub fn found(self) -> u64 { self.seen.word(FOUND) }
+    pub fn kept(self) -> u64 { self.seen.word(KEPT) }
+    pub fn inside(self) -> u64 { self.seen.word(INSIDE) }
+}
+
+const LOOKS: [Handler; 4] = [
+    Handler { run: looked<0> },
+    Handler { run: looked<1> },
+    Handler { run: looked<2> },
+    Handler { run: looked<3> }
+]
+
+pub fn onlooker_open(mut vm: Vm, mut room: [u64]) -> Onlooker
+    requires room.len >= ROOM
+{
+    let seen = Table<Handler> { at: table_of(room).at }
+    let looks = table_of(LOOKS)
+    for i in 0..HANDLERS as u64 { seen.put_word(i, looks.word(i / 256)) }
+    for i in AFTER..ROOM as u64 { seen.put_word(i, 0) }
+    vm.handlers = seen
+    Onlooker { seen }
+}
+
+@op
+fn looked<const MARK: usize>() {
+    look(vm, i, pc, r, k, d, MARK, last, acc.to_bits())
+    if t != TAG_INT || m != NOT_CELL { panic("a constant register was lost") }
+    let at = i.bits % 256 + MARK as u64 * 256
+    become table_of(TABLE).entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+}
+
+fn count(d: Table<Handler>, what: u64) { d.put_word(what, d.word(what) + 1) }
+
+pub fn plain(op: Op) -> Op {
+    match op {
+        GetPropInline | GetPropOOL | GetPropProto | GetPropPoly | GetPropMega | GetPropPrim |
+            GetPropGetter => GetProp
+        SetPropInline | SetPropOOL | SetPropAdd | SetPropPoly | SetPropSetter => SetProp
+        GetGlobalBox | GetGlobalConst => GetGlobal
+        SetGlobalBox => SetGlobal
+        GetModBox => GetMod
+        SetModBox => SetMod
+        GetElemI8 | GetElemU8 | GetElemI16 | GetElemU16 | GetElemI32 | GetElemU32 | GetElemF16 |
+            GetElemF32 | GetElemF64 => GetElem
+        SetElemU8 | SetElemU8C | SetElemU16 | SetElemU32 | SetElemF16 | SetElemF32 | SetElemF64 => {
+            SetElem
+        }
+        _ => op
+    }
+}
+
+fn is_register(kind: Operand) -> bool {
+    kind == Reg || kind == Input || kind == Maybe || kind == Boxed || kind == Result
+}
+
+pub fn takes(op: Op, mark: usize) -> bool {
+    match op {
+        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
+            mark == FROM_LEFT || mark == FROM_RIGHT
+        }
+        AddI | SubI | BitAndI | ShrI | ShlI | GetPropInline | GetPropOOL | GetPropProto => {
+            mark == FROM_LEFT
+        }
+        _ => false
+    }
+}
+
+@noinline
+fn look(
+    vm: Vm,
+    i: Ins,
+    pc: Pc,
+    r: Regs,
+    k: Regs,
+    d: Table<Handler>,
+    mark: usize,
+    last: Value,
+    acc: u64
+) {
+    if acc >> 48 >= 0xfffc { panic("the accumulator holds what no double is: {acc:x}") }
+    let Some(op) = i.op() else { return }
+    if mark != 0 { given(i, op, pc, r, d, mark, last) }
+    let turn = d.word(TURNS) + 1
+    d.put_word(TURNS, turn)
+    if turn % BETWEEN == 0 { d.put_word(KEPT, d.word(KEPT) + audit(vm) as u64) }
+    d.put_word(AFTER, pc.at)
+    d.put_word(BEFORE, i.bits)
+    d.put_word(FRAME, r.at)
+    if pc.at -% exit_code(0).at <= RESUMED_END + 8 { return }
+    let callee = r.link(4)
+    if callee.cell() is Some(c) && c.kind == FUNCTION {
+        let code = callee_of(r).code
+        let place = pc.at -% code.start.at
+        if place != 0 && place <= code.n_ins as u64 * 8 { inside(code, i, op, k, d) }
+    }
+    let wrong = cached(vm, i, op, pc, r, k, d)
+    if wrong != "" { panic("{op:?} {i.bits:x}: {wrong}") }
+}
+
+fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: Value) {
+    let before = Ins { bits: d.word(BEFORE) }
+    let words = SHAPES[before.op_byte() as usize].words as u64
+    let next = Pc { at: d.word(AFTER) }.on(words + 1).at
+    if next != pc.at || d.word(FRAME) != r.at {
+        panic("{op:?} was not reached from the instruction before it")
+    }
+    if r.get(before.a()) != last {
+        panic("{before.op():?} gave {last.bits:x} to {op:?} and stored something else")
+    }
+    if !takes(op, mark) { return }
+    let from = if mark == FROM_LEFT { i.b() } else { i.c() }
+    if r.get(from) != last { panic("{op:?} takes {last.bits:x} for register {from}") }
+    count(d, GIVEN)
+}
+
+fn spans(op: Op) -> bool { op == NewArray || op == ArrayPush || op == Concat || op == NewObjectLit }
+
+fn inside(code: Gc<Code>, i: Ins, op: Op, k: Regs, d: Table<Handler>) {
+    if k.at != code.k.at { panic("{op:?} sees the constants of another function") }
+    let registers = k.link(1).bits / 8
+    let shape = SHAPES[plain(op) as usize]
+    let fits = |kind: Operand, n: u16| !is_register(kind) || (n as u64) < registers
+    if !fits(shape.a, i.a()) ||
+        !fits(shape.b, if shape.wide || spans(op) && i.c() == 0 { 0 } else { i.b() }) ||
+        !fits(shape.c, if shape.wide { 0 } else { i.c() })
+    {
+        panic("{op:?} {i.bits:x} leaves a frame of {registers} registers")
+    }
+    count(d, INSIDE)
+}
+
+enum Seen {
+    Unsure
+    Nowhere
+    At(PropEntry)
+}
+
+fn shape_entry(s: Gc<Shape>, key: Key) -> Seen {
+    if s.has(SHAPE_UNBUILT) { return Unsure }
+    if s.count == 0 { return Nowhere }
+    let found = Gc<PropTable>.at(s.table.bits).find(s.count, key)
+    if found.get() is Some(e) { At(e.it()) } else { Nowhere }
+}
+
+fn own_entry(vm: Vm, o: Gc<Object>, key: Key) -> Seen { shape_entry(vm.shape_of(o), key) }
+
+fn own_place(vm: Vm, v: Value, key: Key, offset: i64) -> str {
+    let Some(o) = v.object() else { return "an own place in something else than an object" }
+    match own_entry(vm, o, key) {
+        Unsure => ""
+        Nowhere => "a place for a key that the shape does not have"
+        At(e) => if e.attrs & ACCESSOR != 0 {
+            "an accessor taken for a value"
+        } else if offset_of(o, e.slot) != offset {
+            "the place of another key"
+        } else {
+            ""
+        }
+    }
+}
+
+fn far_place(vm: Vm, v: Value, key: Key, at: u64, computed: bool) -> str {
+    let Some(o) = v.object() else { return above(vm, vm.proto_of_primitive(v), key, at, computed) }
+    if !(own_entry(vm, o, key) is Nowhere) { return "a place above for an own key" }
+    above(vm, vm.proto_of(o), key, at, computed)
+}
+
+fn above(vm: Vm, from: Link<Object>, key: Key, at: u64, computed: bool) -> str {
+    var next = from
+    while next.get() is Some(o) {
+        match own_entry(vm, o, key) {
+            Unsure => return ""
+            Nowhere => next = vm.proto_of(o)
+            At(e) => {
+                if (e.attrs & ACCESSOR != 0) != computed {
+                    return "an accessor above taken for a value"
+                }
+                return if o.slot(e.slot).at == at { "" } else { "the place of another key above" }
+            }
+        }
+    }
+    if at == undefined_slot().at && !computed { "" } else { "a place for a key that nobody has" }
+}
+
+fn own_store(vm: Vm, v: Value, key: Key, offset: i64) -> str {
+    let wrong = own_place(vm, v, key, offset)
+    if wrong != "" { return wrong }
+    let Some(o) = v.object() else { return "" }
+    if own_entry(vm, o, key) is At(e) && e.attrs & WRITABLE == 0 {
+        return "a store to what is only read"
+    }
+    ""
+}
+
+fn added(vm: Vm, v: Value, key: Key, offset: i64, next: u32) -> str {
+    let Some(o) = v.object() else { return "a property added to something else than an object" }
+    if own_entry(vm, o, key) is At(_) { return "a key added twice" }
+    let (before, after) = (vm.shape_of(o), vm.shape_at(next))
+    if after.count != before.count + 1 || after.slots != before.slots + 1 {
+        return "the next shape does not have one more"
+    }
+    if after.proto.bits != before.proto.bits { return "the next shape has another prototype" }
+    let found = Gc<PropTable>.at(after.table.bits).find(after.count, key)
+    let Some(e) = found.get() else { return "the next shape does not have the key" }
+    if e.slot != before.slots { return "the next shape has the key somewhere else" }
+    if offset_of(o, e.slot) != offset { return "the added place is another one" }
+    ""
+}
+
+fn cached(vm: Vm, i: Ins, op: Op, pc: Pc, r: Regs, k: Regs, d: Table<Handler>) -> str {
+    let writes = match op {
+        SetPropInline | SetPropOOL | SetPropAdd | SetPropPoly => true
+        GetPropInline | GetPropOOL | GetPropProto | GetPropPoly | GetPropMega | GetPropPrim => false
+        MovGetProp => return moved(vm, pc, r, k, d)
+        GetPropGetter | SetPropSetter => return computed(vm, i, op, pc, r, k, d)
+        GetGlobalBox | SetGlobalBox | GetGlobalConst => return global(vm, i, op, pc, k, d)
+        GetPriv | SetPriv => return private(vm, i, op, pc, r, d)
+        _ => return ""
+    }
+    let v = r.get(if writes { i.a() } else { i.b() })
+    let key = Key { bits: k.get(i.c()).bits }
+    let (one, two) = (pc.word(0), pc.word(1))
+    if op == GetPropPrim {
+        if v.is_object() || receiver_id(v) != one as u32 { return "" }
+        if vm.proto_epoch != (one >> 32) as u32 { return "" }
+        count(d, FOUND)
+        return far_place(vm, v, key, two, false)
+    }
+    if !v.is_cell() { return "" }
+    let shape = shape_in(v)
+    match op {
+        GetPropInline | GetPropOOL | SetPropInline | SetPropOOL => {
+            if shape != one as u32 { return "" }
+            let offset = one as i64 >> 32
+            if (op == GetPropInline || op == SetPropInline) != (offset > 0) {
+                return "a place on the other side of the object"
+            }
+            count(d, FOUND)
+            if writes { own_store(vm, v, key, offset) } else { own_place(vm, v, key, offset) }
+        }
+        GetPropPoly => {
+            let ic = if shape == one as u32 { one } else { two }
+            if shape != ic as u32 { return "" }
+            count(d, FOUND)
+            own_place(vm, v, key, ic as i64 >> 32)
+        }
+        GetPropProto => {
+            if shape != one as u32 || vm.proto_epoch != (one >> 32) as u32 { return "" }
+            count(d, FOUND)
+            far_place(vm, v, key, two, false)
+        }
+        SetPropAdd => {
+            if shape != one as u32 || vm.proto_epoch != (two >> 32) as u32 { return "" }
+            count(d, FOUND)
+            added(vm, v, key, two as u32 as i32 as i64, (one >> 32) as u32)
+        }
+        _ => {
+            let tag = tag_of(shape, key)
+            let e = entry(if writes { vm.sets } else { vm.gets }, tag)
+            if e.tag != tag { return "" }
+            count(d, FOUND)
+            if e.epoch == OWN {
+                return if writes {
+                    own_store(vm, v, key, e.at as i64)
+                } else {
+                    own_place(vm, v, key, e.at as i64)
+                }
+            }
+            if e.epoch != vm.proto_epoch { return "" }
+            if writes {
+                added(vm, v, key, e.at as u32 as i32 as i64, (e.at >> 32) as u32)
+            } else {
+                far_place(vm, v, key, e.at, false)
+            }
+        }
+    }
+}
+
+fn moved(vm: Vm, pc: Pc, r: Regs, k: Regs, d: Table<Handler>) -> str {
+    let (site, n) = (pc.back(1).ins(), pc.ins())
+    if n.op_byte() != Op.GetPropProto as u8 { return "" }
+    let (v, ic) = (r.get(site.b()), pc.word(1))
+    if !v.is_cell() || shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32 { return "" }
+    if n.b() != site.a() { return "a pair that does not fit" }
+    count(d, FOUND)
+    far_place(vm, v, Key { bits: k.get(n.c()).bits }, pc.word(2), false)
+}
+
+fn computed(vm: Vm, i: Ins, op: Op, pc: Pc, r: Regs, k: Regs, d: Table<Handler>) -> str {
+    let v = r.get(if op == SetPropSetter { i.a() } else { i.b() })
+    let (key, one, two) = (Key { bits: k.get(i.c()).bits }, pc.word(0), pc.word(1))
+    let Some(o) = v.object() else { return "" }
+    if shape_in(v) != one as u32 || vm.proto_epoch != (one >> 32) as u32 { return "" }
+    count(d, FOUND)
+    if two >> 32 != 0 { return far_place(vm, v, key, two, true) }
+    match own_entry(vm, o, key) {
+        Unsure => ""
+        Nowhere => "an accessor that the shape does not have"
+        At(e) => if e.attrs & ACCESSOR == 0 {
+            "a value taken for an accessor"
+        } else if offset_of(o, e.slot) != two as u32 as i32 as i64 {
+            "the accessor of another key"
+        } else {
+            ""
+        }
+    }
+}
+
+fn global(vm: Vm, i: Ins, op: Op, pc: Pc, k: Regs, d: Table<Handler>) -> str {
+    let (key, word) = (Key { bits: k.pick(i.bits >> 32).bits }, pc.word(0))
+    if op != GetGlobalConst && Gc<Box>.at(word).value == EMPTY { return "" }
+    for from in [vm.lexicals, vm.global] {
+        let Some(o) = from.get() else { continue }
+        match own_entry(vm, o, key) {
+            Unsure => return ""
+            Nowhere => continue
+            At(e) => {
+                let box = o.slot(e.slot).get()
+                count(d, FOUND)
+                if op == GetGlobalConst {
+                    return if box_at(box).value.bits == word { "" } else { "another constant" }
+                }
+                if op == SetGlobalBox && e.attrs & WRITABLE == 0 { return "a store to a constant" }
+                return if box.bits == word { "" } else { "the box of another name" }
+            }
+        }
+    }
+    "the box of a name that nobody declared"
+}
+
+fn box_at(v: Value) -> Gc<Box> { Gc.at(v.bits) }
+
+fn private(vm: Vm, i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>) -> str {
+    let (v, name) = (r.get(if op == SetPriv { i.a() } else { i.b() }), r.get(i.c()))
+    let ic = pc.word(0)
+    if !v.is_cell() || pc.word(1) != name.bits || shape_in(v) != ic as u32 { return "" }
+    count(d, FOUND)
+    let (key, offset) = (Key { bits: name.bits }, ic as i64 >> 32)
+    if op == SetPriv { own_store(vm, v, key, offset) } else { own_place(vm, v, key, offset) }
+}
+
+fn place_in(s: Gc<Shape>, slot: u32) -> i64 {
+    let held = s.cell.aux as u32
+    if slot < held { 16 + 8 * slot as i64 } else { -(16 + 8 * (slot - held) as i64) }
+}
+
+fn key_in(vm: Vm, tag: u64) -> Key {
+    let base = vm.heap.base
+    Key { bits: base +% ((tag as u32 as u64 *% 16 -% base) % 0x10_0000_0000) }
+}
+
+pub fn audit(vm: Vm) -> usize {
+    var sound = 0usize
+    for i in 0..MEGAS {
+        let e = vm.gets.cell(i)
+        if e.tag != 0 {
+            let wrong = kept_get(vm, e)
+            if wrong != "" { panic("gets {e.tag:x} {e.at:x} {e.epoch:x}: {wrong}") }
+            sound += 1
+        }
+        let e = vm.sets.cell(i)
+        if e.tag != 0 {
+            let wrong = kept_set(vm, e)
+            if wrong != "" { panic("sets {e.tag:x} {e.at:x} {e.epoch:x}: {wrong}") }
+            sound += 1
+        }
+    }
+    sound
+}
+
+fn kept_get(vm: Vm, e: Gc<Mega>) -> str {
+    let (id, key) = ((e.tag >> 32) as u32, key_in(vm, e.tag))
+    if e.epoch != OWN && max(e.epoch, e.getter) != vm.proto_epoch { return "" }
+    let computed = e.epoch == 0
+    if id <= HOST as u32 {
+        if e.epoch == OWN { return "an own place in a primitive" }
+        let proto = if id == NUMBER as u32 {
+            vm.protos.number
+        } else if id == BOOLEAN as u32 {
+            vm.protos.boolean
+        } else if id == STRING as u32 {
+            vm.protos.string
+        } else if id == SYMBOL as u32 {
+            vm.protos.symbol
+        } else {
+            vm.protos.bigint
+        }
+        return above(vm, proto, key, e.at, computed)
+    }
+    let s = vm.shape_at(id)
+    if s.cell.kind != SHAPE { return "a shape that is none" }
+    if s.has(SHAPE_DICTIONARY) && s.count == 0 { return "" }
+    match shape_entry(s, key) {
+        Unsure => ""
+        Nowhere => if e.epoch == OWN || computed && e.at >> 32 == 0 {
+            "a place for a key that the shape does not have"
+        } else {
+            above(vm, s.proto, key, e.at, computed)
+        }
+        At(x) => if e.epoch != OWN && !(computed && e.at >> 32 == 0) {
+            "a place above for an own key"
+        } else if (x.attrs & ACCESSOR != 0) != computed {
+            "an accessor taken for a value"
+        } else if place_in(s, x.slot) !=
+            (if computed { e.at as u32 as i32 as i64 } else { e.at as i64 })
+        {
+            "the place of another key"
+        } else {
+            ""
+        }
+    }
+}
+
+fn kept_set(vm: Vm, e: Gc<Mega>) -> str {
+    let (s, key) = (vm.shape_at((e.tag >> 32) as u32), key_in(vm, e.tag))
+    if s.cell.kind != SHAPE { return "a shape that is none" }
+    if s.has(SHAPE_DICTIONARY) && s.count == 0 { return "" }
+    if e.epoch == OWN {
+        return match shape_entry(s, key) {
+            Unsure => ""
+            Nowhere => "a store to a key that the shape does not have"
+            At(x) => if x.attrs & (WRITABLE | ACCESSOR) != WRITABLE ||
+                !key.is_private() && x.attrs != PLAIN
+            {
+                "a store to something else than a plain property"
+            } else if place_in(s, x.slot) != e.at as i64 {
+                "a store to the place of another key"
+            } else {
+                ""
+            }
+        }
+    }
+    if e.epoch != vm.proto_epoch { return "" }
+    if shape_entry(s, key) is At(_) { return "a key added twice" }
+    let next = vm.shape_at((e.at >> 32) as u32)
+    if next.cell.kind != SHAPE { return "the next shape is none" }
+    match shape_entry(next, key) {
+        At(x) => if next.count != s.count + 1 || next.slots != s.slots + 1 || x.slot != s.slots {
+            "the next shape does not have one more at the end"
+        } else if next.proto.bits != s.proto.bits || next.cell.aux != s.cell.aux {
+            "the next shape is of another kind"
+        } else if place_in(s, x.slot) != e.at as u32 as i32 as i64 {
+            "the added place is another one"
+        } else {
+            ""
+        }
+        _ => "the next shape does not have the key"
+    }
+}
