@@ -1,0 +1,146 @@
+use element.{FLOAT16, FLOAT64, UINT8_CLAMPED, load_number, shift_of, store_number}
+use raw.{place, room}
+use typed_kernels.{
+    Pattern, elems_copy, elems_find, elems_find_last, elems_have_nan, elems_reverse, elems_sort,
+    fill, from_values, to_values
+}
+use value.{NULL, UNDEFINED, Value}
+
+const NUMBERS: usize = 10
+
+fn some_numbers(seeds: [u64]) -> Vec<Value>
+    needs Alloc
+{
+    var out: Vec<Value> = []
+    for x in seeds {
+        out.push(match x % 7 {
+            0 | 1 | 2 => Value.int((x >> 32) as i32)
+            3 => Value.int((x >> 32) as i32 % 300)
+            4 => Value.number(f64.from_bits(x))
+            5 => Value.number((x >> 8) as i64 as f64 / 1024.0)
+            _ => Value.number(
+                [f64.NAN, f64.INFINITY, -0.0, 0.5, 254.5, 1e300, -1e19][(x >> 9) as usize % 7]
+            )
+        })
+    }
+    out
+}
+
+fn stored(values: [Value], elem: u8) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = [0; values.len << shift_of(elem)]
+    let at = room(mut out)
+    for i in 0..values.len { store_number(at + ((i as u64) << shift_of(elem)), elem, values[i]) }
+    out
+}
+
+fn seen(bytes: [u8], elem: u8, i: usize) -> Value {
+    load_number(place(bytes) + ((i as u64) << shift_of(elem)), elem)
+}
+
+test "elements are copied as if each was read and written"(seeds: [u64]) {
+    let values = some_numbers(seeds)
+    for from in 0..NUMBERS as u8 {
+        let bytes = stored(values, from)
+        for into in 0..NUMBERS as u8 {
+            var read: Vec<Value> = []
+            for i in 0..values.len { read.push(seen(bytes, from, i)) }
+            var out: Vec<u8> = [0; values.len << shift_of(into)]
+            elems_copy(room(mut out), into, place(bytes), from, values.len)
+            expect out == stored(read, into)
+        }
+    }
+}
+
+test "numbers of arrays are stored up to the first other value"(seeds: [u64], stop: u8) {
+    var values = some_numbers(seeds)
+    let n = min(stop as usize, values.len)
+    if stop as usize < values.len {
+        values[stop as usize] = if stop % 2 == 0 { NULL } else { UNDEFINED }
+    }
+    for elem in 0..NUMBERS as u8 {
+        var out: Vec<u8> = [0; values.len << shift_of(elem)]
+        let done = from_values(room(mut out), elem, values)
+        expect done == n
+        expect out[..n << shift_of(elem)] == stored(values[..n], elem)[..]
+        var back: Vec<Value> = [NULL; n]
+        to_values(mut back, place(out), elem)
+        for i in 0..n { expect back[i] == seen(out, elem, i) }
+    }
+}
+
+test "the first and the last of equal elements are found"(few: [u8], x: u8, at: u8) {
+    for shift in 0..4u32 {
+        var units: Vec<u8> = [0; few.len << shift]
+        for i in 0..few.len { units[(i << shift) + (at as usize % (1 << shift))] = few[i] % 8 }
+        let bits = (x % 8) as u64 << (at as usize % (1 << shift) * 8) as u32
+        let p = Pattern { bits, mask: u64.MAX, possible: true, nan: false }
+        let (from, n) = (place(units), few.len)
+        expect elems_find(from, shift, n, p) == few.iter().position(|b| b % 8 == x % 8)
+        var last: usize? = None
+        for i in 0..n { if few[i] % 8 == x % 8 { last = Some(i) } }
+        expect elems_find_last(from, shift, n, p) == last
+    }
+}
+
+test "a missing number is seen anywhere"(seeds: [u64]) {
+    let values = some_numbers(seeds)
+    for elem in FLOAT16..=FLOAT64 {
+        let bytes = stored(values, elem)
+        var found = false
+        for i in 0..values.len {
+            if seen(bytes, elem, i).as_number() is Some(f) && f != f { found = true }
+        }
+        expect elems_have_nan(place(bytes), elem, values.len) == found
+    }
+}
+
+test "turning elements around twice changes nothing"(seeds: [u64]) {
+    let values = some_numbers(seeds)
+    for elem in 0..NUMBERS as u8 {
+        let bytes = stored(values, elem)
+        var other = bytes.clone()
+        elems_reverse(room(mut other), shift_of(elem), values.len)
+        for i in 0..values.len {
+            expect seen(other, elem, i) == seen(bytes, elem, values.len - 1 - i)
+        }
+        elems_reverse(room(mut other), shift_of(elem), values.len)
+        expect other == bytes
+    }
+}
+
+test "every element is filled with the same bits"(n: u8, bits: u64) {
+    for shift in 0..4u32 {
+        var bytes: Vec<u8> = [0; n as usize << shift]
+        fill(mut bytes, shift, bits)
+        for i in 0..bytes.len { expect bytes[i] == (bits >> (i % (1 << shift) * 8) as u32) as u8 }
+    }
+}
+
+fn before(a: Value, b: Value) -> bool {
+    let (Some(f), Some(g)) = (a.as_number(), b.as_number()) else { return false }
+    if f != f { return false }
+    if g != g { return true }
+    f < g || f == 0.0 && g == 0.0 && f.to_bits() >> 63 > g.to_bits() >> 63
+}
+
+test "sorted elements are the same elements in order"(seeds: [u64]) {
+    let values = some_numbers(seeds)
+    for elem in 0..NUMBERS as u8 {
+        if elem == UINT8_CLAMPED && values.len > 100 { continue }
+        var bytes = stored(values, elem)
+        var plain: Vec<Value> = []
+        for i in 0..values.len { plain.push(seen(bytes, elem, i)) }
+        var spare: Vec<u8> = [0; bytes.len + 8]
+        elems_sort(room(mut bytes), elem, values.len, room(mut spare))
+        for i in 1..plain.len {
+            var j = i
+            while j > 0 && before(plain[j], plain[j - 1]) {
+                plain.swap(j, j - 1)
+                j -= 1
+            }
+        }
+        for i in 0..values.len { expect seen(bytes, elem, i) == plain[i] }
+    }
+}
