@@ -15,7 +15,8 @@ use interp.{
 }
 use layout.{BOX, Box, Gc, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use math.pow
-use space.word_at
+use near.lanes_at
+use space.{byte_at, word_at}
 use std.cpu.{likely, unlikely}
 use step
 use step.{go, jump, op, slow, slow_set, sync}
@@ -195,6 +196,11 @@ fn op_compare_any() {
         r.set(i.target(), Value.bool(judged(i.op_byte() as usize, small_place(a, b))))
         go! {}
     }
+    let order = near_order(a, b, m)
+    if likely(order != UNDECIDED) {
+        r.set(i.target(), Value.bool(judged(i.op_byte() as usize, place(order))))
+        go! {}
+    }
     jump! { op_compare_other }
 }
 
@@ -239,9 +245,9 @@ fn beside(i: Ins, r: Regs, k: Regs) -> Value {
 fn op_compare_jump_any() {
     let acc = 0.0
     let (a, b) = (r.get(pc.first(i)), beside(i, r, k))
-    let units = first_units(a, b, m)
-    if unlikely(units == 0) { jump! { op_compare_jump_far } }
-    if judged(i.op_byte() as usize % 8, place(units)) != (i.op_byte() / 8 % 2 == 1) {
+    let order = near_order(a, b, m)
+    if unlikely(order == UNDECIDED) { jump! { op_compare_jump_far } }
+    if judged(i.op_byte() as usize % 8, place(order)) != (i.op_byte() / 8 % 2 == 1) {
         let pc = pc.jump(i.far_c())
         go! {}
     }
@@ -284,6 +290,8 @@ fn op_compare_jump_other() {
     go! {}
 }
 
+const UNDECIDED: i32 = i32.MIN
+
 @inline
 fn are_alike(a: Value, b: Value, m: u64) -> bool? {
     if (a.bits | b.bits) & m != 0 { return None }
@@ -298,14 +306,18 @@ fn are_alike(a: Value, b: Value, m: u64) -> bool? {
 }
 
 @inline
-fn first_units(a: Value, b: Value, m: u64) -> i32 {
-    if (a.bits | b.bits) & m != 0 { return 0 }
+fn near_order(a: Value, b: Value, m: u64) -> i32 {
+    if (a.bits | b.bits) & m != 0 { return UNDECIDED }
     let (x, y): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
     if (word_at(a.bits) ^ LEAF_HEAD << 32 | word_at(b.bits) ^ LEAF_HEAD << 32) >> 32 & HEADS != 0 {
-        return 0
+        return UNDECIDED
     }
-    if x.len == 0 || y.len == 0 { return 0 }
-    x.narrow(0, 1)[0] as i32 - y.narrow(0, 1)[0] as i32
+    let (left, right) = (lanes_at<u8, 16>(a.bits +% 16), lanes_at<u8, 16>(b.bits +% 16))
+    let n = min(x.len, y.len)
+    let at = (left.lanes_ne(right).mask() as u32 | 0x1_0000).trailing_zeros()
+    if at >= n { return if n <= 16 { x.len as i32 -% y.len as i32 } else { UNDECIDED } }
+    if at >= 16 { return UNDECIDED }
+    byte_at(a.bits +% 16 +% at as u64) as i32 - byte_at(b.bits +% 16 +% at as u64) as i32
 }
 
 const RULES: u32 = 0o52_52_64_31
@@ -413,7 +425,11 @@ pub fn op_tdz() {
     }
     sync(mut vm, pc, r, k)
     let known = pc.extra(i) & TDZ_NAMED != 0 || i.op() is Some(CheckTDZ)
-    let name = if known && k.get(pc.third(i)).is_string() { k.get(pc.third(i)) } else { vm.names.empty.value() }
+    let name = if known && k.get(pc.third(i)).is_string() {
+        k.get(pc.third(i))
+    } else {
+        vm.names.empty.value()
+    }
     let _ = reference_error(mut vm, "Cannot access '%' before initialization", name)
     jump! { op_unwind }
 }
