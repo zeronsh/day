@@ -52,13 +52,13 @@ impl Compiler {
     {
         if b.is_none() { return NONE }
         let at = self.r.at(b)
-        let (kind, reg, name) = (at.kind, at.reg, at.name)
+        let (kind, reg, name, boxed, early) = (at.kind, at.reg, at.name, at.boxed, at.early)
         var e = EvalEntry {
             name: self.name_value(name)
             kind: kind as u8
             place: Register
-            boxed: at.boxed
-            early: at.early
+            boxed
+            early
             index: reg
         }
         if self.in_module_slot(b) {
@@ -135,7 +135,7 @@ impl Compiler {
         }
         let kind = self.r.kind_of(host)
         let arguments = self.r.has_arguments(host)
-        let in_field = self.r.fn_at(self.g.fn_id).in_field_init
+        let in_field = self.r.fns[self.g.fn_id.at as usize].in_field_init
         if self.g.strict { s.modes += EVAL_STRICT }
         if in_field { s.modes += EVAL_FIELD_INIT }
         if arguments || in_field { s.modes += EVAL_NEW_TARGET }

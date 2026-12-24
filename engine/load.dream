@@ -53,10 +53,21 @@ pub struct Wait {
     pub cell: Cell
     pub parameters_at: u32
     pub n: u32
+    pub knowledge: Value
+    pub known_from: u32
+    pub known_to: u32
     pub host: u8
     pub is_named: bool
     pub in_module: bool
 }
+
+@ordered
+struct Words {
+    pub cell: Cell
+    n: u64
+}
+
+const WORDS_BYTES: usize = 16
 
 @ordered
 pub struct Known {
@@ -81,11 +92,19 @@ pub struct Scope {
     pub envs: u32
 }
 
-const WAIT_BYTES: u64 = 24
+const WAIT_BYTES: u64 = 40
 const KNOWN_BYTES: u64 = 24
 const SCOPE_BYTES: u64 = 48
 
 impl Gc<Wait> {
+    pub fn inside(self) -> [u32] {
+        let Some(words) = self.knowledge.cell() else { return [] }
+        let all: Gc<Words> = words.to()
+        all.items<u32>(
+            WORDS_BYTES,
+            all.n as usize
+        )[self.known_from as usize..self.known_to as usize]
+    }
     @inline
     pub fn known(self) -> [Known] {
         self.items<Known>(WAIT_BYTES as usize, self.n as usize)
@@ -120,6 +139,8 @@ struct Load {
     unit: view Unit
     texts: Texts
     source: Gc<Source>
+    knowledge: Value = UNDEFINED
+    known_from: u32 = 0
 }
 
 fn fill(mut to: [u8], from: [u8]) {
@@ -419,6 +440,9 @@ fn waiting(mut vm: Vm, l: Load, c: Gc<Code>, f: Function)
     let to: Gc<Wait> = cell.to()
     to.now().parameters_at = w.parameters_at
     to.now().n = free.len as u32
+    to.now().knowledge = l.knowledge
+    to.now().known_from = w.known.from + l.known_from
+    to.now().known_to = w.known.to + l.known_from
     to.now().host = w.host
     to.now().is_named = w.is_named
     to.now().in_module = w.in_module
@@ -578,12 +602,24 @@ fn whole(mut vm: Vm, l: Load) -> Gc<Code>
     code
 }
 
+fn known_cell(mut vm: Vm, words: [u32]) -> Value
+    fails Thrown
+{
+    if words.len == 0 { return UNDEFINED }
+    let cell = alloc_leaf(mut vm, WORDS_BYTES + words.len * 4, INTERNAL)?
+    let to: Gc<Words> = cell.to()
+    to.now().n = words.len as u64
+    copy_all<u32>(mut cell.room_at<u32>(cell.bits + WORDS_BYTES as u64, words.len), words)
+    cell.value()
+}
+
 pub fn load_made(mut vm: Vm, made: Compiled, source: Gc<Source>) -> Gc<Code>
     fails Thrown
 {
     let memo = alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
     let texts = Made(made, Regs { at: memo.bits + 8 })
-    whole(mut vm, Load { unit: made.unit, texts, source })?
+    let knowledge = known_cell(mut vm, made.unit.known)?
+    whole(mut vm, Load { unit: made.unit, texts, source, knowledge })?
 }
 
 fn adopt(mut vm: Vm, c: Gc<Code>, from: Gc<Code>) {
@@ -606,7 +642,14 @@ pub fn body_made(mut vm: Vm, made: Compiled, c: Gc<Code>)
 {
     let memo = alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
     let texts = Made(made, Regs { at: memo.bits + 8 })
-    let l = Load { unit: made.unit, texts, source: Gc.at(c.source.bits) }
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    let l = Load {
+        unit: made.unit
+        texts
+        source: Gc.at(c.source.bits)
+        knowledge: wait.knowledge
+        known_from: wait.known_from
+    }
     let Some(f) = made.unit.functions.at(made.unit.root as usize) else { fail damaged(mut vm) }
     let fresh = code_cell(mut vm, l, f)?
     code_fill(mut vm, l, fresh, f, upvalues_of(c))?

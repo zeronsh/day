@@ -193,6 +193,11 @@ pub fn generate(
     c.unit.constants = roomy(span, 8)
     c.unit.functions = roomy(span, 128)
     c.unit.lines = roomy(span, 4)
+    c.unit.inner = roomy(span, 128)
+    c.unit.upvalues = roomy(span, 32)
+    c.unit.texts = roomy(span, 32)
+    c.unit.free = roomy(span, 32)
+    c.unit.known = roomy(span, 16)
     if c.r.too_deep { fail Refusal { pos: c.r.func_of(root).pos, message: TOO_DEEP } }
     let is_module = c.r.module && !c.r.again
     if is_module { c.scan_module() }
@@ -621,7 +626,7 @@ impl Compiler {
         if self.is_generator_like() {
             self.emit(GenReturn, value)
         } else if self.g.kind == DerivedCtor {
-            let b = self.r.at(self.r.fn_at(self.g.fn_id).this_b)
+            let b = self.r.at(self.r.fns[self.g.fn_id.at as usize].this_b)
             let mark = self.g.next
             var reg = b.reg
             if b.boxed {
@@ -826,7 +831,7 @@ impl Compiler {
         let func = self.r.func_of(f)
         let (kind, pos, end, strict) = (func.kind, func.pos, func.end, func.is_strict)
         let (is_async, is_generator) = (func.is_async, func.is_generator)
-        let class = self.r.fn_at(f).class
+        let class = self.r.fns[f.at as usize].class
         let starts = if class != 0 && self.r.classes[class as usize].ctor == f {
             self.r.tree.class(ClassId { at: class }).pos
         } else {
@@ -847,7 +852,7 @@ impl Compiler {
             self.reset(long)
             if self.depth == 1 && !long { self.take_given() }
             self.g.fn_id = f
-            self.g.func = self.r.fn_at(f).func
+            self.g.func = self.r.fns[f.at as usize].func
             self.g.kind = kind
             self.g.is_async = is_async
             self.g.is_generator = is_generator
@@ -870,7 +875,7 @@ impl Compiler {
 
     pub fn flags_of(self, f: FnId) -> u16 {
         let func = self.r.func_of(f)
-        let nt_b = self.r.fn_at(f).nt_b
+        let nt_b = self.r.fns[f.at as usize].nt_b
         var flags = match func.kind {
             Normal => 0
             Arrow => ARROW | NO_CONSTRUCT
@@ -884,7 +889,9 @@ impl Compiler {
         if func.is_strict { flags = flags | STRICT }
         if func.is_generator { flags = flags | GENERATOR | NO_CONSTRUCT }
         if func.is_async { flags = flags | ASYNC | NO_CONSTRUCT }
-        if nt_b.is_some() && self.r.at(nt_b).touched { flags = flags | USES_NEW_TARGET }
+        if nt_b.is_some() && self.r.bindings[nt_b.at as usize].touched {
+            flags = flags | USES_NEW_TARGET
+        }
         flags
     }
 
@@ -893,7 +900,11 @@ impl Compiler {
     {
         for i in 0..self.given.len {
             let b = self.given[i]
-            add_upvalue(mut self.g, b, Upvalue.of(false, self.r.at(b).boxed, i as u16))
+            add_upvalue(
+                mut self.g,
+                b,
+                Upvalue.of(false, self.r.bindings[b.at as usize].boxed, i as u16)
+            )
         }
     }
 
@@ -940,7 +951,11 @@ impl Compiler {
         needs Alloc
     {
         if self.g.replayed == self.g.built.len {
-            let made = if self.r.fn_at(f).waits { self.defer_function(f, name) } else { None }
+            let made = if self.r.fns[f.at as usize].waits {
+                self.defer_function(f, name)
+            } else {
+                None
+            }
             let made = if made is Some(waiting) { waiting } else { self.function(f, name) }
             self.g.built.push(made)
         }
@@ -966,7 +981,7 @@ impl Compiler {
     pub fn enter_scope(mut self, e: EnvId)
         needs Alloc
     {
-        if e.is_none() || self.r.env_at(e).scope.is_none() { return }
+        if e.is_none() || self.r.envs[e.at as usize].scope.is_none() { return }
         let env = self.r.env_at(e)
         for i in env.first..env.first + env.count { self.enter_binding(BindingId { at: i }) }
         self.g.local_top = self.g.next
@@ -980,24 +995,26 @@ impl Compiler {
         if at.global || !at.touched || at.reg != NO_REG || at.in_eval_vars || at.alias.is_some() {
             return
         }
+        let (kind, captured, boxed, early) = (at.kind, at.captured, at.boxed, at.early)
+        let blank = at.needs_undefined
         if self.in_module_slot(b) { return }
         let reg = self.temp()
         self.r.bindings[b.at as usize].reg = reg
-        match at.kind {
+        match kind {
             FnName => {
-                if !at.captured { return }
+                if !captured { return }
                 self.emit(LoadCallee, reg)
             }
             Var | Function => {
-                if !at.boxed && !at.needs_undefined { return }
+                if !boxed && !blank { return }
                 self.load_prim(reg, UNDEFINED)
             }
             _ => {
-                if !at.early { return }
+                if !early { return }
                 self.load_prim(reg, HOLE)
             }
         }
-        if at.boxed { self.emit(NewBox, reg, reg) }
+        if boxed { self.emit(NewBox, reg, reg) }
     }
 
     pub fn init_binding(mut self, b: BindingId, src: u32)
@@ -1005,23 +1022,25 @@ impl Compiler {
     {
         if b.is_none() { return }
         let at = self.r.at(b)
+        let (kind, name, reg, touched) = (at.kind, at.name, at.reg, at.touched)
+        let (boxed, early) = (at.boxed, at.early)
         if at.global {
-            let k = self.name_k(at.name)
+            let k = self.name_k(name)
             self.emit_bc(SetGlobal, src, k, GLOBAL_INITIALISE)
             return
         }
-        if !at.touched { return }
+        if !touched { return }
         if self.in_module_slot(b) {
             let pair = self.module_pair(b)
             self.emit_bc(SetMod, src, pair, 1)
             return
         }
-        if !at.boxed {
-            self.mov(at.reg, src)
-        } else if at.early || at.kind == Var || at.kind == Function {
-            self.emit(SetBox, at.reg, src)
+        if !boxed {
+            self.mov(reg, src)
+        } else if early || kind == Var || kind == Function {
+            self.emit(SetBox, reg, src)
         } else {
-            self.emit(NewBox, at.reg, src)
+            self.emit(NewBox, reg, src)
         }
     }
 
@@ -1051,7 +1070,7 @@ impl Compiler {
     {
         if self.g.module_index.find(b.at as u64) is Some(k) { return k }
         let slot = self.module_slot(b)
-        let k = self.push_module(slot, self.r.at(b).name)
+        let k = self.push_module(slot, self.r.bindings[b.at as usize].name)
         self.g.module_index.put(b.at as u64, k)
         k
     }
@@ -1089,16 +1108,15 @@ impl Compiler {
             self.gens[level].upval_index.find(b.at as u64)
         }
         if known is Some(i) { return i }
-        let at = self.r.at(b)
-        let home = self.r.env_at(at.env).fn_id
+        let (reg, boxed) = (self.r.at(b).reg, self.r.at(b).boxed)
         let made = if level <= 1 {
-            Upvalue.of(false, at.boxed, at.reg as u16)
-        } else if self.gens[level - 1].fn_id == home {
-            Upvalue.of(true, at.boxed, at.reg as u16)
+            Upvalue.of(false, boxed, reg as u16)
+        } else if self.gens[level - 1].fn_id == self.r.home(b) {
+            Upvalue.of(true, boxed, reg as u16)
         } else {
-            Upvalue.of(false, at.boxed, self.capture(level - 1, b) as u16)
+            Upvalue.of(false, boxed, self.capture(level - 1, b) as u16)
         }
-        if at.reg != NO_REG && at.reg as usize >= MAX_UPVALS {
+        if reg != NO_REG && reg as usize >= MAX_UPVALS {
             self.refuse(TOO_MANY_VARIABLES)
             return 0
         }
@@ -1114,13 +1132,13 @@ impl Compiler {
     fn through_callee(self, b: BindingId) -> FnId {
         let at = self.r.at(b)
         if at.kind != FnName && at.self_fn.is_none() { return FnId {} }
-        let home = self.r.env_at(at.env).fn_id
+        let home = self.r.envs[at.env.at as usize].fn_id
         if at.kind == FnName { return if home == self.g.fn_id { home } else { FnId {} } }
         if at.reassigned { return FnId {} }
         var f = self.g.fn_id
         while f.is_some() && f != home {
             if f == at.self_fn { return f }
-            f = self.r.fn_at(f).parent
+            f = self.r.fns[f.at as usize].parent
         }
         FnId {}
     }
@@ -1130,8 +1148,10 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
+        let (name, reg, boxed, literal) = (at.name, at.reg, at.boxed, at.literal)
+        let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
         if at.global {
-            let k = self.name_k(at.name)
+            let k = self.name_k(name)
             self.emit_bc(GetGlobal, dst, k)
             return
         }
@@ -1140,12 +1160,11 @@ impl Compiler {
             if f == self.g.fn_id {
                 self.emit(LoadCallee, dst)
             } else {
-                self.load_binding(self.r.fn_at(f).callee_b, false, dst)
+                self.load_binding(self.r.fns[f.at as usize].callee_b, false, dst)
             }
             return
         }
-        let local = self.r.env_at(at.env).fn_id == self.g.fn_id
-        if at.literal.is_some() && !tdz && !local && self.const_value(at.literal) is Some(v) {
+        if literal.is_some() && !tdz && !local && self.const_value(literal) is Some(v) {
             self.load_const(dst, v)
             return
         }
@@ -1154,14 +1173,14 @@ impl Compiler {
             self.emit_bc(GetMod, dst, pair)
             return
         }
-        let (c, x) = self.tdz_operands(at.name, tdz)
+        let (c, x) = self.tdz_operands(name, tdz)
         if local {
-            if at.boxed {
-                self.emit(GetBox, dst, at.reg, c, x)
+            if boxed {
+                self.emit(GetBox, dst, reg, c, x)
                 return
             }
-            if tdz { self.emit(CheckTDZ, at.reg, 0, c) }
-            self.mov(dst, at.reg)
+            if tdz { self.emit(CheckTDZ, reg, 0, c) }
+            self.mov(dst, reg)
             return
         }
         let r = self.cached_reg(b)
@@ -1170,7 +1189,7 @@ impl Compiler {
             return
         }
         let i = self.upval_of(b)
-        if at.boxed { self.emit(GetUp, dst, i, c, x) } else { self.emit(GetUpVal, dst, i) }
+        if boxed { self.emit(GetUp, dst, i, c, x) } else { self.emit(GetUpVal, dst, i) }
     }
     fn tdz_operands(mut self, name: Name, tdz: bool) -> (u32, u32)
         needs Alloc
@@ -1183,27 +1202,31 @@ impl Compiler {
     {
         if b.is_none() { return NO_REG }
         let at = self.r.at(b)
+        let (reg, name) = (at.reg, at.name)
+        let home = self.r.envs[at.env.at as usize].fn_id
         if at.global || at.boxed || self.in_module_slot(b) || self.is_callee(b) { return NO_REG }
-        if self.r.env_at(at.env).fn_id != self.g.fn_id { return self.cached_reg(b) }
+        if home != self.g.fn_id { return self.cached_reg(b) }
         if tdz {
-            let c = self.tdz_name(at.name)
-            self.emit(CheckTDZ, at.reg, 0, c)
+            let c = self.tdz_name(name)
+            self.emit(CheckTDZ, reg, 0, c)
         }
-        at.reg
+        reg
     }
 
     pub fn store_binding(mut self, b: BindingId, tdz: bool, src: u32, name: Name)
         needs Alloc
     {
         let at = self.r.at(b)
+        let (kind, named, reg, boxed) = (at.kind, at.name, at.reg, at.boxed)
+        let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
         if b.is_none() || at.global {
             let k = self.name_k(name)
             self.emit_bc(SetGlobal, src, k, if self.g.strict { GLOBAL_STRICT } else { 0 })
             return
         }
-        if at.kind == FnName || at.kind == Const || at.kind == Import {
-            if at.kind == FnName && !self.g.strict { return }
-            if tdz && at.kind == Const {
+        if kind == FnName || kind == Const || kind == Import {
+            if kind == FnName && !self.g.strict { return }
+            if tdz && kind == Const {
                 let mark = self.g.next
                 let t = self.temp()
                 self.load_binding(b, true, t)
@@ -1218,14 +1241,14 @@ impl Compiler {
             self.emit_bc(SetMod, src, pair)
             return
         }
-        let (c, x) = self.tdz_operands(at.name, tdz)
-        if self.r.env_at(at.env).fn_id == self.g.fn_id {
-            if at.boxed {
-                self.emit(SetBox, at.reg, src, c, x)
+        let (c, x) = self.tdz_operands(named, tdz)
+        if local {
+            if boxed {
+                self.emit(SetBox, reg, src, c, x)
                 return
             }
-            if tdz { self.emit(CheckTDZ, at.reg, 0, c) }
-            self.mov(at.reg, src)
+            if tdz { self.emit(CheckTDZ, reg, 0, c) }
+            self.mov(reg, src)
             return
         }
         let i = self.upval_of(b)

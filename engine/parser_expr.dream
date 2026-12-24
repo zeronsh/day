@@ -1109,6 +1109,12 @@ impl Parser {
         })
         self.scope = scope
         self.arrow_params(func, mark)?
+        if self.pass_known(func)? {
+            self.close_scope(scope)
+            self.scope = outer_scope
+            self.leave(outer)
+            return self.node(pos, Function { func })
+        }
         self.lex_next()?
         if self.tok.kind == LBrace {
             self.lex_next()?

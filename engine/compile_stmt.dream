@@ -238,7 +238,7 @@ impl Compiler {
             }
         }
         if !is_default { return }
-        let env = self.r.fn_at(self.g.fn_id).body_env
+        let env = self.r.fns[self.g.fn_id.at as usize].body_env
         self.init_binding(self.r.find(env, DEFAULT_EXPORT), t)
     }
 
@@ -625,9 +625,9 @@ impl Compiler {
             return each
         }
         if lexical && self.is_simple(target) {
-            if !self.r.at(b).touched { return each }
-            if self.is_plain_local(b) && !self.r.at(b).early {
-                each.item = self.r.at(b).reg
+            if !self.r.bindings[b.at as usize].touched { return each }
+            if self.is_plain_local(b) && !self.r.bindings[b.at as usize].early {
+                each.item = self.r.bindings[b.at as usize].reg
                 return each
             }
         }
@@ -899,7 +899,7 @@ impl Compiler {
         let inner = self.g.next
         let b = self.r.ref_binding(self.r.ref_of(t.param))
         if self.is_plain_local(b) {
-            self.emit(Catch, self.r.at(b).reg)
+            self.emit(Catch, self.r.bindings[b.at as usize].reg)
         } else {
             let v = self.temp()
             self.emit(Catch, v)
@@ -1127,7 +1127,7 @@ impl Compiler {
         let reg = self.temp()
         self.r.bindings[b.at as usize].reg = reg
         self.emit(ToObject, reg, v)
-        if self.r.at(b).boxed { self.emit(NewBox, reg, reg) }
+        if self.r.bindings[b.at as usize].boxed { self.emit(NewBox, reg, reg) }
         self.g.local_top = self.g.next
         if self.what(block) is Scoped { body, .. } { self.gen_stmt(body) }
         self.g.next = mark
@@ -1137,7 +1137,7 @@ impl Compiler {
     pub fn gen_program_prologue(mut self)
         needs Alloc
     {
-        let env = self.r.env_at(self.r.fn_at(self.g.fn_id).body_env)
+        let env = self.r.env_at(self.r.fns[self.g.fn_id.at as usize].body_env)
         let (from, to) = (env.first, env.first + env.count)
         self.gen_eval_vars(from, to)
         var all = Globals { deletable: self.g.kind == Eval }
@@ -1184,7 +1184,7 @@ impl Compiler {
             let v = self.temp()
             let missing = self.new_label()
             let done = self.new_label()
-            self.load_binding(self.r.fn_at(self.g.fn_id).eval_vars, false, o)
+            self.load_binding(self.r.fns[self.g.fn_id.at as usize].eval_vars, false, o)
             let k = self.short_name_k(name)
             self.jump_ab(JNoDyn, o, k, missing, 1)
             self.jump(done)

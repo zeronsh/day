@@ -7,6 +7,7 @@ use compile_source.{
 }
 use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
+use nested.own_length
 use raw.here
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
@@ -121,17 +122,26 @@ fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from so
     compile_text(source.told(), options)?
 }
 
-fn work_claim(mut vm: Vm, source: Gc<Source>, from: u64, to: u64)
+fn work_claim(mut vm: Vm, source: Gc<Source>, from: u64, to: u64, own: u64 = u64.MAX)
     fails Thrown
 {
-    if to -| from < CLAIMED_FROM { return }
+    if min(own, to -| from) < CLAIMED_FROM { return }
+    if own < (to -| from) / 4 { return room_claim(mut vm, own as i64)? }
     let text = source.told()
     var letters = 0usize
     let end = min(to as usize, text.len)
-    for c in text[min(from as usize, end)..end] { letters += (c > 32) as usize }
-    if !claim(mut vm, letters as i64 * WORK_PER_LETTER) {
-        fail ran_out(mut vm)
+    for part in text[min(from as usize, end)..end].chunks(128) {
+        var here = 0u8
+        for c in part { here = here +% (c > 32) as u8 }
+        letters += here as usize
     }
+    room_claim(mut vm, letters as i64)?
+}
+
+fn room_claim(mut vm: Vm, letters: i64)
+    fails Thrown
+{
+    if !claim(mut vm, letters * WORK_PER_LETTER) { fail ran_out(mut vm) }
 }
 
 pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
@@ -156,6 +166,7 @@ pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Optio
 }
 
 const SMALL: u64 = 0x1000
+const MIDDLE: u32 = 0x2000
 
 struct Words { all: Vec<Vec<u8>> = [] }
 
@@ -173,10 +184,11 @@ impl Words {
 fn compile_again(mut vm: Vm, c: Gc<Code>)
     fails Thrown
 {
-    let mark = scratch_open(mut vm, (c.to -| c.from) as usize)?
-    defer vm.scratch.close(c.to - c.from > SMALL as u32)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    let own = own_length(wait.inside(), c.to - c.from)
+    let mark = scratch_open(mut vm, own as usize + wait.inside().len)?
+    defer vm.scratch.close(own > MIDDLE)
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let source: Gc<Source> = Gc.at(c.source.bits)
     var words = Words {}
     var free: Vec<Free> = []
@@ -189,7 +201,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         let (kind, flags, upvalue) = (x.kind, x.flags, x.upvalue)
         free.push(Free { name: words.put(mut vm, x.name)?, value, kind, flags, upvalue })
     }
-    work_claim(mut vm, source, c.from as u64, c.to as u64)?
+    work_claim(mut vm, source, c.from as u64, c.to as u64, own as u64)?
     let name: Vec<u8> = if c.name.string() is Some(text) { bytes_of(mut vm, text)? } else { [] }
     let flags = c.flags
     let inside = Inside {
@@ -214,6 +226,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         host: HOSTS[min(wait.host as usize, HOSTS.len - 1)]
         free
         upvalues: c.n_upvals as usize
+        known: wait.inside()
     }
     let text_of = |k: Constant| if words.all.at(k.index() as usize) is Some(w) {
         w.to_vec()

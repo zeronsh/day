@@ -72,6 +72,7 @@ pub struct Inside {
     pub host: FuncKind
     pub free: [Free]
     pub upvalues: usize
+    pub known: [u32] = []
 }
 
 @noinline
@@ -80,11 +81,11 @@ pub fn compile_waiting(
     inside: Inside,
     text_of: fn(Constant) -> Vec<u8>,
     stack: usize
-) -> Compiled from text
+) -> Compiled from (text, inside)
     needs Alloc
     fails Refused
 {
-    let tree = parse_again(text, inside.form, stack) catch {
+    let tree = parse_again(text, inside.form, inside.known, stack) catch {
         e => fail Refused { pos: e.pos, message: move e.message }
     }
     let func = tree.root
@@ -92,6 +93,7 @@ pub fn compile_waiting(
     var r = Resolver.new(move tree, stack)
     let out = r.rebuild_outside(inside.free, inside.upvalues, inside.host, text_of)
     r.module = inside.form.module
+    r.known = inside.known
     let f = r.resolve_function(func, out.env, out.parent, out.itself)
     let name = r.tree.names.intern(inside.form.name)
     given.extend(out.given)

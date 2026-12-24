@@ -1,0 +1,60 @@
+pub const KNOWN_WRITTEN: u32 = 1
+pub const KNOWN_WORD: u32 = 2
+pub const KNOWN_FAR: usize = 1 << 30
+pub const HEAD: usize = 6
+
+pub struct KnownFunction {
+    pub end: u32
+    pub flags: u16
+    pub uses: u8
+    pub is_named: bool
+    pub length: u16
+    pub parameters: u16
+    from: usize
+    pub inner: usize
+    pub to: usize
+}
+
+impl KnownFunction {
+    pub fn names(self, words: [u32]) -> [u32] {
+        let end = min(self.inner, words.len)
+        words[min(self.from, end)..end]
+    }
+    pub fn head(self, at: u32) -> [u32; HEAD] {
+        [
+            at,
+            self.end,
+            self.flags as u32 | (self.uses as u32) << 16 | (self.is_named as u32) << 24,
+            self.length as u32 | (self.parameters as u32) << 16,
+            (self.inner -| self.from) as u32,
+            (self.to -| self.from) as u32
+        ]
+    }
+}
+
+pub fn known_at(words: [u32], at: usize) -> KnownFunction {
+    let word = |i: usize| words.at(at +| i) else { 0 }
+    let from = at +| HEAD
+    KnownFunction {
+        end: word(1)
+        flags: word(2) as u16
+        uses: (word(2) >> 16) as u8
+        is_named: word(2) >> 24 != 0
+        length: word(3) as u16
+        parameters: (word(3) >> 16) as u16
+        from
+        inner: from +| word(4) as usize
+        to: from +| word(5) as usize
+    }
+}
+
+pub fn own_length(words: [u32], length: u32) -> u32 {
+    var own = length
+    var at = 0usize
+    while at < words.len {
+        let inner = known_at(words, at)
+        own = own -| (inner.end -| words[at])
+        at = max(inner.to, at + 1)
+    }
+    own
+}

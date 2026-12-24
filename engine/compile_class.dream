@@ -11,10 +11,13 @@ impl Compiler {
     fn enter_hidden(mut self, b: BindingId)
         needs Alloc
     {
-        if b.is_none() || !self.r.at(b).touched { return }
+        if b.is_none() || !self.r.bindings[b.at as usize].touched { return }
         let reg = self.temp()
         self.r.bindings[b.at as usize].reg = reg
-        let (boxed, early) = (self.r.at(b).boxed, self.r.at(b).early)
+        let (boxed, early) = (
+            self.r.bindings[b.at as usize].boxed,
+            self.r.bindings[b.at as usize].early
+        )
         if boxed || early { self.load_prim(reg, UNDEFINED) }
         if boxed { self.emit(NewBox, reg, reg) }
     }
@@ -22,9 +25,13 @@ impl Compiler {
     fn set_hidden(mut self, b: BindingId, src: u32)
         needs Alloc
     {
-        if b.is_none() || !self.r.at(b).touched { return }
-        let reg = self.r.at(b).reg
-        if self.r.at(b).boxed { self.emit(SetBox, reg, src) } else { self.mov(reg, src) }
+        if b.is_none() || !self.r.bindings[b.at as usize].touched { return }
+        let reg = self.r.bindings[b.at as usize].reg
+        if self.r.bindings[b.at as usize].boxed {
+            self.emit(SetBox, reg, src)
+        } else {
+            self.mov(reg, src)
+        }
     }
 
     fn enter_member(mut self, class: u32, m: Id)
@@ -69,10 +76,10 @@ impl Compiler {
         self.enter_hidden(info.init_b)
         for i in 0..n { self.enter_member(c, self.r.tree.item(members, i)) }
         let named = info.name_b
-        if named.is_some() && self.r.at(named).touched {
+        if named.is_some() && self.r.bindings[named.at as usize].touched {
             let reg = self.temp()
             self.r.bindings[named.at as usize].reg = reg
-            let boxed = self.r.at(named).boxed
+            let boxed = self.r.bindings[named.at as usize].boxed
             if info.name_late || boxed { self.load_prim(reg, HOLE) }
             if boxed { self.emit(NewBox, reg, reg) }
         }
@@ -97,7 +104,7 @@ impl Compiler {
         }
         let label = if own.is_some() { own } else { name }
         if name_reg != NO_REG { self.mov(ctor, name_reg) }
-        let made = self.r.fn_at(info.ctor).func
+        let made = self.r.fns[info.ctor.at as usize].func
         self.r.tree.funcs[made.at as usize].name = label
         let index = self.gen_inner(info.ctor, label)
         if index >= 65536 { self.refuse("Function has too many inner functions") }
@@ -142,8 +149,11 @@ impl Compiler {
     fn new_private_name(mut self, b: BindingId, name: Name)
         needs Alloc
     {
-        if b.is_none() || !self.r.at(b).touched { return }
-        let (reg, boxed) = (self.r.at(b).reg, self.r.at(b).boxed)
+        if b.is_none() || !self.r.bindings[b.at as usize].touched { return }
+        let (reg, boxed) = (
+            self.r.bindings[b.at as usize].reg,
+            self.r.bindings[b.at as usize].boxed
+        )
         let t = if boxed { self.temp() } else { reg }
         let k = self.name_k(name)
         self.emit_bc(NewPrivName, t, k)

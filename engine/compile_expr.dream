@@ -181,7 +181,7 @@ impl Compiler {
 
     fn sort_uses(mut self, b: BindingId) {
         self.r.bindings[b.at as usize].sorted = true
-        let run = self.r.at(b).uses
+        let run = self.r.bindings[b.at as usize].uses
         for i in 1..run.len as usize {
             let use_at = self.r.pool.of(run)[i]
             var j = i
@@ -200,9 +200,9 @@ impl Compiler {
         self.used_between(b, from, to, writes)
     }
     fn used_between(mut self, b: BindingId, from: u32, to: u32, writes: bool) -> bool {
-        let run = self.r.at(b).uses
+        let run = self.r.bindings[b.at as usize].uses
         let many = run.len as usize > FEW_USES
-        if many && !self.r.at(b).sorted { self.sort_uses(b) }
+        if many && !self.r.bindings[b.at as usize].sorted { self.sort_uses(b) }
         var uses = self.r.pool.of(run)
         if many {
             var (lo, hi) = (0usize, uses.len)
@@ -222,10 +222,10 @@ impl Compiler {
 
     @noinline
     pub fn written_in(mut self, b: BindingId, x: Id) -> bool {
-        self.r.at(b).reassigned && self.used_in(b, x, true)
+        self.r.bindings[b.at as usize].reassigned && self.used_in(b, x, true)
     }
     pub fn written_between(mut self, b: BindingId, from: u32, to: u32) -> bool {
-        self.r.at(b).reassigned && self.used_between(b, from, to, true)
+        self.r.bindings[b.at as usize].reassigned && self.used_between(b, from, to, true)
     }
     pub fn mentioned_in(mut self, b: BindingId, x: Id) -> bool { self.used_in(b, x, false) }
 
@@ -234,7 +234,11 @@ impl Compiler {
         if !f.args_counted { return NO_REG }
         let Member { obj, name, .. } = self.what(x) else { return NO_REG }
         if name != self.r.words.length || !self.r.is_arguments(obj) { return NO_REG }
-        if self.r.ref_of(obj) == Ref.to(f.args_b, false) { self.r.at(f.args_b).reg } else { NO_REG }
+        if self.r.ref_of(obj) == Ref.to(f.args_b, false) {
+            self.r.bindings[f.args_b.at as usize].reg
+        } else {
+            NO_REG
+        }
     }
 
     pub fn ident_reg(mut self, x: Id) -> u32
@@ -295,7 +299,7 @@ impl Compiler {
         needs Alloc
     {
         let b = self.ident_binding(x)
-        if b.is_some() && self.r.at(b).reassigned {
+        if b.is_some() && self.r.bindings[b.at as usize].reassigned {
             for l in later {
                 if l.is_some() && self.written_in(b, l) { return self.expr_fresh(x, dst) }
             }
@@ -324,7 +328,7 @@ impl Compiler {
             let (b, _) = self.simple_local(target)
             if b.is_some() {
                 self.expr_void(s)
-                return self.r.at(b).reg
+                return self.r.bindings[b.at as usize].reg
             }
         }
         if dst == NO_REG { self.expr_any(x) } else { self.expr_into(x, dst) }
@@ -530,7 +534,7 @@ impl Compiler {
             }
             ImportMeta => { self.emit(ImportMeta, dst) }
             NewTarget => {
-                if self.r.fn_at(self.g.fn_id).in_field_init {
+                if self.r.fns[self.g.fn_id.at as usize].in_field_init {
                     return self.load_prim(dst, UNDEFINED)
                 }
                 let b = self.r.pseudo_binding(self.g.fn_id, NewTarget)
@@ -645,7 +649,7 @@ impl Compiler {
         needs Alloc
     {
         let b = self.r.ref_binding(ref)
-        if b.is_none() || self.r.at(b).global {
+        if b.is_none() || self.r.bindings[b.at as usize].global {
             self.load_unbound(name, dst, mode)
         } else {
             self.load_binding(b, ref.tdz(), dst)
@@ -654,7 +658,13 @@ impl Compiler {
     pub fn jump_no_dyn(mut self, obj: u32, k: u32, next: u32, scope: BindingId)
         needs Alloc
     {
-        self.jump_ab(JNoDyn, obj, k, next, (self.r.at(scope).kind == EvalVars) as u32)
+        self.jump_ab(
+            JNoDyn,
+            obj,
+            k,
+            next,
+            (self.r.bindings[scope.at as usize].kind == EvalVars) as u32
+        )
     }
 
     @inline
@@ -1357,7 +1367,7 @@ impl Compiler {
                     self.g.next = mark
                 }
                 let b = self.r.ref_binding(ref)
-                if b.is_none() || self.r.at(b).global {
+                if b.is_none() || self.r.bindings[b.at as usize].global {
                     let k = self.name_k(name)
                     self.emit_bc(DelGlobal, dst, k)
                 } else {
@@ -1458,7 +1468,7 @@ impl Compiler {
         let y = self.r.ref_of(self.r.tree.bare(b))
         if x.is_none() || y.is_none() || x.dynamic() || y.dynamic() { return false }
         let found = self.r.ref_binding(x)
-        found == self.r.ref_binding(y) && !self.r.at(found).global
+        found == self.r.ref_binding(y) && !self.r.bindings[found.at as usize].global
     }
 
     pub fn simple_local(self, x: Id) -> (BindingId, bool) {
@@ -1470,14 +1480,16 @@ impl Compiler {
         if at.global || at.boxed || at.kind == Const || at.kind == FnName || at.kind == Import {
             return none
         }
-        if self.r.env_at(at.env).fn_id != self.g.fn_id || self.in_module_slot(b) { return none }
+        if self.r.envs[at.env.at as usize].fn_id != self.g.fn_id || self.in_module_slot(b) {
+            return none
+        }
         (b, ref.tdz())
     }
 
     fn check_tdz(mut self, b: BindingId)
         needs Alloc
     {
-        let (reg, name) = (self.r.at(b).reg, self.r.at(b).name)
+        let (reg, name) = (self.r.bindings[b.at as usize].reg, self.r.bindings[b.at as usize].name)
         let c = self.tdz_name(name)
         self.emit(CheckTDZ, reg, 0, c)
     }
@@ -1493,7 +1505,7 @@ impl Compiler {
         self.g.pos = pos
         let (b, tdz) = self.simple_local(at)
         if b.is_some() {
-            let reg = self.r.at(b).reg
+            let reg = self.r.bindings[b.at as usize].reg
             if tdz { self.check_tdz(b) }
             if dst != NO_REG && !prefix {
                 let kept = if dst == reg { self.temp() } else { reg }
@@ -1541,7 +1553,7 @@ impl Compiler {
     pub fn expr_into_local(mut self, x: Id, name: Name, b: BindingId)
         needs Alloc
     {
-        let reg = self.r.at(b).reg
+        let reg = self.r.bindings[b.at as usize].reg
         if self.writes_late(x) { return self.expr_named(x, name, reg) }
         if self.g.protected == 0 && !self.mentioned_in(b, x) {
             let saved = self.g.fresh
@@ -1606,7 +1618,7 @@ impl Compiler {
         let (b, tdz) = self.simple_local(t)
         if b.is_some() && !tdz {
             self.expr_into_local(value, name, b)
-            if dst != NO_REG { self.mov(dst, self.r.at(b).reg) }
+            if dst != NO_REG { self.mov(dst, self.r.bindings[b.at as usize].reg) }
             return
         }
         let p = self.gen_place(t, value)
@@ -1648,7 +1660,7 @@ impl Compiler {
     {
         let (b, tdz) = self.simple_local(target)
         if b.is_some() {
-            let reg = self.r.at(b).reg
+            let reg = self.r.bindings[b.at as usize].reg
             if tdz { self.check_tdz(b) }
             var l = reg
             if self.written_in(b, value) {

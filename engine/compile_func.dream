@@ -26,7 +26,9 @@ impl Compiler {
         self.box_pseudo(b)
     }
 
-    fn is_touched(self, b: BindingId) -> bool { b.is_some() && self.r.at(b).touched }
+    fn is_touched(self, b: BindingId) -> bool {
+        b.is_some() && self.r.bindings[b.at as usize].touched
+    }
 
     fn alloc_pseudo(mut self, b: BindingId) -> u32 {
         if !self.is_touched(b) { return NO_REG }
@@ -37,18 +39,18 @@ impl Compiler {
     fn box_pseudo(mut self, b: BindingId)
         needs Alloc
     {
-        let reg = self.r.at(b).reg
-        if self.r.at(b).boxed { self.emit(NewBox, reg, reg) }
+        let reg = self.r.bindings[b.at as usize].reg
+        if self.r.bindings[b.at as usize].boxed { self.emit(NewBox, reg, reg) }
     }
 
     @noinline
     fn reset_bindings(mut self) {
         let keeps_this = self.g.kind != DerivedCtor
-        var b = self.r.fn_at(self.g.fn_id).owned
+        var b = self.r.fns[self.g.fn_id.at as usize].owned
         while b.is_some() {
-            let is_this = self.r.at(b).kind == This
+            let is_this = self.r.bindings[b.at as usize].kind == This
             self.r.bindings[b.at as usize].reg = if is_this && keeps_this { 0 } else { NO_REG }
-            b = self.r.at(b).owned_next
+            b = self.r.bindings[b.at as usize].owned_next
         }
     }
 
@@ -187,7 +189,7 @@ impl Compiler {
         if self.is_touched(this_b) && kind != DerivedCtor {
             let own = !strict && has_own_this(kind)
             if own || kind == Script || kind == Eval && parent.is_none() { self.emit(ThisSloppy) }
-            if self.r.at(this_b).boxed {
+            if self.r.bindings[this_b.at as usize].boxed {
                 let reg = self.alloc_pseudo(this_b)
                 self.emit(NewBox, reg, 0)
             }
@@ -201,7 +203,9 @@ impl Compiler {
         if this_b.is_some() && kind == DerivedCtor {
             let reg = self.temp()
             self.r.bindings[this_b.at as usize].reg = reg
-            if self.r.at(this_b).early || !default_ctor && !self.derived_this_is_certain() {
+            if self.r.bindings[this_b.at as usize].early ||
+                !default_ctor && !self.derived_this_is_certain()
+            {
                 self.r.bindings[this_b.at as usize].early = true
                 self.load_prim(reg, HOLE)
                 self.box_pseudo(this_b)
@@ -224,7 +228,7 @@ impl Compiler {
         if self.g.is_generator { self.emit(GenStart) }
         let is_program = kind == Script || kind == Eval
         if is_program || kind == Module { self.gen_program_prologue() }
-        if self.r.env_at(body_env).scope != param_scope { self.enter_body_scope() }
+        if self.r.envs[body_env.at as usize].scope != param_scope { self.enter_body_scope() }
         if kind == Eval && eval_vars.is_some() { self.declare_eval_vars() }
         if expr_body.is_some() {
             self.gen_return(expr_body, false)
@@ -243,7 +247,7 @@ impl Compiler {
 
     fn derived_this_is_certain(self) -> bool {
         let f = self.r.fn_at(self.g.fn_id)
-        self.r.at(f.this_b).init_region == self.r.env_at(f.top).region
+        self.r.bindings[f.this_b.at as usize].init_region == self.r.envs[f.top.at as usize].region
     }
 
     pub fn return_undefined(mut self)
@@ -298,9 +302,11 @@ impl Compiler {
             self.load_prim(v, UNDEFINED)
             self.emit(GenReturn, v)
         } else if self.g.kind == DerivedCtor {
-            let this_b = self.r.fn_at(self.g.fn_id).this_b
-            let reg = self.r.at(this_b).reg
-            if !self.r.at(this_b).early && !self.r.at(this_b).boxed {
+            let this_b = self.r.fns[self.g.fn_id.at as usize].this_b
+            let reg = self.r.bindings[this_b.at as usize].reg
+            if !self.r.bindings[this_b.at as usize].early &&
+                !self.r.bindings[this_b.at as usize].boxed
+            {
                 self.emit(CtorReturn, reg, reg)
                 return
             }
@@ -315,7 +321,10 @@ impl Compiler {
     fn holds_param(mut self, env: EnvId, target: Id, reg: u32) {
         let name = self.r.name_of(target)
         let b = self.r.find(env, name)
-        if !self.r.at(b).early && !self.r.at(b).boxed && self.r.names_in(env, name) == 1 {
+        if !self.r.bindings[b.at as usize].early &&
+            !self.r.bindings[b.at as usize].boxed &&
+            self.r.names_in(env, name) == 1
+        {
             self.r.bindings[b.at as usize].reg = reg
         }
     }
@@ -330,7 +339,7 @@ impl Compiler {
         if func.simple_params {
             for i in 0..n {
                 let b = self.param_binding(i)
-                if self.r.at(b).func.is_some() && !mapped { continue }
+                if self.r.bindings[b.at as usize].func.is_some() && !mapped { continue }
                 self.r.bindings[b.at as usize].reg = i as u32 + 1
             }
             if !mapped {
@@ -379,15 +388,20 @@ impl Compiler {
         let func = self.r.tree.func(self.g.func)
         let params = self.r.env_of[func.param_scope.at as usize]
         let simple = func.simple_params
-        let e = self.r.fn_at(self.g.fn_id).body_env
+        let e = self.r.fns[self.g.fn_id.at as usize].body_env
         self.enter_scope(e)
         let kind = self.g.kind
         if simple || kind == Script || kind == Eval || kind == Module { return }
         let env = self.r.env_at(e)
         for i in env.first..env.first + env.count {
             let b = BindingId { at: i }
-            if self.r.at(b).kind != Var || !self.r.at(b).touched { continue }
-            let outer = self.r.parameter_behind(self.g.fn_id, params, self.r.at(b).name)
+            if self.r.bindings[b.at as usize].kind != Var ||
+                !self.r.bindings[b.at as usize].touched
+            {
+                continue
+            }
+            let outer =
+                self.r.parameter_behind(self.g.fn_id, params, self.r.bindings[b.at as usize].name)
             if outer.is_none() { continue }
             let mark = self.g.next
             let t = self.temp()
@@ -407,7 +421,7 @@ impl Compiler {
     pub fn create_functions(mut self, e: EnvId, index: u32, mut cursor: u32)
         needs Alloc
     {
-        let creations = self.r.env_at(e).creations
+        let creations = self.r.envs[e.at as usize].creations
         while cursor < creations.len {
             let list = self.r.pool.of(creations)
             if list[cursor as usize] != index { return }
@@ -445,13 +459,19 @@ impl Compiler {
         let vars = self.temp()
         let v = self.temp()
         let f = self.r.fn_at(self.g.fn_id)
+        let eval_vars = f.eval_vars
         let env = self.r.env_at(f.body_env)
-        self.load_binding(f.eval_vars, false, vars)
+        let (first, count) = (env.first, env.count)
+        self.load_binding(eval_vars, false, vars)
         self.load_prim(v, UNDEFINED)
-        for i in env.first..env.first + env.count {
+        for i in first..first + count {
             let b = BindingId { at: i }
-            if self.r.at(b).kind != Var || !self.r.at(b).in_eval_vars { continue }
-            self.define_missing(vars, self.r.at(b).name, v)
+            if self.r.bindings[b.at as usize].kind != Var ||
+                !self.r.bindings[b.at as usize].in_eval_vars
+            {
+                continue
+            }
+            self.define_missing(vars, self.r.bindings[b.at as usize].name, v)
         }
         self.g.next = mark
     }
@@ -473,12 +493,12 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (name, reg) = (at.name, at.reg)
-        if at.alias.is_some() { return self.store_binding(at.alias, false, src, name) }
+        let (name, reg, alias) = (at.name, at.reg, at.alias)
+        if alias.is_some() { return self.store_binding(alias, false, src, name) }
         if at.in_eval_vars {
             let mark = self.g.next
             let o = self.temp()
-            self.load_binding(self.r.fn_at(self.g.fn_id).eval_vars, false, o)
+            self.load_binding(self.r.fns[self.g.fn_id.at as usize].eval_vars, false, o)
             self.set_named(o, name, src)
             self.g.next = mark
             return

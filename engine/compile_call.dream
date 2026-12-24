@@ -74,7 +74,9 @@ impl Compiler {
                         self.load_binding(o, false, f + THIS)
                         self.jump_no_dyn(f + THIS, k, next, o)
                         self.emit(GetDyn, f, f + THIS, k, self.strictly())
-                        if self.r.at(o).kind == EvalVars { self.load_prim(f + THIS, UNDEFINED) }
+                        if self.r.bindings[o.at as usize].kind == EvalVars {
+                            self.load_prim(f + THIS, UNDEFINED)
+                        }
                         self.jump(done)
                         self.bind(next)
                     }
@@ -221,7 +223,7 @@ impl Compiler {
             return
         }
         var (argc, spread) = (0u32, false)
-        let args_reg = self.r.fn_at(self.g.fn_id).args_reg
+        let args_reg = self.r.fns[self.g.fn_id.at as usize].args_reg
         if args_reg != 0 && self.r.passes_arguments(callee, args) {
             let t = self.temp()
             self.expr_to(self.r.tree.item(args, 0), t)
@@ -299,8 +301,8 @@ impl Compiler {
         let mark = self.g.next
         if self.r.home(b) == self.g.fn_id {
             if check {
-                var r = self.r.at(b).reg
-                if self.r.at(b).boxed {
+                var r = self.r.bindings[b.at as usize].reg
+                if self.r.bindings[b.at as usize].boxed {
                     let boxed = r
                     r = self.temp()
                     self.emit(GetBox, r, boxed, 0, EMPTY_TOO)

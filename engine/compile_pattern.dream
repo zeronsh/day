@@ -61,7 +61,7 @@ impl Compiler {
             at.reg != NO_REG &&
             at.alias.is_none() &&
             !at.in_eval_vars &&
-            self.r.env_at(at.env).fn_id == self.g.fn_id &&
+            self.r.envs[at.env.at as usize].fn_id == self.g.fn_id &&
             !self.in_module_slot(b)
     }
 
@@ -70,13 +70,15 @@ impl Compiler {
         if p.is_none() || self.is_pattern(p) { return NO_REG }
         if declares {
             let b = self.r.ref_binding(self.r.ref_of(p))
-            if !self.is_plain_local(b) || self.r.at(b).early && init.is_some() { return NO_REG }
-            return self.r.at(b).reg
+            if !self.is_plain_local(b) || self.r.bindings[b.at as usize].early && init.is_some() {
+                return NO_REG
+            }
+            return self.r.bindings[b.at as usize].reg
         }
         let (b, tdz) = self.simple_local(p)
         if b.is_none() || tdz { return NO_REG }
         if init.is_some() && (self.g.protected != 0 || self.mentioned_in(b, init)) { return NO_REG }
-        self.r.at(b).reg
+        self.r.bindings[b.at as usize].reg
     }
 
     fn open_slot(mut self, p: Id, init: Id, declares: bool) -> Slot

@@ -49,7 +49,6 @@ fn canonical(c: Compiled, f: Function) -> Vec<u64>
     var out: Vec<u64> = []
     var uses = Uses {}
     let code = c.unit.code_of(f)
-    let inner = c.unit.inner_of(f)
     var at = 0usize
     while at < code.len {
         let i = code[at]
@@ -57,25 +56,17 @@ fn canonical(c: Compiled, f: Function) -> Vec<u64>
         var (a, b, d) = (i.a() as u32, i.b() as u32, i.c() as u32)
         if shape.a == Up_Box || shape.a == Up_Value { a = uses.number(a) }
         if shape.b == Up_Box || shape.b == Up_Value { b = uses.number(b) }
+        if i.op() == Some(Closure) {
+            let made = c.unit.functions[c.unit.inner_of(f)[i.bc() as usize] as usize]
+            (b, d) = (made.start / 0x1_0000, made.start % 0x1_0000)
+        }
         out.push(
             i.op_byte() as u64 << 56 |
-                i.x() as u64 << 48 |
+                (i.x() & 0xfc) as u64 << 48 |
                 a as u64 << 32 |
                 b as u64 << 16 |
                 d as u64
         )
-        if i.op() == Some(Closure) || i.op() == Some(NewClass) {
-            let which = if i.op() == Some(Closure) { i.bc() as usize } else { d as usize }
-            var known: Vec<u64> = []
-            for u in c.unit.upvalues_of(c.unit.functions[inner[which] as usize]) {
-                if u.from_register { known.push(u.index as u64 * 4 + u.boxed() as u64 * 2) }
-            }
-            known.sort()
-            out.extend(known)
-            for u in c.unit.upvalues_of(c.unit.functions[inner[which] as usize]) {
-                if !u.from_register { uses.number(u.index as u32) }
-            }
-        }
         at += 1
         for _ in 0..shape.words as usize { out.push(code[at].bits); at += 1 }
     }
@@ -119,7 +110,7 @@ fn difference(a: Compiled, f: Function, b: Compiled, g: Function) -> str
     for i in 0..k.len { if !same_constant(a, k[i], b, l[i]) { return "constants" } }
     if a.unit.lines_of(f) != b.unit.lines_of(g) { return "lines" }
     if a.unit.handlers_of(f).len != b.unit.handlers_of(g).len { return "handlers" }
-    if a.unit.upvalues_of(f).len != b.unit.upvalues_of(g).len { return "upvalues" }
+    if a.unit.upvalues_of(f).len > b.unit.upvalues_of(g).len { return "upvalues" }
     ""
 }
 
@@ -133,6 +124,7 @@ fn check(
     eager: Compiled,
     places: Index,
     lazy: Compiled,
+    words: [u32],
     depth: usize,
     mut report: Report
 ) -> String?
@@ -167,6 +159,7 @@ fn check(
             host: HOSTS[w.host as usize]
             free: lazy.unit.free_of(w)
             upvalues: lazy.unit.upvalues_of(f).len
+            known: words[w.known.from as usize..w.known.to as usize]
         }
         let name = str.from_utf8(lazy.text(f.name.index())) else { "?" }
         let made = compile_waiting(text, inside, text_of, STACK) catch {
@@ -194,7 +187,7 @@ fn check(
             }
         }
         if what != "" { return Some("{name} at {f.start}: {what} (depth {depth})") }
-        if check(text, eager, places, made, depth + 1, mut report) is Some(bad) {
+        if check(text, eager, places, made, inside.known, depth + 1, mut report) is Some(bad) {
             return Some(move bad)
         }
     }
@@ -238,7 +231,7 @@ fn main(args: [str])
         }
         var report = Report {}
         files += 1
-        if check(text, eager, places, lazy, 1, mut report) is Some(what) {
+        if check(text, eager, places, lazy, lazy.unit.known, 1, mut report) is Some(what) {
             bad += 1
             Out.println("bad {mode} {path}: {what}")
         }

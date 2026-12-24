@@ -5,7 +5,9 @@ use ast.{
 }
 use raw.here
 use lexer.{Bad, Tok, Token, at, skip_line, tok_of}
+use nested.{known_at, own_length}
 use names.{ARGUMENTS, EVAL, LET, Name, Text}
+use pool.Index
 use parser_expr
 use regexp_parse
 use regexp_parse.parse_flags
@@ -141,6 +143,8 @@ pub struct Parser {
     pub params_end: u32
     pub exported: Vec<bool>
     pub local_exports: Vec<Mention>
+    known: [u32]
+    known_at: Index
     fault: Fault
     invariant text.len < LONGEST
     invariant pos <= text.len
@@ -198,6 +202,8 @@ impl Parser {
             params_end: 0,
             exported: [],
             local_exports: [],
+            known: [],
+            known_at: Index {},
             fault: Fault {}
         }
     }
@@ -434,10 +440,10 @@ impl Parser {
     }
 
     @noinline
-    pub fn new_func(mut self, func: Func) -> FuncId
+    pub fn new_func(mut self, move func: Func) -> FuncId
         needs Alloc
     {
-        self.tree.funcs.push(func)
+        self.tree.funcs.push(move func)
         FuncId { at: self.tree.funcs.len as u32 - 1 }
     }
 
@@ -491,7 +497,7 @@ impl Parser {
         id
     }
 
-    fn close_scope(mut self, s: ScopeId) {
+    pub fn close_scope(mut self, s: ScopeId) {
         var d = self.tree.scope(s).first
         while d.is_some() {
             let decl = self.tree.decl(d)
@@ -925,6 +931,10 @@ impl Parser {
             allow_super_prop: method,
             allow_super_call: kind == DerivedCtor
         })
+        if self.pass_known(func)? {
+            self.leave(outer)
+            return func
+        }
         self.scope = self.new_scope(FunctionParams, func, scope)
         self.tree.funcs[func.at as usize].param_scope = self.scope
         self.params(func)?
@@ -963,6 +973,23 @@ impl Parser {
         self.lex_next()?
         self.leave(outer)
         func
+    }
+
+    @noinline
+    pub fn pass_known(mut self, func: FuncId) -> bool
+        needs Alloc
+        fails Bad
+    {
+        let Some(at) = self.known_at.find(self.tree.func(func).params_pos as u64) else {
+            return false
+        }
+        let known = known_at(self.known, at as usize)
+        self.tree.funcs[func.at as usize].known = at + 1
+        self.now.uses = known.uses
+        self.pos = min(known.end as usize, self.text.len)
+        self.tok.end = self.pos as u32
+        self.lex_next()?
+        true
     }
 
     pub fn close_function(mut self, func: FuncId) {
@@ -1186,16 +1213,27 @@ pub fn parse(text: [u8], options: Options = Options {}) -> Tree from text
 }
 
 @noinline
-pub fn parse_again(text: [u8], form: Form, stack: usize = DEFAULT_STACK) -> Tree from text
+pub fn parse_again(
+    text: [u8],
+    form: Form,
+    known: [u32] = [],
+    stack: usize = DEFAULT_STACK
+) -> Tree from (text, known)
     needs Alloc
     fails SyntaxError
 {
     let end = min(form.end as usize, text.len)
     if end >= LONGEST { fail too_long() }
-    var p = Parser.new(text[..end], end -| form.pos as usize, stack)
+    var p = Parser.new(text[..end], own_length(known, form.end -| form.pos) as usize, stack)
     p.module = form.module
     p.strict = form.strict
     p.checked = true
+    p.known = known
+    var at = 0usize
+    while at < known.len {
+        p.known_at.put(known[at] as u64, at as u32)
+        at = max(known_at(known, at).to, at + 1)
+    }
     p.function_again(form) catch { _ => fail p.error() }
     move p.tree
 }

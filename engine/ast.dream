@@ -225,6 +225,7 @@ pub struct Func {
     pub body_scope: ScopeId = ScopeId {}
     pub parent: FuncId = FuncId {}
     pub inner_count: u32 = 0
+    pub known: u32 = 0
     pub kind: FuncKind = Normal
     pub uses: u8 = 0
     pub is_async: bool = false
@@ -233,6 +234,7 @@ pub struct Func {
     pub simple_params: bool = false
     pub has_dup_params: bool = false
     pub called: bool = false
+    pub single: [Vec<u8>; 0] = []
 }
 
 impl Func {
@@ -309,13 +311,12 @@ pub fn roomy<T>(span: usize, each: usize) -> Vec<T>
     Vec.with_capacity(min(span / each, 1 << 22) + 8)
 }
 
-pub fn begun<T>(span: usize, each: usize, first: T) -> Vec<T>
+pub fn begun<T>(span: usize, each: usize, move first: T) -> Vec<T>
     needs Alloc
-    where T: Copy
     requires each > 0
 {
     var out: Vec<T> = roomy(span, each)
-    out.push(first)
+    out.push(move first)
     out
 }
 
