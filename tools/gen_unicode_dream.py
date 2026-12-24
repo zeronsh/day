@@ -46,7 +46,7 @@ del lower[0x130]
 
 KINDS = sorted(set(category))
 assert len(KINDS) == 30
-ALTERNATING, CHUNK = 30, 64
+ALTERNATING, CHUNK = 30, 32
 CASES = {'Lu', 'Ll'}
 
 def varint(n):

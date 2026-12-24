@@ -4,7 +4,7 @@ use unicode_data.{
     LONGER_TAILS
 }
 
-const CHUNK: usize = 64
+const CHUNK: usize = 32
 const ALTERNATING: u32 = 30
 const LU: u32 = 9
 const LL: u32 = 5
@@ -70,7 +70,18 @@ pub fn category(c: u32) -> u32
 @inline
 fn is_one_of(c: u32, kinds: u32) -> bool { kinds >> category(c) & 1 != 0 }
 
+@inline
+fn is_common_letter(c: u32) -> bool {
+    c -% 0xc0 < 0x202 && c != 0xd7 && c != 0xf7 ||
+        c -% 0x400 < 0x82 ||
+        c -% 0x3041 < 0x56 ||
+        c -% 0x30a1 < 0x5a ||
+        c -% 0x4e00 < 0x5200 ||
+        c -% 0xac00 < 11172
+}
+
 pub fn is_id_start(c: u32) -> bool {
+    if is_common_letter(c) { return true }
     if is_one_of(c, LETTERS) { return c != 0x2e2f }
     match c {
         0x1885 | 0x1886 | 0x2118 | 0x212e | 0x309b | 0x309c => true
@@ -79,6 +90,7 @@ pub fn is_id_start(c: u32) -> bool {
 }
 
 pub fn is_id_continue(c: u32) -> bool {
+    if is_common_letter(c) { return true }
     if is_one_of(c, LETTER_PARTS) { return c != 0x2e2f }
     match c {
         0xb7 | 0x387 | 0x19da | 0x200c | 0x200d | 0x2118 | 0x212e | 0x309b | 0x309c => true
@@ -277,15 +289,16 @@ impl Units {
 pub fn narrow_upper_wide(text: [u8], mut to: [u16]) -> Units {
     var out = Units {}
     for b in text {
-        match b {
-            0xdf => {
-                out.put(0x53, mut to)
-                out.put(0x53, mut to)
-            }
-            0xb5 => out.put(0x39c, mut to)
-            0xff => out.put(0x178, mut to)
-            _ => out.put((if turns(b, true) { b ^ 0x20 } else { b }) as u16, mut to)
+        let unit = match b {
+            0xdf => 0x53
+            0xb5 => 0x39c
+            0xff => 0x178
+            _ => (if turns(b, true) { b ^ 0x20 } else { b }) as u16
         }
+        if out.len < to.len { to[out.len] = unit }
+        out.len = out.len +% 1
+        out.all |= unit
+        if b == 0xdf { out.put(0x53, mut to) }
     }
     out
 }
