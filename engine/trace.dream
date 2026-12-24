@@ -169,10 +169,21 @@ fn trace_object(mut h: Heap, cell: u64, head: u64) {
     if h.offset(bf) >= h.limit_bytes() { return }
     h.mark_storage(bf - 16)
     let (len, cap) = (half_at(bf - 8), half_at(bf - 4))
-    if cap & SPARSE_CAP != 0 { h.mark(word_at(bf)) } else { h.mark_words(bf, len as u64) }
+    if cap & SPARSE_CAP != 0 {
+        trace_sparse(mut h, word_at(bf))
+    } else {
+        h.mark_words(bf, len as u64)
+    }
     let slots = Gc<Shape>.at(h.base + shape * GRANULE).slots as u64
     let own = head / 0x100_0000_0000_0000
     if slots > own { h.mark_words(bf - 8 - (slots - own) * 8, slots - own) }
+}
+
+fn trace_sparse(mut h: Heap, table: u64) {
+    let off = h.offset(table)
+    if off >= h.limit_bytes() { return }
+    if h.mark_only(off) { return h.push(table) }
+    trace_raw(mut h, table + 32, table + h.cell_bytes(table))
 }
 
 fn trace_shape(mut h: Heap, shape: Gc<Shape>) {

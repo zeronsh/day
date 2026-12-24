@@ -1,0 +1,226 @@
+use array_change.{
+    array_copy_within, array_fill, array_pop, array_push, array_reverse, array_shift, array_slice,
+    array_splice, array_to_reversed, array_to_spliced, array_unshift
+}
+use array_find.{array_index_of, array_last_index_of}
+use array_join.array_concat
+use array_sort.array_sort
+use frame.Regs
+use gc.collect
+use layout.{Gc, Object, Thrown}
+use realm.realm_open
+use string.text_of_bytes
+use value.{EMPTY, UNDEFINED, Value}
+use vm.{Vm, vm_new}
+
+const HOLE: i64 = -1
+const NOTHING: i64 = -2
+const LONGEST: usize = 3000
+
+struct Model {
+    seed: u64
+    items: Vec<i64> = []
+    next: i64 = 0
+}
+
+impl Model {
+    fn pick(mut self, n: usize) -> usize {
+        self.seed = self.seed *% 6364136223846793005 +% 1442695040888963407
+        ((self.seed >> 33) % max(n, 1) as u64) as usize
+    }
+    fn fresh(mut self) -> i64 {
+        self.next += 1
+        self.next
+    }
+    fn some(mut self, most: usize) -> Vec<i64>
+        needs Alloc
+    {
+        var ids: Vec<i64> = []
+        for _ in 0..self.pick(most + 1) { ids.push(self.fresh()) }
+        ids
+    }
+    fn splice(mut self, start: usize, removed: usize, more: [i64]) -> Vec<i64>
+        needs Alloc
+    {
+        let (start, n) = (min(start, self.items.len), self.items.len)
+        let after = start + min(removed, n - start)
+        let gone = self.items[start..after].to_vec()
+        var all = self.items[..start].to_vec()
+        all.extend(more)
+        all.extend(self.items[after..])
+        self.items = move all
+        gone
+    }
+}
+
+fn made(mut vm: Vm, id: i64) -> Value
+    fails Thrown
+{
+    if id == HOLE { return EMPTY }
+    if id < 0 { return UNDEFINED }
+    if id % 3 == 0 { return Value.int(id as i32) }
+    var name = [b'i', b't', b'e', b'm', b' ', b'0', b'0', b'0', b'0', b'0', b'0', b'0']
+    var left = id
+    for i in 0..7usize {
+        name[11 - i] = b'0' + (left.magnitude() % 10) as u8
+        left /= 10
+    }
+    text_of_bytes(mut vm, name)?.value()
+}
+
+fn all_made(mut vm: Vm, ids: [i64]) -> Vec<Value>
+    needs Alloc
+    fails Thrown
+{
+    var values: Vec<Value> = []
+    let room = Regs { at: vm.stack }
+    for (i, id) in ids.iter().enumerate() {
+        let v = made(mut vm, id)?
+        room.put(100 + i as u64, v)
+        values.push(v)
+    }
+    values
+}
+
+fn agrees(mut vm: Vm, a: Value, ids: [i64])
+    fails Thrown
+{
+    let o: Gc<Object> = Gc.at(a.bits)
+    expect o.count() == ids.len as i64
+    for (i, id) in ids.iter().enumerate() {
+        let got = vm.element_seen(o, i as i64)?
+        let wanted = made(mut vm, id)?
+        expect (got == EMPTY) == (id == HOLE)
+        if id != HOLE { expect vm.strict_equal(got, wanted)? }
+    }
+}
+
+fn step(mut vm: Vm, mut m: Model, a: Value, far: usize)
+    needs Alloc
+    fails Thrown
+{
+    let n = m.items.len
+    let o: Gc<Object> = Gc.at(a.bits)
+    let (from, count) = (m.pick(n + 2), m.pick(if m.pick(4) == 0 { n + 1 } else { 4 }))
+    let (x, y) = (Value.int(from as i32), Value.int(count as i32))
+    match m.pick(18) {
+        0 | 1 => {
+            let ids = m.some(6)
+            array_push(mut vm, a, all_made(mut vm, ids)?)?
+            m.items.extend(ids)
+        }
+        2 => {
+            let got = array_pop(mut vm, a, [])?
+            let id = m.items.pop() else { NOTHING }
+            expect vm.strict_equal(got, made(mut vm, if id == HOLE { NOTHING } else { id })?)?
+        }
+        3 | 4 => {
+            let got = array_shift(mut vm, a, [])?
+            let gone = m.splice(0, 1, [])
+            let id = if gone.len == 0 || gone[0] == HOLE { NOTHING } else { gone[0] }
+            expect vm.strict_equal(got, made(mut vm, id)?)?
+        }
+        5 | 6 => {
+            let ids = m.some(4)
+            array_unshift(mut vm, a, all_made(mut vm, ids)?)?
+            let _ = m.splice(0, 0, ids)
+        }
+        7 | 8 | 9 => {
+            let ids = m.some(5)
+            var args: Vec<Value> = [x, y]
+            args.extend(all_made(mut vm, ids)?)
+            let got = array_splice(mut vm, a, args)?
+            let gone = m.splice(from, count, ids)
+            agrees(mut vm, got, gone)?
+        }
+        10 => {
+            array_reverse(mut vm, a, [])?
+            m.items.reverse()
+        }
+        11 => if n < 600 {
+            let id = m.fresh()
+            let v = made(mut vm, id)?
+            let end = min(from + count, n)
+            array_fill(mut vm, a, [v, x, Value.int(end as i32)])?
+            for i in from..end { m.items[i] = id }
+        }
+        12 => {
+            let to = m.pick(n + 1)
+            array_copy_within(mut vm, a, [Value.int(to as i32), x])?
+            let part = m.items[min(from, n)..].to_vec()
+            for (i, id) in part.iter().enumerate() { if to + i < n { m.items[to + i] = id } }
+        }
+        13 => {
+            let end = min(from + count, n)
+            let got = array_slice(mut vm, a, [x, Value.int(end as i32)])?
+            agrees(mut vm, got, if from < end { m.items[from..end] } else { [] })?
+            let both = array_concat(mut vm, got, [a])?
+            var wanted = if from < end { m.items[from..end].to_vec() } else { [] }
+            wanted.extend(m.items)
+            agrees(mut vm, both, wanted)?
+        }
+        14 => {
+            let to = if m.pick(8) == 0 { n + m.pick(far) } else { m.pick(n + 9) }
+            let id = m.fresh()
+            vm.element_write_at(o, to as i64, made(mut vm, id)?)?
+            while m.items.len <= to { m.items.push(HOLE) }
+            m.items[to] = id
+        }
+        15 => if from < n {
+            vm.element_drop(o, from as i64)?
+            m.items[from] = HOLE
+        }
+        16 => {
+            let to = if m.pick(8) == 0 { m.pick(far) } else { n -| m.pick(20) }
+            vm.length_put(o, to as i64)?
+            while m.items.len > to { let _ = m.items.pop() }
+            while m.items.len < to { m.items.push(HOLE) }
+        }
+        _ => {
+            let id = if from < n && m.items[from] >= 0 { m.items[from] } else { 1 }
+            let v = made(mut vm, id)?
+            let first = m.items.find(id)
+            let last = m.items.rfind(id)
+            let wanted = if first is Some(i) { i as i32 } else { -1 }
+            expect array_index_of(mut vm, a, [v])? == Value.int(wanted)
+            let wanted = if last is Some(i) { i as i32 } else { -1 }
+            expect array_last_index_of(mut vm, a, [v])? == Value.int(wanted)
+            var turned = m.items.clone()
+            turned.reverse()
+            for id in mut turned { if id == HOLE { id = NOTHING } }
+            let got = array_to_reversed(mut vm, a, [])?
+            agrees(mut vm, got, turned)?
+        }
+    }
+}
+
+fn played(mut vm: Vm, seed: u64)
+    needs Alloc
+    fails Thrown
+{
+    realm_open(mut vm)?
+    let room = Regs { at: vm.stack }
+    vm.top = vm.stack + 256 * 8
+    for j in 0..256u64 { room.put(j, UNDEFINED) }
+    var m = Model { seed }
+    let a = vm.array_new(0)?.value()
+    room.put(0, a)
+    vm.heap.stress = if m.pick(3) == 0 { 7 } else { 0 }
+    let far = [30, 700, LONGEST][m.pick(3)]
+    for turn in 0..600 {
+        if m.items.len > LONGEST {
+            m.items.clear()
+            vm.length_put(Gc.at(a.bits), 0)?
+        }
+        step(mut vm, mut m, a, far)?
+        if turn % 8 == 0 { agrees(mut vm, a, m.items)? }
+        if m.pick(200) == 0 { collect(mut vm) }
+    }
+    agrees(mut vm, a, m.items)?
+}
+
+test "an array does what a list does"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    if try played(mut vm, seed) is Err(_) { panic("thrown") }
+    vm.close()
+}
