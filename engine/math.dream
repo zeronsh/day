@@ -1,0 +1,801 @@
+struct Two {
+    hi: f64
+    lo: f64 = 0.0
+}
+
+const LN2: Two = Two { hi: 0.6931471805599453, lo: 2.3190468138462996e-17 }
+const PER_LN2: Two = Two { hi: 1.4426950408889634, lo: 2.0355273740931033e-17 }
+const PER_LN10: Two = Two { hi: 0.4342944819032518, lo: 1.098319650216765e-17 }
+const HALF_PI: Two = Two { hi: 1.5707963267948966, lo: 6.123233995736766e-17 }
+const HALF_PI_REST: f64 = -1.4973849048591698e-33
+const LN2_SHORT: f64 = 6.93147180369123816490e-01
+const LN2_REST: f64 = 1.9082149292705877e-10
+const ONE: Two = Two { hi: 1.0 }
+const WHOLE: f64 = 6755399441055744.0
+const LEAST_MANTISSA: u64 = 0x3fe6_a09e_0000_0000
+
+const POWERS: [Two; 32] = [
+    Two { hi: 1.0, lo: 0.0 },
+    Two { hi: 1.0218971486541166, lo: 5.109225028973444e-17 },
+    Two { hi: 1.0442737824274138, lo: 8.551889705537965e-17 },
+    Two { hi: 1.0671404006768237, lo: -7.899853966841582e-17 },
+    Two { hi: 1.0905077326652577, lo: -3.046782079812471e-17 },
+    Two { hi: 1.1143867425958924, lo: 1.0410278456845571e-16 },
+    Two { hi: 1.1387886347566916, lo: 8.912812676025408e-17 },
+    Two { hi: 1.1637248587775775, lo: 3.8292048369240935e-17 },
+    Two { hi: 1.189207115002721, lo: 3.982015231465646e-17 },
+    Two { hi: 1.215247359980469, lo: -7.712630692681488e-17 },
+    Two { hi: 1.241857812073484, lo: 4.658027591836937e-17 },
+    Two { hi: 1.2690509571917332, lo: 2.667932131342186e-18 },
+    Two { hi: 1.2968395546510096, lo: 2.5382502794888315e-17 },
+    Two { hi: 1.3252366431597413, lo: -2.8587312100388614e-17 },
+    Two { hi: 1.3542555469368927, lo: 7.70094837980299e-17 },
+    Two { hi: 1.383909881963832, lo: -6.770511658794786e-17 },
+    Two { hi: 1.4142135623730951, lo: -9.667293313452913e-17 },
+    Two { hi: 1.4451808069770467, lo: -3.0237581349939873e-17 },
+    Two { hi: 1.4768261459394993, lo: -3.483994556892796e-17 },
+    Two { hi: 1.5091644275934228, lo: -1.016455327754295e-16 },
+    Two { hi: 1.5422108254079407, lo: 7.949834809697621e-17 },
+    Two { hi: 1.5759808451078865, lo: -1.0136916471278304e-17 },
+    Two { hi: 1.6104903319492543, lo: 2.4707192569797888e-17 },
+    Two { hi: 1.645755478153965, lo: -1.0125679913674773e-16 },
+    Two { hi: 1.681792830507429, lo: 8.199010020581497e-17 },
+    Two { hi: 1.718619298122478, lo: -1.851380418263111e-17 },
+    Two { hi: 1.7562521603732995, lo: 2.960140695448873e-17 },
+    Two { hi: 1.7947090750031072, lo: 1.8227458427912087e-17 },
+    Two { hi: 1.8340080864093424, lo: 3.283107224245627e-17 },
+    Two { hi: 1.8741676341103, lo: -6.122763413004143e-17 },
+    Two { hi: 1.9152065613971474, lo: -1.0619946056195963e-16 },
+    Two { hi: 1.9571441241754002, lo: 8.960767791036668e-17 }
+]
+
+const INVERSES: [u16; 32] = [
+    716, 701, 686, 672, 659, 646, 633, 621, 610, 598, 588, 577, 567, 558, 548, 539,
+    531, 522, 512, 500, 485, 471, 458, 446, 434, 423, 412, 402, 392, 383, 374, 366
+]
+
+const LOGS: [Two; 32] = [
+    Two { hi: -0.3353555419212171, lo: 7.925157831386559e-14 },
+    Two { hi: -0.31418326199514013, lo: 5.78226744752067e-14 },
+    Two { hi: -0.29255300268641804, lo: 4.0599978860151284e-14 },
+    Two { hi: -0.2719337154835557, lo: -8.604306772808733e-14 },
+    Two { hi: -0.2523989094629542, lo: -4.525483213977917e-14 },
+    Two { hi: -0.23247487874300532, lo: -8.874507297974632e-14 },
+    Two { hi: -0.21214579710476755, lo: 9.915042767736755e-14 },
+    Two { hi: -0.19300645689395424, lo: -1.6743362111260996e-14 },
+    Two { hi: -0.17513433212775453, lo: -9.461516580665081e-14 },
+    Two { hi: -0.15526612891108016, lo: -4.3792508292406054e-14 },
+    Two { hi: -0.13840232285906495, lo: -5.4183331379008994e-14 },
+    Two { hi: -0.11951764146851929, lo: -7.249000326669549e-14 },
+    Two { hi: -0.10203467868814187, lo: -1.0241934414218483e-13 },
+    Two { hi: -0.0860343373417436, lo: -5.955922987625643e-14 },
+    Two { hi: -0.06795066190852594, lo: 1.8195060030168815e-14 },
+    Two { hi: -0.051390945869570714, lo: 8.134490401032933e-14 },
+    Two { hi: -0.03643739620247288, lo: 4.183392669768346e-14 },
+    Two { hi: -0.019342962843211353, lo: 8.041853850522586e-14 },
+    Two { hi: -0.0, lo: 0.0 },
+    Two { hi: 0.023716526617363343, lo: -4.730054772033249e-14 },
+    Two { hi: 0.05417573410204568, lo: -2.1092591481336484e-14 },
+    Two { hi: 0.08346653102307755, lo: 1.2485591229479935e-14 },
+    Two { hi: 0.11145544092528326, lo: 3.957125899799804e-14 },
+    Two { hi: 0.1380056730195065, lo: -6.278619479555556e-14 },
+    Two { hi: 0.16528009093917717, lo: -7.424679100316254e-14 },
+    Two { hi: 0.19095244599316175, lo: 6.806942496762734e-14 },
+    Two { hi: 0.21730127569003344, lo: -5.204008743405884e-14 },
+    Two { hi: 0.24187253642048745, lo: -7.252318953240293e-16 },
+    Two { hi: 0.2670627852489815, lo: 6.371947269815667e-14 },
+    Two { hi: 0.290289635858926, lo: -6.418144637660116e-14 },
+    Two { hi: 0.3140688276250785, lo: -1.0263280755261064e-13 },
+    Two { hi: 0.3356912916381134, lo: 2.8136969901227338e-14 }
+]
+
+const ATANS: [Two; 9] = [
+    Two { hi: 0.0, lo: 0.0 },
+    Two { hi: 0.12435499454676144, lo: -3.1253241424539383e-18 },
+    Two { hi: 0.24497866312686414, lo: 1.0698755618734451e-17 },
+    Two { hi: 0.35877067027057225, lo: -2.4623815582638635e-17 },
+    Two { hi: 0.4636476090008061, lo: 2.2698777452961687e-17 },
+    Two { hi: 0.5585993153435624, lo: -5.4556305485916264e-18 },
+    Two { hi: 0.6435011087932844, lo: 1.5834785051444286e-17 },
+    Two { hi: 0.7188299996216245, lo: -2.1478388444456983e-17 },
+    Two { hi: 0.7853981633974483, lo: 3.061616997868383e-17 }
+]
+
+const TURNS: [[f64; 8]; 2] = [
+    [
+        -0.16666666666666666, -9.25185853854297e-18, 0.008333333333333333, -0.00019841269841268963,
+        2.7557319222324556e-06, -2.5052107236104186e-08, 1.6058684343084114e-10,
+        -7.595307680083148e-13
+    ],
+    [
+        0.041666666666666664, 2.3129646346357427e-18, -0.001388888888888889, 2.4801587301586814e-05,
+        -2.755731922306244e-07, 2.0876756349028642e-09, -1.1470545789593685e-11,
+        4.750658677586471e-14
+    ]
+]
+
+const TWO_OVER_PI: [u64; 20] = [
+    0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041, 0xfe5163abdebbc561,
+    0xb7246e3a424dd2e0, 0x06492eea09d1921c, 0xfe1deb1cb129a73e, 0xe88235f52ebb4484,
+    0xe99c7026b45f7e41, 0x3991d639835339f4, 0x9c845f8bbdf9283b, 0x1ff897ffde05980f,
+    0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7, 0x4f463f669e5fea2d, 0x7527bac7ebe5f17b,
+    0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08, 0x56033046fc7b6bab, 0xf0cfbc209af4361d
+]
+
+@inline
+fn sum(a: f64, b: f64) -> Two {
+    let s = a + b
+    let c = s - a
+    Two { hi: s, lo: (a - (s - c)) + (b - c) }
+}
+
+@inline
+fn settled(hi: f64, lo: f64) -> Two {
+    let s = hi + lo
+    Two { hi: s, lo: lo - (s - hi) }
+}
+
+impl Two {
+    @inline
+    fn plus(self, other: Two) -> Two {
+        let s = sum(self.hi, other.hi)
+        settled(s.hi, s.lo + (self.lo + other.lo))
+    }
+    @inline
+    fn times(self, other: Two) -> Two {
+        let p = self.hi * other.hi
+        Two { hi: p, lo: self.hi.mul_add(other.hi, -p) + (self.hi * other.lo + self.lo * other.hi) }
+    }
+    @inline
+    fn over(self, other: Two) -> Two {
+        let part = 1.0 / other.hi
+        let q = self.hi * part
+        settled(q, ((-q).mul_add(other.hi, self.hi) + self.lo - q * other.lo) * part)
+    }
+    @inline
+    fn scaled(self, by: f64) -> Two { Two { hi: self.hi * by, lo: self.lo * by } }
+    @inline
+    fn root(self) -> Two {
+        let r = self.hi.sqrt()
+        if r == 0.0 { return Two { hi: 0.0 } }
+        settled(r, ((-r).mul_add(r, self.hi) + self.lo) / (2.0 * r))
+    }
+    @inline
+    fn one(self) -> f64 { self.hi + self.lo }
+}
+
+@inline
+fn two_to(k: i64) -> f64 { f64.from_bits(((k +% 1023) as u64) << 52) }
+
+@inline
+fn sized(x: f64, k: i64) -> f64 {
+    if k > -1022 && k < 1024 { return x * two_to(k) }
+    let half = k / 2
+    x * two_to(half) * two_to(k - half)
+}
+
+struct Step {
+    from: Two
+    twos: i64
+    left: f64
+    left_low: f64
+}
+
+@inline
+fn step(x: f64, low: f64) -> Step {
+    let shifted = x.mul_add(46.16624130844683, WHOLE)
+    let n = shifted - WHOLE
+    let at = (shifted.to_bits() -% WHOLE.to_bits()) as i64
+    Step {
+        from: POWERS[(at as u64 % 32) as usize]
+        twos: at >> 5
+        left: (-n).mul_add(LN2_SHORT / 32.0, x)
+        left_low: (-n).mul_add(LN2_REST / 32.0, low)
+    }
+}
+
+@inline
+fn power_one(x: f64, low: f64, half: i64) -> f64 {
+    let s = step(x, low)
+    let r = s.left + s.left_low
+    let square = r * r
+    let rest = square.mul_add(
+        square.mul_add(
+            square.mul_add(
+                r.mul_add(0.00019841310767377757, 0.0013888925722394855),
+                r.mul_add(0.008333333333321178, 0.04166666666655726)
+            ),
+            r.mul_add(0.16666666666666666, 0.5)
+        ),
+        s.left_low
+    )
+    let more = s.from.hi * s.left
+    let y = settled(s.from.hi, more)
+    let low = s.from.hi.mul_add(s.left, -more) + s.from.hi.mul_add(rest, s.from.lo)
+    sized(y.hi + (y.lo + low), s.twos - half)
+}
+
+@inline
+fn power_rest(r: Two) -> Two {
+    let square = r.hi * r.hi
+    let rest = square.mul_add(
+        square.mul_add(
+            0.00019841310767377757,
+            r.hi.mul_add(0.0013888925722394855, 0.008333333333321178)
+        ),
+        r.hi.mul_add(0.04166666666655726, 0.16666666666666666)
+    )
+    let s = settled(r.hi, 0.5 * square)
+    Two { hi: s.hi, lo: s.lo + (r.lo + r.hi * r.lo + r.hi * square * rest) }
+}
+
+fn power(x: f64) -> (Two, i64) {
+    let s = step(x, 0.0)
+    let p = s.from.times(power_rest(settled(s.left, s.left_low)))
+    let y = settled(s.from.hi, p.hi)
+    (settled(y.hi, y.lo + (p.lo + s.from.lo)), s.twos)
+}
+
+fn power_less_one(x: f64) -> Two {
+    if x.abs() < 0.0108 { return power_rest(Two { hi: x }) }
+    let (e, k) = power(x)
+    e.scaled(two_to(k)).plus(Two { hi: -1.0 })
+}
+
+struct Pieces {
+    near: f64
+    times: f64
+    base: Two
+    twos: f64
+}
+
+@inline
+fn pieces(x: f64) -> Pieces {
+    var (bits, tiny) = (x.to_bits(), 0i64)
+    if bits < 0x10_0000_0000_0000 {
+        bits = (x * 18014398509481984.0).to_bits()
+        tiny = 54
+    }
+    let above = bits -% LEAST_MANTISSA
+    let k = above as i64 >> 52
+    let i = (above / 0x8000_0000_0000 % 32) as usize
+    Pieces {
+        near: f64.from_bits(bits -% ((k as u64) << 52))
+        times: INVERSES[i] as f64 * 0.001953125
+        base: LOGS[i]
+        twos: (k - tiny) as f64
+    }
+}
+
+pub fn ln(x: f64) -> f64 {
+    if !inside(x) { return log_outside(x) }
+    let c = pieces(x)
+    let p = c.near * c.times
+    let r = p - 1.0
+    let square = r * r
+    let s = settled(c.twos.mul_add(LN2_SHORT, c.base.hi), r)
+    let part = c.near.mul_add(c.times, -p)
+    let low = (-r).mul_add(part, part) + c.twos.mul_add(LN2_REST, c.base.lo)
+    let rest = square.mul_add(
+        square.mul_add(
+            square.mul_add(
+                r.mul_add(0.11116617034852654, -0.12506056482530276),
+                r.mul_add(0.14285713333195033, -0.16666665618903043)
+            ),
+            r.mul_add(0.20000000000041193, -0.25000000000045314)
+        ),
+        r.mul_add(0.3333333333333333, -0.5)
+    )
+    s.hi + (s.lo + (low + square * rest))
+}
+
+fn log(x: f64, more: f64) -> Two {
+    let c = pieces(x)
+    let p = c.near * c.times
+    let r = p - 1.0
+    let low = c.near.mul_add(c.times, -p) + more * p
+    let square = r * r
+    let square_low = r.mul_add(r, -square) + 2.0 * r * low
+    let third = r * 0.3333333333333333
+    let cube = square * third
+    let third_low = r.mul_add(0.3333333333333333, -third) +
+        (r * 1.850371707708594e-17 + low * 0.3333333333333333)
+    let cube_low = square.mul_add(third, -cube) + square * third_low
+    let rest = square.mul_add(
+        square.mul_add(
+            square.mul_add(
+                r.mul_add(0.09096233747525329, -0.10005768351861972),
+                r.mul_add(0.11111109959640506, -0.12499998752580911)
+            ),
+            r.mul_add(0.14285714285793963, -0.16666666666752983)
+        ),
+        r.mul_add(0.19999999999999998, -0.25)
+    )
+    let s = settled(c.twos.mul_add(LN2_SHORT, c.base.hi), r)
+    let t = settled(s.hi, -0.5 * square)
+    let small = low -
+        0.5 * square_low +
+        cube_low +
+        square * square * rest +
+        c.twos.mul_add(LN2_REST, c.base.lo)
+    settled(t.hi, t.lo + (s.lo + (cube + small)))
+}
+
+@inline
+fn log_of(x: Two) -> Two { log(x.hi, x.lo / x.hi) }
+
+fn log_outside(x: f64) -> f64 {
+    if x == 0.0 { -f64.INFINITY } else if x < 0.0 { f64.NAN } else { x }
+}
+
+@inline
+fn inside(x: f64) -> bool { x > 0.0 && x < f64.INFINITY }
+
+pub fn exp(x: f64) -> f64 {
+    if !(x < 709.79) { return x * f64.INFINITY }
+    if x < -745.2 { return 0.0 }
+    power_one(x, 0.0, 0)
+}
+
+pub fn expm1(x: f64) -> f64 {
+    if !(x < 709.79) { return x * f64.INFINITY }
+    if x < -40.0 { return -1.0 }
+    if x.abs() < 1e-17 { return x }
+    if x > 700.0 { return exp(x) }
+    power_less_one(x).one()
+}
+
+pub fn log2(x: f64) -> f64 {
+    if inside(x) { log(x, 0.0).times(PER_LN2).one() } else { log_outside(x) }
+}
+
+pub fn log10(x: f64) -> f64 {
+    if inside(x) { log(x, 0.0).times(PER_LN10).one() } else { log_outside(x) }
+}
+
+pub fn log1p(x: f64) -> f64 {
+    if x.abs() < 1e-17 { return x }
+    if x > -1.0 && x < f64.INFINITY { log_of(sum(1.0, x)).one() } else { log_outside(1.0 + x) }
+}
+
+@inline
+fn positive_pow(x: f64, y: f64) -> f64 {
+    let l = log(x, 0.0)
+    let p = l.hi * y
+    if p > 709.79 { return f64.INFINITY }
+    if p < -745.2 { return 0.0 }
+    power_one(p, l.lo.mul_add(y, l.hi.mul_add(y, -p)), 0)
+}
+
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 2.0 { return x * x }
+    if y - y != 0.0 || !inside(x) { return pow_outside(x, y) }
+    if y == 0.5 { x.sqrt() } else { positive_pow(x, y) }
+}
+
+@noinline
+fn pow_outside(x: f64, y: f64) -> f64 {
+    if y == 0.0 { return 1.0 }
+    let size = x.abs()
+    if x != x || y != y || size == 1.0 && y - y != 0.0 { return f64.NAN }
+    let whole = y.trunc() == y
+    let odd = whole && y.abs() < 9007199254740992.0 && y as i64 % 2 != 0
+    let sign = if odd { 1.0.copysign(x) } else { 1.0 }
+    if !inside(size) || y - y != 0.0 {
+        return if (size > 1.0) == (y > 0.0) { sign * f64.INFINITY } else { sign * 0.0 }
+    }
+    if whole { sign * positive_pow(size, y) } else { f64.NAN }
+}
+
+fn halves(size: f64) -> (Two, Two) {
+    let up = power_less_one(size)
+    let down = if size > 40.0 { Two { hi: -1.0 } } else { power_less_one(-size) }
+    (up.scaled(0.5), down.scaled(0.5))
+}
+
+pub fn sinh(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size > 1e-9) { return x }
+    if size > 700.0 { return half_power(size).copysign(x) }
+    let (up, down) = halves(size)
+    up.plus(down.scaled(-1.0)).one().copysign(x)
+}
+
+pub fn cosh(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size <= 700.0) { return half_power(size) }
+    let (up, down) = halves(size)
+    ONE.plus(up.plus(down)).one()
+}
+
+fn half_power(size: f64) -> f64 {
+    if !(size < 711.0) { return size * f64.INFINITY }
+    power_one(size, 0.0, 1)
+}
+
+pub fn tanh(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size > 1e-9) { return x }
+    if size > 22.0 { return 1.0.copysign(x) }
+    let e = power_less_one(2.0 * size)
+    e.over(e.plus(Two { hi: 2.0 })).one().copysign(x)
+}
+
+@inline
+fn square_and(x: f64, more: f64) -> Two {
+    let p = x * x
+    let s = sum(p, more)
+    settled(s.hi, s.lo + x.mul_add(x, -p))
+}
+
+@inline
+fn log_twice(x: f64) -> f64 { log(x, 0.0).plus(LN2).one() }
+
+pub fn asinh(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size > 1e-9 && size < f64.INFINITY) { return x }
+    if size > 1e9 { return log_twice(size).copysign(x) }
+    log_of(square_and(size, 1.0).root().plus(Two { hi: size })).one().copysign(x)
+}
+
+pub fn acosh(x: f64) -> f64 {
+    if !(x >= 1.0) { return f64.NAN }
+    if x > 1e9 { return if x < f64.INFINITY { log_twice(x) } else { x } }
+    log_of(square_and(x, -1.0).root().plus(Two { hi: x })).one()
+}
+
+pub fn atanh(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size < 1.0) { return if size == 1.0 { f64.INFINITY.copysign(x) } else { f64.NAN } }
+    if size < 1e-9 { return x }
+    let ratio = sum(1.0, size).over(sum(1.0, -size))
+    (0.5 * log_of(ratio).one()).copysign(x)
+}
+
+fn turned(r: Two, cosine: bool) -> Two {
+    let c = TURNS[cosine as usize]
+    let z = r.times(r)
+    let square = z.hi * z.hi
+    let (base, u) = if cosine {
+        let s = settled(1.0, -0.5 * z.hi)
+        (Two { hi: s.hi, lo: s.lo - 0.5 * z.lo }, z.times(z))
+    } else {
+        (r, z.times(r))
+    }
+    let t = u.times(Two { hi: c[0], lo: c[1] })
+    let low = square.mul_add(z.hi.mul_add(c[7], c[6]), z.hi.mul_add(c[5], c[4]))
+    let rest = square.mul_add(low, z.hi.mul_add(c[3], c[2]))
+    let s = settled(base.hi, t.hi)
+    settled(s.hi, s.lo + (base.lo + t.lo + u.hi * z.hi * rest))
+}
+
+fn quarter(x: f64) -> (Two, u64) {
+    let size = x.abs()
+    if size < 0.7853981633974483 { return (Two { hi: x }, 0) }
+    if size < 1e6 {
+        let shifted = x * 0.6366197723675814 + WHOLE
+        let n = shifted - WHOLE
+        let a = (-n).mul_add(HALF_PI.hi, x)
+        let p = n * HALF_PI.lo
+        let e = n.mul_add(HALF_PI.lo, -p)
+        let r = sum(a, -p)
+        return (settled(r.hi, r.lo - e - n * HALF_PI_REST), shifted.to_bits() % 4)
+    }
+    let (r, q) = quarter_far(size)
+    if x < 0.0 { (r.scaled(-1.0), (4 - q) % 4) } else { (r, q) }
+}
+
+@inline
+fn window(i: usize) -> u64 { if i < 2 || i > 21 { 0 } else { TWO_OVER_PI[i - 2] } }
+
+@cold
+fn quarter_far(x: f64) -> (Two, u64)
+    ensures result.1 < 4
+{
+    let bits = x.to_bits()
+    let m = bits % 0x10_0000_0000_0000 + 0x10_0000_0000_0000
+    let at = (bits >> 52) as usize -| 949
+    let (first, shift) = (at / 64, at as u32 % 64)
+    var w = [0u64; 4]
+    for i in 0..4usize {
+        w[i] = window(first + i) << shift | window(first + i + 1) >> 1 >> (63 - shift)
+    }
+    let (low1, high1) = m.mul_full(w[2])
+    let (_, high0) = m.mul_full(w[3])
+    let (low, carry1) = low1.overflowing_add(high0)
+    let (low2, high2) = m.mul_full(w[1])
+    let (mid, carry2) = low2.overflowing_add(high1 +% carry1 as u64)
+    let top = m *% w[0] +% high2 +% carry2 as u64
+    let (hi, lo) = (top << 2 | mid >> 62, mid << 2 | low >> 62)
+    let negative = hi >> 63 == 1
+    let (hi, lo) = if negative { (~hi, ~lo) } else { (hi, lo) }
+    let n = hi.leading_zeros() % 64
+    let (hi, lo) = (hi << n | lo >> 1 >> (63 - n), lo << n)
+    let a = (hi >> 11) as f64
+    let b = ((hi % 2048) << 42 | lo >> 22) as f64 * 1.1102230246251565e-16
+    let unit = two_to(-53 - n as i64) * (if negative { -1.0 } else { 1.0 })
+    let r = Two { hi: a, lo: b }.times(HALF_PI)
+    (settled(r.hi, r.lo).scaled(unit), (top / 0x4000_0000_0000_0000 + negative as u64) % 4)
+}
+
+@inline
+fn turn(x: f64, more: u64) -> f64 {
+    if !(x.abs() < f64.INFINITY) { return f64.NAN }
+    let (r, q) = quarter(x)
+    let q = q + more
+    let s = turned(r, q % 2 == 1).one()
+    if q / 2 % 2 == 1 { -s } else { s }
+}
+
+pub fn sin(x: f64) -> f64 { if x.abs() < 1e-8 { x } else { turn(x, 0) } }
+
+pub fn cos(x: f64) -> f64 { turn(x, 1) }
+
+pub fn tan(x: f64) -> f64 {
+    if x.abs() < 1e-9 { return x }
+    if !(x.abs() < f64.INFINITY) { return f64.NAN }
+    let (r, q) = quarter(x)
+    let (s, c) = (turned(r, false), turned(r, true))
+    if q % 2 == 0 { s.over(c).one() } else { -c.over(s).one() }
+}
+
+fn angle(y: Two, x: Two) -> f64 {
+    let back = x.hi.to_bits() >> 63 == 1
+    let side = 1.0.copysign(x.hi)
+    let across = x.scaled(side)
+    let steep = y.hi > across.hi
+    let n = Two {
+        hi: if steep { across.hi } else { y.hi },
+        lo: if steep { across.lo } else { y.lo }
+    }
+    let d = Two {
+        hi: if steep { y.hi } else { across.hi },
+        lo: if steep { y.lo } else { across.lo }
+    }
+    let near = (n.hi / d.hi).mul_add(8.0, WHOLE)
+    let c = Two { hi: (near - WHOLE) * 0.125 }
+    let known = ATANS[min(near.to_bits() % 16, 8) as usize]
+    let t = n.plus(d.times(c).scaled(-1.0)).over(d.plus(n.times(c)))
+    let z = t.hi * t.hi
+    let square = z * z
+    let rest = square.mul_add(
+        square.mul_add(
+            z.mul_add(0.07614216034177763, -0.09090564553281318),
+            z.mul_add(0.1111111040971129, -0.14285714285068563)
+        ),
+        z.mul_add(0.19999999999999782, -0.3333333333333333)
+    )
+    let s = settled(known.hi, t.hi)
+    let a = settled(s.hi, s.lo + (known.lo + t.lo + t.hi * z * rest))
+    let turns = if steep { 1.0 } else if back { 2.0 } else { 0.0 }
+    let sign = if steep == back { 1.0 } else { -1.0 }
+    HALF_PI.scaled(turns).plus(a.scaled(sign)).one()
+}
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if x != x || y != y { return f64.NAN }
+    var (up, across) = (y.abs(), x.abs())
+    if up == f64.INFINITY || across == f64.INFINITY {
+        up = if up == f64.INFINITY { 1.0 } else { 0.0 }
+        across = if across == f64.INFINITY { 1.0 } else { 0.0 }
+    }
+    let back = x.to_bits() >> 63 == 1
+    if !back && up < across * 1e-9 { return (up / across).copysign(y) }
+    let most = max(up, across)
+    if most == 0.0 { return (if back { 2.0 * HALF_PI.hi } else { 0.0 }).copysign(y) }
+    let scale = if most > 1e150 { 1e-150 } else if most < 1e-150 { 1e150 } else { 1.0 }
+    let across = (across * scale).copysign(x)
+    angle(Two { hi: up * scale }, Two { hi: across }).copysign(y)
+}
+
+pub fn atan(x: f64) -> f64 { atan2(x, 1.0) }
+
+@inline
+fn beside(size: f64) -> Two { square_and(size, -1.0).scaled(-1.0).root() }
+
+pub fn asin(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size <= 1.0) { return f64.NAN }
+    if size < 1e-9 { return x }
+    angle(Two { hi: size }, beside(size)).copysign(x)
+}
+
+pub fn acos(x: f64) -> f64 {
+    let size = x.abs()
+    if !(size <= 1.0) { return f64.NAN }
+    angle(beside(size), Two { hi: x })
+}
+
+pub fn cbrt(x: f64) -> f64 { x.cbrt() }
+
+pub fn hypot(values: [f64]) -> f64 {
+    if values is [a, b] { return a.hypot(b) }
+    var (peak, other) = (0.0, false)
+    for x in values {
+        let size = x.abs()
+        if size == f64.INFINITY { return size }
+        if size != size { other = true }
+        if size > peak { peak = size }
+    }
+    if other { return f64.NAN }
+    if peak == 0.0 { return 0.0 }
+    let unit = f64.from_bits((peak.to_bits() & 0x7ff0_0000_0000_0000).clamp(1 << 52, 2045 << 52))
+    var total = Two { hi: 0.0 }
+    for x in values {
+        let part = x / unit
+        let square = part * part
+        total = total.plus(Two { hi: square, lo: part.mul_add(part, -square) })
+    }
+    total.root().one() * unit
+}
+
+@inline
+pub fn remainder(x: f64, y: f64) -> f64 { x % y }
+
+@inline
+pub fn round(x: f64) -> f64 {
+    let low = x.floor()
+    (if x - low >= 0.5 { low + 1.0 } else { low }).copysign(x)
+}
+
+@inline
+pub fn sign(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x } }
+
+@inline
+pub fn fround(x: f64) -> f64 { x as f32 as f64 }
+
+@inline
+pub fn greater(a: f64, b: f64) -> f64 {
+    if a > b { return a }
+    if b > a { return b }
+    if a == b { f64.from_bits(a.to_bits() & b.to_bits()) } else { f64.NAN }
+}
+
+@inline
+pub fn lesser(a: f64, b: f64) -> f64 {
+    if a < b { return a }
+    if b < a { return b }
+    if a == b { f64.from_bits(a.to_bits() | b.to_bits()) } else { f64.NAN }
+}
+
+@inline
+pub fn clz32(x: i32) -> i32 { (x as u32).leading_zeros() as i32 }
+
+@inline
+pub fn imul(x: i32, y: i32) -> i32 { x *% y }
+
+pub fn f16_bits(x: f64) -> u16 {
+    let size = x.abs()
+    let sign = (x.to_bits() >> 63) as u16 * 0x8000
+    if size != size { return 0x7e00 }
+    if size >= 65520.0 { return sign | 0x7c00 }
+    if size < 0.00006103515625 { return sign | (size * 16777216.0).round_even() as u16 }
+    let (kept, cut) = (size.to_bits() >> 42, size.to_bits() % 0x400_0000_0000)
+    let up = cut + kept % 2 > 0x200_0000_0000
+    sign | (kept + up as u64 -% 0xfc000) as u16
+}
+
+@inline
+pub fn f16_value(bits: u16) -> f64 {
+    let (power, rest) = (bits / 1024 % 32, bits % 1024)
+    let size = if power == 0 {
+        rest as f64 * 5.960464477539063e-8
+    } else if power == 31 {
+        if rest == 0 { f64.INFINITY } else { f64.NAN }
+    } else {
+        f64.from_bits((power as u64 + 1008) << 52 | (rest as u64) << 42)
+    }
+    if bits >= 0x8000 { -size } else { size }
+}
+
+@inline
+pub fn f16round(x: f64) -> f64 { f16_value(f16_bits(x)) }
+
+pub struct Random {
+    pub first: u64
+    pub second: u64
+}
+
+fn stirred(x: u64) -> u64 {
+    let x = (x ^ x >> 30) *% 0xbf58476d1ce4e5b9
+    let x = (x ^ x >> 27) *% 0x94d049bb133111eb
+    x ^ x >> 31
+}
+
+impl Random {
+    pub fn new(seed: u64) -> Random {
+        let one = seed +% 0x9e3779b97f4a7c15
+        Random { first: stirred(one), second: stirred(one +% 0x9e3779b97f4a7c15) }
+    }
+    @inline
+    pub fn next(mut self) -> f64 {
+        let (a, b) = (self.first ^ self.first << 23, self.second)
+        self.first = b
+        self.second = a ^ b ^ a >> 18 ^ b >> 5
+        f64.from_bits((self.second +% b) >> 12 | 0x3ff0_0000_0000_0000) - 1.0
+    }
+}
+
+pub struct ExactSum {
+    limbs: [u64; 36] = [0; 36]
+    beyond: f64 = 0.0
+    only_minus_zero: bool = true
+}
+
+impl ExactSum {
+    pub fn add(mut self, x: f64) {
+        if x - x != 0.0 {
+            self.beyond += x
+            self.only_minus_zero = false
+            return
+        }
+        let bits = x.to_bits()
+        if bits != 0x8000_0000_0000_0000 { self.only_minus_zero = false }
+        let power = bits / 0x10_0000_0000_0000 % 2048
+        let rest = bits % 0x10_0000_0000_0000
+        let mantissa = if power == 0 { rest } else { rest + 0x10_0000_0000_0000 }
+        let at = (if power == 0 { 0 } else { power - 1 }) as usize
+        let (limb, off) = (at / 64, at as u32 % 64)
+        let (low, high) = (mantissa << off, mantissa >> 1 >> (63 - off))
+        if x < 0.0 { self.take(limb, low, high) } else { self.give(limb, low, high) }
+    }
+    fn give(mut self, limb: usize, low: u64, high: u64)
+        requires limb < 32
+    {
+        var (sum, carry) = self.limbs[limb].overflowing_add(low)
+        self.limbs[limb] = sum
+        var more = high
+        for i in limb + 1..36 {
+            (sum, carry) = self.limbs[i].overflowing_add(more +% carry as u64)
+            self.limbs[i] = sum
+            if !carry { return }
+            more = 0
+        }
+    }
+    fn take(mut self, limb: usize, low: u64, high: u64)
+        requires limb < 32
+    {
+        var (sum, carry) = self.limbs[limb].overflowing_sub(low)
+        self.limbs[limb] = sum
+        var more = high
+        for i in limb + 1..36 {
+            (sum, carry) = self.limbs[i].overflowing_sub(more +% carry as u64)
+            self.limbs[i] = sum
+            if !carry { return }
+            more = 0
+        }
+    }
+    pub fn total(self) -> f64 {
+        if self.beyond != 0.0 { return self.beyond }
+        if self.only_minus_zero { return -0.0 }
+        let negative = self.limbs[35] >> 63 == 1
+        var size = self.limbs
+        if negative {
+            var carry = true
+            for i in 0..36usize {
+                let (sum, more) = (~size[i]).overflowing_add(carry as u64)
+                size[i] = sum
+                carry = more
+            }
+        }
+        var top = 35usize
+        while top > 0 && size[top] == 0
+            invariant top < 36
+            decreases top
+        {
+            top -= 1
+        }
+        let sign = (negative as u64) << 63
+        if top == 0 && size[0] < 0x20_0000_0000_0000 { return f64.from_bits(sign | size[0]) }
+        let shift = size[top].leading_zeros() % 64
+        let below = if top > 0 { size[top - 1] } else { 0 }
+        let lead = size[top] << shift | below >> 1 >> (63 - shift)
+        var sticky = lead % 1024 != 0 || below << shift != 0
+        for i in 0..top -| 1 { if size[i] != 0 { sticky = true } }
+        let kept = lead >> 11
+        let up = lead >> 10 & 1 == 1 && (sticky || kept & 1 == 1)
+        let drop = (top * 64 + 11) as u64 -% shift as u64
+        let bits = (drop << 52) + kept + up as u64
+        f64.from_bits(sign | min(bits, 0x7ff0_0000_0000_0000))
+    }
+}
