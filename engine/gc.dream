@@ -537,17 +537,13 @@ fn sweep_done(mut h: Heap) {
 pub fn alloc_slow(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
     fails Thrown
 {
-    let head = kind as u64 << 32
     let units = units_for(min(size, SMALL_MOST))
-    if units -% 1 < DIRECT_UNITS &&
-        vm.heap.refill_quick(units) &&
-        vm.heap.bump_run(units, units, head) is Some(cell)
+    if units -% 1 < DIRECT_UNITS && vm.heap.refill_quick(units) &&
+        vm.heap.bump_run(units, units, kind as u64 << 32) is Some(cell)
     {
         return cell
     }
-    let at = cell_of(mut vm, size, false, true)?
-    put_word(at, head)
-    Gc.at(at)
+    alloc_any(mut vm, size, kind, false, true)?
 }
 
 @cold
@@ -555,7 +551,20 @@ pub fn alloc_slow(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
 pub fn alloc_slow_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool) -> Gc<Cell>
     fails Thrown
 {
-    let at = cell_of(mut vm, size, true, zeroed)?
+    let units = units_for(min(size, SMALL_MOST))
+    if units -% 1 < DIRECT_UNITS && vm.heap.refill_quick(CLASS_LEAF - 1 + units) &&
+        vm.heap.bump_run(CLASS_LEAF - 1 + units, units, kind as u64 << 32) is Some(cell)
+    {
+        return cell
+    }
+    alloc_any(mut vm, size, kind, true, zeroed)?
+}
+
+@noinline
+fn alloc_any(mut vm: Vm, size: usize, kind: u8, leaf: bool, zeroed: bool) -> Gc<Cell>
+    fails Thrown
+{
+    let at = cell_of(mut vm, size, leaf, zeroed)?
     put_word(at, kind as u64 << 32)
     Gc.at(at)
 }
