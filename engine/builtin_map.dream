@@ -10,7 +10,10 @@ use cursor.{
 }
 use function.proto_for
 use gc.barrier
-use iterate.{Iterate, is_quick, iterate_close, iterate_next, iterate_open, not_iterable, pair_quick}
+use iterate.{
+    Iterate, is_quick, is_walked_plainly, iterate_close, iterate_next, iterate_open, not_iterable,
+    pair_quick
+}
 use key.Key
 use layout.{
     Collection, Cursor, Gc, Link, MAP as MAP_KIND, Object, SET as SET_KIND, Thrown, WEAK_MAP
@@ -343,6 +346,12 @@ pub fn collected(mut vm: Vm, this: Value, args: [Value], kind: u8) -> Value
     var adder = own_adder(mut vm, c)?
     require_callable(mut vm, adder)?
     if is_quick(adder, quick.MAP_SET +% kind -% MAP_KIND) { adder = EMPTY }
+    if adder == EMPTY && items.of_kind<Collection>(kind) is Some(from) && !is_weak(c) {
+        if !from.table.is_none() && is_walked_plainly(mut vm, items)? {
+            copy_into(mut vm, c, from)?
+            return c.value()
+        }
+    }
     var it = iterate_open(mut vm, items)?
     if adder == EMPTY && !is_weak(c) {
         if adopt(mut vm, c, it)? { return c.value() }

@@ -19,8 +19,8 @@ use gc.barrier_cell
 use key.Key
 use generator.generator_collect
 use layout.{
-    ARGUMENTS, ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction, PropEntry,
-    Object, PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
+    ARGUMENTS, ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction,
+    PropEntry, Object, PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
 }
 use property.{cache_epoch, get_known, known_slot, undefined_slot}
 use quick
@@ -367,7 +367,11 @@ fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
     while i < n {
         let (c, wide) = units.code_point(i)
         i += max(wide, 1)
-        let text = if wide == 1 { char_text(mut vm, c as u16)? } else { code_point_text(mut vm, c)? }
+        let text = if wide == 1 {
+            char_text(mut vm, c as u16)?
+        } else {
+            code_point_text(mut vm, c)?
+        }
         vm.array_push(list, text.value())?
     }
 }
@@ -398,11 +402,12 @@ fn append_typed(mut vm: Vm, list: Gc<Object>, view: Gc<TypedArray>) -> bool
     true
 }
 
-pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
+pub fn is_walked_plainly(mut vm: Vm, v: Value) -> bool
     fails Thrown
 {
     let Some(cell) = v.cell() else { return false }
     let (wanted, following, above) = match cell.kind {
+        MAP => (quick.MAP_ENTRIES, quick.MAP_NEXT, vm.protos.map_iterator)
         STRING => (quick.STRING_VALUES, quick.STRING_NEXT, vm.protos.string_iterator)
         SET => (quick.SET_VALUES, quick.SET_NEXT, vm.protos.set_iterator)
         ARGUMENTS => (quick.ARRAY_VALUES, quick.ARRAY_NEXT, vm.protos.array_iterator)
@@ -413,7 +418,31 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     let Some(from) = known_slot(mut vm, v, iterator)? else { return false }
     if !is_quick(from.get(), wanted) { return false }
     let Some(to) = known_slot(mut vm, Value { bits: above.bits }, next)? else { return false }
-    if !is_quick(to.get(), following) { return false }
+    is_quick(to.get(), following)
+}
+
+fn append_pairs(mut vm: Vm, list: Gc<Object>, map: Gc<Collection>)
+    fails Thrown
+{
+    if !list_open(mut vm, list, map.size as usize)? { vm.elements_settle(list)? }
+    let from = Regs { at: map.entries }
+    for j in map.held().first as u64..map.held().used as u64 {
+        let (key, value) = (from.pick(j * 2), from.pick(j * 2 + 1))
+        if key == EMPTY { continue }
+        let pair = if pair_quick(mut vm, key, value) is Some(o) {
+            o
+        } else {
+            vm.array_of([key, value])?
+        }
+        vm.array_push(list, pair.value())?
+    }
+}
+
+pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
+    fails Thrown
+{
+    if !is_walked_plainly(mut vm, v)? { return false }
+    let Some(cell) = v.cell() else { return false }
     if cell.kind == STRING {
         array_extend_text(mut vm, list, Gc.at(v.bits), 0)?
         return true
@@ -428,6 +457,10 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     }
     let set: Gc<Collection> = Gc.at(v.bits)
     let Some(t) = set.table.get() else { return true }
+    if cell.kind == MAP {
+        append_pairs(mut vm, list, set)?
+        return true
+    }
     let from = Regs { at: set.entries }
     if t.used -% t.first == set.size {
         vm.array_extend(list, from.above(t.first as u64).values(set.size as u64))?
