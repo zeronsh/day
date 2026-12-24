@@ -590,8 +590,14 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
     if size > SMALL_MOST { return large_of(mut vm, size, zeroed)? }
     let units = max(units_for(size), 1)
     let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
-    if vm.heap.bump_run(class, class_units(class), 0) is Some(cell) { return cell.bits }
-    if vm.heap.avail[class] == 0 && vm.heap.cycle.phase == IDLE {
+    let whole = class_units(class)
+    if vm.heap.bump_run(class, whole, 0) is Some(cell) { return cell.bits }
+    if vm.heap.avail[class] != 0 {
+        let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
+        if calm && vm.heap.refill(class) && vm.heap.bump_run(class, whole, 0) is Some(cell) {
+            return cell.bits
+        }
+    } else if vm.heap.cycle.phase == IDLE {
         let from = vm.heap.borrowed_class(class)
         if from != 0 &&
             from < CLASSES &&

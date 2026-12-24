@@ -432,7 +432,9 @@ impl Heap {
     fn next_run(self, b: u32) -> Run {
         let units = self.block(b).units as u64
         if units == 0 || units > BLOCK_GRANULES { return Run { cur: 0, end: 0 } }
-        let holes = free_holes(self.taken(), b as usize, self.block(b).sweep as u64, units)
+        let at = self.block(b).sweep as u64
+        let from = if units == 1 { wide_hole(self.taken(), b as usize, at) } else { at }
+        let holes = free_holes(self.taken(), b as usize, from, units)
         self.block(b).sweep = holes.to as u16
         let start = self.block_at(b)
         Run { cur: start +% holes.from * GRANULE, end: start +% holes.to * GRANULE }
@@ -834,6 +836,24 @@ impl Heap {
 struct Holes {
     from: u64
     to: u64
+}
+
+fn wide_hole(words: Row<u64>, b: usize, start: u64) -> u64
+    ensures result >= start || result == BLOCK_GRANULES
+{
+    let first = b *% MARK_WORDS as usize
+    var (at, past) = (start / 64, start % 64)
+    while at < MARK_WORDS
+        decreases MARK_WORDS - at
+    {
+        let free = ~words.read(first +% at as usize) >> past << past
+        let pairs = free & free >> 1
+        let wide = pairs & pairs >> 2
+        if wide != 0 { return max(start, at * 64 + wide.trailing_zeros() as u64) }
+        at += 1
+        past = 0
+    }
+    BLOCK_GRANULES
 }
 
 fn free_holes(words: Row<u64>, b: usize, start: u64, units: u64) -> Holes
