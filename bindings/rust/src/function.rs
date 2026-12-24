@@ -135,5 +135,5 @@ where
 {
     let name = cstring(name);
     let callback = callback(scope, function);
-    scope.checked(unsafe { raw::day_function(scope.raw(), name.as_ptr(), length as c_int, callback.invoke, callback.data, Some(callback.release)) })
+    scope.checked(unsafe { raw::day_function(scope.raw(), name.as_ptr(), length.min(c_int::MAX as usize) as c_int, callback.invoke, callback.data, Some(callback.release)) })
 }

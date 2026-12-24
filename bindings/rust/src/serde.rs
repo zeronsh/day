@@ -1,4 +1,4 @@
-use crate::convert::{array, brief, number, wide, Bytes, FromJs, IntoJs};
+use crate::convert::{array, brief, number, wide, Bytes, FromJs, IntoJs, Owned};
 use crate::error::{Error, Result};
 use crate::raw;
 use crate::scope::{Frame, Scope};
@@ -19,7 +19,7 @@ impl<'s, T: Serialize> IntoJs<'s> for Serde<T> {
 }
 
 impl<'s, T: DeserializeOwned> FromJs<'s> for Serde<T> {
-    const OWNED: bool = true;
+    const OWNED: Owned<Self> = Owned::CLAIMED;
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         T::deserialize(Reader { scope, value, depth: DEPTH }).map(Serde)
     }

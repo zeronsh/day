@@ -362,6 +362,29 @@ fn limits() {
 }
 
 #[test]
+fn numbers_out_of_all_measure() {
+    let mut vm = Vm::new().unwrap();
+    vm.enter(|scope| {
+        for bytes in [isize::MIN, isize::MAX, isize::MAX, isize::MIN, -1, isize::MAX, isize::MIN] {
+            scope.adjust_memory(bytes);
+            let made = scope.eval("a", "({}) + ''").and_then(|text| text.to::<String>(scope));
+            assert!(if bytes == isize::MAX { made.is_err_and(|error| error.name() == "RangeError") } else { made.unwrap() == "[object Object]" });
+        }
+        for (length, shown) in [(3, 3), (65535, 65535), (1 << 16, 65535), (usize::MAX, 65535)] {
+            assert_eq!(scope.raw_function("f", length, |scope, _| Ok(scope.null())).unwrap().length(scope).unwrap(), shown);
+        }
+    });
+    for bytes in [0, usize::MAX, 1 << 63] {
+        vm.set_memory_limit(bytes);
+        assert_eq!(number(&mut vm, "1 + 1"), 2.0);
+    }
+    for limit in [Duration::MAX, Duration::ZERO] {
+        vm.set_time_limit(Some(limit)).unwrap();
+    }
+    assert_eq!(fails(&mut vm, "for (;;);").kind(), ErrorKind::TimeLimit);
+}
+
+#[test]
 fn sandbox() {
     let mut vm = Vm::new().unwrap();
     vm.enter(|scope| -> Result<()> {

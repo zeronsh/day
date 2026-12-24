@@ -5,7 +5,7 @@ use crate::scope::Scope;
 use crate::value::{PromiseState, Value};
 use crate::vm::Vm;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
@@ -58,7 +58,10 @@ pub(crate) struct Tasks {
     all: RefCell<HashMap<u64, Task>>,
     next: Cell<u64>,
     ready: Arc<Mutex<Ready>>,
+    done: RefCell<VecDeque<(Resolver, Settled)>>,
 }
+
+const ROUNDS: usize = 64;
 
 impl Tasks {
     pub fn add<P, R>(&self, future: P, resolver: Resolver)
@@ -81,37 +84,42 @@ impl Tasks {
         for (_, task) in self.all.take() {
             contain(|| drop(task));
         }
+        for done in self.done.take() {
+            contain(|| drop(done));
+        }
     }
 
     fn listen(&self, waker: &Waker) {
         lock(&self.ready).waker = Some(waker.clone());
     }
 
-    fn poll(&self) -> Vec<(Resolver, Settled)> {
+    fn next(&self) -> Option<(Resolver, Settled)> {
+        self.done.borrow_mut().pop_front()
+    }
+
+    fn poll(&self) -> bool {
         let ready = std::mem::take(&mut lock(&self.ready).tasks);
-        let mut done = Vec::new();
         for id in ready {
             let Some(mut task) = self.all.borrow_mut().remove(&id) else { continue };
             task.bell.rung.store(false, Ordering::Relaxed);
             let waker = Waker::from(task.bell.clone());
             match catch_unwind(AssertUnwindSafe(|| task.work.as_mut().poll(&mut Context::from_waker(&waker)))) {
                 Ok(Poll::Pending) => drop(self.all.borrow_mut().insert(id, task)),
-                Ok(Poll::Ready(result)) => done.push((task.resolver, result)),
-                Err(payload) => done.push((task.resolver, settled(move |_| Err(Error::panicked(payload))))),
+                Ok(Poll::Ready(result)) => self.done.borrow_mut().push_back((task.resolver, result)),
+                Err(payload) => self.done.borrow_mut().push_back((task.resolver, settled(move |_| Err(Error::panicked(payload))))),
             }
         }
-        done
+        !self.done.borrow().is_empty()
     }
 }
 
 impl Vm {
     fn turn(&mut self, cx: &Context<'_>) -> Result<Poll<()>> {
         self.core().tasks.listen(cx.waker());
-        loop {
-            let settled = self.core().tasks.poll();
-            let idle = settled.is_empty();
+        for _ in 0..ROUNDS {
+            let idle = !self.core().tasks.poll();
             self.enter(|scope| {
-                for (resolver, value) in settled {
+                while let Some((resolver, value)) = scope.core().tasks.next() {
                     match value(scope) {
                         Ok(value) => resolver.resolve(scope, value)?,
                         Err(error) => resolver.reject(scope, error)?,
@@ -124,6 +132,8 @@ impl Vm {
                 return Ok(if tasks.all.borrow().is_empty() { Poll::Ready(()) } else { Poll::Pending });
             }
         }
+        cx.waker().wake_by_ref();
+        Ok(Poll::Pending)
     }
 
     pub fn drive(&mut self) -> Drive<'_> {

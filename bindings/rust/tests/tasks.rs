@@ -1,4 +1,5 @@
 use day::*;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -109,6 +110,52 @@ fn settles() {
     std::panic::set_hook(Box::new(|_| {}));
     assert_eq!(run(&mut vm, "boom()").unwrap_err().kind(), ErrorKind::Panic);
     std::panic::set_hook(hook);
+}
+
+#[test]
+fn a_busy_future_lets_others_run() {
+    let mut vm = Vm::new().unwrap();
+    let ready = Arc::new(AtomicUsize::new(0));
+    let seen = ready.clone();
+    let busy = std::future::poll_fn(move |cx| {
+        if seen.load(Ordering::SeqCst) == 1 {
+            return Poll::Ready(Ok(1));
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    });
+    vm.enter(|scope| scope.spawn(busy).map(drop)).unwrap();
+    let mut turns = 0;
+    block_on(std::future::poll_fn(|cx| {
+        turns += 1;
+        if turns == 3 {
+            ready.store(1, Ordering::SeqCst);
+        }
+        Pin::new(&mut vm.drive()).poll(cx)
+    }))
+    .unwrap();
+    assert_eq!(turns, 3);
+}
+
+#[test]
+fn a_stop_loses_no_other_result() {
+    let mut vm = Vm::new().unwrap();
+    vm.set_time_limit(Some(Duration::from_millis(20))).unwrap();
+    vm.enter(|scope| -> Result<()> {
+        for name in ["first", "second", "third"] {
+            scope.set(name, scope.spawn(async move { Ok(HashMap::from([("name", name)])) })?)?;
+        }
+        scope.eval(
+            "a",
+            "Object.defineProperty(Object.prototype, 'then', { get() { if (this.name === 'first') for (;;); } }); \
+             var seen = []; for (const promise of [first, second, third]) promise.then(value => seen.push(value.name))",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(block_on(vm.drive()).unwrap_err().kind(), ErrorKind::TimeLimit);
+    block_on(vm.drive()).unwrap();
+    assert_eq!(run(&mut vm, "seen.join()").unwrap(), "second,third");
 }
 
 #[test]

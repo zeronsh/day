@@ -29,6 +29,7 @@ const LEAVES_GATHERED: i64 = 0x2_0000
 const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
+const OUTSIDE_MOST: i64 = 1 << 48
 const MARK_WORK_HIGH: i64 = 50
 const THRIVING: i64 = 75
 const DYING: i64 = 10
@@ -812,15 +813,15 @@ pub fn gc_remember(mut vm: Vm, owner: Gc<Cell>) {
 pub fn external(mut vm: Vm, bytes: i64) {
     vm.heap.outside = outside_after(vm.heap.outside, bytes)
     if bytes <= 0 { return }
-    vm.heap.young +|= bytes
+    vm.heap.young = min(vm.heap.young +| bytes, OUTSIDE_MOST)
     if vm.heap.young >= vm.heap.young_limit { vm.heap.runs_close() }
 }
 
 @inline
 fn outside_after(outside: i64, bytes: i64) -> i64
-    ensures result >= 0
+    ensures result >= 0 && result <= OUTSIDE_MOST
 {
-    max(outside +| bytes, 0)
+    (outside +| bytes).clamp(0, OUTSIDE_MOST)
 }
 
 @inline

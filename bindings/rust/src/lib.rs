@@ -18,7 +18,7 @@ mod value;
 mod vm;
 
 pub use class::{Class, Host};
-pub use convert::{Bytes, FromJs, IntoJs};
+pub use convert::{Bytes, FromJs, IntoJs, Owned};
 pub use error::{Error, ErrorKind, Result};
 pub use function::{Args, FromArgs, IntoArgs};
 pub use module::Loader;
