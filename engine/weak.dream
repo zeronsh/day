@@ -131,6 +131,7 @@ fn finals_run(mut vm: Vm, part: usize) -> bool {
     true
 }
 
+@noinline
 pub fn finals_release(mut vm: Vm) {
     while vm.heap.finals.pop() is Some(final) {
         let release = final.release
@@ -143,6 +144,7 @@ fn finals_keep(mut h: Heap, final: Final) {
     h.cycle.keep += 1
 }
 
+@noinline
 fn drop_dead(mut vm: Vm, cell: u64) {
     let kind = (word_at(cell) / 0x1_0000_0000 % 256) as u8
     if kind == WEAK_REF {
@@ -225,6 +227,7 @@ impl Pending {
         self.entries.put(i, entry)
         self.heads.put(slot, i as u32)
     }
+    @noinline
     fn add(mut self, key: u64, value: u64) -> bool {
         if self.entries.len == 0 && !self.entries.push(Entry { key: 0, value: 0, next: 0 }) {
             return false

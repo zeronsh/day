@@ -92,6 +92,7 @@ fn merge(a: Held, b: Held) -> Held {
     if a == MAYBE || b == MAYBE { MAYBE } else { VALUE }
 }
 
+@noinline
 fn plain(op: Op) -> Op {
     match op {
         MovGetProp | MovCall | MovCallThis => Mov
@@ -101,6 +102,7 @@ fn plain(op: Op) -> Op {
     }
 }
 
+@noinline
 fn list_of(unit: Unit, constants: [Constant], i: usize, kind: Kind) -> [u32] from unit {
     if constants.at(i) is Some(c) && c.kind() == kind { unit.list(c) } else { [] }
 }
@@ -166,6 +168,7 @@ impl Verifier {
     }
     @inline
     fn put(mut self, r: usize, h: Held) { if r < self.state.len { self.state[r] = h } }
+    @noinline
     fn expect(mut self, r: usize, h: Held) {
         if r >= self.registers { return self.broken(RegisterOutOfRange) }
         if self.state[r] != h { self.broken(WrongState) }

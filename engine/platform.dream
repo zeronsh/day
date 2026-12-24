@@ -30,6 +30,7 @@ pub fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
 @inline
 pub fn page_size() -> usize { if on_windows() { 4096 } else { sys.page_bytes() } }
 
+@noinline
 pub fn pages_reserve(bytes: usize) -> usize {
     let at = sys.map_reserved(bytes)
     if sys.failed(at) { 0 } else { at as usize }
@@ -55,6 +56,7 @@ pub fn pages_claim(at: usize, bytes: usize) -> bool {
     got == at
 }
 
+@noinline
 pub fn pages_unmap(at: usize, bytes: usize) { sys.unmap(at, bytes) }
 
 fn pages_renew(at: usize, bytes: usize) -> bool {
@@ -86,6 +88,7 @@ pub fn pages_clear(at: usize, bytes: usize) -> bool {
 @inline
 pub fn memory_clear(at: usize, bytes: usize) { let _: usize = foreign("memset", (at, 0i32, bytes)) }
 
+@noinline
 pub fn memory_renew(at: usize, bytes: usize) {
     if bytes < CLEAR_BY_PAGES || !pages_clear(at, bytes) { memory_clear(at, bytes) }
 }
@@ -185,6 +188,7 @@ foreign fn landing(side: view Side) {
     switch_stack(addr_of(side.back), side.away, 0)
 }
 
+@noinline
 pub fn registers_at(registers: Registers) -> usize { addr_of(registers.words[0]).address() }
 
 @cold
