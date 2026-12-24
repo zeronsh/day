@@ -34,13 +34,16 @@ fn both_big(a: Value, b: Value, m: u64) -> bool {
 }
 
 @inline
-fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Value? {
-    let head = HEAD + SIGN * (minus & (low | high != 0) as u8) as u64
-    let s = vm.heap.bump_run(CLASS, UNITS, head)?.to<Small>()
+fn small_fill(s: Gc<Small>, low: u64, high: u64) {
     s.now().n = if high != 0 { 2 } else { (low != 0) as u32 }
     s.now().low = low
     s.now().high = high
-    Some(s.value())
+}
+
+@inline
+fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Gc<Small>? {
+    let head = HEAD + SIGN * (minus & (low | high != 0) as u8) as u64
+    Some(vm.heap.bump_run(CLASS, UNITS, head)?.to())
 }
 
 @op
@@ -105,7 +108,8 @@ pub fn op_arith_cells<const A: usize>() {
         high = if A == AND { u & v } else if A == OR { u | v } else { u ^ v }
     }
     let Some(z) = small_new(mut vm, low, high, sign) else { jump! { op_arith_big } }
-    r.set(i.a(), z)
+    small_fill(z, low, high)
+    r.set(i.a(), z.value())
     go! {}
 }
 
@@ -136,18 +140,23 @@ pub fn op_unary_cells() {
         sign = if code == INC || code == DEC && x != 0 { minus } else { minus ^ 1 }
     }
     let Some(z) = small_new(mut vm, low, 0, sign) else { jump! { op_unary_any } }
-    r.set(i.a(), z)
+    small_fill(z, low, 0)
+    r.set(i.a(), z.value())
     go! {}
 }
 
 @inline
-pub fn small_order(a: Value, b: Value, m: u64) -> i32? {
-    if !both_big(a, b, m) { return None }
-    let (p, q) = (small(a), small(b))
-    if max(p.n, q.n) > 1 { return None }
-    let (x, y) = (p.low, q.low)
-    let (minus, other) = (p.cell.aux, q.cell.aux)
-    if minus != other { return Some(if minus != 0 { -1 } else { 1 }) }
-    let order = (x > y) as i32 - (x < y) as i32
-    Some(if minus != 0 { -order } else { order })
+pub fn are_small(a: Value, b: Value, m: u64) -> bool {
+    both_big(a, b, m) && small(a).n | small(b).n <= 1
 }
+
+@inline
+pub fn small_order(a: Value, b: Value) -> i32 {
+    let minus = small(a).cell.aux != 0
+    let differ = small(a).cell.aux != small(b).cell.aux
+    let order = if differ { 1 } else { low_order(small(a).low, small(b).low) }
+    if minus { -order } else { order }
+}
+
+@inline
+fn low_order(x: u64, y: u64) -> i32 { (x > y) as i32 - (x < y) as i32 }

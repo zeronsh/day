@@ -1,6 +1,6 @@
 use add_text.op_add_text
 use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
-use bigint_ops.{is_big, op_arith_cells, op_unary_cells, small_order}
+use bigint_ops.{are_small, is_big, op_arith_cells, op_unary_cells, small_order}
 use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
 use calls.op_unwind
 use convert.{Hint.Number, f64_to_int32}
@@ -174,8 +174,9 @@ pub fn op_compare_slow<const C: usize>() {
 @op
 @noinline
 fn op_compare_any() {
-    if small_order(r.get(i.b()), r.get(i.c()), m) is Some(order) {
-        r.set(i.a(), Value.bool(judged(i.op_byte() as usize, order)))
+    let (a, b) = (r.get(i.b()), r.get(i.c()))
+    if are_small(a, b, m) {
+        r.set(i.a(), Value.bool(judged(i.op_byte() as usize, small_order(a, b))))
         go! {}
     }
     jump! { op_compare_other }
@@ -204,13 +205,19 @@ pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>
 
 @inline
 fn compared(i: Ins, r: Regs, k: Regs) -> (Value, Value) {
-    let form = i.op_byte() as usize / 16
-    let b = if likely(form != RI) {
-        if form == RK { k.get(i.b()) } else { r.get(i.b()) }
-    } else {
-        Value.int(i.far_b() as i32)
-    }
-    (r.get(i.a()), b)
+    (
+        r.get(i.a()),
+        if likely(i.op_byte() as usize / 16 != RI) {
+            beside(i, r, k)
+        } else {
+            Value.int(i.far_b() as i32)
+        }
+    )
+}
+
+@inline
+fn beside(i: Ins, r: Regs, k: Regs) -> Value {
+    if i.op_byte() as usize / 16 == RK { k.get(i.b()) } else { r.get(i.b()) }
 }
 
 @op
@@ -233,8 +240,8 @@ fn op_compare_jump_far() {
     let acc = 0.0
     let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
     let (a, b) = compared(i, r, k)
-    let Some(order) = small_order(a, b, m) else { jump! { op_compare_jump_other } }
-    if judged(c, order) != negated {
+    if !are_small(a, b, m) { jump! { op_compare_jump_other } }
+    if judged(c, small_order(a, b)) != negated {
         let pc = pc.jump(i.far_c())
         go! {}
     }
