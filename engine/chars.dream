@@ -609,15 +609,26 @@ fn utf8_put_last(packed: u32, size: usize, mut to: [u8])
     for k in 0..size { to[k] = (packed >> (k * 8) as u32) as u8 }
 }
 
-fn high_bytes(bytes: [u8]) -> usize {
-    var count = 0usize
+@noinline
+pub fn lanes_where(bytes: [u8], pad: u8, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> usize
+    ensures result <= bytes.len
+{
+    var n = 0usize
     for part in bytes.chunks(128) {
-        var here = 0u8
-        for c in part { here = here +% c / 128 }
-        count = count +% here as usize
+        var here: Simd<u8, 32> = Simd.splat(0)
+        for x in part.chunks(32) {
+            here = here - test(if x.len == 32 {
+                Simd.load(x)
+            } else {
+                Simd.load_part(x, Simd.splat(pad))
+            })
+        }
+        n = n +% here.sum() as usize
     }
-    count
+    min(n, bytes.len)
 }
+
+fn high_bytes(bytes: [u8]) -> usize { lanes_where(bytes, 0, |v| v.lanes_ge(Simd.splat(0x80))) }
 
 @inline
 fn unit_mask(lanes: Simd<u16, 16>) -> u32 { lanes.view_as<u8, 32>().mask() }

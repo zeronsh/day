@@ -1,4 +1,4 @@
-use chars.{Chars, Spots}
+use chars.{Chars, lanes_where}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
 use string.text_of_bytes
@@ -6,40 +6,63 @@ use value.EMPTY
 use vm.Vm
 
 const CELL_HEAD: usize = 8
+const BLOCK: usize = 1024
 
-@inline
-fn more(b: u8) -> bool { b & 0xc0 == 0x80 }
-
-@noinline
-fn count_of(text: [u8], wanted: u8) -> usize
+fn breaks_in(text: [u8]) -> usize
     ensures result <= text.len
 {
-    var spots = Spots.of(Narrow(text), wanted as u16)
-    spots.count(text.len)
+    lanes_where(text, 0, |v| v.lanes_eq(Simd.splat(b'\n')))
 }
 
-@noinline
 fn units_in(text: [u8]) -> usize
     ensures result <= text.len
 {
-    var n = 0usize
-    for part in text.chunks(128) {
-        var here = 0u8
-        for c in part { here = here +% !more(c) as u8 }
-        n += here as usize
-    }
-    min(n, text.len)
+    lanes_where(text, 0x80, |v| (v & Simd.splat(0xc0)).lanes_ne(Simd.splat(0x80)))
 }
 
 pub fn line_of(text: [u8], pos: u32) -> usize {
-    count_of(text[..min(pos as usize, text.len)], b'\n') + 1
+    breaks_in(text[..min(pos as usize, text.len)]) + 1
 }
 
-fn fill_starts(mut to: [u32], text: [u8]) {
-    var spots = Spots.of(Narrow(text), b'\n' as u16)
+fn fill_blocks(mut to: [u32], text: [u8]) {
+    var n = 0u32
     for i in 0..to.len {
-        if i == 0 { to[i] = 0 } else if spots.one() is Some(at) { to[i] = at as u32 +% 1 }
+        to[i] = n
+        let from = min(i * BLOCK, text.len)
+        n = n +% breaks_in(text[from..min(from + BLOCK, text.len)]) as u32
     }
+}
+
+fn breaks_before(blocks: [u32], text: [u8], end: usize) -> u32
+    requires end <= text.len
+{
+    let i = end / BLOCK
+    if i >= blocks.len { return breaks_in(text[..end]) as u32 }
+    blocks[i] +% breaks_in(text[i * BLOCK..end]) as u32
+}
+
+fn line_start(blocks: [u32], text: [u8], end: usize) -> usize
+    requires end <= text.len
+    ensures result <= end
+{
+    var (at, i) = (end, end / BLOCK)
+    while at > 0
+        invariant at <= end
+        decreases at
+    {
+        if text[at - 1] == b'\n' { break }
+        at -= 1
+        if at % BLOCK != 0 { continue }
+        i = at / BLOCK
+        while i > 0 && i < blocks.len && blocks[i] == blocks[i - 1]
+            invariant i * BLOCK <= at
+            decreases i
+        {
+            i -= 1
+        }
+        at = i * BLOCK
+    }
+    at
 }
 
 fn line_in(starts: [u32], pos: u32) -> usize
@@ -158,47 +181,46 @@ pub fn code_pos(code: Gc<Code>, pc: u32) -> u32 {
     position_in(code.items_at<u8>(lines_at(code), 0, code.n_lines as usize), code.from, pc)
 }
 
-fn starts_find(mut vm: Vm, source: Gc<Source>)
+fn blocks_find(mut vm: Vm, source: Gc<Source>)
     fails Thrown
 {
-    let n = count_of(source.told(), b'\n') + 1
-    var room = starts_room(mut vm, source, n)?
-    fill_starts(mut room, source.told())
+    let text = source.told()
+    fill_blocks(mut starts_room(mut vm, source, text.len / BLOCK + 1)?, text)
 }
 
-fn units_to(source: Gc<Source>, text: [u8], start: u32, end: u32, next: u32) -> u32
-    requires start <= end && end as usize <= text.len
+fn units_to(source: Gc<Source>, text: [u8], start: usize, end: usize, line: u32) -> u32
+    requires start <= end && end <= text.len
 {
-    let (to, known) = (source.counted_to, source.counted)
-    let units = if to < start || to >= next || to as usize > text.len {
-        units_in(text[start as usize..end as usize]) as u32
+    let (to, known) = (source.counted_to as usize, source.counted)
+    let units = if to < start ||
+        to > text.len ||
+        breaks_before(source.line_starts(), text, to) != line
+    {
+        units_in(text[start..end]) as u32
     } else if to <= end {
-        known +% units_in(text[to as usize..end as usize]) as u32
+        known +% units_in(text[to..end]) as u32
     } else {
-        known -% units_in(text[end as usize..to as usize]) as u32
+        known -% units_in(text[end..to]) as u32
     }
-    source.now().counted_to = end
+    source.now().counted_to = end as u32
     source.now().counted = units
     units
 }
 
 pub fn place_of(mut vm: Vm, source: Gc<Source>, pos: u32) -> (u32, u32) {
-    if source.lines == 0 && source.bytes > 0 && try starts_find(mut vm, source) is Err(_) {
+    if source.lines == 0 && source.bytes > 0 && try blocks_find(mut vm, source) is Err(_) {
         vm.exception = EMPTY
     }
-    let text = source.told()
-    let end = if text.len > 0 { min(pos, text.len as u32) } else { pos }
-    let starts = source.line_starts()
+    let (text, starts) = (source.told(), source.line_starts())
     if starts.len == 0 { return (0, 0) }
-    let line = line_in(starts, end)
-    let start = starts[line]
-    let column = if text.len > 0 && start <= end && end as usize <= text.len {
-        let next = if line + 1 < starts.len { starts[line + 1] } else { u32.MAX }
-        units_to(source, text, start, end, next)
-    } else {
-        end -% start
+    if text.len == 0 {
+        let line = line_in(starts, pos)
+        return (line as u32 + 1, pos -% starts[line] +% 1)
     }
-    (line as u32 + 1, column + 1)
+    let end = min(pos as usize, text.len)
+    let line = breaks_before(starts, text, end)
+    let start = line_start(starts, text, end)
+    (line +% 1, units_to(source, text, start, end, line) +% 1)
 }
 
 test "the packed table of lines is read back"(steps: [(u8, i16)], ask: u16) {
@@ -222,11 +244,12 @@ test "the packed table of lines is read back"(steps: [(u8, i16)], ask: u16) {
 }
 
 test "lines and columns count from one"(bytes: [u8], ask: u16) {
-    let at = if bytes.len == 0 { 0 } else { ask as usize % (bytes.len + 1) }
-    var starts: Vec<u32> = [0; count_of(bytes, b'\n') + 1]
-    fill_starts(mut starts, bytes)
-    var (line, from) = (0usize, 0usize)
-    for i in 0..at { if bytes[i] == b'\n' { line += 1; from = i + 1 } }
-    expect line_in(starts, at as u32) == line
-    expect starts[line] as usize == from
+    let text = bytes.repeat(200)
+    let at = if text.len == 0 { 0 } else { ask as usize % (text.len + 1) }
+    var blocks: Vec<u32> = [0; text.len / BLOCK + 1]
+    fill_blocks(mut blocks, text)
+    var (line, from) = (0u32, 0usize)
+    for i in 0..at { if text[i] == b'\n' { line += 1; from = i + 1 } }
+    expect breaks_before(blocks, text, at) == line
+    expect line_start(blocks, text, at) == from
 }
