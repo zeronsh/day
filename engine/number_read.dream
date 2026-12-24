@@ -428,8 +428,24 @@ pub fn trim_start<T: Unit>(text: [T]) -> [T]
     text[i..]
 }
 
-@noinline
+@inline
+fn is_bare(text: Chars, i: usize) -> bool
+    requires i < text.len()
+{
+    text.at(i) -% 33 < 94
+}
+
+@inline
 pub fn trim(text: Chars, both: bool = true) -> Chars
+    ensures result.len() <= text.len()
+{
+    let n = text.len()
+    if n > 0 && is_bare(text, 0) && (!both || is_bare(text, n - 1)) { return text }
+    trim_spaces(text, both)
+}
+
+@noinline
+fn trim_spaces(text: Chars, both: bool) -> Chars
     ensures result.len() <= text.len()
 {
     var i = 0usize

@@ -15,7 +15,7 @@ use space.{half_at, put_half, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use step.{go, jump, op, sync}
-use value.{FALSE, NOT_CELL, TAG_INT, TRUE, UNDEFINED, Value}
+use value.{EMPTY, FALSE, NOT_CELL, TAG_INT, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 const SHORT: u32 = 16
@@ -170,12 +170,13 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
         let index = (slot ^ tag) as u64 -% 1
         if index < mask {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
-            if likely(word_at(entry) == key.bits) {
+            let there = word_at(entry)
+            if likely(there == key.bits) {
                 r.set(i.a(), if WHAT == GET { Value { bits: word_at(entry +% 8) } } else { TRUE })
                 let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
                 go! {}
             }
-            if !is_weak(KIND) {
+            if !is_weak(KIND) && there != EMPTY.bits {
                 let k = Regs { at: entry }
                 jump! { op_text_known }
             }
@@ -251,12 +252,13 @@ pub fn op_store<const KIND: u8>() {
         let index = (slot ^ tag) as u64 -% 1
         if index < mask {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
-            if likely(word_at(entry) == key.bits) {
+            let there = word_at(entry)
+            if likely(there == key.bits) {
                 let k = Regs { at: entry }
                 if has_pairs(KIND) { jump! { op_entry_kept<true> } }
                 jump! { op_entry_kept<false> }
             }
-            if !is_weak(KIND) {
+            if !is_weak(KIND) && there != EMPTY.bits {
                 let k = Regs { at: entry }
                 jump! { op_text_known }
             }
@@ -302,11 +304,12 @@ pub fn op_drop<const KIND: u8>() {
         let index = (slot ^ tag) as u64 -% 1
         if index < mask {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
-            if likely(word_at(entry) == key.bits) {
+            let there = word_at(entry)
+            if likely(there == key.bits) {
                 let (k, t) = (Regs { at: entry }, at)
                 jump! { op_entry_gone }
             }
-            if !is_weak(KIND) {
+            if !is_weak(KIND) && there != EMPTY.bits {
                 let k = Regs { at: entry }
                 jump! { op_text_known }
             }
