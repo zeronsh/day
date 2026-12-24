@@ -1,10 +1,11 @@
 use regexp_code.{Program, TEXT_WORDS}
 use regexp_scan.{
-    EDGES, LETTERS, MEMBERS, PAIRS, Swept, equals_word, members_word, pair_at, pairs_word, put_hits,
-    same_text, sweep
+    EDGES, LETTERS, MEMBERS, PAIRS, Swept, Table, equals_word, members_word, pair_at, pairs_word,
+    put_hits, same_text, sweep
 }
 
 const WORD: usize = 64
+const WINDOW: usize = 16
 const SHUT: u64 = u64.MAX
 const SPANS: usize = 128
 
@@ -49,6 +50,58 @@ impl Runs {
         }
         Some(Runs { text, code, x, shape, len, next: from })
     }
+    @inline
+    pub fn is_units(self) -> bool { self.shape == Unit }
+    pub fn tally(self) -> usize {
+        let text = self.text
+        var (p, count) = (self.next, 0usize)
+        while p < text.len
+            decreases text.len -| p
+        {
+            count +%= members_word(text, p, self.code, self.x).count_ones() as usize
+            p += min(text.len - p, WORD)
+        }
+        count
+    }
+    pub fn swap(
+        mut self,
+        mut to: [u8],
+        start: usize,
+        with: Simd<u8, 16>,
+        n: usize
+    ) -> (usize, usize) {
+        let text = self.text
+        let table = Table.of(self.code, self.x)
+        let spare = 2 * WINDOW + n *% WINDOW
+        var (p, at, last) = (self.next, start, self.next)
+        while text.len - p >= 2 * WINDOW && to.len -| at >= spare
+            invariant p <= text.len
+            decreases text.len - p
+        {
+            let v = text.read<Simd<u8, 16>>(p)
+            var hits = table.others(v) ^ 0xffff
+            to.write(at, v)
+            var done = 0usize
+            while hits != 0
+                decreases hits
+            {
+                let i = hits.trailing_zeros() as usize
+                hits &= hits - 1
+                at = at +% i -% done
+                to.write(at, with)
+                at +%= n
+                done = i + 1
+                last = p + i
+                to.write(at, text.read<Simd<u8, 16>>(p + done))
+            }
+            at = at +% WINDOW -% done
+            p += WINDOW
+        }
+        self.next = p
+        (at, last)
+    }
+    @inline
+    pub fn place(self) -> usize { self.next }
     pub fn is_done(self) -> bool { self.next >= self.text.len }
     pub fn gather(mut self, mut spans: [u64]) -> usize
         requires spans.len >= WORD

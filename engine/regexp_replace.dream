@@ -243,6 +243,26 @@ fn put(mut to: [u8], at: usize, text: [u8], from: usize, end: usize) -> usize {
     at + n
 }
 
+fn replace_units(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -> Value
+    fails Thrown
+{
+    var runs = runs
+    let count = runs.tally()
+    let size = text.len -| count +| count *% with.len
+    let s = new_narrow(mut vm, size)?
+    let start = put(mut s.narrow_room(0, size), 0, text, 0, runs.place())
+    let (at, last) = runs.swap(mut s.narrow_room(0, size), start, near_of(with), with.len)
+    var f = Filling { at, copied: runs.place(), last }
+    let room = vm.regexps.room
+    while room.is_open() && !runs.is_done() {
+        let n = runs.gather(mut room.start(SPANS))
+        f = fill(mut s.narrow_room(0, size), text, room.words()[..n], with, f)
+    }
+    let _ = put(mut s.narrow_room(0, size), f.at, text, f.copied, text.len)
+    vm.regexps.told.from = f.last
+    whole(mut vm, s, size)?
+}
+
 fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -> Value
     fails Thrown
 {
@@ -251,6 +271,9 @@ fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -
     var retry = runs.again()
     let room = vm.regexps.room
     if !room.is_open() { return found.s.value() }
+    if runs.is_units() && with.len <= NEAR {
+        return replace_units(mut vm, found, text, runs, with)?
+    }
     let n = runs.gather(mut room.start(SPANS))
     var (count, gone) = if runs.is_done() { (0, 0) } else { runs.rest() }
     for span in room.words()[..n] {
@@ -335,24 +358,59 @@ fn fill_one(mut to: [u8], text: [u8], from: usize, end: usize, with: [u8], f: Fi
 }
 
 @noinline
-fn fill(mut to: [u8], text: [u8], spans: [u64], with: [u8], f: Filling) -> Filling {
+@noinline
+fn near_of(with: [u8]) -> Simd<u8, 16> {
     var near = [0u8; NEAR]
-    let n = with.len
-    if n <= NEAR { near[..n].copy_from(with) }
-    let put: Simd<u8, 16> = Simd.load(near)
-    var f = f
-    for span in spans {
-        let (from, end) = ends_of(span)
-        let (at, copied) = (f.at, f.copied)
-        if n > NEAR ||
-            copied > from ||
-            from +| 2 * NEAR > text.len ||
-            at +| (from - copied) +| 3 * NEAR > to.len
-        {
-            f = fill_one(mut to, text, from, end, with, f)
-            continue
+    if with.len <= NEAR { near[..with.len].copy_from(with) }
+    Simd.load(near)
+}
+
+fn fill(mut to: [u8], text: [u8], spans: [u64], with: [u8], f: Filling) -> Filling {
+    let put = near_of(with)
+    var (f, k) = (f, 0usize)
+    loop
+        decreases spans.len -| k
+    {
+        if with.len <= NEAR {
+            let (at, copied, done) =
+                fill_near(mut to, text, spans, put, with.len, f.at, f.copied, k)
+            f = Filling { at, copied, last: f.last }
+            k = done
         }
+        if k >= spans.len { break }
+        let (from, end) = ends_of(spans[k])
+        f = fill_one(mut to, text, from, end, with, f)
+        k += 1
+    }
+    if spans.len > 0 { f.last = ends_of(spans[spans.len - 1]).0 }
+    f
+}
+
+@noinline
+fn fill_near(
+    mut to: [u8],
+    text: [u8],
+    spans: [u64],
+    put: Simd<u8, 16>,
+    n: usize,
+    start: usize,
+    kept: usize,
+    first: usize
+) -> (usize, usize, usize)
+    ensures result.2 >= first
+{
+    var (at, copied, k) = (start, kept, first)
+    if to.len < 3 * NEAR || text.len < 2 * NEAR { return (at, copied, k) }
+    let (most, far) = (to.len - 3 * NEAR, text.len - 2 * NEAR)
+    while k < spans.len
+        invariant k >= first
+        decreases spans.len -| k
+    {
+        let (from, end) = ends_of(spans[k])
+        if copied > from || from > far { break }
         let size = from - copied
+        let next = at +| size
+        if next > most { break }
         to.write(at, text.read<Simd<u8, 32>>(copied))
         var i = 2 * NEAR
         while i < size
@@ -361,10 +419,12 @@ fn fill(mut to: [u8], text: [u8], spans: [u64], with: [u8], f: Filling) -> Filli
             to.write(at + i, text.read<Simd<u8, 16>>(copied + i))
             i += NEAR
         }
-        to.write(at + size, put)
-        f = Filling { at: at + size + n, copied: end, last: from }
+        to.write(next, put)
+        at = next + n
+        copied = end
+        k += 1
     }
-    f
+    (at, copied, k)
 }
 
 fn replace_few(mut vm: Vm, found: Search, text: [u8], spans: [u64], with: [u8]) -> Value
