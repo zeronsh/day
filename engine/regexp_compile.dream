@@ -1,8 +1,8 @@
 use bounds.Bounds
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op, PAGED,
-    HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
-    RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, both, ins
+    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op,
+    PAGED, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
+    RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, both, ins
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -40,6 +40,12 @@ struct Bits {
 }
 
 const ALL: Bits = Bits { low: [u64.MAX; 4], edge: WIDE_BIT | END_BIT }
+const WORDS: Bits = Bits { low: WORD_BITS }
+
+const OTHERS: Bits = Bits {
+    low: [~WORD_BITS[0], ~WORD_BITS[1], ~WORD_BITS[2], ~WORD_BITS[3]]
+    edge: WIDE_BIT | END_BIT
+}
 
 impl Bits {
     @inline
@@ -153,10 +159,15 @@ impl Facts {
     }
 }
 
+@derive(Eq)
+enum Side { Mixed, Word, Other }
+
 struct Follow {
     bits: Bits = ALL
     accept: bool = false
     memoized: bool = false
+    turns: bool = false
+    before: Side = Side.Mixed
 }
 
 struct Fixup {
@@ -783,7 +794,11 @@ impl Builder {
     fn follow_through(self, n: u32, follow: Follow) -> Follow {
         if self.tree.node(n).kind == Empty { return follow }
         let f = self.facts[n as usize]
-        Follow { bits: f.first.or(f.through.and(follow.bits)), accept: false }
+        let node = self.tree.node(n)
+        Follow {
+            bits: f.first.or(f.through.and(follow.bits))
+            turns: node.kind == Boundary && node.flags & (NEGATED | FOLD) == 0
+        }
     }
     @cold
     fn emit(mut self, given: u32, follow: Follow, back: bool)
@@ -855,10 +870,14 @@ impl Builder {
         var next = follow
         for i in (0..kids.len).rev() {
             follows[i] = next
+            follows[i].before = if i > 0 { self.side_of(kids[i - 1]) } else { follow.before }
             next = self.follow_through(kids[i], next)
         }
         var units: Vec<u32> = []
         for (i, given) in kids.iter().enumerate() {
+            if i > 0 && follows[i - 1].turns && self.always_turns(kids[i - 1], follows[i - 1]) {
+                continue
+            }
             let k = self.bare(given)
             let (kid, f) = (self.tree.node(k), self.facts[k as usize])
             if f.unit != NONE {
@@ -872,6 +891,40 @@ impl Builder {
             }
         }
         self.text(units, false)
+    }
+    @cold
+    fn inmost(self, n: u32) -> u32 {
+        var at = n
+        while self.tree.node(at).kind == Group { at = self.tree.node(at).from }
+        at
+    }
+    @cold
+    @noinline
+    fn side_of(self, n: u32) -> Side {
+        let at = self.inmost(n)
+        let run = self.tree.node(at)
+        let kid = if run.kind == Repeat && run.least > 0 { self.inmost(run.from) } else { at }
+        if !self.is_unit(kid, self.facts) && self.tree.node(kid).kind != Points { return Mixed }
+        let set = self.facts[kid as usize].first
+        if set.is_disjoint(WORDS) { return Other }
+        if set.is_disjoint(OTHERS) { Word } else { Mixed }
+    }
+    @cold
+    fn turned(self, node: Node, follow: Follow) -> Follow {
+        let side = self.side_of(node.from)
+        if !follow.turns || side == Mixed || node.least == 0 && follow.before != side {
+            return follow
+        }
+        Follow { bits: follow.bits.and(if side == Word { OTHERS } else { WORDS }), ..follow }
+    }
+    @cold
+    fn always_turns(self, n: u32, follow: Follow) -> bool {
+        let node = self.tree.node(self.inmost(n))
+        if node.kind != Repeat || node.most != ENDLESS || !node.is(GREEDY) { return false }
+        let side = self.side_of(node.from)
+        let set = self.facts[self.inmost(node.from) as usize].first
+        let whole = side == Word && set.low == WORDS.low
+        whole && (node.least > 0 || follow.before == side)
     }
     @cold
     fn is_full(self, bits: Bits) -> bool {
@@ -1148,11 +1201,12 @@ impl Builder {
         Node { from: inner.from, least: inner.least * node.least, most: ENDLESS, ..node }
     }
     @cold
-    fn repeat(mut self, given: u32, follow: Follow, back: bool)
+    fn repeat(mut self, given: u32, wanted: Follow, back: bool)
         needs Alloc
     {
-        let n = if back { given } else { self.with_unit_runs(given, follow) }
+        let n = if back { given } else { self.with_unit_runs(given, wanted) }
         let node = self.flattened(self.tree.node(n))
+        let follow = self.turned(node, wanted)
         let kid = self.bare(node.from)
         let k = self.facts[kid as usize]
         if k.never { return }

@@ -1,8 +1,8 @@
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, MISS, Program,
-    STARTS_SPENT, END_BIT, LEADING, MARKS_BODY, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND,
-    REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, TEXT_WORDS, UNSET,
-    WIDE_BIT, both, field_a, high_half, low_half
+    STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT,
+    POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY,
+    TEXT_WORDS, UNSET, WIDE_BIT, both, field_a, high_half, low_half
 }
 use regexp_parse.STICKY
 use near.ahead
@@ -1672,12 +1672,10 @@ fn op_reference(
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
-const WORD_BITS: [u64; 4] = [0x03ff_0000_0000_0000, 0x07ff_fffe_87ff_fffe, 0, 0]
-
 @inline
-fn is_word(unit: u32, folded: bool) -> bool {
-    if unit < 256 { return WORD_BITS[(unit / 64) as usize] >> (unit % 64) & 1 != 0 }
-    folded && (unit == 0x17f || unit == 0x212a)
+fn word_bit(unit: u32, folded: bool) -> u32 {
+    if unit < 256 { return (WORD_BITS[(unit / 64) as usize] >> (unit % 64)) as u32 & 1 }
+    if folded && (unit == 0x17f || unit == 0x212a) { 1 } else { 0 }
 }
 
 fn op_boundary<const W: usize>(
@@ -1691,9 +1689,10 @@ fn op_boundary<const W: usize>(
 ) -> Found {
     let flags = field_a(i) as u32
     let folded = W == 2 && flags & BOUNDARY_FOLDED != 0
-    let before = h.p >= max(W, 1) && is_word(unit_at<W>(h.text, h.p - max(W, 1)), folded)
-    let after = h.p < h.text.len && has_room(h, W) && is_word(unit_at<W>(h.text, h.p), folded)
-    if (before != after) != (flags & NOT_BOUNDARY != 0) { go! { c, pc, h, mut k, top, mut s } }
+    var turns = flags & NOT_BOUNDARY
+    if h.p >= max(W, 1) { turns ^= word_bit(unit_at<W>(h.text, h.p - max(W, 1)), folded) }
+    if h.p < h.text.len && has_room(h, W) { turns ^= word_bit(unit_at<W>(h.text, h.p), folded) }
+    if turns != 0 { go! { c, pc, h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
