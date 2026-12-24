@@ -174,7 +174,8 @@ impl Scratch {
     pub fn drop_aside(mut self, used: usize = usize.MAX) {
         let room = self.aside
         if used > MODEST || self.gives_back() {
-            if room.at != 0 { pages_give_back(room.at, room.bytes) }
+            let kept = if self.sharing.is_alone() { 0 } else { min(KEPT, room.bytes) }
+            if room.at != 0 { pages_give_back(room.at + kept, room.bytes - kept) }
         }
         if room.at != 0 && self.is_left(room) { self.aside = Room {} }
     }
