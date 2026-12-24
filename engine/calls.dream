@@ -556,18 +556,46 @@ fn frame_argc_other(vm: Vm, r: Regs) -> u64 {
     }
 }
 
-pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Regs
+@inline
+pub fn entry_open(mut vm: Vm, room: u64) -> Regs
     fails Thrown
 {
     let r = Regs { at: vm.top }.above(ENTRY_SLOTS)
-    if stack_low(vm, r.above(args.len as u64)) || native_low(vm) { fail too_deep(mut vm) }
-    let code = f.code
+    if stack_low(vm, r.above(room)) || native_low(vm) { fail too_deep(mut vm) }
     r.set_link(7, Value { bits: vm.base })
     r.set_link(6, Value { bits: vm.pc.at })
+    r.set_link(3, Value { bits: table_of(EXIT_CODE).at +% 8 })
+    r.set_link(2, Value { bits: r.below(4).at })
+    r
+}
+
+pub fn call_pair(mut vm: Vm, callee: Value, a: Value, b: Value) -> Value
+    fails Thrown
+{
+    let f: Gc<Function> = Gc.at(callee.bits)
+    if f.object.cell.kind != FUNCTION || f.object.cell.flags & CLASS_CTOR != 0 {
+        return call(mut vm, callee, UNDEFINED, [a, b])?
+    }
+    let r = entry_open(mut vm, 2)?
+    let code = f.code
+    r.set_link(5, EMPTY)
+    r.set_link(4, callee)
+    r.set_link(1, Value { bits: code.k.at })
+    r.put(0, UNDEFINED)
+    r.put(1, a)
+    r.put(2, b)
+    arguments_fill(r, 2, code.nparams as u64)
+    vm.argc = 2
+    frame_run(mut vm, r, code.start)?
+}
+
+pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Regs
+    fails Thrown
+{
+    let r = entry_open(mut vm, args.len as u64)?
+    let code = f.code
     r.set_link(5, EMPTY)
     r.set_link(4, f.value())
-    r.set_link(3, Value { bits: table_of(EXIT_CODE).at + 8 })
-    r.set_link(2, Value { bits: r.below(4).at })
     r.set_link(1, Value { bits: code.k.at })
     r.set(0, this)
     for (j, v) in args.iter().enumerate() { r.put(1 + j as u64, v) }

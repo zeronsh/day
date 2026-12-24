@@ -1,7 +1,7 @@
 use builder.Builder
 use builtin_disposable.async_iterator_dispose
 use callback.{Callback, callback_open}
-use calls.{call, native_low, too_deep}
+use calls.{call, call_pair, native_low, too_deep}
 use cursor.{
     CHAINED, CHUNKED, DONE, DROPPED, FILTERED, FLATTENED, HELPERS_END, MAPPED, TAKEN, WINDOWED,
     WINDOWED_PARTLY, WRAPPED, ZIPPED, cursor_new, cursor_next, outcome
@@ -198,7 +198,7 @@ fn counted(it: Gc<Cursor>) -> Value {
 fn asked(mut vm: Vm, it: Gc<Cursor>, f: Value, v: Value) -> Value
     fails Thrown
 {
-    call(mut vm, f, UNDEFINED, [v, counted(it)]) catch {
+    call_pair(mut vm, f, v, counted(it)) catch {
         e => fail abandoned(mut vm, it.a, e)
     }
 }

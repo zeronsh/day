@@ -1,12 +1,12 @@
 use arguments.arguments_shown
 use builtin_generator.async_from_sync
 use calls.call
-use cursor.{ARRAY_VALUES, DONE, FAMILIES, SUBS, cursor_new, family_of, outcome_open}
+use cursor.{ARRAY_VALUES, DONE, FAMILIES, GENERATED, SUBS, cursor_new, family_of, outcome_open}
 use elements.{DENSE_MOST, nothing}
 use frame.{Regs, Slot}
 use gc.barrier_cell
 use key.Key
-use generator.generator_step
+use generator.{generator_collect}
 use layout.{ARGUMENTS, 
     ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction, Object,
     PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
@@ -20,7 +20,6 @@ use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-pub const GENERATED: i32 = 255
 
 pub struct Iteration {
     pub epoch: u32 = 0
@@ -226,14 +225,21 @@ pub fn iterate_next(mut vm: Vm, mut it: Iterate) -> Value?
     if v == DONE { None } else { Some(v) }
 }
 
+@inline
 pub fn step_by(mut vm: Vm, iter: Value, next: Value, skips: bool = false) -> Value
     fails Thrown
 {
-    if next.is_int() {
-        if next.to_int() == GENERATED { return generator_step(mut vm, Gc.at(iter.bits))? }
+    if likely(next.is_int()) {
         let step = FAMILIES[next.to_int() as u32 as usize % SUBS].step
         return step(mut vm, Gc.at(iter.bits))?
     }
+    step_call(mut vm, iter, next, skips)?
+}
+
+@noinline
+fn step_call(mut vm: Vm, iter: Value, next: Value, skips: bool) -> Value
+    fails Thrown
+{
     let r = call(mut vm, next, iter, [])?
     if skips { return if iterate_skip(mut vm, r)? { DONE } else { UNDEFINED } }
     outcome_open(mut vm, r)?
@@ -430,6 +436,9 @@ pub fn iterate_append(mut vm: Vm, list: Gc<Object>, from: Iterate)
             if it.index < o.extent().len { extend_from(mut vm, list, o, it.index)? }
             return
         }
+    }
+    if it.next == Value.int(GENERATED) {
+        return generator_collect(mut vm, Gc.at(it.iterator.bits), list)?
     }
     while iterate_next(mut vm, mut it)? is Some(v) { vm.array_push(list, v)? }
 }

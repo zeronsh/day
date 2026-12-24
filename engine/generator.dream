@@ -3,7 +3,7 @@ use async_generator.{async_finish, async_job, async_yield}
 use bytecode.{Ins, Op}
 use calls.{
     DELEGATE, ENTRIES_END, EXITS, FAILS, GONE, HANDLES, arguments_fill, INLINE, JOB, RESUMED_END, STEPPED, call, caller_of,
-    exit_code, frame_open, frame_run, native_low, op_call_native, op_unwind, place_of, stack_low,
+    exit_code, entry_open, frame_run, native_low, op_call_native, op_unwind, place_of, stack_low,
     too_deep
 }
 use cursor.{outcome, outcome_open}
@@ -350,7 +350,7 @@ fn is_running(vm: Vm, g: Gc<Generator>) -> bool {
 pub fn generator_run(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Value
     fails Thrown
 {
-    let r = frame_open(mut vm, Gc.at(g.callee.bits), EMPTY, [])?
+    let r = entry_open(mut vm, 0)?
     g.place(r)
     let pc = resume_at(mut vm, g, r, kind, v)
     if g.pc.site().x() != 0 { vm.delegation = Delegation {} }
@@ -435,8 +435,23 @@ pub fn op_yield() {
 @op
 @noinline
 fn op_yield_delegated() {
-    if place_of(r) != DELEGATE { jump! { op_yield_slow } }
+    let place = place_of(r)
+    if place < ENTRIES_END { jump! { op_yield_collected } }
+    if place != DELEGATE { jump! { op_yield_slow } }
     jump! { op_yield_from<true> }
+}
+
+@op
+fn op_yield_collected() {
+    let g = owner_of(r)
+    let list: Gc<Object> = Gc.at(g.owner.bits)
+    if i.x() != 0 || g.object.cell.kind != GENERATOR || g.owner.is_none() { jump! { op_yield_slow } }
+    let n = list.extent().len
+    if n as i32 >= list.extent().cap as i32 || list.cell.gc & 1 != 0 { jump! { op_yield_slow } }
+    list.element(n).set(r.get(i.b()))
+    list.extent().now().len = n +% 1
+    r.set(i.a(), UNDEFINED)
+    go! {}
 }
 
 @op

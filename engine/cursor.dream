@@ -5,6 +5,7 @@ use builtin_iterator.{helper_step, wrap_step}
 use builtin_map.{map_step, set_step}
 use builtin_string.string_step
 use elements.nothing
+use generator.generator_step
 use layout.{
     Cursor, Gc, ITERATOR, Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, Outcome, Shape,
     Thrown
@@ -40,6 +41,7 @@ pub const WINDOWED: u8 = 20
 pub const WINDOWED_PARTLY: u8 = 21
 pub const HELPERS_END: u8 = 22
 pub const SUBS: usize = 32
+pub const GENERATED: i32 = 31
 
 pub const DONE: Value = EMPTY
 
@@ -56,6 +58,12 @@ fn no_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     DONE
 }
 
+fn generated_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    generator_step(mut vm, Gc.at(it.bits))?
+}
+
 comptime fn families() -> [Family; SUBS] {
     var t = [Family { next: quick.NONE, step: no_step }; SUBS]
     for sub in [ARRAY_KEYS, ARRAY_VALUES, ARRAY_ENTRIES] {
@@ -69,6 +77,7 @@ comptime fn families() -> [Family; SUBS] {
     }
     t[STRING_POINTS as usize] = Family { next: quick.STRING_NEXT, step: string_step }
     t[WRAPPED as usize] = Family { next: quick.WRAP_NEXT, step: wrap_step }
+    t[GENERATED as usize] = Family { next: quick.NONE, step: generated_step }
     for sub in MAPPED..HELPERS_END {
         t[sub as usize] = Family { next: quick.HELPER_NEXT, step: helper_step }
     }
