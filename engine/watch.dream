@@ -23,6 +23,7 @@ pub fn watch(mut vm: Vm) {
         blocks: tables.blocks,
         held: tables.held
     }
+    vm.heap.watched = Some(tables.marks)
     vm.heap.cycle.work = i64.MAX
     vm.heap.cycle.deadline = 0
     mark_range(mut vm.heap, vm.stack, vm.top)
@@ -33,6 +34,7 @@ pub fn watch(mut vm: Vm) {
     }
     let _ = drain(mut vm.heap)
     if vm.heap.cycle.full { ephemerons_converge(mut vm.heap) }
+    vm.heap.watched = None
     vm.heap.tables = tables
     vm.heap.cycle.work = work
     vm.heap.cycle.done = done

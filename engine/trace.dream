@@ -14,7 +14,7 @@ use layout.{
 use mark.{TAG_RAW, LONG, mark_ids, mark_later, mark_range}
 use sizes.GRANULE
 use unit.Kind
-use space.{put_word, word_at, half_at}
+use space.{Row, put_word, word_at, half_at}
 
 pub const WORDS: u32 = 0
 pub const RAW: u32 = 1
@@ -139,7 +139,9 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     if plan.how == LOOSE { return trace_raw(mut h, cell + 16, cell + h.cell_bytes(cell)) }
     if plan.how == GENERATORS {
         let regs = Gc<Generator>.at(cell).n_regs as u64
-        return trace_raw(mut h, cell + GENERATOR_BYTES, cell + GENERATOR_BYTES + regs * 8)
+        let from = cell + GENERATOR_BYTES
+        if h.watched is Some(known) { return trace_watched(mut h, known, from, regs) }
+        return trace_raw(mut h, from, from + regs * 8)
     }
     let weak = h.cycle.full && plan.how != ENTRIES && h.weak.push(cell)
     if plan.how == WEAK_TARGET {
@@ -158,6 +160,19 @@ fn trace_words(mut h: Heap, cell: u64, words: u32) {
     {
         h.mark(word_at(cell + left.trailing_zeros() as u64 * 8))
         left &= left - 1
+    }
+}
+
+@cold
+@noinline
+fn trace_watched(mut h: Heap, known: Row<u64>, from: u64, count: u64) {
+    for i in 0..count {
+        let at = from + i * 8
+        let unit = h.offset(word_at(at)) / GRANULE
+        if unit / 64 >= known.len as u64 { continue }
+        if known.read((unit / 64) as usize) >> (unit % 64) as u32 & 1 != 0 {
+            mark_range(mut h, at, at + 8)
+        }
     }
 }
 

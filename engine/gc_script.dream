@@ -1,3 +1,4 @@
+use builtin_console.print
 use calls.call
 use compile.compile_code
 use function.closure_new
@@ -9,24 +10,12 @@ use load.load_image
 use native.{members, method}
 use module_files.FILES
 use platform.write_out
-use system.put_out
+use system.{leave, put_out}
 use timers.{TIMERS, events_run}
 use realm.realm_open
 use value.{UNDEFINED, Value}
 use watch.watch
 use vm.{Vm, vm_new}
-
-fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    for v in args {
-        let text = vm.to_text(v)?
-        if vm.chars(text)? is Narrow(bytes) { write_out(bytes) }
-        write_out(b" ")
-    }
-    write_out(b"\n")
-    UNDEFINED
-}
 
 fn gc(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
@@ -75,7 +64,6 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     realm_open(mut vm, TIMERS)?
     let Some(global) = vm.global.get() else { return }
     members(mut vm, global, [
-        method("print", 1, print),
         method("gc", 0, gc),
         method("rest", 0, rest),
         method("held", 0, held)
@@ -121,8 +109,12 @@ fn main(args: [str])
     if args.at(7) is Some("log") { vm.heap.logger = Some(told) }
     if try start(mut vm, path, bytes, trial) is Err(_) {
         let e = vm.exception
-        write_out(b"uncaught ")
-        let _ = try print(mut vm, UNDEFINED, [e])
+        put_out(2, b"uncaught ")
+        if try vm.to_text(e) is Ok(text) {
+            if try vm.chars(text) is Ok(Narrow(bytes)) { put_out(2, bytes) }
+        }
+        put_out(2, b"\n")
+        leave(1)
     }
     if args.at(7) is Some("log") { return }
     if args.at(7) is Some(_) {
