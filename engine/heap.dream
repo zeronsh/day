@@ -1,4 +1,4 @@
-use gc.Cycle
+use gc.{Cycle, Pace, Stats, Swept}
 use layout.{Cell, Gc}
 use platform.{
     memory_clear, on_windows, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap,
@@ -27,6 +27,8 @@ const TABLES_PER_BLOCK: usize = 544
 const NEAR_BLOCKS: usize = 32
 const COMMIT_BLOCKS: u32 = 64
 const CHUNK_GRANULES: u64 = 1024
+pub const CARD_BYTES: u64 = 512
+const POISON: u64 = 0x0000_dead_dead_dea0
 const FRESH_BYTES: u64 = 256
 const FRESH_ALL: u8 = 128
 pub const MARKS_AT: usize = 7168
@@ -34,8 +36,11 @@ pub const STACK_AT: usize = 15360
 pub const STACK_ROOM: usize = 1024
 pub const LAST_AT: usize = 23552
 
+pub const NURSERY_MIN: i64 = 0x7_0000
 pub const NURSERY_CALM: i64 = 0x2_0000
+pub const MAJOR_MIN: i64 = 0xe_0000
 pub const MAJOR_CALM: i64 = 0x2_0000
+pub const BUSY_BYTES: i64 = 0x8_0000
 pub const LIMIT_USUAL: i64 = 0x1_0000_0000
 pub const LIMIT_LEAST: i64 = 0x80_0000
 pub const STEP_BYTES: i64 = 0x1_0000
@@ -86,6 +91,7 @@ pub struct Heap {
     pub most: u32
     pub committed: u32
     pub avail: [u32; CLASSES] = [0; CLASSES]
+    pub tails: [u32; CLASSES] = [0; CLASSES]
     pub lent: [u8; CLASSES] = [0; CLASSES]
     pub spans: List<Span>
     pub remembered: List<u64>
@@ -95,6 +101,9 @@ pub struct Heap {
     pub weak: List<u64>
     pub codes: List<u64>
     pub kept: List<u64>
+    pub ready: List<u64>
+    pub kept_old: usize = 0
+    pub kept_epoch: u32 = 0
     pub stack_base: u64
     pub reserved: usize
     pub young: i64 = 0
@@ -105,12 +114,18 @@ pub struct Heap {
     pub limit_at: i64 = LIMIT_USUAL
     pub disabled: u32 = 0
     pub refills: u32 = 0
+    edges: u64 = 0
     pub stress: u32 = 0
+    pub stressed: u32 = 0
+    pub slice_most: i64 = 0
     pub taken_last: bool = false
-    pub exhausted: bool = false
+    pub wanted: bool = false
     pub forgetful: bool = false
     pub kept_lost: bool = false
     pub cycle: Cycle = Cycle {}
+    pub pace: Pace = Pace {}
+    pub swept: Swept = Swept {}
+    pub stats: Stats = Stats {}
 }
 
 const LENDERS: [u8; 30] = [
@@ -171,7 +186,8 @@ pub fn heap_new() -> Heap? {
         finals: List.over(at + 4608, 64),
         weak: List.over(at + 5632, 64),
         codes: List.over(at + 6144, 64),
-        kept: List.over(at + 6656, 64),
+        kept: List.over(at + 6656, 32),
+        ready: List.over(at + 6912, 32),
         stack: List.over(at + STACK_AT, STACK_ROOM),
         stack_base: stack_bounds().high as u64,
         reserved: reserve + far_bytes(reserve)
@@ -189,6 +205,7 @@ impl Heap {
         self.weak.free()
         self.codes.free()
         self.kept.free()
+        self.ready.free()
         self.stack.free()
         pages_unmap(self.base as usize, self.reserved)
     }
@@ -209,7 +226,7 @@ impl Heap {
         Some(Gc.at(at))
     }
     @inline
-    fn bump_run(mut self, class: usize, units: usize) -> u64
+    pub fn bump_run(mut self, class: usize, units: usize) -> u64
         requires class < CLASSES
     {
         let at = self.bump[class].cur
@@ -239,15 +256,13 @@ impl Heap {
         self.young = self.young_used()
         for class in 0..CLASSES {
             let run = self.bump[class]
-            if run.cur != run.end && class < CLASS_LEAF {
-                let at = run.cur -% self.base
-                let b = (at / BLOCK) as u32
-                if self.block(b).fresh as u64 * FRESH_BYTES >= run.end -% self.block_at(b) {
-                    self.block(b).fresh = fresh_to(at % BLOCK)
-                }
+            if run.cur != run.end && self.edges >> class as u32 & 1 != 0 {
+                let at = self.offset(run.cur)
+                self.block((at / BLOCK) as u32).fresh = fresh_to(at % BLOCK)
             }
             self.bump[class] = Run { cur: 0, end: 0 }
         }
+        self.edges = 0
     }
     @cold
     @noinline
@@ -270,7 +285,11 @@ impl Heap {
                 if class < CLASS_LEAF && fresh > found.cur {
                     memory_clear(found.cur as usize, (min(fresh, end) - found.cur) as usize)
                 }
-                if end > fresh { self.block(b).fresh = fresh_to(end - start) }
+                self.edges &= ~(1 << class as u32)
+                if end >= fresh {
+                    if class < CLASS_LEAF || found.cur >= fresh { self.edges |= 1 << class as u32 }
+                    self.block(b).fresh = fresh_to(end - start)
+                }
                 self.young += (end - found.cur) as i64
                 self.refills +%= 1
                 self.bump[class] = Run { cur: found.cur + units * GRANULE, end }
@@ -397,6 +416,7 @@ impl Heap {
         self.block(start).state = LARGE
         self.block(start).link = n
         self.block(start).bytes = size as u64
+        self.block(start).sweep = 0
         self.young += size as i64
         self.block_at(start)
     }
@@ -454,6 +474,113 @@ impl Heap {
             return true
         }
         false
+    }
+    pub fn append_span(mut self, start: u32, count: u32) {
+        let last = self.spans.len
+        if last > 0 {
+            let span = self.spans.get(last - 1)
+            if span.start + span.count == start {
+                self.spans.put(last - 1, Span { start: span.start, count: span.count + count })
+                self.block(span.start).link = span.count + count
+                return
+            }
+        }
+        self.block(start).link = count
+        let _ = self.spans.push(Span { start, count })
+    }
+    pub fn offer(mut self, b: u32, class: usize) {
+        if class >= CLASSES { return }
+        self.block(b).next = 0
+        if self.avail[class] == 0 {
+            self.avail[class] = b
+        } else {
+            self.block(self.tails[class]).next = b
+        }
+        self.tails[class] = b
+    }
+    pub fn free_blocks(self) -> u32 {
+        var n = 0u32
+        for span in self.spans.items() { n += span.count }
+        n
+    }
+    pub fn release(mut self, spare: i64) {
+        var spare = spare
+        for i in 0..self.spans.len {
+            if i >= self.spans.len { break }
+            let span = self.spans.get(i)
+            let end = span.start + span.count
+            var b = span.start
+            while b < end {
+                if self.block(b).clean {
+                    b += 1
+                    continue
+                }
+                var to = b
+                while to < end && !self.block(to).clean { to += 1 }
+                if spare > 0 {
+                    let kept = min(spare, (to - b) as i64)
+                    spare -= kept
+                    b += kept as u32
+                }
+                if b < to &&
+                    pages_clear(self.block_at(b) as usize, (to - b) as usize * BLOCK as usize)
+                {
+                    for j in b..to { self.block(j).clean = true }
+                }
+                b = to
+            }
+        }
+    }
+    pub fn thin(mut self, b: u32, page: u64) {
+        let units = self.block(b).units as u64
+        var used = 0u32
+        var at = self.next_marked(b, 0)
+        while at != 0 {
+            let from = (at - self.block_at(b)) / page
+            let to = (at - self.block_at(b) + units * GRANULE - 1) / page
+            for p in from..to + 1 { used |= 1 << (p % 32) as u32 }
+            at = self.next_marked(b, (at - self.block_at(b)) / GRANULE + units)
+        }
+        let touched = (self.block(b).fresh as u64 * FRESH_BYTES + page - 1) / page
+        for p in (0..touched).rev() {
+            if used >> (p % 32) as u32 & 1 != 0 { continue }
+            if pages_clear((self.block_at(b) + p * page) as usize, page as usize) &&
+                self.block(b).fresh as u64 * FRESH_BYTES <= (p + 1) * page
+            {
+                self.block(b).fresh = fresh_to(p * page)
+            }
+        }
+    }
+    @cold
+    pub fn poison(mut self, b: u32) {
+        let units = max(self.block(b).units as u64, 1)
+        self.block(b).fresh = FRESH_ALL
+        for i in 0..BLOCK_GRANULES / units {
+            let at = self.block_at(b) + i * units * GRANULE
+            if self.is_marked(at) { continue }
+            for word in 0..units * 2 { put_word(at + word * 8, POISON) }
+        }
+    }
+    pub fn card(mut self, slot: u64) -> bool {
+        let off = self.offset(slot)
+        if off >= self.limit_bytes() { return false }
+        let b = (off / BLOCK) as u32
+        if self.block(b).state < LARGE { return false }
+        let start = if self.block(b).state == LARGE { b } else { self.block(b).link }
+        if self.block(start).sweep == 0 {
+            if !self.carded.push(start as u64) { return false }
+            self.block(start).sweep = 1
+        }
+        self.block(b).dirty |= 1 << (off % BLOCK / CARD_BYTES)
+        true
+    }
+    pub fn is_live(self, at: u64) -> bool {
+        self.is_marked(at) || self.offset(at) / BLOCK >= self.cycle.sweep_end as u64
+    }
+    @inline
+    pub fn was_marked(self, at: u64) -> bool {
+        let offset = self.offset(at)
+        self.tables.last.read((offset / 1024) as usize) >> (offset / 16 % 64) & 1 != 0
     }
     pub fn give_span(mut self, start: u32, count: u32) -> bool {
         var at = 0usize

@@ -1,0 +1,246 @@
+use gc.{
+    alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young,
+    external, idle, shape_cell, trim
+}
+use layout.{
+    ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, Gc, INTERNAL, OBJECT, STRING,
+    Shape, Table, Thrown, WEAK_MAP, WEAK_REF, WEAK_SET
+}
+use platform.{pages_map, pages_unmap}
+use space.{put_word, word_at}
+use value.{TAG_INT, UNDEFINED, Value}
+use vm.{Vm, vm_new}
+
+const ROOTS: usize = 64
+const STACK_BYTES: usize = 0x1_0000
+
+struct Node {
+    kind: u8
+    at: u64
+    first: u64
+    edges: Vec<u32>
+}
+
+struct Model {
+    seed: u64
+    nodes: Vec<Node>
+    roots: Vec<u32>
+    shape: u64
+}
+
+impl Model {
+    fn pick(mut self, n: usize) -> usize {
+        self.seed = self.seed *% 6364136223846793005 +% 1442695040888963407
+        ((self.seed >> 33) % max(n, 1) as u64) as usize
+    }
+}
+
+fn open(seed: u64) -> (Vm, Model)
+    needs Alloc
+{
+    var vm = vm_new() else { panic("no memory") }
+    vm.stack = pages_map(STACK_BYTES) as u64
+    vm.top = vm.stack + ROOTS as u64 * 8
+    let shape = made(try shape_cell(mut vm))
+    let nodes: Vec<Node> = [Node { kind: 0, at: 0, first: 0, edges: [] }]
+    let model = Model {
+        seed,
+        move nodes,
+        roots: [0; ROOTS],
+        shape: vm.heap.offset(shape.bits) / 16
+    }
+    put_word(vm.stack + STACK_BYTES as u64 - 8, shape.bits)
+    (vm, move model)
+}
+
+fn close(mut vm: Vm) {
+    pages_unmap(vm.stack as usize, STACK_BYTES)
+    vm.close()
+}
+
+fn made(r: Result<Gc<Cell>, Thrown>) -> Gc<Cell> {
+    match r {
+        Ok(v) => v
+        Err(_) => panic("no memory")
+    }
+}
+
+fn head(kind: u8, shape: u64, slots: u64) -> u64 {
+    shape + (kind as u64 << 32) + (slots << 56)
+}
+
+fn put_head(cell: u64, kind: u8, shape: u64, slots: u64) {
+    put_word(cell, head(kind, shape, slots) | word_at(cell) & 0xff_0000_0000_0000)
+}
+
+fn add(mut vm: Vm, mut m: Model, kind: u8, count: usize) -> u32
+    needs Alloc
+{
+    let id = m.nodes.len as u32
+    var first = 0u64
+    let at = if kind == OBJECT {
+        let cell = made(try alloc(mut vm, 24 + count * 8, OBJECT)).bits
+        put_head(cell, OBJECT, m.shape, count as u64 + 1)
+        first = cell + 24
+        put_word(cell + 16, TAG_INT + id as u64)
+        cell
+    } else if kind == ARRAY {
+        let cell = made(try alloc(mut vm, 24, ARRAY)).bits
+        put_head(cell, ARRAY, m.shape, 0)
+        put_word(cell + 16, TAG_INT + id as u64)
+        let storage = made(try buffer_new(mut vm, 16 + count * 8, AUX)).bits
+        put_word(storage + 8, count as u64 * 0x1_0000_0001)
+        put_word(cell + 8, storage + 16)
+        first = storage + 16
+        barrier_cell(mut vm, Gc.at(cell))
+        cell
+    } else if kind == STRING {
+        let cell = made(try alloc_leaf(mut vm, 16 + count, STRING)).bits
+        put_word(cell + 8, id as u64)
+        cell
+    } else {
+        let cell = made(try alloc(mut vm, 16 + count * 8, INTERNAL)).bits
+        put_word(cell + 8, TAG_INT + id as u64)
+        first = cell + 16
+        cell
+    }
+    m.nodes.push(Node { kind, at, first, edges: if kind == STRING { [] } else { [0; count] } })
+    id
+}
+
+fn link(mut vm: Vm, mut m: Model, from: u32, i: usize, to: u32) {
+    let at = m.nodes[from as usize].at
+    let target = Value { bits: if to == 0 { TAG_INT } else { m.nodes[to as usize].at } }
+    m.nodes[from as usize].edges[i] = to
+    let slot = m.nodes[from as usize].first + i as u64 * 8
+    put_word(slot, target.bits)
+    if i % 2 == 0 {
+        barrier_at(mut vm, Gc.at(at), slot, target)
+    } else {
+        barrier(mut vm, Gc.at(at), target)
+    }
+}
+
+fn root(vm: Vm, mut m: Model, i: usize, to: u32) {
+    m.roots[i] = to
+    put_word(vm.stack + i as u64 * 8, if to == 0 { 0 } else { m.nodes[to as usize].at })
+}
+
+fn reached(m: Model) -> Vec<bool>
+    needs Alloc
+{
+    var seen: Vec<bool> = [false; m.nodes.len]
+    var work: Vec<u32> = m.roots.clone()
+    while work.pop() is Some(id) {
+        if id == 0 || seen[id as usize] { continue }
+        seen[id as usize] = true
+        for to in m.nodes[id as usize].edges { if !seen[to as usize] { work.push(to) } }
+    }
+    seen
+}
+
+fn check(m: Model) -> usize
+    needs Alloc
+{
+    let seen = reached(m)
+    var count = 0usize
+    for (id, node) in m.nodes.iter().enumerate() {
+        if !seen[id] { continue }
+        count += 1
+        let kept =
+            word_at(node.at + (if node.kind == OBJECT || node.kind == ARRAY { 16 } else { 8 }))
+        expect kept % 0x1_0000_0000 == id as u64
+        expect (word_at(node.at) >> 32) as u8 == node.kind
+        for (i, to) in node.edges.iter().enumerate() {
+            let word = word_at(node.first + i as u64 * 8)
+            if to != 0 {
+                expect word == m.nodes[to as usize].at
+            } else {
+                if word != 0 && word != TAG_INT {
+                    panic("{id} kind {node.kind} edge {i} of {node.edges.len} has {word:x} at {node.at:x} first {node.first:x}")
+                }
+            }
+        }
+    }
+    count
+}
+
+fn some(mut m: Model) -> u32 {
+    let start = m.pick(ROOTS)
+    var id = m.roots[start]
+    for _ in 0..m.pick(6) {
+        let edges = m.nodes[id as usize].edges.len
+        if edges == 0 { break }
+        let way = m.pick(edges)
+        let next = m.nodes[id as usize].edges[way]
+        if next == 0 { break }
+        id = next
+    }
+    id
+}
+
+fn grow(mut vm: Vm, mut m: Model, steps: usize)
+    needs Alloc
+{
+    for _ in 0..steps {
+        let chance = m.pick(100)
+        if chance < 60 {
+            let kind = [OBJECT, OBJECT, ARRAY, STRING, INTERNAL, OBJECT][m.pick(6)]
+            let size = m.pick(1000)
+            let count = if size < 900 {
+                m.pick(10)
+            } else if size < 990 {
+                m.pick(400)
+            } else {
+                m.pick(6000)
+            }
+            let id = add(mut vm, mut m, kind, if kind == OBJECT { count % 200 } else { count })
+            if m.nodes[id as usize].edges.len > 0 {
+                for _ in 0..3 {
+                    let edges = m.nodes[id as usize].edges.len
+                    let to = some(mut m)
+                    link(mut vm, mut m, id, m.pick(edges), to)
+                }
+            }
+            let parent = some(mut m)
+            let edges = m.nodes[parent as usize].edges.len
+            if parent != 0 && edges > 0 && m.pick(3) != 0 {
+                link(mut vm, mut m, parent, m.pick(edges), id)
+            } else {
+                root(vm, mut m, m.pick(ROOTS), id)
+            }
+        } else if chance < 90 {
+            let (from, to) = (some(mut m), some(mut m))
+            let edges = m.nodes[from as usize].edges.len
+            if edges > 0 { link(mut vm, mut m, from, m.pick(edges), to) }
+        } else if chance < 99 {
+            root(vm, mut m, m.pick(ROOTS), 0)
+        } else {
+            external(mut vm, 1000)
+            external(mut vm, -1000)
+        }
+    }
+}
+
+fn run(seed: u64, steps: usize, stress: u32, slice: i64)
+    needs Alloc
+{
+    var (vm, m) = open(seed)
+    vm.heap.stress = stress
+    vm.heap.slice_most = slice
+    for _ in 0..8 {
+        grow(mut vm, mut m, steps / 8)
+        let _ = check(m)
+    }
+    collect(mut vm)
+    let _ = check(m)
+    collect_young(mut vm)
+    let _ = check(m)
+    close(mut vm)
+}
+
+test "random graphs live through collections"(seed: u64) { run(seed, 20000, 0, 0) }
+
+test "random graphs live through a collection at every cell"(seed: u64) { run(seed, 320, 1, 0) }
+
+test "random graphs live through slices of a few cells"(seed: u64) { run(seed, 1000, 2, 40) }

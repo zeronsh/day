@@ -1,0 +1,309 @@
+use heap.{Final, Heap, SWEEP}
+use layout.{Collection, Gc, Registry, SHAPE, Shape, WEAK_MAP, WEAK_REF, WEAK_SET, WeakRef}
+use mark.{TAG_VALUES, drain, resume}
+use platform.clock_nanos
+use roots.{finalize, registry_ready, shape_drop_dead}
+use sizes.{CLASS_SHAPE, GRANULE}
+use space.{List, put_word, word_at}
+use trace.trace_cell
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub const PURGE_WEAK: u8 = 0
+pub const PURGE_SHAPES: u8 = 1
+pub const PURGE_ATOMS: u8 = 2
+pub const PURGE_FINALS: u8 = 3
+const PART: usize = 2048
+const FINAL_CELLS_AT: u64 = 16
+const FINAL_CELL_BYTES: u64 = 40
+const HASH: u64 = 0x9e37_79b9_7f4a_7c15
+const FEWEST: usize = 1024
+
+pub fn purge(mut vm: Vm) -> bool {
+    loop {
+        let deadline = vm.heap.cycle.deadline
+        if deadline != 0 && clock_nanos() >= deadline { return false }
+        var part = if deadline == 0 { usize.MAX } else { PART }
+        if vm.heap.slice_most != 0 && vm.heap.cycle.work <= vm.heap.slice_most {
+            if vm.heap.cycle.work <= 0 { return false }
+            part = 64
+            vm.heap.cycle.work -= 64
+        }
+        let from = vm.heap.cycle.at
+        let step = vm.heap.cycle.step
+        if step == PURGE_WEAK {
+            let end = min(from +| part, vm.heap.weak.len)
+            for i in from..end {
+                if i < vm.heap.weak.len { drop_dead(mut vm, vm.heap.weak.get(i)) }
+            }
+            next_part(mut vm.heap, end, vm.heap.weak.len, 1)
+        } else if step == PURGE_SHAPES {
+            let all = vm.heap.cycle.sweep_end as usize
+            let end = min(from +| max(part / 16, 1), all)
+            for b in from..end { drop_children(mut vm, b as u32) }
+            next_part(mut vm.heap, end, all, 0)
+        } else if step == PURGE_ATOMS {
+            if atoms_drop(mut vm, part) {
+                let old = if vm.heap.cycle.full { 0 } else { vm.heap.cycle.finals_old }
+                vm.heap.cycle.keep = old
+                next_part(mut vm.heap, 0, 0, old)
+            }
+        } else {
+            if finals_run(mut vm, part) {
+                vm.heap.cycle.phase = SWEEP
+                return true
+            }
+        }
+    }
+}
+
+fn next_part(mut h: Heap, at: usize, end: usize, next: usize) {
+    h.cycle.at = at
+    if at < end { return }
+    h.cycle.step += 1
+    h.cycle.at = next
+}
+
+fn drop_children(mut vm: Vm, b: u32) {
+    if vm.heap.block(b).class as usize != CLASS_SHAPE { return }
+    var at = vm.heap.next_marked(b, 0)
+    while at != 0 {
+        if (word_at(at) / 0x1_0000_0000 % 256) as u8 == SHAPE { shape_drop_dead(mut vm, Gc.at(at)) }
+        at = vm.heap.next_marked(b, (at - vm.heap.block_at(b)) / GRANULE + 1)
+    }
+}
+
+fn atoms_drop(mut vm: Vm, part: usize) -> bool {
+    let young = min(vm.heap.cycle.atoms_young, vm.atoms.young.len)
+    if !vm.heap.cycle.full {
+        let from = vm.heap.cycle.at
+        let end = min(from +| part, young)
+        for i in from..end {
+            if i >= vm.atoms.young.len { break }
+            let atom = vm.atoms.young.get(i)
+            if !vm.heap.is_marked(atom) { vm.atoms.remove(vm.atoms.slot_of(Gc.at(atom))) }
+        }
+        vm.heap.cycle.at = end
+        if end < young { return false }
+    } else {
+        if vm.atoms.resized { vm.heap.cycle.at = 0 }
+        vm.atoms.resized = false
+        var i = vm.heap.cycle.at
+        let end = min(i +| part, vm.atoms.slot_count())
+        while i < end {
+            if vm.atoms.slot(i) is Some(atom) && !vm.heap.is_live(atom.bits) {
+                vm.atoms.remove(i)
+            } else {
+                i += 1
+            }
+        }
+        vm.heap.cycle.at = end
+        if end < vm.atoms.slot_count() { return false }
+        vm.atoms.shrink()
+    }
+    vm.atoms.young.drop_first(young)
+    true
+}
+
+fn finals_run(mut vm: Vm, part: usize) -> bool {
+    let end = min(vm.heap.cycle.at +| part, vm.heap.cycle.finals_end)
+    while vm.heap.cycle.at < end && vm.heap.cycle.at < vm.heap.finals.len {
+        let final = vm.heap.finals.get(vm.heap.cycle.at)
+        vm.heap.cycle.at += 1
+        if vm.heap.is_marked(final.cell) {
+            finals_keep(mut vm.heap, final)
+        } else {
+            finalize(mut vm, final.cell, final.how)
+        }
+    }
+    if end < vm.heap.cycle.finals_end { return false }
+    vm.heap.cycle.finals_old = vm.heap.cycle.keep
+    for i in vm.heap.cycle.finals_end..vm.heap.finals.len {
+        if i < vm.heap.finals.len { finals_keep(mut vm.heap, vm.heap.finals.get(i)) }
+    }
+    vm.heap.finals.cut(vm.heap.cycle.keep)
+    true
+}
+
+fn finals_keep(mut h: Heap, final: Final) {
+    if h.cycle.keep < h.finals.len { h.finals.put(h.cycle.keep, final) }
+    h.cycle.keep += 1
+}
+
+fn drop_dead(mut vm: Vm, cell: u64) {
+    let kind = (word_at(cell) / 0x1_0000_0000 % 256) as u8
+    if kind == WEAK_REF {
+        let target = Gc<WeakRef>.at(cell).target
+        if target.is_cell() && !vm.heap.is_live(target.bits) {
+            Gc<WeakRef>.at(cell).now().target = UNDEFINED
+        }
+    } else if kind == WEAK_MAP {
+        entries_drop(vm.heap, Gc.at(cell), 2)
+    } else if kind == WEAK_SET {
+        entries_drop(vm.heap, Gc.at(cell), 1)
+    } else {
+        registry_drop(mut vm, Gc.at(cell))
+    }
+}
+
+fn entries_drop(h: Heap, c: Gc<Collection>, width: u64) {
+    let Some(table) = c.table.get() else { return }
+    for i in table.first as u64..table.used as u64 {
+        let at = c.entries + i * width * 8
+        let key = Value { bits: word_at(at) }
+        if key.is_cell() && !h.is_live(key.bits) {
+            for word in 0..width { put_word(at + word * 8, EMPTY.bits) }
+            c.now().size -= 1
+        }
+    }
+    while table.first < table.used && word_at(c.entries + table.first as u64 * width * 8) == 0 {
+        table.now().first += 1
+    }
+}
+
+fn registry_drop(mut vm: Vm, registry: Gc<Registry>) {
+    let Some(table) = registry.table.get() else { return }
+    for i in 1..table.used {
+        let at = table.bits + FINAL_CELLS_AT + i as u64 * FINAL_CELL_BYTES
+        let (target, token) = (Value { bits: word_at(at) }, Value { bits: word_at(at + 16) })
+        if token.is_cell() && !vm.heap.is_live(token.bits) { put_word(at + 16, EMPTY.bits) }
+        if target.is_cell() && !vm.heap.is_live(target.bits) {
+            put_word(at, EMPTY.bits)
+            put_word(at + 32, registry.ready as u64)
+            registry.now().ready = i
+        }
+    }
+    if registry.ready != 0 && !registry.scheduled {
+        registry.now().scheduled = vm.heap.ready.push(registry.bits)
+    }
+}
+
+pub fn registries_schedule(mut vm: Vm) {
+    while vm.heap.ready.pop() is Some(cell) { registry_ready(mut vm, Gc.at(cell)) }
+}
+
+struct Entry {
+    key: u64
+    value: u64
+    next: u32
+}
+
+struct Pending {
+    entries: List<Entry> = List.over(8, 0)
+    heads: List<u32> = List.over(8, 0)
+}
+
+impl Pending {
+    fn slot(self, key: u64) -> usize {
+        ((key *% HASH) >> 32) as usize % max(self.heads.len, 1)
+    }
+    fn head(self, key: u64) -> u32 {
+        let slot = self.slot(key)
+        if slot < self.heads.len { self.heads.get(slot) } else { 0 }
+    }
+    fn link(mut self, i: usize) {
+        if i >= self.entries.len { return }
+        var entry = self.entries.get(i)
+        let slot = self.slot(entry.key)
+        if slot >= self.heads.len { return }
+        entry.next = self.heads.get(slot)
+        self.entries.put(i, entry)
+        self.heads.put(slot, i as u32)
+    }
+    fn add(mut self, key: u64, value: u64) -> bool {
+        if self.entries.len == 0 && !self.entries.push(Entry { key: 0, value: 0, next: 0 }) {
+            return false
+        }
+        if !self.entries.push(Entry { key, value, next: 0 }) { return false }
+        if self.entries.len <= self.heads.len {
+            self.link(self.entries.len - 1)
+            return true
+        }
+        let goal = max(self.heads.len * 2, FEWEST)
+        self.heads.cut(0)
+        while self.heads.len < goal { if !self.heads.push(0) { return false } }
+        for i in 1..self.entries.len { self.link(i) }
+        true
+    }
+    fn free(mut self) {
+        self.entries.free()
+        self.heads.free()
+    }
+}
+
+pub fn ephemerons_converge(mut h: Heap) {
+    var pending = Pending {}
+    var seen = 0usize
+    loop {
+        while seen < h.weak.len {
+            let cell = h.weak.get(seen)
+            seen += 1
+            if !ephemerons_gather(mut h, cell, mut pending) {
+                pending.free()
+                return ephemerons_exhaust(mut h)
+            }
+        }
+        if h.cycle.overflowed {
+            pending.free()
+            return ephemerons_exhaust(mut h)
+        }
+        if h.stack.len == 0 { break }
+        while h.stack.pop() is Some(cell) {
+            if cell % 2 != 0 {
+                resume(mut h, cell)
+                continue
+            }
+            var i = pending.head(cell) as usize
+            while i != 0 && i < pending.entries.len {
+                let entry = pending.entries.get(i)
+                if entry.key == cell { h.mark(entry.value) }
+                i = entry.next as usize
+            }
+            trace_cell(mut h, cell)
+        }
+    }
+    pending.free()
+}
+
+fn ephemerons_gather(mut h: Heap, cell: u64, mut pending: Pending) -> bool {
+    if (word_at(cell) / 0x1_0000_0000 % 256) as u8 != WEAK_MAP { return true }
+    let map = Gc<Collection>.at(cell)
+    let Some(table) = map.table.get() else { return true }
+    for i in table.first as u64..table.used as u64 {
+        let key = Value { bits: word_at(map.entries + i * 16) }
+        let value = Value { bits: word_at(map.entries + i * 16 + 8) }
+        if !key.is_cell() || !value.is_cell() || h.is_marked(value.bits) { continue }
+        if h.is_marked(key.bits) {
+            h.mark(value.bits)
+        } else if !pending.add(key.bits, value.bits) {
+            return false
+        }
+    }
+    true
+}
+
+@cold
+fn ephemerons_exhaust(mut h: Heap) {
+    let (work, deadline) = (h.cycle.work, h.cycle.deadline)
+    h.cycle.work = i64.MAX
+    h.cycle.deadline = 0
+    loop {
+        let _ = drain(mut h)
+        for i in 0..h.weak.len {
+            if i >= h.weak.len { break }
+            let cell = h.weak.get(i)
+            if (word_at(cell) / 0x1_0000_0000 % 256) as u8 != WEAK_MAP { continue }
+            let map = Gc<Collection>.at(cell)
+            let Some(table) = map.table.get() else { continue }
+            for n in table.first as u64..table.used as u64 {
+                let key = Value { bits: word_at(map.entries + n * 16) }
+                if key.is_cell() && h.is_marked(key.bits) {
+                    h.mark(word_at(map.entries + n * 16 + 8))
+                }
+            }
+        }
+        if h.stack.len == 0 && !h.cycle.overflowed { break }
+    }
+    h.cycle.work = work
+    h.cycle.deadline = deadline
+}

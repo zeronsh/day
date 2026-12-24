@@ -84,12 +84,6 @@ pub fn memory_copy(to: usize, from: usize, bytes: usize) {
     int_to_ptr<u8>(to).copy_from(int_to_ptr<u8>(from), bytes)
 }
 
-@noinline
-pub fn stack_here() -> usize {
-    var here = 0u64
-    addr_of_mut(mut here).address()
-}
-
 @derive(Debug)
 pub struct Bounds {
     pub low: usize
@@ -104,7 +98,11 @@ pub fn stack_bounds() -> Bounds {
         let size: usize = foreign("pthread_get_stacksize_np", (me,))
         return Bounds { low: high - size, high }
     }
-    if on_linux() { return stack_from_maps(stack_here()) }
+    if on_linux() {
+        var registers = Registers {}
+        registers_save(mut registers)
+        return stack_from_maps(registers_at(registers))
+    }
     var bounds = Bounds { low: 0, high: 0 }
     let at = addr_of_mut(mut bounds).address()
     foreign<(usize, usize), ()>("GetCurrentThreadStackLimits@kernel32", (at, at + 8))
@@ -176,6 +174,8 @@ foreign fn landing(side: view Side) {
     switch_stack(addr_of(side.back), side.away, 0)
 }
 
+pub fn registers_at(registers: Registers) -> usize { addr_of(registers.words[0]).address() }
+
 @cold
 @noinline
 pub fn registers_save(mut registers: Registers) {
@@ -222,7 +222,9 @@ test "pages come back zeroed" {
 
 test "a local lies on the stack" {
     let Bounds { low, high } = stack_bounds()
-    let here = stack_here()
+    var registers = Registers {}
+    registers_save(mut registers)
+    let here = registers_at(registers)
     expect low < here && here < high
 }
 

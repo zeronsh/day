@@ -1,0 +1,34 @@
+use heap.Heap
+use layout.{Gc, Link, Registry, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
+use mark.mark_range
+use value.UNDEFINED
+use vm.Vm
+
+pub fn roots_mark(mut vm: Vm, first: bool) {
+    mark_range(mut vm.heap, vm.stack, vm.top)
+    for word in [vm.base, vm.pc.at, vm.exception.bits] { vm.heap.mark_inside(word) }
+    if vm.heap.cycle.full || !vm.atoms.settled {
+        for key in vm.names.all() { vm.heap.mark(key.bits) }
+        for char in vm.atoms.chars { vm.heap.mark(char.bits) }
+        vm.atoms.settled = true
+    }
+}
+
+pub fn roots_drop_dead(mut vm: Vm) { vm.atoms.wide = [Link.none(); 128] }
+
+pub fn roots_trim(mut vm: Vm) { if vm.atoms.young.len == 0 { vm.atoms.young.empty() } }
+
+pub fn shape_drop_dead(mut vm: Vm, shape: Gc<Shape>) {
+    if shape.child == 0 || shape.sflags & (SHAPE_UNBUILT | SHAPE_MANY_CHILDREN) != 0 { return }
+    if !vm.heap.is_live(shape.child) { shape.now().child = 0 }
+}
+
+pub fn finalize(mut vm: Vm, cell: u64, how: u64) {}
+
+pub fn registry_ready(mut vm: Vm, registry: Gc<Registry>) {}
+
+@cold
+pub fn ran_out(mut vm: Vm) -> Thrown {
+    vm.exception = UNDEFINED
+    Thrown {}
+}

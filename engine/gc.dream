@@ -1,9 +1,40 @@
-use layout.{Cell, GC_BLACK, Gc, OBJECT, Thrown}
-use sizes.{CLASS_LEAF, SMALL_MOST, class_for, class_units, units_for}
+use atom.Atoms
+use heap.{
+    BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
+    NURSERY_CALM, NURSERY_MIN, PURGE, SMALL, STEP_BYTES, SWEEP, Span, Tables
+}
+use layout.{BYTES, Cell, GC_BLACK, Gc, OBJECT, Object, SHAPE, STRING, Thrown}
+use mark.{cards_drain, cards_forget, drain, mark_ids, mark_range}
+use platform.{Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save}
+use roots.{ran_out, roots_drop_dead, roots_mark, roots_trim}
+use sizes.{
+    BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
+    class_for, class_units, units_for
+}
 use space.{put_word, word_at}
-use std.cpu.unlikely
+use std.cpu.{likely, unlikely}
 use value.Value
 use vm.{Vm, vm_new}
+use weak.{PURGE_ATOMS, PURGE_WEAK, ephemerons_converge, purge, registries_schedule}
+
+const NURSERY_MOST: i64 = 0x400_0000
+const NURSERY_REFILLS: u32 = 160
+const MARK_WORK_HIGH: i64 = 50
+const SLICE_WORK: i64 = 8000
+const SLICE_BYTES: i64 = 0x8000
+const SLICE_NANOS: u64 = 1_000_000
+const ONE_STEP_WORK: i64 = 24000
+const ONE_STEP_BYTES: i64 = 0x4_0000
+const SLICE_BLOCKS: u32 = 256
+const SWEEP_STEP: u32 = 64
+const LEND_UNTIL: u32 = 16
+const PATIENCE: i64 = 8
+const LATE_LEAST: i64 = 0x40_0000
+const NEVER: u64 = u64.MAX
+
+pub const MINOR: u8 = 0
+pub const FULL: u8 = 1
+pub const SLICE: u8 = 2
 
 pub struct Cycle {
     pub phase: u8 = 0
@@ -14,10 +45,406 @@ pub struct Cycle {
     pub running: bool = false
     pub precise: bool = false
     pub codes_lost: bool = false
+    pub step: u8 = 0
+    pub tries: i64 = 0
     pub work: i64 = 0
     pub done: i64 = 0
     pub deadline: u64 = 0
     pub budget: u64 = 0
+    pub begun: i64 = 0
+    pub paced: i64 = 0
+    pub at: usize = 0
+    pub end: usize = 0
+    pub keep: usize = 0
+    pub atoms_young: usize = 0
+    pub finals_end: usize = 0
+    pub finals_old: usize = 0
+    pub sweep_at: u32 = 0
+    pub sweep_end: u32 = 0
+    pub free_before: u32 = 0
+}
+
+pub struct Swept {
+    pub live: i64 = 0
+    pub large: i64 = 0
+    pub leaves: i64 = 0
+    pub small_new: i64 = 0
+    pub large_new: i64 = 0
+}
+
+pub struct Pace {
+    pub major_at: i64 = MAJOR_CALM
+    pub turned: bool = false
+    pub unturned: i64 = 0
+    pub survival: i64 = 0
+    pub mark_work: i64 = 0
+    pub density: i64 = 16
+    pub lead: i64 = 0
+    pub settled: i64 = 0
+    pub survived: i64 = 0
+    pub least: i64 = NURSERY_CALM
+    pub prior: i64 = 0
+    pub large: i64 = 0
+    pub rested: i64 = 0
+    pub trimmed: bool = false
+}
+
+pub struct Stats {
+    pub minor: u64 = 0
+    pub major: u64 = 0
+    pub nanos: u64 = 0
+    pub longest: u64 = 0
+}
+
+impl Heap {
+    @inline
+    fn total(self) -> i64 { self.live + self.outside }
+    @inline
+    fn busy(self) -> bool { self.pace.unturned >= BUSY_BYTES }
+    fn nursery_least(self) -> i64 { if self.busy() { NURSERY_MIN } else { NURSERY_CALM } }
+    fn major_least(self) -> i64 { if self.busy() { MAJOR_MIN } else { MAJOR_CALM } }
+    fn slice_gap(self) -> i64 {
+        let tries = self.cycle.tries
+        if tries <= (if self.cycle.full { 0 } else { 1 }) { return SLICE_BYTES }
+        max(SLICE_BYTES >> min(tries + 1, 5) as u32, 0x2000)
+    }
+    fn wait_for_slice(mut self) {
+        if self.cycle.phase != IDLE {
+            self.young_limit =
+                min(self.young + self.slice_gap(), max(self.limit_at - self.total(), STEP_BYTES))
+        }
+    }
+    fn near_limit(self, total: i64) -> bool { total >= self.limit_at - self.limit_at / 32 }
+    fn below_limit(self, total: i64) -> bool { total < self.limit - self.limit / 32 }
+    fn out_of_time(self) -> bool {
+        self.cycle.deadline != 0 && clock_nanos() >= self.cycle.deadline
+    }
+    fn time_left(self) -> u64 { self.cycle.deadline -| clock_nanos() }
+}
+
+fn poll(mut vm: Vm, pending: i64) -> bool {
+    var forced = false
+    if vm.heap.stress != 0 {
+        vm.heap.stressed += 1
+        forced = vm.heap.stressed >= vm.heap.stress
+        if forced && vm.heap.disabled == 0 { vm.heap.stressed = 0 }
+    }
+    if vm.heap.disabled != 0 || vm.heap.cycle.running { return true }
+    if !forced && vm.heap.young_used() + pending < vm.heap.young_limit { return true }
+    let grown = vm.heap.young + pending
+    let urgent = vm.heap.total() + grown >= vm.heap.limit_at
+    if vm.heap.cycle.phase != IDLE {
+        if urgent {
+            gc_enter(mut vm, FULL, 0, NEVER)
+            return limit_check(mut vm, pending)
+        }
+        gc_enter(mut vm, SLICE, pending, NEVER)
+        vm.heap.wait_for_slice()
+        return true
+    }
+    let kept = if vm.heap.pace.mark_work < MARK_WORK_HIGH {
+        grown / 100 * vm.heap.pace.survival
+    } else {
+        grown
+    }
+    let full = urgent ||
+        vm.heap.wanted ||
+        vm.heap.total() + kept >= vm.heap.pace.major_at - vm.heap.pace.lead ||
+        forced && (vm.heap.stats.minor + vm.heap.stats.major) % 4 == 3
+    let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
+    if urgent || pending >= ONE_STEP_BYTES && small {
+        gc_enter(mut vm, if full { FULL } else { MINOR }, 0, NEVER)
+    } else {
+        cycle_begin(mut vm, full)
+        gc_enter(mut vm, SLICE, pending, NEVER)
+        vm.heap.wait_for_slice()
+    }
+    if full && vm.heap.cycle.phase == IDLE { limit_check(mut vm, pending) } else { true }
+}
+
+fn limit_check(mut vm: Vm, pending: i64) -> bool {
+    if vm.heap.below_limit(vm.heap.total() + pending) {
+        vm.heap.limit_at = vm.heap.limit
+        return true
+    }
+    if !vm.heap.near_limit(vm.heap.total() + pending) { return true }
+    if !vm.heap.cycle.precise { gc_enter(mut vm, FULL, 0, NEVER) }
+    if !vm.heap.near_limit(vm.heap.total() + pending) { return true }
+    let total = vm.heap.total()
+    let room = max((vm.heap.limit + vm.heap.limit / 8 - total) / 2, STEP_BYTES)
+    vm.heap.limit_at = total + room
+    vm.heap.young_limit = min(vm.heap.young_limit, room)
+    false
+}
+
+@noinline
+fn gc_enter(mut vm: Vm, request: u8, pending: i64, until: u64) {
+    if vm.heap.cycle.running { return }
+    let request = if vm.heap.forgetful { FULL } else { request }
+    vm.heap.cycle.running = true
+    let started = clock_nanos()
+    vm.heap.cycle.deadline = 0
+    if request == SLICE {
+        let waited = (vm.heap.young - vm.heap.cycle.begun) / max(vm.heap.total(), LATE_LEAST)
+        let late = max(vm.heap.cycle.tries - PATIENCE, waited).clamp(0, 20) as u32
+        let grown = (vm.heap.young - vm.heap.cycle.paced).clamp(SLICE_BYTES, SLICE_BYTES * 4)
+        let work = if vm.heap.cycle.brief {
+            ONE_STEP_WORK
+        } else {
+            grown / 64 * SLICE_WORK / (SLICE_BYTES / 64)
+        }
+        if vm.heap.slice_most != 0 {
+            vm.heap.cycle.work = vm.heap.slice_most
+        } else {
+            vm.heap.cycle.work = (work << late) + pending / 128
+            vm.heap.cycle.budget =
+                min((SLICE_NANOS << late) + pending as u64 / 8, max(until -| started, 1))
+            vm.heap.cycle.deadline = started + vm.heap.cycle.budget
+        }
+    } else {
+        vm.heap.cycle.work = i64.MAX
+        if vm.heap.cycle.phase == PURGE { let _ = purge(mut vm) }
+        if vm.heap.cycle.phase == SWEEP { sweep_blocks(mut vm.heap, u32.MAX) }
+        if vm.heap.cycle.phase == IDLE || request == FULL { cycle_begin(mut vm, request == FULL) }
+    }
+    vm.heap.cycle.precise = request == FULL
+    cycle_run(mut vm)
+    let nanos = clock_nanos() -| started
+    vm.heap.stats.nanos += nanos
+    vm.heap.stats.longest = max(vm.heap.stats.longest, nanos)
+    vm.heap.cycle.running = false
+    vm.heap.cycle.paced = vm.heap.young
+    registries_schedule(mut vm)
+}
+
+fn cycle_begin(mut vm: Vm, full: bool) {
+    let full = full || vm.heap.forgetful
+    let young = vm.heap.young
+    vm.heap.wanted = false
+    vm.heap.forgetful = false
+    vm.heap.cycle = Cycle {
+        phase: MARK,
+        full,
+        brief: (if full { vm.heap.live + young } else { young }) / 1024 * vm.heap.pace.density <
+            ONE_STEP_WORK,
+        running: vm.heap.cycle.running,
+        work: vm.heap.cycle.work,
+        deadline: vm.heap.cycle.deadline,
+        budget: vm.heap.cycle.budget,
+        begun: young,
+        paced: vm.heap.cycle.paced,
+        finals_old: vm.heap.cycle.finals_old
+    }
+    vm.heap.stack.cut(0)
+    vm.heap.weak.cut(0)
+    vm.heap.codes.cut(0)
+    if !full { return }
+    if !vm.heap.taken_last {
+        let tables = vm.heap.tables
+        vm.heap.tables = Tables {
+            marks: tables.last,
+            last: tables.marks,
+            blocks: tables.blocks,
+            held: tables.held
+        }
+        vm.heap.taken_last = true
+    }
+    vm.heap.tables.marks.clear(vm.heap.count as usize * MARK_WORDS as usize)
+    vm.heap.remembered.cut(0)
+    cards_forget(mut vm.heap)
+}
+
+fn cycle_run(mut vm: Vm) {
+    if vm.heap.cycle.phase == MARK {
+        if !drain(mut vm.heap) || !cards_drain(mut vm.heap) { return }
+        let timed = vm.heap.cycle.deadline != 0
+        if timed && vm.heap.time_left() < min(vm.heap.cycle.budget, SLICE_NANOS) / 2 { return }
+        roots_scan(mut vm)
+        vm.heap.cycle.tries += 1
+        if vm.heap.slice_most == 0 {
+            vm.heap.cycle.work = max(vm.heap.cycle.work, ONE_STEP_WORK)
+        }
+        if !drain(mut vm.heap) { return }
+        cycle_finish(mut vm)
+        if timed && !vm.heap.cycle.brief && vm.heap.time_left() < vm.heap.cycle.budget / 4 * 3 {
+            return
+        }
+    }
+    if vm.heap.cycle.phase == PURGE && !purge(mut vm) { return }
+    while vm.heap.cycle.phase == SWEEP {
+        if vm.heap.slice_most != 0 && vm.heap.cycle.work <= vm.heap.slice_most {
+            sweep_blocks(mut vm.heap, 1)
+            return
+        }
+        sweep_blocks(mut vm.heap, if vm.heap.cycle.deadline == 0 { u32.MAX } else { SLICE_BLOCKS })
+        if vm.heap.out_of_time() { return }
+    }
+}
+
+@noinline
+fn roots_scan(mut vm: Vm) {
+    var registers = Registers {}
+    registers_save(mut registers)
+    let from = registers_at(registers) as u64
+    let first = !vm.heap.cycle.scanned
+    vm.heap.cycle.scanned = true
+    for i in 0..vm.heap.remembered.len {
+        if i >= vm.heap.remembered.len { break }
+        let cell = vm.heap.remembered.get(i)
+        if vm.heap.is_marked(cell) { vm.heap.push(cell) }
+    }
+    vm.heap.remembered.cut(0)
+    mark_range(mut vm.heap, from, vm.heap.stack_base)
+    if vm.heap.cycle.full { mark_ids(mut vm.heap, from, vm.heap.stack_base) }
+    let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
+    for i in old..vm.heap.kept.len { if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) } }
+    vm.heap.kept_old = vm.heap.kept.len
+    for i in 0..vm.heap.ready.len {
+        if i < vm.heap.ready.len { vm.heap.mark(vm.heap.ready.get(i)) }
+    }
+    roots_mark(mut vm, first)
+}
+
+fn cycle_finish(mut vm: Vm) {
+    let full = vm.heap.cycle.full
+    if full {
+        ephemerons_converge(mut vm.heap)
+        if vm.heap.count < LEND_UNTIL { vm.heap.lent = [0; CLASSES] }
+    }
+    roots_drop_dead(mut vm)
+    vm.heap.codes.cut(0)
+    vm.heap.cycle.codes_lost = false
+    vm.heap.taken_last = false
+    vm.heap.cycle.phase = PURGE
+    vm.heap.cycle.step = if full { PURGE_WEAK } else { PURGE_ATOMS }
+    vm.heap.cycle.atoms_young = vm.atoms.young.len
+    vm.heap.cycle.at = 0
+    vm.heap.cycle.end = vm.heap.weak.len
+    vm.heap.cycle.finals_end = vm.heap.finals.len
+    vm.heap.cycle.free_before = vm.heap.free_blocks()
+    vm.heap.cycle.sweep_at = 1
+    vm.heap.cycle.sweep_end = vm.heap.count
+    vm.heap.swept = Swept {}
+    vm.heap.runs_close()
+    vm.heap.avail = [0; CLASSES]
+    vm.heap.tails = [0; CLASSES]
+    vm.heap.spans.cut(0)
+    let young = vm.heap.young
+    let was_busy = vm.heap.busy()
+    vm.heap.pace.survived = young
+    vm.heap.pace.unturned = if vm.heap.pace.turned {
+        0
+    } else {
+        min(vm.heap.pace.unturned + young, BUSY_BYTES)
+    }
+    vm.heap.pace.turned = false
+    if !was_busy && vm.heap.busy() { vm.heap.pace.major_at += MAJOR_MIN - MAJOR_CALM }
+    vm.heap.pace.least = vm.heap.nursery_least()
+    if vm.heap.busy() && vm.heap.refills >= NURSERY_REFILLS { vm.heap.pace.least *= 2 }
+    vm.heap.refills = 0
+    vm.heap.pace.prior = vm.heap.live
+    vm.heap.live += young
+    vm.heap.young = 0
+}
+
+@noinline
+fn sweep_blocks(mut h: Heap, most: u32) {
+    let end = min(h.cycle.sweep_end, h.cycle.sweep_at +| most)
+    let full = h.cycle.full
+    var b = h.cycle.sweep_at
+    while b < end {
+        let info = h.block(b)
+        var n = 1u32
+        if info.state == SMALL {
+            let first = b as usize * MARK_WORDS as usize
+            let words = h.tables.marks.items(first, MARK_WORDS as usize)
+            var count = 0u32
+            for word in words { count += word.count_ones() }
+            let bytes = info.units as i64 * GRANULE as i64
+            if full {
+                var added = 0u32
+                let last = h.tables.last.items(first, MARK_WORDS as usize)
+                for (word, was) in words.iter().zip(last.iter()) {
+                    added += (word & ~was).count_ones()
+                }
+                h.swept.small_new += added as i64 * bytes
+            }
+            h.block(b).sweep = 0
+            if count == 0 {
+                h.block(b).state = FREE_BLOCK
+            } else {
+                h.swept.live += count as i64 * bytes
+                let cells = BLOCK_GRANULES as u32 / max(info.units as u32, 1)
+                if count < cells - cells / 8 { h.offer(b, info.class as usize) }
+                if h.stress != 0 { h.poison(b) }
+            }
+        } else if info.state == LARGE {
+            n = max(info.link, 1)
+            let at = h.block_at(b)
+            let bytes = info.bytes as i64
+            if h.is_marked(at) {
+                h.swept.live += bytes
+                h.swept.large += bytes
+                let kind = (word_at(at) / 0x1_0000_0000 % 256) as u8
+                if kind == BYTES || kind == STRING { h.swept.leaves += bytes }
+                if !h.was_marked(at) { h.swept.large_new += bytes }
+            } else {
+                for part in b..b + n { h.block(part).state = FREE_BLOCK }
+            }
+        } else if info.state == FREE_BLOCK {
+            n = max(info.link, 1)
+        }
+        if h.block(b).state == FREE_BLOCK { h.append_span(b, n) }
+        b += n
+    }
+    h.cycle.sweep_at = b
+    if b >= h.cycle.sweep_end { sweep_done(mut h) }
+}
+
+fn sweep_done(mut h: Heap) {
+    h.cycle.phase = IDLE
+    let swept = h.swept
+    let (small, large) = if h.cycle.full {
+        (swept.small_new, swept.large_new)
+    } else {
+        (swept.live - swept.large - (h.pace.prior - h.pace.large), swept.large - h.pace.large)
+    }
+    h.live = swept.live
+    h.pace.large = swept.large
+    let steady = h.pace.mark_work >= MARK_WORK_HIGH
+    if h.pace.survived >= NURSERY_CALM / 2 {
+        let part = h.pace.survived / 100
+        h.pace.survival = ((small + max(large, 0)) / part).clamp(0, 100)
+        h.pace.mark_work = (small / part).clamp(0, 100)
+    }
+    let total = h.total()
+    if h.cycle.full {
+        h.stats.major += 1
+        h.pace.density = h.cycle.done / (h.live / 1024 + 1)
+        let growth = total - swept.leaves / 4 * 3
+        h.pace.major_at =
+            total + (if h.busy() { growth - growth / 32 } else { growth / 2 }) + h.major_least()
+        let work = (total + max(total - h.pace.settled, 0)) / 1024 * h.pace.density
+        h.pace.lead = if work < ONE_STEP_WORK {
+            0
+        } else {
+            min(work / SLICE_WORK * SLICE_BYTES, h.pace.major_at / 8)
+        }
+        h.pace.settled = total
+        if h.below_limit(total) { h.limit_at = h.limit }
+        let grown = h.free_blocks() as i64 - h.cycle.free_before as i64
+        let spare = max((total + h.major_least()) / BLOCK as i64, grown)
+        h.release(min(spare, max(h.limit - total, 0) / BLOCK as i64))
+    } else {
+        h.stats.minor += 1
+    }
+    let nursery = if steady && h.pace.mark_work >= MARK_WORK_HIGH {
+        i64.MAX
+    } else {
+        ((total - swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
+    }
+    let ahead = max(min(nursery, h.pace.major_at - h.pace.lead - total), h.pace.least)
+    h.young_limit = max(min(ahead, h.limit_at - total), STEP_BYTES)
 }
 
 @cold
@@ -61,20 +488,118 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
 {
     if size > SMALL_MOST { return large_of(mut vm, size, zeroed)? }
     let units = max(units_for(size), 1)
-    let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
+    cell_in(mut vm, if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) })?
+}
+
+fn cell_in(mut vm: Vm, class: usize) -> u64
+    requires class < CLASSES
+    fails Thrown
+{
+    if vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0 {
+        let at = vm.heap.refill(class)
+        if at != 0 { return at }
+    } else if !poll(mut vm, 0) {
+        fail ran_out(mut vm)
+    }
+    var tried = false
     loop {
         let at = vm.heap.refill(class)
         if at != 0 { return at }
-        if !vm.heap.open_block(class) { fail Thrown {} }
+        if vm.heap.cycle.phase == SWEEP && !vm.heap.cycle.running {
+            sweep_blocks(mut vm.heap, SWEEP_STEP)
+            continue
+        }
+        let from = vm.heap.borrowed_class(class)
+        if from != 0 && from < CLASSES {
+            let lent = vm.heap.bump_run(from, class_units(from))
+            return if lent != 0 { lent } else { cell_in(mut vm, from)? }
+        }
+        if vm.heap.open_block(class) { continue }
+        if tried || vm.heap.disabled != 0 { fail ran_out(mut vm) }
+        tried = true
+        collect(mut vm)
     }
 }
 
 fn large_of(mut vm: Vm, size: usize, zeroed: bool) -> u64
     fails Thrown
 {
+    if size > 0x100_0000_0000 { fail ran_out(mut vm) }
+    if !poll(mut vm, size as i64) || !admits(mut vm, size as i64) { fail ran_out(mut vm) }
     let at = vm.heap.take_large(size, zeroed)
-    if at == 0 { fail Thrown {} }
-    at
+    if at != 0 { return at }
+    if vm.heap.disabled == 0 {
+        collect(mut vm)
+        let again = vm.heap.take_large(size, zeroed)
+        if again != 0 { return again }
+    }
+    fail ran_out(mut vm)
+}
+
+pub fn admits(mut vm: Vm, bytes: i64) -> bool {
+    if vm.heap.disabled != 0 { return true }
+    if vm.heap.total() + vm.heap.young + bytes <= vm.heap.limit { return true }
+    if bytes > vm.heap.limit { return false }
+    collect(mut vm)
+    vm.heap.total() + bytes <= vm.heap.limit
+}
+
+pub fn claim(mut vm: Vm, bytes: i64) -> bool { bytes < STEP_BYTES || admits(mut vm, bytes) }
+
+pub fn limit_set(mut vm: Vm, bytes: i64) {
+    let most = vm.heap.most as i64 * BLOCK as i64 / 4 * 3
+    vm.heap.limit = (bytes).clamp(LIMIT_LEAST, max(most, LIMIT_LEAST))
+    vm.heap.limit_at = vm.heap.limit
+    vm.heap.young_limit = min(vm.heap.young_limit, vm.heap.limit)
+}
+
+pub fn shape_cell(mut vm: Vm) -> Gc<Cell>
+    fails Thrown
+{
+    var at = vm.heap.bump_run(CLASS_SHAPE, 4)
+    if at == 0 { at = cell_in(mut vm, CLASS_SHAPE)? }
+    put_word(at, SHAPE as u64 << 32)
+    tenure(mut vm, Gc.at(at))
+    Gc.at(at)
+}
+
+pub fn tenure(mut vm: Vm, cell: Gc<Cell>) {
+    if !vm.heap.mark_only(vm.heap.offset(cell.bits)) { return }
+    cell.now().gc = 0
+    if !vm.heap.remembered.push(cell.bits) { vm.heap.forgetful = true }
+}
+
+pub fn revive(mut vm: Vm, cell: Gc<Cell>) {
+    let (work, deadline) = (vm.heap.cycle.work, vm.heap.cycle.deadline)
+    vm.heap.cycle.work = i64.MAX
+    vm.heap.cycle.deadline = 0
+    vm.heap.mark(cell.bits)
+    let _ = drain(mut vm.heap)
+    vm.heap.cycle.work = work
+    vm.heap.cycle.deadline = deadline
+}
+
+pub fn is_live(vm: Vm, bits: u64) -> bool { vm.heap.is_live(bits) }
+
+pub fn is_dead(vm: Vm, bits: u64) -> bool { vm.heap.cycle.phase == PURGE && !vm.heap.is_live(bits) }
+
+pub fn keep_alive(mut vm: Vm, cell: Gc<Cell>) {
+    if vm.heap.kept.push(cell.bits) { return }
+    vm.heap.kept_lost = true
+    if vm.heap.cycle.phase == MARK { vm.heap.mark(cell.bits) }
+}
+
+pub fn keep_no_more(mut vm: Vm) {
+    vm.heap.kept_lost = false
+    vm.heap.kept.cut(0)
+    vm.heap.kept_old = 0
+    vm.heap.kept_epoch +%= 1
+}
+
+pub fn finalizer(mut vm: Vm, cell: Gc<Cell>, how: u64)
+    fails Thrown
+{
+    if !vm.heap.finals.push(Final { cell: cell.bits, how }) { fail ran_out(mut vm) }
 }
 
 @inline
@@ -87,6 +612,21 @@ pub fn barrier_cell(mut vm: Vm, owner: Gc<Cell>) {
     if unlikely(owner.gc & GC_BLACK != 0) { gc_remember(mut vm, owner) }
 }
 
+@inline
+pub fn barrier_at(mut vm: Vm, owner: Gc<Cell>, slot: u64, value: Value) {
+    if unlikely(owner.gc & GC_BLACK != 0) && value.is_cell() { gc_card(mut vm, owner, slot) }
+}
+
+@noinline
+fn gc_card(mut vm: Vm, owner: Gc<Cell>, slot: u64) {
+    if !vm.heap.card(slot) { gc_remember(mut vm, owner) }
+}
+
+@inline
+pub fn barrier_moved(mut vm: Vm, owner: Gc<Cell>) {
+    if vm.heap.cycle.phase == MARK || vm.heap.carded.len > 0 { barrier_cell(mut vm, owner) }
+}
+
 @cold
 @noinline
 pub fn gc_remember(mut vm: Vm, owner: Gc<Cell>) {
@@ -96,13 +636,64 @@ pub fn gc_remember(mut vm: Vm, owner: Gc<Cell>) {
 
 pub fn external(mut vm: Vm, bytes: i64) {
     vm.heap.outside += bytes
-    if bytes > 0 { vm.heap.young += bytes }
+    if bytes <= 0 { return }
+    vm.heap.young += bytes
+    if vm.heap.young >= vm.heap.young_limit { vm.heap.runs_close() }
 }
 
-@inline
-pub fn heap_spent(vm: Vm) -> bool { unlikely(vm.heap.exhausted) }
+pub fn heap_spent(mut vm: Vm) -> bool { !admits(mut vm, 0) }
 
-pub fn collect(mut vm: Vm) { vm.heap.runs_close() }
+pub fn collect(mut vm: Vm) { if vm.heap.disabled == 0 { gc_enter(mut vm, FULL, 0, NEVER) } }
+
+pub fn collect_young(mut vm: Vm) { if vm.heap.disabled == 0 { gc_enter(mut vm, MINOR, 0, NEVER) } }
+
+pub fn idle(mut vm: Vm, nanos: u64) -> bool {
+    if vm.heap.disabled != 0 || vm.heap.cycle.running { return false }
+    let end = clock_nanos() + nanos
+    loop {
+        let settled = vm.heap.pace.settled
+        let full = vm.heap.total() + vm.heap.young - settled > settled / 4 + vm.heap.major_least()
+        if vm.heap.cycle.phase == IDLE && !full && vm.heap.young < NURSERY_CALM / 2 {
+            return nanos > 0 && rest(mut vm, end)
+        }
+        if clock_nanos() >= end { return true }
+        if vm.heap.cycle.phase == IDLE { cycle_begin(mut vm, full) }
+        gc_enter(mut vm, SLICE, 0, end)
+    }
+}
+
+fn rest(mut vm: Vm, end: u64) -> bool {
+    let used = vm.heap.total() + vm.heap.young_used()
+    if used != vm.heap.pace.rested {
+        vm.heap.pace.rested = used
+        vm.heap.pace.trimmed = false
+        return false
+    }
+    if vm.heap.pace.trimmed { return false }
+    if !vm.heap.cycle.full || vm.heap.young > 0 {
+        cycle_begin(mut vm, true)
+        while vm.heap.cycle.phase != IDLE {
+            gc_enter(mut vm, SLICE, 0, end)
+            if vm.heap.cycle.phase != IDLE && clock_nanos() >= end { return true }
+        }
+    }
+    trim(mut vm)
+    false
+}
+
+pub fn trim(mut vm: Vm) {
+    if vm.heap.cycle.phase != IDLE || vm.heap.cycle.running || vm.heap.disabled != 0 { return }
+    vm.heap.runs_close()
+    if vm.heap.young != 0 { return }
+    vm.heap.release(0)
+    let page = page_size() as u64
+    if page <= BLOCK / 2 {
+        for b in 1..vm.heap.count { if vm.heap.block(b).state == SMALL { vm.heap.thin(b, page) } }
+    }
+    roots_trim(mut vm)
+    vm.heap.pace.rested = vm.heap.total()
+    vm.heap.pace.trimmed = true
+}
 
 pub fn buffer_new(mut vm: Vm, bytes: usize, kind: u8, zeroed: bool = true) -> Gc<Cell>
     fails Thrown
@@ -135,6 +726,7 @@ fn test_vm() -> Vm { vm_new() else { panic("no memory") } }
 
 test "cells of all sizes are apart, aligned and zero"(sizes: [u16]) {
     var vm = test_vm()
+    vm.heap.disabled = 1
     var ends: Map<u64, u64> = Map.new()
     for n in sizes {
         for size in [n as usize, n as usize % 200 + 1, n as usize * 3] {
