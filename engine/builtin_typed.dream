@@ -31,6 +31,7 @@ use quick
 use raw.{room, Spot, load, move_bytes, place}
 use sort.RANKED_MOST
 use species_of.species_constructor
+use std.cpu.unlikely
 use string.{char_text, text_of_bytes}
 use throw.{range_error, type_error}
 use typed_kernels.{
@@ -132,11 +133,18 @@ fn gone(mut vm: Vm) -> Thrown {
 pub fn require_inside(mut vm: Vm, view: Gc<TypedArray>)
     fails Thrown
 {
+    if unlikely(view.is(TRACKING | OUTSIDE)) { inside_now(mut vm, view)? }
+}
+
+@noinline
+fn inside_now(mut vm: Vm, view: Gc<TypedArray>)
+    fails Thrown
+{
     typed_sync(mut vm, view)
     if view.is(OUTSIDE) { fail gone(mut vm) }
 }
 
-@inline
+@noinline
 fn typed_of_value(mut vm: Vm, v: Value) -> Gc<TypedArray>
     fails Thrown
 {
@@ -144,6 +152,7 @@ fn typed_of_value(mut vm: Vm, v: Value) -> Gc<TypedArray>
     fail type_error(mut vm, "this is not a typed array")
 }
 
+@noinline
 pub fn typed_receiver(mut vm: Vm, this: Value) -> Gc<TypedArray>
     fails Thrown
 {
@@ -152,6 +161,7 @@ pub fn typed_receiver(mut vm: Vm, this: Value) -> Gc<TypedArray>
     view
 }
 
+@noinline
 fn typed_open(mut vm: Vm, this: Value) -> Gc<TypedArray>
     fails Thrown
 {

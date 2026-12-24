@@ -134,12 +134,16 @@ impl Vm {
     {
         self.set(o.value(), self.names.length, Value.long(n), true)?
     }
-    @inline
+    @noinline
     pub fn relative(mut self, v: Value, len: i64, fallback: i64) -> i64
         fails Thrown
         requires 0 <= len && 0 <= fallback && fallback <= len
         ensures 0 <= result && result <= len
     {
+        if v.is_int() {
+            let n = v.to_int() as i64
+            return if n < 0 { max(len + n, 0) } else { min(n, len) }
+        }
         if v == UNDEFINED { return fallback }
         let f = self.to_integer(v)?
         if f < 0.0 { return max(len -| from_number(-f), 0) }
