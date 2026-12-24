@@ -1,7 +1,7 @@
 use heap.{Block, CARD_BYTES, Heap, LARGE, MIXED, MIXED_HEAD, SMALL, TAIL, start_below}
 use layout.{
     ARRAY, BOX, BYTES, FREE, FUNCTION, GC_BLACK, GC_PENDING, MAP, OBJECT, OWN_ELEMENTS, SET, SHAPE,
-    SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
+    SHAPE_MANY_CHILDREN, SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
 }
 use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, cell_start}
 use space.{Row, any_inside, fetch_soon, half_at, put_word, word_at}
@@ -257,8 +257,20 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
             if unlikely(m.is_new(m.base +% shape)) { n = m.push(n, shape) }
             let bf = word_at(next +% 8)
             if kind == OBJECT as u64 {
-                if unlikely(bf -% m.base < m.limit) { break next }
                 count = (head / 0x100_0000_0000_0000) as usize
+                if bf -% m.base < m.limit {
+                    let sizes = word_at(bf -% 8)
+                    let slots = half_at(m.base +% shape +% SLOTS_AT) as usize
+                    let far = slots -| count
+                    if sizes % 0x1_0000_0000 != 0 ||
+                        far > LONG as usize - count ||
+                        sizes / 0x1_0000_0000 & SPARSE_CAP as u64 != 0
+                    {
+                        break next
+                    }
+                    m.storage(bf -% 16)
+                    n = m.new_values(n, bf -% 8 -% far as u64 *% 8, far)
+                }
             } else if kind == ARRAY as u64 {
                 if bf -% m.base >= m.limit { continue }
                 let sizes = word_at(bf -% 8)
@@ -289,6 +301,15 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         } else if kind == BOX as u64 {
             from = next +% 8
             count = 1
+        } else if kind == SHAPE as u64 {
+            let edge = word_at(next +% SHAPE_EDGE_AT)
+            let parent = edge / 0x1_0000_0000 * GRANULE
+            if parent != 0 && parent < m.limit { n = m.push(n, parent) }
+            if edge / 0x100 & SHAPE_MANY_CHILDREN as u64 != 0 {
+                n = m.value(n, word_at(next +% SHAPE_CHILD_AT))
+            }
+            n = m.value(n, word_at(next +% SHAPE_KEY_AT))
+            count = 2
         } else if kind == MAP as u64 || kind == SET as u64 {
             if shape == 0 || shape >= m.limit || word_at(next +% 8) -% m.base < m.limit {
                 break next
@@ -333,6 +354,9 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
 }
 
 const SLOTS_AT: u64 = 52
+const SHAPE_CHILD_AT: u64 = 32
+const SHAPE_KEY_AT: u64 = 40
+const SHAPE_EDGE_AT: u64 = 56
 const TABLE_TICKET_AT: u64 = 8
 const TABLE_USED_AT: u64 = 20
 const SHORT_TABLE: usize = 128
