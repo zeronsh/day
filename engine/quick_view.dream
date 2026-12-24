@@ -1,10 +1,11 @@
+use buffer.TRACKING
 use calls.op_call_native
 use element.{
     FLOAT16, FLOAT32, INT16, INT32, INT8, UINT16, UINT32, UINT8, UINT8_CLAMPED, is_near, low_bits,
-    number_in, shift_of
+    number_at, number_in, BIGINT64, shift_of
 }
 use frame.Regs
-use layout.{DATA_VIEW, Gc, NativeFunction, TypedArray}
+use layout.{DATA_VIEW, TYPED_ARRAY, Gc, NativeFunction, TypedArray}
 use math.{f16_bits, f16_value}
 use quick.{VIEW_GET, VIEW_SET}
 use raw.{load, store}
@@ -116,6 +117,25 @@ pub fn op_view_set() {
         _ => store(place, raw)
     }
     r.set(i.a(), UNDEFINED)
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_typed_at() {
+    let f = r.above(i.b() as u64 + 4)
+    let (v, x) = (f.get(0), f.get(1))
+    if unlikely(i.c() == 0 || v.bits & m != 0) { jump! { op_call_native } }
+    let view: Gc<TypedArray> = Gc.at(v.bits)
+    if unlikely(view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0) {
+        jump! { op_call_native }
+    }
+    let elem = view.reads
+    if unlikely(elem >= BIGINT64 || x.bits < t) { jump! { op_call_native } }
+    let from = x.bits as i32 as i64
+    let at = if from < 0 { from + view.len as i64 } else { from }
+    if unlikely(at as u64 >= view.len as u64) { jump! { op_call_native } }
+    r.set(i.a(), number_at(view.data +% (at as u64 << shift_of(elem)), elem, t))
     let pc = pc.on(1)
     go! {}
 }

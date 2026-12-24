@@ -1,6 +1,7 @@
 use buffer.TRACKING
+use element.shift_of
 use layout.TypedArray
-use quick.TYPED_LENGTH
+use quick.{TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
@@ -422,7 +423,11 @@ fn length_in(v: Value, t: u64, m: u64) -> Value? {
 fn length_other(v: Value, t: u64) -> Value? {
     let kind = Gc<Cell>.at(v.bits).kind
     if kind != STRING && kind != ARRAY { return None }
-    let n = if kind == STRING { Gc<Text>.at(v.bits).len } else { Gc<Object>.at(v.bits).extent().len }
+    let n = if kind == STRING {
+        Gc<Text>.at(v.bits).len
+    } else {
+        Gc<Object>.at(v.bits).extent().len
+    }
     Some(if (n as i32) < 0 { from_double(n as f64, t) } else { Value { bits: t | n as u64 } })
 }
 
@@ -520,10 +525,11 @@ pub fn op_get_prop_getter() {
 fn tells_length(v: Value, getter: Value) -> Value? {
     let f: Gc<NativeFunction> = Gc.at(getter.bits)
     if !getter.is_cell() || f.object.cell.kind != NATIVE_FUNCTION { return None }
-    if f.quick != TYPED_LENGTH as u16 { return None }
+    if f.quick != TYPED_LENGTH as u16 && f.quick != TYPED_BYTES as u16 { return None }
     let view: Gc<TypedArray> = Gc.at(v.bits)
     if view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return None }
-    if view.len > 0x7fff_ffff { None } else { Some(Value.int(view.len as i32)) }
+    let n = view.len as u64 << (if f.quick == TYPED_BYTES as u16 { shift_of(view.elem) } else { 0 })
+    if n > 0x7fff_ffff { None } else { Some(Value.int(n as i32)) }
 }
 
 @op
