@@ -1121,6 +1121,19 @@ fn op_get_elem_other() {
         if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
             jump! { op_get_elem_absent }
         }
+    } else if kind == OBJECT || kind == ARRAY {
+        jump! { op_get_elem_sparse }
+    }
+    jump! { op_get_elem_slow }
+}
+
+@op
+@noinline
+fn op_get_elem_sparse() {
+    let (o, n): (Gc<Object>, _) = (Gc.at(r.get(pc.second(i)).bits), r.get(pc.third(i)).bits as u32)
+    if o.is_sparse() && o.sparse().find(n) is Some(e) && e.attrs & ACCESSOR == 0 && n as i32 >= 0 {
+        r.set(i.target(), e.value)
+        go! {}
     }
     jump! { op_get_elem_slow }
 }
@@ -1306,6 +1319,7 @@ pub fn op_barrier_at() {
     go! {}
 }
 
+@inline
 fn fixed_index(i: Ins, r: Regs) -> Value {
     if i.does(SetElemI) { Value.int(i.b() as i32) } else { r.get(i.b()) }
 }
@@ -1323,10 +1337,7 @@ fn op_set_elem_append() {
     let v = r.get(pc.third(i))
     o.element_put(n, v)
     held.now().len = if n == len { len +% 1 } else { len }
-    if unlikely(o.cell.gc & GC_BLACK != 0) && v.bits & m == 0 {
-        let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
-        jump! { op_barrier_at }
-    }
+    if unlikely(o.cell.gc & GC_BLACK != 0) && v.bits & m == 0 { jump! { op_barrier_element } }
     go! {}
 }
 

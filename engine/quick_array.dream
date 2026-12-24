@@ -26,16 +26,22 @@ pub fn op_array_push() {
     if unlikely(n as i32 >= held.cap as i32) || unlikely(vm.shapes.indexed_protos) {
         jump! { op_call_instead }
     }
-    let (slot, x, grown) = (o.element(n), f.get(5), n +% 1)
-    slot.set(x)
+    let (x, grown) = (f.get(5), n +% 1)
+    o.element_put(n, x)
     held.now().len = grown
     r.set(i.target(), Value { bits: t | grown as u64 })
+    if unlikely(head & BLACK != 0) && x.bits & m == 0 { jump! { op_barrier_pushed } }
     let pc = pc.on(1)
-    if unlikely(head & BLACK != 0) && x.bits & m == 0 {
-        let (i, k) = (Ins { bits: v.bits }, Regs { at: slot.at })
-        jump! { op_barrier_at }
-    }
     go! {}
+}
+
+@op
+@noinline
+fn op_barrier_pushed() {
+    let f = r.above(pc.second(i) as u64)
+    let (o, pc): (Gc<Object>, _) = (Gc.at(f.get(4).bits), pc.on(1))
+    let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(o.extent().len -% 1).at })
+    jump! { op_barrier_at }
 }
 
 @op
