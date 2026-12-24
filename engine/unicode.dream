@@ -215,10 +215,16 @@ fn escaping<const N: usize>(x: Simd<u8, N>, up: bool) -> Simd<u8, N> {
     all & Simd.splat(if up { 0xff } else { 0 })
 }
 
+@inline
+fn plain_turning(x: Simd<u8, 32>, up: bool) -> Simd<u8, 32> {
+    (x - Simd.splat(if up { b'a' } else { b'A' })).lanes_lt(Simd.splat(26u8))
+}
+
 pub fn narrow_same(text: [u8], up: bool) -> usize
     ensures result <= text.len
 {
-    reach(text, 0, |x| turning(x, up) | escaping(x, up))
+    let from = clear(text, 0, |x| plain_turning(x, up) | x)
+    reach(text, from, |x| turning(x, up) | escaping(x, up))
 }
 
 @noinline

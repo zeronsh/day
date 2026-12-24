@@ -5,6 +5,7 @@ use bigint_ops.{
 }
 use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
 use calls.op_unwind
+use chars.Chars.Narrow
 use convert.{Hint.Number, f64_to_int32}
 use frame.Regs
 use gc.alloc
@@ -12,7 +13,7 @@ use interp.{
     ADD, AND, DEC, DIV, EQ, EXP, GE, GT, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK,
     SEQ, SHL, SHR, SNE, SUB, USHR, XOR, as_number, from_double
 }
-use layout.{BOX, Box, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
+use layout.{BOX, Box, Gc, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use math.pow
 use space.word_at
 use std.cpu.{likely, unlikely}
@@ -216,6 +217,7 @@ fn compare_value(mut vm: Vm, c: usize, a: Value, b: Value) -> Value
 pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>() {
     let i = named(i, C + F * 16 + if NEGATED { 8 } else { 0 })
     if F == RI { jump! { op_compare_jump_other } }
+    if C >= EQ { jump! { op_compare_jump_far } }
     jump! { op_compare_jump_any }
 }
 
@@ -252,6 +254,13 @@ fn op_compare_jump_far() {
     let acc = 0.0
     let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
     let (a, b) = (r.get(pc.first(i)), beside(i, r, k))
+    if c >= EQ && are_alike(a, b, m) is Some(alike) {
+        if (alike == (c % 2 == EQ % 2)) != negated {
+            let pc = pc.jump(i.far_c())
+            go! {}
+        }
+        go! {}
+    }
     if !both_big(a, b, m) || !are_small(a, b) { jump! { op_compare_jump_other } }
     if judged(c, small_place(a, b)) != negated {
         let pc = pc.jump(i.far_c())
@@ -273,6 +282,19 @@ fn op_compare_jump_other() {
         go! {}
     }
     go! {}
+}
+
+@inline
+fn are_alike(a: Value, b: Value, m: u64) -> bool? {
+    if (a.bits | b.bits) & m != 0 { return None }
+    let (x, y): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
+    if (word_at(a.bits) ^ LEAF_HEAD << 32 | word_at(b.bits) ^ LEAF_HEAD << 32) >> 32 & HEADS != 0 {
+        return None
+    }
+    if x.len != y.len { return Some(false) }
+    if x.flags & y.flags & STR_HASHED != 0 && x.shape != y.shape { return Some(false) }
+    let n = x.len as usize
+    Some(Narrow(x.narrow(0, n)).equal(Narrow(y.narrow(0, n))))
 }
 
 @inline

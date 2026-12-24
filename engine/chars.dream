@@ -545,6 +545,14 @@ fn same_bytes(a: [u8], b: [u8]) -> bool {
     if a.len < 64 || a.len != b.len { a == b } else { bytes_prefix(a, b) == a.len }
 }
 
+@inline
+fn same_at(a: [u8], b: [u8], i: usize) -> Simd<u8, 32>
+    requires i + 32 <= a.len && i + 32 <= b.len
+{
+    let (x, y): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i..]), Simd.load(b[i..]))
+    x.lanes_eq(y)
+}
+
 @noinline
 fn bytes_prefix(a: [u8], b: [u8]) -> usize
     ensures result <= a.len && result <= b.len
@@ -556,14 +564,15 @@ fn bytes_prefix(a: [u8], b: [u8]) -> usize
         return min(mixed.trailing_zeros() as usize / 8, n)
     }
     var i = 0usize
-    while n - i >= 72
+    while n - i >= 136
         invariant i <= n - 8
         decreases n - i
     {
-        let (x, y): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i..]), Simd.load(b[i..]))
-        let (z, w): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i + 32..]), Simd.load(b[i + 32..]))
-        if !(x.lanes_eq(y) & z.lanes_eq(w)).all() { break }
-        i += 64
+        let (x, y) = (a[i..][..128], b[i..][..128])
+        if !(same_at(x, y, 0) & same_at(x, y, 32) & same_at(x, y, 64) & same_at(x, y, 96)).all() {
+            break
+        }
+        i += 128
     }
     while n - i >= 40
         invariant i <= n - 8
