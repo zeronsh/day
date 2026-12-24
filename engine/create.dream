@@ -5,6 +5,7 @@ use gc.{alloc, barrier_at, barrier_cell}
 use interp.op_barrier
 use key.Key
 use layout.{ Gc, Link, OBJECT, Object, Template, Thrown}
+use platform.memory_copy
 use property.op_barrier_at
 use bytecode.Ins
 use shape.PLAIN
@@ -26,6 +27,14 @@ pub fn copy_pairs(from: Regs, to: Regs, n: u64) {
         to.put(j + 1, b)
         j += 2
     }
+}
+
+const FEW: u64 = 8
+
+@inline
+pub fn copy_values(from: Regs, to: Regs, n: u64) {
+    if unlikely(n > FEW) { return memory_copy(to.at as usize, from.at as usize, n as usize * 8) }
+    copy_pairs(from, to, n)
 }
 
 @op

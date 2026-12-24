@@ -87,6 +87,9 @@ pub fn arguments_fill(f: Regs, from: u64, to: u64) {
     }
 }
 
+@noinline
+pub fn arguments_pad(f: Regs, from: u64, to: u64) { arguments_fill(f, from, to) }
+
 @inline
 pub fn link_call(c: Regs, back: Pc, r: Regs, k: Regs) {
     c.set(1, Value { bits: back.at })
@@ -528,12 +531,21 @@ pub fn op_resume() {
     go! {}
 }
 
+@inline
 pub fn frame_argc(vm: Vm, r: Regs) -> u64 {
+    let site = Pc { at: r.link(3).bits }.site()
+    let caller = Regs { at: r.link(2).bits }
+    if likely(site.op_byte() -% Op.Call as u8 <= 1 && caller.above(site.b() as u64 + 4).at == r.at) {
+        return site.c() as u64
+    }
+    frame_argc_other(vm, r)
+}
+
+@noinline
+fn frame_argc_other(vm: Vm, r: Regs) -> u64 {
     if is_entry(r) { return vm.argc }
     let site = Pc { at: r.link(3).bits }.site()
-    let forwarded = Regs { at: r.link(2).bits }.above(site.b() as u64 + 4).at != r.at
     match site.op() {
-        Some(Call | CallThis) => if forwarded { vm.argc } else { site.c() as u64 }
         Some(New | SuperCall) => site.c() as u64
         Some(CallEval) => if site.x() & 1 == 0 { site.c() as u64 } else { vm.argc }
         _ => vm.argc
@@ -737,3 +749,5 @@ pub fn closure_here(mut vm: Vm, r: Regs, n: u32) -> Gc<Function>
     closure_fill(f, code, parent, r)
     f
 }
+
+law calls_and_calls_with_a_receiver_are_neighbours { Op.CallThis as u8 == Op.Call as u8 + 1 }

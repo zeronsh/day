@@ -1,22 +1,34 @@
 use calls.{
-    arguments_fill, construct, frame_argc, link_call, op_call_slow, op_new_slow, op_unwind,
+    arguments_pad, construct, frame_argc, link_call, op_call_slow, op_new_slow, op_unwind,
     resume_frame, stack_low
 }
+use create.copy_values
 use bytecode.{Ins, Op}
 use frame.{Pc, Regs}
 use instance.{instance_alloc, instance_find}
 use layout.{CLASS_CTOR, CONSTRUCTOR, Code, FUNCTION, Function, Gc, Object}
-use std.cpu.{likely, unlikely}
+use std.cpu.unlikely
 use step.{callee_of, go, jump, op, sync}
 use unit.DERIVED
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.Vm
 
+const FEW: u64 = 8
+
+@noinline
+fn spread_far(from: Regs, f: Regs, n: u64) {
+    for j in 0..n {
+        let v = from.pick(j)
+        f.put(1 + j, if v == EMPTY { UNDEFINED } else { v })
+    }
+}
+
 @inline
 fn spread_out(list: Gc<Object>, f: Regs, n: u64) {
     let from = Regs { at: list.element(0).at }
+    if unlikely(n > FEW) { return spread_far(from, f, n) }
     var j = 0u64
-    while likely(j < n) {
+    while unlikely(j < n) {
         let v = from.pick(j)
         f.put(1 + j, if unlikely(v == EMPTY) { UNDEFINED } else { v })
         j += 1
@@ -36,7 +48,7 @@ pub fn op_call_spread() {
     let n = list.extent().len as u64
     if stack_low(vm, f.above(n)) { jump! { op_call_slow } }
     spread_out(list, f, n)
-    arguments_fill(f, n, code.nparams as u64)
+    if unlikely(n < code.nparams as u64) { arguments_pad(f, n, code.nparams as u64) }
     vm.argc = n
     link_call(c, pc, r, code.k)
     let (pc, r, k) = (code.start, f, code.k)
@@ -66,7 +78,7 @@ pub fn op_new_spread<const SUPER: bool>() {
     let Some(this) = this_for(mut vm, code, target) else { jump! { op_new_slow } }
     f.set(0, this)
     spread_out(list, f, n)
-    arguments_fill(f, n, code.nparams as u64)
+    if unlikely(n < code.nparams as u64) { arguments_pad(f, n, code.nparams as u64) }
     vm.argc = n
     vm.new_target = target
     link_call(c, pc, r, code.k)
@@ -91,12 +103,8 @@ pub fn op_super_forward() {
     let site = Ins { bits: i.bits & 0xffff_0000 | Op.NewSpread as u64 }
     let f = resume_frame(r, top, site, pc, parent.value(), code.k)
     f.set(0, this)
-    var j = 1u64
-    while unlikely(j <= n) {
-        f.put(j, r.pick(j))
-        j += 1
-    }
-    arguments_fill(f, n, code.nparams as u64)
+    copy_values(r.above(1), f.above(1), n)
+    if unlikely(n < code.nparams as u64) { arguments_pad(f, n, code.nparams as u64) }
     r.above(i.a() as u64).put(4, this)
     vm.argc = n
     let (pc, r, k) = (code.start, f, code.k)

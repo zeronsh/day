@@ -34,7 +34,6 @@ pub fn op_instance_of() {
     let wanted = at_offset(Gc.at(c.bits), ic as i64 >> 32).get()
     var o: Gc<Object> = Gc.at(v.bits)
     loop {
-        if unlikely(o.kind() == PROXY) { jump! { op_instance_of_slow } }
         let above = vm.shape_of(o).proto
         if above.bits == wanted.bits {
             r.set(i.a(), TRUE)
@@ -44,7 +43,7 @@ pub fn op_instance_of() {
         if above.is_none() { break }
         o = Gc.at(above.bits)
     }
-    if !wanted.is_object() { jump! { op_instance_of_slow } }
+    if o.kind() == PROXY || !wanted.is_object() { jump! { op_instance_of_slow } }
     r.set(i.a(), FALSE)
     let pc = pc.on(2)
     go! {}

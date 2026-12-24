@@ -1,7 +1,7 @@
 use builtin_function.restricted
 use bytecode.Ins
-use calls.{arguments_fill, frame_argc, is_entry, op_unwind, stack_low}
-use create.{copy_pairs, fill_array}
+use calls.{arguments_pad, frame_argc, is_entry, op_unwind, stack_low}
+use create.{copy_pairs, copy_values, fill_array}
 use elements.Extent
 use frame.{Regs, Slot}
 use gc.{alloc, barrier_cell}
@@ -12,7 +12,7 @@ use layout.{
 use object.accessor_new
 use quick
 use shape.{ACCESSOR, HIDDEN}
-use std.cpu.{likely, unlikely}
+use std.cpu.unlikely
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
 use value.{EMPTY, Value}
 use vm.Vm
@@ -193,7 +193,7 @@ fn op_keep_above() {
 @noinline
 fn op_pass_arguments() {
     let kept = r.get(i.b())
-    let site = r.above(i.a() as u64 - LINKS - 1)
+    let site = r.above(i.a() as u64 - LINKS - 2)
     let (apply, target) = (site.get(0), site.get(4))
     if kept.bits < t || !(apply.of_kind<NativeFunction>(NATIVE_FUNCTION) is Some(f) && f.quick == quick.FN_APPLY as u16) {
         jump! { op_pass_object }
@@ -209,12 +209,8 @@ fn op_pass_arguments() {
     let from = kept_arguments(callee_of(r).code, r, n)
     let (code, this) = (function.code, site.get(5))
     f.set(0, this)
-    var j = 0u64
-    while likely(j < n) {
-        f.put(1 + j, from.pick(j))
-        j += 1
-    }
-    arguments_fill(f, n, code.nparams as u64)
+    copy_values(from, f.above(1), n)
+    if unlikely(n < code.nparams as u64) { arguments_pad(f, n, code.nparams as u64) }
     f.set_link(4, target)
     f.set_link(3, Value { bits: pc.on(1).at })
     f.set_link(2, Value { bits: r.at })

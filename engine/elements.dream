@@ -109,6 +109,8 @@ impl Gc<Object> {
         if i as u64 >= a.n_mapped { return Link.none() }
         Link { bits: Slot { at: self.bits +% 48 +% i as u64 *% 8 }.get().bits }
     }
+    @inline
+    pub fn forget_room(self) { if self.extent().cap != 0 { self.extent().now().cap = 0 } }
     pub fn unmap(self, i: u32) {
         if self.box_at(i).get() is Some(_) {
             Slot { at: self.bits +% 48 +% i as u64 *% 8 }.set(EMPTY)
@@ -133,8 +135,7 @@ impl Vm {
             (o.kind() != STRING_OBJECT || Gc<Text>.at(o.to<Wrapper>().value.bits).len != 0)
         special ||
             held.len != 0 ||
-            held.cap & SPARSE_CAP != 0 ||
-            (o.kind() == ARRAY && held.cap != 0)
+            held.cap & SPARSE_CAP != 0
     }
     @inline
     pub fn adopt_header(self, o: Gc<Object>, s: Gc<Shape>) {
@@ -286,7 +287,8 @@ impl Vm {
     }
     fn storage_put(mut self, o: Gc<Object>, fresh: Storage, len: u32) {
         o.now().bf = fresh.bf as usize
-        o.extent().write(Extent { len, cap: fresh.cap })
+        let hides = o.has(IS_PROTO) && !self.shapes.indexed_protos
+        o.extent().write(Extent { len, cap: if hides { 0 } else { fresh.cap } })
         self.object_changed(o)
         barrier_cell(mut self, o.cell())
     }

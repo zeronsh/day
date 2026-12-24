@@ -10,7 +10,7 @@ use generator.op_gen_iterate
 use iterate.{
     GENERATED, Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end,
     iterate_open, iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain,
-    pair_quick, step_by
+    array_extend, is_plain_array, pair_quick, step_by
 }
 use layout.{
     ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STR_LATIN1,
@@ -309,23 +309,110 @@ fn close_loop(mut vm: Vm, i: Ins, r: Regs)
     iterate_end(mut vm, it)?
 }
 
+const JOINED_MOST: u64 = 13
+
+@inline
+fn joined(mut vm: Vm, first: Regs, held: u64, from: Regs, n: u64, spare: u64) -> Gc<Object>? {
+    let head = vm.array_header
+    let cap = held + n + spare
+    if cap -% 1 >= JOINED_MOST || head == 0 || vm.shapes.indexed_protos { return None }
+    let units = 2 + cap as usize / 2
+    let o: Gc<Object> = vm.heap.bump_run(units, units, head)?.to()
+    let to = Regs { at: o.bits + 24 }
+    o.now().bf = to.at as usize
+    to.set_link(1, Value { bits: held + n | (cap | 1) << 32 })
+    var j = 0u64
+    while unlikely(j < held) {
+        to.put(j, first.pick(j))
+        j += 1
+    }
+    let rest = to.above(held)
+    j = 0
+    while unlikely(j < n) {
+        let v = from.pick(j)
+        rest.put(j, if v == EMPTY { UNDEFINED } else { v })
+        j += 1
+    }
+    j = held + n
+    while unlikely(j < cap | 1) {
+        to.put(j, EMPTY)
+        j += 1
+    }
+    Some(o)
+}
+
+@op
+pub fn op_iter_rest() {
+    let s = r.above(i.b() as u64)
+    let v = s.get(0)
+    if v == EMPTY || s.get(1) != EMPTY { jump! { op_iter_rest_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    let at = s.get(2).bits as u32
+    if o.has(SLOW_ELEMENTS) || at >= o.extent().len { jump! { op_iter_rest_slow } }
+    let from = Regs { at: o.element(at).at }
+    let Some(list) = joined(mut vm, from, 0, from, (o.extent().len - at) as u64, 0) else {
+        jump! { op_iter_rest_slow }
+    }
+    finish(s)
+    r.set(i.a(), list.value())
+    go! {}
+}
+
 @op
 @noinline
-pub fn op_iter_rest() { slow_set! { rest_of(mut vm, r.above(i.b() as u64)) } }
+fn op_iter_rest_slow() { slow_set! { rest_of(mut vm, r.above(i.b() as u64)) } }
 
 fn rest_of(mut vm: Vm, s: Regs) -> Value
     fails Thrown
 {
-    let list = vm.array_new(0)?
     let it = held_by(s)
+    let plain = it.iterator != EMPTY && it.next == EMPTY
+    let held = if plain { Gc<Object>.at(it.iterator.bits).extent().len } else { 0 }
+    let list = vm.array_new(0, held -| it.index)?
     finish(s)
     if it.iterator != EMPTY { iterate_append(mut vm, list, it)? }
     list.value()
 }
 
 @op
+pub fn op_array_spread() {
+    let v = r.get(i.b())
+    if v.bits & m != 0 || shape_in(v) != vm.iteration.array_shape { jump! { op_array_spread_slow } }
+    let (list, o): (Gc<Object>, Gc<Object>) = (Gc.at(r.get(i.a()).bits), Gc.at(v.bits))
+    if !vm.iteration.holds(vm.proto_epoch) || o.has(SLOW_ELEMENTS) {
+        jump! { op_array_spread_slow }
+    }
+    let after = pc.ins()
+    let spare = if after.op_byte() == Op.ArrayPush as u8 { after.c() as u64 } else { 0 }
+    let (held, n) = (list.extent().len as u64, o.extent().len as u64)
+    let (first, from) = (Regs { at: list.element(0).at }, Regs { at: o.element(0).at })
+    let Some(made) = joined(mut vm, first, held, from, n, spare) else {
+        jump! { op_array_spread_slow }
+    }
+    r.set(i.a(), made.value())
+    go! {}
+}
+
+@op
 @noinline
-pub fn op_array_spread() { slow! { array_spread(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) } }
+fn op_array_spread_slow() { slow_set! { spread_to(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) } }
+
+fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
+    fails Thrown
+{
+    let held = list.extent().len
+    if is_plain_array(mut vm, v)? {
+        let more = Gc<Object>.at(v.bits).extent().len
+        if (held as u64 + more as u64) -% 1 < JOINED_MOST && !list.is_sparse() {
+            let made = vm.array_new(0, held + more)?
+            array_extend(mut vm, made, Regs { at: list.element(0).at }, held)?
+            array_spread(mut vm, made, v)?
+            return made.value()
+        }
+    }
+    array_spread(mut vm, list, v)?
+    list.value()
+}
 
 @op
 pub fn op_jump_if_plain() {
