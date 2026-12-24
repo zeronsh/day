@@ -834,10 +834,12 @@ fn outgrown(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool {
     let units = (3 + FIRST_SLOTS) / 2
     let Some(row) = vm.heap.bump_run(units, units, AUX as u64 << 32) else { return false }
     let bf = row.bits +% 16 +% FIRST_SLOTS as u64 *% 8
+    let next = vm.shape_at((e.at >> 32) as u32)
     o.now().bf = bf as usize
     o.extent().write(Extent { len: 0, cap: 1 })
     Slot { at: bf -% 16 }.set(v)
     o.to<u64>().write(head & ~0xffff_ffff | e.at >> 32)
+    o.now().cell.aux = next.cell.aux
     true
 }
 

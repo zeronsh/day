@@ -52,3 +52,23 @@ for (let i = 0; i < 60000; i++) {
 }
 for (const o of kept) { if (o[0] !== o || o.e !== 5 || o.z !== 10 || o.p !== 0 || Object.keys(o).length !== 19) sum = NaN; }
 console.log(sum, kept.length);
+
+function Point(x) { this.x = x; this.y = 1; }
+const early = []; for (let i = 0; i < 3; i++) early.push(new Point(i));
+const later = []; for (let i = 0; i < 60; i++) later.push(new Point(i));
+function add(o, i) { o.a = i; o.b = i + 1; o.c = i + 2; o.d = i + 3; o.e = i + 4; o.f = i + 5; return o; }
+const texts = new Set(); let total = 0;
+for (const o of later) texts.add(Object.keys(add(o, o.x)).join());
+for (const o of early) { texts.add(Object.keys(add(o, o.x)).join()); total += o.a + o.b + o.c + o.d + o.e + o.f; }
+for (const o of [...early, ...later]) total += o.a * 3 + o.d + o.f + o.y;
+console.log([...texts].join(' '), total, JSON.stringify(early), JSON.stringify(later[59]));
+for (const n of [1,2,3,4,5,6]) {
+  const C = new Function(...['a','b','c','d','e','f'].slice(0, n), ['a','b','c','d','e','f'].slice(0, n).map(x => `this.${x} = ${x};`).join(''));
+  const early = [], later = [];
+  for (let i = 0; i < 4; i++) early.push(new C(1, 2, 3, 4, 5, 6));
+  for (let i = 0; i < 20; i++) later.push(new C(1, 2, 3, 4, 5, 6));
+  const add = new Function('o', 'o.m = 7; o.n = 8; o.p = 9; o.q = 10; o.r = 11; return o;');
+  for (const o of later) add(o);
+  for (const o of early) add(o);
+  console.log(n, JSON.stringify(early[1]) == JSON.stringify(later[1]), JSON.stringify(early));
+}
