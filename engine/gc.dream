@@ -5,11 +5,11 @@ use heap.{
     NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
 }
 use layout.{BYTES, Cell, GC_BLACK, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef}
-use mark.{cards_drain, cards_forget, drain, mark_ids, mark_range}
+use mark.{cards_drain, cards_forget, drain}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
 }
-use roots.{ran_out, roots_drop_dead, roots_mark, roots_trim}
+use roots.{around_heap, ran_out, roots_drop_dead, roots_mark, roots_trim}
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
     class_for, class_units, units_for
@@ -48,6 +48,7 @@ pub struct Cycle {
     pub running: bool = false
     pub precise: bool = false
     pub codes_lost: bool = false
+    pub calm: bool = false
     pub step: u8 = 0
     pub tries: i64 = 0
     pub work: i64 = 0
@@ -184,6 +185,15 @@ fn limit_check(mut vm: Vm, pending: i64) -> bool {
 @noinline
 fn gc_enter(mut vm: Vm, request: u8, pending: i64, until: u64) {
     if vm.heap.cycle.running { return }
+    var registers = Registers {}
+    registers_save(mut registers)
+    vm.heap.stack_from = registers_at(registers) as u64
+    gc_turn(mut vm, request, pending, until)
+    stack_wipe()
+}
+
+@noinline
+fn gc_turn(mut vm: Vm, request: u8, pending: i64, until: u64) {
     let request = if vm.heap.forgetful { FULL } else { request }
     vm.heap.cycle.running = true
     let started = clock_nanos()
@@ -213,7 +223,6 @@ fn gc_enter(mut vm: Vm, request: u8, pending: i64, until: u64) {
     }
     vm.heap.cycle.precise = request == FULL
     cycle_run(mut vm)
-    stack_wipe()
     let nanos = clock_nanos() -| started
     vm.heap.stats.nanos += nanos
     vm.heap.stats.longest = max(vm.heap.stats.longest, nanos)
@@ -288,9 +297,7 @@ fn cycle_run(mut vm: Vm) {
 
 @noinline
 fn roots_scan(mut vm: Vm) {
-    var registers = Registers {}
-    registers_save(mut registers)
-    let from = registers_at(registers) as u64
+    let from = vm.heap.stack_from
     let first = !vm.heap.cycle.scanned
     vm.heap.cycle.scanned = true
     for i in 0..vm.heap.remembered.len {
@@ -299,8 +306,8 @@ fn roots_scan(mut vm: Vm) {
         if vm.heap.is_marked(cell) { vm.heap.push(cell) }
     }
     vm.heap.remembered.cut(0)
-    mark_range(mut vm.heap, from, vm.heap.stack_base)
-    if vm.heap.cycle.full { mark_ids(mut vm.heap, from, vm.heap.stack_base) }
+    let to = vm.heap.stack_base
+    around_heap(mut vm.heap, from, to)
     let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
     for i in old..vm.heap.kept.len { if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) } }
     vm.heap.kept_old = vm.heap.kept.len
@@ -702,8 +709,17 @@ pub fn collect(mut vm: Vm) { if vm.heap.disabled == 0 { gc_enter(mut vm, FULL, 0
 
 pub fn collect_young(mut vm: Vm) { if vm.heap.disabled == 0 { gc_enter(mut vm, MINOR, 0, NEVER) } }
 
+@noinline
 pub fn idle(mut vm: Vm, nanos: u64) -> bool {
     if vm.heap.disabled != 0 || vm.heap.cycle.running { return false }
+    stack_wipe()
+    let more = idle_work(mut vm, nanos)
+    vm.heap.stack_from = 0
+    more
+}
+
+@noinline
+fn idle_work(mut vm: Vm, nanos: u64) -> bool {
     let end = clock_nanos() + nanos
     loop {
         let settled = vm.heap.pace.settled
@@ -725,8 +741,9 @@ fn rest(mut vm: Vm, end: u64) -> bool {
         return false
     }
     if vm.heap.pace.trimmed { return false }
-    if !vm.heap.cycle.full || vm.heap.young > 0 {
+    if !vm.heap.cycle.calm || vm.heap.young > 0 {
         cycle_begin(mut vm, true)
+        vm.heap.cycle.calm = true
         while vm.heap.cycle.phase != IDLE {
             gc_enter(mut vm, SLICE, 0, end)
             if vm.heap.cycle.phase != IDLE && clock_nanos() >= end { return true }

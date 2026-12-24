@@ -13,9 +13,25 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full { vm.atoms.wide = [Link.none(); 128] }
     mark_range(mut vm.heap, vm.stack, vm.top)
     jobs_mark(mut vm.heap, mut vm.jobs, first)
+    fields_mark(mut vm)
+}
+
+pub fn fields_mark(mut vm: Vm) {
     let from = place_of(vm)
-    mark_range(mut vm.heap, from, from + bytes_of<Vm>())
-    if vm.heap.cycle.full { mark_ids(mut vm.heap, from, from + bytes_of<Vm>()) }
+    around_heap(mut vm.heap, from, from + bytes_of<Vm>())
+}
+
+pub fn around_heap(mut h: Heap, from: u64, to: u64) {
+    let own = place_of(h)
+    let rest = own + bytes_of<Heap>()
+    if own < from || rest > to { return span_mark(mut h, from, to) }
+    span_mark(mut h, from, own)
+    span_mark(mut h, rest, to)
+}
+
+fn span_mark(mut h: Heap, from: u64, to: u64) {
+    mark_range(mut h, from, to)
+    if h.cycle.full { mark_ids(mut h, from, to) }
 }
 
 pub fn roots_drop_dead(mut vm: Vm) {

@@ -2,8 +2,9 @@ use heap.{Heap, Tables}
 use jobs.jobs_mark
 use layout.{FREE, HOST}
 use mark.{drain, mark_range}
+use roots.fields_mark
 use sizes.{BLOCK, CLASS_LEAF, GRANULE, MARK_WORDS}
-use space.{Row, bytes_of, place_of, row_free, row_new, word_at}
+use space.{Row, row_free, row_new, word_at}
 use vm.Vm
 use weak.ephemerons_converge
 
@@ -25,8 +26,7 @@ pub fn watch(mut vm: Vm) {
     vm.heap.cycle.work = i64.MAX
     vm.heap.cycle.deadline = 0
     mark_range(mut vm.heap, vm.stack, vm.top)
-    let from = place_of(vm)
-    mark_range(mut vm.heap, from, from + bytes_of<Vm>())
+    fields_mark(mut vm)
     jobs_mark(mut vm.heap, mut vm.jobs, true)
     for i in 0..vm.heap.kept.len {
         if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) }

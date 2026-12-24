@@ -572,6 +572,51 @@ test "idle time ends the work and gives pages back"(seed: u64) {
     close(mut vm)
 }
 
+test "what dies during a collection goes in idle time"(seed: u64) {
+    var (vm, m) = open(seed)
+    grow(mut vm, mut m, 3000)
+    collect(mut vm)
+    vm.heap.slice_most = 1000
+    var steps = 0
+    while steps < 3000 && !(vm.heap.cycle.full && vm.heap.cycle.phase > 1) {
+        grow(mut vm, mut m, 50)
+        vm.heap.pace.major_at = 0
+        steps += 1
+    }
+    expect steps < 3000
+    for i in 0..ROOTS { root(vm, mut m, i, 0) }
+    vm.heap.slice_most = 0
+    let before = vm.heap.live
+    var turns = 0
+    while turns < 400 && !vm.heap.pace.trimmed {
+        let _ = idle(mut vm, 1_000_000)
+        turns += 1
+    }
+    expect vm.heap.pace.trimmed && vm.heap.live < before / 4
+    let _ = check(m)
+    close(mut vm)
+}
+
+test "no run of free cells holds the list after it"(seed: u64) {
+    var (vm, m) = open(seed)
+    var most = 0i64
+    for turn in 0..12u64 {
+        var last = 0u32
+        for i in 0..4000u64 {
+            let count = 1 + (i % (turn + 2)) as usize
+            let next = add(mut vm, mut m, OBJECT, count)
+            if last != 0 { link(mut vm, mut m, next, 0, last) }
+            root(vm, mut m, 0, next)
+            last = next
+        }
+        root(vm, mut m, 0, 0)
+        collect(mut vm)
+        most = max(most, vm.heap.live)
+    }
+    expect most < 0x10000
+    close(mut vm)
+}
+
 test "random graphs live through collections"(seed: u64) { run(seed, 20000, 0, 0) }
 
 test "random graphs live through a collection at every cell"(seed: u64) { run(seed, 320, 1, 0) }

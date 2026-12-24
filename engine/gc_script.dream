@@ -43,6 +43,12 @@ fn rest(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.int(turns)
 }
 
+fn held(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.number((vm.heap.live + vm.heap.outside) as f64)
+}
+
 struct Trial {
     stress: u32 = 0
     slice: i64 = 0
@@ -64,7 +70,8 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     members(mut vm, global, [
         method("print", 1, print),
         method("gc", 0, gc),
-        method("rest", 0, rest)
+        method("rest", 0, rest),
+        method("held", 0, held)
     ])?
     let code = if is_image(source) {
         load_image(mut vm, source)?
