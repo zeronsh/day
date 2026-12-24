@@ -23,7 +23,7 @@ use step
 use step.{plain_row, Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
-use unit.{ARROW, DERIVED}
+use unit.{ARROW, ASYNC as ASYNC_CODE, DERIVED, GENERATOR as GENERATOR_CODE}
 use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
@@ -561,15 +561,17 @@ fn unwind(mut vm: Vm) -> bool {
     loop {
         let code = callee_of(r).code
         let at = ((pc.at -% code.ins().at) / 8) as u32 -% 1
-        for h in handlers_of(code)[.. if vm.stop.stopping { 0 } else { handlers_of(code).len }] {
-            if at >= h.start && at < h.end {
-                vm.pc = code.ins().on(h.target as u64)
-                vm.base = r.at
-                if vm.heap.refused != 0 { scrub(mut vm, r.above(h.live as u64).at) }
-                return true
+        if code.n_handlers != 0 && !vm.stop.stopping {
+            for h in handlers_of(code) {
+                if at >= h.start && at < h.end {
+                    vm.pc = code.ins().on(h.target as u64)
+                    vm.base = r.at
+                    if vm.heap.refused != 0 { scrub(mut vm, r.above(h.live as u64).at) }
+                    return true
+                }
             }
         }
-        if unwind_async(mut vm, r) { return true }
+        if code.flags & (ASYNC_CODE | GENERATOR_CODE) != 0 && unwind_async(mut vm, r) { return true }
         let place = place_of(r)
         if place < ENTRIES_END { return false }
         if place == HANDLES { return handler_threw(mut vm, r) }

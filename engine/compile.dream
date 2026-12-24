@@ -2,7 +2,8 @@ use scratch.{Mark, PLACE, scratch_open}
 use platform.pages_give_back
 use ast.FuncKind
 use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
-use chars.Chars
+use chars.{Chars, ascii_prefix}
+use chars.Chars.Narrow
 use compile_source.{
     Compiled, Inside, Refused, compile as compile_text, compile_eval, compile_waiting
 }
@@ -101,6 +102,7 @@ pub fn bytes_of(mut vm: Vm, s: Gc<Text>) -> Vec<u8>
     fails Thrown
 {
     let text = vm.chars(s)?
+    if text is Narrow(plain) && ascii_prefix(plain) == plain.len { return plain.to_vec() }
     var bytes: Vec<u8> = [0; text.utf8_len()]
     text.utf8_into(mut bytes)
     bytes

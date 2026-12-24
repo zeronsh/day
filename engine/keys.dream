@@ -267,19 +267,20 @@ fn enumerables_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, seen: Gc<Object>
     {
         return enumerables_plainly(mut vm, o, out)?
     }
+    let last = o.kind() != PROXY && vm.proto_of(o).is_none()
     let keys = own_keys(mut vm, o, STRINGS)?
     for i in 0..keys.extent().len {
         let key = key_in(keys, i)
         if o.kind() != PROXY {
             let Some(own) = vm.get_own(o, key)? else { continue }
             if own.attrs & ENUMERABLE == 0 {
-                if seen is Some(s) { vm.put(s, key, TRUE, PLAIN)? }
+                if !last && seen is Some(s) { vm.put(s, key, TRUE, PLAIN)? }
                 continue
             }
         }
         if seen is Some(s) {
             if vm.get_own(s, key)? is Some(_) { continue }
-            vm.put(s, key, TRUE, PLAIN)?
+            if !last { vm.put(s, key, TRUE, PLAIN)? }
         }
         vm.array_push(out, key.value())?
     }
