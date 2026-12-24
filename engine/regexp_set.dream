@@ -35,15 +35,14 @@ pub fn joined(a: [u32], b: [u32], join: Join) -> Set
         let (in_a, in_b) = (i % 2 == 1, j % 2 == 1)
         if i < a.len && (j >= b.len || a[i] < b[j]) {
             let counts = holds(join, true, in_b) != holds(join, false, in_b)
-            loop
-                invariant i < a.len && j <= b.len && (j < b.len implies a[i] < b[j])
-                invariant ascending(a) && ascending(b) && ascending(out)
-                invariant forall k in 0..out.len: out[k] < a[i] && (j < b.len implies out[k] < b[j])
-                decreases a.len - i
-            {
+            if i + 1 < a.len && (j >= b.len || a[i + 1] < b[j]) {
+                let rest = a[i..]
+                let n = if j < b.len { count_up_to(rest, b[j] - 1) } else { rest.len }
+                if counts { out.extend(rest[..n]) }
+                i += n
+            } else {
                 if counts { out.push(a[i]) }
                 i += 1
-                if i >= a.len || j < b.len && a[i] >= b[j] { break }
             }
             continue
         }

@@ -73,6 +73,14 @@ fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
 }
 
 @inline
+fn undefined_lanes() -> Simd<u64, 4> { Simd.splat(UNDEFINED.bits) }
+
+@inline
+fn are_unset(at: Words) -> bool {
+    at.word(0) & at.word(2) & at.word(4) & at.word(6) == UNSET
+}
+
+@inline
 pub fn pieces<const WAY: u8>(
     mut vm: Vm,
     s: Gc<Text>,
@@ -98,6 +106,14 @@ pub fn pieces<const WAY: u8>(
                 to +%= 8
                 if to == end { return }
                 at = at.on(2)
+                while end -% to >= 32 && are_unset(at)
+                    decreases end -% to
+                {
+                    store_lanes(to, undefined_lanes())
+                    at = at.on(8)
+                    to +%= 32
+                }
+                if to == end { return }
                 if at.word(0) != UNSET { break }
             }
             continue

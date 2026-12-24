@@ -15,11 +15,11 @@ use layout.{
 }
 use property.{cache_epoch, undefined_slot}
 use quick
-use raw.peek
+use raw.{load, peek}
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
 use regexp_code.{Found, HEADER, Program}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_parse.{INDICES, Kept, Kind, Node, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
+use regexp_parse.{GLOBAL, INDICES, Kept, Kind, Node, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.{Runs, short_runs}
 use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
@@ -32,6 +32,7 @@ use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 pub const LEGACY: u8 = 64
+const MOVES: u8 = 32
 const READ: u8 = 128
 
 const CACHED: usize = 64
@@ -316,6 +317,8 @@ impl Gc<Pattern> {
     }
     @inline
     pub fn has(self, flags: u8) -> bool { self.it().flags & flags != 0 }
+    @inline
+    pub fn moves(self) -> bool { self.marks & MOVES != 0 }
 }
 
 pub fn pattern_new(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>
@@ -325,7 +328,8 @@ pub fn pattern_new(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<
     p.now().cell.aux = HOLDS_TREE
     p.now().source = source
     p.now().flags = flags
-    p.now().marks = if legacy { LEGACY } else { 0 }
+    p.now().marks =
+        (if legacy { LEGACY } else { 0 }) | (if flags & (GLOBAL | STICKY) != 0 { MOVES } else { 0 })
     p
 }
 
@@ -367,6 +371,11 @@ fn pattern_like(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pat
 
 @inline
 pub fn is_plain(vm: Vm, o: Gc<Object>) -> bool { o.cell.shape == vm.regexps.head as u32 }
+
+@inline
+pub fn is_ours(vm: Vm, o: Gc<RegExp>) -> bool {
+    (load<u64>(o.bits) ^ vm.regexps.head) << 24 == 0
+}
 
 @inline
 pub fn regexp_quick(mut vm: Vm, p: Gc<Pattern>) -> Gc<RegExp>
