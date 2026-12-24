@@ -95,7 +95,8 @@ fn check_string<T: Letter>(text: [T], wide: [u16], from: usize)
     needs Alloc
 {
     if from > text.len { panic("too far") }
-    let found = try string_scan(text, from)
+    let after = followed_by_junk(text)
+    let found = try string_scan(after[..text.len], from)
     match try plain_string(wide, from) {
         Err(e) => expect found == Err(e)
         Ok(units) => {
@@ -172,11 +173,14 @@ test "white space" {
         }
         var wide: Vec<u16> = []
         for c in text { wide.push(c as u16) }
-        expect skip<u8>(text, from) == i && skip<u16>(wide, from) == i
-        if from < text.len {
+        let n = text.len
+        let narrow = followed_by_junk(text)
+        wide = followed_by_junk(wide)
+        expect skip<u8>(narrow[..n], from) == i && skip<u16>(wide[..n], from) == i
+        if from < n {
             wide[from] += 0x2000
-            expect skip<u16>(wide, from) == from
-            expect plain_end<u16>(wide, from) > from
+            expect skip<u16>(wide[..n], from) == from
+            expect plain_end<u16>(wide[..n], from) > from
         }
     }
 }
@@ -201,7 +205,9 @@ fn check_number(text: str, wanted: Result<(Number, usize), JsonError>)
         var wide: Vec<u16> = []
         for c in whole.bytes() { wide.push(c as u16) }
         if whole.bytes().len == 0 || wide.len == 0 { panic("empty") }
-        for found in [try number<u8>(whole.bytes(), 0), try number<u16>(wide, 0)] {
+        let (n, narrow) = (wide.len, followed_by_junk(whole.bytes()))
+        wide = followed_by_junk(wide)
+        for found in [try number<u8>(narrow[..n], 0), try number<u16>(wide[..n], 0)] {
             match (found, wanted) {
                 (Ok((a, i)), Ok((b, k))) => expect same(a, b) && i == k
                 (Err(End), Err(End)) => expect tail.len == 0

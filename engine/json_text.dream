@@ -1,4 +1,5 @@
 use base64.hex_value
+use chars.Chars
 use near.look
 use number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
@@ -59,7 +60,7 @@ fn meaning(c: u32) -> u8 { if c < 128 { MEANINGS[c as usize] } else { 0 } }
 fn lanes<T: Letter, const N: usize>(c: u8) -> Simd<T, N> { Simd<u8, N>.splat(c).to<T>() }
 
 @inline
-fn is_space(c: u32) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
+pub fn is_space(c: u32) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
 
 @inline
 fn at<T: Letter>(text: [T], i: usize) -> u32
@@ -89,31 +90,21 @@ impl Search for Solid {
     }
 }
 
-@noinline
-fn last_stops<X: Search, T: Letter>(text: [T], i: usize) -> u32
-    requires i <= text.len && text.len - i <= LANES
-{
-    if text.len < LANES { return X.stops<T>(Simd.load_part(text[i..], lanes(0))) }
-    let start = text.len - LANES
-    let found = X.stops<T>(Simd.load(text[start..])) as u64 | 0x1_0000_0000
-    (found >> (i - start) as u32 % 64) as u32
-}
-
 @inline
 fn seek<X: Search, T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var i = from
-    while likely(text.len - i >= LANES)
-        invariant from <= i && i <= text.len
+    while i < text.len
+        invariant from <= i
         decreases text.len - i
     {
-        let found = X.stops<T>(Simd.load(text[i..]))
-        if found != 0 { return i + found.trailing_zeros() as usize }
+        let found = X.stops<T>(look(text, i))
+        if likely(found != 0) { return min(i + found.trailing_zeros() as usize, text.len) }
         i += LANES
     }
-    min(i + last_stops<X, T>(text, i).trailing_zeros() as usize, text.len)
+    text.len
 }
 
 @inline
@@ -130,18 +121,6 @@ pub fn skip_run<T: Letter>(text: [T], from: usize) -> usize
     ensures from <= result && result <= text.len
 {
     if at(text, from) == 32 && at(text, from + 1) > 32 { return from + 1 }
-    if from < text.len && text.len - from >= LANES {
-        let found = Solid.stops<T>(Simd.load(text[from..]))
-        if likely(found != 0) { return from + found.trailing_zeros() as usize }
-    }
-    spaces_end(text, from)
-}
-
-@noinline
-fn spaces_end<T: Letter>(text: [T], from: usize) -> usize
-    requires from <= text.len
-    ensures from <= result && result <= text.len
-{
     seek<Solid, T>(text, from)
 }
 
@@ -150,20 +129,8 @@ pub fn special<T: Letter, const N: usize>(v: Simd<T, N>) -> Simd<T, N> {
     v.min(lanes(31)).lanes_eq(v) | (v.lanes_eq(lanes(34)) | v.lanes_eq(lanes(92)))
 }
 
-@inline
-pub fn plain_end<T: Letter>(text: [T], from: usize) -> usize
-    requires from <= text.len
-    ensures from <= result && result <= text.len
-{
-    if likely(text.len - from >= LANES) {
-        let found = special(Simd<T, 32>.load(text[from..])).mask()
-        if likely(found != 0) { return from + found.trailing_zeros() as usize }
-    }
-    plain_rest(text, from)
-}
-
 @noinline
-fn plain_rest<T: Letter>(text: [T], from: usize) -> usize
+pub fn plain_end<T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
@@ -193,11 +160,7 @@ fn string_rest<T: Letter>(text: [T], from: usize, first: usize) -> Body
         decreases text.len - i
     {
         let base = i
-        var found = if likely(text.len - base >= LANES) {
-            Special.stops<T>(Simd.load(text[base..]))
-        } else {
-            last_stops<Special, T>(text, base)
-        }
+        var found = Special.stops<T>(look(text, base))
         i += min(LANES, text.len - i)
         while found != 0
             invariant from <= base && base < i && i <= text.len
@@ -314,46 +277,46 @@ fn number_at<T: Letter>(text: [T], from: usize, start: usize, minus: bool) -> (N
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    if unlikely(text.len - start < 8) { return number_rest(text, from, start, start)? }
+    if unlikely(text.len - start < 8) { return number_rest(T.read(text), from, start, start)? }
     let word = T.eight(text, start) ^ ZEROS
     let count = other_places(word).trailing_zeros() / 8
     if unlikely(count == 0) { fail Token(start) }
     let end = start + count as usize
     let next = at(text, end)
     if unlikely(count == 8 || next | 32 == 101 || word & 0xff == 0 && (count > 1 || minus)) {
-        return number_rest(text, from, start, start)?
+        return number_rest(T.read(text), from, start, start)?
     }
     let value = eight_value(word << 64 - count * 8)
     if next == 46 {
-        if decimal(text, end + 1, value, DIGITS_MOST - count as usize) is Some((size, end)) {
+        if T.decimal(text, end + 1, value, DIGITS_MOST - count as usize) is Some((size, end)) {
             return (settled(if minus { -size } else { size }), end)
         }
-        return number_rest(text, from, start, end)?
+        return number_rest(T.read(text), from, start, end)?
     }
     (Whole(if minus { 0 -% value as i32 } else { value as i32 }), end)
 }
 
 @noinline
-fn number_rest<T: Letter>(text: [T], from: usize, start: usize, read: usize) -> (Number, usize)
-    requires from <= start && start < text.len && start <= read && read <= text.len
-    ensures from < result.1 && result.1 <= text.len
+fn number_rest(text: Chars, from: usize, start: usize, read: usize) -> (Number, usize)
+    requires from <= start && start < text.len() && start <= read && read <= text.len()
+    ensures from < result.1 && result.1 <= text.len()
     fails JsonError
 {
-    if text[start].code() -% 48 > 9 { fail Token(start) }
-    let second = at(text, start + 1)
-    if text[start].code() == 48 && second != 46 && second | 32 != 101 {
+    if at_or(text, start) -% 48 > 9 { fail Token(start) }
+    let second = at_or(text, start + 1)
+    if at_or(text, start) == 48 && second != 46 && second | 32 != 101 {
         return (if start == from { Whole(0) } else { Real(-0.0) }, start + 1)
     }
     var dot = read
-    if unlikely(at(text, read) -% 48 <= 9) { dot = digits_end(text, read) }
-    if at(text, dot) == 46 && at(text, dot + 1) -% 48 > 9 { fail stop(text, dot + 1) }
-    let (value, used) = parse_f64(T.read(text[from..]))
+    if unlikely(at_or(text, read) -% 48 <= 9) { dot = digits_end(text, read) }
+    if at_or(text, dot) == 46 && at_or(text, dot + 1) -% 48 > 9 { fail stop(text, dot + 1) }
+    let (value, used) = parse_f64(text.sub(from, text.len()))
     if used == 0 { fail Token(start) }
     let end = from + used
-    if unlikely(at(text, end) | 32 == 101) &&
-        (dot == end || at(text, dot) == 46 && digits_end(text, dot + 1) == end)
+    if unlikely(at_or(text, end) | 32 == 101) &&
+        (dot == end || at_or(text, dot) == 46 && digits_end(text, dot + 1) == end)
     {
-        let sign = at(text, end + 1)
+        let sign = at_or(text, end + 1)
         fail stop(text, end + 1 + (sign == 43 || sign == 45) as usize)
     }
     (settled(value), end)
@@ -366,7 +329,7 @@ fn settled(x: f64) -> Number {
 }
 
 @noinline
-fn decimal<T: Letter>(text: [T], from: usize, whole: u64, most: usize) -> (f64, usize)?
+fn places_read(text: [u8], from: usize, whole: u64, most: usize) -> (f64, usize)?
     requires from <= text.len
     ensures result is Some(r) implies from < r.1 && r.1 <= text.len
 {
@@ -376,7 +339,7 @@ fn decimal<T: Letter>(text: [T], from: usize, whole: u64, most: usize) -> (f64, 
         invariant from <= i && i <= text.len
         decreases text.len - i
     {
-        let word = T.eight(text, i) ^ ZEROS
+        let word = text.read<u64>(i) ^ ZEROS
         let count = other_places(word).trailing_zeros() / 8
         if count > 7 {
             value = value *% 100_000_000 +% eight_value(word)
@@ -397,13 +360,16 @@ fn decimal<T: Letter>(text: [T], from: usize, whole: u64, most: usize) -> (f64, 
 fn other_places(word: u64) -> u64 { (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 }
 
 @inline
-fn digits_end<T: Letter>(text: [T], from: usize) -> usize
-    requires from <= text.len
-    ensures from <= result && result <= text.len
+fn at_or(text: Chars, i: usize) -> u32 { text.at_or(i) as u32 }
+
+@noinline
+fn digits_end(text: Chars, from: usize) -> usize
+    requires from <= text.len()
+    ensures from <= result && result <= text.len()
 {
     var i = from
-    while i < text.len && text[i].code() -% 48 <= 9
-        invariant from <= i && i <= text.len
+    while i < text.len() && at_or(text, i) -% 48 <= 9
+        invariant from <= i && i <= text.len()
     {
         i += 1
     }
@@ -411,7 +377,7 @@ fn digits_end<T: Letter>(text: [T], from: usize) -> usize
 }
 
 @cold
-fn stop<T: Letter>(text: [T], i: usize) -> JsonError { if i < text.len { Token(i) } else { End } }
+fn stop(text: Chars, i: usize) -> JsonError { if i < text.len() { Token(i) } else { End } }
 
 pub trait Letter: Unit {
     fn of(c: u32) -> Self
@@ -419,6 +385,9 @@ pub trait Letter: Unit {
         requires from <= text.len && text.len - from >= 4
     fn eight(text: [Self], from: usize) -> u64
         requires from <= text.len && text.len - from >= 8
+    fn decimal(text: [Self], from: usize, whole: u64, most: usize) -> (f64, usize)?
+        requires from <= text.len
+        ensures result is Some(r) implies from < r.1 && r.1 <= text.len
 }
 
 impl Letter for u8 {
@@ -428,6 +397,10 @@ impl Letter for u8 {
     fn four(text: [u8], from: usize) -> u32 { text.read<u32>(from) }
     @inline
     fn eight(text: [u8], from: usize) -> u64 { text.read<u64>(from) }
+    @inline
+    fn decimal(text: [u8], from: usize, whole: u64, most: usize) -> (f64, usize)? {
+        places_read(text, from, whole, most)
+    }
 }
 
 impl Letter for u16 {
@@ -444,6 +417,12 @@ impl Letter for u16 {
         let v: Simd<u16, 8> = Simd.load(text[from..])
         let halves = v.min(Simd.splat(255)).to<u8>().view_as<u32, 2>()
         halves.lane(0) as u64 | (halves.lane(1) as u64) << 32
+    }
+    @noinline
+    fn decimal(text: [u16], from: usize, whole: u64, most: usize) -> (f64, usize)? {
+        let few = look<u16, 32>(text, from).min(Simd.splat(255)).to<u8>().to_array()
+        let (value, end) = places_read(few[..min(text.len - from, LANES)], 0, whole, most)?
+        Some((value, from + end))
     }
 }
 
