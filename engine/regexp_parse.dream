@@ -195,6 +195,7 @@ struct Parser {
     known: Vec<Known> = []
 }
 
+@cold
 pub fn parse_flags(text: [u8]) -> u8? {
     var flags = 0u8
     for c in text {
@@ -206,6 +207,7 @@ pub fn parse_flags(text: [u8]) -> u8? {
     if flags & (UNICODE | UNICODE_SETS) == UNICODE | UNICODE_SETS { None } else { Some(flags) }
 }
 
+@cold
 pub fn parse(src: [u8], flags: u8, floor: usize) -> Tree
     needs Alloc
     fails RegexpError
@@ -240,6 +242,7 @@ fn is_digit(c: u32) -> bool { c -% 0x30 < 10 }
 @inline
 fn is_letter(c: u32) -> bool { (c | 32) -% 0x61 < 26 }
 
+@cold
 fn hex(c: u32) -> u32 {
     if is_digit(c) { return c - 0x30 }
     if (c | 32) -% 0x61 < 6 { (c | 32) - 0x57 } else { NONE }
@@ -262,18 +265,21 @@ comptime fn plain_units() -> [u64; 2] {
 
 const PLAIN: [u64; 2] = plain_units()
 
+@cold
 fn whole(edges: [u32], low: u32, end: u32) -> bool
     requires ascending(edges)
 {
     has(edges, low) && count_up_to(edges, low) == count_up_to(edges, end - 1)
 }
 
+@cold
 fn touches(edges: [u32], low: u32, end: u32) -> bool
     requires ascending(edges)
 {
     has(edges, low) || count_up_to(edges, low) != count_up_to(edges, end - 1)
 }
 
+@cold
 fn digits_order(a: [u8], b: [u8]) -> bool {
     var (x, y) = (a, b)
     while x is [b'0', _, ..] { x = x[1..] }
@@ -299,6 +305,7 @@ impl Parser {
         self.i += 1
         true
     }
+    @cold
     fn encoded(self, i: usize) -> (u32, usize) {
         if i >= self.src.len { return (NONE, 0) }
         let b = self.src[i] as u32
@@ -308,6 +315,7 @@ impl Parser {
         for k in 1..n { c = c << 6 | (self.src[i + k] & 0x3f) as u32 }
         (c, n)
     }
+    @cold
     fn next_char(mut self, unicode: bool) -> u32 {
         if self.low != 0 { return replace(mut self.low, 0) }
         let (c, n) = self.encoded(self.i)
@@ -325,6 +333,7 @@ impl Parser {
         }
         c
     }
+    @cold
     fn scan_groups(mut self) {
         var (depth, i) = (0usize, 0usize)
         let src = self.src
@@ -352,31 +361,37 @@ impl Parser {
             i += 1
         }
     }
+    @cold
     fn starts_with(self, i: usize, text: [u8]) -> bool {
         i <= self.src.len && self.src[i..].starts_with(text)
     }
+    @cold
     fn room(self)
         fails RegexpError
     {
         if self.tree.data.len + self.tree.nodes.len * 7 > MOST_WORDS { fail TooLarge }
     }
+    @cold
     fn deeper(mut self)
         fails RegexpError
     {
         if self.depth == DEEPEST || here() < self.floor { fail TooLarge }
         self.depth += 1
     }
+    @cold
     fn add(mut self, node: Node) -> u32
         needs Alloc
     {
         self.tree.nodes.push(node)
         (self.tree.nodes.len - 1) as u32
     }
+    @cold
     fn plain(mut self, kind: Kind, flags: u8) -> u32
         needs Alloc
     {
         self.add(Node { kind, flags })
     }
+    @cold
     fn text(mut self, units: [u32]) -> u32
         needs Alloc
     {
@@ -384,6 +399,7 @@ impl Parser {
         self.tree.data.extend(units)
         self.add(Node { kind: Text, from, len: units.len as u32 })
     }
+    @cold
     fn list(mut self, kind: Kind, start: usize) -> u32
         needs Alloc
     {
@@ -392,11 +408,13 @@ impl Parser {
         self.items.truncate(start)
         self.add(Node { kind, from, len: self.tree.data.len as u32 - from })
     }
+    @cold
     fn set(mut self, set: Set) -> u32
         needs Alloc
     {
         self.edges_node(set.view())
     }
+    @cold
     fn edges_node(mut self, edges: [u32]) -> u32
         needs Alloc
         requires ascending(edges)
@@ -419,6 +437,7 @@ impl Parser {
         let n = count_up_to(edges, limit - 1)
         self.edges_as(Units, 0, if n % 2 == 1 { edges[..n] } else { edges })
     }
+    @cold
     fn edges_as(mut self, kind: Kind, flags: u8, edges: [u32]) -> u32
         needs Alloc
     {
@@ -427,6 +446,7 @@ impl Parser {
         if edges.len % 2 == 1 { self.tree.data.push(0x1_0000) }
         self.add(Node { kind, flags, from, len: self.tree.data.len as u32 - from })
     }
+    @cold
     fn disjunction(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -455,6 +475,7 @@ impl Parser {
         self.join_units(start)
         self.alternation(start, if self.behind { FACTOR_DEPTH } else { 0 })
     }
+    @cold
     fn alternative(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -480,11 +501,14 @@ impl Parser {
             }
         }
     }
+    @cold
     fn plain_text(mut self) -> u32?
         needs Alloc
     {
         let from = self.tree.data.len
         while !self.is_done() {
+            if self.plain_letters(from) { break }
+            if self.is_done() { break }
             let (i, low, c) = (self.i, self.low, self.peek())
             let letter = is_letter(c)
             if c < 128 {
@@ -517,6 +541,33 @@ impl Parser {
         if len == 0 { return None }
         Some(self.add(Node { kind: Text, from: from as u32, len: len as u32 }))
     }
+    fn plain_letters(mut self, from: usize) -> bool
+        needs Alloc
+    {
+        let (fold, some) = (self.ignore_case, self.ignore_case && self.unicode)
+        while self.i < self.src.len && self.low == 0 {
+            let c = self.src[self.i] as u32
+            if c >= 128 || PLAIN[(c >> 6) as usize] >> (c & 63) & 1 == 0 {
+                if c < 128 &&
+                    c != b'*' as u32 &&
+                    c != b'+' as u32 &&
+                    c != b'?' as u32 &&
+                    c != b'\{' as u32
+                {
+                    return true
+                }
+                if c >= 128 || self.tree.data.len == from { return c < 128 }
+                self.tree.data.pop()
+                self.i -= 1
+                return true
+            }
+            if some && (c | 32 == 0x6b || c | 32 == 0x73) { return true }
+            self.tree.data.push(if fold && is_letter(c) { c | 32 | 32 << 16 } else { c })
+            self.i += 1
+        }
+        false
+    }
+    @cold
     fn push_joined(mut self, n: u32, start: usize)
         needs Alloc
     {
@@ -537,6 +588,7 @@ impl Parser {
         }
         self.items.push(n)
     }
+    @cold
     fn join(mut self, a: u32, b: u32) -> u32?
         needs Alloc
     {
@@ -572,6 +624,7 @@ impl Parser {
         }
         Some(self.add(node))
     }
+    @cold
     fn join_units(mut self, start: usize)
         needs Alloc
     {
@@ -592,6 +645,7 @@ impl Parser {
         }
         self.items.truncate(out)
     }
+    @cold
     fn points_of(self, n: u32) -> Set?
         needs Alloc
     {
@@ -611,6 +665,7 @@ impl Parser {
             _ => None
         }
     }
+    @cold
     fn leading_text(self, n: u32) -> u32? {
         let node = self.tree.node(n)
         if node.kind == Text { return Some(n) }
@@ -618,6 +673,7 @@ impl Parser {
         let first = self.tree.data[node.from as usize]
         if self.tree.node(first).kind == Text { Some(first) } else { None }
     }
+    @cold
     fn alternation(mut self, start: usize, depth: u32) -> u32
         needs Alloc
     {
@@ -635,6 +691,7 @@ impl Parser {
             _ => self.list(Alt, start)
         }
     }
+    @cold
     fn factor(mut self, start: usize, depth: u32)
         needs Alloc
     {
@@ -694,6 +751,7 @@ impl Parser {
         }
         self.flush(mut families, mut newest, alternatives, next, depth)
     }
+    @cold
     fn flush(
         mut self,
         mut families: Vec<Family>,
@@ -732,6 +790,7 @@ impl Parser {
         families.clear()
         newest = [0; 64]
     }
+    @cold
     fn drop_prefix(mut self, n: u32, count: u32) -> u32
         needs Alloc
     {
@@ -753,6 +812,7 @@ impl Parser {
             self.list(Seq, start)
         }
     }
+    @cold
     fn term(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -809,6 +869,7 @@ impl Parser {
         }
         self.quantifier(node, quantifiable, groups)?
     }
+    @cold
     fn quantifier(mut self, atom: u32, quantifiable: bool, groups: u32) -> u32
         needs Alloc
         fails RegexpError
@@ -850,6 +911,7 @@ impl Parser {
             most
         })
     }
+    @cold
     fn braces(mut self) -> (u32, u32)?
         fails RegexpError
     {
@@ -873,6 +935,7 @@ impl Parser {
         if !digits_order(low, high) { fail NumberOrder }
         Some((count_of(low), count_of(high)))
     }
+    @cold
     fn group(mut self) -> (u32, bool)
         needs Alloc
         fails RegexpError
@@ -913,6 +976,7 @@ impl Parser {
         (self.ignore_case, self.multiline, self.dot_all) = saved
         (node, quantifiable)
     }
+    @cold
     fn look(mut self, behind: bool) -> u32
         needs Alloc
         fails RegexpError
@@ -935,6 +999,7 @@ impl Parser {
             from: kid
         })
     }
+    @cold
     fn capture(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -945,6 +1010,7 @@ impl Parser {
         if self.tree.node(kid).kind == Never { return kid }
         self.add(Node { kind: Group, group, from: kid })
     }
+    @cold
     fn are_exclusive(self, a: u32, b: u32) -> bool {
         var (i, j) = (a, b)
         while self.branches[i as usize].depth > self.branches[j as usize].depth {
@@ -961,6 +1027,7 @@ impl Parser {
         }
         false
     }
+    @cold
     fn modifiers(mut self)
         needs Alloc
         fails RegexpError
@@ -994,6 +1061,7 @@ impl Parser {
             if !removing { on |= flag }
         }
     }
+    @cold
     fn group_name(mut self) -> GroupName
         needs Alloc
         fails RegexpError
@@ -1022,6 +1090,7 @@ impl Parser {
         if len == 0 { fail GroupNaming }
         GroupName { from: from as u32, len: len as u32, group: 0 }
     }
+    @cold
     fn resolve(mut self)
         needs Alloc
         fails RegexpError
@@ -1048,6 +1117,7 @@ impl Parser {
             self.tree.nodes[wanted.node as usize].len = self.tree.data.len as u32 - from
         }
     }
+    @cold
     fn char_node(mut self, c: u32) -> u32
         needs Alloc
     {
@@ -1056,12 +1126,14 @@ impl Parser {
         close_case(mut set, self.unicode)
         self.set(set)
     }
+    @cold
     fn closed_node(mut self, mut set: Set) -> u32
         needs Alloc
     {
         if self.ignore_case { close_case(mut set, self.unicode) }
         self.set(set)
     }
+    @cold
     fn hex_digits(mut self, count: usize) -> u32? {
         let start = self.i
         var c = 0u32
@@ -1076,6 +1148,7 @@ impl Parser {
         }
         Some(c)
     }
+    @cold
     fn unicode_escape(mut self, unicode: bool) -> u32? {
         if unicode && self.take('\{') {
             let start = self.i
@@ -1096,11 +1169,13 @@ impl Parser {
         }
         Some(c)
     }
+    @cold
     fn complement(self, set: Set) -> Set
         needs Alloc
     {
         if self.sets && self.ignore_case { inverted_folded(folded(set)) } else { set.inverted() }
     }
+    @cold
     fn class_escape(mut self, mut strings: Strings) -> (Set, bool)?
         needs Alloc
         fails RegexpError
@@ -1139,6 +1214,7 @@ impl Parser {
         self.i += 1
         Some((if c < 0x61 { self.complement(set) } else { move set }, is_strings))
     }
+    @cold
     fn property_escape(mut self, negated: bool, mut strings: Strings) -> (Set, bool)
         needs Alloc
         fails RegexpError
@@ -1180,6 +1256,7 @@ impl Parser {
         }
         fail PropertyName
     }
+    @cold
     fn char_escape(mut self, in_class: bool) -> u32
         fails RegexpError
     {
@@ -1249,6 +1326,7 @@ impl Parser {
         if c == 'k' as u32 && self.named { fail NamedReference }
         self.next_char(false)
     }
+    @cold
     fn atom_escape(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -1284,6 +1362,7 @@ impl Parser {
         let char = self.char_escape(false)?
         self.char_node(char)
     }
+    @cold
     fn reference(mut self, groups: [u32]) -> u32
         needs Alloc
     {
@@ -1297,6 +1376,7 @@ impl Parser {
             len: groups.len as u32
         })
     }
+    @cold
     fn class(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -1329,6 +1409,7 @@ impl Parser {
         if self.ignore_case { close_case(mut set, self.unicode) }
         self.set(if negated { set.inverted() } else { move set })
     }
+    @cold
     fn class_atom(mut self, mut set: Set) -> Atom
         needs Alloc
         fails RegexpError
@@ -1343,6 +1424,7 @@ impl Parser {
         }
         Char(self.char_escape(true)?)
     }
+    @cold
     fn class_set(mut self) -> Class
         needs Alloc
         fails RegexpError
@@ -1413,6 +1495,7 @@ impl Parser {
         }
         move class
     }
+    @cold
     fn class_set_char(mut self) -> u32
         fails RegexpError
     {
@@ -1433,6 +1516,7 @@ impl Parser {
         }
         self.next_char(true)
     }
+    @cold
     fn class_operand(mut self, mut class: Class) -> Atom
         needs Alloc
         fails RegexpError
@@ -1464,6 +1548,7 @@ impl Parser {
         class.set.add(c, c)
         Char(char)
     }
+    @cold
     fn string_disjunction(mut self, mut class: Class)
         needs Alloc
         fails RegexpError
@@ -1489,6 +1574,7 @@ impl Parser {
             if last { return }
         }
     }
+    @cold
     fn strings_node(mut self, set: Set, strings: Strings) -> u32
         needs Alloc
         fails RegexpError
@@ -1529,12 +1615,14 @@ impl Parser {
     }
 }
 
+@cold
 fn digits_at(src: [u8], from: usize) -> [u8] {
     var end = from
     while end < src.len && is_digit(src[end] as u32) { end += 1 }
     if from <= src.len { src[from..end] } else { [] }
 }
 
+@cold
 fn count_of(digits: [u8]) -> u32 {
     var n = 0u64
     for d in digits { n = min(n * 10 + (d - b'0') as u64, ENDLESS as u64) }
@@ -1544,6 +1632,7 @@ fn count_of(digits: [u8]) -> u32 {
 @inline
 pub fn more(a: u32, b: u32) -> u32 { min(a as u64 + b as u64, ENDLESS as u64) as u32 }
 
+@cold
 fn push_point(mut out: Vec<u8>, c: u32)
     needs Alloc
 {
@@ -1565,6 +1654,7 @@ fn push_point(mut out: Vec<u8>, c: u32)
     out.push((0x80 | c & 63) as u8)
 }
 
+@cold
 fn message_of(pattern: str, flags: str) -> str
     needs Alloc
 {

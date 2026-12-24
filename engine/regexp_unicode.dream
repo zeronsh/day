@@ -333,10 +333,14 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
     needs Alloc
     requires ascending(set)
 {
+    if set.len == 0 { return }
+    let end = set[set.len - 1]
     for run in case_runs(unicode) {
+        if !back && run.start >= end { break }
         let from = if back { run.start +% run.delta } else { run.start }
         let delta = if back { 0 -% run.delta } else { run.delta }
         let last = from +% (run.count -% 1) *% run.step
+        if from >= end { continue }
         var n = count_up_to(set, from)
         if n % 2 == 1 { n -= 1 }
         while n + 1 < set.len && set[n] <= last {
@@ -360,8 +364,23 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
 pub fn close_case(mut set: Set, unicode: bool)
     needs Alloc
 {
-    if set.view().len == 0 || set.view() == [0, LIMIT] { return }
+    let edges = set.view()
+    if edges.len == 0 || edges == [0, LIMIT] { return }
     var images = Set.new()
+    if edges[edges.len - 1] <= 128 {
+        for pair in edges.chunks(2) {
+            if pair is [low, end] {
+                images.add(max(low, 0x41) +% 32, min(end, 0x5b) +% 31)
+                images.add(max(low, 0x61) -% 32, min(end, 0x7b) -% 33)
+            }
+        }
+        if unicode {
+            if has(edges, 0x53) || has(edges, 0x73) { images.add(0x17f, 0x17f) }
+            if has(edges, 0x4b) || has(edges, 0x6b) { images.add(0x212a, 0x212a) }
+        }
+        set.unite(images.view())
+        return
+    }
     add_images(mut images, set.view(), unicode, false)
     set.unite(images.view())
     images = Set.new()

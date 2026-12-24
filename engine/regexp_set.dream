@@ -61,7 +61,9 @@ impl Set {
         needs Alloc
         requires ascending(edges)
     {
-        joined(edges, [], Either)
+        var out: Vec<u32> = []
+        out.extend(edges)
+        Set { edges: move out }
     }
     @inline
     pub fn view(self) -> [u32]
@@ -73,7 +75,12 @@ impl Set {
         needs Alloc
     {
         if low > high || high >= LIMIT { return }
-        if self.edges.last() is Some(last) && last >= low {
+        let n = self.edges.len
+        if n > 0 && self.edges[n - 1] == low {
+            self.edges[n - 1] = high + 1
+            return
+        }
+        if n > 0 && self.edges[n - 1] > low {
             let one = [low, high + 1]
             self = joined(self.edges, one, Either)
             return
@@ -85,7 +92,11 @@ impl Set {
         needs Alloc
         requires ascending(other)
     {
-        if other.len > 0 { self = joined(self.edges, other, Either) }
+        if self.edges.len == 0 {
+            self = Set.from(other)
+        } else if other.len > 0 {
+            self = joined(self.edges, other, Either)
+        }
     }
     pub fn both(self, other: Set) -> Set
         needs Alloc

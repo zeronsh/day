@@ -11,6 +11,32 @@ fn unhex(text: [u8]) -> Vec<u8>
     out
 }
 
+fn ranges(text: [u8]) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    for range in text.split(b'.') {
+        var (low, high) = (0u32, 0u32)
+        for c in range {
+            if c == b'-' {
+                low = high
+                high = 0
+            } else {
+                high = high *% 16 +% digit(c) as u32
+            }
+        }
+        for c in low..high + 1 {
+            if c < 0x1_0000 {
+                out.extend([c as u8, (c >> 8) as u8])
+            } else {
+                let (lead, trail) = (0xd7c0 +% (c >> 10), 0xdc00 | c & 0x3ff)
+                out.extend([lead as u8, (lead >> 8) as u8, trail as u8, (trail >> 8) as u8])
+            }
+        }
+    }
+    out
+}
+
 fn number(text: [u8]) -> usize {
     var n = 0usize
     for c in text { n = n *% 10 +% digit(c) as usize }
@@ -39,7 +65,8 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
             return
         }
     }
-    let text = if parts.len > 6 { unhex(parts[6]) } else { [] }
+    let given = if parts.len > 6 { parts[6] } else { [] }
+    let text = if given.len > 0 && given[0] == b'R' { ranges(given[1..]) } else { unhex(given) }
     let sticky = flags & STICKY != 0
     if parts[0] == b"b" {
         var sum = 0usize

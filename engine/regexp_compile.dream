@@ -38,31 +38,33 @@ struct Bits {
 const ALL: Bits = Bits { low: [u64.MAX; 4], edge: WIDE_BIT | END_BIT }
 
 impl Bits {
-    @inline
+    @noinline
     fn or(self, other: Bits) -> Bits {
         var out = self
         for i in 0..4 { out.low[i] |= other.low[i] }
         out.edge |= other.edge
         out
     }
-    @inline
+    @noinline
     fn and(self, other: Bits) -> Bits {
         var out = self
         for i in 0..4 { out.low[i] &= other.low[i] }
         out.edge &= other.edge
         out
     }
+    @noinline
     fn inverted(self) -> Bits {
         var out = self
         for i in 0..4 { out.low[i] = ~out.low[i] }
         out.edge = 0
         out
     }
-    @inline
+    @noinline
     fn is_disjoint(self, other: Bits) -> bool {
         let both = self.and(other)
         both.low[0] | both.low[1] | both.low[2] | both.low[3] | both.edge == 0
     }
+    @noinline
     fn fill(mut self, low: u32, end: u32) {
         var c = low
         while c < min(end, 256) {
@@ -72,24 +74,28 @@ impl Bits {
         }
         if end > 256 { self.edge |= WIDE_BIT }
     }
+    @noinline
     fn of(edges: [u32]) -> Bits {
         var out = Bits {}
         for pair in edges.chunks(2) { if pair is [low, end] { out.fill(low, end) } }
         out
     }
-    @inline
+    @noinline
     fn add(mut self, unit: u32) {
         let (c, mask) = (unit & 0xffff, unit >> 16)
         self.fill(c, c + 1)
         if mask != 0 { self.fill(c ^ mask, (c ^ mask) + 1) }
     }
+    @noinline
     fn count(self) -> u32 { self.low.iter().map(|w| w.count_ones()).sum() }
+    @noinline
     fn first(self) -> u32 {
         for i in 0..4 {
             if self.low[i] != 0 { return i as u32 * 64 + self.low[i].trailing_zeros() }
         }
         256
     }
+    @noinline
     fn unit(self) -> u32 {
         let count = self.count()
         if count == 0 || count > 2 { return NONE }
@@ -99,6 +105,7 @@ impl Bits {
         pair.add(c | 32 | 32 << 16)
         if pair.low == self.low { c | 32 | 32 << 16 } else { NONE }
     }
+    @noinline
     fn edges(self) -> Set
         needs Alloc
     {
@@ -242,9 +249,32 @@ fn frequency(bits: Bits) -> u32 {
         if bits.edge & WIDE_BIT != 0 { 40 } else { 0 }
 }
 
+fn is_ascending(xs: [u32]) -> bool
+    ensures result == ascending(xs)
+{
+    for i in 1..xs.len
+        invariant forall a, b in 0..i: a < b && b < xs.len implies xs[a] < xs[b]
+    {
+        if xs[i - 1] >= xs[i] { return false }
+    }
+    true
+}
+
+fn lone_gap(edges: [u32]) -> u32 {
+    if edges is [low, end, ..rest] {
+        if low == 0 && end >= 0x1_0000 { return LIMIT }
+        if low == 1 && end >= 0x1_0000 { return 0 }
+        if low == 0 && rest is [next, last, ..] && next == end + 1 && last >= 0x1_0000 {
+            return end
+        }
+    }
+    NONE
+}
+
 fn single_of(edges: [u32]) -> u32 { if edges is [low, end] && end == low + 1 { low } else { NONE } }
 
 impl Builder {
+    @cold
     fn analyzed(self, later: bool) -> Vec<Facts>
         needs Alloc
     {
@@ -263,6 +293,7 @@ impl Builder {
         }
         facts
     }
+    @cold
     fn facts_of(self, node: Node, facts: [Facts], later: bool) -> Facts {
         let part = self.tree.part(node)
         var f = Facts {}
@@ -334,7 +365,9 @@ impl Builder {
                 f.through = if node.least == 0 { ALL } else { k.through }
                 f.least = times(k.least, node.least)
                 f.most = times(k.most, node.most)
-                f.size = if unrolls(node, k) {
+                f.size = if self.is_unit(node.from, facts) {
+                    12
+                } else if unrolls(node, k) {
                     times(more(k.size, 12), copies(node, k))
                 } else {
                     more(k.size, 24)
@@ -370,11 +403,13 @@ impl Builder {
         }
         f
     }
+    @cold
     fn bare(self, n: u32) -> u32 {
         var at = n
         while !self.captures && self.tree.node(at).kind == Group { at = self.tree.node(at).from }
         at
     }
+    @cold
     fn is_unit(self, n: u32, facts: [Facts]) -> bool {
         let node = self.tree.node(self.bare(n))
         match node.kind {
@@ -388,9 +423,11 @@ impl Builder {
     fn is_plain(self, n: u32) -> bool { self.is_unit(n, self.facts) }
     @inline
     fn width(self) -> u32 { if self.wide { 2 } else { 1 } }
+    @cold
     fn bytes(self, units: u32) -> u32 {
         min(units as u64 * self.width() as u64, ANY_COUNT as u64) as u32
     }
+    @cold
     fn mark_leading(mut self, root: u32) {
         var n = root
         loop {
@@ -416,38 +453,52 @@ impl Builder {
             }
         }
     }
+    @cold
+    fn word(mut self, value: u64)
+        needs Alloc
+    {
+        self.code.push(value)
+    }
+    @cold
     fn op(mut self, op: Op, a: u32, b: u32)
         needs Alloc
     {
-        self.code.push(ins(op, a, b))
+        self.word(ins(op, a, b))
     }
+    @cold
     fn wide_op(mut self, op: Op, a: u32, b: u32)
         needs Alloc
     {
-        self.code.push(ins(op, a, b) + if self.wide { 1 } else { 0 })
+        self.word(ins(op, a, b) + if self.wide { 1 } else { 0 })
     }
+    @cold
     fn aim(mut self, field: u8, target: u32)
         needs Alloc
     {
         self.fixups.push(Fixup { word: self.code.len as u32 -| 1, field, target })
     }
+    @cold
     fn restore(mut self, r: u32, count: u32)
         needs Alloc
     {
         self.restored = (min(self.restored.0, r), max(self.restored.1, r + count))
         self.aim(HIGH, RESTORE | r)
     }
+    @cold
     fn new_label(mut self) -> u32
         needs Alloc
     {
         self.labels.push(NONE)
         (self.labels.len - 1) as u32
     }
+    @cold
     fn place(mut self, label: u32) { self.labels[label as usize] = self.code.len as u32 }
+    @cold
     fn register(mut self, count: u32) -> u32 {
         self.regs += count
         self.regs - count
     }
+    @cold
     fn keep(mut self, words: [u64]) -> u32
         needs Alloc
     {
@@ -463,11 +514,13 @@ impl Builder {
         if self.kept.len < MOST_KEPT { self.kept.push((at, words.len as u32)) }
         DATA | at
     }
+    @cold
     fn set(mut self, bits: Bits) -> u32
         needs Alloc
     {
         self.keep([bits.low[0], bits.low[1], bits.low[2], bits.low[3], bits.edge])
     }
+    @cold
     fn class(mut self, edges: [u32]) -> u32
         needs Alloc
     {
@@ -500,6 +553,7 @@ impl Builder {
         for pair in far.chunks(2) { if pair is [low, end] { words.push(both(low, end)) } }
         self.keep(words)
     }
+    @cold
     fn edges_of(self, n: u32) -> Set
         needs Alloc
     {
@@ -518,12 +572,14 @@ impl Builder {
         }
         set
     }
+    @cold
     fn class_of(mut self, n: u32) -> u32
         needs Alloc
     {
         if !self.wide { return self.set(self.facts[n as usize].first) }
         self.class(self.edges_of(n).view())
     }
+    @cold
     fn outside(mut self, n: u32) -> Search
         needs Alloc
     {
@@ -533,13 +589,13 @@ impl Builder {
             if count == 0 { return Search { any: true } }
             if count == 1 { return Search { unit: others.first() } }
         } else {
-            let others = self.edges_of(n).inverted().both(Set.of([(0, 0xffff)]))
-            if others.view().len == 0 { return Search { any: true } }
-            let unit = single_of(others.view())
+            let unit = lone_gap(self.edges_of(n).view())
+            if unit == LIMIT { return Search { any: true } }
             if unit != NONE { return Search { unit } }
         }
         Search { data: self.class_of(n) }
     }
+    @cold
     fn searched(mut self, op: Op, a: u32, found: Search)
         needs Alloc
     {
@@ -548,11 +604,13 @@ impl Builder {
         self.shifted(op, 2, a, 0)
         self.aim(HIGH, found.data)
     }
+    @cold
     fn shifted(mut self, op: Op, by: u64, a: u32, b: u32)
         needs Alloc
     {
-        self.code.push(ins(op, a, b) + by + if self.wide { 1 } else { 0 })
+        self.word(ins(op, a, b) + by + if self.wide { 1 } else { 0 })
     }
+    @cold
     fn packed(self, units: [u32], from: usize, shift: u32) -> u64 {
         var word = 0u64
         let width = self.width() as usize
@@ -564,6 +622,7 @@ impl Builder {
         }
         word
     }
+    @cold
     fn text_words(self, units: [u32], shift: u32) -> Vec<u64>
         needs Alloc
     {
@@ -585,6 +644,7 @@ impl Builder {
         words.push(self.packed(units, n - 8, shift))
         words
     }
+    @cold
     fn text(mut self, units: [u32], back: bool)
         needs Alloc
     {
@@ -594,6 +654,7 @@ impl Builder {
         self.text_op(units, n)
         if back { self.op(Op.StepBack, 0, n) }
     }
+    @cold
     fn text_op(mut self, units: [u32], n: u32)
         needs Alloc
     {
@@ -607,8 +668,8 @@ impl Builder {
         }
         if n <= 4 {
             let op = if n == 2 { Op.Two } else if n == 3 { Op.Three } else { Op.Four }
-            self.code.push(ins(op, 0, self.packed(units, 0, 0) as u32) + if masked { 5 } else { 0 })
-            if masked { self.code.push(self.packed(units, 0, 16)) }
+            self.word(ins(op, 0, self.packed(units, 0, 0) as u32) + if masked { 5 } else { 0 })
+            if masked { self.word(self.packed(units, 0, 16)) }
             return
         }
         let (values, masks) = (self.text_words(units, 0), self.text_words(units, 16))
@@ -616,13 +677,14 @@ impl Builder {
         if long {
             self.op(Op.Text, 0, n)
         } else {
-            self.code.push(
+            self.word(
                 ins(if n <= 8 { Op.Middle } else { Op.Long }, n, 0) + if masked { 5 } else { 0 }
             )
         }
         self.code.extend(values)
         if masked || long { self.code.extend(masks) }
     }
+    @cold
     fn unit(mut self, n: u32, back: bool)
         needs Alloc
     {
@@ -642,11 +704,13 @@ impl Builder {
         }
         if back { self.step_back(points) }
     }
+    @cold
     fn step_back(mut self, points: bool)
         needs Alloc
     {
         if points { self.op(Op.StepBackPoint, 0, 0) } else { self.op(Op.StepBack, 0, self.width()) }
     }
+    @cold
     fn capture(mut self, r: u32)
         needs Alloc
     {
@@ -654,6 +718,7 @@ impl Builder {
         self.op(Op.Capture, r, 0)
         self.restore(r, 1)
     }
+    @cold
     fn reads_open_group(self, n: u32, mut closed: Vec<bool>) -> bool {
         let node = self.tree.node(n)
         match node.kind {
@@ -673,11 +738,13 @@ impl Builder {
             _ => false
         }
     }
+    @cold
     fn follow_through(self, n: u32, follow: Follow) -> Follow {
         if self.tree.node(n).kind == Empty { return follow }
         let f = self.facts[n as usize]
         Follow { bits: f.first.or(f.through.and(follow.bits)), accept: false }
     }
+    @cold
     fn emit(mut self, given: u32, follow: Follow, back: bool)
         needs Alloc
     {
@@ -730,10 +797,11 @@ impl Builder {
                     if self.tree.unicode { REFER_POINTS } else { 0 } |
                     if back { REFER_BEHIND } else { 0 }
                 self.op(Op.Reference, flags, groups.len as u32)
-                for g in groups { self.code.push(g as u64) }
+                for g in groups { self.word(g as u64) }
             }
         }
     }
+    @cold
     fn sequence(mut self, node: Node, follow: Follow, back: bool)
         needs Alloc
     {
@@ -764,15 +832,18 @@ impl Builder {
         }
         self.text(units, false)
     }
+    @cold
     fn is_full(self, bits: Bits) -> bool {
         bits.low == ALL.low && bits.edge | (if self.wide { 0 } else { WIDE_BIT }) == ALL.edge
     }
+    @cold
     fn jump(mut self, to: u32)
         needs Alloc
     {
         self.op(Op.Jump, 0, 0)
         self.aim(HIGH, to)
     }
+    @cold
     fn split(mut self, x: u32, y: u32)
         needs Alloc
     {
@@ -780,6 +851,7 @@ impl Builder {
         self.aim(A, x)
         self.aim(HIGH, y)
     }
+    @cold
     fn choice(mut self, x: Bits, y: Bits, to_x: u32, to_y: u32, repeats: bool)
         needs Alloc
     {
@@ -790,10 +862,11 @@ impl Builder {
         self.aim(HIGH, to_y)
         let set = self.set(x)
         let other = if apart { 0 } else { self.set(y) }
-        self.code.push(if apart && repeats { both(0, 1) } else { 0 })
+        self.word(if apart && repeats { both(0, 1) } else { 0 })
         self.aim(LOW, set)
         if !apart { self.aim(HIGH, other) }
     }
+    @cold
     fn alternatives(mut self, node: Node, follow: Follow, back: bool)
         needs Alloc
     {
@@ -829,6 +902,7 @@ impl Builder {
         let id = self.new_memo()
         self.memo(id)
     }
+    @cold
     fn dispatch(mut self, firsts: [Bits], labels: [u32]) -> bool
         needs Alloc
     {
@@ -848,21 +922,25 @@ impl Builder {
         }
         var targets: Vec<(u64, u32)> = [(0, self.failing)]
         var table = [0u64; 33]
-        var (selective, last) = (false, 0usize)
-        for (at, mask) in masks.iter().enumerate() {
-            if at == 0 || mask != masks[at - 1] {
+        var selective = false
+        var (before, last) = (0u64, 0u64)
+        for at in 0..258usize {
+            let mask = masks[at]
+            if mask != before {
+                before = mask
                 selective = selective || mask.count_ones() as usize < firsts.len
-                last = self.target(mut targets, labels, mask)
+                last = self.target(mut targets, labels, mask) as u64
                 if last > 255 { return false }
             }
-            table[at / 8] |= (last as u64) << (at % 8 * 8) as u32
+            if last != 0 { table[at / 8] |= last << (at % 8 * 8) as u32 }
         }
+        selective = selective || masks.contains(0)
         if !selective { return false }
         let data = self.keep(table)
         self.wide_op(Op.Dispatch, 0, 0)
         self.aim(HIGH, data)
         for (i, target) in targets.iter().enumerate() {
-            if i % 2 == 0 { self.code.push(0) }
+            if i % 2 == 0 { self.word(0) }
             self.aim(if i % 2 == 0 { LOW } else { HIGH }, target.1)
         }
         var i = 1usize
@@ -877,6 +955,7 @@ impl Builder {
         }
         true
     }
+    @cold
     fn target(mut self, mut targets: Vec<(u64, u32)>, labels: [u32], mask: u64) -> usize
         needs Alloc
     {
@@ -886,6 +965,7 @@ impl Builder {
         targets.push((mask, label))
         targets.len - 1
     }
+    @cold
     fn always_captures(self, n: u32) -> u32 {
         let node = self.tree.node(n)
         match node.kind {
@@ -898,14 +978,16 @@ impl Builder {
             _ => 0
         }
     }
+    @cold
     fn save(mut self, node: Node, clears: bool)
         needs Alloc
     {
         let (from, end) = (node.group as u32 * 2, node.groups_end as u32 * 2)
         self.op(Op.Save, from, 0)
         self.restore(from, end - from)
-        self.code.push(both(end - from, if clears { 1 } else { 0 }))
+        self.word(both(end - from, if clears { 1 } else { 0 }))
     }
+    @cold
     fn new_memo(mut self) -> u32 {
         let count = if self.counter == NONE { 1 } else { self.count_most }
         if !self.guarded || self.unmemoized > 0 || more(self.memos, count) > MOST_MEMOS {
@@ -914,15 +996,17 @@ impl Builder {
         self.memos += count
         self.memos - count
     }
+    @cold
     fn memo(mut self, id: u32)
         needs Alloc
     {
         if id == NONE { return }
         let counted = self.counter != NONE
         self.op(Op.Memo, if counted { 1 } else { 0 }, id)
-        self.code.push(if counted { both(self.counter, self.count_most - 1) } else { 0 })
+        self.word(if counted { both(self.counter, self.count_most - 1) } else { 0 })
         self.op(Op.MemoFailed, 0, 0)
     }
+    @cold
     fn memo_run(mut self, node: Node)
         needs Alloc
     {
@@ -938,20 +1022,22 @@ impl Builder {
         if id == NONE { return }
         let class = self.class_of(node.from)
         self.op(Op.MemoRun, 0, id)
-        self.code.push(both(0, self.bytes(node.least)))
+        self.word(both(0, self.bytes(node.least)))
         self.aim(LOW, class)
         self.run_word = self.code.len
         self.run_label = self.new_label()
-        self.code.push(RUN_LAZY as u64)
+        self.word(RUN_LAZY as u64)
         self.aim(HIGH, self.run_label)
         self.op(Op.MemoRunFailed, 0, 0)
     }
+    @cold
     fn place_run(mut self, kind: u32) {
         if self.run_word == 0 { return }
         self.code[self.run_word] = kind as u64
         self.place(self.run_label)
         self.run_word = 0
     }
+    @cold
     fn with_unit_runs(mut self, n: u32, follow: Follow) -> u32
         needs Alloc
     {
@@ -998,6 +1084,7 @@ impl Builder {
         let kid = self.add(Node { from, ..alt }, f)
         self.add(Node { from: kid, ..node }, loop_facts)
     }
+    @cold
     fn add(mut self, node: Node, facts: Facts) -> u32
         needs Alloc
     {
@@ -1005,6 +1092,7 @@ impl Builder {
         self.facts.push(facts)
         (self.facts.len - 1) as u32
     }
+    @cold
     fn repeat(mut self, given: u32, follow: Follow, back: bool)
         needs Alloc
     {
@@ -1077,7 +1165,7 @@ impl Builder {
         let position = if nullable { self.register(1) } else { NONE }
         self.op(Op.CounterZero, counter, 0)
         self.restore(counter, 1)
-        self.code.push(if nullable { node.least as u64 } else { 0 })
+        self.word(if nullable { node.least as u64 } else { 0 })
         let head = self.new_label()
         self.place(head)
         let nested = self.counter != NONE
@@ -1093,8 +1181,8 @@ impl Builder {
         let enter = self.new_label()
         self.op(if greedy { Op.CounterGreedy } else { Op.CounterLazy }, counter, 0)
         self.restore(counter, 1)
-        self.code.push(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
-        self.code.push(0)
+        self.word(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
+        self.word(0)
         self.aim(LOW, enter)
         self.aim(HIGH, exit)
         self.op(Op.CounterEnter, 0, 0)
@@ -1104,12 +1192,13 @@ impl Builder {
         self.emit(kid, inside, back)
         if nullable {
             self.op(Op.ProgressCounted, position, counter)
-            self.code.push(node.least as u64)
+            self.word(node.least as u64)
         }
         self.jump(head)
         self.place(exit)
         if nested { self.unmemoized -= 1 } else { self.counter = NONE }
     }
+    @cold
     fn choose(mut self, greedy: bool, body: Bits, after: Bits, enter: u32, exit: u32, repeats: bool)
         needs Alloc
     {
@@ -1119,6 +1208,7 @@ impl Builder {
             self.choice(after, body, exit, enter, repeats)
         }
     }
+    @cold
     fn optional(
         mut self,
         node: Node,
@@ -1135,15 +1225,17 @@ impl Builder {
         self.emit(kid, inside, back)
         if position != NONE { self.op(Op.Progress, position, 0) }
     }
+    @cold
     fn span(mut self, op: Op, flags: u32, found: Search, least: u32, most: u32)
         needs Alloc
     {
         self.searched(op, flags, found)
-        self.code.push(both(
+        self.word(both(
             self.bytes(least),
             if most == ENDLESS { ANY_COUNT } else { self.bytes(most) }
         ))
     }
+    @cold
     fn unit_repeat(mut self, node: Node, kid: u32, follow: Follow) -> bool
         needs Alloc
     {
@@ -1176,7 +1268,7 @@ impl Builder {
                 let class = self.class_of(kid)
                 self.op(Op.PushPoints, leading | POINTS, 0)
                 self.aim(HIGH, class)
-                self.code.push(both(
+                self.word(both(
                     self.bytes(least),
                     if most == ENDLESS { ANY_COUNT } else { self.bytes(most) }
                 ))
@@ -1194,7 +1286,7 @@ impl Builder {
                 let class = self.class_of(kid)
                 self.wide_op(Op.Exactly, 0, 0)
                 self.aim(HIGH, class)
-                self.code.push(self.bytes(least) as u64)
+                self.word(self.bytes(least) as u64)
             }
             if least != most { self.lazy(node, kid, follow, exclusive) }
             return true
@@ -1218,6 +1310,7 @@ impl Builder {
         self.aim(HIGH, set)
         true
     }
+    @cold
     fn lazy(mut self, node: Node, kid: u32, follow: Follow, exclusive: bool)
         needs Alloc
     {
@@ -1242,12 +1335,13 @@ impl Builder {
         let after = self.set(follow.bits)
         let members = if exclusive { self.set(Bits {}) } else { self.class_of(kid) }
         self.searched(Op.LazyUnit, if node.is(LEADS) { LEADING } else { 0 }, found)
-        self.code.push(0)
+        self.word(0)
         self.aim(LOW, after)
         self.aim(HIGH, members)
         self.searched(Op.AgainUnit, 0, found)
         self.place_run(RUN_LAZY)
     }
+    @cold
     fn has(self, n: u32, kind: Kind) -> bool {
         let node = self.tree.node(n)
         if node.kind == kind && (kind != Repeat || node.groups_end > node.group) { return true }
@@ -1257,6 +1351,7 @@ impl Builder {
             _ => false
         }
     }
+    @cold
     fn look(mut self, node: Node)
         needs Alloc
     {
@@ -1289,6 +1384,7 @@ impl Builder {
         self.place(after)
         if behind { self.unmemoized -= 1 }
     }
+    @cold
     fn heads(self, n: u32, facts: [Facts], mut h: Heads)
         needs Alloc
     {
@@ -1336,6 +1432,21 @@ impl Builder {
             }
         }
     }
+    @cold
+    fn set_before(self, n: u32) -> u32 {
+        let node = self.tree.node(n)
+        match node.kind {
+            Seq => self.set_before(self.tree.part(node)[0])
+            Group => self.set_before(node.from)
+            Look => if node.is(BEHIND) && !node.is(NEGATED) && self.is_plain(node.from) {
+                self.bare(node.from)
+            } else {
+                NONE
+            }
+            _ => NONE
+        }
+    }
+    @cold
     fn only_at_start(self, n: u32, facts: [Facts], lines: bool) -> bool {
         let node = self.tree.node(n)
         match node.kind {
@@ -1354,6 +1465,7 @@ impl Builder {
             _ => false
         }
     }
+    @cold
     fn rare_pair(self, units: [u32]) -> ([u64; 3], u32) {
         var (at, least) = ([0usize, 0], [u32.MAX, u32.MAX])
         for (i, unit) in units.iter().enumerate() {
@@ -1374,6 +1486,7 @@ impl Builder {
         if units.len == 1 { at[1] = at[0] }
         (self.pair_words(units, at[0], at[1], units.len - 1), least[0])
     }
+    @cold
     fn pair_words(self, units: [u32], a: usize, b: usize, last: usize) -> [u64; 3] {
         let width = self.width() as usize
         let (x, y) = (units[a], units[b])
@@ -1386,6 +1499,7 @@ impl Builder {
             (last * width) as u64
         ]
     }
+    @cold
     fn rarest_text(self, n: u32, mut best: (u32, u32)) {
         let node = self.tree.node(n)
         match node.kind {
@@ -1400,6 +1514,7 @@ impl Builder {
             _ => {}
         }
     }
+    @cold
     fn text_data(mut self, units: [u32]) -> u32
         needs Alloc
     {
@@ -1409,6 +1524,7 @@ impl Builder {
         words.extend(self.text_words(units, 16))
         self.keep(words)
     }
+    @cold
     fn direct(mut self, root: u32) -> (Direct, u32)
         needs Alloc
     {
@@ -1433,6 +1549,7 @@ impl Builder {
         if self.is_plain(n) { return (Unit, self.class_of(n)) }
         (None, 0)
     }
+    @cold
     fn tail(self, n: u32, facts: [Facts], mut t: Tail) -> bool {
         let (node, f) = (self.tree.node(n), facts[n as usize])
         match node.kind {
@@ -1463,6 +1580,7 @@ impl Builder {
         t.before = 0
         true
     }
+    @cold
     fn near_end(mut self, root: u32, facts: [Facts])
         needs Alloc
     {
@@ -1474,8 +1592,9 @@ impl Builder {
         let class = self.class_of(t.run)
         self.wide_op(Op.NearLastRun, 0, 0)
         self.aim(HIGH, class)
-        self.code.push(both(self.bytes(t.before), self.bytes(t.after)))
+        self.word(both(self.bytes(t.before), self.bytes(t.after)))
     }
+    @cold
     fn require(mut self, root: u32)
         needs Alloc
     {
@@ -1491,6 +1610,7 @@ impl Builder {
         self.wide_op(Op.Require, 0, 0)
         self.aim(HIGH, data)
     }
+    @cold
     fn scan(mut self, root: u32, body: u32)
         needs Alloc
     {
@@ -1519,6 +1639,7 @@ impl Builder {
         self.require(root)
         self.scan_with(root, facts)
     }
+    @cold
     fn scan_with(mut self, root: u32, facts: [Facts])
         needs Alloc
     {
@@ -1540,8 +1661,13 @@ impl Builder {
                 best[1] = i as u32
             }
         }
-        if self.only_at_start(root, facts, true) {
-            let class = self.class([10, 11, 13, 14, 0x2028, 0x202a])
+        let before = self.set_before(root)
+        if before != NONE || self.only_at_start(root, facts, true) {
+            let class = if before != NONE {
+                self.class_of(before)
+            } else {
+                self.class([10, 11, 13, 14, 0x2028, 0x202a])
+            }
             self.wide_op(Op.ScanLine, points, 0)
             self.aim(HIGH, class)
         } else if best[1] != NONE || best[0] != NONE && (best[0] > 0 || self.wide) {
@@ -1557,7 +1683,7 @@ impl Builder {
             let common = frequency(set)
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
             let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT })
-            if full || common >= TOO_COMMON && !self.wide {
+            if full {
                 self.wide_op(Op.ScanAll, points, 0)
             } else if single {
                 self.wide_op(Op.ScanUnit, points, set.first())
@@ -1584,9 +1710,10 @@ impl Builder {
                 self.aim(HIGH, class)
             }
         }
-        self.code.push(self.bytes(f.least) as u64)
+        self.word(self.bytes(f.least) as u64)
         self.wide_op(Op.Next, 0, 0)
     }
+    @cold
     fn finish(move self, body: u32, direct: Direct, operand: u32) -> Program?
         needs Alloc
     {
@@ -1635,6 +1762,7 @@ fn unrolls(node: Node, kid: Facts) -> bool {
     n == 1 || n as u64 * (kid.size as u64 + 12) <= UNROLL_LIMIT as u64
 }
 
+@cold
 fn add_head(mut h: Heads, bits: Bits, unit: u32) {
     if h.count == HEADS { return h.exact = false }
     h.sets[h.count] = bits
@@ -1642,6 +1770,7 @@ fn add_head(mut h: Heads, bits: Bits, unit: u32) {
     h.count += 1
 }
 
+@cold
 fn append_heads(mut h: Heads, tail: Heads) {
     for i in 0..tail.count {
         if h.count == HEADS { return h.exact = false }
@@ -1650,6 +1779,7 @@ fn append_heads(mut h: Heads, tail: Heads) {
     h.exact = tail.exact
 }
 
+@cold
 fn merge_heads(a: Heads, b: Heads) -> Heads {
     var out = Heads {
         count: min(a.count, b.count),
@@ -1662,6 +1792,7 @@ fn merge_heads(a: Heads, b: Heads) -> Heads {
     out
 }
 
+@cold
 fn add_pages(mut words: Vec<u64>, edges: [u32]) -> u64
     needs Alloc
 {
