@@ -383,6 +383,14 @@ impl Parser {
         self.depth += 1
     }
     @cold
+    @noinline
+    fn item(mut self, n: u32)
+        needs Alloc
+    {
+        self.items.push(n)
+    }
+    @cold
+    @noinline
     fn add(mut self, node: Node) -> u32
         needs Alloc
     {
@@ -469,7 +477,7 @@ impl Parser {
             self.branch = self.branches.len as u32
             self.branches.push(branch)
             let node = self.alternative()?
-            self.items.push(node)
+            self.item(node)
             if !self.take('|') { break }
             branch.alternative += 1
         }
@@ -590,7 +598,7 @@ impl Parser {
                 return
             }
         }
-        self.items.push(n)
+        self.item(n)
     }
     @cold
     fn join(mut self, a: u32, b: u32) -> u32?
@@ -719,7 +727,7 @@ impl Parser {
         for (k, n) in alternatives.iter().enumerate() {
             let text = self.leading_text(n) else {
                 self.flush(mut families, mut newest, alternatives, next, depth)
-                self.items.push(n)
+                self.item(n)
                 continue
             }
             let units = self.tree.part(self.tree.node(text))
@@ -781,27 +789,27 @@ impl Parser {
         for family in families {
             let first = alternatives[family.first as usize]
             if family.count == 1 {
-                self.items.push(first)
+                self.item(first)
                 continue
             }
             let start = self.items.len
             var k = family.first
             for _ in 0..family.count {
                 let tail = self.drop_prefix(alternatives[k as usize], family.shared)
-                self.items.push(tail)
+                self.item(tail)
                 k = next[k as usize]
             }
             let tails = self.alternation(start, depth + 1)
             let text = self.leading_text(first) else { 0 }
             let head = self.add(Node { len: family.shared, ..self.tree.node(text) })
-            self.items.push(head)
+            self.item(head)
             self.push_joined(tails, start)
             let whole = if self.items.len == start + 1 {
                 self.items.pop() else { 0 }
             } else {
                 self.list(Seq, start)
             }
-            self.items.push(whole)
+            self.item(whole)
         }
         families.clear()
         newest = [0; 64]
@@ -820,8 +828,8 @@ impl Parser {
         }
         if node.kind == Text { return rest else { self.plain(Empty, 0) } }
         let start = self.items.len
-        if rest is Some(r) { self.items.push(r) }
-        for k in 1..node.len { self.items.push(self.tree.data[(node.from + k) as usize]) }
+        if rest is Some(r) { self.item(r) }
+        for k in 1..node.len { self.item(self.tree.data[(node.from + k) as usize]) }
         if self.items.len == start + 1 {
             self.items.pop() else { 0 }
         } else {
@@ -1621,17 +1629,17 @@ impl Parser {
                 } else {
                     self.list(Seq, first)
                 }
-                self.items.push(node)
+                self.item(node)
             }
             length = shorter
         }
         if set.view().len > 0 || strings.ends.len == 0 {
             let singles = self.closed_node(mut Set.from(set.view()))
-            self.items.push(singles)
+            self.item(singles)
         }
         if strings.contains([]) {
             let empty = self.plain(Empty, 0)
-            self.items.push(empty)
+            self.item(empty)
         }
         self.alternation(start, if self.behind { FACTOR_DEPTH } else { 0 })
     }
@@ -1658,22 +1666,16 @@ pub fn more(a: u32, b: u32) -> u32 { min(a as u64 + b as u64, ENDLESS as u64) as
 fn push_point(mut out: Vec<u8>, c: u32)
     needs Alloc
 {
-    if c < 0x80 {
-        out.push(c as u8)
-        return
+    var shift = if c < 0x80 { 0u32 } else if c < 0x800 { 6 } else if c < 0x1_0000 { 12 } else { 18 }
+    var lead = if c < 0x80 { 0u32 } else { 0x3fc0 >> shift / 6 -| 1 }
+    loop
+        decreases shift
+    {
+        out.push((lead | c >> shift & if lead == 0x80 { 63 } else { 0x7f }) as u8)
+        if shift == 0 { break }
+        shift -= 6
+        lead = 0x80
     }
-    if c < 0x800 {
-        out.push((0xc0 | c >> 6) as u8)
-    } else {
-        if c < 0x1_0000 {
-            out.push((0xe0 | c >> 12) as u8)
-        } else {
-            out.push((0xf0 | c >> 18) as u8)
-            out.push((0x80 | c >> 12 & 63) as u8)
-        }
-        out.push((0x80 | c >> 6 & 63) as u8)
-    }
-    out.push((0x80 | c & 63) as u8)
 }
 
 @cold

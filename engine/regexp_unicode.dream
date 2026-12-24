@@ -232,7 +232,15 @@ impl Strings {
         self.points.extend(points)
         self.close()
     }
-    @inline
+    @cold
+    @noinline
+    fn put(mut self, point: u32)
+        needs Alloc
+    {
+        self.points.push(point)
+    }
+    @cold
+    @noinline
     pub fn close(mut self)
         needs Alloc
     {
@@ -281,14 +289,14 @@ pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bo
                 for t in 0..TONES { strings.add([c, FIRST_TONE + t]) }
             }
             3 => for pair in section(EMOJI_FLAGS).chunks(2) {
-                for c in pair { strings.points.push(0x1_f1e6 + c as u32) }
+                for c in pair { strings.put(0x1_f1e6 + c as u32) }
                 strings.close()
             }
             4 => for tag in section(EMOJI_TAGS).split(0) {
                 if tag.len == 0 { continue }
-                strings.points.push(0x1_f3f4)
-                for c in tag { strings.points.push(0xe_0000 + c as u32) }
-                strings.points.push(0xe_007f)
+                strings.put(0x1_f3f4)
+                for c in tag { strings.put(0xe_0000 + c as u32) }
+                strings.put(0xe_007f)
                 strings.close()
             }
             _ => for template in section(EMOJI_ZWJ).split(255) {
@@ -314,10 +322,10 @@ fn add_toned(template: [u8], mut strings: Strings)
         var choice = n
         for t in template {
             if t == 0 {
-                strings.points.push(FIRST_TONE + choice % TONES)
+                strings.put(FIRST_TONE + choice % TONES)
                 choice /= TONES
             } else {
-                strings.points.push(section(EMOJI_ALPHABET).read<u32>((t as usize - 1) * 4))
+                strings.put(section(EMOJI_ALPHABET).read<u32>((t as usize - 1) * 4))
             }
         }
         strings.close()
