@@ -135,6 +135,8 @@ impl Runs {
         w.ready = whole
         Some(w)
     }
+    @inline
+    pub fn is_words(self) -> bool { self.shape == Words }
     pub fn width(self) -> usize { self.len as usize }
     pub fn measured(self) -> (usize, usize) {
         if self.shape == Words { return self.counted() }
@@ -179,4 +181,15 @@ impl Runs {
         while w.next() is Some(_) { count +%= 1 }
         (count, count *% self.len as usize)
     }
+}
+
+pub fn short_runs(text: [u8], program: Program) -> (u64, bool)?
+    requires text.len <= WORD
+{
+    let x = program.operand()
+    if program.is_letter() {
+        return Some((equals_word(text, 0, program.code[x + 1] as u8, 0), false))
+    }
+    if program.is_direct(Text) || program.is_direct(None) { return None }
+    Some((members_word(text, 0, program.code, x), program.is_direct(Run)))
 }

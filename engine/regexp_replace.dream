@@ -21,6 +21,8 @@ const CLOSE: Chars = Narrow(b">")
 const NEAR: usize = 16
 const PARTS: usize = 12
 const SPOTS: usize = 64
+const SHORT: usize = 48
+const SHORT_ROOM: usize = 64
 
 @derive(Eq, Debug)
 pub enum Part {
@@ -240,9 +242,26 @@ fn put(mut to: [u8], at: usize, text: [u8], from: usize, end: usize) -> usize {
 fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -> Value
     fails Thrown
 {
+    if runs.is_words() {
+        var spots = [0u32; SPOTS]
+        return replace_spots(mut vm, found, text, runs, with, mut spots)?
+    }
+    var none: [u32; 0] = []
+    replace_spots(mut vm, found, text, runs, with, mut none)?
+}
+
+fn replace_spots(
+    mut vm: Vm,
+    found: Search,
+    text: [u8],
+    runs: Runs,
+    with: [u8],
+    mut spots: [u32]
+) -> Value
+    fails Thrown
+{
     found.told(mut vm)
     var runs = runs
-    var spots = [0u32; SPOTS]
     let kept = runs.spotted(mut spots)
     let (more, units) = runs.measured()
     let gone = units +| kept * runs.width()
@@ -250,7 +269,57 @@ fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -
     let s = new_narrow(mut vm, size)?
     let last = fill(mut s.narrow_room(0, size), text, spots[..kept], runs, with)
     vm.regexps.told.from = last
+    whole(mut vm, s, size)?
+}
+
+fn whole(mut vm: Vm, s: Gc<Text>, size: usize) -> Value
+    fails Thrown
+{
     if size <= 1 { text_of(mut vm, Narrow(s.narrow(0, size)))?.value() } else { s.value() }
+}
+
+fn replace_short(
+    mut vm: Vm,
+    found: Search,
+    text: [u8],
+    hits: u64,
+    joined: bool,
+    with: [u8]
+) -> Value?
+    fails Thrown
+{
+    let starts = if joined { hits & ~(hits << 1) } else { hits }
+    if text.len > SHORT || with.len > NEAR { return None }
+    let size = text.len -| hits.count_ones() as usize + starts.count_ones() as usize * with.len
+    if size > SHORT { return None }
+    found.told(mut vm)
+    var (room, near, out) = ([0u8; SHORT_ROOM], [0u8; NEAR], [0u8; SHORT_ROOM])
+    room[..text.len].copy_from(text)
+    near[..with.len].copy_from(with)
+    let put: Simd<u8, 16> = Simd.load(near)
+    var (at, copied, last, left) = (0usize, 0usize, 0usize, hits)
+    loop {
+        let from = min(left.trailing_zeros() as usize, text.len)
+        var i = copied
+        while i < from
+            decreases from - i
+        {
+            out.write(min(at, SHORT), room.read<Simd<u8, 16>>(min(i, SHORT)))
+            at += min(from - i, NEAR)
+            i += NEAR
+        }
+        if left == 0 { break }
+        out.write(min(at, SHORT), put)
+        at += with.len
+        last = from
+        let run = if joined { (left >> from as u32 ^ u64.MAX).trailing_zeros() } else { 1 }
+        copied = from + run as usize
+        left = if copied < 64 { left >> copied as u32 << copied as u32 } else { 0 }
+    }
+    vm.regexps.told.from = last
+    let s = new_narrow(mut vm, size)?
+    s.narrow_room(0, size).copy_from(out[..size])
+    Some(whole(mut vm, s, size)?)
 }
 
 @noinline
@@ -298,8 +367,13 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars) -> Val
         if from > end || end > text.len() { return s.value() }
         return spliced(mut vm, text, from, end, template)?.value()
     }
-    if template is Narrow(with) && found.runs() is Some(runs) && text is Narrow(bytes) {
-        return replace_runs(mut vm, found, bytes, runs, with)?
+    if template is Narrow(with) && text is Narrow(bytes) {
+        if found.short_runs() is Some((hits, joined)) &&
+            replace_short(mut vm, found, bytes, hits, joined, with)? is Some(v)
+        {
+            return v
+        }
+        if found.runs() is Some(runs) { return replace_runs(mut vm, found, bytes, runs, with)? }
     }
     var pieces = Pieces {}
     var copied = 0usize

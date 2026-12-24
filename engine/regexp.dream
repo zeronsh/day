@@ -2,11 +2,11 @@ use bounds.Bounds
 use regexp_parse.IGNORE_CASE
 use here.here
 use regexp_code.{
-    CLOSED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, STOPPED, Direct, HEADER,
-    MOST_TEXT, Program, UNSET, both, high_half, low_half
+    CLOSED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, STOPPED, Direct,
+    MOST_TEXT, Program, UNSET, high_half, low_half
 }
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_match.{Here, State, find_text, launch}
+use regexp_match.{Here, STARTS, State, enter, find_text, launch}
 use regexp_parse.{
     GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
 }
@@ -19,8 +19,6 @@ use std.alloc.Arena
 const FUEL: u64 = 1 << 16
 const FUEL_AGAIN: u64 = 256
 const PORTION: u64 = 1 << 20
-const STARTS: u32 = 4096
-const STACK_SPARE: usize = 16
 
 pub const REFERENCES: u8 = 1
 pub const SPENT: u8 = 2
@@ -39,66 +37,36 @@ pub trait Patterns {
 }
 
 @inline
-fn lay_out(mut k: [u64], regs: usize, at: usize, last: u32) -> bool {
-    if regs + STACK_SPARE > k.len { return false }
-    var r = 0usize
-    while r < regs
-        decreases regs - r
-    {
-        k[r] = UNSET
-        k[r + 1] = UNSET
-        k[r + 2] = UNSET
-        k[r + 3] = UNSET
-        r += 4
-    }
-    k[0] = at as u64
-    k[regs] = both(0, last)
-    true
-}
-
 @noinline
 pub fn begin<P: Patterns>(
+    how: u64,
     re: P,
-    text: [u8],
-    start: usize,
-    how: u8,
+    _pc: usize,
+    h: Here,
     mut k: [u64],
+    top: usize,
     mut s: State
 ) -> Found {
-    let Some(program) = re.program(how % 4) else { return Found.wanting(how % 4) }
-    let wide = how & WIDE != 0
-    var at = start << wide as u32
+    let Some(program) = re.program((how % 4) as u8) else { return Found.wanting((how % 4) as u8) }
+    let wide = how & WIDE as u64 != 0
+    let text = h.text
+    var at = h.p << wide as u32
     if at > text.len { return MISS }
-    if !program.is_direct(None) && how & STICKY == 0 { become direct(program, text, at) }
+    if !program.is_direct(None) && how & STICKY as u64 == 0 { become direct(program, text, at) }
     if text.len > MOST_TEXT { return BROKEN }
     let traits = re.traits()
     if wide && traits.flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) { at -|= 2 }
     let tired = traits.marks & (SPENT | UNLIMITED) == SPENT
     s.fuel = if tired { FUEL_AGAIN } else { FUEL }
     s.memo = Row.over(0, 0)
-    become enter(program, text, at, how, mut k, mut s)
-}
-
-@inline
-fn enter(program: Program, text: [u8], at: usize, how: u8, mut k: [u64], mut s: State) -> Found
-    requires at <= text.len
-{
-    let regs = program.regs()
-    if !lay_out(mut k, regs, at, program.last()) { return CROWDED }
-    let fixed = how & STICKY != 0
-    let body = program.body()
-    let pc = if fixed { body } else { HEADER }
-    s.starts = STARTS
-    s.memos = program.memos()
-    s.wide = how & WIDE != 0
-    s.base = if fixed || body == HEADER { usize.MAX } else { regs + 1 }
-    become launch(program.code, pc, Here { text, p: at }, mut k, regs + 1, mut s)
+    become enter(how, program, 0, Here { text, p: at }, mut k, top, mut s)
 }
 
 @inline
 pub fn begin_in<P: Patterns>(room: Room, re: P, text: [u8], start: usize, how: u8) -> Found {
     if !room.is_open() { return CLOSED }
-    begin(re, text, start, how, mut room.stack(), mut room.state())
+    if start > text.len { return MISS }
+    begin(how as u64, re, 0, Here { text, p: start }, mut room.stack(), 0, mut room.state())
 }
 
 pub fn search<P: Patterns>(room: Room, mut re: P, text: [u8], start: usize, how: u8) -> Found {
@@ -218,7 +186,8 @@ fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8) -> Found
         let Some(program) = re.program(chosen % 8) else { return BROKEN }
         room.state().fuel = PORTION
         room.state().memo = kept
-        found = enter(program, text, at, how, mut room.stack(), mut room.state())
+        let h = Here { text, p: at }
+        found = enter(how as u64, program, 0, h, mut room.stack(), 0, mut room.state())
         if found == CROWDED && !room.grow() { return BROKEN }
     }
     found = follow(room, mut re, text, chosen, true, found)

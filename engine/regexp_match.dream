@@ -1,13 +1,14 @@
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, BROKEN, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, END_BIT,
-    LEADING, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED,
-    REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, TEXT_WORDS, UNSET, WIDE_BIT, field_a,
-    high_half, low_half
+    ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, MISS, Program,
+    STARTS_SPENT, END_BIT, LEADING, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND,
+    REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, TEXT_WORDS, UNSET,
+    WIDE_BIT, both, field_a, high_half, low_half
 }
+use regexp_parse.STICKY
 use regexp_scan.{
-    equals_near, find, find_back, find_last_run, find_pair, find_set, find_three, find_unit, in_low,
-    in_points, in_set, in_wide, is_lead, is_trail, members_near, point_at, same_text, splits_pair,
-    unit_at
+    equals_near, equals_of, find, find_back, find_last_run, find_pair, find_set, find_three,
+    find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail, members_near, members_of,
+    point_at, same_text, short, splits_pair, unit_at
 }
 use space.Row
 use unicode.canonicalize
@@ -37,6 +38,8 @@ pub type Run = static fn(u64, [u64], usize, Here, mut [u64], usize, mut State) -
 struct Handler { run: Run }
 
 const NEAR: usize = 16
+pub const STARTS: u32 = 4096
+const STACK_SPARE: usize = 16
 const LONG_SPAN: usize = 1024
 const REQUIRE_LENGTH: usize = 64
 const HANDLERS: [Handler; 256] = handlers()
@@ -198,6 +201,45 @@ macro go(input: Tokens) -> Code {
 pub fn launch(code: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut s: State) -> Found {
     let i = code[pc]
     become HANDLERS[(i % 256) as usize].run(i, code, pc + 1, h, mut k, top, mut s)
+}
+
+fn lay_out(mut k: [u64], regs: usize, at: usize, last: u32) -> bool {
+    if regs + STACK_SPARE > k.len { return false }
+    var r = 0usize
+    while r < regs
+        decreases regs - r
+    {
+        k[r] = UNSET
+        k[r + 1] = UNSET
+        k[r + 2] = UNSET
+        k[r + 3] = UNSET
+        r += 4
+    }
+    k[0] = at as u64
+    k[regs] = both(0, last)
+    true
+}
+
+pub fn enter(
+    how: u64,
+    program: Program,
+    _pc: usize,
+    h: Here,
+    mut k: [u64],
+    _top: usize,
+    mut s: State
+) -> Found {
+    let regs = program.regs()
+    if !lay_out(mut k, regs, h.p, program.last()) { return CROWDED }
+    let fixed = how & STICKY as u64 != 0
+    let body = program.body()
+    let pc = if fixed { body } else { HEADER }
+    s.starts = STARTS
+    s.memos = program.memos()
+    s.wide = how % 2 != 0
+    s.base = if fixed || body == HEADER { usize.MAX } else { regs + 1 }
+    let code = program.code
+    go! { code, pc, h, mut k, regs + 1, mut s }
 }
 
 fn op_no(
@@ -614,28 +656,37 @@ fn after_points(h: Here, least: usize) -> usize
     if left > 0 { h.text.len + 1 } else { p }
 }
 
-macro stops_in(input: Tokens) -> Code {
+macro window(input: Tokens) -> Code {
     let parts = input.parts(",")
     quote {
-        let left = min($(parts[1]).text.len - $(parts[2]), NEAR)
-        let at = $(parts[2]) - (NEAR - left)
-        let others = if $(parts[0]) == UNIT {
-            equals_near($(parts[1]).text, at, $(parts[4]) as u32)
+        if $(parts[0]).len < NEAR {
+            short($(parts[0]))
         } else {
-            members_near($(parts[1]).text, at, $(parts[3]), $(parts[4])) ^ 0xffff
+            let at = $(parts[1]) + min($(parts[0]).len - $(parts[1]), NEAR) - NEAR
+            Simd.load($(parts[0])[at..at + NEAR])
         }
-        others >> (NEAR - left) as u32 | 1 << left as u32
     }
 }
 
-macro fitting_in(input: Tokens) -> Code {
+macro skipped(input: Tokens) -> Code {
     let parts = input.parts(",")
     quote {
-        let left = min($(parts[0]).text.len - $(parts[1]), NEAR)
-        let at = $(parts[1]) - (NEAR - left)
-        let ends = ($(parts[2])[$(parts[3]) + 4] / END_BIT % 2) as u32
-        members_near($(parts[0]).text, at, $(parts[2]), $(parts[3])) >> (NEAR - left) as u32 |
-            ends << left as u32
+        if $(parts[0]).len < NEAR {
+            $(parts[1]) as u32
+        } else {
+            (NEAR - min($(parts[0]).len - $(parts[1]), NEAR)) as u32
+        }
+    }
+}
+
+macro hits_of(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        if $(parts[0]) == UNIT {
+            equals_of($(parts[1]), $(parts[3]) as u32)
+        } else {
+            members_of($(parts[1]), $(parts[2]), $(parts[3]))
+        }
     }
 }
 
@@ -648,27 +699,31 @@ fn op_span_near<const K: usize>(
     top: usize,
     mut s: State
 ) -> Found {
-    if h.text.len >= NEAR {
-        let operand = high_half(i)
-        var p = h.p
-        var stops = 0u32
-        loop
-            invariant h.p <= p && p <= h.text.len
-            decreases h.text.len - p
-        {
-            stops = stops_in! { K, h, p, c, operand }
-            if stops % 0x1_0000 != 0 { break }
-            if h.text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
-            p += NEAR
+    let operand = high_half(i)
+    let text = h.text
+    var p = h.p
+    var v: Simd<u8, 16> = Simd.splat(0u8)
+    var (stops, skip, left) = (0u32, 0u32, 0u32)
+    loop
+        invariant h.p <= p && p <= text.len
+        decreases text.len - p
+    {
+        v = window! { text, p }
+        skip = skipped! { text, p }
+        left = min(text.len - p, NEAR) as u32
+        let hits = hits_of! { K, v, c, operand }
+        stops = (if K == UNIT { hits } else { hits ^ 0xffff }) >> skip | 1 << left
+        if stops % 0x1_0000 != 0 { break }
+        if text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
+        p += NEAR
+    }
+    let e = p + min(stops.trailing_zeros() as usize, h.text.len - p)
+    if e - h.p <= min(high_half(c[pc]), LONG_SPAN) {
+        if e - h.p < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
+        if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+            k[s.base] = k[s.base] >> 32 << 32 | e as u64
         }
-        let e = p + min(stops.trailing_zeros() as usize, h.text.len - p)
-        if e - h.p <= min(high_half(c[pc]), LONG_SPAN) {
-            if e - h.p < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
-            if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-                k[s.base] = k[s.base] >> 32 << 32 | e as u64
-            }
-            go! { c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s }
-        }
+        go! { c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s }
     }
     become op_span<1>(i, c, pc, h, mut k, top, mut s)
 }
@@ -683,23 +738,30 @@ fn op_push_near<const K: usize>(
     mut s: State
 ) -> Found {
     let least = (c[pc] -% ((ANY_COUNT as u64) << 32)) as usize
-    if least <= 1 && h.text.len >= NEAR && top < k.len && k.len - top >= 2 {
+    if least <= 1 && top < k.len && k.len - top >= 2 {
         let operand = high_half(i)
+        let text = h.text
         var p = h.p
-        var stops = 0u32
+        var v: Simd<u8, 16> = Simd.splat(0u8)
+        var (stops, skip, left) = (0u32, 0u32, 0u32)
         loop
-            invariant h.p <= p && p <= h.text.len
-            decreases h.text.len - p
+            invariant h.p <= p && p <= text.len
+            decreases text.len - p
         {
-            stops = stops_in! { K, h, p, c, operand }
+            v = window! { text, p }
+            skip = skipped! { text, p }
+            left = min(text.len - p, NEAR) as u32
+            let hits = hits_of! { K, v, c, operand }
+            stops = (if K == UNIT { hits } else { hits ^ 0xffff }) >> skip | 1 << left
             if stops % 0x1_0000 != 0 { break }
-            if h.text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
+            if text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
             p += NEAR
         }
         let upto = stops ^ (stops -% 1)
         let past = if p == h.p { least as u32 } else { 0 }
         let follow = high_half(c[pc + 1])
-        let fitting = fitting_in! { h, p, c, follow }
+        let ends = (c[follow + 4] / END_BIT % 2) as u32
+        let fitting = members_of(v, c, follow) >> skip | ends << left
         let kept = (fitting & upto) >> past << past
         if p - h.p < LONG_SPAN && (kept != 0 || p == h.p) {
             if field_a(i) as u32 & LEADING != 0 && s.base < k.len {

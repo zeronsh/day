@@ -1,4 +1,5 @@
 use regexp_code.{PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
+use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
 const BLOCK: usize = 128
@@ -118,6 +119,36 @@ fn splat<const W: usize>(unit: u32) -> Simd<u8, 16> {
     Simd.splat(unit as u8)
 }
 
+@noinline
+pub fn short(text: [u8]) -> Simd<u8, 16>
+    requires text.len < LANES
+{
+    let n = text.len
+    var (low, high) = (0u64, 0u64)
+    if n >= 8 {
+        low = text.read<u64>(0)
+        high = text.read<u64>(n - 8) >> 8 >> ((15 - n) * 8) as u32
+    } else if n >= 4 {
+        low = text.read<u32>(0) as u64 | (text.read<u32>(n - 4) as u64) << ((n - 4) * 8) as u32
+    } else if n > 0 {
+        low = text[0] as u64 |
+            (text[n / 2] as u64) << (n / 2 * 8) as u32 |
+            (text[n - 1] as u64) << ((n - 1) * 8) as u32
+    }
+    let halves: Simd<u64, 2> = Simd.splat(low).with_lane(1, high)
+    halves.view_as()
+}
+
+@inline
+pub fn members_of(v: Simd<u8, 16>, code: [u64], x: usize) -> u32
+    requires x <= 0xffff_ffff
+{
+    Table.of(code, x).others(v) ^ 0xffff
+}
+
+@inline
+pub fn equals_of(v: Simd<u8, 16>, unit: u32) -> u32 { equal_mask<1>(v, splat<1>(unit)) }
+
 @inline
 fn equal_mask<const W: usize>(a: Simd<u8, 16>, b: Simd<u8, 16>) -> u32 {
     if W == 2 {
@@ -189,6 +220,13 @@ impl DoubleTable {
     }
 }
 
+@inline
+fn low_ones(n: usize) -> u64
+    requires n < LANES
+{
+    (1u64 << n as u32) - 1
+}
+
 @noinline
 pub fn members_word(text: [u8], from: usize, code: [u64], x: usize) -> u64
     requires from <= text.len && x <= 0xffff_ffff
@@ -201,9 +239,7 @@ pub fn members_word(text: [u8], from: usize, code: [u64], x: usize) -> u64
     }
     let n = text.len - from
     if text.len < LANES {
-        var word = 0u64
-        for i in 0..n { word |= in_low(code, x, text[from + i] as u32) as u64 << i as u32 }
-        return word
+        return (members_of(short(text), code, x) >> from as u32) as u64 & low_ones(n)
     }
     let table = Table.of(code, x)
     tail_word(text, from, |v| table.others(v) ^ 0xffff)
@@ -223,9 +259,8 @@ pub fn equals_word(text: [u8], from: usize, unit: u8, blind: u8) -> u64
     }
     let n = text.len - from
     if text.len < LANES {
-        var word = 0u64
-        for i in 0..n { word |= (text[from + i] | blind == unit) as u64 << i as u32 }
-        return word
+        let v = short(text) | splat<1>(blind as u32)
+        return (equals_of(v, unit as u32) >> from as u32) as u64 & low_ones(n)
     }
     let (wanted, same) = (splat<1>(unit as u32), splat<1>(blind as u32))
     tail_word(text, from, |v| equal_mask<1>(v | same, wanted))
@@ -275,14 +310,7 @@ pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
 {
     var p = from
     if text.len < LANES {
-        while text.len - p >= W && p < text.len
-            invariant from <= p && p <= text.len
-            decreases text.len - p
-        {
-            if unit_at<W>(text, p) == unit { return p }
-            p += max(W, 1)
-        }
-        return text.len
+        return first(text, p, equal_mask<W>(short(text), splat<W>(unit)) >> p as u32)
     }
     let wanted = splat<W>(unit)
     let far = p +| BLOCK
@@ -340,14 +368,7 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usiz
     var p = from
     let flip = if WANT == 1 { 0xffffu32 } else { 0 }
     if text.len < LANES {
-        while p < text.len
-            invariant from <= p && p <= text.len
-            decreases text.len - p
-        {
-            if in_low(code, x, text[p] as u32) == (WANT == 1) { return p }
-            p += 1
-        }
-        return p
+        return first(text, p, (Table.of(code, x).others(short(text)) ^ flip) >> p as u32)
     }
     let far = p +| BLOCK
     let table = Table.of(code, x)
@@ -563,20 +584,27 @@ pub struct Pair {
     invariant a <= last && b <= last && last <= 0xffff_ffff
 }
 
-@inline
+macro pair_of(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        let words = $(parts[0])[$(parts[1])..$(parts[1]) + 3]
+        let (offsets, units, last) = (words[0], words[1], low_half(words[2]))
+        Pair {
+            a: min(low_half(offsets), last)
+            b: min(high_half(offsets), last)
+            last
+            first: units as u32 & 0xffff
+            second: (units >> 16) as u32 & 0xffff
+            first_mask: (units >> 32) as u32 & 0xffff
+            second_mask: (units >> 48) as u32
+        }
+    }
+}
+
 pub fn pair_at(code: [u64], x: usize) -> Pair
     requires x <= 0xffff_ffff
 {
-    let (offsets, units, last) = (code[x], code[x + 1], low_half(code[x + 2]))
-    Pair {
-        a: min(low_half(offsets), last)
-        b: min(high_half(offsets), last)
-        last
-        first: units as u32 & 0xffff
-        second: (units >> 16) as u32 & 0xffff
-        first_mask: (units >> 32) as u32 & 0xffff
-        second_mask: (units >> 48) as u32
-    }
+    pair_of! { code, x }
 }
 
 @inline
@@ -589,28 +617,38 @@ fn pair_mask<const W: usize>(text: [u8], p: usize, pair: Pair) -> u32
         equal_mask<W>(w | splat<W>(pair.second_mask), splat<W>(pair.second))
 }
 
+@inline
+fn pair_near<const W: usize>(text: [u8], pair: Pair) -> u32
+    requires pair.last <= text.len && text.len - pair.last < LANES
+{
+    let (first, second) = (splat<W>(pair.first), splat<W>(pair.second))
+    let (blind, dull) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
+    if text.len < LANES {
+        let v = short(text)
+        return equal_mask<W>(v | blind, first) >> pair.a as u32 &
+            equal_mask<W>(v | dull, second) >> pair.b as u32
+    }
+    let last = text.len - LANES
+    let (a, b) = (min(pair.a, last), min(pair.b, last))
+    let v: Simd<u8, 16> = Simd.load(text[a..a + LANES])
+    let w: Simd<u8, 16> = Simd.load(text[b..b + LANES])
+    equal_mask<W>(v | blind, first) >> (pair.a - a) as u32 &
+        equal_mask<W>(w | dull, second) >> (pair.b - b) as u32
+}
+
 @noinline
 pub fn find_pair<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
     requires from <= text.len && x <= 0xffff_ffff
     ensures from <= result && result <= text.len
 {
-    let pair = pair_at(code, x)
+    let pair = pair_of! { code, x }
     if text.len - from < pair.last { return text.len }
     let end = text.len - pair.last
     var p = from
     if end < LANES {
-        while p < end && end - p >= W
-            invariant from <= p && p <= end
-            decreases end - p
-        {
-            if unit_at<W>(text, p + pair.a) | pair.first_mask == pair.first &&
-                unit_at<W>(text, p + pair.b) | pair.second_mask == pair.second
-            {
-                return p
-            }
-            p += max(W, 1)
-        }
-        return text.len
+        let near = pair_near<W>(text, pair) >> p as u32
+        let q = p + near.trailing_zeros() as usize
+        return if q < end { q } else { text.len }
     }
     let far = p +| BLOCK
     while end - p >= LANES
@@ -732,3 +770,9 @@ pub fn same_text(text: [u8], p: usize, n: usize, code: [u64], x: usize) -> bool
 
 @inline
 fn both_halves(low: u64, high: u64) -> u64 { low | high << 32 }
+
+test "a short text fills a vector"(text: [u8]) {
+    if text.len >= LANES { return }
+    let lanes = short(text).to_array()
+    for i in 0..LANES { expect lanes[i] == (if i < text.len { text[i] } else { 0 }) }
+}
