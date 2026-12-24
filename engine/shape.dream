@@ -149,12 +149,20 @@ test "storage grows only at the brim" {
 }
 
 @inline
-pub fn inline_cap_round(cap: usize) -> u8 {
+pub fn inline_cap_round(cap: usize) -> u8
+    ensures result as usize <= INLINE_MOST && result % 2 == 0
+    ensures result as usize >= min(cap, INLINE_MOST)
+{
     min((min(cap, INLINE_MOST) + 1) / 2 * 2, INLINE_MOST) as u8
 }
 
 @inline
-fn head_bits(id: u32, kind: u8, flags: u8, aux: u8) -> u64 {
+fn head_bits(id: u32, kind: u8, flags: u8, aux: u8) -> u64
+    ensures result % 0x1_0000_0000 == id as u64
+    ensures result / 0x1_0000_0000 % 0x100 == kind as u64
+    ensures result / 0x100_0000_0000 % 0x100 == flags as u64
+    ensures result / 0x100_0000_0000_0000 == aux as u64
+{
     id as u64 +
         kind as u64 * 0x1_0000_0000 +
         flags as u64 * 0x100_0000_0000 +

@@ -8,7 +8,7 @@ use layout.{ARRAY, ERROR, OBJECT, Thrown}
 use load.load_made
 use names.{FIRST_OWN, Names, hash_bytes}
 use onlooker.{ROOM, audit, onlooker_open}
-use peephole.{fuse_pairs, peephole}
+use peephole.{Arrivals, fuse_pairs, peephole}
 use realm.realm_open
 use slow.reals
 use trace_lines.source_new
@@ -292,7 +292,9 @@ fn unit_of(p: Program, fused: bool) -> Unit
 {
     var code = p.code.clone()
     if fused {
-        peephole(mut code, p.k)
+        var (arrivals, scrap) = (Arrivals {}, p.code.clone())
+        peephole(mut scrap, p.k, mut arrivals)
+        peephole(mut code, p.k, mut arrivals)
         fuse_pairs(mut code)
     }
     let n = code.len as u32

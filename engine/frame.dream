@@ -180,3 +180,23 @@ test "registers arrive as they were"(count: u8, seed: u64) {
         if j as u64 >= (n + 3) / 4 * 4 { expect to[j].bits == 1 }
     }
 }
+
+test "operands read beside the place are those of the instruction"(
+    before: u64,
+    bits: u64,
+    after: u64
+) {
+    var words = [before, bits, after]
+    let start = Pc { at: place(words) }
+    let i = start.word(1)
+    let pc = start.on(2)
+    let known = Ins { bits }
+    expect i == bits && pc.site().bits == bits && start.on(1).ins().bits == bits
+    expect pc.first(known) == known.a() && pc.result() == known.a()
+    expect pc.second(known) == known.b() && pc.third(known) == known.c()
+    expect pc.extra(known) == known.x()
+    expect pc.far_second(known) == known.far_b() && pc.far_third(known) == known.far_c()
+    expect pc.back(2).at == start.at && pc.jump(-2).at == start.at && start.jump(2).at == pc.at
+    pc.put(0, bits)
+    expect words[0] == before && words[1] == bits && words[2] == bits
+}

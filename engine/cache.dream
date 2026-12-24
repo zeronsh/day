@@ -7,10 +7,13 @@ use layout.{CODE, Code, Gc, HOST}
 use property.MEGAS
 use instance.INSTANCES
 use sizes.{GRANULE, class_for}
+use std.intrinsics.size_of
 use value.EMPTY
 use vm.Vm
 
 pub const EPOCH_RENEWED: u32 = 0x8000_0000
+
+pub const CODE_BYTES: usize = 104
 
 const ONE: u8 = 1
 const EITHER: u8 = 2
@@ -97,7 +100,7 @@ pub fn instances_drop_dead(mut vm: Vm) {
 
 @cold
 fn codes_visit(h: Heap, judge: Judge) {
-    let class = class_for(size_of_code())
+    let class = class_for(CODE_BYTES)
     for b in 1..h.count {
         if h.block(b).state != SMALL || h.block(b).class as usize != class { continue }
         var at = h.next_marked(b, 0)
@@ -108,8 +111,6 @@ fn codes_visit(h: Heap, judge: Judge) {
         }
     }
 }
-
-fn size_of_code() -> usize { 104 }
 
 fn sites_drop_dead(h: Heap, code: Gc<Code>, judge: Judge) {
     if code.start.at == 0 { return }
@@ -146,3 +147,17 @@ fn plain(op: u8, x: u8) -> Op {
     if op <= Op.GetPropGetter as u8 { return GetProp }
     if x & DEFINES != 0 { DefField } else { SetProp }
 }
+
+test "a place that is forgotten becomes an operation with as many words" {
+    for (op, shape) in SHAPES.iter().enumerate() {
+        let site = SITES[op]
+        expect site % HOW == shape.words && site / HOW <= LOOKUP
+        if site < HOW || site / HOW == LOOKUP || op == Op.GetLength as usize { continue }
+        for x in [0u8, 1, DEFINES] {
+            let to = plain(op as u8, x) as usize
+            expect SITES[to] == shape.words && SHAPES[to].a != Nothing
+        }
+    }
+}
+
+test "code is as large as it is said to be" { expect size_of<Code>() == CODE_BYTES }

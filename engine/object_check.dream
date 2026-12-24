@@ -1,0 +1,563 @@
+use atom
+use elements
+use frame.Regs
+use gc.collect
+use integrity
+use key.Key
+use keys.own_keys
+use layout.{
+    ARRAY, AUX, Accessor, Cell, Gc, Link, NON_EXTENSIBLE, OBJECT, Object, PropTable,
+    SHAPE_DICTIONARY, SPARSE_CAP, Thrown
+}
+use object.{Desc, Own}
+use property.{get_element, get_known, set_element, store_named}
+use realm.realm_open
+use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
+use string.text_of_bytes
+use value.{EMPTY, UNDEFINED, Value}
+use vm.{Vm, vm_new}
+
+const POOL: usize = 7
+const NAMES: usize = 210
+const TURNS: usize = 500
+const FEW: usize = 12
+const FEWEST: usize = 3
+const FAR: [u32; 6] = [70, 1000, 5000, 100_000, 3_000_000, 4_294_967_294]
+
+struct Entry {
+    key: Key
+    attrs: u8
+    value: Value = UNDEFINED
+    getter: Value = UNDEFINED
+    setter: Value = UNDEFINED
+}
+
+struct Plain {
+    entries: Vec<Entry> = []
+    extensible: bool = true
+    proto: usize? = None
+    is_list: bool = false
+    len: u32 = 0
+    fixed: bool = false
+}
+
+struct Model {
+    seed: u64
+    all: Vec<Plain> = []
+    next: i32 = 0
+    names: usize = NAMES
+}
+
+fn seen(v: Value) -> Value { if v.is_empty() { UNDEFINED } else { v } }
+
+impl Plain {
+    fn at(self, key: Key) -> usize? {
+        for (i, e) in self.entries.iter().enumerate() { if e.key == key { return Some(i) } }
+        None
+    }
+    fn is_extending(self, key: Key) -> bool {
+        self.is_list && key.is_index() && key.index() >= self.len
+    }
+    fn takes(self, key: Key, d: Desc) -> bool {
+        if self.fixed && self.is_extending(key) { return false }
+        let Some(i) = self.at(key) else { return self.extensible }
+        let e = self.entries[i]
+        if e.attrs & CONFIGURABLE != 0 { return true }
+        if d.mask & d.attrs & CONFIGURABLE != 0 { return false }
+        if d.mask & ENUMERABLE != 0 && (d.attrs & ENUMERABLE) != (e.attrs & ENUMERABLE) {
+            return false
+        }
+        let data = !d.value.is_empty() || d.mask & WRITABLE != 0
+        if e.attrs & ACCESSOR != 0 {
+            return !data &&
+                (d.getter.is_empty() || d.getter == e.getter) &&
+                (d.setter.is_empty() || d.setter == e.setter)
+        }
+        if d.is_accessor() { return false }
+        if e.attrs & WRITABLE != 0 { return true }
+        d.mask & d.attrs & WRITABLE == 0 && (d.value.is_empty() || d.value == e.value)
+    }
+    fn define(mut self, key: Key, d: Desc) -> bool
+        needs Alloc
+    {
+        if !self.takes(key, d) { return false }
+        if self.is_extending(key) { self.len = key.index() + 1 }
+        let given = d.attrs & d.mask
+        let Some(i) = self.at(key) else {
+            self.entries.push(if d.is_accessor() {
+                Entry {
+                    key
+                    attrs: given & ~WRITABLE | ACCESSOR
+                    getter: seen(d.getter)
+                    setter: seen(d.setter)
+                }
+            } else {
+                Entry { key, attrs: given, value: seen(d.value) }
+            })
+            return true
+        }
+        var e = self.entries[i]
+        let kept = e.attrs & ~d.mask | given
+        if d.is_accessor() {
+            if e.attrs & ACCESSOR == 0 { e = Entry { key, attrs: 0 } }
+            if !d.getter.is_empty() { e.getter = d.getter }
+            if !d.setter.is_empty() { e.setter = d.setter }
+            e.attrs = kept & ~WRITABLE | ACCESSOR
+        } else {
+            let data = !d.value.is_empty() || d.mask & WRITABLE != 0
+            if e.attrs & ACCESSOR != 0 && data { e = Entry { key, attrs: 0 } }
+            if !d.value.is_empty() { e.value = d.value }
+            e.attrs = if data { kept & ~ACCESSOR } else { kept }
+        }
+        self.entries[i] = e
+        true
+    }
+    fn remove(mut self, key: Key) -> bool {
+        let Some(i) = self.at(key) else { return true }
+        if self.entries[i].attrs & CONFIGURABLE == 0 { return false }
+        let _ = self.entries.remove(i)
+        true
+    }
+    fn set_length(mut self, n: u32) -> bool {
+        if n == self.len { return true }
+        if self.fixed { return false }
+        while n < self.len {
+            var top: usize? = None
+            for (i, e) in self.entries.iter().enumerate() {
+                if !e.key.is_index() || e.key.index() < n { continue }
+                if top is Some(j) && self.entries[j].key.index() > e.key.index() { continue }
+                top = Some(i)
+            }
+            let Some(i) = top else { break }
+            if self.entries[i].attrs & CONFIGURABLE == 0 {
+                self.len = self.entries[i].key.index() + 1
+                return false
+            }
+            let _ = self.entries.remove(i)
+        }
+        self.len = n
+        true
+    }
+    fn fasten(mut self, frozen: bool) {
+        self.extensible = false
+        for i in 0..self.entries.len {
+            self.entries[i].attrs &= ~CONFIGURABLE
+            if frozen && self.entries[i].attrs & ACCESSOR == 0 {
+                self.entries[i].attrs &= ~WRITABLE
+            }
+        }
+        if frozen { self.fixed = true }
+    }
+    fn ordered(self) -> Vec<Key>
+        needs Alloc
+    {
+        var out: Vec<Key> = self.entries.iter().map(|e| e.key).filter(|k| k.is_index()).collect()
+        out.sort_by(|a, b| a.index().cmp(b.index()))
+        for e in self.entries { if !e.key.is_index() { out.push(e.key) } }
+        out
+    }
+}
+
+impl Model {
+    fn pick(mut self, n: usize) -> usize {
+        self.seed = self.seed *% 6364136223846793005 +% 1442695040888963407
+        ((self.seed >> 33) % max(n, 1) as u64) as usize
+    }
+    fn fresh(mut self) -> Value {
+        self.next += 1
+        Value.int(self.next)
+    }
+    fn key(mut self, room: Regs) -> Key {
+        match self.pick(if self.names == FEWEST { 40 } else { 8 }) {
+            0 | 1 => Key.of_index(self.pick(20) as u32)
+            2 => if self.pick(4) == 0 {
+                Key.of_index(FAR[self.pick(FAR.len)] -% self.pick(3) as u32)
+            } else {
+                Key.of_index(self.pick(60) as u32)
+            }
+            _ => {
+                let n = self.pick(self.names)
+                Key { bits: room.pick((POOL + n) as u64).bits }
+            }
+        }
+    }
+    fn desc(mut self, room: Regs) -> Desc {
+        var d = Desc { mask: self.pick(8) as u8, attrs: self.pick(8) as u8 }
+        match self.pick(8) {
+            0 => {}
+            1 | 2 => {
+                d.mask &= ~WRITABLE
+                let side = self.pick(3)
+                if side != 1 { d.getter = room.pick(self.pick(POOL) as u64) }
+                if side != 0 { d.setter = room.pick(self.pick(POOL) as u64) }
+            }
+            3 | 4 | 5 => {
+                d.mask = PLAIN
+                d.attrs = PLAIN
+                d.value = self.fresh()
+            }
+            _ => d.value = self.fresh()
+        }
+        d
+    }
+    fn get(self, which: usize, key: Key) -> Value? {
+        var at: usize? = Some(which)
+        while at is Some(n) {
+            if self.all[n].at(key) is Some(i) {
+                let e = self.all[n].entries[i]
+                if e.attrs & ACCESSOR == 0 { return Some(e.value) }
+                return if e.getter == UNDEFINED { Some(UNDEFINED) } else { None }
+            }
+            at = self.all[n].proto
+        }
+        Some(UNDEFINED)
+    }
+    fn set(mut self, which: usize, key: Key, v: Value) -> bool?
+        needs Alloc
+    {
+        var at: usize? = Some(which)
+        while at is Some(n) {
+            if self.all[n].at(key) is Some(i) {
+                let e = self.all[n].entries[i]
+                if e.attrs & ACCESSOR != 0 {
+                    return if e.setter == UNDEFINED { Some(false) } else { None }
+                }
+                if e.attrs & WRITABLE == 0 { return Some(false) }
+                if n == which {
+                    self.all[n].entries[i].value = v
+                    return Some(true)
+                }
+                break
+            }
+            at = self.all[n].proto
+        }
+        Some(self.all[which].define(key, Desc { mask: PLAIN, attrs: PLAIN, value: v }))
+    }
+}
+
+fn is_same(own: Own, e: Entry) -> bool {
+    if own.attrs != e.attrs { return false }
+    if e.attrs & ACCESSOR == 0 { return own.value == e.value }
+    let a: Gc<Accessor> = Gc.at(own.value.bits)
+    seen(a.getter) == e.getter && seen(a.setter) == e.setter
+}
+
+fn audit(vm: Vm, o: Gc<Object>) {
+    let s = vm.shape_of(o)
+    expect s.for_kind == o.kind() && s.slots >= s.count - dead_of(vm, o)
+    expect (s.header >> 40) as u8 & NON_EXTENSIBLE == o.cell.flags & NON_EXTENSIBLE
+    let held = o.cell.aux as u32
+    expect held == s.cell.aux as u32 || s.slots <= min(held, s.cell.aux as u32)
+    var used = [false; 1024]
+    var dead = 0u32
+    let entries = s.entries()
+    for e in entries {
+        if e.key == 0 {
+            dead += 1
+            continue
+        }
+        expect e.slot < s.slots && !used[e.slot as usize]
+        used[e.slot as usize] = true
+        let found = Gc<PropTable>.at(s.table.bits).find(s.count, Key { bits: e.key })
+        expect found.get() is Some(at) && at.slot == e.slot && at.key == e.key
+        expect !o.slot(e.slot).get().is_empty()
+        if o.kind() == OBJECT { expect e.slot < held || o.slot(e.slot).at < o.it().bf as u64 }
+    }
+    if s.has(SHAPE_DICTIONARY) && s.count > 0 {
+        expect dead == dead_of(vm, o)
+    } else {
+        expect dead == 0
+    }
+    let ool = ool_cap_for(s, s.slots) as u64
+    if ool > 0 { expect Gc<Cell>.at(o.it().bf as u64 - 16 - 8 * ool).kind == AUX }
+    let extent = o.extent()
+    if extent.cap & SPARSE_CAP == 0 {
+        expect extent.len <= max(extent.cap, 0) || extent.cap == 0
+        return
+    }
+    let sparse = o.sparse()
+    var live = 0u32
+    for e in sparse.entries() {
+        if e.state != 1 { continue }
+        live += 1
+        if o.kind() == ARRAY { expect e.index < extent.len }
+    }
+    expect live == sparse.n && sparse.used <= sparse.cap && sparse.n <= sparse.used
+}
+
+fn dead_of(vm: Vm, o: Gc<Object>) -> u32 {
+    let s = vm.shape_of(o)
+    if s.has(SHAPE_DICTIONARY) && s.count > 0 {
+        Gc<PropTable>.at(s.table.bits).cell.shape
+    } else {
+        0
+    }
+}
+
+fn agrees(mut vm: Vm, o: Gc<Object>, p: Plain, room: Regs)
+    fails Thrown
+    needs Alloc
+{
+    audit(vm, o)
+    let length = vm.names.length
+    for e in p.entries {
+        let Some(own) = vm.get_own(o, e.key)? else { panic("a property is gone") }
+        expect is_same(own, e)
+    }
+    expect o.has(NON_EXTENSIBLE) == !p.extensible
+    let above = vm.proto_of(o)
+    if p.proto is Some(n) { expect above.bits == room.pick(n as u64).bits }
+    var keys = p.ordered()
+    if p.is_list {
+        expect o.extent().len == p.len
+        let own = vm.get_own(o, length)? else { panic("a length is gone") }
+        expect own.attrs == (if p.fixed { 0 } else { WRITABLE })
+        let named = keys.iter().filter(|k| k.is_index()).count()
+        keys.insert(named, length)
+    }
+    let shown = own_keys(mut vm, o)?
+    expect shown.extent().len as usize == keys.len
+    for (i, k) in keys.iter().enumerate() {
+        let key = Key { bits: shown.element_get(i as u32).bits }
+        expect key == k
+    }
+}
+
+fn step(mut vm: Vm, mut m: Model, room: Regs) -> usize
+    fails Thrown
+    needs Alloc
+{
+    let which = m.pick(POOL)
+    let o: Gc<Object> = Gc.at(room.pick(which as u64).bits)
+    let key = m.key(room)
+    if m.pick(2) == 0 { return through_cache(mut vm, mut m, room, which)? }
+    match m.pick(24) {
+        0 | 1 | 2 | 3 => {
+            let d = m.desc(room)
+            let done = vm.define_own(o, key, d, false)?
+            expect done == m.all[which].define(key, d)
+        }
+        4 | 5 | 6 | 7 | 8 => {
+            let v = m.fresh()
+            if m.set(which, key, v) is Some(done) {
+                expect vm.set_on(o.link(), key, v, o.value())? == done
+            }
+        }
+        9 | 10 => {
+            expect vm.delete_prop(o, key)? == m.all[which].remove(key)
+        }
+        11 => {
+            var most = if m.pick(8) == 0 { 150 } else { m.pick(4) }
+            let newest = m.pick(4) != 0
+            while most > 0 && m.all[which].entries.len > 0 {
+                let n = m.all[which].entries.len
+                let at = if newest { n - 1 } else { m.pick(n) }
+                let last = m.all[which].entries[at].key
+                expect vm.delete_prop(o, last)? == m.all[which].remove(last)
+                most -= 1
+            }
+        }
+        12 | 13 | 14 | 15 => {
+            let v = m.fresh()
+            let d = Desc { mask: PLAIN, attrs: PLAIN, value: v }
+            if m.all[which].define(key, d) { vm.create_data(o, key, v)? }
+        }
+        16 => {
+            let first = m.pick(NAMES)
+            for j in 0..m.pick(170) {
+                let key = Key { bits: room.pick((POOL + (first + j) % NAMES) as u64).bits }
+                let v = m.fresh()
+                let d = Desc { mask: PLAIN, attrs: PLAIN, value: v }
+                if m.names == NAMES && m.all[which].define(key, d) { vm.create_data(o, key, v)? }
+            }
+        }
+        17 => if m.all[which].is_list {
+            let n = if m.pick(3) == 0 { FAR[m.pick(5)] } else { m.pick(80) as u32 }
+            var d = Desc { value: Value.long(n as i64) }
+            if m.pick(12) == 0 { d.mask = WRITABLE }
+            let length = vm.names.length
+            let done = vm.define_own(o, length, d, false)?
+            expect done == m.all[which].set_length(n)
+            if d.mask != 0 { m.all[which].fixed = true }
+        }
+        18 => if which > 0 && m.all[which].extensible {
+            let n = m.pick(which)
+            m.all[which].proto = Some(n)
+            vm.set_proto(o, Link { bits: room.pick(n as u64).bits })?
+        }
+        19 => if m.pick(12) == 0 {
+            m.all[which].extensible = false
+            expect vm.prevent_extensions(o)?
+        }
+        20 => if m.pick(20) == 0 {
+            let frozen = m.pick(2) == 0
+            m.all[which].fasten(frozen)
+            expect vm.fasten(o, frozen)?
+        }
+        21 => if m.pick(10) == 0 { collect(mut vm) }
+        22 => if m.pick(4) == 0 || m.names == FEWEST { return renew(mut vm, mut m, room, which)? }
+        _ => {
+            var at: usize? = Some(which)
+            var held = false
+            while at is Some(n) && !held {
+                held = m.all[n].at(key) is Some(_)
+                at = m.all[n].proto
+            }
+            expect vm.has_prop(o, key)? == held
+        }
+    }
+    which
+}
+
+fn name_for(mut vm: Vm, mut m: Model, key: Key) -> Value
+    fails Thrown
+    needs Alloc
+{
+    if key.is_index() { return Value.long(key.index() as i64) }
+    if key.text() is Some(t) && m.pick(3) != 0 {
+        return text_of_bytes(mut vm, t.narrow(0, t.len as usize))?.value()
+    }
+    key.value()
+}
+
+fn through_cache(mut vm: Vm, mut m: Model, room: Regs, which: usize) -> usize
+    fails Thrown
+    needs Alloc
+{
+    let key = m.key(room)
+    let base = room.pick(which as u64)
+    if m.pick(3) == 0 {
+        let v = m.fresh()
+        let Some(done) = m.set(which, key, v) else { return which }
+        if !key.is_index() && m.pick(3) == 0 {
+            let failed = try store_named(mut vm, base, key, v, 1, None) is Err(_)
+            expect failed == !done
+            return which
+        }
+        let x = name_for(mut vm, mut m, key)?
+        let strict = m.pick(2) == 0
+        let failed = try set_element(mut vm, base, x, v, strict) is Err(_)
+        expect failed == (strict && !done)
+        return which
+    }
+    for _ in 0..3 {
+        let from = m.pick(POOL)
+        let Some(wanted) = m.get(from, key) else { continue }
+        if !key.is_index() && m.pick(2) == 0 {
+            expect get_known(mut vm, room.pick(from as u64), key)? == wanted
+            continue
+        }
+        let x = name_for(mut vm, mut m, key)?
+        expect get_element(mut vm, room.pick(from as u64), x)? == wanted
+    }
+    which
+}
+
+fn renew(mut vm: Vm, mut m: Model, room: Regs, which: usize) -> usize
+    fails Thrown
+    needs Alloc
+{
+    for p in m.all { if p.proto == Some(which) { return which } }
+    let is_list = m.pick(3) == 0
+    let proto = if which > 0 && !is_list { Some(m.pick(which)) } else { None }
+    let o = if is_list {
+        vm.array_new(0, m.pick(9) as u32)?
+    } else if proto is Some(n) && m.pick(2) == 0 {
+        let (s, _) = vm.instance_root(Link { bits: room.pick(n as u64).bits }, m.pick(5) as u32)?
+        vm.object_shaped(s)?
+    } else {
+        let above = if proto is Some(n) {
+            Link { bits: room.pick(n as u64).bits }
+        } else {
+            Link.none()
+        }
+        vm.object_new(above, if m.names == FEWEST { 0 } else { m.pick(12) })?
+    }
+    room.put(which as u64, o.value())
+    let fresh = Plain { proto, is_list }
+    m.all[which] = move fresh
+    which
+}
+
+fn played(mut vm: Vm, seed: u64)
+    needs Alloc
+    fails Thrown
+{
+    realm_open(mut vm)?
+    let room = Regs { at: vm.stack }
+    let slots = (POOL + NAMES) as u64
+    vm.top = vm.stack + slots * 8
+    for j in 0..slots { room.put(j, UNDEFINED) }
+    for j in 0..NAMES {
+        let text = text_of_bytes(mut vm, "name{j}".bytes())?
+        let key = vm.key_of(text)?
+        room.put((POOL + j) as u64, key.value())
+    }
+    var m = Model { seed }
+    m.names = [FEWEST, FEW, NAMES][m.pick(3)]
+    for which in 0..POOL {
+        m.all.push(Plain {})
+        let _ = renew(mut vm, mut m, room, which)?
+    }
+    vm.heap.stress = if m.pick(4) == 0 { 7 } else { 0 }
+    for turn in 0..TURNS {
+        let which = step(mut vm, mut m, room)?
+        if turn % 4 == 0 || m.names != NAMES {
+            agrees(mut vm, Gc.at(room.pick(which as u64).bits), m.all[which], room)?
+        }
+    }
+    for which in 0..POOL {
+        agrees(mut vm, Gc.at(room.pick(which as u64).bits), m.all[which], room)?
+    }
+}
+
+test "an object does what a list of properties does"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    if try played(mut vm, seed) is Err(_) { panic("thrown") }
+    vm.close()
+}
+
+fn grown(mut vm: Vm)
+    fails Thrown
+    needs Alloc
+{
+    realm_open(mut vm)?
+    let above = vm.object_new(Link.none(), 4)?
+    let first = vm.object_new(above.link(), 4)?
+    let second = vm.object_new(above.link(), 4)?
+    let below = vm.object_new(second.link(), 4)?
+    for j in 0..40i32 {
+        let key = vm.key_of(text_of_bytes(mut vm, "name{j}".bytes())?)?
+        let x = text_of_bytes(mut vm, "name{j}".bytes())?.value()
+        expect x != key.value() && first.cell.shape == second.cell.shape
+        set_element(mut vm, first.value(), x, Value.int(j), true)?
+        expect get_known(mut vm, below.value(), key)? == UNDEFINED
+        set_element(mut vm, second.value(), x, Value.int(j + 100), true)?
+        expect get_known(mut vm, below.value(), key)? == Value.int(j + 100)
+        expect get_known(mut vm, first.value(), key)? == Value.int(j)
+    }
+}
+
+test "a prototype that is watched does not grow unseen" {
+    var vm = vm_new() else { panic("no memory") }
+    if try grown(mut vm) is Err(_) { panic("thrown") }
+    vm.close()
+}
+
+fn main(args: [str])
+    needs Alloc
+{
+    let from = (args.at(1) else { "0" }).to_u64() else { 0 }
+    let to = (args.at(2) else { "100" }).to_u64() else { 100 }
+    if from == 0 {
+        var vm = vm_new() else { panic("no memory") }
+        if try grown(mut vm) is Err(_) { panic("thrown") }
+        vm.close()
+    }
+    for seed in from..to {
+        provide Alloc = Arena(1.mib())
+        var vm = vm_new() else { panic("no memory") }
+        if try played(mut vm, seed) is Err(_) { panic("seed {seed} threw") }
+        vm.close()
+    }
+}
