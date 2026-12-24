@@ -1,3 +1,4 @@
+use array_change.copied
 use builder.Builder
 use builtin_object.object_to_string
 use builtin_string.repeated
@@ -9,7 +10,6 @@ use layout.{ARRAY, Gc, Link, Object, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Te
 use native.arg
 use gc.alloc_leaf
 use join.{int_len, put_all_before, put_int_before}
-use number.{F64_ROOM, f64_write, i32_write}
 use property.get_known
 use species.Made
 use string.{TEXT_MOST, char_text, narrow_head, too_long}
@@ -105,40 +105,34 @@ fn joined(
 )
     fails Thrown
 {
+    let comma = between.bits == vm.atoms.char(COMMA as u8).bits
     var listed = local || !vm.is_plain(o)
     if listed { vm.joining_push(o)? }
     var i = 0i64
     while i < len
         invariant 0 <= i
     {
-        if i > 0 && between.len > 0 { out.text(mut vm, between)? }
         var v = vm.element_read(o, i)?
         i += 1
-        if v.is_nullish() {
-            if v == UNDEFINED && between.len == 0 { i = holes.skip(mut vm, o, i - 1, len)? + 1 }
-            continue
-        }
+        if v == UNDEFINED && between.len == 0 { i = holes.skip(mut vm, o, i - 1, len)? + 1 }
         if !local && v.is_number() {
-            var digits = [0u8; F64_ROOM]
-            let n = if v.is_int() {
-                i32_write(mut digits, v.to_int())
-            } else {
-                f64_write(mut digits, v.to_double())
+            out.number(mut vm, v)?
+        } else if !v.is_nullish() {
+            if !listed && v.is_cell() && !v.is_string() {
+                vm.joining_push(o)?
+                listed = true
             }
-            out.bytes(mut vm, digits[..n])?
-            continue
+            if local {
+                let f = get_known(mut vm, v, vm.names.toLocaleString)?
+                require_callable(mut vm, f)?
+                v = call(mut vm, f, v, [])?
+            }
+            let s = vm.to_text(v)?
+            out.text(mut vm, s)?
         }
-        if !listed && v.is_cell() && !v.is_string() {
-            vm.joining_push(o)?
-            listed = true
+        if i < len {
+            if comma { out.unit(mut vm, COMMA)? } else { out.text(mut vm, between)? }
         }
-        if local {
-            let f = get_known(mut vm, v, vm.names.toLocaleString)?
-            require_callable(mut vm, f)?
-            v = call(mut vm, f, v, [])?
-        }
-        let s = vm.to_text(v)?
-        out.text(mut vm, s)?
     }
 }
 
@@ -212,33 +206,22 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
     fails Thrown
 {
     let a = made.a
-    let fresh = made.fresh && a.is_dense()
-    if v.array() is Some(e) && vm.spreads_plainly(e)? {
-        let end = n +% e.count()
-        if fresh && vm.is_plain(e) && end < EAGER && n == a.count() {
-            vm.array_extend(a, e.values())?
-            return end
-        }
-    }
-    if !vm.spreads(v)? {
+    let fresh = made.fresh && a.is_dense() && n == a.count()
+    let plainly = v.array() is Some(e) && vm.spreads_plainly(e)?
+    if !plainly && !vm.spreads(v)? {
         if n >= SAFE_LENGTH { fail too_far(mut vm) }
-        if fresh && n == a.count() { vm.array_push(a, v)? } else { made.define(mut vm, n, v)? }
+        if fresh { vm.array_push(a, v)? } else { made.define(mut vm, n, v)? }
         return n +% 1
     }
     let e: Gc<Object> = Gc.at(v.bits)
     let len = vm.length_of(e)?
     let end = n +% len
     if end > SAFE_LENGTH { fail too_far(mut vm) }
-    if fresh && vm.is_plain(e) && end < EAGER && n == a.count() {
+    if fresh && a.count() == n && vm.is_plain(e) && end < EAGER {
         vm.array_extend(a, e.values())?
         return end
     }
-    var walk = Walk.up(e, 0, len)
-    loop {
-        let x = walk.next(mut vm)?
-        if x == EMPTY { break }
-        made.define(mut vm, n +% walk.at, x)?
-    }
+    copied(mut vm, mut Walk.up(e, 0, len), made, n)?
     if made.fresh { vm.length_put(a, end)? }
     end
 }

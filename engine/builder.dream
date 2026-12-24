@@ -1,13 +1,23 @@
 use chars.{Chars, is_latin1, narrow, surrogates, widen}
 use chars.Chars.{Narrow, Wide}
 use layout.{Gc, Link, Text, Thrown}
+use number.{F64_ROOM, f64_write, i32_write}
 use std.cpu.{likely, unlikely}
 use string.{TEXT_MOST, new_narrow, new_wide, text_grow, text_of, text_trim, too_long}
+use value.Value
 use vm.Vm
 
 const SMALL: usize = 128
 const SPARE: usize = 15
 const FEW: usize = 0x1000
+
+@noinline
+fn number_write(mut out: [u8], v: Value) -> usize
+    requires out.len >= F64_ROOM
+    ensures result <= F64_ROOM
+{
+    if v.is_int() { i32_write(mut out, v.to_int()) } else { f64_write(mut out, v.to_double()) }
+}
 
 pub struct Builder {
     small: [u8; SMALL] = [0; SMALL]
@@ -130,6 +140,28 @@ impl Builder {
         fails Thrown
     {
         self.chars(mut vm, Narrow(ascii))?
+    }
+    @noinline
+    pub fn number(mut self, mut vm: Vm, v: Value)
+        fails Thrown
+    {
+        self.reserve(mut vm, F64_ROOM, false)?
+        let n = match self.held.get() {
+            Some(s) => if self.wide {
+                var digits = [0u8; F64_ROOM]
+                let n = number_write(mut digits, v)
+                widen(digits[..n], mut s.wide_room(self.len, n))
+                n
+            } else {
+                number_write(mut s.narrow_room(self.len, F64_ROOM), v)
+            }
+            None => if self.len <= SMALL - F64_ROOM {
+                number_write(mut self.small[self.len..self.len + F64_ROOM], v)
+            } else {
+                0
+            }
+        }
+        self.len += n
     }
     pub fn finish(mut self, mut vm: Vm) -> Gc<Text>
         fails Thrown

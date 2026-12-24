@@ -109,7 +109,7 @@ pub fn array_push(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let n = len +% args.len as i64
+    let n = len +| args.len as i64
     if vm.is_growable(o) && n < INDEXES {
         if args.len > 4 {
             vm.array_extend(o, args)?
@@ -126,8 +126,7 @@ pub fn array_push(mut vm: Vm, this: Value, args: [Value]) -> Value
             Value.long(len)
         )
     }
-    write_all(mut vm, o, len, args)?
-    vm.length_put(o, n)?
+    rearranged(mut vm, o, len, Cut { start: len, removed: 0, changed: n }, args)?
     Value.long(n)
 }
 
@@ -146,10 +145,7 @@ pub fn array_pop(mut vm: Vm, this: Value, args: [Value]) -> Value
         o.extent().now().len = (len - 1) as u32
         return or_undefined(v)
     }
-    let v = vm.element_read(o, len - 1)?
-    vm.element_drop(o, len - 1)?
-    vm.length_put(o, len - 1)?
-    v
+    taken_out(mut vm, o, len, len - 1)?
 }
 
 @noinline
@@ -170,7 +166,9 @@ fn move_range(mut vm: Vm, o: Gc<Object>, from: i64, to: i64, count: i64, down: b
     requires from >= 0 && to >= 0
 {
     if count <= 0 { return }
-    if from +% count <= INDEXES && vm.is_movable(o) { return vm.sparse_move(o, from, to, count)? }
+    if from +% count <= INDEXES && vm.is_movable(o) {
+        return vm.sparse_move(o, from, to, count, false)?
+    }
     moved(mut vm, mut Holes {}, mut Holes {}, o, from, to, count, down)?
 }
 
@@ -214,53 +212,59 @@ pub fn array_shift(mut vm: Vm, this: Value, args: [Value]) -> Value
         o.extent().now().len = (len - 1) as u32
         return v
     }
-    let first = vm.element_read(o, 0)?
-    move_range(mut vm, o, 1, 0, len - 1, false)?
-    vm.element_drop(o, len - 1)?
-    vm.length_put(o, len - 1)?
-    first
+    taken_out(mut vm, o, len, 0)?
 }
 
 pub fn array_unshift(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let n = args.len as i64
-    if vm.is_growable(o) && len +% n < EAGER {
-        if n == 0 { return Value.long(len) }
-        if len < TRIM_LEAST || !vm.open_front(o, args.len)? {
-            vm.lengthen(o, len + n)?
-            o.move_within(0, len, n)
-            barrier_moved(mut vm, o.cell())
-        }
-        o.put_all(0, args)
-        barrier_cell(mut vm, o.cell())
-        return Value.long(len + n)
+    let n = len +| args.len as i64
+    if n > SAFE_LENGTH && args.len > 0 { fail too_far(mut vm) }
+    let cut = Cut { start: 0, removed: 0, changed: n }
+    if vm.is_growable(o) && n < EAGER {
+        splice_dense(mut vm, o, cut, args)?
+    } else {
+        rearranged(mut vm, o, len, cut, args)?
     }
-    if n > 0 {
-        if len +% n > SAFE_LENGTH { fail too_far(mut vm) }
-        move_range(mut vm, o, 0, n, len, true)?
-        write_all(mut vm, o, 0, args)?
-    }
-    vm.length_put(o, len +% n)?
-    Value.long(len +% n)
+    Value.long(n)
 }
 
 @noinline
-fn copied_out(mut vm: Vm, o: Gc<Object>, start: i64, count: i64) -> Made
+fn taken_out(mut vm: Vm, o: Gc<Object>, len: i64, at: i64) -> Value
+    fails Thrown
+    requires 0 <= at && at < len
+{
+    let v = vm.element_read(o, at)?
+    rearranged(mut vm, o, len, Cut { start: at, removed: 1, changed: len - 1 }, [])?
+    v
+}
+
+@noinline
+fn rearranged(mut vm: Vm, o: Gc<Object>, len: i64, cut: Cut, items: [Value])
+    fails Thrown
+{
+    let (stop, to) = (cut.start +| cut.removed, cut.start +| items.len as i64)
+    if stop != to { move_range(mut vm, o, stop, to, len -| stop, to > stop)? }
+    if cut.changed < len { drop_all(mut vm, mut Holes {}, o, cut.changed, len, true)? }
+    write_all(mut vm, o, cut.start, items)?
+    vm.length_put(o, cut.changed)?
+}
+
+@noinline
+fn copied_out(mut vm: Vm, o: Gc<Object>, start: i64, count: i64) -> Gc<Object>
     fails Thrown
     requires start >= 0 && count >= 0
 {
-    let made = vm.species_create(o, count)?
-    let end = start +% count
-    var walk = Walk.up(o, start, end)
-    loop {
-        let v = walk.next(mut vm)?
-        if v == EMPTY { break }
-        made.store(mut vm, walk.at -% start, v)?
+    let end = start +| count
+    let counted = o.kind() == ARRAY || o.kind() == ARGUMENTS
+    if counted && o.is_dense() && vm.species_untouched(o)? && vm.bare_above(o) && end <= o.count() {
+        return vm.array_of(o.part(start, end))?
     }
+    let made = vm.species_create(o, count)?
+    copied(mut vm, mut Walk.up(o, start, end), made, -start)?
     made.settle(mut vm, count)?
-    made
+    made.a
 }
 
 pub fn array_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -269,38 +273,49 @@ pub fn array_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
     let (o, len) = vm.receiver(this)?
     let start = vm.relative(arg(args, 0), len, 0)?
     let end = vm.relative(arg(args, 1), len, len)?
-    let count = max(end - start, 0)
-    let counted = o.kind() == ARRAY || o.kind() == ARGUMENTS
-    if counted && o.is_dense() && vm.species_untouched(o)? && vm.bare_above(o) && end <= o.count() {
-        return vm.array_of(o.part(start, start + count))?.value()
+    copied_out(mut vm, o, start, max(end - start, 0))?.value()
+}
+
+fn after_three(args: [Value]) -> [Value] from args {
+    if args.len > 2 { args[2..] } else { [] }
+}
+
+struct Cut {
+    start: i64
+    removed: i64
+    changed: i64
+    invariant 0 <= start && 0 <= removed && 0 <= changed
+}
+
+@noinline
+fn cut_of(mut vm: Vm, args: [Value], len: i64) -> Cut
+    fails Thrown
+    requires 0 <= len
+    ensures result.start <= len && result.removed <= len - result.start
+{
+    let start = vm.relative(arg(args, 0), len, 0)?
+    let removed = if args.len == 0 {
+        0
+    } else if args.len == 1 {
+        len - start
+    } else {
+        min(from_number(vm.to_integer(args[1])?), len - start)
     }
-    let made = copied_out(mut vm, o, start, count)?
-    made.a.value()
+    let changed = len - removed +| after_three(args).len as i64
+    if changed > SAFE_LENGTH { fail too_far(mut vm) }
+    Cut { start, removed, changed }
 }
 
-fn removed_count(mut vm: Vm, args: [Value], len: i64, start: i64) -> i64
+fn splice_dense(mut vm: Vm, o: Gc<Object>, cut: Cut, items: [Value])
     fails Thrown
-    requires 0 <= start && start <= len
-    ensures 0 <= result && result <= len - start
 {
-    if args.len == 0 { return 0 }
-    if args.len == 1 { return len - start }
-    min(from_number(vm.to_integer(args[1])?), len - start)
-}
-
-fn splice_dense(mut vm: Vm, o: Gc<Object>, start: i64, removed: i64, items: [Value])
-    fails Thrown
-    requires 0 <= start && 0 <= removed
-{
-    let len = o.count()
-    let inserted = items.len as i64
-    let after = start +| removed
-    let tail = len -% after
-    let grown = inserted - removed
+    let start = cut.start
+    let after = start +% cut.removed
+    let tail = o.count() -% after
+    let grown = items.len as i64 - cut.removed
     if grown != 0 {
-        barrier_moved(mut vm, o.cell())
         var opened = false
-        if start + TRIM_LEAST <= tail {
+        if start +% TRIM_LEAST <= tail {
             if grown > 0 {
                 opened = vm.open_front(o, grown as usize)?
                 if opened { o.move_within(grown, start, 0) }
@@ -310,11 +325,10 @@ fn splice_dense(mut vm: Vm, o: Gc<Object>, start: i64, removed: i64, items: [Val
             }
         }
         if !opened {
-            if grown > 0 { vm.lengthen(o, len +| grown)? }
-            o.move_within(after, tail, start +% inserted)
-            if grown < 0 { vm.array_set_length(o, (len +| grown) as u32)? }
+            if grown > 0 { vm.lengthen(o, cut.changed)? }
+            o.move_within(after, tail, after +% grown)
+            if grown < 0 { vm.array_set_length(o, cut.changed as u32)? }
         }
-        barrier_moved(mut vm, o.cell())
     }
     o.put_all(start, items)
     barrier_cell(mut vm, o.cell())
@@ -324,25 +338,14 @@ pub fn array_splice(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let start = vm.relative(arg(args, 0), len, 0)?
-    let removed = removed_count(mut vm, args, len, start)?
-    let items = if args.len > 2 { args[2..] } else { [] }
-    let inserted = items.len as i64
-    let changed = len - removed +| inserted
-    if changed > SAFE_LENGTH { fail too_far(mut vm) }
-    if vm.is_growable(o) && len == o.count() && changed < EAGER && vm.species_untouched(o)? {
-        let out = vm.array_of(o.part(start, start + removed))?
-        splice_dense(mut vm, o, start, removed, items)?
-        return out.value()
+    let cut = cut_of(mut vm, args, len)?
+    let made = copied_out(mut vm, o, cut.start, cut.removed)?
+    if vm.is_growable(o) && len == o.count() && cut.changed < EAGER {
+        splice_dense(mut vm, o, cut, after_three(args))?
+    } else {
+        rearranged(mut vm, o, len, cut, after_three(args))?
     }
-    let made = copied_out(mut vm, o, start, removed)?
-    let stop = start + removed
-    let to = start +| inserted
-    if inserted != removed { move_range(mut vm, o, stop, to, len - stop, inserted > removed)? }
-    if changed < len { drop_all(mut vm, mut Holes {}, o, max(changed, 0), len, true)? }
-    write_all(mut vm, o, start, items)?
-    vm.length_put(o, changed)?
-    made.a.value()
+    made.value()
 }
 
 pub fn array_reverse(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -355,7 +358,7 @@ pub fn array_reverse(mut vm: Vm, this: Value, args: [Value]) -> Value
         return o.value()
     }
     if len <= INDEXES && vm.is_movable(o) {
-        vm.sparse_reverse(o, len)?
+        vm.sparse_move(o, 0, 0, len, true)?
         return o.value()
     }
     reversed(mut vm, mut Holes {}, mut Holes {}, o, len)?
@@ -427,6 +430,17 @@ pub fn array_copy_within(mut vm: Vm, this: Value, args: [Value]) -> Value
     o.value()
 }
 
+@noinline
+pub fn copied(mut vm: Vm, mut walk: Walk, made: Made, shift: i64)
+    fails Thrown
+{
+    loop {
+        let v = walk.next(mut vm)?
+        if v == EMPTY { return }
+        made.store(mut vm, walk.at +% shift, v)?
+    }
+}
+
 fn copy_target(mut vm: Vm, len: i64) -> Gc<Object>
     fails Thrown
     requires len >= 0
@@ -435,11 +449,11 @@ fn copy_target(mut vm: Vm, len: i64) -> Gc<Object>
     vm.array_new(0, min(len, EAGER) as u32)?
 }
 
-fn copy_on(mut vm: Vm, a: Gc<Object>, o: Gc<Object>, from: i64, to: i64)
+fn copy_on(mut vm: Vm, a: Gc<Object>, o: Gc<Object>, from: i64, to: i64, down: bool)
     fails Thrown
 {
     for i in from..to {
-        let v = vm.element_read(o, i)?
+        let v = vm.element_read(o, if down { to -% 1 -% i } else { i })?
         vm.array_push(a, v)?
     }
 }
@@ -448,14 +462,27 @@ pub fn snapshot(mut vm: Vm, o: Gc<Object>, len: i64) -> Gc<Object>
     fails Thrown
     requires len >= 0
 {
+    spliced(mut vm, o, len, Cut { start: 0, removed: 0, changed: len }, [])?
+}
+
+@noinline
+fn spliced(mut vm: Vm, o: Gc<Object>, len: i64, cut: Cut, items: [Value]) -> Gc<Object>
+    fails Thrown
+{
+    let after = cut.start +% cut.removed
     vm.elements_settle(o)?
-    if vm.is_plain(o) && len == o.count() {
-        let a = vm.array_of(o.values())?
+    if vm.is_plain(o) && len == o.count() && cut.changed <= EAGER {
+        let a = vm.array_new(cut.changed as u32)?
+        a.put_all(0, o.part(0, cut.start))
+        a.put_all(cut.start, items)
+        a.put_all(cut.start +% items.len as i64, o.part(after, len))
         a.fill_own_holes()
         return a
     }
-    let a = copy_target(mut vm, len)?
-    copy_on(mut vm, a, o, 0, len)?
+    let a = copy_target(mut vm, cut.changed)?
+    copy_on(mut vm, a, o, 0, cut.start, false)?
+    vm.array_extend(a, items)?
+    copy_on(mut vm, a, o, after, len, false)?
     a
 }
 
@@ -470,10 +497,7 @@ pub fn array_to_reversed(mut vm: Vm, this: Value, args: [Value]) -> Value
         return a.value()
     }
     let a = copy_target(mut vm, len)?
-    for i in 0..len {
-        let v = vm.element_read(o, len - 1 - i)?
-        vm.array_push(a, v)?
-    }
+    copy_on(mut vm, a, o, 0, len, true)?
     a.value()
 }
 
@@ -481,25 +505,8 @@ pub fn array_to_spliced(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let start = vm.relative(arg(args, 0), len, 0)?
-    let removed = removed_count(mut vm, args, len, start)?
-    let items = if args.len > 2 { args[2..] } else { [] }
-    let changed = len - removed +| items.len as i64
-    if changed > SAFE_LENGTH { fail too_far(mut vm) }
-    vm.elements_settle(o)?
-    if vm.is_plain(o) && len == o.count() && changed <= EAGER {
-        let a = vm.array_new(changed as u32)?
-        a.put_all(0, o.part(0, start))
-        a.put_all(start, items)
-        a.put_all(start +% items.len as i64, o.part(start + removed, len))
-        a.fill_own_holes()
-        return a.value()
-    }
-    let a = copy_target(mut vm, changed)?
-    copy_on(mut vm, a, o, 0, start)?
-    vm.array_extend(a, items)?
-    copy_on(mut vm, a, o, start + removed, len)?
-    a.value()
+    let cut = cut_of(mut vm, args, len)?
+    spliced(mut vm, o, len, cut, after_three(args))?.value()
 }
 
 pub fn array_with(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -508,18 +515,6 @@ pub fn array_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     let (o, len) = vm.receiver(this)?
     let at = vm.place_in(arg(args, 0), len)?
     if at < 0 || at >= len { fail range_error(mut vm, "Invalid index : %v", arg(args, 0)) }
-    if len > INDEXES { fail range_error(mut vm, "Invalid array length") }
-    let v = arg(args, 1)
-    vm.elements_settle(o)?
-    if vm.is_plain(o) && len == o.count() {
-        let a = snapshot(mut vm, o, len)?
-        a.element(at as u32).set(v)
-        barrier(mut vm, a.cell(), v)
-        return a.value()
-    }
-    let a = copy_target(mut vm, len)?
-    copy_on(mut vm, a, o, 0, at)?
-    vm.array_push(a, v)?
-    copy_on(mut vm, a, o, at + 1, len)?
-    a.value()
+    let cut = Cut { start: at, removed: 1, changed: len }
+    spliced(mut vm, o, len, cut, [arg(args, 1)])?.value()
 }
