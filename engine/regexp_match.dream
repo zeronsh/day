@@ -707,12 +707,24 @@ fn op_span_near<const K: usize>(
     } else {
         holds! { c, operand, first }
     }
-    if !starts {
-        if low_half(c[pc]) != 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
-        if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-            k[s.base] = k[s.base] >> 32 << 32 | h.p as u64
+    var few = 0usize
+    if starts {
+        let next = Here { text, p: min(h.p + 1, text.len) }
+        let second = letter! { 1, next }
+        let goes = if K == UNIT {
+            second != operand as u32 && second != PAST
+        } else {
+            holds! { c, operand, second }
         }
-        go! { c, pc + 1, h, mut k, top, mut s }
+        few = if goes { 2 } else { 1 }
+    }
+    if few < 2 && few <= high_half(c[pc]) {
+        if few < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
+        let there = Here { text, p: min(h.p + few, text.len) }
+        if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+            k[s.base] = k[s.base] >> 32 << 32 | there.p as u64
+        }
+        go! { c, pc + 1, there, mut k, top, mut s }
     }
     var p = h.p
     var v: Simd<u8, 16> = Simd.splat(0u8)

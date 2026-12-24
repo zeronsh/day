@@ -790,20 +790,30 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize)
     let blind: Simd<u8, 32> = splat<W>(pair.first_mask).join(splat<W>(pair.first_mask))
     let dull: Simd<u8, 32> = splat<W>(pair.second_mask).join(splat<W>(pair.second_mask))
     var p = from
-    while text.len - p >= 32 + pair.last
+    let end = text.len -| pair.last
+    while p < end && end >= 32
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let near = wide_mask<W>(text[p + pair.a..], first, blind)
-        let hits = (near & wide_mask<W>(text[p + pair.b..], second, dull)).mask()
-        var left = if W == 2 { hits & 0x5555_5555 } else { hits }
-        while left != 0 {
-            let q = p + min(left.trailing_zeros() as usize, 32)
-            if text.len - q < n { return None }
-            if n <= 2 * W || same_text(text, q, n, code, x + TEXT_WORDS) { return Some(q) }
-            left &= left -% 1
+        let at = min(p, end - 32)
+        let on = min(end - at, WORD) - 32
+        let (a, b) = (text[at + pair.a..][..32], text[at + pair.b..][..32])
+        let (c, d) = (text[at + on + pair.a..][..32], text[at + on + pair.b..][..32])
+        let low = wide_mask<W>(a, first, blind) & wide_mask<W>(b, second, dull)
+        let high = wide_mask<W>(c, first, blind) & wide_mask<W>(d, second, dull)
+        if (low | high).any() {
+            var left =
+                (low.mask() as u64 | (high.mask() as u64) << on as u32) >> min(p - at, 63) as u32
+            if W == 2 { left &= 0x5555_5555_5555_5555 }
+            while left != 0 {
+                let q = p + min(left.trailing_zeros() as usize, text.len - p)
+                if text.len - q < n { return None }
+                if n <= 2 * W || same_text(text, q, n, code, x + TEXT_WORDS) { return Some(q) }
+                left &= left -% 1
+            }
         }
-        p += 32
+        if end - at <= WORD { return None }
+        p += WORD
     }
     while text.len - p >= n
         invariant from <= p && p <= text.len
