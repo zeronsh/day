@@ -6,10 +6,11 @@ use layout.Thrown
 use native.{Member, frozen, arg, made, method, real}
 use quick.EVAL
 use throw.type_error
+use uri
 use value.{UNDEFINED, Value}
 use vm.Vm
 
-pub const GLOBALS: [Member; 10] = [
+pub const GLOBALS: [Member; 16] = [
     frozen("undefined", undefined_itself),
     real("NaN", f64.NAN),
     real("Infinity", f64.INFINITY),
@@ -19,6 +20,12 @@ pub const GLOBALS: [Member; 10] = [
     method("isNaN", 1, global_is_nan),
     method("eval", 1, indirect_eval, EVAL),
     method("print", 0, print),
+    method("encodeURI", 1, encode_uri),
+    method("encodeURIComponent", 1, encode_uri_component),
+    method("decodeURI", 1, decode_uri),
+    method("decodeURIComponent", 1, decode_uri_component),
+    method("escape", 1, escape),
+    method("unescape", 1, unescape),
     method("queueMicrotask", 1, queue_microtask)
 ]
 
@@ -35,4 +42,46 @@ fn queue_microtask(mut vm: Vm, this: Value, args: [Value]) -> Value
     if !f.is_callable() { fail type_error(mut vm, "queueMicrotask: callback is not a function") }
     if f.cell() is Some(cell) { job_push(mut vm, Callback, cell, UNDEFINED)? }
     UNDEFINED
+}
+
+fn encode_uri(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    uri.encode(mut vm, text, uri.WHOLE, true)?.value()
+}
+
+fn encode_uri_component(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    uri.encode(mut vm, text, uri.COMPONENT, true)?.value()
+}
+
+fn escape(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    uri.encode(mut vm, text, uri.ESCAPED, false)?.value()
+}
+
+fn decode_uri(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    uri.decode(mut vm, text, Uri(uri.RESERVED))?.value()
+}
+
+fn decode_uri_component(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    uri.decode(mut vm, text, Uri(uri.NOTHING))?.value()
+}
+
+fn unescape(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    uri.decode(mut vm, text, Loose)?.value()
 }
