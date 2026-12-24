@@ -600,8 +600,25 @@ fn skip_set_wide(
     p
 }
 
-@noinline
+const SINGLY: usize = 2
+
 pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var p = from
+    for _ in 0..SINGLY
+        invariant from <= p && p <= text.len
+    {
+        if text.len - p < 2 { return text.len }
+        if in_set(set, unit_at<2>(text, p)) == want { return p }
+        p += 2
+    }
+    find_set_far(text, p, set, want)
+}
+
+@noinline
+fn find_set_far(text: [u8], from: usize, set: Words, want: bool) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
