@@ -48,7 +48,11 @@ fn is_short(s: Gc<Text>) -> bool {
 }
 
 @inline
-fn beyond(s: Gc<Text>) -> u32 { (0 -% s.len *% 8) % 64 }
+fn beyond(s: Gc<Text>) -> u32
+    ensures result < 64
+{
+    (0 -% s.len *% 8) % 64
+}
 
 @inline
 fn short_hash(s: Gc<Text>) -> u32 {
@@ -143,7 +147,7 @@ fn op_text_other() {
 fn op_entry_barrier() {
     let owner: Gc<Cell> = Gc.at(i.bits)
     barrier_at(mut vm, owner, k.at, k.get(0))
-    if has_pairs(owner.kind) { barrier_at(mut vm, owner, k.at + 8, k.get(1)) }
+    if has_pairs(owner.kind) { barrier_at(mut vm, owner, k.at +% 8, k.get(1)) }
     let (k, acc) = (Regs { at: r.link(1).bits }, 0.0)
     go! {}
 }

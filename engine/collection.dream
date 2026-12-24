@@ -53,7 +53,11 @@ pub fn has_pairs(kind: u8) -> bool { kind % 2 == MAP % 2 }
 fn wide(c: Gc<Collection>) -> bool { has_pairs(c.object.cell.kind) }
 
 @inline
-fn step_of(c: Gc<Collection>) -> u32 { 3 + (c.object.cell.kind % 2 == MAP % 2) as u32 }
+fn step_of(c: Gc<Collection>) -> u32
+    ensures 3 <= result && result <= 4
+{
+    3 + (c.object.cell.kind % 2 == MAP % 2) as u32
+}
 
 @inline
 pub fn entry_at(c: Gc<Collection>, index: u64) -> u64 { c.entries +% (index << step_of(c)) }
@@ -272,19 +276,19 @@ fn ticket_retire(mut vm: Vm, c: Gc<Collection>)
 }
 
 @inline
-fn gone_word(gone: Gc<Cell>, at: u64) -> u64 { word_at(gone.bits + 8 + at / 64 * 8) }
+fn gone_word(gone: Gc<Cell>, at: u64) -> u64 { word_at(gone.bits +% 8 +% at / 64 * 8) }
 
 @inline
 fn is_gone(gone: Gc<Cell>, at: u64) -> bool { gone_word(gone, at) >> (at % 64) & 1 != 0 }
 
 @inline
 fn mark_gone(gone: Gc<Cell>, at: u64) {
-    put_word(gone.bits + 8 + at / 64 * 8, gone_word(gone, at) | 1 << (at % 64))
+    put_word(gone.bits +% 8 +% at / 64 * 8, gone_word(gone, at) | 1 << (at % 64))
 }
 
 fn gone_before(gone: Gc<Cell>, at: u64) -> u64 {
     var count = (gone_word(gone, at) & (1 << (at % 64)) - 1).count_ones() as u64
-    for i in 0..at / 64 { count += gone_word(gone, i * 64).count_ones() as u64 }
+    for i in 0..at / 64 { count +%= gone_word(gone, i * 64).count_ones() as u64 }
     count
 }
 
@@ -308,11 +312,11 @@ fn rehash(mut vm: Vm, c: Gc<Collection>, log: u32)
         table.now().cursors = c.held().cursors
         table.now().content = c.held().content
     } else {
-        memory_clear((table.bits + HEAD) as usize, cap as usize * 8)
+        memory_clear((table.bits +% HEAD) as usize, cap as usize * 8)
     }
     let old = c.held()
     let mask = cap as u64 * 2 - 1
-    let to = table.bits + HEAD + cap as u64 * 8
+    let to = table.bits +% HEAD +% cap as u64 * 8
     var count = 0u32
     for at in old.first as u64..old.used as u64 {
         let from = c.entries +% (at << by)
@@ -324,7 +328,7 @@ fn rehash(mut vm: Vm, c: Gc<Collection>, log: u32)
         put_half(slot_place(table.bits, i), slot_with(h, mask, count))
         let into = to +% (count as u64 << by)
         put_word(into, key.bits)
-        if pairs { put_word(into + 8, word_at(from + 8)) }
+        if pairs { put_word(into +% 8, word_at(from +% 8)) }
         count +%= 1
     }
     table.now().used = count
@@ -360,8 +364,8 @@ pub fn insert(mut vm: Vm, c: Gc<Collection>, h: u64, slot: u64, key: Value, valu
     if is_content(key) { table.now().content = true }
     barrier_at(mut vm, c.cell(), entry, key)
     if wide(c) {
-        put_word(entry + 8, value.bits)
-        barrier_at(mut vm, c.cell(), entry + 8, value)
+        put_word(entry +% 8, value.bits)
+        barrier_at(mut vm, c.cell(), entry +% 8, value)
     }
 }
 
@@ -374,8 +378,8 @@ pub fn put(mut vm: Vm, c: Gc<Collection>, key: Value, value: Value)
     let found = find_hashed(mut vm, c, h, key)?
     if found.entry == 0 { return insert(mut vm, c, h, found.slot, key, value)? }
     if wide(c) {
-        put_word(found.entry + 8, value.bits)
-        barrier_at(mut vm, c.cell(), found.entry + 8, value)
+        put_word(found.entry +% 8, value.bits)
+        barrier_at(mut vm, c.cell(), found.entry +% 8, value)
     }
 }
 
@@ -424,7 +428,7 @@ pub fn drop_entry(c: Gc<Collection>, found: Found) {
     let table = c.held()
     let index = (found.entry -% c.entries >> step_of(c)) as u32
     put_word(found.entry, EMPTY.bits)
-    if wide(c) { put_word(found.entry + 8, EMPTY.bits) }
+    if wide(c) { put_word(found.entry +% 8, EMPTY.bits) }
     c.now().size -%= 1
     let beyond = (found.slot +% 1) & mask_of(c)
     if index +% 1 == table.used && table.cursors == 0 && slot_at(table.bits, beyond) == 0 {
@@ -459,7 +463,7 @@ pub fn clear(mut vm: Vm, c: Gc<Collection>) {
         c.reset()
         return buffer_free(mut vm, table.cell())
     }
-    memory_clear((table.bits + HEAD) as usize, table.cap as usize * 8)
+    memory_clear((table.bits +% HEAD) as usize, table.cap as usize * 8)
     table.now().used = 0
     table.now().first = 0
     table.now().content = false
@@ -475,11 +479,11 @@ pub fn copy_into(mut vm: Vm, to: Gc<Collection>, from: Gc<Collection>)
     let table = buffer_new(mut vm, room as usize, BYTES, false)?.to<Table>()
     let old = from.held()
     let filled = HEAD - 8 + old.cap as u64 * 8 + old.used as u64 * size
-    memory_copy(table.bits as usize + 8, old.bits as usize + 8, filled as usize)
+    memory_copy(table.bits as usize +% 8, old.bits as usize +% 8, filled as usize)
     table.now().cursors = 0
     table.now().ticket = Link.none()
     to.now().table = table.link()
-    to.now().entries = table.bits + (from.entries - old.bits)
+    to.now().entries = table.bits +% (from.entries -% old.bits)
     to.now().size = from.size
     to.now().shift = from.shift
     barrier_cell(mut vm, to.cell())
@@ -511,7 +515,7 @@ fn attached(mut vm: Vm, c: Gc<Collection>) -> Walk
         barrier_cell(mut vm, c.cell())
     }
     let table = c.held()
-    if table.cursors != CURSORS_MOST { table.now().cursors += 1 }
+    if table.cursors != CURSORS_MOST { table.now().cursors +%= 1 }
     Walk { ticket: table.ticket.bits, index: table.first as u64 }
 }
 
