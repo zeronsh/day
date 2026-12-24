@@ -19,8 +19,9 @@ use key.{Key, NONE}
 use layout.{
     ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
-    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS, STRING,
-    STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
+    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
+    SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL,
+    TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
 use quick_string.{is_narrow_at, narrow_unit, unit_at}
@@ -417,9 +418,11 @@ pub fn op_get_prop_poly() {
     let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let shape = shape_in(v)
-    let (one, two) = (pc.word(0), pc.word(1))
-    let ic = if shape == one as u32 { one } else { two }
-    if unlikely(shape != ic as u32) { jump! { op_get_prop_slow } }
+    var ic = pc.word(0)
+    if shape != ic as u32 {
+        ic = pc.word(1)
+        if unlikely(shape != ic as u32) { jump! { op_get_prop_slow } }
+    }
     let given = at_offset(Gc.at(v.bits), ic as i64 >> 32).get()
     let pc = pc.on(2)
     give! { given }
@@ -430,14 +433,8 @@ pub fn op_get_prop_mega() {
     let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
     let tag = tag_of(shape_in(v), Key { bits: k.get(pc.third(i)).bits })
-    let near = entry(vm.gets, tag)
-    let e = if likely(near.tag == tag) {
-        near
-    } else {
-        let far = neighbor(vm.gets, tag)
-        if unlikely(far.tag != tag) { jump! { op_get_prop_mega_miss } }
-        far
-    }
+    let e = entry(vm.gets, tag)
+    if unlikely(e.tag != tag) { jump! { op_get_prop_mega_miss } }
     if e.epoch != OWN {
         if unlikely(e.epoch != vm.proto_epoch) { jump! { op_get_prop_mega_miss } }
         let given = Slot { at: e.at }.get()
@@ -1265,19 +1262,22 @@ fn op_get_elem_joined() {
 @noinline
 fn op_get_elem_far() {
     let (v, key) = (r.get(pc.second(i)), Key { bits: r.get(pc.third(i)).bits })
-    if is_dictionary(vm, Gc.at(v.bits)) { jump! { op_get_elem_dictionary } }
-    if mega_get(vm, v, key, m) is Some(slot) {
-        r.set(i.target(), slot.get())
-        go! {}
-    }
-    if mega_find(vm, v, key) is Some(slot) {
-        r.set(i.target(), slot.get())
-        go! {}
-    }
     let tag = tag_of(shape_in(v), key)
-    let near = entry(vm.gets, tag)
-    let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
-    if e.tag == tag && mega_getter(vm, v, e, r, k) is Some(f) {
+    let e = entry(vm.gets, tag)
+    if e.tag != tag {
+        if is_dictionary(vm, Gc.at(v.bits)) { jump! { op_get_elem_dictionary } }
+        if !recall(vm.gets, tag) { jump! { op_get_elem_slow } }
+    }
+    if e.epoch == OWN || e.epoch == vm.proto_epoch {
+        let from = if e.epoch == OWN {
+            at_offset(Gc.at(v.bits), e.at as i64)
+        } else {
+            Slot { at: e.at }
+        }
+        r.set(i.target(), from.get())
+        go! {}
+    }
+    if mega_getter(vm, v, e, r, k) is Some(f) {
         let i = Ins { bits: i.bits & 0xffff_0000 }
         let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
         let pc = f.code.start

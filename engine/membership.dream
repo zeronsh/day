@@ -7,8 +7,8 @@ use iterate.is_quick
 use key.Key
 use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY, Thrown}
 use property.{
-    OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill, mega_get,
-    neighbor, numbered, pack, shape_in, tag_of, undefined_slot
+    OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill, mega_find,
+    mega_get, neighbor, numbered, pack, shape_in, tag_of, undefined_slot
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -132,8 +132,14 @@ fn is_in(mut vm: Vm, at: Value, v: Value) -> Value
             Absent => return FALSE
             Held(_, _) => return TRUE
         }
-    } else if !key.is_index() && known_slot(mut vm, v, key)? is Some(slot) {
-        return Value.bool(slot.at != undefined_slot().at)
+    } else if !key.is_index() {
+        if mega_find(vm, v, key) is Some(slot) { return Value.bool(slot.at != undefined_slot().at) }
+        let found = locate(mut vm, v, key)?
+        if found.how == Computed { return TRUE }
+        if found.how == Own || found.how == Above {
+            mega_fill(mut vm, v, key, found)
+            return Value.bool(found.slot.at != undefined_slot().at)
+        }
     }
     Value.bool(vm.has_prop(o, key)?)
 }
