@@ -368,7 +368,7 @@ fn append(mut vm: Vm, a: Gc<Text>, b: Gc<Text>, n: usize, latin1: bool) -> Gc<Te
     if held.aux != BUFFER || held.len as usize != end || (!latin1 && held.is_latin1()) {
         return None
     }
-    if end + b.len as usize > held.idx as usize {
+    if end + b.len as usize > held.idx as usize && !buffer_wider(mut vm, held, a, b.len as usize) {
         held = buffer(mut vm, room_for(n), latin1)?
         leaf_put(held, 0, leaf_chars(a))
         end = a.len as usize
@@ -376,6 +376,16 @@ fn append(mut vm: Vm, a: Gc<Text>, b: Gc<Text>, n: usize, latin1: bool) -> Gc<Te
     leaf_put(held, end, leaf_chars(b))
     held.now().len = (end + b.len as usize) as u32
     Some(new_slice(mut vm, held, end + b.len as usize - n, n)?)
+}
+
+@noinline
+fn buffer_wider(mut vm: Vm, held: Gc<Text>, a: Gc<Text>, more: usize) -> bool {
+    let end = held.len as usize
+    if a.len as usize <= end / 2 || end +| more > TEXT_MOST { return false }
+    let room = room_for(end + more)
+    if !buffer_grow(mut vm, held.cell(), text_bytes(held, room), false) { return false }
+    held.now().idx = room as u32
+    true
 }
 
 fn new_slice(mut vm: Vm, parent: Gc<Text>, start: usize, n: usize) -> Gc<Text>
