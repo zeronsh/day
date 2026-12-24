@@ -11,14 +11,14 @@ use dictionary.{dictionary_get, dictionary_put, is_dictionary}
 use elements.EPOCH_SPENT
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
-use gc.{barrier, barrier_at, gc_remember, tenure}
+use gc.{barrier, barrier_stored, gc_remember, tenure}
 use interp.{from_double, op_barrier}
 use key.Key
 use layout.{
     ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
-    FUNCTION, Function, GC_BLACK, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION, NON_EXTENSIBLE,
-    NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SLOW_ELEMENTS, STRING, STRING_OBJECT,
-    STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
+    FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
+    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SLOW_ELEMENTS, STRING,
+    STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
 use quick_string.{is_narrow_at, narrow_unit, unit_at}
@@ -1289,8 +1289,8 @@ pub fn op_set_elem<const FIXED: bool>() {
 @op
 @noinline
 fn op_barrier_element() {
-    if r.get(pc.third(i)).bits & m != 0 { go! {} }
     let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    if r.get(pc.third(i)).bits & m != 0 && o.cell.gc & GC_CELLS != 0 { go! {} }
     let (i, k) = (
         Ins { bits: o.bits },
         Regs { at: o.element(fixed_index(i, r).to_int() as u32).at }
@@ -1301,8 +1301,7 @@ fn op_barrier_element() {
 @op
 @noinline
 pub fn op_barrier_at() {
-    let slot = Slot { at: k.at }
-    barrier_at(mut vm, Gc.at(i.bits), slot.at, slot.get())
+    barrier_stored(mut vm, Gc.at(i.bits), k.at)
     let (k, acc) = (Regs { at: r.link(1).bits }, 0.0)
     go! {}
 }

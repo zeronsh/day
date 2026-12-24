@@ -12,7 +12,7 @@ use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
     MARK_WORDS, SMALL_MOST, class_for, class_units, units_for
 }
-use space.{List, Row, put_word, word_at}
+use space.{List, Row, any_inside, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use vm.Vm
 
@@ -108,6 +108,7 @@ pub struct Heap {
     pub lent: [u8; CLASSES] = [0; CLASSES]
     pub spans: List<Span>
     pub remembered: List<u64>
+    pub numbers: u64 = 0
     pub carded: List<u64>
     pub stack: List<u64>
     pub finals: List<Final>
@@ -641,12 +642,37 @@ impl Heap {
             for word in 0..units * 2 { put_word(at + word * 8, POISON) }
         }
     }
+    @inline
+    fn large_at(self, slot: u64) -> u32 {
+        let b = (self.offset(slot) / BLOCK) as u32
+        if self.offset(slot) >= self.limit_bytes() || self.block(b).state < LARGE { return 0 }
+        if self.block(b).state == LARGE { b } else { self.block(b).link }
+    }
+    pub fn bytes_around(self, slot: u64) -> u64 {
+        let start = self.large_at(slot)
+        if start == 0 { 0 } else { self.block(start).bytes as u64 }
+    }
+    pub fn holds_cells(self, slot: u64) -> bool {
+        let start = self.large_at(slot)
+        if start == 0 { return false }
+        let (base, limit) = (self.base, self.limit_bytes())
+        let end = self.block_at(start) + self.block(start).bytes as u64
+        var at = self.block_at(start) + 16
+        while at + 64 <= end {
+            if any_inside(at, base, limit) { return true }
+            at += 64
+        }
+        while at < end {
+            if word_at(at) -% base < limit { return true }
+            at += 8
+        }
+        false
+    }
     pub fn card(mut self, slot: u64) -> bool {
+        let start = self.large_at(slot)
+        if start == 0 { return false }
         let off = self.offset(slot)
-        if off >= self.limit_bytes() { return false }
         let b = (off / BLOCK) as u32
-        if self.block(b).state < LARGE { return false }
-        let start = if self.block(b).state == LARGE { b } else { self.block(b).link }
         if self.block(start).sweep == 0 {
             if !self.carded.push(start as u64) { return false }
             self.block(start).sweep = 1

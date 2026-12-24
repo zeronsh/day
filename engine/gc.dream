@@ -4,7 +4,7 @@ use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
     NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
 }
-use layout.{BYTES, Cell, GC_BLACK, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef}
+use layout.{BYTES, Cell, GC_BLACK, GC_CELLS, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef}
 use mark.{cards_drain, cards_forget, drain}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
@@ -25,6 +25,8 @@ const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
 const MARK_WORK_HIGH: i64 = 50
+const NUMBERS_TRIES: i64 = 8
+const STORE_COVERS: u64 = 16
 const SLICE_WORK: i64 = 8000
 const SLICE_BYTES: i64 = 0x8000
 const SLICE_NANOS: u64 = 1_000_000
@@ -716,6 +718,19 @@ pub fn barrier_cell(mut vm: Vm, owner: Gc<Cell>) {
 @inline
 pub fn barrier_at(mut vm: Vm, owner: Gc<Cell>, slot: u64, value: Value) {
     if unlikely(owner.gc & GC_BLACK != 0) && value.is_cell() { gc_card(mut vm, owner, slot) }
+}
+
+@noinline
+pub fn barrier_stored(mut vm: Vm, owner: Gc<Cell>, slot: u64) {
+    if owner.gc & GC_BLACK == 0 { return }
+    let stored = Value { bits: word_at(slot) }
+    if stored.is_cell() { return gc_card(mut vm, owner, slot) }
+    let spent = vm.heap.cycle.phase == MARK && vm.heap.cycle.tries >= NUMBERS_TRIES
+    if spent || owner.gc & GC_CELLS != 0 { return }
+    vm.heap.numbers +|= STORE_COVERS
+    if vm.heap.numbers < vm.heap.bytes_around(slot) { return }
+    vm.heap.numbers = 0
+    if vm.heap.holds_cells(slot) { owner.now().gc |= GC_CELLS } else { gc_remember(mut vm, owner) }
 }
 
 @noinline

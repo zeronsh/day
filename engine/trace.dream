@@ -7,7 +7,7 @@ use layout.{
 use collection.collapse
 use heap.Heap
 use layout.{
-    ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, Gc, Generator, Rope,
+    ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator, Rope,
     SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN, SHARED_ARRAY_BUFFER, TYPED_ARRAY,
     Collection, WeakRef, FinalTable, FinalCell, Registry
 }
@@ -102,7 +102,7 @@ const FINAL_CELL_BYTES: u64 = 40
 
 pub fn trace_cell(mut h: Heap, cell: u64) {
     let head = word_at(cell)
-    put_word(cell, head | (GC_BLACK as u64) << 48)
+    put_word(cell, head & ~((GC_CELLS as u64) << 48) | (GC_BLACK as u64) << 48)
     let kind = (head / 0x1_0000_0000 % 256) as u8
     let flags = (head / 0x100_0000_0000 % 256) as u8
     let plan = plan_of(kind)
