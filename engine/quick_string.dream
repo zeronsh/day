@@ -1,5 +1,6 @@
 use calls.op_call_native
 use layout.{Cell, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
+use space.{byte_at, word_at}
 use std.cpu.unlikely
 use step.{go, jump, op}
 use value.Value
@@ -8,6 +9,10 @@ use vm.Vm
 pub const CODE: usize = 0
 pub const POINT: usize = 1
 pub const CHAR: usize = 2
+
+pub const NARROW_HEAD: u64 = (STRING as u64 | (STR_LATIN1 as u64) << 8) << 32
+pub const NARROW_HEADS: u64 = (0xff | (STR_LATIN1 | STR_ROPE) as u64 << 8) << 32
+pub const SLICE_BIT: u64 = STR_SLICE as u64 << 40
 
 const NO_UNIT: u32 = u32.MAX
 
@@ -36,6 +41,32 @@ pub fn unit_at(this: Value, at: Value, t: u64, m: u64) -> u32 {
 
 @op
 pub fn op_unit<const WHAT: usize>() {
+    let f = r.above(i.b() as u64 + 4)
+    let (v, x) = (f.get(0), f.get(1))
+    if v.bits & m != 0 || x.bits < t { jump! { op_unit_far<WHAT> } }
+    let head = word_at(v.bits)
+    if head & NARROW_HEADS != NARROW_HEAD || x.bits as u32 >= Gc<Text>.at(v.bits).len || i.c() == 0 {
+        jump! { op_unit_far<WHAT> }
+    }
+    let at = (x.bits as u32) as u64
+    let from = if head & SLICE_BIT == 0 {
+        v.bits +% at
+    } else {
+        word_at(v.bits +% 16) +% word_at(v.bits +% 24) +% at
+    }
+    let unit = byte_at(from +% 16)
+    r.set(i.a(), if WHAT == CHAR {
+        Value { bits: vm.atoms.chars[unit as usize].bits }
+    } else {
+        Value { bits: t | unit as u64 }
+    })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@noinline
+fn op_unit_far<const WHAT: usize>() {
     let f = r.above(i.b() as u64 + 4)
     if i.c() == 0 { jump! { op_call_native } }
     let unit = unit_at(f.get(0), f.get(1), t, m)
