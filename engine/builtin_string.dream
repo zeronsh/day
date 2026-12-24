@@ -15,8 +15,8 @@ use layout.{
 use frame.Regs
 use gc.{alloc_leaf, barrier, claim}
 use near.{drop_at, lanes_at, put_at}
-use space.{byte_at, put_word, word_at}
-use raw.move_bytes
+use space.byte_at
+use raw.{load, move_bytes, store}
 use search.{NOWHERE, first_near}
 use native.{Member, arg, called, method, same, tag}
 use property.get_index
@@ -553,8 +553,8 @@ fn copy_near(to: u64, from: u64, n: u64) {
         return drop_at(to +% n -% 16, lanes_at<u8, 16>(from +% n -% 16))
     }
     if n >= 8 {
-        put_word(to, word_at(from))
-        return put_word(to +% n -% 8, word_at(from +% n -% 8))
+        store(to, load<[u8; 8]>(from))
+        return store(to +% n -% 8, load<[u8; 8]>(from +% n -% 8))
     }
     for i in 0..n { put_at<u8>(to +% i, byte_at(from +% i)) }
 }
