@@ -50,7 +50,7 @@ struct Visit {
 }
 
 @inline
-fn key_in(list: Gc<Object>, i: u32) -> Key { Key { bits: list.element(i).get().bits } }
+fn key_in(list: Gc<Object>, i: u32) -> Key { Key { bits: list.element_get(i).bits } }
 
 fn indexes_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
     fails Thrown
@@ -68,7 +68,7 @@ fn indexes_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
         for i in 0..sorted.len { vm.array_push(out, Key.of_index(sorted.read(i)).value())? }
     } else {
         for i in 0..o.extent().len {
-            if o.element(i).get() != EMPTY { vm.array_push(out, Key.of_index(i).value())? }
+            if o.element_get(i) != EMPTY { vm.array_push(out, Key.of_index(i).value())? }
         }
     }
     if o.kind() == ARRAY || o.kind() == STRING_OBJECT {
@@ -140,7 +140,7 @@ pub fn keys_shown(mut vm: Vm, list: Gc<Object>) -> Gc<Object>
         let key = key_in(list, i)
         if !key.is_index() { continue }
         let text = vm.key_value(key)?
-        list.element(i).set(text)
+        list.element_put(i, text)
         barrier_cell(mut vm, list.cell())
     }
     list
@@ -287,7 +287,7 @@ pub fn op_for_in_next() {
     if at < visit.from || at >= visit.to || visit.object.cell.shape != visit.shape {
         jump! { op_for_in_next_slow }
     }
-    r.set(i.a(), visit.keys.element(at).get())
+    r.set(i.a(), visit.keys.element_get(at))
     visit.now().at = at +% 1
     let pc = pc.jump(i.far_c())
     go! {}

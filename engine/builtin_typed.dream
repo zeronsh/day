@@ -247,7 +247,7 @@ pub fn store_values(mut vm: Vm, view: Gc<TypedArray>, list: Gc<Object>)
     if stored >= n { return }
     let rest = vm.array_of(values[stored..])?
     for i in 0..(n - stored) as i64 {
-        let v = rest.element(i as u32).get()
+        let v = rest.element_get(i as u32)
         typed_write(mut vm, view, stored as i64 +% i, if v == EMPTY { UNDEFINED } else { v })?
     }
 }
@@ -730,7 +730,7 @@ fn sort_with(mut vm: Vm, view: Gc<TypedArray>, by: Value)
     if is_big(view.elem) {
         for i in 0..n as i64 {
             let v = typed_read(mut vm, view, i)?
-            list.element(i as u32).set(v)
+            list.element_put(i as u32, v)
             barrier(mut vm, list.cell(), v)
         }
     } else {

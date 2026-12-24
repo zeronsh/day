@@ -141,7 +141,7 @@ fn timer_take(mut vm: Vm, at: usize) {
     let t = vm.timers.pending.get(at)
     timer_drop(mut vm.timers.pending, at)
     let Some(records) = vm.timers.records.get() else { return }
-    records.element(t.slot).set(Value.int(vm.timers.free as i32))
+    records.element_put(t.slot, Value.int(vm.timers.free as i32))
     vm.timers.free = t.slot
 }
 
@@ -155,8 +155,8 @@ fn record_keep(mut vm: Vm, record: Gc<Object>) -> u32
         vm.array_push(records, record.value())?
         return records.extent().len - 1
     }
-    vm.timers.free = records.element(slot).get().to_int() as u32
-    records.element(slot).set(record.value())
+    vm.timers.free = records.element_get(slot).to_int() as u32
+    records.element_put(slot, record.value())
     barrier_cell(mut vm, records.cell())
     slot
 }
@@ -227,7 +227,7 @@ pub fn events_run(mut vm: Vm, reports: bool)
         let t = vm.timers.pending.get(0)
         rest(t.due -| clock_nanos())
         let Some(records) = vm.timers.records.get() else { return }
-        let Some(record) = records.element(t.slot).get().object() else { return }
+        let Some(record) = records.element_get(t.slot).object() else { return }
         if t.repeats {
             vm.timers.seq = vm.timers.seq +% 1
             let due = clock_nanos() +| max(t.pause, MILLISECOND)

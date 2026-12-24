@@ -23,7 +23,7 @@ const REPEATED: i32 = -1
 
 @inline
 fn part(list: Gc<Object>, record: i64, which: i64) -> Value {
-    list.element((record *% PARTS +% which) as u32).get()
+    list.element_get((record *% PARTS +% which) as u32)
 }
 
 @inline
@@ -96,14 +96,14 @@ fn recorded<T: Source>(
         i +%= 1
         if c == b'{' as u32 && v.object() is Some(o) {
             if own_keys(mut vm, o, STRINGS)?.count() != n as i64 {
-                list.element((record *% PARTS +% START) as u32).set(Value.int(REPEATED))
+                list.element_put((record *% PARTS +% START) as u32, Value.int(REPEATED))
             }
         }
     } else {
         i = value_end(text, start)
     }
     let after = Value.int((list.count() / PARTS) as i32)
-    list.element((record *% PARTS +% NEXT) as u32).set(after)
+    list.element_put((record *% PARTS +% NEXT) as u32, after)
     i
 }
 
@@ -161,7 +161,7 @@ pub fn shown_names(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
     let all = own_keys(mut vm, o, STRINGS)?
     let shown = vm.array_new(0)?
     for i in 0..all.count() {
-        let v = all.element(i as u32).get()
+        let v = all.element_get(i as u32)
         if vm.get_own(o, Key { bits: v.bits })? is Some(own) && own.attrs & ENUMERABLE != 0 {
             vm.array_push(shown, v)?
         }
@@ -200,7 +200,7 @@ impl Reviver {
             } else {
                 let names = shown_names(mut vm, o)?
                 for i in 0..names.count() {
-                    let name = Key { bits: names.element(i as u32).get().bits }
+                    let name = Key { bits: names.element_get(i as u32).bits }
                     self.member(mut vm, o, name, children.named(mut vm, name)?)?
                 }
             }

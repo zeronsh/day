@@ -161,9 +161,9 @@ fn arguments_object(mut vm: Vm, kind: u8, r: Regs, from: Regs, n: u64, mapped: u
     if inside < n { vm.elements_reserve(o, n as usize, true)? }
     for j in 0..n as u32 {
         let v = from.pick(j as u64)
-        o.element(j).set(if j as u64 < mapped { Gc<Box>.at(v.bits).value } else { v })
+        o.element_put(j, if j as u64 < mapped { Gc<Box>.at(v.bits).value } else { v })
     }
-    if inside > n { o.element(n as u32).set(EMPTY) }
+    if inside > n { o.element_put(n as u32, EMPTY) }
     o.extent().now().len = n as u32
     barrier_cell(mut vm, o.cell())
     o.value()

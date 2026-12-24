@@ -4,10 +4,14 @@ use std.cpu.unlikely
 use bytecode.Ins
 use platform.on_arm
 use layout.{Gc, Object}
-use std.intrinsics.{int_to_ptr, simd_load, simd_store, size_of, slice_from_raw, slice_ptr}
+use platform.on_arm
+use std.intrinsics.{int_to_ptr, ptr_cast, simd_load, simd_store, size_of, slice_from_raw, slice_ptr, volatile_load}
 use value.Value
 
 pub struct Regs { pub at: u64 }
+
+@inline
+fn alone(f: f64) -> Simd<f64, 2> { Simd<f64, 2>.splat(0.0).with_lane(0, f) }
 
 impl Regs {
     @inline
@@ -17,6 +21,21 @@ impl Regs {
     @inline
     pub fn set(self, n: u16, v: Value) {
         int_to_ptr<Value>(self.at as usize).add(n as usize).store(v)
+    }
+    @inline
+    pub fn double(self, n: u16, t: u64) -> f64 {
+        if !on_arm() { return f64.from_bits(self.get(n).bits +% t) }
+        let f = volatile_load(int_to_ptr<f64>(self.at as usize).add(n as usize))
+        (alone(f).view_as<u64, 2>() + Simd<u64, 2>.splat(t)).view_as<f64, 2>().lane(0)
+    }
+    @inline
+    pub fn set_double(self, n: u16, f: f64, t: u64) {
+        if !on_arm() {
+            self.set(n, Value { bits: f.to_bits() -% t })
+            return
+        }
+        let moved = (alone(f).view_as<u64, 2>() - Simd<u64, 2>.splat(t)).view_as<f64, 2>()
+        int_to_ptr<f64>(self.at as usize).add(n as usize).store(moved.lane(0))
     }
     @inline
     pub fn above(self, n: u64) -> Regs {
@@ -29,9 +48,13 @@ impl Regs {
     @inline
     pub fn set_link(self, n: u64, v: Value) { self.below(n).set(0, v) }
     @inline
-    pub fn pick(self, n: u64) -> Value { self.above(n).get(0) }
+    pub fn pick(self, n: u64) -> Value {
+        int_to_ptr<Value>(self.at as usize).add(n as usize).load()
+    }
     @inline
-    pub fn put(self, n: u64, v: Value) { self.above(n).set(0, v) }
+    pub fn put(self, n: u64, v: Value) {
+        int_to_ptr<Value>(self.at as usize).add(n as usize).store(v)
+    }
     @inline
     pub fn values(self, n: u64) -> [Value]
         ensures result.len == n as usize
@@ -99,6 +122,16 @@ impl Slot {
     pub fn get(self) -> Value { int_to_ptr<Value>(self.at as usize).load() }
     @inline
     pub fn set(self, v: Value) { int_to_ptr<Value>(self.at as usize).store(v) }
+}
+
+@inline
+pub fn value_at(base: u64, offset: u64) -> Value {
+    ptr_cast<u8, Value>(int_to_ptr<u8>(base as usize).add(offset as usize)).load()
+}
+
+@inline
+pub fn value_put(base: u64, offset: u64, v: Value) {
+    ptr_cast<u8, Value>(int_to_ptr<u8>(base as usize).add(offset as usize)).store(v)
 }
 
 @inline

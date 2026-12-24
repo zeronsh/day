@@ -39,7 +39,7 @@ impl Vm {
     }
     fn joining_cut(mut self, n: i64) {
         let Some(list) = self.arrays.joining.get() else { return }
-        for i in max(n, 0)..list.count() { list.element(i as u32).set(EMPTY) }
+        for i in max(n, 0)..list.count() { list.element_put(i as u32, EMPTY) }
         list.extent().now().len = min(n, list.count()) as u32
     }
     fn joining_count(self) -> i64 {
@@ -48,7 +48,7 @@ impl Vm {
     fn is_blank(self, o: Gc<Object>) -> bool {
         if o.kind() != ARRAY || self.shapes.indexed_protos { return false }
         if o.is_sparse() { return o.sparse().bits == self.shapes.blank.bits }
-        if o.element(0).get() != EMPTY { return false }
+        if o.element_get(0) != EMPTY { return false }
         for v in o.values() { if v != EMPTY { return false } }
         true
     }
@@ -76,7 +76,7 @@ fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
     let out = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
     var end = out.bits +% n
     for i in (0..o.extent().len).rev() {
-        let v = o.element(i).get()
+        let v = o.element_get(i)
         if v.is_int() {
             end = put_int_before(end +% 16, v.to_int()) -% 16
         } else if v.is_cell() {

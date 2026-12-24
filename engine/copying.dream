@@ -30,7 +30,7 @@ pub fn copy_data(mut vm: Vm, to: Gc<Object>, source: Value, left_out: [Value] = 
     let from = vm.to_object(source)?
     let keys = own_keys(mut vm, from)?
     for j in 0..keys.extent().len {
-        let key = Key { bits: keys.element(j).get().bits }
+        let key = Key { bits: keys.element_get(j).bits }
         if is_left_out(left_out, key) { continue }
         let Some(own) = vm.get_own(from, key)? else { continue }
         if own.attrs & ENUMERABLE == 0 { continue }
@@ -75,7 +75,7 @@ fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], f
     let entries = vm.shape_of(from).entries()
     for e in entries { if e.attrs & ACCESSOR != 0 && !(Key { bits: e.key }).is_private() { return false } }
     for j in 0..from.extent().len {
-        let v = from.element(j).get()
+        let v = from.element_get(j)
         let key = Key.of_index(j)
         if v == EMPTY || is_left_out(left_out, key) { continue }
         vm.create_data(to, key, v)?

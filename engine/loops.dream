@@ -9,7 +9,7 @@ use cursor.{
     ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_VALUES,
     STRING_POINTS, outcome_open
 }
-use frame.{Pc, Regs, Slot}
+use frame.{Pc, Regs, Slot, value_at}
 use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end,
@@ -81,7 +81,7 @@ pub fn op_iter_next() {
     if unlikely(o.has(SLOW_ELEMENTS)) { jump! { op_iter_next_slow } }
     let at = s.get(2).bits as u32
     if unlikely(at >= o.extent().len) { jump! { op_iter_next_slow } }
-    let v = o.element(at).get()
+    let v = o.element_get(at)
     if unlikely(v == EMPTY) { jump! { op_iter_next_slow } }
     r.set(i.a(), v)
     s.put(2, Value { bits: t | (at +% 1) as u64 })
@@ -104,7 +104,7 @@ fn array_item(mut vm: Vm, it: Gc<Cursor>, at: u64, t: u64) -> Value {
     let n = if likely(o.kind() == ARRAY) { o.extent().len } else { arguments_shown(vm, o) }
     if o.has(SLOW_ELEMENTS) || at >= n as u64 { return DONE }
     if it.sub == ARRAY_KEYS { return Value { bits: t | at } }
-    let v = o.element(at as u32).get()
+    let v = o.element_get(at as u32)
     if v == EMPTY || it.sub == ARRAY_VALUES { return v }
     if pair_quick(mut vm, Value { bits: t | at }, v) is Some(o) { o.value() } else { DONE }
 }
@@ -184,8 +184,8 @@ pub fn op_iter_result() {
     if v.bits & m == 0 {
         let shape = shape_in(v)
         let seen = vm.iteration.results[shape as usize % 4]
-        if likely(seen as u32 == shape && Slot { at: v.bits +% (seen >> 48) }.get() == FALSE) {
-            r.set(i.a(), Slot { at: v.bits +% (seen >> 32 & 0xffff) }.get())
+        if likely(seen as u32 == shape && value_at(v.bits, seen >> 48) == FALSE) {
+            r.set(i.a(), value_at(v.bits, seen >> 32 & 0xffff))
             if i.bits & HOW != 0 { go! {} }
             let pc = pc.jump(i.far_c())
             go! {}

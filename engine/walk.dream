@@ -88,7 +88,7 @@ impl Vm {
     }
     @inline
     fn present(self, o: Gc<Object>, i: i64) -> Value {
-        if likely(o.is_dense()) && i < o.count() { o.element(i as u32).get() } else { EMPTY }
+        if likely(o.is_dense()) && i < o.count() { o.element_get(i as u32) } else { EMPTY }
     }
     @inline
     pub fn element_read(mut self, o: Gc<Object>, i: i64) -> Value
@@ -187,7 +187,7 @@ impl Holes {
         if from >= limit || is_index_special(o.kind()) || !vm.bare_above(o) { return hole }
         if !o.is_sparse() {
             let n = min(limit, o.count())
-            for i in from..n { if o.element(i as u32).get() != EMPTY { return i - 1 } }
+            for i in from..n { if o.element_get(i as u32) != EMPTY { return i - 1 } }
             return limit - 1
         }
         if !self.renew(mut vm, o.sparse())? { return hole }
@@ -207,7 +207,7 @@ impl Holes {
         }
         if !o.is_sparse() {
             for i in (0..min(hole, o.count())).rev() {
-                if o.element(i as u32).get() != EMPTY { return i + 1 }
+                if o.element_get(i as u32) != EMPTY { return i + 1 }
             }
             return 0
         }
@@ -254,12 +254,12 @@ impl Vm {
             moved.insert(i as u32, e.value, e.attrs)
             len = max(len, i + 1)
         }
-        o.element(0).set(moved.value())
+        o.element_put(0, moved.value())
         if o.kind() == ARRAY { o.extent().now().len = len as u32 }
         barrier_cell(mut self, o.cell())
         for i in 0..beyond.extent().len / 2 {
-            let at = self.to_length(beyond.element(i * 2).get())?
-            self.element_write_at(o, at, beyond.element(i * 2 + 1).get())?
+            let at = self.to_length(beyond.element_get(i * 2))?
+            self.element_write_at(o, at, beyond.element_get(i * 2 + 1))?
         }
     }
     pub fn sparse_reverse(mut self, o: Gc<Object>, len: i64)
@@ -273,7 +273,7 @@ impl Vm {
             let to = if i < len { len - 1 - i } else { i }
             turned.insert(to as u32, e.value, e.attrs)
         }
-        o.element(0).set(turned.value())
+        o.element_put(0, turned.value())
         barrier_cell(mut self, o.cell())
     }
 }

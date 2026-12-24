@@ -59,6 +59,10 @@ impl Gc<Object> {
         Slot { at: Regs { at: self.it().bf as u64 }.above(i as u64).at }
     }
     @inline
+    pub fn element_get(self, i: u32) -> Value { Regs { at: self.it().bf as u64 }.pick(i as u64) }
+    @inline
+    pub fn element_put(self, i: u32, v: Value) { Regs { at: self.it().bf as u64 }.put(i as u64, v) }
+    @inline
     pub fn slot(self, n: u32) -> Slot {
         let held = self.it().cell.aux as u32
         if likely(n < held) { return Slot { at: self.bits +% 16 +% n as u64 *% 8 } }
@@ -67,7 +71,7 @@ impl Gc<Object> {
     @inline
     pub fn is_sparse(self) -> bool { self.extent().cap & SPARSE_CAP != 0 }
     @inline
-    pub fn sparse(self) -> Gc<Sparse> { Gc.at(self.element(0).get().bits) }
+    pub fn sparse(self) -> Gc<Sparse> { Gc.at(self.element_get(0).bits) }
     @inline
     pub fn has(self, flags: u8) -> bool { self.it().cell.flags & flags != 0 }
     @inline
@@ -99,7 +103,7 @@ impl Gc<Object> {
     }
     fn live_elements(self) -> usize {
         var live = 0usize
-        for i in 0..self.extent().len { if !self.element(i).get().is_empty() { live += 1 } }
+        for i in 0..self.extent().len { if !self.element_get(i).is_empty() { live += 1 } }
         live
     }
     @inline
@@ -240,7 +244,7 @@ impl Vm {
             }
             self.elements_reserve(a, n as usize + 1, false)?
         }
-        a.element(n).set(v)
+        a.element_put(n, v)
         a.extent().now().len = n + 1
         barrier(mut self, a.cell(), v)
     }
@@ -278,7 +282,7 @@ impl Vm {
         var fresh = self.storage_new(ool, elements)?
         copy_slots(fresh.bf, o.it().bf as u64, min(held, ool))
         if cap & SPARSE_CAP != 0 {
-            Slot { at: fresh.bf }.set(o.element(0).get())
+            Slot { at: fresh.bf }.set(o.element_get(0))
             fresh.cap = SPARSE_CAP
         } else if len > 0 {
             memory_copy(fresh.bf as usize, o.it().bf, len as usize * 8)
@@ -398,7 +402,7 @@ impl Vm {
         var fresh = self.storage_new(want, if sparse { 1 } else { len as usize })?
         let d = self.dictionary_compact(s)?
         if sparse {
-            Slot { at: fresh.bf }.set(o.element(0).get())
+            Slot { at: fresh.bf }.set(o.element_get(0))
             fresh.cap = SPARSE_CAP
         } else {
             memory_copy(fresh.bf as usize, o.it().bf, len as usize * 8)
@@ -406,7 +410,7 @@ impl Vm {
         self.storage_put(o, fresh, len)
         self.set_shape(o, d)
         for i in 0..o.it().cell.aux as u32 { o.slot(i).set(EMPTY) }
-        for i in 0..n { o.slot(i).set(live.element(i).get()) }
+        for i in 0..n { o.slot(i).set(live.element_get(i)) }
         d
     }
 
@@ -419,7 +423,7 @@ impl Vm {
     @inline
     pub fn element_find(self, o: Gc<Object>, i: u32) -> Element? {
         if unlikely(o.is_sparse()) { return self.sparse_element(o, i) }
-        if i >= o.extent().len || o.element(i).get().is_empty() { return None }
+        if i >= o.extent().len || o.element_get(i).is_empty() { return None }
         let attrs = if o.has(SLOW_ELEMENTS) { self.elements_attrs(o) } else { PLAIN }
         Some(Element { at: o.element(i), attrs })
     }
@@ -447,7 +451,7 @@ impl Vm {
                     o.clear(len as u32, i)
                     o.extent().now().len = i + 1
                 }
-                o.element(i).set(v)
+                o.element_put(i, v)
                 barrier(mut self, o.cell(), v)
                 return
             }
@@ -468,7 +472,7 @@ impl Vm {
                 if e.state == SPARSE_LIVE { bigger.insert(e.index, e.value, e.attrs) }
             }
             s = bigger
-            o.element(0).set(s.value())
+            o.element_put(0, s.value())
         }
         s.insert(i, v, attrs)
         barrier_cell(mut self, o.cell())
@@ -480,7 +484,7 @@ impl Vm {
         if self.shapes.blank.is_none() { self.shapes.blank = sparse_new(mut self, 1)?.link() }
         let a = self.array_new(0, 1)?
         a.extent().write(Extent { len, cap: SPARSE_CAP })
-        a.element(0).set(Value { bits: self.shapes.blank.bits })
+        a.element_put(0, Value { bits: self.shapes.blank.bits })
         a.mark(SLOW_ELEMENTS)
         a
     }
@@ -503,7 +507,7 @@ impl Vm {
         let s = sparse_new(mut self, (o.live_elements() as u32 + 2) * 2)?
         let attrs = self.elements_attrs(o)
         for i in 0..n {
-            let v = o.element(i).get()
+            let v = o.element_get(i)
             if !v.is_empty() { s.insert(i, v, attrs) }
         }
         let ool = self.ool_held(o)
@@ -551,7 +555,7 @@ impl Vm {
     pub fn element_remove(mut self, o: Gc<Object>, i: u32) {
         o.unmap(i)
         if !o.is_sparse() {
-            o.element(i).set(EMPTY)
+            o.element_put(i, EMPTY)
             return
         }
         let s = o.sparse()
@@ -589,7 +593,7 @@ impl Vm {
         if n < len {
             if shape.has(SHAPE_SEALED) {
                 var i = len
-                while i > n && o.element(i - 1).get().is_empty() { i -= 1 }
+                while i > n && o.element_get(i - 1).is_empty() { i -= 1 }
                 o.extent().now().len = i
                 return i == n
             }

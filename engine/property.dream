@@ -5,7 +5,7 @@ use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
 use elements.EPOCH_SPENT
-use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of}
+use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
 use gc.{barrier, barrier_at, gc_remember, tenure}
 use interp.{from_double, op_barrier}
@@ -328,7 +328,7 @@ pub fn get_prop_inline<const COPY: usize>() {
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
-    r.set(i.target(), Slot { at: v.bits +% (ic >> 32) }.get())
+    r.set(i.target(), value_at(v.bits, ic >> 32))
     let pc = pc.on(2)
     go! {}
 }
@@ -340,7 +340,7 @@ pub fn get_prop_ool<const COPY: usize>() {
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    r.set(i.target(), Slot { at: o.bf as u64 +% (ic as i64 >> 32) as u64 }.get())
+    r.set(i.target(), value_at(o.bf as u64, (ic as i64 >> 32) as u64))
     let pc = pc.on(2)
     go! {}
 }
@@ -604,7 +604,7 @@ pub fn op_set_prop_inline() {
     let head = Gc<u64>.at(v.bits).it()
     let ic = pc.word(0)
     if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
-    Slot { at: v.bits +% (ic >> 32) }.set(r.get(i.b()))
+    value_put(v.bits, ic >> 32, r.get(i.b()))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -621,7 +621,7 @@ pub fn op_set_prop_ool() {
     let ic = pc.word(0)
     if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    Slot { at: o.bf as u64 +% (ic as i64 >> 32) as u64 }.set(r.get(i.b()))
+    value_put(o.bf as u64, (ic as i64 >> 32) as u64, r.get(i.b()))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -1029,7 +1029,7 @@ pub fn op_get_elem_i() {
     if !is_quick_array(o) { jump! { op_get_fixed_other } }
     let n = i.c() as u32
     if n >= o.extent().len { jump! { op_get_elem_absent } }
-    let e = o.element(n).get()
+    let e = o.element_get(n)
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
     r.set(i.target(), e)
     go! {}
@@ -1068,8 +1068,8 @@ fn op_get_elem_other() {
                 go! {}
             }
         } else if kind >= OBJECT && !o.has(SLOW_ELEMENTS) {
-            if n < o.extent().len && o.element(n).get() != EMPTY {
-                r.set(i.a(), o.element(n).get())
+            if n < o.extent().len && o.element_get(n) != EMPTY {
+                r.set(i.a(), o.element_get(n))
                 go! {}
             }
             if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
@@ -1163,7 +1163,7 @@ pub fn get_index(mut vm: Vm, v: Value, n: i64) -> Value
 {
     if v.object() is Some(o) && n >= 0 && n < 0xffff_ffff {
         if !o.has(SLOW_ELEMENTS) && n as u32 < o.extent().len {
-            let e = o.element(n as u32).get()
+            let e = o.element_get(n as u32)
             if e != EMPTY { return e }
         }
         if o.kind() == ARRAY && !vm.shapes.indexed_protos && !o.has(SLOW_ELEMENTS) {
@@ -1203,11 +1203,10 @@ pub fn op_set_elem<const FIXED: bool>() {
     }
     let n = x.bits as u32
     if unlikely(n >= o.extent().len) { jump! { op_set_elem_append } }
-    let slot = o.element(n)
-    if unlikely(slot.get() == EMPTY) { jump! { op_set_elem_append } }
-    slot.set(r.get(i.c()))
+    if unlikely(o.element_get(n) == EMPTY) { jump! { op_set_elem_append } }
+    o.element_put(n, r.get(i.c()))
     if unlikely(head & BLACK_BIT != 0) {
-        let (i, k) = (Ins { bits: v.bits }, Regs { at: slot.at })
+        let (i, k) = (Ins { bits: v.bits }, Regs { at: o.element(n).at })
         jump! { op_barrier_at }
     }
     go! {}
@@ -1239,7 +1238,7 @@ fn op_set_elem_append() {
     {
         jump! { op_set_elem_slow }
     }
-    o.element(n).set(r.get(i.c()))
+    o.element_put(n, r.get(i.c()))
     extent.now().len = max(extent.len, n + 1)
     if unlikely(o.cell.gc & GC_BLACK != 0) {
         let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
@@ -1257,8 +1256,8 @@ fn op_set_elem_other() {
     if o.kind() < OBJECT { jump! { op_set_elem_slow } }
     if x.bits >= t && !o.has(SLOW_ELEMENTS) {
         let n = x.to_int() as u32
-        if n < o.extent().len && o.element(n).get() != EMPTY {
-            o.element(n).set(v)
+        if n < o.extent().len && o.element_get(n) != EMPTY {
+            o.element_put(n, v)
             if unlikely(o.cell.gc & GC_BLACK != 0) {
                 let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
                 jump! { op_barrier_at }

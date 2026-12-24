@@ -107,12 +107,12 @@ fn by_text(mut vm: Vm, a: Gc<Object>, n: usize)
     if !(kind_of(values) is Strings) {
         texts = vm.array_new(0, n as u32)?
         for i in 0..n as u32 {
-            let s = vm.to_text(original.element(i).get())?
+            let s = vm.to_text(original.element_get(i))?
             vm.array_push(texts, s.value())?
         }
     }
     let order = sort_texts(mut vm, texts)?
-    for i in 0..n { a.element(i as u32).set(original.element(order.read(i)).get()) }
+    for i in 0..n { a.element_put(i as u32, original.element_get(order.read(i))) }
     barrier_moved(mut vm, a.cell())
 }
 
@@ -163,7 +163,7 @@ pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
         invariant 0 <= i
         decreases n - i
     {
-        vm.element_write_at(o, i, held.element(i as u32).get())?
+        vm.element_write_at(o, i, held.element_get(i as u32))?
         i += 1
     }
     var tail = Holes {}

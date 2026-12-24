@@ -116,9 +116,9 @@ fn pop(list: Gc<Object>) -> Resource? {
     let n = list.extent().len
     if n < SLOTS { return None }
     let at = n - SLOTS
-    let kind = list.element(at).get().to_int()
-    let x = Resource { kind, value: list.element(at + 1).get(), method: list.element(at + 2).get() }
-    for i in at..n { list.element(i).set(EMPTY) }
+    let kind = list.element_get(at).to_int()
+    let x = Resource { kind, value: list.element_get(at + 1), method: list.element_get(at + 2) }
+    for i in at..n { list.element_put(i, EMPTY) }
     list.extent().now().len = at
     Some(x)
 }
@@ -387,7 +387,7 @@ fn using_step(mut vm: Vm, i: Ins, r: Regs) -> i64
         let n = list.extent().len
         let waits = s.get(2).to_int()
         if waits == NEEDED &&
-            (n < SLOTS || list.element(n - SLOTS).get() == Value.int(METHOD_SYNC))
+            (n < SLOTS || list.element_get(n - SLOTS) == Value.int(METHOD_SYNC))
         {
             s.put(2, Value.int(NO_AWAIT))
             r.set(i.b(), UNDEFINED)

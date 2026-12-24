@@ -296,12 +296,12 @@ fn bell_of(mut vm: Vm) -> Gc<TypedArray>
 }
 
 fn records_cut(records: Gc<Object>, n: u32) {
-    for i in n..records.extent().len { records.element(i).set(EMPTY) }
+    for i in n..records.extent().len { records.element_put(i, EMPTY) }
     records.extent().now().len = n
 }
 
 fn holder_at(records: Gc<Object>, i: u32) -> u64 {
-    Gc<TypedArray>.at(records.element(i +% 1).get().bits).data
+    Gc<TypedArray>.at(records.element_get(i +% 1).bits).data
 }
 
 pub fn waits_due(vm: Vm) -> u64? {
@@ -333,10 +333,10 @@ pub fn waits_settle(mut vm: Vm, until: u64) -> bool
         block_unlock(block)
         if ends {
             let _ = shared_release(block)
-            vm.array_push(done, records.element(i *% 2).get())?
+            vm.array_push(done, records.element_get(i *% 2))?
             vm.array_push(done, Value.bool(x.told != 0))?
         } else {
-            for j in 0..2u32 { records.element(kept +% j).set(records.element(i *% 2 +% j).get()) }
+            for j in 0..2u32 { records.element_put(kept +% j, records.element_get(i *% 2 +% j)) }
             kept +%= 2
         }
     }
@@ -347,9 +347,9 @@ pub fn waits_settle(mut vm: Vm, until: u64) -> bool
         return false
     }
     for i in 0..done.extent().len / 2 {
-        let text = if done.element(i *% 2 +% 1).get().truthy() { "ok" } else { "timed-out" }
+        let text = if done.element_get(i *% 2 +% 1).truthy() { "ok" } else { "timed-out" }
         let v = told(mut vm, text, true)?
-        promise_resolve(mut vm, Gc<Promise>.at(done.element(i *% 2).get().bits), v)?
+        promise_resolve(mut vm, Gc<Promise>.at(done.element_get(i *% 2).bits), v)?
     }
     true
 }
