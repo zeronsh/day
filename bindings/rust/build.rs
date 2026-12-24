@@ -85,19 +85,29 @@ fn sha256(bytes: &[u8]) -> String {
     state.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-fn source_hash(root: &Path) -> Option<String> {
+fn sources(root: &Path, engine: &str) -> Option<Vec<String>> {
+    let (dirs, kinds): (&[&str], &[&str]) = if engine == "dream" { (&["engine"], &["c", "data", "dream", "h"]) } else { (&["lib", "src"], &["odin"]) };
+    let mut files = Vec::new();
+    for dir in dirs {
+        let names = std::fs::read_dir(root.join(dir)).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        files.extend(names.filter(|name| name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && kinds.contains(&kind))).map(|name| format!("{dir}/{name}")));
+    }
+    files.sort();
+    Some(files)
+}
+
+fn source_hash(root: &Path, engine: &str) -> Option<String> {
     let mut lines = String::new();
-    for dir in ["lib", "src"] {
-        let mut files: Vec<_> = std::fs::read_dir(root.join(dir)).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
-        files.retain(|name| name.ends_with(".odin"));
-        files.sort();
-        for name in files {
-            let mut text = std::fs::read(root.join(dir).join(&name)).ok()?;
-            text.retain(|&byte| byte != b'\r');
-            lines += &format!("{dir}/{name} {}\n", sha256(&text));
-        }
+    for file in sources(root, engine)? {
+        let mut text = std::fs::read(root.join(&file)).ok()?;
+        text.retain(|&byte| byte != b'\r');
+        lines += &format!("{file} {}\n", sha256(&text));
     }
     Some(sha256(lines.as_bytes()))
+}
+
+fn prebuilt(name: &str) -> Option<&'static str> {
+    include_str!("prebuilt.txt").lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
 }
 
 fn platform() -> Option<&'static str> {
@@ -114,24 +124,37 @@ fn platform() -> Option<&'static str> {
     })
 }
 
-fn download(root: &Path, target: &str) -> Result<PathBuf, String> {
-    let list = include_str!("prebuilt.txt");
-    let find = |name: &str| list.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
+fn download(root: &Path, engine: &str, target: &str) -> Result<PathBuf, String> {
     let platform = platform().ok_or_else(|| format!("There is no prebuilt library for {target}."))?;
-    let sum = find(platform).ok_or_else(|| format!("This version has no prebuilt library for {target}."))?;
-    if source_hash(root).as_deref() != find("source") {
+    if prebuilt("engine").unwrap_or("odin") != engine {
+        return Err(format!("This version has no prebuilt library of the engine in {engine}."));
+    }
+    let parts = match prebuilt(platform) {
+        Some(sum) => vec![("libday.a", format!("libday-{platform}.a"), sum)],
+        None => ["lib", "dll"].iter().filter_map(|kind| Some((if *kind == "lib" { "day.lib" } else { "day.dll" }, format!("libday-{platform}.{kind}"), prebuilt(&format!("{platform}.{kind}"))?))).collect(),
+    };
+    if parts.is_empty() {
+        return Err(format!("This version has no prebuilt library for {target}."));
+    }
+    if source_hash(root, engine).as_deref() != prebuilt("source") {
         return Err("The engine source differs from the last release, so its prebuilt library does not fit.".into());
     }
-    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("prebuilt");
-    let file = dir.join("libday.a");
-    let good = || std::fs::read(&file).is_ok_and(|bytes| sha256(&bytes) == sum);
-    if good() {
-        return Ok(dir);
-    }
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("prebuilt-{engine}"));
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for (name, asset, sum) in parts {
+        fetch(&dir.join(name), &asset, sum)?;
+    }
+    Ok(dir)
+}
+
+fn fetch(file: &Path, asset: &str, sum: &str) -> Result<(), String> {
+    let good = || std::fs::read(file).is_ok_and(|bytes| sha256(&bytes) == sum);
+    if good() {
+        return Ok(());
+    }
     let base = env::var("DAY_DOWNLOAD").unwrap_or_else(|_| format!("https://github.com/zeronsh/day/releases/download/v{}", env!("CARGO_PKG_VERSION")));
-    let url = format!("{base}/libday-{platform}.a");
-    let said = match Command::new("curl").args(["-sSfL", "--retry", "3", "-o"]).arg(&file).arg(&url).output() {
+    let url = format!("{base}/{asset}");
+    let said = match Command::new("curl").args(["-sSfL", "--retry", "3", "-o"]).arg(file).arg(&url).output() {
         Ok(output) if output.status.success() => None,
         Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_string()),
         Err(error) => Some(format!("curl did not start: {error}")),
@@ -140,10 +163,10 @@ fn download(root: &Path, target: &str) -> Result<PathBuf, String> {
         return Err(format!("Downloading {url} failed: {said}"));
     }
     if !good() {
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(file);
         return Err(format!("{url} does not match its checksum."));
     }
-    Ok(dir)
+    Ok(())
 }
 
 fn baseline(os: &str, arch: &str) -> &'static str {
@@ -160,6 +183,8 @@ fn main() {
     println!("cargo::rerun-if-env-changed=DAY_CPU");
     println!("cargo::rerun-if-env-changed=DAY_DOWNLOAD");
     println!("cargo::rerun-if-env-changed=DAY_FROM_SOURCE");
+    println!("cargo::rerun-if-env-changed=DAY_ENGINE");
+    println!("cargo::rerun-if-env-changed=DREAM");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=prebuilt.txt");
     if env::var_os("CARGO_CFG_MIRI").is_some() {
@@ -176,14 +201,20 @@ fn main() {
     if !root.join("build.sh").is_file() {
         fail(format!("{} is not the Day repository.\nSet DAY_LIB_DIR to a directory with libday.a.", root.display()));
     }
-    for path in ["src", "lib", "build.sh"] {
+    let engine = env::var("DAY_ENGINE").unwrap_or_else(|_| prebuilt("engine").unwrap_or("odin").into());
+    let watched = match &*engine {
+        "odin" => vec!["src".into(), "lib".into()],
+        "dream" => sources(&root, &engine).unwrap_or_default().into_iter().chain(["engine/build.sh".into(), "engine/objects.sh".into()]).collect(),
+        other => fail(format!("DAY_ENGINE is {other:?}, it has to be odin or dream")),
+    };
+    for path in watched.iter().map(String::as_str).chain(["build.sh"]) {
         println!("cargo::rerun-if-changed={}", root.join(path).display());
     }
     let own = ["DAY_FROM_SOURCE", "DAY_LIB_MODE", "DAY_CPU"].iter().any(|name| env::var_os(name).is_some());
     let missing = if own {
         "A build from source was asked for.".into()
     } else {
-        match download(&root, &get("TARGET")) {
+        match download(&root, &engine, &get("TARGET")) {
             Ok(dir) => return link(&dir),
             Err(reason) => reason,
         }
@@ -191,13 +222,18 @@ fn main() {
     if get("TARGET") != get("HOST") {
         fail(format!("{missing}\nFrom source, Day is built for the machine it is built on, not for {}.\nBuild it there with ./build.sh lib and set DAY_LIB_DIR to the directory with libday.a.", get("TARGET")));
     }
-    if !on_path("odin") {
-        fail(format!("{missing}\nBuilding it from source needs `odin` on PATH, from https://odin-lang.org.\nOr set DAY_LIB_DIR to a directory with a libday.a."));
+    let (compiler, from) = if engine == "dream" { (env::var("DREAM").unwrap_or_else(|_| "dream".into()), "") } else { ("odin".into(), ", from https://odin-lang.org") };
+    if !on_path(&compiler) {
+        fail(format!("{missing}\nBuilding it from source needs `{compiler}` on PATH{from}.\nOr set DAY_LIB_DIR to a directory with a libday.a."));
     }
     let mode = env::var("DAY_LIB_MODE").unwrap_or_else(|_| "lib".into());
-    let cpu = env::var("DAY_CPU").unwrap_or_else(|_| baseline(&get("CARGO_CFG_TARGET_OS"), &get("CARGO_CFG_TARGET_ARCH")).into());
     let out = Path::new(&get("OUT_DIR")).join("day");
-    match Command::new("sh").arg("build.sh").arg(&mode).arg(&out).env("DAY_CPU", cpu).current_dir(&root).output() {
+    let mut build = Command::new("sh");
+    build.arg("build.sh").arg(&mode).arg(&out).env("DAY_ENGINE", &engine).current_dir(&root);
+    if engine == "odin" && env::var_os("DAY_CPU").is_none() {
+        build.env("DAY_CPU", baseline(&get("CARGO_CFG_TARGET_OS"), &get("CARGO_CFG_TARGET_ARCH")));
+    }
+    match build.output() {
         Ok(output) if output.status.success() => link(&out),
         Ok(output) => fail(format!("./build.sh {mode} failed:\n{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))),
         Err(error) => fail(format!("./build.sh {mode} did not start: {error}")),
