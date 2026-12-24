@@ -47,7 +47,10 @@ fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
     }
     let next = vm.shape_at(vm.above.filled)
     let wide = ool_cap_for(next, next.slots)
-    if wide != 0 { vm.storage_grow(to, wide, to.extent().cap as usize)? }
+    if wide != 0 {
+        let elements = if to.is_sparse() { 1 } else { to.extent().cap as usize }
+        vm.storage_grow(to, wide, elements)?
+    }
     vm.set_shape(to, next)
     if next.cell.aux == s.cell.aux {
         let held = min(s.slots, s.cell.aux as u32)
