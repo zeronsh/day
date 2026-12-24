@@ -5,7 +5,10 @@ use compiler.generate
 use parser.{Form, Goal, Options, parse}
 use pool.Index
 use resolve.{EnvId, Resolver, World}
-use unit.{ARROW, ASYNC, Constant, Function, GENERATOR, LAZY, METHOD, NONE, STRICT, Unit, Upvalue}
+use unit.{
+    ARROW, ASYNC, Constant, Free, Function, GENERATOR, LAZY, METHOD, NONE, STRICT, Told, Unit,
+    Upvalue
+}
 
 const STACK: usize = 4194304
 
@@ -114,6 +117,14 @@ fn difference(a: Compiled, f: Function, b: Compiled, g: Function) -> str
     ""
 }
 
+fn told_put(mut told: Told, made: Compiled, c: Constant) -> Constant
+    needs Alloc
+{
+    if !c.is_text() { return c }
+    told.bytes.extend(made.text(c.index()))
+    told.end()
+}
+
 struct Report {
     waited: usize = 0
     depth: usize = 0
@@ -136,7 +147,12 @@ fn check(
         if f.flags & LAZY == 0 { continue }
         report.waited += 1
         let w = lazy.unit.waiting[f.body as usize]
-        let text_of = |c: Constant| lazy.text(c.index()).to_vec()
+        var told = Told {}
+        var free: Vec<Free> = []
+        for x in lazy.unit.free_of(w) {
+            let name = told_put(mut told, lazy, x.name)
+            free.push(Free { ..x, name, value: told_put(mut told, lazy, x.value) })
+        }
         let inside = Inside {
             form: Form {
                 kind: if f.flags & ARROW != 0 {
@@ -157,12 +173,12 @@ fn check(
                 end: f.end
             }
             host: HOSTS[w.host as usize]
-            free: lazy.unit.free_of(w)
+            free
             upvalues: lazy.unit.upvalues_of(f).len
             known: words[w.known.from as usize..w.known.to as usize]
         }
         let name = str.from_utf8(lazy.text(f.name.index())) else { "?" }
-        let made = compile_waiting(text, inside, text_of, STACK) catch {
+        let made = compile_waiting(text, inside, told, STACK) catch {
             e => {
                 let why = str.from_utf8(e.message) else { "?" }
                 return Some("{name} at {f.start}: refused {e.pos} {why}")
