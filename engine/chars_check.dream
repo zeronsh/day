@@ -112,17 +112,21 @@ fn agree_padded(a: [u16], b: [u16], from: usize)
     needs Alloc
 {
     var (e, f) = (bytes_of(a), bytes_of(b))
+    var (g, h) = (a.to_vec(), b.to_vec())
     for i in 0..32usize {
-        e.push(if i < b.len { b[i] as u8 } else { 97 })
-        f.push(if i < a.len { a[i] as u8 } else { 98 })
+        g.push(if i < b.len { b[i] } else { 97 })
+        h.push(if i < a.len { a[i] } else { 98 })
+        e.push(g[a.len + i] as u8)
+        f.push(h[b.len + i] as u8)
     }
     let (c, d) = (Narrow(e[..a.len]), Narrow(f[..b.len]))
-    agree(Wide(a), Wide(b), from)
-    agree(c, Wide(b), from)
-    agree(Wide(a), d, from)
+    let (x, y) = (Wide(g[..a.len]), Wide(h[..b.len]))
+    agree(x, y, from)
+    agree(c, y, from)
+    agree(x, d, from)
     agree(c, d, from)
-    agree(Wide(b), c, from)
-    agree(d, Wide(a), from)
+    agree(y, c, from)
+    agree(d, x, from)
 }
 
 test "long texts with rare letters agree" {

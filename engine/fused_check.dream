@@ -6,7 +6,7 @@ use compile.bytes_of
 use interp.EXP
 use layout.{ARRAY, ERROR, OBJECT, Thrown}
 use load.load_made
-use names.{FIRST_OWN, Names, hash_bytes}
+use names.{Names, hash_bytes}
 use onlooker.{audit, onlooker_open}
 use peephole.{Arrivals, fuse_pairs, peephole}
 use realm.realm_open
@@ -382,18 +382,21 @@ fn ran(mut vm: Vm, p: Program, fused: bool) -> Vec<Told>
     out
 }
 
+const WORDS: [str; 4] = ["x", "y", "length", "7 of them"]
+
 fn names_of() -> Names
     needs Alloc
 {
     var names = Names.new([])
-    for name in ["x", "y", "length", "7 of them"] { let _ = names.intern(name.bytes()) }
+    for name in WORDS { let _ = names.intern(name.bytes()) }
     names
 }
 
 fn atoms() -> Vec<Constant>
     needs Alloc
 {
-    (0..4u32).map(|i| Constant.of(Atom, FIRST_OWN + i)).collect()
+    var names = names_of()
+    WORDS.iter().map(|name| Constant.of(Atom, names.intern(name.bytes()).at)).collect()
 }
 
 fn to_int(f: f64) -> i32 {
