@@ -1,6 +1,6 @@
 use base64.hex_value
 use chars.Chars.Narrow
-use near.{look, peek}
+use near.{load_at, look, peek, place}
 use number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
 
@@ -300,27 +300,24 @@ pub fn number(text: [u8], from: usize) -> (Number, usize)
 {
     let minus = text[from] as u32 == 45
     if minus && from + 1 == text.len { fail End }
-    number_at(text, from, from + minus as usize, minus)?
-}
-
-@noinline
-fn number_at(text: [u8], from: usize, start: usize, minus: bool) -> (Number, usize)
-    requires from <= start && start < text.len
-    ensures from < result.1 && result.1 <= text.len
-    fails JsonError
-{
-    if unlikely(text.len - start < 8) { return number_rest(text, from, start, start)? }
-    let word = text.read<u64>(start) ^ ZEROS
+    let start = from + minus as usize
+    let beyond = 64 - min(text.len - start, 8) as u32 * 8
+    let word = (load_at<u64>(place(text) +% start as u64) << beyond >> beyond) ^ ZEROS
     let count = other_places(word).trailing_zeros() / 8
     if unlikely(count == 0) { fail Token(start) }
-    let end = start + count as usize
+    let end = min(start + count as usize, text.len)
     let next = at(text, end)
-    if unlikely(count == 8 || next | 32 == 101 || word & 0xff == 0 && (count > 1 || minus)) {
+    if unlikely(count == 8 || word & 0xff == 0 && (count > 1 || minus)) {
         return number_rest(text, from, start, start)?
     }
     let value = eight_value(word << 64 - count * 8)
-    if next == 46 {
-        if places_read(text, end + 1, value, DIGITS_MOST - count as usize) is Some((size, end)) {
+    if next == 46 || next | 32 == 101 {
+        let read = if next == 46 {
+            places_read(text, end + 1, value, DIGITS_MOST - count as usize)
+        } else {
+            powered(text, end, value, 0)
+        }
+        if read is Some((size, end)) {
             return (settled(if minus { -size } else { size }), end)
         }
         return number_rest(text, from, start, end)?
@@ -381,11 +378,32 @@ fn places_read(text: [u8], from: usize, whole: u64, most: usize) -> (f64, usize)
         let scale = TENS[count as usize] as u64
         if count > 0 { value = value *% scale +% eight_value(word << 64 - count * 8) }
         i += count as usize
-        if i == from || i - from > most || at(text, i) | 32 == 101 { return None }
+        if i == from || i - from > most { return None }
+        if at(text, i) | 32 == 101 { return powered(text, i, value, (i - from) as i32) }
         if likely(i - from < 8) { return Some((value as i64 as f64 / scale as i64 as f64, i)) }
         return Some((decimal_to_f64(value, -((i - from) as i32)), i))
     }
     None
+}
+
+@noinline
+fn powered(text: [u8], from: usize, value: u64, places: i32) -> (f64, usize)?
+    requires from <= text.len
+    ensures result is Some(r) implies from < r.1 && r.1 <= text.len
+{
+    let sign = at(text, from + 1)
+    let first = from + 1 + (sign == 43 || sign == 45) as usize
+    var (i, by) = (first, 0i32)
+    while at(text, i) -% 48 <= 9
+        invariant first <= i && (i == first || i <= text.len)
+        decreases text.len -| i
+    {
+        if i - first == 4 { return None }
+        by = by *% 10 +% (at(text, i) -% 48) as i32
+        i += 1
+    }
+    if i == first { return None }
+    Some((decimal_to_f64(value, (if sign == 45 { -by } else { by }) -% places), i))
 }
 
 @inline

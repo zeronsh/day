@@ -2,7 +2,7 @@ use callback.{Callback, callback_open}
 use calls.{native_low, too_deep}
 use gc.barrier
 use json_parse.{Source, parsed, source_of, string_long}
-use json_text.{plain_end, skip}
+use json_text.{skip, string_scan}
 use key.{Key, NONE}
 use near.look
 use keys.{STRINGS, names_listed, names_noted, own_keys}
@@ -36,12 +36,8 @@ fn value_end(text: [u8], i: usize) -> usize {
     let c = unit(text, i)
     var end = i +| 1
     if c == b'"' as u32 {
-        loop {
-            end = plain_end(text, min(end, text.len))
-            if unit(text, end) != b'\\' as u32 { break }
-            end += 2
-        }
-        return end +| 1
+        let body = string_scan(text, min(end, text.len)) catch { _ => return text.len }
+        return body.end + 1
     }
     while end < text.len {
         let units: Simd<u8, 16> = look(text, end)
