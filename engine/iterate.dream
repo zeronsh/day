@@ -1,3 +1,4 @@
+use arguments.arguments_shown
 use builtin_generator.async_from_sync
 use calls.call
 use cursor.{ARRAY_VALUES, DONE, FAMILIES, SUBS, cursor_new, family_of, outcome_open}
@@ -6,7 +7,7 @@ use frame.{Regs, Slot}
 use gc.barrier_cell
 use key.Key
 use generator.generator_step
-use layout.{
+use layout.{ARGUMENTS, 
     ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction, Object,
     PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
 }
@@ -383,6 +384,7 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     let (wanted, following, above) = match cell.kind {
         STRING => (quick.STRING_VALUES, quick.STRING_NEXT, vm.protos.string_iterator)
         SET => (quick.SET_VALUES, quick.SET_NEXT, vm.protos.set_iterator)
+        ARGUMENTS => (quick.ARRAY_VALUES, quick.ARRAY_NEXT, vm.protos.array_iterator)
         _ => return false
     }
     let (iterator, next) = (vm.names.Symbol_iterator, vm.names.next)
@@ -392,6 +394,13 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     if !is_quick(to.get(), following) { return false }
     if cell.kind == STRING {
         array_extend_text(mut vm, list, Gc.at(v.bits), 0)?
+        return true
+    }
+    if cell.kind == ARGUMENTS {
+        let o: Gc<Object> = Gc.at(v.bits)
+        let n = arguments_shown(vm, o)
+        if n == 0 || vm.shapes.indexed_protos { return false }
+        array_extend(mut vm, list, Regs { at: o.element(0).at }, n)?
         return true
     }
     let set: Gc<Collection> = Gc.at(v.bits)

@@ -1,3 +1,4 @@
+use arguments.arguments_shown
 use bytecode.{Ins, Op}
 use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
 use cursor.{
@@ -96,7 +97,8 @@ fn text_unit(mut vm: Vm, s: Gc<Text>, at: u64) -> Value {
 @inline
 fn array_item(mut vm: Vm, it: Gc<Cursor>, at: u64, t: u64) -> Value {
     let o: Gc<Object> = Gc.at(it.a.bits)
-    if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) || at >= o.extent().len as u64 { return DONE }
+    let n = if likely(o.kind() == ARRAY) { o.extent().len } else { arguments_shown(vm, o) }
+    if o.has(SLOW_ELEMENTS) || at >= n as u64 { return DONE }
     if it.sub == ARRAY_KEYS { return Value { bits: t | at } }
     let v = o.element(at as u32).get()
     if v == EMPTY || it.sub == ARRAY_VALUES { return v }

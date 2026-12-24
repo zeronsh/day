@@ -1,3 +1,4 @@
+use arguments.arguments_shown
 use array_change.{
     array_copy_within, array_fill, array_pop, array_push, array_reverse, array_shift, array_slice,
     array_splice, array_to_reversed, array_to_spliced, array_unshift, array_with, snapshot
@@ -18,7 +19,7 @@ use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_ne
 use elements.DENSE_MOST
 use function.proto_from
 use iterate.{append_directly, iterate_append, iterate_close, iterate_next, iterate_open_with}
-use layout.{TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
+use layout.{ARRAY as ARRAY_KIND, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
 use native.{Member, arg, kept, key_named, method, same, species, tag}
 use property.get_known
 use quick
@@ -135,7 +136,8 @@ pub fn array_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     if it.a == UNDEFINED { return DONE }
     let o: Gc<Object> = Gc.at(it.a.bits)
     let i = it.index
-    if likely(it.sub == ARRAY_VALUES && o.is_dense() && i < o.count()) {
+    let shown = if likely(o.kind() == ARRAY_KIND) { o.count() } else { arguments_shown(vm, o) as i64 }
+    if likely(it.sub == ARRAY_VALUES && o.is_dense() && i < shown) {
         let v = o.element(i as u32).get()
         if likely(v != EMPTY) {
             it.now().index = i + 1

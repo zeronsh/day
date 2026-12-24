@@ -71,6 +71,16 @@ fn kit_open(mut vm: Vm)
 }
 
 @inline
+pub fn arguments_shown(vm: Vm, o: Gc<Object>) -> u32 {
+    if o.kind() != ARGUMENTS || o.has(SLOW_ELEMENTS) { return 0 }
+    let shape = o.cell.shape as u64
+    let known = vm.arguments.heads
+    if shape != known[0] % 0x1_0000_0000 && shape != known[1] % 0x1_0000_0000 { return 0 }
+    let n = o.to<Arguments>().length
+    if n.is_int() && n.bits as u32 <= o.extent().len { n.bits as u32 } else { 0 }
+}
+
+@inline
 fn arguments_write(vm: Vm, a: Gc<Arguments>, callee: Value, kind: u8, n: u64, mapped: u64) {
     a.now().length = Value.int(n as i32)
     a.now().iterator = vm.arguments.values

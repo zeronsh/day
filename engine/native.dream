@@ -205,7 +205,9 @@ pub fn shown_name(mut vm: Vm, key: Key, before: str = "") -> Gc<Text>
     let name = if key.is_symbol() {
         let open = text_of_bytes(mut vm, b"[")?
         let symbol: Gc<Symbol> = Gc.at(key.bits)
-        let Some(told) = symbol.desc.string() else { return vm.empty() }
+        let Some(told) = symbol.desc.string() else {
+            return text_of_bytes(mut vm, before.bytes())?
+        }
         let half = concat(mut vm, open, told)?
         let close = text_of_bytes(mut vm, b"]")?
         concat(mut vm, half, close)?
