@@ -761,15 +761,14 @@ fn replaced_far(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let text = vm.chars_near(s)?
     let wanted = vm.chars_near(p)?
     let Some(first) = text.find(wanted, 0) else { return s.value() }
+    let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
     if !all {
-        let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
         let made = try cb.element(mut vm, p.value(), first as i64, s.to())
         cb.close(mut vm)
         let put = vm.to_text(made?)?
         let more = vm.chars(put)?
         return spliced(mut vm, text, first, first + wanted.len(), more)?.value()
     }
-    let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
     let out = try woven(mut vm, Some(cb), text, wanted, Narrow(b""), first, all, s, p)
     cb.close(mut vm)
     out?.value()
