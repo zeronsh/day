@@ -184,8 +184,12 @@ fn op_set_private_other() {
         jump! { op_set_private_slow }
     }
     at_offset(Gc.at(v.bits), e.at as i64).set(r.get(pc.third(i)))
-    let (i, pc) = (Ins { bits: v.bits }, pc.on(2))
-    jump! { op_barrier }
+    let pc = pc.on(2)
+    if unlikely(Gc<u64>.at(v.bits).it() & BLACK_BIT != 0) {
+        let i = Ins { bits: v.bits }
+        jump! { op_barrier }
+    }
+    go! {}
 }
 
 @op

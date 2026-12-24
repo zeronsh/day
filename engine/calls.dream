@@ -367,13 +367,18 @@ fn op_new_other() {
     let f = c.above(4)
     let callee = c.get(0)
     if callee.bits & m != 0 { jump! { op_call_slow } }
-    let cell = callee_of(f).cell()
-    if cell.kind == NATIVE_FUNCTION && cell.flags & CONSTRUCTOR != 0 { jump! { op_new_native } }
-    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 || stack_low(vm, f) {
+    let from: Gc<Function> = Gc.at(callee.bits)
+    let cell = from.cell()
+    if cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
+    if cell.kind != FUNCTION {
+        if cell.kind == NATIVE_FUNCTION { jump! { op_new_native } }
         jump! { op_call_slow }
     }
-    let code = callee_of(f).code
-    if code.flags & DERIVED == 0 || pc.third(i) < code.nparams { jump! { op_new_first } }
+    if stack_low(vm, f) { jump! { op_call_slow } }
+    let code = from.code
+    if code.flags & DERIVED == 0 || (pc.third(i) as u64) < code.nparams as u64 {
+        jump! { op_new_first }
+    }
     f.set(0, EMPTY)
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
@@ -425,10 +430,11 @@ pub fn op_super_call() {
     let f = c.above(4)
     let (callee, target) = (c.get(0), c.get(4))
     if callee.bits & m != 0 { jump! { op_call_slow } }
-    let cell = callee_of(f).cell()
+    let from: Gc<Function> = Gc.at(callee.bits)
+    let cell = from.cell()
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
-    let code = callee_of(f).code
-    if (pc.third(i)) < code.nparams || stack_low(vm, f) { jump! { op_call_slow } }
+    let code = from.code
+    if (pc.third(i) as u64) < code.nparams as u64 || stack_low(vm, f) { jump! { op_call_slow } }
     if code.flags & DERIVED != 0 {
         f.set(0, EMPTY)
     } else {
@@ -503,8 +509,7 @@ pub fn op_super_ctor() {
 
 @op
 pub fn op_new_target() {
-    let site = Pc { at: r.link(3).bits }.site()
-    let made = site.op() is Some(New | NewSpread | SuperCall | SuperCallSpread)
+    let made = Pc { at: r.link(3).bits }.site().op_byte() -% Op.New as u8 <= 3
     r.set(i.target(), if made { vm.new_target } else { UNDEFINED })
     go! {}
 }
@@ -512,7 +517,7 @@ pub fn op_new_target() {
 @op
 pub fn op_ctor_return() {
     var v = r.get(pc.first(i))
-    if !v.is_object() {
+    if v.bits & m != 0 || v.is_empty() || Gc<Cell>.at(v.bits).kind < OBJECT {
         if v != UNDEFINED || !r.get(pc.second(i)).is_object() { jump! { op_ctor_return_wrong } }
         v = r.get(pc.second(i))
     }
@@ -894,6 +899,12 @@ pub fn closure_here(mut vm: Vm, r: Regs, n: u32) -> Gc<Function>
     let f = closure_new(mut vm, code)?
     closure_fill(f, code, parent, r)
     f
+}
+
+law calls_that_make_an_object_are_neighbours {
+    Op.NewSpread as u8 == Op.New as u8 + 1 &&
+        Op.SuperCall as u8 == Op.New as u8 + 2 &&
+        Op.SuperCallSpread as u8 == Op.New as u8 + 3
 }
 
 law calls_and_calls_with_a_receiver_are_neighbours { Op.CallThis as u8 == Op.Call as u8 + 1 }

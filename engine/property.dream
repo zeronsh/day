@@ -575,10 +575,17 @@ const PLAINLY: u32 = 0xff | CLASS_CTOR as u32 << 8
 @inline
 fn getter_ready(vm: Vm, f: Value, r: Regs, k: Regs, most: u16) -> Gc<Function>? {
     let c = f.cell()?
-    if kind_and_flags(c.to()) % 0x1_0000 & PLAINLY != FUNCTION as u32 { return None }
     let g: Gc<Function> = c.to()
-    if g.code.nparams > most || r.at +% k.link(1).bits > vm.stack_limit { return None }
+    if !(is_open! { g }) || g.code.nparams > most { return None }
     Some(g)
+}
+
+macro is_open(f: Tokens) -> Code {
+    let (vm, r, k) = (Code.ident("vm"), Code.ident("r"), Code.ident("k"))
+    quote {
+        kind_and_flags(Gc.at($f.bits)) & PLAINLY == FUNCTION as u32 &&
+            $r.at +% $k.link(1).bits <= $vm.stack_limit
+    }
 }
 
 @inline
@@ -606,7 +613,8 @@ pub fn op_get_prop_getter() {
         jump! { op_get_prop_mega_miss }
     }
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
-    let Some(f) = getter_ready(vm, getter, r, k, 0) else { jump! { op_call_getter } }
+    let f: Gc<Function> = Gc.at(getter.bits)
+    if getter.bits & m != 0 || !(is_open! { f }) || f.code.nparams != 0 { jump! { op_call_getter } }
     let (i, pc) = (Ins { bits: i.bits & 0xffff_0000 }, pc.on(2))
     let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
     let pc = f.code.start
@@ -697,7 +705,8 @@ pub fn op_set_prop_setter() {
         jump! { op_set_prop_slow }
     }
     let setter = accessor_at(Gc.at(v.bits), pc.word(1)).setter
-    let Some(f) = getter_ready(vm, setter, r, k, 1) else {
+    let f: Gc<Function> = Gc.at(setter.bits)
+    if setter.bits & m != 0 || !(is_open! { f }) || f.code.nparams > 1 {
         if setter.is_cell() && Gc<Cell>.at(setter.bits).kind == NATIVE_FUNCTION {
             jump! { op_call_native_setter }
         }
