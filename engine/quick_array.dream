@@ -1,10 +1,11 @@
 use bytecode.Ins
 use calls.op_call_instead
 use frame.{Regs, kind_and_flags}
-use layout.{ARRAY, Gc, IS_PROTO, NON_EXTENSIBLE, Object, PROXY, SLOW_ELEMENTS}
-use property.op_barrier_at
+use layout.{Thrown, ARRAY, Gc, IS_PROTO, NON_EXTENSIBLE, Object, PROXY, SLOW_ELEMENTS}
+use property.{grown_by, op_barrier_at}
 use std.cpu.unlikely
-use step.{go, jump, op}
+use step
+use step.{go, jump, op, slow_past}
 use value.{EMPTY, FALSE, TRUE, Value}
 use vm.Vm
 
@@ -23,9 +24,8 @@ pub fn op_array_push() {
     if head & (KINDS | FIXED) != ARRAY as u32 { jump! { op_call_instead } }
     let held = o.extent()
     let n = held.len
-    if unlikely(n as i32 >= held.cap as i32) || unlikely(vm.shapes.indexed_protos) {
-        jump! { op_call_instead }
-    }
+    if unlikely(vm.shapes.indexed_protos) { jump! { op_call_instead } }
+    if unlikely(n as i32 >= held.cap as i32) { jump! { op_push_grow } }
     let (x, grown) = (f.get(5), n +% 1)
     o.element_put(n, x)
     held.now().len = grown
@@ -33,6 +33,18 @@ pub fn op_array_push() {
     if unlikely(head & BLACK != 0) && x.bits & m == 0 { jump! { op_barrier_pushed } }
     let pc = pc.on(1)
     go! {}
+}
+
+@op
+@cold
+fn op_push_grow() { slow_past! { 1, pushed(mut vm, r.above(i.b() as u64 + 4)) } }
+
+fn pushed(mut vm: Vm, f: Regs) -> Value
+    fails Thrown
+{
+    let v = f.get(0)
+    grown_by(mut vm, v, f.get(1))?
+    Value.int(Gc<Object>.at(v.bits).extent().len as i32)
 }
 
 @op

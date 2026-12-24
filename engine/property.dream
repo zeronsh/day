@@ -1331,14 +1331,25 @@ fn op_set_elem_append() {
     let n = fixed_index(i, r).to_int() as u32
     let held = o.extent()
     let len = held.len
-    if n > len || n >= held.cap || o.has(NON_EXTENSIBLE | IS_PROTO) || vm.shapes.indexed_protos {
+    if n > len || o.has(NON_EXTENSIBLE | IS_PROTO) || vm.shapes.indexed_protos {
         jump! { op_set_elem_slow }
     }
+    if unlikely(n >= held.cap) { jump! { op_set_elem_grow } }
     let v = r.get(pc.third(i))
     o.element_put(n, v)
     held.now().len = if n == len { len +% 1 } else { len }
     if unlikely(o.cell.gc & GC_BLACK != 0) && v.bits & m == 0 { jump! { op_barrier_element } }
     go! {}
+}
+
+@op
+@cold
+fn op_set_elem_grow() { slow! { grown_by(mut vm, r.get(pc.first(i)), r.get(pc.third(i))) } }
+
+pub fn grown_by(mut vm: Vm, a: Value, v: Value)
+    fails Thrown
+{
+    vm.array_push(Gc.at(a.bits), v)?
 }
 
 @op
