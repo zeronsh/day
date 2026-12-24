@@ -154,7 +154,7 @@ pub fn iterate_direct(mut vm: Vm, iter: Value) -> Iterate
 }
 
 @cold
-pub fn not_iterable(mut vm: Vm, v: Value) -> Thrown { type_error(mut vm, "% is not iterable", v) }
+pub fn not_iterable(mut vm: Vm, v: Value) -> Thrown { type_error(mut vm, "%v is not iterable", v) }
 
 pub fn iterate_open(mut vm: Vm, iterable: Value) -> Iterate
     fails Thrown
@@ -207,7 +207,7 @@ pub fn iterate_open_async(mut vm: Vm, v: Value) -> Iterate
         let (iter, next) = async_from_sync(mut vm, it.iterator, it.next)?
         return Iterate { iterator: iter, next }
     }
-    if !method.is_callable() { fail type_error(mut vm, "% is not async iterable", v) }
+    if !method.is_callable() { fail type_error(mut vm, "%v is not async iterable", v) }
     iter_from(mut vm, v, method)?
 }
 
@@ -260,7 +260,7 @@ fn step_call(mut vm: Vm, iter: Value, next: Value, skips: bool) -> Value
 pub fn iterate_skip(mut vm: Vm, r: Value) -> bool
     fails Thrown
 {
-    if !r.is_object() { fail type_error(mut vm, "Iterator result % is not an object", r) }
+    if !r.is_object() { fail type_error(mut vm, "Iterator result %v is not an object", r) }
     let key = vm.names.done
     get_known(mut vm, r, key)?.truthy()
 }
@@ -296,7 +296,7 @@ pub fn get_method(mut vm: Vm, v: Value, key: Key) -> Value
 {
     let f = get_known(mut vm, v, key)?
     if f.is_nullish() { return UNDEFINED }
-    if !f.is_callable() { fail type_error(mut vm, "% is not a function", f) }
+    if !f.is_callable() { fail type_error(mut vm, "%v is not a function", f) }
     f
 }
 
@@ -307,7 +307,7 @@ pub fn iterator_close(mut vm: Vm, iter: Value)
     let f = get_method(mut vm, iter, key)?
     if f == UNDEFINED { return }
     let r = call(mut vm, f, iter, [])?
-    if !r.is_object() { fail type_error(mut vm, "% is not an object", r) }
+    if !r.is_object() { fail type_error(mut vm, "%v is not an object", r) }
 }
 
 pub fn iterator_abandon(mut vm: Vm, iter: Value) {

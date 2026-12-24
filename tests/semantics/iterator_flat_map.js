@@ -1,0 +1,22 @@
+function L(f){try{print(JSON.stringify(f()))}catch(e){print(String(e))}}
+const A=[1,2,3];
+L(()=>A.values().flatMap(x=>[x,x*2]).toArray());
+L(()=>A.values().flatMap(x=>[,x,,]).toArray().map(String));
+L(()=>A.values().flatMap(x=>[]).toArray());
+L(()=>A.values().flatMap(x=>"ab").toArray());
+L(()=>A.values().flatMap(x=>new Set([x,9])).toArray());
+L(()=>A.values().flatMap(x=>[x].values()).toArray());
+L(()=>{let b=[1,2];let out=[];for(const v of [1].values().flatMap(()=>b)){out.push(v);if(out.length<6)b.push(v+10)}return out});
+L(()=>{let b=[1,2,3,4];let out=[];for(const v of [1].values().flatMap(()=>b)){out.push(v);b.length=2}return out});
+L(()=>{let log=[];let it={__proto__:Iterator.prototype,i:0,next(){return {value:this.i++,done:false}},return(){log.push("outer");return {}}};
+ let f=it.flatMap(x=>[x,x+1]);f.next();f.return();f.next();return log});
+L(()=>{let log=[];let it={__proto__:Iterator.prototype,i:0,next(){return {value:this.i++,done:false}},return(){log.push("outer");return {}}};
+ let P=Object.getPrototypeOf([][Symbol.iterator]());
+ let f=it.flatMap(x=>[x,x+1]);f.next();P.return=function(){log.push("inner",JSON.stringify([...{[Symbol.iterator]:()=>this}]));return {}};f.return();delete P.return;return log});
+L(()=>{let a=[1,2];Object.defineProperty(a,1,{get(){throw new Error("g")}});let log=[];let it={__proto__:Iterator.prototype,next(){return {value:1,done:false}},return(){log.push("outer");return {}}};
+ let f=it.flatMap(x=>a);f.next();try{f.next()}catch(e){log.push(e.message)}return log.concat(f.next().done)});
+L(()=>{let P=Object.getPrototypeOf([][Symbol.iterator]());let old=P.next;let f=A.values().flatMap(x=>[x,x+1]);let out=[f.next().value];P.next=function(){return {done:true}};out.push(f.next().value);try{out.push(f.next().value)}finally{P.next=old}return out});
+L(()=>{let old=Array.prototype[Symbol.iterator];let f=A.values().flatMap(x=>[x,x+1]);Array.prototype[Symbol.iterator]=function*(){yield "own"};try{return [f.next().value,f.next().value,f.next().value]}finally{Array.prototype[Symbol.iterator]=old}});
+L(()=>{class S extends Array{*[Symbol.iterator](){yield "s"}};return A.values().flatMap(x=>S.of(x)).toArray()});
+L(()=>{let f=A.values().flatMap(x=>{f.next();return [x]});return f.toArray()});
+L(()=>A.values().flatMap(x=>[x]).drop(1).take(1).toArray());

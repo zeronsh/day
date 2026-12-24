@@ -9,8 +9,8 @@ use cursor.{
 use function.proto_from
 use gc.{barrier, barrier_moved}
 use iterate.{
-    Iterate, get_method, iterate_append, iterate_direct, iterate_next, iterator_abandon,
-    iterator_close, not_iterable, step_by
+    Iterate, get_method, is_plain_array, iterate_append, iterate_direct, iterate_end, iterate_next,
+    iterator_abandon, iterator_close, not_iterable, step_by
 }
 use key.Key
 use keys.{own_keys, prototype_of}
@@ -89,6 +89,7 @@ const FEW: i64 = 16
 const MAPPER: u32 = 0
 const INNER: u32 = 1
 const INNER_NEXT: u32 = 2
+const INNER_AT: u32 = 3
 
 pub fn iterator_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
@@ -108,7 +109,7 @@ fn received(mut vm: Vm, this: Value)
     fails Thrown
 {
     if !this.is_object() {
-        fail type_error(mut vm, "Iterator method called on incompatible receiver %", this)
+        fail type_error(mut vm, "Iterator method called on incompatible receiver %v", this)
     }
 }
 
@@ -117,7 +118,7 @@ fn received_with(mut vm: Vm, this: Value, f: Value) -> Iterate
 {
     received(mut vm, this)?
     if !f.is_callable() {
-        fail abandoned(mut vm, this, type_error(mut vm, "% is not a function", f))
+        fail abandoned(mut vm, this, type_error(mut vm, "%v is not a function", f))
     }
     iterate_direct(mut vm, this)?
 }
@@ -241,31 +242,43 @@ fn drop_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     step_by(mut vm, it.a, it.b)?
 }
 
+fn inner_of(held: Gc<Object>) -> Iterate {
+    Iterate {
+        iterator: held.element(INNER).get(),
+        next: held.element(INNER_NEXT).get(),
+        index: held.element(INNER_AT).get().to_int() as u32
+    }
+}
+
+fn inner_opened(mut vm: Vm, v: Value) -> Iterate
+    fails Thrown
+{
+    if is_plain_array(mut vm, v)? { return Iterate { iterator: v, next: EMPTY } }
+    flattened(mut vm, v, false)?
+}
+
 fn flat_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
     let held = list_of(it.c)
     loop {
-        let inner = held.element(INNER).get()
-        if inner != EMPTY {
-            let v = step(mut vm, Iterate {
-                iterator: inner,
-                next: held.element(INNER_NEXT).get()
-            }) catch {
-                e => fail abandoned(mut vm, it.a, e)
+        if held.element(INNER).get() != EMPTY {
+            var inner = inner_of(held)
+            let v = iterate_next(mut vm, mut inner) catch { e => fail abandoned(mut vm, it.a, e) }
+            if v is Some(v) {
+                held.element(INNER_AT).set(Value.int(inner.index as i32))
+                return v
             }
-            if v != DONE { return v }
             held.element(INNER).set(EMPTY)
             held.element(INNER_NEXT).set(EMPTY)
         }
         let v = step(mut vm, Iterate { iterator: it.a, next: it.b })?
         if v == DONE { return DONE }
         let mapped = asked(mut vm, it, held.element(MAPPER).get(), v)?
-        let next = flattened(mut vm, mapped, false) catch {
-            e => fail abandoned(mut vm, it.a, e)
-        }
+        let next = inner_opened(mut vm, mapped) catch { e => fail abandoned(mut vm, it.a, e) }
         store(mut vm, held, INNER, next.iterator)
         store(mut vm, held, INNER_NEXT, next.next)
+        held.element(INNER_AT).set(Value.int(0))
     }
 }
 
@@ -284,7 +297,7 @@ fn chain_step(mut vm: Vm, it: Gc<Cursor>) -> Value
         if i +| 1 >= items.extent().len { return DONE }
         it.now().index = i as i64 + 2
         let opened = call(mut vm, items.element(i + 1).get(), items.element(i).get(), [])?
-        if !opened.is_object() { fail type_error(mut vm, "% is not an object", opened) }
+        if !opened.is_object() { fail type_error(mut vm, "%v is not an object", opened) }
         let next = iterate_direct(mut vm, opened)?
         it.now().b = opened
         it.now().c = next.next
@@ -452,9 +465,9 @@ fn helper_close(mut vm: Vm, it: Gc<Cursor>)
         }
         ZIPPED => return all_close(mut vm, list_of(it.a), None)?
         FLATTENED => {
-            let inner = list_of(it.c).element(INNER).get()
-            if inner != EMPTY {
-                iterator_close(mut vm, inner) catch { e => fail abandoned(mut vm, it.a, e) }
+            let held = list_of(it.c)
+            if held.element(INNER).get() != EMPTY {
+                iterate_end(mut vm, inner_of(held)) catch { e => fail abandoned(mut vm, it.a, e) }
             }
         }
         _ => {}
@@ -474,7 +487,7 @@ fn received_as(mut vm: Vm, this: Value, least: u8, message: str) -> Gc<Cursor>
 fn helper_return(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let it = received_as(mut vm, this, MAPPED, "return method called on incompatible receiver %")?
+    let it = received_as(mut vm, this, MAPPED, "return method called on incompatible receiver %v")?
     if it.state == RUNNING { fail type_error(mut vm, "Iterator helper is already running") }
     if it.state != COMPLETED {
         it.now().state = if it.state == START { COMPLETED } else { RUNNING }
@@ -490,7 +503,7 @@ fn with_callback<const SUB: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let f = arg(args, 0)
     let of = received_with(mut vm, this, f)?
-    let c = if SUB == FLATTENED { vm.array_of([f, EMPTY, EMPTY])?.value() } else { f }
+    let c = if SUB == FLATTENED { vm.array_of([f, EMPTY, EMPTY, Value.int(0)])?.value() } else { f }
     helper_new(mut vm, SUB, of, c, 0)?
 }
 
@@ -498,7 +511,7 @@ fn limit_of(mut vm: Vm, limit: Value) -> i64
     fails Thrown
 {
     let f = vm.to_number(limit)?
-    count_within(f) else { fail range_error(mut vm, "% is out of range", limit) }
+    count_within(f) else { fail range_error(mut vm, "%v is out of range", limit) }
 }
 
 fn count_within(f: f64) -> i64?
@@ -523,8 +536,8 @@ fn size_of(mut vm: Vm, size: Value) -> i64
     ensures result >= 1
 {
     let f = size.as_number() else { 0.5 }
-    if !fits(f) { fail type_error(mut vm, "% is not an integer", size) }
-    if f < 1.0 || f > 4294967295.0 { fail range_error(mut vm, "% is out of range", size) }
+    if !fits(f) { fail type_error(mut vm, "%v is not an integer", size) }
+    if f < 1.0 || f > 4294967295.0 { fail range_error(mut vm, "%v is out of range", size) }
     max(f as i64, 1)
 }
 
@@ -550,7 +563,7 @@ fn window_kind(mut vm: Vm, undersized: Value) -> u8
 {
     if says(mut vm, undersized, "allow-partial")? { return WINDOWED_PARTLY }
     if undersized != UNDEFINED && !says(mut vm, undersized, "only-full")? {
-        fail type_error(mut vm, "% is not a valid undersized option", undersized)
+        fail type_error(mut vm, "%v is not a valid undersized option", undersized)
     }
     WINDOWED
 }
@@ -651,10 +664,10 @@ fn skip_of(mut vm: Vm, skipped: Value) -> f64
     if skipped == UNDEFINED { return 0.0 }
     let f = skipped.as_number() else { 0.5 }
     if !fits(f) && f.abs() <= F64_MOST || f != f {
-        fail type_error(mut vm, "% is not an integer", skipped)
+        fail type_error(mut vm, "%v is not an integer", skipped)
     }
     if f < 0.0 || f > SAFE_MOST && fits(f) {
-        fail range_error(mut vm, "% is out of range", skipped)
+        fail range_error(mut vm, "%v is out of range", skipped)
     }
     f
 }
@@ -722,7 +735,7 @@ pub fn wrap_step(mut vm: Vm, it: Gc<Cursor>) -> Value
 fn wrapped(mut vm: Vm, this: Value) -> Gc<Cursor>
     fails Thrown
 {
-    let message = "Wrapped iterator method called on incompatible receiver %"
+    let message = "Wrapped iterator method called on incompatible receiver %v"
     received_as(mut vm, this, WRAPPED, message)?
 }
 
@@ -747,12 +760,12 @@ fn flattened(mut vm: Vm, v: Value, texts: bool) -> Iterate
     fails Thrown
 {
     if !v.is_object() && !(texts && v.is_string()) {
-        fail type_error(mut vm, "% is not an object", v)
+        fail type_error(mut vm, "%v is not an object", v)
     }
     let key = vm.names.Symbol_iterator
     let f = get_method(mut vm, v, key)?
     let iter = if f == UNDEFINED { v } else { call(mut vm, f, v, [])? }
-    if !iter.is_object() { fail type_error(mut vm, "% is not an object", iter) }
+    if !iter.is_object() { fail type_error(mut vm, "%v is not an object", iter) }
     iterate_direct(mut vm, iter)?
 }
 
@@ -788,7 +801,7 @@ fn concat(mut vm: Vm, this: Value, args: [Value]) -> Value
     let items = vm.array_new(0, (2 *% args.len) as u32)?
     let key = vm.names.Symbol_iterator
     for v in args {
-        if !v.is_object() { fail type_error(mut vm, "% is not an object", v) }
+        if !v.is_object() { fail type_error(mut vm, "%v is not an object", v) }
         let f = get_method(mut vm, v, key)?
         if f == UNDEFINED { fail not_iterable(mut vm, v) }
         vm.array_push(items, v)?
@@ -801,18 +814,18 @@ fn zip_options(mut vm: Vm, args: [Value]) -> (i64, Value)
     fails Thrown
 {
     let (iterables, options) = (arg(args, 0), arg(args, 1))
-    if !iterables.is_object() { fail type_error(mut vm, "% is not an object", iterables) }
+    if !iterables.is_object() { fail type_error(mut vm, "%v is not an object", iterables) }
     if options == UNDEFINED { return (SHORTEST, UNDEFINED) }
-    if !options.is_object() { fail type_error(mut vm, "% is not an object", options) }
+    if !options.is_object() { fail type_error(mut vm, "%v is not an object", options) }
     let key = vm.names.mode
     let mode = vm.get(options, key)?
     if mode == UNDEFINED || says(mut vm, mode, "shortest")? { return (SHORTEST, UNDEFINED) }
     if says(mut vm, mode, "strict")? { return (STRICT, UNDEFINED) }
-    if !says(mut vm, mode, "longest")? { fail type_error(mut vm, "% is not a valid mode", mode) }
+    if !says(mut vm, mode, "longest")? { fail type_error(mut vm, "%v is not a valid mode", mode) }
     let key = vm.key_of_bytes(b"padding")?
     let padding = vm.get(options, key)?
     if padding != UNDEFINED && !padding.is_object() {
-        fail type_error(mut vm, "% is not an object", padding)
+        fail type_error(mut vm, "%v is not an object", padding)
     }
     (LONGEST, padding)
 }
@@ -824,7 +837,7 @@ fn opened(mut vm: Vm, v: Value) -> Iterate
     let f = get_method(mut vm, v, key)?
     if f == UNDEFINED { fail not_iterable(mut vm, v) }
     let iter = call(mut vm, f, v, [])?
-    if !iter.is_object() { fail type_error(mut vm, "% is not an object", iter) }
+    if !iter.is_object() { fail type_error(mut vm, "%v is not an object", iter) }
     iterate_direct(mut vm, iter)?
 }
 
@@ -935,7 +948,7 @@ fn zip_keyed(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn put_past(mut vm: Vm, this: Value, key: Key, v: Value) -> Value
     fails Thrown
 {
-    let Some(o) = this.object() else { fail type_error(mut vm, "% is not an object", this) }
+    let Some(o) = this.object() else { fail type_error(mut vm, "%v is not an object", this) }
     if o.bits == vm.protos.iterator.bits {
         fail type_error(mut vm, "Cannot assign to this property on Iterator.prototype")
     }
