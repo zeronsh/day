@@ -685,7 +685,10 @@ pub fn op_set_prop_poly() {
 @op
 @cold
 fn op_set_prop_poly_miss() {
-    if recall(vm.sets, tag_of(shape_in(r.get(pc.first(i))), Key { bits: k.get(pc.third(i)).bits })) {
+    if recall(
+        vm.sets,
+        tag_of(shape_in(r.get(pc.first(i))), Key { bits: k.get(pc.third(i)).bits })
+    ) {
         jump! { op_set_prop_poly }
     }
     jump! { op_set_prop_slow }
@@ -1046,7 +1049,11 @@ fn op_get_fixed_other() {
 @op
 @noinline
 fn op_get_elem_absent() {
-    let x = if i.op_byte() == Op.GetElemI as u8 { Value.int(pc.third(i) as i32) } else { r.get(pc.third(i)) }
+    let x = if i.op_byte() == Op.GetElemI as u8 {
+        Value.int(pc.third(i) as i32)
+    } else {
+        r.get(pc.third(i))
+    }
     if x.bits < t { jump! { op_get_elem_other } }
     if x.to_int() < 0 || vm.shapes.indexed_protos { jump! { op_get_elem_slow } }
     r.set(i.target(), UNDEFINED)
@@ -1233,16 +1240,16 @@ pub fn op_set_elem<const FIXED: bool>() {
     let v = r.get(pc.first(i))
     if v.bits & m != 0 { jump! { op_set_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    let head = o.to<u64>().it()
+    let head = kind_and_flags(o)
     let x = if FIXED { Value { bits: t | pc.second(i) as u64 } } else { r.get(pc.second(i)) }
-    if (head >> 32) as u32 & 0x1ff != ARRAY as u32 || (!FIXED && x.bits < t) {
+    if head & 0x1ff != ARRAY as u32 || (!FIXED && x.bits < t) {
         jump! { op_set_elem_other }
     }
     let n = x.bits as u32
     if unlikely(n >= o.extent().len) { jump! { op_set_elem_append } }
     if unlikely(o.element_get(n) == EMPTY) { jump! { op_set_elem_append } }
     o.element_put(n, r.get(pc.third(i)))
-    if unlikely(head & BLACK_BIT != 0) { jump! { op_barrier_element } }
+    if unlikely(head & (GC_BLACK as u32) << 16 != 0) { jump! { op_barrier_element } }
     go! {}
 }
 
@@ -1276,17 +1283,15 @@ fn fixed_index(i: Ins, r: Regs) -> Value {
 fn op_set_elem_append() {
     let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
     let n = fixed_index(i, r).to_int() as u32
-    let extent = o.extent()
-    if n > extent.len ||
-        n >= extent.cap ||
-        o.has(NON_EXTENSIBLE | IS_PROTO) ||
-        vm.shapes.indexed_protos
-    {
+    let held = o.extent()
+    let len = held.len
+    if n > len || n >= held.cap || o.has(NON_EXTENSIBLE | IS_PROTO) || vm.shapes.indexed_protos {
         jump! { op_set_elem_slow }
     }
-    o.element_put(n, r.get(pc.third(i)))
-    extent.now().len = max(extent.len, n + 1)
-    if unlikely(o.cell.gc & GC_BLACK != 0) {
+    let v = r.get(pc.third(i))
+    o.element_put(n, v)
+    held.now().len = if n == len { len +% 1 } else { len }
+    if unlikely(o.cell.gc & GC_BLACK != 0) && v.bits & m == 0 {
         let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
         jump! { op_barrier_at }
     }

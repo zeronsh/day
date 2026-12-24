@@ -161,18 +161,23 @@ fn op_call_miss() {
 @op
 @noinline
 fn op_call_other() {
-    let native: Gc<NativeFunction> = Gc.at(r.above(pc.second(i) as u64).get(0).bits)
-    let kind = native.object.cell.kind
-    if kind == BOUND_FUNCTION { jump! { op_call_bound } }
-    if kind != NATIVE_FUNCTION { jump! { op_call_slow } }
+    let native: Gc<NativeFunction> = Gc.at(r.get(pc.second(i)).bits)
+    if unlikely(native.object.cell.kind != NATIVE_FUNCTION) { jump! { op_call_unusual } }
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 @op
 @noinline
+fn op_call_unusual() {
+    if Gc<Cell>.at(r.get(pc.second(i)).bits).kind == BOUND_FUNCTION { jump! { op_call_bound } }
+    jump! { op_call_slow }
+}
+
+@op
+@noinline
 pub fn op_call_quick() {
-    let native: Gc<NativeFunction> = Gc.at(r.above(pc.second(i) as u64).get(0).bits)
+    let native: Gc<NativeFunction> = Gc.at(r.get(pc.second(i)).bits)
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
@@ -184,20 +189,21 @@ pub fn op_call_instead() { jump! { op_call_native } }
 @op
 @noinline
 pub fn op_call_native() {
-    let f = r.above(pc.second(i) as u64 + 4)
-    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
+    let c = r.above(pc.second(i) as u64)
+    let native: Gc<NativeFunction> = Gc.at(c.get(0).bits)
     let argc = pc.third(i) as u64
     vm.pc = pc
     vm.base = r.at
-    vm.top = f.above(1 + argc).at
+    vm.top = c.above(5 + argc).at
     vm.callee = native.link()
     let run = native.call
-    let out = try run(mut vm, f.get(0), f.above(1).values(argc))
-    let (k, d) = (Regs { at: r.link(1).bits }, vm.handlers)
-    let (t, m, acc, last) = (TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    let out = try run(mut vm, c.get(4), c.above(5).values(argc))
+    let (pc, r, d) = (vm.pc, Regs { at: vm.base }, vm.handlers)
+    let k = Regs { at: r.link(1).bits }
+    let (t, m, acc) = (TAG_INT, NOT_CELL, 0.0)
     match out {
-        Ok(v) => {
-            r.set(i.target(), v)
+        Ok(last) => {
+            r.set(pc.result(), last)
             let pc = pc.on(1)
             go! {}
         }
@@ -355,7 +361,9 @@ fn op_new_first() {
 
 @op
 @noinline
-fn op_new_native() { slow_past! { 1, native_made(mut vm, r.above(pc.second(i) as u64 + 4), pc.third(i)) } }
+fn op_new_native() {
+    slow_past! { 1, native_made(mut vm, r.above(pc.second(i) as u64 + 4), pc.third(i)) }
+}
 
 fn native_made(mut vm: Vm, f: Regs, argc: u16) -> Value
     fails Thrown
@@ -386,7 +394,10 @@ pub fn op_super_call() {
     } else {
         let function: Gc<Function> = Gc.at(target.bits)
         let e = instance_near(vm, function)
-        if unlikely(e.callee != target) || unlikely(target.is_empty()) || unlikely(!instance_is_current(e, function)) {
+        if unlikely(e.callee != target) ||
+            unlikely(target.is_empty()) ||
+            unlikely(!instance_is_current(e, function))
+        {
             jump! { op_super_first }
         }
         let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
