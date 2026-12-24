@@ -6,7 +6,7 @@ use key.Key
 use keys.own_keys
 use layout.{
     EXOTIC, Gc, NON_EXTENSIBLE, OBJECT, Object, PropEntry, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
-    SHAPE_FROZEN, SHAPE_SEALED, Thrown
+    SHAPE_FROZEN, SHAPE_SEALED, Shape, Thrown
 }
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
 use value.Value
@@ -15,33 +15,45 @@ use vm.Vm
 const SPECIAL: u8 = SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH
 const ALL: u32 = 0xffff_ffff
 
-fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, writable: bool) -> bool
+fn filled_shape(mut vm: Vm, blank: Gc<Shape>, s: Gc<Shape>) -> Gc<Shape>?
+    fails Thrown
+{
+    let proto_key = vm.names.__proto__
+    let entries = s.entries()
+    for e in entries {
+        let key = Key { bits: e.key }
+        if e.attrs != PLAIN || key == proto_key || key.is_symbol() { return None }
+    }
+    if s.proto.bits == blank.proto.bits && s.cell.aux == blank.cell.aux { return Some(s) }
+    var next = blank
+    for e in entries { next = vm.shape_extend(next, Key { bits: e.key }, PLAIN)?? }
+    Some(next)
+}
+
+fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
     fails Thrown
 {
     let (blank, s) = (vm.shape_of(to), vm.shape_of(from))
-    if !writable ||
-        blank.count != 0 ||
-        blank.slots != 0 ||
-        blank.has(SPECIAL) ||
-        s.has(SPECIAL) ||
-        s.proto.bits != blank.proto.bits ||
-        from.cell.aux != to.cell.aux
-    {
+    if blank.slots != 0 || s.slots != s.count || (blank.sflags | s.sflags) & SPECIAL != 0 {
         return false
     }
-    let entries = s.entries()
-    let proto_key = vm.names.__proto__
-    for e in entries {
-        let key = Key { bits: e.key }
-        if e.attrs != PLAIN || key == proto_key || key.is_symbol() { return false }
+    if vm.above.from != from.cell.shape || vm.above.blank != to.cell.shape {
+        let Some(next) = filled_shape(mut vm, blank, s)? else { return false }
+        vm.above.from = from.cell.shape
+        vm.above.blank = to.cell.shape
+        vm.above.filled = vm.shape_id(next)
     }
-    let wide = ool_cap_for(s, s.slots)
+    let next = vm.shape_at(vm.above.filled)
+    let wide = ool_cap_for(next, next.slots)
     if wide != 0 { vm.storage_grow(to, wide, to.extent().cap as usize)? }
-    let held = min(s.slots, s.cell.aux as u32)
-    let (source, target) = (Regs { at: from.bits + 16 }, Regs { at: to.bits + 16 })
-    copy_values(source, target, held as u64)
-    vm.set_shape(to, s)
-    for j in held..s.slots { to.slot(j).set(from.slot(j).get()) }
+    vm.set_shape(to, next)
+    if next.cell.aux == s.cell.aux {
+        let held = min(s.slots, s.cell.aux as u32)
+        copy_values(Regs { at: from.bits + 16 }, Regs { at: to.bits + 16 }, held as u64)
+        for j in held..s.slots { to.slot(j).set(from.slot(j).get()) }
+    } else {
+        for j in 0..s.slots { to.slot(j).set(from.slot(j).get()) }
+    }
     true
 }
 
@@ -66,7 +78,7 @@ fn assign_plainly(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> u32
     vm.object_ready(to)?
     vm.object_ready(from)?
     let writable = is_above_writable(mut vm, to)?
-    if adopt(mut vm, to, from, writable)? { return ALL }
+    if writable && adopt(mut vm, to, from)? { return ALL }
     let proto_key = vm.names.__proto__
     var done = 0u32
     for e in vm.shape_of(from).entries() {

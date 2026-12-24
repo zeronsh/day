@@ -1,7 +1,7 @@
 use calls.op_unwind
 use bytecode.Ins
 use cache.caches_worn
-use elements.nothing
+use elements.{DENSE_MOST, nothing}
 use namespace.namespace_keys
 use exotic.{proxy_above, proxy_keys, proxy_put_above, typed_count}
 use frame.Regs
@@ -109,11 +109,11 @@ pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>
         return if which == EVERY { all } else { keys_only(mut vm, all, which)? }
     }
     vm.materialize(o)?
-    let out = vm.array_new(0)?
     let named = vm.shape_of(o).count as usize
+    let held = if o.is_sparse() || which & STRINGS == 0 { 0 } else { o.extent().len as usize }
+    let room = if which & STRINGS == 0 { 0 } else { min(held + named, DENSE_MOST) }
+    let out = vm.array_new(0, room as u32)?
     if which & STRINGS != 0 {
-        let held = if o.is_sparse() { 0 } else { o.extent().len as usize }
-        vm.elements_reserve(out, held + named, true)?
         indexes_into(mut vm, o, out)?
         let more = names_into(mut vm, o, out, false)?
         if !more { return out }

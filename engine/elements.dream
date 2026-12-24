@@ -1,3 +1,4 @@
+use create.EMPTY_SHAPES
 use frame.{Regs, Slot, table_of}
 use gc.{alloc, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_new, buffer_room}
 use layout.{
@@ -170,10 +171,14 @@ impl Vm {
     pub fn object_new(mut self, proto: Link<Object>, inline_cap: usize = 4) -> Gc<Object>
         fails Thrown
     {
-        if inline_cap == 4 && self.shapes.object.get() is Some(s) && s.proto.bits == proto.bits {
-            return self.object_shaped(s)?
+        let usual = inline_cap < EMPTY_SHAPES && proto.bits == self.protos.object.bits
+        if usual && self.empty_shapes[inline_cap] != 0 {
+            return self.object_shaped(self.shape_at(self.empty_shapes[inline_cap]))?
         }
         let s = self.shape_root(proto, OBJECT, inline_cap_round(inline_cap))?
+        if usual && s.cell.aux as usize == inline_cap && !proto.is_none() {
+            self.empty_shapes[inline_cap] = self.shape_id(s)
+        }
         self.object_shaped(s)?
     }
     pub fn object_of_kind(mut self, kind: u8, size: usize, proto: Link<Object>) -> Gc<Object>
@@ -375,6 +380,23 @@ impl Vm {
     }
 
     pub fn slot_add(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8)
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        if !s.has(SHAPE_DICTIONARY) && !self.shapes.booting {
+            let slot = s.slots
+            let is_held =
+                slot < s.cell.aux as u32 || ool_cap_for(s, slot) == ool_cap_for(s, slot +% 1)
+            if is_held && self.child_of(s, key, attrs) is Some(next) {
+                self.set_shape(o, next)
+                o.slot(slot).set(v)
+                return
+            }
+        }
+        self.slot_add_slow(o, key, v, attrs)?
+    }
+    @noinline
+    fn slot_add_slow(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8)
         fails Thrown
     {
         var s = self.shape_of(o)

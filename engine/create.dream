@@ -4,7 +4,7 @@ use frame.{Regs, Slot}
 use gc.{alloc, barrier_at, barrier_cell}
 use interp.op_barrier
 use key.Key
-use layout.{ Gc, Link, OBJECT, Object, Template, Thrown}
+use layout.{Gc, Link, OBJECT, Object, Template, Thrown}
 use platform.memory_copy
 use property.op_barrier_at
 use bytecode.Ins
@@ -79,9 +79,10 @@ pub fn op_new_object() {
     let shape = vm.empty_shapes[cap]
     let units = 1 + (cap + 1) / 2
     if shape == 0 { jump! { op_new_object_slow } }
-    let Some(cell) = vm.heap.bump_run(units, units, shape as u64 | OBJECT as u64 << 32 | cap as u64 << 56) else {
-        jump! { op_new_object_slow }
-    }
+    let Some(cell) =
+        vm.heap.bump_run(units, units, shape as u64 | OBJECT as u64 << 32 | cap as u64 << 56) else {
+            jump! { op_new_object_slow }
+        }
     let o: Gc<Object> = cell.to()
     o.now().bf = nothing()
     r.set(i.a(), o.value())
@@ -96,12 +97,7 @@ fn new_object(mut vm: Vm, cap: usize, bare: bool) -> Value
     fails Thrown
 {
     let proto = if bare { Link.none() } else { vm.protos.object }
-    let o = vm.object_new(proto, cap)?
-    if cap < EMPTY_SHAPES && !bare && o.cell.aux as usize == cap {
-        vm.empty_shapes[cap] = o.cell.shape
-        vm.cached = true
-    }
-    o.value()
+    vm.object_new(proto, cap)?.value()
 }
 
 @op
@@ -270,5 +266,6 @@ fn push_all(mut vm: Vm, i: Ins, r: Regs)
 
 law a_filled_row_is_one_slot_and_its_pairs {
     any n: u32
-    n <= 0x1000_0000 implies slots_filled(n as u64) == 1 + 2 * (n as u64 / 2) && slots_filled(n as u64) >= n as u64
+    n <= 0x1000_0000 implies
+        slots_filled(n as u64) == 1 + 2 * (n as u64 / 2) && slots_filled(n as u64) >= n as u64
 }

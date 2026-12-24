@@ -5,8 +5,8 @@ use instance.{instance_find, instance_store}
 use key.Key
 use layout.{
     BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, Code, EXOTIC, FUNCTION, Function, Gc,
-    Cell, Instance, Link, NATIVE_FUNCTION, Native, NativeFunction, Object, SHAPE_DICTIONARY, Shape,
-    Thrown
+    Cell, Instance, Link, NATIVE_FUNCTION, Native, NativeFunction, Object, PROXY, Proxy,
+    SHAPE_DICTIONARY, Shape, Thrown
 }
 use property.{get_known, locate}
 use shape.{CONFIGURABLE, HIDDEN, WRITABLE}
@@ -246,7 +246,28 @@ pub fn proto_from(mut vm: Vm, target: Value, fallback: Link<Object>) -> Link<Obj
     if !target.is_object() { return fallback }
     let prototype = vm.names.prototype
     let p = get_known(mut vm, target, prototype)?
-    if p.object() is Some(o) { o.link() } else { fallback }
+    if p.object() is Some(o) { return o.link() }
+    if is_revoked(target) {
+        fail type_error(mut vm, "Cannot construct through a proxy that has been revoked")
+    }
+    fallback
+}
+
+@cold
+fn is_revoked(target: Value) -> bool {
+    var at = target
+    while at.object() is Some(o) {
+        if o.kind() == BOUND_FUNCTION {
+            at = Value { bits: o.to<Bound>().target.bits }
+        } else if o.kind() == PROXY {
+            let p: Gc<Proxy> = o.to()
+            if p.handler.is_none() { return true }
+            at = Value { bits: p.target.bits }
+        } else {
+            return false
+        }
+    }
+    false
 }
 
 @inline

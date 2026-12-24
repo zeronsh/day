@@ -13,6 +13,9 @@ pub struct Above {
     epoch: u32 = 0
     describes: bool = false
     writes: bool = false
+    pub from: u32 = 0
+    pub blank: u32 = 0
+    pub filled: u32 = 0
 }
 
 impl Gc<Object> {
@@ -28,7 +31,10 @@ fn accessor(v: Value) -> Gc<Accessor> { Gc.at(v.bits) }
 fn above_refresh(mut vm: Vm)
     fails Thrown
 {
-    var above = Above { epoch: cache_epoch(vm), describes: false, writes: true }
+    var above = vm.above
+    above.epoch = cache_epoch(vm)
+    above.describes = false
+    above.writes = true
     if vm.protos.object.get() is Some(o) {
         vm.object_ready(o)?
         o.mark(PROTO_CACHED)
