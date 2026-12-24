@@ -1,3 +1,5 @@
+use ast.roomy
+
 @derive(Eq, Ord, Debug)
 pub struct Name { pub at: u32 = 0 }
 
@@ -206,10 +208,16 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn new(source: [u8]) -> Names
+    pub fn new(source: [u8], span: usize = 0) -> Names
         needs Alloc
     {
-        Names { source, kept: [], entries: [], slots: FIRST_SLOTS.to_vec(), shift: FIRST_SHIFT }
+        Names {
+            source,
+            kept: [],
+            entries: roomy(span, 64),
+            slots: FIRST_SLOTS.to_vec(),
+            shift: FIRST_SHIFT
+        }
     }
     @inline
     pub fn count(self) -> usize { self.entries.len + FIRST_OWN as usize }

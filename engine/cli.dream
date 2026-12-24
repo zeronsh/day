@@ -6,9 +6,11 @@ use calls.call
 use error_trace.put_text
 use function.closure_new
 use image_write.Keep
+use scratch.scratch_open
+use trace_lines.source_new
 use here.here
 use inspect.{inspect, shown_text}
-use layout.{Gc, Source, Thrown}
+use layout.{Code, Gc, Source, Thrown}
 use module.{module_import, module_of}
 use module_files.{FILES, module_file_run, module_finish}
 use load.load_image
@@ -60,23 +62,80 @@ fn wishes_of(args: [str]) -> Wishes? {
     Some(w)
 }
 
-fn text_run(mut vm: Vm, path: [u8], text: [u8], reports: bool)
-    needs Alloc
+enum Given {
+    Missing
+    Compiled(Gc<Code>)
+    Script(Gc<Source>)
+    Imported
+}
+
+fn given(mut vm: Vm, path: [u8], is_module: bool) -> Given
+    fails Thrown
+{
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
+    let Some(text) = file_read(path) else { return Missing }
+    if is_image(text) { return Compiled(load_image(mut vm, text)?) }
+    if is_module { return Imported }
+    Script(source_new(mut vm, path, text, [])?)
+}
+
+fn file_run(mut vm: Vm, w: Wishes, path: [u8]) -> bool
     fails Thrown
 {
     vm.modules.host = Some(FILES)
-    if is_image(text) {
-        let code = load_image(mut vm, text)?
-        if module_of(Gc<Source>.at(code.source.bits).module) is Some(m) {
-            let done = module_import(mut vm, m)?
-            return module_finish(mut vm, done.link(), reports)?
+    match given(mut vm, path, w.is_module)? {
+        Missing => return false
+        Compiled(code) => {
+            if module_of(Gc<Source>.at(code.source.bits).module) is Some(m) {
+                let done = module_import(mut vm, m)?
+                module_finish(mut vm, done.link(), w.reports)?
+                return true
+            }
+            let f = closure_new(mut vm, code)?
+            call(mut vm, f.value(), UNDEFINED, [])?
         }
-        let f = closure_new(mut vm, code)?
-        call(mut vm, f.value(), UNDEFINED, [])?
-    } else {
-        compile.script_run(mut vm, path, text)?
+        Imported => {
+            module_file_run(mut vm, path, w.reports)?
+            return true
+        }
+        Script(source) => compile.source_run(mut vm, source)?
     }
-    events_run(mut vm, reports)?
+    events_run(mut vm, w.reports)?
+    true
+}
+
+fn missing(path: [u8]) {
+    for part in [b"cannot read ", path, b"\n"] { put_out(ERRORS, part) }
+    leave(2)
+}
+
+fn image_made(mut vm: Vm, w: Wishes, path: [u8])
+    needs Alloc
+{
+    let Some(text) = file_read(path) else { return missing(path) }
+    let keep = if w.strips_all {
+        Keep.Nothing
+    } else if w.strips {
+        Keep.Lines
+    } else {
+        Keep.Source
+    }
+    let options = Options { goal: if w.is_module { Module } else { Script } }
+    var is_shown = true
+    let done = try compile.compile_image(mut vm, path, text, options, keep, |_vm, image| {
+        if w.saves {
+            put_out(OUTPUT, image)
+        } else if try shown_code(image) is Ok(shown) {
+            put_out(OUTPUT, shown.bytes())
+        } else {
+            is_shown = false
+        }
+        UNDEFINED
+    })
+    if done is Err(_) { return uncaught(mut vm) }
+    if !is_shown { leave(2) }
 }
 
 fn shown_code(image: [u8]) -> String
@@ -108,52 +167,25 @@ pub fn program(args: [str])
         return leave(2)
     }
     let path = w.path.bytes()
-    let Some(text) = file_read(path) else {
-        for part in [b"cannot read ", path, b"\n"] { put_out(ERRORS, part) }
-        return leave(2)
-    }
     var vm = vm_new() else {
         put_out(ERRORS, b"cannot reserve memory for a VM\n")
         return leave(2)
     }
     vm.heap.stack_base = here() as u64
-    begin(mut vm, w, path, text)
+    begin(mut vm, w, path)
 }
 
 @noinline
-fn begin(mut vm: Vm, w: Wishes, path: [u8], text: [u8])
+fn begin(mut vm: Vm, w: Wishes, path: [u8])
     needs Alloc
 {
     vm.shows = Some(shown_text)
     if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
     if try realm_open(mut vm) is Err(_) { return uncaught(mut vm) }
-    if w.shows_code || w.saves {
-        let keep = if w.strips_all {
-            Keep.Nothing
-        } else if w.strips {
-            Keep.Lines
-        } else {
-            Keep.Source
-        }
-        let options = Options { goal: if w.is_module { Module } else { Script } }
-        var is_shown = true
-        let done = try compile.compile_image(mut vm, path, text, options, keep, |_vm, image| {
-            if w.saves {
-                put_out(OUTPUT, image)
-            } else if try shown_code(image) is Ok(shown) {
-                put_out(OUTPUT, shown.bytes())
-            } else {
-                is_shown = false
-            }
-            UNDEFINED
-        })
-        if done is Err(_) { return uncaught(mut vm) }
-        if !is_shown { leave(2) }
-        return
+    if w.shows_code || w.saves { return image_made(mut vm, w, path) }
+    match try file_run(mut vm, w, path) {
+        Ok(true) => {}
+        Ok(false) => missing(path)
+        Err(_) => uncaught(mut vm)
     }
-    if w.is_module && !is_image(text) {
-        if try module_file_run(mut vm, path, w.reports) is Err(_) { uncaught(mut vm) }
-        return
-    }
-    if try text_run(mut vm, path, text, w.reports) is Err(_) { uncaught(mut vm) }
 }

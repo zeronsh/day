@@ -494,7 +494,14 @@ fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -
 pub fn script_run(mut vm: Vm, name: [u8], text: [u8]) -> Value
     fails Thrown
 {
-    let code = compile_code(mut vm, name, text)?
+    let source = source_new(mut vm, name, text, [])?
+    source_run(mut vm, source)?
+}
+
+pub fn source_run(mut vm: Vm, source: Gc<Source>) -> Value
+    fails Thrown
+{
+    let code = compile_in(mut vm, source, Options {})?
     let f = closure_new(mut vm, code)?
     call(mut vm, f.value(), UNDEFINED, [])?
 }

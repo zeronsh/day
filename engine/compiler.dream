@@ -1,3 +1,4 @@
+use ast.roomy
 use ast.{ClassId, FuncId, FuncKind, Id}
 use bytecode.{
     FRAME_SLOTS, Ins, MAX_REGS, MAX_SHORT_JUMP, MAX_UPVALS, MAY_BE_EMPTY, Op, SHAPES, TDZ_NAMED,
@@ -185,6 +186,11 @@ pub fn generate(
     fails Refusal
 {
     var c = Compiler { r: move r, given: move given }
+    let span = c.r.tree.span
+    c.unit.code = roomy(span, 4)
+    c.unit.constants = roomy(span, 8)
+    c.unit.functions = roomy(span, 128)
+    c.unit.lines = roomy(span, 4)
     if c.r.too_deep { fail Refusal { pos: c.r.func_of(root).pos, message: TOO_DEEP } }
     let is_module = c.r.module && !c.r.again
     if is_module { c.scan_module() }

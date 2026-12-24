@@ -298,28 +298,48 @@ pub struct Tree {
     pub requests: Vec<Request>
     pub slots: u32
     pub root: FuncId
+    pub span: usize
+}
+
+pub fn roomy<T>(span: usize, each: usize) -> Vec<T>
+    needs Alloc
+    requires each > 0
+    ensures result.len == 0
+{
+    Vec.with_capacity(min(span / each, 1 << 22) + 8)
+}
+
+pub fn begun<T>(span: usize, each: usize, first: T) -> Vec<T>
+    needs Alloc
+    where T: Copy
+    requires each > 0
+{
+    var out: Vec<T> = roomy(span, each)
+    out.push(first)
+    out
 }
 
 impl Tree {
-    pub fn new(text: [u8]) -> Tree
+    pub fn new(text: [u8], span: usize) -> Tree
         needs Alloc
     {
-        var nodes: Vec<Node> = Vec.with_capacity(text.len / 16 * 5 + 8)
+        var nodes: Vec<Node> = Vec.with_capacity(span / 16 * 5 + 8)
         nodes.push(Node { pos: 0, what: Nothing })
-        var words: Vec<u32> = Vec.with_capacity(text.len / 32 * 5 + 8)
+        var words: Vec<u32> = Vec.with_capacity(span / 32 * 5 + 8)
         words.push(0)
         words.push(0)
         Tree {
-            names: Names.new(text),
+            names: Names.new(text, span),
             nodes: move nodes,
             words: move words,
-            funcs: [Func {}],
+            funcs: begun(span, 128, Func {}),
             classes: [Class {}],
-            scopes: [Scope {}],
-            decls: [Decl {}],
+            scopes: begun(span, 64, Scope {}),
+            decls: begun(span, 64, Decl {}),
             requests: [],
             slots: 0,
-            root: FuncId {}
+            root: FuncId {},
+            span
         }
     }
     @inline
