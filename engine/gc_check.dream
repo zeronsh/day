@@ -3,14 +3,16 @@ use gc.{
     external, idle, limit_set, shape_cell, trim
 }
 use layout.{
-    ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FinalTable, Gc, Link, Registry,
-    INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF, WEAK_SET
+    ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
+    Link, NUMBER, Registry, INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF,
+    WEAK_SET
 }
 
 use space.{put_word, word_at}
 use value.{TAG_INT, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
+const INLINE_MOST: usize = 15
 const ROOTS: usize = 64
 const STACK_BYTES: usize = 0x1_0000
 
@@ -18,6 +20,7 @@ struct Node {
     kind: u8
     at: u64
     first: u64
+    told: u64
     edges: Vec<u32>
 }
 
@@ -41,7 +44,7 @@ fn open(seed: u64) -> (Vm, Model)
     var vm = vm_new() else { panic("no memory") }
     vm.top = vm.stack + ROOTS as u64 * 8
     let shape = made(try shape_cell(mut vm))
-    let nodes: Vec<Node> = [Node { kind: 0, at: 0, first: 0, edges: [] }]
+    let nodes: Vec<Node> = [Node { kind: 0, at: 0, first: 0, told: 0, edges: [] }]
     let model = Model {
         seed,
         move nodes,
@@ -76,16 +79,38 @@ fn add(mut vm: Vm, mut m: Model, kind: u8, count: usize) -> u32
 {
     let id = m.nodes.len as u32
     var first = 0u64
-    let at = if kind == OBJECT {
+    var told = 0u64
+    var count = count
+    let at = if kind == ARRAY && count < INLINE_MOST {
+        let cell = made(try alloc(mut vm, 32 + count * 8, ARRAY)).bits
+        put_head(cell, ARRAY, m.shape, 0)
+        put_word(cell + 16, (count as u64 + 1) * 0x1_0000_0001)
+        put_word(cell + 8, cell + 24)
+        told = cell + 24
+        first = cell + 32
+        cell
+    } else if kind == FUNCTION || kind == HOST {
+        let cell = made(try alloc(mut vm, 24 + count * 8, kind)).bits
+        put_head(cell, kind, m.shape, 0)
+        told = cell + 16
+        first = cell + 24
+        cell
+    } else if kind == NUMBER || kind == BOX {
+        count = 1
+        let cell = made(try alloc(mut vm, 24, kind)).bits
+        if kind == NUMBER { put_head(cell, NUMBER, m.shape, 0) }
+        first = if kind == NUMBER { cell + 16 } else { cell + 8 }
+        cell
+    } else if kind == OBJECT {
         let cell = made(try alloc(mut vm, 24 + count * 8, OBJECT)).bits
         put_head(cell, OBJECT, m.shape, count as u64 + 1)
         first = cell + 24
-        put_word(cell + 16, TAG_INT + id as u64)
+        told = cell + 16
         cell
     } else if kind == ARRAY {
         let cell = made(try alloc(mut vm, 24, ARRAY)).bits
         put_head(cell, ARRAY, m.shape, 0)
-        put_word(cell + 16, TAG_INT + id as u64)
+        told = cell + 16
         let storage = made(try buffer_new(mut vm, 16 + count * 8, AUX)).bits
         put_word(storage + 8, count as u64 * 0x1_0000_0001)
         put_word(cell + 8, storage + 16)
@@ -94,15 +119,22 @@ fn add(mut vm: Vm, mut m: Model, kind: u8, count: usize) -> u32
         cell
     } else if kind == STRING {
         let cell = made(try alloc_leaf(mut vm, 16 + count, STRING)).bits
-        put_word(cell + 8, id as u64)
+        told = cell + 8
         cell
     } else {
         let cell = made(try alloc(mut vm, 16 + count * 8, INTERNAL)).bits
-        put_word(cell + 8, TAG_INT + id as u64)
+        told = cell + 8
         first = cell + 16
         cell
     }
-    m.nodes.push(Node { kind, at, first, edges: if kind == STRING { [] } else { [0; count] } })
+    if told != 0 { put_word(told, TAG_INT + id as u64) }
+    m.nodes.push(Node {
+        kind,
+        at,
+        first,
+        told,
+        edges: if kind == STRING { [] } else { [0; count] }
+    })
     id
 }
 
@@ -145,9 +177,7 @@ fn check(m: Model) -> usize
     for (id, node) in m.nodes.iter().enumerate() {
         if !seen[id] { continue }
         count += 1
-        let kept =
-            word_at(node.at + (if node.kind == OBJECT || node.kind == ARRAY { 16 } else { 8 }))
-        expect kept % 0x1_0000_0000 == id as u64
+        if node.told != 0 { expect word_at(node.told) % 0x1_0000_0000 == id as u64 }
         expect (word_at(node.at) >> 32) as u8 == node.kind
         for (i, to) in node.edges.iter().enumerate() {
             let word = word_at(node.first + i as u64 * 8)
@@ -183,7 +213,9 @@ fn grow(mut vm: Vm, mut m: Model, steps: usize)
     for _ in 0..steps {
         let chance = m.pick(100)
         if chance < 60 {
-            let kind = [OBJECT, OBJECT, ARRAY, STRING, INTERNAL, OBJECT][m.pick(6)]
+            let kind = [
+                OBJECT, OBJECT, ARRAY, STRING, INTERNAL, OBJECT, FUNCTION, HOST, NUMBER, BOX
+            ][m.pick(10)]
             let size = m.pick(1000)
             let count = if size < 900 {
                 m.pick(10)

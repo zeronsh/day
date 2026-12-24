@@ -144,7 +144,7 @@ pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
     if v.object() is Some(o) {
         if !allows_named(mut vm, o, key)? { return NOWHERE }
         let s = vm.shape_of(o)
-        if vm.shape_lookup(s, key)?.get() is Some(e) {
+        if vm.shape_find(s, key)?.get() is Some(e) {
             return Found {
                 how: if e.attrs & ACCESSOR != 0 { Computed } else { Own },
                 offset: offset_of(o, e.slot),
@@ -159,7 +159,7 @@ pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
         if !allows_named(mut vm, p, key)? { return NOWHERE }
         p.mark(PROTO_CACHED)
         let s = vm.shape_of(p)
-        if vm.shape_lookup(s, key)?.get() is Some(e) {
+        if vm.shape_find(s, key)?.get() is Some(e) {
             let how = if e.attrs & ACCESSOR != 0 { Computed } else { Above }
             return Found { how, offset: 0, slot: p.slot(e.slot) }
         }
@@ -680,7 +680,7 @@ fn locate_store(mut vm: Vm, o: Gc<Object>, key: Key, defines: bool) -> Path
 {
     if !allows_named(mut vm, o, key)? { return Generic }
     let s = vm.shape_of(o)
-    if vm.shape_lookup(s, key)?.get() is Some(e) {
+    if vm.shape_find(s, key)?.get() is Some(e) {
         let attrs = e.attrs
         if attrs & ACCESSOR != 0 && !defines {
             return Setter(Found {
@@ -701,7 +701,7 @@ fn locate_store(mut vm: Vm, o: Gc<Object>, key: Key, defines: bool) -> Path
         if !allows_named(mut vm, p, key)? { return Generic }
         p.mark(PROTO_CACHED)
         let above = vm.shape_of(p)
-        if vm.shape_lookup(above, key)?.get() is Some(e) {
+        if vm.shape_find(above, key)?.get() is Some(e) {
             if e.attrs & ACCESSOR != 0 {
                 return Setter(Found { how: Computed, offset: 0, slot: p.slot(e.slot) })
             }
@@ -821,7 +821,7 @@ pub fn global_lexical(mut vm: Vm, key: Key) -> (Gc<Box>, bool)?
 {
     let Some(o) = vm.lexicals.get() else { return None }
     let s = vm.shape_of(o)
-    let Some(e) = vm.shape_lookup(s, key)?.get() else { return None }
+    let Some(e) = vm.shape_find(s, key)?.get() else { return None }
     Some((Gc.at(o.slot(e.slot).get().bits), e.attrs & WRITABLE != 0))
 }
 
@@ -831,7 +831,7 @@ fn global_box(mut vm: Vm, key: Key) -> (Gc<Box>, bool)?
     let Some(o) = vm.global.get() else { return None }
     if key.is_index() { return None }
     let s = vm.shape_of(o)
-    let Some(e) = vm.shape_lookup(s, key)?.get() else { return None }
+    let Some(e) = vm.shape_find(s, key)?.get() else { return None }
     if e.attrs & ACCESSOR != 0 { return None }
     let box: Gc<Box> = Gc.at(o.slot(e.slot).get().bits)
     if box.value.is_empty() { None } else { Some((box, e.attrs & WRITABLE != 0)) }
@@ -847,7 +847,7 @@ pub fn global_lexical_declare(mut vm: Vm, key: Key, mutable: bool)
         let s = vm.shape_of(global)
         let fresh = box_new(mut vm, old.value)?
         old.now().value = EMPTY
-        if vm.shape_lookup(s, key)?.get() is Some(e) { global.slot(e.slot).set(fresh.value()) }
+        if vm.shape_find(s, key)?.get() is Some(e) { global.slot(e.slot).set(fresh.value()) }
         barrier(mut vm, global.cell(), fresh.value())
     }
 }
