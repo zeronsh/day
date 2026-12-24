@@ -111,6 +111,7 @@ def shorter(code, targets):
 
 def shorten(words, start, end):
     first, last = start // 4, end // 4
+    if any(w & 0x9F000000 == 0x10000000 for w in words[first:last]): return {}, last
     pools = [branch_target(w, 4 * i) // 4 for i, w in enumerate(words[first:last], first) if w & 0x3B000000 == 0x18000000]
     pool = min(pools, default=last)
     if not all(first < p < end // 4 for p in pools): return {}, last
