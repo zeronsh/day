@@ -1,5 +1,6 @@
-use regexp.{Machine, Outcome, Regexp}
+use regexp.{Machine, Outcome, Patterns, Regexp}
 use regexp_parse.STICKY
+use regexp_room.Room
 
 fn digit(c: u8) -> u8 { if c >= b'a' { c -% b'a' +% 10 } else { c -% b'0' } }
 
@@ -71,7 +72,7 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
     if parts[0] == b"b" {
         var sum = 0usize
         for _ in 0..count {
-            if m.exec(mut re, text, wide, start, sticky, true, || false) == Hit {
+            if m.exec(mut re, text, wide, start, sticky, true) == Hit {
                 sum +%= m.span().1
             }
         }
@@ -82,7 +83,7 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
         var sum = 0usize
         for _ in 0..count {
             var at = start
-            while m.exec(mut re, text, wide, at, sticky, false, || false) == Hit {
+            while m.exec(mut re, text, wide, at, sticky, false) == Hit {
                 let (from, end) = m.span()
                 sum +%= end
                 at = if end == from { end + 1 } else { end }
@@ -95,7 +96,7 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
         var sum = 0usize
         for _ in 0..count {
             var other = Regexp.new(re.pattern, flags, 0) catch { _ => return }
-            if m.exec(mut other, text, wide, start, sticky, true, || false) == Hit {
+            if m.exec(mut other, text, wide, start, sticky, true) == Hit {
                 sum +%= m.span().1
             }
         }
@@ -105,7 +106,7 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
     var at = start
     for i in 0..count {
         if i > 0 { out.push_str(" ") }
-        match m.exec(mut re, text, wide, at, sticky, true, || false) {
+        match m.exec(mut re, text, wide, at, sticky, true) {
             Hit => show(mut out, m, re.groups)
             Miss => {
                 out.push_str("miss")
@@ -121,9 +122,9 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
     }
     if parts[0] == b"d" {
         for variant in 0..8usize {
-            if re.program(variant) is Some(p) {
+            if re.program(variant) is Some((p, code)) {
                 out.push_str("\n program {variant} body {p.body} regs {p.regs} memos {p.memos} last {p.last}\n")
-                for (i, word) in re.code(p).iter().enumerate() { out.push_str(" {i}:{word}") }
+                for (i, word) in code.iter().enumerate() { out.push_str(" {i}:{word}") }
             }
         }
     }
@@ -134,7 +135,9 @@ fn main()
 {
     let input = In.read_all() catch { _ => return }
     var out = String.new()
-    var m = Machine {}
+    var room = Room {}
+    room.open()
+    var m = Machine.over(room)
     for line in input.bytes().split(b'\n') {
         if line.len == 0 { continue }
         answer(mut out, mut m, line)

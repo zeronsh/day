@@ -8,6 +8,7 @@ use regexp_scan.{
     in_points, in_set, in_wide, is_lead, is_trail, members_near, point_at, same_text, splits_pair,
     unit_at
 }
+use space.Row
 use unicode.canonicalize
 use std.cpu.unlikely
 
@@ -29,7 +30,7 @@ pub struct State {
     pub pc: usize = 0
     pub p: usize = 0
     pub top: usize = 0
-    pub memo: Vec<u64> = []
+    pub memo: Row<u64> = Row.over(0, 0)
 }
 
 pub struct Here {
@@ -953,13 +954,13 @@ fn memo_bit(s: State, id: u64, p: usize) -> u64 {
 @inline
 fn is_known(s: State, bit: u64) -> bool {
     let at = (bit >> 6) as usize
-    at < s.memo.len && s.memo[at] >> (bit & 63) as u32 & 1 != 0
+    at < s.memo.len && s.memo.get(at) >> (bit & 63) as u32 & 1 != 0
 }
 
 @inline
-fn learn(mut s: State, bit: u64) {
+fn learn(s: State, bit: u64) {
     let at = (bit >> 6) as usize
-    if at < s.memo.len { s.memo[at] |= 1 << (bit & 63) as u32 }
+    if at < s.memo.len { s.memo.put(at, s.memo.get(at) | 1 << (bit & 63) as u32) }
 }
 
 @inline
@@ -988,7 +989,7 @@ fn op_memo_failed(
 ) -> Leave {
     if pc < 3 { return Broken }
     let bit = memo_bit(s, memo_id(c[pc - 3], c[pc - 2], k), h.p)
-    learn(mut s, bit)
+    learn(s, bit)
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
@@ -1061,7 +1062,7 @@ fn op_memo_run(
     if is_known(s, bit) { become op_fail(i, c, pc, h, mut k, top, mut s) }
     match known_run(id, c, pc, h, s) {
         Failed => {
-            learn(mut s, bit)
+            learn(s, bit)
             become op_fail(i, c, pc, h, mut k, top, mut s)
         }
         Unknown => {
@@ -1100,7 +1101,7 @@ fn op_memo_run_failed(
     loop {
         let bit = memo_bit(s, id, p)
         if is_known(s, bit) { break }
-        learn(mut s, bit)
+        learn(s, bit)
         if !member_at(c, x, h, p, s.wide) { break }
         p += if s.wide { 2 } else { 1 }
     }
