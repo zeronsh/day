@@ -1,20 +1,28 @@
 @trusted
 
 use cli.program
-use raw.load_nth
+use platform.pages_reserve
+use raw.{held_at, load_nth, room}
 use std.c.CStr
 use std.intrinsics.int_to_ptr
+use system.leave
 
-const ROOM: usize = 0x4000
+const FEW: usize = 32
+const WORD: usize = 16
+const MOST: usize = 0x100_0000
 
 pub foreign fn day_program(count: i32, words: usize) {
-    var room = [0u8; ROOM]
-    provide Alloc = Fixed { buffer: mut room }
-    var args: Vec<str> = []
-    for i in 0..count.max(0) as usize {
+    let count = count.clamp(0, 0x10_0000) as usize
+    var few = [0u8; FEW * WORD]
+    let at = if count <= FEW { room(mut few) as usize } else { pages_reserve(count * WORD) }
+    if at == 0 { return leave(1) }
+    provide Alloc = Fixed { buffer: mut held_at<[u8; MOST]>(at as u64)[..max(count, FEW) * WORD] }
+    var args: Vec<str> = Vec.with_capacity(count)
+    for i in 0..count {
         args.push(
             CStr.at(int_to_ptr<u8>(load_nth<usize>(words as u64, i as u64))).text() else { "" }
         )
     }
     program(args)
+    leave(0)
 }
