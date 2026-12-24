@@ -1,0 +1,1623 @@
+use here.here
+use letters.{is_id_continue, is_id_start}
+use names.hash_bytes
+use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
+use regexp_unicode.{
+    Strings, canonicalize, close_case, folded, inverted_folded, property, string_property
+}
+
+pub const INDICES: u8 = 1
+pub const GLOBAL: u8 = 2
+pub const IGNORE_CASE: u8 = 4
+pub const MULTILINE: u8 = 8
+pub const DOT_ALL: u8 = 16
+pub const UNICODE: u8 = 32
+pub const UNICODE_SETS: u8 = 64
+pub const STICKY: u8 = 128
+
+pub const ENDLESS: u32 = 0x7fff_ffff
+pub const NONE: u32 = 0xffff_ffff
+
+const DEEPEST: u32 = 1000
+const MOST_GROUPS: u32 = 32767
+const MOST_WORDS: usize = 1 << 25
+const FACTOR_DEPTH: u32 = 64
+
+@derive(Eq, Debug)
+pub enum RegexpError {
+    TooLarge, OpenClass, RangeOrder, SetOperation, CharacterClass, Escape, UnicodeEscape,
+    GroupNaming, PropertyName, BadGroup, NamedReference, NothingToRepeat, TooManyCaptures,
+    Unmatched, Unexpected, LoneBrackets, Incomplete, NumberOrder, DuplicateName, OpenGroup,
+    UnknownName, OpenEscape, ControlEscape, ClassEscape, DecimalEscape, ClassCharacter,
+    NegatedStrings
+}
+
+const MESSAGES: [str; 27] = [
+    "Regular expression too large",
+    "Unterminated character class",
+    "Range out of order in character class",
+    "Invalid set operation in character class",
+    "Invalid character class",
+    "Invalid escape",
+    "Invalid Unicode escape",
+    "Invalid capture group name",
+    "Invalid property name",
+    "Invalid group",
+    "Invalid named reference",
+    "Nothing to repeat",
+    "Too many captures",
+    "Unmatched ')'",
+    "Unexpected character",
+    "Lone quantifier brackets",
+    "Incomplete quantifier",
+    "numbers out of order in \{\} quantifier",
+    "Duplicate capture group name",
+    "Unterminated group",
+    "Invalid named capture referenced",
+    "\\ at end of pattern",
+    "Invalid unicode escape",
+    "Invalid class escape",
+    "Invalid decimal escape",
+    "Invalid character in character class",
+    "Negated character class may contain strings"
+]
+
+impl RegexpError {
+    pub fn message(self) -> str { MESSAGES[self as usize] }
+}
+
+@derive(Eq, Debug)
+pub enum Kind {
+    Empty, Never, Text, Units, Points, Seq, Alt, Group, Repeat, Look, LineStart, LineEnd, Boundary,
+    Reference
+}
+
+pub const GREEDY: u8 = 1
+pub const BEHIND: u8 = 2
+pub const NEGATED: u8 = 4
+pub const FOLD: u8 = 8
+pub const LINES: u8 = 16
+pub const CLOSED: u8 = 32
+
+pub struct Node {
+    pub kind: Kind
+    pub flags: u8 = 0
+    pub group: u16 = 0
+    pub groups_end: u16 = 0
+    pub from: u32 = 0
+    pub len: u32 = 0
+    pub least: u32 = 0
+    pub most: u32 = 0
+}
+
+impl Node {
+    @inline
+    pub fn is(self, flag: u8) -> bool { self.flags & flag != 0 }
+}
+
+pub struct GroupName {
+    pub from: u32
+    pub len: u32
+    pub group: u32
+}
+
+pub struct Tree {
+    pub nodes: Vec<Node> = []
+    pub data: Vec<u32> = []
+    pub names: Vec<GroupName> = []
+    pub letters: Vec<u8> = []
+    pub root: u32 = 0
+    pub groups: u32 = 1
+    pub references: bool = false
+    pub unicode: bool = false
+}
+
+impl Tree {
+    @inline
+    pub fn node(self, n: u32) -> Node { self.nodes[n as usize] }
+    @inline
+    pub fn part(self, node: Node) -> [u32] {
+        self.data[node.from as usize..node.from as usize + node.len as usize]
+    }
+    @inline
+    pub fn name(self, n: GroupName) -> [u8] {
+        self.letters[n.from as usize..n.from as usize + n.len as usize]
+    }
+}
+
+struct Branch {
+    parent: u32
+    disjunction: u32
+    alternative: u32
+    depth: u32
+}
+
+struct Named {
+    hash: u32
+    branch: u32
+}
+
+struct Pending {
+    node: u32
+    branch: u32
+    name: GroupName
+    hash: u32
+}
+
+struct Known {
+    from: usize
+    to: usize
+    set: Set
+}
+
+struct Class {
+    set: Set = Set.new()
+    strings: Strings = Strings {}
+    may_contain_strings: bool = false
+}
+
+enum Atom {
+    Char(u32)
+    Many
+}
+
+struct Family {
+    first: u32
+    last: u32
+    count: u32
+    shared: u32
+    key: u32
+    older: u32
+}
+
+struct Parser {
+    src: [u8]
+    i: usize = 0
+    low: u32 = 0
+    floor: usize
+    unicode: bool
+    sets: bool
+    named: bool
+    ignore_case: bool
+    multiline: bool
+    dot_all: bool
+    behind: bool = false
+    total_groups: u32 = 1
+    depth: u32 = 0
+    disjunctions: u32 = 0
+    branch: u32 = 0
+    tree: Tree = Tree {}
+    items: Vec<u32> = []
+    branches: Vec<Branch> = []
+    known_names: Vec<Named> = []
+    pending: Vec<Pending> = []
+    known: Vec<Known> = []
+}
+
+pub fn parse_flags(text: [u8]) -> u8? {
+    var flags = 0u8
+    for c in text {
+        let n = b"dgimsuvy".find(c)?
+        let flag = 1u8 << n as u32
+        if flags & flag != 0 { return None }
+        flags |= flag
+    }
+    if flags & (UNICODE | UNICODE_SETS) == UNICODE | UNICODE_SETS { None } else { Some(flags) }
+}
+
+pub fn parse(src: [u8], flags: u8, floor: usize) -> Tree
+    needs Alloc
+    fails RegexpError
+{
+    let sets = flags & UNICODE_SETS != 0
+    let unicode = sets || flags & UNICODE != 0
+    var p = Parser {
+        src
+        floor
+        unicode
+        sets
+        named: unicode
+        ignore_case: flags & IGNORE_CASE != 0
+        multiline: flags & MULTILINE != 0
+        dot_all: flags & DOT_ALL != 0
+    }
+    p.tree.unicode = unicode
+    p.scan_groups()
+    if p.total_groups > MOST_GROUPS { fail TooManyCaptures }
+    p.branches.push(Branch { parent: 0, disjunction: 0, alternative: 0, depth: 0 })
+    p.tree.root = p.disjunction()?
+    if !p.is_done() {
+        fail if p.peek() == ')' as u32 { Unmatched } else { Unexpected }
+    }
+    p.resolve()?
+    move p.tree
+}
+
+@inline
+fn is_digit(c: u32) -> bool { c -% 0x30 < 10 }
+
+@inline
+fn is_letter(c: u32) -> bool { (c | 32) -% 0x61 < 26 }
+
+fn hex(c: u32) -> u32 {
+    if is_digit(c) { return c - 0x30 }
+    if (c | 32) -% 0x61 < 6 { (c | 32) - 0x57 } else { NONE }
+}
+
+@inline
+fn is_lead(c: u32) -> bool { c & 0xffff_fc00 == 0xd800 }
+
+@inline
+fn is_trail(c: u32) -> bool { c & 0xffff_fc00 == 0xdc00 }
+
+@inline
+fn point(high: u32, low: u32) -> u32 { 0x1_0000 + ((high & 0x3ff) << 10) + (low & 0x3ff) }
+
+comptime fn plain_units() -> [u64; 2] {
+    var words = [u64.MAX; 2]
+    for c in b"$()*+.?[\\]^\{|\}" { words[(c >> 6) as usize] &= ~(1u64 << (c & 63) as u32) }
+    words
+}
+
+const PLAIN: [u64; 2] = plain_units()
+
+fn whole(edges: [u32], low: u32, end: u32) -> bool
+    requires ascending(edges)
+{
+    has(edges, low) && count_up_to(edges, low) == count_up_to(edges, end - 1)
+}
+
+fn touches(edges: [u32], low: u32, end: u32) -> bool
+    requires ascending(edges)
+{
+    has(edges, low) || count_up_to(edges, low) != count_up_to(edges, end - 1)
+}
+
+fn digits_order(a: [u8], b: [u8]) -> bool {
+    var (x, y) = (a, b)
+    while x is [b'0', _, ..] { x = x[1..] }
+    while y is [b'0', _, ..] { y = y[1..] }
+    if x.len != y.len { x.len < y.len } else { x <= y }
+}
+
+impl Parser {
+    @inline
+    fn is_done(self) -> bool { self.i >= self.src.len && self.low == 0 }
+    @inline
+    fn peek(self) -> u32 { if self.low != 0 { self.low } else { self.peek_at(0) } }
+    @inline
+    fn peek_at(self, ahead: usize) -> u32 {
+        let i = self.i +| ahead
+        if i < self.src.len { self.src[i] as u32 } else { NONE }
+    }
+    @inline
+    fn sees(self, c: char) -> bool { self.peek() == c as u32 }
+    @inline
+    fn take(mut self, c: char) -> bool {
+        if !self.sees(c) { return false }
+        self.i += 1
+        true
+    }
+    fn encoded(self, i: usize) -> (u32, usize) {
+        if i >= self.src.len { return (NONE, 0) }
+        let b = self.src[i] as u32
+        let n = if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+        if n == 1 || n > self.src.len - i { return (b, 1) }
+        var c = b & 0x7f >> n as u32
+        for k in 1..n { c = c << 6 | (self.src[i + k] & 0x3f) as u32 }
+        (c, n)
+    }
+    fn next_char(mut self, unicode: bool) -> u32 {
+        if self.low != 0 { return replace(mut self.low, 0) }
+        let (c, n) = self.encoded(self.i)
+        self.i += n
+        if c >= 0x1_0000 && c != NONE && !unicode {
+            self.low = 0xdc00 | c & 0x3ff
+            return 0xd7c0 + (c >> 10)
+        }
+        if unicode && is_lead(c) {
+            let (low, width) = self.encoded(self.i)
+            if is_trail(low) {
+                self.i += width
+                return point(c, low)
+            }
+        }
+        c
+    }
+    fn scan_groups(mut self) {
+        var (depth, i) = (0usize, 0usize)
+        let src = self.src
+        while i < src.len {
+            match src[i] {
+                b'\\' => i += 1
+                b'[' => if depth == 0 || self.sets { depth += 1 }
+                b']' => depth = depth -| 1
+                b'(' if depth == 0 => {
+                    if self.starts_with(i + 1, b"?") {
+                        if self.starts_with(i + 1, b"?<") &&
+                            i + 3 < src.len &&
+                            !self.starts_with(i + 3, b"=") &&
+                            !self.starts_with(i + 3, b"!")
+                        {
+                            self.total_groups += 1
+                            self.named = true
+                        }
+                    } else {
+                        self.total_groups += 1
+                    }
+                }
+                _ => {}
+            }
+            i += 1
+        }
+    }
+    fn starts_with(self, i: usize, text: [u8]) -> bool {
+        i <= self.src.len && self.src[i..].starts_with(text)
+    }
+    fn room(self)
+        fails RegexpError
+    {
+        if self.tree.data.len + self.tree.nodes.len * 7 > MOST_WORDS { fail TooLarge }
+    }
+    fn deeper(mut self)
+        fails RegexpError
+    {
+        if self.depth == DEEPEST || here() < self.floor { fail TooLarge }
+        self.depth += 1
+    }
+    fn add(mut self, node: Node) -> u32
+        needs Alloc
+    {
+        self.tree.nodes.push(node)
+        (self.tree.nodes.len - 1) as u32
+    }
+    fn plain(mut self, kind: Kind, flags: u8) -> u32
+        needs Alloc
+    {
+        self.add(Node { kind, flags })
+    }
+    fn text(mut self, units: [u32]) -> u32
+        needs Alloc
+    {
+        let from = self.tree.data.len as u32
+        self.tree.data.extend(units)
+        self.add(Node { kind: Text, from, len: units.len as u32 })
+    }
+    fn list(mut self, kind: Kind, start: usize) -> u32
+        needs Alloc
+    {
+        let from = self.tree.data.len as u32
+        self.tree.data.extend(self.items[start..])
+        self.items.truncate(start)
+        self.add(Node { kind, from, len: self.tree.data.len as u32 - from })
+    }
+    fn set(mut self, set: Set) -> u32
+        needs Alloc
+    {
+        self.edges_node(set.view())
+    }
+    fn edges_node(mut self, edges: [u32]) -> u32
+        needs Alloc
+        requires ascending(edges)
+    {
+        let limit = if self.unicode { LIMIT } else { 0x1_0000 }
+        if edges.len == 0 || edges[0] >= limit { return self.plain(Never, 0) }
+        if self.unicode && (touches(edges, 0xd800, 0xe000) || touches(edges, 0x1_0000, LIMIT)) {
+            if edges is [c, end] && end == c + 1 && c >= 0x1_0000 {
+                return self.text([0xd7c0 + (c >> 10), 0xdc00 | c & 0x3ff])
+            }
+            let closed = whole(edges, 0xd800, 0xe000) && whole(edges, 0x1_0000, LIMIT)
+            return self.edges_as(Points, if closed { CLOSED } else { 0 }, edges)
+        }
+        if edges is [c, end, ..] && end == c + 1 {
+            if edges.len == 2 { return self.text([c]) }
+            if edges.len == 4 && edges[2] == c | 32 && edges[2] != c && edges[3] == edges[2] + 1 {
+                return self.text([edges[2] | 32 << 16])
+            }
+        }
+        let n = count_up_to(edges, limit - 1)
+        self.edges_as(Units, 0, if n % 2 == 1 { edges[..n] } else { edges })
+    }
+    fn edges_as(mut self, kind: Kind, flags: u8, edges: [u32]) -> u32
+        needs Alloc
+    {
+        let from = self.tree.data.len as u32
+        self.tree.data.extend(edges)
+        if edges.len % 2 == 1 { self.tree.data.push(0x1_0000) }
+        self.add(Node { kind, flags, from, len: self.tree.data.len as u32 - from })
+    }
+    fn disjunction(mut self) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        self.deeper()?
+        self.disjunctions += 1
+        let outer = self.branch
+        var branch = Branch {
+            parent: outer
+            disjunction: self.disjunctions
+            alternative: 0
+            depth: self.depth
+        }
+        let start = self.items.len
+        loop {
+            self.branch = self.branches.len as u32
+            self.branches.push(branch)
+            let node = self.alternative()?
+            self.items.push(node)
+            if !self.take('|') { break }
+            branch.alternative += 1
+        }
+        self.branch = outer
+        self.depth -= 1
+        if self.items.len == start + 1 { return self.items.pop() else { 0 } }
+        self.join_units(start)
+        self.alternation(start, if self.behind { FACTOR_DEPTH } else { 0 })
+    }
+    fn alternative(mut self) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let start = self.items.len
+        loop {
+            if self.is_done() || self.sees('|') || self.sees(')') { break }
+            self.room()?
+            let node = if self.plain_text() is Some(text) { text } else { self.term()? }
+            self.push_joined(node, start)
+        }
+        match self.items.len - start {
+            0 => self.plain(Empty, 0)
+            1 => self.items.pop() else { 0 }
+            _ => {
+                for n in self.items[start..] {
+                    if self.tree.node(n).kind == Never {
+                        self.items.truncate(start)
+                        return self.plain(Never, 0)
+                    }
+                }
+                self.list(Seq, start)
+            }
+        }
+    }
+    fn plain_text(mut self) -> u32?
+        needs Alloc
+    {
+        let from = self.tree.data.len
+        while !self.is_done() {
+            let (i, low, c) = (self.i, self.low, self.peek())
+            let letter = is_letter(c)
+            if c < 128 {
+                if PLAIN[(c >> 6) as usize] >> (c & 63) & 1 == 0 { break }
+                if self.ignore_case && self.unicode && (c | 32 == 0x6b || c | 32 == 0x73) { break }
+            } else if self.ignore_case {
+                break
+            }
+            let unit = self.next_char(self.unicode)
+            if unit & 0xffff_f800 == 0xd800 && self.unicode ||
+                self.sees('*') ||
+                self.sees('+') ||
+                self.sees('?') ||
+                self.sees('\{')
+            {
+                self.i = i
+                self.low = low
+                break
+            }
+            if unit >= 0x1_0000 {
+                self.tree.data.push(0xd7c0 + (unit >> 10))
+                self.tree.data.push(0xdc00 | unit & 0x3ff)
+            } else if self.ignore_case && letter {
+                self.tree.data.push(unit | 32 | 32 << 16)
+            } else {
+                self.tree.data.push(unit)
+            }
+        }
+        let len = self.tree.data.len - from
+        if len == 0 { return None }
+        Some(self.add(Node { kind: Text, from: from as u32, len: len as u32 }))
+    }
+    fn push_joined(mut self, n: u32, start: usize)
+        needs Alloc
+    {
+        let node = self.tree.node(n)
+        if node.kind == Empty { return }
+        if node.kind == Seq {
+            for k in 0..node.len {
+                self.push_joined(self.tree.data[(node.from + k) as usize], start)
+            }
+            return
+        }
+        if self.items.len > start {
+            let last = self.items[self.items.len - 1]
+            if self.join(last, n) is Some(both) {
+                self.items[self.items.len - 1] = both
+                return
+            }
+        }
+        self.items.push(n)
+    }
+    fn join(mut self, a: u32, b: u32) -> u32?
+        needs Alloc
+    {
+        let (x, y) = (self.tree.node(a), self.tree.node(b))
+        if x.kind == Text && y.kind == Text {
+            let end = self.tree.data.len
+            if x.from + x.len == y.from {
+                self.tree.nodes[a as usize].len += y.len
+                return Some(a)
+            }
+            if x.from as usize + x.len as usize != end {
+                self.tree.data.extend_within(x.from as usize, (x.from + x.len) as usize)
+                self.tree.nodes[a as usize].from = end as u32
+            }
+            self.tree.data.extend_within(y.from as usize, (y.from + y.len) as usize)
+            self.tree.nodes[a as usize].len += y.len
+            return Some(a)
+        }
+        let (many_x, many_y) = (x.kind == Repeat, y.kind == Repeat)
+        if !many_x && !many_y || many_x && many_y && x.flags != y.flags { return None }
+        let (p, q) = (
+            if many_x { self.tree.node(x.from) } else { x },
+            if many_y { self.tree.node(y.from) } else { y }
+        )
+        if p.kind != q.kind || p.kind != Units && (p.kind != Text || p.len != 1) { return None }
+        if self.tree.part(p) != self.tree.part(q) { return None }
+        let (low_x, high_x) = if many_x { (x.least, x.most) } else { (1, 1) }
+        let (low_y, high_y) = if many_y { (y.least, y.most) } else { (1, 1) }
+        let node = Node {
+            least: more(low_x, low_y)
+            most: more(high_x, high_y)
+            .. if many_x { x } else { y }
+        }
+        Some(self.add(node))
+    }
+    fn join_units(mut self, start: usize)
+        needs Alloc
+    {
+        var (out, i) = (start, start)
+        while i < self.items.len {
+            var j = i + 1
+            if self.points_of(self.items[i]) is Some(first) {
+                var s = Set.from(first.view())
+                while j < self.items.len && self.points_of(self.items[j]) is Some(more) {
+                    s.unite(more.view())
+                    j += 1
+                }
+                if j > i + 1 { self.items[i] = self.set(s) }
+            }
+            self.items[out] = self.items[i]
+            out += 1
+            i = j
+        }
+        self.items.truncate(out)
+    }
+    fn points_of(self, n: u32) -> Set?
+        needs Alloc
+    {
+        let node = self.tree.node(n)
+        let part = self.tree.part(node)
+        match node.kind {
+            Text if part.len == 1 => {
+                let (unit, mask) = (part[0] & 0xffff, part[0] >> 16)
+                Some(Set.of([(unit ^ mask, unit ^ mask), (unit, unit)]))
+            }
+            Units | Points => {
+                var set = Set.new()
+                for pair in part.chunks(2) { if pair is [low, end] { set.add(low, end - 1) } }
+                Some(move set)
+            }
+            _ => None
+        }
+    }
+    fn leading_text(self, n: u32) -> u32? {
+        let node = self.tree.node(n)
+        if node.kind == Text { return Some(n) }
+        if node.kind != Seq { return None }
+        let first = self.tree.data[node.from as usize]
+        if self.tree.node(first).kind == Text { Some(first) } else { None }
+    }
+    fn alternation(mut self, start: usize, depth: u32) -> u32
+        needs Alloc
+    {
+        var out = start
+        for i in start..self.items.len {
+            if self.tree.node(self.items[i]).kind == Never { continue }
+            self.items[out] = self.items[i]
+            out += 1
+        }
+        self.items.truncate(out)
+        if self.items.len > start + 1 && depth < FACTOR_DEPTH { self.factor(start, depth) }
+        match self.items.len - start {
+            0 => self.plain(Never, 0)
+            1 => self.items.pop() else { 0 }
+            _ => self.list(Alt, start)
+        }
+    }
+    fn factor(mut self, start: usize, depth: u32)
+        needs Alloc
+    {
+        var families: Vec<Family> = []
+        var newest = [0u32; 64]
+        let alternatives = self.items[start..].to_vec()
+        var next: Vec<u32> = [NONE; alternatives.len]
+        self.items.truncate(start)
+        for (k, n) in alternatives.iter().enumerate() {
+            let text = self.leading_text(n) else {
+                self.flush(mut families, mut newest, alternatives, next, depth)
+                self.items.push(n)
+                continue
+            }
+            let units = self.tree.part(self.tree.node(text))
+            let len = units.len as u32
+            let key = units[0] & 0xffff | 32
+            let slot = (key & 63) as usize
+            var at = newest[slot]
+            while at != 0 && families[at as usize - 1].key != key {
+                at = families[at as usize - 1].older
+            }
+            if at != 0 {
+                let family = families[at as usize - 1]
+                let first = self.leading_text(alternatives[family.first as usize]) else { 0 }
+                let head = self.tree.part(self.tree.node(first))
+                var same = 0u32
+                while same < family.shared &&
+                    same as usize < units.len &&
+                    head[same as usize] == units[same as usize]
+                {
+                    same += 1
+                }
+                if same > 0 {
+                    next[family.last as usize] = k as u32
+                    families[at as usize - 1] = Family {
+                        last: k as u32
+                        count: family.count + 1
+                        shared: same
+                        ..family
+                    }
+                    continue
+                }
+                if (units[0] | head[0]) >> 16 != 0 {
+                    self.flush(mut families, mut newest, alternatives, next, depth)
+                }
+            }
+            families.push(Family {
+                first: k as u32
+                last: k as u32
+                count: 1
+                shared: len
+                key
+                older: newest[slot]
+            })
+            newest[slot] = families.len as u32
+        }
+        self.flush(mut families, mut newest, alternatives, next, depth)
+    }
+    fn flush(
+        mut self,
+        mut families: Vec<Family>,
+        mut newest: [u32; 64],
+        alternatives: [u32],
+        next: [u32],
+        depth: u32
+    )
+        needs Alloc
+    {
+        for family in families {
+            let first = alternatives[family.first as usize]
+            if family.count == 1 {
+                self.items.push(first)
+                continue
+            }
+            let start = self.items.len
+            var k = family.first
+            for _ in 0..family.count {
+                let tail = self.drop_prefix(alternatives[k as usize], family.shared)
+                self.items.push(tail)
+                k = next[k as usize]
+            }
+            let tails = self.alternation(start, depth + 1)
+            let text = self.leading_text(first) else { 0 }
+            let head = self.add(Node { len: family.shared, ..self.tree.node(text) })
+            self.items.push(head)
+            self.push_joined(tails, start)
+            let whole = if self.items.len == start + 1 {
+                self.items.pop() else { 0 }
+            } else {
+                self.list(Seq, start)
+            }
+            self.items.push(whole)
+        }
+        families.clear()
+        newest = [0; 64]
+    }
+    fn drop_prefix(mut self, n: u32, count: u32) -> u32
+        needs Alloc
+    {
+        let node = self.tree.node(n)
+        let text = self.leading_text(n) else { return n }
+        let whole = self.tree.node(text)
+        let rest = if whole.len > count {
+            Some(self.add(Node { from: whole.from + count, len: whole.len - count, ..whole }))
+        } else {
+            None
+        }
+        if node.kind == Text { return rest else { self.plain(Empty, 0) } }
+        let start = self.items.len
+        if rest is Some(r) { self.items.push(r) }
+        for k in 1..node.len { self.items.push(self.tree.data[(node.from + k) as usize]) }
+        if self.items.len == start + 1 {
+            self.items.pop() else { 0 }
+        } else {
+            self.list(Seq, start)
+        }
+    }
+    fn term(mut self) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let groups = self.tree.groups
+        var quantifiable = true
+        let c = self.peek()
+        var node = 0u32
+        match if c < 128 { c as u8 } else { 0 } {
+            b'^' | b'$' => {
+                self.i += 1
+                node = self.plain(
+                    if c == '^' as u32 { LineStart } else { LineEnd },
+                    if self.multiline { LINES } else { 0 }
+                )
+                quantifiable = false
+            }
+            b'(' => {
+                self.i += 1
+                (node, quantifiable) = self.group()?
+            }
+            b'.' => {
+                self.i += 1
+                node = self.set(if self.dot_all {
+                    Set.of([(0, LIMIT - 1)])
+                } else {
+                    Set.of([(0, 9), (11, 12), (14, 0x2027), (0x202a, LIMIT - 1)])
+                })
+            }
+            b'*' | b'+' | b'?' => fail NothingToRepeat
+            b'\{' => {
+                if self.unicode || self.braces()?.is_some() { fail NothingToRepeat }
+                self.i += 1
+                node = self.text([c])
+            }
+            b']' | b'\}' => {
+                if self.unicode { fail LoneBrackets }
+                self.i += 1
+                node = self.text([c])
+            }
+            b'[' => {
+                self.i += 1
+                node = self.class()?
+            }
+            b'\\' => {
+                self.i += 1
+                node = self.atom_escape()?
+                quantifiable = self.tree.node(node).kind != Boundary
+            }
+            _ => {
+                let char = self.next_char(self.unicode)
+                node = self.char_node(char)
+            }
+        }
+        self.quantifier(node, quantifiable, groups)?
+    }
+    fn quantifier(mut self, atom: u32, quantifiable: bool, groups: u32) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let c = self.peek()
+        var (least, most) = (0u32, ENDLESS)
+        if c == '*' as u32 || c == '+' as u32 || c == '?' as u32 {
+            self.i += 1
+            if c == '+' as u32 { least = 1 }
+            if c == '?' as u32 { most = 1 }
+        } else if c == '\{' as u32 {
+            (least, most) = self.braces()? else {
+                if self.unicode { fail Incomplete }
+                return atom
+            }
+        } else {
+            return atom
+        }
+        if !quantifiable { fail NothingToRepeat }
+        let greedy = !self.take('?')
+        let kid = self.tree.node(atom)
+        if most == 0 || kid.kind == Empty { return self.plain(Empty, 0) }
+        if kid.kind == Never { return self.plain(if least == 0 { Empty } else { Never }, 0) }
+        if least == 1 && most == 1 { return atom }
+        if least == most && kid.kind == Text && least as u64 * kid.len as u64 <= 16 {
+            let from = self.tree.data.len as u32
+            for _ in 0..least {
+                self.tree.data.extend_within(kid.from as usize, (kid.from + kid.len) as usize)
+            }
+            return self.add(Node { from, len: kid.len * least, ..kid })
+        }
+        self.add(Node {
+            kind: Repeat
+            flags: if greedy { GREEDY } else { 0 }
+            group: groups as u16
+            groups_end: self.tree.groups as u16
+            from: atom
+            least
+            most
+        })
+    }
+    fn braces(mut self) -> (u32, u32)?
+        fails RegexpError
+    {
+        let start = self.i
+        let src = self.src
+        self.i += 1
+        let low = digits_at(src, self.i)
+        self.i += low.len
+        var high = low
+        var endless = false
+        if low.len > 0 && self.take(',') {
+            high = digits_at(src, self.i)
+            self.i += high.len
+            endless = high.len == 0
+        }
+        if low.len == 0 || !self.take('}') {
+            self.i = start
+            return None
+        }
+        if endless { return Some((count_of(low), ENDLESS)) }
+        if !digits_order(low, high) { fail NumberOrder }
+        Some((count_of(low), count_of(high)))
+    }
+    fn group(mut self) -> (u32, bool)
+        needs Alloc
+        fails RegexpError
+    {
+        let saved = (self.ignore_case, self.multiline, self.dot_all)
+        var (node, quantifiable) = (0u32, true)
+        if !self.take('?') {
+            node = self.capture()?
+        } else if self.take(':') {
+            node = self.disjunction()?
+        } else if self.sees('=') || self.sees('!') {
+            quantifiable = !self.unicode
+            node = self.look(false)?
+        } else if self.take('<') {
+            if self.sees('=') || self.sees('!') {
+                quantifiable = false
+                node = self.look(true)?
+            } else {
+                let name = self.group_name()?
+                let hash = hash_bytes(self.tree.name(name))
+                for (k, known) in self.known_names.iter().enumerate() {
+                    if known.hash == hash &&
+                        self.tree.name(self.tree.names[k]) == self.tree.name(name) &&
+                        !self.are_exclusive(known.branch, self.branch)
+                    {
+                        fail DuplicateName
+                    }
+                }
+                self.tree.names.push(GroupName { group: self.tree.groups, ..name })
+                self.known_names.push(Named { hash, branch: self.branch })
+                node = self.capture()?
+            }
+        } else {
+            self.modifiers()?
+            node = self.disjunction()?
+        }
+        if !self.take(')') { fail OpenGroup }
+        (self.ignore_case, self.multiline, self.dot_all) = saved
+        (node, quantifiable)
+    }
+    fn look(mut self, behind: bool) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let negated = self.sees('!')
+        self.i += 1
+        let (groups, outer) = (self.tree.groups, self.behind)
+        self.behind = behind
+        let kid = self.disjunction()?
+        self.behind = outer
+        let kind = self.tree.node(kid).kind
+        if kind == Empty || kind == Never {
+            return self.plain(if (kind == Empty) != negated { Empty } else { Never }, 0)
+        }
+        self.add(Node {
+            kind: Look
+            flags: if behind { BEHIND } else { 0 } | if negated { NEGATED } else { 0 }
+            group: groups as u16
+            groups_end: self.tree.groups as u16
+            from: kid
+        })
+    }
+    fn capture(mut self) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let group = self.tree.groups as u16
+        self.tree.groups += 1
+        let kid = self.disjunction()?
+        if self.tree.node(kid).kind == Never { return kid }
+        self.add(Node { kind: Group, group, from: kid })
+    }
+    fn are_exclusive(self, a: u32, b: u32) -> bool {
+        var (i, j) = (a, b)
+        while self.branches[i as usize].depth > self.branches[j as usize].depth {
+            i = self.branches[i as usize].parent
+        }
+        while self.branches[j as usize].depth > self.branches[i as usize].depth {
+            j = self.branches[j as usize].parent
+        }
+        while i != j {
+            let (x, y) = (self.branches[i as usize], self.branches[j as usize])
+            if x.parent == y.parent { return x.disjunction == y.disjunction }
+            i = x.parent
+            j = y.parent
+        }
+        false
+    }
+    fn modifiers(mut self)
+        needs Alloc
+        fails RegexpError
+    {
+        var (seen, on, removing) = (0u8, 0u8, false)
+        loop {
+            let c = self.peek()
+            self.i += 1
+            if c == ':' as u32 {
+                if seen == 0 { fail BadGroup }
+                if seen & IGNORE_CASE != 0 { self.ignore_case = on & IGNORE_CASE != 0 }
+                if seen & MULTILINE != 0 { self.multiline = on & MULTILINE != 0 }
+                if seen & DOT_ALL != 0 { self.dot_all = on & DOT_ALL != 0 }
+                return
+            }
+            if c == '-' as u32 && !removing {
+                removing = true
+                continue
+            }
+            let flag = if c == 'i' as u32 {
+                IGNORE_CASE
+            } else if c == 'm' as u32 {
+                MULTILINE
+            } else if c == 's' as u32 {
+                DOT_ALL
+            } else {
+                0
+            }
+            if flag == 0 || seen & flag != 0 { fail BadGroup }
+            seen |= flag
+            if !removing { on |= flag }
+        }
+    }
+    fn group_name(mut self) -> GroupName
+        needs Alloc
+        fails RegexpError
+    {
+        let from = self.tree.letters.len
+        loop {
+            if self.is_done() { fail GroupNaming }
+            var c = self.next_char(true)
+            if c == '>' as u32 { break }
+            if c == '\\' as u32 {
+                if !self.take('u') { fail UnicodeEscape }
+                c = self.unicode_escape(true) else { fail UnicodeEscape }
+            }
+            let first = self.tree.letters.len == from
+            let fits = if c < 128 {
+                is_letter(c) || c == 0x24 || c == 0x5f || !first && is_digit(c)
+            } else if first {
+                is_id_start(c)
+            } else {
+                is_id_continue(c) || c == 0x200c || c == 0x200d
+            }
+            if !fits { fail GroupNaming }
+            push_point(mut self.tree.letters, c)
+        }
+        let len = self.tree.letters.len - from
+        if len == 0 { fail GroupNaming }
+        GroupName { from: from as u32, len: len as u32, group: 0 }
+    }
+    fn resolve(mut self)
+        needs Alloc
+        fails RegexpError
+    {
+        for k in 0..self.pending.len {
+            self.room()?
+            let wanted = self.pending[k]
+            let from = self.tree.data.len as u32
+            var known = false
+            for (n, group) in self.known_names.iter().enumerate() {
+                let name = self.tree.names[n]
+                if group.hash != wanted.hash ||
+                    self.tree.name(name) != self.tree.name(wanted.name)
+                {
+                    continue
+                }
+                known = true
+                if !self.are_exclusive(group.branch, wanted.branch) {
+                    self.tree.data.push(name.group)
+                }
+            }
+            if !known { fail UnknownName }
+            self.tree.nodes[wanted.node as usize].from = from
+            self.tree.nodes[wanted.node as usize].len = self.tree.data.len as u32 - from
+        }
+    }
+    fn char_node(mut self, c: u32) -> u32
+        needs Alloc
+    {
+        if !self.ignore_case || !is_letter(c) && c < 128 { return self.edges_node([c, c + 1]) }
+        var set = Set.of([(c, c)])
+        close_case(mut set, self.unicode)
+        self.set(set)
+    }
+    fn closed_node(mut self, mut set: Set) -> u32
+        needs Alloc
+    {
+        if self.ignore_case { close_case(mut set, self.unicode) }
+        self.set(set)
+    }
+    fn hex_digits(mut self, count: usize) -> u32? {
+        let start = self.i
+        var c = 0u32
+        for _ in 0..count {
+            let d = hex(self.peek())
+            if d == NONE {
+                self.i = start
+                return None
+            }
+            c = c << 4 | d
+            self.i += 1
+        }
+        Some(c)
+    }
+    fn unicode_escape(mut self, unicode: bool) -> u32? {
+        if unicode && self.take('\{') {
+            let start = self.i
+            var c = 0u32
+            while hex(self.peek()) != NONE {
+                c = c << 4 | hex(self.peek())
+                if c >= LIMIT { return None }
+                self.i += 1
+            }
+            return if self.i > start && self.take('}') { Some(c) } else { None }
+        }
+        let c = self.hex_digits(4)?
+        if unicode && is_lead(c) && self.starts_with(self.i, b"\\u") {
+            let start = self.i
+            self.i += 2
+            if self.hex_digits(4) is Some(low) && is_trail(low) { return Some(point(c, low)) }
+            self.i = start
+        }
+        Some(c)
+    }
+    fn complement(self, set: Set) -> Set
+        needs Alloc
+    {
+        if self.sets && self.ignore_case { inverted_folded(folded(set)) } else { set.inverted() }
+    }
+    fn class_escape(mut self, mut strings: Strings) -> (Set, bool)?
+        needs Alloc
+        fails RegexpError
+    {
+        let c = self.peek()
+        var set = Set.new()
+        var is_strings = false
+        match if c < 128 { (c | 32) as u8 } else { 0 } {
+            b'd' => set.add(0x30, 0x39)
+            b's' => set = Set.of([
+                (9, 13),
+                (32, 32),
+                (0xa0, 0xa0),
+                (0x1680, 0x1680),
+                (0x2000, 0x200a),
+                (0x2028, 0x2029),
+                (0x202f, 0x202f),
+                (0x205f, 0x205f),
+                (0x3000, 0x3000),
+                (0xfeff, 0xfeff)
+            ])
+            b'w' => {
+                set = Set.of([(0x30, 0x39), (0x41, 0x5a), (0x5f, 0x5f), (0x61, 0x7a)])
+                if self.ignore_case && self.unicode {
+                    set.add(0x17f, 0x17f)
+                    set.add(0x212a, 0x212a)
+                }
+            }
+            b'p' if self.unicode => {
+                self.i += 1
+                (set, is_strings) = self.property_escape(c == 'P' as u32, mut strings)?
+                self.i -= 1
+            }
+            _ => return None
+        }
+        self.i += 1
+        Some((if c < 0x61 { self.complement(set) } else { move set }, is_strings))
+    }
+    fn property_escape(mut self, negated: bool, mut strings: Strings) -> (Set, bool)
+        needs Alloc
+        fails RegexpError
+    {
+        if !self.take('\{') { fail PropertyName }
+        let from = self.i
+        var equals = NONE as usize
+        while !self.sees('}') {
+            let c = self.peek()
+            if c == '=' as u32 && equals == NONE as usize {
+                equals = self.i
+            } else if !is_letter(c) && !is_digit(c) && c != '_' as u32 {
+                fail PropertyName
+            }
+            self.i += 1
+        }
+        let to = self.i
+        let text = self.src[from..to]
+        self.i += 1
+        for known in self.known {
+            if self.src[known.from..known.to] == text { return (Set.from(known.set.view()), false) }
+        }
+        let (name, value) = if equals < to {
+            (self.src[from..equals], Some(self.src[equals + 1..to]))
+        } else {
+            (text, None)
+        }
+        if property(name, value) is Some(set) {
+            self.known.push(Known { from, to, set: Set.from(set.view()) })
+            return (move set, false)
+        }
+        var singles = Set.new()
+        if self.sets &&
+            !negated &&
+            value.is_none() &&
+            string_property(name, mut singles, mut strings)
+        {
+            return (move singles, true)
+        }
+        fail PropertyName
+    }
+    fn char_escape(mut self, in_class: bool) -> u32
+        fails RegexpError
+    {
+        if self.is_done() { fail OpenEscape }
+        let c = self.peek()
+        match if c < 128 { c as u8 } else { 0 } {
+            b'f' => { self.i += 1; return 12 }
+            b'n' => { self.i += 1; return 10 }
+            b'r' => { self.i += 1; return 13 }
+            b't' => { self.i += 1; return 9 }
+            b'v' => { self.i += 1; return 11 }
+            b'c' => {
+                let letter = self.peek_at(1)
+                if is_letter(letter) ||
+                    in_class && !self.unicode && (is_digit(letter) || letter == '_' as u32)
+                {
+                    self.i += 2
+                    return letter & 31
+                }
+                if self.unicode { fail ControlEscape }
+                return '\\' as u32
+            }
+            b'x' => {
+                self.i += 1
+                if self.hex_digits(2) is Some(h) { return h }
+                if self.unicode { fail Escape }
+                return 'x' as u32
+            }
+            b'u' => {
+                self.i += 1
+                let start = self.i
+                if self.unicode_escape(self.unicode) is Some(h) { return h }
+                if self.unicode { fail UnicodeEscape }
+                self.i = start
+                return 'u' as u32
+            }
+            b'0'..=b'9' => {
+                if c == '0' as u32 && !is_digit(self.peek_at(1)) {
+                    self.i += 1
+                    return 0
+                }
+                if self.unicode {
+                    fail if in_class { ClassEscape } else { DecimalEscape }
+                }
+                if c >= '8' as u32 {
+                    self.i += 1
+                    return c
+                }
+                var value = 0u32
+                for _ in 0..3 {
+                    let d = self.peek() -% 0x30
+                    if d >= 8 || value * 8 + d >= 256 { break }
+                    value = value * 8 + d
+                    self.i += 1
+                }
+                return value
+            }
+            _ => {}
+        }
+        if self.unicode {
+            let syntax =
+                c < 128 && (PLAIN[(c >> 6) as usize] >> (c & 63) & 1 == 0 || c == '/' as u32)
+            if !syntax && !(in_class && c == '-' as u32) { fail Escape }
+            self.i += 1
+            return c
+        }
+        if c == 'k' as u32 && self.named { fail NamedReference }
+        self.next_char(false)
+    }
+    fn atom_escape(mut self) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let c = self.peek()
+        if c == 'b' as u32 || c == 'B' as u32 {
+            self.i += 1
+            let fold = if self.ignore_case && self.unicode { FOLD } else { 0 }
+            return self.plain(Boundary, fold | if c == 'B' as u32 { NEGATED } else { 0 })
+        }
+        if c == 'k' as u32 && self.named {
+            self.i += 1
+            if !self.take('<') { fail NamedReference }
+            let node = self.reference([])
+            let name = self.group_name()?
+            let hash = hash_bytes(self.tree.name(name))
+            self.pending.push(Pending { node, branch: self.branch, name, hash })
+            return node
+        }
+        if c -% 0x31 < 9 {
+            let start = self.i
+            let digits = digits_at(self.src, start)
+            let n = count_of(digits)
+            self.i += digits.len
+            if n < self.total_groups { return self.reference([n]) }
+            if self.unicode { fail Escape }
+            self.i = start
+        }
+        var strings = Strings {}
+        if self.class_escape(mut strings)? is Some((set, _)) {
+            return self.strings_node(set, strings)?
+        }
+        let char = self.char_escape(false)?
+        self.char_node(char)
+    }
+    fn reference(mut self, groups: [u32]) -> u32
+        needs Alloc
+    {
+        self.tree.references = true
+        let from = self.tree.data.len as u32
+        self.tree.data.extend(groups)
+        self.add(Node {
+            kind: Reference
+            flags: if self.ignore_case { FOLD } else { 0 }
+            from
+            len: groups.len as u32
+        })
+    }
+    fn class(mut self) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        if self.sets {
+            let class = self.class_set()?
+            return self.strings_node(class.set, class.strings)?
+        }
+        let negated = self.take('^')
+        var set = Set.new()
+        loop {
+            if self.is_done() { fail OpenClass }
+            if self.take(']') { break }
+            let from = self.class_atom(mut set)?
+            if !self.sees('-') || self.peek_at(1) == ']' as u32 || self.i + 1 >= self.src.len {
+                if from is Char(c) { set.add(c, c) }
+                continue
+            }
+            self.i += 1
+            let to = self.class_atom(mut set)?
+            if from is Char(low) && to is Char(high) {
+                if low > high { fail RangeOrder }
+                set.add(low, high)
+                continue
+            }
+            if self.unicode { fail CharacterClass }
+            set.add(0x2d, 0x2d)
+            for end in [from, to] { if end is Char(c) { set.add(c, c) } }
+        }
+        if self.ignore_case { close_case(mut set, self.unicode) }
+        self.set(if negated { set.inverted() } else { move set })
+    }
+    fn class_atom(mut self, mut set: Set) -> Atom
+        needs Alloc
+        fails RegexpError
+    {
+        if self.is_done() { fail OpenClass }
+        if !self.take('\\') { return Char(self.next_char(self.unicode)) }
+        if self.take('b') { return Char(8) }
+        var strings = Strings {}
+        if self.class_escape(mut strings)? is Some((more, _)) {
+            set.unite(more.view())
+            return Many
+        }
+        Char(self.char_escape(true)?)
+    }
+    fn class_set(mut self) -> Class
+        needs Alloc
+        fails RegexpError
+    {
+        self.deeper()?
+        let negated = self.take('^')
+        var class = Class {}
+        var (operator, count) = (0u32, 0u32)
+        loop {
+            if self.is_done() { fail OpenClass }
+            self.room()?
+            if self.take(']') { break }
+            let c = self.peek()
+            if (c == '&' as u32 || c == '-' as u32) && self.peek_at(1) == c {
+                if count == 0 || count > 1 && operator != c { fail SetOperation }
+                operator = c
+                self.i += 2
+                if c == '&' as u32 && self.sees('&') {
+                    fail ClassCharacter
+                }
+            } else if operator != 0 {
+                fail SetOperation
+            }
+            count += 1
+            var operand = Class {}
+            let atom = self.class_operand(mut operand)?
+            if operator == 0 {
+                if atom is Char(low) && self.sees('-') && self.peek_at(1) != '-' as u32 {
+                    self.i += 1
+                    var other = Class {}
+                    let end = self.class_operand(mut other)?
+                    let Char(high) = end else { fail CharacterClass }
+                    if low > high { fail RangeOrder }
+                    let range = Set.of([(low, high)])
+                    operand.set = if self.ignore_case { folded(range) } else { move range }
+                    count += 1
+                }
+                class.set.unite(operand.set.view())
+                for n in 0..operand.strings.ends.len {
+                    let s = operand.strings.of(n)
+                    if !class.strings.contains(s) { class.strings.add(s) }
+                }
+                class.may_contain_strings |= operand.may_contain_strings
+                continue
+            }
+            let both = operator == '&' as u32
+            var kept = Strings {}
+            for n in 0..class.strings.ends.len {
+                let s = class.strings.of(n)
+                if operand.strings.contains(s) == both { kept.add(s) }
+            }
+            class.strings = move kept
+            if both {
+                class.set = class.set.both(operand.set)
+                class.may_contain_strings &= operand.may_contain_strings
+            } else {
+                class.set = class.set.without(operand.set)
+            }
+        }
+        self.depth -= 1
+        if negated {
+            if class.may_contain_strings { fail NegatedStrings }
+            class.set = if self.ignore_case {
+                inverted_folded(class.set)
+            } else {
+                class.set.inverted()
+            }
+        }
+        move class
+    }
+    fn class_set_char(mut self) -> u32
+        fails RegexpError
+    {
+        if self.is_done() { fail OpenClass }
+        let c = self.peek()
+        if c == '\\' as u32 {
+            self.i += 1
+            if self.take('b') { return 8 }
+            let next = self.peek()
+            if next < 128 && b"&-!#%,:;<=>@`~".contains(next as u8) { return self.next_char(true) }
+            return self.char_escape(false)?
+        }
+        if c < 128 {
+            if b"()[]\{\}/-|".contains(c as u8) { fail ClassCharacter }
+            if self.peek_at(1) == c && b"&!#$%*+,.:;<=>?@^`~".contains(c as u8) {
+                fail SetOperation
+            }
+        }
+        self.next_char(true)
+    }
+    fn class_operand(mut self, mut class: Class) -> Atom
+        needs Alloc
+        fails RegexpError
+    {
+        if self.take('[') {
+            class = self.class_set()?
+            return Many
+        }
+        if self.sees('\\') {
+            if self.starts_with(self.i, b"\\q\{") {
+                self.i += 3
+                self.string_disjunction(mut class)?
+                return Many
+            }
+            self.i += 1
+            if self.class_escape(mut class.strings)? is Some((set, is_strings)) {
+                class.may_contain_strings = is_strings
+                class.set = move set
+                if self.ignore_case {
+                    class.set = folded(class.set)
+                    for mut c in mut class.strings.points { c = canonicalize(c, true) }
+                }
+                return Many
+            }
+            self.i -= 1
+        }
+        let char = self.class_set_char()?
+        let c = if self.ignore_case { canonicalize(char, true) } else { char }
+        class.set.add(c, c)
+        Char(char)
+    }
+    fn string_disjunction(mut self, mut class: Class)
+        needs Alloc
+        fails RegexpError
+    {
+        var text: Vec<u32> = []
+        loop {
+            if self.is_done() { fail Escape }
+            self.room()?
+            let last = self.sees('}')
+            if !last && !self.sees('|') {
+                let c = self.class_set_char()?
+                text.push(if self.ignore_case { canonicalize(c, true) } else { c })
+                continue
+            }
+            self.i += 1
+            if text.len == 1 {
+                class.set.add(text[0], text[0])
+            } else {
+                class.may_contain_strings = true
+                if !class.strings.contains(text) { class.strings.add(text) }
+            }
+            text.clear()
+            if last { return }
+        }
+    }
+    fn strings_node(mut self, set: Set, strings: Strings) -> u32
+        needs Alloc
+        fails RegexpError
+    {
+        let start = self.items.len
+        var length = 0usize
+        for n in 0..strings.ends.len { length = max(length, strings.of(n).len) }
+        while length > 0 {
+            var shorter = 0usize
+            for n in 0..strings.ends.len {
+                let s = strings.of(n)
+                if s.len < length { shorter = max(shorter, s.len) }
+                if s.len != length { continue }
+                self.room()?
+                let first = self.items.len
+                for c in s {
+                    let node = self.char_node(c)
+                    self.push_joined(node, first)
+                }
+                let node = if self.items.len == first + 1 {
+                    self.items.pop() else { 0 }
+                } else {
+                    self.list(Seq, first)
+                }
+                self.items.push(node)
+            }
+            length = shorter
+        }
+        if set.view().len > 0 || strings.ends.len == 0 {
+            let singles = self.closed_node(mut Set.from(set.view()))
+            self.items.push(singles)
+        }
+        if strings.contains([]) {
+            let empty = self.plain(Empty, 0)
+            self.items.push(empty)
+        }
+        self.alternation(start, if self.behind { FACTOR_DEPTH } else { 0 })
+    }
+}
+
+fn digits_at(src: [u8], from: usize) -> [u8] {
+    var end = from
+    while end < src.len && is_digit(src[end] as u32) { end += 1 }
+    if from <= src.len { src[from..end] } else { [] }
+}
+
+fn count_of(digits: [u8]) -> u32 {
+    var n = 0u64
+    for d in digits { n = min(n * 10 + (d - b'0') as u64, ENDLESS as u64) }
+    n as u32
+}
+
+@inline
+pub fn more(a: u32, b: u32) -> u32 { min(a as u64 + b as u64, ENDLESS as u64) as u32 }
+
+fn push_point(mut out: Vec<u8>, c: u32)
+    needs Alloc
+{
+    if c < 0x80 {
+        out.push(c as u8)
+        return
+    }
+    if c < 0x800 {
+        out.push((0xc0 | c >> 6) as u8)
+    } else {
+        if c < 0x1_0000 {
+            out.push((0xe0 | c >> 12) as u8)
+        } else {
+            out.push((0xf0 | c >> 18) as u8)
+            out.push((0x80 | c >> 12 & 63) as u8)
+        }
+        out.push((0x80 | c >> 6 & 63) as u8)
+    }
+    out.push((0x80 | c & 63) as u8)
+}
+
+fn message_of(pattern: str, flags: str) -> str
+    needs Alloc
+{
+    let bits = parse_flags(flags.bytes()) else { return "flags" }
+    parse(pattern.bytes(), bits, 0) catch { e => return MESSAGES[e as usize] }
+    ""
+}
+
+test "what is wrong is said" {
+    for (pattern, flags, message) in [
+        ("a(b", "", "Unterminated group"),
+        ("a)", "", "Unmatched ')'"),
+        ("*", "", "Nothing to repeat"),
+        ("a**", "", "Nothing to repeat"),
+        ("[b-a]", "", "Range out of order in character class"),
+        ("[a", "", "Unterminated character class"),
+        ("(?<a>.)(?<a>.)", "", "Duplicate capture group name"),
+        ("(?<a>.)|(?<a>.)", "", ""),
+        ("\\k<b>(?<a>.)", "", "Invalid named capture referenced"),
+        ("\\k<b>", "", ""),
+        ("\\p\{Foo\}", "u", "Invalid property name"),
+        ("\\p\{Lu\}", "u", ""),
+        ("\\p\{Foo\}", "", ""),
+        ("a\{2,1\}", "", "numbers out of order in \{\} quantifier"),
+        ("a\{,1\}", "", ""),
+        ("a\{,1\}", "u", "Incomplete quantifier"),
+        ("(?i-i:a)", "", "Invalid group"),
+        ("(?i-s:a)", "", ""),
+        ("[a&&b]", "v", ""),
+        ("[a&&b--c]", "v", "Invalid set operation in character class"),
+        ("[^\\p\{RGI_Emoji\}]", "v", "Negated character class may contain strings"),
+        ("\\p\{RGI_Emoji\}", "v", ""),
+        ("(?<=a)*", "", "Nothing to repeat"),
+        ("(?=a)*", "", ""),
+        ("(?=a)*", "u", "Nothing to repeat"),
+        ("\\", "", "\\ at end of pattern"),
+        ("x", "uv", "flags"),
+        ("x", "gg", "flags"),
+        ("\\1(a)", "", ""),
+        ("\\2(a)", "u", "Invalid escape"),
+        ("\}", "u", "Lone quantifier brackets")
+    ] {
+        expect message_of(pattern, flags) == message
+    }
+}
+
+test "nothing stops the parser"(src: [u8], flags: u8) { parse(src, flags, 0) catch { _ => return } }
+
+test "syntax of all kinds"(picks: [u8], flags: u8) {
+    var src: Vec<u8> = []
+    let pieces: [str] = [
+        "a", "b", "K", "é", "😀", "(", "(?:", "(?=", "(?<=", "(?<n>", ")", "|", "*", "+?", "\{2,3\}",
+        "[", "]", "^", "-", "\\w", "\\1", "\\k<n>", "\\p\{L\}", "&&", "--", "\\q\{ab|c\}", ".", "$",
+        "\\b", "(?i:", "\\u\{1F600\}", "\\"
+    ]
+    for p in picks { src.extend(pieces[(p % 32) as usize].bytes()) }
+    parse(src, flags, 0) catch { _ => return }
+}
