@@ -640,18 +640,25 @@ test "what dies during a collection goes in idle time"(seed: u64) {
     close(mut vm)
 }
 
+@noinline
+fn chained(mut vm: Vm, mut m: Model, turn: u64)
+    needs Alloc
+{
+    var last = 0u32
+    for i in 0..4000u64 {
+        let count = 1 + (i % (turn + 2)) as usize
+        let next = add(mut vm, mut m, OBJECT, count)
+        if last != 0 { link(mut vm, mut m, next, 0, last) }
+        root(vm, mut m, 0, next)
+        last = next
+    }
+}
+
 test "no run of free cells holds the list after it"(seed: u64) {
     var (vm, m) = open(seed)
     var most = 0i64
     for turn in 0..12u64 {
-        var last = 0u32
-        for i in 0..4000u64 {
-            let count = 1 + (i % (turn + 2)) as usize
-            let next = add(mut vm, mut m, OBJECT, count)
-            if last != 0 { link(mut vm, mut m, next, 0, last) }
-            root(vm, mut m, 0, next)
-            last = next
-        }
+        chained(mut vm, mut m, turn)
         root(vm, mut m, 0, 0)
         collect(mut vm)
         most = max(most, vm.heap.live)
