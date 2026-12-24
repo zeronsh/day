@@ -1147,3 +1147,68 @@ test "carved cells of all sizes are apart, zero and found from any address in th
     }
     vm.close()
 }
+
+fn turned(mut vm: Vm, request: u8, word: u64, place: u8 = 0) {
+    let slot = vm.stack + 0x1000
+    for i in 0..24 { put_word(slot + i * 8, if i == place as u64 % 24 { word } else { 0 }) }
+    let (from, to) = (vm.heap.stack_from, vm.heap.stack_base)
+    vm.heap.stack_from = slot
+    vm.heap.stack_base = slot + 24 * 8
+    gc_turn(mut vm, request, 0, NEVER)
+    vm.heap.stack_from = from
+    vm.heap.stack_base = to
+}
+
+test "a cell lives by an address in it, whatever its kind"(
+    sizes: [u16],
+    inside: u16,
+    place: u8,
+    full: bool
+) {
+    var vm = test_vm()
+    collect(mut vm)
+    for size in sizes {
+        for kind in [BYTES, OBJECT, BOX, STRING] {
+            let bytes = 16 + size as usize * 3 % 0x1_2000
+            let cell = alloc(mut vm, bytes, kind) catch { _ => panic("no memory") }
+            let at = cell.bits + inside as u64 % (bytes as u64 / 8) * 8
+            turned(mut vm, if full { FULL } else { MINOR }, at, place)
+            expect vm.heap.is_marked(cell.bits) && cell.kind == kind
+            turned(mut vm, FULL, 0)
+            expect !vm.heap.is_marked(cell.bits)
+        }
+    }
+    vm.close()
+}
+
+test "a shape lives by every form of base + number * 16"(
+    inside: u8,
+    other: u32,
+    apart: u8,
+    place: u8
+) {
+    var vm = test_vm()
+    collect(mut vm)
+    for _ in 0..apart { shape_cell(mut vm) catch { _ => panic("no memory") } }
+    let (half, step) = (other as u64, inside as u64 % 8 * 8)
+    for request in [MINOR, FULL] {
+        for form in 0..7 {
+            let cell = shape_cell(mut vm) catch { _ => panic("no memory") }
+            let off = vm.heap.offset(cell.bits)
+            let id = off / GRANULE
+            let word = match form {
+                0 => cell.bits + step
+                1 => off + step
+                2 => id
+                3 => id + step / 16
+                4 => id << 32
+                5 => id | half << 32
+                _ => id << 32 | half
+            }
+            turned(mut vm, request, word, place)
+            expect vm.heap.is_marked(cell.bits) && cell.kind == SHAPE
+        }
+    }
+    turned(mut vm, FULL, 0)
+    vm.close()
+}

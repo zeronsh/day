@@ -528,10 +528,10 @@ impl Heap {
     fn is_shape(self, id: u64) -> bool {
         let info = self.block((id / BLOCK_GRANULES) as u32)
         if info.state != MIXED { return info.class as usize == CLASS_SHAPE }
-        let within = id % BLOCK_GRANULES
-        within >= MIXED_HEAD &&
-            self.starts_at(id * GRANULE) &&
-            (word_at(self.base +% id *% GRANULE) / 0x1_0000_0000) as u8 == SHAPE
+        let start = self.mixed_start(id * GRANULE)
+        start >= MIXED_HEAD &&
+            (word_at(self.base +% (id - id % BLOCK_GRANULES + start) *% GRANULE) /
+                    0x1_0000_0000) as u8 == SHAPE
     }
     @noinline
     fn mark_large(mut self, at: u64) {
@@ -650,20 +650,25 @@ pub fn cards_forget(mut h: Heap) {
 
 @noinline
 pub fn mark_ids(mut h: Heap, from: u64, to: u64) {
-    var at = from - from % 4
+    var at = from - from % 8
     let limit = h.limit_bytes() / GRANULE
     if limit <= BLOCK_GRANULES { return }
-    let room = (limit - BLOCK_GRANULES) as u32
-    while at + 4 <= to {
-        if at + 64 <= to && !ids_inside(at, BLOCK_GRANULES as u32, room) {
+    let (least, room) = (BLOCK_GRANULES, limit - BLOCK_GRANULES)
+    while at + 8 <= to {
+        if at + 64 <= to &&
+            !ids_inside(at, least as u32, room as u32) &&
+            !any_inside(at, least *% GRANULE, room *% GRANULE)
+        {
             at += 64
             continue
         }
         let end = min(at + 64, to)
-        while at + 4 <= end {
-            let id = half_at(at) as u64
-            at += 4
-            if id >= BLOCK_GRANULES && id < limit && h.is_shape(id) { h.mark_maybe(id * GRANULE) }
+        while at + 8 <= end {
+            let word = word_at(at)
+            at += 8
+            for id in [word % 0x1_0000_0000, word >> 32, word / GRANULE] {
+                if id -% least < room && h.is_shape(id) { h.mark_maybe(id * GRANULE) }
+            }
         }
     }
 }
