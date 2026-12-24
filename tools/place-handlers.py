@@ -5,15 +5,17 @@ USAGE = """usage: tools/place-handlers.py OBJECT [OUTPUT]
 Orders and pads the instruction handlers of an arm64 Mach-O object made by Dream, and lets each of
 them jump without the copy of the target and the extra addition that the compiler leaves behind. Apple cores tell loads apart by a
 hash of their address when they predict which store a load waits for, so two handlers whose loads
-share a hash slow each other down. The handlers in tools/dream-handler-order.txt come first, as many as fit
+share a hash slow each other down. The handlers in tools/dream-handler-heat.txt come first, as many as fit
 in the first page of the program, and no two handlers of a page clash. The start address moves pages
 at random, so clashes between pages are made as unlikely as the padding allows.
 Prints what it did; without OUTPUT the object stays as it is."""
 
 PAGE, BASE, ALIGN = 16384, 2048, 9
-REACH, NEAR, PAD_COST = 256, 64, 2e-3
+NEAR, AHEAD = 64, 8
+CLASH, CROWD = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05")))
+PAD_COST, TURN_COST = 1e-4, 1e-4
 UNSIGNED, ADDEND, NOP = 0, 10, 0xD503201F
-ORDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-order.txt")
+HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 KIND = {"plain": 0xC0, "scaled": 0}
 
 
@@ -81,52 +83,92 @@ def page_masks(p, q):
     return [(m, n / 128) for m, n in seen.items() if n > 1]
 
 
-def plan(words, names, starts, size):
-    ends, pages, masks = dict(zip(starts, starts[1:] + [size])), collections.defaultdict(lambda: collections.defaultdict(list)), {}
-    body = lambda start: words[start // 4:ends[start] // 4]
-    handlers = [s for s in starts if dispatches(body(s))]
-    with open(ORDER) as f: rank = {name.strip(): i for i, name in enumerate(f)}
-    known = sorted((s for s in handlers if names.get(s) in rank), key=lambda s: rank[names[s]])
-    listed = set(known)
-    order = known + [s for s in starts if s not in listed]
-    is_handler, places, at, left, risk = set(handlers), [], BASE, 0, 0.0
+def read_heat():
+    with open(HEAT) as f: names, programs = f.read().strip().split("\n\n")
+    names, together = names.split("\n"), collections.defaultdict(dict)
+    for line in programs.split("\n"):
+        shares = [tuple(map(int, pair.split(":"))) for pair in line.split()[1:]]
+        for a, x in shares:
+            for b, y in shares: together[a][b] = together[a].get(b, 0.0) + x * y / 1e6
+    return {name: i for i, name in enumerate(names)}, together
 
-    def clashes(loads, here):
-        same, across = 0, 0.0
-        for o, k in loads:
-            page, word = here + o >> 14, (here + o >> 2 & 0xFFF) ^ KIND[k]
-            same += sum(k != other for other in pages[page].get(word, ()))
-            for q in pages:
+
+def swapped(words):
+    out = list(words)
+    for i in range(len(out)):
+        if out[i] != 0xF9400A93 or i < 9: continue
+        if any(stream(out[j]) for j in (i - 8,)) and out[i - 1] & 0xFFE00C00 == 0xF8200800: out[i - 1], out[i] = out[i], out[i - 1]
+    return out
+
+
+def stream(w): return w & 0xFFC003E0 == 0xF9400280 or w & 0xFFE00FE0 == 0xF8400680
+
+
+def plan(words, names, starts, size):
+    ends, pages = dict(zip(starts, starts[1:] + [size])), collections.defaultdict(lambda: collections.defaultdict(list))
+    body = lambda start: words[start // 4:ends[start] // 4]
+    rank, together = read_heat()
+    handlers = [s for s in starts if dispatches(body(s))]
+    known = {rank[names[s]]: s for s in handlers if names.get(s) in rank}
+    loads = {s: [(i, KIND[k], k == "scaled") for i, k in enumerate(map(load_kind, body(s))) if k] for s in handlers}
+    lanes = {s: [i for i, w in enumerate(body(s)[:48]) if stream(w)] for s in known.values()}
+    number, masks, placed = {s: i for i, s in known.items()}, {}, []
+    places, at, left, risk, crowd = [], BASE, 0, 0.0, 0.0
+
+    def cost(start, here):
+        me, same, across = together[number[start]] if start in number else {}, 0, 0.0
+        for i, kind, scaled in loads[start]:
+            page, word = here + 4 * i >> 14, (here >> 2) + i & 0xFFF ^ kind
+            for _, _, hot in pages[page].get(word, ()): same += 1
+            if not me: continue
+            for q in list(pages):
                 if q == page: continue
                 if (page, q) not in masks: masks[page, q] = page_masks(page, q)
                 table = pages[q]
                 for m, p in masks[page, q]:
-                    hit = table.get(word ^ m)
-                    if hit: across += p * sum(k == "scaled" or other == "scaled" for other in hit)
+                    for other, other_scaled, hot in table.get(word ^ m, ()):
+                        if scaled or other_scaled: across += p * me.get(other, 0.0)
         return same, across
 
-    for start in order:
-        if start in is_handler:
-            loads = [(4 * i, k) for i, k in enumerate(map(load_kind, body(start))) if k]
-            if start in listed:
-                options = []
-                for p in range(0, REACH + 4, 4):
-                    same, across = clashes(loads, at + p)
-                    options.append((same, across + p * PAD_COST, p, across))
-                    if not same and not across or p >= NEAR and not min(options)[0]: break
-                same, _, pad, across = min(options)
-                risk += across
-            else:
-                for pad in range(0, REACH + 4, 4):
-                    same = clashes(loads, at + pad)[0]
-                    if not same: break
-            left += same
-            at += pad
-            for o, k in loads: pages[at + o >> 14][(at + o >> 2 & 0xFFF) ^ KIND[k]].append(k)
+    def crowding(start, here):
+        me, total = together[number[start]], 0.0
+        mine = [(here >> 2) + i & 7 for i in lanes[start]]
+        for other, theirs in placed:
+            if other in me:
+                total += me[other] * sum(mine.count(lane) * n for lane, n in theirs)
+        return total
+
+    def put(start, pad):
+        nonlocal at
+        at += pad
+        mine = number.get(start, -1)
+        for i, kind, scaled in loads.get(start, ()): pages[at + 4 * i >> 14][(at >> 2) + i & 0xFFF ^ kind].append((mine, scaled, mine >= 0))
+        if start in number: placed.append((mine, list(collections.Counter((at >> 2) + i & 7 for i in lanes[start]).items())))
         places.append((start, ends[start], at - BASE))
         at += ends[start] - start
-    first = sum(at + BASE + e - s <= PAGE for s, e, at in places if s in listed)
-    return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 2)}
+
+    waiting = [known[i] for i in sorted(known)]
+    while waiting:
+        best = None
+        for turn, start in enumerate(waiting[:AHEAD]):
+            for pad in range(0, NEAR, 4):
+                same, across = cost(start, at + pad)
+                crowded = crowding(start, at + pad)
+                key = (same, across * CLASH + crowded * CROWD + pad * PAD_COST + turn * TURN_COST, turn, pad, across, crowded)
+                if best is None or key < best: best = key
+        same, _, turn, pad, across, crowded = best
+        left, risk, crowd = left + same, risk + across, crowd + crowded
+        put(waiting.pop(turn), pad)
+    first = sum(at + BASE + e - s <= PAGE for s, e, at in places)
+    chosen = set(known.values())
+    for start in starts:
+        if start in chosen: continue
+        pad = 0
+        if start in loads:
+            same, pad = min((cost(start, at + pad)[0], pad) for pad in range(0, NEAR, 4))
+            left += same
+        put(start, pad)
+    return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 4), "crowding": round(crowd, 2)}
 
 
 def uleb(data, at):
@@ -163,7 +205,7 @@ def space(data):
     if names[0] != b"__text": sys.exit("the first section is not __text")
     address, size, offset, _, reloff, nreloc = struct.unpack_from("<2Q4I", data, text + 32)
     if address or size % 4: sys.exit("unexpected layout of __text")
-    words = tighten(struct.unpack_from(f"<{size // 4}I", data, offset))
+    words = swapped(tighten(struct.unpack_from(f"<{size // 4}I", data, offset)))
     symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", data, commands[2] + 8)
     symbols = [struct.unpack_from("<IBBHQ", data, symoff + 16 * i) for i in range(nsyms)]
     starts = sorted({0} | {s[4] for s in symbols if s[1] & 0xE == 0xE and s[2] == 1})

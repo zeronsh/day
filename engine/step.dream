@@ -72,10 +72,12 @@ pub macro op(args: Tokens, item: Item) -> Item {
         .with_result(quote { Value })
 }
 
-comptime fn tail(to: Code) -> Code {
+comptime fn tail(to: Code) -> Code { ended(to, quote { $(Code.ident("last")) }) }
+
+comptime fn ended(to: Code, last: Code) -> Code {
     let (i, pc, r, d) = (Code.ident("i"), Code.ident("pc"), Code.ident("r"), Code.ident("d"))
     let (vm, k, t, m) = (Code.ident("vm"), Code.ident("k"), Code.ident("t"), Code.ident("m"))
-    quote { become $to($i, $pc, $r, $d, mut $vm, $k, $t, $m, $(Code.ident("acc")), $(Code.ident("last"))) }
+    quote { become $to($i, $pc, $r, $d, mut $vm, $k, $t, $m, $(Code.ident("acc")), $last) }
 }
 
 pub macro go(input: Tokens) -> Code { tail(quote { next }) }
@@ -90,12 +92,13 @@ pub macro give(input: Tokens) -> Code {
     }
 }
 
-pub macro jump(input: Tokens) -> Code { tail(quote { $input }) }
+pub macro jump(input: Tokens) -> Code { ended(quote { $input }, quote { Value { bits: 0 } }) }
 
 pub type Machine = Vm
 pub type Place = Pc
 pub type Word = Ins
 pub type Row = Regs
+pub type Kept = Value
 pub type Done = Result<i64, Thrown>
 pub type Work = static fn(mut Vm, Pc, Ins, Regs, Regs) -> Result<i64, Thrown>
 
@@ -119,7 +122,7 @@ pub fn op_work() {
 comptime fn worked(input: Code) -> Code {
     let (vm, pc, i, r, k) =
         (Code.ident("vm"), Code.ident("pc"), Code.ident("i"), Code.ident("r"), Code.ident("k"))
-    let done = tail(quote { step.op_work })
+    let done = ended(quote { step.op_work }, quote { step.Kept { bits: 0 } })
     quote {
         fn work(
             mut $vm: step.Machine,
