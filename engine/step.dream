@@ -115,24 +115,23 @@ pub type Word = Ins
 pub type Row = Regs
 pub type Kept = Value
 pub type Done = Result<i64, Thrown>
-pub type Work = static fn(mut Vm, Pc, Ins, Regs, Regs) -> Result<i64, Thrown>
+pub type Rows = Table<Handler>
+pub type Work = static fn(Ins, Pc, Regs, Rows, mut Vm, Regs) -> Result<i64, Thrown>
 
-pub fn no_work(mut vm: Vm, pc: Pc, i: Ins, r: Regs, k: Regs) -> Result<i64, Thrown> { Ok(0) }
+pub fn no_work(_: Ins, _: Pc, _: Regs, _: Rows, mut _: Vm, _: Regs) -> Result<i64, Thrown> { Ok(0) }
 
 @op
 @noinline
 pub fn op_work() {
     sync(mut vm, pc, r, k)
-    let acc = 0.0
     let work = vm.work
-    match work(mut vm, pc, i, r, k) {
-        Ok(by) => {
-            let (pc, r) = (vm.pc.jump(by), Regs { at: vm.base })
-            let k = Regs { at: r.link(1).bits }
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    let done = work(i, pc, r, d, mut vm, k)
+    let (i, acc, last) = (Ins { bits: 0 }, 0.0, Value { bits: 0 })
+    let (pc, r) = (vm.pc, Regs { at: vm.base })
+    let k = Regs { at: r.link(1).bits }
+    let Ok(by) = done else { jump! { op_unwind } }
+    let pc = pc.jump(by)
+    go! {}
 }
 
 comptime fn worked(input: Code) -> Code {
@@ -146,10 +145,11 @@ comptime fn worked(input: Code) -> Code {
     let done = ended(quote { step.op_work }, quote { step.Kept { bits: 0 } })
     quote {
         fn work(
-            mut $vm: step.Machine,
-            $pc: step.Place,
             $i: step.Word,
+            $pc: step.Place,
             $r: step.Row,
+            _: step.Rows,
+            mut $vm: step.Machine,
             $k: step.Row
         ) -> step.Done {
             $input
