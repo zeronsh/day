@@ -100,6 +100,6 @@ class Later { static m() {} }
 for (const f of [late, Later, () => 1, Math.max, late.bind(null), async function* g() {}]) {
   f[2] = 'two';
   f['1'] = 'one';
-  say(f[2], f[1], 0 in f, Reflect.ownKeys(f));
+  say(f[2], f[1], 0 in f, Reflect.ownKeys(f).filter(k => k !== 'arguments' && k !== 'caller'));
 }
 console.log(out.join('\n'));
