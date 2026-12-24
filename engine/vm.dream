@@ -30,6 +30,8 @@ use math.Random
 use module.Modules
 use weak.finals_release
 use timers.Timers
+use agents.Agent
+use builtin_atomics.{Waits, waits_abandon}
 use value.{EMPTY, UNDEFINED, Value}
 use zone.Zone
 
@@ -50,6 +52,8 @@ pub struct Vm {
     pub atoms: Atoms
     pub names: Known = Known {}
     pub timers: Timers = Timers {}
+    pub waits: Waits = Waits {}
+    pub agent: Agent = Agent {}
     pub born: u64 = 0
     pub restricted: Link<Object> = Link.none()
     pub registry: Link<Object> = Link.none()
@@ -116,6 +120,7 @@ pub fn vm_new() -> Vm? {
 
 impl Vm {
     pub fn close(mut self) {
+        waits_abandon(mut self)
         finals_release(mut self)
         self.forms.close()
         self.atoms.free()

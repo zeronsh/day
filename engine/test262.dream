@@ -1,10 +1,13 @@
+use agents.{agent_open, crowd_around}
+use buffer.{IMMUTABLE, buffer_detach}
+use throw.type_error
 use compile.script_run
 use compile
 use calls.call
 use error_trace.{put_count, put_text}
 use function.closure_new
 use gc.collect
-use layout.{Code, Gc, Object, Thrown}
+use layout.{ARRAY_BUFFER, ArrayBuffer, Code, Gc, Object, Thrown}
 use message.quiet_get
 use native
 use module.{Module, module_evaluate, module_link, module_load, module_named}
@@ -15,7 +18,7 @@ use realm.realm_open
 use shape.{HIDDEN, PLAIN}
 use system.{Ended, INPUT, OUTPUT, file_read, isolated, leave, put_out, take_in}
 use timers.{events_run, jobs_drain}
-use value.{EMPTY, UNDEFINED, Value}
+use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
 const FAILED: [u8] = b"\x1f"
@@ -43,7 +46,12 @@ fn eval_script(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn detach_array_buffer(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail native.missing(mut vm)
+    let Some(b) = arg(args, 0).of_kind<ArrayBuffer>(ARRAY_BUFFER) else {
+        fail type_error(mut vm, "cannot detach this buffer")
+    }
+    if b.is(IMMUTABLE) { fail type_error(mut vm, "cannot detach this buffer") }
+    buffer_detach(vm, b)
+    NULL
 }
 
 fn host_gc(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -72,6 +80,7 @@ fn host_open(mut vm: Vm)
     vm.put(global, name, host.value(), HIDDEN)?
     vm.put(host, global_name, global.value(), PLAIN)?
     members(mut vm, host, HOST)?
+    agent_open(mut vm, host)?
 }
 
 fn told(phase: [u8], name: [u8], message: [u8]) -> bool {
@@ -165,7 +174,21 @@ fn job_run(mut vm: Vm, mode: [u8], path: [u8], includes: [[u8]]) -> bool
 {
     for include in includes { if !file_run(mut vm, include, b"") { return false } }
     if mode.ends_with(b"module") { return module_job(mut vm, path) }
-    file_run(mut vm, path, if mode == b"strict" { STRICT } else { b"" })
+    let before = if mode == b"strict" { STRICT } else { b"" }
+    if !needs_agents(path) { return file_run(mut vm, path, before) }
+    crowd_around(mut vm, |mut vm| file_run(mut vm, path, before), vm_of_agent, leave)
+}
+
+fn vm_of_agent() -> Vm? {
+    provide Alloc = Arena(4.kib())
+    preload([])
+}
+
+fn needs_agents(path: [u8]) -> bool
+    needs Alloc
+{
+    let Some(text) = file_read(path) else { return false }
+    text.find_bytes(b"$262.agent") is Some(_)
 }
 
 fn job_start(mut vm: Vm, line: [u8]) -> bool

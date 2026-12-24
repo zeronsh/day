@@ -1,0 +1,287 @@
+use buffer.{RESIZABLE, SHARED, shared_buffer}
+use calls.call
+use compile.script_run
+use error_trace.put_text
+use layout.{ArrayBuffer, Gc, Object, SHARED_ARRAY_BUFFER, Text, Thrown}
+use native.{Member, arg, members, method}
+use platform.{clock_nanos, pages_map}
+use raw.{Spot, load, move_bytes, place, store}
+use shape.PLAIN
+use shared.{shared_data, shared_new, shared_retain}
+use std.thread.threads
+use string.text_of_bytes
+use system.rest
+use throw.type_error
+use timers.events_run
+use value.{NULL, UNDEFINED, Value}
+use vm.Vm
+use waiting.{NEVER, bell_ring, bell_seen, bell_wait, block_lock, block_unlock, count_change}
+
+const CROWD: u64 = 0x1_0000
+const AGENTS: u64 = 8
+const RUNNING: u64 = 4
+const COUNT: u64 = 8
+const FIRST: u64 = 16
+const LAST: u64 = 24
+const PLACES: u64 = 64
+const PLACE: u64 = 64
+
+const WANTED: u64 = 1
+const LEFT: u64 = 2
+
+const GROWS: u64 = 8
+const INBOX: u64 = 16
+const TEXT: u64 = 24
+const LENGTH: u64 = 32
+
+pub struct Agent {
+    crowd: u64 = 0
+    place: u64 = 0
+}
+
+const FIRST_AGENT: [Member; 5] = [
+    method("sleep", 1, agent_sleep),
+    method("monotonicNow", 0, agent_now),
+    method("start", 1, agent_start),
+    method("broadcast", 1, agent_broadcast),
+    method("getReport", 0, agent_get_report)
+]
+
+const OTHER_AGENT: [Member; 5] = [
+    method("sleep", 1, agent_sleep),
+    method("monotonicNow", 0, agent_now),
+    method("receiveBroadcast", 1, agent_receive),
+    method("report", 1, agent_report),
+    method("leaving", 0, agent_leaving)
+]
+
+pub fn agent_open(mut vm: Vm, host: Gc<Object>)
+    fails Thrown
+{
+    let above = vm.protos.object
+    let o = vm.object_new(above)?
+    let name = vm.key_of_bytes(b"agent")?
+    vm.put(host, name, o.value(), PLAIN)?
+    if vm.agent.place != 0 {
+        members(mut vm, o, OTHER_AGENT)?
+    } else {
+        members(mut vm, o, FIRST_AGENT)?
+    }
+}
+
+fn place_at(data: u64, i: u64) -> u64 { data +% PLACES +% i *% PLACE }
+
+pub fn crowd_around(
+    mut vm: Vm,
+    work: once fn(mut Vm) -> bool,
+    start: static fn() -> Vm?,
+    end: static fn(usize)
+) -> bool {
+    let crowd = shared_new(CROWD, CROWD)
+    if crowd == 0 { return false }
+    vm.agent = Agent { crowd }
+    vm.waits.others = shared_data(crowd) +% RUNNING
+    threads() |mut started| {
+        for i in 0..AGENTS { started.start(|| place_serve(crowd, i, start)) }
+        let done = work(mut vm)
+        end(if done { 0 } else { 1 })
+        done
+    }
+}
+
+fn place_serve(crowd: u64, i: u64, start: static fn() -> Vm?) {
+    let data = shared_data(crowd)
+    loop {
+        let seen = bell_seen(data)
+        block_lock(crowd)
+        let is_wanted = i < load<u64>(data +% COUNT)
+        block_unlock(crowd)
+        if is_wanted { break }
+        bell_wait(data, seen, NEVER)
+    }
+    let at = place_at(data, i)
+    if start() is Some(vm) {
+        var own = move vm
+        own.agent = Agent { crowd, place: at }
+        own.waits.others = data +% RUNNING
+        agent_run(mut own, load<u64>(at +% TEXT), load<u64>(at +% LENGTH) as usize)
+    }
+    block_lock(crowd)
+    store<u64>(at, LEFT)
+    bell_ring(data)
+    block_unlock(crowd)
+    count_change(data +% RUNNING, -1)
+}
+
+fn agent_text(mut vm: Vm, at: u64, n: usize)
+    fails Thrown
+{
+    let global = vm.global.get() else { return }
+    let name = vm.key_of_bytes(b"$262")?
+    let Some(host) = vm.get(global.value(), name)?.object() else { return }
+    agent_open(mut vm, host)?
+    script_run(mut vm, b"agent", Spot { at }.items<u8>(n))?
+    events_run(mut vm, false)?
+}
+
+fn agent_run(mut vm: Vm, at: u64, n: usize) {
+    if !(try agent_text(mut vm, at, n) is Err(_)) { return }
+    let thrown = vm.exception
+    let text = try vm.to_text(thrown) else { return }
+    agent_send(mut vm, b"agent threw ", text)
+}
+
+fn agent_send(mut vm: Vm, before: [u8], s: Gc<Text>) {
+    provide Alloc = Arena(1.kib())
+    var bytes: Vec<u8> = []
+    bytes.extend(before)
+    let _ = try put_text(mut vm, mut bytes, s)
+    let at = kept(bytes)
+    if at == 0 { return }
+    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
+    block_lock(crowd)
+    let last = load<u64>(data +% LAST)
+    store<u64>(if last != 0 { last } else { data +% FIRST }, at)
+    store<u64>(data +% LAST, at)
+    block_unlock(crowd)
+}
+
+fn kept(bytes: [u8]) -> u64 {
+    let at = pages_map(bytes.len +% 16) as u64
+    if at == 0 { return 0 }
+    store<u64>(at +% 8, bytes.len as u64)
+    move_bytes(at +% 16, place(bytes), bytes.len)
+    at
+}
+
+fn agent_start(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = vm.to_text(arg(args, 0))?
+    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
+    if crowd == 0 || load<u64>(data +% COUNT) >= AGENTS {
+        fail type_error(mut vm, "cannot start an agent")
+    }
+    provide Alloc = Arena(4.kib())
+    var bytes: Vec<u8> = []
+    put_text(mut vm, mut bytes, s)?
+    let text = kept(bytes)
+    if text == 0 { fail type_error(mut vm, "cannot start an agent") }
+    count_change(data +% RUNNING, 1)
+    block_lock(crowd)
+    let n = load<u64>(data +% COUNT)
+    let at = place_at(data, n)
+    store<u64>(at, WANTED)
+    store<u64>(at +% TEXT, text +% 16)
+    store<u64>(at +% LENGTH, bytes.len as u64)
+    store<u64>(data +% COUNT, n +% 1)
+    bell_ring(data)
+    block_unlock(crowd)
+    UNDEFINED
+}
+
+fn all_received(data: u64) -> bool {
+    for i in 0..load<u64>(data +% COUNT) {
+        let at = place_at(data, i)
+        if load<u64>(at) != LEFT && load<u64>(at +% INBOX) != 0 { return false }
+    }
+    true
+}
+
+fn agent_broadcast(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(b) = arg(args, 0).of_kind<ArrayBuffer>(SHARED_ARRAY_BUFFER) else {
+        fail type_error(mut vm, "broadcast needs a SharedArrayBuffer")
+    }
+    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
+    if crowd == 0 { return UNDEFINED }
+    block_lock(crowd)
+    for i in 0..load<u64>(data +% COUNT) {
+        let at = place_at(data, i)
+        if load<u64>(at) == LEFT { continue }
+        shared_retain(b.shared)
+        store<u64>(at +% GROWS, b.is(RESIZABLE) as u64)
+        store<u64>(at +% INBOX, b.shared)
+    }
+    bell_ring(data)
+    loop {
+        let seen = bell_seen(data)
+        if all_received(data) { break }
+        block_unlock(crowd)
+        bell_wait(data, seen, NEVER)
+        block_lock(crowd)
+    }
+    block_unlock(crowd)
+    UNDEFINED
+}
+
+fn agent_receive(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    if !f.is_callable() { fail type_error(mut vm, "callback is not a function") }
+    let (crowd, at) = (vm.agent.crowd, vm.agent.place)
+    let data = shared_data(crowd)
+    block_lock(crowd)
+    loop {
+        let seen = bell_seen(data)
+        if load<u64>(at +% INBOX) != 0 { break }
+        block_unlock(crowd)
+        bell_wait(data, seen, NEVER)
+        block_lock(crowd)
+    }
+    let block = load<u64>(at +% INBOX)
+    store<u64>(at +% INBOX, 0)
+    bell_ring(data)
+    block_unlock(crowd)
+    let usual = vm.protos.shared_array_buffer
+    let b = shared_buffer(mut vm, block, load<u64>(at +% GROWS) != 0, usual)?
+    call(mut vm, f, UNDEFINED, [b.value()])?
+    UNDEFINED
+}
+
+fn agent_report(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = vm.to_text(arg(args, 0))?
+    agent_send(mut vm, b"", s)
+    UNDEFINED
+}
+
+fn agent_get_report(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
+    if crowd == 0 { return NULL }
+    block_lock(crowd)
+    let at = load<u64>(data +% FIRST)
+    if at != 0 {
+        store<u64>(data +% FIRST, load<u64>(at))
+        if load<u64>(at) == 0 { store<u64>(data +% LAST, 0) }
+    }
+    block_unlock(crowd)
+    if at == 0 { return NULL }
+    let bytes = Spot { at: at +% 16 }.items<u8>(load<u64>(at +% 8) as usize)
+    text_of_bytes(mut vm, bytes)?.value()
+}
+
+fn agent_leaving(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    UNDEFINED
+}
+
+fn agent_sleep(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let ms = vm.to_number(arg(args, 0))?
+    if ms > 0.0 { rest((min(ms, 1e9) * 1e6) as u64) }
+    UNDEFINED
+}
+
+fn agent_now(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.number(clock_nanos() as f64 / 1e6)
+}

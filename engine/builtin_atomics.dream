@@ -1,3 +1,368 @@
-use native.Member
+use bigint.{bigint_to_u64, to_bigint}
+use buffer.{SHARED, is_big, is_float, typed_new}
+use builtin_typed.{no_change, require_inside}
+use convert.f64_to_int32
+use element.{BIGINT64, INT32, NAMES, UINT8_CLAMPED, load_element, shift_of, store_number}
+use gc.barrier_cell
+use layout.{Gc, Link, Object, PROMISE, Promise, TYPED_ARRAY, Thrown, TypedArray}
+use native.{Member, arg, method, tag}
+use platform.clock_nanos
+use promise.{promise_new, promise_resolve}
+use raw.{load, room}
+use shared.{shared_release, shared_retain}
+use std.cpu.pause
+use string.text_of_bytes
+use throw.{range_error, type_error}
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+use waiting.{
+    ADD, AND, COMPARE, EXCHANGE, NEVER, OR, SUB, WAITER_BYTES, Waiter, XOR, atomic_change,
+    atomic_read, atomic_write, bell_seen, bell_wait, block_lock, block_unlock, wait_here,
+    waiter_add, waiter_at, waiter_drop, waiters_wake
+}
 
-pub const ATOMICS: [Member; 0] = []
+pub struct Waits {
+    records: Link<Object> = Link.none()
+    bell: Link<TypedArray> = Link.none()
+    pub others: u64 = 0
+}
+
+pub const ATOMICS: [Member; 15] = [
+    method("add", 3, change<0>),
+    method("and", 3, change<1>),
+    method("compareExchange", 4, change<6>),
+    method("exchange", 3, change<2>),
+    method("isLockFree", 1, atomics_is_lock_free),
+    method("load", 2, atomics_load),
+    method("notify", 3, atomics_notify),
+    method("or", 3, change<3>),
+    method("pause", 0, atomics_pause),
+    method("store", 3, atomics_store),
+    method("sub", 3, change<4>),
+    method("wait", 4, atomics_wait),
+    method("waitAsync", 4, atomics_wait_async),
+    method("xor", 3, change<5>),
+    tag("Atomics")
+]
+
+fn receiver(mut vm: Vm, v: Value, waits: bool, writes: bool) -> Gc<TypedArray>
+    fails Thrown
+{
+    let Some(view) = v.of_kind<TypedArray>(TYPED_ARRAY) else {
+        fail type_error(mut vm, "this is not a typed array")
+    }
+    if writes && view.is_immutable() { fail no_change(mut vm) }
+    require_inside(mut vm, view)?
+    let elem = view.elem
+    if if waits {
+        elem == INT32 || elem == BIGINT64
+    } else {
+        !is_float(elem) && elem != UINT8_CLAMPED
+    } {
+        return view
+    }
+    let name = text_of_bytes(mut vm, NAMES[(elem % 12) as usize].bytes())?
+    fail type_error(mut vm, "% is not a valid typed array for this Atomics operation", name.value())
+}
+
+@cold
+fn bad_index(mut vm: Vm) -> Thrown { range_error(mut vm, "Invalid atomic access index") }
+
+fn index_in(mut vm: Vm, view: Gc<TypedArray>, v: Value) -> i64
+    fails Thrown
+{
+    let len = view.count()
+    let i = vm.to_index(v)?
+    if i >= len { fail bad_index(mut vm) }
+    i
+}
+
+fn spot_of(mut vm: Vm, view: Gc<TypedArray>, i: i64) -> u64
+    fails Thrown
+{
+    require_inside(mut vm, view)?
+    if i >= view.count() { fail bad_index(mut vm) }
+    view.spot(i)
+}
+
+struct Operand {
+    bits: u64
+    value: Value
+}
+
+fn operand(mut vm: Vm, elem: u8, v: Value) -> Operand
+    fails Thrown
+{
+    if is_big(elem) {
+        let big = to_bigint(mut vm, v)?
+        return Operand { bits: bigint_to_u64(big), value: big }
+    }
+    let value = Value.number(vm.to_integer(v)? + 0.0)
+    var word = [0u64]
+    let at = room(mut word)
+    store_number(at, elem, value)
+    Operand { bits: load<u64>(at), value }
+}
+
+fn element_from(mut vm: Vm, elem: u8, bits: u64) -> Value
+    fails Thrown
+{
+    var word = [bits]
+    load_element(mut vm, room(mut word), elem)?
+}
+
+fn change<const HOW: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    changed(mut vm, args, HOW as u8)?
+}
+
+fn changed(mut vm: Vm, args: [Value], how: u8) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, arg(args, 0), false, true)?
+    let i = index_in(mut vm, view, arg(args, 1))?
+    var x = operand(mut vm, view.elem, arg(args, 2))?
+    var expected = 0u64
+    if how == COMPARE {
+        expected = x.bits
+        x = operand(mut vm, view.elem, arg(args, 3))?
+    }
+    let at = spot_of(mut vm, view, i)?
+    let old = atomic_change(how, at, shift_of(view.elem), x.bits, expected)
+    element_from(mut vm, view.elem, old)?
+}
+
+fn atomics_load(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, arg(args, 0), false, false)?
+    let i = index_in(mut vm, view, arg(args, 1))?
+    let at = spot_of(mut vm, view, i)?
+    element_from(mut vm, view.elem, atomic_read(at, shift_of(view.elem)))?
+}
+
+fn atomics_store(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, arg(args, 0), false, true)?
+    let i = index_in(mut vm, view, arg(args, 1))?
+    let x = operand(mut vm, view.elem, arg(args, 2))?
+    let at = spot_of(mut vm, view, i)?
+    atomic_write(at, shift_of(view.elem), x.bits)
+    x.value
+}
+
+fn atomics_is_lock_free(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let n = vm.to_integer(arg(args, 0))?
+    Value.bool(n == 1.0 || n == 2.0 || n == 4.0 || n == 8.0)
+}
+
+fn atomics_pause(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = arg(args, 0)
+    if v != UNDEFINED {
+        let f = v.as_number() else { f64.NAN }
+        if f.trunc() != f || f.abs() == f64.INFINITY {
+            fail type_error(mut vm, "Atomics.pause argument must be an integer")
+        }
+    }
+    pause()
+    UNDEFINED
+}
+
+fn atomics_wait(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    wait(mut vm, args, false)?
+}
+
+fn atomics_wait_async(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    wait(mut vm, args, true)?
+}
+
+fn told(mut vm: Vm, text: str, alone: bool) -> Value
+    fails Thrown
+{
+    let s = vm.key_of_bytes(text.bytes())?.value()
+    if alone { s } else { result_of(mut vm, false, s)? }
+}
+
+fn result_of(mut vm: Vm, later: bool, value: Value) -> Value
+    fails Thrown
+{
+    let above = vm.protos.object
+    let o = vm.object_new(above, 2)?
+    let (first, second) = (vm.key_of_bytes(b"async")?, vm.names.value)
+    vm.create_data(o, first, Value.bool(later))?
+    vm.create_data(o, second, value)?
+    o.value()
+}
+
+fn due_after(ms: f64) -> u64 {
+    if ms != ms || ms >= 9e15 { return NEVER }
+    clock_nanos() +| (ms.clamp(0.0, 9e12) * 1e6) as u64
+}
+
+fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, arg(args, 0), true, false)?
+    let buffer = view.buffer()
+    let block = if buffer is Some(b) && b.is(SHARED) {
+        b.shared
+    } else {
+        fail type_error(mut vm, "Atomics.wait requires a typed array on a SharedArrayBuffer")
+    }
+    let i = index_in(mut vm, view, arg(args, 1))?
+    let expected = if is_big(view.elem) {
+        let big = to_bigint(mut vm, arg(args, 2))?
+        bigint_to_u64(big)
+    } else {
+        f64_to_int32(vm.to_number(arg(args, 2))?) as u32 as u64
+    }
+    let ms = vm.to_number(arg(args, 3))?
+    let at = spot_of(mut vm, view, i)?
+    let due = due_after(ms)
+    if !later { return wait_now(mut vm, block, at, shift_of(view.elem), expected, due)? }
+    let p = promise_new(mut vm)?
+    let holder = typed_new(mut vm, 1, WAITER_BYTES)?
+    let bell = bell_of(mut vm)?
+    let records = records_of(mut vm)?
+    let n = records.count() as u32
+    vm.array_push(records, p.value())?
+    vm.array_push(records, holder.value())?
+    block_lock(block)
+    let same = atomic_read(at, shift_of(view.elem)) == expected
+    let waits = same && !(ms <= 0.0)
+    if waits {
+        shared_retain(block)
+        waiter_add(holder.data, Waiter { at, bell: bell.data, block, due })
+    }
+    block_unlock(block)
+    if waits { return result_of(mut vm, true, p.value())? }
+    records_cut(records, n)
+    told(mut vm, if same { "timed-out" } else { "not-equal" }, false)?
+}
+
+fn wait_now(mut vm: Vm, block: u64, at: u64, shift: u32, expected: u64, due: u64) -> Value
+    fails Thrown
+{
+    var (own, bell) = ([0u64; 7], [0u32])
+    block_lock(block)
+    if atomic_read(at, shift) != expected {
+        block_unlock(block)
+        return told(mut vm, "not-equal", true)?
+    }
+    let notified = wait_here(room(mut own), Waiter { at, bell: room(mut bell), block, due })
+    block_unlock(block)
+    told(mut vm, if notified { "ok" } else { "timed-out" }, true)?
+}
+
+fn atomics_notify(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, arg(args, 0), true, false)?
+    let i = index_in(mut vm, view, arg(args, 1))?
+    let v = arg(args, 2)
+    let most = if v == UNDEFINED { f64.INFINITY } else { vm.to_integer(v)? }
+    let buffer = view.buffer()
+    let block = if buffer is Some(b) && b.is(SHARED) { b.shared } else { return Value.int(0) }
+    let at = spot_of(mut vm, view, i)?
+    Value.long(waiters_wake(block, at, most))
+}
+
+fn records_of(mut vm: Vm) -> Gc<Object>
+    fails Thrown
+{
+    if vm.waits.records.get() is Some(o) { return o }
+    let o = vm.array_new(0)?
+    vm.waits.records = o.link()
+    o
+}
+
+fn bell_of(mut vm: Vm) -> Gc<TypedArray>
+    fails Thrown
+{
+    if vm.waits.bell.get() is Some(view) { return view }
+    let view = typed_new(mut vm, 1, 8)?
+    vm.waits.bell = view.link()
+    view
+}
+
+fn records_cut(records: Gc<Object>, n: u32) {
+    for i in n..records.extent().len { records.element(i).set(EMPTY) }
+    records.extent().now().len = n
+}
+
+fn holder_at(records: Gc<Object>, i: u32) -> u64 {
+    Gc<TypedArray>.at(records.element(i +% 1).get().bits).data
+}
+
+pub fn waits_due(vm: Vm) -> u64? {
+    let records = vm.waits.records.get()?
+    var due: u64? = None
+    for i in 0..records.extent().len / 2 {
+        let x = waiter_at(holder_at(records, i *% 2))
+        due = Some(min(due else { NEVER }, if x.told != 0 { 0 } else { x.due }))
+    }
+    due
+}
+
+pub fn waits_settle(mut vm: Vm, until: u64) -> bool
+    fails Thrown
+{
+    let (records, bell) = (records_of(mut vm)?, bell_of(mut vm)?)
+    let done = vm.array_new(0)?
+    let seen = bell_seen(bell.data)
+    let now = clock_nanos()
+    let n = records.extent().len
+    var kept = 0u32
+    for i in 0..n / 2 {
+        let w = holder_at(records, i *% 2)
+        let block = waiter_at(w).block
+        block_lock(block)
+        let x = waiter_at(w)
+        let ends = x.told != 0 || x.due <= now
+        if ends && x.told == 0 { waiter_drop(w) }
+        block_unlock(block)
+        if ends {
+            let _ = shared_release(block)
+            vm.array_push(done, records.element(i *% 2).get())?
+            vm.array_push(done, Value.bool(x.told != 0))?
+        } else {
+            for j in 0..2u32 { records.element(kept +% j).set(records.element(i *% 2 +% j).get()) }
+            kept +%= 2
+        }
+    }
+    records_cut(records, kept)
+    barrier_cell(mut vm, records.cell())
+    if done.count() == 0 {
+        bell_wait(bell.data, seen, min(until, waits_due(vm) else { until }))
+        return false
+    }
+    for i in 0..done.extent().len / 2 {
+        let text = if done.element(i *% 2 +% 1).get().truthy() { "ok" } else { "timed-out" }
+        let v = told(mut vm, text, true)?
+        promise_resolve(mut vm, Gc<Promise>.at(done.element(i *% 2).get().bits), v)?
+    }
+    true
+}
+
+pub fn waits_abandon(mut vm: Vm) {
+    let Some(records) = vm.waits.records.get() else { return }
+    for i in 0..records.extent().len / 2 {
+        let w = holder_at(records, i *% 2)
+        let block = waiter_at(w).block
+        block_lock(block)
+        if waiter_at(w).told == 0 { waiter_drop(w) }
+        block_unlock(block)
+        let _ = shared_release(block)
+    }
+    vm.waits.records = Link.none()
+}

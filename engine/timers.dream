@@ -1,4 +1,6 @@
+use builtin_atomics.{waits_due, waits_settle}
 use calls.call
+use waiting.{NEVER, count_seen}
 use gc.barrier_cell
 use generator.run_jobs
 use layout.{Gc, Link, Object, Thrown}
@@ -12,6 +14,7 @@ use value.{UNDEFINED, Value}
 use vm.Vm
 
 const MILLISECOND: u64 = 1_000_000
+const GLANCE: u64 = 5 * MILLISECOND
 const LONGEST: f64 = 2147483647.0
 const NOWHERE: u32 = 0xffff_ffff
 
@@ -190,11 +193,37 @@ pub fn jobs_drain(mut vm: Vm, reports: bool)
     }
 }
 
+fn waits_served(mut vm: Vm, first: u64, reports: bool) -> bool
+    fails Thrown
+{
+    var due = first
+    loop {
+        let has_timers = vm.timers.pending.len > 0
+        if !has_timers && due == NEVER && count_seen(vm.waits.others) == 0 { return false }
+        let until = if has_timers {
+            vm.timers.pending.get(0).due
+        } else if due == NEVER {
+            clock_nanos() +| GLANCE
+        } else {
+            NEVER
+        }
+        if waits_settle(mut vm, until)? { jobs_drain(mut vm, reports)? }
+        if vm.timers.pending.len > 0 && vm.timers.pending.get(0).due <= clock_nanos() {
+            return true
+        }
+        due = waits_due(vm) else { return true }
+    }
+}
+
 pub fn events_run(mut vm: Vm, reports: bool)
     fails Thrown
 {
     jobs_drain(mut vm, reports)?
-    while vm.timers.pending.len > 0 {
+    loop {
+        if waits_due(vm) is Some(due) {
+            if !waits_served(mut vm, due, reports)? { return }
+        }
+        if vm.timers.pending.len == 0 { return }
         let t = vm.timers.pending.get(0)
         rest(t.due -| clock_nanos())
         let Some(records) = vm.timers.records.get() else { return }
