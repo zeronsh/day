@@ -102,6 +102,14 @@ pub fn rooms_drop(sharing: Sharing) {
     sharing.drain(SHARED, |room| pages_unmap(room.at, room.size))
 }
 
+pub fn rooms_keep_one(sharing: Sharing) {
+    sharing.keep_one(
+        SHARED,
+        |room| if room.size > KEPT { pages_give_back(room.at + KEPT, room.size - KEPT) },
+        |room| pages_unmap(room.at, room.size)
+    )
+}
+
 pub fn scratch_over(spare: usize, near: usize, addresses: usize) -> Scratch {
     let usual = usual_for(addresses)
     var made = Scratch { usual, near, sharing: alone() }

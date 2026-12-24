@@ -7,12 +7,12 @@ use frame.Regs
 use gc.{limit_set, poll}
 use handles.{HELD_BYTES, Handles, INDEX_MOST}
 use raw.here
-use regexp_room.shared_drop
-use scratch.rooms_drop
+use regexp_room.{shared_drop, shared_keep_one}
+use scratch.{rooms_drop, rooms_keep_one}
 use sharing.{HOME, Lent}
 use spare_rooms.{blank, spare_rooms}
 use layout.Thrown
-use platform.{Bounds, stack_bounds}
+use platform.{Bounds, on_windows, stack_bounds}
 use raw
 use roots.ran_out
 use mark.mark_range
@@ -137,9 +137,13 @@ pub fn embed_free(mut vm: Vm) {
     vm.close()
     let sharing = spare_rooms()
     if placed { sharing.left(HOME, Lent { at: home, size: 1 }) }
-    if sharing.vm_was_last() {
+    if !sharing.vm_was_last() { return }
+    if on_windows() {
         shared_drop(sharing)
         rooms_drop(sharing)
+    } else {
+        shared_keep_one(sharing)
+        rooms_keep_one(sharing)
     }
 }
 

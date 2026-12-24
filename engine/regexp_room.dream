@@ -41,6 +41,14 @@ pub fn shared_drop(sharing: Sharing) {
     sharing.drain(SHARED, |room| pages_unmap(room.at, room.size * 12))
 }
 
+pub fn shared_keep_one(sharing: Sharing) {
+    sharing.keep_one(
+        SHARED,
+        |room| if room.at % 8 == 0 { Room { at: room.at }.trim() },
+        |room| pages_unmap(room.at, room.size * 12)
+    )
+}
+
 pub fn shared_trim(sharing: Sharing) {
     sharing.rest(
         SHARED,
@@ -161,7 +169,9 @@ impl Room {
     @noinline
     pub fn leave(mut self, sharing: Sharing) {
         self.settle()
-        if self.at != 0 && sharing.left(SHARED, Lent { at: self.at, size: self.far }) { self = Room {} }
+        if self.at != 0 && sharing.left(SHARED, Lent { at: self.at, size: self.far }) {
+            self = Room {}
+        }
     }
     pub fn close(mut self) {
         if self.at != 0 { pages_unmap(self.at, self.far * 12) }

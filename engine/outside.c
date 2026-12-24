@@ -10,6 +10,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -66,6 +67,17 @@ uint64_t own_blank(void) {
 	static _Alignas(64) uint64_t blank[SHARED_FROM + SHARED_WORDS];
 	return (uint64_t)blank;
 }
+
+#ifndef _WIN32
+__attribute__((destructor)) static void rooms_end(void) {
+	enum { SCRATCH, REGEXP, KINDS, MOST = 4, PAGE = 4096 };
+	uint64_t *words = (uint64_t *)own_blank() + SHARED_FROM;
+	for (int i = 0; i < KINDS * MOST; i++) {
+		uint64_t word = __atomic_exchange_n(&words[i], 0, __ATOMIC_ACQ_REL);
+		if (word) munmap((void *)(word / PAGE * PAGE), ((size_t)1 << word % 64) * (i / MOST == REGEXP ? 12 : 1));
+	}
+}
+#endif
 
 static int64_t now(void) {
 #ifdef _WIN32

@@ -66,6 +66,14 @@ impl Sharing {
         }
     }
     @noinline
+    pub fn keep_one(self, kind: u32, clean: fn(Lent), drop: fn(Lent)) {
+        let room = self.taken(kind)
+        if room.at == 0 { return }
+        self.drain(kind, drop)
+        clean(room)
+        if !self.left(kind, room) { drop(room) }
+    }
+    @noinline
     pub fn rest(self, kind: u32, clean: fn(Lent), drop: fn(Lent)) {
         var (rooms, n) = ([Lent {}; MOST], 0usize)
         while n < MOST {
@@ -144,6 +152,29 @@ test "the last VM finds the rooms of all others" {
             vm_ends(sharing, REGEXP)
         })
         expect mine + other == 14 && min(mine, other) == 0
+    })
+}
+
+test "one room at most is left behind the last VM, and it is clean" {
+    every_order(|| {
+        var words = [0u64; WORDS]
+        let sharing = Sharing.over(room(mut words))
+        for _ in 0..2 { sharing.left(REGEXP, Lent { at: pages_reserve(PAGE), size: PAGE }) }
+        threads(|t| {
+            t.start(|| { room_used(sharing) })
+            sharing.keep_one(
+                REGEXP,
+                |room| store<u64>(room.at as u64 +% 8, 1),
+                |room| pages_unmap(room.at, PAGE)
+            )
+        })
+        var (rooms, clean) = (0, 0u64)
+        sharing.drain(REGEXP, |room| {
+            rooms += 1
+            clean += load<u64>(room.at as u64 +% 8)
+            pages_unmap(room.at, PAGE)
+        })
+        expect rooms >= 1 && rooms <= 2 && clean == 1
     })
 }
 
