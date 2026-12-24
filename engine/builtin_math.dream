@@ -96,13 +96,15 @@ fn extremum(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let largest = called(vm) == quick.MATH_MAX
-    var top = if largest { i32.MIN } else { i32.MAX }
+    let turn = if largest { 0i32 } else { -1 }
+    var top = i32.MIN
     var first = 0usize
-    while first < args.len && args[first].is_int() {
-        let x = args[first].to_int()
-        top = if largest { max(top, x) } else { min(top, x) }
+    for v in args {
+        if !v.is_int() { break }
+        top = max(top, v.to_int() ^ turn)
         first += 1
     }
+    top ^= turn
     if first == args.len && first > 0 { return Value.int(top) }
     var best = if first > 0 {
         top as f64

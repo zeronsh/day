@@ -7,6 +7,8 @@ use bytecode.{Ins, Op}
 use frame.{Pc, Regs}
 use instance.{instance_alloc, instance_find}
 use layout.{CLASS_CTOR, CONSTRUCTOR, Code, FUNCTION, Function, Gc, Object, Thrown}
+use raw.Spot
+use rows.copy_filled
 use std.cpu.unlikely
 use step
 use step.{callee_of, go, jump, op, sync, slow_past}
@@ -18,10 +20,10 @@ const FEW: u64 = 8
 
 @noinline
 fn spread_far(from: Regs, f: Regs, n: u64) {
-    for j in 0..n {
-        let v = from.pick(j)
-        f.put(1 + j, if v == EMPTY { UNDEFINED } else { v })
-    }
+    copy_filled(
+        mut Spot { at: f.above(1).at }.items<u64>(n as usize),
+        Spot { at: from.at }.items<u64>(n as usize)
+    )
 }
 
 @inline

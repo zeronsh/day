@@ -230,6 +230,17 @@ pub fn narrow_same(text: [u8], up: bool) -> usize
 @noinline
 pub fn narrow_case(text: [u8], up: bool, mut to: [u8]) -> bool {
     var i = 0usize
+    var strange: Simd<u8, 32> = Simd.splat(0)
+    while text.len - i >= 32 && to.len -| i >= 32
+        invariant i <= text.len
+        decreases text.len - i
+    {
+        let x: Simd<u8, 32> = Simd.load(text[i..])
+        (x ^ (turning(x, up) & Simd.splat(0x20))).store(mut to[i..])
+        strange = strange | escaping(x, up)
+        i += 32
+    }
+    if strange.any() { return false }
     var odd: Simd<u8, 16> = Simd.splat(0)
     while i < text.len && i < to.len && to.len - i >= 16
         decreases text.len -| i
