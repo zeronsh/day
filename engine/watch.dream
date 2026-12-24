@@ -1,0 +1,68 @@
+use heap.{Heap, Tables}
+use jobs.jobs_mark
+use layout.{FREE, HOST}
+use mark.{drain, mark_range}
+use sizes.{BLOCK, CLASS_LEAF, GRANULE, MARK_WORDS}
+use space.{Row, bytes_of, place_of, row_free, row_new, word_at}
+use vm.Vm
+use weak.ephemerons_converge
+
+pub fn watch(mut vm: Vm) {
+    let gap = max(vm.heap.watch_gap, 1) as u64
+    if (vm.heap.stats.minor + vm.heap.stats.major) % gap != 0 { return }
+    let tables = vm.heap.tables
+    let Some(again) = row_new<u64>(tables.marks.len) else { return }
+    if again.len != tables.marks.len { return }
+    let cycle = vm.heap.cycle
+    let (work, done, deadline) = (cycle.work, cycle.done, cycle.deadline)
+    let (weak, codes) = (vm.heap.weak.len, vm.heap.codes.len)
+    vm.heap.tables = Tables {
+        marks: again,
+        last: tables.last,
+        blocks: tables.blocks,
+        held: tables.held
+    }
+    vm.heap.cycle.work = i64.MAX
+    vm.heap.cycle.deadline = 0
+    mark_range(mut vm.heap, vm.stack, vm.top)
+    let from = place_of(vm)
+    mark_range(mut vm.heap, from, from + bytes_of<Vm>())
+    jobs_mark(mut vm.heap, mut vm.jobs, true)
+    for i in 0..vm.heap.kept.len {
+        if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) }
+    }
+    let _ = drain(mut vm.heap)
+    if vm.heap.cycle.full { ephemerons_converge(mut vm.heap) }
+    vm.heap.tables = tables
+    vm.heap.cycle.work = work
+    vm.heap.cycle.done = done
+    vm.heap.cycle.deadline = deadline
+    vm.heap.weak.cut(weak)
+    vm.heap.codes.cut(codes)
+    compare(vm.heap, again, tables.marks)
+    row_free(again)
+}
+
+fn compare(h: Heap, again: Row<u64>, marks: Row<u64>) {
+    for i in 0..h.count as usize * MARK_WORDS as usize {
+        var found = again.read(i)
+        let known = marks.read(i)
+        while found != 0
+            decreases found
+        {
+            let bit = found.trailing_zeros() as u64
+            found &= found - 1
+            let cell = h.base + (i as u64 * 64 + bit) * GRANULE
+            let head = word_at(cell)
+            let kind = (head >> 32) as u8
+            if known >> bit & 1 == 0 {
+                panic("a live cell of kind {kind} is not marked: {cell - h.base:x} {head:x}")
+            }
+            let block = h.block(((cell - h.base) / BLOCK) as u32)
+            let traced = (block.class as usize) < CLASS_LEAF
+            if traced && (kind == FREE || kind > HOST) {
+                panic("a dead cell of kind {kind} is in use: {cell - h.base:x} {head:x}")
+            }
+        }
+    }
+}

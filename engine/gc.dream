@@ -2,9 +2,9 @@ use atom.Atoms
 use cache.caches_worn
 use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
-    NURSERY_CALM, NURSERY_MIN, PURGE, SMALL, STEP_BYTES, SWEEP, Span, Tables
+    NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
 }
-use layout.{BYTES, Cell, GC_BLACK, Gc, OBJECT, Object, SHAPE, STRING, Thrown}
+use layout.{BYTES, Cell, GC_BLACK, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef}
 use mark.{cards_drain, cards_forget, drain, mark_ids, mark_range}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
@@ -16,7 +16,7 @@ use sizes.{
 }
 use space.{put_word, word_at}
 use std.cpu.{likely, unlikely}
-use value.Value
+use value.{UNDEFINED, Value}
 use vm.{Vm, vm_new}
 use weak.{PURGE_ATOMS, PURGE_WEAK, ephemerons_converge, purge, registries_schedule}
 
@@ -314,6 +314,9 @@ fn cycle_finish(mut vm: Vm) {
     let full = vm.heap.cycle.full
     if full {
         ephemerons_converge(mut vm.heap)
+    }
+    if vm.heap.watcher is Some(watch) { watch(mut vm) }
+    if full {
         if vm.heap.count < LEND_UNTIL { vm.heap.lent = [0; CLASSES] }
     }
     vm.heap.cycle.sweep_end = vm.heap.count
@@ -621,10 +624,24 @@ pub fn keep_no_more(mut vm: Vm) {
     vm.heap.kept_epoch +%= 1
 }
 
-pub fn finalizer(mut vm: Vm, cell: Gc<Cell>, how: u64)
+pub fn weak_target(mut vm: Vm, weak: Gc<WeakRef>) -> Value {
+    let target = weak.target
+    if !target.is_cell() { return target }
+    if is_dead(vm, target.bits) {
+        weak.now().target = UNDEFINED
+        return UNDEFINED
+    }
+    if weak.kept != vm.heap.kept_epoch +% 1 {
+        weak.now().kept = vm.heap.kept_epoch +% 1
+        keep_alive(mut vm, Gc.at(target.bits))
+    }
+    target
+}
+
+pub fn finalizer(mut vm: Vm, cell: Gc<Cell>, release: Release)
     fails Thrown
 {
-    if !vm.heap.finals.push(Final { cell: cell.bits, how }) { fail ran_out(mut vm) }
+    if !vm.heap.finals.push(Final { cell: cell.bits, release }) { fail ran_out(mut vm) }
 }
 
 @inline

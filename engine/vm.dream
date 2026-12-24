@@ -13,9 +13,11 @@ use protos.Protos
 use shape.Shapes
 use frame.Pc
 use heap.{Heap, heap_new}
+use jobs.Jobs
 use known.Known
 use builtin_number.Shared
 use math.Random
+use weak.finals_release
 use value.{EMPTY, UNDEFINED, Value}
 
 const REGION: usize = 0x4000
@@ -52,6 +54,7 @@ pub struct Vm {
     pub lexicals: Link<Object> = Link.none()
     pub numbers: Shared = Shared {}
     pub random: Random = Random { first: 0, second: 0 }
+    pub jobs: Jobs = Jobs {}
     region: usize
 }
 
@@ -82,8 +85,10 @@ pub fn vm_new() -> Vm? {
 
 impl Vm {
     pub fn close(mut self) {
+        finals_release(mut self)
         self.atoms.free()
         self.shapes.free()
+        self.jobs.free()
         self.heap.free()
         pages_unmap(self.region, REGION)
         pages_unmap(self.stack as usize, STACK_BYTES)

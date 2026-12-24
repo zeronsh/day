@@ -1,0 +1,203 @@
+use gc.external
+use heap.Heap
+use layout.{Cell, Gc, Registry, Thrown}
+use roots.ran_out
+use space.{List, Row, row_free, row_new}
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+const FEWEST: usize = 256
+const KEPT: usize = 0x1_0000
+const JOB_BYTES: usize = 16
+const REJECTED_LEAST: usize = 64
+
+@derive(Eq, Debug)
+pub enum What { Fulfilled, Rejected, Adopt, Callback, Native, Cleanup }
+
+const WHATS: [What; 6] = [Fulfilled, Rejected, Adopt, Callback, Native, Cleanup]
+
+pub struct Job {
+    marked: u64
+    pub arg: Value
+}
+
+impl Job {
+    @inline
+    fn of(what: What, cell: Gc<Cell>, arg: Value) -> Job {
+        Job { marked: cell.bits / 16 * 16 + what as u64, arg }
+    }
+    @inline
+    pub fn cell(self) -> Gc<Cell> { Gc.at(self.marked / 16 * 16) }
+    @inline
+    pub fn what(self) -> What { WHATS.at((self.marked % 16) as usize) else { Cleanup } }
+}
+
+pub struct Jobs {
+    ring: Row<Job> = Row.over(8, 0)
+    head: usize = 0
+    pub count: usize = 0
+    marked: usize = 0
+    pub rejected: List<u64> = List.over(8, 0)
+    tidy_at: usize = REJECTED_LEAST
+    invariant head <= ring.len && count <= ring.len
+}
+
+@inline
+fn place(head: usize, i: usize, room: usize) -> usize
+    requires head <= room && i < room
+    ensures result < room
+{
+    if i < room - head { head + i } else { i - (room - head) }
+}
+
+impl Jobs {
+    fn get(self, i: usize) -> Job
+        requires i < self.count
+    {
+        self.ring.get(place(self.head, i, self.ring.len))
+    }
+    fn grow(mut self) -> bool
+        ensures result implies self.count < self.ring.len
+        ensures self.count == old(self.count)
+    {
+        let room = max(self.ring.len +| self.ring.len, FEWEST)
+        let Some(ring) = row_new<Job>(room) else { return false }
+        if ring.len <= self.count { return false }
+        for i in 0..self.count
+            invariant ring.len > self.count
+        {
+            ring.put(i, self.get(i))
+        }
+        row_free(self.ring)
+        self.ring = ring
+        self.head = 0
+        true
+    }
+    fn put(mut self, job: Job)
+        requires self.count < self.ring.len
+        ensures self.count == old(self.count) + 1
+    {
+        self.ring.put(place(self.head, self.count, self.ring.len), job)
+        self.count += 1
+    }
+    fn take(mut self) -> Job?
+        ensures old(self.count) == 0 || self.count == old(self.count) - 1
+    {
+        if self.count == 0 { return None }
+        let job = self.get(0)
+        self.head = place(self.head, 1 % self.ring.len, self.ring.len)
+        self.count -= 1
+        self.marked -|= 1
+        Some(job)
+    }
+    fn rest(mut self) -> usize {
+        if self.count != 0 || self.ring.len < KEPT { return 0 }
+        let bytes = self.ring.len * JOB_BYTES
+        row_free(self.ring)
+        self.ring = Row.over(8, 0)
+        self.head = 0
+        bytes
+    }
+    pub fn free(mut self) {
+        row_free(self.ring)
+        self.ring = Row.over(8, 0)
+        self.head = 0
+        self.count = 0
+        self.rejected.free()
+    }
+}
+
+@inline
+pub fn job_push(mut vm: Vm, what: What, cell: Gc<Cell>, arg: Value)
+    fails Thrown
+{
+    if !job_try(mut vm, Job.of(what, cell, arg)) { fail ran_out(mut vm) }
+}
+
+fn job_try(mut vm: Vm, job: Job) -> bool {
+    if vm.jobs.count >= vm.jobs.ring.len {
+        let before = vm.jobs.ring.len
+        if !vm.jobs.grow() { return false }
+        external(mut vm, ((vm.jobs.ring.len - before) * JOB_BYTES) as i64)
+    }
+    if vm.jobs.count >= vm.jobs.ring.len { return false }
+    vm.jobs.put(job)
+    true
+}
+
+@inline
+pub fn job_take(mut vm: Vm) -> Job? { vm.jobs.take() }
+
+pub fn jobs_rest(mut vm: Vm) {
+    let bytes = vm.jobs.rest()
+    external(mut vm, -(bytes as i64))
+}
+
+pub fn registry_ready(mut vm: Vm, registry: Gc<Registry>) {
+    registry.now().scheduled = job_try(mut vm, Job.of(Cleanup, registry.cell(), UNDEFINED))
+}
+
+pub fn rejection_track(mut vm: Vm, promise: Gc<Cell>, settled: static fn(Gc<Cell>) -> bool)
+    fails Thrown
+{
+    if vm.jobs.rejected.len >= vm.jobs.tidy_at {
+        var kept = 0usize
+        for i in 0..vm.jobs.rejected.len {
+            if i >= vm.jobs.rejected.len { break }
+            let cell = vm.jobs.rejected.get(i)
+            if settled(Gc.at(cell)) { continue }
+            if kept < vm.jobs.rejected.len { vm.jobs.rejected.put(kept, cell) }
+            kept += 1
+        }
+        vm.jobs.rejected.cut(kept)
+        vm.jobs.tidy_at = max(kept * 2, REJECTED_LEAST)
+    }
+    if !vm.jobs.rejected.push(promise.bits) { fail ran_out(mut vm) }
+}
+
+pub fn rejection_take(mut vm: Vm, settled: static fn(Gc<Cell>) -> bool) -> Gc<Cell>? {
+    var i = 0usize
+    while i < vm.jobs.rejected.len {
+        let cell = vm.jobs.rejected.get(i)
+        i += 1
+        if settled(Gc.at(cell)) { continue }
+        vm.jobs.rejected.drop_first(i)
+        return Some(Gc.at(cell))
+    }
+    vm.jobs.rejected.cut(0)
+    None
+}
+
+pub fn jobs_mark(mut h: Heap, mut jobs: Jobs, first: bool) {
+    let from = if first && h.cycle.full { 0 } else { jobs.marked }
+    for i in from..jobs.count {
+        if i >= jobs.count { break }
+        let job = jobs.get(i)
+        h.mark(job.cell().bits)
+        h.mark(job.arg.bits)
+    }
+    jobs.marked = jobs.count
+    for i in 0..jobs.rejected.len { if i < jobs.rejected.len { h.mark(jobs.rejected.get(i)) } }
+}
+
+test "jobs come out as they went in"(steps: [u8]) {
+    var jobs = Jobs {}
+    var (put, taken) = (0u64, 0u64)
+    for step in steps {
+        for _ in 0..step as usize * 3 {
+            if jobs.count >= jobs.ring.len { expect jobs.grow() }
+            if jobs.count >= jobs.ring.len { return }
+            jobs.put(Job.of(Callback, Gc.at(put * 16), Value.int(put as i32)))
+            put += 1
+        }
+        for _ in 0..step as usize * 2 + 7 {
+            let Some(job) = jobs.take() else { break }
+            expect job.cell().bits == taken * 16
+            expect job.arg == Value.int(taken as i32)
+            expect job.what() == Callback
+            taken += 1
+        }
+        expect jobs.count as u64 == put - taken
+    }
+    jobs.free()
+}

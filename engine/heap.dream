@@ -10,6 +10,7 @@ use sizes.{
 }
 use space.{List, Row, put_word, word_at}
 use std.cpu.{likely, unlikely}
+use vm.Vm
 
 pub const FREE_BLOCK: u8 = 0
 pub const SMALL: u8 = 1
@@ -69,9 +70,11 @@ pub struct Span {
     pub count: u32
 }
 
+pub type Release = static fn(mut Vm, Gc<Cell>)
+
 pub struct Final {
     pub cell: u64
-    pub how: u64
+    pub release: Release
 }
 
 pub struct Tables {
@@ -115,6 +118,8 @@ pub struct Heap {
     pub disabled: u32 = 0
     pub refills: u32 = 0
     edges: u64 = 0
+    pub watcher: static fn(mut Vm)? = None
+    pub watch_gap: u32 = 1
     pub stress: u32 = 0
     pub stressed: u32 = 0
     pub slice_most: i64 = 0

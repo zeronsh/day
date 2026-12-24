@@ -1,6 +1,6 @@
 use gc.{
     alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young, claim,
-    external, idle, limit_set, shape_cell, trim
+    external, finalizer, idle, limit_set, shape_cell, trim
 }
 use layout.{
     ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
@@ -11,6 +11,8 @@ use layout.{
 use space.{put_word, word_at}
 use value.{TAG_INT, UNDEFINED, Value}
 use vm.{Vm, vm_new}
+use watch.watch
+use weak.finals_release
 
 const INLINE_MOST: usize = 15
 const ROOTS: usize = 64
@@ -274,6 +276,7 @@ fn run(seed: u64, steps: usize, stress: u32, slice: i64, fixed: bool = false)
     if fixed { add_wide(mut vm, mut m) }
     vm.heap.stress = stress
     vm.heap.slice_most = slice
+    vm.heap.watcher = Some(watch)
     for _ in 0..8 {
         grow(mut vm, mut m, steps / 8)
         let _ = check(m)
@@ -499,6 +502,35 @@ test "a limit ends in an error and room comes back"(seed: u64) {
     }
     expect !claim(mut vm, 0x100_0000)
     expect claim(mut vm, 0x20_0000)
+    close(mut vm)
+}
+
+fn give_back(mut vm: Vm, cell: Gc<Cell>) { external(mut vm, -(word_at(cell.bits + 8) as i64)) }
+
+test "what is outside goes with its cell"(seed: u64) {
+    var (vm, m) = open(seed)
+    var held = [0i64; ROOTS]
+    let slots = vm.stack
+    for step in 0..20000 {
+        let i = m.pick(ROOTS)
+        let bytes = m.pick(5000) as i64
+        let cell = made(try alloc(mut vm, 32, INTERNAL))
+        put_word(cell.bits + 8, bytes as u64)
+        put_word(slots + i as u64 * 8, cell.bits)
+        held[i] = bytes
+        external(mut vm, bytes)
+        if try finalizer(mut vm, cell, give_back) is Err(_) { panic("no memory") }
+        if step == 9000 { vm.heap.slice_most = 100 }
+        if step == 15000 { vm.heap.slice_most = 0 }
+    }
+    collect(mut vm)
+    collect(mut vm)
+    var total = 0i64
+    for bytes in held { total += bytes }
+    expect vm.heap.outside >= total && vm.heap.outside < total + 20000
+    expect vm.heap.finals.len >= ROOTS && vm.heap.finals.len < ROOTS + 5
+    finals_release(mut vm)
+    expect vm.heap.outside == 0
     close(mut vm)
 }
 

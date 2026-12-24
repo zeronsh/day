@@ -2,7 +2,8 @@ use heap.{Final, Heap, SWEEP}
 use layout.{Collection, Gc, Registry, SHAPE, Shape, WEAK_MAP, WEAK_REF, WEAK_SET, WeakRef}
 use mark.{TAG_VALUES, drain, resume}
 use platform.clock_nanos
-use roots.{finalize, registry_ready, shape_drop_dead}
+use jobs.registry_ready
+use roots.shape_drop_dead
 use sizes.{CLASS_SHAPE, GRANULE}
 use space.{List, put_word, word_at}
 use trace.trace_cell
@@ -117,7 +118,8 @@ fn finals_run(mut vm: Vm, part: usize) -> bool {
         if vm.heap.is_marked(final.cell) {
             finals_keep(mut vm.heap, final)
         } else {
-            finalize(mut vm, final.cell, final.how)
+            let release = final.release
+            release(mut vm, Gc.at(final.cell))
         }
     }
     if end < vm.heap.cycle.finals_end { return false }
@@ -127,6 +129,13 @@ fn finals_run(mut vm: Vm, part: usize) -> bool {
     }
     vm.heap.finals.cut(vm.heap.cycle.keep)
     true
+}
+
+pub fn finals_release(mut vm: Vm) {
+    while vm.heap.finals.pop() is Some(final) {
+        let release = final.release
+        release(mut vm, Gc.at(final.cell))
+    }
 }
 
 fn finals_keep(mut h: Heap, final: Final) {

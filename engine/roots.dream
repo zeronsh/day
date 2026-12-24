@@ -1,6 +1,7 @@
 use cache.{caches_drop_dead, instances_drop_dead}
 use heap.Heap
-use layout.{Gc, Link, Registry, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
+use jobs.jobs_mark
+use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
 use space.{bytes_of, place_of}
 use throw.range_error
@@ -10,6 +11,7 @@ use vm.Vm
 pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full { vm.atoms.wide = [Link.none(); 128] }
     mark_range(mut vm.heap, vm.stack, vm.top)
+    jobs_mark(mut vm.heap, mut vm.jobs, first)
     let from = place_of(vm)
     mark_range(mut vm.heap, from, from + bytes_of<Vm>())
     if vm.heap.cycle.full { mark_ids(mut vm.heap, from, from + bytes_of<Vm>()) }
@@ -32,10 +34,6 @@ pub fn shape_drop_dead(h: Heap, shape: Gc<Shape>) {
         shape.now().child = 0
     }
 }
-
-pub fn finalize(mut vm: Vm, cell: u64, how: u64) {}
-
-pub fn registry_ready(mut vm: Vm, registry: Gc<Registry>) {}
 
 @cold
 @noinline
