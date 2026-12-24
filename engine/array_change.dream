@@ -3,6 +3,8 @@ use gc.{barrier, barrier_cell, barrier_moved}
 use layout.{ARGUMENTS, ARRAY, Gc, IS_PROTO, Object, SHAPE_FIXED_LENGTH, Thrown}
 use native.arg
 use platform.memory_copy
+use raw.words_of
+use rows.{copy_filled, copy_turned, fill, turn}
 use species.Made
 use std.cpu.likely
 use throw.{range_error, type_error}
@@ -27,21 +29,8 @@ fn write_at(mut xs: [Value], at: usize, from: [Value]) {
     if at <= xs.len && from.len <= xs.len - at { xs[at..at + from.len].copy_from(from) }
 }
 
-fn all_set(mut xs: [u64], v: u64) {
-    let four: Simd<u64, 4> = Simd.splat(v)
-    var i = 0usize
-    while xs.len - i >= 4
-        invariant i <= xs.len
-        decreases xs.len - i
-    {
-        four.store(mut xs[i..])
-        i += 4
-    }
-    xs[i..].fill(v)
-}
-
 fn fill_part(mut xs: [u64], from: usize, to: usize, v: u64) {
-    if from <= to && to <= xs.len { all_set(mut xs[from..to], v) }
+    if from <= to && to <= xs.len { fill(mut xs[from..to], v) }
 }
 
 impl Gc<Object> {
@@ -65,30 +54,15 @@ impl Gc<Object> {
     }
 }
 
-pub fn fill_holes(mut xs: [u64]) {
-    let absent: Simd<u64, 4> = Simd.splat(EMPTY.bits)
-    var i = 0usize
-    while xs.len - i >= 4
-        invariant i <= xs.len
-        decreases xs.len - i
-    {
-        let x: Simd<u64, 4> = Simd.load(xs[i..])
-        (x | (x.lanes_eq(absent) & Simd.splat(UNDEFINED.bits))).store(mut xs[i..])
-        i += 4
-    }
-    while i < xs.len
-        invariant i <= xs.len
-        decreases xs.len - i
-    {
-        if xs[i] == EMPTY.bits { xs[i] = UNDEFINED.bits }
-        i += 1
-    }
-}
-
 impl Gc<Object> {
     @inline
-    fn fill_own_holes(self) {
-        fill_holes(mut self.room_at<u64>(self.it().bf as u64, self.extent().len as usize))
+    fn words_at(self, at: i64, n: usize) -> mut [u64]
+        ensures result.len == n
+    {
+        self.room_at<u64>(self.it().bf as u64 +% at as u64 *% 8, n)
+    }
+    fn put_shown(self, at: i64, from: [Value]) {
+        copy_filled(mut self.words_at(at, from.len), words_of(from))
     }
 }
 
@@ -103,6 +77,15 @@ impl Vm {
         self.elements_reserve(a, n as usize, a.count() == 0)?
         if n > a.count() { a.extent().now().len = n as u32 }
     }
+    fn array_opened(mut self, n: i64) -> Gc<Object>
+        fails Thrown
+        requires 0 <= n && n <= EAGER
+    {
+        let a = self.array_new(0, n as u32)?
+        self.elements_reserve(a, n as usize, true)?
+        if n > 0 { a.extent().now().len = n as u32 }
+        a
+    }
     @noinline
     pub fn array_extend(mut self, a: Gc<Object>, from: [Value], filled: bool = false)
         fails Thrown
@@ -115,8 +98,7 @@ impl Vm {
             return
         }
         self.lengthen(a, n)?
-        a.put_all(at, from)
-        if filled { fill_holes(mut a.room_at<u64>(a.element(at as u32).at, from.len)) }
+        if filled { a.put_shown(at, from) } else { a.put_all(at, from) }
         barrier_cell(mut self, a.cell())
     }
 }
@@ -369,7 +351,7 @@ pub fn array_reverse(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (o, len) = vm.receiver(this)?
     if vm.is_growable(o) {
-        o.values_room().reverse()
+        turn(mut o.words_at(0, len as usize))
         barrier_moved(mut vm, o.cell())
         return o.value()
     }
@@ -489,11 +471,10 @@ fn spliced(mut vm: Vm, o: Gc<Object>, len: i64, cut: Cut, items: [Value]) -> Gc<
     let after = cut.start +% cut.removed
     vm.elements_settle(o)?
     if vm.is_plain(o) && len == o.count() && cut.changed <= EAGER {
-        let a = vm.array_new(cut.changed as u32)?
-        a.put_all(0, o.part(0, cut.start))
-        a.put_all(cut.start, items)
-        a.put_all(cut.start +% items.len as i64, o.part(after, len))
-        a.fill_own_holes()
+        let a = vm.array_opened(cut.changed)?
+        a.put_shown(0, o.part(0, cut.start))
+        a.put_shown(cut.start, items)
+        a.put_shown(cut.start +% items.len as i64, o.part(after, len))
         return a
     }
     let a = copy_target(mut vm, cut.changed)?
@@ -508,9 +489,10 @@ pub fn array_to_reversed(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (o, len) = vm.receiver(this)?
     vm.elements_settle(o)?
-    if vm.is_plain(o) && len == o.count() {
-        let a = snapshot(mut vm, o, len)?
-        a.values_room().reverse()
+    if vm.is_plain(o) && len == o.count() && len <= EAGER {
+        let a = vm.array_opened(len)?
+        let from = words_of(o.values())
+        copy_turned(mut a.words_at(0, from.len), from)
         return a.value()
     }
     let a = copy_target(mut vm, len)?

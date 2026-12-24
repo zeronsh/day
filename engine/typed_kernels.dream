@@ -291,7 +291,36 @@ fn boxed(mut words: [u64], from: [f64], float: bool)
     }
 }
 
+fn small_boxed(mut to: [u64], from: u64, elem: u8) {
+    let (tags, shift): (Words, u32) = (Simd.splat(TAG_INT), shift_of(elem))
+    var i = 0usize
+    while to.len - i >= LANES
+        invariant i <= to.len
+        decreases to.len - i
+    {
+        let at = from +% ((i as u64) << shift)
+        let x: Simd<u32, LANES> = match elem {
+            INT8 => load_lanes<i8, LANES>(at).to<i32>().view_as()
+            INT16 => load_lanes<i16, LANES>(at).to<i32>().view_as()
+            UINT16 => load_lanes<u16, LANES>(at).to()
+            INT32 => load_lanes(at)
+            _ => load_lanes<u8, LANES>(at).to()
+        }
+        (x.to<u64>() | tags).store(mut to[i..])
+        i += LANES
+    }
+    let left = to.len - i
+    if left == 0 { return }
+    var (rest, out) = ([0u64; LANES], [0u64; LANES])
+    move_bytes(room(mut rest), from +% ((i as u64) << shift), left << shift)
+    small_boxed(mut out, room(mut rest), elem)
+    to[i..].copy_from(out[..left])
+}
+
 pub fn to_values(mut to: [Value], from: u64, elem: u8) {
+    if elem < FLOAT16 && elem != UINT32 {
+        return small_boxed(mut Spot { at: room(mut to) }.items<u64>(to.len), from, elem)
+    }
     var chunk = [0.0; CHUNK]
     var i = 0usize
     while i < to.len

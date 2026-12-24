@@ -1,0 +1,160 @@
+use value.{EMPTY, UNDEFINED}
+
+const LANES: usize = 4
+const STEP: usize = 16
+
+type Four = Simd<u64, LANES>
+
+@inline
+fn filled(x: Four) -> Four {
+    x | (x.lanes_eq(Simd.splat(EMPTY.bits)) & Simd.splat(UNDEFINED.bits))
+}
+
+@inline
+fn turned(x: Four) -> Four {
+    let swapped = x.high<2>().join<4>(x.low<2>())
+    let steps: Simd<u8, 16> = Simd.steps()
+    let turns = steps ^ Simd.splat(8)
+    swapped.view_as<u8, 32>().lookup(turns.join<32>(turns)).view_as()
+}
+
+pub fn copy_filled(mut to: [u64], from: [u64])
+    requires to.len == from.len
+{
+    var i = 0usize
+    while from.len - i >= STEP
+        invariant i <= from.len && to.len == from.len
+        decreases from.len - i
+    {
+        filled(Simd.load(from[i..])).store(mut to[i..])
+        filled(Simd.load(from[i + 4..])).store(mut to[i + 4..])
+        filled(Simd.load(from[i + 8..])).store(mut to[i + 8..])
+        filled(Simd.load(from[i + 12..])).store(mut to[i + 12..])
+        i += STEP
+    }
+    while i < from.len
+        invariant i <= from.len && to.len == from.len
+        decreases from.len - i
+    {
+        to[i] = if from[i] == EMPTY.bits { UNDEFINED.bits } else { from[i] }
+        i += 1
+    }
+}
+
+pub fn copy_turned(mut to: [u64], from: [u64])
+    requires to.len == from.len
+{
+    var n = from.len
+    while n >= STEP
+        invariant n <= from.len && to.len == from.len
+        decreases n
+    {
+        let at = from.len - n
+        turned(filled(Simd.load(from[n - 4..]))).store(mut to[at..])
+        turned(filled(Simd.load(from[n - 8..]))).store(mut to[at + 4..])
+        turned(filled(Simd.load(from[n - 12..]))).store(mut to[at + 8..])
+        turned(filled(Simd.load(from[n - 16..]))).store(mut to[at + 12..])
+        n -= STEP
+    }
+    while n > 0
+        invariant n <= from.len && to.len == from.len
+        decreases n
+    {
+        n -= 1
+        to[from.len - 1 - n] = if from[n] == EMPTY.bits { UNDEFINED.bits } else { from[n] }
+    }
+}
+
+pub fn turn(mut xs: [u64]) {
+    var (from, to) = (0usize, xs.len)
+    while to - from >= STEP
+        invariant from <= to && to <= xs.len
+        decreases to - from
+    {
+        let (a, b): (Four, Four) = (Simd.load(xs[from..]), Simd.load(xs[from + 4..]))
+        let (c, d): (Four, Four) = (Simd.load(xs[to - 8..]), Simd.load(xs[to - 4..]))
+        turned(d).store(mut xs[from..])
+        turned(c).store(mut xs[from + 4..])
+        turned(b).store(mut xs[to - 8..])
+        turned(a).store(mut xs[to - 4..])
+        from += 8
+        to -= 8
+    }
+    while to - from >= 2
+        invariant from <= to && to <= xs.len
+        decreases to - from
+    {
+        to -= 1
+        let held = xs[from]
+        xs[from] = xs[to]
+        xs[to] = held
+        from += 1
+    }
+}
+
+pub fn fill_holes(mut xs: [u64]) {
+    var i = 0usize
+    while xs.len - i >= STEP
+        invariant i <= xs.len
+        decreases xs.len - i
+    {
+        let (a, b): (Four, Four) = (Simd.load(xs[i..]), Simd.load(xs[i + 4..]))
+        let (c, d): (Four, Four) = (Simd.load(xs[i + 8..]), Simd.load(xs[i + 12..]))
+        if (a.min(b)).min(c.min(d)).lanes_eq(Simd.splat(EMPTY.bits)).any() {
+            filled(a).store(mut xs[i..])
+            filled(b).store(mut xs[i + 4..])
+            filled(c).store(mut xs[i + 8..])
+            filled(d).store(mut xs[i + 12..])
+        }
+        i += STEP
+    }
+    while i < xs.len
+        invariant i <= xs.len
+        decreases xs.len - i
+    {
+        if xs[i] == EMPTY.bits { xs[i] = UNDEFINED.bits }
+        i += 1
+    }
+}
+
+pub fn fill(mut xs: [u64], v: u64) {
+    let four: Four = Simd.splat(v)
+    var i = 0usize
+    while xs.len - i >= STEP
+        invariant i <= xs.len
+        decreases xs.len - i
+    {
+        four.store(mut xs[i..])
+        four.store(mut xs[i + 4..])
+        four.store(mut xs[i + 8..])
+        four.store(mut xs[i + 12..])
+        i += STEP
+    }
+    while i < xs.len
+        invariant i <= xs.len
+        decreases xs.len - i
+    {
+        xs[i] = v
+        i += 1
+    }
+}
+
+test "rows are copied, turned and filled word by word"(from: [u8]) {
+    var words: Vec<u64> = []
+    for x in from { words.push(x as u64 % 4) }
+    let n = words.len
+    var (there, back) = (words.clone(), words.clone())
+    copy_filled(mut there, words)
+    copy_turned(mut back, words)
+    var own = words.clone()
+    fill_holes(mut own)
+    var around = words.clone()
+    turn(mut around)
+    for i in 0..n {
+        let shown = if words[i] == EMPTY.bits { UNDEFINED.bits } else { words[i] }
+        expect there[i] == shown && back[n - 1 - i] == shown && own[i] == shown
+        expect around[n - 1 - i] == words[i]
+    }
+    fill(mut own, 5)
+    expect own.iter().all(|x| x == 5)
+}

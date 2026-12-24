@@ -1,3 +1,4 @@
+use buffer.{OUTSIDE, SLOWLY}
 use builder.Builder
 use calls.{call, native_low, stack_low, too_deep}
 use compile.compile_function
@@ -8,14 +9,17 @@ use keys.prototype_of
 use layout.{
     ARRAY, ASYNC_GENERATOR, BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, EXOTIC,
     FUNCTION as SCRIPT, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, PROXY,
-    SLOW_ELEMENTS, Text, Thrown
+    SLOW_ELEMENTS, TYPED_ARRAY, Text, Thrown, TypedArray
 }
 use shape.PREVENT_EXTENSIONS
 use native.{Member, arg, both, frozen, kept, method, native_new, tag}
 use property.get_index
 use quick.{FN_APPLY, FN_CALL, HAS_INSTANCE}
+use raw.{Spot, words_of}
+use rows.{copy_filled, fill}
 use string.text_of_bytes
 use throw.{range_error, type_error}
+use typed_kernels.to_values
 use unit.{ARROW, ASYNC, CLASS_CTOR as CLASS, GENERATOR, METHOD, STRICT}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -219,6 +223,12 @@ pub struct Passed {
     pub n: u64
 }
 
+fn typed_passed(view: Gc<TypedArray>, at: Regs, n: usize) -> bool {
+    if view.reads == SLOWLY || view.is(OUTSIDE) || n > view.len as usize { return false }
+    to_values(mut Spot { at: at.at }.items<Value>(n), view.data, view.elem)
+    true
+}
+
 pub fn list_open(mut vm: Vm, list: Value) -> Passed
     fails Thrown
 {
@@ -226,13 +236,23 @@ pub fn list_open(mut vm: Vm, list: Value) -> Passed
         fail type_error(mut vm, "CreateListFromArrayLike called on non-object")
     }
     let is_plain = o.kind() == ARRAY && !o.has(SLOW_ELEMENTS)
+    let is_bare = is_plain && vm.bare_above(o)
     let n = if is_plain { o.extent().len as i64 } else { vm.length_of(o)? }
     if n > LIST_MOST { fail range_error(mut vm, "Too many arguments in function call") }
     let outer = vm.top
     let at = Regs { at: outer }
     if stack_low(vm, at.above(n as u64)) { fail too_deep(mut vm) }
-    for j in 0..n as u64 { at.put(j, UNDEFINED) }
+    var room = Spot { at: outer }.items<u64>(n as usize)
     vm.top = at.above(n as u64).at
+    let values = words_of(o.values())
+    if is_bare && values.len == room.len {
+        copy_filled(mut room, values)
+        return Passed { at, n: n as u64 }
+    }
+    if o.kind() == TYPED_ARRAY && typed_passed(o.to(), at, n as usize) {
+        return Passed { at, n: n as u64 }
+    }
+    fill(mut room, UNDEFINED.bits)
     for j in 0..n {
         let held = if is_plain { o.element_get(j as u32) } else { EMPTY }
         if held != EMPTY { at.put(j as u64, held); continue }
