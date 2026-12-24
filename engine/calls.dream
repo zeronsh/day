@@ -9,6 +9,7 @@ use layout.{
     BOUND_FUNCTION, Bound, CLASS_CTOR, CONSTRUCTOR, Cell, Code, FUNCTION, Function, Gc, Instance,
     Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, Thrown
 }
+use quick.QUICK
 use std.cpu.{likely, unlikely}
 use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
 use table.TABLE
@@ -104,6 +105,24 @@ fn op_call_other() {
     let f = r.above(i.b() as u64 + 4)
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
     if native.object.cell.kind != NATIVE_FUNCTION { jump! { op_call_slow } }
+    if native.quick != 0 { jump! { op_call_quick } }
+    jump! { op_call_native }
+}
+
+@op
+@noinline
+fn op_call_quick() {
+    let f = r.above(i.b() as u64 + 4)
+    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
+    let handler = table_of<Handler>(QUICK).entry(native.quick as u8)
+    become handler.run(i, pc, r, d, mut vm, k, t, m, acc)
+}
+
+@op
+@noinline
+pub fn op_call_native() {
+    let f = r.above(i.b() as u64 + 4)
+    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
     let argc = i.c() as u64
     vm.pc = pc
     vm.base = r.at
