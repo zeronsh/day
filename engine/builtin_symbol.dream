@@ -1,19 +1,204 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use atom.new_symbol
+use builtin_string.symbol_text
+use layout.{Gc, Link, Object, SYMBOL_OBJECT, Symbol, Text, Thrown, Wrapper}
+use native.{Make, Member, arg, frozen, getter, kept, method, native_new, tag}
+use string.text_of_bytes
+use throw.type_error
+use value.{UNDEFINED, Value}
 use vm.Vm
 
-pub const SYMBOL: [Member; 0] = []
-pub const SYMBOL_CTOR: [Member; 0] = []
+const REGISTERED: u8 = 1
+
+pub const SYMBOL: [Member; 5] = [
+    method("toString", 0, symbol_to_string),
+    method("valueOf", 0, symbol_value_of),
+    getter("description", symbol_description),
+    kept("@@toPrimitive", to_primitive),
+    tag("Symbol")
+]
+
+pub const SYMBOL_CTOR: [Member; 17] = [
+    method("for", 1, symbol_for),
+    method("keyFor", 1, symbol_key_for),
+    frozen("asyncDispose", async_dispose),
+    frozen("asyncIterator", async_iterator),
+    frozen("dispose", dispose),
+    frozen("hasInstance", has_instance),
+    frozen("isConcatSpreadable", is_concat_spreadable),
+    frozen("iterator", iterator),
+    frozen("match", match_),
+    frozen("matchAll", match_all),
+    frozen("replace", replace),
+    frozen("search", search),
+    frozen("species", species),
+    frozen("split", split),
+    frozen("toPrimitive", to_primitive_symbol),
+    frozen("toStringTag", to_string_tag),
+    frozen("unscopables", unscopables)
+]
+
+fn async_dispose(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_asyncDispose.value()
+}
+
+fn async_iterator(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_asyncIterator.value()
+}
+
+fn dispose(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_dispose.value()
+}
+
+fn has_instance(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_hasInstance.value()
+}
+
+fn is_concat_spreadable(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_isConcatSpreadable.value()
+}
+
+fn iterator(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_iterator.value()
+}
+
+fn match_(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_match.value()
+}
+
+fn match_all(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_matchAll.value()
+}
+
+fn replace(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_replace.value()
+}
+
+fn search(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_search.value()
+}
+
+fn species(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_species.value()
+}
+
+fn split(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_split.value()
+}
+
+fn to_primitive_symbol(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_toPrimitive.value()
+}
+
+fn to_string_tag(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_toStringTag.value()
+}
+
+fn unscopables(mut vm: Vm) -> Value
+    fails Thrown
+{
+    vm.names.Symbol_unscopables.value()
+}
+
+fn to_primitive(mut vm: Vm) -> Value
+    fails Thrown
+{
+    let name = text_of_bytes(mut vm, b"[Symbol.toPrimitive]")?
+    native_new(mut vm, name, 1, symbol_value_of)?.value()
+}
 
 pub fn symbol_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    fail type_error(mut vm, "Symbol is not a constructor")
 }
 
 pub fn symbol_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    var told = arg(args, 0)
+    if !told.is_undefined() { told = vm.to_text(told)?.value() }
+    new_symbol(mut vm, told)?.value()
+}
+
+fn this_symbol(mut vm: Vm, this: Value) -> Gc<Symbol>
+    fails Thrown
+{
+    if this.is_symbol() { return Gc.at(this.bits) }
+    if this.object() is Some(o) && o.kind() == SYMBOL_OBJECT {
+        return Gc.at(o.to<Wrapper>().value.bits)
+    }
+    fail type_error(mut vm, "not a symbol")
+}
+
+fn symbol_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = this_symbol(mut vm, this)?
+    symbol_text(mut vm, s)?.value()
+}
+
+fn symbol_value_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    this_symbol(mut vm, this)?.value()
+}
+
+fn symbol_description(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    this_symbol(mut vm, this)?.desc
+}
+
+fn symbol_for(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let name = vm.to_text(arg(args, 0))?
+    if vm.registry.is_none() { vm.registry = vm.object_new(Link.none(), 0)?.link() }
+    let Some(registry) = vm.registry.get() else { return UNDEFINED }
+    let key = vm.key_of(name)?
+    if vm.get_own(registry, key)? is Some(own) { return own.value }
+    let s = new_symbol(mut vm, name.value())?
+    s.now().cell.aux = REGISTERED
+    vm.put(registry, key, s.value())?
+    s.value()
+}
+
+pub fn symbol_is_registered(v: Value) -> bool {
+    v.is_symbol() && Gc<Symbol>.at(v.bits).cell.aux == REGISTERED
+}
+
+fn symbol_key_for(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = arg(args, 0)
+    if !v.is_symbol() { fail type_error(mut vm, "%v is not a symbol", v) }
+    if symbol_is_registered(v) { Gc<Symbol>.at(v.bits).desc } else { UNDEFINED }
 }

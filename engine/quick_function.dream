@@ -1,0 +1,130 @@
+use calls.{
+    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_native, op_call_slow, op_unwind,
+    stack_low
+}
+use frame.{Pc, Regs}
+use function.bound_args
+use layout.{
+    ARRAY, BOUND_FUNCTION, Bound, Cell, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction,
+    OBJECT, Object, SLOW_ELEMENTS
+}
+use step.{callee_of, go, jump, op, sync}
+use value.{EMPTY, NULL, UNDEFINED, Value}
+use vm.Vm
+
+const FORWARD_MOST: u32 = 1 << 12
+
+@op
+pub fn op_fn_call() {
+    let f = r.above(i.b() as u64 + 4)
+    let target = f.get(0)
+    if target.bits & m != 0 { jump! { op_call_native } }
+    if i.c() == 0 { f.put(1, UNDEFINED) }
+    let argc = i.c() as u64 -| 1
+    let to = f.above(1)
+    if Gc<Cell>.at(target.bits).kind != FUNCTION {
+        vm.argc = argc
+        jump! { op_forward_other }
+    }
+    let code = Gc<Function>.at(target.bits).code
+    if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, to.above(argc)) {
+        jump! { op_call_native }
+    }
+    arguments_fill(to, argc, code.nparams as u64)
+    to.set_link(4, target)
+    vm.argc = argc
+    let (back, base, k) = (pc, r, code.k)
+    link_call(to.below(4), back, base, k)
+    let (pc, r) = (code.start, to)
+    go! {}
+}
+
+@op
+pub fn op_fn_apply() {
+    let f = r.above(i.b() as u64 + 4)
+    let target = f.get(0)
+    if target.bits & m != 0 || i.c() != 2 { jump! { op_call_native } }
+    let to = f.above(1)
+    let list = f.get(2)
+    var n = 0u32
+    if list != UNDEFINED && list != NULL {
+        if list.bits & m != 0 { jump! { op_call_native } }
+        let o: Gc<Object> = Gc.at(list.bits)
+        if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) { jump! { op_call_native } }
+        n = o.extent().len
+        if n > FORWARD_MOST || stack_low(vm, to.above(n as u64)) { jump! { op_call_native } }
+        for j in 0..n {
+            let v = o.element(j).get()
+            if v == EMPTY {
+                f.set(2, list)
+                jump! { op_call_native }
+            }
+            to.put(1 + j as u64, v)
+        }
+    }
+    vm.argc = n as u64
+    if Gc<Cell>.at(target.bits).kind != FUNCTION { jump! { op_forward_other } }
+    jump! { op_forward }
+}
+
+@op
+@noinline
+pub fn op_call_bound() {
+    let f = r.above(i.b() as u64 + 4)
+    let b: Gc<Bound> = Gc.at(f.link(4).bits)
+    let (argc, held) = (i.c() as u64, b.n_args)
+    let to = f.above(1)
+    if held > FORWARD_MOST as u64 || stack_low(vm, to.above(argc + held)) {
+        jump! { op_call_slow }
+    }
+    for j in (0..argc).rev() { to.put(1 + held + j, f.pick(1 + j)) }
+    let first = bound_args(b)
+    for j in 0..held { to.put(1 + j, first.pick(j)) }
+    f.set(0, Value { bits: b.target.bits })
+    to.set(0, b.this)
+    vm.argc = argc + held
+    if Gc<Cell>.at(b.target.bits).kind != FUNCTION { jump! { op_forward_other } }
+    jump! { op_forward }
+}
+
+@op
+@noinline
+fn op_forward() {
+    let f = r.above(i.b() as u64 + 4)
+    let (target, to) = (f.get(0), f.above(1))
+    let code = Gc<Function>.at(target.bits).code
+    if code.entry & CODE_ENTRY_CLASS != 0 { jump! { op_forward_other } }
+    arguments_fill(to, vm.argc, code.nparams as u64)
+    to.set_link(4, target)
+    let (back, base, k) = (pc, r, code.k)
+    link_call(to.below(4), back, base, k)
+    let (pc, r) = (code.start, to)
+    go! {}
+}
+
+@op
+@noinline
+fn op_forward_other() {
+    let f = r.above(i.b() as u64 + 4)
+    let (target, to, argc) = (f.get(0), f.above(1), vm.argc)
+    let native: Gc<NativeFunction> = Gc.at(target.bits)
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = to.above(1 + argc).at
+    let acc = 0.0
+    let done = if native.object.cell.kind == NATIVE_FUNCTION {
+        vm.callee = native.link()
+        let run = native.call
+        try run(mut vm, to.get(0), to.above(1).values(argc))
+    } else {
+        try call(mut vm, target, to.get(0), to.above(1).values(argc))
+    }
+    match done {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}

@@ -21,6 +21,7 @@ pub enum What {
     Fixed(Native)
     Getter(Native)
     Pair(Native, Native)
+    Both(Make)
     Real(f64)
     Count(f64)
     Word(str)
@@ -50,6 +51,7 @@ pub fn getter(name: str, run: Native, quick: u8 = 0) -> Member {
     Member { name, quick, what: Getter(run) }
 }
 pub fn pair(name: str, get: Native, set: Native) -> Member { Member { name, what: Pair(get, set) } }
+pub fn both(name: str, make: Make) -> Member { Member { name, what: Both(make) } }
 pub fn real(name: str, f: f64) -> Member { Member { name, what: Real(f) } }
 pub fn count(name: str, f: f64) -> Member { Member { name, what: Count(f) } }
 pub fn word(name: str, text: str) -> Member { Member { name, what: Word(text) } }
@@ -231,6 +233,12 @@ pub fn members(mut vm: Vm, o: Gc<Object>, list: [Member])
             }
             Getter(get) => accessor_of(mut vm, o, key, get, None, m.quick)?
             Pair(get, set) => accessor_of(mut vm, o, key, get, Some(set))?
+            Both(make) => {
+                let v = make(mut vm)?
+                let mask = ENUMERABLE | CONFIGURABLE
+                let d = Desc { mask, attrs: CONFIGURABLE, getter: v, setter: v }
+                vm.define_own(o, key, d, false)?
+            }
             Real(f) => vm.put(o, key, Value.number(f), 0)?
             Count(f) => vm.put(o, key, Value.number(f))?
             Word(text) => {

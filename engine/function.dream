@@ -54,6 +54,8 @@ fn closure_header(mut vm: Vm, code: Gc<Code>) -> u64
     header & ~(0xff << 40) | marks as u64 << 40
 }
 
+pub const BOUND_BYTES: u64 = 56
+
 pub fn closure_new(mut vm: Vm, code: Gc<Code>) -> Gc<Function>
     fails Thrown
 {
@@ -160,3 +162,6 @@ pub fn proto_from(mut vm: Vm, target: Value, fallback: Link<Object>) -> Link<Obj
     let p = get_known(mut vm, target, prototype)?
     if p.object() is Some(o) { o.link() } else { fallback }
 }
+
+@inline
+pub fn bound_args(b: Gc<Bound>) -> Regs { Regs { at: b.bits + BOUND_BYTES } }

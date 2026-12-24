@@ -1,61 +1,386 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use builder.Builder
+use calls.{call, native_low, stack_low, too_deep}
+use compile.compile_function
+use frame.Regs
+use function.{BOUND_BYTES, bound_args, proto_from}
+use gc.barrier_cell
+use layout.{
+    ARRAY, ASYNC_GENERATOR, BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, EXOTIC,
+    FUNCTION as SCRIPT, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, PROXY, SLOW_ELEMENTS,
+    Text, Thrown
+}
+use shape.PREVENT_EXTENSIONS
+use native.{Member, arg, both, frozen, kept, method, native_new, tag}
+use property.get_index
+use quick.{FN_APPLY, FN_CALL, HAS_INSTANCE}
+use string.text_of_bytes
+use throw.{range_error, type_error}
+use unit.{ARROW, ASYNC, CLASS_CTOR as CLASS, GENERATOR, METHOD, STRICT}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-pub const FUNCTION: [Member; 0] = []
+const LIST_MOST: i64 = 0x4_0000
+const RESTRICTED: str =
+    "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"
+
+pub const FUNCTION: [Member; 7] = [
+    method("apply", 2, function_apply, FN_APPLY),
+    method("bind", 1, function_bind),
+    method("call", 1, function_proto_call, FN_CALL),
+    method("toString", 0, function_to_string),
+    frozen("@@hasInstance", has_instance_function),
+    both("caller", restricted),
+    both("arguments", restricted)
+]
 pub const FUNCTION_CTOR: [Member; 0] = []
-pub const GENERATOR_FUNCTION: [Member; 0] = []
+pub const GENERATOR_FUNCTION: [Member; 3] = [
+    kept("constructor", generator_function),
+    kept("prototype", generator_above),
+    tag("GeneratorFunction")
+]
 pub const GENERATOR_FUNCTION_CTOR: [Member; 0] = []
-pub const ASYNC_FUNCTION: [Member; 0] = []
+pub const ASYNC_FUNCTION: [Member; 2] = [
+    kept("constructor", async_function),
+    tag("AsyncFunction")
+]
 pub const ASYNC_FUNCTION_CTOR: [Member; 0] = []
-pub const ASYNC_GENERATOR_FUNCTION: [Member; 0] = []
+pub const ASYNC_GENERATOR_FUNCTION: [Member; 3] = [
+    kept("constructor", async_generator_function),
+    kept("prototype", async_generator_above),
+    tag("AsyncGeneratorFunction")
+]
 pub const ASYNC_GENERATOR_FUNCTION_CTOR: [Member; 0] = []
+
+fn whole(o: Link<Object>) -> Value { Value { bits: o.bits } }
+
+fn generator_function(mut vm: Vm) -> Value
+    fails Thrown
+{
+    whole(vm.ctors.generator_function)
+}
+
+fn generator_above(mut vm: Vm) -> Value
+    fails Thrown
+{
+    whole(vm.protos.generator)
+}
+
+fn async_function(mut vm: Vm) -> Value
+    fails Thrown
+{
+    whole(vm.ctors.async_function)
+}
+
+fn async_generator_function(mut vm: Vm) -> Value
+    fails Thrown
+{
+    whole(vm.ctors.async_generator_function)
+}
+
+fn async_generator_above(mut vm: Vm) -> Value
+    fails Thrown
+{
+    whole(vm.protos.async_generator)
+}
+
+fn has_instance_function(mut vm: Vm) -> Value
+    fails Thrown
+{
+    let name = text_of_bytes(mut vm, b"[Symbol.hasInstance]")?
+    native_new(mut vm, name, 1, function_has_instance, HAS_INSTANCE)?.value()
+}
+
+pub fn restricted(mut vm: Vm) -> Value
+    fails Thrown
+{
+    if vm.restricted.get() is Some(f) { return f.value() }
+    let empty = vm.empty()
+    let f = native_new(mut vm, empty, 0, throw_restricted)?.to<Object>()
+    f.unmark(EXOTIC)
+    let (length, name) = (vm.names.length, vm.names.name)
+    vm.put(f, length, Value.int(0), 0)?
+    vm.put(f, name, empty.value(), 0)?
+    vm.restrict(f, PREVENT_EXTENSIONS)?
+    vm.restricted = f.link()
+    f.value()
+}
+
+fn throw_restricted(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    const TOLD: u16 = STRICT | ARROW | METHOD | GENERATOR | ASYNC | CLASS
+    if this.is_script_function() && Gc<Function>.at(this.bits).code.flags & TOLD == 0 {
+        return UNDEFINED
+    }
+    fail type_error(mut vm, RESTRICTED)
+}
+
+fn function_made(
+    mut vm: Vm,
+    target: Value,
+    args: [Value],
+    generator: bool,
+    is_async: bool
+) -> Value
+    fails Thrown
+{
+    let called = Value { bits: vm.callee.bits }
+    let f = compile_function(mut vm, generator, is_async, args)?.to<Object>()
+    let usual = vm.proto_of(f)
+    let maker = if target.is_object() { target } else { called }
+    let proto = proto_from(mut vm, maker, usual)?
+    if proto.bits != usual.bits { vm.set_proto(f, proto)? }
+    f.value()
+}
 
 pub fn function_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, this, args, false, false)?
 }
 
 pub fn function_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, UNDEFINED, args, false, false)?
 }
 
 pub fn generator_function_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, this, args, true, false)?
 }
 
 pub fn generator_function_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, UNDEFINED, args, true, false)?
 }
 
 pub fn async_function_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, this, args, false, true)?
 }
 
 pub fn async_function_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, UNDEFINED, args, false, true)?
 }
 
 pub fn async_generator_function_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, this, args, true, true)?
 }
 
 pub fn async_generator_function_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    function_made(mut vm, UNDEFINED, args, true, true)?
+}
+
+fn function_proto_call(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_callable() {
+        fail type_error(
+            mut vm,
+            "Function.prototype.call was called on %v, which is not a function",
+            this
+        )
+    }
+    if args.len == 0 { return call(mut vm, this, UNDEFINED, [])? }
+    call(mut vm, this, args[0], args[1..])?
+}
+
+fn function_apply(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_callable() {
+        fail type_error(
+            mut vm,
+            "Function.prototype.apply was called on %v, which is not a function",
+            this
+        )
+    }
+    let list = arg(args, 1)
+    if list.is_nullish() { return call(mut vm, this, arg(args, 0), [])? }
+    let outer = vm.top
+    let done = {
+        let passed = list_open(mut vm, list)?
+        try call(mut vm, this, arg(args, 0), passed.at.values(passed.n))
+    }
+    vm.top = outer
+    done?
+}
+
+pub struct Passed {
+    pub at: Regs
+    pub n: u64
+}
+
+pub fn list_open(mut vm: Vm, list: Value) -> Passed
+    fails Thrown
+{
+    let Some(o) = list.object() else {
+        fail type_error(mut vm, "CreateListFromArrayLike called on non-object")
+    }
+    let is_plain = o.kind() == ARRAY && !o.has(SLOW_ELEMENTS)
+    let n = if is_plain { o.extent().len as i64 } else { vm.length_of(o)? }
+    if n > LIST_MOST { fail range_error(mut vm, "Too many arguments in function call") }
+    let outer = vm.top
+    let at = Regs { at: outer }
+    if stack_low(vm, at.above(n as u64)) { fail too_deep(mut vm) }
+    for j in 0..n as u64 { at.put(j, UNDEFINED) }
+    vm.top = at.above(n as u64).at
+    for j in 0..n {
+        let held = if is_plain { o.element(j as u32).get() } else { EMPTY }
+        if held != EMPTY { at.put(j as u64, held); continue }
+        let v = get_index(mut vm, list, j) catch {
+            e => {
+                vm.top = outer
+                fail e
+            }
+        }
+        at.put(j as u64, v)
+    }
+    Passed { at, n: n as u64 }
+}
+
+fn function_bind(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_callable() { fail type_error(mut vm, "Bind must be called on a function") }
+    let Some(target) = this.object() else { return UNDEFINED }
+    let above = above_of(mut vm, target)?
+    let n = args.len -| 1
+    let o = vm.object_of_kind(BOUND_FUNCTION, BOUND_BYTES as usize + n * 8, above)?
+    let b: Gc<Bound> = o.to()
+    b.now().target = target.link()
+    b.now().this = arg(args, 0)
+    b.now().name = vm.empty()
+    b.now().length = Value.int(0)
+    let to = bound_args(b)
+    for i in 0..n { to.put(i as u64, args[i + 1]) }
+    b.now().n_args = n as u64
+    o.mark(CALLABLE | EXOTIC | (if target.has(CONSTRUCTOR) { CONSTRUCTOR } else { 0 }))
+    if target.kind() == SCRIPT && target.has(EXOTIC) {
+        let code = target.to<Function>().code
+        b.now().length = Value.int(code.length as i32 -| n as i32)
+        if code.length as usize <= n { b.now().length = Value.int(0) }
+        if code.name.string() is Some(name) { b.now().name = name }
+        barrier_cell(mut vm, o.cell())
+        return o.value()
+    }
+    let (length_key, name_key) = (vm.names.length, vm.names.name)
+    if vm.get_own(target, length_key)? is Some(_) {
+        let length = vm.get(this, length_key)?
+        if length.is_number() {
+            let left = vm.to_integer(length)? - n as f64
+            b.now().length = Value.number(if left > 0.0 { left } else { 0.0 })
+            barrier_cell(mut vm, o.cell())
+        }
+    }
+    if vm.get(this, name_key)?.string() is Some(name) { b.now().name = name }
+    barrier_cell(mut vm, o.cell())
+    o.value()
+}
+
+fn is_property_name(name: [u8]) -> bool {
+    let text = if name.starts_with(b"get ") || name.starts_with(b"set ") { name[4..] } else { name }
+    if text.len == 0 { return false }
+    if text[0] == b'[' { return text[text.len - 1] == b']' }
+    text[0] -% b'0' > 9
+        && text.iter().all(|b| b == b'_' || b == b'$' || b -% b'0' < 10 || (b | 0x20) -% b'a' < 26)
+}
+
+fn function_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = this.object() else { fail not_function(mut vm) }
+    if !this.is_callable() { fail not_function(mut vm) }
+    var name = vm.empty()
+    if o.kind() == SCRIPT {
+        let code = o.to<Function>().code
+        if code.source.get() is Some(source) {
+            let (from, to) = (code.from as usize, code.to as usize)
+            if from < to && to <= source.told().len {
+                return text_of_bytes(mut vm, source.told()[from..to])?.value()
+            }
+        }
+        if code.name.string() is Some(told) { name = told }
+    } else if o.kind() == NATIVE_FUNCTION {
+        name = o.to<NativeFunction>().name
+    }
+    let is_plain = vm.chars(name)? is Narrow(bytes) && is_property_name(bytes)
+    var out = Builder {}
+    out.bytes(mut vm, b"function ")?
+    if is_plain { out.text(mut vm, name)? }
+    out.bytes(mut vm, b"() { [native code] }")?
+    out.finish(mut vm)?.value()
+}
+
+@cold
+fn not_function(mut vm: Vm) -> Thrown {
+    type_error(mut vm, "Function.prototype.toString requires that 'this' be a Function")
+}
+
+fn function_has_instance(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(ordinary_has_instance(mut vm, this, arg(args, 0))?)
+}
+
+fn above_of(mut vm: Vm, o: Gc<Object>) -> Link<Object>
+    fails Thrown
+{
+    if o.kind() == PROXY { fail type_error(mut vm, "not there yet") }
+    vm.proto_of(o)
+}
+
+pub fn ordinary_has_instance(mut vm: Vm, c: Value, v: Value) -> bool
+    fails Thrown
+{
+    if !c.is_callable() { return false }
+    let Some(f) = c.object() else { return false }
+    if f.kind() == BOUND_FUNCTION {
+        if native_low(vm) { fail too_deep(mut vm) }
+        return instance_of(mut vm, v, Value { bits: f.to<Bound>().target.bits })?
+    }
+    let Some(o) = v.object() else { return false }
+    let prototype = vm.names.prototype
+    let Some(proto) = vm.get(c, prototype)?.object() else {
+        fail type_error(mut vm, "Function has non-object prototype in instanceof check")
+    }
+    var at = above_of(mut vm, o)?
+    while at.get() is Some(above) {
+        if above == proto { return true }
+        at = above_of(mut vm, above)?
+    }
+    false
+}
+
+pub fn instance_of(mut vm: Vm, v: Value, c: Value) -> bool
+    fails Thrown
+{
+    if !c.is_object() {
+        fail type_error(mut vm, "Right-hand side of 'instanceof' is not an object")
+    }
+    let has_instance = vm.names.Symbol_hasInstance
+    let f = vm.get(c, has_instance)?
+    if !f.is_nullish() {
+        if !f.is_callable() { fail type_error(mut vm, "Symbol.hasInstance is not a function") }
+        return call(mut vm, f, c, [v])?.truthy()
+    }
+    if !c.is_callable() {
+        fail type_error(mut vm, "Right-hand side of 'instanceof' is not callable")
+    }
+    ordinary_has_instance(mut vm, c, v)?
+}
+
+test "names that may stand after the word function" {
+    expect is_property_name(b"push") && is_property_name(b"get size") && is_property_name(b"[Symbol.iterator]")
+    expect !is_property_name(b"") && !is_property_name(b"a b") && !is_property_name(b"1") && !is_property_name(b"get ")
 }

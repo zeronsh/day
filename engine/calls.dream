@@ -2,8 +2,8 @@ use bytecode.{Ins, Op}
 use elements.nothing
 use exotic.{call_proxy, construct_proxy}
 use frame.{Pc, Regs, Slot, table_of}
-use function.{closure_new, handlers_of, receiver_for, upvalues_of}
 use generator.unwind_async
+use function.{bound_args, closure_new, handlers_of, receiver_for, upvalues_of}
 use here.here
 use instance.{instance_alloc, instance_find, instance_is_current}
 use loops.iterate_give_up
@@ -12,6 +12,7 @@ use layout.{
     Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, Thrown
 }
 use quick.QUICK
+use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
 use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
 use table.TABLE
@@ -77,7 +78,7 @@ pub fn arguments_fill(f: Regs, from: u64, to: u64) {
 }
 
 @inline
-fn link_call(c: Regs, back: Pc, r: Regs, k: Regs) {
+pub fn link_call(c: Regs, back: Pc, r: Regs, k: Regs) {
     c.set(1, Value { bits: back.at })
     c.set(2, Value { bits: r.at })
     c.set(3, Value { bits: k.at })
@@ -136,7 +137,10 @@ fn op_call_miss() {
 fn op_call_other() {
     let f = r.above(i.b() as u64 + 4)
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
-    if native.object.cell.kind != NATIVE_FUNCTION { jump! { op_call_slow } }
+    if native.object.cell.kind != NATIVE_FUNCTION {
+        if native.object.cell.kind == BOUND_FUNCTION { jump! { op_call_bound } }
+        jump! { op_call_slow }
+    }
     if native.quick != 0 { jump! { op_call_quick } }
     jump! { op_call_native }
 }
@@ -644,7 +648,7 @@ fn unbind(mut vm: Vm, o: Gc<Object>, new_target: Value, args: [Value]) -> Unboun
     loop {
         at -= from.n_args
         for j in 0..from.n_args {
-            merged.put(at + j, Slot { at: from.bits + 56 + j * 8 }.get())
+            merged.put(at + j, bound_args(from).pick(j))
         }
         let Some(next) = from.target.get() else { break }
         if next.kind() != BOUND_FUNCTION { break }
