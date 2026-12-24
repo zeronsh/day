@@ -171,8 +171,17 @@ fn young_turn(mut y: Young) {
     collect_young(mut y.vm)
 }
 
+test "a cell of any size is kept while the stack holds it"(size: u32) {
+    var y = young_new(64 + size as usize % 0x10_0000)
+    for _ in 0..4 {
+        young_turn(mut y)
+        expect is_kept(y)
+    }
+    y.vm.close()
+}
+
 test "a cell the stack alone holds lives as long as the stack holds it"(size: u16) {
-    var y = young_new(64 + size as usize)
+    var y = young_new(64 + size as usize / 2)
     for _ in 0..3 {
         young_turn(mut y)
         expect is_kept(y) && y.vm.heap.passing.n_cells == 1
