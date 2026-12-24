@@ -310,10 +310,12 @@ impl Walk {
     @noinline
     pub fn next(mut self, mut vm: Vm) -> Value
         fails Thrown
+        ensures result != EMPTY implies 0 <= self.at && self.at < self.end
+        ensures self.end == old(self.end)
     {
         let (o, at) = (self.o, self.at +% self.step)
         self.at = at
-        if at as u64 >= self.end as u64 { return EMPTY }
+        if at < 0 || at >= self.end { return EMPTY }
         if likely(o.is_dense() && at < o.count()) {
             let v = o.element_get(at as u32)
             if likely(v != EMPTY) { return v }
@@ -323,8 +325,12 @@ impl Walk {
     @noinline
     fn beyond(mut self, mut vm: Vm) -> Value
         fails Thrown
+        ensures result != EMPTY implies 0 <= self.at && self.at < self.end
+        ensures self.end == old(self.end)
     {
-        while self.at as u64 < self.end as u64 {
+        while 0 <= self.at && self.at < self.end
+            invariant self.end == old(self.end)
+        {
             let v = vm.element_seen(self.o, self.at)?
             if v != EMPTY { return v }
             let over = self.holes.leap(mut vm, self.o, self.at, self.end, self.step < 0)?
