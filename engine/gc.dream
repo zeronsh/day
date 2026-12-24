@@ -528,7 +528,10 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
             return cell_in(mut vm, from)?
         }
         if vm.heap.open_block(class) { continue }
-        if tried || vm.heap.disabled != 0 { fail ran_out(mut vm) }
+        if tried || vm.heap.disabled != 0 {
+            vm.heap.starved = true
+            fail ran_out(mut vm)
+        }
         tried = true
         collect(mut vm)
     }
@@ -546,6 +549,7 @@ fn large_of(mut vm: Vm, size: usize, zeroed: bool) -> u64
         let again = vm.heap.take_large(size, zeroed)
         if again != 0 { return again }
     }
+    vm.heap.starved = true
     fail ran_out(mut vm)
 }
 
@@ -584,6 +588,9 @@ pub fn tenure(mut vm: Vm, cell: Gc<Cell>) {
     cell.now().gc = 0
     if !vm.heap.remembered.push(cell.bits) { vm.heap.forgetful = true }
 }
+
+@inline
+pub fn is_purging(vm: Vm) -> bool { unlikely(vm.heap.cycle.phase == PURGE) }
 
 pub fn revive(mut vm: Vm, cell: Gc<Cell>) {
     let (work, deadline) = (vm.heap.cycle.work, vm.heap.cycle.deadline)
@@ -657,7 +664,10 @@ pub fn external(mut vm: Vm, bytes: i64) {
     if vm.heap.young >= vm.heap.young_limit { vm.heap.runs_close() }
 }
 
-pub fn heap_spent(mut vm: Vm) -> bool { !admits(mut vm, 0) }
+@inline
+pub fn heap_spent(vm: Vm) -> bool {
+    unlikely(vm.heap.live + vm.heap.outside + vm.heap.young >= vm.heap.limit_at)
+}
 
 pub fn collect(mut vm: Vm) { if vm.heap.disabled == 0 { gc_enter(mut vm, FULL, 0, NEVER) } }
 
@@ -730,6 +740,12 @@ fn class_units_of(bytes: usize) -> usize
     requires bytes > 0 && bytes <= SMALL_MOST
 {
     class_units(class_for(units_for(bytes)))
+}
+
+pub fn alloc_usable(size: usize) -> usize { buffer_room(size) }
+
+pub fn extend(mut vm: Vm, cell: Gc<Cell>, size: usize) -> bool {
+    vm.heap.extend_large(cell.bits, size)
 }
 
 pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize) -> bool {

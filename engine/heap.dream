@@ -120,6 +120,8 @@ pub struct Heap {
     pub slice_most: i64 = 0
     pub taken_last: bool = false
     pub wanted: bool = false
+    pub starved: bool = false
+    pub refusing: bool = false
     pub forgetful: bool = false
     pub kept_lost: bool = false
     pub cycle: Cycle = Cycle {}
@@ -215,7 +217,7 @@ impl Heap {
     }
     @inline
     pub fn alloc_headed(mut self, size: usize, head: u64) -> Gc<Cell>? {
-        if size > DIRECT_MOST { return None }
+        if size > DIRECT_MOST || size == 0 { return None }
         self.bump_run(units_for(size), units_for(size), head)
     }
     @inline

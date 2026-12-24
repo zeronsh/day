@@ -1,26 +1,32 @@
 use heap.Heap
 use layout.{Gc, Link, Registry, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
-use mark.mark_range
+use mark.{mark_ids, mark_range}
+use space.{bytes_of, place_of}
+use throw.range_error
 use value.UNDEFINED
 use vm.Vm
 
 pub fn roots_mark(mut vm: Vm, first: bool) {
+    if vm.heap.cycle.full { vm.atoms.wide = [Link.none(); 128] }
     mark_range(mut vm.heap, vm.stack, vm.top)
-    for word in [vm.base, vm.pc.at, vm.exception.bits] { vm.heap.mark_inside(word) }
-    if vm.heap.cycle.full || !vm.atoms.settled {
-        for key in vm.names.all() { vm.heap.mark(key.bits) }
-        for char in vm.atoms.chars { vm.heap.mark(char.bits) }
-        vm.atoms.settled = true
-    }
+    let from = place_of(vm)
+    mark_range(mut vm.heap, from, from + bytes_of<Vm>())
+    if vm.heap.cycle.full { mark_ids(mut vm.heap, from, from + bytes_of<Vm>()) }
 }
 
-pub fn roots_drop_dead(mut vm: Vm) { vm.atoms.wide = [Link.none(); 128] }
+pub fn roots_drop_dead(mut vm: Vm) {
+    if vm.heap.cycle.full { vm.shapes.drop_dead_roots(vm.heap) }
+}
 
 pub fn roots_trim(mut vm: Vm) { if vm.atoms.young.len == 0 { vm.atoms.young.empty() } }
 
-pub fn shape_drop_dead(mut vm: Vm, shape: Gc<Shape>) {
-    if shape.child == 0 || shape.sflags & (SHAPE_UNBUILT | SHAPE_MANY_CHILDREN) != 0 { return }
-    if !vm.heap.is_live(shape.child) { shape.now().child = 0 }
+pub fn shape_drop_dead(h: Heap, shape: Gc<Shape>) {
+    if shape.child == 0 || shape.sflags & SHAPE_UNBUILT != 0 { return }
+    if shape.sflags & SHAPE_MANY_CHILDREN != 0 {
+        shape.drop_dead_children(h)
+    } else if !h.is_live(shape.child) {
+        shape.now().child = 0
+    }
 }
 
 pub fn finalize(mut vm: Vm, cell: u64, how: u64) {}
@@ -28,7 +34,16 @@ pub fn finalize(mut vm: Vm, cell: u64, how: u64) {}
 pub fn registry_ready(mut vm: Vm, registry: Gc<Registry>) {}
 
 @cold
+@noinline
 pub fn ran_out(mut vm: Vm) -> Thrown {
-    vm.exception = UNDEFINED
-    Thrown {}
+    if vm.heap.refusing {
+        vm.exception = UNDEFINED
+        return Thrown {}
+    }
+    vm.heap.refusing = true
+    let message = if vm.heap.starved { "Out of memory" } else { "Heap limit exceeded" }
+    vm.heap.starved = false
+    let thrown = range_error(mut vm, message)
+    vm.heap.refusing = false
+    thrown
 }

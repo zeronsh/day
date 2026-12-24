@@ -1,10 +1,10 @@
 use gc.{
-    alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young,
-    external, idle, shape_cell, trim
+    alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young, claim,
+    external, idle, limit_set, shape_cell, trim
 }
 use layout.{
-    ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, Gc, INTERNAL, OBJECT, STRING,
-    Shape, Table, Thrown, WEAK_MAP, WEAK_REF, WEAK_SET
+    ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FinalTable, Gc, Link, Registry,
+    INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF, WEAK_SET
 }
 use platform.{pages_map, pages_unmap}
 use space.{put_word, word_at}
@@ -236,6 +236,199 @@ fn run(seed: u64, steps: usize, stress: u32, slice: i64)
     let _ = check(m)
     collect_young(mut vm)
     let _ = check(m)
+    close(mut vm)
+}
+
+struct Weak {
+    map: u64
+    set: u64
+    link: u64
+    registry: u64
+    pairs: Vec<(u32, u32)>
+}
+
+fn table_of(mut vm: Vm, owner: u64, cap: usize, width: usize) -> u64 {
+    let table = made(try alloc(mut vm, 32 + cap * (8 + width * 8), BYTES)).bits
+    let entries = table + 32 + cap as u64 * 8
+    Gc<Table>.at(table).now().cap = cap as u32
+    Gc<Collection>.at(owner).now().table = Link { bits: table }
+    Gc<Collection>.at(owner).now().entries = entries
+    Gc<Collection>.at(owner).now().size = cap as u32
+    barrier_cell(mut vm, Gc.at(owner))
+    entries
+}
+
+fn weak_add(mut vm: Vm, mut m: Model, at: usize, count: usize) -> Weak
+    needs Alloc
+{
+    let map = made(try alloc(mut vm, 40, WEAK_MAP)).bits
+    put_word(vm.stack + (ROOTS + at * 4) as u64 * 8, map)
+    let set = made(try alloc(mut vm, 40, WEAK_SET)).bits
+    put_word(vm.stack + (ROOTS + at * 4 + 1) as u64 * 8, set)
+    let link = made(try alloc(mut vm, 32, WEAK_REF)).bits
+    put_word(vm.stack + (ROOTS + at * 4 + 2) as u64 * 8, link)
+    let registry = made(try alloc(mut vm, 56, FINALIZATION_REGISTRY)).bits
+    put_word(vm.stack + (ROOTS + at * 4 + 3) as u64 * 8, registry)
+    let cells = made(try alloc(mut vm, 16 + (count + 1) * 40, BYTES)).bits
+    Gc<FinalTable>.at(cells).now().used = count as u32 + 1
+    Gc<Registry>.at(registry).now().table = Link { bits: cells }
+    barrier_cell(mut vm, Gc.at(registry))
+    let values = table_of(mut vm, map, count, 2)
+    let keys = table_of(mut vm, set, count, 1)
+    var pairs: Vec<(u32, u32)> = []
+    for owner in [map, set] {
+        Gc<Table>.at(Gc<Collection>.at(owner).table.bits).now().used = count as u32
+    }
+    for i in 0..count {
+        let (key, value) = (inner(mut m), inner(mut m))
+        pairs.push((key, value))
+        let (k, v) = (m.nodes[key as usize].at, m.nodes[value as usize].at)
+        put_word(values + i as u64 * 16, k)
+        put_word(values + i as u64 * 16 + 8, v)
+        put_word(keys + i as u64 * 8, k)
+        put_word(cells + 16 + (i as u64 + 1) * 40, k)
+        if i == 0 { put_word(link + 16, k) }
+    }
+    for owner in [map, set, link, registry] { barrier_cell(mut vm, Gc.at(owner)) }
+    Weak { map, set, link, registry, move pairs }
+}
+
+fn inner(mut m: Model) -> u32 {
+    loop {
+        let id = some(mut m)
+        if id != 0 && m.nodes[id as usize].kind != STRING { return id }
+    }
+}
+
+fn weak_reached(m: Model, weak: [Weak]) -> Vec<bool>
+    needs Alloc
+{
+    var seen = reached(m)
+    loop {
+        var grew = false
+        for w in weak {
+            for (key, value) in w.pairs {
+                if !seen[key as usize] || seen[value as usize] { continue }
+                grew = true
+                var work: Vec<u32> = [value]
+                while work.pop() is Some(id) {
+                    if id == 0 || seen[id as usize] { continue }
+                    seen[id as usize] = true
+                    for to in m.nodes[id as usize].edges { work.push(to) }
+                }
+            }
+        }
+        if !grew { return move seen }
+    }
+}
+
+fn weak_check(vm: Vm, m: Model, weak: [Weak], seen: [bool]) -> (usize, usize) {
+    var (gone, kept) = (0usize, 0usize)
+    for w in weak {
+        var ready = 0usize
+        let registry = Gc<Registry>.at(w.registry)
+        let cells = registry.table.bits + 16
+        var next = registry.ready
+        while next != 0 {
+            ready += 1
+            next = word_at(cells + next as u64 * 40 + 32) as u32
+        }
+        for (i, pair) in w.pairs.iter().enumerate() {
+            let key = m.nodes[pair.0 as usize].at
+            let value = m.nodes[pair.1 as usize].at
+            let entry = Gc<Collection>.at(w.map).entries + i as u64 * 16
+            let member = word_at(Gc<Collection>.at(w.set).entries + i as u64 * 8)
+            let target = word_at(cells + (i as u64 + 1) * 40)
+            if word_at(entry) == 0 {
+                expect !seen[pair.0 as usize]
+                expect word_at(entry + 8) == 0 && member == 0 && target == 0
+                if i == 0 { expect word_at(w.link + 16) == UNDEFINED.bits }
+                gone += 1
+                ready -= 1
+            } else {
+                expect word_at(entry) == key && word_at(entry + 8) == value
+                expect member == key && target == key
+                expect vm.heap.is_marked(key) && vm.heap.is_marked(value)
+                if !seen[pair.0 as usize] { kept += 1 }
+            }
+        }
+        expect ready == 0
+        expect Gc<Collection>.at(w.map).size == Gc<Collection>.at(w.set).size
+    }
+    (gone, kept)
+}
+
+fn run_weak(seed: u64, slice: i64)
+    needs Alloc
+{
+    var (vm, m) = open(seed)
+    vm.top += 64 * 8
+    grow(mut vm, mut m, 1500)
+    let first = add(mut vm, mut m, OBJECT, 3)
+    root(vm, mut m, 0, first)
+    var weak: Vec<Weak> = []
+    for i in 0..16 {
+        let count = 1 + m.pick(if i == 0 { 600 } else { 20 })
+        weak.push(weak_add(mut vm, mut m, i, count))
+    }
+    for i in 0..ROOTS { if m.pick(4) != 0 { root(vm, mut m, i, 0) } }
+    let after = weak_reached(m, weak)
+    if slice != 0 {
+        vm.heap.slice_most = slice
+        vm.heap.wanted = true
+        vm.heap.young_limit = 0
+        for _ in 0..2000 { let _ = made(try alloc(mut vm, 128, OBJECT)) }
+        vm.heap.slice_most = 0
+    }
+    collect(mut vm)
+    let (gone, kept) = weak_check(vm, m, weak, after)
+    expect kept <= gone / 4 + 40
+    close(mut vm)
+}
+
+test "weak entries last exactly as long as their keys"(seed: u64) { run_weak(seed, 0) }
+
+test "weak entries last through slices"(seed: u64) { run_weak(seed, 100) }
+
+test "a steady load needs a bounded heap"(seed: u64) {
+    var (vm, m) = open(seed)
+    var blocks = 0u32
+    for turn in 0..40 {
+        for _ in 0..4000 {
+            let size = 16 + m.pick(if m.pick(50) == 0 { 40000 } else { 300 })
+            let cell = made(try alloc(mut vm, size, INTERNAL))
+            put_word(vm.stack + m.pick(ROOTS) as u64 * 8, cell.bits)
+        }
+        if turn == 10 { blocks = vm.heap.count }
+    }
+    expect vm.heap.count <= blocks * 2 + 64
+    close(mut vm)
+}
+
+test "a limit ends in an error and room comes back"(seed: u64) {
+    var (vm, m) = open(seed)
+    limit_set(mut vm, 0x80_0000)
+    for _ in 0..3 {
+        var held = 0u64
+        var last = 0u64
+        loop {
+            let size = 32 + m.pick(if m.pick(20) == 0 { 30000 } else { 400 })
+            let cell = alloc(mut vm, size, INTERNAL) catch { _ => break }
+            put_word(cell.bits + 8, last)
+            last = cell.bits
+            put_word(vm.stack, last)
+            held += size as u64
+        }
+        expect vm.exception.is_string()
+        expect held > 0x58_0000 && held < 0xa0_0000
+        put_word(vm.stack, 0)
+        vm.exception = UNDEFINED
+        last = 0
+        collect(mut vm)
+        expect vm.heap.live < 0x20_0000
+    }
+    expect !claim(mut vm, 0x100_0000)
+    expect claim(mut vm, 0x20_0000)
     close(mut vm)
 }
 

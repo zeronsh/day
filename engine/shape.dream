@@ -1,13 +1,15 @@
 use exotic.build
-use gc.{alloc, barrier_cell}
+use gc.{alloc, barrier_cell, is_purging, shape_cell}
+use heap.Heap
 use key.{Key, NONE}
 use layout.{
     ARRAY, BYTES, Cell, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, PROP_TABLE,
-    PROTO_CACHED, PropEntry, PropTable, SHAPE, SHAPE_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
+    PROTO_CACHED, PropEntry, PropTable, SHAPE_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
     SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP, STRING, Shape,
     Sparse, Text, Thrown
 }
 use platform.pages_unmap
+use roots.shape_drop_dead
 use space.{Row, row_new}
 use std.cpu.{likely, unlikely}
 use value.Value
@@ -69,6 +71,28 @@ impl Shapes {
         while self.roots.read(i).shape != 0 { i = (i +% 1) & mask }
         self.roots.write(i, Root { proto: s.proto.bits, shape: s.bits })
         self.count += 1
+    }
+    pub fn drop_dead_roots(mut self, h: Heap) {
+        let all = self.roots.len
+        var hole = all
+        var dead = 0usize
+        for i in 0..all {
+            let shape = self.roots.read(i).shape
+            if shape != 0 && !h.is_marked(shape) {
+                self.roots.write(i, Root { proto: 0, shape: 0 })
+                dead += 1
+            }
+            if hole == all && self.roots.read(i).shape == 0 { hole = i }
+        }
+        if dead == 0 { return }
+        self.count = 0
+        for k in 1..all + 1 {
+            let i = (hole +% k) & (all -% 1)
+            let shape = self.roots.read(i).shape
+            if shape == 0 { continue }
+            self.roots.write(i, Root { proto: 0, shape: 0 })
+            self.insert(h.base, Gc.at(shape))
+        }
     }
     pub fn root_count(self) -> usize { self.roots.len }
     pub fn root_shape(self, i: usize) -> Gc<Shape>? {
@@ -218,7 +242,7 @@ impl Vm {
     fn shape_new(mut self, proto: Link<Object>, kind: u8, inline_cap: u8, flags: u8) -> Gc<Shape>
         fails Thrown
     {
-        let s = alloc(mut self, 64, SHAPE)?.to<Shape>()
+        let s = shape_cell(mut self)?.to<Shape>()
         let id = self.shape_id(s)
         var to = s.now()
         to.proto = proto
@@ -306,7 +330,7 @@ impl Vm {
     pub fn shape_extend(mut self, s: Gc<Shape>, key: Key, attrs: u8) -> Gc<Shape>?
         fails Thrown
     {
-        if s.child_for(key, attrs) is Some(c) { return Some(c) }
+        if self.child_of(s, key, attrs) is Some(c) { return Some(c) }
         if s.count >= SHARED_MOST { return None }
         var table = s.table
         if table.get() is Some(t) && t.n == s.count && t.n < t.cap {} else {
@@ -323,6 +347,11 @@ impl Vm {
         Some(c)
     }
 
+    @inline
+    fn child_of(self, s: Gc<Shape>, key: Key, edge: u8) -> Gc<Shape>? {
+        if is_purging(self) { shape_drop_dead(self.heap, s) }
+        s.child_for(key, edge)
+    }
     fn shape_link(mut self, s: Gc<Shape>, c: Gc<Shape>)
         fails Thrown
     {
@@ -361,7 +390,7 @@ impl Vm {
             if rewrite { d.restrict_entries(key) }
             return d
         }
-        if s.child_for(key, 0) is Some(c) { return c }
+        if self.child_of(s, key, 0) is Some(c) { return c }
         var table = s.table
         if rewrite { table = table_copy(mut self, table, s.count, s.count)?.link() }
         let c = self.shape_derive(s, key, 0)?
@@ -381,7 +410,7 @@ impl Vm {
             return d
         }
         let edge = attrs | REDEFINE
-        if s.child_for(key, edge) is Some(c) { return c }
+        if self.child_of(s, key, edge) is Some(c) { return c }
         let table = table_copy(mut self, s.table, s.count, s.count)?
         if table.find(s.count, key).get() is Some(e) { e.now().attrs = attrs }
         let c = self.shape_derive(s, key, edge)?
@@ -597,6 +626,29 @@ impl Gc<PropTable> {
 }
 
 impl Gc<Shape> {
+    pub fn drop_dead_children(self, h: Heap) {
+        let t: Gc<PropTable> = Gc.at(self.it().child)
+        let list = t.children()
+        var hole = list.len
+        var dead = 0usize
+        for i in 0..list.len {
+            let shape = list.read(i)
+            if shape != 0 && !h.is_live(shape) {
+                list.write(i, 0)
+                dead += 1
+            }
+            if hole == list.len && list.read(i) == 0 { hole = i }
+        }
+        if dead == 0 { return }
+        t.now().n = 0
+        for k in 1..list.len + 1 {
+            let i = (hole +% k) & (list.len -% 1)
+            let shape = list.read(i)
+            if shape == 0 { continue }
+            list.write(i, 0)
+            t.adopt(Gc.at(shape))
+        }
+    }
     fn child_for(self, key: Key, edge: u8) -> Gc<Shape>? {
         let s = self.it()
         if s.child == 0 { return None }

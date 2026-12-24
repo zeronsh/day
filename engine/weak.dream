@@ -40,7 +40,7 @@ pub fn purge(mut vm: Vm) -> bool {
         } else if step == PURGE_SHAPES {
             let all = vm.heap.cycle.sweep_end as usize
             let end = min(from +| max(part / 16, 1), all)
-            for b in from..end { drop_children(mut vm, b as u32) }
+            for b in from..end { drop_children(vm, b as u32) }
             next_part(mut vm.heap, end, all, 0)
         } else if step == PURGE_ATOMS {
             if atoms_drop(mut vm, part) {
@@ -64,11 +64,13 @@ fn next_part(mut h: Heap, at: usize, end: usize, next: usize) {
     h.cycle.at = next
 }
 
-fn drop_children(mut vm: Vm, b: u32) {
+fn drop_children(vm: Vm, b: u32) {
     if vm.heap.block(b).class as usize != CLASS_SHAPE { return }
     var at = vm.heap.next_marked(b, 0)
     while at != 0 {
-        if (word_at(at) / 0x1_0000_0000 % 256) as u8 == SHAPE { shape_drop_dead(mut vm, Gc.at(at)) }
+        if (word_at(at) / 0x1_0000_0000 % 256) as u8 == SHAPE {
+            shape_drop_dead(vm.heap, Gc.at(at))
+        }
         at = vm.heap.next_marked(b, (at - vm.heap.block_at(b)) / GRANULE + 1)
     }
 }

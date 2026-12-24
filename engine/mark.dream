@@ -256,9 +256,19 @@ pub fn resume(mut h: Heap, tagged: u64) {
     if n + count <= m.stack.len { h.stack.settle(m.sparse_values(n, at, count)) }
 }
 
-pub fn mark_later(mut h: Heap, from: u64, to: u64, tag: u64) -> bool {
+pub fn mark_later(mut h: Heap, from: u64, to: u64, tag: u64) -> bool
+    requires tag == TAG_VALUES || tag == TAG_RAW
+{
     if !h.stack.reserve(2) { return false }
-    h.stack.push(from) && h.stack.push(to + tag)
+    h.stack.push(from) && h.stack.push(tagged_end(to, tag))
+}
+
+@inline
+fn tagged_end(to: u64, tag: u64) -> u64
+    requires tag == TAG_VALUES || tag == TAG_RAW
+    ensures result % 8 == tag && result - tag <= to && to < result - tag + 8
+{
+    to - to % 8 + tag
 }
 
 impl Heap {
