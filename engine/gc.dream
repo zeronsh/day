@@ -54,6 +54,7 @@ pub struct Cycle {
     pub work: i64 = 0
     pub done: i64 = 0
     pub deadline: u64 = 0
+    pub arrears: i64 = 0
     pub budget: u64 = 0
     pub begun: i64 = 0
     pub paced: i64 = 0
@@ -280,9 +281,8 @@ fn cycle_run(mut vm: Vm) {
         if timed && vm.heap.time_left() < min(vm.heap.cycle.budget, SLICE_NANOS) / 2 { return }
         roots_scan(mut vm)
         vm.heap.cycle.tries += 1
-        if vm.heap.slice_most == 0 {
-            vm.heap.cycle.work = max(vm.heap.cycle.work, ONE_STEP_WORK)
-        }
+        let least = if vm.heap.slice_most == 0 { ONE_STEP_WORK } else { vm.heap.slice_most }
+        vm.heap.cycle.work = max(vm.heap.cycle.work, least)
         if !drain(mut vm.heap) { return }
         cycle_finish(mut vm)
         if timed && !vm.heap.cycle.brief && vm.heap.time_left() < vm.heap.cycle.budget / 4 * 3 {

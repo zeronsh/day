@@ -15,6 +15,8 @@ pub const LONG: u64 = 256
 const CHUNK_BYTES: u64 = 2048
 const RING: usize = 32
 const CARD_WORK: i64 = 64
+const CARD_ARREARS: i64 = 1024
+const CARD_ARREARS_MOST: i64 = 0x4000_0000
 const ROOM: usize = 272
 const WORK_CHECK: i64 = 2048
 const BLACK_HEAD: u64 = 0x1_0000_0000_0000
@@ -437,8 +439,9 @@ pub fn cards_drain(mut h: Heap) -> bool {
                 var dirty = h.block(b).dirty
                 if dirty == 0 { continue }
                 let late = h.cycle.deadline != 0 && clock_nanos() >= h.cycle.deadline
-                if late || h.cycle.work <= 0 {
+                if late || h.cycle.work <= -h.cycle.arrears {
                     if !h.carded.push(card) { h.forgetful = true }
+                    h.cycle.arrears = min(h.cycle.arrears + CARD_ARREARS, CARD_ARREARS_MOST)
                     return false
                 }
                 h.block(b).dirty = 0

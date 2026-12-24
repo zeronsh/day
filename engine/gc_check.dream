@@ -498,6 +498,21 @@ test "blocks half in use are filled again"(seed: u64) {
     close(mut vm)
 }
 
+test "a wide array written all the time does not hold a cycle open"(seed: u64) {
+    var (vm, m) = open(seed)
+    let slots = 200000usize
+    let table = made(try alloc(mut vm, 16 + slots * 8, INTERNAL)).bits
+    put_word(vm.stack, table)
+    for _ in 0..1500000 {
+        let cell = made(try alloc(mut vm, 48, INTERNAL))
+        let slot = table + 16 + m.pick(slots) as u64 * 8
+        put_word(slot, cell.bits)
+        barrier_at(mut vm, Gc.at(table), slot, cell.value())
+    }
+    expect vm.heap.count < 900
+    close(mut vm)
+}
+
 test "a limit ends in an error and room comes back"(seed: u64) {
     var (vm, m) = open(seed)
     limit_set(mut vm, 0x80_0000)
