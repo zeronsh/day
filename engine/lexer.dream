@@ -64,6 +64,33 @@ const PART: u8 = 2
 const DIGIT: u8 = 4
 const HEX: u8 = 8
 const GAP: u8 = 16
+const MARK: u8 = 32
+
+const MARKS: [(u8, [Tok; 4]); 13] = [
+    (b'=', [Assign, Invalid, Eq, SEq]),
+    (b'!', [Bang, Ne, Invalid, Invalid]),
+    (b'+', [Add, AddAssign, Inc, Invalid]),
+    (b'-', [Sub, SubAssign, Dec, Invalid]),
+    (b'*', [Mul, MulAssign, Exp, ExpAssign]),
+    (b'/', [Div, DivAssign, Invalid, Invalid]),
+    (b'%', [Mod, ModAssign, Invalid, Invalid]),
+    (b'^', [BitXor, XorAssign, Invalid, Invalid]),
+    (b'&', [BitAnd, AndAssign, LAnd, LAndAssign]),
+    (b'|', [BitOr, OrAssign, LOr, LOrAssign]),
+    (b'?', [Question, Invalid, Nullish, NullishAssign]),
+    (b'<', [Lt, Le, Shl, ShlAssign]),
+    (b'>', [Gt, Ge, Shr, ShrAssign])
+]
+
+comptime fn mark_place(c: u8) -> usize { ((c + (c >> 6) * 4) & 31) as usize }
+
+comptime fn mark_toks() -> [[Tok; 4]; 32] {
+    var t: [[Tok; 4]; 32] = [[Invalid; 4]; 32]
+    for row in MARKS { t[mark_place(row.0)] = row.1 }
+    t
+}
+
+const MARK_TOKS: [[Tok; 4]; 32] = mark_toks()
 
 comptime fn classes() -> [u8; 256] {
     var t = [0u8; 256]
@@ -79,6 +106,7 @@ comptime fn classes() -> [u8; 256] {
             t[i] = GAP
         }
     }
+    for row in MARKS { t[row.0 as usize] |= MARK }
     t
 }
 
@@ -178,6 +206,21 @@ fn at_line_break(text: [u8], i: usize) -> bool {
 }
 
 @noinline
+fn stop_from(text: [u8], from: usize, mark: u8, other: u8) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    scan(
+        text,
+        from,
+        |x| x.lanes_eq(Simd.splat(mark)) |
+            x.lanes_eq(Simd.splat(other)) |
+            x.lanes_eq(Simd.splat(b'\n')) |
+            x.lanes_eq(Simd.splat(b'\r'))
+    )
+}
+
+@noinline
 pub fn skip_line(text: [u8], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
@@ -187,13 +230,7 @@ pub fn skip_line(text: [u8], from: usize) -> usize
         invariant from <= i && i <= text.len
         decreases text.len - i
     {
-        i = scan(
-            text,
-            i,
-            |x| x.lanes_eq(Simd.splat(b'\n')) |
-                x.lanes_eq(Simd.splat(b'\r')) |
-                x.lanes_eq(Simd.splat(0xe2))
-        )
+        i = stop_from(text, i, b'\n', 0xe2)
         if i >= text.len || text[i] != 0xe2 || is_line_mark(text, i) { return i }
         i += 1
     }
@@ -215,14 +252,7 @@ fn skip_comment(text: [u8], from: usize) -> Comment?
         invariant from <= i && i <= text.len
         decreases text.len - i
     {
-        i = scan(
-            text,
-            i,
-            |x| x.lanes_eq(Simd.splat(b'*')) |
-                x.lanes_eq(Simd.splat(b'\n')) |
-                x.lanes_eq(Simd.splat(b'\r')) |
-                x.lanes_eq(Simd.splat(0xe2))
-        )
+        i = stop_from(text, i, b'*', 0xe2)
         if i >= text.len { return None }
         if text[i] == b'*' {
             if i + 1 < text.len && text[i + 1] == b'/' { return Some(Comment { end: i + 2, nl }) }
@@ -265,19 +295,19 @@ fn unicode_escape(text: [u8], from: usize) -> Escape?
 }
 
 @noinline
+fn say(mut out: Vec<u8>, text: [u8])
+    needs Alloc
+{
+    out.extend(text)
+}
+
+@noinline
 pub fn push_rune(mut out: Vec<u8>, r: u32)
     needs Alloc
 {
     var c = r
-    if c < 0x80 { out.push(c as u8); return }
-    if c < 0x800 {
-        out.push((0xc0 | c >> 6) as u8)
-        out.push((0x80 | c & 63) as u8)
-        return
-    }
     let n = out.len
-    if c >= 0xdc00 &&
-        c < 0xe000 &&
+    if c -% 0xdc00 < 0x400 &&
         n >= 3 &&
         out[n - 3] == 0xed &&
         out[n - 2] >= 0xa0 &&
@@ -287,14 +317,16 @@ pub fn push_rune(mut out: Vec<u8>, r: u32)
         out.truncate(n - 3)
         c = 0x1_0000 + (high << 10) + (c - 0xdc00)
     }
-    if c < 0x1_0000 {
-        out.push((0xe0 | c >> 12) as u8)
-    } else {
-        out.push((0xf0 | c >> 18) as u8)
-        out.push((0x80 | c >> 12 & 63) as u8)
-    }
-    out.push((0x80 | c >> 6 & 63) as u8)
-    out.push((0x80 | c & 63) as u8)
+    let units = [
+        (0xf0 | c >> 18) as u8,
+        (0x80 | c >> 12 & 63) as u8,
+        (0x80 | c >> 6 & 63) as u8,
+        (0x80 | c & 63) as u8
+    ]
+    if c >= 0x1_0000 { return say(mut out, units) }
+    if c >= 0x800 { return say(mut out, [(0xe0 | c >> 12) as u8, units[2], units[3]]) }
+    if c >= 0x80 { return say(mut out, [(0xc0 | c >> 6) as u8, units[3]]) }
+    say(mut out, [c as u8])
 }
 
 @inline
@@ -447,79 +479,25 @@ impl Parser {
                 if c1 >= b'0' && c1 <= b'9' { return self.lex_number(text, i)? }
                 if c1 == b'.' && at(text, i + 2) == b'.' { (Ellipsis, 3) } else { (Dot, 1) }
             }
-            b'=' => if c1 == b'=' {
-                if at(text, i + 2) == b'=' { (SEq, 3) } else { (Eq, 2) }
-            } else if c1 == b'>' {
-                (Arrow, 2)
-            } else {
-                (Assign, 1)
-            }
-            b'!' => if c1 == b'=' {
-                if at(text, i + 2) == b'=' { (SNe, 3) } else { (Ne, 2) }
-            } else {
-                (Bang, 1)
-            }
-            b'+' => if c1 == b'+' {
-                (Inc, 2)
-            } else if c1 == b'=' {
-                (AddAssign, 2)
-            } else {
-                (Add, 1)
-            }
-            b'-' => if c1 == b'-' {
-                (Dec, 2)
-            } else if c1 == b'=' {
-                (SubAssign, 2)
-            } else {
-                (Sub, 1)
-            }
-            b'*' => if c1 == b'*' {
-                if at(text, i + 2) == b'=' { (ExpAssign, 3) } else { (Exp, 2) }
-            } else if c1 == b'=' {
-                (MulAssign, 2)
-            } else {
-                (Mul, 1)
-            }
-            b'/' => if c1 == b'=' { (DivAssign, 2) } else { (Div, 1) }
-            b'%' => if c1 == b'=' { (ModAssign, 2) } else { (Mod, 1) }
-            b'^' => if c1 == b'=' { (XorAssign, 2) } else { (BitXor, 1) }
-            b'&' => if c1 == b'&' {
-                if at(text, i + 2) == b'=' { (LAndAssign, 3) } else { (LAnd, 2) }
-            } else if c1 == b'=' {
-                (AndAssign, 2)
-            } else {
-                (BitAnd, 1)
-            }
-            b'|' => if c1 == b'|' {
-                if at(text, i + 2) == b'=' { (LOrAssign, 3) } else { (LOr, 2) }
-            } else if c1 == b'=' {
-                (OrAssign, 2)
-            } else {
-                (BitOr, 1)
-            }
-            b'?' => if c1 == b'?' {
-                if at(text, i + 2) == b'=' { (NullishAssign, 3) } else { (Nullish, 2) }
-            } else if c1 == b'.' && !has(at(text, i + 2), DIGIT) {
-                (QuestDot, 2)
-            } else {
-                (Question, 1)
-            }
-            b'<' => if c1 == b'<' {
-                if at(text, i + 2) == b'=' { (ShlAssign, 3) } else { (Shl, 2) }
-            } else if c1 == b'=' {
-                (Le, 2)
-            } else {
-                (Lt, 1)
-            }
-            b'>' => if c1 == b'=' {
-                (Ge, 2)
-            } else if c1 != b'>' {
-                (Gt, 1)
-            } else {
-                match at(text, i + 2) {
-                    b'=' => (ShrAssign, 3)
-                    b'>' => if at(text, i + 3) == b'=' { (UShrAssign, 4) } else { (UShr, 3) }
-                    _ => (Shr, 2)
+            _ if has(c, MARK) => {
+                let toks = MARK_TOKS[((c + (c >> 6) * 4) & 31) as usize]
+                let c2 = at(text, i + 2)
+                if c1 == c && toks[2] != Invalid {
+                    if c2 == b'=' && toks[3] != Invalid {
+                        (toks[3], 3)
+                    } else if c == b'>' && c2 == b'>' {
+                        if at(text, i + 3) == b'=' { (UShrAssign, 4) } else { (UShr, 3) }
+                    } else {
+                        (toks[2], 2)
+                    }
+                } else if c1 == b'=' && toks[1] != Invalid {
+                    if c == b'!' && c2 == b'=' { (SNe, 3) } else { (toks[1], 2) }
+                } else if c == b'=' && c1 == b'>' {
+                    (Arrow, 2)
+                } else if c == b'?' && c1 == b'.' && !has(c2, DIGIT) {
+                    (QuestDot, 2)
+                } else {
+                    (toks[0], 1)
                 }
             }
             b'#' => {
@@ -533,9 +511,10 @@ impl Parser {
                 return self.lex_name_slow(i, false)?
             }
         }
+        let end = min(i + width, text.len)
         self.tok.kind = kind
-        self.tok.end = (i + width) as u32
-        self.pos = i + width
+        self.tok.end = end as u32
+        self.pos = end
     }
 
     @cold
@@ -660,7 +639,7 @@ impl Parser {
             }
             _ => if c >= 0x80 {
                 if is_line_mark(text, from) { return Some(from + 3) }
-                self.buf.push(c)
+                say(mut self.buf, [c])
                 return Some(i)
             }
         }
@@ -683,14 +662,7 @@ impl Parser {
         {
             i = near_end(text, i, mark)
             if i < text.len && text[i] == mark { break }
-            i = scan(
-                text,
-                i,
-                |x| x.lanes_eq(Simd.splat(mark)) |
-                    x.lanes_eq(Simd.splat(b'\\')) |
-                    x.lanes_eq(Simd.splat(b'\n')) |
-                    x.lanes_eq(Simd.splat(b'\r'))
-            )
+            i = stop_from(text, i, mark, b'\\')
             if i >= text.len { fail self.bad_token(start) }
             let c = text[i]
             if c == mark { break }
@@ -703,7 +675,7 @@ impl Parser {
                 self.buf.clear()
                 self.tok.escaped = true
             }
-            self.buf.extend(text[chunk..i])
+            say(mut self.buf, text[chunk..i])
             let Some(next) = self.lex_escape(text, i + 1, false) else {
                 fail self.fault(i as u32, "Invalid escape sequence")
             }
@@ -711,7 +683,7 @@ impl Parser {
             chunk = i
         }
         if self.tok.escaped {
-            self.buf.extend(text[chunk..i])
+            say(mut self.buf, text[chunk..i])
             self.tok.text = self.tree.names.keep(self.buf)
         } else {
             self.tok.text = Text { from: chunk as u32, len: (i - chunk) as u32 }
@@ -751,10 +723,10 @@ impl Parser {
                 self.buf.clear()
                 dirty = true
             }
-            self.buf.extend(text[chunk..i])
+            say(mut self.buf, text[chunk..i])
             if c == b'\r' {
                 returns = true
-                self.buf.push(b'\n')
+                say(mut self.buf, b"\n")
                 i += if at(text, i + 1) == b'\n' { 2 } else { 1 }
             } else {
                 if at(text, i + 1) == b'\r' { returns = true }
@@ -766,7 +738,7 @@ impl Parser {
             chunk = i
         }
         if dirty {
-            self.buf.extend(text[chunk..i])
+            say(mut self.buf, text[chunk..i])
             self.tok.text = self.tree.names.keep(self.buf)
         }
         self.tok.raw = if returns {
@@ -774,10 +746,10 @@ impl Parser {
             var at = first
             while at < i {
                 if text[at] == b'\r' {
-                    self.buf.push(b'\n')
+                    say(mut self.buf, b"\n")
                     if at + 1 < i && text[at + 1] == b'\n' { at += 1 }
                 } else {
-                    self.buf.push(text[at])
+                    say(mut self.buf, text[at..at + 1])
                 }
                 at += 1
             }
@@ -882,7 +854,7 @@ impl Parser {
         ensures self.text.len == old(self).text.len
     {
         self.buf.clear()
-        for c in digits { if c != b'_' { self.buf.push(c) } }
+        for c in digits { if c != b'_' { say(mut self.buf, [c]) } }
     }
 
     @noinline
