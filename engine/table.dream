@@ -39,9 +39,15 @@ fn op_missing() {
 }
 
 use compile.{op_call_eval, op_load_body}
+use dynamic.{op_del_global, op_get_dyn, op_jump_no_dyn, op_set_dyn, op_to_object}
 
 comptime fn handlers() -> [Handler; 256] {
     var t = [Handler { run: op_missing }; 256]
+    t[Op.JNoDyn as usize] = Handler { run: op_jump_no_dyn }
+    t[Op.GetDyn as usize] = Handler { run: op_get_dyn }
+    t[Op.SetDyn as usize] = Handler { run: op_set_dyn }
+    t[Op.DelGlobal as usize] = Handler { run: op_del_global }
+    t[Op.ToObject as usize] = Handler { run: op_to_object }
     t[Op.LoadBody as usize] = Handler { run: op_load_body }
     t[Op.CallEval as usize] = Handler { run: op_call_eval }
     t[Op.Nop as usize] = Handler { run: op_nop }

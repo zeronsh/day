@@ -1,0 +1,101 @@
+use property.global_lexical
+use layout.{Gc, Object, Thrown}
+use step.{go, jump, op, slow, slow_set, sync}
+use calls.op_unwind
+use throw.reference_error
+use bytecode.Ins
+use frame.{Pc, Regs}
+use value.{FALSE, TRUE, UNDEFINED, Value}
+use vm.Vm
+
+const VARIABLES: u8 = 1
+const STRICT: u8 = 1
+
+@inline
+fn scope(v: Value) -> Gc<Object> { Gc.at(v.bits) }
+
+fn blocked(mut vm: Vm, o: Value, name: Value) -> bool
+    fails Thrown
+{
+    let unscopables = vm.names.Symbol_unscopables
+    let list = vm.get(o, unscopables)?
+    if !list.is_object() { return false }
+    let key = vm.to_key(name)?
+    vm.get(list, key)?.truthy()
+}
+
+fn holds(mut vm: Vm, o: Value, name: Value, x: u8) -> bool
+    fails Thrown
+{
+    let key = vm.to_key(name)?
+    if !vm.has_prop(scope(o), key)? { return false }
+    x == VARIABLES || !blocked(mut vm, o, name)?
+}
+
+@op
+@noinline
+pub fn op_jump_no_dyn() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try holds(mut vm, r.get(i.a()), k.get(i.b()), i.x()) {
+        Ok(found) => {
+            let pc = if found { pc } else { pc.jump(i.sc() as i64) }
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@cold
+fn gone(mut vm: Vm, name: Value) -> Thrown { reference_error(mut vm, "% is not defined", name) }
+
+fn read(mut vm: Vm, o: Value, name: Value, x: u8) -> Value
+    fails Thrown
+{
+    let key = vm.to_key(name)?
+    if !vm.has_prop(scope(o), key)? {
+        if x & STRICT != 0 { fail gone(mut vm, name) }
+        return UNDEFINED
+    }
+    vm.get(o, key)?
+}
+
+fn write(mut vm: Vm, o: Value, name: Value, v: Value, x: u8)
+    fails Thrown
+{
+    let key = vm.to_key(name)?
+    let strict = x & STRICT != 0
+    if !vm.has_prop(scope(o), key)? && strict { fail gone(mut vm, name) }
+    vm.set(o, key, v, strict)?
+}
+
+fn remove(mut vm: Vm, name: Value) -> Value
+    fails Thrown
+{
+    let Some(global) = vm.global.get() else { return TRUE }
+    let key = vm.to_key(name)?
+    if global_lexical(mut vm, key)? is Some(_) { return FALSE }
+    Value.bool(vm.delete_prop(global, key)?)
+}
+
+@op
+@noinline
+pub fn op_get_dyn() { slow_set! { read(mut vm, r.get(i.b()), k.get(i.c()), i.x()) } }
+
+@op
+@noinline
+pub fn op_set_dyn() { slow! { write(mut vm, r.get(i.a()), k.get(i.c()), r.get(i.b()), i.x()) } }
+
+@op
+@noinline
+pub fn op_del_global() { slow_set! { remove(mut vm, k.pick(i.bits >> 32)) } }
+
+fn object_value(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    vm.to_object(v)?.value()
+}
+
+@op
+@noinline
+pub fn op_to_object() { slow_set! { object_value(mut vm, r.get(i.b())) } }
