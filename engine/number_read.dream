@@ -1,0 +1,465 @@
+use number.{Big, exact_digits, far_f64, scaled}
+use number_table.{LEAST_TEN, NEAR_TEN, near_power, power_parts}
+use std.intrinsics.size_of
+use std.cpu.{likely, unlikely}
+use unicode.is_space
+
+const EXACT: [f64; 23] = [
+    1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+]
+
+const E8: u64 = 100_000_000
+const ZEROS: u64 = 0x3030_3030_3030_3030
+const TENS: [u32; 8] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000]
+const HIDDEN: u64 = 0x10_0000_0000_0000
+const MOST_READ: i32 = 308
+const FAR: i32 = 1 << 30
+
+const BLOCK: usize = 16
+
+pub struct Small {
+    value: u64
+    places: usize
+    dot: usize
+    end: usize
+}
+
+@inline
+fn small_read(text: [u8]) -> Small?
+    ensures result is Some(r) implies
+        r.end <= BLOCK && r.end <= text.len && r.places <= BLOCK && r.dot <= 1
+{
+    if text.len < BLOCK { return None }
+    let units = Simd<u8, 16>.load(text)
+    let digits = units ^ Simd.splat(48)
+    let known = digits.lanes_lt(Simd.splat(10)).mask()
+    let whole = (~known).trailing_zeros()
+    let dot = units.lanes_eq(Simd.splat(46)).mask() >>% whole & 1
+    let all = (~(known | dot <<% whole)).trailing_zeros()
+    if all > 16 || all <= dot || whole > all { return None }
+    let end = all as usize
+    if dot == 0 && whole - 1 < 8 {
+        let word = digits.view_as<u64, 2>().lane(0)
+        return Some(Small { value: eight_value(word <<% 64 - whole * 8), places: 0, dot: 0, end })
+    }
+    let steps = Simd<u8, 16>.steps() - Simd.splat((16 - all + dot) as u8)
+    let after = steps.lanes_ge(Simd.splat(whole as u8)) & Simd.splat(1)
+    let words = digits.lookup(steps.add_saturating(after)).view_as<u64, 2>()
+    Some(Small {
+        value: eight_value(words.lane(0)) *% E8 +% eight_value(words.lane(1)),
+        places: (all - whole -| dot) as usize,
+        dot: dot as usize,
+        end
+    })
+}
+
+pub trait Unit: Copy {
+    fn code(self) -> u32
+    fn word(text: [Self], at: usize) -> u64
+        requires at <= text.len
+    fn small(text: [Self]) -> Small?
+        ensures result is Some(r) implies
+            r.end <= BLOCK && r.end <= text.len && r.places <= BLOCK && r.dot <= 1
+}
+
+impl Unit for u8 {
+    @inline
+    fn code(self) -> u32 { self as u32 }
+    @inline
+    fn word(text: [u8], at: usize) -> u64 {
+        if text.len - at >= 8 { text.read<u64>(at) } else { 0 }
+    }
+    @inline
+    fn small(text: [u8]) -> Small? { small_read(text) }
+}
+
+impl Unit for u16 {
+    @inline
+    fn code(self) -> u32 { self as u32 }
+    @inline
+    fn word(text: [u16], at: usize) -> u64 { 0 }
+    @inline
+    fn small(text: [u16]) -> Small? { None }
+}
+
+@inline
+fn digits_read<T: Unit>(text: [T], from: usize, start: u64) -> (u64, usize)
+    requires from <= text.len
+    ensures from <= result.1 && result.1 <= text.len
+{
+    var i = from
+    var value = start
+    while size_of<T>() == 1 && text.len - i >= 8
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        let word = T.word(text, i) ^ ZEROS
+        if (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 != 0 { break }
+        value = value *% E8 +% eight_value(word)
+        i += 8
+    }
+    while i < text.len
+        invariant from <= i && i <= text.len
+    {
+        let digit = text[i].code() -% 48
+        if digit > 9 { break }
+        value = value *% 10 +% digit as u64
+        i += 1
+    }
+    (value, i)
+}
+
+@inline
+fn eight_value(word: u64) -> u64 {
+    let pairs = word *% 10 +% (word >> 8)
+    let left = (pairs & 0x0000_00ff_0000_00ff) *% 0x000f_4240_0000_0064
+    let right = (pairs >> 16 & 0x0000_00ff_0000_00ff) *% 0x0000_2710_0000_0001
+    left +% right >> 32
+}
+
+@inline
+fn at<T: Unit>(text: [T], i: usize) -> u32
+    ensures result != 0 implies i < text.len
+{
+    if i < text.len { text[i].code() } else { 0 }
+}
+
+pub fn parse_f64<T: Unit>(text: [T]) -> (f64, usize)
+    ensures result.1 <= text.len
+{
+    let first = at(text, 0)
+    let minus = first == 45
+    let start = (minus || first == 43) as usize
+    let (value, count, last, end) = if T.small(text[start..]) is Some(r) {
+        if r.end < BLOCK {
+            (r.value, r.end - r.dot, -(r.places as i32), start + r.end)
+        } else {
+            rest_scan(text, start, r)
+        }
+    } else {
+        long_scan(text, start)
+    }
+    if count == 0 {
+        if !infinity_at(text, start) { return (0.0, 0) }
+        return (if minus { -f64.INFINITY } else { f64.INFINITY }, start + 8)
+    }
+    var ten = last
+    var i = end
+    if at(text, i) | 32 == 101 {
+        let (written, stop) = exponent_read(text, i)
+        ten += written
+        i = stop
+    }
+    let size = if ten == 0 && count <= 18 {
+        value as i64 as f64
+    } else if count <= 15 && ten < 0 && ten >= -22 {
+        value as i64 as f64 / EXACT[-ten as usize]
+    } else if likely(count <= 19) {
+        decimal_to_f64(value, ten)
+    } else {
+        long_to_f64(text[start..end], ten)
+    }
+    (if minus { -size } else { size }, i)
+}
+
+@inline
+fn rest_scan<T: Unit>(text: [T], start: usize, r: Small) -> (u64, usize, i32, usize)
+    requires start <= text.len && BLOCK <= text.len - start
+    requires r.dot <= 1 && r.places <= BLOCK
+    ensures start <= result.3 && result.3 <= text.len && -FAR <= result.2 && result.2 <= 0
+{
+    let from = start + BLOCK
+    var value = r.value
+    var i = from
+    let word = T.word(text, i) ^ ZEROS
+    let others = (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080
+    if others != 0 && text.len - i >= 8 {
+        let count = others.trailing_zeros() / 8
+        assert count < 8
+        value = value *% TENS[count as usize] as u64 +% eight_value(word << 8 << (7 - count) * 8)
+        i += count as usize
+    }
+    while i < text.len
+        invariant from <= i && i <= text.len
+    {
+        let digit = text[i].code() -% 48
+        if digit > 9 { break }
+        value = value *% 10 +% digit as u64
+        i += 1
+    }
+    if r.dot == 0 && at(text, i) == 46 { return long_scan(text, start) }
+    let places = if r.dot == 0 { 0 } else { r.places + (i - from) }
+    (value, i - start - r.dot, -(min(places, FAR as usize) as i32), i)
+}
+
+@noinline
+fn long_scan<T: Unit>(text: [T], start: usize) -> (u64, usize, i32, usize)
+    requires start <= text.len
+    ensures start <= result.3 && result.3 <= text.len && -FAR <= result.2 && result.2 <= 0
+{
+    let (value, dot) = digits_read(text, start, 0)
+    if at(text, dot) != 46 { return (value, dot - start, 0, dot) }
+    let (value, i) = digits_read(text, dot + 1, value)
+    let places = i - dot - 1
+    (value, dot - start + places, -(min(places, FAR as usize) as i32), i)
+}
+
+@noinline
+fn infinity_at<T: Unit>(text: [T], from: usize) -> bool
+    ensures result implies from + 8 <= text.len
+{
+    if from > text.len || text.len - from < 8 { return false }
+    for i in 0..8usize { if text[from + i].code() != b"Infinity"[i] as u32 { return false } }
+    true
+}
+
+@inline
+fn exponent_read<T: Unit>(text: [T], from: usize) -> (i32, usize)
+    requires from < text.len
+    ensures result.1 <= text.len && -FAR <= result.0 && result.0 <= FAR
+{
+    var i = from + 1
+    let sign = at(text, i)
+    if sign == 45 || sign == 43 { i += 1 }
+    let start = i
+    var ten = 0i32
+    while i < text.len
+        invariant start <= i && i <= text.len && 0 <= ten && ten < 1_000_000_000
+    {
+        let digit = text[i].code() -% 48
+        if digit > 9 { break }
+        if ten < 100_000_000 { ten = ten * 10 + digit as i32 }
+        i += 1
+    }
+    if i == start { return (0, from) }
+    (if sign == 45 { -ten } else { ten }, i)
+}
+
+@noinline
+fn exact_product(digits: u64, ten: i32) -> (u64, u64)
+    requires LEAST_TEN <= ten && ten <= MOST_READ
+{
+    let (low, high, _) = scaled(digits, ten)
+    (low, high)
+}
+
+@inline
+fn product(digits: u64, ten: i32) -> (u64, u64, i32)
+    requires LEAST_TEN <= ten && ten <= MOST_READ
+    ensures -1300 <= result.2 && result.2 <= 1300
+{
+    if likely(-NEAR_TEN <= ten && ten <= NEAR_TEN) {
+        let (low, high) = digits.mul_full(near_power(ten))
+        if likely(ten >= 0 || high % 512 != 511) { return (low, high, ten * 217706 >> 16) }
+    } else {
+        let (anchor, near, two) = power_parts(ten)
+        let (_, whole) = digits.mul_full(anchor)
+        let up = 1 - (whole >> 63)
+        let (low, high) = (whole << up as u32).mul_full(near)
+        if likely(high % 512 < 504) { return (low, high, two + 1 - up as i32) }
+    }
+    let (low, high) = exact_product(digits, ten)
+    (low, high, ten * 217706 >> 16)
+}
+
+pub fn decimal_to_f64(digits: u64, ten: i32) -> f64 {
+    if digits == 0 || ten < LEAST_TEN { return 0.0 }
+    if ten > MOST_READ { return f64.INFINITY }
+    let up = digits.leading_zeros()
+    let (low, high, two) = product(digits << up, ten)
+    let upper = (high >> 63) as u32
+    var half = high >> upper + 9
+    let exponent = two + 1086 + upper as i32 - up as i32
+    if unlikely(exponent <= 0) {
+        if exponent < -62 { return 0.0 }
+        half >>= (1 - exponent) as u32
+        return f64.from_bits(half / 2 + half % 2)
+    }
+    if unlikely(low <= 1 && half % 4 == 1 && ten >= -4 && ten <= 23 && half << upper + 9 == high) {
+        half -= 1
+    }
+    if exponent >= 2047 { return f64.INFINITY }
+    let bits = (exponent as u64 - 1 << 52) +% (half / 2 +% half % 2)
+    f64.from_bits(bits)
+}
+
+@cold
+fn long_to_f64<T: Unit>(digits: [T], last: i32) -> f64 {
+    var value = 0u64
+    var taken = 0
+    var dropped = 0i32
+    var more = false
+    for unit in digits {
+        let digit = unit.code() -% 48
+        if digit > 9 || taken == 0 && digit == 0 { continue }
+        if taken < 19 {
+            value = value *% 10 +% digit as u64
+            taken += 1
+        } else {
+            dropped = min(dropped + 1, FAR)
+            more = more || digit != 0
+        }
+    }
+    let ten = last +| dropped
+    let low = decimal_to_f64(value, ten)
+    if !more || low == decimal_to_f64(value + 1, ten) { return low }
+    if above_half(digits, last, low) { low.next_up() } else { low }
+}
+
+fn above_half<T: Unit>(digits: [T], last: i32, low: f64) -> bool {
+    let bits = low.to_bits()
+    let exponent = (bits / HIDDEN % 2048) as i32
+    let c = bits % HIDDEN + if exponent == 0 { 0 } else { HIDDEN }
+    let two = min(max(exponent, 1) - 1076, 970)
+    let ten = max(-two, 0)
+    var middle = [0u8; 800]
+    var at = exact_digits(mut middle, 800, c * 2 + 1, two, ten as usize)
+    let point = (800 - at) as i64 - ten as i64
+    var count = 0i64
+    for unit in digits {
+        if unit.code() != 46 && (count > 0 || unit.code() != 48) { count +|= 1 }
+    }
+    let written = count +| last as i64
+    if written != point { return written > point }
+    var begun = false
+    for unit in digits {
+        let digit = unit.code()
+        if digit == 46 || !begun && digit == 48 { continue }
+        begun = true
+        let other = if at < 800 { middle[at] as u32 } else { 48 }
+        if digit != other { return digit > other }
+        at +|= 1
+    }
+    while at < 800 {
+        if middle[at] != b'0' { return false }
+        at += 1
+    }
+    c % 2 == 1
+}
+
+@inline
+fn letter_value(c: u32) -> u32 {
+    let digit = c -% 48
+    if digit <= 9 { return digit }
+    let letter = (c | 32) -% 97
+    if letter < 26 && c < 128 { letter + 10 } else { 99 }
+}
+
+pub fn parse_radix<T: Unit>(text: [T], radix: u32) -> (f64, usize)
+    requires 2 <= radix && radix <= 36
+    ensures result.1 <= text.len
+{
+    let by = radix as u64
+    let most = u64.MAX / by - 1
+    var value = 0u64
+    var i = 0usize
+    while i < text.len && value <= most
+        invariant i <= text.len
+    {
+        let digit = letter_value(text[i].code())
+        if digit >= radix { return (value as f64, i) }
+        value = value *% by +% digit as u64
+        i += 1
+    }
+    if i == text.len { return (value as f64, i) }
+    long_radix(text, i, value, by)
+}
+
+@noinline
+fn long_radix<T: Unit>(text: [T], from: usize, start: u64, radix: u64) -> (f64, usize)
+    requires from <= text.len && 2 <= radix && radix <= 36
+    ensures result.1 <= text.len
+{
+    let even = radix.is_power_of_two()
+    let bits = radix.trailing_zeros() as usize
+    var big = Big.of(start)
+    var two = 0usize
+    var more = false
+    var i = from
+    while i < text.len
+        invariant from <= i && i <= text.len
+    {
+        let digit = letter_value(text[i].code()) as u64
+        if digit >= radix { break }
+        if even {
+            more = more || digit != 0
+            two +|= bits
+        } else if big.len() < 20 {
+            big.scale(radix, digit)
+        }
+        i += 1
+    }
+    if even {
+        let up = start.leading_zeros()
+        return (far_f64(start <<% up, more, min(two, 2000) as i32 - up as i32), i)
+    }
+    (big.to_f64(), i)
+}
+
+@inline
+pub fn trim_start<T: Unit>(text: [T]) -> [T]
+    ensures result.len <= text.len
+{
+    var i = 0usize
+    while i < text.len && is_space(text[i].code())
+        invariant i <= text.len
+    {
+        i += 1
+    }
+    text[i..]
+}
+
+@inline
+pub fn trim<T: Unit>(text: [T]) -> [T]
+    ensures result.len <= text.len
+{
+    let rest = trim_start(text)
+    var n = rest.len
+    while n > 0 && is_space(rest[n - 1].code())
+        invariant n <= rest.len
+    {
+        n -= 1
+    }
+    rest[..n]
+}
+
+pub fn str_to_num<T: Unit>(text: [T]) -> f64 {
+    let body = trim(text)
+    if body.len == 0 { return 0.0 }
+    if body.len > 2 && body[0].code() == 48 {
+        let radix = match body[1].code() | 32 {
+            120 => 16u32
+            111 => 8
+            98 => 2
+            _ => 0
+        }
+        if radix != 0 {
+            let (value, end) = parse_radix(body[2..], radix)
+            return if end + 2 == body.len { value } else { f64.NAN }
+        }
+    }
+    let (value, end) = parse_f64(body)
+    if end == body.len { value } else { f64.NAN }
+}
+
+pub fn parse_float<T: Unit>(text: [T]) -> f64 {
+    let (value, end) = parse_f64(trim_start(text))
+    if end == 0 { f64.NAN } else { value }
+}
+
+pub fn parse_int<T: Unit>(text: [T], base: i32) -> f64 {
+    var rest = trim_start(text)
+    let sign = at(rest, 0)
+    if sign == 45 || sign == 43 { rest = rest[1..] }
+    var radix = base
+    if (base == 0 || base == 16) && at(rest, 0) == 48 && at(rest, 1) | 32 == 120 {
+        rest = rest[2..]
+        radix = 16
+    }
+    if radix == 0 { radix = 10 }
+    if radix < 2 || radix > 36 { return f64.NAN }
+    let (value, end) = parse_radix(rest, radix as u32)
+    if end == 0 { return f64.NAN }
+    if sign == 45 { -value } else { value }
+}

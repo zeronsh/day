@@ -110,6 +110,18 @@ pub fn near_power(k: i32) -> u64
     NEAR_POWERS[(k + NEAR_TEN) as usize]
 }
 
+@inline
+pub fn power_parts(k: i32) -> (u64, u64, i32)
+    requires LEAST_TEN <= k && k <= MOST_TEN
+    ensures -1300 <= result.2 && result.2 <= 1300
+{
+    let at = (k - FIRST) as usize
+    let anchor = at / STRIDE as usize
+    let more = at - anchor * STRIDE as usize
+    let two = ((anchor as i32 * STRIDE + FIRST) * 217706 >> 16) + (more as i32 * 217706 >> 16)
+    (ANCHOR_POWERS[anchor].high, NEAR_POWERS[more + NEAR_TEN as usize], two)
+}
+
 @noinline
 pub fn power_of_ten(k: i32) -> (u64, u64)
     requires LEAST_TEN <= k && k <= MOST_TEN

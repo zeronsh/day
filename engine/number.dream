@@ -141,7 +141,7 @@ pub fn shortest(x: f64) -> Decimal
 }
 
 @inline
-fn scaled(by: u64, k: i32) -> (u64, u64, u64)
+pub fn scaled(by: u64, k: i32) -> (u64, u64, u64)
     requires LEAST_TEN <= k && k <= MOST_TEN
 {
     if likely(0 <= k && k <= NEAR_TEN) {
@@ -316,6 +316,16 @@ impl Big {
     {
         self.len
     }
+    pub fn to_f64(self) -> f64 {
+        let n = self.len
+        if n == 0 { return 0.0 }
+        let up = self.limbs[n - 1].leading_zeros()
+        var top = self.limbs[n - 1] <<% up
+        if n > 1 { top |= self.limbs[n - 2] >> 1 >>% 63 -% up }
+        var more = n > 1 && self.limbs[n - 2] <<% up != 0
+        for i in 2..n { more = more || self.limbs[n - 1 - i] != 0 }
+        far_f64(top, more, (n * 64) as i32 - 64 - up as i32)
+    }
     pub fn scale(mut self, by: u64, more: u64)
         requires self.len < LIMBS
         ensures self.len <= old(self).len + 1
@@ -399,6 +409,13 @@ impl Big {
     }
 }
 
+pub fn far_f64(top: u64, more: bool, two: i32) -> f64
+    requires two >= -64
+{
+    if two > 960 { return f64.INFINITY }
+    (top | more as u64) as f64 * f64.from_bits((two + 1023) as u64 << 52)
+}
+
 fn big_write(mut out: [u8], mut big: Big, radix: u64) -> usize
     requires 2 <= radix && radix <= 36
     ensures result <= out.len
@@ -464,18 +481,31 @@ fn letter(d: u64) -> u8 {
 const SCRATCH: usize = 512
 const END: usize = 400
 
-fn exact_digits(mut out: [u8; SCRATCH], c: u64, two: i32, ten: usize) -> usize
-    requires -1100 <= two &&
-        two <= 972 &&
-        ten <= 1075 &&
-        (ten == 0 || ten <= 512 && two <= 0 || two + ten as i32 <= 0)
-    ensures result <= END
+pub fn exact_digits(mut out: [u8], end: usize, c: u64, two: i32, ten: usize) -> usize
+    requires -1100 <= two && two <= 972 && ten <= 1079 && end <= out.len
+    requires ten == 0 || ten <= 512 && two <= 0 || two + ten as i32 <= 0
+    ensures result <= end
 {
     out.fill(b'0')
     var big = Big.of(c)
     big.times_five(ten)
     big.shift(two + ten as i32)
-    big_write(mut out[..END], mut big, 10)
+    let by = Divisor.of(E16)
+    var at = end
+    while big.len > 0 && at >= 16
+        invariant at <= end && end <= out.len
+    {
+        let part = big.divide(by)
+        at -= 16
+        out.write<u64>(at, eight(part / E8 % E8) | ZEROS)
+        out.write<u64>(at + 8, eight(part % E8) | ZEROS)
+    }
+    while at < end && out[at] == b'0'
+        invariant at <= end
+    {
+        at += 1
+    }
+    at
 }
 
 fn round_at(mut digits: [u8], keep: usize) {
@@ -513,7 +543,7 @@ fn parts(x: f64) -> Parts
 }
 
 @inline
-fn ten_to(k: i32) -> u64
+pub fn ten_to(k: i32) -> u64
     requires 0 <= k && k <= 19
     ensures result > 0
 {
@@ -589,9 +619,9 @@ fn fixed_slow(mut out: [u8], c: u64, two: i32, places: usize) -> usize
     var point = END
     var from = END
     if two >= 0 {
-        from = exact_digits(mut text, c, two, 0)
+        from = exact_digits(mut text, END, c, two, 0)
     } else {
-        from = exact_digits(mut text, c, two, places + 1)
+        from = exact_digits(mut text, END, c, two, places + 1)
         point = END - 1 - places
         round_at(mut text, END - 1)
     }
@@ -708,7 +738,7 @@ fn counted_slow(mut out: [u8], x: Parts, count: usize, plain: bool) -> usize
 {
     var text = [0u8; SCRATCH]
     let more = if x.two >= 0 { 0 } else { max(count as i32 - ten_below(x), 0) }
-    var at = exact_digits(mut text, x.c, x.two, more as usize)
+    var at = exact_digits(mut text, END, x.c, x.two, more as usize)
     var ten = (END - at) as i32 - 1 - more
     round_at(mut text, at + count)
     if at > 0 && text[at - 1] != b'0' {
