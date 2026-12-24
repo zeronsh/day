@@ -1,14 +1,14 @@
 use add_text.SLICE_HEAD
-use calls.op_call_instead
+use calls.{op_call_instead, op_unwind}
 use layout.{Cell, Gc, NativeFunction, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
 use near.{drop_at, lanes_at}
-use quick.STRING_STARTS
+use quick.{STRING_STARTS, STRING_SUBSTR, STRING_SUBSTRING}
 use search.{NOWHERE, first_near, last_near, same_near}
 use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
-use string.{NO_INDEX, narrow_head}
-use value.Value
+use string.{NO_INDEX, narrow_head, slice}
+use value.{UNDEFINED, Value}
 use vm.Vm
 
 pub const CODE: usize = 0
@@ -125,16 +125,16 @@ const NEAR: u64 = 64
 pub fn op_cut() {
     let f = r.above(pc.second(i) as u64 + 4)
     let (v, from) = (f.get(0), f.get(1).bits -% t)
-    if v.bits & m != 0 || pc.third(i) -% 1 > 1 { jump! { op_call_instead } }
+    if v.bits & m != 0 || pc.third(i) -% 1 > 1 { jump! { op_cut_far } }
     let (head, len) = (word_at(v.bits), Gc<Text>.at(v.bits).len as u64)
-    if leaf_form(head) != NARROW { jump! { op_call_instead } }
+    if leaf_form(head) != NARROW { jump! { op_cut_far } }
     var end = len
     if pc.third(i) == 2 {
         let to = f.get(2).bits -% t
-        if to >> 31 != 0 { jump! { op_call_instead } }
+        if to >> 31 != 0 { jump! { op_cut_far } }
         end = min(to, len)
     }
-    if from >= end { jump! { op_call_instead } }
+    if from >= end { jump! { op_cut_far } }
     let n = end -% from
     if unlikely(n == len) {
         r.set(i.target(), v)
@@ -154,7 +154,7 @@ pub fn op_cut() {
             go! {}
         }
         let Some(cell) = vm.heap.alloc_fast_leaf(16 +% n as usize, STRING) else {
-            jump! { op_call_instead }
+            jump! { op_cut_far }
         }
         var done = 0u64
         while done < n
@@ -168,13 +168,48 @@ pub fn op_cut() {
         let pc = pc.on(1)
         go! {}
     }
-    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_call_instead } }
+    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_cut_far } }
     put_word(cell.bits +% 8, n | NO_INDEX as u64 << 32)
     put_word(cell.bits +% 16, held)
     put_word(cell.bits +% 24, start)
     r.set(i.target(), cell.value())
     let pc = pc.on(1)
     go! {}
+}
+
+@op
+@noinline
+pub fn op_cut_far() {
+    let c = r.above(pc.second(i) as u64)
+    let (v, a, b) = (c.get(4), c.get(5), if pc.third(i) == 2 { c.get(6) } else { UNDEFINED })
+    if v.string() is None || pc.third(i) -% 1 > 1 { jump! { op_call_instead } }
+    if a.bits < t || b.bits < t && b != UNDEFINED { jump! { op_call_instead } }
+    let s: Gc<Text> = Gc.at(v.bits)
+    let how = Gc<NativeFunction>.at(c.get(0).bits).quick as u8
+    let (from, to) = cut_ends(s.len as i64, a.to_int() as i64, b, how)
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = c.above(7).at
+    let acc = 0.0
+    match try slice(mut vm, s, from as usize, to as usize) {
+        Ok(made) => {
+            r.set(i.target(), made.value())
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn cut_ends(n: i64, a: i64, b: Value, how: u8) -> (i64, i64) {
+    let to = if b == UNDEFINED { n } else { b.to_int() as i64 }
+    if how == STRING_SUBSTRING {
+        let (from, to) = (a.clamp(0, n), to.clamp(0, n))
+        return (min(from, to), max(from, to))
+    }
+    let from = (if a < 0 { a + n } else { a }).clamp(0, n)
+    if how == STRING_SUBSTR { return (from, from + to.clamp(0, n - from)) }
+    (from, (if to < 0 { to + n } else { to }).clamp(0, n))
 }
 
 pub const STARTS: u8 = 0
@@ -202,10 +237,7 @@ pub fn op_search() {
     if (v.bits | p.bits) & m != 0 || count -% 1 > 1 { jump! { op_call_instead } }
     let (head, other) = (word_at(v.bits), word_at(p.bits))
     let (n, w) = (Gc<Text>.at(v.bits).len as u64, Gc<Text>.at(p.bits).len as u64)
-    if leaf_form(head) != NARROW ||
-        leaf_form(other) != NARROW ||
-        w == 0
-    {
+    if leaf_form(head) != NARROW || leaf_form(other) != NARROW || w == 0 {
         jump! { op_call_instead }
     }
     let how = (Gc<NativeFunction>.at(c.get(0).bits).quick as u8) -% STRING_STARTS
