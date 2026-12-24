@@ -15,6 +15,7 @@ use layout.{
 use quick.QUICK
 use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
+use roots.scrub
 use stop.stop_throw
 use step
 use step.{Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
@@ -506,6 +507,7 @@ fn unwind(mut vm: Vm) -> bool {
             if at >= h.start && at < h.end {
                 vm.pc = code.ins().on(h.target as u64)
                 vm.base = r.at
+                if vm.heap.refused != 0 { scrub(mut vm, r.above(h.live as u64).at) }
                 return true
             }
         }

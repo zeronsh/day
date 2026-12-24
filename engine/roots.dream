@@ -6,12 +6,14 @@ use json_node.Nodes
 use json_plan.Writers
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
-use platform.{page_size, pages_clear}
-use space.{bytes_of, place_of}
+use platform.{page_size, pages_clear, stack_wipe}
+use space.{bytes_of, place_of, put_word, word_at}
 use stop.stop_throw
 use throw.range_error
 use value.UNDEFINED
 use vm.{CACHE_BYTES, STACK_BYTES, Vm}
+
+const CHUNK: u64 = 4096
 
 pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full { vm.atoms.wide = [Link.none(); 128] }
@@ -69,6 +71,28 @@ pub fn roots_trim(mut vm: Vm) {
     vm.scratch.rest()
 }
 
+@cold
+@noinline
+pub fn scrub(mut vm: Vm, from: u64) {
+    vm.heap.refused = 0
+    stack_wipe<512>()
+    var at = from
+    let end = vm.stack + STACK_BYTES as u64
+    while at + CHUNK <= end {
+        var used = 0u64
+        for i in 0..CHUNK / 8 {
+            used |= word_at(at + i * 8)
+            put_word(at + i * 8, 0)
+        }
+        if used == 0 { return }
+        at += CHUNK
+    }
+}
+
+pub fn is_refusal(vm: Vm) -> bool {
+    vm.heap.refused != 0 && vm.exception.bits == vm.heap.refused
+}
+
 fn span_clear(from: usize, to: usize, page: usize) {
     let first = (from +| page - 1) / page * page
     let last = to / page * page
@@ -102,5 +126,6 @@ pub fn ran_out(mut vm: Vm) -> Thrown {
     vm.heap.starved = false
     let thrown = range_error(mut vm, message)
     vm.heap.refusing = false
+    vm.heap.refused = vm.exception.bits
     thrown
 }

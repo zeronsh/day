@@ -1,4 +1,6 @@
-use scratch.scratch_open
+use bounds.Bounds
+use gc.{WORK_SHARE, work_room}
+use scratch.{PLACE, scratch_open}
 use chars.Chars
 use chars.Chars.Narrow
 use elements.{Extent, nothing}
@@ -91,6 +93,8 @@ impl Patterns for Gc<Pattern> {
     fn stop(mut self) -> bool { false }
 }
 
+const WORK_PER_LETTER: i64 = 512
+
 @cold
 @noinline
 pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
@@ -100,9 +104,12 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let mark = scratch_open(mut vm)?
     defer vm.scratch.close(text.len() > 0x400)
     provide Alloc = Fixed { buffer: mut mark.place() }
+    let room = work_room(mut vm, text.len() as i64 * WORK_PER_LETTER)
+    let ceiling = mark.start() + min(room as usize, PLACE / 4 * 3)
+    let bounds = Bounds { floor: vm.native_limit, ceiling }
     var source: Vec<u8> = [0; text.utf8_len()]
     text.utf8_into(mut source)
-    let tree = parse(source, p.flags, vm.native_limit) catch {
+    let tree = parse(source, p.flags, bounds) catch {
         e => {
             let told = text_of_bytes(mut vm, e.message().bytes())?
             let named = p.source.value()
@@ -113,7 +120,7 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let Some(wanted) = wanted else { return }
     let captures = wanted & CAPTURES != 0 && p.groups > 1 || p.marks & REFERENCES != 0
     let variant = wanted & ~CAPTURES | if captures { CAPTURES } else { 0 }
-    let Some(code) = compile(move tree, variant, vm.native_limit) else {
+    let Some(code) = compile(move tree, variant, bounds) else {
         if variant & GUARDED == 0 { fail too_complex(mut vm) }
         p.now().marks |= UNLIMITED
         return
@@ -363,6 +370,7 @@ fn find_again(
     fails Thrown
 {
     if !vm.regexps.room.open() { fail range_error(mut vm, "Out of memory") }
+    vm.regexps.room.hold(vm.heap.limit as usize / WORK_SHARE)
     let (bytes, _) = bytes_of(vm.chars(s)?)
     var p = pattern
     var found = left

@@ -1,4 +1,4 @@
-use here.here
+use bounds.Bounds
 use unicode.{canonicalize, is_id_continue, is_id_start}
 use names.hash_bytes
 use regexp_set.{LIMIT, Set, ascending, count_up_to, has, is_ascending, joined}
@@ -174,7 +174,7 @@ struct Parser {
     src: [u8]
     i: usize = 0
     low: u32 = 0
-    floor: usize
+    bounds: Bounds
     unicode: bool
     sets: bool
     named: bool
@@ -208,7 +208,7 @@ pub fn parse_flags(text: [u8]) -> u8? {
 }
 
 @cold
-pub fn parse(src: [u8], flags: u8, floor: usize) -> Tree
+pub fn parse(src: [u8], flags: u8, bounds: Bounds) -> Tree
     needs Alloc
     fails RegexpError
 {
@@ -216,7 +216,7 @@ pub fn parse(src: [u8], flags: u8, floor: usize) -> Tree
     let unicode = sets || flags & UNICODE != 0
     var p = Parser {
         src
-        floor
+        bounds
         unicode
         sets
         named: unicode
@@ -367,15 +367,19 @@ impl Parser {
     }
     @cold
     fn room(self)
+        needs Alloc
         fails RegexpError
     {
-        if self.tree.data.len + self.tree.nodes.len * 7 > MOST_WORDS { fail TooLarge }
+        if self.tree.data.len + self.tree.nodes.len * 7 > MOST_WORDS || self.bounds.crossed() {
+            fail TooLarge
+        }
     }
     @cold
     fn deeper(mut self)
+        needs Alloc
         fails RegexpError
     {
-        if self.depth == DEEPEST || here() < self.floor { fail TooLarge }
+        if self.depth == DEEPEST || self.bounds.crossed() { fail TooLarge }
         self.depth += 1
     }
     @cold
@@ -1395,6 +1399,7 @@ impl Parser {
         loop {
             if self.is_done() { fail OpenClass }
             if self.take(']') { break }
+            self.room()?
             let from = self.class_atom(mut set)?
             if !self.sees('-') || self.peek_at(1) == ']' as u32 || self.i + 1 >= self.src.len {
                 if from is Char(c) { set.add(c, c) }
@@ -1664,7 +1669,7 @@ fn message_of(pattern: str, flags: str) -> str
     needs Alloc
 {
     let bits = parse_flags(flags.bytes()) else { return "flags" }
-    parse(pattern.bytes(), bits, 0) catch { e => return MESSAGES[e as usize] }
+    parse(pattern.bytes(), bits, Bounds { floor: 0 }) catch { e => return MESSAGES[e as usize] }
     ""
 }
 
@@ -1706,7 +1711,9 @@ test "what is wrong is said" {
     }
 }
 
-test "nothing stops the parser"(src: [u8], flags: u8) { parse(src, flags, 0) catch { _ => return } }
+test "nothing stops the parser"(src: [u8], flags: u8) {
+    parse(src, flags, Bounds { floor: 0 }) catch { _ => return }
+}
 
 test "syntax of all kinds"(picks: [u8], flags: u8) {
     var src: Vec<u8> = []
@@ -1716,5 +1723,5 @@ test "syntax of all kinds"(picks: [u8], flags: u8) {
         "\\b", "(?i:", "\\u\{1F600\}", "\\"
     ]
     for p in picks { src.extend(pieces[(p % 32) as usize].bytes()) }
-    parse(src, flags, 0) catch { _ => return }
+    parse(src, flags, Bounds { floor: 0 }) catch { _ => return }
 }

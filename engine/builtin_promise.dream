@@ -1,3 +1,4 @@
+use roots.is_refusal
 use calls.{call, construct}
 use error_trace.error_new
 use function.proto_from
@@ -393,6 +394,7 @@ fn combine(mut vm: Vm, ctor: Value, items: Value, how: u8) -> Value
     let promise = capability_promise(target)
     let (resolve, it) = combine_open(mut vm, ctor, items) catch {
         _ => {
+            if is_refusal(vm) { fail Thrown {} }
             let reason = exception_take(mut vm)
             capability_settle(mut vm, target.link(), reason, true)?
             return promise
@@ -406,6 +408,7 @@ fn combine(mut vm: Vm, ctor: Value, items: Value, how: u8) -> Value
     all.now().remaining = 1
     let c = Combine { ctor, resolve, all }
     if try c.fill(mut vm, it, values) is Err(_) {
+        if is_refusal(vm) { fail Thrown {} }
         let reason = exception_take(mut vm)
         all.finish(mut vm, reason, true)?
     }

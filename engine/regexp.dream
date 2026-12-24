@@ -1,3 +1,4 @@
+use bounds.Bounds
 use here.here
 use regexp_code.{
     CLOSED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, MISS, STARTS_SPENT, STOPPED, Direct, HEADER,
@@ -226,8 +227,8 @@ fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8) -> Found
 
 pub fn compiled(pattern: [u8], flags: u8, variant: u8, floor: usize, keep: fn([u64])) {
     provide Alloc = Arena.sparse()
-    let tree = parse(pattern, flags, floor) catch { _ => return }
-    if compile(move tree, variant, floor) is Some(code) { keep(code) }
+    let tree = parse(pattern, flags, Bounds { floor }) catch { _ => return }
+    if compile(move tree, variant, Bounds { floor }) is Some(code) { keep(code) }
 }
 
 pub struct Regexp {
@@ -245,7 +246,7 @@ impl Regexp {
         fails RegexpError
         needs Alloc
     {
-        let tree = parse(pattern, flags, floor)?
+        let tree = parse(pattern, flags, Bounds { floor })?
         var re = Regexp {
             pattern: pattern.to_vec()
             groups: tree.groups

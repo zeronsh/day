@@ -31,6 +31,8 @@ const ONE_STEP_BYTES: i64 = 0x4_0000
 const SLICE_BLOCKS: u32 = 256
 const SWEEP_STEP: u32 = 64
 const LEND_UNTIL: u32 = 16
+pub const WORK_SHARE: usize = 4
+const WORK_LEAST: i64 = 0x40_0000
 const PATIENCE: i64 = 8
 const LATE_LEAST: i64 = 0x40_0000
 const NEVER: u64 = u64.MAX
@@ -191,7 +193,7 @@ fn gc_enter(mut vm: Vm, request: u8, pending: i64, until: u64) {
     registers_save(mut registers)
     vm.heap.stack_from = registers_at(registers) as u64
     gc_turn(mut vm, request, pending, until)
-    stack_wipe()
+    stack_wipe<256>()
 }
 
 @noinline
@@ -589,6 +591,18 @@ pub fn admits(mut vm: Vm, bytes: i64) -> bool {
     vm.heap.total() + bytes <= most
 }
 
+pub fn work_room(mut vm: Vm, wanted: i64) -> i64
+    ensures result >= WORK_LEAST
+{
+    let most = max(vm.heap.limit, vm.heap.limit_at)
+    let left = most -| vm.heap.total() -| vm.heap.young
+    if wanted <= WORK_LEAST || left >= wanted || vm.heap.disabled != 0 {
+        return max(left, WORK_LEAST)
+    }
+    collect(mut vm)
+    max(most -| vm.heap.total(), WORK_LEAST)
+}
+
 pub fn claim(mut vm: Vm, bytes: i64) -> bool { bytes < STEP_BYTES || admits(mut vm, bytes) }
 
 pub fn limit_set(mut vm: Vm, bytes: i64) {
@@ -596,6 +610,7 @@ pub fn limit_set(mut vm: Vm, bytes: i64) {
     vm.heap.limit = (bytes).clamp(LIMIT_LEAST, max(most, LIMIT_LEAST))
     vm.heap.limit_at = vm.heap.limit
     vm.heap.young_limit = min(vm.heap.young_limit, vm.heap.limit)
+    vm.regexps.room.hold(vm.heap.limit as usize / WORK_SHARE)
 }
 
 pub fn shape_cell(mut vm: Vm) -> Gc<Cell>
@@ -725,7 +740,7 @@ pub fn collect_young(mut vm: Vm) { if vm.heap.disabled == 0 { gc_enter(mut vm, M
 @noinline
 pub fn idle(mut vm: Vm, nanos: u64) -> bool {
     if vm.heap.disabled != 0 || vm.heap.cycle.running { return false }
-    stack_wipe()
+    stack_wipe<256>()
     let more = idle_work(mut vm, nanos)
     vm.heap.stack_from = 0
     more

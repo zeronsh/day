@@ -356,6 +356,7 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
 {
     if set.len == 0 { return }
     let end = set[set.len - 1]
+    var found: Vec<(u32, u32)> = []
     for run in case_runs(unicode) {
         if !back && run.start >= end { break }
         let from = if back { run.start +% run.delta } else { run.start }
@@ -370,16 +371,18 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
             n += 2
             if low > high { continue }
             if run.step == 1 {
-                out.add(low +% delta, high +% delta)
+                found.push((low +% delta, high +% delta))
                 continue
             }
             var c = low +% ((low -% from) & 1)
             while c <= high {
-                out.add(c +% delta, c +% delta)
+                found.push((c +% delta, c +% delta))
                 c = c +% 2
             }
         }
     }
+    found.sort_unstable()
+    for (low, high) in found { out.add(low, high) }
 }
 
 @cold

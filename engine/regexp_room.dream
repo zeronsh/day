@@ -30,11 +30,16 @@ impl Room {
         }
         self.at = at
         self.resize(KEPT)
+        self.hold(MOST * 8)
         true
     }
     @inline
     fn size(self) -> usize { Row<usize>.over(self.at, 1).get(0) }
     fn resize(self, size: usize) { Row<usize>.over(self.at, 1).put(0, size) }
+    fn most(self) -> usize { Row<usize>.over(self.at, 2).get(1) }
+    pub fn hold(self, bytes: usize) {
+        if self.at != 0 { Row<usize>.over(self.at, 2).put(1, (bytes / 8).clamp(KEPT, MOST)) }
+    }
     @inline
     pub fn is_open(self) -> bool { self.at != 0 }
     @inline
@@ -60,7 +65,7 @@ impl Room {
     pub fn grow(self) -> bool {
         if self.at == 0 { return false }
         let size = self.size()
-        if size * 2 > MOST { return false }
+        if size * 2 > self.most() { return false }
         if !pages_commit(self.at + size * 8, size * 8) { return false }
         self.resize(size * 2)
         true
@@ -74,7 +79,9 @@ impl Room {
     }
     pub fn memo(self, words: usize) -> Row<u64>? {
         let at = self.at + MOST * 8
-        if self.at == 0 || words > MEMO || !pages_commit(at, words * 8) { return None }
+        if self.at == 0 || words > min(self.most(), MEMO) || !pages_commit(at, words * 8) {
+            return None
+        }
         memory_renew(at, words * 8)
         Some(Row.over(at, words))
     }
@@ -114,6 +121,11 @@ test "a room grows in its place and is given back" {
     room.settle()
     expect room.words().len == first && room.words()[first - 1] == 7
     expect room.grow() && room.words()[first * 2] == 0
+    room.hold(first * 8 * 5)
+    var turns = 1
+    while room.grow() { turns += 1 }
+    expect turns == 2 && room.memo(first * 6) is None
+    room.hold(usize.MAX)
     while room.grow() {}
     room.settle()
     room.trim()

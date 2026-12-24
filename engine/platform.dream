@@ -1,6 +1,8 @@
 @trusted
 
-use std.intrinsics.{addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, slice_ptr, switch_stack}
+use std.intrinsics.{
+    addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, slice_ptr, switch_stack
+}
 use std.sys
 use std.windows.commit
 
@@ -26,8 +28,6 @@ pub fn on_windows() -> bool { !on_mac() && !on_linux() }
 pub fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
 
 @inline
-const WIPED_WORDS: usize = 256
-
 pub fn page_size() -> usize { if on_windows() { 4096 } else { sys.page_bytes() } }
 
 pub fn pages_reserve(bytes: usize) -> usize {
@@ -199,13 +199,13 @@ pub fn registers_save(mut registers: Registers) {
 
 @inline
 @noinline
-pub fn stack_wipe() {
-    var area = [0u64; WIPED_WORDS]
+pub fn stack_wipe<const WORDS: usize>() {
+    var area = [0u64; WORDS]
     wiped(mut area)
 }
 
 @noinline
-fn wiped(mut area: [u64; WIPED_WORDS]) { for i in 0..WIPED_WORDS { area[i] = 0 } }
+fn wiped(mut area: [u64]) { for i in 0..area.len { area[i] = 0 } }
 
 @noinline
 pub fn clock_nanos() -> u64 { sys.nanos(Steady) }

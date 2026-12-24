@@ -1,0 +1,22 @@
+@trusted
+
+use here.here
+use std.intrinsics.slice_ptr
+
+pub struct Bounds {
+    pub floor: usize
+    pub ceiling: usize = usize.MAX
+}
+
+impl Bounds {
+    @cold
+    @noinline
+    pub fn crossed(self) -> bool
+        needs Alloc
+    {
+        if here() < self.floor { return true }
+        if self.ceiling == usize.MAX { return false }
+        let probe: Vec<u64> = [0]
+        slice_ptr(probe).address() > self.ceiling
+    }
+}

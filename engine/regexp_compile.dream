@@ -1,4 +1,4 @@
-use here.here
+use bounds.Bounds
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MOST_CODE, NOT_BOUNDARY, Op, PAGED,
     HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
@@ -167,7 +167,7 @@ struct Builder {
     captures: bool
     guarded: bool
     straight: bool = true
-    floor: usize
+    bounds: Bounds
     broken: bool = false
     code: Vec<u64> = []
     data: Vec<u64> = []
@@ -186,7 +186,7 @@ struct Builder {
     run_label: u32 = 0
 }
 
-pub fn compile(move tree: Tree, variant: u8, floor: usize) -> Vec<u64>?
+pub fn compile(move tree: Tree, variant: u8, bounds: Bounds) -> Vec<u64>?
     needs Alloc
 {
     let captures = variant & CAPTURES != 0
@@ -196,7 +196,7 @@ pub fn compile(move tree: Tree, variant: u8, floor: usize) -> Vec<u64>?
         wide: variant & WIDE != 0
         captures
         guarded: variant & GUARDED != 0
-        floor
+        bounds
         tree: move tree
     }
     b.code.extend([0; HEADER])
@@ -739,7 +739,7 @@ impl Builder {
     fn emit(mut self, given: u32, follow: Follow, back: bool)
         needs Alloc
     {
-        if self.broken || here() < self.floor || self.code.len > MOST_CODE {
+        if self.broken || self.bounds.crossed() || self.code.len > MOST_CODE {
             self.broken = true
             return
         }
