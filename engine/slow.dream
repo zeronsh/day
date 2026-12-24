@@ -1,6 +1,6 @@
 use add_text.op_add_text
 use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
-use bigint_ops.{op_arith_cells, op_unary_cells, small_order}
+use bigint_ops.{is_big, op_arith_cells, op_unary_cells, small_order}
 use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
 use calls.op_unwind
 use convert.{Hint.Number, f64_to_int32}
@@ -27,7 +27,7 @@ fn named(i: Ins, name: usize) -> Ins { Ins { bits: i.bits & ~0xff | name as u64 
 @inline
 pub fn op_arith_slow<const A: usize, const F: usize>() {
     let i = named(i, A + F * 16)
-    if A == ADD { jump! { op_add_text } }
+    if A == ADD && !is_big(left_of(i, r, k, F), m) { jump! { op_add_text } }
     jump! { op_arith_cells }
 }
 

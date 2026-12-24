@@ -190,16 +190,48 @@ fn sign_of(order: Ordering) -> i32
     }
 }
 
+fn few_added(mut r: [u64], a: [u64], minus: bool, b: [u64], other: bool) -> Signed
+    requires r.len > a.len && r.len > b.len
+    ensures result.len <= r.len
+{
+    let flip = 0u64 -% (minus != other) as u64
+    var c = minus != other
+    for i in 0..r.len {
+        let x = if i < a.len { a[i] } else { 0 }
+        let y = if i < b.len { b[i] } else { 0 }
+        let (z, up) = x.carrying_add(y ^ flip, c)
+        r[i] = z
+        c = up
+    }
+    let below = minus != other && !c
+    if below {
+        var up = true
+        for i in 0..r.len {
+            let (z, more) = (~r[i]).carrying_add(0, up)
+            r[i] = z
+            up = more
+        }
+    }
+    let len = limbs_trim(r)
+    Signed { len, negative: len > 0 && minus != below }
+}
+
+@noinline
 fn sum(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, flip: bool) -> Value
     fails Thrown
 {
     let (x, y) = (a.parts(), b.parts())
     let n = max(x.limbs.len, y.limbs.len) + 1
     let r = blank(mut vm, n)?
+    if n <= FEW {
+        let s = few_added(mut r.space(n), x.limbs, x.minus, y.limbs, y.minus != flip)
+        return settled(r, s)
+    }
     let s = big_add(mut r.space(n), x.limbs, x.minus, y.limbs, y.minus != flip)
     checked(mut vm, r, s)?
 }
 
+@noinline
 fn product(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
     fails Thrown
 {
@@ -224,6 +256,7 @@ fn product(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
     checked(mut vm, r, s)?
 }
 
+@noinline
 fn quotient(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, rest: bool) -> Value
     fails Thrown
 {
@@ -304,6 +337,7 @@ fn few_by_one(mut vm: Vm, x: Parts, d: u64, other: bool, rest: bool) -> Value
     settled(r, Signed { len, negative: x.minus != other })
 }
 
+@noinline
 fn power(mut vm: Vm, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
     fails Thrown
 {
@@ -345,6 +379,7 @@ fn raised(mut vm: Vm, x: [u64], minus: bool, count: usize) -> Value
     settled(r, Signed { len: limbs_trim(r.space(n)), negative: minus })
 }
 
+@noinline
 fn shifted(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, left: bool) -> Value
     fails Thrown
 {
@@ -362,6 +397,7 @@ fn shifted(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, left: bool) -> Value
     settled(r, s)
 }
 
+@noinline
 fn bits_joined(mut vm: Vm, op: BitOp, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
     fails Thrown
 {
@@ -588,4 +624,22 @@ pub fn to_bigint(mut vm: Vm, v: Value) -> Value
     }
     if p.is_symbol() { fail type_error(mut vm, "Cannot convert a Symbol value to a BigInt") }
     fail type_error(mut vm, "Cannot convert %v to a BigInt", p)
+}
+
+test "few limbs added as many are"(a: [u64], b: [u64], minus: bool, other: bool, small: bool) {
+    let x = start(a, small)
+    let y = start(b, small)
+    var (r, s) = ([0u64; FEW], [0u64; FEW])
+    let n = max(x.len, y.len) + 1
+    if n > FEW { return }
+    let one = few_added(mut r[..n], x, minus && x.len > 0, y, other && y.len > 0)
+    let two = big_add(mut s, x, minus && x.len > 0, y, other && y.len > 0)
+    expect one.len == two.len && one.negative == two.negative && r[..one.len] == s[..two.len]
+}
+
+fn start(a: [u64], small: bool) -> [u64] from a
+    ensures result.len < FEW && (result.len == 0 || result[result.len - 1] != 0)
+{
+    let part = a[..min(a.len, if small { 1 } else { FEW - 1 })]
+    part[..limbs_trim(part)]
 }
