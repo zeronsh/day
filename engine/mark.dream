@@ -169,6 +169,16 @@ impl Marker {
         to
     }
     @noinline
+    fn apart(self, n: usize, cell: u64, head: u64, mut codes: usize) -> usize
+        requires n + ROOM <= self.stack.len
+    {
+        if self.full && head / 0x1_0000_0000 % 256 == CODE as u64 {
+            if codes >= self.codes.len { return APART }
+            self.codes.put(codes, cell)
+            codes += 1
+        }
+        self.others(n, cell, head)
+    }
     fn others(self, n: usize, cell: u64, head: u64) -> usize
         requires n + ROOM <= self.stack.len
     {
@@ -316,7 +326,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
     requires d.n <= m.stack.len
     ensures d.work <= old(d.work) && d.n <= m.stack.len
 {
-    var (n, i, held, work, codes) = (d.n, d.i, d.held, d.work, d.codes)
+    var (n, i, held, work) = (d.n, d.i, d.held, d.work)
     let found = loop
         invariant n <= m.stack.len && work <= d.work && held < RING
         decreases (if work > 0 { work } else { 0 }) * 33 + held as i64
@@ -343,7 +353,6 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         if unlikely(n >= m.room) { break next }
         var from = next +% 16
         var count = 0usize
-        var (then, more) = (0u64, 0usize)
         let kind = head / 0x1_0000_0000 % 256
         let shape = head % 0x1_0000_0000 * GRANULE
         if likely(kind >= OBJECT as u64 && kind <= FUNCTION as u64) {
@@ -363,8 +372,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                         break next
                     }
                     m.storage(bf -% 16)
-                    then = bf -% 8 -% far as u64 *% 8
-                    more = far
+                    n = m.new_values(n, bf -% 8 -% far as u64 *% 8, far)
                 }
             } else if kind == ARRAY as u64 {
                 if bf -% m.base >= m.limit { continue }
@@ -402,8 +410,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                         break next
                     }
                     m.storage(bf -% 16)
-                    then = bf -% 8 -% far as u64 *% 8
-                    more = far
+                    n = m.new_values(n, bf -% 8 -% far as u64 *% 8, far)
                 }
             }
         } else if kind == BOX as u64 {
@@ -442,26 +449,15 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                 0
             }
         } else if kind != BYTES as u64 {
-            if m.full && kind == CODE as u64 {
-                if codes >= m.codes.len { break next }
-                m.codes.put(codes, next)
-                codes += 1
-            }
-            let to = m.others(n, next, head)
+            let to = m.apart(n, next, head, mut d.codes)
             if to > m.stack.len { break next }
             n = to
             continue
         }
-        loop
-            invariant n + count + more <= m.stack.len
-            decreases count + more
+        while count > 0
+            invariant n + count <= m.stack.len
+            decreases count
         {
-            if count == 0 {
-                if more == 0 { break }
-                from = then
-                count = more
-                more = 0
-            }
             count -= 1
             let off = word_at(from) -% m.base
             from +%= 8
@@ -476,7 +472,6 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         }
     }
     d.n = n
-    d.codes = codes
     d.i = i % RING
     d.work = work
     d.held = held
