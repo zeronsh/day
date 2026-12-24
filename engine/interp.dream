@@ -221,10 +221,9 @@ fn whole<const A: usize, const F: usize>(a: Value, b: Value, y: i32, t: u64) -> 
         return Some(tagged(t, x as u32 -% y as u32))
     }
     if A == MUL {
-        let w = x as i64 * y as i64
-        if unlikely(w != (w as i32) as i64) { return None }
+        let Some(w) = x.checked_mul(y) else { return None }
         if unlikely(w == 0) && x | y < 0 { return None }
-        return Some(tagged(t, x as u32 *% y as u32))
+        return Some(tagged(t, w as u32))
     }
     if A == MOD {
         return if x >= 0 && y > 0 { Some(tagged(t, x as u32 % y as u32)) } else { None }
