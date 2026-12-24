@@ -1,6 +1,6 @@
 use builtin_weak.{is_held_weakly, weak_key}
 use calls.call
-use callback.{callback_open, require_callable}
+use callback.{Callback, callback_open, ran, require_callable}
 use collection.{
     Walk, clear, collection_new, copy_into, has_pairs, find, normal, put, put_all, put_plain,
     remove, walk
@@ -149,19 +149,29 @@ fn for_each(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let c = receiver(mut vm, this)?
     let by = callback_open(mut vm, arg(args, 0), arg(args, 1), 3)?
+    by.frame.put(3, this)
     var at = walk(mut vm, c)?
-    loop {
-        let entry = at.next(mut vm, c)?
-        if entry == 0 { break }
-        let key = Value { bits: word_at(entry) }
-        let value = if has_pairs(c.object.cell.kind) { value_in(entry) } else { key }
-        if try by.three(mut vm, value, key, this) is Err(e) {
-            at.close(c)
-            fail e
-        }
+    if try each(mut vm, c, mut at, by) is Err(e) {
+        at.close(c)
+        fail e
     }
     by.close(mut vm)
     UNDEFINED
+}
+
+fn each(mut vm: Vm, c: Gc<Collection>, mut at: Walk, by: Callback)
+    fails Thrown
+{
+    let this = by.frame.pick(3)
+    loop {
+        let entry = at.next(mut vm, c)?
+        if entry == 0 { return }
+        let key = Value { bits: word_at(entry) }
+        by.frame.put(1, if has_pairs(c.object.cell.kind) { value_in(entry) } else { key })
+        by.frame.put(2, key)
+        by.frame.put(3, this)
+        ran! { by }
+    }
 }
 
 fn cursor_over(mut vm: Vm, this: Value, args: [Value]) -> Value

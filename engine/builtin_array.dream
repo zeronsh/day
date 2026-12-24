@@ -12,8 +12,8 @@ use array_loops.{
 }
 use array_sort.{array_sort, array_to_sorted}
 use builtin_typed.typed_step
-use callback.{Callback, callback_idle, callback_open, require_callable}
-use calls.{call, construct, is_constructor}
+use callback.{Callback, callback_idle, callback_open, given, require_callable}
+use calls.{GONE, call, construct, is_constructor}
 use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_next}
 use elements.DENSE_MOST
 use function.proto_from
@@ -288,17 +288,15 @@ fn drawn(
             let Some(next) = iterate_next(mut vm, mut it)? else { break }
             v = next
         }
-        if try taken(mut vm, made, by, mapping, i, v) is Err(e) {
-            fail if len < 0 { iterate_close(mut vm, it, e) } else { e }
+        if mapping {
+            by.frame.put(1, v)
+            by.frame.put(2, Value.long(i))
+            v = given! { by }
+        }
+        if v == GONE || try made.append(mut vm, i, v) is Err(_) {
+            fail if len < 0 { iterate_close(mut vm, it, Thrown {}) } else { Thrown {} }
         }
         i +%= 1
     }
     i
-}
-
-fn taken(mut vm: Vm, made: Made, by: Callback, mapping: bool, i: i64, v: Value)
-    fails Thrown
-{
-    let v = if mapping { by.pair(mut vm, v, Value.long(i))? } else { v }
-    made.append(mut vm, i, v)?
 }

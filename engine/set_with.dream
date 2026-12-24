@@ -1,5 +1,5 @@
 use calls.call
-use callback.{Callback, callback_idle, callback_open, require_callable}
+use callback.{Callback, callback_idle, callback_open, ran, require_callable}
 use collection.{
     Walk, append, collection_new, copy_into, drop_entry, find, find_hashed, grow, hash_again,
     hash_of, index_in, insert, is_content, is_roomy, mask_of, slot_at, tag_of, put, remove, walk
@@ -329,7 +329,9 @@ fn asked_with(
         let key = keys.next_key(mut vm)?
         if key == DONE { return if asks { TRUE } else { made.value() } }
         let held = if mine {
-            by.one(mut vm, key)?.truthy()
+            by.frame.put(1, key)
+            let r = ran! { by }
+            r.truthy()
         } else {
             less || which != SET_UNION && holds(mut vm, set, key)?
         }

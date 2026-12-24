@@ -1,7 +1,7 @@
 use builder.Builder
 use builtin_disposable.async_iterator_dispose
-use callback.{Callback, callback_open}
-use calls.{call, call_pair, native_low, too_deep}
+use callback.{Callback, callback_open, given}
+use calls.{GONE, call, call_pair, native_low, too_deep}
 use cursor.{
     CHAINED, CHUNKED, DONE, DROPPED, FILTERED, FLATTENED, HELPERS_END, MAPPED, Step, TAKEN,
     WINDOWED, WINDOWED_PARTLY, WRAPPED, ZIPPED, cursor_new, cursor_next, outcome
@@ -604,20 +604,19 @@ fn walk_on(mut vm: Vm, of: Iterate, by: Callback, how: u8, first: Value, from: i
         }
         let at = Value.long(i)
         i +%= 1
-        let said = if how == REDUCE {
-            try by.three(mut vm, so_far, v, at)
+        let place = if how == REDUCE {
+            by.frame.put(1, so_far)
+            2u64
         } else {
-            try by.pair(mut vm, v, at)
+            1
         }
-        match said {
-            Err(e) => fail abandoned(mut vm, of.iterator, e)
-            Ok(said) => {
-                so_far = said
-                if how == EACH || how == REDUCE || said.truthy() == (how == EVERY) { continue }
-                iterator_close(mut vm, of.iterator)?
-                return if how == FIND { v } else { Value.bool(how == SOME) }
-            }
-        }
+        by.frame.put(place, v)
+        by.frame.put(place + 1, at)
+        so_far = given! { by }
+        if so_far == GONE { fail abandoned(mut vm, of.iterator, Thrown {}) }
+        if how == EACH || how == REDUCE || so_far.truthy() == (how == EVERY) { continue }
+        iterator_close(mut vm, of.iterator)?
+        return if how == FIND { v } else { Value.bool(how == SOME) }
     }
 }
 

@@ -1,5 +1,5 @@
 use builtin_typed.{species_long, store_values, typed_read, typed_receiver, typed_write}
-use callback.{Callback, callback_open, require_callable}
+use callback.{Callback, callback_open, ran, require_callable}
 use layout.{Gc, Object, Thrown, TypedArray}
 use native.arg
 use throw.type_error
@@ -27,7 +27,8 @@ fn walked(
     let kept = if how == FILTER { vm.array_new(0)? } else { view.to<Object>() }
     for i in 0..len {
         let v = typed_read(mut vm, view, i)?
-        let r = by.element(mut vm, v, i, view.to())?
+        by.place(v, i, view.to())
+        let r = ran! { by }
         if how == EACH { continue }
         if how == MAP {
             typed_write(mut vm, to, i, r)?
@@ -118,7 +119,9 @@ fn sought(
     for n in 0..len {
         let i = if down { len - 1 - n } else { n }
         let v = typed_read(mut vm, view, i)?
-        if by.element(mut vm, v, i, view.to())?.truthy() {
+        by.place(v, i, view.to())
+        let r = ran! { by }
+        if r.truthy() {
             return if index { Value.long(i) } else { v }
         }
     }
@@ -184,7 +187,8 @@ fn folded(
     {
         let i = if down { len - 1 - n } else { n }
         let v = typed_read(mut vm, view, i)?
-        so_far = by.fold(mut vm, so_far, v, i, view.to())?
+        by.place_fold(so_far, v, i, view.to())
+        so_far = ran! { by }
         n += 1
     }
     so_far

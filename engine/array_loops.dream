@@ -1,5 +1,6 @@
+use std.cpu.unlikely
 use array_join.flat_put
-use callback.{Callback, callback_open, require_callable}
+use callback.{Callback, callback_open, ran, require_callable}
 use layout.{Gc, Object, Thrown}
 use native.arg
 use quick
@@ -23,7 +24,8 @@ fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Valu
     loop {
         let v = walk.next(mut vm)?
         if v == EMPTY { break }
-        let r = by.element(mut vm, v, walk.at, walk.o)?
+        by.place(v, walk.at, walk.o)
+        let r = ran! { by }
         if how == MAP {
             made.store(mut vm, walk.at, r)?
         } else if how == FLAT {
@@ -107,8 +109,11 @@ fn sought(mut vm: Vm, o: Gc<Object>, len: i64, by: Callback, down: bool, index: 
 {
     for n in 0..len {
         let i = if down { len - 1 - n } else { n }
-        let v = vm.element_read(o, i)?
-        if by.element(mut vm, v, i, o)?.truthy() { return if index { Value.long(i) } else { v } }
+        var v = vm.present(o, i)
+        if unlikely(v == EMPTY) { v = vm.element_read(o, i)? }
+        by.place(v, i, o)
+        let r = ran! { by }
+        if r.truthy() { return if index { Value.long(i) } else { v } }
     }
     if index { Value.int(-1) } else { UNDEFINED }
 }
@@ -155,7 +160,12 @@ fn folded(mut vm: Vm, mut walk: Walk, by: Callback, first: Value) -> Value
     loop {
         let v = walk.next(mut vm)?
         if v == EMPTY { break }
-        so_far = if so_far == EMPTY { v } else { by.fold(mut vm, so_far, v, walk.at, walk.o)? }
+        if so_far == EMPTY {
+            so_far = v
+            continue
+        }
+        by.place_fold(so_far, v, walk.at, walk.o)
+        so_far = ran! { by }
     }
     if so_far == EMPTY { fail type_error(mut vm, "Reduce of empty array with no initial value") }
     so_far

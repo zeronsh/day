@@ -1,21 +1,24 @@
-use calls.{ENTRY_SLOTS, call, frame_entered, frame_linked, native_low, stack_low, too_deep}
+use bytecode.Ins
+use calls.{ENTRY_SLOTS, GONE, call, frame_entered, frame_linked, native_low, stack_low, too_deep}
 use frame.{Pc, Regs}
 use layout.{CLASS_CTOR, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction, Object, Thrown}
 use throw.type_error
-use value.{EMPTY, UNDEFINED, Value}
+use std.macros.{Code, Tokens}
+use step.next
+use value.{EMPTY, NOT_CELL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
-const SCRIPT: u8 = 0
+pub const SCRIPT: u8 = 0
 const NATIVE: u8 = 1
 const OTHER: u8 = 2
 
 pub struct Callback {
-    how: u8
-    argc: u64
-    wanted: u64
+    pub how: u8
+    pub argc: u64
+    pub wanted: u64
     pub frame: Regs
-    start: Pc
-    f: Value
+    pub start: Pc
+    pub f: Value
     pub this: Value
     outer: u64
 }
@@ -71,24 +74,67 @@ pub fn callback_idle(vm: Vm) -> Callback {
     }
 }
 
+pub macro given(by: Tokens) -> Code {
+    let vm = Code.ident("vm")
+    quote {
+        let r = $by.frame
+        r.put(0, $by.this)
+        var j = $by.argc
+        while j < $by.wanted {
+            j += 1
+            r.put(j, UNDEFINED)
+        }
+        if $by.how != SCRIPT {
+            $by.other_given(mut $vm)
+        } else {
+            $vm.argc = $by.argc
+            r.set_link(4, $by.f)
+            let (top, k, none) = ($vm.top, Regs { at: r.link(1).bits }, Ins { bits: 0 })
+            let v = next(none, $by.start, r, $vm.handlers, mut $vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+            $vm.base = r.link(7).bits
+            $vm.pc = Pc { at: r.link(6).bits }
+            $vm.top = top
+            v
+        }
+    }
+}
+
+pub macro ran(by: Tokens) -> Code {
+    quote {
+        let v = given! { $by }
+        if v == GONE { fail Thrown {} }
+        v
+    }
+}
+
 impl Callback {
+    @inline
+    pub fn place(self, v: Value, i: i64, o: Gc<Object>) {
+        self.frame.put(1, v)
+        self.frame.put(2, Value.long(i))
+        self.frame.put(3, o.value())
+    }
+    @inline
+    pub fn place_fold(self, so_far: Value, v: Value, i: i64, o: Gc<Object>) {
+        self.frame.put(1, so_far)
+        self.frame.put(2, v)
+        self.frame.put(3, Value.long(i))
+        self.frame.put(4, o.value())
+    }
     @inline
     pub fn close(self, mut vm: Vm) { vm.top = self.outer }
     @inline
     pub fn run(self, mut vm: Vm) -> Value
         fails Thrown
     {
-        let r = self.frame
-        r.put(0, self.this)
-        var j = self.argc
-        while j < self.wanted {
-            j += 1
-            r.put(j, UNDEFINED)
+        ran! { self }
+    }
+    @noinline
+    pub fn other_given(self, mut vm: Vm) -> Value {
+        match try self.run_other(mut vm) {
+            Ok(v) => v
+            Err(_) => GONE
         }
-        if self.how != SCRIPT { return self.run_other(mut vm)? }
-        vm.argc = self.argc
-        r.set_link(4, self.f)
-        frame_entered<false>(mut vm, r, self.start, 0)?
     }
     @noinline
     fn run_other(self, mut vm: Vm) -> Value
@@ -142,13 +188,5 @@ impl Callback {
     {
         self.frame.put(3, o.value())
         self.pair(mut vm, v, Value.long(i))?
-    }
-    @inline
-    pub fn fold(self, mut vm: Vm, so_far: Value, v: Value, i: i64, o: Gc<Object>) -> Value
-        fails Thrown
-    {
-        self.frame.put(4, o.value())
-        self.frame.put(3, Value.long(i))
-        self.pair(mut vm, so_far, v)?
     }
 }
