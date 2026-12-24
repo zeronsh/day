@@ -56,10 +56,38 @@ pub fn copy_data(mut vm: Vm, to: Gc<Object>, source: Value, left_out: [Value] = 
 @inline
 fn inline_slots(o: Gc<Object>) -> Regs { Regs { at: o.bits + 16 } }
 
+@noinline
+fn clone_wide(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
+    fails Thrown
+{
+    let s = vm.shape_of(from)
+    if s.has(SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH) ||
+        s.proto.bits != vm.protos.object.bits ||
+        from.extent().len != 0
+    {
+        return None
+    }
+    for e in s.entries() { if e.attrs != PLAIN && e.key != 0 { return None } }
+    let d = vm.dictionary_clone(s)?
+    let o = vm.object_new(vm.protos.object, from.cell.aux as usize)?
+    if o.cell.aux != from.cell.aux { return None }
+    vm.storage_grow(o, ool_cap_for(d, d.slots), 0)?
+    vm.set_shape(o, d)
+    var n = 0u32
+    for e in s.entries() {
+        if e.key == 0 { continue }
+        o.slot(n).set(from.slot(e.slot).get())
+        n += 1
+    }
+    barrier_cell(mut vm, o.cell())
+    Some(o)
+}
+
 fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
     fails Thrown
 {
     let s = vm.shape_of(from)
+    if vm.is_wide_dictionary(s) { return clone_wide(mut vm, from)? }
     if s.has(SPECIAL) || s.proto.bits != vm.protos.object.bits || from.extent().len != 0 {
         return None
     }

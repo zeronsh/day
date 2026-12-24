@@ -8,7 +8,7 @@ use frame.Regs
 use gc.{alloc, barrier_cell}
 use key.Key
 use layout.{
-    ARGUMENTS, ARRAY, Box, Cell, FUNCTION, GLOBAL, Gc, INTERNAL, Link, MODULE_NAMESPACE,
+    ARGUMENTS, ARRAY, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, INTERNAL, Link, MODULE_NAMESPACE,
     NON_EXTENSIBLE, OBJECT, Object, PROTO_CACHED, PROXY, PropEntry, SLOW_ELEMENTS, STRING_OBJECT,
     Shape, TYPED_ARRAY, Text, Thrown, Wrapper
 }
@@ -226,9 +226,34 @@ fn chain_is_silent(mut vm: Vm, o: Gc<Object>) -> bool
     true
 }
 
+fn enumerables_plainly(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
+    fails Thrown
+{
+    vm.object_ready(o)?
+    let entries = vm.shape_of(o).entries()
+    var at = out.extent().len
+    vm.elements_reserve(out, at as usize + entries.len, true)?
+    for e in entries {
+        let key = Key { bits: e.key }
+        if key.is_none() || key.is_symbol() || e.attrs & ENUMERABLE == 0 { continue }
+        out.element_put(at, key.value())
+        at += 1
+    }
+    if at != 0 { out.extent().now().len = at }
+    barrier_cell(mut vm, out.cell())
+}
+
 fn enumerables_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, seen: Gc<Object>?)
     fails Thrown
 {
+    if o.kind() == OBJECT &&
+        !o.has(EXOTIC) &&
+        o.extent().len == 0 &&
+        !o.is_sparse() &&
+        seen is None
+    {
+        return enumerables_plainly(mut vm, o, out)?
+    }
     let keys = own_keys(mut vm, o, STRINGS)?
     for i in 0..keys.extent().len {
         let key = key_in(keys, i)

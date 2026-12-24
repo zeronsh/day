@@ -11,7 +11,8 @@ use layout.{
 use key.Key
 use platform.{memory_clear, memory_copy}
 use shape.{
-    ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE, inline_cap_round, ool_cap, ool_cap_for
+    ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE, inline_cap_round, ool_cap, ool_cap_for,
+    takes_slot
 }
 use space.Row
 use std.cpu.{likely, unlikely}
@@ -66,9 +67,12 @@ impl Gc<Object> {
     @inline
     pub fn slot(self, n: u32) -> Slot {
         let held = self.it().cell.aux as u32
-        if likely(n < held) { return Slot { at: self.bits +% 16 +% n as u64 *% 8 } }
-        Slot { at: self.it().bf as u64 -% 16 -% (n - held) as u64 *% 8 }
+        if likely(n < held) { self.slot_inside(n) } else { self.slot_below(n -% held) }
     }
+    @inline
+    fn slot_inside(self, n: u32) -> Slot { Slot { at: self.bits +% 16 +% n as u64 *% 8 } }
+    @inline
+    fn slot_below(self, n: u32) -> Slot { Slot { at: self.it().bf as u64 -% 16 -% n as u64 *% 8 } }
     @inline
     pub fn is_sparse(self) -> bool { self.extent().cap & SPARSE_CAP != 0 }
     @inline
@@ -388,27 +392,30 @@ impl Vm {
         fails Thrown
     {
         let s = self.shape_of(o)
-        if !s.has(SHAPE_DICTIONARY) && !self.shapes.booting {
-            let slot = s.slots
-            let is_held =
-                slot < s.cell.aux as u32 || ool_cap_for(s, slot) == ool_cap_for(s, slot +% 1)
-            if is_held && self.child_of(s, key, attrs) is Some(next) {
+        if s.has(SHAPE_DICTIONARY) { return self.slot_add_large(o, key, v, attrs)? }
+        if !self.shapes.booting && takes_slot(s, s.slots) {
+            if self.child_of(s, key, attrs) is Some(next) {
+                let slot = s.slots
                 self.set_shape(o, next)
                 o.slot(slot).set(v)
                 return
             }
         }
-        if s.has(SHAPE_DICTIONARY) && !s.has(SHAPE_CACHED) && s.has_table_room() {
-            let slot = s.slots
-            if ool_cap_for(s, slot) == ool_cap_for(s, slot +% 1) {
-                self.dictionary_add(s, key, attrs)
-                self.object_changed(o)
-                barrier_cell(mut self, o.cell())
-                o.slot(slot).set(v)
-                return
-            }
-        }
         self.slot_add_slow(o, key, v, attrs)?
+    }
+    @noinline
+    fn slot_add_large(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8)
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        if s.has(SHAPE_CACHED) || !s.has_table_room() || !takes_slot(s, s.slots) {
+            return self.slot_add_slow(o, key, v, attrs)?
+        }
+        let slot = s.slots
+        self.dictionary_add(s, key, attrs)
+        self.object_changed(o)
+        barrier_cell(mut self, o.cell())
+        o.slot(slot).set(v)
     }
     @noinline
     fn slot_add_slow(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8)

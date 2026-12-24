@@ -132,6 +132,20 @@ pub fn ool_cap_for(s: Gc<Shape>, slots: u32) -> usize {
 }
 
 @inline
+fn is_brim(n: u32) -> bool { n == 0 || (n +% 3 & n +% 2 == 0 && n >= 5) }
+
+@inline
+pub fn takes_slot(s: Gc<Shape>, slot: u32) -> bool {
+    slot < s.cell.aux as u32 || !is_brim(slot -% s.cell.aux as u32)
+}
+
+test "storage grows only at the brim" {
+    for n in 0..200_000u32 {
+        expect is_brim(n) == (ool_cap(n as usize) != ool_cap(n as usize + 1))
+    }
+}
+
+@inline
 pub fn inline_cap_round(cap: usize) -> u8 {
     min((min(cap, INLINE_MOST) + 1) / 2 * 2, INLINE_MOST) as u8
 }
@@ -205,6 +219,16 @@ impl Gc<PropTable> {
             i = (i +% 1) & mask
         }
     }
+    fn note_all(self, n: u32) {
+        if self.it().cap <= LINEAR_MOST { return }
+        let index = self.index()
+        let mask = index.len -% 1
+        for place in 0..n {
+            var i = Key { bits: self.entry(place).key }.hash() as usize & mask
+            while index.read(i) != 0 { i = (i +% 1) & mask }
+            index.write(i, place + 1)
+        }
+    }
     fn note(self, key: Key, place: u32) {
         if self.it().cap <= LINEAR_MOST { return }
         let index = self.index()
@@ -238,9 +262,16 @@ fn table_copy(mut vm: Vm, t: Link<PropTable>, count: u32, least: u32) -> Gc<Prop
     fails Thrown
 {
     let r = table_new(mut vm, least)?
-    if t.get() is Some(old) {
-        for e in old.entries(count) { if e.key != 0 { table_push(mut vm, r, e) } }
+    let Some(old) = t.get() else { return r }
+    var n = 0u32
+    for e in old.entries(count) {
+        if e.key == 0 { continue }
+        r.entry(n).write(e)
+        n += 1
     }
+    r.now().n = n
+    barrier_cell(mut vm, r.cell())
+    r.note_all(n)
     r
 }
 
@@ -465,6 +496,21 @@ impl Vm {
         let d = self.shape_derive(s, NONE, 0)?
         d.now().sflags |= SHAPE_DICTIONARY
         d.now().table = table.link()
+        d
+    }
+    pub fn is_wide_dictionary(self, s: Gc<Shape>) -> bool {
+        s.has(SHAPE_DICTIONARY) &&
+            s.count -| Gc<PropTable>.at(s.table.bits).cell.shape > SHARED_MOST
+    }
+    pub fn dictionary_clone(mut self, s: Gc<Shape>) -> Gc<Shape>
+        fails Thrown
+    {
+        let t = table_copy(mut self, s.table, s.count, s.count + 1)?
+        for i in 0..t.n { t.entry(i).now().slot = i }
+        let d = self.shape_derive(s, NONE, 0)?
+        d.now().table = t.link()
+        d.now().count = t.n
+        d.now().slots = t.n
         d
     }
     @inline
