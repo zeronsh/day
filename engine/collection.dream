@@ -155,13 +155,12 @@ pub fn text_hash(mut vm: Vm, s: Gc<Text>) -> u32
     fails Thrown
 {
     if s.cell.flags & STR_HASHED != 0 { return s.cell.shape }
-    let text = vm.chars(s)?
-    let hash = if text is Wide(units) && is_latin1(units) {
+    var text = vm.chars(s)?
+    if text is Wide(units) && is_latin1(units) {
         let narrow = text_of(mut vm, text)?
-        vm.chars(narrow)?.hash()
-    } else {
-        text.hash()
+        text = vm.chars(narrow)?
     }
+    let hash = text.hash()
     s.now().cell.shape = hash
     s.now().cell.flags |= STR_HASHED
     hash

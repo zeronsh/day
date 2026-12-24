@@ -1,7 +1,9 @@
 use calls.op_call_native
 use frame.Regs
 use interp.{as_double, as_number, from_double, narrowed}
+use layout.{Gc, NativeFunction}
 use math.round
+use quick.{NUMBER_IS_FINITE, NUMBER_IS_NAN, NUMBER_IS_SAFE}
 use step.{go, jump, op}
 use value.Value
 use vm.Vm
@@ -28,6 +30,25 @@ pub fn op_round<const F: usize>() {
         _ => round(x)
     }
     r.set(i.a(), narrowed(y, t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_number_is() {
+    let f = r.above(i.b() as u64 + 4)
+    let (v, native) = (f.get(1), Gc<NativeFunction>.at(f.link(4).bits))
+    if i.c() == 0 { jump! { op_call_native } }
+    let which = native.quick as u8
+    if v.bits & t == 0 || v.bits >= t {
+        r.set(i.a(), Value.bool(v.bits >= t && which != NUMBER_IS_NAN))
+        let pc = pc.on(1)
+        go! {}
+    }
+    let x = as_double(v, t)
+    let most = if which == NUMBER_IS_SAFE { 9007199254740991.0 } else { f64.MAX }
+    let within = x.abs() <= most && (which == NUMBER_IS_FINITE || x.trunc() == x)
+    r.set(i.a(), Value.bool(if which == NUMBER_IS_NAN { x != x } else { within }))
     let pc = pc.on(1)
     go! {}
 }

@@ -7,7 +7,8 @@ use quick_date.{op_date_get, op_date_value}
 use quick_map.{GET, HAS, op_drop, op_find, op_store}
 use quick_function.{op_fn_apply, op_fn_call}
 use quick_math.{
-    CEIL, FLOOR, ROUND, TRUNC, op_abs, op_extremum, op_imul, op_random, op_round, op_sqrt
+    CEIL, FLOOR, ROUND, TRUNC, op_abs, op_extremum, op_imul, op_number_is, op_random, op_round,
+    op_sqrt
 }
 use quick_string.{CHAR, CODE, POINT, op_from_char_code, op_unit}
 use quick_array.{op_array_pop, op_array_push, op_is_array}
@@ -175,6 +176,9 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[MATH_ABS as usize] = Handler { run: op_abs }
     table[MATH_ROUND as usize] = Handler { run: op_round<ROUND> }
     table[MATH_RANDOM as usize] = Handler { run: op_random }
+    for id in NUMBER_IS_FINITE..=NUMBER_IS_SAFE {
+        table[id as usize] = Handler { run: op_number_is }
+    }
     table[MATH_IMUL as usize] = Handler { run: op_imul }
     table[MATH_MAX as usize] = Handler { run: op_extremum<true> }
     table[MATH_MIN as usize] = Handler { run: op_extremum<false> }

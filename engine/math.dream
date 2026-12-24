@@ -13,8 +13,6 @@ const PER_LN2: Two = Two { hi: 1.4426950408889634, lo: 2.0355273740931033e-17 }
 const PER_LN10: Two = Two { hi: 0.4342944819032518, lo: 1.098319650216765e-17 }
 const HALF_PI: Two = Two { hi: 1.5707963267948966, lo: 6.123233995736766e-17 }
 const HALF_PI_REST: f64 = -1.4973849048591698e-33
-const LG2_SHORT: f64 = 0.3010299956640665
-const LG2_REST: f64 = -8.532344317057107e-14
 const LN2_SHORT: f64 = 6.93147180369123816490e-01
 const LN2_REST: f64 = 1.9082149292705877e-10
 const ONE: Two = Two { hi: 1.0 }
@@ -491,21 +489,13 @@ pub fn ln(x: f64) -> f64 {
     ln_part(c, base).one()
 }
 
-@inline
-fn log_by(x: f64, per: Two, short: f64, rest: f64) -> f64 {
-    if !inside(x) { return log_outside(x) }
-    let c = pieces! { x }
-    let l = ln_part(c, c.base)
-    let p = l.hi * per.hi
-    let exact = l.hi.mul_add(per.hi, -p)
-    let low = l.lo.mul_add(per.hi, l.hi.mul_add(per.lo, c.twos.mul_add(rest, exact)))
-    let s = settled(c.twos * short, p)
-    s.hi + (s.lo + low)
+fn log_by(x: f64, per: Two) -> f64 {
+    if inside(x) { log(x, 0.0).times(per).one() } else { log_outside(x) }
 }
 
-pub fn log2(x: f64) -> f64 { log_by(x, PER_LN2, 1.0, 0.0) }
+pub fn log2(x: f64) -> f64 { log_by(x, PER_LN2) }
 
-pub fn log10(x: f64) -> f64 { log_by(x, PER_LN10, LG2_SHORT, LG2_REST) }
+pub fn log10(x: f64) -> f64 { log_by(x, PER_LN10) }
 
 fn log(x: f64, more: f64) -> Two {
     let c = pieces! { x }
