@@ -254,32 +254,32 @@ fn function_bind(mut vm: Vm, this: Value, args: [Value]) -> Value
     let Some(target) = this.object() else { return UNDEFINED }
     let above = prototype_of(mut vm, target)?
     let n = args.len -| 1
+    var length = Value.int(0)
+    var name = vm.empty().value()
+    if target.kind() == SCRIPT && target.has(EXOTIC) {
+        let code = target.to<Function>().code
+        length = Value.int((code.length as usize -| n) as i32)
+        name = code.name
+    } else {
+        let (length_key, name_key) = (vm.names.length, vm.names.name)
+        if vm.get_own(target, length_key)? is Some(_) {
+            let told = vm.get(this, length_key)?
+            if told.is_number() {
+                let left = vm.to_integer(told)? - n as f64
+                if left > 0.0 { length = Value.number(left) }
+            }
+        }
+        name = vm.get(this, name_key)?
+    }
     let b = bound_new(mut vm, above, n)?
     let o = b.to<Object>()
     b.now().target = target.link()
     b.now().this = arg(args, 0)
-    b.now().name = vm.empty()
-    b.now().length = Value.int(0)
+    b.now().name = if name.string() is Some(told) { told } else { vm.empty() }
+    b.now().length = length
     let to = bound_args(b)
     for i in 0..n { to.put(i as u64, args[i + 1]) }
     o.mark(CALLABLE | EXOTIC | (if target.has(CONSTRUCTOR) { CONSTRUCTOR } else { 0 }))
-    if target.kind() == SCRIPT && target.has(EXOTIC) {
-        let code = target.to<Function>().code
-        b.now().length = Value.int((code.length as usize -| n) as i32)
-        if code.name.string() is Some(name) { b.now().name = name }
-        barrier_cell(mut vm, o.cell())
-        return o.value()
-    }
-    let (length_key, name_key) = (vm.names.length, vm.names.name)
-    if vm.get_own(target, length_key)? is Some(_) {
-        let length = vm.get(this, length_key)?
-        if length.is_number() {
-            let left = vm.to_integer(length)? - n as f64
-            b.now().length = Value.number(if left > 0.0 { left } else { 0.0 })
-            barrier_cell(mut vm, o.cell())
-        }
-    }
-    if vm.get(this, name_key)?.string() is Some(name) { b.now().name = name }
     barrier_cell(mut vm, o.cell())
     o.value()
 }

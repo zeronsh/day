@@ -243,6 +243,7 @@ fn enumerables_plainly(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
     barrier_cell(mut vm, out.cell())
 }
 
+@noinline
 fn enumerables_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, seen: Gc<Object>?)
     fails Thrown
 {
@@ -297,8 +298,15 @@ fn visit_open(mut vm: Vm, s: Regs, v: Value)
         to = keys.extent().len
     } else {
         keys = vm.array_new(0)?
-        if (plain || o.kind() == FUNCTION) && chain_is_silent(mut vm, o)? {
-            enumerables_into(mut vm, o, keys, None)?
+        let silent = (plain || o.kind() == FUNCTION) && chain_is_silent(mut vm, o)?
+        let seen = if silent { None } else { Some(vm.object_new(Link.none(), 0)?) }
+        var at = o.link()
+        while at.get() is Some(p) {
+            enumerables_into(mut vm, p, keys, seen)?
+            if silent { break }
+            at = prototype_of(mut vm, p)?
+        }
+        if silent {
             to = keys.extent().len
             while from < to && key_in(keys, from).is_index() { from += 1 }
             let layout = vm.shape_of(o)
@@ -306,13 +314,6 @@ fn visit_open(mut vm: Vm, s: Regs, v: Value)
             if shared {
                 let epoch = cache_epoch(vm)
                 vm.lists[place] = Listed { shape: o.cell.shape, epoch, keys: keys.link() }
-            }
-        } else {
-            let seen = vm.object_new(Link.none(), 0)?
-            var at = o.link()
-            while at.get() is Some(p) {
-                enumerables_into(mut vm, p, keys, Some(seen))?
-                at = prototype_of(mut vm, p)?
             }
         }
     }

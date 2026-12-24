@@ -17,7 +17,7 @@ use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
 use stop.stop_throw
 use step
-use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
+use step.{Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
 use unit.{ARROW, DERIVED}
@@ -347,28 +347,20 @@ fn op_new_first() {
 
 @op
 @noinline
-fn op_new_native() {
-    let f = r.above(i.b() as u64 + 4)
+fn op_new_native() { slow_past! { 1, native_made(mut vm, r.above(i.b() as u64 + 4), i.c()) } }
+
+fn native_made(mut vm: Vm, f: Regs, argc: u16) -> Value
+    fails Thrown
+{
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
-    let argc = i.c() as u64
-    vm.pc = pc
-    vm.base = r.at
-    vm.top = f.above(1 + argc).at
+    vm.top = f.above(1 + argc as u64).at
     vm.callee = native.link()
     let before = vm.new_target
     vm.new_target = f.link(4)
     let run = native.construct
-    let acc = 0.0
-    let made = try run(mut vm, f.link(4), f.above(1).values(argc))
+    let made = try run(mut vm, f.link(4), f.above(1).values(argc as u64))
     vm.new_target = before
-    match made {
-        Ok(v) => {
-            r.set(i.a(), v)
-            let pc = pc.on(1)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    made?
 }
 
 @op

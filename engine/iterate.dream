@@ -437,18 +437,15 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     }
     let set: Gc<Collection> = Gc.at(v.bits)
     let Some(t) = set.table.get() else { return true }
-    if !list_open(mut vm, list, set.size as usize)? { return false }
-    let held = list.extent().len
-    let (from, to) = (Regs { at: set.entries }, Regs { at: list.element(held).at })
-    var n = 0u32
+    let from = Regs { at: set.entries }
+    if t.used -% t.first == set.size {
+        array_extend(mut vm, list, from.above(t.first as u64), set.size)?
+        return true
+    }
     for j in t.first as u64..t.used as u64 {
         let key = from.pick(j)
-        if key == EMPTY || n >= set.size { continue }
-        to.put(n as u64, key)
-        n += 1
+        if key != EMPTY { vm.array_push(list, key)? }
     }
-    if n != 0 { list.extent().now().len = held + n }
-    barrier_cell(mut vm, list.cell())
     true
 }
 

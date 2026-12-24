@@ -64,11 +64,11 @@ fn this_for(mut vm: Vm, code: Gc<Code>, target: Value) -> Value? {
 }
 
 @op
-pub fn op_new_spread<const SUPER: bool>() {
+pub fn op_new_spread() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
     let callee = c.get(0)
-    let target = if SUPER { f.get(0) } else { callee }
+    let target = if i.op_byte() == Op.SuperCallSpread as u8 { f.get(0) } else { callee }
     if callee.bits & m != 0 { jump! { op_call_slow } }
     let cell = callee_of(f).object.cell
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
