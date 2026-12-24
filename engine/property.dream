@@ -1,7 +1,7 @@
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
 use elements.EPOCH_SPENT
-use frame.{Grid, Pc, Regs, Slot, table_of}
+use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of}
 use function.fn_materialize
 use gc.{barrier, barrier_at, gc_remember, tenure}
 use interp.{from_double, op_barrier}
@@ -985,7 +985,7 @@ pub fn op_set_global() {
 
 @inline
 fn is_quick_array(o: Gc<Object>) -> bool {
-    (o.to<u64>().it() >> 32) as u32 & 0x1ff == ARRAY as u32
+    kind_and_flags(o) & 0x1ff == ARRAY as u32
 }
 
 @op
@@ -996,7 +996,7 @@ pub fn get_elem<const COPY: usize>() {
     if !is_quick_array(o) { jump! { op_get_elem_other } }
     let n = x.bits -% t
     if n >= o.extent().len as u64 { jump! { op_get_elem_absent } }
-    let e = Slot { at: o.bf as u64 +% n *% 8 }.get()
+    let e = Regs { at: o.bf as u64 }.pick(n)
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
     r.set(i.a(), e)
     go! {}

@@ -1,4 +1,4 @@
-use frame.{Slot, table_of}
+use frame.{Regs, Slot, table_of}
 use gc.{alloc, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_new, buffer_room}
 use layout.{
     ARGUMENTS, ARRAY, AUX, Arguments, BYTES, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, IS_PROTO,
@@ -37,7 +37,7 @@ pub struct Extent {
 }
 
 @inline
-pub fn nothing() -> usize { table_of(NOTHING).at as usize + 8 }
+pub fn nothing() -> usize { (table_of(NOTHING).at +% 8) as usize }
 
 @inline
 fn within(kind: u8, kinds: u64) -> bool { kinds >> (kind as u32 & 63) & 1 != 0 }
@@ -55,7 +55,9 @@ impl Gc<Object> {
     @inline
     pub fn extent(self) -> Gc<Extent> { Gc.at((self.it().bf -% 8) as u64) }
     @inline
-    pub fn element(self, i: u32) -> Slot { Slot { at: self.it().bf as u64 +% i as u64 *% 8 } }
+    pub fn element(self, i: u32) -> Slot {
+        Slot { at: Regs { at: self.it().bf as u64 }.above(i as u64).at }
+    }
     @inline
     pub fn slot(self, n: u32) -> Slot {
         let held = self.it().cell.aux as u32

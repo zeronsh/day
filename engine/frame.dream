@@ -1,7 +1,7 @@
 @trusted
 
 use bytecode.Ins
-use layout.Gc
+use layout.{Gc, Object}
 use std.intrinsics.{int_to_ptr, size_of, slice_from_raw, slice_ptr}
 use value.Value
 
@@ -17,7 +17,9 @@ impl Regs {
         int_to_ptr<Value>(self.at as usize).add(n as usize).store(v)
     }
     @inline
-    pub fn above(self, n: u64) -> Regs { Regs { at: self.at +% n *% 8 } }
+    pub fn above(self, n: u64) -> Regs {
+        Regs { at: int_to_ptr<Value>(self.at as usize).add(n as usize).address() as u64 }
+    }
     @inline
     pub fn below(self, n: u64) -> Regs { Regs { at: self.at -% n *% 8 } }
     @inline
@@ -46,6 +48,8 @@ impl Pc {
     @inline
     pub fn site(self) -> Ins { self.back(1).ins() }
     @inline
+    pub fn result(self) -> u16 { int_to_ptr<u16>((self.at -% 6) as usize).load() }
+    @inline
     pub fn word(self, n: u64) -> u64 { self.on(n).ins().bits }
     @inline
     pub fn on(self, n: u64) -> Pc { Pc { at: self.at +% n *% 8 } }
@@ -70,6 +74,9 @@ impl Slot {
 
 @inline
 pub fn header(cell: u64) -> u64 { int_to_ptr<u64>(cell as usize).load() }
+
+@inline
+pub fn kind_and_flags(o: Gc<Object>) -> u32 { int_to_ptr<u32>((o.bits +% 4) as usize).load() }
 
 @inline
 pub fn table_of<T>(entries: [T]) -> Table<T> {

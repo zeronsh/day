@@ -56,19 +56,20 @@ fn arguments_fill(f: Regs, from: u64, to: u64) {
 }
 
 @inline
-fn link_call(f: Regs, back: Pc, r: Regs, k: Regs) {
-    f.set_link(3, Value { bits: back.at })
-    f.set_link(2, Value { bits: r.at })
-    f.set_link(1, Value { bits: k.at })
+fn link_call(c: Regs, back: Pc, r: Regs, k: Regs) {
+    c.set(1, Value { bits: back.at })
+    c.set(2, Value { bits: r.at })
+    c.set(3, Value { bits: k.at })
 }
 
 @op
 pub fn op_call<const THIS: bool, const MOVES: bool>() {
     if MOVES { r.set(i.a(), r.get(i.b())) }
     let (i, pc) = if MOVES { (pc.ins(), pc.on(1)) } else { (i, pc) }
-    let f = r.above(i.b() as u64 + 4)
-    let callee = f.link(4)
-    if !THIS { f.set(0, UNDEFINED) }
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let callee = c.get(0)
+    if !THIS { c.set(4, UNDEFINED) }
     if unlikely(callee.bits & m != 0) { jump! { op_call_slow } }
     let function: Gc<Function> = Gc.at(callee.bits)
     if function.object.cell.kind != FUNCTION { jump! { op_call_other } }
@@ -76,8 +77,10 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     let entry = pc.word(0)
     if unlikely(code.entry != entry) { jump! { op_call_miss } }
     if stack_low(vm, f) { jump! { op_call_slow } }
-    let (back, base, k) = (pc, r, code.k)
-    link_call(f, back, base, k)
+    let k = code.k
+    c.set(1, Value { bits: pc.at })
+    c.set(2, Value { bits: r.at })
+    c.set(3, Value { bits: k.at })
     let (pc, r) = (Pc { at: entry & ~m }, f)
     go! {}
 }
@@ -85,7 +88,8 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
 @op
 @noinline
 fn op_call_miss() {
-    let f = r.above(i.b() as u64 + 4)
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
     let code = callee_of(f).code
     let (argc, wanted) = (i.c() as u64, code.nparams as u64)
     if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, f) { jump! { op_call_slow } }
@@ -94,7 +98,7 @@ fn op_call_miss() {
     }
     arguments_fill(f, argc, wanted)
     let (back, base, k) = (pc, r, code.k)
-    link_call(f, back, base, k)
+    link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     go! {}
 }
@@ -210,14 +214,15 @@ fn frame_enter(mut vm: Vm, f: Regs, argc: u64, back: Pc, r: Regs) -> Gc<Code>
     if stack_low(vm, f) { fail too_deep(mut vm) }
     let code = callee_of(f).code
     arguments_fill(f, argc, code.nparams as u64)
-    link_call(f, back, r, code.k)
+    link_call(f.below(4), back, r, code.k)
     code
 }
 
 @op
 pub fn op_new() {
-    let f = r.above(i.b() as u64 + 4)
-    let callee = f.link(4)
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let callee = c.get(0)
     let e: Link<Instance> = Link { bits: pc.word(0) }
     let Some(e) = e.get() else { jump! { op_new_other } }
     if unlikely(e.callee != callee) { jump! { op_new_other } }
@@ -226,10 +231,10 @@ pub fn op_new() {
     let code = function.code
     if unlikely((i.c()) < code.nparams) || stack_low(vm, f) { jump! { op_new_other } }
     let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_slow } }
-    f.set(0, o.value())
+    c.set(4, o.value())
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
-    link_call(f, back, base, k)
+    link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     if pc.ins().op_byte() == Op.ThisSloppy as u8 {
         let pc = pc.on(1)
@@ -251,8 +256,9 @@ fn fresh_this(mut vm: Vm, code: Gc<Code>, pc: Pc, target: Value, m: u64) -> Valu
 @op
 @noinline
 fn op_new_other() {
-    let f = r.above(i.b() as u64 + 4)
-    let callee = f.link(4)
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let callee = c.get(0)
     if callee.bits & m != 0 || callee_of(f).object.cell.kind != FUNCTION || stack_low(vm, f) {
         jump! { op_new_slow }
     }
@@ -262,15 +268,16 @@ fn op_new_other() {
     f.set(0, this)
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
-    link_call(f, back, base, k)
+    link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     go! {}
 }
 
 @op
 pub fn op_super_call() {
-    let f = r.above(i.b() as u64 + 4)
-    let (callee, target) = (f.link(4), f.get(0))
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let (callee, target) = (c.get(0), c.get(4))
     if callee.bits & m != 0 { jump! { op_new_slow } }
     let cell = callee_of(f).object.cell
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_new_slow } }
@@ -280,7 +287,7 @@ pub fn op_super_call() {
     f.set(0, this)
     vm.new_target = target
     let (back, base, k) = (pc, r, code.k)
-    link_call(f, back, base, k)
+    link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     go! {}
 }
@@ -363,7 +370,7 @@ pub fn op_ctor_return() {
     }
     let back = Pc { at: r.link(3).bits }
     let r = Regs { at: r.link(2).bits }
-    r.set(back.site().a(), v)
+    r.set(back.result(), v)
     let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
     go! {}
 }

@@ -157,7 +157,9 @@ pub fn op_new_box() {
 fn box_at(v: Value) -> Gc<Box> { Gc.at(v.bits) }
 
 @inline
-pub fn upvalue(r: Regs, n: u16) -> Value { Slot { at: r.link(4).bits +% 32 +% n as u64 *% 8 }.get() }
+pub fn upvalue(r: Regs, n: u16) -> Value {
+    Regs { at: Regs { at: r.link(4).bits }.above(n as u64).at }.get(4)
+}
 
 @op
 pub fn get_box<const COPY: usize>() {
@@ -496,7 +498,7 @@ pub fn compare<const C: usize>() {
 pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
     let a = r.get(i.a())
     if F == RI {
-        let y = i.sb() as i32
+        let y = i.far_b() as i32
         if likely(a.bits >= t) {
             if holds<C, i32>(low(a), y) != NEGATED {
                 let pc = pc.jump(i.far_c())
@@ -610,7 +612,7 @@ pub fn op_return() {
     let v = r.get(i.a())
     let back = Pc { at: r.link(3).bits }
     let r = Regs { at: r.link(2).bits }
-    r.set(back.site().a(), v)
+    r.set(back.result(), v)
     let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
     go! {}
 }
@@ -619,7 +621,7 @@ pub fn op_return() {
 pub fn op_return_undefined() {
     let back = Pc { at: r.link(3).bits }
     let r = Regs { at: r.link(2).bits }
-    r.set(back.site().a(), UNDEFINED)
+    r.set(back.result(), UNDEFINED)
     let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
     go! {}
 }
