@@ -131,11 +131,17 @@ fn hash_long(bytes: [u8]) -> u32
     finish(bytes.read<u64>(n - 16) ^ seed, bytes.read<u64>(n - 8))
 }
 
+ghost fn lies_in(text: Text, source: usize, kept: usize) -> bool {
+    text.from as usize + text.len as usize <= source ||
+        text.from as usize >= source && text.from as usize + text.len as usize <= source + kept
+}
+
 struct Entry {
     text: Text
     hash: u32
 }
 
+const MOST_NAMES: usize = 0xffff_0000
 const FEWEST_SLOTS: usize = 256
 const FIRST_SHIFT: u32 = 24
 
@@ -145,6 +151,8 @@ pub struct Names {
     entries: Vec<Entry>
     slots: Vec<u64>
     shift: u32
+    invariant slots.len >= FEWEST_SLOTS && shift < 32
+    invariant forall e in entries: lies_in(e.text, source.len, kept.len)
 }
 
 impl Names {
@@ -164,7 +172,20 @@ impl Names {
     @inline
     pub fn count(self) -> usize { self.entries.len + FIRST_OWN as usize }
     @inline
-    pub fn text(self, text: Text) -> [u8] {
+    fn fits(self, text: Text) -> bool
+        ensures result == lies_in(text, self.source.len, self.kept.len)
+    {
+        let (from, len) = (text.from as usize, text.len as usize)
+        from + len <= self.source.len ||
+            from >= self.source.len && from - self.source.len + len <= self.kept.len
+    }
+    @inline
+    pub fn text(self, text: Text) -> [u8] { if self.fits(text) { self.own(text) } else { b"" } }
+    @inline
+    fn own(self, text: Text) -> [u8]
+        requires lies_in(text, self.source.len, self.kept.len)
+        ensures result.len == text.len as usize
+    {
         let (from, len) = (text.from as usize, text.len as usize)
         if from + len <= self.source.len { return self.source[from..from + len] }
         let at = from - self.source.len
@@ -175,7 +196,7 @@ impl Names {
     @inline
     pub fn bytes(self, name: Name) -> [u8] {
         if name.at < FIRST_OWN { return spelling(name.at as usize) }
-        self.text(self.entries[(name.at - FIRST_OWN) as usize].text)
+        self.own(self.entries[(name.at - FIRST_OWN) as usize].text)
     }
     @inline
     pub fn hash(self, name: Name) -> u32 {
@@ -246,7 +267,9 @@ impl Names {
         key.lanes_eq(Simd.load(self.source[from..from + SHORT]) & cover).all()
     }
     @inline
-    fn find(self, bytes: [u8], hash: u32) -> Name? {
+    fn find(self, bytes: [u8], hash: u32) -> Name?
+        ensures result is Some(name) implies self.bytes(name) == bytes
+    {
         let mask = self.slots.len - 1
         var at = (hash >> self.shift) as usize & mask
         loop {
@@ -260,15 +283,23 @@ impl Names {
         }
     }
     @noinline
-    fn same(self, a: Text, b: Text) -> bool { self.text(a) == self.text(b) }
+    fn same(self, a: Text, b: Text) -> bool
+        requires lies_in(a, self.source.len, self.kept.len)
+    {
+        self.own(a) == self.text(b)
+    }
     @noinline
     fn add(mut self, text: Text, hash: u32) -> Name
         needs Alloc
     {
-        if (self.entries.len + LEXED_WORDS) * 2 > self.slots.len { self.grow() }
+        if !self.fits(text) || self.entries.len > MOST_NAMES { return Name {} }
         let name = Name { at: self.entries.len as u32 + FIRST_OWN }
         self.entries.push(Entry { text, hash })
-        self.place(name, hash)
+        if (self.entries.len + LEXED_WORDS) * 2 > self.slots.len {
+            self.grow()
+        } else {
+            self.place(name, hash)
+        }
         name
     }
     @noinline
