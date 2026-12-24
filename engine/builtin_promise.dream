@@ -5,7 +5,8 @@ use function.proto_from
 use gc.{alloc, barrier_cell}
 use iterate.{Iterate, get_method, is_quick, iterate_close, iterate_next, iterate_open}
 use layout.{
-    Capability, Cell, Gc, INTERNAL, Link, Object, PROMISE as PROMISE_KIND, Promise, Reaction, Thrown
+    Capability, Cell, Gc, INTERNAL, Link, Object, PROMISE as PROMISE_KIND, Promise, Reaction,
+    Thrown, Native
 }
 use native.{Member, arg, held, method, native_closure, species, tag}
 use promise.{
@@ -95,16 +96,19 @@ fn finally_throw(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn finally_run<const REJECTED: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
+    finally_ran(mut vm, args, if REJECTED { finally_throw } else { finally_return })?
+}
+
+@noinline
+fn finally_ran(mut vm: Vm, args: [Value], after: Native) -> Value
+    fails Thrown
+{
     let f = held(vm)
     let r = call(mut vm, f.first, UNDEFINED, [])?
     let p = promise_resolve_with(mut vm, f.second, r)?
     let empty = vm.empty()
-    let after = if REJECTED {
-        native_closure(mut vm, empty, 0, finally_throw, arg(args, 0))?
-    } else {
-        native_closure(mut vm, empty, 0, finally_return, arg(args, 0))?
-    }
-    then_invoke(mut vm, p, after.value(), UNDEFINED, 1)?
+    let then = native_closure(mut vm, empty, 0, after, arg(args, 0))?.value()
+    then_invoke(mut vm, p, then, UNDEFINED, 1)?
 }
 
 fn promise_finally(mut vm: Vm, this: Value, args: [Value]) -> Value

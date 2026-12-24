@@ -13,9 +13,18 @@ const JOB_BYTES: usize = 16
 const REJECTED_LEAST: usize = 64
 
 @derive(Eq, Debug)
-pub enum What { Fulfilled, Rejected, Adopt, Callback, Native, Cleanup }
+pub enum What { Fulfilled, Rejected, Callback, Cleanup }
 
-const WHATS: [What; 6] = [Fulfilled, Rejected, Adopt, Callback, Native, Cleanup]
+const WHATS: [What; 4] = [Fulfilled, Rejected, Callback, Cleanup]
+
+@inline
+fn marked_with(cell: u64, what: What) -> u64 { cell / 16 * 16 + what as u64 }
+
+law a_mark_leaves_the_cell_and_the_kind {
+    any cell: u64, what: What
+    cell % 16 == 0 implies
+        marked_with(cell, what) / 16 * 16 == cell && marked_with(cell, what) % 16 == what as u64
+}
 
 pub struct Job {
     marked: u64
@@ -25,7 +34,7 @@ pub struct Job {
 impl Job {
     @inline
     fn of(what: What, cell: Gc<Cell>, arg: Value) -> Job {
-        Job { marked: cell.bits / 16 * 16 + what as u64, arg }
+        Job { marked: marked_with(cell.bits, what), arg }
     }
     @inline
     pub fn bits(self) -> u64 { self.marked }
@@ -107,6 +116,21 @@ impl Jobs {
         self.head = 0
         bytes
     }
+    fn tidy(mut self, settled: static fn(Gc<Cell>) -> bool)
+        ensures self.rejected.len <= old(self.rejected.len)
+    {
+        var kept = 0usize
+        for i in 0..self.rejected.len
+            invariant kept <= i && self.rejected.len == old(self.rejected.len)
+        {
+            let cell = self.rejected.get(i)
+            if settled(Gc.at(cell)) { continue }
+            self.rejected.put(kept, cell)
+            kept += 1
+        }
+        self.rejected.cut(kept)
+        self.tidy_at = max(kept +| kept, REJECTED_LEAST)
+    }
     pub fn free(mut self) {
         row_free(self.ring)
         self.ring = Row.over(8, 0)
@@ -161,18 +185,7 @@ pub fn registry_ready(mut vm: Vm, registry: Gc<Registry>) {
 pub fn rejection_track(mut vm: Vm, promise: Gc<Cell>, settled: static fn(Gc<Cell>) -> bool)
     fails Thrown
 {
-    if vm.jobs.rejected.len >= vm.jobs.tidy_at {
-        var kept = 0usize
-        for i in 0..vm.jobs.rejected.len {
-            if i >= vm.jobs.rejected.len { break }
-            let cell = vm.jobs.rejected.get(i)
-            if settled(Gc.at(cell)) { continue }
-            if kept < vm.jobs.rejected.len { vm.jobs.rejected.put(kept, cell) }
-            kept += 1
-        }
-        vm.jobs.rejected.cut(kept)
-        vm.jobs.tidy_at = max(kept * 2, REJECTED_LEAST)
-    }
+    if vm.jobs.rejected.len >= vm.jobs.tidy_at { vm.jobs.tidy(settled) }
     if !vm.jobs.rejected.push(promise.bits) { fail ran_out(mut vm) }
 }
 
