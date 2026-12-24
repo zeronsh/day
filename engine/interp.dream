@@ -2,7 +2,7 @@ use bytecode.Ins
 use convert.f64_to_int32
 use frame.{Pc, Regs, Slot}
 use gc.gc_remember
-use layout.{BOX, Box, CALLABLE, Function, Gc, OBJECT, STR_ATOM, STRING, BIGINT}
+use layout.{BOX, Box, CALLABLE, Cell, Function, Gc, OBJECT, STR_ATOM, STRING, SYMBOL, BIGINT, Text}
 use slow.{
     op_arith_slow, op_compare_jump_slow, op_compare_slow, op_mod_slow, op_post_step_slow, op_tdz,
     op_this_slow, op_to_text_slow, op_unary_slow, op_new_box_slow
@@ -11,7 +11,7 @@ use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use platform.on_arm
 use step.{give, go, jump, op}
-use value.{EMPTY, NULL, TRUE, UNDEFINED, Value}
+use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 pub const RR: usize = 0
@@ -85,17 +85,21 @@ pub fn narrowed(f: f64, t: u64) -> Value {
     if i as f64 == f && (i != 0 || f.to_bits() == 0) { boxed(t, i) } else { from_double(f, t) }
 }
 
-macro truthy(v: Tokens) -> Code {
-    let (t, m) = (Code.ident("t"), Code.ident("m"))
+macro leap(input: Tokens) -> Code {
+    let (i, pc) = (Code.ident("i"), Code.ident("pc"))
     quote {
-        if $v.bits <= UNDEFINED.bits {
-            $v == TRUE
-        } else if $v.bits >= $t {
-            low($v) != 0
-        } else if $v.bits & $m == 0 {
-            $v.truthy()
+        let $pc = $pc.jump($i.far_bc())
+        go! {}
+    }
+}
+
+macro true_apart(v: Tokens) -> Code {
+    quote {
+        if $v.bits & $(Code.ident("m")) == 0 {
+            let c: Gc<Cell> = Gc.at($v.bits)
+            likely(c.kind >= OBJECT) || c.kind == SYMBOL || c.to<Text>().len != 0
         } else {
-            let f = as_double($v, $t)
+            let f = as_double($v, $(Code.ident("t")))
             f < 0.0 || f > 0.0
         }
     }
@@ -418,8 +422,16 @@ pub fn unary<const U: usize>() {
 @op
 pub fn op_not() {
     let v = r.get(i.b())
-    let yes = truthy! { v }
-    r.set(i.a(), Value.bool(!yes))
+    if v.bits <= UNDEFINED.bits {
+        r.set(i.a(), Value.bool(v != TRUE))
+        go! {}
+    }
+    if v.bits < t {
+        let yes = true_apart! { v }
+        r.set(i.a(), Value.bool(!yes))
+        go! {}
+    }
+    r.set(i.a(), Value.bool(low(v) == 0))
     go! {}
 }
 
@@ -566,12 +578,24 @@ pub const IF_IS_NOT: usize = 5
 @op
 pub fn test_jump<const T: usize>() {
     let v = r.get(i.a())
-    let taken = if T == IF_TRUE {
-        truthy! { v }
-    } else if T == IF_FALSE {
-        let yes = truthy! { v }
-        !yes
-    } else if T == IF_NULLISH {
+    if T == IF_TRUE || T == IF_FALSE {
+        if v == TRUE {
+            if T == IF_TRUE { leap! {} }
+            go! {}
+        }
+        if v.bits <= UNDEFINED.bits {
+            if T == IF_FALSE { leap! {} }
+            go! {}
+        }
+        if v.bits >= t {
+            if (low(v) != 0) == (T == IF_TRUE) { leap! {} }
+            go! {}
+        }
+        let yes = true_apart! { v }
+        if yes == (T == IF_TRUE) { leap! {} }
+        go! {}
+    }
+    let taken = if T == IF_NULLISH {
         v.is_nullish()
     } else if T == IF_NOT_NULLISH {
         !v.is_nullish()
@@ -580,10 +604,7 @@ pub fn test_jump<const T: usize>() {
     } else {
         v.bits != i.x() as u64
     }
-    if taken {
-        let pc = pc.jump(i.far_bc())
-        go! {}
-    }
+    if taken { leap! {} }
     go! {}
 }
 
