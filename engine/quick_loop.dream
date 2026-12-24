@@ -43,11 +43,9 @@ const OUT: u16 = 1
 const LIST: u16 = 2
 const INDEX: u16 = 3
 const LENGTH: u16 = 4
-const THIS: u16 = 5
-const ITEM: u16 = 6
-const FRAME: u16 = 11
+const ITEM: u16 = 5
+const FRAME: u16 = 10
 const CALLEE: u16 = FRAME - 4
-const CODE: u16 = FRAME - 1
 const HEAD: u64 = 3
 const LONGEST: i64 = 1 << 25
 
@@ -58,7 +56,6 @@ fn wanted(how: usize) -> u64 { if how == REDUCE { 4 } else { 3 } }
 fn hand_over(s: Regs, how: usize, at: Value, item: Value) {
     s.set(INDEX, at)
     if how == REDUCE {
-        s.set(FRAME, UNDEFINED)
         s.set(FRAME + 1, s.get(OUT))
         s.set(FRAME + 2, item)
         s.set(FRAME + 3, at)
@@ -66,7 +63,6 @@ fn hand_over(s: Regs, how: usize, at: Value, item: Value) {
         return
     }
     if how == FILTER || how == FIND || how == TYPED_FILTER { s.set(ITEM, item) }
-    s.set(FRAME, s.get(THIS))
     s.set(FRAME + 1, item)
     s.set(FRAME + 2, at)
     s.set(FRAME + 3, s.get(LIST))
@@ -117,7 +113,6 @@ fn loop_step<const HOW: usize>() {
     hand_over(s, HOW, next, item)
     let code = Gc<Function>.at(s.get(CALLEE).bits).code
     let (pc, k) = (code.start, code.k)
-    s.set(CODE, Value { bits: k.at })
     let r = s.above(FRAME as u64)
     if unlikely(code.nparams as u64 > wanted(HOW)) { jump! { op_loop_enter } }
     go! {}
@@ -206,7 +201,6 @@ fn op_loop_seek() {
     match try sought(mut vm, s, i.x() as usize) {
         Ok(true) => {
             let r = s.above(FRAME as u64)
-            r.set_link(1, Value { bits: Gc<Function>.at(r.link(4).bits).code.k.at })
             jump! { op_loop_enter }
         }
         Ok(false) => jump! { op_loop_finish }
@@ -228,7 +222,6 @@ fn op_loop_typed() {
     hand_over(s, i.x() as usize, at, typed_item(view, at.bits as u32, t))
     let r = s.above(FRAME as u64)
     let code = Gc<Function>.at(r.link(4).bits).code
-    s.set(CODE, Value { bits: code.k.at })
     if unlikely(code.nparams as u64 > wanted(i.x() as usize)) { jump! { op_loop_enter } }
     let (pc, k) = (code.start, code.k)
     go! {}
@@ -321,12 +314,15 @@ fn typed_out(mut vm: Vm, view: Gc<TypedArray>, how: usize) -> Value?
     })
 }
 
+fn is_boxed_anew(this: Value) -> bool { !this.is_object() && !this.is_nullish() }
+
 fn begun_typed(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
     fails Thrown
 {
     let f = r.above(i.b() as u64 + 4)
     let argc = i.c() as u64
     let Some(view) = f.get(0).of_kind<TypedArray>(TYPED_ARRAY) else { return false }
+    if how != REDUCE && argc > 1 && is_boxed_anew(f.get(2)) { return false }
     let len = view.count()
     if argc == 0 || view.reads == SLOWLY || view.is(TRACKING) || len == 0 || len > LONGEST {
         return false
@@ -360,7 +356,6 @@ fn begun_typed(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bo
 fn laid_out(i: Ins, pc: Pc, r: Regs, s: Regs, how: usize, at: Value, item: Value) {
     let f = r.above(i.b() as u64 + 4)
     s.set(LIST, f.get(0))
-    s.set(THIS, if i.c() > 1 { f.get(2) } else { UNDEFINED })
     s.set(ITEM, EMPTY)
     s.set(RESULT, UNDEFINED)
     let to = ((s.at -% r.at) / 8) as u16
@@ -369,6 +364,7 @@ fn laid_out(i: Ins, pc: Pc, r: Regs, s: Regs, how: usize, at: Value, item: Value
     s.set_link(2, Value { bits: pc.at })
     s.set_link(1, Value { bits: Ins.of(Op.LoopStep, to, 0, 0, how as u8).bits })
     let frame = s.above(FRAME as u64)
+    frame.set(0, if i.c() > 1 && how != REDUCE { f.get(2) } else { UNDEFINED })
     frame.set_link(4, f.get(1))
     frame.set_link(3, Value { bits: s.below(2).at })
     frame.set_link(2, Value { bits: r.at })
@@ -382,6 +378,7 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
     let f = r.above(i.b() as u64 + 4)
     let (argc, list) = (i.c() as u64, f.get(0))
     let Some(o) = list.of_kind<Object>(ARRAY) else { return false }
+    if how != REDUCE && argc > 1 && is_boxed_anew(f.get(2)) { return false }
     if argc == 0 || o.has(SLOW_ELEMENTS) || o.count() == 0 || o.count() > LONGEST { return false }
     let Some(callee) = f.get(1).of_kind<Object>(FUNCTION) else { return false }
     if callee.has(CLASS_CTOR) || stack_low(vm, top.above(HEAD + FRAME as u64)) { return false }

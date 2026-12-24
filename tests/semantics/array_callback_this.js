@@ -1,0 +1,18 @@
+let seen=[];
+[1,2,3].forEach(function(x){seen.push(typeof this,this===globalThis)});
+[1,2,3].forEach(function(x){"use strict";seen.push(this)},7);
+let boxes=new Set();[1,2,3].forEach(function(x){boxes.add(this);this.n=(this.n||0)+1;seen.push(this.n)},7);seen.push(boxes.size);
+[1,2,3].map(function(x){"use strict";seen.push(this===null)},null);
+[1,2,3].map(function(x){seen.push(this===globalThis)},null);
+let o={};[1,2,3].filter(function(x){seen.push(this===o)},o);
+[1,2,3].some(function(x){"use strict";seen.push(this)},"t");
+[1,2,3].every(function(x){return typeof this==="object"},Symbol.iterator);
+[1,2,3].reduce(function(a,x){"use strict";seen.push(this);return x},0);
+[1,2,3].find(function(a,b,c){a=9;b=8;c=7;var d=1;seen.push(a+b+c+d,arguments.length,arguments[0])});
+new Uint8Array([1,2]).map(function(x){"use strict";seen.push(this);return x},5);
+new Uint8Array([1,2]).forEach(function(x){seen.push(this===globalThis)});
+seen.push(...[1,2].flatMap(function(x){return [this.a,x]},{a:4}));
+[1,2,3].forEach(x=>seen.push(typeof this),5);
+[3,4].forEach(function f(x){if(x==3)[1,2].forEach(f,o);seen.push(this===o)},o);
+function lazy(x){return x*2} seen.push([1,2,3].map(lazy)+"");
+print(seen.map(String).join());

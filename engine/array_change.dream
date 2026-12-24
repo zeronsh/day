@@ -156,6 +156,7 @@ pub fn array_pop(mut vm: Vm, this: Value, args: [Value]) -> Value
     v
 }
 
+@noinline
 fn move_one(mut vm: Vm, o: Gc<Object>, from: i64, to: i64) -> bool
     fails Thrown
 {
@@ -252,18 +253,13 @@ pub fn array_unshift(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.long(len +| n)
 }
 
-pub fn array_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+@noinline
+fn copied_out(mut vm: Vm, o: Gc<Object>, start: i64, count: i64) -> Made
     fails Thrown
+    requires start >= 0 && count >= 0
 {
-    let (o, len) = vm.receiver(this)?
-    let start = vm.relative(arg(args, 0), len, 0)?
-    let end = vm.relative(arg(args, 1), len, len)?
-    let count = max(end - start, 0)
-    let counted = o.kind() == ARRAY || o.kind() == ARGUMENTS
-    if counted && o.is_dense() && vm.species_untouched(o)? && vm.bare_above(o) && end <= o.count() {
-        return vm.array_of(o.part(start, start + count))?.value()
-    }
     let made = vm.species_create(o, count)?
+    let end = start +| count
     var holes = Holes {}
     var k = start
     while k < end
@@ -278,6 +274,21 @@ pub fn array_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
         k += 1
     }
     made.settle(mut vm, count)?
+    made
+}
+
+pub fn array_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    let start = vm.relative(arg(args, 0), len, 0)?
+    let end = vm.relative(arg(args, 1), len, len)?
+    let count = max(end - start, 0)
+    let counted = o.kind() == ARRAY || o.kind() == ARGUMENTS
+    if counted && o.is_dense() && vm.species_untouched(o)? && vm.bare_above(o) && end <= o.count() {
+        return vm.array_of(o.part(start, start + count))?.value()
+    }
+    let made = copied_out(mut vm, o, start, count)?
     made.a.value()
 }
 
@@ -338,22 +349,8 @@ pub fn array_splice(mut vm: Vm, this: Value, args: [Value]) -> Value
         splice_dense(mut vm, o, start, removed, items)?
         return out.value()
     }
-    let made = vm.species_create(o, removed)?
+    let made = copied_out(mut vm, o, start, removed)?
     let stop = start + removed
-    var holes = Holes {}
-    var k = start
-    while k < stop
-        invariant k >= 0
-    {
-        let v = vm.element_seen(o, k)?
-        if v == EMPTY {
-            k = holes.skip(mut vm, o, k, stop)?
-        } else {
-            made.store(mut vm, k - start, v)?
-        }
-        k += 1
-    }
-    made.settle(mut vm, removed)?
     let to = start +| inserted
     if inserted < removed {
         move_range(mut vm, o, stop, to, len - stop, false)?
