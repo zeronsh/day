@@ -143,13 +143,18 @@ fn prototype_made(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
 pub fn bound_new(mut vm: Vm, above: Link<Object>, args: usize) -> Gc<Bound>
     fails Thrown
 {
-    if vm.functions.bound.from != above.bits || vm.functions.bound.to.is_none() {
+    let shape = if vm.functions.bound.from == above.bits &&
+        vm.functions.bound.to.get() is Some(known)
+    {
+        known
+    } else {
         let s = vm.shape_root(above, BOUND_FUNCTION, 0)?
         vm.functions.bound = Known { from: above.bits, to: s.link() }
+        s
     }
     let b = alloc(mut vm, BOUND_BYTES as usize + args * 8, BOUND_FUNCTION)?.to<Bound>()
     let o = b.to<Object>()
-    vm.adopt_header(o, Gc.at(vm.functions.bound.to.bits))
+    vm.adopt_header(o, shape)
     o.now().bf = nothing()
     b.now().n_args = args as u64
     b

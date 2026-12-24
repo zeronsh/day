@@ -24,6 +24,7 @@ use builtin_typed
 use builtin_weak
 
 use elements.nothing
+use function.bound_new
 use gc.collect
 use known.KNOWN
 use layout.{
@@ -33,6 +34,7 @@ use layout.{
 }
 use member_table.{GLOBAL_LIST, SPACE_NAMES, TITLES, Title, list_put, listed}
 use native.{Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt}
+use platform.stack_wipe
 use protos
 use protos.PROTOS
 use shape.{CONFIGURABLE, HIDDEN, ool_cap_for}
@@ -713,5 +715,30 @@ test "an object that grew old before it had a shape tells of what it is given"(s
         let is_told = vm.heap.remembered.row.items(0, vm.heap.remembered.len).contains(o.bits)
         expect !vm.heap.is_marked(o.bits) || o.cell.gc & GC_BLACK != 0 || is_told
     }
+    vm.close()
+}
+
+@noinline
+fn seen_above(mut vm: Vm) -> u64
+    fails Thrown
+{
+    let above = vm.object_new(vm.protos.object)?
+    let o = vm.object_new(above.link())?
+    vm.put(o, vm.names.name, o.value(), 7)?
+    let _ = vm.plan_of(o)?
+    let _ = bound_new(mut vm, above.link(), 0)?
+    ~above.bits
+}
+
+test "what is kept to write and to bind faster holds no object" {
+    var vm = vm_new() else { return }
+    if try realm_open(mut vm) is Err(_) { panic("no realm") }
+    var hidden = [0u64; 4]
+    for i in 0..4 { hidden[i] = seen_above(mut vm) catch { _ => panic("no memory") } }
+    let _ = stack_wipe<4096>()
+    collect(mut vm)
+    collect(mut vm)
+    let left = hidden.iter().filter(|at| vm.heap.is_marked(~at)).count()
+    expect left <= 1
     vm.close()
 }

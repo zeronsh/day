@@ -1,5 +1,6 @@
 use cache.{caches_drop_dead, instances_drop_dead}
 use embed.embed_mark
+use function.FunctionShapes
 use heap.Heap
 use jobs.jobs_mark
 use json_node.Nodes
@@ -20,7 +21,11 @@ const CHUNK: u64 = 4096
 pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full {
         vm.atoms.wide = [Link.none(); 128]
-        if first { vm.regexps.age() }
+        if first {
+            vm.regexps.age()
+            vm.writers = Writers {}
+            vm.functions = FunctionShapes {}
+        }
     }
     jobs_mark(mut vm.heap, mut vm.jobs, first)
     embed_mark(mut vm.heap, vm.embed)
