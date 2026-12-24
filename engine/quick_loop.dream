@@ -151,13 +151,13 @@ fn op_loop_slow() {
     let v = s.get(0)
     let out: Gc<Object> = Gc.at(s.get(OUT).bits)
     let acc = 0.0
-    if i.x() as usize == MAP {
+    if pc.extra(i) as usize == MAP {
         let slot = out.element(s.get(INDEX).bits as u32)
         barrier_at(mut vm, out.cell(), slot.at, v)
         jump! { op_loop_seek }
     }
     var yes = v.truthy()
-    if yes && i.x() as usize == FILTER {
+    if yes && pc.extra(i) as usize == FILTER {
         loop_sync(mut vm, s, r)
         if try vm.array_push(out, s.get(ITEM)) is Err(_) { jump! { op_unwind } }
         yes = false
@@ -198,7 +198,7 @@ fn op_loop_seek() {
     if Gc<Object>.at(s.get(LIST).bits).kind() == TYPED_ARRAY { jump! { op_loop_typed } }
     loop_sync(mut vm, s, r)
     let acc = 0.0
-    match try sought(mut vm, s, i.x() as usize) {
+    match try sought(mut vm, s, pc.extra(i) as usize) {
         Ok(true) => {
             let r = s.above(FRAME as u64)
             jump! { op_loop_enter }
@@ -215,14 +215,14 @@ fn op_loop_typed() {
     let view: Gc<TypedArray> = Gc.at(s.get(LIST).bits)
     let at = Value { bits: s.get(INDEX).bits +% 1 }
     if at == s.get(LENGTH) {
-        if i.x() as usize == TYPED_FILTER { jump! { op_typed_filtered } }
+        if pc.extra(i) as usize == TYPED_FILTER { jump! { op_typed_filtered } }
         s.set(RESULT, s.get(OUT))
         jump! { op_loop_finish }
     }
-    hand_over(s, i.x() as usize, at, typed_item(view, at.bits as u32, t))
+    hand_over(s, pc.extra(i) as usize, at, typed_item(view, at.bits as u32, t))
     let r = s.above(FRAME as u64)
     let code = Gc<Function>.at(r.link(4).bits).code
-    if unlikely(code.nparams as u64 > wanted(i.x() as usize)) { jump! { op_loop_enter } }
+    if unlikely(code.nparams as u64 > wanted(pc.extra(i) as usize)) { jump! { op_loop_enter } }
     let (pc, k) = (code.start, code.k)
     go! {}
 }
@@ -383,11 +383,11 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize, typed: bool
 @op
 @noinline
 pub fn op_loop_start() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let quick = Gc<NativeFunction>.at(f.link(4).bits).quick
     vm.pc = pc
     vm.base = r.at
-    vm.top = f.above(1 + i.c() as u64).at
+    vm.top = f.above(1 + pc.third(i) as u64).at
     let top = r.above(k.link(1).bits / 8)
     let acc = 0.0
     let how = if quick == ARRAY_FLAT_MAP as u16 {
@@ -426,5 +426,5 @@ const STEPS: [Handler; HOWS] = [
 
 @op
 pub fn op_loop_step() {
-    become table_of<Handler>(STEPS).entry(i.x() as u64).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+    become table_of<Handler>(STEPS).entry(pc.extra(i) as u64).run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }

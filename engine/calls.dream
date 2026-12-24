@@ -112,7 +112,7 @@ pub fn link_call(c: Regs, back: Pc, r: Regs, k: Regs) {
 
 @op
 pub fn op_call<const THIS: bool, const MOVES: bool>() {
-    if MOVES { r.set(i.a(), r.get(i.b())) }
+    if MOVES { r.set(i.target(), r.get(pc.second(i))) }
     let (i, pc) = if MOVES { (pc.ins(), pc.on(1)) } else { (i, pc) }
     let c = r.above(i.b() as u64)
     let f = c.above(4)
@@ -143,10 +143,10 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
 @op
 @cold
 fn op_call_miss() {
-    let c = r.above(i.b() as u64)
+    let c = r.above(pc.second(i) as u64)
     let f = c.above(4)
     let code = callee_of(f).code
-    let (argc, wanted) = (i.c() as u64, code.nparams as u64)
+    let (argc, wanted) = (pc.third(i) as u64, code.nparams as u64)
     if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, f) { jump! { op_call_slow } }
     if argc >= wanted {
         if wanted < PARAMETERS_MOST as u64 { pc.put(0, code.entry) }
@@ -161,7 +161,7 @@ fn op_call_miss() {
 @op
 @noinline
 fn op_call_other() {
-    let native: Gc<NativeFunction> = Gc.at(r.above(i.b() as u64).get(0).bits)
+    let native: Gc<NativeFunction> = Gc.at(r.above(pc.second(i) as u64).get(0).bits)
     let kind = native.object.cell.kind
     if kind == BOUND_FUNCTION { jump! { op_call_bound } }
     if kind != NATIVE_FUNCTION { jump! { op_call_slow } }
@@ -172,7 +172,7 @@ fn op_call_other() {
 @op
 @noinline
 pub fn op_call_quick() {
-    let native: Gc<NativeFunction> = Gc.at(r.above(i.b() as u64).get(0).bits)
+    let native: Gc<NativeFunction> = Gc.at(r.above(pc.second(i) as u64).get(0).bits)
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
@@ -214,7 +214,7 @@ enum Entered {
 @cold
 pub fn op_call_slow() {
     sync(mut vm, pc, r, k)
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let acc = 0.0
     match try enter_any(mut vm, i, pc, r, f) {
         Ok(Script(pc, k)) => {
@@ -222,7 +222,7 @@ pub fn op_call_slow() {
             go! {}
         }
         Ok(Done(v)) => {
-            r.set(i.a(), v)
+            r.set(i.target(), v)
             let pc = pc.on(1)
             go! {}
         }
@@ -317,7 +317,7 @@ fn fresh_this(mut vm: Vm, code: Gc<Code>, pc: Pc, target: Value, m: u64) -> Valu
 @op
 @cold
 fn op_new_other() {
-    let c = r.above(i.b() as u64)
+    let c = r.above(pc.second(i) as u64)
     let f = c.above(4)
     let callee = c.get(0)
     if callee.bits & m != 0 { jump! { op_call_slow } }
@@ -327,7 +327,7 @@ fn op_new_other() {
         jump! { op_call_slow }
     }
     let code = callee_of(f).code
-    if code.flags & DERIVED == 0 || i.c() < code.nparams { jump! { op_new_first } }
+    if code.flags & DERIVED == 0 || pc.third(i) < code.nparams { jump! { op_new_first } }
     f.set(0, EMPTY)
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
@@ -339,12 +339,12 @@ fn op_new_other() {
 @op
 @cold
 fn op_new_first() {
-    let c = r.above(i.b() as u64)
+    let c = r.above(pc.second(i) as u64)
     let f = c.above(4)
     let callee = c.get(0)
     let code = callee_of(f).code
     let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_call_slow } }
-    arguments_fill(f, i.c() as u64, code.nparams as u64)
+    arguments_fill(f, pc.third(i) as u64, code.nparams as u64)
     f.set(0, this)
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
@@ -355,7 +355,7 @@ fn op_new_first() {
 
 @op
 @noinline
-fn op_new_native() { slow_past! { 1, native_made(mut vm, r.above(i.b() as u64 + 4), i.c()) } }
+fn op_new_native() { slow_past! { 1, native_made(mut vm, r.above(pc.second(i) as u64 + 4), pc.third(i)) } }
 
 fn native_made(mut vm: Vm, f: Regs, argc: u16) -> Value
     fails Thrown
@@ -373,14 +373,14 @@ fn native_made(mut vm: Vm, f: Regs, argc: u16) -> Value
 
 @op
 pub fn op_super_call() {
-    let c = r.above(i.b() as u64)
+    let c = r.above(pc.second(i) as u64)
     let f = c.above(4)
     let (callee, target) = (c.get(0), c.get(4))
     if callee.bits & m != 0 { jump! { op_call_slow } }
     let cell = callee_of(f).object.cell
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
     let code = callee_of(f).code
-    if (i.c()) < code.nparams || stack_low(vm, f) { jump! { op_call_slow } }
+    if (pc.third(i)) < code.nparams || stack_low(vm, f) { jump! { op_call_slow } }
     if code.flags & DERIVED != 0 {
         f.set(0, EMPTY)
     } else {
@@ -402,7 +402,7 @@ pub fn op_super_call() {
 @op
 @cold
 fn op_super_first() {
-    let target = r.get(i.b() + 4)
+    let target = r.get(pc.second(i) + 4)
     if !target.is_script_function() || !instance_nearer(vm, Gc.at(target.bits)) {
         jump! { op_call_slow }
     }
@@ -442,11 +442,11 @@ pub fn op_new_result() {
 
 @op
 pub fn op_super_ctor() {
-    let above = match r.get(i.b()).object() {
+    let above = match r.get(pc.second(i)).object() {
         Some(o) => vm.proto_of(o)
         None => Link.none()
     }
-    r.set(i.a(), if above.is_none() { NULL } else { Value { bits: above.bits } })
+    r.set(i.target(), if above.is_none() { NULL } else { Value { bits: above.bits } })
     go! {}
 }
 
@@ -454,16 +454,16 @@ pub fn op_super_ctor() {
 pub fn op_new_target() {
     let site = Pc { at: r.link(3).bits }.site()
     let made = site.op() is Some(New | NewSpread | SuperCall | SuperCallSpread)
-    r.set(i.a(), if made { vm.new_target } else { UNDEFINED })
+    r.set(i.target(), if made { vm.new_target } else { UNDEFINED })
     go! {}
 }
 
 @op
 pub fn op_ctor_return() {
-    var v = r.get(i.a())
+    var v = r.get(pc.first(i))
     if !v.is_object() {
-        if v != UNDEFINED || !r.get(i.b()).is_object() { jump! { op_ctor_return_wrong } }
-        v = r.get(i.b())
+        if v != UNDEFINED || !r.get(pc.second(i)).is_object() { jump! { op_ctor_return_wrong } }
+        v = r.get(pc.second(i))
     }
     let back = Pc { at: r.link(3).bits }
     let r = Regs { at: r.link(2).bits }
@@ -477,7 +477,7 @@ pub fn op_ctor_return() {
 @noinline
 fn op_ctor_return_wrong() {
     sync(mut vm, pc, r, k)
-    if r.get(i.a()) != UNDEFINED {
+    if r.get(pc.first(i)) != UNDEFINED {
         let _ = type_error(mut vm, "Derived constructors may only return object or undefined")
     } else {
         let _ = reference_error(
@@ -490,7 +490,7 @@ fn op_ctor_return_wrong() {
 
 @op
 pub fn op_throw() {
-    vm.exception = r.get(i.a())
+    vm.exception = r.get(pc.first(i))
     sync(mut vm, pc, r, k)
     jump! { op_unwind }
 }
@@ -793,7 +793,7 @@ pub fn op_closure() {
         jump! { op_closure_slow }
     }
     closure_fill(f.to(), code, parent, r)
-    r.set(i.a(), f.value())
+    r.set(i.target(), f.value())
     go! {}
 }
 

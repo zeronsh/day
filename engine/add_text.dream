@@ -53,11 +53,11 @@ pub const HEADS: u64 = 0xff | FORM as u64 << 8
 pub fn op_add_text() {
     let form = i.op_byte() as usize / 16
     let (a, b) = if form == RR {
-        (r.get(i.b()), r.get(i.c()))
+        (r.get(pc.second(i)), r.get(pc.third(i)))
     } else if form == RK {
-        (r.get(i.b()), k.get(i.c()))
+        (r.get(pc.second(i)), k.get(pc.third(i)))
     } else {
-        (k.get(i.c()), r.get(i.b()))
+        (k.get(pc.third(i)), r.get(pc.second(i)))
     }
     if (a.bits | b.bits) & m != 0 { jump! { op_add_number } }
     if word_at(b.bits) >> 32 & HEADS != LEAF_HEAD { jump! { op_add_texts } }
@@ -74,7 +74,7 @@ pub fn op_add_text() {
         put_before(end, u)
         put_before(end -% more as u64, s)
         narrow_head(cell.to(), n as u32)
-        r.set(i.a(), cell.value())
+        r.set(i.target(), cell.value())
         go! {}
     }
     if kind != SLICED || more == 0 { jump! { op_add_texts } }
@@ -90,7 +90,7 @@ pub fn op_add_text() {
     put_word(cell.bits +% 8, (s.len +% more) as u64 | NO_INDEX as u64 << 32)
     put_word(cell.bits +% 16, held.bits)
     put_word(cell.bits +% 24, whole.start)
-    r.set(i.a(), cell.value())
+    r.set(i.target(), cell.value())
     go! {}
 }
 
@@ -99,11 +99,11 @@ pub fn op_add_text() {
 fn op_add_texts() {
     let form = i.op_byte() as usize / 16
     let (a, b) = if form == RR {
-        (r.get(i.b()), r.get(i.c()))
+        (r.get(pc.second(i)), r.get(pc.third(i)))
     } else if form == RK {
-        (r.get(i.b()), k.get(i.c()))
+        (r.get(pc.second(i)), k.get(pc.third(i)))
     } else {
-        (k.get(i.c()), r.get(i.b()))
+        (k.get(pc.third(i)), r.get(pc.second(i)))
     }
     let both = word_at(a.bits) << 16 & HEADS << 48 | word_at(b.bits) >> 32 & HEADS
     let (s, u): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
@@ -118,7 +118,7 @@ fn op_add_texts() {
     put_all_before(end -% 16, u)
     put_all_before(end -% 16 -% u.len as u64, s)
     narrow_head(cell.to(), n as u32)
-    r.set(i.a(), cell.value())
+    r.set(i.target(), cell.value())
     go! {}
 }
 
@@ -161,7 +161,7 @@ pub fn op_add_number() {
         put_word(cell.bits +% 8, (s.text.len +% more) as u64 | NO_INDEX as u64 << 32)
         put_word(cell.bits +% 16, held.bits)
         put_word(cell.bits +% 24, s.start)
-        r.set(i.a(), cell.value())
+        r.set(i.target(), cell.value())
         go! {}
     }
     let n = piece_len(a, t, m) + more
@@ -173,6 +173,6 @@ pub fn op_add_number() {
     put_piece(end, b, t)
     put_piece(end -% more as u64, a, t)
     narrow_head(cell.to(), n)
-    r.set(i.a(), cell.value())
+    r.set(i.target(), cell.value())
     go! {}
 }

@@ -88,7 +88,7 @@ macro word_of(key: Tokens) -> Code {
 @op
 @noinline
 fn op_text_hash() {
-    let s: Gc<Text> = Gc.at(r.pick(i.b() as u64 + 5).bits)
+    let s: Gc<Text> = Gc.at(r.pick(pc.second(i) as u64 + 5).bits)
     if !is_short(s) || s.cell.flags & STR_HASHED != 0 { jump! { op_call_instead } }
     s.now().cell.shape = short_hash(s)
     s.now().cell.flags |= STR_HASHED
@@ -99,7 +99,7 @@ fn op_text_hash() {
 @noinline
 fn op_text_known() {
     let entry = k
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let there: Gc<Text> = Gc.at(entry.get(0).bits)
     let s: Gc<Text> = Gc.at(f.get(1).bits)
     if (there.bits | s.bits) & m != 0 { jump! { op_text_other } }
@@ -119,9 +119,9 @@ fn op_text_known() {
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
     let quick = native.quick as u8
     if quick == MAP_GET {
-        r.set(i.a(), entry.get(1))
+        r.set(i.target(), entry.get(1))
     } else if quick == MAP_HAS || quick == SET_HAS {
-        r.set(i.a(), TRUE)
+        r.set(i.target(), TRUE)
     } else if quick == MAP_SET {
         jump! { op_entry_kept<true> }
     } else if quick == SET_ADD {
@@ -156,7 +156,7 @@ fn op_entry_barrier() {
 @noinline
 fn op_grow() {
     sync(mut vm, pc, r, k)
-    let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
+    let c: Gc<Collection> = Gc.at(r.pick(pc.second(i) as u64 + 4).bits)
     let acc = 0.0
     if try grow(mut vm, c) is Err(_) { jump! { op_unwind } }
     jump! { op_call_quick }
@@ -164,9 +164,9 @@ fn op_grow() {
 
 @op
 pub fn op_find<const KIND: u8, const WHAT: u8>() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
-    if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_instead } }
+    if pc.third(i) == 0 || !is_kind(this, m, KIND) { jump! { op_call_instead } }
     if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_instead } }
     let word = if is_weak(KIND) { key.bits } else { word_of! { key } }
     if word == FRESH_TEXT { jump! { op_text_hash } }
@@ -183,7 +183,7 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
             let there = word_at(entry)
             if likely(there == key.bits) {
-                r.set(i.a(), if WHAT == GET { Value { bits: word_at(entry +% 8) } } else { TRUE })
+                r.set(i.target(), if WHAT == GET { Value { bits: word_at(entry +% 8) } } else { TRUE })
                 let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
                 go! {}
             }
@@ -206,7 +206,7 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
 fn op_entry_new<const PAIRS: bool>() {
     let (at, tag) = (k.at, t as u32)
     let (k, t) = (Regs { at: r.link(1).bits }, TAG_INT)
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
     let c: Gc<Collection> = Gc.at(this.bits)
     let table = c.held()
@@ -219,7 +219,7 @@ fn op_entry_new<const PAIRS: bool>() {
     table.now().used = used +% 1
     c.now().size +%= 1
     if key.is_string() { table.now().content = true }
-    r.set(i.a(), this)
+    r.set(i.target(), this)
     let pc = pc.on(1)
     if unlikely(c.object.cell.gc & GC_BLACK != 0) {
         let (i, k) = (Ins { bits: this.bits }, Regs { at: entry })
@@ -231,10 +231,10 @@ fn op_entry_new<const PAIRS: bool>() {
 @op
 @noinline
 fn op_entry_kept<const PAIRS: bool>() {
-    let (entry, f) = (k, r.above(i.b() as u64 + 4))
+    let (entry, f) = (k, r.above(pc.second(i) as u64 + 4))
     let (this, k) = (f.get(0), Regs { at: r.link(1).bits })
     if PAIRS { entry.set(1, f.get(2)) }
-    r.set(i.a(), this)
+    r.set(i.target(), this)
     let pc = pc.on(1)
     if PAIRS && unlikely(Gc<Cell>.at(this.bits).gc & GC_BLACK != 0) {
         let (i, k) = (Ins { bits: this.bits }, entry)
@@ -245,10 +245,10 @@ fn op_entry_kept<const PAIRS: bool>() {
 
 @op
 pub fn op_store<const KIND: u8>() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
     let argc = if has_pairs(KIND) { 2 } else { 1 }
-    if i.c() < argc || !is_kind(this, m, KIND) { jump! { op_call_instead } }
+    if pc.third(i) < argc || !is_kind(this, m, KIND) { jump! { op_call_instead } }
     if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_instead } }
     let word = if is_weak(KIND) { key.bits } else { word_of! { key } }
     if word == FRESH_TEXT { jump! { op_text_hash } }
@@ -288,20 +288,20 @@ pub fn op_store<const KIND: u8>() {
 fn op_entry_gone() {
     let found = Found { entry: k.at, slot: t }
     let (k, t) = (Regs { at: r.link(1).bits }, TAG_INT)
-    let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
+    let c: Gc<Collection> = Gc.at(r.pick(pc.second(i) as u64 + 4).bits)
     let cap = c.held().cap
     if cap > 16 && c.size <= cap / 8 { jump! { op_call_instead } }
     drop_entry(c, found)
-    r.set(i.a(), TRUE)
+    r.set(i.target(), TRUE)
     let pc = pc.on(1)
     go! {}
 }
 
 @op
 pub fn op_drop<const KIND: u8>() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
-    if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_instead } }
+    if pc.third(i) == 0 || !is_kind(this, m, KIND) { jump! { op_call_instead } }
     let word = word_of! { key }
     if word == FRESH_TEXT { jump! { op_text_hash } }
     if word == NATIVE { jump! { op_call_instead } }
@@ -326,7 +326,7 @@ pub fn op_drop<const KIND: u8>() {
             }
         }
         if slot == 0 {
-            r.set(i.a(), FALSE)
+            r.set(i.target(), FALSE)
             let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
             go! {}
         }

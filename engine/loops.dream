@@ -46,11 +46,11 @@ fn finish(s: Regs) {
 @op
 pub fn op_get_iter() {
     let v = r.get(pc.second(i))
-    if unlikely(i.x() != 0) || unlikely(v.bits & m != 0) { jump! { op_get_iter_slow } }
+    if unlikely(pc.extra(i) != 0) || unlikely(v.bits & m != 0) { jump! { op_get_iter_slow } }
     if unlikely(shape_in(v) != vm.iteration.array_shape) || unlikely(!vm.iteration.holds(vm.proto_epoch)) {
         jump! { op_get_iter_slow }
     }
-    let s = r.above(i.a() as u64)
+    let s = r.above(pc.first(i) as u64)
     s.put(0, v)
     s.put(1, EMPTY)
     s.put(2, Value { bits: t })
@@ -123,7 +123,7 @@ fn entry_item(mut vm: Vm, it: Gc<Cursor>, entry: Regs) -> Value {
 @op
 @cold
 fn op_iterate_other() {
-    let next = r.above(i.b() as u64).get(1)
+    let next = r.above(pc.second(i) as u64).get(1)
     if next.bits < t { jump! { op_iterate_call } }
     let handler = table_of<Handler>(ITERATES).entry(next.bits as u32 as u64 % KINDS as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
@@ -197,7 +197,7 @@ fn op_iterate_array() {
 @op
 @noinline
 fn op_iterate_call() {
-    let s = r.above(i.b() as u64)
+    let s = r.above(pc.second(i) as u64)
     let next = s.get(1)
     if s.get(0) == EMPTY { jump! { op_iter_next_slow } }
     let Some(f) = next.of_kind<Function>(FUNCTION) else { jump! { op_iter_next_slow } }
@@ -312,7 +312,7 @@ fn held_by(s: Regs) -> Iterate {
 
 @op
 pub fn op_iter_close() {
-    let s = r.above(i.a() as u64)
+    let s = r.above(pc.first(i) as u64)
     if s.get(1) == EMPTY && vm.iteration.epoch == vm.proto_epoch && !vm.iteration.returns {
         go! {}
     }
@@ -369,7 +369,7 @@ fn joined(mut vm: Vm, first: Regs, held: u64, from: Regs, n: u64, spare: u64) ->
 
 @op
 pub fn op_iter_rest() {
-    let s = r.above(i.b() as u64)
+    let s = r.above(pc.second(i) as u64)
     let v = s.get(0)
     if v == EMPTY || s.get(1) != EMPTY { jump! { op_iter_rest_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
@@ -380,13 +380,13 @@ pub fn op_iter_rest() {
         jump! { op_iter_rest_slow }
     }
     finish(s)
-    r.set(i.a(), list.value())
+    r.set(i.target(), list.value())
     go! {}
 }
 
 @op
 @cold
-fn op_iter_rest_slow() { slow_set! { rest_of(mut vm, r.above(i.b() as u64)) } }
+fn op_iter_rest_slow() { slow_set! { rest_of(mut vm, r.above(pc.second(i) as u64)) } }
 
 fn rest_of(mut vm: Vm, s: Regs) -> Value
     fails Thrown
@@ -422,7 +422,7 @@ pub fn op_array_spread() {
 @op
 @cold
 fn op_array_spread_slow() {
-    slow_set! { spread_to(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) }
+    slow_set! { spread_to(mut vm, Gc.at(r.get(pc.first(i)).bits), r.get(pc.second(i))) }
 }
 
 fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value

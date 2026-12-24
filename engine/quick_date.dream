@@ -11,17 +11,17 @@ use vm.Vm
 
 @op
 pub fn op_date_value() {
-    let Some(date) = r.pick(i.b() as u64 + 4).of_kind<Wrapper>(DATE) else {
+    let Some(date) = r.pick(pc.second(i) as u64 + 4).of_kind<Wrapper>(DATE) else {
         jump! { op_call_instead }
     }
-    r.set(i.a(), date.value)
+    r.set(i.target(), date.value)
     let pc = pc.on(1)
     go! {}
 }
 
 @op
 pub fn op_date_get() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let which = Gc<NativeFunction>.at(f.link(4).bits).quick as usize -% DATE_GET as usize
     let Some(date) = f.get(0).of_kind<Wrapper>(DATE) else { jump! { op_date_split } }
     if unlikely(vm.fields.of[which / 8 % 2] != date.value.bits) { jump! { op_date_split } }
@@ -33,7 +33,7 @@ pub fn op_date_get() {
 @op
 @noinline
 fn op_date_split() {
-    slow_past! { 1, date_part(mut vm, r.above(i.b() as u64 + 4)) }
+    slow_past! { 1, date_part(mut vm, r.above(pc.second(i) as u64 + 4)) }
 }
 
 fn date_part(mut vm: Vm, f: Regs) -> Value

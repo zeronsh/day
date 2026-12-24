@@ -464,11 +464,11 @@ pub macro small_length(v: Tokens) -> Code {
 @op
 @cold
 fn op_get_prop_mega_miss() {
-    let (v, key) = (r.get(i.b()), Key { bits: k.get(i.c()).bits })
+    let (v, key) = (r.get(pc.second(i)), Key { bits: k.get(pc.third(i)).bits })
     let tag = tag_of(receiver_id(v), key)
     if entry(vm.gets, tag).tag == tag || recall(vm.gets, tag) {
         if mega_find(vm, v, key) is Some(slot) {
-            r.set(i.a(), slot.get())
+            r.set(i.target(), slot.get())
             let pc = pc.on(2)
             go! {}
         }
@@ -554,10 +554,10 @@ fn tells_count(v: Value, getter: Value) -> Value? {
 @op
 @noinline
 fn op_call_getter() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
     if tells_count(v, getter) is Some(n) {
-        r.set(i.a(), n)
+        r.set(i.target(), n)
         let pc = pc.on(2)
         go! {}
     }
@@ -603,7 +603,7 @@ pub fn op_get_length() {
 @op
 @cold
 pub fn op_get_prop_slow() {
-    slow_past! { 2, get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) }
+    slow_past! { 2, get_and_cache(mut vm, i, pc, r.get(pc.second(i)), Key { bits: k.get(pc.third(i)).bits }) }
 }
 
 @op
@@ -684,7 +684,7 @@ pub fn op_set_prop_poly() {
 @op
 @cold
 fn op_set_prop_poly_miss() {
-    if recall(vm.sets, tag_of(shape_in(r.get(i.a())), Key { bits: k.get(i.c()).bits })) {
+    if recall(vm.sets, tag_of(shape_in(r.get(pc.first(i))), Key { bits: k.get(pc.third(i)).bits })) {
         jump! { op_set_prop_poly }
     }
     jump! { op_set_prop_slow }
@@ -693,7 +693,7 @@ fn op_set_prop_poly_miss() {
 @op
 @cold
 pub fn op_set_prop_slow() {
-    slow_by! { store_past(mut vm, pc, r.get(i.a()), Key { bits: k.get(i.c()).bits }, r.get(i.b()), i.x()) }
+    slow_by! { store_past(mut vm, pc, r.get(pc.first(i)), Key { bits: k.get(pc.third(i)).bits }, r.get(pc.second(i)), pc.extra(i)) }
 }
 
 @op
@@ -956,7 +956,7 @@ fn store_global(mut vm: Vm, pc: Pc, box: Gc<Box>, v: Value, mutable: bool) {
 
 @op
 pub fn op_get_global_const() {
-    r.set(i.a(), Value { bits: pc.word(0) })
+    r.set(i.target(), Value { bits: pc.word(0) })
     let pc = pc.on(1)
     go! {}
 }
@@ -1035,17 +1035,17 @@ pub fn op_get_elem_i() {
 @op
 @noinline
 fn op_get_fixed_other() {
-    if Gc<Object>.at(r.get(i.b()).bits).kind() == TYPED_ARRAY { jump! { op_get_elem_typed } }
+    if Gc<Object>.at(r.get(pc.second(i)).bits).kind() == TYPED_ARRAY { jump! { op_get_elem_typed } }
     jump! { op_get_elem_slow }
 }
 
 @op
 @noinline
 fn op_get_elem_absent() {
-    let x = if i.op_byte() == Op.GetElemI as u8 { Value.int(i.c() as i32) } else { r.get(i.c()) }
+    let x = if i.op_byte() == Op.GetElemI as u8 { Value.int(pc.third(i) as i32) } else { r.get(pc.third(i)) }
     if x.bits < t { jump! { op_get_elem_other } }
     if x.to_int() < 0 || vm.shapes.indexed_protos { jump! { op_get_elem_slow } }
-    r.set(i.a(), UNDEFINED)
+    r.set(i.target(), UNDEFINED)
     go! {}
 }
 
@@ -1123,10 +1123,10 @@ fn op_get_elem_far() {
 @op
 @noinline
 fn op_get_elem_dictionary() {
-    let o: Gc<Object> = Gc.at(r.get(i.b()).bits)
-    let x = dictionary_get(vm, o, Key { bits: r.get(i.c()).bits })
+    let o: Gc<Object> = Gc.at(r.get(pc.second(i)).bits)
+    let x = dictionary_get(vm, o, Key { bits: r.get(pc.third(i)).bits })
     if unlikely(x == EMPTY) { jump! { op_get_elem_slow } }
-    r.set(i.a(), x)
+    r.set(i.target(), x)
     go! {}
 }
 
@@ -1245,7 +1245,7 @@ pub fn op_set_elem<const FIXED: bool>() {
 @op
 @noinline
 fn op_barrier_element() {
-    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
     let (i, k) = (
         Ins { bits: o.bits },
         Regs { at: o.element(fixed_index(i, r).to_int() as u32).at }
@@ -1353,7 +1353,7 @@ pub fn set_element(mut vm: Vm, base: Value, x: Value, v: Value, strict: bool)
 
 @op
 @noinline
-pub fn op_to_key() { slow_set! { key_operand(mut vm, r.get(i.b())) } }
+pub fn op_to_key() { slow_set! { key_operand(mut vm, r.get(pc.second(i))) } }
 
 fn key_operand(mut vm: Vm, v: Value) -> Value
     fails Thrown

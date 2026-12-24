@@ -34,14 +34,14 @@ pub fn inc_jump<const C: usize, const F: usize>() {
 
 @op
 pub fn op_inc_length_jump() {
-    let a = r.get(i.b())
+    let a = r.get(pc.second(i))
     let n = pc.ins()
     if unlikely(a.bits < t) { jump! { op_unfuse } }
     let Some(z) = raised(a, t) else { jump! { op_unfuse } }
     let v = r.get(n.b())
     let length = small_length! { v }
     if unlikely(length == EMPTY) { jump! { op_unfuse } }
-    r.set(i.a(), z)
+    r.set(i.target(), z)
     r.set(n.a(), length)
     if (z.bits as u32 as i32) < length.bits as u32 as i32 {
         let pc = pc.jump(4 + pc.on(3).ins().far_c())
@@ -53,10 +53,10 @@ pub fn op_inc_length_jump() {
 
 @op
 pub fn op_mul_add() {
-    let (a, b) = (r.get(i.b()), r.get(i.c()))
+    let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if unlikely(!(a.bits +% t < t +% t && b.bits +% t < t +% t)) { jump! { op_unfuse } }
     let p = as_double(a, t) * as_double(b, t)
-    r.set(i.a(), from_double(p, t))
+    r.set(i.target(), from_double(p, t))
     let n = pc.ins()
     let c = r.get(n.b() ^ n.c() ^ i.a())
     if unlikely(c.bits +% t >= t +% t) {
@@ -74,7 +74,7 @@ pub fn op_mul_add() {
 fn op_unfuse() {
     let times = i.op_byte() == Op.MulAdd as u8
     let plain = if times { Op.Mul as u64 } else { Op.Inc as u64 }
-    let missed = i.x() +% 1
+    let missed = pc.extra(i) +% 1
     pc.back(1).put(0, if missed < MISSES {
         i.bits & ~0xff00 | missed as u64 << 8
     } else {

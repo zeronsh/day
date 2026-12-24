@@ -27,7 +27,7 @@ pub fn op_new_regexp() {
     o.now().object.bf = nothing()
     o.now().last_index = Value.int(0)
     o.now().pattern = from.pattern
-    r.set(i.a(), o.value())
+    r.set(i.target(), o.value())
     go! {}
 }
 
@@ -72,12 +72,12 @@ fn run(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, how: u8, tested: bool) -> Value
 
 @op
 pub fn op_regexp_call<const HOW: u8>() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let swapped = HOW == quick.STRING_MATCH
     let matcher = f.get(if swapped { 1 } else { 0 })
     let subject = f.get(if swapped { 0 } else { 1 })
-    let tested = HOW == quick.REGEXP_TEST || i.x() as u32 & RESULT_TESTED != 0
-    if !tested || i.c() == 0 || (matcher.bits | subject.bits) & m != 0 {
+    let tested = HOW == quick.REGEXP_TEST || pc.extra(i) as u32 & RESULT_TESTED != 0
+    if !tested || pc.third(i) == 0 || (matcher.bits | subject.bits) & m != 0 {
         jump! { op_regexp_any<HOW> }
     }
     let o: Gc<RegExp> = Gc.at(matcher.bits)
@@ -102,7 +102,7 @@ pub fn op_regexp_call<const HOW: u8>() {
     let re = Watched { p, halt: vm.halt() }
     let found = begin_in(vm.regexps.room, re, s.narrow(0, s.len as usize), 0, 0)
     if found.is_miss() {
-        r.set(i.a(), if HOW == quick.REGEXP_TEST { FALSE } else { NULL })
+        r.set(i.target(), if HOW == quick.REGEXP_TEST { FALSE } else { NULL })
         let pc = pc.on(1)
         go! {}
     }
@@ -116,10 +116,10 @@ pub fn op_regexp_call<const HOW: u8>() {
 @op
 @noinline
 fn op_regexp_any<const HOW: u8>() {
-    let f = r.above(i.b() as u64 + 4)
-    let argc = i.c() as u64
+    let f = r.above(pc.second(i) as u64 + 4)
+    let argc = pc.third(i) as u64
     if argc == 0 { jump! { op_call_instead } }
-    let tested = i.x() as u32 & RESULT_TESTED != 0
+    let tested = pc.extra(i) as u32 & RESULT_TESTED != 0
     let swapped = HOW == quick.STRING_MATCH
     let matcher = f.get(if swapped { 1 } else { 0 })
     let subject = f.get(if swapped { 0 } else { 1 })
@@ -137,7 +137,7 @@ fn op_regexp_any<const HOW: u8>() {
     if tested && !o.pattern.has(GLOBAL | STICKY) {
         match try is_found(mut vm, o.pattern, s) {
             Ok(hit) => {
-                r.set(i.a(), if hit { TRUE } else { miss })
+                r.set(i.target(), if hit { TRUE } else { miss })
                 let pc = pc.on(1)
                 go! {}
             }
@@ -157,8 +157,8 @@ fn op_regexp_any<const HOW: u8>() {
 
 @op
 pub fn op_string_replace() {
-    let f = r.above(i.b() as u64 + 4)
-    if i.c() < 2 { jump! { op_call_instead } }
+    let f = r.above(pc.second(i) as u64 + 4)
+    if pc.third(i) < 2 { jump! { op_call_instead } }
     let (subject, matcher, with) = (f.get(0), f.get(1), f.get(2))
     if (subject.bits | matcher.bits | with.bits) & m != 0 { jump! { op_call_instead } }
     let s: Gc<Text> = Gc.at(subject.bits)
@@ -184,14 +184,14 @@ pub fn op_string_replace() {
     let found = begin_in(vm.regexps.room, re, s.narrow(0, s.len as usize), 0, 0)
     if !found.is_miss() {
         if !found.is_hit() { jump! { op_replace_any } }
-        let f = r.above(i.b() as u64 + 4)
+        let f = r.above(pc.second(i) as u64 + 4)
         vm.pc = pc
         vm.base = r.at
-        vm.top = f.above(1 + i.c() as u64).at
+        vm.top = f.above(1 + pc.third(i) as u64).at
         let acc = 0.0
         match try replace_ours(mut vm, o, s, with, found) {
             Ok(v) => {
-                r.set(i.a(), v)
+                r.set(i.target(), v)
                 let pc = pc.on(1)
                 go! {}
             }
@@ -207,8 +207,8 @@ pub fn op_string_replace() {
 @op
 @noinline
 fn op_replace_any() {
-    let f = r.above(i.b() as u64 + 4)
-    if i.c() < 2 { jump! { op_call_instead } }
+    let f = r.above(pc.second(i) as u64 + 4)
+    if pc.third(i) < 2 { jump! { op_call_instead } }
     let (subject, matcher, with) = (f.get(0), f.get(1), f.get(2))
     if (subject.bits | matcher.bits | with.bits) & m != 0 { jump! { op_call_instead } }
     let s: Gc<Text> = Gc.at(subject.bits)
@@ -223,11 +223,11 @@ fn op_replace_any() {
     if !likely(fit) { jump! { op_call_instead } }
     vm.pc = pc
     vm.base = r.at
-    vm.top = f.above(1 + i.c() as u64).at
+    vm.top = f.above(1 + pc.third(i) as u64).at
     let acc = 0.0
     match try replace_ours(mut vm, o, s, with) {
         Ok(v) => {
-            r.set(i.a(), v)
+            r.set(i.target(), v)
             let pc = pc.on(1)
             go! {}
         }

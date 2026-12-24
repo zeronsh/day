@@ -60,18 +60,18 @@ pub fn unit_at(this: Value, at: Value, t: u64, m: u64) -> u32 {
 
 @op
 pub fn op_unit<const WHAT: usize>() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let (v, x) = (f.get(0), f.get(1))
     if v.bits & m != 0 || x.bits < t { jump! { op_call_instead } }
     let head = word_at(v.bits)
     var n = x.bits as u32
     if WHAT == AT && n >> 31 != 0 { n +%= Gc<Text>.at(v.bits).len }
-    if !is_narrow_at(head, v, n) || i.c() == 0 {
+    if !is_narrow_at(head, v, n) || pc.third(i) == 0 {
         if WHAT >= CHAR { jump! { op_call_instead } }
         jump! { op_unit_far<WHAT> }
     }
     let unit = narrow_unit(head, v, n)
-    r.set(i.a(), if WHAT >= CHAR {
+    r.set(i.target(), if WHAT >= CHAR {
         Value { bits: vm.atoms.chars[unit as usize].bits }
     } else {
         Value { bits: t | unit as u64 }
@@ -83,21 +83,21 @@ pub fn op_unit<const WHAT: usize>() {
 @op
 @noinline
 fn op_unit_far<const WHAT: usize>() {
-    let f = r.above(i.b() as u64 + 4)
-    if i.c() == 0 { jump! { op_call_instead } }
+    let f = r.above(pc.second(i) as u64 + 4)
+    if pc.third(i) == 0 { jump! { op_call_instead } }
     let unit = unit_at(f.get(0), f.get(1), t, m)
     if unit == NO_UNIT || WHAT == POINT && unit / 0x800 == 27 { jump! { op_call_instead } }
-    r.set(i.a(), Value { bits: t | unit as u64 })
+    r.set(i.target(), Value { bits: t | unit as u64 })
     let pc = pc.on(1)
     go! {}
 }
 
 @op
 pub fn op_from_char_code() {
-    let v = r.pick(i.b() as u64 + 5)
+    let v = r.pick(pc.second(i) as u64 + 5)
     let unit = v.bits -% t
-    if i.c() != 1 || unit >= 256 { jump! { op_call_instead } }
-    r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
+    if pc.third(i) != 1 || unit >= 256 { jump! { op_call_instead } }
+    r.set(i.target(), Value { bits: vm.atoms.chars[unit as usize].bits })
     let pc = pc.on(1)
     go! {}
 }
@@ -106,13 +106,13 @@ const NEAR: u64 = 64
 
 @op
 pub fn op_cut() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let (v, from) = (f.get(0), f.get(1).bits -% t)
-    if v.bits & m != 0 || i.c() -% 1 > 1 { jump! { op_call_instead } }
+    if v.bits & m != 0 || pc.third(i) -% 1 > 1 { jump! { op_call_instead } }
     let (head, len) = (word_at(v.bits), Gc<Text>.at(v.bits).len as u64)
     if head & NARROW_HEADS != NARROW_HEAD { jump! { op_call_instead } }
     var end = len
-    if i.c() == 2 {
+    if pc.third(i) == 2 {
         let to = f.get(2).bits -% t
         if to >> 31 != 0 { jump! { op_call_instead } }
         end = min(to, len)
@@ -120,7 +120,7 @@ pub fn op_cut() {
     if from >= end { jump! { op_call_instead } }
     let n = end -% from
     if unlikely(n == len) {
-        r.set(i.a(), v)
+        r.set(i.target(), v)
         let pc = pc.on(1)
         go! {}
     }

@@ -31,7 +31,7 @@ fn base_of(mut vm: Vm, r: Regs, how: u8, held: Value) -> Link<Object>
 @op
 pub fn op_get_super() {
     let x = r.get(pc.second(i))
-    if i.x() != 0 || x.bits & m != 0 || !is_ready_key(x) { jump! { op_get_super_slow } }
+    if pc.extra(i) != 0 || x.bits & m != 0 || !is_ready_key(x) { jump! { op_get_super_slow } }
     let Some(home) = callee_of(r).home.get() else { jump! { op_get_super_slow } }
     let base = vm.proto_of(home)
     if base.is_none() { jump! { op_get_super_slow } }
@@ -45,12 +45,12 @@ pub fn op_get_super() {
 @op
 @noinline
 fn op_get_super_far() {
-    let (x, home) = (r.get(i.b()), callee_of(r).home)
+    let (x, home) = (r.get(pc.second(i)), callee_of(r).home)
     let base = vm.proto_of(Gc.at(home.bits))
     let Some(slot) = mega_get(vm, Value { bits: base.bits }, Key { bits: x.bits }, m) else {
         jump! { op_get_super_slow }
     }
-    r.set(i.a(), slot.get())
+    r.set(i.target(), slot.get())
     go! {}
 }
 

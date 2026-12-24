@@ -110,7 +110,7 @@ pub fn op_nop() { go! {} }
 
 @op
 pub fn mov() {
-    give! { r.get(i.b()) }
+    give! { r.get(pc.second(i)) }
 }
 
 @op
@@ -125,7 +125,7 @@ pub fn load_int() {
 
 @op
 pub fn op_load_prim() {
-    r.set(i.a(), Value { bits: i.b() as u64 })
+    r.set(i.target(), Value { bits: pc.second(i) as u64 })
     go! {}
 }
 
@@ -171,28 +171,28 @@ pub fn upvalue(r: Regs, n: u16) -> Value {
 
 @op
 pub fn get_box<const COPY: usize>() {
-    let v = box_at(r.get(i.b())).value
+    let v = box_at(r.get(pc.second(i))).value
     if unlikely(v == EMPTY) { jump! { op_tdz } }
     give! { v }
 }
 
 @op
 pub fn get_up<const COPY: usize>() {
-    let v = box_at(upvalue(r, i.b())).value
+    let v = box_at(upvalue(r, pc.second(i))).value
     if unlikely(v == EMPTY) { jump! { op_tdz } }
     give! { v }
 }
 
 @op
 pub fn get_up_value<const COPY: usize>() {
-    give! { upvalue(r, i.b()) }
+    give! { upvalue(r, pc.second(i)) }
 }
 
 @op
 pub fn store_box<const UP: bool>() {
-    let box = box_at(if UP { upvalue(r, i.a()) } else { r.get(i.a()) })
-    if unlikely(i.x() != 0 && box.value == EMPTY) { jump! { op_tdz } }
-    box.now().value = r.get(i.b())
+    let box = box_at(if UP { upvalue(r, i.a()) } else { r.get(pc.first(i)) })
+    if unlikely(pc.extra(i) != 0 && box.value == EMPTY) { jump! { op_tdz } }
+    box.now().value = r.get(pc.second(i))
     if unlikely(box.cell.gc & 1 != 0) {
         let i = Ins { bits: box.bits }
         jump! { op_barrier }
@@ -202,7 +202,7 @@ pub fn store_box<const UP: bool>() {
 
 @op
 pub fn op_check_tdz() {
-    if unlikely(r.get(i.a()) == EMPTY) { jump! { op_tdz } }
+    if unlikely(r.get(pc.first(i)) == EMPTY) { jump! { op_tdz } }
     go! {}
 }
 
@@ -273,8 +273,8 @@ fn is_real<const A: usize>() -> bool { A <= DIV }
 @op
 @noinline
 fn mixed<const A: usize, const F: usize>() {
-    let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
-    let b = if F == RK { k.get(i.c()) } else if F == KR { r.get(i.b()) } else { r.get(i.c()) }
+    let a = if F == KR { k.get(pc.third(i)) } else { r.get(pc.second(i)) }
+    let b = if F == RK { k.get(pc.third(i)) } else if F == KR { r.get(pc.second(i)) } else { r.get(pc.third(i)) }
     if !both_numbers(a, b, t) { jump! { op_arith_slow<A, F> } }
     let acc = real<A>(as_number(a, t), as_number(b, t))
     give! { from_double(acc, t) }
@@ -334,11 +334,11 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
 
 @op
 pub fn op_scale() {
-    let a = r.get(i.b())
-    let factor = as_double(k.get(i.c()), t)
+    let a = r.get(pc.second(i))
+    let factor = as_double(k.get(pc.third(i)), t)
     if a.bits >= t {
-        let (x, shift) = (low(a), i.x() as u32 & 31)
-        if i.x() != 0 {
+        let (x, shift) = (low(a), pc.extra(i) as u32 & 31)
+        if pc.extra(i) != 0 {
             if x & ((1i32 << shift) - 1) == 0 {
                 give! { boxed(t, x >> shift) }
             }
@@ -355,15 +355,15 @@ pub fn op_scale() {
 
 @op
 pub fn held<const A: usize, const F: usize, const RIGHT: bool, const HELD: usize>() {
-    let a = if F == KR { k.get(i.c()) } else if HELD == 1 { last } else { r.get(i.b()) }
+    let a = if F == KR { k.get(pc.third(i)) } else if HELD == 1 { last } else { r.get(pc.second(i)) }
     let b = if F == RK {
-        k.get(i.c())
+        k.get(pc.third(i))
     } else if F == KR {
-        r.get(i.b())
+        r.get(pc.second(i))
     } else if HELD == 2 {
         last
     } else {
-        r.get(i.c())
+        r.get(pc.third(i))
     }
     let (kept, other) = if RIGHT { (b, a) } else { (a, b) }
     if F == RR && A != DIV && likely(both_ints(a, b, t)) && whole<A, RR>(a, b, low(b), t) is Some(z) {
@@ -403,7 +403,7 @@ pub fn raised(a: Value, t: u64) -> Value? {
 
 @op
 pub fn unary<const U: usize>() {
-    let a = r.get(i.b())
+    let a = r.get(pc.second(i))
     if U == PLUS && a.bits & t != 0 {
         give! { a }
     }
@@ -421,33 +421,33 @@ pub fn unary<const U: usize>() {
 
 @op
 pub fn op_not() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if v.bits <= UNDEFINED.bits {
-        r.set(i.a(), Value.bool(v != TRUE))
+        r.set(i.target(), Value.bool(v != TRUE))
         go! {}
     }
     if v.bits < t {
         let yes = true_apart! { v }
-        r.set(i.a(), Value.bool(!yes))
+        r.set(i.target(), Value.bool(!yes))
         go! {}
     }
-    r.set(i.a(), Value.bool(low(v) == 0))
+    r.set(i.target(), Value.bool(low(v) == 0))
     go! {}
 }
 
 @op
 pub fn op_post_step() {
-    let v = r.get(i.b())
-    let step = i.x() as i8 as i32
+    let v = r.get(pc.second(i))
+    let step = pc.extra(i) as i8 as i32
     if likely(v.bits >= t) && low(v).checked_add(step) is Some(z) {
-        r.set(i.a(), v)
-        r.set(i.c(), boxed(t, z))
+        r.set(i.target(), v)
+        r.set(pc.third(i), boxed(t, z))
         go! {}
     }
     if v.bits & t == 0 { jump! { op_post_step_slow } }
     let f = as_number(v, t)
-    r.set(i.a(), v)
-    r.set(i.c(), from_double(f + step as f64, t))
+    r.set(i.target(), v)
+    r.set(pc.third(i), from_double(f + step as f64, t))
     go! {}
 }
 
@@ -519,16 +519,16 @@ macro test(c: Tokens) -> Code {
 
 @op
 pub fn compare<const C: usize>() {
-    let (a, b) = (r.get(i.b()), r.get(i.c()))
+    let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
     let v = test! { C }
     if unlikely(v == UNKNOWN) { jump! { op_compare_slow<C> } }
-    r.set(i.a(), Value { bits: 6 | v })
+    r.set(i.target(), Value { bits: 6 | v })
     go! {}
 }
 
 @op
 pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
-    let a = r.get(i.a())
+    let a = r.get(pc.first(i))
     if F == RI {
         let y = i.far_b() as i32
         if likely(a.bits >= t) {
@@ -577,7 +577,7 @@ pub const IF_IS_NOT: usize = 5
 
 @op
 pub fn test_jump<const T: usize>() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if T == IF_TRUE || T == IF_FALSE {
         if v == TRUE {
             if T == IF_TRUE { leap! {} }
@@ -600,9 +600,9 @@ pub fn test_jump<const T: usize>() {
     } else if T == IF_NOT_NULLISH {
         !v.is_nullish()
     } else if T == IF_IS {
-        v.bits == i.x() as u64
+        v.bits == pc.extra(i) as u64
     } else {
-        v.bits != i.x() as u64
+        v.bits != pc.extra(i) as u64
     }
     if taken { leap! {} }
     go! {}
@@ -632,7 +632,7 @@ pub fn type_code(v: Value, t: u64, m: u64) -> u16 {
 
 @op
 pub fn typeof_jump<const NEGATED: bool>() {
-    if (type_code(r.get(i.a()), t, m) == i.b()) != NEGATED {
+    if (type_code(r.get(pc.first(i)), t, m) == pc.second(i)) != NEGATED {
         let pc = pc.jump(i.far_c())
         go! {}
     }
@@ -641,17 +641,17 @@ pub fn typeof_jump<const NEGATED: bool>() {
 
 @op
 pub fn op_to_text() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if v.bits < t && (v.bits & m != 0 || box_at(v).cell.kind != STRING) {
         jump! { op_to_text_slow }
     }
-    r.set(i.a(), v)
+    r.set(i.target(), v)
     go! {}
 }
 
 @op
 pub fn op_return() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     let back = Pc { at: r.link(3).bits }
     let r = Regs { at: r.link(2).bits }
     r.set(back.result(), v)
@@ -670,7 +670,7 @@ pub fn op_return_undefined() {
 
 @op
 pub fn op_catch() {
-    r.set(i.a(), vm.exception)
+    r.set(i.target(), vm.exception)
     vm.exception = EMPTY
     go! {}
 }
