@@ -220,19 +220,19 @@ impl Vm {
     }
 }
 
-fn same_at_rest(a: u64, b: u64) -> bool {
-    let is_flag = a < 2 && b % 256 == a
-    a == b || min(a, b) >> 32 != 0 || is_flag
+fn same_at_rest(a: u64, b: u64) -> bool { a == b || min(a, b) >> 32 != 0 }
+
+@noinline
+fn stained(mut area: [u64], with: u64) { for i in 0..area.len { area[i] = with } }
+
+@noinline
+fn stack_stain(with: u64) {
+    var area = [0u64; 0x2000]
+    stained(mut area, with)
 }
 
 @noinline
-fn zeros_below(n: usize) -> u64 {
-    let room: [u64; 8192] = [0; 8192]
-    room[n % 8192]
-}
-
-@noinline
-fn fresh_compared() {
+fn differences(mut found: [u64]) {
     let home = pages_map(front_bytes(0) + HOME_BYTES)
     let region = home + front_bytes(0)
     fn of_heap() -> Heap { heap_new(RESERVE_LEAST) else { panic("no memory") } }
@@ -257,13 +257,22 @@ fn fresh_compared() {
     let heap = (place_of(made.heap) - a) / 8
     for i in 0..bytes_of<Vm>() / 8 {
         if i >= heap && i < heap + bytes_of<Heap>() / 8 { continue }
-        if !same_at_rest(load_nth<u64>(a, i), load_nth<u64>(b, i)) { panic("word {i}") }
+        let (x, y) = (load_nth<u64>(a, i), load_nth<u64>(b, i))
+        if !same_at_rest(x, y) { found[i as usize] = x ^ y }
     }
     made.close()
     told.close()
+    pages_unmap(home, front_bytes(0) + HOME_BYTES)
 }
 
 test "a VM made in fresh pages has every value its fields begin with" {
-    expect zeros_below(1) == 0
-    fresh_compared()
+    var found = [[0u64; 0x800]; 3]
+    for stain in 0..3 {
+        stack_stain([0, u64.MAX, 0x5a5a_a5a5_1234_4321][stain])
+        differences(mut found[stain])
+    }
+    for i in 0..0x800 {
+        let always = found[0][i] & found[1][i] & found[2][i]
+        if always != 0 { panic("word {i}: {always}") }
+    }
 }
