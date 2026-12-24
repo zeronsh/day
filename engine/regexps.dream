@@ -16,7 +16,7 @@ use layout.{
 use property.{cache_epoch, undefined_slot}
 use quick
 use raw.{load, peek}
-use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
+use regexp.{Patterns, REFERENCES, TESTED, Traits, UNLIMITED, begin_in, captured, resume}
 use regexp_code.{Found, HEADER, Program}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{GLOBAL, INDICES, Kept, Kind, Node, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
@@ -32,7 +32,7 @@ use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 pub const LEGACY: u8 = 64
-const MOVES: u8 = 32
+const MOVES: u8 = TESTED
 const READ: u8 = 128
 
 const CACHED: usize = 64
@@ -327,6 +327,8 @@ impl Gc<Pattern> {
     pub fn has(self, flags: u8) -> bool { self.it().flags & flags != 0 }
     @inline
     pub fn moves(self) -> bool { self.marks & MOVES != 0 }
+    @inline
+    pub fn asked_once(self) -> u8 { self.marks & MOVES ^ TESTED }
 }
 
 pub fn pattern_new(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>

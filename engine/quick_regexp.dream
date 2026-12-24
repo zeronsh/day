@@ -115,7 +115,8 @@ pub fn op_regexp_call<const HOW: u8>() {
     }
     let at = if unlikely(p.moves()) { max(o.last_index.to_int(), 0) as usize } else { 0 }
     let (bytes, wide) = units_of! { s }
-    let how = p.flags & STICKY | (if tested { 0 } else { CAPTURES }) | wide as u8 * WIDE
+    let how =
+        p.flags & STICKY | (if tested { p.asked_once() } else { CAPTURES }) | wide as u8 * WIDE
     let found = begin_in(vm.regexps.room, Watched { p }, bytes, at, how)
     let (d, t, m, acc) = (vm.handlers, TAG_INT, NOT_CELL, 0.0)
     let k = Regs { at: r.link(1).bits }

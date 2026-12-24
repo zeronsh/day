@@ -25,6 +25,8 @@ const FUEL_AGAIN: u64 = 256
 const PORTION: u64 = 1 << 15
 const FEW: usize = 4
 
+pub const TESTED: u8 = 32
+
 pub const REFERENCES: u8 = 1
 pub const SPENT: u8 = 2
 pub const UNLIMITED: u8 = 4
@@ -56,7 +58,7 @@ pub fn begin<P: Patterns>(
     let Some(program) = re.program((how % 8) as u8) else { return Found.wanting((how % 8) as u8) }
     var at = start << (how % 2) as u32
     if at > text.len { return MISS }
-    if program.is_all_direct() && how & STICKY as u64 == 0 { become direct(program, text, at) }
+    if program.is_all_direct() && how & STICKY as u64 == 0 { become direct(how, program, text, at) }
     if how % 2 != 0 && re.traits().flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) {
         at -|= 2
     }
@@ -119,7 +121,7 @@ pub fn captured(room: Room, found: Found, group: usize, wide: bool) -> (usize, u
 }
 
 @noinline
-fn direct(program: Program, text: [u8], at: usize) -> Found
+fn direct(how: u64, program: Program, text: [u8], at: usize) -> Found
     requires at <= text.len
 {
     let set = program.data()
@@ -134,7 +136,7 @@ fn direct(program: Program, text: [u8], at: usize) -> Found
     let few = text.len - at <= FEW
     let p = if few { find_few<1>(text, at, set) } else { find<1, 1>(text, at, set) }
     if p >= text.len { return MISS }
-    if program.is_direct(Unit) { return Found.span(p, p + 1) }
+    if program.is_direct(Unit) || how & TESTED as u64 != 0 { return Found.span(p, p + 1) }
     Found.span(p, if few { find_few<0>(text, p, set) } else { find<1, 0>(text, p, set) })
 }
 
