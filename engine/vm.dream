@@ -17,7 +17,7 @@ use raw.load_nth
 use error_trace.{Errors, Prepared}
 use object
 use layout.{Link, NativeFunction, Object}
-use platform.{addresses, clock_nanos, pages_map, pages_unmap, stack_bounds}
+use platform.{addresses, clock_nanos, pages_map, pages_opened, pages_unmap, stack_bounds}
 use promise.Promises
 use regexps.Regexps
 use scratch.{Scratch, scratch_new}
@@ -53,6 +53,7 @@ use zone.Zone
 const REGION: usize = 0x4000
 const HANDLER_BYTES: usize = HANDLERS * 8
 pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
+const STACK_FIRST: usize = 0x1_0000
 const MEGA_BYTES: usize = MEGAS * 24
 pub const CACHE_BYTES: usize = MEGA_BYTES * 2 + 0x400
 const HOME_BYTES: usize = REGION + HANDLER_BYTES + STACK_BYTES + CACHE_BYTES
@@ -143,7 +144,7 @@ fn front_bytes(more: usize) -> usize {
 pub fn vm_home(more: usize) -> usize {
     let front = front_bytes(more)
     let bytes = front + HOME_BYTES
-    let home = pages_map(bytes)
+    let home = pages_opened(bytes, front + REGION + HANDLER_BYTES + STACK_FIRST)
     if home == 0 { return 0 }
     var reserve = min(RESERVE, addresses() / RESERVE_STEP * RESERVE_STEP)
     while reserve >= RESERVE_LEAST {

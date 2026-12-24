@@ -46,6 +46,15 @@ pub fn pages_map(bytes: usize) -> usize {
     at
 }
 
+pub fn pages_opened(bytes: usize, first: usize) -> usize {
+    let at = pages_reserve(bytes)
+    if at != 0 && !pages_commit(at, first) {
+        pages_unmap(at, bytes)
+        return 0
+    }
+    at
+}
+
 @inline
 pub fn pages_commit(at: usize, bytes: usize) -> bool {
     !on_windows() || !sys.failed(commit(at, bytes))
