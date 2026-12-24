@@ -107,15 +107,11 @@ impl Gc<Object> {
 
 @inline
 fn lacks_cells(xs: [u64], i: usize) -> bool
-    requires i <= xs.len && xs.len - i >= AT_ONCE
+    requires i <= xs.len && xs.len - i >= LANES * 2
 {
-    let marks: Lanes = Simd.splat(NOT_CELL)
-    let (a, b): (Lanes, Lanes) = (Simd.load(xs[i..]), Simd.load(xs[i + 4..]))
-    let (c, d): (Lanes, Lanes) = (Simd.load(xs[i + 8..]), Simd.load(xs[i + 12..]))
-    let none: Lanes = Simd.splat(0)
-    let near = (a & marks).lanes_eq(none) | (b & marks).lanes_eq(none)
-    let far = (c & marks).lanes_eq(none) | (d & marks).lanes_eq(none)
-    !(near | far).any()
+    let (marks, none): (Lanes, Lanes) = (Simd.splat(NOT_CELL), Simd.splat(0))
+    let (a, b): (Lanes, Lanes) = (Simd.load(xs[i..]), Simd.load(xs[i + LANES..]))
+    !((a & marks).lanes_eq(none) | (b & marks).lanes_eq(none)).any()
 }
 
 fn text_first(mut vm: Vm, xs: [u64], wanted: Gc<Text>) -> usize?
@@ -133,7 +129,12 @@ fn text_first(mut vm: Vm, xs: [u64], wanted: Gc<Text>) -> usize?
         i += 1
         if v == wanted.value() { return Some(at) }
         let Some(s) = v.string() else {
-            if xs.len - i >= AT_ONCE && lacks_cells(xs, i) { i += AT_ONCE }
+            while xs.len - i >= LANES * 2 && lacks_cells(xs, i)
+                invariant i <= xs.len
+                decreases xs.len - i
+            {
+                i += LANES * 2
+            }
             continue
         }
         if s.len != wanted.len { continue }
