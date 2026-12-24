@@ -10,7 +10,7 @@ use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
 use dictionary.{dictionary_get, dictionary_put, is_dictionary}
-use elements.{EPOCH_SPENT, Extent, FIRST_SLOTS}
+use elements.{EPOCH_SPENT, Extent, FIRST_SLOTS, nothing}
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
 use gc.{barrier, barrier_stored, gc_remember, tenure}
@@ -25,7 +25,7 @@ use layout.{
 }
 use object.{box_new, box_store}
 use quick_string.{is_narrow_at, narrow_unit, unit_at}
-use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
+use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step
@@ -812,13 +812,25 @@ fn op_set_prop_poly_miss() {
 }
 
 @noinline
+fn outgrown_far(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
+    fails Thrown
+{
+    let tag = tag_of(o.cell.shape +% OUTGROWS, key)
+    if entry(vm.sets, tag).tag != tag && !recall(vm.sets, tag) { return false }
+    let e = entry(vm.sets, tag)
+    if e.epoch != vm.proto_epoch { return false }
+    vm.slot_outgrown(o, vm.shape_at((e.at >> 32) as u32), v)?
+    true
+}
+
+@noinline
 fn outgrown(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool {
     let head = o.to<u64>().it()
     let tag = tag_of(head as u32 +% OUTGROWS, key)
     if entry(vm.sets, tag).tag != tag && !recall(vm.sets, tag) { return false }
     let e = entry(vm.sets, tag)
     if e.epoch != vm.proto_epoch || head & WATCHED != 0 || o.has(IS_PROTO) { return false }
-    if o.extent().len != 0 || o.extent().cap != 0 { return false }
+    if o.it().bf != nothing() { return false }
     let units = (3 + FIRST_SLOTS) / 2
     let Some(row) = vm.heap.bump_run(units, units, AUX as u64 << 32) else { return false }
     let bf = row.bits +% 16 +% FIRST_SLOTS as u64 *% 8
@@ -926,6 +938,11 @@ pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site:
 {
     let (strict, defines) = (how & STRICT != 0, how & DEFINES != 0)
     if target.object() is Some(o) {
+        if o.has(EXOTIC) {
+            vm.materialize(o)?
+            if !o.has(EXOTIC) && mega_store(mut vm, o, key, v) { return }
+        }
+        if outgrown_far(mut vm, o, key, v)? { return }
         match locate_store(mut vm, o, key, defines)? {
             Mine(slot, attrs) => {
                 o.slot(slot).set(v)
@@ -967,15 +984,15 @@ fn store_added(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, defines: bool, sit
     let old = o.cell.shape
     let before = vm.shape_at(old)
     let held = before.slots
-    let outgrows = held == o.cell.aux as u32
+    let outgrows = !takes_slot(before, held)
     let known = if site is Some(pc) { !outgrows && is_fresh(pc, old) } else { true }
     let shared = !defines || (!known && locate_store(mut vm, o, key, false)? is Adds)
     vm.own_add(o, key, v, PLAIN)?
     let after = vm.shape_of(o)
     let next = o.cell.shape
     if before.has(SHAPE_DICTIONARY) || after.has(SHAPE_DICTIONARY) || next == old { return }
-    if held >= o.cell.aux as u32 && ool_cap_for(after, held + 1) != ool_cap_for(before, held) {
-        if outgrows && shared {
+    if outgrows {
+        if shared {
             let (sets, epoch) = (vm.sets, cache_epoch(vm))
             remember(mut vm, sets, old +% OUTGROWS, key, pack(0, next), epoch)
         }
@@ -1455,6 +1472,11 @@ pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value, strict: bool = true)
             return
         }
         if open && (o.kind() != ARRAY || !vm.shape_of(o).has(SHAPE_FIXED_LENGTH)) {
+            if n == o.extent().len as i64 && n < o.extent().cap as i64 {
+                o.element_put(n as u32, x)
+                o.extent().now().len = n as u32 + 1
+                return barrier(mut vm, o.cell(), x)
+            }
             return vm.element_add(o, n as u32, x, PLAIN)?
         }
     }
@@ -1512,14 +1534,34 @@ fn op_set_elem_append() {
     let n = x.to_int() as u32
     let held = o.extent()
     let len = held.len
-    if n > len || o.has(NON_EXTENSIBLE | IS_PROTO) || vm.shapes.indexed_protos {
-        jump! { op_set_elem_slow }
-    }
+    if n > len || o.has(NON_EXTENSIBLE | IS_PROTO) { jump! { op_set_elem_slow } }
+    if unlikely(vm.shapes.indexed_protos) { jump! { op_set_elem_open } }
     if unlikely(n >= held.cap) { jump! { op_set_elem_grow } }
     let v = r.get(pc.third(i))
     o.element_put(n, v)
     held.now().len = if n == len { len +% 1 } else { len }
     if unlikely(o.cell.gc & GC_BLACK != 0) && v.bits & m == 0 { jump! { op_barrier_element } }
+    go! {}
+}
+
+@op
+@noinline
+fn op_set_elem_open() {
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    let (n, v) = (fixed_index(i, r).to_int() as u32, r.get(pc.third(i)))
+    let (len, cap) = (o.extent().len, o.extent().cap)
+    if n > len ||
+        n >= cap ||
+        o.has(NON_EXTENSIBLE | IS_PROTO | EXOTIC | SLOW_ELEMENTS) ||
+        o.kind() > ARRAY ||
+        !vm.bare_above(o)
+    {
+        jump! { op_set_elem_slow }
+    }
+    o.element_put(n, v)
+    if n == len { o.extent().now().len = len +% 1 }
+    let acc = 0.0
+    if unlikely(o.cell.gc & GC_BLACK != 0) { jump! { op_barrier_element } }
     go! {}
 }
 
@@ -1557,6 +1599,7 @@ fn op_set_elem_other() {
             }
             go! {}
         }
+        jump! { op_set_elem_open }
     } else if x.bits & m == 0 {
         let key = key_ready(mut vm, x)
         if key != NONE &&
