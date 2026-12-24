@@ -23,7 +23,6 @@ use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.Runs
 use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
-use std.alloc.Arena
 use std.cpu.{likely, unlikely}
 use stop.stop_throw
 use string.{piece, text_of_bytes}
@@ -137,9 +136,9 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let c = alloc_leaf(mut vm, PROGRAM_BYTES + code.len * 8, BYTES)?.to<ProgramCell>()
     c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
     p.program_slot(variant as usize % 8).set(c.value())
-    if p.groups <= 1 || p.marks & REFERENCES != 0 {
-        p.program_slot((variant ^ CAPTURES) as usize % 8).set(c.value())
-    }
+    let other = p.program_slot((variant ^ CAPTURES) as usize % 8)
+    let serves_both = p.groups <= 1 || variant & CAPTURES != 0
+    if serves_both && other.get().bits == 0 { other.set(c.value()) }
     barrier_cell(mut vm, p.cell())
 }
 
@@ -225,7 +224,7 @@ pub fn pattern_for(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<
         if held.equal(text) { return p }
     }
     let p = pattern_new(mut vm, source, flags, legacy)?
-    prepare(mut vm, p, None)?
+    prepare(mut vm, p, Some(CAPTURES))?
     vm.regexps.cache[at] = p.link()
     p
 }

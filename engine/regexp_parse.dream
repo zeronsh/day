@@ -696,9 +696,21 @@ impl Parser {
         }
     }
     @cold
+    fn shares_heads(self, start: usize) -> bool {
+        var seen = 0u64
+        for n in self.items[start..] {
+            let text = self.leading_text(n) else { continue }
+            let bit = 1u64 << ((self.tree.part(self.tree.node(text))[0] | 32) & 63)
+            if seen & bit != 0 { return true }
+            seen |= bit
+        }
+        false
+    }
+    @cold
     fn factor(mut self, start: usize, depth: u32)
         needs Alloc
     {
+        if !self.shares_heads(start) { return }
         var families: Vec<Family> = []
         var newest = [0u32; 64]
         let alternatives = self.items[start..].to_vec()

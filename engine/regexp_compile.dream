@@ -38,27 +38,20 @@ struct Bits {
 const ALL: Bits = Bits { low: [u64.MAX; 4], edge: WIDE_BIT | END_BIT }
 
 impl Bits {
+    @inline
+    fn lanes(self) -> Simd<u64, 4> { Simd.load(self.low) }
+    @inline
+    fn of_lanes(lanes: Simd<u64, 4>, edge: u64) -> Bits { Bits { low: lanes.to_array(), edge } }
     @noinline
     fn or(self, other: Bits) -> Bits {
-        var out = self
-        for i in 0..4 { out.low[i] |= other.low[i] }
-        out.edge |= other.edge
-        out
+        Bits.of_lanes(self.lanes() | other.lanes(), self.edge | other.edge)
     }
     @noinline
     fn and(self, other: Bits) -> Bits {
-        var out = self
-        for i in 0..4 { out.low[i] &= other.low[i] }
-        out.edge &= other.edge
-        out
+        Bits.of_lanes(self.lanes() & other.lanes(), self.edge & other.edge)
     }
     @noinline
-    fn inverted(self) -> Bits {
-        var out = self
-        for i in 0..4 { out.low[i] = ~out.low[i] }
-        out.edge = 0
-        out
-    }
+    fn inverted(self) -> Bits { Bits.of_lanes(self.lanes() ^ Simd.splat(u64.MAX), 0) }
     @noinline
     fn is_disjoint(self, other: Bits) -> bool {
         let both = self.and(other)
@@ -126,6 +119,28 @@ struct Facts {
     size: u32 = 4
     unit: u32 = NONE
     never: bool = false
+}
+
+impl Facts {
+    @cold
+    fn follow(mut self, k: Facts) {
+        self.first = self.first.or(self.through.and(k.first))
+        self.through = self.through.and(k.through)
+        self.least = more(self.least, k.least)
+        self.most = more(self.most, k.most)
+        self.size = more(self.size, k.size)
+        self.never = self.never || k.never
+    }
+    @cold
+    fn offer(mut self, k: Facts) {
+        if k.never { return }
+        self.never = false
+        self.first = self.first.or(k.first)
+        self.through = self.through.or(k.through)
+        self.least = min(self.least, k.least)
+        self.most = max(self.most, k.most)
+        self.size = more(self.size, more(k.size, 8))
+    }
 }
 
 struct Follow {
@@ -210,7 +225,7 @@ pub fn compile(move tree: Tree, variant: u8, bounds: Bounds) -> Vec<u64>?
     b.place(body)
     let start = b.code.len as u32
     var closed: Vec<bool> = [false; b.tree.groups as usize]
-    b.straight = !b.reads_open_group(root, mut closed)
+    b.straight = !b.tree.references || !b.reads_open_group(root, mut closed)
     b.emit(root, Follow { accept: true }, false)
     if b.broken || b.guarded && b.memos == 0 { return None }
     b.op(Op.Match, 0, 0)
@@ -271,23 +286,26 @@ impl Builder {
     {
         var facts: Vec<Facts> = Vec.with_capacity(self.tree.nodes.len + 8)
         for (n, node) in self.tree.nodes.iter().enumerate() {
-            var f = if later && node.kind == Look {
-                self.facts[n]
-            } else {
-                self.facts_of(node, facts, later)
-            }
-            if !self.wide {
-                f.first.edge &= ~WIDE_BIT
-                f.through.edge &= ~WIDE_BIT
-            }
-            facts.push(f)
+            facts.push(Facts {})
+            let keeps = later && node.kind == Look
+            let last = facts.len -| 1
+            facts.split_change(last, |mut known, mut fresh| {
+                if keeps {
+                    fresh[0] = self.facts[n]
+                } else {
+                    self.facts_of(node, known, later, mut fresh[0])
+                }
+                if !self.wide {
+                    fresh[0].first.edge &= ~WIDE_BIT
+                    fresh[0].through.edge &= ~WIDE_BIT
+                }
+            })
         }
         facts
     }
     @cold
-    fn facts_of(self, node: Node, facts: [Facts], later: bool) -> Facts {
+    fn facts_of(self, node: Node, facts: [Facts], later: bool, mut f: Facts) {
         let part = self.tree.part(node)
-        var f = Facts {}
         match node.kind {
             Empty => {
                 f.through = ALL
@@ -295,7 +313,7 @@ impl Builder {
             }
             Never => f.never = true
             Text => {
-                if part.len == 0 { return f }
+                if part.len == 0 { return }
                 f.first.add(part[0])
                 f.least = node.len
                 f.most = node.len
@@ -315,27 +333,14 @@ impl Builder {
                 f.through = ALL
                 f.size = 0
                 for n in part {
-                    let k = facts[n as usize]
-                    f.first = f.first.or(f.through.and(k.first))
-                    f.through = f.through.and(k.through)
-                    f.least = more(f.least, k.least)
-                    f.most = more(f.most, k.most)
-                    f.size = more(f.size, k.size)
-                    f.never = f.never || k.never
+                    f.follow(facts[n as usize])
                 }
             }
             Alt => {
                 f.least = ENDLESS
                 f.never = true
                 for n in part {
-                    let k = facts[n as usize]
-                    if k.never { continue }
-                    f.never = false
-                    f.first = f.first.or(k.first)
-                    f.through = f.through.or(k.through)
-                    f.least = min(f.least, k.least)
-                    f.most = max(f.most, k.most)
-                    f.size = more(f.size, more(k.size, 8))
+                    f.offer(facts[n as usize])
                 }
             }
             Group => {
@@ -350,7 +355,7 @@ impl Builder {
                 if k.never {
                     f.never = node.least > 0
                     f.through = ALL
-                    return f
+                    return
                 }
                 f.first = k.first
                 f.through = if node.least == 0 { ALL } else { k.through }
@@ -369,7 +374,7 @@ impl Builder {
                 f.through = ALL
                 f.never = k.never && !node.is(NEGATED)
                 f.size = more(k.size, 10)
-                if node.is(BEHIND) || k.never { return f }
+                if node.is(BEHIND) || k.never { return }
                 if !node.is(NEGATED) {
                     f.through = k.first.or(k.through)
                 } else if self.is_unit(node.from, facts) {
@@ -392,7 +397,6 @@ impl Builder {
                 f.most = ENDLESS
             }
         }
-        f
     }
     @cold
     fn bare(self, n: u32) -> u32 {
@@ -744,9 +748,9 @@ impl Builder {
             return
         }
         let n = self.bare(given)
-        let (node, f) = (self.tree.node(n), self.facts[n as usize])
-        if f.never { return self.op(Op.Fail, 0, 0) }
-        if f.unit != NONE { return self.text([f.unit], back) }
+        let (node, unit) = (self.tree.node(n), self.facts[n as usize].unit)
+        if self.facts[n as usize].never { return self.op(Op.Fail, 0, 0) }
+        if unit != NONE { return self.text([unit], back) }
         match node.kind {
             Empty | Never => {}
             Text => {
@@ -1402,8 +1406,8 @@ impl Builder {
         needs Alloc
     {
         let node = self.tree.node(n)
-        let f = facts[n as usize]
-        if f.unit != NONE { return add_head(mut h, f.first, f.unit) }
+        let unit = facts[n as usize].unit
+        if unit != NONE { return add_head(mut h, facts[n as usize].first, unit) }
         match node.kind {
             Empty | Look | LineStart | LineEnd | Boundary => {}
             Never | Reference => h.exact = false
@@ -1414,7 +1418,7 @@ impl Builder {
                 add_head(mut h, bits, unit)
             }
             Units | Points => {
-                add_head(mut h, f.first, NONE)
+                add_head(mut h, facts[n as usize].first, NONE)
                 if self.wide && node.kind == Points { h.exact = false }
             }
             Group => self.heads(node.from, facts, mut h)
