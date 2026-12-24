@@ -1,4 +1,5 @@
-use elements.is_index_special
+use elements.{is_index_special, sparse_new}
+use gc.barrier_cell
 use layout.{
     ARRAY, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS,
     Sparse, Thrown
@@ -227,5 +228,52 @@ impl Vm {
         if self.shape_of(o).has(SHAPE_FIXED_LENGTH) || !self.bare_above(o) { return false }
         for e in o.sparse().entries() { if e.state == LIVE && e.attrs != PLAIN { return false } }
         true
+    }
+}
+
+impl Vm {
+    pub fn sparse_move(mut self, o: Gc<Object>, from: i64, to: i64, count: i64)
+        fails Thrown
+    {
+        let s = o.sparse()
+        let moved = sparse_new(mut self, (s.n + 1) * 4)?
+        let beyond = self.array_new(0)?
+        let (stop, end) = (from +| count, to +| count)
+        var len = o.count()
+        for e in s.entries() {
+            if e.state != LIVE { continue }
+            let i = e.index as i64
+            if i < to || i >= end { moved.insert(e.index, e.value, e.attrs) }
+            if i < from || i >= stop { continue }
+            let i = i -| from +| to
+            if i >= INDEXES {
+                self.array_push(beyond, Value.long(i))?
+                self.array_push(beyond, e.value)?
+                continue
+            }
+            moved.insert(i as u32, e.value, e.attrs)
+            len = max(len, i + 1)
+        }
+        o.element(0).set(moved.value())
+        if o.kind() == ARRAY { o.extent().now().len = len as u32 }
+        barrier_cell(mut self, o.cell())
+        for i in 0..beyond.extent().len / 2 {
+            let at = self.to_length(beyond.element(i * 2).get())?
+            self.element_write_at(o, at, beyond.element(i * 2 + 1).get())?
+        }
+    }
+    pub fn sparse_reverse(mut self, o: Gc<Object>, len: i64)
+        fails Thrown
+    {
+        let s = o.sparse()
+        let turned = sparse_new(mut self, (s.n + 1) * 2)?
+        for e in s.entries() {
+            if e.state != LIVE { continue }
+            let i = e.index as i64
+            let to = if i < len { len - 1 - i } else { i }
+            turned.insert(to as u32, e.value, e.attrs)
+        }
+        o.element(0).set(turned.value())
+        barrier_cell(mut self, o.cell())
     }
 }

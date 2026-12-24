@@ -1,0 +1,284 @@
+use builder.Builder
+use builtin_string.repeated
+use calls.{call, native_low, too_deep}
+use callback.{Callback, callback_open, require_callable}
+use chars.Chars
+use elements.{DENSE_MOST}
+use layout.{ARRAY, Gc, Link, Object, Text, Thrown}
+use native.arg
+use number.{INT_ROOM, i32_write}
+use property.get_known
+use species.Made
+use string.{TEXT_MOST, char_text, too_long}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+use walk.{Holes, SAFE_LENGTH}
+
+const COMMA: u16 = 44
+const EAGER: i64 = 1 << 25
+const FEW: i64 = 8
+
+@cold
+fn too_far(mut vm: Vm) -> Thrown {
+    type_error(mut vm, "Array length exceeds the maximum safe integer")
+}
+
+impl Vm {
+    fn is_joining(self, o: Gc<Object>) -> bool {
+        let Some(list) = self.arrays.joining.get() else { return false }
+        for v in list.values() { if v == o.value() { return true } }
+        false
+    }
+    fn joining_push(mut self, o: Gc<Object>)
+        fails Thrown
+    {
+        if self.arrays.joining.is_none() { self.arrays.joining = self.array_new(0)?.link() }
+        if self.arrays.joining.get() is Some(list) { self.array_push(list, o.value())? }
+    }
+    fn joining_cut(mut self, n: i64) {
+        let Some(list) = self.arrays.joining.get() else { return }
+        for i in max(n, 0)..list.count() { list.element(i as u32).set(EMPTY) }
+        list.extent().now().len = min(n, list.count()) as u32
+    }
+    fn joining_count(self) -> i64 {
+        if self.arrays.joining.get() is Some(list) { list.count() } else { 0 }
+    }
+    fn is_blank(self, o: Gc<Object>) -> bool {
+        if o.kind() != ARRAY || self.shapes.indexed_protos { return false }
+        if o.is_sparse() { return o.sparse().bits == self.shapes.blank.bits }
+        if o.element(0).get() != EMPTY { return false }
+        for v in o.values() { if v != EMPTY { return false } }
+        true
+    }
+}
+
+fn joined(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Gc<Text>
+    fails Thrown
+{
+    var out = Builder {}
+    var holes = Holes {}
+    var listed = local || !vm.is_plain(o)
+    if listed { vm.joining_push(o)? }
+    let single = between.len == 1 && between.is_latin1() && between.is_flat()
+    let comma = if single { between.narrow(0, 1)[0] } else { 0 }
+    var i = 0i64
+    while i < len
+        invariant 0 <= i
+    {
+        var v = vm.element_read(o, i)?
+        if v.is_int() && !local && (single || i == 0) {
+            var digits = [comma; INT_ROOM + 1]
+            let n = i32_write(mut digits[1..], v.to_int())
+            out.bytes(mut vm, digits[(i == 0) as usize..n + 1])?
+            i += 1
+            continue
+        }
+        if i > 0 {
+            if single { out.unit(mut vm, comma as u16)? } else { out.text(mut vm, between)? }
+        }
+        if v.is_nullish() {
+            if v == UNDEFINED && between.len == 0 { i = holes.skip(mut vm, o, i, len)? }
+            i += 1
+            continue
+        }
+        if !listed && v.is_cell() && !v.is_string() {
+            vm.joining_push(o)?
+            listed = true
+        }
+        if local {
+            let f = get_known(mut vm, v, vm.names.toLocaleString)?
+            require_callable(mut vm, f)?
+            v = call(mut vm, f, v, [])?
+        }
+        let s = vm.to_text(v)?
+        out.text(mut vm, s)?
+        i += 1
+    }
+    out.finish(mut vm)?
+}
+
+fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Value
+    fails Thrown
+{
+    if between.len > 0 && len - 1 > TEXT_MOST as i64 / max(between.len as i64, 1) {
+        fail too_long(mut vm)
+    }
+    if len == 0 || vm.is_joining(o) { return vm.empty().value() }
+    if !local && len > 1 && len == o.count() && vm.is_blank(o) {
+        return repeated(mut vm, between, (len - 1) as f64)?.value()
+    }
+    if native_low(vm) { fail too_deep(mut vm) }
+    let depth = vm.joining_count()
+    let out = try joined(mut vm, o, len, between, local)
+    vm.joining_cut(depth)
+    out?.value()
+}
+
+pub fn array_join(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    let v = arg(args, 0)
+    let between = if v == UNDEFINED { char_text(mut vm, COMMA)? } else { vm.to_text(v)? }
+    join(mut vm, o, len, between, false)?
+}
+
+pub fn array_to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    let between = char_text(mut vm, COMMA)?
+    join(mut vm, o, len, between, true)?
+}
+
+pub fn array_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(this)?
+    var f = get_known(mut vm, o.value(), vm.names.join)?
+    if !f.is_callable() {
+        let proto = Value { bits: vm.protos.object.bits }
+        f = get_known(mut vm, proto, vm.names.toString)?
+    }
+    call(mut vm, f, o.value(), [])?
+}
+
+impl Vm {
+    fn spreads(mut self, v: Value) -> bool
+        fails Thrown
+    {
+        if !v.is_object() { return false }
+        let s = get_known(mut self, v, self.names.Symbol_isConcatSpreadable)?
+        if s != UNDEFINED { return s.truthy() }
+        self.is_array(v)?
+    }
+}
+
+fn dense_count(v: Value) -> i64
+    ensures result >= 0
+{
+    let Some(o) = v.object() else { return 1 }
+    if o.kind() == ARRAY && o.is_dense() { o.count() } else { 0 }
+}
+
+fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
+    fails Thrown
+{
+    let a = made.a
+    let fresh = made.fresh && a.is_dense()
+    if !vm.spreads(v)? {
+        if n >= SAFE_LENGTH { fail too_far(mut vm) }
+        if fresh && n == a.count() { vm.array_push(a, v)? } else { made.define(mut vm, n, v)? }
+        return n +| 1
+    }
+    let e: Gc<Object> = Gc.at(v.bits)
+    let len = vm.length_of(e)?
+    let end = n +| len
+    if end > SAFE_LENGTH { fail too_far(mut vm) }
+    if fresh && vm.is_plain(e) && end < EAGER && n == a.count() {
+        vm.array_extend(a, e.values())?
+        return end
+    }
+    var holes = Holes {}
+    var k = 0i64
+    while k < len
+        invariant 0 <= k
+    {
+        let x = vm.element_seen(e, k)?
+        if x == EMPTY {
+            k = holes.skip(mut vm, e, k, len)?
+        } else {
+            made.define(mut vm, n +| k, x)?
+        }
+        k += 1
+    }
+    if made.fresh { vm.length_put(a, end)? }
+    end
+}
+
+pub fn array_concat(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(this)?
+    var room = dense_count(o.value())
+    for v in args { room +|= dense_count(v) }
+    let made = vm.species_create(o, 0, max(room, 0))?
+    var n = concat_one(mut vm, made, 0, o.value())?
+    for v in args { n = concat_one(mut vm, made, n, v)? }
+    if !made.fresh || made.a.count() != n { vm.length_put(made.a, n)? }
+    made.a.value()
+}
+
+fn has_holes(xs: [Value]) -> bool {
+    for v in xs { if v == EMPTY { return true } }
+    false
+}
+
+fn flatten(
+    mut vm: Vm,
+    made: Made,
+    from: Gc<Object>,
+    len: i64,
+    start: i64,
+    depth: f64,
+    by: Callback?
+) -> i64
+    fails Thrown
+{
+    if native_low(vm) { fail too_deep(mut vm) }
+    let whole = len > FEW && made.fresh && depth <= 0.0 && by is None && vm.is_plain(from)
+    if whole && len == from.count() && !has_holes(from.values()) {
+        vm.array_extend(made.a, from.values())?
+        return start +| len
+    }
+    var holes = Holes {}
+    var at = start
+    var i = 0i64
+    while i < len
+        invariant 0 <= i
+    {
+        var v = vm.element_seen(from, i)?
+        if v == EMPTY {
+            i = holes.skip(mut vm, from, i, len)? + 1
+            continue
+        }
+        if by is Some(by) { v = by.element(mut vm, v, i, from)? }
+        if depth > 0.0 && vm.is_array(v)? {
+            let inner: Gc<Object> = Gc.at(v.bits)
+            let n = vm.length_of(inner)?
+            at = flatten(mut vm, made, inner, n, at, depth - 1.0, None)?
+        } else {
+            if at >= SAFE_LENGTH { fail too_far(mut vm) }
+            made.append(mut vm, at, v)?
+            at +|= 1
+        }
+        i += 1
+    }
+    at
+}
+
+pub fn array_flat(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    let v = arg(args, 0)
+    let depth = if v == UNDEFINED { 1.0 } else { vm.to_integer(v)? }
+    let made = vm.species_create(o, 0, dense_count(o.value()))?
+    flatten(mut vm, made, o, len, 0, depth, None)?
+    made.a.value()
+}
+
+pub fn array_flat_map(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    let f = arg(args, 0)
+    require_callable(mut vm, f)?
+    let made = vm.species_create(o, 0)?
+    let by = callback_open(mut vm, f, arg(args, 1), 3)?
+    let end = try flatten(mut vm, made, o, len, 0, 1.0, Some(by))
+    by.close(mut vm)
+    end?
+    made.a.value()
+}

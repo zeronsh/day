@@ -1,0 +1,200 @@
+use chars.Chars
+use chars.Chars.{Narrow, Wide}
+use gc.alloc_leaf
+use layout.{BYTES, Gc, Object, Text, Thrown}
+use sort.merge_sort
+use space.Row
+use string.compare
+use vm.Vm
+
+const COUNTED_FROM: usize = 48
+const DEEPEST: u32 = 64
+const STACKED: usize = 48
+
+struct Entry {
+    head: u64
+    at: u32
+}
+
+fn eight(xs: [u8], from: usize) -> u64 {
+    if xs.len >= 8 && from <= xs.len - 8 {
+        let at = xs[from..]
+        return u64.from_be_bytes([at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7]])
+    }
+    var head = 0u64
+    for i in 0..8usize {
+        let unit = if i < xs.len -| from { xs[from + i] } else { 0 }
+        head = head << 8 | unit as u64
+    }
+    head
+}
+
+fn head_of(text: Chars, wide: bool, from: usize) -> u64 {
+    if !wide && text is Narrow(xs) { return eight(xs, from) }
+    var head = 0u64
+    for i in from..from +| 4 {
+        head = head << 16 | if i < text.len() { text.at(i) as u64 } else { 0 }
+    }
+    head
+}
+
+struct Texts {
+    list: Gc<Object>
+    wide: bool
+}
+
+impl Texts {
+    @inline
+    fn text(self, at: u32) -> Gc<Text> { Gc.at(self.list.element(at).get().bits) }
+    fn chars(self, mut vm: Vm, at: u32) -> Chars
+        fails Thrown
+    {
+        vm.chars(self.text(at))?
+    }
+    fn heads(self, mut vm: Vm, mut entries: [Entry], from: usize)
+        fails Thrown
+    {
+        for i in 0..entries.len {
+            let text = self.chars(mut vm, entries[i].at)?
+            entries[i].head = head_of(text, self.wide, from)
+        }
+    }
+    fn order(self, mut vm: Vm, mut entries: [Entry], mut scratch: [Entry], order: Row<u32>)
+        fails Thrown
+    {
+        for i in 0..entries.len { entries[i].at = i as u32 }
+        self.heads(mut vm, mut entries, 0)?
+        self.sort(mut vm, mut entries, mut scratch, 0, 0)?
+        for i in 0..entries.len { order.write(i, entries[i].at) }
+    }
+    fn shared(self, mut vm: Vm, entries: [Entry], from: usize) -> usize
+        fails Thrown
+    {
+        if entries.len == 0 { return from }
+        let head = self.text(entries[0].at)
+        let first = vm.chars(head)?
+        var n = first.len()
+        for e in entries {
+            let s = self.text(e.at)
+            let text = vm.chars(s)?
+            n = min(n, text.len())
+            var i = min(from, n)
+            if first is Narrow(a) && text is Narrow(b) {
+                while i + 8 <= n && eight(a, i) == eight(b, i) { i += 8 }
+            }
+            while i < first.len() && i < text.len() && first.at(i) == text.at(i) { i += 1 }
+            n = min(i, n)
+        }
+        n
+    }
+    fn merge(self, mut vm: Vm, mut entries: [Entry], mut scratch: [Entry])
+        fails Thrown
+    {
+        if scratch.len < entries.len / 2 { return }
+        merge_sort(mut entries, mut scratch, |a, b| {
+            if a.head != b.head {
+                a.head > b.head
+            } else {
+                compare(mut vm, self.text(a.at), self.text(b.at))? > 0
+            }
+        })?
+    }
+    fn sort(self, mut vm: Vm, mut entries: [Entry], mut scratch: [Entry], start: usize, depth: u32)
+        fails Thrown
+    {
+        let n = entries.len
+        if n < 2 || scratch.len < n { return }
+        let step = if self.wide { 4usize } else { 8 }
+        let last = if self.wide { 0xffffu64 } else { 0xff }
+        var from = start
+        var varying = 0u64
+        loop {
+            var (ended, ordered) = (entries[0].head & last == 0, true)
+            for i in 1..n {
+                let (before, head) = (entries[i - 1].head, entries[i].head)
+                ordered = ordered & (before < head)
+                varying = varying | (before ^ head)
+                ended = ended | (head & last == 0)
+            }
+            if ordered { return }
+            if varying != 0 || ended || n < 3 { break }
+            from = self.shared(mut vm, entries, from +| step)?
+            self.heads(mut vm, mut entries, from)?
+        }
+        if n < COUNTED_FROM || varying == 0 || depth > DEEPEST {
+            return self.merge(mut vm, mut entries, mut scratch)?
+        }
+        let most = if n <= 256 { 2u32 } else if n <= 0x10000 { 3 } else { 4 }
+        var (chosen, lowest, taken) = (0u64, 0u32, 0u32)
+        for b in (0..8u32).rev() {
+            if taken < most && varying >> b * 8 & 0xff != 0 {
+                chosen |= 1 << b
+                lowest = b * 8
+                taken += 1
+            }
+        }
+        var is_moved = false
+        for b in 0..8u32 {
+            if chosen >> b & 1 == 0 { continue }
+            if is_moved {
+                spread(scratch[..n], mut entries, b * 8)
+            } else {
+                spread(entries, mut scratch[..n], b * 8)
+            }
+            is_moved = !is_moved
+        }
+        if is_moved { entries.copy_from(scratch[..n]) }
+        var low = 0usize
+        while low < n
+            decreases n - low
+        {
+            var high = low + 1
+            let top = entries[low].head >> lowest
+            while high < n && entries[high].head >> lowest == top
+                invariant low < high && high <= n
+                decreases n - high
+            {
+                high += 1
+            }
+            if high - low > 1 {
+                self.sort(mut vm, mut entries[low..high], mut scratch, from, depth +| 1)?
+            }
+            low = high
+        }
+    }
+}
+
+fn spread(from: [Entry], mut to: [Entry], shift: u32)
+    requires from.len == to.len && shift < 64
+{
+    var starts = [0u32; 256]
+    for e in from { starts[(e.head >> shift & 0xff) as usize] +%= 1 }
+    var total = 0u32
+    for i in 0..256usize {
+        let count = starts[i]
+        starts[i] = total
+        total +%= count
+    }
+    for e in from {
+        let bucket = (e.head >> shift & 0xff) as usize
+        let at = starts[bucket] as usize
+        starts[bucket] +%= 1
+        if at < to.len { to[at] = e }
+    }
+}
+
+pub fn sort_texts(mut vm: Vm, list: Gc<Object>) -> Row<u32>
+    fails Thrown
+{
+    let n = list.count() as usize
+    var wide = false
+    for i in 0..n as u32 {
+        let text = vm.chars(Gc.at(list.element(i).get().bits))?
+        if text is Wide(_) { wide = true }
+    }
+    let texts = Texts { list, wide }
+    let room = alloc_leaf(mut vm, 8 + n * 36, BYTES)?
+    let order: Row<u32> = Row.over(room.bits as usize + 8 + n * 32, n)
+    texts.order(mut vm, mut room.room<Entry>(8, n), mut room.room<Entry>(8 + n * 16, n), order)?
+    order
+}

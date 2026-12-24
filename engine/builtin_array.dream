@@ -1,20 +1,101 @@
+use array_change.{
+    array_copy_within, array_fill, array_pop, array_push, array_reverse, array_shift, array_slice,
+    array_splice, array_to_reversed, array_to_spliced, array_unshift, array_with, snapshot
+}
+use array_find.{array_at, array_includes, array_index_of, array_last_index_of}
+use array_join.{
+    array_concat, array_flat, array_flat_map, array_join, array_to_locale_string, array_to_string
+}
+use array_loops.{
+    array_every, array_filter, array_find, array_find_index, array_find_last, array_find_last_index,
+    array_for_each, array_map, array_reduce, array_reduce_right, array_some
+}
+use array_sort.{array_sort, array_to_sorted}
+use callback.{Callback, callback_open, require_callable}
+use calls.{call, construct, is_constructor}
 use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_next}
-use layout.{Cursor, Gc, Object, TYPED_ARRAY, Thrown}
-use native.{Member, method, missing, same, species, tag}
+use elements.DENSE_MOST
+use function.proto_from
+use iterate.{append_directly, iterate_append, iterate_close, iterate_next, iterate_open_with}
+use layout.{Cursor, Gc, Link, Object, Thrown}
+use native.{Member, arg, kept, key_named, method, same, species, tag}
+use property.get_known
 use quick
+use shape.PLAIN
+use species.Made
 use std.cpu.likely
-use value.{EMPTY, UNDEFINED, Value}
+use throw.{range_error, type_error}
+use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 use walk
 
-pub const ARRAY: [Member; 4] = [
+const BLANK_FROM: i64 = 512
+
+pub const ARRAY: [Member; 40] = [
+    method("at", 1, array_at),
+    method("concat", 1, array_concat),
+    method("copyWithin", 2, array_copy_within),
+    method("fill", 1, array_fill),
+    method("find", 1, array_find, quick.ARRAY_FIND),
+    method("findIndex", 1, array_find_index, quick.ARRAY_FIND_INDEX),
+    method("findLast", 1, array_find_last),
+    method("findLastIndex", 1, array_find_last_index),
+    method("lastIndexOf", 1, array_last_index_of),
+    method("pop", 0, array_pop, quick.ARRAY_POP),
+    method("push", 1, array_push, quick.ARRAY_PUSH),
+    method("reverse", 0, array_reverse),
+    method("shift", 0, array_shift),
+    method("unshift", 1, array_unshift),
+    method("slice", 2, array_slice),
+    method("sort", 1, array_sort),
+    method("splice", 2, array_splice),
+    method("includes", 1, array_includes),
+    method("indexOf", 1, array_index_of),
+    method("join", 1, array_join),
     method("keys", 0, array_keys),
     method("entries", 0, array_entries),
+    method("forEach", 1, array_for_each, quick.ARRAY_FOR_EACH),
+    method("filter", 1, array_filter, quick.ARRAY_FILTER),
+    method("flat", 0, array_flat),
+    method("flatMap", 1, array_flat_map),
+    method("map", 1, array_map, quick.ARRAY_MAP),
+    method("every", 1, array_every, quick.ARRAY_EVERY),
+    method("some", 1, array_some, quick.ARRAY_SOME),
+    method("reduce", 1, array_reduce, quick.ARRAY_REDUCE),
+    method("reduceRight", 1, array_reduce_right),
+    method("toReversed", 0, array_to_reversed),
+    method("toSorted", 1, array_to_sorted),
+    method("toSpliced", 2, array_to_spliced),
+    method("with", 2, array_with),
+    method("toLocaleString", 0, array_to_locale_string),
+    method("toString", 0, array_to_string),
     method("values", 0, array_values, quick.ARRAY_VALUES),
-    same("@@iterator", "values")
+    same("@@iterator", "values"),
+    kept("@@unscopables", unscopables)
 ]
 
-pub const ARRAY_CTOR: [Member; 1] = [species()]
+pub const ARRAY_CTOR: [Member; 4] = [
+    method("from", 1, array_from),
+    method("isArray", 1, array_is_array, quick.ARRAY_IS_ARRAY),
+    method("of", 0, array_of),
+    species()
+]
+
+const UNSCOPABLES: [str; 16] = [
+    "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat",
+    "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"
+]
+
+fn unscopables(mut vm: Vm) -> Value
+    fails Thrown
+{
+    let o = vm.object_new(Link.none())?
+    for name in UNSCOPABLES {
+        let key = key_named(mut vm, name)?
+        vm.put(o, key, TRUE, PLAIN)?
+    }
+    o.value()
+}
 
 pub const ARRAY_ITERATOR: [Member; 2] = [
     method("next", 0, cursor_next, quick.ARRAY_NEXT),
@@ -78,14 +159,108 @@ fn array_step_slow(mut vm: Vm, it: Gc<Cursor>, o: Gc<Object>, i: i64) -> Value
     vm.array_of([Value.long(i), v])?.value()
 }
 
+fn array_made(mut vm: Vm, args: [Value]) -> Gc<Object>
+    fails Thrown
+{
+    if args.len != 1 { return vm.array_of(args)? }
+    let Some(f) = args[0].as_number() else { return vm.array_of(args)? }
+    let n = if f >= 0.0 && f < 4294967296.0 { f as i64 } else { -1 }
+    if n < 0 || n as f64 != f { fail range_error(mut vm, "Invalid array length") }
+    if n > BLANK_FROM && n <= DENSE_MOST as i64 { return vm.array_blank(n as u32)? }
+    vm.array_long(n)?
+}
+
 pub fn array_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let usual = vm.protos.array
+    let proto = proto_from(mut vm, this, usual)?
+    let a = array_made(mut vm, args)?
+    if proto.bits != usual.bits { vm.set_proto(a, proto)? }
+    a.value()
 }
 
 pub fn array_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    array_made(mut vm, args)?.value()
+}
+
+fn array_is_array(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(vm.is_array(arg(args, 0))?)
+}
+
+fn made_by(mut vm: Vm, c: Value, args: [Value], n: i64) -> Made
+    fails Thrown
+    requires n >= 0
+{
+    if !is_constructor(c) || c.bits == vm.ctors.array.bits {
+        return Made { a: vm.array_long(n)?, fresh: true }
+    }
+    Made { a: Gc.at(construct(mut vm, c, c, args)?.bits), fresh: false }
+}
+
+fn array_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let n = args.len as i64
+    let made = made_by(mut vm, this, [Value.long(n)], n)?
+    for (i, v) in args.iter().enumerate() { made.store(mut vm, i as i64, v)? }
+    made.settle(mut vm, n)?
+    made.a.value()
+}
+
+fn array_from(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (items, f) = (arg(args, 0), arg(args, 1))
+    if f == UNDEFINED { return gather(mut vm, this, items, None)? }
+    let by = callback_open(mut vm, f, arg(args, 2), 2)?
+    let out = try gather(mut vm, this, items, Some(by))
+    by.close(mut vm)
+    out?
+}
+
+fn gather(mut vm: Vm, this: Value, items: Value, by: Callback?) -> Value
+    fails Thrown
+{
+    let method = get_known(mut vm, items, vm.names.Symbol_iterator)?
+    if !method.is_nullish() {
+        require_callable(mut vm, method)?
+        let made = made_by(mut vm, this, [], 0)?
+        if made.fresh && by is None {
+            if !append_directly(mut vm, made.a, items)? {
+                let it = iterate_open_with(mut vm, items, method)?
+                iterate_append(mut vm, made.a, it)?
+            }
+            return made.a.value()
+        }
+        var it = iterate_open_with(mut vm, items, method)?
+        var i = 0i64
+        while iterate_next(mut vm, mut it)? is Some(v) {
+            if try taken(mut vm, made, by, i, v) is Err(e) { fail iterate_close(mut vm, it, e) }
+            i +|= 1
+        }
+        made.settle(mut vm, i)?
+        return made.a.value()
+    }
+    let from = vm.to_object(items)?
+    let len = vm.length_of(from)?
+    let made = made_by(mut vm, this, [Value.long(len)], len)?
+    for i in 0..len {
+        var v = vm.element_read(from, i)?
+        if by is Some(by) { v = by.pair(mut vm, v, Value.long(i))? }
+        made.store(mut vm, i, v)?
+    }
+    made.settle(mut vm, len)?
+    made.a.value()
+}
+
+fn taken(mut vm: Vm, made: Made, by: Callback?, i: i64, v: Value)
+    fails Thrown
+{
+    let v = if by is Some(by) { by.pair(mut vm, v, Value.long(i))? } else { v }
+    made.append(mut vm, i, v)?
 }

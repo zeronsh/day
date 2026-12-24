@@ -1,0 +1,235 @@
+use layout.{ARRAY, Gc, Object, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
+use native.arg
+use std.cpu.likely
+use string.equal
+use value.{EMPTY, FALSE, NAN_BITS, NOT_CELL, TRUE, UNDEFINED, Value}
+use vm.Vm
+use walk.{Holes, from_number}
+
+const LANES: usize = 4
+const AT_ONCE: usize = 16
+const SIGN: u64 = 0x8000_0000_0000_0000
+
+type Lanes = Simd<u64, 4>
+
+struct Wanted {
+    a: u64
+    b: u64
+    c: u64
+}
+
+impl Wanted {
+    fn one(v: Value) -> Wanted { Wanted { a: v.bits, b: v.bits, c: v.bits } }
+    fn number(f: f64) -> Wanted {
+        if f == 0.0 {
+            return Wanted {
+                a: Value.int(0).bits,
+                b: Value.double(0.0).bits,
+                c: Value.double(-0.0).bits
+            }
+        }
+        let (a, b) = (Value.number(f).bits, Value.double(f).bits)
+        Wanted { a, b, c: b }
+    }
+    @inline
+    fn is(self, x: u64) -> bool { x == self.a || x == self.b || x == self.c }
+    @inline
+    fn among(self, xs: [u64], i: usize) -> Lanes
+        requires i <= xs.len && xs.len - i >= LANES
+    {
+        let x: Lanes = Simd.load(xs[i..])
+        x.lanes_eq(Simd.splat(self.a)) |
+            x.lanes_eq(Simd.splat(self.b)) |
+            x.lanes_eq(Simd.splat(self.c))
+    }
+    fn first(self, xs: [u64]) -> usize?
+        ensures result is Some(i) implies i < xs.len
+    {
+        var i = 0usize
+        while xs.len - i >= AT_ONCE
+            invariant i <= xs.len
+            decreases xs.len - i
+        {
+            let near = self.among(xs, i) | self.among(xs, i + 4)
+            let far = self.among(xs, i + 8) | self.among(xs, i + 12)
+            if (near | far).any() { break }
+            i += AT_ONCE
+        }
+        while i < xs.len
+            invariant i <= xs.len
+            decreases xs.len - i
+        {
+            if self.is(xs[i]) { return Some(i) }
+            i += 1
+        }
+        None
+    }
+    fn last(self, xs: [u64]) -> usize?
+        ensures result is Some(i) implies i < xs.len
+    {
+        var n = xs.len
+        while n >= AT_ONCE
+            invariant n <= xs.len
+            decreases n
+        {
+            let near = self.among(xs, n - 4) | self.among(xs, n - 8)
+            let far = self.among(xs, n - 12) | self.among(xs, n - 16)
+            if (near | far).any() { break }
+            n -= AT_ONCE
+        }
+        while n > 0
+            invariant n <= xs.len
+            decreases n
+        {
+            n -= 1
+            if self.is(xs[n]) { return Some(n) }
+        }
+        None
+    }
+}
+
+impl Gc<Object> {
+    @inline
+    fn words(self, from: i64, to: i64) -> [u64] from self
+        requires 0 <= from && from <= to
+    {
+        self.items_at<u64>(self.it().bf as u64, from as usize *% 8, (to - from) as usize)
+    }
+}
+
+fn text_first(mut vm: Vm, xs: [u64], wanted: Gc<Text>) -> usize?
+    fails Thrown
+    ensures result is Some(i) implies i < xs.len
+{
+    let plain = wanted.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 && wanted.len > 0
+    let head = if plain { wanted.narrow(0, 1)[0] } else { 0 }
+    for i in 0..xs.len {
+        let v = Value { bits: xs[i] }
+        if v == wanted.value() { return Some(i) }
+        let Some(s) = v.string() else { continue }
+        if s.len != wanted.len { continue }
+        let flat = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
+        if plain && flat && s.narrow(0, 1)[0] != head { continue }
+        if equal(mut vm, s, wanted)? { return Some(i) }
+    }
+    None
+}
+
+fn value_first(mut vm: Vm, xs: [u64], v: Value) -> usize?
+    fails Thrown
+    ensures result is Some(i) implies i < xs.len
+{
+    if v.as_number() is Some(f) { return Wanted.number(f).first(xs) }
+    if v.string() is Some(s) { return text_first(mut vm, xs, s)? }
+    if v.is_bigint() {
+        for i in 0..xs.len { if vm.strict_equal(Value { bits: xs[i] }, v)? { return Some(i) } }
+        return None
+    }
+    Wanted.one(v).first(xs)
+}
+
+fn is_nan(v: Value) -> bool { v.is_double() && v.to_double() != v.to_double() }
+
+pub fn array_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    if len == 0 { return Value.int(-1) }
+    let wanted = arg(args, 0)
+    var i = vm.relative(arg(args, 1), len, 0)?
+    if vm.is_plain(o) {
+        let n = min(len, o.count())
+        if i >= n || is_nan(wanted) { return Value.int(-1) }
+        let found = value_first(mut vm, o.words(i, n), wanted)?
+        return if found is Some(at) { Value.long(i + at as i64) } else { Value.int(-1) }
+    }
+    var holes = Holes {}
+    while i < len
+        invariant 0 <= i
+    {
+        let v = vm.element_seen(o, i)?
+        if v == EMPTY {
+            i = holes.skip(mut vm, o, i, len)? + 1
+            continue
+        }
+        if vm.strict_equal(v, wanted)? { return Value.long(i) }
+        i += 1
+    }
+    Value.int(-1)
+}
+
+pub fn array_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    if len == 0 { return FALSE }
+    let wanted = arg(args, 0)
+    var i = vm.relative(arg(args, 1), len, 0)?
+    if vm.is_plain(o) && len == o.count() {
+        let xs = o.words(i, len)
+        if wanted == UNDEFINED {
+            let either = Wanted { a: UNDEFINED.bits, b: EMPTY.bits, c: EMPTY.bits }
+            return Value.bool(either.first(xs) is Some(_))
+        }
+        return Value.bool(value_first(mut vm, xs, wanted)? is Some(_))
+    }
+    var holes = Holes {}
+    while i < len
+        invariant 0 <= i
+    {
+        let v = vm.element_read(o, i)?
+        if vm.same_value_zero(v, wanted)? { return TRUE }
+        if v == UNDEFINED { i = holes.skip(mut vm, o, i, len)? }
+        i += 1
+    }
+    FALSE
+}
+
+pub fn array_last_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    if len == 0 { return Value.int(-1) }
+    let wanted = arg(args, 0)
+    var i = len - 1
+    if args.len > 1 {
+        let f = vm.to_integer(args[1])?
+        i = if f < 0.0 { len - from_number(-f) } else { min(from_number(f), len - 1) }
+        if i < 0 { return Value.int(-1) }
+    }
+    if !wanted.is_string() && !wanted.is_bigint() && vm.is_plain(o) && i < o.count() {
+        if is_nan(wanted) { return Value.int(-1) }
+        let any = if wanted.as_number() is Some(f) { Wanted.number(f) } else { Wanted.one(wanted) }
+        let found = any.last(o.words(0, i + 1))
+        return if found is Some(at) { Value.long(at as i64) } else { Value.int(-1) }
+    }
+    var holes = Holes {}
+    while i >= 0 {
+        let v = vm.element_seen(o, i)?
+        if v == EMPTY {
+            i = holes.skip_down(mut vm, o, i)? - 1
+            continue
+        }
+        if vm.strict_equal(v, wanted)? { return Value.long(i) }
+        i -= 1
+    }
+    Value.int(-1)
+}
+
+pub fn array_at(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (o, len) = vm.receiver(this)?
+    let f = vm.to_integer(arg(args, 0))?
+    let i = if f < 0.0 { len - from_number(-f) } else { from_number(f) }
+    if i < 0 || i >= len { return UNDEFINED }
+    vm.element_read(o, i)?
+}
+
+test "what is searched for is found first and last"(xs: [u8], wanted: u8) {
+    var words: Vec<u64> = []
+    for x in xs { words.push(Value.int(x as i32 % 8).bits) }
+    let any = Wanted.number((wanted % 8) as f64)
+    expect any.first(words) == words.find(Value.int((wanted % 8) as i32).bits)
+    expect any.last(words) == words.rfind(Value.int((wanted % 8) as i32).bits)
+}

@@ -220,7 +220,7 @@ impl Vm {
         fails Thrown
     {
         let a = self.array_new(0, values.len as u32)?
-        for (i, v) in values.iter().enumerate() { a.element(i as u32).set(v) }
+        a.room_at<Value>(a.it().bf as u64, values.len).copy_from(values)
         if values.len > 0 { a.extent().now().len = values.len as u32 }
         a
     }
@@ -662,7 +662,7 @@ fn sift(list: Row<u32>, root: usize, end: usize) {
     }
 }
 
-fn sparse_new(mut vm: Vm, want: u32) -> Gc<Sparse>
+pub fn sparse_new(mut vm: Vm, want: u32) -> Gc<Sparse>
     fails Thrown
 {
     var cap = 8u32
@@ -696,7 +696,7 @@ impl Gc<Sparse> {
             if frozen && e.attrs & ACCESSOR == 0 { e.now().attrs &= ~WRITABLE }
         }
     }
-    fn insert(self, index: u32, value: Value, attrs: u8) {
+    pub fn insert(self, index: u32, value: Value, attrs: u8) {
         let mask = self.it().cap -% 1
         var i = sparse_hash(index) & mask
         while self.entry(i).state != SPARSE_EMPTY { i = (i +% 1) & mask }

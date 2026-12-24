@@ -1,0 +1,179 @@
+use bytecode.{Op, Op.Return, Op.Sub}
+use callback.callback_open
+use gc.{alloc_leaf, barrier_moved}
+use layout.{BYTES, CLASS_CTOR, FUNCTION, Function, Gc, Object, Thrown}
+use native.arg
+use array_change.snapshot
+use sort.{
+    Kind.Ints, Kind.Mixed, Kind.Numbers, Kind.Strings, RANKED_MOST, kind_of, merge_sort, sort_ints,
+    sort_ints_as_text, sort_numbers
+}
+use text_sort.sort_texts
+use throw.{range_error, type_error}
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+use walk.{Holes, INDEXES}
+
+fn order_of(comparator: Value) -> i32 {
+    let Some(f) = comparator.of_kind<Function>(FUNCTION) else { return 0 }
+    let code = f.code
+    if f.object.cell.flags & CLASS_CTOR != 0 || code.nparams != 2 || code.n_ins < 2 { return 0 }
+    let (take, back) = (code.start.ins(), code.start.on(1).ins())
+    if !(take.op() is Some(Sub)) || !(back.op() is Some(Return)) || take.a() != back.a() {
+        return 0
+    }
+    if take.b() == 1 && take.c() == 2 { return 1 }
+    if take.b() == 2 && take.c() == 1 { -1 } else { 0 }
+}
+
+pub fn scratch_words(mut vm: Vm, n: usize) -> mut [i64]
+    fails Thrown
+    ensures result.len == n
+{
+    let c = alloc_leaf(mut vm, 8 + n * 8, BYTES)?
+    c.room<i64>(8, n)
+}
+
+fn by_kind(mut vm: Vm, a: Gc<Object>, n: usize, comparator: Value) -> bool
+    fails Thrown
+{
+    let order = if comparator == UNDEFINED { 0 } else { order_of(comparator) }
+    if comparator != UNDEFINED && order == 0 { return false }
+    let values = a.values()
+    let kind = kind_of(values[..min(n, values.len)])
+    if !(kind is Ints) && !(kind is Numbers && order != 0) { return false }
+    var bits = a.room_at<i64>(a.it().bf as u64, n)
+    var scratch = scratch_words(mut vm, if n <= RANKED_MOST { 0 } else { n })?
+    if order == 0 {
+        sort_ints_as_text(mut bits, mut scratch)
+    } else if kind is Ints {
+        sort_ints(mut bits, order < 0, mut scratch)
+    } else {
+        sort_numbers(mut bits, order < 0, mut scratch)
+    }
+    true
+}
+
+fn gathered(mut xs: [Value]) -> usize
+    ensures result <= xs.len
+{
+    var n = 0usize
+    for i in 0..xs.len
+        invariant n <= i
+    {
+        let v = xs[i]
+        if v != UNDEFINED {
+            xs[n] = v
+            n += 1
+        }
+    }
+    xs[n..].fill(UNDEFINED)
+    n
+}
+
+pub fn sort_values(mut vm: Vm, a: Gc<Object>, comparator: Value)
+    fails Thrown
+{
+    let n = gathered(mut a.values_room())
+    barrier_moved(mut vm, a.cell())
+    if n < 2 || by_kind(mut vm, a, n, comparator)? { return }
+    if comparator == UNDEFINED { return by_text(mut vm, a, n)? }
+    let spare = vm.array_new(n as u32 / 2)?
+    let by = callback_open(mut vm, comparator, UNDEFINED, 2)?
+    var items = a.room_at<Value>(a.it().bf as u64, n)
+    var scratch = spare.values_room()
+    let done = if scratch.len >= n / 2 {
+        try merge_sort(mut items, mut scratch, |x, y| {
+            barrier_moved(mut vm, a.cell())
+            barrier_moved(mut vm, spare.cell())
+            let r = by.pair(mut vm, x, y)?
+            if r.is_int() { r.to_int() > 0 } else { vm.to_number(r)? > 0.0 }
+        })
+    } else {
+        Ok(())
+    }
+    by.close(mut vm)
+    barrier_moved(mut vm, a.cell())
+    done?
+}
+
+fn by_text(mut vm: Vm, a: Gc<Object>, n: usize)
+    fails Thrown
+{
+    let values = a.values()
+    let values = values[..min(n, values.len)]
+    let original = vm.array_of(values)?
+    var texts = original
+    if !(kind_of(values) is Strings) {
+        texts = vm.array_new(0, n as u32)?
+        for i in 0..n as u32 {
+            let s = vm.to_text(original.element(i).get())?
+            vm.array_push(texts, s.value())?
+        }
+    }
+    let order = sort_texts(mut vm, texts)?
+    for i in 0..n { a.element(i as u32).set(original.element(order.read(i)).get()) }
+    barrier_moved(mut vm, a.cell())
+}
+
+fn comparator_of(mut vm: Vm, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    if f != UNDEFINED && !f.is_callable() {
+        fail type_error(mut vm, "The comparison function must be either a function or undefined")
+    }
+    f
+}
+
+pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let comparator = comparator_of(mut vm, args)?
+    let (o, len) = vm.receiver(this)?
+    if len <= 1 { return o.value() }
+    let held = vm.array_new(0, if o.is_dense() { min(len, o.count()) as u32 } else { 0 })?
+    var holes = Holes {}
+    var i = 0i64
+    while i < len
+        invariant 0 <= i
+    {
+        let v = vm.element_seen(o, i)?
+        if v == EMPTY { i = holes.skip(mut vm, o, i, len)? } else { vm.array_push(held, v)? }
+        i += 1
+    }
+    sort_values(mut vm, held, comparator)?
+    let n = held.count()
+    i = 0
+    if vm.is_growable(o) && n <= o.count() {
+        o.put_all(0, held.values())
+        barrier_moved(mut vm, o.cell())
+        i = n
+    }
+    while i < n
+        invariant 0 <= i
+        decreases n - i
+    {
+        vm.element_write_at(o, i, held.element(i as u32).get())?
+        i += 1
+    }
+    var tail = Holes {}
+    while i < len
+        invariant 0 <= i
+    {
+        vm.element_drop(o, i)?
+        i = tail.skip(mut vm, o, i, len)? + 1
+    }
+    o.value()
+}
+
+pub fn array_to_sorted(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let comparator = comparator_of(mut vm, args)?
+    let (o, len) = vm.receiver(this)?
+    if len > INDEXES { fail range_error(mut vm, "Invalid array length") }
+    let a = snapshot(mut vm, o, len)?
+    sort_values(mut vm, a, comparator)?
+    a.value()
+}

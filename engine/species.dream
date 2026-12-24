@@ -1,0 +1,168 @@
+use calls.{construct, is_constructor}
+use elements.{DENSE_MOST, EPOCH_SPENT}
+use frame.Slot
+use gc.barrier_at
+use layout.{
+    ARRAY, Accessor, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, PROTO_CACHED, PROXY, Proxy,
+    Thrown
+}
+use property.get_known
+use quick
+use shape.ACCESSOR
+use std.cpu.likely
+use throw.{range_error, type_error}
+use value.{NULL, UNDEFINED, Value}
+use vm.Vm
+use walk
+
+pub struct Arrays {
+    pub epoch: u32 = 0
+    slot: Slot = Slot { at: 0 }
+    pub joining: Link<Object> = Link.none()
+}
+
+pub struct Made {
+    pub a: Gc<Object>
+    pub fresh: bool
+}
+
+impl Vm {
+    pub fn is_array(mut self, v: Value) -> bool
+        fails Thrown
+    {
+        var at = v
+        while at.object() is Some(o) {
+            if o.kind() != PROXY { return o.kind() == ARRAY }
+            let p: Gc<Proxy> = o.to()
+            if p.handler.is_none() {
+                fail type_error(
+                    mut self,
+                    "Cannot perform 'IsArray' on a proxy that has been revoked"
+                )
+            }
+            at = Value { bits: p.target.bits }
+        }
+        false
+    }
+    @inline
+    pub fn species_untouched(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        let plain = self.shapes.array.get() is Some(s) && o.cell.shape == self.shape_id(s)
+        if !likely(plain) && !self.inherits_constructor(o)? { return false }
+        if likely(self.arrays.epoch == self.proto_epoch) {
+            return self.arrays.slot.get().bits == self.ctors.array.bits
+        }
+        self.untouched_renew()?
+    }
+    fn inherits_constructor(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        if o.kind() != ARRAY || s.proto.bits != self.protos.array.bits { return false }
+        self.shape_lookup(s, self.names.constructor)?.is_none()
+    }
+    @cold
+    @noinline
+    fn untouched_renew(mut self) -> bool
+        fails Thrown
+    {
+        let (Some(proto), Some(ctor)) = (self.protos.array.get(), self.ctors.array.get()) else {
+            return false
+        }
+        self.object_ready(proto)?
+        self.object_ready(ctor)?
+        let (constructor, species) = (self.names.constructor, self.names.Symbol_species)
+        let Some(e) = self.shape_lookup(self.shape_of(proto), constructor)?.get() else {
+            return false
+        }
+        let Some(f) = self.shape_lookup(self.shape_of(ctor), species)?.get() else { return false }
+        if e.attrs & ACCESSOR != 0 || f.attrs & ACCESSOR == 0 { return false }
+        let getter = Gc<Accessor>.at(ctor.slot(f.slot).get().bits).getter
+        let Some(native) = getter.of_kind<NativeFunction>(NATIVE_FUNCTION) else { return false }
+        if native.quick != quick.SPECIES as u16 { return false }
+        let slot = proto.slot(e.slot)
+        proto.mark(PROTO_CACHED)
+        ctor.mark(PROTO_CACHED)
+        if self.proto_epoch < EPOCH_SPENT {
+            self.arrays = Arrays { epoch: self.proto_epoch, slot, joining: self.arrays.joining }
+        }
+        slot.get().bits == ctor.bits
+    }
+
+    pub fn array_long(mut self, n: i64) -> Gc<Object>
+        fails Thrown
+        requires n >= 0
+    {
+        if n > 0xffff_ffff { fail range_error(mut self, "Invalid array length") }
+        self.array_new(n as u32)?
+    }
+    pub fn species_create(mut self, o: Gc<Object>, n: i64, room: i64 = 0) -> Made
+        fails Thrown
+        requires n >= 0 && room >= 0
+    {
+        if self.species_untouched(o)? {
+            if room > 0 {
+                return Made {
+                    a: self.array_new(0, min(room, DENSE_MOST as i64) as u32)?,
+                    fresh: true
+                }
+            }
+            return Made { a: self.array_long(n)?, fresh: true }
+        }
+        var c = UNDEFINED
+        if self.is_array(o.value())? {
+            c = get_known(mut self, o.value(), self.names.constructor)?
+            if c.is_object() {
+                c = get_known(mut self, c, self.names.Symbol_species)?
+                if c == NULL { c = UNDEFINED }
+            }
+        }
+        if c == UNDEFINED { return Made { a: self.array_long(n)?, fresh: true } }
+        self.create_with(c, "object.constructor[Symbol.species] is not a constructor", n)?
+    }
+    fn create_with(mut self, c: Value, message: str, n: i64) -> Made
+        fails Thrown
+        requires n >= 0
+    {
+        if c.bits == self.ctors.array.bits { return Made { a: self.array_long(n)?, fresh: true } }
+        if !is_constructor(c) { fail type_error(mut self, message) }
+        let made = construct(mut self, c, c, [Value.long(n)])?
+        Made { a: Gc.at(made.bits), fresh: false }
+    }
+}
+
+impl Made {
+    @inline
+    pub fn store(self, mut vm: Vm, i: i64, v: Value)
+        fails Thrown
+    {
+        let a = self.a
+        if likely(self.fresh && a.is_dense() && i < a.count()) {
+            let slot = a.element(i as u32)
+            slot.set(v)
+            barrier_at(mut vm, a.cell(), slot.at, v)
+            return
+        }
+        self.define(mut vm, i, v)?
+    }
+    @inline
+    pub fn append(self, mut vm: Vm, i: i64, v: Value)
+        fails Thrown
+    {
+        if likely(self.fresh) { return vm.array_push(self.a, v)? }
+        self.define(mut vm, i, v)?
+    }
+    @noinline
+    pub fn define(self, mut vm: Vm, i: i64, v: Value)
+        fails Thrown
+    {
+        let key = vm.key_of_long(i)?
+        vm.create_data(self.a, key, v)?
+    }
+    pub fn settle(self, mut vm: Vm, n: i64)
+        fails Thrown
+    {
+        if !self.fresh { vm.length_put(self.a, n)? }
+    }
+}
