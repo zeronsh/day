@@ -183,12 +183,39 @@ fn string_from_char_code(mut vm: Vm, this: Value, args: [Value]) -> Value
         let unit = vm.to_int32(args[0])? as u16
         return char_text(mut vm, unit)?.value()
     }
-    var out = Builder.with_room(mut vm, args.len)?
+    var seen = 0u64
+    for v in args { seen |= if v.is_int() { v.bits & 0xffff_ffff } else { NOT_WHOLE } }
+    if args.len > 0 && seen < NOT_WHOLE {
+        return units_text(mut vm, args, seen % 0x1_0000 > 0xff)?.value()
+    }
+    var out = Builder {}
     for v in args {
         let unit = vm.to_int32(v)? as u16
         out.unit(mut vm, unit)?
     }
     out.finish(mut vm)?.value()
+}
+
+const NOT_WHOLE: u64 = 0x1_0000_0000
+
+fn units_text(mut vm: Vm, args: [Value], wide: bool) -> Gc<Text>
+    fails Thrown
+{
+    if wide {
+        let s = new_wide(mut vm, args.len)?
+        low_units(args, mut s.wide_room(0, args.len), |bits| bits as u16)
+        return s
+    }
+    let s = new_narrow(mut vm, args.len)?
+    low_units(args, mut s.narrow_room(0, args.len), |bits| bits as u8)
+    s
+}
+
+@inline
+fn low_units<T: Copy>(args: [Value], mut to: [T], low: fn(u64) -> T)
+    requires to.len == args.len
+{
+    for i in 0..args.len { to[i] = low(args[i].bits) }
 }
 
 fn string_from_code_point(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -718,11 +745,39 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let wanted = vm.chars(p)?
     let template = vm.chars(t)?
     let Some(first) = text.find(wanted, 0) else { return s.value() }
+    if !runs && !all && template.find(DOLLAR, 0) is None {
+        return spliced(mut vm, text, first, first + wanted.len(), template)?.value()
+    }
     if !runs { return woven(mut vm, None, text, wanted, template, first, all, s, p)?.value() }
     let each = callback_open(mut vm, replacement, UNDEFINED, 3)?
     let out = try woven(mut vm, Some(each), text, wanted, template, first, all, s, p)
     each.close(mut vm)
     out?.value()
+}
+
+fn spliced(mut vm: Vm, text: Chars, at: usize, end: usize, put: Chars) -> Gc<Text>
+    fails Thrown
+    requires at <= end && end <= text.len()
+{
+    if text is Narrow(from) && put is Narrow(new) {
+        let n = at +| new.len +| (from.len - end)
+        if n < 2 {
+            return text_of(
+                mut vm,
+                Narrow(if at == 1 { from[..1] } else if new.len == 1 { new } else { from[end..] })
+            )?
+        }
+        let out = new_narrow(mut vm, n)?
+        out.narrow_room(0, at).copy_from(from[..at])
+        out.narrow_room(at, new.len).copy_from(new)
+        out.narrow_room(at +| new.len, from.len - end).copy_from(from[end..])
+        return out
+    }
+    var out = Builder.with_room(mut vm, text.len() +| put.len(), true)?
+    out.chars(mut vm, text.sub(0, at))?
+    out.chars(mut vm, put)?
+    out.chars(mut vm, text.sub(end, text.len()))?
+    out.finish(mut vm)?
 }
 
 fn woven(
@@ -776,9 +831,18 @@ fn string_replace_all(mut vm: Vm, this: Value, args: [Value]) -> Value
     replaced(mut vm, this, args, true)?
 }
 
+const SPLIT_AT_ONCE: usize = 0x10000
+
 fn split_units(mut vm: Vm, text: Chars, n: usize) -> Gc<Object>
     fails Thrown
 {
+    if text is Narrow(bytes) && n <= SPLIT_AT_ONCE && n <= bytes.len {
+        let a = vm.array_new(n as u32)?
+        for (i, b) in bytes[..n].iter().enumerate() {
+            a.element(i as u32).set(vm.atoms.char(b).value())
+        }
+        return a
+    }
     let a = vm.array_new(0, n as u32)?
     for i in 0..n {
         let unit = char_text(mut vm, text.at_or(i))?
