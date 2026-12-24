@@ -274,7 +274,7 @@ pub fn write_all(mut vm: Vm, o: Gc<Object>, start: i64, items: [Value])
     var at = start
     for v in items {
         vm.element_write_at(o, at, v)?
-        at +|= 1
+        at +%= 1
     }
 }
 
@@ -297,40 +297,40 @@ pub fn drop_all(mut vm: Vm, mut holes: Holes, o: Gc<Object>, from: i64, to: i64,
 pub struct Walk {
     pub o: Gc<Object>
     pub at: i64
-    end: i64 = 0
+    end: i64
+    step: i64 = 1
     holes: Holes = Holes {}
 }
 
 impl Walk {
     @inline
-    pub fn up(o: Gc<Object>, from: i64, end: i64) -> Walk { Walk { o, at: from -| 1, end } }
+    pub fn up(o: Gc<Object>, from: i64, end: i64) -> Walk { Walk { o, at: from -% 1, end } }
     @inline
-    pub fn down(o: Gc<Object>, from: i64) -> Walk { Walk { o, at: from } }
+    pub fn down(o: Gc<Object>, from: i64) -> Walk { Walk { o, at: from, end: from, step: -1 } }
     @noinline
     pub fn next(mut self, mut vm: Vm) -> Value
         fails Thrown
     {
-        loop {
-            let at = self.at +| 1
-            self.at = at
-            if at < 0 || at >= self.end { return EMPTY }
-            let v = vm.element_seen(self.o, at)?
-            if v != EMPTY { return v }
-            self.at = self.holes.skip(mut vm, self.o, at, self.end)?
+        let (o, at) = (self.o, self.at +% self.step)
+        self.at = at
+        if at as u64 >= self.end as u64 { return EMPTY }
+        if likely(o.is_dense() && at < o.count()) {
+            let v = o.element_get(at as u32)
+            if likely(v != EMPTY) { return v }
         }
+        self.beyond(mut vm)?
     }
     @noinline
-    pub fn back(mut self, mut vm: Vm) -> Value
+    fn beyond(mut self, mut vm: Vm) -> Value
         fails Thrown
     {
-        loop {
-            let at = self.at -| 1
-            self.at = at
-            if at < 0 { return EMPTY }
-            let v = vm.element_seen(self.o, at)?
+        while self.at as u64 < self.end as u64 {
+            let v = vm.element_seen(self.o, self.at)?
             if v != EMPTY { return v }
-            self.at = self.holes.skip_down(mut vm, self.o, at)?
+            let over = self.holes.leap(mut vm, self.o, self.at, self.end, self.step < 0)?
+            self.at = self.at +% (over +% 1) *% self.step
         }
+        EMPTY
     }
 }
 
@@ -352,14 +352,14 @@ impl Vm {
         let s = o.sparse()
         let moved = sparse_new(mut self, (s.n + 1) * 4)?
         let beyond = self.array_new(0)?
-        let (stop, end) = (from +| count, to +| count)
+        let (stop, end) = (from +% count, to +% count)
         var len = o.count()
         for e in s.entries() {
             if e.state != LIVE { continue }
             let i = e.index as i64
             if i < to || i >= end { moved.insert(e.index, e.value, e.attrs) }
             if i < from || i >= stop { continue }
-            let i = i -| from +| to
+            let i = i -% from +% to
             if i >= INDEXES {
                 self.array_push(beyond, Value.long(i))?
                 self.array_push(beyond, e.value)?

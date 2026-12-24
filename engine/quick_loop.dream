@@ -362,7 +362,7 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize, typed: bool
     s.set(INDEX, Value { bits: start })
     s.set(LIST, o.value())
     s.set(ITEM, EMPTY)
-    s.set(RESULT, UNDEFINED)
+    s.set(RESULT, if how == REDUCE || how == EVERY { out } else { FALSE })
     let to = ((s.at -% r.at) / 8) as u16
     let how = if o.kind() == TYPED_ARRAY && (how == MAP || how == FILTER) {
         how +% TYPED_MAP -% MAP
@@ -402,7 +402,8 @@ pub fn op_loop_start() {
         Ok(true) => {
             let pc = Pc { at: top.above(HEAD).at }
             let i = Ins { bits: Regs { at: pc.at }.link(1).bits }
-            jump! { op_loop_seek }
+            if how == MAP || how == FLAT { jump! { loop_step<EACH> } }
+            jump! { op_loop_step }
         }
         Ok(false) => jump! { op_call_native }
         Err(_) => jump! { op_unwind }

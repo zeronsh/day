@@ -1,7 +1,7 @@
 use calls.{ENTRY_SLOTS, call, frame_entered, frame_open, native_low, stack_low, too_deep}
 use frame.{Pc, Regs}
 use layout.{
-    CLASS_CTOR, FUNCTION, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, Thrown
+    CLASS_CTOR, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction, Object, Thrown
 }
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
@@ -20,7 +20,6 @@ pub struct Callback {
     f: Value
     pub this: Value
     outer: u64
-    callee: Link<NativeFunction>
 }
 
 pub fn require_callable(mut vm: Vm, f: Value) -> Gc<Object>
@@ -43,8 +42,7 @@ pub fn callback_open(mut vm: Vm, f: Value, this: Value, argc: u64) -> Callback
         start: Pc { at: 0 },
         f,
         this,
-        outer,
-        callee: vm.callee
+        outer
     }
     if o.kind() == FUNCTION && !o.has(CLASS_CTOR) {
         let code = o.to<Function>().code
@@ -60,6 +58,19 @@ pub fn callback_open(mut vm: Vm, f: Value, this: Value, argc: u64) -> Callback
     for j in 1..=cb.wanted { cb.frame.put(j, UNDEFINED) }
     vm.top = top.at
     cb
+}
+
+pub fn callback_idle(vm: Vm) -> Callback {
+    Callback {
+        how: OTHER,
+        argc: 0,
+        wanted: 0,
+        frame: Regs { at: 0 },
+        start: Pc { at: 0 },
+        f: EMPTY,
+        this: EMPTY,
+        outer: vm.top
+    }
 }
 
 impl Callback {
@@ -90,10 +101,7 @@ impl Callback {
         let native: Gc<NativeFunction> = Gc.at(self.f.bits)
         vm.callee = native.link()
         let run = native.call
-        let out = try run(mut vm, self.this, args)
-        vm.callee = self.callee
-        vm.top = self.frame.above(1 + self.wanted).at
-        out?
+        run(mut vm, self.this, args)?
     }
     @inline
     pub fn one(self, mut vm: Vm, a: Value) -> Value

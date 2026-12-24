@@ -109,7 +109,7 @@ pub fn array_push(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let n = len +| args.len as i64
+    let n = len +% args.len as i64
     if vm.is_growable(o) && n < INDEXES {
         if args.len > 4 {
             vm.array_extend(o, args)?
@@ -170,7 +170,7 @@ fn move_range(mut vm: Vm, o: Gc<Object>, from: i64, to: i64, count: i64, down: b
     requires from >= 0 && to >= 0
 {
     if count <= 0 { return }
-    if from +| count <= INDEXES && vm.is_movable(o) { return vm.sparse_move(o, from, to, count)? }
+    if from +% count <= INDEXES && vm.is_movable(o) { return vm.sparse_move(o, from, to, count)? }
     moved(mut vm, mut Holes {}, mut Holes {}, o, from, to, count, down)?
 }
 
@@ -188,11 +188,11 @@ fn moved(
 {
     var n = 0i64
     while n < count {
-        let k = if down { count -| 1 -| n } else { n }
-        n +|= 1
-        if move_one(mut vm, o, from +| k, to +| k)? {
-            let x = a.leap(mut vm, o, from +| k, from +| count, down)?
-            n +|= min(x, b.leap(mut vm, o, to +| k, to +| count, down)?)
+        let k = if down { count -% 1 -% n } else { n }
+        n +%= 1
+        if move_one(mut vm, o, from +% k, to +% k)? {
+            let x = a.leap(mut vm, o, from +% k, from +% count, down)?
+            n +%= min(x, b.leap(mut vm, o, to +% k, to +% count, down)?)
         }
     }
 }
@@ -226,7 +226,7 @@ pub fn array_unshift(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (o, len) = vm.receiver(this)?
     let n = args.len as i64
-    if vm.is_growable(o) && len +| n < EAGER {
+    if vm.is_growable(o) && len +% n < EAGER {
         if n == 0 { return Value.long(len) }
         if len < TRIM_LEAST || !vm.open_front(o, args.len)? {
             vm.lengthen(o, len + n)?
@@ -238,12 +238,12 @@ pub fn array_unshift(mut vm: Vm, this: Value, args: [Value]) -> Value
         return Value.long(len + n)
     }
     if n > 0 {
-        if len +| n > SAFE_LENGTH { fail too_far(mut vm) }
+        if len +% n > SAFE_LENGTH { fail too_far(mut vm) }
         move_range(mut vm, o, 0, n, len, true)?
         write_all(mut vm, o, 0, args)?
     }
-    vm.length_put(o, len +| n)?
-    Value.long(len +| n)
+    vm.length_put(o, len +% n)?
+    Value.long(len +% n)
 }
 
 @noinline
@@ -252,12 +252,12 @@ fn copied_out(mut vm: Vm, o: Gc<Object>, start: i64, count: i64) -> Made
     requires start >= 0 && count >= 0
 {
     let made = vm.species_create(o, count)?
-    let end = start +| count
+    let end = start +% count
     var walk = Walk.up(o, start, end)
     loop {
         let v = walk.next(mut vm)?
         if v == EMPTY { break }
-        made.store(mut vm, walk.at -| start, v)?
+        made.store(mut vm, walk.at -% start, v)?
     }
     made.settle(mut vm, count)?
     made
@@ -295,7 +295,7 @@ fn splice_dense(mut vm: Vm, o: Gc<Object>, start: i64, removed: i64, items: [Val
     let len = o.count()
     let inserted = items.len as i64
     let after = start +| removed
-    let tail = len -| after
+    let tail = len -% after
     let grown = inserted - removed
     if grown != 0 {
         barrier_moved(mut vm, o.cell())
@@ -311,7 +311,7 @@ fn splice_dense(mut vm: Vm, o: Gc<Object>, start: i64, removed: i64, items: [Val
         }
         if !opened {
             if grown > 0 { vm.lengthen(o, len +| grown)? }
-            o.move_within(after, tail, start +| inserted)
+            o.move_within(after, tail, start +% inserted)
             if grown < 0 { vm.array_set_length(o, (len +| grown) as u32)? }
         }
         barrier_moved(mut vm, o.cell())
@@ -370,7 +370,7 @@ fn reversed(mut vm: Vm, mut low: Holes, mut high: Holes, o: Gc<Object>, len: i64
     while lower < half
         invariant lower >= 0
     {
-        let upper = len -| 1 -| lower
+        let upper = len -% 1 -% lower
         let a = vm.element_seen(o, lower)?
         let b = vm.element_seen(o, upper)?
         if b != EMPTY { vm.element_write_at(o, lower, b)? }
@@ -491,7 +491,7 @@ pub fn array_to_spliced(mut vm: Vm, this: Value, args: [Value]) -> Value
         let a = vm.array_new(changed as u32)?
         a.put_all(0, o.part(0, start))
         a.put_all(start, items)
-        a.put_all(start +| items.len as i64, o.part(start + removed, len))
+        a.put_all(start +% items.len as i64, o.part(start + removed, len))
         a.fill_own_holes()
         return a.value()
     }

@@ -12,12 +12,12 @@ use array_loops.{
 }
 use array_sort.{array_sort, array_to_sorted}
 use builtin_typed.typed_step
-use callback.{Callback, callback_open, require_callable}
+use callback.{Callback, callback_idle, callback_open, require_callable}
 use calls.{call, construct, is_constructor}
 use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_next}
 use elements.DENSE_MOST
 use function.proto_from
-use iterate.{append_directly, iterate_append, iterate_close, iterate_next, iterate_open_with}
+use iterate.{append_directly, Iterate, iterate_append, iterate_close, iterate_next, iterate_open_with}
 use layout.{ARRAY as ARRAY_KIND, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
 use native.{Member, arg, kept, key_named, method, same, species, tag}
 use property.get_known
@@ -29,6 +29,7 @@ use throw.{range_error, type_error}
 use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 use walk
+use walk.INDEXES
 
 const BLANK_FROM: i64 = 512
 
@@ -200,12 +201,14 @@ fn array_is_array(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.bool(vm.is_array(arg(args, 0))?)
 }
 
-fn made_by(mut vm: Vm, c: Value, args: [Value], n: i64) -> Made
+fn made_by(mut vm: Vm, c: Value, args: [Value], room: i64) -> Made
     fails Thrown
-    requires n >= 0
+    requires room >= 0
 {
     if !is_constructor(c) || c.bits == vm.ctors.array.bits {
-        return Made { a: vm.array_long(n)?, fresh: true }
+        if room > INDEXES { fail range_error(mut vm, "Invalid array length") }
+        let room = if room > DENSE_MOST as i64 { 0 } else { room as u32 }
+        return Made { a: vm.array_new(0, room)?, fresh: true }
     }
     Made { a: Gc.at(construct(mut vm, c, c, args)?.bits), fresh: false }
 }
@@ -215,7 +218,7 @@ fn array_of(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let n = args.len as i64
     let made = made_by(mut vm, this, [Value.long(n)], n)?
-    for (i, v) in args.iter().enumerate() { made.store(mut vm, i as i64, v)? }
+    for (i, v) in args.iter().enumerate() { made.append(mut vm, i as i64, v)? }
     made.settle(mut vm, n)?
     made.a.value()
 }
@@ -224,51 +227,76 @@ fn array_from(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (items, f) = (arg(args, 0), arg(args, 1))
-    if f == UNDEFINED { return gather(mut vm, this, items, None)? }
-    let by = callback_open(mut vm, f, arg(args, 2), 2)?
-    let out = try gather(mut vm, this, items, Some(by))
+    let mapping = f != UNDEFINED
+    let by = if mapping {
+        callback_open(mut vm, f, arg(args, 2), 2)?
+    } else {
+        callback_idle(vm)
+    }
+    let out = try gather(mut vm, this, items, by, mapping)
     by.close(mut vm)
     out?
 }
 
-fn gather(mut vm: Vm, this: Value, items: Value, by: Callback?) -> Value
+fn gather(mut vm: Vm, this: Value, items: Value, by: Callback, mapping: bool) -> Value
     fails Thrown
 {
     let method = get_known(mut vm, items, vm.names.Symbol_iterator)?
-    if !method.is_nullish() {
+    var (from, len, made) = (vm.protos.array, -1i64, Made { a: Gc.at(0), fresh: true })
+    var it = Iterate { iterator: items, next: EMPTY }
+    if method.is_nullish() {
+        let o = vm.to_object(items)?
+        from = o.link()
+        len = vm.length_of(o)?
+        made = made_by(mut vm, this, [Value.long(len)], len)?
+    } else {
         require_callable(mut vm, method)?
-        let made = made_by(mut vm, this, [], 0)?
-        if made.fresh && by is None {
-            if !append_directly(mut vm, made.a, items)? {
-                let it = iterate_open_with(mut vm, items, method)?
-                iterate_append(mut vm, made.a, it)?
-            }
+        made = made_by(mut vm, this, [], if items.array() is Some(o) { o.count() } else { 0 })?
+        let whole = made.fresh && !mapping
+        if whole && append_directly(mut vm, made.a, items)? { return made.a.value() }
+        it = iterate_open_with(mut vm, items, method)?
+        if whole {
+            iterate_append(mut vm, made.a, it)?
             return made.a.value()
         }
-        var it = iterate_open_with(mut vm, items, method)?
-        var i = 0i64
-        while iterate_next(mut vm, mut it)? is Some(v) {
-            if try taken(mut vm, made, by, i, v) is Err(e) { fail iterate_close(mut vm, it, e) }
-            i +|= 1
-        }
-        made.settle(mut vm, i)?
-        return made.a.value()
     }
-    let from = vm.to_object(items)?
-    let len = vm.length_of(from)?
-    let made = made_by(mut vm, this, [Value.long(len)], len)?
-    for i in 0..len {
-        var v = vm.element_read(from, i)?
-        if by is Some(by) { v = by.pair(mut vm, v, Value.long(i))? }
-        made.store(mut vm, i, v)?
-    }
-    made.settle(mut vm, len)?
+    let n = drawn(mut vm, mut it, from, len, made, by, mapping)?
+    made.settle(mut vm, n)?
     made.a.value()
 }
 
-fn taken(mut vm: Vm, made: Made, by: Callback?, i: i64, v: Value)
+@noinline
+fn drawn(
+    mut vm: Vm,
+    mut it: Iterate,
+    from: Link<Object>,
+    len: i64,
+    made: Made,
+    by: Callback,
+    mapping: bool
+) -> i64
     fails Thrown
 {
-    let v = if by is Some(by) { by.pair(mut vm, v, Value.long(i))? } else { v }
+    var i = 0i64
+    while i != len {
+        var v = UNDEFINED
+        if len >= 0 {
+            v = vm.element_read(Gc.at(from.bits), i)?
+        } else {
+            let Some(next) = iterate_next(mut vm, mut it)? else { break }
+            v = next
+        }
+        if try taken(mut vm, made, by, mapping, i, v) is Err(e) {
+            fail if len < 0 { iterate_close(mut vm, it, e) } else { e }
+        }
+        i +%= 1
+    }
+    i
+}
+
+fn taken(mut vm: Vm, made: Made, by: Callback, mapping: bool, i: i64, v: Value)
+    fails Thrown
+{
+    let v = if mapping { by.pair(mut vm, v, Value.long(i))? } else { v }
     made.append(mut vm, i, v)?
 }

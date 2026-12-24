@@ -33,7 +33,7 @@ fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Valu
             if how == FILTER {
                 if yes {
                     made.append(mut vm, to, v)?
-                    to +|= 1
+                    to +%= 1
                 }
             } else if yes == (how == SOME) {
                 return Value.bool(yes)
@@ -148,12 +148,12 @@ pub fn array_find_last_index(mut vm: Vm, this: Value, args: [Value]) -> Value
     seek(mut vm, this, args, true, true)?
 }
 
-fn folded(mut vm: Vm, mut walk: Walk, by: Callback, first: Value, down: bool) -> Value
+fn folded(mut vm: Vm, mut walk: Walk, by: Callback, first: Value) -> Value
     fails Thrown
 {
     var so_far = first
     loop {
-        let v = if down { walk.back(mut vm)? } else { walk.next(mut vm)? }
+        let v = walk.next(mut vm)?
         if v == EMPTY { break }
         so_far = if so_far == EMPTY { v } else { by.fold(mut vm, so_far, v, walk.at, walk.o)? }
     }
@@ -169,7 +169,7 @@ fn fold(mut vm: Vm, this: Value, args: [Value], down: bool) -> Value
     let by = callback_open(mut vm, arg(args, 0), UNDEFINED, 4)?
     let first = if args.len > 1 { args[1] } else { EMPTY }
     var walk = if down { Walk.down(o, len) } else { Walk.up(o, 0, len) }
-    let out = try folded(mut vm, mut walk, by, first, down)
+    let out = try folded(mut vm, mut walk, by, first)
     by.close(mut vm)
     out?
 }

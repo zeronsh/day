@@ -68,10 +68,10 @@ fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
     fails Thrown
 {
     let Some(gap) = width_of(between.value()) else { return None }
-    var n = (o.count() -| 1) as u64 *% gap
+    var n = (o.count() -% 1) as u64 *% gap
     for v in o.values() {
         let Some(width) = width_of(v) else { return None }
-        n +|= width
+        n +%= width
     }
     if n < 2 || n > TEXT_MOST as u64 { return None }
     let out = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
@@ -214,7 +214,7 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
     let a = made.a
     let fresh = made.fresh && a.is_dense()
     if v.array() is Some(e) && vm.spreads_plainly(e)? {
-        let end = n +| e.count()
+        let end = n +% e.count()
         if fresh && vm.is_plain(e) && end < EAGER && n == a.count() {
             vm.array_extend(a, e.values())?
             return end
@@ -223,11 +223,11 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
     if !vm.spreads(v)? {
         if n >= SAFE_LENGTH { fail too_far(mut vm) }
         if fresh && n == a.count() { vm.array_push(a, v)? } else { made.define(mut vm, n, v)? }
-        return n +| 1
+        return n +% 1
     }
     let e: Gc<Object> = Gc.at(v.bits)
     let len = vm.length_of(e)?
-    let end = n +| len
+    let end = n +% len
     if end > SAFE_LENGTH { fail too_far(mut vm) }
     if fresh && vm.is_plain(e) && end < EAGER && n == a.count() {
         vm.array_extend(a, e.values())?
@@ -237,7 +237,7 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
     loop {
         let x = walk.next(mut vm)?
         if x == EMPTY { break }
-        made.define(mut vm, n +| walk.at, x)?
+        made.define(mut vm, n +% walk.at, x)?
     }
     if made.fresh { vm.length_put(a, end)? }
     end
@@ -248,7 +248,7 @@ pub fn array_concat(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let o = vm.to_object(this)?
     var room = dense_count(o.value())
-    for v in args { room +|= dense_count(v) }
+    for v in args { room +%= dense_count(v) }
     let made = vm.species_create(o, 0, max(room, 0))?
     var n = concat_one(mut vm, made, 0, o.value())?
     for v in args { n = concat_one(mut vm, made, n, v)? }
@@ -272,7 +272,7 @@ fn flatten(mut vm: Vm, made: Made, from: Gc<Object>, len: i64, start: i64, depth
         !has_holes(from.values())
     if whole {
         vm.array_extend(made.a, from.values())?
-        return start +| len
+        return start +% len
     }
     flattened(mut vm, mut Walk.up(from, 0, len), made, start, depth)?
 }
@@ -298,7 +298,7 @@ pub fn flat_put(mut vm: Vm, made: Made, at: i64, v: Value, depth: f64) -> i64
     }
     if at >= SAFE_LENGTH { fail too_far(mut vm) }
     made.append(mut vm, at, v)?
-    at +| 1
+    at +% 1
 }
 
 pub fn flat_in(mut vm: Vm, a: Gc<Object>, v: Value)
