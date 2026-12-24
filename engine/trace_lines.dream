@@ -1,3 +1,4 @@
+use chars.Spots
 use gc.{alloc, alloc_leaf, barrier_cell}
 use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
 use string.text_of_bytes
@@ -13,25 +14,21 @@ fn more(b: u8) -> bool { b & 0xc0 == 0x80 }
 fn count_of(text: [u8], wanted: u8) -> usize
     ensures result <= text.len
 {
-    var n = 0usize
-    for i in 0..text.len
-        invariant n <= i
-    {
-        if text[i] == wanted { n += 1 }
-    }
-    n
+    var spots = Spots.of(Narrow(text), wanted as u16)
+    spots.count(text.len)
 }
 
+@noinline
 fn units_in(text: [u8]) -> usize
     ensures result <= text.len
 {
     var n = 0usize
-    for i in 0..text.len
-        invariant n <= i
-    {
-        if !more(text[i]) { n += 1 }
+    for part in text.chunks(128) {
+        var here = 0u8
+        for c in part { here = here +% !more(c) as u8 }
+        n += here as usize
     }
-    n
+    min(n, text.len)
 }
 
 pub fn line_of(text: [u8], pos: u32) -> usize {
@@ -39,16 +36,9 @@ pub fn line_of(text: [u8], pos: u32) -> usize {
 }
 
 fn fill_starts(mut to: [u32], text: [u8]) {
-    var n = 0usize
-    if to.len > 0 {
-        to[0] = 0
-        n = 1
-    }
-    for i in 0..text.len {
-        if text[i] == b'\n' && n < to.len {
-            to[n] = i as u32 +% 1
-            n += 1
-        }
+    var spots = Spots.of(Narrow(text), b'\n' as u16)
+    for i in 0..to.len {
+        if i == 0 { to[i] = 0 } else if spots.one() is Some(at) { to[i] = at as u32 +% 1 }
     }
 }
 
