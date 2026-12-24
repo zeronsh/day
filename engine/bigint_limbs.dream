@@ -2959,6 +2959,14 @@ pub fn big_cmp_f64(a: [u64], minus: bool, f: f64) -> Ordering?
     Some(if t.sticky { more } else { Equal })
 }
 
+@inline
+fn digit_below(c: u8, radix: u64) -> u64
+    requires digit_value(c) < radix
+    ensures result == digit_value(c)
+{
+    if radix <= 10 { (c -% 48) as u64 } else { digit_value(c) }
+}
+
 pub fn digit_value(c: u8) -> u64 {
     if c >= 48 && c <= 57 {
         c as u64 - 48
@@ -3062,7 +3070,7 @@ fn chunk_value(s: [u8], radix: u64, digits: usize) -> u64
     for i in 0..s.len
         invariant x == reading(s[..i], radix) && x < places(radix, i)
     {
-        let d = digit_value(s[i])
+        let d = digit_below(s[i], radix)
         assert d < radix
         assert reading(s[..i + 1], radix) == reading(s[..i], radix) * radix + d by read_on(
             s,
@@ -4012,7 +4020,9 @@ pub fn big_digits(s: [u8], radix: u64) -> Digits?
     for i in from..s.len
         invariant forall k in from..i: digit_value(s[k]) < by
     {
-        if digit_value(s[i]) >= by { return None }
+        let c = s[i]
+        if by == 10 && c >= 48 && c <= 57 { continue }
+        if digit_value(c) >= by { return None }
     }
     Some(Digits { radix: by, negative, from })
 }

@@ -504,26 +504,24 @@ pub fn bigint_text(mut vm: Vm, v: Value, radix: u32 = 10) -> Gc<Text>
     s
 }
 
-fn hex_eight(x: u32) -> u64 {
-    var d = x as u64
-    d = (d | d << 16) & 0x0000_ffff_0000_ffff
-    d = (d | d << 8) & 0x00ff_00ff_00ff_00ff
-    d = (d | d << 4) & 0x0f0f_0f0f_0f0f_0f0f
-    let letters = (d +% 0x0606_0606_0606_0606) >> 4 & 0x0101_0101_0101_0101
-    d +% 0x3030_3030_3030_3030 +% letters *% 39
+fn hex_sixteen(x: u64) -> Simd<u8, 16> {
+    let bytes: Simd<u8, 16> = Simd<u64, 2>.splat(x.swap_bytes()).view_as()
+    let twice: Simd<u16, 8> = bytes.interleave_low(bytes).view_as()
+    let halves: Simd<u8, 16> =
+        (twice >> 4 & Simd.splat(0x000f) | twice & Simd.splat(0x0f00)).view_as()
+    halves + Simd.splat(b'0') + (halves.lanes_gt(Simd.splat(9)) & Simd.splat(39))
 }
 
 fn hex_write(mut out: [u8], a: [u64]) {
     var at = out.len
     for x in a {
-        for half in [x as u32, (x >> 32) as u32] {
-            if at < 8 {
-                out[..at].copy_from(hex_eight(half).to_be_bytes()[8 - at..])
-                return
-            }
-            at -= 8
-            out.write<u64>(at, hex_eight(half).swap_bytes())
+        let digits = hex_sixteen(x)
+        if at < 16 {
+            out[..at].copy_from(digits.to_array()[16 - at..])
+            return
         }
+        at -= 16
+        digits.store(mut out[at..])
     }
 }
 
