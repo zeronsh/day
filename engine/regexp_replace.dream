@@ -1,3 +1,4 @@
+use regexp_compile.CAPTURES
 use builder.Builder
 use builtin_regexp.{Walk, exec_any, flags_shown, text_matched}
 use callback.{Callback, callback_open}
@@ -80,7 +81,7 @@ fn group_named(mut vm: Vm, found: Search, name: Chars) -> usize?
         let Some(text) = n.key.text() else { continue }
         if !vm.chars(text)?.equal(name) { continue }
         any = Some(n.group as usize)
-        if found.m.capture(n.group as usize) is Some(_) { return any }
+        if found.group(vm, n.group as usize) is Some(_) { return any }
     }
     any
 }
@@ -88,7 +89,7 @@ fn group_named(mut vm: Vm, found: Search, name: Chars) -> usize?
 fn expand(mut out: Builder, mut vm: Vm, t: Chars, found: Search)
     fails Thrown
 {
-    let (from, end) = found.m.span()
+    let (from, end) = (found.found.from(), found.found.end())
     let p = found.pattern
     var i = 0usize
     while i < t.len()
@@ -117,7 +118,7 @@ fn expand(mut out: Builder, mut vm: Vm, t: Chars, found: Search)
                 None => continue
             }
         }
-        if found.m.capture(group) is Some((a, b)) { out.chars(mut vm, cut(found.text, a, b))? }
+        if found.group(vm, group) is Some((a, b)) { out.chars(mut vm, cut(found.text, a, b))? }
     }
 }
 
@@ -170,7 +171,7 @@ fn called(mut vm: Vm, cb: Callback, found: Search) -> Gc<Text>
         let v = found.capture(mut vm, g as usize)?
         args.put(g, v)
     }
-    args.put(n, Value.int(found.m.span().0 as i32))
+    args.put(n, Value.int(found.found.from() as i32))
     args.put(n + 1, found.s.value())
     if p.n_names > 0 {
         let v = groups_object(mut vm, p, args)?
@@ -190,9 +191,9 @@ fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> V
     let plain = replacement.string()
     let template = if plain is Some(t) { vm.chars(t)? } else { Narrow([]) }
     let expands = template.find(DOLLAR, 0) is Some(_)
-    let captures = plain is None || expands
+    let how = p.flags & STICKY | if plain is None || expands { CAPTURES } else { 0 }
     var found = search_open(mut vm, p, s)?
-    if !found.find(mut vm, at, sticky, captures)? {
+    if !found.find(mut vm, at, how)? {
         if sticky { r.now().last_index = Value.int(0) }
         return s.value()
     }
@@ -205,7 +206,7 @@ fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> V
     }
     var copied = 0usize
     loop {
-        let (from, end) = found.m.span()
+        let (from, end) = (found.found.from(), found.found.end())
         let next = found.after()
         if sticky && !every { r.now().last_index = Value.int(end as i32) }
         pieces.keep(mut vm, text, copied, from)?
@@ -222,7 +223,7 @@ fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> V
         } else {
             pieces.put(mut vm, text, template)?
         }
-        if !every || !found.find(mut vm, next, sticky, captures)? { break }
+        if !every || !found.find(mut vm, next, how)? { break }
     }
     if cb is Some(cb) { cb.close(mut vm) }
     pieces.keep(mut vm, text, copied, text.len())?

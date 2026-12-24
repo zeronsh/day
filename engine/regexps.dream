@@ -6,15 +6,15 @@ use gc.{alloc, alloc_headed, alloc_leaf, barrier, barrier_cell}
 use iterate.is_quick
 use key.Key
 use layout.{
-    Accessor, BYTES, Cell, Gc, INTERNAL, Link, Object, PROTO_CACHED, Pattern, ProgramCell,
-    REGEXP, RegExp, Text, Thrown
+    Accessor, BYTES, Cell, Gc, INTERNAL, Link, Object, PROTO_CACHED, Pattern, ProgramCell, REGEXP,
+    RegExp, Text, Thrown
 }
 use property.{cache_epoch, undefined_slot}
 use quick
-use regexp.{Machine, Outcome, Patterns, REFERENCES, Traits, UNLIMITED}
+use regexp.{Found, Patterns, REFERENCES, Traits, UNLIMITED, captured, search}
 use regexp_code.Program
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_parse.{INDICES, Tree, UNICODE, UNICODE_SETS, parse}
+use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
 use std.alloc.Arena
@@ -30,7 +30,7 @@ const READ: u8 = 128
 const CACHED: usize = 64
 const NAMES_INLINE: u32 = 30
 const GROUPS_INLINE: usize = 29
-const PROGRAM_BYTES: usize = 40
+const PROGRAM_BYTES: usize = 8
 const MATCH_SLOTS: usize = 5
 const PROGRAMS_AT: u64 = 56
 
@@ -74,14 +74,16 @@ pub struct Told {
 impl Patterns for Gc<Pattern> {
     @inline
     fn traits(self) -> Traits {
-        Traits { flags: self.flags, marks: self.marks, groups: self.groups }
+        Traits { flags: self.flags, marks: self.marks }
     }
     fn mark(mut self, mark: u8) { self.now().marks |= mark }
     @inline
-    fn program(self, variant: usize) -> (Program, [u64])? {
-        let link: Link<ProgramCell> = Link { bits: self.program_slot(variant % 8).get().bits }
+    fn program(self, variant: u8) -> Program? {
+        let link: Link<ProgramCell> = Link {
+            bits: self.program_slot(variant as usize % 8).get().bits
+        }
         let c = link.get()?
-        Some((c.program, self.items_at<u64>(c.bits, PROGRAM_BYTES, c.program.len as usize)))
+        Program.over(self.items_at<u64>(c.bits, PROGRAM_BYTES, c.len as usize))
     }
     fn stop(mut self) -> bool { false }
 }
@@ -101,27 +103,24 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
         e => {
             let told = text_of_bytes(mut vm, e.message().bytes())?
             let named = p.source.value()
-            fail syntax_error(
-                mut vm,
-                "Invalid regular expression: /%/: %",
-                named,
-                told.value()
-            )
+            fail syntax_error(mut vm, "Invalid regular expression: /%/: %", named, told.value())
         }
     }
     if p.marks & READ == 0 { facts_keep(mut vm, p, tree)? }
     let Some(wanted) = wanted else { return }
     let captures = wanted & CAPTURES != 0 && p.groups > 1 || p.marks & REFERENCES != 0
     let variant = wanted & ~CAPTURES | if captures { CAPTURES } else { 0 }
-    let Some((program, code)) = compile(move tree, variant, vm.native_limit) else {
+    let Some(code) = compile(move tree, variant, vm.native_limit) else {
         if variant & GUARDED == 0 { fail too_complex(mut vm) }
         p.now().marks |= UNLIMITED
         return
     }
     let c = alloc_leaf(mut vm, PROGRAM_BYTES + code.len * 8, BYTES)?.to<ProgramCell>()
-    c.now().program = program
     c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
     p.program_slot(variant as usize % 8).set(c.value())
+    if p.groups <= 1 || p.marks & REFERENCES != 0 {
+        p.program_slot((variant ^ CAPTURES) as usize % 8).set(c.value())
+    }
     barrier_cell(mut vm, p.cell())
 }
 
@@ -169,7 +168,9 @@ impl Named {
 
 impl Gc<Pattern> {
     @inline
-    fn program_slot(self, i: usize) -> Slot { Slot { at: self.bits +% PROGRAMS_AT +% i as u64 *% 8 } }
+    fn program_slot(self, i: usize) -> Slot {
+        Slot { at: self.bits +% PROGRAMS_AT +% i as u64 *% 8 }
+    }
     pub fn named(self) -> [Named] from self {
         if self.n_names == 0 { return self.items<Named>(8, 0) }
         self.items_at<Named>(self.names.bits, 8, self.n_names as usize)
@@ -274,13 +275,8 @@ fn guard_refresh(mut vm: Vm)
     ctor.mark(PROTO_CACHED)
     let n = vm.names
     let keys = [
-        n.exec,
-        n.Symbol_match,
-        n.Symbol_matchAll,
-        n.Symbol_replace,
-        n.Symbol_search,
-        n.Symbol_split,
-        n.constructor
+        n.exec, n.Symbol_match, n.Symbol_matchAll, n.Symbol_replace, n.Symbol_search,
+        n.Symbol_split, n.constructor
     ]
     for (i, key) in keys.iter().enumerate() {
         let slot = slot_of(mut vm, proto, key, 0)?
@@ -291,13 +287,7 @@ fn guard_refresh(mut vm: Vm)
     }
     var whole = has_getter(mut vm, proto, n.flags, quick.REGEXP_FLAGS)?
     let flags = [
-        n.hasIndices,
-        n.global,
-        n.ignoreCase,
-        n.multiline,
-        n.dotAll,
-        n.unicode,
-        n.unicodeSets,
+        n.hasIndices, n.global, n.ignoreCase, n.multiline, n.dotAll, n.unicode, n.unicodeSets,
         n.sticky
     ]
     for (i, key) in flags.iter().enumerate() {
@@ -343,57 +333,70 @@ pub fn has_our_species(mut vm: Vm, o: Gc<Object>) -> bool
 }
 
 pub struct Search {
-    pub m: Machine
+    pub found: Found = Found.NONE
     pub pattern: Gc<Pattern>
     pub s: Gc<Text>
     pub text: Chars
-}
-
-@cold
-@noinline
-fn pattern_ready(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>)
-    fails Thrown
-{
-    if !vm.regexps.room.open() { fail range_error(mut vm, "Out of memory") }
-    if pattern.marks & READ == 0 {
-        let wide = if s.is_latin1() { 0 } else { WIDE }
-        prepare(mut vm, pattern, Some(wide | CAPTURES))?
-    }
 }
 
 @inline
 pub fn search_open(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> Search from s
     fails Thrown
 {
-    if unlikely(pattern.marks & READ == 0 || !vm.regexps.room.is_open()) {
-        pattern_ready(mut vm, pattern, s)?
-    }
     let text = vm.chars(s)?
-    Search { m: Machine.over(vm.regexps.room), pattern, s, text }
+    Search { pattern, s, text }
+}
+
+@cold
+@noinline
+fn find_again(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>, from: usize, how: u8) -> Found
+    fails Thrown
+{
+    if !vm.regexps.room.open() { fail range_error(mut vm, "Out of memory") }
+    let (bytes, _) = bytes_of(vm.chars(s)?)
+    var p = pattern
+    loop {
+        let found = search(vm.regexps.room, mut p, bytes, from, how)
+        if found.is_hit() || found.is_miss() { return found }
+        let Some(variant) = found.wanted() else { fail too_complex(mut vm) }
+        prepare(mut vm, p, Some(variant))?
+    }
+}
+
+@noinline
+pub fn is_found(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> bool
+    fails Thrown
+{
+    var found = search_open(mut vm, pattern, s)?
+    let hit = found.find(mut vm, 0, pattern.flags & STICKY)?
+    if hit { found.told(mut vm) }
+    hit
 }
 
 impl Search {
-    @noinline
-    pub fn find(mut self, mut vm: Vm, from: usize, sticky: bool, captures: bool) -> bool
+    @inline
+    pub fn find(mut self, mut vm: Vm, from: usize, how: u8) -> bool
         fails Thrown
     {
         let (bytes, wide) = bytes_of(self.text)
+        let how = how | if wide { WIDE } else { 0 }
         var p = self.pattern
-        loop {
-            match self.m.exec(mut p, bytes, wide, from, sticky, captures) {
-                Hit => return true
-                Miss => return false
-                Wanting(variant) => prepare(mut vm, p, Some(variant))?
-                _ => fail too_complex(mut vm)
-            }
-        }
+        self.found = search(vm.regexps.room, mut p, bytes, from, how)
+        if likely(self.found.is_hit()) { return true }
+        if self.found.is_miss() { return false }
+        self.found = find_again(mut vm, p, self.s, from, how)?
+        self.found.is_hit()
+    }
+    @inline
+    pub fn group(self, vm: Vm, group: usize) -> (usize, usize)? {
+        captured(vm.regexps.room, self.found, group, self.text is Wide(_))
     }
     @inline
     pub fn told(self, mut vm: Vm) {
         vm.regexps.told = Told {
             text: self.s.link()
             pattern: self.pattern.link()
-            from: self.m.span().0
+            from: self.found.from()
         }
     }
     @inline
@@ -406,7 +409,7 @@ impl Search {
     pub fn capture(self, mut vm: Vm, group: usize) -> Value
         fails Thrown
     {
-        if self.m.capture(group) is Some((from, end)) {
+        if self.group(vm, group) is Some((from, end)) {
             self.piece(mut vm, from, end)?
         } else {
             UNDEFINED
@@ -419,7 +422,7 @@ impl Search {
     }
     @inline
     pub fn after(self) -> usize {
-        let (from, end) = self.m.span()
+        let (from, end) = (self.found.from(), self.found.end())
         if end > from { end } else { self.after_empty(end) }
     }
 }
@@ -479,7 +482,7 @@ fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
     let a = vm.array_new(0, n as u32)?
     for g in 0..n {
         var v = UNDEFINED
-        if found.m.capture(g) is Some((from, end)) {
+        if found.group(vm, g) is Some((from, end)) {
             v = vm.array_of([Value.int(from as i32), Value.int(end as i32)])?.value()
         }
         vm.array_push(a, v)?
@@ -508,7 +511,7 @@ pub fn match_array(mut vm: Vm, found: Search) -> Value
         match_array_large(mut vm, n, head)?
     }
     let at = a.bf as u64
-    Slot { at: at -% 16 }.set(Value.int(found.m.span().0 as i32))
+    Slot { at: at -% 16 }.set(Value.int(found.found.from() as i32))
     Slot { at: at -% 24 }.set(found.s.value())
     Slot { at: at -% 32 }.set(UNDEFINED)
     barrier(mut vm, a.cell(), found.s.value())

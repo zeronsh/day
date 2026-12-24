@@ -5,6 +5,7 @@ use platform.{memory_renew, page_size, pages_clear, pages_commit, pages_reserve,
 use space.Row
 use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_from_raw, slice_ptr}
 
+const HEAD: usize = 2
 const KEPT: usize = 512 << 10
 const MOST: usize = 32 << 20
 const MEMO: usize = 16 << 20
@@ -12,7 +13,7 @@ const MEMO_KEPT: usize = 8 << 10
 
 pub struct Room {
     at: usize = 0
-    len: usize = 0
+    invariant at % 8 == 0
 }
 
 impl Room {
@@ -21,36 +22,44 @@ impl Room {
     pub fn open(mut self) -> bool {
         if self.at != 0 { return true }
         let at = pages_reserve((MOST + MEMO) * 8)
-        if at == 0 { return false }
+        if at == 0 || at % 8 != 0 { return false }
         if !pages_commit(at, KEPT * 8) {
             pages_unmap(at, (MOST + MEMO) * 8)
             return false
         }
         self.at = at
-        self.len = KEPT
+        self.resize(KEPT)
         true
     }
+    @inline
+    fn size(self) -> usize {
+        if self.at == 0 { HEAD } else { Row<usize>.over(self.at, 1).get(0) }
+    }
+    fn resize(self, size: usize) { Row<usize>.over(self.at, 1).put(0, size) }
     @inline
     pub fn is_open(self) -> bool { self.at != 0 }
     @inline
-    pub fn words(self) -> [u64] { slice_from_raw(int_to_ptr<u64>(self.at), self.len) }
-    @inline
-    pub fn stack(self) -> mut [u64] { mut_slice_from_raw(int_to_ptr<u64>(self.at), self.len) }
-    @cold
-    @noinline
-    pub fn grow(mut self) -> bool {
-        if self.len == 0 || self.len * 2 > MOST { return false }
-        if !pages_commit(self.at + self.len * 8, self.len * 8) { return false }
-        self.len *= 2
-        true
+    pub fn words(self) -> [u64] {
+        slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), self.size() - HEAD)
     }
     @inline
-    pub fn settle(mut self) { if self.len > KEPT { self.shrink() } }
+    pub fn stack(self) -> mut [u64] {
+        mut_slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), self.size() - HEAD)
+    }
     @cold
     @noinline
-    fn shrink(mut self) {
-        pages_clear(self.at + KEPT * 8, (self.len - KEPT) * 8)
-        self.len = KEPT
+    pub fn grow(self) -> bool {
+        let size = self.size()
+        if self.at == 0 || size * 2 > MOST { return false }
+        if !pages_commit(self.at + size * 8, size * 8) { return false }
+        self.resize(size * 2)
+        true
+    }
+    pub fn settle(self) {
+        let size = self.size()
+        if size <= KEPT { return }
+        pages_clear(self.at + KEPT * 8, (size - KEPT) * 8)
+        self.resize(KEPT)
     }
     pub fn memo(self, words: usize) -> Row<u64>? {
         let at = self.at + MOST * 8
@@ -64,7 +73,7 @@ impl Room {
     pub fn trim(self) {
         if self.at == 0 { return }
         let page = page_size()
-        pages_clear(self.at, KEPT * 8 / page * page)
+        pages_clear(self.at + page, KEPT * 8 / page * page - page)
     }
     pub fn close(mut self) {
         if self.at != 0 { pages_unmap(self.at, (MOST + MEMO) * 8) }
@@ -87,16 +96,16 @@ test "a room grows in its place and is given back" {
     expect room.open() && room.is_open()
     let first = room.words().len
     put(mut room.stack(), first - 1, 7)
-    expect room.grow() && room.words().len == first * 2
+    expect room.grow() && room.words().len == first * 2 + HEAD
     expect room.words()[first - 1] == 7
-    put(mut room.stack(), first * 2 - 1, 9)
+    put(mut room.stack(), first * 2, 9)
     room.settle()
     expect room.words().len == first && room.words()[first - 1] == 7
-    expect room.grow() && room.words()[first * 2 - 1] == 0
+    expect room.grow() && room.words()[first * 2] == 0
     while room.grow() {}
     room.settle()
     room.trim()
-    expect room.words()[first - 1] == 0
+    expect room.words().len == first && room.words()[first - 1] == 0
     room.close()
     expect !room.is_open() && !room.grow()
 }

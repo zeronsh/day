@@ -1,8 +1,8 @@
 use here.here
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MOST_CODE, NOT_BOUNDARY, Op, PAGED,
-    PEEK_BEHIND, PEEK_NOT, POINTS, Program, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE,
-    RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, both, ins
+    HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
+    RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, both, ins
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -186,7 +186,7 @@ struct Builder {
     run_label: u32 = 0
 }
 
-pub fn compile(move tree: Tree, variant: u8, floor: usize) -> (Program, Vec<u64>)?
+pub fn compile(move tree: Tree, variant: u8, floor: usize) -> Vec<u64>?
     needs Alloc
 {
     let captures = variant & CAPTURES != 0
@@ -199,6 +199,7 @@ pub fn compile(move tree: Tree, variant: u8, floor: usize) -> (Program, Vec<u64>
         floor
         tree: move tree
     }
+    b.code.extend([0; HEADER])
     b.facts = b.analyzed(false)
     let root = b.tree.root
     if !b.tree.references { b.mark_leading(root) }
@@ -1722,7 +1723,7 @@ impl Builder {
         self.wide_op(Op.Next, 0, 0)
     }
     @cold
-    fn finish(move self, body: u32, direct: Direct, operand: u32) -> (Program, Vec<u64>)?
+    fn finish(move self, body: u32, direct: Direct, operand: u32) -> Vec<u64>?
         needs Alloc
     {
         var self = move self
@@ -1744,8 +1745,7 @@ impl Builder {
             let shift = if f.field == A { 8u32 } else if f.field == LOW { 0 } else { 32 }
             self.code[f.word as usize] |= (target as u64) << shift
         }
-        let program = Program {
-            len: self.code.len as u32
+        let header = Header {
             body
             regs: self.regs
             groups: if self.captures { self.tree.groups } else { 1 }
@@ -1754,7 +1754,8 @@ impl Builder {
             last: self.labels[self.failing as usize] - 1
             direct
         }
-        Some((program, move self.code))
+        self.code[..HEADER].copy_from(header.words(self.code.len))
+        Some(move self.code)
     }
 }
 

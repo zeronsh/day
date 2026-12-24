@@ -1,4 +1,5 @@
-use regexp.{Machine, Outcome, Patterns, Regexp}
+use regexp.{Found, Patterns, Regexp, captured, search}
+use regexp_compile.{CAPTURES, WIDE}
 use regexp_parse.STICKY
 use regexp_room.Room
 
@@ -44,16 +45,20 @@ fn number(text: [u8]) -> usize {
     n
 }
 
-fn show(mut out: String, m: Machine, groups: u32)
+fn show(mut out: String, room: Room, found: Found, groups: u32, wide: bool)
     needs Alloc
 {
     for g in 0..groups as usize {
         if g > 0 { out.push_str(";") }
-        if m.capture(g) is Some((a, b)) { out.push_str("{a},{b}") } else { out.push_str("-") }
+        if captured(room, found, g, wide) is Some((a, b)) {
+            out.push_str("{a},{b}")
+        } else {
+            out.push_str("-")
+        }
     }
 }
 
-fn answer(mut out: String, mut m: Machine, line: [u8])
+fn answer(mut out: String, room: Room, line: [u8])
     needs Alloc
 {
     let parts = line.split(b' ').collect()
@@ -68,12 +73,13 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
     }
     let given = if parts.len > 6 { parts[6] } else { [] }
     let text = if given.len > 0 && given[0] == b'R' { ranges(given[1..]) } else { unhex(given) }
-    let sticky = flags & STICKY != 0
+    let how = flags & STICKY | if wide { WIDE } else { 0 }
     if parts[0] == b"b" {
         var sum = 0usize
         for _ in 0..count {
-            if m.exec(mut re, text, wide, start, sticky, true) == Hit {
-                sum +%= m.span().1
+            let found = search(room, mut re, text, start, how | CAPTURES)
+            if found.is_hit() {
+                sum +%= found.end()
             }
         }
         out.push_str("{sum} {re.size()}")
@@ -83,8 +89,10 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
         var sum = 0usize
         for _ in 0..count {
             var at = start
-            while m.exec(mut re, text, wide, at, sticky, false) == Hit {
-                let (from, end) = m.span()
+            loop {
+                let found = search(room, mut re, text, at, how)
+                if !found.is_hit() { break }
+                let (from, end) = (found.from(), found.end())
                 sum +%= end
                 at = if end == from { end + 1 } else { end }
             }
@@ -96,8 +104,9 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
         var sum = 0usize
         for _ in 0..count {
             var other = Regexp.new(re.pattern, flags, 0) catch { _ => return }
-            if m.exec(mut other, text, wide, start, sticky, true) == Hit {
-                sum +%= m.span().1
+            let found = search(room, mut other, text, start, how | CAPTURES)
+            if found.is_hit() {
+                sum +%= found.end()
             }
         }
         out.push_str("{sum}")
@@ -106,25 +115,20 @@ fn answer(mut out: String, mut m: Machine, line: [u8])
     var at = start
     for i in 0..count {
         if i > 0 { out.push_str(" ") }
-        match m.exec(mut re, text, wide, at, sticky, true) {
-            Hit => show(mut out, m, re.groups)
-            Miss => {
-                out.push_str("miss")
-                break
-            }
-            _ => {
-                out.push_str("stop")
-                break
-            }
+        let found = search(room, mut re, text, at, how | CAPTURES)
+        if !found.is_hit() {
+            out.push_str(if found.is_miss() { "miss" } else { "stop" })
+            break
         }
-        let (from, end) = m.span()
+        show(mut out, room, found, re.groups, wide)
+        let (from, end) = (found.from(), found.end())
         at = if end == from { end + 1 } else { end }
     }
     if parts[0] == b"d" {
-        for variant in 0..8usize {
-            if re.program(variant) is Some((p, code)) {
-                out.push_str("\n program {variant} body {p.body} regs {p.regs} memos {p.memos} last {p.last}\n")
-                for (i, word) in code.iter().enumerate() { out.push_str(" {i}:{word}") }
+        for variant in 0..8u8 {
+            if re.program(variant) is Some(p) {
+                out.push_str("\n program {variant} body {p.body()} regs {p.regs()} memos {p.memos()} last {p.last()}\n")
+                for (i, word) in p.code.iter().enumerate() { out.push_str(" {i}:{word}") }
             }
         }
     }
@@ -137,10 +141,9 @@ fn main()
     var out = String.new()
     var room = Room {}
     room.open()
-    var m = Machine.over(room)
     for line in input.bytes().split(b'\n') {
         if line.len == 0 { continue }
-        answer(mut out, mut m, line)
+        answer(mut out, room, line)
         out.push_str("\n")
     }
     Out.print(out)

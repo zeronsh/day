@@ -4,7 +4,7 @@ use elements.nothing
 use layout.{Cell, Gc, Object, REGEXP, RegExp, STRING, Text, Thrown}
 use quick
 use regexp_parse.{GLOBAL, STICKY}
-use regexps.{EXEC, MATCH, is_plain, is_whole, regexp_quick, search_open}
+use regexps.{EXEC, MATCH, is_found, is_plain, is_whole, regexp_quick, search_open}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op, slow_set, sync}
 use value.{FALSE, NULL, TRUE, Value}
@@ -52,7 +52,7 @@ fn matches_any(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>) -> Value
     let p = o.pattern
     var found = search_open(mut vm, p, s)?
     o.now().last_index = Value.int(0)
-    if !found.find(mut vm, 0, p.has(STICKY), false)? { return NULL }
+    if !found.find(mut vm, 0, p.flags & STICKY)? { return NULL }
     found.told(mut vm)
     vm.regexps.told.repeats = true
     TRUE
@@ -61,10 +61,8 @@ fn matches_any(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>) -> Value
 fn run(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, how: u8, tested: bool) -> Value
     fails Thrown
 {
-    if how == quick.REGEXP_TEST { return exec_ours(mut vm, o, s, true)? }
     if how == quick.STRING_MATCH && o.pattern.has(GLOBAL) { return matches_any(mut vm, o, s)? }
-    let v = exec_ours(mut vm, o, s, tested)?
-    if v == FALSE { NULL } else { v }
+    exec_ours(mut vm, o, s, tested)?
 }
 
 @op
@@ -86,8 +84,21 @@ pub fn op_regexp_call<const HOW: u8>() {
     vm.base = r.at
     vm.top = f.above(1 + argc).at
     let acc = 0.0
+    let miss = if HOW == quick.REGEXP_TEST { FALSE } else { NULL }
+    let tested = HOW == quick.REGEXP_TEST || tested
+    if tested && !o.pattern.has(GLOBAL | STICKY) {
+        match try is_found(mut vm, o.pattern, s) {
+            Ok(hit) => {
+                r.set(i.a(), if hit { TRUE } else { miss })
+                let pc = pc.on(1)
+                go! {}
+            }
+            Err(_) => jump! { op_unwind }
+        }
+    }
     match try run(mut vm, o, s, HOW, tested) {
         Ok(v) => {
+            let v = if v == FALSE { miss } else { v }
             r.set(i.a(), v)
             let pc = pc.on(1)
             go! {}

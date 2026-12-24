@@ -78,9 +78,9 @@ pub fn high_half(i: u64) -> usize
 @derive(Eq, Debug)
 pub enum Direct { None, Unit, Run, Text }
 
-@ordered
-pub struct Program {
-    pub len: u32
+pub const HEADER: usize = 4
+
+pub struct Header {
     pub body: u32
     pub regs: u32
     pub groups: u32
@@ -88,4 +88,45 @@ pub struct Program {
     pub operand: u32
     pub last: u32
     pub direct: Direct
+}
+
+impl Header {
+    pub fn words(self, len: usize) -> [u64; HEADER] {
+        [
+            both(len as u32, self.body),
+            both(self.regs, self.groups),
+            both(self.memos, self.operand),
+            both(self.last, self.direct as u32)
+        ]
+    }
+}
+
+pub struct Program {
+    pub code: [u64]
+    invariant code.len >= HEADER
+}
+
+impl Program {
+    @inline
+    pub fn over(code: [u64]) -> Program? from code {
+        if code.len < HEADER { None } else { Some(Program { code }) }
+    }
+    @inline
+    pub fn body(self) -> usize { high_half(self.code[0]) }
+    @inline
+    pub fn regs(self) -> usize { low_half(self.code[1]) }
+    @inline
+    pub fn groups(self) -> usize { high_half(self.code[1]) }
+    @inline
+    pub fn memos(self) -> u32 { self.code[2] as u32 }
+    @inline
+    pub fn operand(self) -> usize
+        ensures result <= 0xffff_ffff
+    {
+        high_half(self.code[2])
+    }
+    @inline
+    pub fn last(self) -> u32 { self.code[3] as u32 }
+    @inline
+    pub fn is_direct(self, how: Direct) -> bool { self.code[3] >> 32 == how as u64 }
 }

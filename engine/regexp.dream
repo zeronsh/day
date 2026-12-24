@@ -1,12 +1,12 @@
 use here.here
-use regexp_code.{Direct, MOST_TEXT, Program, UNSET, both}
+use regexp_code.{Direct, HEADER, MOST_TEXT, Program, UNSET, both, high_half, low_half}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_match.{Here, State, find_text, go}
+use regexp_match.{Here, Leave, State, find_text, go}
 use regexp_parse.{
     GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
 }
 use regexp_room.Room
-use regexp_scan.{find, splits_pair}
+use regexp_scan.{find, find_unit, splits_pair}
 use std.alloc.Arena
 
 const FUEL: u64 = 1 << 16
@@ -20,32 +20,53 @@ pub const SPENT: u8 = 2
 pub const UNLIMITED: u8 = 4
 
 @derive(Eq, Debug)
-pub enum Outcome { Miss, Hit, Stopped, TooComplex, Wanting(u8) }
+pub struct Found { bits: u64 }
+
+const SPECIAL: u64 = 0xffff_ffff_0000_0000
+const WANTING: u64 = 8
+
+const MISS: Found = Found { bits: SPECIAL }
+const STOPPED: Found = Found { bits: SPECIAL + 1 }
+const TOO_COMPLEX: Found = Found { bits: SPECIAL + 2 }
+const EXHAUSTED: Found = Found { bits: SPECIAL + 3 }
+
+impl Found {
+    pub const NONE: Found = MISS
+    @inline
+    pub fn span(from: usize, end: usize) -> Found { Found { bits: both(from as u32, end as u32) } }
+    @inline
+    fn wanting(variant: u8) -> Found {
+        Found { bits: SPECIAL + WANTING + variant as u64 % WANTING }
+    }
+    @inline
+    pub fn is_hit(self) -> bool { self.bits < SPECIAL }
+    @inline
+    pub fn is_miss(self) -> bool { self.bits == SPECIAL }
+    pub fn wanted(self) -> u8? {
+        if self.is_hit() || self.bits & WANTING == 0 { return None }
+        Some((self.bits % WANTING) as u8)
+    }
+    @inline
+    pub fn from(self) -> usize { low_half(self.bits) }
+    @inline
+    pub fn end(self) -> usize { high_half(self.bits) }
+}
 
 pub struct Traits {
     pub flags: u8
     pub marks: u8
-    pub groups: u32
 }
 
 pub trait Patterns {
     fn traits(self) -> Traits
     fn mark(mut self, mark: u8)
-    fn program(self, variant: usize) -> (Program, [u64])?
+    fn program(self, variant: u8) -> Program?
     fn stop(mut self) -> bool
 }
 
-pub struct Machine {
-    room: Room
-    from: usize = 0
-    end: usize = 0
-    groups: usize = 0
-    shift: u32 = 0
-}
-
 @inline
-fn lay_out(mut k: [u64], regs: usize, at: usize, last: u32) {
-    if regs + STACK_SPARE > k.len { return }
+fn lay_out(mut k: [u64], regs: usize, at: usize, last: u32) -> bool {
+    if regs + STACK_SPARE > k.len { return false }
     var r = 0usize
     while r < regs
         decreases regs - r
@@ -58,235 +79,172 @@ fn lay_out(mut k: [u64], regs: usize, at: usize, last: u32) {
     }
     k[0] = at as u64
     k[regs] = both(0, last)
+    true
 }
 
-impl Machine {
-    @inline
-    pub fn over(room: Room) -> Machine { Machine { room } }
-    pub fn exec<P: Patterns>(
-        mut self,
-        mut re: P,
-        text: [u8],
-        wide: bool,
-        start: usize,
-        sticky: bool,
-        captures: bool
-    ) -> Outcome {
-        if text.len > MOST_TEXT { return TooComplex }
-        self.shift = wide as u32
-        if start > text.len >> self.shift { return Miss }
-        let traits = re.traits()
-        var at = start << self.shift
-        if wide &&
-            traits.flags & (UNICODE | UNICODE_SETS) != 0 &&
-            at <= text.len &&
-            splits_pair(text, at)
-        {
-            at -|= 2
-        }
-        let variant = if wide { WIDE } else { 0 } |
-            if captures && traits.groups > 1 || traits.marks & REFERENCES != 0 {
-                CAPTURES
-            } else {
-                0
-            }
-        let Some((program, code)) = re.program(variant as usize) else { return Wanting(variant) }
-        if program.direct != None && !sticky { return self.direct(program, code, text, at) }
-        let fuel = if traits.marks & (SPENT | UNLIMITED) == SPENT { FUEL_AGAIN } else { FUEL }
-        var s = State { wide, fuel }
-        let ended = self.first(program, code, text, at, sticky, mut s)
-        if ended == Hit { return Hit }
-        if ended == Miss { return Miss }
-        self.finish(mut re, text, variant, sticky, ended, mut s)
+@noinline
+pub fn search<P: Patterns>(room: Room, mut re: P, text: [u8], start: usize, how: u8) -> Found {
+    let Some(program) = re.program(how % 4) else { return Found.wanting(how % 4) }
+    let wide = how & WIDE != 0
+    var at = start << wide as u32
+    if at > text.len { return MISS }
+    if !program.is_direct(None) && how & STICKY == 0 { return direct(program, text, at) }
+    let traits = re.traits()
+    if wide && traits.flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) { at -|= 2 }
+    let tired = traits.marks & (SPENT | UNLIMITED) == SPENT
+    var s = State { wide, fuel: if tired { FUEL_AGAIN } else { FUEL } }
+    if !arrange(room, program, at, how, mut s) || text.len > MOST_TEXT {
+        return enlarge(room, mut re, text, start, how)
     }
-    @cold
-    @noinline
-    fn finish<P: Patterns>(
-        mut self,
-        mut re: P,
-        text: [u8],
-        variant: u8,
-        sticky: bool,
-        last: Ended,
-        mut s: State
-    ) -> Outcome {
-        let refill = re.traits().marks & UNLIMITED != 0
-        var ended = self.follow(mut re, variant as usize, text, refill, last, mut s)
-        if ended == Spent {
-            re.mark(SPENT)
-            let guarded = variant | GUARDED
-            if re.program(guarded as usize) is None { return Wanting(guarded) }
-            ended = self.again(mut re, text, variant, sticky, mut s)
-        }
-        self.room.settle()
-        match ended {
-            Hit => Hit
-            Miss => Miss
-            Stopped => Stopped
-            _ => TooComplex
-        }
-    }
-    @inline
-    fn first(
-        mut self,
-        program: Program,
-        code: [u64],
-        text: [u8],
-        at: usize,
-        sticky: bool,
-        mut s: State
-    ) -> Ended {
-        if !self.arrange(program, at, sticky, mut s) { return TooComplex }
-        self.turn(code, text, mut s)
-    }
-    @inline
-    pub fn span(self) -> (usize, usize) {
-        (self.from >> self.shift, self.end >> self.shift)
-    }
-    @inline
-    pub fn capture(self, group: usize) -> (usize, usize)? {
-        if group == 0 { return Some(self.span()) }
-        let regs = self.room.words()
-        if group >= self.groups || group * 2 + 1 >= regs.len { return None }
-        let (from, end) = (regs[group * 2] as usize, regs[group * 2 + 1] as usize)
-        if from == UNSET as usize || end == UNSET as usize { return None }
-        Some((from >> self.shift, end >> self.shift))
-    }
-    @inline
-    fn direct(mut self, program: Program, code: [u64], text: [u8], at: usize) -> Outcome {
-        let x = program.operand as usize
-        self.groups = 1
-        if at > text.len || x > 0xffff_ffff { return Miss }
-        if program.direct == Text {
-            let p = find_text<1>(text, at, code, x) else { return Miss }
-            self.from = p
-            self.end = p + code[x + 3] as usize
-            return Hit
-        }
-        let p = find<1, 1>(text, at, code, x)
-        if p >= text.len { return Miss }
-        self.from = p
-        self.end = if program.direct == Unit { p + 1 } else { find<1, 0>(text, p, code, x) }
-        Hit
-    }
-    @inline
-    fn arrange(
-        mut self,
-        program: Program,
-        at: usize,
-        sticky: bool,
-        mut s: State
-    ) -> bool {
-        let regs = program.regs as usize
-        while self.room.words().len < regs + STACK_SPARE {
-            if !self.room.grow() { return false }
-        }
-        lay_out(mut self.room.stack(), regs, at, program.last)
-        s.memos = program.memos
-        s.starts = STARTS
-        s.base = if sticky || program.body == 0 { usize.MAX } else { regs + 1 }
-        s.pc = if sticky { program.body as usize } else { 0 }
-        s.p = at
-        s.top = regs + 1
-        self.groups = program.groups as usize
-        true
-    }
-    @inline
-    fn turn(mut self, code: [u64], text: [u8], mut s: State) -> Ended {
-        let (pc, p, top) = (s.pc, s.p, s.top)
-        if p > text.len { return TooComplex }
-        match go(code, pc, Here { text, p }, mut self.room.stack(), top, mut s) {
-            Found(e) => {
-                self.from = self.room.words()[0] as usize
-                self.end = e
-                Hit
-            }
-            Nothing => Miss
-            Broken => TooComplex
-            Full => Full
-            Starts => Starts
-            Spent => Spent
-        }
-    }
-    @cold
-    @noinline
-    fn follow<P: Patterns>(
-        mut self,
-        mut re: P,
-        variant: usize,
-        text: [u8],
-        refill: bool,
-        last: Ended,
-        mut s: State
-    ) -> Ended {
-        var ended = last
-        loop {
-            match ended {
-                Full => if !self.room.grow() { return TooComplex }
-                Starts => {
-                    if re.stop() { return Stopped }
-                    s.starts = STARTS
-                }
-                Spent => {
-                    if re.stop() { return Stopped }
-                    if !refill { return Spent }
-                    s.fuel = PORTION + text.len as u64 / 64
-                }
-                _ => {
-                    self.room.settle()
-                    return ended
-                }
-            }
-            let Some((_, code)) = re.program(variant) else { return TooComplex }
-            ended = self.turn(code, text, mut s)
-        }
-    }
-    @cold
-    @noinline
-    fn again<P: Patterns>(
-        mut self,
-        mut re: P,
-        text: [u8],
-        variant: u8,
-        sticky: bool,
-        mut s: State
-    ) -> Ended {
-        let at = self.room.words()[0] as usize
-        var chosen = variant as usize
-        if re.program((variant | GUARDED) as usize) is Some((program, _)) {
-            let bits =
-                program.memos as usize * ((text.len >> self.shift) + 1)
-            if self.room.memo(bits / 64 + 1) is Some(memo) {
-                s.memo = memo
-                chosen = (variant | GUARDED) as usize
-            }
-        }
-        s.fuel = PORTION
-        var ended = Ended.TooComplex
-        if re.program(chosen) is Some((program, code)) &&
-            self.arrange(program, at, sticky, mut s)
-        {
-            ended = self.turn(code, text, mut s)
-        }
-        ended = self.follow(mut re, chosen, text, true, ended, mut s)
-        self.room.forget(s.memo)
-        ended
+    match go(program.code, s.pc, Here { text, p: at }, mut room.stack(), s.top, mut s) {
+        Found(e) => spanned(room, e, how)
+        Nothing => MISS
+        left => finish(room, mut re, text, how, left, mut s)
     }
 }
 
-@derive(Eq)
-enum Ended { Hit, Miss, Stopped, Spent, Full, Starts, TooComplex }
+@inline
+fn spanned(room: Room, end: usize, how: u8) -> Found {
+    let shift = (how & WIDE) as u32
+    Found.span(room.words()[0] as usize >> shift, end >> shift)
+}
 
-pub fn compiled(
-    pattern: [u8],
-    flags: u8,
-    variant: u8,
-    floor: usize,
-    keep: fn(Program, [u64])
-) {
+@inline
+pub fn captured(room: Room, found: Found, group: usize, wide: bool) -> (usize, usize)? {
+    if group == 0 { return Some((found.from(), found.end())) }
+    let regs = room.words()
+    let at = group * 2
+    if at + 1 >= regs.len { return None }
+    let (from, end) = (regs[at] as usize, regs[at + 1] as usize)
+    if from == UNSET as usize || end == UNSET as usize { return None }
+    Some((from >> wide as u32, end >> wide as u32))
+}
+
+@noinline
+fn direct(program: Program, text: [u8], at: usize) -> Found
+    requires at <= text.len
+{
+    let code = program.code
+    let x = program.operand()
+    if program.is_direct(Text) {
+        if low_half(code[x + 3]) == 1 && code[x + 1] >> 32 == 0 {
+            let p = find_unit<1>(text, at, code[x + 1] as u32 & 0xff)
+            return if p < text.len { Found.span(p, p + 1) } else { MISS }
+        }
+        let p = find_text<1>(text, at, code, x) else { return MISS }
+        return Found.span(p, p + low_half(code[x + 3]))
+    }
+    let p = find<1, 1>(text, at, code, x)
+    if p >= text.len { return MISS }
+    Found.span(p, if program.is_direct(Unit) { p + 1 } else { find<1, 0>(text, p, code, x) })
+}
+
+@inline
+fn arrange(room: Room, program: Program, at: usize, how: u8, mut s: State) -> bool {
+    let regs = program.regs()
+    let fixed = how & STICKY != 0
+    s.memos = program.memos()
+    s.starts = STARTS
+    s.base = if fixed || program.body() == HEADER { usize.MAX } else { regs + 1 }
+    s.pc = if fixed { program.body() } else { HEADER }
+    s.p = at
+    s.top = regs + 1
+    lay_out(mut room.stack(), regs, at, program.last())
+}
+
+@cold
+@noinline
+fn enlarge<P: Patterns>(room: Room, mut re: P, text: [u8], start: usize, how: u8) -> Found {
+    if text.len > MOST_TEXT || !room.grow() { return TOO_COMPLEX }
+    let found = search(room, mut re, text, start, how)
+    room.settle()
+    found
+}
+
+@cold
+@noinline
+fn finish<P: Patterns>(
+    room: Room,
+    mut re: P,
+    text: [u8],
+    how: u8,
+    left: Leave,
+    mut s: State
+) -> Found {
+    let refill = re.traits().marks & UNLIMITED != 0
+    var found = follow(room, mut re, text, how, refill, left, mut s)
+    if found == EXHAUSTED {
+        re.mark(SPENT)
+        let guarded = how % 4 | GUARDED
+        if re.program(guarded) is None { return Found.wanting(guarded) }
+        found = again(room, mut re, text, how, mut s)
+    }
+    room.settle()
+    found
+}
+
+@cold
+fn follow<P: Patterns>(
+    room: Room,
+    mut re: P,
+    text: [u8],
+    how: u8,
+    refill: bool,
+    first: Leave,
+    mut s: State
+) -> Found {
+    var left = first
+    loop {
+        match left {
+            Found(e) => return spanned(room, e, how)
+            Nothing => return MISS
+            Broken => return TOO_COMPLEX
+            Full => if !room.grow() { return TOO_COMPLEX }
+            Starts => {
+                if re.stop() { return STOPPED }
+                s.starts = STARTS
+            }
+            Spent => {
+                if re.stop() { return STOPPED }
+                if !refill { return EXHAUSTED }
+                s.fuel = PORTION + text.len as u64 / 64
+            }
+        }
+        let Some(program) = re.program(how % 8) else { return TOO_COMPLEX }
+        left = turn(room, program, text, mut s)
+    }
+}
+
+fn turn(room: Room, program: Program, text: [u8], mut s: State) -> Leave {
+    let (pc, p, top) = (s.pc, s.p, s.top)
+    if p > text.len { return Broken }
+    go(program.code, pc, Here { text, p }, mut room.stack(), top, mut s)
+}
+
+@cold
+fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8, mut s: State) -> Found {
+    let at = room.words()[0] as usize
+    var chosen = how & ~GUARDED
+    if re.program(how % 4 | GUARDED) is Some(program) {
+        let bits = program.memos() as usize * ((text.len >> (how & WIDE) as u32) + 1)
+        if room.memo(bits / 64 + 1) is Some(memo) {
+            s.memo = memo
+            chosen |= GUARDED
+        }
+    }
+    s.fuel = PORTION
+    let Some(program) = re.program(chosen % 8) else { return TOO_COMPLEX }
+    while !arrange(room, program, at, how, mut s) { if !room.grow() { return TOO_COMPLEX } }
+    let left = turn(room, program, text, mut s)
+    let found = follow(room, mut re, text, chosen, true, left, mut s)
+    room.forget(s.memo)
+    found
+}
+
+pub fn compiled(pattern: [u8], flags: u8, variant: u8, floor: usize, keep: fn([u64])) {
     provide Alloc = Arena.sparse()
     let tree = parse(pattern, flags, floor) catch { _ => return }
-    if compile(move tree, variant, floor) is Some((program, code)) { keep(program, code) }
+    if compile(move tree, variant, floor) is Some(code) { keep(code) }
 }
 
 pub struct Regexp {
@@ -295,7 +253,7 @@ pub struct Regexp {
     pub turns: u32 = u32.MAX
     flags: u8
     marks: u8
-    programs: Vec<(Program, Vec<u64>)>
+    programs: Vec<Vec<u64>>
     slots: [u8; 8] = [0; 8]
 }
 
@@ -313,10 +271,17 @@ impl Regexp {
             programs: []
         }
         for variant in 0..8u8 {
-            compiled(pattern, flags, variant, floor, |program, code| {
-                re.programs.push((program, code.to_vec()))
+            compiled(pattern, flags, variant, floor, |code| {
+                re.programs.push(code.to_vec())
                 re.slots[variant as usize] = re.programs.len as u8
             })
+        }
+        if tree.references || tree.groups <= 1 {
+            for i in 0..8usize {
+                if (i as u8 & CAPTURES != 0) != tree.references {
+                    re.slots[i] = re.slots[i ^ CAPTURES as usize]
+                }
+            }
         }
         for i in 0..4usize {
             if re.slots[i] != 0 && re.slots[i + 4] == 0 { re.marks |= UNLIMITED }
@@ -325,20 +290,20 @@ impl Regexp {
     }
     pub fn size(self) -> usize {
         var sum = self.pattern.len
-        for (_, code) in self.programs { sum += code.len * 8 }
+        for code in self.programs { sum += code.len * 8 }
         sum
     }
 }
 
 impl Patterns for Regexp {
     fn traits(self) -> Traits {
-        Traits { flags: self.flags, marks: self.marks, groups: self.groups }
+        Traits { flags: self.flags, marks: self.marks }
     }
     fn mark(mut self, mark: u8) { self.marks |= mark }
-    fn program(self, variant: usize) -> (Program, [u64])? {
-        let at = self.slots[variant % 8] as usize -% 1
+    fn program(self, variant: u8) -> Program? {
+        let at = self.slots[variant as usize % 8] as usize -% 1
         if at >= self.programs.len { return None }
-        Some((self.programs[at].0, self.programs[at].1))
+        Program.over(self.programs[at])
     }
     fn stop(mut self) -> bool {
         self.turns -|= 1
@@ -360,14 +325,17 @@ fn shown(pattern: str, flags: str, text: str) -> String
     var room = Room {}
     room.open()
     defer room.close()
-    var m = Machine.over(room)
-    match m.exec(mut re, text.bytes(), false, 0, bits & STICKY != 0, true) {
-        Hit => for g in 0..re.groups as usize {
+    let found = search(room, mut re, text.bytes(), 0, bits & STICKY | CAPTURES)
+    if found.is_hit() {
+        for g in 0..re.groups as usize {
             if g > 0 { out.push_str(",") }
-            if m.capture(g) is Some((a, b)) { out.push_str(text[a..b]) } else { out.push_str("-") }
+            let (from, end) = captured(room, found, g, false).or((0, 0))
+            out.push_str(
+                if captured(room, found, g, false) is None { "-" } else { text[from..end] }
+            )
         }
-        Miss => out.push_str("miss")
-        _ => out.push_str("stop")
+    } else {
+        out.push_str(if found.is_miss() { "miss" } else { "stop" })
     }
     out
 }
@@ -443,22 +411,26 @@ test "what must hold between runs"(picks: [u8], bits: u8, letters: [u8], from: u
     var room = Room {}
     room.open()
     defer room.close()
-    var m = Machine.over(room)
-    let first = m.exec(mut re, text, false, start, false, true)
-    if first != Hit && first != Miss { return }
-    let span = m.span()
-    let groups: Vec<(usize, usize)?> = (0..re.groups as usize).map(|g| m.capture(g)).collect()
-    if first == Hit { expect start <= span.0 && span.1 <= text.len }
-    let second = m.exec(mut re, wide, true, start, false, true)
-    if second == Stopped { return }
+    let first = search(room, mut re, text, start, CAPTURES)
+    if !first.is_hit() && !first.is_miss() { return }
+    let groups: Vec<(usize, usize)?> =
+        (0..re.groups as usize).map(|g| captured(room, first, g, false)).collect()
+    if first.is_hit() {
+        expect start <= first.from() && first.end() <= text.len
+        expect groups[0] == Some((first.from(), first.end()))
+    }
+    let second = search(room, mut re, wide, start, CAPTURES | WIDE)
+    if second == STOPPED { return }
     expect second == first
-    if first == Hit { for (g, at) in groups.iter().enumerate() { expect m.capture(g) == at } }
-    let third = m.exec(mut re, text, false, start, false, false)
-    if third == Stopped { return }
-    expect third == first && (first == Miss || m.span() == span)
-    if first == Miss { return }
-    let fourth = m.exec(mut re, text, false, span.0, true, true)
-    if fourth == Stopped { return }
-    expect fourth == Hit
-    for (g, at) in groups.iter().enumerate() { expect m.capture(g) == at }
+    if first.is_hit() {
+        for (g, at) in groups.iter().enumerate() { expect captured(room, second, g, true) == at }
+    }
+    let third = search(room, mut re, text, start, 0)
+    if third == STOPPED { return }
+    expect third == first
+    if first.is_miss() { return }
+    let fourth = search(room, mut re, text, first.from(), CAPTURES | STICKY)
+    if fourth == STOPPED { return }
+    expect fourth == first
+    for (g, at) in groups.iter().enumerate() { expect captured(room, fourth, g, false) == at }
 }
