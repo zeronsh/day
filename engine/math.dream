@@ -991,15 +991,12 @@ pub fn f16_bits(x: f64) -> u16 {
 
 @inline
 pub fn f16_value(bits: u16) -> f64 {
-    let (power, rest) = (bits / 1024 % 32, bits % 1024)
-    let size = if power == 0 {
-        rest as f64 * 5.960464477539063e-8
-    } else if power == 31 {
-        if rest == 0 { f64.INFINITY } else { f64.NAN }
-    } else {
-        f64.from_bits((power as u64 + 1008) << 52 | (rest as u64) << 42)
+    let sign = (bits / 0x8000) as u64 << 63
+    let low = (bits % 0x8000) as u64
+    if unlikely(low >= 0x7c00) {
+        return if low > 0x7c00 { f64.NAN } else { f64.from_bits(sign | 0x7ff0_0000_0000_0000) }
     }
-    if bits >= 0x8000 { -size } else { size }
+    f64.from_bits((f64.from_bits(low << 42) * 2.7430620343968443e303).to_bits() | sign)
 }
 
 @inline
