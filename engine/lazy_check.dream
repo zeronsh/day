@@ -1,0 +1,249 @@
+use ast.FuncKind
+use bytecode.{Ins, OPS, Op, SHAPES}
+use compile_source.{Compiled, Inside, compile_waiting}
+use compiler.generate
+use parser.{Form, Goal, Options, parse}
+use pool.Index
+use resolve.{EnvId, Resolver, World}
+use unit.{ARROW, ASYNC, Constant, Function, GENERATOR, LAZY, METHOD, NONE, STRICT, Unit, Upvalue}
+
+const STACK: usize = 4194304
+
+struct Fresh {}
+
+impl World for Fresh {
+    fn writes_plainly(self, name: [u8]) -> bool {
+        name != b"undefined" && name != b"NaN" && name != b"Infinity"
+    }
+    fn has_lexical(self, name: [u8]) -> bool { false }
+}
+
+fn compiled(text: [u8], module: bool, lazy: bool) -> Compiled?
+    needs Alloc, World
+{
+    let options = Options { goal: if module { Module } else { Script }, stack: STACK }
+    let tree = parse(text, options) else { return None }
+    var r = Resolver.new(move tree, STACK)
+    r.defers = lazy
+    let root = r.resolve_program(EnvId {})
+    let c = generate(move r, root) else { return None }
+    let c = move c
+    Some(Compiled { unit: move c.unit, names: move c.r.tree.names })
+}
+
+struct Uses { order: Vec<u32> = [] }
+
+impl Uses {
+    fn number(mut self, i: u32) -> u32
+        needs Alloc
+    {
+        if self.order.find(i) is Some(at) { return at as u32 }
+        self.order.push(i)
+        self.order.len as u32 - 1
+    }
+}
+
+fn canonical(c: Compiled, f: Function) -> Vec<u64>
+    needs Alloc
+{
+    var out: Vec<u64> = []
+    var uses = Uses {}
+    let code = c.unit.code_of(f)
+    let inner = c.unit.inner_of(f)
+    var at = 0usize
+    while at < code.len {
+        let i = code[at]
+        let shape = SHAPES[i.op_byte() as usize]
+        var (a, b, d) = (i.a() as u32, i.b() as u32, i.c() as u32)
+        if shape.a == Up_Box || shape.a == Up_Value { a = uses.number(a) }
+        if shape.b == Up_Box || shape.b == Up_Value { b = uses.number(b) }
+        out.push(
+            i.op_byte() as u64 << 56 |
+                i.x() as u64 << 48 |
+                a as u64 << 32 |
+                b as u64 << 16 |
+                d as u64
+        )
+        if i.op() == Some(Closure) || i.op() == Some(NewClass) {
+            let which = if i.op() == Some(Closure) { i.bc() as usize } else { d as usize }
+            var known: Vec<u64> = []
+            for u in c.unit.upvalues_of(c.unit.functions[inner[which] as usize]) {
+                if u.from_register { known.push(u.index as u64 * 4 + u.boxed() as u64 * 2) }
+            }
+            known.sort()
+            out.extend(known)
+            for u in c.unit.upvalues_of(c.unit.functions[inner[which] as usize]) {
+                if !u.from_register { uses.number(u.index as u32) }
+            }
+        }
+        at += 1
+        for _ in 0..shape.words as usize { out.push(code[at].bits); at += 1 }
+    }
+    out
+}
+
+fn same_constant(a: Compiled, x: Constant, b: Compiled, y: Constant) -> bool
+    needs Alloc
+{
+    if x.kind() != y.kind() { return false }
+    match x.kind() {
+        Atom | String | ModuleName => a.text(x.index()) == b.text(y.index())
+        Int | Double | Primitive | Module => x.bits == y.bits
+        JumpTable | TemplateSite => a.unit.list(x) == b.unit.list(y)
+        BigInt => a.unit.limbs_of(x) == b.unit.limbs_of(y)
+        RegExp => {
+            let (p, q) = (a.unit.regexps[x.index() as usize], b.unit.regexps[y.index() as usize])
+            p.flags == q.flags && a.text(p.source) == b.text(q.source)
+        }
+        ObjectTemplate => {
+            let (p, q) = (a.unit.list(x), b.unit.list(y))
+            if p.len != q.len { return false }
+            for i in 0..p.len { if a.text(p[i]) != b.text(q[i]) { return false } }
+            true
+        }
+        _ => true
+    }
+}
+
+fn difference(a: Compiled, f: Function, b: Compiled, g: Function) -> str
+    needs Alloc
+{
+    if f.flags != g.flags { return "flags" }
+    if f.parameters != g.parameters || f.length != g.length { return "parameters" }
+    if f.registers != g.registers { return "registers" }
+    if a.text(f.name.index()) != b.text(g.name.index()) { return "name" }
+    if f.start != g.start || f.end != g.end { return "place" }
+    if canonical(a, f) != canonical(b, g) { return "code" }
+    let (k, l) = (a.unit.constants_of(f), b.unit.constants_of(g))
+    if k.len != l.len { return "constant count" }
+    for i in 0..k.len { if !same_constant(a, k[i], b, l[i]) { return "constants" } }
+    if a.unit.lines_of(f) != b.unit.lines_of(g) { return "lines" }
+    if a.unit.handlers_of(f).len != b.unit.handlers_of(g).len { return "handlers" }
+    if a.unit.upvalues_of(f).len != b.unit.upvalues_of(g).len { return "upvalues" }
+    ""
+}
+
+struct Report {
+    waited: usize = 0
+    depth: usize = 0
+}
+
+fn check(
+    text: [u8],
+    eager: Compiled,
+    places: Index,
+    lazy: Compiled,
+    depth: usize,
+    mut report: Report
+) -> String?
+    needs Alloc
+{
+    report.depth = max(report.depth, depth)
+    for i in 0..lazy.unit.functions.len {
+        let f = lazy.unit.functions[i]
+        if f.flags & LAZY == 0 { continue }
+        report.waited += 1
+        let w = lazy.unit.waiting[f.body as usize]
+        let text_of = |c: Constant| lazy.text(c.index()).to_vec()
+        let inside = Inside {
+            form: Form {
+                kind: if f.flags & ARROW != 0 {
+                    Arrow
+                } else if f.flags & METHOD != 0 {
+                    Method
+                } else {
+                    Normal
+                }
+                name: lazy.text(f.name.index())
+                is_async: f.flags & ASYNC != 0
+                is_generator: f.flags & GENERATOR != 0
+                strict: f.flags & STRICT != 0
+                module: w.in_module
+                named_expression: w.is_named
+                pos: f.start
+                params_pos: w.parameters_at
+                end: f.end
+            }
+            host: HOSTS[w.host as usize]
+            free: lazy.unit.free_of(w)
+            upvalues: lazy.unit.upvalues_of(f).len
+        }
+        let name = str.from_utf8(lazy.text(f.name.index())) else { "?" }
+        let made = compile_waiting(text, inside, text_of, STACK) catch {
+            e => {
+                let why = str.from_utf8(e.message) else { "?" }
+                return Some("{name} at {f.start}: refused {e.pos} {why}")
+            }
+        }
+        let root = made.unit.functions[made.unit.root as usize]
+        let Some(at) = places.find(f.start as u64) else {
+            return Some("{name} at {f.start}: unknown")
+        }
+        var original = eager.unit.functions[at as usize]
+        let what = difference(eager, original, made, root)
+        if what == "code" {
+            let (x, y) = (canonical(eager, original), canonical(made, root))
+            for i in 0..max(x.len, y.len) {
+                let (p, q) = (x.at(i) else { 0 }, y.at(i) else { 0 })
+                if p == q { continue }
+                let (o, n) = (
+                    OPS.at((p >> 56) as usize) else { Nop },
+                    OPS.at((q >> 56) as usize) else { Nop }
+                )
+                return Some("{name} at {f.start}: code {i} {o:?} {n:?} {p % 0x100_0000_0000_0000:x} {q % 0x100_0000_0000_0000:x} of {x.len} {y.len} (depth {depth})")
+            }
+        }
+        if what != "" { return Some("{name} at {f.start}: {what} (depth {depth})") }
+        if check(text, eager, places, made, depth + 1, mut report) is Some(bad) {
+            return Some(move bad)
+        }
+    }
+    None
+}
+
+const HOSTS: [FuncKind; 12] = [
+    Normal, Arrow, Method, Getter, Setter, ClassCtor, DerivedCtor, FieldInit, StaticBlock, Script,
+    Module, Eval
+]
+
+fn load(path: str) -> Vec<u8>
+    needs Alloc, Fs
+    fails IoError
+{
+    let file = Fs.open(path)?
+    defer Fs.close(move file)
+    Fs.read_bytes(file)?
+}
+
+fn main(args: [str])
+    needs Alloc, Fs, Out
+    fails IoError
+{
+    provide World = Fresh {}
+    let list = Fs.read_text(args.at(1) else { "" })?
+    var (files, waited, bad, deepest) = (0usize, 0usize, 0usize, 0usize)
+    for line in list.lines() {
+        provide Alloc = Arena(1.mib())
+        let Some((_, rest)) = line.split_once(' ') else { continue }
+        let Some((mode, path)) = rest.split_once(' ') else { continue }
+        let text = load(path) else { continue }
+        let Some(eager) = compiled(text, mode == "m", false) else { continue }
+        let Some(lazy) = compiled(text, mode == "m", true) else {
+            Out.println("refused {path}");
+            continue
+        }
+        var places = Index {}
+        for (i, f) in eager.unit.functions.iter().enumerate() {
+            places.put(f.start as u64, i as u32)
+        }
+        var report = Report {}
+        files += 1
+        if check(text, eager, places, lazy, 1, mut report) is Some(what) {
+            bad += 1
+            Out.println("bad {mode} {path}: {what}")
+        }
+        waited += report.waited
+        deepest = max(deepest, report.depth)
+    }
+    Out.println("files {files} waited {waited} bad {bad} deepest {deepest}")
+}

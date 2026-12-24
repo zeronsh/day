@@ -8,6 +8,7 @@ use compile_class
 use compile_eval
 use compile_expr
 use compile_func
+use compile_lazy
 use compile_pattern
 use compile_stmt
 use here.here
@@ -171,18 +172,25 @@ pub struct Compiler {
     depth: usize = 0
     pub scan: Scan = Scan {}
     pub refused: Refusal? = None
+    pub given: Vec<BindingId> = []
 }
 
-pub fn generate(move r: Resolver, root: FnId) -> Compiler
+pub fn generate(
+    move r: Resolver,
+    root: FnId,
+    move given: Vec<BindingId> = [],
+    name: Name = Name {}
+) -> Compiler
     needs Alloc
     fails Refusal
 {
-    var c = Compiler { r: move r }
+    var c = Compiler { r: move r, given: move given }
     if c.r.too_deep { fail Refusal { pos: c.r.func_of(root).pos, message: TOO_DEEP } }
-    if c.r.module { c.scan_module() }
-    c.unit.root = c.function(root, Name {})
+    let is_module = c.r.module && !c.r.again
+    if is_module { c.scan_module() }
+    c.unit.root = c.function(root, name)
     if c.refused is Some(refusal) { fail refusal }
-    if c.r.module { c.unit.module = Some(replace(mut c.scan, Scan {}).module) }
+    if is_module { c.unit.module = Some(replace(mut c.scan, Scan {}).module) }
     c
 }
 
@@ -816,6 +824,7 @@ impl Compiler {
         self.enter_function()
         for long in [false, true] {
             self.reset(long)
+            if self.depth == 1 && !long { self.take_given() }
             self.g.fn_id = f
             self.g.func = self.r.fn_at(f).func
             self.g.kind = kind
@@ -838,11 +847,40 @@ impl Compiler {
         out
     }
 
+    pub fn flags_of(self, f: FnId) -> u16 {
+        let func = self.r.func_of(f)
+        let nt_b = self.r.fn_at(f).nt_b
+        var flags = match func.kind {
+            Normal => 0
+            Arrow => ARROW | NO_CONSTRUCT
+            Method | Getter | Setter | FieldInit | StaticBlock => METHOD | NO_CONSTRUCT
+            ClassCtor => CLASS_CTOR
+            DerivedCtor => CLASS_CTOR | DERIVED
+            Script => NO_CONSTRUCT
+            Module => MODULE | NO_CONSTRUCT
+            Eval => EVAL | NO_CONSTRUCT
+        }
+        if func.is_strict { flags = flags | STRICT }
+        if func.is_generator { flags = flags | GENERATOR | NO_CONSTRUCT }
+        if func.is_async { flags = flags | ASYNC | NO_CONSTRUCT }
+        if nt_b.is_some() && self.r.at(nt_b).touched { flags = flags | USES_NEW_TARGET }
+        flags
+    }
+
+    fn take_given(mut self)
+        needs Alloc
+    {
+        for i in 0..self.given.len {
+            let b = self.given[i]
+            add_upvalue(mut self.g, b, Upvalue.of(false, self.r.at(b).boxed, i as u16))
+        }
+    }
+
     fn finish(mut self, name: Name)
         needs Alloc
     {
         let f = self.r.fn_at(self.g.fn_id)
-        let (field_count, nt_b) = (f.field_count, f.nt_b)
+        let field_count = f.field_count
         let func = self.r.tree.func(self.g.func)
         let own = func.name
         let parameters = self.r.tree.count(func.params) as u16
@@ -857,20 +895,7 @@ impl Compiler {
         }
         var hint = field_count
         for i in self.g.code { if i.bits % 0x100 == Op.SetProp as u64 && i.a() == 0 { hint += 1 } }
-        var flags = match self.g.kind {
-            Normal => 0
-            Arrow => ARROW | NO_CONSTRUCT
-            Method | Getter | Setter | FieldInit | StaticBlock => METHOD | NO_CONSTRUCT
-            ClassCtor => CLASS_CTOR
-            DerivedCtor => CLASS_CTOR | DERIVED
-            Script => NO_CONSTRUCT
-            Module => MODULE | NO_CONSTRUCT
-            Eval => EVAL | NO_CONSTRUCT
-        }
-        if self.r.tree.func(self.g.func).is_strict { flags = flags | STRICT }
-        if self.g.is_generator { flags = flags | GENERATOR | NO_CONSTRUCT }
-        if self.g.is_async { flags = flags | ASYNC | NO_CONSTRUCT }
-        if nt_b.is_some() && self.r.at(nt_b).touched { flags = flags | USES_NEW_TARGET }
+        let flags = self.flags_of(self.g.fn_id)
         let made = self.unit.functions[self.g.out as usize]
         self.unit.functions[self.g.out as usize] = Function {
             name: label
@@ -894,7 +919,8 @@ impl Compiler {
         needs Alloc
     {
         if self.g.replayed == self.g.built.len {
-            let made = self.function(f, name)
+            let made = if self.r.fn_at(f).waits { self.defer_function(f, name) } else { None }
+            let made = if made is Some(waiting) { waiting } else { self.function(f, name) }
             self.g.built.push(made)
         }
         self.g.replayed += 1
@@ -986,16 +1012,24 @@ impl Compiler {
         k
     }
 
-    pub fn module_pair(mut self, b: BindingId) -> u32
+    pub fn module_slot(mut self, b: BindingId) -> u32
         needs Alloc
     {
-        if self.g.module_index.find(b.at as u64) is Some(k) { return k }
         let at = self.r.at(b)
+        if self.r.again { return at.reg }
         let slot = self.scan.slot(at.name, at.kind == Var)
         if at.kind == Const || !at.reassigned && at.kind != Var && at.kind != Import {
             self.scan.module.slots[slot as usize].is_const = true
         }
-        let k = self.push_module(slot, at.name)
+        slot
+    }
+
+    pub fn module_pair(mut self, b: BindingId) -> u32
+        needs Alloc
+    {
+        if self.g.module_index.find(b.at as u64) is Some(k) { return k }
+        let slot = self.module_slot(b)
+        let k = self.push_module(slot, self.r.at(b).name)
         self.g.module_index.put(b.at as u64, k)
         k
     }
@@ -1003,7 +1037,7 @@ impl Compiler {
     pub fn namespace_member(mut self, obj: Id, name: Name, optional: bool) -> u32?
         needs Alloc
     {
-        if !self.r.module || optional { return None }
+        if !self.r.module || self.r.again || optional { return None }
         let Ident { name: space, .. } = self.r.tree.what(obj) else { return None }
         let ref = self.r.ref_of(obj)
         if ref.is_none() || ref.dynamic() { return None }

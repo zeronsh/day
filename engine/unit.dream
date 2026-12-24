@@ -188,6 +188,31 @@ pub struct Function {
     pub body: u32 = 0
 }
 
+pub const FREE_BOXED: u8 = 1
+pub const FREE_TDZ: u8 = 2
+pub const FREE_REASSIGNED: u8 = 4
+pub const FREE_LITERAL: u8 = 8
+pub const FREE_SELF: u8 = 16
+pub const FREE_GLOBAL: u8 = 32
+pub const FREE_MODULE: u8 = 64
+pub const NO_UPVALUE: u16 = 0xffff
+
+pub struct Free {
+    pub name: Constant
+    pub value: Constant = HOLE
+    pub kind: u8
+    pub flags: u8
+    pub upvalue: u16 = NO_UPVALUE
+}
+
+pub struct Waiting {
+    pub parameters_at: u32
+    pub free: Span
+    pub host: u8
+    pub is_named: bool
+    pub in_module: bool
+}
+
 pub struct RegExp {
     pub flags: u8
     pub source: u32
@@ -302,6 +327,8 @@ pub struct Unit {
     pub regexps: Vec<RegExp> = []
     pub globals: Vec<Globals> = []
     pub scopes: Vec<EvalScope> = []
+    pub waiting: Vec<Waiting> = []
+    pub free: Vec<Free> = []
     pub module: Module? = None
     pub root: u32 = 0
 }
@@ -323,6 +350,8 @@ impl Unit {
     pub fn upvalues_of(self, f: Function) -> [Upvalue] { part(self.upvalues, f.upvalues) }
     @inline
     pub fn handlers_of(self, f: Function) -> [Handler] { part(self.handlers, f.handlers) }
+    @inline
+    pub fn free_of(self, w: Waiting) -> [Free] { part(self.free, w.free) }
     @inline
     pub fn lines_of(self, f: Function) -> [u8] { part(self.lines, f.lines) }
     pub fn put_list(mut self, kind: Kind, items: [u32]) -> Constant

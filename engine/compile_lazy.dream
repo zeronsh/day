@@ -1,0 +1,320 @@
+use ast.What
+use ast.Scope
+use ast.ScopeKind
+use resolve.Fn
+use ast.Func
+use ast.{Node, FuncId, FuncKind, Id, ScopeId}
+use compiler.Compiler
+use names.{ARGUMENTS, CALLEE, NEW_TARGET, Name, THIS}
+use compile_eval.BIND_KINDS
+use resolve.{Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver}
+use unit.{
+    Constant, FALSE, FREE_BOXED, FREE_GLOBAL, FREE_LITERAL, FREE_MODULE, FREE_REASSIGNED, FREE_SELF,
+    FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, UPVALUE_LAST, Upvalue,
+    Waiting
+}
+
+pub struct Outside {
+    pub env: EnvId
+    pub parent: FnId
+    pub itself: Vec<BindingId>
+    pub given: Vec<BindingId>
+}
+
+impl Compiler {
+    fn may_defer(self, free: [u32]) -> bool {
+        for i in 0..free.len / 2 {
+            let b = self.r.at(BindingId { at: free[i * 2] })
+            if b.kind == Import && self.scan.is_namespace(b.name) { return false }
+        }
+        true
+    }
+
+    fn called_itself(self, f: FnId, b: BindingId) -> FnId {
+        let at = self.r.at(b)
+        if at.self_fn.is_none() || at.reassigned || at.kind == FnName { return FnId {} }
+        let home = self.r.home(b)
+        var x = f
+        while x.is_some() && x != home {
+            if x == at.self_fn { return x }
+            x = self.r.fn_at(x).parent
+        }
+        FnId {}
+    }
+
+    fn describe(mut self, b: BindingId) -> Upvalue
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        if self.r.home(b) == self.g.fn_id { return Upvalue.of(true, at.boxed, at.reg as u16) }
+        Upvalue.of(false, at.boxed, self.upval_of(b) as u16)
+    }
+
+    fn free_of(mut self, f: FnId, b: BindingId, tdz: bool) -> (Free, BindingId)
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        var up = b
+        var free = Free { name: HOLE, kind: at.kind as u8, flags: 0 }
+        if tdz { free.flags = FREE_TDZ }
+        if at.reassigned { free.flags += FREE_REASSIGNED }
+        let itself = self.called_itself(f, b)
+        let literal = if itself.is_none() && at.literal.is_some() && !tdz {
+            self.const_value(at.literal)
+        } else {
+            None
+        }
+        if at.global { free.flags += FREE_GLOBAL }
+        if itself.is_some() {
+            free.flags += FREE_SELF
+            up = if itself == f { BindingId {} } else { self.r.fn_at(itself).callee_b }
+        } else if literal is Some(v) {
+            free.flags += FREE_LITERAL
+            free.value = v
+            up = BindingId {}
+        } else if self.in_module_slot(b) {
+            free.flags += FREE_MODULE
+            free.value = Constant.of(Module, self.module_slot(b))
+            up = BindingId {}
+        }
+        if at.global { up = BindingId {} }
+        match at.kind {
+            This | NewTarget | Arguments => {}
+            _ => free.name = self.name_value(at.name)
+        }
+        (free, up)
+    }
+
+    pub fn defer_function(mut self, f: FnId, name: Name) -> u32?
+        needs Alloc
+    {
+        let list = self.r.fn_at(f).free
+        if !self.may_defer(self.r.pool.of(list)) { return None }
+        let from = self.unit.free.len
+        var upvalues: Vec<Upvalue> = []
+        for i in 0..list.len as usize / 2 {
+            let b = BindingId { at: self.r.pool.of(list)[i * 2] }
+            let tdz = self.r.pool.of(list)[i * 2 + 1] % 2 == 1
+            if self.r.at(b).kind == Callee || self.r.at(b).noted == 0xffff_ffff - f.at { continue }
+            self.r.bindings[b.at as usize].noted = 0xffff_ffff - f.at
+            var (free, up) = self.free_of(f, b, tdz)
+            if up.is_some() {
+                if self.r.at(up).boxed { free.flags += FREE_BOXED }
+                free.upvalue = upvalues.len as u16
+                upvalues.push(self.describe(up))
+            }
+            self.unit.free.push(free)
+        }
+        if upvalues.len != 0 {
+            let last = upvalues.len - 1
+            upvalues[last].flags += UPVALUE_LAST
+        }
+        let func = self.r.func_of(f)
+        let (own, start, end) = (func.name, func.pos, func.end)
+        let parameters = self.r.tree.count(func.params) as u16
+        let length = min(func.length, 65535) as u16
+        let is_named = self.has_own_name(func.param_scope)
+        let parameters_at = func.params_pos
+        let label = self.name_value(if own.is_some() { own } else { name })
+        let host = self.r.kind_of(self.r.host_fn(f))
+        let first = self.unit.upvalues.len
+        self.unit.upvalues.extend(upvalues)
+        self.unit.functions.push(Function {
+            name: label
+            flags: self.flags_of(f) | LAZY
+            parameters
+            length
+            registers: parameters as u32 + 1
+            start
+            end
+            upvalues: Span { from: first as u32, to: self.unit.upvalues.len as u32 }
+            body: self.unit.waiting.len as u32
+        })
+        self.unit.waiting.push(Waiting {
+            parameters_at
+            free: Span { from: from as u32, to: self.unit.free.len as u32 }
+            host: host as u8
+            is_named
+            in_module: self.r.module
+        })
+        Some(self.unit.functions.len as u32 - 1)
+    }
+
+    fn has_own_name(self, scope: ScopeId) -> bool {
+        if scope.is_none() { return false }
+        for d in self.r.tree.decls_of(scope) {
+            if self.r.tree.decl(d).kind == FnName { return true }
+        }
+        false
+    }
+}
+
+impl Resolver {
+    fn outer_fn(mut self, parent: FnId, kind: FuncKind, region: RegionId) -> FnId
+        needs Alloc
+    {
+        self.tree.funcs.push(Func { kind })
+        self.fn_of.push(FnId {})
+        let f = FnId { at: self.fns.len as u32 }
+        let top = EnvId { at: self.envs.len as u32 }
+        self.envs.push(Env { fn_id: f, kind: EnvKind.FnTop, region })
+        self.fns.push(Fn {
+            func: FuncId { at: self.tree.funcs.len as u32 - 1 }
+            parent
+            region
+            create_region: region
+            create_tick: 1
+            top
+        })
+        f
+    }
+
+    fn outer_env(mut self, f: FnId, kind: ScopeKind, parent: EnvId, region: RegionId) -> EnvId
+        needs Alloc
+    {
+        let id = EnvId { at: self.envs.len as u32 }
+        let scope = ScopeId { at: self.tree.scopes.len as u32 }
+        self.tree.scopes.push(Scope { kind })
+        self.env_of.push(id)
+        self.envs.push(Env { fn_id: f, scope, parent, region })
+        id
+    }
+
+    fn known_binding(mut self, b: Binding) -> BindingId
+        needs Alloc
+    {
+        let id = self.new_binding(b.name, b.kind, b.env)
+        let owned_next = self.at(id).owned_next
+        self.bindings[id.at as usize] = b
+        self.bindings[id.at as usize].owned_next = owned_next
+        id
+    }
+
+    fn literal_node(mut self, c: Constant, text_of: fn(Constant) -> Vec<u8>) -> Id
+        needs Alloc
+    {
+        let what = if c.as_number() is Some(f) {
+            let bits = f.to_bits()
+            What.Num { low: bits as u32, high: (bits >> 32) as u32 }
+        } else if c.is_text() {
+            What.Str { text: self.tree.names.keep(text_of(c)) }
+        } else if c == NULL {
+            What.Null
+        } else if c == TRUE {
+            What.True
+        } else if c == FALSE {
+            What.False
+        } else {
+            What.Undefined
+        }
+        self.tree.nodes.push(Node { pos: 0, what })
+        Id { at: self.tree.nodes.len as u32 - 1 }
+    }
+
+    pub fn rebuild_outside(
+        mut self,
+        frees: [Free],
+        upvalues: usize,
+        host: FuncKind,
+        text_of: fn(Constant) -> Vec<u8>
+    ) -> Outside
+        needs Alloc
+    {
+        let region = self.first_region()
+        let base = self.outer_fn(FnId {}, host, region)
+        let top = self.fn_at(base).top
+        let outermost = self.outer_env(base, Module, EnvId {}, region)
+        self.envs[top.at as usize].parent = outermost
+        let env = self.outer_env(base, FunctionBody, top, region)
+        var out = Outside { env, parent: base, itself: [], given: [BindingId {}; upvalues] }
+        for in_module in [true, false] {
+            let first = self.bindings.len as u32
+            for free in frees {
+                if (free.flags & FREE_MODULE != 0) != in_module { continue }
+                self.rebuild_free(
+                    free,
+                    base,
+                    if in_module { outermost } else { env },
+                    region,
+                    mut out,
+                    text_of
+                )
+            }
+            self.open_names(if in_module { outermost } else { env }, first)
+        }
+        for free in frees {
+            if free.flags & FREE_SELF == 0 || free.upvalue == NO_UPVALUE { continue }
+            let name = self.tree.names.intern(text_of(free.name))
+            let b = self.find(env, name)
+            let f = self.outer_fn(out.parent, Arrow, region)
+            out.parent = f
+            self.bindings[b.at as usize].self_fn = f
+            let callee = self.known_binding(Binding {
+                name: CALLEE
+                kind: Callee
+                env: self.fn_at(f).top
+                init_tick: 1
+                init_region: region
+                def_region: region
+                captured: true
+                touched: true
+                boxed: free.flags & FREE_BOXED != 0
+            })
+            self.fns[f.at as usize].callee_b = callee
+            if (free.upvalue as usize) < out.given.len { out.given[free.upvalue as usize] = callee }
+        }
+        out
+    }
+
+    fn rebuild_free(
+        mut self,
+        free: Free,
+        base: FnId,
+        env: EnvId,
+        region: RegionId,
+        mut out: Outside,
+        text_of: fn(Constant) -> Vec<u8>
+    )
+        needs Alloc
+    {
+        let kind = BIND_KINDS[free.kind as usize]
+        let is_self = free.flags & FREE_SELF != 0
+        let name = match kind {
+            This => THIS
+            NewTarget => NEW_TARGET
+            Arguments => ARGUMENTS
+            _ => self.tree.names.intern(text_of(free.name))
+        }
+        let ready = free.flags & FREE_TDZ == 0
+        var made = Binding {
+            name
+            kind
+            env
+            def_region: region
+            captured: true
+            touched: true
+            created: true
+            boxed: free.flags & FREE_BOXED != 0 && !is_self
+            reassigned: free.flags & FREE_REASSIGNED != 0
+            global: free.flags & FREE_GLOBAL != 0
+        }
+        if ready {
+            made.init_tick = 1
+            made.init_region = region
+        }
+        if free.flags & FREE_MODULE != 0 { made.reg = free.value.index() }
+        if free.flags & FREE_LITERAL != 0 { made.literal = self.literal_node(free.value, text_of) }
+        let b = self.known_binding(made)
+        match kind {
+            This => self.fns[base.at as usize].this_b = b
+            NewTarget => self.fns[base.at as usize].nt_b = b
+            Arguments => self.fns[base.at as usize].args_b = b
+            _ => {}
+        }
+        if is_self {
+            if free.upvalue == NO_UPVALUE { out.itself.push(b) }
+        } else if (free.upvalue as usize) < out.given.len {
+            out.given[free.upvalue as usize] = b
+        }
+    }
+}

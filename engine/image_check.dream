@@ -68,6 +68,22 @@ fn main(args: [str])
 {
     provide World = Fresh {}
     let first = args.at(1) else { "" }
+    if first == "phases" {
+        let text = load(args.at(3) else { "" })?
+        let rounds = (args.at(4) else { "1" }).to_usize() else { 1 }
+        for _ in 0..rounds {
+            provide Alloc = Arena(1.mib())
+            let tree = parse(text, Options { stack: STACK }) else { return }
+            if args.at(2) == Some("parse") { continue }
+            var r = Resolver.new(move tree, STACK)
+            let root = r.resolve_program(EnvId {})
+            if args.at(2) == Some("resolve") { continue }
+            let c = generate(move r, root) else { return }
+            if args.at(2) == Some("generate") { continue }
+            let image = write(c.unit, c.r.tree.names, b"x", Lines)
+        }
+        return
+    }
     if first == "dis" {
         let bytes = load(args.at(2) else { "" })?
         let image = open(bytes, false) else { return Out.println("damaged") }
