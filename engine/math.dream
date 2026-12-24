@@ -10,6 +10,8 @@ const PER_LN2: Two = Two { hi: 1.4426950408889634, lo: 2.0355273740931033e-17 }
 const PER_LN10: Two = Two { hi: 0.4342944819032518, lo: 1.098319650216765e-17 }
 const HALF_PI: Two = Two { hi: 1.5707963267948966, lo: 6.123233995736766e-17 }
 const HALF_PI_REST: f64 = -1.4973849048591698e-33
+const LG2_SHORT: f64 = 0.3010299956640665
+const LG2_REST: f64 = -8.532344317057107e-14
 const LN2_SHORT: f64 = 6.93147180369123816490e-01
 const LN2_REST: f64 = 1.9082149292705877e-10
 const ONE: Two = Two { hi: 1.0 }
@@ -354,15 +356,14 @@ fn pieces(x: f64) -> Pieces {
     }
 }
 
-pub fn ln(x: f64) -> f64 {
-    if !inside(x) { return log_outside(x) }
-    let c = pieces(x)
+@inline
+fn ln_part(c: Pieces, base: Two) -> Two {
     let p = c.near * c.times
     let r = p - 1.0
     let square = r * r
-    let s = settled(c.twos.mul_add(LN2_SHORT, c.base.hi), r)
+    let s = settled(base.hi, r)
     let part = c.near.mul_add(c.times, -p)
-    let low = (-r).mul_add(part, part) + c.twos.mul_add(LN2_REST, c.base.lo)
+    let low = (-r).mul_add(part, part) + base.lo
     let rest = square.mul_add(
         square.mul_add(
             square.mul_add(
@@ -373,8 +374,34 @@ pub fn ln(x: f64) -> f64 {
         ),
         r.mul_add(0.3333333333333333, -0.5)
     )
-    s.hi + (s.lo + (low + square * rest))
+    Two { hi: s.hi, lo: s.lo + (low + square * rest) }
 }
+
+pub fn ln(x: f64) -> f64 {
+    if !inside(x) { return log_outside(x) }
+    let c = pieces(x)
+    let base = Two {
+        hi: c.twos.mul_add(LN2_SHORT, c.base.hi)
+        lo: c.twos.mul_add(LN2_REST, c.base.lo)
+    }
+    ln_part(c, base).one()
+}
+
+@inline
+fn log_by(x: f64, per: Two, short: f64, rest: f64) -> f64 {
+    if !inside(x) { return log_outside(x) }
+    let c = pieces(x)
+    let l = ln_part(c, c.base)
+    let p = l.hi * per.hi
+    let exact = l.hi.mul_add(per.hi, -p)
+    let low = l.lo.mul_add(per.hi, l.hi.mul_add(per.lo, c.twos.mul_add(rest, exact)))
+    let s = settled(c.twos * short, p)
+    s.hi + (s.lo + low)
+}
+
+pub fn log2(x: f64) -> f64 { log_by(x, PER_LN2, 1.0, 0.0) }
+
+pub fn log10(x: f64) -> f64 { log_by(x, PER_LN10, LG2_SHORT, LG2_REST) }
 
 fn log(x: f64, more: f64) -> Two {
     let c = pieces(x)
@@ -430,14 +457,6 @@ pub fn expm1(x: f64) -> f64 {
     if x.abs() < 1e-17 { return x }
     if x > 700.0 { return exp(x) }
     power_less_one(x).one()
-}
-
-pub fn log2(x: f64) -> f64 {
-    if inside(x) { log(x, 0.0).times(PER_LN2).one() } else { log_outside(x) }
-}
-
-pub fn log10(x: f64) -> f64 {
-    if inside(x) { log(x, 0.0).times(PER_LN10).one() } else { log_outside(x) }
 }
 
 pub fn log1p(x: f64) -> f64 {
