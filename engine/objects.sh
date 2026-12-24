@@ -38,8 +38,7 @@ cd "$root/engine"
 c older.c "$work/older.o"
 case $kind in
   day)
-    printf '#include <stddef.h>\nvoid day_program(int, size_t);\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' > "$work/main.c"
-    $cc -O2 -fPIC -fno-asynchronous-unwind-tables -c "$work/main.c" -o "$out/main.o"
+    c program.c "$out/main.o"
     compiled program.dream
     shorter
     settled
@@ -60,7 +59,9 @@ case $kind in
         shorter
         settled
         case $target in
-          x86_64-*) renamed 's/(\xb8\x01\0\0\0\x87\x45\0\x41\x89\xc5\x85\xc0)\x75/$1\xeb/g == 1 or die "the runtime sets its signal handlers in another way\n"' ;;
+          x86_64-*)
+            renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"'
+            renamed 's/(\xb8\x01\0\0\0\x87\x45\0\x41\x89\xc5\x85\xc0)\x75/$1\xeb/g == 1 or die "the runtime sets its signal handlers in another way\n"' ;;
           aarch64-*) renamed 's/(\x34\xfd\x0b\xc8\xcb\xff\xff\x35\xf4\x03\x0a\xaa)(..\0\xb5)/$1 . pack("V", 0x14000000 | unpack("V", $2) >> 5 & 0x7ffff)/gse == 1 or die "the runtime sets its signal handlers in another way\n"' ;;
         esac ;;
     esac

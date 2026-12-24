@@ -114,6 +114,9 @@ new_vm :: proc "c" () -> ^VM {
 	return vm
 }
 
+@(export, link_name = "day_new_error")
+new_vm_error :: proc "c" () -> cstring { return "a VM could not be created" }
+
 @(export, link_name = "day_free")
 free_vm :: proc "c" (vm: ^VM) { if vm != nil { day.vm_destroy(vm) } }
 

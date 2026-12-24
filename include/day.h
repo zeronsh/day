@@ -39,6 +39,7 @@ typedef day_value (*day_module_resolve)(day_vm *vm, void *data, const char *spec
 typedef day_value (*day_module_load)(day_vm *vm, void *data, const char *name, const char *type);
 
 day_vm *day_new(void);
+const char *day_new_error(void);
 void day_free(day_vm *vm);
 void day_set_heap_limit(day_vm *vm, size_t bytes);
 size_t day_heap_size(day_vm *vm);

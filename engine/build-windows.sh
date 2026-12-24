@@ -45,13 +45,14 @@ library() {
   cat "$work/main" >> library.dream
   compiled library.dream "$work/library/whole.exe" --accept-assume
   python3 "$root/tools/pe-object.py" open "$work/library/whole.exe" "$work/library/day.elf" "$work/library" --library
+  perl -0777 -pi -e 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' "$work/library/day.elf"
   object "$work/library"
   clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -c outside.c -o "$work/library/own.obj"
   llvm-nm -u "$work/library/own.obj" | sed -n 's/.*__imp_//p' > "$work/used"
   cat "$work"/library/*.def > "$work/told"
   grep -vxFf "$work/told" "$work/used" >> "$work/library/kernel32.def" || true
   libraries "$work/library"
-  { printf 'LIBRARY day.dll\nEXPORTS\nday_interrupt\n'; cat "$work/library/exports"; } > "$work/day.def"
+  { printf 'LIBRARY day.dll\nEXPORTS\nday_interrupt\nday_new_error\n'; cat "$work/library/exports"; } > "$work/day.def"
   lld-link $flags /dll /entry:DllMain /base:0x10000000 "/def:$work/day.def" "/implib:$out/day.lib" "/out:$out/day.dll" "$work/library/day.obj" "$work/library/own.obj" "$work"/library/*.lib
 }
 

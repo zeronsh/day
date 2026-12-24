@@ -7,7 +7,7 @@ use crate::task::Tasks;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,7 +75,8 @@ impl Vm {
     pub fn new() -> Result<Vm> {
         let raw = unsafe { raw::day_new() };
         if raw.is_null() {
-            return Err(Error::new(ErrorKind::Create, "Error", "a VM could not be created"));
+            let why = unsafe { CStr::from_ptr(raw::day_new_error()) };
+            return Err(Error::new(ErrorKind::Create, "Error", why.to_string_lossy()));
         }
         let core = Core {
             raw,

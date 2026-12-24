@@ -81,6 +81,7 @@ pub use crate::mock::*;
 #[cfg(not(miri))]
 extern "C" {
     pub fn day_new() -> *mut day_vm;
+    pub fn day_new_error() -> *const c_char;
     pub fn day_free(vm: *mut day_vm);
     pub fn day_set_heap_limit(vm: *mut day_vm, bytes: usize);
     pub fn day_heap_size(vm: *mut day_vm) -> usize;

@@ -26,6 +26,8 @@ int ownsync_wake_by_address_all(void *, size_t, uint32_t);
 #endif
 #endif
 
+#include "processor.h"
+
 #ifndef HANDLERS
 #define HANDLERS 1024
 #endif
@@ -322,6 +324,24 @@ void own_uncalm(uint64_t was) { set_mode(was & ~SAVED); }
 void own_end(void) { __asm__ volatile("int $0x29" : : "c"(7)); }
 #else
 void own_end(void) { abort(); }
+#endif
+
+__attribute__((visibility("default"))) const char *day_new_error(void) {
+#ifdef __x86_64__
+	if (!processor_fits()) return UNFIT;
+#endif
+	return "a VM could not be created";
+}
+#ifdef __x86_64__
+void *own_new(void);
+__attribute__((visibility("default"))) void *day_new(void) {
+	static _Atomic bool fits;
+	if (!atomic_load_explicit(&fits, memory_order_relaxed)) {
+		if (!processor_fits()) return NULL;
+		atomic_store_explicit(&fits, true, memory_order_relaxed);
+	}
+	return own_new();
+}
 #endif
 
 int own_quiet(void) { return 0; }

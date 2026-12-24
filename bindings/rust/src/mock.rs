@@ -137,6 +137,10 @@ pub unsafe fn day_new() -> *mut day_vm {
     Box::into_raw(Box::new(vm)).cast()
 }
 
+pub unsafe fn day_new_error() -> *const c_char {
+    c"a VM could not be created".as_ptr()
+}
+
 pub unsafe fn day_free(vm: *mut day_vm) {
     let vm = unsafe { Box::from_raw(vm.cast::<Vm>()) };
     assert_eq!(vm.borrow().depth, 0);
