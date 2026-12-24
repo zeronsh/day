@@ -178,9 +178,14 @@ fn drives() {
 #[test]
 fn stops_inside_jobs() {
     let mut vm = prepared();
-    vm.set_time_limit(Some(Duration::from_millis(30))).unwrap();
-    assert_eq!(run(&mut vm, "wait(1, '').then(() => { for (;;); })").unwrap_err().kind(), ErrorKind::TimeLimit);
-    assert_eq!(run(&mut vm, "wait(60, 'after')").unwrap(), "after");
+    vm.set_time_limit(Some(Duration::from_millis(100))).unwrap();
+    let mut stopped = run(&mut vm, "globalThis.begun = 0; wait(1, '').then(() => { begun++; for (;;); })").map(drop);
+    while vm.enter(|scope| scope.get::<u32>("begun")).unwrap() == 0 {
+        assert_eq!(stopped.unwrap_err().kind(), ErrorKind::TimeLimit);
+        stopped = block_on(vm.drive());
+    }
+    assert_eq!(stopped.unwrap_err().kind(), ErrorKind::TimeLimit);
+    assert_eq!(run(&mut vm, "wait(200, 'after' + begun)").unwrap(), "after1");
 }
 
 #[test]
