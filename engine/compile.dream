@@ -43,7 +43,8 @@ pub const HOSTS: [FuncKind; 12] = [
 ]
 
 const STACK_MOST: usize = 4 << 20
-const WORK_PER_BYTE: i64 = 16
+const WORK_PER_LETTER: i64 = 16
+const CLAIMED_FROM: u64 = 0x1000
 const STACK_KEPT: usize = 64 << 10
 const TOO_DEEP: [u8] = b"Maximum nesting depth exceeded"
 
@@ -117,16 +118,23 @@ fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from so
     compile_text(source.told(), options)?
 }
 
-fn work_claim(mut vm: Vm, bytes: u64)
+fn work_claim(mut vm: Vm, source: Gc<Source>, from: u64, to: u64)
     fails Thrown
 {
-    if !claim(mut vm, bytes as i64 * WORK_PER_BYTE) { fail ran_out(mut vm) }
+    if to -| from < CLAIMED_FROM { return }
+    let text = source.told()
+    var letters = 0usize
+    let end = min(to as usize, text.len)
+    for c in text[min(from as usize, end)..end] { letters += (c > 32) as usize }
+    if !claim(mut vm, letters as i64 * WORK_PER_LETTER) {
+        fail ran_out(mut vm)
+    }
 }
 
 pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
-    work_claim(mut vm, source.bytes)?
+    work_claim(mut vm, source, 0, source.bytes)?
     let mark = scratch_open(mut vm)?
     defer vm.scratch.close(source.bytes > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place() }
@@ -178,7 +186,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         let (kind, flags, upvalue) = (x.kind, x.flags, x.upvalue)
         free.push(Free { name: words.put(mut vm, x.name)?, value, kind, flags, upvalue })
     }
-    work_claim(mut vm, (c.to -| c.from) as u64)?
+    work_claim(mut vm, source, c.from as u64, c.to as u64)?
     let name: Vec<u8> = if c.name.string() is Some(text) { bytes_of(mut vm, text)? } else { [] }
     let flags = c.flags
     let inside = Inside {
@@ -273,7 +281,7 @@ fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> 
     let source = source_new(mut vm, b"eval", bytes, [])?
     source.now().module = from.module
     source.now().referrer = path_of(from)
-    work_claim(mut vm, source.bytes)?
+    work_claim(mut vm, source, 0, source.bytes)?
     var words = Words {}
     let scope = scope_of(mut vm, s, mut words)?
     let text_of = |k: Constant| if words.all.at(k.index() as usize) is Some(w) {
