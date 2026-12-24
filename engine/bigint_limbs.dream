@@ -206,12 +206,21 @@ fn add_even(mut r: [u64], a: [u64], b: [u64]) -> bool
         c = add_block<8>(mut r, a, b, i, c)
         i += 8
     }
-    while i < r.len
-        invariant i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
-    {
+    if i + 4 <= r.len {
+        c = add_block<4>(mut r, a, b, i, c)
+        i += 4
+    }
+    assert i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
+    if i + 2 <= r.len {
+        c = add_block<2>(mut r, a, b, i, c)
+        i += 2
+    }
+    assert i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
+    if i < r.len {
         c = add_block<1>(mut r, a, b, i, c)
         i += 1
     }
+    assert i == r.len
     c
 }
 
@@ -245,12 +254,21 @@ fn sub_even(mut r: [u64], a: [u64], b: [u64]) -> bool
         c = sub_block<8>(mut r, a, b, i, c)
         i += 8
     }
-    while i < r.len
-        invariant i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
-    {
+    if i + 4 <= r.len {
+        c = sub_block<4>(mut r, a, b, i, c)
+        i += 4
+    }
+    assert i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
+    if i + 2 <= r.len {
+        c = sub_block<2>(mut r, a, b, i, c)
+        i += 2
+    }
+    assert i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
+    if i < r.len {
         c = sub_block<1>(mut r, a, b, i, c)
         i += 1
     }
+    assert i == r.len
     c
 }
 
@@ -295,6 +313,7 @@ fn carry_on_one(mut r: [u64], i: usize) -> bool
     d
 }
 
+@noinline
 fn carry_on(mut r: [u64], from: usize, start: bool) -> bool
     requires from <= r.len
     ensures value(r) + result as u64 * power(r.len) == value(old(r)) + start as u64 * power(from)
@@ -359,6 +378,7 @@ fn borrow_on_one(mut r: [u64], i: usize) -> bool
     d
 }
 
+@noinline
 fn borrow_on(mut r: [u64], from: usize, start: bool) -> bool
     requires from <= r.len
     ensures value(r) + start as u64 * power(from) == value(old(r)) + result as u64 * power(r.len)
@@ -389,12 +409,21 @@ fn add_to(mut r: [u64], a: [u64]) -> bool
         c = add_to_block<8>(mut r, a, i, c)
         i += 8
     }
-    while i < n
-        invariant i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
-    {
+    if i + 4 <= n {
+        c = add_to_block<4>(mut r, a, i, c)
+        i += 4
+    }
+    assert i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
+    if i + 2 <= n {
+        c = add_to_block<2>(mut r, a, i, c)
+        i += 2
+    }
+    assert i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
+    if i < n {
         c = add_to_block<1>(mut r, a, i, c)
         i += 1
     }
+    assert i == n
     carry_on(mut r, n, c)
 }
 
@@ -412,12 +441,21 @@ fn sub_from(mut r: [u64], a: [u64]) -> bool
         c = sub_from_block<8>(mut r, a, i, c)
         i += 8
     }
-    while i < n
-        invariant i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
-    {
+    if i + 4 <= n {
+        c = sub_from_block<4>(mut r, a, i, c)
+        i += 4
+    }
+    assert i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
+    if i + 2 <= n {
+        c = sub_from_block<2>(mut r, a, i, c)
+        i += 2
+    }
+    assert i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
+    if i < n {
         c = sub_from_block<1>(mut r, a, i, c)
         i += 1
     }
+    assert i == n
     borrow_on(mut r, n, c)
 }
 
@@ -768,6 +806,7 @@ fn add_pair(mut r: [u64], a: [u64], h: [u64]) -> [u64; 2]
     high
 }
 
+@noinline
 fn clear(mut r: [u64])
     ensures value(r) == 0
 {
@@ -865,7 +904,7 @@ pub fn multiply_school(mut r: [u64], a: [u64], b: [u64])
     assert r[..a.len + b.len] == r && b[..b.len] == b
 }
 
-@inline
+@noinline
 fn copy(mut r: [u64], a: [u64])
     requires r.len == a.len
     ensures r == a
@@ -904,6 +943,7 @@ pub fn limbs_cmp(a: [u64], b: [u64]) -> Ordering
     Equal
 }
 
+@noinline
 pub fn limbs_add(mut r: [u64], a: [u64], b: [u64]) -> bool
     requires r.len == a.len && b.len <= a.len
     ensures value(r) + result as u64 * power(r.len) == value(a) + value(b)
@@ -916,6 +956,7 @@ pub fn limbs_add(mut r: [u64], a: [u64], b: [u64]) -> bool
     carry_on(mut r, n, c)
 }
 
+@noinline
 pub fn limbs_sub(mut r: [u64], a: [u64], b: [u64]) -> bool
     requires r.len == a.len && b.len <= a.len
     ensures value(r) + value(b) == value(a) + result as u64 * power(r.len)
@@ -942,6 +983,7 @@ fn sub_if_less(mut r: [u64], a: [u64], b: [u64]) -> bool
     true
 }
 
+@noinline
 fn abs_diff(mut r: [u64], a: [u64], b: [u64]) -> bool
     requires r.len == a.len && b.len <= a.len
     ensures result implies value(r) + value(a) == value(b)
@@ -1143,7 +1185,7 @@ fn difference(
     less == other
 }
 
-@inline
+@noinline
 fn assemble(mut r: [u64], mut t: [u64], a: [u64], b: [u64], h: usize, minus: bool)
     requires a.len == b.len &&
         r.len == 2 * a.len &&
@@ -1229,6 +1271,7 @@ fn outer_products(
     assert value(r[w..]) == value(a[h..]) * value(b[h..])
 }
 
+@noinline
 pub fn multiply_halves(
     mut r: [u64],
     a: [u64],
@@ -1328,6 +1371,7 @@ fn add_piece(mut r: [u64], a: [u64], b: [u64], p: [u64], i: usize, j: usize)
     assert value(t) == value(a[..j]) * value(b) by piece_added(t, s, p, a, b, i, j, c)
 }
 
+@noinline
 pub fn multiply(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
     fails Stopped
     requires r.len == a.len + b.len &&
@@ -2192,6 +2236,7 @@ fn divide_in_turn(
     )
 }
 
+@noinline
 fn divide_part(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>)
     fails Stopped
     requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
@@ -2394,7 +2439,7 @@ pub struct Signed {
     negative: bool
 }
 
-@inline
+@noinline
 fn signed(r: [u64], negative: bool) -> Signed
     ensures result.len <= r.len && value(r[..result.len]) == value(r)
     ensures whole(r[..result.len], result.negative) == whole(r, negative)
@@ -2405,6 +2450,7 @@ fn signed(r: [u64], negative: bool) -> Signed
     Signed { len, negative: negative && len > 0 }
 }
 
+@noinline
 pub fn limbs_cmp_sized(a: [u64], b: [u64]) -> Ordering
     requires a.len == 0 || a[a.len - 1] != 0
     requires b.len == 0 || b[b.len - 1] != 0
@@ -2471,24 +2517,19 @@ pub fn big_add(mut r: [u64], a: [u64], minus: bool, b: [u64], other: bool) -> Si
     ensures result.len == 0 || r[result.len - 1] != 0
     ensures result.len == 0 implies !result.negative
 {
+    let less = limbs_cmp_sized(a, b) == Less
+    let (x, y) = if less { (b, a) } else { (a, b) }
+    let negative = if less { other } else { minus }
+    assert y.len <= x.len by not_longer(y, x)
     if minus == other {
-        if a.len < b.len {
-            add_wide(mut r[..b.len + 1], b, a)
-            return signed(r[..b.len + 1], minus)
-        }
-        add_wide(mut r[..a.len + 1], a, b)
-        return signed(r[..a.len + 1], minus)
+        let n = x.len + 1
+        add_wide(mut r[..n], x, y)
+        return signed(r[..n], minus)
     }
-    if limbs_cmp_sized(a, b) == Less {
-        assert a.len <= b.len by not_longer(a, b)
-        let c = limbs_sub(mut r[..b.len], b, a)
-        assert !c && value(r[..b.len]) + value(a) == value(b) by no_borrow(r[..b.len], b, a, c)
-        return signed(r[..b.len], other)
-    }
-    assert b.len <= a.len by not_longer(b, a)
-    let c = limbs_sub(mut r[..a.len], a, b)
-    assert !c && value(r[..a.len]) + value(b) == value(a) by no_borrow(r[..a.len], a, b, c)
-    signed(r[..a.len], minus)
+    let n = x.len
+    let c = limbs_sub(mut r[..n], x, y)
+    assert !c && value(r[..n]) + value(y) == value(x) by no_borrow(r[..n], x, y, c)
+    signed(r[..n], negative)
 }
 
 pub fn big_not(mut r: [u64], a: [u64], minus: bool) -> Signed
@@ -2590,6 +2631,7 @@ pub fn big_from_u64(mut r: [u64], x: u64, negative: bool) -> Signed
     signed(r[..1], negative)
 }
 
+@noinline
 fn low_zeros(a: [u64]) -> usize
     ensures result <= a.len && value(a[..result]) == 0
     ensures value(a) == value(a[result..]) * power(result)
@@ -3047,6 +3089,7 @@ fn nineteen_value(s: [u8]) -> u64
     x * TEN_9 + y
 }
 
+@noinline
 fn chunk_value(s: [u8], radix: u64, digits: usize) -> u64
     requires radix >= 2 && radix <= 36 && digits <= 64 && places(radix, digits) <= HALF * HALF
     requires s.len <= digits && (forall c in s: digit_value(c) < radix)
@@ -3216,7 +3259,7 @@ struct Tower {
     wide: [usize; 41]
 }
 
-@inline
+@noinline
 fn next_level(mut p: [u64], from: usize, to: usize, mut t: [u64], stop: Atomic<u32>) -> usize
     fails Stopped
     requires from < to && to <= p.len && p.len < isize.MAX as usize / 32
@@ -3231,6 +3274,7 @@ fn next_level(mut p: [u64], from: usize, to: usize, mut t: [u64], stop: Atomic<u
     to + n
 }
 
+@noinline
 fn first_level(mut p: [u64], by: Radix, chunks: usize) -> (usize, usize)
     fails Stopped
     ensures result.0 <= p.len && result.1 > 0
@@ -3340,6 +3384,7 @@ fn tower_level(w: Tower, k: usize, size: usize) -> (usize, usize, usize)
     (from, to, wide)
 }
 
+@noinline
 fn parse_split(
     mut r: [u64],
     s: [u8],
@@ -3566,6 +3611,7 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
     assert rest * places(radix, out.len - i) == 0 by none_left(rest, radix, out.len - i)
 }
 
+@noinline
 fn write_zeros(mut out: [u8], radix: u64)
     ensures reading(out, radix) == 0
 {
@@ -3654,6 +3700,7 @@ fn print_limbs(mut out: [u8], a: [u64], radix: u64, w: usize)
     assert reading(out, radix) == value(a[..n]) by zeros_ahead(out, at, radix)
 }
 
+@noinline
 fn print_school(mut out: [u8], mut a: [u64], by: Radix)
     fails Stopped
     requires out.len < isize.MAX as usize
@@ -3757,6 +3804,7 @@ fn slide_down(mut a: [u64], z: usize, m: usize)
     }
 }
 
+@noinline
 fn print_split(
     mut out: [u8],
     mut a: [u64],
