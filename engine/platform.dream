@@ -3,6 +3,7 @@
 use std.intrinsics.{
     addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, slice_ptr, switch_stack
 }
+use raw.{clear_bytes, load, load_nth, move_bytes, store, store_nth}
 use std.sys
 use std.windows.commit
 
@@ -47,11 +48,15 @@ pub fn pages_commit(at: usize, bytes: usize) -> bool {
     !on_windows() || !sys.failed(commit(at, bytes))
 }
 
+fn pages_at(at: usize, bytes: usize, flags: i32) -> usize {
+    const READ_WRITE: i32 = 3
+    foreign("mmap", (at, bytes, READ_WRITE, flags, -1i32, 0u64))
+}
+
 pub fn pages_claim(at: usize, bytes: usize) -> bool {
     if !on_mac() { return false }
-    const READ_WRITE: i32 = 3
     const FRESH: i32 = 0x1042
-    let got: usize = foreign("mmap", (at, bytes, READ_WRITE, FRESH, -1i32, 0u64))
+    let got = pages_at(at, bytes, FRESH)
     if got != at && !sys.failed(got as isize) { pages_unmap(got, bytes) }
     got == at
 }
@@ -61,10 +66,8 @@ pub fn pages_unmap(at: usize, bytes: usize) { sys.unmap(at, bytes) }
 
 fn pages_renew(at: usize, bytes: usize) -> bool {
     if on_mac() {
-        const READ_WRITE: i32 = 3
         const FRESH_IN_PLACE: i32 = 0x1052
-        let again: usize = foreign("mmap", (at, bytes, READ_WRITE, FRESH_IN_PLACE, -1i32, 0u64))
-        return again == at
+        return pages_at(at, bytes, FRESH_IN_PLACE) == at
     }
     sys.forget_pages(at, bytes)
     pages_commit(at, bytes)
@@ -86,7 +89,7 @@ pub fn pages_clear(at: usize, bytes: usize) -> bool {
 }
 
 @inline
-pub fn memory_clear(at: usize, bytes: usize) { let _: usize = foreign("memset", (at, 0i32, bytes)) }
+pub fn memory_clear(at: usize, bytes: usize) { clear_bytes(at as u64, bytes) }
 
 @noinline
 pub fn memory_renew(at: usize, bytes: usize) {
@@ -95,7 +98,7 @@ pub fn memory_renew(at: usize, bytes: usize) {
 
 @inline
 pub fn memory_copy(to: usize, from: usize, bytes: usize) {
-    int_to_ptr<u8>(to).copy_from(int_to_ptr<u8>(from), bytes)
+    move_bytes(to as u64, from as u64, bytes)
 }
 
 @derive(Debug)
@@ -180,10 +183,8 @@ struct Side {
 }
 
 foreign fn landing(side: view Side) {
-    let from = int_to_ptr<u64>(side.away)
-    let into = int_to_ptr<u64>(side.into)
     for i in 0.. if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 } {
-        into.add(i).store(from.add(i).load())
+        store_nth<u64>(side.into as u64, i as u64, load_nth<u64>(side.away as u64, i as u64))
     }
     switch_stack(addr_of(side.back), side.away, 0)
 }
@@ -207,7 +208,7 @@ pub fn registers_save(mut registers: Registers) {
     room.words[frame + if on_arm() { 1 } else { FRAME_ON_X64 - 1 }] = start
     var side = Side { away: 0, back: 0, into }
     let at = addr_of_mut(mut side)
-    switch_stack(at.cast<usize>(), addr_of(room.words[frame]).address(), at.address())
+    switch_stack(addr_of_mut(mut side.away), addr_of(room.words[frame]).address(), at.address())
 }
 
 @inline
@@ -249,22 +250,20 @@ test "pages come back zeroed" {
     let page = page_size()
     let at = pages_map(page * 4)
     expect at != 0
-    int_to_ptr<u64>(at + 8).store(5)
-    int_to_ptr<u64>(at + page).store(6)
-    int_to_ptr<u64>(at + page * 2 + 8).store(7)
+    for (i, x) in [(8, 5u64), (page, 6), (page * 2 + 8, 7)] { store((at + i) as u64, x) }
     expect pages_clear(at + 8, page * 2)
-    expect int_to_ptr<u64>(at + 8).load() == 0
-    expect int_to_ptr<u64>(at + page).load() == 0
-    expect int_to_ptr<u64>(at + page * 2 + 8).load() == 7
+    for (i, x) in [(8, 0u64), (page, 0), (page * 2 + 8, 7)] {
+        expect load<u64>((at + i) as u64) == x
+    }
     pages_unmap(at, page * 4)
 }
 
 pub fn write_out(bytes: [u8]) {
     var at = 0usize
     while at < bytes.len {
-        let n: isize = foreign("write", (1i32, slice_ptr(bytes).add(at), bytes.len - at))
+        let n = sys.write(1, slice_ptr(bytes[at..]).address(), bytes.len - at)
         if n <= 0 { return }
-        at += n as usize
+        at = min(at + n as usize, bytes.len)
     }
 }
 

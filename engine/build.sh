@@ -12,9 +12,9 @@ libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
 short() { case $(uname -sm) in "Linux x86_64") python3 "$root/tools/settle-elf.py" "$1" "$1" || echo "the object stays as the compiler made it" >&2 ;; esac; }
 case ${1:-release} in
   debug) exec "$dream" build main.dream -o "$out" ;;
-  fast)  exec "$dream" build -O --accept-assume main.dream -o "$out" ;;
+  fast)  exec "$dream" build -O main.dream -o "$out" ;;
   release) ;;
-  shown) exec "$dream" build -O --small --accept-assume shown.dream -o "$out" ;;
+  shown) exec "$dream" build -O --small shown.dream -o "$out" ;;
   embed)
     exec sh "$root/engine/build.sh" release "$out" ;;
   lib|lib-stress)
@@ -30,7 +30,7 @@ case ${1:-release} in
       Darwin) clang -dynamiclib "$work/own.o" -o "$work/libday_own.dylib" ;;
       *) clang -shared "$work/own.o" -o "$work/libday_own.so" ;;
     esac
-    "$dream" build -O --small --accept-assume --library-path="$work" library.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+    "$dream" build -O --small --library-path="$work" library.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
     (cd "$work" && ar x libday.a)
     if [ "$(uname -sm)" = "Darwin arm64" ]; then
       python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o"
@@ -54,13 +54,11 @@ case ${1:-release} in
     exit ;;
   *) echo "usage: engine/build.sh [release | fast | debug | shown | embed | lib | lib-stress] [OUTPUT]" >&2; exit 2 ;;
 esac
-case $(uname -sm) in "Darwin arm64"|"Linux x86_64") ;; *) exec "$dream" build -O --small --accept-assume main.dream -o "$out" ;; esac
+case $(uname -sm) in "Darwin arm64"|"Linux x86_64") ;; *) exec "$dream" build -O --small main.dream -o "$out" ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-"$dream" build -O --small --accept-assume main.dream -o "$out" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
-cp dream.assume "$work/assume"
-"$dream" build -O --small --accept-assume program.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cp "$work/assume" dream.assume; cat "$work/log" >&2; exit 1; }
-cp "$work/assume" dream.assume
+"$dream" build -O --small main.dream -o "$out" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+"$dream" build -O --small program.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 (cd "$work" && ar x libday.a)
 printf '#include <stddef.h>\nvoid day_program(int, size_t);\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' > "$work/main.c"
 clang -O2 -c "$work/main.c" -o "$work/main.o"

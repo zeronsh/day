@@ -6,17 +6,18 @@ use error_trace.error_new
 use frame.{Table, table_of}
 use halt.Halt
 use layout.Thrown
-use platform.Bounds
+use platform.{Bounds, sleep_on_for}
 use stale.{handlers_restore, wiped}
-use space.place_of
+use raw.{atom_load, place_of}
 use std.intrinsics.{addr_of, addr_of_mut, atomic_load, atomic_store, int_to_ptr}
-use step.{Handler, go, jump, op, sync}
+use step.{HANDLERS, Handler, go, jump, op, sync}
 use string.text_of_bytes
 use table.TABLE
 use value.{EMPTY, Value}
 use vm.Vm
 
 const PASSED: i64 = 1
+const MOMENT: u64 = 20_000
 
 @ordered
 pub struct Stop {
@@ -48,11 +49,12 @@ foreign "day_own" {
         needs ()
     fn own_deadline(stop: ptr<Stop>, nanos: i64)
         needs ()
-    fn own_yield()
-        needs ()
     fn own_stop_offset(offset: usize)
         needs ()
 }
+
+@inline
+fn seen(flag: ptr<u32>) -> u32 { atom_load<u32>(flag.address() as u64) }
 
 impl Vm {
     @inline
@@ -72,7 +74,7 @@ pub fn stop_open(mut vm: Vm) {
     vm.stop.native_limit = addr_of(vm.native_limit).address() as u64
     vm.stop.handlers = vm.handlers.at
     vm.stop.caught = table_of([Handler { run: op_interrupt }]).word(0)
-    own_stop_offset((place_of(vm.stop) - place_of(vm)) as usize)
+    own_stop_offset(addr_of(vm.stop).address() - place_of(vm) as usize)
 }
 
 pub fn stop_close(mut vm: Vm) { own_unwatch(addr_of_mut(mut vm.stop)) }
@@ -95,7 +97,11 @@ pub fn limits_restore(mut vm: Vm) {
 
 @cold
 fn stop_settle(mut vm: Vm) {
-    while atomic_load(addr_of(vm.stop.arming)) != 0 { own_yield() }
+    loop {
+        let arming = atomic_load(addr_of(vm.stop.arming))
+        if arming == 0 { break }
+        sleep_on_for(addr_of(vm.stop.arming).address() as u64, arming, MOMENT)
+    }
     atomic_store(addr_of_mut(mut vm.stop.cut[0]), 0)
     atomic_store(addr_of_mut(mut vm.stop.armed), 0)
     handlers_restore(vm)
@@ -105,7 +111,7 @@ fn stop_settle(mut vm: Vm) {
 
 pub fn stop_leave(mut vm: Vm) {
     if vm.stop.limit != 0 { own_deadline(addr_of_mut(mut vm.stop), 0) }
-    if atomic_load(addr_of(vm.stop.arming)) != 0 || atomic_load(addr_of(vm.stop.armed)) != 0 {
+    if seen(addr_of(vm.stop.arming)) != 0 || seen(addr_of(vm.stop.armed)) != 0 {
         stop_end(mut vm)
     }
 }
@@ -129,7 +135,7 @@ pub fn time_limit(mut vm: Vm, nanos: i64, is_running: bool) -> bool {
     if nanos > 0 && is_running { own_deadline(addr_of_mut(mut vm.stop), nanos) }
     if !vm.stop_wanted() {
         vm.stop.stopping = false
-        if atomic_load(addr_of(vm.stop.armed)) != 0 { stop_settle(mut vm) }
+        if seen(addr_of(vm.stop.armed)) != 0 { stop_settle(mut vm) }
     }
     true
 }
@@ -186,4 +192,28 @@ fn op_interrupt() {
     let _ = stop_throw(mut vm)
     let acc = 0.0
     jump! { op_unwind }
+}
+
+test "the stop lies as the other side sees it" {
+    let stop = Stop {}
+    let at = addr_of(stop).address()
+    let places = [
+        addr_of(stop.previous).address(),
+        addr_of(stop.stack_limit).address(),
+        addr_of(stop.native_limit).address(),
+        addr_of(stop.handlers).address(),
+        addr_of(stop.caught).address(),
+        addr_of(stop.deadline).address()
+    ]
+    for i in 0..places.len { expect places[i] == at + 8 * (i + 1) }
+    let marks = [
+        addr_of(stop.wake).address(),
+        addr_of(stop.requested).address(),
+        addr_of(stop.arming).address(),
+        addr_of(stop.armed).address(),
+        addr_of(stop.cut).address(),
+        addr_of(stop.watched).address()
+    ]
+    for i in 0..marks.len { expect marks[i] == at + 56 + 4 * i }
+    expect HANDLERS == 1024
 }

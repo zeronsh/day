@@ -2,12 +2,14 @@
 
 use std.intrinsics.{
     addr_of, atomic_add, atomic_and, atomic_cas, atomic_load, atomic_or, atomic_store, atomic_sub,
-    atomic_xchg, int_to_ptr, mut_slice_from_raw, prefetch, ptr_cast, simd_load, simd_store, size_of,
-    slice_from_raw, slice_ptr, watch_table, addr_of_mut
+    atomic_xchg, foreign_pointer, int_to_ptr, mut_slice_from_raw, prefetch, ptr_cast, ptr_set,
+    simd_load, simd_store, size_of, slice_from_raw, slice_ptr, watch_table, addr_of_mut
 }
 use layout.Cell
 use std.memory.{alone, inside, ready}
 use value.Value
+
+const PASSED_BY_VALUE: usize = 48
 
 @inline
 fn reach<T>(from: ptr<T>, i: usize, n: usize) -> ptr<T>
@@ -116,6 +118,9 @@ pub fn move_bytes(to: u64, from: u64, bytes: usize) {
 }
 
 @inline
+pub fn clear_bytes(at: u64, bytes: usize) { ptr_set(spot<u8>(at, bytes), 0, bytes) }
+
+@inline
 pub fn fetch_soon(at: u64) { prefetch(int_to_ptr<u8>(at as usize)) }
 
 @inline
@@ -148,7 +153,15 @@ pub fn atom_replace<T: Int + Copy>(at: u64, was: T, x: T) -> (T, bool) {
 }
 
 @inline
-pub fn place_of<T>(it: T) -> u64 { addr_of(it).address() as u64 }
+pub fn outside<A, R>(function: u64, arguments: A) -> R {
+    foreign_pointer<A, R>(int_to_ptr<u8>(function as usize), arguments)
+}
+
+@inline
+pub fn place_of<T>(it: T) -> u64 {
+    if size_of<T>() <= PASSED_BY_VALUE { panic("a copy has another place") }
+    addr_of(it).address() as u64
+}
 
 @inline
 pub fn place_of_mut<T>(mut it: T) -> u64 { addr_of_mut(mut it).address() as u64 }
@@ -258,4 +271,37 @@ impl<T> Link<T> {
     pub fn get(self) -> Gc<T>? {
         if self.bits == 0 { None } else { Some(Gc { bits: self.bits }) }
     }
+}
+
+test "a large thing is asked for its own place" {
+    struct Large { words: [u64; 7] }
+    struct Pair { one: Large, two: Large }
+    var pair = Pair { one: Large { words: [1; 7] }, two: Large { words: [2; 7] } }
+    let at = place_of(pair.two)
+    expect at == addr_of(pair.two).address() as u64 && at == place_of(pair.one) + 56
+    store_nth<u64>(place_of_mut(mut pair.one), 8, 5)
+    expect pair.two.words[1] == 5 && load_nth<u64>(at, 1) == 5
+}
+
+test "raw words are found where they were put"(words: [u64], shift: u8, value: u64) {
+    if words.len < 3 { return }
+    var room: [u64; 32] = [0; 32]
+    let n = min(words.len, 32)
+    for i in 0..n { store_nth(place(room), i as u64, words[i]) }
+    for i in 0..n {
+        expect room[i] == words[i] && load<u64>(place(room) + i as u64 * 8) == words[i]
+    }
+    let at = place(room) + shift as u64 % 9
+    store(at, value.to_le_bytes())
+    expect u64.from_le_bytes(load<[u8; 8]>(at)) == value
+    expect load_beside<[u8; 8]>(at + 16, 0u64 -% 16) == value.to_le_bytes()
+    expect !(look<u64, 2>(room, 1) ^ load_lanes<u64, 2>(place(room) + 8)).lanes_ne(Simd.splat(0)).any()
+    let before = atom_load<u64>(place(room) + 16)
+    expect atom_add<u64>(place(room) + 16, value) == before
+    expect atom_sub<u64>(place(room) + 16, value) == before +% value && room[2] == before
+    expect atom_replace<u64>(place(room) + 16, before, value) == (before, true)
+    expect atom_swap<u64>(place(room) + 16, 7) == value && room[2] == 7
+    move_bytes(place(room) + 1, place(room), 24)
+    clear_bytes(place(room), 5)
+    expect items_at<u8>(place(room), 5) == [0u8; 5]
 }

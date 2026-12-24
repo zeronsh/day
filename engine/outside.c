@@ -16,6 +16,9 @@
 #endif
 
 enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8 };
+_Static_assert(offsetof(stop, stack_limit) == 16 && offsetof(stop, handlers) == 32 && offsetof(stop, caught) == 40, "stop.dream has another order");
+_Static_assert(offsetof(stop, deadline) == 48 && offsetof(stop, wake) == 56 && offsetof(stop, requested) == 60, "stop.dream has another order");
+_Static_assert(offsetof(stop, arming) == 64 && offsetof(stop, armed) == 68 && offsetof(stop, cut) == 72 && offsetof(stop, watched) == 76, "stop.dream has another order");
 static const int64_t NO_DEADLINE = 0, PASSED = 1;
 
 static struct {
@@ -33,7 +36,6 @@ static _Thread_local uint64_t mine[WORDS];
 
 uint64_t *own_words(void) { return mine; }
 void own_stop_offset(size_t offset) { atomic_store_explicit(&stop_offset, offset, memory_order_relaxed); }
-void own_yield(void) { sched_yield(); }
 
 static int64_t now(void) {
 #ifdef __APPLE__

@@ -1,7 +1,8 @@
 @trusted
 
 use platform.{on_mac, on_windows}
-use std.intrinsics.{foreign, int_to_ptr, slice_ptr}
+use raw.load
+use std.intrinsics.{foreign, slice_ptr}
 use std.sys
 
 pub struct File { number: usize }
@@ -67,7 +68,7 @@ fn setting_on_mac(mut into: [u8]) -> usize?
     let at: usize = foreign("getenv", (slice_ptr(b"TZ\0").address(),))
     if at == 0 { return None }
     for i in 0..into.len {
-        let b = int_to_ptr<u8>(at + i).load()
+        let b = load<u8>((at + i) as u64)
         if b == 0 { return Some(i) }
         into[i] = b
     }

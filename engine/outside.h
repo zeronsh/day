@@ -15,7 +15,6 @@ typedef struct stop {
 
 uint64_t *own_words(void);
 void own_stop_offset(size_t offset);
-void own_yield(void);
 void own_arm(stop *s);
 bool own_watch(stop *s);
 void own_unwatch(stop *s);

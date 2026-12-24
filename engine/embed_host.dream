@@ -1,6 +1,5 @@
 @trusted
 
-use std.intrinsics.addr_of_mut
 use std.intrinsics.addr_of
 use calls.{native_low, stack_low, too_deep}
 use embed.{calm, given, kept_surely, room_for, scope_close, scope_open, uncalm}
@@ -16,7 +15,6 @@ use native.{held, native_closure}
 use raw
 use shape.HIDDEN
 use space.place_of
-use std.intrinsics.{foreign_pointer, int_to_ptr}
 use string.text_of_bytes
 use trace_lines.source_new
 use throw.type_error
@@ -61,7 +59,7 @@ foreign "day_own" {
 }
 
 fn release_call(release: usize, data: usize) {
-    if release != 0 { foreign_pointer<(usize,), ()>(int_to_ptr<u8>(release), (data,)) }
+    if release != 0 { raw.outside<(usize,), ()>(release as u64, (data,)) }
 }
 
 fn values_put(mut vm: Vm, at: Regs, args: [Value])
@@ -93,7 +91,7 @@ fn host_run(mut vm: Vm, this: Value, target: Value, args: [Value]) -> Value
     uncalm(vm)
     vm.embed.mode = 0
     let mode = addr_of(vm.embed.mode).address() as u64
-    let answer = own_called(f.callback, place_of(vm), place_of(info), mode)
+    let answer = own_called(f.callback, place_of(vm), addr_of(info).address() as u64, mode)
     let made = try given(mut vm, answer)
     vm.top = top
     vm.embed.handles.cut(count)
@@ -243,7 +241,7 @@ pub fn text_kept(mut vm: Vm, text: Gc<Text>) -> (Gc<Cell>, usize)
 
 pub fn console_told(mut vm: Vm, is_error: bool, text: [u8]) {
     uncalm(vm)
-    foreign_pointer<(usize, bool, u64, usize), ()>(int_to_ptr<u8>(vm.embed.console), (
+    raw.outside<(usize, bool, u64, usize), ()>(vm.embed.console as u64, (
         vm.embed.console_data,
         is_error,
         raw.place(text),
@@ -259,7 +257,7 @@ fn host_asked(mut vm: Vm, which: usize, first: Gc<Text>, second: Gc<Text>) -> Va
     let (a, b) = (text_kept(mut vm, first)?.0, text_kept(mut vm, second)?.0)
     let scope = scope_open(mut vm)
     uncalm(vm)
-    let answer = foreign_pointer<(u64, usize, u64, u64), u64>(int_to_ptr<u8>(which), (
+    let answer = raw.outside<(u64, usize, u64, u64), u64>(which as u64, (
         place_of(vm),
         vm.embed.loader_data,
         a.bits + 8,

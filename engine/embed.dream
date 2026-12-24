@@ -1,7 +1,5 @@
 @trusted
 
-use std.intrinsics.foreign_entry
-use std.intrinsics.foreign_pointer
 use value.TAG_INT
 use realm.realm_open
 use platform.clock_nanos
@@ -18,7 +16,7 @@ use heap.Heap
 use space.{bytes_of, place_of}
 use std.c.{Foreign, Outside}
 use std.cpu.{likely, unlikely}
-use std.intrinsics.{addr_of, addr_of_mut, foreign, int_to_ptr}
+use std.intrinsics.{addr_of, foreign}
 use stop.{limits_open, stop_begin, stop_close, stop_leave, stop_open, stop_throw}
 use system.{ERRORS, put_out}
 use throw.range_error
@@ -30,11 +28,11 @@ pub const FAILED: u64 = GONE.bits
 const PLACE: usize = 0x4000
 const FIRST_HELD: usize = 160
 const FIRST_REFS: usize = 16
-const RUNNING: usize = 0
-const OWN_LOW: usize = 1
-const OWN_HIGH: usize = 2
-const THREAD_LOW: usize = 3
-const THREAD_HIGH: usize = 4
+const RUNNING: u64 = 0
+const OWN_LOW: u64 = 1
+const OWN_HIGH: u64 = 2
+const THREAD_LOW: u64 = 3
+const THREAD_HIGH: u64 = 4
 
 type Told = static fn(mut Vm, bool, [u8])
 
@@ -59,7 +57,7 @@ pub struct Embed {
 }
 
 foreign "day_own" {
-    fn own_words() -> ptr<u64>
+    fn own_words() -> u64
         needs ()
     fn own_calm() -> u64
         needs ()
@@ -92,6 +90,9 @@ fn first_held() -> usize {
 
 fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
 
+@inline
+pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
+
 pub fn embed_new() -> usize {
     var made = vm_new() else { return 0 }
     let home = pages_map(home_bytes())
@@ -99,11 +100,11 @@ pub fn embed_new() -> usize {
         made.close()
         return 0
     }
-    int_to_ptr<Vm>(home).store(move made)
-    if foreign_pointer<(usize,), bool>(foreign_entry(set_up), (home,)) { home } else { 0 }
+    raw.put_new<Vm>(home as u64, move made)
+    if set_up(mut vm_at(home)) { home } else { 0 }
 }
 
-foreign fn set_up(mut vm: Vm) -> bool {
+fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
     stop_open(mut vm)
     let seed = clock_nanos() ^ home as u64 >> 12
@@ -176,7 +177,7 @@ pub fn visit(mut vm: Vm) -> usize {
 
 pub fn visit_end(mut vm: Vm, outer: usize) {
     if vm.embed.depth == 0 { return misuse("a VM was left more often than it was entered") }
-    if own_words().add(RUNNING).load() != place_of(vm) {
+    if raw.load_nth<u64>(own_words(), RUNNING) != place_of(vm) {
         return misuse("visits to VMs have to end in the reverse order")
     }
     vm.embed.mode = 0
@@ -201,35 +202,35 @@ fn running_set(mut vm: Vm, to: usize, leaves: bool) {
         away_set(vm, to, false)
         bounds_of(vm, to)
     }
-    mine.add(RUNNING).store(to as u64)
-    mine.add(OWN_LOW).store(bounds.low as u64)
-    mine.add(OWN_HIGH).store(bounds.high as u64)
+    raw.store_nth<u64>(mine, RUNNING, to as u64)
+    raw.store_nth<u64>(mine, OWN_LOW, bounds.low as u64)
+    raw.store_nth<u64>(mine, OWN_HIGH, bounds.high as u64)
 }
 
 fn thread_bounds() -> Bounds {
     let mine = own_words()
-    if mine.add(THREAD_HIGH).load() == 0 {
+    if raw.load_nth<u64>(mine, THREAD_HIGH) == 0 {
         let found = stack_bounds()
-        mine.add(THREAD_LOW).store(found.low as u64)
-        mine.add(THREAD_HIGH).store(found.high as u64)
+        raw.store_nth<u64>(mine, THREAD_LOW, found.low as u64)
+        raw.store_nth<u64>(mine, THREAD_HIGH, found.high as u64)
     }
     Bounds {
-        low: mine.add(THREAD_LOW).load() as usize
-        high: mine.add(THREAD_HIGH).load() as usize
+        low: raw.load_nth<u64>(mine, THREAD_LOW) as usize
+        high: raw.load_nth<u64>(mine, THREAD_HIGH) as usize
     }
 }
 
 @noinline
 fn turn_to(mut vm: Vm) -> usize {
     let mine = own_words()
-    let outer = mine.add(RUNNING).load() as usize
+    let outer = raw.load_nth<u64>(mine, RUNNING) as usize
     if vm.embed.depth == 0 {
         vm.embed.bounds = if vm.embed.own.high != 0 {
             vm.embed.own
         } else {
             Bounds {
-                low: mine.add(OWN_LOW).load() as usize
-                high: mine.add(OWN_HIGH).load() as usize
+                low: raw.load_nth<u64>(mine, OWN_LOW) as usize
+                high: raw.load_nth<u64>(mine, OWN_HIGH) as usize
             }
         }
     }

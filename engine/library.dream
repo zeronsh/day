@@ -8,7 +8,7 @@ use compile.{compile_in, compile_image}
 use embed.{
     FAILED, embed_free, embed_new, enter, failed, finished, given, kept, known, leave, passed,
     reference_drop, reference_get, reference_new, firm_close, firm_open, granted, scope_close,
-    scope_open, stack_set, told_quietly, visit, visit_end
+    scope_open, stack_set, told_quietly, visit, visit_end, vm_at
 }
 use embed_host.{
     bytes_kept, console_told, host_buffer, host_constructor, host_data, host_function, host_object,
@@ -40,7 +40,7 @@ use scratch.scratch_open
 use shape.{CONFIGURABLE, ENUMERABLE, PLAIN}
 use std.alloc.Fixed
 use std.c.CStr
-use std.intrinsics.{foreign_entry, foreign_pointer, int_to_ptr}
+use std.intrinsics.{foreign_entry, int_to_ptr}
 use space.place_of
 use stop.{limits_loosen, limits_restore, time_limit}
 use string.text_of_bytes
@@ -60,13 +60,17 @@ fn handle_put(mut vm: Vm, at: usize, v: Value) {
     if at != 0 { raw.store(at as u64, kept(mut vm, v)) }
 }
 
+@inline
+fn entry(function: ptr<u8>) -> u64 { function.address() as u64 }
+
 fn spot(at: usize) -> Spot { Spot { at: max(at, 8) as u64 } }
 
 fn name_at(at: usize) -> CStr {
     CStr.at(int_to_ptr<u8>(if at == 0 { raw.place(b"\0") as usize } else { at }))
 }
 
-foreign fn value_slow(mut vm: Vm, value: u64) -> u64 {
+foreign fn value_slow(home: usize, value: u64) -> u64 {
+    var vm = vm_at(home)
     let v = try given(mut vm, value) else { EMPTY }
     v.bits
 }
@@ -75,7 +79,7 @@ foreign fn value_slow(mut vm: Vm, value: u64) -> u64 {
 fn seen(vm: Vm, value: u64) -> Value {
     if known(vm, value) is Some(v) { return v }
     Value {
-        bits: foreign_pointer<(u64, u64), u64>(foreign_entry(value_slow), (place_of(vm), value))
+        bits: raw.outside<(u64, u64), u64>(entry(foreign_entry(value_slow)), (place_of(vm), value))
     }
 }
 
@@ -137,89 +141,118 @@ fn module_of_text(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Gc<Modu
 
 pub foreign fn day_new() -> usize { embed_new() }
 
-foreign fn vm_free(mut vm: Vm) { embed_free(mut vm) }
+pub foreign fn day_free(home: usize) { if home != 0 { embed_free(mut vm_at(home)) } }
 
-pub foreign fn day_free(vm: usize) {
-    if vm != 0 { foreign_pointer<(usize,), ()>(foreign_entry(vm_free), (vm,)) }
-}
-
-pub foreign fn day_set_heap_limit(mut vm: Vm, bytes: usize) {
+pub foreign fn day_set_heap_limit(home: usize, bytes: usize) {
+    var vm = vm_at(home)
     limit_set(mut vm, min(bytes, i64.MAX as usize) as i64)
 }
 
-pub foreign fn day_heap_size(mut vm: Vm) -> usize {
+pub foreign fn day_heap_size(home: usize) -> usize {
+    var vm = vm_at(home)
     (vm.heap.live + vm.heap.outside + vm.heap.young) as usize
 }
 
-pub foreign fn day_collect(mut vm: Vm) {
+pub foreign fn day_collect(home: usize) {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     collect(mut vm)
     trim(mut vm)
 }
 
-pub foreign fn day_idle(mut vm: Vm, microseconds: u64) -> bool {
+pub foreign fn day_idle(home: usize, microseconds: u64) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     idle(mut vm, min(microseconds, i64.MAX as u64 / 4000) * 1000)
 }
 
-pub foreign fn day_adjust_memory(mut vm: Vm, bytes: i64) { external(mut vm, bytes) }
+pub foreign fn day_adjust_memory(home: usize, bytes: i64) {
+    var vm = vm_at(home)
+    external(mut vm, bytes)
+}
 
-pub foreign fn day_enter(mut vm: Vm) -> usize { visit(mut vm) }
+pub foreign fn day_enter(home: usize) -> usize {
+    var vm = vm_at(home)
+    visit(mut vm)
+}
 
-pub foreign fn day_leave(mut vm: Vm, outer: usize) { visit_end(mut vm, outer) }
+pub foreign fn day_leave(home: usize, outer: usize) {
+    var vm = vm_at(home)
+    visit_end(mut vm, outer)
+}
 
-pub foreign fn day_set_eval(mut vm: Vm, allowed: bool) { vm.eval_denied = !allowed }
+pub foreign fn day_set_eval(home: usize, allowed: bool) {
+    var vm = vm_at(home)
+    vm.eval_denied = !allowed
+}
 
-pub foreign fn day_freeze(mut vm: Vm) -> bool {
+pub foreign fn day_freeze(home: usize) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try intrinsics_freeze(mut vm)
     passed(mut vm, done)
 }
 
-pub foreign fn day_set_stack(mut vm: Vm, low: usize, high: usize) { stack_set(mut vm, low, high) }
+pub foreign fn day_set_stack(home: usize, low: usize, high: usize) {
+    var vm = vm_at(home)
+    stack_set(mut vm, low, high)
+}
 
-pub foreign fn day_set_console(mut vm: Vm, console: usize, data: usize) {
+pub foreign fn day_set_console(home: usize, console: usize, data: usize) {
+    var vm = vm_at(home)
     vm.embed.console = console
     vm.embed.console_data = data
     vm.embed.told = Some(if console == 0 { told_quietly } else { console_told })
 }
 
-pub foreign fn day_set_modules(mut vm: Vm, resolve: usize, load: usize, data: usize) {
+pub foreign fn day_set_modules(home: usize, resolve: usize, load: usize, data: usize) {
+    var vm = vm_at(home)
     loader_set(mut vm, resolve, load, data)
 }
 
-pub foreign fn day_set_time_limit(mut vm: Vm, milliseconds: u64) -> bool {
+pub foreign fn day_set_time_limit(home: usize, milliseconds: u64) -> bool {
+    var vm = vm_at(home)
     let nanos = min(milliseconds, i64.MAX as u64 / 1_000_000) as i64 * 1_000_000
     time_limit(mut vm, nanos, vm.embed.depth > 0)
 }
 
-pub foreign fn day_is_interrupt(mut vm: Vm, error: u64) -> bool {
+pub foreign fn day_is_interrupt(home: usize, error: u64) -> bool {
+    var vm = vm_at(home)
     let v = seen(vm, error)
     v.is_cell() && v == vm.stop.stopped
 }
 
-pub foreign fn day_open_scope(mut vm: Vm) -> u64 { scope_open(mut vm) }
+pub foreign fn day_open_scope(home: usize) -> u64 {
+    var vm = vm_at(home)
+    scope_open(mut vm)
+}
 
-pub foreign fn day_close_scope(mut vm: Vm, scope: u64, keep: u64) -> u64 {
+pub foreign fn day_close_scope(home: usize, scope: u64, keep: u64) -> u64 {
+    var vm = vm_at(home)
     let v = try given(mut vm, keep)
     let made = scope_close(mut vm, scope, if v is Ok(it) { it } else { UNDEFINED })
     if v is Ok(_) { made } else { FAILED }
 }
 
-pub foreign fn day_hold(mut vm: Vm, value: u64) -> u64 {
+pub foreign fn day_hold(home: usize, value: u64) -> u64 {
+    var vm = vm_at(home)
     let v = try given(mut vm, value) else { UNDEFINED }
     reference_new(mut vm, v)
 }
 
-pub foreign fn day_held(mut vm: Vm, name: u64) -> u64 {
+pub foreign fn day_held(home: usize, name: u64) -> u64 {
+    var vm = vm_at(home)
     let v = reference_get(vm, name)
     kept(mut vm, v)
 }
 
-pub foreign fn day_drop(mut vm: Vm, name: u64) { reference_drop(mut vm, name) }
+pub foreign fn day_drop(home: usize, name: u64) {
+    var vm = vm_at(home)
+    reference_drop(mut vm, name)
+}
 
 fn script_eval(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Value
     fails Thrown
@@ -228,14 +261,16 @@ fn script_eval(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Value
     call(mut vm, f, UNDEFINED, [])?
 }
 
-pub foreign fn day_eval(mut vm: Vm, name: usize, text: usize, bytes: usize) -> u64 {
+pub foreign fn day_eval(home: usize, name: usize, text: usize, bytes: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try script_eval(mut vm, name, text, bytes)
     finished(mut vm, made)
 }
 
-pub foreign fn day_compile(mut vm: Vm, name: usize, text: usize, bytes: usize) -> u64 {
+pub foreign fn day_compile(home: usize, name: usize, text: usize, bytes: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try script_of(mut vm, name, text, bytes)
@@ -249,7 +284,8 @@ fn module_eval(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Value
     module_import(mut vm, m)?.value()
 }
 
-pub foreign fn day_eval_module(mut vm: Vm, name: usize, text: usize, bytes: usize) -> u64 {
+pub foreign fn day_eval_module(home: usize, name: usize, text: usize, bytes: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try module_eval(mut vm, name, text, bytes)
@@ -265,7 +301,8 @@ fn module_named(mut vm: Vm, specifier: usize) -> Value
     module_import(mut vm, m)?.value()
 }
 
-pub foreign fn day_import(mut vm: Vm, specifier: usize) -> u64 {
+pub foreign fn day_import(home: usize, specifier: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try module_named(mut vm, specifier)
@@ -279,7 +316,8 @@ fn module_made(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Value
     module_function(mut vm, m)?
 }
 
-pub foreign fn day_compile_module(mut vm: Vm, name: usize, text: usize, bytes: usize) -> u64 {
+pub foreign fn day_compile_module(home: usize, name: usize, text: usize, bytes: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try module_made(mut vm, name, text, bytes)
@@ -323,7 +361,8 @@ fn saved(mut vm: Vm, function: u64, flags: u32) -> Value
     compile_image(mut vm, path, source.told(), options, keep, buffer_of)?
 }
 
-pub foreign fn day_save(mut vm: Vm, function: u64, flags: u32) -> u64 {
+pub foreign fn day_save(home: usize, function: u64, flags: u32) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try saved(mut vm, function, flags)
@@ -342,7 +381,8 @@ fn loaded(mut vm: Vm, at: usize, bytes: usize, flags: u32) -> Value
     closure_new(mut vm, code)?.value()
 }
 
-pub foreign fn day_load(mut vm: Vm, at: usize, bytes: usize, flags: u32) -> u64 {
+pub foreign fn day_load(home: usize, at: usize, bytes: usize, flags: u32) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try loaded(mut vm, at, bytes, flags)
@@ -357,7 +397,8 @@ fn called(mut vm: Vm, function: u64, this: u64, from: usize, count: usize) -> Va
     call(mut vm, f, this, args.values(count as u64))?
 }
 
-pub foreign fn day_call(mut vm: Vm, function: u64, this: u64, from: usize, count: usize) -> u64 {
+pub foreign fn day_call(home: usize, function: u64, this: u64, from: usize, count: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let top = vm.top
@@ -374,7 +415,8 @@ fn constructed(mut vm: Vm, constructor: u64, from: usize, count: usize) -> Value
     construct(mut vm, f, f, args.values(count as u64))?
 }
 
-pub foreign fn day_construct(mut vm: Vm, constructor: u64, from: usize, count: usize) -> u64 {
+pub foreign fn day_construct(home: usize, constructor: u64, from: usize, count: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let top = vm.top
@@ -390,22 +432,28 @@ fn jobs_done(mut vm: Vm)
     run_jobs(mut vm)?
 }
 
-pub foreign fn day_run_jobs(mut vm: Vm) -> bool {
+pub foreign fn day_run_jobs(home: usize) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try jobs_done(mut vm)
     passed(mut vm, done)
 }
 
-pub foreign fn day_has_jobs(mut vm: Vm) -> bool { vm.jobs.count > 0 || waits_due(vm) is Some(_) }
+pub foreign fn day_has_jobs(home: usize) -> bool {
+    var vm = vm_at(home)
+    vm.jobs.count > 0 || waits_due(vm) is Some(_)
+}
 
-pub foreign fn day_next_rejection(mut vm: Vm, reason: usize) -> bool {
+pub foreign fn day_next_rejection(home: usize, reason: usize) -> bool {
+    var vm = vm_at(home)
     let Some(v) = rejection_next(mut vm) else { return false }
     handle_put(mut vm, reason, v)
     true
 }
 
-pub foreign fn day_throw(mut vm: Vm, error: u64) -> u64 {
+pub foreign fn day_throw(home: usize, error: u64) -> u64 {
+    var vm = vm_at(home)
     if try given(mut vm, error) is Ok(v) { vm.embed.pending = v }
     FAILED
 }
@@ -427,14 +475,16 @@ fn error_thrown(mut vm: Vm, kind: i32, message: usize) -> Value
     fail Thrown {}
 }
 
-pub foreign fn day_throw_error(mut vm: Vm, kind: i32, message: usize) -> u64 {
+pub foreign fn day_throw_error(home: usize, kind: i32, message: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try error_thrown(mut vm, kind, message)
     finished(mut vm, made)
 }
 
-pub foreign fn day_take_exception(mut vm: Vm) -> u64 {
+pub foreign fn day_take_exception(home: usize) -> u64 {
+    var vm = vm_at(home)
     let v = vm.embed.pending
     vm.embed.pending = EMPTY
     if v == EMPTY { UNDEFINED.bits } else { kept(mut vm, v) }
@@ -448,14 +498,16 @@ pub foreign fn day_boolean(value: bool) -> u64 { Value.bool(value).bits }
 
 pub foreign fn day_number(value: f64) -> u64 { Value.number(value).bits }
 
-pub foreign fn day_bigint(mut vm: Vm, value: i64) -> u64 {
+pub foreign fn day_bigint(home: usize, value: i64) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try bigint_from_i64(mut vm, value)
     finished(mut vm, made)
 }
 
-pub foreign fn day_bigint_words(mut vm: Vm, negative: bool, words: usize, count: usize) -> u64 {
+pub foreign fn day_bigint_words(home: usize, negative: bool, words: usize, count: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let from = spot(words)
@@ -464,12 +516,13 @@ pub foreign fn day_bigint_words(mut vm: Vm, negative: bool, words: usize, count:
 }
 
 pub foreign fn day_bigint_read(
-    mut vm: Vm,
+    home: usize,
     value: u64,
     negative: usize,
     words: usize,
     room: usize
 ) -> usize {
+    var vm = vm_at(home)
     let v = try given(mut vm, value) else { return NO_COUNT }
     let Some(b) = v.of_kind<BigInt>(BIGINT) else { return NO_COUNT }
     if negative != 0 { raw.store(negative as u64, b.cell.aux != 0) }
@@ -485,7 +538,8 @@ fn text_made(mut vm: Vm, at: usize, bytes: usize) -> Value
     text_of_bytes(mut vm, from.items<u8>(bytes))?.value()
 }
 
-pub foreign fn day_string(mut vm: Vm, at: usize, bytes: usize) -> u64 {
+pub foreign fn day_string(home: usize, at: usize, bytes: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try text_made(mut vm, at, bytes)
@@ -499,7 +553,8 @@ fn object_made(mut vm: Vm) -> Value
     vm.object_new(proto)?.value()
 }
 
-pub foreign fn day_object(mut vm: Vm) -> u64 {
+pub foreign fn day_object(home: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try object_made(mut vm)
@@ -519,19 +574,22 @@ fn array_made(mut vm: Vm, from: usize, count: usize) -> Value
     list.value()
 }
 
-pub foreign fn day_array(mut vm: Vm, from: usize, count: usize) -> u64 {
+pub foreign fn day_array(home: usize, from: usize, count: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try array_made(mut vm, from, count)
     finished(mut vm, made)
 }
 
-pub foreign fn day_global(mut vm: Vm) -> u64 {
+pub foreign fn day_global(home: usize) -> u64 {
+    var vm = vm_at(home)
     let v = Value { bits: vm.global.bits }
     kept(mut vm, v)
 }
 
-pub foreign fn day_typeof(mut vm: Vm, value: u64) -> i32 {
+pub foreign fn day_typeof(home: usize, value: u64) -> i32 {
+    var vm = vm_at(home)
     let v = seen(vm, value)
     if v.is_empty() { return 0 }
     if v.is_undefined() { return 1 }
@@ -546,7 +604,8 @@ pub foreign fn day_typeof(mut vm: Vm, value: u64) -> i32 {
     }
 }
 
-pub foreign fn day_is_array(mut vm: Vm, value: u64) -> bool {
+pub foreign fn day_is_array(home: usize, value: u64) -> bool {
+    var vm = vm_at(home)
     seen(vm, value).kind() == ARRAY
 }
 
@@ -557,7 +616,8 @@ fn equal(mut vm: Vm, a: u64, b: u64) -> bool
     vm.strict_equal(a, b)?
 }
 
-pub foreign fn day_equal(mut vm: Vm, a: u64, b: u64) -> bool {
+pub foreign fn day_equal(home: usize, a: u64, b: u64) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     match try equal(mut vm, a, b) {
@@ -569,7 +629,8 @@ pub foreign fn day_equal(mut vm: Vm, a: u64, b: u64) -> bool {
     }
 }
 
-pub foreign fn day_to_boolean(mut vm: Vm, value: u64) -> bool {
+pub foreign fn day_to_boolean(home: usize, value: u64) -> bool {
+    var vm = vm_at(home)
     let v = seen(vm, value)
     !v.is_empty() && v.truthy()
 }
@@ -581,22 +642,21 @@ fn number_put(mut vm: Vm, value: u64, to: usize)
     raw.store(to as u64, vm.to_number(v)?)
 }
 
-foreign fn number_slow(mut vm: Vm, value: u64, to: usize) -> bool {
+foreign fn number_slow(home: usize, value: u64, to: usize) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try number_put(mut vm, value, to)
     passed(mut vm, done)
 }
 
-pub foreign fn day_to_number(mut vm: Vm, value: u64, to: usize) -> bool {
+pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
+    var vm = vm_at(home)
     if (Value { bits: value }).as_number() is Some(n) && !vm.is_stopping() && !heap_spent(vm) {
         raw.store(to as u64, n)
         return true
     }
-    foreign_pointer<(u64, u64, usize), bool>(
-        foreign_entry(number_slow),
-        (place_of(vm), value, to)
-    )
+    raw.outside<(usize, u64, usize), bool>(entry(foreign_entry(number_slow)), (home, value, to))
 }
 
 fn whole_put(mut vm: Vm, value: u64, to: usize)
@@ -607,7 +667,8 @@ fn whole_put(mut vm: Vm, value: u64, to: usize)
     raw.store(to as u64, n)
 }
 
-pub foreign fn day_to_int64(mut vm: Vm, value: u64, to: usize) -> bool {
+pub foreign fn day_to_int64(home: usize, value: u64, to: usize) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try whole_put(mut vm, value, to)
@@ -629,14 +690,16 @@ fn text_place(mut vm: Vm, made: Result<Value, Thrown>) -> usize {
     if finished(mut vm, made) == FAILED { 0 } else { place }
 }
 
-pub foreign fn day_to_string(mut vm: Vm, value: u64, size: usize) -> usize {
+pub foreign fn day_to_string(home: usize, value: u64, size: usize) -> usize {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try text_told(mut vm, value, size)
     text_place(mut vm, made)
 }
 
-pub foreign fn day_utf8(mut vm: Vm, text: u64, to: usize, room: usize) -> usize {
+pub foreign fn day_utf8(home: usize, text: u64, to: usize, room: usize) -> usize {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let v = try given(mut vm, text) else { return NO_COUNT }
@@ -668,7 +731,8 @@ fn shown(mut vm: Vm, value: u64, size: usize) -> Value
     cell.value()
 }
 
-pub foreign fn day_inspect(mut vm: Vm, value: u64, size: usize) -> usize {
+pub foreign fn day_inspect(home: usize, value: u64, size: usize) -> usize {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let pending = vm.embed.pending
@@ -689,7 +753,8 @@ fn got_named(mut vm: Vm, object: u64, name: usize) -> Value
     vm.get(o, key)?
 }
 
-pub foreign fn day_get(mut vm: Vm, object: u64, name: usize) -> u64 {
+pub foreign fn day_get(home: usize, object: u64, name: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try got_named(mut vm, object, name)
@@ -704,7 +769,8 @@ fn got_key(mut vm: Vm, object: u64, key: u64) -> Value
     vm.get(o, key)?
 }
 
-pub foreign fn day_get_key(mut vm: Vm, object: u64, key: u64) -> u64 {
+pub foreign fn day_get_key(home: usize, object: u64, key: u64) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try got_key(mut vm, object, key)
@@ -719,7 +785,8 @@ fn keys_of(mut vm: Vm, object: u64) -> Value
     parts_of(mut vm, o, Name)?.value()
 }
 
-pub foreign fn day_keys(mut vm: Vm, object: u64) -> u64 {
+pub foreign fn day_keys(home: usize, object: u64) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try keys_of(mut vm, object)
@@ -734,7 +801,8 @@ fn put_named(mut vm: Vm, object: u64, name: usize, value: u64)
     vm.set(o, key, v)?
 }
 
-pub foreign fn day_set(mut vm: Vm, object: u64, name: usize, value: u64) -> bool {
+pub foreign fn day_set(home: usize, object: u64, name: usize, value: u64) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try put_named(mut vm, object, name, value)
@@ -749,7 +817,8 @@ fn put_key(mut vm: Vm, object: u64, key: u64, value: u64)
     vm.set(o, key, v)?
 }
 
-pub foreign fn day_set_key(mut vm: Vm, object: u64, key: u64, value: u64) -> bool {
+pub foreign fn day_set_key(home: usize, object: u64, key: u64, value: u64) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try put_key(mut vm, object, key, value)
@@ -772,7 +841,8 @@ fn deleted(mut vm: Vm, object: u64, key: u64)
     fail type_error(mut vm, text, name, v)
 }
 
-pub foreign fn day_delete(mut vm: Vm, object: u64, key: u64) -> bool {
+pub foreign fn day_delete(home: usize, object: u64, key: u64) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try deleted(mut vm, object, key)
@@ -795,7 +865,8 @@ fn value_defined(mut vm: Vm, object: u64, key: u64, value: u64, flags: i32)
     defined(mut vm, object, key, Desc { mask: PLAIN, attrs: flags as u8 & PLAIN, value: v })?
 }
 
-pub foreign fn day_define(mut vm: Vm, object: u64, key: u64, value: u64, flags: i32) -> bool {
+pub foreign fn day_define(home: usize, object: u64, key: u64, value: u64, flags: i32) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try value_defined(mut vm, object, key, value, flags)
@@ -817,13 +888,14 @@ fn accessor_defined(mut vm: Vm, object: u64, key: u64, getter: u64, setter: u64,
 }
 
 pub foreign fn day_define_accessor(
-    mut vm: Vm,
+    home: usize,
     object: u64,
     key: u64,
     getter: u64,
     setter: u64,
     flags: i32
 ) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try accessor_defined(mut vm, object, key, getter, setter, flags)
@@ -848,13 +920,14 @@ fn function_made(mut vm: Vm, t: Told) -> Gc<Object>
 }
 
 pub foreign fn day_function(
-    mut vm: Vm,
+    home: usize,
     name: usize,
     length: i32,
     callback: usize,
     data: usize,
     release: usize
 ) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = match try function_made(mut vm, Told { name, callback, data, release, length }) {
@@ -878,7 +951,7 @@ fn constructor_made(mut vm: Vm, t: Told, prototype: u64) -> Value
 }
 
 pub foreign fn day_constructor(
-    mut vm: Vm,
+    home: usize,
     name: usize,
     length: i32,
     callback: usize,
@@ -886,6 +959,7 @@ pub foreign fn day_constructor(
     release: usize,
     prototype: u64
 ) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let told = Told { name, callback, data, release, length }
@@ -909,14 +983,16 @@ fn host_made(mut vm: Vm, class: usize, data: usize, prototype: u64) -> Value
     host_object(mut vm, class, data, proto)?.value()
 }
 
-pub foreign fn day_host_object(mut vm: Vm, class: usize, data: usize, prototype: u64) -> u64 {
+pub foreign fn day_host_object(home: usize, class: usize, data: usize, prototype: u64) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try host_made(mut vm, class, data, prototype)
     granted(mut vm, made)
 }
 
-pub foreign fn day_host_data(mut vm: Vm, value: u64, class: usize) -> usize {
+pub foreign fn day_host_data(home: usize, value: u64, class: usize) -> usize {
+    var vm = vm_at(home)
     host_data(seen(vm, value), class)
 }
 
@@ -932,7 +1008,8 @@ fn promise_made(mut vm: Vm, resolve: usize, reject: usize) -> Value
     p.value()
 }
 
-pub foreign fn day_promise(mut vm: Vm, resolve: usize, reject: usize) -> u64 {
+pub foreign fn day_promise(home: usize, resolve: usize, reject: usize) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try promise_made(mut vm, resolve, reject)
@@ -943,12 +1020,14 @@ fn promise_given(vm: Vm, handle: u64) -> Gc<Promise>? {
     seen(vm, handle).of_kind<Promise>(PROMISE)
 }
 
-pub foreign fn day_promise_status(mut vm: Vm, promise: u64) -> i32 {
+pub foreign fn day_promise_status(home: usize, promise: u64) -> i32 {
+    var vm = vm_at(home)
     let Some(p) = promise_given(vm, promise) else { return 0 }
     p.state as i32 + 1
 }
 
-pub foreign fn day_promise_result(mut vm: Vm, promise: u64) -> u64 {
+pub foreign fn day_promise_result(home: usize, promise: u64) -> u64 {
+    var vm = vm_at(home)
     let Some(p) = promise_given(vm, promise) else { return UNDEFINED.bits }
     if p.state == 0 { return UNDEFINED.bits }
     p.now().handled = true
@@ -972,19 +1051,21 @@ fn buffer_made(mut vm: Vm, bytes: usize, length: usize, release: usize, data: us
 }
 
 pub foreign fn day_array_buffer(
-    mut vm: Vm,
+    home: usize,
     bytes: usize,
     length: usize,
     release: usize,
     data: usize
 ) -> u64 {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let made = try buffer_made(mut vm, bytes, length, release, data)
     granted(mut vm, made)
 }
 
-pub foreign fn day_bytes(mut vm: Vm, buffer: u64, size: usize) -> usize {
+pub foreign fn day_bytes(home: usize, buffer: u64, size: usize) -> usize {
+    var vm = vm_at(home)
     size_put(size, 0)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
@@ -1021,7 +1102,8 @@ fn detached(mut vm: Vm, buffer: u64)
     fail type_error(mut vm, "% is not a detachable ArrayBuffer", v)
 }
 
-pub foreign fn day_detach(mut vm: Vm, buffer: u64) -> bool {
+pub foreign fn day_detach(home: usize, buffer: u64) -> bool {
+    var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try detached(mut vm, buffer)
