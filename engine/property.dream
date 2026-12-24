@@ -332,8 +332,14 @@ pub fn mega_find(vm: Vm, v: Value, key: Key) -> Slot? {
 pub fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
     if unlikely(v.bits & m != 0) { return None }
     let tag = tag_of(shape_in(v), key)
-    let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) { return None }
+    let near = entry(vm.gets, tag)
+    let e = if likely(near.tag == tag) {
+        near
+    } else {
+        let far = neighbor(vm.gets, tag)
+        if unlikely(far.tag != tag) { return None }
+        far
+    }
     if e.epoch == OWN { return Some(at_offset(Gc.at(v.bits), e.at as i64)) }
     if unlikely(e.epoch != vm.proto_epoch) { return None }
     Some(Slot { at: e.at })
@@ -424,8 +430,14 @@ pub fn op_get_prop_mega() {
     let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
     let tag = tag_of(shape_in(v), Key { bits: k.get(pc.third(i)).bits })
-    let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) { jump! { op_get_prop_mega_miss } }
+    let near = entry(vm.gets, tag)
+    let e = if likely(near.tag == tag) {
+        near
+    } else {
+        let far = neighbor(vm.gets, tag)
+        if unlikely(far.tag != tag) { jump! { op_get_prop_mega_miss } }
+        far
+    }
     if e.epoch != OWN {
         if unlikely(e.epoch != vm.proto_epoch) { jump! { op_get_prop_mega_miss } }
         let given = Slot { at: e.at }.get()
