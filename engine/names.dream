@@ -174,6 +174,27 @@ const MOST_NAMES: usize = 0xffff_0000
 const FEWEST_SLOTS: usize = 256
 const FIRST_SHIFT: u32 = 24
 
+const FIRST_SLOTS: [u64; FEWEST_SLOTS] = first_slots()
+
+fn half(word: [u8; 16], from: usize) -> u64
+    requires from <= 8
+{
+    var out = 0u64
+    for i in 0..8 { out |= word[from + i] as u64 << (i as u32 * 8) }
+    out
+}
+
+comptime fn first_slots() -> [u64; FEWEST_SLOTS] {
+    var slots = [0u64; FEWEST_SLOTS]
+    for i in 1..LEXED_WORDS {
+        let hash = hash_halves(half(SPELLED[i], 0), half(SPELLED[i], 8))
+        var at = (hash >> FIRST_SHIFT) as usize
+        while slots[at % FEWEST_SLOTS] != 0 { at += 1 }
+        slots[at % FEWEST_SLOTS] = hash as u64 << 32 | i as u64
+    }
+    slots
+}
+
 pub struct Names {
     pub source: [u8]
     kept: Vec<u8>
@@ -188,15 +209,7 @@ impl Names {
     pub fn new(source: [u8]) -> Names
         needs Alloc
     {
-        var names = Names {
-            source,
-            kept: [],
-            entries: [],
-            slots: [0; FEWEST_SLOTS],
-            shift: FIRST_SHIFT
-        }
-        names.place_words()
-        names
+        Names { source, kept: [], entries: [], slots: FIRST_SLOTS.to_vec(), shift: FIRST_SHIFT }
     }
     @inline
     pub fn count(self) -> usize { self.entries.len + FIRST_OWN as usize }
