@@ -11,7 +11,7 @@ use key.Key
 use layout.{Gc, Object, Pattern, RegExp, Text, Thrown}
 use property.get_index
 use regexp_parse.{GLOBAL, STICKY, UNICODE}
-use regexp_runs.Runs
+use regexp_runs.{Runs, ends_of}
 use regexps.{Search, groups_object, is_pristine, search_open}
 use string.{new_narrow, text_of}
 use value.{NULL, UNDEFINED, Value}
@@ -21,7 +21,7 @@ const DOLLAR: Chars = Narrow(b"$")
 const CLOSE: Chars = Narrow(b">")
 const NEAR: usize = 16
 const PARTS: usize = 12
-const SPOTS: usize = 64
+const SPANS: usize = 8192
 const SHORT: usize = 48
 const SHORT_ROOM: usize = 64
 
@@ -243,33 +243,27 @@ fn put(mut to: [u8], at: usize, text: [u8], from: usize, end: usize) -> usize {
 fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -> Value
     fails Thrown
 {
-    if runs.is_words() {
-        var spots = [0u32; SPOTS]
-        return replace_spots(mut vm, found, text, runs, with, mut spots)?
-    }
-    var none: [u32; 0] = []
-    replace_spots(mut vm, found, text, runs, with, mut none)?
-}
-
-fn replace_spots(
-    mut vm: Vm,
-    found: Search,
-    text: [u8],
-    runs: Runs,
-    with: [u8],
-    mut spots: [u32]
-) -> Value
-    fails Thrown
-{
     found.told(mut vm)
     var runs = runs
-    let kept = runs.spotted(mut spots)
-    let (more, units) = runs.measured()
-    let gone = units +| kept * runs.width()
-    let size = text.len -| gone +| (kept +| more).checked_mul(with.len).or(usize.MAX)
+    var retry = runs.again()
+    let room = vm.regexps.room
+    if !room.is_open() { return found.s.value() }
+    let n = runs.gather(mut room.start(SPANS))
+    var (count, gone) = if runs.is_done() { (0, 0) } else { runs.rest() }
+    for span in room.words()[..n] {
+        let (from, end) = ends_of(span)
+        gone +%= end -% from
+    }
+    let size = text.len -| gone +| (count +| n).checked_mul(with.len).or(usize.MAX)
     let s = new_narrow(mut vm, size)?
-    let last = fill(mut s.narrow_room(0, size), text, spots[..kept], runs, with)
-    vm.regexps.told.from = last
+    if n > 0 && room.words()[n - 1] == 0 { let _ = retry.gather(mut room.start(SPANS)) }
+    var f = fill(mut s.narrow_room(0, size), text, room.words()[..n], with, Filling {})
+    while !runs.is_done() {
+        let n = runs.gather(mut room.start(SPANS))
+        f = fill(mut s.narrow_room(0, size), text, room.words()[..n], with, f)
+    }
+    let _ = put(mut s.narrow_room(0, size), f.at, text, f.copied, text.len)
+    vm.regexps.told.from = f.last
     whole(mut vm, s, size)?
 }
 
@@ -323,29 +317,50 @@ fn replace_short(
     Some(whole(mut vm, s, size)?)
 }
 
+struct Filling {
+    at: usize = 0
+    copied: usize = 0
+    last: usize = 0
+}
+
 @noinline
-fn fill(mut to: [u8], text: [u8], spots: [u32], runs: Runs, with: [u8]) -> usize {
-    var runs = runs
+fn fill_one(mut to: [u8], text: [u8], from: usize, end: usize, with: [u8], f: Filling) -> Filling {
+    var at = put(mut to, f.at, text, f.copied, from)
+    at = put(mut to, at, with, 0, with.len)
+    Filling { at, copied: end, last: from }
+}
+
+@noinline
+fn fill(mut to: [u8], text: [u8], spans: [u64], with: [u8], f: Filling) -> Filling {
     var near = [0u8; NEAR]
     let n = with.len
     if n <= NEAR { near[..n].copy_from(with) }
-    let with = if n <= NEAR { near[..] } else { with }
-    var (at, copied, last) = (0usize, 0usize, 0usize)
-    for spot in spots {
-        let from = spot as usize
-        at = put(mut to, at, text, copied, from)
-        at = put(mut to, at, with, 0, n)
-        copied = from +| runs.width()
-        last = from
+    let put: Simd<u8, 16> = Simd.load(near)
+    var f = f
+    for span in spans {
+        let (from, end) = ends_of(span)
+        let (at, copied) = (f.at, f.copied)
+        if n > NEAR ||
+            copied > from ||
+            from +| 2 * NEAR > text.len ||
+            at +| (from - copied) +| 3 * NEAR > to.len
+        {
+            f = fill_one(mut to, text, from, end, with, f)
+            continue
+        }
+        let size = from - copied
+        to.write(at, text.read<Simd<u8, 32>>(copied))
+        var i = 2 * NEAR
+        while i < size
+            decreases size -| i
+        {
+            to.write(at + i, text.read<Simd<u8, 16>>(copied + i))
+            i += NEAR
+        }
+        to.write(at + size, put)
+        f = Filling { at: at + size + n, copied: end, last: from }
     }
-    while runs.next() is Some((from, end)) {
-        at = put(mut to, at, text, copied, from)
-        at = put(mut to, at, with, 0, n)
-        copied = end
-        last = from
-    }
-    let _ = put(mut to, at, text, copied, text.len)
-    last
+    f
 }
 
 fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars, known: Found) -> Value

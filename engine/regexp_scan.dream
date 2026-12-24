@@ -146,6 +146,11 @@ pub fn members_of(v: Simd<u8, 16>, code: [u64], x: usize) -> u32
     Table.of(code, x).others(v) ^ 0xffff
 }
 
+pub macro alike(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote { ($(parts[0]) | Simd.splat($(parts[1]) as u8)).lanes_eq(Simd.splat($(parts[2]) as u8)).mask() }
+}
+
 @inline
 pub fn equals_of(v: Simd<u8, 16>, unit: u32) -> u32 { equal_mask<1>(v, splat<1>(unit)) }
 
@@ -209,6 +214,10 @@ struct DoubleTable {
 
 impl DoubleTable {
     @inline
+    fn none() -> DoubleTable {
+        DoubleTable { low: Simd.splat(0u8), high: Simd.splat(0u8), powers: Simd.splat(0u8) }
+    }
+    @inline
     fn others(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
         let halves: Simd<u16, 16> = v.view_as()
         let shifted: Simd<u8, 32> = (halves >> 3).view_as()
@@ -266,6 +275,93 @@ pub fn equals_word(text: [u8], from: usize, unit: u8, blind: u8) -> u64
     tail_word(text, from, |v| equal_mask<1>(v | same, wanted))
 }
 
+pub const LETTERS: usize = 0
+pub const MEMBERS: usize = 1
+pub const EDGES: usize = 2
+pub const PAIRS: usize = 3
+pub const BOTH: u64 = 0x1_0000_0001
+
+pub struct Swept {
+    pub p: usize
+    pub n: usize
+    pub inside: u64
+}
+
+@noinline
+pub fn sweep<const K: usize>(
+    text: [u8],
+    from: Swept,
+    code: [u64],
+    x: usize,
+    more: u64,
+    mut spans: [u64]
+) -> Swept
+    requires from.p <= text.len && from.n <= spans.len && x <= 0xffff_0000
+    ensures result.p <= text.len && result.n <= spans.len
+{
+    let table = if K == MEMBERS || K == EDGES {
+        Table.of(code, x).double()
+    } else {
+        DoubleTable.none()
+    }
+    let pair = if K == PAIRS { pair_of! { code, x } } else { Pair {} }
+    let letter = if K == LETTERS { code[x + 1] as u8 } else { pair.first as u8 }
+    let first: Simd<u8, 32> = Simd.splat(letter)
+    let second: Simd<u8, 32> = Simd.splat(pair.second as u8)
+    let blind: Simd<u8, 32> = Simd.splat(pair.first_mask as u8)
+    let dull: Simd<u8, 32> = Simd.splat(pair.second_mask as u8)
+    var (p, n, inside) = (from.p, from.n, from.inside)
+    while text.len - p >= WORD + pair.last && spans.len - n >= WORD
+        invariant p <= text.len && n <= spans.len
+        decreases text.len - p
+    {
+        let (a, b) = (text[p + pair.a..][..WORD], text[p + pair.b..][..WORD])
+        var (low, high): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a), Simd.load(a[32..]))
+        if K == LETTERS {
+            low = low.lanes_eq(first)
+            high = high.lanes_eq(first)
+        } else if K == PAIRS {
+            let (near, far): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(b), Simd.load(b[32..]))
+            low = (low | blind).lanes_eq(first) & (near | dull).lanes_eq(second)
+            high = (high | blind).lanes_eq(first) & (far | dull).lanes_eq(second)
+        } else {
+            low = table.others(low)
+            high = table.others(high)
+        }
+        var word = low.mask() as u64 | (high.mask() as u64) << 32
+        if K == MEMBERS { word = ~word }
+        if K == EDGES {
+            let within = ~word
+            word = within ^ (within << 1 | inside)
+            inside = within >> 63
+        }
+        if word != 0 { n = put_hits(mut spans, n, p, word, more) }
+        p += WORD
+    }
+    Swept { p, n, inside }
+}
+
+@inline
+pub fn put_hits(mut spans: [u64], n: usize, p: usize, word: u64, more: u64) -> usize
+    requires n <= spans.len && spans.len - n >= WORD
+    ensures n <= result && result <= spans.len
+{
+    let base = p as u64 *% BOTH +% more
+    let count = word.count_ones() as usize
+    var (left, i) = (word, 0usize)
+    loop
+        invariant i <= 64 && i % 4 == 0
+        decreases 64 - i
+    {
+        for k in 0..4 {
+            spans[n + i + k] = base +% left.trailing_zeros() as u64 *% BOTH
+            left &= left -% 1
+        }
+        i += 4
+        if i >= count || i >= 64 { return n + min(count, WORD) }
+    }
+}
+
 pub fn pairs_word(text: [u8], from: usize, pair: Pair) -> u64
     requires from <= text.len
 {
@@ -296,7 +392,7 @@ fn tail_word(text: [u8], from: usize, mask: fn(Simd<u8, 16>) -> u32) -> u64
 }
 
 @inline
-fn first(text: [u8], p: usize, mask: u32) -> usize
+fn start_of(text: [u8], p: usize, mask: u32) -> usize
     requires p <= text.len
     ensures p <= result && result <= text.len
 {
@@ -310,7 +406,7 @@ pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
 {
     var p = from
     if text.len < LANES {
-        return first(text, p, equal_mask<W>(short(text), splat<W>(unit)) >> p as u32)
+        return start_of(text, p, equal_mask<W>(short(text), splat<W>(unit)) >> p as u32)
     }
     let wanted = splat<W>(unit)
     let far = p +| BLOCK
@@ -319,13 +415,17 @@ pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
         decreases text.len - p
     {
         let mask = equal_mask<W>(Simd.load(text[p..p + LANES]), wanted)
-        if mask != 0 { return first(text, p, mask) }
+        if mask != 0 { return start_of(text, p, mask) }
         p += LANES
         if p == far { p = skip_unit<W>(text, p, unit) }
     }
     let last = text.len - LANES
     if p <= last || p - last >= LANES { return text.len }
-    first(text, p, equal_mask<W>(Simd.load(text[last..last + LANES]), wanted) >> (p - last) as u32)
+    start_of(
+        text,
+        p,
+        equal_mask<W>(Simd.load(text[last..last + LANES]), wanted) >> (p - last) as u32
+    )
 }
 
 @noinline
@@ -368,7 +468,7 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usiz
     var p = from
     let flip = if WANT == 1 { 0xffffu32 } else { 0 }
     if text.len < LANES {
-        return first(text, p, (Table.of(code, x).others(short(text)) ^ flip) >> p as u32)
+        return start_of(text, p, (Table.of(code, x).others(short(text)) ^ flip) >> p as u32)
     }
     let far = p +| BLOCK
     let table = Table.of(code, x)
@@ -377,13 +477,17 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usiz
         decreases text.len - p
     {
         let mask = table.others(Simd.load(text[p..p + LANES])) ^ flip
-        if mask != 0 { return first(text, p, mask) }
+        if mask != 0 { return start_of(text, p, mask) }
         p += LANES
         if p == far { p = skip_set<WANT>(text, p, code, x) }
     }
     let last = text.len - LANES
     if p <= last || p - last >= LANES { return text.len }
-    first(text, p, (table.others(Simd.load(text[last..last + LANES])) ^ flip) >> (p - last) as u32)
+    start_of(
+        text,
+        p,
+        (table.others(Simd.load(text[last..last + LANES])) ^ flip) >> (p - last) as u32
+    )
 }
 
 @noinline
@@ -444,7 +548,7 @@ pub fn find_set_wide(text: [u8], from: usize, code: [u64], x: usize, want: bool)
                 p += LANES
                 continue
             }
-            p = first(text, p, mask)
+            p = start_of(text, p, mask)
             if text.len - p < 2 { return text.len }
             if exact { return p }
         }
@@ -584,7 +688,7 @@ pub struct Pair {
     invariant a <= last && b <= last && last <= 0xffff_ffff
 }
 
-macro pair_of(input: Tokens) -> Code {
+pub macro pair_of(input: Tokens) -> Code {
     let parts = input.parts(",")
     quote {
         let words = $(parts[0])[$(parts[1])..$(parts[1]) + 3]
@@ -607,33 +711,12 @@ pub fn pair_at(code: [u64], x: usize) -> Pair
     pair_of! { code, x }
 }
 
-@inline
-fn pair_mask<const W: usize>(text: [u8], p: usize, pair: Pair) -> u32
-    requires p <= text.len && text.len - p >= pair.last && text.len - p - pair.last >= LANES
-{
-    let v: Simd<u8, 16> = Simd.load(text[p + pair.a..p + pair.a + LANES])
-    let w: Simd<u8, 16> = Simd.load(text[p + pair.b..p + pair.b + LANES])
-    equal_mask<W>(v | splat<W>(pair.first_mask), splat<W>(pair.first)) &
-        equal_mask<W>(w | splat<W>(pair.second_mask), splat<W>(pair.second))
-}
-
-@inline
-fn pair_near<const W: usize>(text: [u8], pair: Pair) -> u32
-    requires pair.last <= text.len && text.len - pair.last < LANES
-{
-    let (first, second) = (splat<W>(pair.first), splat<W>(pair.second))
-    let (blind, dull) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
-    if text.len < LANES {
-        let v = short(text)
-        return equal_mask<W>(v | blind, first) >> pair.a as u32 &
-            equal_mask<W>(v | dull, second) >> pair.b as u32
+macro both_of(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        equal_mask<$(parts[0])>($(parts[1]) | $(parts[2]), $(parts[3])) >> $(parts[4]) &
+            equal_mask<$(parts[0])>($(parts[5]) | $(parts[6]), $(parts[7])) >> $(parts[8])
     }
-    let last = text.len - LANES
-    let (a, b) = (min(pair.a, last), min(pair.b, last))
-    let v: Simd<u8, 16> = Simd.load(text[a..a + LANES])
-    let w: Simd<u8, 16> = Simd.load(text[b..b + LANES])
-    equal_mask<W>(v | blind, first) >> (pair.a - a) as u32 &
-        equal_mask<W>(w | dull, second) >> (pair.b - b) as u32
 }
 
 @noinline
@@ -644,26 +727,44 @@ pub fn find_pair<const W: usize>(text: [u8], from: usize, code: [u64], x: usize)
     let pair = pair_of! { code, x }
     if text.len - from < pair.last { return text.len }
     let end = text.len - pair.last
+    let (first, second) = (splat<W>(pair.first), splat<W>(pair.second))
+    let (blind, dull) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
     var p = from
     if end < LANES {
-        let near = pair_near<W>(text, pair) >> p as u32
-        let q = p + near.trailing_zeros() as usize
+        var near = 0u32
+        if text.len < LANES {
+            let v = short(text)
+            near = both_of! { W, v, blind, first, pair.a as u32, v, dull, second, pair.b as u32 }
+        } else {
+            let last = text.len - LANES
+            let (a, b) = (min(pair.a, last), min(pair.b, last))
+            let v: Simd<u8, 16> = Simd.load(text[a..a + LANES])
+            let w: Simd<u8, 16> = Simd.load(text[b..b + LANES])
+            near = both_of! { W, v, blind, first, (pair.a - a) as u32, w, dull, second, (pair.b - b) as u32 }
+        }
+        let q = p + (near >> p as u32).trailing_zeros() as usize
         return if q < end { q } else { text.len }
     }
-    let far = p +| BLOCK
-    while end - p >= LANES
-        invariant from <= p && p <= end
-        decreases end - p
-    {
-        let mask = pair_mask<W>(text, p, pair)
-        if mask != 0 { return first(text, p, mask) }
-        p += LANES
-        if p == far { p = skip_pairs<W>(text, p, pair) }
-    }
     let last = end - LANES
-    if p <= last || p - last >= LANES { return text.len }
-    let mask = pair_mask<W>(text, last, pair) >> (p - last) as u32
-    if mask != 0 { first(text, p, mask) } else { text.len }
+    let far = p +| BLOCK
+    var skip = 0u32
+    loop
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        if p > last {
+            if p - last >= LANES { return text.len }
+            skip = (p - last) as u32
+        }
+        let at = min(p, last)
+        let v: Simd<u8, 16> = Simd.load(text[at + pair.a..at + pair.a + LANES])
+        let w: Simd<u8, 16> = Simd.load(text[at + pair.b..at + pair.b + LANES])
+        let mask = both_of! { W, v, blind, first, 0u32, w, dull, second, 0u32 } >> skip
+        if mask != 0 { return start_of(text, p, mask) }
+        if p >= last { return text.len }
+        p += LANES
+        if p == far && p <= last { p = skip_pairs<W>(text, p, code, x) }
+    }
 }
 
 @inline
@@ -677,10 +778,12 @@ fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -
 }
 
 @noinline
-fn skip_pairs<const W: usize>(text: [u8], from: usize, pair: Pair) -> usize
-    requires from <= text.len && text.len - from >= pair.last
-    ensures from <= result && result <= text.len - pair.last
+fn skip_pairs<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
+    requires from <= text.len && x <= 0xffff_ffff
+    ensures from <= result && result <= text.len
 {
+    let pair = pair_of! { code, x }
+    if text.len - from < pair.last { return from }
     var p = from
     let end = text.len - pair.last
     let first: Simd<u8, 32> = splat<W>(pair.first).join(splat<W>(pair.first))
@@ -719,7 +822,7 @@ pub fn find_three(text: [u8], from: usize, code: [u64], x: usize, y: usize, z: u
             let mask = one.others(Simd.load(text[p..p + LANES])) |
                 two.others(Simd.load(text[p + 1..p + 1 + LANES])) |
                 three.others(Simd.load(text[p + gap..p + gap + LANES]))
-            if mask != 0xffff { return first(text, p, mask ^ 0xffff) }
+            if mask != 0xffff { return start_of(text, p, mask ^ 0xffff) }
             p += LANES
         }
         let last = end - LANES
@@ -728,7 +831,7 @@ pub fn find_three(text: [u8], from: usize, code: [u64], x: usize, y: usize, z: u
             two.others(Simd.load(text[last + 1..last + 1 + LANES])) |
             three.others(Simd.load(text[last + gap..last + gap + LANES]))
         let kept = (mask ^ 0xffff) >> (p - last) as u32
-        return if kept != 0 { first(text, p, kept) } else { text.len }
+        return if kept != 0 { start_of(text, p, kept) } else { text.len }
     }
     while p < end
         invariant from <= p && p <= text.len

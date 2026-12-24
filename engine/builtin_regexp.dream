@@ -15,6 +15,7 @@ use property.get_index
 use quick
 use regexp_parse.{GLOBAL, STICKY, UNICODE, UNICODE_SETS, parse_flags}
 use regexp_replace.regexp_replace
+use regexp_runs.{Spans, ends_of}
 use regexps.{
     LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species, is_plain,
     is_pristine, is_whole, match_array, pattern_for, pattern_new, regexp_object, regexp_quick,
@@ -450,12 +451,17 @@ fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
     if found.runs() is Some(runs) {
         var runs = runs
         found.told(mut vm)
-        while runs.next() is Some((from, end)) {
-            let v = found.piece(mut vm, from, end)?
-            vm.array_push(a, v)?
-            vm.regexps.told.from = from
+        var spans: Spans = [0; 128]
+        loop {
+            let n = runs.gather(mut spans)
+            if n == 0 { return a.value() }
+            for span in spans[..n] {
+                let (from, end) = ends_of(span)
+                let v = found.piece(mut vm, from, end)?
+                vm.array_push(a, v)?
+                vm.regexps.told.from = from
+            }
         }
-        return a.value()
     }
     loop {
         let (from, end) = (found.found.from(), found.found.end())
@@ -681,11 +687,17 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
     if found.runs() is Some(runs) {
         var runs = runs
         found.told(mut vm)
-        while runs.next() is Some((from, end)) {
-            vm.regexps.told.from = from
-            let v = found.piece(mut vm, piece, from)?
-            if out.push(mut vm, v)? { return a.value() }
-            piece = end
+        var spans: Spans = [0; 128]
+        loop {
+            let n = runs.gather(mut spans)
+            if n == 0 { break }
+            for span in spans[..n] {
+                let (from, end) = ends_of(span)
+                vm.regexps.told.from = from
+                let v = found.piece(mut vm, piece, from)?
+                if out.push(mut vm, v)? { return a.value() }
+                piece = end
+            }
         }
         at = size
     }

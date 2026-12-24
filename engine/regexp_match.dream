@@ -6,7 +6,7 @@ use regexp_code.{
 }
 use regexp_parse.STICKY
 use regexp_scan.{
-    equals_near, equals_of, find, find_back, find_last_run, find_pair, find_set, find_three,
+    alike, equals_near, equals_of, find, find_back, find_last_run, find_pair, find_set, find_three,
     find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail, members_near, members_of,
     point_at, same_text, short, splits_pair, unit_at
 }
@@ -150,7 +150,7 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.ScanUnitWide, op_scan<2>),
         (Op.ScanSet, op_scan_near<SET>),
         (Op.ScanSetWide, op_scan<2>),
-        (Op.ScanPair, op_scan<1>),
+        (Op.ScanPair, op_scan_pair),
         (Op.ScanPairWide, op_scan<2>),
         (Op.ScanBoth, op_scan<1>),
         (Op.ScanAll, op_scan<1>),
@@ -701,6 +701,19 @@ fn op_span_near<const K: usize>(
 ) -> Found {
     let operand = high_half(i)
     let text = h.text
+    let first = letter! { 1, h }
+    let starts = if K == UNIT {
+        first != operand as u32 && first != PAST
+    } else {
+        holds! { c, operand, first }
+    }
+    if !starts {
+        if low_half(c[pc]) != 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
+        if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+            k[s.base] = k[s.base] >> 32 << 32 | h.p as u64
+        }
+        go! { c, pc + 1, h, mut k, top, mut s }
+    }
     var p = h.p
     var v: Simd<u8, 16> = Simd.splat(0u8)
     var (stops, skip, left) = (0u32, 0u32, 0u32)
@@ -741,6 +754,19 @@ fn op_push_near<const K: usize>(
     if least <= 1 && top < k.len && k.len - top >= 2 {
         let operand = high_half(i)
         let text = h.text
+        let first = letter! { 1, h }
+        let starts = if K == UNIT {
+            first != operand as u32 && first != PAST
+        } else {
+            holds! { c, operand, first }
+        }
+        if !starts {
+            if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+                k[s.base] = k[s.base] >> 32 << 32 | h.p as u64
+            }
+            if least != 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
+            go! { c, pc + 2, h, mut k, top, mut s }
+        }
         var p = h.p
         var v: Simd<u8, 16> = Simd.splat(0u8)
         var (stops, skip, left) = (0u32, 0u32, 0u32)
@@ -825,6 +851,53 @@ fn op_scan_near<const K: usize>(
         }
     }
     become op_scan<1>(i, c, pc, h, mut k, top, mut s)
+}
+
+fn op_scan_pair(
+    i: u64,
+    c: [u64],
+    pc: usize,
+    h: Here,
+    mut k: [u64],
+    top: usize,
+    mut s: State
+) -> Found {
+    let text = h.text
+    let x = high_half(i)
+    let units = c[x + 1]
+    let last = low_half(c[x + 2])
+    let (a, b) = (min(low_half(c[x]), last), min(high_half(c[x]), last))
+    if text.len - h.p < max(low_half(c[pc]), last + 1) { return MISS }
+    if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
+    let far = h.p + LONG_SPAN
+    var p = h.p
+    var hits = 0u32
+    if text.len < NEAR {
+        let v = short(text)
+        hits = alike! { v, units >> 32, units } >> (p + a) as u32 &
+            alike! { v, units >> 48, units >> 16 } >> (p + b) as u32
+        if hits == 0 { return MISS }
+    } else {
+        loop
+            invariant h.p <= p && p <= text.len
+            decreases text.len - p
+        {
+            if text.len - p <= last { return MISS }
+            let (one, two) = (min(p + a, text.len - NEAR), min(p + b, text.len - NEAR))
+            let v: Simd<u8, 16> = Simd.load(text[one..one + NEAR])
+            let w: Simd<u8, 16> = Simd.load(text[two..two + NEAR])
+            hits = alike! { v, units >> 32, units } >> (p + a - one) as u32 &
+                alike! { w, units >> 48, units >> 16 } >> (p + b - two) as u32
+            if hits != 0 { break }
+            if p >= far { become op_scan<1>(i, c, pc, Here { text, p }, mut k, top, mut s) }
+            p += min(NEAR, text.len - p)
+        }
+    }
+    let there = Here { text, p: p + min(hits.trailing_zeros() as usize, text.len - p) }
+    if text.len - there.p < low_half(c[pc]) { return MISS }
+    k[0] = there.p as u64
+    k[top] = frame(there.p, pc + 1)
+    go! { c, pc + 2, there, mut k, top + 1, mut s }
 }
 
 fn op_push<const W: usize>(

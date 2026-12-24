@@ -1,7 +1,14 @@
-use regexp_code.{Found, Program, TEXT_WORDS, low_half}
-use regexp_scan.{Pair, equals_word, members_word, pair_at, pairs_word, same_text}
+use regexp_code.{Program, TEXT_WORDS}
+use regexp_scan.{
+    EDGES, LETTERS, MEMBERS, PAIRS, Swept, equals_word, members_word, pair_at, pairs_word, put_hits,
+    same_text, sweep
+}
 
 const WORD: usize = 64
+const SHUT: u64 = u64.MAX
+const SPANS: usize = 128
+
+pub type Spans = [u64; SPANS]
 
 @derive(Eq)
 pub enum Shape { Letter, Unit, Run, Words }
@@ -11,175 +18,150 @@ pub struct Runs {
     code: [u64]
     x: usize
     shape: Shape
-    letter: u8
-    base: usize
-    edges: u64
-    inside: bool = false
+    len: usize
+    next: usize
+    inside: u64 = 0
+    open: u64 = SHUT
     free: usize = 0
-    ready: bool = false
-    len: u32 = 0
-    pair: Pair = Pair {}
-    invariant base <= text.len && x <= 0xffff_ffff
+    invariant next <= text.len && x <= 0xffff_0000 && len <= 0xffff_ffff
 }
+
+@inline
+pub fn ends_of(span: u64) -> (usize, usize) { (span as u32 as usize, (span >> 32) as usize) }
 
 impl Runs {
     pub fn over(text: [u8], program: Program, from: usize) -> Runs? from (text, program) {
-        if from > text.len { return None }
         let (code, x) = (program.code, program.operand())
-        var letter = 0u8
+        if from > text.len || text.len > 0x7fff_ffff || x > 0xffff_0000 { return None }
+        var len = 1usize
         let shape = if program.is_direct(Unit) {
             Shape.Unit
         } else if program.is_direct(Run) {
             Shape.Run
         } else if program.is_letter() {
-            letter = code[x + 1] as u8
             Shape.Letter
-        } else if program.is_direct(Text) && x <= 0xffff_0000 {
+        } else if program.is_direct(Text) {
+            len = code[x + 3] as u32 as usize
             Shape.Words
         } else {
             return None
         }
-        let len = if shape == Words { code[x + 3] as u32 } else { 0 }
-        var w = Runs { text, code, x, shape, letter, base: from, edges: 0, len }
-        if shape == Words { w.pair = pair_at(code, x) }
-        w.load()
-        Some(w)
+        Some(Runs { text, code, x, shape, len, next: from })
     }
-    @inline
-    fn load(mut self)
-        ensures self.base == old(self.base) && self.text.len == old(self.text.len)
+    pub fn is_done(self) -> bool { self.next >= self.text.len }
+    pub fn gather(mut self, mut spans: [u64]) -> usize
+        requires spans.len >= WORD
+        ensures result <= spans.len
     {
-        if self.shape == Letter {
-            self.edges = equals_word(self.text, self.base, self.letter, 0)
-            return
-        }
-        if self.shape == Words {
-            self.edges = pairs_word(self.text, self.base, self.pair)
-            return
-        }
-        let word = members_word(self.text, self.base, self.code, self.x)
-        if self.shape == Unit {
-            self.edges = word
-            return
-        }
-        self.edges = word ^ (word << 1 | self.inside as u64)
-        self.inside = word >> 63 != 0
-    }
-    @inline
-    fn edge(mut self) -> usize
-        ensures result <= self.text.len
-    {
-        while self.edges == 0
-            decreases self.text.len - self.base
+        var n = 0usize
+        while n == 0 && self.next < self.text.len
+            invariant n <= spans.len
         {
-            if self.text.len - self.base <= WORD { return self.text.len }
-            self.base += WORD
-            self.load()
+            n = self.swept(mut spans)
+            if self.shape == Words { n = self.checked(mut spans, n) }
+            if self.shape == Run { n = self.closed(mut spans, n) }
         }
-        let i = self.edges.trailing_zeros() as usize
-        self.edges &= self.edges -% 1
-        self.base + min(i, self.text.len - self.base)
+        n
+    }
+    fn swept(mut self, mut spans: [u64]) -> usize
+        ensures result <= spans.len
+    {
+        let (text, code, x) = (self.text, self.code, self.x)
+        let from = Swept { p: self.next, n: 0, inside: self.inside }
+        let more = (self.len as u64) << 32
+        let s = match self.shape {
+            Words => sweep<PAIRS>(text, from, code, x, more, mut spans)
+            Letter => sweep<LETTERS>(text, from, code, x, more, mut spans)
+            Unit => sweep<MEMBERS>(text, from, code, x, more, mut spans)
+            Run => sweep<EDGES>(text, from, code, x, more, mut spans)
+        }
+        self.next = s.p
+        self.inside = s.inside
+        if spans.len - s.n < WORD || text.len == s.p { return s.n }
+        var word = match self.shape {
+            Words => pairs_word(text, s.p, pair_at(code, x))
+            Letter => equals_word(text, s.p, code[x + 1] as u8, 0)
+            _ => members_word(text, s.p, code, x)
+        }
+        self.next = s.p + min(text.len - s.p, WORD)
+        if self.shape == Run {
+            let within = word
+            word = within ^ (within << 1 | s.inside)
+            self.inside = within >> 63
+        }
+        put_hits(mut spans, s.n, s.p, word, more)
     }
     @inline
-    pub fn next(mut self) -> (usize, usize)? {
-        if self.shape == Words {
-            if self.ready {
-                self.ready = false
-                return Some((self.base - self.len as usize, self.base))
-            }
-            return self.word()
-        }
-        let from = self.edge()
-        if from >= self.text.len { return None }
-        Some((from, if self.shape == Run { self.edge() } else { from + 1 }))
-    }
-    @noinline
-    fn word(mut self) -> (usize, usize)?
-        ensures result is Some(it) implies it.0 <= it.1 && it.1 <= self.text.len
+    fn checked(mut self, mut spans: [u64], hits: usize) -> usize
+        ensures result <= spans.len
     {
-        let (n, x) = (self.len as usize, min(self.x, 0xffff_0000) + TEXT_WORDS)
-        loop {
-            if self.edges == 0 {
-                if self.text.len - self.base <= WORD { return None }
-                self.base += WORD
-                self.edges = pairs_word(self.text, self.base, self.pair)
+        var n = 0usize
+        for i in 0..min(hits, spans.len)
+            invariant n <= i
+        {
+            let (from, end) = ends_of(spans[i])
+            if from < self.free || from > end || end > self.text.len { continue }
+            if self.len != 2 &&
+                !same_text(self.text, from, end - from, self.code, self.x + TEXT_WORDS)
+            {
                 continue
             }
-            let from =
-                self.base + min(self.edges.trailing_zeros() as usize, self.text.len - self.base)
-            self.edges &= self.edges -% 1
-            if self.text.len - from < n { return None }
-            if from >= self.free && same_text(self.text, from, n, self.code, x) {
-                self.free = from + n
-                return Some((from, from + n))
-            }
+            self.free = end
+            spans[n] = spans[i]
+            n += 1
         }
-    }
-    pub fn spotted(mut self, mut spots: [u32]) -> usize
-        ensures result <= spots.len
-    {
-        if self.shape != Words { return 0 }
-        var kept = 0usize
-        while kept < spots.len
-            invariant kept <= spots.len
-        {
-            let Some((from, _)) = self.next() else { break }
-            spots[kept] = from as u32
-            kept += 1
-        }
-        kept
-    }
-    pub fn after(text: [u8], program: Program, found: Found) -> Runs? from (text, program) {
-        let whole = program.is_direct(Text) && !program.is_letter()
-        var w = Runs.over(text, program, if whole { found.end() } else { found.from() })?
-        w.ready = whole
-        Some(w)
+        n
     }
     @inline
-    pub fn is_words(self) -> bool { self.shape == Words }
-    pub fn width(self) -> usize { self.len as usize }
-    pub fn measured(self) -> (usize, usize) {
-        if self.shape == Words { return self.counted() }
-        var w = Runs {
-            text: self.text
-            code: self.code
-            x: self.x
-            shape: if self.shape == Run { Unit } else { self.shape }
-            letter: self.letter
-            base: self.base
-            edges: 0
-        }
-        var (count, units, inside) = (0usize, 0usize, 0u64)
-        loop
-            decreases w.text.len - w.base
+    fn closed(mut self, mut spans: [u64], hits: usize) -> usize
+        ensures result <= spans.len
+    {
+        var (n, open) = (0usize, self.open)
+        for i in 0..min(hits, spans.len)
+            invariant n <= i
         {
-            w.load()
-            let word = w.edges
-            units +%= word.count_ones() as usize
-            count +%= (word & ~(word << 1 | inside)).count_ones() as usize
-            inside = word >> 63
-            if w.text.len - w.base <= WORD { break }
-            w.base += WORD
+            let at = spans[i] % 0x1_0000_0000
+            if open == SHUT {
+                open = at
+                continue
+            }
+            spans[n] = open | at << 32
+            n += 1
+            open = SHUT
         }
-        (if self.shape == Run { count } else { units }, units)
+        if open != SHUT && self.next >= self.text.len && n < spans.len {
+            spans[n] = open | (self.text.len as u64) << 32
+            n += 1
+        }
+        self.open = open
+        n
     }
-    fn counted(self) -> (usize, usize) {
-        var w = Runs {
+    pub fn again(self) -> Runs from self {
+        Runs {
             text: self.text
             code: self.code
             x: self.x
             shape: self.shape
-            letter: self.letter
-            base: self.base
-            edges: self.edges
-            free: self.free
-            ready: self.ready
             len: self.len
-            pair: self.pair
+            next: self.next
+            inside: self.inside
+            open: self.open
+            free: self.free
         }
-        var count = 0usize
-        while w.next() is Some(_) { count +%= 1 }
-        (count, count *% self.len as usize)
+    }
+    pub fn rest(self) -> (usize, usize) {
+        var w = self.again()
+        var spans: Spans = [0; SPANS]
+        var (count, units) = (0usize, 0usize)
+        loop {
+            let n = w.gather(mut spans)
+            if n == 0 { return (count, units) }
+            count +%= n
+            for span in spans[..n] {
+                let (from, end) = ends_of(span)
+                units +%= end -% from
+            }
+        }
     }
 }
 

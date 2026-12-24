@@ -11,7 +11,7 @@ use regexp_parse.{
     GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
 }
 use regexp_room.Room
-use regexp_runs.Runs
+use regexp_runs.{Runs, Spans, ends_of}
 use regexp_scan.{find, find_unit, splits_pair}
 use space.Row
 use std.alloc.Arena
@@ -390,7 +390,7 @@ test "what must hold between runs"(picks: [u8], bits: u8, letters: [u8], from: u
 }
 
 test "runs are what a search finds one after the other"(which: u8, letters: [u8], from: u8) {
-    if letters.len > 200 { return }
+    if letters.len > 600 { return }
     let patterns: [str] = [
         "a",
         "[ab]",
@@ -418,28 +418,24 @@ test "runs are what a search finds one after the other"(which: u8, letters: [u8]
     let Some(program) = Program.over(code) else { return }
     var at = min(from as usize, text.len)
     var runs = Runs.over(text, program, at) else { panic("no runs") }
-    let measured = runs.measured()
-    var (count, units) = (0usize, 0usize)
+    var spans: Spans = [0; 128]
+    let whole = runs.rest()
+    var (count, units, left, i) = (0usize, 0usize, runs.gather(mut spans), 0usize)
     var room = Room {}
     room.open()
     defer room.close()
-    let first = search(room, mut re, text, at, 0)
-    if first.is_hit() {
-        var plain = Runs.over(text, program, at) else { panic("no runs") }
-        var later = Runs.after(text, program, first) else { panic("no runs") }
-        expect later.measured() == measured
-        while plain.next() is Some(it) { expect later.next() == Some(it) }
-        expect later.next() is None
-    }
     loop {
         let found = search(room, mut re, text, at, 0)
-        let Some((from, end)) = runs.next() else {
-            expect found.is_miss() && measured == (count, units)
+        if i == left && left > 0 {
+            left = runs.gather(mut spans)
+            i = 0
+        }
+        if i == left {
+            expect found.is_miss() && whole == (count, units)
             return
         }
+        let (from, end) = ends_of(spans[i])
         expect found == Found.span(from, end)
-        count += 1
-        units += end - from
-        at = end
+        (i, count, units, at) = (i + 1, count + 1, units + end - from, end)
     }
 }
