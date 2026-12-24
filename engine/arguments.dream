@@ -1,18 +1,18 @@
 use builtin_function.restricted
-use bytecode.Ins
-use calls.{arguments_pad, frame_argc, is_entry, op_unwind, stack_low}
-use create.{FEW, ROW, copy_few, copy_values, fill_array, fill_slots, units_after}
+use bytecode.{Ins, Op}
+use calls.{arguments_fill, frame_argc, is_entry, link_call, op_unwind, stack_low}
+use create.{ROW, copy_values, fill_array, fill_slots, units_after}
 use elements.Extent
-use frame.{Regs, Slot}
+use frame.{Pc, Regs, Slot, kind_and_flags}
 use gc.{alloc, barrier_cell}
 use layout.{
     ARGUMENTS, Arguments, BOX, Box, CLASS_CTOR, Cell, Code, EXOTIC, FUNCTION, Function, Gc, Link,
-    NATIVE_FUNCTION, NativeFunction, Object, SLOW_ELEMENTS, Shape, Thrown
+    NATIVE_FUNCTION, NativeFunction, OBJECT, Object, SLOW_ELEMENTS, Shape, Thrown
 }
 use object.accessor_new
 use quick
 use shape.{ACCESSOR, HIDDEN}
-use std.cpu.unlikely
+use std.cpu.{likely, unlikely}
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
 use value.{EMPTY, Value}
 use vm.Vm
@@ -25,6 +25,7 @@ const KEEP: u8 = 4
 const PASS: u8 = 5
 
 const KEPT_ROOM: u64 = 4
+const CALLED: u32 = 0xff + CLASS_CTOR as u32 * 256
 const LINKS: u64 = 4
 const BARE: u64 = 56
 const DIRECT: u64 = 9
@@ -89,28 +90,44 @@ fn arguments_write(vm: Vm, a: Gc<Arguments>, callee: Value, kind: u8, n: u64, ma
 }
 
 @op
-pub fn op_create_args() {
+@noinline
+pub fn op_create_args<const OTHER: bool>() {
     let kind = i.x()
     if kind == PASS { jump! { op_pass_arguments<false> } }
-    let n = frame_argc(vm, r)
-    if kind >= COUNT {
-        if kind == KEEP && n > callee_of(r).code.nparams as u64 + KEPT_ROOM {
-            vm.argc = n
-            jump! { op_keep_above }
+    let n = if OTHER {
+        frame_argc(vm, r)
+    } else {
+        let site = Pc { at: r.link(3).bits }.site()
+        let called = site.op_byte() -% Op.Call as u8
+        let caller = Regs { at: r.link(2).bits }
+        if unlikely(called > 1 || caller.above(site.b() as u64 + 4).at != r.at) &&
+            (called != Op.New as u8 - Op.Call as u8 || site.c() == 0)
+        {
+            jump! { op_create_args<true> }
         }
-        r.set(i.a(), Value.int(n as i32))
-        go! {}
+        site.c() as u64
     }
+    if kind < COUNT {
+        vm.argc = n
+        jump! { op_arguments_object }
+    }
+    if kind == KEEP && unlikely(n > KEPT_ROOM) && n > callee_of(r).code.nparams as u64 + KEPT_ROOM {
+        vm.argc = n
+        jump! { op_keep_above }
+    }
+    r.set(i.a(), Value.int(n as i32))
+    go! {}
+}
+
+@op
+@noinline
+fn op_arguments_object() {
+    let kind = i.x()
+    let n = vm.argc
     let head = vm.arguments.heads[(kind != UNMAPPED) as usize]
-    if unlikely(kind == MAPPED || head == 0 || n > DIRECT) {
-        vm.argc = n
-        jump! { op_create_args_slow }
-    }
+    if unlikely(kind == MAPPED || head == 0 || n > DIRECT) { jump! { op_create_args_slow } }
     let units = units_after(BARE, n)
-    let Some(cell) = vm.heap.bump_run(units, units, head) else {
-        vm.argc = n
-        jump! { op_create_args_slow }
-    }
+    let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_args_slow } }
     arguments_write(vm, cell.to(), callee_of(r).value(), kind, n, 0)
     let to = Regs { at: cell.bits + BARE }
     cell.to<Object>().now().bf = to.at as usize
@@ -200,24 +217,33 @@ fn op_pass_arguments<const FAR: bool>() {
         jump! { op_pass_object }
     }
     let function: Gc<Function> = Gc.at(target.bits)
-    let cell = function.object.cell
     let n = kept.bits as u32 as u64
-    let f = Regs { at: r.at +% k.link(1).bits }.above(LINKS)
-    if unlikely(cell.kind != FUNCTION || cell.flags & CLASS_CTOR != 0 || stack_low(vm, f.above(n))) {
+    let c = Regs { at: r.at +% k.link(1).bits }
+    let f = c.above(LINKS)
+    if unlikely(kind_and_flags(function.to()) & CALLED != FUNCTION as u32) || stack_low(vm, f.above(n)) {
         jump! { op_pass_object }
     }
-    let (code, this) = (function.code, site.get(5))
-    if !FAR && unlikely(n > FEW || n < code.nparams as u64) { jump! { op_pass_arguments<true> } }
-    let from = kept_arguments(callee_of(r).code, r, n)
-    f.set(0, this)
-    if FAR { copy_values(from, f.above(1), n) } else { copy_few(from, f.above(1), n) }
-    if FAR && n < code.nparams as u64 { arguments_pad(f, n, code.nparams as u64) }
-    f.set_link(4, target)
-    f.set_link(3, Value { bits: pc.on(1).at })
-    f.set_link(2, Value { bits: r.at })
-    f.set_link(1, Value { bits: code.k.at })
+    c.set(0, target)
+    c.set(4, site.get(5))
+    let code = function.code
+    if !FAR && unlikely(n > KEPT_ROOM || n < code.nparams as u64) { jump! { op_pass_arguments<true> } }
+    if FAR {
+        copy_values(kept_arguments(callee_of(r).code, r, n), f.above(1), n)
+        arguments_fill(f, n, code.nparams as u64)
+    } else {
+        r.above(1).copy_words(f.above(1))
+    }
+    let (back, base, k) = (pc.on(1), r, code.k)
+    link_call(c, back, base, k)
     vm.argc = n
-    let (pc, r, k) = (code.start, f, code.k)
+    let (pc, r) = (code.start, f)
+    if pc.ins().op_byte() == Op.ThisSloppy as u8 {
+        let this = r.get(0)
+        if likely(this.bits & m == 0) && Gc<Cell>.at(this.bits).kind >= OBJECT {
+            let pc = pc.on(1)
+            go! {}
+        }
+    }
     go! {}
 }
 
