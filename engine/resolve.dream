@@ -2247,6 +2247,7 @@ impl Resolver {
             self.walk_super_call(x, slot, args)
             return
         }
+        if self.defers { self.now_called(callee) }
         self.walk_expr(callee)
         if optional { self.region_push() }
         if !optional && self.passes_arguments(callee, args) {
@@ -2254,8 +2255,32 @@ impl Resolver {
             self.walk_arguments_read(self.tree.item(args, 1), false, true)
             return
         }
-        self.walk_list(args)
+        for i in 0..self.tree.count(args) {
+            let x = self.tree.item(args, i)
+            if self.tree.what(x) is Function { func } {
+                self.tree.funcs[func.at as usize].called = true
+            }
+            self.walk_expr(x)
+        }
         if !optional && self.name_of(self.tree.bare(callee)) == EVAL { self.capture_everything(x) }
+    }
+
+    fn now_called(mut self, callee: Id) {
+        let Ident { name, .. } = self.tree.what(callee) else { return }
+        let b = BindingId { at: self.seen(name) }
+        let func = self.bindings[b.at as usize].func
+        if func.is_none() || self.tree.func(func).called || self.tree.func(func).known != 0 {
+            return
+        }
+        let home = self.home(b)
+        var f = self.now
+        while f != home {
+            if !self.func_of(f).called { return }
+            f = self.fns[f.at as usize].parent
+        }
+        self.tree.funcs[func.at as usize].called = true
+        let made = self.fn_of[func.at as usize]
+        if made.is_some() { self.fns[made.at as usize].waits = false }
     }
 
     fn args_written(mut self, x: Id) {
