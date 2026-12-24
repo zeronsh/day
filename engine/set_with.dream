@@ -1,10 +1,11 @@
 use calls.call
-use callback.require_callable
+use callback.{Callback, callback_idle, callback_open, require_callable}
 use collection.{
-    Walk, append, collection_new, copy_into, find, find_hashed, hash_again, put, remove, walk
+    Walk, append, collection_new, copy_into, drop_entry, find, find_hashed, grow, hash_again,
+    hash_of, index_in, insert, is_content, is_roomy, mask_of, slot_at, tag_of, put, remove, walk
 }
 use cursor.DONE
-use iterate.{is_quick, iterator_close, step_by}
+use iterate.{known, is_quick, iterator_close, step_by}
 use key.Key
 use layout.{Accessor, Collection, Gc, Link, Object, PROTO_CACHED, PROXY, SET, Thrown}
 use native.{arg, called, wrong_receiver}
@@ -139,12 +140,6 @@ fn holds(mut vm: Vm, set: Gc<Collection>, key: Value) -> bool
 }
 
 impl Other {
-    fn holds(self, mut vm: Vm, key: Value) -> bool
-        fails Thrown
-    {
-        if self.set.get() is Some(set) { return holds(mut vm, set, key)? }
-        call(mut vm, self.has, self.v, [key])?.truthy()
-    }
     fn keys(self, mut vm: Vm) -> Keys
         fails Thrown
     {
@@ -152,7 +147,8 @@ impl Other {
         let iter = call(mut vm, self.keys, self.v, [])?
         if !iter.is_object() { fail type_error(mut vm, "% is not an object", iter) }
         let next = vm.names.next
-        Keys { set: Link.none(), iter, next: vm.get(iter, next)? }
+        let next = vm.get(iter, next)?
+        Keys { set: Link.none(), iter, next: known(iter, next) }
     }
 }
 
@@ -197,25 +193,86 @@ fn set_like(mut vm: Vm, from: Gc<Collection>) -> Gc<Collection>
     set
 }
 
+@inline
+fn key_in(from: Gc<Collection>, at: u32) -> Value {
+    Value { bits: word_at(from.entries +% at as u64 *% 8) }
+}
+
 fn sift(
     mut vm: Vm,
     from: Gc<Collection>,
     against: Gc<Collection>,
     wanted: bool,
+    start: u32,
     into: Link<Collection>
-) -> bool
+) -> u32
     fails Thrown
 {
-    let table = from.held()
-    for at in table.first..table.used {
-        let key = Value { bits: word_at(from.entries +% at as u64 *% 8) }
+    let (used, keys) = (from.held().used, from.entries)
+    let (mask, shift) = (mask_of(against), against.shift % 64)
+    let (table, entries) = (against.table.bits, against.entries)
+    var at = start
+    while at < used {
+        let key = Value { bits: word_at(keys +% at as u64 *% 8) }
+        at += 1
+        if key == EMPTY { continue }
+        let is_told = is_content(key)
+        let h = if is_told { hash_again(key) } else { hash_of(key.bits) }
+        var is_in = false
+        if is_told {
+            is_in = find_hashed(mut vm, against, h, key)?.entry != 0
+        } else {
+            let tag = tag_of(h, mask)
+            var i = h >> shift
+            loop {
+                let slot = slot_at(table, i)
+                let index = index_in(slot, tag)
+                is_in = index < mask && word_at(entries +% index *% 8) == key.bits
+                if is_in || slot == 0 { break }
+                i = (i +% 1) & mask
+            }
+        }
+        if is_in != wanted {
+            if into.is_none() { return at - 1 }
+        } else if into.get() is Some(made) {
+            append(mut vm, made, h, key)?
+        }
+    }
+    used
+}
+
+fn sifted(mut vm: Vm, from: Gc<Collection>, against: Gc<Collection>, wanted: bool) -> Gc<Collection>
+    fails Thrown
+{
+    let first = from.held().first
+    let stop = sift(mut vm, from, against, wanted, first, Link.none())?
+    if stop >= from.held().used { return set_like(mut vm, from)? }
+    let made = set_blank(mut vm)?
+    for at in first..stop {
+        let key = key_in(from, at)
+        if key != EMPTY { append(mut vm, made, hash_again(key), key)? }
+    }
+    sift(mut vm, from, against, wanted, stop + 1, made.link())?
+    made
+}
+
+fn joined(mut vm: Vm, set: Gc<Collection>, other: Gc<Collection>, turning: bool) -> Gc<Collection>
+    fails Thrown
+{
+    let made = set_like(mut vm, set)?
+    for at in other.held().first..other.held().used {
+        let key = key_in(other, at)
         if key == EMPTY { continue }
         let h = hash_again(key)
-        if (find_hashed(mut vm, against, h, key)?.entry != 0) != wanted { continue }
-        let Some(made) = into.get() else { return true }
-        append(mut vm, made, h, key)?
+        let found = find_hashed(mut vm, made, h, key)?
+        if found.entry == 0 {
+            insert(mut vm, made, h, found.slot, key, EMPTY)?
+        } else if turning {
+            drop_entry(made, found)
+            if is_roomy(made) { grow(mut vm, made)? }
+        }
     }
-    false
+    made
 }
 
 pub fn set_with(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -228,14 +285,39 @@ pub fn set_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     if which == SET_SUBSET && !small || which == SET_SUPERSET && size < other.size { return FALSE }
     let both = which == SET_INTERSECTION || which == SET_DISJOINT
     let mine = which == SET_SUBSET || (both || less) && small
-    var made = set
-    if other.set.get() is Some(plain) && (mine || both || asks) {
-        if !asks { made = set_blank(mut vm)? }
+    if other.set.get() is Some(plain) && !(less && !small) {
+        if !both && !asks && !less {
+            return joined(mut vm, set, plain, which != SET_UNION)?.value()
+        }
         let (from, against) = if mine { (set, plain) } else { (plain, set) }
-        let into = if asks { Link.none() } else { made.link() }
-        let met = sift(mut vm, from, against, both, into)?
-        return if asks { Value.bool(!met) } else { made.value() }
+        if !asks { return sifted(mut vm, from, against, both)?.value() }
+        let wanted = which != SET_DISJOINT
+        let stop = sift(mut vm, from, against, wanted, from.held().first, Link.none())?
+        return Value.bool(stop >= from.held().used)
     }
+    let by = if mine {
+        callback_open(mut vm, other.has, other.v, 1)?
+    } else {
+        callback_idle(vm)
+    }
+    let out = try asked_with(mut vm, which, set, other, by, both, mine)
+    by.close(mut vm)
+    out?
+}
+
+fn asked_with(
+    mut vm: Vm,
+    which: u8,
+    set: Gc<Collection>,
+    other: Other,
+    by: Callback,
+    both: bool,
+    mine: bool
+) -> Value
+    fails Thrown
+{
+    let (less, asks) = (which == SET_DIFFERENCE, which >= SET_SUBSET)
+    var made = set
     if less && mine { made = set_like(mut vm, set)? }
     var keys = if mine { over(mut vm, made)? } else { other.keys(mut vm)? }
     if both && !asks {
@@ -247,7 +329,7 @@ pub fn set_with(mut vm: Vm, this: Value, args: [Value]) -> Value
         let key = keys.next_key(mut vm)?
         if key == DONE { return if asks { TRUE } else { made.value() } }
         let held = if mine {
-            other.holds(mut vm, key)?
+            by.one(mut vm, key)?.truthy()
         } else {
             less || which != SET_UNION && holds(mut vm, set, key)?
         }
