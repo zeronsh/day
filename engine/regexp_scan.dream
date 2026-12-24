@@ -1,6 +1,7 @@
 use platform.on_arm
-use regexp_code.{TEXT_WORDS, PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
+use regexp_code.{TEXT_WORDS, PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, Words, high_half, low_half}
 use near.ahead
+use raw.load_lanes
 use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
@@ -17,36 +18,28 @@ pub fn unit_at<const W: usize>(text: [u8], p: usize) -> u32
 }
 
 @inline
-pub fn in_low(code: [u64], x: usize, c: u32) -> bool
-    requires x <= 0xffff_ffff
-{
-    code[x + (c / 64) as usize] >> (c % 64) & 1 != 0
+pub fn in_low(set: Words, c: u32) -> bool {
+    set.word((c / 64) as usize) >> (c % 64) & 1 != 0
 }
 
 @inline
-fn half_word(code: [u64], x: usize, n: u32) -> u32
-    requires x <= 0x1_ffff_ffff
-{
-    (code[x + (n / 4) as usize] >> (n % 4 * 16)) as u32 & 0xffff
+fn half_word(set: Words, n: u32) -> u32 {
+    (set.word((n / 4) as usize) >> (n % 4 * 16)) as u32 & 0xffff
 }
 
 @inline
-fn whole_word(code: [u64], x: usize, n: u32) -> u32
-    requires x <= 0x1_ffff_ffff
-{
-    (code[x + (n / 2) as usize] >> (n % 2 * 32)) as u32
+fn whole_word(set: Words, n: u32) -> u32 {
+    (set.word((n / 2) as usize) >> (n % 2 * 32)) as u32
 }
 
 @noinline
-pub fn in_wide(code: [u64], x: usize, c: u32) -> bool
-    requires x <= 0xffff_ffff
-{
-    let head = code[x + 4]
+pub fn in_wide(set: Words, c: u32) -> bool {
+    let head = set.word(4)
     if head & WIDE_BIT == 0 { return false }
-    let table = x + SET_WORDS
+    let table = set.on(SET_WORDS)
     if head & PAGED != 0 {
-        let page = (code[table + (c / 2048 % 32) as usize] >> (c / 256 % 8 * 8) & 255) as usize
-        return code[table + PAGE_WORDS + page * 4 + (c / 64 % 4) as usize] >> (c % 64) & 1 != 0
+        let page = (table.word((c / 2048 % 32) as usize) >> (c / 256 % 8 * 8) & 255) as usize
+        return table.word(PAGE_WORDS + page * 4 + (c / 64 % 4) as usize) >> (c % 64) & 1 != 0
     }
     var (low, high) = (0u32, (head >> 16) as u32 & 0xffff)
     while low < high
@@ -54,33 +47,29 @@ pub fn in_wide(code: [u64], x: usize, c: u32) -> bool
         decreases high - low
     {
         let middle = (low + high) / 2
-        if half_word(code, table, middle) <= c { low = middle + 1 } else { high = middle }
+        if half_word(table, middle) <= c { low = middle + 1 } else { high = middle }
     }
     low % 2 == 1
 }
 
 @inline
-pub fn in_set(code: [u64], x: usize, c: u32) -> bool
-    requires x <= 0xffff_ffff
-{
-    if c < 256 { in_low(code, x, c) } else { in_wide(code, x, c) }
+pub fn in_set(set: Words, c: u32) -> bool {
+    if c < 256 { in_low(set, c) } else { in_wide(set, c) }
 }
 
 @noinline
-pub fn in_points(code: [u64], x: usize, c: u32) -> bool
-    requires x <= 0xffff_ffff
-{
-    if c < 0x1_0000 { return in_set(code, x, c) }
-    let head = code[x + 4]
+pub fn in_points(set: Words, c: u32) -> bool {
+    if c < 0x1_0000 { return in_set(set, c) }
+    let head = set.word(4)
     let count = (head >> 16) as usize % 0x1_0000
     let edges = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 3) / 4 }
-    let table = x + SET_WORDS + edges
+    let table = set.on(SET_WORDS + edges)
     var (low, high) = (0u32, (head >> 32) as u32)
     while low < high
         decreases high - low
     {
         let middle = low + (high - low) / 2
-        if whole_word(code, table, middle) <= c { low = middle + 1 } else { high = middle }
+        if whole_word(table, middle) <= c { low = middle + 1 } else { high = middle }
     }
     low % 2 == 1
 }
@@ -151,17 +140,13 @@ pub macro lanes_at(input: Tokens) -> Code {
 }
 
 @inline
-pub fn members_of(v: Simd<u8, 16>, code: [u64], x: usize) -> u32
-    requires x <= 0xffff_ffff
-{
-    Table.of(code, x).members(v)
+pub fn members_of(v: Simd<u8, 16>, set: Words) -> u32 {
+    Table.of(set).members(v)
 }
 
 @inline
-pub fn others_of(v: Simd<u8, 16>, code: [u64], x: usize) -> u32
-    requires x <= 0xffff_ffff
-{
-    Table.of(code, x).others(v)
+pub fn others_of(v: Simd<u8, 16>, set: Words) -> u32 {
+    Table.of(set).others(v)
 }
 
 pub macro alike(input: Tokens) -> Code {
@@ -198,13 +183,8 @@ impl Table {
         }
     }
     @inline
-    pub fn of(code: [u64], x: usize) -> Table
-        requires x <= 0xffff_ffff
-    {
-        let words = code[x..x + 4]
-        let low: Simd<u64, 2> = Simd.load(words[..2])
-        let high: Simd<u64, 2> = Simd.load(words[2..])
-        Table { low: low.view_as(), high: high.view_as() }
+    pub fn of(set: Words) -> Table {
+        Table { low: load_lanes<u8, 16>(set.at), high: load_lanes<u8, 16>(set.on(2).at) }
     }
     @inline
     pub fn others(self, v: Simd<u8, 16>) -> u32 {
@@ -259,16 +239,16 @@ fn low_ones(n: usize) -> u64
 }
 
 @noinline
-pub fn members_word(text: [u8], from: usize, code: [u64], x: usize) -> u64
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn members_word(text: [u8], from: usize, set: Words) -> u64
+    requires from <= text.len
 {
     if text.len - from >= WORD {
-        let table = Table.of(code, x).double()
+        let table = Table.of(set).double()
         let low = table.others(Simd.load(text[from..from + 32])).mask()
         let high = table.others(Simd.load(text[from + 32..from + WORD])).mask()
         return ~(low as u64 | (high as u64) << 32)
     }
-    let table = Table.of(code, x)
+    let table = Table.of(set)
     tail_word(text, from, |v| table.members(v))
 }
 
@@ -304,21 +284,20 @@ pub struct Swept {
 pub fn sweep<const K: usize>(
     text: [u8],
     from: Swept,
-    code: [u64],
-    x: usize,
+    set: Words,
     more: u64,
     mut spans: [u64]
 ) -> Swept
-    requires from.p <= text.len && from.n <= spans.len && x <= 0xffff_0000
+    requires from.p <= text.len && from.n <= spans.len
     ensures result.p <= text.len && result.n <= spans.len
 {
     let table = if K == MEMBERS || K == EDGES {
-        Table.of(code, x).double()
+        Table.of(set).double()
     } else {
         DoubleTable.none()
     }
-    let pair = if K == PAIRS { pair_of! { code, x } } else { Pair {} }
-    let letter = if K == LETTERS { code[x + 1] as u8 } else { pair.first as u8 }
+    let pair = if K == PAIRS { pair_of! { set } } else { Pair {} }
+    let letter = if K == LETTERS { set.word(1) as u8 } else { pair.first as u8 }
     let first: Simd<u8, 32> = Simd.splat(letter)
     let second: Simd<u8, 32> = Simd.splat(pair.second as u8)
     let blind: Simd<u8, 32> = Simd.splat(pair.first_mask as u8)
@@ -462,13 +441,13 @@ fn skip_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
 }
 
 @noinline
-pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn find_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var p = from
     let far = p +| BLOCK
-    let table = Table.of(code, x)
+    let table = Table.of(set)
     while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
@@ -477,18 +456,18 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usiz
         let mask = if WANT == 1 { table.members(v) } else { table.others(v) }
         if mask != 0 { return start_of(text, p, mask) }
         p += min(LANES, text.len - p)
-        if p == far { p = skip_set<WANT>(text, p, code, x) }
+        if p == far { p = skip_set<WANT>(text, p, set) }
     }
     text.len
 }
 
 @noinline
-fn skip_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+fn skip_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var p = from
-    let table = Table.of(code, x).double()
+    let table = Table.of(set).double()
     while text.len - p >= 64
         invariant from <= p && p <= text.len
         decreases text.len - p
@@ -505,19 +484,19 @@ fn skip_set<const WANT: usize>(text: [u8], from: usize, code: [u64], x: usize) -
 }
 
 @noinline
-pub fn find_set_wide(text: [u8], from: usize, code: [u64], x: usize, want: bool) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var p = from
-    let table = Table.of(code, x)
-    let head = code[x + 4]
+    let table = Table.of(set)
+    let head = set.word(4)
     let flip = if want { 0u32 } else { 0x5555 }
     let count = (head >> 16) as u32 & 0xffff
     let exact = head & PAGED == 0 && count <= 2
     let above = head & WIDE_BIT != 0 || !want
-    let low = if exact && count > 0 { half_word(code, x + SET_WORDS, 0) } else { 0 }
-    let end = if exact && count == 2 { half_word(code, x + SET_WORDS, 1) } else { 0 }
+    let low = if exact && count > 0 { half_word(set.on(SET_WORDS), 0) } else { 0 }
+    let end = if exact && count == 2 { half_word(set.on(SET_WORDS), 1) } else { 0 }
     let size = if exact && count > 0 { end -% low } else { 0 }
     while text.len - p >= 2
         invariant from <= p && p <= text.len
@@ -549,7 +528,7 @@ pub fn find_set_wide(text: [u8], from: usize, code: [u64], x: usize, want: bool)
             decreases text.len - p
         {
             let unit = unit_at<2>(text, p)
-            if in_set(code, x, unit) == want { return p }
+            if in_set(set, unit) == want { return p }
             p += 2
             if unit < 256 || text.len - p < 2 { break }
         }
@@ -558,19 +537,13 @@ pub fn find_set_wide(text: [u8], from: usize, code: [u64], x: usize, want: bool)
 }
 
 @noinline
-pub fn find_back<const W: usize>(
-    text: [u8],
-    from: usize,
-    low: usize,
-    code: [u64],
-    x: usize
-) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn find_back<const W: usize>(text: [u8], from: usize, low: usize, set: Words) -> usize
+    requires from <= text.len
     ensures result <= text.len
     ensures result < from || result == text.len
 {
-    let table = Table.of(code, x)
-    let wide = code[x + 4] & WIDE_BIT != 0
+    let table = Table.of(set)
+    let wide = set.word(4) & WIDE_BIT != 0
     var p = from
     while p > low && p >= LANES
         invariant p <= from
@@ -597,42 +570,31 @@ pub fn find_back<const W: usize>(
         p -= max(W, 1)
         if text.len - p >= W {
             let unit = unit_at<W>(text, p)
-            if if unit < 256 { in_low(code, x, unit) } else { wide } { return p }
+            if if unit < 256 { in_low(set, unit) } else { wide } { return p }
         }
     }
     text.len
 }
 
 @inline
-pub fn find<const W: usize, const WANT: usize>(
-    text: [u8],
-    from: usize,
-    code: [u64],
-    x: usize
-) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn find<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if W == 1 { return find_set<WANT>(text, from, code, x) }
+    if W == 1 { return find_set<WANT>(text, from, set) }
     if text.len - from < 2 { return text.len }
-    if in_set(code, x, unit_at<2>(text, from)) == (WANT == 1) { return from }
-    find_set_wide(text, from + 2, code, x, WANT == 1)
+    if in_set(set, unit_at<2>(text, from)) == (WANT == 1) { return from }
+    find_set_wide(text, from + 2, set, WANT == 1)
 }
 
 @noinline
-pub fn find_last_run<const W: usize>(
-    text: [u8],
-    from: usize,
-    end: usize,
-    code: [u64],
-    x: usize
-) -> usize
-    requires from <= end && end <= text.len && x <= 0xffff_ffff
+pub fn find_last_run<const W: usize>(text: [u8], from: usize, end: usize, set: Words) -> usize
+    requires from <= end && end <= text.len
     ensures from <= result && result <= end
 {
     var q = end
     if W == 1 {
-        let table = Table.of(code, x)
+        let table = Table.of(set)
         while q - from >= LANES
             invariant from <= q && q <= end
             decreases q - from
@@ -649,7 +611,7 @@ pub fn find_last_run<const W: usize>(
         invariant from <= q && q <= end
         decreases q - from
     {
-        if !in_set(code, x, unit_at<W>(text[..q], q - max(W, 1))) { return q }
+        if !in_set(set, unit_at<W>(text[..q], q - max(W, 1))) { return q }
         q -= max(W, 1)
     }
     q
@@ -669,8 +631,8 @@ pub struct Pair {
 pub macro pair_of(input: Tokens) -> Code {
     let parts = input.parts(",")
     quote {
-        let words = $(parts[0])[$(parts[1])..$(parts[1]) + 3]
-        let (offsets, units, last) = (words[0], words[1], low_half(words[2]))
+        let words = $(parts[0])
+        let (offsets, units, last) = (words.word(0), words.word(1), low_half(words.word(2)))
         Pair {
             a: min(low_half(offsets), last)
             b: min(high_half(offsets), last)
@@ -683,18 +645,16 @@ pub macro pair_of(input: Tokens) -> Code {
     }
 }
 
-pub fn pair_at(code: [u64], x: usize) -> Pair
-    requires x <= 0xffff_ffff
-{
-    pair_of! { code, x }
+pub fn pair_at(set: Words) -> Pair {
+    pair_of! { set }
 }
 
 @noinline
-pub fn find_pair<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn find_pair<const W: usize>(text: [u8], from: usize, set: Words) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    let pair = pair_of! { code, x }
+    let pair = pair_of! { set }
     let (first, second) = (splat<W>(pair.first), splat<W>(pair.second))
     let (blind, dull) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
     var p = from
@@ -710,7 +670,7 @@ pub fn find_pair<const W: usize>(text: [u8], from: usize, code: [u64], x: usize)
             return if text.len - q > pair.last { q } else { text.len }
         }
         p += min(LANES, text.len - p)
-        if p == far { p = skip_pairs<W>(text, p, code, x) }
+        if p == far { p = skip_pairs<W>(text, p, set) }
     }
     text.len
 }
@@ -726,13 +686,12 @@ fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -
 }
 
 @noinline
-pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize?
-    requires from <= text.len && x <= 0xffff_ffff
+pub fn find_text<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
+    requires from <= text.len
     ensures result is Some(p) implies p <= text.len
 {
-    if x > 0xffff_0000 { return None }
-    let pair = pair_of! { code, x }
-    let n = low_half(code[x + 3])
+    let pair = pair_of! { set }
+    let n = low_half(set.word(3))
     let first: Simd<u8, 32> = splat<W>(pair.first).join(splat<W>(pair.first))
     let second: Simd<u8, 32> = splat<W>(pair.second).join(splat<W>(pair.second))
     let blind: Simd<u8, 32> = splat<W>(pair.first_mask).join(splat<W>(pair.first_mask))
@@ -756,7 +715,7 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize)
             while left != 0 {
                 let q = p + min(left.trailing_zeros() as usize, text.len - p)
                 if text.len - q < n { return None }
-                if n <= 2 * W || same_text(text, q, n, code, x + TEXT_WORDS) { return Some(q) }
+                if n <= 2 * W || same_text(text, q, n, set.on(TEXT_WORDS)) { return Some(q) }
                 left &= left -% 1
             }
         }
@@ -767,9 +726,9 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize)
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        p = find_pair<W>(text, p, code, x)
+        p = find_pair<W>(text, p, set)
         if text.len - p < n || p >= text.len { return None }
-        if n <= 2 * W || same_text(text, p, n, code, x + TEXT_WORDS) { return Some(p) }
+        if n <= 2 * W || same_text(text, p, n, set.on(TEXT_WORDS)) { return Some(p) }
         if text.len - p < W { return None }
         p += max(W, 1)
     }
@@ -777,11 +736,11 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize)
 }
 
 @noinline
-fn skip_pairs<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize
-    requires from <= text.len && x <= 0xffff_ffff
+fn skip_pairs<const W: usize>(text: [u8], from: usize, set: Words) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    let pair = pair_of! { code, x }
+    let pair = pair_of! { set }
     if text.len - from < pair.last { return from }
     var p = from
     let end = text.len - pair.last
@@ -804,12 +763,12 @@ fn skip_pairs<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) ->
 }
 
 @noinline
-pub fn find_three(text: [u8], from: usize, code: [u64], x: usize, y: usize, z: usize) -> usize
-    requires from <= text.len && x <= 0xffff_ffff && y <= 0xffff_ffff && z <= 0xffff_ffff - 4
+pub fn find_three(text: [u8], from: usize, sets: Words) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    let gap = if code[z + 4] == 1 { 1usize } else { 2 }
-    let (one, two, three) = (Table.of(code, x), Table.of(code, y), Table.of(code, z))
+    let gap = if sets.word(12) == 1 { 1usize } else { 2 }
+    let (one, two, three) = (Table.of(sets), Table.of(sets.on(4)), Table.of(sets.on(8)))
     var p = from
     while text.len - p > gap
         invariant from <= p && p <= text.len
@@ -828,8 +787,8 @@ pub fn find_three(text: [u8], from: usize, code: [u64], x: usize, y: usize, z: u
 }
 
 @inline
-pub fn same_text(text: [u8], p: usize, n: usize, code: [u64], x: usize) -> bool
-    requires p <= text.len && n <= text.len - p && x <= 0xffff_ffff && n <= 0xffff_ffff
+pub fn same_text(text: [u8], p: usize, n: usize, words: Words) -> bool
+    requires p <= text.len && n <= text.len - p && n <= 0xffff_ffff
 {
     if n < 8 {
         let v = if n >= 4 {
@@ -839,15 +798,15 @@ pub fn same_text(text: [u8], p: usize, n: usize, code: [u64], x: usize) -> bool
         } else {
             return true
         }
-        return v | code[x + 1] == code[x]
+        return v | words.word(1) == words.word(0)
     }
-    let words = (n - 1) / 8
-    for k in 0..words
-        invariant words * 8 <= n - 1
+    let many = (n - 1) / 8
+    for k in 0..many
+        invariant many * 8 <= n - 1
     {
-        if text.read<u64>(p + k * 8) | code[x + words + 1 + k] != code[x + k] { return false }
+        if text.read<u64>(p + k * 8) | words.word(many + 1 + k) != words.word(k) { return false }
     }
-    text.read<u64>(p + n - 8) | code[x + words * 2 + 1] == code[x + words]
+    text.read<u64>(p + n - 8) | words.word(many * 2 + 1) == words.word(many)
 }
 
 @inline

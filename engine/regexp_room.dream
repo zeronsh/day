@@ -3,11 +3,13 @@ use platform.{
     addresses, memory_renew, page_size, pages_clear, pages_commit, pages_give_back, pages_reserve,
     pages_unmap
 }
+use regexp_code.REGISTERS
 use regexp_match.State
 use space.Row
 use raw.{bytes_of_units, held_at, items_at, room_at}
 
-const HEAD: usize = 12
+const HEAD: usize = REGISTERS / 8 + 2
+const SPARE: usize = 16
 const KEPT: usize = 512 << 10
 const MOST: usize = 32 << 20
 const SHARE: usize = 48
@@ -45,7 +47,10 @@ impl Room {
     }
     @inline
     fn size(self) -> usize { Row<usize>.over(self.at, 1).get(0) }
-    fn resize(self, size: usize) { Row<usize>.over(self.at, 1).put(0, size) }
+    fn resize(self, size: usize) {
+        Row<usize>.over(self.at, 1).put(0, size)
+        if self.is_open() { self.state().limit = (self.at + (size -| SPARE) * 8) as u64 }
+    }
     fn most(self) -> usize { Row<usize>.over(self.at, 2).get(1) }
     @noinline
     pub fn hold(self, bytes: usize) {

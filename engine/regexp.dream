@@ -6,7 +6,7 @@ use regexp_code.{
     MOST_TEXT, Program, UNSET, high_half, low_half
 }
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_match.{Here, STARTS, State, enter, launch}
+use regexp_match.{Here, STARTS, State, enter, follow_on}
 use regexp_parse.{
     GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
 }
@@ -37,17 +37,8 @@ pub trait Patterns {
     fn stop(mut self) -> bool
 }
 
-@inline
 @noinline
-pub fn begin<P: Patterns>(
-    how: u64,
-    re: P,
-    _pc: usize,
-    h: Here,
-    mut k: [u64],
-    top: usize,
-    mut s: State
-) -> Found {
+pub fn begin<P: Patterns>(how: u64, re: P, mut s: State, h: Here) -> Found {
     let Some(program) = re.program((how % 4) as u8) else { return Found.wanting((how % 4) as u8) }
     let wide = how & WIDE as u64 != 0
     let text = h.text
@@ -60,14 +51,14 @@ pub fn begin<P: Patterns>(
     let tired = traits.marks & (SPENT | UNLIMITED) == SPENT
     s.fuel = if tired { FUEL_AGAIN } else { FUEL }
     s.memo = Row.over(0, 0)
-    become enter(how, program, 0, Here { text, p: at }, mut k, top, mut s)
+    become enter(how, program, mut s, Here { text, p: at })
 }
 
 @inline
 pub fn begin_in<P: Patterns>(room: Room, re: P, text: [u8], start: usize, how: u8) -> Found {
     if !room.is_open() { return CLOSED }
     if start > text.len { return MISS }
-    begin(how as u64, re, 0, Here { text, p: start }, mut room.stack(), 0, mut room.state())
+    begin(how as u64, re, mut room.state(), Here { text, p: start })
 }
 
 pub fn search<P: Patterns>(room: Room, mut re: P, text: [u8], start: usize, how: u8) -> Found {
@@ -120,19 +111,18 @@ pub fn captured(room: Room, found: Found, group: usize, wide: bool) -> (usize, u
 fn direct(program: Program, text: [u8], at: usize) -> Found
     requires at <= text.len
 {
-    let code = program.code
-    let x = program.operand()
+    let set = program.data()
     if program.is_direct(Text) {
         if program.is_letter() {
-            let p = find_unit<1>(text, at, code[x + 1] as u32 & 0xff)
+            let p = find_unit<1>(text, at, set.word(1) as u32 & 0xff)
             return if p < text.len { Found.span(p, p + 1) } else { MISS }
         }
-        let p = find_text<1>(text, at, code, x) else { return MISS }
-        return Found.span(p, p + low_half(code[x + 3]))
+        let p = find_text<1>(text, at, set) else { return MISS }
+        return Found.span(p, p + low_half(set.word(3)))
     }
-    let p = find<1, 1>(text, at, code, x)
+    let p = find<1, 1>(text, at, set)
     if p >= text.len { return MISS }
-    Found.span(p, if program.is_direct(Unit) { p + 1 } else { find<1, 0>(text, p, code, x) })
+    Found.span(p, if program.is_direct(Unit) { p + 1 } else { find<1, 0>(text, p, set) })
 }
 
 @cold
@@ -160,10 +150,7 @@ fn follow<P: Patterns>(
         } else {
             return found
         }
-        let Some(program) = re.program(how % 8) else { return BROKEN }
-        let (pc, p, top) = (room.state().pc, room.state().p, room.state().top)
-        if p > text.len { return BROKEN }
-        found = launch(program.code, pc, Here { text, p }, mut room.stack(), top, mut room.state())
+        found = follow_on(text, mut room.state())
     }
 }
 
@@ -188,7 +175,7 @@ fn again<P: Patterns>(room: Room, mut re: P, text: [u8], how: u8) -> Found
         room.state().fuel = PORTION
         room.state().memo = kept
         let h = Here { text, p: at }
-        found = enter(how as u64, program, 0, h, mut room.stack(), 0, mut room.state())
+        found = enter(how as u64, program, mut room.state(), h)
         if found == CROWDED && !room.grow() { return BROKEN }
     }
     found = follow(room, mut re, text, chosen, true, found)

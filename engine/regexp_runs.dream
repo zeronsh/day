@@ -1,4 +1,4 @@
-use regexp_code.{Program, TEXT_WORDS}
+use regexp_code.{Program, TEXT_WORDS, Words, low_half}
 use regexp_scan.{
     EDGES, LETTERS, MEMBERS, PAIRS, Swept, Table, equals_word, members_word, pair_at, pairs_word,
     put_hits, same_text, sweep
@@ -16,15 +16,14 @@ pub enum Shape { Letter, Unit, Run, Words }
 
 pub struct Runs {
     text: [u8]
-    code: [u64]
-    x: usize
+    set: Words
     shape: Shape
     len: usize
     next: usize
     inside: u64 = 0
     open: u64 = SHUT
     free: usize = 0
-    invariant next <= text.len && x <= 0xffff_0000 && len <= 0xffff_ffff
+    invariant next <= text.len && len <= 0xffff_ffff
 }
 
 @inline
@@ -33,8 +32,8 @@ pub fn ends_of(span: u64) -> (usize, usize) { (span as u32 as usize, (span >> 32
 impl Runs {
     @noinline
     pub fn over(text: [u8], program: Program, from: usize) -> Runs? from (text, program) {
-        let (code, x) = (program.code, program.operand())
-        if from > text.len || text.len > 0x7fff_ffff || x > 0xffff_0000 { return None }
+        let set = program.data()
+        if from > text.len || text.len > 0x7fff_ffff { return None }
         var len = 1usize
         let shape = if program.is_direct(Unit) {
             Shape.Unit
@@ -43,12 +42,12 @@ impl Runs {
         } else if program.is_letter() {
             Shape.Letter
         } else if program.is_direct(Text) {
-            len = code[x + 3] as u32 as usize
+            len = low_half(set.word(3))
             Shape.Words
         } else {
             return None
         }
-        Some(Runs { text, code, x, shape, len, next: from })
+        Some(Runs { text, set, shape, len, next: from })
     }
     @inline
     pub fn is_units(self) -> bool { self.shape == Unit }
@@ -58,7 +57,7 @@ impl Runs {
         while p < text.len
             decreases text.len -| p
         {
-            count +%= members_word(text, p, self.code, self.x).count_ones() as usize
+            count +%= members_word(text, p, self.set).count_ones() as usize
             p += min(text.len - p, WORD)
         }
         count
@@ -71,7 +70,7 @@ impl Runs {
         n: usize
     ) -> (usize, usize) {
         let text = self.text
-        let table = Table.of(self.code, self.x)
+        let table = Table.of(self.set)
         let spare = 2 * WINDOW + n *% WINDOW
         var (p, at, last) = (self.next, start, self.next)
         while text.len - p >= 2 * WINDOW && to.len -| at >= spare
@@ -120,22 +119,22 @@ impl Runs {
     fn swept(mut self, mut spans: [u64]) -> usize
         ensures result <= spans.len
     {
-        let (text, code, x) = (self.text, self.code, self.x)
+        let (text, set) = (self.text, self.set)
         let from = Swept { p: self.next, n: 0, inside: self.inside }
         let more = (self.len as u64) << 32
         let s = match self.shape {
-            Words => sweep<PAIRS>(text, from, code, x, more, mut spans)
-            Letter => sweep<LETTERS>(text, from, code, x, more, mut spans)
-            Unit => sweep<MEMBERS>(text, from, code, x, more, mut spans)
-            Run => sweep<EDGES>(text, from, code, x, more, mut spans)
+            Words => sweep<PAIRS>(text, from, set, more, mut spans)
+            Letter => sweep<LETTERS>(text, from, set, more, mut spans)
+            Unit => sweep<MEMBERS>(text, from, set, more, mut spans)
+            Run => sweep<EDGES>(text, from, set, more, mut spans)
         }
         self.next = s.p
         self.inside = s.inside
         if spans.len - s.n < WORD || text.len == s.p { return s.n }
         var word = match self.shape {
-            Words => pairs_word(text, s.p, pair_at(code, x))
-            Letter => equals_word(text, s.p, code[x + 1] as u8, 0)
-            _ => members_word(text, s.p, code, x)
+            Words => pairs_word(text, s.p, pair_at(set))
+            Letter => equals_word(text, s.p, set.word(1) as u8, 0)
+            _ => members_word(text, s.p, set)
         }
         self.next = s.p + min(text.len - s.p, WORD)
         if self.shape == Run {
@@ -155,9 +154,7 @@ impl Runs {
         {
             let (from, end) = ends_of(spans[i])
             if from < self.free || from > end || end > self.text.len { continue }
-            if self.len != 2 &&
-                !same_text(self.text, from, end - from, self.code, self.x + TEXT_WORDS)
-            {
+            if self.len != 2 && !same_text(self.text, from, end - from, self.set.on(TEXT_WORDS)) {
                 continue
             }
             self.free = end
@@ -193,8 +190,7 @@ impl Runs {
     pub fn again(self) -> Runs from self {
         Runs {
             text: self.text
-            code: self.code
-            x: self.x
+            set: self.set
             shape: self.shape
             len: self.len
             next: self.next
@@ -222,10 +218,10 @@ impl Runs {
 pub fn short_runs(text: [u8], program: Program) -> (u64, bool)?
     requires text.len <= WORD
 {
-    let x = program.operand()
+    let set = program.data()
     if program.is_letter() {
-        return Some((equals_word(text, 0, program.code[x + 1] as u8, 0), false))
+        return Some((equals_word(text, 0, set.word(1) as u8, 0), false))
     }
     if program.is_direct(Text) || program.is_direct(None) { return None }
-    Some((members_word(text, 0, program.code, x), program.is_direct(Run)))
+    Some((members_word(text, 0, set), program.is_direct(Run)))
 }

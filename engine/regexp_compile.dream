@@ -2,7 +2,8 @@ use bounds.Bounds
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op,
     PAGED, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
-    RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, both, ins
+    RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS,
+    apart, both, ins, register
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -30,6 +31,7 @@ const HIGH: u8 = 2
 const NOWHERE: u8 = 3
 const ONLY_AIM: u8 = 4
 const WIDENS: u8 = 8
+const OPENS: u8 = 16
 const DATA: u32 = 0x4000_0000
 const RESTORE: u32 = 0x8000_0000
 
@@ -173,6 +175,7 @@ struct Follow {
 }
 
 struct Fixup {
+    from: u32
     word: u32
     field: u8
     target: u32
@@ -212,6 +215,7 @@ struct Builder {
     kept: Vec<(u32, u32)> = []
     labels: Vec<u32> = []
     fixups: Vec<Fixup> = []
+    from: u32 = 0
     counts: Vec<u32> = []
     regs: u32
     restored: (u32, u32) = (NONE, 0)
@@ -493,9 +497,15 @@ impl Builder {
         if how & ONLY_AIM == 0 {
             self.code.push(value + if self.wide && how & WIDENS != 0 { 1 } else { 0 })
         }
+        if how & OPENS != 0 { self.from = self.code.len as u32 }
         let field = how % 4
         if field != NOWHERE {
-            self.fixups.push(Fixup { word: self.code.len as u32 -| 1, field, target })
+            self.fixups.push(Fixup {
+                from: self.from
+                word: self.code.len as u32 -| 1
+                field
+                target
+            })
         }
     }
     @inline
@@ -508,25 +518,25 @@ impl Builder {
     fn op(mut self, op: Op, a: u32, b: u32)
         needs Alloc
     {
-        self.put(ins(op, a, b), NOWHERE, 0)
+        self.put(ins(op, a, b), NOWHERE | OPENS, 0)
     }
     @inline
     fn wide_op(mut self, op: Op, a: u32, b: u32)
         needs Alloc
     {
-        self.put(ins(op, a, b), NOWHERE | WIDENS, 0)
+        self.put(ins(op, a, b), NOWHERE | WIDENS | OPENS, 0)
     }
     @inline
     fn op_to(mut self, op: Op, a: u32, target: u32)
         needs Alloc
     {
-        self.put(ins(op, a, 0), HIGH, target)
+        self.put(ins(op, a, 0), HIGH | OPENS, target)
     }
     @inline
     fn wide_op_to(mut self, op: Op, a: u32, target: u32)
         needs Alloc
     {
-        self.put(ins(op, a, 0), HIGH | WIDENS, target)
+        self.put(ins(op, a, 0), HIGH | WIDENS | OPENS, target)
     }
     @inline
     fn aim(mut self, field: u8, target: u32)
@@ -662,13 +672,13 @@ impl Builder {
     {
         if found.unit != NONE { return self.wide_op(op, a, found.unit) }
         if found.any { return self.shifted(op, 4, a, 0) }
-        self.put(ins(op, a, 0) + 2, HIGH | WIDENS, found.data)
+        self.put(ins(op, a, 0) + 2, HIGH | WIDENS | OPENS, found.data)
     }
     @cold
     fn shifted(mut self, op: Op, by: u64, a: u32, b: u32)
         needs Alloc
     {
-        self.put(ins(op, a, b) + by, NOWHERE | WIDENS, 0)
+        self.put(ins(op, a, b) + by, NOWHERE | WIDENS | OPENS, 0)
     }
     @cold
     fn packed(self, units: [u32], from: usize, shift: u32) -> u64 {
@@ -774,8 +784,8 @@ impl Builder {
     fn capture(mut self, r: u32)
         needs Alloc
     {
-        if self.straight { return self.op(Op.Straight, r, 0) }
-        self.op(Op.Capture, r, 0)
+        if self.straight { return self.op(Op.Straight, register(r), 0) }
+        self.op(Op.Capture, register(r), 0)
         self.restore(r, 1)
     }
     @cold
@@ -855,13 +865,13 @@ impl Builder {
             Reference => {
                 let groups = self.tree.part(node).to_vec()
                 if groups is [g] && !node.is(FOLD) && !self.tree.unicode && !back {
-                    return self.op(Op.Same, g * 2, 0)
+                    return self.op(Op.Same, register(g * 2), 0)
                 }
                 let flags = if node.is(FOLD) { REFER_FOLDED } else { 0 } |
                     if self.tree.unicode { REFER_POINTS } else { 0 } |
                     if back { REFER_BEHIND } else { 0 }
                 self.op(Op.Reference, flags, groups.len as u32)
-                for g in groups { self.word(g as u64) }
+                for g in groups { self.word(register(g * 2) as u64) }
             }
         }
     }
@@ -1086,7 +1096,7 @@ impl Builder {
         needs Alloc
     {
         let (from, end) = (node.group as u32 * 2, node.groups_end as u32 * 2)
-        self.op(Op.Save, from, 0)
+        self.op(Op.Save, register(from), 0)
         self.restore(from, end - from)
         self.word(both(end - from, if clears { 1 } else { 0 }))
     }
@@ -1106,7 +1116,7 @@ impl Builder {
         if id == NONE { return }
         let counted = self.counter != NONE
         self.op(Op.Memo, if counted { 1 } else { 0 }, id)
-        self.word(if counted { both(self.counter, self.count_most - 1) } else { 0 })
+        self.word(if counted { both(register(self.counter), self.count_most - 1) } else { 0 })
         self.op(Op.MemoFailed, 0, 0)
     }
     @cold
@@ -1126,7 +1136,7 @@ impl Builder {
         if id == NONE { return }
         let class = self.class_of(node.from)
         let counted = self.counter != NONE
-        self.op(Op.MemoRun, if counted { self.counter } else { 0 }, id)
+        self.op(Op.MemoRun, if counted { register(self.counter) } else { 0 }, id)
         self.put(both(0, self.bytes(node.least)), LOW, class)
         self.run_word = self.code.len
         self.run_label = self.new_label()
@@ -1289,7 +1299,7 @@ impl Builder {
         let counter = self.register(1)
         self.counts.push(counter)
         let position = if nullable { self.register(1) } else { NONE }
-        self.op(Op.CounterZero, counter, 0)
+        self.op(Op.CounterZero, register(counter), 0)
         self.restore(counter, 1)
         self.word(if nullable { node.least as u64 } else { 0 })
         let head = self.new_label()
@@ -1305,7 +1315,7 @@ impl Builder {
         let id = self.new_memo()
         self.memo(id)
         let enter = self.new_label()
-        self.op(if greedy { Op.CounterGreedy } else { Op.CounterLazy }, counter, 0)
+        self.op(if greedy { Op.CounterGreedy } else { Op.CounterLazy }, register(counter), 0)
         self.restore(counter, 1)
         self.word(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
         self.put(0, LOW, enter)
@@ -1316,7 +1326,7 @@ impl Builder {
         if nullable { self.capture(position) }
         self.emit(kid, looped, back)
         if nullable {
-            self.op(Op.ProgressCounted, position, counter)
+            self.op(Op.ProgressCounted, register(position), register(counter))
             self.word(node.least as u64)
         }
         self.jump(head)
@@ -1349,7 +1359,7 @@ impl Builder {
         if clears { self.save(node, true) }
         if position != NONE { self.capture(position) }
         self.emit(kid, inside, back)
-        if position != NONE { self.op(Op.Progress, position, 0) }
+        if position != NONE { self.op(Op.Progress, register(position), 0) }
     }
     @cold
     fn span(mut self, op: Op, flags: u32, found: Search, least: u32, most: u32)
@@ -1496,11 +1506,11 @@ impl Builder {
         if behind { self.unmemoized += 1 }
         if self.captures && node.groups_end > node.group { self.save(node, false) }
         let after = self.new_label()
-        self.op(if negated { Op.RefuteBegin } else { Op.LookBegin }, r, 0)
+        self.op(if negated { Op.RefuteBegin } else { Op.LookBegin }, register(r), 0)
         if negated { self.aim(HIGH, after) }
         if fixed && k.least > 0 { self.op(Op.StepBack, 0, self.bytes(k.least)) }
         self.emit(kid, Follow { accept: true }, behind && !fixed)
-        self.op(if negated { Op.RefuteEnd } else { Op.LookEnd }, r, 0)
+        self.op(if negated { Op.RefuteEnd } else { Op.LookEnd }, register(r), 0)
         self.place(after)
         if behind { self.unmemoized -= 1 }
     }
@@ -1868,7 +1878,7 @@ impl Builder {
         if body < HEADER + 3 || body + 1 >= self.code.len { return }
         let (scan, run) = (self.code[body - 3], self.code[body])
         let runs = run % 256 == Op.SpanSet as u64 && run >> 8 & LEADING as u64 != 0
-        if !runs || scan >> 32 != run >> 32 { return }
+        if !runs || scan >> 32 != (run >> 32) + 24 { return }
         if scan % 256 == Op.ScanSet as u64 {
             self.code[body - 3] = scan - Op.ScanSet as u64 + Op.ScanRun as u64
         } else if scan % 256 == Op.ScanMark as u64 &&
@@ -1883,10 +1893,14 @@ impl Builder {
         var self = move self
         let restores = self.code.len as u32
         for r in self.restored.0..self.restored.1 {
-            self.op(if self.counts.contains(r) { Op.RestoreCount } else { Op.Restore }, r, 0)
+            self.op(
+                if self.counts.contains(r) { Op.RestoreCount } else { Op.Restore },
+                register(r),
+                0
+            )
         }
         let data = self.code.len as u32
-        if self.code.len + self.data.len > MOST_CODE { return None }
+        if self.code.len + self.data.len > MOST_CODE || self.regs > MOST_REGISTERS { return None }
         self.code.extend(self.data)
         for f in self.fixups {
             let target = if f.target & RESTORE != 0 {
@@ -1896,8 +1910,14 @@ impl Builder {
             } else {
                 self.labels[f.target as usize]
             }
-            let shift = if f.field == A { 8u32 } else if f.field == LOW { 0 } else { 32 }
-            self.code[f.word as usize] |= (target as u64) << shift
+            let by = apart(f.from, target)
+            self.code[f.word as usize] |= if f.field == A {
+                (by as u64 / 8 & 0xff_ffff) << 8
+            } else if f.field == LOW {
+                by as u64
+            } else {
+                both(0, by)
+            }
         }
         self.fuse(body as usize)
         let header = Header {

@@ -1,3 +1,5 @@
+use raw.{load, load_nth, place, store, store_nth}
+
 pub enum Op {
     No, Match, Fail, Jump, Broken, Char, CharWide, Masked, MaskedWide, Set, SetWide, Any, AnyWide,
     Two, Three, Four, Middle, Long, TwoMasked, ThreeMasked, FourMasked, MiddleMasked, LongMasked,
@@ -43,6 +45,7 @@ pub const PAGE_WORDS: usize = 32
 pub const UNSET: u64 = 0xffff_ffff
 pub const ANY_COUNT: u32 = 0xffff_fffe
 pub const MOST_CODE: usize = 1 << 23
+pub const MOST_REGISTERS: u32 = 1 << 20
 pub const MOST_TEXT: usize = 0xffff_fff0
 
 pub const PAIR_WORDS: usize = 3
@@ -75,6 +78,65 @@ pub fn high_half(i: u64) -> usize
     ensures result <= 0xffff_ffff
 {
     (i / 0x1_0000_0000) as usize
+}
+
+pub const REGISTERS: usize = 96
+
+@inline
+pub fn register(r: u32) -> u32 { REGISTERS as u32 +% r *% 8 }
+
+pub struct Words { pub at: u64 }
+
+impl Words {
+    @inline
+    pub fn over(code: [u64]) -> Words { Words { at: place(code) } }
+    @inline
+    pub fn word(self, n: usize) -> u64 { load_nth<u64>(self.at, n as u64) }
+    @inline
+    pub fn put(self, n: usize, word: u64) { store_nth<u64>(self.at, n as u64, word) }
+    @inline
+    pub fn put_low(self, half: u32) { store<u32>(self.at, half) }
+    @inline
+    pub fn on(self, n: usize) -> Words { Words { at: self.at +% n as u64 *% 8 } }
+    @inline
+    pub fn back(self, n: usize) -> Words { Words { at: self.at -% n as u64 *% 8 } }
+    @inline
+    fn moved(self, bytes: i64) -> Words { Words { at: self.at +% bytes as u64 } }
+    @inline
+    pub fn high(self, word: u64) -> Words { self.moved(word as i64 >> 32) }
+    @inline
+    pub fn low(self, word: u64) -> Words { self.moved(word as i32 as i64) }
+    @inline
+    pub fn middle(self, word: u64) -> Words { self.moved((word as i32 >> 8) as i64 *% 8) }
+    @inline
+    pub fn target(self, n: usize) -> Words {
+        self.moved(load<i32>(self.at +% n as u64 *% 4) as i64)
+    }
+    @inline
+    pub fn left(self, frame: u64) -> Words {
+        self.moved(((frame >> 32) as u32 -% self.at as u32) as i32 as i64)
+    }
+}
+
+@inline
+pub fn frame(p: usize, to: Words) -> u64 { p as u64 | to.at << 32 }
+
+@inline
+pub fn apart(from: u32, to: u32) -> u32 { (to -% from) *% 8 }
+
+test "a place is found again from the half that was kept"(code: [u64], from: u16, to: u16, p: u32) {
+    if code.len == 0 { return }
+    let start = Words.over(code)
+    let (from, to) = (from as usize % code.len, to as usize % code.len)
+    let (here, there) = (start.on(from), start.on(to))
+    let f = frame(p as usize, there)
+    expect low_half(f) == p as usize && here.left(f).at == there.at
+    let by = apart(from as u32, to as u32)
+    expect here.high(both(p, by)).at == there.at && here.low(both(by, p)).at == there.at
+    expect here.middle(ins(Op.No, (to as u32 -% from as u32) & 0xff_ffff, p)).at == there.at
+    expect there.word(0) == code[to] && here.on(to).back(from).at == there.at
+    let table = [both(by, 0), both(0, by)]
+    expect Words.over(table).target(3).at == Words.over(table).at +% by as i32 as i64 as u64
 }
 
 @derive(Eq, Debug)
@@ -122,19 +184,17 @@ impl Program {
     @inline
     pub fn memos(self) -> u32 { self.code[2] as u32 }
     @inline
-    pub fn operand(self) -> usize
-        ensures result <= 0xffff_ffff
-    {
-        high_half(self.code[2])
-    }
+    pub fn data(self) -> Words { self.words().on(high_half(self.code[2])) }
+    @inline
+    pub fn words(self) -> Words { Words.over(self.code) }
     @inline
     pub fn last(self) -> u32 { self.code[3] as u32 }
     @inline
     pub fn is_direct(self, how: Direct) -> bool { self.code[3] >> 32 == how as u64 }
     @inline
     pub fn is_letter(self) -> bool {
-        let x = self.operand()
-        self.is_direct(Text) && low_half(self.code[x + 3]) == 1 && self.code[x + 1] >> 32 == 0
+        let set = self.data()
+        self.is_direct(Text) && low_half(set.word(3)) == 1 && set.word(1) >> 32 == 0
     }
 }
 
