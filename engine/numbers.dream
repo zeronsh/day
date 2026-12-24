@@ -1,0 +1,21 @@
+use layout.{Gc, Text, Thrown}
+use string.{text_of_bytes, text_of_int}
+use vm.Vm
+
+pub fn text_number(mut vm: Vm, s: Gc<Text>) -> f64
+    fails Thrown
+{
+    let text = vm.chars(s)?
+    if text.len() == 0 { return 0.0 }
+    match text {
+        Narrow(bytes) => bytes.trim().to_f64() else { f64.NAN }
+        Wide(_) => f64.NAN
+    }
+}
+
+pub fn number_text(mut vm: Vm, f: f64) -> Gc<Text>
+    fails Thrown
+{
+    if f as i64 as f64 == f { return text_of_int(mut vm, f as i64)? }
+    text_of_bytes(mut vm, b"NaN")?
+}

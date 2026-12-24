@@ -1,8 +1,17 @@
-use atom.Atoms
+use atom.{ATOMS_BYTES, Atoms}
+use convert
+use elements
+use object
+use layout.{Link, Object}
+use platform.{pages_map, pages_unmap}
+use protos.Protos
+use shape.Shapes
 use frame.Pc
 use heap.{Heap, heap_new}
 use known.Known
 use value.{EMPTY, Value}
+
+const REGION: usize = 0x4000
 
 pub struct Vm {
     pub stack_limit: u64 = u64.MAX
@@ -15,12 +24,22 @@ pub struct Vm {
     pub heap: Heap
     pub atoms: Atoms
     pub names: Known = Known {}
+    pub shapes: Shapes
+    pub protos: Protos = Protos {}
+    pub global: Link<Object> = Link.none()
+    region: usize
 }
 
 pub fn vm_new() -> Vm? {
     let heap = heap_new()?
-    let atoms = Atoms.new()?
-    var vm = Vm { heap: move heap, atoms: move atoms }
+    let region = pages_map(REGION)
+    if region == 0 { return None }
+    var vm = Vm {
+        heap: move heap,
+        atoms: Atoms.over(region),
+        shapes: Shapes.over(region + ATOMS_BYTES),
+        region
+    }
     if try vm.atoms_open() is Err(_) { return None }
     Some(move vm)
 }
@@ -28,6 +47,8 @@ pub fn vm_new() -> Vm? {
 impl Vm {
     pub fn close(mut self) {
         self.atoms.free()
+        self.shapes.free()
         self.heap.free()
+        pages_unmap(self.region, REGION)
     }
 }

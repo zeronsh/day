@@ -3,6 +3,7 @@
 use frame.{Pc, Regs}
 use std.intrinsics.{int_to_ptr, mut_slice_from_raw, size_of, slice_from_raw}
 use value.Value
+use vm.Vm
 
 pub const FREE: u8 = 0
 pub const SHAPE: u8 = 1
@@ -91,6 +92,12 @@ impl<T> Gc<T> {
     @inline
     pub fn now(self) -> mut T { int_to_ptr<T>(self.bits as usize).place() }
     @inline
+    pub fn write(self, value: T)
+        where T: Copy
+    {
+        int_to_ptr<T>(self.bits as usize).store(value)
+    }
+    @inline
     pub fn value(self) -> Value { Value { bits: self.bits } }
     @inline
     pub fn link(self) -> Link<T> { Link { bits: self.bits } }
@@ -103,6 +110,12 @@ impl<T> Gc<T> {
         ensures result.len == n
     {
         slice_from_raw(int_to_ptr<U>(self.bits as usize +% skip), n)
+    }
+    @inline
+    pub fn items_at<U>(self, bits: u64, skip: usize, n: usize) -> [U] from self
+        ensures result.len == n
+    {
+        slice_from_raw(int_to_ptr<U>(bits as usize +% skip), n)
     }
     @inline
     pub fn room<U>(self, skip: usize, n: usize) -> mut [U]
@@ -270,6 +283,46 @@ pub struct Box {
 pub struct Symbol {
     pub cell: Cell
     pub desc: Value
+}
+
+@ordered
+pub struct Accessor {
+    pub cell: Cell
+    pub getter: Value
+    pub setter: Value
+}
+
+@ordered
+pub struct Wrapper {
+    pub object: Object
+    pub value: Value
+}
+
+@ordered
+pub struct Arguments {
+    pub object: Object
+    pub n_mapped: u64
+}
+
+@ordered
+pub struct Proxy {
+    pub object: Object
+    pub target: Link<Object>
+    pub handler: Link<Object>
+}
+
+pub type Native = static fn(mut Vm, Value, Regs, u32) -> Value fails Thrown
+
+@ordered
+pub struct NativeFunction {
+    pub object: Object
+    pub call: Native
+    pub construct: Native
+    pub name: Gc<Text>
+    pub length: u16
+    pub intrinsic: u16
+    pub first: Value
+    pub second: Value
 }
 
 @ordered

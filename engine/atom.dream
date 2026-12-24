@@ -5,29 +5,27 @@ use layout.{
     Gc, Link, STR_ATOM, STR_HASHED, STR_NOT_INDEX, STR_SLICE, SYMBOL, Slice, Symbol, Text, Thrown
 }
 use gc.{alloc, barrier}
-use platform.{pages_map, pages_unmap}
-use space.{List, Row}
+use platform.pages_unmap
+use space.{List, Row, row_new}
 use std.cpu.{likely, unlikely}
 use string.{NO_INDEX, new_narrow, new_text, text_of_bytes, text_of_int}
 use value.Value
 use vm.Vm
 
 const PLACE: u64 = 0x1_0000_0000_0000
-const FEWEST: usize = 2048
+const FEWEST: usize = 1024
+const YOUNG_FIRST: usize = 512
+pub const ATOMS_BYTES: usize = FEWEST * 8 + YOUNG_FIRST * 8
 
 pub struct Atoms {
     slots: Row<u64>
+    mapped: bool = false
     count: usize = 0
     pub chars: [Link<Text>; 256] = [Link.none(); 256]
     pub wide: [Link<Text>; 128] = [Link.none(); 128]
     pub young: List<u64>
     pub resized: bool = false
     pub settled: bool = false
-}
-
-fn slots_new(size: usize) -> Row<u64>? {
-    let at = pages_map(size * 8)
-    if at == 0 { None } else { Some(Row.over(at, size)) }
 }
 
 @inline
@@ -40,11 +38,12 @@ pub fn atom_chars(s: Gc<Text>) -> Chars from s {
 }
 
 impl Atoms {
-    pub fn new() -> Atoms? {
-        Some(Atoms { slots: slots_new(FEWEST)?, young: List.over(8, 0) })
+    pub fn over(at: usize) -> Atoms {
+        Atoms { slots: Row.over(at, FEWEST), young: List.over(at + FEWEST * 8, YOUNG_FIRST) }
     }
     pub fn free(mut self) {
-        pages_unmap(self.slots.at, self.slots.len * 8)
+        if self.mapped { pages_unmap(self.slots.at, self.slots.len * 8) }
+        self.mapped = false
         self.young.free()
     }
     @inline
@@ -71,7 +70,7 @@ impl Atoms {
         self.slots.write(i, entry)
     }
     fn resize(mut self, size: usize) -> bool {
-        let Some(fresh) = slots_new(size) else { return false }
+        let Some(fresh) = row_new<u64>(size) else { return false }
         let old = self.slots
         self.slots = fresh
         self.resized = true
@@ -79,7 +78,8 @@ impl Atoms {
             let entry = old.read(i)
             if entry != 0 { self.place(entry, atom_at(entry).shape) }
         }
-        pages_unmap(old.at, old.len * 8)
+        if self.mapped { pages_unmap(old.at, old.len * 8) }
+        self.mapped = true
         true
     }
     pub fn len(self) -> usize { self.count }

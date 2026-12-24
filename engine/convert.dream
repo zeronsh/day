@@ -1,0 +1,368 @@
+use bigint.{bigint_equal, bigint_order, bigint_text, text_to_bigint}
+use exotic.{call, date_number}
+use key.Key
+use layout.{
+    BIGINT, BIGINT_OBJECT, BOOLEAN, CALLABLE, Cell, EXOTIC, Gc, NUMBER, Object, SLOW_ELEMENTS,
+    STRING, STRING_OBJECT, SYMBOL, SYMBOL_OBJECT, Text, Thrown, Wrapper, Link
+}
+use numbers.{number_text, text_number}
+use std.cpu.likely
+use string.{NO_INDEX, equal, text_of_int}
+use throw.{range_error, type_error}
+use value.{EMPTY, FALSE, NAN_BITS, NULL, TRUE, UNDEFINED, Value}
+use vm.Vm
+
+pub const SAFE_MOST: f64 = 9007199254740991.0
+const TWO_62: f64 = 4611686018427387904.0
+
+@derive(Eq)
+pub enum Hint {
+    Either
+    Number
+    Text
+}
+
+@inline
+pub fn f64_to_int32(f: f64) -> i32 {
+    if likely(f.abs() < TWO_62) { return f as i64 as i32 }
+    f64_to_int32_wrap(f)
+}
+
+fn f64_to_int32_wrap(f: f64) -> i32 {
+    let b = f.to_bits()
+    let e = (b >> 52 & 0x7ff) as i32 - 1075
+    if e >= 32 || e <= -53 { return 0 }
+    let m = b % 0x10_0000_0000_0000 + 0x10_0000_0000_0000
+    let r = (if e >= 0 { m << e as u32 } else { m >> (-e) as u32 }) as u32
+    if b >> 63 != 0 { (0u32 -% r) as i32 } else { r as i32 }
+}
+
+@inline
+pub fn f64_trunc(f: f64) -> f64 {
+    if likely(f.abs() < TWO_62) { return f as i64 as f64 }
+    if f == f { f } else { 0.0 }
+}
+
+impl Value {
+    @inline
+    pub fn truthy(self) -> bool {
+        if self.is_bool() { return self == TRUE }
+        if self.is_int() { return self.to_int() != 0 }
+        self.truthy_other()
+    }
+    fn truthy_other(self) -> bool {
+        if self.is_number() {
+            let f = self.to_double()
+            return f != 0.0 && f == f
+        }
+        let Some(c) = self.cell() else { return false }
+        if c.kind == STRING || c.kind == BIGINT { return c.to<Text>().len != 0 }
+        true
+    }
+    @inline
+    pub fn is_callable(self) -> bool { self.object() is Some(o) && o.has(CALLABLE) }
+    @inline
+    pub fn kind(self) -> u8 { if self.cell() is Some(c) { c.kind } else { 0 } }
+}
+
+impl Vm {
+    @inline
+    pub fn to_number(mut self, v: Value) -> f64
+        fails Thrown
+    {
+        if v.is_int() { return v.to_int() as f64 }
+        if likely(v.is_number()) { return v.to_double() }
+        self.to_number_other(v)?
+    }
+    @noinline
+    fn to_number_other(mut self, v: Value) -> f64
+        fails Thrown
+    {
+        if v == UNDEFINED { return f64.NAN }
+        if v == NULL || v == FALSE { return 0.0 }
+        if v == TRUE { return 1.0 }
+        if v.string() is Some(s) { return text_number(mut self, s)? }
+        if v.is_symbol() {
+            fail type_error(mut self, "Cannot convert a Symbol value to a number")
+        }
+        if v.is_bigint() {
+            fail type_error(mut self, "Cannot convert a BigInt value to a number")
+        }
+        let p = self.to_primitive(v, Number)?
+        if p == v { return f64.NAN }
+        self.to_number(p)?
+    }
+    @inline
+    pub fn to_numeric(mut self, v: Value) -> Value
+        fails Thrown
+    {
+        if likely(v.is_number()) { return v }
+        self.to_numeric_other(v)?
+    }
+    @noinline
+    fn to_numeric_other(mut self, v: Value) -> Value
+        fails Thrown
+    {
+        let p = self.to_primitive(v, Number)?
+        if p.is_bigint() || p.is_number() { return p }
+        Value.number(self.to_number(p)?)
+    }
+    @inline
+    pub fn to_int32(mut self, v: Value) -> i32
+        fails Thrown
+    {
+        if likely(v.is_int()) { return v.to_int() }
+        if v.is_number() { return f64_to_int32(v.to_double()) }
+        f64_to_int32(self.to_number_other(v)?)
+    }
+    @inline
+    pub fn to_uint32(mut self, v: Value) -> u32
+        fails Thrown
+    {
+        self.to_int32(v)? as u32
+    }
+    @inline
+    pub fn to_integer(mut self, v: Value) -> f64
+        fails Thrown
+    {
+        if likely(v.is_int()) { return v.to_int() as f64 }
+        f64_trunc(self.to_number(v)?)
+    }
+    @inline
+    pub fn to_length(mut self, v: Value) -> i64
+        fails Thrown
+        ensures result >= 0
+    {
+        if likely(v.is_int()) { return max(v.to_int(), 0) as i64 }
+        let f = self.to_integer(v)?
+        if f >= SAFE_MOST { 9007199254740991 } else { max(f as i64, 0) }
+    }
+    pub fn to_index(mut self, v: Value) -> i64
+        fails Thrown
+    {
+        if v == UNDEFINED { return 0 }
+        let f = self.to_integer(v)?
+        if f < 0.0 || f > SAFE_MOST { fail range_error(mut self, "Invalid index") }
+        f as i64
+    }
+    @inline
+    pub fn to_text(mut self, v: Value) -> Gc<Text>
+        fails Thrown
+    {
+        if v.string() is Some(s) { return s }
+        self.to_text_other(v)?
+    }
+    @noinline
+    fn to_text_other(mut self, v: Value) -> Gc<Text>
+        fails Thrown
+    {
+        if v.is_int() { return text_of_int(mut self, v.to_int() as i64)? }
+        if v.is_number() { return number_text(mut self, v.to_double())? }
+        if v == UNDEFINED { return Gc.at(self.names.undefined.bits) }
+        if v == NULL { return Gc.at(self.names.null.bits) }
+        if v == TRUE { return Gc.at(self.names.true_.bits) }
+        if v == FALSE { return Gc.at(self.names.false_.bits) }
+        if v.is_symbol() {
+            fail type_error(mut self, "Cannot convert a Symbol value to a string")
+        }
+        if v.is_bigint() { return bigint_text(mut self, v)? }
+        let p = self.to_primitive(v, Text)?
+        self.to_text(p)?
+    }
+    @inline
+    pub fn to_object(mut self, v: Value) -> Gc<Object>
+        fails Thrown
+    {
+        if v.object() is Some(o) { return o }
+        self.to_object_other(v)?
+    }
+    @noinline
+    fn to_object_other(mut self, v: Value) -> Gc<Object>
+        fails Thrown
+    {
+        if v.is_nullish() {
+            fail type_error(mut self, "Cannot convert undefined or null to object")
+        }
+        let proto = self.proto_of_primitive(v)
+        if v.string() is Some(s) { return self.string_object(s, proto)? }
+        let kind = if v.is_number() {
+            NUMBER
+        } else if v.is_bool() {
+            BOOLEAN
+        } else if v.is_symbol() {
+            SYMBOL_OBJECT
+        } else {
+            BIGINT_OBJECT
+        }
+        let w = self.object_of_kind(kind, 24, proto)?
+        w.to<Wrapper>().now().value = v
+        w
+    }
+    pub fn string_object(mut self, s: Gc<Text>, proto: Link<Object>) -> Gc<Object>
+        fails Thrown
+    {
+        let w = self.object_of_kind(STRING_OBJECT, 24, proto)?
+        w.mark(EXOTIC | SLOW_ELEMENTS)
+        w.to<Wrapper>().now().value = s.value()
+        w
+    }
+    @inline
+    pub fn to_primitive(mut self, v: Value, hint: Hint = Either) -> Value
+        fails Thrown
+    {
+        if !v.is_object() { return v }
+        self.object_to_primitive(v, hint)?
+    }
+    @noinline
+    fn object_to_primitive(mut self, v: Value, hint: Hint) -> Value
+        fails Thrown
+    {
+        if hint == Number && date_number(self, v) is Some(n) { return n }
+        let exotic = self.get(v, self.names.Symbol_toPrimitive)?
+        if !exotic.is_nullish() {
+            if !exotic.is_callable() {
+                fail type_error(mut self, "Symbol.toPrimitive is not a function")
+            }
+            let name = match hint {
+                Either => self.names.default_
+                Number => self.names.number
+                Text => self.names.string_
+            }
+            let r = call(mut self, exotic, v, [name.value()])?
+            if r.is_object() {
+                fail type_error(mut self, "Cannot convert object to primitive value")
+            }
+            return r
+        }
+        self.ordinary_to_primitive(v, hint)?
+    }
+    pub fn ordinary_to_primitive(mut self, v: Value, hint: Hint) -> Value
+        fails Thrown
+    {
+        var order = [self.names.valueOf, self.names.toString]
+        if hint == Text { order = [self.names.toString, self.names.valueOf] }
+        for name in order {
+            let f = self.get(v, name)?
+            if f.is_callable() {
+                let r = call(mut self, f, v, [])?
+                if !r.is_object() { return r }
+            }
+        }
+        fail type_error(mut self, "Cannot convert object to primitive value")
+    }
+    @inline
+    pub fn to_key(mut self, v: Value) -> Key
+        fails Thrown
+    {
+        if v.is_int() && v.to_int() >= 0 { return Key.of_index(v.to_int() as u32) }
+        if v.string() is Some(s) { return self.key_of(s)? }
+        self.to_key_other(v)?
+    }
+    @noinline
+    fn to_key_other(mut self, v: Value) -> Key
+        fails Thrown
+    {
+        if v.is_double() {
+            let f = v.to_double()
+            if f >= 0.0 && f < NO_INDEX as f64 && f as u32 as f64 == f {
+                return Key.of_index(f as u32)
+            }
+        }
+        let p = self.to_primitive(v, Text)?
+        if p.is_symbol() { return Key { bits: p.bits } }
+        let s = self.to_text(p)?
+        self.key_of(s)?
+    }
+
+    @inline
+    pub fn strict_equal(mut self, a: Value, b: Value) -> bool
+        fails Thrown
+    {
+        if a.as_number() is Some(x) && b.as_number() is Some(y) { return x == y }
+        if a == b { return true }
+        self.cells_equal(a, b)?
+    }
+    fn cells_equal(mut self, a: Value, b: Value) -> bool
+        fails Thrown
+    {
+        if a.string() is Some(s) && b.string() is Some(t) { return equal(mut self, s, t)? }
+        a.is_bigint() && b.is_bigint() && bigint_equal(a, b)
+    }
+    pub fn same_value(mut self, a: Value, b: Value) -> bool
+        fails Thrown
+    {
+        if a.as_number() is Some(x) && b.as_number() is Some(y) {
+            return x.to_bits() == y.to_bits() || (x != x && y != y)
+        }
+        self.strict_equal(a, b)?
+    }
+    pub fn same_value_zero(mut self, a: Value, b: Value) -> bool
+        fails Thrown
+    {
+        if a.as_number() is Some(x) && b.as_number() is Some(y) {
+            return x == y || (x != x && y != y)
+        }
+        self.strict_equal(a, b)?
+    }
+    pub fn loose_equal(mut self, left: Value, right: Value) -> bool
+        fails Thrown
+    {
+        var (a, b) = (left, right)
+        loop {
+            if a.as_number() is Some(x) && b.as_number() is Some(y) { return x == y }
+            if a == b { return true }
+            if a.is_nullish() || b.is_nullish() { return a.is_nullish() && b.is_nullish() }
+            if a.is_cell() && a.kind() == b.kind() { return self.cells_equal(a, b)? }
+            if a.is_object() && b.is_object() { return false }
+            if a.is_bool() {
+                a = Value.int(if a == TRUE { 1 } else { 0 })
+            } else if b.is_bool() {
+                b = Value.int(if b == TRUE { 1 } else { 0 })
+            } else if a.is_object() {
+                a = self.to_primitive(a)?
+            } else if b.is_object() {
+                b = self.to_primitive(b)?
+            } else if a.is_symbol() || b.is_symbol() {
+                return false
+            } else if a.is_bigint() || b.is_bigint() {
+                let (big, other) = if a.is_bigint() { (a, b) } else { (b, a) }
+                if other.string() is Some(s) {
+                    let Some(n) = text_to_bigint(mut self, s)? else { return false }
+                    return bigint_equal(big, n)
+                }
+                return other.as_number() is Some(f) && bigint_order(big, f) == Some(0)
+            } else if a.string() is Some(s) {
+                a = Value.number(text_number(mut self, s)?)
+            } else if b.string() is Some(s) {
+                b = Value.number(text_number(mut self, s)?)
+            }
+        }
+    }
+    pub fn type_name(self, v: Value) -> Key {
+        if v.is_number() { return self.names.number }
+        if v.is_bool() { return self.names.boolean }
+        if v == UNDEFINED { return self.names.undefined }
+        if v == NULL { return self.names.object }
+        match v.kind() {
+            STRING => self.names.string_
+            SYMBOL => self.names.symbol
+            BIGINT => self.names.bigint
+            _ => if v.is_callable() { self.names.function } else { self.names.object }
+        }
+    }
+    pub fn canonical_numeric(mut self, s: Gc<Text>) -> f64?
+        fails Thrown
+    {
+        if s.len == 0 { return None }
+        let text = self.chars(s)?
+        let first = text.at_or(0)
+        if first == b'-' as u16 && s.len == 2 && text.at_or(1) == b'0' as u16 { return Some(-0.0) }
+        let digit = first >= b'0' as u16 && first <= b'9' as u16
+        if !digit && first != b'-' as u16 && first != b'I' as u16 && first != b'N' as u16 {
+            return None
+        }
+        let f = text_number(mut self, s)?
+        let back = self.to_text(Value.number(f))?
+        if equal(mut self, back, s)? { Some(f) } else { None }
+    }
+}

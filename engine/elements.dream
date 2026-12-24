@@ -1,0 +1,708 @@
+use frame.{Slot, table_of}
+use gc.{alloc, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_new, buffer_room}
+use layout.{
+    ARGUMENTS, ARRAY, AUX, Arguments, BYTES, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, IS_PROTO,
+    Link, MODULE_NAMESPACE, NON_EXTENSIBLE, OBJECT, OWN_ELEMENTS, Object, PROTO_CACHED, PROXY,
+    SHAPE_DICTIONARY, SHAPE_CACHED, SHAPE_FIXED_LENGTH, SHAPE_FROZEN, SHAPE_SEALED, SLOW_ELEMENTS,
+    SPARSE, SPARSE_CAP, STRING_OBJECT, Shape, Sparse, SparseEntry, TYPED_ARRAY, Text, Thrown,
+    Wrapper
+}
+use key.Key
+use platform.{memory_clear, memory_copy}
+use shape.{
+    ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE, inline_cap_round, ool_cap, ool_cap_for
+}
+use space.Row
+use std.cpu.{likely, unlikely}
+use throw.range_error
+use value.{EMPTY, Value}
+use vm.Vm
+
+const NOTHING: [u64; 2] = [0, 0]
+pub const DENSE_MOST: usize = 1 << 25
+const DENSE_FILL_MOST: usize = 1 << 27
+const OWN_MOST: u32 = 29
+const LARGE_ELEMENTS: usize = 4096
+const DICTIONARY_LARGE: u32 = 1024
+pub const EPOCH_SPENT: u32 = 0xffff_fff0
+
+const SPARSE_EMPTY: u8 = 0
+const SPARSE_LIVE: u8 = 1
+const SPARSE_DEAD: u8 = 2
+
+@ordered
+pub struct Extent {
+    pub len: u32
+    pub cap: u32
+}
+
+@inline
+pub fn nothing() -> usize { table_of(NOTHING).at as usize + 8 }
+
+@inline
+fn within(kind: u8, kinds: u64) -> bool { kinds >> (kind as u32 & 63) & 1 != 0 }
+
+const INDEX_SPECIAL: u64 = 1 << STRING_OBJECT as u32 |
+    1 << TYPED_ARRAY as u32 |
+    1 << PROXY as u32 |
+    1 << ARGUMENTS as u32 |
+    1 << MODULE_NAMESPACE as u32
+
+@inline
+pub fn is_index_special(kind: u8) -> bool { within(kind, INDEX_SPECIAL) }
+
+impl Gc<Object> {
+    @inline
+    pub fn extent(self) -> Gc<Extent> { Gc.at((self.it().bf -% 8) as u64) }
+    @inline
+    pub fn element(self, i: u32) -> Slot { Slot { at: self.it().bf as u64 +% i as u64 *% 8 } }
+    @inline
+    pub fn slot(self, n: u32) -> Slot {
+        let held = self.it().cell.aux as u32
+        if likely(n < held) { return Slot { at: self.bits +% 16 +% n as u64 *% 8 } }
+        Slot { at: self.it().bf as u64 -% 16 -% (n - held) as u64 *% 8 }
+    }
+    @inline
+    pub fn is_sparse(self) -> bool { self.extent().cap & SPARSE_CAP != 0 }
+    @inline
+    pub fn sparse(self) -> Gc<Sparse> { Gc.at(self.element(0).get().bits) }
+    @inline
+    pub fn has(self, flags: u8) -> bool { self.it().cell.flags & flags != 0 }
+    @inline
+    pub fn kind(self) -> u8 { self.it().cell.kind }
+    @inline
+    pub fn mark(self, flags: u8) { self.now().cell.flags |= flags }
+    @inline
+    pub fn unmark(self, flags: u8) { self.now().cell.flags &= ~flags }
+    @inline
+    pub fn owns_elements(self) -> bool {
+        self.it().bf as u64 -% self.bits == OWN_ELEMENTS && self.kind() == ARRAY
+    }
+    fn trimmed(self, slots: u32) -> usize {
+        if self.kind() != ARRAY || slots != 0 { return 0 }
+        let before = Slot { at: self.it().bf as u64 -% 16 }.get()
+        if before.is_int() && before.to_int() > 0 { before.to_int() as usize } else { 0 }
+    }
+    fn set_front(self, from: usize, to: usize) {
+        let held = self.extent().it()
+        let (len, cap) = (held.len, held.cap)
+        let bf = self.it().bf +% to *% 8 -% from *% 8
+        self.now().bf = bf
+        self.extent().write(Extent { len, cap: (cap as usize +% from -% to) as u32 })
+        if to > 0 { Slot { at: bf as u64 -% 16 }.set(Value.int(to as i32)) }
+    }
+    @inline
+    fn clear(self, from: u32, to: u32) {
+        if to > from { memory_clear(self.element(from).at as usize, (to - from) as usize * 8) }
+    }
+    fn live_elements(self) -> usize {
+        var live = 0usize
+        for i in 0..self.extent().len { if !self.element(i).get().is_empty() { live += 1 } }
+        live
+    }
+    @inline
+    pub fn box_at(self, i: u32) -> Link<Box> {
+        if likely(self.kind() != ARGUMENTS) { return Link.none() }
+        let a = self.to<Arguments>()
+        if i as u64 >= a.n_mapped { return Link.none() }
+        Link { bits: Slot { at: self.bits +% 24 +% i as u64 *% 8 }.get().bits }
+    }
+    pub fn unmap(self, i: u32) {
+        if self.box_at(i).get() is Some(_) {
+            Slot { at: self.bits +% 24 +% i as u64 *% 8 }.set(EMPTY)
+        }
+    }
+}
+
+pub struct Element {
+    pub at: Slot
+    pub attrs: u8
+}
+
+struct Storage {
+    bf: u64
+    cap: u32
+}
+
+impl Vm {
+    pub fn has_elements(self, o: Gc<Object>) -> bool {
+        let held = o.extent().it()
+        let special = is_index_special(o.kind()) &&
+            (o.kind() != STRING_OBJECT || Gc<Text>.at(o.to<Wrapper>().value.bits).len != 0)
+        special ||
+            held.len != 0 ||
+            held.cap & SPARSE_CAP != 0 ||
+            (o.kind() == ARRAY && held.cap != 0)
+    }
+    @inline
+    pub fn adopt_header(self, o: Gc<Object>, s: Gc<Shape>) {
+        o.to<u64>().write(s.header)
+    }
+    @inline
+    pub fn object_changed(mut self, o: Gc<Object>) {
+        if unlikely(o.has(PROTO_CACHED)) {
+            if self.proto_epoch < EPOCH_SPENT { self.proto_epoch += 1 }
+            o.unmark(PROTO_CACHED)
+        }
+    }
+    @inline
+    pub fn set_shape(mut self, o: Gc<Object>, s: Gc<Shape>) {
+        self.object_changed(o)
+        o.now().cell.shape = self.shape_id(s)
+        o.now().cell.aux = s.cell.aux
+        barrier_cell(mut self, o.cell())
+    }
+
+    @inline
+    pub fn object_shaped(mut self, s: Gc<Shape>) -> Gc<Object>
+        fails Thrown
+    {
+        let o = alloc(mut self, 16 + s.cell.aux as usize * 8, OBJECT)?.to<Object>()
+        self.adopt_header(o, s)
+        o.now().bf = nothing()
+        o
+    }
+    pub fn object_new(mut self, proto: Link<Object>, inline_cap: usize = 4) -> Gc<Object>
+        fails Thrown
+    {
+        if inline_cap == 4 && self.shapes.object.get() is Some(s) && s.proto.bits == proto.bits {
+            return self.object_shaped(s)?
+        }
+        let s = self.shape_root(proto, OBJECT, inline_cap_round(inline_cap))?
+        self.object_shaped(s)?
+    }
+    pub fn object_of_kind(mut self, kind: u8, size: usize, proto: Link<Object>) -> Gc<Object>
+        fails Thrown
+    {
+        let s = self.shape_root(proto, kind, 0)?
+        let o = alloc(mut self, size, kind)?.to<Object>()
+        self.adopt_header(o, s)
+        o.now().bf = nothing()
+        o
+    }
+    fn array_shape(mut self) -> Gc<Shape>
+        fails Thrown
+    {
+        let proto = self.protos.array
+        if self.shapes.array.get() is Some(s) && s.proto.bits == proto.bits { return s }
+        let s = self.shape_root(proto, ARRAY, 0)?
+        if !proto.is_none() { self.shapes.array = s.link() }
+        s
+    }
+    pub fn array_new(mut self, len: u32, room: u32 = 0) -> Gc<Object>
+        fails Thrown
+    {
+        let s = self.array_shape()?
+        let n = max(len, room)
+        if n > 0 && n <= OWN_MOST {
+            let cap = n | 1
+            let a = alloc(mut self, 24 + cap as usize * 8, ARRAY)?.to<Object>()
+            self.adopt_header(a, s)
+            a.now().bf = a.bits as usize +% 24
+            a.extent().write(Extent { len, cap })
+            return a
+        }
+        let a = alloc(mut self, 16, ARRAY)?.to<Object>()
+        self.adopt_header(a, s)
+        a.now().bf = nothing()
+        if n == 0 { return a }
+        if n as usize > DENSE_MOST {
+            self.array_set_length(a, len)?
+            return a
+        }
+        self.elements_reserve(a, n as usize, true)?
+        a.extent().now().len = len
+        a
+    }
+    pub fn array_of(mut self, values: [Value]) -> Gc<Object>
+        fails Thrown
+    {
+        let a = self.array_new(0, values.len as u32)?
+        for (i, v) in values.iter().enumerate() { a.element(i as u32).set(v) }
+        if values.len > 0 { a.extent().now().len = values.len as u32 }
+        a
+    }
+    @inline
+    pub fn array_push(mut self, a: Gc<Object>, v: Value)
+        fails Thrown
+    {
+        let n = a.extent().len
+        if unlikely(n as i32 >= a.extent().cap as i32) {
+            if a.is_sparse() {
+                self.element_add(a, n, v, PLAIN)?
+                return
+            }
+            self.elements_reserve(a, n as usize + 1, false)?
+        }
+        a.element(n).set(v)
+        a.extent().now().len = n + 1
+        barrier(mut self, a.cell(), v)
+    }
+
+    fn ool_held(self, o: Gc<Object>) -> usize {
+        let s = self.shape_of(o)
+        ool_cap_for(s, s.slots)
+    }
+    fn storage_new(mut self, ool: usize, elements: usize) -> Storage
+        fails Thrown
+    {
+        let size = buffer_room(16 + 8 * ool + 8 * max(elements, 1))
+        let c = buffer_new(mut self, size, AUX)?
+        Storage { bf: c.bits + 16 + 8 * ool as u64, cap: ((size - 16 - 8 * ool) / 8) as u32 }
+    }
+    @noinline
+    pub fn storage_grow(mut self, o: Gc<Object>, ool: usize, elements: usize)
+        fails Thrown
+    {
+        let (len, cap) = (o.extent().len, o.extent().cap)
+        let held = self.ool_held(o)
+        if elements > LARGE_ELEMENTS &&
+            cap & SPARSE_CAP == 0 &&
+            cap as usize > LARGE_ELEMENTS &&
+            ool == held &&
+            o.trimmed(self.shape_of(o).slots) == 0
+        {
+            let size = buffer_room(16 + 8 * ool + 8 * elements)
+            let storage: Gc<Cell> = Gc.at(o.it().bf as u64 -% 16 -% 8 * ool as u64)
+            if buffer_grow(mut self, storage, size) {
+                o.extent().now().cap = ((size - 16 - 8 * ool) / 8) as u32
+                return
+            }
+        }
+        var fresh = self.storage_new(ool, elements)?
+        copy_slots(fresh.bf, o.it().bf as u64, min(held, ool))
+        if cap & SPARSE_CAP != 0 {
+            Slot { at: fresh.bf }.set(o.element(0).get())
+            fresh.cap = SPARSE_CAP
+        } else if len > 0 {
+            memory_copy(fresh.bf as usize, o.it().bf, len as usize * 8)
+        }
+        self.storage_put(o, fresh, len)
+    }
+    fn storage_put(mut self, o: Gc<Object>, fresh: Storage, len: u32) {
+        o.now().bf = fresh.bf as usize
+        o.extent().write(Extent { len, cap: fresh.cap })
+        self.object_changed(o)
+        barrier_cell(mut self, o.cell())
+    }
+    @inline
+    pub fn elements_reserve(mut self, o: Gc<Object>, need: usize, exact: bool)
+        fails Thrown
+    {
+        if need <= o.extent().cap as usize { return }
+        self.elements_grow(o, need, exact)?
+    }
+    @noinline
+    fn elements_grow(mut self, o: Gc<Object>, need: usize, exact: bool)
+        fails Thrown
+    {
+        if o.has(IS_PROTO) {
+            self.shapes.indexed_protos = true
+            self.object_changed(o)
+        }
+        var want = need
+        if !exact {
+            let n = o.extent().len as usize + 1
+            want = max(need, if n <= 6 { 6 } else if n < 512 { n * 2 - 2 } else { n + n / 2 })
+        }
+        let held = self.ool_held(o)
+        self.storage_grow(o, held, want)?
+    }
+
+    pub fn trim_front(mut self, o: Gc<Object>, n: usize) -> bool {
+        if self.shape_of(o).slots != 0 || o.owns_elements() { return false }
+        let trimmed = o.trimmed(0)
+        o.set_front(trimmed, trimmed + n)
+        o.extent().now().len -= n as u32
+        true
+    }
+    pub fn open_front(mut self, o: Gc<Object>, n: usize) -> bool
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        let (len, cap) = (o.extent().len as usize, o.extent().cap as usize)
+        if s.slots != 0 || s.has(SHAPE_FIXED_LENGTH) { return false }
+        let own = o.owns_elements()
+        var front = if own { 0 } else { o.trimmed(0) }
+        if front < n {
+            let spare = (front + cap) as i64 - (len + n) as i64
+            if !own && spare >= (len / 8) as i64 && spare > 0 {
+                let to = n + spare as usize / 2
+                let start = o.it().bf -% front *% 8 +% to *% 8
+                move_values(start, o.it().bf, len)
+                barrier_cell(mut self, o.cell())
+                o.set_front(front, to)
+                front = to
+            } else {
+                front = n + len / 4
+                let fresh = self.storage_new(0, front + len)?
+                memory_copy(fresh.bf as usize + front * 8, o.it().bf, len * 8)
+                self.storage_put(o, fresh, len as u32)
+                o.set_front(0, front)
+            }
+        }
+        o.set_front(front, front - n)
+        o.extent().now().len = (len + n) as u32
+        true
+    }
+
+    pub fn slot_add(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8)
+        fails Thrown
+    {
+        var s = self.shape_of(o)
+        var next: Gc<Shape>? = None
+        if !s.has(SHAPE_DICTIONARY) {
+            if !(self.shapes.booting && s.count >= 8) { next = self.shape_extend(s, key, attrs)? }
+        }
+        if next is None {
+            s = self.shape_to_dictionary(s)?
+            self.set_shape(o, s)
+            let dead = s.dead()
+            if dead > 16 && dead * 2 > s.slots { s = self.slots_compact(o, s)? }
+            s = self.dictionary_reserve(s)?
+            self.set_shape(o, s)
+        }
+        let slot = s.slots
+        let want = ool_cap_for(s, slot + 1)
+        if want != ool_cap_for(s, slot) &&
+            !(o.bits == self.shapes.building && want <= self.shapes.room)
+        {
+            let elements = if o.is_sparse() { 1 } else { o.extent().cap as usize }
+            self.storage_grow(o, want, elements)?
+        }
+        if next is Some(shape) {
+            self.set_shape(o, shape)
+        } else {
+            self.dictionary_add(s, key, attrs)
+            self.set_shape(o, s)
+        }
+        o.slot(slot).set(v)
+    }
+    fn slots_compact(mut self, o: Gc<Object>, s: Gc<Shape>) -> Gc<Shape>
+        fails Thrown
+    {
+        let live = self.array_new(0)?
+        self.elements_reserve(live, (s.slots - s.dead()) as usize + 1, true)?
+        for e in s.entries() { if e.key != 0 { self.array_push(live, o.slot(e.slot).get())? } }
+        let n = live.extent().len
+        let (len, cap) = (o.extent().len, o.extent().cap)
+        let sparse = cap & SPARSE_CAP != 0
+        let want = ool_cap((n as usize) -| o.it().cell.aux as usize)
+        var fresh = self.storage_new(want, if sparse { 1 } else { len as usize })?
+        let d = self.dictionary_compact(s)?
+        if sparse {
+            Slot { at: fresh.bf }.set(o.element(0).get())
+            fresh.cap = SPARSE_CAP
+        } else {
+            memory_copy(fresh.bf as usize, o.it().bf, len as usize * 8)
+        }
+        self.storage_put(o, fresh, len)
+        self.set_shape(o, d)
+        for i in 0..o.it().cell.aux as u32 { o.slot(i).set(EMPTY) }
+        for i in 0..n { o.slot(i).set(live.element(i).get()) }
+        d
+    }
+
+    fn elements_attrs(self, o: Gc<Object>) -> u8 {
+        let s = self.shape_of(o)
+        if s.has(SHAPE_FROZEN) { return ENUMERABLE }
+        if s.has(SHAPE_SEALED) { return ENUMERABLE | WRITABLE }
+        PLAIN
+    }
+    @inline
+    pub fn element_find(self, o: Gc<Object>, i: u32) -> Element? {
+        if unlikely(o.is_sparse()) { return self.sparse_element(o, i) }
+        if i >= o.extent().len || o.element(i).get().is_empty() { return None }
+        let attrs = if o.has(SLOW_ELEMENTS) { self.elements_attrs(o) } else { PLAIN }
+        Some(Element { at: o.element(i), attrs })
+    }
+    fn sparse_element(self, o: Gc<Object>, i: u32) -> Element? {
+        let e = o.sparse().find(i)?
+        Some(Element { at: Slot { at: e.bits + 8 }, attrs: e.attrs })
+    }
+    pub fn element_add(mut self, o: Gc<Object>, i: u32, v: Value, attrs: u8)
+        fails Thrown
+    {
+        if o.has(IS_PROTO) {
+            self.shapes.indexed_protos = true
+            self.object_changed(o)
+        }
+        if !o.is_sparse() {
+            let (len, cap) = (o.extent().len as usize, o.extent().cap)
+            let at = i as usize
+            var fits = i < cap || at <= len + 16
+            if !fits && at <= (if o.kind() == ARRAY { len * 4 + 1024 } else { len * 2 + 32 }) {
+                fits = at < 2048 || at <= o.live_elements() * 32
+            }
+            if fits && attrs == PLAIN {
+                self.elements_reserve(o, at + 1, false)?
+                if at >= len {
+                    o.clear(len as u32, i)
+                    o.extent().now().len = i + 1
+                }
+                o.element(i).set(v)
+                barrier(mut self, o.cell(), v)
+                return
+            }
+            self.elements_to_sparse(o)?
+        }
+        var s = o.sparse()
+        if attrs == PLAIN && self.elements_settle(o)? {
+            self.element_add(o, i, v, attrs)?
+            return
+        }
+        if s.bits == self.shapes.blank.bits || (s.used + 1) * 4 > s.cap * 3 {
+            if attrs == PLAIN && self.elements_to_dense(o, s, 0)? {
+                self.element_add(o, i, v, attrs)?
+                return
+            }
+            let bigger = sparse_new(mut self, (s.n + 1) * 2)?
+            for e in s.entries() {
+                if e.state == SPARSE_LIVE { bigger.insert(e.index, e.value, e.attrs) }
+            }
+            s = bigger
+            o.element(0).set(s.value())
+        }
+        s.insert(i, v, attrs)
+        barrier_cell(mut self, o.cell())
+        if o.kind() == ARRAY && i >= o.extent().len { o.extent().now().len = i + 1 }
+    }
+    pub fn array_blank(mut self, len: u32) -> Gc<Object>
+        fails Thrown
+    {
+        if self.shapes.blank.is_none() { self.shapes.blank = sparse_new(mut self, 1)?.link() }
+        let a = self.array_new(0, 1)?
+        a.extent().write(Extent { len, cap: SPARSE_CAP })
+        a.element(0).set(Value { bits: self.shapes.blank.bits })
+        a.mark(SLOW_ELEMENTS)
+        a
+    }
+    @inline
+    pub fn elements_settle(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        if likely(!o.has(SLOW_ELEMENTS)) { return false }
+        if !o.is_sparse() || o.sparse().bits != self.shapes.blank.bits { return false }
+        let n = o.extent().len as usize
+        let s = o.sparse()
+        self.elements_to_dense(o, s, if n <= DENSE_MOST { n } else { 0 })?
+    }
+    @noinline
+    pub fn elements_to_sparse(mut self, o: Gc<Object>)
+        fails Thrown
+    {
+        if o.is_sparse() { return }
+        let n = o.extent().len
+        let s = sparse_new(mut self, (o.live_elements() as u32 + 2) * 2)?
+        let attrs = self.elements_attrs(o)
+        for i in 0..n {
+            let v = o.element(i).get()
+            if !v.is_empty() { s.insert(i, v, attrs) }
+        }
+        let ool = self.ool_held(o)
+        var fresh = self.storage_new(ool, 1)?
+        copy_slots(fresh.bf, o.it().bf as u64, ool)
+        Slot { at: fresh.bf }.set(s.value())
+        fresh.cap = SPARSE_CAP
+        self.storage_put(o, fresh, if o.kind() == ARRAY { n } else { 0 })
+        o.mark(SLOW_ELEMENTS)
+    }
+    @noinline
+    pub fn elements_to_dense(mut self, o: Gc<Object>, s: Gc<Sparse>, pending: usize) -> bool
+        fails Thrown
+    {
+        if (o.kind() != ARRAY && o.kind() != OBJECT) ||
+            o.has(NON_EXTENSIBLE) ||
+            self.shape_of(o).has(SHAPE_FIXED_LENGTH)
+        {
+            return false
+        }
+        var (top, bottom) = (0u32, u32.MAX)
+        for e in s.entries() {
+            if e.state != SPARSE_LIVE { continue }
+            if e.attrs != PLAIN { return false }
+            top = max(top, e.index + 1)
+            bottom = min(bottom, e.index)
+        }
+        let len = if o.kind() == ARRAY { o.extent().len } else { top }
+        let (n, long) = (s.n as usize, len as usize)
+        if long > (n + pending) * 4 + 64 {
+            if long > DENSE_FILL_MOST || long > n * 64 || (top -| bottom) as usize > n * 2 {
+                return false
+            }
+        }
+        let ool = self.ool_held(o)
+        let fresh = self.storage_new(ool, long)?
+        copy_slots(fresh.bf, o.it().bf as u64, ool)
+        for e in s.entries() {
+            if e.state == SPARSE_LIVE { Slot { at: fresh.bf + e.index as u64 * 8 }.set(e.value) }
+        }
+        self.storage_put(o, fresh, len)
+        o.unmark(SLOW_ELEMENTS)
+        true
+    }
+    pub fn element_remove(mut self, o: Gc<Object>, i: u32) {
+        o.unmap(i)
+        if !o.is_sparse() {
+            o.element(i).set(EMPTY)
+            return
+        }
+        let s = o.sparse()
+        let Some(e) = s.find(i) else { return }
+        e.now().state = SPARSE_DEAD
+        e.now().value = EMPTY
+        s.now().n -= 1
+    }
+    pub fn array_set_length(mut self, o: Gc<Object>, n: u32) -> bool
+        fails Thrown
+    {
+        let (len, cap) = (o.extent().len, o.extent().cap)
+        if n == len { return true }
+        let shape = self.shape_of(o)
+        if shape.has(SHAPE_FIXED_LENGTH) { return false }
+        if cap & SPARSE_CAP != 0 {
+            let s = o.sparse()
+            if n < len && s.n > 0 {
+                let keys = self.sparse_sorted(s)?
+                var k = keys.len
+                while k > 0 {
+                    k -= 1
+                    let i = keys.read(k)
+                    if i < n { break }
+                    if s.find(i) is Some(e) && e.attrs & CONFIGURABLE == 0 {
+                        o.extent().now().len = i + 1
+                        return false
+                    }
+                    self.element_remove(o, i)
+                }
+            }
+            o.extent().now().len = n
+            return true
+        }
+        if n < len {
+            if shape.has(SHAPE_SEALED) {
+                var i = len
+                while i > n && o.element(i - 1).get().is_empty() { i -= 1 }
+                o.extent().now().len = i
+                return i == n
+            }
+            o.clear(n, len)
+            o.extent().now().len = n
+            return true
+        }
+        if n > cap {
+            if n as usize > DENSE_MOST {
+                self.elements_to_sparse(o)?
+                o.extent().now().len = n
+                return true
+            }
+            self.elements_reserve(o, n as usize, true)?
+        }
+        o.clear(len, n)
+        o.extent().now().len = n
+        true
+    }
+    pub fn sparse_sorted(mut self, s: Gc<Sparse>) -> Row<u32>
+        fails Thrown
+    {
+        let c = alloc_leaf(mut self, 8 + s.n as usize * 4, BYTES)?
+        let list: Row<u32> = Row.over(c.bits as usize + 8, s.n as usize)
+        var n = 0usize
+        for e in s.entries() {
+            if e.state == SPARSE_LIVE {
+                list.write(n, e.index)
+                n += 1
+            }
+        }
+        sort_indices(list)
+        list
+    }
+}
+
+@inline
+fn copy_slots(to: u64, from: u64, n: usize) {
+    if n > 0 { memory_copy(to as usize -% 8 -% n *% 8, from as usize -% 8 -% n *% 8, n * 8) }
+}
+
+fn move_values(to: usize, from: usize, n: usize) {
+    if to < from {
+        for i in 0..n {
+            Slot { at: (to + i * 8) as u64 }.set(Slot { at: (from + i * 8) as u64 }.get())
+        }
+    } else {
+        for i in (0..n).rev() {
+            Slot { at: (to + i * 8) as u64 }.set(Slot { at: (from + i * 8) as u64 }.get())
+        }
+    }
+}
+
+fn sort_indices(list: Row<u32>) {
+    for i in (0..list.len / 2).rev() { sift(list, i, list.len) }
+    for i in (1..list.len).rev() {
+        let top = list.read(0)
+        list.write(0, list.read(i))
+        list.write(i, top)
+        sift(list, 0, i)
+    }
+}
+
+fn sift(list: Row<u32>, root: usize, end: usize) {
+    var r = root
+    loop {
+        var c = r * 2 + 1
+        if c >= end { return }
+        if c + 1 < end && list.read(c + 1) > list.read(c) { c += 1 }
+        let (up, down) = (list.read(r), list.read(c))
+        if up >= down { return }
+        list.write(r, down)
+        list.write(c, up)
+        r = c
+    }
+}
+
+fn sparse_new(mut vm: Vm, want: u32) -> Gc<Sparse>
+    fails Thrown
+{
+    var cap = 8u32
+    while cap < want && cap < 1 << 28 { cap *= 2 }
+    let s = alloc(mut vm, 32 + cap as usize * 16, SPARSE)?.to<Sparse>()
+    s.now().cap = cap
+    s
+}
+
+impl Gc<Sparse> {
+    @inline
+    pub fn entries(self) -> [SparseEntry] from self {
+        self.items<SparseEntry>(32, self.it().cap as usize)
+    }
+    @inline
+    fn entry(self, i: u32) -> Gc<SparseEntry> { Gc.at(self.bits +% 32 +% i as u64 *% 16) }
+    pub fn find(self, index: u32) -> Gc<SparseEntry>? {
+        let mask = self.it().cap -% 1
+        var i = sparse_hash(index) & mask
+        loop {
+            let e = self.entry(i)
+            if e.state == SPARSE_EMPTY { return None }
+            if e.index == index && e.state == SPARSE_LIVE { return Some(e) }
+            i = (i +% 1) & mask
+        }
+    }
+    pub fn restrict(self, frozen: bool) {
+        for i in 0..self.it().cap {
+            let e = self.entry(i)
+            e.now().attrs &= ~CONFIGURABLE
+            if frozen && e.attrs & ACCESSOR == 0 { e.now().attrs &= ~WRITABLE }
+        }
+    }
+    fn insert(self, index: u32, value: Value, attrs: u8) {
+        let mask = self.it().cap -% 1
+        var i = sparse_hash(index) & mask
+        while self.entry(i).state != SPARSE_EMPTY { i = (i +% 1) & mask }
+        self.entry(i).write(SparseEntry { index, attrs, state: SPARSE_LIVE, value })
+        self.now().n += 1
+        self.now().used += 1
+    }
+}
+
+@inline
+fn sparse_hash(i: u32) -> u32 { (i as u64 *% 0x9e37_79b9_7f4a_7c15 >> 32) as u32 }

@@ -1,0 +1,645 @@
+use exotic.build
+use gc.{alloc, barrier_cell}
+use key.{Key, NONE}
+use layout.{
+    ARRAY, BYTES, Cell, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, PROP_TABLE,
+    PROTO_CACHED, PropEntry, PropTable, SHAPE, SHAPE_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
+    SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP, STRING, Shape,
+    Sparse, Text, Thrown
+}
+use platform.pages_unmap
+use space.{Row, row_new}
+use std.cpu.{likely, unlikely}
+use value.Value
+use vm.Vm
+
+pub const WRITABLE: u8 = 1
+pub const ENUMERABLE: u8 = 2
+pub const CONFIGURABLE: u8 = 4
+pub const ACCESSOR: u8 = 8
+pub const PLAIN: u8 = 7
+pub const HIDDEN: u8 = 5
+
+pub const PREVENT_EXTENSIONS: Key = Key { bits: 1 }
+pub const SEAL: Key = Key { bits: 2 }
+pub const FREEZE: Key = Key { bits: 3 }
+pub const FIX_LENGTH: Key = Key { bits: 4 }
+
+const REDEFINE: u8 = 0x80
+const SHARED_MOST: u32 = 128
+const LINEAR_MOST: u32 = 8
+const CHILDREN_FEWEST: u32 = 8
+pub const INLINE_MOST: usize = 62
+pub const INSTANCE_ROOT: u8 = 0xff
+const INSTANCE_MOST: u8 = 14
+const INSTANCES_TALLIED: u8 = 8
+const ROOTS_FEWEST: usize = 256
+const ENTRY: usize = 16
+
+struct Root {
+    proto: u64
+    shape: u64
+}
+
+pub struct Shapes {
+    roots: Row<Root>
+    mapped: bool = false
+    count: usize = 0
+    pub object: Link<Shape> = Link.none()
+    pub array: Link<Shape> = Link.none()
+    pub native: Link<Shape> = Link.none()
+    pub blank: Link<Sparse> = Link.none()
+    pub booting: bool = false
+    pub indexed_protos: bool = false
+    pub building: u64 = 0
+    pub room: usize = 0
+}
+
+pub const ROOTS_BYTES: usize = ROOTS_FEWEST * 16
+
+impl Shapes {
+    pub fn over(at: usize) -> Shapes { Shapes { roots: Row.over(at, ROOTS_FEWEST) } }
+    pub fn free(mut self) {
+        if self.mapped { pages_unmap(self.roots.at, self.roots.len * 16) }
+        self.mapped = false
+    }
+    fn insert(mut self, base: u64, s: Gc<Shape>) {
+        let mask = self.roots.len -% 1
+        var i = root_hash(base, s.proto.bits, s.for_kind, s.asked) & mask
+        while self.roots.read(i).shape != 0 { i = (i +% 1) & mask }
+        self.roots.write(i, Root { proto: s.proto.bits, shape: s.bits })
+        self.count += 1
+    }
+    pub fn root_count(self) -> usize { self.roots.len }
+    pub fn root_shape(self, i: usize) -> Gc<Shape>? {
+        let at = self.roots.read(i).shape
+        if at == 0 { None } else { Some(Gc.at(at)) }
+    }
+}
+
+@inline
+fn root_hash(base: u64, proto: u64, kind: u8, cap: u8) -> usize {
+    let at = (proto -% base) / 16
+    ((at ^ kind as u64 << 32 ^ cap as u64 << 40) *% 0x9e37_79b9_7f4a_7c15 >> 40) as usize
+}
+
+pub fn ool_cap(n: usize) -> usize {
+    if n == 0 { return 0 }
+    if n <= 5 { return 5 }
+    var cap = 13usize
+    while cap < n && cap < 1 << 40
+        decreases (1 << 41) - cap
+    {
+        cap = cap * 2 + 3
+    }
+    cap
+}
+
+@inline
+pub fn ool_cap_for(s: Gc<Shape>, slots: u32) -> usize {
+    if likely(slots <= s.cell.aux as u32) { return 0 }
+    ool_cap((slots - s.cell.aux as u32) as usize)
+}
+
+@inline
+pub fn inline_cap_round(cap: usize) -> u8 {
+    min((min(cap, INLINE_MOST) + 1) / 2 * 2, INLINE_MOST) as u8
+}
+
+@inline
+fn head_bits(id: u32, kind: u8, flags: u8, aux: u8) -> u64 {
+    id as u64 +
+        kind as u64 * 0x1_0000_0000 +
+        flags as u64 * 0x100_0000_0000 +
+        aux as u64 * 0x100_0000_0000_0000
+}
+
+impl Gc<Shape> {
+    @inline
+    pub fn has(self, flags: u8) -> bool { self.it().sflags & flags != 0 }
+    @inline
+    pub fn entries(self) -> [PropEntry] from self {
+        self.it().table_entries(self)
+    }
+    @inline
+    fn head_flags(self) -> u8 { (self.it().header / 0x100_0000_0000 % 256) as u8 }
+}
+
+impl Shape {
+    @inline
+    fn table_entries(self, s: Gc<Shape>) -> [PropEntry] from s {
+        if self.count == 0 {
+            []
+        } else {
+            s.items_at<PropEntry>(self.table.bits, 16, self.count as usize)
+        }
+    }
+}
+
+impl Gc<PropTable> {
+    @inline
+    fn entries(self, n: u32) -> [PropEntry] from self { self.items<PropEntry>(16, n as usize) }
+    @inline
+    fn entry(self, i: u32) -> Gc<PropEntry> { Gc.at(self.bits +% 16 +% i as u64 *% 16) }
+    @inline
+    fn index(self) -> Row<u32> {
+        Row.over(
+            (self.bits +% 16 +% self.it().cap as u64 *% 16) as usize,
+            self.it().cap as usize *% 2
+        )
+    }
+    fn find(self, count: u32, key: Key) -> Link<PropEntry> {
+        if self.it().cap <= LINEAR_MOST {
+            var at = self.entry(0)
+            for _ in 0..count {
+                if at.key == key.bits { return at.link() }
+                at = Gc.at(at.bits +% ENTRY as u64)
+            }
+            return Link.none()
+        }
+        let index = self.index()
+        let mask = index.len -% 1
+        var i = key.hash() as usize & mask
+        loop {
+            let v = index.read(i)
+            if v == 0 { return Link.none() }
+            let e = self.entry(v -% 1)
+            if e.key == key.bits { return if v <= count { e.link() } else { Link.none() } }
+            i = (i +% 1) & mask
+        }
+    }
+    fn note(self, key: Key, place: u32) {
+        if self.it().cap <= LINEAR_MOST { return }
+        let index = self.index()
+        let mask = index.len -% 1
+        var i = key.hash() as usize & mask
+        while index.read(i) != 0 { i = (i +% 1) & mask }
+        index.write(i, place)
+    }
+}
+
+fn table_new(mut vm: Vm, least: u32) -> Gc<PropTable>
+    fails Thrown
+{
+    var cap = 4u32
+    while cap < least && cap < 1 << 30 { cap *= 2 }
+    let index = if cap > LINEAR_MOST { cap as usize * 8 } else { 0 }
+    let t = alloc(mut vm, 16 + cap as usize * ENTRY + index, PROP_TABLE)?.to<PropTable>()
+    t.now().cap = cap
+    t
+}
+
+fn table_push(mut vm: Vm, t: Gc<PropTable>, e: PropEntry) {
+    let n = t.n
+    t.entry(n).write(e)
+    t.now().n = n + 1
+    barrier_cell(mut vm, t.cell())
+    t.note(Key { bits: e.key }, n + 1)
+}
+
+fn table_copy(mut vm: Vm, t: Link<PropTable>, count: u32, least: u32) -> Gc<PropTable>
+    fails Thrown
+{
+    let r = table_new(mut vm, least)?
+    if t.get() is Some(old) {
+        for e in old.entries(count) { if e.key != 0 { table_push(mut vm, r, e) } }
+    }
+    r
+}
+
+impl Vm {
+    @inline
+    pub fn shape_id(self, s: Gc<Shape>) -> u32 { ((s.bits -% self.heap.base) / 16) as u32 }
+    @inline
+    pub fn shape_at(self, id: u32) -> Gc<Shape> { Gc.at(self.heap.base +% id as u64 *% 16) }
+    @inline
+    pub fn shape_of(self, o: Gc<Object>) -> Gc<Shape> { self.shape_at(o.cell.shape) }
+
+    fn shape_new(mut self, proto: Link<Object>, kind: u8, inline_cap: u8, flags: u8) -> Gc<Shape>
+        fails Thrown
+    {
+        let s = alloc(mut self, 64, SHAPE)?.to<Shape>()
+        let id = self.shape_id(s)
+        var to = s.now()
+        to.proto = proto
+        to.for_kind = kind
+        to.cell.aux = inline_cap
+        to.header = head_bits(id, kind, flags, inline_cap)
+        s
+    }
+    fn shape_derive(mut self, s: Gc<Shape>, key: Key, edge: u8) -> Gc<Shape>
+        fails Thrown
+    {
+        let c = self.shape_new(s.proto, s.for_kind, s.cell.aux, s.head_flags())?
+        var to = c.now()
+        to.key = key.bits
+        to.edge = edge
+        to.sflags = s.sflags & (SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH)
+        to.table = s.table
+        to.count = s.count
+        to.slots = s.slots
+        c
+    }
+
+    @inline
+    pub fn shape_lookup(mut self, s: Gc<Shape>, key: Key) -> Link<PropEntry>
+        fails Thrown
+    {
+        if s.count == 0 {
+            if likely(!s.has(SHAPE_UNBUILT)) { return Link.none() }
+            self.shape_build(s)?
+            if s.count == 0 { return Link.none() }
+        }
+        Gc<PropTable>.at(s.table.bits).find(s.count, key)
+    }
+
+    pub fn shape_root(mut self, proto: Link<Object>, kind: u8, inline_cap: u8) -> Gc<Shape>
+        fails Thrown
+    {
+        let mask = self.shapes.roots.len -% 1
+        var i = root_hash(self.heap.base, proto.bits, kind, inline_cap) & mask
+        loop {
+            let root = self.shapes.roots.read(i)
+            if root.shape == 0 { break }
+            if root.proto == proto.bits {
+                let s: Gc<Shape> = Gc.at(root.shape)
+                if s.for_kind == kind && s.asked == inline_cap { return s }
+            }
+            i = (i +% 1) & mask
+        }
+        let cap = if inline_cap == INSTANCE_ROOT { INSTANCE_MOST } else { inline_cap }
+        let s = self.shape_new(proto, kind, cap, 0)?
+        s.now().asked = inline_cap
+        self.note_proto(proto)
+        if (self.shapes.count + 1) * 2 > self.shapes.roots.len { self.roots_grow()? }
+        self.shapes.insert(self.heap.base, s)
+        s
+    }
+    @cold
+    @noinline
+    fn roots_grow(mut self)
+        fails Thrown
+    {
+        let old = self.shapes.roots
+        let Some(roots) = row_new<Root>(old.len * 2) else {
+            if self.shapes.count * 8 > old.len * 7 { fail Thrown {} }
+            return
+        }
+        let mapped = self.shapes.mapped
+        self.shapes.roots = roots
+        self.shapes.mapped = true
+        self.shapes.count = 0
+        for i in 0..old.len {
+            let at = old.read(i).shape
+            if at != 0 { self.shapes.insert(self.heap.base, Gc.at(at)) }
+        }
+        if mapped { pages_unmap(old.at, old.len * 16) }
+    }
+
+    pub fn note_proto(mut self, proto: Link<Object>) {
+        let Some(p) = proto.get() else { return }
+        if p.cell.flags & IS_PROTO != 0 { return }
+        p.now().cell.flags |= IS_PROTO
+        if self.has_elements(p) { self.shapes.indexed_protos = true }
+    }
+
+    pub fn shape_extend(mut self, s: Gc<Shape>, key: Key, attrs: u8) -> Gc<Shape>?
+        fails Thrown
+    {
+        if s.child_for(key, attrs) is Some(c) { return Some(c) }
+        if s.count >= SHARED_MOST { return None }
+        var table = s.table
+        if table.get() is Some(t) && t.n == s.count && t.n < t.cap {} else {
+            table = table_copy(mut self, table, s.count, s.count + 1)?.link()
+        }
+        let c = self.shape_derive(s, key, attrs)?
+        let t: Gc<PropTable> = Gc.at(table.bits)
+        table_push(mut self, t, PropEntry { key: key.bits, slot: s.slots, attrs })
+        var to = c.now()
+        to.table = table
+        to.count = s.count + 1
+        to.slots = s.slots + 1
+        self.shape_link(s, c)?
+        Some(c)
+    }
+
+    fn shape_link(mut self, s: Gc<Shape>, c: Gc<Shape>)
+        fails Thrown
+    {
+        c.now().parent = self.shape_id(s)
+        barrier_cell(mut self, c.cell())
+        if s.child == 0 {
+            s.now().child = c.bits
+            return
+        }
+        var t: Gc<PropTable> = Gc.at(s.child)
+        if !s.has(SHAPE_MANY_CHILDREN) {
+            t = children_new(mut self, CHILDREN_FEWEST)?
+            t.adopt(Gc.at(s.child))
+            s.now().sflags |= SHAPE_MANY_CHILDREN
+        } else if (t.n + 1) * 2 > t.cap {
+            let bigger = children_new(mut self, t.cap * 2)?
+            let list = t.children()
+            for i in 0..list.len {
+                let x = list.read(i)
+                if x != 0 { bigger.adopt(Gc.at(x)) }
+            }
+            t = bigger
+        }
+        s.now().child = t.bits
+        barrier_cell(mut self, s.cell())
+        t.adopt(c)
+    }
+
+    pub fn shape_mark_edge(mut self, s: Gc<Shape>, key: Key) -> Gc<Shape>
+        fails Thrown
+    {
+        let rewrite = (key == SEAL || key == FREEZE) && s.count > 0
+        if s.has(SHAPE_DICTIONARY) {
+            let d = self.dictionary_touch(s)?
+            d.apply_edge(key)
+            if rewrite { d.restrict_entries(key) }
+            return d
+        }
+        if s.child_for(key, 0) is Some(c) { return c }
+        var table = s.table
+        if rewrite { table = table_copy(mut self, table, s.count, s.count)?.link() }
+        let c = self.shape_derive(s, key, 0)?
+        c.now().table = table
+        if rewrite { c.restrict_entries(key) }
+        c.apply_edge(key)
+        self.shape_link(s, c)?
+        c
+    }
+
+    pub fn shape_redefine(mut self, s: Gc<Shape>, key: Key, attrs: u8) -> Gc<Shape>
+        fails Thrown
+    {
+        if s.has(SHAPE_DICTIONARY) {
+            let d = self.dictionary_touch(s)?
+            if self.shape_lookup(d, key)?.get() is Some(e) { e.now().attrs = attrs }
+            return d
+        }
+        let edge = attrs | REDEFINE
+        if s.child_for(key, edge) is Some(c) { return c }
+        let table = table_copy(mut self, s.table, s.count, s.count)?
+        if table.find(s.count, key).get() is Some(e) { e.now().attrs = attrs }
+        let c = self.shape_derive(s, key, edge)?
+        c.now().table = table.link()
+        self.shape_link(s, c)?
+        c
+    }
+
+    pub fn shape_with_proto(mut self, s: Gc<Shape>, proto: Link<Object>) -> Gc<Shape>
+        fails Thrown
+    {
+        if s.has(SHAPE_DICTIONARY) {
+            let d = self.dictionary_touch(s)?
+            d.now().proto = proto
+            barrier_cell(mut self, d.cell())
+            self.note_proto(proto)
+            return d
+        }
+        var r = self.shape_root(proto, s.for_kind, s.cell.aux)?
+        for i in 0..s.count {
+            let e = Gc<PropTable>.at(s.table.bits).entry(i).it()
+            let Some(next) = self.shape_extend(r, Key { bits: e.key }, e.attrs)? else { break }
+            r = next
+        }
+        if s.has(SHAPE_FIXED_LENGTH) { r = self.shape_mark_edge(r, FIX_LENGTH)? }
+        r
+    }
+
+    pub fn shape_to_dictionary(mut self, s: Gc<Shape>) -> Gc<Shape>
+        fails Thrown
+    {
+        if s.has(SHAPE_DICTIONARY) { return s }
+        self.dictionary_with_room(s, 1)?
+    }
+    pub fn dictionary_with_room(mut self, s: Gc<Shape>, room: u32) -> Gc<Shape>
+        fails Thrown
+    {
+        let table = table_copy(mut self, s.table, s.count, s.count + room)?
+        let d = self.shape_derive(s, NONE, 0)?
+        d.now().sflags |= SHAPE_DICTIONARY
+        d.now().table = table.link()
+        d
+    }
+    @inline
+    pub fn dictionary_touch(mut self, s: Gc<Shape>) -> Gc<Shape>
+        fails Thrown
+    {
+        if !s.has(SHAPE_CACHED) { return s }
+        let d = self.shape_derive(s, NONE, 0)?
+        s.now().table = Link.none()
+        s.now().count = 0
+        d
+    }
+    pub fn dictionary_reserve(mut self, s: Gc<Shape>) -> Gc<Shape>
+        fails Thrown
+    {
+        let d = self.dictionary_touch(s)?
+        let t: Gc<PropTable> = Gc.at(d.table.bits)
+        if t.n == t.cap {
+            let bigger = table_copy(mut self, d.table, t.n, t.n - t.cell.shape + 1)?
+            d.now().table = bigger.link()
+            d.now().count = bigger.n
+            barrier_cell(mut self, d.cell())
+        }
+        d
+    }
+    pub fn dictionary_add(mut self, d: Gc<Shape>, key: Key, attrs: u8) {
+        let t: Gc<PropTable> = Gc.at(d.table.bits)
+        table_push(mut self, t, PropEntry { key: key.bits, slot: d.slots, attrs })
+        d.now().count = t.n
+        d.now().slots += 1
+    }
+    pub fn dictionary_remove(mut self, s: Gc<Shape>, key: Key) -> Gc<Shape>
+        fails Thrown
+    {
+        let d = self.dictionary_touch(s)?
+        if self.shape_lookup(d, key)?.get() is Some(e) {
+            e.now().key = 0
+            e.now().attrs = 0
+            Gc<PropTable>.at(d.table.bits).now().cell.shape += 1
+        }
+        d
+    }
+    pub fn dictionary_compact(mut self, s: Gc<Shape>) -> Gc<Shape>
+        fails Thrown
+    {
+        let d = self.dictionary_touch(s)?
+        let old: Gc<PropTable> = Gc.at(d.table.bits)
+        let t = table_copy(mut self, d.table, d.count, d.count - old.cell.shape + 1)?
+        for i in 0..t.n { t.entry(i).now().slot = i }
+        var to = d.now()
+        to.table = t.link()
+        to.count = t.n
+        to.slots = t.n
+        barrier_cell(mut self, d.cell())
+        d
+    }
+
+    pub fn instance_root(mut self, proto: Link<Object>, hint: u32) -> (Gc<Shape>, bool)
+        fails Thrown
+    {
+        let s = self.shape_root(proto, OBJECT, INSTANCE_ROOT)?
+        if s.edge == INSTANCES_TALLIED { return (s, true) }
+        s.now().edge += 1
+        if s.edge < INSTANCES_TALLIED { return (s, false) }
+        let most = max(shape_most(s), max(hint, 2))
+        shape_fit(s, min((most + 1) / 2 * 2, INSTANCE_MOST as u32) as u8)
+        (s, true)
+    }
+
+    pub fn object_unbuilt(mut self, o: Gc<Object>, proto: Link<Object>, builder: u64)
+        fails Thrown
+    {
+        let s = self.shape_new(proto, o.cell.kind, 0, 0)?
+        self.note_proto(proto)
+        s.now().sflags = SHAPE_DICTIONARY | SHAPE_UNBUILT
+        s.now().key = o.bits
+        s.now().child = builder
+        self.adopt_header(o, s)
+        barrier_cell(mut self, s.cell())
+    }
+    @cold
+    @noinline
+    fn shape_build(mut self, s: Gc<Shape>)
+        fails Thrown
+    {
+        let o: Gc<Object> = Gc.at(s.key)
+        let builder = s.child
+        let cached = s.sflags & SHAPE_CACHED
+        let known = o.cell.flags & PROTO_CACHED
+        let (booting, building, room) = (
+            self.shapes.booting,
+            self.shapes.building,
+            self.shapes.room
+        )
+        s.now().key = 0
+        s.now().child = 0
+        s.now().sflags &= ~(SHAPE_CACHED | SHAPE_UNBUILT)
+        o.now().cell.flags &= ~PROTO_CACHED
+        self.shapes.booting = true
+        self.shapes.building = o.bits
+        self.shapes.room = 0
+        self.heap.disabled += 1
+        let built = try build(mut self, o, builder)
+        self.heap.disabled -= 1
+        self.shapes.booting = booting
+        self.shapes.building = building
+        self.shapes.room = room
+        s.now().sflags |= cached
+        o.now().cell.flags |= known
+        built?
+    }
+    @inline
+    pub fn object_ready(mut self, o: Gc<Object>)
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        if unlikely(s.has(SHAPE_UNBUILT)) { self.shape_build(s)? }
+    }
+}
+
+fn children_new(mut vm: Vm, cap: u32) -> Gc<PropTable>
+    fails Thrown
+{
+    let t = alloc(mut vm, 16 + cap as usize * 8, BYTES)?.to<PropTable>()
+    t.now().cap = cap
+    t
+}
+
+fn shape_most(s: Gc<Shape>) -> u32 {
+    var most = s.slots
+    if s.child == 0 { return most }
+    if !s.has(SHAPE_MANY_CHILDREN) { return max(most, shape_most(Gc.at(s.child))) }
+    let list = Gc<PropTable>.at(s.child).children()
+    for i in 0..list.len {
+        let x = list.read(i)
+        if x != 0 { most = max(most, shape_most(Gc.at(x))) }
+    }
+    most
+}
+
+fn shape_fit(s: Gc<Shape>, cap: u8) {
+    s.now().cell.aux = cap
+    s.now().header = s.header % 0x100_0000_0000_0000 + cap as u64 * 0x100_0000_0000_0000
+    if s.child == 0 { return }
+    if !s.has(SHAPE_MANY_CHILDREN) {
+        shape_fit(Gc.at(s.child), cap)
+        return
+    }
+    let list = Gc<PropTable>.at(s.child).children()
+    for i in 0..list.len {
+        let x = list.read(i)
+        if x != 0 { shape_fit(Gc.at(x), cap) }
+    }
+}
+
+@inline
+fn edge_hash(key: u64, edge: u8) -> usize { ((Key { bits: key }).hash() +% edge as u32) as usize }
+
+impl Gc<PropTable> {
+    @inline
+    pub fn children(self) -> Row<u64> {
+        Row.over((self.bits +% 16) as usize, self.it().cap as usize)
+    }
+    fn adopt(self, c: Gc<Shape>) {
+        let list = self.children()
+        let mask = list.len -% 1
+        var i = edge_hash(c.key, c.edge) & mask
+        while list.read(i) != 0 { i = (i +% 1) & mask }
+        list.write(i, c.bits)
+        self.now().n += 1
+    }
+}
+
+impl Gc<Shape> {
+    fn child_for(self, key: Key, edge: u8) -> Gc<Shape>? {
+        let s = self.it()
+        if s.child == 0 { return None }
+        if s.sflags & SHAPE_MANY_CHILDREN == 0 {
+            let c: Gc<Shape> = Gc.at(s.child)
+            return if c.key == key.bits && c.edge == edge { Some(c) } else { None }
+        }
+        let list = Gc<PropTable>.at(s.child).children()
+        let mask = list.len -% 1
+        var i = edge_hash(key.bits, edge) & mask
+        loop {
+            let x = list.read(i)
+            if x == 0 { return None }
+            let c: Gc<Shape> = Gc.at(x)
+            if c.key == key.bits && c.edge == edge { return Some(c) }
+            i = (i +% 1) & mask
+        }
+    }
+    fn apply_edge(self, key: Key) {
+        if key == SEAL { self.now().sflags |= SHAPE_SEALED }
+        if key == FREEZE { self.now().sflags |= SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH }
+        if key == FIX_LENGTH {
+            self.now().sflags |= SHAPE_FIXED_LENGTH
+            return
+        }
+        self.now().header |= NON_EXTENSIBLE as u64 << 40
+    }
+    fn restrict_entries(self, key: Key) {
+        let t: Gc<PropTable> = Gc.at(self.it().table.bits)
+        for i in 0..self.it().count {
+            let e = t.entry(i)
+            if e.key == 0 || (Key { bits: e.key }).is_private() { continue }
+            e.now().attrs &= ~CONFIGURABLE
+            if key == FREEZE && e.attrs & ACCESSOR == 0 { e.now().attrs &= ~WRITABLE }
+        }
+    }
+    @inline
+    pub fn dead(self) -> u32 {
+        let s = self.it()
+        s.slots - (s.count - Gc<PropTable>.at(s.table.bits).cell.shape)
+    }
+}
+
+test "room below the elements covers what is asked for"(n: u16) {
+    expect ool_cap(n as usize) >= n as usize && ool_cap(n as usize) <= n as usize * 2 + 5
+}
