@@ -365,6 +365,21 @@ pub fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
     Some(Slot { at: e.at })
 }
 
+@inline
+pub fn mega_has(vm: Vm, v: Value, key: Key) -> bool? {
+    let tag = tag_of(shape_in(v), key)
+    let near = entry(vm.gets, tag)
+    let e = if likely(near.tag == tag) { near } else { neighbor(vm.gets, tag) }
+    if unlikely(e.tag != tag) { return None }
+    if e.epoch == vm.proto_epoch { return Some(e.at != undefined_slot().at) }
+    if e.epoch == OWN || e.getter == vm.proto_epoch { Some(true) } else { None }
+}
+
+pub fn getter_kept(mut vm: Vm, v: Value, key: Key, found: Found) {
+    let (gets, epoch) = (vm.gets, cache_epoch(vm))
+    remember(mut vm, gets, shape_in(v), key, accessor_word(found), 0, epoch)
+}
+
 @op
 pub fn get_prop_inline<const HELD: usize>() {
     let v = if HELD % 2 == 1 { last } else { r.get(pc.second(i)) }
@@ -1442,8 +1457,7 @@ pub fn get_element(mut vm: Vm, base: Value, at: Value) -> Value
     }
     if found.how == Computed {
         if base.is_object() {
-            let (gets, epoch) = (vm.gets, cache_epoch(vm))
-            remember(mut vm, gets, shape_in(base), key, accessor_word(found), 0, epoch)
+            getter_kept(mut vm, base, key, found)
         }
         return call_getter(mut vm, found.slot, base)?
     }

@@ -34,14 +34,14 @@ pub struct Listed {
 }
 
 pub fn names_listed(vm: Vm, o: Gc<Object>) -> Gc<Object>? {
-    let known = vm.lists[o.cell.shape as usize % LISTS]
+    let known = vm.lists[o.cell.shape as usize / 4 % LISTS]
     if known.shape == o.cell.shape { known.keys.get() } else { None }
 }
 
 pub fn names_noted(mut vm: Vm, o: Gc<Object>, names: Gc<Object>)
     fails Thrown
 {
-    let place = o.cell.shape as usize % LISTS
+    let place = o.cell.shape as usize / 4 % LISTS
     if vm.lists[place].shape != o.cell.shape {
         vm.lists[place] = Listed { shape: o.cell.shape, epoch: 0, keys: Link.none() }
         return
@@ -285,7 +285,7 @@ fn visit_open(mut vm: Vm, s: Regs, v: Value)
     vm.object_ready(o)?
     let plain = (o.kind() == OBJECT || o.kind() == ARRAY) && !o.has(SLOW_ELEMENTS)
     let shared = plain && o.extent().len == 0
-    let place = o.cell.shape as usize % LISTS
+    let place = o.cell.shape as usize / 4 % LISTS
     let known = vm.lists[place]
     var (from, to) = (0u32, 0u32)
     var keys = o

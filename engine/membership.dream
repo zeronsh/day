@@ -8,7 +8,7 @@ use key.Key
 use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
 use property.{
     recall, remember, verdict_tag, OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot,
-    locate, mega_fill, mega_find, mega_get, neighbor, numbered, pack, shape_in, tag_of,
+    getter_kept, locate, mega_fill, mega_has, neighbor, numbered, pack, shape_in, tag_of,
     undefined_slot
 }
 use quick
@@ -149,8 +149,8 @@ pub fn op_in() {
         go! {}
     }
     if x.bits & m != 0 || !is_ready_key(x) { jump! { op_in_slow } }
-    let Some(slot) = mega_get(vm, v, Key { bits: x.bits }, m) else { jump! { op_in_slow } }
-    r.set(i.target(), Value.bool(slot.at != undefined_slot().at))
+    let Some(has) = mega_has(vm, v, Key { bits: x.bits }) else { jump! { op_in_slow } }
+    r.set(i.target(), Value.bool(has))
     go! {}
 }
 
@@ -178,9 +178,12 @@ fn is_in(mut vm: Vm, at: Value, v: Value) -> Value
             Held(_, _) => return TRUE
         }
     } else if !key.is_index() {
-        if mega_find(vm, v, key) is Some(slot) { return Value.bool(slot.at != undefined_slot().at) }
+        if mega_has(vm, v, key) is Some(has) { return Value.bool(has) }
         let found = locate(mut vm, v, key)?
-        if found.how == Computed { return TRUE }
+        if found.how == Computed {
+            getter_kept(mut vm, v, key, found)
+            return TRUE
+        }
         if found.how == Own || found.how == Above {
             mega_fill(mut vm, v, key, found)
             return Value.bool(found.slot.at != undefined_slot().at)
