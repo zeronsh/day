@@ -1425,10 +1425,14 @@ fn sure_digit(high: u64, x: u64, d: u64, q: u64, r: u64) -> (u64, u64)
 {
     let (l, h) = q.mul_full(d)
     let (y, c) = l.carrying_add(r, false)
-    let (z, e) = h.carrying_add(0, c)
-    if y == x && z == high && !e && r < d { return (q, r) }
+    assert h < d by below_divisor(l, h, q, d)
+    if y == x && h + c as u64 == high && r < d { return (q, r) }
     digit_by_steps(high, x, d)
 }
+
+@cold
+@noinline
+fn one_more(q: u64, r: u64, d: u64) -> (u64, u64) { (q +% 1, r -% d) }
 
 @inline
 fn guess_digit(high: u64, low: u64, d: u64, v: u64) -> (u64, u64) {
@@ -1438,7 +1442,8 @@ fn guess_digit(high: u64, low: u64, d: u64, v: u64) -> (u64, u64) {
     let q = h +% 1
     let r = low -% q *% d
     let (x, y) = if r > l { (h, r +% d) } else { (q, r) }
-    if y >= d { (x +% 1, y -% d) } else { (x, y) }
+    if y >= d { return one_more(x, y, d) }
+    (x, y)
 }
 
 @noinline
