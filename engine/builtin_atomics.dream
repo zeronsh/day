@@ -17,8 +17,8 @@ use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
 use waiting.{
     ADD, AND, COMPARE, EXCHANGE, NEVER, OR, SUB, WAITER_BYTES, Waiter, XOR, atomic_change,
-    atomic_read, atomic_write, bell_seen, bell_wait, block_lock, block_unlock, wait_here,
-    waiter_add, waiter_at, waiter_block, waiter_drop, waiter_due, waiters_wake
+    atomic_read, atomic_write, bell_seen, bell_wait, turn_on, wait_here, waiter_block, waiter_due,
+    waiters_wake
 }
 
 pub struct Waits {
@@ -240,14 +240,14 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
         records_cut(records, n)
         fail e
     }
-    block_lock(block)
+    var turn = turn_on(block)
     let same = atomic_read(at, shift) == expected
     let waits = same && !(ms <= 0.0)
     if waits {
         shared_retain(block)
-        waiter_add(holder.bits +% BYTES_HEAD as u64, Waiter { at, bell: bell.data, block, due })
+        turn.add(holder.bits +% BYTES_HEAD as u64, Waiter { at, bell: bell.data, block, due })
     }
-    block_unlock(block)
+    turn.end()
     if waits { return result_of(mut vm, true, p.value())? }
     records_cut(records, n)
     told(mut vm, if same { "timed-out" } else { "not-equal" }, false)?
@@ -258,15 +258,20 @@ const ENDS: [str; 3] = ["ok", "timed-out", "not-equal"]
 @noinline
 fn waited(vm: Vm, block: u64, at: u64, shift: u32, expected: u64, due: u64) -> usize {
     var own = [0u64; 7]
-    block_lock(block)
+    var turn = turn_on(block)
     let how = if atomic_read(at, shift) != expected {
         2
-    } else if wait_here(room(mut own), Waiter { at, bell: vm.bell(), block, due }, vm.halt()) {
+    } else if wait_here(
+        mut turn,
+        room(mut own),
+        Waiter { at, bell: vm.bell(), block, due },
+        vm.halt()
+    ) {
         0
     } else {
         1
     }
-    block_unlock(block)
+    turn.end()
     how
 }
 
@@ -324,11 +329,11 @@ pub fn waits_due(vm: Vm) -> u64? {
 
 fn waiter_leave(w: u64, now: u64) -> bool? {
     let block = waiter_block(w)
-    block_lock(block)
-    let x = waiter_at(w)
+    var turn = turn_on(block)
+    let x = turn.waiter(w)
     let ends = x.told != 0 || x.due <= now
-    if ends && x.told == 0 { waiter_drop(w) }
-    block_unlock(block)
+    if ends && x.told == 0 { turn.drop(w) }
+    turn.end()
     if !ends { return None }
     let _ = shared_release(block)
     Some(x.told != 0)

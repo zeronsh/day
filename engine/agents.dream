@@ -15,7 +15,7 @@ use throw.type_error
 use timers.events_run
 use value.{NULL, UNDEFINED, Value}
 use vm.Vm
-use waiting.{NEVER, bell_ring, bell_seen, bell_wait, block_lock, block_unlock, count_change}
+use waiting.{NEVER, Turn, bell_ring, bell_seen, bell_wait, count_change, turn_on}
 
 const CROWD: u64 = 0x1_0000
 const AGENTS: u64 = 8
@@ -105,9 +105,9 @@ fn place_filled(crowd: u64, i: u64) -> u64 {
     let data = shared_data(crowd)
     loop {
         let seen = bell_seen(data)
-        block_lock(crowd)
-        let is_wanted = i < load<u64>(data +% COUNT)
-        block_unlock(crowd)
+        let turn = turn_on(crowd)
+        let is_wanted = i < turn.word(data +% COUNT)
+        turn.end()
         if is_wanted { return place_at(data, i) }
         bell_wait(data, seen, NEVER)
     }
@@ -115,10 +115,10 @@ fn place_filled(crowd: u64, i: u64) -> u64 {
 
 fn place_left(crowd: u64, at: u64) {
     let data = shared_data(crowd)
-    block_lock(crowd)
-    store<u64>(at, LEFT)
+    var turn = turn_on(crowd)
+    turn.put(at, LEFT)
     bell_ring(data)
-    block_unlock(crowd)
+    turn.end()
     count_change(data +% RUNNING, -1)
 }
 
@@ -152,11 +152,11 @@ fn agent_send(mut vm: Vm, before: [u8], s: Gc<Text>) {
 
 fn reported(crowd: u64, at: u64) {
     let data = shared_data(crowd)
-    block_lock(crowd)
-    let last = load<u64>(data +% LAST)
-    store<u64>(if last != 0 { last } else { data +% FIRST }, at)
-    store<u64>(data +% LAST, at)
-    block_unlock(crowd)
+    var turn = turn_on(crowd)
+    let last = turn.word(data +% LAST)
+    turn.put(if last != 0 { last } else { data +% FIRST }, at)
+    turn.put(data +% LAST, at)
+    turn.end()
 }
 
 fn kept(bytes: [u8]) -> u64 {
@@ -188,21 +188,21 @@ fn agent_start(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn wanted(crowd: u64, text: u64, length: u64) {
     let data = shared_data(crowd)
     count_change(data +% RUNNING, 1)
-    block_lock(crowd)
-    let n = load<u64>(data +% COUNT)
+    var turn = turn_on(crowd)
+    let n = turn.word(data +% COUNT)
     let at = place_at(data, n)
-    store<u64>(at, WANTED)
-    store<u64>(at +% TEXT, text)
-    store<u64>(at +% LENGTH, length)
-    store<u64>(data +% COUNT, n +% 1)
+    turn.put(at, WANTED)
+    turn.put(at +% TEXT, text)
+    turn.put(at +% LENGTH, length)
+    turn.put(data +% COUNT, n +% 1)
     bell_ring(data)
-    block_unlock(crowd)
+    turn.end()
 }
 
-fn all_received(data: u64) -> bool {
-    for i in 0..load<u64>(data +% COUNT) {
+fn all_received(turn: Turn, data: u64) -> bool {
+    for i in 0..turn.word(data +% COUNT) {
         let at = place_at(data, i)
-        if load<u64>(at) != LEFT && load<u64>(at +% INBOX) != 0 { return false }
+        if turn.word(at) != LEFT && turn.word(at +% INBOX) != 0 { return false }
     }
     true
 }
@@ -221,23 +221,21 @@ fn agent_broadcast(mut vm: Vm, this: Value, args: [Value]) -> Value
 
 fn broadcast(crowd: u64, block: u64, grows: bool) {
     let data = shared_data(crowd)
-    block_lock(crowd)
-    for i in 0..load<u64>(data +% COUNT) {
+    var turn = turn_on(crowd)
+    for i in 0..turn.word(data +% COUNT) {
         let at = place_at(data, i)
-        if load<u64>(at) == LEFT { continue }
+        if turn.word(at) == LEFT { continue }
         shared_retain(block)
-        store<u64>(at +% GROWS, grows as u64)
-        store<u64>(at +% INBOX, block)
+        turn.put(at +% GROWS, grows as u64)
+        turn.put(at +% INBOX, block)
     }
     bell_ring(data)
     loop {
         let seen = bell_seen(data)
-        if all_received(data) { break }
-        block_unlock(crowd)
-        bell_wait(data, seen, NEVER)
-        block_lock(crowd)
+        if all_received(turn, data) { break }
+        turn.pause(data, seen, NEVER)
     }
-    block_unlock(crowd)
+    turn.end()
 }
 
 fn agent_receive(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -254,18 +252,16 @@ fn agent_receive(mut vm: Vm, this: Value, args: [Value]) -> Value
 
 fn received(crowd: u64, at: u64) -> (u64, bool) {
     let data = shared_data(crowd)
-    block_lock(crowd)
+    var turn = turn_on(crowd)
     loop {
         let seen = bell_seen(data)
-        if load<u64>(at +% INBOX) != 0 { break }
-        block_unlock(crowd)
-        bell_wait(data, seen, NEVER)
-        block_lock(crowd)
+        if turn.word(at +% INBOX) != 0 { break }
+        turn.pause(data, seen, NEVER)
     }
-    let (block, grows) = (load<u64>(at +% INBOX), load<u64>(at +% GROWS) != 0)
-    store<u64>(at +% INBOX, 0)
+    let (block, grows) = (turn.word(at +% INBOX), turn.word(at +% GROWS) != 0)
+    turn.put(at +% INBOX, 0)
     bell_ring(data)
-    block_unlock(crowd)
+    turn.end()
     (block, grows)
 }
 
@@ -289,13 +285,13 @@ fn agent_get_report(mut vm: Vm, this: Value, args: [Value]) -> Value
 
 fn report_taken(crowd: u64) -> u64 {
     let data = shared_data(crowd)
-    block_lock(crowd)
-    let at = load<u64>(data +% FIRST)
+    var turn = turn_on(crowd)
+    let at = turn.word(data +% FIRST)
     if at != 0 {
-        store<u64>(data +% FIRST, load<u64>(at))
-        if load<u64>(at) == 0 { store<u64>(data +% LAST, 0) }
+        turn.put(data +% FIRST, turn.word(at))
+        if turn.word(at) == 0 { turn.put(data +% LAST, 0) }
     }
-    block_unlock(crowd)
+    turn.end()
     at
 }
 

@@ -8,7 +8,7 @@ use std.cpu.pause
 use std.intrinsics.addr_of_mut
 use std.thread.threads
 use stop.{Limits, Stop, Usual}
-use waiting.{block_lock, block_unlock}
+use waiting.turn_on
 
 const CAUGHT: u64 = 99
 const TOP: u64 = 0x7000
@@ -149,9 +149,9 @@ fn turns(until: u64) -> Told {
 fn counts(block: u64, at: u64, until: u64) -> u64 {
     var n = 0u64
     while n % 1024 != 0 || clock_nanos() < until {
-        block_lock(block)
-        store<u64>(at, load<u64>(at) +% 1)
-        block_unlock(block)
+        var turn = turn_on(block)
+        turn.put(at, turn.word(at) +% 1)
+        turn.end()
         n +%= 1
     }
     n

@@ -8,7 +8,7 @@ use std.orders.every_order
 use std.thread.threads
 use shared.{shared_data, shared_new}
 use stop.{Limits, Stop, Usual}
-use waiting.{Waiter, block_lock, block_unlock, wait_here}
+use waiting.{Waiter, turn_on, wait_here}
 
 const CAUGHT: u64 = 99
 const TOP: u64 = 0x7000
@@ -235,10 +235,10 @@ test "who waits for a change hears an interrupt" {
         threads(|t| {
             t.start(|| day_interrupt(vm))
             var own = [0u64; 7]
-            block_lock(block)
+            var turn = turn_on(block)
             let x = Waiter { at: shared_data(block), bell: stop.bell(), block }
-            expect !wait_here(room(mut own), x, stop.halt())
-            block_unlock(block)
+            expect !wait_here(mut turn, room(mut own), x, stop.halt())
+            turn.end()
             expect stop.wanted()
         })
     })

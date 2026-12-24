@@ -51,56 +51,67 @@ fn turn_end(at: u64) {
     if atom_swap<u32>(at, 0) == 2 { wake_up(at, 1) }
 }
 
-@noinline
-pub fn block_lock(block: u64) { turn_take(block +% TURN) }
+pub linear struct Turn { block: u64 }
 
 @noinline
-pub fn block_unlock(block: u64) { turn_end(block +% TURN) }
+pub fn turn_on(block: u64) -> Turn {
+    turn_take(block +% TURN)
+    Turn { block }
+}
 
-@inline
-fn word(at: u64) -> u64 { load<u64>(at) }
-
-@inline
-fn put_word(at: u64, x: u64) { store<u64>(at, x) }
-
-@inline
-pub fn waiter_at(w: u64) -> Waiter { load<Waiter>(w) }
+impl Turn {
+    @noinline
+    pub fn end(move self) {
+        let Turn { block } = move self
+        turn_end(block +% TURN)
+    }
+    @noinline
+    pub fn pause(mut self, bell: u64, seen: u32, due: u64) {
+        turn_end(self.block +% TURN)
+        bell_wait(bell, seen, due)
+        turn_take(self.block +% TURN)
+    }
+    @inline
+    pub fn word(self, at: u64) -> u64 { load<u64>(at) }
+    @inline
+    pub fn put(mut self, at: u64, x: u64) { store<u64>(at, x) }
+    @inline
+    pub fn waiter(self, w: u64) -> Waiter { load<Waiter>(w) }
+    pub fn add(mut self, w: u64, x: Waiter) {
+        let last = self.word(self.block +% LAST)
+        store(w, Waiter { before: last, after: 0, ..x })
+        self.put(if last != 0 { last +% 8 } else { self.block +% FIRST }, w)
+        self.put(self.block +% LAST, w)
+    }
+    pub fn drop(mut self, w: u64) {
+        let x = self.waiter(w)
+        self.put(if x.before != 0 { x.before +% 8 } else { self.block +% FIRST }, x.after)
+        self.put(if x.after != 0 { x.after } else { self.block +% LAST }, x.before)
+    }
+}
 
 pub fn waiter_due(w: u64) -> u64 {
-    if atom_load<u32>(w +% TOLD) != 0 { 0 } else { word(w +% DUE) }
+    if atom_load<u32>(w +% TOLD) != 0 { 0 } else { load<u64>(w +% DUE) }
 }
 
 @inline
-pub fn waiter_block(w: u64) -> u64 { word(w +% BLOCK) }
-
-pub fn waiter_add(w: u64, x: Waiter) {
-    let last = word(x.block +% LAST)
-    store(w, Waiter { before: last, after: 0, ..x })
-    put_word(if last != 0 { last +% 8 } else { x.block +% FIRST }, w)
-    put_word(x.block +% LAST, w)
-}
-
-pub fn waiter_drop(w: u64) {
-    let x = waiter_at(w)
-    put_word(if x.before != 0 { x.before +% 8 } else { x.block +% FIRST }, x.after)
-    put_word(if x.after != 0 { x.after } else { x.block +% LAST }, x.before)
-}
+pub fn waiter_block(w: u64) -> u64 { load<u64>(w +% BLOCK) }
 
 pub fn waiters_wake(block: u64, at: u64, most: f64) -> i64 {
     var woken = 0i64
-    block_lock(block)
-    var w = word(block +% FIRST)
+    var turn = turn_on(block)
+    var w = turn.word(block +% FIRST)
     while w != 0 && (woken as f64) < most {
-        let x = waiter_at(w)
+        let x = turn.waiter(w)
         if x.at == at {
-            waiter_drop(w)
+            turn.drop(w)
             atom_store<u32>(w +% TOLD, 1)
             bell_ring(x.bell)
             woken +%= 1
         }
         w = x.after
     }
-    block_unlock(block)
+    turn.end()
     woken
 }
 
@@ -126,17 +137,15 @@ pub fn bell_wait(bell: u64, seen: u32, due: u64) {
     if left > 0 { sleep_on_for(bell, seen, min(left, LONGEST)) }
 }
 
-pub fn wait_here(w: u64, x: Waiter, halt: Halt) -> bool {
-    waiter_add(w, x)
+pub fn wait_here(mut turn: Turn, w: u64, x: Waiter, halt: Halt) -> bool {
+    turn.add(w, x)
     loop {
         let seen = bell_seen(x.bell)
-        if waiter_at(w).told != 0 { return true }
+        if turn.waiter(w).told != 0 { return true }
         if clock_nanos() >= x.due || halt.wanted() { break }
-        block_unlock(x.block)
-        bell_wait(x.bell, seen, x.due)
-        block_lock(x.block)
+        turn.pause(x.bell, seen, x.due)
     }
-    waiter_drop(w)
+    turn.drop(w)
     false
 }
 
@@ -218,19 +227,19 @@ test "what a turn guards is changed by one thread at a time" {
 }
 
 fn counted_up(block: u64, at: u64) {
-    block_lock(block)
-    store<u64>(at, load<u64>(at) +% 1)
-    block_unlock(block)
+    var turn = turn_on(block)
+    turn.put(at, turn.word(at) +% 1)
+    turn.end()
 }
 
 fn waits_for_change(block: u64, due: u64) -> bool {
     let data = shared_data(block)
     var own = [0u64; 7]
-    block_lock(block)
+    var turn = turn_on(block)
     let same = atom_load<u64>(data +% HERE) == 0
     let x = Waiter { at: data +% HERE, bell: data +% BELL, block, due }
-    let told = same && wait_here(room(mut own), x, halt.NEVER)
-    block_unlock(block)
+    let told = same && wait_here(mut turn, room(mut own), x, halt.NEVER)
+    turn.end()
     told || !same
 }
 
@@ -246,7 +255,7 @@ test "a change that is told reaches who waits for it" {
             })
             expect waits_for_change(block, NEVER)
         })
-        expect word(block +% FIRST) == 0 && word(block +% LAST) == 0
+        expect load<u64>(block +% FIRST) == 0 && load<u64>(block +% LAST) == 0
     })
 }
 
@@ -260,7 +269,7 @@ test "who waits too long and who tells agree on what happened" {
             waits_for_change(block, clock_nanos() + 5)
         })
         expect told == (woken == 1)
-        expect word(block +% FIRST) == 0 && word(block +% LAST) == 0
+        expect load<u64>(block +% FIRST) == 0 && load<u64>(block +% LAST) == 0
     })
 }
 
@@ -270,9 +279,9 @@ test "a waiter that is asked from outside of the turn hears that it was told" {
         let (at, bell) = (shared_data(block) +% HERE, shared_data(block) +% BELL)
         var own = [0u64; 7]
         let w = room(mut own)
-        block_lock(block)
-        waiter_add(w, Waiter { at, bell, block })
-        block_unlock(block)
+        var turn = turn_on(block)
+        turn.add(w, Waiter { at, bell, block })
+        turn.end()
         threads(|t| {
             t.start(|| { expect waiters_wake(block, at, 1.0) == 1 })
             loop {
@@ -280,9 +289,10 @@ test "a waiter that is asked from outside of the turn hears that it was told" {
                 if waiter_due(w) == 0 { break }
                 bell_wait(bell, seen, NEVER)
             }
-            block_lock(block)
-            expect waiter_at(w).told == 1
-            block_unlock(block)
+            let turn = turn_on(block)
+            let told = turn.waiter(w).told
+            turn.end()
+            expect told == 1
         })
     })
 }
