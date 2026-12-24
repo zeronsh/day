@@ -78,6 +78,7 @@ pub struct List<T> {
     pub row: Row<T>
     pub len: usize = 0
     mapped: usize = 0
+    pub fixed: bool = false
     invariant len <= row.len
 }
 
@@ -163,7 +164,7 @@ impl<T: Copy> List<T> {
     fn grow(mut self) -> bool
         ensures self.len == old(self.len)
     {
-        if self.row.len > 1 << 34 { return false }
+        if self.fixed || self.row.len > 1 << 34 { return false }
         let bytes = if self.mapped == 0 { FIRST_BYTES } else { self.mapped +| self.mapped }
         let room = bytes / size_of<T>()
         if room <= self.row.len { return false }

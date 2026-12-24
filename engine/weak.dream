@@ -64,6 +64,7 @@ fn next_part(mut h: Heap, at: usize, end: usize, next: usize) {
     h.cycle.at = next
 }
 
+@noinline
 fn drop_children(vm: Vm, b: u32) {
     if vm.heap.block(b).class as usize != CLASS_SHAPE { return }
     var at = vm.heap.next_marked(b, 0)
@@ -75,6 +76,7 @@ fn drop_children(vm: Vm, b: u32) {
     }
 }
 
+@noinline
 fn atoms_drop(mut vm: Vm, part: usize) -> bool {
     let young = min(vm.heap.cycle.atoms_young, vm.atoms.young.len)
     if !vm.heap.cycle.full {
@@ -148,6 +150,7 @@ fn drop_dead(mut vm: Vm, cell: u64) {
     }
 }
 
+@noinline
 fn entries_drop(h: Heap, c: Gc<Collection>, width: u64) {
     let Some(table) = c.table.get() else { return }
     for i in table.first as u64..table.used as u64 {
@@ -163,6 +166,7 @@ fn entries_drop(h: Heap, c: Gc<Collection>, width: u64) {
     }
 }
 
+@noinline
 fn registry_drop(mut vm: Vm, registry: Gc<Registry>) {
     let Some(table) = registry.table.get() else { return }
     for i in 1..table.used {
@@ -233,6 +237,7 @@ impl Pending {
     }
 }
 
+@noinline
 pub fn ephemerons_converge(mut h: Heap) {
     var pending = Pending {}
     var seen = 0usize

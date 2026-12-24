@@ -222,10 +222,26 @@ fn grow(mut vm: Vm, mut m: Model, steps: usize)
     }
 }
 
-fn run(seed: u64, steps: usize, stress: u32, slice: i64)
+fn add_wide(mut vm: Vm, mut m: Model)
+    needs Alloc
+{
+    for r in 0..8 {
+        let wide = add(mut vm, mut m, INTERNAL, 1500)
+        root(vm, mut m, r, wide)
+        for i in 0..1500 {
+            let leaf = add(mut vm, mut m, OBJECT, 2)
+            link(mut vm, mut m, wide, i, leaf)
+            if i > 0 { link(mut vm, mut m, leaf, 1, m.nodes[wide as usize].edges[i - 1]) }
+        }
+    }
+}
+
+fn run(seed: u64, steps: usize, stress: u32, slice: i64, fixed: bool = false)
     needs Alloc
 {
     var (vm, m) = open(seed)
+    vm.heap.stack.fixed = fixed
+    if fixed { add_wide(mut vm, mut m) }
     vm.heap.stress = stress
     vm.heap.slice_most = slice
     for _ in 0..8 {
@@ -416,6 +432,22 @@ fn fill(mut vm: Vm, mut m: Model) -> u64 {
     }
 }
 
+test "blocks half in use are filled again"(seed: u64) {
+    var (vm, m) = open(seed)
+    vm.heap.slice_most = 3000
+    let slots = 20000usize
+    let table = made(try alloc(mut vm, 16 + slots * 8, INTERNAL)).bits
+    put_word(vm.stack, table)
+    for _ in 0..400000 {
+        let cell = made(try alloc(mut vm, 48, INTERNAL))
+        let slot = table + 16 + m.pick(slots) as u64 * 8
+        put_word(slot, cell.bits)
+        barrier_at(mut vm, Gc.at(table), slot, cell.value())
+    }
+    expect vm.heap.count < 150
+    close(mut vm)
+}
+
 test "a limit ends in an error and room comes back"(seed: u64) {
     var (vm, m) = open(seed)
     limit_set(mut vm, 0x80_0000)
@@ -464,5 +496,9 @@ test "idle time ends the work and gives pages back"(seed: u64) {
 test "random graphs live through collections"(seed: u64) { run(seed, 20000, 0, 0) }
 
 test "random graphs live through a collection at every cell"(seed: u64) { run(seed, 320, 1, 0) }
+
+test "random graphs live through a mark stack that cannot grow"(seed: u64) {
+    run(seed, 1500, 0, 0, true)
+}
 
 test "random graphs live through slices of a few cells"(seed: u64) { run(seed, 1000, 2, 40) }
