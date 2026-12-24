@@ -76,67 +76,70 @@ fn put_head(cell: u64, kind: u8, shape: u64, slots: u64) {
     put_word(cell, head(kind, shape, slots) | word_at(cell) & 0xff_0000_0000_0000)
 }
 
+struct Made {
+    at: u64
+    first: u64
+    told: u64
+}
+
+fn plain(mut vm: Vm, kind: u8, bytes: usize) -> u64 { made(try alloc(mut vm, bytes, kind)).bits }
+
+fn array_apart(mut vm: Vm, shape: u64, count: usize) -> Made {
+    let cell = plain(mut vm, ARRAY, 24)
+    put_head(cell, ARRAY, shape, 0)
+    let storage = made(try buffer_new(mut vm, 16 + count * 8, AUX)).bits
+    put_word(storage + 8, count as u64 * 0x1_0000_0001)
+    put_word(cell + 8, storage + 16)
+    barrier_cell(mut vm, Gc.at(cell))
+    Made { at: cell, first: storage + 16, told: cell + 16 }
+}
+
+fn array_whole(mut vm: Vm, shape: u64, count: usize) -> Made {
+    let cell = plain(mut vm, ARRAY, 32 + count * 8)
+    put_head(cell, ARRAY, shape, 0)
+    put_word(cell + 16, (count as u64 + 1) * 0x1_0000_0001)
+    put_word(cell + 8, cell + 24)
+    Made { at: cell, first: cell + 32, told: cell + 24 }
+}
+
+fn shaped(mut vm: Vm, kind: u8, shape: u64, count: usize) -> Made {
+    let cell = plain(mut vm, kind, 24 + count * 8)
+    put_head(cell, kind, shape, if kind == OBJECT { count as u64 + 1 } else { 0 })
+    Made { at: cell, first: cell + 24, told: cell + 16 }
+}
+
+fn cell_made(mut vm: Vm, shape: u64, kind: u8, count: usize) -> Made {
+    if kind == ARRAY && count < INLINE_MOST { return array_whole(mut vm, shape, count) }
+    if kind == ARRAY { return array_apart(mut vm, shape, count) }
+    if kind == OBJECT || kind == FUNCTION || kind == HOST {
+        return shaped(mut vm, kind, shape, count)
+    }
+    if kind == NUMBER {
+        let cell = plain(mut vm, kind, 24)
+        put_head(cell, kind, shape, 0)
+        return Made { at: cell, first: cell + 16, told: 0 }
+    }
+    if kind == BOX {
+        let cell = plain(mut vm, kind, 24)
+        return Made { at: cell, first: cell + 8, told: 0 }
+    }
+    if kind == STRING {
+        let cell = made(try alloc_leaf(mut vm, 16 + count, STRING)).bits
+        return Made { at: cell, first: 0, told: cell + 8 }
+    }
+    let cell = plain(mut vm, kind, 16 + count * 8)
+    Made { at: cell, first: cell + 16, told: cell + 8 }
+}
+
 fn add(mut vm: Vm, mut m: Model, kind: u8, count: usize) -> u32
     needs Alloc
 {
     let id = m.nodes.len as u32
-    var first = 0u64
-    var told = 0u64
-    var count = count
-    let at = if kind == ARRAY && count < INLINE_MOST {
-        let cell = made(try alloc(mut vm, 32 + count * 8, ARRAY)).bits
-        put_head(cell, ARRAY, m.shape, 0)
-        put_word(cell + 16, (count as u64 + 1) * 0x1_0000_0001)
-        put_word(cell + 8, cell + 24)
-        told = cell + 24
-        first = cell + 32
-        cell
-    } else if kind == FUNCTION || kind == HOST {
-        let cell = made(try alloc(mut vm, 24 + count * 8, kind)).bits
-        put_head(cell, kind, m.shape, 0)
-        told = cell + 16
-        first = cell + 24
-        cell
-    } else if kind == NUMBER || kind == BOX {
-        count = 1
-        let cell = made(try alloc(mut vm, 24, kind)).bits
-        if kind == NUMBER { put_head(cell, NUMBER, m.shape, 0) }
-        first = if kind == NUMBER { cell + 16 } else { cell + 8 }
-        cell
-    } else if kind == OBJECT {
-        let cell = made(try alloc(mut vm, 24 + count * 8, OBJECT)).bits
-        put_head(cell, OBJECT, m.shape, count as u64 + 1)
-        first = cell + 24
-        told = cell + 16
-        cell
-    } else if kind == ARRAY {
-        let cell = made(try alloc(mut vm, 24, ARRAY)).bits
-        put_head(cell, ARRAY, m.shape, 0)
-        told = cell + 16
-        let storage = made(try buffer_new(mut vm, 16 + count * 8, AUX)).bits
-        put_word(storage + 8, count as u64 * 0x1_0000_0001)
-        put_word(cell + 8, storage + 16)
-        first = storage + 16
-        barrier_cell(mut vm, Gc.at(cell))
-        cell
-    } else if kind == STRING {
-        let cell = made(try alloc_leaf(mut vm, 16 + count, STRING)).bits
-        told = cell + 8
-        cell
-    } else {
-        let cell = made(try alloc(mut vm, 16 + count * 8, INTERNAL)).bits
-        told = cell + 8
-        first = cell + 16
-        cell
-    }
+    let shape = m.shape
+    let Made { at, first, told } = cell_made(mut vm, shape, kind, count)
     if told != 0 { put_word(told, TAG_INT + id as u64) }
-    m.nodes.push(Node {
-        kind,
-        at,
-        first,
-        told,
-        edges: if kind == STRING { [] } else { [0; count] }
-    })
+    let edges = if kind == STRING { 0 } else if kind == NUMBER || kind == BOX { 1 } else { count }
+    m.nodes.push(Node { kind, at, first, told, edges: [0; edges] })
     id
 }
 
