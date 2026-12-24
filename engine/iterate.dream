@@ -7,7 +7,12 @@ use layout.TypedArray
 use arguments.arguments_shown
 use builtin_generator.async_from_sync
 use calls.call
-use cursor.{ARRAY_VALUES, DONE, FAMILIES, GENERATED, SUBS, cursor_new, family_of, outcome_open}
+use builtin_map.collection_step
+use collection.Walk
+use cursor.{
+    ARRAY_ENTRIES, ARRAY_VALUES, DONE, FAMILIES, GENERATED, MAP_ENTRIES, MAP_KEYS, MAP_VALUES,
+    SET_ENTRIES, STRING_POINTS, SUBS, cursor_new, family_of, outcome_open
+}
 use elements.{DENSE_MOST, nothing}
 use frame.{Regs, Slot}
 use gc.barrier_cell
@@ -426,6 +431,74 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     true
 }
 
+@noinline
+fn append_known(mut vm: Vm, list: Gc<Object>, it: Gc<Cursor>)
+    fails Thrown
+{
+    let Some(source) = it.a.cell() else { return }
+    let at = it.index
+    if it.sub == STRING_POINTS {
+        array_extend_text(mut vm, list, source.to(), at as usize)?
+        it.now().a = UNDEFINED
+    } else if it.sub >= MAP_KEYS {
+        append_entries(mut vm, list, it, source.to())?
+    } else if source.kind == TYPED_ARRAY {
+        let whole = it.sub == ARRAY_VALUES && at == 0
+        if whole && append_typed(mut vm, list, source.to())? { it.now().a = UNDEFINED }
+    } else if it.sub != ARRAY_ENTRIES && source.kind == ARRAY {
+        let o: Gc<Object> = source.to()
+        let n = o.count()
+        if at >= n { return }
+        if it.sub == ARRAY_VALUES {
+            if !is_dense_array(mut vm, o)? { return }
+            extend_from(mut vm, list, o, at as u32)?
+        } else {
+            if !list_open(mut vm, list, (n - at) as usize)? { return }
+            let held = list.extent().len
+            let to = Regs { at: list.element(held).at }
+            for j in 0..(n - at) as u64 { to.put(j, Value.int((at + j as i64) as i32)) }
+            list.extent().now().len = held + (n - at) as u32
+        }
+        it.now().index = n
+    }
+}
+
+fn append_entries(mut vm: Vm, list: Gc<Object>, it: Gc<Cursor>, c: Gc<Collection>)
+    fails Thrown
+{
+    if !list_open(mut vm, list, c.size as usize)? { return }
+    var walk = Walk { ticket: it.b.bits, index: it.index as u64 }
+    if it.sub == MAP_ENTRIES || it.sub == SET_ENTRIES {
+        while true {
+            let v = collection_step(mut vm, it)?
+            if v == DONE { return }
+            vm.array_push(list, v)?
+        }
+    }
+    let held = list.extent().len
+    let to = Regs { at: list.element(held).at }
+    var n: u32 = 0
+    if walk.next(mut vm, c)? != 0 {
+        let used = c.held().used as u64
+        let entries = Regs { at: c.entries }
+        let wide = (c.object.cell.kind == MAP) as u64
+        let value = (it.sub == MAP_VALUES) as u64
+        for j in walk.index - 1..used {
+            if likely(entries.pick(j << wide) != EMPTY) {
+                to.put(n as u64, entries.pick((j << wide) + value))
+                n += 1
+            }
+        }
+        walk.index = used
+        let _ = walk.next(mut vm, c)?
+    }
+    it.now().a = UNDEFINED
+    it.now().b = UNDEFINED
+    if n == 0 { return }
+    list.extent().now().len = held + n
+    barrier_cell(mut vm, list.cell())
+}
+
 pub fn iterate_append(mut vm: Vm, list: Gc<Object>, from: Iterate)
     fails Thrown
 {
@@ -439,6 +512,9 @@ pub fn iterate_append(mut vm: Vm, list: Gc<Object>, from: Iterate)
     }
     if it.next == Value.int(GENERATED) {
         return generator_collect(mut vm, Gc.at(it.iterator.bits), list)?
+    }
+    if it.next.is_int() && it.next.to_int() <= STRING_POINTS as i32 {
+        append_known(mut vm, list, Gc.at(it.iterator.bits))?
     }
     while iterate_next(mut vm, mut it)? is Some(v) { vm.array_push(list, v)? }
 }
