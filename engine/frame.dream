@@ -1,7 +1,8 @@
 @trusted
 
 use bytecode.Ins
-use std.intrinsics.{int_to_ptr, slice_ptr}
+use layout.Gc
+use std.intrinsics.{int_to_ptr, size_of, slice_from_raw, slice_ptr}
 use value.Value
 
 pub struct Regs { pub at: u64 }
@@ -19,6 +20,22 @@ impl Regs {
     pub fn above(self, n: u64) -> Regs { Regs { at: self.at +% n *% 8 } }
     @inline
     pub fn below(self, n: u64) -> Regs { Regs { at: self.at -% n *% 8 } }
+    @inline
+    pub fn link(self, n: u64) -> Value { self.below(n).get(0) }
+    @inline
+    pub fn set_link(self, n: u64, v: Value) { self.below(n).set(0, v) }
+    @inline
+    pub fn pick(self, n: u64) -> Value { self.above(n).get(0) }
+    @inline
+    pub fn put(self, n: u64, v: Value) { self.above(n).set(0, v) }
+    @inline
+    pub fn values(self, n: u64) -> [Value]
+        ensures result.len == n as usize
+    {
+        slice_from_raw(int_to_ptr<Value>(self.at as usize), n as usize)
+    }
+    @inline
+    pub fn of(values: [Value]) -> Regs { Regs { at: slice_ptr(values).address() as u64 } }
 }
 
 pub struct Pc { pub at: u64 }
@@ -57,6 +74,19 @@ pub fn header(cell: u64) -> u64 { int_to_ptr<u64>(cell as usize).load() }
 @inline
 pub fn table_of<T>(entries: [T]) -> Table<T> {
     Table { at: slice_ptr(entries).address() as u64 }
+}
+
+pub struct Grid<T, const N: usize> { pub at: u64 }
+
+impl<T, const N: usize> Copy for Grid<T, N> {}
+
+impl<T, const N: usize> Grid<T, N> {
+    @inline
+    pub fn cell(self, i: usize) -> Gc<T>
+        requires i < N
+    {
+        Gc.at(self.at +% (i *% size_of<T>()) as u64)
+    }
 }
 
 pub struct Table<T> { pub at: u64 }

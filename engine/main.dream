@@ -1,9 +1,57 @@
-use bytecode.{Ins, Op}
-use value.Value
+use boot.{boot, define_native}
+use calls.call
+use chars.Chars
+use frame.Regs
+use function.closure_new
+use layout.Thrown
+use load.load_image
+use platform.write_out
+use std.time.Instant
+use value.{UNDEFINED, Value}
+use vm.{Vm, vm_new}
 
-fn main()
-    needs Out
+fn print(mut vm: Vm, this: Value, args: Regs, argc: u32) -> Value
+    fails Thrown
 {
-    let i = Ins.of(Add, 1, 2, 3)
-    Out.println("{i.bits:x} {Value.int(-1).to_int()}")
+    for v in args.values(argc as u64) {
+        let text = vm.to_text(v)?
+        match vm.chars(text)? {
+            Narrow(bytes) => write_out(bytes)
+            Wide(_) => write_out(b"(wide)")
+        }
+        write_out(b" ")
+    }
+    write_out(b"\n")
+    UNDEFINED
+}
+
+fn start(mut vm: Vm, bytes: [u8])
+    needs Alloc
+    fails Thrown
+{
+    boot(mut vm)?
+    let Some(global) = vm.global.get() else { return }
+    define_native(mut vm, global, "print", 1, print)?
+    let code = load_image(mut vm, bytes)?
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+fn main(args: [str])
+    needs Alloc, Fs, Out, Clock
+    fails IoError
+{
+    let path = args.at(1) else { return }
+    let file = Fs.open(path)?
+    defer Fs.close(move file)
+    let bytes = Fs.read_bytes(file)?
+
+    var vm = vm_new() else { return }
+    let begun = Clock.now()
+    if try start(mut vm, bytes) is Err(_) {
+        let e = vm.exception
+        Out.print("uncaught ")
+        let _ = try print(mut vm, UNDEFINED, Regs.of([e]), 1)
+    }
+    Out.println("{Clock.now().since(begun)}")
 }

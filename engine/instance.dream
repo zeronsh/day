@@ -1,0 +1,55 @@
+use elements.nothing
+use frame.{Grid, Slot}
+use layout.{Function, Gc, Instance, Object}
+use std.cpu.unlikely
+use value.Value
+use vm.Vm
+
+pub const INSTANCES: usize = 32
+const PROBES: usize = 4
+
+pub type Instances = Grid<Instance, INSTANCES>
+
+@inline
+fn place(vm: Vm, f: Gc<Function>, probe: usize) -> Gc<Instance> {
+    let hash = (f.bits / 16) as u32 *% 0x9e37_79b1 / 0x800_0000
+    vm.instances.cell((hash as usize ^ probe) % INSTANCES)
+}
+
+@inline
+pub fn instance_is_current(e: Gc<Instance>, f: Gc<Function>) -> bool {
+    e.shape == f.object.cell.shape &&
+        Slot { at: f.object.bf as u64 +% e.offset as i64 as u64 }.get() == e.proto
+}
+
+pub fn instance_find(vm: Vm, f: Gc<Function>) -> Gc<Instance>? {
+    for probe in 0..PROBES {
+        let e = place(vm, f, probe)
+        if e.callee == f.value() { return if instance_is_current(e, f) { Some(e) } else { None } }
+    }
+    None
+}
+
+pub fn instance_store(mut vm: Vm, f: Gc<Function>, entry: Instance) {
+    var to = place(vm, f, 0)
+    for probe in (0..PROBES).rev() {
+        let e = place(vm, f, probe)
+        if e.callee.is_empty() { to = e }
+    }
+    for probe in 0..PROBES {
+        let e = place(vm, f, probe)
+        if e.callee == f.value() { to = e }
+    }
+    to.write(entry)
+}
+
+@inline
+pub fn instance_alloc(mut vm: Vm, e: Gc<Instance>) -> Gc<Object>? {
+    let units = (e.header >> 57 & 7) as usize + 1
+    let at = vm.heap.bump_run(units, units)
+    if unlikely(at == 0) { return None }
+    Gc<u64>.at(at).write(e.header)
+    let o: Gc<Object> = Gc.at(at)
+    o.now().bf = nothing()
+    Some(o)
+}

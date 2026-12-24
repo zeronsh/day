@@ -1,0 +1,634 @@
+use bytecode.{Ins, Op}
+use elements.nothing
+use exotic.{call_proxy, construct_proxy, unwind_async}
+use frame.{Pc, Regs, Slot, table_of}
+use function.{closure_new, handlers_of, receiver_for, upvalues_of}
+use here.here
+use instance.{instance_alloc, instance_find, instance_is_current}
+use layout.{
+    BOUND_FUNCTION, Bound, CLASS_CTOR, CONSTRUCTOR, Cell, Code, FUNCTION, Function, Gc, Instance,
+    Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, Thrown
+}
+use std.cpu.{likely, unlikely}
+use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
+use table.TABLE
+use throw.{range_error, type_error, reference_error}
+use unit.{ARROW, DERIVED}
+use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
+use vm.Vm
+
+pub const GONE: Value = Value { bits: 0x12 }
+
+pub const STACK_SLOTS: u64 = 1 << 19
+pub const STACK_SLACK: u64 = 0x11000
+pub const NATIVE_RESERVE: usize = 256 << 10
+const ENTRY_SLOTS: u64 = 7
+const RESUME_SLOTS: u64 = 7
+
+pub const CODE_ENTRY_CLASS: u64 = 2
+pub const CODE_PARAMETERS: u32 = 49
+pub const PARAMETERS_MOST: u16 = 0x7fff
+
+const EXIT_CODE: [u64; 6] = [
+    Op.Nop as u64, Op.Nop as u64, Op.Exit as u64, Op.New as u64, Op.Nop as u64, Op.Exit as u64
+]
+
+@inline
+pub fn is_entry(r: Regs) -> bool { r.link(3).bits -% table_of(EXIT_CODE).at < 48 }
+
+@inline
+pub fn stack_low(vm: Vm, top: Regs) -> bool { unlikely(top.at > vm.stack_limit) }
+
+@inline
+pub fn native_low(vm: Vm) -> bool { unlikely(here() < vm.native_limit) }
+
+@cold
+pub fn too_deep(mut vm: Vm) -> Thrown { range_error(mut vm, "Maximum call stack size exceeded") }
+
+@inline
+fn arguments_fill(f: Regs, from: u64, to: u64) {
+    var j = from
+    while unlikely(j < to) {
+        f.put(1 + j, UNDEFINED)
+        j += 1
+    }
+}
+
+@inline
+fn link_call(f: Regs, back: Pc, r: Regs, k: Regs) {
+    f.set_link(3, Value { bits: back.at })
+    f.set_link(2, Value { bits: r.at })
+    f.set_link(1, Value { bits: k.at })
+}
+
+@op
+pub fn op_call<const THIS: bool, const MOVES: bool>() {
+    if MOVES { r.set(i.a(), r.get(i.b())) }
+    let (i, pc) = if MOVES { (pc.ins(), pc.on(1)) } else { (i, pc) }
+    let f = r.above(i.b() as u64 + 4)
+    let callee = f.link(4)
+    if !THIS { f.set(0, UNDEFINED) }
+    if unlikely(callee.bits & m != 0) { jump! { op_call_slow } }
+    let function: Gc<Function> = Gc.at(callee.bits)
+    if function.object.cell.kind != FUNCTION { jump! { op_call_other } }
+    let code = function.code
+    let entry = pc.word(0)
+    if unlikely(code.entry != entry) { jump! { op_call_miss } }
+    if stack_low(vm, f) { jump! { op_call_slow } }
+    let (back, base, k) = (pc, r, code.k)
+    link_call(f, back, base, k)
+    let (pc, r) = (Pc { at: entry & ~m }, f)
+    go! {}
+}
+
+@op
+@noinline
+fn op_call_miss() {
+    let f = r.above(i.b() as u64 + 4)
+    let code = callee_of(f).code
+    let (argc, wanted) = (i.c() as u64, code.nparams as u64)
+    if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, f) { jump! { op_call_slow } }
+    if argc >= wanted {
+        if wanted < PARAMETERS_MOST as u64 { pc.put(0, code.entry) }
+    }
+    arguments_fill(f, argc, wanted)
+    let (back, base, k) = (pc, r, code.k)
+    link_call(f, back, base, k)
+    let (pc, r) = (code.start, f)
+    go! {}
+}
+
+@op
+@noinline
+fn op_call_other() {
+    let f = r.above(i.b() as u64 + 4)
+    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
+    if native.object.cell.kind != NATIVE_FUNCTION { jump! { op_call_slow } }
+    let argc = i.c() as u64
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + argc).at
+    vm.callee = native.link()
+    let run = native.call
+    let acc = 0.0
+    match try run(mut vm, f.get(0), f.above(1), argc as u32) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+enum Entered {
+    Script(Pc, Regs)
+    Done(Value)
+}
+
+@op
+@noinline
+pub fn op_call_slow() {
+    sync(mut vm, pc, r, k)
+    let f = r.above(i.b() as u64 + 4)
+    let acc = 0.0
+    match try enter_any(mut vm, i, pc, r, f) {
+        Ok(Script(pc, k)) => {
+            let r = f
+            go! {}
+        }
+        Ok(Done(v)) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn enter_any(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
+    fails Thrown
+{
+    let argc = spread_arguments(mut vm, i, f)?
+    let callee = f.link(4)
+    let Some(o) = callee.object() else { fail not_callable(mut vm, i, callee) }
+    if !callee.is_callable() { fail not_callable(mut vm, i, callee) }
+    if o.kind() == FUNCTION && !o.has(CLASS_CTOR) {
+        let code = frame_enter(mut vm, f, argc, pc, r)?
+        return Script(code.start, code.k)
+    }
+    vm.top = f.above(1 + argc).at
+    Done(call(mut vm, callee, f.get(0), f.above(1).values(argc))?)
+}
+
+fn not_callable(mut vm: Vm, i: Ins, callee: Value) -> Thrown {
+    type_error(mut vm, "% is not a function", callee)
+}
+
+fn spread_arguments(mut vm: Vm, i: Ins, f: Regs) -> u64
+    fails Thrown
+{
+    let spread = match i.op() {
+        Some(CallSpread | NewSpread | SuperCallSpread) => true
+        Some(CallEval) => i.x() & 1 != 0
+        _ => false
+    }
+    if !spread { return i.c() as u64 }
+    let list: Gc<Object> = Gc.at(f.get(1).bits)
+    let argc = list.extent().len as u64
+    if stack_low(vm, f.above(argc)) { fail too_deep(mut vm) }
+    for j in 0..argc as u32 {
+        let v = list.element(j).get()
+        f.put(1 + j as u64, if v == EMPTY { UNDEFINED } else { v })
+    }
+    vm.argc = argc
+    argc
+}
+
+fn frame_enter(mut vm: Vm, f: Regs, argc: u64, back: Pc, r: Regs) -> Gc<Code>
+    fails Thrown
+{
+    if stack_low(vm, f) { fail too_deep(mut vm) }
+    let code = callee_of(f).code
+    arguments_fill(f, argc, code.nparams as u64)
+    link_call(f, back, r, code.k)
+    code
+}
+
+@op
+pub fn op_new() {
+    let f = r.above(i.b() as u64 + 4)
+    let callee = f.link(4)
+    let e: Link<Instance> = Link { bits: pc.word(0) }
+    let Some(e) = e.get() else { jump! { op_new_other } }
+    if unlikely(e.callee != callee) { jump! { op_new_other } }
+    let function: Gc<Function> = Gc.at(callee.bits)
+    if unlikely(!instance_is_current(e, function)) { jump! { op_new_other } }
+    let code = function.code
+    if unlikely((i.c()) < code.nparams) || stack_low(vm, f) { jump! { op_new_other } }
+    let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_slow } }
+    f.set(0, o.value())
+    vm.new_target = callee
+    let (back, base, k) = (pc, r, code.k)
+    link_call(f, back, base, k)
+    let (pc, r) = (code.start, f)
+    if pc.ins().op_byte() == Op.ThisSloppy as u8 {
+        let pc = pc.on(1)
+        go! {}
+    }
+    go! {}
+}
+
+fn fresh_this(mut vm: Vm, code: Gc<Code>, pc: Pc, target: Value, m: u64) -> Value? {
+    if code.flags & DERIVED != 0 { return Some(EMPTY) }
+    if target.bits & m != 0 { return None }
+    let function: Gc<Function> = Gc.at(target.bits)
+    if function.object.cell.kind != FUNCTION { return None }
+    let e = instance_find(vm, function)?
+    pc.put(0, e.bits)
+    Some(instance_alloc(mut vm, e)?.value())
+}
+
+@op
+@noinline
+fn op_new_other() {
+    let f = r.above(i.b() as u64 + 4)
+    let callee = f.link(4)
+    if callee.bits & m != 0 || callee_of(f).object.cell.kind != FUNCTION || stack_low(vm, f) {
+        jump! { op_new_slow }
+    }
+    let code = callee_of(f).code
+    let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_new_slow } }
+    arguments_fill(f, i.c() as u64, code.nparams as u64)
+    f.set(0, this)
+    vm.new_target = callee
+    let (back, base, k) = (pc, r, code.k)
+    link_call(f, back, base, k)
+    let (pc, r) = (code.start, f)
+    go! {}
+}
+
+@op
+pub fn op_super_call() {
+    let f = r.above(i.b() as u64 + 4)
+    let (callee, target) = (f.link(4), f.get(0))
+    if callee.bits & m != 0 { jump! { op_new_slow } }
+    let cell = callee_of(f).object.cell
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_new_slow } }
+    let code = callee_of(f).code
+    if (i.c()) < code.nparams || stack_low(vm, f) { jump! { op_new_slow } }
+    let Some(this) = fresh_this(mut vm, code, pc, target, m) else { jump! { op_new_slow } }
+    f.set(0, this)
+    vm.new_target = target
+    let (back, base, k) = (pc, r, code.k)
+    link_call(f, back, base, k)
+    let (pc, r) = (code.start, f)
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_new_slow() {
+    sync(mut vm, pc, r, k)
+    let f = r.above(i.b() as u64 + 4)
+    let acc = 0.0
+    match try enter_new(mut vm, i, pc, r, f) {
+        Ok(Script(pc, k)) => {
+            let r = f
+            go! {}
+        }
+        Ok(Done(v)) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@inline
+pub fn is_constructor(v: Value) -> bool { v.object() is Some(o) && o.has(CONSTRUCTOR) }
+
+fn enter_new(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
+    fails Thrown
+{
+    let target = if i.op() is Some(SuperCall | SuperCallSpread) { f.get(0) } else { f.link(4) }
+    let argc = spread_arguments(mut vm, i, f)?
+    let callee = f.link(4)
+    if !is_constructor(callee) { fail type_error(mut vm, "% is not a constructor", callee) }
+    vm.top = f.above(1 + argc).at
+    if callee.is_script_function() {
+        let this = receiver_for(mut vm, callee_of(f), target)?
+        f.set(0, this)
+        vm.new_target = target
+        vm.argc = argc
+        let code = frame_enter(mut vm, f, argc, pc, r)?
+        return Script(code.start, code.k)
+    }
+    Done(construct(mut vm, callee, target, f.above(1).values(argc))?)
+}
+
+@op
+pub fn op_new_result() {
+    let v = r.get(i.a())
+    if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT {
+        r.set(i.a(), r.pick(i.b() as u64 + 4))
+    }
+    go! {}
+}
+
+@op
+pub fn op_super_ctor() {
+    let above = match r.get(i.b()).object() {
+        Some(o) => vm.proto_of(o)
+        None => Link.none()
+    }
+    r.set(i.a(), if above.is_none() { NULL } else { Value { bits: above.bits } })
+    go! {}
+}
+
+@op
+pub fn op_new_target() {
+    let site = Pc { at: r.link(3).bits }.site()
+    let made = site.op() is Some(New | NewSpread | SuperCall | SuperCallSpread)
+    r.set(i.a(), if made { vm.new_target } else { UNDEFINED })
+    go! {}
+}
+
+@op
+pub fn op_ctor_return() {
+    var v = r.get(i.a())
+    if !v.is_object() {
+        if v != UNDEFINED || !r.get(i.b()).is_object() { jump! { op_ctor_return_wrong } }
+        v = r.get(i.b())
+    }
+    let back = Pc { at: r.link(3).bits }
+    let r = Regs { at: r.link(2).bits }
+    r.set(back.site().a(), v)
+    let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
+    go! {}
+}
+
+@op
+@cold
+@noinline
+fn op_ctor_return_wrong() {
+    sync(mut vm, pc, r, k)
+    if r.get(i.a()) != UNDEFINED {
+        let _ = type_error(
+            mut vm,
+            "Derived constructors may only return object or undefined"
+        )
+    } else {
+        let _ = reference_error(
+            mut vm,
+            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"
+        )
+    }
+    jump! { op_unwind }
+}
+
+@op
+pub fn op_throw() {
+    vm.exception = r.get(i.a())
+    sync(mut vm, pc, r, k)
+    jump! { op_unwind }
+}
+
+@op
+@noinline
+pub fn op_unwind() {
+    if !unwind(mut vm) { return GONE }
+    let (pc, r) = (vm.pc, Regs { at: vm.base })
+    let k = Regs { at: r.link(1).bits }
+    go! {}
+}
+
+fn unwind(mut vm: Vm) -> bool {
+    var r = Regs { at: vm.base }
+    var pc = vm.pc
+    loop {
+        let code = callee_of(r).code
+        let at = ((pc.at -% code.ins().at) / 8) as u32 -% 1
+        for h in handlers_of(code) {
+            if at >= h.start && at < h.end {
+                vm.pc = code.ins().on(h.target as u64)
+                vm.base = r.at
+                return true
+            }
+        }
+        if unwind_async(mut vm, r) { return true }
+        if is_entry(r) { return false }
+        pc = resolve_return(vm, Pc { at: r.link(3).bits })
+        r = Regs { at: r.link(2).bits }
+    }
+}
+
+@inline
+pub fn resolve_return(vm: Vm, pc: Pc) -> Pc {
+    if pc.at -% vm.stack >= STACK_SLOTS * 8 { pc } else { Pc { at: pc.word(0) } }
+}
+
+@inline
+pub fn resume_frame(r: Regs, top: u64, site: Ins, pc: Pc, callee: Value, k: Regs) -> Regs {
+    let s = Regs { at: top }
+    s.put(0, Value { bits: site.bits })
+    s.put(1, Value { bits: pc.at })
+    s.put(2, Value { bits: Op.Resume as u64 })
+    s.put(3, callee)
+    s.put(4, Value { bits: s.above(1).at })
+    s.put(5, Value { bits: r.at })
+    s.put(6, Value { bits: k.at })
+    s.above(RESUME_SLOTS)
+}
+
+@op
+pub fn op_resume() {
+    let pc = Pc { at: pc.back(2).word(0) }
+    go! {}
+}
+
+pub fn frame_argc(vm: Vm, r: Regs) -> u64 {
+    if is_entry(r) { return vm.argc }
+    let site = Pc { at: r.link(3).bits }.site()
+    let forwarded = Regs { at: r.link(2).bits }.above(site.b() as u64 + 4).at != r.at
+    match site.op() {
+        Some(Call | CallThis) => if forwarded { vm.argc } else { site.c() as u64 }
+        Some(New | SuperCall) => site.c() as u64
+        Some(CallEval) => if site.x() & 1 == 0 { site.c() as u64 } else { vm.argc }
+        _ => vm.argc
+    }
+}
+
+fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Regs
+    fails Thrown
+{
+    let r = Regs { at: vm.top }.above(ENTRY_SLOTS)
+    if stack_low(vm, r.above(args.len as u64)) || native_low(vm) { fail too_deep(mut vm) }
+    let code = f.code
+    r.set_link(7, Value { bits: vm.base })
+    r.set_link(6, Value { bits: vm.pc.at })
+    r.set_link(5, EMPTY)
+    r.set_link(4, f.value())
+    r.set_link(3, Value { bits: table_of(EXIT_CODE).at + 8 })
+    r.set_link(2, Value { bits: r.below(4).at })
+    r.set_link(1, Value { bits: code.k.at })
+    r.set(0, this)
+    for (j, v) in args.iter().enumerate() { r.put(1 + j as u64, v) }
+    arguments_fill(r, args.len as u64, code.nparams as u64)
+    vm.argc = args.len as u64
+    r
+}
+
+pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
+    fails Thrown
+{
+    let (base, back, top) = (vm.base, vm.pc, vm.top)
+    let k = Regs { at: r.link(1).bits }
+    let none = Ins { bits: 0 }
+    let v = next(none, pc, r, table_of<Handler>(TABLE), mut vm, k, TAG_INT, NOT_CELL, 0.0)
+    vm.base = base
+    vm.pc = back
+    vm.top = top
+    if v == GONE { fail Thrown {} }
+    v
+}
+
+pub fn call(mut vm: Vm, callee: Value, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = callee.object() else { fail type_error(mut vm, "% is not a function", callee) }
+    if o.kind() == FUNCTION {
+        let f: Gc<Function> = o.to()
+        if o.has(CLASS_CTOR) {
+            fail type_error(
+                mut vm,
+                "Class constructor % cannot be invoked without 'new'",
+                f.code.name
+            )
+        }
+        let r = frame_open(mut vm, f, this, args)?
+        return frame_run(mut vm, r, f.code.start)?
+    }
+    if native_low(vm) { fail too_deep(mut vm) }
+    if o.kind() == NATIVE_FUNCTION {
+        let f: Gc<NativeFunction> = o.to()
+        let saved = vm.callee
+        vm.callee = f.link()
+        let run = f.call
+        let out = try run(mut vm, this, Regs.of(args), args.len as u32)
+        vm.callee = saved
+        return out?
+    }
+    if o.kind() == BOUND_FUNCTION {
+        let saved = vm.top
+        let b = unbind(mut vm, o, UNDEFINED, args)?
+        let (target, held) = (Value { bits: b.last.target.bits }, b.last.this)
+        let out = try call(mut vm, target, held, b.args.values(b.argc))
+        vm.top = saved
+        return out?
+    }
+    if o.kind() == PROXY && callee.is_callable() {
+        return call_proxy(mut vm, o.to(), this, args)?
+    }
+    fail type_error(mut vm, "% is not a function", callee)
+}
+
+pub fn construct(mut vm: Vm, callee: Value, target: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = callee.object() else {
+        fail type_error(mut vm, "% is not a constructor", callee)
+    }
+    if !o.has(CONSTRUCTOR) { fail type_error(mut vm, "% is not a constructor", callee) }
+    if native_low(vm) { fail too_deep(mut vm) }
+    if o.kind() == FUNCTION {
+        let f: Gc<Function> = o.to()
+        let this = receiver_for(mut vm, f, target)?
+        let r = frame_open(mut vm, f, this, args)?
+        r.set_link(3, Value { bits: table_of(EXIT_CODE).at + 32 })
+        vm.new_target = target
+        let v = frame_run(mut vm, r, f.code.start)?
+        return if v.is_object() { v } else { this }
+    }
+    if o.kind() == NATIVE_FUNCTION {
+        let f: Gc<NativeFunction> = o.to()
+        let (saved, before) = (vm.callee, vm.new_target)
+        vm.callee = f.link()
+        vm.new_target = target
+        let run = f.construct
+        let out = try run(mut vm, target, Regs.of(args), args.len as u32)
+        vm.callee = saved
+        vm.new_target = before
+        return out?
+    }
+    if o.kind() == BOUND_FUNCTION {
+        let saved = vm.top
+        let b = unbind(mut vm, o, target, args)?
+        let inner = Value { bits: b.last.target.bits }
+        let out = try construct(mut vm, inner, b.target, b.args.values(b.argc))
+        vm.top = saved
+        return out?
+    }
+    construct_proxy(mut vm, o.to(), args, target)?
+}
+
+struct Unbound {
+    last: Gc<Bound>
+    target: Value
+    args: Regs
+    argc: u64
+}
+
+fn unbind(mut vm: Vm, o: Gc<Object>, new_target: Value, args: [Value]) -> Unbound
+    fails Thrown
+{
+    var target = new_target
+    var last: Gc<Bound> = o.to()
+    var held = last.n_args
+    if target == last.value() { target = Value { bits: last.target.bits } }
+    while last.target.get() is Some(next) && next.kind() == BOUND_FUNCTION {
+        last = next.to()
+        held += last.n_args
+        if target == last.value() { target = Value { bits: last.target.bits } }
+    }
+    let merged = Regs { at: vm.top }
+    let total = held + args.len as u64
+    if total > STACK_SLOTS || stack_low(vm, merged.above(total)) { fail too_deep(mut vm) }
+    for j in (0..args.len).rev() { merged.put(held + j as u64, args[j]) }
+    var at = held
+    var from: Gc<Bound> = o.to()
+    loop {
+        at -= from.n_args
+        for j in 0..from.n_args {
+            merged.put(at + j, Slot { at: from.bits + 56 + j * 8 }.get())
+        }
+        let Some(next) = from.target.get() else { break }
+        if next.kind() != BOUND_FUNCTION { break }
+        from = next.to()
+    }
+    vm.top = merged.above(total).at
+    Unbound { last, target, args: merged, argc: total }
+}
+
+@op
+pub fn op_closure() {
+    let parent = callee_of(r)
+    let code = parent.code.inner(i.bc() as u32)
+    if unlikely(code.closure == 0) { jump! { op_closure_slow } }
+    let Some(f) = vm.heap.alloc_fast(32 + code.n_upvals as usize * 8, FUNCTION) else {
+        jump! { op_closure_slow }
+    }
+    closure_fill(f.to(), code, parent, r)
+    r.set(i.a(), f.value())
+    go! {}
+}
+
+@inline
+fn closure_fill(f: Gc<Function>, code: Gc<Code>, parent: Gc<Function>, r: Regs) {
+    f.to<u64>().write(code.closure)
+    f.now().object.bf = nothing()
+    f.now().code = code
+    f.now().home = if code.flags & ARROW != 0 { parent.home } else { Link.none() }
+    let outer = Regs { at: parent.bits + 32 }
+    let inner = Regs { at: f.bits + 32 }
+    for (j, u) in upvalues_of(code).iter().enumerate() {
+        inner.put(j as u64, if u.from_register { r.get(u.index) } else { outer.get(u.index) })
+    }
+}
+
+@op
+@noinline
+fn op_closure_slow() {
+    slow_set! { closure_value(mut vm, i, r) }
+}
+
+fn closure_value(mut vm: Vm, i: Ins, r: Regs) -> Value
+    fails Thrown
+{
+    let parent = callee_of(r)
+    let code = parent.code.inner(i.bc() as u32)
+    let f = closure_new(mut vm, code)?
+    closure_fill(f, code, parent, r)
+    f.value()
+}

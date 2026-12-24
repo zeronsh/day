@@ -1,0 +1,206 @@
+use bytecode.Op
+use calls.{op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result, op_new_slow, op_new_target, op_resume, op_super_call, op_super_ctor, op_throw}
+use create.{op_array_push, op_new_array, op_new_array_k, op_new_object, op_new_object_lit}
+use interp.{ADD, AND, DEC, DIV, EQ, EXP, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH, IF_TRUE, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB, USHR, XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, op_get_box, op_get_up, op_get_up_value, op_jmp, op_load_callee, op_load_int, op_load_k, op_load_prim, op_mov, op_new_box, op_nop, op_not, op_post_step, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text, store_box, test_jump, typeof_jump, unary}
+use property.{op_def_field, op_get_elem, op_get_elem_i, op_get_global, op_get_global_box, op_get_global_const, op_get_length, op_get_prop_getter, op_get_prop_inline, op_get_prop_mega, op_get_prop_ool, op_get_prop_poly, op_get_prop_primitive, op_get_prop_proto, op_get_prop_slow, op_mov_get_prop, op_set_elem, op_set_global, op_set_global_box, op_set_prop_add, op_set_prop_inline, op_set_prop_ool, op_set_prop_poly, op_set_prop_setter, op_set_prop_slow, op_to_key}
+use calls.op_unwind
+use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
+use fused.{inc_jump, op_inc_length_jump, op_mul_add}
+use step.{Handler, op, sync, jump}
+use throw.type_error
+
+@op
+@cold
+@noinline
+fn op_missing() {
+    sync(mut vm, pc, r, k)
+    let _ = type_error(mut vm, "an instruction that is not there yet")
+    jump! { op_unwind }
+}
+
+comptime fn handlers() -> [Handler; 256] {
+    var t = [Handler { run: op_missing }; 256]
+    t[Op.Nop as usize] = Handler { run: op_nop }
+    t[Op.Mov as usize] = Handler { run: op_mov }
+    t[Op.LoadK as usize] = Handler { run: op_load_k }
+    t[Op.LoadInt as usize] = Handler { run: op_load_int }
+    t[Op.LoadPrim as usize] = Handler { run: op_load_prim }
+    t[Op.ThisSloppy as usize] = Handler { run: op_this_sloppy }
+    t[Op.LoadCallee as usize] = Handler { run: op_load_callee }
+    t[Op.NewBox as usize] = Handler { run: op_new_box }
+    t[Op.GetBox as usize] = Handler { run: op_get_box }
+    t[Op.SetBox as usize] = Handler { run: store_box<false> }
+    t[Op.GetUp as usize] = Handler { run: op_get_up }
+    t[Op.SetUp as usize] = Handler { run: store_box<true> }
+    t[Op.GetUpVal as usize] = Handler { run: op_get_up_value }
+    t[Op.CheckTDZ as usize] = Handler { run: op_check_tdz }
+    t[Op.GetGlobal as usize] = Handler { run: op_get_global }
+    t[Op.SetGlobal as usize] = Handler { run: op_set_global }
+    t[Op.GetGlobalConst as usize] = Handler { run: op_get_global_const }
+    t[Op.GetGlobalBox as usize] = Handler { run: op_get_global_box }
+    t[Op.SetGlobalBox as usize] = Handler { run: op_set_global_box }
+    t[Op.ScaleK as usize] = Handler { run: op_scale }
+    t[Op.Neg as usize] = Handler { run: unary<NEG> }
+    t[Op.Plus as usize] = Handler { run: unary<PLUS> }
+    t[Op.BitNot as usize] = Handler { run: unary<NOT> }
+    t[Op.Inc as usize] = Handler { run: unary<INC> }
+    t[Op.Dec as usize] = Handler { run: unary<DEC> }
+    t[Op.Not as usize] = Handler { run: op_not }
+    t[Op.PostStep as usize] = Handler { run: op_post_step }
+    t[Op.ToKey as usize] = Handler { run: op_to_key }
+    t[Op.ToStr as usize] = Handler { run: op_to_text }
+    t[Op.Jmp as usize] = Handler { run: op_jmp }
+    t[Op.JTrue as usize] = Handler { run: test_jump<IF_TRUE> }
+    t[Op.JFalse as usize] = Handler { run: test_jump<IF_FALSE> }
+    t[Op.JNullish as usize] = Handler { run: test_jump<IF_NULLISH> }
+    t[Op.JNotNullish as usize] = Handler { run: test_jump<IF_NOT_NULLISH> }
+    t[Op.JIs as usize] = Handler { run: test_jump<IF_IS> }
+    t[Op.JIsNot as usize] = Handler { run: test_jump<IF_IS_NOT> }
+    t[Op.JTypeof as usize] = Handler { run: typeof_jump<false> }
+    t[Op.JNTypeof as usize] = Handler { run: typeof_jump<true> }
+    t[Op.GetProp as usize] = Handler { run: op_get_prop_slow }
+    t[Op.GetPropInline as usize] = Handler { run: op_get_prop_inline }
+    t[Op.GetPropOOL as usize] = Handler { run: op_get_prop_ool }
+    t[Op.GetPropProto as usize] = Handler { run: op_get_prop_proto }
+    t[Op.GetPropPrim as usize] = Handler { run: op_get_prop_primitive }
+    t[Op.GetPropPoly as usize] = Handler { run: op_get_prop_poly }
+    t[Op.GetPropMega as usize] = Handler { run: op_get_prop_mega }
+    t[Op.GetPropGetter as usize] = Handler { run: op_get_prop_getter }
+    t[Op.SetPropSetter as usize] = Handler { run: op_set_prop_setter }
+    t[Op.Resume as usize] = Handler { run: op_resume }
+    t[Op.GetLength as usize] = Handler { run: op_get_length }
+    t[Op.SetProp as usize] = Handler { run: op_set_prop_slow }
+    t[Op.SetPropInline as usize] = Handler { run: op_set_prop_inline }
+    t[Op.SetPropOOL as usize] = Handler { run: op_set_prop_ool }
+    t[Op.SetPropAdd as usize] = Handler { run: op_set_prop_add }
+    t[Op.SetPropPoly as usize] = Handler { run: op_set_prop_poly }
+    t[Op.DefField as usize] = Handler { run: op_def_field }
+    t[Op.GetElem as usize] = Handler { run: op_get_elem }
+    t[Op.GetElemI as usize] = Handler { run: op_get_elem_i }
+    t[Op.SetElem as usize] = Handler { run: op_set_elem<false> }
+    t[Op.SetElemI as usize] = Handler { run: op_set_elem<true> }
+    t[Op.NewObject as usize] = Handler { run: op_new_object }
+    t[Op.NewObjectLit as usize] = Handler { run: op_new_object_lit }
+    t[Op.NewArray as usize] = Handler { run: op_new_array }
+    t[Op.NewArrayK as usize] = Handler { run: op_new_array_k }
+    t[Op.ArrayPush as usize] = Handler { run: op_array_push }
+    t[Op.Closure as usize] = Handler { run: op_closure }
+    t[Op.Call as usize] = Handler { run: op_call<false,false> }
+    t[Op.CallThis as usize] = Handler { run: op_call<true,false> }
+    t[Op.MovCall as usize] = Handler { run: op_call<false,true> }
+    t[Op.MovCallThis as usize] = Handler { run: op_call<true,true> }
+    t[Op.CallSpread as usize] = Handler { run: op_call_slow }
+    t[Op.New as usize] = Handler { run: op_new }
+    t[Op.NewSpread as usize] = Handler { run: op_new_slow }
+    t[Op.SuperCall as usize] = Handler { run: op_super_call }
+    t[Op.SuperCallSpread as usize] = Handler { run: op_new_slow }
+    t[Op.NewResult as usize] = Handler { run: op_new_result }
+    t[Op.SuperCtor as usize] = Handler { run: op_super_ctor }
+    t[Op.NewTarget as usize] = Handler { run: op_new_target }
+    t[Op.CtorReturn as usize] = Handler { run: op_ctor_return }
+    t[Op.Return as usize] = Handler { run: op_return }
+    t[Op.ReturnUndef as usize] = Handler { run: op_return_undefined }
+    t[Op.Throw as usize] = Handler { run: op_throw }
+    t[Op.Catch as usize] = Handler { run: op_catch }
+    t[Op.Exit as usize] = Handler { run: op_exit }
+    t[Op.MovGetProp as usize] = Handler { run: op_mov_get_prop }
+    t[Op.Add as usize] = Handler { run: arith<ADD, RR> }
+    t[Op.Sub as usize] = Handler { run: arith<SUB, RR> }
+    t[Op.Mul as usize] = Handler { run: arith<MUL, RR> }
+    t[Op.Div as usize] = Handler { run: arith<DIV, RR> }
+    t[Op.Mod as usize] = Handler { run: arith<MOD, RR> }
+    t[Op.Exp as usize] = Handler { run: arith<EXP, RR> }
+    t[Op.BitAnd as usize] = Handler { run: arith<AND, RR> }
+    t[Op.BitOr as usize] = Handler { run: arith<OR, RR> }
+    t[Op.BitXor as usize] = Handler { run: arith<XOR, RR> }
+    t[Op.Shl as usize] = Handler { run: arith<SHL, RR> }
+    t[Op.Shr as usize] = Handler { run: arith<SHR, RR> }
+    t[Op.UShr as usize] = Handler { run: arith<USHR, RR> }
+    t[Op.AddI as usize] = Handler { run: arith<ADD, RI> }
+    t[Op.SubI as usize] = Handler { run: arith<SUB, RI> }
+    t[Op.MulI as usize] = Handler { run: arith<MUL, RI> }
+    t[Op.ModI as usize] = Handler { run: arith<MOD, RI> }
+    t[Op.BitAndI as usize] = Handler { run: arith<AND, RI> }
+    t[Op.BitOrI as usize] = Handler { run: arith<OR, RI> }
+    t[Op.BitXorI as usize] = Handler { run: arith<XOR, RI> }
+    t[Op.ShlI as usize] = Handler { run: arith<SHL, RI> }
+    t[Op.ShrI as usize] = Handler { run: arith<SHR, RI> }
+    t[Op.UShrI as usize] = Handler { run: arith<USHR, RI> }
+    t[Op.AddK as usize] = Handler { run: arith<ADD, RK> }
+    t[Op.SubK as usize] = Handler { run: arith<SUB, RK> }
+    t[Op.MulK as usize] = Handler { run: arith<MUL, RK> }
+    t[Op.DivK as usize] = Handler { run: arith<DIV, RK> }
+    t[Op.ModK as usize] = Handler { run: arith<MOD, RK> }
+    t[Op.BitAndK as usize] = Handler { run: arith<AND, RK> }
+    t[Op.KSub as usize] = Handler { run: arith<SUB, KR> }
+    t[Op.KDiv as usize] = Handler { run: arith<DIV, KR> }
+    t[Op.KSubR as usize] = Handler { run: held<SUB, KR, true> }
+    t[Op.KDivR as usize] = Handler { run: held<DIV, KR, true> }
+    t[Op.AddL as usize] = Handler { run: held<ADD, RR, false> }
+    t[Op.AddR as usize] = Handler { run: held<ADD, RR, true> }
+    t[Op.AddLK as usize] = Handler { run: held<ADD, RK, false> }
+    t[Op.SubL as usize] = Handler { run: held<SUB, RR, false> }
+    t[Op.SubR as usize] = Handler { run: held<SUB, RR, true> }
+    t[Op.SubLK as usize] = Handler { run: held<SUB, RK, false> }
+    t[Op.MulL as usize] = Handler { run: held<MUL, RR, false> }
+    t[Op.MulR as usize] = Handler { run: held<MUL, RR, true> }
+    t[Op.MulLK as usize] = Handler { run: held<MUL, RK, false> }
+    t[Op.DivL as usize] = Handler { run: held<DIV, RR, false> }
+    t[Op.DivR as usize] = Handler { run: held<DIV, RR, true> }
+    t[Op.DivLK as usize] = Handler { run: held<DIV, RK, false> }
+    t[Op.Lt as usize] = Handler { run: compare<LT> }
+    t[Op.JLt as usize] = Handler { run: compare_jump<LT, false, RR> }
+    t[Op.Le as usize] = Handler { run: compare<LE> }
+    t[Op.JLe as usize] = Handler { run: compare_jump<LE, false, RR> }
+    t[Op.Gt as usize] = Handler { run: compare<GT> }
+    t[Op.JGt as usize] = Handler { run: compare_jump<GT, false, RR> }
+    t[Op.Ge as usize] = Handler { run: compare<GE> }
+    t[Op.JGe as usize] = Handler { run: compare_jump<GE, false, RR> }
+    t[Op.Eq as usize] = Handler { run: compare<EQ> }
+    t[Op.JEq as usize] = Handler { run: compare_jump<EQ, false, RR> }
+    t[Op.Ne as usize] = Handler { run: compare<NE> }
+    t[Op.JNe as usize] = Handler { run: compare_jump<NE, false, RR> }
+    t[Op.SEq as usize] = Handler { run: compare<SEQ> }
+    t[Op.JSEq as usize] = Handler { run: compare_jump<SEQ, false, RR> }
+    t[Op.SNe as usize] = Handler { run: compare<SNE> }
+    t[Op.JSNe as usize] = Handler { run: compare_jump<SNE, false, RR> }
+    t[Op.JNLt as usize] = Handler { run: compare_jump<LT, true, RR> }
+    t[Op.JLtI as usize] = Handler { run: compare_jump<LT, false, RI> }
+    t[Op.JNLtI as usize] = Handler { run: compare_jump<LT, true, RI> }
+    t[Op.JLtK as usize] = Handler { run: compare_jump<LT, false, RK> }
+    t[Op.JNLtK as usize] = Handler { run: compare_jump<LT, true, RK> }
+    t[Op.JNLe as usize] = Handler { run: compare_jump<LE, true, RR> }
+    t[Op.JLeI as usize] = Handler { run: compare_jump<LE, false, RI> }
+    t[Op.JNLeI as usize] = Handler { run: compare_jump<LE, true, RI> }
+    t[Op.JLeK as usize] = Handler { run: compare_jump<LE, false, RK> }
+    t[Op.JNLeK as usize] = Handler { run: compare_jump<LE, true, RK> }
+    t[Op.JNGt as usize] = Handler { run: compare_jump<GT, true, RR> }
+    t[Op.JGtI as usize] = Handler { run: compare_jump<GT, false, RI> }
+    t[Op.JNGtI as usize] = Handler { run: compare_jump<GT, true, RI> }
+    t[Op.JGtK as usize] = Handler { run: compare_jump<GT, false, RK> }
+    t[Op.JNGtK as usize] = Handler { run: compare_jump<GT, true, RK> }
+    t[Op.JNGe as usize] = Handler { run: compare_jump<GE, true, RR> }
+    t[Op.JGeI as usize] = Handler { run: compare_jump<GE, false, RI> }
+    t[Op.JNGeI as usize] = Handler { run: compare_jump<GE, true, RI> }
+    t[Op.JGeK as usize] = Handler { run: compare_jump<GE, false, RK> }
+    t[Op.JNGeK as usize] = Handler { run: compare_jump<GE, true, RK> }
+    t[Op.JSEqI as usize] = Handler { run: compare_jump<SEQ, false, RI> }
+    t[Op.JSEqK as usize] = Handler { run: compare_jump<SEQ, false, RK> }
+    t[Op.JSNeI as usize] = Handler { run: compare_jump<SNE, false, RI> }
+    t[Op.JSNeK as usize] = Handler { run: compare_jump<SNE, false, RK> }
+    t[Op.Typeof as usize] = Handler { run: op_typeof }
+    t[Op.Switch as usize] = Handler { run: op_switch }
+    t[Op.Concat as usize] = Handler { run: op_concat }
+    t[Op.DeclGlobals as usize] = Handler { run: op_declare_globals }
+    t[Op.IncJLt as usize] = Handler { run: inc_jump<LT, RR> }
+    t[Op.IncJLe as usize] = Handler { run: inc_jump<LE, RR> }
+    t[Op.IncJLtI as usize] = Handler { run: inc_jump<LT, RI> }
+    t[Op.IncJLeI as usize] = Handler { run: inc_jump<LE, RI> }
+    t[Op.IncJLtK as usize] = Handler { run: inc_jump<LT, RK> }
+    t[Op.IncJLeK as usize] = Handler { run: inc_jump<LE, RK> }
+    t[Op.IncLengthJLt as usize] = Handler { run: op_inc_length_jump }
+    t[Op.MulAdd as usize] = Handler { run: op_mul_add }
+    t
+}
+
+pub const TABLE: [Handler; 256] = handlers()

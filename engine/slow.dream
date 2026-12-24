@@ -1,0 +1,317 @@
+use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
+use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
+use calls.op_unwind
+use convert.{Hint.Number, f64_to_int32}
+use frame.Regs
+use gc.alloc
+use interp.{
+    ADD, AND, DEC, DIV, EQ, EXP, GE, GT, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK,
+    SEQ, SHL, SHR, SNE, SUB, USHR, XOR, as_number, from_double
+}
+use layout.{BOX, Box, Gc, Text, Thrown}
+use platform.on_arm
+use step.{go, jump, op, slow, slow_set, sync}
+use string.{compare, concat, text_of_int}
+use throw.{reference_error, type_error}
+use value.{EMPTY, Value}
+use vm.Vm
+
+const PRECISE: f64 = 9007199254740992.0
+
+@inline
+fn named(i: Ins, name: usize) -> Ins { Ins { bits: i.bits & ~0xff | name as u64 } }
+
+@op
+@inline
+pub fn op_arith_slow<const A: usize, const F: usize>() {
+    let i = named(i, A + F * 16)
+    jump! { op_arith_any }
+}
+
+@op
+@cold
+@noinline
+fn op_arith_any() {
+    let (a, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
+    slow_set! { arith_any(mut vm, a, left_of(i, r, k, form), right_of(i, r, k, form)) }
+}
+
+fn left_of(i: Ins, r: Regs, k: Regs, form: usize) -> Value {
+    if form == KR { k.get(i.c()) } else { r.get(i.b()) }
+}
+
+fn right_of(i: Ins, r: Regs, k: Regs, form: usize) -> Value {
+    if form == RI { return Value.int(i.sc() as i32) }
+    if form == RK { k.get(i.c()) } else if form == KR { r.get(i.b()) } else { r.get(i.c()) }
+}
+
+pub fn arith_any(mut vm: Vm, a: usize, x: Value, y: Value) -> Value
+    fails Thrown
+{
+    if a == ADD && !(x.is_number() && y.is_number()) { return add_any(mut vm, x, y)? }
+    numeric_any(mut vm, a, x, y)?
+}
+
+fn add_any(mut vm: Vm, a: Value, b: Value) -> Value
+    fails Thrown
+{
+    if a.string() is Some(s) {
+        if b.string() is Some(u) { return concat(mut vm, s, u)?.value() }
+        if b.is_int() {
+            let u = text_of_int(mut vm, b.to_int() as i64)?
+            return concat(mut vm, s, u)?.value()
+        }
+    }
+    let x = vm.to_primitive(a)?
+    let y = vm.to_primitive(b)?
+    if x.is_string() || y.is_string() {
+        let s = vm.to_text(x)?
+        let u = vm.to_text(y)?
+        return concat(mut vm, s, u)?.value()
+    }
+    numeric_any(mut vm, ADD, x, y)?
+}
+
+fn numeric_any(mut vm: Vm, a: usize, left: Value, right: Value) -> Value
+    fails Thrown
+{
+    let x = vm.to_numeric(left)?
+    let y = vm.to_numeric(right)?
+    if x.as_number() is Some(f) && y.as_number() is Some(g) { return Value.number(reals(a, f, g)) }
+    if x.is_number() || y.is_number() {
+        fail type_error(
+            mut vm,
+            "Cannot mix BigInt and other types, use explicit conversions"
+        )
+    }
+    if a == USHR {
+        fail type_error(mut vm, "BigInts have no unsigned right shift, use >> instead")
+    }
+    bigint_binary(mut vm, a, x, y)?
+}
+
+pub fn power(f: f64, g: f64) -> f64 {
+    if g != g || (f.abs() == 1.0 && g.abs() == f64.INFINITY) { return f64.NAN }
+    f.pow(g)
+}
+
+pub fn reals(a: usize, f: f64, g: f64) -> f64 {
+    if a == ADD { return f + g }
+    if a == SUB { return f - g }
+    if a == MUL { return f * g }
+    if a == DIV { return f / g }
+    if a == MOD { return f % g }
+    if a == EXP { return power(f, g) }
+    let (x, y) = (f64_to_int32(f), f64_to_int32(g))
+    let by = y as u32 & 31
+    if a == AND { return (x & y) as f64 }
+    if a == OR { return (x | y) as f64 }
+    if a == XOR { return (x ^ y) as f64 }
+    if a == SHL { return ((x as u32 << by) as i32) as f64 }
+    if a == SHR { return (x >> by) as f64 }
+    (x as u32 >> by) as f64
+}
+
+@op
+@noinline
+pub fn op_mod_slow<const F: usize>() {
+    let f = as_number(r.get(i.b()), t)
+    let g = if F == RI {
+        i.sc() as f64
+    } else {
+        as_number(if F == RK { k.get(i.c()) } else { r.get(i.c()) }, t)
+    }
+    let (x, y) = (f.abs(), g.abs())
+    let quotient = x / y
+    if !on_arm() || !(quotient < PRECISE) || y > f64.MAX { jump! { op_arith_slow<MOD, F> } }
+    let rest = (-(quotient as i64 as f64)).mul_add(y, x)
+    let acc = (if rest < 0.0 { rest + y } else { rest }).copysign(f)
+    let whole = acc as i32
+    r.set(i.a(), if whole as f64 == acc && (whole != 0 || acc.to_bits() == 0) {
+        Value { bits: t | (whole as u32) as u64 }
+    } else {
+        from_double(acc, t)
+    })
+    go! {}
+}
+
+@op
+@inline
+pub fn op_unary_slow<const U: usize>() {
+    let i = named(i, U)
+    jump! { op_unary_any }
+}
+
+@op
+@cold
+@noinline
+fn op_unary_any() { slow_set! { unary_any(mut vm, i.op_byte() as usize, r.get(i.b())) } }
+
+pub fn unary_any(mut vm: Vm, u: usize, a: Value) -> Value
+    fails Thrown
+{
+    if u == PLUS { return Value.number(vm.to_number(a)?) }
+    let v = vm.to_numeric(a)?
+    let Some(f) = v.as_number() else { return bigint_unary(mut vm, u, v)? }
+    if u == NEG { return Value.number(-f) }
+    if u == NOT { return Value.int(~f64_to_int32(f)) }
+    Value.number(if u == INC { f + 1.0 } else { f - 1.0 })
+}
+
+@op
+@cold
+@noinline
+pub fn op_post_step_slow() { slow! { post_step(mut vm, i, r) } }
+
+fn post_step(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let v = vm.to_numeric(r.get(i.b()))?
+    r.set(i.a(), v)
+    r.set(i.c(), unary_any(mut vm, if i.x() == 1 { INC } else { DEC }, v)?)
+}
+
+@op
+@inline
+pub fn op_compare_slow<const C: usize>() {
+    let i = named(i, C)
+    jump! { op_compare_any }
+}
+
+@op
+@noinline
+fn op_compare_any() {
+    slow_set! {
+        compare_value(mut vm, i.op_byte() as usize, r.get(i.b()), r.get(i.c()))
+    }
+}
+
+fn compare_value(mut vm: Vm, c: usize, a: Value, b: Value) -> Value
+    fails Thrown
+{
+    Value.bool(compare_any(mut vm, c, a, b)?)
+}
+
+@op
+@inline
+pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>() {
+    let i = named(i, C + F * 16 + if NEGATED { 8 } else { 0 })
+    jump! { op_compare_jump_any }
+}
+
+@op
+@noinline
+fn op_compare_jump_any() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
+    let form = i.op_byte() as usize / 16
+    let b = if form == RI {
+        Value.int(i.sb() as i32)
+    } else if form == RK {
+        k.get(i.b())
+    } else {
+        r.get(i.b())
+    }
+    let Ok(holds) = try compare_any(mut vm, c, r.get(i.a()), b) else { jump! { op_unwind } }
+    if holds != negated {
+        let pc = pc.jump(i.sc() as i64)
+        go! {}
+    }
+    go! {}
+}
+
+fn ordered(c: usize, order: i32) -> bool {
+    if c == LT { return order < 0 }
+    if c == LE { return order <= 0 }
+    if c == GT { return order > 0 }
+    order >= 0
+}
+
+pub fn compare_any(mut vm: Vm, c: usize, a: Value, b: Value) -> bool
+    fails Thrown
+{
+    if c == EQ { return vm.loose_equal(a, b)? }
+    if c == NE { return !vm.loose_equal(a, b)? }
+    if c == SEQ { return vm.strict_equal(a, b)? }
+    if c == SNE { return !vm.strict_equal(a, b)? }
+    var x = vm.to_primitive(a, Number)?
+    var y = vm.to_primitive(b, Number)?
+    if x.string() is Some(s) && y.string() is Some(u) {
+        return ordered(c, compare(mut vm, s, u)?)
+    }
+    if x.is_bigint() && y.string() is Some(s) {
+        y = text_to_bigint(mut vm, s)? else { return false }
+    } else if y.is_bigint() && x.string() is Some(s) {
+        x = text_to_bigint(mut vm, s)? else { return false }
+    } else {
+        x = vm.to_numeric(x)?
+        y = vm.to_numeric(y)?
+    }
+    if x.as_number() is Some(f) && y.as_number() is Some(g) {
+        if c == LT { return f < g }
+        if c == LE { return f <= g }
+        if c == GT { return f > g }
+        return f >= g
+    }
+    let Some(order) = bigint_order(x, y) else { return false }
+    ordered(c, order)
+}
+
+@op
+@cold
+@noinline
+pub fn op_new_box_slow() {
+    slow_set! { new_box(mut vm, r.get(i.b())) }
+}
+
+fn new_box(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    let box: Gc<Box> = alloc(mut vm, 16, BOX)?.to()
+    box.now().value = v
+    box.value()
+}
+
+@op
+@cold
+@noinline
+pub fn op_this_slow() { slow! { sloppy_this(mut vm, r) } }
+
+fn sloppy_this(mut vm: Vm, r: Regs)
+    fails Thrown
+{
+    let v = r.get(0)
+    r.set(0, if v.is_nullish() {
+        Value { bits: vm.global.bits }
+    } else {
+        vm.to_object(v)?.value()
+    })
+}
+
+@op
+@cold
+@noinline
+pub fn op_tdz() {
+    let acc = 0.0
+    if i.op() is Some(GetBox | GetUp) && i.x() & MAY_BE_EMPTY != 0 {
+        r.set(i.a(), EMPTY)
+        go! {}
+    }
+    sync(mut vm, pc, r, k)
+    let known = i.x() & TDZ_NAMED != 0 || i.op() is Some(CheckTDZ)
+    let name = if known && k.get(i.c()).is_string() { k.get(i.c()) } else { vm.names.empty.value() }
+    let _ = reference_error(mut vm, "Cannot access '%' before initialization", name)
+    jump! { op_unwind }
+}
+
+@op
+@noinline
+pub fn op_to_text_slow() { slow_set! { text_value(mut vm, r.get(i.b()), i.x() != 0) } }
+
+fn text_value(mut vm: Vm, v: Value, primitive: bool) -> Value
+    fails Thrown
+{
+    let p = if primitive { vm.to_primitive(v)? } else { v }
+    vm.to_text(p)?.value()
+}

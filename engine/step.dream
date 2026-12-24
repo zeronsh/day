@@ -1,0 +1,91 @@
+use bytecode.Ins
+use calls.op_unwind
+use frame.{Pc, Regs, Table}
+use layout.{Function, Gc}
+use std.macros.{Code, Item, Tokens}
+use value.Value
+use vm.Vm
+
+pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64) -> Value
+
+pub struct Handler { pub run: Run }
+
+@inline
+pub fn next(
+    _i: Ins,
+    pc: Pc,
+    r: Regs,
+    d: Table<Handler>,
+    mut vm: Vm,
+    k: Regs,
+    t: u64,
+    m: u64,
+    acc: f64
+) -> Value {
+    let n = pc.ins()
+    become d.entry(n.op_byte()).run(n, pc.on(1), r, d, mut vm, k, t, m, acc)
+}
+
+@inline
+pub fn sync(mut vm: Vm, pc: Pc, r: Regs, k: Regs) {
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = r.at +% k.link(1).bits
+}
+
+@inline
+pub fn callee_of(r: Regs) -> Gc<Function> { Gc.at(r.link(4).bits) }
+
+pub macro op(args: Tokens, item: Item) -> Item {
+    let vm = Code.ident("vm")
+    item
+        .add_param(quote { $(Code.ident("i")): Ins })
+        .add_param(quote { $(Code.ident("pc")): Pc })
+        .add_param(quote { $(Code.ident("r")): Regs })
+        .add_param(quote { $(Code.ident("d")): Table<Handler> })
+        .add_param(quote { mut $vm: Vm })
+        .add_param(quote { $(Code.ident("k")): Regs })
+        .add_param(quote { $(Code.ident("t")): u64 })
+        .add_param(quote { $(Code.ident("m")): u64 })
+        .add_param(quote { $(Code.ident("acc")): f64 })
+        .with_result(quote { Value })
+}
+
+comptime fn tail(to: Code) -> Code {
+    let (i, pc, r, d) = (Code.ident("i"), Code.ident("pc"), Code.ident("r"), Code.ident("d"))
+    let (vm, k, t, m) = (Code.ident("vm"), Code.ident("k"), Code.ident("t"), Code.ident("m"))
+    quote { become $to($i, $pc, $r, $d, mut $vm, $k, $t, $m, $(Code.ident("acc"))) }
+}
+
+pub macro go(input: Tokens) -> Code { tail(quote { next }) }
+
+pub macro jump(input: Tokens) -> Code { tail(quote { $input }) }
+
+pub macro slow(input: Tokens) -> Code {
+    let (pc, r, k, acc) = (Code.ident("pc"), Code.ident("r"), Code.ident("k"), Code.ident("acc"))
+    let done = tail(quote { next })
+    let gone = tail(quote { op_unwind })
+    quote {
+        sync(mut $(Code.ident("vm")), $pc, $r, $k)
+        let $acc = 0.0
+        if try $input is Err(_) { $gone }
+        $done
+    }
+}
+
+pub macro slow_set(input: Tokens) -> Code {
+    let (pc, r, k, acc) = (Code.ident("pc"), Code.ident("r"), Code.ident("k"), Code.ident("acc"))
+    let done = tail(quote { next })
+    let gone = tail(quote { op_unwind })
+    quote {
+        sync(mut $(Code.ident("vm")), $pc, $r, $k)
+        let $acc = 0.0
+        match try $input {
+            Ok(v) => {
+                $r.set($(Code.ident("i")).a(), v)
+                $done
+            }
+            Err(_) => $gone
+        }
+    }
+}

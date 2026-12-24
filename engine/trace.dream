@@ -5,7 +5,7 @@ use layout.{
 }
 use heap.Heap
 use layout.{
-    ARRAY, ASYNC_GENERATOR, GC_BLACK, Gc, Generator, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape,
+    ARRAY, ASYNC_GENERATOR, Code, GC_BLACK, Gc, Generator, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape,
     SHAPE_MANY_CHILDREN, Collection, WeakRef, FinalTable, FinalCell, Registry
 }
 use mark.{TAG_RAW, LONG, mark_later, mark_range}
@@ -102,6 +102,8 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     if plan.how == KEYS { return trace_keys(mut h, cell) }
     if plan.how == CODES {
         if h.cycle.full && !h.codes.push(cell) { h.cycle.codes_lost = true }
+        let code: Gc<Code> = Gc.at(cell)
+        trace_raw(mut h, code.k.at, code.k.at + (code.n_k as u64 + code.n_inner as u64) * 8)
         return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
     }
     trace_object(mut h, cell, head)

@@ -1,45 +1,52 @@
 use bytecode.Ins
-use frame.{Pc, Regs, Slot, Table, header}
-use layout.{Code, FUNCTION, Function, Gc}
+use convert.f64_to_int32
+use frame.{Pc, Regs, Slot}
+use gc.gc_remember
+use layout.{BOX, Box, CALLABLE, Function, Gc, OBJECT, STR_ATOM, STRING, BIGINT}
+use slow.{
+    op_arith_slow, op_compare_jump_slow, op_compare_slow, op_mod_slow, op_post_step_slow, op_tdz,
+    op_this_slow, op_to_text_slow, op_unary_slow, op_new_box_slow
+}
 use std.cpu.{likely, unlikely}
-use value.{EMPTY, UNDEFINED, Value}
+use platform.on_arm
+use step.{go, jump, op}
+use value.{EMPTY, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
-
-pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64) -> Value
-
-pub struct Handler { pub run: Run }
 
 pub const RR: usize = 0
 pub const RI: usize = 1
 pub const RK: usize = 2
+pub const KR: usize = 3
 
 pub const ADD: usize = 0
 pub const SUB: usize = 1
 pub const MUL: usize = 2
 pub const DIV: usize = 3
+pub const MOD: usize = 4
+pub const EXP: usize = 5
+pub const AND: usize = 6
+pub const OR: usize = 7
+pub const XOR: usize = 8
+pub const SHL: usize = 9
+pub const SHR: usize = 10
+pub const USHR: usize = 11
 
 pub const LT: usize = 0
 pub const LE: usize = 1
 pub const GT: usize = 2
 pub const GE: usize = 3
+pub const EQ: usize = 4
+pub const NE: usize = 5
+pub const SEQ: usize = 6
+pub const SNE: usize = 7
 
-const BLACK_HEADER: u64 = 1 << 48
+const BLACK_BIT: u64 = 1 << 48
 
-@inline
-pub fn next(
-    _i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    let n = pc.ins()
-    become d.entry(n.op_byte()).run(n, pc.on(1), r, d, mut vm, k, t, m, acc)
-}
+const NO: u64 = 0
+const YES: u64 = 1
+const UNKNOWN: u64 = 2
+
+const FAR: f64 = 4611686018427387904.0
 
 @inline
 fn boxed(t: u64, i: i32) -> Value { Value { bits: t | (i as u32) as u64 } }
@@ -48,116 +55,179 @@ fn boxed(t: u64, i: i32) -> Value { Value { bits: t | (i as u32) as u64 } }
 fn low(v: Value) -> i32 { v.bits as u32 as i32 }
 
 @inline
+fn both_ints(a: Value, b: Value, t: u64) -> bool {
+    if on_arm() { a.bits & b.bits >= t } else { likely(a.bits >= t) && likely(b.bits >= t) }
+}
+
+@inline
 fn both_doubles(a: Value, b: Value, t: u64) -> bool {
     a.bits +% t < t +% t && b.bits +% t < t +% t
 }
 
 @inline
-fn as_double(v: Value, t: u64) -> f64 { f64.from_bits(v.bits +% t) }
+fn both_numbers(a: Value, b: Value, t: u64) -> bool { a.bits & t != 0 && b.bits & t != 0 }
 
 @inline
-fn from_double(f: f64, t: u64) -> Value { Value { bits: f.to_bits() -% t } }
+pub fn as_double(v: Value, t: u64) -> f64 { f64.from_bits(v.bits +% t) }
 
 @inline
-fn as_number(v: Value, t: u64) -> f64 { if v.bits >= t { low(v) as f64 } else { as_double(v, t) } }
+pub fn from_double(f: f64, t: u64) -> Value { Value { bits: f.to_bits() -% t } }
 
-pub fn op_exit(
-    _i: Ins,
-    _pc: Pc,
-    r: Regs,
-    _d: Table<Handler>,
-    mut _vm: Vm,
-    _k: Regs,
-    _t: u64,
-    _m: u64,
-    _acc: f64
-) -> Value {
-    r.get(0)
+@inline
+pub fn as_number(v: Value, t: u64) -> f64 {
+    if v.bits >= t { low(v) as f64 } else { as_double(v, t) }
 }
 
-@cold
-@noinline
-pub fn op_slow(
-    _i: Ins,
-    pc: Pc,
-    _r: Regs,
-    _d: Table<Handler>,
-    mut vm: Vm,
-    _k: Regs,
-    _t: u64,
-    _m: u64,
-    _acc: f64
-) -> Value {
-    vm.pc = pc
-    EMPTY
+@inline
+fn narrowed(f: f64, t: u64) -> Value {
+    let i = f as i32
+    if i as f64 == f && (i != 0 || f.to_bits() == 0) { boxed(t, i) } else { from_double(f, t) }
 }
 
-pub fn op_mov(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
+@inline
+fn truthy(v: Value, t: u64, m: u64) -> bool {
+    if v.bits <= UNDEFINED.bits { return v == TRUE }
+    if v.bits & m == 0 { return v.truthy() }
+    if v.bits >= t { return low(v) != 0 }
+    let f = as_double(v, t)
+    f < 0.0 || f > 0.0
+}
+
+@op
+pub fn op_nop() { go! {} }
+
+@op
+pub fn op_mov() {
     r.set(i.a(), r.get(i.b()))
-    become next(i, pc, r, d, mut vm, k, t, m, acc)
+    go! {}
 }
 
-pub fn op_load_k(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    r.set(i.a(), Slot { at: k.at +% (i.bits >> 32) *% 8 }.get())
-    become next(i, pc, r, d, mut vm, k, t, m, acc)
+@op
+pub fn op_load_k() {
+    r.set(i.a(), k.pick(i.bits >> 32))
+    go! {}
 }
 
-pub fn op_load_int(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
+@op
+pub fn op_load_int() {
     r.set(i.a(), Value { bits: t | (i.bits >> 32) })
-    become next(i, pc, r, d, mut vm, k, t, m, acc)
+    go! {}
 }
 
-pub fn op_load_callee(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    r.set(i.a(), r.below(4).get(0))
-    become next(i, pc, r, d, mut vm, k, t, m, acc)
+@op
+pub fn op_load_prim() {
+    r.set(i.a(), Value { bits: i.b() as u64 })
+    go! {}
+}
+
+@op
+pub fn op_load_callee() {
+    r.set(i.a(), r.link(4))
+    go! {}
+}
+
+@op
+pub fn op_this_sloppy() {
+    let v = r.get(0)
+    if v.bits & m != 0 || Gc<Function>.at(v.bits).object.cell.kind < OBJECT {
+        jump! { op_this_slow }
+    }
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_barrier() {
+    gc_remember(mut vm, Gc.at(i.bits))
+    let k = Regs { at: r.link(1).bits }
+    let acc = 0.0
+    go! {}
+}
+
+@op
+pub fn op_new_box() {
+    let Some(cell) = vm.heap.alloc_fast(16, BOX) else { jump! { op_new_box_slow } }
+    let box: Gc<Box> = cell.to()
+    box.now().value = r.get(i.b())
+    r.set(i.a(), box.value())
+    go! {}
+}
+
+@inline
+fn box_at(v: Value) -> Gc<Box> { Gc.at(v.bits) }
+
+@inline
+pub fn upvalue(r: Regs, n: u16) -> Value { Slot { at: r.link(4).bits +% 32 +% n as u64 *% 8 }.get() }
+
+@op
+pub fn op_get_box() {
+    let v = box_at(r.get(i.b())).value
+    if unlikely(v == EMPTY) { jump! { op_tdz } }
+    r.set(i.a(), v)
+    go! {}
+}
+
+@op
+pub fn op_get_up() {
+    let v = box_at(upvalue(r, i.b())).value
+    if unlikely(v == EMPTY) { jump! { op_tdz } }
+    r.set(i.a(), v)
+    go! {}
+}
+
+@op
+pub fn op_get_up_value() {
+    r.set(i.a(), upvalue(r, i.b()))
+    go! {}
+}
+
+@op
+pub fn store_box<const UP: bool>() {
+    let box = box_at(if UP { upvalue(r, i.a()) } else { r.get(i.a()) })
+    if unlikely(i.x() != 0 && box.value == EMPTY) { jump! { op_tdz } }
+    box.now().value = r.get(i.b())
+    if unlikely(box.cell.gc & 1 != 0) {
+        let i = Ins { bits: box.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+pub fn op_check_tdz() {
+    if unlikely(r.get(i.a()) == EMPTY) { jump! { op_tdz } }
+    go! {}
 }
 
 @inline
 fn whole<const A: usize>(x: i32, y: i32) -> i32? {
     if A == ADD { return x.checked_add(y) }
     if A == SUB { return x.checked_sub(y) }
-    let w = x as i64 * y as i64
-    if w == (w as i32) as i64 && (w != 0 || x | y >= 0) { Some(w as i32) } else { None }
+    if A == MUL {
+        let w = x as i64 * y as i64
+        return if w == (w as i32) as i64 && (w != 0 || x | y >= 0) { Some(w as i32) } else { None }
+    }
+    if A == MOD {
+        return if x >= 0 && y > 0 { Some((x as u32 % y as u32) as i32) } else { None }
+    }
+    if A == USHR {
+        let z = (x as u32 >> (y as u32 & 31)) as i32
+        return if z >= 0 { Some(z) } else { None }
+    }
+    if is_bits<A>() { Some(bits_of<A>(x, y)) } else { None }
+}
+
+@inline
+fn is_bits<const A: usize>() -> bool { A >= AND }
+
+@inline
+fn bits_of<const A: usize>(x: i32, y: i32) -> i32 {
+    if A == AND { return x & y }
+    if A == OR { return x | y }
+    if A == XOR { return x ^ y }
+    if A == SHL { return (x as u32 << (y as u32 & 31)) as i32 }
+    if A == SHR { return x >> (y as u32 & 31) }
+    (x as u32 >> (y as u32 & 31)) as i32
 }
 
 @inline
@@ -168,214 +238,373 @@ fn real<const A: usize>(f: f64, g: f64) -> f64 {
     f / g
 }
 
+@inline
+fn is_real<const A: usize>() -> bool { A <= DIV }
+
+@op
 @noinline
-fn mixed<const A: usize, const F: usize>(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    let a = r.get(i.b())
+fn mixed<const A: usize, const F: usize>() {
+    let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
+    let b = if F == RK { k.get(i.c()) } else if F == KR { r.get(i.b()) } else { r.get(i.c()) }
+    if !both_numbers(a, b, t) { jump! { op_arith_slow<A, F> } }
+    let acc = real<A>(as_number(a, t), as_number(b, t))
+    r.set(i.a(), from_double(acc, t))
+    go! {}
+}
+
+@op
+pub fn arith<const A: usize, const F: usize>() {
+    let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
     let b = if F == RI {
         boxed(t, i.sc() as i32)
     } else if F == RK {
         k.get(i.c())
+    } else if F == KR {
+        r.get(i.b())
     } else {
         r.get(i.c())
     }
-    if a.bits & t == 0 || b.bits & t == 0 { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    let z = real<A>(as_number(a, t), as_number(b, t))
-    r.set(i.a(), if A == DIV { Value.number(z) } else { from_double(z, t) })
-    become next(i, pc, r, d, mut vm, k, t, m, z)
+    let y = if F == RI { i.sc() as i32 } else { low(b) }
+    let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
+    if A != DIV && A != EXP && likely(ints) && whole<A>(low(a), y) is Some(z) {
+        r.set(i.a(), boxed(t, z))
+        go! {}
+    }
+    if A == MOD {
+        if both_numbers(a, b, t) { jump! { op_mod_slow<F> } }
+        jump! { op_arith_slow<A, F> }
+    }
+    if is_real<A>() {
+        if F == RI {
+            if a.bits & t == 0 { jump! { op_arith_slow<A, F> } }
+            let f = if likely(acc.to_bits() == a.bits +% t) { acc } else { as_number(a, t) }
+            let acc = real<A>(f, y as f64)
+            r.set(i.a(), from_double(acc, t))
+            go! {}
+        }
+        if A == DIV && ints {
+            let acc = low(a) as f64 / y as f64
+            r.set(i.a(), narrowed(acc, t))
+            go! {}
+        }
+        if both_doubles(a, b, t) {
+            let acc = real<A>(as_double(a, t), as_double(b, t))
+            r.set(i.a(), from_double(acc, t))
+            go! {}
+        }
+        jump! { mixed<A, F> }
+    }
+    if is_bits<A>() && both_numbers(a, b, t) {
+        let (f, g) = (as_number(a, t), if F == RI { 0.0 } else { as_number(b, t) })
+        if f.abs() < FAR && g.abs() < FAR {
+            let q = if F == RI { y } else { g as i64 as u32 as i32 }
+            let z = bits_of<A>(f as i64 as u32 as i32, q)
+            if A == USHR && z < 0 {
+                r.set(i.a(), from_double(z as u32 as f64, t))
+                go! {}
+            }
+            r.set(i.a(), boxed(t, z))
+            go! {}
+        }
+    }
+    jump! { op_arith_slow<A, F> }
 }
 
-pub fn arith<const A: usize, const F: usize>(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
+@op
+pub fn op_scale() {
     let a = r.get(i.b())
-    if F == RI {
-        if likely(a.bits >= t) && whole<A>(low(a), i.sc() as i32) is Some(z) {
-            r.set(i.a(), boxed(t, z))
-            become next(i, pc, r, d, mut vm, k, t, m, acc)
+    let factor = as_double(k.get(i.c()), t)
+    if a.bits >= t {
+        let (x, shift) = (low(a), i.x() as u32 & 31)
+        if i.x() != 0 {
+            if x & ((1i32 << shift) - 1) == 0 {
+                r.set(i.a(), boxed(t, x >> shift))
+                go! {}
+            }
+            let acc = x as f64 * factor
+            r.set(i.a(), from_double(acc, t))
+            go! {}
         }
-        become mixed<A, F>(i, pc, r, d, mut vm, k, t, m, acc)
+        let acc = x as f64 * factor
+        r.set(i.a(), narrowed(acc, t))
+        go! {}
     }
-    let b = if F == RK { k.get(i.c()) } else { r.get(i.c()) }
-    if A != DIV && likely(a.bits & b.bits >= t) && whole<A>(low(a), low(b)) is Some(z) {
+    if unlikely(a.bits & t == 0) { jump! { op_arith_slow<MUL, RK> } }
+    let acc = as_double(a, t) * factor
+    r.set(i.a(), from_double(acc, t))
+    go! {}
+}
+
+@op
+pub fn held<const A: usize, const F: usize, const RIGHT: bool>() {
+    let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
+    let b = if F == RK { k.get(i.c()) } else if F == KR { r.get(i.b()) } else { r.get(i.c()) }
+    let (kept, other) = if RIGHT { (b, a) } else { (a, b) }
+    if F == RR && A != DIV && likely(both_ints(a, b, t)) && whole<A>(low(a), low(b)) is Some(z) {
         r.set(i.a(), boxed(t, z))
-        become next(i, pc, r, d, mut vm, k, t, m, acc)
+        go! {}
     }
-    if both_doubles(a, b, t) {
-        let z = real<A>(as_double(a, t), as_double(b, t))
-        r.set(i.a(), from_double(z, t))
-        become next(i, pc, r, d, mut vm, k, t, m, z)
+    if likely(acc.to_bits() == kept.bits +% t) {
+        if F == RR && unlikely(other.bits & t == 0) { jump! { op_arith_slow<A, F> } }
+        let g = as_number(other, t)
+        let acc = if RIGHT { real<A>(g, acc) } else { real<A>(acc, g) }
+        r.set(i.a(), from_double(acc, t))
+        go! {}
     }
-    become mixed<A, F>(i, pc, r, d, mut vm, k, t, m, acc)
+    jump! { arith<A, F> }
+}
+
+pub const NEG: usize = 0
+pub const PLUS: usize = 1
+pub const NOT: usize = 2
+pub const INC: usize = 3
+pub const DEC: usize = 4
+
+@inline
+fn whole_unary<const U: usize>(x: i32) -> i32? {
+    if U == NEG { return if x == 0 { None } else { 0i32.checked_sub(x) } }
+    if U == INC { return x.checked_add(1) }
+    if U == DEC { return x.checked_sub(1) }
+    if U == NOT { Some(~x) } else { Some(x) }
+}
+
+@op
+pub fn unary<const U: usize>() {
+    let a = r.get(i.b())
+    if U == PLUS && a.bits & t != 0 {
+        r.set(i.a(), a)
+        go! {}
+    }
+    if likely(a.bits >= t) && whole_unary<U>(low(a)) is Some(z) {
+        r.set(i.a(), boxed(t, z))
+        go! {}
+    }
+    if a.bits & t == 0 { jump! { op_unary_slow<U> } }
+    let f = as_number(a, t)
+    if U == NOT {
+        r.set(i.a(), boxed(t, ~f64_to_int32(f)))
+        go! {}
+    }
+    let acc = if U == NEG { -f } else if U == INC { f + 1.0 } else { f - 1.0 }
+    r.set(i.a(), from_double(acc, t))
+    go! {}
+}
+
+@op
+pub fn op_not() {
+    r.set(i.a(), Value.bool(!truthy(r.get(i.b()), t, m)))
+    go! {}
+}
+
+@op
+pub fn op_post_step() {
+    let v = r.get(i.b())
+    let step = i.x() as i8 as i32
+    if likely(v.bits >= t) && low(v).checked_add(step) is Some(z) {
+        r.set(i.a(), v)
+        r.set(i.c(), boxed(t, z))
+        go! {}
+    }
+    if v.bits & t == 0 { jump! { op_post_step_slow } }
+    let f = as_number(v, t)
+    r.set(i.a(), v)
+    r.set(i.c(), from_double(f + step as f64, t))
+    go! {}
 }
 
 @inline
-fn holds<const C: usize, T: Ord>(a: T, b: T) -> bool {
+pub fn holds<const C: usize, T: Ord + Eq>(a: T, b: T) -> bool {
     if C == LT { return a < b }
     if C == LE { return a <= b }
     if C == GT { return a > b }
-    a >= b
+    if C == GE { return a >= b }
+    if C == EQ || C == SEQ { a == b } else { a != b }
 }
 
-pub fn compare_jump<const C: usize, const NOT: bool, const F: usize>(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    let a = r.get(i.a())
-    let b = if F == RI {
-        boxed(t, i.sb() as i32)
-    } else if F == RK {
-        k.get(i.b())
+@inline
+fn verdict(b: bool) -> u64 { if b { YES } else { NO } }
+
+@inline
+fn is_atom(v: Value) -> bool { Gc<Box>.at(v.bits).cell.flags & STR_ATOM != 0 }
+
+@inline
+fn unlike<const C: usize>(a: Value, b: Value, m: u64) -> u64 {
+    let negated = C == NE || C == SNE
+    if a == b { return verdict(!negated) }
+    if C == SEQ || C == SNE {
+        if (a.bits | b.bits) & m != 0 { return verdict(negated) }
+        let (x, y) = (box_at(a).cell.kind, box_at(b).cell.kind)
+        if x != y || (x != STRING && x != BIGINT) { return verdict(negated) }
+        if x == BIGINT { return UNKNOWN }
     } else {
-        r.get(i.b())
+        if a.is_nullish() { return verdict(b.is_nullish() != negated) }
+        if b.is_nullish() { return verdict(negated) }
+        if (a.bits | b.bits) & m != 0 { return UNKNOWN }
+        let (x, y) = (box_at(a).cell.kind, box_at(b).cell.kind)
+        if x >= OBJECT && y >= OBJECT { return verdict(negated) }
+        if x != STRING || y != STRING { return UNKNOWN }
     }
-    let ints = if F == RI { a.bits >= t } else { a.bits & b.bits >= t }
-    if likely(ints) {
-        let y = if F == RI { i.sb() as i32 } else { low(b) }
-        if holds<C, i32>(low(a), y) != NOT {
-            become next(i, pc.jump(i.sc() as i64), r, d, mut vm, k, t, m, acc)
+    if is_atom(a) && is_atom(b) { verdict(negated) } else { UNKNOWN }
+}
+
+@inline
+fn test<const C: usize>(a: Value, b: Value, t: u64, m: u64) -> u64 {
+    if likely(both_ints(a, b, t)) { return verdict(holds<C, i32>(low(a), low(b))) }
+    if C < EQ && both_doubles(a, b, t) {
+        return verdict(holds<C, f64>(as_double(a, t), as_double(b, t)))
+    }
+    if both_numbers(a, b, t) {
+        return verdict(holds<C, f64>(as_number(a, t), as_number(b, t)))
+    }
+    if C >= EQ { unlike<C>(a, b, m) } else { UNKNOWN }
+}
+
+@op
+pub fn compare<const C: usize>() {
+    let v = test<C>(r.get(i.b()), r.get(i.c()), t, m)
+    if unlikely(v == UNKNOWN) { jump! { op_compare_slow<C> } }
+    r.set(i.a(), Value { bits: 6 | v })
+    go! {}
+}
+
+@op
+pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
+    let a = r.get(i.a())
+    if F == RI {
+        let y = i.sb() as i32
+        if likely(a.bits >= t) {
+            if holds<C, i32>(low(a), y) != NEGATED {
+                let pc = pc.jump(i.sc() as i64)
+                go! {}
+            }
+            go! {}
         }
-        become next(i, pc, r, d, mut vm, k, t, m, acc)
+        if a.bits & t != 0 {
+            if holds<C, f64>(as_double(a, t), y as f64) != NEGATED {
+                let pc = pc.jump(i.sc() as i64)
+                go! {}
+            }
+            go! {}
+        }
+        if C == SEQ { go! {} }
+        if C == SNE {
+            let pc = pc.jump(i.sc() as i64)
+            go! {}
+        }
+        jump! { op_compare_jump_slow<C, NEGATED, F> }
     }
-    if a.bits & t == 0 || b.bits & t == 0 { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    if holds<C, f64>(as_number(a, t), as_number(b, t)) != NOT {
-        become next(i, pc.jump(i.sc() as i64), r, d, mut vm, k, t, m, acc)
+    let b = if F == RK { k.get(i.b()) } else { r.get(i.b()) }
+    let v = test<C>(a, b, t, m)
+    if unlikely(v == UNKNOWN) { jump! { op_compare_jump_slow<C, NEGATED, F> } }
+    if (v == YES) != NEGATED {
+        let pc = pc.jump(i.sc() as i64)
+        go! {}
     }
-    become next(i, pc, r, d, mut vm, k, t, m, acc)
+    go! {}
 }
 
-pub fn op_jmp(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    become next(i, pc.jump(i.bc() as i64), r, d, mut vm, k, t, m, acc)
+@op
+pub fn op_jmp() {
+    let pc = pc.jump(i.bc() as i64)
+    go! {}
 }
 
-pub fn op_get_prop_inline(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
+pub const IF_TRUE: usize = 0
+pub const IF_FALSE: usize = 1
+pub const IF_NULLISH: usize = 2
+pub const IF_NOT_NULLISH: usize = 3
+pub const IF_IS: usize = 4
+pub const IF_IS_NOT: usize = 5
+
+@op
+pub fn test_jump<const T: usize>() {
+    let v = r.get(i.a())
+    let taken = if T == IF_TRUE {
+        truthy(v, t, m)
+    } else if T == IF_FALSE {
+        !truthy(v, t, m)
+    } else if T == IF_NULLISH {
+        v.is_nullish()
+    } else if T == IF_NOT_NULLISH {
+        !v.is_nullish()
+    } else if T == IF_IS {
+        v.bits == i.x() as u64
+    } else {
+        v.bits != i.x() as u64
+    }
+    if taken {
+        let pc = pc.jump(i.bc() as i64)
+        go! {}
+    }
+    go! {}
+}
+
+pub const IS_UNDEFINED: u16 = 0
+pub const IS_OBJECT: u16 = 1
+pub const IS_BOOLEAN: u16 = 2
+pub const IS_NUMBER: u16 = 3
+pub const IS_STRING: u16 = 4
+pub const IS_SYMBOL: u16 = 5
+pub const IS_BIGINT: u16 = 6
+pub const IS_FUNCTION: u16 = 7
+
+@inline
+pub fn type_code(v: Value, t: u64, m: u64) -> u16 {
+    if v.bits & t != 0 { return IS_NUMBER }
+    if v.bits & m == 0 {
+        let cell = box_at(v).cell
+        if cell.kind >= OBJECT {
+            return if cell.flags & CALLABLE != 0 { IS_FUNCTION } else { IS_OBJECT }
+        }
+        return IS_STRING + (cell.kind - STRING) as u16
+    }
+    if v == UNDEFINED { IS_UNDEFINED } else if v == NULL { IS_OBJECT } else { IS_BOOLEAN }
+}
+
+@op
+pub fn typeof_jump<const NEGATED: bool>() {
+    if (type_code(r.get(i.a()), t, m) == i.b()) != NEGATED {
+        let pc = pc.jump(i.sc() as i64)
+        go! {}
+    }
+    go! {}
+}
+
+@op
+pub fn op_to_text() {
     let v = r.get(i.b())
-    if unlikely(v.bits & m != 0) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    let ic = pc.word(0)
-    if unlikely(header(v.bits) as u32 != ic as u32) {
-        become op_slow(i, pc, r, d, mut vm, k, t, m, acc)
+    if v.bits < t && (v.bits & m != 0 || box_at(v).cell.kind != STRING) {
+        jump! { op_to_text_slow }
     }
-    r.set(i.a(), Slot { at: v.bits +% (ic >> 32) }.get())
-    become next(i, pc.on(2), r, d, mut vm, k, t, m, acc)
+    r.set(i.a(), v)
+    go! {}
 }
 
-pub fn op_set_prop_inline(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
+@op
+pub fn op_return() {
     let v = r.get(i.a())
-    if unlikely(v.bits & m != 0) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    let h = header(v.bits)
-    let ic = pc.word(0)
-    if unlikely(h as u32 != ic as u32) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    Slot { at: v.bits +% (ic >> 32) }.set(r.get(i.b()))
-    if unlikely(h & BLACK_HEADER != 0) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    become next(i, pc.on(2), r, d, mut vm, k, t, m, acc)
+    let back = Pc { at: r.link(3).bits }
+    let r = Regs { at: r.link(2).bits }
+    r.set(back.site().a(), v)
+    let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
+    go! {}
 }
 
-pub fn op_call<const THIS: bool>(
-    i: Ins,
-    pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    let f = r.above(i.b() as u64 + 4)
-    let callee = f.below(4).get(0)
-    if !THIS { f.set(0, UNDEFINED) }
-    if unlikely(callee.bits & m != 0) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    let function: Gc<Function> = Gc.at(callee.bits)
-    if function.object.cell.kind != FUNCTION { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    let code: Gc<Code> = function.code
-    let entry = pc.word(0)
-    if unlikely(code.entry != entry) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    if unlikely(f.at > vm.stack_limit) { become op_slow(i, pc, r, d, mut vm, k, t, m, acc) }
-    let constants = code.k
-    f.below(3).set(0, Value { bits: pc.at })
-    f.below(2).set(0, Value { bits: r.at })
-    f.below(1).set(0, Value { bits: constants.at })
-    become next(i, Pc { at: entry & ~m }, f, d, mut vm, constants, t, m, acc)
+@op
+pub fn op_return_undefined() {
+    let back = Pc { at: r.link(3).bits }
+    let r = Regs { at: r.link(2).bits }
+    r.set(back.site().a(), UNDEFINED)
+    let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
+    go! {}
 }
 
-pub fn op_return(
-    i: Ins,
-    _pc: Pc,
-    r: Regs,
-    d: Table<Handler>,
-    mut vm: Vm,
-    _k: Regs,
-    t: u64,
-    m: u64,
-    acc: f64
-) -> Value {
-    let v = r.get(i.a())
-    let back = Pc { at: r.below(3).get(0).bits }
-    let caller = Regs { at: r.below(2).get(0).bits }
-    caller.set(back.site().a(), v)
-    become next(
-        i,
-        back.on(1),
-        caller,
-        d,
-        mut vm,
-        Regs { at: caller.below(1).get(0).bits },
-        t,
-        m,
-        acc
-    )
+@op
+pub fn op_catch() {
+    r.set(i.a(), vm.exception)
+    vm.exception = EMPTY
+    go! {}
 }
+
+@op
+pub fn op_exit() { r.get(0) }

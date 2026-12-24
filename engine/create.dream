@@ -1,0 +1,207 @@
+use calls.op_unwind
+use elements.nothing
+use frame.{Regs, Slot}
+use gc.{alloc, barrier_at}
+use interp.op_barrier
+use key.Key
+use layout.{ Gc, Link, OBJECT, Object, Template, Thrown}
+use property.op_barrier_at
+use bytecode.Ins
+use shape.PLAIN
+use std.cpu.{likely, unlikely}
+use step.{go, jump, op, slow, slow_set, sync}
+use value.{EMPTY, Value}
+use vm.Vm
+
+pub const EMPTY_SHAPES: usize = 15
+const TEMPLATE_MOST: u32 = 62
+const DIRECT: usize = 14
+
+@inline
+fn copy_pairs(from: Regs, to: Regs, n: u64) {
+    var j = 0u64
+    while unlikely(j < n) {
+        let (a, b) = (from.pick(j), from.pick(j + 1))
+        to.put(j, a)
+        to.put(j + 1, b)
+        j += 2
+    }
+}
+
+@op
+pub fn op_new_object() {
+    let cap = i.b() as usize
+    if cap >= EMPTY_SHAPES { jump! { op_new_object_slow } }
+    let shape = vm.empty_shapes[cap]
+    let units = 1 + (cap + 1) / 2
+    if shape == 0 { jump! { op_new_object_slow } }
+    let at = vm.heap.bump_run(units, units)
+    if unlikely(at == 0) { jump! { op_new_object_slow } }
+    Gc<u64>.at(at).write(shape as u64 | OBJECT as u64 << 32 | cap as u64 << 56)
+    let o: Gc<Object> = Gc.at(at)
+    o.now().bf = nothing()
+    r.set(i.a(), o.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_new_object_slow() { slow_set! { new_object(mut vm, i.b() as usize, i.x() != 0) } }
+
+fn new_object(mut vm: Vm, cap: usize, bare: bool) -> Value
+    fails Thrown
+{
+    let proto = if bare { Link.none() } else { vm.protos.object }
+    let o = vm.object_new(proto, cap)?
+    if cap < EMPTY_SHAPES && !bare && o.cell.aux as usize == cap {
+        vm.empty_shapes[cap] = o.cell.shape
+        vm.cached = true
+    }
+    o.value()
+}
+
+@op
+pub fn op_new_object_lit() {
+    let template: Gc<Template> = Gc.at(k.get(i.c()).bits)
+    let head = template.head
+    if unlikely(head == 0) { jump! { op_new_object_lit_slow } }
+    let units = (head >> 57 & 7) as usize + 1
+    let at = vm.heap.bump_run(units, units)
+    if unlikely(at == 0) { jump! { op_new_object_lit_slow } }
+    Gc<u64>.at(at).write(head)
+    let o: Gc<Object> = Gc.at(at)
+    o.now().bf = nothing()
+    let to = Regs { at: at + 16 }
+    copy_pairs(r.above(i.b() as u64), to, head >> 56)
+    if template.n & 1 != 0 { to.put(template.n as u64, EMPTY) }
+    r.set(i.a(), o.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_new_object_lit_slow() {
+    slow_set! { object_from(mut vm, Gc.at(k.get(i.c()).bits), r.above(i.b() as u64)) }
+}
+
+fn object_from(mut vm: Vm, t: Gc<Template>, values: Regs) -> Value
+    fails Thrown
+{
+    let n = t.n
+    let proto = vm.protos.object
+    let keys = Regs { at: t.bits + 24 }
+    if n > TEMPLATE_MOST {
+        let o = vm.object_new(proto, TEMPLATE_MOST as usize)?
+        for j in 0..n as u64 { vm.put(o, Key { bits: keys.pick(j).bits }, values.pick(j))? }
+        return o.value()
+    }
+    let cap = (n + 1) / 2 * 2
+    var s = vm.shape_at(t.shape)
+    if t.shape == 0 {
+        s = vm.shape_root(proto, OBJECT, cap as u8)?
+        for j in 0..n as u64 {
+            let next = vm.shape_extend(s, Key { bits: keys.pick(j).bits }, PLAIN)? else {
+                break
+            }
+            s = next
+        }
+    }
+    let o: Gc<Object> = alloc(mut vm, 16 + cap as usize * 8, OBJECT)?.to()
+    vm.adopt_header(o, s)
+    o.now().bf = nothing()
+    t.now().shape = vm.shape_id(s)
+    if n > 0 && cap as usize <= DIRECT { t.now().head = s.header }
+    for j in 0..n { o.slot(j).set(values.pick(j as u64)) }
+    if n < cap { o.slot(n).set(EMPTY) }
+    o.value()
+}
+
+@op
+pub fn op_new_array() {
+    let n = i.c() as u64
+    let head = vm.array_header
+    if unlikely(head == 0 || n > DIRECT as u64 - 1) { jump! { op_new_array_slow } }
+    let units = (if n == 0 { 1 } else { 2 + n / 2 }) as usize
+    let at = vm.heap.bump_run(units, units)
+    if unlikely(at == 0) { jump! { op_new_array_slow } }
+    Gc<u64>.at(at).write(head)
+    let a: Gc<Object> = Gc.at(at)
+    r.set(i.a(), a.value())
+    if n == 0 {
+        a.now().bf = nothing()
+        go! {}
+    }
+    fill_array(a, r.above(i.b() as u64), n)
+    go! {}
+}
+
+@inline
+fn fill_array(a: Gc<Object>, from: Regs, n: u64) {
+    let to = Regs { at: a.bits + 24 }
+    a.now().bf = to.at as usize
+    to.set_link(1, Value { bits: n | (n | 1) << 32 })
+    to.put(0, from.pick(0))
+    copy_pairs(from.above(1), to.above(1), (n | 1) - 1)
+    if n & 1 == 0 { to.put(n, EMPTY) }
+}
+
+@op
+@noinline
+fn op_new_array_slow() { slow_set! { new_array(mut vm, r.above(i.b() as u64), i.c() as u64) } }
+
+fn new_array(mut vm: Vm, from: Regs, n: u64) -> Value
+    fails Thrown
+{
+    let a = vm.array_of(from.values(n))?
+    if vm.shapes.array.get() is Some(s) {
+        vm.array_header = s.header
+        vm.cached = true
+    }
+    a.value()
+}
+
+@op
+pub fn op_new_array_k() {
+    let n = i.c() as u64
+    let head = vm.array_header
+    if unlikely(head == 0 || n == 0 || n > DIRECT as u64 - 1) { jump! { op_new_array_k_slow } }
+    let units = 2 + n as usize / 2
+    let at = vm.heap.bump_run(units, units)
+    if unlikely(at == 0) { jump! { op_new_array_k_slow } }
+    Gc<u64>.at(at).write(head)
+    fill_array(Gc.at(at), k.above(i.b() as u64), n)
+    r.set(i.a(), Value { bits: at })
+    go! {}
+}
+
+@op
+@noinline
+fn op_new_array_k_slow() {
+    slow_set! { new_array(mut vm, k.above(i.b() as u64), i.c() as u64) }
+}
+
+@op
+pub fn op_array_push() {
+    let a: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let extent = a.extent()
+    let n = extent.len
+    if i.c() != 1 || n as i32 >= extent.cap as i32 { jump! { op_array_push_slow } }
+    a.element(n).set(r.get(i.b()))
+    extent.now().len = n + 1
+    if unlikely(a.cell.gc & 1 != 0) {
+        let (i, k) = (Ins { bits: a.bits }, Regs { at: a.element(n).at })
+        jump! { op_barrier_at }
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_array_push_slow() { slow! { push_all(mut vm, i, r) } }
+
+fn push_all(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let a: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    for v in r.above(i.b() as u64).values(i.c() as u64) { vm.array_push(a, v)? }
+}

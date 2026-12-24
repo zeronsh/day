@@ -1,0 +1,236 @@
+use frame.{Pc, Regs}
+use gc.{alloc, alloc_leaf, barrier_cell}
+use image.{Image, open}
+use key.Key
+use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Template, Text, Thrown}
+use string.{new_narrow, new_wide}
+use throw.syntax_error
+use unit.{CLASS_CTOR as CLASS, Constant, Function, Handler, Kind, NONE, Unit, Upvalue}
+use value.{EMPTY, Value}
+use vm.Vm
+
+const ENTRY_CLASS: u64 = 2
+const PARAMETERS_AT: u32 = 49
+const PARAMETERS_MOST: u16 = 0x7fff
+
+pub struct Jumps {
+    pub cell: Cell
+    pub low: i32
+    pub n: u32
+}
+
+impl Gc<Jumps> {
+    @inline
+    pub fn offset(self, at: u32) -> i32 { self.items<i32>(16 +% at as usize *% 4, 1)[0] }
+}
+
+fn text_at(mut vm: Vm, image: Image, at: u32) -> Gc<Text>
+    fails Thrown
+{
+    if at == NONE { return vm.empty() }
+    match image.text(at) {
+        Latin1(bytes) => {
+            let s = new_narrow(mut vm, bytes.len)?
+            fill(mut s.narrow_room(0, bytes.len), bytes)
+            s
+        }
+        Utf16(bytes) => {
+            let n = bytes.len / 2
+            let s = new_wide(mut vm, n)?
+            fill_units(mut s.wide_room(0, n), bytes)
+            s
+        }
+    }
+}
+
+fn fill(mut to: [u8], from: [u8]) { for (i, b) in from.iter().enumerate() { if i < to.len { to[i] = b } } }
+
+fn fill_units(mut to: [u16], from: [u8]) {
+    for i in 0..to.len {
+        if i * 2 + 1 < from.len { to[i] = from[i * 2] as u16 + from[i * 2 + 1] as u16 * 256 }
+    }
+}
+
+fn key_at(mut vm: Vm, image: Image, at: u32) -> Key
+    fails Thrown
+{
+    let text = text_at(mut vm, image, at)?
+    vm.key_of(text)?
+}
+
+fn constant(mut vm: Vm, image: Image, unit: Unit, c: Constant) -> Value
+    fails Thrown
+{
+    match c.kind() {
+        Primitive | Hole | Int | Double => Value { bits: c.bits }
+        Atom => vm.key_value(key_at(mut vm, image, c.index())?)?
+        String | ModuleName => text_at(mut vm, image, c.index())?.value()
+        ObjectTemplate => {
+            let keys = unit.list(c)
+            let cell = alloc(mut vm, 24 + keys.len * 8, INTERNAL)?
+            let t: Gc<Template> = cell.to()
+            t.now().head = 0
+            t.now().shape = 0
+            t.now().n = 0
+            t.now().cell.aux = Kind.ObjectTemplate as u8
+            for (i, at) in keys.iter().enumerate() {
+                let key = key_at(mut vm, image, at)?
+                Regs { at: t.bits + 24 }.put(i as u64, key.value())
+                t.now().n = i as u32 + 1
+                barrier_cell(mut vm, cell)
+            }
+            t.value()
+        }
+        JumpTable => {
+            let list = unit.list(c)
+            let n = list.len -| 1
+            let j: Gc<Jumps> = alloc_leaf(mut vm, 16 + n * 4, BYTES)?.to()
+            j.now().cell.aux = Kind.JumpTable as u8
+            j.now().n = n as u32
+            j.now().low = if list.len > 0 { list[0] as i32 } else { 0 }
+            fill_offsets(mut j.room<i32>(16, n), list)
+            j.value()
+        }
+        Globals => {
+            let Some(g) = unit.globals.at(c.index() as usize) else { return EMPTY }
+            let lists = [g.lets, g.consts, g.vars, g.annex_b, g.functions]
+            var total = 0usize
+            for list in lists { total += list.len }
+            let cell = alloc(mut vm, 32 + total * 8, INTERNAL)?
+            let to = Regs { at: cell.bits + 32 }
+            for j in 0..total as u64 { to.put(j, EMPTY) }
+            let d: Gc<Declared> = cell.to()
+            let head = Cell { shape: 0, kind: INTERNAL, flags: 0, gc: 0, aux: Kind.Globals as u8 }
+            d.write(Declared {
+                cell: head
+                lets: g.lets.len as u32
+                consts: g.consts.len as u32
+                vars: g.vars.len as u32
+                loose: g.annex_b.len as u32
+                functions: g.functions.len as u32
+                deletable: g.deletable as u32
+            })
+            var n = 0u64
+            for list in lists {
+                for at in list {
+                    to.put(n, key_at(mut vm, image, at)?.value())
+                    barrier_cell(mut vm, cell)
+                    n += 1
+                }
+            }
+            cell.value()
+        }
+        _ => {
+            fail syntax_error(mut vm, "a constant that is not there yet")
+        }
+    }
+}
+
+fn fill_offsets(mut to: [i32], from: [u32]) {
+    for i in 0..to.len { if i + 1 < from.len { to[i] = from[i + 1] as i32 } }
+}
+
+pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Code>
+    needs Alloc
+    fails Thrown
+{
+    if try image.read_body(n, mut unit) is Err(_) { fail syntax_error(mut vm, "a damaged image") }
+    let Some(f) = unit.functions.at(n as usize) else {
+        fail syntax_error(mut vm, "a damaged image")
+    }
+    let (flags, parameters, length) = (f.flags, f.parameters, f.length)
+    let (hint, registers, from, to) = (f.inline_hint, f.registers, f.start, f.end)
+    let (code, constants, inner) = (f.code, f.constants, f.inner)
+    let (upvalues, handlers, name) = (f.upvalues, f.handlers, f.name)
+    let n_ins = code.to - code.from
+    let n_k = constants.to - constants.from
+    let n_inner = inner.to - inner.from
+    let n_upvals = upvalues.to - upvalues.from
+    let n_handlers = handlers.to - handlers.from
+    let words = n_k as usize + n_inner as usize + n_ins as usize
+    let size = 16 + words * 8 + n_upvals as usize * 4 + n_handlers as usize * 16
+
+    let c: Gc<Code> = alloc(mut vm, 104, CODE)?.to()
+    let cell = c.cell
+    c.write(Code {
+        cell
+        start: Pc { at: 0 }
+        k: Regs { at: 0 }
+        entry: 0
+        closure: 0
+        name: EMPTY
+        source: Link.none()
+        nparams: parameters
+        n_upvals: n_upvals as u16
+        flags
+        length
+        n_ins
+        n_k: 0
+        n_inner: 0
+        n_handlers
+        n_lines: 0
+        from
+        to
+        body: 0
+        hint
+    })
+    let block = alloc_leaf(mut vm, size, BYTES, true)?
+    let k = Regs { at: block.bits + 16 }
+    k.set_link(1, Value { bits: registers as u64 * 8 })
+    for j in 0..(n_k + n_inner) as u64 { k.put(j, EMPTY) }
+    let ins = Pc { at: k.above((n_k + n_inner) as u64).at }
+    c.now().k = k
+    c.now().start = ins
+    c.now().n_k = n_k
+    c.now().n_inner = n_inner
+    c.now().entry = ins.at +
+        (min(parameters, PARAMETERS_MOST) as u64 << PARAMETERS_AT) +
+        if flags & CLASS != 0 { ENTRY_CLASS } else { 0 }
+    for (j, i) in unit.code[code.from as usize..code.to as usize].iter().enumerate() {
+        ins.put(j as u64, i.bits)
+    }
+    fill_all<Upvalue>(
+        mut c.room_at<Upvalue>(ins.on(n_ins as u64).at, n_upvals as usize),
+        unit.upvalues[upvalues.from as usize..upvalues.to as usize]
+    )
+    fill_all<Handler>(
+        mut c.room_at<Handler>(
+            ins.on(n_ins as u64).at + n_upvals as u64 * 4,
+            n_handlers as usize
+        ),
+        unit.handlers[handlers.from as usize..handlers.to as usize]
+    )
+    if name.index() != NONE {
+        c.now().name = key_at(mut vm, image, name.index())?.value()
+        barrier_cell(mut vm, c.cell())
+    }
+    for j in 0..n_k {
+        let v = constant(mut vm, image, unit, unit.constants[(constants.from + j) as usize])?
+        k.put(j as u64, v)
+        barrier_cell(mut vm, c.cell())
+    }
+    for j in 0..n_inner {
+        let child = load_function(mut vm, image, mut unit, unit.inner[(inner.from + j) as usize])?
+        k.put((n_k + j) as u64, child.value())
+        barrier_cell(mut vm, c.cell())
+    }
+    c
+}
+
+fn fill_all<T: Copy>(mut to: [T], from: [T]) {
+    for (i, x) in from.iter().enumerate() { if i < to.len { to[i] = x } }
+}
+
+pub fn load_image(mut vm: Vm, bytes: [u8]) -> Gc<Code>
+    needs Alloc
+    fails Thrown
+{
+    let image = open(bytes, true) catch {
+        _ => {
+            fail syntax_error(mut vm, "a damaged image")
+        }
+    }
+    var unit = Unit {}
+    if try image.read_root(mut unit) is Err(_) { fail syntax_error(mut vm, "a damaged image") }
+    load_function(mut vm, image, mut unit, unit.root)?
+}

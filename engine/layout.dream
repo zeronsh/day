@@ -123,6 +123,12 @@ impl<T> Gc<T> {
     {
         mut_slice_from_raw(int_to_ptr<U>(self.bits as usize +% skip), n)
     }
+    @inline
+    pub fn room_at<U>(self, bits: u64, n: usize) -> mut [U]
+        ensures result.len == n
+    {
+        mut_slice_from_raw(int_to_ptr<U>(bits as usize), n)
+    }
 }
 
 impl Gc<Text> {
@@ -414,6 +420,68 @@ pub struct Code {
     pub start: Pc
     pub k: Regs
     pub entry: u64
+    pub closure: u64
+    pub name: Value
+    pub source: Link<Cell>
+    pub nparams: u16
+    pub n_upvals: u16
+    pub flags: u16
+    pub length: u16
+    pub n_ins: u32
+    pub n_k: u32
+    pub n_inner: u32
+    pub n_handlers: u32
+    pub n_lines: u32
+    pub from: u32
+    pub to: u32
+    pub body: u32
+    pub hint: u8
+}
+
+@ordered
+pub struct Template {
+    pub cell: Cell
+    pub head: u64
+    pub shape: u32
+    pub n: u32
+}
+
+@ordered
+pub struct Declared {
+    pub cell: Cell
+    pub lets: u32
+    pub consts: u32
+    pub vars: u32
+    pub loose: u32
+    pub functions: u32
+    pub deletable: u32
+}
+
+@ordered
+pub struct Bound {
+    pub object: Object
+    pub target: Link<Object>
+    pub this: Value
+    pub name: Gc<Text>
+    pub length: Value
+    pub n_args: u64
+}
+
+@ordered
+pub struct Instance {
+    pub callee: Value
+    pub proto: Value
+    pub header: u64
+    pub shape: u32
+    pub offset: i32
+}
+
+@ordered
+pub struct Mega {
+    pub tag: u64
+    pub at: u64
+    pub epoch: u32
+    pub getter: u32
 }
 
 @ordered
@@ -445,5 +513,8 @@ pub const SIZES_HOLD: bool = hold(
         size_of<Table>() == 32 &&
         size_of<Collection>() == 40 &&
         size_of<FinalCell>() == 40 &&
-        size_of<Generator>() == 56
+        size_of<Generator>() == 56 &&
+        size_of<Code>() == 104 &&
+        size_of<Instance>() == 32 &&
+        size_of<Mega>() == 24
 )

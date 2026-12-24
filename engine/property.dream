@@ -1,0 +1,1318 @@
+use bytecode.{Ins, Op}
+use calls.{call, op_unwind, resume_frame}
+use elements.EPOCH_SPENT
+use frame.{Grid, Pc, Regs, Slot, table_of}
+use function.fn_materialize
+use gc.{barrier, barrier_at, gc_remember, tenure}
+use interp.{from_double, op_barrier}
+use key.Key
+use layout.{
+    ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, EXOTIC, FUNCTION,
+    Function, GC_BLACK, Gc, IS_PROTO, Link, Mega, NATIVE_FUNCTION, NON_EXTENSIBLE, NUMBER, OBJECT,
+    Object, PROTO_CACHED, SHAPE_DICTIONARY, SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM,
+    STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
+}
+use object.{box_new, box_store}
+use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
+use std.cpu.{likely, unlikely}
+use step.{callee_of, go, jump, op, slow, slow_set, sync}
+use string.text_of_int
+use throw.{reference_error, type_error}
+use value.{EMPTY, NULL, TRUE, UNDEFINED, Value}
+use vm.Vm
+
+pub const MEGAS: usize = 1024
+pub type Megas = Grid<Mega, MEGAS>
+
+const OWN: u32 = 0xffff_ffff
+const BLACK_BIT: u64 = 1 << 48
+const WATCHED: u64 = 1 << 47 | BLACK_BIT
+const UNDEFINED_SLOT: [u64; 1] = [0x0a]
+
+const STRICT: u8 = 1
+const DEFINES: u8 = 0x80
+const KEEPS_KEY: u8 = 4
+const KEPT_KEY: u8 = 2
+
+const ASKS_TYPE: u8 = 4
+const ASKS_PRESENCE: u8 = 8
+const GLOBAL_STRICT: u8 = 4
+const INITIALISES: u8 = 8
+
+pub struct Found {
+    pub how: How
+    pub offset: i64
+    pub slot: Slot
+}
+
+@derive(Eq)
+pub enum How { Unknown, Own, Above, Computed }
+
+const NOWHERE: Found = Found { how: Unknown, offset: 0, slot: Slot { at: 0 } }
+
+@inline
+pub fn undefined_slot() -> Slot { Slot { at: table_of(UNDEFINED_SLOT).at } }
+
+@inline
+fn offset_of(o: Gc<Object>, slot: u32) -> i64 {
+    let held = o.cell.aux as u32
+    if slot < held { 16 + 8 * slot as i64 } else { -(16 + 8 * (slot - held) as i64) }
+}
+
+@inline
+fn at_offset(o: Gc<Object>, offset: i64) -> Slot {
+    Slot { at: (if offset >= 0 { o.bits } else { o.bf as u64 }) +% offset as u64 }
+}
+
+@inline
+fn shape_in(v: Value) -> u32 { Gc<Cell>.at(v.bits).shape }
+
+@inline
+fn cache_epoch(vm: Vm) -> u32 { if vm.proto_epoch < EPOCH_SPENT { vm.proto_epoch } else { 0 } }
+
+@inline
+fn tag_of(shape: u32, key: Key) -> u64 { shape as u64 << 32 | (key.bits >> 4) as u32 as u64 }
+
+@inline
+fn index_of(tag: u64) -> usize {
+    ((tag *% 0x9e37_79b9_7f4a_7c15) / 0x40_0000_0000_0000) as usize % MEGAS
+}
+
+@inline
+fn entry(all: Megas, tag: u64) -> Gc<Mega> { all.cell(index_of(tag)) }
+
+@inline
+fn neighbor(all: Megas, tag: u64) -> Gc<Mega> { all.cell((index_of(tag) ^ 1) % MEGAS) }
+
+fn recall(all: Megas, tag: u64) -> bool {
+    let from = neighbor(all, tag)
+    if from.tag != tag { return false }
+    let to = entry(all, tag)
+    let (near, far) = (to.at_rest(), from.at_rest())
+    from.write(near)
+    to.write(far)
+    true
+}
+
+impl Gc<Mega> {
+    @inline
+    fn at_rest(self) -> Mega {
+        Mega { tag: self.tag, at: self.at, epoch: self.epoch, getter: self.getter }
+    }
+}
+
+fn remember(mut vm: Vm, all: Megas, shape: u32, key: Key, at: u64, epoch: u32, getter: u32 = 0) {
+    let tag = tag_of(shape, key)
+    let near = entry(all, tag)
+    let to = if near.tag == 0 || tag <= near.tag { near } else { neighbor(all, tag) }
+    vm.cached = true
+    to.write(Mega { tag, at, epoch, getter })
+}
+
+fn receiver_id(v: Value) -> u32 {
+    if v.is_number() { return NUMBER as u32 }
+    if v.cell() is Some(c) { return if c.kind >= OBJECT { c.shape } else { c.kind as u32 } }
+    if v.is_bool() { BOOLEAN as u32 } else { 0 }
+}
+
+fn allows_named(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    let kind = o.kind()
+    if !o.has(EXOTIC) { return kind != ARRAY || key != vm.names.length }
+    if kind == FUNCTION || kind == NATIVE_FUNCTION || kind == BOUND_FUNCTION {
+        if key == vm.names.length || key == vm.names.name || key == vm.names.prototype {
+            fn_materialize(mut vm, o)?
+        }
+        return true
+    }
+    if kind == STRING_OBJECT { return key != vm.names.length }
+    if kind == ARGUMENTS { return true }
+    if kind != TYPED_ARRAY { return false }
+    let Some(s) = key.text() else { return true }
+    if s.len == 0 || s.cell.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 {
+        return false
+    }
+    let first = s.narrow(0, 1)[0]
+    !(first == b'-' || first.is_digit() || first == b'I' || first == b'N')
+}
+
+pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
+    fails Thrown
+{
+    var at = vm.proto_of_primitive(v)
+    if v.object() is Some(o) {
+        if !allows_named(mut vm, o, key)? { return NOWHERE }
+        let s = vm.shape_of(o)
+        if vm.shape_lookup(s, key)?.get() is Some(e) {
+            return Found {
+                how: if e.attrs & ACCESSOR != 0 { Computed } else { Own },
+                offset: offset_of(o, e.slot),
+                slot: o.slot(e.slot)
+            }
+        }
+        at = vm.proto_of(o)
+    } else if v.is_nullish() || v.is_empty() || (v.is_string() && key == vm.names.length) {
+        return NOWHERE
+    }
+    while at.get() is Some(p) {
+        if !allows_named(mut vm, p, key)? { return NOWHERE }
+        p.mark(PROTO_CACHED)
+        let s = vm.shape_of(p)
+        if vm.shape_lookup(s, key)?.get() is Some(e) {
+            let how = if e.attrs & ACCESSOR != 0 { Computed } else { Above }
+            return Found { how, offset: 0, slot: p.slot(e.slot) }
+        }
+        at = vm.proto_of(p)
+    }
+    Found { how: Above, offset: 0, slot: undefined_slot() }
+}
+
+@inline
+fn requicken(pc: Pc, op: Op) { pc.back(1).put(0, pc.site().bits & ~0xff | op as u64) }
+
+@inline
+fn pack(low: u32, high: u32) -> u64 { low as u64 | high as u64 << 32 }
+
+fn mega_fill(mut vm: Vm, v: Value, key: Key, found: Found) {
+    let gets = vm.gets
+    if found.how == Own {
+        remember(mut vm, gets, shape_in(v), key, found.offset as u64, OWN)
+    } else {
+        let epoch = cache_epoch(vm)
+        remember(mut vm, gets, receiver_id(v), key, found.slot.at, epoch)
+    }
+}
+
+fn cache_get(mut vm: Vm, pc: Pc, v: Value, key: Key, found: Found) {
+    let op = pc.site().op()
+    if found.how == Own {
+        let word = pack(shape_in(v), found.offset as i32 as u32)
+        if op is Some(GetProp | GetLength) {
+            pc.put(0, word)
+            requicken(pc, if found.offset > 0 { GetPropInline } else { GetPropOOL })
+            return
+        }
+        if op is Some(GetPropInline | GetPropOOL) {
+            pc.put(1, word)
+            requicken(pc, GetPropPoly)
+            return
+        }
+    } else if !v.is_bool() {
+        let id = receiver_id(v)
+        let same = op is Some(GetPropProto | GetPropPrim) && pc.word(0) as u32 == id
+        if same || op is Some(GetProp | GetLength) {
+            pc.put(0, pack(id, cache_epoch(vm)))
+            pc.put(1, found.slot.at)
+            requicken(pc, if v.is_object() { GetPropProto } else { GetPropPrim })
+            return
+        }
+    }
+    requicken(pc, GetPropMega)
+    mega_fill(mut vm, v, key, found)
+}
+
+@inline
+fn accessor_word(found: Found) -> u64 {
+    if found.offset != 0 { found.offset as i32 as u32 as u64 } else { found.slot.at }
+}
+
+@inline
+fn accessor_at(o: Gc<Object>, word: u64) -> Gc<Accessor> {
+    let slot = if word >> 32 == 0 {
+        at_offset(o, word as u32 as i32 as i64)
+    } else {
+        Slot { at: word }
+    }
+    Gc.at(slot.get().bits)
+}
+
+fn call_getter(mut vm: Vm, slot: Slot, receiver: Value) -> Value
+    fails Thrown
+{
+    let getter = Gc<Accessor>.at(slot.get().bits).getter
+    if !getter.is_cell() { return UNDEFINED }
+    call(mut vm, getter, receiver, [])?
+}
+
+fn get_and_cache(mut vm: Vm, i: Ins, pc: Pc, v: Value, key: Key) -> Value
+    fails Thrown
+{
+    let found = locate(mut vm, v, key)?
+    if found.how == Own || found.how == Above {
+        let held = found.slot.get()
+        cache_get(mut vm, pc, v, key, found)
+        return held
+    }
+    if found.how == Computed {
+        if v.is_object() {
+            let (shape, word, epoch) = (shape_in(v), accessor_word(found), cache_epoch(vm))
+            let first = i.op() is Some(GetProp | GetLength)
+            if !first {
+                let gets = vm.gets
+                remember(mut vm, gets, shape, key, word, 0, epoch)
+            }
+            if first || i.op() is Some(GetPropGetter) {
+                pc.put(0, pack(shape, epoch))
+                pc.put(1, word)
+                requicken(pc, GetPropGetter)
+            } else {
+                requicken(pc, GetPropMega)
+            }
+        }
+        return call_getter(mut vm, found.slot, v)?
+    }
+    if key == vm.names.length && (v.is_string() || v.array() is Some(_)) {
+        requicken(pc, GetPropMega)
+    }
+    if v.is_nullish() {
+        fail type_error(
+            mut vm,
+            if v == NULL {
+                "Cannot read properties of null (reading '%')"
+            } else {
+                "Cannot read properties of undefined (reading '%')"
+            },
+            key.value()
+        )
+    }
+    vm.get(v, key)?
+}
+
+pub fn known_slot(mut vm: Vm, v: Value, key: Key) -> Slot?
+    fails Thrown
+{
+    if mega_find(vm, v, key) is Some(slot) { return Some(slot) }
+    let found = locate(mut vm, v, key)?
+    if found.how != Own && found.how != Above { return None }
+    mega_fill(mut vm, v, key, found)
+    Some(found.slot)
+}
+
+pub fn get_known(mut vm: Vm, v: Value, key: Key) -> Value
+    fails Thrown
+{
+    if known_slot(mut vm, v, key)? is Some(slot) { slot.get() } else { vm.get(v, key)? }
+}
+
+fn mega_find(vm: Vm, v: Value, key: Key) -> Slot? {
+    let tag = tag_of(receiver_id(v), key)
+    var e = entry(vm.gets, tag)
+    if e.tag != tag { e = neighbor(vm.gets, tag) }
+    if e.tag != tag { return None }
+    if e.epoch == OWN { return Some(at_offset(Gc.at(v.bits), e.at as i64)) }
+    if e.epoch == vm.proto_epoch { Some(Slot { at: e.at }) } else { None }
+}
+
+@inline
+fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
+    if unlikely(v.bits & m != 0) { return None }
+    let tag = tag_of(shape_in(v), key)
+    let e = entry(vm.gets, tag)
+    if unlikely(e.tag != tag) { return None }
+    if e.epoch == OWN { return Some(at_offset(Gc.at(v.bits), e.at as i64)) }
+    if unlikely(e.epoch != vm.proto_epoch) { return None }
+    Some(Slot { at: e.at })
+}
+
+@op
+pub fn op_get_prop_inline() {
+    let v = r.get(i.b())
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
+    let ic = pc.word(0)
+    if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
+    r.set(i.a(), Slot { at: v.bits +% (ic >> 32) }.get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+pub fn op_get_prop_ool() {
+    let v = r.get(i.b())
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
+    let ic = pc.word(0)
+    if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    r.set(i.a(), Slot { at: o.bf as u64 +% (ic as i64 >> 32) as u64 }.get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+pub fn op_get_prop_proto() {
+    let v = r.get(i.b())
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
+    let ic = pc.word(0)
+    if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
+        jump! { op_get_prop_slow }
+    }
+    r.set(i.a(), Slot { at: pc.word(1) }.get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+pub fn op_mov_get_prop() {
+    let v = r.get(i.b())
+    r.set(i.a(), v)
+    let n = pc.ins()
+    if likely(n.op_byte() == Op.GetPropProto as u8 && v.bits & m == 0) {
+        let ic = pc.word(1)
+        if likely(shape_in(v) == ic as u32 && vm.proto_epoch == (ic >> 32) as u32) {
+            r.set(n.a(), Slot { at: pc.word(2) }.get())
+            let pc = pc.on(3)
+            go! {}
+        }
+    }
+    go! {}
+}
+
+@op
+pub fn op_get_prop_primitive() {
+    let v = r.get(i.b())
+    let ic = pc.word(0)
+    if unlikely(vm.proto_epoch != (ic >> 32) as u32) { jump! { op_get_prop_slow } }
+    if ic as u32 == NUMBER as u32 {
+        if v.bits & t == 0 { jump! { op_get_prop_slow } }
+    } else if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind as u32 != ic as u32 {
+        jump! { op_get_prop_slow }
+    }
+    r.set(i.a(), Slot { at: pc.word(1) }.get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+pub fn op_get_prop_poly() {
+    let v = r.get(i.b())
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
+    let shape = shape_in(v)
+    let (one, two) = (pc.word(0), pc.word(1))
+    let ic = if shape == one as u32 { one } else { two }
+    if unlikely(shape != ic as u32) { jump! { op_get_prop_slow } }
+    r.set(i.a(), at_offset(Gc.at(v.bits), ic as i64 >> 32).get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+pub fn op_get_prop_mega() {
+    let Some(slot) = mega_get(vm, r.get(i.b()), Key { bits: k.get(i.c()).bits }, m) else {
+        jump! { op_get_prop_mega_miss }
+    }
+    r.set(i.a(), slot.get())
+    let pc = pc.on(2)
+    go! {}
+}
+
+@inline
+pub fn length_in(v: Value, t: u64, m: u64) -> Value? {
+    if v.bits & m != 0 { return None }
+    let kind = Gc<Cell>.at(v.bits).kind
+    let n = if likely(kind == ARRAY) {
+        Gc<Object>.at(v.bits).extent().len
+    } else if kind == STRING {
+        Gc<Text>.at(v.bits).len
+    } else {
+        return None
+    }
+    Some(if unlikely((n as i32) < 0) {
+        from_double(n as f64, t)
+    } else {
+        Value { bits: t | n as u64 }
+    })
+}
+
+@op
+@noinline
+fn op_get_prop_mega_miss() {
+    let (v, key) = (r.get(i.b()), Key { bits: k.get(i.c()).bits })
+    let tag = tag_of(receiver_id(v), key)
+    if entry(vm.gets, tag).tag == tag || recall(vm.gets, tag) {
+        if mega_find(vm, v, key) is Some(slot) {
+            r.set(i.a(), slot.get())
+            let pc = pc.on(2)
+            go! {}
+        }
+        if mega_getter(vm, v, entry(vm.gets, tag), r, k) is Some(f) {
+            let (i, pc) = (Ins { bits: i.bits & 0xffff_0000 }, pc.on(2))
+            let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
+            let pc = f.code.start
+            go! {}
+        }
+    }
+    if key == vm.names.length && length_in(v, t, m) is Some(n) {
+        r.set(i.a(), n)
+        let pc = pc.on(2)
+        go! {}
+    }
+    jump! { op_get_prop_slow }
+}
+
+fn mega_getter(vm: Vm, v: Value, e: Gc<Mega>, r: Regs, k: Regs) -> Gc<Function>? {
+    if e.epoch != 0 || e.getter != vm.proto_epoch { return None }
+    getter_ready(vm, accessor_at(Gc.at(v.bits), e.at).getter, r, k, 0)
+}
+
+@inline
+fn getter_ready(vm: Vm, f: Value, r: Regs, k: Regs, most: u16) -> Gc<Function>? {
+    let c = f.cell()?
+    if c.kind != FUNCTION { return None }
+    let g: Gc<Function> = c.to()
+    if g.code.nparams > most || r.at +% k.link(1).bits > vm.stack_limit { return None }
+    Some(g)
+}
+
+@inline
+fn enter_getter(
+    mut vm: Vm,
+    site: Ins,
+    pc: Pc,
+    r: Regs,
+    k: Regs,
+    f: Gc<Function>,
+    this: Value
+) -> Regs {
+    let to = resume_frame(r, r.at +% k.link(1).bits, site, pc, f.value(), f.code.k)
+    to.set(0, this)
+    vm.argc = 0
+    to
+}
+
+@op
+pub fn op_get_prop_getter() {
+    let v = r.get(i.b())
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
+    let ic = pc.word(0)
+    if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
+        jump! { op_get_prop_mega_miss }
+    }
+    let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
+    let Some(f) = getter_ready(vm, getter, r, k, 0) else { jump! { op_call_getter } }
+    let (i, pc) = (Ins { bits: i.bits & 0xffff_0000 }, pc.on(2))
+    let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
+    let pc = f.code.start
+    go! {}
+}
+
+@op
+@noinline
+fn op_call_getter() {
+    let v = r.get(i.b())
+    let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    if !getter.is_cell() {
+        r.set(i.a(), UNDEFINED)
+        let pc = pc.on(2)
+        go! {}
+    }
+    match try call(mut vm, getter, v, []) {
+        Ok(x) => {
+            r.set(i.a(), x)
+            let pc = pc.on(2)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+pub fn op_set_prop_setter() {
+    let v = r.get(i.a())
+    if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
+    let ic = pc.word(0)
+    if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
+        jump! { op_set_prop_slow }
+    }
+    let setter = accessor_at(Gc.at(v.bits), pc.word(1)).setter
+    let Some(f) = getter_ready(vm, setter, r, k, 1) else { jump! { op_set_prop_slow } }
+    let x = r.get(i.b())
+    let i = Ins { bits: k.link(1).bits / 8 % 0x1_0000 << 16 }
+    let to = enter_getter(mut vm, i, pc.on(2), r, k, f, v)
+    to.set(1, x)
+    vm.argc = 1
+    let (r, k, pc) = (to, f.code.k, f.code.start)
+    go! {}
+}
+
+@op
+pub fn op_get_length() {
+    let Some(n) = length_in(r.get(i.b()), t, m) else { jump! { op_get_prop_slow } }
+    r.set(i.a(), n)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_get_prop_slow() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(2)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+pub fn op_set_prop_inline() {
+    let v = r.get(i.a())
+    if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
+    let head = Gc<u64>.at(v.bits).it()
+    let ic = pc.word(0)
+    if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
+    Slot { at: v.bits +% (ic >> 32) }.set(r.get(i.b()))
+    let pc = pc.on(2)
+    if unlikely(head & BLACK_BIT != 0) {
+        let i = Ins { bits: v.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+pub fn op_set_prop_ool() {
+    let v = r.get(i.a())
+    if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
+    let head = Gc<u64>.at(v.bits).it()
+    let ic = pc.word(0)
+    if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    Slot { at: o.bf as u64 +% (ic as i64 >> 32) as u64 }.set(r.get(i.b()))
+    let pc = pc.on(2)
+    if unlikely(head & BLACK_BIT != 0) {
+        let i = Ins { bits: v.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+pub fn op_set_prop_add() {
+    let v = r.get(i.a())
+    if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
+    let head = Gc<u64>.at(v.bits).it()
+    let (one, two) = (pc.word(0), pc.word(1))
+    if unlikely(
+        head as u32 != one as u32 ||
+            vm.proto_epoch != (two >> 32) as u32 ||
+            head & WATCHED != 0
+    ) {
+        jump! { op_set_prop_slow }
+    }
+    at_offset(Gc.at(v.bits), two as u32 as i32 as i64).set(r.get(i.b()))
+    Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | one >> 32)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+pub fn op_set_prop_poly() {
+    let v = r.get(i.a())
+    if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
+    let head = Gc<u64>.at(v.bits).it()
+    let tag = tag_of(head as u32, Key { bits: k.get(i.c()).bits })
+    let e = entry(vm.sets, tag)
+    if unlikely(e.tag != tag) { jump! { op_set_prop_poly_miss } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if e.epoch != OWN {
+        if unlikely(e.epoch != vm.proto_epoch || head & WATCHED != 0) {
+            jump! { op_set_prop_slow }
+        }
+        at_offset(o, e.at as u32 as i32 as i64).set(r.get(i.b()))
+        Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | e.at >> 32)
+        let pc = pc.on(2)
+        go! {}
+    }
+    at_offset(o, e.at as i64).set(r.get(i.b()))
+    let pc = pc.on(2)
+    if unlikely(head & BLACK_BIT != 0) {
+        let i = Ins { bits: v.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_set_prop_poly_miss() {
+    if recall(vm.sets, tag_of(shape_in(r.get(i.a())), Key { bits: k.get(i.c()).bits })) {
+        jump! { op_set_prop_poly }
+    }
+    jump! { op_set_prop_slow }
+}
+
+@op
+@noinline
+pub fn op_set_prop_slow() {
+    let key = Key { bits: k.get(i.c()).bits }
+    let site = pc
+    sync(mut vm, pc, r, k)
+    let (acc, pc) = (0.0, pc.on(2))
+    if try store_named(mut vm, r.get(i.a()), key, r.get(i.b()), i.x(), Some(site)) is Err(_) {
+        jump! { op_unwind }
+    }
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_def_field() {
+    let i = Ins { bits: i.bits | (DEFINES as u64) << 8 }
+    pc.back(1).put(0, i.bits)
+    jump! { op_set_prop_slow }
+}
+
+enum Path {
+    Generic
+    Mine(u32, u8)
+    Adds
+    Setter(Found)
+}
+
+fn locate_store(mut vm: Vm, o: Gc<Object>, key: Key, defines: bool) -> Path
+    fails Thrown
+{
+    if !allows_named(mut vm, o, key)? { return Generic }
+    let s = vm.shape_of(o)
+    if vm.shape_lookup(s, key)?.get() is Some(e) {
+        let attrs = e.attrs
+        if attrs & ACCESSOR != 0 && !defines {
+            return Setter(Found {
+                how: Computed,
+                offset: offset_of(o, e.slot),
+                slot: o.slot(e.slot)
+            })
+        }
+        if attrs & ACCESSOR != 0 || attrs & WRITABLE == 0 || (defines && attrs != PLAIN) {
+            return Generic
+        }
+        return Mine(e.slot, attrs)
+    }
+    if o.has(NON_EXTENSIBLE | EXOTIC) { return Generic }
+    if defines { return Adds }
+    var at = vm.proto_of(o)
+    while at.get() is Some(p) {
+        if !allows_named(mut vm, p, key)? { return Generic }
+        p.mark(PROTO_CACHED)
+        let above = vm.shape_of(p)
+        if vm.shape_lookup(above, key)?.get() is Some(e) {
+            if e.attrs & ACCESSOR != 0 {
+                return Setter(Found { how: Computed, offset: 0, slot: p.slot(e.slot) })
+            }
+            return if e.attrs & WRITABLE == 0 { Generic } else { Adds }
+        }
+        at = vm.proto_of(p)
+    }
+    Adds
+}
+
+fn is_fresh(site: Pc, shape: u32) -> bool {
+    match site.site().op() {
+        Some(SetProp | DefField) => true
+        Some(SetPropAdd | SetPropInline | SetPropOOL) => site.word(0) as u32 == shape
+        _ => false
+    }
+}
+
+pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site: Pc?)
+    fails Thrown
+{
+    let (strict, defines) = (how & STRICT != 0, how & DEFINES != 0)
+    if target.object() is Some(o) {
+        match locate_store(mut vm, o, key, defines)? {
+            Mine(slot, attrs) => {
+                o.slot(slot).set(v)
+                barrier(mut vm, o.cell(), v)
+                let (shape, offset) = (o.cell.shape, offset_of(o, slot))
+                if site is Some(pc) && is_fresh(pc, shape) {
+                    pc.put(0, pack(shape, offset as i32 as u32))
+                    requicken(pc, if offset > 0 { SetPropInline } else { SetPropOOL })
+                    return
+                }
+                if site is Some(pc) { requicken(pc, SetPropPoly) }
+                if attrs == PLAIN {
+                    let sets = vm.sets
+                    remember(mut vm, sets, shape, key, offset as u64, OWN)
+                }
+                return
+            }
+            Adds => return store_added(mut vm, o, key, v, defines, site)?
+            Setter(found) => if site is Some(pc) && !o.has(EXOTIC) {
+                if pc.site().op() is Some(SetProp | SetPropSetter) {
+                    pc.put(0, pack(o.cell.shape, cache_epoch(vm)))
+                    pc.put(1, accessor_word(found))
+                    requicken(pc, SetPropSetter)
+                }
+            }
+            Generic => {}
+        }
+        if defines { return vm.create_data(o, key, v)? }
+    }
+    if target.is_nullish() {
+        fail type_error(
+            mut vm,
+            if target == NULL {
+                "Cannot set properties of null (setting '%')"
+            } else {
+                "Cannot set properties of undefined (setting '%')"
+            },
+            key.value()
+        )
+    }
+    vm.set(target, key, v, strict)?
+}
+
+fn store_added(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, defines: bool, site: Pc?)
+    fails Thrown
+{
+    let old = o.cell.shape
+    let before = vm.shape_at(old)
+    let held = before.slots
+    let shared = !defines ||
+        (site is Some(pc) && !is_fresh(pc, old) && locate_store(mut vm, o, key, false)? is Adds)
+    vm.put(o, key, v)?
+    let after = vm.shape_of(o)
+    let next = o.cell.shape
+    if before.has(SHAPE_DICTIONARY) || after.has(SHAPE_DICTIONARY) || next == old { return }
+    if held >= o.cell.aux as u32 && ool_cap_for(after, held + 1) != ool_cap_for(before, held) {
+        return
+    }
+    let offset = offset_of(o, held) as i32 as u32
+    let epoch = cache_epoch(vm)
+    let sets = vm.sets
+    let Some(pc) = site else {
+        return remember(mut vm, sets, old, key, pack(offset, next), epoch)
+    }
+    if is_fresh(pc, old) {
+        pc.put(0, pack(old, next))
+        pc.put(1, pack(offset, epoch))
+        requicken(pc, SetPropAdd)
+        return
+    }
+    requicken(pc, SetPropPoly)
+    if shared { remember(mut vm, sets, old, key, pack(offset, next), epoch) }
+}
+
+fn mega_store(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool {
+    let head = o.to<u64>().it()
+    let tag = tag_of(head as u32, key)
+    var e = entry(vm.sets, tag)
+    if e.tag != tag { e = neighbor(vm.sets, tag) }
+    if e.tag != tag { return false }
+    if e.epoch == OWN {
+        at_offset(o, e.at as i64).set(v)
+        barrier(mut vm, o.cell(), v)
+        return true
+    }
+    if e.epoch != vm.proto_epoch || head & WATCHED != 0 { return false }
+    at_offset(o, e.at as u32 as i32 as i64).set(v)
+    o.to<u64>().write(head & ~0xffff_ffff | e.at >> 32)
+    true
+}
+
+pub fn global_lexical(mut vm: Vm, key: Key) -> (Gc<Box>, bool)?
+    fails Thrown
+{
+    let Some(o) = vm.lexicals.get() else { return None }
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_lookup(s, key)?.get() else { return None }
+    Some((Gc.at(o.slot(e.slot).get().bits), e.attrs & WRITABLE != 0))
+}
+
+fn global_box(mut vm: Vm, key: Key) -> (Gc<Box>, bool)?
+    fails Thrown
+{
+    let Some(o) = vm.global.get() else { return None }
+    if key.is_index() { return None }
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_lookup(s, key)?.get() else { return None }
+    if e.attrs & ACCESSOR != 0 { return None }
+    let box: Gc<Box> = Gc.at(o.slot(e.slot).get().bits)
+    if box.value.is_empty() { None } else { Some((box, e.attrs & WRITABLE != 0)) }
+}
+
+pub fn global_lexical_declare(mut vm: Vm, key: Key, mutable: bool)
+    fails Thrown
+{
+    let Some(o) = vm.lexicals.get() else { return }
+    let box = box_new(mut vm, EMPTY)?
+    vm.put(o, key, box.value(), if mutable { PLAIN } else { ENUMERABLE })?
+    if global_box(mut vm, key)? is Some((old, _)) && vm.global.get() is Some(global) {
+        let s = vm.shape_of(global)
+        let fresh = box_new(mut vm, old.value)?
+        old.now().value = EMPTY
+        if vm.shape_lookup(s, key)?.get() is Some(e) { global.slot(e.slot).set(fresh.value()) }
+        barrier(mut vm, global.cell(), fresh.value())
+    }
+}
+
+fn get_global(mut vm: Vm, i: Ins, pc: Pc, key: Key) -> Value
+    fails Thrown
+{
+    let Some(global) = vm.global.get() else { return UNDEFINED }
+    let lexical = global_lexical(mut vm, key)?
+    if i.x() & ASKS_PRESENCE != 0 {
+        return if lexical is Some(_) { TRUE } else { Value.bool(vm.has_prop(global, key)?) }
+    }
+    if lexical is Some((box, mutable)) {
+        if box.value == EMPTY {
+            fail reference_error(
+                mut vm,
+                "Cannot access '%' before initialization",
+                key.value()
+            )
+        }
+        if !mutable && !box.value.is_cell() {
+            pc.put(0, box.value.bits)
+            requicken(pc, GetGlobalConst)
+            return box.value
+        }
+        return quicken_global(mut vm, pc, box)
+    }
+    if global_box(mut vm, key)? is Some((box, _)) { return quicken_global(mut vm, pc, box) }
+    if !vm.has_prop(global, key)? {
+        if i.x() & ASKS_TYPE != 0 { return UNDEFINED }
+        fail reference_error(mut vm, "% is not defined", key.value())
+    }
+    vm.get(global.value(), key)?
+}
+
+fn quicken_global(mut vm: Vm, pc: Pc, box: Gc<Box>) -> Value {
+    tenure(mut vm, box.cell())
+    pc.put(0, box.bits)
+    requicken(pc, GetGlobalBox)
+    box.value
+}
+
+fn set_global(mut vm: Vm, i: Ins, pc: Pc, key: Key, v: Value)
+    fails Thrown
+{
+    let Some(global) = vm.global.get() else { return }
+    if global_lexical(mut vm, key)? is Some((box, mutable)) {
+        if i.x() & INITIALISES == 0 {
+            if box.value == EMPTY {
+                fail reference_error(
+                    mut vm,
+                    "Cannot access '%' before initialization",
+                    key.value()
+                )
+            }
+            if !mutable {
+                fail type_error(mut vm, "Assignment to constant variable '%'", key.value())
+            }
+        }
+        return store_global(mut vm, pc, box, v, mutable)
+    }
+    if global_box(mut vm, key)? is Some((box, true)) {
+        return store_global(mut vm, pc, box, v, true)
+    }
+    let strict = i.x() & GLOBAL_STRICT != 0
+    if strict && !vm.has_prop(global, key)? {
+        fail reference_error(mut vm, "% is not defined", key.value())
+    }
+    vm.set(global.value(), key, v, strict)?
+}
+
+fn store_global(mut vm: Vm, pc: Pc, box: Gc<Box>, v: Value, mutable: bool) {
+    box_store(mut vm, box, v)
+    if !mutable { return }
+    tenure(mut vm, box.cell())
+    pc.put(0, box.bits)
+    requicken(pc, SetGlobalBox)
+}
+
+@op
+pub fn op_get_global_const() {
+    r.set(i.a(), Value { bits: pc.word(0) })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_get_global_box() {
+    let v = Gc<Box>.at(pc.word(0)).value
+    if unlikely(v == EMPTY) { jump! { op_get_global } }
+    r.set(i.a(), v)
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_set_global_box() {
+    let box = Gc<Box>.at(pc.word(0))
+    if unlikely(box.value == EMPTY) { jump! { op_set_global } }
+    box.now().value = r.get(i.a())
+    let pc = pc.on(1)
+    if unlikely(box.cell.gc & GC_BLACK != 0) {
+        let i = Ins { bits: box.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_get_global() {
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try get_global(mut vm, i, pc, Key { bits: k.pick(i.bits >> 32).bits }) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+@noinline
+pub fn op_set_global() {
+    let key = Key { bits: k.pick(i.bits >> 32).bits }
+    let site = pc
+    sync(mut vm, pc, r, k)
+    let (acc, pc) = (0.0, pc.on(1))
+    if try set_global(mut vm, i, site, key, r.get(i.a())) is Err(_) { jump! { op_unwind } }
+    go! {}
+}
+
+@inline
+fn is_quick_array(o: Gc<Object>) -> bool {
+    (o.to<u64>().it() >> 32) as u32 & 0x1ff == ARRAY as u32
+}
+
+@op
+pub fn op_get_elem() {
+    let (v, x) = (r.get(i.b()), r.get(i.c()))
+    if v.bits & m != 0 { jump! { op_get_elem_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if !is_quick_array(o) { jump! { op_get_elem_other } }
+    let n = x.bits -% t
+    if n >= o.extent().len as u64 { jump! { op_get_elem_absent } }
+    let e = Slot { at: o.bf as u64 +% n *% 8 }.get()
+    if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
+    r.set(i.a(), e)
+    go! {}
+}
+
+@op
+pub fn op_get_elem_i() {
+    let v = r.get(i.b())
+    if v.bits & m != 0 { jump! { op_get_elem_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if !is_quick_array(o) { jump! { op_get_elem_slow } }
+    let n = i.c() as u32
+    if n >= o.extent().len { jump! { op_get_elem_absent } }
+    let e = o.element(n).get()
+    if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
+    r.set(i.a(), e)
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_elem_absent() {
+    let x = if i.op_byte() == Op.GetElemI as u8 { Value.int(i.c() as i32) } else { r.get(i.c()) }
+    if x.bits < t { jump! { op_get_elem_other } }
+    if x.to_int() < 0 || vm.shapes.indexed_protos { jump! { op_get_elem_slow } }
+    r.set(i.a(), UNDEFINED)
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_elem_other() {
+    let (v, x) = (r.get(i.b()), r.get(i.c()))
+    let o: Gc<Object> = Gc.at(v.bits)
+    let kind = o.kind()
+    if x.bits >= t {
+        let n = x.to_int() as u32
+        if kind == STRING {
+            let s: Gc<Text> = Gc.at(v.bits)
+            if n < s.len {
+                if s.cell.flags & (STR_ROPE | STR_SLICE | STR_LATIN1) == STR_LATIN1 {
+                    let unit = s.narrow(n as usize, 1)[0]
+                    r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
+                    go! {}
+                }
+            }
+        } else if kind >= OBJECT && kind != TYPED_ARRAY && !o.has(SLOW_ELEMENTS) {
+            if n < o.extent().len && o.element(n).get() != EMPTY {
+                r.set(i.a(), o.element(n).get())
+                go! {}
+            }
+            if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
+                jump! { op_get_elem_absent }
+            }
+        }
+        jump! { op_get_elem_slow }
+    }
+    if x.bits & m == 0 && kind >= OBJECT && is_ready_key(x) {
+        let key = Key { bits: x.bits }
+        if mega_find(vm, v, key) is Some(slot) {
+            r.set(i.a(), slot.get())
+            go! {}
+        }
+        let tag = tag_of(o.cell.shape, key)
+        let near = entry(vm.gets, tag)
+        let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
+        if e.tag == tag && mega_getter(vm, v, e, r, k) is Some(f) {
+            let i = Ins { bits: i.bits & 0xffff_0000 }
+            let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
+            let pc = f.code.start
+            go! {}
+        }
+    }
+    jump! { op_get_elem_slow }
+}
+
+@inline
+fn is_ready_key(x: Value) -> bool {
+    let c: Gc<Cell> = Gc.at(x.bits)
+    c.kind == SYMBOL || (c.kind == STRING && c.flags & STR_ATOM != 0)
+}
+
+@op
+@noinline
+pub fn op_get_elem_slow() { slow_set! { get_elem_value(mut vm, i, r) } }
+
+fn get_elem_value(mut vm: Vm, i: Ins, r: Regs) -> Value
+    fails Thrown
+{
+    var x = if i.op_byte() == Op.GetElemI as u8 {
+        Value.int(i.c() as i32)
+    } else {
+        r.get(i.c())
+    }
+    let base = r.get(i.b())
+    if i.x() & KEEPS_KEY != 0 && x.is_object() && !base.is_nullish() {
+        x = key_operand(mut vm, x)?
+        r.put(i.a() as u64 + 1, x)
+    }
+    get_element(mut vm, base, x)?
+}
+
+pub fn get_element(mut vm: Vm, base: Value, x: Value) -> Value
+    fails Thrown
+{
+    if x.is_int() && x.to_int() >= 0 && base.is_object() {
+        return get_index(mut vm, base, x.to_int() as i64)?
+    }
+    if base.is_nullish() {
+        let about = if x.is_object() { x } else { vm.to_key(x)?.value() }
+        fail type_error(
+            mut vm,
+            if base == NULL {
+                "Cannot read properties of null (reading '%')"
+            } else {
+                "Cannot read properties of undefined (reading '%')"
+            },
+            about
+        )
+    }
+    let key = vm.to_key(x)?
+    if key.is_index() { return vm.get(base, key)? }
+    if (key.value() != x || !base.is_object()) && mega_find(vm, base, key) is Some(slot) {
+        return slot.get()
+    }
+    let found = locate(mut vm, base, key)?
+    if found.how == Own || found.how == Above {
+        mega_fill(mut vm, base, key, found)
+        return found.slot.get()
+    }
+    if found.how == Computed {
+        if base.is_object() {
+            let (gets, epoch) = (vm.gets, cache_epoch(vm))
+            remember(mut vm, gets, shape_in(base), key, accessor_word(found), 0, epoch)
+        }
+        return call_getter(mut vm, found.slot, base)?
+    }
+    vm.get(base, key)?
+}
+
+pub fn get_index(mut vm: Vm, v: Value, n: i64) -> Value
+    fails Thrown
+{
+    if v.object() is Some(o) && n >= 0 && n < 0xffff_ffff {
+        if !o.has(SLOW_ELEMENTS) && n as u32 < o.extent().len {
+            let e = o.element(n as u32).get()
+            if e != EMPTY { return e }
+        }
+        if o.kind() == ARRAY && !vm.shapes.indexed_protos && !o.has(SLOW_ELEMENTS) {
+            return UNDEFINED
+        }
+    }
+    let key = vm.key_of_long(n)?
+    vm.get(v, key)?
+}
+
+pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value)
+    fails Thrown
+{
+    if v.object() is Some(o) && !o.has(SLOW_ELEMENTS) && n >= 0 && n < o.extent().len as i64 {
+        let slot = o.element(n as u32)
+        let open = o.kind() == ARRAY &&
+            !o.has(NON_EXTENSIBLE | IS_PROTO) &&
+            !vm.shapes.indexed_protos
+        if slot.get() != EMPTY || open {
+            slot.set(x)
+            barrier(mut vm, o.cell(), x)
+            return
+        }
+    }
+    let key = vm.key_of_long(n)?
+    vm.set(v, key, x, true)?
+}
+
+@op
+pub fn op_set_elem<const FIXED: bool>() {
+    let v = r.get(i.a())
+    if v.bits & m != 0 { jump! { op_set_elem_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    let head = o.to<u64>().it()
+    let x = if FIXED { Value { bits: t | i.b() as u64 } } else { r.get(i.b()) }
+    if (head >> 32) as u32 & 0x1ff != ARRAY as u32 || (!FIXED && x.bits < t) {
+        jump! { op_set_elem_other }
+    }
+    let n = x.bits as u32
+    if unlikely(n >= o.extent().len) { jump! { op_set_elem_append } }
+    let slot = o.element(n)
+    if unlikely(slot.get() == EMPTY) { jump! { op_set_elem_append } }
+    slot.set(r.get(i.c()))
+    if unlikely(head & BLACK_BIT != 0) {
+        let (i, k) = (Ins { bits: v.bits }, Regs { at: slot.at })
+        jump! { op_barrier_at }
+    }
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_barrier_at() {
+    let slot = Slot { at: k.at }
+    barrier_at(mut vm, Gc.at(i.bits), slot.at, slot.get())
+    let (k, acc) = (Regs { at: r.link(1).bits }, 0.0)
+    go! {}
+}
+
+fn fixed_index(i: Ins, r: Regs) -> Value {
+    if i.op_byte() == Op.SetElemI as u8 { Value.int(i.b() as i32) } else { r.get(i.b()) }
+}
+
+@op
+@noinline
+fn op_set_elem_append() {
+    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let n = fixed_index(i, r).to_int() as u32
+    let extent = o.extent()
+    if n > extent.len ||
+        n >= extent.cap ||
+        o.has(NON_EXTENSIBLE | IS_PROTO) ||
+        vm.shapes.indexed_protos
+    {
+        jump! { op_set_elem_slow }
+    }
+    o.element(n).set(r.get(i.c()))
+    extent.now().len = max(extent.len, n + 1)
+    if unlikely(o.cell.gc & GC_BLACK != 0) {
+        let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
+        jump! { op_barrier_at }
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_set_elem_other() {
+    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let (x, v) = (fixed_index(i, r), r.get(i.c()))
+    if o.kind() < OBJECT || o.kind() == TYPED_ARRAY { jump! { op_set_elem_slow } }
+    if x.bits >= t && !o.has(SLOW_ELEMENTS) {
+        let n = x.to_int() as u32
+        if n < o.extent().len && o.element(n).get() != EMPTY {
+            o.element(n).set(v)
+            if unlikely(o.cell.gc & GC_BLACK != 0) {
+                let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
+                jump! { op_barrier_at }
+            }
+            go! {}
+        }
+    } else if x.bits & m == 0 && is_ready_key(x) {
+        if mega_store(mut vm, o, Key { bits: x.bits }, v) {
+            let acc = 0.0
+            go! {}
+        }
+    }
+    jump! { op_set_elem_slow }
+}
+
+@op
+@noinline
+pub fn op_set_elem_slow() { slow! { set_elem_value(mut vm, i, r) } }
+
+fn set_elem_value(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    var x = fixed_index(i, r)
+    if i.x() & KEPT_KEY != 0 && x.is_object() { x = r.pick(i.c() as u64 + 1) }
+    set_element(mut vm, r.get(i.a()), x, r.get(i.c()), i.x() & STRICT != 0)?
+}
+
+pub fn set_element(mut vm: Vm, base: Value, x: Value, v: Value, strict: bool)
+    fails Thrown
+{
+    if x.is_int() && x.to_int() >= 0 && base.is_object() {
+        if strict { return set_index(mut vm, base, x.to_int() as i64, v)? }
+        return vm.set(base, Key.of_index(x.to_int() as u32), v, false)?
+    }
+    if base.is_nullish() {
+        let about = if x.is_object() { x } else { vm.to_key(x)?.value() }
+        fail type_error(
+            mut vm,
+            if base == NULL {
+                "Cannot set properties of null (setting '%')"
+            } else {
+                "Cannot set properties of undefined (setting '%')"
+            },
+            about
+        )
+    }
+    let key = vm.to_key(x)?
+    if key.is_index() { return vm.set(base, key, v, strict)? }
+    if key.value() != x && base.object() is Some(o) && mega_store(mut vm, o, key, v) { return }
+    store_named(mut vm, base, key, v, if strict { STRICT } else { 0 }, None)?
+}
+
+@op
+@noinline
+pub fn op_to_key() { slow_set! { key_operand(mut vm, r.get(i.b())) } }
+
+fn key_operand(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    if v.is_int() && v.to_int() >= 0 { return v }
+    let key = vm.to_key(v)?
+    vm.property_value(key)?
+}
+
+impl Vm {
+    pub fn property_value(mut self, key: Key) -> Value
+        fails Thrown
+    {
+        if key.is_index() && key.index() <= 0x7fff_ffff { return Value.int(key.index() as i32) }
+        self.key_value(key)?
+    }
+    pub fn key_of_long(mut self, n: i64) -> Key
+        fails Thrown
+    {
+        if n >= 0 && n < 0xffff_ffff { return Key.of_index(n as u32) }
+        let text = text_of_int(mut self, n)?
+        self.key_of(text)?
+    }
+}

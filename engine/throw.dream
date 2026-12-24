@@ -1,25 +1,50 @@
-use layout.Thrown
-use string.text_of_bytes
-use value.UNDEFINED
+use layout.{Gc, Text, Thrown}
+use string.{concat, text_of_bytes}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
+
+fn told(mut vm: Vm, message: str, about: Value) -> Gc<Text>
+    fails Thrown
+{
+    let bytes = message.bytes()
+    let Some(at) = bytes.iter().position(|b| b == b'%') else {
+        return text_of_bytes(mut vm, bytes)?
+    }
+    let before = text_of_bytes(mut vm, bytes[0..at])?
+    let named = concat(mut vm, before, shown(mut vm, about)?)?
+    let after = text_of_bytes(mut vm, bytes[at + 1..])?
+    concat(mut vm, named, after)?
+}
+
+fn shown(mut vm: Vm, v: Value) -> Gc<Text>
+    fails Thrown
+{
+    if v.is_symbol() { return vm.empty() }
+    if v.is_object() { return text_of_bytes(mut vm, b"#<Object>")? }
+    vm.to_text(v)?
+}
 
 @cold
 @noinline
-fn raise(mut vm: Vm, message: str) -> Thrown {
-    let text = text_of_bytes(mut vm, message.bytes()) catch {
-        _ => {
-            vm.exception = UNDEFINED
-            return Thrown {}
-        }
-    }
-    vm.exception = text.value()
+fn raise(mut vm: Vm, message: str, about: Value) -> Thrown {
+    vm.exception = UNDEFINED
+    let made = told(mut vm, message, about) catch { _ => return Thrown {} }
+    vm.exception = made.value()
     Thrown {}
 }
 
-pub fn type_error(mut vm: Vm, message: str) -> Thrown { raise(mut vm, message) }
+pub fn type_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+    raise(mut vm, message, about)
+}
 
-pub fn range_error(mut vm: Vm, message: str) -> Thrown { raise(mut vm, message) }
+pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+    raise(mut vm, message, about)
+}
 
-pub fn syntax_error(mut vm: Vm, message: str) -> Thrown { raise(mut vm, message) }
+pub fn syntax_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+    raise(mut vm, message, about)
+}
 
-pub fn reference_error(mut vm: Vm, message: str) -> Thrown { raise(mut vm, message) }
+pub fn reference_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+    raise(mut vm, message, about)
+}

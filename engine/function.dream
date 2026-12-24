@@ -1,0 +1,194 @@
+use elements.nothing
+use frame.{Pc, Regs}
+use gc.{alloc, barrier_cell}
+use instance.{instance_find, instance_store}
+use key.Key
+use layout.{
+    BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, Code, EXOTIC, FUNCTION, Function, Gc,
+    Cell, Instance, Link, NATIVE_FUNCTION, Native, NativeFunction, Object, Thrown
+}
+use property.locate
+use shape.{CONFIGURABLE, HIDDEN, WRITABLE}
+use string.{concat, text_of_bytes}
+use unit.{ARROW, ASYNC, CLASS_CTOR as CLASS, DERIVED, GENERATOR, Handler, METHOD, NO_CONSTRUCT, Upvalue}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+impl Gc<Code> {
+    @inline
+    pub fn inner(self, n: u32) -> Gc<Code> { Gc.at(self.k.pick(self.n_k as u64 + n as u64).bits) }
+    @inline
+    pub fn ins(self) -> Pc { Pc { at: self.k.above(self.n_k as u64 + self.n_inner as u64).at } }
+}
+
+@inline
+pub fn upvalues_of(code: Gc<Code>) -> [Upvalue] {
+    code.items_at<Upvalue>(code.ins().on(code.n_ins as u64).at, 0, code.n_upvals as usize)
+}
+
+pub fn handlers_of(code: Gc<Code>) -> [Handler] {
+    let at = code.ins().on(code.n_ins as u64).at
+    code.items_at<Handler>(at, code.n_upvals as usize *% 4, code.n_handlers as usize)
+}
+
+fn closure_header(mut vm: Vm, code: Gc<Code>) -> u64
+    fails Thrown
+{
+    let flags = code.flags
+    let proto = if flags & GENERATOR != 0 {
+        if flags & ASYNC != 0 {
+            vm.protos.async_generator_function
+        } else {
+            vm.protos.generator_function
+        }
+    } else if flags & ASYNC != 0 {
+        vm.protos.async_function
+    } else {
+        vm.protos.function
+    }
+    var marks = CALLABLE | EXOTIC
+    if flags & (GENERATOR | ASYNC | METHOD | ARROW | NO_CONSTRUCT) == 0 { marks |= CONSTRUCTOR }
+    if flags & CLASS != 0 { marks |= CLASS_CTOR | CONSTRUCTOR }
+    let header = vm.shape_root(proto, FUNCTION, 0)?.header
+    header & ~(0xff << 40) | marks as u64 << 40
+}
+
+pub fn closure_new(mut vm: Vm, code: Gc<Code>) -> Gc<Function>
+    fails Thrown
+{
+    if code.closure == 0 { code.now().closure = closure_header(mut vm, code)? }
+    let f: Gc<Function> = alloc(mut vm, 32 + code.n_upvals as usize * 8, FUNCTION)?.to()
+    f.to<u64>().write(code.closure)
+    f.now().object.bf = nothing()
+    f.now().code = code
+    barrier_cell(mut vm, f.cell())
+    f
+}
+
+pub fn fn_materialize(mut vm: Vm, o: Gc<Object>)
+    fails Thrown
+{
+    if !o.has(EXOTIC) { return }
+    o.unmark(EXOTIC)
+    let (length, name) = (vm.names.length, vm.names.name)
+    if o.kind() == NATIVE_FUNCTION {
+        let f: Gc<NativeFunction> = o.to()
+        vm.put(o, length, Value.int(f.length as i32), CONFIGURABLE)?
+        vm.put(o, name, f.name.value(), CONFIGURABLE)?
+        return
+    }
+    if o.kind() == BOUND_FUNCTION {
+        let f: Gc<Bound> = o.to()
+        vm.put(o, length, f.length, CONFIGURABLE)?
+        let before = text_of_bytes(mut vm, b"bound ")?
+        let told = concat(mut vm, before, f.name)?
+        vm.put(o, name, told.value(), CONFIGURABLE)?
+        return
+    }
+    let code = o.to<Function>().code
+    vm.put(o, length, Value.int(code.length as i32), CONFIGURABLE)?
+    let told = if code.name.is_empty() { vm.empty().value() } else { code.name }
+    vm.put(o, name, told, CONFIGURABLE)?
+    if code.flags & CLASS != 0 { return }
+    let prototype = vm.names.prototype
+    if code.flags & GENERATOR != 0 {
+        let above = if code.flags & ASYNC != 0 {
+            vm.protos.async_generator
+        } else {
+            vm.protos.generator
+        }
+        let p = vm.object_new(above, 0)?
+        vm.put(o, prototype, p.value(), WRITABLE)?
+    } else if o.has(CONSTRUCTOR) {
+        let above = vm.protos.object
+        let p = vm.object_new(above)?
+        let constructor = vm.names.constructor
+        vm.put(p, constructor, o.value(), HIDDEN)?
+        vm.put(o, prototype, p.value(), WRITABLE)?
+    }
+}
+
+fn instance_hint(vm: Vm, f: Gc<Function>) -> u32 {
+    var n = 0u32
+    var at = f.to<Object>().link()
+    while at.get() is Some(o) && o.kind() == FUNCTION {
+        n += o.to<Function>().code.hint as u32
+        at = vm.proto_of(o)
+    }
+    n
+}
+
+pub fn receiver_for(mut vm: Vm, f: Gc<Function>, target: Value) -> Value
+    fails Thrown
+{
+    if f.code.flags & DERIVED != 0 { return EMPTY }
+    if target.is_script_function() {
+        let t: Gc<Function> = Gc.at(target.bits)
+        if instance_find(vm, t) is Some(e) {
+            let s = vm.shape_at(e.header as u32)
+            return vm.object_shaped(s)?.value()
+        }
+        let prototype = vm.names.prototype
+        let found = locate(mut vm, target, prototype)?
+        if found.how == Own && found.slot.get().object() is Some(proto) {
+            let (shape, settled) = vm.instance_root(proto.link(), instance_hint(vm, t))?
+            if settled {
+                instance_store(mut vm, t, Instance {
+                    callee: target,
+                    proto: proto.value(),
+                    header: shape.header,
+                    shape: t.object.cell.shape,
+                    offset: found.offset as i32
+                })
+            }
+            return vm.object_shaped(shape)?.value()
+        }
+    }
+    let proto = proto_from(mut vm, target, vm.protos.object)?
+    vm.object_new(proto)?.value()
+}
+
+pub fn proto_from(mut vm: Vm, target: Value, fallback: Link<Object>) -> Link<Object>
+    fails Thrown
+{
+    if !target.is_object() { return fallback }
+    let prototype = vm.names.prototype
+    let p = vm.get(target, prototype)?
+    if p.object() is Some(o) { o.link() } else { fallback }
+}
+
+fn no_construct(mut vm: Vm, target: Value, args: Regs, argc: u32) -> Value
+    fails Thrown
+{
+    fail type_error(mut vm, "% is not a constructor", target)
+}
+
+pub fn native_new(mut vm: Vm, name: Key, length: u16, run: Native) -> Gc<NativeFunction>
+    fails Thrown
+{
+    let above = vm.protos.function
+    let o = vm.object_of_kind(NATIVE_FUNCTION, 72, above)?
+    o.mark(CALLABLE | EXOTIC)
+    let head = Object { cell: o.at_rest(), bf: o.bf }
+    let text = name.text() else { vm.empty() }
+    let f: Gc<NativeFunction> = o.to()
+    f.write(NativeFunction {
+        object: head
+        call: run
+        construct: no_construct
+        name: text
+        length
+        intrinsic: 0
+        first: UNDEFINED
+        second: UNDEFINED
+    })
+    f
+}
+
+impl Gc<Object> {
+    fn at_rest(self) -> Cell {
+        let c = self.cell
+        Cell { shape: c.shape, kind: c.kind, flags: c.flags, gc: c.gc, aux: c.aux }
+    }
+}

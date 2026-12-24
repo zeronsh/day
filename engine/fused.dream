@@ -1,0 +1,84 @@
+use bytecode.{Ins, Op}
+use interp.{INC, MUL, RI, RK, RR, arith, as_double, from_double, holds, unary}
+use property.length_in
+use std.cpu.{likely, unlikely}
+use step.{go, jump, op}
+use value.Value
+
+const MISSES: u8 = 32
+
+@op
+pub fn inc_jump<const C: usize, const F: usize>() {
+    let a = r.get(i.b())
+    let n = pc.ins()
+    let b = if F == RI {
+        Value { bits: t | (n.sb() as i32 as u32) as u64 }
+    } else if F == RK {
+        k.get(n.b())
+    } else {
+        r.get(n.b())
+    }
+    let ints = if F == RI { a.bits >= t } else { a.bits & b.bits >= t }
+    if likely(ints) && (a.bits as u32 as i32).checked_add(1) is Some(z) {
+        r.set(i.a(), Value { bits: t | (z as u32) as u64 })
+        if holds<C, i32>(z, b.bits as u32 as i32) {
+            let pc = pc.jump(1 + n.sc() as i64)
+            go! {}
+        }
+        let pc = pc.on(1)
+        go! {}
+    }
+    jump! { unary<INC> }
+}
+
+@op
+pub fn op_inc_length_jump() {
+    let a = r.get(i.b())
+    let n = pc.ins()
+    if unlikely(a.bits < t) { jump! { op_unfuse } }
+    let Some(z) = (a.bits as u32 as i32).checked_add(1) else { jump! { op_unfuse } }
+    let Some(length) = length_in(r.get(n.b()), t, m) else { jump! { op_unfuse } }
+    if unlikely(length.bits < t) { jump! { op_unfuse } }
+    r.set(i.a(), Value { bits: t | (z as u32) as u64 })
+    r.set(n.a(), length)
+    if z < length.bits as u32 as i32 {
+        let pc = pc.jump(4 + pc.on(3).ins().sc() as i64)
+        go! {}
+    }
+    let pc = pc.on(4)
+    go! {}
+}
+
+@op
+pub fn op_mul_add() {
+    let (a, b) = (r.get(i.b()), r.get(i.c()))
+    if unlikely(!(a.bits +% t < t +% t && b.bits +% t < t +% t)) { jump! { op_unfuse } }
+    let p = as_double(a, t) * as_double(b, t)
+    r.set(i.a(), from_double(p, t))
+    let n = pc.ins()
+    let c = r.get(n.b() ^ n.c() ^ i.a())
+    if unlikely(c.bits +% t >= t +% t) {
+        let acc = p
+        go! {}
+    }
+    let acc = as_double(c, t) + p
+    r.set(n.a(), from_double(acc, t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@noinline
+fn op_unfuse() {
+    let times = i.op_byte() == Op.MulAdd as u8
+    let plain = if times { Op.Mul as u64 } else { Op.Inc as u64 }
+    let missed = i.x() +% 1
+    pc.back(1).put(0, if missed < MISSES {
+        i.bits & ~0xff00 | missed as u64 << 8
+    } else {
+        i.bits & ~0xffff | plain
+    })
+    let i = Ins { bits: i.bits & ~0xffff | plain }
+    if times { jump! { arith<MUL, RR> } }
+    jump! { unary<INC> }
+}

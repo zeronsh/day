@@ -1,17 +1,24 @@
 use atom.{ATOMS_BYTES, Atoms}
+use calls.{NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS}
+use create.EMPTY_SHAPES
+use instance.Instances
+use property.{MEGAS, Megas}
 use convert
 use elements
 use object
-use layout.{Link, Object}
-use platform.{pages_map, pages_unmap}
+use layout.{Link, NativeFunction, Object}
+use platform.{pages_map, pages_unmap, stack_bounds}
 use protos.Protos
 use shape.Shapes
 use frame.Pc
 use heap.{Heap, heap_new}
 use known.Known
-use value.{EMPTY, Value}
+use value.{EMPTY, UNDEFINED, Value}
 
 const REGION: usize = 0x4000
+const STACK_BYTES: usize = STACK_SLOTS as usize * 8
+const MEGA_BYTES: usize = MEGAS * 24
+const CACHE_BYTES: usize = MEGA_BYTES * 2 + 0x400
 
 pub struct Vm {
     pub stack_limit: u64 = u64.MAX
@@ -27,17 +34,38 @@ pub struct Vm {
     pub shapes: Shapes
     pub protos: Protos = Protos {}
     pub global: Link<Object> = Link.none()
+    pub native_limit: usize = 0
+    pub gets: Megas
+    pub sets: Megas
+    pub instances: Instances
+    pub cached: bool = false
+    pub array_header: u64 = 0
+    pub empty_shapes: [u32; EMPTY_SHAPES] = [0; EMPTY_SHAPES]
+    pub new_target: Value = UNDEFINED
+    pub argc: u64 = 0
+    pub callee: Link<NativeFunction> = Link.none()
+    pub lexicals: Link<Object> = Link.none()
     region: usize
 }
 
 pub fn vm_new() -> Vm? {
     let heap = heap_new()?
     let region = pages_map(REGION)
-    if region == 0 { return None }
+    let stack = pages_map(STACK_BYTES)
+    let caches = pages_map(CACHE_BYTES)
+    if region == 0 || stack == 0 || caches == 0 { return None }
     var vm = Vm {
         heap: move heap,
         atoms: Atoms.over(region),
         shapes: Shapes.over(region + ATOMS_BYTES),
+        gets: Megas { at: caches as u64 },
+        sets: Megas { at: caches as u64 + MEGA_BYTES as u64 },
+        instances: Instances { at: caches as u64 + MEGA_BYTES as u64 * 2 },
+        stack: stack as u64,
+        top: stack as u64,
+        stack_limit: stack as u64 + (STACK_SLOTS - STACK_SLACK) * 8,
+        native_limit: stack_bounds().low + NATIVE_RESERVE,
+        proto_epoch: 1,
         region
     }
     if try vm.atoms_open() is Err(_) { return None }
@@ -51,5 +79,7 @@ impl Vm {
         self.shapes.free()
         self.heap.free()
         pages_unmap(self.region, REGION)
+        pages_unmap(self.stack as usize, STACK_BYTES)
+        pages_unmap(self.gets.at as usize, CACHE_BYTES)
     }
 }

@@ -1,6 +1,6 @@
 @trusted
 
-use std.intrinsics.{addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, switch_stack}
+use std.intrinsics.{addr_of, addr_of_mut, foreign, foreign_entry, int_to_ptr, ptr_set, slice_ptr, switch_stack}
 use std.sys
 use std.windows.commit
 
@@ -23,7 +23,7 @@ pub fn on_linux() -> bool { sys.moves_between_sockets() }
 pub fn on_windows() -> bool { !on_mac() && !on_linux() }
 
 @inline
-fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
+pub fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
 
 @inline
 const WIPED_WORDS: usize = 256
@@ -229,6 +229,15 @@ test "pages come back zeroed" {
     expect int_to_ptr<u64>(at + page).load() == 0
     expect int_to_ptr<u64>(at + page * 2 + 8).load() == 7
     pages_unmap(at, page * 4)
+}
+
+pub fn write_out(bytes: [u8]) {
+    var at = 0usize
+    while at < bytes.len {
+        let n: isize = foreign("write", (1i32, slice_ptr(bytes).add(at), bytes.len - at))
+        if n <= 0 { return }
+        at += n as usize
+    }
 }
 
 test "a local lies on the stack" {

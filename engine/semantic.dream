@@ -1,0 +1,183 @@
+use bytecode.Ins
+use calls.op_unwind
+use frame.Regs
+use interp.{as_double, type_code}
+use key.Key
+use layout.{Declared, Gc, NON_EXTENSIBLE, Object, STRING, STR_HASHED, Text, Thrown}
+use load.Jumps
+use object.Desc
+use property.{global_lexical, global_lexical_declare}
+use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
+use std.cpu.unlikely
+use step.{go, jump, op, slow, slow_set, sync}
+use string.concat
+use throw.{syntax_error, type_error}
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+@op
+pub fn op_typeof() {
+    let names = vm.names
+    let key = match type_code(r.get(i.b()), t, m) {
+        0 => names.undefined
+        1 => names.object
+        2 => names.boolean
+        3 => names.number
+        4 => names.string_
+        5 => names.symbol
+        6 => names.bigint
+        _ => names.function
+    }
+    r.set(i.a(), key.value())
+    go! {}
+}
+
+@op
+pub fn op_switch() {
+    let v = r.get(i.a())
+    let table: Gc<Jumps> = Gc.at(k.pick(i.bits >> 32).bits)
+    var x = v.bits as u32 as i32
+    if v.bits < t {
+        if v.bits & t == 0 { jump! { op_switch_text } }
+        let f = as_double(v, t)
+        x = f as i32
+        if x as f64 != f { go! {} }
+    }
+    let at = (x -% table.low) as u32
+    if at >= table.n { go! {} }
+    let pc = pc.jump(table.offset(at) as i64)
+    go! {}
+}
+
+@op
+@noinline
+fn op_switch_text() {
+    let v = r.get(i.a())
+    if i.x() == 0 || v.bits & m != 0 || Gc<Object>.at(v.bits).cell.kind != STRING { go! {} }
+    let table: Gc<Jumps> = Gc.at(k.pick(i.bits >> 32).bits)
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    let Ok(hash) = try vm.text_hash(Gc.at(v.bits)) else { jump! { op_unwind } }
+    let pc = pc.jump(table.offset(hash & (table.n -% 1)) as i64)
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_concat() { slow_set! { concat_all(mut vm, r.above(i.b() as u64).values(i.c() as u64)) } }
+
+fn concat_all(mut vm: Vm, parts: [Value]) -> Value
+    fails Thrown
+{
+    var out = vm.empty()
+    for part in parts {
+        let text = vm.to_text(part)?
+        out = concat(mut vm, out, text)?
+    }
+    out.value()
+}
+
+@op
+@cold
+@noinline
+pub fn op_declare_globals() {
+    slow! { declare_globals(mut vm, Gc.at(k.pick(i.bits >> 32).bits)) }
+}
+
+fn declared_already(mut vm: Vm, key: Key) -> Thrown {
+    syntax_error(mut vm, "Identifier '%' has already been declared", key.value())
+}
+
+fn declare_globals(mut vm: Vm, g: Gc<Declared>)
+    fails Thrown
+{
+    let Some(global) = vm.global.get() else { return }
+    let keys = Regs { at: g.bits + 32 }
+    let consts = g.lets as u64
+    let vars = consts + g.consts as u64
+    let loose = vars + g.vars as u64
+    let functions = loose + g.loose as u64
+    let end = functions + g.functions as u64
+    let deletable = g.deletable != 0
+    for j in 0..vars {
+        let key = Key { bits: keys.pick(j).bits }
+        let own = vm.get_own(global, key)?
+        if global_lexical(mut vm, key)? is Some(_) { fail declared_already(mut vm, key) }
+        if own is Some(p) && p.attrs & CONFIGURABLE == 0 { fail declared_already(mut vm, key) }
+    }
+    for j in vars..end {
+        if j >= loose && j < functions { continue }
+        let key = Key { bits: keys.pick(j).bits }
+        if global_lexical(mut vm, key)? is Some(_) { fail declared_already(mut vm, key) }
+    }
+    for j in functions..end {
+        let key = Key { bits: keys.pick(j).bits }
+        if !can_declare(mut vm, global, key)? {
+            fail type_error(mut vm, "Cannot declare global function '%'", key.value())
+        }
+    }
+    for j in vars..loose {
+        let key = Key { bits: keys.pick(j).bits }
+        if vm.get_own(global, key)? is None && !vm.is_extensible(global)? {
+            fail type_error(mut vm, "Cannot declare global variable '%'", key.value())
+        }
+    }
+    for j in loose..functions {
+        let key = Key { bits: keys.pick(j).bits }
+        if can_declare(mut vm, global, key)? && global_lexical(mut vm, key)? is None {
+            declare_var(mut vm, global, key, deletable)?
+        }
+    }
+    for j in 0..vars {
+        global_lexical_declare(mut vm, Key { bits: keys.pick(j).bits }, j < consts)?
+    }
+    for j in functions..end {
+        let key = Key { bits: keys.pick(j).bits }
+        let own = vm.get_own(global, key)?
+        let fresh = match own {
+            Some(p) => p.attrs & CONFIGURABLE != 0
+            None => true
+        }
+        let attrs = WRITABLE | ENUMERABLE | if deletable { CONFIGURABLE } else { 0 }
+        vm.define_own(global, key, Desc {
+            value: UNDEFINED,
+            mask: if fresh { PLAIN } else { 0 },
+            attrs: if fresh { attrs } else { 0 }
+        }, true)?
+    }
+    for j in vars..loose {
+        declare_var(mut vm, global, Key { bits: keys.pick(j).bits }, deletable)?
+    }
+}
+
+fn can_declare(mut vm: Vm, global: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    let Some(p) = vm.get_own(global, key)? else { return vm.is_extensible(global)? }
+    p.attrs & CONFIGURABLE != 0 ||
+        p.attrs & (ACCESSOR | WRITABLE | ENUMERABLE) == WRITABLE | ENUMERABLE
+}
+
+fn declare_var(mut vm: Vm, global: Gc<Object>, key: Key, deletable: bool)
+    fails Thrown
+{
+    if vm.get_own(global, key)? is Some(_) || !vm.is_extensible(global)? { return }
+    vm.put(global, key, UNDEFINED, WRITABLE | ENUMERABLE | if deletable { CONFIGURABLE } else { 0 })?
+}
+
+impl Vm {
+    pub fn text_hash(mut self, s: Gc<Text>) -> u32
+        fails Thrown
+    {
+        if s.cell.flags & STR_HASHED != 0 { return s.cell.shape }
+        let hash = self.chars(s)?.hash()
+        s.now().cell.shape = hash
+        s.now().cell.flags |= STR_HASHED
+        hash
+    }
+    pub fn is_extensible(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        !o.has(NON_EXTENSIBLE)
+    }
+}
