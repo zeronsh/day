@@ -1,5 +1,7 @@
 use calls.op_call_native
+use layout.{MAP, SET, WEAK_MAP, WEAK_SET}
 use quick_date.{op_date_get, op_date_value}
+use quick_map.{GET, HAS, op_drop, op_find, op_store}
 use quick_math.{CEIL, FLOOR, TRUNC, op_abs, op_extremum, op_imul, op_round, op_sqrt}
 use quick_string.{CHAR, CODE, POINT, op_from_char_code, op_unit}
 use step.Handler
@@ -77,6 +79,18 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[MATH_IMUL as usize] = Handler { run: op_imul }
     table[MATH_MAX as usize] = Handler { run: op_extremum<true> }
     table[MATH_MIN as usize] = Handler { run: op_extremum<false> }
+    table[MAP_GET as usize] = Handler { run: op_find<MAP, GET> }
+    table[MAP_HAS as usize] = Handler { run: op_find<MAP, HAS> }
+    table[MAP_SET as usize] = Handler { run: op_store<MAP> }
+    table[MAP_DELETE as usize] = Handler { run: op_drop<MAP> }
+    table[SET_HAS as usize] = Handler { run: op_find<SET, HAS> }
+    table[SET_ADD as usize] = Handler { run: op_store<SET> }
+    table[SET_DELETE as usize] = Handler { run: op_drop<SET> }
+    table[WEAK_MAP_GET as usize] = Handler { run: op_find<WEAK_MAP, GET> }
+    table[WEAK_MAP_HAS as usize] = Handler { run: op_find<WEAK_MAP, HAS> }
+    table[WEAK_MAP_SET as usize] = Handler { run: op_store<WEAK_MAP> }
+    table[WEAK_SET_HAS as usize] = Handler { run: op_find<WEAK_SET, HAS> }
+    table[WEAK_SET_ADD as usize] = Handler { run: op_store<WEAK_SET> }
     table[CHAR_CODE_AT as usize] = Handler { run: op_unit<CODE> }
     table[CODE_POINT_AT as usize] = Handler { run: op_unit<POINT> }
     table[CHAR_AT as usize] = Handler { run: op_unit<CHAR> }
