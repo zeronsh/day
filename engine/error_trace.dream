@@ -1,4 +1,3 @@
-use scratch.scratch_open
 use chars.utf8_measure
 use calls.{call, caller_of}
 use compile.compile_code
@@ -10,13 +9,13 @@ use layout.{
     Cell, Code, ERROR, FUNCTION, Gc, INTERNAL, Link, Object, SHAPE_UNBUILT, Shape, Source, Text,
     Thrown
 }
-use message.{put_chars, quiet_get}
+use message.quiet_get
 use object.Desc
 use parser.Options
 use shape.{HIDDEN, PLAIN}
 use std.intrinsics.size_of
 use step.callee_of
-use string.{slice, text_of_bytes}
+use string.slice
 use trace_lines.{code_pos, place_of}
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.Vm
@@ -200,69 +199,37 @@ pub fn error_capture(mut vm: Vm, o: Gc<Object>, after: Value = EMPTY)
     barrier_cell(mut vm, o.cell())
 }
 
-@noinline
-pub fn say(mut out: Vec<u8>, text: [u8])
-    needs Alloc
-{
-    out.extend(text)
-}
-
-@noinline
-pub fn put_text(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>)
-    needs Alloc
-    fails Thrown
-{
-    put_chars(mut out, vm.chars(s)?)
-}
-
-@noinline
-pub fn put_count(mut out: Vec<u8>, n: u64)
-    needs Alloc
-{
-    var digits = [0u8; 20]
-    var (at, left) = (20usize, n)
-    loop
-        invariant at <= 20
-        decreases at
-    {
-        if at == 0 { break }
-        at -= 1
-        digits[at] = b'0' + (left % 10) as u8
-        left /= 10
-        if left == 0 { break }
-    }
-    say(mut out, digits[at..])
-}
-
 fn step_place(mut vm: Vm, source: Gc<Source>, step: Halt) -> (u32, u32) {
     let pos = code_pos(step.code, step.at as u32)
     place_of(mut vm, source, pos)
 }
 
-fn trace_write(mut vm: Vm, mut out: Vec<u8>, t: Gc<Trace>)
-    needs Alloc
+fn trace_write(mut vm: Vm, t: Gc<Trace>)
     fails Thrown
 {
-    if t.told.get() is Some(told) { return put_text(mut vm, mut out, told)? }
+    if t.told.get() is Some(told) {
+        vm.say_text(told)?
+        return
+    }
     for i in 0..t.steps().len {
         let step = t.steps()[i]
-        out.extend(b"\n    at ")
+        vm.say(b"\n    at ")
         let name = step.code.name.string()
         if name is Some(name) && name.len > 0 {
-            put_text(mut vm, mut out, name)?
-            out.extend(b" (")
+            vm.say_text(name)?
+            vm.say(b" (")
         }
         if step.code.source.get() is Some(source) {
             let (line, column) = step_place(mut vm, source, step)
-            put_text(mut vm, mut out, source.name)?
-            out.push(b':')
-            put_count(mut out, line as u64)
-            out.push(b':')
-            put_count(mut out, column as u64)
+            vm.say_text(source.name)?
+            vm.say(b":")
+            vm.say_count(line as u64)
+            vm.say(b":")
+            vm.say_count(column as u64)
         } else {
-            out.extend(b"<anonymous>")
+            vm.say(b"<anonymous>")
         }
-        if name is Some(name) && name.len > 0 { out.push(b')') }
+        if name is Some(name) && name.len > 0 { vm.say(b")") }
     }
 }
 
@@ -282,12 +249,10 @@ fn trace_settle(mut vm: Vm, o: Gc<Object>) -> Link<Trace>
 {
     let Some(t) = o.to<ErrorObject>().trace.get() else { return Link.none() }
     if !t.told.is_none() { return t.link() }
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var out: Vec<u8> = []
-    trace_write(mut vm, mut out, t)?
-    let told = text_of_bytes(mut vm, out)?
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    trace_write(mut vm, t)?
+    let told = vm.sink_text(0)?
     trace_told(mut vm, o, told)?
 }
 
@@ -303,26 +268,25 @@ pub fn frames_text(mut vm: Vm, o: Gc<Object>) -> Gc<Text>
 fn stack_text(mut vm: Vm, o: Gc<Object>, t: Link<Trace>) -> Gc<Text>
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var out: Vec<u8> = []
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
     let (name_key, message_key) = (vm.names.name, vm.names.message)
     let name = quiet_get(mut vm, o, name_key).string()
     let message = quiet_get(mut vm, o, message_key).string()
     match name {
-        Some(name) => put_text(mut vm, mut out, name)?
-        None => out.extend(b"Error")
+        Some(name) => { vm.say_text(name)? }
+        None => vm.say(b"Error")
     }
     if message is Some(message) && message.len > 0 {
-        if out.len > 0 { out.extend(b": ") }
-        put_text(mut vm, mut out, message)?
+        if vm.sink.len > 0 { vm.say(b": ") }
+        vm.say_text(message)?
     }
-    let head = out.len
-    if t.get() is Some(t) { trace_write(mut vm, mut out, t)? }
-    let text = text_of_bytes(mut vm, out)?
-    if t.get() is Some(t) && t.told.is_none() && head <= out.len {
-        let told = slice(mut vm, text, utf8_measure(out[..head]).0, text.len as usize)?
+    let sink = vm.sink
+    let (units, _) = utf8_measure(sink.text(0))
+    if t.get() is Some(t) { trace_write(mut vm, t)? }
+    let text = vm.sink_text(0)?
+    if t.get() is Some(t) && t.told.is_none() {
+        let told = slice(mut vm, text, units, text.len as usize)?
         trace_told(mut vm, o, told)?
     }
     text

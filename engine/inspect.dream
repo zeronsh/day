@@ -1,104 +1,33 @@
-use std.intrinsics.likely
-use string.text_of_bytes
-use bigint.bigint_text
-use calls.call
-use error_trace.{frames_text, put_count, put_text, say}
+use builtin_map.value_in
+use collection.walk
+use error_trace.frames_text
+use gc.barrier_cell
 use key.Key
-use scratch.scratch_open
+use keys.{names_into, own_keys}
 use layout.{
     ARGUMENTS, ARRAY, Accessor, ASYNC_GENERATOR, BIGINT_OBJECT, BOOLEAN, BOUND_FUNCTION, CALLABLE,
-    CLASS_CTOR, DATE, ERROR, FUNCTION, Function, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NUMBER,
-    Object, PROMISE, PROXY, Promise, Proxy, REGEXP, SET, STRING_OBJECT, SYMBOL_OBJECT, Symbol,
-    TYPED_ARRAY, Text, Thrown, Wrapper
+    CLASS_CTOR, Collection, DATE, ERROR, FUNCTION, Function, GENERATOR, Gc, Link, MAP,
+    NATIVE_FUNCTION, NUMBER, Object, PROMISE, PROXY, Promise, Proxy, REGEXP, SET, STRING_OBJECT,
+    SYMBOL_OBJECT, Symbol, TYPED_ARRAY, Text, Thrown, Wrapper
 }
 use message.quiet_get
-use number.{F64_ROOM, f64_write}
 use object.Own
 use promise.{PENDING, REJECTED}
 use property.get_index
 use shape.{ACCESSOR, ENUMERABLE}
+use space.word_at
+use std.intrinsics.likely
+use string.text_of_bytes
 use unit.{ASYNC, GENERATOR as YIELDING}
-use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
+use value.{EMPTY, Value}
 use vm.Vm
 
-const DEEPEST: usize = 3
+const DEEPEST: u32 = 3
 const ITEMS_MOST: usize = 100
 const LINE_WIDTH: usize = 76
 const HOLES_MOST: usize = 1 << 16
 const SHORT_ITEM: usize = 16
-
-struct Inspector { above: Vec<Gc<Object>> = [] }
-
-struct Shown {
-    before: Vec<u8> = []
-    parts: Vec<u8> = []
-    ends: Vec<u32> = []
-    skips_indexes: bool = false
-    is_list: bool = false
-    is_bare: bool = false
-}
-
-impl Shown {
-    @noinline
-    fn add(mut self, text: [u8])
-        needs Alloc
-    {
-        say(mut self.before, text)
-    }
-    @noinline
-    fn put(mut self, text: [u8])
-        needs Alloc
-    {
-        say(mut self.parts, text)
-    }
-    @noinline
-    fn text(mut self, mut vm: Vm, s: Gc<Text>)
-        needs Alloc
-        fails Thrown
-    {
-        put_text(mut vm, mut self.before, s)?
-    }
-    @noinline
-    fn tell(mut self, name: [u8], text: [u8])
-        needs Alloc
-    {
-        self.add(name)
-        self.add(text)
-    }
-    fn count(mut self, name: [u8], n: usize)
-        needs Alloc
-    {
-        self.tell(name, b"(")
-        put_count(mut self.before, n as u64)
-        self.add(b") ")
-    }
-    @noinline
-    fn end(mut self)
-        needs Alloc
-    {
-        self.ends.push(self.parts.len as u32)
-    }
-    fn cut(mut self) {
-        self.parts.truncate(if self.ends.last() is Some(end) { end as usize } else { 0 })
-    }
-    @noinline
-    fn more(mut self, before: [u8], n: usize, after: [u8])
-        needs Alloc
-    {
-        say(mut self.parts, before)
-        if n > 0 { put_count(mut self.parts, n as u64) }
-        say(mut self.parts, after)
-        self.end()
-    }
-    @noinline
-    fn end_holes(mut self, holes: usize)
-        needs Alloc
-    {
-        if holes > 0 {
-            self.more(b"<", holes, if holes > 1 { b" empty items>" } else { b" empty item>" })
-        }
-    }
-}
+const END: u8 = 0xff
 
 fn own_data(mut vm: Vm, start: Gc<Object>, key: Key) -> Value {
     var o = start
@@ -112,21 +41,18 @@ fn own_data(mut vm: Vm, start: Gc<Object>, key: Key) -> Value {
     }
 }
 
-fn put_constructor(mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>)
-    needs Alloc
+fn name_of(mut vm: Vm, o: Gc<Object>) -> Value
     fails Thrown
 {
     let Some(p) = vm.proto_of(o).get() else {
-        say(mut out, b"[Object: null prototype]")
-        return
+        return text_of_bytes(mut vm, b"[Object: null prototype]")?.value()
     }
     let (constructor, name_key) = (vm.names.constructor, vm.names.name)
     if quiet_get(mut vm, p, constructor) is c && c.is_callable() && c.object() is Some(f) {
-        if own_data(mut vm, f, name_key).string() is Some(told) {
-            put_text(mut vm, mut out, told)?
-        }
+        let told = own_data(mut vm, f, name_key)
+        if told.string() is Some(text) && text.len > 0 { return told }
     }
-    if out.len == 0 { say(mut out, b"Object") }
+    vm.names.Object.value()
 }
 
 fn is_identifier(text: [u8]) -> bool {
@@ -135,16 +61,13 @@ fn is_identifier(text: [u8]) -> bool {
         text.iter().all(|b| b == b'_' || b == b'$' || b -% b'0' < 10 || (b | 0x20) -% b'a' < 26)
 }
 
-@noinline
-fn has(text: [u8], sign: u8) -> bool { text.contains(sign) }
-
-fn put_quoted(mut out: Vec<u8>, text: [u8])
-    needs Alloc
-{
+fn quoted(mut vm: Vm, from: usize) {
+    let sink = vm.sink
+    let text = sink.text(from)
     var mark = b'\''
-    if has(text, mark) { mark = if has(text, b'"') { b'`' } else { b'"' } }
-    say(mut out, [mark])
-    var from = 0usize
+    if text.contains(mark) { mark = if text.contains(b'"') { b'`' } else { b'"' } }
+    vm.say([mark])
+    var start = 0usize
     for (i, c) in text.iter().enumerate() {
         if likely(c >= 0x20 && c != b'\\' && c != mark) { continue }
         let low = c & 15
@@ -156,288 +79,289 @@ fn put_quoted(mut out: Vec<u8>, text: [u8])
             b'\r' => signs[1] = b'r'
             _ => if c < 0x20 { signs[1] = b'x'; n = 4 }
         }
-        say(mut out, text[from..i])
-        say(mut out, signs[..n])
-        from = i + 1
+        vm.say(text[start..i])
+        vm.say(signs[..n])
+        start = i + 1
     }
-    say(mut out, text[from..])
-    say(mut out, [mark])
+    vm.say(text[start..])
+    vm.say([mark])
+    vm.say_less(from, sink.len)
 }
 
-fn put_name(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>, may_be_bare: bool)
-    needs Alloc
+fn say_symbol(mut vm: Vm, v: Value)
     fails Thrown
 {
-    var text: Vec<u8> = []
-    put_text(mut vm, mut text, s)?
-    if may_be_bare && is_identifier(text) { say(mut out, text) } else { put_quoted(mut out, text) }
-}
-
-fn put_symbol(mut vm: Vm, mut out: Vec<u8>, v: Value)
-    needs Alloc
-    fails Thrown
-{
-    say(mut out, b"Symbol(")
+    vm.say(b"Symbol(")
     let s: Gc<Symbol> = Gc.at(v.bits)
-    if s.desc.string() is Some(told) { put_text(mut vm, mut out, told)? }
-    say(mut out, b")")
+    if s.desc.string() is Some(told) { vm.say_text(told)? }
+    vm.say(b")")
 }
 
-@noinline
-fn put_parts(mut out: Vec<u8>, shown: Shown, depth: usize)
-    needs Alloc
-{
-    let (open, close) = if shown.is_list { (b'[', b']') } else { (b'{', b'}') }
-    say(mut out, [open])
-    if shown.ends.len == 0 { say(mut out, [close]); return }
-    let is_long = has(shown.parts, b'\n')
-    let is_flat = !is_long && shown.parts.len + shown.ends.len * 2 + 2 <= LINE_WIDTH
-    var (from, column) = (0usize, LINE_WIDTH)
-    for end in shown.ends {
-        let part = shown.parts[from..end as usize]
-        if from > 0 { say(mut out, b",") }
-        let is_short = shown.is_list && !is_long && part.len <= SHORT_ITEM
+fn new_line(mut vm: Vm, depth: u32) {
+    vm.say(b"\n")
+    for _ in 0..depth { vm.say(b"  ") }
+}
+
+fn laid_out(mut vm: Vm, from: usize, depth: u32, is_list: bool) {
+    let sink = vm.sink
+    let parts = sink.text(from)
+    let is_long = parts.contains(b'\n')
+    let count = parts.iter().filter(|b| b == END).count()
+    let is_flat = !is_long && parts.len + count + 2 <= LINE_WIDTH
+    var (start, column) = (0usize, LINE_WIDTH)
+    vm.say(if is_list { b"[" } else { b"{" })
+    for (end, c) in parts.iter().enumerate() {
+        if likely(c != END) { continue }
+        let part = parts[start..end]
+        if start > 0 { vm.say(b",") }
+        let is_short = is_list && !is_long && part.len <= SHORT_ITEM
         if !is_flat && (!is_short || column + part.len + 2 > LINE_WIDTH) {
-            new_line(mut out, depth + 1)
+            new_line(mut vm, depth + 1)
             column = 0
         } else {
-            say(mut out, b" ")
+            vm.say(b" ")
         }
-        say(mut out, part)
-        from = end as usize
+        vm.say(part)
+        start = end + 1
         column += part.len + 2
     }
-    if is_flat { say(mut out, b" ") } else { new_line(mut out, depth) }
-    say(mut out, [close])
+    if !is_flat { new_line(mut vm, depth) } else if count > 0 { vm.say(b" ") }
+    vm.say(if is_list { b"]" } else { b"}" })
+    vm.say_less(from, sink.len)
 }
 
-fn new_line(mut out: Vec<u8>, depth: usize)
-    needs Alloc
-{
-    say(mut out, b"\n")
-    for _ in 0..depth { say(mut out, b"  ") }
-}
-
-fn trimmed(text: [u8]) -> [u8] {
-    var (from, to) = (0usize, text.len)
-    while from < to && (text[from] == b'\n' || text[from] == b'\r')
-        invariant from <= to && to <= text.len
-        decreases to - from
-    {
-        from += 1
-    }
-    while to > from && (text[to - 1] == b'\n' || text[to - 1] == b'\r')
-        invariant from <= to && to <= text.len
-        decreases to
-    {
-        to -= 1
-    }
-    text[from..to]
-}
-
-fn put_error(mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>)
-    needs Alloc
+fn say_error(mut vm: Vm, o: Gc<Object>)
     fails Thrown
 {
     let (stack_key, name_key, message_key) = (vm.names.stack, vm.names.name, vm.names.message)
     var stack = own_data(mut vm, o, stack_key)
     if stack == EMPTY { stack = frames_text(mut vm, o)?.value() }
     match quiet_get(mut vm, o, name_key).string() {
-        Some(name) => put_text(mut vm, mut out, name)?
-        None => say(mut out, b"Error")
+        Some(name) => { vm.say_text(name)? }
+        None => vm.say(b"Error")
     }
     if quiet_get(mut vm, o, message_key).string() is Some(message) && message.len > 0 {
-        say(mut out, b": ")
-        put_text(mut vm, mut out, message)?
+        vm.say(b": ")
+        vm.say_text(message)?
     }
     if stack.string() is Some(frames) && frames.len > 0 {
-        var text: Vec<u8> = []
-        put_text(mut vm, mut text, frames)?
-        say(mut out, b"\n")
-        say(mut out, trimmed(text))
+        vm.say(b"\n")
+        let from = vm.sink.len
+        vm.say_text(frames)?
+        let sink = vm.sink
+        let text = sink.text(from)
+        var (first, last) = (0usize, text.len)
+        while last > 0 && is_break(text[last - 1])
+            invariant last <= text.len
+            decreases last
+        {
+            last -= 1
+        }
+        while first < last && is_break(text[first])
+            invariant first <= last && last <= text.len
+            decreases last - first
+        {
+            first += 1
+        }
+        vm.sink.len = from +| last
+        vm.say_less(from, from +| first)
     }
 }
 
-@noinline
-fn shown_keys(mut vm: Vm, o: Gc<Object>, indexes: bool) -> Gc<Object>
+fn is_break(c: u8) -> bool { c == b'\n' || c == b'\r' }
+
+fn say_function(mut vm: Vm, o: Gc<Object>)
     fails Thrown
 {
-    let keys = vm.array_new(0)?
-    if indexes {
-        if o.is_sparse() {
-            let rows = vm.sparse_sorted(o.sparse())?
-            for i in 0..rows.len { vm.array_push(keys, Value.number(rows.read(i) as f64))? }
-        } else {
-            for i in 0..o.extent().len {
-                if !o.element_get(i).is_empty() { vm.array_push(keys, Value.number(i as f64))? }
-            }
-        }
+    let name_key = vm.names.name
+    let name = own_data(mut vm, o, name_key).string()
+    let is_class = o.has(CLASS_CTOR)
+    let flags = if o.kind() == FUNCTION && !is_class { o.to<Function>().code.flags } else { 0 }
+    vm.say(if is_class { b"[class" } else { b"[" })
+    if flags & ASYNC != 0 { vm.say(b"Async") }
+    if flags & YIELDING != 0 { vm.say(b"Generator") }
+    if !is_class { vm.say(b"Function") }
+    if name is Some(name) && name.len > 0 {
+        vm.say(if is_class { b" " } else { b": " })
+        vm.say_text(name)?
+    } else {
+        vm.say(b" (anonymous)")
     }
-    for symbols in [false, true] {
-        let shape = vm.shape_of(o)
-        for i in 0..shape.entries().len {
-            let Some(e) = shape.entries().at(i) else { break }
-            let key = Key { bits: e.key }
-            if key.is_none() || key.is_private() || key.is_symbol() != symbols { continue }
-            if e.attrs & ENUMERABLE != 0 { vm.array_push(keys, key.value())? }
-        }
-    }
-    keys
+    vm.say(b"]")
 }
 
-const PLAIN: [(Value, [u8]); 5] = [
-    (UNDEFINED, b"undefined"),
-    (NULL, b"null"),
-    (TRUE, b"true"),
-    (FALSE, b"false"),
-    (EMPTY, b"<empty>")
-]
+fn say_counted(mut vm: Vm, name: Gc<Text>, n: usize)
+    fails Thrown
+{
+    vm.say_text(name)?
+    vm.say(b"(")
+    vm.say_count(n as u64)
+    vm.say(b")")
+}
+
+fn say_holes(mut vm: Vm, holes: usize) {
+    if holes == 0 { return }
+    vm.say(b"<")
+    vm.say_count(holes as u64)
+    vm.say(if holes > 1 { b" empty items>\xff" } else { b" empty item>\xff" })
+}
+
+fn say_more(mut vm: Vm, n: usize) {
+    if n == 0 { return }
+    vm.say(b"... ")
+    vm.say_count(n as u64)
+    vm.say(b" more items\xff")
+}
+
+struct Inspector { above: Gc<Object> }
 
 impl Inspector {
-    pub fn value(mut self, mut vm: Vm, mut out: Vec<u8>, v: Value, depth: usize)
-        needs Alloc
+    pub fn value(self, mut vm: Vm, v: Value, depth: u32)
         fails Thrown
     {
-        if v.as_number() is Some(f) {
-            if f == 0.0 && f.to_bits() != 0 { say(mut out, b"-") }
-            var digits = [0u8; F64_ROOM]
-            let n = f64_write(mut digits, f)
-            say(mut out, digits[..n])
-        } else if v.string() is Some(s) {
-            put_name(mut vm, mut out, s, false)?
-        } else if v.object() is Some(o) {
-            self.object(mut vm, mut out, o, depth)?
-        } else if v.is_symbol() {
-            put_symbol(mut vm, mut out, v)?
-        } else if v.is_bigint() {
-            let told = bigint_text(mut vm, v)?
-            put_text(mut vm, mut out, told)?
-            say(mut out, b"n")
-        } else {
-            for (known, text) in PLAIN { if v == known { say(mut out, text); return } }
-            say(mut out, b"<internal>")
-        }
+        if v.object() is Some(o) { return self.object(mut vm, o, depth)? }
+        if v.is_symbol() { return say_symbol(mut vm, v)? }
+        if v == EMPTY { return vm.say(b"<empty>") }
+        if v == Value.number(-0.0) { return vm.say(b"-0") }
+        let from = vm.sink.len
+        let text = vm.to_text(v)?
+        vm.say_text(text)?
+        if v.is_string() { quoted(mut vm, from) }
+        if v.is_bigint() { vm.say(b"n") }
     }
     @noinline
-    fn part(mut self, mut vm: Vm, mut shown: Shown, v: Value, depth: usize)
-        needs Alloc
+    fn part(self, mut vm: Vm, v: Value, depth: u32)
         fails Thrown
     {
-        self.value(mut vm, mut shown.parts, v, depth + 1)?
-        shown.end()
+        self.value(mut vm, v, depth + 1)?
+        vm.say([END])
     }
-    fn property(mut self, mut vm: Vm, mut shown: Shown, own: Own, depth: usize)
-        needs Alloc
+    fn property(self, mut vm: Vm, own: Own, depth: u32)
         fails Thrown
     {
-        if own.attrs & ACCESSOR == 0 { return self.part(mut vm, mut shown, own.value, depth)? }
+        if own.attrs & ACCESSOR == 0 { return self.part(mut vm, own.value, depth)? }
         let pair: Gc<Accessor> = Gc.at(own.value.bits)
-        let text = if !pair.getter.is_callable() {
-            b"[Setter]"
+        vm.say(if !pair.getter.is_callable() {
+            b"[Setter]\xff"
         } else if pair.setter.is_callable() {
-            b"[Getter/Setter]"
+            b"[Getter/Setter]\xff"
         } else {
-            b"[Getter]"
-        }
-        shown.more(text, 0, b"")
+            b"[Getter]\xff"
+        })
     }
-    fn object(mut self, mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>, depth: usize)
-        needs Alloc
+    fn object(self, mut vm: Vm, o: Gc<Object>, depth: u32)
         fails Thrown
     {
-        for seen in self.above { if seen == o { say(mut out, b"[Circular]"); return } }
-        if o.kind() == PROXY { say(mut out, b"[Proxy]"); return }
-        var name: Vec<u8> = []
-        put_constructor(mut vm, mut name, o)?
-        if depth > DEEPEST && o.kind() != ERROR && !o.has(CALLABLE) {
-            say(mut out, b"[")
-            say(mut out, name)
-            say(mut out, b"]")
-            return
+        for i in 0..min(depth, self.above.extent().len) {
+            if self.above.element_get(i) == o.value() { return vm.say(b"[Circular]") }
         }
-        self.above.push(o)
-        var shown = Shown {}
-        self.parts_of(mut vm, mut shown, o, name, depth)?
+        let kind = o.kind()
+        if kind == PROXY { return vm.say(b"[Proxy]") }
+        let name = name_of(mut vm, o)?
+        let Some(name_text) = name.string() else { return }
+        if depth > DEEPEST && kind != ERROR && !o.has(CALLABLE) {
+            vm.say(b"[")
+            vm.say_text(name_text)?
+            return vm.say(b"]")
+        }
+        if depth < self.above.extent().len {
+            self.above.element_put(depth, o.value())
+            barrier_cell(mut vm, self.above.cell())
+        } else {
+            vm.array_push(self.above, o.value())?
+        }
+        let start = vm.sink.len
+        let is_bare = self.head(mut vm, o, name_text, depth)?
+        if vm.sink.len > start { vm.say(b" ") }
         let tag_key = vm.names.Symbol_toStringTag
         let tag = quiet_get(mut vm, o, tag_key)
-        if tag.string() is Some(tag) && o.kind() != TYPED_ARRAY {
-            var text: Vec<u8> = []
-            put_text(mut vm, mut text, tag)?
-            if text[..] != name[..] {
-                shown.tell(b"[", text)
-                shown.add(b"] ")
-            }
+        if tag.string() is Some(text) && kind != TYPED_ARRAY && !vm.strict_equal(tag, name)? {
+            vm.say(b"[")
+            vm.say_text(text)?
+            vm.say(b"] ")
         }
-        self.properties(mut vm, mut shown, o, depth)?
-        self.above.pop()
-        let is_bare = shown.is_bare && shown.ends.len == 0
-        say(mut out, shown.before[..shown.before.len -| is_bare as usize])
-        if !is_bare { put_parts(mut out, shown, depth) }
+        let from = vm.sink.len
+        if try self.contents(mut vm, o, depth) is Err(_) {
+            let sink = vm.sink
+            let parts = sink.text(from)
+            var n = parts.len
+            while n > 0 && parts[n - 1] != END { n -= 1 }
+            vm.sink.len = from + n
+        }
+        self.properties(mut vm, o, depth)?
+        if vm.sink.len > from || !is_bare {
+            laid_out(mut vm, from, depth, kind == ARRAY || kind == TYPED_ARRAY)
+        } else {
+            vm.sink.len -|= 1
+        }
     }
-    fn parts_of(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, name: [u8], depth: usize)
-        needs Alloc
+    fn head(self, mut vm: Vm, o: Gc<Object>, name: Gc<Text>, depth: u32) -> bool
         fails Thrown
     {
         match o.kind() {
-            ARRAY => {
-                shown.is_list = true
-                shown.skips_indexes = true
-                if name != b"Array" { shown.count(name, o.extent().len as usize) }
-                self.elements(mut vm, mut shown, o, depth)?
-            }
-            FUNCTION | NATIVE_FUNCTION | BOUND_FUNCTION => {
-                shown.is_bare = true
-                self.function(mut vm, mut shown, o)?
-            }
-            ERROR => {
-                shown.is_bare = true
-                put_error(mut vm, mut shown.before, o)?
-                shown.add(b" ")
-            }
+            FUNCTION | NATIVE_FUNCTION | BOUND_FUNCTION => say_function(mut vm, o)?
+            ERROR => say_error(mut vm, o)?
             BOOLEAN | NUMBER | STRING_OBJECT | SYMBOL_OBJECT | BIGINT_OBJECT => {
-                shown.is_bare = true
-                shown.skips_indexes = true
-                shown.tell(b"[", name)
-                shown.add(b": ")
-                self.value(mut vm, mut shown.before, o.to<Wrapper>().value, depth + 1)?
-                shown.add(b"] ")
+                vm.say(b"[")
+                vm.say_text(name)?
+                vm.say(b": ")
+                self.value(mut vm, o.to<Wrapper>().value, depth + 1)?
+                vm.say(b"]")
             }
             DATE | REGEXP => {
-                shown.is_bare = true
-                match try vm.to_text(o.value()) {
-                    Ok(text) => shown.text(mut vm, text)?
-                    Err(_) => shown.add(name)
+                let text = try vm.to_text(o.value()) else { name }
+                vm.say_text(text)?
+            }
+            kind => {
+                match kind {
+                    MAP | SET => say_counted(mut vm, name, o.to<Collection>().size as usize)?
+                    TYPED_ARRAY => if try vm.length_of(o) is Ok(n) {
+                        say_counted(mut vm, name, n as usize)?
+                    }
+                    ARGUMENTS => vm.say(b"[Arguments]")
+                    GENERATOR => vm.say(b"Object [Generator]")
+                    ASYNC_GENERATOR => vm.say(b"Object [AsyncGenerator]")
+                    _ => {
+                        let usual = if kind == ARRAY { vm.names.Array } else { vm.names.Object }
+                        if kind != PROMISE && vm.strict_equal(name.value(), usual.value())? {
+                            return false
+                        }
+                        if kind == ARRAY {
+                            say_counted(mut vm, name, o.extent().len as usize)?
+                        } else {
+                            vm.say_text(name)?
+                        }
+                    }
                 }
-                shown.add(b" ")
+                return false
             }
-            MAP | SET => {
-                let _ = try self.collection(mut vm, mut shown, o, name, depth)
-                shown.cut()
-            }
+        }
+        true
+    }
+    fn contents(self, mut vm: Vm, o: Gc<Object>, depth: u32)
+        fails Thrown
+    {
+        match o.kind() {
+            ARRAY => self.elements(mut vm, o, depth)?
+            MAP | SET => self.collection(mut vm, o, depth)?
             TYPED_ARRAY => {
-                shown.is_list = true
-                shown.skips_indexes = true
-                let _ = try self.numbers(mut vm, mut shown, o, name, depth)
-                shown.cut()
+                let n = vm.length_of(o)? as usize
+                for i in 0..min(n, ITEMS_MOST) {
+                    let x = get_index(mut vm, o.value(), i as i64)?
+                    self.part(mut vm, x, depth)?
+                }
+                say_more(mut vm, n -| ITEMS_MOST)
             }
             PROMISE => {
-                shown.tell(name, b" ")
                 let p: Gc<Promise> = o.to()
-                if p.state == PENDING {
-                    shown.more(b"<pending>", 0, b"")
-                } else {
-                    if p.state == REJECTED { shown.put(b"<rejected> ") }
-                    self.part(mut vm, mut shown, p.value, depth)?
-                }
+                if p.state == PENDING { return vm.say(b"<pending>\xff") }
+                if p.state == REJECTED { vm.say(b"<rejected> ") }
+                self.part(mut vm, p.value, depth)?
             }
-            ARGUMENTS => shown.add(b"[Arguments] ")
-            GENERATOR => shown.add(b"Object [Generator] ")
-            ASYNC_GENERATOR => shown.add(b"Object [AsyncGenerator] ")
-            _ => if name != b"Object" { shown.tell(name, b" ") }
+            _ => {}
         }
     }
-    fn elements(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, depth: usize)
-        needs Alloc
+    fn elements(self, mut vm: Vm, o: Gc<Object>, depth: u32)
         fails Thrown
     {
         let n = o.extent().len as usize
@@ -449,145 +373,92 @@ impl Inspector {
                 if holes > HOLES_MOST { holes += n - i - 1; break }
                 continue
             }
-            shown.end_holes(holes)
+            say_holes(mut vm, holes)
             holes = 0
-            self.property(mut vm, mut shown, own, depth)?
+            self.property(mut vm, own, depth)?
             told += 1
         }
-        shown.end_holes(holes)
-        if told >= ITEMS_MOST && n > told { shown.more(b"... ", n - told, b" more items") }
+        say_holes(mut vm, holes)
+        if told >= ITEMS_MOST { say_more(mut vm, n -| told) }
     }
-    fn function(self, mut vm: Vm, mut shown: Shown, o: Gc<Object>)
-        needs Alloc
+    fn collection(self, mut vm: Vm, o: Gc<Object>, depth: u32)
         fails Thrown
     {
-        let name_key = vm.names.name
-        let name = own_data(mut vm, o, name_key).string()
-        let is_class = o.has(CLASS_CTOR)
-        let flags = if o.kind() == FUNCTION && !is_class { o.to<Function>().code.flags } else { 0 }
-        shown.add(if is_class { b"[class" } else { b"[" })
-        if flags & ASYNC != 0 { shown.add(b"Async") }
-        if flags & YIELDING != 0 { shown.add(b"Generator") }
-        if !is_class { shown.add(b"Function") }
-        if name is Some(name) && name.len > 0 {
-            shown.add(if is_class { b" " } else { b": " })
-            shown.text(mut vm, name)?
-        } else {
-            shown.add(b" (anonymous)")
-        }
-        shown.add(b"] ")
-    }
-    fn numbers(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, name: [u8], depth: usize)
-        needs Alloc
-        fails Thrown
-    {
-        let n = max(vm.length_of(o)?, 0) as usize
-        shown.count(name, n)
-        for i in 0..min(n, ITEMS_MOST) {
-            let x = get_index(mut vm, o.value(), i as i64)?
-            self.part(mut vm, mut shown, x, depth)?
-        }
-        if n > ITEMS_MOST { shown.more(b"... ", n - ITEMS_MOST, b" more items") }
-    }
-    fn collection(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, name: [u8], depth: usize)
-        needs Alloc
-        fails Thrown
-    {
-        let proto = if o.kind() == MAP { vm.protos.map } else { vm.protos.set }
-        let Some(above) = proto.get() else { return }
-        let (size_key, iterator_key, next_key) = (
-            vm.names.size,
-            vm.names.Symbol_iterator,
-            vm.names.next
-        )
-        let (done_key, value_key) = (vm.names.done, vm.names.value)
-        let size = vm.get_from(proto, size_key, o.value())?
-        shown.tell(name, b"(")
-        self.value(mut vm, mut shown.before, size, depth + 1)?
-        shown.add(b") ")
-        let entries = vm.get(above.value(), iterator_key)?
-        let iterator = call(mut vm, entries, o.value(), [])?
-        let next = vm.get(iterator, next_key)?
+        let c: Gc<Collection> = o.to()
+        var at = walk(mut vm, c)?
         for told in 0.. {
-            let result = call(mut vm, next, iterator, [])?
-            if vm.get(result, done_key)?.truthy() { return }
-            if told >= ITEMS_MOST { shown.more(b"...", 0, b""); return }
-            var value = vm.get(result, value_key)?
-            if o.kind() == MAP {
-                let k = get_index(mut vm, value, 0)?
-                value = get_index(mut vm, value, 1)?
-                self.value(mut vm, mut shown.parts, k, depth + 1)?
-                shown.put(b" => ")
+            let entry = at.next(mut vm, c)?
+            if entry == 0 { return }
+            if told >= ITEMS_MOST { vm.say(b"...\xff"); break }
+            if try self.entry(mut vm, entry, o.kind() == MAP, depth) is Err(e) {
+                at.close(c)
+                fail e
             }
-            self.part(mut vm, mut shown, value, depth)?
         }
+        at.close(c)
     }
-    fn properties(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, depth: usize)
-        needs Alloc
+    fn entry(self, mut vm: Vm, entry: u64, pairs: bool, depth: u32)
         fails Thrown
     {
-        let size = vm.names.size
-        vm.get_own(o, size)?
-        let keys = shown_keys(mut vm, o, !shown.skips_indexes)?
+        var value = Value { bits: word_at(entry) }
+        if pairs {
+            let key = value
+            value = value_in(entry)
+            self.value(mut vm, key, depth + 1)?
+            vm.say(b" => ")
+        }
+        self.part(mut vm, value, depth)?
+    }
+    fn properties(self, mut vm: Vm, o: Gc<Object>, depth: u32)
+        fails Thrown
+    {
+        let kind = o.kind()
+        let keys = if kind == ARRAY || kind == TYPED_ARRAY || kind == STRING_OBJECT {
+            vm.materialize(o)?
+            let list = vm.array_new(0)?
+            names_into(mut vm, o, list, false)?
+            names_into(mut vm, o, list, true)?
+            list
+        } else {
+            own_keys(mut vm, o)?
+        }
         var told = 0usize
         for i in 0..keys.extent().len {
             let v = keys.element_get(i)
             let key = vm.to_key(v)?
-            let Some(own) = vm.get_own(o, key)? else { continue }
+            let Ok(Some(own)) = try vm.get_own(o, key) else { continue }
             if own.attrs & ENUMERABLE == 0 { continue }
-            if told >= ITEMS_MOST { shown.more(b"...", 0, b""); break }
+            if told >= ITEMS_MOST { vm.say(b"...\xff"); break }
             told += 1
             if v.is_symbol() {
-                shown.put(b"[")
-                put_symbol(mut vm, mut shown.parts, v)?
-                shown.put(b"]")
+                vm.say(b"[")
+                say_symbol(mut vm, v)?
+                vm.say(b"]")
             } else {
+                let from = vm.sink.len
                 let name = vm.to_text(v)?
-                if key.is_index() {
-                    put_text(mut vm, mut shown.parts, name)?
-                } else {
-                    put_name(mut vm, mut shown.parts, name, true)?
-                }
+                vm.say_text(name)?
+                let sink = vm.sink
+                if !key.is_index() && !is_identifier(sink.text(from)) { quoted(mut vm, from) }
             }
-            shown.put(b": ")
-            self.property(mut vm, mut shown, own, depth)?
+            vm.say(b": ")
+            self.property(mut vm, own, depth)?
         }
     }
 }
 
-const SMALL: usize = 0x1000
-
-pub fn inspect(mut vm: Vm, mut out: Vec<u8>, v: Value)
-    needs Alloc
+pub fn inspect(mut vm: Vm, v: Value)
     fails Thrown
 {
     let saved = vm.exception
-    var it = Inspector {}
-    it.value(mut vm, mut out, v, 0)?
+    let it = Inspector { above: vm.array_new(0)? }
+    it.value(mut vm, v, 0)?
     vm.exception = saved
 }
 
-pub fn shown_text(mut vm: Vm, v: Value) -> Gc<Text>
-    fails Thrown
-{
-    let mark = scratch_open(mut vm)?
-    var wide = true
-    defer vm.scratch.close(wide)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var out: Vec<u8> = []
-    inspect(mut vm, mut out, v)?
-    wide = out.len > SMALL
-    text_of_bytes(mut vm, out)?
-}
-
-test "names and quotes" {
+test "names" {
     expect is_identifier(b"a_1$") &&
         !is_identifier(b"1a") &&
         !is_identifier(b"a-b") &&
         !is_identifier(b"")
-    var out: Vec<u8> = []
-    put_quoted(mut out, b"it's\n\x01")
-    expect out[..] == b"\"it's\\n\\x01\""
-    expect trimmed(b"\n\r a\n\n") == b" a"
-    expect trimmed(b"\n\n") == b""
 }

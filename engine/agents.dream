@@ -1,7 +1,6 @@
 use buffer.{RESIZABLE, SHARED, shared_buffer}
 use calls.call
 use compile.script_run
-use error_trace.{put_text, say}
 use layout.{ArrayBuffer, Gc, Object, SHARED_ARRAY_BUFFER, Text, Thrown}
 use native.{Member, arg, members, method}
 use platform.{clock_nanos, pages_map}
@@ -132,13 +131,12 @@ fn agent_run(mut vm: Vm, at: u64, n: usize) {
 }
 
 fn agent_send(mut vm: Vm, before: [u8], s: Gc<Text>) {
-    let mark = vm.scratch.open_surely()
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var bytes: Vec<u8> = []
-    say(mut bytes, before)
-    let _ = try put_text(mut vm, mut bytes, s)
-    let at = kept(bytes)
+    let old = vm.sink_surely()
+    defer vm.sink_close(old)
+    vm.say(before)
+    let _ = try vm.say_text(s)
+    let sink = vm.sink
+    let at = kept(sink.text(0))
     if at == 0 { return }
     let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
     block_lock(crowd)
@@ -164,12 +162,11 @@ fn agent_start(mut vm: Vm, this: Value, args: [Value]) -> Value
     if crowd == 0 || load<u64>(data +% COUNT) >= AGENTS {
         fail type_error(mut vm, "cannot start an agent")
     }
-    let mark = vm.scratch.open_surely()
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var bytes: Vec<u8> = []
-    put_text(mut vm, mut bytes, s)?
-    let text = kept(bytes)
+    let old = vm.sink_surely()
+    defer vm.sink_close(old)
+    vm.say_text(s)?
+    let sink = vm.sink
+    let text = kept(sink.text(0))
     if text == 0 { fail type_error(mut vm, "cannot start an agent") }
     count_change(data +% RUNNING, 1)
     block_lock(crowd)
@@ -177,7 +174,7 @@ fn agent_start(mut vm: Vm, this: Value, args: [Value]) -> Value
     let at = place_at(data, n)
     store<u64>(at, WANTED)
     store<u64>(at +% TEXT, text +% 16)
-    store<u64>(at +% LENGTH, bytes.len as u64)
+    store<u64>(at +% LENGTH, sink.len as u64)
     store<u64>(data +% COUNT, n +% 1)
     bell_ring(data)
     block_unlock(crowd)

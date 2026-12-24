@@ -3,7 +3,7 @@ use error_trace.{Place, Worded, error_new}
 use frame.{Regs, table_of}
 use key.Key
 use layout.{Gc, Link, Object, PROXY, Proxy, Text, Thrown}
-use message.{Message, add_callee, quiet_get}
+use message.{add_callee, add_value, fill, message_open, quiet_get}
 use shape.ACCESSOR
 use calls.op_unwind
 use step.{callee_of, jump, op, sync}
@@ -21,7 +21,18 @@ pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> T
     requires about.len <= 3
 {
     vm.exception = UNDEFINED
-    let made = raised(mut vm, proto, message, about) catch { _ => return Thrown {} }
+    let Ok(text) = try worded(mut vm, message, about) else { return Thrown {} }
+    raise_text(mut vm, proto, text)
+}
+
+@noinline
+fn raise_text(mut vm: Vm, proto: Link<Object>, text: Gc<Text>) -> Thrown {
+    let made = if proto.is_none() {
+        text.value()
+    } else {
+        let Ok(o) = try error_new(mut vm, proto, text.value()) else { return Thrown {} }
+        o.value()
+    }
     vm.exception = made
     Thrown {}
 }
@@ -41,23 +52,12 @@ fn worded(mut vm: Vm, message: str, about: [Value]) -> Gc<Text>
     if lasts && last.format == format && last.about == asked && last.text.get() is Some(text) {
         return text
     }
-    let mark = vm.scratch.open_surely()
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var m = Message.new()
-    m.fill(mut vm, message.bytes(), about)?
-    let text = text_of_bytes(mut vm, m.text())?
+    let old = message_open(mut vm)
+    defer vm.sink_close(old)
+    fill(mut vm, message.bytes(), about)?
+    let text = vm.sink_text(0)?
     if lasts { vm.errors.worded = Worded { format, about: asked, text: text.link() } }
     text
-}
-
-fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Value
-    fails Thrown
-    requires about.len <= 3
-{
-    let text = worded(mut vm, message, about)?
-    if proto.is_none() { return text.value() }
-    error_new(mut vm, proto, text.value())?.value()
 }
 
 @cold
@@ -118,31 +118,29 @@ pub fn op_throw_error() {
     jump! { op_unwind }
 }
 
-fn named_in_source(mut vm: Vm, mut m: Message) -> bool
-    needs Alloc
-{
+fn named_in_source(mut vm: Vm) -> bool {
     let code = callee_of(Regs { at: vm.base }).code
     let Some(source) = code.source.get() else { return false }
     let at = ((vm.pc.at -% code.ins().at) / 8) as u32 -% 1
     let pos = code_pos(code, at) as usize
     let text = source.told()
-    pos < text.len && add_callee(mut m, text, pos)
+    pos < text.len && add_callee(mut vm, text, pos)
 }
 
 @cold
-pub fn not_callable(mut vm: Vm, site: Ins, callee: Value, message: str) -> Thrown {
-    let mark = vm.scratch.open_surely()
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var m = Message.new()
-    if site.x() as u32 & NAMED_CALLEE != 0 && named_in_source(mut vm, mut m) {
-        let Ok(name) = try text_of_bytes(mut vm, m.text()) else { return Thrown {} }
-        return type_error(mut vm, message, name.value())
+pub fn not_callable(mut vm: Vm, site: Ins, callee: Value, message: str) -> Thrown
+    requires message.len > 0
+{
+    let old = message_open(mut vm)
+    defer vm.sink_close(old)
+    if site.x() as u32 & NAMED_CALLEE == 0 || !named_in_source(mut vm) {
+        vm.sink.len = 0
+        if try add_value(mut vm, callee, true) is Err(_) { return Thrown {} }
     }
-    var shown = Message.new()
-    if try shown.add_value(mut vm, callee, true) is Err(_) { return Thrown {} }
-    let Ok(name) = try text_of_bytes(mut vm, shown.text()) else { return Thrown {} }
-    type_error(mut vm, message, name.value())
+    vm.say(message.bytes()[1..])
+    let Ok(text) = try vm.sink_text(0) else { return Thrown {} }
+    let proto = vm.protos.type_error
+    raise_text(mut vm, proto, text)
 }
 
 @cold

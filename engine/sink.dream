@@ -1,0 +1,146 @@
+use chars.Chars
+use layout.{Gc, Text, Thrown}
+use scratch.{Mark, PLACE, scratch_open}
+use string.text_of_bytes
+use vm.{Vm, vm_new}
+
+const SMALL: usize = 0x1000
+
+pub struct Sink {
+    page: Mark = Mark.none()
+    pub len: usize = 0
+    pub most: usize = 0
+}
+
+impl Sink {
+    pub fn text(self, from: usize) -> [u8] {
+        let to = min(self.len, PLACE)
+        self.page.bytes(min(from, to), to)
+    }
+}
+
+impl Vm {
+    @noinline
+    pub fn sink_on(mut self, page: Mark) -> Sink {
+        let old = self.sink
+        self.sink = Sink { page, most: PLACE }
+        old
+    }
+    @noinline
+    pub fn sink_open(mut self) -> Sink
+        fails Thrown
+    {
+        let page = scratch_open(mut self)?
+        self.sink_on(page)
+    }
+    @noinline
+    pub fn sink_surely(mut self) -> Sink {
+        let page = self.scratch.open_surely()
+        self.sink_on(page)
+    }
+    @noinline
+    pub fn sink_close(mut self, old: Sink) {
+        self.scratch.close(self.sink.len > SMALL)
+        self.sink = old
+    }
+    @noinline
+    pub fn say(mut self, text: [u8]) {
+        let (at, most) = (self.sink.len, min(self.sink.most, PLACE))
+        if at > most || text.len > most - at { return self.say_part(text, most -| at) }
+        self.sink.page.place()[at..at + text.len].copy_from(text)
+        self.sink.len = at + text.len
+    }
+    @cold
+    @noinline
+    fn say_part(mut self, text: [u8], room: usize) {
+        var n = min(room, text.len)
+        while n > 0 && n < text.len && text[n] & 0xc0 == 0x80
+            invariant n <= text.len
+            decreases n
+        {
+            n -= 1
+        }
+        if n < text.len { self.say(text[..n]) }
+    }
+    @noinline
+    pub fn say_text(mut self, s: Gc<Text>, units: usize = PLACE) -> bool
+        fails Thrown
+    {
+        let all = self.chars(s)?
+        var n = min(all.len(), units)
+        if n > 0 && n < all.len() && all.at_or(n - 1) & 0xfc00 == 0xd800 { n -= 1 }
+        self.say_chars(all.sub(0, n)) && n < all.len()
+    }
+    @noinline
+    pub fn say_chars(mut self, text: Chars) -> bool {
+        let (at, most, bytes) = (self.sink.len, min(self.sink.most, PLACE), text.utf8_len())
+        if at > most || bytes > most - at { return false }
+        text.utf8_into(mut self.sink.page.place()[at..at + bytes])
+        self.sink.len = at + bytes
+        true
+    }
+    @noinline
+    pub fn say_count(mut self, n: u64) {
+        var digits = [0u8; 20]
+        var (at, left) = (20usize, n)
+        loop
+            invariant at <= 20
+            decreases at
+        {
+            if at == 0 { break }
+            at -= 1
+            digits[at] = b'0' + (left % 10) as u8
+            left /= 10
+            if left == 0 { break }
+        }
+        self.say(digits[at..])
+    }
+    @noinline
+    pub fn say_less(mut self, from: usize, to: usize) {
+        let len = min(self.sink.len, PLACE)
+        if from > to || to > len { return }
+        self.sink.page.place()[from..len].copy_within(to - from, len - to, 0)
+        self.sink.len = from + (len - to)
+    }
+    @noinline
+    pub fn sink_text(mut self, from: usize) -> Gc<Text>
+        fails Thrown
+    {
+        let sink = self.sink
+        text_of_bytes(mut self, sink.text(from))?
+    }
+}
+
+test "what is said is kept up to the end of a sign"(text: [u8], cuts: [u8; 4], most: u8) {
+    var vm = vm_new() else { return }
+    let old = vm.sink_open() catch { _ => return }
+    vm.sink.most = most as usize
+    var from = 0usize
+    for cut in cuts {
+        let to = min(from + cut as usize, text.len)
+        vm.say(text[from..to])
+        from = to
+    }
+    let all = text[..from]
+    let sink = vm.sink
+    let told = sink.text(0)
+    expect told.len <= most as usize
+    if all.len <= most as usize { expect told == all }
+    vm.sink_close(old)
+}
+
+test "a part is taken out"(text: [u8], from: u8, to: u8) {
+    var vm = vm_new() else { return }
+    let old = vm.sink_open() catch { _ => return }
+    vm.say(text)
+    let (a, b) = (min(from as usize, text.len), min(to as usize, text.len))
+    vm.say_less(a, b)
+    let sink = vm.sink
+    if a <= b {
+        expect sink.text(0).len == text.len - (b - a) && sink.text(a) == text[b..]
+        expect sink.text(0)[..a] == text[..a]
+    } else {
+        expect sink.text(0) == text
+    }
+    vm.sink_close(old)
+}

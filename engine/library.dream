@@ -659,13 +659,12 @@ fn shown(mut vm: Vm, value: u64, size: usize) -> Value
     }
     limits_loosen(mut vm)
     defer limits_restore(mut vm)
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var out: Vec<u8> = []
-    inspect(mut vm, mut out, v)?
-    let cell = bytes_kept(mut vm, out)?
-    size_put(size, out.len)
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    inspect(mut vm, v)?
+    let sink = vm.sink
+    let cell = bytes_kept(mut vm, sink.text(0))?
+    size_put(size, sink.len)
     cell.value()
 }
 

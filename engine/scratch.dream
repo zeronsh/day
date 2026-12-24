@@ -3,7 +3,7 @@
 use calls.too_deep
 use layout.Thrown
 use platform.{pages_clear, pages_reserve, pages_unmap}
-use std.intrinsics.{int_to_ptr, mut_slice_from_raw}
+use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_from_raw}
 use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
@@ -22,6 +22,12 @@ impl Mark {
     pub fn none() -> Mark { Mark { at: 0 } }
     pub fn start(self) -> usize { self.at }
     pub fn place(self) -> mut [u8; PLACE] { int_to_ptr<[u8; PLACE]>(self.at).place() }
+    pub fn bytes(self, from: usize, to: usize) -> [u8]
+        requires from <= to && to <= PLACE
+        ensures result.len == to - from
+    {
+        slice_from_raw(int_to_ptr<u8>(self.at + from), to - from)
+    }
     @inline
     pub fn words(self, at: usize, n: usize) -> mut [u64]
         requires at <= PLACE / 8 && n <= PLACE / 8 - at

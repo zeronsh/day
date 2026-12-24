@@ -4,10 +4,9 @@ use throw.type_error
 use compile.script_run
 use compile
 use calls.call
-use error_trace.{put_count, put_text, say}
 use function.closure_new
 use gc.collect
-use layout.{ARRAY_BUFFER, ArrayBuffer, Code, Gc, Object, Thrown}
+use layout.{ARRAY_BUFFER, ArrayBuffer, Code, Gc, Object, Text, Thrown}
 use message.quiet_get
 use native
 use module.{Module, module_evaluate, module_link, module_load, module_named}
@@ -15,7 +14,6 @@ use module_files.{FILES, module_finish}
 use native.{Member, arg, members, method}
 use parser.Options
 use realm.realm_open
-use scratch.scratch_open
 use shape.{HIDDEN, PLAIN}
 use system.{Ended, INPUT, OUTPUT, file_read, isolated, leave, put_out, take_in}
 use timers.{TIMERS, events_run, jobs_drain}
@@ -38,12 +36,11 @@ fn eval_script(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let text = vm.to_text(arg(args, 0))?
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var source: Vec<u8> = []
-    put_text(mut vm, mut source, text)?
-    script_run(mut vm, b"evalScript", source)?
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    vm.say_text(text)?
+    let sink = vm.sink
+    script_run(mut vm, b"evalScript", sink.text(0))?
 }
 
 fn detach_array_buffer(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -86,51 +83,56 @@ fn host_open(mut vm: Vm)
     agent_open(mut vm, host)?
 }
 
-fn told(mut vm: Vm, phase: [u8], name: [u8], message: [u8]) -> bool {
-    let mark = vm.scratch.open_surely()
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var line: Vec<u8> = []
-    for part in [FAILED, phase, b"\t", name, b"\t", message] { say(mut line, part) }
-    for i in 0..line.len { if line[i] == b'\n' { line[i] = b' ' } }
-    say(mut line, b"\n")
-    put_out(OUTPUT, line)
+fn say_line(mut vm: Vm, s: Gc<Text>) {
+    let from = vm.sink.len
+    let _ = try vm.say_text(s)
+    let sink = vm.sink
+    for part in sink.text(from).split(b'\n') { vm.say(part); vm.say(b" ") }
+    vm.say_less(from, sink.len)
+    vm.sink.len -|= 1
+}
+
+fn told(mut vm: Vm, message: [u8]) -> bool {
+    vm.say(message)
+    vm.say(b"\n")
+    let sink = vm.sink
+    put_out(OUTPUT, sink.text(0))
     false
 }
 
 fn told_thrown(mut vm: Vm, phase: [u8]) -> bool {
-    let mark = vm.scratch.open_surely()
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    let old = vm.sink_surely()
+    defer vm.sink_close(old)
     let thrown = vm.exception
     vm.exception = EMPTY
-    var name: Vec<u8> = []
-    var message: Vec<u8> = []
+    for part in [FAILED, phase, b"\t"] { vm.say(part) }
     if thrown.object() is Some(o) {
         let (constructor, name_key) = (vm.names.constructor, vm.names.name)
         if quiet_get(mut vm, o, constructor).object() is Some(f) {
             if quiet_get(mut vm, f, name_key).string() is Some(s) {
-                let _ = try put_text(mut vm, mut name, s)
+                say_line(mut vm, s)
             }
         }
     }
-    match try vm.to_text(thrown) {
-        Ok(text) => { let _ = try put_text(mut vm, mut message, text) }
-        Err(_) => say(mut message, b"unprintable exception")
-    }
-    told(mut vm, phase, name, message)
+    vm.say(b"\t")
+    let Ok(text) = try vm.to_text(thrown) else { return told(mut vm, b"unprintable exception") }
+    say_line(mut vm, text)
+    told(mut vm, b"")
 }
 
 fn file_run(mut vm: Vm, path: [u8], before: [u8], may_be_crowd: bool) -> bool {
     let mark = vm.scratch.open_surely()
     defer vm.scratch.close(false)
     provide Alloc = Fixed { buffer: mut mark.place() }
+    let old = vm.sink_surely()
+    defer vm.sink_close(old)
     let Some(text) = file_read(path) else {
-        return told(mut vm, b"host", b"", b"cannot read file")
+        return told(mut vm, b"\x1fhost\t\tcannot read file")
     }
-    var source: Vec<u8> = []
-    say(mut source, before)
-    say(mut source, text)
+    vm.say(before)
+    vm.say(text)
+    let sink = vm.sink
+    let source = sink.text(0)
     if may_be_crowd && names_agent(text) {
         return crowd_around(mut vm, |mut vm| text_run(mut vm, path, source), vm_of_agent, leave)
     }
@@ -224,7 +226,7 @@ pub fn test262_serve(paths: [str]) {
     let mark = vm.scratch.open_surely()
     provide Alloc = Fixed { buffer: mut mark.place() }
     var line: Vec<u8> = []
-    var answer: Vec<u8> = []
+    vm.sink_surely()
     var chunk = [0u8; CHUNK]
     loop {
         let n = take_in(INPUT, mut chunk) else { 0 }
@@ -236,12 +238,11 @@ pub fn test262_serve(paths: [str]) {
                 Exit(code) => (b"exit ", code)
                 Signal(code) => (b"signal ", code)
             }
-            say(mut answer, ENDED)
-            say(mut answer, word)
-            put_count(mut answer, code as u64)
-            say(mut answer, b"\n")
-            put_out(OUTPUT, answer)
-            answer.clear()
+            vm.sink.len = 0
+            vm.say(ENDED)
+            vm.say(word)
+            vm.say_count(code as u64)
+            told(mut vm, b"")
             line.clear()
         }
     }

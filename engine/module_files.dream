@@ -1,19 +1,17 @@
 use scratch.scratch_open
 use compile.bytes_of
-use error_trace.say
 use image.is_image
 use layout.{Gc, Link, Object, Promise, Source, Text, Thrown}
 use load.load_image
 use module.{Host, Loaded, module_main, module_of}
 use promise.{FULFILLED, REJECTED}
-use std.alloc.Arena
 use string.text_of_bytes
 use system.{file_read, folder}
 use throw.type_error
 use timers.events_run
 use trace_lines.source_new
 use value.Value
-use vm.Vm
+use vm.{Vm, vm_new}
 
 const FILE_URL: [u8] = b"file://"
 const HEX: [u8] = b"0123456789ABCDEF"
@@ -35,9 +33,7 @@ fn after_folder(path: [u8]) -> usize
 }
 
 @noinline
-fn walk(mut out: Vec<u8>, path: [u8])
-    needs Alloc
-{
+fn walk(mut vm: Vm, start: usize, path: [u8]) {
     var from = 0usize
     for i in 0..=path.len
         invariant from <= i
@@ -47,35 +43,28 @@ fn walk(mut out: Vec<u8>, path: [u8])
         from = i + 1
         if part.len == 0 || part == b"." { continue }
         if part == b".." {
-            out.truncate(after_folder(out) -| 1)
+            let sink = vm.sink
+            vm.sink.len = start +| (after_folder(sink.text(start)) -| 1)
             continue
         }
-        say(mut out, b"/")
-        say(mut out, part)
+        vm.say(b"/")
+        vm.say(part)
     }
 }
 
-fn closed(mut out: Vec<u8>)
-    needs Alloc
-{
-    if out.len == 0 { say(mut out, b"/") }
-}
+fn close(mut vm: Vm, start: usize) { if vm.sink.len <= start { vm.say(b"/") } }
 
 fn is_plain(c: u8) -> bool {
     let low = c | 32
     low >= b'a' && low <= b'z' || c >= b'0' && c <= b'9' || PLAIN.contains(c)
 }
 
-pub fn encoded(path: [u8]) -> Vec<u8>
-    needs Alloc
-{
-    var out: Vec<u8> = []
+fn say_encoded(mut vm: Vm, path: [u8]) {
     for i in 0..path.len {
         let c = path[i]
         let told = [b'%', HEX[(c / 16) as usize], HEX[(c % 16) as usize]]
-        say(mut out, if is_plain(c) { path[i..i + 1] } else { told[..] })
+        vm.say(if is_plain(c) { path[i..i + 1] } else { told[..] })
     }
-    out
 }
 
 fn digit(c: u8) -> u8? {
@@ -90,19 +79,14 @@ fn byte_at(url: [u8], i: usize) -> u8? {
     Some(high *% 16 +% low)
 }
 
-@noinline
-pub fn decoded(url: [u8]) -> Vec<u8>
-    needs Alloc
-{
-    var out: Vec<u8> = []
+fn say_decoded(mut vm: Vm, url: [u8]) {
     var i = 0usize
     while i < url.len {
         let found = byte_at(url, i)
         let b = [found else { url[i] }]
-        say(mut out, b)
+        vm.say(b)
         i += if found is Some(_) { 3 } else { 1 }
     }
-    out
 }
 
 fn is_rooted(path: [u8]) -> bool { path.len > 0 && path[0] == b'/' }
@@ -113,34 +97,41 @@ fn is_relative(path: [u8]) -> bool {
     (n == 1 || n == 2) && (n == path.len || path[n] == b'/')
 }
 
-pub fn joined(specifier: [u8], referrer: [u8], here: [u8]) -> Vec<u8>?
-    needs Alloc
-{
-    let held = if specifier.starts_with(FILE_URL) { decoded(specifier[FILE_URL.len..]) } else { [] }
-    let wanted = if specifier.starts_with(FILE_URL) { held[..] } else { specifier }
-    var out: Vec<u8> = []
+fn joined(mut vm: Vm, specifier: [u8], referrer: [u8], here: [u8]) -> usize? {
+    let held = vm.sink.len
+    let is_url = specifier.starts_with(FILE_URL)
+    if is_url { say_decoded(mut vm, specifier[FILE_URL.len..]) }
+    let told = vm.sink
+    let wanted = if is_url { told.text(held) } else { specifier }
+    let start = vm.sink.len
     if !is_rooted(wanted) {
         if referrer.len != 0 && !is_relative(wanted) { return None }
         if !is_rooted(referrer) {
             if here.len == 0 { return None }
-            walk(mut out, here)
+            walk(mut vm, start, here)
         }
-        walk(mut out, referrer[..after_folder(referrer)])
+        walk(mut vm, start, referrer[..after_folder(referrer)])
     }
-    walk(mut out, wanted)
-    closed(mut out)
-    Some(move out)
+    walk(mut vm, start, wanted)
+    close(mut vm, start)
+    Some(start)
 }
 
 fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    let (wanted, from) = (bytes_of(mut vm, specifier)?, bytes_of(mut vm, referrer)?)
-    let Some(path) = joined(wanted, from, folder()) else { return Link.none() }
-    text_of_bytes(mut vm, path)?.link()
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    vm.say_text(specifier)?
+    let wanted = vm.sink
+    vm.say_text(referrer)?
+    let from = vm.sink
+    var here = [0u8; 4096]
+    let n = folder(mut here)
+    let Some(start) = joined(mut vm, wanted.text(0), from.text(wanted.len), here[..n]) else {
+        return Link.none()
+    }
+    vm.sink_text(start)?.link()
 }
 
 fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
@@ -172,13 +163,15 @@ fn put(mut vm: Vm, o: Gc<Object>, name: [u8], text: [u8])
 fn tell(mut vm: Vm, name: Gc<Text>, meta: Gc<Object>)
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    let path = bytes_of(mut vm, name)?
-    var url = FILE_URL.to_vec()
-    url.extend(encoded(path))
-    put(mut vm, meta, b"url", url)?
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    vm.say_text(name)?
+    let sink = vm.sink
+    let path = sink.text(0)
+    vm.say(FILE_URL)
+    say_encoded(mut vm, path)
+    let whole = vm.sink
+    put(mut vm, meta, b"url", whole.text(path.len))?
     put(mut vm, meta, b"filename", path)?
     put(mut vm, meta, b"dirname", path[..max(after_folder(path) -| 1, min(path.len, 1))])?
 }
@@ -207,33 +200,39 @@ pub fn module_file_run(mut vm: Vm, path: [u8], reports: bool)
 }
 
 test "a path that was encoded comes back"(path: [u8]) {
-    provide Alloc = Arena(1.kib())
-    expect decoded(encoded(path))[..] == path
-}
-
-fn cleaned(path: [u8]) -> Vec<u8>
-    needs Alloc
-{
-    var out: Vec<u8> = []
-    walk(mut out, path)
-    closed(mut out)
-    out
+    var vm = vm_new() else { return }
+    let old = vm.sink_open() catch { _ => return }
+    say_encoded(mut vm, path)
+    let sink = vm.sink
+    say_decoded(mut vm, sink.text(0))
+    let whole = vm.sink
+    expect whole.text(sink.len) == path
+    vm.sink_close(old)
 }
 
 test "a clean path stays clean"(path: [u8]) {
-    provide Alloc = Arena(1.kib())
-    let once = cleaned(path)
-    expect cleaned(once)[..] == once[..]
+    var vm = vm_new() else { return }
+    let old = vm.sink_open() catch { _ => return }
+    walk(mut vm, 0, path)
+    close(mut vm, 0)
+    let sink = vm.sink
+    let once = sink.text(0)
+    walk(mut vm, once.len, once)
+    close(mut vm, once.len)
+    let whole = vm.sink
+    expect whole.text(once.len) == once
     var last = 0u8
     for b in once {
         expect b != b'/' || last != b'/'
         last = b
     }
     expect once.starts_with(b"/")
+    vm.sink_close(old)
 }
 
 test "paths are taken from the folder of the referrer" {
-    provide Alloc = Arena(1.kib())
+    var vm = vm_new() else { return }
+    let old = vm.sink_open() catch { _ => return }
     let cases: [([u8], [u8], [u8]); 9] = [
         (b"./b.mjs", b"/x/a.mjs", b"/x/b.mjs"),
         (b"../b.mjs", b"/x/y/a.mjs", b"/x/b.mjs"),
@@ -246,8 +245,10 @@ test "paths are taken from the folder of the referrer" {
         (b"..", b"/x/y/a.mjs", b"/x")
     ]
     for (wanted, from, path) in cases {
-        let Some(found) = joined(wanted, from, b"/home") else { panic("no path") }
-        expect found[..] == path
+        let Some(start) = joined(mut vm, wanted, from, b"/home") else { panic("no path") }
+        let sink = vm.sink
+        expect sink.text(start) == path
     }
-    expect joined(b"bare", b"/x/a.mjs", b"/home") is None
+    expect joined(mut vm, b"bare", b"/x/a.mjs", b"/home") is None
+    vm.sink_close(old)
 }

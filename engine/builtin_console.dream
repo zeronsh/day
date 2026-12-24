@@ -1,17 +1,12 @@
 use builtin_json.json_stringify
-use scratch.scratch_open
 use builtin_number.{parse_float, parse_int}
-use error_trace.put_text
-use message.Message
-use bigint.bigint_text
-use layout.{Gc, Text, Thrown}
+use inspect.inspect
+use layout.Thrown
 use native.{Member, method}
 use platform.clock_nanos
 use system.{ERRORS, OUTPUT, put_out}
 use value.{UNDEFINED, Value}
 use vm.Vm
-
-pub type Show = static fn(mut Vm, Value) -> Gc<Text> fails Thrown
 
 pub const CONSOLE: [Member; 6] = [
     method("log", 0, console_log),
@@ -48,96 +43,66 @@ fn console_error(mut vm: Vm, this: Value, args: [Value]) -> Value
     console_write(mut vm, ERRORS, true, args)?
 }
 
-const SMALL: usize = 0x1000
-
 fn console_write(mut vm: Vm, file: usize, formats: bool, args: [Value]) -> Value
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    var wide = true
-    defer vm.scratch.close(wide)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var out: Vec<u8> = []
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
     var used = 0usize
-    if formats && args.len > 1 && args[0].is_string() {
-        used = put_formatted(mut vm, mut out, args)?
-    }
+    if formats && args.len > 1 && args[0].is_string() { used = say_formatted(mut vm, args)? }
     for i in used..args.len {
-        if i > 0 { out.push(b' ') }
-        put_shown(mut vm, mut out, args[i])?
+        if i > 0 { vm.say(b" ") }
+        say_shown(mut vm, args[i])?
     }
-    out.push(b'\n')
+    vm.say(b"\n")
+    let sink = vm.sink
     match vm.embed.told {
-        Some(told) => told(mut vm, file == ERRORS, out)
-        None => put_out(file, out)
+        Some(told) => told(mut vm, file == ERRORS, sink.text(0))
+        None => put_out(file, sink.text(0))
     }
-    wide = out.len > SMALL
     UNDEFINED
 }
 
-fn put_shown(mut vm: Vm, mut out: Vec<u8>, v: Value)
-    needs Alloc
+fn say_shown(mut vm: Vm, v: Value)
     fails Thrown
 {
-    if v.string() is Some(s) { return put_text(mut vm, mut out, s)? }
-    put_described(mut vm, mut out, v)?
+    if v.string() is Some(s) { vm.say_text(s)? } else { inspect(mut vm, v)? }
 }
 
-fn put_described(mut vm: Vm, mut out: Vec<u8>, v: Value)
-    needs Alloc
-    fails Thrown
-{
-    if !v.is_number() && vm.shows is Some(show) {
-        let text = show(mut vm, v)?
-        return put_text(mut vm, mut out, text)?
-    }
-    if v == Value.number(-0.0) { out.extend(b"-0"); return }
-    if v.is_bigint() {
-        let text = bigint_text(mut vm, v)?
-        put_text(mut vm, mut out, text)?
-        out.push(b'n')
-        return
-    }
-    var told = Message.new()
-    told.add_value(mut vm, v, false)?
-    out.extend(told.text())
-}
-
-fn put_formatted(mut vm: Vm, mut out: Vec<u8>, args: [Value]) -> usize
-    needs Alloc
+fn say_formatted(mut vm: Vm, args: [Value]) -> usize
     fails Thrown
     requires args.len > 0
     ensures result <= args.len
 {
     let Some(s) = args[0].string() else { return 0 }
-    var format: Vec<u8> = []
-    put_text(mut vm, mut format, s)?
+    let format = vm.chars(s)?
     var (used, start, i) = (1usize, 0usize, 0usize)
-    while i + 1 < format.len
-        invariant start <= i && start <= format.len && used >= 1 && used <= args.len
-        decreases format.len - i
+    while i + 1 < format.len()
+        invariant used >= 1 && used <= args.len
+        decreases format.len() - i
     {
-        let what = format[i + 1]
-        if format[i] != b'%' || what != b'%' && (used == args.len || !b"sdifjoOc".contains(what)) {
+        let what = format.at_or(i + 1)
+        if format.at_or(i) != b'%' as u16 ||
+            what != b'%' as u16 && (used == args.len || what > 127 || !b"sdifjoOc".contains(what as u8))
+        {
             i += 1
             continue
         }
-        out.extend(format[start..i])
+        vm.say_chars(format.sub(min(start, i), i))
         i += 2
         start = i
-        if what == b'%' { out.push(b'%'); continue }
+        if what == b'%' as u16 { vm.say(b"%"); continue }
         if used < args.len {
-            put_specified(mut vm, mut out, what, args[used])?
+            say_specified(mut vm, what as u8, args[used])?
             used += 1
         }
     }
-    out.extend(format[start..])
+    vm.say_chars(format.sub(min(start, format.len()), format.len()))
     used
 }
 
 @noinline
-fn put_specified(mut vm: Vm, mut out: Vec<u8>, what: u8, given: Value)
-    needs Alloc
+fn say_specified(mut vm: Vm, what: u8, given: Value)
     fails Thrown
 {
     var v = given
@@ -145,7 +110,7 @@ fn put_specified(mut vm: Vm, mut out: Vec<u8>, what: u8, given: Value)
     match what {
         b'c' => return
         b'j' => v = json_stringify(mut vm, UNDEFINED, [v])?
-        b'o' | b'O' => return put_described(mut vm, mut out, v)?
+        b'o' | b'O' => return inspect(mut vm, v)?
         b's' => {
             if v.is_object() {
                 let key = vm.names.toString
@@ -170,5 +135,5 @@ fn put_specified(mut vm: Vm, mut out: Vec<u8>, what: u8, given: Value)
         b'f' => v = if v.is_symbol() { unknown } else { parse_float(mut vm, UNDEFINED, [v])? }
         _ => {}
     }
-    put_shown(mut vm, mut out, v)?
+    say_shown(mut vm, v)?
 }

@@ -2,13 +2,12 @@ use compile
 use gc.limit_set
 use image.is_image
 use calls.call
-use error_trace.say
 use function.closure_new
 use image_write.Keep
 use scratch.scratch_open
 use trace_lines.source_new
 use here.here
-use inspect.{inspect, shown_text}
+use inspect.inspect
 use layout.{Code, Gc, Source, Thrown}
 use module.{module_import, module_of}
 use module_files.{FILES, module_file_run, module_finish}
@@ -130,14 +129,12 @@ fn image_made(mut vm: Vm, w: Wishes, path: [u8]) {
 
 fn uncaught(mut vm: Vm) {
     let thrown = vm.exception
-    let Some(mark) = vm.scratch.open() else { return leave(1) }
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    var out: Vec<u8> = []
-    say(mut out, b"Uncaught ")
-    let _ = try inspect(mut vm, mut out, thrown)
-    say(mut out, b"\n")
-    put_out(ERRORS, out)
+    vm.sink_surely()
+    vm.say(b"Uncaught ")
+    let _ = try inspect(mut vm, thrown)
+    vm.say(b"\n")
+    let sink = vm.sink
+    put_out(ERRORS, sink.text(0))
     leave(1)
 }
 
@@ -158,7 +155,6 @@ pub fn program(args: [str]) {
 
 @noinline
 fn begin(mut vm: Vm, w: Wishes, path: [u8]) {
-    vm.shows = Some(shown_text)
     if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
     if try realm_open(mut vm, TIMERS) is Err(_) { return uncaught(mut vm) }
     if w.saves { return image_made(mut vm, w, path) }
