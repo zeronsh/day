@@ -633,7 +633,7 @@ pub fn test_jump<const T: usize>() {
             if T == IF_FALSE { leap! {} }
             go! {}
         }
-        if v.bits >= t {
+        if v.bits & m != 0 && v.bits >= t {
             if (low(v) != 0) == (T == IF_TRUE) { leap! {} }
             go! {}
         }
@@ -663,22 +663,34 @@ pub const IS_SYMBOL: u16 = 5
 pub const IS_BIGINT: u16 = 6
 pub const IS_FUNCTION: u16 = 7
 
-@inline
-pub fn type_code(v: Value, t: u64, m: u64) -> u16 {
-    if v.bits & t != 0 { return IS_NUMBER }
-    if v.bits & m == 0 {
-        let cell = box_at(v).cell
-        if cell.kind >= OBJECT {
-            return if cell.flags & CALLABLE != 0 { IS_FUNCTION } else { IS_OBJECT }
+pub macro type_code(v: Tokens) -> Code {
+    quote {
+        if likely($v.bits & $(Code.ident("m")) == 0) {
+            let cell = box_at($v).cell
+            if cell.kind < OBJECT {
+                IS_STRING + (cell.kind -% STRING) as u16
+            } else if cell.flags & CALLABLE != 0 {
+                IS_FUNCTION
+            } else {
+                IS_OBJECT
+            }
+        } else if $v.bits & $(Code.ident("t")) != 0 {
+            IS_NUMBER
+        } else if $v == UNDEFINED {
+            IS_UNDEFINED
+        } else if $v == NULL {
+            IS_OBJECT
+        } else {
+            IS_BOOLEAN
         }
-        return IS_STRING + (cell.kind - STRING) as u16
     }
-    if v == UNDEFINED { IS_UNDEFINED } else if v == NULL { IS_OBJECT } else { IS_BOOLEAN }
 }
 
 @op
 pub fn typeof_jump<const NEGATED: bool>() {
-    if (type_code(r.get(pc.first(i)), t, m) == pc.second(i)) != NEGATED {
+    let v = r.get(pc.first(i))
+    let code = type_code! { v }
+    if (code == pc.second(i)) != NEGATED {
         let pc = pc.jump(i.far_c())
         go! {}
     }

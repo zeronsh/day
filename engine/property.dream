@@ -546,10 +546,14 @@ fn op_get_prop_mega_miss() {
                 let pc = f.code.start
                 go! {}
             }
-        } else if mega_find(vm, v, key) is Some(slot) {
-            r.set(i.target(), slot.get())
-            let pc = pc.on(2)
-            go! {}
+        } else {
+            let own = e.epoch == OWN
+            if own || e.epoch == vm.proto_epoch {
+                let slot = if own { at_offset(Gc.at(v.bits), e.at as i64) } else { Slot { at: e.at } }
+                r.set(i.target(), slot.get())
+                let pc = pc.on(2)
+                go! {}
+            }
         }
     }
     if key == vm.names.length && length_in(v, t, m) is Some(n) {

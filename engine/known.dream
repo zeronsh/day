@@ -322,6 +322,14 @@ pub const WORDS: [str; KNOWN] = [
     "Symbol.asyncDispose"
 ]
 
+comptime fn named(name: str) -> usize {
+    var at = 0
+    while WORDS[at] != name { at += 1 }
+    at
+}
+
+const TYPES: usize = named("undefined")
+
 pub const ALL_THERE: bool = size_of<Known>() == KNOWN * 8
 
 impl Known {
@@ -329,9 +337,16 @@ impl Known {
     pub fn all(self) -> [Key] from self {
         items_at<Key>(place_of(self), KNOWN)
     }
+    @inline
+    pub fn type_name(self, code: u16) -> Key { self.all()[TYPES + code as usize % 8] }
     pub fn put(mut self, i: usize, key: Key)
         requires i < KNOWN
     {
         store_nth(place_of_mut(mut self), i as u64, key)
     }
+}
+
+test "names of types lie side by side" {
+    let names = ["undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"]
+    for i in 0..names.len { expect WORDS[TYPES + i] == names[i] }
 }
