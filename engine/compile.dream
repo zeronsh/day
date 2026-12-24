@@ -21,6 +21,7 @@ use string.text_of_bytes
 use throw.syntax_error
 use trace_lines.{line_of, source_new}
 use bytecode.Op
+use builder.Builder
 use calls.op_call_slow
 use gc.{barrier_cell, claim}
 use quick.EVAL
@@ -465,20 +466,25 @@ fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -
     defer vm.scratch.close(wide)
     provide Alloc = Fixed { buffer: mut mark.place() }
     let mode = generator as usize + is_async as usize * 2
-    var text = PREFIXES[mode].bytes().to_vec()
-    let n = args.len -| 1
+    var out = Builder {}
+    out.bytes(mut vm, PREFIXES[mode].bytes())?
+    var params_end = 0u32
+    let n = max(args.len, 1)
     for i in 0..n {
-        if i > 0 { text.push(b',') }
-        let part = vm.to_text(args[i])?
-        text.extend(bytes_of(mut vm, part)?)
+        if i + 1 == n {
+            params_end = out.said().utf8_len() as u32 +% 1
+            out.bytes(mut vm, b"\n) {\n")?
+        } else if i > 0 {
+            out.bytes(mut vm, b",")?
+        }
+        if i < args.len {
+            let part = vm.to_text(args[i])?
+            out.text(mut vm, part)?
+        }
     }
-    let params_end = text.len as u32 + 1
-    text.extend(b"\n) {\n")
-    if args.len > 0 {
-        let body = vm.to_text(args[args.len - 1])?
-        text.extend(bytes_of(mut vm, body)?)
-    }
-    text.extend(b"\n}")
+    out.bytes(mut vm, b"\n}")?
+    let whole = out.finish(mut vm)?
+    let text = bytes_of(mut vm, whole)?
     let source = source_new(mut vm, b"anonymous", text, [])?
     refer(vm, source)
     wide = source.bytes > SMALL

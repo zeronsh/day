@@ -1,14 +1,14 @@
 use calls.{
-    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_native, op_call_slow, op_unwind,
-    stack_low
+    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_native, op_call_slow, stack_low
 }
 use frame.{Pc, Regs}
 use function.bound_args
 use layout.{
     ARRAY, BOUND_FUNCTION, Bound, Cell, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction,
-    OBJECT, Object, SLOW_ELEMENTS
+    OBJECT, Object, SLOW_ELEMENTS, Thrown
 }
-use step.{callee_of, go, jump, op, sync}
+use step
+use step.{callee_of, go, jump, op, slow_past}
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.Vm
 
@@ -105,26 +105,13 @@ fn op_forward() {
 @op
 @noinline
 fn op_forward_other() {
-    let f = r.above(i.b() as u64 + 4)
-    let (target, to, argc) = (f.get(0), f.above(1), vm.argc)
-    let native: Gc<NativeFunction> = Gc.at(target.bits)
-    vm.pc = pc
-    vm.base = r.at
+    slow_past! { 1, passed_on(mut vm, r.above(i.b() as u64 + 4)) }
+}
+
+fn passed_on(mut vm: Vm, f: Regs) -> Value
+    fails Thrown
+{
+    let (to, argc) = (f.above(1), vm.argc)
     vm.top = to.above(1 + argc).at
-    let acc = 0.0
-    let done = if native.object.cell.kind == NATIVE_FUNCTION {
-        vm.callee = native.link()
-        let run = native.call
-        try run(mut vm, to.get(0), to.above(1).values(argc))
-    } else {
-        try call(mut vm, target, to.get(0), to.above(1).values(argc))
-    }
-    match done {
-        Ok(v) => {
-            r.set(i.a(), v)
-            let pc = pc.on(1)
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
+    call(mut vm, f.get(0), to.get(0), to.above(1).values(argc))?
 }

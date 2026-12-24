@@ -147,9 +147,14 @@ impl Vm {
     @inline
     pub fn object_changed(mut self, o: Gc<Object>) {
         if unlikely(o.has(PROTO_CACHED)) {
-            if self.proto_epoch < EPOCH_SPENT { self.proto_epoch += 1 }
-            o.unmark(PROTO_CACHED)
+            self.chain_changed(o)
         }
+    }
+    @cold
+    @noinline
+    fn chain_changed(mut self, o: Gc<Object>) {
+        if self.proto_epoch < EPOCH_SPENT { self.proto_epoch += 1 }
+        o.unmark(PROTO_CACHED)
     }
     @inline
     pub fn set_shape(mut self, o: Gc<Object>, s: Gc<Shape>) {

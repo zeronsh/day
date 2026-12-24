@@ -97,13 +97,14 @@ fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], f
     var s = vm.shape_of(to)
     let room = if fresh { s.cell.aux as u32 } else { 0 }
     var n = s.slots
+    var whole = true
     for e in vm.shape_of(from).entries() {
         if e.key == 0 || e.attrs & ENUMERABLE == 0 { continue }
         let key = Key { bits: e.key }
         if left_out.len > 0 && is_left_out(left_out, key) { continue }
         if e.attrs & ACCESSOR != 0 {
-            if fresh { vm.set_shape(to, s) }
-            return false
+            whole = false
+            break
         }
         let v = from.slot(e.slot).get()
         if n < room && vm.child_of(s, key, PLAIN) is Some(next) {
@@ -112,17 +113,13 @@ fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], f
             n += 1
             continue
         }
-        if !fresh {
-            vm.create_data(to, key, v)?
-            continue
-        }
         vm.set_shape(to, s)
-        vm.slot_add(to, key, v, PLAIN)?
+        if fresh { vm.slot_add(to, key, v, PLAIN)? } else { vm.create_data(to, key, v)? }
         s = vm.shape_of(to)
         n = s.slots
     }
-    if fresh { vm.set_shape(to, s) }
-    true
+    vm.set_shape(to, s)
+    whole
 }
 
 @inline
