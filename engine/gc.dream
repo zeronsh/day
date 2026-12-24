@@ -27,6 +27,7 @@ const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
 const MARK_WORK_HIGH: i64 = 50
+const THRIVING: i64 = 75
 const NUMBERS_TRIES: i64 = 8
 const STORE_COVERS: u64 = 16
 const SLICE_WORK: i64 = 8000
@@ -489,6 +490,7 @@ fn sweep_done(mut h: Heap) {
         h.pace.mark_work = (small / part).clamp(0, 100)
     }
     let total = h.total()
+    let thriving = h.pace.survival >= THRIVING
     if h.cycle.full {
         h.stats.major += 1
         h.pace.density = h.cycle.done / (h.live / 1024 + 1)
@@ -497,6 +499,7 @@ fn sweep_done(mut h: Heap) {
         h.pace.major_at = total +
             weight +
             (if h.busy() { growth + growth / 32 } else { growth / 2 }) +
+            (if thriving { growth } else { 0 }) +
             h.major_least()
         let work = (total + max(total - h.pace.settled, 0)) / 1024 * h.pace.density
         h.pace.lead = if work < ONE_STEP_WORK {
@@ -520,6 +523,7 @@ fn sweep_done(mut h: Heap) {
     } else {
         ((total - swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
     }
+    let nursery = if thriving { max(nursery, min(total, NURSERY_MOST)) } else { nursery }
     let ahead = max(min(nursery, h.pace.major_at - h.pace.lead - total), h.pace.least)
     h.young_limit = max(min(ahead, h.limit_at - total), STEP_BYTES)
 }

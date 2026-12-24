@@ -9,6 +9,7 @@ use compile_module.NO_IMPORT_POS
 use function.{closure_new, upvalues_of}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use image.{Image, open}
+use key.Key
 use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Source, Template, Text, Thrown}
 use module.{
     Counts, Exported, Imported, export_put, import_put, module_new, request_put, slot_code, slot_put
@@ -196,12 +197,13 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
             }
             let known = memo.pick(i)
             if known != EMPTY && !as_name { return known }
-            let text = if known.string() is Some(text) {
-                text
+            let v = if known.string() is Some(text) {
+                unique(mut vm, text)?
             } else {
-                text_of_bytes(mut vm, made.text(at))?
+                let bytes = made.text(at)
+                let key = if as_name { vm.key_of_bytes(bytes)? } else { Key.of_index(0) }
+                if key.is_index() { text_of_bytes(mut vm, bytes)?.value() } else { key.value() }
             }
-            let v = if as_name { unique(mut vm, text)? } else { text.value() }
             memo.put(i, v)
             barrier_cell(mut vm, Gc.at(memo.at - 8))
             v
@@ -210,7 +212,7 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
 }
 
 fn copy_all<T: Copy>(mut to: [T], from: [T]) {
-    for (i, x) in from.iter().enumerate() { if i < to.len { to[i] = x } }
+    if to.len == from.len { to.copy_from(from) }
 }
 
 fn scope_cell(mut vm: Vm, l: Load, s: EvalScope) -> Value
@@ -500,7 +502,7 @@ fn code_fill(mut vm: Vm, l: Load, c: Gc<Code>, f: Function, upvalues: [Upvalue])
         handlers: handlers.len
         lines: lines.len
     })?
-    for (i, x) in code.iter().enumerate() { c.start.put(i as u64, x.bits) }
+    copy_all<Ins>(mut c.room_at<Ins>(c.start.at, code.len), code)
     let after = c.start.on(code.len as u64).at + upvalues.len as u64 * 4
     copy_all<Handler>(mut c.room_at<Handler>(after, handlers.len), handlers)
     copy_all<u8>(mut c.room_at<u8>(after + handlers.len as u64 * 16, lines.len), lines)

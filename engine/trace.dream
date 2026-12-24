@@ -127,9 +127,12 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     if plan.how == CODES {
         if h.cycle.full && !h.codes.push(cell) { h.cycle.codes_lost = true }
         let code: Gc<Code> = Gc.at(cell)
-        mark_ids(mut h, cell + CLOSURE_AT, cell + CLOSURE_AT + 8)
-        trace_raw(mut h, code.k.at, code.k.at + (code.n_k as u64 + code.n_inner as u64) * 8)
-        return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
+        let shape = half_at(cell + CLOSURE_AT) as u64
+        if shape != 0 { h.mark(h.base + shape * GRANULE) }
+        h.mark(code.name.bits)
+        h.mark(code.source.bits)
+        h.mark_storage(code.k.at -% 16)
+        return h.mark_words(code.k.at, code.n_k as u64 + code.n_inner as u64)
     }
     trace_object(mut h, cell, head)
     trace_words(mut h, cell, plan.words)

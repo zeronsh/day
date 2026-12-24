@@ -117,6 +117,15 @@ impl Marker {
         }
         to
     }
+    @noinline
+    fn row(self, n: usize, from: u64, count: usize) -> usize
+        requires n + count <= self.stack.len
+        ensures result <= n + count
+    {
+        let spread = count - count % 8
+        let to = self.spans(n, from, spread)
+        self.values(to, from +% spread as u64 *% 8, count % 8)
+    }
     fn keys(self, n: usize, from: u64, count: usize) -> usize
         requires n + count <= self.stack.len
         ensures result <= n + count
@@ -331,9 +340,7 @@ pub fn resume(mut h: Heap, tagged: u64) {
     }
     let count = ((to - at) / 8) as usize
     if n + count <= m.stack.len {
-        let spread = count - count % 8
-        let to = m.spans(n, at, spread)
-        h.stack.settle(m.values(to, at +% spread as u64 *% 8, count % 8))
+        h.stack.settle(m.row(n, at, count))
     }
 }
 
@@ -381,8 +388,9 @@ impl Heap {
         let word = (off / WORD_BYTES) as usize
         let old = self.tables.marks.read(word)
         let at = off / GRANULE % 64
+        if old >> at & 1 != 0 { return false }
         self.tables.marks.write(word, old | 1 << at)
-        old >> at & 1 == 0
+        true
     }
     pub fn push(mut self, cell: u64) {
         if self.stack.push(cell) { return }
@@ -391,6 +399,15 @@ impl Heap {
     }
     pub fn mark_words(mut self, from: u64, count: u64) {
         if count > LONG && mark_later(mut self, from, from + count * 8, TAG_VALUES) { return }
+        let m = marker_of(self)
+        let n = self.stack.len
+        if n + count as usize <= m.stack.len {
+            return self.stack.settle(if count < 8 {
+                m.values(n, from, count as usize)
+            } else {
+                m.row(n, from, count as usize)
+            })
+        }
         for i in 0..count { self.mark(word_at(from + i * 8)) }
     }
     pub fn storage_at(self, at: u64) -> u64 {
