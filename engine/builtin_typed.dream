@@ -927,7 +927,10 @@ fn typed_entries(mut vm: Vm, this: Value, args: [Value]) -> Value
 pub fn typed_step(mut vm: Vm, it: Gc<Cursor>, view: Gc<TypedArray>) -> Value
     fails Thrown
 {
-    require_inside(mut vm, view)?
+    typed_sync(mut vm, view)
+    if view.is(OUTSIDE) {
+        fail type_error(mut vm, "Cannot iterate a detached or out-of-bounds typed array")
+    }
     let i = it.index
     if i >= view.count() {
         it.now().a = UNDEFINED
