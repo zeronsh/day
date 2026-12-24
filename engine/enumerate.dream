@@ -7,11 +7,12 @@ use gc.barrier_cell
 use iterate.pair_quick
 use key.Key
 use keys.{STRINGS, names_listed, names_noted, own_keys}
-use layout.{ARRAY, EXOTIC, Gc, OBJECT, Object, PropEntry, SLOW_ELEMENTS, Thrown}
-use shape.{ACCESSOR, ENUMERABLE}
+use layout.{ARRAY, EXOTIC, Gc, Link, OBJECT, Object, PropEntry, SLOW_ELEMENTS, Thrown}
+use object.Desc
+use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN}
 use string.text_of_int
 use value.{EMPTY, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 
 @derive(Eq)
 pub enum Part {
@@ -123,4 +124,51 @@ pub fn parts_of(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
         part_push(mut vm, out, name, v, part)?
     }
     out
+}
+
+fn ok<T>(r: Result<T, Thrown>) -> T {
+    match r {
+        Ok(v) => v
+        Err(_) => panic("no memory")
+    }
+}
+
+test "names, contents and pairs agree with the properties"(names: [(u8, u8)], sparse: bool) {
+    var vm = vm_new() else { panic("no memory") }
+    let o = ok(try vm.object_new(Link.none()))
+    for (name, attrs) in names {
+        let far = if sparse { 100_000u32 } else { 1u32 }
+        let key = if name < 60 {
+            Key.of_index(name as u32 * far)
+        } else {
+            let s = ok(try text_of_int(mut vm, name as i64 * 1000 - 200500))
+            ok(try vm.key_of(s))
+        }
+        let d = Desc {
+            mask: PLAIN,
+            attrs: attrs & PLAIN | CONFIGURABLE,
+            value: Value.int(name as i32)
+        }
+        ok(try vm.define_own(o, key, d, true))
+    }
+    let keys = ok(try own_keys(mut vm, o, STRINGS))
+    for _ in 0..3 {
+        let list = ok(try names_of(mut vm, o)).object() else { panic("no list") }
+        let contents = ok(try parts_of(mut vm, o, Content))
+        let pairs = ok(try parts_of(mut vm, o, Both))
+        var at = 0u32
+        for i in 0..keys.extent().len {
+            let key = Key { bits: keys.element_get(i).bits }
+            let Some(own) = ok(try vm.get_own(o, key)) else { panic("a key without a property") }
+            if own.attrs & ENUMERABLE == 0 { continue }
+            expect ok(try vm.to_key(list.element_get(at))) == key
+            expect contents.element_get(at) == own.value
+            let Some(pair) = pairs.element_get(at).object() else { panic("no pair") }
+            expect ok(try vm.to_key(pair.element_get(0))) == key
+            expect pair.element_get(1) == own.value
+            at += 1
+        }
+        expect list.extent().len == at && contents.extent().len == at && pairs.extent().len == at
+    }
+    vm.close()
 }

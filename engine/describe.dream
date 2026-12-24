@@ -7,7 +7,7 @@ use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
 use std.cpu.likely
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 
 pub struct Above {
     epoch: u32 = 0
@@ -204,4 +204,23 @@ pub fn own_read(mut vm: Vm, o: Gc<Object>, key: Key, own: Own) -> Value
     let getter = accessor(own.value).getter
     if getter == UNDEFINED { return UNDEFINED }
     call(mut vm, getter, o.value(), [])?
+}
+
+test "a descriptor told as an object is read back"(mask: u8, attrs: u8, given: u8, x: i32) {
+    var vm = vm_new() else { panic("no memory") }
+    let is_accessor = given & 1 != 0
+    let shown = mask & if is_accessor { ENUMERABLE | CONFIGURABLE } else { PLAIN }
+    var d = Desc { mask: shown, attrs: attrs & shown }
+    if is_accessor {
+        if given & 2 != 0 { d.getter = UNDEFINED }
+        if given & 4 != 0 { d.setter = UNDEFINED }
+    } else if given & 2 != 0 {
+        d.value = Value.int(x)
+    }
+    let told = try desc_object(mut vm, d)
+    let read = if told is Ok(v) { try to_desc(mut vm, v) } else { Err(Thrown {}) }
+    let Ok(back) = read else { panic("no memory") }
+    expect back.mask == d.mask && back.attrs == d.attrs && back.value == d.value
+    expect back.getter == d.getter && back.setter == d.setter
+    vm.close()
 }

@@ -5,12 +5,14 @@ use gc.{barrier, barrier_cell}
 use key.Key
 use keys.own_keys
 use layout.{
-    EXOTIC, Gc, NON_EXTENSIBLE, OBJECT, Object, PropEntry, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
-    SHAPE_FROZEN, SHAPE_SEALED, Shape, Thrown
+    EXOTIC, Gc, Link, NON_EXTENSIBLE, OBJECT, Object, PropEntry, SHAPE_DICTIONARY,
+    SHAPE_FIXED_LENGTH, SHAPE_FROZEN, SHAPE_SEALED, Shape, Thrown
 }
-use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
+use object.Desc
+use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, PREVENT_EXTENSIONS, WRITABLE, ool_cap_for}
+use string.text_of_int
 use value.Value
-use vm.Vm
+use vm.{Vm, vm_new}
 
 const SPECIAL: u8 = SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH
 const ALL: u32 = 0xffff_ffff
@@ -123,4 +125,69 @@ pub fn assign_from(mut vm: Vm, to: Gc<Object>, from: Gc<Object>)
         let v = own_read(mut vm, from, key, own)?
         vm.set(to.value(), key, v)?
     }
+}
+
+fn ok<T>(r: Result<T, Thrown>) -> T {
+    match r {
+        Ok(v) => v
+        Err(_) => panic("no memory")
+    }
+}
+
+fn named(mut vm: Vm, n: u8) -> Key {
+    if n < 60 { return Key.of_index(n as u32 * 11) }
+    let s = ok(try text_of_int(mut vm, n as i64 * 1000 - 200500))
+    ok(try vm.key_of(s))
+}
+
+fn filled(mut vm: Vm, names: [(u8, u8)], room: usize) -> Gc<Object> {
+    let o = ok(try vm.object_new(Link.none(), room))
+    for (name, attrs) in names {
+        let d = Desc {
+            mask: PLAIN,
+            attrs: attrs & PLAIN | CONFIGURABLE,
+            value: Value.int(name as i32)
+        }
+        ok(try vm.define_own(o, named(mut vm, name), d, true))
+    }
+    o
+}
+
+test "assigning is setting one after another"(
+    held: [(u8, u8)],
+    given: [(u8, u8)],
+    room: u8,
+    shut: bool
+) {
+    var vm = vm_new() else { panic("no memory") }
+    let from = filled(mut vm, given, room as usize % 9)
+    for _ in 0..2 {
+        let (a, b) = (filled(mut vm, held, 4), filled(mut vm, held, 4))
+        if shut {
+            ok(try vm.restrict(a, PREVENT_EXTENSIONS))
+            ok(try vm.restrict(b, PREVENT_EXTENSIONS))
+        }
+        let done = try assign_from(mut vm, a, from) is Ok(_)
+        var fits = true
+        let keys = ok(try own_keys(mut vm, from))
+        for i in 0..keys.extent().len {
+            let key = Key { bits: keys.element_get(i).bits }
+            let Some(own) = ok(try vm.get_own(from, key)) else { continue }
+            if own.attrs & ENUMERABLE == 0 { continue }
+            fits = ok(try vm.set_on(b.link(), key, own.value, b.value()))
+            if !fits { break }
+        }
+        expect done == fits
+        let (left, right) = (ok(try own_keys(mut vm, a)), ok(try own_keys(mut vm, b)))
+        expect left.extent().len == right.extent().len
+        for i in 0..left.extent().len {
+            let key = Key { bits: left.element_get(i).bits }
+            expect left.element_get(i) == right.element_get(i)
+            let (Some(x), Some(y)) = (ok(try vm.get_own(a, key)), ok(try vm.get_own(b, key))) else {
+                panic("a key without a property")
+            }
+            expect x.value == y.value && x.attrs == y.attrs
+        }
+    }
+    vm.close()
 }
