@@ -1,0 +1,97 @@
+use builtin_regexp.exec_ours
+use calls.{op_call_native, op_unwind}
+use elements.nothing
+use layout.{Cell, Gc, Object, REGEXP, RegExp, STRING, Text, Thrown}
+use quick
+use regexp_parse.{GLOBAL, STICKY}
+use regexps.{EXEC, MATCH, is_plain, is_whole, regexp_quick, search_open}
+use std.cpu.{likely, unlikely}
+use step.{go, jump, op, slow_set, sync}
+use value.{FALSE, NULL, TRUE, Value}
+use vm.Vm
+
+const RESULT_TESTED: u32 = 8
+
+@op
+pub fn op_new_regexp() {
+    let from: Gc<RegExp> = Gc.at(k.pick(i.bc() as u64).bits)
+    let Some(cell) = vm.heap.bump_run(2, 2, vm.regexps.head) else {
+        jump! { op_new_regexp_slow }
+    }
+    let o: Gc<RegExp> = cell.to()
+    o.now().object.bf = nothing()
+    o.now().last_index = Value.int(0)
+    o.now().pattern = from.pattern
+    r.set(i.a(), o.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_new_regexp_slow() { slow_set! { copied(mut vm, Gc.at(k.pick(i.bc() as u64).bits)) } }
+
+fn copied(mut vm: Vm, from: Gc<RegExp>) -> Value
+    fails Thrown
+{
+    regexp_quick(mut vm, from.pattern)?.value()
+}
+
+@inline
+fn is_fit(vm: Vm, o: Gc<RegExp>, how: u8, tested: bool) -> bool {
+    if !o.last_index.is_int() { return false }
+    if how == quick.REGEXP_EXEC { return true }
+    vm.regexps.is_current(vm.proto_epoch) &&
+        is_plain(vm, o.to()) &&
+        is_whole(vm, EXEC) &&
+        (how == quick.REGEXP_TEST || tested && is_whole(vm, MATCH))
+}
+
+fn matches_any(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>) -> Value
+    fails Thrown
+{
+    let p = o.pattern
+    var found = search_open(mut vm, p, s)?
+    o.now().last_index = Value.int(0)
+    if !found.find(mut vm, 0, p.has(STICKY), false)? { return NULL }
+    found.told(mut vm)
+    vm.regexps.told.repeats = true
+    TRUE
+}
+
+fn run(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, how: u8, tested: bool) -> Value
+    fails Thrown
+{
+    if how == quick.REGEXP_TEST { return exec_ours(mut vm, o, s, true)? }
+    if how == quick.STRING_MATCH && o.pattern.has(GLOBAL) { return matches_any(mut vm, o, s)? }
+    let v = exec_ours(mut vm, o, s, tested)?
+    if v == FALSE { NULL } else { v }
+}
+
+@op
+@noinline
+pub fn op_regexp_call<const HOW: u8>() {
+    let f = r.above(i.b() as u64 + 4)
+    let argc = i.c() as u64
+    if argc == 0 { jump! { op_call_native } }
+    let tested = i.x() as u32 & RESULT_TESTED != 0
+    let swapped = HOW == quick.STRING_MATCH
+    let matcher = f.get(if swapped { 1 } else { 0 })
+    let subject = f.get(if swapped { 0 } else { 1 })
+    if unlikely((matcher.bits | subject.bits) & m != 0) { jump! { op_call_native } }
+    let o: Gc<RegExp> = Gc.at(matcher.bits)
+    let s: Gc<Text> = Gc.at(subject.bits)
+    let fit = o.object.cell.kind == REGEXP && s.cell.kind == STRING && is_fit(vm, o, HOW, tested)
+    if !likely(fit) { jump! { op_call_native } }
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + argc).at
+    let acc = 0.0
+    match try run(mut vm, o, s, HOW, tested) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}

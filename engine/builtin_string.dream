@@ -6,6 +6,7 @@ use chars.Chars.{Narrow, Wide}
 use function.proto_from
 use cursor.{DONE, STRING_POINTS, cursor_new, cursor_next}
 use key.Key
+use builtin_regexp.{regexp_answers, regexp_through}
 use layout.{Cursor, Gc, Object, REGEXP, STRING_OBJECT, Symbol, Text, Thrown, Wrapper}
 use native.{Member, arg, method, same, tag}
 use number_read.{Unit, trim_start}
@@ -649,7 +650,11 @@ pub fn string_delegate(
 ) -> Value?
     fails Thrown
 {
-    if !pattern.is_object() { return None }
+    let Some(o) = pattern.object() else { return None }
+    if regexp_answers(mut vm, how, o)? {
+        let s = vm.to_text(this)?
+        return Some(regexp_through(mut vm, how, o, s, extra)?)
+    }
     if how == MatchAll {
         require_global(
             mut vm,

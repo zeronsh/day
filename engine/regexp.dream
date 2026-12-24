@@ -20,7 +20,7 @@ pub const SPENT: u8 = 2
 pub const UNLIMITED: u8 = 4
 
 @derive(Eq, Debug)
-pub enum Outcome { Miss, Hit, Stopped, TooComplex }
+pub enum Outcome { Miss, Hit, Stopped, TooComplex, Wanting(u8) }
 
 pub struct Traits {
     pub flags: u8
@@ -32,7 +32,6 @@ pub trait Patterns {
     fn traits(self) -> Traits
     fn mark(mut self, mark: u8)
     fn program(self, variant: usize) -> (Program, [u64])?
-    fn build(mut self, variant: u8) -> bool
     fn stop(mut self) -> bool
 }
 
@@ -84,11 +83,16 @@ impl Machine {
                 0
             }
         self.wide = wide
-        if re.program(variant as usize) is None && !re.build(variant) { return Stopped }
+        if re.program(variant as usize) is None { return Wanting(variant) }
         var ended = self.first(re, variant as usize, text, at, sticky, traits.marks)
         if ended != Hit && ended != Miss {
             ended = self.follow(mut re, variant as usize, text, traits.marks & UNLIMITED != 0, ended)
-            if ended == Spent { ended = self.again(mut re, text, variant, sticky) }
+            if ended == Spent {
+                re.mark(SPENT)
+                let guarded = variant | GUARDED
+                if re.program(guarded as usize) is None { return Wanting(guarded) }
+                ended = self.again(mut re, text, variant, sticky)
+            }
         }
         match ended {
             Hit => Hit
@@ -225,20 +229,15 @@ impl Machine {
         variant: u8,
         sticky: bool
     ) -> Ended {
-        re.mark(SPENT)
         let at = self.room.words()[0] as usize
-        let guarded = variant | GUARDED
-        if re.program(guarded as usize) is None && !re.build(guarded) { return Stopped }
         var chosen = variant as usize
-        if re.program(guarded as usize) is Some((program, _)) {
+        if re.program((variant | GUARDED) as usize) is Some((program, _)) {
             let bits =
                 program.memos as usize * (text.len / (if self.wide { 2 } else { 1 }) + 1)
             if self.room.memo(bits / 64 + 1) is Some(memo) {
                 self.state.memo = memo
-                chosen = guarded as usize
+                chosen = (variant | GUARDED) as usize
             }
-        } else {
-            re.mark(UNLIMITED)
         }
         var ended = Ended.TooComplex
         if re.program(chosen) is Some((program, code)) &&
@@ -296,6 +295,9 @@ impl Regexp {
                 re.slots[variant as usize] = re.programs.len as u8
             })
         }
+        for i in 0..4usize {
+            if re.slots[i] != 0 && re.slots[i + 4] == 0 { re.marks |= UNLIMITED }
+        }
         re
     }
     pub fn size(self) -> usize {
@@ -315,7 +317,6 @@ impl Patterns for Regexp {
         if at >= self.programs.len { return None }
         Some((self.programs[at].0, self.programs[at].1))
     }
-    fn build(mut self, variant: u8) -> bool { true }
     fn stop(mut self) -> bool {
         self.turns -|= 1
         self.turns == 0

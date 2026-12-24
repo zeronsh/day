@@ -1,0 +1,347 @@
+use builder.Builder
+use builtin_regexp.{Walk, exec_any, flags_shown, text_matched}
+use callback.{Callback, callback_open}
+use calls.call
+use chars.Chars
+use chars.Chars.Narrow
+use key.Key
+use layout.{Gc, Object, Pattern, RegExp, Text, Thrown}
+use property.get_index
+use regexp_parse.{GLOBAL, STICKY, UNICODE}
+use regexps.{Search, groups_object, is_pristine, search_open}
+use value.{NULL, UNDEFINED, Value}
+use vm.Vm
+
+const DOLLAR: Chars = Narrow(b"$")
+const CLOSE: Chars = Narrow(b">")
+
+pub enum Part {
+    Literal(usize, usize)
+    Whole
+    Before
+    After
+    Group(usize)
+    Named(usize, usize)
+}
+
+fn digit_at(t: Chars, i: usize) -> usize {
+    let d = t.at_or(i) as usize -% 48
+    if i < t.len() && d < 10 { d } else { usize.MAX }
+}
+
+fn literal(t: Chars, i: usize) -> (Part, usize)
+    requires i < t.len()
+    ensures result.1 > i
+{
+    let next = t.find(DOLLAR, i + 1) else { t.len() }
+    (Literal(i, next), next)
+}
+
+pub fn part_at(t: Chars, i: usize, groups: usize, named: bool) -> (Part, usize)
+    requires i < t.len()
+    ensures result.1 > i
+{
+    if t.at(i) != 0x24 { return literal(t, i) }
+    if i + 1 >= t.len() { return (Literal(i, i + 1), i + 1) }
+    match t.at(i + 1) {
+        0x24 => (Literal(i, i + 1), i + 2)
+        0x26 => (Whole, i + 2)
+        0x60 => (Before, i + 2)
+        0x27 => (After, i + 2)
+        0x3c => {
+            if named && t.find(CLOSE, i + 2) is Some(end) {
+                return (Named(i + 2, end), end + 1)
+            }
+            literal(t, i)
+        }
+        _ => {
+            let first = digit_at(t, i + 1)
+            if first > 9 { return literal(t, i) }
+            let second = digit_at(t, i + 2)
+            if second <= 9 && first * 10 + second >= 1 && first * 10 + second <= groups {
+                return (Group(first * 10 + second), i + 3)
+            }
+            if first == 0 || first > groups { return literal(t, i) }
+            (Group(first), i + 2)
+        }
+    }
+}
+
+@inline
+fn cut(t: Chars, from: usize, end: usize) -> Chars from t {
+    if from <= end && end <= t.len() { t.sub(from, end) } else { Narrow([]) }
+}
+
+fn group_named(mut vm: Vm, found: Search, name: Chars) -> usize?
+    fails Thrown
+{
+    var any: usize? = None
+    for n in found.pattern.named() {
+        let Some(text) = n.key.text() else { continue }
+        if !vm.chars(text)?.equal(name) { continue }
+        any = Some(n.group as usize)
+        if found.m.capture(n.group as usize) is Some(_) { return any }
+    }
+    any
+}
+
+fn expand(mut out: Builder, mut vm: Vm, t: Chars, found: Search)
+    fails Thrown
+{
+    let (from, end) = found.m.span()
+    let p = found.pattern
+    var i = 0usize
+    while i < t.len()
+        decreases t.len() - i
+    {
+        let (part, next) = part_at(t, i, p.groups as usize -| 1, p.n_names > 0)
+        i = next
+        var group = 0usize
+        match part {
+            Literal(a, b) => {
+                out.chars(mut vm, cut(t, a, b))?
+                continue
+            }
+            Whole => {}
+            Before => {
+                out.chars(mut vm, cut(found.text, 0, from))?
+                continue
+            }
+            After => {
+                out.chars(mut vm, cut(found.text, end, found.text.len()))?
+                continue
+            }
+            Group(n) => group = n
+            Named(a, b) => match group_named(mut vm, found, cut(t, a, b))? {
+                Some(n) => group = n
+                None => continue
+            }
+        }
+        if found.m.capture(group) is Some((a, b)) { out.chars(mut vm, cut(found.text, a, b))? }
+    }
+}
+
+struct Pieces {
+    out: Builder
+    from: usize = 0
+    end: usize = 0
+    started: bool = false
+}
+
+impl Pieces {
+    @cold
+    @noinline
+    fn start(mut self, mut vm: Vm, text: Chars)
+        fails Thrown
+    {
+        self.started = true
+        self.out = Builder.with_room(mut vm, text.len(), text is Wide(_))?
+        self.out.chars(mut vm, cut(text, self.from, self.end))?
+    }
+    fn keep(mut self, mut vm: Vm, text: Chars, from: usize, end: usize)
+        fails Thrown
+    {
+        if from >= end { return }
+        if !self.started {
+            if self.from == self.end {
+                self.from = from
+                self.end = end
+                return
+            }
+            self.start(mut vm, text)?
+        }
+        self.out.chars(mut vm, cut(text, from, end))?
+    }
+    fn put(mut self, mut vm: Vm, text: Chars, more: Chars)
+        fails Thrown
+    {
+        if more.len() == 0 { return }
+        if !self.started { self.start(mut vm, text)? }
+        self.out.chars(mut vm, more)?
+    }
+}
+
+fn called(mut vm: Vm, cb: Callback, found: Search) -> Gc<Text>
+    fails Thrown
+{
+    let p = found.pattern
+    let (args, n) = (cb.frame.above(1), p.groups as u64)
+    for g in 0..n {
+        let v = found.capture(mut vm, g as usize)?
+        args.put(g, v)
+    }
+    args.put(n, Value.int(found.m.span().0 as i32))
+    args.put(n + 1, found.s.value())
+    if p.n_names > 0 {
+        let v = groups_object(mut vm, p, args)?
+        args.put(n + 2, v)
+    }
+    let v = cb.run(mut vm)?
+    vm.to_text(v)?
+}
+
+fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
+    fails Thrown
+{
+    let p = r.pattern
+    let (every, sticky) = (p.has(GLOBAL), p.has(STICKY))
+    let at = if every || !sticky { 0 } else { max(r.last_index.to_int(), 0) as usize }
+    if every { r.now().last_index = Value.int(0) }
+    let plain = replacement.string()
+    let template = if plain is Some(t) { vm.chars(t)? } else { Narrow([]) }
+    let expands = template.find(DOLLAR, 0) is Some(_)
+    let captures = plain is None || expands
+    var found = search_open(mut vm, p, s)?
+    if !found.find(mut vm, at, sticky, captures)? {
+        if sticky { r.now().last_index = Value.int(0) }
+        return s.value()
+    }
+    let text = found.text
+    var pieces = Pieces { out: Builder {} }
+    var cb: Callback? = None
+    if plain is None {
+        let argc = p.groups as u64 + 2 + (p.n_names > 0) as u64
+        cb = Some(callback_open(mut vm, replacement, UNDEFINED, argc)?)
+    }
+    var copied = 0usize
+    loop {
+        let (from, end) = found.m.span()
+        let next = found.after()
+        if sticky && !every { r.now().last_index = Value.int(end as i32) }
+        pieces.keep(mut vm, text, copied, from)?
+        copied = end
+        found.told(mut vm)
+        if cb is Some(cb) {
+            vm.regexps.told.repeats = every
+            let made = called(mut vm, cb, found)?
+            let more = vm.chars(made)?
+            pieces.put(mut vm, text, more)?
+        } else if expands {
+            if !pieces.started { pieces.start(mut vm, text)? }
+            expand(mut pieces.out, mut vm, template, found)?
+        } else {
+            pieces.put(mut vm, text, template)?
+        }
+        if !every || !found.find(mut vm, next, sticky, captures)? { break }
+    }
+    if cb is Some(cb) { cb.close(mut vm) }
+    pieces.keep(mut vm, text, copied, text.len())?
+    if !pieces.started { return found.piece(mut vm, pieces.from, pieces.end)? }
+    pieces.out.finish(mut vm)?.value()
+}
+
+struct Result {
+    at: usize
+    matched: Gc<Text>
+    args: Gc<Object>
+    groups: Value
+}
+
+fn expand_any(mut out: Builder, mut vm: Vm, t: Chars, text: Chars, r: Result)
+    fails Thrown
+{
+    var i = 0usize
+    let n = r.args.extent().len as usize -| 1
+    while i < t.len()
+        decreases t.len() - i
+    {
+        let (part, next) = part_at(t, i, n, r.groups != UNDEFINED)
+        i = next
+        match part {
+            Literal(a, b) => out.chars(mut vm, cut(t, a, b))?
+            Whole => out.text(mut vm, r.matched)?
+            Before => out.chars(mut vm, cut(text, 0, r.at))?
+            After => {
+                let end = min(r.at + r.matched.len as usize, text.len())
+                out.chars(mut vm, cut(text, end, text.len()))?
+            }
+            Group(g) => if r.args.element(g as u32).get().string() is Some(s) {
+                out.text(mut vm, s)?
+            }
+            Named(a, b) => {
+                let key = vm.key_of_chars(cut(t, a, b))?
+                let v = vm.get(r.groups, key)?
+                if v != UNDEFINED {
+                    let s = vm.to_text(v)?
+                    out.text(mut vm, s)?
+                }
+            }
+        }
+    }
+}
+
+fn result_read(mut vm: Vm, v: Value, size: usize) -> Result
+    fails Thrown
+{
+    let n = vm.length_of(Gc.at(v.bits))?
+    let matched = text_matched(mut vm, v)?
+    let key = vm.names.index
+    let index = vm.get(v, key)?
+    let at = vm.to_integer(index)?.clamp(0.0, size as f64) as usize
+    let args = vm.array_new(0)?
+    vm.array_push(args, matched.value())?
+    for i in 1..n {
+        var x = get_index(mut vm, v, i)?
+        if x != UNDEFINED { x = vm.to_text(x)?.value() }
+        vm.array_push(args, x)?
+    }
+    let key = vm.names.groups
+    let groups = vm.get(v, key)?
+    Result { at, matched, args, groups }
+}
+
+fn replace_any(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, replacement: Value) -> Value
+    fails Thrown
+{
+    let flags = flags_shown(mut vm, o)?.flags
+    let w = Walk { o, s, unicode: flags & UNICODE != 0 }
+    let every = flags & GLOBAL != 0
+    if every { w.seek(mut vm, 0)? }
+    let results = vm.array_new(0)?
+    loop {
+        let v = exec_any(mut vm, o, s, false)?
+        if v == NULL { break }
+        vm.array_push(results, v)?
+        if !every { break }
+        if text_matched(mut vm, v)?.len == 0 { w.step_over_empty(mut vm)? }
+    }
+    let text = vm.chars(s)?
+    var out = Builder {}
+    var copied = 0usize
+    for i in 0..results.extent().len {
+        var r = result_read(mut vm, results.element(i).get(), text.len())?
+        var piece = Builder {}
+        if replacement.string() is Some(t) {
+            if r.groups != UNDEFINED { r.groups = vm.to_object(r.groups)?.value() }
+            let template = vm.chars(t)?
+            expand_any(mut piece, mut vm, template, text, r)?
+        } else {
+            vm.array_push(r.args, Value.int(r.at as i32))?
+            vm.array_push(r.args, s.value())?
+            if r.groups != UNDEFINED { vm.array_push(r.args, r.groups)? }
+            let v = call(mut vm, replacement, UNDEFINED, r.args.values())?
+            let made = vm.to_text(v)?
+            piece.text(mut vm, made)?
+        }
+        let made = piece.finish(mut vm)?
+        if r.at >= copied {
+            out.chars(mut vm, cut(text, copied, r.at))?
+            out.text(mut vm, made)?
+            copied = r.at + r.matched.len as usize
+        }
+    }
+    if copied < text.len() { out.chars(mut vm, cut(text, copied, text.len()))? }
+    out.finish(mut vm)?.value()
+}
+
+pub fn regexp_replace(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, replacement: Value) -> Value
+    fails Thrown
+{
+    let with = if replacement.is_callable() {
+        replacement
+    } else {
+        vm.to_text(replacement)?.value()
+    }
+    if is_pristine(mut vm, o)? { return replace_ours(mut vm, o.to(), s, with)? }
+    replace_any(mut vm, o, s, with)?
+}

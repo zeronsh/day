@@ -12,6 +12,7 @@ use quick_math.{
 use quick_string.{CHAR, CODE, POINT, op_from_char_code, op_unit}
 use quick_array.{op_array_pop, op_array_push, op_is_array}
 use quick_loop.op_loop_start
+use quick_regexp.op_regexp_call
 use step.Handler
 
 pub const NONE: u8 = 0
@@ -83,6 +84,14 @@ pub const TYPED_BYTES: u8 = 76
 pub const TYPED_AT: u8 = 77
 pub const DATE_GET: u8 = 80
 pub const EVAL: u8 = 100
+pub const REGEXP_FLAG: u8 = 104
+pub const REGEXP_FLAGS: u8 = 112
+pub const REGEXP_MATCH: u8 = 113
+pub const REGEXP_MATCH_ALL: u8 = 114
+pub const REGEXP_REPLACE: u8 = 115
+pub const REGEXP_SEARCH: u8 = 116
+pub const REGEXP_SPLIT: u8 = 117
+pub const REGEXP_LEGACY: u8 = 118
 pub const VIEW_GET: u8 = 104
 pub const VIEW_SET: u8 = 116
 pub const TYPED_FOR_EACH: u8 = 128
@@ -126,6 +135,9 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[CODE_POINT_AT as usize] = Handler { run: op_unit<POINT> }
     table[CHAR_AT as usize] = Handler { run: op_unit<CHAR> }
     table[FROM_CHAR_CODE as usize] = Handler { run: op_from_char_code }
+    table[REGEXP_EXEC as usize] = Handler { run: op_regexp_call<REGEXP_EXEC> }
+    table[REGEXP_TEST as usize] = Handler { run: op_regexp_call<REGEXP_TEST> }
+    table[STRING_MATCH as usize] = Handler { run: op_regexp_call<STRING_MATCH> }
     table[DATE_VALUE as usize] = Handler { run: op_date_value }
     table[TYPED_AT as usize] = Handler { run: op_typed_at }
     for i in 0..10 {

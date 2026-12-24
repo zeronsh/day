@@ -1,0 +1,516 @@
+use chars.Chars
+use elements.{Extent, nothing}
+use frame.{Regs, Slot}
+use gc.{alloc, alloc_headed, alloc_leaf, barrier, barrier_cell}
+use iterate.is_quick
+use key.Key
+use layout.{
+    Accessor, BYTES, Cell, Gc, INTERNAL, Link, Object, PROTO_CACHED, Pattern, ProgramCell,
+    REGEXP, RegExp, Text, Thrown
+}
+use property.{cache_epoch, undefined_slot}
+use quick
+use regexp.{Machine, Outcome, Patterns, REFERENCES, Traits, UNLIMITED}
+use regexp_code.Program
+use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
+use regexp_parse.{INDICES, Tree, UNICODE, UNICODE_SETS, parse}
+use regexp_room.{Room, bytes_of}
+use shape.{ACCESSOR, WRITABLE}
+use std.alloc.Arena
+use std.cpu.{likely, unlikely}
+use string.{piece, text_of_bytes}
+use throw.{range_error, syntax_error}
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub const LEGACY: u8 = 64
+const READ: u8 = 128
+
+const CACHED: usize = 64
+const NAMES_INLINE: u32 = 30
+const GROUPS_INLINE: usize = 29
+const PROGRAM_BYTES: usize = 40
+const MATCH_SLOTS: usize = 5
+
+pub const EXEC: usize = 0
+pub const MATCH: usize = 1
+pub const MATCH_ALL: usize = 2
+pub const REPLACE: usize = 3
+pub const SEARCH: usize = 4
+pub const SPLIT: usize = 5
+pub const CONSTRUCTOR: usize = 6
+const WATCHED: usize = 7
+
+const NO_SLOT: Slot = Slot { at: 0 }
+
+pub struct Regexps {
+    pub room: Room = Room {}
+    epoch: u32 = 0
+    flags_whole: bool = false
+    species_whole: bool = false
+    pub head: u64 = 0
+    match_heads: [u64; 2] = [0; 2]
+    slots: [Slot; WATCHED] = [NO_SLOT; WATCHED]
+    whole: [Value; WATCHED] = [EMPTY; WATCHED]
+    cache: [Link<Pattern>; CACHED] = [Link.none(); CACHED]
+    pub told: Told = Told {}
+}
+
+impl Regexps {
+    @inline
+    pub fn is_current(self, epoch: u32) -> bool { self.epoch == epoch }
+}
+
+pub struct Told {
+    pub text: Link<Text> = Link.none()
+    pub pattern: Link<Pattern> = Link.none()
+    pub from: usize = 0
+    pub repeats: bool = false
+    pub input: Value = EMPTY
+}
+
+impl Patterns for Gc<Pattern> {
+    @inline
+    fn traits(self) -> Traits {
+        let p = self.it()
+        Traits { flags: p.flags, marks: p.marks, groups: p.groups }
+    }
+    fn mark(mut self, mark: u8) { self.now().marks |= mark }
+    @inline
+    fn program(self, variant: usize) -> (Program, [u64])? {
+        let c = self.programs[variant % 8].get()?
+        Some((c.program, self.items_at<u64>(c.bits, PROGRAM_BYTES, c.program.len as usize)))
+    }
+    fn stop(mut self) -> bool { false }
+}
+
+@cold
+@noinline
+pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    let text = vm.chars(p.source)?
+    var source: Vec<u8> = [0; text.utf8_len()]
+    text.utf8_into(mut source)
+    let tree = parse(source, p.flags, vm.native_limit) catch {
+        e => {
+            let told = text_of_bytes(mut vm, e.message().bytes())?
+            let named = p.source.value()
+            fail syntax_error(
+                mut vm,
+                "Invalid regular expression: /%/: %",
+                named,
+                told.value()
+            )
+        }
+    }
+    if p.marks & READ == 0 { facts_keep(mut vm, p, tree)? }
+    let Some(wanted) = wanted else { return }
+    let captures = wanted & CAPTURES != 0 && p.groups > 1 || p.marks & REFERENCES != 0
+    let variant = wanted & ~CAPTURES | if captures { CAPTURES } else { 0 }
+    let Some((program, code)) = compile(move tree, variant, vm.native_limit) else {
+        if variant & GUARDED == 0 { fail too_complex(mut vm) }
+        p.now().marks |= UNLIMITED
+        return
+    }
+    let c = alloc_leaf(mut vm, PROGRAM_BYTES + code.len * 8, BYTES)?.to<ProgramCell>()
+    c.now().program = program
+    c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
+    p.now().programs[variant as usize % 8] = c.link()
+    barrier_cell(mut vm, p.cell())
+}
+
+@cold
+fn too_complex(mut vm: Vm) -> Thrown { range_error(mut vm, "Regular expression too complex") }
+
+fn facts_keep(mut vm: Vm, p: Gc<Pattern>, tree: Tree)
+    fails Thrown
+{
+    let n = tree.names.len
+    if n > 0 {
+        let names = alloc(mut vm, 8 + n * 16, INTERNAL)?
+        p.now().names = names.link()
+        barrier_cell(mut vm, p.cell())
+        let few = n as u32 <= NAMES_INLINE
+        let template = vm.object_new(Link.none(), if few { n } else { 0 })?
+        for (i, name) in tree.names.iter().enumerate() {
+            let letters = tree.letters[name.from as usize..name.from as usize + name.len as usize]
+            let key = vm.key_of_bytes(letters)?
+            vm.put(template, key, UNDEFINED)?
+            let s = vm.shape_of(template)
+            let slot = if vm.shape_find(s, key)?.get() is Some(e) { e.slot } else { 0 }
+            Named.at(names, i).write(Named { key, group: name.group, slot })
+            barrier_cell(mut vm, names)
+        }
+        p.now().template = template.link()
+        p.now().n_names = n as u32
+    }
+    p.now().groups = tree.groups
+    p.now().marks |= READ | if tree.references { REFERENCES } else { 0 }
+    barrier_cell(mut vm, p.cell())
+}
+
+@ordered
+pub struct Named {
+    pub key: Key
+    pub group: u32
+    pub slot: u32
+}
+
+impl Named {
+    @inline
+    fn at(names: Gc<Cell>, i: usize) -> Gc<Named> { Gc.at(names.bits +% 8 +% i as u64 *% 16) }
+}
+
+impl Gc<Pattern> {
+    pub fn named(self) -> [Named] from self {
+        if self.n_names == 0 { return self.items<Named>(8, 0) }
+        self.items_at<Named>(self.names.bits, 8, self.n_names as usize)
+    }
+    @inline
+    pub fn has(self, flags: u8) -> bool { self.it().flags & flags != 0 }
+}
+
+pub fn pattern_new(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>
+    fails Thrown
+{
+    let p = alloc(mut vm, 120, INTERNAL)?.to<Pattern>()
+    p.now().source = source
+    p.now().flags = flags
+    p.now().marks = if legacy { LEGACY } else { 0 }
+    p
+}
+
+pub fn pattern_for(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>
+    fails Thrown
+{
+    let text = vm.chars(source)?
+    let hash = text.hash() +% flags as u32 *% 0x9e37 +% legacy as u32
+    let at = hash as usize % CACHED
+    if vm.regexps.cache[at].get() is Some(p) &&
+        p.flags == flags &&
+        (p.marks & LEGACY != 0) == legacy
+    {
+        let held = vm.chars(p.source)?
+        if held.equal(text) { return p }
+    }
+    let p = pattern_new(mut vm, source, flags, legacy)?
+    prepare(mut vm, p, None)?
+    vm.regexps.cache[at] = p.link()
+    p
+}
+
+@inline
+pub fn is_plain(vm: Vm, o: Gc<Object>) -> bool { o.cell.shape == vm.regexps.head as u32 }
+
+@inline
+pub fn regexp_quick(mut vm: Vm, p: Gc<Pattern>) -> Gc<RegExp>
+    fails Thrown
+{
+    let head = vm.regexps.head
+    let o = alloc_headed(mut vm, 32, head)?.to<RegExp>()
+    o.now().object.bf = nothing()
+    o.now().last_index = Value.int(0)
+    o.now().pattern = p
+    o
+}
+
+pub fn regexp_object(mut vm: Vm, p: Gc<Pattern>, proto: Link<Object>) -> Gc<RegExp>
+    fails Thrown
+{
+    let usual = proto.bits == vm.protos.regexp.bits
+    if usual && vm.regexps.head != 0 { return regexp_quick(mut vm, p)? }
+    let s = vm.shape_root(proto, REGEXP, 1)?
+    let o = alloc(mut vm, 32, REGEXP)?.to<RegExp>()
+    vm.adopt_header(o.to(), s)
+    o.now().object.bf = nothing()
+    o.now().pattern = p
+    let key = vm.names.lastIndex
+    vm.put(o.to(), key, Value.int(0), WRITABLE)?
+    if usual { vm.regexps.head = vm.shape_of(o.to()).header }
+    o
+}
+
+const WATCHED_IDS: [u8; CONSTRUCTOR] = [
+    quick.REGEXP_EXEC,
+    quick.REGEXP_MATCH,
+    quick.REGEXP_MATCH_ALL,
+    quick.REGEXP_REPLACE,
+    quick.REGEXP_SEARCH,
+    quick.REGEXP_SPLIT
+]
+
+fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key, attrs: u8) -> Slot
+    fails Thrown
+{
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_find(s, key)?.get() else { return undefined_slot() }
+    if e.attrs & ACCESSOR == attrs { o.slot(e.slot) } else { undefined_slot() }
+}
+
+fn has_getter(mut vm: Vm, o: Gc<Object>, key: Key, id: u8) -> bool
+    fails Thrown
+{
+    let v = slot_of(mut vm, o, key, ACCESSOR)?.get()
+    v != UNDEFINED && is_quick(Gc<Accessor>.at(v.bits).getter, id)
+}
+
+@cold
+@noinline
+fn guard_refresh(mut vm: Vm)
+    fails Thrown
+{
+    let (Some(proto), Some(ctor)) = (vm.protos.regexp.get(), vm.ctors.regexp.get()) else { return }
+    vm.object_ready(proto)?
+    vm.object_ready(ctor)?
+    proto.mark(PROTO_CACHED)
+    ctor.mark(PROTO_CACHED)
+    let n = vm.names
+    let keys = [
+        n.exec,
+        n.Symbol_match,
+        n.Symbol_matchAll,
+        n.Symbol_replace,
+        n.Symbol_search,
+        n.Symbol_split,
+        n.constructor
+    ]
+    for (i, key) in keys.iter().enumerate() {
+        let slot = slot_of(mut vm, proto, key, 0)?
+        let v = slot.get()
+        let ours = if i == CONSTRUCTOR { v.bits == ctor.bits } else { is_quick(v, WATCHED_IDS[i]) }
+        vm.regexps.slots[i] = slot
+        vm.regexps.whole[i] = if ours { v } else { EMPTY }
+    }
+    var whole = has_getter(mut vm, proto, n.flags, quick.REGEXP_FLAGS)?
+    let flags = [
+        n.hasIndices,
+        n.global,
+        n.ignoreCase,
+        n.multiline,
+        n.dotAll,
+        n.unicode,
+        n.unicodeSets,
+        n.sticky
+    ]
+    for (i, key) in flags.iter().enumerate() {
+        whole = has_getter(mut vm, proto, key, quick.REGEXP_FLAG + i as u8)? && whole
+    }
+    vm.regexps.flags_whole = whole
+    vm.regexps.species_whole = has_getter(mut vm, ctor, n.Symbol_species, quick.SPECIES)?
+    vm.regexps.epoch = cache_epoch(vm)
+}
+
+@inline
+pub fn guard_ready(mut vm: Vm)
+    fails Thrown
+{
+    if unlikely(vm.regexps.epoch != vm.proto_epoch) { guard_refresh(mut vm)? }
+}
+
+@inline
+pub fn is_whole(vm: Vm, what: usize) -> bool {
+    let i = what % WATCHED
+    vm.regexps.slots[i].get() == vm.regexps.whole[i]
+}
+
+@inline
+pub fn has_our_exec(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    if !is_plain(vm, o) { return false }
+    guard_ready(mut vm)?
+    is_whole(vm, EXEC)
+}
+
+pub fn is_pristine(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    has_our_exec(mut vm, o)? && o.to<RegExp>().last_index.is_int() && vm.regexps.flags_whole
+}
+
+pub fn has_our_species(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    is_pristine(mut vm, o)? && is_whole(vm, CONSTRUCTOR) && vm.regexps.species_whole
+}
+
+pub struct Search {
+    pub m: Machine
+    pub pattern: Gc<Pattern>
+    pub s: Gc<Text>
+    pub text: Chars
+}
+
+pub fn search_open(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> Search from s
+    fails Thrown
+{
+    if pattern.marks & READ == 0 {
+        let wide = if s.is_latin1() { 0 } else { WIDE }
+        prepare(mut vm, pattern, Some(wide | CAPTURES))?
+    }
+    if unlikely(!vm.regexps.room.is_open()) && !vm.regexps.room.open() {
+        fail range_error(mut vm, "Out of memory")
+    }
+    let text = vm.chars(s)?
+    Search { m: Machine.over(vm.regexps.room), pattern, s, text }
+}
+
+impl Search {
+    @noinline
+    pub fn find(mut self, mut vm: Vm, from: usize, sticky: bool, captures: bool) -> bool
+        fails Thrown
+    {
+        let (bytes, wide) = bytes_of(self.text)
+        var p = self.pattern
+        loop {
+            match self.m.exec(mut p, bytes, wide, from, sticky, captures) {
+                Hit => return true
+                Miss => return false
+                Wanting(variant) => prepare(mut vm, p, Some(variant))?
+                _ => fail too_complex(mut vm)
+            }
+        }
+    }
+    @inline
+    pub fn told(self, mut vm: Vm) {
+        vm.regexps.told = Told {
+            text: self.s.link()
+            pattern: self.pattern.link()
+            from: self.m.span().0
+        }
+    }
+    @inline
+    pub fn piece(self, mut vm: Vm, from: usize, end: usize) -> Value
+        fails Thrown
+    {
+        piece(mut vm, self.s, self.text, from, end)?.value()
+    }
+    @inline
+    pub fn capture(self, mut vm: Vm, group: usize) -> Value
+        fails Thrown
+    {
+        if self.m.capture(group) is Some((from, end)) {
+            self.piece(mut vm, from, end)?
+        } else {
+            UNDEFINED
+        }
+    }
+    @inline
+    pub fn after_empty(self, at: usize) -> usize {
+        let both = self.pattern.has(UNICODE | UNICODE_SETS)
+        at + if both && at < self.text.len() { self.text.code_point(at).1 } else { 1 }
+    }
+    @inline
+    pub fn after(self) -> usize {
+        let (from, end) = self.m.span()
+        if end > from { end } else { self.after_empty(end) }
+    }
+}
+
+pub fn groups_object(mut vm: Vm, p: Gc<Pattern>, values: Regs) -> Value
+    fails Thrown
+{
+    let Some(template) = p.template.get() else { return UNDEFINED }
+    let o = if p.n_names <= NAMES_INLINE {
+        let s = vm.shape_of(template)
+        let o = vm.object_shaped(s)?
+        for i in 0..s.slots { o.slot(i).set(UNDEFINED) }
+        o
+    } else {
+        let o = vm.object_new(Link.none(), 0)?
+        for name in p.named() { vm.put(o, name.key, UNDEFINED)? }
+        o
+    }
+    for name in p.named() {
+        let v = values.pick(name.group as u64)
+        if v != UNDEFINED { o.slot(name.slot).set(v) }
+    }
+    barrier_cell(mut vm, o.cell())
+    o.value()
+}
+
+@cold
+@noinline
+fn match_heads_ready(mut vm: Vm)
+    fails Thrown
+{
+    let a = vm.array_new(0)?
+    let n = vm.names
+    for key in [n.index, n.input, n.groups] { vm.put(a, key, UNDEFINED)? }
+    vm.regexps.match_heads[0] = vm.shape_of(a).header
+    vm.put(a, n.indices, UNDEFINED)?
+    vm.regexps.match_heads[1] = vm.shape_of(a).header
+}
+
+@cold
+@noinline
+fn match_array_large(mut vm: Vm, n: usize, head: u64) -> Gc<Object>
+    fails Thrown
+{
+    let a = vm.array_new(0)?
+    vm.storage_grow(a, MATCH_SLOTS, n)?
+    a.to<u64>().write(head)
+    barrier_cell(mut vm, a.cell())
+    for i in 0..n { a.element(i as u32).set(EMPTY) }
+    a.extent().now().len = n as u32
+    a
+}
+
+fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
+    fails Thrown
+{
+    let a = vm.array_new(0, n as u32)?
+    for g in 0..n {
+        var v = UNDEFINED
+        if found.m.capture(g) is Some((from, end)) {
+            v = vm.array_of([Value.int(from as i32), Value.int(end as i32)])?.value()
+        }
+        vm.array_push(a, v)?
+    }
+    let key = vm.names.groups
+    let groups = groups_object(mut vm, found.pattern, Regs { at: a.element(0).at })?
+    vm.put(a, key, groups)?
+    a.value()
+}
+
+pub fn match_array(mut vm: Vm, found: Search) -> Value
+    fails Thrown
+{
+    let p = found.pattern
+    let n = p.groups as usize
+    if unlikely(vm.regexps.match_heads[0] == 0) { match_heads_ready(mut vm)? }
+    let indices = p.has(INDICES)
+    let head = vm.regexps.match_heads[indices as usize]
+    let a = if likely(n <= GROUPS_INLINE) {
+        let units = (n + 9) / 2
+        let a = alloc_headed(mut vm, units * 16, head)?.to<Object>()
+        a.now().bf = a.bits as usize +% 64
+        a.extent().write(Extent { len: n as u32, cap: units as u32 * 2 - 8 })
+        a
+    } else {
+        match_array_large(mut vm, n, head)?
+    }
+    let at = a.bf as u64
+    Slot { at: at -% 16 }.set(Value.int(found.m.span().0 as i32))
+    Slot { at: at -% 24 }.set(found.s.value())
+    Slot { at: at -% 32 }.set(UNDEFINED)
+    barrier(mut vm, a.cell(), found.s.value())
+    for g in 0..n {
+        let v = found.capture(mut vm, g)?
+        a.element(g as u32).set(v)
+        barrier(mut vm, a.cell(), v)
+    }
+    if p.n_names > 0 {
+        let v = groups_object(mut vm, p, Regs { at })?
+        Slot { at: at -% 32 }.set(v)
+        barrier(mut vm, a.cell(), v)
+    }
+    if indices {
+        let v = indices_array(mut vm, found, n)?
+        Slot { at: at -% 40 }.set(v)
+        barrier(mut vm, a.cell(), v)
+    }
+    a.value()
+}

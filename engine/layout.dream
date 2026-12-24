@@ -1,6 +1,7 @@
 @trusted
 
 use frame.{Pc, Regs}
+use regexp_code.Program
 use std.intrinsics.{int_to_ptr, mut_slice_from_raw, size_of, slice_from_raw}
 use value.Value
 use vm.Vm
@@ -487,6 +488,33 @@ pub struct Cursor {
 }
 
 @ordered
+pub struct RegExp {
+    pub object: Object
+    pub last_index: Value
+    pub pattern: Gc<Pattern>
+}
+
+@ordered
+pub struct Pattern {
+    pub cell: Cell
+    pub source: Gc<Text>
+    pub escaped: Link<Text>
+    pub names: Link<Cell>
+    pub template: Link<Object>
+    pub programs: [Link<ProgramCell>; 8]
+    pub groups: u32
+    pub n_names: u32
+    pub flags: u8
+    pub marks: u8
+}
+
+@ordered
+pub struct ProgramCell {
+    pub cell: Cell
+    pub program: Program
+}
+
+@ordered
 pub struct ArrayBuffer {
     pub object: Object
     pub data: u64
@@ -659,6 +687,9 @@ pub const SIZES_HOLD: bool = hold(
         size_of<Disposables>() == 32 &&
         size_of<Cursor>() == 56 &&
         size_of<Outcome>() == 32 &&
+        size_of<RegExp>() == 32 &&
+        size_of<Pattern>() == 120 &&
+        size_of<ProgramCell>() == 40 &&
         size_of<ArrayBuffer>() == 64 &&
         size_of<TypedArray>() == 64 &&
         size_of<Code>() == 104 &&

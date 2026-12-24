@@ -1,26 +1,888 @@
-use layout.{Gc, Text, Thrown}
-use native.{Member, missing}
-use value.Value
+use builder.Builder
+use builtin_string.Through
+use calls.{call, construct}
+use chars.Chars
+use cursor.{DONE, REGEXP_MATCHES, cursor_new, cursor_next}
+use function.proto_from
+use gc.barrier_cell
+use iterate.is_quick
+use layout
+use layout.{Cursor, Gc, Link, Object, Pattern, RegExp, Text, Thrown}
+use native.{Member, arg, getter, method, pair, species, tag}
+use promise.species_constructor
+use property.get_index
+use quick
+use regexp_parse.{GLOBAL, STICKY, UNICODE, UNICODE_SETS, parse_flags}
+use regexp_replace.regexp_replace
+use regexps.{
+    LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species, is_plain,
+    is_pristine, is_whole, match_array, pattern_for, pattern_new, regexp_object, regexp_quick,
+    search_open
+}
+use string.{concat, slice, text_of_bytes}
+use throw.{syntax_error, type_error}
+use unicode.is_space
+use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
-pub const REGEXP_STRING_ITERATOR: [Member; 0] = []
-pub const REGEXP: [Member; 0] = []
-pub const REGEXP_CTOR: [Member; 0] = []
+const STATEFUL: u8 = GLOBAL | STICKY
+const POINTS: u8 = UNICODE | UNICODE_SETS
+
+const LAST_PAREN: usize = 10
+const LEFT: usize = 11
+const RIGHT: usize = 12
+const INPUT: usize = 13
+
+pub const REGEXP_STRING_ITERATOR: [Member; 2] = [
+    method("next", 0, cursor_next, quick.REGEXP_NEXT),
+    tag("RegExp String Iterator")
+]
+
+pub const REGEXP: [Member; 19] = [
+    method("exec", 1, regexp_exec, quick.REGEXP_EXEC),
+    getter("flags", regexp_flags, quick.REGEXP_FLAGS),
+    getter("hasIndices", regexp_has_flag, quick.REGEXP_FLAG),
+    getter("global", regexp_has_flag, quick.REGEXP_FLAG + 1),
+    getter("ignoreCase", regexp_has_flag, quick.REGEXP_FLAG + 2),
+    getter("multiline", regexp_has_flag, quick.REGEXP_FLAG + 3),
+    getter("dotAll", regexp_has_flag, quick.REGEXP_FLAG + 4),
+    getter("unicode", regexp_has_flag, quick.REGEXP_FLAG + 5),
+    getter("unicodeSets", regexp_has_flag, quick.REGEXP_FLAG + 6),
+    getter("sticky", regexp_has_flag, quick.REGEXP_FLAG + 7),
+    method("@@match", 1, symbol_match, quick.REGEXP_MATCH),
+    method("@@matchAll", 1, symbol_match_all, quick.REGEXP_MATCH_ALL),
+    method("@@replace", 2, symbol_replace, quick.REGEXP_REPLACE),
+    method("@@search", 1, symbol_search, quick.REGEXP_SEARCH),
+    method("@@split", 2, symbol_split, quick.REGEXP_SPLIT),
+    method("test", 1, regexp_test, quick.REGEXP_TEST),
+    method("toString", 0, regexp_to_string),
+    method("compile", 2, regexp_compile),
+    getter("source", regexp_source)
+]
+
+pub const REGEXP_CTOR: [Member; 21] = [
+    species(),
+    method("escape", 1, regexp_escape),
+    pair("input", legacy_input, legacy_input_set),
+    pair("$_", legacy_input, legacy_input_set),
+    getter("lastMatch", legacy_get, quick.REGEXP_LEGACY),
+    getter("$&", legacy_get, quick.REGEXP_LEGACY),
+    getter("lastParen", legacy_get, quick.REGEXP_LEGACY + 10),
+    getter("$+", legacy_get, quick.REGEXP_LEGACY + 10),
+    getter("leftContext", legacy_get, quick.REGEXP_LEGACY + 11),
+    getter("$`", legacy_get, quick.REGEXP_LEGACY + 11),
+    getter("rightContext", legacy_get, quick.REGEXP_LEGACY + 12),
+    getter("$'", legacy_get, quick.REGEXP_LEGACY + 12),
+    getter("$1", legacy_get, quick.REGEXP_LEGACY + 1),
+    getter("$2", legacy_get, quick.REGEXP_LEGACY + 2),
+    getter("$3", legacy_get, quick.REGEXP_LEGACY + 3),
+    getter("$4", legacy_get, quick.REGEXP_LEGACY + 4),
+    getter("$5", legacy_get, quick.REGEXP_LEGACY + 5),
+    getter("$6", legacy_get, quick.REGEXP_LEGACY + 6),
+    getter("$7", legacy_get, quick.REGEXP_LEGACY + 7),
+    getter("$8", legacy_get, quick.REGEXP_LEGACY + 8),
+    getter("$9", legacy_get, quick.REGEXP_LEGACY + 9)
+]
 
 pub fn regexp_literal(mut vm: Vm, pattern: Gc<Text>, flags: u8) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let p = pattern_new(mut vm, pattern, flags, true)?
+    let proto = vm.protos.regexp
+    regexp_object(mut vm, p, proto)?.value()
+}
+
+fn as_regexp(v: Value) -> Gc<RegExp>? { v.of_kind<RegExp>(layout.REGEXP) }
+
+fn flags_of(mut vm: Vm, v: Value) -> u8
+    fails Thrown
+{
+    let s = vm.to_text(v)?
+    if vm.chars(s)? is Narrow(bytes) && parse_flags(bytes) is Some(flags) { return flags }
+    fail syntax_error(mut vm, "Invalid flags supplied to RegExp constructor '%'", s.value())
+}
+
+fn pattern_from(mut vm: Vm, source: Value, flags: Value, legacy: bool) -> Gc<Pattern>
+    fails Thrown
+{
+    let s = if source == UNDEFINED { vm.empty() } else { vm.to_text(source)? }
+    let bits = if flags == UNDEFINED { 0 } else { flags_of(mut vm, flags)? }
+    pattern_for(mut vm, s, bits, legacy)?
+}
+
+pub fn is_regexp(mut vm: Vm, v: Value) -> bool
+    fails Thrown
+{
+    if !v.is_object() { return false }
+    let key = vm.names.Symbol_match
+    let matcher = vm.get(v, key)?
+    if matcher == UNDEFINED { as_regexp(v) is Some(_) } else { matcher.truthy() }
+}
+
+fn regexp_made(mut vm: Vm, args: [Value], target: Value, called: bool) -> Value
+    fails Thrown
+{
+    let (pattern, flags) = (arg(args, 0), arg(args, 1))
+    let own = Value { bits: vm.ctors.regexp.bits }
+    let fallback = vm.protos.regexp
+    let from_regexp = is_regexp(mut vm, pattern)?
+    if called && from_regexp && flags == UNDEFINED {
+        let key = vm.names.constructor
+        if vm.get(pattern, key)? == own { return pattern }
+    }
+    let legacy = target == own
+    if as_regexp(pattern) is Some(r) {
+        var p = r.pattern
+        let proto = proto_from(mut vm, target, fallback)?
+        let bits = if flags == UNDEFINED { p.flags } else { flags_of(mut vm, flags)? }
+        if bits != p.flags || legacy != (p.marks & LEGACY != 0) {
+            p = pattern_for(mut vm, p.source, bits, legacy)?
+        }
+        return regexp_object(mut vm, p, proto)?.value()
+    }
+    var (source, mode) = (pattern, flags)
+    if from_regexp {
+        let (from, how) = (vm.names.source, vm.names.flags)
+        source = vm.get(pattern, from)?
+        if flags == UNDEFINED { mode = vm.get(pattern, how)? }
+    }
+    let proto = proto_from(mut vm, target, fallback)?
+    let p = pattern_from(mut vm, source, mode, legacy)?
+    regexp_object(mut vm, p, proto)?.value()
 }
 
 pub fn regexp_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    regexp_made(mut vm, args, this, false)?
 }
 
 pub fn regexp_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let own = Value { bits: vm.ctors.regexp.bits }
+    regexp_made(mut vm, args, own, true)?
+}
+
+fn this_regexp(mut vm: Vm, this: Value, wrong: str) -> Gc<RegExp>
+    fails Thrown
+{
+    if as_regexp(this) is Some(r) { return r }
+    fail type_error(mut vm, wrong)
+}
+
+fn this_object(mut vm: Vm, this: Value, wrong: str) -> Gc<Object>
+    fails Thrown
+{
+    if this.object() is Some(o) { return o }
+    fail type_error(mut vm, wrong)
+}
+
+fn regexp_compile(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let r = this_regexp(
+        mut vm,
+        this,
+        "RegExp.prototype.compile called on incompatible receiver"
+    )?
+    if r.pattern.marks & LEGACY == 0 {
+        fail type_error(mut vm, "RegExp.prototype.compile called on a subclass instance")
+    }
+    let (pattern, flags) = (arg(args, 0), arg(args, 1))
+    let p = if as_regexp(pattern) is Some(from) {
+        if flags != UNDEFINED {
+            fail type_error(mut vm, "Invalid flags supplied to RegExp.prototype.compile")
+        }
+        let p = from.pattern
+        if p.marks & LEGACY != 0 { p } else { pattern_for(mut vm, p.source, p.flags, true)? }
+    } else {
+        pattern_from(mut vm, pattern, flags, true)?
+    }
+    r.now().pattern = p
+    barrier_cell(mut vm, r.cell())
+    seek(mut vm, r, 0)?
+    this
+}
+
+@inline
+pub fn seek(mut vm: Vm, r: Gc<RegExp>, at: usize)
+    fails Thrown
+{
+    if is_plain(vm, r.to()) {
+        r.now().last_index = Value.int(at as i32)
+        return
+    }
+    let key = vm.names.lastIndex
+    let _ = vm.set(r.value(), key, Value.int(at as i32), true)?
+}
+
+pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, tested: bool) -> Value
+    fails Thrown
+{
+    let last = r.last_index
+    var at = if last.is_int() { max(last.to_int(), 0) as i64 } else { vm.to_length(last)? }
+    let p = r.pattern
+    let moves = p.has(STATEFUL)
+    if !moves { at = 0 }
+    if at <= s.len as i64 {
+        var found = search_open(mut vm, p, s)?
+        if found.find(mut vm, at as usize, p.has(STICKY), !tested)? {
+            if moves { seek(mut vm, r, found.m.span().1)? }
+            found.told(mut vm)
+            return if tested { TRUE } else { match_array(mut vm, found)? }
+        }
+    }
+    if moves { seek(mut vm, r, 0)? }
+    if tested { FALSE } else { NULL }
+}
+
+fn regexp_exec(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let r = this_regexp(mut vm, this, "RegExp.prototype.exec called on incompatible receiver")?
+    let s = vm.to_text(arg(args, 0))?
+    exec_ours(mut vm, r, s, false)?
+}
+
+pub fn exec_any(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, tested: bool) -> Value
+    fails Thrown
+{
+    if has_our_exec(mut vm, o)? { return exec_ours(mut vm, o.to(), s, tested)? }
+    let key = vm.names.exec
+    let exec = vm.get(o.value(), key)?
+    if exec.is_callable() && !(is_quick(exec, quick.REGEXP_EXEC) && o.kind() == layout.REGEXP) {
+        let v = call(mut vm, exec, o.value(), [s.value()])?
+        if v != NULL && !v.is_object() {
+            fail type_error(
+                mut vm,
+                "RegExp exec method returned neither an object nor null"
+            )
+        }
+        return if tested { Value.bool(v != NULL) } else { v }
+    }
+    let r = this_regexp(
+        mut vm,
+        o.value(),
+        "RegExp.prototype.exec called on incompatible receiver"
+    )?
+    exec_ours(mut vm, r, s, tested)?
+}
+
+fn regexp_test(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(mut vm, this, "RegExp.prototype.test called on incompatible receiver")?
+    let s = vm.to_text(arg(args, 0))?
+    exec_any(mut vm, o, s, true)?
+}
+
+fn regexp_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let _ = this_object(mut vm, this, "RegExp.prototype.toString called on incompatible receiver")?
+    let (source, flags) = (vm.names.source, vm.names.flags)
+    let v = vm.get(this, source)?
+    let from = vm.to_text(v)?
+    let v = vm.get(this, flags)?
+    let how = vm.to_text(v)?
+    var out = Builder {}
+    out.bytes(mut vm, b"/")?
+    out.text(mut vm, from)?
+    out.bytes(mut vm, b"/")?
+    out.text(mut vm, how)?
+    out.finish(mut vm)?.value()
+}
+
+fn escape_source(mut vm: Vm, source: Gc<Text>) -> Gc<Text>
+    fails Thrown
+{
+    let text = vm.chars(source)?
+    if text.len() == 0 { return text_of_bytes(mut vm, b"(?:)")? }
+    var out = Builder {}
+    var (copied, escaped, inside) = (0usize, false, false)
+    for i in 0..text.len() {
+        let c = text.at(i)
+        var instead: [u8] = []
+        match c {
+            0x0a => instead = b"\\n"
+            0x0d => instead = b"\\r"
+            0x2028 => instead = b"\\u2028"
+            0x2029 => instead = b"\\u2029"
+            0x2f => if !escaped && !inside { instead = b"\\/" }
+            0x5b => if !escaped { inside = true }
+            0x5d => if !escaped { inside = false }
+            _ => {}
+        }
+        if instead.len > 0 {
+            out.chars(mut vm, text.sub(copied, i))?
+            out.bytes(mut vm, if escaped { instead[1..] } else { instead })?
+            copied = i + 1
+        }
+        escaped = c == 0x5c && !escaped
+    }
+    if copied == 0 { return source }
+    out.chars(mut vm, text.sub(copied, text.len()))?
+    out.finish(mut vm)?
+}
+
+fn regexp_source(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if this.bits == vm.protos.regexp.bits { return text_of_bytes(mut vm, b"(?:)")?.value() }
+    let r = this_regexp(mut vm, this, "RegExp.prototype.source called on incompatible receiver")?
+    let p = r.pattern
+    if p.escaped.get() is Some(s) { return s.value() }
+    let s = escape_source(mut vm, p.source)?
+    p.now().escaped = s.link()
+    barrier_cell(mut vm, p.cell())
+    s.value()
+}
+
+fn flags_text(mut vm: Vm, flags: u8) -> Value
+    fails Thrown
+{
+    var out = Builder {}
+    for i in 0..8usize {
+        if flags >> i as u32 & 1 != 0 { out.unit(mut vm, b"dgimsuvy"[i] as u16)? }
+    }
+    out.finish(mut vm)?.value()
+}
+
+fn regexp_flags(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(mut vm, this, "RegExp.prototype.flags called on incompatible receiver")?
+    if is_pristine(mut vm, o)? { return flags_text(mut vm, o.to<RegExp>().pattern.flags)? }
+    let n = vm.names
+    var flags = 0u8
+    for (i, key) in [
+        n.hasIndices,
+        n.global,
+        n.ignoreCase,
+        n.multiline,
+        n.dotAll,
+        n.unicode,
+        n.unicodeSets,
+        n.sticky
+    ].iter().enumerate() {
+        if vm.get(this, key)?.truthy() { flags |= 1 << i as u32 }
+    }
+    flags_text(mut vm, flags)?
+}
+
+fn number_of_getter(vm: Vm, first: u8) -> u16 {
+    if vm.callee.get() is Some(f) { f.quick -% first as u16 } else { 0 }
+}
+
+fn regexp_has_flag(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let flag = number_of_getter(vm, quick.REGEXP_FLAG) as u32 & 7
+    if as_regexp(this) is Some(r) { return Value.bool(r.pattern.flags >> flag & 1 != 0) }
+    if this.bits == vm.protos.regexp.bits { return UNDEFINED }
+    fail type_error(mut vm, "RegExp flag getter called on incompatible receiver")
+}
+
+pub struct Shown {
+    pub text: Gc<Text>
+    pub flags: u8
+}
+
+pub fn flags_shown(mut vm: Vm, o: Gc<Object>) -> Shown
+    fails Thrown
+{
+    let key = vm.names.flags
+    let v = vm.get(o.value(), key)?
+    let s = vm.to_text(v)?
+    let text = vm.chars(s)?
+    var flags = 0u8
+    for i in 0..text.len() {
+        match text.at(i) {
+            0x67 => flags |= GLOBAL
+            0x79 => flags |= STICKY
+            0x75 | 0x76 => flags |= UNICODE
+            _ => {}
+        }
+    }
+    Shown { text: s, flags }
+}
+
+pub struct Walk {
+    pub o: Gc<Object>
+    pub s: Gc<Text>
+    pub unicode: bool
+}
+
+impl Walk {
+    pub fn last(self, mut vm: Vm) -> i64
+        fails Thrown
+        ensures result >= 0
+    {
+        let key = vm.names.lastIndex
+        let v = vm.get(self.o.value(), key)?
+        vm.to_length(v)?
+    }
+    pub fn seek(self, mut vm: Vm, at: i64)
+        fails Thrown
+    {
+        let key = vm.names.lastIndex
+        let _ = vm.set(self.o.value(), key, Value.long(at), true)?
+    }
+    pub fn after(self, mut vm: Vm, at: i64) -> i64
+        fails Thrown
+        requires at >= 0
+        ensures result >= 0
+    {
+        let text = vm.chars(self.s)?
+        if !self.unicode || at >= text.len() as i64 { return at +| 1 }
+        if text.code_point(at as usize).1 == 2 { at +| 2 } else { at +| 1 }
+    }
+    pub fn step_over_empty(self, mut vm: Vm)
+        fails Thrown
+    {
+        let at = self.last(mut vm)?
+        let next = self.after(mut vm, at)?
+        self.seek(mut vm, next)?
+    }
+}
+
+pub fn text_matched(mut vm: Vm, result: Value) -> Gc<Text>
+    fails Thrown
+{
+    let v = get_index(mut vm, result, 0)?
+    vm.to_text(v)?
+}
+
+fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
+    fails Thrown
+{
+    let p = r.pattern
+    r.now().last_index = Value.int(0)
+    var found = search_open(mut vm, p, s)?
+    let sticky = p.has(STICKY)
+    if !found.find(mut vm, 0, sticky, false)? { return NULL }
+    let a = vm.array_new(0)?
+    loop {
+        let (from, end) = found.m.span()
+        found.told(mut vm)
+        let v = found.piece(mut vm, from, end)?
+        vm.array_push(a, v)?
+        let next = found.after()
+        if !found.find(mut vm, next, sticky, false)? { return a.value() }
+    }
+}
+
+pub fn regexp_match(mut vm: Vm, o: Gc<Object>, s: Gc<Text>) -> Value
+    fails Thrown
+{
+    if is_pristine(mut vm, o)? {
+        let r = o.to<RegExp>()
+        if r.pattern.has(GLOBAL) { return match_texts(mut vm, r, s)? }
+        return exec_ours(mut vm, r, s, false)?
+    }
+    let flags = flags_shown(mut vm, o)?.flags
+    if flags & GLOBAL == 0 { return exec_any(mut vm, o, s, false)? }
+    let w = Walk { o, s, unicode: flags & UNICODE != 0 }
+    w.seek(mut vm, 0)?
+    var all: Link<Object> = Link.none()
+    loop {
+        let v = exec_any(mut vm, o, s, false)?
+        if v == NULL { return if all.get() is Some(a) { a.value() } else { NULL } }
+        let text = text_matched(mut vm, v)?
+        let a = if all.get() is Some(a) { a } else { vm.array_new(0)? }
+        all = a.link()
+        vm.array_push(a, text.value())?
+        if text.len == 0 { w.step_over_empty(mut vm)? }
+    }
+}
+
+fn symbol_match(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(
+        mut vm,
+        this,
+        "RegExp.prototype.[Symbol.match] called on incompatible receiver"
+    )?
+    let s = vm.to_text(arg(args, 0))?
+    regexp_match(mut vm, o, s)?
+}
+
+pub fn regexp_search(mut vm: Vm, o: Gc<Object>, s: Gc<Text>) -> Value
+    fails Thrown
+{
+    if has_our_exec(mut vm, o)? && o.to<RegExp>().last_index.is_int() {
+        let p = o.to<RegExp>().pattern
+        var found = search_open(mut vm, p, s)?
+        if !found.find(mut vm, 0, p.has(STICKY), false)? { return Value.int(-1) }
+        found.told(mut vm)
+        return Value.int(found.m.span().0 as i32)
+    }
+    let key = vm.names.lastIndex
+    let before = vm.get(o.value(), key)?
+    if !vm.same_value(before, Value.int(0))? {
+        let _ = vm.set(o.value(), key, Value.int(0), true)?
+    }
+    let v = exec_any(mut vm, o, s, false)?
+    let now = vm.get(o.value(), key)?
+    if !vm.same_value(now, before)? { let _ = vm.set(o.value(), key, before, true)? }
+    if v == NULL { return Value.int(-1) }
+    let key = vm.names.index
+    vm.get(v, key)?
+}
+
+fn symbol_search(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(
+        mut vm,
+        this,
+        "RegExp.prototype.[Symbol.search] called on incompatible receiver"
+    )?
+    let s = vm.to_text(arg(args, 0))?
+    regexp_search(mut vm, o, s)?
+}
+
+@inline
+fn watched(how: Through) -> usize {
+    match how {
+        Match => MATCH
+        MatchAll => MATCH_ALL
+        Replace | ReplaceAll => REPLACE
+        Search => SEARCH
+        Split => SPLIT
+    }
+}
+
+pub fn regexp_answers(mut vm: Vm, how: Through, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    if !is_pristine(mut vm, o)? || !is_whole(vm, watched(how)) { return false }
+    if how != MatchAll && how != ReplaceAll { return true }
+    o.to<RegExp>().pattern.has(GLOBAL) && is_whole(vm, MATCH)
+}
+
+pub fn regexp_through(
+    mut vm: Vm,
+    how: Through,
+    o: Gc<Object>,
+    s: Gc<Text>,
+    extra: Value
+) -> Value
+    fails Thrown
+{
+    match how {
+        Match => regexp_match(mut vm, o, s)?
+        MatchAll => regexp_match_all(mut vm, o, s)?
+        Search => regexp_search(mut vm, o, s)?
+        Replace | ReplaceAll => regexp_replace(mut vm, o, s, extra)?
+        Split => regexp_split(mut vm, o, s, extra)?
+    }
+}
+
+const EVERY: u8 = 1
+const BY_POINTS: u8 = 2
+const FINISHED: u8 = 4
+
+fn matches_new(mut vm: Vm, matcher: Gc<Object>, s: Gc<Text>, flags: u8) -> Value
+    fails Thrown
+{
+    let proto = vm.protos.regexp_string_iterator
+    let it = cursor_new(mut vm, proto, REGEXP_MATCHES, matcher.value())?
+    it.now().b = s.value()
+    it.now().state = if flags & GLOBAL != 0 { EVERY } else { 0 } |
+        if flags & POINTS != 0 { BY_POINTS } else { 0 }
+    it.value()
+}
+
+pub fn matches_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if it.state & FINISHED != 0 { return DONE }
+    let (Some(o), Some(s)) = (it.a.object(), it.b.string()) else { return DONE }
+    let v = exec_any(mut vm, o, s, false)?
+    if v == NULL || it.state & EVERY == 0 { it.now().state |= FINISHED }
+    if v == NULL { return DONE }
+    if it.state & EVERY != 0 && text_matched(mut vm, v)?.len == 0 {
+        Walk { o, s, unicode: it.state & BY_POINTS != 0 }.step_over_empty(mut vm)?
+    }
+    v
+}
+
+pub fn regexp_match_all(mut vm: Vm, o: Gc<Object>, s: Gc<Text>) -> Value
+    fails Thrown
+{
+    if has_our_species(mut vm, o)? {
+        let r = o.to<RegExp>()
+        let copy = regexp_quick(mut vm, r.pattern)?
+        copy.now().last_index = r.last_index
+        return matches_new(mut vm, copy.to(), s, r.pattern.flags)?
+    }
+    let usual = Value { bits: vm.ctors.regexp.bits }
+    let c = species_constructor(mut vm, o.value(), usual)?
+    let shown = flags_shown(mut vm, o)?
+    let made = construct(mut vm, c, c, [o.value(), shown.text.value()])?
+    let last = Walk { o, s, unicode: false }.last(mut vm)?
+    let matcher: Gc<Object> = Gc.at(made.bits)
+    Walk { o: matcher, s, unicode: false }.seek(mut vm, last)?
+    matches_new(mut vm, matcher, s, shown.flags)?
+}
+
+fn symbol_match_all(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(
+        mut vm,
+        this,
+        "RegExp.prototype.[Symbol.matchAll] called on incompatible receiver"
+    )?
+    let s = vm.to_text(arg(args, 0))?
+    regexp_match_all(mut vm, o, s)?
+}
+
+fn symbol_replace(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(
+        mut vm,
+        this,
+        "RegExp.prototype.[Symbol.replace] called on incompatible receiver"
+    )?
+    let s = vm.to_text(arg(args, 0))?
+    regexp_replace(mut vm, o, s, arg(args, 1))?
+}
+
+struct Pieces {
+    a: Gc<Object>
+    left: u32
+}
+
+impl Pieces {
+    fn push(mut self, mut vm: Vm, v: Value) -> bool
+        fails Thrown
+    {
+        vm.array_push(self.a, v)?
+        self.left -%= 1
+        self.left == 0
+    }
+}
+
+fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
+    fails Thrown
+{
+    let p = r.pattern
+    let a = vm.array_new(0)?
+    if limit == 0 { return a.value() }
+    var out = Pieces { a, left: limit }
+    var found = search_open(mut vm, p, s)?
+    let size = found.text.len()
+    if size == 0 {
+        if found.find(mut vm, 0, true, false)? {
+            found.told(mut vm)
+        } else {
+            vm.array_push(a, s.value())?
+        }
+        return a.value()
+    }
+    var (piece, at) = (0usize, 0usize)
+    while at < size && found.find(mut vm, at, false, true)? {
+        let (from, end) = found.m.span()
+        if from >= size { break }
+        found.told(mut vm)
+        if end == piece {
+            at = found.after_empty(from)
+            continue
+        }
+        let v = found.piece(mut vm, piece, from)?
+        if out.push(mut vm, v)? { return a.value() }
+        for g in 1..p.groups as usize {
+            let v = found.capture(mut vm, g)?
+            if out.push(mut vm, v)? { return a.value() }
+        }
+        piece = end
+        at = end
+    }
+    let v = found.piece(mut vm, piece, size)?
+    vm.array_push(a, v)?
+    a.value()
+}
+
+fn split_any(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, limit: Value) -> Value
+    fails Thrown
+{
+    let usual = Value { bits: vm.ctors.regexp.bits }
+    let c = species_constructor(mut vm, o.value(), usual)?
+    var shown = flags_shown(mut vm, o)?
+    if shown.flags & STICKY == 0 {
+        let y = vm.atoms.char(b'y')
+        shown.text = concat(mut vm, shown.text, y)?
+    }
+    let made = construct(mut vm, c, c, [o.value(), shown.text.value()])?
+    let splitter: Gc<Object> = Gc.at(made.bits)
+    let w = Walk { o: splitter, s, unicode: shown.flags & UNICODE != 0 }
+    let left = if limit == UNDEFINED { u32.MAX } else { vm.to_uint32(limit)? }
+    let a = vm.array_new(0)?
+    if left == 0 { return a.value() }
+    var out = Pieces { a, left }
+    let size = s.len as i64
+    if size == 0 {
+        if exec_any(mut vm, splitter, s, false)? == NULL { vm.array_push(a, s.value())? }
+        return a.value()
+    }
+    var (piece, at) = (0i64, 0i64)
+    while at < size
+        invariant at >= 0 && piece >= 0
+    {
+        w.seek(mut vm, at)?
+        let v = exec_any(mut vm, splitter, s, false)?
+        let end = if v == NULL { piece } else { max(min(w.last(mut vm)?, size), 0) }
+        if end == piece {
+            at = w.after(mut vm, at)?
+            continue
+        }
+        let part = slice(mut vm, s, piece as usize, at as usize)?
+        if out.push(mut vm, part.value())? { return a.value() }
+        piece = end
+        at = end
+        let n = vm.length_of(Gc.at(v.bits))?
+        for i in 1..n {
+            let x = get_index(mut vm, v, i)?
+            if out.push(mut vm, x)? { return a.value() }
+        }
+    }
+    let part = slice(mut vm, s, piece as usize, size as usize)?
+    vm.array_push(a, part.value())?
+    a.value()
+}
+
+pub fn regexp_split(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, limit: Value) -> Value
+    fails Thrown
+{
+    if (limit == UNDEFINED || limit.is_number()) && has_our_species(mut vm, o)? {
+        let n = if limit == UNDEFINED { u32.MAX } else { vm.to_uint32(limit)? }
+        return split_ours(mut vm, o.to(), s, n)?
+    }
+    split_any(mut vm, o, s, limit)?
+}
+
+fn symbol_split(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = this_object(
+        mut vm,
+        this,
+        "RegExp.prototype.[Symbol.split] called on incompatible receiver"
+    )?
+    let s = vm.to_text(arg(args, 0))?
+    regexp_split(mut vm, o, s, arg(args, 1))?
+}
+
+const HEX: [u8] = b"0123456789abcdef"
+
+fn put_hex(mut out: Builder, mut vm: Vm, lead: u8, c: u32, digits: u32)
+    fails Thrown
+{
+    out.bytes(mut vm, [b'\\', lead])?
+    for i in 0..digits {
+        out.bytes(mut vm, [HEX[(c >> (digits - 1 - i) * 4 & 15) as usize]])?
+    }
+}
+
+fn is_one_of(c: u32, set: [u8]) -> bool { c < 0x80 && set.find(c as u8) is Some(_) }
+
+fn regexp_escape(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(s) = arg(args, 0).string() else {
+        fail type_error(mut vm, "RegExp.escape requires a string argument")
+    }
+    let text = vm.chars(s)?
+    var out = Builder {}
+    var i = 0usize
+    while i < text.len()
+        decreases text.len() - i
+    {
+        let (c, n) = text.code_point(i)
+        let word = c -% 48 < 10 || (c | 32) -% 97 < 26
+        if i == 0 && word || is_one_of(c, b",-=<>#&!%:;@~'`\" ") || c == 0xa0 {
+            put_hex(mut out, mut vm, b'x', c, 2)?
+        } else if c >= 9 && c <= 13 {
+            out.bytes(mut vm, [b'\\', b"tnvfr"[c as usize - 9]])?
+        } else if is_one_of(c, b"^$\\.*+?()[]\{\}|/") {
+            out.bytes(mut vm, [b'\\', c as u8])?
+        } else if c >= 0x100 && c < 0x10000 && (is_space(c) || c & 0xf800 == 0xd800) {
+            put_hex(mut out, mut vm, b'u', c, 4)?
+        } else {
+            out.point(mut vm, c)?
+        }
+        i += n
+    }
+    out.finish(mut vm)?.value()
+}
+
+fn require_ctor(mut vm: Vm, this: Value)
+    fails Thrown
+{
+    if this.bits != vm.ctors.regexp.bits {
+        fail type_error(
+            mut vm,
+            "RegExp static property accessed on an incompatible receiver"
+        )
+    }
+}
+
+fn legacy_input(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    require_ctor(mut vm, this)?
+    let input = vm.regexps.told.input
+    if input == EMPTY { legacy(mut vm, INPUT)? } else { input }
+}
+
+fn legacy_input_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    require_ctor(mut vm, this)?
+    let s = vm.to_text(arg(args, 0))?
+    vm.regexps.told.input = s.value()
+    UNDEFINED
+}
+
+fn legacy_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    require_ctor(mut vm, this)?
+    let which = number_of_getter(vm, quick.REGEXP_LEGACY)
+    legacy(mut vm, which as usize)?
+}
+
+fn legacy(mut vm: Vm, which: usize) -> Value
+    fails Thrown
+{
+    let empty = vm.empty().value()
+    let (Some(p), Some(s)) = (vm.regexps.told.pattern.get(), vm.regexps.told.text.get()) else {
+        return empty
+    }
+    if p.marks & LEGACY == 0 { fail type_error(mut vm, "RegExp static property is not available") }
+    if which == INPUT { return s.value() }
+    var found = search_open(mut vm, p, s)?
+    if vm.regexps.told.repeats {
+        var at = vm.regexps.told.from
+        while found.find(mut vm, at, p.has(STICKY), false)? {
+            vm.regexps.told.from = found.m.span().0
+            at = found.after()
+        }
+        vm.regexps.told.repeats = false
+    }
+    let from = vm.regexps.told.from
+    if !found.find(mut vm, from, true, true)? { return empty }
+    let (from, end) = found.m.span()
+    if which == LEFT { return found.piece(mut vm, 0, from)? }
+    if which == RIGHT { return found.piece(mut vm, end, found.text.len())? }
+    let last = p.groups as usize - 1
+    let group = if which == LAST_PAREN { last } else { which }
+    if group > last || which == LAST_PAREN && last == 0 { return empty }
+    let v = found.capture(mut vm, group)?
+    if v == UNDEFINED { empty } else { v }
 }
