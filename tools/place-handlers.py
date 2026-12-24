@@ -47,18 +47,74 @@ def dispatches(words):
     return False
 
 
-def tighten(words):
-    out = list(words)
-    for i in range(4, len(out) - 1):
-        if out[i + 1] != 0xD61F0200 or out[i] & 0xFFE0FFFF != 0xAA0003F0: continue
-        target = out[i] >> 16 & 31
-        jump = 0xD61F0000 | target << 5
-        step, table, mask, load = out[i - 1], out[i - 2], out[i - 3], out[i - 4]
-        whole = step & 0xFFC003FF == 0x91000294 and load == 0xF9400293 and mask & 0xFFFFFFE0 in (0x92401E60, 0x92402660) and table & 0xFFE0FC1F == 0xF8607800 | target
-        if whole and step >> 10 & 0xFFF == 8:
-            out[i - 4], out[i - 1], out[i], out[i + 1] = 0xF8408693, jump, NOP, NOP
-        else: out[i], out[i + 1] = jump, NOP
+def writes(w, register):
+    return w & 31 == register and (w & 0xFFC00000 in (0x91000000, 0xD1000000) or w & 0xFF200000 in (0x8B000000, 0x8A200000))
+
+
+def next_of(pair):
+    mask, load = pair
+    if mask & 0xFFFFFFE0 not in (0x92401E60, 0x92402660) or load & 0xFFFFFFE0 != 0xF8607AC0 | (mask & 31) << 16: return None
+    return 0xAA0003F0 | (load & 31) << 16
+
+
+def shorter(code, targets):
+    used = {r for _, w in code for r in (w & 31, w >> 5 & 31, w >> 16 & 31)}
+    spare = next((r for r in range(9, 16) if r not in used), None)
+    out, i = [], 0
+    while i < len(code):
+        at, w = code[i]
+        window = [c for _, c in code[i:i + 7]]
+        plain = lambda n: len(window) >= n and not any(a in targets for a, _ in code[i + 1:i + n])
+        if w == 0xD503201F and at not in targets: i += 1; continue
+        if plain(4) and spare is not None and w & 0x7FE0FC1F in (0x2B00001F, 0x6B00001F) and window[1] & 0xFF00001F == 0x54000006:
+            other = w ^ 0x20000000
+            again = window[2] ^ window[2] & 31
+            sums = again == other & ~31 or w & 0x40000000 == 0 and again == other & ~0x1F03E0 & ~31 | (other >> 5 & 31) << 16 | (other >> 16 & 31) << 5
+            result, boxed = window[2] & 31, window[3]
+            if sums and boxed & 0xFFE0FC1F == 0xAA000000 | result and result in (boxed >> 5 & 31, boxed >> 16 & 31) and boxed >> 5 & 31 != boxed >> 16 & 31:
+                boxed = boxed & ~(31 << 5) | spare << 5 if boxed >> 5 & 31 == result else boxed & ~(31 << 16) | spare << 16
+                out += [(at, w & ~31 | spare), code[i + 1], (code[i + 3][0], boxed)]
+                i += 4
+                continue
+        base = w & 31
+        if plain(7) and base < 19 and writes(w, base) and window[1] == 0xF9400013 | base << 5 and window[4] == 0x91002014 | base << 5 and window[6] == 0xD61F0200 and next_of(window[2:4]) == window[5] and window[2] & 31 != base:
+            out += [(at, w & ~31 | 20), (code[i + 1][0], 0xF8408693), code[i + 2], code[i + 3], (code[i + 6][0], 0xD61F0000 | window[3] << 5 & 0x3E0)]
+            i += 7
+            continue
+        if plain(6) and window[4] & 0xFFE0FFFF == 0xAA0003F0 and window[5] == 0xD61F0200:
+            step, target = window[3], window[4] >> 16 & 31
+            if window[0] == 0xF9400293 and step == 0x91002294 and next_of(window[1:3]) == window[4]:
+                out += [(at, 0xF8408693), code[i + 1], code[i + 2], (code[i + 5][0], 0xD61F0000 | target << 5)]
+                i += 6
+                continue
+        if plain(2) and w & 0xFFE0FFFF == 0xAA0003F0 and window[1] == 0xD61F0200:
+            out.append((code[i + 1][0], 0xD61F0000 | w >> 11 & 0x3E0))
+            i += 2
+            continue
+        out.append(code[i])
+        i += 1
+    for j in range(8, len(out) - 1):
+        if out[j + 1][1] == 0xF9400A93 and out[j + 1][0] not in targets and out[j][0] not in targets and out[j][1] & 0xFFE00C00 == 0xF8200800 and stream(out[j - 7][1]): out[j], out[j + 1] = out[j + 1], out[j]
     return out
+
+
+def shorten(words, start, end):
+    first, last = start // 4, end // 4
+    code = [(i, words[i]) for i in range(first, last)]
+    inside = {i: branch_target(w, 4 * i) for i, w in code}
+    targets = {t // 4 for t in inside.values() if t is not None and start <= t < end}
+    code = shorter(code, targets)
+    place = {}
+    for j, (old, _) in enumerate(code): place[old] = first + j
+    for old in range(last - 1, first - 1, -1): place.setdefault(old, place.get(old + 1, first + len(code) - 1))
+    for j, (old, w) in enumerate(code):
+        t = inside[old]
+        if t is not None and w == words[old]:
+            t = 4 * place[t // 4] if start <= t < end else t
+            w = reaching(w, t - 4 * (first + j))
+        code[j] = place[old], w
+    words[first:last] = [w for _, w in code] + [NOP] * (last - first - len(code))
+    return {4 * old: 4 * new for old, new in place.items() if old != new}, first + len(code)
 
 
 def reaching(w, distance):
@@ -93,19 +149,11 @@ def read_heat():
     return {name: i for i, name in enumerate(names)}, together
 
 
-def swapped(words):
-    out = list(words)
-    for i in range(len(out)):
-        if out[i] != 0xF9400A93 or i < 9: continue
-        if any(stream(out[j]) for j in (i - 8,)) and out[i - 1] & 0xFFE00C00 == 0xF8200800: out[i - 1], out[i] = out[i], out[i - 1]
-    return out
-
-
 def stream(w): return w & 0xFFC003E0 == 0xF9400280 or w & 0xFFE00FE0 == 0xF8400680
 
 
-def plan(words, names, starts, size):
-    ends, pages = dict(zip(starts, starts[1:] + [size])), collections.defaultdict(lambda: collections.defaultdict(list))
+def plan(words, names, starts, ends):
+    pages = collections.defaultdict(lambda: collections.defaultdict(list))
     body = lambda start: words[start // 4:ends[start] // 4]
     rank, together = read_heat()
     handlers = [s for s in starts if dispatches(body(s))]
@@ -205,27 +253,39 @@ def space(data):
     if names[0] != b"__text": sys.exit("the first section is not __text")
     address, size, offset, _, reloff, nreloc = struct.unpack_from("<2Q4I", data, text + 32)
     if address or size % 4: sys.exit("unexpected layout of __text")
-    words = swapped(tighten(struct.unpack_from(f"<{size // 4}I", data, offset)))
+    words = list(struct.unpack_from(f"<{size // 4}I", data, offset))
     symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", data, commands[2] + 8)
     symbols = [struct.unpack_from("<IBBHQ", data, symoff + 16 * i) for i in range(nsyms)]
     starts = sorted({0} | {s[4] for s in symbols if s[1] & 0xE == 0xE and s[2] == 1})
     text_of = lambda n: bytes(data[stroff + n:data.index(0, stroff + n)]).decode()
     names = {s[4]: re.sub(r"\.link$", "", text_of(s[0])).replace(",_", ", ") for s in symbols if s[1] & 0xE == 0xE and s[2] == 1 and s[4] < size}
-    places, stats = plan(words, names, starts, size)
-    total = places[-1][2] + places[-1][1] - places[-1][0] - size + 63 & ~63
+    ends, shifts, relocated = dict(zip(starts, starts[1:] + [size])), {}, {struct.unpack_from("<i", data, reloff + 8 * i)[0] for i in range(nreloc)}
+    for start in starts:
+        body = words[start // 4:ends[start] // 4]
+        if not dispatches(body) or any(w & 0x3B000000 == 0x18000000 for w in body): continue
+        shift, ends[start] = shorten(words, start, ends[start])
+        ends[start] *= 4
+        shifts.update(shift)
+    places, stats = plan(words, names, starts, ends)
+    total = max(places[-1][2] + places[-1][1] - places[-1][0] - size + 63 & ~63, 0)
     stats["padding"] = total
     target_of = {start: at for start, _, at in places}
 
-    def moved(a):
-        if a >= size: return a + total
+    def placed(a):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return target_of[start] + a - start
 
-    relocated = {struct.unpack_from("<i", data, reloff + 8 * i)[0] for i in range(nreloc)}
+    def moved(a):
+        if a >= size: return a + total
+        a = shifts.get(a, a)
+        start = starts[bisect.bisect_right(starts, a) - 1]
+        return target_of[start] + a - start
+
+    relocated = {shifts.get(a, a) for a in relocated}
     begins = set(starts)
     for i, w in enumerate(words):
         target = branch_target(w, 4 * i)
-        if target in begins and 4 * i not in relocated: words[i] = reaching(w, moved(target) - moved(4 * i))
+        if target in begins and 4 * i not in relocated: words[i] = reaching(w, moved(target) - placed(4 * i))
     struct.pack_into(f"<{size // 4}I", data, offset, *words)
     body, copied = bytearray(), 0
     for start, end, place in places:

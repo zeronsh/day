@@ -117,7 +117,7 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     if !THIS { c.set(4, UNDEFINED) }
     if unlikely(callee.bits & m != 0) { jump! { op_call_slow } }
     let function: Gc<Function> = Gc.at(callee.bits)
-    if function.object.cell.kind != FUNCTION { jump! { op_call_other } }
+    if unlikely(function.object.cell.kind != FUNCTION) { jump! { op_call_other } }
     let code = function.code
     let entry = pc.word(0)
     if unlikely(code.entry != entry) { jump! { op_call_miss } }
