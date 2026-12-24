@@ -1,0 +1,154 @@
+pub const LIMIT: u32 = 0x11_0000
+
+pub ghost fn ascending(xs: [u32]) -> bool { forall i, j in 0..xs.len: i < j implies xs[i] < xs[j] }
+
+pub enum Join { Either, Both, First, One }
+
+pub struct Set {
+    edges: Vec<u32> = []
+    invariant ascending(edges)
+}
+
+@inline
+fn holds(join: Join, a: bool, b: bool) -> bool {
+    match join {
+        Either => a | b
+        Both => a & b
+        First => a & !b
+        One => a ^ b
+    }
+}
+
+pub fn joined(a: [u32], b: [u32], join: Join) -> Set
+    needs Alloc
+    requires ascending(a) && ascending(b)
+{
+    var out: Vec<u32> = []
+    var (i, j, inside) = (0usize, 0usize, false)
+    while i < a.len || j < b.len
+        invariant i <= a.len && j <= b.len
+        invariant ascending(a) && ascending(b) && ascending(out)
+        invariant forall k in 0..out.len: (i < a.len implies out[k] < a[i]) &&
+            (j < b.len implies out[k] < b[j])
+        decreases a.len - i + (b.len - j)
+    {
+        let (from_a, from_b) = (
+            i < a.len && (j >= b.len || a[i] <= b[j]),
+            j < b.len && (i >= a.len || b[j] <= a[i])
+        )
+        let at = if from_a { a[i] } else { b[j] }
+        if from_a { i += 1 }
+        if from_b { j += 1 }
+        let now = holds(join, i % 2 == 1, j % 2 == 1)
+        if now != inside {
+            out.push(at)
+            inside = now
+        }
+    }
+    Set { edges: move out }
+}
+
+impl Set {
+    pub fn new() -> Set { Set {} }
+    pub fn of(ranges: [(u32, u32)]) -> Set
+        needs Alloc
+    {
+        var set = Set {}
+        for (low, high) in ranges { set.add(low, high) }
+        set
+    }
+    pub fn from(edges: [u32]) -> Set
+        needs Alloc
+        requires ascending(edges)
+    {
+        joined(edges, [], Either)
+    }
+    @inline
+    pub fn view(self) -> [u32]
+        ensures ascending(result)
+    {
+        self.edges
+    }
+    pub fn add(mut self, low: u32, high: u32)
+        needs Alloc
+    {
+        if low > high || high >= LIMIT { return }
+        if self.edges.last() is Some(last) && last >= low {
+            let one = [low, high + 1]
+            self = joined(self.edges, one, Either)
+            return
+        }
+        self.edges.push(low)
+        self.edges.push(high + 1)
+    }
+    pub fn unite(mut self, other: [u32])
+        needs Alloc
+        requires ascending(other)
+    {
+        if other.len > 0 { self = joined(self.edges, other, Either) }
+    }
+    pub fn both(self, other: Set) -> Set
+        needs Alloc
+    {
+        joined(self.edges, other.edges, Both)
+    }
+    pub fn without(self, other: Set) -> Set
+        needs Alloc
+    {
+        joined(self.edges, other.edges, First)
+    }
+    pub fn inverted(self) -> Set
+        needs Alloc
+    {
+        let all = [0, LIMIT]
+        joined(self.edges, all, One)
+    }
+}
+
+pub fn count_up_to(edges: [u32], c: u32) -> usize
+    requires ascending(edges)
+    ensures result <= edges.len
+    ensures forall i in 0..result: edges[i] <= c
+    ensures forall i in result..edges.len: edges[i] > c
+{
+    var (low, high) = (0usize, edges.len)
+    while low < high
+        invariant low <= high && high <= edges.len
+        invariant forall i in 0..low: edges[i] <= c
+        invariant forall i in high..edges.len: edges[i] > c
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2
+        if edges[middle] <= c { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+@inline
+pub fn has(edges: [u32], c: u32) -> bool
+    requires ascending(edges)
+{
+    count_up_to(edges, c) % 2 == 1
+}
+
+test "joined sets hold what they should"(a: [(u16, u8)], b: [(u16, u8)], some: [u16]) {
+    var (x, y) = (Set.new(), Set.new())
+    for (low, more) in a { x.add(low as u32, low as u32 + more as u32) }
+    for (low, more) in b { y.add(low as u32, low as u32 + more as u32) }
+    let inside = |ranges: [(u16, u8)], c: u32| ranges
+        .iter()
+        .any(|r| c >= r.0 as u32 && c <= r.0 as u32 + r.1 as u32)
+    var points: Vec<u32> = some.iter().map(|c| c as u32).collect()
+    for (low, more) in a {
+        points.extend([low as u32, low as u32 + more as u32, low as u32 + more as u32 + 1])
+    }
+    for c in points {
+        let (p, q) = (inside(a, c), inside(b, c))
+        expect has(x.view(), c) == p && has(y.view(), c) == q
+        expect has(joined(x.view(), y.view(), Either).view(), c) == (p || q)
+        expect has(x.both(y).view(), c) == (p && q)
+        expect has(x.without(y).view(), c) == (p && !q)
+        expect has(x.inverted().view(), c) == !p
+    }
+    expect x.inverted().inverted().view() == x.view()
+}

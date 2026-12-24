@@ -1,0 +1,459 @@
+use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
+
+const DATA: [u8] = file_bytes! { "regexp_unicode.data" }
+
+const CATEGORY_NAMES: usize = 0
+const CATEGORY_MASKS: usize = 1
+const CATEGORY_RUNS: usize = 2
+const SCRIPT_NAMES: usize = 3
+const SCRIPT_RUNS: usize = 4
+const EXTENSION_RUNS: usize = 5
+const BINARY_NAMES: usize = 6
+const BINARY: usize = 7
+const EMOJI_SINGLE: usize = 8
+const EMOJI_STYLED: usize = 9
+const EMOJI_TONED: usize = 10
+const EMOJI_FLAGS: usize = 11
+const EMOJI_TAGS: usize = 12
+const EMOJI_ALPHABET: usize = 13
+const EMOJI_ZWJ: usize = 14
+const UPPER: usize = 15
+const FOLD: usize = 16
+
+const ALTERNATING: u32 = 30
+const UNASSIGNED: [u8] = b"Cn"
+const NO_BASE: u8 = 255
+const FIRST_TONE: u32 = 0x1_f3fb
+const TONES: u32 = 5
+const STYLE: u32 = 0xfe0f
+
+fn section(n: usize) -> [u8] {
+    let from = DATA.read<u16>(n * 2) as usize
+    DATA[from..DATA.read<u16>(n * 2 + 2) as usize]
+}
+
+struct Reader {
+    data: [u8]
+    at: usize = 0
+}
+
+impl Reader {
+    @inline
+    fn more(self) -> bool { self.at < self.data.len }
+    @inline
+    fn byte(mut self) -> u8
+        ensures self.data.len == old(self.data.len)
+        ensures self.at == old(self.at) + 1
+    {
+        let b = if self.at < self.data.len { self.data[self.at] } else { 0 }
+        self.at += 1
+        b
+    }
+    fn number(mut self) -> u32
+        ensures self.data.len == old(self.data.len)
+        ensures self.at > old(self.at)
+    {
+        var n = 0u32
+        loop
+            invariant self.data.len == old(self.data.len)
+            invariant self.at >= old(self.at)
+        {
+            let b = self.byte()
+            n = n << 7 | (b & 127) as u32
+            if b < 128 { return n }
+        }
+    }
+}
+
+fn index_of(table: [u8], name: [u8]) -> usize? {
+    if name.len == 0 { return None }
+    var (index, start) = (0usize, 0usize)
+    for (i, c) in table.iter().enumerate() {
+        if c != b',' && c != b';' { continue }
+        if start <= i && table[start..i] == name { return Some(index) }
+        start = i + 1
+        if c == b';' { index += 1 }
+    }
+    None
+}
+
+fn toggles(data: [u8]) -> Set
+    needs Alloc
+{
+    var set = Set.new()
+    var r = Reader { data }
+    var at = 0u32
+    while r.more() {
+        let low = at +% r.number()
+        at = if r.more() { low +% r.number() } else { LIMIT }
+        set.add(low, at -% 1)
+    }
+    set
+}
+
+fn categories(mask: u32) -> Set
+    needs Alloc
+{
+    var set = Set.new()
+    var r = Reader { data: section(CATEGORY_RUNS) }
+    var at = 0u32
+    while r.more() {
+        let b = r.byte()
+        var n = (b & 7) as u32 + 1
+        if n == 8 { n = 8 +% r.number() }
+        let kind = (b >> 3) as u32
+        let (first, second) = if kind < ALTERNATING {
+            (mask >> kind & 1, mask >> kind & 1)
+        } else {
+            (mask >> (kind & 1) & 1, mask >> (kind & 1 ^ 1) & 1)
+        }
+        if first & second != 0 {
+            extend(mut set, at, n)
+        } else if first | second != 0 {
+            var k = second
+            while k < n {
+                extend(mut set, at +% k, 1)
+                k += 2
+            }
+        }
+        at = at +% n
+    }
+    set
+}
+
+@inline
+fn extend(mut set: Set, low: u32, count: u32)
+    needs Alloc
+{
+    set.add(low, low +% count -% 1)
+}
+
+fn category(name: [u8]) -> Set?
+    needs Alloc
+{
+    let index = index_of(section(CATEGORY_NAMES), name)?
+    Some(categories(section(CATEGORY_MASKS).read<u32>(index * 4)))
+}
+
+fn script(index: usize, extensions: bool) -> Set
+    needs Alloc
+{
+    var set = Set.new()
+    var r = Reader { data: section(SCRIPT_RUNS) }
+    var at = 0u32
+    while r.more() {
+        let n = r.number()
+        if r.byte() as usize == index { extend(mut set, at, n) }
+        at = at +% n
+    }
+    if !extensions { return set }
+    var (included, listed) = (Set.new(), Set.new())
+    r = Reader { data: section(EXTENSION_RUNS) }
+    at = 0
+    while r.more() {
+        let low = at +% r.number()
+        let high = low +% r.number()
+        listed.add(low, high)
+        for _ in 0..r.byte() { if r.byte() as usize == index { included.add(low, high) } }
+        at = high +% 1
+    }
+    set = set.without(listed)
+    set.unite(included.view())
+    set
+}
+
+fn recipe(wanted: usize) -> Set
+    needs Alloc
+{
+    var set = Set.new()
+    var index = wanted
+    loop {
+        var r = Reader { data: section(BINARY) }
+        for _ in 0..index {
+            let skipped = r.number()
+            r.at = r.at +| skipped as usize
+        }
+        let len = r.number() as usize
+        let body = r.data[r.at..r.at + len]
+        set = joined(set.view(), toggles(body[5..]).view(), One)
+        let mask = body.read<u32>(1)
+        if mask != 0 { set = joined(set.view(), categories(mask).view(), One) }
+        if body[0] == NO_BASE { return set }
+        index = body[0] as usize
+    }
+}
+
+fn binary(name: [u8]) -> Set?
+    needs Alloc
+{
+    if name == b"Any" { return Some(Set.of([(0, LIMIT - 1)])) }
+    if name == b"ASCII" { return Some(Set.of([(0, 127)])) }
+    if name == b"Assigned" { return Some(category(UNASSIGNED)?.inverted()) }
+    Some(recipe(index_of(section(BINARY_NAMES), name)?))
+}
+
+pub fn property(name: [u8], value: [u8]?) -> Set?
+    needs Alloc
+{
+    let wanted = value else {
+        if category(name) is Some(set) { return Some(move set) }
+        return binary(name)
+    }
+    if name == b"General_Category" || name == b"gc" { return category(wanted) }
+    let extensions = name == b"Script_Extensions" || name == b"scx"
+    if !extensions && name != b"Script" && name != b"sc" { return None }
+    Some(script(index_of(section(SCRIPT_NAMES), wanted)?, extensions))
+}
+
+pub struct Strings {
+    pub points: Vec<u32> = []
+    pub ends: Vec<u32> = []
+}
+
+impl Strings {
+    pub fn add(mut self, points: [u32])
+        needs Alloc
+    {
+        self.points.extend(points)
+        self.close()
+    }
+    @inline
+    pub fn close(mut self)
+        needs Alloc
+    {
+        self.ends.push(self.points.len as u32)
+    }
+    @inline
+    pub fn start(self, n: usize) -> usize {
+        if n == 0 { 0 } else { self.ends[n - 1] as usize }
+    }
+    @inline
+    pub fn of(self, n: usize) -> [u32] { self.points[self.start(n)..self.ends[n] as usize] }
+    pub fn contains(self, points: [u32]) -> bool {
+        for n in 0..self.ends.len { if self.of(n) == points { return true } }
+        false
+    }
+}
+
+const STRING_PROPERTIES: [str; 6] = [
+    "Basic_Emoji",
+    "Emoji_Keycap_Sequence",
+    "RGI_Emoji_Modifier_Sequence",
+    "RGI_Emoji_Flag_Sequence",
+    "RGI_Emoji_Tag_Sequence",
+    "RGI_Emoji_ZWJ_Sequence"
+]
+
+pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bool
+    needs Alloc
+{
+    let all = name == b"RGI_Emoji"
+    var known = false
+    for (n, wanted) in STRING_PROPERTIES.iter().enumerate() {
+        if !all && wanted.bytes() != name { continue }
+        known = true
+        match n {
+            0 => {
+                singles.unite(toggles(section(EMOJI_SINGLE)).view())
+                for c in points_of(toggles(section(EMOJI_STYLED)).view()) {
+                    strings.add([c, STYLE])
+                }
+            }
+            1 => for c in b"#*0123456789" { strings.add([c as u32, STYLE, 0x20e3]) }
+            2 => for c in points_of(toggles(section(EMOJI_TONED)).view()) {
+                for t in 0..TONES { strings.add([c, FIRST_TONE + t]) }
+            }
+            3 => for pair in section(EMOJI_FLAGS).chunks(2) {
+                for c in pair { strings.points.push(0x1_f1e6 + c as u32) }
+                strings.close()
+            }
+            4 => for tag in section(EMOJI_TAGS).split(0) {
+                if tag.len == 0 { continue }
+                strings.points.push(0x1_f3f4)
+                for c in tag { strings.points.push(0xe_0000 + c as u32) }
+                strings.points.push(0xe_007f)
+                strings.close()
+            }
+            _ => for template in section(EMOJI_ZWJ).split(255) {
+                if template.len > 0 { add_toned(template, mut strings) }
+            }
+        }
+    }
+    known
+}
+
+fn points_of(edges: [u32]) -> Iter<u32> {
+    for pair in edges.chunks(2) { if pair is [low, end] { for c in low..end { yield c } } }
+}
+
+fn add_toned(template: [u8], mut strings: Strings)
+    needs Alloc
+{
+    var choices = 1u32
+    for t in template { if t == 0 { choices *%= TONES } }
+    for n in 0..choices {
+        var choice = n
+        for t in template {
+            if t == 0 {
+                strings.points.push(FIRST_TONE + choice % TONES)
+                choice /= TONES
+            } else {
+                strings.points.push(section(EMOJI_ALPHABET).read<u32>((t as usize - 1) * 4))
+            }
+        }
+        strings.close()
+    }
+}
+
+struct CaseRun {
+    start: u32
+    count: u32
+    step: u32
+    delta: u32
+}
+
+fn case_runs(unicode: bool) -> Iter<CaseRun> {
+    var r = Reader { data: section(if unicode { FOLD } else { UPPER }) }
+    var start = 0u32
+    while r.more() {
+        start = start +% r.number()
+        let shape = r.number()
+        let delta = r.number()
+        let far = delta >> 1
+        yield CaseRun {
+            start
+            count: (shape >> 1) +% 1
+            step: (shape & 1) + 1
+            delta: if delta & 1 != 0 { 0 -% far } else { far }
+        }
+    }
+}
+
+fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
+    needs Alloc
+    requires ascending(set)
+{
+    for run in case_runs(unicode) {
+        let from = if back { run.start +% run.delta } else { run.start }
+        let delta = if back { 0 -% run.delta } else { run.delta }
+        let last = from +% (run.count -% 1) *% run.step
+        var n = count_up_to(set, from)
+        if n % 2 == 1 { n -= 1 }
+        while n + 1 < set.len && set[n] <= last {
+            let low = max(set[n], from)
+            let high = min(set[n + 1] -% 1, last)
+            n += 2
+            if low > high { continue }
+            if run.step == 1 {
+                out.add(low +% delta, high +% delta)
+                continue
+            }
+            var c = low +% ((low -% from) & 1)
+            while c <= high {
+                out.add(c +% delta, c +% delta)
+                c = c +% 2
+            }
+        }
+    }
+}
+
+pub fn close_case(mut set: Set, unicode: bool)
+    needs Alloc
+{
+    if set.view().len == 0 || set.view() == [0, LIMIT] { return }
+    var images = Set.new()
+    add_images(mut images, set.view(), unicode, false)
+    set.unite(images.view())
+    images = Set.new()
+    add_images(mut images, set.view(), unicode, true)
+    set.unite(images.view())
+}
+
+fn folding() -> Set
+    needs Alloc
+{
+    var out = Set.new()
+    for run in case_runs(true) {
+        if run.step == 1 {
+            extend(mut out, run.start, run.count)
+        } else {
+            for k in 0..run.count { extend(mut out, run.start +% k *% 2, 1) }
+        }
+    }
+    out
+}
+
+pub fn folded(set: Set) -> Set
+    needs Alloc
+{
+    var images = Set.new()
+    add_images(mut images, set.view(), true, false)
+    var out = set.without(folding())
+    out.unite(images.view())
+    out
+}
+
+pub fn inverted_folded(set: Set) -> Set
+    needs Alloc
+{
+    set.inverted().without(folding())
+}
+
+pub fn canonicalize(c: u32, unicode: bool) -> u32 {
+    if c < 128 {
+        if unicode { return if c -% 0x41 < 26 { c + 32 } else { c } }
+        return if c -% 0x61 < 26 { c - 32 } else { c }
+    }
+    for run in case_runs(unicode) {
+        if c < run.start { break }
+        let off = c -% run.start
+        if off % run.step == 0 && off / run.step < run.count { return c +% run.delta }
+    }
+    c
+}
+
+test "categories cover everything once" {
+    let all = categories(0x3fff_ffff)
+    expect all.view() == [0, LIMIT]
+    var sum = 0u32
+    for kind in 0..30u32 {
+        for pair in categories(1 << kind).view().chunks(2) { sum += pair[1] - pair[0] }
+    }
+    expect sum == LIMIT
+}
+
+test "properties hold what they should" {
+    let holds = |name: str, c: u32| property(name.bytes(), None) is Some(set) && has(set.view(), c)
+    expect holds("Lu", 0x41) && !holds("Lu", 0x61) && holds("L", 0x4e00) && holds("ID_Start", 0x61)
+    expect holds("Emoji", 0x1_f600) && holds("White_Space", 0x20) && !holds("White_Space", 0x41)
+    expect holds("Any", LIMIT - 1) && !holds("ASCII", 128) && holds("Assigned", 0x61)
+    expect property(b"Script", Some(b"Greek")) is Some(greek) && has(greek.view(), 0x3b1)
+    expect property(b"scx", Some(b"Deva")) is Some(deva) && has(deva.view(), 0x964)
+    expect property(b"sc", Some(b"Deva")) is Some(deva) && !has(deva.view(), 0x964)
+    expect property(b"", None).is_none() && property(b"Block", Some(b"Greek")).is_none()
+}
+
+test "every property can be read" {
+    for table in [CATEGORY_NAMES, BINARY_NAMES] {
+        for entry in section(table).split_by(|c| c == b';' || c == b',') {
+            if entry.len > 0 { expect property(entry, None) is Some(set) && set.view().len > 0 }
+        }
+    }
+}
+
+test "emoji strings" {
+    var (singles, strings) = (Set.new(), Strings {})
+    expect string_property(b"RGI_Emoji", mut singles, mut strings)
+    expect strings.contains([0x23, 0xfe0f, 0x20e3]) && strings.contains([0x1_f1e9, 0x1_f1ea])
+    expect !strings.contains([0x23]) && has(singles.view(), 0x1_f600)
+    expect !string_property(b"Emoji", mut singles, mut strings)
+}
+
+test "case" {
+    expect canonicalize(0x61, false) == 0x41 && canonicalize(0x41, true) == 0x61
+    expect canonicalize(0xe9, false) == 0xc9 && canonicalize(0x212a, true) == 0x6b
+    expect canonicalize(0x212a, false) == 0x212a && canonicalize(0x1_0400, true) == 0x1_0428
+    var set = Set.of([(0x6b, 0x6b)])
+    close_case(mut set, true)
+    expect set.view() == [0x4b, 0x4c, 0x6b, 0x6c, 0x212a, 0x212b]
+}
