@@ -1,6 +1,6 @@
 use number.{
-    F64_ROOM, INT_ROOM, LONG_ROOM, TEXT_ROOM, f64_exponential, f64_fixed, f64_grouped,
-    f64_precision, f64_radix, f64_write, i32_write, u64_write
+    F64_ROOM, INT_ROOM, LONG_ROOM, TEXT_ROOM, WHOLE_ROOM, f64_exponential, f64_fixed, f64_grouped,
+    f64_precision, f64_radix, whole_radix, f64_write, i32_write, u64_write
 }
 use number_read.{parse_f64, parse_float, parse_int, str_to_num}
 use number_table.{LEAST_TEN, MOST_TEN, NEAR_TEN, near_power, power_of_ten}
@@ -336,6 +336,9 @@ test "integers read back in every radix"(bits: u64) {
         expect parse_int(widened(out[..n]), radix as i32) == x
         let m = f64_radix(mut out, -x, radix)
         expect parse_int(out[..m], radix as i32) == -x
+        var whole = [0u8; WHOLE_ROOM]
+        let from = whole_radix(mut whole, -(x as i64), radix)
+        expect whole[from..] == out[..m]
     }
 }
 

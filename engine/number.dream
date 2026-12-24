@@ -801,6 +801,19 @@ fn zeros_write(mut out: [u8], count: usize, plain: bool) -> usize
 
 const POINT: usize = 56
 
+pub const WHOLE_ROOM: usize = 56
+
+@inline
+pub fn whole_radix(mut out: [u8], x: i64, radix: u32) -> usize
+    requires 2 <= radix && radix <= 36
+    ensures result <= out.len
+{
+    let from = whole_write(mut out, x.magnitude(), radix as u64, u64.MAX / radix as u64 + 1, 1)
+    if x >= 0 || from == 0 { return from }
+    out[from - 1] = b'-'
+    from - 1
+}
+
 pub fn f64_radix(mut out: [u8], x: f64, radix: u32) -> usize
     requires out.len >= LONG_ROOM && 2 <= radix && radix <= 36
     ensures result <= out.len
