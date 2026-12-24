@@ -35,8 +35,8 @@ use std.cpu.unlikely
 use string.{char_text, text_of_bytes}
 use throw.{range_error, type_error}
 use typed_kernels.{
-    elems_copy, elems_find, elems_have_nan, elems_reverse, elems_sort, fill, from_values,
-    pattern_for, same_bits, to_values
+    elems_copy, elems_find, elems_have_nan, elems_reverse, elems_turned, elems_sort, fill,
+    from_values, pattern_for, same_bits, to_values
 }
 use typed_loops.{
     typed_every, typed_filter, typed_find, typed_find_index, typed_find_last, typed_find_last_index,
@@ -556,8 +556,8 @@ fn typed_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     typed_sync(mut vm, view)
     let at = from_end(f, len, view.count())
     if at < 0 { fail range_error(mut vm, "Invalid typed array index") }
-    let to = typed_new(mut vm, view.elem, len)?
     let kept = min(len, view.count())
+    let to = typed_new(mut vm, view.elem, len, Link.none(), kept < len)?
     move_bytes(to.data, view.data, (kept as usize) << shift_of(view.elem))
     for i in kept..len { typed_write(mut vm, to, i, UNDEFINED)? }
     if at < len { store_ready(to.spot(at), to.elem, x) }
@@ -729,8 +729,9 @@ fn typed_to_reversed(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let view = typed_receiver(mut vm, this)?
-    let to = copy_of(mut vm, view.elem, view, Link.none())?
-    elems_reverse(to.data, shift_of(to.elem), to.len as usize)
+    let n = view.count()
+    let to = typed_new(mut vm, view.elem, n, Link.none(), false)?
+    elems_turned(to.data, view.data, shift_of(to.elem), n as usize)
     to.value()
 }
 

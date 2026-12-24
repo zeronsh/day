@@ -6,7 +6,7 @@ use calls.{call, native_low, too_deep}
 use callback.require_callable
 use chars.Chars
 use elements.{DENSE_MOST}
-use layout.{ARRAY, Gc, Link, Object, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
+use layout.{ARRAY, Gc, Link, Object, PROXY, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use native.arg
 use gc.alloc_leaf
 use join.{int_len, put_all_before, put_int_before}
@@ -280,25 +280,32 @@ pub fn array_concat(mut vm: Vm, this: Value, args: [Value]) -> Value
     made.a.value()
 }
 
-fn has_holes(xs: [Value]) -> bool {
-    for v in xs { if v == EMPTY { return true } }
-    false
+@inline
+fn is_level(v: Value, last: bool) -> bool {
+    if v == EMPTY { return false }
+    last || !(v.cell() is Some(c) && (c.kind == ARRAY || c.kind == PROXY))
 }
 
 fn flatten(mut vm: Vm, made: Made, from: Gc<Object>, len: i64, start: i64, depth: f64) -> i64
     fails Thrown
 {
     if native_low(vm) { fail too_deep(mut vm) }
-    let whole = made.fresh &&
-        depth <= 0.0 &&
-        vm.is_plain(from) &&
-        len == from.count() &&
-        !has_holes(from.values())
-    if whole {
-        vm.array_extend(made.a, from.values())?
-        return start +% len
+    let last = depth <= 0.0
+    var (i, at) = (0usize, start)
+    while made.fresh && at < EAGER && vm.is_plain(from) && len == from.count() {
+        let xs = from.values()
+        var end = i
+        while end < xs.len && is_level(xs[end], last) { end += 1 }
+        if end > i {
+            vm.array_extend(made.a, xs[i..end])?
+            at +|= (end - i) as i64
+        }
+        if end >= xs.len { return at }
+        let v = xs[end]
+        i = end + 1
+        if v != EMPTY { at = flat_put(mut vm, made, at, v, depth)? }
     }
-    flattened(mut vm, mut Walk.up(from, 0, len), made, start, depth)?
+    flattened(mut vm, mut Walk.up(from, i as i64, len), made, at, depth)?
 }
 
 fn flattened(mut vm: Vm, mut walk: Walk, made: Made, start: i64, depth: f64) -> i64

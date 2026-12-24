@@ -494,6 +494,26 @@ pub fn elems_find(at: u64, shift: u32, n: usize, p: Pattern, last: bool = false)
     None
 }
 
+pub fn elems_turned(to: u64, from: u64, shift: u32, n: usize) {
+    let size = n << shift
+    if size < 32 {
+        move_bytes(to, from, size)
+        return elems_reverse(to, shift, n)
+    }
+    let steps: Simd<u8, 16> = Simd.steps()
+    let turn = steps ^ Simd.splat(15 ^ ((1u8 << shift % 8) - 1))
+    let turns = turn.join<32>(turn)
+    var i = 0usize
+    while i < size
+        decreases size - i
+    {
+        let at = min(i, size - 32)
+        let x = load_lanes<u8, 32>(from +% (size - 32 - at) as u64).lookup(turns)
+        store_lanes(to +% at as u64, x.high<16>().join<32>(x.low<16>()))
+        i += 32
+    }
+}
+
 pub fn elems_reverse(at: u64, shift: u32, n: usize) {
     let steps: Simd<u8, 16> = Simd.steps()
     let turn = steps ^ Simd.splat(15 ^ ((1u8 << shift % 8) - 1))
