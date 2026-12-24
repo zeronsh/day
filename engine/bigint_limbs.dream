@@ -178,18 +178,22 @@ fn sub_from_one(mut r: [u64], a: [u64], i: usize, c: bool) -> bool
 
 @inline
 fn add_block<const N: usize>(mut r: [u64], a: [u64], b: [u64], at: usize, c: bool) -> bool
+    requires N == 1 || N == 4
     requires a.len == r.len && b.len == r.len && at + N <= r.len
     requires value(r[..at]) + c as u64 * power(at) == value(a[..at]) + value(b[..at])
     ensures value(r[..at + N]) + result as u64 * power(at + N) ==
         value(a[..at + N]) + value(b[..at + N])
 {
-    var d = c
-    for k in 0..N
-        invariant value(r[..at + k]) + d as u64 * power(at + k) ==
-            value(a[..at + k]) + value(b[..at + k])
-    {
-        d = add_one(mut r, a, b, at + k, d)
+    var d = add_one(mut r, a, b, at, c)
+    if N == 1 {
+        assert value(r[..at + 1]) + d as u64 * power(at + 1) ==
+            value(a[..at + 1]) + value(b[..at + 1])
+        return d
     }
+    d = add_one(mut r, a, b, at + 1, d)
+    d = add_one(mut r, a, b, at + 2, d)
+    d = add_one(mut r, a, b, at + 3, d)
+    assert value(r[..at + 4]) + d as u64 * power(at + 4) == value(a[..at + 4]) + value(b[..at + 4])
     d
 }
 
@@ -200,23 +204,15 @@ fn add_even(mut r: [u64], a: [u64], b: [u64]) -> bool
 {
     var c = false
     var i = 0
-    while i + 8 <= r.len
+    while i + 4 <= r.len
         invariant i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
     {
-        c = add_block<8>(mut r, a, b, i, c)
-        i += 8
-    }
-    if i + 4 <= r.len {
         c = add_block<4>(mut r, a, b, i, c)
         i += 4
     }
-    assert i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
-    if i + 2 <= r.len {
-        c = add_block<2>(mut r, a, b, i, c)
-        i += 2
-    }
-    assert i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
-    if i < r.len {
+    while i < r.len
+        invariant i <= r.len && value(r[..i]) + c as u64 * power(i) == value(a[..i]) + value(b[..i])
+    {
         c = add_block<1>(mut r, a, b, i, c)
         i += 1
     }
@@ -226,18 +222,22 @@ fn add_even(mut r: [u64], a: [u64], b: [u64]) -> bool
 
 @inline
 fn sub_block<const N: usize>(mut r: [u64], a: [u64], b: [u64], at: usize, c: bool) -> bool
+    requires N == 1 || N == 4
     requires a.len == r.len && b.len == r.len && at + N <= r.len
     requires value(r[..at]) + value(b[..at]) == value(a[..at]) + c as u64 * power(at)
     ensures value(r[..at + N]) + value(b[..at + N]) ==
         value(a[..at + N]) + result as u64 * power(at + N)
 {
-    var d = c
-    for k in 0..N
-        invariant value(r[..at + k]) + value(b[..at + k]) ==
-            value(a[..at + k]) + d as u64 * power(at + k)
-    {
-        d = sub_one(mut r, a, b, at + k, d)
+    var d = sub_one(mut r, a, b, at, c)
+    if N == 1 {
+        assert value(r[..at + 1]) + value(b[..at + 1]) ==
+            value(a[..at + 1]) + d as u64 * power(at + 1)
+        return d
     }
+    d = sub_one(mut r, a, b, at + 1, d)
+    d = sub_one(mut r, a, b, at + 2, d)
+    d = sub_one(mut r, a, b, at + 3, d)
+    assert value(r[..at + 4]) + value(b[..at + 4]) == value(a[..at + 4]) + d as u64 * power(at + 4)
     d
 }
 
@@ -248,23 +248,15 @@ fn sub_even(mut r: [u64], a: [u64], b: [u64]) -> bool
 {
     var c = false
     var i = 0
-    while i + 8 <= r.len
+    while i + 4 <= r.len
         invariant i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
     {
-        c = sub_block<8>(mut r, a, b, i, c)
-        i += 8
-    }
-    if i + 4 <= r.len {
         c = sub_block<4>(mut r, a, b, i, c)
         i += 4
     }
-    assert i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
-    if i + 2 <= r.len {
-        c = sub_block<2>(mut r, a, b, i, c)
-        i += 2
-    }
-    assert i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
-    if i < r.len {
+    while i < r.len
+        invariant i <= r.len && value(r[..i]) + value(b[..i]) == value(a[..i]) + c as u64 * power(i)
+    {
         c = sub_block<1>(mut r, a, b, i, c)
         i += 1
     }
@@ -274,21 +266,27 @@ fn sub_even(mut r: [u64], a: [u64], b: [u64]) -> bool
 
 @inline
 fn add_to_block<const N: usize>(mut r: [u64], a: [u64], at: usize, c: bool) -> bool
+    requires N == 1 || N == 4
     requires at + N <= r.len && at + N <= a.len
     ensures value(r) + result as u64 * power(at + N) + value(a[..at]) ==
         value(old(r)) + value(a[..at + N]) + c as u64 * power(at)
 {
     var d = c
-    for k in 0..N
-        invariant value(r) + d as u64 * power(at + k) + value(a[..at]) ==
-            value(old(r)) + value(a[..at + k]) + c as u64 * power(at)
-    {
-        assert value(a[..at + k + 1]) == value(a[..at + k]) + a[at + k] * power(at + k) by longer(
-            a,
-            at + k
-        )
-        d = add_to_one(mut r, a, at + k, d)
+    assert value(a[..at + 1]) == value(a[..at]) + a[at] * power(at) by longer(a, at)
+    d = add_to_one(mut r, a, at, d)
+    if N == 1 {
+        assert value(r) + d as u64 * power(at + 1) + value(a[..at]) ==
+            value(old(r)) + value(a[..at + 1]) + c as u64 * power(at)
+        return d
     }
+    assert value(a[..at + 2]) == value(a[..at + 1]) + a[at + 1] * power(at + 1) by longer(a, at + 1)
+    d = add_to_one(mut r, a, at + 1, d)
+    assert value(a[..at + 3]) == value(a[..at + 2]) + a[at + 2] * power(at + 2) by longer(a, at + 2)
+    d = add_to_one(mut r, a, at + 2, d)
+    assert value(a[..at + 4]) == value(a[..at + 3]) + a[at + 3] * power(at + 3) by longer(a, at + 3)
+    d = add_to_one(mut r, a, at + 3, d)
+    assert value(r) + d as u64 * power(at + 4) + value(a[..at]) ==
+        value(old(r)) + value(a[..at + 4]) + c as u64 * power(at)
     d
 }
 
@@ -332,21 +330,27 @@ fn carry_on(mut r: [u64], from: usize, start: bool) -> bool
 
 @inline
 fn sub_from_block<const N: usize>(mut r: [u64], a: [u64], at: usize, c: bool) -> bool
+    requires N == 1 || N == 4
     requires at + N <= r.len && at + N <= a.len
     ensures value(r) + value(a[..at + N]) + c as u64 * power(at) ==
         value(old(r)) + value(a[..at]) + result as u64 * power(at + N)
 {
     var d = c
-    for k in 0..N
-        invariant value(r) + value(a[..at + k]) + c as u64 * power(at) ==
-            value(old(r)) + value(a[..at]) + d as u64 * power(at + k)
-    {
-        assert value(a[..at + k + 1]) == value(a[..at + k]) + a[at + k] * power(at + k) by longer(
-            a,
-            at + k
-        )
-        d = sub_from_one(mut r, a, at + k, d)
+    assert value(a[..at + 1]) == value(a[..at]) + a[at] * power(at) by longer(a, at)
+    d = sub_from_one(mut r, a, at, d)
+    if N == 1 {
+        assert value(r) + value(a[..at + 1]) + c as u64 * power(at) ==
+            value(old(r)) + value(a[..at]) + d as u64 * power(at + 1)
+        return d
     }
+    assert value(a[..at + 2]) == value(a[..at + 1]) + a[at + 1] * power(at + 1) by longer(a, at + 1)
+    d = sub_from_one(mut r, a, at + 1, d)
+    assert value(a[..at + 3]) == value(a[..at + 2]) + a[at + 2] * power(at + 2) by longer(a, at + 2)
+    d = sub_from_one(mut r, a, at + 2, d)
+    assert value(a[..at + 4]) == value(a[..at + 3]) + a[at + 3] * power(at + 3) by longer(a, at + 3)
+    d = sub_from_one(mut r, a, at + 3, d)
+    assert value(r) + value(a[..at + 4]) + c as u64 * power(at) ==
+        value(old(r)) + value(a[..at]) + d as u64 * power(at + 4)
     d
 }
 
@@ -403,23 +407,15 @@ fn add_to(mut r: [u64], a: [u64]) -> bool
     let n = a.len
     var c = false
     var i = 0
-    while i + 8 <= n
+    while i + 4 <= n
         invariant i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
     {
-        c = add_to_block<8>(mut r, a, i, c)
-        i += 8
-    }
-    if i + 4 <= n {
         c = add_to_block<4>(mut r, a, i, c)
         i += 4
     }
-    assert i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
-    if i + 2 <= n {
-        c = add_to_block<2>(mut r, a, i, c)
-        i += 2
-    }
-    assert i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
-    if i < n {
+    while i < n
+        invariant i <= n && value(r) + c as u64 * power(i) == value(old(r)) + value(a[..i])
+    {
         c = add_to_block<1>(mut r, a, i, c)
         i += 1
     }
@@ -435,23 +431,15 @@ fn sub_from(mut r: [u64], a: [u64]) -> bool
     let n = a.len
     var c = false
     var i = 0
-    while i + 8 <= n
+    while i + 4 <= n
         invariant i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
     {
-        c = sub_from_block<8>(mut r, a, i, c)
-        i += 8
-    }
-    if i + 4 <= n {
         c = sub_from_block<4>(mut r, a, i, c)
         i += 4
     }
-    assert i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
-    if i + 2 <= n {
-        c = sub_from_block<2>(mut r, a, i, c)
-        i += 2
-    }
-    assert i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
-    if i < n {
+    while i < n
+        invariant i <= n && value(r) + value(a[..i]) == value(old(r)) + c as u64 * power(i)
+    {
         c = sub_from_block<1>(mut r, a, i, c)
         i += 1
     }
@@ -468,17 +456,16 @@ fn times_block<const N: usize>(
     high: u64,
     start: u64
 ) -> u64
+    requires N == 1 || N == 4
     requires a.len == r.len && at + N <= r.len
     requires value(r[..at]) + high * power(at) == value(a[..at]) * f + start
     ensures value(r[..at + N]) + result * power(at + N) == value(a[..at + N]) * f + start
 {
-    var (up, c) = (high, false)
-    for k in 0..N
-        invariant up + c as u64 <= u64.MAX
-        invariant value(r[..at + k]) + (up + c as u64) * power(at + k) ==
-            value(a[..at + k]) * f + start
-    {
-        (up, c) = times_one(mut r, a, at + k, f, up, c, start)
+    var (up, c) = times_one(mut r, a, at, f, high, false, start)
+    if N == 4 {
+        (up, c) = times_one(mut r, a, at + 1, f, up, c, start)
+        (up, c) = times_one(mut r, a, at + 2, f, up, c, start)
+        (up, c) = times_one(mut r, a, at + 3, f, up, c, start)
     }
     up + c as u64
 }
@@ -507,6 +494,7 @@ fn times(mut r: [u64], a: [u64], f: u64) -> u64
 
 @inline
 fn add_to_blocks<const N: usize>(mut r: [u64], a: [u64]) -> bool
+    requires N == 1 || N == 4
     requires r.len == N && a.len == N
     ensures value(r) + result as u64 * power(N) == value(old(r)) + value(a)
 {
@@ -518,6 +506,7 @@ fn add_to_blocks<const N: usize>(mut r: [u64], a: [u64]) -> bool
 
 @inline
 fn add_times_block<const N: usize>(mut r: [u64], a: [u64], at: usize, f: u64, high: u64) -> u64
+    requires N == 1 || N == 4
     requires a.len == r.len && at + N <= r.len
     ensures r[..at] == old(r)[..at] && r[at + N..] == old(r)[at + N..]
     ensures value(r[..at + N]) + result * power(at + N) + value(a[..at]) * f ==
@@ -558,6 +547,7 @@ fn add_times_block<const N: usize>(mut r: [u64], a: [u64], at: usize, f: u64, hi
 
 @inline
 fn sub_from_blocks<const N: usize>(mut r: [u64], a: [u64]) -> bool
+    requires N == 1 || N == 4
     requires r.len == N && a.len == N
     ensures value(r) + value(a) == value(old(r)) + result as u64 * power(N)
 {
@@ -569,6 +559,7 @@ fn sub_from_blocks<const N: usize>(mut r: [u64], a: [u64]) -> bool
 
 @inline
 fn sub_times_block<const N: usize>(mut r: [u64], a: [u64], at: usize, f: u64, high: u64) -> u64
+    requires N == 1 || N == 4
     requires a.len == r.len && at + N <= r.len
     ensures r[..at] == old(r)[..at] && r[at + N..] == old(r)[at + N..]
     ensures value(r[..at + N]) + value(a[..at + N]) * f + high * power(at) ==
@@ -691,7 +682,7 @@ fn row_block<const N: usize, const M: usize>(
     high: u64,
     below: [u64]
 )
-    requires M == N + 1 && N > 0 && a.len == N && below.len == N && w.len == M
+    requires M == N + 1 && (N == 1 || N == 4) && a.len == N && below.len == N && w.len == M
     ensures value(w) == value(a) * f + high + value(below)
 {
     let up = times_block<N>(mut w[..N], a, 0, f, high, high)
@@ -716,7 +707,7 @@ fn pair_block<const N: usize, const M: usize>(
     h: [u64],
     high: [u64; 2]
 ) -> [u64; 2]
-    requires M == N + 1 && N > 0 && N < 1000 && a.len == N && r.len == N && h.len == 2
+    requires M == N + 1 && (N == 1 || N == 4) && a.len == N && r.len == N && h.len == 2
     ensures value(r) + value(result) * power(N) == value(old(r)) + value(a) * value(h) + value(high)
 {
     var w = [0u64; M]
@@ -751,7 +742,7 @@ fn pair_at<const N: usize, const M: usize>(
     h: [u64],
     high: [u64; 2]
 ) -> [u64; 2]
-    requires M == N + 1 && N > 0 && N < 1000 && a.len == r.len && at + N <= a.len && h.len == 2
+    requires M == N + 1 && (N == 1 || N == 4) && a.len == r.len && at + N <= a.len && h.len == 2
     ensures r[..at] == old(r)[..at] && r[at + N..] == old(r)[at + N..]
     ensures value(r[..at + N]) + value(result) * power(at + N) + value(a[..at]) * value(h) ==
         value(old(r)[..at + N]) + value(a[..at + N]) * value(h) + value(high) * power(at)
