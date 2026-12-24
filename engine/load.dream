@@ -7,7 +7,7 @@ use compile_source.Compiled
 use frame.{Pc, Regs}
 use compile_module.NO_IMPORT_POS
 use function.{closure_new, upvalues_of}
-use gc.{alloc, alloc_leaf, barrier_cell}
+use gc.{alloc, alloc_leaf, barrier_cell, collect}
 use image.{Image, open}
 use key.Key
 use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Source, Template, Text, Thrown}
@@ -25,7 +25,7 @@ use unit.{
     FRESH, Function, GENERATOR, Handler, Module as UnitModule, Kind, LAZY, NONE, Span, Unit, Upvalue
 }
 use value.{EMPTY, UNDEFINED, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 
 const ENTRY_CLASS: u64 = 2
 const PARAMETERS_AT: u32 = 49
@@ -404,6 +404,7 @@ fn block(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], s: Sizes)
     let block = alloc_leaf(mut vm, size, BYTES, true)?
     let k = Regs { at: block.bits + 16 }
     k.set_link(1, Value { bits: registers as u64 * 8 })
+    block.room<u64>(16, s.k + s.inner).fill(EMPTY.bits)
     let ins = Pc { at: k.above((s.k + s.inner) as u64).at }
     c.now().k = k
     c.now().start = ins
@@ -732,4 +733,25 @@ pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
     if try image.read_root(mut unit) is Err(_) { fail damaged(mut vm) }
     let l = Load { unit, texts: Stored(image), source }
     whole(mut vm, l)?
+}
+
+test "constants are empty until they are made"(sizes: [u8]) {
+    var vm = vm_new() else { panic("no memory") }
+    for round in 0..16 {
+        for n in sizes {
+            let words = n as usize % 32 + 2
+            let old = alloc_leaf(mut vm, 8 + words * 8, BYTES) catch { _ => panic("no memory") }
+            old.room<u64>(8, words).fill(vm.heap.base + 24)
+            if round % 2 == 0 { expect vm.heap.kept.push(old.bits) }
+        }
+    }
+    collect(mut vm)
+    for n in sizes {
+        let c: Gc<Code> = (alloc(mut vm, CODE_BYTES, CODE) catch { _ => panic("no memory") }).to()
+        let k = n as usize % 32
+        let sizes = Sizes { ins: 0, k, inner: 1 }
+        if try block(mut vm, c, 0, [], sizes) is Err(_) { panic("no memory") }
+        for i in 0..k as u64 + 1 { expect c.k.pick(i) == EMPTY }
+    }
+    vm.close()
 }

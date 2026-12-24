@@ -1175,8 +1175,8 @@ impl Resolver {
         let made = self.fn_at(f)
         let func = self.func_of(f)
         let size = func.end - func.pos
-        if self.again && made.waiting as u64 * LAZY_NEST > size as u64 { return false }
-        if func.called || made.class != 0 || made.in_field_init { return false }
+        if made.waiting as u64 * LAZY_NEST > size as u64 { return false }
+        if size >= SURELY_CALLED || func.called || made.class != 0 || made.in_field_init { return false }
         if self.tree.scope(func.param_scope).has_direct_eval { return false }
         if self.tree.count(func.params) > MANY_PARAMETERS { return false }
         match func.kind {
@@ -2761,6 +2761,7 @@ impl Resolver {
 
 const MANY_PARAMETERS: usize = 4096
 const LAZY_NEST: u64 = 4
+const SURELY_CALLED: u32 = 0x1800
 fn private_spot(e: EnvId, name: Name) -> u64 { (e.at as u64) << 32 | name.at as u64 }
 
 const WORTH_KNOWING: u32 = 64
