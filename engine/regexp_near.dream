@@ -18,6 +18,7 @@ const CLOSE: u32 = 512
 const LONE: u32 = 4096
 const SPANS: usize = 256
 const FEW: usize = 16
+const MANY: usize = 256
 
 struct Weave {
     made: Gc<Text>
@@ -134,6 +135,35 @@ fn swept(
 }
 
 @noinline
+fn replace_many(
+    mut vm: Vm,
+    p: Gc<Pattern>,
+    s: Gc<Text>,
+    text: [u8],
+    first: [u64],
+    known: Found,
+    put: Simd<u8, 16>,
+    count: u32
+) -> Value?
+    fails Thrown
+{
+    var spans = [0u64; MANY]
+    spans[..FEW].copy_from(first)
+    var (n, found) = (FEW, known)
+    while n < MANY && found.is_hit()
+        invariant n <= MANY
+    {
+        let (from, end) = (found.from(), found.end())
+        spans[n] = from as u64 | (end as u64) << 32
+        n += 1
+        found = begin_in(vm.regexps.room, Watched { p }, text, max(end, from + 1), 0)
+    }
+    if !found.is_miss() { return None }
+    tell(mut vm, p, s, ends_of(spans[n - 1]).0)
+    woven(mut vm, text, spans[..n], put, count)?
+}
+
+@noinline
 fn replace_near(
     mut vm: Vm,
     p: Gc<Pattern>,
@@ -170,7 +200,8 @@ fn replace_near(
             let re = Watched { p }
             found = begin_in(vm.regexps.room, re, text, at, 0)
             if found.is_miss() { break }
-            if n == FEW || !found.is_hit() { return None }
+            if !found.is_hit() { return None }
+            if n == FEW { return replace_many(mut vm, p, s, text, spans, found, put, count)? }
         }
         let (from, end) = (found.from(), found.end())
         spans[n % FEW] = from as u64 | (end as u64) << 32

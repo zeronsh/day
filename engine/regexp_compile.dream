@@ -557,6 +557,7 @@ impl Builder {
     {
         for n in 0..self.tree.nodes.len {
             let node = self.tree.nodes[n]
+            if node.kind == Seq { self.merge_row(n) }
             if node.kind != Alt || !self.has_units(node) { continue }
             var kids: Vec<u32> = []
             for i in 0..node.len {
@@ -584,6 +585,42 @@ impl Builder {
                 }
                 self.tree.nodes[n].len = kids.len as u32
             }
+        }
+    }
+    @cold
+    @noinline
+    fn merge_row(mut self, n: usize)
+        needs Alloc
+    {
+        let node = self.tree.nodes[n]
+        var kids: Vec<u32> = []
+        for i in 0..node.len {
+            let k = self.bare(self.tree.data[(node.from + i) as usize])
+            let inner = self.tree.node(k)
+            let row = inner.kind == Seq
+            for j in 0..(if row { inner.len } else { 1 }) {
+                let kid = if row { self.tree.data[(inner.from + j) as usize] } else { k }
+                if kids.len > 0 && self.tree.node(kid).kind != Text {
+                    let last = kids[kids.len - 1]
+                    let slot = if self.tree.node(last).kind == Repeat { last } else { kid }
+                    if self.tree.join(last, kid) is Some(both) {
+                        self.tree.nodes[slot as usize] = self.tree.node(both)
+                        self.tree.nodes.pop()
+                        kids.pop()
+                        kids.push(slot)
+                        continue
+                    }
+                }
+                kids.push(kid)
+            }
+        }
+        if kids is [only] {
+            self.tree.nodes[n] = self.tree.nodes[only as usize]
+        } else if kids.len != node.len as usize {
+            let from = self.tree.data.len as u32
+            self.tree.data.extend(kids)
+            self.tree.nodes[n].from = from
+            self.tree.nodes[n].len = kids.len as u32
         }
     }
     @cold

@@ -176,6 +176,43 @@ impl Tree {
     pub fn name(self, n: GroupName) -> [u8] {
         self.letters[n.from as usize..n.from as usize + n.len as usize]
     }
+    @cold
+    pub fn join(mut self, a: u32, b: u32) -> u32?
+        needs Alloc
+    {
+        let (x, y) = (self.node(a), self.node(b))
+        if x.kind == Text && y.kind == Text {
+            let end = self.data.len
+            if x.from + x.len == y.from {
+                self.nodes[a as usize].len += y.len
+                return Some(a)
+            }
+            if x.from as usize + x.len as usize != end {
+                self.data.extend_within(x.from as usize, (x.from + x.len) as usize)
+                self.nodes[a as usize].from = end as u32
+            }
+            self.data.extend_within(y.from as usize, (y.from + y.len) as usize)
+            self.nodes[a as usize].len += y.len
+            return Some(a)
+        }
+        let (many_x, many_y) = (x.kind == Repeat, y.kind == Repeat)
+        if !many_x && !many_y || many_x && many_y && x.flags != y.flags { return None }
+        let (p, q) = (
+            if many_x { self.node(x.from) } else { x },
+            if many_y { self.node(y.from) } else { y }
+        )
+        if p.kind != q.kind || p.kind != Units && (p.kind != Text || p.len != 1) { return None }
+        if self.part(p) != self.part(q) { return None }
+        let (low_x, high_x) = if many_x { (x.least, x.most) } else { (1, 1) }
+        let (low_y, high_y) = if many_y { (y.least, y.most) } else { (1, 1) }
+        let node = Node {
+            least: more(low_x, low_y)
+            most: more(high_x, high_y)
+            .. if many_x { x } else { y }
+        }
+        self.nodes.push(node)
+        Some((self.nodes.len - 1) as u32)
+    }
 }
 
 struct Branch {
@@ -804,48 +841,12 @@ impl Parser {
         }
         if self.items.len > start {
             let last = self.items[self.items.len - 1]
-            if self.join(last, n) is Some(both) {
+            if self.tree.join(last, n) is Some(both) {
                 self.items[self.items.len - 1] = both
                 return
             }
         }
         self.item(n)
-    }
-    @cold
-    fn join(mut self, a: u32, b: u32) -> u32?
-        needs Alloc
-    {
-        let (x, y) = (self.tree.node(a), self.tree.node(b))
-        if x.kind == Text && y.kind == Text {
-            let end = self.tree.data.len
-            if x.from + x.len == y.from {
-                self.tree.nodes[a as usize].len += y.len
-                return Some(a)
-            }
-            if x.from as usize + x.len as usize != end {
-                self.tree.data.extend_within(x.from as usize, (x.from + x.len) as usize)
-                self.tree.nodes[a as usize].from = end as u32
-            }
-            self.tree.data.extend_within(y.from as usize, (y.from + y.len) as usize)
-            self.tree.nodes[a as usize].len += y.len
-            return Some(a)
-        }
-        let (many_x, many_y) = (x.kind == Repeat, y.kind == Repeat)
-        if !many_x && !many_y || many_x && many_y && x.flags != y.flags { return None }
-        let (p, q) = (
-            if many_x { self.tree.node(x.from) } else { x },
-            if many_y { self.tree.node(y.from) } else { y }
-        )
-        if p.kind != q.kind || p.kind != Units && (p.kind != Text || p.len != 1) { return None }
-        if self.tree.part(p) != self.tree.part(q) { return None }
-        let (low_x, high_x) = if many_x { (x.least, x.most) } else { (1, 1) }
-        let (low_y, high_y) = if many_y { (y.least, y.most) } else { (1, 1) }
-        let node = Node {
-            least: more(low_x, low_y)
-            most: more(high_x, high_y)
-            .. if many_x { x } else { y }
-        }
-        Some(self.add(node))
     }
     @cold
     fn join_units(mut self, start: usize)
