@@ -162,9 +162,14 @@ pub fn date_field(mut vm: Vm, this: Value, which: usize) -> Value
     fails Thrown
 {
     let d = this_date(mut vm, this)?
-    let Some(t) = time_in(d.value) else { return d.value }
-    let m = if which >= FIELDS.len { t.utc() } else { t.local(mut here(mut vm)?.now()) }
-    Value.int(m.field(FIELDS[which % FIELDS.len]))
+    let side = which / 8 % 2
+    if vm.fields.of[side] != d.value.bits {
+        let Some(t) = time_in(d.value) else { return d.value }
+        let m = if side == 1 { t.utc() } else { t.local(mut here(mut vm)?.now()) }
+        m.parts(mut vm.fields.parts, side * 8)
+        vm.fields.of[side] = d.value.bits
+    }
+    Value.int(vm.fields.parts[which % 16])
 }
 
 fn date_set<const F: usize, const IS_UTC: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value

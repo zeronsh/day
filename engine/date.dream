@@ -87,6 +87,11 @@ pub struct Time {
     invariant -TIME_MOST <= ms && ms <= TIME_MOST
 }
 
+pub struct Fields {
+    pub of: [u64; 2] = [0; 2]
+    pub parts: [i32; 16] = [0; 16]
+}
+
 @derive(Eq, Debug)
 pub struct Moment {
     pub day: i32
@@ -131,20 +136,26 @@ impl Time {
 }
 
 impl Moment {
-    @inline
-    pub fn field(self, field: Field) -> i32
-        ensures -274_000 <= result && result <= 278_000
+    pub fn parts(self, mut out: [i32; 16], from: usize)
+        requires from <= 8
     {
-        match field {
-            Year => civil_from_days(self.day).year
-            Month => civil_from_days(self.day).month - 1
-            Date => civil_from_days(self.day).date
-            Hours => self.ms / 3_600_000
-            Minutes => self.ms / 60_000 % 60
-            Seconds => self.ms / 1000 % 60
-            Millis => self.ms % 1000
-            Day => week_day(self.day)
-        }
+        let c = civil_from_days(self.day)
+        let minutes = self.ms / 60_000
+        let rest = self.ms - minutes * 60_000
+        let seconds = rest / 1000
+        out[from] = c.year
+        out[from + 1] = c.month - 1
+        out[from + 2] = c.date
+        out[from + 3] = minutes / 60
+        out[from + 4] = minutes % 60
+        out[from + 5] = seconds
+        out[from + 6] = rest - seconds * 1000
+        out[from + 7] = week_day(self.day)
+    }
+    pub fn field(self, field: Field) -> i32 {
+        var out = [0; 16]
+        self.parts(mut out, 0)
+        out[field as usize % 8]
     }
 }
 
@@ -176,10 +187,15 @@ pub fn widen_year(year: f64) -> f64 {
     if year > -1.0 && year < 100.0 { year.trunc() + 1900.0 } else { year }
 }
 
+fn joined(p: [f64; 7]) -> f64 {
+    make_date(make_day(p[0], p[1], p[2]), make_time(p[3], p[4], p[5], p[6]))
+}
+
 pub fn from_parts(given: [f64]) -> f64 {
     var p = [f64.NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
     for i in 0..min(given.len, 7) { p[i] = given[i] }
-    make_date(make_day(widen_year(p[0]), p[1], p[2]), make_time(p[3], p[4], p[5], p[6]))
+    p[0] = widen_year(p[0])
+    joined(p)
 }
 
 pub fn with_fields(t: Time?, first: Field, given: [f64], is_utc: bool, mut zone: Zone) -> Time? {
@@ -188,23 +204,12 @@ pub fn with_fields(t: Time?, first: Field, given: [f64], is_utc: bool, mut zone:
         Time { ms: 0 }
     }
     let m = if is_utc || t is None { before.utc() } else { before.local(mut zone) }
-    let pick = |field: Field, old: i32| {
-        let i = field as usize -% first as usize
-        if i < given.len { given[i] } else { old as f64 }
-    }
-    let total = if first as usize <= Date as usize {
-        let c = civil_from_days(m.day)
-        let day = make_day(pick(Year, c.year), pick(Month, c.month - 1), pick(Date, c.date))
-        make_date(day, m.ms as f64)
-    } else {
-        let ms = make_time(
-            pick(Hours, m.ms / 3_600_000),
-            pick(Minutes, m.ms / 60_000 % 60),
-            pick(Seconds, m.ms / 1000 % 60),
-            pick(Millis, m.ms % 1000)
-        )
-        make_date(m.day as f64, ms)
-    }
+    var old = [0; 16]
+    m.parts(mut old, 0)
+    var p = [0.0; 7]
+    for i in 0..7 { p[i] = old[i] as f64 }
+    for i in first as usize..min(first as usize + given.len, 7) { p[i] = given[i - first as usize] }
+    let total = joined(p)
     if is_utc { Time.clip(total) } else { utc_from_local(total, mut zone) }
 }
 

@@ -2,6 +2,7 @@ use builtin_date.date_field
 use calls.op_call_native
 use layout.{DATE, Gc, NativeFunction, Wrapper}
 use quick.DATE_GET
+use std.cpu.unlikely
 use step.{go, jump, op, slow_set}
 use value.Value
 
@@ -17,6 +18,18 @@ pub fn op_date_value() {
 
 @op
 pub fn op_date_get() {
+    let f = r.above(i.b() as u64 + 4)
+    let which = Gc<NativeFunction>.at(f.link(4).bits).quick as usize -% DATE_GET as usize
+    let Some(date) = f.get(0).of_kind<Wrapper>(DATE) else { jump! { op_date_split } }
+    if unlikely(vm.fields.of[which / 8 % 2] != date.value.bits) { jump! { op_date_split } }
+    r.set(i.target(), Value { bits: t | vm.fields.parts[which % 16] as u32 as u64 })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@noinline
+fn op_date_split() {
     let f = r.above(i.b() as u64 + 4)
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
     let pc = pc.on(1)
