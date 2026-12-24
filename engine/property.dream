@@ -2,7 +2,7 @@ use layout.CLASS_CTOR
 use buffer.TRACKING
 use element.shift_of
 use layout.TypedArray
-use quick.{TYPED_BYTES, TYPED_LENGTH}
+use quick.{MAP_SIZE, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
@@ -14,10 +14,10 @@ use gc.{barrier, barrier_at, gc_remember, tenure}
 use interp.{from_double, op_barrier}
 use key.Key
 use layout.{
-    ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, EXOTIC, FUNCTION,
-    Function, GC_BLACK, Gc, IS_PROTO, Link, Mega, NATIVE_FUNCTION, NON_EXTENSIBLE, NUMBER, OBJECT,
-    Object, PROTO_CACHED, SHAPE_DICTIONARY, SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM,
-    STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
+    ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
+    FUNCTION, Function, GC_BLACK, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION, NON_EXTENSIBLE,
+    NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SLOW_ELEMENTS, STRING, STRING_OBJECT,
+    STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
 use quick_string.unit_at
@@ -535,9 +535,14 @@ pub fn op_get_prop_getter() {
 }
 
 @inline
-fn tells_length(v: Value, getter: Value) -> Value? {
+fn tells_count(v: Value, getter: Value) -> Value? {
     let f: Gc<NativeFunction> = Gc.at(getter.bits)
     if !getter.is_cell() || f.object.cell.kind != NATIVE_FUNCTION { return None }
+    if f.quick == MAP_SIZE as u16 || f.quick == SET_SIZE as u16 {
+        let c: Gc<Collection> = Gc.at(v.bits)
+        if c.object.cell.kind as u16 != MAP as u16 +% f.quick -% MAP_SIZE as u16 { return None }
+        return Some(Value.int(c.size as i32))
+    }
     if f.quick != TYPED_LENGTH as u16 && f.quick != TYPED_BYTES as u16 { return None }
     let view: Gc<TypedArray> = Gc.at(v.bits)
     if view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return None }
@@ -550,7 +555,7 @@ fn tells_length(v: Value, getter: Value) -> Value? {
 fn op_call_getter() {
     let v = r.get(i.b())
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
-    if tells_length(v, getter) is Some(n) {
+    if tells_count(v, getter) is Some(n) {
         r.set(i.a(), n)
         let pc = pc.on(2)
         go! {}
@@ -1237,7 +1242,10 @@ pub fn op_set_elem<const FIXED: bool>() {
 @noinline
 fn op_barrier_element() {
     let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
-    let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(fixed_index(i, r).to_int() as u32).at })
+    let (i, k) = (
+        Ins { bits: o.bits },
+        Regs { at: o.element(fixed_index(i, r).to_int() as u32).at }
+    )
     jump! { op_barrier_at }
 }
 

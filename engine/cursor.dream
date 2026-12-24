@@ -1,5 +1,5 @@
 use calls.call
-use gc.alloc
+use gc.{alloc, alloc_headed}
 use builtin_array.array_step
 use builtin_iterator.{helper_step, wrap_step}
 use builtin_map.collection_step
@@ -91,8 +91,14 @@ pub const FAMILIES: [Family; SUBS] = families()
 pub fn cursor_new(mut vm: Vm, proto: Link<Object>, sub: u8, a: Value) -> Gc<Cursor>
     fails Thrown
 {
-    let it = vm.object_of_kind(ITERATOR, 56, proto)?.to<Cursor>()
+    let known = vm.shapes.cursors.get() is Some(s) && s.proto.bits == proto.bits
+    if !known { vm.shapes.cursors = vm.shape_root(proto, ITERATOR, 0)?.link() }
+    let header = Gc<Shape>.at(vm.shapes.cursors.bits).header
+    let it = alloc_headed(mut vm, 56, header)?.to<Cursor>()
+    it.now().object.bf = nothing()
     it.now().sub = sub
+    it.now().state = 0
+    it.now().index = 0
     it.now().a = a
     it.now().b = UNDEFINED
     it.now().c = UNDEFINED

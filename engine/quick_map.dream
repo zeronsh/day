@@ -19,6 +19,9 @@ use value.{EMPTY, FALSE, NOT_CELL, TAG_INT, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 const SHORT: u32 = 16
+const FORM: u64 = 0xff << 32 | (STR_LATIN1 | STR_ROPE | STR_SLICE) as u64 << 40
+const PLAIN_TEXT: u64 = STRING as u64 << 32 | STR_LATIN1 as u64 << 40
+const ALIKE: u64 = FORM | 0xffff_ffff
 
 const NATIVE: u64 = 0
 const FRESH_TEXT: u64 = 1
@@ -93,10 +96,14 @@ fn op_text_hash() {
 fn op_text_known() {
     let entry = k
     let f = r.above(i.b() as u64 + 4)
-    let Some(there) = entry.get(0).string() else { jump! { op_text_other } }
-    let Some(s) = f.get(1).string() else { jump! { op_text_other } }
-    if there.cell.shape != s.cell.shape || there.len != s.len { jump! { op_text_other } }
-    if !is_short(there) || !is_short(s) { jump! { op_text_other } }
+    let there: Gc<Text> = Gc.at(entry.get(0).bits)
+    let s: Gc<Text> = Gc.at(f.get(1).bits)
+    if (there.bits | s.bits) & m != 0 { jump! { op_text_other } }
+    let head = word_at(s.bits)
+    if (word_at(there.bits) ^ head) & ALIKE != 0 || head & FORM != PLAIN_TEXT {
+        jump! { op_text_other }
+    }
+    if there.len != s.len || s.len -% 1 >= SHORT { jump! { op_text_other } }
     let shift = beyond(s)
     let low = word_at(there.bits +% 16) ^ word_at(s.bits +% 16)
     let same = if s.len <= 8 {
