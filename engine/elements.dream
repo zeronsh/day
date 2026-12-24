@@ -295,6 +295,18 @@ impl Vm {
         self.object_changed(o)
         barrier_cell(mut self, o.cell())
     }
+    pub fn slots_fill(mut self, o: Gc<Object>, s: Gc<Shape>, values: [Value])
+        fails Thrown
+    {
+        let ool = ool_cap_for(s, s.slots)
+        if ool > 0 {
+            let fresh = self.storage_new(ool, 0)?
+            self.storage_put(o, fresh, 0)
+        }
+        self.set_shape(o, s)
+        for i in 0..values.len { o.slot(i as u32).set(values[i]) }
+        barrier_cell(mut self, o.cell())
+    }
     @inline
     pub fn elements_reserve(mut self, o: Gc<Object>, need: usize, exact: bool)
         fails Thrown

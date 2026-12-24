@@ -2,7 +2,7 @@ use builder.Builder
 use calls.{call, native_low, stack_low, too_deep}
 use compile.compile_function
 use frame.Regs
-use function.{BOUND_BYTES, bound_args, proto_from}
+use function.{bound_args, bound_new, proto_from}
 use gc.barrier_cell
 use keys.prototype_of
 use layout.{
@@ -254,20 +254,18 @@ fn function_bind(mut vm: Vm, this: Value, args: [Value]) -> Value
     let Some(target) = this.object() else { return UNDEFINED }
     let above = prototype_of(mut vm, target)?
     let n = args.len -| 1
-    let o = vm.object_of_kind(BOUND_FUNCTION, BOUND_BYTES as usize + n * 8, above)?
-    let b: Gc<Bound> = o.to()
+    let b = bound_new(mut vm, above, n)?
+    let o = b.to<Object>()
     b.now().target = target.link()
     b.now().this = arg(args, 0)
     b.now().name = vm.empty()
     b.now().length = Value.int(0)
     let to = bound_args(b)
     for i in 0..n { to.put(i as u64, args[i + 1]) }
-    b.now().n_args = n as u64
     o.mark(CALLABLE | EXOTIC | (if target.has(CONSTRUCTOR) { CONSTRUCTOR } else { 0 }))
     if target.kind() == SCRIPT && target.has(EXOTIC) {
         let code = target.to<Function>().code
-        b.now().length = Value.int(code.length as i32 -| n as i32)
-        if code.length as usize <= n { b.now().length = Value.int(0) }
+        b.now().length = Value.int((code.length as usize -| n) as i32)
         if code.name.string() is Some(name) { b.now().name = name }
         barrier_cell(mut vm, o.cell())
         return o.value()

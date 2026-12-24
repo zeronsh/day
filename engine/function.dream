@@ -5,7 +5,8 @@ use instance.{instance_find, instance_store}
 use key.Key
 use layout.{
     BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, Code, EXOTIC, FUNCTION, Function, Gc,
-    Cell, Instance, Link, NATIVE_FUNCTION, Native, NativeFunction, Object, Thrown
+    Cell, Instance, Link, NATIVE_FUNCTION, Native, NativeFunction, Object, SHAPE_DICTIONARY, Shape,
+    Thrown
 }
 use property.{get_known, locate}
 use shape.{CONFIGURABLE, HIDDEN, WRITABLE}
@@ -73,47 +74,123 @@ pub fn closure_new(mut vm: Vm, code: Gc<Code>) -> Gc<Function>
     f
 }
 
+struct Known {
+    from: u64 = 0
+    to: Link<Shape> = Link.none()
+}
+
+pub struct FunctionShapes {
+    own: [Known; 5] = [Known {}; 5]
+    made: Known = Known {}
+    bound: Known = Known {}
+}
+
+const ATTRS: [u8; 3] = [CONFIGURABLE, CONFIGURABLE, WRITABLE]
+
+@cold
+@noinline
+fn shapes_open(mut vm: Vm, from: Gc<Shape>, names: [Key], attrs: [u8]) -> Known
+    fails Thrown
+    requires names.len <= attrs.len
+{
+    var s = from
+    for i in 0..names.len {
+        let Some(next) = vm.shape_extend(s, names[i], attrs[i])? else { return Known {} }
+        s = next
+    }
+    Known { from: from.bits, to: s.link() }
+}
+
+fn own_fill(mut vm: Vm, o: Gc<Object>, values: [Value])
+    fails Thrown
+    requires values.len <= 3
+{
+    let names = [vm.names.length, vm.names.name, vm.names.prototype]
+    let from = vm.shape_of(o)
+    let at = (o.kind() % 4) as usize + values.len / 3
+    if vm.functions.own[at].from != from.bits || o.it().bf != nothing() {
+        if from.count == 0 && o.it().bf == nothing() {
+            vm.functions.own[at] = shapes_open(mut vm, from, names[..values.len], ATTRS)?
+        }
+        if vm.functions.own[at].from != from.bits {
+            for i in 0..values.len { vm.put(o, names[i], values[i], ATTRS[i])? }
+            return
+        }
+    }
+    let Some(to) = vm.functions.own[at].to.get() else { return }
+    vm.slots_fill(o, to, values)?
+}
+
+fn prototype_made(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
+    fails Thrown
+{
+    let above = vm.protos.object
+    if vm.functions.made.from == above.bits && vm.functions.made.to.get() is Some(s) {
+        let p = vm.object_shaped(s)?
+        p.slot(0).set(o.value())
+        return p
+    }
+    let p = vm.object_new(above)?
+    let constructor = vm.names.constructor
+    vm.put(p, constructor, o.value(), HIDDEN)?
+    let s = vm.shape_of(p)
+    if !s.has(SHAPE_DICTIONARY) { vm.functions.made = Known { from: above.bits, to: s.link() } }
+    p
+}
+
+pub fn bound_new(mut vm: Vm, above: Link<Object>, args: usize) -> Gc<Bound>
+    fails Thrown
+{
+    if vm.functions.bound.from != above.bits || vm.functions.bound.to.is_none() {
+        let s = vm.shape_root(above, BOUND_FUNCTION, 0)?
+        vm.functions.bound = Known { from: above.bits, to: s.link() }
+    }
+    let b = alloc(mut vm, BOUND_BYTES as usize + args * 8, BOUND_FUNCTION)?.to<Bound>()
+    let o = b.to<Object>()
+    vm.adopt_header(o, Gc.at(vm.functions.bound.to.bits))
+    o.now().bf = nothing()
+    b.now().n_args = args as u64
+    b
+}
+
 pub fn fn_materialize(mut vm: Vm, o: Gc<Object>)
     fails Thrown
 {
     if !o.has(EXOTIC) { return }
     o.unmark(EXOTIC)
-    let (length, name) = (vm.names.length, vm.names.name)
     if o.kind() == NATIVE_FUNCTION {
         let f: Gc<NativeFunction> = o.to()
-        vm.put(o, length, Value.int(f.length as i32), CONFIGURABLE)?
-        vm.put(o, name, f.name.value(), CONFIGURABLE)?
+        own_fill(mut vm, o, [Value.int(f.length as i32), f.name.value()])?
         return
     }
     if o.kind() == BOUND_FUNCTION {
         let f: Gc<Bound> = o.to()
-        vm.put(o, length, f.length, CONFIGURABLE)?
         let before = text_of_bytes(mut vm, b"bound ")?
         let told = concat(mut vm, before, f.name)?
-        vm.put(o, name, told.value(), CONFIGURABLE)?
+        own_fill(mut vm, o, [f.length, told.value()])?
         return
     }
     let code = o.to<Function>().code
-    vm.put(o, length, Value.int(code.length as i32), CONFIGURABLE)?
-    let told = if code.name.is_empty() { vm.empty().value() } else { code.name }
-    vm.put(o, name, told, CONFIGURABLE)?
-    if code.flags & CLASS != 0 { return }
-    let prototype = vm.names.prototype
-    if code.flags & GENERATOR != 0 {
-        let above = if code.flags & ASYNC != 0 {
-            vm.protos.async_generator
-        } else {
-            vm.protos.generator
+    let length = Value.int(code.length as i32)
+    let name = if code.name.is_empty() { vm.empty().value() } else { code.name }
+    if code.flags & CLASS == 0 {
+        if code.flags & GENERATOR != 0 {
+            let above = if code.flags & ASYNC != 0 {
+                vm.protos.async_generator
+            } else {
+                vm.protos.generator
+            }
+            let p = vm.object_new(above, 0)?
+            own_fill(mut vm, o, [length, name, p.value()])?
+            return
         }
-        let p = vm.object_new(above, 0)?
-        vm.put(o, prototype, p.value(), WRITABLE)?
-    } else if o.has(CONSTRUCTOR) {
-        let above = vm.protos.object
-        let p = vm.object_new(above)?
-        let constructor = vm.names.constructor
-        vm.put(p, constructor, o.value(), HIDDEN)?
-        vm.put(o, prototype, p.value(), WRITABLE)?
+        if o.has(CONSTRUCTOR) {
+            let p = prototype_made(mut vm, o)?
+            own_fill(mut vm, o, [length, name, p.value()])?
+            return
+        }
     }
+    own_fill(mut vm, o, [length, name])?
 }
 
 fn instance_hint(vm: Vm, f: Gc<Function>) -> u32 {

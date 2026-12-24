@@ -1,8 +1,8 @@
 use bytecode.Ins
-use error_trace.error_new
-use frame.Regs
+use error_trace.{Place, Worded, error_new}
+use frame.{Regs, table_of}
 use key.Key
-use layout.{Gc, Link, Object, PROXY, Proxy, Thrown}
+use layout.{Gc, Link, Object, PROXY, Proxy, Text, Thrown}
 use message.{Message, add_callee, quiet_get}
 use shape.ACCESSOR
 use calls.op_unwind
@@ -17,22 +17,45 @@ const DEEPEST: usize = 1000
 
 @cold
 @noinline
-pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Thrown {
+pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Thrown
+    requires about.len <= 3
+{
     vm.exception = UNDEFINED
     let made = raised(mut vm, proto, message, about) catch { _ => return Thrown {} }
     vm.exception = made
     Thrown {}
 }
 
-fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Value
+fn worded(mut vm: Vm, message: str, about: [Value]) -> Gc<Text>
     fails Thrown
+    requires about.len <= 3
 {
+    var asked = [0u64; 3]
+    var lasts = true
+    for i in 0..about.len {
+        asked[i] = about[i].bits
+        if about[i].is_object() || about[i].is_symbol() { lasts = false }
+    }
+    let format = Place { at: table_of(message.bytes()).at, len: message.len }
+    let last = vm.errors.worded
+    if lasts && last.format == format && last.about == asked && last.text.get() is Some(text) {
+        return text
+    }
     let mark = vm.scratch.open_surely()
     defer vm.scratch.close(false)
     provide Alloc = Fixed { buffer: mut mark.place() }
     var m = Message.new()
     m.fill(mut vm, message.bytes(), about)?
     let text = text_of_bytes(mut vm, m.text())?
+    if lasts { vm.errors.worded = Worded { format, about: asked, text: text.link() } }
+    text
+}
+
+fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Value
+    fails Thrown
+    requires about.len <= 3
+{
+    let text = worded(mut vm, message, about)?
     if proto.is_none() { return text.value() }
     error_new(mut vm, proto, text.value())?.value()
 }

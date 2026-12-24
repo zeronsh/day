@@ -28,7 +28,8 @@ impl Message {
         needs Alloc
     {
         let left = ROOM -| self.out.len
-        var n = min(bytes.len, left)
+        if bytes.len <= left { self.out.extend(bytes); return }
+        var n = left
         while n > 0 && n < bytes.len && bytes[n] & 0xc0 == 0x80
             invariant n <= bytes.len
             decreases n
@@ -129,16 +130,14 @@ impl Message {
         needs Alloc
         fails Thrown
     {
-        var (from, i, next) = (0usize, 0usize, 0usize)
-        while i < format.len
-            invariant from <= i && i <= format.len
-            decreases format.len - i
+        var (from, next) = (0usize, 0usize)
+        while Chars.Narrow(format).find(Chars.Narrow(b"%"), from) is Some(i)
+            invariant from <= format.len
+            decreases format.len - from
         {
-            if format[i] != b'%' { i += 1; continue }
             self.add(format[from..i])
             let quoted = i + 1 < format.len && format[i + 1] == b'v'
-            i += if quoted { 2 } else { 1 }
-            from = i
+            from = i + (if quoted { 2 } else { 1 })
             if about.at(next) is Some(v) { self.add_value(mut vm, v, quoted)? }
             next += 1
         }
