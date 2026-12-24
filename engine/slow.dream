@@ -300,9 +300,19 @@ fn are_alike(a: Value, b: Value, m: u64) -> bool? {
         return None
     }
     if x.len != y.len { return Some(false) }
+    let at = first_apart(a, b)
+    if at < 16 || x.len <= 16 { return Some(at >= x.len) }
     if x.flags & y.flags & STR_HASHED != 0 && x.shape != y.shape { return Some(false) }
     let n = x.len as usize
     Some(Narrow(x.narrow(0, n)).equal(Narrow(y.narrow(0, n))))
+}
+
+@inline
+fn first_apart(a: Value, b: Value) -> u32
+    ensures result <= 16
+{
+    let (left, right) = (lanes_at<u8, 16>(a.bits +% 16), lanes_at<u8, 16>(b.bits +% 16))
+    min((left.lanes_ne(right).mask() as u32 | 0x1_0000).trailing_zeros(), 16)
 }
 
 @inline
@@ -312,9 +322,7 @@ fn near_order(a: Value, b: Value, m: u64) -> i32 {
     if (word_at(a.bits) ^ LEAF_HEAD << 32 | word_at(b.bits) ^ LEAF_HEAD << 32) >> 32 & HEADS != 0 {
         return UNDECIDED
     }
-    let (left, right) = (lanes_at<u8, 16>(a.bits +% 16), lanes_at<u8, 16>(b.bits +% 16))
-    let n = min(x.len, y.len)
-    let at = (left.lanes_ne(right).mask() as u32 | 0x1_0000).trailing_zeros()
+    let (n, at) = (min(x.len, y.len), first_apart(a, b))
     if at >= n { return if n <= 16 { x.len as i32 -% y.len as i32 } else { UNDECIDED } }
     if at >= 16 { return UNDECIDED }
     byte_at(a.bits +% 16 +% at as u64) as i32 - byte_at(b.bits +% 16 +% at as u64) as i32
