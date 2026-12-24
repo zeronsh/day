@@ -3,7 +3,6 @@ use layout.{
     ARRAY, BOX, FREE, FUNCTION, GC_BLACK, GC_PENDING, OBJECT, OWN_ELEMENTS, SPARSE_CAP, STRING,
     STR_ROPE, STR_SLICE
 }
-use platform.clock_nanos
 use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, cell_start}
 use space.{Row, any_inside, fetch_soon, half_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -11,6 +10,8 @@ use trace.trace_cell
 
 pub const TAG_VALUES: u64 = 1
 pub const TAG_RAW: u64 = 3
+const TAG_KEYS: u64 = 5
+const KEY_BYTES: u64 = 16
 pub const LONG: u64 = 256
 const CHUNK_BYTES: u64 = 2048
 const RING: usize = 32
@@ -113,6 +114,24 @@ impl Marker {
             let at = from +% i as u64 *% 8
             if any_inside(at, self.base, self.limit) { to = self.new_values(to, at, 8) }
             i += 8
+        }
+        to
+    }
+    fn keys(self, n: usize, from: u64, count: usize) -> usize
+        requires n + count <= self.stack.len
+        ensures result <= n + count
+    {
+        var to = n
+        var at = from
+        var left = count
+        while left > 0
+            invariant left <= count && to + left <= n + count
+            decreases left
+        {
+            left -= 1
+            let word = word_at(at)
+            if self.is_new(word) { to = self.push(to, word -% self.base) }
+            at +%= KEY_BYTES
         }
         to
     }
@@ -313,6 +332,11 @@ pub fn resume(mut h: Heap, tagged: u64) {
     }
     let m = marker_of(h)
     let n = h.stack.len
+    if tagged % 8 == TAG_KEYS {
+        let count = ((to - at) / KEY_BYTES) as usize
+        if n + count <= m.stack.len { h.stack.settle(m.keys(n, at, count)) }
+        return
+    }
     let count = ((to - at) / 8) as usize
     if n + count <= m.stack.len {
         let spread = count - count % 8
@@ -321,8 +345,14 @@ pub fn resume(mut h: Heap, tagged: u64) {
     }
 }
 
+pub fn mark_keys(mut h: Heap, from: u64, count: u64) {
+    if !mark_later(mut h, from, from + count * KEY_BYTES, TAG_KEYS) {
+        for i in 0..count { h.mark(word_at(from + i * KEY_BYTES)) }
+    }
+}
+
 pub fn mark_later(mut h: Heap, from: u64, to: u64, tag: u64) -> bool
-    requires tag == TAG_VALUES || tag == TAG_RAW
+    requires tag == TAG_VALUES || tag == TAG_RAW || tag == TAG_KEYS
 {
     if !h.stack.reserve(2) { return false }
     h.stack.push(from) && h.stack.push(tagged_end(to, tag))
@@ -330,7 +360,7 @@ pub fn mark_later(mut h: Heap, from: u64, to: u64, tag: u64) -> bool
 
 @inline
 fn tagged_end(to: u64, tag: u64) -> u64
-    requires tag == TAG_VALUES || tag == TAG_RAW
+    requires tag == TAG_VALUES || tag == TAG_RAW || tag == TAG_KEYS
     ensures result % 8 == tag && result - tag <= to && to < result - tag + 8
 {
     to - to % 8 + tag
@@ -452,7 +482,7 @@ pub fn drain(mut h: Heap) -> bool {
             if unlikely(h.cycle.overflowed) { drain_overflow(mut h) }
             return true
         }
-        if left <= 0 || h.cycle.deadline != 0 && clock_nanos() >= h.cycle.deadline { return false }
+        if left <= 0 || h.may_rest() { return false }
     }
 }
 
@@ -489,8 +519,7 @@ pub fn cards_drain(mut h: Heap) -> bool {
             for b in start..start + h.block(start).link {
                 var dirty = h.block(b).dirty
                 if dirty == 0 { continue }
-                let late = h.cycle.deadline != 0 && clock_nanos() >= h.cycle.deadline
-                if late || h.cycle.work <= -h.cycle.arrears {
+                if h.may_rest() || h.cycle.work <= -h.cycle.arrears {
                     if !h.carded.push(card) { h.forgetful = true }
                     h.cycle.arrears = min(h.cycle.arrears + CARD_ARREARS, CARD_ARREARS_MOST)
                     return false

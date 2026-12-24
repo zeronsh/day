@@ -36,10 +36,12 @@ const ONE_STEP_WORK: i64 = 24000
 const ONE_STEP_BYTES: i64 = 0x4_0000
 const SLICE_BLOCKS: u32 = 256
 const SWEEP_STEP: u32 = 64
+const SPARE_MOST: i64 = 64
 const LEND_UNTIL: u32 = 16
 pub const WORK_SHARE: usize = 4
 const WORK_LEAST: i64 = 0x40_0000
 const PATIENCE: i64 = 8
+const MARK_AHEAD: i64 = 6
 const LATE_LEAST: i64 = 0x40_0000
 const NEVER: u64 = u64.MAX
 
@@ -62,6 +64,7 @@ pub struct Cycle {
     pub work: i64 = 0
     pub done: i64 = 0
     pub deadline: u64 = 0
+    pub owed: i64 = 0
     pub arrears: i64 = 0
     pub budget: u64 = 0
     pub begun: i64 = 0
@@ -94,6 +97,7 @@ pub struct Pace {
     pub density: i64 = 16
     pub lead: i64 = 0
     pub settled: i64 = 0
+    pub leaves: i64 = 0
     pub survived: i64 = 0
     pub least: i64 = NURSERY_CALM
     pub prior: i64 = 0
@@ -132,9 +136,11 @@ impl Heap {
     }
     fn near_limit(self, total: i64) -> bool { total >= self.limit_at - self.limit_at / 32 }
     fn below_limit(self, total: i64) -> bool { total < self.limit - self.limit / 32 }
-    fn out_of_time(self) -> bool {
+    pub fn out_of_time(self) -> bool {
         self.cycle.deadline != 0 && clock_nanos() >= self.cycle.deadline
     }
+    fn is_behind(self) -> bool { self.cycle.done < self.cycle.owed }
+    pub fn may_rest(self) -> bool { !self.is_behind() && self.out_of_time() }
     fn time_left(self) -> u64 { self.cycle.deadline -| clock_nanos() }
 }
 
@@ -168,7 +174,7 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
         grown
     }
     let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
-    let gathered = min(vm.heap.total() - vm.heap.pace.settled, vm.heap.swept.leaves)
+    let gathered = vm.heap.swept.leaves - vm.heap.pace.leaves
     let full = urgent ||
         vm.heap.wanted ||
         small && gathered >= LEAVES_GATHERED + (vm.heap.live - vm.heap.swept.leaves) ||
@@ -218,7 +224,9 @@ fn gc_turn(mut vm: Vm, request: u8, pending: i64, until: u64) {
     let started = clock_nanos()
     vm.heap.cycle.deadline = 0
     if request == SLICE {
-        let waited = (vm.heap.young - vm.heap.cycle.begun) / max(vm.heap.total(), LATE_LEAST)
+        let since = vm.heap.young - vm.heap.cycle.begun
+        vm.heap.cycle.owed = since / 1024 * vm.heap.pace.density * MARK_AHEAD
+        let waited = since / max(vm.heap.total(), LATE_LEAST)
         let late = max(vm.heap.cycle.tries - PATIENCE, waited).clamp(0, 20) as u32
         let grown = (vm.heap.young - vm.heap.cycle.paced).clamp(SLICE_BYTES, SLICE_BYTES * 4)
         let work = if vm.heap.cycle.brief {
@@ -306,7 +314,8 @@ fn cycle_run(mut vm: Vm) {
     if vm.heap.cycle.phase == MARK {
         if !drain(mut vm.heap) || !cards_drain(mut vm.heap) { return }
         let timed = vm.heap.cycle.deadline != 0
-        if timed && vm.heap.time_left() < min(vm.heap.cycle.budget, SLICE_NANOS) / 2 { return }
+        let short = timed && vm.heap.time_left() < min(vm.heap.cycle.budget, SLICE_NANOS) / 2
+        if short && !vm.heap.is_behind() { return }
         roots_scan(mut vm)
         vm.heap.cycle.tries += 1
         let least = if vm.heap.slice_most == 0 { ONE_STEP_WORK } else { vm.heap.slice_most }
@@ -492,10 +501,13 @@ fn sweep_done(mut h: Heap) {
             min(work / SLICE_WORK * SLICE_BYTES, h.pace.major_at / 8)
         }
         h.pace.settled = total
+        h.pace.leaves = swept.leaves
         if h.below_limit(total) { h.limit_at = h.limit }
         let grown = h.free_blocks() as i64 - h.cycle.free_before as i64
         let spare = max((total + h.major_least()) / BLOCK as i64, grown)
-        h.release(min(spare, max(h.limit - total, 0) / BLOCK as i64))
+        let over = max(h.soiled() - spare, 0)
+        let kept = spare + min(over - over / 8, SPARE_MOST)
+        h.release(min(kept, max(h.limit - total, 0) / BLOCK as i64))
     } else {
         h.stats.minor += 1
     }

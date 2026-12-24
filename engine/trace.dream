@@ -7,11 +7,11 @@ use layout.{
 use collection.collapse
 use heap.Heap
 use layout.{
-    ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator, Rope,
-    SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN, SHARED_ARRAY_BUFFER, TYPED_ARRAY,
-    Collection, WeakRef, FinalTable, FinalCell, Registry
+    ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator,
+    Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN, SHARED_ARRAY_BUFFER,
+    TYPED_ARRAY, Collection, WeakRef, FinalTable, FinalCell, Registry
 }
-use mark.{TAG_RAW, LONG, mark_ids, mark_later, mark_range}
+use mark.{TAG_RAW, LONG, mark_ids, mark_keys, mark_later, mark_range}
 use sizes.GRANULE
 use unit.Kind
 use space.{Row, put_word, word_at, half_at}
@@ -215,9 +215,7 @@ fn trace_shape(mut h: Heap, shape: Gc<Shape>) {
 }
 
 fn trace_keys(mut h: Heap, table: u64) {
-    let count = half_at(table + 8) as u64
-    if count > LONG && mark_later(mut h, table + 16, table + 16 + count * 16, TAG_RAW) { return }
-    for i in 0..count { h.mark(word_at(table + 16 + i * 16)) }
+    mark_keys(mut h, table + 16, half_at(table + 8) as u64)
 }
 
 fn trace_entries(mut h: Heap, c: Gc<Collection>) {
