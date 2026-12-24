@@ -1,0 +1,96 @@
+@trusted
+
+use stop.{Limits, Usual, offset_told}
+use calls.{FAIL, NEXT_JOB, GONE, NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS, op_unwind}
+use bytecode.Op
+use error_trace.error_new
+use frame.table_of
+use halt.Halt
+use layout.Thrown
+use platform.Bounds
+use stale.wiped
+use raw.place_of
+use std.intrinsics.addr_of
+use step.{HANDLERS, Handler, go, jump, op, sync}
+use string.text_of_bytes
+use table.TABLE
+use value.Value
+use vm.Vm
+
+impl Vm {
+    @inline
+    pub fn is_stopping(self) -> bool { self.stop.stopping }
+    pub fn stop_wanted(self) -> bool { self.stop.wanted() }
+    @inline
+    pub fn halt(self) -> Halt from self { self.stop.halt() }
+    pub fn bell(self) -> u64 { self.stop.bell() }
+}
+
+pub fn stop_open(mut vm: Vm) {
+    let limits = Limits {
+        stack: addr_of(vm.stack_limit).address() as u64
+        native: addr_of(vm.native_limit).address() as u64
+        top: vm.stack + (STACK_SLOTS - STACK_SLACK) * 8
+    }
+    let usual = Usual { at: table_of(TABLE).at, count: HANDLERS as u64 }
+    vm.stop.open(limits, vm.handlers.at, usual, table_of([Handler { run: op_interrupt }]).word(0))
+    offset_told(addr_of(vm.stop).address() - place_of(vm) as usize)
+}
+
+pub fn limits_open(mut vm: Vm, bounds: Bounds) {
+    vm.stop.floor = bounds.low + min(NATIVE_RESERVE, (bounds.high -| bounds.low) / 2)
+    vm.stop.restore()
+}
+
+@cold
+@noinline
+pub fn stop_throw(mut vm: Vm) -> Thrown {
+    if !vm.stop.stopping {
+        vm.stop.stopping = true
+        let message = if vm.stop.was_timed() { "Time limit exceeded" } else { "Interrupted" }
+        vm.stop.stopped = stop_error(mut vm, message) else { vm.spare_error }
+    }
+    vm.exception = vm.stop.stopped
+    Thrown {}
+}
+
+fn stop_error(mut vm: Vm, message: str) -> Value
+    fails Thrown
+{
+    let text = text_of_bytes(mut vm, message.bytes())?
+    let proto = vm.protos.error
+    error_new(mut vm, proto, text.value())?.value()
+}
+
+@op
+@cold
+@noinline
+fn op_interrupt() {
+    let which = i.op_byte()
+    if which == NEXT_JOB && vm.stop.stopping {
+        vm.exception = vm.stop.stopped
+        return GONE
+    }
+    let passes = which == NEXT_JOB ||
+        which == FAIL ||
+        which == Op.Nop as u8 ||
+        which == Op.Exit as u8 ||
+        which == Op.Resume as u8 ||
+        which == Op.IterResult as u8 ||
+        which == Op.LoopStep as u8
+    if passes {
+        become table_of<Handler>(TABLE)
+            .entry(which as u64)
+            .run(i, pc, r, d, mut vm, k, t, m, acc, last)
+    }
+    if !vm.stop_wanted() {
+        vm.stop.settle()
+        wiped(mut vm)
+        let pc = pc.back(1)
+        go! {}
+    }
+    sync(mut vm, pc, r, k)
+    let _ = stop_throw(mut vm)
+    let acc = 0.0
+    jump! { op_unwind }
+}

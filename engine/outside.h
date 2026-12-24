@@ -25,9 +25,5 @@ uint64_t own_called(host_callback callback, void *vm, const void *arguments, uin
 void own_uncalm(uint64_t was);
 void own_end(void);
 uint64_t own_blank(void);
-void own_vm_made(void);
-bool own_vm_was_last(void);
-uint64_t own_room_taken(uint32_t kind);
-bool own_room_left(uint32_t kind, uint64_t room);
 int own_quiet(void);
 int own_quietly(void);

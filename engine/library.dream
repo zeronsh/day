@@ -42,7 +42,6 @@ use std.alloc.Fixed
 use std.c.CStr
 use std.intrinsics.{foreign_entry, int_to_ptr}
 use space.place_of
-use stop.{limits_loosen, limits_restore, time_limit}
 use string.text_of_bytes
 use throw.{range_error, type_error}
 use trace_lines.source_new
@@ -218,7 +217,7 @@ pub foreign fn day_set_modules(home: usize, resolve: usize, load: usize, data: u
 pub foreign fn day_set_time_limit(home: usize, milliseconds: u64) -> bool {
     var vm = vm_at(home)
     let nanos = min(milliseconds, i64.MAX as u64 / 1_000_000) as i64 * 1_000_000
-    time_limit(mut vm, nanos, vm.embed.depth > 0)
+    vm.stop.time_limit(nanos, vm.embed.depth > 0)
 }
 
 pub foreign fn day_is_interrupt(home: usize, error: u64) -> bool {
@@ -722,8 +721,8 @@ fn shown(mut vm: Vm, value: u64, size: usize) -> Value
     let v = try given(mut vm, value) else {
         if vm.embed.pending == EMPTY { UNDEFINED } else { vm.embed.pending }
     }
-    limits_loosen(mut vm)
-    defer limits_restore(mut vm)
+    vm.stop.loosen()
+    defer vm.stop.restore()
     let old = vm.sink_open()?
     defer vm.sink_close(old)
     inspect(mut vm, v)?

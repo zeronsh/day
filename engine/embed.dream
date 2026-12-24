@@ -10,7 +10,7 @@ use raw.here
 use regexp_room.shared_drop
 use scratch.rooms_drop
 use sharing.{HOME, Lent}
-use spare_rooms.{blank, spare_rooms, vm_made, was_last}
+use spare_rooms.{blank, spare_rooms}
 use layout.Thrown
 use platform.{Bounds, stack_bounds}
 use raw
@@ -21,7 +21,7 @@ use space.{bytes_of, place_of}
 use std.c.{Foreign, Outside}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.addr_of
-use stop.{limits_open, stop_begin, stop_close, stop_leave, stop_open, stop_throw}
+use halting.{limits_open, stop_open, stop_throw}
 use system.{ERRORS, put_out}
 use throw.range_error
 use value.{EMPTY, UNDEFINED, Value}
@@ -98,7 +98,7 @@ fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
     stop_open(mut vm)
     vm.blank = blank()
-    vm_made()
+    vm.scratch.sharing.vm_made()
     vm.caches_blank()
     let seed = clock_nanos() ^ home as u64 >> 12
     let first = vm.held
@@ -132,13 +132,13 @@ pub fn embed_free(mut vm: Vm) {
     if vm.embed.depth != 0 || vm.heap.cycle.running {
         return misuse("a VM was freed while it was running")
     }
-    stop_close(mut vm)
+    vm.stop.close()
     vm.heap.cycle.running = true
     let (home, placed) = (place_of(vm) as usize, vm.heap.placed)
     vm.close()
     let sharing = spare_rooms()
     if placed { sharing.left(HOME, Lent { at: home, size: 1 }) }
-    if was_last() {
+    if sharing.vm_was_last() {
         shared_drop(sharing)
         rooms_drop(sharing)
     }
@@ -242,7 +242,7 @@ fn turn_to(mut vm: Vm) -> usize {
     if vm.embed.depth > 0 { return outer }
     vm.heap.stack_base = bounds.high as u64
     limits_open(mut vm, bounds)
-    stop_begin(mut vm)
+    vm.stop.begin()
     outer
 }
 
@@ -253,7 +253,7 @@ pub fn host_forgotten(mut vm: Vm) {
 @noinline
 fn turn_back(mut vm: Vm, outer: usize) {
     if vm.embed.depth == 0 {
-        stop_leave(mut vm)
+        vm.stop.leave()
         if vm.scratch.held != 0 { vm.scratch.leave() }
         if vm.regexps.room.is_open() { vm.regexps.room.leave(vm.scratch.sharing) }
     }

@@ -1,28 +1,20 @@
 @trusted
 
-use sharing.Sharing
+use property.BLANK_BYTES
+use sharing.{Sharing, WORDS}
+
+const SHARED_FROM: u64 = 3080 * 8
+const SHARED_WORDS: usize = 16
+
+law shared_words_lie_behind_the_blank_cache {
+    WORDS <= SHARED_WORDS && BLANK_BYTES as u64 <= SHARED_FROM
+}
 
 foreign "day_own" {
     fn own_blank() -> u64
         needs ()
-    fn own_vm_made()
-        needs ()
-    fn own_vm_was_last() -> bool
-        needs ()
-    fn own_room_taken(kind: u32) -> u64
-        needs ()
-    fn own_room_left(kind: u32, room: u64) -> bool
-        needs ()
 }
-
-fn taken(kind: u32) -> usize { own_room_taken(kind) as usize }
-
-fn left(kind: u32, at: usize) -> bool { own_room_left(kind, at as u64) }
 
 pub fn blank() -> u64 { own_blank() }
 
-pub fn vm_made() { own_vm_made() }
-
-pub fn was_last() -> bool { own_vm_was_last() }
-
-pub fn spare_rooms() -> Sharing { Sharing { taken, left } }
+pub fn spare_rooms() -> Sharing { Sharing.over(own_blank() +% SHARED_FROM) }

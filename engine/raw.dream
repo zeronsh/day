@@ -1,9 +1,10 @@
 @trusted
 
 use std.intrinsics.{
-    addr_of, atomic_add, atomic_and, atomic_cas, atomic_load, atomic_or, atomic_store, atomic_sub,
-    atomic_xchg, foreign_pointer, int_to_ptr, mut_slice_from_raw, prefetch, ptr_cast, ptr_set,
-    simd_load, simd_store, size_of, slice_from_raw, slice_ptr, watch_table, addr_of_mut
+    addr_of, atomic_add, atomic_and, atomic_cas, atomic_change, atomic_load, atomic_or, atomic_peek,
+    atomic_put, atomic_replace, atomic_store, atomic_sub, atomic_xchg, foreign_pointer, int_to_ptr,
+    mut_slice_from_raw, prefetch, ptr_cast, ptr_set, simd_load, simd_store, size_of, slice_from_raw,
+    slice_ptr, watch_table, addr_of_mut
 }
 use layout.Cell
 use std.memory.{alone, inside, ready}
@@ -156,6 +157,24 @@ pub fn atom_swap<T: Int + Copy>(at: u64, x: T) -> T { atomic_xchg(spot<T>(at, 1)
 @inline
 pub fn atom_replace<T: Int + Copy>(at: u64, was: T, x: T) -> (T, bool) {
     atomic_cas(spot<T>(at, 1), was, x)
+}
+
+const SWAP: usize = 5
+const ACQUIRE: usize = 1
+const RELEASE: usize = 2
+
+@inline
+pub fn atom_peek<T: Int + Copy>(at: u64) -> T { atomic_peek(spot<T>(at, 1)) }
+
+@inline
+pub fn atom_put_nth<T: Int + Copy>(at: u64, i: u64, x: T) { atomic_put(nth<T>(at, i, 1), x) }
+
+@inline
+pub fn atom_taken(at: u64) -> u64 { atomic_change<u64, SWAP, ACQUIRE>(spot<u64>(at, 1), 0) }
+
+@inline
+pub fn atom_given(at: u64, x: u64) -> bool {
+    atomic_replace<u64, RELEASE>(spot<u64>(at, 1), 0, x).1
 }
 
 @inline

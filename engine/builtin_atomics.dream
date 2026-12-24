@@ -1,4 +1,4 @@
-use stop.stop_throw
+use halting.stop_throw
 use bigint.{bigint_to_u64, to_bigint}
 use buffer.{BYTES_HEAD, SHARED, bytes_new, is_big, is_float, typed_new}
 use builtin_typed.{no_change, require_inside}
@@ -18,7 +18,7 @@ use vm.Vm
 use waiting.{
     ADD, AND, COMPARE, EXCHANGE, NEVER, OR, SUB, WAITER_BYTES, Waiter, XOR, atomic_change,
     atomic_read, atomic_write, bell_seen, bell_wait, block_lock, block_unlock, wait_here,
-    waiter_add, waiter_at, waiter_drop, waiters_wake
+    waiter_add, waiter_at, waiter_block, waiter_drop, waiter_due, waiters_wake
 }
 
 pub struct Waits {
@@ -317,14 +317,13 @@ pub fn waits_due(vm: Vm) -> u64? {
     var due: u64? = None
     for i in 0..records.extent().len / 2 {
         let w = waiter_of(records, i) else { return Some(0) }
-        let x = waiter_at(w)
-        due = Some(min(due else { NEVER }, if x.told != 0 { 0 } else { x.due }))
+        due = Some(min(due else { NEVER }, waiter_due(w)))
     }
     due
 }
 
 fn waiter_leave(w: u64, now: u64) -> bool? {
-    let block = waiter_at(w).block
+    let block = waiter_block(w)
     block_lock(block)
     let x = waiter_at(w)
     let ends = x.told != 0 || x.due <= now

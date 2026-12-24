@@ -1,0 +1,245 @@
+@trusted
+
+use bridge.bridge_ready
+use platform.{pages_reserve, sleep_on, pages_unmap}
+use raw.{atom_load, held_at, room, store}
+use std.intrinsics.addr_of_mut
+use std.orders.every_order
+use std.thread.threads
+use shared.{shared_data, shared_new}
+use stop.{Limits, Stop, Usual}
+use waiting.{Waiter, block_lock, block_unlock, wait_here}
+
+const CAUGHT: u64 = 99
+const TOP: u64 = 0x7000
+const FLOOR: usize = 0x100
+
+foreign "day_own" {
+    fn model_reset()
+        needs ()
+    fn model_serve(i: u32)
+        needs ()
+    fn model_rest(i: u32)
+        needs ()
+    fn model_ended(i: u32) -> bool
+        needs ()
+    fn day_interrupt(vm: u64)
+        needs ()
+}
+
+struct Words {
+    limits: [u64; 2] = [0; 2]
+    handlers: [u64; 2] = [1, 2]
+    usual: [u64; 2] = [1, 2]
+}
+
+fn opened(mut stop: Stop, mut words: Words) {
+    bridge_ready()
+    model_reset()
+    stop.floor = FLOOR
+    let limits = room(mut words.limits)
+    let usual = Usual { at: room(mut words.usual), count: 2 }
+    stop.open(
+        Limits { stack: limits, native: limits + 8, top: TOP },
+        room(mut words.handlers),
+        usual,
+        CAUGHT
+    )
+    stop.restore()
+}
+
+fn is_caught(words: Words) -> bool {
+    words.handlers[0] == CAUGHT &&
+        words.handlers[1] == CAUGHT &&
+        words.limits[0] == 0 &&
+        words.limits[1] == u64.MAX
+}
+
+fn is_calm(words: Words) -> bool {
+    words.handlers[0] == 1 &&
+        words.handlers[1] == 2 &&
+        words.limits[0] == TOP &&
+        words.limits[1] == FLOOR as u64
+}
+
+fn at_of(mut stop: Stop) -> u64 { addr_of_mut(mut stop).address() as u64 }
+
+test "an interrupt during a return to the usual handlers is not lost" {
+    every_order(|| {
+        var (stop, words) = (Stop {}, Words {})
+        opened(mut stop, mut words)
+        let at = at_of(mut stop)
+        threads(|t| {
+            t.start(|| day_interrupt(at))
+            stop.settle()
+        })
+        expect stop.wanted() && stop.halt().wanted() && is_caught(words)
+    })
+}
+
+test "limits set anew do not hide an interrupt" {
+    every_order(|| {
+        var (stop, words) = (Stop {}, Words {})
+        opened(mut stop, mut words)
+        let at = at_of(mut stop)
+        threads(|t| {
+            t.start(|| day_interrupt(at))
+            stop.loosen()
+            stop.restore()
+        })
+        expect stop.wanted() && is_caught(words)
+    })
+}
+
+test "a run that ends takes an interrupt with it or leaves it whole" {
+    every_order(|| {
+        var (stop, words) = (Stop {}, Words {})
+        opened(mut stop, mut words)
+        let at = at_of(mut stop)
+        threads(|t| {
+            t.start(|| day_interrupt(at))
+            if stop.wanted() { stop.stopping = true }
+            stop.leave()
+        })
+        expect if stop.wanted() { is_caught(words) } else { is_calm(words) }
+    })
+}
+
+test "who waits hears an interrupt" {
+    every_order(|| {
+        var (stop, words) = (Stop {}, Words {})
+        opened(mut stop, mut words)
+        let at = at_of(mut stop)
+        threads(|t| {
+            t.start(|| day_interrupt(at))
+            sleeps(stop)
+        })
+        expect is_caught(words)
+    })
+}
+
+fn sleeps(stop: Stop) {
+    loop {
+        let seen = atom_load<u32>(stop.bell())
+        if stop.halt().wanted() { return }
+        sleep_on(stop.bell(), seen)
+    }
+}
+
+test "a time limit is heard by who waits" {
+    every_order(|| {
+        var (stop, words) = (Stop {}, Words {})
+        opened(mut stop, mut words)
+        threads(|t| {
+            t.start(|| model_serve(0))
+            expect stop.time_limit(1000, true)
+            sleeps(stop)
+            expect stop.wanted() && stop.was_timed()
+            stop.stopping = true
+            stop.leave()
+            expect !stop.wanted() && is_calm(words)
+            stop.close()
+        })
+    })
+}
+
+fn hears_a_limit(first: i64, is_running: bool) {
+    var (stop, words) = (Stop {}, Words {})
+    opened(mut stop, mut words)
+    expect stop.time_limit(first, is_running)
+    threads(|t| {
+        t.start(|| model_serve(0))
+        stop.limit = 1000
+        stop.begin()
+        sleeps(stop)
+        stop.close()
+        expect model_ended(0)
+    })
+}
+
+test "a shorter time limit wakes a watcher that has just looked" {
+    every_order(|| hears_a_limit(1 << 40, true))
+}
+
+test "a time limit wakes a watcher that has nothing to wait for" {
+    every_order(|| hears_a_limit(1000, false))
+}
+
+test "a VM may go as soon as it has seen the interrupt" {
+    every_order(|| {
+        let page = pages_reserve(0x1000)
+        let at = page as u64
+        store<Stop>(at, Stop {})
+        var words = Words {}
+        opened(mut held_at<Stop>(at), mut words)
+        threads(|t| {
+            t.start(|| day_interrupt(at))
+            var stop = held_at<Stop>(at)
+            if stop.wanted() {
+                stop.close()
+                pages_unmap(page, 0x1000)
+            }
+        })
+    })
+}
+
+test "a run in time leaves nothing behind" {
+    every_order(|| {
+        let page = pages_reserve(0x1000)
+        let at = page as u64
+        store<Stop>(at, Stop {})
+        var words = Words {}
+        opened(mut held_at<Stop>(at), mut words)
+        threads(|t| {
+            t.start(|| model_serve(0))
+            var stop = held_at<Stop>(at)
+            expect stop.time_limit(1000, true)
+            if stop.wanted() { stop.stopping = true }
+            stop.leave()
+            expect !stop.wanted() && is_calm(words)
+            stop.close()
+            pages_unmap(page, 0x1000)
+        })
+    })
+}
+
+fn runs_in_time(at: u64) {
+    var stop = held_at<Stop>(at)
+    expect stop.time_limit(1 << 40, false)
+    stop.close()
+}
+
+test "a watcher that ends and one that begins do not meet" {
+    every_order(|| {
+        var (stop, words, other) = (Stop {}, Words {}, Stop {})
+        opened(mut stop, mut words)
+        let (first, second) = (at_of(mut stop), at_of(mut other))
+        threads(|t| {
+            t.start(|| model_serve(0))
+            t.start(|| model_serve(1))
+            threads(|both| {
+                both.start(|| runs_in_time(first))
+                runs_in_time(second)
+            })
+            model_rest(0)
+            model_rest(1)
+        })
+    })
+}
+
+test "who waits for a change hears an interrupt" {
+    every_order(|| {
+        var (stop, words) = (Stop {}, Words {})
+        opened(mut stop, mut words)
+        let (vm, block) = (at_of(mut stop), shared_new(64, 64))
+        threads(|t| {
+            t.start(|| day_interrupt(vm))
+            var own = [0u64; 7]
+            block_lock(block)
+            let x = Waiter { at: shared_data(block), bell: stop.bell(), block }
+            expect !wait_here(room(mut own), x, stop.halt())
+            block_unlock(block)
+            expect stop.wanted()
+        })
+    })
+}

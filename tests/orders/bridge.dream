@@ -1,0 +1,177 @@
+@trusted
+
+use raw.{load, room, store}
+use std.cpu.pause
+use std.intrinsics.{
+    atomic_change, atomic_load, atomic_observe, atomic_peek, atomic_publish, atomic_put,
+    atomic_replace, atomic_store, foreign_entry, int_to_ptr
+}
+use std.sync.{Order, fence}
+use std.sys
+
+foreign "day_own" {
+    fn bridge_open(all: [usize])
+        needs ()
+}
+
+const ACQUIRE: u32 = 2
+const RELEASE: u32 = 3
+const BOTH: u32 = 4
+const STRICT: u32 = 5
+
+fn wide<T: Int + Copy>(x: T) -> u64 {
+    var word = [0u64]
+    store<T>(room(mut word), x)
+    word[0]
+}
+
+fn loaded<T: Int + Copy>(at: u64, order: u32) -> u64 {
+    let p = int_to_ptr<T>(at as usize)
+    match order {
+        0 => wide(atomic_peek(p))
+        1 | ACQUIRE => wide(atomic_observe(p))
+        _ => wide(atomic_load(p))
+    }
+}
+
+fn stored<T: Int + Copy>(at: u64, order: u32, value: u64) {
+    let p = int_to_ptr<T>(at as usize)
+    match order {
+        0 => atomic_put(p, T.wrap_from(value))
+        RELEASE => atomic_publish(p, T.wrap_from(value))
+        _ => atomic_store(p, T.wrap_from(value))
+    }
+}
+
+fn changed_by<T: Int + Copy, const WHAT: usize>(at: u64, order: u32, value: u64) -> u64 {
+    let (p, x) = (int_to_ptr<T>(at as usize), T.wrap_from(value))
+    match order {
+        0 => wide(atomic_change<T, WHAT, 0>(p, x))
+        1 | ACQUIRE => wide(atomic_change<T, WHAT, 1>(p, x))
+        RELEASE => wide(atomic_change<T, WHAT, 2>(p, x))
+        BOTH => wide(atomic_change<T, WHAT, 3>(p, x))
+        _ => wide(atomic_change<T, WHAT, 4>(p, x))
+    }
+}
+
+fn changed<T: Int + Copy>(at: u64, order: u32, what: u32, value: u64) -> u64 {
+    match what {
+        0 => changed_by<T, 0>(at, order, value)
+        1 => changed_by<T, 1>(at, order, value)
+        2 => changed_by<T, 2>(at, order, value)
+        3 => changed_by<T, 3>(at, order, value)
+        4 => changed_by<T, 4>(at, order, value)
+        _ => changed_by<T, 5>(at, order, value)
+    }
+}
+
+fn replaced<T: Int + Copy>(at: u64, order: u32, expected: u64, value: u64) -> u64 {
+    let (p, was, x) = (int_to_ptr<T>(at as usize), T.wrap_from(expected), T.wrap_from(value))
+    match order {
+        0 => wide(atomic_replace<T, 0>(p, was, x).0)
+        1 | ACQUIRE => wide(atomic_replace<T, 1>(p, was, x).0)
+        RELEASE => wide(atomic_replace<T, 2>(p, was, x).0)
+        BOTH => wide(atomic_replace<T, 3>(p, was, x).0)
+        _ => wide(atomic_replace<T, 4>(p, was, x).0)
+    }
+}
+
+foreign fn on_load(at: u64, size: u32, order: u32) -> u64 {
+    match size {
+        1 => loaded<u8>(at, order)
+        2 => loaded<u16>(at, order)
+        4 => loaded<u32>(at, order)
+        _ => loaded<u64>(at, order)
+    }
+}
+
+foreign fn on_store(at: u64, size: u32, order: u32, value: u64) {
+    match size {
+        1 => stored<u8>(at, order, value)
+        2 => stored<u16>(at, order, value)
+        4 => stored<u32>(at, order, value)
+        _ => stored<u64>(at, order, value)
+    }
+}
+
+foreign fn on_change(at: u64, size: u32, order: u32, what: u32, value: u64) -> u64 {
+    match size {
+        1 => changed<u8>(at, order, what, value)
+        2 => changed<u16>(at, order, what, value)
+        4 => changed<u32>(at, order, what, value)
+        _ => changed<u64>(at, order, what, value)
+    }
+}
+
+foreign fn on_replace(at: u64, size: u32, order: u32, expected: u64, value: u64) -> u64 {
+    match size {
+        1 => replaced<u8>(at, order, expected, value)
+        2 => replaced<u16>(at, order, expected, value)
+        4 => replaced<u32>(at, order, expected, value)
+        _ => replaced<u64>(at, order, expected, value)
+    }
+}
+
+@noinline
+fn fence_here(order: u32) {
+    fence(match order {
+        1 | ACQUIRE => Order.Acquire
+        RELEASE => Order.Release
+        BOTH => Order.Both
+        _ => Order.Strict
+    })
+}
+
+@noinline
+fn reads_here(at: u64, bytes: u64) { for i in 0..bytes { let _ = load<u8>(at + i) } }
+
+@noinline
+fn writes_here(at: u64, bytes: u64) { for i in 0..bytes { store<u8>(at + i, load<u8>(at + i)) } }
+
+@noinline
+fn wait_here(at: u64, expected: u32, nanos: u64) {
+    if nanos == u64.MAX {
+        sys.wait_on(at as usize, expected)
+    } else {
+        sys.wait_on_for(at as usize, expected, nanos)
+    }
+}
+
+@noinline
+fn wake_here(at: u64, count: u64) { sys.wake(at as usize, count as usize) }
+
+@noinline
+fn clock_here() -> u64 { sys.nanos(Steady) }
+
+@noinline
+fn aside_here() { sys.give_way() }
+
+foreign fn on_fence(order: u32) { fence_here(order) }
+
+foreign fn on_reads(at: u64, bytes: u64) { reads_here(at, bytes) }
+
+foreign fn on_writes(at: u64, bytes: u64) { writes_here(at, bytes) }
+
+foreign fn on_wait(at: u64, expected: u32, nanos: u64) { wait_here(at, expected, nanos) }
+
+foreign fn on_wake(at: u64, count: u64) { wake_here(at, count) }
+
+foreign fn on_clock() -> u64 { clock_here() }
+
+foreign fn on_aside() { aside_here() }
+
+pub fn bridge_ready() {
+    bridge_open([
+        foreign_entry(on_load).address(),
+        foreign_entry(on_store).address(),
+        foreign_entry(on_change).address(),
+        foreign_entry(on_replace).address(),
+        foreign_entry(on_fence).address(),
+        foreign_entry(on_reads).address(),
+        foreign_entry(on_writes).address(),
+        foreign_entry(on_wait).address(),
+        foreign_entry(on_wake).address(),
+        foreign_entry(on_clock).address(),
+        foreign_entry(on_aside).address()
+    ])
+}

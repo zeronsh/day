@@ -7,6 +7,7 @@ use platform.{clock_nanos, pages_map}
 use raw.{Spot, load, move_bytes, place, store}
 use shape.PLAIN
 use shared.{shared_data, shared_new, shared_retain}
+use std.orders.every_order
 use std.thread.threads
 use string.text_of_bytes
 use system.rest
@@ -90,21 +91,30 @@ pub fn crowd_around(
 
 fn place_serve(crowd: u64, i: u64, start: static fn() -> Vm?) {
     let data = shared_data(crowd)
-    loop {
-        let seen = bell_seen(data)
-        block_lock(crowd)
-        let is_wanted = i < load<u64>(data +% COUNT)
-        block_unlock(crowd)
-        if is_wanted { break }
-        bell_wait(data, seen, NEVER)
-    }
-    let at = place_at(data, i)
+    let at = place_filled(crowd, i)
     if start() is Some(vm) {
         var own = move vm
         own.agent = Agent { crowd, place: at }
         own.waits.others = data +% RUNNING
         agent_run(mut own, load<u64>(at +% TEXT), load<u64>(at +% LENGTH) as usize)
     }
+    place_left(crowd, at)
+}
+
+fn place_filled(crowd: u64, i: u64) -> u64 {
+    let data = shared_data(crowd)
+    loop {
+        let seen = bell_seen(data)
+        block_lock(crowd)
+        let is_wanted = i < load<u64>(data +% COUNT)
+        block_unlock(crowd)
+        if is_wanted { return place_at(data, i) }
+        bell_wait(data, seen, NEVER)
+    }
+}
+
+fn place_left(crowd: u64, at: u64) {
+    let data = shared_data(crowd)
     block_lock(crowd)
     store<u64>(at, LEFT)
     bell_ring(data)
@@ -137,8 +147,11 @@ fn agent_send(mut vm: Vm, before: [u8], s: Gc<Text>) {
     let _ = try vm.say_text(s)
     let sink = vm.sink
     let at = kept(sink.text(0))
-    if at == 0 { return }
-    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
+    if at != 0 { reported(vm.agent.crowd, at) }
+}
+
+fn reported(crowd: u64, at: u64) {
+    let data = shared_data(crowd)
     block_lock(crowd)
     let last = load<u64>(data +% LAST)
     store<u64>(if last != 0 { last } else { data +% FIRST }, at)
@@ -168,17 +181,22 @@ fn agent_start(mut vm: Vm, this: Value, args: [Value]) -> Value
     let sink = vm.sink
     let text = kept(sink.text(0))
     if text == 0 { fail type_error(mut vm, "cannot start an agent") }
+    wanted(crowd, text +% 16, sink.len as u64)
+    UNDEFINED
+}
+
+fn wanted(crowd: u64, text: u64, length: u64) {
+    let data = shared_data(crowd)
     count_change(data +% RUNNING, 1)
     block_lock(crowd)
     let n = load<u64>(data +% COUNT)
     let at = place_at(data, n)
     store<u64>(at, WANTED)
-    store<u64>(at +% TEXT, text +% 16)
-    store<u64>(at +% LENGTH, sink.len as u64)
+    store<u64>(at +% TEXT, text)
+    store<u64>(at +% LENGTH, length)
     store<u64>(data +% COUNT, n +% 1)
     bell_ring(data)
     block_unlock(crowd)
-    UNDEFINED
 }
 
 fn all_received(data: u64) -> bool {
@@ -195,15 +213,21 @@ fn agent_broadcast(mut vm: Vm, this: Value, args: [Value]) -> Value
     let Some(b) = arg(args, 0).of_kind<ArrayBuffer>(SHARED_ARRAY_BUFFER) else {
         fail type_error(mut vm, "broadcast needs a SharedArrayBuffer")
     }
-    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
+    let crowd = vm.agent.crowd
     if crowd == 0 { return UNDEFINED }
+    broadcast(crowd, b.shared, b.is(RESIZABLE))
+    UNDEFINED
+}
+
+fn broadcast(crowd: u64, block: u64, grows: bool) {
+    let data = shared_data(crowd)
     block_lock(crowd)
     for i in 0..load<u64>(data +% COUNT) {
         let at = place_at(data, i)
         if load<u64>(at) == LEFT { continue }
-        shared_retain(b.shared)
-        store<u64>(at +% GROWS, b.is(RESIZABLE) as u64)
-        store<u64>(at +% INBOX, b.shared)
+        shared_retain(block)
+        store<u64>(at +% GROWS, grows as u64)
+        store<u64>(at +% INBOX, block)
     }
     bell_ring(data)
     loop {
@@ -214,7 +238,6 @@ fn agent_broadcast(mut vm: Vm, this: Value, args: [Value]) -> Value
         block_lock(crowd)
     }
     block_unlock(crowd)
-    UNDEFINED
 }
 
 fn agent_receive(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -222,7 +245,14 @@ fn agent_receive(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let f = arg(args, 0)
     if !f.is_callable() { fail type_error(mut vm, "callback is not a function") }
-    let (crowd, at) = (vm.agent.crowd, vm.agent.place)
+    let (block, grows) = received(vm.agent.crowd, vm.agent.place)
+    let usual = vm.protos.shared_array_buffer
+    let b = shared_buffer(mut vm, block, grows, usual)?
+    call(mut vm, f, UNDEFINED, [b.value()])?
+    UNDEFINED
+}
+
+fn received(crowd: u64, at: u64) -> (u64, bool) {
     let data = shared_data(crowd)
     block_lock(crowd)
     loop {
@@ -232,14 +262,11 @@ fn agent_receive(mut vm: Vm, this: Value, args: [Value]) -> Value
         bell_wait(data, seen, NEVER)
         block_lock(crowd)
     }
-    let block = load<u64>(at +% INBOX)
+    let (block, grows) = (load<u64>(at +% INBOX), load<u64>(at +% GROWS) != 0)
     store<u64>(at +% INBOX, 0)
     bell_ring(data)
     block_unlock(crowd)
-    let usual = vm.protos.shared_array_buffer
-    let b = shared_buffer(mut vm, block, load<u64>(at +% GROWS) != 0, usual)?
-    call(mut vm, f, UNDEFINED, [b.value()])?
-    UNDEFINED
+    (block, grows)
 }
 
 fn agent_report(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -253,8 +280,15 @@ fn agent_report(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn agent_get_report(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let (crowd, data) = (vm.agent.crowd, shared_data(vm.agent.crowd))
-    if crowd == 0 { return NULL }
+    if vm.agent.crowd == 0 { return NULL }
+    let at = report_taken(vm.agent.crowd)
+    if at == 0 { return NULL }
+    let bytes = Spot { at: at +% 16 }.items<u8>(load<u64>(at +% 8) as usize)
+    text_of_bytes(mut vm, bytes)?.value()
+}
+
+fn report_taken(crowd: u64) -> u64 {
+    let data = shared_data(crowd)
     block_lock(crowd)
     let at = load<u64>(data +% FIRST)
     if at != 0 {
@@ -262,9 +296,7 @@ fn agent_get_report(mut vm: Vm, this: Value, args: [Value]) -> Value
         if load<u64>(at) == 0 { store<u64>(data +% LAST, 0) }
     }
     block_unlock(crowd)
-    if at == 0 { return NULL }
-    let bytes = Spot { at: at +% 16 }.items<u8>(load<u64>(at +% 8) as usize)
-    text_of_bytes(mut vm, bytes)?.value()
+    at
 }
 
 fn agent_leaving(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -285,4 +317,38 @@ fn agent_now(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     Value.number(clock_nanos() as f64 / 1e6)
+}
+
+test "an agent gets each broadcast as it was sent" {
+    every_order(|| {
+        let crowd = shared_new(1024, 1024)
+        let (fixed, growing) = (shared_new(64, 64), shared_new(64, 64))
+        threads(|t| {
+            t.start(|| {
+                let at = place_filled(crowd, 0)
+                expect load<u64>(at +% TEXT) == 77
+                expect received(crowd, at) == (fixed, false)
+                expect received(crowd, at) == (growing, true)
+                reported(crowd, kept(b"done"))
+                place_left(crowd, at)
+            })
+            wanted(crowd, 77, 4)
+            broadcast(crowd, fixed, false)
+            broadcast(crowd, growing, true)
+        })
+        let at = report_taken(crowd)
+        expect at != 0 && load<u64>(at +% 8) == 4 && report_taken(crowd) == 0
+    })
+}
+
+test "a broadcast does not wait for an agent that has left" {
+    every_order(|| {
+        let crowd = shared_new(1024, 1024)
+        let block = shared_new(64, 64)
+        wanted(crowd, 77, 4)
+        threads(|t| {
+            t.start(|| place_left(crowd, place_filled(crowd, 0)))
+            broadcast(crowd, block, false)
+        })
+    })
 }

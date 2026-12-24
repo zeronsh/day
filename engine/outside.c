@@ -25,7 +25,10 @@ int ownsync_wake_by_address_all(void *, size_t, uint32_t);
 #endif
 #endif
 
-enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8, KINDS = 3, ROOMS = 4, BLANK_WORDS = 3 * 1025 };
+#ifndef HANDLERS
+#define HANDLERS 1024
+#endif
+enum { WATCH_STACK = 256 << 10, WORDS = 8, BLANK_WORDS = 3 * 1025, SHARED_FROM = 3080, SHARED_WORDS = 16 };
 _Static_assert(offsetof(stop, stack_limit) == 16 && offsetof(stop, handlers) == 32 && offsetof(stop, caught) == 40, "stop.dream has another order");
 _Static_assert(offsetof(stop, deadline) == 48 && offsetof(stop, wake) == 56 && offsetof(stop, requested) == 60, "stop.dream has another order");
 _Static_assert(offsetof(stop, arming) == 64 && offsetof(stop, armed) == 68 && offsetof(stop, cut) == 72 && offsetof(stop, watched) == 76, "stop.dream has another order");
@@ -50,8 +53,6 @@ static struct {
 	bool running;
 } watch;
 static _Atomic size_t stop_offset;
-static _Atomic uint64_t rooms[KINDS][ROOMS];
-static _Atomic size_t vms;
 #ifdef _WIN32
 #include "outside_windows.c"
 #else
@@ -61,29 +62,9 @@ uint64_t *own_words(void) { return mine; }
 void own_stop_offset(size_t offset) { atomic_store_explicit(&stop_offset, offset, memory_order_relaxed); }
 
 uint64_t own_blank(void) {
-	static _Alignas(64) uint64_t blank[BLANK_WORDS];
+	_Static_assert(BLANK_WORDS <= SHARED_FROM && SHARED_FROM % 8 == 0, "the shared words lie behind the blank cache");
+	static _Alignas(64) uint64_t blank[SHARED_FROM + SHARED_WORDS];
 	return (uint64_t)blank;
-}
-
-void own_vm_made(void) { atomic_fetch_add_explicit(&vms, 1, memory_order_relaxed); }
-bool own_vm_was_last(void) { return atomic_fetch_sub_explicit(&vms, 1, memory_order_acq_rel) == 1; }
-
-uint64_t own_room_taken(uint32_t kind) {
-	for (size_t i = 0; i < ROOMS; i++) {
-		_Atomic uint64_t *place = &rooms[kind % KINDS][i];
-		if (atomic_load_explicit(place, memory_order_relaxed) == 0) continue;
-		uint64_t room = atomic_exchange_explicit(place, 0, memory_order_acquire);
-		if (room != 0) return room;
-	}
-	return 0;
-}
-
-bool own_room_left(uint32_t kind, uint64_t room) {
-	for (size_t i = 0; i < ROOMS; i++) {
-		uint64_t none = 0;
-		if (atomic_compare_exchange_strong_explicit(&rooms[kind % KINDS][i], &none, room, memory_order_release, memory_order_relaxed)) return true;
-	}
-	return false;
 }
 
 static int64_t now(void) {
@@ -120,7 +101,8 @@ void own_arm(stop *s) {
 	atomic_store(s->stack_limit, 0);
 	atomic_store(s->native_limit, UINT64_MAX);
 	atomic_store(&s->cut, 1);
-	for (size_t i = 0; i < HANDLERS; i++) atomic_store_explicit(s->handlers + i, s->caught, memory_order_release);
+	atomic_thread_fence(memory_order_seq_cst);
+	for (size_t i = 0; i < HANDLERS; i++) atomic_store_explicit(s->handlers + i, s->caught, memory_order_relaxed);
 	ring(&s->wake);
 }
 
