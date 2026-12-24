@@ -1,4 +1,5 @@
 use calls.{call, construct, is_constructor}
+use cursor.outcome
 use elements.nothing
 use frame.Slot
 use gc.{alloc, alloc_headed, barrier, barrier_cell}
@@ -27,6 +28,7 @@ pub struct Promises {
     pub header: u64 = 0
     epoch: u32 = 0
     has_species: bool = false
+    outcomes_wait: bool = true
     then_slot: Slot = Slot { at: 0 }
     ctor_slot: Slot = Slot { at: 0 }
     then: Value = EMPTY
@@ -73,6 +75,16 @@ fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key, attrs: u8) -> Slot
     if e.attrs & ACCESSOR == attrs { o.slot(e.slot) } else { undefined_slot() }
 }
 
+fn then_above(mut vm: Vm) -> bool
+    fails Thrown
+{
+    let Some(o) = vm.protos.object.get() else { return true }
+    vm.object_ready(o)?
+    o.mark(PROTO_CACHED)
+    let s = vm.shape_of(o)
+    !vm.shape_find(s, vm.names.then)?.is_none()
+}
+
 @cold
 @noinline
 fn guard_refresh(mut vm: Vm)
@@ -90,6 +102,7 @@ fn guard_refresh(mut vm: Vm)
     if is_quick(then.get(), quick.PROMISE_THEN) { vm.promises.then = then.get() }
     vm.promises.has_species =
         species != UNDEFINED && is_quick(Gc<Accessor>.at(species.bits).getter, quick.SPECIES)
+    vm.promises.outcomes_wait = then_above(mut vm)?
     vm.promises.epoch = cache_epoch(vm)
 }
 
@@ -98,6 +111,17 @@ fn guard_ready(mut vm: Vm)
     fails Thrown
 {
     if unlikely(vm.promises.epoch != vm.proto_epoch) { guard_refresh(mut vm)? }
+}
+
+pub fn promise_tell(mut vm: Vm, p: Gc<Promise>, v: Value, done: bool)
+    fails Thrown
+{
+    let o = outcome(mut vm, v, done)?
+    guard_ready(mut vm)?
+    if vm.promises.epoch == vm.proto_epoch && !vm.promises.outcomes_wait {
+        return promise_settle(mut vm, p, o, false)?
+    }
+    promise_resolve(mut vm, p, o)?
 }
 
 @inline

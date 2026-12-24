@@ -2,6 +2,7 @@ use gc.external
 use heap.Heap
 use layout.{Cell, Gc, Registry, Thrown}
 use roots.ran_out
+use std.cpu.unlikely
 use space.{List, Row, row_free, row_new}
 use value.{UNDEFINED, Value}
 use vm.Vm
@@ -89,9 +90,9 @@ impl Jobs {
     {
         if self.count == 0 { return None }
         let job = self.get(0)
-        self.head = place(self.head, 1 % self.ring.len, self.ring.len)
+        self.head = if self.head +| 1 < self.ring.len { self.head + 1 } else { 0 }
         self.count -= 1
-        self.marked -|= 1
+        if unlikely(self.marked != 0) { self.marked -= 1 }
         Some(job)
     }
     fn rest(mut self) -> usize {
@@ -151,6 +152,8 @@ pub fn registry_ready(mut vm: Vm, registry: Gc<Registry>) {
     registry.now().scheduled = job_try(mut vm, Job.of(Cleanup, registry.cell(), UNDEFINED))
 }
 
+@cold
+@noinline
 pub fn rejection_track(mut vm: Vm, promise: Gc<Cell>, settled: static fn(Gc<Cell>) -> bool)
     fails Thrown
 {

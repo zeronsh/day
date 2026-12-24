@@ -6,7 +6,7 @@ use iterate.{get_method, iterator_abandon, iterator_close}
 use layout.{Cursor, GENERATOR as GENERATOR_KIND, Gc, Generator, ITERATOR, Promise, Reaction, Thrown}
 use native.{Member, arg, kept, method, tag}
 use promise.{
-    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve,
+    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve, promise_tell,
     promise_settle, reaction_new
 }
 use quick.{ASYNC_GENERATOR_NEXT, GENERATOR_NEXT}
@@ -86,8 +86,7 @@ fn from_sync_settled(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
         if r.first != UNDEFINED { iterator_abandon(mut vm, r.first) }
         return promise_settle(mut vm, p, v, true)?
     }
-    let o = outcome(mut vm, v, r.second.truthy())?
-    promise_resolve(mut vm, p, o)?
+    promise_tell(mut vm, p, v, r.second.truthy())?
 }
 
 fn follow(mut vm: Vm, p: Gc<Promise>, result: Value, iter: Value, closes: bool)
@@ -140,8 +139,7 @@ fn return_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
     let key = vm.names.return_
     let f = get_method(mut vm, it.a, key)?
     if f == UNDEFINED {
-        let o = outcome(mut vm, arg(args, 0), true)?
-        return promise_resolve(mut vm, p, o)?
+        return promise_tell(mut vm, p, arg(args, 0), true)?
     }
     let r = call(mut vm, f, it.a, args)?
     follow(mut vm, p, r, it.a, false)?

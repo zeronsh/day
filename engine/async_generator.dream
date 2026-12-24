@@ -11,7 +11,7 @@ use generator.{
 use layout.{ASYNC_GENERATOR, Gc, Generator, INTERNAL, Link, Promise, Request, Thrown}
 use native.arg
 use promise.{
-    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve,
+    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve, promise_tell,
     promise_settle
 }
 use step.{go, jump, op, sync}
@@ -62,8 +62,7 @@ fn complete(mut vm: Vm, g: Gc<Generator>, v: Value, done: bool, rejected: bool)
     }
     let p: Gc<Promise> = Gc.at(q.promise.bits)
     if rejected { return promise_settle(mut vm, p, v, true)? }
-    let o = outcome(mut vm, v, done)?
-    promise_resolve(mut vm, p, o)?
+    promise_tell(mut vm, p, v, done)?
 }
 
 fn turn_for(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Turn
@@ -179,8 +178,7 @@ fn ended_at_once(mut vm: Vm, kind: u8, v: Value) -> Value
     if kind == THROW {
         promise_settle(mut vm, p, v, true)?
     } else {
-        let o = outcome(mut vm, UNDEFINED, true)?
-        promise_resolve(mut vm, p, o)?
+        promise_tell(mut vm, p, UNDEFINED, true)?
     }
     p.value()
 }
