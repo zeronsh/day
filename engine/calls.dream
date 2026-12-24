@@ -305,7 +305,9 @@ fn op_new_other() {
     if callee.bits & m != 0 { jump! { op_new_slow } }
     let cell = callee_of(f).object.cell
     if cell.kind == NATIVE_FUNCTION && cell.flags & CONSTRUCTOR != 0 { jump! { op_new_native } }
-    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 || stack_low(vm, f) { jump! { op_new_slow } }
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 || stack_low(vm, f) {
+        jump! { op_new_slow }
+    }
     let code = callee_of(f).code
     let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_new_slow } }
     arguments_fill(f, i.c() as u64, code.nparams as u64)
@@ -539,7 +541,9 @@ pub fn op_resume() {
 pub fn frame_argc(vm: Vm, r: Regs) -> u64 {
     let site = Pc { at: r.link(3).bits }.site()
     let caller = Regs { at: r.link(2).bits }
-    if likely(site.op_byte() -% Op.Call as u8 <= 1 && caller.above(site.b() as u64 + 4).at == r.at) {
+    if likely(
+        site.op_byte() -% Op.Call as u8 <= 1 && caller.above(site.b() as u64 + 4).at == r.at
+    ) {
         return site.c() as u64
     }
     frame_argc_other(vm, r)
