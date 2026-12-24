@@ -7,7 +7,7 @@ use element.{
     UINT8, UINT8_CLAMPED, load_element, load_number, number_in, shift_of, store_number
 }
 use layout.Thrown
-use raw.{Spot, load, load_lanes, move_bytes, place, room, store, store_lanes, words_of}
+use raw.{Spot, load, load_lanes, load_nth, move_bytes, place, room, store, store_lanes, words_of}
 use sort.{Form, RANKED_MOST, sort_bytes, sort_doubles, sort_halves, sort_singles}
 use value.{NAN_BITS, TAG_INT, Value}
 use vm.Vm
@@ -435,10 +435,36 @@ fn block_hits<T: Int + Copy, const N: usize>(at: u64, masks: Bytes, all: Bytes) 
     (a | b | c | d).any()
 }
 
+const LOOKED_AT_ONE_BY_ONE: usize = 12
+
+fn few_find<U: Int + Copy>(at: u64, n: usize, p: Pattern, last: bool) -> usize?
+    ensures result is Some(i) implies i < n
+{
+    let (mask, bits) = (U.wrap_from(p.mask), U.wrap_from(p.bits & p.mask))
+    var left = n
+    while left > 0
+        invariant left <= n
+        decreases left
+    {
+        let i = if last { left - 1 } else { n - left }
+        if load_nth<U>(at, i as u64) & mask == bits { return Some(i) }
+        left -= 1
+    }
+    None
+}
+
 pub fn elems_find(at: u64, shift: u32, n: usize, p: Pattern, last: bool = false) -> usize?
     requires shift <= 3
     ensures result is Some(i) implies i < n
 {
+    if n <= LOOKED_AT_ONE_BY_ONE {
+        return match shift {
+            0 => few_find<u8>(at, n, p, last)
+            1 => few_find<u16>(at, n, p, last)
+            2 => few_find<u32>(at, n, p, last)
+            _ => few_find<u64>(at, n, p, last)
+        }
+    }
     let wide = shift * 8 % 32
     let spread = [0x0101_0101_0101_0101u64, 0x0001_0001_0001_0001, 0x1_0000_0001, 1][shift as usize]
     let low = u64.MAX >> [56u32, 48, 32, 0][shift as usize]

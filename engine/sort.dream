@@ -363,6 +363,10 @@ fn turn<U: Int + Copy, const N: usize>(mut units: [U], form: Form, is_first: boo
     requires 0 < N && N <= 32
 {
     if form is Signed { return }
+    if form is Unsigned && units.len < N {
+        for i in 0..units.len { units[i] ^= U.min_value() }
+        return
+    }
     if units.len < N {
         for i in 0..units.len { units[i] = U.wrap_from(key_of(units[i], form, is_first) as u64) }
         return
@@ -554,7 +558,9 @@ fn sort_units<U: Int + Copy, const N: usize>(mut units: [U], form: Form, mut scr
     requires units.len <= RANKED_MOST || scratch.len >= units.len
 {
     turn<U, N>(mut units, form, true)
-    if units.len <= RANKED_MOST {
+    if units.len <= SETTLED_MOST {
+        let _ = settle(mut units, SETTLED_MOST * SETTLED_MOST)
+    } else if units.len <= RANKED_MOST {
         sort_few_units(mut units)
     } else {
         sort_many<U, N>(mut units, mut scratch, spare_of(form))

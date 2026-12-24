@@ -749,8 +749,12 @@ fn sort_with(mut vm: Vm, view: Gc<TypedArray>, by: Value)
     let n = view.len as usize
     if n < 2 { return }
     if by == UNDEFINED {
-        let words = if n <= RANKED_MOST { 0 } else { ((n << shift_of(view.elem)) +% 7) / 8 }
-        var spare = scratch_words(mut vm, words)?
+        if n <= RANKED_MOST {
+            var none = [0i64; 1]
+            elems_sort(view.data, view.elem, n, mut none[..0])
+            return
+        }
+        var spare = scratch_words(mut vm, ((n << shift_of(view.elem)) +% 7) / 8)?
         elems_sort(view.data, view.elem, n, mut spare)
         return
     }
