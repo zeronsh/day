@@ -1,0 +1,144 @@
+use atom.new_symbol
+use copying.copy_data
+use frame.Regs
+use gc.collect
+use key.Key
+use keys.{STRINGS, SYMBOLS, own_keys}
+use layout.{Gc, Object, Thrown}
+use object.{DATA, Desc}
+use realm.realm_open
+use shape.{CONFIGURABLE, ENUMERABLE, PLAIN}
+use value.{UNDEFINED, Value}
+use vm.{Vm, vm_new}
+
+const NAMES: usize = 60
+const ROOM: u64 = 128
+
+struct Held {
+    id: usize
+    value: i32
+    shown: bool
+}
+
+struct Model {
+    seed: u64
+    held: Vec<Held> = []
+}
+
+impl Model {
+    fn pick(mut self, n: usize) -> usize {
+        self.seed = self.seed *% 6364136223846793005 +% 1442695040888963407
+        ((self.seed >> 33) % max(n, 1) as u64) as usize
+    }
+    fn place(self, id: usize) -> usize? {
+        for i in 0..self.held.len { if self.held[i].id == id { return Some(i) } }
+        None
+    }
+}
+
+fn index_of(id: usize) -> u32 { (id / 3 * 7 % 41 + id / 30 * 90) as u32 }
+
+fn key_of(mut vm: Vm, room: Regs, id: usize) -> Key
+    fails Thrown
+{
+    match id % 3 {
+        0 => Key.of_index(index_of(id))
+        1 => Key { bits: room.pick(id as u64).bits }
+        _ => vm.key_of_bytes([b'n', b'a' + (id / 3) as u8])?
+    }
+}
+
+fn expected(m: Model, which: usize, shown_only: bool) -> Vec<usize>
+    needs Alloc
+{
+    var out: Vec<usize> = []
+    for h in m.held { if h.id % 3 == which && (h.shown || !shown_only) { out.push(h.id) } }
+    if which == 0 { out.sort_by_key(|id| index_of(id)) }
+    out
+}
+
+fn compare(mut vm: Vm, room: Regs, m: Model, o: Gc<Object>, shown_only: bool)
+    needs Alloc
+    fails Thrown
+{
+    let split = m.held.len % 2 == 0
+    let strings = own_keys(mut vm, o, if split { STRINGS } else { STRINGS | SYMBOLS })?
+    room.put(NAMES as u64, strings.value())
+    let symbols = own_keys(mut vm, o, SYMBOLS)?
+    room.put(NAMES as u64 + 1, symbols.value())
+    var ids = expected(m, 0, shown_only)
+    ids.extend(expected(m, 2, shown_only))
+    let texts = ids.len
+    ids.extend(expected(m, 1, shown_only))
+    expect strings.extent().len as usize == if split { texts } else { ids.len }
+    expect symbols.extent().len as usize == ids.len - texts
+    for i in 0..ids.len {
+        let key = key_of(mut vm, room, ids[i])?
+        if i < strings.extent().len as usize { expect strings.element(i as u32).get() == key.value() }
+        if i >= texts { expect symbols.element((i - texts) as u32).get() == key.value() }
+        let at = m.place(ids[i]) else { panic("lost") }
+        expect vm.get(o.value(), key)? == Value.int(m.held[at].value)
+    }
+}
+
+fn copied(mut vm: Vm, room: Regs, mut m: Model, o: Gc<Object>)
+    needs Alloc
+    fails Thrown
+{
+    let to = vm.object_new(vm.protos.object)?
+    room.put(NAMES as u64 + 2, to.value())
+    let gone = m.pick(NAMES)
+    let key = key_of(mut vm, room, gone)?
+    let leaves = m.pick(2) == 0
+    if leaves { copy_data(mut vm, to, o.value(), [key.value()])? } else { copy_data(mut vm, to, o.value())? }
+    var rest = Model { seed: 0 }
+    for h in m.held { if h.shown && !(leaves && h.id == gone) { rest.held.push(h) } }
+    compare(mut vm, room, rest, to, false)?
+}
+
+fn played(mut vm: Vm, seed: u64)
+    needs Alloc
+    fails Thrown
+{
+    realm_open(mut vm)?
+    let room = Regs { at: vm.stack }
+    vm.top = vm.stack + ROOM * 8
+    for j in 0..ROOM { room.put(j, UNDEFINED) }
+    for j in 0..NAMES as u64 { room.put(j, new_symbol(mut vm, UNDEFINED)?.value()) }
+    var m = Model { seed }
+    vm.heap.stress = if m.pick(3) == 0 { 5 } else { 0 }
+    let o = vm.object_new(vm.protos.object)?
+    room.put(NAMES as u64 + 3, o.value())
+    let ids = [6, 20, NAMES][m.pick(3)]
+    let adds = 40 + m.pick(50)
+    for step in 0..400 {
+        let id = m.pick(ids)
+        let key = key_of(mut vm, room, id)?
+        let what = m.pick(100)
+        if what < adds {
+            let shown = m.pick(5) != 0
+            let attrs = if shown { PLAIN } else { PLAIN & 0xff - ENUMERABLE }
+            vm.define_own(o, key, Desc { mask: PLAIN, attrs, value: Value.int(step) }, true)?
+            if m.place(id) is Some(at) {
+                m.held[at].value = step
+                m.held[at].shown = shown
+            } else {
+                m.held.push(Held { id, value: step, shown })
+            }
+        } else {
+            expect vm.delete_prop(o, key)?
+            if m.place(id) is Some(at) { m.held.remove(at) }
+        }
+        if m.pick(40) == 0 { compare(mut vm, room, m, o, false)? }
+        if m.pick(40) == 0 { copied(mut vm, room, mut m, o)? }
+        if m.pick(150) == 0 { collect(mut vm) }
+    }
+    compare(mut vm, room, m, o, false)?
+    copied(mut vm, room, mut m, o)?
+}
+
+test "keys come in the order of the language and copies hold what is shown"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    if try played(mut vm, seed) is Err(_) { panic("thrown") }
+    vm.close()
+}
