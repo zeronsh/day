@@ -54,6 +54,18 @@ fn value_end(text: [u8], i: usize) -> usize {
     text.len
 }
 
+fn values_in(text: [u8]) -> usize
+    ensures result <= text.len + 1
+{
+    var n = 1usize
+    for i in 0..text.len
+        invariant n <= i + 1
+    {
+        n += (text[i] == b',' || text[i] | 32 == b'{') as usize
+    }
+    n
+}
+
 fn held(mut vm: Vm, v: Value, key: Key) -> Value
     fails Thrown
 {
@@ -274,6 +286,7 @@ pub fn text_revived(mut vm: Vm, text: Gc<Text>, reviver: Value) -> Value
     let source = source_of(mut vm, text)?
     let v = parsed(mut vm, source)?
     let list = vm.array_new(0)?
+    vm.elements_reserve(list, min(values_in(source.text) * PARTS as usize, source.text.len), true)?
     let _ = recorded(mut vm, source, list, 0, v, NONE)?
     let root = vm.object_new(vm.protos.object, 1)?
     vm.put(root, vm.names.empty, v)?
