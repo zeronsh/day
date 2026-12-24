@@ -397,8 +397,13 @@ impl Vm {
     {
         let kind = o.kind()
         if likely(kind == OBJECT && !key.is_index() && !o.has(NON_EXTENSIBLE)) {
-            if self.slot_find(o, key)? is None {
+            let Some(p) = self.slot_find(o, key)? else {
                 self.define_fresh(o, key, d)?
+                return true
+            }
+            let open = p.attrs & (ACCESSOR | CONFIGURABLE | WRITABLE) == CONFIGURABLE | WRITABLE
+            if open && !d.is_accessor() && (p.attrs ^ d.attrs) & d.mask & PLAIN == 0 {
+                if !d.value.is_empty() { self.slot_write(o, p, d.value) }
                 return true
             }
         }
