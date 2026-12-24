@@ -35,8 +35,8 @@ pub fn op_array_push() {
     let (x, grown) = (f.get(5), n +% 1)
     o.element_put(n, x)
     held.now().len = grown
-    r.set(i.target(), Value { bits: t | grown as u64 })
     if unlikely(head & BLACK != 0) && x.bits & m == 0 { jump! { op_barrier_pushed } }
+    r.set(i.target(), Value { bits: t | grown as u64 })
     let pc = pc.on(1)
     go! {}
 }
@@ -63,9 +63,11 @@ fn pushed(mut vm: Vm, f: Regs) -> Value
 @op
 @noinline
 fn op_barrier_pushed() {
-    let f = r.above(pc.second(i) as u64)
-    let (o, pc): (Gc<Object>, _) = (Gc.at(f.get(4).bits), pc.on(1))
-    let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(o.extent().len -% 1).at })
+    let o: Gc<Object> = Gc.at(r.above(pc.second(i) as u64).get(4).bits)
+    let n = o.extent().len
+    r.set(i.target(), Value { bits: t | n as u64 })
+    let pc = pc.on(1)
+    let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n -% 1).at })
     jump! { op_barrier_at }
 }
 

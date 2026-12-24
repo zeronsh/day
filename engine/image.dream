@@ -117,9 +117,14 @@ impl Reader {
     }
     @inline
     fn flag(mut self) -> bool { self.upto(1) == 1 }
-    fn range(mut self, count: usize) -> Span {
+    fn range(mut self, count: usize) -> Span
+        ensures result.from <= result.to
+    {
         let most = min(count, NONE as usize) as u32
-        Span { from: self.upto(most), to: self.upto(most) }
+        let (from, to) = (self.upto(most), self.upto(most))
+        if from <= to { return Span { from, to } }
+        self.harm()
+        Span { from: 0, to: 0 }
     }
     @noinline
     fn part(mut self, n: u64) -> [u8] {
@@ -650,4 +655,14 @@ fn read_instructions(mut r: Reader, words: usize, mut code: Vec<Ins>)
     }
     if code.len - from != words { fail Damaged }
     r.sound()?
+}
+
+test "a range never ends before it begins"(from: u8, to: u8, count: u8) {
+    var bytes = [0u8; TAIL + 2]
+    bytes[0] = from % 128
+    bytes[1] = to % 128
+    var r = Reader.new(bytes, 0)
+    let span = r.range(count as usize)
+    expect span.from <= span.to && span.to as usize <= count as usize
+    expect r.harmed == (from % 128 > to % 128 || to % 128 > count)
 }

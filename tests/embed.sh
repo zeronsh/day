@@ -33,7 +33,7 @@ programs() {
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads misuse host nested storm chaos sequence saved; do
+  for t in api interrupt threads misuse host nested storm chaos sequence saved damaged; do
     $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
@@ -53,7 +53,7 @@ for v in $variants; do
   for t in api misuse threads host interrupt saved; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5 6; do echo "$v-nested $i"; done
-  for i in 0 1 2 3; do echo "$v-storm $i"; done
+  for i in 0 1 2 3; do echo "$v-storm $i"; echo "$v-damaged ${i}0000000 10000"; done
   for i in 1 2; do echo "$v-chaos $i 5000"; echo "$v-sequence $i 10000"; done
   i=0; while [ $i -lt $shards ]; do echo "$v-interrupt $i $shards"; i=$((i + 1)); done
 done
@@ -68,7 +68,8 @@ if [ "$1" = smoke ]; then
   sh tests/smoke.sh "$(dirname "$0")/$binary" "$@" > "$log" 2>&1 && echo "ok smoke $binary" && exit 0
   echo "FAILED smoke $binary"; tail -20 "$log"; exit 1
 fi
-case $1 in image) set -- "$@" $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v 'heap_limit\|gc_stress\|chained_oper') ;; *-storm)
+files=$(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v 'heap_limit\|chained_oper\|wait_')
+case $1 in *-damaged) set -- "$@" $files ;; image) set -- "$@" $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v 'heap_limit\|gc_stress\|chained_oper') ;; *-storm)
   shard=$2; skip='hostile|heap_limit'
   [ "$1 $(uname)" != "tsan-storm Darwin" ] || skip="$skip|native_depth|compiler_limits"
   set -- "$1" "$2" 2 $(ls tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | awk "NR % 4 == $shard && !/$skip/") ;;
