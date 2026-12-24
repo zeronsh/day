@@ -5,7 +5,9 @@ use heap.{
     NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
 }
 use passing.{passing_ask, passing_keep, passing_lift, passing_settle, passing_stays}
-use layout.{BYTES, Cell, GC_BLACK, GC_CELLS, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef}
+use layout.{
+    BOX, BYTES, Cell, FREE, GC_BLACK, GC_CELLS, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef
+}
 use mark.{cards_drain, cards_forget, drain, mark_range}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
@@ -993,4 +995,36 @@ test "memory follows the last block"(sizes: [u32]) {
         let Ok(_) = try alloc(mut vm, bytes + 16, BYTES) else { return }
         expect vm.heap.committed > vm.heap.count && vm.heap.committed <= vm.heap.most
     }
+}
+
+test "a cell behind the sweep of its block is kept, given out or free"(picks: [u8], more: u16) {
+    var vm = test_vm()
+    var given: Vec<u64> = Vec.new()
+    let n = 6000usize
+    for i in 0..n {
+        let cell = alloc(mut vm, 16, BOX) catch { _ => panic("no memory") }
+        put_word(cell.bits + 8, cell.bits)
+        let pick = if picks.len == 0 { 1 } else { picks[i % picks.len] }
+        if pick % 3 == 0 { vm.heap.kept.push(cell.bits) }
+    }
+    collect(mut vm)
+    vm.heap.disabled = 1
+    let known = vm.heap.count
+    for _ in 0..more as usize % 4000 {
+        let cell = alloc(mut vm, 16, BOX) catch { _ => panic("no memory") }
+        given.push(cell.bits)
+    }
+    given.sort()
+    for b in 1..known {
+        let info = vm.heap.block(b)
+        if info.state != SMALL || info.class != 1 { continue }
+        for i in 0..info.sweep as u64 {
+            let at = vm.heap.block_at(b) + i * GRANULE
+            if vm.heap.is_marked(at) || (word_at(at) >> 32) as u8 == FREE { continue }
+            expect given.binary_search(at) is Some(_)
+        }
+    }
+    vm.heap.kept.cut(0)
+    vm.heap.disabled = 0
+    vm.close()
 }

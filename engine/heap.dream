@@ -434,10 +434,23 @@ impl Heap {
         if units == 0 || units > BLOCK_GRANULES { return Run { cur: 0, end: 0 } }
         let at = self.block(b).sweep as u64
         let from = if units == 1 { wide_hole(self.taken(), b as usize, at) } else { at }
+        if from > at && self.block(b).class as usize < CLASS_LEAF { self.pass_over(b, at, from) }
         let holes = free_holes(self.taken(), b as usize, from, units)
         self.block(b).sweep = holes.to as u16
         let start = self.block_at(b)
         Run { cur: start +% holes.from * GRANULE, end: start +% holes.to * GRANULE }
+    }
+    fn pass_over(self, b: u32, from: u64, to: u64) {
+        let (words, first, start) = (
+            self.taken(),
+            b as usize *% MARK_WORDS as usize,
+            self.block_at(b)
+        )
+        for i in from..to {
+            if words.read(first +% (i / 64) as usize) >> (i % 64) & 1 == 0 {
+                put_word(start +% i *% GRANULE, 0)
+            }
+        }
     }
     pub fn borrowed_class(mut self, class: usize) -> usize {
         if class == CLASS_SHAPE || lender(class) == 0 || self.lent[class] >= loans(class) {
