@@ -1,5 +1,5 @@
 use frame.{Table, table_of}
-use raw.{load, place_of, place_of_mut}
+use raw.{load, place_of, place_of_mut, store_lanes}
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, MISS, Program,
     REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY, Op, PEEK_BEHIND,
@@ -232,11 +232,12 @@ pub fn enter(how: u64, program: Program, mut s: State, h: Here) -> Found {
     let (first, code) = (s.first(), program.words())
     let regs = program.regs()
     if first.on(regs + 1).at > s.limit { return CROWDED }
+    let unset: Simd<u64, 4> = Simd.splat(UNSET)
     var r = 0usize
     while r < regs
         decreases regs -| r
     {
-        for n in 0..4usize { first.on(r).put(n, UNSET) }
+        store_lanes(first.on(r).at, unset)
         r += 4
     }
     first.put(0, h.p as u64)

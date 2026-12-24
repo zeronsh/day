@@ -16,8 +16,7 @@ use layout.{
 use property.{cache_epoch, undefined_slot}
 use quick
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
-use regexp_code.{Found, UNSET}
-use regexp_code.Program
+use regexp_code.{Found, Program, UNSET, Words}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.{Runs, short_runs}
@@ -25,7 +24,7 @@ use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
 use std.cpu.{likely, unlikely}
 use stop.stop_throw
-use string.{piece, text_of_bytes}
+use string.{piece, short_piece, text_of_bytes}
 use throw.{range_error, syntax_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -445,6 +444,8 @@ impl Search {
         captured(vm.regexps.room, self.found, group, self.text is Wide(_))
     }
     @inline
+    fn bytes_at(self, at: usize) -> u64 { (at << (self.text is Wide(_)) as u32) as u64 }
+    @inline
     pub fn told(self, mut vm: Vm) { self.told_at(mut vm, self.found.from()) }
     @inline
     pub fn told_at(self, mut vm: Vm, from: usize) { tell(mut vm, self.pattern, self.s, from) }
@@ -542,6 +543,30 @@ fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
     a.value()
 }
 
+@noinline
+fn pieces(mut vm: Vm, s: Gc<Text>, text: Chars, words: Words, a: Gc<Object>, n: usize)
+    fails Thrown
+{
+    let wide = text is Wide(_)
+    var (at, to) = (words, a.element(0).at)
+    let end = to +% n as u64 *% 8
+    while to != end {
+        let (low, high) = (at.word(0) as usize, at.word(1) as usize)
+        var v = UNDEFINED
+        if low != UNSET as usize && high != UNSET as usize {
+            v = if text is Narrow(bytes) && high -% low -% 2 <= 14 {
+                short_piece(mut vm, bytes, low, high -% low)?.value()
+            } else {
+                piece(mut vm, s, text, low >> wide as u32, high >> wide as u32)?.value()
+            }
+        }
+        Slot { at: to }.set(v)
+        barrier(mut vm, a.cell(), v)
+        at = at.on(2)
+        to +%= 8
+    }
+}
+
 pub fn match_array(mut vm: Vm, found: Search) -> Value
     fails Thrown
 {
@@ -564,23 +589,15 @@ pub fn match_array(mut vm: Vm, found: Search) -> Value
     Slot { at: at -% 24 }.set(found.s.value())
     Slot { at: at -% 32 }.set(UNDEFINED)
     barrier(mut vm, a.cell(), found.s.value())
-    let wide = found.text is Wide(_)
     let room = vm.regexps.room
-    let regs: [u64] = if n > 1 && room.is_open() { room.words() } else { [] }
-    for g in 0..n {
-        var (from, end) = (found.found.from(), found.found.end())
-        if g > 0 {
-            if g * 2 + 1 >= regs.len { break }
-            let (low, high) = (regs[g * 2], regs[g * 2 + 1])
-            if low == UNSET || high == UNSET {
-                a.element(g as u32).set(UNDEFINED)
-                continue
-            }
-            from = low as usize >> wide as u32
-            end = high as usize >> wide as u32
-        }
-        let v = piece(mut vm, found.s, found.text, from, end)?.value()
-        a.element(g as u32).set(v)
+    if n > 1 && room.is_open() {
+        let words = Words.over(room.words())
+        words.put(0, found.bytes_at(found.found.from()))
+        words.put(1, found.bytes_at(found.found.end()))
+        pieces(mut vm, found.s, found.text, words, a, n)?
+    } else {
+        let v = found.piece(mut vm, found.found.from(), found.found.end())?
+        a.element(0).set(v)
         barrier(mut vm, a.cell(), v)
     }
     if p.n_names > 0 {

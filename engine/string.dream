@@ -421,6 +421,17 @@ fn new_slice(mut vm: Vm, parent: Gc<Text>, start: usize, n: usize) -> Gc<Text>
     s.to<Text>()
 }
 
+@inline
+pub fn short_piece(mut vm: Vm, bytes: [u8], from: usize, n: usize) -> Gc<Text>
+    requires n <= 16
+    fails Thrown
+{
+    let made = alloc_leaf(mut vm, 32, STRING)?.to<Text>()
+    narrow_head(made, n as u32)
+    drop_at(made.bits +% 16, look<u8, 16>(bytes, from))
+    made
+}
+
 pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc<Text>
     fails Thrown
 {
