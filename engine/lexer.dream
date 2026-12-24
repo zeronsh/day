@@ -140,10 +140,10 @@ fn skip_spaces(text: [u8], from: usize) -> usize
         if other != 0 { return min(i + other.trailing_zeros() as usize / 8, text.len) }
         i += 8
     }
-    while i < text.len && text[i] == b' '
+    for _ in 0..8
         invariant from <= i && i <= text.len
-        decreases text.len - i
     {
+        if i >= text.len || text[i] != b' ' { break }
         i += 1
     }
     i
@@ -237,6 +237,7 @@ struct Escape {
     end: usize
 }
 
+@noinline
 fn unicode_escape(text: [u8], from: usize) -> Escape?
     ensures result is Some(e) implies from <= e.end && e.end <= text.len
 {
@@ -262,6 +263,7 @@ fn unicode_escape(text: [u8], from: usize) -> Escape?
     Some(Escape { c: v, end: i + 4 })
 }
 
+@noinline
 pub fn push_rune(mut out: Vec<u8>, r: u32)
     needs Alloc
 {
@@ -318,6 +320,7 @@ const POWERS: [f64; 23] = [
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22
 ]
 
+@noinline
 fn power_of_two_radix(digits: [u8], shift: u32) -> f64
     requires shift >= 1 && shift <= 4
 {
@@ -413,9 +416,8 @@ impl Parser {
             invariant from <= i && i <= n
         {
             match text[i] {
-                b' ' | b'\t' | 0x0b | 0x0c => i = skip_spaces(text, i + 1)
-                b'\n' | b'\r' => {
-                    nl = true
+                b' ' | b'\t' | 0x0b | 0x0c | b'\n' | b'\r' => {
+                    nl = nl || text[i] == b'\n' || text[i] == b'\r'
                     i = skip_spaces(text, i + 1)
                 }
                 b'/' => {
@@ -612,14 +614,8 @@ impl Parser {
             invariant i <= text.len && self.text.len == text.len
         {
             let first = i == start
-            let c = text[i]
-            if c < 0x80 && c != b'\\' {
-                if !has(c, if first { START } else { PART }) { break }
-                self.buf.push(c)
-                i += 1
-                continue
-            }
-            if c == b'\\' {
+            var (c, len) = utf8_decode(text, i)
+            if c == b'\\' as u32 {
                 let Some(e) = unicode_escape(text, i + 1) else {
                     fail self.fault(i as u32, "Invalid Unicode escape sequence")
                 }
@@ -627,17 +623,14 @@ impl Parser {
                     fail self.fault(i as u32, "Invalid Unicode escape sequence")
                 }
                 escaped = true
-                push_rune(mut self.buf, e.c)
-                i = e.end
-            } else {
-                let (r, len) = utf8_decode(text, i)
-                if !is_id(r, first) {
-                    if first { fail self.bad_token(i) }
-                    break
-                }
-                push_rune(mut self.buf, r)
-                i += len
+                c = e.c
+                len = e.end - i
+            } else if !is_id(c, first) {
+                if first && c >= 0x80 { fail self.bad_token(i) }
+                break
             }
+            push_rune(mut self.buf, c)
+            i += len
         }
         let name = self.tree.names.intern(self.buf)
         self.tok.name = name
@@ -662,51 +655,47 @@ impl Parser {
         if from >= text.len { return None }
         let c = text[from]
         var i = from + 1
+        var out = c as u32
         match c {
-            b'n' => self.buf.push(b'\n')
-            b't' => self.buf.push(b'\t')
-            b'r' => self.buf.push(b'\r')
-            b'b' => self.buf.push(8)
-            b'f' => self.buf.push(12)
-            b'v' => self.buf.push(11)
-            b'\r' => if at(text, i) == b'\n' { i += 1 }
-            b'\n' => {}
+            b'n' => out = 10
+            b't' => out = 9
+            b'r' => out = 13
+            b'b' => out = 8
+            b'f' => out = 12
+            b'v' => out = 11
+            b'\n' => return Some(i)
+            b'\r' => return Some(if at(text, i) == b'\n' { i + 1 } else { i })
             b'x' => {
                 let (high, low) = (at(text, i), at(text, i + 1))
                 if i + 2 > text.len || !has(high, HEX) || !has(low, HEX) { return None }
-                push_rune(mut self.buf, hex_value(high) << 4 | hex_value(low))
+                out = hex_value(high) << 4 | hex_value(low)
                 i += 2
             }
             b'u' => {
                 let e = unicode_escape(text, from)?
-                push_rune(mut self.buf, e.c)
+                out = e.c
                 i = e.end
             }
             b'0'..=b'9' => {
-                if c == b'0' && !has(at(text, i), DIGIT) {
-                    self.buf.push(0)
-                    return Some(i)
+                let alone = c == b'0' && !has(at(text, i), DIGIT)
+                if alone { out = 0 } else if template { return None } else { self.tok.octal = true }
+                if !alone && c < b'8' {
+                    out = (c % 8) as u32
+                    var limit = if c <= b'3' { 2 } else { 1 }
+                    while limit > 0 && i < text.len && text[i] >= b'0' && text[i] <= b'7' {
+                        out = out % 64 * 8 + (text[i] % 8) as u32
+                        i += 1
+                        limit -= 1
+                    }
                 }
-                if template { return None }
-                self.tok.octal = true
-                if c >= b'8' {
-                    self.buf.push(c)
-                    return Some(i)
-                }
-                var v = (c % 8) as u32
-                var limit = if c <= b'3' { 2 } else { 1 }
-                while limit > 0 && i < text.len && text[i] >= b'0' && text[i] <= b'7' {
-                    v = v % 64 * 8 + (text[i] % 8) as u32
-                    i += 1
-                    limit -= 1
-                }
-                push_rune(mut self.buf, v)
             }
-            _ => {
-                if c == 0xe2 && is_line_mark(text, from) { return Some(from + 3) }
+            _ => if c >= 0x80 {
+                if is_line_mark(text, from) { return Some(from + 3) }
                 self.buf.push(c)
+                return Some(i)
             }
         }
+        push_rune(mut self.buf, out)
         Some(i)
     }
 
@@ -892,6 +881,7 @@ impl Parser {
         (pattern, (i - from) as u8)
     }
 
+    @noinline
     fn lex_digits(mut self, text: [u8], from: usize, class: u8) -> Digits
         fails Bad
         requires from <= text.len
@@ -1058,6 +1048,7 @@ impl Parser {
         parse_f64(self.buf) else { 0.0 }
     }
 
+    @noinline
     fn lex_number_end(mut self, text: [u8], start: usize, d: Digits, big_allowed: bool)
         needs Alloc
         fails Bad
@@ -1085,6 +1076,7 @@ impl Parser {
     }
 }
 
+@noinline
 fn is_id(c: u32, first: bool) -> bool {
     if c < 0x80 { return has(c as u8, if first { START } else { PART }) }
     if first { is_id_start(c) } else { is_id_continue(c) }

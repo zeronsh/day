@@ -146,6 +146,7 @@ pub struct Parser {
     invariant tok.pos as usize <= text.len && tok.end as usize <= text.len
 }
 
+@noinline
 pub fn set<T: Copy>(mut table: Vec<T>, i: usize, value: T, rest: T)
     needs Alloc
 {
@@ -163,6 +164,7 @@ pub fn check_regex(pattern: [u8], flags: [u8], floor: usize) -> str? {
 }
 
 impl Parser {
+    @noinline
     fn new(text: [u8], stack: usize) -> Parser
         needs Alloc
         requires text.len < LONGEST
@@ -290,6 +292,7 @@ impl Parser {
         self.redeclared(name, pos)
     }
 
+    @noinline
     pub fn expect(mut self, kind: Tok)
         needs Alloc
         fails Bad
@@ -311,6 +314,7 @@ impl Parser {
     @inline
     pub fn is_word(self, kind: Tok) -> bool { self.tok.kind == kind && !self.tok.escaped }
 
+    @noinline
     pub fn semi(mut self)
         needs Alloc
         fails Bad
@@ -322,8 +326,10 @@ impl Parser {
         }
     }
 
+    @noinline
     pub fn mark(self) -> Mark { Mark { pos: self.pos, prev_end: self.prev_end, tok: self.tok } }
 
+    @noinline
     pub fn reset(mut self, mark: Mark) {
         let size = self.text.len
         if mark.pos > size || mark.tok.pos as usize > size || mark.tok.end as usize > size {
@@ -352,8 +358,15 @@ impl Parser {
         }
     }
 
-    @inline
+    @noinline
     pub fn node(mut self, pos: u32, what: What) -> Id
+        needs Alloc
+    {
+        self.quick_node(pos, what)
+    }
+
+    @inline
+    pub fn quick_node(mut self, pos: u32, what: What) -> Id
         needs Alloc
     {
         let at = self.tree.nodes.len as u32
@@ -374,6 +387,7 @@ impl Parser {
         self.stack.push(x.at)
     }
 
+    @noinline
     pub fn take(mut self, mark: usize) -> List
         needs Alloc
     {
@@ -386,6 +400,7 @@ impl Parser {
         List { at }
     }
 
+    @noinline
     pub fn words(mut self, words: [u32]) -> Pair
         needs Alloc
     {
@@ -405,7 +420,7 @@ impl Parser {
     {
         let slot = self.tree.slots
         self.tree.slots = slot + 1
-        self.node(pos, Ident { name, slot })
+        self.quick_node(pos, Ident { name, slot })
     }
 
     pub fn slot(mut self) -> u32 {
@@ -414,6 +429,7 @@ impl Parser {
         slot
     }
 
+    @noinline
     pub fn new_func(mut self, func: Func) -> FuncId
         needs Alloc
     {
@@ -421,6 +437,7 @@ impl Parser {
         FuncId { at: self.tree.funcs.len as u32 - 1 }
     }
 
+    @noinline
     pub fn find(self, s: ScopeId, name: Name) -> DeclId {
         var d = self.tops.at(name.at as usize) else { 0 }
         while d != 0 {
@@ -435,6 +452,7 @@ impl Parser {
 
     pub fn declares(self, s: ScopeId, name: Name) -> bool { self.find(s, name).is_some() }
 
+    @noinline
     pub fn add_decl(
         mut self,
         s: ScopeId,
@@ -481,6 +499,7 @@ impl Parser {
         }
     }
 
+    @noinline
     pub fn new_scope(mut self, kind: ScopeKind, func: FuncId, parent: ScopeId) -> ScopeId
         needs Alloc
     {
