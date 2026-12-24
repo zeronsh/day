@@ -1,0 +1,559 @@
+use bytecode.{FRAME_SLOTS, Ins, Op, SHAPES}
+use calls.call
+use compile_source.Compiled
+use function.closure_new
+use compile.bytes_of
+use interp.EXP
+use layout.{ARRAY, ERROR, OBJECT, Thrown}
+use load.load_made
+use names.{FIRST_OWN, Names, hash_bytes}
+use onlooker.{ROOM, audit, onlooker_open}
+use peephole.{fuse_pairs, peephole}
+use realm.realm_open
+use slow.reals
+use trace_lines.source_new
+use unit.{Constant, Function, Handler, Span, Unit}
+use value.{UNDEFINED, Value}
+use verify.flaw_of
+use vm.{Vm, vm_new}
+
+const VALUES: u16 = 6
+const FUEL: u16 = VALUES + 1
+const CAUGHT: u16 = VALUES + 2
+const WINDOW: u16 = VALUES + 3
+const REGISTERS: u16 = WINDOW + FRAME_SLOTS as u16 + 2
+const PROGRAMS: usize = 24
+const ITEMS: u64 = 40
+
+const NUMBERS: [f64; 22] = [
+    0.0, -0.0, 1.0, -1.0, 2.0, 3.0, 7.0, 31.0, 0.5, -1.5, 0.1, 100.0, 1e9, 2147483647.0,
+    -2147483648.0, 2147483648.0, 4294967296.0, 1e15, 1e300, -1e-300, f64.INFINITY, f64.NAN
+]
+
+struct Dice { seed: u64 }
+
+impl Dice {
+    fn next(mut self) -> u64 {
+        self.seed = self.seed +% 0x9e37_79b9_7f4a_7c15
+        var z = self.seed
+        z = (z ^ z >> 30) *% 0xbf58_476d_1ce4_e5b9
+        z = (z ^ z >> 27) *% 0x94d0_49bb_1331_11eb
+        z ^ z >> 31
+    }
+    fn below(mut self, n: u64) -> u64 { self.next() % max(n, 1) }
+    fn one<T: Copy>(mut self, all: [T]) -> T
+        requires all.len > 0
+    {
+        all[(self.next() % all.len as u64) as usize]
+    }
+    fn reg(mut self) -> u16 { 1 + self.below(VALUES as u64) as u16 }
+}
+
+struct Leap {
+    at: usize
+    item: usize
+}
+
+struct Program {
+    code: Vec<Ins> = []
+    k: Vec<Constant> = []
+    items: Vec<usize> = []
+    leaps: Vec<Leap> = []
+    handlers: Vec<Handler> = []
+    last: u16 = 1
+}
+
+const EXIT: usize = usize.MAX
+
+const SUMS: [Op; 4] = [Add, Sub, Mul, Div]
+const BITS: [Op; 8] = [Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr]
+const NEAR: [Op; 10] = [AddI, SubI, MulI, ModI, BitAndI, BitOrI, BitXorI, ShlI, ShrI, UShrI]
+const KEPT: [Op; 8] = [AddK, SubK, MulK, DivK, ModK, BitAndK, KSub, KDiv]
+const ALONE: [Op; 6] = [Neg, Plus, BitNot, Inc, Dec, Mov]
+const TESTS: [Op; 12] = [JLt, JLe, JGt, JGe, JNLt, JNLe, JNGt, JNGe, JEq, JNe, JSEq, JSNe]
+const TESTS_NEAR: [Op; 10] = [JLtI, JLeI, JGtI, JGeI, JNLtI, JNLeI, JNGtI, JNGeI, JSEqI, JSNeI]
+const TESTS_KEPT: [Op; 10] = [JLtK, JLeK, JGtK, JGeK, JNLtK, JNLeK, JNGtK, JNGeK, JSEqK, JSNeK]
+const STEPS: [Op; 6] = [JLt, JLe, JLtI, JLeI, JLtK, JLeK]
+const SCALES: [f64; 6] = [0.5, 0.25, 0.0625, 9.313225746154785e-10, 2.0, 1e-3]
+
+impl Program {
+    fn put(mut self, op: Op, a: u16 = 0, b: u16 = 0, c: u16 = 0, x: u8 = 0)
+        needs Alloc
+    {
+        self.code.push(Ins.of(op, a, b, c, x))
+        for _ in 0..SHAPES[op as usize].words { self.code.push(Ins { bits: 0 }) }
+        self.last = a
+    }
+    fn constant(mut self, c: Constant) -> u16
+        needs Alloc
+    {
+        self.k.push(c)
+        (self.k.len - 1) as u16
+    }
+    fn number(mut self, mut dice: Dice) -> u16
+        needs Alloc
+    {
+        self.constant(Constant.number(dice.one(NUMBERS)))
+    }
+    fn near(mut self, mut dice: Dice) -> u16 {
+        if dice.below(3) != 0 && self.last <= VALUES && self.last != 0 {
+            self.last
+        } else {
+            dice.reg()
+        }
+    }
+    fn leap(mut self, item: usize)
+        needs Alloc
+    {
+        self.leaps.push(Leap { at: self.code.len - 1, item })
+    }
+    fn burn(mut self)
+        needs Alloc
+    {
+        self.put(SubI, FUEL, FUEL, 1)
+        self.put(JLeI, FUEL, 0)
+        self.leap(EXIT)
+    }
+    fn target(mut self, mut dice: Dice, item: usize) -> usize
+        needs Alloc
+    {
+        if dice.below(3) != 0 { return item + 1 + dice.below(5) as usize }
+        self.burn()
+        dice.below(item as u64 + 1) as usize
+    }
+    fn test(mut self, mut dice: Dice, op: Op, a: u16, item: usize)
+        needs Alloc
+    {
+        let byte = op as u8
+        if byte >= Op.JLtK as u8 {
+            let n = self.number(mut dice)
+            self.put(op, a, n)
+        } else if byte >= Op.JLtI as u8 {
+            self.put(op, a, dice.below(40) as u16 -% 8)
+        } else {
+            let b = dice.reg()
+            self.put(op, a, b)
+        }
+        self.leap(item)
+    }
+    fn item(mut self, mut dice: Dice, item: usize, plain: bool)
+        needs Alloc
+    {
+        let (a, b, c) = (dice.reg(), self.near(mut dice), dice.reg())
+        match dice.below(if plain { 14 } else { 22 }) {
+            0 | 1 | 2 => {
+                let op = dice.one(SUMS)
+                if dice.below(2) == 0 { self.put(op, a, b, c) } else { self.put(op, a, c, b) }
+            }
+            3 => self.put(dice.one(BITS), a, b, c)
+            4 | 5 => self.put(dice.one(NEAR), a, b, dice.below(40) as u16 -% 8)
+            6 => { let n = self.number(mut dice); self.put(dice.one(KEPT), a, b, n) }
+            7 => {
+                let n = self.constant(Constant.double(dice.one(SCALES)))
+                self.put(ScaleK, a, b, n)
+            }
+            8 => self.put(dice.one(ALONE), a, b)
+            9 => if a != c { self.put(PostStep, a, b, c, dice.one([1u8, 255])) }
+            10 => {
+                let to = self.target(mut dice, item)
+                match dice.below(3) {
+                    0 => { let op = dice.one(TESTS); self.test(mut dice, op, b, to) }
+                    1 => { let op = dice.one(TESTS_NEAR); self.test(mut dice, op, b, to) }
+                    _ => { let op = dice.one(TESTS_KEPT); self.test(mut dice, op, b, to) }
+                }
+            }
+            11 => {
+                let to = self.target(mut dice, item)
+                self.put(Inc, a, b)
+                let op = dice.one(STEPS)
+                self.test(mut dice, op, if dice.below(8) == 0 { c } else { a }, to)
+            }
+            12 => {
+                let (x, y) = (dice.reg(), dice.reg())
+                self.put(Mul, a, b, c)
+                let (p, q) = dice.one([(a, y), (y, a), (a, a), (y, x)])
+                self.put(dice.one([Op.Add, Add, Add, Sub]), x, p, q)
+            }
+            13 => {
+                let to = self.target(mut dice, item)
+                self.put(dice.one([Op.JTrue, JFalse, Jmp]), b)
+                self.leap(to)
+            }
+            14 => { let k = self.name(mut dice); self.put(GetProp, a, b, k) }
+            15 => { let k = self.name(mut dice); self.put(SetProp, b, c, k) }
+            16 => self.put(GetElem, a, b, c)
+            17 => self.put(SetElem, a, b, c)
+            18 => {
+                let to = self.target(mut dice, item)
+                let (list, n) = (dice.reg(), dice.reg())
+                if dice.below(2) == 0 { self.put(NewArray, list, 1, 3) }
+                if dice.below(2) == 0 { self.code.push(Ins.wide(LoadInt, b, dice.below(4) as i32)) }
+                self.put(Inc, a, b)
+                self.put(GetLength, n, list, LENGTH)
+                let test = dice.one([Op.JLt, Op.JLt, Op.JLt, Op.JLe, Op.JGt])
+                let (left, right) = dice.one([(a, n), (a, n), (a, n), (n, a), (a, b), (list, n)])
+                self.put(test, left, right)
+                self.leap(to)
+            }
+            19 => {
+                self.put(Mov, a, c);
+                let k = self.name(mut dice);
+                self.put(GetProp, b, dice.one([a, a, a, b, c]), k)
+            }
+            20 => {
+                let this = dice.below(2) == 0
+                self.put(Mov, WINDOW, c)
+                if this { self.put(Mov, WINDOW + 4, b) }
+                self.put(Mov, WINDOW + 5, a)
+                self.put(if this { CallThis } else { Call }, dice.reg(), WINDOW, 1)
+            }
+            _ => self.load(mut dice, a, false)
+        }
+    }
+    fn name(mut self, mut dice: Dice) -> u16 { dice.one([X, X, Y, LENGTH]) }
+    fn load(mut self, mut dice: Dice, a: u16, plain: bool)
+        needs Alloc
+    {
+        match dice.below(if plain { 3 } else { 9 }) {
+            0 => self.code.push(Ins.wide(LoadInt, a, dice.below(40) as i32 - 8))
+            1 | 2 => {
+                let n = self.number(mut dice)
+                self.code.push(Ins.wide(LoadK, a, n as i32))
+            }
+            3 => self.code.push(Ins.wide(LoadK, a, dice.one([X, TEXT]) as i32))
+            4 => self.put(LoadPrim, a, dice.one([2u16, 6, 7, 10]))
+            5 | 6 => { self.put(NewObject, a); self.put(SetProp, a, FUEL, X) }
+            7 => self.put(NewArray, a, FUEL, 1)
+            _ => self.code.push(Ins.wide(Closure, a, 0))
+        }
+        self.last = a
+    }
+}
+
+const X: u16 = 0
+const Y: u16 = 1
+const LENGTH: u16 = 2
+const TEXT: u16 = 3
+
+fn made(mut dice: Dice, names: [Constant], plain: bool) -> Program
+    needs Alloc
+{
+    var p = Program { k: names.to_vec() }
+    p.code.push(Ins.wide(LoadInt, FUEL, 9))
+    p.put(LoadPrim, CAUGHT, 10)
+    for r in 1..VALUES + 1 {
+        p.load(mut dice, r, true)
+        if !plain { p.load(mut dice, r, false) }
+    }
+    let n = 4 + dice.below(ITEMS) as usize
+    for item in 0..n {
+        p.items.push(p.code.len)
+        p.item(mut dice, item, plain)
+    }
+    p.items.push(p.code.len)
+    let exit = p.code.len
+    p.put(NewArray, WINDOW, 1, CAUGHT)
+    p.put(Return, WINDOW)
+    for _ in 0..dice.below(4) {
+        let (from, to) = (dice.below(n as u64) as usize, 1 + dice.below(n as u64) as usize)
+        if p.items[from] >= p.items[to] { continue }
+        p.handlers.push(Handler {
+            start: p.items[from] as u32
+            end: p.items[to] as u32
+            target: p.code.len as u32
+            live: WINDOW as u32
+        })
+        p.put(Catch, CAUGHT)
+        p.burn()
+        p.put(Jmp)
+        p.leap(dice.below(n as u64 + 1) as usize)
+    }
+    let end = p.code.len as u32
+    p.handlers.push(Handler { start: p.items[0] as u32, end, target: end, live: WINDOW as u32 })
+    p.put(Catch, CAUGHT)
+    p.put(Jmp)
+    p.leap(EXIT)
+    for l in p.leaps {
+        let to = if l.item == EXIT { exit } else { p.items[min(l.item, n)] }
+        let off = to as i64 - l.at as i64 - 1
+        let i = p.code[l.at]
+        let far = SHAPES[i.op_byte() as usize].wide
+        p.code[l.at] = if far {
+            Ins.wide(i.op() else { Nop }, i.a(), off as i32)
+        } else {
+            Ins.of(i.op() else { Nop }, i.a(), i.b(), off as i16 as u16)
+        }
+    }
+    move p
+}
+
+fn unit_of(p: Program, fused: bool) -> Unit
+    needs Alloc
+{
+    var code = p.code.clone()
+    if fused {
+        peephole(mut code, p.k)
+        fuse_pairs(mut code)
+    }
+    let n = code.len as u32
+    code.push(Ins.of(AddI, 2, 1, 1))
+    code.push(Ins.of(Return, 2))
+    let function = Function {
+        name: p.k[X as usize]
+        flags: 0
+        parameters: 0
+        length: 0
+        registers: REGISTERS as u32
+        start: 0
+        end: 0
+    }
+    Unit {
+        functions: [
+            Function {
+                ..function,
+                code: Span { from: 0, to: n },
+                constants: Span { from: 0, to: p.k.len as u32 },
+                inner: Span { from: 0, to: 1 },
+                handlers: Span { from: 0, to: p.handlers.len as u32 }
+            },
+            Function { ..function, parameters: 1, registers: 3, code: Span { from: n, to: n + 2 } }
+        ]
+        move code
+        constants: p.k.clone()
+        inner: [1]
+        handlers: p.handlers.clone()
+    }
+}
+
+@derive(Eq, Debug)
+enum Told {
+    Number(u64)
+    Other(u64)
+    Text(u32, u32)
+    Thing(u8)
+    Open(u32)
+    Shut
+}
+
+fn tell(mut vm: Vm, v: Value, deep: u32, mut out: Vec<Told>)
+    needs Alloc
+    fails Thrown
+{
+    if v.as_number() is Some(f) { return out.push(Number(if f != f { 1 } else { f.to_bits() })) }
+    if !v.is_cell() { return out.push(Other(v.bits)) }
+    if v.string() is Some(s) {
+        let sum = if s.len <= 4096 { hash_bytes(bytes_of(mut vm, s)?) } else { 0 }
+        return out.push(Text(s.len, sum))
+    }
+    let Some(o) = v.object() else { return out.push(Other(0)) }
+    out.push(Thing(o.kind()))
+    if deep == 0 || o.kind() != ARRAY && o.kind() != OBJECT && o.kind() != ERROR { return }
+    out.push(Open(o.extent().len))
+    if !o.is_sparse() {
+        for i in 0..min(o.extent().len, 64) { tell(mut vm, o.element_get(i), deep - 1, mut out)? }
+    }
+    if o.kind() != ARRAY {
+        let s = vm.shape_of(o)
+        for i in 0..s.count { tell(mut vm, o.slot(i).get(), deep - 1, mut out)? }
+    }
+    out.push(Shut)
+}
+
+fn ran(mut vm: Vm, p: Program, fused: bool) -> Vec<Told>
+    needs Alloc
+    fails Thrown
+{
+    let unit = unit_of(p, fused)
+    if fused { expect flaw_of(unit, unit.functions[0]) == None }
+    let source = source_new(mut vm, b"program", [], [])?
+    let code = load_made(mut vm, Compiled { unit: move unit, names: names_of() }, source)?
+    let f = closure_new(mut vm, code)?
+    var out: Vec<Told> = []
+    for _ in 0..3 {
+        let v = call(mut vm, f.value(), UNDEFINED, [])?
+        tell(mut vm, v, 3, mut out)?
+    }
+    out
+}
+
+fn names_of() -> Names
+    needs Alloc
+{
+    var names = Names.new([])
+    for name in ["x", "y", "length", "7 of them"] { let _ = names.intern(name.bytes()) }
+    names
+}
+
+fn atoms() -> Vec<Constant>
+    needs Alloc
+{
+    (0..4u32).map(|i| Constant.of(Atom, FIRST_OWN + i)).collect()
+}
+
+fn to_int(f: f64) -> i32 {
+    if f != f || f.abs() == f64.INFINITY { return 0 }
+    let rest = f.trunc() % 4294967296.0
+    (if rest < 0.0 { rest + 4294967296.0 } else { rest }) as u64 as u32 as i32
+}
+
+fn worked(op: Op, f: f64, g: f64) -> f64 {
+    let (x, y) = (to_int(f), to_int(g))
+    let by = y as u32 % 32
+    match op {
+        Add | AddI | AddK => f + g
+        Sub | SubI | SubK | KSub => f - g
+        Mul | MulI | MulK | ScaleK => f * g
+        Div | DivK | KDiv => f / g
+        Mod | ModI | ModK => f % g
+        BitAnd | BitAndI | BitAndK => (x & y) as f64
+        BitOr | BitOrI => (x | y) as f64
+        BitXor | BitXorI => (x ^ y) as f64
+        Shl | ShlI => (x as u32 << by) as i32 as f64
+        Shr | ShrI => (x >> by) as f64
+        UShr | UShrI => (x as u32 >> by) as f64
+        _ => reals(EXP, f, g)
+    }
+}
+
+fn compared(byte: u8, first: Op, f: f64, g: f64) -> bool {
+    match byte - first as u8 {
+        0 => f < g
+        1 => f <= g
+        2 => f > g
+        3 => f >= g
+        4 => !(f < g)
+        5 => !(f <= g)
+        6 => !(f > g)
+        7 => !(f >= g)
+        8 => f == g
+        9 => f != g
+        10 => f == g
+        _ => f != g
+    }
+}
+
+fn modelled(p: Program) -> Vec<Told>
+    needs Alloc
+{
+    var r = [0.0f64; REGISTERS as usize]
+    let k = |i: usize| p.k[i].as_number() else { 0.0 }
+    var at = 0usize
+    loop {
+        let i = p.code[at]
+        let op = i.op() else { break }
+        let byte = op as u8
+        at += 1
+        let (a, b, c) = (i.a() as usize, i.b() as usize, i.c() as usize)
+        let shape = SHAPES[byte as usize]
+        match op {
+            LoadInt => r[a] = i.bc() as f64
+            LoadK => r[a] = k(i.bc() as usize)
+            LoadPrim => {}
+            Mov | Plus => r[a] = r[b]
+            Neg => r[a] = -r[b]
+            BitNot => r[a] = (~to_int(r[b])) as f64
+            Inc => r[a] = r[b] + 1.0
+            Dec => r[a] = r[b] - 1.0
+            PostStep => {
+                let v = r[b]
+                r[a] = v
+                r[c] = v + i.x() as i8 as f64
+            }
+            Jmp => at = (at as i64 + i.bc() as i64) as usize
+            JTrue | JFalse => {
+                let yes = r[a] != 0.0 && r[a] == r[a]
+                if yes == (op == JTrue) { at = (at as i64 + i.bc() as i64) as usize }
+            }
+            KSub | KDiv => r[a] = worked(op, k(c), r[b])
+            NewArray => break
+            _ => if shape.c == Jump {
+                let yes = if byte >= Op.JLtK as u8 {
+                    compared(near_test(byte - Op.JLtK as u8), Nop, r[a], k(b))
+                } else if byte >= Op.JLtI as u8 {
+                    compared(near_test(byte - Op.JLtI as u8), Nop, r[a], i.sb() as f64)
+                } else {
+                    compared(byte, JLt, r[a], r[b])
+                }
+                if yes { at = (at as i64 + i.sc() as i64) as usize }
+            } else {
+                let y = if shape.c == Input {
+                    r[c]
+                } else if shape.c == Imm {
+                    i.sc() as f64
+                } else {
+                    k(c)
+                }
+                r[a] = worked(op, r[b], y)
+            }
+        }
+    }
+    r[1..FUEL as usize + 1].iter().map(|f| Number(if f != f { 1 } else { f.to_bits() })).collect()
+}
+
+fn near_test(n: u8) -> u8 { if n < 8 { n } else { n + 2 } }
+
+fn opened() -> Vm {
+    var vm = vm_new() else { panic("no memory") }
+    if try realm_open(mut vm) is Err(_) { panic("no realm") }
+    vm
+}
+
+fn shown(p: Program, fused: bool) -> String
+    needs Alloc
+{
+    let unit = unit_of(p, fused)
+    var out = String.new()
+    var at = 0usize
+    let code = unit.code_of(unit.functions[0])
+    while at < code.len {
+        let i = code[at]
+        let op = i.op() else { Nop }
+        out.push_str("{at}: {op:?} x{i.x()} {i.a()} {i.b()} {i.c()}\n")
+        at += 1 + SHAPES[op as usize].words as usize
+    }
+    for (i, c) in p.k.iter().enumerate() {
+        out.push_str("k{i} {c.kind():?} {c.as_number() else { 0.0 }}\n")
+    }
+    out
+}
+
+fn check(seed: u64, plain: bool)
+    needs Alloc
+{
+    var dice = Dice { seed }
+    var vm = opened()
+    var other = opened()
+    var room: Vec<u64> = [0; ROOM]
+    let _ = onlooker_open(mut other, mut room)
+    for n in 0..PROGRAMS {
+        let p = made(mut dice, atoms(), plain)
+        let first = try ran(mut vm, p, false)
+        let second = try ran(mut other, p, true)
+        let (Ok(a), Ok(b)) = (move first, move second) else {
+            panic("a program threw\n{shown(p, true)}")
+        }
+        if a != b { panic("seed {seed} at {n}\n{a:?}\n{b:?}\n{shown(p, true)}") }
+        if plain {
+            let m = modelled(p)
+            if a[2..m.len + 2] != m { panic("{a:?}\n{m:?}\n{shown(p, false)}") }
+        }
+    }
+    let _ = audit(other)
+    vm.close()
+    other.close()
+}
+
+test "a program does the same with and without fusing and marking"(seed: u64) { check(seed, false) }
+
+test "numbers of a program are those of a plain model"(seed: u64) { check(seed, true) }
+
+fn main(args: [str])
+    needs Alloc
+{
+    let from = (args.at(1) else { "0" }).to_u64() else { 0 }
+    let to = (args.at(2) else { "100" }).to_u64() else { 100 }
+    for seed in from..to {
+        provide Alloc = Arena(1.mib())
+        check(seed, seed % 2 == 0)
+    }
+}

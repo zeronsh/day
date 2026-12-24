@@ -5,7 +5,7 @@ use bytecode.{
 use compile_expr.{ELEM_KEEPS_KEY, ELEM_KEPT_KEY, SUPER_FIXED_BASE, SUPER_TAKE_BASE}
 use compile_func.{ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, KEPT_ROOM}
 use compiler.CHECK_UNBOUND_THIS
-use peephole.{NOBODY, fused_op, mark_in, mark_of}
+use peephole.{NOBODY, fused_op, mark_in, mark_of, shift_in}
 use resolve.EnvKind
 use unit.{
     ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL_FIELD_INIT, EVAL_SUPER_CALL, EvalScope, Function,
@@ -275,7 +275,8 @@ impl Verifier {
             Const => { self.constant(n, is_value) }
             Number => {
                 if op == ScaleK {
-                    self.constant(n, |k| k == Double)
+                    let factor = self.constant(n, |k| k == Double)
+                    if x != 0 && x as u64 != shift_in(factor) { self.broken(WrongConstant) }
                 } else {
                     self.constant(n, |k| k == Int || k == Double)
                 }

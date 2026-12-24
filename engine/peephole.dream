@@ -76,6 +76,14 @@ fn jump_offset(op: Op, i: Ins) -> i32 {
     if shape.c == Jump { i.sc() as i32 } else { 0 }
 }
 
+pub fn shift_in(factor: Constant) -> u64
+    ensures result < 31
+{
+    let bits = factor.bits +% FIRST_INT
+    let exponent = bits >> 52
+    if bits << 12 == 0 && exponent < 1023 && exponent > 1023 - 31 { 1023 - exponent } else { 0 }
+}
+
 @noinline
 pub fn peephole(mut code: [Ins], k: [Constant])
     needs Alloc
@@ -88,10 +96,7 @@ pub fn peephole(mut code: [Ins], k: [Constant])
         match op {
             ScaleK => {
                 floats = true
-                let exponent = (k[i.c() as usize].bits +% FIRST_INT) >> 52
-                if exponent < 1023 && exponent > 1023 - 31 {
-                    code[at] = Ins { bits: i.bits | (1023 - exponent) << 8 }
-                }
+                code[at] = Ins { bits: i.bits & ~0xff00 | shift_in(k[i.c() as usize]) << 8 }
             }
             Mul | Div | KSub | KDiv => floats = true
             AddK | SubK | MulK | DivK => floats = floats || k[i.c() as usize].is_number()

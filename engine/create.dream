@@ -12,7 +12,7 @@ use shape.PLAIN
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step
-use step.{go, jump, op, slow, slow_set, sync}
+use step.{give, go, jump, op, slow, slow_set, sync}
 use value.{EMPTY, Value}
 use vm.Vm
 
@@ -116,7 +116,9 @@ pub fn op_new_object() {
 
 @op
 @cold
-fn op_new_object_slow() { slow_set! { new_object(mut vm, pc.second(i) as usize, pc.extra(i) != 0) } }
+fn op_new_object_slow() {
+    slow_set! { new_object(mut vm, pc.second(i) as usize, pc.extra(i) != 0) }
+}
 
 fn new_object(mut vm: Vm, cap: usize, bare: bool) -> Value
     fails Thrown
@@ -194,9 +196,9 @@ pub fn op_new_array() {
         jump! { op_new_array_slow }
     }
     let a: Gc<Object> = cell.to()
-    r.set(i.target(), a.value())
     if n == 0 {
         a.now().bf = nothing()
+        r.set(i.target(), a.value())
         go! {}
     }
     let (values, to) = (r.above(pc.second(i) as u64), Regs { at: a.bits +% 24 })
@@ -205,7 +207,7 @@ pub fn op_new_array() {
     to.put(0, values.pick(0))
     if likely(n > 1) { pairs! { values.above(1), to.above(1), n / 2 } }
     if n % 2 == 0 { to.put(n, EMPTY) }
-    go! {}
+    give! { a.value() }
 }
 
 @inline
@@ -220,7 +222,9 @@ pub fn fill_array(a: Gc<Object>, from: Regs, n: u64)
 
 @op
 @cold
-fn op_new_array_slow() { slow_set! { new_array(mut vm, r.above(pc.second(i) as u64), pc.third(i) as u64) } }
+fn op_new_array_slow() {
+    slow_set! { new_array(mut vm, r.above(pc.second(i) as u64), pc.third(i) as u64) }
+}
 
 @noinline
 fn new_array(mut vm: Vm, from: Regs, n: u64) -> Value
@@ -253,7 +257,9 @@ pub fn array_from(mut vm: Vm, from: Regs, n: u64) -> Value
 pub fn op_new_array_k() {
     let n = pc.third(i) as u64
     let head = vm.array_header
-    if unlikely(head == 0) || unlikely(n == 0) || unlikely(n > DIRECT as u64 - 1) { jump! { op_new_array_k_slow } }
+    if unlikely(head == 0) || unlikely(n == 0) || unlikely(n > DIRECT as u64 - 1) {
+        jump! { op_new_array_k_slow }
+    }
     let units = 2 + n as usize / 2
     let Some(cell) = vm.heap.bump_run(units, units, head) else {
         jump! { op_new_array_k_slow }
