@@ -209,6 +209,7 @@ struct Builder {
     guarded: bool
     straight: bool = true
     fresh: (u32, u32) = (0, 0)
+    opens: Vec<bool> = []
     bounds: Bounds
     broken: bool = false
     code: Vec<u64> = []
@@ -262,7 +263,9 @@ pub fn compile(move tree: Tree, variant: u8, bounds: Bounds) -> Vec<u64>?
     b.place(body)
     let start = b.code.len as u32
     var closed: Vec<bool> = [false; b.tree.groups as usize]
-    b.straight = !b.tree.references || !b.reads_open_group(root, mut closed)
+    b.opens = [false; closed.len]
+    if b.tree.references { b.reads_open_groups(root, mut closed) }
+    b.straight = !b.opens.contains(true)
     b.emit(root, Follow { accept: true }, false)
     if b.broken || b.guarded && b.memos == 0 { return None }
     b.op(Op.Match, 0, 0)
@@ -787,6 +790,11 @@ impl Builder {
         if points { self.op(Op.StepBackPoint, 0, 0) } else { self.op(Op.StepBack, 0, self.width()) }
     }
     @cold
+    @noinline
+    fn is_fresh(self, r: u32) -> bool {
+        self.straight || r >= self.fresh.0 && r < self.fresh.1
+    }
+    @cold
     fn capture(mut self, r: u32)
         needs Alloc
     {
@@ -803,23 +811,23 @@ impl Builder {
         self.fresh = (0, 0)
     }
     @cold
-    fn reads_open_group(self, n: u32, mut closed: Vec<bool>) -> bool {
+    fn reads_open_groups(mut self, n: u32, mut closed: Vec<bool>) {
         let node = self.tree.node(n)
         match node.kind {
             Seq | Alt => {
-                for k in self.tree.part(node) {
-                    if self.reads_open_group(k, mut closed) { return true }
+                for i in 0..self.tree.part(node).len {
+                    self.reads_open_groups(self.tree.part(node)[i], mut closed)
                 }
-                false
             }
             Group => {
-                if self.reads_open_group(node.from, mut closed) { return true }
+                self.reads_open_groups(node.from, mut closed)
                 closed[node.group as usize] = true
-                false
             }
-            Repeat | Look => self.reads_open_group(node.from, mut closed)
-            Reference => self.tree.part(node).iter().any(|g| !closed[g as usize])
-            _ => false
+            Repeat | Look => self.reads_open_groups(node.from, mut closed)
+            Reference => for g in self.tree.part(node) {
+                if !closed[g as usize] { self.opens[g as usize] = true }
+            }
+            _ => {}
         }
     }
     @cold
@@ -854,10 +862,21 @@ impl Builder {
             Seq => self.sequence(node, follow, back)
             Alt => self.alternatives(node, follow, back)
             Group => {
-                let r = node.group as u32 * 2
-                self.capture(if back { r + 1 } else { r })
+                let pair = node.group as u32 * 2
+                let (first, second) = if back { (pair + 1, pair) } else { (pair, pair + 1) }
+                let opens = self.opens[node.group as usize]
+                if opens || self.is_fresh(first) {
+                    self.capture(first)
+                } else {
+                    self.op(Op.Open, register(first), 0)
+                    self.op(Op.PutBack, register(pair), 2)
+                }
                 self.emit(node.from, follow, back)
-                self.capture(if back { r } else { r + 1 })
+                if opens {
+                    self.capture(second)
+                } else {
+                    self.op(Op.Straight, register(second), 0)
+                }
             }
             Repeat => self.repeat(n, follow, back)
             Look => self.look(node)
@@ -1318,8 +1337,6 @@ impl Builder {
         self.op(Op.CounterZero, register(counter), 0)
         self.restore(counter, 1)
         self.word(if nullable { node.least as u64 } else { 0 })
-        let head = self.new_label()
-        self.place(head)
         let nested = self.counter != NONE
         if nested {
             self.unmemoized += 1
@@ -1329,14 +1346,8 @@ impl Builder {
                 more(if node.most == ENDLESS { more(node.least, 1) } else { node.most }, 1)
         }
         let id = self.new_memo()
-        self.memo(id)
         let enter = self.new_label()
-        self.op(if greedy { Op.CounterGreedy } else { Op.CounterLazy }, register(counter), 0)
-        self.restore(counter, 1)
-        self.word(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
-        self.put(0, LOW, enter)
-        self.aim(HIGH, exit)
-        self.op(Op.CounterEnter, 0, 0)
+        self.count(node, counter, id, enter, exit)
         self.place(enter)
         if clears { self.save(node, true) }
         if nullable { self.capture(position) }
@@ -1345,9 +1356,23 @@ impl Builder {
             self.op(Op.ProgressCounted, register(position), register(counter))
             self.word(node.least as u64)
         }
-        self.jump(head)
+        self.count(node, counter, id, enter, exit)
         self.place(exit)
         if nested { self.unmemoized -= 1 } else { self.counter = NONE }
+    }
+    @cold
+    @noinline
+    fn count(mut self, node: Node, counter: u32, memo: u32, enter: u32, exit: u32)
+        needs Alloc
+    {
+        self.memo(memo)
+        let how = if node.is(GREEDY) { Op.CounterGreedy } else { Op.CounterLazy }
+        self.op(how, register(counter), 0)
+        self.restore(counter, 1)
+        self.word(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
+        self.put(0, LOW, enter)
+        self.aim(HIGH, exit)
+        self.op(Op.CounterEnter, 0, 0)
     }
     @cold
     @noinline

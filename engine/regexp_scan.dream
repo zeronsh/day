@@ -33,15 +33,18 @@ fn whole_word(set: Words, n: u32) -> u32 {
 }
 
 @noinline
+fn in_pages(table: Words, c: u32) -> bool {
+    let page = (table.word((c / 2048 % 32) as usize) >> (c / 256 % 8 * 8) & 255) as usize
+    table.word(PAGE_WORDS + page * 4 + (c / 64 % 4) as usize) >> (c % 64) & 1 != 0
+}
+
+@inline
 pub fn in_wide(set: Words, c: u32) -> bool {
     let head = set.word(4)
     let count = (head >> 16) as u32 & 0xffff
     if count == 0 { return false }
     let table = set.on(SET_WORDS)
-    if head & PAGED != 0 {
-        let page = (table.word((c / 2048 % 32) as usize) >> (c / 256 % 8 * 8) & 255) as usize
-        return table.word(PAGE_WORDS + page * 4 + (c / 64 % 4) as usize) >> (c % 64) & 1 != 0
-    }
+    if head & PAGED != 0 { return in_pages(table, c) }
     let near = if count > 8 && half_word(table, 7) < c { table.on(2) } else { table }
     let edges: Simd<u16, 8> = load_lanes(near.at)
     let below: Simd<u8, 16> = edges.lanes_lt(Simd.splat(c as u16)).view_as()

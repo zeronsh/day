@@ -53,6 +53,7 @@ pub type Run = static fn(u64, Words, mut State, Table<Handler>, Here, Words) -> 
 pub struct Handler { run: Run }
 
 const NEAR: usize = 16
+const CLOSE: usize = 6
 pub const STARTS: u32 = 4096
 const LONG_SPAN: usize = 1024
 const REQUIRE_LENGTH: usize = 64
@@ -119,6 +120,7 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.Restore, op_restore),
         (Op.PutBack, op_put_back),
         (Op.Save, op_save),
+        (Op.Open, op_open),
         (Op.Split, op_split),
         (Op.Branch, op_branch<1>),
         (Op.BranchWide, op_branch<2>),
@@ -247,7 +249,6 @@ pub fn enter(how: u64, program: Program, mut s: State, h: Here) -> Found {
     let (first, code) = (s.first(), program.words())
     let regs = program.regs()
     if first.on(regs + 1).at > s.limit { return CROWDED }
-    if program.crosses() { return BROKEN }
     s.high = code.at >> 32 << 32
     let unset: Simd<u64, 4> = Simd.splat(UNSET)
     var r = 0usize
@@ -648,7 +649,7 @@ fn op_span_near<const K: usize>() {
 @op
 fn op_push_near<const K: usize>() {
     let least = (pc.word(0) -% ((ANY_COUNT as u64) << 32)) as usize
-    if least <= 1 && !is_full(s, top) {
+    if least <= NEAR && !is_full(s, top) {
         let (operand, set) = (high_half(i), pc.high(i))
         let text = h.text
         let first = letter! { 1, h }
@@ -707,6 +708,8 @@ fn op_push_near<const K: usize>() {
 @op
 fn op_exactly_near() {
     let n = low_half(pc.word(0))
+    let first = letter! { 1, h }
+    if n > 0 && (first == PAST || !holds! { pc.high(i), first }) { undo! {} }
     if n <= NEAR && has_room(h, n) && h.p < h.text.len {
         if outside_of(lanes_at! { h.text, h.p }, pc.high(i)).first() >= n {
             let (pc, h) = (pc.on(1), on(h, n))
@@ -847,6 +850,10 @@ fn op_push<const W: usize>() {
     if is_full(s, top) { to! { full } }
     let (count, flags) = (pc.word(0), field_a(i) as u32)
     let kind = kind_of(i, Op.PushUnit)
+    if W == 2 && kind == SET && low_half(count) > 0 {
+        let starts = h.text.len - h.p >= 2 && is_member<2>(pc.high(i), unit_at<2>(h.text, h.p))
+        if !starts { undo! {} }
+    }
     let e = if W == 1 && kind == SET && high_half(count) == ANY_COUNT as usize {
         find_set<0>(h.text, h.p, pc.high(i))
     } else {
@@ -884,13 +891,42 @@ fn op_push<const W: usize>() {
 
 @op
 fn op_retry<const W: usize>() {
+    if is_spent(mut s) { to! { spent } }
+    let low = low_half(top.back(1).word(0))
+    let set = pc.high(i)
+    var p = h.p
+    for _ in 0..CLOSE {
+        if p < low + max(W, 1) || p < max(W, 1) {
+            let top = top.back(1)
+            undo! {}
+        }
+        p -= max(W, 1)
+        let there = Here { text: h.text, p }
+        let unit = letter! { W, there }
+        if holds! { set, unit } {
+            if W == 2 && field_a(i) as u32 & POINTS != 0 && p > low && splits_pair(h.text, p) {
+                continue
+            }
+            if p <= low {
+                let (h, top) = (there, top.back(1))
+                go! {}
+            }
+            top.put(0, frame(p, pc.back(1)))
+            let (h, top) = (there, top.on(1))
+            go! {}
+        }
+    }
+    to! { retry_far<W> }
+}
+
+@op
+@noinline
+fn retry_far<const W: usize>() {
     if h.p < max(W, 1) { return BROKEN }
     let low = low_half(top.back(1).word(0))
     let last = Here { text: h.text, p: h.p - max(W, 1) }
     if retreat<W>(last, low, pc.high(i), field_a(i) as u32 & POINTS != 0) is Some(p) {
-        if is_spent(mut s) || is_spent_on(mut s, h.p - p) {
-            to! { spent }
-        }
+        if is_spent_on(mut s, h.p - p) { to! { spent } }
         let there = Here { text: h.text, p }
         if p <= low {
             let (h, top) = (there, top.back(1))
@@ -920,8 +956,14 @@ fn lazy<const W: usize>(
     let units = kind_of(i, Op.LazyUnit) == UNIT
     var there = Here { text: h.text, p: from }
     var unit = letter! { W, there }
-    let stops = if units { unit == high_half(i) as u32 } else { holds! { pc.high(i), unit } }
-    if !stops || unit >= 256 {
+    let stops = if from >= h.text.len || h.text.len - from < W {
+        false
+    } else if units {
+        unit_at<W>(h.text, from) == high_half(i) as u32
+    } else {
+        is_member<W>(pc.high(i), unit_at<W>(h.text, from))
+    }
+    if !stops {
         let e = if units {
             find_unit<W>(h.text, from, high_half(i) as u32)
         } else {
@@ -1004,6 +1046,17 @@ fn op_save() {
     }
     at.put(0, frame(0, pc))
     let (pc, top) = (pc.on(1), at.on(1))
+    go! {}
+}
+
+@op
+fn op_open() {
+    if is_full(s, top) { to! { full } }
+    let pair = s.reg(field_a(pc.word(0)))
+    top.put(0, both(pair.word(0) as u32, pair.word(1) as u32))
+    top.put(1, frame(0, pc))
+    s.reg(field_a(i)).put(0, h.p as u64)
+    let (pc, top) = (pc.on(1), top.on(2))
     go! {}
 }
 
