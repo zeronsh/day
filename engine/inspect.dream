@@ -5,12 +5,13 @@ use key.Key
 use layout.{
     ARGUMENTS, ARRAY, Accessor, ASYNC_GENERATOR, BIGINT_OBJECT, BOOLEAN, BOUND_FUNCTION, CALLABLE,
     CLASS_CTOR, DATE, ERROR, FUNCTION, Function, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NUMBER,
-    Object, PROXY, Proxy, REGEXP, SET, STRING_OBJECT, SYMBOL_OBJECT, Symbol, TYPED_ARRAY, Text,
-    Thrown, Wrapper
+    Object, PROMISE, PROXY, Promise, Proxy, REGEXP, SET, STRING_OBJECT, SYMBOL_OBJECT, Symbol,
+    TYPED_ARRAY, Text, Thrown, Wrapper
 }
 use message.quiet_get
 use number.{F64_ROOM, f64_write}
 use object.Own
+use promise.{PENDING, REJECTED}
 use property.get_index
 use shape.{ACCESSOR, ENUMERABLE}
 use unit.{ASYNC, GENERATOR as YIELDING}
@@ -395,6 +396,17 @@ impl Inspector {
                 shown.is_list = true
                 shown.skips_indexes = true
                 let _ = try self.numbers(mut vm, mut shown, o, name, depth)
+            }
+            PROMISE => {
+                shown.tell(name, b" ")
+                let p: Gc<Promise> = o.to()
+                var part = if p.state == REJECTED { b"<rejected> ".to_vec() } else { b"".to_vec() }
+                if p.state == PENDING {
+                    part.extend(b"<pending>")
+                } else {
+                    self.value(mut vm, mut part, p.value, depth + 1)?
+                }
+                shown.parts.push(move part)
             }
             ARGUMENTS => shown.before.extend(b"[Arguments] ")
             GENERATOR => shown.before.extend(b"Object [Generator] ")

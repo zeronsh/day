@@ -1,6 +1,7 @@
 use calls.call
 use error_trace.{error_capture, error_object, stack_of, stack_put}
 use function.proto_from
+use iterate.array_spread
 use key.Key
 use layout
 use layout.{Gc, Object, Text, Thrown}
@@ -82,32 +83,6 @@ pub fn error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     error_new(mut vm, Value { bits: vm.callee.bits }, args)?
 }
 
-pub fn iterable_to_list(mut vm: Vm, v: Value) -> Gc<Object>
-    fails Thrown
-{
-    let (iterator, next, done, value) = (
-        vm.names.Symbol_iterator,
-        vm.names.next,
-        vm.names.done,
-        vm.names.value
-    )
-    let list = vm.array_new(0)?
-    let open = vm.get(v, iterator)?
-    if !open.is_callable() { fail type_error(mut vm, "%v is not iterable", v) }
-    let it = call(mut vm, open, v, [])?
-    if !it.is_object() { fail type_error(mut vm, "%v is not an iterator", it) }
-    let step = vm.get(it, next)?
-    loop {
-        let result = call(mut vm, step, it, [])?
-        if !result.is_object() {
-            fail type_error(mut vm, "Iterator result %v is not an object", result)
-        }
-        if vm.get(result, done)?.truthy() { return list }
-        let x = vm.get(result, value)?
-        vm.array_push(list, x)?
-    }
-}
-
 pub fn aggregate_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
@@ -115,7 +90,8 @@ pub fn aggregate_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     let o = allocate(mut vm, this)?
     put_message(mut vm, o, arg(args, 1))?
     put_cause(mut vm, o, arg(args, 2))?
-    let list = iterable_to_list(mut vm, arg(args, 0))?
+    let list = vm.array_new(0)?
+    array_spread(mut vm, list, arg(args, 0))?
     let key = vm.names.errors
     vm.put(o, key, list.value(), HIDDEN)?
     error_capture(mut vm, o, callee)?
