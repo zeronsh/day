@@ -1,5 +1,5 @@
 use chars.{Chars, clear, reach, surrogates}
-use near.look
+use near.{ahead, look}
 use unicode_data.{
     CASE_RUNS, CASE_SHIFTS, CATEGORY_RUNS, CATEGORY_STARTS, LONGER, LONGER_FIRST, LONGER_REST,
     LONGER_TAILS
@@ -218,6 +218,16 @@ fn escaping<const N: usize>(x: Simd<u8, N>, up: bool) -> Simd<u8, N> {
 @inline
 fn plain_turning(x: Simd<u8, 32>, up: bool) -> Simd<u8, 32> {
     (x - Simd.splat(if up { b'a' } else { b'A' })).lanes_lt(Simd.splat(26u8))
+}
+
+@inline
+pub fn case_near(text: [u8], up: bool) -> (Simd<u8, 16>, u32)?
+    requires text.len <= 16
+{
+    let x = ahead<u8, 16>(text, 0)?
+    let (turned, kept) = (turning(x, up), (1u32 << text.len as u32) - 1)
+    if escaping(x, up).mask() & kept != 0 { return None }
+    Some((x ^ (turned & Simd.splat(0x20)), turned.mask() & kept))
 }
 
 pub fn narrow_same(text: [u8], up: bool) -> usize
