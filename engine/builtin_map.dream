@@ -1,7 +1,9 @@
+use builtin_weak.is_held_weakly
 use calls.call
 use callback.{callback_open, require_callable}
 use collection.{
-    Walk, clear, collection_new, copy_into, entry_bytes, find, foresee, normal, put, remove, walk
+    Walk, clear, collection_new, copy_into, entry_bytes, find, foresee, normal, put, put_plain,
+    remove, walk
 }
 use cursor.{
     DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_ENTRIES, SET_VALUES, cursor_new, cursor_next
@@ -265,6 +267,7 @@ fn map_group_by(mut vm: Vm, this: Value, args: [Value]) -> Value
     c.value()
 }
 
+@inline
 fn entry_parts(mut vm: Vm, item: Value) -> (Value, Value)
     fails Thrown
 {
@@ -279,23 +282,34 @@ fn entry_parts(mut vm: Vm, item: Value) -> (Value, Value)
     (key, vm.get(item, Key.of_index(1))?)
 }
 
-fn add_item<const PAIRS: bool>(
+fn add_through<const PAIRS: bool>(
     mut vm: Vm,
     c: Gc<Collection>,
     adder: Value,
-    item: Value,
-    direct: static fn(Value) -> bool
+    key: Value,
+    value: Value
 )
     fails Thrown
 {
-    let (key, value) = if PAIRS { entry_parts(mut vm, item)? } else { (item, EMPTY) }
-    if adder == EMPTY && direct(key) { return put<PAIRS>(mut vm, c, key, value)? }
     let f = if adder == EMPTY { own_adder<PAIRS>(mut vm, c)? } else { adder }
     if PAIRS {
         call(mut vm, f, c.value(), [key, value])?
     } else {
         call(mut vm, f, c.value(), [key])?
     }
+}
+
+@inline
+fn add_item<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, adder: Value, item: Value)
+    fails Thrown
+{
+    let (key, value) = if PAIRS { entry_parts(mut vm, item)? } else { (item, EMPTY) }
+    let kind = c.object.cell.kind
+    if adder == EMPTY && (kind == MAP_KIND || kind == SET_KIND || is_held_weakly(key)) {
+        if put_plain<PAIRS>(c, key, value) { return }
+        return put<PAIRS>(mut vm, c, key, value)?
+    }
+    add_through<PAIRS>(mut vm, c, adder, key, value)?
 }
 
 fn own_adder<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>) -> Value
@@ -327,8 +341,7 @@ pub fn collected<const PAIRS: bool>(
     kind: u8,
     proto: Link<Object>,
     args: [Value],
-    own: u8,
-    direct: static fn(Value) -> bool
+    own: u8
 ) -> Value
     fails Thrown
 {
@@ -347,25 +360,23 @@ pub fn collected<const PAIRS: bool>(
         }
     }
     while iterate_next(mut vm, mut it)? is Some(item) {
-        if try add_item<PAIRS>(mut vm, c, adder, item, direct) is Err(e) {
+        if try add_item<PAIRS>(mut vm, c, adder, item) is Err(e) {
             fail iterate_close(mut vm, it, e)
         }
     }
     c.value()
 }
 
-fn any_key(key: Value) -> bool { true }
-
 pub fn map_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let proto = proto_for(mut vm, this, protos.MAP)?
-    collected<true>(mut vm, MAP_KIND, proto, args, quick.MAP_SET, any_key)?
+    collected<true>(mut vm, MAP_KIND, proto, args, quick.MAP_SET)?
 }
 
 pub fn set_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let proto = proto_for(mut vm, this, protos.SET)?
-    collected<false>(mut vm, SET_KIND, proto, args, quick.SET_ADD, any_key)?
+    collected<false>(mut vm, SET_KIND, proto, args, quick.SET_ADD)?
 }

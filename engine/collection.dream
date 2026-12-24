@@ -1,10 +1,11 @@
 use bigint.{bigint_equal, bigint_hash}
 use chars.is_latin1
 use frame.table_of
-use gc.{alloc, barrier_at, barrier_cell, buffer_free, buffer_new}
+use elements.nothing
+use gc.{alloc, alloc_headed, barrier_at, barrier_cell, buffer_free, buffer_new}
 use layout.{
-    BIGINT, BYTES, Collection, Gc, Link, Object, RETIRED_TABLE, STRING, STR_HASHED, Table, Text,
-    Thrown
+    BIGINT, BYTES, Collection, GC_BLACK, Gc, Link, MAP, Object, RETIRED_TABLE, SET, STRING,
+    STR_HASHED, Shape, Table, Text, Thrown
 }
 use platform.{memory_clear, memory_copy}
 use space.{half_at, put_half, put_word, word_at}
@@ -82,9 +83,23 @@ pub fn is_content(key: Value) -> bool {
 pub fn collection_new(mut vm: Vm, kind: u8, proto: Link<Object>) -> Gc<Collection>
     fails Thrown
 {
-    let c = vm.object_of_kind(kind, 40, proto)?.to<Collection>()
+    let s = collection_shape(mut vm, kind, proto)?
+    let c = alloc_headed(mut vm, 40, s.header)?.to<Collection>()
+    c.now().object.bf = nothing()
     c.reset()
     c
+}
+
+@inline
+fn collection_shape(mut vm: Vm, kind: u8, proto: Link<Object>) -> Gc<Shape>
+    fails Thrown
+{
+    let ready = if kind == MAP { vm.shapes.maps } else { vm.shapes.sets }
+    if ready.get() is Some(s) && s.proto.bits == proto.bits && s.for_kind == kind { return s }
+    let s = vm.shape_root(proto, kind, 0)?
+    if kind == MAP { vm.shapes.maps = s.link() }
+    if kind == SET { vm.shapes.sets = s.link() }
+    s
 }
 
 impl Gc<Collection> {
@@ -315,6 +330,26 @@ pub fn put<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value, value: 
         put_word(found.entry + 8, value.bits)
         barrier_at(mut vm, c.cell(), found.entry + 8, value)
     }
+}
+
+@inline
+pub fn put_plain<const PAIRS: bool>(c: Gc<Collection>, key: Value, value: Value) -> bool {
+    if key.is_double() || is_content(key) || c.object.cell.gc & GC_BLACK != 0 { return false }
+    let h = hash_of(key.bits)
+    let found = c.probe<PAIRS>(h, key)
+    var entry = found.entry
+    if entry == 0 {
+        let table = c.held()
+        let used = table.used
+        if unlikely(used == table.cap) { return false }
+        entry = c.entries +% used as u64 *% entry_bytes(PAIRS)
+        put_half(slot_place(table.bits, found.slot), slot_with(h, mask_of(c), used))
+        put_word(entry, key.bits)
+        table.now().used = used +% 1
+        c.now().size +%= 1
+    }
+    if PAIRS { put_word(entry +% 8, value.bits) }
+    true
 }
 
 @inline

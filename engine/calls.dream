@@ -37,8 +37,18 @@ pub const NEXT_JOB: u8 = 254
 pub const FAIL: u8 = 255
 
 const EXIT_CODE: [u64; 12] = [
-    Op.Nop as u64, Op.Nop as u64, Op.Exit as u64, Op.New as u64, Op.Nop as u64, Op.Exit as u64,
-    Op.Nop as u64, NEXT_JOB as u64, FAIL as u64, 0, 0, 0
+    Op.Nop as u64,
+    Op.Nop as u64,
+    Op.Exit as u64,
+    Op.New as u64,
+    Op.Nop as u64,
+    Op.Exit as u64,
+    Op.Nop as u64,
+    NEXT_JOB as u64,
+    FAIL as u64,
+    0,
+    0,
+    0
 ]
 
 pub const EXITS: u64 = 16
@@ -203,7 +213,9 @@ fn enter_any(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
 {
     let argc = spread_arguments(mut vm, i, f)?
     let callee = f.link(4)
-    let Some(o) = callee.object() else { fail not_callable(mut vm, i, callee, "% is not a function") }
+    let Some(o) = callee.object() else {
+        fail not_callable(mut vm, i, callee, "% is not a function")
+    }
     if !callee.is_callable() { fail not_callable(mut vm, i, callee, "% is not a function") }
     if o.kind() == FUNCTION && !o.has(CLASS_CTOR) {
         let code = frame_enter(mut vm, f, argc, pc, r)?
@@ -284,9 +296,10 @@ fn op_new_other() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
     let callee = c.get(0)
-    if callee.bits & m != 0 || callee_of(f).object.cell.kind != FUNCTION || stack_low(vm, f) {
-        jump! { op_new_slow }
-    }
+    if callee.bits & m != 0 { jump! { op_new_slow } }
+    let cell = callee_of(f).object.cell
+    if cell.kind == NATIVE_FUNCTION && cell.flags & CONSTRUCTOR != 0 { jump! { op_new_native } }
+    if cell.kind != FUNCTION || stack_low(vm, f) { jump! { op_new_slow } }
     let code = callee_of(f).code
     let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_new_slow } }
     arguments_fill(f, i.c() as u64, code.nparams as u64)
@@ -296,6 +309,32 @@ fn op_new_other() {
     link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     go! {}
+}
+
+@op
+@noinline
+fn op_new_native() {
+    let f = r.above(i.b() as u64 + 4)
+    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
+    let argc = i.c() as u64
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + argc).at
+    vm.callee = native.link()
+    let before = vm.new_target
+    vm.new_target = f.link(4)
+    let run = native.construct
+    let acc = 0.0
+    let made = try run(mut vm, f.link(4), f.above(1).values(argc))
+    vm.new_target = before
+    match made {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
 }
 
 @op
@@ -406,10 +445,7 @@ pub fn op_ctor_return() {
 fn op_ctor_return_wrong() {
     sync(mut vm, pc, r, k)
     if r.get(i.a()) != UNDEFINED {
-        let _ = type_error(
-            mut vm,
-            "Derived constructors may only return object or undefined"
-        )
+        let _ = type_error(mut vm, "Derived constructors may only return object or undefined")
     } else {
         let _ = reference_error(
             mut vm,
