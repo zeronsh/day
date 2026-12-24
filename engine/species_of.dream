@@ -1,0 +1,36 @@
+use calls.is_constructor
+use iterate.is_quick
+use layout.{Accessor, Gc, Link, Object, Thrown}
+use property.locate
+use quick
+use throw.type_error
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+fn is_itself(mut vm: Vm, ctor: Value) -> bool
+    fails Thrown
+{
+    let key = vm.names.Symbol_species
+    let found = locate(mut vm, ctor, key)?
+    if found.how != Computed { return false }
+    let getter = Gc<Accessor>.at(found.slot.get().bits).getter
+    is_quick(getter, quick.SPECIES)
+}
+
+pub fn species_constructor(mut vm: Vm, o: Gc<Object>, standard: Link<Object>) -> Value
+    fails Thrown
+{
+    let usual = Value { bits: standard.bits }
+    let name = vm.names.constructor
+    let ctor = vm.get(o.value(), name)?
+    if ctor == UNDEFINED { return usual }
+    if !ctor.is_object() { fail type_error(mut vm, "The .constructor property is not an object") }
+    if is_itself(mut vm, ctor)? { return ctor }
+    let key = vm.names.Symbol_species
+    let species = vm.get(ctor, key)?
+    if species.is_nullish() { return usual }
+    if !is_constructor(species) {
+        fail type_error(mut vm, "object.constructor[Symbol.species] is not a constructor")
+    }
+    species
+}

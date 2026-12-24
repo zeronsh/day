@@ -1,4 +1,6 @@
-use layout.Thrown
+use buffer.{OUTSIDE, typed_sync}
+use layout.{Gc, Thrown, TypedArray}
+use throw.type_error
 use native.{Member, missing}
 use value.Value
 use vm.Vm
@@ -23,4 +25,22 @@ pub fn elements_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     fail missing(mut vm)
+}
+
+@cold
+pub fn no_change(mut vm: Vm) -> Thrown {
+    type_error(mut vm, "Cannot modify a typed array backed by an immutable ArrayBuffer")
+}
+
+@cold
+fn gone(mut vm: Vm) -> Thrown {
+    type_error(mut vm, "Cannot perform the operation on a detached or out-of-bounds typed array")
+}
+
+@inline
+pub fn require_inside(mut vm: Vm, view: Gc<TypedArray>)
+    fails Thrown
+{
+    typed_sync(mut vm, view)
+    if view.is(OUTSIDE) { fail gone(mut vm) }
 }

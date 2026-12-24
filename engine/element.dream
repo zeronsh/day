@@ -1,0 +1,173 @@
+use bigint.{bigint_from_i64, bigint_from_u64, bigint_to_u64, to_bigint}
+use convert.f64_to_int32
+use layout.Thrown
+use math.{f16_bits, f16_value}
+use raw.{load, store}
+use value.{NAN_BITS, TAG_INT, Value}
+use vm.Vm
+
+pub const INT8: u8 = 0
+pub const UINT8: u8 = 1
+pub const UINT8_CLAMPED: u8 = 2
+pub const INT16: u8 = 3
+pub const UINT16: u8 = 4
+pub const INT32: u8 = 5
+pub const UINT32: u8 = 6
+pub const FLOAT16: u8 = 7
+pub const FLOAT32: u8 = 8
+pub const FLOAT64: u8 = 9
+pub const BIGINT64: u8 = 10
+pub const BIGUINT64: u8 = 11
+
+pub const I8: usize = 0
+pub const U8: usize = 1
+pub const U8C: usize = 2
+pub const I16: usize = 3
+pub const U16: usize = 4
+pub const I32: usize = 5
+pub const U32: usize = 6
+pub const F16: usize = 7
+pub const F32: usize = 8
+pub const F64: usize = 9
+
+const SHIFTS: u64 = 0x3332_1221_1000
+
+pub const NAMES: [str; 12] = [
+    "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+    "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"
+]
+
+@inline
+pub fn shift_of(elem: u8) -> u32
+    ensures result <= 3
+{
+    ((SHIFTS >> (elem as u32 % 16 * 4)) % 4) as u32
+}
+
+@inline
+pub fn clamped(f: f64) -> u8 { if f > 0.0 { min(f, 255.0).round_even() as u8 } else { 0 } }
+
+@inline
+fn whole(x: i32, t: u64) -> Value { Value { bits: t | (x as u32) as u64 } }
+
+@inline
+fn broken(f: f64, t: u64) -> Value {
+    Value { bits: (if f != f { NAN_BITS } else { f.to_bits() }) -% t }
+}
+
+@inline
+pub fn load_as<const E: usize>(at: u64, t: u64) -> Value {
+    match E {
+        I8 => whole(load<i8>(at) as i32, t)
+        U8 => whole(load<u8>(at) as i32, t)
+        I16 => whole(load<i16>(at) as i32, t)
+        U16 => whole(load<u16>(at) as i32, t)
+        I32 => whole(load<i32>(at), t)
+        U32 => {
+            let x = load<u32>(at)
+            if x < 0x8000_0000 { return whole(x as i32, t) }
+            Value { bits: (x as f64).to_bits() -% t }
+        }
+        F16 => broken(f16_value(load<u16>(at)), t)
+        F32 => broken(load<f32>(at) as f64, t)
+        _ => broken(load<f64>(at), t)
+    }
+}
+
+@inline
+pub fn number_in(v: Value, t: u64) -> f64 {
+    if v.bits >= t { v.bits as u32 as i32 as f64 } else { f64.from_bits(v.bits +% t) }
+}
+
+@inline
+pub fn store_as<const E: usize>(at: u64, v: Value, t: u64) {
+    match E {
+        F16 => store(at, f16_bits(number_in(v, t)))
+        F32 => store(at, number_in(v, t) as f32)
+        F64 => store(at, number_in(v, t))
+        U8C => {
+            if v.bits >= t { return store(at, (v.bits as u32 as i32).clamp(0, 255) as u8) }
+            store(at, clamped(number_in(v, t)))
+        }
+        _ => {
+            let x = if v.bits >= t { v.bits as u32 } else { f64_to_int32(number_in(v, t)) as u32 }
+            match E {
+                U8 => store(at, x as u8)
+                U16 => store(at, x as u16)
+                _ => store(at, x)
+            }
+        }
+    }
+}
+
+pub fn load_number(at: u64, elem: u8) -> Value {
+    match elem {
+        INT8 => load_as<I8>(at, TAG_INT)
+        UINT8 | UINT8_CLAMPED => load_as<U8>(at, TAG_INT)
+        INT16 => load_as<I16>(at, TAG_INT)
+        UINT16 => load_as<U16>(at, TAG_INT)
+        INT32 => load_as<I32>(at, TAG_INT)
+        UINT32 => load_as<U32>(at, TAG_INT)
+        FLOAT16 => load_as<F16>(at, TAG_INT)
+        FLOAT32 => load_as<F32>(at, TAG_INT)
+        _ => load_as<F64>(at, TAG_INT)
+    }
+}
+
+pub fn store_number(at: u64, elem: u8, v: Value) {
+    match elem {
+        INT8 | UINT8 => store_as<U8>(at, v, TAG_INT)
+        UINT8_CLAMPED => store_as<U8C>(at, v, TAG_INT)
+        INT16 | UINT16 => store_as<U16>(at, v, TAG_INT)
+        INT32 | UINT32 => store_as<U32>(at, v, TAG_INT)
+        FLOAT16 => store_as<F16>(at, v, TAG_INT)
+        FLOAT32 => store_as<F32>(at, v, TAG_INT)
+        _ => store_as<F64>(at, v, TAG_INT)
+    }
+}
+
+pub fn load_element(mut vm: Vm, at: u64, elem: u8) -> Value
+    fails Thrown
+{
+    match elem {
+        BIGINT64 => bigint_from_i64(mut vm, load<i64>(at))?
+        BIGUINT64 => bigint_from_u64(mut vm, load<u64>(at))?
+        _ => load_number(at, elem)
+    }
+}
+
+pub struct Ready { pub bits: u64 }
+
+pub fn convert(mut vm: Vm, elem: u8, v: Value) -> Ready
+    fails Thrown
+{
+    if elem >= BIGINT64 {
+        let big = to_bigint(mut vm, v)?
+        return Ready { bits: bigint_to_u64(big) }
+    }
+    if v.is_number() { return Ready { bits: v.bits } }
+    Ready { bits: Value.number(vm.to_number(v)?).bits }
+}
+
+pub fn store_ready(at: u64, elem: u8, x: Ready) {
+    if elem >= BIGINT64 {
+        store(at, x.bits)
+    } else {
+        store_number(at, elem, Value { bits: x.bits })
+    }
+}
+
+law elements_have_their_size {
+    shift_of(INT8) == 0 &&
+        shift_of(UINT8) == 0 &&
+        shift_of(UINT8_CLAMPED) == 0 &&
+        shift_of(INT16) == 1 &&
+        shift_of(UINT16) == 1 &&
+        shift_of(FLOAT16) == 1 &&
+        shift_of(INT32) == 2 &&
+        shift_of(UINT32) == 2 &&
+        shift_of(FLOAT32) == 2 &&
+        shift_of(FLOAT64) == 3 &&
+        shift_of(BIGINT64) == 3 &&
+        shift_of(BIGUINT64) == 3
+}

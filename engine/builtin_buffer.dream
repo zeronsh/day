@@ -1,29 +1,488 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use buffer.{
+    DETACHED, IMMUTABLE, MOST_BYTES, RESIZABLE, SHARED, TRACKING, OUTSIDE, buffer_detach,
+    buffer_new, buffer_resize, buffer_steal, buffer_sync, data_view, no_room, shared_buffer_new,
+    typed_sync
+}
+use builtin_typed.{no_change, require_inside}
+use calls.construct
+use element.{
+    BIGINT64, BIGUINT64, FLOAT16, FLOAT32, FLOAT64, INT16, INT32, INT8, UINT16, UINT32, UINT8,
+    convert, load_element, shift_of, store_ready
+}
+use function.proto_from
+use gc.admits
+use layout.{ArrayBuffer, DATA_VIEW as VIEW, Gc, TYPED_ARRAY, Thrown, TypedArray}
+use layout
+use native.{Member, arg, getter, method, species, tag}
+use raw.{move_bytes, place as place_of}
+use shared.{shared_grow, shared_len}
+use string.text_of_bytes
+use species_of.species_constructor
+use throw.{range_error, type_error}
+use value.{UNDEFINED, Value}
 use vm.Vm
 
-pub const ARRAY_BUFFER: [Member; 0] = []
-pub const ARRAY_BUFFER_CTOR: [Member; 0] = []
-pub const SHARED_ARRAY_BUFFER: [Member; 0] = []
-pub const SHARED_ARRAY_BUFFER_CTOR: [Member; 0] = []
-pub const DATA_VIEW: [Member; 0] = []
+const OWN: u8 = layout.ARRAY_BUFFER
+const COMMON: u8 = layout.SHARED_ARRAY_BUFFER
+
+const BYTES: usize = 0
+const MOST: usize = 1
+const RESIZES: usize = 2
+const GONE: usize = 3
+const FIXED: usize = 4
+
+pub const ARRAY_BUFFER: [Member; 12] = [
+    getter("byteLength", asked<false, BYTES>),
+    getter("maxByteLength", asked<false, MOST>),
+    getter("resizable", asked<false, RESIZES>),
+    getter("detached", asked<false, GONE>),
+    getter("immutable", asked<false, FIXED>),
+    method("slice", 2, array_buffer_slice),
+    method("resize", 1, array_buffer_resize),
+    method("transfer", 0, transfer<AS_BEFORE>),
+    method("transferToFixedLength", 0, transfer<AS_FIXED>),
+    method("transferToImmutable", 0, transfer<AS_IMMUTABLE>),
+    method("sliceToImmutable", 2, slice_to_immutable),
+    tag("ArrayBuffer")
+]
+
+pub const ARRAY_BUFFER_CTOR: [Member; 2] = [method("isView", 1, is_view), species()]
+
+pub const SHARED_ARRAY_BUFFER: [Member; 6] = [
+    getter("byteLength", asked<true, BYTES>),
+    getter("maxByteLength", asked<true, MOST>),
+    getter("growable", asked<true, RESIZES>),
+    method("slice", 2, shared_slice),
+    method("grow", 1, shared_buffer_grow),
+    tag("SharedArrayBuffer")
+]
+
+pub const SHARED_ARRAY_BUFFER_CTOR: [Member; 1] = [species()]
+
+pub const DATA_VIEW: [Member; 26] = [
+    getter("buffer", view_buffer),
+    getter("byteLength", view_byte_length),
+    getter("byteOffset", view_byte_offset),
+    method("getInt8", 1, view_get<I8>),
+    method("getUint8", 1, view_get<U8>),
+    method("getInt16", 1, view_get<I16>),
+    method("getUint16", 1, view_get<U16>),
+    method("getInt32", 1, view_get<I32>),
+    method("getUint32", 1, view_get<U32>),
+    method("getFloat16", 1, view_get<F16>),
+    method("getFloat32", 1, view_get<F32>),
+    method("getFloat64", 1, view_get<F64>),
+    method("getBigInt64", 1, view_get<I64>),
+    method("getBigUint64", 1, view_get<U64>),
+    method("setInt8", 2, view_set<I8>),
+    method("setUint8", 2, view_set<U8>),
+    method("setInt16", 2, view_set<I16>),
+    method("setUint16", 2, view_set<U16>),
+    method("setInt32", 2, view_set<I32>),
+    method("setUint32", 2, view_set<U32>),
+    method("setFloat16", 2, view_set<F16>),
+    method("setFloat32", 2, view_set<F32>),
+    method("setFloat64", 2, view_set<F64>),
+    method("setBigInt64", 2, view_set<I64>),
+    method("setBigUint64", 2, view_set<U64>),
+    tag("DataView")
+]
+
 pub const DATA_VIEW_CTOR: [Member; 0] = []
+
+fn this_buffer(mut vm: Vm, this: Value, kind: u8, name: str) -> Gc<ArrayBuffer>
+    fails Thrown
+{
+    if this.of_kind<ArrayBuffer>(kind) is Some(b) {
+        buffer_sync(mut vm, b)
+        return b
+    }
+    fail not_a_buffer(mut vm, kind, name)
+}
+
+@cold
+@noinline
+fn not_a_buffer(mut vm: Vm, kind: u8, name: str) -> Thrown {
+    let told = match try text_of_bytes(mut vm, name.bytes()) {
+        Ok(s) => s.value()
+        Err(e) => return e
+    }
+    if kind == OWN {
+        return type_error(mut vm, "ArrayBuffer.prototype.% called on incompatible receiver", told)
+    }
+    type_error(mut vm, "SharedArrayBuffer.prototype.% called on incompatible receiver", told)
+}
+
+fn require_attached(mut vm: Vm, b: Gc<ArrayBuffer>)
+    fails Thrown
+{
+    if !b.is(DETACHED) { return }
+    fail type_error(mut vm, "Cannot perform the operation on a detached ArrayBuffer")
+}
+
+fn require_mutable(mut vm: Vm, b: Gc<ArrayBuffer>)
+    fails Thrown
+{
+    if b.is(IMMUTABLE) { fail type_error(mut vm, "Cannot modify an immutable ArrayBuffer") }
+}
+
+fn asked<const COMMON_ONE: bool, const WHAT: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    buffer_told(mut vm, this, if COMMON_ONE { COMMON } else { OWN }, WHAT)?
+}
+
+fn buffer_told(mut vm: Vm, this: Value, kind: u8, what: usize) -> Value
+    fails Thrown
+{
+    let names = [
+        "byteLength",
+        "maxByteLength",
+        if kind == OWN { "resizable" } else { "growable" },
+        "detached",
+        "immutable"
+    ]
+    let b = this_buffer(mut vm, this, kind, names[min(what, 4)])?
+    match what {
+        BYTES => Value.long(b.count())
+        MOST => Value.long(if b.is(RESIZABLE) { b.most as i64 } else { b.count() })
+        RESIZES => Value.bool(b.is(RESIZABLE))
+        GONE => Value.bool(b.is(DETACHED))
+        _ => Value.bool(b.is(IMMUTABLE))
+    }
+}
+
+fn is_view(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let kind = arg(args, 0).kind()
+    Value.bool(kind == TYPED_ARRAY || kind == VIEW)
+}
+
+struct Wanted {
+    len: i64
+    most: i64
+}
+
+fn wanted(mut vm: Vm, args: [Value]) -> Wanted
+    fails Thrown
+{
+    let len = vm.to_index(arg(args, 0))?
+    let options = arg(args, 1)
+    if !options.is_object() { return Wanted { len, most: -1 } }
+    let name = vm.names.maxByteLength
+    let v = vm.get(options, name)?
+    if v == UNDEFINED { return Wanted { len, most: -1 } }
+    let most = vm.to_index(v)?
+    if len > most { fail range_error(mut vm, "Invalid array buffer max length") }
+    Wanted { len, most }
+}
 
 pub fn array_buffer_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let w = wanted(mut vm, args)?
+    let fallback = vm.protos.array_buffer
+    let proto = proto_from(mut vm, this, fallback)?
+    buffer_new(mut vm, proto, w.len, w.most)?.value()
 }
 
 pub fn shared_array_buffer_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let w = wanted(mut vm, args)?
+    let fallback = vm.protos.shared_array_buffer
+    let proto = proto_from(mut vm, this, fallback)?
+    shared_buffer_new(mut vm, proto, w.len, w.most)?.value()
+}
+
+fn array_buffer_resize(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let b = this_buffer(mut vm, this, OWN, "resize")?
+    if !b.is(RESIZABLE) {
+        fail type_error(mut vm, "ArrayBuffer.prototype.resize called on a fixed-length buffer")
+    }
+    let n = vm.to_index(arg(args, 0))?
+    require_attached(mut vm, b)?
+    if n > b.most as i64 {
+        fail range_error(mut vm, "ArrayBuffer.prototype.resize: Invalid length parameter")
+    }
+    buffer_resize(mut vm, b, n)?
+    UNDEFINED
+}
+
+fn shared_buffer_grow(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let b = this_buffer(mut vm, this, COMMON, "grow")?
+    if !b.is(RESIZABLE) {
+        fail type_error(mut vm, "SharedArrayBuffer.prototype.grow called on a fixed-length buffer")
+    }
+    let n = vm.to_index(arg(args, 0))?
+    loop {
+        let now = shared_len(b.shared)
+        if n > b.most as i64 || n < now as i64 {
+            fail range_error(mut vm, "SharedArrayBuffer.prototype.grow: Invalid length parameter")
+        }
+        if !admits(mut vm, n - b.cap as i64) { fail no_room(mut vm) }
+        if shared_grow(b.shared, now, n as u64) { break }
+    }
+    buffer_sync(mut vm, b)
+    UNDEFINED
+}
+
+struct Range {
+    from: i64
+    to: i64
+}
+
+fn range_of(mut vm: Vm, args: [Value], len: i64) -> Range
+    fails Thrown
+    requires len >= 0
+    ensures 0 <= result.from && result.from <= len
+{
+    let from = vm.relative(arg(args, 0), len, 0)?
+    let to = vm.relative(arg(args, 1), len, len)?
+    Range { from, to: max(from, to) }
+}
+
+fn array_buffer_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    slice_of(mut vm, this, args, OWN)?
+}
+
+fn shared_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    slice_of(mut vm, this, args, COMMON)?
+}
+
+fn slice_of(mut vm: Vm, this: Value, args: [Value], kind: u8) -> Value
+    fails Thrown
+{
+    let b = this_buffer(mut vm, this, kind, "slice")?
+    require_attached(mut vm, b)?
+    let part = range_of(mut vm, args, b.count())?
+    let n = part.to - part.from
+    let standard = if kind == OWN {
+        vm.ctors.array_buffer
+    } else {
+        vm.ctors.shared_array_buffer
+    }
+    let ctor = species_constructor(mut vm, Gc.at(this.bits), standard)?
+    let to = if ctor.bits == standard.bits && kind == OWN {
+        let proto = vm.protos.array_buffer
+        buffer_new(mut vm, proto, n, -1, part.to > b.count())?
+    } else {
+        let v = construct(mut vm, ctor, ctor, [Value.long(n)])?
+        let to = this_buffer(mut vm, v, kind, "slice")?
+        require_attached(mut vm, to)?
+        require_mutable(mut vm, to)?
+        if to == b || (kind == COMMON && to.shared == b.shared) {
+            fail type_error(mut vm, "ArrayBuffer subclass returned this from species constructor")
+        }
+        if to.count() < n {
+            fail type_error(mut vm, "Species constructor returned a too small ArrayBuffer")
+        }
+        to
+    }
+    require_attached(mut vm, b)?
+    let kept = min(n, b.count() - part.from)
+    if kept > 0 { move_bytes(to.data, b.data +% part.from as u64, kept as usize) }
+    to.value()
+}
+
+fn slice_to_immutable(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let b = this_buffer(mut vm, this, OWN, "sliceToImmutable")?
+    require_attached(mut vm, b)?
+    let part = range_of(mut vm, args, b.count())?
+    require_attached(mut vm, b)?
+    if b.count() < part.to {
+        fail range_error(mut vm, "ArrayBuffer was resized during sliceToImmutable")
+    }
+    let proto = vm.protos.array_buffer
+    let to = buffer_new(mut vm, proto, part.to - part.from, -1, false)?
+    move_bytes(to.data, b.data +% part.from as u64, (part.to - part.from) as usize)
+    to.now().marks |= IMMUTABLE
+    to.value()
+}
+
+const AS_BEFORE: usize = 0
+const AS_FIXED: usize = 1
+const AS_IMMUTABLE: usize = 2
+
+fn transfer<const HOW: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    transferred(mut vm, this, arg(args, 0), HOW)?
+}
+
+fn transferred(mut vm: Vm, this: Value, wanted: Value, how: usize) -> Value
+    fails Thrown
+{
+    let names = ["transfer", "transferToFixedLength", "transferToImmutable"]
+    let b = this_buffer(mut vm, this, OWN, names[min(how, 2)])?
+    let len = if wanted == UNDEFINED { b.count() } else { vm.to_index(wanted)? }
+    require_attached(mut vm, b)?
+    require_mutable(mut vm, b)?
+    let most = b.most as i64
+    let keeps = how == AS_BEFORE && b.is(RESIZABLE)
+    if len > MOST_BYTES || (keeps && len > most) { fail no_room(mut vm) }
+    let cap = b.cap as i64
+    let to = if len <= cap && len >= cap / 2 {
+        buffer_steal(mut vm, b, len)?
+    } else {
+        let proto = vm.protos.array_buffer
+        let to = buffer_new(mut vm, proto, len)?
+        move_bytes(to.data, b.data, min(len, b.count()) as usize)
+        to
+    }
+    if keeps {
+        to.now().most = most as u32
+        to.now().marks |= RESIZABLE
+    }
+    if how == AS_IMMUTABLE { to.now().marks |= IMMUTABLE }
+    buffer_detach(vm, b)
+    to.value()
+}
+
+fn no_view(mut vm: Vm) -> Thrown {
+    type_error(mut vm, "Cannot construct a DataView on a detached ArrayBuffer")
+}
+
+fn bad_start(mut vm: Vm, offset: i64) -> Thrown {
+    range_error(mut vm, "Start offset % is outside the bounds of the buffer", Value.long(offset))
 }
 
 pub fn data_view_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let v = arg(args, 0)
+    if v.kind() != OWN && v.kind() != COMMON {
+        fail type_error(mut vm, "First argument to DataView constructor must be an ArrayBuffer")
+    }
+    let b: Gc<ArrayBuffer> = Gc.at(v.bits)
+    let offset = vm.to_index(arg(args, 1))?
+    buffer_sync(mut vm, b)
+    if b.is(DETACHED) { fail no_view(mut vm) }
+    if offset > b.count() { fail bad_start(mut vm, offset) }
+    var n = -1i64
+    let limit = b.count()
+    if arg(args, 2) != UNDEFINED {
+        n = vm.to_index(arg(args, 2))?
+        if offset + n > limit {
+            fail range_error(mut vm, "Invalid DataView length %", Value.long(n))
+        }
+    }
+    let fallback = vm.protos.data_view
+    let proto = proto_from(mut vm, this, fallback)?
+    buffer_sync(mut vm, b)
+    if b.is(DETACHED) { fail no_view(mut vm) }
+    if offset + max(n, 0) > b.count() { fail bad_start(mut vm, offset) }
+    if n < 0 && !b.is(RESIZABLE) { n = b.count() - offset }
+    data_view(mut vm, b, offset, n, proto)?.value()
+}
+
+@inline
+fn this_view(mut vm: Vm, this: Value) -> Gc<TypedArray>
+    fails Thrown
+{
+    if this.of_kind<TypedArray>(VIEW) is Some(view) { return view }
+    fail type_error(mut vm, "this is not a DataView")
+}
+
+fn view_buffer(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value { bits: this_view(mut vm, this)?.holder.bits }
+}
+
+fn view_byte_length(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = this_view(mut vm, this)?
+    typed_sync(mut vm, view)
+    Value.long(view.count())
+}
+
+fn view_byte_offset(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = this_view(mut vm, this)?
+    typed_sync(mut vm, view)
+    Value.long(if view.is(OUTSIDE) { 0 } else { view.offset as i64 })
+}
+
+const I8: usize = INT8 as usize
+const U8: usize = UINT8 as usize
+const I16: usize = INT16 as usize
+const U16: usize = UINT16 as usize
+const I32: usize = INT32 as usize
+const U32: usize = UINT32 as usize
+const F16: usize = FLOAT16 as usize
+const F32: usize = FLOAT32 as usize
+const F64: usize = FLOAT64 as usize
+const I64: usize = BIGINT64 as usize
+const U64: usize = BIGUINT64 as usize
+
+fn view_get<const E: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    view_read(mut vm, this, args, E as u8)?
+}
+
+fn view_set<const E: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    view_write(mut vm, this, args, E as u8)?
+}
+
+@inline
+fn place_in(mut vm: Vm, view: Gc<TypedArray>, at: i64, size: i64) -> u64
+    fails Thrown
+{
+    if view.is(TRACKING | OUTSIDE) { require_inside(mut vm, view)? }
+    if at + size > view.count() {
+        fail range_error(mut vm, "Offset is outside the bounds of the DataView")
+    }
+    view.data +% at as u64
+}
+
+fn turned(x: u64, shift: u32) -> u64 {
+    u64.from_be_bytes(x.to_le_bytes()) >> (64 - (8 << shift % 4) as u32 % 65)
+}
+
+fn view_read(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Value
+    fails Thrown
+{
+    let view = this_view(mut vm, this)?
+    let at = vm.to_index(arg(args, 0))?
+    let shift = shift_of(elem)
+    let size = 1i64 << shift
+    let place = place_in(mut vm, view, at, size)?
+    var x = [0u64]
+    move_bytes(place_of(x), place, size as usize)
+    if shift > 0 && !arg(args, 1).truthy() { x[0] = turned(x[0], shift) }
+    load_element(mut vm, place_of(x), elem)?
+}
+
+fn view_write(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Value
+    fails Thrown
+{
+    let view = this_view(mut vm, this)?
+    if view.is_immutable() { fail no_change(mut vm) }
+    let at = vm.to_index(arg(args, 0))?
+    let ready = convert(mut vm, elem, arg(args, 1))?
+    let shift = shift_of(elem)
+    let size = 1i64 << shift
+    let place = place_in(mut vm, view, at, size)?
+    var x = [0u64]
+    store_ready(place_of(x), elem, ready)
+    if shift > 0 && !arg(args, 2).truthy() { x[0] = turned(x[0], shift) }
+    move_bytes(place, place_of(x), size as usize)
+    UNDEFINED
 }
