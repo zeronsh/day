@@ -125,7 +125,7 @@ fn known(iter: Value, next: Value) -> Value {
     if iter.of_kind<Object>(GENERATOR) is Some(_) && is_quick(next, quick.GENERATOR_NEXT) {
         return Value.int(GENERATED)
     }
-    next
+    if next.is_int() { Value.double(next.to_int() as f64) } else { next }
 }
 
 fn known_open(it: Iterate) -> Iterate {
@@ -300,23 +300,32 @@ fn list_open(mut vm: Vm, list: Gc<Object>, n: usize) -> bool
     true
 }
 
+@noinline
+fn array_extend_slow(mut vm: Vm, list: Gc<Object>, from: Regs, n: u32)
+    fails Thrown
+{
+    for j in 0..n as u64 {
+        let v = from.pick(j)
+        vm.array_push(list, if v == EMPTY { UNDEFINED } else { v })?
+    }
+}
+
 pub fn array_extend(mut vm: Vm, list: Gc<Object>, from: Regs, n: u32)
     fails Thrown
 {
+    if n == 0 { return }
     if !list_open(mut vm, list, n as usize)? {
-        for j in 0..n as u64 {
-            let v = from.pick(j)
-            vm.array_push(list, if v == EMPTY { UNDEFINED } else { v })?
-        }
-        return
+        return array_extend_slow(mut vm, list, from, n)?
     }
     let held = list.extent().len
     let to = Regs { at: list.element(held).at }
-    for j in 0..n as u64 {
+    var j = 0u64
+    while j < n as u64 {
         let v = from.pick(j)
         to.put(j, if v == EMPTY { UNDEFINED } else { v })
+        j += 1
     }
-    if n != 0 { list.extent().now().len = held + n }
+    list.extent().now().len = held + n
     barrier_cell(mut vm, list.cell())
 }
 
@@ -410,10 +419,12 @@ pub fn iterate_append(mut vm: Vm, list: Gc<Object>, from: Iterate)
 pub fn array_spread(mut vm: Vm, list: Gc<Object>, v: Value)
     fails Thrown
 {
-    if is_plain_array(mut vm, v)? || !append_directly(mut vm, list, v)? {
-        let it = iterate_open(mut vm, v)?
-        iterate_append(mut vm, list, it)?
+    if is_plain_array(mut vm, v)? {
+        return iterate_append(mut vm, list, Iterate { iterator: v, next: EMPTY })?
     }
+    if append_directly(mut vm, list, v)? { return }
+    let it = iterate_open(mut vm, v)?
+    iterate_append(mut vm, list, it)?
 }
 
 @inline

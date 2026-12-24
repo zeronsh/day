@@ -22,6 +22,7 @@ use value.{EMPTY, FALSE, UNDEFINED, Value}
 use vm.Vm
 
 const LOOPS: u8 = 0
+const HOW: u64 = 0xff00
 const SKIPS: u8 = 2
 
 const ASYNC: u8 = 1
@@ -71,15 +72,14 @@ pub fn op_iter_next() {
     let s = r.above(i.b() as u64)
     if s.get(1) != EMPTY { jump! { op_iterate_other } }
     let o: Gc<Object> = Gc.at(s.get(0).bits)
-    let at = s.get(2).bits
-    if unlikely(o.has(SLOW_ELEMENTS) || at as u32 >= o.extent().len) {
-        jump! { op_iter_next_slow }
-    }
-    let v = o.element(at as u32).get()
+    if unlikely(o.has(SLOW_ELEMENTS)) { jump! { op_iter_next_slow } }
+    let at = s.get(2).bits as u32
+    if unlikely(at >= o.extent().len) { jump! { op_iter_next_slow } }
+    let v = o.element(at).get()
     if unlikely(v == EMPTY) { jump! { op_iter_next_slow } }
-    s.put(2, Value { bits: t | (at as u32 +% 1) as u64 })
     r.set(i.a(), v)
-    if i.x() != LOOPS { go! {} }
+    s.put(2, Value { bits: t | (at +% 1) as u64 })
+    if i.bits & HOW != 0 { go! {} }
     let pc = pc.jump(i.far_c())
     go! {}
 }
@@ -139,7 +139,7 @@ fn op_iterate_other() {
     if v == DONE { jump! { op_iter_next_slow } }
     it.now().index = at as i64 +% 1
     r.set(i.a(), v)
-    if i.x() != LOOPS { go! {} }
+    if i.bits & HOW != 0 { go! {} }
     let pc = pc.jump(i.far_c())
     go! {}
 }
@@ -178,7 +178,7 @@ pub fn op_iter_result() {
         let seen = vm.iteration.results[shape as usize % 4]
         if likely(seen as u32 == shape && Slot { at: v.bits +% (seen >> 48) }.get() == FALSE) {
             r.set(i.a(), Slot { at: v.bits +% (seen >> 32 & 0xffff) }.get())
-            if i.x() != LOOPS { go! {} }
+            if i.bits & HOW != 0 { go! {} }
             let pc = pc.jump(i.far_c())
             go! {}
         }
