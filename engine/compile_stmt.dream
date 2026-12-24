@@ -765,14 +765,11 @@ impl Compiler {
     fn open_disposal(mut self, body: List) -> Disposal?
         needs Alloc
     {
-        var (found, waits) = (false, false)
-        for i in 0..self.r.tree.count(body) {
-            if self.what(self.r.tree.item(body, i)) is Var { kind, .. } {
-                if kind == Using || kind == AwaitUsing { found = true }
-                if kind == AwaitUsing { waits = true }
-            }
+        if !self.r.tree.disposes(body) { return None }
+        var waits = false
+        for x in self.r.tree.items(body) {
+            if self.what(x) is Var { kind: AwaitUsing, .. } { waits = true }
         }
-        if !found { return None }
         Some(self.begin_disposal(waits))
     }
 

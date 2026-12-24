@@ -283,6 +283,15 @@ pub struct Resolver {
     pub again: bool = false
 }
 
+impl Tree {
+    pub fn disposes(self, body: List) -> bool {
+        for x in self.items(body) {
+            if self.what(x) is Var { kind: Using | AwaitUsing, .. } { return true }
+        }
+        false
+    }
+}
+
 impl Resolver {
     pub fn new(move tree: Tree, stack: usize) -> Resolver
         needs Alloc
@@ -1394,8 +1403,11 @@ impl Resolver {
     {
         let saved = self.env
         if self.declares(scope) {
+            let disposes = self.tree.disposes(body)
+            let old = if disposes { self.region_push() } else { RegionId {} }
             let e = self.enter(scope)
             self.walk_body(e, body, false)
+            if disposes { self.region_pop(old) }
         } else {
             for i in 0..self.tree.count(body) { self.walk_stmt(self.tree.item(body, i)) }
         }

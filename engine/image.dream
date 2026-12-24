@@ -1,3 +1,4 @@
+use verify.flaw_of
 use module_scan.ExportKind
 use texts.hash_units
 use module_scan.ExportKind
@@ -132,8 +133,9 @@ impl Reader {
     fn extent(mut self) -> Extent
         fails Damage
     {
-        let len = self.text()?.len
-        Extent { from: (self.at - len) as u32, len: len as u32 }
+        let n = self.long()?
+        let from = self.at
+        Extent { from: from as u32, len: self.part(n)?.len as u32 }
     }
     fn name(mut self, image: Image) -> u32
         fails Damage
@@ -214,6 +216,7 @@ pub struct Image {
     lines: u32
     line_count: u32
     module: u32
+    trusted: bool
     invariant bytes.len >= HEADER + TAIL && bytes.len <= 0x7fff_ffff
 }
 
@@ -249,6 +252,7 @@ pub fn open(bytes: [u8], trusted: bool) -> Image
         lines: bytes.read(36)
         line_count: bytes.read(40)
         module: bytes.read(44)
+        trusted
     }
 }
 
@@ -402,6 +406,7 @@ impl Image {
             unit.functions[f as usize].constants = read.constants
             unit.functions[f as usize].inner = read.inner
             unit.functions[f as usize].handlers = read.handlers
+            if !self.trusted && flaw_of(unit, unit.functions[f as usize]) != None { fail Damaged }
         }
     }
     fn read_constant(self, mut r: Reader, mut unit: Unit) -> Constant

@@ -1,3 +1,5 @@
+use texts.hash_units
+use verify.flaw_of
 use disasm.disasm
 use image.open
 use compiler.generate
@@ -5,6 +7,21 @@ use image_write.{Keep, write}
 use parser.{Goal, Options, parse}
 use resolve.{EnvId, Resolver, World}
 use unit.Unit
+
+fn check(bytes: [u8]) -> String
+    needs Alloc
+{
+    let image = open(bytes, false) else { return "not an image" }
+    var unit = Unit {}
+    if image.is_module() { image.read_module(mut unit) else { return "module" } }
+    image.read_root(mut unit) else { return "root" }
+    var i = 0usize
+    while i < min(unit.functions.len, 20000) {
+        image.read_body(i as u32, mut unit) else { return "body {i}" }
+        i += 1
+    }
+    "sound"
+}
 
 struct Fresh {}
 
@@ -58,7 +75,7 @@ fn main(args: [str])
         Out.println(text)
         return
     }
-    if first != "list" {
+    if first != "list" && first != "damage" {
         var (module, keep, path) = (false, Keep.Source, "")
         for a in args[1..] {
             match a {
@@ -73,6 +90,39 @@ fn main(args: [str])
             e => return Out.println("refused {e}")
         }
         Out.write(image)
+        return
+    }
+    if first == "damage" {
+        let list = Fs.read_text(args.at(2) else { "" })?
+        let tries = (args.at(4) else { "20" }).to_usize() else { 20 }
+        var rounds = 0
+        var refused = 0
+        var state = 0x9e37_79b9_7f4a_7c15u64
+        for line in list.lines() {
+            provide Alloc = Arena(1.mib())
+            let Some((number, _)) = line.split_once(' ') else { continue }
+            var bytes = load("{args[3]}/{number}") else { continue }
+            if bytes.len < 80 || bytes.len > 60000 { continue }
+            for _ in 0..tries {
+                provide Alloc = Arena(1.mib())
+                var damaged = bytes.clone()
+                for _ in 0..1 + (state >> 60) as usize {
+                    state = state *% 0x5851_f42d_4c95_7f2d +% 0x1405_7b7e_f767_814f
+                    let at = 16 + (state >> 24) as usize % (bytes.len - 16)
+                    damaged[at] = match state >> 62 {
+                        0 => (state >> 8) as u8
+                        1 => damaged[at] ^ 1u8 << (state >> 10) as u32 % 8
+                        2 => damaged[at] +% 1
+                        _ => damaged[at] -% 1
+                    }
+                }
+                let sum = hash_units(damaged[16..])
+                damaged[..].write(12, sum)
+                rounds += 1
+                if check(damaged) != "sound" { refused += 1 }
+            }
+        }
+        Out.println("rounds {rounds} refused {refused}")
         return
     }
     let folder = args.at(3) else { "." }
@@ -95,6 +145,8 @@ fn main(args: [str])
                 continue
             }
         }
+        let read = check(image)
+        if read != "sound" { Out.println("unsound {mode} {path}: {read}") }
         if image == expected {
             same += 1
         } else {

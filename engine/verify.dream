@@ -1,0 +1,752 @@
+use bytecode.{
+    FRAME_SLOTS, Ins, MAX_REGS, MAY_BE_EMPTY, OBJECT_CAP_HINT, Op, Operand, SHAPES, TDZ_NAMED,
+    THIS_SLOT
+}
+use compile_expr.{ELEM_KEEPS_KEY, ELEM_KEPT_KEY, SUPER_FIXED_BASE, SUPER_TAKE_BASE}
+use compile_func.{ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, KEPT_ROOM}
+use compiler.CHECK_UNBOUND_THIS
+use peephole.fused_op
+use resolve.EnvKind
+use unit.{
+    ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL_FIELD_INIT, EVAL_SUPER_CALL, EvalScope, Function,
+    GENERATOR, HOLE, Handler, Kind, NONE, Unit, Upvalue
+}
+
+type Held = u16
+
+const NOTHING: Held = 0
+const VALUE: Held = 1
+const MAYBE: Held = 2
+const STRING: Held = 3
+const FRESH_ARRAY: Held = 4
+const BOX: Held = 5
+const ITERATOR: Held = 6
+const KEYS: Held = 8
+const USING: Held = 9
+const CONSTRUCTED: Held = 11
+const ARGUMENTS: Held = 12
+const STRING_OR_INT: Held = 13
+const KEPT: Held = 16
+
+const AT_ENTRY: usize = 0
+const STARTED: usize = 1
+const CAUGHT: usize = 2
+const PSEUDO: usize = 3
+
+const WORK: usize = 0x1000_0000
+
+const NO_BLOCK: u32 = 0xffff_ffff
+const WITHIN: u32 = 0xffff_fffe
+const LEADS: u32 = 0xffff_fffd
+
+const LAST_ERROR_KIND: usize = 3
+const LAST_METHOD_KIND: u32 = 3
+const ENV_WITH: u8 = EnvKind.With as u8
+const ENV_EVAL_VARS: u8 = EnvKind.EvalVars as u8
+
+@derive(Eq, Debug)
+pub enum Flaw {
+    None, RegisterOutOfRange, KeptArgumentOverwritten, WrongState, MaybeEmpty, ReadBeforeWritten,
+    NotAValue, WrongUpvalue, ConstantOutOfRange, WrongConstant, FunctionOutOfRange,
+    ConstructorResultUnused, ArgumentsAfterCode, ExtraArguments, EvalLacksVariable,
+    EvalWithoutPlace, NotAPrimitive, NotAStep, NotATable, TooLarge, UnknownKind,
+    ResumedKeepsArguments, ArgumentsWithoutCall, NotDerived, FrameOutOfRange, WrongReturn,
+    NothingThrown, NotAGenerator, UnexpectedInstruction, JumpNowhere, ParametersOutOfRange, CutOff,
+    FallsOff, FusedWrongly, HandlerOutOfRange, TooComplex
+}
+
+struct Block {
+    start: usize
+    handler: u32 = NONE
+    reached: bool = false
+    queued: bool = false
+}
+
+struct Verifier {
+    unit: view Unit
+    code: [Ins]
+    constants: [Constant]
+    inner: [u32]
+    upvalues: [Upvalue]
+    handlers: [Handler]
+    flags: u16
+    parameters: usize
+    registers: usize
+    live: usize = 0
+    kept_to: usize = 0
+    keeps: bool = false
+    flaw: Flaw = None
+    state: Vec<Held>
+    thrown: Vec<Held>
+    block_at: Vec<u32>
+    blocks: Vec<Block> = []
+    states: Vec<Held> = []
+    waiting: usize = 0
+    invariant registers <= MAX_REGS && parameters < registers
+    invariant state.len == registers + PSEUDO && thrown.len == registers + PSEUDO
+}
+
+fn merge(a: Held, b: Held) -> Held {
+    if a == b { return a }
+    if max(a, b) > FRESH_ARRAY || min(a, b) == NOTHING { return NOTHING }
+    if a == MAYBE || b == MAYBE { MAYBE } else { VALUE }
+}
+
+fn plain(op: Op) -> Op {
+    match op {
+        MovGetProp | MovCall | MovCallThis => Mov
+        IncJLt | IncJLe | IncJLtI | IncJLeI | IncJLtK | IncJLeK | IncLengthJLt => Inc
+        MulAdd => Mul
+        _ => op
+    }
+}
+
+fn list_of(unit: Unit, constants: [Constant], i: usize, kind: Kind) -> [u32] from unit {
+    if constants.at(i) is Some(c) && c.kind() == kind { unit.list(c) } else { [] }
+}
+
+struct Way {
+    offset: i64 = 0
+    jumps: bool = false
+    falls: bool = true
+}
+
+fn way_of(i: Ins) -> Way {
+    match plain(i.op() else { Nop }) {
+        Jmp => return Way { offset: i.bc() as i64, jumps: true, falls: false }
+        IterNext | Yield => return Way { offset: i.sc() as i64, jumps: i.x() == 0 }
+        Return | ReturnUndef | CtorReturn | GenReturn | Throw | ThrowErr => {
+            return Way { falls: false }
+        }
+        _ => {}
+    }
+    let shape = SHAPES[min(i.op_byte() as usize, SHAPES.len - 1)]
+    if shape.wide {
+        Way { offset: i.bc() as i64, jumps: shape.b == Jump }
+    } else {
+        Way { offset: i.sc() as i64, jumps: shape.c == Jump }
+    }
+}
+
+@inline
+fn words_of(i: Ins) -> usize
+    ensures result >= 1 && result <= 256
+{
+    1 + SHAPES[min(i.op_byte() as usize, SHAPES.len - 1)].words as usize
+}
+
+fn is_value(kind: Kind) -> bool {
+    match kind {
+        Primitive | Int | Double | Atom | String | BigInt => true
+        _ => false
+    }
+}
+
+impl Verifier {
+    @cold
+    fn broken(mut self, flaw: Flaw) { if self.flaw == None { self.flaw = flaw } }
+
+    fn def(mut self, r: usize, h: Held = VALUE) {
+        if r == 0 || r >= self.registers { return self.broken(RegisterOutOfRange) }
+        if r <= self.kept_to { return self.broken(KeptArgumentOverwritten) }
+        self.state[r] = h
+        if r < self.live { self.thrown[r] = merge(self.thrown[r], h) }
+        if self.keeps { self.forget(r) }
+    }
+    @noinline
+    fn forget(mut self, r: usize)
+        requires r <= 0xffff_ffff
+    {
+        for j in 0..self.registers {
+            if self.state[j] as usize == KEPT as usize + r {
+                self.state[j] = NOTHING
+                if j < self.live { self.thrown[j] = NOTHING }
+            }
+        }
+    }
+    @inline
+    fn put(mut self, r: usize, h: Held) { if r < self.state.len { self.state[r] = h } }
+    fn expect(mut self, r: usize, h: Held) {
+        if r >= self.registers { return self.broken(RegisterOutOfRange) }
+        if self.state[r] != h { self.broken(WrongState) }
+    }
+    fn use(mut self, r: usize, empty: bool = false) {
+        if r >= self.registers { return self.broken(RegisterOutOfRange) }
+        match self.state[r] {
+            VALUE | STRING => {}
+            FRESH_ARRAY => self.def(r)
+            MAYBE => if !empty { self.broken(MaybeEmpty) }
+            NOTHING => self.broken(ReadBeforeWritten)
+            _ => self.broken(NotAValue)
+        }
+    }
+    fn use_range(mut self, from: usize, n: usize, empty: bool = false) {
+        if n > self.registers || from > self.registers { return self.broken(RegisterOutOfRange) }
+        for r in from..from + n { self.use(r, empty) }
+    }
+    fn triple(mut self, r: usize, head: Held)
+        requires head < 100 && r <= 0xffff_ffff
+    {
+        self.expect(r, head)
+        self.expect(r + 1, head + 1)
+        self.expect(r + 2, head + 1)
+    }
+    fn def_triple(mut self, r: usize, head: Held)
+        requires head < 100 && r <= 0xffff_ffff
+    {
+        self.def(r, head)
+        self.def(r + 1, head + 1)
+        self.def(r + 2, head + 1)
+    }
+    fn upvalue(mut self, i: usize, boxed: bool) {
+        if self.upvalues.at(i) is Some(u) && u.boxed() == boxed { return }
+        self.broken(WrongUpvalue)
+    }
+    fn constant(mut self, i: usize, allowed: fn(Kind) -> bool) -> Constant {
+        let Some(c) = self.constants.at(i) else { self.broken(ConstantOutOfRange); return HOLE }
+        if !allowed(c.kind()) { self.broken(WrongConstant); return HOLE }
+        c
+    }
+    fn closure(mut self, i: usize) {
+        let Some(at) = self.inner.at(i) else { return self.broken(FunctionOutOfRange) }
+        let Some(f) = self.unit.functions.at(at as usize) else {
+            return self.broken(FunctionOutOfRange)
+        }
+        for u in self.unit.upvalues_of(f) {
+            let at = u.index as usize
+            if !u.from_register {
+                self.upvalue(at, u.boxed())
+            } else if u.boxed() {
+                self.expect(at, BOX)
+            } else {
+                self.use(at)
+            }
+        }
+    }
+    fn constructed(mut self, next: usize, a: u16, b: u16) {
+        self.def(b as usize + THIS_SLOT, CONSTRUCTED)
+        if self.code.at(next) is Some(i) && i.bits == Ins.of(NewResult, a, b).bits { return }
+        self.broken(ConstructorResultUnused)
+    }
+    fn arguments_intact(mut self) {
+        if self.state[self.registers + AT_ENTRY] == NOTHING { self.broken(ArgumentsAfterCode) }
+        self.use_range(1, self.parameters)
+        for r in 1 + self.parameters..self.registers {
+            if self.state.at(r) is Some(k) && k != NOTHING { self.broken(ExtraArguments) }
+        }
+    }
+    fn eval_sees(mut self, s: EvalScope) {
+        let calls_super = s.modes & EVAL_SUPER_CALL != 0
+        let in_field = s.modes & EVAL_FIELD_INIT != 0
+        var sound = s.this != NONE
+        if s.arguments == NONE {
+            sound = sound && !calls_super
+        } else {
+            sound = sound && s.callee != NONE && (s.new_target != NONE || in_field)
+        }
+        for e in s.envs {
+            if (e.kind == ENV_WITH || e.kind == ENV_EVAL_VARS) != (e.object != NONE) {
+                sound = false
+            }
+        }
+        for p in s.privates { if p.key == NONE { sound = false } }
+        if !sound { self.broken(EvalLacksVariable) }
+        for e in s.entries {
+            let at = e.index as usize
+            match e.place {
+                Nowhere => self.broken(EvalWithoutPlace)
+                Register => if e.boxed { self.expect(at, BOX) } else { self.use(at, e.early) }
+                Upvalue => self.upvalue(at, e.boxed)
+                Constant => {
+                    self.constant(at, |k| k == Module)
+                    if !e.boxed { self.broken(EvalWithoutPlace) }
+                }
+            }
+        }
+    }
+    fn operand(mut self, kind: Operand, op: Op, x: u32, n: usize) {
+        match kind {
+            Input => self.use(n)
+            Maybe => self.use(n, true)
+            Boxed => self.expect(n, BOX)
+            Const => { self.constant(n, is_value) }
+            Number => {
+                if op == ScaleK {
+                    self.constant(n, |k| k == Double)
+                } else {
+                    self.constant(n, |k| k == Int || k == Double)
+                }
+            }
+            Name => { self.constant(n, |k| k == Atom) }
+            Text => { self.constant(n, |k| k == Atom || k == String) }
+            Label => if x & TDZ_NAMED as u32 != 0 || op == CheckTDZ { self.constant(n, is_value) }
+            Pair => {
+                self.constant(n, |k| k == Module)
+                self.constant(n +% 1, |k| k == ModuleName)
+            }
+            Up_Box => self.upvalue(n, true)
+            Up_Value => self.upvalue(n, false)
+            _ => {}
+        }
+    }
+    fn call(mut self, next: usize, op: Op, x: u32, i: Ins) {
+        let (a, b, c) = (i.a() as usize, i.b() as usize, i.c() as usize)
+        let is_eval = op == CallEval
+        let spread =
+            op == CallSpread || op == NewSpread || op == SuperCallSpread || is_eval && x & 1 != 0
+        self.use(b)
+        if op == CallThis ||
+            op == CallSpread ||
+            op == SuperCall ||
+            op == SuperCallSpread ||
+            is_eval && x & 2 != 0
+        {
+            self.use(b + THIS_SLOT)
+        }
+        if spread {
+            self.expect(b + FRAME_SLOTS, FRESH_ARRAY)
+        } else {
+            self.use_range(b + FRAME_SLOTS, c)
+        }
+        if is_eval {
+            let second = self.code.at(next) else { Ins { bits: 0 } }
+            let scope = self.constant(second.bc() as u32 as usize, |k| k == EvalScope)
+            if self.unit.scopes.at(scope.index() as usize) is Some(s) { self.eval_sees(s) }
+        }
+        if b <= self.kept_to || b + THIS_SLOT >= self.registers {
+            return self.broken(FrameOutOfRange)
+        }
+        for r in b..self.registers {
+            self.state[r] = NOTHING
+            if r < self.live { self.thrown[r] = NOTHING }
+        }
+        if self.keeps {
+            for r in 1..b {
+                if self.state.at(r) is Some(k) && k as usize >= KEPT as usize + b {
+                    self.def(r, NOTHING)
+                }
+            }
+        }
+        self.def(a)
+        if op == New || op == NewSpread || op == SuperCall || op == SuperCallSpread {
+            self.constructed(next +% 1, i.a(), i.b())
+        }
+    }
+    fn create_arguments(mut self, next: usize, x: u32, a: usize, b: usize, fresh: bool) -> Held {
+        if x == ARGS_COUNT {
+            if !fresh { self.broken(ArgumentsAfterCode) }
+            return VALUE
+        }
+        if x == ARGS_PASS {
+            self.expect(b, ARGUMENTS)
+            let frame = a -| (FRAME_SLOTS + 1)
+            self.use(frame)
+            let call = self.code.at(next) else { Ins { bits: 0 } }
+            let follows = plain(call.op() else { Nop }) == CallThis &&
+                call.b() as usize == frame &&
+                call.c() == 2
+            if !follows || a <= FRAME_SLOTS { self.broken(ArgumentsWithoutCall) }
+            return VALUE
+        }
+        self.arguments_intact()
+        if x == ARGS_KEEP {
+            if self.flags & (GENERATOR | ASYNC) != 0 { self.broken(ResumedKeepsArguments) }
+            return ARGUMENTS
+        }
+        if x == ARGS_MAPPED { for r in 1..1 + self.parameters { self.def(r, BOX) } }
+        VALUE
+    }
+    fn step(mut self, i: Ins, next: usize) {
+        let op = plain(i.op() else { Nop })
+        let shape = SHAPES[op as usize]
+        let (x, a, c) = (i.x() as u32, i.a() as usize, i.c() as usize)
+        let b = if shape.wide { i.bc() as u32 as usize } else { i.b() as usize }
+        self.operand(shape.a, op, x, a)
+        self.operand(shape.b, op, x, b)
+        if !shape.wide { self.operand(shape.c, op, x, c) }
+        let (entry, caught) = (self.registers + AT_ENTRY, self.registers + CAUGHT)
+        let started = self.registers + STARTED
+        let fresh = self.state[entry] != NOTHING
+        let thrown = self.state[caught] != NOTHING
+        let runs = self.state[started] != NOTHING
+        if op != LoadPrim && op != NewBox { self.state[caught] = NOTHING }
+        let generator = self.flags & GENERATOR != 0
+        let is_async = self.flags & ASYNC != 0
+        var result = VALUE
+        match op {
+            Nop | Jmp | JIterPristine | ArraySpread => {
+                if op == ArraySpread { self.expect(a, FRESH_ARRAY) }
+            }
+            Mov => if b < self.registers { self.def(a, self.state[b]) }
+            LoadPrim => match b {
+                2 | 6 | 7 | 10 => self.def(a)
+                0 => self.def(a, MAYBE)
+                _ => self.broken(NotAPrimitive)
+            }
+            ThisSloppy => self.use(0)
+            NewBox => self.def(a, BOX)
+            GetBox | GetUp => self.def(a, if x & MAY_BE_EMPTY as u32 != 0 { MAYBE } else { VALUE })
+            CheckTDZ => { self.use(a, true); self.def(a) }
+            NewTarget => if !fresh { self.broken(ArgumentsAfterCode) }
+            Concat => {
+                for r in b..b + c {
+                    if r >= self.registers || self.state[r] != STRING_OR_INT {
+                        self.expect(r, STRING)
+                    }
+                }
+                result = STRING
+            }
+            ToStr => result = STRING_OR_INT
+            PostStep => {
+                if a == c || x != 1 && x != 255 { return self.broken(NotAStep) }
+                self.def(a)
+                self.def(c)
+            }
+            LoadK => if self.constants.at(b) is Some(k) && k.is_text() { result = STRING }
+            NewArray => { self.use_range(b, c, true); self.def(a, FRESH_ARRAY) }
+            NewArrayK => {
+                for j in b..b + c { self.constant(j, |k| k == Hole || is_value(k)) }
+                self.def(a, FRESH_ARRAY)
+            }
+            ArrayPush => { self.expect(a, FRESH_ARRAY); self.use_range(b, c, true) }
+            Switch => {
+                let table = list_of(self.unit, self.constants, b, JumpTable)
+                if x > 1 || table.len < 1 + x as usize { self.broken(NotATable) }
+            }
+            DeclGlobals => { self.constant(b, |k| k == Globals) }
+            NewRegExp => { self.constant(b, |k| k == RegExp) }
+            TemplateObj => {
+                self.constant(b, |k| k == TemplateSite);
+                if list_of(self.unit, self.constants, b, TemplateSite) is [n, first] {
+                    if n as usize > self.constants.len { return self.broken(ConstantOutOfRange) }
+                    for j in 0..n as usize * 2 {
+                        self.constant(
+                            first as usize + j,
+                            |k| k == Primitive || k == Atom || k == String
+                        )
+                    }
+                }
+            }
+            NewObjectLit => {
+                self.constant(c, |k| k == ObjectTemplate)
+                let n = list_of(self.unit, self.constants, c, ObjectTemplate).len
+                self.use_range(b, n)
+            }
+            NewObject => if b > OBJECT_CAP_HINT as usize { self.broken(TooLarge) }
+            GetElem => if x & ELEM_KEEPS_KEY != 0 {
+                self.def(a)
+                self.keeps = true
+                self.def(a + 1, if a != c { KEPT +% c as u16 } else { NOTHING })
+            }
+            SetElem => if x & ELEM_KEPT_KEY != 0 { self.expect(c + 1, KEPT +% b as u16) }
+            GetSuper => {
+                if x & SUPER_TAKE_BASE != 0 {
+                    result = MAYBE
+                } else {
+                    self.use(b)
+                    self.use(c)
+                    if x & SUPER_FIXED_BASE != 0 { self.use(b + 1, true); self.def(b) }
+                }
+                self.def(a, result)
+            }
+            SetSuper => if x & SUPER_FIXED_BASE != 0 { self.use(a + 1, true) }
+            SetFnName => if x > LAST_METHOD_KIND { self.broken(UnknownKind) }
+            CopyProps => self.def(a)
+            RestProps => self.use_range(a + 1, c)
+            Closure => self.closure(b)
+            NewClass => {
+                if x & 1 != 0 { self.use(a) }
+                self.closure(c)
+                self.def(a)
+                self.def(a + 1)
+            }
+            CreateArgs => result = self.create_arguments(next, x, a, b, fresh)
+            CreateRest => if x != 0 { self.use(c) } else { self.arguments_intact() }
+            SuperForward => {
+                self.arguments_intact()
+                if self.flags & DERIVED == 0 { self.broken(NotDerived) }
+                self.def(a)
+                self.constructed(next, i.a(), i.a())
+            }
+            Call | CallThis | CallSpread | New | NewSpread | SuperCall | SuperCallSpread |
+                CallEval => {
+                    self.call(next, op, x, i)
+                }
+            NewResult => {
+                self.expect(b + THIS_SLOT, CONSTRUCTED)
+                self.def(a)
+                if a != b + THIS_SLOT { self.def(b + THIS_SLOT, NOTHING) }
+            }
+            Return | ReturnUndef | CtorReturn => {
+                if generator || is_async || op != CtorReturn && self.flags & DERIVED != 0 {
+                    self.broken(WrongReturn)
+                }
+            }
+            GetIter => {
+                if x == 0 {
+                    self.def_triple(a, ITERATOR)
+                } else {
+                    for r in a..a + 3 { self.def(r) }
+                }
+            }
+            IterNext => { self.triple(b, ITERATOR); self.def(a) }
+            IterClose => {
+                if a < self.registers && self.state[a] == ITERATOR {
+                    self.triple(a, ITERATOR)
+                } else {
+                    self.use_range(a, 3)
+                }
+            }
+            IterRest => self.triple(b, ITERATOR)
+            ForInPrep => self.def(a, KEYS)
+            ForInNext => self.expect(b, KEYS)
+            ThrowErr => if a > LAST_ERROR_KIND { self.broken(UnknownKind) }
+            Check => self.use(a, x == CHECK_UNBOUND_THIS)
+            Catch => if !thrown { self.broken(NothingThrown) }
+            GenStart => {
+                if !generator && !is_async || runs { self.broken(NotAGenerator) }
+                self.put(started, VALUE)
+            }
+            Yield => {
+                if x != 0 { self.use(c); self.use(c + 1); self.def(a + 1) }
+                if !generator || !runs { self.broken(NotAGenerator) }
+            }
+            Await => if !is_async || !runs { self.broken(NotAGenerator) }
+            GenReturn => if !runs { self.broken(NotAGenerator) }
+            UsingOpen => self.def_triple(a, USING)
+            UsingAdd | UsingFail | UsingStep => self.triple(a, USING)
+            _ => if shape.a == Nothing && shape.b == Nothing && shape.c == Nothing {
+                self.broken(UnexpectedInstruction)
+            }
+        }
+        if op != CreateArgs && op != CreateRest && op != NewTarget { self.put(entry, NOTHING) }
+        if shape.a == Result || op == Concat { self.def(a, result) }
+    }
+    fn lead(mut self, to: i64) {
+        if to >= 0 && to < self.code.len as i64 && (to as usize) < self.block_at.len {
+            if self.block_at[to as usize] != NO_BLOCK {
+                self.block_at[to as usize] = LEADS
+                return
+            }
+        }
+        self.broken(JumpNowhere)
+    }
+    fn arrive(mut self, to: i64, from_thrown: bool) {
+        let width = self.registers + PSEUDO
+        let at = if to >= 0 { self.block_at.at(to as usize) else { NO_BLOCK } } else { NO_BLOCK }
+        if at as usize >= self.blocks.len { return self.broken(JumpNowhere) }
+        let base = at as usize * width
+        if base > self.states.len || width > self.states.len - base {
+            return self.broken(JumpNowhere)
+        }
+        let reached = self.blocks[at as usize].reached
+        var changed = !reached
+        for r in 0..width {
+            var k = if from_thrown { self.thrown[r] } else { self.state[r] }
+            if from_thrown && r >= self.live && r != self.registers + STARTED {
+                k = if r == self.registers + CAUGHT { VALUE } else { NOTHING }
+            }
+            let known = self.states[base + r]
+            if reached { k = merge(known, k) }
+            if k != known {
+                changed = true
+                self.states[base + r] = k
+            }
+        }
+        self.blocks[at as usize].reached = true
+        if changed && !self.blocks[at as usize].queued {
+            self.blocks[at as usize].queued = true
+            self.waiting = self.waiting +| 1
+        }
+    }
+    fn find_instructions(mut self)
+        needs Alloc
+    {
+        let code = self.code
+        let n = code.len
+        self.block_at.resize(n + 1, NO_BLOCK)
+        var (at, falls) = (0usize, true)
+        while at < n
+            decreases n - at
+        {
+            if at < self.block_at.len { self.block_at[at] = WITHIN }
+            falls = way_of(code[at]).falls
+            at += words_of(code[at])
+        }
+        if n == 0 || at != n { return self.broken(CutOff) }
+        if falls { return self.broken(FallsOff) }
+        if n < self.block_at.len { self.block_at[n] = WITHIN }
+    }
+    fn find_leaders(mut self) {
+        let code = self.code
+        let n = code.len
+        self.lead(0)
+        var at = 0usize
+        while at < n && self.flaw == None
+            decreases n - at
+        {
+            let i = code[at]
+            let next = at + words_of(i)
+            let way = way_of(i)
+            let op = i.op() else { Nop }
+            if way.jumps { self.lead(next as i64 +% way.offset) }
+            if op == Switch {
+                let table = list_of(self.unit, self.constants, i.bc() as u32 as usize, JumpTable)
+                for j in 1..table.len { self.lead(next as i64 +% table[j] as i32 as i64) }
+            }
+            if (way.jumps || !way.falls || op == Switch) && next < self.block_at.len {
+                self.block_at[next] = LEADS
+            }
+            let simple = plain(op)
+            if simple != op && fused_op(code, at, simple) != op { self.broken(FusedWrongly) }
+            if op == CreateArgs && i.x() as u32 == ARGS_KEEP {
+                self.kept_to = self.parameters + KEPT_ROOM as usize
+            }
+            at = next
+        }
+        if self.kept_to >= self.registers { self.broken(ParametersOutOfRange) }
+        for h in self.handlers {
+            if h.start >= h.end || h.end as usize > n || h.live as usize > self.registers {
+                return self.broken(HandlerOutOfRange)
+            }
+            self.lead(h.start as i64)
+            self.lead(h.target as i64)
+            if (h.end as usize) < n { self.lead(h.end as i64) }
+        }
+    }
+    fn number_blocks(mut self) -> usize
+        needs Alloc
+    {
+        let width = self.registers + PSEUDO
+        for at in 0..min(self.code.len, self.block_at.len) {
+            if self.block_at.at(at) != Some(LEADS) { continue }
+            if (self.blocks.len + 1) *% width > WORK / 8 { self.broken(TooLarge); return 0 }
+            self.block_at[at] = self.blocks.len as u32
+            self.blocks.push(Block { start: at })
+        }
+        self.states.resize(self.blocks.len *% width, NOTHING)
+        var spent = 0usize
+        let handlers = self.handlers
+        for j in 0..handlers.len {
+            let h = handlers[handlers.len - 1 - j]
+            var b = (self.block_at.at(h.start as usize) else { NO_BLOCK }) as usize
+            while b < self.blocks.len && self.blocks[b].start < h.end as usize
+                decreases self.blocks.len - b
+            {
+                self.blocks[b].handler = (handlers.len - 1 - j) as u32
+                b += 1
+                spent = spent +| 1
+            }
+            if spent > WORK { self.broken(TooComplex); return spent }
+        }
+        spent
+    }
+    fn enter(mut self, b: usize)
+        requires b < self.blocks.len
+    {
+        let width = self.registers + PSEUDO
+        let base = b *% width
+        if base > self.states.len || width > self.states.len - base { return }
+        self.state.copy_from(self.states[base..base + width])
+        self.live = 0
+        if self.handlers.at(self.blocks[b].handler as usize) is Some(h) {
+            self.live = h.live as usize
+            self.thrown.copy_from(self.states[base..base + width])
+        }
+    }
+    fn run_block(mut self, b: usize)
+        requires b < self.blocks.len
+    {
+        let code = self.code
+        let Some(block) = self.blocks.at(b) else { return }
+        let (handler, first) = (block.handler, block.start)
+        self.enter(b)
+        let end = if b + 1 < self.blocks.len { self.blocks[b + 1].start } else { code.len }
+        var at = first
+        var i = Ins { bits: 0 }
+        while at < end && at < code.len
+            decreases code.len - at
+        {
+            i = code[at]
+            self.step(i, at + 1)
+            if self.flaw != None { return }
+            at += words_of(i)
+        }
+        if self.handlers.at(handler as usize) is Some(h) {
+            let started = self.registers + STARTED
+            self.thrown[started] = merge(self.thrown[started], self.state[started])
+            self.arrive(h.target as i64, true)
+        }
+        let way = way_of(i)
+        let op = i.op() else { Nop }
+        if op == Switch {
+            let table = list_of(self.unit, self.constants, i.bc() as u32 as usize, JumpTable)
+            for j in 1..table.len { self.arrive(at as i64 +% table[j] as i32 as i64, false) }
+        }
+        if way.jumps {
+            let to = if op == UsingStep { i.b() as usize } else { i.a() as usize }
+            if op == UsingStep || op == ForInNext {
+                let kept = self.state.at(to) else { NOTHING }
+                self.live = 0
+                self.def(to)
+                self.arrive(at as i64 +% way.offset, false)
+                if to < self.state.len { self.state[to] = kept }
+            } else {
+                self.arrive(at as i64 +% way.offset, false)
+            }
+        }
+        if way.falls { self.arrive(at as i64, false) }
+    }
+    fn flow(mut self)
+        needs Alloc
+    {
+        self.find_instructions()
+        if self.flaw != None { return }
+        self.find_leaders()
+        if self.flaw != None { return }
+        var spent = self.number_blocks()
+        if self.flaw != None { return }
+        for r in 0..self.parameters + 1 { self.state[r] = VALUE }
+        if self.flags & DERIVED != 0 { self.state[0] = MAYBE }
+        self.state[self.registers + AT_ENTRY] = VALUE
+        self.arrive(0, false)
+        var b = 0usize
+        while self.waiting != 0 && self.flaw == None {
+            if spent > WORK { return self.broken(TooComplex) }
+            spent += 1
+            if b >= self.blocks.len { b = 0; continue }
+            if self.blocks[b].queued {
+                self.blocks[b].queued = false
+                self.waiting = self.waiting -| 1
+                spent += self.registers + PSEUDO
+                self.run_block(b)
+            }
+            b += 1
+        }
+    }
+}
+
+pub fn flaw_of(unit: Unit, f: Function) -> Flaw
+    needs Alloc
+{
+    let registers = f.registers as usize
+    let parameters = f.parameters as usize
+    if registers > MAX_REGS || parameters >= registers { return ParametersOutOfRange }
+    if f.flags & DERIVED != 0 && f.flags & CLASS_CTOR == 0 { return NotDerived }
+    var v = Verifier {
+        unit
+        code: unit.code_of(f)
+        constants: unit.constants_of(f)
+        inner: unit.inner_of(f)
+        upvalues: unit.upvalues_of(f)
+        handlers: unit.handlers_of(f)
+        flags: f.flags
+        parameters
+        registers
+        state: [NOTHING; registers + PSEUDO]
+        thrown: [NOTHING; registers + PSEUDO]
+        block_at: []
+    }
+    v.flow()
+    v.flaw
+}
