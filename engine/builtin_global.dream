@@ -1,12 +1,15 @@
 use builtin_number.{global_is_finite, global_is_nan, parse_float_function, parse_int_function}
+use builtin_console.print
 use compile.indirect_eval
+use jobs.job_push
 use layout.Thrown
+use native.{Member, frozen, arg, made, method, real}
 use quick.EVAL
-use native.{Member, frozen, made, method, real}
+use throw.type_error
 use value.{UNDEFINED, Value}
 use vm.Vm
 
-pub const GLOBALS: [Member; 8] = [
+pub const GLOBALS: [Member; 10] = [
     frozen("undefined", undefined_itself),
     real("NaN", f64.NAN),
     real("Infinity", f64.INFINITY),
@@ -14,11 +17,22 @@ pub const GLOBALS: [Member; 8] = [
     made("parseInt", parse_int_function),
     method("isFinite", 1, global_is_finite),
     method("isNaN", 1, global_is_nan),
-    method("eval", 1, indirect_eval, EVAL)
+    method("eval", 1, indirect_eval, EVAL),
+    method("print", 0, print),
+    method("queueMicrotask", 1, queue_microtask)
 ]
 
 fn undefined_itself(mut vm: Vm) -> Value
     fails Thrown
 {
+    UNDEFINED
+}
+
+fn queue_microtask(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    if !f.is_callable() { fail type_error(mut vm, "queueMicrotask: callback is not a function") }
+    if f.cell() is Some(cell) { job_push(mut vm, Callback, cell, UNDEFINED)? }
     UNDEFINED
 }

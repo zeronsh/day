@@ -9,7 +9,7 @@ use elements
 use error_trace.Prepared
 use object
 use layout.{Link, NativeFunction, Object}
-use platform.{pages_map, pages_unmap, stack_bounds}
+use platform.{clock_nanos, pages_map, pages_unmap, stack_bounds}
 use protos.Protos
 use set_with.Sets
 use shape.Shapes
@@ -21,6 +21,7 @@ use known.Known
 use builtin_number.Shared
 use math.Random
 use weak.finals_release
+use timers.Timers
 use value.{EMPTY, UNDEFINED, Value}
 use zone.Zone
 
@@ -40,6 +41,8 @@ pub struct Vm {
     pub heap: Heap
     pub atoms: Atoms
     pub names: Known = Known {}
+    pub timers: Timers = Timers {}
+    pub born: u64 = 0
     pub shapes: Shapes
     pub protos: Protos = Protos {}
     pub ctors: Protos = Protos {}
@@ -85,6 +88,7 @@ pub fn vm_new() -> Vm? {
         stack_limit: stack as u64 + (STACK_SLOTS - STACK_SLACK) * 8,
         native_limit: stack_bounds().low + NATIVE_RESERVE,
         proto_epoch: 1,
+        born: clock_nanos(),
         region
     }
     if try vm.atoms_open() is Err(_) { return None }

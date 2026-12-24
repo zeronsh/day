@@ -1,0 +1,85 @@
+@trusted
+
+use platform.on_mac
+use std.intrinsics.{addr_of, addr_of_mut, slice_ptr}
+use std.sys
+
+pub const INPUT: usize = 0
+pub const OUTPUT: usize = 1
+pub const ERRORS: usize = 2
+const CHUNK: usize = 0x1_0000
+const BILLION: u64 = 1_000_000_000
+
+pub enum Ended {
+    Exit(u32)
+    Signal(u32)
+}
+
+pub fn put_out(file: usize, bytes: [u8]) -> bool {
+    var at = 0usize
+    while at < bytes.len {
+        let n = sys.write(file, slice_ptr(bytes[at..]).address(), bytes.len - at)
+        if n == sys.INTERRUPTED { continue }
+        if n <= 0 { return false }
+        at = min(at + n as usize, bytes.len)
+    }
+    true
+}
+
+pub fn take_in(file: usize, mut room: [u8]) -> usize? {
+    if room.len == 0 { return Some(0) }
+    let bytes = room.len
+    loop {
+        let n = sys.read(file, addr_of_mut(mut room[0]).address(), bytes)
+        if n == sys.INTERRUPTED { continue }
+        return if n < 0 { None } else { Some(min(n as usize, bytes)) }
+    }
+}
+
+pub fn file_read(path: [u8]) -> Vec<u8>?
+    needs Alloc
+{
+    var name = Vec<u8>.with_capacity(path.len + 1)
+    name.extend(path)
+    name.push(0)
+    let file = sys.open(slice_ptr(name[..]).address(), 0, 0, 0, 0)
+    if file < 0 { return None }
+    var bytes: Vec<u8> = []
+    var n = 0usize
+    var is_whole = false
+    loop {
+        if bytes.len - min(n, bytes.len) < CHUNK / 2 {
+            bytes.resize(max(CHUNK, bytes.len * 2), 0)
+        }
+        let Some(got) = take_in(file as usize, mut bytes[min(n, bytes.len)..]) else { break }
+        if got == 0 { is_whole = true; break }
+        n += got
+    }
+    sys.close(file as usize)
+    if !is_whole { return None }
+    bytes.truncate(n)
+    Some(move bytes)
+}
+
+pub fn leave(code: usize) { sys.end_process(code) }
+
+pub fn rest(nanos: u64) {
+    if nanos == 0 { return }
+    let wait = [nanos / BILLION, nanos % BILLION]
+    sys.sleep(addr_of(wait[0]).address(), 0)
+}
+
+pub fn isolated(seconds: usize, work: fn() -> bool) -> Ended {
+    let child = sys.fork()
+    if child == 0 {
+        sys.put_in_place_of(ERRORS, OUTPUT)
+        sys.alarm(seconds)
+        leave(if work() { 0 } else { 1 })
+    }
+    if child < 0 { return Exit(127) }
+    var status = 0i32
+    let at = addr_of_mut(mut status).address()
+    while sys.wait_for_child(child as usize, at) == sys.INTERRUPTED {}
+    let told = status as u32
+    if told & 0x7f != 0 { Signal(told & 0x7f) } else { Exit(told >> 8 & 0xff) }
+}

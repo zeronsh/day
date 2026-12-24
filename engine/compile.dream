@@ -7,6 +7,7 @@ use compile_source.{
 use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use here.here
+use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_stored, load_made}
 use parser.{Form, Options}
@@ -419,4 +420,28 @@ fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -
     let source = source_new(mut vm, b"anonymous", text, [])?
     refer(vm, source)
     (source, params_end)
+}
+
+pub fn script_run(mut vm: Vm, name: [u8], text: [u8]) -> Value
+    fails Thrown
+{
+    let code = compile_code(mut vm, name, text)?
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+@cold
+pub fn compile_image(mut vm: Vm, name: [u8], text: [u8], given: Options, keep: Keep) -> Vec<u8>
+    needs Alloc
+    fails Thrown
+{
+    let source = source_new(mut vm, name, text, [])?
+    let stack = room(vm)
+    let options = Options { ..given, stack }
+    let made = {
+        provide World = Realm { vm: mut vm }
+        try compile_text(source.told(), options, true)
+    }
+    let c = made catch { e => fail refused(mut vm, source, e) }
+    write(c.unit, c.names, name, keep)
 }

@@ -1,0 +1,239 @@
+use calls.call
+use gc.barrier_cell
+use jobs.{Job, job_take, jobs_rest}
+use layout.{Gc, Link, Object, Thrown}
+use native.{Member, arg, method}
+use platform.clock_nanos
+use space.List
+use system.rest
+use throw.type_error
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+const MILLISECOND: u64 = 1_000_000
+const LONGEST: f64 = 2147483647.0
+const NOWHERE: u32 = 0xffff_ffff
+
+pub struct Timer {
+    due: u64
+    seq: u64
+    pause: u64
+    id: u32
+    slot: u32
+    repeats: bool
+}
+
+pub struct Timers {
+    pending: List<Timer> = List.over(8, 0)
+    records: Link<Object> = Link.none()
+    free: u32 = NOWHERE
+    last: u32 = 0
+    seq: u64 = 0
+}
+
+pub const TIMERS: [Member; 6] = [
+    method("setTimeout", 1, set_timeout),
+    method("setInterval", 1, set_interval),
+    method("setImmediate", 1, set_immediate),
+    method("clearTimeout", 1, clear_timer),
+    method("clearInterval", 1, clear_timer),
+    method("clearImmediate", 1, clear_timer)
+]
+
+fn set_timeout(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    timer_add(mut vm, args, 2, false)?
+}
+
+fn set_interval(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    timer_add(mut vm, args, 2, true)?
+}
+
+fn set_immediate(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    timer_add(mut vm, args, 1, false)?
+}
+
+fn clear_timer(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(id) = arg(args, 0).as_number() else { return UNDEFINED }
+    var at = 0usize
+    while at < vm.timers.pending.len
+        decreases vm.timers.pending.len -| at
+    {
+        if vm.timers.pending.get(at).id as f64 == id {
+            timer_take(mut vm, at)
+            break
+        }
+        at += 1
+    }
+    UNDEFINED
+}
+
+fn before(a: Timer, b: Timer) -> bool { a.due < b.due || a.due == b.due && a.seq < b.seq }
+
+fn rise(mut list: List<Timer>, from: usize)
+    requires from < list.len
+    ensures list.len == old(list.len)
+{
+    var at = from
+    while at > 0
+        invariant at < list.len && list.len == old(list.len)
+        decreases at
+    {
+        let up = (at - 1) / 2
+        let (a, b) = (list.get(at), list.get(up))
+        if !before(a, b) { return }
+        list.put(at, b)
+        list.put(up, a)
+        at = up
+    }
+}
+
+fn sink(mut list: List<Timer>, from: usize)
+    requires from < list.len
+    ensures list.len == old(list.len)
+{
+    var at = from
+    loop
+        invariant at < list.len && list.len == old(list.len)
+        decreases list.len - at
+    {
+        var down = at +| at +| 1
+        if down >= list.len { return }
+        if down + 1 < list.len && before(list.get(down + 1), list.get(down)) { down += 1 }
+        let (a, b) = (list.get(at), list.get(down))
+        if !before(b, a) { return }
+        list.put(at, b)
+        list.put(down, a)
+        at = down
+    }
+}
+
+fn timer_put(mut vm: Vm, t: Timer) -> bool {
+    if !vm.timers.pending.push(t) { return false }
+    let n = vm.timers.pending.len
+    if n > 0 { rise(mut vm.timers.pending, n - 1) }
+    true
+}
+
+fn timer_drop(mut list: List<Timer>, at: usize)
+    requires at < list.len
+{
+    let Some(last) = list.pop() else { return }
+    if at >= list.len { return }
+    list.put(at, last)
+    rise(mut list, at)
+    sink(mut list, at)
+}
+
+fn timer_take(mut vm: Vm, at: usize) {
+    if at >= vm.timers.pending.len { return }
+    let t = vm.timers.pending.get(at)
+    timer_drop(mut vm.timers.pending, at)
+    let Some(records) = vm.timers.records.get() else { return }
+    records.element(t.slot).set(Value.int(vm.timers.free as i32))
+    vm.timers.free = t.slot
+}
+
+fn record_keep(mut vm: Vm, record: Gc<Object>) -> u32
+    fails Thrown
+{
+    if vm.timers.records.is_none() { vm.timers.records = vm.array_new(0)?.link() }
+    let Some(records) = vm.timers.records.get() else { return 0 }
+    let slot = vm.timers.free
+    if slot == NOWHERE {
+        vm.array_push(records, record.value())?
+        return records.extent().len - 1
+    }
+    vm.timers.free = records.element(slot).get().to_int() as u32
+    records.element(slot).set(record.value())
+    barrier_cell(mut vm, records.cell())
+    slot
+}
+
+fn timer_add(mut vm: Vm, args: [Value], given: usize, repeats: bool) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    if !f.is_callable() { fail type_error(mut vm, "callback is not a function") }
+    var ms = 0.0f64
+    if given == 2 && args.len > 1 { ms = vm.to_number(args[1])? }
+    if !(ms >= 0.0) { ms = 0.0 }
+    if ms > LONGEST { ms = 1.0 }
+    let record = vm.array_of([f])?
+    if given < args.len { for v in args[given..] { vm.array_push(record, v)? } }
+    let slot = record_keep(mut vm, record)?
+    vm.timers.last = vm.timers.last +% 1
+    vm.timers.seq = vm.timers.seq +% 1
+    let pause = (ms * MILLISECOND as f64) as u64
+    let (id, seq) = (vm.timers.last, vm.timers.seq)
+    let t = Timer { due: clock_nanos() +| pause, seq, pause, id, slot, repeats }
+    if !timer_put(mut vm, t) { fail type_error(mut vm, "too many timers") }
+    Value.number(id as f64)
+}
+
+fn job_run(mut vm: Vm, job: Job)
+    fails Thrown
+{
+    if job.what() == Callback { call(mut vm, job.cell().value(), UNDEFINED, [])? }
+}
+
+pub fn jobs_drain(mut vm: Vm, reports: bool)
+    fails Thrown
+{
+    while job_take(mut vm) is Some(job) { job_run(mut vm, job)? }
+    jobs_rest(mut vm)
+}
+
+pub fn events_run(mut vm: Vm, reports: bool)
+    fails Thrown
+{
+    jobs_drain(mut vm, reports)?
+    while vm.timers.pending.len > 0 {
+        let t = vm.timers.pending.get(0)
+        rest(t.due -| clock_nanos())
+        let Some(records) = vm.timers.records.get() else { return }
+        let Some(record) = records.element(t.slot).get().object() else { return }
+        if t.repeats {
+            vm.timers.seq = vm.timers.seq +% 1
+            let due = clock_nanos() +| max(t.pause, MILLISECOND)
+            if vm.timers.pending.len > 0 {
+                vm.timers.pending.put(0, Timer { due, seq: vm.timers.seq, ..t })
+                sink(mut vm.timers.pending, 0)
+            }
+        } else {
+            timer_take(mut vm, 0)
+        }
+        let all = record.values()
+        if all.len == 0 { continue }
+        call(mut vm, all[0], UNDEFINED, all[1..])?
+        jobs_drain(mut vm, reports)?
+    }
+}
+
+fn some(due: u64, seq: u64) -> Timer {
+    Timer { due, seq, pause: 0, id: 0, slot: 0, repeats: false }
+}
+
+test "timers come in the order of their time"(times: [u8], drops: [u8]) {
+    var list: List<Timer> = List.over(8, 0)
+    for (i, t) in times.iter().enumerate() {
+        expect list.push(some(t as u64, i as u64))
+        if list.len > 0 { rise(mut list, list.len - 1) }
+    }
+    for d in drops { if list.len > 0 { timer_drop(mut list, d as usize % list.len) } }
+    var last = some(0, 0)
+    while list.len > 0 {
+        let t = list.get(0)
+        expect !before(t, last)
+        last = t
+        timer_drop(mut list, 0)
+    }
+    list.free()
+}

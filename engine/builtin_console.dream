@@ -1,4 +1,138 @@
-use native.Member
+use builtin_number.{parse_float, parse_int}
+use error_trace.put_text
+use inspect.inspect
+use layout.Thrown
+use native.{Member, method}
+use platform.clock_nanos
+use system.{ERRORS, OUTPUT, put_out}
+use value.{UNDEFINED, Value}
+use vm.Vm
 
-pub const CONSOLE: [Member; 0] = []
-pub const PERFORMANCE: [Member; 0] = []
+pub const CONSOLE: [Member; 6] = [
+    method("log", 0, console_log),
+    method("info", 0, console_log),
+    method("debug", 0, console_log),
+    method("error", 0, console_error),
+    method("warn", 0, console_error),
+    method("trace", 0, console_error)
+]
+
+pub const PERFORMANCE: [Member; 1] = [method("now", 0, performance_now)]
+
+fn performance_now(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.number((clock_nanos() -| vm.born) as f64 / 1000000.0)
+}
+
+pub fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    console_write(mut vm, OUTPUT, false, args)?
+}
+
+fn console_log(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    console_write(mut vm, OUTPUT, true, args)?
+}
+
+fn console_error(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    console_write(mut vm, ERRORS, true, args)?
+}
+
+fn console_write(mut vm: Vm, file: usize, formats: bool, args: [Value]) -> Value
+    fails Thrown
+{
+    provide Alloc = Arena(4.kib())
+    var out: Vec<u8> = []
+    var used = 0usize
+    if formats && args.len > 1 && args[0].is_string() {
+        used = put_formatted(mut vm, mut out, args)?
+    }
+    for i in used..args.len {
+        if i > 0 { out.push(b' ') }
+        put_shown(mut vm, mut out, args[i])?
+    }
+    out.push(b'\n')
+    put_out(file, out)
+    UNDEFINED
+}
+
+fn put_shown(mut vm: Vm, mut out: Vec<u8>, v: Value)
+    needs Alloc
+    fails Thrown
+{
+    if v.string() is Some(s) { return put_text(mut vm, mut out, s)? }
+    inspect(mut vm, mut out, v)?
+}
+
+fn put_formatted(mut vm: Vm, mut out: Vec<u8>, args: [Value]) -> usize
+    needs Alloc
+    fails Thrown
+    requires args.len > 0
+    ensures result <= args.len
+{
+    let Some(s) = args[0].string() else { return 0 }
+    var format: Vec<u8> = []
+    put_text(mut vm, mut format, s)?
+    var (used, start, i) = (1usize, 0usize, 0usize)
+    while i + 1 < format.len
+        invariant start <= i && start <= format.len && used >= 1 && used <= args.len
+        decreases format.len - i
+    {
+        let what = format[i + 1]
+        if format[i] != b'%' || what != b'%' && (used == args.len || !b"sdifjoOc".contains(what)) {
+            i += 1
+            continue
+        }
+        out.extend(format[start..i])
+        i += 2
+        start = i
+        if what == b'%' { out.push(b'%'); continue }
+        if used < args.len {
+            put_specified(mut vm, mut out, what, args[used])?
+            used += 1
+        }
+    }
+    out.extend(format[start..])
+    used
+}
+
+fn put_specified(mut vm: Vm, mut out: Vec<u8>, what: u8, given: Value)
+    needs Alloc
+    fails Thrown
+{
+    var v = given
+    let unknown = Value.number(f64.NAN)
+    match what {
+        b'c' => return
+        b'o' | b'O' => return inspect(mut vm, mut out, v)?
+        b's' => {
+            if v.is_object() {
+                let key = vm.names.toString
+                let named = vm.get(v, key)?
+                if named.is_script_function() { v = vm.to_text(v)?.value() }
+            }
+        }
+        b'd' => {
+            if v.is_object() || v.is_symbol() {
+                v = unknown
+            } else if !v.is_bigint() {
+                v = Value.number(vm.to_number(v)?)
+            }
+        }
+        b'i' => {
+            if v.is_object() || v.is_symbol() {
+                v = unknown
+            } else if !v.is_bigint() {
+                v = parse_int(mut vm, UNDEFINED, [v])?
+            }
+        }
+        b'f' => v = if v.is_symbol() { unknown } else { parse_float(mut vm, UNDEFINED, [v])? }
+        _ => {}
+    }
+    put_shown(mut vm, mut out, v)?
+}
