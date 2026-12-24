@@ -1,0 +1,26 @@
+use elements.nothing
+use frame.{Regs, Slot}
+use layout.Link
+use space.half_at
+use std.macros.{Code, Tokens}
+use unit.ARROW
+
+pub macro closure_fill(none: Tokens) -> Code {
+    let (f, code) = (Code.ident("f"), Code.ident("code"))
+    let (parent, r) = (Code.ident("parent"), Code.ident("r"))
+    quote {
+        $f.now().object.bf = nothing()
+        $f.now().code = $code
+        $f.now().home = if $code.flags & ARROW != 0 { $parent.home } else { Link.none() }
+        var to = Slot { at: $f.bits +% 32 }
+        var at = $code.ins().on($code.n_ins as u64).at
+        let end = at +% $code.n_upvals as u64 *% 4
+        while at != end {
+            let u = half_at(at)
+            let from = if u & 1 != 0 { $r.at } else { $parent.bits +% 32 }
+            to.set(Regs { at: from }.pick(u as u64 >> 16))
+            to = Slot { at: to.at +% 8 }
+            at = at +% 4
+        }
+    }
+}

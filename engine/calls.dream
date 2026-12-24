@@ -1,9 +1,9 @@
 use bytecode.{Ins, Op}
 use heap.units_like
 use create.copy_values
-use elements.nothing
+use closing.closure_fill
 use exotic.{call_proxy, construct_proxy}
-use frame.{Pc, Regs, Slot, table_of}
+use frame.{Pc, Regs, table_of}
 use generator.{handler_threw, unwind_async}
 use function.{bound_args, closure_new, handlers_of, receiver_for, upvalues_of}
 use raw.here
@@ -18,12 +18,11 @@ use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
 use roots.scrub
 use halting.stop_throw
-use space.half_at
 use step
 use step.{plain_row, Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
-use unit.{ARROW, ASYNC as ASYNC_CODE, DERIVED, GENERATOR as GENERATOR_CODE}
+use unit.{ASYNC as ASYNC_CODE, DERIVED, GENERATOR as GENERATOR_CODE}
 use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
@@ -857,26 +856,10 @@ pub fn op_closure() {
     let Some(f) = vm.heap.alloc_headed(32 + code.n_upvals as usize * 8, code.closure) else {
         jump! { op_closure_slow }
     }
-    closure_fill(f.to(), code, parent, r)
+    let f: Gc<Function> = f.to()
+    closure_fill! {}
     r.set(i.target(), f.value())
     go! {}
-}
-
-@inline
-fn closure_fill(f: Gc<Function>, code: Gc<Code>, parent: Gc<Function>, r: Regs) {
-    f.now().object.bf = nothing()
-    f.now().code = code
-    f.now().home = if code.flags & ARROW != 0 { parent.home } else { Link.none() }
-    var to = Slot { at: f.bits +% 32 }
-    var at = code.ins().on(code.n_ins as u64).at
-    let end = at +% code.n_upvals as u64 *% 4
-    while at != end {
-        let u = half_at(at)
-        let from = if u & 1 != 0 { r.at } else { parent.bits +% 32 }
-        to.set(Regs { at: from }.pick(u as u64 >> 16))
-        to = Slot { at: to.at +% 8 }
-        at = at +% 4
-    }
 }
 
 @op
@@ -897,7 +880,7 @@ pub fn closure_here(mut vm: Vm, r: Regs, n: u32) -> Gc<Function>
     let parent = callee_of(r)
     let code = parent.code.inner(n)
     let f = closure_new(mut vm, code)?
-    closure_fill(f, code, parent, r)
+    closure_fill! {}
     f
 }
 
