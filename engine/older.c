@@ -31,9 +31,10 @@ extern int __cxa_thread_atexit_impl(void (*)(void *), void *, void *) __attribut
 static pthread_once_t begun = PTHREAD_ONCE_INIT;
 static pthread_key_t blocks;
 static void (*release)(void *);
-static int refused;
+static int refused = -1;
 
 static void begin(void) { refused = pthread_key_create(&blocks, release); }
+__attribute__((destructor)) static void unload(void) { if (!refused) pthread_key_delete(blocks); }
 int own_called_at_thread_end(void (*ends)(void *), void *block, void *image) {
 	if (__cxa_thread_atexit_impl) return __cxa_thread_atexit_impl(ends, block, image);
 	__atomic_store_n(&release, ends, __ATOMIC_RELAXED);
