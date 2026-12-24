@@ -270,6 +270,11 @@ impl DoubleTable {
     }
     @inline
     fn others(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
+        if on_arm() {
+            let table = Table { low: self.low.low(), high: self.high.low() }
+            let marked: Simd<u8, 32> = table.marked(v.low()).join(table.marked(v.high()))
+            return marked.lanes_eq(Simd.splat(0u8))
+        }
         let halves: Simd<u16, 16> = v.view_as()
         let shifted: Simd<u8, 32> = (halves >> 3).view_as()
         let row = shifted & Simd.splat(15u8)
