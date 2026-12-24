@@ -29,6 +29,7 @@ const ROW: u64 = 3
 const LEVEL: u64 = 4
 const MARGIN: usize = 96
 const WINDOW: u64 = 160
+const SHORT: u32 = 64
 const FEWEST: usize = 1024
 const KEPT_MOST: usize = 0x10000
 const SCANNED: u64 = 16
@@ -84,10 +85,17 @@ impl Sink for u16 {
     }
 }
 
-const TRUE_LANES: [u8] = b"true,           "
-const FALSE_LANES: [u8] = b"false,          "
+comptime fn words() -> [[u8; 16]; 8] {
+    var all = [[0u8; 16]; 8]
+    for (v, word) in [(FALSE, "false,"), (TRUE, "true,"), (NULL, "null,")] {
+        for (i, c) in word.bytes().iter().enumerate() { all[v.bits as usize][i] = c }
+        all[v.bits as usize][15] = word.len as u8
+    }
+    all
+}
+
+const WORDS: [[u8; 16]; 8] = words()
 const LINE: [u8] = b"\n                               "
-const NULL_LANES: [u8] = b"null,           "
 
 @inline
 fn size<T>() -> u64 { size_of<T>() as u64 }
@@ -112,29 +120,19 @@ pub struct Writer {
 fn is_text(c: Gc<Cell>) -> bool { c.kind == STRING }
 
 @inline
-fn clean_quote<T: Sink>(w: Writer, at: u64, s: Gc<Text>) -> u64 {
+fn clean_quote<T: Sink>(at: u64, s: Gc<Text>) -> u64 {
     if s.flags & FORM != STR_LATIN1 { return 0 }
+    if unlikely(s.len >= SHORT) { return 0 }
     let to = at +% size<T>()
     let end = to +% s.len as u64 *% size<T>()
-    if unlikely(end > w.limit +% 32 *% size<T>()) { return 0 }
     put_at<T>(at, T.of(34))
-    var k = 0u64
-    var left = s.len
-    loop
-        decreases left
-    {
-        let units = look<u8, 32>(s.narrow(k as usize, 0), 0)
-        T.all(to +% k *% size<T>(), units)
-        let found = special(units).mask()
-        if left <= 32 {
-            if found as u64 & (1u64 << left) - 1 != 0 { return 0 }
-            T.two(end, 34, 44)
-            return end +% 2 *% size<T>()
-        }
-        if found != 0 { return 0 }
-        k += 32
-        left -= 32
-    }
+    let (units, more) = (look<u8, 32>(s.narrow(0, 0), 0), look<u8, 32>(s.narrow(0, 0), 32))
+    T.all(to, units)
+    T.all(to +% 32 *% size<T>(), more)
+    let found = special(units).mask() as u64 | (special(more).mask() as u64) << 32
+    if unlikely(found & (1u64 << s.len) - 1 != 0) { return 0 }
+    T.two(end, 34, 44)
+    end +% 2 *% size<T>()
 }
 
 @noinline
@@ -211,7 +209,7 @@ fn escaped<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u16]) -> u64
 @noinline
 fn real<T: Sink>(at: u64, x: f64) -> u64 {
     if x - x != 0.0 {
-        T.lanes(at, Simd.load(NULL_LANES))
+        T.lanes(at, Simd.load(WORDS[NULL.bits as usize]))
         return at +% 5 *% size<T>()
     }
     let end = T.real(at, x)
@@ -317,21 +315,13 @@ fn scalar<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
     if v.is_double() { return real<T>(at, v.to_double()) }
     if v.cell() is Some(c) {
         if !is_text(c) { return 0 }
-        let end = clean_quote<T>(w, at, c.to())
+        let end = clean_quote<T>(at, c.to())
         return if likely(end != 0) { end } else { long_quote<T>(mut vm, mut w, at, c.to())? }
     }
-    if v == FALSE {
-        T.lanes(at, Simd.load(FALSE_LANES))
-        return at +% 6 *% size<T>()
-    }
-    if v == TRUE {
-        T.lanes(at, Simd.load(TRUE_LANES))
-    } else if v == NULL {
-        T.lanes(at, Simd.load(NULL_LANES))
-    } else {
-        return 0
-    }
-    at +% 5 *% size<T>()
+    if v.bits >= WORDS.len as u64 { return 0 }
+    let word = WORDS[v.bits as usize]
+    T.lanes(at, Simd.load(word))
+    if word[15] == 0 { 0 } else { at +% word[15] as u64 *% size<T>() }
 }
 
 @noinline
@@ -390,7 +380,7 @@ fn nested<T: Sink>(mut vm: Vm, mut w: Writer, to: u64, v: Value) -> u64
 }
 
 @inline
-fn key_name<T: Sink>(w: Writer, to: u64, key: Key) -> u64 {
+fn key_name<T: Sink>(to: u64, key: Key) -> u64 {
     if key.is_index() {
         put_at<T>(to, T.of(34))
         let end = T.whole(to +% size<T>(), key.index() as i32)
@@ -398,7 +388,7 @@ fn key_name<T: Sink>(w: Writer, to: u64, key: Key) -> u64 {
         return end +% 2 *% size<T>()
     }
     let Some(s) = key.text() else { return 0 }
-    let end = clean_quote<T>(w, to, s)
+    let end = clean_quote<T>(to, s)
     if likely(end != 0) { put_at<T>(end -% size<T>(), T.of(58)) }
     end
 }
@@ -534,7 +524,7 @@ fn run<T: Sink>(mut vm: Vm, mut w: Writer)
                 if w.pretty {
                     (at, to) = lined<T>(mut vm, mut w, at, line)?
                 }
-                to = if v == EMPTY { 0 } else { key_name<T>(w, to, key) }
+                to = if v == EMPTY { 0 } else { key_name<T>(to, key) }
                 if likely(to != 0) && to <= w.limit {
                     put_at<T>(to, T.of(32))
                     to = to +% w.pretty as u64 *% size<T>()
