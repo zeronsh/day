@@ -1,0 +1,101 @@
+use regexp_code.{Program, low_half}
+use regexp_scan.{equals_word, members_word}
+
+const WORD: usize = 64
+
+@derive(Eq)
+pub enum Shape { Letter, Unit, Run }
+
+pub struct Runs {
+    text: [u8]
+    code: [u64]
+    x: usize
+    shape: Shape
+    letter: u8
+    base: usize
+    edges: u64
+    inside: bool = false
+    invariant base <= text.len && x <= 0xffff_ffff
+}
+
+impl Runs {
+    pub fn over(text: [u8], program: Program, from: usize) -> Runs? from (text, program) {
+        if from > text.len { return None }
+        let (code, x) = (program.code, program.operand())
+        var letter = 0u8
+        let shape = if program.is_direct(Unit) {
+            Shape.Unit
+        } else if program.is_direct(Run) {
+            Shape.Run
+        } else if program.is_letter() {
+            letter = code[x + 1] as u8
+            Shape.Letter
+        } else {
+            return None
+        }
+        var w = Runs { text, code, x, shape, letter, base: from, edges: 0 }
+        w.load()
+        Some(w)
+    }
+    @inline
+    fn load(mut self)
+        ensures self.base == old(self.base) && self.text.len == old(self.text.len)
+    {
+        if self.shape == Letter {
+            self.edges = equals_word(self.text, self.base, self.letter)
+            return
+        }
+        let word = members_word(self.text, self.base, self.code, self.x)
+        if self.shape == Unit {
+            self.edges = word
+            return
+        }
+        self.edges = word ^ (word << 1 | self.inside as u64)
+        self.inside = word >> 63 != 0
+    }
+    @inline
+    fn edge(mut self) -> usize
+        ensures result <= self.text.len
+    {
+        while self.edges == 0
+            decreases self.text.len - self.base
+        {
+            if self.text.len - self.base <= WORD { return self.text.len }
+            self.base += WORD
+            self.load()
+        }
+        let i = self.edges.trailing_zeros() as usize
+        self.edges &= self.edges -% 1
+        self.base + min(i, self.text.len - self.base)
+    }
+    @inline
+    pub fn next(mut self) -> (usize, usize)? {
+        let from = self.edge()
+        if from >= self.text.len { return None }
+        Some((from, if self.shape == Run { self.edge() } else { from + 1 }))
+    }
+    pub fn measured(self) -> (usize, usize) {
+        var w = Runs {
+            text: self.text
+            code: self.code
+            x: self.x
+            shape: if self.shape == Run { Unit } else { self.shape }
+            letter: self.letter
+            base: self.base
+            edges: 0
+        }
+        var (count, units, inside) = (0usize, 0usize, 0u64)
+        loop
+            decreases w.text.len - w.base
+        {
+            w.load()
+            let word = w.edges
+            units +%= word.count_ones() as usize
+            count +%= (word & ~(word << 1 | inside)).count_ones() as usize
+            inside = word >> 63
+            if w.text.len - w.base <= WORD { break }
+            w.base += WORD
+        }
+        (if self.shape == Run { count } else { units }, units)
+    }
+}

@@ -9,12 +9,15 @@ use key.Key
 use layout.{Gc, Object, Pattern, RegExp, Text, Thrown}
 use property.get_index
 use regexp_parse.{GLOBAL, STICKY, UNICODE}
+use regexp_runs.Runs
 use regexps.{Search, groups_object, is_pristine, search_open}
+use string.{new_narrow, text_of}
 use value.{NULL, UNDEFINED, Value}
 use vm.Vm
 
 const DOLLAR: Chars = Narrow(b"$")
 const CLOSE: Chars = Narrow(b">")
+const NEAR: usize = 16
 
 pub enum Part {
     Literal(usize, usize)
@@ -181,6 +184,49 @@ fn called(mut vm: Vm, cb: Callback, found: Search) -> Gc<Text>
     vm.to_text(v)?
 }
 
+@inline
+fn put(mut to: [u8], at: usize, text: [u8], from: usize, end: usize) -> usize {
+    if from >= end || end > text.len || at > to.len || end - from > to.len - at { return at }
+    let n = end - from
+    if n <= NEAR && text.len - from >= NEAR && to.len - at >= NEAR {
+        to.write(at, text.read<Simd<u8, 16>>(from))
+    } else {
+        to[at..at + n].copy_from(text[from..end])
+    }
+    at + n
+}
+
+fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -> Value
+    fails Thrown
+{
+    found.told(mut vm)
+    let (count, units) = runs.measured()
+    let size = text.len -| units +| count.checked_mul(with.len).or(usize.MAX)
+    if size == 0 { return vm.empty().value() }
+    let s = new_narrow(mut vm, size)?
+    let last = fill(mut s.narrow_room(0, size), text, runs, with)
+    vm.regexps.told.from = last
+    if size == 1 { text_of(mut vm, Narrow(s.narrow(0, 1)))?.value() } else { s.value() }
+}
+
+@noinline
+fn fill(mut to: [u8], text: [u8], runs: Runs, with: [u8]) -> usize {
+    var runs = runs
+    var near = [0u8; NEAR]
+    let n = with.len
+    if n <= NEAR { near[..n].copy_from(with) }
+    let with = if n <= NEAR { near[..] } else { with }
+    var (at, copied, last) = (0usize, 0usize, 0usize)
+    while runs.next() is Some((from, end)) {
+        at = put(mut to, at, text, copied, from)
+        at = put(mut to, at, with, 0, n)
+        copied = end
+        last = from
+    }
+    let _ = put(mut to, at, text, copied, text.len)
+    last
+}
+
 fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
     fails Thrown
 {
@@ -198,6 +244,11 @@ fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> V
         return s.value()
     }
     let text = found.text
+    if every && plain is Some(_) && !expands && template is Narrow(with) {
+        if found.runs() is Some(runs) && text is Narrow(bytes) {
+            return replace_runs(mut vm, found, bytes, runs, with)?
+        }
+    }
     var pieces = Pieces { out: Builder {} }
     var cb: Callback? = None
     if plain is None {

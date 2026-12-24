@@ -447,6 +447,16 @@ fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
     let sticky = p.flags & STICKY
     if !found.find(mut vm, 0, sticky)? { return NULL }
     let a = vm.array_new(0)?
+    if found.runs() is Some(runs) {
+        var runs = runs
+        found.told(mut vm)
+        while runs.next() is Some((from, end)) {
+            let v = found.piece(mut vm, from, end)?
+            vm.array_push(a, v)?
+            vm.regexps.told.from = from
+        }
+        return a.value()
+    }
     loop {
         let (from, end) = (found.found.from(), found.found.end())
         found.told(mut vm)
@@ -664,6 +674,21 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
         return a.value()
     }
     var (piece, at) = (0usize, 0usize)
+    if !found.find(mut vm, 0, CAPTURES)? {
+        vm.array_push(a, s.value())?
+        return a.value()
+    }
+    if found.runs() is Some(runs) {
+        var runs = runs
+        found.told(mut vm)
+        while runs.next() is Some((from, end)) {
+            vm.regexps.told.from = from
+            let v = found.piece(mut vm, piece, from)?
+            if out.push(mut vm, v)? { return a.value() }
+            piece = end
+        }
+        at = size
+    }
     while at < size && found.find(mut vm, at, CAPTURES)? {
         let (from, end) = (found.found.from(), found.found.end())
         if from >= size { break }

@@ -6,6 +6,7 @@ use regexp_parse.{
     GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
 }
 use regexp_room.Room
+use regexp_runs.Runs
 use regexp_scan.{find, find_unit, splits_pair}
 use std.alloc.Arena
 
@@ -127,7 +128,7 @@ fn direct(program: Program, text: [u8], at: usize) -> Found
     let code = program.code
     let x = program.operand()
     if program.is_direct(Text) {
-        if low_half(code[x + 3]) == 1 && code[x + 1] >> 32 == 0 {
+        if program.is_letter() {
             let p = find_unit<1>(text, at, code[x + 1] as u32 & 0xff)
             return if p < text.len { Found.span(p, p + 1) } else { MISS }
         }
@@ -433,4 +434,33 @@ test "what must hold between runs"(picks: [u8], bits: u8, letters: [u8], from: u
     if fourth == STOPPED { return }
     expect fourth == first
     for (g, at) in groups.iter().enumerate() { expect captured(room, fourth, g, false) == at }
+}
+
+test "runs are what a search finds one after the other"(which: u8, letters: [u8], from: u8) {
+    if letters.len > 200 { return }
+    let patterns: [str] = ["a", "[ab]", "[ab]+", "\\w+", "[^a]", "\\W+", "[^\\n]+", "é", "."]
+    let pattern = patterns[which as usize % 9]
+    var re = Regexp.new(pattern.bytes(), 0, 0) catch { _ => panic("no pattern") }
+    var text: Vec<u8> = []
+    for l in letters { text.push(b"aaaaaaaabbbcccc \n_1\xe9z"[l as usize % 21]) }
+    let code = if re.program(0) is Some(found) { found.code.to_vec() } else { [] }
+    let Some(program) = Program.over(code) else { return }
+    var at = min(from as usize, text.len)
+    var runs = Runs.over(text, program, at) else { panic("no runs") }
+    let measured = runs.measured()
+    var (count, units) = (0usize, 0usize)
+    var room = Room {}
+    room.open()
+    defer room.close()
+    loop {
+        let found = search(room, mut re, text, at, 0)
+        let Some((from, end)) = runs.next() else {
+            expect found.is_miss() && measured == (count, units)
+            return
+        }
+        expect found == Found.span(from, end)
+        count += 1
+        units += end - from
+        at = end
+    }
 }

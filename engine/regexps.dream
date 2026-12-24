@@ -1,5 +1,6 @@
 use scratch.scratch_open
 use chars.Chars
+use chars.Chars.Narrow
 use elements.{Extent, nothing}
 use frame.{Regs, Slot}
 use gc.{alloc, alloc_headed, alloc_leaf, barrier, barrier_cell}
@@ -15,6 +16,7 @@ use regexp.{Found, Patterns, REFERENCES, Traits, UNLIMITED, captured, search}
 use regexp_code.Program
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
+use regexp_runs.Runs
 use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
 use std.alloc.Arena
@@ -386,6 +388,11 @@ impl Search {
         if self.found.is_miss() { return false }
         self.found = find_again(mut vm, p, self.s, from, how)?
         self.found.is_hit()
+    }
+    pub fn runs(self) -> Runs? from self {
+        let Narrow(bytes) = self.text else { return None }
+        if self.pattern.has(STICKY) { return None }
+        Runs.over(bytes, self.pattern.program(0)?, self.found.from())
     }
     @inline
     pub fn group(self, vm: Vm, group: usize) -> (usize, usize)? {
