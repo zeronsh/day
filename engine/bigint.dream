@@ -412,15 +412,24 @@ fn whole_bits(mut to: [u64], op: usize, p: [u64], q: [u64]) -> usize
     ensures result <= to.len
 {
     let (both, one) = (if op == XOR { 0 } else { u64.MAX }, if op == AND { 0 } else { u64.MAX })
-    var len = 0usize
-    for i in 0..to.len
-        invariant len <= i
+    let m = min(min(p.len, q.len), to.len)
+    var i = 0usize
+    while i + 4 <= m
+        invariant i <= m
+    {
+        let x: Simd<u64, 4> = Simd.load(p[i..])
+        let y: Simd<u64, 4> = Simd.load(q[i..])
+        (x & y & Simd.splat(both) | (x ^ y) & Simd.splat(one)).store(mut to[i..])
+        i += 4
+    }
+    while i < to.len
+        invariant i <= to.len
     {
         let (x, y) = (if i < p.len { p[i] } else { 0 }, if i < q.len { q[i] } else { 0 })
         to[i] = x & y & both | (x ^ y) & one
-        if to[i] != 0 { len = i + 1 }
+        i += 1
     }
-    len
+    limbs_trim(to)
 }
 
 fn whole_bits_joined(mut vm: Vm, op: usize, p: [u64], q: [u64]) -> Value
