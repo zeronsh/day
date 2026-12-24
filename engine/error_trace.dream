@@ -199,6 +199,14 @@ pub fn error_capture(mut vm: Vm, o: Gc<Object>, after: Value = EMPTY)
     barrier_cell(mut vm, o.cell())
 }
 
+@noinline
+pub fn say(mut out: Vec<u8>, text: [u8])
+    needs Alloc
+{
+    out.extend(text)
+}
+
+@noinline
 pub fn put_text(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>)
     needs Alloc
     fails Thrown
@@ -206,6 +214,7 @@ pub fn put_text(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>)
     put_chars(mut out, vm.chars(s)?)
 }
 
+@noinline
 pub fn put_count(mut out: Vec<u8>, n: u64)
     needs Alloc
 {
@@ -221,7 +230,7 @@ pub fn put_count(mut out: Vec<u8>, n: u64)
         left /= 10
         if left == 0 { break }
     }
-    out.extend(digits[at..])
+    say(mut out, digits[at..])
 }
 
 fn step_place(mut vm: Vm, source: Gc<Source>, step: Halt) -> (u32, u32) {

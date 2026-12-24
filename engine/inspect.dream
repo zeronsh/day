@@ -1,7 +1,8 @@
+use std.intrinsics.likely
 use string.text_of_bytes
 use bigint.bigint_text
 use calls.call
-use error_trace.{frames_text, put_count, put_text}
+use error_trace.{frames_text, put_count, put_text, say}
 use key.Key
 use scratch.scratch_open
 use layout.{
@@ -30,7 +31,8 @@ struct Inspector { above: Vec<Gc<Object>> = [] }
 
 struct Shown {
     before: Vec<u8> = []
-    parts: Vec<Vec<u8>> = []
+    parts: Vec<u8> = []
+    ends: Vec<u32> = []
     skips_indexes: bool = false
     is_list: bool = false
     is_bare: bool = false
@@ -40,25 +42,35 @@ impl Shown {
     fn tell(mut self, name: [u8], text: [u8])
         needs Alloc
     {
-        self.before.extend(name)
-        self.before.extend(text)
+        say(mut self.before, name)
+        say(mut self.before, text)
     }
     fn count(mut self, name: [u8], n: usize)
         needs Alloc
     {
         self.tell(name, b"(")
         put_count(mut self.before, n as u64)
-        self.before.extend(b") ")
+        say(mut self.before, b") ")
     }
+    @noinline
+    fn end(mut self)
+        needs Alloc
+    {
+        self.ends.push(self.parts.len as u32)
+    }
+    fn cut(mut self) {
+        self.parts.truncate(if self.ends.last() is Some(end) { end as usize } else { 0 })
+    }
+    @noinline
     fn more(mut self, before: [u8], n: usize, after: [u8])
         needs Alloc
     {
-        var part: Vec<u8> = []
-        part.extend(before)
-        put_count(mut part, n as u64)
-        part.extend(after)
-        self.parts.push(move part)
+        say(mut self.parts, before)
+        if n > 0 { put_count(mut self.parts, n as u64) }
+        say(mut self.parts, after)
+        self.end()
     }
+    @noinline
     fn end_holes(mut self, holes: usize)
         needs Alloc
     {
@@ -80,23 +92,21 @@ fn own_data(mut vm: Vm, start: Gc<Object>, key: Key) -> Value {
     }
 }
 
-fn constructor_name(mut vm: Vm, o: Gc<Object>) -> Vec<u8>
+fn put_constructor(mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>)
     needs Alloc
     fails Thrown
 {
-    var name: Vec<u8> = []
     let Some(p) = vm.proto_of(o).get() else {
-        name.extend(b"[Object: null prototype]")
-        return move name
+        say(mut out, b"[Object: null prototype]")
+        return
     }
     let (constructor, name_key) = (vm.names.constructor, vm.names.name)
     if quiet_get(mut vm, p, constructor) is c && c.is_callable() && c.object() is Some(f) {
         if own_data(mut vm, f, name_key).string() is Some(told) {
-            put_text(mut vm, mut name, told)?
+            put_text(mut vm, mut out, told)?
         }
     }
-    if name.len == 0 { name.extend(b"Object") }
-    move name
+    if out.len == 0 { say(mut out, b"Object") }
 }
 
 fn is_identifier(text: [u8]) -> bool {
@@ -105,90 +115,86 @@ fn is_identifier(text: [u8]) -> bool {
         text.iter().all(|b| b == b'_' || b == b'$' || b -% b'0' < 10 || (b | 0x20) -% b'a' < 26)
 }
 
+@noinline
+fn has(text: [u8], sign: u8) -> bool { text.contains(sign) }
+
 fn put_quoted(mut out: Vec<u8>, text: [u8])
     needs Alloc
 {
     var mark = b'\''
-    if text.contains(mark) { mark = if text.contains(b'"') { b'`' } else { b'"' } }
-    out.push(mark)
-    for c in text {
+    if has(text, mark) { mark = if has(text, b'"') { b'`' } else { b'"' } }
+    say(mut out, [mark])
+    var from = 0usize
+    for (i, c) in text.iter().enumerate() {
+        if likely(c >= 0x20 && c != b'\\' && c != mark) { continue }
+        let low = c & 15
+        var signs = [b'\\', c, b'0' + (c >> 4), if low < 10 { b'0' + low } else { b'a' + low - 10 }]
+        var n = 2usize
         match c {
-            b'\n' => out.extend(b"\\n")
-            b'\t' => out.extend(b"\\t")
-            b'\r' => out.extend(b"\\r")
-            _ if c == b'\\' || c == mark => out.extend([b'\\', c])
-            _ if c < 0x20 => {
-                let low = c & 15
-                out.extend(if c < 16 { b"\\x0" } else { b"\\x1" })
-                out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 })
-            }
-            _ => out.push(c)
+            b'\n' => signs[1] = b'n'
+            b'\t' => signs[1] = b't'
+            b'\r' => signs[1] = b'r'
+            _ => if c < 0x20 { signs[1] = b'x'; n = 4 }
         }
+        say(mut out, text[from..i])
+        say(mut out, signs[..n])
+        from = i + 1
     }
-    out.push(mark)
+    say(mut out, text[from..])
+    say(mut out, [mark])
 }
 
-fn put_quoted_text(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>)
+fn put_name(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>, may_be_bare: bool)
     needs Alloc
     fails Thrown
 {
     var text: Vec<u8> = []
     put_text(mut vm, mut text, s)?
-    put_quoted(mut out, text)
+    if may_be_bare && is_identifier(text) { say(mut out, text) } else { put_quoted(mut out, text) }
 }
 
 fn put_symbol(mut vm: Vm, mut out: Vec<u8>, v: Value)
     needs Alloc
     fails Thrown
 {
-    out.extend(b"Symbol(")
+    say(mut out, b"Symbol(")
     let s: Gc<Symbol> = Gc.at(v.bits)
     if s.desc.string() is Some(told) { put_text(mut vm, mut out, told)? }
-    out.push(b')')
+    say(mut out, b")")
 }
 
-fn put_parts(mut out: Vec<u8>, parts: [Vec<u8>], open: u8, close: u8, depth: usize)
+fn put_parts(mut out: Vec<u8>, shown: Shown, depth: usize)
     needs Alloc
 {
-    var total = parts.len * 2 + 2
-    var is_long = false
-    for p in parts {
-        total += p.len
-        is_long |= p.contains(b'\n')
-    }
-    out.push(open)
-    if !is_long && total <= LINE_WIDTH {
-        out.push(b' ')
-        for (i, p) in parts.iter().enumerate() {
-            if i > 0 { out.extend(b", ") }
-            out.extend(p)
-        }
-        out.push(b' ')
-        out.push(close)
-        return
-    }
-    var column = LINE_WIDTH
-    for (i, p) in parts.iter().enumerate() {
-        let is_short = open == b'[' && !is_long && p.len <= SHORT_ITEM
-        if !is_short || column + p.len + 2 > LINE_WIDTH {
+    let (open, close) = if shown.is_list { (b'[', b']') } else { (b'{', b'}') }
+    say(mut out, [open])
+    if shown.ends.len == 0 { say(mut out, [close]); return }
+    let is_long = has(shown.parts, b'\n')
+    let is_flat = !is_long && shown.parts.len + shown.ends.len * 2 + 2 <= LINE_WIDTH
+    var (from, column) = (0usize, LINE_WIDTH)
+    for end in shown.ends {
+        let part = shown.parts[from..end as usize]
+        if from > 0 { say(mut out, b",") }
+        let is_short = shown.is_list && !is_long && part.len <= SHORT_ITEM
+        if !is_flat && (!is_short || column + part.len + 2 > LINE_WIDTH) {
             new_line(mut out, depth + 1)
             column = 0
         } else {
-            out.push(b' ')
+            say(mut out, b" ")
         }
-        out.extend(p)
-        if i + 1 < parts.len { out.push(b',') }
-        column += p.len + 2
+        say(mut out, part)
+        from = end as usize
+        column += part.len + 2
     }
-    new_line(mut out, depth)
-    out.push(close)
+    if is_flat { say(mut out, b" ") } else { new_line(mut out, depth) }
+    say(mut out, [close])
 }
 
 fn new_line(mut out: Vec<u8>, depth: usize)
     needs Alloc
 {
-    out.push(b'\n')
-    for _ in 0..depth { out.extend(b"  ") }
+    say(mut out, b"\n")
+    for _ in 0..depth { say(mut out, b"  ") }
 }
 
 fn trimmed(text: [u8]) -> [u8] {
@@ -217,17 +223,17 @@ fn put_error(mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>)
     if stack == EMPTY { stack = frames_text(mut vm, o)?.value() }
     match quiet_get(mut vm, o, name_key).string() {
         Some(name) => put_text(mut vm, mut out, name)?
-        None => out.extend(b"Error")
+        None => say(mut out, b"Error")
     }
     if quiet_get(mut vm, o, message_key).string() is Some(message) && message.len > 0 {
-        out.extend(b": ")
+        say(mut out, b": ")
         put_text(mut vm, mut out, message)?
     }
     if stack.string() is Some(frames) && frames.len > 0 {
         var text: Vec<u8> = []
         put_text(mut vm, mut text, frames)?
-        out.push(b'\n')
-        out.extend(trimmed(text))
+        say(mut out, b"\n")
+        say(mut out, trimmed(text))
     }
 }
 
@@ -257,18 +263,26 @@ fn shown_keys(mut vm: Vm, o: Gc<Object>, indexes: bool) -> Gc<Object>
     keys
 }
 
+const PLAIN: [(Value, [u8]); 5] = [
+    (UNDEFINED, b"undefined"),
+    (NULL, b"null"),
+    (TRUE, b"true"),
+    (FALSE, b"false"),
+    (EMPTY, b"<empty>")
+]
+
 impl Inspector {
     pub fn value(mut self, mut vm: Vm, mut out: Vec<u8>, v: Value, depth: usize)
         needs Alloc
         fails Thrown
     {
         if v.as_number() is Some(f) {
-            if f == 0.0 && f.to_bits() != 0 { out.push(b'-') }
+            if f == 0.0 && f.to_bits() != 0 { say(mut out, b"-") }
             var digits = [0u8; F64_ROOM]
             let n = f64_write(mut digits, f)
-            out.extend(digits[..n])
+            say(mut out, digits[..n])
         } else if v.string() is Some(s) {
-            put_quoted_text(mut vm, mut out, s)?
+            put_name(mut vm, mut out, s, false)?
         } else if v.object() is Some(o) {
             self.object(mut vm, mut out, o, depth)?
         } else if v.is_symbol() {
@@ -276,58 +290,46 @@ impl Inspector {
         } else if v.is_bigint() {
             let told = bigint_text(mut vm, v)?
             put_text(mut vm, mut out, told)?
-            out.push(b'n')
+            say(mut out, b"n")
         } else {
-            out.extend(if v == UNDEFINED {
-                b"undefined"
-            } else if v == NULL {
-                b"null"
-            } else if v == TRUE {
-                b"true"
-            } else if v == FALSE {
-                b"false"
-            } else if v == EMPTY {
-                b"<empty>"
-            } else {
-                b"<internal>"
-            })
+            for (known, text) in PLAIN { if v == known { say(mut out, text); return } }
+            say(mut out, b"<internal>")
         }
     }
-    fn nested(mut self, mut vm: Vm, v: Value, depth: usize) -> Vec<u8>
+    fn part(mut self, mut vm: Vm, mut shown: Shown, v: Value, depth: usize)
         needs Alloc
         fails Thrown
     {
-        var part: Vec<u8> = []
-        self.value(mut vm, mut part, v, depth + 1)?
-        move part
+        self.value(mut vm, mut shown.parts, v, depth + 1)?
+        shown.end()
     }
-    fn property(mut self, mut vm: Vm, own: Own, depth: usize) -> Vec<u8>
+    fn property(mut self, mut vm: Vm, mut shown: Shown, own: Own, depth: usize)
         needs Alloc
         fails Thrown
     {
-        if own.attrs & ACCESSOR == 0 { return self.nested(mut vm, own.value, depth)? }
-        var part: Vec<u8> = []
+        if own.attrs & ACCESSOR == 0 { return self.part(mut vm, mut shown, own.value, depth)? }
         let pair: Gc<Accessor> = Gc.at(own.value.bits)
-        part.extend(if !pair.getter.is_callable() {
+        let text = if !pair.getter.is_callable() {
             b"[Setter]"
         } else if pair.setter.is_callable() {
             b"[Getter/Setter]"
         } else {
             b"[Getter]"
-        })
-        move part
+        }
+        shown.more(text, 0, b"")
     }
     fn object(mut self, mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>, depth: usize)
         needs Alloc
         fails Thrown
     {
-        for seen in self.above { if seen == o { out.extend(b"[Circular]"); return } }
-        if o.kind() == PROXY { out.extend(b"[Proxy]"); return }
-        let name = constructor_name(mut vm, o)?
+        for seen in self.above { if seen == o { say(mut out, b"[Circular]"); return } }
+        if o.kind() == PROXY { say(mut out, b"[Proxy]"); return }
+        var name: Vec<u8> = []
+        put_constructor(mut vm, mut name, o)?
         if depth > DEEPEST && o.kind() != ERROR && !o.has(CALLABLE) {
-            out.push(b'[')
-            out.extend(name)
-            out.push(b']')
+            say(mut out, b"[")
+            say(mut out, name)
+            say(mut out, b"]")
             return
         }
         self.above.push(o)
@@ -340,20 +342,14 @@ impl Inspector {
             put_text(mut vm, mut text, tag)?
             if text[..] != name[..] {
                 shown.tell(b"[", text)
-                shown.before.extend(b"] ")
+                say(mut shown.before, b"] ")
             }
         }
         self.properties(mut vm, mut shown, o, depth)?
         self.above.pop()
-        let before = shown.before[..]
-        if shown.parts.len == 0 && shown.is_bare {
-            out.extend(before[..before.len -| 1])
-            return
-        }
-        out.extend(before)
-        let (open, close) = if shown.is_list { (b'[', b']') } else { (b'{', b'}') }
-        if shown.parts.len == 0 { out.extend([open, close]); return }
-        put_parts(mut out, shown.parts, open, close, depth)
+        let is_bare = shown.is_bare && shown.ends.len == 0
+        say(mut out, shown.before[..shown.before.len -| is_bare as usize])
+        if !is_bare { put_parts(mut out, shown, depth) }
     }
     fn parts_of(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, name: [u8], depth: usize)
         needs Alloc
@@ -373,46 +369,47 @@ impl Inspector {
             ERROR => {
                 shown.is_bare = true
                 put_error(mut vm, mut shown.before, o)?
-                shown.before.push(b' ')
+                say(mut shown.before, b" ")
             }
             BOOLEAN | NUMBER | STRING_OBJECT | SYMBOL_OBJECT | BIGINT_OBJECT => {
                 shown.is_bare = true
                 shown.skips_indexes = true
                 shown.tell(b"[", name)
-                shown.before.extend(b": ")
+                say(mut shown.before, b": ")
                 self.value(mut vm, mut shown.before, o.to<Wrapper>().value, depth + 1)?
-                shown.before.extend(b"] ")
+                say(mut shown.before, b"] ")
             }
             DATE | REGEXP => {
                 shown.is_bare = true
                 match try vm.to_text(o.value()) {
                     Ok(text) => put_text(mut vm, mut shown.before, text)?
-                    Err(_) => shown.before.extend(name)
+                    Err(_) => say(mut shown.before, name)
                 }
-                shown.before.push(b' ')
+                say(mut shown.before, b" ")
             }
             MAP | SET => {
                 let _ = try self.collection(mut vm, mut shown, o, name, depth)
+                shown.cut()
             }
             TYPED_ARRAY => {
                 shown.is_list = true
                 shown.skips_indexes = true
                 let _ = try self.numbers(mut vm, mut shown, o, name, depth)
+                shown.cut()
             }
             PROMISE => {
                 shown.tell(name, b" ")
                 let p: Gc<Promise> = o.to()
-                var part = if p.state == REJECTED { b"<rejected> ".to_vec() } else { b"".to_vec() }
                 if p.state == PENDING {
-                    part.extend(b"<pending>")
+                    shown.more(b"<pending>", 0, b"")
                 } else {
-                    self.value(mut vm, mut part, p.value, depth + 1)?
+                    if p.state == REJECTED { say(mut shown.parts, b"<rejected> ") }
+                    self.part(mut vm, mut shown, p.value, depth)?
                 }
-                shown.parts.push(move part)
             }
-            ARGUMENTS => shown.before.extend(b"[Arguments] ")
-            GENERATOR => shown.before.extend(b"Object [Generator] ")
-            ASYNC_GENERATOR => shown.before.extend(b"Object [AsyncGenerator] ")
+            ARGUMENTS => say(mut shown.before, b"[Arguments] ")
+            GENERATOR => say(mut shown.before, b"Object [Generator] ")
+            ASYNC_GENERATOR => say(mut shown.before, b"Object [AsyncGenerator] ")
             _ => if name != b"Object" { shown.tell(name, b" ") }
         }
     }
@@ -431,7 +428,7 @@ impl Inspector {
             }
             shown.end_holes(holes)
             holes = 0
-            shown.parts.push(self.property(mut vm, own, depth)?)
+            self.property(mut vm, mut shown, own, depth)?
             told += 1
         }
         shown.end_holes(holes)
@@ -445,22 +442,21 @@ impl Inspector {
         let name = own_data(mut vm, o, name_key).string()
         let is_class = o.has(CLASS_CTOR)
         let flags = if o.kind() == FUNCTION { o.to<Function>().code.flags } else { 0 }
-        shown.before.extend(if is_class {
-            b"[class "
-        } else if flags & YIELDING != 0 {
-            if flags & ASYNC != 0 { b"[AsyncGeneratorFunction" } else { b"[GeneratorFunction" }
-        } else if flags & ASYNC != 0 {
-            b"[AsyncFunction"
+        if is_class {
+            say(mut shown.before, b"[class")
         } else {
-            b"[Function"
-        })
+            say(mut shown.before, b"[")
+            if flags & ASYNC != 0 { say(mut shown.before, b"Async") }
+            if flags & YIELDING != 0 { say(mut shown.before, b"Generator") }
+            say(mut shown.before, b"Function")
+        }
         if name is Some(name) && name.len > 0 {
-            if !is_class { shown.before.extend(b": ") }
+            say(mut shown.before, if is_class { b" " } else { b": " })
             put_text(mut vm, mut shown.before, name)?
         } else {
-            shown.before.extend(if is_class { b"(anonymous)" } else { b" (anonymous)" })
+            say(mut shown.before, b" (anonymous)")
         }
-        shown.before.extend(b"] ")
+        say(mut shown.before, b"] ")
     }
     fn numbers(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, name: [u8], depth: usize)
         needs Alloc
@@ -470,7 +466,7 @@ impl Inspector {
         shown.count(name, n)
         for i in 0..min(n, ITEMS_MOST) {
             let x = get_index(mut vm, o.value(), i as i64)?
-            shown.parts.push(self.nested(mut vm, x, depth)?)
+            self.part(mut vm, mut shown, x, depth)?
         }
         if n > ITEMS_MOST { shown.more(b"... ", n - ITEMS_MOST, b" more items") }
     }
@@ -488,25 +484,23 @@ impl Inspector {
         let (done_key, value_key) = (vm.names.done, vm.names.value)
         let size = vm.get_from(proto, size_key, o.value())?
         shown.tell(name, b"(")
-        shown.before.extend(self.nested(mut vm, size, depth)?)
-        shown.before.extend(b") ")
+        self.value(mut vm, mut shown.before, size, depth + 1)?
+        say(mut shown.before, b") ")
         let entries = vm.get(above.value(), iterator_key)?
         let iterator = call(mut vm, entries, o.value(), [])?
         let next = vm.get(iterator, next_key)?
         for told in 0.. {
             let result = call(mut vm, next, iterator, [])?
             if vm.get(result, done_key)?.truthy() { return }
-            if told >= ITEMS_MOST { shown.parts.push(b"...".to_vec()); return }
-            let value = vm.get(result, value_key)?
-            if o.kind() == SET {
-                shown.parts.push(self.nested(mut vm, value, depth)?)
-                continue
+            if told >= ITEMS_MOST { shown.more(b"...", 0, b""); return }
+            var value = vm.get(result, value_key)?
+            if o.kind() == MAP {
+                let k = get_index(mut vm, value, 0)?
+                value = get_index(mut vm, value, 1)?
+                self.value(mut vm, mut shown.parts, k, depth + 1)?
+                say(mut shown.parts, b" => ")
             }
-            let (k, v) = (get_index(mut vm, value, 0)?, get_index(mut vm, value, 1)?)
-            var part = self.nested(mut vm, k, depth)?
-            part.extend(b" => ")
-            part.extend(self.nested(mut vm, v, depth)?)
-            shown.parts.push(move part)
+            self.part(mut vm, mut shown, value, depth)?
         }
     }
     fn properties(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, depth: usize)
@@ -522,26 +516,22 @@ impl Inspector {
             let key = vm.to_key(v)?
             let Some(own) = vm.get_own(o, key)? else { continue }
             if own.attrs & ENUMERABLE == 0 { continue }
-            if told >= ITEMS_MOST { shown.parts.push(b"...".to_vec()); break }
+            if told >= ITEMS_MOST { shown.more(b"...", 0, b""); break }
             told += 1
-            var part: Vec<u8> = []
             if v.is_symbol() {
-                part.push(b'[')
-                put_symbol(mut vm, mut part, v)?
-                part.push(b']')
+                say(mut shown.parts, b"[")
+                put_symbol(mut vm, mut shown.parts, v)?
+                say(mut shown.parts, b"]")
             } else {
                 let name = vm.to_text(v)?
-                var text: Vec<u8> = []
-                put_text(mut vm, mut text, name)?
-                if key.is_index() || is_identifier(text) {
-                    part.extend(text)
+                if key.is_index() {
+                    put_text(mut vm, mut shown.parts, name)?
                 } else {
-                    put_quoted(mut part, text)
+                    put_name(mut vm, mut shown.parts, name, true)?
                 }
             }
-            part.extend(b": ")
-            part.extend(self.property(mut vm, own, depth)?)
-            shown.parts.push(move part)
+            say(mut shown.parts, b": ")
+            self.property(mut vm, mut shown, own, depth)?
         }
     }
 }
