@@ -195,10 +195,15 @@ static int run_file(void *data) {
 	return state == SURVIVED && silent && hit ? SILENT : state;
 }
 
+static __attribute__((noinline)) void stack_ready(void) {
+	volatile char stack[7 << 20];
+	for (size_t i = sizeof stack; i > 0; i -= 4096) stack[i - 4096] = 0;
+}
+
 static int run_limited(void *data) {
 	job *j = data;
-	volatile char stack[7 << 20];
-	stack[0] = 0;
+	stack_ready();
+	day_set_heap_limit(j->vm, 64 << 20);
 	verbose = j->loud;
 	output = 0;
 	told = false;

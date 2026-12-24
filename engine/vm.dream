@@ -29,7 +29,7 @@ use step.Handler
 use stop.Stop
 use table.TABLE
 use generator.Delegation
-use heap.{Heap, heap_new}
+use heap.{Heap, RESERVE, RESERVE_LEAST, heap_new}
 use jobs.Jobs
 use json_node.Nodes
 use json_plan.Writers
@@ -117,13 +117,22 @@ pub struct Vm {
 }
 
 pub fn vm_new() -> Vm? {
-    var heap = heap_new()?
+    var reserve = RESERVE
+    while reserve >= RESERVE_LEAST {
+        if vm_within(reserve) is Some(vm) { return Some(move vm) }
+        reserve /= 2
+    }
+    None
+}
+
+fn vm_within(reserve: usize) -> Vm? {
+    var heap = heap_new(reserve)?
     let (region, stack, caches) = (
         pages_map(REGION),
         pages_map(STACK_BYTES),
         pages_map(CACHE_BYTES)
     )
-    var scratch = scratch_new()
+    var scratch = scratch_new(reserve)
     if region == 0 || stack == 0 || caches == 0 || scratch.is_empty() {
         if region != 0 { pages_unmap(region, REGION) }
         if stack != 0 { pages_unmap(stack, STACK_BYTES) }

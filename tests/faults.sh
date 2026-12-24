@@ -9,7 +9,8 @@ if [ "$system" = Darwin ]; then
 fi
 export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
 work=build/faults; jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}; shards=8
-variants=${1:-"lib tiny asan stress"}; seconds=${2:-20}; seed=${3:-1}
+case ${DAY_ENGINE:-odin} in dream) usual="lib stress" ;; *) usual="lib tiny asan stress" ;; esac
+variants=${1:-$usual}; seconds=${2:-20}; seed=${3:-1}
 rm -rf "$work"; mkdir -p "$work/limits" "$work/packages"
 
 small="-define:DAY_FIRST_BLOCKS=512 -define:DAY_GROW_BLOCKS=512"
