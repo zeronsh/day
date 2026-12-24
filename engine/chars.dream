@@ -878,6 +878,9 @@ pub fn utf8_decode(bytes: [u8], i: usize) -> (u32, usize)
     (0xfffd, 1)
 }
 
+@inline
+fn is_lone(bytes: [u8], i: usize) -> bool { i + 1 < bytes.len && bytes[i + 1] >= 0x80 }
+
 pub fn utf8_measure(bytes: [u8]) -> (usize, bool)
     ensures result.0 <= bytes.len
 {
@@ -887,7 +890,7 @@ pub fn utf8_measure(bytes: [u8]) -> (usize, bool)
         decreases bytes.len - i
     {
         if bytes[i] < 0x80 {
-            let run = ascii_prefix(bytes[i..])
+            let run = if is_lone(bytes, i) { 1 } else { ascii_prefix(bytes[i..]) }
             i += run
             units += run
             if i == bytes.len { break }
@@ -927,10 +930,16 @@ pub fn utf8_wide(bytes: [u8], mut to: [u16]) {
         decreases bytes.len - i
     {
         if bytes[i] < 0x80 {
-            let run = ascii_prefix(bytes[i..])
-            widen(bytes[i..i + run], mut to[k..k + run])
-            i += run
-            k += run
+            if is_lone(bytes, i) {
+                to[k] = bytes[i] as u16
+                i += 1
+                k += 1
+            } else {
+                let run = ascii_prefix(bytes[i..])
+                widen(bytes[i..i + run], mut to[k..k + run])
+                i += run
+                k += run
+            }
             if i == bytes.len { break }
         }
         let (c, size) = utf8_decode(bytes, i)
