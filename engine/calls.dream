@@ -183,8 +183,10 @@ pub fn op_call_native() {
     vm.top = f.above(1 + argc).at
     vm.callee = native.link()
     let run = native.call
-    let acc = 0.0
-    match try run(mut vm, f.get(0), f.above(1).values(argc)) {
+    let out = try run(mut vm, f.get(0), f.above(1).values(argc))
+    let (k, d) = (Regs { at: r.link(1).bits }, table_of<Handler>(TABLE))
+    let (t, m, acc, last) = (TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    match out {
         Ok(v) => {
             r.set(i.a(), v)
             let pc = pc.on(1)

@@ -1,0 +1,12 @@
+const S=Symbol.isConcatSpreadable,j=x=>JSON.stringify(x);
+print(j([1].concat([2],[3,,4],5)));
+Array.prototype[S]=false;print(j([1].concat([2])));Array.prototype[S]=undefined;print(j([1].concat([2])));delete Array.prototype[S];print(j([1].concat([2])));
+Object.prototype[S]=false;print(j([1].concat([2],{a:1})));delete Object.prototype[S];print(j([1].concat([2],{a:1})));
+let n=0;Object.defineProperty(Array.prototype,S,{configurable:true,get(){n++;return true}});print(j([1].concat([2])),n);delete Array.prototype[S];print(j([1].concat([2])),n);
+let a=[1,2];a[S]=false;print(j([0].concat(a)));print(j(a.concat([0])));
+let P=Object.getPrototypeOf(Object.prototype);
+class T extends Array{} T.prototype[S]=false;print(j([0].concat(T.of(1,2))));
+let t=T.of(7);Object.setPrototypeOf(t,Array.prototype);print(j([0].concat(t)));
+let old=Object.getPrototypeOf(Array.prototype);Object.setPrototypeOf(Array.prototype,{__proto__:old,[S]:false});print(j([1].concat([2])));Object.setPrototypeOf(Array.prototype,old);print(j([1].concat([2])));
+Object.setPrototypeOf(Array.prototype,new Proxy(old,{get(t,k,r){if(k===S)print("asked");return Reflect.get(t,k,r)}}));print(j([1].concat([2])));Object.setPrototypeOf(Array.prototype,old);
+print(j([1].concat({length:2,0:5,[S]:true})), [,1].concat([,2]).length, 0 in [,1].concat([,2]));

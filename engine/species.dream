@@ -20,6 +20,7 @@ pub struct Arrays {
     slot: Slot = Slot { at: 0 }
     pub joining: Link<Object> = Link.none()
     pub from_async: Value = UNDEFINED
+    pub spreading: u32 = 0
 }
 
 pub struct Made {
@@ -90,6 +91,34 @@ impl Vm {
             self.arrays.slot = slot
         }
         slot.get().bits == ctor.bits
+    }
+
+    pub fn spreads_plainly(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        let plain = self.shapes.array.get() is Some(s) && o.cell.shape == self.shape_id(s)
+        if !plain { return false }
+        if likely(self.arrays.spreading == self.proto_epoch) { return true }
+        self.spreading_renew()?
+    }
+    @cold
+    @noinline
+    fn spreading_renew(mut self) -> bool
+        fails Thrown
+    {
+        var at = self.protos.array
+        while at.get() is Some(o) {
+            if o.kind() == PROXY { return false }
+            self.object_ready(o)?
+            o.mark(PROTO_CACHED)
+            let s = self.shape_of(o)
+            if !self.shape_lookup(s, self.names.Symbol_isConcatSpreadable)?.is_none() {
+                return false
+            }
+            at = self.proto_of(o)
+        }
+        if self.proto_epoch < EPOCH_SPENT { self.arrays.spreading = self.proto_epoch }
+        true
     }
 
     pub fn array_long(mut self, n: i64) -> Gc<Object>

@@ -215,6 +215,13 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
 {
     let a = made.a
     let fresh = made.fresh && a.is_dense()
+    if v.array() is Some(e) && vm.spreads_plainly(e)? {
+        let end = n +| e.count()
+        if fresh && vm.is_plain(e) && end < EAGER && n == a.count() {
+            vm.array_extend(a, e.values())?
+            return end
+        }
+    }
     if !vm.spreads(v)? {
         if n >= SAFE_LENGTH { fail too_far(mut vm) }
         if fresh && n == a.count() { vm.array_push(a, v)? } else { made.define(mut vm, n, v)? }
