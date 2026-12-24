@@ -4,6 +4,7 @@
 #ifdef _WIN32
 #define NO_THREADS_AFTER_FORK
 #else
+#include <sys/time.h>
 #include <sys/wait.h>
 #endif
 
@@ -373,6 +374,28 @@ static void forked(void) {
 #endif
 }
 
+#ifndef NO_THREADS_AFTER_FORK
+static atomic_int ticks;
+static void tick(int number) { atomic_fetch_add(&ticks, number == SIGALRM); }
+#endif
+static void ticked(void) {
+#ifndef NO_THREADS_AFTER_FORK
+	struct sigaction before, during = {.sa_handler = tick, .sa_flags = SA_RESTART | SA_ONSTACK};
+	struct itimerval often = {{0, 100}, {0, 100}}, never = {{0, 0}, {0, 0}};
+	day_vm *vm = day_new();
+	CHECK(sigaction(SIGALRM, &during, &before) == 0 && setitimer(ITIMER_REAL, &often, NULL) == 0);
+	double wrong = eval_number(vm,
+		"let kept = [], wrong = 0; const end = Date.now() + 400;"
+		"const grown = n => n ? { n, a: grown(n - 1), b: [n, String(n), { n }] } : null;"
+		"const right = o => !o || o.b[0] === o.n && o.b[1] === String(o.n) && o.b[2].n === o.n && right(o.a);"
+		"for (let i = 0; Date.now() < end; i++) { kept[i % 200] = grown(20); if (!right(kept[i * 7 % kept.length])) wrong++ }"
+		"wrong");
+	CHECK(setitimer(ITIMER_REAL, &never, NULL) == 0 && sigaction(SIGALRM, &before, NULL) == 0);
+	CHECK(wrong == 0 && ticks > 100);
+	day_free(vm);
+#endif
+}
+
 int main(int count, char **arguments) {
 	if (count == 3) { run(atoi(arguments[1]), atoi(arguments[2])); puts("interrupt ok"); return 0; }
 	sticky();
@@ -385,6 +408,7 @@ int main(int count, char **arguments) {
 	lines();
 	crowd();
 	forked();
+	ticked();
 	puts("interrupt ok");
 	return 0;
 }
