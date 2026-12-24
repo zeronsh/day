@@ -10,6 +10,7 @@ use layout.{
     STR_LATIN1, STR_ROPE, STR_SLICE, Text, WEAK_MAP, WEAK_SET
 }
 use names.hash_halves
+use platform.on_arm
 use quick.{MAP_GET, MAP_HAS, MAP_SET, SET_ADD, SET_HAS}
 use space.{half_at, put_half, put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -173,7 +174,8 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
     if word == NATIVE { jump! { op_call_instead } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
-    let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
+    let mask = mask_of(c)
+    let (t, m) = if on_arm() { (t, m) } else { (TAG_INT, NOT_CELL) }
     let (tag, table) = (slot_with(h, mask, u32.MAX), c.table.bits)
     var at = h >> (c.shift % 64)
     loop {
@@ -258,7 +260,8 @@ pub fn op_store<const KIND: u8>() {
     if word == NATIVE { jump! { op_call_instead } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
-    let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
+    let mask = mask_of(c)
+    let (t, m) = if on_arm() { (t, m) } else { (TAG_INT, NOT_CELL) }
     let (tag, table) = (slot_with(h, mask, u32.MAX), c.table.bits)
     var at = h >> (c.shift % 64)
     loop {
@@ -310,7 +313,8 @@ pub fn op_drop<const KIND: u8>() {
     if word == NATIVE { jump! { op_call_instead } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
-    let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
+    let mask = mask_of(c)
+    let (t, m) = if on_arm() { (t, m) } else { (TAG_INT, NOT_CELL) }
     let (tag, table) = (slot_with(h, mask, u32.MAX), c.table.bits)
     var at = h >> (c.shift % 64)
     loop {

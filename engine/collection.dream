@@ -295,6 +295,28 @@ fn gone_before(gone: Gc<Cell>, at: u64) -> u64 {
 }
 
 @noinline
+fn entries_moved<const PAIRS: bool>(table: Gc<Table>, log: u32, first: u64, end: u64, to: u64) -> u32 {
+    let (content, shift, slots) = (table.content, (64 -% log) % 64, table.bits)
+    let mask = (1u64 << (log % 64)) -% 1
+    var (from, into, count) = (first, to, 0u32)
+    while from < end {
+        let key = Value { bits: word_at(from) }
+        if likely(key != EMPTY) {
+            let h = if unlikely(content) { hash_again(key) } else { hash_of(key.bits) }
+            var i = h >> shift
+            while unlikely(slot_at(slots, i) != 0) { i = (i +% 1) & mask }
+            put_half(slot_place(slots, i), slot_with(h, mask, count))
+            put_word(into, key.bits)
+            if PAIRS { put_word(into +% 8, word_at(from +% 8)) }
+            into +%= entry_bytes(PAIRS)
+            count +%= 1
+        }
+        from +%= entry_bytes(PAIRS)
+    }
+    count
+}
+
+@noinline
 fn rehash(mut vm: Vm, c: Gc<Collection>, log: u32)
     fails Thrown
 {
@@ -317,23 +339,13 @@ fn rehash(mut vm: Vm, c: Gc<Collection>, log: u32)
         memory_clear((table.bits +% HEAD) as usize, cap as usize * 8)
     }
     let old = c.held()
-    let mask = cap as u64 * 2 - 1
     let to = table.bits +% HEAD +% cap as u64 * 8
-    var count = 0u32
-    for at in old.first as u64..old.used as u64 {
-        let from = c.entries +% (at << by)
-        let key = Value { bits: word_at(from) }
-        if key == EMPTY { continue }
-        let h = if table.content { hash_again(key) } else { hash_of(key.bits) }
-        var i = h >> (64 - log)
-        while slot_at(table.bits, i) != 0 { i = (i +% 1) & mask }
-        put_half(slot_place(table.bits, i), slot_with(h, mask, count))
-        let into = to +% (count as u64 << by)
-        put_word(into, key.bits)
-        if pairs { put_word(into +% 8, word_at(from +% 8)) }
-        count +%= 1
+    let (first, end) = (c.entries +% ((old.first as u64) << by), c.entries +% ((old.used as u64) << by))
+    table.now().used = if pairs {
+        entries_moved<true>(table, log, first, end, to)
+    } else {
+        entries_moved<false>(table, log, first, end, to)
     }
-    table.now().used = count
     table.now().first = 0
     c.now().table = table.link()
     c.now().entries = to
