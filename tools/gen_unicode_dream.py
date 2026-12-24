@@ -331,7 +331,8 @@ seconds |= {*range(0x1161, 0x1176), *range(0x11a8, 0x11c3)}
 
 def places(entries):
     keys = set(entries) | set(combining) | seconds
-    return len({k >> 10 for k in keys}), len({k >> 5 for k in keys}), sum(1 + len(decomposition[c][1]) + (not decomposition[c][0] and len(decomposition[c][1]) == 2 and c not in excluded) for c in entries) + 1
+    assert all(k < 0x20000 or 0x2f800 <= k < 0x2fc00 for k in keys)
+    return len({k >> 5 for k in keys}) + 3, sum(1 + len(decomposition[c][1]) + (not decomposition[c][0] and len(decomposition[c][1]) == 2 and c not in excluded) for c in entries) + 1
 
 out = []
 
@@ -360,7 +361,7 @@ emit('FORMS', 'u8', packed)
 for name, value in (('CLASS_RUNS', len(class_runs)), ('CANONICAL', len(canonical)), ('COMPATIBLE', len(compatible)), ('MOST_PARTS', MOST_PARTS)):
     out.append(f'pub const {name}: usize = {value}')
 for name, entries in (('CANONICAL_ROOM', canonical), ('WHOLE_ROOM', decomposition)):
-    out.append(f'pub const {name}: (usize, usize, usize) = {places(entries)}')
+    out.append(f'pub const {name}: (usize, usize) = {places(entries)}')
 open(out_path, 'w').write('\n'.join(out) + '\n')
 sizes = dict(categories=len(data), starts=len(starts) * 4, cases=len(runs) * 6, longer=len(special) * 5 + len(tails) * 4, forms=len(packed))
 print(sizes, sum(sizes.values()), out[-8:])

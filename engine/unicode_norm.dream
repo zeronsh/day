@@ -19,10 +19,11 @@ impl Form {
 }
 
 const LEAF: usize = 32
-const REACH: u32 = 0x30000
+const INDEX: usize = 4128
 const PAIRS: usize = 2048
 const RESTLESS: u16 = 0x8000
 const MARK: u16 = 0xff00
+const SYLLABLE: u16 = 0x7fff
 const NOTHING: u32 = 0xffff_ffff
 
 const GAP: usize = 0
@@ -37,30 +38,36 @@ const PAIR: u32 = 1
 const EXCLUDED: u32 = 2
 const UNSTABLE: u32 = 3
 
-const ROOT: usize = 192
-
 pub struct Norm {
-    root: Vec<u8>
-    middles: Vec<u16>
+    index: Vec<u16>
     leaves: Vec<u16>
     parts: Vec<u16>
     pairs: Vec<u16>
-    invariant root.len == ROOT && pairs.len == PAIRS
-    invariant forall i in 0..root.len: root[i] as usize * LEAF + LEAF <= middles.len
-    invariant forall i in 0..middles.len: middles[i] as usize * LEAF + LEAF <= leaves.len
+    invariant index.len == INDEX && pairs.len == PAIRS
+    invariant forall i in 0..index.len: index[i] as usize * LEAF + LEAF <= leaves.len
 }
 
 struct Draft {
-    root: Vec<u8>
-    middles: Vec<u16>
+    index: Vec<u16>
     leaves: Vec<u16>
     parts: Vec<u16>
     pairs: Vec<u16>
-    middle: usize = 1
     leaf: usize = 1
     part: usize = 1
-    invariant root.len == ROOT && pairs.len == PAIRS
-    invariant middles.len >= LEAF && leaves.len >= LEAF
+    invariant index.len == INDEX && pairs.len == PAIRS && leaves.len >= LEAF
+}
+
+@inline
+fn row_of(c: u32) -> usize
+    ensures result < INDEX
+{
+    if c < 0x20000 {
+        (c / 32) as usize
+    } else if c -% 0x2f800 < 0x400 {
+        4096 + ((c - 0x2f800) / 32) as usize
+    } else {
+        INDEX - 1
+    }
 }
 
 @inline
@@ -74,42 +81,27 @@ fn pair_slot(a: u32, b: u32) -> usize
 fn is_syllable(c: u32) -> bool { c -% 0xac00 < 11172 }
 
 @inline
-fn rests(c: u32, value: u16, composes: bool) -> bool {
-    if composes { value < RESTLESS } else { value == 0 && !is_syllable(c) }
-}
+fn unrest(composes: bool) -> u16 { if composes { RESTLESS } else { 1 } }
 
 impl Draft {
     fn finish(move self) -> Norm {
-        let Draft { root, middles, leaves, parts, pairs, .. } = move self
-        var (root, middles) = (move root, move middles)
-        for i in 0..root.len
-            invariant root.len == ROOT && middles.len >= LEAF
-            invariant forall j in 0..i: root[j] as usize * LEAF + LEAF <= middles.len
+        let Draft { index, leaves, parts, pairs, .. } = move self
+        var index = move index
+        for i in 0..index.len
+            invariant index.len == INDEX && leaves.len >= LEAF
+            invariant forall j in 0..i: index[j] as usize * LEAF + LEAF <= leaves.len
         {
-            if root[i] as usize * LEAF + LEAF > middles.len { root[i] = 0 }
+            if index[i] as usize * LEAF + LEAF > leaves.len { index[i] = 0 }
         }
-        for i in 0..middles.len
-            invariant leaves.len >= LEAF
-            invariant forall j in 0..i: middles[j] as usize * LEAF + LEAF <= leaves.len
-        {
-            if middles[i] as usize * LEAF + LEAF > leaves.len { middles[i] = 0 }
-        }
-        Norm {
-            root: move root,
-            middles: move middles,
-            leaves: move leaves,
-            parts: move parts,
-            pairs: move pairs
-        }
+        Norm { index: move index, leaves: move leaves, parts: move parts, pairs: move pairs }
     }
 
     fn new(compatible: bool) -> Draft
         needs Alloc
     {
-        let (middles, leaves, parts) = if compatible { WHOLE_ROOM } else { CANONICAL_ROOM }
+        let (leaves, parts) = if compatible { WHOLE_ROOM } else { CANONICAL_ROOM }
         var norm = Draft {
-            root: [0; ROOT],
-            middles: [0; (middles % 1024 + 1) * LEAF],
+            index: [0; INDEX],
             leaves: [0; (leaves % 1024 + 1) * LEAF],
             parts: [0; parts],
             pairs: [0; PAIRS]
@@ -125,6 +117,9 @@ impl Draft {
                 at = at +% 1
             }
         }
+        norm.spread(0xac00, 0xd7a0, SYLLABLE)
+        for c in 0xd7a0..0xd7a4 { norm.put(c, SYLLABLE) }
+        norm.spread(0xd800, 0xe000, MARK)
         for c in 0x1161..0x1176 { norm.put(c, MARK) }
         for c in 0x11a8..0x11c3 { norm.put(c, MARK) }
         var latest: [u32; MOST_PARTS] = [0; MOST_PARTS]
@@ -187,21 +182,20 @@ impl Draft {
 
     @noinline
     fn put(mut self, c: u32, value: u16, only_empty: bool = false) {
-        if c >= REACH { return }
-        let c = c as usize
-        if self.root[c / 1024] == 0 {
-            self.root[c / 1024] = self.middle as u8
-            self.middle = self.middle +% 1
-        }
-        let middle = self.root[c / 1024] as usize * LEAF + c / LEAF % LEAF
-        if middle >= self.middles.len { return }
-        if self.middles[middle] == 0 {
-            self.middles[middle] = self.leaf as u16
+        let row = row_of(c)
+        if self.index[row] == 0 {
+            self.index[row] = self.leaf as u16
             self.leaf = self.leaf +% 1
         }
-        let leaf = self.middles[middle] as usize * LEAF + c % LEAF
+        let leaf = self.index[row] as usize * LEAF + (c % 32) as usize
         if leaf >= self.leaves.len || only_empty && self.leaves[leaf] != 0 { return }
         self.leaves[leaf] = value
+    }
+
+    @noinline
+    fn spread(mut self, first: u32, end: u32, value: u16) {
+        for c in first..first +| 32 { self.put(c, value) }
+        for row in row_of(first)..row_of(end) { self.index[row] = self.leaf as u16 -% 1 }
     }
 }
 
@@ -215,10 +209,7 @@ impl Norm {
 
     @inline
     fn value(self, c: u32) -> u16 {
-        if c >= REACH { return 0 }
-        let c = c as usize
-        let middle = self.middles[self.root[c / 1024] as usize * LEAF + c / LEAF % LEAF]
-        self.leaves[middle as usize * LEAF + c % LEAF]
+        self.leaves[self.index[row_of(c)] as usize * LEAF + (c % 32) as usize]
     }
 
     fn compose(self, a: u32, b: u32) -> u32 {
@@ -359,15 +350,16 @@ impl Run {
         }
         if value == 0 || value == MARK {
             self.settle(norm, mut out)
-            if is_syllable(c) {
-                let s = c - 0xac00
-                out.push((0x1100 + s / 588) as u16)
-                out.push((0x1161 + s % 588 / 28) as u16)
-                if s % 28 != 0 { out.push((0x11a7 + s % 28) as u16) }
-                return
-            }
             if self.composes && out.len == self.end && self.join(norm, c, mut out) { return }
             return self.begin(c, mut out)
+        }
+        if value == SYLLABLE {
+            self.settle(norm, mut out)
+            let s = c -% 0xac00
+            out.push((0x1100 +% s / 588) as u16)
+            out.push((0x1161 + s % 588 / 28) as u16)
+            if s % 28 != 0 { out.push((0x11a7 + s % 28) as u16) }
+            return
         }
         let start = (value % RESTLESS) as usize
         let head = norm.parts[start] as u32
@@ -432,24 +424,54 @@ pub fn surely_normal(text: Chars, form: Form) -> usize
 }
 
 impl Norm {
+    @inline
+    fn calm_run(self, text: Chars, from: usize, limit: u16) -> usize
+        requires from <= text.len()
+        ensures result <= text.len() - from && result <= STEP
+    {
+        var n = 0usize
+        let most = min(text.len() - from, STEP)
+        match text {
+            Narrow(s) => {
+                let s = s[from..from + most]
+                while n < s.len && self.value(s[n] as u32) < limit
+                    invariant n <= s.len
+                    decreases s.len - n
+                {
+                    n += 1
+                }
+            }
+            Wide(s) => {
+                let s = s[from..from + most]
+                while n < s.len && self.value(s[n] as u32) < limit
+                    invariant n <= s.len
+                    decreases s.len - n
+                {
+                    n += 1
+                }
+            }
+        }
+        n
+    }
+
     pub fn normal_prefix(self, text: Chars, form: Form, from: usize = 0) -> usize
         ensures result <= text.len()
     {
+        let limit = unrest(form.composes())
         var i = min(from, text.len())
-        var probe = i
         while i < text.len()
             invariant i <= text.len()
             decreases text.len() - i
         {
-            if i >= probe && text.len() - i >= STEP {
-                if all_sure(text, i, form) {
-                    i += STEP
-                    continue
-                }
-                probe = i +| STEP
+            if text.len() - i >= STEP && all_sure(text, i, form) {
+                i += STEP
+                continue
             }
+            let calm = self.calm_run(text, i, limit)
+            i += calm
+            if calm == STEP || i >= text.len() { continue }
             let (c, size) = text.code_point(i)
-            if !rests(c, self.value(c), form.composes()) { return i }
+            if size == 1 || self.value(c) >= limit { return i }
             i += size
         }
         i
@@ -459,36 +481,39 @@ impl Norm {
         needs Alloc
     {
         out.reserve(text.len())
+        let limit = unrest(form.composes())
         var run = Run { composes: form.composes() }
         var (i, probe, last) = (0usize, 0usize, 0u16)
         while i < text.len()
             invariant i <= text.len()
             decreases text.len() - i
         {
-            if i >= probe && text.len() - i >= STEP {
-                if all_sure(text, i, form) {
-                    run.settle(self, mut out)
-                    match text {
-                        Narrow(s) => for b in s[i..i + STEP - 1] { out.push(b as u16) }
-                        Wide(s) => out.extend(s[i..i + STEP - 1])
-                    }
-                    i += STEP
-                    let c = text.at(i - 1) as u32
-                    run.begin(c, mut out)
-                    last = self.value(c)
-                    continue
+            var calm = STEP
+            if i < probe || text.len() - i < STEP || !all_sure(text, i, form) {
+                if i >= probe { probe = i +| STEP }
+                calm = self.calm_run(text, i, limit)
+            }
+            if calm > 0 {
+                run.settle(self, mut out)
+                match text {
+                    Narrow(s) => for b in s[i..i + calm - 1] { out.push(b as u16) }
+                    Wide(s) => for u in s[i..i + calm - 1] { out.push(u) }
                 }
-                probe = i +| STEP
+                i += calm
+                let c = text.at(i - 1) as u32
+                run.begin(c, mut out)
+                last = self.value(c)
+                continue
             }
             let (c, size) = text.code_point(i)
             i += size
             let value = self.value(c)
-            if rests(c, value, run.composes) {
+            if value < limit {
                 run.settle(self, mut out)
                 run.begin(c, mut out)
                 last = value
             } else {
-                if last != 0 {
+                if last != 0 && last != SYLLABLE {
                     run.reopen(self, last, mut out)
                     last = 0
                 }
@@ -517,7 +542,7 @@ fn splits_pair(text: Chars, i: usize) -> bool
 fn surely_starts(text: Chars, i: usize) -> bool { i >= text.len() || is_sure(text.at(i), Nfc) }
 
 impl Norm {
-    fn is_calm(self, c: u32, composes: bool) -> bool { rests(c, self.value(c), composes) }
+    fn is_calm(self, c: u32, composes: bool) -> bool { self.value(c) < unrest(composes) }
 
     fn starts(self, text: Chars, i: usize) -> bool {
         if surely_starts(text, i) { return true }
