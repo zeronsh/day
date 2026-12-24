@@ -15,6 +15,7 @@ use layout.{
 use quick.QUICK
 use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
+use stop.stop_throw
 use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
@@ -80,7 +81,10 @@ pub fn stack_low(vm: Vm, top: Regs) -> bool { unlikely(top.at > vm.stack_limit) 
 pub fn native_low(vm: Vm) -> bool { unlikely(here() < vm.native_limit) }
 
 @cold
-pub fn too_deep(mut vm: Vm) -> Thrown { range_error(mut vm, "Maximum call stack size exceeded") }
+pub fn too_deep(mut vm: Vm) -> Thrown {
+    if vm.stop_wanted() { return stop_throw(mut vm) }
+    range_error(mut vm, "Maximum call stack size exceeded")
+}
 
 @inline
 pub fn arguments_fill(f: Regs, from: u64, to: u64) {
@@ -521,7 +525,7 @@ fn unwind(mut vm: Vm) -> bool {
     loop {
         let code = callee_of(r).code
         let at = ((pc.at -% code.ins().at) / 8) as u32 -% 1
-        for h in handlers_of(code) {
+        for h in handlers_of(code)[.. if vm.stop.stopping { 0 } else { handlers_of(code).len }] {
             if at >= h.start && at < h.end {
                 vm.pc = code.ins().on(h.target as u64)
                 vm.base = r.at
@@ -658,7 +662,7 @@ pub fn frame_entered(mut vm: Vm, r: Regs, pc: Pc) -> Value
     let (base, back, top) = (vm.base, vm.pc, vm.top)
     let k = Regs { at: r.link(1).bits }
     let none = Ins { bits: 0 }
-    let v = next(none, pc, r, table_of<Handler>(TABLE), mut vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    let v = next(none, pc, r, vm.handlers, mut vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
     vm.base = base
     vm.pc = back
     vm.top = top

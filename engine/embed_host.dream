@@ -1,0 +1,330 @@
+@trusted
+
+use calls.{native_low, stack_low, too_deep}
+use embed.{calm, given, kept, room_for, scope_close, scope_open, uncalm}
+use frame.{Regs, table_of}
+use function.fn_materialize
+use gc.{alloc_leaf, barrier_cell, external, finalizer}
+use layout.{
+    ARRAY_BUFFER, ArrayBuffer, BYTES, CALLABLE, CONSTRUCTOR, Cell, EXOTIC, Gc, HOST, Link,
+    NATIVE_FUNCTION, Native, NativeClosure, NativeFunction, Object, Text, Thrown
+}
+use module.{Host, Loaded, Module, module_import, module_of}
+use native.{held, native_closure}
+use raw
+use shape.HIDDEN
+use space.place_of
+use std.intrinsics.{foreign_pointer, int_to_ptr}
+use string.text_of_bytes
+use trace_lines.source_new
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+@ordered
+struct Arguments {
+    data: usize
+    self_: u64
+    target: u64
+    values: u64
+    count: usize
+}
+
+@ordered
+struct HostFunction {
+    native: NativeFunction
+    callback: usize
+    data: usize
+    release: usize
+}
+
+@ordered
+struct HostObject {
+    object: Object
+    class: usize
+    data: usize
+}
+
+@ordered
+struct HostMemory {
+    cell: Cell
+    release: usize
+    data: usize
+    bytes: i64
+}
+
+fn release_call(release: usize, data: usize) {
+    if release != 0 { foreign_pointer<(usize,), ()>(int_to_ptr<u8>(release), (data,)) }
+}
+
+fn values_put(mut vm: Vm, at: Regs, args: [Value])
+    fails Thrown
+{
+    if stack_low(vm, at.above(args.len as u64)) || native_low(vm) { fail too_deep(mut vm) }
+    room_for(mut vm, args.len + 2)?
+    for i in 0..args.len { at.put(i as u64, Value { bits: kept(mut vm, args[i]) }) }
+}
+
+fn host_run(mut vm: Vm, this: Value, target: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f: Gc<HostFunction> = Gc.at(vm.callee.bits)
+    let (count, top) = (vm.embed.handles.count(), vm.top)
+    let (floor, floor_level, level) = (vm.embed.floor_count, vm.embed.floor_level, vm.embed.level)
+    let values = Regs { at: top }
+    values_put(mut vm, values, args)?
+    let info = Arguments {
+        data: f.data
+        self_: kept(mut vm, this)
+        target: kept(mut vm, target)
+        values: values.at
+        count: args.len
+    }
+    vm.top = values.above(args.len as u64).at
+    vm.embed.floor_count = vm.embed.handles.count() as u32
+    vm.embed.floor_level = level
+    uncalm(vm)
+    let answer =
+        foreign_pointer<(u64, u64), u64>(int_to_ptr<u8>(f.callback), (place_of(vm), place_of(info)))
+    calm(mut vm)
+    let made = try given(mut vm, answer)
+    vm.top = top
+    vm.embed.handles.cut(count)
+    vm.embed.floor_count = floor
+    vm.embed.floor_level = floor_level
+    vm.embed.level = level
+    let thrown = vm.embed.pending
+    vm.embed.pending = EMPTY
+    if made is Ok(v) { return v }
+    if thrown == EMPTY {
+        fail type_error(mut vm, "% failed without an exception", f.native.name.value())
+    }
+    vm.exception = thrown
+    fail Thrown {}
+}
+
+fn host_call(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    host_run(mut vm, this, UNDEFINED, args)?
+}
+
+fn host_construct(mut vm: Vm, target: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f: Gc<NativeFunction> = Gc.at(vm.callee.bits)
+    let made = host_run(mut vm, UNDEFINED, target, args)?
+    if !made.is_object() {
+        fail type_error(mut vm, "Constructor % must return an object", f.name.value())
+    }
+    made
+}
+
+fn function_release(mut vm: Vm, cell: Gc<Cell>) {
+    let f: Gc<HostFunction> = cell.to()
+    release_call(f.release, f.data)
+}
+
+pub fn host_function(
+    mut vm: Vm,
+    name: [u8],
+    length: i32,
+    callback: usize,
+    data: usize,
+    release: usize
+) -> Gc<Object>
+    fails Thrown
+{
+    let text = text_of_bytes(mut vm, name)?
+    let first = Value { bits: callback as u64 }
+    let second = Value { bits: data as u64 }
+    let shown = length.clamp(0, 0xffff) as u16
+    let made = native_closure(mut vm, text, shown, host_call, first, second, 8)?
+    let f: Gc<HostFunction> = Gc.at(made.bits)
+    f.now().release = 0
+    if release != 0 {
+        finalizer(mut vm, f.cell(), function_release)?
+        f.now().release = release
+    }
+    f.to()
+}
+
+pub fn host_constructor(mut vm: Vm, o: Gc<Object>, prototype: Gc<Object>)
+    fails Thrown
+{
+    o.to<NativeFunction>().now().construct = host_construct
+    o.mark(CONSTRUCTOR)
+    fn_materialize(mut vm, o)?
+    let (own, back) = (vm.names.prototype, vm.names.constructor)
+    vm.put(o, own, prototype.value(), 0)?
+    vm.put(prototype, back, o.value(), HIDDEN)?
+}
+
+fn object_release(mut vm: Vm, cell: Gc<Cell>) {
+    let o: Gc<HostObject> = cell.to()
+    release_call(raw.load<usize>(o.class as u64), o.data)
+}
+
+pub fn host_object(mut vm: Vm, class: usize, data: usize, proto: Link<Object>) -> Gc<Object>
+    fails Thrown
+{
+    let o: Gc<HostObject> = vm.object_of_kind(HOST, 32, proto)?.to()
+    if raw.load<usize>(class as u64) != 0 { finalizer(mut vm, o.cell(), object_release)? }
+    o.now().class = class
+    o.now().data = data
+    o.to()
+}
+
+pub fn host_data(v: Value, class: usize) -> usize {
+    let Some(o) = v.of_kind<HostObject>(HOST) else { return 0 }
+    if o.class == class { o.data } else { 0 }
+}
+
+fn memory_release(mut vm: Vm, cell: Gc<Cell>) {
+    let m: Gc<HostMemory> = cell.to()
+    external(mut vm, -m.bytes)
+    release_call(m.release, m.data)
+}
+
+pub fn host_buffer(mut vm: Vm, bytes: u64, len: i64, release: usize, data: usize) -> Gc<ArrayBuffer>
+    fails Thrown
+{
+    let m = alloc_leaf(mut vm, 32, BYTES)?.to<HostMemory>()
+    m.now().release = 0
+    m.now().bytes = 0
+    let proto = vm.protos.array_buffer
+    let b: Gc<ArrayBuffer> = vm.object_of_kind(ARRAY_BUFFER, 64, proto)?.to()
+    b.now().data = bytes
+    b.now().store = m.cell().link()
+    b.now().len = len as u32
+    b.now().cap = len as u32
+    b.now().most = len as u32
+    barrier_cell(mut vm, b.cell())
+    if release != 0 {
+        finalizer(mut vm, m.cell(), memory_release)?
+        m.now().release = release
+        m.now().data = data
+        m.now().bytes = len
+        external(mut vm, len)
+    }
+    b
+}
+
+pub fn bytes_kept(mut vm: Vm, text: [u8]) -> Gc<Cell>
+    fails Thrown
+{
+    let cell = alloc_leaf(mut vm, 9 + text.len, BYTES)?
+    ended(mut cell.room<u8>(8, text.len + 1), text)
+    cell
+}
+
+fn ended(mut room: [u8], text: [u8]) {
+    if text.len >= room.len { return }
+    room[..text.len].copy_from(text)
+    room[text.len] = 0
+}
+
+pub fn text_kept(mut vm: Vm, text: Gc<Text>) -> (Gc<Cell>, usize)
+    fails Thrown
+{
+    let n = vm.chars(text)?.utf8_len()
+    let cell = alloc_leaf(mut vm, 9 + n, BYTES)?
+    vm.chars(text)?.utf8_into(mut cell.room<u8>(8, n))
+    raw.store<u8>(cell.bits + 8 + n as u64, 0)
+    (cell, n)
+}
+
+pub fn console_told(mut vm: Vm, is_error: bool, text: [u8]) {
+    uncalm(vm)
+    foreign_pointer<(usize, bool, u64, usize), ()>(int_to_ptr<u8>(vm.embed.console), (
+        vm.embed.console_data,
+        is_error,
+        raw.place(text),
+        text.len
+    ))
+    calm(mut vm)
+}
+
+fn host_asked(mut vm: Vm, which: usize, first: Gc<Text>, second: Gc<Text>) -> Value
+    fails Thrown
+{
+    if which == 0 { return UNDEFINED }
+    let (a, b) = (text_kept(mut vm, first)?.0, text_kept(mut vm, second)?.0)
+    let scope = scope_open(mut vm)
+    uncalm(vm)
+    let answer = foreign_pointer<(u64, usize, u64, u64), u64>(int_to_ptr<u8>(which), (
+        place_of(vm),
+        vm.embed.loader_data,
+        a.bits + 8,
+        b.bits + 8
+    ))
+    calm(mut vm)
+    let made = try given(mut vm, answer)
+    scope_close(mut vm, scope, UNDEFINED)
+    let thrown = vm.embed.pending
+    vm.embed.pending = EMPTY
+    if made is Ok(v) { return v }
+    vm.exception = thrown
+    fail Thrown {}
+}
+
+fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
+    fails Thrown
+{
+    let which = vm.embed.resolve
+    let v = host_asked(mut vm, which, specifier, referrer)?
+    if v.is_nullish() { return Link.none() }
+    vm.to_text(v)?.link()
+}
+
+fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
+    fails Thrown
+{
+    let which = vm.embed.load
+    let of = kind.string() else { vm.empty() }
+    let v = host_asked(mut vm, which, name, of)?
+    if v.is_nullish() { return Absent }
+    if !kind.is_string() && module_behind(v) is Some(m) { return Ready(m) }
+    let text = vm.to_text(v)?
+    let ((path, path_bytes), (cell, bytes)) = (text_kept(mut vm, name)?, text_kept(mut vm, text)?)
+    Read(source_new(mut vm, path.room<u8>(8, path_bytes), cell.room<u8>(8, bytes), [])?)
+}
+
+fn tell(mut vm: Vm, name: Gc<Text>, meta: Gc<Object>)
+    fails Thrown
+{
+    let key = vm.names.url
+    vm.put(meta, key, name.value())?
+}
+
+const LOADER: Host = Host { find, read, tell }
+
+pub fn loader_set(mut vm: Vm, resolve: usize, load: usize, data: usize) {
+    vm.embed.resolve = resolve
+    vm.embed.load = load
+    vm.embed.loader_data = data
+    vm.modules.host = if resolve == 0 || load == 0 { None } else { Some(LOADER) }
+}
+
+fn module_start(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(m) = module_of(held(vm).first) else { return UNDEFINED }
+    module_import(mut vm, m)?.value()
+}
+
+const STARTS: [Native; 1] = [module_start]
+
+pub fn module_function(mut vm: Vm, m: Gc<Module>) -> Value
+    fails Thrown
+{
+    let name = vm.empty()
+    native_closure(mut vm, name, 0, module_start, m.value())?.value()
+}
+
+pub fn module_behind(v: Value) -> Gc<Module>? {
+    let f = v.of_kind<NativeClosure>(NATIVE_FUNCTION)?
+    let run = raw.load<u64>(raw.place(STARTS))
+    if raw.load<u64>(f.bits + 16) != run { return None }
+    module_of(f.first)
+}

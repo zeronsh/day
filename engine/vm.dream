@@ -10,6 +10,7 @@ use convert
 use describe.Above
 use elements
 use function.FunctionShapes
+use embed.Embed
 use error_trace.{Errors, Prepared}
 use object
 use layout.{Link, NativeFunction, Object}
@@ -22,7 +23,10 @@ use set_with.Sets
 use shape.Shapes
 use species.Arrays
 use forms_kept.KeptForms
-use frame.Pc
+use frame.{Pc, Table, table_of}
+use step.Handler
+use stop.Stop
+use table.TABLE
 use generator.Delegation
 use heap.{Heap, heap_new}
 use jobs.Jobs
@@ -94,6 +98,10 @@ pub struct Vm {
     pub promises: Promises = Promises {}
     pub zone: Link<Zone> = Link.none()
     pub scratch: Scratch
+    pub handlers: Table<Handler>
+    pub stop: Stop = Stop {}
+    pub embed: Embed = Embed {}
+    pub spare_error: Value = UNDEFINED
     pub prepared: Prepared = Prepared {}
     pub errors: Errors = Errors {}
     pub regexps: Regexps = Regexps {}
@@ -132,6 +140,7 @@ pub fn vm_new() -> Vm? {
         proto_epoch: 1,
         born: clock_nanos(),
         scratch: move scratch,
+        handlers: table_of(TABLE),
         region
     }
     if try vm.atoms_open() is Err(_) {

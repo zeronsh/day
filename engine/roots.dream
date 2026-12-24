@@ -1,4 +1,5 @@
 use cache.{caches_drop_dead, instances_drop_dead}
+use embed.embed_mark
 use heap.Heap
 use jobs.jobs_mark
 use json_node.Nodes
@@ -7,6 +8,7 @@ use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
 use platform.{page_size, pages_clear}
 use space.{bytes_of, place_of}
+use stop.stop_throw
 use throw.range_error
 use value.UNDEFINED
 use vm.{CACHE_BYTES, STACK_BYTES, Vm}
@@ -15,6 +17,7 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full { vm.atoms.wide = [Link.none(); 128] }
     mark_range(mut vm.heap, vm.stack, vm.top)
     jobs_mark(mut vm.heap, mut vm.jobs, first)
+    embed_mark(mut vm.heap, vm.embed)
     fields_mark(mut vm)
 }
 
@@ -84,8 +87,14 @@ pub fn shape_drop_dead(h: Heap, shape: Gc<Shape>) {
 @cold
 @noinline
 pub fn ran_out(mut vm: Vm) -> Thrown {
+    if vm.stop_wanted() && !vm.heap.refusing {
+        vm.heap.refusing = true
+        let thrown = stop_throw(mut vm)
+        vm.heap.refusing = false
+        return thrown
+    }
     if vm.heap.refusing {
-        vm.exception = UNDEFINED
+        vm.exception = vm.spare_error
         return Thrown {}
     }
     vm.heap.refusing = true

@@ -1,0 +1,190 @@
+use space.List
+use value.{EMPTY, Value}
+
+const PLACE_OF_SERIAL: u64 = 0x1000_0000
+const SERIALS: u32 = 0x20_0000
+const FREE: u32 = 0xffff_ffff
+pub const INDEX_MOST: usize = 0xff_ffff
+pub const CROWD: usize = INDEX_MOST - 4096
+
+pub struct Handles {
+    pub values: List<Value>
+    pub serials: List<u32>
+    pub room: usize
+    pub most: usize = CROWD
+    pub serial: u32
+    pub free: usize = 0
+    invariant serial < SERIALS
+}
+
+@inline
+pub fn packed(serial: u32, index: usize) -> u64
+    requires serial < SERIALS && index < INDEX_MOST
+    ensures result / PLACE_OF_SERIAL == serial as u64
+    ensures result % PLACE_OF_SERIAL / 16 == index as u64 + 1
+    ensures result % 16 == 0 && result < 0x2_0000_0000_0000
+{
+    serial as u64 * PLACE_OF_SERIAL + (index as u64 + 1) * 16
+}
+
+law handles_are_told_apart {
+    any s: u32, i: usize, t: u32, j: usize
+    s < SERIALS &&
+        i < INDEX_MOST &&
+        t < SERIALS &&
+        j < INDEX_MOST &&
+        packed(s, i) == packed(t, j) implies s == t && i == j
+}
+
+impl Handles {
+    pub fn over(values: usize, serials: usize, room: usize, seed: u64) -> Handles {
+        Handles {
+            values: List.over(values, room),
+            serials: List.over(serials, room),
+            room: min(room, CROWD),
+            serial: (seed % SERIALS as u64) as u32
+        }
+    }
+    @inline
+    pub fn count(self) -> usize { self.values.len }
+    @inline
+    pub fn ready(mut self, more: usize) -> bool {
+        if self.values.len +| more <= self.room { return true }
+        self.grow(more)
+    }
+    @cold
+    @noinline
+    fn grow(mut self, more: usize) -> bool {
+        if self.values.len +| more > self.most { return false }
+        if !self.values.reserve(more) || !self.serials.reserve(more) { return false }
+        self.room = min(min(self.values.row.len, self.serials.row.len), self.most)
+        true
+    }
+    @inline
+    fn next_serial(mut self) -> u32
+        ensures result < SERIALS
+    {
+        self.serial = (self.serial + 1) % SERIALS
+        self.serial
+    }
+    @inline
+    pub fn add(mut self, v: Value) -> u64? {
+        if !self.ready(1) { return None }
+        let index = self.values.len
+        let serial = self.next_serial()
+        if index >= INDEX_MOST { return None }
+        if !self.values.push(v) || !self.serials.push(serial) { return None }
+        Some(packed(serial, index))
+    }
+    @inline
+    fn index_of(self, handle: u64) -> usize? {
+        let index = (handle % PLACE_OF_SERIAL / 16) as usize -% 1
+        if index >= self.values.len || index >= self.serials.len { return None }
+        if self.serials.get(index) as u64 != handle / PLACE_OF_SERIAL { return None }
+        Some(index)
+    }
+    @inline
+    pub fn get(self, handle: u64) -> Value? {
+        let index = self.index_of(handle)?
+        if index < self.values.len { Some(self.values.get(index)) } else { None }
+    }
+    @inline
+    pub fn cut(mut self, count: usize) {
+        self.values.cut(count)
+        self.serials.cut(count)
+        if self.most > CROWD && count < CROWD { self.calm() }
+    }
+    @cold
+    fn calm(mut self) {
+        self.most = CROWD
+        self.room = min(self.room, CROWD)
+    }
+    pub fn is_crowded(self, more: usize) -> bool { self.values.len +| more > CROWD }
+    pub fn widen(mut self) { self.most = INDEX_MOST }
+    pub fn hold(mut self, v: Value) -> u64? {
+        if self.free == 0 { return self.add(v) }
+        let index = self.free - 1
+        let serial = self.next_serial()
+        if index >= self.values.len || index >= self.serials.len || index >= INDEX_MOST {
+            return None
+        }
+        self.free = self.values.get(index).to_int() as u32 as usize
+        self.values.put(index, v)
+        self.serials.put(index, serial)
+        Some(packed(serial, index))
+    }
+    pub fn drop(mut self, handle: u64) -> bool {
+        let Some(index) = self.index_of(handle) else { return false }
+        if index >= self.values.len || index >= self.serials.len { return false }
+        self.values.put(index, Value.int(self.free as u32 as i32))
+        self.serials.put(index, FREE)
+        self.free = index + 1
+        true
+    }
+    pub fn free_pages(mut self) {
+        self.values.free()
+        self.serials.free()
+    }
+}
+
+fn some_handles(seed: u64) -> Handles {
+    Handles.over(8, 8, 0, seed)
+}
+
+test "handles give back what they were given"(steps: [u8], seed: u64) {
+    var h = some_handles(seed)
+    var given: Vec<(u64, Value)> = []
+    var gone: Vec<u64> = []
+    for (n, step) in steps.iter().enumerate() {
+        if step % 4 == 0 {
+            let keep = given.len * (step as usize / 4) / 64
+            while given.len > keep { if given.pop() is Some(last) { gone.push(last.0) } }
+            h.cut(keep)
+        } else {
+            for i in 0..step as i32 {
+                let v = Value.int(n as i32 *% 1000 +% i)
+                let Some(handle) = h.add(v) else { panic("no room") }
+                expect handle % 16 == 0 && handle != 0
+                given.push((handle, v))
+            }
+        }
+        expect h.count() == given.len
+    }
+    for (handle, v) in given { expect h.get(handle) == Some(v) }
+    for handle in gone { expect h.get(handle) is None }
+    h.free_pages()
+}
+
+test "references are used again, their old names are not"(steps: [u8], seed: u64) {
+    var h = some_handles(seed)
+    var held: Vec<(u64, Value)> = []
+    var gone: Vec<u64> = []
+    var most = 0usize
+    for (n, step) in steps.iter().enumerate() {
+        if step % 2 == 0 && held.len > 0 {
+            let (name, _) = held.swap_remove(step as usize % held.len)
+            expect h.drop(name) && !h.drop(name)
+            gone.push(name)
+        } else {
+            let v = Value.int(n as i32)
+            let Some(name) = h.hold(v) else { panic("no room") }
+            held.push((name, v))
+        }
+        most = max(most, held.len)
+        expect h.count() == most
+    }
+    for (name, v) in held { expect h.get(name) == Some(v) }
+    for name in gone { expect h.get(name) is None }
+    h.free_pages()
+}
+
+test "a crowd is refused until there is more room"(seed: u64) {
+    var h = some_handles(seed)
+    h.values.len = 0
+    expect !h.ready(CROWD + 1) && h.is_crowded(CROWD + 1) && !h.is_crowded(CROWD)
+    h.widen()
+    expect h.most == INDEX_MOST
+    h.cut(0)
+    expect h.most == CROWD
+    h.free_pages()
+}

@@ -50,6 +50,7 @@ pub fn fixed(name: str, length: u8, run: Native) -> Member {
 pub fn getter(name: str, run: Native, quick: u8 = 0) -> Member {
     Member { name, quick, what: Getter(run) }
 }
+
 pub fn pair(name: str, get: Native, set: Native) -> Member { Member { name, what: Pair(get, set) } }
 pub fn both(name: str, make: Make) -> Member { Member { name, what: Both(make) } }
 pub fn real(name: str, f: f64) -> Member { Member { name, what: Real(f) } }
@@ -142,12 +143,13 @@ pub fn native_closure(
     length: u16,
     run: Native,
     first: Value,
-    second: Value = UNDEFINED
+    second: Value = UNDEFINED,
+    more: usize = 0
 ) -> Gc<NativeClosure>
     fails Thrown
 {
     let above = vm.protos.function
-    let o = vm.object_of_kind(NATIVE_FUNCTION, 64, above)?
+    let o = vm.object_of_kind(NATIVE_FUNCTION, 64 + more, above)?
     native_fill(o, name, length, run, no_construct, CALLABLE | EXOTIC)
     let f: Gc<NativeClosure> = o.to()
     f.now().first = first

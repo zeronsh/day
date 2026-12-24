@@ -64,7 +64,10 @@ fn console_write(mut vm: Vm, file: usize, formats: bool, args: [Value]) -> Value
         put_shown(mut vm, mut out, args[i])?
     }
     out.push(b'\n')
-    put_out(file, out)
+    match vm.embed.told {
+        Some(told) => told(mut vm, file == ERRORS, out)
+        None => put_out(file, out)
+    }
     wide = out.len > SMALL
     UNDEFINED
 }
