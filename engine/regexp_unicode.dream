@@ -1,26 +1,29 @@
+use unicode.{canonicalize, category as category_of}
+use unicode_data.CATEGORY_RUNS
 use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
 
 const DATA: [u8] = file_bytes! { "regexp_unicode.data" }
 
 const CATEGORY_NAMES: usize = 0
 const CATEGORY_MASKS: usize = 1
-const CATEGORY_RUNS: usize = 2
-const SCRIPT_NAMES: usize = 3
-const SCRIPT_RUNS: usize = 4
-const EXTENSION_RUNS: usize = 5
-const BINARY_NAMES: usize = 6
-const BINARY: usize = 7
-const EMOJI_SINGLE: usize = 8
-const EMOJI_STYLED: usize = 9
-const EMOJI_TONED: usize = 10
-const EMOJI_FLAGS: usize = 11
-const EMOJI_TAGS: usize = 12
-const EMOJI_ALPHABET: usize = 13
-const EMOJI_ZWJ: usize = 14
-const UPPER: usize = 15
-const FOLD: usize = 16
+const SCRIPT_NAMES: usize = 2
+const SCRIPT_RUNS: usize = 3
+const EXTENSION_RUNS: usize = 4
+const BINARY_NAMES: usize = 5
+const BINARY: usize = 6
+const EMOJI_SINGLE: usize = 7
+const EMOJI_STYLED: usize = 8
+const EMOJI_TONED: usize = 9
+const EMOJI_FLAGS: usize = 10
+const EMOJI_TAGS: usize = 11
+const EMOJI_ALPHABET: usize = 12
+const EMOJI_ZWJ: usize = 13
+const UPPER: usize = 14
+const FOLD: usize = 15
 
 const ALTERNATING: u32 = 30
+const UPPER_LETTER: u32 = 9
+const LOWER_LETTER: u32 = 5
 const UNASSIGNED: [u8] = b"Cn"
 const NO_BASE: u8 = 255
 const FIRST_TONE: u32 = 0x1_f3fb
@@ -98,18 +101,21 @@ fn categories(mask: u32) -> Set
     needs Alloc
 {
     var set = Set.new()
-    var r = Reader { data: section(CATEGORY_RUNS) }
+    var r = Reader { data: CATEGORY_RUNS }
     var at = 0u32
     while r.more() {
         let b = r.byte()
         var n = (b & 7) as u32 + 1
         if n == 8 { n = 8 +% r.number() }
         let kind = (b >> 3) as u32
-        let (first, second) = if kind < ALTERNATING {
-            (mask >> kind & 1, mask >> kind & 1)
+        let (even, odd) = if kind < ALTERNATING {
+            (kind, kind)
+        } else if kind == ALTERNATING {
+            (UPPER_LETTER, LOWER_LETTER)
         } else {
-            (mask >> (kind & 1) & 1, mask >> (kind & 1 ^ 1) & 1)
+            (LOWER_LETTER, UPPER_LETTER)
         }
+        let (first, second) = (mask >> even & 1, mask >> odd & 1)
         if first & second != 0 {
             extend(mut set, at, n)
         } else if first | second != 0 {
@@ -437,19 +443,6 @@ pub fn inverted_folded(set: Set) -> Set
     set.inverted().without(folding())
 }
 
-pub fn canonicalize(c: u32, unicode: bool) -> u32 {
-    if c < 128 {
-        if unicode { return if c -% 0x41 < 26 { c + 32 } else { c } }
-        return if c -% 0x61 < 26 { c - 32 } else { c }
-    }
-    for run in case_runs(unicode) {
-        if c < run.start { break }
-        let off = c -% run.start
-        if off % run.step == 0 && off / run.step < run.count { return c +% run.delta }
-    }
-    c
-}
-
 test "categories cover everything once" {
     let all = categories(0x3fff_ffff)
     expect all.view() == [0, LIMIT]
@@ -494,4 +487,29 @@ test "case" {
     var set = Set.of([(0x6b, 0x6b)])
     close_case(mut set, true)
     expect set.view() == [0x4b, 0x4c, 0x6b, 0x6c, 0x212a, 0x212b]
+}
+
+test "one table of cases agrees with the other" {
+    for unicode in [false, true] {
+        var next = 0u32
+        var changed = 0u32
+        for run in case_runs(unicode) {
+            for k in 0..run.count {
+                let c = run.start +% k *% run.step
+                expect canonicalize(c, unicode) == c +% run.delta
+                next += 1
+            }
+        }
+        for c in 0..LIMIT { if canonicalize(c, unicode) != c { changed += 1 } }
+        expect changed == next
+    }
+}
+
+test "categories agree with the table of single characters" {
+    for kind in 0..30u32 {
+        let set = categories(1 << kind)
+        for pair in set.view().chunks(2) {
+            expect category_of(pair[0]) == kind && category_of(pair[1] - 1) == kind
+        }
+    }
 }

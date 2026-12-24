@@ -46,35 +46,12 @@ for f in rows('PropertyValueAliases.txt'):
         gc_aliases.append(list(dict.fromkeys(f[1:])))
     if f[0] == 'sc':
         script_aliases.append(list(dict.fromkeys(f[1:])))
-leaf_order = ['Lu', 'Ll'] + sorted(set(category) - {'Lu', 'Ll'})
+leaf_order = sorted(set(category))
 assert len(leaf_order) == 30
 groups = {'LC': ['Lu', 'Ll', 'Lt'], 'L': ['Lu', 'Ll', 'Lt', 'Lm', 'Lo'], 'M': ['Mn', 'Mc', 'Me'], 'N': ['Nd', 'Nl', 'No'],
           'P': ['Pc', 'Pd', 'Ps', 'Pe', 'Pi', 'Pf', 'Po'], 'S': ['Sm', 'Sc', 'Sk', 'So'], 'Z': ['Zs', 'Zl', 'Zp'],
           'C': ['Cc', 'Cf', 'Cs', 'Co', 'Cn']}
 gc_masks = [sum(1 << leaf_order.index(l) for l in groups.get(names[0], [names[0]])) for names in gc_aliases]
-
-gc_runs = []
-ALTERNATING = 30
-i = 0
-while i < LIMIT:
-    j = i
-    while j + 1 < LIMIT and {category[j], category[j + 1]} == {'Lu', 'Ll'}:
-        j += 1
-    if j - i >= 2:
-        kind, n = ALTERNATING + (category[i] == 'Ll'), j - i + 1
-    else:
-        j = i
-        while j + 1 < LIMIT and category[j + 1] == category[i]:
-            j += 1
-        kind, n = leaf_order.index(category[i]), j - i + 1
-        if n > 1 and j + 1 < LIMIT and {category[j], category[j + 1]} == {'Lu', 'Ll'}:
-            k = j
-            while k + 1 < LIMIT and {category[k], category[k + 1]} == {'Lu', 'Ll'}:
-                k += 1
-            if k - j >= 2:
-                n -= 1
-    gc_runs += [kind << 3 | n - 1] if n <= 7 else [kind << 3 | 7] + varint(n - 8)
-    i += n
 
 script_names = [a for a in script_aliases if a[0] not in ('Zzzz', 'Hrkt')]
 script_index = {n: i for i, a in enumerate(script_names) for n in a}
@@ -261,7 +238,6 @@ def names(groups):
 sections = {
     'category_names': names(gc_aliases),
     'category_masks': list(struct.pack(f'<{len(gc_masks)}I', *gc_masks)),
-    'category_runs': gc_runs,
     'script_names': names(script_names + [['Unknown', 'Zzzz']]),
     'script_runs': script_runs,
     'extension_runs': extension_runs,
