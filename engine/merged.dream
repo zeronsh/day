@@ -53,6 +53,7 @@ pub fn merged(mut vm: Vm, mut items: [u64], mut scratch: [u64], judge: Judge)
 }
 
 const FEW: usize = 48
+const FEWEST: usize = 14
 
 fn permuted(
     mut vm: Vm,
@@ -81,10 +82,38 @@ fn permuted(
     }
 }
 
+@inline
+fn precedes(mut vm: Vm, a: Entry, b: Entry, texts: Gc<Object>?) -> bool
+    fails Thrown
+{
+    if a.head != b.head { return a.head < b.head }
+    let Some(list) = texts else { return false }
+    let (p, q) = (list.element_get(a.at), list.element_get(b.at))
+    compare(mut vm, Gc.at(p.bits), Gc.at(q.bits))? < 0
+}
+
+fn inserted(mut vm: Vm, mut entries: [Entry], texts: Gc<Object>?)
+    fails Thrown
+{
+    for i in 1..entries.len {
+        let e = entries[i]
+        var j = i
+        while j > 0 && precedes(mut vm, e, entries[j - 1], texts)?
+            invariant j <= i
+            decreases j
+        {
+            entries[j] = entries[j - 1]
+            j -= 1
+        }
+        entries[j] = e
+    }
+}
+
 pub fn entries_merged(mut vm: Vm, mut entries: [Entry], mut scratch: [Entry], texts: Gc<Object>?)
     fails Thrown
 {
     let n = entries.len
+    if n <= FEWEST { return inserted(mut vm, mut entries, texts)? }
     if n <= FEW {
         var ids = [0u64; FEW + FEW / 2]
         return permuted(mut vm, mut entries, mut scratch, mut ids, texts)?
