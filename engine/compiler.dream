@@ -1024,7 +1024,7 @@ impl Compiler {
     {
         if b.is_none() { return }
         let at = self.r.at(b)
-        let (kind, name, reg, touched) = (at.kind, at.name, at.reg, at.touched)
+        let (kind, name, reg, touched) = (at.kind, self.r.name_at(b), at.reg, at.touched)
         let (boxed, early) = (at.boxed, at.early)
         if at.global {
             let k = self.name_k(name)
@@ -1060,7 +1060,7 @@ impl Compiler {
     {
         let at = self.r.at(b)
         if self.r.again { return at.reg }
-        let slot = self.scan.slot(at.name, at.kind == Var)
+        let slot = self.scan.slot(self.r.name_at(b), at.kind == Var)
         if at.kind == Const || !at.reassigned && at.kind != Var && at.kind != Import {
             self.scan.module.slots[slot as usize].is_const = true
         }
@@ -1072,7 +1072,7 @@ impl Compiler {
     {
         if self.g.module_index.find(b.at as u64) is Some(k) { return k }
         let slot = self.module_slot(b)
-        let k = self.push_module(slot, self.r.bindings[b.at as usize].name)
+        let k = self.push_module(slot, self.r.name_at(b))
         self.g.module_index.put(b.at as u64, k)
         k
     }
@@ -1150,7 +1150,7 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (name, reg, boxed, literal) = (at.name, at.reg, at.boxed, at.literal)
+        let (name, reg, boxed, literal) = (self.r.name_at(b), at.reg, at.boxed, at.literal)
         let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
         if at.global {
             let k = self.name_k(name)
@@ -1204,7 +1204,7 @@ impl Compiler {
     {
         if b.is_none() { return NO_REG }
         let at = self.r.at(b)
-        let (reg, name) = (at.reg, at.name)
+        let (reg, name) = (at.reg, self.r.name_at(b))
         let home = self.r.envs[at.env.at as usize].fn_id
         if at.global || at.boxed || self.in_module_slot(b) || self.is_callee(b) { return NO_REG }
         if home != self.g.fn_id { return self.cached_reg(b) }
@@ -1219,7 +1219,7 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (kind, named, reg, boxed) = (at.kind, at.name, at.reg, at.boxed)
+        let (kind, named, reg, boxed) = (at.kind, self.r.name_at(b), at.reg, at.boxed)
         let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
         if b.is_none() || at.global {
             let k = self.name_k(name)

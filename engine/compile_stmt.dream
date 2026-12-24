@@ -8,7 +8,7 @@ use compiler.{CHECK_ITER_RESULT, Compiler, Ctl, EMPTY_TOO, Exit, FRAME, NO_LABEL
 use texts.hash_text
 use names.{DEFAULT, DEFAULT_EXPORT, Name, Text}
 use pool.Run
-use resolve.{BindingId, EnvId, NOTE_HEADER, NOTE_HOIST, NOTE_WITH, NO_REG, Ref}
+use resolve.{BindingId, EnvId, NOTE_HEADER, NOTE_HOIST, NOTE_OUTSIDE, NOTE_WITH, NO_REG, Ref}
 use unit.{Constant, Globals, Handler, UNDEFINED}
 
 const NORMAL_COMPLETION: u32 = 0
@@ -169,7 +169,7 @@ impl Compiler {
             ClassDecl { class } => {
                 self.g.pos = pos
                 let name = self.r.tree.class(class).name
-                let b = self.r.find(self.g.env, name)
+                let b = self.r.classes[class.at as usize].decl_b
                 let t = self.temp()
                 self.gen_class(class, t, name, NO_REG)
                 self.init_binding(b, t)
@@ -214,8 +214,9 @@ impl Compiler {
         let FuncDecl { func, .. } = self.what(stmt) else { return }
         let name = self.r.tree.func(func).name
         let t = self.temp()
-        self.load_binding(self.r.find(self.g.env, name), false, t)
-        let ref = Ref { bits: self.r.notes.find(NOTE_HOIST | stmt.at as u64) else { 0 } }
+        let own = self.r.notes.find(NOTE_HOIST | stmt.at as u64) else { 0 }
+        self.load_binding(BindingId { at: own }, false, t)
+        let ref = Ref { bits: self.r.notes.find(NOTE_OUTSIDE | stmt.at as u64) else { 0 } }
         let found = self.resolve_dyn(ref, name)
         self.store_ident(ref, name, found, t)
     }
@@ -238,8 +239,7 @@ impl Compiler {
             }
         }
         if !is_default { return }
-        let env = self.r.fns[self.g.fn_id.at as usize].body_env
-        self.init_binding(self.r.find(env, DEFAULT_EXPORT), t)
+        self.init_binding(self.r.default_b, t)
     }
 
     fn is_void_value(self, x: Id) -> bool {
@@ -1145,7 +1145,7 @@ impl Compiler {
         for i in from..to {
             let b = self.r.at(BindingId { at: i })
             if !b.global { continue }
-            let name = b.name.at
+            let name = self.r.name_at(BindingId { at: i }).at
             total += 1
             match b.kind {
                 Let | Class => all.lets.push(name)
@@ -1163,7 +1163,7 @@ impl Compiler {
         let t = self.temp()
         for i in from..to {
             let b = self.r.at(BindingId { at: i })
-            let (name, func) = (b.name, b.func)
+            let (name, func) = (self.r.name_at(BindingId { at: i }), b.func)
             if !b.global || b.kind != Function || func.is_none() { continue }
             self.gen_closure(func, name, t)
             let k = self.name_k(name)
@@ -1177,7 +1177,7 @@ impl Compiler {
     {
         for i in from..to {
             let b = self.r.at(BindingId { at: i })
-            let name = b.name
+            let name = self.r.name_at(BindingId { at: i })
             if !b.in_eval_vars || b.kind != Var { continue }
             let mark = self.g.next
             let o = self.temp()

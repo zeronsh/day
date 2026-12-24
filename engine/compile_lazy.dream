@@ -25,8 +25,9 @@ pub struct Outside {
 impl Compiler {
     fn may_defer(self, free: [u32]) -> bool {
         for i in 0..free.len / 2 {
-            let b = self.r.at(BindingId { at: free[i * 2] })
-            if b.kind == Import && self.scan.is_namespace(b.name) { return false }
+            let b = BindingId { at: free[i * 2] }
+            if self.r.at(b).kind != Import { continue }
+            if self.scan.is_namespace(self.r.name_at(b)) { return false }
         }
         true
     }
@@ -57,7 +58,7 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (kind, name, literal, global) = (at.kind, at.name, at.literal, at.global)
+        let (kind, name, literal, global) = (at.kind, self.r.name_at(b), at.literal, at.global)
         var up = b
         var free = Free { name: HOLE, kind: at.kind as u8, flags: 0 }
         if tdz { free.flags = FREE_TDZ }
@@ -193,12 +194,14 @@ impl Compiler {
         let from = self.unit.known.len
         self.unit.known.extend([0; HEAD])
         for i in 0..list.len / 2 {
-            let b = self.r.at(BindingId { at: list[i * 2] })
+            let b = BindingId { at: list[i * 2] }
+            let name = self.r.name_at(b)
+            let b = self.r.at(b)
             if b.kind == Callee { continue }
-            let word = if b.name.at < FIRST_OWN {
-                b.name.at << 2 | KNOWN_WORD
+            let word = if name.at < FIRST_OWN {
+                name.at << 2 | KNOWN_WORD
             } else {
-                let Some(at) = self.r.tree.names.spot(b.name) else { return false }
+                let Some(at) = self.r.tree.names.spot(name) else { return false }
                 if at as usize >= KNOWN_FAR { return false }
                 at << 2
             }
@@ -259,13 +262,11 @@ impl Resolver {
         id
     }
 
-    fn known_binding(mut self, move b: Binding) -> BindingId
+    fn known_binding(mut self, name: Name, move b: Binding) -> BindingId
         needs Alloc
     {
-        let id = self.new_binding(b.name, b.kind, b.env)
-        let owned_next = self.bindings[id.at as usize].owned_next
+        let id = self.new_binding(name, b.kind, b.env)
         self.bindings[id.at as usize] = move b
-        self.bindings[id.at as usize].owned_next = owned_next
         id
     }
 
@@ -329,8 +330,7 @@ impl Resolver {
             let f = self.outer_fn(out.parent, Arrow, region)
             out.parent = f
             self.bindings[b.at as usize].self_fn = f
-            let callee = self.known_binding(Binding {
-                name: CALLEE
+            let callee = self.known_binding(CALLEE, Binding {
                 kind: Callee
                 env: self.fns[f.at as usize].top
                 init_tick: 1
@@ -368,7 +368,6 @@ impl Resolver {
         }
         let ready = free.flags & FREE_TDZ == 0
         var made = Binding {
-            name
             kind
             env
             def_region: region
@@ -385,7 +384,7 @@ impl Resolver {
         }
         if free.flags & FREE_MODULE != 0 { made.reg = free.value.index() }
         if free.flags & FREE_LITERAL != 0 { made.literal = self.literal_node(free.value, text_of) }
-        let b = self.known_binding(move made)
+        let b = self.known_binding(name, move made)
         match kind {
             This => self.fns[base.at as usize].this_b = b
             NewTarget => self.fns[base.at as usize].nt_b = b

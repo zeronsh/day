@@ -181,7 +181,7 @@ impl Compiler {
 
     fn sort_uses(mut self, b: BindingId) {
         self.r.bindings[b.at as usize].sorted = true
-        let run = self.r.bindings[b.at as usize].uses
+        let run = self.r.uses_of(b)
         for i in 1..run.len as usize {
             let use_at = self.r.pool.of(run)[i]
             var j = i
@@ -200,7 +200,7 @@ impl Compiler {
         self.used_between(b, from, to, writes)
     }
     fn used_between(mut self, b: BindingId, from: u32, to: u32, writes: bool) -> bool {
-        let run = self.r.bindings[b.at as usize].uses
+        let run = self.r.uses_of(b)
         let many = run.len as usize > FEW_USES
         if many && !self.r.bindings[b.at as usize].sorted { self.sort_uses(b) }
         var uses = self.r.pool.of(run)
@@ -1489,7 +1489,7 @@ impl Compiler {
     fn check_tdz(mut self, b: BindingId)
         needs Alloc
     {
-        let (reg, name) = (self.r.bindings[b.at as usize].reg, self.r.bindings[b.at as usize].name)
+        let (reg, name) = (self.r.bindings[b.at as usize].reg, self.r.name_at(b))
         let c = self.tdz_name(name)
         self.emit(CheckTDZ, reg, 0, c)
     }

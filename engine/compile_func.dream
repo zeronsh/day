@@ -50,7 +50,7 @@ impl Compiler {
         while b.is_some() {
             let is_this = self.r.bindings[b.at as usize].kind == This
             self.r.bindings[b.at as usize].reg = if is_this && keeps_this { 0 } else { NO_REG }
-            b = self.r.bindings[b.at as usize].owned_next
+            b = self.r.bound[b.at as usize].owned_next
         }
     }
 
@@ -61,8 +61,7 @@ impl Compiler {
 
     fn param_binding(self, i: usize) -> BindingId {
         let func = self.r.tree.func(self.g.func)
-        let e = self.r.env_of[func.param_scope.at as usize]
-        self.r.find(e, self.r.name_of(self.r.tree.item(func.params, i)))
+        self.r.ref_binding(self.r.ref_of(self.r.tree.item(func.params, i)))
     }
 
     fn keeps_arguments(self) -> bool {
@@ -70,13 +69,17 @@ impl Compiler {
         let func = self.r.tree.func(self.g.func)
         if f.pass_reads == 0 || f.args_escape { return false }
         let args = self.r.at(f.args_b)
-        if args.captured || args.uses.len != f.pass_reads + f.count_reads { return false }
+        if args.captured || self.r.uses_of(f.args_b).len != f.pass_reads + f.count_reads {
+            return false
+        }
         if func.has_direct_eval() || func.is_generator || func.is_async || !func.simple_params {
             return false
         }
         for i in 0..self.r.tree.count(func.params) {
-            let b = self.r.at(self.param_binding(i))
-            if b.reassigned || b.func.is_some() || b.boxed || !func.is_strict && b.uses.len != 0 {
+            let id = self.param_binding(i)
+            let b = self.r.at(id)
+            let mapped = !func.is_strict && self.r.uses_of(id).len != 0
+            if b.reassigned || b.func.is_some() || b.boxed || mapped {
                 return false
             }
         }
@@ -116,7 +119,7 @@ impl Compiler {
             !f.args_escape &&
             !func.has_direct_eval() &&
             !args.captured &&
-            args.uses.len == f.count_reads
+            self.r.uses_of(f.args_b).len == f.count_reads
         let kept = self.keeps_arguments()
         if kept { counted = counts }
         self.r.fns[id.at as usize].args_counted = counted
@@ -318,12 +321,11 @@ impl Compiler {
         }
     }
 
-    fn holds_param(mut self, env: EnvId, target: Id, reg: u32) {
-        let name = self.r.name_of(target)
-        let b = self.r.find(env, name)
+    fn holds_param(mut self, target: Id, reg: u32) {
+        let b = self.r.ref_binding(self.r.ref_of(target))
         if !self.r.bindings[b.at as usize].early &&
             !self.r.bindings[b.at as usize].boxed &&
-            self.r.names_in(env, name) == 1
+            self.r.is_alone(b)
         {
             self.r.bindings[b.at as usize].reg = reg
         }
@@ -353,9 +355,9 @@ impl Compiler {
         }
         for i in 0..n {
             let (target, _) = self.element(self.r.tree.item(params, i))
-            if self.is_simple(target) { self.holds_param(env, target, i as u32 + 1) }
+            if self.is_simple(target) { self.holds_param(target, i as u32 + 1) }
         }
-        if self.is_simple(rest_target) { self.holds_param(env, rest_target, rest) }
+        if self.is_simple(rest_target) { self.holds_param(rest_target, rest) }
         self.enter_scope(env)
         for i in 0..n {
             let mark = self.g.next
@@ -367,16 +369,16 @@ impl Compiler {
                 self.expr_named(init, self.r.name_of(target), reg)
                 self.bind(skip)
             }
-            self.gen_param(env, target, reg)
+            self.gen_param(target, reg)
             self.g.next = mark
         }
-        if rest_target.is_some() { self.gen_param(env, rest_target, rest) }
+        if rest_target.is_some() { self.gen_param(rest_target, rest) }
     }
-    fn gen_param(mut self, env: EnvId, target: Id, reg: u32)
+    fn gen_param(mut self, target: Id, reg: u32)
         needs Alloc
     {
         if self.is_simple(target) {
-            self.init_binding(self.r.find(env, self.r.name_of(target)), reg)
+            self.init_binding(self.r.ref_binding(self.r.ref_of(target)), reg)
         } else {
             self.gen_pattern(target, reg, true)
         }
@@ -400,8 +402,7 @@ impl Compiler {
             {
                 continue
             }
-            let outer =
-                self.r.parameter_behind(self.g.fn_id, params, self.r.bindings[b.at as usize].name)
+            let outer = self.r.parameter_behind(self.g.fn_id, params, b)
             if outer.is_none() { continue }
             let mark = self.g.next
             let t = self.temp()
@@ -428,7 +429,7 @@ impl Compiler {
             let b = BindingId { at: list[cursor as usize + 1] }
             cursor += 2
             let at = self.r.at(b)
-            let (name, func, reg) = (at.name, at.func, at.reg)
+            let (name, func, reg) = (self.r.name_at(b), at.func, at.reg)
             if at.global { continue }
             let far = at.boxed || at.alias.is_some() || at.in_eval_vars
             if self.in_module_slot(b) {
@@ -471,7 +472,7 @@ impl Compiler {
             {
                 continue
             }
-            self.define_missing(vars, self.r.bindings[b.at as usize].name, v)
+            self.define_missing(vars, self.r.name_at(b), v)
         }
         self.g.next = mark
     }
@@ -493,7 +494,7 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (name, reg, alias) = (at.name, at.reg, at.alias)
+        let (name, reg, alias) = (self.r.name_at(b), at.reg, at.alias)
         if alias.is_some() { return self.store_binding(alias, false, src, name) }
         if at.in_eval_vars {
             let mark = self.g.next

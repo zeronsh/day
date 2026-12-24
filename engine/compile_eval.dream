@@ -52,7 +52,13 @@ impl Compiler {
     {
         if b.is_none() { return NONE }
         let at = self.r.at(b)
-        let (kind, reg, name, boxed, early) = (at.kind, at.reg, at.name, at.boxed, at.early)
+        let (kind, reg, name, boxed, early) = (
+            at.kind,
+            at.reg,
+            self.r.name_at(b),
+            at.boxed,
+            at.early
+        )
         var e = EvalEntry {
             name: self.name_value(name)
             kind: kind as u8
@@ -187,6 +193,7 @@ impl Resolver {
         }
         self.tree.funcs.push(Func { kind, is_strict: s.modes & EVAL_STRICT != 0 })
         self.fn_of.push(FnId {})
+        self.winding = true
         let region = self.first_region()
         let f = FnId { at: self.fns.len as u32 }
         let root = EnvId { at: self.envs.len as u32 }
