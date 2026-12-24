@@ -1,0 +1,126 @@
+use callback.require_callable
+use calls.{call, is_constructor}
+use compile.compile_code
+use function.closure_new
+use layout.{Native, Thrown}
+use native.{arg, native_new}
+use parser.{Goal, Options}
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+const FROM_ASYNC: str = r"(function (asyncIterator, iterator, apply, isConstructor, toObject, lengthOf, define, requireCallable, newArray) {
+'use strict';
+return async function (C, items, mapper, thisArg) {
+const mapping = mapper !== undefined;
+if (mapping) requireCallable(mapper);
+let method = items[asyncIterator], source;
+if (method !== undefined && method !== null) {
+requireCallable(method);
+source = { __proto__: null, [asyncIterator]: () => apply(method, items) };
+} else {
+method = items[iterator];
+if (method !== undefined && method !== null) {
+requireCallable(method);
+source = { __proto__: null, [iterator]: () => apply(method, items) };
+}
+}
+let k = 0, result;
+if (source !== undefined) {
+result = isConstructor(C) ? new C() : newArray(0);
+for await (let value of source) {
+if (mapping) value = await apply(mapper, thisArg, value, k);
+define(result, k, value);
+k++;
+}
+} else {
+const list = toObject(items), length = lengthOf(list);
+result = isConstructor(C) ? new C(length) : newArray(length);
+for (; k < length; k++) {
+let value = await list[k];
+if (mapping) value = await apply(mapper, thisArg, value, k);
+define(result, k, value);
+}
+}
+result.length = k;
+return result;
+};
+})"
+
+fn apply(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let given = if args.len > 2 { args[2..] } else { [] }
+    call(mut vm, arg(args, 0), arg(args, 1), given)?
+}
+
+fn asks_constructor(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(is_constructor(arg(args, 0)))
+}
+
+fn object_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    vm.to_object(arg(args, 0))?.value()
+}
+
+fn length_told(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(arg(args, 0))?
+    Value.long(vm.length_of(o)?)
+}
+
+fn define(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(arg(args, 0))?
+    let key = vm.to_key(arg(args, 1))?
+    vm.create_data(o, key, arg(args, 2))?
+    UNDEFINED
+}
+
+fn asks_callable(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    require_callable(mut vm, arg(args, 0))?
+    UNDEFINED
+}
+
+fn array_sized(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let n = vm.to_length(arg(args, 0))?
+    vm.array_long(n)?.value()
+}
+
+const HELPERS: [Native; 7] = [
+    apply, asks_constructor, object_of, length_told, define, asks_callable, array_sized
+]
+
+@cold
+fn from_async_new(mut vm: Vm) -> Value
+    fails Thrown
+{
+    let code = compile_code(mut vm, b"Array.fromAsync", FROM_ASYNC.bytes(), Options { goal: Eval })?
+    let maker = closure_new(mut vm, code)?
+    let made = call(mut vm, maker.value(), UNDEFINED, [])?
+    let helpers = vm.array_new(0)?
+    vm.array_push(helpers, vm.names.Symbol_asyncIterator.value())?
+    vm.array_push(helpers, vm.names.Symbol_iterator.value())?
+    let name = vm.empty()
+    for run in HELPERS {
+        let f = native_new(mut vm, name, 0, run)?
+        vm.array_push(helpers, f.value())?
+    }
+    call(mut vm, made, UNDEFINED, helpers.values())?
+}
+
+pub fn array_from_async(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if vm.arrays.from_async == UNDEFINED { vm.arrays.from_async = from_async_new(mut vm)? }
+    let f = vm.arrays.from_async
+    call(mut vm, f, UNDEFINED, [this, arg(args, 0), arg(args, 1), arg(args, 2)])?
+}

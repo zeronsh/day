@@ -1,4 +1,5 @@
 use arguments.arguments_shown
+use array_async.array_from_async
 use array_change.{
     array_copy_within, array_fill, array_pop, array_push, array_reverse, array_shift, array_slice,
     array_splice, array_to_reversed, array_to_spliced, array_unshift, array_with, snapshot
@@ -76,8 +77,9 @@ pub const ARRAY: [Member; 40] = [
     kept("@@unscopables", unscopables)
 ]
 
-pub const ARRAY_CTOR: [Member; 4] = [
+pub const ARRAY_CTOR: [Member; 5] = [
     method("from", 1, array_from),
+    method("fromAsync", 1, array_from_async),
     method("isArray", 1, array_is_array, quick.ARRAY_IS_ARRAY),
     method("of", 0, array_of),
     species()
@@ -136,7 +138,11 @@ pub fn array_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     if it.a == UNDEFINED { return DONE }
     let o: Gc<Object> = Gc.at(it.a.bits)
     let i = it.index
-    let shown = if likely(o.kind() == ARRAY_KIND) { o.count() } else { arguments_shown(vm, o) as i64 }
+    let shown = if likely(o.kind() == ARRAY_KIND) {
+        o.count()
+    } else {
+        arguments_shown(vm, o) as i64
+    }
     if likely(it.sub == ARRAY_VALUES && o.is_dense() && i < shown) {
         let v = o.element(i as u32).get()
         if likely(v != EMPTY) {
