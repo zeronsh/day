@@ -1,0 +1,137 @@
+use chars.{Chars, is_latin1, narrow, surrogates, widen}
+use chars.Chars.{Narrow, Wide}
+use layout.{Gc, Link, Text, Thrown}
+use std.cpu.{likely, unlikely}
+use string.{TEXT_MOST, new_narrow, new_wide, text_of, too_long}
+use vm.Vm
+
+const SMALL: usize = 128
+
+pub struct Builder {
+    small: [u8; SMALL] = [0; SMALL]
+    held: Link<Text> = Link.none()
+    pub len: usize = 0
+    room: usize = SMALL
+    wide: bool = false
+    invariant len <= room && room <= TEXT_MOST
+}
+
+impl Builder {
+    pub fn with_room(mut vm: Vm, room: usize) -> Builder
+        fails Thrown
+    {
+        var b = Builder {}
+        if room > SMALL { b.grow(mut vm, room, false)? }
+        b
+    }
+    fn said(self) -> Chars from self {
+        match self.held.get() {
+            None => Narrow(self.small[..min(self.len, SMALL)])
+            Some(s) => if self.wide {
+                Wide(s.wide(0, self.len))
+            } else {
+                Narrow(s.narrow(0, self.len))
+            }
+        }
+    }
+    @noinline
+    fn grow(mut self, mut vm: Vm, more: usize, wide: bool)
+        fails Thrown
+        ensures self.len == old(self.len) && more <= self.room - self.len
+    {
+        if more > TEXT_MOST - self.len { fail too_long(mut vm) }
+        let need = self.len + more
+        let room =
+            min(max(need, if self.wide == wide { self.room * 2 } else { self.room }), TEXT_MOST)
+        let s = if wide {
+            let s = new_wide(mut vm, room)?
+            match self.said() {
+                Narrow(from) => widen(from, mut s.wide_room(0, from.len))
+                Wide(from) => s.wide_room(0, from.len).copy_from(from)
+            }
+            s
+        } else {
+            let s = new_narrow(mut vm, room)?
+            if self.said() is Narrow(from) { s.narrow_room(0, from.len).copy_from(from) }
+            s
+        }
+        self.held = s.link()
+        self.room = room
+        self.wide = wide
+    }
+    @inline
+    fn reserve(mut self, mut vm: Vm, more: usize, wide: bool)
+        fails Thrown
+        ensures self.len == old(self.len) && more <= self.room - self.len
+    {
+        if unlikely(more > self.room - self.len || wide && !self.wide) {
+            self.grow(mut vm, more, wide || self.wide)?
+        }
+    }
+    pub fn unit(mut self, mut vm: Vm, unit: u16)
+        fails Thrown
+    {
+        self.reserve(mut vm, 1, unit > 0xff)?
+        match self.held.get() {
+            None => if self.len < SMALL { self.small[self.len] = unit as u8 }
+            Some(s) => if self.wide {
+                s.wide_room(self.len, 1).fill(unit)
+            } else {
+                s.narrow_room(self.len, 1).fill(unit as u8)
+            }
+        }
+        self.len += 1
+    }
+    pub fn point(mut self, mut vm: Vm, c: u32)
+        fails Thrown
+    {
+        if c < 0x10000 || c > 0x10ffff { return self.unit(mut vm, c as u16)? }
+        let (lead, trail) = surrogates(c)
+        self.unit(mut vm, lead)?
+        self.unit(mut vm, trail)?
+    }
+    pub fn chars(mut self, mut vm: Vm, text: Chars)
+        fails Thrown
+    {
+        let n = text.len()
+        if n == 0 { return }
+        self.reserve(mut vm, n, text is Wide(_))?
+        match self.held.get() {
+            None => if text is Narrow(from) && self.len <= SMALL && n <= SMALL - self.len {
+                self.small[self.len..self.len + n].copy_from(from)
+            }
+            Some(s) => match text {
+                Wide(from) => s.wide_room(self.len, n).copy_from(from)
+                Narrow(from) => if self.wide {
+                    widen(from, mut s.wide_room(self.len, n))
+                } else {
+                    s.narrow_room(self.len, n).copy_from(from)
+                }
+            }
+        }
+        self.len += n
+    }
+    pub fn text(mut self, mut vm: Vm, s: Gc<Text>)
+        fails Thrown
+    {
+        let from = vm.chars(s)?
+        self.chars(mut vm, from)?
+    }
+    pub fn bytes(mut self, mut vm: Vm, ascii: [u8])
+        fails Thrown
+    {
+        self.chars(mut vm, Narrow(ascii))?
+    }
+    pub fn finish(mut self, mut vm: Vm) -> Gc<Text>
+        fails Thrown
+    {
+        if self.held.get() is Some(s) &&
+            self.len > 1 &&
+            self.room - min(self.len, self.room) <= self.room / 4
+        {
+            s.now().len = self.len as u32
+            return s
+        }
+        text_of(mut vm, self.said())?
+    }
+}
