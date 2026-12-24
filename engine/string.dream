@@ -572,10 +572,11 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
                 end = put_int_before(end +% 16, v.to_int()) -% 16
             } else {
                 let s: Gc<Text> = Gc.at(v.bits)
-                let slice = s.to<Slice>()
-                let held = if s.is_slice() { slice.parent.bits +% slice.start } else { s.bits }
-                put_all_before(end, held, s.len)
-                end = end -% s.len as u64
+                let (slice, len) = (s.to<Slice>(), s.len)
+                var held = s.bits
+                if unlikely(s.is_slice()) { held = slice.parent.bits +% slice.start }
+                put_all_before(end, held, len)
+                end = end -% len as u64
             }
         }
         narrow_head(r, n as u32)
