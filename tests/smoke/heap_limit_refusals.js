@@ -24,10 +24,11 @@ console.log("compacted", wrong);
 
 const source = "[" + Array.from({ length: 12000 }, (_, i) => `"text${i}"`).join() + "]";
 let evaluated = 0;
+const nothing = [];
 for (let round = 0; round < 6; round++) {
   keep = fill();
   keep.length -= Math.min(keep.length, 200 * round);
-  let list = [];
+  let list = nothing;
   try { list = (0, eval)(source); } catch (e) {}
   keep = null;
   for (let i = 0; i < list.length; i++) if (list[i] !== "text" + i) wrong++;
