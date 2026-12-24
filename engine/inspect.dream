@@ -39,18 +39,38 @@ struct Shown {
 }
 
 impl Shown {
+    @noinline
+    fn add(mut self, text: [u8])
+        needs Alloc
+    {
+        say(mut self.before, text)
+    }
+    @noinline
+    fn put(mut self, text: [u8])
+        needs Alloc
+    {
+        say(mut self.parts, text)
+    }
+    @noinline
+    fn text(mut self, mut vm: Vm, s: Gc<Text>)
+        needs Alloc
+        fails Thrown
+    {
+        put_text(mut vm, mut self.before, s)?
+    }
+    @noinline
     fn tell(mut self, name: [u8], text: [u8])
         needs Alloc
     {
-        say(mut self.before, name)
-        say(mut self.before, text)
+        self.add(name)
+        self.add(text)
     }
     fn count(mut self, name: [u8], n: usize)
         needs Alloc
     {
         self.tell(name, b"(")
         put_count(mut self.before, n as u64)
-        say(mut self.before, b") ")
+        self.add(b") ")
     }
     @noinline
     fn end(mut self)
@@ -163,6 +183,7 @@ fn put_symbol(mut vm: Vm, mut out: Vec<u8>, v: Value)
     say(mut out, b")")
 }
 
+@noinline
 fn put_parts(mut out: Vec<u8>, shown: Shown, depth: usize)
     needs Alloc
 {
@@ -237,6 +258,7 @@ fn put_error(mut vm: Vm, mut out: Vec<u8>, o: Gc<Object>)
     }
 }
 
+@noinline
 fn shown_keys(mut vm: Vm, o: Gc<Object>, indexes: bool) -> Gc<Object>
     fails Thrown
 {
@@ -296,6 +318,7 @@ impl Inspector {
             say(mut out, b"<internal>")
         }
     }
+    @noinline
     fn part(mut self, mut vm: Vm, mut shown: Shown, v: Value, depth: usize)
         needs Alloc
         fails Thrown
@@ -342,7 +365,7 @@ impl Inspector {
             put_text(mut vm, mut text, tag)?
             if text[..] != name[..] {
                 shown.tell(b"[", text)
-                say(mut shown.before, b"] ")
+                shown.add(b"] ")
             }
         }
         self.properties(mut vm, mut shown, o, depth)?
@@ -369,23 +392,23 @@ impl Inspector {
             ERROR => {
                 shown.is_bare = true
                 put_error(mut vm, mut shown.before, o)?
-                say(mut shown.before, b" ")
+                shown.add(b" ")
             }
             BOOLEAN | NUMBER | STRING_OBJECT | SYMBOL_OBJECT | BIGINT_OBJECT => {
                 shown.is_bare = true
                 shown.skips_indexes = true
                 shown.tell(b"[", name)
-                say(mut shown.before, b": ")
+                shown.add(b": ")
                 self.value(mut vm, mut shown.before, o.to<Wrapper>().value, depth + 1)?
-                say(mut shown.before, b"] ")
+                shown.add(b"] ")
             }
             DATE | REGEXP => {
                 shown.is_bare = true
                 match try vm.to_text(o.value()) {
-                    Ok(text) => put_text(mut vm, mut shown.before, text)?
-                    Err(_) => say(mut shown.before, name)
+                    Ok(text) => shown.text(mut vm, text)?
+                    Err(_) => shown.add(name)
                 }
-                say(mut shown.before, b" ")
+                shown.add(b" ")
             }
             MAP | SET => {
                 let _ = try self.collection(mut vm, mut shown, o, name, depth)
@@ -403,13 +426,13 @@ impl Inspector {
                 if p.state == PENDING {
                     shown.more(b"<pending>", 0, b"")
                 } else {
-                    if p.state == REJECTED { say(mut shown.parts, b"<rejected> ") }
+                    if p.state == REJECTED { shown.put(b"<rejected> ") }
                     self.part(mut vm, mut shown, p.value, depth)?
                 }
             }
-            ARGUMENTS => say(mut shown.before, b"[Arguments] ")
-            GENERATOR => say(mut shown.before, b"Object [Generator] ")
-            ASYNC_GENERATOR => say(mut shown.before, b"Object [AsyncGenerator] ")
+            ARGUMENTS => shown.add(b"[Arguments] ")
+            GENERATOR => shown.add(b"Object [Generator] ")
+            ASYNC_GENERATOR => shown.add(b"Object [AsyncGenerator] ")
             _ => if name != b"Object" { shown.tell(name, b" ") }
         }
     }
@@ -441,22 +464,18 @@ impl Inspector {
         let name_key = vm.names.name
         let name = own_data(mut vm, o, name_key).string()
         let is_class = o.has(CLASS_CTOR)
-        let flags = if o.kind() == FUNCTION { o.to<Function>().code.flags } else { 0 }
-        if is_class {
-            say(mut shown.before, b"[class")
-        } else {
-            say(mut shown.before, b"[")
-            if flags & ASYNC != 0 { say(mut shown.before, b"Async") }
-            if flags & YIELDING != 0 { say(mut shown.before, b"Generator") }
-            say(mut shown.before, b"Function")
-        }
+        let flags = if o.kind() == FUNCTION && !is_class { o.to<Function>().code.flags } else { 0 }
+        shown.add(if is_class { b"[class" } else { b"[" })
+        if flags & ASYNC != 0 { shown.add(b"Async") }
+        if flags & YIELDING != 0 { shown.add(b"Generator") }
+        if !is_class { shown.add(b"Function") }
         if name is Some(name) && name.len > 0 {
-            say(mut shown.before, if is_class { b" " } else { b": " })
-            put_text(mut vm, mut shown.before, name)?
+            shown.add(if is_class { b" " } else { b": " })
+            shown.text(mut vm, name)?
         } else {
-            say(mut shown.before, b" (anonymous)")
+            shown.add(b" (anonymous)")
         }
-        say(mut shown.before, b"] ")
+        shown.add(b"] ")
     }
     fn numbers(mut self, mut vm: Vm, mut shown: Shown, o: Gc<Object>, name: [u8], depth: usize)
         needs Alloc
@@ -485,7 +504,7 @@ impl Inspector {
         let size = vm.get_from(proto, size_key, o.value())?
         shown.tell(name, b"(")
         self.value(mut vm, mut shown.before, size, depth + 1)?
-        say(mut shown.before, b") ")
+        shown.add(b") ")
         let entries = vm.get(above.value(), iterator_key)?
         let iterator = call(mut vm, entries, o.value(), [])?
         let next = vm.get(iterator, next_key)?
@@ -498,7 +517,7 @@ impl Inspector {
                 let k = get_index(mut vm, value, 0)?
                 value = get_index(mut vm, value, 1)?
                 self.value(mut vm, mut shown.parts, k, depth + 1)?
-                say(mut shown.parts, b" => ")
+                shown.put(b" => ")
             }
             self.part(mut vm, mut shown, value, depth)?
         }
@@ -519,9 +538,9 @@ impl Inspector {
             if told >= ITEMS_MOST { shown.more(b"...", 0, b""); break }
             told += 1
             if v.is_symbol() {
-                say(mut shown.parts, b"[")
+                shown.put(b"[")
                 put_symbol(mut vm, mut shown.parts, v)?
-                say(mut shown.parts, b"]")
+                shown.put(b"]")
             } else {
                 let name = vm.to_text(v)?
                 if key.is_index() {
@@ -530,7 +549,7 @@ impl Inspector {
                     put_name(mut vm, mut shown.parts, name, true)?
                 }
             }
-            say(mut shown.parts, b": ")
+            shown.put(b": ")
             self.property(mut vm, mut shown, own, depth)?
         }
     }

@@ -86,6 +86,7 @@ pub fn accessor_new(mut vm: Vm, getter: Value, setter: Value) -> Gc<Accessor>
     a
 }
 
+@noinline
 pub fn box_new(mut vm: Vm, v: Value) -> Gc<Box>
     fails Thrown
 {
@@ -94,7 +95,7 @@ pub fn box_new(mut vm: Vm, v: Value) -> Gc<Box>
     b
 }
 
-@inline
+@noinline
 pub fn box_store(mut vm: Vm, b: Gc<Box>, v: Value) {
     b.now().value = v
     barrier(mut vm, b.cell(), v)
@@ -103,14 +104,13 @@ pub fn box_store(mut vm: Vm, b: Gc<Box>, v: Value) {
 impl Vm {
     @inline
     pub fn proto_of(self, o: Gc<Object>) -> Link<Object> { self.shape_of(o).proto }
-    @inline
+    @noinline
     pub fn materialize(mut self, o: Gc<Object>)
         fails Thrown
     {
         self.object_ready(o)?
         if unlikely(o.has(EXOTIC)) && is_function_kind(o.kind()) { fn_materialize(mut self, o)? }
     }
-    @inline
     fn slot_find(mut self, o: Gc<Object>, key: Key) -> Found?
         fails Thrown
     {
@@ -296,7 +296,6 @@ impl Vm {
         call(mut self, setter, receiver, [v])?
         true
     }
-    @inline
     fn slot_write(mut self, o: Gc<Object>, p: Found, v: Value) {
         if unlikely(o.boxes(p.attrs)) {
             box_store(mut self, boxed(p.at.get()), v)

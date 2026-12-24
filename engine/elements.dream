@@ -64,7 +64,7 @@ impl Gc<Object> {
     pub fn element_get(self, i: u32) -> Value { Regs { at: self.it().bf as u64 }.pick(i as u64) }
     @inline
     pub fn element_put(self, i: u32, v: Value) { Regs { at: self.it().bf as u64 }.put(i as u64, v) }
-    @inline
+    @noinline
     pub fn slot(self, n: u32) -> Slot {
         let held = self.it().cell.aux as u32
         if likely(n < held) { self.slot_inside(n) } else { self.slot_below(n -% held) }
@@ -148,7 +148,7 @@ impl Vm {
     pub fn adopt_header(self, o: Gc<Object>, s: Gc<Shape>) {
         o.to<u64>().write(s.header)
     }
-    @inline
+    @noinline
     pub fn object_changed(mut self, o: Gc<Object>) {
         if unlikely(o.has(PROTO_CACHED)) {
             self.chain_changed(o)

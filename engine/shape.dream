@@ -64,6 +64,7 @@ pub struct Shapes {
 pub const ROOTS_BYTES: usize = ROOTS_FEWEST * 16
 
 impl Shapes {
+    @noinline
     pub fn over(at: usize) -> Shapes { Shapes { roots: Row.over(at, ROOTS_FEWEST) } }
     pub fn free(mut self) {
         if self.mapped { pages_unmap(self.roots.at, self.roots.len * 16) }
@@ -112,7 +113,7 @@ fn root_hash(base: u64, proto: u64, kind: u8, cap: u8) -> usize {
     ((at ^ kind as u64 << 32 ^ cap as u64 << 40) *% 0x9e37_79b9_7f4a_7c15 >> 40) as usize
 }
 
-@inline
+@noinline
 pub fn ool_cap(n: usize) -> usize {
     if n == 0 { return 0 }
     let least = min(max(n, 5) +| 2, 1 << 40)
@@ -127,7 +128,7 @@ test "storage of slots grows from 5 to twice as much and 3 more" {
     }
 }
 
-@inline
+@noinline
 pub fn ool_cap_for(s: Gc<Shape>, slots: u32) -> usize {
     if likely(slots <= s.cell.aux as u32) { return 0 }
     ool_cap((slots - s.cell.aux as u32) as usize)
@@ -165,7 +166,7 @@ impl Gc<Shape> {
     pub fn watch(self) { self.now().sflags |= SHAPE_CACHED }
     @inline
     pub fn has(self, flags: u8) -> bool { self.it().sflags & flags != 0 }
-    @inline
+    @noinline
     pub fn entries(self) -> [PropEntry] from self {
         self.it().table_entries(self)
     }
@@ -313,7 +314,7 @@ impl Vm {
         c
     }
 
-    @inline
+    @noinline
     pub fn shape_lookup(mut self, s: Gc<Shape>, key: Key) -> Link<PropEntry>
         fails Thrown
     {
@@ -395,7 +396,7 @@ impl Vm {
         Some(c)
     }
 
-    @inline
+    @noinline
     pub fn child_of(self, s: Gc<Shape>, key: Key, edge: u8) -> Gc<Shape>? {
         if is_purging(self) { shape_drop_dead(self.heap, s) }
         s.child_for(key, edge)
@@ -487,6 +488,7 @@ impl Vm {
         r
     }
 
+    @noinline
     pub fn shape_to_dictionary(mut self, s: Gc<Shape>) -> Gc<Shape>
         fails Thrown
     {
@@ -517,7 +519,7 @@ impl Vm {
         d.now().slots = t.n
         d
     }
-    @inline
+    @noinline
     pub fn shape_find(mut self, s: Gc<Shape>, key: Key) -> Link<PropEntry>
         fails Thrown
     {
@@ -653,7 +655,7 @@ impl Vm {
         o.now().cell.flags |= known
         built?
     }
-    @inline
+    @noinline
     pub fn object_ready(mut self, o: Gc<Object>)
         fails Thrown
     {

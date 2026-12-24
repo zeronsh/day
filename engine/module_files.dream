@@ -1,5 +1,6 @@
 use scratch.scratch_open
 use compile.bytes_of
+use error_trace.say
 use image.is_image
 use layout.{Gc, Link, Object, Promise, Source, Text, Thrown}
 use load.load_image
@@ -20,6 +21,7 @@ const PLAIN: [u8] = b"/-_.!~*'();,&=+$@:"
 
 pub const FILES: Host = Host { find, read, tell }
 
+@noinline
 fn after_folder(path: [u8]) -> usize
     ensures result <= path.len
 {
@@ -32,22 +34,31 @@ fn after_folder(path: [u8]) -> usize
     n
 }
 
-pub fn cleaned(path: [u8]) -> Vec<u8>
+@noinline
+fn walk(mut out: Vec<u8>, path: [u8])
     needs Alloc
 {
-    var out: Vec<u8> = []
-    for part in path.split(b'/') {
+    var from = 0usize
+    for i in 0..=path.len
+        invariant from <= i
+    {
+        if i < path.len && path[i] != b'/' { continue }
+        let part = path[from..i]
+        from = i + 1
         if part.len == 0 || part == b"." { continue }
         if part == b".." {
-            let n = after_folder(out)
-            out.truncate(n -| 1)
+            out.truncate(after_folder(out) -| 1)
             continue
         }
-        out.push(b'/')
-        out.extend(part)
+        say(mut out, b"/")
+        say(mut out, part)
     }
-    if out.len == 0 { out.push(b'/') }
-    out
+}
+
+fn closed(mut out: Vec<u8>)
+    needs Alloc
+{
+    if out.len == 0 { say(mut out, b"/") }
 }
 
 fn is_plain(c: u8) -> bool {
@@ -59,11 +70,10 @@ pub fn encoded(path: [u8]) -> Vec<u8>
     needs Alloc
 {
     var out: Vec<u8> = []
-    for c in path {
-        if is_plain(c) { out.push(c); continue }
-        out.push(b'%')
-        out.push(HEX[(c / 16) as usize])
-        out.push(HEX[(c % 16) as usize])
+    for i in 0..path.len {
+        let c = path[i]
+        let told = [b'%', HEX[(c / 16) as usize], HEX[(c % 16) as usize]]
+        say(mut out, if is_plain(c) { path[i..i + 1] } else { told[..] })
     }
     out
 }
@@ -80,47 +90,46 @@ fn byte_at(url: [u8], i: usize) -> u8? {
     Some(high *% 16 +% low)
 }
 
+@noinline
 pub fn decoded(url: [u8]) -> Vec<u8>
     needs Alloc
 {
     var out: Vec<u8> = []
     var i = 0usize
     while i < url.len {
-        if byte_at(url, i) is Some(b) {
-            out.push(b)
-            i += 3
-        } else {
-            out.push(url[i])
-            i += 1
-        }
+        let found = byte_at(url, i)
+        let b = [found else { url[i] }]
+        say(mut out, b)
+        i += if found is Some(_) { 3 } else { 1 }
     }
     out
 }
 
+fn is_rooted(path: [u8]) -> bool { path.len > 0 && path[0] == b'/' }
+
 fn is_relative(path: [u8]) -> bool {
-    path.starts_with(b"./") || path.starts_with(b"../") || path == b"." || path == b".."
+    var n = 0usize
+    while n < path.len && path[n] == b'.' { n += 1 }
+    (n == 1 || n == 2) && (n == path.len || path[n] == b'/')
 }
 
 pub fn joined(specifier: [u8], referrer: [u8], here: [u8]) -> Vec<u8>?
     needs Alloc
 {
-    var path: Vec<u8> = []
-    let wanted: Vec<u8> = if specifier.starts_with(FILE_URL) {
-        decoded(specifier[FILE_URL.len..])
-    } else {
-        specifier.to_vec()
-    }
-    if !wanted.starts_with(b"/") {
+    let held = if specifier.starts_with(FILE_URL) { decoded(specifier[FILE_URL.len..]) } else { [] }
+    let wanted = if specifier.starts_with(FILE_URL) { held[..] } else { specifier }
+    var out: Vec<u8> = []
+    if !is_rooted(wanted) {
         if referrer.len != 0 && !is_relative(wanted) { return None }
-        if !referrer.starts_with(b"/") {
+        if !is_rooted(referrer) {
             if here.len == 0 { return None }
-            path.extend(here)
-            path.push(b'/')
+            walk(mut out, here)
         }
-        path.extend(referrer[..after_folder(referrer)])
+        walk(mut out, referrer[..after_folder(referrer)])
     }
-    path.extend(wanted)
-    Some(cleaned(path))
+    walk(mut out, wanted)
+    closed(mut out)
+    Some(move out)
 }
 
 fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
@@ -200,6 +209,15 @@ pub fn module_file_run(mut vm: Vm, path: [u8], reports: bool)
 test "a path that was encoded comes back"(path: [u8]) {
     provide Alloc = Arena(1.kib())
     expect decoded(encoded(path))[..] == path
+}
+
+fn cleaned(path: [u8]) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    walk(mut out, path)
+    closed(mut out)
+    out
 }
 
 test "a clean path stays clean"(path: [u8]) {
