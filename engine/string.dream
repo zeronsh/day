@@ -463,6 +463,28 @@ pub fn short_piece_near(mut vm: Vm, bytes: [u8], from: usize, n: usize) -> Gc<Te
     Some(made)
 }
 
+@noinline
+fn wide_piece(mut vm: Vm, units: [u16], from: usize, n: usize) -> Gc<Text>
+    fails Thrown
+    requires n > 0 && from +| n <= units.len
+{
+    let made = alloc_leaf(mut vm, 16 + n * 2, STRING)?.to<Text>()
+    put_word(made.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
+    var k = 0usize
+    var seen = 0u32
+    while k < n
+        decreases n -| k
+    {
+        let v: Simd<u16, 8> = look(units, from +| k)
+        drop_at(made.bits +% 16 +% k as u64 *% 2, v)
+        let large: Simd<u8, 16> = (v >> 8).lanes_ne(Simd.splat(0u16)).view_as()
+        let left = n - k
+        seen |= large.mask() & if left < 8 { (1u32 << left as u32 * 2) - 1 } else { 0xffff }
+        k += 8
+    }
+    if seen != 0 { made } else { new_text(mut vm, Wide(units[from..from + n]))? }
+}
+
 pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc<Text>
     fails Thrown
 {
@@ -470,7 +492,10 @@ pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc
     let n = to - from
     if n < SLICE_LEAST {
         if n == 1 { return char_text(mut vm, text.at(from))? }
-        let Narrow(bytes) = text else { return new_text(mut vm, text.sub(from, to))? }
+        let bytes = match text {
+            Narrow(bytes) => bytes
+            Wide(units) => return wide_piece(mut vm, units, from, n)?
+        }
         if n <= 16 && short_piece_near(mut vm, bytes, from, n) is Some(made) { return made }
         let made = alloc_leaf(mut vm, 16 + n, STRING)?.to<Text>()
         narrow_head(made, n as u32)

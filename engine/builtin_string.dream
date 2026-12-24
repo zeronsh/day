@@ -690,6 +690,33 @@ fn substitute(mut out: Builder, mut vm: Vm, template: Chars, text: Chars, at: us
 fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     fails Thrown
 {
+    if this.string() is Some(s) &&
+        arg(args, 0).string() is Some(p) &&
+        arg(args, 1).string() is Some(t)
+    {
+        return text_replaced(mut vm, s, p, t, all)?.value()
+    }
+    replaced_far(mut vm, this, args, all)?
+}
+
+fn text_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>
+    fails Thrown
+{
+    if swapped(mut vm, s, p, t, all)? is Some(out) { return out }
+    let text = vm.chars_near(s)?
+    let wanted = vm.chars_near(p)?
+    let Some(first) = text.find(wanted, 0) else { return s }
+    let template = vm.chars(t)?
+    if !all && template.find(DOLLAR, 0) is None {
+        return spliced(mut vm, text, first, first + wanted.len(), template)?
+    }
+    woven(mut vm, None, text, wanted, template, first, all, s, p)?
+}
+
+@noinline
+fn replaced_far(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
+    fails Thrown
+{
     require_coercible(mut vm, this)?
     let (pattern, replacement) = (arg(args, 0), arg(args, 1))
     if pattern.is_object() {
@@ -699,16 +726,14 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let s = text_in(mut vm, this)?
     let p = text_in(mut vm, pattern)?
     let runs = replacement.is_callable()
-    let t = if runs { vm.empty() } else { vm.to_text(replacement)? }
-    if !runs && swapped(mut vm, s, p, t, all)? is Some(out) { return out.value() }
+    if !runs {
+        let t = vm.to_text(replacement)?
+        return text_replaced(mut vm, s, p, t, all)?.value()
+    }
     let text = vm.chars_near(s)?
     let wanted = vm.chars_near(p)?
-    let template = vm.chars(t)?
     let Some(first) = text.find(wanted, 0) else { return s.value() }
-    if !runs && !all && template.find(DOLLAR, 0) is None {
-        return spliced(mut vm, text, first, first + wanted.len(), template)?.value()
-    }
-    if runs && !all {
+    if !all {
         let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
         let made = try cb.element(mut vm, p.value(), first as i64, s.to())
         cb.close(mut vm)
@@ -716,13 +741,9 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
         let more = vm.chars(put)?
         return spliced(mut vm, text, first, first + wanted.len(), more)?.value()
     }
-    let each = if runs {
-        Some(callback_open(mut vm, replacement, UNDEFINED, 3)?)
-    } else {
-        None
-    }
-    let out = try woven(mut vm, each, text, wanted, template, first, all, s, p)
-    if each is Some(cb) { cb.close(mut vm) }
+    let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
+    let out = try woven(mut vm, Some(cb), text, wanted, Narrow(b""), first, all, s, p)
+    cb.close(mut vm)
     out?.value()
 }
 
