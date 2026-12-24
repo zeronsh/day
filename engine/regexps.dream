@@ -32,6 +32,7 @@ const NAMES_INLINE: u32 = 30
 const GROUPS_INLINE: usize = 29
 const PROGRAM_BYTES: usize = 40
 const MATCH_SLOTS: usize = 5
+const PROGRAMS_AT: u64 = 56
 
 pub const EXEC: usize = 0
 pub const MATCH: usize = 1
@@ -73,13 +74,13 @@ pub struct Told {
 impl Patterns for Gc<Pattern> {
     @inline
     fn traits(self) -> Traits {
-        let p = self.it()
-        Traits { flags: p.flags, marks: p.marks, groups: p.groups }
+        Traits { flags: self.flags, marks: self.marks, groups: self.groups }
     }
     fn mark(mut self, mark: u8) { self.now().marks |= mark }
     @inline
     fn program(self, variant: usize) -> (Program, [u64])? {
-        let c = self.programs[variant % 8].get()?
+        let link: Link<ProgramCell> = Link { bits: self.program_slot(variant % 8).get().bits }
+        let c = link.get()?
         Some((c.program, self.items_at<u64>(c.bits, PROGRAM_BYTES, c.program.len as usize)))
     }
     fn stop(mut self) -> bool { false }
@@ -120,7 +121,7 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let c = alloc_leaf(mut vm, PROGRAM_BYTES + code.len * 8, BYTES)?.to<ProgramCell>()
     c.now().program = program
     c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
-    p.now().programs[variant as usize % 8] = c.link()
+    p.program_slot(variant as usize % 8).set(c.value())
     barrier_cell(mut vm, p.cell())
 }
 
@@ -167,6 +168,8 @@ impl Named {
 }
 
 impl Gc<Pattern> {
+    @inline
+    fn program_slot(self, i: usize) -> Slot { Slot { at: self.bits +% PROGRAMS_AT +% i as u64 *% 8 } }
     pub fn named(self) -> [Named] from self {
         if self.n_names == 0 { return self.items<Named>(8, 0) }
         self.items_at<Named>(self.names.bits, 8, self.n_names as usize)
@@ -346,15 +349,24 @@ pub struct Search {
     pub text: Chars
 }
 
-pub fn search_open(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> Search from s
+@cold
+@noinline
+fn pattern_ready(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>)
     fails Thrown
 {
+    if !vm.regexps.room.open() { fail range_error(mut vm, "Out of memory") }
     if pattern.marks & READ == 0 {
         let wide = if s.is_latin1() { 0 } else { WIDE }
         prepare(mut vm, pattern, Some(wide | CAPTURES))?
     }
-    if unlikely(!vm.regexps.room.is_open()) && !vm.regexps.room.open() {
-        fail range_error(mut vm, "Out of memory")
+}
+
+@inline
+pub fn search_open(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> Search from s
+    fails Thrown
+{
+    if unlikely(pattern.marks & READ == 0 || !vm.regexps.room.is_open()) {
+        pattern_ready(mut vm, pattern, s)?
     }
     let text = vm.chars(s)?
     Search { m: Machine.over(vm.regexps.room), pattern, s, text }

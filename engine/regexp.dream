@@ -37,17 +37,25 @@ pub trait Patterns {
 
 pub struct Machine {
     room: Room
-    state: State = State {}
     from: usize = 0
     end: usize = 0
     groups: usize = 0
-    wide: bool = false
+    shift: u32 = 0
 }
 
 @inline
 fn lay_out(mut k: [u64], regs: usize, at: usize, last: u32) {
-    if regs >= k.len { return }
-    k[..regs].fill(UNSET)
+    if regs + STACK_SPARE > k.len { return }
+    var r = 0usize
+    while r < regs
+        decreases regs - r
+    {
+        k[r] = UNSET
+        k[r + 1] = UNSET
+        k[r + 2] = UNSET
+        k[r + 3] = UNSET
+        r += 4
+    }
     k[0] = at as u64
     k[regs] = both(0, last)
 }
@@ -65,16 +73,16 @@ impl Machine {
         captures: bool
     ) -> Outcome {
         if text.len > MOST_TEXT { return TooComplex }
-        let width = if wide { 2usize } else { 1 }
-        if start > text.len / width { return Miss }
-        var at = start * width
+        self.shift = wide as u32
+        if start > text.len >> self.shift { return Miss }
         let traits = re.traits()
+        var at = start << self.shift
         if wide &&
             traits.flags & (UNICODE | UNICODE_SETS) != 0 &&
             at <= text.len &&
             splits_pair(text, at)
         {
-            at -= 2
+            at -|= 2
         }
         let variant = if wide { WIDE } else { 0 } |
             if captures && traits.groups > 1 || traits.marks & REFERENCES != 0 {
@@ -82,50 +90,58 @@ impl Machine {
             } else {
                 0
             }
-        self.wide = wide
-        if re.program(variant as usize) is None { return Wanting(variant) }
-        var ended = self.first(re, variant as usize, text, at, sticky, traits.marks)
-        if ended != Hit && ended != Miss {
-            ended = self.follow(mut re, variant as usize, text, traits.marks & UNLIMITED != 0, ended)
-            if ended == Spent {
-                re.mark(SPENT)
-                let guarded = variant | GUARDED
-                if re.program(guarded as usize) is None { return Wanting(guarded) }
-                ended = self.again(mut re, text, variant, sticky)
-            }
+        let Some((program, code)) = re.program(variant as usize) else { return Wanting(variant) }
+        if program.direct != None && !sticky { return self.direct(program, code, text, at) }
+        let fuel = if traits.marks & (SPENT | UNLIMITED) == SPENT { FUEL_AGAIN } else { FUEL }
+        var s = State { wide, fuel }
+        let ended = self.first(program, code, text, at, sticky, mut s)
+        if ended == Hit { return Hit }
+        if ended == Miss { return Miss }
+        self.finish(mut re, text, variant, sticky, ended, mut s)
+    }
+    @cold
+    @noinline
+    fn finish<P: Patterns>(
+        mut self,
+        mut re: P,
+        text: [u8],
+        variant: u8,
+        sticky: bool,
+        last: Ended,
+        mut s: State
+    ) -> Outcome {
+        let refill = re.traits().marks & UNLIMITED != 0
+        var ended = self.follow(mut re, variant as usize, text, refill, last, mut s)
+        if ended == Spent {
+            re.mark(SPENT)
+            let guarded = variant | GUARDED
+            if re.program(guarded as usize) is None { return Wanting(guarded) }
+            ended = self.again(mut re, text, variant, sticky, mut s)
         }
+        self.room.settle()
         match ended {
             Hit => Hit
             Miss => Miss
             Stopped => Stopped
-            _ => self.refuse()
+            _ => TooComplex
         }
     }
-    @cold
-    @noinline
-    fn refuse(mut self) -> Outcome {
-        self.room.settle()
-        TooComplex
-    }
     @inline
-    fn first<P: Patterns>(
+    fn first(
         mut self,
-        re: P,
-        variant: usize,
+        program: Program,
+        code: [u64],
         text: [u8],
         at: usize,
         sticky: bool,
-        marks: u8
+        mut s: State
     ) -> Ended {
-        let Some((program, code)) = re.program(variant) else { return TooComplex }
-        if program.direct != None && !sticky { return self.direct(program, code, text, at) }
-        let fuel = if marks & (SPENT | UNLIMITED) == SPENT { FUEL_AGAIN } else { FUEL }
-        if !self.arrange(program, at, sticky, fuel) { return TooComplex }
-        self.turn(code, text)
+        if !self.arrange(program, at, sticky, mut s) { return TooComplex }
+        self.turn(code, text, mut s)
     }
     @inline
     pub fn span(self) -> (usize, usize) {
-        if self.wide { (self.from / 2, self.end / 2) } else { (self.from, self.end) }
+        (self.from >> self.shift, self.end >> self.shift)
     }
     @inline
     pub fn capture(self, group: usize) -> (usize, usize)? {
@@ -134,10 +150,10 @@ impl Machine {
         if group >= self.groups || group * 2 + 1 >= regs.len { return None }
         let (from, end) = (regs[group * 2] as usize, regs[group * 2 + 1] as usize)
         if from == UNSET as usize || end == UNSET as usize { return None }
-        Some(if self.wide { (from / 2, end / 2) } else { (from, end) })
+        Some((from >> self.shift, end >> self.shift))
     }
     @inline
-    fn direct(mut self, program: Program, code: [u64], text: [u8], at: usize) -> Ended {
+    fn direct(mut self, program: Program, code: [u64], text: [u8], at: usize) -> Outcome {
         let x = program.operand as usize
         self.groups = 1
         if at > text.len || x > 0xffff_ffff { return Miss }
@@ -154,28 +170,32 @@ impl Machine {
         Hit
     }
     @inline
-    fn arrange(mut self, program: Program, at: usize, sticky: bool, fuel: u64) -> bool {
+    fn arrange(
+        mut self,
+        program: Program,
+        at: usize,
+        sticky: bool,
+        mut s: State
+    ) -> bool {
         let regs = program.regs as usize
         while self.room.words().len < regs + STACK_SPARE {
             if !self.room.grow() { return false }
         }
         lay_out(mut self.room.stack(), regs, at, program.last)
-        self.state.wide = self.wide
-        self.state.memos = program.memos
-        self.state.fuel = fuel
-        self.state.starts = STARTS
-        self.state.base = if sticky || program.body == 0 { usize.MAX } else { regs + 1 }
-        self.state.pc = if sticky { program.body as usize } else { 0 }
-        self.state.p = at
-        self.state.top = regs + 1
+        s.memos = program.memos
+        s.starts = STARTS
+        s.base = if sticky || program.body == 0 { usize.MAX } else { regs + 1 }
+        s.pc = if sticky { program.body as usize } else { 0 }
+        s.p = at
+        s.top = regs + 1
         self.groups = program.groups as usize
         true
     }
     @inline
-    fn turn(mut self, code: [u64], text: [u8]) -> Ended {
-        let (pc, p, top) = (self.state.pc, self.state.p, self.state.top)
+    fn turn(mut self, code: [u64], text: [u8], mut s: State) -> Ended {
+        let (pc, p, top) = (s.pc, s.p, s.top)
         if p > text.len { return TooComplex }
-        match go(code, pc, Here { text, p }, mut self.room.stack(), top, mut self.state) {
+        match go(code, pc, Here { text, p }, mut self.room.stack(), top, mut s) {
             Found(e) => {
                 self.from = self.room.words()[0] as usize
                 self.end = e
@@ -196,7 +216,8 @@ impl Machine {
         variant: usize,
         text: [u8],
         refill: bool,
-        last: Ended
+        last: Ended,
+        mut s: State
     ) -> Ended {
         var ended = last
         loop {
@@ -204,12 +225,12 @@ impl Machine {
                 Full => if !self.room.grow() { return TooComplex }
                 Starts => {
                     if re.stop() { return Stopped }
-                    self.state.starts = STARTS
+                    s.starts = STARTS
                 }
                 Spent => {
                     if re.stop() { return Stopped }
                     if !refill { return Spent }
-                    self.state.fuel = PORTION + text.len as u64 / 64
+                    s.fuel = PORTION + text.len as u64 / 64
                 }
                 _ => {
                     self.room.settle()
@@ -217,7 +238,7 @@ impl Machine {
                 }
             }
             let Some((_, code)) = re.program(variant) else { return TooComplex }
-            ended = self.turn(code, text)
+            ended = self.turn(code, text, mut s)
         }
     }
     @cold
@@ -227,26 +248,28 @@ impl Machine {
         mut re: P,
         text: [u8],
         variant: u8,
-        sticky: bool
+        sticky: bool,
+        mut s: State
     ) -> Ended {
         let at = self.room.words()[0] as usize
         var chosen = variant as usize
         if re.program((variant | GUARDED) as usize) is Some((program, _)) {
             let bits =
-                program.memos as usize * (text.len / (if self.wide { 2 } else { 1 }) + 1)
+                program.memos as usize * ((text.len >> self.shift) + 1)
             if self.room.memo(bits / 64 + 1) is Some(memo) {
-                self.state.memo = memo
+                s.memo = memo
                 chosen = (variant | GUARDED) as usize
             }
         }
+        s.fuel = PORTION
         var ended = Ended.TooComplex
         if re.program(chosen) is Some((program, code)) &&
-            self.arrange(program, at, sticky, PORTION)
+            self.arrange(program, at, sticky, mut s)
         {
-            ended = self.turn(code, text)
+            ended = self.turn(code, text, mut s)
         }
-        ended = self.follow(mut re, chosen, text, true, ended)
-        self.room.forget(self.state.memo)
+        ended = self.follow(mut re, chosen, text, true, ended, mut s)
+        self.room.forget(s.memo)
         ended
     }
 }
