@@ -227,7 +227,11 @@ pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, tested: bool) -> Value
     if !moves { at = 0 }
     if at <= s.len as i64 {
         var found = search_open(mut vm, p, s)?
-        if found.find(mut vm, at as usize, p.flags & STICKY | if tested { 0 } else { CAPTURES })? {
+        if found.find_here(
+            mut vm,
+            at as usize,
+            p.flags & STICKY | if tested { 0 } else { CAPTURES }
+        )? {
             if moves { seek(mut vm, r, found.found.end())? }
             found.told(mut vm)
             return if tested { TRUE } else { match_array(mut vm, found)? }

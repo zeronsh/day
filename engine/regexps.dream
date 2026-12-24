@@ -397,22 +397,28 @@ fn find_again(
 }
 
 @noinline
-pub fn hit_told(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>, found: Found) {
-    vm.regexps.told = Told { text: s.link(), pattern: pattern.link(), from: found.from() }
+pub fn tell(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>, from: usize) {
+    vm.regexps.told = Told { text: s.link(), pattern: pattern.link(), from }
 }
 
 pub fn is_found(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> bool
     fails Thrown
 {
     var found = search_open(mut vm, pattern, s)?
-    let hit = found.find(mut vm, 0, pattern.flags & STICKY)?
+    let hit = found.find_here(mut vm, 0, pattern.flags & STICKY)?
     if hit { found.told(mut vm) }
     hit
 }
 
 impl Search {
-    @inline
+    @noinline
     pub fn find(mut self, mut vm: Vm, from: usize, how: u8) -> bool
+        fails Thrown
+    {
+        self.find_here(mut vm, from, how)?
+    }
+    @inline
+    pub fn find_here(mut self, mut vm: Vm, from: usize, how: u8) -> bool
         fails Thrown
     {
         let (bytes, wide) = bytes_of(self.text)
@@ -441,9 +447,7 @@ impl Search {
     @inline
     pub fn told(self, mut vm: Vm) { self.told_at(mut vm, self.found.from()) }
     @inline
-    pub fn told_at(self, mut vm: Vm, from: usize) {
-        vm.regexps.told = Told { text: self.s.link(), pattern: self.pattern.link(), from }
-    }
+    pub fn told_at(self, mut vm: Vm, from: usize) { tell(mut vm, self.pattern, self.s, from) }
     @inline
     pub fn piece(self, mut vm: Vm, from: usize, end: usize) -> Value
         fails Thrown

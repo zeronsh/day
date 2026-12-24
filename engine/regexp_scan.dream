@@ -174,14 +174,6 @@ fn equal_mask<const W: usize>(a: Simd<u8, 16>, b: Simd<u8, 16>) -> u32 {
     a.lanes_eq(b).mask()
 }
 
-@inline
-fn half_table(code: [u64], x: usize) -> Simd<u8, 16>
-    requires x <= 0xffff_ffff + 2
-{
-    let words: Simd<u64, 2> = Simd.load(code[x..x + 2])
-    words.view_as()
-}
-
 pub struct Table {
     low: Simd<u8, 16>
     high: Simd<u8, 16>
@@ -201,7 +193,10 @@ impl Table {
     pub fn of(code: [u64], x: usize) -> Table
         requires x <= 0xffff_ffff
     {
-        Table { low: half_table(code, x), high: half_table(code, x + 2) }
+        let words = code[x..x + 4]
+        let low: Simd<u64, 2> = Simd.load(words[..2])
+        let high: Simd<u64, 2> = Simd.load(words[2..])
+        Table { low: low.view_as(), high: high.view_as() }
     }
     @inline
     pub fn others(self, v: Simd<u8, 16>) -> u32 {
