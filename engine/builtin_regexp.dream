@@ -15,10 +15,10 @@ use property.get_index
 use quick
 use regexp_parse.{GLOBAL, STICKY, UNICODE, UNICODE_SETS, parse_flags}
 use regexp_replace.regexp_replace
-use regexp_runs.{Spans, ends_of}
+use regexp_runs.{Runs, Spans, ends_of}
 use regexps.{
-    LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species, is_found,
-    is_plain, is_pristine, is_whole, match_array, pattern_for, pattern_new, regexp_object,
+    Search, LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species,
+    is_found, is_plain, is_pristine, is_whole, match_array, pattern_for, pattern_new, regexp_object,
     regexp_quick, search_open
 }
 use string.{concat, slice, text_of_bytes}
@@ -206,6 +206,7 @@ fn regexp_compile(mut vm: Vm, this: Value, args: [Value]) -> Value
 }
 
 @inline
+@noinline
 pub fn seek(mut vm: Vm, r: Gc<RegExp>, at: usize)
     fails Thrown
 {
@@ -695,41 +696,17 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
     var out = Pieces { a, left: limit }
     var found = search_open(mut vm, p, s)?
     let size = found.text.len()
-    if size == 0 {
-        if found.find(mut vm, 0, STICKY)? {
-            found.told(mut vm)
-        } else {
-            vm.array_push(a, s.value())?
-        }
-        return a.value()
-    }
     var (piece, at) = (0usize, 0usize)
-    if !found.find(mut vm, 0, CAPTURES)? {
-        vm.array_push(a, s.value())?
-        return a.value()
-    }
-    if found.runs() is Some(runs) {
-        var runs = runs
-        found.told(mut vm)
-        var spans: Spans = [0; 128]
-        loop {
-            let n = runs.gather(mut spans)
-            if n == 0 { break }
-            for span in spans[..n] {
-                let (from, end) = ends_of(span)
-                vm.regexps.told.from = from
-                let v = found.piece(mut vm, piece, from)?
-                if out.push(mut vm, v)? { return a.value() }
-                piece = end
-            }
-        }
-        at = size
-    }
-    while at < size {
-        if at != 0 && !found.find_here(mut vm, at, CAPTURES)? { break }
+    while at < max(size, 1) && found.find_here(mut vm, at, CAPTURES)? {
         let (from, end) = (found.found.from(), found.found.end())
-        if from >= size { break }
+        if from >= size && size != 0 { break }
         found.told(mut vm)
+        if size == 0 { return a.value() }
+        if at == 0 && found.runs() is Some(runs) {
+            piece = split_runs(mut vm, found, runs, mut out)?
+            if out.left == 0 { return a.value() }
+            break
+        }
         if end == piece {
             at = found.after_empty(from)
             continue
@@ -743,9 +720,27 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
         piece = end
         at = end
     }
-    let v = found.piece(mut vm, piece, size)?
+    let v = if piece == 0 { s.value() } else { found.piece(mut vm, piece, size)? }
     vm.array_push(a, v)?
     a.value()
+}
+
+fn split_runs(mut vm: Vm, found: Search, runs: Runs, mut out: Pieces) -> usize
+    fails Thrown
+{
+    var (runs, piece) = (runs, 0usize)
+    var spans: Spans = [0; 128]
+    loop {
+        let n = runs.gather(mut spans)
+        if n == 0 { return piece }
+        for span in spans[..n] {
+            let (from, end) = ends_of(span)
+            vm.regexps.told.from = from
+            let v = found.piece(mut vm, piece, from)?
+            if out.push(mut vm, v)? { return piece }
+            piece = end
+        }
+    }
 }
 
 fn split_any(mut vm: Vm, o: Gc<Object>, s: Gc<Text>, limit: Value) -> Value

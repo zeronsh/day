@@ -1,4 +1,3 @@
-use builtin_string.spliced
 use regexp_code.Found
 use regexp_compile.CAPTURES
 use builder.Builder
@@ -22,7 +21,6 @@ const CLOSE: Chars = Narrow(b">")
 const NEAR: usize = 16
 const PARTS: usize = 12
 const SPANS: usize = 8192
-const FEW: usize = 16
 
 @derive(Eq, Debug)
 pub enum Part {
@@ -380,28 +378,6 @@ fn fill_near(
     (at, copied, k)
 }
 
-fn replace_few(mut vm: Vm, found: Search, text: [u8], spans: [u64], with: [u8]) -> Value
-    fails Thrown
-{
-    var (gone, copied, last) = (0usize, 0usize, 0usize)
-    var (parts, a, b) = (0usize, 0usize, 0usize)
-    for span in spans {
-        let (from, end) = ends_of(span)
-        if from > copied { (parts, a, b) = (parts + 1, copied, from) }
-        gone +%= end -% from
-        copied = end
-        last = from
-    }
-    if text.len > copied { (parts, a, b) = (parts + 1, copied, text.len) }
-    found.told_at(mut vm, last)
-    if with.len == 0 && parts <= 1 { return found.piece(mut vm, a, b)? }
-    let size = text.len -| gone +| spans.len.checked_mul(with.len).or(usize.MAX)
-    let s = new_narrow(mut vm, size)?
-    let f = fill(mut s.narrow_room(0, size), text, spans, with, Filling {})
-    let _ = put(mut s.narrow_room(0, size), f.at, text, f.copied, text.len)
-    whole(mut vm, s, size)?
-}
-
 fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars, known: Found) -> Value
     fails Thrown
 {
@@ -416,44 +392,18 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars, known:
         return s.value()
     }
     let text = found.text
-    if !every {
-        let (from, end) = (found.found.from(), found.found.end())
-        if sticky != 0 { r.now().last_index = Value.int(end as i32) }
-        found.told(mut vm)
-        if from > end || end > text.len() { return s.value() }
-        return spliced(mut vm, text, from, end, template)?.value()
+    if every && template is Narrow(with) && text is Narrow(bytes) && found.runs() is Some(runs) {
+        return replace_runs(mut vm, found, bytes, runs, with)?
     }
-    if template is Narrow(with) && text is Narrow(bytes) {
-        if found.runs() is Some(runs) { return replace_runs(mut vm, found, bytes, runs, with)? }
-    }
-    var spans = [0u64; FEW]
-    var n = 0usize
-    var more = true
-    while more && n < FEW
-        invariant n <= FEW
-    {
-        spans[n] = found.found.from() as u64 | (found.found.end() as u64) << 32
-        n += 1
-        let next = found.after()
-        more = found.find(mut vm, next, sticky)?
-    }
-    if !more && template is Narrow(with) && text is Narrow(bytes) {
-        return replace_few(mut vm, found, bytes, spans[..n], with)?
-    }
+    if sticky != 0 && !every { r.now().last_index = Value.int(found.found.end() as i32) }
     var pieces = Pieces {}
-    var (copied, i) = (0usize, 0usize)
-    while i < n || more {
-        var (from, end) = (found.found.from(), found.found.end())
-        if i < n {
-            (from, end) = ends_of(spans[i])
-        } else {
-            let next = found.after()
-            more = found.find(mut vm, next, sticky)?
-        }
-        i += 1
-        pieces.put(mut vm, text, copied, from, template)?
-        copied = end
-        found.told_at(mut vm, from)
+    var copied = 0usize
+    loop {
+        let next = found.after()
+        found.told(mut vm)
+        pieces.put(mut vm, text, copied, found.found.from(), template)?
+        copied = found.found.end()
+        if !every || !found.find(mut vm, next, sticky)? { break }
     }
     pieces.put(mut vm, text, copied, text.len(), Narrow([]))?
     match mut pieces.out {
@@ -462,6 +412,7 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars, known:
     }
 }
 
+@noinline
 pub fn replace_ours(
     mut vm: Vm,
     r: Gc<RegExp>,

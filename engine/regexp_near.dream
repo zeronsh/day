@@ -1,4 +1,5 @@
 use gc.alloc_leaf
+use chars.Chars.Narrow
 use layout.{Gc, Pattern, RegExp, STRING, Text, Thrown}
 use raw.{load_lanes, place, room, store_lanes}
 use regexp.begin_in
@@ -6,13 +7,16 @@ use regexp_code.Found
 use regexp_parse.{GLOBAL, STICKY}
 use regexp_replace.replace_ours
 use regexp_scan.equals_of
-use regexps.{Watched, near_runs, tell}
+use regexp_runs.ends_of
+use regexps.{Watched, direct_runs, short_hits, tell}
 use string.narrow_head
 use value.Value
 use vm.Vm
 
 const STEP: usize = 16
-const CLOSE: u32 = 256
+const CLOSE: u32 = 512
+const LONE: u32 = 4096
+const SPANS: usize = 256
 const FEW: usize = 16
 
 struct Weave {
@@ -39,17 +43,17 @@ fn moved_back(to: u64, from: u64, n: u64) -> u64 {
 
 impl Weave {
     @inline
-    fn open(mut vm: Vm, s: Gc<Text>, size: u32, put: Simd<u8, 16>, count: u32) -> Weave
+    fn open(mut vm: Vm, text: [u8], size: u32, put: Simd<u8, 16>, count: u32) -> Weave
         fails Thrown
     {
         let made = alloc_leaf(mut vm, STEP + size as usize, STRING)?.to<Text>()
-        let base = s.bits +% STEP as u64
+        let base = place(text)
         Weave {
             made
             size
             to: made.bits +% STEP as u64 +% size as u64
             base
-            from: base +% s.len as u64
+            from: base +% text.len as u64
             put
             count: count as u64
         }
@@ -69,23 +73,25 @@ impl Weave {
     }
 }
 
-@inline
-fn woven(mut vm: Vm, s: Gc<Text>, spans: [Found], put: Simd<u8, 16>, count: u32) -> Value?
+@noinline
+fn woven(mut vm: Vm, text: [u8], spans: [u64], put: Simd<u8, 16>, count: u32) -> Value?
     fails Thrown
 {
-    var size = s.len
+    var size = text.len as u32
     for span in spans {
-        size = size +% count -% (span.end() -% span.from()) as u32
+        let (from, end) = ends_of(span)
+        size = size +% count -% (end -% from) as u32
     }
     if size < 2 { return if size == 0 { Some(vm.empty().value()) } else { None } }
-    var w = Weave.open(mut vm, s, size, put, count)?
+    var w = Weave.open(mut vm, text, size, put, count)?
     var k = spans.len
     while k > 0
         invariant k <= spans.len
         decreases k
     {
         k -= 1
-        w.swap(spans[k].from() as u64, spans[k].end() as u64)
+        let (from, end) = ends_of(spans[k])
+        w.swap(from as u64, end as u64)
     }
     Some(w.close())
 }
@@ -103,6 +109,7 @@ fn swept(
     mut vm: Vm,
     s: Gc<Text>,
     p: Gc<Pattern>,
+    text: [u8],
     hits: u64,
     joined: bool,
     put: Simd<u8, 16>,
@@ -111,11 +118,11 @@ fn swept(
     fails Thrown
 {
     let starts = if joined { hits & ~(hits << 1) } else { hits }
-    let size = s.len -% hits.count_ones() +% starts.count_ones() *% count
+    let size = text.len as u32 -% hits.count_ones() +% starts.count_ones() *% count
     if size == 1 || hits == 0 { return None }
     tell(mut vm, p, s, run_before(hits, 64 - hits.leading_zeros(), joined) as usize)
     if size == 0 { return Some(vm.empty().value()) }
-    var w = Weave.open(mut vm, s, size, put, count)?
+    var w = Weave.open(mut vm, text, size, put, count)?
     var left = hits
     while left != 0 {
         let end = 64 - left.leading_zeros()
@@ -127,35 +134,53 @@ fn swept(
 }
 
 @noinline
-fn replace_every(
+fn replace_near(
     mut vm: Vm,
     p: Gc<Pattern>,
     s: Gc<Text>,
+    text: [u8],
     known: Found,
     put: Simd<u8, 16>,
     count: u32
 ) -> Value?
     fails Thrown
 {
-    let text = s.narrow(0, s.len as usize)
-    let (runs, direct) = near_runs(p, text)
-    if runs is Some((hits, joined)) { return swept(mut vm, s, p, hits, joined, put, count)? }
-    if direct { return None }
-    var spans = [Found.NONE; FEW]
-    var (n, found) = (0usize, known)
-    while !found.is_miss()
+    let every = p.has(GLOBAL)
+    if every {
+        if short_hits(p, text) is Some((hits, joined)) && hits != 0 {
+            return swept(mut vm, s, p, text, hits, joined, put, count)?
+        }
+        if direct_runs(p, text) is Some(runs) {
+            var runs = runs
+            let room = vm.regexps.room
+            if !room.is_open() { return None }
+            let n = runs.gather(mut room.start(SPANS))
+            if n == 0 || !runs.is_done() { return None }
+            let spans = room.words()[..n]
+            tell(mut vm, p, s, ends_of(spans[n - 1]).0)
+            return woven(mut vm, text, spans, put, count)?
+        }
+    }
+    var spans = [0u64; FEW]
+    var (n, at, found) = (0usize, 0usize, known)
+    loop
         invariant n <= FEW
     {
-        if n == FEW || !found.is_hit() { return None }
-        spans[n] = found
-        n += 1
+        if n > 0 || !found.is_hit() {
+            let re = Watched { p, halt: vm.halt() }
+            found = begin_in(vm.regexps.room, re, text, at, 0)
+            if found.is_miss() { break }
+            if n == FEW || !found.is_hit() { return None }
+        }
         let (from, end) = (found.from(), found.end())
-        let re = Watched { p, halt: vm.halt() }
-        found = begin_in(vm.regexps.room, re, text, if end > from { end } else { end +| 1 }, 0)
+        spans[n % FEW] = from as u64 | (end as u64) << 32
+        n += 1
+        if !every { break }
+        at = if end > from { end } else { end +| 1 }
     }
-    if n == 0 { return None }
-    tell(mut vm, p, s, spans[n - 1].from())
-    woven(mut vm, s, spans[..n], put, count)?
+    if n == 0 { return Some(s.value()) }
+    tell(mut vm, p, s, ends_of(spans[n - 1]).0)
+    woven(mut vm, text, spans[..n], put, count)?
 }
 
 @noinline
@@ -166,21 +191,19 @@ pub fn replace_known(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, with: Gc<Text>, kno
     if with.is_flat() &&
         with.is_latin1() &&
         count <= STEP as u32 &&
-        s.len <= CLOSE &&
-        !p.has(STICKY)
+        s.len <= (if p.has(GLOBAL) { CLOSE } else { LONE }) &&
+        !p.has(STICKY) &&
+        vm.chars_near(s)? is Narrow(text)
     {
         let put = load_lanes<u8, 16>(with.bits +% count as u64)
         if equals_of(put, 0x24).past(STEP - count as usize) {
-            if !p.has(GLOBAL) {
-                tell(mut vm, p, s, known.from())
-                if woven(mut vm, s, [known], put, count)? is Some(v) { return v }
-            } else if replace_every(mut vm, p, s, known, put, count)? is Some(v) {
-                o.now().last_index = Value.int(0)
+            if replace_near(mut vm, p, s, text, known, put, count)? is Some(v) {
+                if p.has(GLOBAL) { o.now().last_index = Value.int(0) }
                 return v
             }
         }
     }
-    become replace_ours(mut vm, o, s, with.value(), known)
+    replace_ours(mut vm, o, s, with.value(), known)?
 }
 
 test "a run of hits is found from its end"(word: u64, joined: bool) {
