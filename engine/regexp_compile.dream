@@ -139,6 +139,7 @@ struct Facts {
 
 impl Facts {
     @cold
+    @noinline
     fn follow(mut self, k: Facts) {
         self.first = self.first.or(self.through.and(k.first))
         self.through = self.through.and(k.through)
@@ -148,6 +149,7 @@ impl Facts {
         self.never = self.never || k.never
     }
     @cold
+    @noinline
     fn offer(mut self, k: Facts) {
         if k.never { return }
         self.never = false
@@ -336,6 +338,7 @@ impl Builder {
         facts
     }
     @cold
+    @noinline
     fn facts_of(self, node: Node, facts: [Facts], later: bool, mut f: Facts) {
         let part = self.tree.part(node)
         match node.kind {
@@ -431,6 +434,7 @@ impl Builder {
         }
     }
     @cold
+    @noinline
     fn bare(self, n: u32) -> u32 {
         var at = n
         while !self.captures && self.tree.node(at).kind == Group { at = self.tree.node(at).from }
@@ -451,6 +455,7 @@ impl Builder {
     @inline
     fn width(self) -> u32 { if self.wide { 2 } else { 1 } }
     @cold
+    @noinline
     fn bytes(self, units: u32) -> u32 {
         min(units as u64 * self.width() as u64, ANY_COUNT as u64) as u32
     }
@@ -530,6 +535,7 @@ impl Builder {
         self.put(0, field | ONLY_AIM, target)
     }
     @cold
+    @noinline
     fn restore(mut self, r: u32, count: u32)
         needs Alloc
     {
@@ -650,6 +656,7 @@ impl Builder {
         Search { data: self.class_of(n) }
     }
     @cold
+    @noinline
     fn searched(mut self, op: Op, a: u32, found: Search)
         needs Alloc
     {
@@ -757,6 +764,7 @@ impl Builder {
         if back { self.step_back(points) }
     }
     @cold
+    @noinline
     fn step_back(mut self, points: bool)
         needs Alloc
     {
@@ -893,6 +901,7 @@ impl Builder {
         self.text(units, false)
     }
     @cold
+    @noinline
     fn inmost(self, n: u32) -> u32 {
         var at = n
         while self.tree.node(at).kind == Group { at = self.tree.node(at).from }
@@ -910,6 +919,7 @@ impl Builder {
         if set.is_disjoint(OTHERS) { Word } else { Mixed }
     }
     @cold
+    @noinline
     fn turned(self, node: Node, follow: Follow) -> Follow {
         let side = self.side_of(node.from)
         if !follow.turns || side == Mixed || node.least == 0 && follow.before != side {
@@ -918,6 +928,7 @@ impl Builder {
         Follow { bits: follow.bits.and(if side == Word { OTHERS } else { WORDS }), ..follow }
     }
     @cold
+    @noinline
     fn always_turns(self, n: u32, follow: Follow) -> bool {
         let node = self.tree.node(self.inmost(n))
         if node.kind != Repeat || node.most != ENDLESS || !node.is(GREEDY) { return false }
@@ -1099,6 +1110,7 @@ impl Builder {
         self.op(Op.MemoFailed, 0, 0)
     }
     @cold
+    @noinline
     fn memo_run(mut self, node: Node)
         needs Alloc
     {
@@ -1122,6 +1134,7 @@ impl Builder {
         self.op(Op.MemoRunFailed, 0, 0)
     }
     @cold
+    @noinline
     fn place_run(mut self, kind: u32) {
         if self.run_word == 0 { return }
         self.code[self.run_word] += kind as u64
@@ -1184,6 +1197,7 @@ impl Builder {
         (self.facts.len - 1) as u32
     }
     @cold
+    @noinline
     fn flattened(self, node: Node) -> Node {
         let kid = self.tree.node(self.bare(node.from))
         let caught = kid.kind == Group
@@ -1310,6 +1324,7 @@ impl Builder {
         if nested { self.unmemoized -= 1 } else { self.counter = NONE }
     }
     @cold
+    @noinline
     fn choose(mut self, greedy: bool, body: Bits, after: Bits, enter: u32, exit: u32, repeats: bool)
         needs Alloc
     {
@@ -1347,6 +1362,7 @@ impl Builder {
         ))
     }
     @cold
+    @noinline
     fn unit_repeat(mut self, node: Node, kid: u32, follow: Follow) -> bool
         needs Alloc
     {

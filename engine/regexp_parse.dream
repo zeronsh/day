@@ -1,7 +1,7 @@
 use bounds.Bounds
 use unicode.{canonicalize, is_id_continue, is_id_start}
 use names.hash_bytes
-use regexp_set.{LIMIT, Set, ascending, count_up_to, has, is_ascending, joined}
+use regexp_set.{LIMIT, Set, ascending, count_up_to, has, is_ascending, Join, joined}
 use regexp_unicode.{Strings, close_case, folded, inverted_folded, property, string_property}
 
 pub const INDICES: u8 = 1
@@ -18,6 +18,7 @@ pub const NONE: u32 = 0xffff_ffff
 
 const DEEPEST: u32 = 1000
 const MOST_GROUPS: u32 = 32767
+const SPECIAL: [u8] = b"^$(.*+?\{]\}[\\"
 const MOST_WORDS: usize = 1 << 25
 const FACTOR_DEPTH: u32 = 64
 
@@ -156,6 +157,24 @@ struct Class {
     may_contain_strings: bool = false
 }
 
+impl Class {
+    @cold
+    @noinline
+    fn combine(mut self, other: Class, operator: u32)
+        needs Alloc
+    {
+        let (united, both) = (operator == 0, operator == '&' as u32)
+        var kept = Strings {}
+        kept.take(self.strings, other.strings, both)
+        if united { kept.take(other.strings, Strings {}, false) }
+        self.strings = move kept
+        if united { self.may_contain_strings |= other.may_contain_strings }
+        if both { self.may_contain_strings &= other.may_contain_strings }
+        let join = if united { Join.Either } else if both { Join.Both } else { Join.First }
+        self.set = joined(self.set.view(), other.set.view(), join)
+    }
+}
+
 enum Atom {
     Char(u32)
     Many
@@ -249,6 +268,7 @@ fn is_digit(c: u32) -> bool { c -% 0x30 < 10 }
 fn is_letter(c: u32) -> bool { (c | 32) -% 0x61 < 26 }
 
 @cold
+@noinline
 fn hex(c: u32) -> u32 {
     if is_digit(c) { return c - 0x30 }
     if (c | 32) -% 0x61 < 6 { (c | 32) - 0x57 } else { NONE }
@@ -319,7 +339,6 @@ impl Parser {
     @inline
     fn sees(self, c: char) -> bool { self.now == c as u32 }
     @cold
-    @noinline
     fn take(mut self, c: char) -> bool {
         if !self.sees(c) { return false }
         self.skip(1)
@@ -360,6 +379,7 @@ impl Parser {
         c
     }
     @cold
+    @noinline
     fn scan_groups(mut self) {
         var (depth, i) = (0usize, 0usize)
         let src = self.src
@@ -388,7 +408,6 @@ impl Parser {
         }
     }
     @cold
-    @noinline
     fn starts_with(self, i: usize, text: [u8]) -> bool {
         i <= self.src.len && self.src[i..].starts_with(text)
     }
@@ -434,6 +453,13 @@ impl Parser {
     }
     @cold
     @noinline
+    fn since(mut self, kind: Kind, flags: u8, from: usize) -> u32
+        needs Alloc
+    {
+        self.add(Node { kind, flags, from: from as u32, len: (self.tree.data.len - from) as u32 })
+    }
+    @cold
+    @noinline
     fn plain(mut self, kind: Kind, flags: u8) -> u32
         needs Alloc
     {
@@ -444,20 +470,21 @@ impl Parser {
     fn text(mut self, units: [u32]) -> u32
         needs Alloc
     {
-        let from = self.tree.data.len as u32
+        let from = self.tree.data.len
         self.tree.data.extend(units)
-        self.add(Node { kind: Text, from, len: units.len as u32 })
+        self.since(Text, 0, from)
     }
     @cold
     fn list(mut self, kind: Kind, start: usize) -> u32
         needs Alloc
     {
-        let from = self.tree.data.len as u32
+        let from = self.tree.data.len
         self.tree.data.extend(self.items[start..])
         self.items.truncate(start)
-        self.add(Node { kind, from, len: self.tree.data.len as u32 - from })
+        self.since(kind, 0, from)
     }
     @cold
+    @noinline
     fn set(mut self, set: Set) -> u32
         needs Alloc
     {
@@ -490,10 +517,10 @@ impl Parser {
     fn edges_as(mut self, kind: Kind, flags: u8, edges: [u32]) -> u32
         needs Alloc
     {
-        let from = self.tree.data.len as u32
+        let from = self.tree.data.len
         self.tree.data.extend(edges)
         if edges.len % 2 == 1 { self.unit(0x1_0000) }
-        self.add(Node { kind, flags, from, len: self.tree.data.len as u32 - from })
+        self.since(kind, flags, from)
     }
     @cold
     fn disjunction(mut self) -> u32
@@ -579,9 +606,7 @@ impl Parser {
             }
             self.unit(if self.ignore_case && is_letter(unit) { unit | 32 | 32 << 16 } else { unit })
         }
-        let len = self.tree.data.len - from
-        if len == 0 { return None }
-        Some(self.add(Node { kind: Text, from: from as u32, len: len as u32 }))
+        if self.tree.data.len == from { None } else { Some(self.since(Text, 0, from)) }
     }
     @cold
     fn sees_quantifier(self) -> bool {
@@ -823,6 +848,7 @@ impl Parser {
         newest = [0; 64]
     }
     @cold
+    @noinline
     fn drop_prefix(mut self, n: u32, count: u32) -> u32
         needs Alloc
     {
@@ -845,6 +871,7 @@ impl Parser {
         }
     }
     @cold
+    @noinline
     fn term(mut self) -> u32
         needs Alloc
         fails RegexpError
@@ -853,8 +880,8 @@ impl Parser {
         var quantifiable = true
         let c = self.peek()
         var node = 0u32
-        match if c < 128 { c as u8 } else { 0 } {
-            b'^' | b'$' => {
+        match SPECIAL.find(if c < 128 { c as u8 } else { 0 }) else { SPECIAL.len } {
+            0 | 1 => {
                 self.skip(1)
                 node = self.plain(
                     if c == '^' as u32 { LineStart } else { LineEnd },
@@ -862,11 +889,11 @@ impl Parser {
                 )
                 quantifiable = false
             }
-            b'(' => {
+            2 => {
                 self.skip(1)
                 (node, quantifiable) = self.group()?
             }
-            b'.' => {
+            3 => {
                 self.skip(1)
                 node = self.set(if self.dot_all {
                     Set.of([(0, LIMIT - 1)])
@@ -874,22 +901,22 @@ impl Parser {
                     Set.of([(0, 9), (11, 12), (14, 0x2027), (0x202a, LIMIT - 1)])
                 })
             }
-            b'*' | b'+' | b'?' => fail NothingToRepeat
-            b'\{' => {
+            4 | 5 | 6 => fail NothingToRepeat
+            7 => {
                 if self.unicode || self.braces()?.is_some() { fail NothingToRepeat }
                 self.skip(1)
                 node = self.text([c])
             }
-            b']' | b'\}' => {
+            8 | 9 => {
                 if self.unicode { fail LoneBrackets }
                 self.skip(1)
                 node = self.text([c])
             }
-            b'[' => {
+            10 => {
                 self.skip(1)
                 node = self.class()?
             }
-            b'\\' => {
+            11 => {
                 self.skip(1)
                 node = self.atom_escape()?
                 quantifiable = self.tree.node(node).kind != Boundary
@@ -902,6 +929,7 @@ impl Parser {
         self.quantifier(node, quantifiable, groups)?
     }
     @cold
+    @noinline
     fn quantifier(mut self, atom: u32, quantifiable: bool, groups: u32) -> u32
         needs Alloc
         fails RegexpError
@@ -927,11 +955,11 @@ impl Parser {
         if kid.kind == Never { return self.plain(if least == 0 { Empty } else { Never }, 0) }
         if least == 1 && most == 1 { return atom }
         if least == most && kid.kind == Text && least as u64 * kid.len as u64 <= 16 {
-            let from = self.tree.data.len as u32
+            let from = self.tree.data.len
             for _ in 0..least {
                 self.tree.data.extend_within(kid.from as usize, (kid.from + kid.len) as usize)
             }
-            return self.add(Node { from, len: kid.len * least, ..kid })
+            return self.since(Text, 0, from)
         }
         self.add(Node {
             kind: Repeat
@@ -1166,6 +1194,7 @@ impl Parser {
         self.set(set)
     }
     @cold
+    @noinline
     fn hex_digits(mut self, count: usize) -> u32? {
         let start = self.i
         var c = 0u32
@@ -1202,6 +1231,7 @@ impl Parser {
         Some(c)
     }
     @cold
+    @noinline
     fn complement(self, set: Set) -> Set
         needs Alloc
     {
@@ -1247,6 +1277,7 @@ impl Parser {
         Some((if c < 0x61 { self.complement(set) } else { move set }, is_strings))
     }
     @cold
+    @noinline
     fn property_escape(mut self, negated: bool, mut strings: Strings) -> (Set, bool)
         needs Alloc
         fails RegexpError
@@ -1404,14 +1435,9 @@ impl Parser {
         needs Alloc
     {
         self.tree.references = true
-        let from = self.tree.data.len as u32
+        let from = self.tree.data.len
         self.tree.data.extend(groups)
-        self.add(Node {
-            kind: Reference
-            flags: if self.ignore_case { FOLD } else { 0 }
-            from
-            len: groups.len as u32
-        })
+        self.since(Reference, if self.ignore_case { FOLD } else { 0 }, from)
     }
     @cold
     fn class(mut self) -> u32
@@ -1489,38 +1515,19 @@ impl Parser {
             count += 1
             var operand = Class {}
             let atom = self.class_operand(mut operand)?
-            if operator == 0 {
-                if atom is Char(low) && self.sees('-') && self.peek_at(1) != '-' as u32 {
-                    self.skip(1)
-                    var other = Class {}
-                    let end = self.class_operand(mut other)?
-                    let Char(high) = end else { fail CharacterClass }
-                    if low > high { fail RangeOrder }
-                    let range = Set.of([(low, high)])
-                    operand.set = if self.ignore_case { folded(range) } else { move range }
-                    count += 1
-                }
-                class.set.unite(operand.set.view())
-                for n in 0..operand.strings.ends.len {
-                    let s = operand.strings.of(n)
-                    if !class.strings.contains(s) { class.strings.add(s) }
-                }
-                class.may_contain_strings |= operand.may_contain_strings
-                continue
+            if operator == 0 &&
+                atom is Char(low) &&
+                self.sees('-') &&
+                self.peek_at(1) != '-' as u32
+            {
+                self.skip(1)
+                let Char(high) = self.class_operand(mut operand)? else { fail CharacterClass }
+                if low > high { fail RangeOrder }
+                let range = Set.of([(low, high)])
+                operand.set = if self.ignore_case { folded(range) } else { move range }
+                count += 1
             }
-            let both = operator == '&' as u32
-            var kept = Strings {}
-            for n in 0..class.strings.ends.len {
-                let s = class.strings.of(n)
-                if operand.strings.contains(s) == both { kept.add(s) }
-            }
-            class.strings = move kept
-            if both {
-                class.set = class.set.both(operand.set)
-                class.may_contain_strings &= operand.may_contain_strings
-            } else {
-                class.set = class.set.without(operand.set)
-            }
+            class.combine(operand, operator)
         }
         self.depth -= 1
         if negated {
@@ -1661,6 +1668,7 @@ fn digits_at(src: [u8], from: usize) -> [u8] {
 }
 
 @cold
+@noinline
 fn count_of(digits: [u8]) -> u32 {
     var n = 0u64
     for d in digits { n = min(n * 10 + (d - b'0') as u64, ENDLESS as u64) }

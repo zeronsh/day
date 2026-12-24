@@ -147,6 +147,7 @@ fn category(name: [u8]) -> Set?
 }
 
 @cold
+@noinline
 fn script(index: usize, extensions: bool) -> Set
     needs Alloc
 {
@@ -175,6 +176,7 @@ fn script(index: usize, extensions: bool) -> Set
 }
 
 @cold
+@noinline
 fn recipe(wanted: usize) -> Set
     needs Alloc
 {
@@ -200,10 +202,11 @@ fn recipe(wanted: usize) -> Set
 fn binary(name: [u8]) -> Set?
     needs Alloc
 {
-    if name == b"Any" { return Some(Set.of([(0, LIMIT - 1)])) }
-    if name == b"ASCII" { return Some(Set.of([(0, 127)])) }
-    if name == b"Assigned" { return Some(category(UNASSIGNED)?.inverted()) }
-    Some(recipe(index_of(section(BINARY_NAMES), name)?))
+    match index_of(b"Any;ASCII;Assigned;", name) {
+        None => Some(recipe(index_of(section(BINARY_NAMES), name)?))
+        Some(2) => Some(category(UNASSIGNED)?.inverted())
+        Some(n) => Some(Set.of([(0, if n == 0 { LIMIT - 1 } else { 127 })]))
+    }
 }
 
 @cold
@@ -214,10 +217,9 @@ pub fn property(name: [u8], value: [u8]?) -> Set?
         if category(name) is Some(set) { return Some(move set) }
         return binary(name)
     }
-    if name == b"General_Category" || name == b"gc" { return category(wanted) }
-    let extensions = name == b"Script_Extensions" || name == b"scx"
-    if !extensions && name != b"Script" && name != b"sc" { return None }
-    Some(script(index_of(section(SCRIPT_NAMES), wanted)?, extensions))
+    let which = index_of(b"General_Category,gc;Script,sc;Script_Extensions,scx;", name)?
+    if which == 0 { return category(wanted) }
+    Some(script(index_of(section(SCRIPT_NAMES), wanted)?, which == 2))
 }
 
 pub struct Strings {
@@ -242,6 +244,16 @@ impl Strings {
         self.points.push(point)
         if ends { self.ends.push(self.points.len as u32) }
     }
+    @cold
+    @noinline
+    pub fn take(mut self, from: Strings, among: Strings, wanted: bool)
+        needs Alloc
+    {
+        for n in 0..from.ends.len {
+            let s = from.of(n)
+            if among.contains(s) == wanted { self.add(s) }
+        }
+    }
     @inline
     pub fn start(self, n: usize) -> usize {
         if n == 0 { 0 } else { self.ends[n - 1] as usize }
@@ -255,55 +267,60 @@ impl Strings {
     }
 }
 
-const STRING_PROPERTIES: [str; 6] = [
-    "Basic_Emoji",
-    "Emoji_Keycap_Sequence",
-    "RGI_Emoji_Modifier_Sequence",
-    "RGI_Emoji_Flag_Sequence",
-    "RGI_Emoji_Tag_Sequence",
-    "RGI_Emoji_ZWJ_Sequence"
-]
+const EVERY_STRING: usize = 6
+
+const STRING_PROPERTIES: [u8] =
+    b"Basic_Emoji;Emoji_Keycap_Sequence;RGI_Emoji_Modifier_Sequence;RGI_Emoji_Flag_Sequence;RGI_Emoji_Tag_Sequence;RGI_Emoji_ZWJ_Sequence;RGI_Emoji;"
 
 @cold
+@noinline
 pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bool
     needs Alloc
 {
-    let all = name == b"RGI_Emoji"
-    var known = false
-    for (n, wanted) in STRING_PROPERTIES.iter().enumerate() {
-        if !all && wanted.bytes() != name { continue }
-        known = true
+    let wanted = index_of(STRING_PROPERTIES, name) else { return false }
+    for n in 0..EVERY_STRING {
+        if wanted != EVERY_STRING && wanted != n { continue }
         match n {
             0 => {
                 singles.unite(toggles(section(EMOJI_SINGLE)).view())
-                for c in points_of(toggles(section(EMOJI_STYLED)).view()) {
-                    strings.add([c, STYLE])
-                }
+                add_pairs(EMOJI_STYLED, STYLE, 1, mut strings)
             }
             1 => for c in b"#*0123456789" { strings.add([c as u32, STYLE, 0x20e3]) }
-            2 => for c in points_of(toggles(section(EMOJI_TONED)).view()) {
-                for t in 0..TONES { strings.add([c, FIRST_TONE + t]) }
+            2 => add_pairs(EMOJI_TONED, FIRST_TONE, TONES, mut strings)
+            3 => for (i, c) in section(EMOJI_FLAGS).iter().enumerate() {
+                strings.put(0x1_f1e6 + c as u32, i % 2 == 1)
             }
-            3 => for pair in section(EMOJI_FLAGS).chunks(2) {
-                for (i, c) in pair.iter().enumerate() { strings.put(0x1_f1e6 + c as u32, i == 1) }
+            4 => {
+                var begins = true
+                for c in section(EMOJI_TAGS) {
+                    if begins { strings.put(0x1_f3f4, false) }
+                    begins = c == 0
+                    strings.put(0xe_0000 + if begins { 0x7f } else { c as u32 }, begins)
+                }
             }
-            4 => for tag in section(EMOJI_TAGS).split(0) {
-                if tag.len == 0 { continue }
-                strings.put(0x1_f3f4, false)
-                for c in tag { strings.put(0xe_0000 + c as u32, false) }
-                strings.put(0xe_007f, true)
-            }
-            _ => for template in section(EMOJI_ZWJ).split(255) {
-                if template.len > 0 { add_toned(template, mut strings) }
+            _ => {
+                let all = section(EMOJI_ZWJ)
+                var from = 0usize
+                for (i, t) in all.iter().enumerate() {
+                    if t != 255 || from > i { continue }
+                    add_toned(all[from..i], mut strings)
+                    from = i + 1
+                }
             }
         }
     }
-    known
+    true
 }
 
 @cold
-fn points_of(edges: [u32]) -> Iter<u32> {
-    for pair in edges.chunks(2) { if pair is [low, end] { for c in low..end { yield c } } }
+fn add_pairs(firsts: usize, second: u32, count: u32, mut strings: Strings)
+    needs Alloc
+{
+    for pair in toggles(section(firsts)).view().chunks(2) {
+        if pair is [low, end] {
+            for c in low..end { for t in 0..count { strings.add([c, second + t]) } }
+        }
+    }
 }
 
 @cold
