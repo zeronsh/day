@@ -1,4 +1,4 @@
-use elements.{Element, is_index_special}
+use elements.Element
 use calls.{call, native_low, too_deep}
 use exotic.{
     proxy_define, proxy_delete, proxy_get, proxy_has, proxy_own, proxy_set, typed_define, typed_has,
@@ -67,15 +67,6 @@ fn boxed(v: Value) -> Gc<Box> { Gc.at(v.bits) }
 fn accessor(v: Value) -> Gc<Accessor> { Gc.at(v.bits) }
 
 fn is_function_kind(kind: u8) -> bool { kind >= FUNCTION && kind <= BOUND_FUNCTION }
-
-fn is_named_special(kind: u8) -> bool {
-    is_function_kind(kind) ||
-        kind == STRING_OBJECT ||
-        kind == TYPED_ARRAY ||
-        kind == PROXY ||
-        kind == GLOBAL ||
-        kind == MODULE_NAMESPACE
-}
 
 pub fn accessor_new(mut vm: Vm, getter: Value, setter: Value) -> Gc<Accessor>
     fails Thrown
@@ -172,46 +163,20 @@ impl Vm {
         Some(Own { attrs: p.attrs, value: v })
     }
 
-    @inline
-    fn read_own(mut self, attrs: u8, v: Value, receiver: Value) -> Value
-        fails Thrown
-    {
-        if likely(attrs & ACCESSOR == 0) { return v }
-        let getter = accessor(v).getter
-        if getter == UNDEFINED { return UNDEFINED }
-        call(mut self, getter, receiver, [])?
-    }
-
     pub fn get_from(mut self, start: Link<Object>, key: Key, receiver: Value) -> Value
         fails Thrown
     {
         if native_low(self) { fail too_deep(mut self) }
         var at = start
-        if key.is_index() {
-            while at.get() is Some(o) {
-                if o.kind() == PROXY { return proxy_get(mut self, o, key, receiver)? }
-                let own = if is_index_special(o.kind()) {
-                    self.get_own(o, key)?
-                } else {
-                    self.element_own(o, key.index())
-                }
-                if own is Some(p) { return self.read_own(p.attrs, p.value, receiver)? }
-                if o.kind() == TYPED_ARRAY { return UNDEFINED }
-                at = self.proto_of(o)
-            }
-            return UNDEFINED
-        }
         while at.get() is Some(o) {
-            let kind = o.kind()
-            if is_named_special(kind) || (kind == ARRAY && key == self.names.length) {
-                if kind == PROXY { return proxy_get(mut self, o, key, receiver)? }
-                if self.get_own(o, key)? is Some(p) {
-                    return self.read_own(p.attrs, p.value, receiver)?
-                }
-                if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(_) { return UNDEFINED }
-            } else if self.slot_find(o, key)? is Some(p) {
-                return self.read_own(p.attrs, p.at.get(), receiver)?
+            if o.kind() == PROXY { return proxy_get(mut self, o, key, receiver)? }
+            if self.get_own(o, key)? is Some(p) {
+                if likely(p.attrs & ACCESSOR == 0) { return p.value }
+                let getter = accessor(p.value).getter
+                if getter == UNDEFINED { return UNDEFINED }
+                return call(mut self, getter, receiver, [])?
             }
+            if o.kind() == TYPED_ARRAY && self.numeric_key(key)? is Some(_) { return UNDEFINED }
             at = self.proto_of(o)
         }
         UNDEFINED
@@ -288,14 +253,6 @@ impl Vm {
         if !done && strict { fail unwritable(mut self, target, key) }
     }
 
-    fn call_setter(mut self, a: Value, receiver: Value, v: Value) -> bool
-        fails Thrown
-    {
-        let setter = accessor(a).setter
-        if setter == UNDEFINED { return false }
-        call(mut self, setter, receiver, [v])?
-        true
-    }
     fn slot_write(mut self, o: Gc<Object>, p: Found, v: Value) {
         if unlikely(o.boxes(p.attrs)) {
             box_store(mut self, boxed(p.at.get()), v)
@@ -312,46 +269,46 @@ impl Vm {
         let same = !start.is_none() && receiver.bits == start.bits
         var at = start
         while at.get() is Some(o) {
-            let own = same && at.bits == start.bits
             let kind = o.kind()
             if kind == PROXY { return proxy_set(mut self, o, key, v, receiver)? }
             if kind == MODULE_NAMESPACE { return false }
             if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
                 if typed_set(mut self, o, f, v, receiver)? is Some(done) { return done }
-                return self.set_on_receiver(key, v, receiver)?
+                break
             }
-            if key == self.names.length {
-                if kind == ARRAY {
-                    if self.shape_of(o).has(SHAPE_FIXED_LENGTH) { return false }
-                    if own { return self.define_own(o, key, Desc { value: v }, false)? }
-                    return self.set_on_receiver(key, v, receiver)?
-                }
-                if kind == STRING_OBJECT { return false }
+            let Some(p) = self.get_own(o, key)? else {
+                at = self.proto_of(o)
+                continue
             }
-            if o.has_unit(key) { return false }
-            if is_function_kind(kind) { self.materialize(o)? }
-            at = self.proto_of(o)
-            if key.is_index() {
-                let Some(e) = self.element_find(o, key.index()) else { continue }
-                if e.attrs & ACCESSOR != 0 { return self.call_setter(e.at.get(), receiver, v)? }
-                if e.attrs & WRITABLE == 0 { return false }
-                if !own { return self.set_on_receiver(key, v, receiver)? }
-                self.element_write(o, key.index(), e.at, v)
+            if p.attrs & ACCESSOR != 0 {
+                let setter = accessor(p.value).setter
+                if setter == UNDEFINED { return false }
+                call(mut self, setter, receiver, [v])?
                 return true
             }
-            let Some(p) = self.slot_find(o, key)? else { continue }
-            at = self.proto_of(o)
-            if o.boxes(p.attrs) && boxed(p.at.get()).value.is_empty() { continue }
-            if p.attrs & ACCESSOR != 0 { return self.call_setter(p.at.get(), receiver, v)? }
             if p.attrs & WRITABLE == 0 { return false }
-            if !own { return self.set_on_receiver(key, v, receiver)? }
-            self.slot_write(o, p, v)
-            return true
+            if !same || at.bits != start.bits { break }
+            return self.own_write(o, key, v)?
         }
-        if !same { return self.set_on_receiver(key, v, receiver)? }
+        if !same || !at.is_none() { return self.set_on_receiver(key, v, receiver)? }
         let o: Gc<Object> = Gc.at(start.bits)
         if o.has(NON_EXTENSIBLE) { return false }
+        self.materialize(o)?
         self.own_add(o, key, v, PLAIN)?
+    }
+    fn own_write(mut self, o: Gc<Object>, key: Key, v: Value) -> bool
+        fails Thrown
+    {
+        if key.is_index() {
+            if self.element_find(o, key.index()) is Some(e) {
+                self.element_write(o, key.index(), e.at, v)
+            }
+        } else if o.kind() == ARRAY && key == self.names.length {
+            return self.define_length(o, Desc { value: v })?
+        } else if self.slot_find(o, key)? is Some(p) {
+            self.slot_write(o, p, v)
+        }
+        true
     }
 
     fn set_on_receiver(mut self, key: Key, v: Value, receiver: Value) -> bool
@@ -392,13 +349,6 @@ impl Vm {
         true
     }
 
-    fn define_end(mut self, key: Key, done: bool, throws: bool) -> bool
-        fails Thrown
-    {
-        if !done && throws { fail type_error(mut self, "Cannot redefine property: %", key.value()) }
-        done
-    }
-
     pub fn desc_compatible(mut self, own: Own?, extensible: bool, d: Desc) -> bool
         fails Thrown
     {
@@ -423,19 +373,25 @@ impl Vm {
         fails Thrown
     {
         let kind = o.kind()
-        if kind == PROXY && !key.is_private() {
-            let done = proxy_define(mut self, o, key, d)?
-            return self.define_end(key, done, throws)?
+        let done = if kind == PROXY && !key.is_private() {
+            proxy_define(mut self, o, key, d)?
+        } else if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
+            typed_define(mut self, o, f, d)?
+        } else if kind == MODULE_NAMESPACE {
+            namespace_define(mut self, o, key, d)?
+        } else if kind == ARRAY && key == self.names.length {
+            self.define_length(o, d)?
+        } else {
+            self.define_plain(o, key, d, throws)?
         }
-        if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
-            let done = typed_define(mut self, o, f, d)?
-            return self.define_end(key, done, throws)?
-        }
-        if kind == MODULE_NAMESPACE {
-            let done = namespace_define(mut self, o, key, d)?
-            return self.define_end(key, done, throws)?
-        }
-        if kind == ARRAY && key == self.names.length { return self.define_length(o, d, throws)? }
+        if !done && throws { fail type_error(mut self, "Cannot redefine property: %", key.value()) }
+        done
+    }
+
+    fn define_plain(mut self, o: Gc<Object>, key: Key, d: Desc, throws: bool) -> bool
+        fails Thrown
+    {
+        let kind = o.kind()
         if is_function_kind(kind) { self.materialize(o)? }
         let own = self.get_own(o, key)?
         if !self.desc_compatible(own, !o.has(NON_EXTENSIBLE), d)? {
@@ -446,17 +402,16 @@ impl Vm {
                     key.value()
                 )
             }
-            return self.define_end(key, false, throws)?
+            return false
         }
         let given = d.attrs & d.mask & PLAIN
         let Some(cur) = own else {
-            let done = if d.is_accessor() {
-                let a = accessor_new(mut self, d.getter, d.setter)?
-                self.own_add(o, key, a.value(), given & ~WRITABLE | ACCESSOR)?
-            } else {
-                self.own_add(o, key, if d.value.is_empty() { UNDEFINED } else { d.value }, given)?
+            var (v, attrs) = (if d.value.is_empty() { UNDEFINED } else { d.value }, given)
+            if d.is_accessor() {
+                v = accessor_new(mut self, d.getter, d.setter)?.value()
+                attrs = given & ~WRITABLE | ACCESSOR
             }
-            return self.define_end(key, done, throws)?
+            return self.own_add(o, key, v, attrs)?
         }
         var attrs = cur.attrs & ~(d.mask & PLAIN) | given
         var v = cur.value
@@ -516,10 +471,9 @@ impl Vm {
         p.at.set(x)
     }
 
-    fn define_length(mut self, o: Gc<Object>, d: Desc, throws: bool) -> bool
+    fn define_length(mut self, o: Gc<Object>, d: Desc) -> bool
         fails Thrown
     {
-        let key = self.names.length
         var n = o.extent().len
         if !d.value.is_empty() {
             if d.value.is_int() && d.value.to_int() >= 0 {
@@ -533,11 +487,11 @@ impl Vm {
             }
         }
         if d.mask & d.attrs & (CONFIGURABLE | ENUMERABLE) != 0 || d.is_accessor() {
-            return self.define_end(key, false, throws)?
+            return false
         }
         let fixed = self.shape_of(o).has(SHAPE_FIXED_LENGTH)
         if fixed && (d.mask & d.attrs & WRITABLE != 0 || n != o.extent().len) {
-            return self.define_end(key, false, throws)?
+            return false
         }
         let done = self.array_set_length(o, n)?
         if d.mask & WRITABLE != 0 && d.attrs & WRITABLE == 0 && !fixed {
@@ -545,7 +499,7 @@ impl Vm {
             self.set_shape(o, s)
             o.mark(SLOW_ELEMENTS)
         }
-        self.define_end(key, done, throws)?
+        done
     }
 
     pub fn put(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8 = PLAIN)

@@ -176,6 +176,7 @@ pub struct Compiler {
     pub given: Vec<BindingId> = []
 }
 
+@noinline
 pub fn generate(
     move r: Resolver,
     root: FnId,
@@ -294,6 +295,7 @@ impl Compiler {
     @inline
     pub fn scratch(mut self, dst: u32) -> u32 { if self.is_temp(dst) { dst } else { self.temp() } }
 
+    @noinline
     pub fn push_k(mut self, c: Constant) -> u32
         needs Alloc
     {
@@ -309,6 +311,7 @@ impl Compiler {
         i
     }
 
+    @noinline
     pub fn is_index_name(self, name: Name) -> bool { is_index(self.r.tree.name_bytes(name)) }
 
     fn fresh_text(mut self, text: Text) -> Constant
@@ -351,12 +354,14 @@ impl Compiler {
         let text = self.r.tree.names.text_of(name)
         self.fresh_text(text)
     }
+    @noinline
     pub fn name_k(mut self, name: Name) -> u32
         needs Alloc
     {
         let c = self.name_value(name)
         self.konst(c)
     }
+    @noinline
     pub fn short_name_k(mut self, name: Name) -> u32
         needs Alloc
     {
@@ -364,6 +369,7 @@ impl Compiler {
         if i >= 65536 { self.refuse("Function has too many constants") }
         i
     }
+    @noinline
     pub fn tdz_name(mut self, name: Name) -> u32
         needs Alloc
     {
@@ -417,6 +423,7 @@ impl Compiler {
         let at = self.emit_bc(Jmp, 0, 0)
         self.patch(l, at, true)
     }
+    @noinline
     pub fn jump_a(mut self, op: Op, a: u32, l: u32)
         needs Alloc
     {
@@ -444,6 +451,7 @@ impl Compiler {
         self.g.last_bound = self.g.code.len as u32
     }
 
+    @noinline
     fn resolve_jumps(mut self) -> bool {
         for p in self.g.patches {
             let target = self.g.labels[p.label as usize] as i32
@@ -479,6 +487,7 @@ impl Compiler {
         if all.at(lo) is Some(p) && p.at == at { p.label } else { NO_LABEL }
     }
 
+    @noinline
     fn thread_jumps(mut self) {
         for i in 0..self.g.patches.len {
             var label = self.g.patches[i].label
@@ -714,6 +723,7 @@ impl Compiler {
     {
         if dst != src { self.emit(Mov, dst, src) }
     }
+    @noinline
     pub fn load_prim(mut self, dst: u32, v: Constant)
         needs Alloc
     {
@@ -731,6 +741,7 @@ impl Compiler {
             self.emit_bc(LoadK, dst, k)
         }
     }
+    @noinline
     pub fn load_string(mut self, dst: u32, name: Name)
         needs Alloc
     {
@@ -738,6 +749,7 @@ impl Compiler {
         let k = self.konst(v)
         self.emit_bc(LoadK, dst, k)
     }
+    @noinline
     pub fn throw_error(mut self, kind: u32, message: Name)
         needs Alloc
     {
@@ -959,6 +971,7 @@ impl Compiler {
         self.g.local_top = self.g.next
     }
 
+    @noinline
     fn enter_binding(mut self, b: BindingId)
         needs Alloc
     {

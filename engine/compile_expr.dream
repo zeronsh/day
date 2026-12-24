@@ -140,6 +140,7 @@ impl Compiler {
 
     pub fn const_imm(self, x: Id) -> i32? { small(self.r.const_number(x)?) }
 
+    @noinline
     fn const_k(mut self, x: Id) -> u32?
         needs Alloc
     {
@@ -212,6 +213,7 @@ impl Compiler {
         false
     }
 
+    @noinline
     pub fn written_in(mut self, b: BindingId, x: Id) -> bool {
         self.r.at(b).reassigned && self.used_in(b, x, true)
     }
@@ -273,6 +275,7 @@ impl Compiler {
         if r != NO_REG { return r }
         self.expr_fresh(x, dst)
     }
+    @noinline
     pub fn expr_fresh(mut self, x: Id, dst: u32) -> u32
         needs Alloc
     {
@@ -601,6 +604,7 @@ impl Compiler {
         Constant.of(RegExp, self.unit.regexps.len as u32 - 1)
     }
 
+    @noinline
     fn load_unbound(mut self, name: Name, dst: u32, mode: u32)
         needs Alloc
     {
@@ -948,6 +952,7 @@ impl Compiler {
         }
     }
 
+    @noinline
     pub fn private_key(mut self, p: PrivateId) -> u32
         needs Alloc
     {
@@ -1006,6 +1011,7 @@ impl Compiler {
         self.emit(CallThis, f, f, 1)
     }
 
+    @noinline
     fn skip_nullish(mut self, optional: bool, o: u32)
         needs Alloc
     {
@@ -1541,6 +1547,7 @@ impl Compiler {
         self.mov(reg, t)
     }
 
+    @noinline
     fn is_inert(self, x: Id) -> bool {
         match self.what(x) {
             Num { .. } | Str { .. } | BigInt { .. } | Regex { .. } | Undefined | Null | True |
@@ -1915,6 +1922,7 @@ impl Compiler {
         self.emit_bc(TemplateObj, dst, k)
     }
 
+    @noinline
     fn is_plain_literal(self, x: Id) -> bool {
         x.is_none() ||
             !(self.what(x) is Paren { .. }) && self.is_const_expr(x) ||
@@ -2131,6 +2139,7 @@ impl Compiler {
     }
 }
 
+@noinline
 pub fn accessor(kind: PropKind) -> u32 {
     match kind {
         Get => 2

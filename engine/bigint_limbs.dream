@@ -2,6 +2,7 @@ use halt.{Halt, NEVER}
 
 const HALF: u64 = 1 << 32
 
+@noinline
 pub fn limbs_trim(a: [u64]) -> usize
     ensures result <= a.len
     ensures result == 0 || a[result - 1] != 0
@@ -1929,6 +1930,7 @@ fn divide_step(mut w: [u64], d: [u64], v: u64) -> u64
     mend(mut w[..n], d, x, top, taken)
 }
 
+@noinline
 fn divide_school(mut q: [u64], mut u: [u64], d: [u64], v: u64)
     requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize
     requires value(u[q.len..]) < value(d)
@@ -2303,6 +2305,7 @@ fn divide_scaled(mut q: [u64], mut t: [u64], d: [u64], stop: Halt)
     assert value(u) < value(d) && u == t[..n]
 }
 
+@noinline
 fn divide_once(mut r: [u64], a: [u64], d: [u64]) -> u64
     requires d.len > 1 && a.len == d.len && r.len == d.len && d[d.len - 1] != 0
     requires d.len < isize.MAX as usize
@@ -2585,6 +2588,7 @@ fn low_zeros(a: [u64]) -> usize
     z
 }
 
+@noinline
 fn multiply_sparse(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires a.len > 0 && b.len > 0 && r.len == a.len + b.len && r.len < isize.MAX as usize / 16
@@ -2921,6 +2925,7 @@ fn ten_divisor() -> Divisor
     Divisor { d: TEN_19, f: 1, w: TEN_19, v: 0xd83c_94fb_6d2a_c34a }
 }
 
+@noinline
 fn radix_of(radix: u64) -> Radix
     requires radix >= 2 && radix <= 36
     ensures result.radix == radix
@@ -3769,6 +3774,7 @@ pub fn limbs_to_digits(
     first_digit(out, radix)
 }
 
+@noinline
 fn hex_sixteen(x: u64) -> Simd<u8, 16> {
     let bytes: Simd<u8, 16> = Simd<u64, 2>.splat(x.swap_bytes()).view_as()
     let twice: Simd<u16, 8> = bytes.interleave_low(bytes).view_as()
@@ -3815,6 +3821,7 @@ fn hex_eight(text: u64) -> u64 {
     (c | c >> 16) & 0xffff_ffff
 }
 
+@noinline
 pub fn bits_read(mut r: [u64], s: [u8], log: u32) -> usize
     requires log > 0 && log <= 5
     ensures result <= r.len

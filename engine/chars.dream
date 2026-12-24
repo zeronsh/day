@@ -143,6 +143,7 @@ impl Chars {
         }
         if value < NO_INDEX as u64 { Some(value as u32) } else { None }
     }
+    @noinline
     pub fn utf8_len(self) -> usize {
         match self {
             Narrow(s) => s.len +% high_bytes(s)
@@ -635,6 +636,7 @@ fn long_units(units: [u16]) -> usize {
     count
 }
 
+@noinline
 pub fn ascii_prefix(bytes: [u8]) -> usize
     ensures result <= bytes.len
 {
@@ -649,12 +651,14 @@ fn wide_reach(units: [u16], cleared: u16) -> usize
     reach(units.as_bytes(), 0, |v| v.view_as<u16, 16>().lanes_gt(most).view_as()) / 2
 }
 
+@noinline
 fn ascii_units(units: [u16]) -> usize
     ensures result <= units.len
 {
     wide_reach(units, 0x7f)
 }
 
+@noinline
 pub fn is_latin1(units: [u16]) -> bool { wide_reach(units, 0xff) == units.len }
 
 @inline

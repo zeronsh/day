@@ -140,6 +140,7 @@ pub fn exit_with(mut vm: Vm, r: Regs, v: Value) {
     go_on(mut vm, exit_code(EXITS), r)
 }
 
+@noinline
 pub fn hand_back(mut vm: Vm, r: Regs, v: Value) {
     let back = Pc { at: r.link(3).bits }
     let to = Regs { at: r.link(2).bits }
@@ -644,6 +645,7 @@ pub fn op_gen_return() {
 @cold
 fn op_gen_return_slow() { slow! { finish(mut vm, r, r.get(pc.first(i))) } }
 
+@noinline
 pub fn unwind_async(mut vm: Vm, r: Regs) -> bool {
     let flags = callee_of(r).code.flags
     if flags & (ASYNC_CODE | GENERATOR_CODE) == 0 { return false }

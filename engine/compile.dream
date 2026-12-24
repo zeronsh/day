@@ -71,6 +71,7 @@ impl Realm {
 }
 
 impl World for Realm {
+    @noinline
     fn writes_plainly(mut self, name: [u8]) -> bool {
         let (attrs, found) = self.found(name) else {
             self.vm.exception = EMPTY
@@ -78,6 +79,7 @@ impl World for Realm {
         }
         !found || attrs & (ACCESSOR | WRITABLE) == WRITABLE
     }
+    @noinline
     fn has_lexical(mut self, name: [u8]) -> bool {
         self.lexical(name) else {
             self.vm.exception = EMPTY
@@ -301,6 +303,7 @@ pub fn path_of(source: Gc<Source>) -> Link<Text> {
     if source.referrer.is_none() { source.name.link() } else { source.referrer }
 }
 
+@noinline
 fn eval_made(
     mut vm: Vm,
     source: Gc<Source>,
@@ -315,6 +318,7 @@ fn eval_made(
     compile_eval(source.told(), scope, text_of, stack)?
 }
 
+@noinline
 pub fn eval_allowed(mut vm: Vm)
     fails Thrown
 {
@@ -324,6 +328,7 @@ pub fn eval_allowed(mut vm: Vm)
     }
 }
 
+@noinline
 fn direct_eval(mut vm: Vm, r: Regs, s: Gc<Scope>, v: Value) -> Value
     fails Thrown
 {

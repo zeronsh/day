@@ -30,6 +30,7 @@ impl Compiler {
         true
     }
 
+    @noinline
     fn called_itself(self, f: FnId, b: BindingId) -> FnId {
         let at = self.r.at(b)
         if at.self_fn.is_none() || at.reassigned || at.kind == FnName { return FnId {} }
@@ -50,6 +51,7 @@ impl Compiler {
         Upvalue.of(false, at.boxed, self.upval_of(b) as u16)
     }
 
+    @noinline
     fn free_of(mut self, f: FnId, b: BindingId, tdz: bool) -> (Free, BindingId)
         needs Alloc
     {
@@ -140,6 +142,7 @@ impl Compiler {
         Some(self.unit.functions.len as u32 - 1)
     }
 
+    @noinline
     fn has_own_name(self, scope: ScopeId) -> bool {
         if scope.is_none() { return false }
         for d in self.r.tree.decls_of(scope) {
@@ -211,6 +214,7 @@ impl Resolver {
         Id { at: self.tree.nodes.len as u32 - 1 }
     }
 
+    @noinline
     pub fn rebuild_outside(
         mut self,
         frees: [Free],
@@ -266,6 +270,7 @@ impl Resolver {
         out
     }
 
+    @noinline
     fn rebuild_free(
         mut self,
         free: Free,
