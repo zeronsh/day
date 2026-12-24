@@ -36,6 +36,7 @@ const MOVES: u8 = 32
 const READ: u8 = 128
 
 const CACHED: usize = 64
+const WAYS: usize = 4
 const NEAR: usize = 16
 pub const NAMES_INLINE: u32 = 30
 const PROGRAM_BYTES: usize = 8
@@ -78,6 +79,13 @@ impl Regexps {
     pub fn age(mut self) {
         for i in 0..SETS { if self.used >> i as u32 & 1 == 0 { self.sets[i] = Link.none() } }
         self.used = 0
+    }
+    fn lead(mut self, first: usize, from: usize, p: Gc<Pattern>)
+        requires first < CACHED && first % WAYS == 0
+        requires from < WAYS
+    {
+        for i in 0..from { self.cache[first + from - i] = self.cache[first + from - i - 1] }
+        self.cache[first] = p.link()
     }
 }
 
@@ -355,17 +363,18 @@ fn pattern_like(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pat
 {
     let text = vm.chars(source)?
     let hash = text.hash() +% flags as u32 *% 0x9e37 +% legacy as u32
-    let at = hash as usize % CACHED
-    if vm.regexps.cache[at].get() is Some(p) &&
-        p.flags == flags &&
-        (p.marks & LEGACY != 0) == legacy
-    {
+    let first = hash as usize % (CACHED / WAYS) * WAYS
+    for i in 0..WAYS {
+        let Some(p) = vm.regexps.cache[first + i].get() else { continue }
+        if p.flags != flags || (p.marks & LEGACY != 0) != legacy { continue }
         let held = vm.chars(p.source)?
-        if held.equal(text) { return p }
+        if !held.equal(text) { continue }
+        vm.regexps.lead(first, i, p)
+        return p
     }
     let p = pattern_new(mut vm, source, flags, legacy)?
     prepare(mut vm, p, None)?
-    vm.regexps.cache[at] = p.link()
+    vm.regexps.lead(first, WAYS - 1, p)
     p
 }
 
