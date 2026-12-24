@@ -18,9 +18,50 @@ pub const NONE: u32 = 0xffff_ffff
 
 const DEEPEST: u32 = 1000
 const MOST_GROUPS: u32 = 32767
-const SPECIAL: [u8] = b"^$(.*+?\{]\}[\\"
 const MOST_WORDS: usize = 1 << 25
 const FACTOR_DEPTH: u32 = 64
+const OFTEN: u32 = 16
+const DIGITS: Low = Low { words: [0x03ff_0000_0000_0000, 0] }
+const WORDS: Low = Low { words: [0x03ff_0000_0000_0000, 0x07ff_fffe_87ff_fffe] }
+const LETTERS: u64 = 0x07ff_fffe
+
+const SPACES: [u32] = [
+    9, 14, 32, 33, 0xa0, 0xa1, 0x1680, 0x1681, 0x2000, 0x200b, 0x2028, 0x202a, 0x202f, 0x2030,
+    0x205f, 0x2060, 0x3000, 0x3001, 0xfeff, 0xff00
+]
+
+const LINE_ENDS: [u32] = [10, 11, 13, 14, 0x2028, 0x202a]
+
+struct Low { words: [u64; 2] = [0; 2] }
+
+impl Low {
+    @inline
+    fn put(mut self, c: u32) { self.words[(c >> 6 & 1) as usize] |= 1 << (c & 63) }
+    @inline
+    fn has(self, c: u32) -> bool { self.words[(c >> 6 & 1) as usize] >> (c & 63) & 1 != 0 }
+    fn fill(mut self, low: u32, high: u32) {
+        for w in 0..2u32 {
+            let (from, end) = (max(low, w * 64), min(high +% 1, w * 64 + 64))
+            if from < end {
+                self.words[w as usize] |= u64.MAX >> (64 - (end - from)) << (from % 64)
+            }
+        }
+    }
+    fn unite(mut self, other: Low) {
+        self.words[0] |= other.words[0]
+        self.words[1] |= other.words[1]
+    }
+    fn close_case(mut self) {
+        let w = self.words[1]
+        self.words[1] = w | (w & LETTERS) << 32 | (w >> 32 & LETTERS)
+    }
+    fn turns(self) -> [u64; 2] {
+        let (a, b) = (self.words[0], self.words[1])
+        [a ^ a << 1, b ^ (b << 1 | a >> 63)]
+    }
+    @inline
+    fn is_empty(self) -> bool { self.words[0] | self.words[1] == 0 }
+}
 
 @derive(Eq, Debug)
 pub enum RegexpError {
@@ -105,9 +146,13 @@ pub struct Tree {
     pub data: Vec<u32> = []
     pub names: Vec<GroupName> = []
     pub letters: Vec<u8> = []
+    pub known: Vec<Known> = []
+    pub used: u8 = 0
+    pub edges: Vec<u32> = []
     pub root: u32 = 0
     pub groups: u32 = 1
     pub references: bool = false
+    pub starts: bool = false
     pub unicode: bool = false
 }
 
@@ -144,11 +189,24 @@ struct Pending {
     hash: u32
 }
 
-struct Known {
-    from: usize
-    to: usize
-    start: usize
-    end: usize
+pub const RAW: u8 = 1
+
+pub struct Known {
+    pub from: u32
+    pub to: u32
+    pub start: u32
+    pub end: u32
+    pub mode: u8
+    pub kind: Kind
+    pub flags: u8
+}
+
+pub struct Kept {
+    pub name: [u8] = []
+    pub mode: u8 = 0
+    pub kind: Kind = Kind.Never
+    pub flags: u8 = 0
+    pub edges: [u32] = []
 }
 
 struct Class {
@@ -185,6 +243,7 @@ struct Family {
     last: u32
     count: u32
     shared: u32
+    head: u32
     key: u32
     older: u32
 }
@@ -202,7 +261,8 @@ struct Parser {
     multiline: bool
     dot_all: bool
     behind: bool = false
-    total_groups: u32 = 1
+    total_groups: u32 = 0
+    turns: u32 = 0
     depth: u32 = 0
     disjunctions: u32 = 0
     branch: u32 = 0
@@ -211,8 +271,7 @@ struct Parser {
     branches: Vec<Branch> = []
     known_names: Vec<Named> = []
     pending: Vec<Pending> = []
-    known: Vec<Known> = []
-    edges: Vec<u32> = []
+    kept: [Kept]
 }
 
 @cold
@@ -228,7 +287,7 @@ pub fn parse_flags(text: [u8]) -> u8? {
 }
 
 @cold
-pub fn parse(src: [u8], flags: u8, bounds: Bounds) -> Tree
+pub fn parse(src: [u8], flags: u8, bounds: Bounds, kept: [Kept] = []) -> Tree
     needs Alloc
     fails RegexpError
 {
@@ -236,6 +295,7 @@ pub fn parse(src: [u8], flags: u8, bounds: Bounds) -> Tree
     let unicode = sets || flags & UNICODE != 0
     var p = Parser {
         src
+        kept
         bounds
         unicode
         sets
@@ -248,10 +308,7 @@ pub fn parse(src: [u8], flags: u8, bounds: Bounds) -> Tree
     p.tree.nodes = Vec.with_capacity(16)
     p.tree.data = Vec.with_capacity(32)
     p.items = Vec.with_capacity(16)
-    p.edges = Vec.with_capacity(16)
-    p.scan_groups()
     p.skip(0)
-    if p.total_groups > MOST_GROUPS { fail TooManyCaptures }
     p.branches.push(Branch { parent: 0, disjunction: 0, alternative: 0, depth: 0 })
     p.tree.root = p.disjunction()?
     if !p.is_done() {
@@ -267,12 +324,14 @@ fn is_digit(c: u32) -> bool { c -% 0x30 < 10 }
 @inline
 fn is_letter(c: u32) -> bool { (c | 32) -% 0x61 < 26 }
 
-@cold
-@noinline
+@inline
 fn hex(c: u32) -> u32 {
     if is_digit(c) { return c - 0x30 }
     if (c | 32) -% 0x61 < 6 { (c | 32) - 0x57 } else { NONE }
 }
+
+@inline
+fn is_quantifier(c: u8) -> bool { c == b'*' || c == b'+' || c == b'?' || c == b'\{' }
 
 @inline
 fn is_lead(c: u32) -> bool { c & 0xffff_fc00 == 0xd800 }
@@ -381,6 +440,8 @@ impl Parser {
     @cold
     @noinline
     fn scan_groups(mut self) {
+        if self.total_groups > 0 { return }
+        self.total_groups = 1
         var (depth, i) = (0usize, 0usize)
         let src = self.src
         while i < src.len {
@@ -408,12 +469,25 @@ impl Parser {
         }
     }
     @cold
+    fn has_names(mut self) -> bool {
+        if !self.named { self.scan_groups() }
+        self.named
+    }
+    @cold
     fn starts_with(self, i: usize, text: [u8]) -> bool {
         i <= self.src.len && self.src[i..].starts_with(text)
     }
+    @inline
+    fn room(mut self)
+        needs Alloc
+        fails RegexpError
+    {
+        self.turns +%= 1
+        if self.turns % OFTEN == 0 { self.room_checked()? }
+    }
     @cold
     @noinline
-    fn room(self)
+    fn room_checked(self)
         needs Alloc
         fails RegexpError
     {
@@ -583,6 +657,7 @@ impl Parser {
     {
         let from = self.tree.data.len
         let some = self.ignore_case && self.unicode
+        if self.plain_run() { return Some(self.since(Text, 0, from)) }
         while !self.is_done() {
             let (i, low, c) = (self.i, self.low, self.peek())
             var unit = c
@@ -609,6 +684,31 @@ impl Parser {
         if self.tree.data.len == from { None } else { Some(self.since(Text, 0, from)) }
     }
     @cold
+    fn plain_run(mut self) -> bool
+        needs Alloc
+    {
+        if self.low != 0 { return false }
+        let (src, start) = (self.src, self.i)
+        let (folds, some) = (self.ignore_case, self.ignore_case && self.unicode)
+        var end = start
+        while end < src.len {
+            let c = src[end] as u32
+            if c >= 128 || PLAIN[(c >> 6) as usize] >> (c & 63) & 1 == 0 { break }
+            if some && (c | 32 == 0x6b || c | 32 == 0x73) { break }
+            end += 1
+        }
+        let wide = end < src.len && src[end] >= 128
+        if end > start && end < src.len && is_quantifier(src[end]) { end -= 1 }
+        if end <= start { return false }
+        self.tree.data.reserve(end - start)
+        for b in src[start..end] {
+            let c = b as u32
+            self.tree.data.push(if folds && is_letter(c) { c | 32 | 32 << 16 } else { c })
+        }
+        self.back(end)
+        !wide
+    }
+    @cold
     fn sees_quantifier(self) -> bool {
         self.sees('*') || self.sees('+') || self.sees('?') || self.sees('\{')
     }
@@ -616,8 +716,17 @@ impl Parser {
     fn push_joined(mut self, n: u32, start: usize)
         needs Alloc
     {
+        let kind = self.tree.node(n).kind
+        if kind == Empty { return }
+        if self.items.len == start && kind != Seq { return self.item(n) }
+        self.push_after(n, start)
+    }
+    @cold
+    @noinline
+    fn push_after(mut self, n: u32, start: usize)
+        needs Alloc
+    {
         let node = self.tree.node(n)
-        if node.kind == Empty { return }
         if node.kind == Seq {
             for k in 0..node.len {
                 self.push_joined(self.tree.data[(node.from + k) as usize], start)
@@ -763,7 +872,8 @@ impl Parser {
                 self.item(n)
                 continue
             }
-            let units = self.tree.part(self.tree.node(text))
+            let node = self.tree.node(text)
+            let units = self.tree.part(node)
             let len = units.len as u32
             let key = units[0] & 0xffff | 32
             let slot = (key & 63) as usize
@@ -773,11 +883,11 @@ impl Parser {
             }
             if at != 0 {
                 let family = families[at as usize - 1]
-                let first = self.leading_text(alternatives[family.first as usize]) else { 0 }
-                let head = self.tree.part(self.tree.node(first))
+                let head = self.tree.data[family.head as usize..]
                 var same = 0u32
                 while same < family.shared &&
                     same as usize < units.len &&
+                    (same as usize) < head.len &&
                     head[same as usize] == units[same as usize]
                 {
                     same += 1
@@ -792,7 +902,7 @@ impl Parser {
                     }
                     continue
                 }
-                if (units[0] | head[0]) >> 16 != 0 {
+                if (units[0] | self.tree.data[family.head as usize]) >> 16 != 0 {
                     self.flush(mut families, mut newest, alternatives, next, depth)
                 }
             }
@@ -801,6 +911,7 @@ impl Parser {
                 last: k as u32
                 count: 1
                 shared: len
+                head: node.from
                 key
                 older: newest[slot]
             })
@@ -880,43 +991,40 @@ impl Parser {
         var quantifiable = true
         let c = self.peek()
         var node = 0u32
-        match SPECIAL.find(if c < 128 { c as u8 } else { 0 }) else { SPECIAL.len } {
-            0 | 1 => {
+        match if c < 128 { c as u8 } else { 0 } {
+            b'^' | b'$' => {
                 self.skip(1)
+                if c == '^' as u32 && !self.multiline { self.tree.starts = true }
                 node = self.plain(
                     if c == '^' as u32 { LineStart } else { LineEnd },
                     if self.multiline { LINES } else { 0 }
                 )
                 quantifiable = false
             }
-            2 => {
+            b'(' => {
                 self.skip(1)
                 (node, quantifiable) = self.group()?
             }
-            3 => {
+            b'.' => {
                 self.skip(1)
-                node = self.set(if self.dot_all {
-                    Set.of([(0, LIMIT - 1)])
-                } else {
-                    Set.of([(0, 9), (11, 12), (14, 0x2027), (0x202a, LIMIT - 1)])
-                })
+                node = self.edges_known(if self.dot_all { [] } else { LINE_ENDS }, true)
             }
-            4 | 5 | 6 => fail NothingToRepeat
-            7 => {
+            b'*' | b'+' | b'?' => fail NothingToRepeat
+            b'\{' => {
                 if self.unicode || self.braces()?.is_some() { fail NothingToRepeat }
                 self.skip(1)
                 node = self.text([c])
             }
-            8 | 9 => {
+            b']' | b'}' => {
                 if self.unicode { fail LoneBrackets }
                 self.skip(1)
                 node = self.text([c])
             }
-            10 => {
+            b'[' => {
                 self.skip(1)
                 node = self.class()?
             }
-            11 => {
+            b'\\' => {
                 self.skip(1)
                 node = self.atom_escape()?
                 quantifiable = self.tree.node(node).kind != Boundary
@@ -1066,6 +1174,7 @@ impl Parser {
     {
         let group = self.tree.groups as u16
         self.tree.groups += 1
+        if self.tree.groups > MOST_GROUPS { fail TooManyCaptures }
         let kid = self.disjunction()?
         if self.tree.node(kid).kind == Never { return kid }
         self.add(Node { kind: Group, group, from: kid })
@@ -1182,6 +1291,9 @@ impl Parser {
         needs Alloc
     {
         if !self.ignore_case || !is_letter(c) && c < 128 { return self.edges_node([c, c + 1]) }
+        if is_letter(c) && !(self.unicode && (c | 32 == 0x6b || c | 32 == 0x73)) {
+            return self.text([c | 32 | 32 << 16])
+        }
         var set = Set.of([(c, c)])
         close_case(mut set, self.unicode)
         self.set(set)
@@ -1297,11 +1409,8 @@ impl Parser {
         let to = self.i
         let text = self.src[from..to]
         self.skip(1)
-        for known in self.known {
-            if self.src[known.from..known.to] == text {
-                let edges = self.edges[known.start..known.end]
-                if is_ascending(edges) { return (Set.from(edges), false) }
-            }
+        if self.recalled(from, RAW) is Some(kept) && is_ascending(kept.edges) {
+            return (Set.from(kept.edges), false)
         }
         let (name, value) = if equals < to {
             (self.src[from..equals], Some(self.src[equals + 1..to]))
@@ -1309,9 +1418,7 @@ impl Parser {
             (text, None)
         }
         if property(name, value) is Some(set) {
-            let start = self.edges.len
-            self.edges.extend(set.view())
-            self.known.push(Known { from, to, start, end: self.edges.len })
+            self.remember(from, to + 1, RAW, Kind.Units, 0, set.view())
             return (move set, false)
         }
         var singles = Set.new()
@@ -1323,6 +1430,72 @@ impl Parser {
             return (move singles, true)
         }
         fail PropertyName
+    }
+    @cold
+    fn mode(self) -> u8 {
+        if self.ignore_case { IGNORE_CASE } else { 0 } | if self.unicode { UNICODE } else { 0 }
+    }
+    @cold
+    fn recalled(mut self, from: usize, mode: u8) -> Kept? from self {
+        let rest = self.src[from..]
+        for k in self.tree.known {
+            if k.mode == mode && rest.starts_with(self.src[k.from as usize..k.to as usize]) {
+                return Some(Kept {
+                    name: self.src[k.from as usize..k.to as usize]
+                    mode
+                    kind: k.kind
+                    flags: k.flags
+                    edges: self.tree.edges[k.start as usize..k.end as usize]
+                })
+            }
+        }
+        for (i, k) in self.kept.iter().enumerate() {
+            if k.mode == mode && k.name.len > 0 && rest.starts_with(k.name) {
+                self.tree.used |= 1 << i as u32 % 8
+                return Some(k)
+            }
+        }
+        None
+    }
+    @cold
+    fn remember(mut self, from: usize, to: usize, mode: u8, kind: Kind, flags: u8, edges: [u32])
+        needs Alloc
+    {
+        let start = self.tree.edges.len as u32
+        self.tree.edges.extend(edges)
+        self.tree.known.push(Known {
+            from: from as u32
+            to: to as u32
+            start
+            end: self.tree.edges.len as u32
+            mode
+            kind
+            flags
+        })
+    }
+    @cold
+    @noinline
+    fn recall(mut self, from: usize) -> u32?
+        needs Alloc
+    {
+        let k = self.recalled(from, self.mode())?
+        let len = k.name.len
+        let (kind, flags, edges) = (k.kind, k.flags, k.edges.to_vec())
+        let node = self.edges_as(kind, flags, edges)
+        self.back(from + len)
+        Some(node)
+    }
+    @cold
+    @noinline
+    fn keep(mut self, from: usize, node: u32) -> u32
+        needs Alloc
+    {
+        let n = self.tree.node(node)
+        if n.kind == Units || n.kind == Points {
+            let edges = self.tree.part(n).to_vec()
+            self.remember(from, self.i, self.mode(), n.kind, n.flags, edges)
+        }
+        node
     }
     @cold
     fn char_escape(mut self, in_class: bool) -> u32
@@ -1391,7 +1564,7 @@ impl Parser {
             self.skip(1)
             return c
         }
-        if c == 'k' as u32 && self.named { fail NamedReference }
+        if c == 'k' as u32 && self.has_names() { fail NamedReference }
         self.next_char(false)
     }
     @cold
@@ -1405,7 +1578,7 @@ impl Parser {
             let fold = if self.ignore_case && self.unicode { FOLD } else { 0 }
             return self.plain(Boundary, fold | if c == 'B' as u32 { NEGATED } else { 0 })
         }
-        if c == 'k' as u32 && self.named {
+        if c == 'k' as u32 && self.has_names() {
             self.skip(1)
             if !self.take('<') { fail NamedReference }
             let node = self.reference([])
@@ -1419,13 +1592,35 @@ impl Parser {
             let digits = digits_at(self.src, start)
             let n = count_of(digits)
             self.skip(digits.len)
+            self.scan_groups()
             if n < self.total_groups { return self.reference([n]) }
             if self.unicode { fail Escape }
             self.back(start)
         }
-        var strings = Strings {}
-        if self.class_escape(mut strings)? is Some((set, _)) {
-            return self.strings_node(set, strings)?
+        let negated = c < 0x61
+        match if c < 128 { (c | 32) as u8 } else { 0 } {
+            b'd' => { self.skip(1); return self.low_node(DIGITS, negated) }
+            b'w' if !self.ignore_case || !self.unicode => {
+                self.skip(1)
+                return self.low_node(WORDS, negated)
+            }
+            b's' => { self.skip(1); return self.edges_known(SPACES, negated) }
+            b'p' if self.unicode => {
+                let start = self.i
+                if !self.sets && self.recall(start) is Some(node) { return node }
+                var strings = Strings {}
+                if self.class_escape(mut strings)? is Some((set, _)) {
+                    let node = self.strings_node(set, strings)?
+                    return if self.sets { node } else { self.keep(start, node) }
+                }
+            }
+            b'w' => {
+                var strings = Strings {}
+                if self.class_escape(mut strings)? is Some((set, _)) {
+                    return self.strings_node(set, strings)?
+                }
+            }
+            _ => {}
         }
         let char = self.char_escape(false)?
         self.char_node(char)
@@ -1448,45 +1643,177 @@ impl Parser {
             let class = self.class_set()?
             return self.strings_node(class.set, class.strings)?
         }
+        let start = self.i
         let negated = self.take('^')
-        var set = Set.new()
+        var (low, set) = (Low {}, Set.new())
+        var knows = false
         loop {
+            self.class_run(mut low)?
             if self.is_done() { fail OpenClass }
             if self.take(']') { break }
             self.room()?
-            let from = self.class_atom(mut set)?
+            if self.unicode && self.sees('\\') && self.peek_at(1) | 32 == 'p' as u32 {
+                if self.recall(start) is Some(node) { return node }
+                knows = true
+            }
+            let from = self.class_atom(mut low, mut set)?
             if !self.sees('-') || self.peek_at(1) == ']' as u32 || self.i + 1 >= self.src.len {
-                if from is Char(c) { set.add(c, c) }
+                if from is Char(c) { add_range(mut low, mut set, c, c) }
                 continue
             }
             self.skip(1)
-            let to = self.class_atom(mut set)?
-            if from is Char(low) && to is Char(high) {
-                if low > high { fail RangeOrder }
-                set.add(low, high)
+            let to = self.class_atom(mut low, mut set)?
+            if from is Char(a) && to is Char(b) {
+                if a > b { fail RangeOrder }
+                add_range(mut low, mut set, a, b)
                 continue
             }
             if self.unicode { fail CharacterClass }
-            set.add(0x2d, 0x2d)
-            for end in [from, to] { if end is Char(c) { set.add(c, c) } }
+            low.put(0x2d)
+            for end in [from, to] { if end is Char(c) { add_range(mut low, mut set, c, c) } }
         }
-        if self.ignore_case { close_case(mut set, self.unicode) }
-        self.set(if negated { set.inverted() } else { move set })
+        if set.view().len == 0 {
+            if !self.ignore_case { return self.low_node(low, negated) }
+            low.close_case()
+            if !self.unicode || !low.has(0x6b) && !low.has(0x73) {
+                return self.low_node(low, negated)
+            }
+        }
+        var both = Set.new()
+        for (w, turns) in low.turns().iter().enumerate() {
+            var left = turns
+            while left != 0 {
+                both.turn(w as u32 * 64 + left.trailing_zeros())
+                left &= left -% 1
+            }
+        }
+        if low.has(127) { both.turn(128) }
+        both.unite(set.view())
+        if self.ignore_case { close_case(mut both, self.unicode) }
+        let node = self.set(if negated { both.inverted() } else { move both })
+        if knows { self.keep(start, node) } else { node }
     }
     @cold
-    fn class_atom(mut self, mut set: Set) -> Atom
+    @noinline
+    fn class_run(mut self, mut low: Low)
+        fails RegexpError
+    {
+        if self.low != 0 { return }
+        let src = self.src
+        var i = self.i
+        while i < src.len {
+            let c = src[i]
+            if c >= 128 || c == b']' || c == b'\\' { break }
+            i += 1
+            if i >= src.len || src[i] != b'-' {
+                low.put(c as u32)
+                continue
+            }
+            let end = if i + 1 < src.len { src[i + 1] } else { b'\\' }
+            if end == b']' {
+                low.put(c as u32)
+                continue
+            }
+            if end >= 128 || end == b'\\' {
+                i -= 1
+                break
+            }
+            if c > end { fail RangeOrder }
+            low.fill(c as u32, end as u32)
+            i += 2
+        }
+        self.back(i)
+    }
+    @cold
+    fn low_node(mut self, low: Low, negated: bool) -> u32
+        needs Alloc
+    {
+        let turns = low.turns()
+        let count = low.words[0].count_ones() + low.words[1].count_ones()
+        if !negated {
+            if count == 0 { return self.plain(Never, 0) }
+            let c = if low.words[0] != 0 {
+                low.words[0].trailing_zeros()
+            } else {
+                64 + low.words[1].trailing_zeros()
+            }
+            if count == 1 { return self.text([c]) }
+            if count == 2 && is_letter(c) && low.has(c ^ 32) {
+                return self.text([c | 32 | 32 << 16])
+            }
+        }
+        let from = self.tree.data.len
+        let first = negated && !low.has(0)
+        if first { self.unit(0) }
+        for (w, word) in turns.iter().enumerate() {
+            var left = word
+            if w == 0 && negated { left &= ~1 }
+            while left != 0 {
+                self.unit(w as u32 * 64 + left.trailing_zeros())
+                left &= left -% 1
+            }
+        }
+        if low.has(127) { self.unit(128) }
+        self.closed_edges(from, negated)
+    }
+    @cold
+    @noinline
+    fn edges_known(mut self, edges: [u32], negated: bool) -> u32
+        needs Alloc
+    {
+        let from = self.tree.data.len
+        if negated { self.unit(0) }
+        self.tree.data.extend(edges)
+        self.closed_edges(from, negated)
+    }
+    @cold
+    fn closed_edges(mut self, from: usize, negated: bool) -> u32
+        needs Alloc
+    {
+        if !negated { return self.since(Units, 0, from) }
+        self.unit(if self.unicode { LIMIT } else { 0x1_0000 })
+        if self.unicode { self.since(Points, CLOSED, from) } else { self.since(Units, 0, from) }
+    }
+    @cold
+    fn class_atom(mut self, mut low: Low, mut set: Set) -> Atom
         needs Alloc
         fails RegexpError
     {
         if self.is_done() { fail OpenClass }
         if !self.take('\\') { return Char(self.next_char(self.unicode)) }
-        if self.take('b') { return Char(8) }
+        let c = self.peek()
+        match if c < 128 { c as u8 } else { 0 } {
+            b'b' => { self.skip(1); return Char(8) }
+            b'u' => if self.hex_near(self.i + 1) is Some(h) && !(self.unicode && is_lead(h)) {
+                self.skip(5)
+                return Char(h)
+            }
+            b'd' => { self.skip(1); low.unite(DIGITS); return Many }
+            b'w' if !self.ignore_case || !self.unicode => {
+                self.skip(1)
+                low.unite(WORDS)
+                return Many
+            }
+            _ => {}
+        }
         var strings = Strings {}
         if self.class_escape(mut strings)? is Some((more, _)) {
             set.unite(more.view())
             return Many
         }
         Char(self.char_escape(true)?)
+    }
+    @cold
+    fn hex_near(self, at: usize) -> u32? {
+        let src = self.src
+        if src.len < 4 || at > src.len - 4 { return None }
+        var c = 0u32
+        for b in src[at..at + 4] {
+            let d = hex(b as u32)
+            if d == NONE { return None }
+            c = c << 4 | d
+        }
+        Some(c)
     }
     @cold
     fn class_set(mut self) -> Class
@@ -1658,6 +1985,14 @@ impl Parser {
         }
         self.alternation(start, if self.behind { FACTOR_DEPTH } else { 0 })
     }
+}
+
+@cold
+fn add_range(mut low: Low, mut set: Set, from: u32, end: u32)
+    needs Alloc
+{
+    if from < 128 { low.fill(from, min(end, 127)) }
+    if end >= 128 { set.add(max(from, 128), end) }
 }
 
 @cold

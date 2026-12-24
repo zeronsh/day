@@ -8,8 +8,8 @@ use collection.collapse
 use heap.Heap
 use layout.{
     ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator,
-    Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN, SHARED_ARRAY_BUFFER,
-    TYPED_ARRAY, Collection, WeakRef, FinalTable, FinalCell, Registry
+    HOLDS_TREE, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN,
+    SHARED_ARRAY_BUFFER, TYPED_ARRAY, Collection, WeakRef, FinalTable, FinalCell, Registry
 }
 use mark.{TAG_RAW, LONG, mark_ids, mark_keys, mark_later, mark_range}
 use sizes.GRANULE
@@ -99,6 +99,7 @@ const GENERATOR_BYTES: u64 = 56
 const COLLECTION_MAPS: u8 = MAP
 const FINAL_CELLS_AT: u64 = 16
 const FINAL_CELL_BYTES: u64 = 40
+pub const PATTERN_TREE_AT: u64 = 56
 
 pub fn trace_cell(mut h: Heap, cell: u64) {
     let head = word_at(cell)
@@ -113,7 +114,9 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
         return h.mark(word_at(cell + 16))
     }
     if plan.how == HIDDEN {
-        if head >> 56 == Kind.ObjectTemplate as u64 { mark_ids(mut h, cell + 8, cell + 24) }
+        let what = head >> 56
+        if what == Kind.ObjectTemplate as u64 { mark_ids(mut h, cell + 8, cell + 24) }
+        if what == HOLDS_TREE as u64 { put_word(cell + PATTERN_TREE_AT, 0) }
         return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
     }
     if plan.how == RAW { return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell)) }

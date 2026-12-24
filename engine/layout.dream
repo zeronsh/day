@@ -12,6 +12,7 @@ pub const BOX: u8 = 3
 pub const CODE: u8 = 4
 pub const PROP_TABLE: u8 = 5
 pub const INTERNAL: u8 = 6
+pub const HOLDS_TREE: u8 = 128
 pub const BYTES: u8 = 7
 pub const SPARSE: u8 = 8
 pub const TICKET: u8 = 9
@@ -442,6 +443,19 @@ pub struct Pattern {
     pub n_names: u32
     pub flags: u8
     pub marks: u8
+    pub tree: Link<TreeCell>
+}
+
+@ordered
+pub struct TreeCell {
+    pub cell: Cell
+    pub nodes: u32
+    pub data: u32
+    pub root: u32
+    pub groups: u32
+    pub references: bool
+    pub starts: bool
+    pub unicode: bool
 }
 
 @ordered
@@ -625,7 +639,8 @@ pub const SIZES_HOLD: bool = hold(
         size_of<Cursor>() == 56 &&
         size_of<Outcome>() == 32 &&
         size_of<RegExp>() == 32 &&
-        size_of<Pattern>() == 56 &&
+        size_of<Pattern>() == 64 &&
+        size_of<TreeCell>() == 32 &&
         size_of<ProgramCell>() == 16 &&
         size_of<ArrayBuffer>() == 64 &&
         size_of<TypedArray>() == 64 &&

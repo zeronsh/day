@@ -10,8 +10,8 @@ use halt.Halt
 use iterate.is_quick
 use key.Key
 use layout.{
-    Accessor, BYTES, Cell, Gc, INTERNAL, Link, Object, PROTO_CACHED, Pattern, ProgramCell, REGEXP,
-    RegExp, Text, Thrown
+    Accessor, BYTES, Cell, Gc, HOLDS_TREE, INTERNAL, Link, Object, PROTO_CACHED, Pattern,
+    ProgramCell, REGEXP, RegExp, Text, Thrown, TreeCell
 }
 use property.{cache_epoch, undefined_slot}
 use quick
@@ -19,11 +19,12 @@ use raw.peek
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
 use regexp_code.{Found, Program, UNSET, Words, crosses}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
-use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
+use regexp_parse.{INDICES, Kept, Kind, Node, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.{Runs, short_runs}
 use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
 use std.cpu.{likely, unlikely}
+use std.intrinsics.size_of
 use stop.stop_throw
 use string.{piece, short_piece, text_of_bytes}
 use throw.{range_error, syntax_error}
@@ -38,7 +39,10 @@ const NAMES_INLINE: u32 = 30
 const GROUPS_INLINE: usize = 29
 const PROGRAM_BYTES: usize = 8
 const MATCH_SLOTS: usize = 5
-const PROGRAMS_AT: u64 = 56
+const PROGRAMS_AT: u64 = 64
+const TREE_BYTES: usize = 32
+const SET_BYTES: usize = 24
+const SETS: usize = 8
 
 pub const EXEC: usize = 0
 pub const MATCH: usize = 1
@@ -61,12 +65,29 @@ pub struct Regexps {
     slots: [Slot; WATCHED] = [NO_SLOT; WATCHED]
     whole: [Value; WATCHED] = [EMPTY; WATCHED]
     cache: [Link<Pattern>; CACHED] = [Link.none(); CACHED]
+    sets: [Link<KeptSet>; SETS] = [Link.none(); SETS]
+    used: u8 = 0
+    turn: u8 = 0
     pub told: Told = Told {}
 }
 
 impl Regexps {
     @inline
     pub fn is_current(self, epoch: u32) -> bool { self.epoch == epoch }
+    pub fn age(mut self) {
+        for i in 0..SETS { if self.used >> i as u32 & 1 == 0 { self.sets[i] = Link.none() } }
+        self.used = 0
+    }
+}
+
+@ordered
+pub struct KeptSet {
+    pub cell: Cell
+    pub name: u32
+    pub edges: u32
+    pub mode: u8
+    pub kind: Kind
+    pub flags: u8
 }
 
 pub struct Told {
@@ -123,24 +144,17 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     fails Thrown
 {
     let text = vm.chars(p.source)?
+    if wanted is None && p.marks & READ != 0 { return }
     let mark = scratch_open(mut vm, text.len() *% 8)?
     defer vm.scratch.close(text.len() > 0x400)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let room = work_room(mut vm, text.len() as i64 * WORK_PER_LETTER)
     let ceiling = mark.start() + min(room as usize, mark.room() / 4 * 3)
     let bounds = Bounds { floor: vm.native_limit, ceiling }
-    var source: Vec<u8> = [0; text.utf8_len()]
-    text.utf8_into(mut source)
-    let tree = parse(source, p.flags, bounds) catch {
-        e => {
-            if vm.stop_wanted() { fail stop_throw(mut vm) }
-            let told = text_of_bytes(mut vm, e.message().bytes())?
-            let named = p.source.value()
-            fail syntax_error(mut vm, "Invalid regular expression: /%/: %", named, told.value())
-        }
-    }
+    let tree = if tree_kept(p) is Some(kept) { kept } else { tree_read(mut vm, p, text, bounds)? }
     if p.marks & READ == 0 { facts_keep(mut vm, p, tree)? }
-    let Some(wanted) = wanted else { return }
+    let Some(wanted) = wanted else { return tree_keep(mut vm, p, tree)? }
+    p.now().tree = Link.none()
     let captures = wanted & CAPTURES != 0 && p.groups > 1 || p.marks & REFERENCES != 0
     let variant = wanted & ~CAPTURES | if captures { CAPTURES } else { 0 }
     let Some(code) = compile(move tree, variant, bounds) else {
@@ -154,6 +168,91 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let serves_both = p.groups <= 1 || variant & CAPTURES != 0
     if serves_both && other.get().bits == 0 { other.set(c.value()) }
     barrier_cell(mut vm, p.cell())
+}
+
+fn tree_read(mut vm: Vm, p: Gc<Pattern>, text: Chars, bounds: Bounds) -> Tree
+    needs Alloc
+    fails Thrown
+{
+    var source: Vec<u8> = [0; text.utf8_len()]
+    text.utf8_into(mut source)
+    var kept = [Kept {}; SETS]
+    for (i, link) in vm.regexps.sets.iter().enumerate() {
+        let Some(c) = link.get() else { continue }
+        let (name, edges) = (c.name as usize, c.edges as usize)
+        kept[i] = Kept {
+            name: c.items<u8>(SET_BYTES + edges * 4, name)
+            mode: c.mode
+            kind: c.kind
+            flags: c.flags
+            edges: c.items<u32>(SET_BYTES, edges)
+        }
+    }
+    let tree = parse(source, p.flags, bounds, kept) catch {
+        e => {
+            if vm.stop_wanted() { fail stop_throw(mut vm) }
+            let told = text_of_bytes(mut vm, e.message().bytes())?
+            let named = p.source.value()
+            fail syntax_error(mut vm, "Invalid regular expression: /%/: %", named, told.value())
+        }
+    }
+    for k in tree.known {
+        let (name, edges) = ((k.to - k.from) as usize, (k.end - k.start) as usize)
+        let c = alloc_leaf(mut vm, SET_BYTES + edges * 4 + name, BYTES)?.to<KeptSet>()
+        c.write(KeptSet {
+            cell: c.cell
+            name: name as u32
+            edges: edges as u32
+            mode: k.mode
+            kind: k.kind
+            flags: k.flags
+        })
+        c.room<u32>(SET_BYTES, edges).copy_from(tree.edges[k.start as usize..k.end as usize])
+        c.room<u8>(SET_BYTES + edges * 4, name).copy_from(source[k.from as usize..k.to as usize])
+        let slot = vm.regexps.turn as usize % SETS
+        vm.regexps.sets[slot] = c.link()
+        vm.regexps.used |= 1 << slot as u32
+        vm.regexps.turn +%= 1
+    }
+    vm.regexps.used |= tree.used
+    tree
+}
+
+fn tree_keep(mut vm: Vm, p: Gc<Pattern>, tree: Tree)
+    fails Thrown
+{
+    let nodes = tree.nodes.len * size_of<Node>()
+    let c = alloc_leaf(mut vm, TREE_BYTES + nodes + tree.data.len * 4, BYTES)?.to<TreeCell>()
+    c.write(TreeCell {
+        cell: c.cell
+        nodes: tree.nodes.len as u32
+        data: tree.data.len as u32
+        root: tree.root
+        groups: tree.groups
+        references: tree.references
+        starts: tree.starts
+        unicode: tree.unicode
+    })
+    c.room<Node>(TREE_BYTES, tree.nodes.len).copy_from(tree.nodes)
+    c.room<u32>(TREE_BYTES + nodes, tree.data.len).copy_from(tree.data)
+    p.now().tree = c.link()
+    barrier_cell(mut vm, p.cell())
+}
+
+fn tree_kept(p: Gc<Pattern>) -> Tree?
+    needs Alloc
+{
+    let c = p.tree.get()?
+    let n = c.nodes as usize
+    Some(Tree {
+        nodes: c.items<Node>(TREE_BYTES, n).to_vec()
+        data: c.items<u32>(TREE_BYTES + n * size_of<Node>(), c.data as usize).to_vec()
+        root: c.root
+        groups: c.groups
+        references: c.references
+        starts: c.starts
+        unicode: c.unicode
+    })
 }
 
 @cold
@@ -218,7 +317,8 @@ impl Gc<Pattern> {
 pub fn pattern_new(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>
     fails Thrown
 {
-    let p = alloc(mut vm, 120, INTERNAL)?.to<Pattern>()
+    let p = alloc(mut vm, 128, INTERNAL)?.to<Pattern>()
+    p.now().cell.aux = HOLDS_TREE
     p.now().source = source
     p.now().flags = flags
     p.now().marks = if legacy { LEGACY } else { 0 }
@@ -239,7 +339,7 @@ pub fn pattern_for(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<
         if held.equal(text) { return p }
     }
     let p = pattern_new(mut vm, source, flags, legacy)?
-    prepare(mut vm, p, Some(CAPTURES))?
+    prepare(mut vm, p, None)?
     vm.regexps.cache[at] = p.link()
     p
 }
