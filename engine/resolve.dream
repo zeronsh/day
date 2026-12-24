@@ -5,6 +5,7 @@ use ast.{
     Scope, ScopeId, ScopeKind, Tree, VarKind, What
 }
 use fold
+use compile_eval.BIND_KINDS
 use raw.here
 use nested.{KNOWN_WORD, KNOWN_WRITTEN, known_at}
 use lexer.word_end
@@ -410,16 +411,23 @@ impl Resolver {
         if self.tree.what(x) is Ident { slot, .. } { self.refs[slot as usize] = r }
     }
 
+    @inline
+    fn next_binding(mut self, bound: Bound) -> BindingId
+        needs Alloc
+    {
+        self.bindings.push(self.blank)
+        self.bound.push(bound)
+        BindingId { at: self.bindings.len as u32 - 1 }
+    }
+
     pub fn new_binding(mut self, name: Name, kind: BindKind, env: EnvId) -> BindingId
         needs Alloc
     {
-        let id = BindingId { at: self.bindings.len as u32 }
         let f = self.envs[env.at as usize].fn_id
         let owned_next = self.fns[f.at as usize].owned
-        self.bindings.push(self.blank)
+        let id = self.next_binding(Bound { name, owned_next })
         self.bindings[id.at as usize].kind = kind
         self.bindings[id.at as usize].env = env
-        self.bound.push(Bound { name, owned_next })
         self.fns[f.at as usize].owned = id
         id
     }
@@ -546,22 +554,15 @@ impl Resolver {
         while d.is_some() {
             let decl = self.tree.decl(d)
             let (name, annexb, func, next) = (decl.name, decl.annexb, decl.func, decl.next)
-            let kind: BindKind = match decl.kind {
-                Var => Var
-                Param => if func.is_some() { Function } else { Param }
-                Let => Let
-                Const => Const
-                Class => Class
-                Function => Function
-                CatchParam => CatchParam
-                FnName => FnName
-                Import => Import
+            let kind: BindKind = if func.is_some() {
+                Function
+            } else {
+                BIND_KINDS[decl.kind as usize]
             }
-            let b = BindingId { at: self.bindings.len as u32 }
             let global = script || sloppy_eval && (kind == Var || kind == Function)
-            self.bindings.push(self.blank)
-            let hides = replace(mut self.open[name.at as usize], b.at)
-            self.bound.push(Bound { name, hides, owned_next: owned })
+            let hides = self.open[name.at as usize]
+            let b = self.next_binding(Bound { name, hides, owned_next: owned })
+            self.open[name.at as usize] = b.at
             owned = b
             self.edit(b) |mut made| {
                 made.kind = kind
@@ -662,6 +663,7 @@ impl Resolver {
         b
     }
 
+    @noinline
     pub fn find(self, e: EnvId, name: Name) -> BindingId { self.within(e, self.seen(name)) }
 
     fn within(self, e: EnvId, from: u32) -> BindingId {
@@ -729,17 +731,9 @@ impl Resolver {
         self.outer_env = outer
         self.module = kind == Module
         self.env = outer
-        var made = Fn { func: root }
-        if outer.is_some() {
-            let around = self.envs[outer.at as usize].fn_id
-            made.parent = around
-            made.in_field_init = self.fns[around.at as usize].in_field_init
-            made.create_region = self.region_of(around)
-            made.create_tick = 1
-        }
-        self.fns.push(move made)
-        let f = FnId { at: self.fns.len as u32 - 1 }
-        self.fn_of[root.at as usize] = f
+        self.now = self.envs[outer.at as usize].fn_id
+        let f = self.new_fn(root)
+        self.fns[f.at as usize].in_field_init = self.fns[self.now.at as usize].in_field_init
         self.open_fn(f)
         let env = self.push_env(Scope, scope)
         self.fns[f.at as usize].body_env = env
@@ -748,7 +742,7 @@ impl Resolver {
         if kind != Module && !strict { self.drop_shadowed_functions(env) }
         if outer.is_some() && !strict { self.bind_eval_vars(f, env) }
         if kind == Script { self.mark_guarded(env) }
-        self.create_globals(env)
+        self.create_all(env, true)
         self.walk_body(env, body, kind == Module || outer.is_some() && !strict)
         if kind == Module { self.fix_module_bindings(env, body) }
         self.settle_self_refs()
@@ -883,7 +877,7 @@ impl Resolver {
             self.winding = true
             if self.bindings[b.at as usize].in_eval_vars {
                 self.fns[f.at as usize].eval_vars = vars
-                self.touch(vars, Read, 0)
+                self.touch_first(vars, Read, 0)
             }
         }
     }
@@ -928,6 +922,7 @@ impl Resolver {
         }
     }
 
+    @noinline
     pub fn this_fn(self, f: FnId) -> FnId {
         var x = f
         while self.kind_of(x) == Arrow { x = self.fns[x.at as usize].parent }
@@ -1080,7 +1075,7 @@ impl Resolver {
             self.bindings[b.at as usize].in_loop = l
             if l.at != 0 {
                 if !self.pool.of(self.loops[l.at as usize].hoist).contains(b.at) {
-                    self.pool.add(mut self.loops[l.at as usize].hoist, b.at)
+                    self.pool.add_rarely(mut self.loops[l.at as usize].hoist, b.at)
                 }
             }
         }
@@ -1140,7 +1135,11 @@ impl Resolver {
     fn note_free(mut self, b: BindingId, tdz: bool)
         needs Alloc
     {
-        if !self.fns[self.now.at as usize].apart { self.note_free_in(self.now, b, tdz) }
+        if self.fns[self.now.at as usize].apart {
+            self.bindings[b.at as usize].noted = self.now.at << 1 | tdz as u32
+        } else {
+            self.note_free_in(self.now, b, tdz)
+        }
     }
 
     fn note_free_in(mut self, f: FnId, b: BindingId, tdz: bool)
@@ -1148,14 +1147,16 @@ impl Resolver {
     {
         let noted = self.bindings[b.at as usize].noted
         if noted >> 1 == f.at { return }
-        self.pool.add(mut self.fns[f.at as usize].free, b.at)
-        self.pool.add(mut self.fns[f.at as usize].free, noted << 1 | tdz as u32)
+        self.pool.add_two(mut self.fns[f.at as usize].free, b.at, noted << 1 | tdz as u32)
         self.bindings[b.at as usize].noted = f.at << 1 | tdz as u32
     }
 
-    fn pass_free(mut self, f: FnId)
+    @noinline
+    fn close_fn(mut self, f: FnId, now: FnId, header: EnvId)
         needs Alloc
     {
+        self.now = now
+        self.header_env = header
         let outer = self.fns[f.at as usize].parent
         let waits = self.may_wait(f)
         self.fns[f.at as usize].waits = waits
@@ -1168,13 +1169,10 @@ impl Resolver {
         }
         if !self.again && outer.is_some() {
             if waits && size >= WORTH_KNOWING {
-                self.pool.add(mut self.fns[outer.at as usize].inner, f.at)
+                self.pool.add_rarely(mut self.fns[outer.at as usize].inner, f.at)
             } else {
                 let inner = self.fns[f.at as usize].inner
-                for i in 0..inner.len as usize {
-                    let x = self.pool.of(inner)[i]
-                    self.pool.add(mut self.fns[outer.at as usize].inner, x)
-                }
+                self.pool.add_all(mut self.fns[outer.at as usize].inner, inner)
             }
         }
         let free = self.fns[f.at as usize].free
@@ -1185,8 +1183,11 @@ impl Resolver {
             let before = bits >> 1
             self.bindings[b.at as usize].noted = before
             if before >> 1 != outer.at && self.home(b) != outer {
-                self.pool.add(mut self.fns[outer.at as usize].free, b.at)
-                self.pool.add(mut self.fns[outer.at as usize].free, before << 1 | bits & 1)
+                self.pool.add_two(
+                    mut self.fns[outer.at as usize].free,
+                    b.at,
+                    before << 1 | bits & 1
+                )
                 self.bindings[b.at as usize].noted = outer.at << 1 | bits & 1
             }
             i += 2
@@ -1200,7 +1201,7 @@ impl Resolver {
         let func = self.func_of(f)
         let size = func.end - func.pos
         if made.waiting as u64 * LAZY_NEST > size as u64 { return false }
-        if func.called || made.class != 0 || made.in_field_init {
+        if size < WORTH_WAITING || func.called || made.class != 0 || made.in_field_init {
             return false
         }
         if self.tree.scope(func.param_scope).has_direct_eval { return false }
@@ -1231,7 +1232,7 @@ impl Resolver {
             self.at_top(b, f)
             self.fns[f.at as usize].callee_b = b
         }
-        self.touch(b, Read, 0)
+        self.touch_first(b, Read, 0)
     }
 
     pub fn has_arguments(self, f: FnId) -> bool {
@@ -1262,8 +1263,8 @@ impl Resolver {
             let (kind, parent, home, obj) = (env.kind, env.parent, env.fn_id, env.obj)
             match kind {
                 With | EvalVars => {
-                    self.touch(obj, Read, pos)
-                    self.pool.add(mut scopes, obj.at)
+                    self.touch_first(obj, Read, pos)
+                    self.pool.add_rarely(mut scopes, obj.at)
                     e = parent
                     continue
                 }
@@ -1287,17 +1288,14 @@ impl Resolver {
                 if name == ARGUMENTS && self.has_arguments(home) { continue }
                 if parent.is_some() && self.envs[parent.at as usize].kind == EvalVars {
                     let vars = self.envs[parent.at as usize].obj
-                    self.touch(vars, Read, pos)
-                    self.pool.add(mut scopes, vars.at)
+                    self.touch_first(vars, Read, pos)
+                    self.pool.add_rarely(mut scopes, vars.at)
                 }
             }
             let alias = self.bindings[b.at as usize].alias
             if alias.is_some() {
                 b = alias
-                if self.bindings[b.at as usize].kind == Arguments && mode == Write {
-                    let owner = self.home(b)
-                    self.fns[owner.at as usize].args_escape = true
-                }
+                if mode == Write { self.escape(b) }
             }
             found = b
             break
@@ -1310,7 +1308,7 @@ impl Resolver {
             self.create_aliased_functions(self.home(found))
         }
         let defined = self.bindings[found.at as usize].def_region
-        let tdz = self.touch(found, mode, pos)
+        let tdz = self.touch_first(found, mode, pos)
         if scopes.len != 0 {
             self.bindings[found.at as usize].def_region = defined
             return self.dynamic(found, scopes, tdz)
@@ -1361,8 +1359,7 @@ impl Resolver {
         }
         self.bindings[b.at as usize].self_fn = f
         self.walk_function(f)
-        self.pool.add(mut self.envs[e.at as usize].creations, index)
-        self.pool.add(mut self.envs[e.at as usize].creations, b.at)
+        self.pool.add_two(mut self.envs[e.at as usize].creations, index, b.at)
         self.known_at(b, tick, region)
         self.bindings[b.at as usize].created = true
         self.bindings[b.at as usize].creating = false
@@ -1427,16 +1424,14 @@ impl Resolver {
                 } else {
                     self.pseudo_binding(f, NewTarget)
                 }
-                self.touch(b, Read, 0)
+                self.touch_first(b, Read, 0)
                 continue
             }
             let ref = self.ref_name(name, mode, 0)
             self.note_free(self.ref_binding(ref), ref.tdz())
         }
         self.leave(saved.0)
-        self.now = saved.1
-        self.header_env = saved.2
-        self.pass_free(f)
+        self.close_fn(f, saved.1, saved.2)
     }
 
     fn walk_function(mut self, f: FnId)
@@ -1480,8 +1475,8 @@ impl Resolver {
                 if self.bindings[b.at as usize].func.is_none() { self.known_at(b, tick, region) }
             }
         } else {
-            for i in 0..self.tree.count(params) { self.declare_element(self.tree.item(params, i)) }
-            self.declare_pattern(rest)
+            for i in 0..self.tree.count(params) { self.element(self.tree.item(params, i), true) }
+            self.pattern(rest, true)
         }
         self.fns[f.at as usize].body_env = param_env
         if body_scope != param_scope && body_scope.is_some() {
@@ -1498,7 +1493,7 @@ impl Resolver {
                 if name == ARGUMENTS && arguments { self.pseudo_binding(f, Arguments) }
                 let outer = self.parameter_behind(f, param_env, b)
                 if outer.is_some() {
-                    self.touch(outer, Read, pos)
+                    self.touch_first(outer, Read, pos)
                     let (tick, region) = (self.tick, self.region_of(f))
                     self.known_at(b, tick, region)
                     self.bindings[b.at as usize].touched = true
@@ -1511,9 +1506,7 @@ impl Resolver {
             self.walk_body(self.fns[f.at as usize].body_env, body, evals)
         }
         self.leave(saved.0)
-        self.now = saved.1
-        self.header_env = saved.2
-        self.pass_free(f)
+        self.close_fn(f, saved.1, saved.2)
     }
 
     fn walk_body(mut self, e: EnvId, body: List, hoist_all: bool)
@@ -1522,7 +1515,7 @@ impl Resolver {
         self.envs[e.at as usize].stmt_index = 0
         let scope = self.envs[e.at as usize].scope
         if hoist_all || scope.is_some() && self.tree.scope(scope).has_direct_eval {
-            self.create_all(e)
+            self.create_all(e, false)
         }
         for i in 0..self.tree.count(body) {
             self.tick += 1
@@ -1535,28 +1528,20 @@ impl Resolver {
         }
     }
 
-    fn create_all(mut self, e: EnvId)
+    @noinline
+    fn create_all(mut self, e: EnvId, global: bool)
         needs Alloc
     {
         for b in self.ids_in(e) {
             let at = self.at(b)
-            if at.kind == Function && at.func.is_some() && !at.global {
-                self.bindings[b.at as usize].touched = true
-                self.create_hoisted(b)
-            }
-        }
-    }
-
-    fn create_globals(mut self, e: EnvId)
-        needs Alloc
-    {
-        for b in self.ids_in(e) {
-            let at = self.at(b)
-            if at.kind == Function && at.func.is_some() && at.global {
+            if at.kind != Function || at.func.is_none() || at.global != global { continue }
+            if global {
                 let func = at.func
                 self.walk_closure(func)
-                self.pool.add(mut self.envs[e.at as usize].creations, 0)
-                self.pool.add(mut self.envs[e.at as usize].creations, b.at)
+                self.pool.add_two(mut self.envs[e.at as usize].creations, 0, b.at)
+            } else {
+                self.bindings[b.at as usize].touched = true
+                self.create_hoisted(b)
             }
         }
     }
@@ -1736,8 +1721,9 @@ impl Resolver {
                 self.walk_branch(no)
             }
             For { head } => self.walk_for(stmt, self.tree.loop_of(head))
-            ForIn { kind, each } => self.walk_for_each(stmt, kind, self.tree.each_of(each))
-            ForOf { kind, each, .. } => self.walk_for_each(stmt, kind, self.tree.each_of(each))
+            ForIn { kind, each } | ForOf { kind, each, .. } => {
+                self.walk_for_each(stmt, kind, self.tree.each_of(each))
+            }
             While { test, body } => {
                 let (l, region) = self.loop_open()
                 self.walk_expr(test)
@@ -1754,7 +1740,7 @@ impl Resolver {
                 self.walk_expr(x)
                 if self.kind_of(self.now) == DerivedCtor {
                     let b = self.this_binding(self.now)
-                    self.touch(b, Read, self.tree.pos(stmt))
+                    self.touch_first(b, Read, self.tree.pos(stmt))
                 }
             }
             Throw { x } => self.walk_expr(x)
@@ -1765,7 +1751,7 @@ impl Resolver {
                     let old = self.region_push()
                     let saved = self.env
                     if self.declares(t.scope) { self.enter(t.scope) }
-                    self.declare_pattern(t.param)
+                    self.pattern(t.param, true)
                     self.walk_nested(t.handler)
                     self.leave(saved)
                     self.region_pop(old)
@@ -1819,7 +1805,7 @@ impl Resolver {
     {
         self.walk_expr(init)
         if kind == Var {
-            if init.is_some() { self.assign_pattern(target) }
+            if init.is_some() { self.pattern(target, false) }
             return
         }
         let simple = self.tree.what(target) is Ident { .. }
@@ -1838,7 +1824,7 @@ impl Resolver {
             }
             return
         }
-        self.declare_pattern(target)
+        self.pattern(target, true)
         if at_script && !(simple && self.runs_no_code(init)) { self.code_ran = true }
         if simple && kind == Const {
             let b = self.ref_binding(self.ref_of(target))
@@ -1848,6 +1834,7 @@ impl Resolver {
         }
     }
 
+    @noinline
     fn walk_hoisted(mut self, stmt: Id, func: FuncId)
         needs Alloc
     {
@@ -1860,22 +1847,19 @@ impl Resolver {
         }
         let own = self.find(self.env, name)
         self.notes.put(NOTE_HOIST | stmt.at as u64, own.at)
-        self.touch(own, Read, pos)
+        self.touch_first(own, Read, pos)
         var ref = Ref {}
         if v.is_some() && self.bindings[v.at as usize].in_eval_vars {
             let vars = self.fns[self.now.at as usize].eval_vars
-            self.touch(vars, Read, pos)
+            self.touch_first(vars, Read, pos)
             var scopes = Run {}
-            self.pool.add(mut scopes, vars.at)
+            self.pool.add_rarely(mut scopes, vars.at)
             ref = self.dynamic(BindingId {}, scopes, false)
         } else if v.is_some() && self.bindings[v.at as usize].hoisted_out {
             let alias = self.bindings[v.at as usize].alias
             if alias.is_some() { v = alias }
-            if self.bindings[v.at as usize].kind == Arguments {
-                let owner = self.home(v)
-                self.fns[owner.at as usize].args_escape = true
-            }
-            ref = Ref.to(v, self.touch(v, Write, pos))
+            self.escape(v)
+            ref = Ref.to(v, self.touch_first(v, Write, pos))
         } else {
             let saved = (self.env, self.veil)
             self.go_to(self.fns[self.now.at as usize].body_env)
@@ -1891,7 +1875,7 @@ impl Resolver {
         let saved = self.env
         if self.declares(scope) {
             let e = self.enter(scope)
-            self.create_all(e)
+            self.create_all(e, false)
         }
         let n = self.tree.count(cases)
         for i in 0..n {
@@ -1952,7 +1936,7 @@ impl Resolver {
         let saved = self.env
         if each.init.is_some() {
             self.walk_expr(each.init)
-            self.assign_pattern(each.target)
+            self.pattern(each.target, false)
         }
         let lexical = kind != Target && kind != Var && self.declares(each.scope)
         if lexical {
@@ -1970,9 +1954,9 @@ impl Resolver {
         let (l, region) = self.loop_open()
         if lexical {
             self.enter(each.scope)
-            self.declare_pattern(each.target)
+            self.pattern(each.target, true)
         } else {
-            self.assign_pattern(each.target)
+            self.pattern(each.target, false)
         }
         self.walk_branch(each.body)
         self.leave(saved)
@@ -1992,68 +1976,27 @@ impl Resolver {
         if self.tree.what(key) is Computed { x } { self.walk_expr(x) }
     }
 
-    fn declare_element(mut self, x: Id)
+    fn element(mut self, x: Id, declares: bool)
         needs Alloc
     {
         if self.tree.what(x) is Default { target, init } {
             self.conditional_expr(init)
-            self.declare_pattern(target)
+            self.pattern(target, declares)
         } else {
-            self.declare_pattern(x)
+            self.pattern(x, declares)
         }
     }
 
-    fn declare_pattern(mut self, x: Id)
+    fn pattern(mut self, x: Id, declares: bool)
         needs Alloc
     {
         match self.tree.what(x) {
-            Ident { name, .. } => {
-                let b = self.find(self.env, name)
-                self.set_ref(x, Ref.to(b, false))
-                if self.bindings[b.at as usize].captured {
-                    self.bindings[b.at as usize].boxed = true
-                }
-                self.initialised(b)
-            }
-            ArrayPattern { items, rest } => {
-                for i in 0..self.tree.count(items) {
-                    self.declare_element(self.tree.item(items, i))
-                }
-                self.declare_pattern(rest)
-            }
-            ObjectPattern { props, rest } => {
-                for i in 0..self.tree.count(props) {
-                    let Prop { key, value, .. } = self.tree.what(self.tree.item(props, i)) else {
-                        continue
-                    }
-                    self.walk_computed(key)
-                    self.declare_element(value)
-                }
-                self.declare_pattern(rest)
-            }
-            _ => {}
-        }
-    }
-
-    fn assign_element(mut self, x: Id)
-        needs Alloc
-    {
-        if self.tree.what(x) is Default { target, init } {
-            self.conditional_expr(init)
-            self.assign_pattern(target)
-        } else {
-            self.assign_pattern(x)
-        }
-    }
-
-    fn assign_pattern(mut self, target: Id)
-        needs Alloc
-    {
-        match self.tree.what(target) {
             Nothing => {}
             ArrayPattern { items, rest } => {
-                for i in 0..self.tree.count(items) { self.assign_element(self.tree.item(items, i)) }
-                self.assign_pattern(rest)
+                for i in 0..self.tree.count(items) {
+                    self.element(self.tree.item(items, i), declares)
+                }
+                self.pattern(rest, declares)
             }
             ObjectPattern { props, rest } => {
                 for i in 0..self.tree.count(props) {
@@ -2061,21 +2004,41 @@ impl Resolver {
                         continue
                     }
                     self.walk_computed(key)
-                    self.assign_element(value)
+                    self.element(value, declares)
                 }
-                self.assign_pattern(rest)
+                self.pattern(rest, declares)
             }
-            _ => {
-                let x = self.tree.bare(target)
-                if self.tree.what(x) is Ident { name, .. } {
-                    let ref = self.ref_name(name, Write, self.tree.pos(x))
-                    self.set_ref(x, ref)
-                } else {
-                    self.args_written(x)
-                    self.walk_expr(x)
-                }
-            }
+            _ => if declares { self.declare_name(x) } else { self.assign_simple(x) }
         }
+    }
+
+    fn declare_name(mut self, x: Id)
+        needs Alloc
+    {
+        let b = self.find(self.env, self.name_of(x))
+        self.set_ref(x, Ref.to(b, false))
+        if self.bindings[b.at as usize].captured { self.bindings[b.at as usize].boxed = true }
+        self.initialised(b)
+    }
+
+    fn assign_simple(mut self, target: Id)
+        needs Alloc
+    {
+        let x = self.tree.bare(target)
+        if self.tree.what(x) is Ident { name, .. } {
+            let ref = self.ref_name(name, Write, self.tree.pos(x))
+            self.set_ref(x, ref)
+        } else {
+            self.args_written(x)
+            self.walk_expr(x)
+        }
+    }
+
+    @noinline
+    fn escape(mut self, b: BindingId) {
+        if self.bindings[b.at as usize].kind != Arguments { return }
+        let owner = self.home(b)
+        self.fns[owner.at as usize].args_escape = true
     }
 
     @inline
@@ -2138,10 +2101,7 @@ impl Resolver {
                 let ref = self.ref_name(name, Read, self.tree.pos(x))
                 self.refs[slot as usize] = ref
                 let b = self.ref_binding(ref)
-                if self.bindings[b.at as usize].kind == Arguments {
-                    let owner = self.home(b)
-                    self.fns[owner.at as usize].args_escape = true
-                }
+                if self.bindings[b.at as usize].kind == Arguments { self.escape(b) }
             }
             Template { parts } => self.walk_list(parts)
             Tagged { tag, parts } => {
@@ -2229,7 +2189,7 @@ impl Resolver {
             Await { x } => self.walk_expr(x)
             NewTarget => if !self.fns[self.now.at as usize].in_field_init {
                 let b = self.pseudo_binding(self.now, NewTarget)
-                self.touch(b, Read, self.tree.pos(x))
+                self.touch_first(b, Read, self.tree.pos(x))
             }
             ImportCall { spec, options } => {
                 self.walk_expr(spec)
@@ -2246,7 +2206,7 @@ impl Resolver {
         match self.tree.what(target) {
             ArrayPattern { .. } | ObjectPattern { .. } => {
                 self.walk_expr(value)
-                self.assign_pattern(target)
+                self.pattern(target, false)
                 return
             }
             _ => {}
@@ -2366,7 +2326,7 @@ impl Resolver {
             let p = self.private_in(e, name)
             if p.at != 0 {
                 for b in self.privates[p.at as usize].bindings() {
-                    if b.is_some() { self.touch(b, Read, pos) }
+                    if b.is_some() { self.touch_first(b, Read, pos) }
                 }
                 return p
             }
@@ -2382,10 +2342,10 @@ impl Resolver {
         let now = self.now
         let t = self.this_fn(now)
         let nt = self.pseudo_binding(now, NewTarget)
-        self.touch(nt, Read, pos)
+        self.touch_first(nt, Read, pos)
         if t != now || self.kind_of(t) == Eval {
             let callee = self.pseudo_binding(now, Callee)
-            self.touch(callee, Read, pos)
+            self.touch_first(callee, Read, pos)
         }
         self.walk_list(args)
         let b = self.this_binding(now)
@@ -2409,7 +2369,7 @@ impl Resolver {
             }
             self.initialised(b)
         } else {
-            self.touch(b, Write, pos)
+            self.touch_first(b, Write, pos)
             self.bindings[b.at as usize].boxed = true
             self.bindings[b.at as usize].early = true
             tdz = true
@@ -2427,7 +2387,7 @@ impl Resolver {
             self.classes[c].fields_walked = true
         }
         if self.classes[c].has_fields && !self.classes[c].fields_inline {
-            self.touch(self.classes[c].init_b, Read, pos)
+            self.touch_first(self.classes[c].init_b, Read, pos)
         }
     }
 
@@ -2490,11 +2450,11 @@ impl Resolver {
             home == self.envs[self.outer_env.at as usize].fn_id &&
             !was.boxed
         {
-            self.touch(b, Read, 0)
+            self.touch_first(b, Read, 0)
             return
         }
         if was.kind == FnName { self.bindings[b.at as usize].self_fn = FnId {} }
-        self.touch(b, CaptureAll, 0)
+        self.touch_first(b, CaptureAll, 0)
         let region = self.env_at(self.bindings[b.at as usize].env).region
         let seen = self.region_contains(self.bindings[b.at as usize].def_region, region)
         self.edit(b) |mut b| {
@@ -2547,7 +2507,6 @@ impl Resolver {
                 _ => private.method = b
             }
         }
-        if fixed { self.classes[c].has_static = true } else { self.classes[c].has_fields = true }
     }
 
     fn walk_class(mut self, id: ClassId)
@@ -2566,27 +2525,27 @@ impl Resolver {
         let e = self.enter(name_scope, Class)
         self.classes[c].class = id
         self.classes[c].env = e
-        if self.envs[e.at as usize].count != 0 {
-            self.classes[c].name_b = BindingId { at: self.envs[e.at as usize].first }
+        let name_b = if self.envs[e.at as usize].count != 0 {
+            BindingId { at: self.envs[e.at as usize].first }
+        } else {
+            BindingId {}
         }
+        var (has_static, has_fields, late) = (false, false, false)
         for i in 0..self.tree.count(members) {
             let m = self.tree.item(members, i)
             let Prop { kind, fixed, key, .. } = self.tree.what(m) else { continue }
-            if kind == Field || kind == StaticBlock {
-                if fixed {
-                    self.classes[c].has_static = true
-                } else {
-                    self.classes[c].has_fields = true
-                }
+            let key = self.tree.what(key)
+            if kind == Field || kind == StaticBlock || key is PrivateName { .. } {
+                if fixed { has_static = true } else { has_fields = true }
             }
-            match self.tree.what(key) {
+            match key {
                 PrivateName { name, .. } => self.declare_private(at, m, name, kind, fixed)
                 Computed { x } => {
                     if kind == Field {
                         let b = self.new_binding(self.words.key, Hidden, e)
                         self.notes.put(NOTE_KEY | m.at as u64, b.at)
                     }
-                    if !self.key_runs_no_code(x, name) { self.classes[c].name_late = true }
+                    if !self.key_runs_no_code(x, name) { late = true }
                 }
                 _ => {}
             }
@@ -2597,36 +2556,32 @@ impl Resolver {
             self.walk_expr(heritage)
         }
         self.env = e
-        let name_b = self.classes[c].name_b
-        if name_b.is_some() {
-            if self.bindings[name_b.at as usize].touched { self.classes[c].name_late = true }
-            if !self.classes[c].name_late { self.initialised(name_b) }
-        }
-        let name_known = name_b.is_some() && !self.classes[c].name_late
-        if self.classes[c].has_fields {
-            let b = self.new_binding(self.words.fields, Hidden, e)
-            self.classes[c].init_b = b
-        }
-        if ctor.is_some() {
-            let f = self.new_fn(ctor)
-            self.classes[c].ctor = f
-            self.fns[f.at as usize].class = at
-            if name_known { self.bindings[name_b.at as usize].self_fn = f }
-            if heritage.is_none() && self.classes[c].has_fields {
-                self.classes[c].fields_inline = true
-                self.classes[c].fields_walked = true
-            }
-            self.walk_function(f)
+        if name_b.is_some() && self.bindings[name_b.at as usize].touched { late = true }
+        let name_known = name_b.is_some() && !late
+        if name_known { self.initialised(name_b) }
+        let init_b = if has_fields {
+            self.new_binding(self.words.fields, Hidden, e)
         } else {
-            let f = self.synthetic_fn(id, if heritage.is_some() { DerivedCtor } else { ClassCtor })
-            self.classes[c].ctor = f
-            if name_known { self.bindings[name_b.at as usize].self_fn = f }
-            if self.classes[c].has_fields {
-                self.classes[c].fields_inline = true
-                self.classes[c].fields_walked = true
-            }
-            self.walk_synthetic(f, at, false)
+            BindingId {}
         }
+        edit(mut self.classes[c]) |mut class| {
+            class.name_b = name_b
+            class.init_b = init_b
+            class.name_late = late
+            class.has_static = has_static
+            class.has_fields = has_fields
+            class.fields_inline = has_fields && (ctor.is_none() || heritage.is_none())
+            class.fields_walked = class.fields_inline
+        }
+        let f = if ctor.is_some() {
+            self.new_fn(ctor)
+        } else {
+            self.synthetic_fn(id, if heritage.is_some() { DerivedCtor } else { ClassCtor })
+        }
+        self.classes[c].ctor = f
+        self.fns[f.at as usize].class = at
+        if name_known { self.bindings[name_b.at as usize].self_fn = f }
+        if ctor.is_some() { self.walk_function(f) } else { self.walk_synthetic(f, at, false) }
         for i in 0..self.tree.count(members) {
             let m = self.tree.item(members, i)
             let Prop { kind, key, value, .. } = self.tree.what(m) else { continue }
@@ -2645,14 +2600,14 @@ impl Resolver {
                 })
             }
         }
-        if name_b.is_some() && self.classes[c].name_late { self.initialised(name_b) }
-        if self.classes[c].has_fields && !self.classes[c].fields_inline {
+        if name_b.is_some() && late { self.initialised(name_b) }
+        if has_fields && !self.classes[c].fields_inline {
             let f = self.synthetic_fn(id, FieldInit)
             self.classes[c].field_fn = f
             self.walk_synthetic(f, at, false)
-            self.initialised(self.classes[c].init_b)
+            self.initialised(init_b)
         }
-        if self.classes[c].has_static {
+        if has_static {
             let f = self.synthetic_fn(id, StaticBlock)
             self.classes[c].static_fn = f
             self.walk_synthetic(f, at, true)
@@ -2675,11 +2630,19 @@ impl Resolver {
         BindingId { at: self.notes.find(NOTE_KEY | m.at as u64) else { 0 } }
     }
 
+    pub fn fn_made(mut self, move func: Func) -> FnId
+        needs Alloc
+    {
+        self.tree.funcs.push(move func)
+        self.fn_of.push(FnId {})
+        self.new_fn(FuncId { at: self.tree.funcs.len as u32 - 1 })
+    }
+
     fn synthetic_fn(mut self, c: ClassId, kind: FuncKind) -> FnId
         needs Alloc
     {
         let class = self.tree.class(c)
-        self.tree.funcs.push(Func {
+        let f = self.fn_made(Func {
             kind
             name: class.name
             is_strict: true
@@ -2687,8 +2650,6 @@ impl Resolver {
             pos: class.pos
             end: class.end
         })
-        self.fn_of.push(FnId {})
-        let f = self.new_fn(FuncId { at: self.tree.funcs.len as u32 - 1 })
         edit(mut self.fns[f.at as usize]) |mut made| {
             made.class = c.at
             made.default_ctor = kind == ClassCtor || kind == DerivedCtor
@@ -2715,9 +2676,7 @@ impl Resolver {
             self.walk_field_inits(class)
         }
         self.go_back(saved.0, saved.3)
-        self.now = saved.1
-        self.header_env = saved.2
-        self.pass_free(f)
+        self.close_fn(f, saved.1, saved.2)
     }
 
     fn walk_static_inits(mut self, class: u32)
@@ -2726,7 +2685,7 @@ impl Resolver {
         let f = self.now
         self.fns[f.at as usize].in_field_init = true
         let info = self.classes[class as usize]
-        if info.static_brand.is_some() { self.touch(info.static_brand, Read, 0) }
+        if info.static_brand.is_some() { self.touch_first(info.static_brand, Read, 0) }
         let members = self.tree.class(info.class).members
         for i in 0..self.tree.count(members) {
             let m = self.tree.item(members, i)
@@ -2750,11 +2709,11 @@ impl Resolver {
     {
         let pos = self.tree.pos(m)
         let this = self.this_binding(self.now)
-        self.touch(this, Read, pos)
+        self.touch_first(this, Read, pos)
         let Prop { key, value, .. } = self.tree.what(m) else { return }
         if self.tree.what(key) is PrivateName { name, .. } { self.touch_private(name, pos) }
         let b = self.computed_key(m)
-        if b.is_some() { self.touch(b, Read, pos) }
+        if b.is_some() { self.touch_first(b, Read, pos) }
         self.walk_expr(value)
     }
 
@@ -2768,9 +2727,9 @@ impl Resolver {
         self.fns[f.at as usize].in_field_init = true
         self.fns[f.at as usize].field_count = 0
         if info.brand.is_some() {
-            self.touch(info.brand, Read, 0)
+            self.touch_first(info.brand, Read, 0)
             let this = self.this_binding(f)
-            self.touch(this, Read, 0)
+            self.touch_first(this, Read, 0)
         }
         let members = self.tree.class(info.class).members
         for i in 0..self.tree.count(members) {
@@ -2791,6 +2750,7 @@ const SURELY_CALLED: u32 = 0x1800
 fn private_spot(e: EnvId, name: Name) -> u64 { (e.at as u64) << 32 | name.at as u64 }
 
 const WORTH_KNOWING: u32 = 64
+const WORTH_WAITING: u32 = 200
 
 struct Bindings {
     at: u32
@@ -2802,4 +2762,4 @@ impl Bindings {
 }
 
 @inline
-fn edit<T>(mut place: T, change: once fn(mut T)) { change(mut place) }
+pub fn edit<T>(mut place: T, change: once fn(mut T)) { change(mut place) }

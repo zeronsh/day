@@ -23,6 +23,27 @@ impl Pool {
         self.words[run.at as usize + run.len as usize] = value
         run.len += 1
     }
+    @inline
+    pub fn add_two(mut self, mut run: Run, first: u32, second: u32)
+        needs Alloc
+    {
+        if run.len == run.room { self.grow(mut run) }
+        let at = run.at as usize + run.len as usize
+        self.words[at] = first
+        self.words[at + 1] = second
+        run.len += 2
+    }
+    @noinline
+    pub fn add_rarely(mut self, mut run: Run, value: u32)
+        needs Alloc
+    {
+        self.add(mut run, value)
+    }
+    pub fn add_all(mut self, mut run: Run, from: Run)
+        needs Alloc
+    {
+        for i in 0..from.len as usize { self.add_rarely(mut run, self.of(from)[i]) }
+    }
     pub fn clear(mut self) { self.words.clear() }
     @noinline
     fn grow(mut self, mut run: Run)
@@ -113,6 +134,20 @@ test "an index keeps the last value of every key"(pairs: [(u8, u32)], more: [(u8
         for k in 0..256 { expect ix.find(k as u64 * 0x1_0000_0001) == last[k] }
         ix.clear()
     }
+}
+
+test "pairs grow like single words"(pairs: [(u32, u32)], after: [u32]) {
+    var pool = Pool {}
+    var (a, b, copy) = (Run {}, Run {}, Run {})
+    for (x, y) in pairs {
+        pool.add_two(mut a, x, y)
+        pool.add(mut b, x)
+        pool.add(mut b, y)
+    }
+    expect pool.of(a) == pool.of(b) && a.len as usize == pairs.len * 2
+    for x in after { pool.add(mut copy, x) }
+    pool.add_all(mut copy, a)
+    expect pool.of(copy)[after.len..] == pool.of(a) && pool.of(copy)[..after.len] == after
 }
 
 test "runs grow side by side"(steps: [bool]) {

@@ -1,7 +1,7 @@
 use bounds.Bounds
 use ast.{
-    ClassId, DIRECT_EVAL, Decl, DeclId, DeclKind, Func, FuncId, FuncKind, Id, List, Node, Pair,
-    PropKind, Scope, ScopeId, ScopeKind, Tree, What
+    ClassId, DIRECT_EVAL, Decl, DeclId, DeclKind, Func, FuncId, FuncKind, Id, List, Node, OWN_NAME,
+    Pair, PropKind, Scope, ScopeId, ScopeKind, Tree, What
 }
 use raw.here
 use lexer.{Bad, Tok, Token, at, skip_line, tok_of}
@@ -971,6 +971,7 @@ impl Parser {
         let params = self.tree.func(func).param_scope
         if own_name && !self.declares(params, name.name) {
             self.add_decl(params, name.name, FnName, name.pos, FuncId {})
+            self.tree.funcs[func.at as usize].uses |= OWN_NAME
         }
         self.close_function(func)
         self.scope = scope
