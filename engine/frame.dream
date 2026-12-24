@@ -131,3 +131,15 @@ impl<T: Copy> Table<T> {
     @inline
     pub fn entry(self, n: u64) -> T { int_to_ptr<T>(self.at as usize).add(n as usize).load() }
 }
+
+test "registers arrive as they were"(count: u8, seed: u64) {
+    let n = max(count as u64 % 60, 1)
+    var from = [Value { bits: 0 }; 64]
+    var to = [Value { bits: 1 }; 64]
+    for j in 0..64usize { from[j] = Value { bits: seed *% (j as u64 *% 2 +% 1) } }
+    Regs.of(from).copy_to(Regs.of(to), n)
+    for j in 0..64usize {
+        if j as u64 < n { expect to[j] == from[j] }
+        if j as u64 >= (n + 3) / 4 * 4 { expect to[j].bits == 1 }
+    }
+}

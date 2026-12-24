@@ -129,10 +129,11 @@ fn abandoned(mut vm: Vm, iter: Value, wrong: Thrown) -> Thrown {
     wrong
 }
 
-fn step(mut vm: Vm, it: Iterate) -> Value
+@noinline
+fn step(mut vm: Vm, it: Iterate, skips: bool = false) -> Value
     fails Thrown
 {
-    step_by(mut vm, it.iterator, it.next)?
+    step_by(mut vm, it.iterator, it.next, skips)?
 }
 
 fn helper_new(mut vm: Vm, sub: u8, of: Iterate, c: Value, index: i64) -> Value
@@ -247,14 +248,14 @@ fn flat_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     loop {
         let inner = held.element(INNER).get()
         if inner != EMPTY {
-            let v = step_by(mut vm, inner, held.element(INNER_NEXT).get()) catch {
+            let v = step(mut vm, Iterate { iterator: inner, next: held.element(INNER_NEXT).get() }) catch {
                 e => fail abandoned(mut vm, it.a, e)
             }
             if v != DONE { return v }
             held.element(INNER).set(EMPTY)
             held.element(INNER_NEXT).set(EMPTY)
         }
-        let v = step_by(mut vm, it.a, it.b)?
+        let v = step(mut vm, Iterate { iterator: it.a, next: it.b })?
         if v == DONE { return DONE }
         let mapped = asked(mut vm, it, held.element(MAPPER).get(), v)?
         let next = flattened(mut vm, mapped, false) catch {
@@ -271,7 +272,7 @@ fn chain_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     let items = list_of(it.a)
     loop {
         if it.b != UNDEFINED {
-            let v = step_by(mut vm, it.b, it.c)?
+            let v = step(mut vm, Iterate { iterator: it.b, next: it.c })?
             if v != DONE { return v }
             it.now().b = UNDEFINED
             it.now().c = UNDEFINED
@@ -293,12 +294,12 @@ fn chunk_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
     if it.a == UNDEFINED { return DONE }
-    var v = step_by(mut vm, it.a, it.b)?
+    var v = step(mut vm, Iterate { iterator: it.a, next: it.b })?
     if v == DONE { return DONE }
     let chunk = vm.array_new(0, max(min(it.index, FEW), 0) as u32)?
     vm.array_push(chunk, v)?
     for _ in 1..it.index {
-        v = step_by(mut vm, it.a, it.b)?
+        v = step(mut vm, Iterate { iterator: it.a, next: it.b })?
         if v == DONE {
             it.now().a = UNDEFINED
             break
@@ -314,7 +315,7 @@ fn window_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     if it.a == UNDEFINED { return DONE }
     let window = list_of(it.c)
     loop {
-        let v = step_by(mut vm, it.a, it.b)?
+        let v = step(mut vm, Iterate { iterator: it.a, next: it.b })?
         let n = window.extent().len
         if v == DONE {
             if it.sub != WINDOWED_PARTLY || n == 0 || n as i64 >= it.index { return DONE }
@@ -370,7 +371,7 @@ fn zip_step(mut vm: Vm, it: Gc<Cursor>) -> Value
         let iter = iters.element(2 *% i).get()
         var v = DONE
         if iter != EMPTY {
-            v = step_by(mut vm, iter, iters.element(2 *% i +% 1).get()) catch {
+            v = step(mut vm, Iterate { iterator: iter, next: iters.element(2 *% i +% 1).get() }) catch {
                 e => {
                     iters.element(2 *% i).set(EMPTY)
                     fail all_abandon(mut vm, iters, e)
@@ -416,7 +417,7 @@ fn zip_end(mut vm: Vm, iters: Gc<Object>, first: u32, n: u32)
     if !uneven {
         for i in 1..n {
             let (iter, next) = (iters.element(2 *% i).get(), iters.element(2 *% i +% 1).get())
-            let v = step_by(mut vm, iter, next, true) catch {
+            let v = step(mut vm, Iterate { iterator: iter, next: next }, true) catch {
                 e => {
                     iters.element(2 *% i).set(EMPTY)
                     fail all_abandon(mut vm, iters, e)
@@ -491,10 +492,15 @@ fn limit_of(mut vm: Vm, limit: Value) -> i64
     fails Thrown
 {
     let f = vm.to_number(limit)?
-    if !(f > -1.0) || f > SAFE_MOST && f - f == 0.0 {
-        fail range_error(mut vm, "% is out of range", limit)
-    }
-    if f > SAFE_MOST { FOREVER } else { f as i64 }
+    count_within(f) else { fail range_error(mut vm, "% is out of range", limit) }
+}
+
+fn count_within(f: f64) -> i64?
+    ensures result is Some(n) implies n >= 0
+{
+    if !(f > -1.0) || f > SAFE_MOST && f - f == 0.0 { return None }
+    if f > SAFE_MOST { return Some(FOREVER) }
+    Some(max(f as i64, 0))
 }
 
 fn with_limit<const SUB: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -508,11 +514,12 @@ fn with_limit<const SUB: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
 
 fn size_of(mut vm: Vm, size: Value) -> i64
     fails Thrown
+    ensures result >= 1
 {
     let f = size.as_number() else { 0.5 }
     if !fits(f) { fail type_error(mut vm, "% is not an integer", size) }
     if f < 1.0 || f > 4294967295.0 { fail range_error(mut vm, "% is out of range", size) }
-    f as i64
+    max(f as i64, 1)
 }
 
 fn chunks(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -584,7 +591,7 @@ fn walk_on(mut vm: Vm, of: Iterate, by: Callback, how: u8) -> Value
 {
     var i = 0i64
     loop {
-        let v = step(mut vm, of)?
+        let v = step_by(mut vm, of.iterator, of.next)?
         if v == DONE {
             return if how == SOME || how == EVERY { Value.bool(how == EVERY) } else { UNDEFINED }
         }
@@ -623,7 +630,7 @@ fn reduce_on(mut vm: Vm, of: Iterate, by: Callback, first: Value, from: i64) -> 
     var so_far = first
     var i = from
     loop {
-        let v = step(mut vm, of)?
+        let v = step_by(mut vm, of.iterator, of.next)?
         if v == DONE { return so_far }
         so_far = by.three(mut vm, so_far, v, Value.long(i)) catch {
             e => fail abandoned(mut vm, of.iterator, e)
@@ -956,4 +963,14 @@ fn tag_set(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     put_past(mut vm, this, vm.names.Symbol_toStringTag, arg(args, 0))?
+}
+
+test "limits are whole counts" {
+    expect count_within(-0.5) == Some(0)
+    expect count_within(-1.0) is None
+    expect count_within(2.9) == Some(2)
+    expect count_within(SAFE_MOST) == Some(9007199254740991)
+    expect count_within(SAFE_MOST + 1.0) is None
+    expect count_within(1.0 / 0.0) == Some(FOREVER)
+    expect count_within(0.0 / 0.0) is None
 }

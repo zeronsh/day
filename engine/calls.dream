@@ -783,3 +783,14 @@ pub fn closure_here(mut vm: Vm, r: Regs, n: u32) -> Gc<Function>
 }
 
 law calls_and_calls_with_a_receiver_are_neighbours { Op.CallThis as u8 == Op.Call as u8 + 1 }
+
+test "every place to return to holds its operation" {
+    expect exit_code(8).on(1).ins().op_byte() == Op.Exit as u8
+    expect exit_code(EXITS).ins().op_byte() == Op.Exit as u8
+    expect exit_code(32).on(1).ins().op_byte() == Op.Exit as u8
+    expect exit_code(JOB).ins().op_byte() == NEXT_JOB
+    expect exit_code(FAILS).ins().op_byte() == FAIL && exit_code(FAILS).ins().x() == 0
+    expect exit_code(HANDLES).on(1).ins().op_byte() == FAIL
+    expect exit_code(HANDLES).on(1).ins().x() != 0 && exit_code(HANDLES).result() == 0
+    expect JOB < ENTRIES_END && INLINE >= ENTRIES_END && HANDLES < RESUMED_END
+}

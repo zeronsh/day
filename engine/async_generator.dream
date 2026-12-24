@@ -2,6 +2,7 @@ use calls.{
     JOB, STEPPED, exit_code, frame_open, frame_run, op_call_native, op_unwind, place_of, stack_low
 }
 use cursor.outcome
+use elements.nothing
 use frame.{Pc, Regs}
 use gc.{alloc, barrier_cell}
 use generator.{
@@ -11,13 +12,15 @@ use generator.{
 use layout.{ASYNC_GENERATOR, Gc, Generator, INTERNAL, Link, Promise, Request, Thrown}
 use native.arg
 use promise.{
+    FULFILLED, PENDING, REJECTED,
     await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve, promise_tell,
     promise_settle
 }
 use step.{go, jump, op, sync}
+use realm.realm_open
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 
 pub enum Turn {
     Leave
@@ -235,4 +238,45 @@ pub fn op_async_gen_call() {
     let r = f
     let (pc, k) = (vm.pc, Regs { at: r.link(1).bits })
     go! {}
+}
+
+fn requests_kept(mut vm: Vm, seed: u64)
+    fails Thrown
+{
+    realm_open(mut vm)?
+    var at = seed
+    vm.heap.stress = (seed % 3) as u32
+    let g = alloc(mut vm, 64, ASYNC_GENERATOR)?.to<Generator>()
+    g.now().object.bf = nothing()
+    g.now().state = RUNNING
+    let promises = vm.array_new(0)?
+    var (added, told) = (0, 0)
+    for _ in 0..60 {
+        at = at *% 6364136223846793005 +% 1442695040888963407
+        let kind = (at >> 40) % 5
+        if kind < 3 {
+            let p = request_add(mut vm, g, kind as u8, Value.int(added))?
+            vm.array_push(promises, p.value())?
+            added += 1
+        } else if told < added {
+            let Some(q) = first_of(g) else { panic("a request got lost") }
+            expect q.value == Value.int(told)
+            complete(mut vm, g, Value.int(told), false, kind == 4)?
+            let p: Gc<Promise> = Gc.at(promises.element(told as u32).get().bits)
+            expect p.state == (if kind == 4 { REJECTED } else { FULFILLED })
+            told += 1
+        } else {
+            expect first_of(g) is None && g.owner.is_none()
+        }
+        if told < added {
+            let next: Gc<Promise> = Gc.at(promises.element(told as u32).get().bits)
+            expect next.state == PENDING
+        }
+    }
+}
+
+test "requests are answered in the order they came"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    expect try requests_kept(mut vm, seed) is Ok(_)
+    vm.close()
 }

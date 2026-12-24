@@ -4,7 +4,7 @@ use elements.nothing
 use frame.Slot
 use gc.{alloc, alloc_headed, barrier, barrier_cell}
 use iterate.is_quick
-use jobs.{What, job_push, rejection_take, rejection_track}
+use jobs.{What, job_push, job_take, rejection_take, rejection_track}
 use key.Key
 use layout.{
     Accessor, Capability, Cell, Gc, INTERNAL, Link, NativeClosure, Object, PROMISE, PROTO_CACHED,
@@ -13,11 +13,12 @@ use layout.{
 use native.{arg, held, native_closure}
 use property.{cache_epoch, get_known, known_slot, undefined_slot}
 use quick
+use realm.realm_open
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 
 pub const PENDING: u8 = 0
 pub const FULFILLED: u8 = 1
@@ -474,4 +475,50 @@ pub fn then_invoke(mut vm: Vm, v: Value, first: Value, second: Value, count: usi
     let then = vm.get(v, key)?
     let both = [first, second]
     call(mut vm, then, v, both[..min(count, 2)])?
+}
+
+struct Order { seed: u64 }
+
+impl Order {
+    fn pick(mut self, n: u64) -> u64 {
+        self.seed = self.seed *% 6364136223846793005 +% 1442695040888963407
+        (self.seed >> 33) % max(n, 1)
+    }
+}
+
+fn told_in_order(mut vm: Vm, seed: u64)
+    fails Thrown
+{
+    realm_open(mut vm)?
+    var order = Order { seed }
+    vm.heap.stress = if order.pick(2) == 0 { 3 } else { 0 }
+    let p = promise_new(mut vm)?
+    let (early, late) = (order.pick(20) as i32, order.pick(20) as i32)
+    let rejected = order.pick(2) == 0
+    let told = Value.int(order.pick(1000) as i32)
+    for n in 0..early {
+        let r = reaction_new(mut vm, pass_on, Link.none(), Value.int(n), UNDEFINED)?
+        promise_react(mut vm, p, r.cell())?
+        expect p.state == PENDING && job_take(mut vm) is None
+    }
+    promise_settle(mut vm, p, told, rejected)?
+    expect p.state == (if rejected { REJECTED } else { FULFILLED }) && p.value == told
+    for n in early..early + late {
+        let r = reaction_new(mut vm, pass_on, Link.none(), Value.int(n), UNDEFINED)?
+        promise_react(mut vm, p, r.cell())?
+    }
+    for n in 0..early + late {
+        let Some(job) = job_take(mut vm) else { panic("a reaction got lost") }
+        let r: Gc<Reaction> = job.cell().to()
+        expect r.first == Value.int(n) && r.next.is_none() && job.arg == told
+        expect (job.what() == Rejected) == rejected
+    }
+    expect job_take(mut vm) is None
+    if early > 0 { expect rejection_next(mut vm) is None }
+}
+
+test "reactions are told in the order they were added"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    expect try told_in_order(mut vm, seed) is Ok(_)
+    vm.close()
 }
