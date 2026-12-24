@@ -2,7 +2,7 @@ use atom.atom_chars
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
 }
-use gc.{alloc, alloc_leaf, barrier}
+use gc.{alloc, alloc_leaf, barrier, keep_alive}
 use join.{JOIN_MOST, put_before}
 use layout.{
     Cell, Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text,
@@ -412,6 +412,7 @@ test "texts put together and cut apart hold their units"(steps: [(u8, u8, u16)])
         let s = text_of_bytes(mut vm, c.bytes()) catch { _ => panic("no memory") }
         let units: Vec<u16> = c.chars().map(|x| x as u32 as u16).collect()
         expect plain(mut vm, s) == units
+        keep_alive(mut vm, s.cell())
         kept.push((s, move units))
     }
     for (i, j, cut) in steps {
@@ -423,11 +424,13 @@ test "texts put together and cut apart hold their units"(steps: [(u8, u8, u16)])
             let s = slice(mut vm, kept[a].0, from, to) catch { _ => panic("no memory") }
             let units = kept[a].1[from..to].to_vec()
             expect plain(mut vm, s) == units
+            keep_alive(mut vm, s.cell())
             kept.push((s, move units))
         } else if kept[a].1.len + kept[b].1.len < 5000 {
             let s = concat(mut vm, kept[a].0, kept[b].0) catch { _ => panic("no memory") }
             let units = kept[a].1.concat(kept[b].1)
             if cut % 4 == 1 { expect plain(mut vm, s) == units }
+            keep_alive(mut vm, s.cell())
             kept.push((s, move units))
         }
     }
