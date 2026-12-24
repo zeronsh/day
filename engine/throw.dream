@@ -4,7 +4,7 @@ use string.{concat, text_of_bytes}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-fn told(mut vm: Vm, message: str, about: Value) -> Gc<Text>
+fn told(mut vm: Vm, message: str, about: Value, other: Value) -> Gc<Text>
     fails Thrown
 {
     let bytes = message.bytes()
@@ -13,7 +13,7 @@ fn told(mut vm: Vm, message: str, about: Value) -> Gc<Text>
     }
     let before = text_of_bytes(mut vm, bytes[0..at])?
     let named = concat(mut vm, before, shown(mut vm, about)?)?
-    let after = text_of_bytes(mut vm, bytes[at + 1..])?
+    let after = told(mut vm, message[at + 1..], other, EMPTY)?
     concat(mut vm, named, after)?
 }
 
@@ -27,17 +27,17 @@ fn shown(mut vm: Vm, v: Value) -> Gc<Text>
 
 @cold
 @noinline
-pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: Value = EMPTY) -> Thrown {
+pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
     vm.exception = UNDEFINED
-    let made = raised(mut vm, proto, message, about) catch { _ => return Thrown {} }
+    let made = raised(mut vm, proto, message, about, other) catch { _ => return Thrown {} }
     vm.exception = made
     Thrown {}
 }
 
-fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: Value) -> Value
+fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: Value, other: Value) -> Value
     fails Thrown
 {
-    let text = told(mut vm, message, about)?
+    let text = told(mut vm, message, about, other)?
     if proto.is_none() { return text.value() }
     let o = vm.object_of_kind(ERROR, 16, proto)?
     let key = vm.names.message
@@ -45,22 +45,22 @@ fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: Value) -> Value
     o.value()
 }
 
-pub fn type_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+pub fn type_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
     let proto = vm.protos.type_error
-    raise(mut vm, proto, message, about)
+    raise(mut vm, proto, message, about, other)
 }
 
-pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
     let proto = vm.protos.range_error
-    raise(mut vm, proto, message, about)
+    raise(mut vm, proto, message, about, other)
 }
 
-pub fn syntax_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+pub fn syntax_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
     let proto = vm.protos.syntax_error
-    raise(mut vm, proto, message, about)
+    raise(mut vm, proto, message, about, other)
 }
 
-pub fn reference_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
+pub fn reference_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
     let proto = vm.protos.reference_error
-    raise(mut vm, proto, message, about)
+    raise(mut vm, proto, message, about, other)
 }
