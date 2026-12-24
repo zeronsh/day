@@ -6,7 +6,7 @@ use bytecode.{Ins, Op}
 use convert.f64_to_int32
 use element.{
     F16, F32, F64, FLOAT16, FLOAT32, FLOAT64, I16, I32, I8, INT16, INT32, INT8, U16, U32, U8, U8C,
-    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_as, load_number, low_bits,
+    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_as, number_at, low_bits,
     number_in, shift_of, store_as, store_whole
 }
 use frame.{Pc, Regs}
@@ -128,7 +128,7 @@ pub fn op_get_elem_typed() {
     if !fixed && i.bits & MIXED == 0 {
         pc.back(1).put(0, i.bits & ~0xff | GETS[elem as usize] as u64)
     }
-    r.set(i.a(), load_number(view.data +% (n << (view.shift % 4) as u32), elem))
+    r.set(i.a(), number_at(view.data +% (n << (view.shift % 4) as u32), elem, t))
     go! {}
 }
 
@@ -176,7 +176,7 @@ pub fn op_iterate_typed() {
     r.set(i.a(), if it.sub == ARRAY_KEYS {
         Value { bits: t | at }
     } else {
-        load_number(view.data +% (at << (view.shift % 4) as u32), elem)
+        number_at(view.data +% (at << (view.shift % 4) as u32), elem, t)
     })
     if i.bits & 0xff00 != 0 { go! {} }
     let pc = pc.jump(i.far_c())

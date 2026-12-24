@@ -1,3 +1,14 @@
+use value.TAG_INT
+use typed_loops.typed_kept
+use layout.TYPED_ARRAY
+use buffer.TRACKING
+use buffer.SLOWLY
+use buffer.typed_new
+use builtin_typed.makes_standard
+use builtin_typed.typed_write
+use element.store_number
+use element.number_at
+use layout.TypedArray
 use bytecode.{Ins, Op}
 use calls.{arguments_fill, op_call_native, op_unwind, stack_low}
 use frame.{Pc, Regs, table_of}
@@ -6,7 +17,7 @@ use layout.{
     ARRAY, CLASS_CTOR, Cell, FUNCTION, Function, GC_BLACK, Gc, NATIVE_FUNCTION, NativeFunction,
     Object, SLOW_ELEMENTS, Thrown
 }
-use quick.{ARRAY_FOR_EACH, ARRAY_REDUCE}
+use quick.{TYPED_FOR_EACH, ARRAY_FOR_EACH, ARRAY_REDUCE}
 use std.cpu.{likely, unlikely}
 use step.{Handler, go, jump, op}
 use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
@@ -21,6 +32,9 @@ const EVERY: usize = 4
 const FIND: usize = 5
 const FIND_INDEX: usize = 6
 const REDUCE: usize = 7
+const TYPED_MAP: usize = 8
+const TYPED_FILTER: usize = 9
+const HOWS: usize = 10
 
 const RESULT: u16 = 0
 const OUT: u16 = 1
@@ -49,7 +63,7 @@ fn hand_over(s: Regs, how: usize, at: Value, item: Value) {
         s.set(FRAME + 4, s.get(LIST))
         return
     }
-    if how == FILTER || how == FIND { s.set(ITEM, item) }
+    if how == FILTER || how == FIND || how == TYPED_FILTER { s.set(ITEM, item) }
     s.set(FRAME, s.get(THIS))
     s.set(FRAME + 1, item)
     s.set(FRAME + 2, at)
@@ -184,6 +198,7 @@ fn sought(mut vm: Vm, s: Regs, how: usize) -> bool
 @noinline
 fn op_loop_seek() {
     let s = Regs { at: pc.at }
+    if Gc<Object>.at(s.get(LIST).bits).kind() == TYPED_ARRAY { jump! { op_loop_typed } }
     loop_sync(mut vm, s, r)
     let acc = 0.0
     match try sought(mut vm, s, i.x() as usize) {
@@ -195,6 +210,156 @@ fn op_loop_seek() {
         Ok(false) => jump! { op_loop_finish }
         Err(_) => jump! { op_unwind }
     }
+}
+
+@op
+@noinline
+fn op_loop_typed() {
+    let s = Regs { at: pc.at }
+    let view: Gc<TypedArray> = Gc.at(s.get(LIST).bits)
+    let at = Value { bits: s.get(INDEX).bits +% 1 }
+    if at == s.get(LENGTH) {
+        if i.x() as usize == TYPED_FILTER { jump! { op_typed_filtered } }
+        s.set(RESULT, s.get(OUT))
+        jump! { op_loop_finish }
+    }
+    hand_over(s, i.x() as usize, at, typed_item(view, at.bits as u32, t))
+    let r = s.above(FRAME as u64)
+    let code = Gc<Function>.at(r.link(4).bits).code
+    s.set(CODE, Value { bits: code.k.at })
+    if unlikely(code.nparams as u64 > wanted(i.x() as usize)) { jump! { op_loop_enter } }
+    let (pc, k) = (code.start, code.k)
+    go! {}
+}
+
+@inline
+fn typed_item(view: Gc<TypedArray>, at: u32, t: u64) -> Value {
+    if at >= view.len { return UNDEFINED }
+    number_at(view.data +% ((at as u64) << (view.shift % 4) as u32), view.elem, t)
+}
+
+@op
+@noinline
+fn op_typed_mapped() {
+    let s = Regs { at: pc.at }
+    let to: Gc<TypedArray> = Gc.at(s.get(OUT).bits)
+    let (v, at) = (s.get(0), s.get(INDEX).bits as u32)
+    if likely(v.bits & t != 0 && at < to.len) {
+        let place = to.data +% ((at as u64) << (to.shift % 4) as u32)
+        store_number(place, to.elem, v)
+        jump! { op_loop_typed }
+    }
+    loop_sync(mut vm, s, r)
+    let acc = 0.0
+    if try typed_write(mut vm, to, at as i64, v) is Err(_) { jump! { op_unwind } }
+    jump! { op_loop_typed }
+}
+
+@op
+@noinline
+fn op_typed_sifted() {
+    let s = Regs { at: pc.at }
+    let (v, out) = (s.get(0), Gc<Object>.at(s.get(OUT).bits))
+    if if v == TRUE || v == FALSE { v == TRUE } else { v.truthy() } {
+        let extent = out.extent()
+        let n = extent.len
+        if likely(n < extent.cap && out.cell.gc & GC_BLACK == 0) {
+            out.element(n).set(s.get(ITEM))
+            extent.now().len = n + 1
+        } else {
+            loop_sync(mut vm, s, r)
+            let acc = 0.0
+            if try vm.array_push(out, s.get(ITEM)) is Err(_) { jump! { op_unwind } }
+            jump! { op_loop_typed }
+        }
+    }
+    jump! { op_loop_typed }
+}
+
+@op
+@noinline
+fn op_typed_filtered() {
+    let s = Regs { at: pc.at }
+    loop_sync(mut vm, s, r)
+    let acc = 0.0
+    match try typed_kept(mut vm, Gc.at(s.get(LIST).bits), Gc.at(s.get(OUT).bits)) {
+        Ok(v) => {
+            s.set(RESULT, v)
+            jump! { op_loop_finish }
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+fn typed_out(mut vm: Vm, view: Gc<TypedArray>, how: usize) -> Value?
+    fails Thrown
+{
+    Some(match how {
+        MAP => {
+            if !makes_standard(mut vm, view)? { return None }
+            typed_new(mut vm, view.elem, view.count())?.value()
+        }
+        FILTER => vm.array_new(0)?.value()
+        SOME => FALSE
+        EVERY => TRUE
+        FIND_INDEX => Value.int(-1)
+        _ => UNDEFINED
+    })
+}
+
+fn begun_typed(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
+    fails Thrown
+{
+    let f = r.above(i.b() as u64 + 4)
+    let argc = i.c() as u64
+    let Some(view) = f.get(0).of_kind<TypedArray>(TYPED_ARRAY) else { return false }
+    let len = view.count()
+    if argc == 0 || view.reads == SLOWLY || view.is(TRACKING) || len == 0 || len > LONGEST {
+        return false
+    }
+    let Some(callee) = f.get(1).of_kind<Object>(FUNCTION) else { return false }
+    if callee.has(CLASS_CTOR) || stack_low(vm, top.above(HEAD + FRAME as u64)) { return false }
+    let Some(out) = typed_out(mut vm, view, how)? else { return false }
+    var (at, first) = (0u32, out)
+    if how == REDUCE {
+        if argc > 1 {
+            first = f.get(2)
+        } else {
+            if len == 1 { return false }
+            first = typed_item(view, 0, TAG_INT)
+            at = 1
+        }
+    }
+    let s = top.above(HEAD)
+    s.set(OUT, first)
+    s.set(LENGTH, Value.int(len as i32))
+    let how = match how {
+        MAP => TYPED_MAP
+        FILTER => TYPED_FILTER
+        _ => how
+    }
+    let item = typed_item(view, at, TAG_INT)
+    laid_out(i, pc, r, s, how, Value.int(at as i32), item)
+    true
+}
+
+fn laid_out(i: Ins, pc: Pc, r: Regs, s: Regs, how: usize, at: Value, item: Value) {
+    let f = r.above(i.b() as u64 + 4)
+    s.set(LIST, f.get(0))
+    s.set(THIS, if i.c() > 1 { f.get(2) } else { UNDEFINED })
+    s.set(ITEM, EMPTY)
+    s.set(RESULT, UNDEFINED)
+    let to = ((s.at -% r.at) / 8) as u16
+    let below = Ins.of(Op.Call, to, to +% CALLEE, wanted(how) as u16)
+    s.set_link(3, Value { bits: below.bits })
+    s.set_link(2, Value { bits: pc.at })
+    s.set_link(1, Value { bits: Ins.of(Op.LoopStep, to, 0, 0, how as u8).bits })
+    let frame = s.above(FRAME as u64)
+    frame.set_link(4, f.get(1))
+    frame.set_link(3, Value { bits: s.below(2).at })
+    frame.set_link(2, Value { bits: r.at })
+    frame.set_link(1, Value { bits: Gc<Function>.at(f.get(1).bits).code.k.at })
+    hand_over(s, how, at, item)
 }
 
 fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
@@ -229,22 +394,8 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
         FIND_INDEX => Value.int(-1)
         _ => first
     })
-    s.set(LIST, list)
     s.set(LENGTH, Value.int(o.count() as i32))
-    s.set(THIS, if argc > 1 { f.get(2) } else { UNDEFINED })
-    s.set(ITEM, EMPTY)
-    s.set(RESULT, UNDEFINED)
-    let to = ((s.at -% r.at) / 8) as u16
-    let below = Ins.of(Op.Call, to, to +% CALLEE, wanted(how) as u16)
-    s.set_link(3, Value { bits: below.bits })
-    s.set_link(2, Value { bits: pc.at })
-    s.set_link(1, Value { bits: Ins.of(Op.LoopStep, to, 0, 0, how as u8).bits })
-    let frame = s.above(FRAME as u64)
-    frame.set_link(4, f.get(1))
-    frame.set_link(3, Value { bits: s.below(2).at })
-    frame.set_link(2, Value { bits: r.at })
-    frame.set_link(1, Value { bits: callee.to<Function>().code.k.at })
-    hand_over(s, how, Value.int(at as i32), item)
+    laid_out(i, pc, r, s, how, Value.int(at as i32), item)
     true
 }
 
@@ -258,7 +409,12 @@ pub fn op_loop_start() {
     vm.top = f.above(1 + i.c() as u64).at
     let top = r.above(k.link(1).bits / 8)
     let acc = 0.0
-    match try begun(mut vm, i, pc, r, top, quick as usize -% ARRAY_FOR_EACH as usize) {
+    let begins = if quick >= TYPED_FOR_EACH as u16 {
+        try begun_typed(mut vm, i, pc, r, top, quick as usize -% TYPED_FOR_EACH as usize)
+    } else {
+        try begun(mut vm, i, pc, r, top, quick as usize -% ARRAY_FOR_EACH as usize)
+    }
+    match begins {
         Ok(true) => {
             let r = top.above(HEAD + FRAME as u64)
             jump! { op_loop_enter }
@@ -268,7 +424,7 @@ pub fn op_loop_start() {
     }
 }
 
-const STEPS: [Handler; 8] = [
+const STEPS: [Handler; HOWS] = [
     Handler { run: loop_step<EACH> },
     Handler { run: loop_step<MAP> },
     Handler { run: loop_step<FILTER> },
@@ -276,7 +432,9 @@ const STEPS: [Handler; 8] = [
     Handler { run: loop_step<EVERY> },
     Handler { run: loop_step<FIND> },
     Handler { run: loop_step<FIND_INDEX> },
-    Handler { run: loop_step<REDUCE> }
+    Handler { run: loop_step<REDUCE> },
+    Handler { run: op_typed_mapped },
+    Handler { run: op_typed_sifted }
 ]
 
 @op

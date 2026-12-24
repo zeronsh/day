@@ -62,7 +62,12 @@ fn walk(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
     by.close(mut vm)
     let v = out?
     if how != FILTER { return v }
-    let kept: Gc<Object> = Gc.at(v.bits)
+    typed_kept(mut vm, view, Gc.at(v.bits))?
+}
+
+pub fn typed_kept(mut vm: Vm, view: Gc<TypedArray>, kept: Gc<Object>) -> Value
+    fails Thrown
+{
     let to = species_long(mut vm, view, kept.count())?
     store_values(mut vm, to, kept)?
     to.value()

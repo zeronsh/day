@@ -1,3 +1,5 @@
+use species_of.is_itself
+use property.known_slot
 use array_join.array_to_string
 use array_sort.{scratch_words, sort_values}
 use buffer.{
@@ -52,26 +54,26 @@ pub const TYPED_ARRAY: [Member; 37] = [
     method("at", 1, typed_at),
     method("copyWithin", 2, typed_copy_within),
     method("entries", 0, typed_entries),
-    method("every", 1, typed_every),
+    method("every", 1, typed_every, quick.TYPED_FOR_EACH + 4),
     method("fill", 1, typed_fill),
-    method("filter", 1, typed_filter),
-    method("find", 1, typed_find),
-    method("findIndex", 1, typed_find_index),
+    method("filter", 1, typed_filter, quick.TYPED_FOR_EACH + 2),
+    method("find", 1, typed_find, quick.TYPED_FOR_EACH + 5),
+    method("findIndex", 1, typed_find_index, quick.TYPED_FOR_EACH + 6),
     method("findLast", 1, typed_find_last),
     method("findLastIndex", 1, typed_find_last_index),
-    method("forEach", 1, typed_for_each),
+    method("forEach", 1, typed_for_each, quick.TYPED_FOR_EACH + 0),
     method("includes", 1, typed_includes),
     method("indexOf", 1, typed_index_of),
     method("join", 1, typed_join),
     method("keys", 0, typed_keys),
     method("lastIndexOf", 1, typed_last_index_of),
-    method("map", 1, typed_map),
-    method("reduce", 1, typed_reduce),
+    method("map", 1, typed_map, quick.TYPED_FOR_EACH + 1),
+    method("reduce", 1, typed_reduce, quick.TYPED_FOR_EACH + 7),
     method("reduceRight", 1, typed_reduce_right),
     method("reverse", 0, typed_reverse),
     method("set", 1, typed_set),
     method("slice", 2, typed_slice),
-    method("some", 1, typed_some),
+    method("some", 1, typed_some, quick.TYPED_FOR_EACH + 3),
     method("sort", 1, typed_sort),
     method("subarray", 2, typed_subarray),
     method("toLocaleString", 0, typed_to_locale_string),
@@ -380,6 +382,14 @@ pub fn made_long(mut vm: Vm, ctor: Value, n: i64) -> Gc<TypedArray>
         fail type_error(mut vm, "Constructor returned a too small typed array")
     }
     to
+}
+
+pub fn makes_standard(mut vm: Vm, view: Gc<TypedArray>) -> bool
+    fails Thrown
+{
+    let name = vm.names.constructor
+    let Some(slot) = known_slot(mut vm, Value { bits: view.bits }, name)? else { return false }
+    slot.get().bits == standard_of(vm, view.elem).bits && is_itself(mut vm, slot.get())?
 }
 
 fn typed_species(mut vm: Vm, view: Gc<TypedArray>) -> Value
