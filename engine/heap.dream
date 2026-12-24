@@ -1,11 +1,9 @@
-use platform.pages_claim
-use raw.here
-use platform.clock_nanos
 use raw.{load_beside, place_of, room, store_beside}
 use gc.{Cycle, Pace, Stats, Swept}
 use layout.{Cell, Gc, Object}
 use platform.{
-    memory_clear, on_windows, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap
+    memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit, pages_placed,
+    pages_reserve, pages_unmap
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
@@ -26,15 +24,13 @@ pub const PURGE: u8 = 2
 pub const SWEEP: u8 = 3
 
 pub const RESERVE: usize = 0x8_0000_0000
-pub const RESERVE_LEAST: usize = 0x400_0000
+pub const RESERVE_LEAST: usize = 0x200_0000
+pub const RESERVE_STEP: usize = 0x10_0000
 const LOWEST: u64 = 0x1_0000_0000
 const TABLES_PER_BLOCK: usize = 544
 const NEAR_BLOCKS: usize = 32
 const COMMIT_BLOCKS: u32 = 64
 const FIRST_BLOCKS: u32 = 4096
-const SPACE: usize = 0x2000_0000_0000
-const SLOT: usize = 0x10_0000_0000
-const SLOTS: u64 = 1024
 const CHUNK_GRANULES: u64 = 1024
 pub const CARD_BYTES: u64 = 512
 const POISON: u64 = 0x0000_dead_dead_dea0
@@ -190,20 +186,10 @@ fn room_above(bytes: usize) -> usize {
     next
 }
 
-fn heap_place(reserve: usize) -> usize {
-    if reserve != RESERVE { return 0 }
-    var seed = clock_nanos() ^ here() as u64 >> 4
-    for _ in 0..4 {
-        seed = seed *% 0x9e37_79b9_7f4a_7c15 +% 1
-        let at = SPACE + (seed >> 48) as usize % SLOTS as usize * SLOT
-        if pages_claim(at, FIRST_BLOCKS as usize * BLOCK as usize) { return at }
-    }
-    0
-}
-
 @cold
 pub fn heap_new(reserve: usize) -> Heap? {
-    let slot = heap_place(reserve)
+    let first = min(FIRST_BLOCKS as usize, reserve / BLOCK as usize / 4)
+    let slot = pages_placed(first * BLOCK as usize)
     let at = if slot != 0 { slot } else { room_above(reserve + far_bytes(reserve)) }
     if at == 0 { return None }
     if on_windows() && !pages_commit(at, COMMIT_BLOCKS as usize * BLOCK as usize) {
@@ -221,7 +207,7 @@ pub fn heap_new(reserve: usize) -> Heap? {
         count: 1,
         most,
         committed: if slot != 0 {
-            FIRST_BLOCKS
+            first as u32
         } else if on_windows() {
             COMMIT_BLOCKS
         } else {
@@ -280,7 +266,10 @@ impl Heap {
         let base = self.base as usize
         if !self.placed { return pages_unmap(base, self.reserved) }
         pages_unmap(base, self.committed as usize * BLOCK as usize)
-        if self.tables.held > NEAR_BLOCKS { pages_unmap(base + RESERVE, far_bytes(RESERVE)) }
+        if self.tables.held > NEAR_BLOCKS { {
+            let far = base + self.most as usize * BLOCK as usize
+            pages_unmap(far, self.tables.held * TABLES_PER_BLOCK)
+        } }
     }
     fn claim(self, at: usize, bytes: usize) -> bool {
         if self.placed { pages_claim(at, bytes) } else { pages_commit(at, bytes) }
@@ -444,9 +433,12 @@ impl Heap {
     }
     fn commit(mut self, to: u32) -> bool {
         if likely(to < self.committed) { return true }
-        let goal = min(self.most, max(to + 1, self.committed +| min(self.committed, 2048)))
+        let far = min(self.most, max(to + 1, self.committed +| min(self.committed, 2048)))
+        self.commit_to(far) || self.commit_to(min(self.most, to + 1))
+    }
+    fn commit_to(mut self, goal: u32) -> bool {
         let from = self.block_at(self.committed) as usize
-        if !self.claim(from, (goal - self.committed) as usize * BLOCK as usize) { return false }
+        if !self.claim(from, (goal -| self.committed) as usize * BLOCK as usize) { return false }
         self.committed = goal
         true
     }

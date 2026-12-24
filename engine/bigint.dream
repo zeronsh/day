@@ -105,7 +105,19 @@ pub fn bigint_small(mut vm: Vm, x: u64, minus: bool) -> Value
 fn work_open(mut vm: Vm) -> Mark
     fails Thrown
 {
-    scratch_open(mut vm)?
+    scratch_open(mut vm, 0)?
+}
+
+fn work_held(mut vm: Vm, t: Mark, words: usize) -> Mark
+    fails Thrown
+    ensures result.room() / 8 >= words
+{
+    if words <= t.room() / 8 { return t }
+    if words <= PLACE / 8 {
+        let wide = vm.scratch.widen(t, words * 8)
+        if words <= wide.room() / 8 { return wide }
+    }
+    fail too_large(mut vm)
 }
 
 @noinline
@@ -251,8 +263,17 @@ fn product(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
     } else {
         multiply_scratch(max(x.limbs.len, y.limbs.len), min(x.limbs.len, y.limbs.len))
     }
-    if need > PLACE / 8 { fail too_large(mut vm) }
-    let t = if need == 0 { Mark.none() } else { work_open(mut vm)? }
+    let t = if need == 0 {
+        Mark.none()
+    } else {
+        let t = work_open(mut vm)?
+        try work_held(mut vm, t, need) catch {
+            e => {
+                work_close(mut vm, 0)
+                fail e
+            }
+        }
+    }
     let done = if is_square {
         try big_square(mut r.space(n), x.limbs, mut t.words(0, need), vm.halt())
     } else {
@@ -278,7 +299,7 @@ fn quotient(mut vm: Vm, t: Mark, a: Gc<BigInt>, b: Gc<BigInt>, rest: bool) -> Va
     let (n, m) = (x.limbs.len, y.limbs.len)
     if m < 2 || n < m || n > PLACE / 64 { fail too_large(mut vm) }
     let need = divide_scratch(n, m)
-    if need + n + 1 > PLACE / 8 { fail too_large(mut vm) }
+    let t = work_held(mut vm, t, need + n + 1)?
     let done = try big_div_mod(
         mut t.words(m, n + 1 - m),
         mut t.words(0, m),
@@ -291,7 +312,7 @@ fn quotient(mut vm: Vm, t: Mark, a: Gc<BigInt>, b: Gc<BigInt>, rest: bool) -> Va
     )
     let Ok((whole, left)) = done else { fail halted(mut vm) }
     let (from, s) = if rest { (0, left) } else { (m, whole) }
-    if from + s.len > PLACE / 8 { fail too_large(mut vm) }
+    if from + s.len > t.room() / 8 { fail too_large(mut vm) }
     limbs_kept(mut vm, t.words(from, s.len), s)?
 }
 
@@ -487,9 +508,9 @@ fn big_text(mut vm: Vm, t: Mark, a: Parts, by: u64) -> Gc<Text>
     let (powers, work) = (limbs_text_powers(n), limbs_text_scratch(n))
     let digits = width / 8 + 1
     let need = digits + powers + n + work
-    if need > PLACE / 8 { fail too_large(mut vm) }
+    let t = work_held(mut vm, t, need)?
     let done = try limbs_to_digits(
-        mut t.place()[1..width + 1],
+        mut t.space(1, width + 1),
         a.limbs,
         by,
         mut t.words(digits, powers),
@@ -498,8 +519,8 @@ fn big_text(mut vm: Vm, t: Mark, a: Parts, by: u64) -> Gc<Text>
     )
     let Ok(from) = done else { fail halted(mut vm) }
     let sign = a.minus as usize
-    t.place()[from] = b'-'
-    text_of(mut vm, Narrow(t.place()[from + 1 - sign..width + 1]))?
+    t.space(from, from + 1).fill(b'-')
+    text_of(mut vm, Narrow(t.bytes(from + 1 - sign, width + 1)))?
 }
 
 fn bits_text(mut vm: Vm, a: Parts, log: u32) -> Gc<Text>
@@ -592,7 +613,7 @@ fn bigint_parse(mut vm: Vm, t: Mark, text: [u8]) -> Value?
     let n = digits.len / 19 + 2
     let (powers, work) = (limbs_text_powers(n), limbs_text_scratch(n))
     let need = n + powers + work
-    if need > PLACE / 8 { fail too_large(mut vm) }
+    let t = work_held(mut vm, t, need)?
     let done = try limbs_from_digits(
         mut t.words(0, n),
         digits,

@@ -123,7 +123,7 @@ fn told_thrown(mut vm: Vm, phase: [u8]) -> bool {
 fn file_run(mut vm: Vm, path: [u8], before: [u8], may_be_crowd: bool) -> bool {
     let mark = vm.scratch.open_surely()
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let old = vm.sink_surely()
     defer vm.sink_close(old)
     let Some(text) = file_read(path) else {
@@ -224,7 +224,7 @@ fn seconds_of(line: [u8]) -> usize {
 pub fn test262_serve(paths: [str]) {
     var vm = preload(paths) else { leave(1); return }
     let mark = vm.scratch.open_surely()
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     var line: Vec<u8> = []
     vm.sink_surely()
     var chunk = [0u8; CHUNK]

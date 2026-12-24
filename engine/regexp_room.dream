@@ -1,5 +1,7 @@
 use chars.Chars
-use platform.{memory_renew, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap}
+use platform.{
+    addresses, memory_renew, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap
+}
 use regexp_match.State
 use space.Row
 use raw.{bytes_of_units, held_at, items_at, room_at}
@@ -7,12 +9,13 @@ use raw.{bytes_of_units, held_at, items_at, room_at}
 const HEAD: usize = 12
 const KEPT: usize = 512 << 10
 const MOST: usize = 32 << 20
-const MEMO: usize = 16 << 20
+const SHARE: usize = 48
 const MEMO_KEPT: usize = 8 << 10
 
 pub struct Room {
     at: usize = 0
-    invariant at % 8 == 0
+    far: usize = 0
+    invariant at % 8 == 0 && far <= MOST
 }
 
 impl Room {
@@ -20,13 +23,21 @@ impl Room {
     @noinline
     pub fn open(mut self) -> bool {
         if self.at != 0 { return true }
-        let at = pages_reserve((MOST + MEMO) * 8)
+        let share = addresses() / SHARE
+        var far = MOST
+        while far > share && far / 2 >= KEPT
+            invariant far >= KEPT && far <= MOST
+            decreases far
+        {
+            far /= 2
+        }
+        let at = pages_reserve(far * 12)
         if at == 0 || at % 8 != 0 { return false }
         if !pages_commit(at, KEPT * 8) {
-            pages_unmap(at, (MOST + MEMO) * 8)
+            pages_unmap(at, far * 12)
             return false
         }
-        self.at = at
+        self = Room { at, far }
         self.resize(KEPT)
         self.hold(MOST * 8)
         true
@@ -37,7 +48,7 @@ impl Room {
     fn most(self) -> usize { Row<usize>.over(self.at, 2).get(1) }
     @noinline
     pub fn hold(self, bytes: usize) {
-        if self.at != 0 { Row<usize>.over(self.at, 2).put(1, (bytes / 8).clamp(KEPT, MOST)) }
+        if self.at != 0 { Row<usize>.over(self.at, 2).put(1, (bytes / 8).clamp(KEPT, max(self.far, KEPT))) }
     }
     @inline
     pub fn is_open(self) -> bool { self.at != 0 }
@@ -84,8 +95,8 @@ impl Room {
         self.resize(KEPT)
     }
     pub fn memo(self, words: usize) -> Row<u64>? {
-        let at = self.at + MOST * 8
-        if self.at == 0 || words > min(self.most(), MEMO) || !pages_commit(at, words * 8) {
+        let at = self.at + self.far * 8
+        if self.at == 0 || words > min(self.most(), self.far / 2) || !pages_commit(at, words * 8) {
             return None
         }
         memory_renew(at, words * 8)
@@ -100,7 +111,7 @@ impl Room {
         pages_clear(self.at + page, KEPT * 8 / page * page - page)
     }
     pub fn close(mut self) {
-        if self.at != 0 { pages_unmap(self.at, (MOST + MEMO) * 8) }
+        if self.at != 0 { pages_unmap(self.at, self.far * 12) }
         self = Room {}
     }
 }

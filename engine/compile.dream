@@ -138,9 +138,9 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
     work_claim(mut vm, source, 0, source.bytes)?
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, source.bytes as usize)?
     defer vm.scratch.close(source.bytes > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let stack = room(vm)
     let made = made_of(mut vm, source, Options { ..options, stack }) catch {
         e => fail refused(mut vm, source, e)
@@ -173,9 +173,9 @@ impl Words {
 fn compile_again(mut vm: Vm, c: Gc<Code>)
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, (c.to -| c.from) as usize)?
     defer vm.scratch.close(c.to - c.from > SMALL as u32)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
     let source: Gc<Source> = Gc.at(c.source.bits)
     var words = Words {}
@@ -276,9 +276,9 @@ fn scope_of(mut vm: Vm, s: Gc<Scope>, mut words: Words) -> EvalScope
 fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> Gc<Code>
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, text.len as usize)?
     defer vm.scratch.close(text.len as u64 > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let from: Gc<Source> = Gc.at(caller.source.bits)
     let bytes = bytes_of(mut vm, text)?
     let source = source_new(mut vm, b"eval", bytes, [])?
@@ -412,9 +412,9 @@ pub fn indirect_eval(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn source_of(mut vm: Vm, name: [u8], text: Gc<Text>) -> Gc<Source>
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, text.len as usize)?
     defer vm.scratch.close(text.len as u64 > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let bytes = bytes_of(mut vm, text)?
     let source = source_new(mut vm, name, bytes, [])?
     refer(vm, source)
@@ -475,10 +475,6 @@ pub fn compile_function(mut vm: Vm, generator: bool, is_async: bool, args: [Valu
 fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -> (Gc<Source>, u32)
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    var wide = true
-    defer vm.scratch.close(wide)
-    provide Alloc = Fixed { buffer: mut mark.place() }
     let mode = generator as usize + is_async as usize * 2
     var out = Builder {}
     out.bytes(mut vm, PREFIXES[mode].bytes())?
@@ -498,10 +494,12 @@ fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -
     }
     out.bytes(mut vm, b"\n}")?
     let whole = out.finish(mut vm)?
+    let mark = scratch_open(mut vm, whole.len as usize)?
+    defer vm.scratch.close(whole.len as u64 > SMALL)
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let text = bytes_of(mut vm, whole)?
     let source = source_new(mut vm, b"anonymous", text, [])?
     refer(vm, source)
-    wide = source.bytes > SMALL
     (source, params_end)
 }
 
@@ -531,9 +529,9 @@ pub fn compile_image(
 ) -> Value
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, text.len)?
     defer vm.scratch.close(true)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let source = source_new(mut vm, name, text, [])?
     let stack = room(vm)
     let options = Options { ..given, stack }

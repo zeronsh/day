@@ -615,10 +615,10 @@ pub fn body_made(mut vm: Vm, made: Compiled, c: Gc<Code>)
 pub fn body_stored(mut vm: Vm, c: Gc<Code>)
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
     let source: Gc<Source> = Gc.at(c.source.bits)
+    let mark = scratch_open(mut vm, source.image_bytes as usize)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let image = open(source.stored(), true) else { fail damaged(mut vm) }
     let image = Image { ..image, trusted: source.trusted }
     var unit = Unit {}
@@ -662,9 +662,9 @@ fn set_image(mut vm: Vm, source: Gc<Source>, image: Image)
 pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, bytes.len)?
     defer vm.scratch.close(bytes.len > 0x1000)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let image = open(bytes, trusted) catch {
         e => {
             fail syntax_error(mut vm, match e {

@@ -37,6 +37,17 @@ pub fn take_in(file: usize, mut room: [u8]) -> usize? {
     }
 }
 
+pub fn file_bytes(path: [u8]) -> usize {
+    var name = [0u8; 4096]
+    if path.len >= name.len { return 0 }
+    name[..path.len].copy_from(path)
+    let file = sys.open(slice_ptr(name[..]).address(), 0, 0, 0, 0)
+    if file < 0 { return 0 }
+    let bytes = sys.end_of(file as usize)
+    sys.close(file as usize)
+    max(bytes, 0) as usize
+}
+
 pub fn file_read(path: [u8]) -> Vec<u8>?
     needs Alloc
 {

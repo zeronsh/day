@@ -1,91 +1,175 @@
 use calls.too_deep
 use layout.Thrown
-use platform.{pages_clear, pages_reserve, pages_unmap}
+use platform.{addresses, pages_claim, pages_clear, pages_placed, pages_reserve, pages_unmap}
 use raw.{held_at, items_at, room_at}
+use roots.ran_out
 use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
 const PLACES: usize = 32
-const FIRST_PLACES: usize = 2
+const SPARE: usize = PLACES
 const KEPT: usize = 0x4_0000
+const SHORT_PLACE: usize = 0x40_0000
+const LEAST_PLACE: usize = 0x10_0000
+const ENOUGH: usize = 0x10_0000_0000
+const STEP: usize = 0x1_0000
+const WANTED_PER_BYTE: usize = 256
+const NEEDED_PER_BYTE: usize = 48
 
-pub struct Scratch {
+pub struct Room {
     at: usize = 0
-    first: usize = 0
-    more: [usize; PLACES] = [0; PLACES]
-    used: usize = 0
+    bytes: usize = 0
 }
 
-pub struct Mark { at: usize }
+pub struct Scratch {
+    rooms: [Room; PLACES + 1] = [Room {}; PLACES + 1]
+    used: usize = 0
+    pub is_short: bool = false
+}
+
+pub struct Mark {
+    at: usize
+    room: usize
+    invariant room <= PLACE
+}
 
 impl Mark {
-    pub fn none() -> Mark { Mark { at: 0 } }
+    pub fn none() -> Mark { Mark { at: 0, room: 0 } }
+    fn of(room: Room) -> Mark { Mark { at: room.at, room: min(room.bytes, PLACE) } }
     pub fn start(self) -> usize { self.at }
+    @inline
+    pub fn room(self) -> usize
+        ensures result == self.room && result <= PLACE
+    {
+        self.room
+    }
     pub fn place(self) -> mut [u8; PLACE] { held_at<[u8; PLACE]>(self.at as u64) }
     pub fn bytes(self, from: usize, to: usize) -> [u8]
-        requires from <= to && to <= PLACE
+        requires from <= to && to <= self.room
         ensures result.len == to - from
     {
         items_at<u8>((self.at + from) as u64, to - from)
     }
     @inline
+    pub fn space(self, from: usize, to: usize) -> mut [u8]
+        requires from <= to && to <= self.room
+        ensures result.len == to - from
+    {
+        room_at<u8>((self.at + from) as u64, to - from)
+    }
+    @inline
     pub fn words(self, at: usize, n: usize) -> mut [u64]
-        requires at <= PLACE / 8 && n <= PLACE / 8 - at
+        requires at <= self.room / 8 && n <= self.room / 8 - at
         ensures result.len == n
     {
         room_at<u64>((self.at + at * 8) as u64, n)
     }
 }
 
-pub fn scratch_new(most: usize) -> Scratch {
-    let first = (most / PLACE).clamp(1, FIRST_PLACES)
-    let at = pages_reserve(first * PLACE)
-    if at == 0 { Scratch {} } else { Scratch { at, first } }
+fn room_new(bytes: usize) -> Room {
+    var left = bytes
+    while left >= LEAST_PLACE
+        decreases left
+    {
+        let placed = pages_placed(left)
+        let at = if placed != 0 { placed } else { pages_reserve(left) }
+        if at != 0 { return Room { at, bytes: left } }
+        left /= 4
+    }
+    Room {}
+}
+
+pub fn scratch_new() -> Scratch {
+    let is_short = addresses() < ENOUGH
+    var made = Scratch { is_short }
+    made.rooms[0] = room_new(made.usual())
+    made.rooms[SPARE] = room_new(made.usual())
+    made
 }
 
 impl Scratch {
-    pub fn is_empty(self) -> bool { self.first == 0 }
+    pub fn is_empty(self) -> bool { self.rooms[0].at == 0 || self.rooms[SPARE].at == 0 }
+    fn usual(self) -> usize { if self.is_short { SHORT_PLACE } else { PLACE } }
     pub fn free(self) {
-        if self.at != 0 { pages_unmap(self.at, self.first * PLACE) }
-        for at in self.more { if at != 0 { pages_unmap(at, PLACE) } }
-    }
-    @noinline
-    fn place(self, i: usize) -> usize {
-        if i + 1 < self.first { self.at + i * PLACE } else { self.more.at(i) else { 0 } }
+        for room in self.rooms { if room.at != 0 { pages_unmap(room.at, room.bytes) } }
     }
     pub fn rest(self) {
         for i in self.used..PLACES {
-            let at = self.place(i)
-            if at != 0 { pages_clear(at, PLACE) }
+            let room = self.rooms[i]
+            if room.at != 0 { pages_clear(room.at, room.bytes) }
         }
     }
     @noinline
     pub fn open(mut self) -> Mark? {
         let i = self.used
         if i >= PLACES { return None }
-        if self.place(i) == 0 { self.more[i] = pages_reserve(PLACE) }
-        let at = self.place(i)
-        if at == 0 { return None }
+        if self.rooms[i].at == 0 { self.rooms[i] = room_new(self.usual()) }
+        if self.rooms[i].at == 0 { return None }
         self.used += 1
-        Some(Mark { at })
+        Some(Mark.of(self.rooms[i]))
     }
     pub fn open_surely(mut self) -> Mark {
         if self.open() is Some(mark) { return mark }
         self.used += 1
-        Mark { at: self.at + (self.first -| 1) * PLACE }
+        Mark.of(self.rooms[SPARE])
+    }
+    @cold
+    @noinline
+    pub fn widen(mut self, mark: Mark, bytes: usize) -> Mark {
+        if bytes > PLACE { return mark }
+        for i in 0..PLACES + 1 {
+            let room = self.rooms[i]
+            if room.at != mark.at || room.at == 0 || room.bytes >= bytes { continue }
+            let next = (bytes + STEP - 1) / STEP * STEP
+            if pages_claim(room.at + room.bytes, next - room.bytes) {
+                self.rooms[i].bytes = next
+                return Mark.of(self.rooms[i])
+            }
+        }
+        mark
     }
     pub fn close(mut self, wide: bool) {
         if self.used == 0 { return }
         self.used -= 1
-        if !wide { return }
-        let at = self.place(self.used)
-        if at != 0 { pages_clear(at + KEPT, PLACE - KEPT) }
+        let i = self.used
+        if i >= PLACES { return }
+        let room = self.rooms[i]
+        let usual = self.usual()
+        if room.bytes > usual {
+            pages_unmap(room.at + usual, room.bytes - usual)
+            self.rooms[i].bytes = usual
+        }
+        let bytes = min(room.bytes, usual)
+        if wide && bytes > KEPT { pages_clear(room.at + KEPT, bytes - KEPT) }
     }
 }
 
 @noinline
-pub fn scratch_open(mut vm: Vm) -> Mark
+pub fn scratch_open(mut vm: Vm, bytes: usize) -> Mark
     fails Thrown
 {
-    vm.scratch.open() else { fail too_deep(mut vm) }
+    let mark = vm.scratch.open() else { fail too_deep(mut vm) }
+    if mark.room == PLACE { return mark }
+    widened(mut vm, mark, bytes) else {
+        vm.scratch.close(false)
+        fail ran_out(mut vm)
+    }
+}
+
+@cold
+@noinline
+fn widened(mut vm: Vm, mark: Mark, bytes: usize) -> Mark? {
+    let text = min(bytes, PLACE)
+    let least = min(text * NEEDED_PER_BYTE, PLACE)
+    var wanted = min(text * WANTED_PER_BYTE, PLACE)
+    loop
+        decreases wanted
+    {
+        if wanted <= mark.room { break }
+        let wide = vm.scratch.widen(mark, wanted)
+        if wide.room > mark.room { return Some(wide) }
+        if wanted <= least { return None }
+        wanted = max(wanted / 2, least)
+    }
+    Some(mark)
 }

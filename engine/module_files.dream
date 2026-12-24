@@ -6,7 +6,7 @@ use load.load_image
 use module.{Host, Loaded, module_main, module_of}
 use promise.{FULFILLED, REJECTED}
 use string.text_of_bytes
-use system.{file_read, folder}
+use system.{file_bytes, file_read, folder}
 use throw.type_error
 use timers.events_run
 use trace_lines.source_new
@@ -137,10 +137,23 @@ fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
 fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(true)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    let mark = scratch_open(mut vm, name.len as usize)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let path = bytes_of(mut vm, name)?
+    read_at(mut vm, name, path, kind)?
+}
+
+pub fn to_hold(vm: Vm, path: [u8]) -> usize {
+    if vm.scratch.is_short { file_bytes(path) } else { 0 }
+}
+
+fn read_at(mut vm: Vm, name: Gc<Text>, path: [u8], kind: Value) -> Loaded
+    fails Thrown
+{
+    let mark = scratch_open(mut vm, to_hold(vm, path))?
+    defer vm.scratch.close(true)
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let Some(text) = file_read(path) else { return Absent }
     if kind.is_string() || !is_image(text) {
         return Read(source_new(mut vm, path, text, [])?)

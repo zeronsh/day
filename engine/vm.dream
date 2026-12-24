@@ -17,7 +17,7 @@ use raw.load_nth
 use error_trace.{Errors, Prepared}
 use object
 use layout.{Link, NativeFunction, Object}
-use platform.{clock_nanos, pages_map, pages_unmap, stack_bounds}
+use platform.{addresses, clock_nanos, pages_map, pages_unmap, stack_bounds}
 use promise.Promises
 use regexps.Regexps
 use scratch.{Scratch, scratch_new}
@@ -33,7 +33,7 @@ use stale.handlers_open
 use stop.Stop
 use table.TABLE
 use generator.Delegation
-use heap.{Heap, RESERVE, RESERVE_LEAST, heap_new, runs_check}
+use heap.{Heap, RESERVE, RESERVE_LEAST, RESERVE_STEP, heap_new, runs_check}
 use jobs.Jobs
 use json_node.Nodes
 use json_plan.Writers
@@ -145,13 +145,13 @@ pub fn vm_home(more: usize) -> usize {
     let bytes = front + HOME_BYTES
     let home = pages_map(bytes)
     if home == 0 { return 0 }
-    var reserve = RESERVE
+    var reserve = min(RESERVE, addresses() / RESERVE_STEP * RESERVE_STEP)
     while reserve >= RESERVE_LEAST {
         var heap = heap_new(reserve) else {
             reserve /= 2
             continue
         }
-        let scratch = scratch_new(reserve)
+        let scratch = scratch_new()
         if scratch.is_empty() {
             heap.free()
             reserve /= 2
@@ -227,7 +227,7 @@ test "a VM made in fresh pages has every value its fields begin with" {
     fn of_heap() -> Heap { heap_new(RESERVE_LEAST) else { panic("no memory") } }
     var made = vm_at(home)
     made.heap = of_heap()
-    made.scratch = scratch_new(RESERVE_LEAST)
+    made.scratch = scratch_new()
     made.fields_open(region)
     var told = Vm {
         heap: of_heap(),
@@ -237,7 +237,7 @@ test "a VM made in fresh pages has every value its fields begin with" {
         gets: Megas { at: 0 },
         sets: Megas { at: 0 },
         instances: Instances { at: 0 },
-        scratch: scratch_new(RESERVE_LEAST),
+        scratch: scratch_new(),
         handlers: table_of(TABLE),
         region: Region {}
     }

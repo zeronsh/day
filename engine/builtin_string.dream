@@ -406,9 +406,9 @@ fn reformed(mut vm: Vm, a: Chars, b: Chars, form: Form?) -> (Gc<Text>?, i32)
 {
     let units = a.len() + b.len()
     if !claim(mut vm, units as i64 * NORMAL_WORK) { fail ran_out(mut vm) }
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, units)?
     defer vm.scratch.close(units > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let Some(form) = form else { return (None, vm.forms.compare(a, b)) }
     let Some(made) = vm.forms.normalize(a, form) else { return (None, 0) }
     (Some(text_of(mut vm, Wide(made))?), 0)

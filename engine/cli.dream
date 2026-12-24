@@ -11,11 +11,11 @@ use raw.here
 use inspect.inspect
 use layout.{Code, Gc, Source, Thrown}
 use module.{module_import, module_of}
-use module_files.{FILES, module_file_run, module_finish}
+use module_files.{FILES, module_file_run, module_finish, to_hold}
 use load.load_image
 use parser.Options
 use realm.realm_open
-use system.{ERRORS, OUTPUT, file_read, leave, put_out}
+use system.{ERRORS, OUTPUT, file_bytes, file_read, leave, put_out}
 use test262.test262_serve
 use timers.{TIMERS, events_run}
 use value.UNDEFINED
@@ -69,9 +69,9 @@ enum Given {
 fn given(mut vm: Vm, path: [u8], is_module: bool) -> Given
     fails Thrown
 {
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, to_hold(vm, path))?
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let Some(text) = file_read(path) else { return Missing }
     if is_image(text) { return Compiled(load_image(mut vm, text)?) }
     if is_module { return Imported }
@@ -109,9 +109,9 @@ fn missing(path: [u8]) {
 }
 
 fn image_made(mut vm: Vm, w: Wishes, path: [u8]) {
-    let Some(mark) = vm.scratch.open() else { return leave(1) }
+    let mark = try scratch_open(mut vm, to_hold(vm, path)) catch { _ => return leave(1) }
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let Some(text) = file_read(path) else { return missing(path) }
     let keep = if w.strips_all {
         Keep.Nothing

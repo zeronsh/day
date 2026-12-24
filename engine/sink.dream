@@ -14,7 +14,7 @@ pub struct Sink {
 
 impl Sink {
     pub fn text(self, from: usize) -> [u8] {
-        let to = min(self.len, PLACE)
+        let to = min(self.len, self.page.room())
         self.page.bytes(min(from, to), to)
     }
 }
@@ -30,7 +30,7 @@ impl Vm {
     pub fn sink_open(mut self) -> Sink
         fails Thrown
     {
-        let page = scratch_open(mut self)?
+        let page = scratch_open(mut self, 0)?
         self.sink_on(page)
     }
     @noinline
@@ -43,11 +43,25 @@ impl Vm {
         self.scratch.close(self.sink.len > SMALL)
         self.sink = old
     }
+    fn sink_room(mut self, wanted: usize) -> usize
+        ensures result <= self.sink.page.room()
+    {
+        if wanted > self.sink.page.room() && wanted <= self.sink.most {
+            let far = self.scratch.widen(self.sink.page, min(wanted +| wanted, PLACE))
+            self.sink.page = if far.room() >= wanted {
+                far
+            } else {
+                self.scratch.widen(self.sink.page, wanted)
+            }
+        }
+        min(self.sink.most, self.sink.page.room())
+    }
     @noinline
     pub fn say(mut self, text: [u8]) {
-        let (at, most) = (self.sink.len, min(self.sink.most, PLACE))
+        let at = self.sink.len
+        let most = self.sink_room(at +| text.len)
         if at > most || text.len > most - at { return self.say_part(text, most -| at) }
-        self.sink.page.place()[at..at + text.len].copy_from(text)
+        self.sink.page.space(at, at + text.len).copy_from(text)
         self.sink.len = at + text.len
     }
     @cold
@@ -73,9 +87,10 @@ impl Vm {
     }
     @noinline
     pub fn say_chars(mut self, text: Chars) -> bool {
-        let (at, most, bytes) = (self.sink.len, min(self.sink.most, PLACE), text.utf8_len())
+        let (at, bytes) = (self.sink.len, text.utf8_len())
+        let most = self.sink_room(at +| bytes)
         if at > most || bytes > most - at { return false }
-        text.utf8_into(mut self.sink.page.place()[at..at + bytes])
+        text.utf8_into(mut self.sink.page.space(at, at + bytes))
         self.sink.len = at + bytes
         true
     }
@@ -97,9 +112,9 @@ impl Vm {
     }
     @noinline
     pub fn say_less(mut self, from: usize, to: usize) {
-        let len = min(self.sink.len, PLACE)
+        let len = min(self.sink.len, self.sink.page.room())
         if from > to || to > len { return }
-        self.sink.page.place()[from..len].copy_within(to - from, len - to, 0)
+        self.sink.page.space(from, len).copy_within(to - from, len - to, 0)
         self.sink.len = from + (len - to)
     }
     @noinline

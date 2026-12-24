@@ -353,9 +353,9 @@ fn saved(mut vm: Vm, function: u64, flags: u32) -> Value
     }
     let options = Options { goal: if is_module { Module } else { Script } }
     let name = vm.chars(source.name)?
-    let mark = scratch_open(mut vm)?
+    let mark = scratch_open(mut vm, source.bytes as usize)?
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place() }
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     var path: Vec<u8> = [0; name.utf8_len()]
     name.utf8_into(mut path)
     compile_image(mut vm, path, source.told(), options, keep, buffer_of)?

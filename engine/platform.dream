@@ -10,6 +10,9 @@ use std.windows.commit
 pub const PAGE_MOST: usize = 0x1_0000
 const CLEAR_BY_PAGES: usize = 0x100_0000
 const PAGE_LEAST: usize = 0x1000
+const SPACE: usize = 0x2000_0000_0000
+const SLOT: usize = 0x10_0000_0000
+const SLOTS: usize = 1024
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
 const STACK_USUAL: usize = 0x80_0000
@@ -54,10 +57,29 @@ fn pages_at(at: usize, bytes: usize, flags: i32) -> usize {
     foreign("mmap", (at, bytes, READ_WRITE, flags, -1i32, 0u64))
 }
 
+@inline
+pub fn addresses() -> usize { sys.most_addresses() }
+
+pub fn pages_placed(bytes: usize) -> usize {
+    if bytes > SLOT { return 0 }
+    var seed = clock_nanos() ^ here() as u64 >> 4
+    for _ in 0..4 {
+        seed = seed *% 0x9e37_79b9_7f4a_7c15 +% 1
+        let at = SPACE + (seed >> 48) as usize % SLOTS * SLOT
+        if pages_claim(at, bytes) { return at }
+    }
+    0
+}
+
 pub fn pages_claim(at: usize, bytes: usize) -> bool {
-    if !on_mac() { return false }
     const FRESH: i32 = 0x1042
-    let got = pages_at(at, bytes, FRESH)
+    const FRESH_ON_LINUX: usize = 0x10_4022
+    if on_windows() { return false }
+    let got = if on_mac() {
+        pages_at(at, bytes, FRESH)
+    } else {
+        sys.linux(9, at, bytes, 3, FRESH_ON_LINUX, usize.MAX, 0) as usize
+    }
     if got != at && !sys.failed(got as isize) { pages_unmap(got, bytes) }
     got == at
 }
