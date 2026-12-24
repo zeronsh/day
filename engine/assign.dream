@@ -1,0 +1,108 @@
+use create.copy_values
+use describe.{is_above_writable, own_read}
+use frame.Regs
+use gc.{barrier, barrier_cell}
+use key.Key
+use keys.own_keys
+use layout.{
+    EXOTIC, Gc, NON_EXTENSIBLE, OBJECT, Object, PropEntry, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
+    SHAPE_FROZEN, SHAPE_SEALED, Thrown
+}
+use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
+use value.Value
+use vm.Vm
+
+const SPECIAL: u8 = SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH
+const ALL: u32 = 0xffff_ffff
+
+fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, writable: bool) -> bool
+    fails Thrown
+{
+    let (blank, s) = (vm.shape_of(to), vm.shape_of(from))
+    if !writable ||
+        blank.count != 0 ||
+        blank.slots != 0 ||
+        blank.has(SPECIAL) ||
+        s.has(SPECIAL) ||
+        s.proto.bits != blank.proto.bits ||
+        from.cell.aux != to.cell.aux
+    {
+        return false
+    }
+    let entries = s.entries()
+    let proto_key = vm.names.__proto__
+    for e in entries {
+        let key = Key { bits: e.key }
+        if e.attrs != PLAIN || key == proto_key || key.is_symbol() { return false }
+    }
+    let wide = ool_cap_for(s, s.slots)
+    if wide != 0 { vm.storage_grow(to, wide, to.extent().cap as usize)? }
+    let held = min(s.slots, s.cell.aux as u32)
+    let (source, target) = (Regs { at: from.bits + 16 }, Regs { at: to.bits + 16 })
+    copy_values(source, target, held as u64)
+    vm.set_shape(to, s)
+    for j in held..s.slots { to.slot(j).set(from.slot(j).get()) }
+    true
+}
+
+fn takes_plainly(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    var at = vm.proto_of(o)
+    while at.get() is Some(p) {
+        if p.kind() != OBJECT || p.has(EXOTIC) { return false }
+        vm.object_ready(p)?
+        if vm.shape_lookup(vm.shape_of(p), key)?.get() is Some(e) {
+            return e.attrs & (WRITABLE | ACCESSOR) == WRITABLE
+        }
+        at = vm.proto_of(p)
+    }
+    true
+}
+
+fn assign_plainly(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> u32
+    fails Thrown
+{
+    vm.object_ready(to)?
+    vm.object_ready(from)?
+    let writable = is_above_writable(mut vm, to)?
+    if adopt(mut vm, to, from, writable)? { return ALL }
+    let proto_key = vm.names.__proto__
+    var done = 0u32
+    for e in vm.shape_of(from).entries() {
+        let key = Key { bits: e.key }
+        if key.is_none() { continue }
+        if e.attrs & ACCESSOR != 0 || key.is_symbol() { return done }
+        done += 1
+        if e.attrs & ENUMERABLE == 0 { continue }
+        let v = from.slot(e.slot).get()
+        if vm.shape_lookup(vm.shape_of(to), key)?.get() is Some(held) {
+            if held.attrs & (WRITABLE | ACCESSOR) != WRITABLE { return done - 1 }
+            to.slot(held.slot).set(v)
+            barrier(mut vm, to.cell(), v)
+        } else if writable && key != proto_key || takes_plainly(mut vm, to, key)? {
+            vm.slot_add(to, key, v, PLAIN)?
+        } else {
+            return done - 1
+        }
+    }
+    ALL
+}
+
+pub fn assign_from(mut vm: Vm, to: Gc<Object>, from: Gc<Object>)
+    fails Thrown
+{
+    var done = 0u32
+    if from.is_bare() && to.kind() == OBJECT && !to.has(EXOTIC | NON_EXTENSIBLE) && to != from {
+        done = assign_plainly(mut vm, to, from)?
+        if done == ALL { return }
+    }
+    let keys = own_keys(mut vm, from)?
+    for i in done..keys.extent().len {
+        let key = Key { bits: keys.element_get(i).bits }
+        let Some(own) = vm.get_own(from, key)? else { continue }
+        if own.attrs & ENUMERABLE == 0 { continue }
+        let v = own_read(mut vm, from, key, own)?
+        vm.set(to.value(), key, v)?
+    }
+}

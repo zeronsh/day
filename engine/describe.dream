@@ -1,0 +1,199 @@
+use calls.call
+use key.Key
+use layout.{Accessor, EXOTIC, Gc, NON_EXTENSIBLE, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
+use object.{Desc, Own}
+use property.cache_epoch
+use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
+use std.cpu.likely
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub struct Above {
+    epoch: u32 = 0
+    describes: bool = false
+    writes: bool = false
+}
+
+impl Gc<Object> {
+    @inline
+    pub fn is_bare(self) -> bool {
+        self.kind() == OBJECT && !self.has(EXOTIC) && self.extent().len == 0 && !self.is_sparse()
+    }
+}
+
+@inline
+fn accessor(v: Value) -> Gc<Accessor> { Gc.at(v.bits) }
+
+fn above_refresh(mut vm: Vm)
+    fails Thrown
+{
+    var above = Above { epoch: cache_epoch(vm), describes: false, writes: true }
+    if vm.protos.object.get() is Some(o) {
+        vm.object_ready(o)?
+        o.mark(PROTO_CACHED)
+        let s = vm.shape_of(o)
+        let proto_key = vm.names.__proto__
+        for name in described(vm) {
+            if !vm.shape_find(s, name)?.is_none() { above.describes = true }
+        }
+        for e in s.entries() {
+            if e.key != 0 &&
+                e.key != proto_key.bits &&
+                e.attrs & (ACCESSOR | WRITABLE) != WRITABLE
+            {
+                above.writes = false
+            }
+        }
+    }
+    vm.above = above
+}
+
+fn described(vm: Vm) -> [Key; 6] {
+    [
+        vm.names.value,
+        vm.names.writable,
+        vm.names.get,
+        vm.names.set,
+        vm.names.enumerable,
+        vm.names.configurable
+    ]
+}
+
+@inline
+fn above_now(mut vm: Vm) -> Above
+    fails Thrown
+{
+    if vm.above.epoch != vm.proto_epoch { above_refresh(mut vm)? }
+    vm.above
+}
+
+@inline
+pub fn is_above_writable(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    let proto = vm.proto_of(o)
+    proto.is_none() || (proto.bits == vm.protos.object.bits && above_now(mut vm)?.writes)
+}
+
+fn is_described_alone(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    if o.kind() != OBJECT || o.has(EXOTIC) { return false }
+    vm.object_ready(o)?
+    for e in vm.shape_of(o).entries() { if e.attrs & ACCESSOR != 0 { return false } }
+    let proto = vm.proto_of(o)
+    proto.is_none() || (proto.bits == vm.protos.object.bits && !above_now(mut vm)?.describes)
+}
+
+impl Desc {
+    @inline
+    fn flag(mut self, attr: u8, v: Value) {
+        self.mask |= attr
+        if v.truthy() { self.attrs |= attr }
+    }
+    fn part(mut self, names: [Key; 6], key: u64, v: Value) {
+        if key == names[0].bits {
+            self.value = v
+        } else if key == names[1].bits {
+            self.flag(WRITABLE, v)
+        } else if key == names[2].bits {
+            self.getter = v
+        } else if key == names[3].bits {
+            self.setter = v
+        } else if key == names[4].bits {
+            self.flag(ENUMERABLE, v)
+        } else if key == names[5].bits {
+            self.flag(CONFIGURABLE, v)
+        }
+    }
+}
+
+const ASKED: [u8; 6] = [4, 5, 0, 1, 2, 3]
+
+pub fn to_desc(mut vm: Vm, v: Value) -> Desc
+    fails Thrown
+{
+    let Some(o) = v.object() else {
+        fail type_error(mut vm, "Property description must be an object: %v", v)
+    }
+    let names = described(vm)
+    var d = Desc {}
+    if is_described_alone(mut vm, o)? {
+        for e in vm.shape_of(o).entries() { d.part(names, e.key, o.slot(e.slot).get()) }
+        getter_checked(mut vm, d)?
+    } else {
+        for n in ASKED {
+            let key = names[n as usize % 6]
+            if !vm.has_prop(o, key)? { continue }
+            let x = vm.get_from(o.link(), key, v)?
+            d.part(names, key.bits, x)
+            if n == 2 { getter_checked(mut vm, d)? }
+        }
+    }
+    if !is_function_or_none(d.setter) {
+        fail type_error(mut vm, "Setter must be a function: %v", d.setter)
+    }
+    if d.is_accessor() && (!d.value.is_empty() || d.mask & WRITABLE != 0) {
+        fail type_error(
+            mut vm,
+            "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute"
+        )
+    }
+    d
+}
+
+fn is_function_or_none(v: Value) -> bool { v.is_empty() || v == UNDEFINED || v.is_callable() }
+
+fn getter_checked(mut vm: Vm, d: Desc)
+    fails Thrown
+{
+    if is_function_or_none(d.getter) { return }
+    fail type_error(mut vm, "Getter must be a function: %v", d.getter)
+}
+
+pub fn desc_object(mut vm: Vm, d: Desc) -> Value
+    fails Thrown
+{
+    let above = vm.protos.object
+    let o = vm.object_new(above)?
+    let names = described(vm)
+    if !d.value.is_empty() { vm.slot_add(o, names[0], d.value, PLAIN)? }
+    if d.mask & WRITABLE != 0 {
+        vm.slot_add(o, names[1], Value.bool(d.attrs & WRITABLE != 0), PLAIN)?
+    }
+    if !d.getter.is_empty() { vm.slot_add(o, names[2], d.getter, PLAIN)? }
+    if !d.setter.is_empty() { vm.slot_add(o, names[3], d.setter, PLAIN)? }
+    if d.mask & ENUMERABLE != 0 {
+        vm.slot_add(o, names[4], Value.bool(d.attrs & ENUMERABLE != 0), PLAIN)?
+    }
+    if d.mask & CONFIGURABLE != 0 {
+        vm.slot_add(o, names[5], Value.bool(d.attrs & CONFIGURABLE != 0), PLAIN)?
+    }
+    o.value()
+}
+
+pub fn own_object(mut vm: Vm, own: Own?) -> Value
+    fails Thrown
+{
+    let Some(p) = own else { return UNDEFINED }
+    var d = Desc { mask: PLAIN, attrs: p.attrs }
+    if p.attrs & ACCESSOR != 0 {
+        d.mask = ENUMERABLE | CONFIGURABLE
+        d.getter = accessor(p.value).getter
+        d.setter = accessor(p.value).setter
+    } else {
+        d.value = p.value
+    }
+    desc_object(mut vm, d)?
+}
+
+pub fn own_read(mut vm: Vm, o: Gc<Object>, key: Key, own: Own) -> Value
+    fails Thrown
+{
+    if o.kind() == PROXY { return vm.get_from(o.link(), key, o.value())? }
+    if own.attrs & ACCESSOR == 0 { return own.value }
+    let getter = accessor(own.value).getter
+    if getter == UNDEFINED { return UNDEFINED }
+    call(mut vm, getter, o.value(), [])?
+}

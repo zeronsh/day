@@ -1,3 +1,154 @@
-use native.Member
+use builtin_function.{Passed, list_open}
+use builtin_object.{or_null, proto_given}
+use calls.{call, construct, is_constructor}
+use describe.{own_object, to_desc}
+use keys.{keys_shown, own_keys, prototype_of, put_prototype}
+use layout.{Gc, Object, Thrown}
+use native.{Member, arg, method, tag}
+use throw.type_error
+use value.Value
+use vm.Vm
 
-pub const REFLECT: [Member; 0] = []
+pub const REFLECT: [Member; 14] = [
+    method("apply", 3, apply),
+    method("construct", 2, construct_with),
+    method("defineProperty", 3, define_property),
+    method("deleteProperty", 2, delete_property),
+    method("get", 2, get),
+    method("getOwnPropertyDescriptor", 2, own_descriptor),
+    method("getPrototypeOf", 1, get_prototype),
+    method("has", 2, has),
+    method("isExtensible", 1, is_extensible),
+    method("ownKeys", 1, keys),
+    method("preventExtensions", 1, prevent_extensions),
+    method("set", 3, set),
+    method("setPrototypeOf", 2, set_prototype),
+    tag("Reflect")
+]
+
+fn target_of(mut vm: Vm, args: [Value]) -> Gc<Object>
+    fails Thrown
+{
+    if arg(args, 0).object() is Some(o) { return o }
+    fail type_error(mut vm, "Reflect method called on non-object")
+}
+
+fn apply(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    if !f.is_callable() { fail type_error(mut vm, "%v is not a function", f) }
+    let top = vm.top
+    let passed = list_open(mut vm, arg(args, 2))?
+    let out = try call(mut vm, f, arg(args, 1), passed.at.values(passed.n))
+    vm.top = top
+    out?
+}
+
+fn constructor_checked(mut vm: Vm, f: Value)
+    fails Thrown
+{
+    if !is_constructor(f) { fail type_error(mut vm, "%v is not a constructor", f) }
+}
+
+fn construct_with(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    let target = args.at(2) else { f }
+    constructor_checked(mut vm, f)?
+    constructor_checked(mut vm, target)?
+    let top = vm.top
+    let passed = list_open(mut vm, arg(args, 1))?
+    let out = try construct(mut vm, f, target, passed.at.values(passed.n))
+    vm.top = top
+    out?
+}
+
+fn define_property(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let key = vm.to_key(arg(args, 1))?
+    let d = to_desc(mut vm, arg(args, 2))?
+    Value.bool(vm.define_own(o, key, d, false)?)
+}
+
+fn delete_property(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let key = vm.to_key(arg(args, 1))?
+    Value.bool(vm.delete_prop(o, key)?)
+}
+
+fn get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let key = vm.to_key(arg(args, 1))?
+    vm.get_from(o.link(), key, args.at(2) else { o.value() })?
+}
+
+fn own_descriptor(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let key = vm.to_key(arg(args, 1))?
+    let own = vm.get_own(o, key)?
+    own_object(mut vm, own)?
+}
+
+fn get_prototype(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    or_null(prototype_of(mut vm, o)?)
+}
+
+fn has(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let key = vm.to_key(arg(args, 1))?
+    Value.bool(vm.has_prop(o, key)?)
+}
+
+fn is_extensible(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    Value.bool(vm.is_extensible(o)?)
+}
+
+fn keys(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let list = own_keys(mut vm, o)?
+    keys_shown(mut vm, list)?.value()
+}
+
+fn prevent_extensions(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    Value.bool(vm.prevent_extensions(o)?)
+}
+
+fn set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let key = vm.to_key(arg(args, 1))?
+    let receiver = args.at(3) else { o.value() }
+    Value.bool(vm.set_on(o.link(), key, arg(args, 2), receiver)?)
+}
+
+fn set_prototype(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = target_of(mut vm, args)?
+    let above = proto_given(mut vm, arg(args, 1))?
+    Value.bool(put_prototype(mut vm, o, above)?)
+}

@@ -1,55 +1,327 @@
-use element.store_ready
-use element.convert
-use value.EMPTY
-use builtin_typed.typed_load
 use buffer.typed_sync
-use shape.PLAIN
-use shape.ENUMERABLE
-use layout.TypedArray
+use builtin_object.or_null
+use builtin_typed.typed_load
+use calls.{call, construct, native_low, too_deep}
+use describe.{desc_object, to_desc}
+use element.{convert, store_ready}
 use key.Key
-use layout.{Gc, Link, Object, Proxy, Thrown}
-use object.{Desc, Own}
+use keys.{own_keys, prototype_of, put_prototype}
+use layout.{Accessor, Gc, Link, Object, Proxy, Thrown, TypedArray}
+use object.{Desc, Own, accessor_new}
+use property.{get_index, get_known}
+use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
 use throw.type_error
-use value.Value
+use value.{EMPTY, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
+struct Trap {
+    run: Value
+    target: Gc<Object>
+    handler: Value
+}
+
+impl Trap {
+    @inline
+    fn call(self, mut vm: Vm, args: [Value]) -> Value
+        fails Thrown
+    {
+        call(mut vm, self.run, self.handler, args)?
+    }
+}
+
+@inline
+fn accessor(v: Value) -> Gc<Accessor> { Gc.at(v.bits) }
+
+fn trap_of(mut vm: Vm, o: Gc<Object>, name: Key) -> Trap
+    fails Thrown
+{
+    if native_low(vm) { fail too_deep(mut vm) }
+    let p: Gc<Proxy> = o.to()
+    let (Some(target), Some(handler)) = (p.target.get(), p.handler.get()) else {
+        fail type_error(mut vm, "Cannot perform '%' on a proxy that has been revoked", name.value())
+    }
+    let run = get_known(mut vm, handler.value(), name)?
+    if run.is_nullish() { return Trap { run: UNDEFINED, target, handler: handler.value() } }
+    if !run.is_callable() {
+        fail type_error(mut vm, "Proxy trap '%' is not a function", name.value())
+    }
+    Trap { run, target, handler: handler.value() }
+}
+
 @cold
-fn missing(mut vm: Vm) -> Thrown { type_error(mut vm, "not there yet") }
+fn violated(mut vm: Vm, name: Key, key: Key) -> Thrown {
+    type_error(
+        mut vm,
+        "Proxy trap '%' returned an invalid result for property '%'",
+        name.value(),
+        key.value()
+    )
+}
+
+@cold
+fn inconsistent(mut vm: Vm, name: Key) -> Thrown {
+    type_error(
+        mut vm,
+        "Proxy trap '%' returned a result inconsistent with its target",
+        name.value()
+    )
+}
+
+fn stays(mut vm: Vm, target: Gc<Object>, own: Own?) -> bool
+    fails Thrown
+{
+    let Some(cur) = own else { return false }
+    cur.attrs & CONFIGURABLE == 0 || !vm.is_extensible(target)?
+}
 
 pub fn proxy_own(mut vm: Vm, o: Gc<Object>, key: Key) -> Own?
     fails Thrown
 {
-    fail missing(mut vm)
-}
-
-pub fn proxy_get(mut vm: Vm, o: Gc<Object>, key: Key, receiver: Value) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn proxy_set(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, receiver: Value) -> bool
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn proxy_has(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
-    fails Thrown
-{
-    fail missing(mut vm)
+    let name = vm.names.getOwnPropertyDescriptor
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.get_own(target, key)? }
+    let told = vm.key_value(key)?
+    let out = trap.call(mut vm, [target.value(), told])?
+    if !out.is_object() && out != UNDEFINED { fail violated(mut vm, name, key) }
+    let own = vm.get_own(target, key)?
+    if out == UNDEFINED {
+        if stays(mut vm, target, own)? { fail violated(mut vm, name, key) }
+        return None
+    }
+    let extensible = vm.is_extensible(target)?
+    var d = to_desc(mut vm, out)?
+    var attrs = d.attrs
+    var value = d.value
+    if d.is_accessor() {
+        attrs |= ACCESSOR
+        value = accessor_new(mut vm, d.getter, d.setter)?.value()
+        d.getter = accessor(value).getter
+        d.setter = accessor(value).setter
+        d.mask = ENUMERABLE | CONFIGURABLE
+    } else {
+        if value.is_empty() { value = UNDEFINED }
+        d.value = value
+        d.mask = PLAIN
+    }
+    var fits = vm.desc_compatible(own, extensible, d)?
+    if attrs & CONFIGURABLE == 0 {
+        if own is Some(cur) {
+            let hides = attrs & (ACCESSOR | WRITABLE) == 0 && cur.attrs & WRITABLE != 0
+            if cur.attrs & CONFIGURABLE != 0 || hides { fits = false }
+        } else {
+            fits = false
+        }
+    }
+    if !fits { fail violated(mut vm, name, key) }
+    Some(Own { attrs, value })
 }
 
 pub fn proxy_define(mut vm: Vm, o: Gc<Object>, key: Key, d: Desc) -> bool
     fails Thrown
 {
-    fail missing(mut vm)
+    let name = vm.names.defineProperty
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.define_own(target, key, d, false)? }
+    let told = vm.key_value(key)?
+    let given = desc_object(mut vm, d)?
+    if !trap.call(mut vm, [target.value(), told, given])?.truthy() { return false }
+    let own = vm.get_own(target, key)?
+    let extensible = vm.is_extensible(target)?
+    let locks = d.mask & CONFIGURABLE != 0 && d.attrs & CONFIGURABLE == 0
+    var fits = vm.desc_compatible(own, extensible, d)?
+    if own is Some(cur) {
+        if locks && cur.attrs & CONFIGURABLE != 0 { fits = false }
+        let kept = cur.attrs & (ACCESSOR | CONFIGURABLE | WRITABLE) == WRITABLE
+        if kept && d.mask & WRITABLE != 0 && d.attrs & WRITABLE == 0 { fits = false }
+    } else if locks {
+        fits = false
+    }
+    if !fits { fail violated(mut vm, name, key) }
+    true
+}
+
+pub fn proxy_has(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    let name = vm.names.has
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.has_prop(target, key)? }
+    let told = vm.key_value(key)?
+    if trap.call(mut vm, [target.value(), told])?.truthy() { return true }
+    let own = vm.get_own(target, key)?
+    if stays(mut vm, target, own)? { fail violated(mut vm, name, key) }
+    false
+}
+
+pub fn proxy_get(mut vm: Vm, o: Gc<Object>, key: Key, receiver: Value) -> Value
+    fails Thrown
+{
+    let name = vm.names.get
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.get_from(target.link(), key, receiver)? }
+    let told = vm.key_value(key)?
+    let out = trap.call(mut vm, [target.value(), told, receiver])?
+    let own = vm.get_own(target, key)?
+    if own is Some(cur) && cur.attrs & CONFIGURABLE == 0 {
+        let fits = if cur.attrs & ACCESSOR != 0 {
+            out == UNDEFINED || accessor(cur.value).getter != UNDEFINED
+        } else {
+            cur.attrs & WRITABLE != 0 || vm.same_value(out, cur.value)?
+        }
+        if !fits { fail violated(mut vm, name, key) }
+    }
+    out
+}
+
+pub fn proxy_set(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, receiver: Value) -> bool
+    fails Thrown
+{
+    let name = vm.names.set
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.set_on(target.link(), key, v, receiver)? }
+    let told = vm.key_value(key)?
+    if !trap.call(mut vm, [target.value(), told, v, receiver])?.truthy() { return false }
+    let own = vm.get_own(target, key)?
+    if own is Some(cur) && cur.attrs & CONFIGURABLE == 0 {
+        let fits = if cur.attrs & ACCESSOR != 0 {
+            accessor(cur.value).setter != UNDEFINED
+        } else {
+            cur.attrs & WRITABLE != 0 || vm.same_value(v, cur.value)?
+        }
+        if !fits { fail violated(mut vm, name, key) }
+    }
+    true
 }
 
 pub fn proxy_delete(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
     fails Thrown
 {
-    fail missing(mut vm)
+    let name = vm.names.deleteProperty
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.delete_prop(target, key)? }
+    let told = vm.key_value(key)?
+    if !trap.call(mut vm, [target.value(), told])?.truthy() { return false }
+    let own = vm.get_own(target, key)?
+    if stays(mut vm, target, own)? { fail violated(mut vm, name, key) }
+    true
+}
+
+pub fn proxy_above(mut vm: Vm, o: Gc<Object>) -> Link<Object>
+    fails Thrown
+{
+    let name = vm.names.getPrototypeOf
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return prototype_of(mut vm, target)? }
+    let out = trap.call(mut vm, [target.value()])?
+    let above = if out.object() is Some(p) { p.link() } else { Link.none() }
+    if above.is_none() && out != NULL { fail inconsistent(mut vm, name) }
+    if vm.is_extensible(target)? { return above }
+    if above.bits != prototype_of(mut vm, target)?.bits { fail inconsistent(mut vm, name) }
+    above
+}
+
+pub fn proxy_put_above(mut vm: Vm, o: Gc<Object>, above: Link<Object>) -> bool
+    fails Thrown
+{
+    let name = vm.names.setPrototypeOf
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return put_prototype(mut vm, target, above)? }
+    if !trap.call(mut vm, [target.value(), or_null(above)])?.truthy() { return false }
+    if vm.is_extensible(target)? { return true }
+    if above.bits != prototype_of(mut vm, target)?.bits { fail inconsistent(mut vm, name) }
+    true
+}
+
+pub fn proxy_extensible(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    let name = vm.names.isExtensible
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.is_extensible(target)? }
+    let yes = trap.call(mut vm, [target.value()])?.truthy()
+    if yes != vm.is_extensible(target)? { fail inconsistent(mut vm, name) }
+    yes
+}
+
+pub fn proxy_prevent(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    let name = vm.names.preventExtensions
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return vm.prevent_extensions(target)? }
+    if !trap.call(mut vm, [target.value()])?.truthy() { return false }
+    if vm.is_extensible(target)? { fail inconsistent(mut vm, name) }
+    true
+}
+
+pub fn proxy_keys(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
+    fails Thrown
+{
+    let name = vm.names.ownKeys
+    let trap = trap_of(mut vm, o, name)?
+    let target = trap.target
+    if trap.run == UNDEFINED { return own_keys(mut vm, target)? }
+    let list = trap.call(mut vm, [target.value()])?
+    let Some(told) = list.object() else { fail inconsistent(mut vm, name) }
+    let n = vm.length_of(told)?
+    let keys = vm.array_new(0)?
+    let seen = vm.object_new(Link.none(), 0)?
+    for i in 0..n {
+        let v = get_index(mut vm, list, i)?
+        if !v.is_string() && !v.is_symbol() { fail inconsistent(mut vm, name) }
+        let key = vm.to_key(v)?
+        if vm.get_own(seen, key)? is Some(_) { fail violated(mut vm, name, key) }
+        vm.put(seen, key, TRUE)?
+        vm.array_push(keys, key.value())?
+    }
+    let extensible = vm.is_extensible(target)?
+    let held = own_keys(mut vm, target)?
+    var matched = 0i64
+    for i in 0..held.extent().len {
+        let key = Key { bits: held.element_get(i).bits }
+        let own = vm.get_own(target, key)?
+        if vm.get_own(seen, key)? is Some(_) {
+            matched = matched +| 1
+        } else if !extensible || own is Some(cur) && cur.attrs & CONFIGURABLE == 0 {
+            fail violated(mut vm, name, key)
+        }
+    }
+    if !extensible && matched != n { fail inconsistent(mut vm, name) }
+    keys
+}
+
+pub fn call_proxy(mut vm: Vm, p: Gc<Proxy>, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let name = vm.names.apply
+    let trap = trap_of(mut vm, p.to(), name)?
+    let target = trap.target.value()
+    if trap.run == UNDEFINED { return call(mut vm, target, this, args)? }
+    let list = vm.array_of(args)?
+    trap.call(mut vm, [target, this, list.value()])?
+}
+
+pub fn construct_proxy(mut vm: Vm, p: Gc<Proxy>, args: [Value], target: Value) -> Value
+    fails Thrown
+{
+    let name = vm.names.construct
+    let trap = trap_of(mut vm, p.to(), name)?
+    let built = trap.target.value()
+    if trap.run == UNDEFINED { return construct(mut vm, built, target, args)? }
+    let list = vm.array_of(args)?
+    let out = trap.call(mut vm, [built, list.value(), target])?
+    if !out.is_object() { fail type_error(mut vm, "proxy [[Construct]] must return an object") }
+    out
 }
 
 fn index_in(view: Gc<TypedArray>, at: f64) -> i64 {
@@ -117,39 +389,7 @@ pub fn typed_define(mut vm: Vm, o: Gc<Object>, at: f64, d: Desc) -> bool
     true
 }
 
-pub fn call_proxy(mut vm: Vm, p: Gc<Proxy>, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn construct_proxy(mut vm: Vm, p: Gc<Proxy>, args: [Value], target: Value) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn proxy_keys(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn proxy_above(mut vm: Vm, o: Gc<Object>) -> Link<Object>
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn proxy_put_above(mut vm: Vm, o: Gc<Object>, above: Link<Object>) -> bool
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn typed_count(mut vm: Vm, o: Gc<Object>) -> i64
-    fails Thrown
-{
+pub fn typed_count(mut vm: Vm, o: Gc<Object>) -> i64 {
     let view: Gc<TypedArray> = o.to()
     typed_sync(mut vm, view)
     view.count()

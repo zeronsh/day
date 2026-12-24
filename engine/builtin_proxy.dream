@@ -1,0 +1,61 @@
+use layout.{CALLABLE, CONSTRUCTOR, EXOTIC, Gc, Link, Object, PROXY, Proxy, SLOW_ELEMENTS, Thrown}
+use native.{Member, arg, held, members, method, native_closure, native_new, needs_new}
+use string.text_of_bytes
+use throw.type_error
+use value.{NULL, UNDEFINED, Value}
+use vm.Vm
+
+const PROXY_CTOR: [Member; 1] = [method("revocable", 2, proxy_revocable)]
+
+pub fn proxy_function(mut vm: Vm) -> Value
+    fails Thrown
+{
+    let name = text_of_bytes(mut vm, b"Proxy")?
+    let f = native_new(mut vm, name, 2, needs_new)?
+    f.now().construct = proxy_new
+    let o = f.to<Object>()
+    o.mark(CONSTRUCTOR)
+    members(mut vm, o, PROXY_CTOR)?
+    o.value()
+}
+
+fn proxy_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (Some(target), Some(handler)) = (arg(args, 0).object(), arg(args, 1).object()) else {
+        fail type_error(mut vm, "Cannot create proxy with a non-object as target or handler")
+    }
+    let o = vm.object_of_kind(PROXY, 32, Link.none())?
+    let p: Gc<Proxy> = o.to()
+    p.now().target = target.link()
+    p.now().handler = handler.link()
+    o.mark(EXOTIC | SLOW_ELEMENTS | target.cell.flags & (CALLABLE | CONSTRUCTOR))
+    o.value()
+}
+
+fn proxy_revoke(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = held(vm)
+    if f.first.object() is Some(o) {
+        let p: Gc<Proxy> = o.to()
+        f.now().first = NULL
+        p.now().target = Link.none()
+        p.now().handler = Link.none()
+    }
+    UNDEFINED
+}
+
+fn proxy_revocable(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let p = proxy_new(mut vm, UNDEFINED, args)?
+    let empty = vm.empty()
+    let revoke = native_closure(mut vm, empty, 0, proxy_revoke, p)?.value()
+    let above = vm.protos.object
+    let out = vm.object_new(above)?
+    let (proxy_key, revoke_key) = (vm.names.proxy, vm.names.revoke)
+    vm.put(out, proxy_key, p)?
+    vm.put(out, revoke_key, revoke)?
+    out.value()
+}

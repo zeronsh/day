@@ -1,0 +1,80 @@
+use buffer.{RESIZABLE, SHARED, TRACKING}
+use exotic.{proxy_extensible, proxy_prevent}
+use key.Key
+use keys.own_keys
+use layout.{
+    GLOBAL, Gc, MODULE_NAMESPACE, NON_EXTENSIBLE, Object, PROXY, SHAPE_FROZEN, SHAPE_SEALED,
+    TYPED_ARRAY, Thrown, TypedArray
+}
+use object.Desc
+use shape.{ACCESSOR, CONFIGURABLE, FREEZE, PREVENT_EXTENSIONS, SEAL, WRITABLE}
+use vm.Vm
+
+fn is_judged_by_shape(o: Gc<Object>) -> bool {
+    let kind = o.kind()
+    kind != PROXY && kind != TYPED_ARRAY && kind != MODULE_NAMESPACE && kind != GLOBAL
+}
+
+fn may_grow(view: Gc<TypedArray>) -> bool {
+    view.is(TRACKING) || view.buffer() is Some(b) && b.is(RESIZABLE) && !b.is(SHARED)
+}
+
+impl Vm {
+    pub fn is_extensible(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        if o.kind() == PROXY { return proxy_extensible(mut self, o)? }
+        !o.has(NON_EXTENSIBLE)
+    }
+
+    pub fn prevent_extensions(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        if o.kind() == PROXY { return proxy_prevent(mut self, o)? }
+        if o.has(NON_EXTENSIBLE) { return true }
+        if o.kind() == TYPED_ARRAY && may_grow(o.to()) { return false }
+        self.restrict(o, PREVENT_EXTENSIONS)?
+        true
+    }
+
+    pub fn fasten(mut self, o: Gc<Object>, frozen: bool) -> bool
+        fails Thrown
+    {
+        if is_judged_by_shape(o) {
+            let done = if frozen { SHAPE_FROZEN } else { SHAPE_SEALED }
+            if !self.shape_of(o).has(done) {
+                self.restrict(o, if frozen { FREEZE } else { SEAL })?
+            }
+            return true
+        }
+        if !self.prevent_extensions(o)? { return false }
+        let keys = own_keys(mut self, o)?
+        for i in 0..keys.extent().len {
+            let key = Key { bits: keys.element_get(i).bits }
+            var d = Desc { mask: CONFIGURABLE }
+            if frozen {
+                let Some(own) = self.get_own(o, key)? else { continue }
+                if own.attrs & ACCESSOR == 0 { d.mask |= WRITABLE }
+            }
+            self.define_own(o, key, d, true)?
+        }
+        true
+    }
+
+    pub fn is_fastened(mut self, o: Gc<Object>, frozen: bool) -> bool
+        fails Thrown
+    {
+        if self.is_extensible(o)? { return false }
+        let known = if frozen { SHAPE_FROZEN } else { SHAPE_SEALED }
+        if is_judged_by_shape(o) && self.shape_of(o).has(known) { return true }
+        let loose = if frozen { CONFIGURABLE | WRITABLE } else { CONFIGURABLE }
+        let keys = own_keys(mut self, o)?
+        for i in 0..keys.extent().len {
+            let key = Key { bits: keys.element_get(i).bits }
+            let Some(own) = self.get_own(o, key)? else { continue }
+            let held = if own.attrs & ACCESSOR != 0 { own.attrs & ~WRITABLE } else { own.attrs }
+            if held & loose != 0 { return false }
+        }
+        true
+    }
+}
