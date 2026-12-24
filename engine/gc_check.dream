@@ -6,7 +6,7 @@ use layout.{
     ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FinalTable, Gc, Link, Registry,
     INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF, WEAK_SET
 }
-use platform.{pages_map, pages_unmap}
+
 use space.{put_word, word_at}
 use value.{TAG_INT, UNDEFINED, Value}
 use vm.{Vm, vm_new}
@@ -39,7 +39,6 @@ fn open(seed: u64) -> (Vm, Model)
     needs Alloc
 {
     var vm = vm_new() else { panic("no memory") }
-    vm.stack = pages_map(STACK_BYTES) as u64
     vm.top = vm.stack + ROOTS as u64 * 8
     let shape = made(try shape_cell(mut vm))
     let nodes: Vec<Node> = [Node { kind: 0, at: 0, first: 0, edges: [] }]
@@ -54,7 +53,6 @@ fn open(seed: u64) -> (Vm, Model)
 }
 
 fn close(mut vm: Vm) {
-    pages_unmap(vm.stack as usize, STACK_BYTES)
     vm.close()
 }
 
