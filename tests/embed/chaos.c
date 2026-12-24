@@ -97,6 +97,9 @@ int main(int count, char **arguments) {
 	int calls = 0, vms = 0, returned = 0, lost = 0;
 	long failed = 0;
 	day_free(day_new());
+	day_vm *first = day_new();
+	CHECK(day_typeof(first, eval(first, "/a+b/.test('aab')")) != DAY_EXCEPTION);
+	day_free(first);
 	const long blocks_before = blocks, pages_before = pages;
 	static const long lengths[] = {1, 1, 2, 5, 30, 300, -1};
 	other = day_new();
