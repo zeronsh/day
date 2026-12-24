@@ -1,0 +1,106 @@
+use disasm.disasm
+use image.open
+use compiler.generate
+use image_write.{Keep, write}
+use parser.{Goal, Options, parse}
+use resolve.{EnvId, Resolver, World}
+use unit.Unit
+
+struct Fresh {}
+
+impl World for Fresh {
+    fn writes_plainly(self, name: [u8]) -> bool {
+        name != b"undefined" && name != b"NaN" && name != b"Infinity"
+    }
+    fn has_lexical(self, name: [u8]) -> bool { false }
+}
+
+const STACK: usize = 4194304
+
+fn compile(path: [u8], text: [u8], module: bool, keep: Keep) -> Vec<u8>
+    needs Alloc, World
+    fails String
+{
+    let tree = parse(text, Options {
+        goal: if module { Module } else { Script },
+        stack: STACK
+    }) catch {
+        e => {
+            let why = str.from_utf8(e.message) else { "?" }
+            fail "{e.pos} {why}"
+        }
+    }
+    var r = Resolver.new(move tree, STACK)
+    let root = r.resolve_program(EnvId {})
+    let c = generate(move r, root) catch { e => fail "{e.pos} {e.message}" }
+    write(c.unit, c.r.tree.names, path, keep)
+}
+
+fn load(path: str) -> Vec<u8>
+    needs Alloc, Fs
+    fails IoError
+{
+    let file = Fs.open(path)?
+    defer Fs.close(move file)
+    Fs.read_bytes(file)?
+}
+
+fn main(args: [str])
+    needs Alloc, Fs, Out
+    fails IoError
+{
+    provide World = Fresh {}
+    let first = args.at(1) else { "" }
+    if first == "dis" {
+        let bytes = load(args.at(2) else { "" })?
+        let image = open(bytes, false) else { return Out.println("damaged") }
+        let text = disasm(image) else { return Out.println("damaged inside") }
+        Out.println(text)
+        return
+    }
+    if first != "list" {
+        var (module, keep, path) = (false, Keep.Source, "")
+        for a in args[1..] {
+            match a {
+                "--module" => module = true
+                "--strip" => keep = Lines
+                "--strip-all" => keep = Nothing
+                _ => path = a
+            }
+        }
+        let text = load(path)?
+        let image = compile(path.bytes(), text, module, keep) catch {
+            e => return Out.println("refused {e}")
+        }
+        Out.write(image)
+        return
+    }
+    let folder = args.at(3) else { "." }
+    var (same, refused, different) = (0, 0, 0)
+    let list = Fs.read_text(args.at(2) else { "" })?
+    for line in list.lines() {
+        provide Alloc = Arena(1.mib())
+        let Some((number, rest)) = line.split_once(' ') else { continue }
+        let Some((mode, path)) = rest.split_once(' ') else { continue }
+        let text = load(path) else { continue }
+        let expected = load("{folder}/{number}") else { Vec.new() }
+        let image = compile(path.bytes(), text, mode == "m", Lines) catch {
+            e => {
+                if expected.len == 0 {
+                    refused += 1
+                } else {
+                    different += 1
+                    Out.println("refused {mode} {path}: {e}")
+                }
+                continue
+            }
+        }
+        if image == expected {
+            same += 1
+        } else {
+            different += 1
+            Out.println("{if expected.len == 0 { "accepted" } else { "differs" }} {mode} {path}")
+        }
+    }
+    Out.println("same {same} refused {refused} different {different}")
+}

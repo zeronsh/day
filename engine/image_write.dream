@@ -1,0 +1,394 @@
+use texts.hash_units
+use image.is_index
+use names.Name
+use bytecode.{Op, SHAPES}
+use image.{HAS_SOURCE, HEADER, IS_MODULE, MAGIC, TAIL, VERSION}
+use names.Names
+use pool.Index
+use texts.units_of
+use unit.{Constant, EvalScope, FRESH, Function, Globals, Module, NONE, Unit}
+
+@derive(Eq, Debug)
+pub enum Keep { Source, Lines, Nothing }
+
+struct Compiled {
+    unit: view Unit
+    names: view Names
+    keep: Keep
+}
+
+struct Writer {
+    image: Vec<u8> = []
+    body: Vec<u8> = []
+    named: Vec<u32>
+    fresh: Vec<u32>
+    keys: Index = Index {}
+    heads: Vec<u32>
+}
+
+@inline
+pub fn put_long(mut out: Vec<u8>, x: u64)
+    needs Alloc
+{
+    if x < 0x80 { out.push(x as u8) } else { put_wide(mut out, x) }
+}
+
+@noinline
+fn put_wide(mut out: Vec<u8>, long: u64)
+    needs Alloc
+{
+    var x = long
+    while x >= 0x80
+        decreases x
+    {
+        out.push((x % 0x80) as u8 + 0x80)
+        x /= 0x80
+    }
+    out.push(x as u8)
+}
+
+fn put_bytes(mut out: Vec<u8>, bytes: [u8])
+    needs Alloc
+{
+    put_long(mut out, bytes.len as u64)
+    out.extend(bytes)
+}
+
+fn put_string(mut out: Vec<u8>, bytes: [u8]) -> u32
+    needs Alloc
+{
+    let at = out.len as u32
+    match units_of(bytes) {
+        Same => {
+            put_long(mut out, bytes.len as u64 * 2)
+            out.extend(bytes)
+        }
+        Narrow(units) => {
+            put_long(mut out, units.len as u64 * 2)
+            out.extend(units)
+        }
+        Wide(units) => {
+            put_long(mut out, units.len as u64 * 2 + 1)
+            if out.len % 2 != 0 { out.push(0) }
+            out.extend(units.as_slice().as_bytes())
+        }
+    }
+    at
+}
+
+impl Writer {
+    fn place(mut self, from: Compiled, text: u32) -> u32
+        needs Alloc
+    {
+        if text >= FRESH {
+            let i = (text - FRESH) as usize
+            if self.fresh[i] == 0 {
+                self.fresh[i] = put_string(mut self.image, from.names.text(from.unit.texts[i]))
+            }
+            return self.fresh[i]
+        }
+        if self.named[text as usize] == 0 {
+            self.named[text as usize] =
+                put_string(mut self.image, from.names.bytes(Name { at: text }))
+        }
+        self.named[text as usize]
+    }
+    @inline
+    fn put(mut self, x: u32)
+        needs Alloc
+    {
+        put_long(mut self.body, x as u64)
+    }
+    @inline
+    fn put_index(mut self, i: u32)
+        needs Alloc
+    {
+        self.put(i +% 1)
+    }
+    fn put_text(mut self, from: Compiled, text: u32)
+        needs Alloc
+    {
+        let at = self.place(from, text)
+        self.put(at)
+    }
+    fn put_key(mut self, from: Compiled, name: u32)
+        needs Alloc
+    {
+        if name == NONE { self.put(0); return }
+        if !is_index(Latin1(from.names.bytes(Name { at: name }))) {
+            self.put_text(from, name);
+            return
+        }
+        if self.keys.find(name as u64) is None {
+            let at = put_string(mut self.image, from.names.bytes(Name { at: name }))
+            self.keys.put(name as u64, at)
+        }
+        self.put(self.keys.find(name as u64) else { 0 })
+    }
+    fn put_texts(mut self, from: Compiled, texts: [u32])
+        needs Alloc
+    {
+        for t in texts { self.put_text(from, t) }
+    }
+    fn write_globals(mut self, from: Compiled, g: Globals)
+        needs Alloc
+    {
+        let lists: [[u32]; 5] = [g.lets, g.consts, g.vars, g.annex_b, g.functions]
+        for list in lists { self.put(list.len as u32) }
+        self.put(g.deletable as u32)
+        for list in lists { self.put_texts(from, list) }
+    }
+    fn write_scope(mut self, from: Compiled, s: EvalScope)
+        needs Alloc
+    {
+        for n in [s.entries.len, s.privates.len, s.envs.len] { self.put(n as u32) }
+        self.put(s.modes)
+        for i in [s.this, s.new_target, s.callee, s.arguments, s.field_init] { self.put_index(i) }
+        for e in s.entries {
+            self.put_text(from, e.name.index())
+            for x in [e.kind as u32, e.place as u32, e.boxed as u32, e.early as u32, e.index] {
+                self.put(x)
+            }
+        }
+        for p in s.privates {
+            self.put_text(from, p.name.index())
+            self.put(p.kind as u32)
+            self.put(p.is_static as u32)
+            for i in [p.key, p.method, p.getter, p.setter] { self.put_index(i) }
+        }
+        for e in s.envs {
+            self.put(e.kind as u32)
+            self.put(e.scope_kind as u32)
+            self.put(e.has_scope as u32)
+            self.put_index(e.object)
+            for x in [e.entries.from, e.entries.to, e.privates.from, e.privates.to] { self.put(x) }
+        }
+    }
+    fn write_constant(mut self, from: Compiled, c: Constant)
+        needs Alloc
+    {
+        let kind = c.kind()
+        self.put(kind as u32)
+        match kind {
+            Hole => {}
+            Primitive => self.put(c.index())
+            Int => self.put((c.to_int() as u32) << 1 ^ (c.to_int() >> 31) as u32)
+            Double => put_long(mut self.body, c.to_double().to_bits().swap_bytes())
+            Atom | String | ModuleName => self.put_text(from, c.index())
+            BigInt => {
+                let limbs = from.unit.limbs_of(c)
+                let negative = from.unit.list(c).last() is Some(1)
+                self.put(limbs.len as u32 * 2 + negative as u32)
+                for limb in limbs { put_long(mut self.body, limb) }
+            }
+            RegExp => {
+                let re = from.unit.regexps[c.index() as usize]
+                self.put(re.flags as u32)
+                self.put_text(from, re.source)
+            }
+            Module => self.put(c.index())
+            TemplateSite => for x in from.unit.list(c) { self.put(x) }
+            ObjectTemplate => {
+                let keys = from.unit.list(c)
+                self.put(keys.len as u32)
+                self.put_texts(from, keys)
+            }
+            JumpTable => {
+                let table = from.unit.list(c)
+                self.put(table.len as u32 - 1)
+                for x in table { self.put(x) }
+            }
+            Globals => self.write_globals(from, from.unit.globals[c.index() as usize])
+            EvalScope => self.write_scope(from, from.unit.scopes[c.index() as usize])
+        }
+    }
+    fn write_instructions(mut self, from: Compiled, f: Function)
+        needs Alloc
+    {
+        let code = from.unit.code_of(f)
+        var pc = 0usize
+        while pc < code.len
+            decreases code.len - pc
+        {
+            let bits = code[pc].bits
+            var packed = [0u8; 16]
+            packed[0] = bits as u8
+            var mask = 0u8
+            var n = 2usize
+            for i in 1..8
+                invariant n <= i + 1
+            {
+                let b = (bits >> (i as u32 * 8)) as u8
+                if b != 0 {
+                    packed[n] = b
+                    n += 1
+                    mask = mask | 1u8 << i as u32
+                }
+            }
+            packed[1] = mask
+            self.body.extend(packed[..n])
+            if bits as u8 == Op.CallEval as u8 && pc + 1 < code.len {
+                put_long(mut self.body, code[pc + 1].bits >> 32)
+            }
+            pc += 1 + SHAPES[bits as u8 as usize].words as usize
+        }
+    }
+    fn write_code(mut self, from: Compiled, f: u32, outer: u32)
+        needs Alloc
+    {
+        let function = from.unit.functions[f as usize]
+        let inner = from.unit.inner_of(function)
+        for i in inner { self.write_code(from, i, function.start) }
+        self.body.clear()
+        for h in from.unit.handlers_of(function) {
+            for x in [h.start, h.end, h.target, h.live] { self.put(x) }
+        }
+        for c in from.unit.constants_of(function) { self.write_constant(from, c) }
+        self.write_instructions(from, function)
+        let name = self.place(from, function.name.index())
+        let upvalues = from.unit.upvalues_of(function)
+        if upvalues.len != 0 { while self.image.len % 4 != 0 { self.image.push(0) } }
+        for u in upvalues {
+            self.image.extend([
+                u.from_register as u8,
+                u.flags,
+                (u.index % 256) as u8,
+                (u.index / 256) as u8
+            ])
+        }
+        self.heads[f as usize] = self.image.len as u32
+        for x in [
+            function.flags as u32,
+            function.parameters as u32,
+            function.registers,
+            function.length as u32,
+            function.inline_hint as u32,
+            name,
+            upvalues.len as u32,
+            function.start -% outer,
+            function.end -% function.start
+        ] {
+            put_long(mut self.image, x as u64)
+        }
+        put_bytes(
+            mut self.image,
+            if from.keep == Nothing { [] } else { from.unit.lines_of(function) }
+        )
+        let body = self.image.len
+        for x in [
+            inner.len as u32,
+            function.code.to - function.code.from,
+            function.constants.to - function.constants.from,
+            function.handlers.to - function.handlers.from
+        ] {
+            put_long(mut self.image, x as u64)
+        }
+        for i in inner {
+            put_long(mut self.image, (body - self.heads[i as usize] as usize) as u64)
+        }
+        self.image.extend(self.body)
+    }
+    fn write_module(mut self, from: Compiled, m: Module)
+        needs Alloc
+    {
+        for s in m.slots { if s.function != NONE { self.write_code(from, s.function, 0) } }
+        self.body.clear()
+        self.put(m.requests.len as u32)
+        for q in m.requests {
+            put_bytes(mut self.body, from.names.text(q.specifier))
+            self.put(q.attributes.len as u32)
+            for (key, value) in q.attributes {
+                put_bytes(mut self.body, from.names.text(key))
+                put_bytes(mut self.body, from.names.text(value))
+            }
+            self.put(q.position)
+        }
+        self.put(m.slots.len as u32)
+        for s in m.slots { self.put_key(from, s.name) }
+        for s in m.slots {
+            self.put(if s.is_boxed {
+                1 + s.is_const as u32 * 2 + s.starts_undefined as u32 * 4
+            } else {
+                0
+            })
+            self.put(if s.function == NONE { 0 } else { self.heads[s.function as usize] })
+        }
+        self.put(m.imports.len as u32)
+        for i in m.imports {
+            self.put(i.request)
+            self.put_key(from, i.name)
+            self.put(i.slot)
+            self.put(i.position)
+        }
+        self.put(m.exports.len as u32)
+        for e in m.exports {
+            self.put(e.kind as u32)
+            self.put_key(from, e.name)
+            self.put_key(from, e.import_name)
+            self.put(e.request)
+            self.put(e.slot)
+            self.put(e.position)
+        }
+    }
+}
+
+pub fn write(unit: Unit, names: Names, name: [u8], keep: Keep = Source) -> Vec<u8>
+    needs Alloc
+{
+    let from = Compiled { unit, names, keep }
+    var w = Writer {
+        named: [0; names.count()]
+        fresh: [0; unit.texts.len]
+        heads: [0; unit.functions.len]
+    }
+    w.image.resize(HEADER, 0)
+    var flags = 0u32
+    var module = 0u32
+    if unit.module is Some(m) {
+        w.write_module(from, m)
+        flags = IS_MODULE
+        module = w.image.len as u32
+        w.image.extend(w.body)
+    }
+    w.write_code(from, unit.root, 0)
+    let named = w.image.len as u32
+    put_bytes(mut w.image, name)
+    var (text, length, lines, count) = (0u32, 0u32, 0u32, 0u32)
+    let source = names.source
+    if keep == Source {
+        flags += HAS_SOURCE
+        text = w.image.len as u32
+        length = source.len as u32
+        w.image.extend(source)
+    } else if keep == Lines {
+        lines = w.image.len as u32
+        var from = 0usize
+        while source[from..].find(b'\n') is Some(at)
+            invariant from <= source.len
+            decreases source.len - from
+        {
+            put_long(mut w.image, at as u64 + 1)
+            from += at + 1
+            count += 1
+        }
+    }
+    w.image.resize(w.image.len + TAIL, 0)
+    let head = [
+        MAGIC,
+        VERSION,
+        w.image.len as u32,
+        0,
+        flags,
+        w.heads[unit.root as usize],
+        named,
+        text,
+        length,
+        lines,
+        count,
+        module
+    ]
+    for (i, x) in head.iter().enumerate() { w.image[..].write(i * 4, x) }
+    let sum = hash_units(w.image[16..])
+    w.image[..].write(12, sum)
+    w.image
+}

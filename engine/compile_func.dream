@@ -1,0 +1,489 @@
+use ast.FuncKind
+use ast.{FuncId, Id}
+use compiler.{Compiler, RETURNS}
+use names.{DEFAULT, DEFAULT_EXPORT, Name}
+use resolve.{BindingId, EnvId, FnId, NO_REG}
+use unit.{HOLE, UNDEFINED}
+
+pub const ARGS_UNMAPPED: u32 = 0
+pub const ARGS_MAPPED: u32 = 1
+pub const ARGS_UNMAPPED_CALLEE: u32 = 2
+pub const ARGS_COUNT: u32 = 3
+pub const ARGS_KEEP: u32 = 4
+pub const ARGS_PASS: u32 = 5
+
+const KEPT_ROOM: u32 = 4
+const MOST_CACHED_CAP: u32 = 15
+
+impl Compiler {
+    fn make_variables(mut self, b: BindingId, id: FnId)
+        needs Alloc
+    {
+        if b.is_none() || self.r.home(b) != id { return }
+        let reg = self.temp()
+        self.r.bindings[b.at as usize].reg = reg
+        self.emit(NewObject, reg, MOST_CACHED_CAP, 0, 1)
+        self.box_pseudo(b)
+    }
+
+    fn is_touched(self, b: BindingId) -> bool { b.is_some() && self.r.at(b).touched }
+
+    fn alloc_pseudo(mut self, b: BindingId) -> u32 {
+        if !self.is_touched(b) { return NO_REG }
+        let reg = self.temp()
+        self.r.bindings[b.at as usize].reg = reg
+        reg
+    }
+    fn box_pseudo(mut self, b: BindingId)
+        needs Alloc
+    {
+        let reg = self.r.at(b).reg
+        if self.r.at(b).boxed { self.emit(NewBox, reg, reg) }
+    }
+
+    fn reset_bindings(mut self) {
+        let keeps_this = self.g.kind != DerivedCtor
+        var b = self.r.fn_at(self.g.fn_id).owned
+        while b.is_some() {
+            let is_this = self.r.at(b).kind == This
+            self.r.bindings[b.at as usize].reg = if is_this && keeps_this { 0 } else { NO_REG }
+            b = self.r.at(b).owned_next
+        }
+    }
+
+    pub fn arguments_object_kind(self) -> u32 {
+        let func = self.r.tree.func(self.g.func)
+        if !func.is_strict && func.simple_params { ARGS_UNMAPPED_CALLEE } else { ARGS_UNMAPPED }
+    }
+
+    fn param_binding(self, i: usize) -> BindingId {
+        let func = self.r.tree.func(self.g.func)
+        let e = self.r.env_of[func.param_scope.at as usize]
+        self.r.find(e, self.r.name_of(self.r.tree.item(func.params, i)))
+    }
+
+    fn keeps_arguments(self) -> bool {
+        let f = self.r.fn_at(self.g.fn_id)
+        let func = self.r.tree.func(self.g.func)
+        if f.pass_reads == 0 || f.args_escape { return false }
+        let args = self.r.at(f.args_b)
+        if args.captured || args.uses.len != f.pass_reads + f.count_reads { return false }
+        if func.has_direct_eval() || func.is_generator || func.is_async || !func.simple_params {
+            return false
+        }
+        for i in 0..self.r.tree.count(func.params) {
+            let b = self.r.at(self.param_binding(i))
+            if b.reassigned || b.func.is_some() || b.boxed || !func.is_strict && b.uses.len != 0 {
+                return false
+            }
+        }
+        true
+    }
+
+    fn maps_arguments(mut self) -> bool {
+        let f = self.r.fn_at(self.g.fn_id)
+        let func = self.r.tree.func(self.g.func)
+        let n = self.r.tree.count(func.params)
+        if !self.is_touched(f.args_b) || func.is_strict || !func.simple_params || n == 0 {
+            return false
+        }
+        var aliased = f.args_escape || f.pass_reads != 0 || func.has_direct_eval()
+        for i in 0..n {
+            let b = self.r.at(self.param_binding(i))
+            if b.reassigned || b.func.is_some() { aliased = true }
+        }
+        if !aliased { return false }
+        for i in 0..n {
+            let b = self.param_binding(i)
+            self.r.bindings[b.at as usize].boxed = true
+            self.r.bindings[b.at as usize].touched = true
+        }
+        true
+    }
+
+    fn settle_arguments(mut self) -> (bool, bool) {
+        let id = self.g.fn_id
+        let f = self.r.fn_at(id)
+        let func = self.r.tree.func(self.g.func)
+        let counts = f.count_reads > 0
+        let args = self.r.at(f.args_b)
+        var counted = counts &&
+            func.rest.is_none() &&
+            !f.args_escape &&
+            !func.has_direct_eval() &&
+            !args.captured &&
+            args.uses.len == f.count_reads
+        let kept = self.keeps_arguments()
+        if kept { counted = counts }
+        self.r.fns[id.at as usize].args_counted = counted
+        (kept, !counted && !kept && self.maps_arguments())
+    }
+
+    pub fn gen_body(mut self)
+        needs Alloc
+    {
+        let id = self.g.fn_id
+        let kind = self.g.kind
+        let func = self.r.tree.func(self.g.func)
+        let nparams = self.r.tree.count(func.params) as u32
+        let (has_rest, expr_body, body) = (func.rest.is_some(), func.expr_body, func.body)
+        let (param_scope, strict) = (func.param_scope, func.is_strict)
+        self.regs(1 + nparams)
+        self.g.local_top = self.g.next
+        self.reset_bindings()
+        let (kept, mapped) = self.settle_arguments()
+        let f = self.r.fn_at(id)
+        let (args_b, nt_b, this_b, callee_b) = (f.args_b, f.nt_b, f.this_b, f.callee_b)
+        let (counted, class, default_ctor) = (f.args_counted, f.class, f.default_ctor)
+        let (parent, body_env, eval_vars, body_vars) = (
+            f.parent,
+            f.body_env,
+            f.eval_vars,
+            f.body_vars
+        )
+        let forwarded = if default_ctor && kind == DerivedCtor {
+            self.forward_to_parent()
+        } else {
+            NO_REG
+        }
+        if kept { self.regs(KEPT_ROOM) }
+        let extras = self.alloc_pseudo(args_b)
+        if kept {
+            let reg = if counted { self.temp() } else { extras }
+            self.r.fns[id.at as usize].args_reg = reg
+            self.emit(CreateArgs, reg, 0, self.arguments_object_kind(), ARGS_KEEP)
+        }
+        let has_args = self.is_touched(args_b)
+        if has_args && forwarded != NO_REG {
+            self.load_prim(extras, UNDEFINED)
+        } else if has_args && (!kept || counted) {
+            let how = if counted {
+                ARGS_COUNT
+            } else if mapped {
+                ARGS_MAPPED
+            } else {
+                self.arguments_object_kind()
+            }
+            self.emit(CreateArgs, extras, 0, 0, how)
+        }
+        var rest = NO_REG
+        if has_rest {
+            rest = self.temp()
+            let from = has_args && !counted
+            self.emit(CreateRest, rest, nparams, if from { extras } else { 0 }, from as u32)
+        }
+        if self.is_touched(nt_b) {
+            let reg = self.alloc_pseudo(nt_b)
+            if forwarded != NO_REG {
+                self.load_prim(reg, UNDEFINED)
+            } else {
+                self.emit(NewTarget, reg)
+            }
+            self.box_pseudo(nt_b)
+        }
+        if has_args { self.box_pseudo(args_b) }
+        if self.is_touched(this_b) && kind != DerivedCtor {
+            let own = !strict && has_own_this(kind)
+            if own || kind == Script || kind == Eval && parent.is_none() { self.emit(ThisSloppy) }
+            if self.r.at(this_b).boxed {
+                let reg = self.alloc_pseudo(this_b)
+                self.emit(NewBox, reg, 0)
+            }
+        }
+        if self.g.is_async && !self.g.is_generator { self.emit(GenStart) }
+        if self.is_touched(callee_b) {
+            let reg = self.alloc_pseudo(callee_b)
+            self.emit(LoadCallee, reg)
+            self.box_pseudo(callee_b)
+        }
+        if this_b.is_some() && kind == DerivedCtor {
+            let reg = self.temp()
+            self.r.bindings[this_b.at as usize].reg = reg
+            if self.r.at(this_b).early || !default_ctor && !self.derived_this_is_certain() {
+                self.r.bindings[this_b.at as usize].early = true
+                self.load_prim(reg, HOLE)
+                self.box_pseudo(this_b)
+            }
+        }
+        self.make_variables(eval_vars, id)
+        self.make_variables(body_vars, id)
+        self.g.local_top = self.g.next
+        if class != 0 && kind == ClassCtor && self.r.classes[class as usize].fields_inline {
+            self.gen_field_inits(class)
+        }
+        if kind == FieldInit { self.gen_field_inits(class) }
+        if kind == StaticBlock { self.gen_static_inits(class) }
+        if default_ctor || kind == FieldInit || kind == StaticBlock {
+            if default_ctor && kind == DerivedCtor { self.gen_default_derived(forwarded) }
+            self.emit(ReturnUndef)
+            return self.emit_stubs()
+        }
+        self.gen_params(mapped, rest)
+        if self.g.is_generator { self.emit(GenStart) }
+        let is_program = kind == Script || kind == Eval
+        if is_program || kind == Module { self.gen_program_prologue() }
+        if self.r.env_at(body_env).scope != param_scope { self.enter_body_scope() }
+        if kind == Eval && eval_vars.is_some() { self.declare_eval_vars() }
+        if expr_body.is_some() {
+            self.gen_return(expr_body, false)
+        } else {
+            if is_program {
+                let reg = self.temp()
+                self.g.completion = reg
+                self.g.local_top = self.g.next
+                self.load_prim(reg, UNDEFINED)
+            }
+            self.gen_list(body_env, body)
+            self.gen_fallthrough()
+        }
+        self.emit_stubs()
+    }
+
+    fn derived_this_is_certain(self) -> bool {
+        let f = self.r.fn_at(self.g.fn_id)
+        self.r.at(f.this_b).init_region == self.r.env_at(f.top).region
+    }
+
+    pub fn return_undefined(mut self)
+        needs Alloc
+    {
+        if !self.has_cleanup() && !self.is_generator_like() && self.g.kind != DerivedCtor {
+            self.emit(ReturnUndef)
+            return
+        }
+        let v = self.temp()
+        self.load_prim(v, UNDEFINED)
+        self.leave_to(RETURNS, v)
+    }
+
+    pub fn gen_return(mut self, x: Id, from_stmt: bool)
+        needs Alloc
+    {
+        let mark = self.g.next
+        defer self.g.next = mark
+        match self.what(x) {
+            Paren { x } => return self.gen_return(x, from_stmt)
+            Cond { test, arms } => {
+                let whole = self.has_cleanup() || from_stmt && self.is_generator_like()
+                if !whole && self.const_truth(test) == Unknown {
+                    let (then, otherwise) = self.r.tree.pair(arms)
+                    let other = self.new_label()
+                    self.cond_jump(test, false, other)
+                    self.gen_return(then, from_stmt)
+                    self.bind(other)
+                    return self.gen_return(otherwise, from_stmt)
+                }
+            }
+            _ => {}
+        }
+        var v = self.expr_any(x)
+        if self.g.is_async && self.g.is_generator {
+            let t = self.scratch(v)
+            self.emit(Await, t, v)
+            v = t
+        }
+        self.leave_to(RETURNS, v)
+    }
+
+    fn gen_fallthrough(mut self)
+        needs Alloc
+    {
+        if self.unreachable_here() { return }
+        if self.g.kind == Script || self.g.kind == Eval {
+            self.emit(Return, self.g.completion)
+        } else if self.is_generator_like() {
+            let v = self.temp()
+            self.load_prim(v, UNDEFINED)
+            self.emit(GenReturn, v)
+        } else if self.g.kind == DerivedCtor {
+            let this_b = self.r.fn_at(self.g.fn_id).this_b
+            let reg = self.r.at(this_b).reg
+            if !self.r.at(this_b).early && !self.r.at(this_b).boxed {
+                self.emit(CtorReturn, reg, reg)
+                return
+            }
+            let v = self.temp()
+            self.load_prim(v, UNDEFINED)
+            self.emit_return(v)
+        } else {
+            self.emit(ReturnUndef)
+        }
+    }
+
+    fn holds_param(mut self, env: EnvId, target: Id, reg: u32) {
+        let name = self.r.name_of(target)
+        let b = self.r.find(env, name)
+        if !self.r.at(b).early && !self.r.at(b).boxed && self.r.names_in(env, name) == 1 {
+            self.r.bindings[b.at as usize].reg = reg
+        }
+    }
+
+    fn gen_params(mut self, mapped: bool, rest: u32)
+        needs Alloc
+    {
+        let func = self.r.tree.func(self.g.func)
+        let (params, rest_target) = (func.params, func.rest)
+        let env = self.r.env_of[func.param_scope.at as usize]
+        let n = self.r.tree.count(params)
+        if func.simple_params {
+            for i in 0..n {
+                let b = self.param_binding(i)
+                if self.r.at(b).func.is_some() && !mapped { continue }
+                self.r.bindings[b.at as usize].reg = i as u32 + 1
+            }
+            if !mapped {
+                for i in 0..n {
+                    let b = self.r.at(self.param_binding(i))
+                    let reg = i as u32 + 1
+                    if b.func.is_none() && b.boxed && b.reg == reg { self.emit(NewBox, reg, reg) }
+                }
+            }
+            return self.enter_scope(env)
+        }
+        for i in 0..n {
+            let (target, _) = self.element(self.r.tree.item(params, i))
+            if self.is_simple(target) { self.holds_param(env, target, i as u32 + 1) }
+        }
+        if self.is_simple(rest_target) { self.holds_param(env, rest_target, rest) }
+        self.enter_scope(env)
+        for i in 0..n {
+            let mark = self.g.next
+            let reg = i as u32 + 1
+            let (target, init) = self.element(self.r.tree.item(params, i))
+            if init.is_some() {
+                let skip = self.new_label()
+                self.jump_is(false, reg, UNDEFINED, skip)
+                self.expr_named(init, self.r.name_of(target), reg)
+                self.bind(skip)
+            }
+            self.gen_param(env, target, reg)
+            self.g.next = mark
+        }
+        if rest_target.is_some() { self.gen_param(env, rest_target, rest) }
+    }
+    fn gen_param(mut self, env: EnvId, target: Id, reg: u32)
+        needs Alloc
+    {
+        if self.is_simple(target) {
+            self.init_binding(self.r.find(env, self.r.name_of(target)), reg)
+        } else {
+            self.gen_pattern(target, reg, true)
+        }
+    }
+
+    fn enter_body_scope(mut self)
+        needs Alloc
+    {
+        let func = self.r.tree.func(self.g.func)
+        let params = self.r.env_of[func.param_scope.at as usize]
+        let simple = func.simple_params
+        let e = self.r.fn_at(self.g.fn_id).body_env
+        self.enter_scope(e)
+        let kind = self.g.kind
+        if simple || kind == Script || kind == Eval || kind == Module { return }
+        let env = self.r.env_at(e)
+        for i in env.first..env.first + env.count {
+            let b = BindingId { at: i }
+            if self.r.at(b).kind != Var || !self.r.at(b).touched { continue }
+            let outer = self.r.parameter_behind(self.g.fn_id, params, self.r.at(b).name)
+            if outer.is_none() { continue }
+            let mark = self.g.next
+            let t = self.temp()
+            self.load_binding(outer, false, t)
+            self.init_binding(b, t)
+            self.g.next = mark
+        }
+    }
+
+    pub fn gen_closure(mut self, func: FuncId, name: Name, dst: u32)
+        needs Alloc
+    {
+        let i = self.gen_inner(self.r.fn_of[func.at as usize], name)
+        self.emit_bc(Closure, dst, i)
+    }
+
+    pub fn create_functions(mut self, e: EnvId, index: u32, mut cursor: u32)
+        needs Alloc
+    {
+        let creations = self.r.env_at(e).creations
+        while cursor < creations.len {
+            let list = self.r.pool.of(creations)
+            if list[cursor as usize] != index { return }
+            let b = BindingId { at: list[cursor as usize + 1] }
+            cursor += 2
+            let at = self.r.at(b)
+            let (name, func, reg) = (at.name, at.func, at.reg)
+            if at.global { continue }
+            let far = at.boxed || at.alias.is_some() || at.in_eval_vars
+            if self.in_module_slot(b) {
+                let fixed = !at.reassigned
+                let slot = self.scan.slot(name, false)
+                if fixed { self.scan.module.slots[slot as usize].is_const = true }
+                let label = if name == DEFAULT_EXPORT { DEFAULT } else { name }
+                let made = self.inner_code(self.r.fn_of[func.at as usize], label)
+                self.scan.module.slots[slot as usize].function = made
+                continue
+            }
+            if !far {
+                self.gen_closure(func, name, reg)
+                continue
+            }
+            let mark = self.g.next
+            let t = self.temp()
+            self.gen_closure(func, name, t)
+            self.store_function(b, t)
+            self.g.next = mark
+        }
+    }
+
+    fn declare_eval_vars(mut self)
+        needs Alloc
+    {
+        let mark = self.g.next
+        let vars = self.temp()
+        let v = self.temp()
+        let f = self.r.fn_at(self.g.fn_id)
+        let env = self.r.env_at(f.body_env)
+        self.load_binding(f.eval_vars, false, vars)
+        self.load_prim(v, UNDEFINED)
+        for i in env.first..env.first + env.count {
+            let b = BindingId { at: i }
+            if self.r.at(b).kind != Var || !self.r.at(b).in_eval_vars { continue }
+            self.define_missing(vars, self.r.at(b).name, v)
+        }
+        self.g.next = mark
+    }
+    pub fn define_missing(mut self, vars: u32, name: Name, v: u32)
+        needs Alloc
+    {
+        let define = self.new_label()
+        let done = self.new_label()
+        let k = self.short_name_k(name)
+        self.jump_ab(JNoDyn, vars, k, define, 1)
+        self.jump(done)
+        self.bind(define)
+        self.set_named(vars, name, v)
+        self.bind(done)
+    }
+
+    fn store_function(mut self, b: BindingId, src: u32)
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        let (name, reg) = (at.name, at.reg)
+        if at.alias.is_some() { return self.store_binding(at.alias, false, src, name) }
+        if at.in_eval_vars {
+            let mark = self.g.next
+            let o = self.temp()
+            self.load_binding(self.r.fn_at(self.g.fn_id).eval_vars, false, o)
+            self.set_named(o, name, src)
+            self.g.next = mark
+            return
+        }
+        self.emit(SetBox, reg, src)
+    }
+}
+
+fn has_own_this(kind: FuncKind) -> bool {
+    kind == Normal || kind == Method || kind == Getter || kind == Setter
+}

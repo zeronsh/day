@@ -1,0 +1,2134 @@
+use ast.{BinaryOp, Id, List, LogicalOp, PropKind, UnaryOp, What}
+use bytecode.Op
+use compiler.{
+    Compiler, FRAME, GLOBAL_PRESENT, GLOBAL_TYPEOF, REFERENCE_ERROR, THIS, TYPE_ERROR, is_index
+}
+use names.{Name, PROTO, Text}
+use number.f64_write
+use resolve.{Binding, BindingId, NO_REG, PrivateId, Ref, USE_WRITES}
+use texts.is_single
+use unit.{Constant, FALSE, FRESH, HOLE, NULL, RegExp, TRUE, UNDEFINED}
+
+pub const ELEM_KEEPS_KEY: u32 = 4
+pub const ELEM_KEPT_KEY: u32 = 2
+pub const SUPER_FIXED_BASE: u32 = 2
+pub const SUPER_TAKE_BASE: u32 = 4
+
+const FEW_USES: usize = 16
+const JOIN_PARTS: u32 = 16
+const DECISION_NODES: i32 = 32
+const ARRAY_CHUNK: usize = 32
+const TEMPLATE_LIMIT: usize = 62
+const MOST_LITERAL_K: usize = 65000
+
+@derive(Eq, Debug)
+pub enum PlaceKind { Ident, Named, Element, ElementImm, Super, Private, Invalid }
+
+pub struct Place {
+    pub kind: PlaceKind = Invalid
+    pub obj: u32 = NO_REG
+    pub key: u32 = NO_REG
+    pub name: Name = Name {}
+    pub ident: Id = Id {}
+    pub private: PrivateId = PrivateId {}
+    pub dyn_reg: u32 = NO_REG
+    pub converts_key: bool = false
+    pub fixed_base: bool = false
+    pub pos: u32 = 0
+}
+
+@derive(Eq, Debug)
+pub enum Truth { Unknown, Falsy, Truthy }
+
+const BINARY_RR: [Op; 22] = [
+    Add, Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr, Lt, Le, Gt, Ge, Eq, Ne,
+    SEq, SNe, InstanceOf, In
+]
+
+const BINARY_RI: [Op; 22] = [
+    AddI, SubI, MulI, Nop, ModI, Nop, BitAndI, BitOrI, BitXorI, ShlI, ShrI, UShrI, Nop, Nop, Nop,
+    Nop, Nop, Nop, Nop, Nop, Nop, Nop
+]
+
+const BINARY_RK: [Op; 22] = [
+    AddK, SubK, MulK, DivK, ModK, Nop, BitAndK, Nop, Nop, Nop, Nop, Nop, Nop, Nop, Nop, Nop, Nop,
+    Nop, Nop, Nop, Nop, Nop
+]
+
+struct Jumps {
+    rr: [Op; 2]
+    ri: [Op; 2] = [Nop, Nop]
+    rk: [Op; 2] = [Nop, Nop]
+    flipped: BinaryOp
+}
+
+const JUMPS: [Jumps; 8] = [
+    Jumps { rr: [JNLt, JLt], ri: [JNLtI, JLtI], rk: [JNLtK, JLtK], flipped: Gt },
+    Jumps { rr: [JNLe, JLe], ri: [JNLeI, JLeI], rk: [JNLeK, JLeK], flipped: Ge },
+    Jumps { rr: [JNGt, JGt], ri: [JNGtI, JGtI], rk: [JNGtK, JGtK], flipped: Lt },
+    Jumps { rr: [JNGe, JGe], ri: [JNGeI, JGeI], rk: [JNGeK, JGeK], flipped: Le },
+    Jumps { rr: [JNe, JEq], flipped: Eq },
+    Jumps { rr: [JEq, JNe], flipped: Ne },
+    Jumps { rr: [JSNe, JSEq], ri: [JSNeI, JSEqI], rk: [JSNeK, JSEqK], flipped: SEq },
+    Jumps { rr: [JSEq, JSNe], ri: [JSEqI, JSNeI], rk: [JSEqK, JSNeK], flipped: SNe }
+]
+
+@inline
+fn compares(op: BinaryOp) -> bool {
+    op as u8 >= BinaryOp.Lt as u8 && op as u8 <= BinaryOp.SNe as u8
+}
+
+fn type_code(text: [u8]) -> u32? {
+    let names: [str; 8] = [
+        "undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"
+    ]
+    for (i, name) in names.iter().enumerate() {
+        if name.bytes() == text { return Some(i as u32) }
+    }
+    None
+}
+
+fn small(n: f64) -> i32? {
+    let i = if n >= -32768.0 && n <= 32767.0 { n as i32 } else { 0 }
+    if i as f64 == n && !(i == 0 && n.to_bits() != 0) { Some(i) } else { None }
+}
+
+impl Compiler {
+    @inline
+    pub fn what(self, x: Id) -> What { self.r.tree.what(x) }
+
+    pub fn is_undefined(self, x: Id) -> bool {
+        match self.what(x) {
+            Ident { name, slot } =>
+                self.r.refs[slot as usize].is_none() && name == self.r.words.undefined
+            Unary { op, x } => op == Void && self.r.const_number(x) is Some(_)
+            Undefined => true
+            Paren { x } => self.is_undefined(x)
+            _ => false
+        }
+    }
+
+    pub fn const_value(mut self, x: Id) -> Constant?
+        needs Alloc
+    {
+        match self.what(x) {
+            Ident { .. } => {
+                if self.is_undefined(x) { return Some(UNDEFINED) }
+                let literal = self.r.known_literal(x)
+                if literal.is_none() { None } else { self.const_value(literal) }
+            }
+            Num { .. } => Some(Constant.number(self.r.tree.number(x)))
+            Str { text } => Some(self.text_value(text))
+            Paren { x } => self.const_value(x)
+            Undefined => Some(UNDEFINED)
+            Null => Some(NULL)
+            True => Some(TRUE)
+            False => Some(FALSE)
+            Template { parts } => {
+                if self.r.tree.count(parts) != 1 { return None }
+                let text = self.text_at(self.r.tree.item(parts, 0))
+                Some(self.text_value(text))
+            }
+            Unary { .. } => {
+                if self.is_undefined(x) { return Some(UNDEFINED) }
+                Some(Constant.number(self.r.const_number(x)?))
+            }
+            Binary { .. } => Some(Constant.number(self.r.const_number(x)?))
+            _ => None
+        }
+    }
+
+    pub fn const_imm(self, x: Id) -> i32? { small(self.r.const_number(x)?) }
+
+    fn const_k(mut self, x: Id) -> u32?
+        needs Alloc
+    {
+        let n = self.r.const_number(x)?
+        self.short(Constant.number(n))
+    }
+    pub fn short(mut self, c: Constant) -> u32?
+        needs Alloc
+    {
+        let k = self.konst(c)
+        if k < 65536 { Some(k) } else { None }
+    }
+
+    pub fn text_at(mut self, x: Id) -> Text
+        needs Alloc
+    {
+        match self.what(x) {
+            Str { text } => text
+            Key { name, .. } => self.r.tree.names.text_of(name)
+            _ => Text {}
+        }
+    }
+
+    fn sort_uses(mut self, b: BindingId) {
+        self.r.bindings[b.at as usize].sorted = true
+        let run = self.r.at(b).uses
+        for i in 1..run.len as usize {
+            let use_at = self.r.pool.of(run)[i]
+            var j = i
+            while j > 0 {
+                let before = self.r.pool.of(run)[j - 1]
+                if before & ~USE_WRITES <= use_at & ~USE_WRITES { break }
+                self.r.pool.put(run, j, before)
+                j -= 1
+            }
+            self.r.pool.put(run, j, use_at)
+        }
+    }
+
+    fn used_in(mut self, b: BindingId, x: Id, writes: bool) -> bool {
+        let (from, to) = (self.r.tree.start(x), self.r.tree.end(x))
+        self.used_between(b, from, to, writes)
+    }
+    fn used_between(mut self, b: BindingId, from: u32, to: u32, writes: bool) -> bool {
+        let run = self.r.at(b).uses
+        let many = run.len as usize > FEW_USES
+        if many && !self.r.at(b).sorted { self.sort_uses(b) }
+        var uses = self.r.pool.of(run)
+        if many {
+            var (lo, hi) = (0usize, uses.len)
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if uses[mid] & ~USE_WRITES < from { lo = mid + 1 } else { hi = mid }
+            }
+            uses = uses[lo..]
+        }
+        for p in uses {
+            let at = p & ~USE_WRITES
+            if at >= from && at < to && (!writes || p != at) { return true }
+            if at >= to && many { return false }
+        }
+        false
+    }
+
+    pub fn written_in(mut self, b: BindingId, x: Id) -> bool {
+        self.r.at(b).reassigned && self.used_in(b, x, true)
+    }
+    pub fn written_between(mut self, b: BindingId, from: u32, to: u32) -> bool {
+        self.r.at(b).reassigned && self.used_between(b, from, to, true)
+    }
+    pub fn mentioned_in(mut self, b: BindingId, x: Id) -> bool { self.used_in(b, x, false) }
+
+    pub fn arguments_count(self, x: Id) -> u32 {
+        let f = self.r.fn_at(self.g.fn_id)
+        if !f.args_counted { return NO_REG }
+        let Member { obj, name, .. } = self.what(x) else { return NO_REG }
+        if name != self.r.words.length || !self.r.is_arguments(obj) { return NO_REG }
+        if self.r.ref_of(obj) == Ref.to(f.args_b, false) { self.r.at(f.args_b).reg } else { NO_REG }
+    }
+
+    pub fn ident_reg(mut self, x: Id) -> u32
+        needs Alloc
+    {
+        match self.what(x) {
+            Ident { slot, .. } => {
+                let ref = self.r.refs[slot as usize]
+                if ref.is_none() || ref.dynamic() { return NO_REG }
+                self.g.pos = self.r.tree.pos(x)
+                self.binding_reg(self.r.ref_binding(ref), ref.tdz())
+            }
+            Paren { x } => self.ident_reg(x)
+            This { slot } => {
+                let b = self.r.this_binding(self.g.fn_id)
+                self.binding_reg(b, self.r.refs[slot as usize].tdz())
+            }
+            Member { .. } => self.arguments_count(x)
+            _ => NO_REG
+        }
+    }
+
+    pub fn ident_binding(self, x: Id) -> BindingId {
+        match self.what(x) {
+            Ident { slot, .. } => self.r.ref_binding(self.r.refs[slot as usize])
+            Paren { x } => self.ident_binding(x)
+            _ => BindingId {}
+        }
+    }
+
+    pub fn expr_any(mut self, x: Id) -> u32
+        needs Alloc
+    {
+        let r = self.ident_reg(x)
+        if r != NO_REG { return r }
+        let t = self.temp()
+        self.expr_to(x, t)
+        t
+    }
+
+    pub fn expr_into(mut self, x: Id, dst: u32) -> u32
+        needs Alloc
+    {
+        let r = self.ident_reg(x)
+        if r != NO_REG { return r }
+        self.expr_fresh(x, dst)
+    }
+    pub fn expr_fresh(mut self, x: Id, dst: u32) -> u32
+        needs Alloc
+    {
+        let t = self.scratch(dst)
+        self.expr_to(x, t)
+        t
+    }
+
+    pub fn expr_stable(mut self, x: Id, dst: u32, later: [Id]) -> u32
+        needs Alloc
+    {
+        let b = self.ident_binding(x)
+        if b.is_some() && self.r.at(b).reassigned {
+            for l in later {
+                if l.is_some() && self.written_in(b, l) { return self.expr_fresh(x, dst) }
+            }
+        }
+        self.expr_into(x, dst)
+    }
+
+    fn expr_tested(mut self, x: Id) -> u32
+        needs Alloc
+    {
+        self.g.tested = self.r.tree.bare(x)
+        self.expr_last(x, NO_REG)
+    }
+
+    pub fn expr_last(mut self, x: Id, dst: u32) -> u32
+        needs Alloc
+    {
+        let s = self.r.tree.bare(x)
+        let target = match self.what(s) {
+            Update { prefix, x, .. } => if prefix { x } else { Id {} }
+            Assign { target, .. } => target
+            AssignBinary { target, .. } => target
+            _ => Id {}
+        }
+        if target.is_some() {
+            let (b, _) = self.simple_local(target)
+            if b.is_some() {
+                self.expr_void(s)
+                return self.r.at(b).reg
+            }
+        }
+        if dst == NO_REG { self.expr_any(x) } else { self.expr_into(x, dst) }
+    }
+
+    pub fn expr_void(mut self, x: Id)
+        needs Alloc
+    {
+        if !self.within_stack() { return }
+        let mark = self.g.next
+        self.void_of(x)
+        self.g.next = mark
+    }
+
+    fn void_of(mut self, x: Id)
+        needs Alloc
+    {
+        match self.what(x) {
+            Num { .. } | Str { .. } | BigInt { .. } | Undefined | Null | True | False => return
+            Function { .. } => return
+            This { slot } => {
+                if self.r.refs[slot as usize].tdz() { self.expr_any(x) }
+                return
+            }
+            Paren { x } => return self.expr_void(x)
+            Update { inc, prefix, x: at } => return self.gen_update(x, inc, prefix, at, NO_REG)
+            Assign { .. } | AssignBinary { .. } | AssignLogical { .. } => {
+                return self.gen_assign(x, NO_REG)
+            }
+            Seq { items } => {
+                for i in 0..self.r.tree.count(items) { self.expr_void(self.r.tree.item(items, i)) }
+                return
+            }
+            Logical { op, l, r } => {
+                let done = self.new_label()
+                if op == Nullish {
+                    let reg = self.expr_any(l)
+                    self.jump_a(JNotNullish, reg, done)
+                } else {
+                    self.cond_jump(l, op == Or, done)
+                }
+                self.expr_void(r)
+                self.bind(done)
+                return
+            }
+            Cond { test, arms } => {
+                let (then, otherwise) = self.r.tree.pair(arms)
+                let other = self.new_label()
+                let done = self.new_label()
+                self.cond_jump(test, false, other)
+                self.expr_void(then)
+                self.jump(done)
+                self.bind(other)
+                self.expr_void(otherwise)
+                self.bind(done)
+                return
+            }
+            Unary { op, x } => if op == Not || op == Void { return self.expr_void(x) }
+            _ => {}
+        }
+        if self.ident_reg(x) != NO_REG { return }
+        self.g.tested = x
+        let t = self.temp()
+        self.expr_to(x, t)
+    }
+
+    pub fn is_anonymous_fn(self, x: Id) -> bool {
+        match self.what(x) {
+            Paren { x } => self.is_anonymous_fn(x)
+            Function { func } => self.r.tree.func(func).name.is_none()
+            Class { class } => self.r.tree.class(class).name.is_none()
+            _ => false
+        }
+    }
+
+    pub fn expr_named(mut self, x: Id, name: Name, dst: u32)
+        needs Alloc
+    {
+        match self.what(x) {
+            Paren { x: inner } => if self.is_anonymous_fn(inner) {
+                return self.expr_named(inner, name, dst)
+            }
+            Function { func } => {
+                self.g.pos = self.r.tree.pos(x)
+                return self.gen_closure(func, name, dst)
+            }
+            Class { class } => if self.r.tree.class(class).name.is_none() {
+                return self.gen_class(class, dst, name, NO_REG)
+            }
+            _ => {}
+        }
+        self.expr_to(x, dst)
+    }
+
+    pub fn value_named(mut self, x: Id, name: Name) -> u32
+        needs Alloc
+    {
+        if !self.is_anonymous_fn(x) { return self.expr_any(x) }
+        let t = self.temp()
+        self.expr_named(x, name, t)
+        t
+    }
+
+    pub fn expr_to(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        if !self.within_stack() { return }
+        let mark = self.g.next
+        self.value_to(x, dst)
+        self.g.next = mark
+    }
+
+    fn value_to(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        let what = self.what(x)
+        self.g.pos = if what is Member { .. } { self.r.tree.start(x) } else { self.r.tree.pos(x) }
+        if self.const_value(x) is Some(v) { return self.load_const(dst, v) }
+        match what {
+            Ident { .. } => self.load_ref(x, dst, 0)
+            BigInt { digits } => {
+                let Some(v) = self.big_value(digits) else {
+                    return self.refuse("Invalid BigInt literal")
+                }
+                let k = self.push_k(v)
+                self.emit_bc(LoadK, dst, k)
+            }
+            Regex { .. } => {
+                let v = self.regex_value(x)
+                let k = self.push_k(v)
+                self.emit_bc(NewRegExp, dst, k)
+            }
+            Template { parts } => self.gen_template(x, parts, dst)
+            Tagged { tag, .. } => self.gen_call_with(x, false, tag, List {}, dst, true)
+            This { slot } => {
+                let b = self.r.this_binding(self.g.fn_id)
+                self.load_binding(b, self.r.refs[slot as usize].tdz(), dst)
+            }
+            Array { items } => self.gen_array(items, dst)
+            Object { props } => self.gen_object(x, props, dst)
+            Function { func } => self.gen_closure(func, Name {}, dst)
+            Class { class } => self.gen_class(class, dst, Name {}, NO_REG)
+            Unary { op, x: at } => self.gen_unary(x, op, at, dst)
+            Update { inc, prefix, x: at } => self.gen_update(x, inc, prefix, at, dst)
+            Binary { .. } => self.gen_binary(x, dst)
+            Logical { op, l, r } => self.gen_logical(op, l, r, dst)
+            Assign { .. } | AssignBinary { .. } | AssignLogical { .. } => self.gen_assign(x, dst)
+            Cond { test, arms } => {
+                let (then, otherwise) = self.r.tree.pair(arms)
+                let known = self.const_truth(test)
+                if known != Unknown {
+                    self.expr_void(test)
+                    return self.expr_to(if known == Truthy { then } else { otherwise }, dst)
+                }
+                if self.same_binding(test, then) {
+                    return self.gen_logical(Or, then, otherwise, dst)
+                }
+                let other = self.new_label()
+                let done = self.new_label()
+                self.cond_jump(test, false, other)
+                self.expr_to(then, dst)
+                self.jump(done)
+                self.bind(other)
+                self.expr_to(otherwise, dst)
+                self.bind(done)
+            }
+            Call { optional, callee, args } => {
+                self.gen_call_with(x, optional, callee, args, dst, false)
+            }
+            New { callee, args } => self.gen_new(x, callee, args, dst)
+            Member { .. } | Index { .. } | Private { .. } => self.gen_get(x, dst)
+            PrivateIn { name, obj } => {
+                let o = self.expr_into(obj, dst)
+                let key = self.temp()
+                self.load_binding(
+                    self.r.privates[self.private_at(name).at as usize].key,
+                    false,
+                    key
+                )
+                self.g.pos = self.r.tree.pos(x)
+                self.emit(InPriv, dst, key, o)
+            }
+            Chain { x } => self.gen_chain(x, dst)
+            Seq { items } => {
+                let n = self.r.tree.count(items)
+                for i in 0..n {
+                    let item = self.r.tree.item(items, i)
+                    if i + 1 == n { self.expr_to(item, dst) } else { self.expr_void(item) }
+                }
+            }
+            Spread { x, .. } => self.expr_to(x, dst)
+            Yield { delegate, x: value } => {
+                if delegate {
+                    self.gen_yield_star(x, value, dst)
+                } else {
+                    self.gen_yield(x, value, dst)
+                }
+            }
+            Await { x: value } => {
+                let v = self.expr_into(value, dst)
+                self.g.pos = self.r.tree.pos(x)
+                self.emit(Await, dst, v)
+            }
+            ImportMeta => { self.emit(ImportMeta, dst) }
+            NewTarget => {
+                if self.r.fn_at(self.g.fn_id).in_field_init {
+                    return self.load_prim(dst, UNDEFINED)
+                }
+                let b = self.r.pseudo_binding(self.g.fn_id, NewTarget)
+                self.load_binding(b, false, dst)
+            }
+            ImportCall { spec, options } => {
+                let s = self.temp()
+                let o = self.temp()
+                self.expr_to(spec, s)
+                if options.is_some() {
+                    self.expr_to(options, o)
+                } else {
+                    self.load_prim(o, UNDEFINED)
+                }
+                self.g.pos = self.r.tree.pos(x)
+                self.emit(ImportCall, dst, s, o)
+            }
+            Super { .. } => self.refuse("'super' keyword unexpected here")
+            Paren { x } => self.expr_to(x, dst)
+            _ => {}
+        }
+    }
+
+    fn big_value(mut self, digits: Text) -> Constant?
+        needs Alloc
+    {
+        var text = self.r.tree.text(digits)
+        var radix = 10u64
+        if text.len > 2 && text[0] == b'0' {
+            radix = match text[1] | 0x20 {
+                b'x' => 16
+                b'o' => 8
+                b'b' => 2
+                _ => 10
+            }
+            if radix != 10 { text = text[2..] }
+        }
+        let from = self.unit.limbs.len
+        for b in text {
+            let digit = match b {
+                b'0'..=b'9' => (b - b'0') as u64
+                b'a'..=b'z' => (b - b'a') as u64 + 10
+                b'A'..=b'Z' => (b - b'A') as u64 + 10
+                _ => 99
+            }
+            if digit >= radix { return None }
+            var carry = digit
+            for i in from..self.unit.limbs.len {
+                let (low, high) = self.unit.limbs[i].mul_full(radix)
+                let sum = low +% carry
+                self.unit.limbs[i] = sum
+                carry = high +% (sum < low) as u64
+            }
+            if carry != 0 { self.unit.limbs.push(carry) }
+        }
+        let to = self.unit.limbs.len
+        Some(self.unit.put_list(BigInt, [from as u32, to as u32, 0]))
+    }
+
+    fn regex_value(mut self, x: Id) -> Constant
+        needs Alloc
+    {
+        let Regex { flags: count, pattern } = self.what(x) else { return HOLE }
+        let (_, letters) = self.r.tree.regex(x)
+        var flags = 0u8
+        for c in letters {
+            for (i, l) in b"dgimsuvy".iter().enumerate() {
+                if l == c { flags = flags | 1u8 << i as u32 }
+            }
+        }
+        let source = if is_single(self.r.tree.text(pattern)) {
+            self.r.tree.names.intern_text(pattern).at
+        } else {
+            self.unit.texts.push(pattern)
+            FRESH + self.unit.texts.len as u32 - 1
+        }
+        self.unit.regexps.push(RegExp { flags, source })
+        Constant.of(RegExp, self.unit.regexps.len as u32 - 1)
+    }
+
+    fn load_unbound(mut self, name: Name, dst: u32, mode: u32)
+        needs Alloc
+    {
+        let k = self.name_k(name)
+        self.emit_bc(GetGlobal, dst, k, mode)
+    }
+
+    pub fn load_ref(mut self, x: Id, dst: u32, mode: u32)
+        needs Alloc
+    {
+        let Ident { name, slot } = self.what(x) else { return }
+        let ref = self.r.refs[slot as usize]
+        if ref.is_none() { return self.load_unbound(name, dst, mode) }
+        let done = self.new_label()
+        for i in 0..self.r.ref_scopes(ref).len {
+            let o = BindingId { at: self.r.ref_scopes(ref)[i] }
+            let mark = self.g.next
+            let next = self.new_label()
+            let obj = self.scope_object(o)
+            let k = self.short_name_k(name)
+            self.jump_no_dyn(obj, k, next, o)
+            self.emit(GetDyn, dst, obj, k, self.strictly())
+            self.jump(done)
+            self.bind(next)
+            self.g.next = mark
+        }
+        self.load_static(ref, name, dst, mode)
+        self.bind(done)
+    }
+    pub fn load_static(mut self, ref: Ref, name: Name, dst: u32, mode: u32)
+        needs Alloc
+    {
+        let b = self.r.ref_binding(ref)
+        if b.is_none() || self.r.at(b).global {
+            self.load_unbound(name, dst, mode)
+        } else {
+            self.load_binding(b, ref.tdz(), dst)
+        }
+    }
+    pub fn jump_no_dyn(mut self, obj: u32, k: u32, next: u32, scope: BindingId)
+        needs Alloc
+    {
+        self.jump_ab(JNoDyn, obj, k, next, (self.r.at(scope).kind == EvalVars) as u32)
+    }
+
+    @inline
+    pub fn strictly(self) -> u32 { self.g.strict as u32 }
+
+    fn scope_object(mut self, o: BindingId) -> u32
+        needs Alloc
+    {
+        let r = self.binding_reg(o, false)
+        if r != NO_REG { return r }
+        let t = self.temp()
+        self.load_binding(o, false, t)
+        t
+    }
+
+    pub fn resolve_dyn(mut self, ref: Ref, name: Name) -> u32
+        needs Alloc
+    {
+        if !ref.dynamic() { return NO_REG }
+        let found = self.temp()
+        let done = self.new_label()
+        for i in 0..self.r.ref_scopes(ref).len {
+            let o = BindingId { at: self.r.ref_scopes(ref)[i] }
+            let next = self.new_label()
+            self.load_binding(o, false, found)
+            let k = self.short_name_k(name)
+            self.jump_no_dyn(found, k, next, o)
+            self.jump(done)
+            self.bind(next)
+        }
+        self.load_prim(found, UNDEFINED)
+        self.bind(done)
+        found
+    }
+
+    pub fn store_ident(mut self, ref: Ref, name: Name, dyn_reg: u32, src: u32)
+        needs Alloc
+    {
+        let b = self.r.ref_binding(ref)
+        if dyn_reg == NO_REG { return self.store_binding(b, ref.tdz(), src, name) }
+        let fixed = self.new_label()
+        let done = self.new_label()
+        self.jump_is(true, dyn_reg, UNDEFINED, fixed)
+        let k = self.short_name_k(name)
+        self.emit(SetDyn, dyn_reg, src, k, self.strictly())
+        self.jump(done)
+        self.bind(fixed)
+        self.store_binding(b, ref.tdz(), src, name)
+        self.bind(done)
+    }
+
+    pub fn store_target(mut self, target: Id, src: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        let t = self.r.tree.bare(target)
+        if self.what(t) is Ident { name, slot } {
+            let ref = self.r.refs[slot as usize]
+            let found = self.resolve_dyn(ref, name)
+            self.store_ident(ref, name, found, src)
+        } else {
+            let place = self.gen_place(t, Id {})
+            self.place_set(place, src)
+        }
+        self.g.next = mark
+    }
+
+    pub fn index_name(mut self, x: Id) -> Name?
+        needs Alloc
+    {
+        let Str { text } = self.what(self.r.tree.bare(x)) else { return None }
+        if is_index(self.r.tree.text(text)) { return None }
+        Some(self.r.tree.names.intern_text(text))
+    }
+
+    pub fn index_imm(self, x: Id) -> u32? {
+        let n = self.r.const_number(x)?
+        if !(n >= 0.0 && n <= 65535.0) || n.to_bits() == 1 << 63 { return None }
+        if n as u32 as f64 == n { Some(n as u32) } else { None }
+    }
+
+    pub fn super_tdz(self, obj: Id) -> bool? {
+        if self.what(obj) is Super { slot } { Some(self.r.refs[slot as usize].tdz()) } else { None }
+    }
+
+    pub fn gen_place(mut self, x: Id, value: Id) -> Place
+        needs Alloc
+    {
+        var p = Place { pos: self.r.tree.pos(x) }
+        match self.what(x) {
+            Ident { name, slot } => {
+                p.kind = Ident
+                p.ident = x
+                p.name = name
+                p.dyn_reg = self.resolve_dyn(self.r.refs[slot as usize], name)
+            }
+            Member { obj, name, .. } => {
+                p.name = name
+                if self.super_tdz(obj) is Some(tdz) {
+                    p.kind = Super
+                    p.obj = self.super_receiver(tdz)
+                    p.key = self.temp()
+                    self.load_string(p.key, name)
+                    if value.is_none() || !self.runs_nothing(value) { self.fix_super_base(mut p) }
+                    return p
+                }
+                p.kind = Named
+                p.obj = self.expr_stable(obj, NO_REG, [value])
+            }
+            Index { obj, index, .. } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    p.kind = Super
+                    p.obj = self.super_receiver(tdz)
+                    p.key = self.expr_stable(index, NO_REG, [value])
+                    if value.is_none() || !self.runs_nothing(value) { self.fix_super_base(mut p) }
+                    return p
+                }
+                p.obj = self.expr_stable(obj, NO_REG, [index, value])
+                if self.index_name(index) is Some(name) {
+                    p.kind = Named
+                    p.name = name
+                    return p
+                }
+                if self.index_imm(index) is Some(i) {
+                    p.kind = ElementImm
+                    p.key = i
+                    return p
+                }
+                p.kind = Element
+                p.key = self.expr_stable(index, NO_REG, [value])
+            }
+            Private { obj, name, .. } => {
+                p.kind = Private
+                p.private = self.private_at(name)
+                p.obj = self.expr_stable(obj, NO_REG, [value])
+            }
+            _ => {
+                self.expr_void(x)
+                let message = self.word(b"Invalid left-hand side in assignment")
+                self.throw_error(REFERENCE_ERROR, message)
+            }
+        }
+        p
+    }
+
+    pub fn super_receiver(mut self, tdz: bool) -> u32
+        needs Alloc
+    {
+        let b = self.r.this_binding(self.g.fn_id)
+        let r = self.binding_reg(b, tdz)
+        if r != NO_REG { return r }
+        let t = self.temp()
+        self.load_binding(b, tdz, t)
+        t
+    }
+
+    pub fn get_named(mut self, dst: u32, obj: u32, name: Name)
+        needs Alloc
+    {
+        let k = self.name_k(name)
+        if k >= 65536 || self.is_index_name(name) {
+            let mark = self.g.next
+            let t = self.temp()
+            self.load_string(t, name)
+            self.emit(GetElem, dst, obj, t)
+            self.g.next = mark
+            return
+        }
+        self.emit(if name == self.r.words.length { GetLength } else { GetProp }, dst, obj, k)
+    }
+
+    pub fn set_named(mut self, obj: u32, name: Name, src: u32)
+        needs Alloc
+    {
+        let k = self.name_k(name)
+        if k >= 65536 || self.is_index_name(name) {
+            let mark = self.g.next
+            let t = self.temp()
+            self.load_string(t, name)
+            self.emit(SetElem, obj, t, src, self.strictly())
+            self.g.next = mark
+            return
+        }
+        self.emit(SetProp, obj, src, k, self.strictly())
+    }
+
+    fn settle_key(mut self, mut p: Place)
+        needs Alloc
+    {
+        p.converts_key = p.kind == Element
+        if p.kind == Super { self.fix_super_base(mut p) }
+    }
+
+    fn fix_super_base(mut self, mut p: Place)
+        needs Alloc
+    {
+        if p.fixed_base { return }
+        p.fixed_base = true
+        if !self.is_temp(p.key) || p.key + 1 != self.g.next {
+            let key = self.temp()
+            self.mov(key, p.key)
+            p.key = key
+        }
+        let t = self.temp()
+        self.emit(GetSuper, t, x: SUPER_TAKE_BASE)
+    }
+
+    fn runs_nothing(self, x: Id) -> bool {
+        if self.what(self.r.tree.bare(x)) is Ident { slot, .. } {
+            let ref = self.r.refs[slot as usize]
+            return ref.is_some() && !ref.dynamic() && !self.r.at(self.r.ref_binding(ref)).global
+        }
+        self.is_inert(x)
+    }
+
+    fn read_modify_reg(mut self, p: Place, dst: u32) -> u32
+        needs Alloc
+    {
+        if p.converts_key { return self.regs(2) }
+        if dst != NO_REG { self.scratch(dst) } else { self.temp() }
+    }
+
+    fn place_get(mut self, p: Place, dst: u32)
+        needs Alloc
+    {
+        self.g.pos = p.pos
+        match p.kind {
+            Ident => {
+                if p.dyn_reg == NO_REG { return self.load_ref(p.ident, dst, 0) }
+                let fixed = self.new_label()
+                let done = self.new_label()
+                self.jump_is(true, p.dyn_reg, UNDEFINED, fixed)
+                let k = self.short_name_k(p.name)
+                self.emit(GetDyn, dst, p.dyn_reg, k, self.strictly())
+                self.jump(done)
+                self.bind(fixed)
+                self.load_static(self.r.ref_of(p.ident), p.name, dst, 0)
+                self.bind(done)
+            }
+            Named => self.get_named(dst, p.obj, p.name)
+            Element => {
+                self.emit(
+                    GetElem,
+                    dst,
+                    p.obj,
+                    p.key,
+                    if p.converts_key { ELEM_KEEPS_KEY } else { 0 }
+                )
+            }
+            ElementImm => { self.emit(GetElemI, dst, p.obj, p.key) }
+            Super => {
+                self.emit(
+                    GetSuper,
+                    dst,
+                    p.key,
+                    p.obj,
+                    if p.fixed_base { SUPER_FIXED_BASE } else { 0 }
+                )
+            }
+            Private => self.get_private(dst, p.obj, p.private)
+            Invalid => {}
+        }
+    }
+
+    pub fn place_set(mut self, p: Place, src: u32)
+        needs Alloc
+    {
+        self.g.pos = p.pos
+        let x = self.strictly()
+        match p.kind {
+            Ident => self.store_ident(self.r.ref_of(p.ident), p.name, p.dyn_reg, src)
+            Named => self.set_named(p.obj, p.name, src)
+            Element => {
+                self.emit(
+                    SetElem,
+                    p.obj,
+                    p.key,
+                    src,
+                    if p.converts_key { x | ELEM_KEPT_KEY } else { x }
+                )
+            }
+            ElementImm => { self.emit(SetElemI, p.obj, p.key, src, x) }
+            Super => {
+                self.emit(
+                    SetSuper,
+                    p.key,
+                    src,
+                    p.obj,
+                    if p.fixed_base { x | SUPER_FIXED_BASE } else { x }
+                )
+            }
+            Private => self.set_private(p.obj, p.private, src)
+            Invalid => {}
+        }
+    }
+
+    pub fn private_at(self, name: Id) -> PrivateId {
+        if self.what(name) is PrivateName { slot, .. } {
+            PrivateId { at: self.r.refs[slot as usize].bits }
+        } else {
+            PrivateId {}
+        }
+    }
+
+    pub fn private_key(mut self, p: PrivateId) -> u32
+        needs Alloc
+    {
+        self.scope_object(self.r.privates[p.at as usize].key)
+    }
+
+    pub fn get_private(mut self, dst: u32, obj: u32, at: PrivateId)
+        needs Alloc
+    {
+        let mark = self.g.next
+        defer self.g.next = mark
+        let key = self.private_key(at)
+        let p = self.r.privates[at.at as usize]
+        if p.kind == Field {
+            self.emit(GetPriv, dst, obj, key)
+            return
+        }
+        let t = self.temp()
+        self.emit(GetPriv, t, obj, key)
+        if p.method.is_some() { return self.load_binding(p.method, false, dst) }
+        if p.getter.is_none() {
+            let message = self.word(b"Private accessor was defined without a getter")
+            return self.throw_error(TYPE_ERROR, message)
+        }
+        let f = self.regs(FRAME)
+        self.load_binding(p.getter, false, f)
+        self.mov(f + THIS, obj)
+        self.emit(CallThis, dst, f)
+    }
+
+    fn set_private(mut self, obj: u32, at: PrivateId, src: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        defer self.g.next = mark
+        let key = self.private_key(at)
+        let p = self.r.privates[at.at as usize]
+        if p.kind == Field {
+            self.emit(SetPriv, obj, key, src)
+            return
+        }
+        let t = self.temp()
+        self.emit(GetPriv, t, obj, key)
+        if p.setter.is_none() {
+            let message = self.word(if p.method.is_some() {
+                b"Private method is not writable"
+            } else {
+                b"Private accessor was defined without a setter"
+            })
+            return self.throw_error(TYPE_ERROR, message)
+        }
+        let f = self.regs(FRAME + 1)
+        self.load_binding(p.setter, false, f)
+        self.mov(f + THIS, obj)
+        self.mov(f + FRAME, src)
+        self.emit(CallThis, f, f, 1)
+    }
+
+    fn skip_nullish(mut self, optional: bool, o: u32)
+        needs Alloc
+    {
+        if optional { self.jump_a(JNullish, o, self.g.chain) }
+    }
+
+    fn gen_get(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        let pos = self.r.tree.pos(x)
+        match self.what(x) {
+            Member { optional, obj, name } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    return self.gen_super_get(tdz, name, Id {}, dst, pos)
+                }
+                if self.namespace_member(obj, name, optional) is Some(k) {
+                    self.emit_bc(GetMod, dst, k)
+                    return
+                }
+                let r = self.arguments_count(x)
+                if r != NO_REG { return self.mov(dst, r) }
+                let o = self.expr_into(obj, dst)
+                self.skip_nullish(optional, o)
+                self.g.pos = pos
+                self.get_named(dst, o, name)
+            }
+            Index { optional, obj, index } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    return self.gen_super_get(tdz, Name {}, index, dst, pos)
+                }
+                let o = self.expr_stable(obj, dst, [index])
+                self.skip_nullish(optional, o)
+                if self.index_name(index) is Some(name) {
+                    self.g.pos = pos
+                    return self.get_named(dst, o, name)
+                }
+                if self.index_imm(index) is Some(i) {
+                    self.g.pos = pos
+                    self.emit(GetElemI, dst, o, i)
+                    return
+                }
+                let key = self.expr_last(index, if o == dst { NO_REG } else { dst })
+                self.g.pos = pos
+                self.emit(GetElem, dst, o, key)
+            }
+            Private { optional, obj, name } => {
+                let o = self.expr_into(obj, dst)
+                self.skip_nullish(optional, o)
+                self.g.pos = pos
+                self.get_private(dst, o, self.private_at(name))
+            }
+            _ => {}
+        }
+    }
+
+    pub fn gen_super_get(mut self, tdz: bool, name: Name, index: Id, dst: u32, pos: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        let receiver = self.super_receiver(tdz)
+        var key = NO_REG
+        if index.is_some() {
+            key = self.expr_any(index)
+        } else {
+            key = self.temp()
+            self.load_string(key, name)
+        }
+        self.g.pos = pos
+        self.emit(GetSuper, dst, key, receiver)
+        self.g.next = mark
+    }
+
+    fn gen_chain(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        let saved = self.g.chain
+        let nullish = self.new_label()
+        let done = self.new_label()
+        self.g.chain = nullish
+        self.expr_to(x, dst)
+        self.g.chain = saved
+        self.jump(done)
+        self.bind(nullish)
+        self.load_prim(dst, UNDEFINED)
+        self.bind(done)
+    }
+
+    fn const_operand(mut self, op: BinaryOp, r: Id) -> (Op, u32)?
+        needs Alloc
+    {
+        let (imm, form) = (BINARY_RI[op as usize], BINARY_RK[op as usize])
+        if imm == Nop && form == Nop { return None }
+        let known = self.r.const_number(r)
+        if known is Some(n) {
+            if imm != Nop && small(n) is Some(i) { return Some((imm, i as u32)) }
+            if form == Nop { return None }
+            if op == Div {
+                let bits = n.to_bits()
+                let exponent = bits >> 52 & 0x7ff
+                if bits << 12 == 0 && exponent > 0 && exponent < 0x7fe {
+                    let k = self.konst(Constant.double(1.0 / n))
+                    return if k < 65536 { Some((ScaleK, k)) } else { None }
+                }
+            }
+            if self.short(Constant.number(n)) is Some(k) { return Some((form, k)) }
+        }
+        if op != Add { return None }
+        let Str { text } = self.what(self.r.tree.bare(r)) else { return None }
+        let v = self.text_value(text)
+        Some((AddK, self.short(v)?))
+    }
+
+    fn binary_with(mut self, op: BinaryOp, l: u32, r: Id, dst: u32, pos: u32)
+        needs Alloc
+    {
+        if self.const_operand(op, r) is Some((form, c)) {
+            self.g.pos = pos
+            self.emit(form, dst, l, c)
+            return
+        }
+        let rr = self.expr_last(r, if l == dst { NO_REG } else { dst })
+        self.g.pos = pos
+        self.emit(BINARY_RR[op as usize], dst, l, rr)
+    }
+
+    fn known_string(mut self, x: Id) -> bool
+        needs Alloc
+    {
+        match self.what(self.r.tree.bare(x)) {
+            Str { .. } | Template { .. } => true
+            Ident { .. } => self.const_value(x) is Some(v) && v.is_text()
+            _ => false
+        }
+    }
+
+    fn joined_part(mut self, x: Id, t: u32, pos: u32)
+        needs Alloc
+    {
+        if self.const_value(x) is Some(v) && v.is_text() { return self.load_const(t, v) }
+        let value = self.text_source(x, t)
+        self.g.pos = pos
+        self.emit(ToStr, t, value, 0, 1)
+        self.g.next = t + 1
+    }
+    fn text_source(mut self, x: Id, t: u32) -> u32
+        needs Alloc
+    {
+        if self.ident_binding(x).is_some() { return self.expr_any(x) }
+        self.expr_to(x, t)
+        t
+    }
+
+    fn gen_joined(mut self, spine: [Id], dst: u32) -> bool
+        needs Alloc
+    {
+        var adds = 0usize
+        while adds < spine.len && self.what(spine[adds]) is Binary { op, .. } && op == Add {
+            adds += 1
+        }
+        if adds < 2 { return false }
+        var at = adds
+        let first_of = self.sides(spine[adds - 1]).0
+        let leads = self.known_string(first_of)
+        if !leads { while at > 0 && !self.known_string(self.sides(spine[at - 1]).1) { at -= 1 } }
+        if at < 2 { return false }
+        let base = self.g.next
+        let first = self.temp()
+        let start = self.sides(spine[at - 1]).0
+        if leads {
+            self.expr_to(start, first)
+        } else {
+            self.joined_part(start, first, self.r.tree.pos(spine[at - 1]))
+        }
+        var (n, x) = (1u32, if leads { 0u32 } else { 1 })
+        while at > 0 {
+            at -= 1
+            if n == JOIN_PARTS {
+                self.emit(Concat, first, first, n, x)
+                n = 1
+                x = 1
+                self.g.next = first + 1
+            }
+            let t = self.temp()
+            self.joined_part(self.sides(spine[at]).1, t, self.r.tree.pos(spine[at]))
+            n += 1
+        }
+        self.emit(Concat, dst, first, n, x)
+        self.g.next = base
+        true
+    }
+
+    @inline
+    fn sides(self, x: Id) -> (Id, Id) {
+        if self.what(x) is Binary { l, r, .. } { (l, r) } else { (Id {}, Id {}) }
+    }
+
+    fn gen_binary(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        let Binary { op, l, r } = self.what(x) else { return }
+        let base = self.g.next
+        if self.what(l) is Binary { .. } && self.r.const_number(l) is None {
+            var spine: Vec<Id> = [x]
+            var at = l
+            while self.what(at) is Binary { l, .. } {
+                if self.r.const_number(at) is Some(_) { break }
+                spine.push(at)
+                at = l
+            }
+            if op == Add && self.gen_joined(spine, dst) { return }
+            let inner = self.scratch(dst)
+            var i = spine.len - 1
+            self.binary_first(spine[i], inner, dst)
+            while i > 0 {
+                i -= 1
+                let Binary { op, r, .. } = self.what(spine[i]) else { break }
+                self.binary_with(
+                    op,
+                    inner,
+                    r,
+                    if i == 0 { dst } else { inner },
+                    self.r.tree.pos(spine[i])
+                )
+            }
+        } else {
+            self.binary_first(x, dst, dst)
+        }
+        self.g.next = base
+    }
+
+    fn binary_first(mut self, x: Id, d: u32, dst: u32)
+        needs Alloc
+    {
+        let Binary { op, l, r } = self.what(x) else { return }
+        let pos = self.r.tree.pos(x)
+        let form = match op {
+            Mul | BitAnd | BitOr | BitXor => self.const_operand(op, l)
+            Sub => if self.const_k(l) is Some(k) { Some((Op.KSub, k)) } else { None }
+            Div => if self.const_k(l) is Some(k) { Some((Op.KDiv, k)) } else { None }
+            _ => None
+        }
+        if form is Some((form, c)) {
+            let reg = self.expr_into(r, d)
+            self.g.pos = pos
+            self.emit(form, d, reg, c)
+            return
+        }
+        let acc = if self.is_const_expr(r) {
+            self.expr_last(l, dst)
+        } else {
+            self.expr_stable(l, dst, [r])
+        }
+        self.binary_with(op, acc, r, d, pos)
+    }
+
+    fn gen_unary(mut self, x: Id, op: UnaryOp, at: Id, dst: u32)
+        needs Alloc
+    {
+        let form = match op {
+            Typeof => {
+                let id = self.r.tree.bare(at)
+                if self.what(id) is Ident { .. } && self.ident_reg_silent(id) == NO_REG {
+                    let t = self.scratch(dst)
+                    self.load_ref(id, t, GLOBAL_TYPEOF)
+                    self.emit(Typeof, dst, t)
+                    return
+                }
+                Op.Typeof
+            }
+            Void => {
+                self.expr_void(at)
+                return self.load_prim(dst, UNDEFINED)
+            }
+            Delete => return self.gen_delete(at, dst)
+            Not => {
+                if self.what(self.r.tree.bare(at)) is Logical { .. } {
+                    let t = self.scratch(dst)
+                    let no = self.new_label()
+                    let done = self.new_label()
+                    self.cond_jump(at, true, no)
+                    self.load_prim(t, TRUE)
+                    self.jump(done)
+                    self.bind(no)
+                    self.load_prim(t, FALSE)
+                    self.bind(done)
+                    return self.mov(dst, t)
+                }
+                self.g.tested = self.r.tree.bare(at)
+                Op.Not
+            }
+            Neg => Op.Neg
+            Plus => Op.Plus
+            BitNot => Op.BitNot
+        }
+        let r = self.expr_into(at, dst)
+        self.g.pos = self.r.tree.pos(x)
+        self.emit(form, dst, r)
+    }
+
+    fn ident_reg_silent(mut self, id: Id) -> u32
+        needs Alloc
+    {
+        let ref = self.r.ref_of(id)
+        if ref.is_none() || ref.dynamic() || ref.tdz() { return NO_REG }
+        self.binding_reg(self.r.ref_binding(ref), false)
+    }
+
+    fn no_super_reference(mut self)
+        needs Alloc
+    {
+        let message = self.word(b"Unsupported reference to 'super'")
+        self.throw_error(REFERENCE_ERROR, message)
+    }
+
+    fn gen_delete(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        let strict = self.strictly()
+        let node = self.r.tree.bare(x)
+        let pos = self.r.tree.pos(node)
+        match self.what(node) {
+            Ident { name, slot } => {
+                let ref = self.r.refs[slot as usize]
+                let done = self.new_label()
+                for i in 0..self.r.ref_scopes(ref).len {
+                    let o = BindingId { at: self.r.ref_scopes(ref)[i] }
+                    let mark = self.g.next
+                    let next = self.new_label()
+                    let obj = self.scope_object(o)
+                    let k = self.short_name_k(name)
+                    self.jump_no_dyn(obj, k, next, o)
+                    self.emit(DelProp, dst, obj, k, strict)
+                    self.jump(done)
+                    self.bind(next)
+                    self.g.next = mark
+                }
+                let b = self.r.ref_binding(ref)
+                if b.is_none() || self.r.at(b).global {
+                    let k = self.name_k(name)
+                    self.emit_bc(DelGlobal, dst, k)
+                } else {
+                    self.load_prim(dst, FALSE)
+                }
+                self.bind(done)
+            }
+            Member { optional, obj, name } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    self.super_receiver(tdz)
+                    return self.no_super_reference()
+                }
+                let o = self.expr_into(obj, dst)
+                self.skip_nullish(optional, o)
+                self.g.pos = pos
+                let k = self.name_k(name)
+                if k >= 65536 || self.is_index_name(name) {
+                    let t = self.temp()
+                    self.load_string(t, name)
+                    self.emit(DelElem, dst, o, t, strict)
+                } else {
+                    self.emit(DelProp, dst, o, k, strict)
+                }
+            }
+            Index { optional, obj, index } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    self.super_receiver(tdz)
+                    self.expr_void(index)
+                    return self.no_super_reference()
+                }
+                let o = self.expr_stable(obj, dst, [index])
+                self.skip_nullish(optional, o)
+                let key = self.expr_any(index)
+                self.g.pos = pos
+                self.emit(DelElem, dst, o, key, strict)
+            }
+            Chain { x } => {
+                let saved = self.g.chain
+                let nullish = self.new_label()
+                let done = self.new_label()
+                self.g.chain = nullish
+                self.gen_delete(x, dst)
+                self.g.chain = saved
+                self.jump(done)
+                self.bind(nullish)
+                self.load_prim(dst, TRUE)
+                self.bind(done)
+            }
+            _ => {
+                self.expr_void(x)
+                self.load_prim(dst, TRUE)
+            }
+        }
+    }
+
+    fn comparisons(self, x: Id, mut budget: i32) -> u32? {
+        budget -= 1
+        if budget < 0 { return None }
+        match self.what(x) {
+            Paren { x } => self.comparisons(x, mut budget)
+            Unary { op, .. } => if op == Not { Some(0) } else { None }
+            Binary { op, .. } => if compares(op) {
+                Some(1)
+            } else if op as u8 >= BinaryOp.Lt as u8 {
+                Some(0)
+            } else {
+                None
+            }
+            Logical { op, l, r } => {
+                if op == Nullish { return None }
+                let a = self.comparisons(l, mut budget)?
+                Some(a + self.comparisons(r, mut budget)?)
+            }
+            _ => None
+        }
+    }
+
+    fn gen_logical(mut self, op: LogicalOp, l: Id, r: Id, dst: u32)
+        needs Alloc
+    {
+        let t = self.scratch(dst)
+        let done = self.new_label()
+        var budget = DECISION_NODES
+        if op != Nullish && self.comparisons(l, mut budget) is Some(n) && n >= 1 {
+            self.load_prim(t, if op == Or { TRUE } else { FALSE })
+            self.cond_jump(l, op == Or, done)
+        } else {
+            self.expr_to(l, t)
+            self.jump_a(skips(op), t, done)
+        }
+        self.expr_to(r, t)
+        self.bind(done)
+        self.mov(dst, t)
+    }
+
+    fn same_binding(self, a: Id, b: Id) -> bool {
+        let x = self.r.ref_of(self.r.tree.bare(a))
+        let y = self.r.ref_of(self.r.tree.bare(b))
+        if x.is_none() || y.is_none() || x.dynamic() || y.dynamic() { return false }
+        let found = self.r.ref_binding(x)
+        found == self.r.ref_binding(y) && !self.r.at(found).global
+    }
+
+    pub fn simple_local(self, x: Id) -> (BindingId, bool) {
+        let none = (BindingId {}, false)
+        let ref = self.r.ref_of(self.r.tree.bare(x))
+        if ref.is_none() || ref.dynamic() { return none }
+        let b = self.r.ref_binding(ref)
+        let at = self.r.at(b)
+        if at.global || at.boxed || at.kind == Const || at.kind == FnName || at.kind == Import {
+            return none
+        }
+        if self.r.env_at(at.env).fn_id != self.g.fn_id || self.in_module_slot(b) { return none }
+        (b, ref.tdz())
+    }
+
+    fn check_tdz(mut self, b: BindingId)
+        needs Alloc
+    {
+        let (reg, name) = (self.r.at(b).reg, self.r.at(b).name)
+        let c = self.tdz_name(name)
+        self.emit(CheckTDZ, reg, 0, c)
+    }
+
+    fn gen_update(mut self, x: Id, inc: bool, prefix: bool, at: Id, dst: u32)
+        needs Alloc
+    {
+        let op: Op = if inc { Inc } else { Dec }
+        let step = if inc { 1u32 } else { 255 }
+        let mark = self.g.next
+        defer self.g.next = mark
+        let pos = self.r.tree.pos(x)
+        self.g.pos = pos
+        let (b, tdz) = self.simple_local(at)
+        if b.is_some() {
+            let reg = self.r.at(b).reg
+            if tdz { self.check_tdz(b) }
+            if dst != NO_REG && !prefix {
+                let kept = if dst == reg { self.temp() } else { reg }
+                self.emit(PostStep, dst, reg, kept, step)
+                return
+            }
+            self.emit(op, reg, reg)
+            if dst != NO_REG { self.mov(dst, reg) }
+            return
+        }
+        var p = self.gen_place(self.r.tree.bare(at), Id {})
+        if p.kind == Invalid { return }
+        self.settle_key(mut p)
+        let t = self.read_modify_reg(p, NO_REG)
+        self.place_get(p, t)
+        self.g.pos = pos
+        if dst != NO_REG && !prefix {
+            let old = self.scratch(dst)
+            self.emit(PostStep, old, t, t, step)
+            self.place_set(p, t)
+            return self.mov(dst, old)
+        }
+        self.emit(op, t, t)
+        self.place_set(p, t)
+        if dst != NO_REG { self.mov(dst, t) }
+    }
+
+    fn writes_late(self, x: Id) -> bool {
+        match self.what(x) {
+            Num { .. } | Str { .. } | Undefined | Null | True | False | This { .. } => true
+            Ident { .. } | Member { .. } | Index { .. } | Private { .. } | Call { .. } => true
+            New { .. } | Function { .. } | Update { .. } | Binary { .. } | Await { .. } => true
+            BigInt { .. } | Regex { .. } | PrivateIn { .. } => true
+            Unary { op, .. } => op != Delete
+            Paren { x } => self.writes_late(x)
+            Cond { arms, .. } => {
+                let (then, otherwise) = self.r.tree.pair(arms)
+                self.writes_late(then) && self.writes_late(otherwise)
+            }
+            _ => false
+        }
+    }
+
+    pub fn expr_into_local(mut self, x: Id, name: Name, b: BindingId)
+        needs Alloc
+    {
+        let reg = self.r.at(b).reg
+        if self.writes_late(x) { return self.expr_named(x, name, reg) }
+        if self.g.protected == 0 && !self.mentioned_in(b, x) {
+            let saved = self.g.fresh
+            self.g.fresh = reg
+            self.expr_named(x, name, reg)
+            self.g.fresh = saved
+            return
+        }
+        let t = self.temp()
+        self.expr_named(x, name, t)
+        self.mov(reg, t)
+    }
+
+    fn is_inert(self, x: Id) -> bool {
+        match self.what(x) {
+            Num { .. } | Str { .. } | BigInt { .. } | Regex { .. } | Undefined | Null | True |
+                False => true
+            This { .. } | Ident { .. } | Function { .. } => true
+            Paren { x } => self.is_inert(x)
+            _ => false
+        }
+    }
+
+    fn gen_assign(mut self, x: Id, dst: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        match self.what(x) {
+            Assign { target, value } => self.assign_plain(target, value, dst)
+            AssignBinary { op, target, value } => {
+                self.assign_binary(op, self.r.tree.bare(target), value, dst, self.r.tree.pos(x))
+            }
+            AssignLogical { op, target, value } => self.assign_logical(op, target, value, dst)
+            _ => {}
+        }
+        self.g.next = mark
+    }
+
+    pub fn is_pattern(self, x: Id) -> bool {
+        let what = self.what(x)
+        what is ArrayPattern { .. } || what is ObjectPattern { .. }
+    }
+
+    fn assign_plain(mut self, target: Id, value: Id, dst: u32)
+        needs Alloc
+    {
+        if self.is_pattern(target) {
+            if dst == NO_REG && self.gen_literal_pattern(target, value, false) { return }
+            let v = if dst != NO_REG {
+                self.expr_fresh(value, dst)
+            } else {
+                self.pattern_source(target, value)
+            }
+            self.gen_pattern(target, v, false)
+            if dst != NO_REG { self.mov(dst, v) }
+            return
+        }
+        let t = self.r.tree.bare(target)
+        let name = self.r.name_of(target)
+        let (b, tdz) = self.simple_local(t)
+        if b.is_some() && !tdz {
+            self.expr_into_local(value, name, b)
+            if dst != NO_REG { self.mov(dst, self.r.at(b).reg) }
+            return
+        }
+        let p = self.gen_place(t, value)
+        if p.kind == Invalid { return }
+        var present = NO_REG
+        if self.g.strict && p.kind == Ident && self.r.ref_of(t).is_none() && !self.is_inert(value) {
+            present = self.temp()
+            self.load_unbound(p.name, present, GLOBAL_PRESENT)
+        }
+        var v = NO_REG
+        if self.is_anonymous_fn(value) {
+            v = if dst != NO_REG { self.scratch(dst) } else { self.temp() }
+            self.expr_named(value, name, v)
+        } else {
+            v = if dst != NO_REG { self.expr_into(value, dst) } else { self.expr_any(value) }
+        }
+        if present != NO_REG {
+            let known = self.new_label()
+            self.jump_a(JTrue, present, known)
+            let message = self.about(p.name, b" is not defined")
+            self.throw_error(REFERENCE_ERROR, message)
+            self.bind(known)
+        }
+        self.place_set(p, v)
+        if dst != NO_REG { self.mov(dst, v) }
+    }
+
+    fn about(mut self, name: Name, after: [u8]) -> Name
+        needs Alloc
+    {
+        var bytes: Vec<u8> = []
+        bytes.extend(self.r.tree.name_bytes(name))
+        bytes.extend(after)
+        self.word(bytes)
+    }
+
+    fn assign_binary(mut self, op: BinaryOp, target: Id, value: Id, dst: u32, pos: u32)
+        needs Alloc
+    {
+        let (b, tdz) = self.simple_local(target)
+        if b.is_some() {
+            let reg = self.r.at(b).reg
+            if tdz { self.check_tdz(b) }
+            var l = reg
+            if self.written_in(b, value) {
+                l = self.temp()
+                self.mov(l, reg)
+            }
+            self.binary_with(op, l, value, reg, pos)
+            if dst != NO_REG { self.mov(dst, reg) }
+            return
+        }
+        var p = self.gen_place(target, value)
+        if p.kind == Invalid { return }
+        self.settle_key(mut p)
+        let v = self.read_modify_reg(p, dst)
+        self.place_get(p, v)
+        self.binary_with(op, v, value, v, pos)
+        self.place_set(p, v)
+        if dst != NO_REG { self.mov(dst, v) }
+    }
+
+    fn assign_logical(mut self, op: LogicalOp, target: Id, value: Id, dst: u32)
+        needs Alloc
+    {
+        var p = self.gen_place(self.r.tree.bare(target), value)
+        if p.kind == Invalid { return }
+        self.settle_key(mut p)
+        let v = self.read_modify_reg(p, dst)
+        let done = self.new_label()
+        self.place_get(p, v)
+        self.jump_a(skips(op), v, done)
+        self.expr_named(value, self.r.name_of(target), v)
+        self.place_set(p, v)
+        self.bind(done)
+        if dst != NO_REG { self.mov(dst, v) }
+    }
+
+    pub fn const_truth(self, x: Id) -> Truth {
+        let number = match self.what(x) {
+            Undefined | Null | False => return Falsy
+            True => return Truthy
+            Str { text } => return if text.len == 0 { Falsy } else { Truthy }
+            Ident { .. } => {
+                if self.is_undefined(x) { return Falsy }
+                let literal = self.r.known_literal(x)
+                return if literal.is_some() { self.const_truth(literal) } else { Unknown }
+            }
+            Paren { x } => return self.const_truth(x)
+            Unary { op, x: at } => {
+                if op == Not {
+                    return match self.const_truth(at) {
+                        Unknown => Unknown
+                        Truthy => Falsy
+                        Falsy => Truthy
+                    }
+                }
+                if op == Void && self.is_undefined(x) { return Falsy }
+                self.r.const_number(x)
+            }
+            Num { .. } | Binary { .. } => self.r.const_number(x)
+            _ => return Unknown
+        }
+        match number {
+            Some(n) => if n == 0.0 || n != n { Falsy } else { Truthy }
+            None => Unknown
+        }
+    }
+
+    pub fn is_const_expr(self, x: Id) -> bool {
+        match self.what(x) {
+            Num { .. } | Str { .. } | Undefined | Null | True | False => true
+            Ident { .. } => self.is_undefined(x) || self.r.known_literal(x).is_some()
+            Paren { x } => self.is_const_expr(x)
+            Unary { .. } => self.is_undefined(x) || self.r.const_number(x) is Some(_)
+            Binary { .. } => self.r.const_number(x) is Some(_)
+            _ => false
+        }
+    }
+
+    fn gen_compare(
+        mut self,
+        pos: u32,
+        given: BinaryOp,
+        left: Id,
+        right: Id,
+        want: bool,
+        target: u32
+    )
+        needs Alloc
+    {
+        var (op, l, r) = (given, left, right)
+        if self.is_const_expr(l) && !self.is_const_expr(r) {
+            op = JUMPS[(op as u8 - BinaryOp.Lt as u8) as usize].flipped
+            l = right
+            r = left
+        }
+        let jumps = JUMPS[(op as u8 - BinaryOp.Lt as u8) as usize]
+        let w = want as usize
+        if op as u8 >= BinaryOp.Eq as u8 &&
+            self.compare_equal(pos, op, l, r, want, jumps.rk[w], target)
+        {
+            return
+        }
+        if jumps.ri[0] != Nop && self.r.const_number(r) is Some(n) {
+            if small(n) is Some(i) {
+                let a = self.expr_last(l, NO_REG)
+                self.g.pos = pos
+                return self.jump_ab(jumps.ri[w], a, i as u32, target)
+            }
+            if self.short(Constant.number(n)) is Some(k) {
+                let a = self.expr_last(l, NO_REG)
+                self.g.pos = pos
+                return self.jump_ab(jumps.rk[w], a, k, target)
+            }
+        }
+        let a = self.expr_stable(l, NO_REG, [r])
+        let b = self.expr_last(r, NO_REG)
+        self.g.pos = pos
+        self.jump_ab(jumps.rr[w], a, b, target)
+    }
+
+    fn compare_equal(
+        mut self,
+        pos: u32,
+        op: BinaryOp,
+        l: Id,
+        r: Id,
+        want: bool,
+        with_k: Op,
+        target: u32
+    ) -> bool
+        needs Alloc
+    {
+        let positive = (op == Eq || op == SEq) == want
+        if self.what(self.r.tree.bare(l)) is Unary { op: Typeof, x } &&
+            self.what(self.r.tree.bare(r)) is Str { text } &&
+            type_code(self.r.tree.text(text)) is Some(code)
+        {
+            let id = self.r.tree.bare(x)
+            var v = NO_REG
+            if self.what(id) is Ident { .. } && self.ident_reg_silent(id) == NO_REG {
+                v = self.temp()
+                self.load_ref(id, v, GLOBAL_TYPEOF)
+            } else {
+                v = self.expr_any(x)
+            }
+            self.g.pos = pos
+            self.jump_ab(if positive { JTypeof } else { JNTypeof }, v, code, target)
+            return true
+        }
+        let Some(v) = self.const_value(r) else { return false }
+        if op == Eq || op == Ne {
+            if !v.is_nullish() { return false }
+            let a = self.expr_tested(l)
+            self.jump_a(if positive { JNullish } else { JNotNullish }, a, target)
+            return true
+        }
+        if v.is_simple() {
+            let a = if v.is_nullish() { self.expr_tested(l) } else { self.expr_last(l, NO_REG) }
+            self.jump_is(positive, a, v, target)
+            return true
+        }
+        if v.is_number() { return false }
+        let Some(k) = self.short(v) else { return false }
+        let a = self.expr_last(l, NO_REG)
+        self.g.pos = pos
+        self.jump_ab(with_k, a, k, target)
+        true
+    }
+
+    pub fn cond_jump(mut self, x: Id, want: bool, target: u32)
+        needs Alloc
+    {
+        if !self.within_stack() { return }
+        let mark = self.g.next
+        self.cond_of(x, want, target)
+        self.g.next = mark
+    }
+
+    fn cond_of(mut self, x: Id, want: bool, target: u32)
+        needs Alloc
+    {
+        let known = self.const_truth(x)
+        if known != Unknown {
+            if (known == Truthy) == want { self.jump(target) }
+            return
+        }
+        match self.what(x) {
+            Paren { x } => return self.cond_jump(x, want, target)
+            Unary { op, x } => if op == Not { return self.cond_jump(x, !want, target) }
+            Seq { items } => {
+                let n = self.r.tree.count(items)
+                for i in 0..n {
+                    let item = self.r.tree.item(items, i)
+                    if i + 1 == n {
+                        self.cond_jump(item, want, target)
+                    } else {
+                        self.expr_void(item)
+                    }
+                }
+                return
+            }
+            Logical { op, l, r } => if op != Nullish {
+                if (op == Or) == want {
+                    self.cond_jump(l, want, target)
+                    return self.cond_jump(r, want, target)
+                }
+                let skip = self.new_label()
+                self.cond_jump(l, !want, skip)
+                self.cond_jump(r, want, target)
+                return self.bind(skip)
+            }
+            Binary { op, l, r } => if compares(op) {
+                return self.gen_compare(self.r.tree.pos(x), op, l, r, want, target)
+            }
+            Chain { x } => {
+                let saved = self.g.chain
+                let skip = self.new_label()
+                self.g.chain = if want { skip } else { target }
+                let t = self.temp()
+                self.expr_to(x, t)
+                self.g.chain = saved
+                self.jump_a(if want { JTrue } else { JFalse }, t, target)
+                return self.bind(skip)
+            }
+            _ => {}
+        }
+        let r = self.expr_tested(x)
+        self.jump_a(if want { JTrue } else { JFalse }, r, target)
+    }
+
+    fn gen_template(mut self, x: Id, parts: List, dst: u32)
+        needs Alloc
+    {
+        var n = 0u32
+        let first = self.g.next
+        for i in 0..self.r.tree.count(parts) {
+            let part = self.r.tree.item(parts, i)
+            if i % 2 == 0 {
+                let text = self.text_at(part)
+                if text.len == 0 { continue }
+                let t = self.temp()
+                let v = self.text_value(text)
+                self.load_const(t, v)
+            } else {
+                let t = self.temp()
+                let value = self.text_source(part, t)
+                self.emit(ToStr, t, value)
+                self.g.next = t + 1
+            }
+            n += 1
+        }
+        self.g.pos = self.r.tree.pos(x)
+        self.emit(Concat, dst, first, n)
+    }
+
+    pub fn gen_template_object(mut self, parts: List, dst: u32)
+        needs Alloc
+    {
+        let k = self.g.k.len as u32
+        let n = (self.r.tree.count(parts) as u32 + 1) / 3
+        let site = self.unit.put_list(TemplateSite, [n, k + 1])
+        self.push_k(site)
+        for i in 0..n as usize {
+            let cooked = self.r.tree.item(parts, i * 3)
+            var v = UNDEFINED
+            if cooked.is_some() {
+                let text = self.text_at(cooked)
+                v = self.text_value(text)
+            }
+            self.push_k(v)
+            let text = self.text_at(self.r.tree.item(parts, i * 3 + 1))
+            let raw = self.text_value(text)
+            self.push_k(raw)
+        }
+        self.emit_bc(TemplateObj, dst, k)
+    }
+
+    fn is_plain_literal(self, x: Id) -> bool {
+        x.is_none() ||
+            !(self.what(x) is Paren { .. }) && self.is_const_expr(x) ||
+            self.is_undefined(x) ||
+            self.r.const_number(x) is Some(_)
+    }
+
+    fn is_spread(self, x: Id) -> bool { self.what(x) is Spread { .. } }
+
+    pub fn gen_array(mut self, items: List, dst: u32)
+        needs Alloc
+    {
+        let n = self.r.tree.count(items)
+        if n >= 4 && self.g.k.len + n < MOST_LITERAL_K {
+            var i = 0usize
+            while i < n && self.is_plain_literal(self.r.tree.item(items, i)) { i += 1 }
+            if i == n {
+                let k = self.g.k.len as u32
+                for i in 0..n {
+                    let v = self.const_value(self.r.tree.item(items, i)) else { HOLE }
+                    self.push_k(v)
+                }
+                self.emit(NewArrayK, dst, k, n as u32)
+                return
+            }
+        }
+        var out = NO_REG
+        if n > ARRAY_CHUNK || self.r.tree.items(items).any(|x| self.is_spread(x)) {
+            out = self.scratch(dst)
+        }
+        var created = false
+        var i = 0usize
+        while i < n || !created {
+            let mark = self.g.next
+            if i < n && self.what(self.r.tree.item(items, i)) is Spread { x, .. } {
+                if !created { self.emit(NewArray, out) }
+                created = true
+                let v = self.expr_any(x)
+                self.g.pos = self.r.tree.pos(self.r.tree.item(items, i))
+                self.emit(ArraySpread, out, v)
+                self.g.next = mark
+                i += 1
+                continue
+            }
+            let first = self.g.next
+            var count = 0u32
+            while i < n && (count as usize) < ARRAY_CHUNK {
+                let item = self.r.tree.item(items, i)
+                if self.is_spread(item) { break }
+                let t = self.temp()
+                if item.is_none() { self.load_prim(t, HOLE) } else { self.expr_to(item, t) }
+                i += 1
+                count += 1
+            }
+            if created {
+                self.emit(ArrayPush, out, first, count)
+            } else {
+                self.emit(NewArray, if out == NO_REG { dst } else { out }, first, count)
+            }
+            created = true
+            self.g.next = mark
+        }
+        if out != NO_REG { self.mov(dst, out) }
+    }
+
+    pub fn static_key(mut self, key: Id) -> Name?
+        needs Alloc
+    {
+        match self.what(key) {
+            Key { name, .. } => Some(name)
+            Num { .. } => {
+                var out = [0u8; 32]
+                let n = f64_write(mut out, self.r.tree.number(key))
+                Some(self.word(out[..n]))
+            }
+            Computed { x } => {
+                let Str { text } = self.what(x) else { return None }
+                Some(self.r.tree.names.intern_text(text))
+            }
+            _ => None
+        }
+    }
+
+    fn needs_home(self, value: Id) -> bool {
+        let Function { func } = self.what(value) else { return false }
+        self.r.tree.func(func).uses_super() || self.r.tree.func(func).has_direct_eval()
+    }
+
+    fn template_run(mut self, props: List) -> Vec<u32>
+        needs Alloc
+    {
+        var names: Vec<u32> = []
+        for i in 0..self.r.tree.count(props) {
+            if i == TEMPLATE_LIMIT { break }
+            let Prop { kind, key, value, .. } = self.what(self.r.tree.item(props, i)) else { break }
+            match kind {
+                Init | Shorthand => {}
+                Method => if self.needs_home(value) { break }
+                _ => break
+            }
+            let named = match self.what(key) {
+                Key { name, .. } => name
+                Num { .. } => self.static_key(key) else { Name {} }
+                _ => break
+            }
+            if kind == Init && named == PROTO ||
+                self.is_index_name(named) ||
+                names.contains(named.at)
+            {
+                break
+            }
+            names.push(named.at)
+        }
+        names
+    }
+
+    fn gen_object(mut self, x: Id, props: List, dst: u32)
+        needs Alloc
+    {
+        let n = self.r.tree.count(props)
+        let names = if self.g.k.len < MOST_LITERAL_K { self.template_run(props) } else { [] }
+        let out = if names.len == n { dst } else { self.scratch(dst) }
+        let mark = self.g.next
+        if names.len > 0 {
+            let first = self.regs(names.len as u32)
+            let list = self.unit.put_list(ObjectTemplate, names)
+            let template = self.push_k(list)
+            for (i, at) in names.iter().enumerate() {
+                let Prop { value, .. } = self.what(self.r.tree.item(props, i)) else { continue }
+                let saved = self.g.next
+                self.g.next = first + i as u32 + 1
+                self.expr_named(value, Name { at }, first + i as u32)
+                self.g.next = saved
+            }
+            self.g.pos = self.r.tree.pos(x)
+            self.emit(NewObjectLit, out, first, template)
+        } else {
+            self.emit(NewObject, out, min(n, 32) as u32)
+        }
+        self.g.next = mark
+        for i in names.len..n {
+            self.gen_property(self.r.tree.item(props, i), out)
+            self.g.next = mark
+        }
+        self.mov(dst, out)
+    }
+
+    pub fn gen_key(mut self, key: Id) -> (u32, Name?)
+        needs Alloc
+    {
+        let named = self.static_key(key)
+        let reg = self.temp()
+        if named is Some(name) {
+            self.load_string(reg, name)
+        } else if self.what(key) is Computed { x } {
+            self.expr_to(x, reg)
+            self.emit(ToKey, reg, reg)
+        }
+        (reg, named)
+    }
+
+    fn gen_property(mut self, p: Id, obj: u32)
+        needs Alloc
+    {
+        self.g.pos = self.r.tree.pos(p)
+        let (kind, key, value) = match self.what(p) {
+            Prop { kind, key, value, .. } => (kind, key, value)
+            Spread { x, .. } => {
+                let v = self.expr_any(x)
+                self.emit(CopyProps, obj, v)
+                return
+            }
+            _ => return
+        }
+        if kind == Init || kind == Shorthand {
+            if self.static_key(key) is Some(name) {
+                if name == PROTO && kind == Init && !(self.what(key) is Computed { .. }) {
+                    let v = self.expr_any(value)
+                    self.emit(SetProto, obj, v)
+                    return
+                }
+                if !self.is_index_name(name) {
+                    let v = self.value_named(value, name)
+                    let k = self.name_k(name)
+                    if k < 65536 {
+                        self.emit(DefField, obj, v, k)
+                        return
+                    }
+                }
+            }
+            let (reg, named) = self.gen_key(key)
+            let v = self.temp()
+            self.gen_named_by_key(value, reg, named, v)
+            self.emit(DefElem, obj, reg, v)
+            return
+        }
+        let Function { func } = self.what(value) else { return }
+        let (reg, named) = self.gen_key(key)
+        let f = self.temp()
+        self.gen_closure(func, named else { Name {} }, f)
+        self.emit(DefMethod, obj, reg, f, 1 | accessor(kind))
+    }
+
+    pub fn gen_named_by_key(mut self, x: Id, key: u32, named: Name?, dst: u32)
+        needs Alloc
+    {
+        if named is Some(name) { return self.expr_named(x, name, dst) }
+        if !self.is_anonymous_fn(x) { return self.expr_named(x, Name {}, dst) }
+        if self.what(self.r.tree.bare(x)) is Class { class } {
+            return self.gen_class(class, dst, Name {}, key)
+        }
+        self.expr_to(x, dst)
+        self.emit(SetFnName, dst, key)
+    }
+}
+
+pub fn accessor(kind: PropKind) -> u32 {
+    match kind {
+        Get => 2
+        Set => 4
+        _ => 0
+    }
+}
+
+fn skips(op: LogicalOp) -> Op {
+    match op {
+        And => JFalse
+        Or => JTrue
+        Nullish => JNotNullish
+    }
+}

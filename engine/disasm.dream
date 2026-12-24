@@ -1,0 +1,223 @@
+use image.Damage
+use bytecode.{Ins, Op, Operand, SHAPES}
+use image.{Image, Text}
+use unit.{Constant, Function, NONE, Unit}
+
+struct Printer {
+    image: view Image
+    unit: view Unit
+}
+
+fn put_text(mut out: String, text: Text)
+    needs Alloc
+{
+    match text {
+        Latin1(bytes) => for b in bytes { put_unit(mut out, b as u32) }
+        Utf16(bytes) => for pair in bytes.chunks(2) {
+            if pair is [low, high] { put_unit(mut out, low as u32 + high as u32 * 256) }
+        }
+    }
+}
+
+fn put_unit(mut out: String, unit: u32)
+    needs Alloc
+{
+    if unit >= 32 && unit < 127 {
+        out.push(unit as u8 as char)
+    } else {
+        out.push_str("\\u\{{unit:x}\}")
+    }
+}
+
+impl Printer {
+    fn quoted(self, mut out: String, at: u32)
+        needs Alloc
+    {
+        out.push('\'')
+        put_text(mut out, self.image.text(at))
+        out.push('\'')
+    }
+    fn name(self, mut out: String, at: u32)
+        needs Alloc
+    {
+        if at == NONE { out.push('-') } else { self.quoted(mut out, at) }
+    }
+    fn constant(self, mut out: String, c: Constant)
+        needs Alloc
+    {
+        match c.kind() {
+            Hole => out.push_str("hole")
+            Primitive => out.push_str(match c.index() {
+                2 => "null"
+                6 => "false"
+                7 => "true"
+                _ => "undefined"
+            })
+            Int => out.push_str("{c.to_int()}")
+            Double => out.push_str("{c.to_double()}")
+            Atom => self.quoted(mut out, c.index())
+            String => { out.push('s'); self.quoted(mut out, c.index()) }
+            ModuleName => { out.push('m'); self.quoted(mut out, c.index()) }
+            Module => out.push_str("slot {c.index()}")
+            BigInt => {
+                if self.unit.list(c).last() is Some(1) { out.push('-') }
+                for limb in self.unit.limbs_of(c) { out.push_str("{limb:x}n") }
+            }
+            RegExp => if self.unit.regexps.at(c.index() as usize) is Some(re) {
+                self.quoted(mut out, re.source)
+                out.push_str("/{re.flags}")
+            }
+            TemplateSite | JumpTable => for x in self.unit.list(c) { out.push_str("{x as i32} ") }
+            ObjectTemplate => for x in self.unit.list(c) { self.quoted(mut out, x); out.push(' ') }
+            Globals => if self.unit.globals.at(c.index() as usize) is Some(g) {
+                if g.deletable { out.push_str("deletable ") }
+                self.names(mut out, "let", g.lets)
+                self.names(mut out, "const", g.consts)
+                self.names(mut out, "var", g.vars)
+                self.names(mut out, "annex", g.annex_b)
+                self.names(mut out, "function", g.functions)
+            }
+            EvalScope => if self.unit.scopes.at(c.index() as usize) is Some(s) {
+                out.push_str("modes {s.modes} this {s.this as i32} target {s.new_target as i32} callee {s.callee as i32} arguments {s.arguments as i32} init {s.field_init as i32}")
+                for e in s.entries {
+                    out.push_str("\n      ")
+                    self.quoted(mut out, e.name.index())
+                    out.push_str(" k{e.kind} {e.place:?} {e.index} boxed {e.boxed} early {e.early}")
+                }
+                for p in s.privates {
+                    out.push_str("\n      private ")
+                    self.quoted(mut out, p.name.index())
+                    out.push_str(" k{p.kind} static {p.is_static} {p.key as i32} {p.method as i32} {p.getter as i32} {p.setter as i32}")
+                }
+                for e in s.envs {
+                    out.push_str("\n      env k{e.kind} s{e.scope_kind} {e.has_scope} object {e.object as i32} {e.entries.from}..{e.entries.to} {e.privates.from}..{e.privates.to}")
+                }
+            }
+        }
+    }
+    fn names(self, mut out: String, what: str, names: [u32])
+        needs Alloc
+    {
+        if names.len == 0 { return }
+        out.push_str(what)
+        for n in names { out.push(' '); self.quoted(mut out, n) }
+        out.push(' ')
+    }
+    fn operand(self, mut out: String, f: Function, kind: Operand, v: i32, next: usize)
+        needs Alloc
+    {
+        match kind {
+            Nothing => {}
+            Reg | Input | Maybe | Boxed | Result => out.push_str(" r{v as u32}")
+            Up_Box | Up_Value => out.push_str(" up{v as u32}")
+            Imm => out.push_str(" #{v}")
+            Num | Label => out.push_str(" {v}")
+            Jump => out.push_str(" -> {next as i64 + v as i64}")
+            Const | Number | Name | Text | Cell | Pair => {
+                out.push_str(" k{v as u32}=")
+                if self.unit.constants_of(f).at(v as u32 as usize) is Some(c) {
+                    self.constant(mut out, c)
+                }
+            }
+        }
+    }
+    fn code(self, mut out: String, f: Function)
+        needs Alloc
+    {
+        let code = self.unit.code_of(f)
+        var at = 0usize
+        while at < code.len
+            decreases code.len - at
+        {
+            let i = code[at]
+            let shape = SHAPES[min(i.op_byte() as usize, SHAPES.len - 1)]
+            let next = at + 1 + shape.words as usize
+            let op = i.op() else { Nop }
+            out.push_str("{at:>5} {op:?}")
+            if i.x() != 0 { out.push_str(".{i.x()}") }
+            self.operand(mut out, f, shape.a, i.a() as i32, next)
+            if shape.wide {
+                self.operand(mut out, f, shape.b, i.bc(), next)
+            } else {
+                let signed = shape.b == Imm || shape.b == Jump
+                self.operand(
+                    mut out,
+                    f,
+                    shape.b,
+                    if signed { i.sb() as i32 } else { i.b() as i32 },
+                    next
+                )
+                let signed = shape.c == Imm || shape.c == Jump || shape.c == Num || shape.c == Label
+                self.operand(
+                    mut out,
+                    f,
+                    shape.c,
+                    if signed { i.sc() as i32 } else { i.c() as i32 },
+                    next
+                )
+            }
+            if shape.words > 0 && code.at(at + 1) is Some(word) && word.bits != 0 {
+                out.push_str(" {word.bits:x}")
+            }
+            out.push('\n')
+            at = next
+        }
+    }
+    fn function(self, mut out: String, f: Function)
+        needs Alloc
+    {
+        out.push_str("function ")
+        self.quoted(mut out, f.name.index())
+        out.push_str(" flags {f.flags:x} parameters {f.parameters} length {f.length} registers {f.registers} hint {f.inline_hint} at {f.start}..{f.end}\n")
+        for u in self.unit.upvalues_of(f) {
+            out.push_str("  up {if u.from_register { "register" } else { "outer" }} {u.index} {u.flags}\n")
+        }
+        self.code(mut out, f)
+        for h in self.unit.handlers_of(f) {
+            out.push_str("  handler {h.start}..{h.end} -> {h.target} live {h.live}\n")
+        }
+        out.push_str("  lines")
+        for b in self.image.lines_of(f) { out.push_str(" {b}") }
+        out.push('\n')
+    }
+}
+
+pub fn disasm(image: Image) -> String
+    needs Alloc
+    fails Damage
+{
+    var unit = Unit {}
+    if image.is_module() { image.read_module(mut unit)? }
+    image.read_root(mut unit)?
+    var out = String.new()
+    var i = 0usize
+    while i < unit.functions.len {
+        image.read_body(i as u32, mut unit)?
+        let p = Printer { image, unit }
+        p.function(mut out, unit.functions[i])
+        i += 1
+    }
+    if unit.module is Some(m) {
+        let p = Printer { image, unit }
+        for q in m.requests {
+            out.push_str("request {q.specifier.from} {q.specifier.len} at {q.position}\n")
+        }
+        for s in m.slots {
+            out.push_str("slot ")
+            p.name(mut out, s.name)
+            out.push_str(" boxed {s.is_boxed} const {s.is_const} undefined {s.starts_undefined} function {s.function as i32}\n")
+        }
+        for i in m.imports {
+            out.push_str("import ")
+            p.name(mut out, i.name)
+            out.push_str(" from {i.request} to {i.slot} at {i.position}\n")
+        }
+        for e in m.exports {
+            out.push_str("export {e.kind:?} ")
+            p.name(mut out, e.name)
+            p.name(mut out, e.import_name)
+            out.push_str(" {e.request} {e.slot} at {e.position}\n")
+        }
+    }
+    out
+}

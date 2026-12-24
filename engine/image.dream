@@ -1,15 +1,17 @@
+use module_scan.ExportKind
+use texts.hash_units
+use module_scan.ExportKind
 use bytecode.{Ins, MAX_REGS, Op, SHAPES}
-use names.hash_bytes
+use names.Text as Extent
 use unit.{
     ARROW, ASYNC, CLASS_CTOR, Constant, FALSE, Kind, NULL, TRUE, UNDEFINED, UPVALUE_LAST, EvalEntry,
-    EvalEnv, EvalPrivate, EvalScope, Export, ExportKind, Function, GENERATOR, Globals, HOLE,
-    Handler, Import, KINDS, LAZY, METHOD, Module, NONE, Place, RegExp, Request, Slot, Span, Unit,
-    Upvalue
+    EvalEnv, EvalPrivate, EvalScope, Export, Function, GENERATOR, Globals, HOLE, Handler, Import,
+    KINDS, LAZY, METHOD, Module, NONE, Place, RegExp, Request, Slot, Span, Unit, Upvalue
 }
 
 pub const MAGIC: u32 = 0x59414400
 pub const MAGIC_SWAPPED: u32 = 0x00444159
-pub const VERSION: u32 = 0xe5670de9
+pub const VERSION: u32 = 0xeb9f0f73
 pub const HEADER: usize = 48
 pub const TAIL: usize = 16
 
@@ -127,10 +129,11 @@ impl Reader {
         let n = self.long()?
         self.part(n)?
     }
-    fn position(mut self) -> u32
+    fn extent(mut self) -> Extent
         fails Damage
     {
-        self.word()?
+        let len = self.text()?.len
+        Extent { from: (self.at - len) as u32, len: len as u32 }
     }
     fn name(mut self, image: Image) -> u32
         fails Damage
@@ -230,7 +233,7 @@ pub fn open(bytes: [u8], trusted: bool) -> Image
     let size = bytes.read<u32>(8) as usize
     if size > bytes.len || size < HEADER + TAIL || size > 0x7fff_ffff { fail Damaged }
     let bytes = bytes[..size]
-    if !trusted && bytes.read<u32>(12) != hash_bytes(bytes[16..]) { fail Damaged }
+    if !trusted && bytes.read<u32>(12) != hash_units(bytes[16..]) { fail Damaged }
     let flags = bytes.read<u32>(16)
     let name = Reader.new(bytes, bytes.read<u32>(24) as usize)?.text()?
     var source = bytes[0..0]
@@ -476,7 +479,7 @@ impl Image {
             Module => {
                 let slot = r.word()?
                 let Some(m) = unit.module else { fail Damaged }
-                if m.slots.at(slot as usize) is Some(s) && s.is_boxed {} else { fail Damaged }
+                if slot as usize >= m.slots.len { fail Damaged }
                 Constant.of(Module, slot)
             }
         }
@@ -529,16 +532,16 @@ impl Image {
         }
         s
     }
-    pub fn read_module(self, mut unit: Unit from self)
+    pub fn read_module(self, mut unit: Unit)
         needs Alloc
         fails Damage
     {
         var r = self.reader(self.module)?
         var m = Module {}
         for _ in 0..r.count()? {
-            let specifier = r.text()?
-            var attributes: Vec<([u8], [u8])> = []
-            for _ in 0..r.count()? { attributes.push((r.text()?, r.text()?)) }
+            let specifier = r.extent()?
+            var attributes: Vec<(Extent, Extent)> = []
+            for _ in 0..r.count()? { attributes.push((r.extent()?, r.extent()?)) }
             m.requests.push(Request { specifier, move attributes, position: r.word()? })
         }
         let slots = r.count()?

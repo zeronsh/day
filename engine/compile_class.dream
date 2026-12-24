@@ -1,0 +1,305 @@
+use ast.{ClassId, Id}
+use compile_expr.accessor
+use compiler.{Compiler, FRAME, THIS}
+use names.Name
+use resolve.{BindingId, NO_REG}
+use unit.{HOLE, UNDEFINED}
+
+const DEFINE_FIELD: u32 = 6
+
+impl Compiler {
+    fn enter_hidden(mut self, b: BindingId)
+        needs Alloc
+    {
+        if b.is_none() || !self.r.at(b).touched { return }
+        let reg = self.temp()
+        self.r.bindings[b.at as usize].reg = reg
+        let (boxed, early) = (self.r.at(b).boxed, self.r.at(b).early)
+        if boxed || early { self.load_prim(reg, UNDEFINED) }
+        if boxed { self.emit(NewBox, reg, reg) }
+    }
+
+    fn set_hidden(mut self, b: BindingId, src: u32)
+        needs Alloc
+    {
+        if b.is_none() || !self.r.at(b).touched { return }
+        let reg = self.r.at(b).reg
+        if self.r.at(b).boxed { self.emit(SetBox, reg, src) } else { self.mov(reg, src) }
+    }
+
+    fn enter_member(mut self, class: u32, m: Id)
+        needs Alloc
+    {
+        self.enter_hidden(self.r.computed_key(m))
+        let Prop { kind, key, .. } = self.what(m) else { return }
+        let PrivateName { name, .. } = self.what(key) else { return }
+        let p =
+            self.r.privates[self.r.private_in(self.r.classes[class as usize].env, name).at as usize]
+        if kind == Set && p.getter.is_some() { return self.enter_hidden(p.setter) }
+        self.enter_hidden(p.method)
+        self.enter_hidden(p.getter)
+        if p.getter.is_none() { self.enter_hidden(p.setter) }
+        if kind == Field { self.enter_hidden(p.key) }
+    }
+
+    fn private_text(mut self, name: Name, before: [u8]) -> Name
+        needs Alloc
+    {
+        var bytes: Vec<u8> = []
+        bytes.extend(before)
+        bytes.push(b'#')
+        bytes.extend(self.r.tree.name_bytes(name))
+        self.word(bytes)
+    }
+
+    pub fn gen_class(mut self, id: ClassId, dst: u32, name: Name, name_reg: u32)
+        needs Alloc
+    {
+        let c = id.at
+        let class = self.r.tree.class(id)
+        let (own, heritage, members) = (class.name, class.heritage, class.members)
+        let (pos, end) = (class.pos, class.end)
+        let info = self.r.classes[c as usize]
+        let n = self.r.tree.count(members)
+        let (mark, top, was_strict) = (self.g.next, self.g.local_top, self.g.strict)
+        let ctor = self.regs(2)
+        let proto = ctor + 1
+        self.enter_hidden(info.brand)
+        self.enter_hidden(info.static_brand)
+        self.enter_hidden(info.init_b)
+        for i in 0..n { self.enter_member(c, self.r.tree.item(members, i)) }
+        let named = info.name_b
+        if named.is_some() && self.r.at(named).touched {
+            let reg = self.temp()
+            self.r.bindings[named.at as usize].reg = reg
+            let boxed = self.r.at(named).boxed
+            if info.name_late || boxed { self.load_prim(reg, HOLE) }
+            if boxed { self.emit(NewBox, reg, reg) }
+        }
+        let brand = self.word(b"brand")
+        self.new_private_name(info.brand, brand)
+        self.new_private_name(info.static_brand, brand)
+        for i in 0..n {
+            let Prop { kind, key, .. } = self.what(self.r.tree.item(members, i)) else { continue }
+            if kind != Field { continue }
+            let PrivateName { name, .. } = self.what(key) else { continue }
+            let p = self.r.private_in(info.env, name)
+            let text = self.private_text(name, b"")
+            self.new_private_name(self.r.privates[p.at as usize].key, text)
+        }
+        let inner_mark = self.g.next
+        let parent = self.temp()
+        self.g.strict = true
+        if heritage.is_some() {
+            self.expr_to(heritage, parent)
+        } else {
+            self.load_prim(parent, HOLE)
+        }
+        let label = if own.is_some() { own } else { name }
+        if name_reg != NO_REG { self.mov(ctor, name_reg) }
+        let made = self.r.fn_at(info.ctor).func
+        self.r.tree.funcs[made.at as usize].name = label
+        let index = self.gen_inner(info.ctor, label)
+        if index >= 65536 { self.refuse("Function has too many inner functions") }
+        self.g.pos = pos
+        self.emit(NewClass, ctor, parent, index, (name_reg != NO_REG) as u32)
+        let code = self.g.inner[index as usize] as usize
+        self.unit.functions[code].start = pos
+        self.unit.functions[code].end = end
+        self.g.next = inner_mark
+        if !info.name_late { self.set_hidden(named, ctor) }
+        for i in 0..n {
+            let m = self.r.tree.item(members, i)
+            let Prop { fixed, .. } = self.what(m) else { continue }
+            self.gen_member(c, m, if fixed { ctor } else { proto })
+            self.g.next = inner_mark
+        }
+        if info.name_late { self.set_hidden(named, ctor) }
+        if info.field_fn.is_some() {
+            let t = self.temp()
+            let name = self.word(b"<instance_members_initializer>")
+            let i = self.gen_inner(info.field_fn, name)
+            self.emit_bc(Closure, t, i)
+            self.emit(SetHome, t, proto)
+            self.set_hidden(info.init_b, t)
+            self.g.next = inner_mark
+        }
+        if info.static_fn.is_some() {
+            let f = self.regs(FRAME)
+            let name = self.word(b"<static_initializer>")
+            let i = self.gen_inner(info.static_fn, name)
+            self.emit_bc(Closure, f, i)
+            self.emit(SetHome, f, ctor)
+            self.mov(f + THIS, ctor)
+            self.emit(CallThis, f, f)
+        }
+        self.g.strict = was_strict
+        self.mov(dst, ctor)
+        self.g.next = mark
+        self.g.local_top = top
+    }
+
+    fn new_private_name(mut self, b: BindingId, name: Name)
+        needs Alloc
+    {
+        if b.is_none() || !self.r.at(b).touched { return }
+        let (reg, boxed) = (self.r.at(b).reg, self.r.at(b).boxed)
+        let t = if boxed { self.temp() } else { reg }
+        let k = self.name_k(name)
+        self.emit_bc(NewPrivName, t, k)
+        if boxed { self.emit(SetBox, reg, t) }
+    }
+
+    fn gen_member(mut self, class: u32, m: Id, home: u32)
+        needs Alloc
+    {
+        self.g.pos = self.r.tree.pos(m)
+        let Prop { kind, key, value, .. } = self.what(m) else { return }
+        if kind == Field {
+            let b = self.r.computed_key(m)
+            if b.is_none() { return }
+            let Computed { x } = self.what(key) else { return }
+            let t = self.temp()
+            self.expr_to(x, t)
+            self.emit(ToKey, t, t)
+            return self.set_hidden(b, t)
+        }
+        if kind == StaticBlock { return }
+        let Function { func } = self.what(value) else { return }
+        if self.what(key) is PrivateName { name, .. } {
+            let env = self.r.classes[class as usize].env
+            let p = self.r.privates[self.r.private_in(env, name).at as usize]
+            let t = self.temp()
+            let text = self.private_text(name, match kind {
+                Get => b"get "
+                Set => b"set "
+                _ => b""
+            })
+            self.gen_closure(func, text, t)
+            self.emit(SetHome, t, home)
+            return self.set_hidden(
+                match kind {
+                    Get => p.getter
+                    Set => p.setter
+                    _ => p.method
+                },
+                t
+            )
+        }
+        let (reg, named) = self.gen_key(key)
+        let f = self.temp()
+        self.gen_closure(func, named else { Name {} }, f)
+        self.emit(DefMethod, home, reg, f, accessor(kind))
+    }
+
+    fn gen_brand(mut self, brand: BindingId, this: u32)
+        needs Alloc
+    {
+        if brand.is_none() { return }
+        let mark = self.g.next
+        let key = self.temp()
+        let v = self.temp()
+        self.load_binding(brand, false, key)
+        self.load_prim(v, UNDEFINED)
+        self.emit(DefPriv, this, key, v)
+        self.g.next = mark
+    }
+
+    fn field_value(mut self, value: Id, key: u32, named: Name?) -> u32
+        needs Alloc
+    {
+        if value.is_none() {
+            let t = self.temp()
+            self.load_prim(t, UNDEFINED)
+            return t
+        }
+        if !self.is_anonymous_fn(value) { return self.expr_any(value) }
+        let t = self.temp()
+        self.gen_named_by_key(value, key, named, t)
+        t
+    }
+
+    fn gen_field(mut self, class: u32, m: Id, this: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        defer self.g.next = mark
+        let pos = self.r.tree.pos(m)
+        self.g.pos = pos
+        let Prop { key, value, .. } = self.what(m) else { return }
+        if self.what(key) is PrivateName { name, .. } {
+            let p = self.r.private_in(self.r.classes[class as usize].env, name)
+            let text = self.private_text(name, b"")
+            let v = self.field_value(value, NO_REG, Some(text))
+            let reg = self.private_key(p)
+            self.g.pos = pos
+            self.emit(DefPriv, this, reg, v, DEFINE_FIELD)
+            return
+        }
+        let b = self.r.computed_key(m)
+        if b.is_some() {
+            let reg = self.temp()
+            self.load_binding(b, false, reg)
+            let v = self.field_value(value, reg, None)
+            self.g.pos = pos
+            self.emit(DefElem, this, reg, v)
+            return
+        }
+        let name = self.static_key(key) else { Name {} }
+        let v = self.field_value(value, NO_REG, Some(name))
+        self.g.pos = pos
+        let k = self.name_k(name)
+        if !self.is_index_name(name) && k < 65536 {
+            self.emit(DefField, this, v, k)
+            return
+        }
+        let reg = self.temp()
+        self.load_string(reg, name)
+        self.emit(DefElem, this, reg, v)
+    }
+
+    pub fn gen_field_inits(mut self, class: u32)
+        needs Alloc
+    {
+        let f = self.g.fn_id.at as usize
+        let (mark, was) = (self.g.next, self.r.fns[f].in_field_init)
+        self.r.fns[f].in_field_init = true
+        let this = self.super_receiver(false)
+        let info = self.r.classes[class as usize]
+        self.gen_brand(info.brand, this)
+        let members = self.r.tree.class(info.class).members
+        for i in 0..self.r.tree.count(members) {
+            let m = self.r.tree.item(members, i)
+            if self.what(m) is Prop { kind: Field, fixed: false, .. } {
+                self.gen_field(class, m, this)
+            }
+        }
+        self.r.fns[f].in_field_init = was
+        self.g.next = mark
+    }
+
+    pub fn gen_static_inits(mut self, class: u32)
+        needs Alloc
+    {
+        self.r.fns[self.g.fn_id.at as usize].in_field_init = true
+        let info = self.r.classes[class as usize]
+        self.gen_brand(info.static_brand, 0)
+        let members = self.r.tree.class(info.class).members
+        for i in 0..self.r.tree.count(members) {
+            let m = self.r.tree.item(members, i)
+            let Prop { kind, fixed, value, .. } = self.what(m) else { continue }
+            if kind == StaticBlock {
+                let Function { func } = self.what(value) else { continue }
+                let (scope, body) = (self.r.tree.func(func).body_scope, self.r.tree.func(func).body)
+                let env = self.r.env_of[scope.at as usize]
+                let (mark, top) = (self.g.next, self.g.local_top)
+                self.enter_scope(env)
+                self.gen_list(env, body)
+                self.g.next = mark
+                self.g.local_top = top
+            } else if fixed && kind == Field {
+                self.gen_field(class, m, 0)
+            }
+        }
+    }
+}

@@ -398,6 +398,27 @@ impl Resolver {
         }
     }
 
+    pub fn first_region(mut self) -> RegionId
+        needs Alloc
+    {
+        self.new_region(Region {})
+    }
+
+    pub fn add_private(mut self, e: EnvId, private: Private) -> PrivateId
+        needs Alloc
+    {
+        let p = PrivateId { at: self.privates.len as u32 }
+        self.privates.push(private)
+        let last = self.env_at(e).last_private
+        if last.at == 0 {
+            self.envs[e.at as usize].privates = p
+        } else {
+            self.privates[last.at as usize].next = p
+        }
+        self.envs[e.at as usize].last_private = p
+        p
+    }
+
     fn new_region(mut self, region: Region) -> RegionId
         needs Alloc
     {
@@ -2265,15 +2286,7 @@ impl Resolver {
         let e = self.classes[c].env
         var p = self.private_in(e, name)
         if p.at == 0 {
-            p = PrivateId { at: self.privates.len as u32 }
-            self.privates.push(Private { name, kind, fixed })
-            let last = self.env_at(e).last_private
-            if last.at == 0 {
-                self.envs[e.at as usize].privates = p
-            } else {
-                self.privates[last.at as usize].next = p
-            }
-            self.envs[e.at as usize].last_private = p
+            p = self.add_private(e, Private { name, kind, fixed })
         }
         if kind == Field {
             let key = self.new_binding(name, Hidden, e)

@@ -1,0 +1,461 @@
+use compiler.Stub
+use bytecode.Ins
+use ast.{Id, List}
+use compile_eval
+use compiler.{
+    CHECK_ITER_RESULT, CHECK_UNBOUND_THIS, Compiler, EMPTY_TOO, FRAME, RETURNS, THIS, TYPE_ERROR
+}
+use compile_func.{ARGS_PASS}
+use names.{EVAL, Name}
+use resolve.{BindingId, NOTE_SUPER, NO_REG}
+use unit.UNDEFINED
+
+const NAMED_CALLEE: u32 = 4
+const RESULT_TESTED: u32 = 8
+const RESUME_RETURN: u32 = 2
+
+struct Delegate {
+    f: u32
+    it: u32
+    received: u32
+    result: u32
+}
+
+impl Compiler {
+    fn frame_at(mut self, dst: u32) -> u32 {
+        if dst != NO_REG && self.is_temp(dst) && dst + 1 == self.g.next { self.g.next = dst }
+        self.regs(FRAME)
+    }
+
+    fn callee_or_nullish(mut self, optional: bool, f: u32)
+        needs Alloc
+    {
+        if optional { self.jump_a(JNullish, f + THIS, self.g.chain) }
+    }
+
+    fn gen_callee(mut self, x: Id, f: u32) -> bool
+        needs Alloc
+    {
+        let pos = self.r.tree.pos(x)
+        match self.what(x) {
+            Paren { .. } => {
+                let node = self.r.tree.bare(x)
+                match self.what(node) {
+                    Member { .. } | Index { .. } | Private { .. } | Ident { .. } => {
+                        return self.gen_callee(node, f)
+                    }
+                    Chain { x } => {
+                        let saved = self.g.chain
+                        let nullish = self.new_label()
+                        let done = self.new_label()
+                        self.g.chain = nullish
+                        if !self.gen_callee(x, f) { self.load_prim(f + THIS, UNDEFINED) }
+                        self.g.chain = saved
+                        self.jump(done)
+                        self.bind(nullish)
+                        self.load_prim(f, UNDEFINED)
+                        self.load_prim(f + THIS, UNDEFINED)
+                        self.bind(done)
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+            Ident { name, slot } => {
+                let ref = self.r.refs[slot as usize]
+                if ref.dynamic() {
+                    self.g.pos = pos
+                    let done = self.new_label()
+                    let k = self.short_name_k(name)
+                    for i in 0..self.r.ref_scopes(ref).len {
+                        let o = BindingId { at: self.r.ref_scopes(ref)[i] }
+                        let next = self.new_label()
+                        self.load_binding(o, false, f + THIS)
+                        self.jump_no_dyn(f + THIS, k, next, o)
+                        self.emit(GetDyn, f, f + THIS, k, self.strictly())
+                        if self.r.at(o).kind == EvalVars { self.load_prim(f + THIS, UNDEFINED) }
+                        self.jump(done)
+                        self.bind(next)
+                    }
+                    self.load_prim(f + THIS, UNDEFINED)
+                    self.load_static(ref, name, f, 0)
+                    self.bind(done)
+                    return true
+                }
+            }
+            Member { optional, obj, name } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    self.super_callee(tdz, name, Id {}, f, pos)
+                    return true
+                }
+                if self.arguments_count(x) == NO_REG {
+                    self.expr_to(obj, f + THIS)
+                    self.callee_or_nullish(optional, f)
+                    self.g.pos = pos
+                    if self.namespace_member(obj, name, optional) is Some(k) {
+                        self.emit_bc(GetMod, f, k)
+                    } else {
+                        self.get_named(f, f + THIS, name)
+                    }
+                    return true
+                }
+            }
+            Index { optional, obj, index } => {
+                if self.super_tdz(obj) is Some(tdz) {
+                    self.super_callee(tdz, Name {}, index, f, pos)
+                    return true
+                }
+                self.expr_to(obj, f + THIS)
+                self.callee_or_nullish(optional, f)
+                if self.index_name(index) is Some(name) {
+                    self.g.pos = pos
+                    self.get_named(f, f + THIS, name)
+                } else if self.index_imm(index) is Some(i) {
+                    self.g.pos = pos
+                    self.emit(GetElemI, f, f + THIS, i)
+                } else {
+                    let key = self.expr_into(index, f)
+                    self.g.pos = pos
+                    self.emit(GetElem, f, f + THIS, key)
+                }
+                return true
+            }
+            Private { optional, obj, name } => {
+                self.expr_to(obj, f + THIS)
+                self.callee_or_nullish(optional, f)
+                self.g.pos = pos
+                self.get_private(f, f + THIS, self.private_at(name))
+                return true
+            }
+            _ => {}
+        }
+        self.expr_to(x, f)
+        false
+    }
+
+    fn super_callee(mut self, tdz: bool, name: Name, index: Id, f: u32, pos: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        let receiver = self.super_receiver(tdz)
+        self.mov(f + THIS, receiver)
+        self.gen_super_get(tdz, name, index, f, pos)
+        self.g.next = mark
+    }
+
+    fn gen_args(mut self, args: List) -> (u32, bool)
+        needs Alloc
+    {
+        let n = self.r.tree.count(args)
+        for i in 0..n {
+            if self.what(self.r.tree.item(args, i)) is Spread { .. } {
+                let t = self.temp()
+                self.gen_array(args, t)
+                return (0, true)
+            }
+        }
+        for i in 0..n {
+            let t = self.temp()
+            self.expr_to(self.r.tree.item(args, i), t)
+        }
+        (n as u32, false)
+    }
+
+    fn callee_flag(self, callee: Id, by_name: bool) -> u32 {
+        var x = self.r.tree.bare(callee)
+        if self.what(x) is Seq { items } &&
+            self.r.tree.count(items) == 2 &&
+            self.what(self.r.tree.item(items, 0)) is Num { .. }
+        {
+            x = self.r.tree.item(items, 1)
+        }
+        loop {
+            match self.what(x) {
+                Ident { .. } | Super { .. } | This { .. } => return NAMED_CALLEE
+                Member { obj, .. } => {
+                    if by_name && x == callee { return NAMED_CALLEE }
+                    x = obj
+                }
+                _ => return 0
+            }
+        }
+    }
+
+    pub fn gen_call_with(
+        mut self,
+        x: Id,
+        optional: bool,
+        callee: Id,
+        args: List,
+        dst: u32,
+        tagged: bool
+    )
+        needs Alloc
+    {
+        let mark = self.g.next
+        defer self.g.next = mark
+        let tested = if self.g.tested == x && !tagged { RESULT_TESTED } else { 0 }
+        self.g.tested = Id {}
+        if self.super_tdz(callee) is Some(tdz) { return self.gen_super_call(x, args, tdz, dst) }
+        let pos = self.r.tree.pos(x)
+        let f = self.frame_at(dst)
+        let with_this = self.gen_callee(callee, f)
+        self.g.next = f + FRAME
+        if optional { self.jump_a(JNullish, f, self.g.chain) }
+        if tagged {
+            let Tagged { parts, .. } = self.what(x) else { return }
+            let t = self.temp()
+            self.gen_template_object(parts, t)
+            var argc = 1u32
+            var i = 2usize
+            while i < self.r.tree.count(parts) {
+                let t = self.temp()
+                self.expr_to(self.r.tree.item(parts, i), t)
+                argc += 1
+                i += 3
+            }
+            self.g.pos = pos
+            let flag = self.callee_flag(callee, false)
+            self.emit(if with_this { CallThis } else { Call }, dst, f, argc, flag)
+            return
+        }
+        var (argc, spread) = (0u32, false)
+        let args_reg = self.r.fn_at(self.g.fn_id).args_reg
+        if args_reg != 0 && self.r.passes_arguments(callee, args) {
+            let t = self.temp()
+            self.expr_to(self.r.tree.item(args, 0), t)
+            let list = self.temp()
+            self.emit(CreateArgs, list, args_reg, self.arguments_object_kind(), ARGS_PASS)
+            argc = 2
+        } else {
+            (argc, spread) = self.gen_args(args)
+        }
+        self.g.pos = if self.what(callee) is Member { .. } { self.r.tree.pos(callee) } else { pos }
+        let named = self.callee_flag(callee, true)
+        if self.r.name_of(self.r.tree.bare(callee)) == EVAL && !optional {
+            if self.r.eval_env(x) is Some(env) {
+                let scope = self.eval_scope(env)
+                let at =
+                    self.emit(CallEval, dst, f, argc, spread as u32 | with_this as u32 * 2 | named)
+                self.g.code[at as usize + 1] = Ins.wide(Nop, 0, scope as i32)
+                return
+            }
+        }
+        if spread {
+            if !with_this { self.load_prim(f + THIS, UNDEFINED) }
+            self.emit(CallSpread, dst, f, 0, named)
+            return
+        }
+        self.emit(if with_this { CallThis } else { Call }, dst, f, argc, named | tested)
+    }
+
+    pub fn gen_new(mut self, x: Id, callee: Id, args: List, dst: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        let f = self.frame_at(dst)
+        self.expr_to(callee, f)
+        let (argc, spread) = self.gen_args(args)
+        self.g.pos = self.r.tree.pos(x)
+        let flag = self.callee_flag(callee, false)
+        self.emit(if spread { NewSpread } else { New }, dst, f, argc, flag)
+        self.emit(NewResult, dst, f)
+        self.g.next = mark
+    }
+
+    fn gen_super_call(mut self, x: Id, args: List, tdz: bool, dst: u32)
+        needs Alloc
+    {
+        let f = self.frame_at(dst)
+        let now = self.g.fn_id
+        if self.g.kind == DerivedCtor {
+            self.emit(LoadCallee, f)
+        } else {
+            let callee = self.r.pseudo_binding(now, Callee)
+            self.load_binding(callee, false, f)
+        }
+        self.emit(SuperCtor, f, f)
+        let (argc, spread) = self.gen_args(args)
+        let target = self.r.pseudo_binding(now, NewTarget)
+        self.load_binding(target, false, f + THIS)
+        self.g.pos = self.r.tree.pos(x)
+        self.emit(if spread { SuperCallSpread } else { SuperCall }, f, f, argc)
+        self.emit(NewResult, f, f)
+        self.g.next = f + 1
+        self.bind_super_this(f, tdz)
+        if self.r.notes.find(NOTE_SUPER | x.at as u64) is Some(class) {
+            self.gen_field_inits(class)
+        } else {
+            self.call_field_init(f)
+        }
+        self.mov(dst, f)
+    }
+
+    fn bind_super_this(mut self, src: u32, check: bool)
+        needs Alloc
+    {
+        let b = self.r.this_binding(self.g.fn_id)
+        let mark = self.g.next
+        if self.r.home(b) == self.g.fn_id {
+            if check {
+                var r = self.r.at(b).reg
+                if self.r.at(b).boxed {
+                    let boxed = r
+                    r = self.temp()
+                    self.emit(GetBox, r, boxed, 0, EMPTY_TOO)
+                }
+                self.emit(Check, r, x: CHECK_UNBOUND_THIS)
+            }
+            self.init_binding(b, src)
+        } else {
+            let r = self.temp()
+            let i = self.upval_of(b)
+            self.emit(GetUp, r, i, 0, EMPTY_TOO)
+            self.emit(Check, r, x: CHECK_UNBOUND_THIS)
+            self.emit(SetUp, i, src)
+        }
+        self.g.next = mark
+    }
+
+    fn call_field_init(mut self, this: u32)
+        needs Alloc
+    {
+        let class = self.r.fn_at(self.r.host_fn(self.g.fn_id)).class
+        if class == 0 { return }
+        let info = self.r.classes[class as usize]
+        if !info.has_fields || info.fields_inline { return }
+        let mark = self.g.next
+        let f = self.regs(FRAME)
+        self.load_binding(info.init_b, false, f)
+        self.mov(f + THIS, this)
+        self.emit(CallThis, f, f)
+        self.g.next = mark
+    }
+
+    pub fn forward_to_parent(mut self) -> u32
+        needs Alloc
+    {
+        let f = self.regs(FRAME + 1)
+        self.emit(SuperForward, f)
+        self.emit(NewResult, f, f)
+        self.g.next = f + 1
+        f
+    }
+
+    pub fn gen_default_derived(mut self, this: u32)
+        needs Alloc
+    {
+        let f = self.r.fn_at(self.g.fn_id)
+        let (this_b, class) = (f.this_b, f.class)
+        self.init_binding(this_b, this)
+        if self.r.classes[class as usize].has_fields { self.gen_field_inits(class) }
+        self.emit(CtorReturn, this, this)
+    }
+
+    pub fn gen_yield(mut self, x: Id, value: Id, dst: u32)
+        needs Alloc
+    {
+        let out = self.scratch(dst)
+        var v = out
+        if value.is_some() {
+            v = self.expr_into(value, out)
+        } else {
+            self.load_prim(out, UNDEFINED)
+        }
+        self.g.pos = self.r.tree.pos(x)
+        let returned = self.new_label()
+        self.jump_ab(Yield, out, v, returned)
+        if self.has_cleanup() {
+            let over = self.new_label()
+            self.jump(over)
+            self.bind(returned)
+            self.leave_to(RETURNS, out)
+            self.bind(over)
+        } else {
+            self.g.stubs.push(Stub {
+                kind: GeneratorReturn
+                label: returned
+                reg: out
+                value: out
+                pos: self.g.pos
+            })
+        }
+        self.mov(dst, out)
+    }
+
+    fn resume_with(mut self, d: Delegate)
+        needs Alloc
+    {
+        self.mov(d.f + THIS, d.it)
+        self.mov(d.f + FRAME, d.received)
+        self.emit(CallThis, d.result, d.f, 1)
+    }
+
+    pub fn get_word(mut self, dst: u32, obj: u32, name: [u8])
+        needs Alloc
+    {
+        let name = self.word(name)
+        self.get_named(dst, obj, name)
+    }
+
+    pub fn gen_yield_star(mut self, x: Id, value: Id, dst: u32)
+        needs Alloc
+    {
+        let waits = self.g.is_async
+        let it = self.regs(3)
+        let received = self.regs(2)
+        let kind = received + 1
+        let result = self.temp()
+        let v = self.expr_into(value, received)
+        self.g.pos = self.r.tree.pos(x)
+        self.emit(GetIter, it, v, 0, if waits { 1 } else { 2 })
+        let again = self.new_label()
+        let on_throw = self.new_label()
+        let on_return = self.new_label()
+        let got = self.new_label()
+        let finished = self.new_label()
+        let deliver = self.new_label()
+        self.load_prim(received, UNDEFINED)
+        let f = self.regs(FRAME + 1)
+        let d = Delegate { f, it, received, result }
+        self.bind(again)
+        self.mov(f, it + 1)
+        self.resume_with(d)
+        self.bind(got)
+        if waits { self.emit(Await, result, result) }
+        self.emit(Check, result, x: CHECK_ITER_RESULT)
+        self.get_word(f, result, b"done")
+        self.jump_a(JTrue, f, finished)
+        self.bind(deliver)
+        if waits { self.get_word(result, result, b"value") }
+        self.emit(Yield, received, result, it, 1)
+        self.jump_ab(JSEqI, kind, 0, again)
+        self.jump_ab(JSEqI, kind, RESUME_RETURN, on_return)
+        self.bind(on_throw)
+        let missing = self.new_label()
+        self.get_word(f, it, b"throw")
+        self.jump_a(JNullish, f, missing)
+        self.resume_with(d)
+        self.jump(got)
+        self.bind(missing)
+        if waits { self.close_async_iterator(it, false) } else { self.emit(IterClose, it) }
+        let message = self.word(b"The iterator does not provide a 'throw' method")
+        self.throw_error(TYPE_ERROR, message)
+        self.bind(on_return)
+        let absent = self.new_label()
+        self.get_word(f, it, b"return")
+        self.jump_a(JNullish, f, absent)
+        self.resume_with(d)
+        if waits { self.emit(Await, result, result) }
+        self.emit(Check, result, x: CHECK_ITER_RESULT)
+        self.get_word(f, result, b"done")
+        self.jump_a(JFalse, f, deliver)
+        self.get_word(received, result, b"value")
+        self.leave_to(RETURNS, received)
+        self.bind(absent)
+        if waits { self.emit(Await, received, received) }
+        self.leave_to(RETURNS, received)
+        self.bind(finished)
+        self.get_word(dst, result, b"value")
+    }
+}

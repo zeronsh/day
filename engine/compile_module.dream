@@ -1,0 +1,97 @@
+use compiler.Compiler
+use module_scan.module_scan
+use names.Name
+use pool.Index
+use unit.{Export, Import, Module, NONE, Request, Slot}
+
+pub const NO_IMPORT_POS: u32 = 0xffff_ffff
+
+pub struct Scan {
+    pub module: Module = Module {}
+    by_name: Index = Index {}
+    namespaces: Index = Index {}
+    members: Index = Index {}
+}
+
+impl Scan {
+    fn add_slot(mut self, name: Name, is_boxed: bool, starts_undefined: bool) -> u32
+        needs Alloc
+    {
+        self.module.slots.push(Slot { name: name.at, is_boxed, starts_undefined })
+        self.module.slots.len as u32 - 1
+    }
+    pub fn slot(mut self, name: Name, starts_undefined: bool) -> u32
+        needs Alloc
+    {
+        if self.by_name.find(name.at as u64) is Some(slot) { return slot }
+        let slot = self.add_slot(name, true, starts_undefined)
+        self.by_name.put(name.at as u64, slot)
+        slot
+    }
+    pub fn member_slot(mut self, space: Name, member: Name) -> u32?
+        needs Alloc
+    {
+        let request = self.namespaces.find(space.at as u64)?
+        let key = request as u64 << 32 | member.at as u64
+        if self.members.find(key) is Some(slot) { return Some(slot) }
+        let slot = self.add_slot(member, false, false)
+        self.module.imports.push(Import {
+            request
+            name: member.at
+            slot
+            position: NO_IMPORT_POS
+        })
+        self.members.put(key, slot)
+        Some(slot)
+    }
+}
+
+impl Compiler {
+    pub fn scan_module(mut self)
+        needs Alloc
+    {
+        let found = module_scan(self.r.tree)
+        for id in found.requests {
+            let request = self.r.tree.request(id)
+            var made = Request { specifier: request.specifier, position: request.pos }
+            for i in 0..self.r.tree.count(request.attrs) / 2 {
+                let (key, value) = (
+                    self.r.tree.item(request.attrs, i * 2),
+                    self.r.tree.item(request.attrs, i * 2 + 1)
+                )
+                let key = self.text_at(key)
+                let value = self.text_at(value)
+                made.attributes.push((key, value))
+            }
+            self.scan.module.requests.push(move made)
+        }
+        for (i, s) in found.slots.iter().enumerate() {
+            let is_import = i < found.imports.len
+            let is_namespace = is_import && found.imports[i].name.is_none()
+            self.scan.add_slot(s.name, !is_import || is_namespace, s.is_var)
+            self.scan.module.slots[i].is_const = s.is_const
+            self.scan.by_name.put(s.name.at as u64, i as u32)
+            if is_namespace {
+                self.scan.namespaces.put(s.name.at as u64, found.imports[i].request)
+            }
+        }
+        for (i, m) in found.imports.iter().enumerate() {
+            self.scan.module.imports.push(Import {
+                request: m.request
+                name: if m.name.is_none() { NONE } else { m.name.at }
+                slot: i as u32
+                position: m.pos
+            })
+        }
+        for e in found.exports {
+            self.scan.module.exports.push(Export {
+                kind: e.kind
+                name: if e.kind == Star { NONE } else { e.name.at }
+                import_name: if e.kind == Indirect { e.import_name.at } else { NONE }
+                request: e.request
+                slot: e.slot
+                position: e.pos
+            })
+        }
+    }
+}

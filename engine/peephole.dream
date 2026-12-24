@@ -1,0 +1,228 @@
+use bytecode.{Ins, OPS, Op, Operand, SHAPES}
+use pool.Index
+use unit.{Constant, FIRST_INT}
+
+const NOBODY: u32 = 0xffff_ffff
+
+struct Held {
+    left: u32 = NOBODY
+    right: u32 = NOBODY
+    float: bool = false
+}
+
+impl Held {
+    @inline
+    fn has(self, reg: u32) -> bool { self.left == reg || self.right == reg }
+    @inline
+    fn without(self, reg: u32) -> Held {
+        Held {
+            left: if self.left == reg { NOBODY } else { self.left }
+            right: if self.right == reg { NOBODY } else { self.right }
+            float: self.float
+        }
+    }
+    @inline
+    fn only(reg: u32, float: bool) -> Held { Held { left: reg, float } }
+}
+
+fn left_held(op: Op) -> Op {
+    match op {
+        Add => AddL
+        Sub => SubL
+        Mul => MulL
+        Div => DivL
+        AddK => AddLK
+        SubK => SubLK
+        MulK | ScaleK => MulLK
+        DivK => DivLK
+        KSub => KSubR
+        KDiv => KDivR
+        _ => Nop
+    }
+}
+
+fn right_held(op: Op) -> Op {
+    match op {
+        Add => AddR
+        Sub => SubR
+        Mul => MulR
+        _ => DivR
+    }
+}
+
+@inline
+fn op_at(code: [Ins], at: usize) -> Op { OPS[code[at].op_byte() as usize] }
+
+@inline
+fn renamed(i: Ins, op: Op) -> Ins { Ins { bits: i.bits & ~0xff | op as u64 } }
+
+@inline
+fn jump_offset(op: Op, i: Ins) -> i32 {
+    let shape = SHAPES[op as usize]
+    if shape.b == Jump { return i.bc() }
+    if shape.c == Jump { i.sc() as i32 } else { 0 }
+}
+
+pub fn peephole(mut code: [Ins], k: [Constant])
+    needs Alloc
+{
+    var (floats, loops) = (false, false)
+    var at = 0usize
+    while at < code.len {
+        let i = code[at]
+        let op = op_at(code, at)
+        match op {
+            ScaleK => {
+                floats = true
+                let exponent = (k[i.c() as usize].bits +% FIRST_INT) >> 52
+                if exponent < 1023 && exponent > 1023 - 31 {
+                    code[at] = Ins { bits: i.bits | (1023 - exponent) << 8 }
+                }
+            }
+            Mul | Div | SubK | MulK | DivK | KSub | KDiv => floats = true
+            AddK => floats = floats || k[i.c() as usize].is_number()
+            _ => {}
+        }
+        if jump_offset(op, i) < 0 { loops = true }
+        at += 1 + SHAPES[op as usize].words as usize
+    }
+    if !floats { return }
+    var arrivals = Index {}
+    var states: Vec<Held> = []
+    if loops { hold_results(mut code, k, mut arrivals, mut states, false) }
+    hold_results(mut code, k, mut arrivals, mut states, true)
+}
+
+fn hold_results(
+    mut code: [Ins],
+    k: [Constant],
+    mut arrivals: Index,
+    mut states: Vec<Held>,
+    rewrite: bool
+)
+    needs Alloc
+{
+    var held = Held {}
+    var at = 0usize
+    while at < code.len {
+        if arrivals.find(at as u64) is Some(from) { held = states[from as usize] }
+        let i = code[at]
+        let op = op_at(code, at)
+        let next = at + 1 + SHAPES[op as usize].words as usize
+        let (a, b, c) = (i.a() as u32, i.b() as u32, i.c() as u32)
+        match op {
+            Add | Sub | Mul | Div => {
+                let (left, right) = (held.has(b), held.has(c))
+                let float = held.float && (left || right)
+                if rewrite && (left || right) {
+                    code[at] = renamed(i, if left { left_held(op) } else { right_held(op) })
+                }
+                held = Held.only(a, float)
+            }
+            AddK | SubK | MulK | ScaleK | DivK | KSub | KDiv => {
+                let float = held.float && held.has(b)
+                let known = k[c as usize]
+                if rewrite && float && known.is_number() { code[at] = renamed(i, left_held(op)) }
+                held = if known.is_number() {
+                    Held.only(a, float || known.is_double())
+                } else {
+                    Held {}
+                }
+            }
+            AddI | SubI | MulI => {
+                held = if held.has(b) { Held.only(a, held.float) } else { held.without(a) }
+            }
+            Neg => held = Held.only(a, held.float && held.has(b))
+            PostStep => held = held.without(a).without(c)
+            Mov => {
+                let copies = held.has(b)
+                held = held.without(a)
+                if copies {
+                    if held.left == NOBODY { held.left = a } else { held.right = a }
+                }
+            }
+            SetProp | SetElem | SetElemI | SetBox | SetGlobal | SetUp | SetMod => {}
+            Call | CallThis | CallSpread | New | NewSpread | SuperCall | SuperCallSpread |
+                CallEval => {
+                    held = Held {}
+                }
+            _ => {
+                let jumps = op as u8 >= Op.JTrue as u8 && op as u8 <= Op.JNTypeof as u8
+                let shape = SHAPES[op as usize].a
+                if !jumps && (shape == Reg || shape == Result) { held = held.without(a) }
+            }
+        }
+        let offset = jump_offset(op, i)
+        if offset < 0 || offset != 0 && op == Jmp {
+            arrivals.put((next as i64 + offset as i64) as u64, states.len as u32)
+            states.push(held)
+        }
+        at = next
+    }
+}
+
+fn fused_op(code: [Ins], at: usize, op: Op) -> Op {
+    let i = code[at]
+    let Some(n) = code.at(at + 1) else { return op }
+    let then = op_at(code, at + 1)
+    let a = i.a()
+    match op {
+        Mov => match then {
+            Call => MovCall
+            CallThis => MovCallThis
+            GetProp => if n.b() == a { MovGetProp } else { op }
+            _ => op
+        }
+        Mul => match then {
+            AddL => if n.b() == a && n.c() != a { MulAdd } else { op }
+            AddR => if n.c() == a && n.b() != a { MulAdd } else { op }
+            _ => op
+        }
+        Inc => {
+            if then == GetLength {
+                let Some(j) = code.at(at + 4) else { return op }
+                let tests = j.op_byte() == Op.JLt as u8 && j.a() == a && j.b() == n.a()
+                return if tests && n.a() != a && n.b() != a { IncLengthJLt } else { op }
+            }
+            if n.a() != a { return op }
+            match then {
+                JLt => if n.b() != a { IncJLt } else { op }
+                JLe => if n.b() != a { IncJLe } else { op }
+                JLtI => IncJLtI
+                JLeI => IncJLeI
+                JLtK => IncJLtK
+                JLeK => IncJLeK
+                _ => op
+            }
+        }
+        _ => op
+    }
+}
+
+const COPIES: u32 = 4
+
+pub fn fuse_pairs(mut code: [Ins]) {
+    var sites = [0u8; 256]
+    var at = 0usize
+    while at < code.len {
+        let was = op_at(code, at)
+        let op = match was {
+            Mov | Mul | Inc => fused_op(code, at, was)
+            _ => was
+        }
+        var i = renamed(code[at], op)
+        match op {
+            GetBox | GetUp | GetUpVal | GetGlobal | GetProp => {
+                i = Ins { bits: i.bits | (i.a() as u32 % COPIES) as u64 << 8 }
+            }
+            Mov | LoadK | LoadInt | Add | Sub | Mul | AddI | SubI | BitAndI | GetElem => {
+                let site = sites[op as usize]
+                i = Ins { bits: i.bits | (site as u32 % COPIES) as u64 << 8 }
+                sites[op as usize] = site +% 1
+            }
+            _ => {}
+        }
+        code[at] = i
+        at += 1 + SHAPES[op as usize].words as usize
+    }
+}

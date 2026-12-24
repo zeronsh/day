@@ -1,0 +1,322 @@
+use resolve.RegionId
+use ast.FuncId
+use ast.ScopeKind
+use ast.{Decl, DeclId, Func, FuncKind, Id, PropKind, Scope, ScopeId}
+use compiler.Compiler
+use names.Name
+use resolve.{
+    BindKind, Binding, BindingId, ClassInfo, Env, EnvId, EnvKind, Fn, FnId, NOTE_CALL, Private,
+    PrivateId, Resolver
+}
+use unit.{
+    Constant, EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY,
+    EvalEntry, EvalEnv, EvalPrivate, EvalScope, NONE, Span
+}
+
+const BIND_KINDS: [BindKind; 16] = [
+    Var, Param, Let, Const, Class, Function, CatchParam, FnName, Import, Arguments, This, NewTarget,
+    Callee, ScopeObject, EvalVars, Hidden
+]
+
+const ENV_KINDS: [EnvKind; 6] = [Scope, With, EvalVars, FnTop, Class, Header]
+
+const SCOPE_KINDS: [ScopeKind; 9] = [
+    FunctionParams, FunctionBody, Block, Script, Module, Eval, Class, With, Catch
+]
+
+const PRIVATE_KINDS: [PropKind; 9] = [
+    Init, Shorthand, Method, Get, Set, Init, Field, Field, StaticBlock
+]
+
+fn private_code(kind: PropKind) -> u8 {
+    match kind {
+        Method => 2
+        Get => 3
+        Set => 4
+        Field => 6
+        StaticBlock => 8
+        _ => 0
+    }
+}
+
+impl Resolver {
+    pub fn eval_env(self, call: Id) -> EnvId? {
+        Some(EnvId { at: self.notes.find(NOTE_CALL | call.at as u64)? })
+    }
+}
+
+impl Compiler {
+    fn eval_entry(mut self, mut s: EvalScope, b: BindingId) -> u32
+        needs Alloc
+    {
+        if b.is_none() { return NONE }
+        let at = self.r.at(b)
+        let (kind, reg, name) = (at.kind, at.reg, at.name)
+        var e = EvalEntry {
+            name: self.name_value(name)
+            kind: kind as u8
+            place: Register
+            boxed: at.boxed
+            early: at.early
+            index: reg
+        }
+        if self.in_module_slot(b) {
+            e.place = Constant
+            e.index = self.module_pair(b)
+            e.boxed = true
+        } else if self.r.home(b) != self.g.fn_id {
+            e.place = Upvalue
+            e.index = self.upval_of(b)
+        }
+        s.entries.push(e)
+        s.entries.len as u32 - 1
+    }
+
+    pub fn eval_scope(mut self, env: EnvId) -> u32
+        needs Alloc
+    {
+        var s = EvalScope {
+            modes: 0
+            this: NONE
+            new_target: NONE
+            callee: NONE
+            arguments: NONE
+            field_init: NONE
+        }
+        let host = self.r.host_fn(self.g.fn_id)
+        var e = env
+        while e.is_some() {
+            let at = self.r.env_at(e)
+            let (first, count, parent, obj, kind) = (at.first, at.count, at.parent, at.obj, at.kind)
+            var p = at.privates
+            let skipped = kind == FnTop && !self.r.has_arguments(at.fn_id)
+            let scope_kind = self.r.scope_kind(e)
+            e = parent
+            if skipped { continue }
+            let object = self.eval_entry(mut s, obj)
+            let from = s.entries.len as u32
+            for i in first..first + count {
+                let b = BindingId { at: i }
+                let known = self.r.at(b)
+                if known.global || known.alias.is_some() || known.in_eval_vars || known.absent {
+                    continue
+                }
+                self.eval_entry(mut s, b)
+            }
+            let to = s.entries.len as u32
+            let private_from = s.privates.len as u32
+            while p.at != 0 {
+                let private = self.r.privates[p.at as usize]
+                p = private.next
+                let name = self.name_value(private.name)
+                let key = self.eval_entry(mut s, private.key)
+                let method = self.eval_entry(mut s, private.method)
+                let getter = self.eval_entry(mut s, private.getter)
+                let setter = self.eval_entry(mut s, private.setter)
+                s.privates.push(EvalPrivate {
+                    name
+                    kind: private_code(private.kind)
+                    is_static: private.fixed
+                    key
+                    method
+                    getter
+                    setter
+                })
+            }
+            s.envs.push(EvalEnv {
+                kind: kind as u8
+                scope_kind: if scope_kind is Some(k) { k as u8 } else { 0 }
+                has_scope: scope_kind is Some(_)
+                object
+                entries: Span { from, to }
+                privates: Span { from: private_from, to: s.privates.len as u32 }
+            })
+        }
+        let kind = self.r.kind_of(host)
+        let arguments = self.r.has_arguments(host)
+        let in_field = self.r.fn_at(self.g.fn_id).in_field_init
+        if self.g.strict { s.modes += EVAL_STRICT }
+        if in_field { s.modes += EVAL_FIELD_INIT }
+        if arguments || in_field { s.modes += EVAL_NEW_TARGET }
+        if arguments && kind != Normal || in_field { s.modes += EVAL_SUPER_PROPERTY }
+        let calls_super = kind == DerivedCtor && !in_field
+        if calls_super { s.modes += EVAL_SUPER_CALL }
+        let owner = self.r.fn_at(host)
+        let (this_b, nt_b, callee_b, args_b) = (
+            owner.this_b,
+            owner.nt_b,
+            owner.callee_b,
+            owner.args_b
+        )
+        let info = self.r.classes[owner.class as usize]
+        let has_init = owner.class != 0 && info.has_fields && !info.fields_inline && calls_super
+        let this = self.eval_entry(mut s, this_b)
+        s.this = this
+        if arguments {
+            if !in_field {
+                let target = self.eval_entry(mut s, nt_b)
+                s.new_target = target
+            }
+            let callee = self.eval_entry(mut s, callee_b)
+            s.callee = callee
+            let args = self.eval_entry(mut s, args_b)
+            s.arguments = args
+        }
+        if has_init {
+            let init = self.eval_entry(mut s, info.init_b)
+            s.field_init = init
+        }
+        self.unit.scopes.push(move s)
+        self.konst(Constant.of(EvalScope, self.unit.scopes.len as u32 - 1))
+    }
+}
+
+impl Resolver {
+    pub fn rebuild_scope(mut self, s: EvalScope, name_of: fn(Constant) -> Vec<u8>) -> EnvId
+        needs Alloc
+    {
+        let kind: FuncKind = if s.arguments == NONE {
+            Script
+        } else if s.modes & EVAL_SUPER_CALL != 0 {
+            DerivedCtor
+        } else if s.modes & EVAL_SUPER_PROPERTY != 0 {
+            Method
+        } else {
+            Normal
+        }
+        self.tree.funcs.push(Func { kind, is_strict: s.modes & EVAL_STRICT != 0 })
+        self.fn_of.push(FnId {})
+        let region = self.first_region()
+        let f = FnId { at: self.fns.len as u32 }
+        let root = EnvId { at: self.envs.len as u32 }
+        let func = FuncId { at: self.tree.funcs.len as u32 - 1 }
+        self.fns.push(Fn {
+            func
+            create_region: region
+            region
+            top: root
+            in_field_init: s.modes & EVAL_FIELD_INIT != 0
+        })
+        self.envs.push(Env { fn_id: f, kind: FnTop, region })
+        let base = self.bindings.len as u32
+        var order: Vec<u32> = [NONE; s.entries.len]
+        for env in s.envs { for i in env.entries.from..env.entries.to { order[i as usize] = 0 } }
+        var made: Vec<BindingId> = [BindingId {}; s.entries.len]
+        for i in 0..s.entries.len {
+            if order[i] == NONE {
+                made[i] = self.outer_binding(s.entries[i], i as u32, root, region, name_of)
+            }
+        }
+        var outermost = EnvId {}
+        var at = s.envs.len
+        while at > 0 {
+            at -= 1
+            let env = s.envs[at]
+            let id = EnvId { at: self.envs.len as u32 }
+            var scope = ScopeId {}
+            if env.has_scope {
+                scope = ScopeId { at: self.tree.scopes.len as u32 }
+                self.tree.scopes.push(Scope {
+                    kind: SCOPE_KINDS[env.scope_kind as usize]
+                    count: env.entries.to - env.entries.from
+                })
+                self.env_of.push(id)
+            }
+            self.envs.push(Env {
+                parent: outermost
+                kind: ENV_KINDS[env.kind as usize]
+                fn_id: f
+                scope
+                region
+            })
+            let first = self.bindings.len as u32
+            let home = if env.has_scope && SCOPE_KINDS[env.scope_kind as usize] == Module {
+                root
+            } else {
+                id
+            }
+            for i in env.entries.from..env.entries.to {
+                made[i as usize] =
+                    self.outer_binding(s.entries[i as usize], i, home, region, name_of)
+            }
+            self.open_names(id, first)
+            if env.object != NONE { self.envs[id.at as usize].obj = made[env.object as usize] }
+            outermost = id
+        }
+        let pick = |i: u32| if i == NONE { BindingId {} } else { made[i as usize] }
+        for (i, env) in s.envs.iter().enumerate() {
+            let id = EnvId { at: root.at + (s.envs.len - i) as u32 }
+            for j in env.privates.from..env.privates.to {
+                let p = s.privates[j as usize]
+                let name = self.tree.names.intern(name_of(p.name))
+                self.add_private(id, Private {
+                    name
+                    kind: PRIVATE_KINDS[p.kind as usize]
+                    fixed: p.is_static
+                    key: pick(p.key)
+                    method: pick(p.method)
+                    getter: pick(p.getter)
+                    setter: pick(p.setter)
+                })
+            }
+        }
+        let owner = f.at as usize
+        self.fns[owner].this_b = pick(s.this)
+        self.fns[owner].nt_b = pick(s.new_target)
+        self.fns[owner].callee_b = pick(s.callee)
+        self.fns[owner].args_b = pick(s.arguments)
+        if s.field_init != NONE {
+            self.fns[owner].class = self.classes.len as u32
+            self.classes.push(ClassInfo {
+                has_fields: true
+                fields_walked: true
+                init_b: pick(s.field_init)
+            })
+        }
+        if outermost.is_none() { root } else { outermost }
+    }
+
+    fn outer_binding(
+        mut self,
+        e: EvalEntry,
+        reg: u32,
+        env: EnvId,
+        region: RegionId,
+        name_of: fn(Constant) -> Vec<u8>
+    ) -> BindingId
+        needs Alloc
+    {
+        let name = self.tree.names.intern(name_of(e.name))
+        var kind = BIND_KINDS[e.kind as usize]
+        if kind == Import { kind = Const }
+        let lexical = kind == Let ||
+            kind == Const ||
+            kind == Class ||
+            e.early && (kind == Param || kind == CatchParam)
+        let b = self.new_binding(name, kind, env)
+        let ready = !lexical && !(kind == This && e.boxed)
+        let at = b.at as usize
+        self.bindings[at].reg = reg
+        self.bindings[at].boxed = e.boxed
+        self.bindings[at].captured = true
+        self.bindings[at].touched = true
+        self.bindings[at].created = true
+        self.bindings[at].def_region = region
+        if ready {
+            self.bindings[at].init_tick = 1
+            self.bindings[at].init_region = region
+        }
+        b
+    }
+
+    pub fn hoist_conflict(self, outer: EnvId) -> Name {
+        let func = self.tree.func(self.tree.root)
+        if func.is_strict { return Name {} }
+        for d in self.tree.decls_of(func.body_scope) {
+            let decl = self.tree.decl(d)
+            if decl.kind != Var && decl.kind != Function || decl.annexb { continue }
+            if self.hoist_conflicts(outer, decl.name).0 { return decl.name }
+        }
+        Name {}
+    }
+}

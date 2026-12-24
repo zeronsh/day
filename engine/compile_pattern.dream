@@ -1,0 +1,289 @@
+use ast.{Id, List}
+use compile_expr.Place
+use compiler.{CHECK_COERCIBLE, Compiler, Ctl}
+use names.Name
+use resolve.{BindingId, NO_REG}
+use unit.UNDEFINED
+
+const LITERAL_PATTERN_LIMIT: usize = 8
+
+struct Slot {
+    direct: u32
+    reg: u32
+    place: Place?
+}
+
+impl Compiler {
+    pub fn pattern_source(mut self, p: Id, x: Id) -> u32
+        needs Alloc
+    {
+        if self.what(p) is ObjectPattern { .. } {
+            let b = self.ident_binding(x)
+            if b.is_some() && self.written_between(b, self.r.tree.start(p), self.r.tree.start(x)) {
+                let t = self.temp()
+                self.expr_to(x, t)
+                return t
+            }
+        }
+        self.expr_any(x)
+    }
+
+    pub fn gen_pattern(mut self, p: Id, value: u32, declares: bool)
+        needs Alloc
+    {
+        let mark = self.g.next
+        match self.what(p) {
+            Nothing => {}
+            ArrayPattern { items, rest } => self.gen_array_pattern(p, items, rest, value, declares)
+            ObjectPattern { props, rest } =>
+                self.gen_object_pattern(p, props, rest, value, declares)
+            _ => self.bind_target(p, value, declares)
+        }
+        self.g.next = mark
+    }
+
+    fn bind_target(mut self, target: Id, v: u32, declares: bool)
+        needs Alloc
+    {
+        if declares {
+            self.init_binding(self.r.ref_binding(self.r.ref_of(target)), v)
+        } else {
+            self.store_target(target, v)
+        }
+    }
+
+    pub fn is_plain_local(self, b: BindingId) -> bool {
+        if b.is_none() { return false }
+        let at = self.r.at(b)
+        at.touched &&
+            !at.boxed &&
+            !at.global &&
+            at.reg != NO_REG &&
+            at.alias.is_none() &&
+            !at.in_eval_vars &&
+            self.r.env_at(at.env).fn_id == self.g.fn_id &&
+            !self.in_module_slot(b)
+    }
+
+    fn direct_target(mut self, p: Id, init: Id, declares: bool) -> u32 {
+        if p.is_none() || self.is_pattern(p) { return NO_REG }
+        if declares {
+            let b = self.r.ref_binding(self.r.ref_of(p))
+            if !self.is_plain_local(b) || self.r.at(b).early && init.is_some() { return NO_REG }
+            return self.r.at(b).reg
+        }
+        let (b, tdz) = self.simple_local(p)
+        if b.is_none() || tdz { return NO_REG }
+        if init.is_some() && (self.g.protected != 0 || self.mentioned_in(b, init)) { return NO_REG }
+        self.r.at(b).reg
+    }
+
+    fn open_slot(mut self, p: Id, init: Id, declares: bool) -> Slot
+        needs Alloc
+    {
+        let direct = self.direct_target(p, init, declares)
+        if direct != NO_REG { return Slot { direct, reg: direct, place: None } }
+        var place: Place? = None
+        if !declares && !self.is_pattern(p) {
+            let made = self.gen_place(self.r.tree.bare(p), Id {})
+            place = Some(made)
+        }
+        Slot { direct, reg: self.temp(), place }
+    }
+
+    fn close_slot(mut self, s: Slot, p: Id, init: Id, declares: bool)
+        needs Alloc
+    {
+        if init.is_some() {
+            let have = self.new_label()
+            self.jump_is(false, s.reg, UNDEFINED, have)
+            self.expr_named(init, self.r.name_of(p), s.reg)
+            self.bind(have)
+        }
+        if s.direct != NO_REG { return }
+        if s.place is Some(place) {
+            self.place_set(place, s.reg)
+        } else {
+            self.gen_pattern(p, s.reg, declares)
+        }
+    }
+
+    pub fn element(self, x: Id) -> (Id, Id) {
+        if self.what(x) is Default { target, init } { (target, init) } else { (x, Id {}) }
+    }
+
+    pub fn is_simple(self, x: Id) -> bool { self.what(x) is Ident { .. } }
+
+    fn needs_coercible_check(self, props: List, rest: Id, declares: bool) -> bool {
+        if self.r.tree.count(props) == 0 { return rest.is_none() }
+        let Prop { key, value, .. } = self.what(self.r.tree.item(props, 0)) else { return false }
+        if self.what(key) is Computed { .. } { return true }
+        !declares && !self.is_simple(self.element(value).0)
+    }
+
+    fn gen_object_pattern(mut self, p: Id, props: List, rest: Id, value: u32, declares: bool)
+        needs Alloc
+    {
+        self.g.pos = self.r.tree.pos(p)
+        if self.needs_coercible_check(props, rest, declares) {
+            self.emit(Check, value, x: CHECK_COERCIBLE)
+        }
+        let n = self.r.tree.count(props)
+        let base = if rest.is_some() { self.regs(1 + n as u32) } else { NO_REG }
+        for i in 0..n {
+            let Prop { key, value: element, .. } = self.what(self.r.tree.item(props, i)) else {
+                continue
+            }
+            let mark = self.g.next
+            let pos = self.r.tree.pos(key)
+            self.g.pos = pos
+            let named = self.static_key(key)
+            var key_reg = NO_REG
+            if named is None && self.what(key) is Computed { x } {
+                key_reg = if base != NO_REG { base + 1 + i as u32 } else { self.temp() }
+                self.expr_to(x, key_reg)
+                self.emit(ToKey, key_reg, key_reg)
+            }
+            let (target, init) = self.element(element)
+            let s = self.open_slot(target, init, declares)
+            self.g.pos = pos
+            if named is Some(name) {
+                if self.what(key) is Num { .. } && self.element_index(key) is Some(at) {
+                    self.emit(GetElemI, s.reg, value, at)
+                } else {
+                    self.get_named(s.reg, value, name)
+                }
+            } else {
+                self.emit(GetElem, s.reg, value, key_reg)
+            }
+            self.close_slot(s, target, init, declares)
+            self.g.next = mark
+        }
+        if rest.is_none() { return }
+        for i in 0..n {
+            let Prop { key, .. } = self.what(self.r.tree.item(props, i)) else { continue }
+            if self.static_key(key) is Some(name) { self.load_string(base + 1 + i as u32, name) }
+        }
+        let s = self.open_slot(rest, Id {}, declares)
+        self.g.pos = self.r.tree.start(rest)
+        self.emit(RestProps, base, value, n as u32)
+        self.mov(s.reg, base)
+        self.close_slot(s, rest, Id {}, declares)
+    }
+
+    fn element_index(self, key: Id) -> u32? {
+        let n = self.r.tree.number(key)
+        if n >= 0.0 && n <= 65535.0 && n as u32 as f64 == n { Some(n as u32) } else { None }
+    }
+
+    fn gen_array_pattern(mut self, p: Id, items: List, rest: Id, value: u32, declares: bool)
+        needs Alloc
+    {
+        let pos = self.r.tree.pos(p)
+        self.g.pos = pos
+        let it = self.regs(3)
+        self.emit(GetIter, it, value)
+        let handler = self.iterator_stub(false, it)
+        self.push_ctl(Ctl { kind: Iterator, reg: it, handler })
+        for i in 0..self.r.tree.count(items) {
+            let mark = self.g.next
+            let item = self.r.tree.item(items, i)
+            if item.is_some() {
+                let (target, init) = self.element(item)
+                let s = self.open_slot(target, init, declares)
+                self.g.pos = self.r.tree.start(target)
+                self.emit(IterNext, s.reg, it, 0, 1)
+                self.close_slot(s, target, init, declares)
+            } else {
+                let t = self.temp()
+                self.emit(IterNext, t, it, 0, 2)
+            }
+            self.g.next = mark
+        }
+        if rest.is_some() {
+            let s = self.open_slot(rest, Id {}, declares)
+            self.g.pos = self.r.tree.start(rest)
+            self.emit(IterRest, s.reg, it)
+            self.close_slot(s, rest, Id {}, declares)
+        }
+        self.pop_ctl()
+        if rest.is_none() {
+            self.g.pos = pos
+            self.emit(IterClose, it)
+        }
+    }
+
+    fn is_literal_pattern(self, items: List, rest: Id, values: List) -> bool {
+        let tree = self.r.tree
+        let (n, m) = (tree.count(items), tree.count(values))
+        if rest.is_some() || n == 0 || n > LITERAL_PATTERN_LIMIT || m > LITERAL_PATTERN_LIMIT {
+            return false
+        }
+        for v in tree.items(values) {
+            if v.is_none() || self.what(v) is Spread { .. } { return false }
+        }
+        for t in tree.items(items) {
+            if t.is_none() || self.what(t) is Default { .. } || self.is_pattern(t) { return false }
+            if !self.is_cheap_test(t) { return false }
+        }
+        true
+    }
+
+    pub fn gen_literal_pattern(mut self, p: Id, x: Id, declares: bool) -> bool
+        needs Alloc
+    {
+        let ArrayPattern { items, rest } = self.what(p) else { return false }
+        let Array { items: values } = self.what(self.r.tree.bare(x)) else { return false }
+        if !self.is_literal_pattern(items, rest, values) { return false }
+        let mark = self.g.next
+        let (n, m) = (self.r.tree.count(items), self.r.tree.count(values))
+        var regs = [NO_REG; LITERAL_PATTERN_LIMIT]
+        for i in 0..m {
+            let v = self.r.tree.item(values, i)
+            var later = [Id {}; LITERAL_PATTERN_LIMIT]
+            for j in i + 1..m { later[j] = self.r.tree.item(values, j) }
+            var r = self.expr_stable(v, NO_REG, later)
+            let b = self.ident_binding(v)
+            if b.is_some() && !self.is_temp(r) {
+                for j in 0..n {
+                    let target = self.r.tree.item(items, j)
+                    let plain = self.is_simple(self.r.tree.bare(target))
+                    if j < i + !plain as usize && self.written_in(b, target) {
+                        let t = self.temp()
+                        self.mov(t, r)
+                        r = t
+                        break
+                    }
+                }
+            }
+            regs[i] = r
+        }
+        let fast = self.new_label()
+        let done = self.new_label()
+        self.g.pos = self.r.tree.pos(self.r.tree.bare(x))
+        self.jump_a(JIterPristine, 0, fast)
+        let after = self.g.next
+        let list = self.temp()
+        let first = self.regs(m as u32)
+        for i in 0..m { self.mov(first + i as u32, regs[i]) }
+        self.emit(NewArray, list, first, m as u32)
+        self.gen_array_pattern(p, items, rest, list, declares)
+        self.jump(done)
+        self.bind(fast)
+        self.g.next = after
+        for i in 0..n {
+            var src = NO_REG
+            if i < m {
+                src = regs[i]
+            } else {
+                src = self.temp()
+                self.load_prim(src, UNDEFINED)
+            }
+            self.bind_target(self.r.tree.item(items, i), src, declares)
+            self.g.next = after
+        }
+        self.bind(done)
+        self.g.next = mark
+        true
+    }
+}

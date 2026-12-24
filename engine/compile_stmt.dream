@@ -1,0 +1,1188 @@
+use unit.FRESH
+use compiler.Stub
+use ast.{HeadKind, Id, List, ScopeId, TryParts, VarKind}
+use ast.Each as EachParts
+use ast.Loop as ForParts
+use bytecode.Ins
+use compiler.{CHECK_ITER_RESULT, Compiler, Ctl, EMPTY_TOO, Exit, FRAME, NO_LABEL, THIS, TablePatch}
+use texts.hash_text
+use names.{DEFAULT, DEFAULT_EXPORT, Name, Text}
+use pool.Run
+use resolve.{BindingId, EnvId, NOTE_HEADER, NOTE_HOIST, NOTE_WITH, NO_REG, Ref}
+use unit.{Constant, Globals, Handler, UNDEFINED}
+
+const NORMAL_COMPLETION: u32 = 0
+const DENSE_CASES: i64 = 4
+const TEXT_CASES: usize = 6
+
+struct LoopState {
+    top: u32
+    hoisted: Run
+}
+
+struct FinallyState {
+    value: u32
+    state: u32
+    entry: u32
+    exits: u32
+    top: u32
+}
+
+pub struct Disposal {
+    reg: u32
+    waits: bool
+    handler: u32
+    top: u32
+    after: FinallyState
+}
+
+struct EachState {
+    item: u32
+    disposal: Disposal? = None
+    saved_env: EnvId
+    saved_disposal: u32
+}
+
+impl Compiler {
+    fn always_completes(self, s: Id) -> bool {
+        match self.what(s) {
+            Expr { .. } | If { .. } | For { .. } | ForIn { .. } | ForOf { .. } | While { .. } =>
+                true
+            DoWhile { .. } | Switch { .. } | Try { .. } | With { .. } => true
+            Block { body, .. } => self.r.tree.items(body).any(|b| self.always_completes(b))
+            _ => false
+        }
+    }
+
+    fn opens_disposal(self, s: Id) -> bool {
+        self.what(s) is Var { kind, .. } && (kind == Using || kind == AwaitUsing)
+    }
+
+    fn ends_abruptly(self, s: Id) -> bool {
+        match self.what(s) {
+            Return { .. } | Throw { .. } | Break { .. } | Continue { .. } => true
+            Block { body, .. } => {
+                for i in 0..self.r.tree.count(body) {
+                    let b = self.r.tree.item(body, i)
+                    if self.opens_disposal(b) { return false }
+                    if self.ends_abruptly(b) { return true }
+                }
+                false
+            }
+            If { arms, .. } => {
+                let (then, otherwise) = self.r.tree.pair(arms)
+                otherwise.is_some() && self.ends_abruptly(then) && self.ends_abruptly(otherwise)
+            }
+            _ => false
+        }
+    }
+
+    pub fn gen_list(mut self, e: EnvId, body: List)
+        needs Alloc
+    {
+        let (saved_env, saved_disposal) = (self.g.env, self.g.disposal)
+        if e.is_some() { self.g.env = e }
+        let disposal = self.open_disposal(body)
+        if disposal is Some(d) { self.g.disposal = d.reg }
+        let completion = self.g.completion
+        let n = self.r.tree.count(body)
+        var settled = 0usize
+        if completion != NO_REG && !self.g.ctl.iter().any(|c| !c.kind.guards()) {
+            var i = n
+            while i > 0 {
+                i -= 1
+                if self.always_completes(self.r.tree.item(body, i)) {
+                    settled = i
+                    break
+                }
+            }
+        }
+        var cursor = 0u32
+        for i in 0..n {
+            let s = self.r.tree.item(body, i)
+            if e.is_some() { self.create_functions(e, i as u32, mut cursor) }
+            if i < settled { self.g.completion = NO_REG }
+            self.gen_stmt(s)
+            self.g.completion = completion
+            if self.ends_abruptly(s) { break }
+        }
+        if disposal is Some(d) {
+            self.close_disposal(d)
+            self.g.disposal = saved_disposal
+        }
+        self.g.env = saved_env
+    }
+
+    fn scope_env(self, scope: ScopeId) -> EnvId {
+        if self.r.declares(scope) { self.r.env_of[scope.at as usize] } else { EnvId {} }
+    }
+
+    fn gen_block(mut self, block: Id)
+        needs Alloc
+    {
+        let Block { body, scope } = self.what(block) else { return }
+        let (mark, top) = (self.g.next, self.g.local_top)
+        let e = self.scope_env(scope)
+        self.enter_scope(e)
+        self.gen_list(e, body)
+        self.g.next = mark
+        self.g.local_top = top
+    }
+
+    fn reset_completion(mut self)
+        needs Alloc
+    {
+        if self.g.completion != NO_REG { self.load_prim(self.g.completion, UNDEFINED) }
+    }
+
+    pub fn gen_stmt(mut self, stmt: Id)
+        needs Alloc
+    {
+        let mark = self.g.next
+        self.stmt_of(stmt)
+        self.g.next = mark
+    }
+
+    fn stmt_of(mut self, stmt: Id)
+        needs Alloc
+    {
+        let pos = self.r.tree.pos(stmt)
+        match self.what(stmt) {
+            Expr { x } => {
+                self.g.pos = pos
+                if self.g.completion != NO_REG {
+                    self.expr_to(x, self.g.completion)
+                } else {
+                    self.expr_void(x)
+                }
+            }
+            Var { kind, decls } => {
+                for i in 0..self.r.tree.count(decls) {
+                    let mark = self.g.next
+                    self.gen_declarator(kind, self.r.tree.item(decls, i))
+                    self.g.next = mark
+                }
+            }
+            FuncDecl { hoist, .. } => if hoist { self.gen_annexb_hoist(stmt) }
+            ClassDecl { class } => {
+                self.g.pos = pos
+                let name = self.r.tree.class(class).name
+                let b = self.r.find(self.g.env, name)
+                let t = self.temp()
+                self.gen_class(class, t, name, NO_REG)
+                self.init_binding(b, t)
+            }
+            Block { .. } => self.gen_block(stmt)
+            If { test, arms } => {
+                let (then, otherwise) = self.r.tree.pair(arms)
+                self.gen_if(test, then, otherwise)
+            }
+            For { head } => self.gen_for(stmt, self.r.tree.loop_of(head))
+            ForIn { kind, each } => self.gen_for_in(stmt, kind, self.r.tree.each_of(each))
+            ForOf { kind, waits, each } => {
+                self.gen_for_of(stmt, kind, waits, self.r.tree.each_of(each))
+            }
+            While { test, body } => self.gen_while(stmt, test, body, true)
+            DoWhile { body, test } => self.gen_while(stmt, test, body, false)
+            Return { x } => {
+                self.g.pos = pos
+                if x.is_none() { self.return_undefined() } else { self.gen_return(x, true) }
+            }
+            Break { label } => self.leave_to(Exit.to(self.break_target(label), false), NO_REG)
+            Continue { label } => self.leave_to(Exit.to(self.continue_target(label), true), NO_REG)
+            Throw { x } => {
+                let v = self.expr_any(x)
+                self.g.pos = pos
+                self.emit(Throw, v)
+            }
+            Try { parts } => self.gen_try(self.r.tree.try_of(parts))
+            Switch { x, block } => self.gen_switch(stmt, x, block)
+            Labeled { label, body } => self.gen_labelled(label, body)
+            With { obj, block } => self.gen_with(stmt, obj, block)
+            Debugger => { self.emit(Nop) }
+            Export { is_default, decl, .. } => self.gen_export(is_default, decl)
+            ExportFrom { .. } => self.reserve(1)
+            _ => {}
+        }
+    }
+
+    fn gen_annexb_hoist(mut self, stmt: Id)
+        needs Alloc
+    {
+        let FuncDecl { func, .. } = self.what(stmt) else { return }
+        let name = self.r.tree.func(func).name
+        let t = self.temp()
+        self.load_binding(self.r.find(self.g.env, name), false, t)
+        let ref = Ref { bits: self.r.notes.find(NOTE_HOIST | stmt.at as u64) else { 0 } }
+        let found = self.resolve_dyn(ref, name)
+        self.store_ident(ref, name, found, t)
+    }
+
+    fn gen_export(mut self, is_default: bool, decl: Id)
+        needs Alloc
+    {
+        let t = self.temp()
+        if decl.is_none() { return }
+        match self.what(decl) {
+            ClassDecl { class } => {
+                if self.r.tree.class(class).name.is_some() { return self.gen_stmt(decl) }
+                self.gen_class(class, t, DEFAULT, NO_REG)
+            }
+            FuncDecl { .. } | Var { .. } => return self.gen_stmt(decl)
+            _ => if is_default {
+                self.expr_named(decl, DEFAULT, t)
+            } else {
+                return self.gen_stmt(decl)
+            }
+        }
+        if !is_default { return }
+        let env = self.r.fn_at(self.g.fn_id).body_env
+        self.init_binding(self.r.find(env, DEFAULT_EXPORT), t)
+    }
+
+    fn is_void_value(self, x: Id) -> bool {
+        match self.what(self.r.tree.bare(x)) {
+            Function { .. } | Num { .. } | Str { .. } => true
+            _ => false
+        }
+    }
+
+    fn gen_declarator(mut self, kind: VarKind, d: Id)
+        needs Alloc
+    {
+        let Declarator { target, init } = self.what(d) else { return }
+        self.g.pos = self.r.tree.pos(d)
+        let Ident { name, slot } = self.what(target) else {
+            let declares = kind != Var
+            if !self.gen_literal_pattern(target, init, declares) {
+                let v = self.pattern_source(target, init)
+                self.gen_pattern(target, v, declares)
+            }
+            return
+        }
+        let ref = self.r.refs[slot as usize]
+        if kind == Var {
+            if init.is_none() { return }
+            let (b, tdz) = self.simple_local(target)
+            if b.is_some() && !tdz { return self.expr_into_local(init, name, b) }
+            let found = self.resolve_dyn(ref, name)
+            let v = self.value_named(init, name)
+            return self.store_ident(ref, name, found, v)
+        }
+        let b = self.r.ref_binding(ref)
+        if kind == Using || kind == AwaitUsing {
+            let v = self.temp()
+            self.expr_named(init, name, v)
+            self.g.pos = self.r.tree.pos(d)
+            self.emit(UsingAdd, self.g.disposal, v, 0, (kind == AwaitUsing) as u32)
+            return self.init_binding(b, v)
+        }
+        let at = self.r.at(b)
+        let (reg, used) = (at.reg, at.touched || at.global)
+        let cleared = at.early || at.needs_undefined
+        let plain = self.is_plain_local(b)
+        if init.is_none() {
+            if plain {
+                if cleared { self.load_prim(reg, UNDEFINED) }
+            } else if used {
+                let t = self.temp()
+                self.load_prim(t, UNDEFINED)
+                self.init_binding(b, t)
+            }
+            return
+        }
+        if plain { return self.expr_into_local(init, name, b) }
+        if !used {
+            if !self.is_void_value(init) { self.value_named(init, name) }
+            return
+        }
+        let v = self.value_named(init, name)
+        self.init_binding(b, v)
+    }
+
+    fn has_label(self, i: usize, label: Name) -> bool {
+        self.g.pool.of(self.g.ctl[i].labels).contains(label.at)
+    }
+    fn break_target(self, label: Name) -> u32 {
+        var i = self.g.ctl.len
+        while i > 0 {
+            i -= 1
+            let kind = self.g.ctl[i].kind
+            if if label.is_none() {
+                kind == Loop || kind == Breakable
+            } else {
+                self.has_label(i, label)
+            } {
+                return i as u32
+            }
+        }
+        0
+    }
+    fn continue_target(self, label: Name) -> u32 {
+        var i = self.g.ctl.len
+        while i > 0 {
+            i -= 1
+            if self.g.ctl[i].kind == Loop && (label.is_none() || self.has_label(i, label)) {
+                return i as u32
+            }
+        }
+        0
+    }
+
+    fn direct_exit(self, stmt: Id) -> u32 {
+        var at = stmt
+        while self.what(at) is Block { body, scope } {
+            if self.r.tree.count(body) != 1 || self.r.declares(scope) { return NO_LABEL }
+            at = self.r.tree.item(body, 0)
+        }
+        let (target, continues) = match self.what(at) {
+            Break { label } => (self.break_target(label), false)
+            Continue { label } => (self.continue_target(label), true)
+            _ => return NO_LABEL
+        }
+        for c in self.g.ctl[target as usize + 1..] {
+            if c.kind.guards() && c.kind != Catch { return NO_LABEL }
+        }
+        let c = self.g.ctl[target as usize]
+        if continues { c.cont } else { c.brk }
+    }
+
+    fn gen_if(mut self, test: Id, then: Id, otherwise: Id)
+        needs Alloc
+    {
+        self.reset_completion()
+        let known = self.const_truth(test)
+        if known != Unknown {
+            let branch = if known == Truthy { then } else { otherwise }
+            if branch.is_some() { self.gen_stmt(branch) }
+            return
+        }
+        let left = self.direct_exit(then)
+        if left != NO_LABEL {
+            self.cond_jump(test, true, left)
+            if otherwise.is_some() { self.gen_stmt(otherwise) }
+            return
+        }
+        if otherwise.is_some() {
+            let right = self.direct_exit(otherwise)
+            if right != NO_LABEL {
+                self.cond_jump(test, false, right)
+                return self.gen_stmt(then)
+            }
+        }
+        let other = self.new_label()
+        self.cond_jump(test, false, other)
+        self.gen_stmt(then)
+        if otherwise.is_none() { return self.bind(other) }
+        let done = self.new_label()
+        if !self.ends_abruptly(then) { self.jump(done) }
+        self.bind(other)
+        self.gen_stmt(otherwise)
+        self.bind(done)
+    }
+
+    fn take_labels(mut self) -> Run { replace(mut self.g.pending, Run {}) }
+
+    fn gen_labelled(mut self, label: Name, body: Id)
+        needs Alloc
+    {
+        self.g.pool.add(mut self.g.pending, label.at)
+        match self.what(body) {
+            Labeled { .. } | For { .. } | ForIn { .. } | ForOf { .. } | While { .. } => {
+                return self.gen_stmt(body)
+            }
+            DoWhile { .. } | Switch { .. } => return self.gen_stmt(body)
+            _ => {}
+        }
+        let done = self.new_label()
+        let labels = self.take_labels()
+        self.push_ctl(Ctl { kind: Labelled, labels, brk: done })
+        self.gen_stmt(body)
+        self.pop_ctl()
+        self.bind(done)
+    }
+
+    fn open_loop(mut self, node: Id) -> LoopState
+        needs Alloc
+    {
+        let top = self.g.local_top
+        let all = self.r.hoisted_in(node)
+        var hoisted = Run {}
+        if all.len == 0 { return LoopState { top, hoisted } }
+        for i in 0..all.len as usize {
+            let b = BindingId { at: self.r.pool.of(all)[i] }
+            let at = self.r.at(b)
+            if at.boxed || at.global || at.literal.is_some() { continue }
+            if self.in_module_slot(b) || self.cached_reg(b) != NO_REG || self.is_callee(b) {
+                continue
+            }
+            let r = self.temp()
+            self.load_binding(b, false, r)
+            self.cache_reg(b, r)
+            self.g.pool.add(mut hoisted, b.at)
+        }
+        self.g.local_top = self.g.next
+        LoopState { top, hoisted }
+    }
+    fn close_loop(mut self, s: LoopState)
+        needs Alloc
+    {
+        for i in 0..s.hoisted.len as usize {
+            let b = BindingId { at: self.g.pool.of(s.hoisted)[i] }
+            self.cache_reg(b, NO_REG)
+        }
+        self.g.local_top = s.top
+    }
+
+    pub fn is_cheap_test(self, x: Id) -> bool {
+        match self.what(x) {
+            Num { .. } | Str { .. } | Undefined | Null | True | False | This { .. } => true
+            Ident { slot, .. } => !self.r.refs[slot as usize].dynamic()
+            Paren { x } => self.is_cheap_test(x)
+            Member { obj, .. } => self.is_cheap_test(obj)
+            Index { obj, index, .. } => self.is_cheap_test(obj) && self.is_cheap_test(index)
+            Update { x, .. } => self.is_cheap_test(x)
+            Unary { op, x } => op == Not && self.is_cheap_test(x)
+            Binary { l, r, .. } => self.is_cheap_test(l) && self.is_cheap_test(r)
+            _ => false
+        }
+    }
+
+    fn starts_true(self, init: Id, test: Id) -> bool {
+        let Var { decls, .. } = self.what(init) else { return false }
+        let Binary { op, l: left, r: right } = self.what(test) else { return false }
+        let ref = self.r.ref_of(left)
+        if ref.is_none() || ref.dynamic() { return false }
+        let b = self.r.ref_binding(ref)
+        let Some(r) = self.r.const_number(right) else { return false }
+        var from: f64? = None
+        for i in 0..self.r.tree.count(decls) {
+            let Declarator { target, init } = self.what(self.r.tree.item(decls, i)) else {
+                continue
+            }
+            if init.is_none() { continue }
+            if !self.is_simple(target) { return false }
+            let same =
+                self.r.ref_of(target).is_some() && self.r.ref_binding(self.r.ref_of(target)) == b
+            let known = self.r.const_number(init)
+            if known is None { return false }
+            if same { from = known }
+        }
+        let Some(l) = from else { return false }
+        match op {
+            Lt => l < r
+            Le => l <= r
+            Gt => l > r
+            Ge => l >= r
+            Ne | SNe => l != r
+            _ => false
+        }
+    }
+
+    fn enter_test(mut self, test: Id, brk: u32, cond: u32)
+        needs Alloc
+    {
+        let known = self.const_truth(test)
+        if known == Truthy { return }
+        if known == Falsy || self.is_cheap_test(test) {
+            self.cond_jump(test, false, brk)
+        } else {
+            self.jump(cond)
+        }
+    }
+
+    fn gen_while(mut self, stmt: Id, test: Id, body: Id, tests_first: bool)
+        needs Alloc
+    {
+        self.reset_completion()
+        let labels = self.take_labels()
+        let state = self.open_loop(stmt)
+        let top = self.new_label()
+        let cont = self.new_label()
+        let brk = self.new_label()
+        if tests_first { self.enter_test(test, brk, cont) }
+        self.bind(top)
+        self.push_ctl(Ctl { kind: Loop, labels, brk, cont })
+        self.gen_stmt(body)
+        self.pop_ctl()
+        self.bind(cont)
+        self.cond_jump(test, true, top)
+        self.bind(brk)
+        self.close_loop(state)
+    }
+
+    fn fresh_boxes(mut self, e: EnvId, header_only: bool)
+        needs Alloc
+    {
+        if e.is_none() { return }
+        let env = self.r.env_at(e)
+        for i in env.first..env.first + env.count {
+            let b = self.r.at(BindingId { at: i })
+            if b.kind != Let || !b.boxed || !b.reassigned || b.reg == NO_REG { continue }
+            if header_only && !b.header_captured { continue }
+            let reg = b.reg
+            let t = self.temp()
+            self.emit(GetBox, t, reg, 0, EMPTY_TOO)
+            self.emit(NewBox, reg, t)
+            self.g.next = t
+        }
+    }
+
+    fn gen_for(mut self, stmt: Id, l: ForParts)
+        needs Alloc
+    {
+        self.reset_completion()
+        let labels = self.take_labels()
+        let (mark, local_top) = (self.g.next, self.g.local_top)
+        let (saved_env, saved_disposal) = (self.g.env, self.g.disposal)
+        let e = self.scope_env(l.scope)
+        if e.is_some() {
+            self.enter_scope(e)
+            self.g.env = e
+        }
+        var disposal: Disposal? = None
+        if l.init.is_some() {
+            if self.what(l.init) is Var { kind, .. } && self.opens_disposal(l.init) {
+                let d = self.begin_disposal(kind == AwaitUsing)
+                self.g.disposal = d.reg
+                disposal = Some(d)
+            }
+            let completion = self.g.completion
+            self.g.completion = NO_REG
+            self.gen_stmt(l.init)
+            self.g.completion = completion
+        }
+        let state = self.open_loop(stmt)
+        self.fresh_boxes(e, true)
+        let top = self.new_label()
+        let cont = self.new_label()
+        let cond = self.new_label()
+        let brk = self.new_label()
+        if l.test.is_some() && !self.starts_true(l.init, l.test) {
+            self.enter_test(l.test, brk, cond)
+        }
+        self.bind(top)
+        self.push_ctl(Ctl { kind: Loop, labels, brk, cont })
+        self.gen_stmt(l.body)
+        self.pop_ctl()
+        self.bind(cont)
+        self.fresh_boxes(e, false)
+        if l.update.is_some() { self.expr_void(l.update) }
+        self.bind(cond)
+        if l.test.is_some() { self.cond_jump(l.test, true, top) } else { self.jump(top) }
+        self.bind(brk)
+        self.close_loop(state)
+        if disposal is Some(d) { self.close_disposal(d) }
+        self.g.env = saved_env
+        self.g.disposal = saved_disposal
+        self.g.next = mark
+        self.g.local_top = local_top
+    }
+
+    fn gen_each_source(mut self, scope: ScopeId, x: Id) -> u32
+        needs Alloc
+    {
+        if self.r.notes.find(NOTE_HEADER | scope.at as u64) is Some(at) && scope.is_some() {
+            self.enter_scope(EnvId { at })
+        }
+        self.expr_any(x)
+    }
+
+    fn open_each(mut self, kind: HeadKind, target: Id, scope: ScopeId) -> EachState
+        needs Alloc
+    {
+        let lexical = kind != Target && kind != Var
+        var each = EachState {
+            item: self.temp(),
+            saved_env: self.g.env,
+            saved_disposal: self.g.disposal
+        }
+        self.g.local_top = self.g.next
+        if lexical {
+            let e = self.scope_env(scope)
+            if e.is_some() {
+                self.enter_scope(e)
+                self.g.env = e
+            }
+        }
+        let b = self.r.ref_binding(self.r.ref_of(target))
+        if kind == Using || kind == AwaitUsing {
+            let waits = kind == AwaitUsing
+            let d = self.begin_disposal(waits)
+            each.disposal = Some(d)
+            self.g.disposal = d.reg
+            self.emit(UsingAdd, d.reg, each.item, 0, waits as u32)
+            self.init_binding(b, each.item)
+            return each
+        }
+        if lexical && self.is_simple(target) {
+            if !self.r.at(b).touched { return each }
+            if self.is_plain_local(b) && !self.r.at(b).early {
+                each.item = self.r.at(b).reg
+                return each
+            }
+        }
+        self.gen_pattern(target, each.item, lexical)
+        each
+    }
+    fn close_each(mut self, each: EachState)
+        needs Alloc
+    {
+        if each.disposal is Some(d) { self.close_disposal(d) }
+        self.g.env = each.saved_env
+        self.g.disposal = each.saved_disposal
+    }
+
+    fn gen_for_in(mut self, stmt: Id, kind: HeadKind, each: EachParts)
+        needs Alloc
+    {
+        self.reset_completion()
+        let labels = self.take_labels()
+        let (mark, local_top) = (self.g.next, self.g.local_top)
+        if each.init.is_some() {
+            let name = self.r.name_of(each.target)
+            let ref = self.r.ref_of(each.target)
+            let found = self.resolve_dyn(ref, name)
+            let v = self.value_named(each.init, name)
+            self.store_ident(ref, name, found, v)
+            self.g.next = mark
+        }
+        let at = self.regs(2)
+        let v = self.gen_each_source(each.scope, each.x)
+        let from = self.r.tree.start(each.x)
+        self.g.pos = from
+        self.emit(ForInPrep, at, v)
+        let state = self.open_loop(stmt)
+        let top = self.new_label()
+        let cont = self.new_label()
+        let brk = self.new_label()
+        self.jump(cont)
+        self.bind(top)
+        self.push_ctl(Ctl { kind: Loop, labels, brk, cont })
+        let open = self.open_each(kind, each.target, each.scope)
+        self.gen_stmt(each.body)
+        self.close_each(open)
+        self.pop_ctl()
+        self.bind(cont)
+        self.g.pos = from
+        self.jump_ab(ForInNext, open.item, at, top)
+        self.bind(brk)
+        self.close_loop(state)
+        self.g.next = mark
+        self.g.local_top = local_top
+    }
+
+    fn gen_for_of(mut self, stmt: Id, kind: HeadKind, waits: bool, each: EachParts)
+        needs Alloc
+    {
+        self.reset_completion()
+        let labels = self.take_labels()
+        let (mark, local_top) = (self.g.next, self.g.local_top)
+        let it = self.regs(3)
+        let v = self.gen_each_source(each.scope, each.x)
+        let from = self.r.tree.start(each.x)
+        self.g.pos = from
+        self.emit(GetIter, it, v, 0, waits as u32)
+        let state = self.open_loop(stmt)
+        let top = self.new_label()
+        let cont = self.new_label()
+        let brk = self.new_label()
+        let done = self.new_label()
+        let since = self.g.patches.len
+        self.jump(cont)
+        let handler = self.iterator_stub(waits, it)
+        self.push_ctl(Ctl { kind: if waits { AsyncIterator } else { Iterator }, reg: it, handler })
+        self.push_ctl(Ctl { kind: Loop, labels, brk, cont })
+        self.bind(top)
+        let open = self.open_each(kind, each.target, each.scope)
+        self.gen_stmt(each.body)
+        self.close_each(open)
+        self.pop_ctl()
+        self.pop_ctl()
+        self.bind(cont)
+        self.g.pos = from
+        if waits {
+            let f = self.regs(FRAME)
+            self.mov(f, it + 1)
+            self.mov(f + THIS, it)
+            self.emit(CallThis, f, f)
+            self.emit(Await, f, f)
+            self.emit(Check, f, x: CHECK_ITER_RESULT)
+            self.get_word(f + 1, f, b"done")
+            self.jump_a(JTrue, f + 1, done)
+            self.get_word(open.item, f, b"value")
+            self.jump(top)
+        } else {
+            self.jump_ab(IterNext, open.item, it, top)
+        }
+        if self.g.patches[since..].iter().any(|p| p.label == brk) {
+            if !waits { self.jump(done) }
+            self.bind(brk)
+            if waits { self.close_async_iterator(it, false) } else { self.emit(IterClose, it) }
+        }
+        self.bind(done)
+        self.close_loop(state)
+        self.g.next = mark
+        self.g.local_top = local_top
+    }
+
+    fn open_finally(mut self) -> FinallyState
+        needs Alloc
+    {
+        let top = self.g.local_top
+        let value = self.temp()
+        let state = self.temp()
+        self.g.local_top = self.g.next
+        let entry = self.new_label()
+        self.load_prim(value, UNDEFINED)
+        self.g.exits.push(Run {})
+        FinallyState { value, state, entry, exits: self.g.exits.len as u32 - 1, top }
+    }
+
+    pub fn complete_with(mut self, state: u32, how: u32)
+        needs Alloc
+    {
+        self.emit_bc(LoadInt, state, how)
+    }
+
+    fn dispatch_exits(mut self, f: FinallyState, rethrow: bool)
+        needs Alloc
+    {
+        let done = self.new_label()
+        let n = self.g.exits[f.exits as usize].len as usize
+        if rethrow || n != 0 { self.jump_ab(JSEqI, f.state, NORMAL_COMPLETION, done) }
+        for i in 0..n {
+            let next = self.new_label()
+            if rethrow || i + 1 != n { self.jump_ab(JSNeI, f.state, i as u32 + 2, next) }
+            let e = Exit { bits: self.g.pool.of(self.g.exits[f.exits as usize])[i] }
+            self.leave_to(e, f.value)
+            self.bind(next)
+        }
+        if rethrow { self.emit(Throw, f.value) }
+        self.bind(done)
+    }
+
+    fn open_disposal(mut self, body: List) -> Disposal?
+        needs Alloc
+    {
+        var (found, waits) = (false, false)
+        for i in 0..self.r.tree.count(body) {
+            if self.what(self.r.tree.item(body, i)) is Var { kind, .. } {
+                if kind == Using || kind == AwaitUsing { found = true }
+                if kind == AwaitUsing { waits = true }
+            }
+        }
+        if !found { return None }
+        Some(self.begin_disposal(waits))
+    }
+
+    fn begin_disposal(mut self, waits: bool) -> Disposal
+        needs Alloc
+    {
+        let top = self.g.local_top
+        let reg = self.regs(3)
+        let after = self.open_finally()
+        let handler = self.new_label()
+        self.complete_with(after.state, NORMAL_COMPLETION)
+        self.emit(UsingOpen, reg)
+        self.push_finally(after, handler)
+        Disposal { reg, waits, handler, top, after }
+    }
+
+    fn push_finally(mut self, f: FinallyState, handler: u32)
+        needs Alloc
+    {
+        self.push_ctl(Ctl {
+            kind: Finally
+            handler
+            brk: f.entry
+            value: f.value
+            state: f.state
+            exits: f.exits
+        })
+    }
+
+    fn close_disposal(mut self, d: Disposal)
+        needs Alloc
+    {
+        self.pop_ctl()
+        let t = self.temp()
+        let entry = d.after.entry
+        let waiting = if d.waits { self.new_label() } else { entry }
+        let failed = self.new_label()
+        let finished = self.new_label()
+        self.bind(entry)
+        self.jump_ab(UsingStep, d.reg, t, waiting)
+        self.jump(finished)
+        if d.waits {
+            self.bind(waiting)
+            let start = self.g.code.len as u32
+            self.emit(Await, t, t)
+            let end = self.g.code.len as u32
+            self.g.handlers.push(Handler { start, end, target: failed, live: self.g.next })
+            self.jump(entry)
+        }
+        self.bind(failed)
+        self.bind(d.handler)
+        self.emit(Catch, t)
+        self.emit(UsingFail, d.reg, t)
+        self.jump(entry)
+        self.bind(finished)
+        self.dispatch_exits(d.after, false)
+        self.g.local_top = d.top
+    }
+
+    fn gen_try(mut self, t: TryParts)
+        needs Alloc
+    {
+        self.reset_completion()
+        if t.finalizer.is_none() { return self.gen_catch(t) }
+        let f = self.open_finally()
+        let handler = self.new_label()
+        let pos = self.r.tree.pos(t.finalizer)
+        let outer = self.outer_handlers()
+        self.g.stubs.push(Stub {
+            kind: EnterFinally
+            label: handler
+            next: f.entry
+            value: f.value
+            state: f.state
+            outer
+            pos
+        })
+        self.push_finally(f, handler)
+        if t.handler.is_some() { self.gen_catch(t) } else { self.gen_block(t.block) }
+        self.pop_ctl()
+        self.complete_with(f.state, NORMAL_COMPLETION)
+        self.bind(f.entry)
+        var saved = NO_REG
+        if self.g.completion != NO_REG {
+            saved = self.temp()
+            self.g.local_top = self.g.next
+            self.mov(saved, self.g.completion)
+            self.reset_completion()
+        }
+        self.gen_block(t.finalizer)
+        if !self.ends_abruptly(t.finalizer) {
+            if saved != NO_REG { self.mov(self.g.completion, saved) }
+            self.g.pos = pos
+            self.dispatch_exits(f, true)
+        }
+        self.g.local_top = f.top
+    }
+
+    fn gen_catch(mut self, t: TryParts)
+        needs Alloc
+    {
+        let (mark, top, saved) = (self.g.next, self.g.local_top, self.g.env)
+        let handler = self.new_label()
+        let done = self.new_label()
+        self.push_ctl(Ctl { kind: Catch, handler })
+        self.gen_block(t.block)
+        self.pop_ctl()
+        if !self.ends_abruptly(t.block) { self.jump(done) }
+        self.bind(handler)
+        self.g.pos = self.r.tree.pos(t.handler)
+        let e = self.scope_env(t.scope)
+        if e.is_some() {
+            self.g.env = e
+            self.enter_scope(e)
+        }
+        let inner = self.g.next
+        let b = self.r.ref_binding(self.r.ref_of(t.param))
+        if self.is_plain_local(b) {
+            self.emit(Catch, self.r.at(b).reg)
+        } else {
+            let v = self.temp()
+            self.emit(Catch, v)
+            if t.param.is_some() { self.gen_pattern(t.param, v, true) }
+            self.g.next = inner
+        }
+        self.reset_completion()
+        self.gen_stmt(t.handler)
+        self.g.env = saved
+        self.g.next = mark
+        self.g.local_top = top
+        self.bind(done)
+    }
+
+    fn case_int(self, x: Id) -> i32? {
+        if self.const_imm(x) is Some(i) { return Some(i) }
+        if self.r.const_number(x) is Some(n) && n == 0.0 { Some(0) } else { None }
+    }
+
+    fn case_text(mut self, x: Id) -> Constant?
+        needs Alloc
+    {
+        match self.what(self.r.tree.bare(x)) {
+            Str { .. } | Template { .. } | Ident { .. } => {
+                let v = self.const_value(x)?
+                if v.is_text() { Some(v) } else { None }
+            }
+            _ => None
+        }
+    }
+
+    fn text_bytes(self, v: Constant) -> [u8] {
+        let at = v.index()
+        if at < FRESH { return self.r.tree.name_bytes(Name { at }) }
+        self.r.tree.text(self.unit.texts[(at - FRESH) as usize])
+    }
+
+    fn test_of(self, cases: List, i: usize) -> Id {
+        if self.what(self.r.tree.item(cases, i)) is Case { test, .. } { test } else { Id {} }
+    }
+
+    fn table_range(self, cases: List) -> (i32, u32)? {
+        var (low, high, count) = (i32.MAX, i32.MIN, 0i64)
+        for i in 0..self.r.tree.count(cases) {
+            let test = self.test_of(cases, i)
+            if test.is_none() { continue }
+            if self.case_int(test) is Some(at) {
+                low = min(low, at)
+                high = max(high, at)
+                count += 1
+            } else if !self.is_const_expr(test) {
+                return None
+            }
+        }
+        if count < DENSE_CASES || high as i64 - low as i64 >= count * 8 { return None }
+        Some((low, (high as i64 - low as i64 + 1) as u32))
+    }
+
+    fn text_buckets(self, cases: List) -> usize {
+        var count = 0usize
+        for i in 0..self.r.tree.count(cases) {
+            let test = self.test_of(cases, i)
+            if test.is_none() { continue }
+            if !self.is_const_expr(test) { return 0 }
+            if self.what(self.r.tree.bare(test)) is Str { .. } { count += 1 }
+        }
+        if count < TEXT_CASES { return 0 }
+        var n = 8usize
+        while n < count * 2 { n *= 2 }
+        n
+    }
+
+    fn emit_table(mut self, v: u32, lo: i32, targets: [u32], by_text: bool)
+        needs Alloc
+    {
+        var list: Vec<u32> = [lo as u32]
+        list.extend(targets)
+        let table = self.unit.put_list(JumpTable, list)
+        let k = self.push_k(table)
+        let at = self.emit_bc(Switch, v, k, by_text as u32)
+        self.g.tables.push(TablePatch { list: table, at })
+    }
+
+    fn gen_switch(mut self, stmt: Id, x: Id, block: Id)
+        needs Alloc
+    {
+        let Block { body: cases, scope } = self.what(block) else { return }
+        self.reset_completion()
+        let labels = self.take_labels()
+        let (mark, top) = (self.g.next, self.g.local_top)
+        let (saved_env, saved_disposal) = (self.g.env, self.g.disposal)
+        let n = self.r.tree.count(cases)
+        var later: Vec<Id> = []
+        var bodies: Vec<u32> = []
+        for i in 0..n {
+            later.push(self.test_of(cases, i))
+            let l = self.new_label()
+            bodies.push(l)
+        }
+        let v = self.expr_stable(x, NO_REG, later)
+        self.g.pos = self.r.tree.pos(stmt)
+        self.g.local_top = self.g.next
+        let brk = self.new_label()
+        var disposal: Disposal? = None
+        for i in 0..n {
+            let Case { body, .. } = self.what(self.r.tree.item(cases, i)) else { continue }
+            if disposal is None {
+                disposal = self.open_disposal(body)
+                if disposal is Some(d) { self.g.disposal = d.reg }
+            }
+        }
+        let e = self.scope_env(scope)
+        if e.is_some() {
+            self.enter_scope(e)
+            self.g.env = e
+            var cursor = 0u32
+            self.create_functions(e, 0, mut cursor)
+        }
+        var fallback = brk
+        for i in 0..n { if later[i].is_none() { fallback = bodies[i] } }
+        let range = self.table_range(cases)
+        var buckets = 0usize
+        var first: Vec<u32> = []
+        var after: Vec<u32> = []
+        var targets: Vec<u32> = []
+        var others = fallback
+        if range is Some((lo, size)) {
+            targets.resize(size as usize, fallback)
+            var i = n
+            while i > 0 {
+                i -= 1
+                if later[i].is_some() && self.case_int(later[i]) is Some(at) {
+                    targets[(at - lo) as usize] = bodies[i]
+                }
+            }
+            self.emit_table(v, lo, targets, false)
+        } else {
+            buckets = self.text_buckets(cases)
+        }
+        if buckets != 0 {
+            var texts: Vec<Constant?> = []
+            for i in 0..n {
+                let text = if later[i].is_none() { None } else { self.case_text(later[i]) }
+                if later[i].is_some() && text is None && others == fallback {
+                    others = self.new_label()
+                }
+                texts.push(text)
+            }
+            targets.resize(buckets, others)
+            first.resize(buckets, 0)
+            after.resize(n, 0)
+            var i = n
+            while i > 0 {
+                i -= 1
+                let Some(text) = texts[i] else { continue }
+                let b = hash_text(self.text_bytes(text)) as usize & (buckets - 1)
+                if first[b] == 0 { targets[b] = self.new_label() }
+                after[i] = first[b]
+                first[b] = i as u32 + 1
+            }
+            self.emit_table(v, 0, targets, true)
+        }
+        if others != fallback { self.bind(others) }
+        for i in 0..n {
+            if later[i].is_none() { continue }
+            if range is Some(_) && self.case_int(later[i]) is Some(_) { continue }
+            if buckets != 0 && self.case_text(later[i]) is Some(_) { continue }
+            self.case_jump(v, later[i], bodies[i])
+        }
+        if n != 1 || later[0].is_some() || range is Some(_) { self.jump(fallback) }
+        for b in 0..buckets {
+            var i = first[b]
+            if i == 0 { continue }
+            self.bind(targets[b])
+            while i != 0 {
+                self.case_jump(v, later[i as usize - 1], bodies[i as usize - 1])
+                i = after[i as usize - 1]
+            }
+            self.jump(others)
+        }
+        self.push_ctl(Ctl { kind: Breakable, labels, brk })
+        for i in 0..n {
+            self.bind(bodies[i])
+            let Case { body, .. } = self.what(self.r.tree.item(cases, i)) else { continue }
+            for j in 0..self.r.tree.count(body) {
+                let s = self.r.tree.item(body, j)
+                self.gen_stmt(s)
+                if self.ends_abruptly(s) { break }
+            }
+        }
+        self.pop_ctl()
+        self.bind(brk)
+        if disposal is Some(d) { self.close_disposal(d) }
+        self.g.env = saved_env
+        self.g.disposal = saved_disposal
+        self.g.next = mark
+        self.g.local_top = top
+    }
+
+    fn case_jump(mut self, v: u32, test: Id, target: u32)
+        needs Alloc
+    {
+        let mark = self.g.next
+        self.g.pos = self.r.tree.start(test)
+        if self.const_imm(test) is Some(i) { return self.jump_ab(JSEqI, v, i as u32, target) }
+        if self.const_value(test) is Some(c) {
+            if c.is_simple() { return self.jump_is(true, v, c, target) }
+            if self.short(c) is Some(k) { return self.jump_ab(JSEqK, v, k, target) }
+        }
+        let x = self.expr_any(test)
+        self.jump_ab(JSEq, v, x, target)
+        self.g.next = mark
+    }
+
+    fn gen_with(mut self, stmt: Id, obj: Id, block: Id)
+        needs Alloc
+    {
+        self.reset_completion()
+        let (mark, top) = (self.g.next, self.g.local_top)
+        let b = BindingId { at: self.r.notes.find(NOTE_WITH | stmt.at as u64) else { 0 } }
+        let v = self.expr_any(obj)
+        self.g.pos = self.r.tree.pos(stmt)
+        let reg = self.temp()
+        self.r.bindings[b.at as usize].reg = reg
+        self.emit(ToObject, reg, v)
+        if self.r.at(b).boxed { self.emit(NewBox, reg, reg) }
+        self.g.local_top = self.g.next
+        if self.what(block) is Scoped { body, .. } { self.gen_stmt(body) }
+        self.g.next = mark
+        self.g.local_top = top
+    }
+
+    pub fn gen_program_prologue(mut self)
+        needs Alloc
+    {
+        let env = self.r.env_at(self.r.fn_at(self.g.fn_id).body_env)
+        let (from, to) = (env.first, env.first + env.count)
+        self.gen_eval_vars(from, to)
+        var all = Globals { deletable: self.g.kind == Eval }
+        var total = 0usize
+        for i in from..to {
+            let b = self.r.at(BindingId { at: i })
+            if !b.global { continue }
+            let name = b.name.at
+            total += 1
+            match b.kind {
+                Let | Class => all.lets.push(name)
+                Const => all.consts.push(name)
+                Function => all.functions.push(name)
+                Var => if b.annexb { all.annex_b.push(name) } else { all.vars.push(name) }
+                _ => all.vars.push(name)
+            }
+        }
+        if total == 0 { return }
+        self.unit.globals.push(move all)
+        let k = self.push_k(Constant.of(Globals, self.unit.globals.len as u32 - 1))
+        self.emit_bc(DeclGlobals, 0, k)
+        let mark = self.g.next
+        let t = self.temp()
+        for i in from..to {
+            let b = self.r.at(BindingId { at: i })
+            let (name, func) = (b.name, b.func)
+            if !b.global || b.kind != Function || func.is_none() { continue }
+            self.gen_closure(func, name, t)
+            let k = self.name_k(name)
+            self.emit_bc(SetGlobal, t, k)
+        }
+        self.g.next = mark
+    }
+
+    fn gen_eval_vars(mut self, from: u32, to: u32)
+        needs Alloc
+    {
+        for i in from..to {
+            let b = self.r.at(BindingId { at: i })
+            let name = b.name
+            if !b.in_eval_vars || b.kind != Var { continue }
+            let mark = self.g.next
+            let o = self.temp()
+            let v = self.temp()
+            let missing = self.new_label()
+            let done = self.new_label()
+            self.load_binding(self.r.fn_at(self.g.fn_id).eval_vars, false, o)
+            let k = self.short_name_k(name)
+            self.jump_ab(JNoDyn, o, k, missing, 1)
+            self.jump(done)
+            self.bind(missing)
+            self.load_prim(v, UNDEFINED)
+            self.set_named(o, name, v)
+            self.bind(done)
+            self.g.next = mark
+        }
+    }
+}
