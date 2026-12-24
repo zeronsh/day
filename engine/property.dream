@@ -15,7 +15,7 @@ use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
 use gc.{barrier, barrier_stored, gc_remember, tenure}
 use interp.{from_double, op_barrier}
-use key.Key
+use key.{Key, NONE}
 use layout.{
     ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
@@ -36,7 +36,7 @@ use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
 pub const MEGAS: usize = 1024
-const SPREADING: u64 = 0x8787_0000_3349_0000
+const SPREADING: u64 = 0x9e37_0000_6a09_0000
 pub type Megas = Grid<Mega, MEGAS>
 
 pub const OWN: u32 = 0xffff_ffff
@@ -1208,11 +1208,24 @@ fn op_get_elem_named() {
     let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
     let o: Gc<Object> = Gc.at(v.bits)
     let kind = o.kind()
-    if x.bits & m != 0 || kind < OBJECT || !is_ready_key(x) { jump! { op_get_elem_slow } }
+    if x.bits & m != 0 || kind < OBJECT { jump! { op_get_elem_slow } }
+    if !is_ready_key(x) { jump! { op_get_elem_joined } }
     let tag = tag_of(o.cell.shape, Key { bits: x.bits })
     let e = entry(vm.gets, tag)
     if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) { jump! { op_get_elem_far } }
     r.set(i.target(), at_offset(o, e.at as i64).get())
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_elem_joined() {
+    let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    let key = key_ready(mut vm, x)
+    let tag = tag_of(shape_in(v), key)
+    let e = entry(vm.gets, tag)
+    if key == NONE || e.tag != tag || e.epoch != OWN { jump! { op_get_elem_slow } }
+    r.set(i.target(), at_offset(Gc.at(v.bits), e.at as i64).get())
     go! {}
 }
 
@@ -1255,6 +1268,12 @@ fn op_get_elem_dictionary() {
 pub fn is_ready_key(x: Value) -> bool {
     let c: Gc<Cell> = Gc.at(x.bits)
     c.kind == SYMBOL || (c.kind == STRING && c.flags & STR_ATOM != 0)
+}
+
+@inline
+fn key_ready(mut vm: Vm, x: Value) -> Key {
+    if is_ready_key(x) { return Key { bits: x.bits } }
+    if Gc<Cell>.at(x.bits).kind == STRING { vm.key_held(Gc.at(x.bits)) } else { NONE }
 }
 
 @op
@@ -1440,8 +1459,9 @@ fn op_set_elem_other() {
             }
             go! {}
         }
-    } else if x.bits & m == 0 && is_ready_key(x) {
-        if !is_dictionary(vm, o) && mega_store(mut vm, o, Key { bits: x.bits }, v) {
+    } else if x.bits & m == 0 {
+        let key = key_ready(mut vm, x)
+        if key != NONE && !is_dictionary(vm, o) && mega_store(mut vm, o, key, v) {
             let acc = 0.0
             go! {}
         }

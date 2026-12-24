@@ -1,6 +1,6 @@
 use roots.starved
 use chars.{Chars, ascii_prefix, is_latin1}
-use key.Key
+use key.{Key, NONE}
 use names.{SHORT, cover, hash_short, padded}
 use near.{drop_at, lanes_at}
 use known.{FIRST_SYMBOL, KNOWN, WORDS}
@@ -281,26 +281,33 @@ impl Vm {
         if s.idx != NO_INDEX { return Key.of_index(s.idx) }
         self.key_of_new(s)?
     }
+    @inline
+    fn key_short_held(mut self, s: Gc<Text>) -> (Key, u32?) {
+        let seen = self.atoms.recent[seen_at(s)]
+        if seen.text == s.bits { return (Key { bits: seen.key }, None) }
+        let n = s.len as usize
+        let is_short = n -% 1 < SHORT &&
+            s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 &&
+            s.narrow(0, 1)[0] -% 48 > 9
+        if !is_short { return (NONE, None) }
+        let text = lanes_at<u8, 16>(s.bits +% 16) & cover(n)
+        let hash = hash_short(text)
+        let Some(atom) = self.atoms.find_short(text, n, hash) else { return (NONE, Some(hash)) }
+        if unlikely(is_dead(self, atom.bits)) { revive(mut self, atom.cell()) }
+        self.atoms.recent[seen_at(s)] = Seen { text: s.bits, key: Key.of(atom).bits }
+        self.atoms.seen = true
+        (Key.of(atom), None)
+    }
+    @noinline
+    pub fn key_held(mut self, s: Gc<Text>) -> Key { self.key_short_held(s).0 }
     @noinline
     fn key_of_new(mut self, s: Gc<Text>) -> Key
         fails Thrown
     {
-        let seen = self.atoms.recent[seen_at(s)]
-        if seen.text == s.bits { return Key { bits: seen.key } }
-        let n = s.len as usize
-        if n == 0 { return self.names.empty }
-        if n <= SHORT &&
-            s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 &&
-            s.narrow(0, 1)[0] -% 48 > 9
-        {
-            let text = lanes_at<u8, 16>(s.bits +% 16) & cover(n)
-            let hash = hash_short(text)
-            if self.atoms.find_short(text, n, hash) is Some(atom) {
-                if unlikely(is_dead(self, atom.bits)) { revive(mut self, atom.cell()) }
-                self.atoms.recent[seen_at(s)] = Seen { text: s.bits, key: Key.of(atom).bits }
-                self.atoms.seen = true
-                return Key.of(atom)
-            }
+        if s.len == 0 { return self.names.empty }
+        let (key, hash) = self.key_short_held(s)
+        if key != NONE { return key }
+        if hash is Some(hash) {
             self.atom_put(s, hash)?
             return Key.of(s)
         }
