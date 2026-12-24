@@ -5,10 +5,10 @@ use exotic.proxy_has
 use frame.{Pc, Regs, Slot}
 use iterate.is_quick
 use key.Key
-use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY, SLOW_ELEMENTS, Thrown}
+use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROXY, Thrown}
 use property.{
     OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill, mega_get,
-    neighbor, pack, shape_in, tag_of, undefined_slot
+    neighbor, numbered, pack, shape_in, tag_of, undefined_slot
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -99,9 +99,7 @@ pub fn op_in() {
     let o: Gc<Object> = Gc.at(v.bits)
     if x.bits >= t {
         let n = x.bits as u32
-        if o.has(SLOW_ELEMENTS) || n >= o.extent().len || o.element_get(n) == EMPTY {
-            jump! { op_in_slow }
-        }
+        if o.held(n) == EMPTY { jump! { op_in_slow } }
         r.set(i.target(), TRUE)
         go! {}
     }
@@ -115,11 +113,16 @@ pub fn op_in() {
 @cold
 fn op_in_slow() { slow_set! { is_in(mut vm, r.get(pc.second(i)), r.get(pc.third(i))) } }
 
-fn is_in(mut vm: Vm, x: Value, v: Value) -> Value
+fn is_in(mut vm: Vm, at: Value, v: Value) -> Value
     fails Thrown
 {
+    let x = numbered(at)
     let Some(o) = v.object() else {
         fail type_error(mut vm, "Cannot use 'in' operator to search for '%' in %v", x, v)
+    }
+    if x.is_int() && x.to_int() >= 0 {
+        if o.held(x.to_int() as u32) != EMPTY { return TRUE }
+        if vm.lacks(o) { return FALSE }
     }
     let key = vm.to_key(x)?
     if o.kind() == PROXY { return Value.bool(proxy_has(mut vm, o, key)?) }

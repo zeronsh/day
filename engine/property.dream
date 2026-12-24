@@ -19,7 +19,7 @@ use key.{Key, NONE}
 use layout.{
     ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
-    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SLOW_ELEMENTS, STRING,
+    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS, STRING,
     STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
@@ -1151,22 +1151,11 @@ fn op_get_fixed_other() {
         if unit >= 256 { jump! { op_get_elem_slow } }
         Value { bits: vm.atoms.chars[unit as usize].bits }
     } else {
-        element_held(o, n)
+        o.held(n)
     }
     if e == EMPTY { jump! { op_get_elem_slow } }
     r.set(i.target(), e)
     go! {}
-}
-
-@inline
-fn element_held(o: Gc<Object>, n: u32) -> Value {
-    let kind = o.kind()
-    if kind < OBJECT || n >= o.extent().len { return EMPTY }
-    if o.has(SLOW_ELEMENTS) {
-        if kind != OBJECT && kind != ARRAY && kind != ARGUMENTS || o.is_sparse() { return EMPTY }
-        if o.box_at(n).get() is Some(b) { return b.value }
-    }
-    o.element_get(n)
 }
 
 @op
@@ -1204,7 +1193,7 @@ fn op_get_elem_other() {
             go! {}
         }
     } else if kind >= OBJECT {
-        let e = element_held(o, n)
+        let e = o.held(n)
         if e != EMPTY {
             r.set(i.target(), e)
             go! {}
@@ -1260,7 +1249,7 @@ fn op_get_elem_joined() {
     let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
     let (o, s): (Gc<Object>, Gc<Text>) = (Gc.at(v.bits), Gc.at(x.bits))
     if s.cell.kind == STRING && s.idx != NO_INDEX {
-        let e = if o.kind() != TYPED_ARRAY { element_held(o, s.idx) } else { EMPTY }
+        let e = if o.kind() != TYPED_ARRAY { o.held(s.idx) } else { EMPTY }
         if e == EMPTY { jump! { op_get_elem_slow } }
         r.set(i.target(), e)
         go! {}
@@ -1340,7 +1329,7 @@ fn get_elem_value(mut vm: Vm, i: Ins, r: Regs) -> Value
 }
 
 @inline
-fn numbered(x: Value) -> Value {
+pub fn numbered(x: Value) -> Value {
     if x.string() is Some(s) && s.idx <= i32.MAX as u32 { Value.int(s.idx as i32) } else { x }
 }
 
@@ -1384,13 +1373,9 @@ pub fn get_index(mut vm: Vm, v: Value, n: i64) -> Value
     fails Thrown
 {
     if v.object() is Some(o) && n >= 0 && n < 0xffff_ffff {
-        if !o.has(SLOW_ELEMENTS) && n as u32 < o.extent().len {
-            let e = o.element_get(n as u32)
-            if e != EMPTY { return e }
-        }
-        if o.kind() == ARRAY && !vm.shapes.indexed_protos && !o.has(SLOW_ELEMENTS) {
-            return UNDEFINED
-        }
+        let e = o.held(n as u32)
+        if e != EMPTY { return e }
+        if vm.lacks(o) { return UNDEFINED }
     }
     let key = vm.key_of_long(n)?
     vm.get(v, key)?
@@ -1399,14 +1384,16 @@ pub fn get_index(mut vm: Vm, v: Value, n: i64) -> Value
 pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value, strict: bool = true)
     fails Thrown
 {
-    if v.object() is Some(o) && !o.has(SLOW_ELEMENTS) && n >= 0 && n < o.extent().len as i64 {
-        let slot = o.element(n as u32)
-        let open =
-            o.kind() == ARRAY && !o.has(NON_EXTENSIBLE | IS_PROTO) && !vm.shapes.indexed_protos
-        if slot.get() != EMPTY || open {
-            slot.set(x)
+    if v.object() is Some(o) && !o.has(SLOW_ELEMENTS) && n >= 0 && n < 0xffff_ffff {
+        let inside = n < o.extent().len as i64
+        let open = !o.has(NON_EXTENSIBLE | IS_PROTO) && vm.bare_above(o)
+        if inside && (open || o.element_get(n as u32) != EMPTY) {
+            o.element_put(n as u32, x)
             barrier(mut vm, o.cell(), x)
             return
+        }
+        if open && (o.kind() != ARRAY || !vm.shape_of(o).has(SHAPE_FIXED_LENGTH)) {
+            return vm.element_add(o, n as u32, x, PLAIN)?
         }
     }
     let key = vm.key_of_long(n)?

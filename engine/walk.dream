@@ -92,12 +92,14 @@ impl Vm {
         (o, self.length_of(o)?)
     }
     @inline
-    fn absent(self, o: Gc<Object>, i: i64) -> bool {
-        o.is_dense() && !self.shapes.indexed_protos && i < INDEXES
+    pub fn lacks(self, o: Gc<Object>) -> bool {
+        (likely(o.is_dense()) || o.is_in_row()) && self.bare_above(o)
     }
     @inline
+    fn absent(self, o: Gc<Object>, i: i64) -> bool { i < INDEXES && self.lacks(o) }
+    @inline
     fn present(self, o: Gc<Object>, i: i64) -> Value {
-        if likely(o.is_dense()) && i < o.count() { o.element_get(i as u32) } else { EMPTY }
+        if i < INDEXES { o.held(i as u32) } else { EMPTY }
     }
     @noinline
     pub fn element_read(mut self, o: Gc<Object>, i: i64) -> Value

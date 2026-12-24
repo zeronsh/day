@@ -145,6 +145,20 @@ impl Gc<Object> {
         if i as u64 >= a.n_mapped { return Link.none() }
         Link { bits: Slot { at: self.bits +% 48 +% i as u64 *% 8 }.get().bits }
     }
+    pub fn is_in_row(self) -> bool {
+        (self.kind() == ARGUMENTS || !is_index_special(self.kind())) && !self.is_sparse()
+    }
+    @inline
+    pub fn held(self, i: u32) -> Value {
+        if unlikely(self.has(SLOW_ELEMENTS)) { return self.held_slowly(i) }
+        if i < self.extent().len { self.element_get(i) } else { EMPTY }
+    }
+    @noinline
+    fn held_slowly(self, i: u32) -> Value {
+        if !self.is_in_row() || i >= self.extent().len { return EMPTY }
+        if self.box_at(i).get() is Some(b) { return b.value }
+        self.element_get(i)
+    }
     @inline
     pub fn forget_room(self) { if self.extent().cap != 0 { self.extent().now().cap = 0 } }
     pub fn unmap(self, i: u32) {
