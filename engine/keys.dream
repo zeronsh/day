@@ -9,8 +9,8 @@ use gc.{alloc, barrier_cell}
 use key.Key
 use layout.{
     ARGUMENTS, ARRAY, Box, Cell, FUNCTION, GLOBAL, Gc, INTERNAL, Link, MODULE_NAMESPACE,
-    NON_EXTENSIBLE, OBJECT, Object, PROTO_CACHED, PROXY, SLOW_ELEMENTS, STRING_OBJECT, Shape,
-    TYPED_ARRAY, Text, Thrown, Wrapper
+    NON_EXTENSIBLE, OBJECT, Object, PROTO_CACHED, PROXY, PropEntry, SLOW_ELEMENTS, STRING_OBJECT,
+    Shape, TYPED_ARRAY, Text, Thrown, Wrapper
 }
 use property.cache_epoch
 use shape.{ACCESSOR, ENUMERABLE, PLAIN}
@@ -30,6 +30,24 @@ pub struct Listed {
     shape: u32 = 0
     epoch: u32 = 0
     keys: Link<Object> = Link.none()
+}
+
+pub fn names_listed(vm: Vm, o: Gc<Object>) -> Gc<Object>? {
+    let known = vm.lists[o.cell.shape as usize % LISTS]
+    if known.shape == o.cell.shape { known.keys.get() } else { None }
+}
+
+pub fn names_noted(mut vm: Vm, o: Gc<Object>, names: Gc<Object>)
+    fails Thrown
+{
+    let place = o.cell.shape as usize % LISTS
+    if vm.lists[place].shape != o.cell.shape {
+        vm.lists[place] = Listed { shape: o.cell.shape, epoch: 0, keys: Link.none() }
+        return
+    }
+    vm.shape_find(vm.shape_of(o), vm.names.empty)?
+    let keys = vm.array_of(names.values())?.link()
+    vm.lists[place] = Listed { shape: o.cell.shape, epoch: 0, keys }
 }
 
 pub type Lists = [Listed; LISTS]
@@ -79,22 +97,29 @@ fn indexes_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
 fn names_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, symbols: bool) -> bool
     fails Thrown
 {
-    let s = vm.shape_of(o)
+    let entries = vm.shape_of(o).entries()
+    let is_global = o.kind() == GLOBAL
+    var at = out.extent().len
+    vm.elements_reserve(out, at as usize + entries.len, true)?
     var skipped = false
-    for e in s.entries() {
+    for e in entries {
         let key = Key { bits: e.key }
         if key.is_none() { continue }
         if key.is_symbol() != symbols {
             skipped = true
             continue
         }
-        if symbols && key.is_private() { continue }
-        if o.kind() == GLOBAL && e.attrs & ACCESSOR == 0 {
-            if Gc<Box>.at(o.slot(e.slot).get().bits).value == EMPTY { continue }
-        }
-        vm.array_push(out, key.value())?
+        if symbols && key.is_private() || is_global && is_unset(o, e) { continue }
+        out.element_put(at, key.value())
+        at += 1
     }
+    if at != 0 { out.extent().now().len = at }
+    barrier_cell(mut vm, out.cell())
     skipped
+}
+
+fn is_unset(o: Gc<Object>, e: PropEntry) -> bool {
+    e.attrs & ACCESSOR == 0 && Gc<Box>.at(o.slot(e.slot).get().bits).value == EMPTY
 }
 
 pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>

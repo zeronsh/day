@@ -12,6 +12,7 @@ use quick_math.{
 use quick_string.{CHAR, CODE, POINT, op_from_char_code, op_unit}
 use quick_array.{op_array_pop, op_array_push, op_is_array}
 use quick_loop.op_loop_start
+use quick_object.op_has_own
 use quick_regexp.op_regexp_call
 use step.Handler
 
@@ -83,6 +84,8 @@ pub const TYPED_LENGTH: u8 = 75
 pub const TYPED_BYTES: u8 = 76
 pub const TYPED_AT: u8 = 77
 pub const DATE_GET: u8 = 80
+pub const HAS_OWN_PROPERTY: u8 = 96
+pub const HAS_OWN: u8 = 97
 pub const EVAL: u8 = 100
 pub const REGEXP_FLAG: u8 = 104
 pub const REGEXP_FLAGS: u8 = 112
@@ -140,6 +143,8 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[REGEXP_EXEC as usize] = Handler { run: op_regexp_call<REGEXP_EXEC> }
     table[REGEXP_TEST as usize] = Handler { run: op_regexp_call<REGEXP_TEST> }
     table[STRING_MATCH as usize] = Handler { run: op_regexp_call<STRING_MATCH> }
+    table[HAS_OWN_PROPERTY as usize] = Handler { run: op_has_own<0> }
+    table[HAS_OWN as usize] = Handler { run: op_has_own<1> }
     table[DATE_VALUE as usize] = Handler { run: op_date_value }
     table[TYPED_AT as usize] = Handler { run: op_typed_at }
     for i in 0..10 {

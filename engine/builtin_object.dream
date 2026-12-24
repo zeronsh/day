@@ -2,7 +2,7 @@ use assign.assign_from
 use builder.Builder
 use calls.call
 use describe.{own_object, to_desc}
-use enumerate.{Part, parts_of}
+use enumerate.{Part, names_of, parts_of}
 use function.proto_for
 use integrity
 use iterate.{Iterate, iterate_close, iterate_next, iterate_open, not_iterable}
@@ -10,12 +10,13 @@ use key.Key
 use keys.{STRINGS, SYMBOLS, keys_shown, own_keys, prototype_of, put_prototype}
 use layout.{
     ARGUMENTS, Accessor, BOOLEAN, CALLABLE, DATE, ERROR, Gc, Link, NUMBER, OBJECT as ORDINARY,
-    Object, REGEXP, STRING_OBJECT, Thrown
+    Object, REGEXP, SLOW_ELEMENTS, STRING_OBJECT, Thrown
 }
 use native.{Member, arg, method, pair}
 use object.Desc
 use property.{get_index, get_known}
 use protos
+use quick.{HAS_OWN, HAS_OWN_PROPERTY}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE}
 use string.text_of_bytes
 use throw.type_error
@@ -36,7 +37,7 @@ pub const OBJECT_CTOR: [Member; 23] = [
     method("getOwnPropertySymbols", 1, own_symbols),
     method("getPrototypeOf", 1, get_prototype),
     method("groupBy", 2, group_by),
-    method("hasOwn", 2, has_own),
+    method("hasOwn", 2, has_own, HAS_OWN),
     method("is", 2, is_same),
     method("isExtensible", 1, is_extensible),
     method("isFrozen", 1, is_frozen),
@@ -49,7 +50,7 @@ pub const OBJECT_CTOR: [Member; 23] = [
 ]
 
 pub const OBJECT: [Member; 11] = [
-    method("hasOwnProperty", 1, has_own_property),
+    method("hasOwnProperty", 1, has_own_property, HAS_OWN_PROPERTY),
     method("isPrototypeOf", 1, is_prototype_of),
     method("propertyIsEnumerable", 1, property_is_enumerable),
     method("toLocaleString", 0, to_locale_string),
@@ -177,7 +178,8 @@ fn parts(mut vm: Vm, args: [Value], part: Part) -> Value
 fn keys(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    parts(mut vm, args, Name)?
+    let o = vm.to_object(arg(args, 0))?
+    names_of(mut vm, o)?
 }
 
 fn values(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -259,14 +261,25 @@ fn closing<T>(mut vm: Vm, it: Iterate, r: Result<T, Thrown>) -> T
     }
 }
 
+@inline
+fn known_pair(entry: Value) -> (Value, Value)? {
+    let o = entry.array()?
+    if o.has(SLOW_ELEMENTS) || o.extent().len < 2 { return None }
+    let (name, v) = (o.element_get(0), o.element_get(1))
+    if name == EMPTY || v == EMPTY { None } else { Some((name, v)) }
+}
+
 fn entry_add(mut vm: Vm, out: Gc<Object>, entry: Value)
     fails Thrown
 {
     if !entry.is_object() {
         fail type_error(mut vm, "Iterator value %v is not an entry object", entry)
     }
-    let name = get_index(mut vm, entry, 0)?
-    let v = get_index(mut vm, entry, 1)?
+    let (name, v) = if known_pair(entry) is Some(known) {
+        known
+    } else {
+        (get_index(mut vm, entry, 0)?, get_index(mut vm, entry, 1)?)
+    }
     let key = vm.to_key(name)?
     vm.create_data(out, key, v)?
 }

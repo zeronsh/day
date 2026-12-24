@@ -1,11 +1,15 @@
+use create.array_from
+use describe
 use describe.own_read
 use elements.DENSE_MOST
+use frame.Regs
 use gc.barrier_cell
 use iterate.pair_quick
 use key.Key
-use keys.{STRINGS, own_keys}
+use keys.{STRINGS, names_listed, names_noted, own_keys}
 use layout.{ARRAY, EXOTIC, Gc, OBJECT, Object, PropEntry, SLOW_ELEMENTS, Thrown}
 use shape.{ACCESSOR, ENUMERABLE}
+use string.text_of_int
 use value.{EMPTY, Value}
 use vm.Vm
 
@@ -47,6 +51,21 @@ fn is_named(e: PropEntry) -> bool {
     e.attrs & ENUMERABLE != 0 && e.key != 0 && !(Key { bits: e.key }).is_symbol()
 }
 
+fn plain_pairs(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
+    fails Thrown
+{
+    for i in 0..o.extent().len {
+        let v = o.element_get(i)
+        if v == EMPTY { continue }
+        let key = vm.key_value(Key.of_index(i))?
+        part_push(mut vm, out, key, v, Both)?
+    }
+    for e in vm.shape_of(o).entries() {
+        if !is_named(e) { continue }
+        part_push(mut vm, out, Value { bits: e.key }, o.slot(e.slot).get(), Both)?
+    }
+}
+
 fn plain_parts(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
     fails Thrown
 {
@@ -55,19 +74,15 @@ fn plain_parts(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
     let room = n as usize + entries.len
     let out = vm.array_new(0, min(room, DENSE_MOST) as u32)?
     vm.elements_reserve(out, room, true)?
+    if part == Both {
+        plain_pairs(mut vm, o, out)?
+        return out
+    }
     for i in 0..n {
         let v = o.element_get(i)
         if v == EMPTY { continue }
-        let key = if part == Content { EMPTY } else { vm.key_value(Key.of_index(i))? }
-        part_push(mut vm, out, key, v, part)?
-    }
-    if part == Both {
-        for e in entries {
-            if is_named(e) {
-                part_push(mut vm, out, Value { bits: e.key }, o.slot(e.slot).get(), part)?
-            }
-        }
-        return out
+        let x = if part == Content { v } else { text_of_int(mut vm, i as i64)?.value() }
+        vm.array_push(out, x)?
     }
     var at = out.extent().len
     for e in entries {
@@ -78,6 +93,18 @@ fn plain_parts(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
     if at > 0 { out.extent().now().len = at }
     barrier_cell(mut vm, out.cell())
     out
+}
+
+pub fn names_of(mut vm: Vm, o: Gc<Object>) -> Value
+    fails Thrown
+{
+    if !o.is_bare() { return parts_of(mut vm, o, Name)?.value() }
+    if names_listed(vm, o) is Some(list) {
+        return array_from(mut vm, Regs { at: list.element(0).at }, list.extent().len as u64)?
+    }
+    let out = parts_of(mut vm, o, Name)?
+    names_noted(mut vm, o, out)?
+    out.value()
 }
 
 pub fn parts_of(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
