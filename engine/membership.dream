@@ -1,6 +1,7 @@
 use builtin_function.{instance_of, ordinary_has_instance}
 use dictionary.{dictionary_place, is_dictionary}
 use calls.op_unwind
+use exotic.proxy_has
 use frame.{Pc, Regs, Slot}
 use iterate.is_quick
 use key.Key
@@ -121,6 +122,7 @@ fn is_in(mut vm: Vm, x: Value, v: Value) -> Value
         fail type_error(mut vm, "Cannot use 'in' operator to search for '%' in %v", x, v)
     }
     let key = vm.to_key(x)?
+    if o.kind() == PROXY { return Value.bool(proxy_has(mut vm, o, key)?) }
     if !key.is_index() && is_dictionary(vm, o) {
         match dictionary_place(vm, o, key) {
             Unknown => {}
