@@ -1,0 +1,366 @@
+use json_text.{
+    Body, JsonError, Letter, Number, escape, number, plain_end, skip, string_scan, unescape, word
+}
+use json_text.JsonError.{Control, End, Escape, Token}
+use json_text.Number.{Real, Whole}
+
+struct Dice { state: u64 }
+
+impl Dice {
+    fn next(mut self, n: usize) -> usize
+        requires n > 0
+        ensures result < n
+    {
+        self.state = self.state *% 6364136223846793005 +% 1442695040888963407
+        (self.state >> 33) as usize % n
+    }
+}
+
+fn plain_string(text: [u16], from: usize) -> Vec<u16>
+    fails JsonError
+    needs Alloc
+{
+    var units: Vec<u16> = []
+    var i = from
+    loop {
+        if i >= text.len { fail End }
+        let c = text[i]
+        i += 1
+        if c == 34 { units.push(i as u16); return units }
+        if c < 32 { fail Control(i - 1) }
+        if c != 92 { units.push(c); continue }
+        if i >= text.len { fail End }
+        let kind = text[i]
+        i += 1
+        if kind == 117 {
+            var value = 0usize
+            for _ in 0..4 {
+                if i >= text.len { fail End }
+                let place = b"0123456789abcdefABCDEF".iter().position(|d| d as u16 == text[i])
+                let digit = place else { fail Escape(i) }
+                value = value * 16 + (if digit > 15 { digit - 6 } else { digit })
+                i += 1
+            }
+            units.push(value as u16)
+            continue
+        }
+        let place = b"\"\\/bfnrt".iter().position(|d| d as u16 == kind) else { fail Escape(i - 1) }
+        units.push([34u16, 92, 47, 8, 12, 10, 13, 9][place])
+    }
+}
+
+fn text_for(mut dice: Dice, wide: bool) -> Vec<u16>
+    needs Alloc
+{
+    var text: Vec<u16> = []
+    let pieces: [[u8]; 14] = [
+        b"\\n",
+        b"\\u00e9",
+        b"\\u20AC",
+        b"\\\"",
+        b"\\\\",
+        b"\\/",
+        b"\\t",
+        b"\\u12",
+        b"\\x",
+        b"\\",
+        b"\\ud83d\\ude00",
+        b"\n",
+        b"\\uD8g0",
+        b"\\b\\f\\r"
+    ]
+    let calm = [1usize, 4, 20, 90][dice.next(4)]
+    let sound = dice.next(4) != 0
+    for _ in 0..dice.next(120) {
+        if dice.next(calm + 1) != 0 {
+            text.push(
+                if wide && dice.next(9) == 0 {
+                    0xd700 + dice.next(0x900)
+                } else {
+                    97 + dice.next(26)
+                } as u16
+            )
+        } else {
+            let k = dice.next(14)
+            if sound && k >= 7 && k <= 12 && k != 10 { continue }
+            for c in pieces[k] { text.push(c as u16) }
+        }
+    }
+    if dice.next(8) != 0 { text.push(34) }
+    for _ in 0..dice.next(50) { text.push(b"a\"\\ "[dice.next(4)] as u16) }
+    text
+}
+
+fn check_string<T: Letter>(text: [T], wide: [u16], from: usize)
+    needs Alloc
+{
+    if from > text.len { panic("too far") }
+    let found = try string_scan(text, from)
+    match try plain_string(wide, from) {
+        Err(e) => expect found == Err(e)
+        Ok(units) => {
+            let body = found else { panic("refused") }
+            let n = units.len - 1
+            expect body.units == n && body.end as u16 == units[n] - 1
+            var room: Vec<u16> = [7; n + 3]
+            expect unescape(text[from..body.end], mut room[..n]) == n
+            expect room[..n] == units[..n] && room[n..] == [7, 7, 7]
+            if !body.wide && T.of(0xffff).code() == 255 {
+                for x in units[..n] { expect x < 256 }
+                var narrow: Vec<u8> = [7; n + 3]
+                expect unescape(text[from..body.end], mut narrow[..n]) == n
+                for i in 0..n { expect narrow[i] as u16 == units[i] }
+                expect narrow[n..] == [7, 7, 7]
+            }
+            expect body.wide == (body.end - from != n && escapes_wide(wide[from..body.end]))
+        }
+    }
+}
+
+fn escapes_wide(text: [u16]) -> bool {
+    var i = 0usize
+    while i < text.len {
+        if text[i] != 92 { i += 1; continue }
+        if text[i + 1] == 117 && (text[i + 2] != 48 || text[i + 3] != 48) { return true }
+        i += 2
+    }
+    false
+}
+
+test "strings are read as by the plain reader" {
+    var dice = Dice { state: 3 }
+    for round in 0..40000usize {
+        let text = text_for(mut dice, round % 2 == 1)
+        let from = dice.next(text.len + 1)
+        check_string<u16>(text, text, from)
+        if round % 2 == 0 {
+            var bytes: Vec<u8> = []
+            for c in text { bytes.push(c as u8) }
+            check_string<u8>(bytes, text, from)
+        }
+    }
+}
+
+fn plain_escape(text: [u16]) -> Vec<u16>
+    needs Alloc
+{
+    var out: Vec<u16> = []
+    for i in 0..text.len {
+        let c = text[i]
+        let lead = c / 1024 == 54 && i + 1 < text.len && text[i + 1] / 1024 == 55
+        let trail = c / 1024 == 55 && i > 0 && text[i - 1] / 1024 == 54
+        let place = [34u16, 92, 8, 12, 10, 13, 9].iter().position(|d| d == c)
+        if place is Some(k) {
+            out.push(92)
+            out.push(b"\"\\bfnrt"[k] as u16)
+        } else if c < 32 || c / 2048 == 27 && !lead && !trail {
+            out.push(92)
+            out.push(117)
+            for k in 0..4u32 {
+                out.push(b"0123456789abcdef"[(c >> (12 - 4 * k)) as usize % 16] as u16)
+            }
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+fn check_escape<S: Letter, D: Letter>(text: [S], wanted: [u16], mut dice: Dice)
+    needs Alloc
+{
+    var out: Vec<D> = [D.of(1); wanted.len + 9]
+    let step = if dice.next(2) == 0 { wanted.len + 6 } else { 6 + dice.next(60) }
+    var (i, k) = (0usize, 0usize)
+    while i < text.len {
+        let top = min(k + step, wanted.len + 6)
+        let (read, written) = escape(text[i..], mut out[k..top])
+        expect read > 0
+        i += read
+        k += written
+    }
+    expect k == wanted.len
+    for j in 0..k { expect out[j].code() == wanted[j] as u32 }
+    for j in k + 6..out.len { expect out[j].code() == 1 }
+}
+
+test "strings are written as by the plain writer" {
+    var dice = Dice { state: 9 }
+    for round in 0..40000usize {
+        let (calm, wide) = ([1usize, 3, 12, 80][dice.next(4)], round % 2 == 1)
+        var text: Vec<u16> = []
+        for _ in 0..dice.next(100) {
+            text.push(
+                if dice.next(calm + 1) != 0 {
+                    93 + dice.next(120)
+                } else if wide {
+                    0xd7ff + dice.next(0x802)
+                } else {
+                    dice.next(93)
+                } as u16
+            )
+        }
+        let wanted = plain_escape(text)
+        check_escape<u16, u16>(text, wanted, mut dice)
+        if !wide {
+            var bytes: Vec<u8> = []
+            for c in text { bytes.push(c as u8) }
+            check_escape<u8, u8>(bytes, wanted, mut dice)
+            check_escape<u8, u16>(bytes, wanted, mut dice)
+            check_escape<u16, u8>(text, wanted, mut dice)
+        }
+    }
+}
+
+test "what is escaped comes back"(text: [u16]) {
+    var out: Vec<u16> = [0; text.len * 6 + 7]
+    let (read, written) = escape(text, mut out)
+    expect read == text.len
+    out[written] = 34
+    let body = (try string_scan<u16>(out, 0)) else { panic("refused") }
+    expect body.end == written && body.units == text.len
+    var back: Vec<u16> = [0; text.len]
+    expect unescape<u16, u16>(out[..written], mut back) == text.len && back == text
+}
+
+test "white space" {
+    var dice = Dice { state: 4 }
+    for _ in 0..40000usize {
+        var text: Vec<u8> = []
+        let calm = [1usize, 5, 60][dice.next(3)]
+        for _ in 0..dice.next(90) {
+            text.push(if dice.next(calm + 1) == 0 {
+                dice.next(256) as u8
+            } else {
+                b" \n\r\t"[dice.next(4)]
+            })
+        }
+        let from = dice.next(text.len + 1)
+        var i = from
+        while i < text.len && (text[i] == 32 || text[i] == 10 || text[i] == 13 || text[i] == 9) {
+            i += 1
+        }
+        var wide: Vec<u16> = []
+        for c in text { wide.push(c as u16) }
+        expect skip<u8>(text, from) == i && skip<u16>(wide, from) == i
+        if from < text.len {
+            wide[from] += 0x2000
+            expect skip<u16>(wide, from) == from
+            expect plain_end<u16>(wide, from) > from
+        }
+    }
+}
+
+fn same(a: Number, b: Number) -> bool {
+    match (a, b) {
+        (Whole(x), Whole(y)) => x == y
+        (Real(x), Real(y)) => x.to_bits() == y.to_bits()
+        _ => false
+    }
+}
+
+fn check_number(text: str, wanted: Result<(Number, usize), JsonError>)
+    needs Alloc
+{
+    let spaces = "                    "
+    for tail in ["", ",", "]", spaces] {
+        let whole = "{text}{tail}"
+        var wide: Vec<u16> = []
+        for c in whole.bytes() { wide.push(c as u16) }
+        if whole.bytes().len == 0 || wide.len == 0 { panic("empty") }
+        for found in [try number<u8>(whole.bytes(), 0), try number<u16>(wide, 0)] {
+            match (found, wanted) {
+                (Ok((a, i)), Ok((b, k))) => expect same(a, b) && i == k
+                (Err(End), Err(End)) => expect tail.len == 0
+                (Err(e), Err(End)) => expect tail.len > 0 && e == Token(text.len)
+                (Err(a), Err(b)) => expect a == b
+                _ => panic("{whole}: {found:?}")
+            }
+        }
+    }
+}
+
+test "numbers" {
+    let good = [
+        ("0", Whole(0), 1),
+        ("7", Whole(7), 1),
+        ("-12", Whole(-12), 3),
+        ("999999999", Whole(999999999), 9),
+        ("-999999999", Whole(-999999999), 10),
+        ("1234567890", Real(1234567890.0), 10),
+        ("-0", Real(-0.0), 2),
+        ("01", Whole(0), 1),
+        ("-01", Real(-0.0), 2),
+        ("0.5", Real(0.5), 3),
+        ("-0.25", Real(-0.25), 5),
+        ("1.25", Real(1.25), 4),
+        ("1e3", Real(1000.0), 3),
+        ("1E+3", Real(1000.0), 4),
+        ("25e-1", Real(2.5), 5),
+        ("0e5", Real(0.0), 3),
+        ("-0e5", Real(-0.0), 4),
+        ("0.000001", Real(1e-6), 8),
+        ("1.5.", Real(1.5), 3),
+        ("123456789012345678901234567890", Real(1.2345678901234568e29), 30),
+        ("1e400", Real(f64.INFINITY), 5),
+        ("9007199254740993", Real(9007199254740992.0), 16),
+        ("5e-324", Real(5e-324), 6),
+        ("0.1000000000000000055511151231257827", Real(0.1), 36),
+        ("12-", Whole(12), 2),
+        ("1.0", Real(1.0), 3),
+        ("179.76931348623157e306", Real(1.7976931348623157e308), 22),
+        ("1.2e3e4", Real(1200.0), 5)
+    ]
+    for (text, value, end) in good { check_number(text, Ok((value, end))) }
+    for text in [
+        "-",
+        "1.",
+        "0.",
+        "1e",
+        "1e+",
+        "-1.5E-",
+        "12345678901.",
+        "0e",
+        "1.2345678901234567e"
+    ] {
+        check_number(text, Err(End))
+    }
+    for (text, i) in [
+        ("-a", 1),
+        ("+1", 0),
+        (".5", 0),
+        ("1.e5", 2),
+        ("1.x", 2),
+        ("1ex", 2),
+        ("1e-x", 3),
+        ("--1", 1),
+        ("1.5e.", 4),
+        ("-.5", 1),
+        ("Infinity", 0),
+        ("-Infinity", 1),
+        ("0.e1", 2),
+        ("1234567890123.e1", 14)
+    ] {
+        check_number(text, Err(Token(i)))
+    }
+}
+
+test "words" {
+    for wanted in ["true", "false", "null"] {
+        for tail in ["", ",", "         "] {
+            let whole = "{wanted}{tail}"
+            for k in 0..wanted.len {
+                expect (try word<u8>(whole.bytes()[..k + 1], 0, wanted.bytes())) ==
+                    (if k + 1 == wanted.len { Ok(wanted.len) } else { Err(End) })
+                var bad: Vec<u8> = whole.bytes().to_vec()
+                if k == 0 { continue }
+                bad[k] = b'_'
+                expect (try word<u8>(bad, 0, wanted.bytes())) == Err(Token(k))
+            }
+            var wide: Vec<u16> = []
+            for c in whole.bytes() { wide.push(c as u16) }
+            expect (try word<u16>(wide, 0, wanted.bytes())) == Ok(wanted.len)
+            expect (try word<u8>(whole.bytes(), 0, wanted.bytes())) == Ok(wanted.len)
+        }
+    }
+}
