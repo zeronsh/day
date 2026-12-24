@@ -58,19 +58,15 @@ impl Regs {
         to.put(2, c)
         to.put(3, d)
     }
-    @noinline
-    fn copy_far(self, to: Regs, n: u64) {
-        var j = 8u64
-        while j < n {
-            self.copy_four(to, j)
-            j +%= 4
-        }
-    }
     @inline
     pub fn copy_to(self, to: Regs, n: u64) {
         self.copy_four(to, 0)
         if n > 4 { self.copy_four(to, 4) }
-        if unlikely(n > 8) { self.copy_far(to, n) }
+        var j = 8u64
+        while unlikely(j < n) {
+            self.copy_four(to, j)
+            j +%= 4
+        }
     }
     @inline
     pub fn of(values: [Value]) -> Regs { Regs { at: place(values) } }
