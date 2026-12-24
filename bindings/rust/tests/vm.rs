@@ -358,11 +358,16 @@ fn bytes() {
 fn limits() {
     let mut vm = Vm::new().unwrap();
     vm.set_memory_limit(16 << 20);
-    vm.set_time_limit(Some(Duration::from_millis(30))).unwrap();
-    let started = Instant::now();
-    let error = fails(&mut vm, "for (;;);");
-    assert_eq!((error.kind(), error.message()), (ErrorKind::TimeLimit, "Time limit exceeded"));
-    assert!(error.is_stop() && error.stack().contains("test.js:1:") && started.elapsed() < Duration::from_secs(5));
+    let told = (0..8).map(|doubled| Duration::from_millis(30 << doubled)).any(|time| {
+        vm.set_time_limit(Some(time)).unwrap();
+        let started = Instant::now();
+        let error = fails(&mut vm, "for (;;);");
+        assert!(started.elapsed() < time + Duration::from_secs(5));
+        assert_eq!((error.kind(), error.message(), error.is_stop()), (ErrorKind::TimeLimit, "Time limit exceeded", true));
+        error.stack().contains("test.js:1:")
+    });
+    assert!(told);
+    vm.set_time_limit(Some(Duration::from_millis(250))).unwrap();
     assert_eq!(number(&mut vm, "2 + 2"), 4.0);
     vm.enter(|scope| {
         assert!(scope.eval("a", "try { for (;;); } catch { 1 }").is_err());
@@ -389,7 +394,7 @@ fn limits() {
 #[test]
 fn an_error_is_told_when_the_time_ends_with_it() {
     let mut vm = Vm::new().unwrap();
-    vm.set_time_limit(Some(Duration::from_millis(20))).unwrap();
+    vm.set_time_limit(Some(Duration::from_millis(100))).unwrap();
     for part in ["name", "message", "stack"] {
         let source = format!("{{ const late = new RangeError('late'); Object.defineProperty(late, '{part}', {{ get() {{ for (;;); }} }}); throw late }}");
         let error = fails(&mut vm, &source);

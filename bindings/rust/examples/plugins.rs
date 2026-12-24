@@ -23,7 +23,7 @@ struct Manifest {
 
 impl Default for Manifest {
     fn default() -> Manifest {
-        Manifest { name: "", source: "", permissions: &[], memory: 16 << 20, time: Duration::from_millis(50) }
+        Manifest { name: "", source: "", permissions: &[], memory: 16 << 20, time: Duration::from_millis(250) }
     }
 }
 
