@@ -1,10 +1,10 @@
 use bigint_limbs.{
     BitOp, Signed, Stopped, big_add, big_bitwise, big_cmp, big_cmp_f64, big_digits, big_div_mod,
-    big_from_f64, big_from_f64_size, big_mul, big_not, big_shift_right, big_to_f64, big_to_u64,
-    big_wrap, digit_value, divide_one, divide_scratch, limbs_bit_length, limbs_cmp,
-    limbs_digits_bound, limbs_exp, limbs_exp_size, limbs_from_digits, limbs_from_digits_size,
-    limbs_shl, limbs_shl_size, limbs_text_powers, limbs_text_scratch, limbs_to_digits, limbs_trim,
-    multiply_scratch
+    big_from_f64, big_from_f64_size, big_mul, big_not, big_shift_right, big_square, big_to_f64,
+    big_to_u64, big_wrap, digit_value, divide_one, divide_scratch, limbs_bit_length, limbs_cmp,
+    limbs_digits_bound, limbs_from_digits, limbs_from_digits_size, limbs_shl, limbs_shl_size,
+    limbs_text_powers, limbs_text_scratch, limbs_to_digits, limbs_trim, multiply_scratch,
+    square_scratch
 }
 use chars.Chars.{Narrow, Wide}
 use convert.Hint.Number
@@ -242,18 +242,27 @@ fn product(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
     let n = x.limbs.len + y.limbs.len
     if n > most_bits(vm) / 64 + 1 { fail too_large(mut vm) }
     let r = blank(mut vm, n)?
-    let need = multiply_scratch(max(x.limbs.len, y.limbs.len), min(x.limbs.len, y.limbs.len))
+    let is_square = a == b && n == 2 * x.limbs.len
+    let need = if is_square {
+        square_scratch(x.limbs.len)
+    } else {
+        multiply_scratch(max(x.limbs.len, y.limbs.len), min(x.limbs.len, y.limbs.len))
+    }
     if need > PLACE / 8 { fail too_large(mut vm) }
     let t = if need == 0 { Mark.none() } else { work_open(mut vm)? }
-    let done = try big_mul(
-        mut r.space(n),
-        x.limbs,
-        x.minus,
-        y.limbs,
-        y.minus,
-        mut t.words(0, need),
-        vm.halt()
-    )
+    let done = if is_square {
+        try big_square(mut r.space(n), x.limbs, mut t.words(0, need), vm.halt())
+    } else {
+        try big_mul(
+            mut r.space(n),
+            x.limbs,
+            x.minus,
+            y.limbs,
+            y.minus,
+            mut t.words(0, need),
+            vm.halt()
+        )
+    }
     if need != 0 { work_close(mut vm, n) }
     let Ok(s) = done else { fail halted(mut vm) }
     checked(mut vm, r, s)?
@@ -300,7 +309,7 @@ fn quotient_by_one(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, rest: bool) -> Valu
 }
 
 @noinline
-fn power(mut vm: Vm, t: Mark, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
+fn power(mut vm: Vm, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
     fails Thrown
 {
     let (x, y) = (a.parts(), e.parts())
@@ -318,14 +327,31 @@ fn power(mut vm: Vm, t: Mark, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
         return raised(mut vm, [1], minus, least)?
     }
     if least >= most { fail too_large(mut vm) }
-    let Some(n) = limbs_exp_size(x.limbs, e, 2 * MOST_BITS as u64) else { fail too_large(mut vm) }
-    let n = min(n, most / 64 + 2)
-    if n < x.limbs.len { fail too_large(mut vm) }
-    if 6 * n > PLACE / 8 { fail too_large(mut vm) }
-    let done = try limbs_exp(mut t.words(0, n), x.limbs, e, mut t.words(n, 5 * n), vm.halt())
-    let Ok(made) = done else { fail halted(mut vm) }
-    let Some(len) = made else { fail too_large(mut vm) }
-    limbs_kept(mut vm, t.words(0, n), Signed { len, negative: minus })?
+    var made = a
+    var i = 63 - e.leading_zeros()
+    if last == 0 {
+        let one = x.limbs[0]
+        var low = one
+        while i > 0
+            decreases i
+        {
+            let (twice, over) = low.mul_full(low)
+            let odd = e >> (i -% 1 & 63) & 1 == 1
+            let (next, more) = twice.mul_full(if odd { one } else { 1 })
+            if over | more != 0 { break }
+            low = next
+            i -= 1
+        }
+        made = big(bigint_small(mut vm, low, x.minus && e >> (i & 63) & 1 == 1)?)
+    }
+    while i > 0
+        decreases i
+    {
+        i -= 1
+        made = big(product(mut vm, made, made)?)
+        if e >> (i & 63) & 1 == 1 { made = big(product(mut vm, made, a)?) }
+    }
+    made.value()
 }
 
 fn raised(mut vm: Vm, x: [u64], minus: bool, count: usize) -> Value
@@ -388,22 +414,12 @@ pub fn bigint_binary(mut vm: Vm, op: usize, left: Value, right: Value) -> Value
     if op == MUL { return product(mut vm, a, b)? }
     if op == SHL || op == SHR { return shifted(mut vm, a, b, op == SHL)? }
     if op == AND || op == OR || op == XOR { return bits_joined(mut vm, op, a, b)? }
-    if op != EXP {
-        if b.n <= 1 {
-            return quotient_by_one(mut vm, a, b, op == MOD)?
-        }
-        if a.n < b.n { return if op == MOD { left } else { bigint_small(mut vm, 0, false)? } }
-    }
+    if op == EXP { return power(mut vm, a, b)? }
+    if b.n <= 1 { return quotient_by_one(mut vm, a, b, op == MOD)? }
+    if a.n < b.n { return if op == MOD { left } else { bigint_small(mut vm, 0, false)? } }
     let t = work_open(mut vm)?
-    let done = if op == EXP {
-        try power(mut vm, t, a, b)
-    } else {
-        try quotient(mut vm, t, a, b, op == MOD)
-    }
-    work_close(
-        mut vm,
-        a.n as usize + b.n as usize + if done is Ok(v) { big(v).n as usize } else { WIDE }
-    )
+    let done = try quotient(mut vm, t, a, b, op == MOD)
+    work_close(mut vm, a.n as usize)
     done?
 }
 

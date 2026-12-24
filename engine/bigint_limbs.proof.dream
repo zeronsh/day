@@ -225,15 +225,6 @@ ghost fn same_segment(a: [u64], b: [u64], i: usize, j: usize)
     assert value(a[..j][i..]) * power(i) == value(b[..j][i..]) * power(i)
 }
 
-ghost fn scale_step(r: [u64], first: [u64], f: u64, i: usize)
-    requires i < r.len && r.len == first.len && r[i..] == first[i..]
-    ensures value(first[..i + 1]) * f == value(first[..i]) * f + r[i] * f * power(i)
-{
-    assert r[i] == r[i..][0] && first[i] == first[i..][0]
-    assert value(first[..i + 1]) == value(first[..i]) + first[i] * power(i) by longer(first, i)
-    assert first[i] * f * power(i) == r[i] * f * power(i)
-}
-
 ghost fn below(a: [u64], f: u64)
     ensures value(a) * f + f <= power(a.len) * f
 {
@@ -1017,34 +1008,6 @@ ghost fn grouped(w: [u64], x: [u64], y: [u64], b: [u64], p: [u64], i: usize)
     assert value(p) * power(i) == value(y) * value(b) * power(i)
 }
 
-ghost fn multiple_grows(k: usize, m: usize)
-    requires m > 0
-    ensures (k + 1) * m == k * m + m
-{}
-
-ghost fn rest_of(n: usize, k: usize, m: usize)
-    requires m > 0 && k * m <= n && n < k * m + m
-    ensures n % m == n - k * m
-{
-    let q = n / m
-    assert n == q * m + n % m
-    if q < k { assert q * m + m <= k * m by multiples(q, k, m) }
-    if q > k { assert k * m + m <= q * m by multiples(k, q, m) }
-    assert q == k
-}
-
-ghost fn multiples(q: usize, k: usize, m: usize)
-    requires q < k
-    ensures q * m + m <= k * m
-{}
-
-ghost fn turned(p: [u64], b: [u64], x: [u64], y: [u64])
-    requires value(p) == value(b) * value(x) && x == y
-    ensures value(p) == value(y) * value(b)
-{
-    assert value(x) == value(y) by same_value(x, y)
-}
-
 ghost fn whole_product(r: [u64], a: [u64], b: [u64], w: usize, n: usize)
     requires w == r.len && n == a.len && value(r[..w]) == value(a[..n]) * value(b)
     ensures value(r) == value(a) * value(b)
@@ -1693,21 +1656,6 @@ ghost fn one_up(h: u64, d: u64)
     ensures (h + 1) * d == h * d + d
 {}
 
-ghost fn two_up(h: u64, d: u64)
-    ensures (h + 2) * d == h * d + 2 * d
-{}
-
-ghost fn in_word(h: u64, d: u64, high: u64, low: u64, by: u64)
-    requires high < d && h * d + by * d <= high * (HALF * HALF) + low
-    ensures h + by < HALF * HALF
-{
-    if h + by >= HALF * HALF {
-        assert (h + by - HALF * HALF) * d >= 0
-        assert (h + by - HALF * HALF) * d == h * d + by * d - HALF * HALF * d
-        assert high * (HALF * HALF) + low < HALF * HALF * d
-    }
-}
-
 ghost fn nearest_kept(
     high: u64,
     low: u64,
@@ -2026,36 +1974,6 @@ ghost fn single(a: [u64])
 {
     assert value(a) == value(a[..0]) + a[0] * power(0) by unfolded(a, 0)
     assert power(0) == 1
-}
-
-ghost fn squared_single(r: [u64], was: [u64], m: usize)
-    requires was.len == 1 && r.len >= 2 && m == (if r[1] != 0 { 2 } else { 1 })
-    requires r[0] + r[1] * (HALF * HALF) == was[0] * was[0]
-    ensures value(r[..m]) == value(was) * value(was)
-{
-    assert value(was) == was[0] by single(was)
-    assert value(r[..1]) == r[0] by single(r[..1])
-    assert value(r[..2]) == value(r[..1]) + r[1] * power(1) by longer(r, 1)
-    assert power(1) == HALF * HALF * power(0)
-    assert power(0) == 1
-}
-
-ghost fn times_single(r: [u64], t: [u64], was: [u64], a: [u64], high: u64, m: usize)
-    requires a.len == 1 && was.len == t.len && t.len < r.len && r[..t.len] == t && r[t.len] == high
-    requires m == (if high != 0 { t.len + 1 } else { t.len })
-    requires value(t) + high * power(t.len) == value(was) * a[0]
-    ensures value(r[..m]) == value(was) * value(a)
-{
-    let n = t.len
-    assert value(a) == a[0] by single(a)
-    assert value(was) * a[0] == value(was) * value(a) by times_value(a, a[0], was)
-    assert value(r[..n]) == value(t) by same_value(r[..n], t)
-    if high == 0 {
-        assert high * power(n) == 0 by scaled(high, 0, power(n))
-    } else {
-        assert value(r[..n + 1]) == value(r[..n]) + r[n] * power(n) by longer(r, n)
-        assert r[n] * power(n) == high * power(n) by scaled(r[n], high, power(n))
-    }
 }
 
 ghost fn parted(x: u64, y: u64, n: usize)
@@ -2516,13 +2434,6 @@ ghost fn ordered_by(a: [u64], b: [u64], f: u64)
     ensures value(a) * f <= value(b) * f
 {}
 
-ghost fn below_divisor(l: u64, h: u64, q: u64, d: u64)
-    requires l + HALF * HALF * h == q * d && d > 0
-    ensures h < d
-{
-    assert q * d < HALF * HALF * d
-}
-
 ghost fn whole(a: [u64], negative: bool) -> u64 {
     if negative { 0 - value(a) } else { value(a) }
 }
@@ -2573,46 +2484,6 @@ ghost fn same_whole(a: [u64], minus: bool, b: [u64], other: bool, d: [u64], thir
     requires whole(a, minus) == whole(b, other)
     ensures whole(a, minus) * whole(d, third) == whole(b, other) * whole(d, third)
 {}
-
-pub ghost fn to_the(a: [u64], e: u64) -> u64
-    ensures result >= 0
-{
-    if e <= 0 { 1 } else { value(a) * to_the(a, e - 1) }
-}
-
-ghost fn first_power(a: [u64])
-    ensures to_the(a, 1) == value(a)
-{
-    assert to_the(a, 1) == value(a) * to_the(a, 0)
-    assert to_the(a, 0) == 1
-}
-
-ghost fn powers_join(a: [u64], i: u64, k: u64)
-    requires i + k < 1 << 63
-    ensures to_the(a, i + k) == to_the(a, i) * to_the(a, k)
-{
-    if k > 0 {
-        assert to_the(a, i + (k - 1)) == to_the(a, i) * to_the(a, k - 1) by powers_join(a, i, k - 1)
-        assert to_the(a, i + k) == value(a) * to_the(a, i + (k - 1))
-        assert to_the(a, k) == value(a) * to_the(a, k - 1)
-    } else {
-        assert to_the(a, 0) == 1
-    }
-}
-
-ghost fn doubled_power(a: [u64], k: u64, x: [u64], r: [u64])
-    requires k < 1 << 62 && value(x) == to_the(a, k) && value(r) == value(x) * value(x)
-    ensures value(r) == to_the(a, 2 * k)
-{
-    assert to_the(a, k + k) == to_the(a, k) * to_the(a, k) by powers_join(a, k, k)
-}
-
-ghost fn next_power(a: [u64], k: u64, x: [u64], r: [u64])
-    requires k < 1 << 63 && value(x) == to_the(a, k) && value(r) == value(x) * value(a)
-    ensures value(r) == to_the(a, k + 1)
-{
-    assert to_the(a, k + 1) == value(a) * to_the(a, k)
-}
 
 pub ghost fn places(radix: u64, n: usize) -> u64 {
     if n == 0 { 1 } else { places(radix, n - 1) * radix }
@@ -2927,13 +2798,6 @@ ghost fn at_no_place(x: u64, radix: u64, n: usize)
     assert places(radix, n) == 1
 }
 
-ghost fn whole_places(a: [u64], radix: u64, n: usize)
-    requires n == 0
-    ensures value(a) * places(radix, n) == value(a)
-{
-    assert places(radix, n) == 1
-}
-
 ghost fn read_one(s: [u8], radix: u64)
     requires s.len == 1
     ensures reading(s, radix) == digit_value(s[0])
@@ -3165,20 +3029,6 @@ ghost fn nineteen_split(s: [u8], x: u64, q: u64, d: u64)
     assert reading(o[..1], 10) == digit_value(o[..1][0]) by read_one(o[..1], 10)
     assert reading(o, 10) == d * TEN_9 + (q - d * TEN_9) by nine_ahead(o, 1, d, q - d * TEN_9)
     assert reading(s, 10) == q * TEN_9 + (x - q * TEN_9) by nine_ahead(s, 10, q, x - q * TEN_9)
-}
-
-ghost fn pair_ahead(s: [u8], b: [u8], rest: u64, q: u64, d: u64)
-    requires s.len > 1 && s[2..] == b && rest == q * 100 + d && d < 100
-    requires digit_value(s[0]) == d / 10 && digit_value(s[1]) == d % 10
-    ensures reading(s, 10) + q * places(10, s.len) == reading(b, 10) + rest * places(10, s.len - 2)
-{
-    let t = s[1..]
-    let m = q * 10 + d / 10
-    assert t[1..] == b && t[0] == s[1]
-    assert reading(t, 10) + m * places(10, t.len) ==
-        reading(b, 10) + rest * places(10, t.len - 1) by digit_ahead(t, b, rest, m, d % 10, 10)
-    assert reading(s, 10) + q * places(10, s.len) ==
-        reading(t, 10) + m * places(10, s.len - 1) by digit_ahead(s, t, m, q, d / 10, 10)
 }
 
 ghost fn two_digits_down(
@@ -3529,5 +3379,23 @@ ghost fn not_last(x: u64, w: u64, l: u64, h: u64, m: u64, b: bool, up: bool)
         assert x * w == HALF * HALF * w - w
         assert m + HALF * HALF * (h + b as u64) == HALF * HALF * w
         assert h + b as u64 == w
+    }
+}
+
+ghost fn turned(p: [u64], b: [u64], x: [u64], y: [u64])
+    requires value(p) == value(b) * value(x) && x == y
+    ensures value(p) == value(y) * value(b)
+{
+    assert value(x) == value(y) by same_value(x, y)
+}
+
+ghost fn in_word(h: u64, d: u64, high: u64, low: u64, by: u64)
+    requires high < d && h * d + by * d <= high * (HALF * HALF) + low
+    ensures h + by < HALF * HALF
+{
+    if h + by >= HALF * HALF {
+        assert (h + by - HALF * HALF) * d >= 0
+        assert (h + by - HALF * HALF) * d == h * d + by * d - HALF * HALF * d
+        assert high * (HALF * HALF) + low < HALF * HALF * d
     }
 }
