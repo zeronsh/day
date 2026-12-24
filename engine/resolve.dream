@@ -144,8 +144,7 @@ impl Private {
 
 struct Region {
     parent: RegionId = RegionId {}
-    jump: RegionId = RegionId {}
-    depth: u32 = 0
+    last: u32 = u32.MAX
 }
 
 struct Loop {
@@ -447,38 +446,24 @@ impl Resolver {
             self.fns[self.now.at as usize].region = first
             return old
         }
-        let here = self.regions[old.at as usize]
-        var jump = old
-        if here.jump.at != 0 {
-            let back = self.regions[here.jump.at as usize]
-            if back.jump.at != 0 &&
-                here.depth - back.depth == back.depth - self.regions[back.jump.at as usize].depth
-            {
-                jump = back.jump
-            }
-        }
-        let inner = self.new_region(Region { parent: old, jump, depth: here.depth + 1 })
+        let inner = self.new_region(Region { parent: old })
         self.fns[self.now.at as usize].region = inner
         old
     }
 
     @noinline
-    fn region_pop(mut self, old: RegionId) { self.fns[self.now.at as usize].region = old }
-
-    pub fn region_contains(self, outer: RegionId, inner: RegionId) -> bool {
-        if outer.at == 0 { return false }
-        let depth = self.regions[outer.at as usize].depth
-        var x = inner
-        while x.at != 0 {
-            let here = self.regions[x.at as usize]
-            if here.depth <= depth { break }
-            x = if self.regions[here.jump.at as usize].depth >= depth {
-                here.jump
-            } else {
-                here.parent
-            }
+    fn region_pop(mut self, old: RegionId) {
+        var x = self.region_of(self.now)
+        while x.at != 0 && x != old {
+            self.regions[x.at as usize].last = self.regions.len as u32 - 1
+            x = self.regions[x.at as usize].parent
         }
-        x == outer
+        self.fns[self.now.at as usize].region = old
+    }
+
+    @inline
+    pub fn region_contains(self, outer: RegionId, inner: RegionId) -> bool {
+        outer.at != 0 && inner.at >= outer.at && inner.at <= self.regions[outer.at as usize].last
     }
 
     @noinline
