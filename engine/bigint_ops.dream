@@ -93,20 +93,14 @@ pub fn op_arith_cells<const A: usize>() {
         low = if code == DIV { x / y } else { x % y }
         sign = (p.cell.aux ^ (q.cell.aux & (code == DIV) as u8)) & (low != 0) as u8
     } else if A == SHL {
-        let (x, y) = (p.low, q.low)
-        if p.n > 1 || q.cell.aux != 0 || y >= 64 { jump! { op_arith_big } }
+        let (left, y) = (code == SHL, q.low)
+        let most = if left { 1 } else { 2 }
+        let odd = q.cell.aux | (p.cell.aux & (code == SHR) as u8)
+        if p.n > most || q.n > 1 || y >= 64 || odd != 0 { jump! { op_arith_big } }
         let by = y as u32 & 63
-        low = x << by
-        high = x >> 1 >> (63 - by)
+        low = if left { p.low << by } else { p.low >> by | p.high << 1 << (63 - by) }
+        high = if left { p.low >> 1 >> (63 - by) } else { p.high >> by }
         sign = p.cell.aux
-    } else if A == SHR {
-        let y = q.low
-        if p.n > 2 || q.n > 1 || y >= 64 || p.cell.aux | q.cell.aux != 0 {
-            jump! { op_arith_big }
-        }
-        let by = y as u32 & 63
-        low = p.low >> by | p.high << 1 << (63 - by)
-        high = p.high >> by
     } else {
         let most = if A == AND { min(p.n, q.n) } else { max(p.n, q.n) }
         if p.cell.aux | q.cell.aux != 0 || most > 2 { jump! { op_arith_big } }
