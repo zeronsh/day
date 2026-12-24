@@ -83,6 +83,14 @@ pub fn as_number(v: Value, t: u64) -> f64 {
 
 @inline
 pub fn narrowed(f: f64, t: u64) -> Value {
+    if likely(f != f.trunc()) { from_double(f, t) } else { narrowed_far(f, t) }
+}
+
+@noinline
+fn narrowed_far(f: f64, t: u64) -> Value { narrowed_whole(f, t) }
+
+@inline
+pub fn narrowed_whole(f: f64, t: u64) -> Value {
     let i = f as i32
     if i as f64 == f && (i != 0 || f.to_bits() == 0) { boxed(t, i) } else { from_double(f, t) }
 }

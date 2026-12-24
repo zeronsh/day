@@ -455,20 +455,21 @@ fn length_other(v: Value, t: u64) -> Value? {
     Some(if (n as i32) < 0 { from_double(n as f64, t) } else { Value { bits: t | n as u64 } })
 }
 
+pub const NO_LENGTH: u32 = u32.MAX
+
 pub macro small_length(v: Tokens) -> Code {
     quote {
         if likely($v.bits & $(Code.ident("m")) == 0) {
             let kind = Gc<Cell>.at($v.bits).kind
-            let n = if likely(kind == ARRAY) {
+            if likely(kind == ARRAY) {
                 Gc<Object>.at($v.bits).extent().len
             } else if kind == STRING {
                 Gc<Text>.at($v.bits).len
             } else {
-                u32.MAX
+                NO_LENGTH
             }
-            if likely(n as i32 >= 0) { Value { bits: $(Code.ident("t")) | n as u64 } } else { EMPTY }
         } else {
-            EMPTY
+            NO_LENGTH
         }
     }
 }
@@ -650,8 +651,8 @@ pub fn op_set_prop_setter() {
 pub fn op_get_length() {
     let v = r.get(pc.second(i))
     let n = small_length! { v }
-    if unlikely(n == EMPTY) { jump! { op_get_view_length } }
-    r.set(i.target(), n)
+    if unlikely((n as i32) < 0) { jump! { op_get_view_length } }
+    r.set(i.target(), Value { bits: t | n as u64 })
     let pc = pc.on(2)
     go! {}
 }

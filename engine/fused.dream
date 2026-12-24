@@ -1,6 +1,6 @@
 use bytecode.{Ins, Op}
 use interp.{INC, MUL, RI, RK, RR, arith, as_double, boxed, from_double, holds, raised, unary}
-use property.{small_length, view_length}
+use property.{NO_LENGTH, small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
@@ -39,11 +39,12 @@ pub fn op_inc_length_jump() {
     if unlikely(a.bits < t) { jump! { op_unfuse } }
     let Some(z) = raised(a, t) else { jump! { op_unfuse } }
     let v = r.get(pc.on(1).second(n))
-    let length = small_length! { v }
-    if unlikely(length == EMPTY) { jump! { op_inc_view_jump } }
+    let units = small_length! { v }
+    if unlikely((units as i32) < 0) { jump! { op_inc_view_jump } }
+    let length = Value { bits: t | units as u64 }
     r.set(i.target(), z)
     r.set(n.target(), length)
-    if (z.bits as u32 as i32) < length.bits as u32 as i32 {
+    if (z.bits as u32 as i32) < units as i32 {
         let pc = pc.jump(4 + pc.on(4).far_third(pc.on(3).ins()))
         go! {}
     }
