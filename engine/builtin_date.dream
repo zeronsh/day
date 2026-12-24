@@ -5,16 +5,20 @@ use date.{
     with_fields
 }
 use function.proto_from
+use gc.alloc_leaf
 use layout
-use layout.{Gc, NativeFunction, Thrown, Wrapper}
+use layout.{BYTES, Gc, NativeFunction, Thrown, Wrapper}
 use native.{Member, arg, fixed, method, same}
 use property.known_slot
 use quick
+use space.bytes_of
 use string.{new_text, text_of_bytes}
 use throw.{range_error, type_error}
 use value.{NULL, UNDEFINED, Value}
 use vm.Vm
+use zone.Zone
 
+const ZONE_AT: usize = 16
 const LOCAL: bool = false
 const UTC: bool = true
 
@@ -133,13 +137,33 @@ fn date_get(mut vm: Vm, this: Value, args: [Value]) -> Value
     date_field(mut vm, this, f.quick as usize -% quick.DATE_GET as usize)?
 }
 
+@inline
+fn here(mut vm: Vm) -> Gc<Zone>
+    fails Thrown
+{
+    if vm.zone.get() is Some(zone) { return zone }
+    zone_made(mut vm)?
+}
+
+@cold
+@noinline
+fn zone_made(mut vm: Vm) -> Gc<Zone>
+    fails Thrown
+{
+    let cell = alloc_leaf(mut vm, ZONE_AT + bytes_of<Zone>() as usize, BYTES)?
+    let zone: Gc<Zone> = Gc.at(cell.bits + ZONE_AT as u64)
+    zone.now().begin()
+    vm.zone = zone.link()
+    zone
+}
+
 @noinline
 pub fn date_field(mut vm: Vm, this: Value, which: usize) -> Value
     fails Thrown
 {
     let d = this_date(mut vm, this)?
     let Some(t) = time_in(d.value) else { return d.value }
-    let m = if which >= FIELDS.len { t.utc() } else { t.local(mut vm.zone) }
+    let m = if which >= FIELDS.len { t.utc() } else { t.local(mut here(mut vm)?.now()) }
     Value.int(m.field(FIELDS[which % FIELDS.len]))
 }
 
@@ -164,7 +188,7 @@ fn date_with(mut vm: Vm, this: Value, args: [Value], first: Field, is_utc: bool)
     var given = [0.0; 4]
     for i in 0..n { given[i] = vm.to_number(arg(args, i))? }
     if before is None && first != Year { return value_of(None) }
-    put_time(d, with_fields(before, first, given[..n], is_utc, mut vm.zone))
+    put_time(d, with_fields(before, first, given[..n], is_utc, mut here(mut vm)?.now()))
 }
 
 fn date_get_time(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -185,7 +209,7 @@ fn date_get_timezone_offset(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let d = this_date(mut vm, this)?
     let Some(t) = time_in(d.value) else { return d.value }
-    Value.number(t.zone_minutes(mut vm.zone))
+    Value.number(t.zone_minutes(mut here(mut vm)?.now()))
 }
 
 fn date_get_year(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -201,7 +225,7 @@ fn date_set_year(mut vm: Vm, this: Value, args: [Value]) -> Value
     let d = this_date(mut vm, this)?
     let before = time_in(d.value)
     let year = widen_year(vm.to_number(arg(args, 0))?)
-    put_time(d, with_fields(before, Year, [year], LOCAL, mut vm.zone))
+    put_time(d, with_fields(before, Year, [year], LOCAL, mut here(mut vm)?.now()))
 }
 
 fn date_told<const T: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -226,7 +250,7 @@ fn time_text(mut vm: Vm, t: Time, style: Style, parts: Parts) -> Value
     fails Thrown
 {
     var out = [0u8; TEXT_MOST]
-    let n = text(mut out, t, style, parts, mut vm.zone)
+    let n = text(mut out, t, style, parts, mut here(mut vm)?.now())
     new_text(mut vm, Narrow(out[..n]))?.value()
 }
 
@@ -290,7 +314,7 @@ fn time_of_value(mut vm: Vm, v: Value) -> Time?
     let p = vm.to_primitive(v)?
     if p.string() is Some(s) {
         let told = vm.chars(s)?
-        return parse(told, mut vm.zone)
+        return parse(told, mut here(mut vm)?.now())
     }
     Time.clip(vm.to_number(p)?)
 }
@@ -305,7 +329,7 @@ pub fn date_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     } else {
         var given = [0.0; 7]
         let n = numbers_of(mut vm, args, mut given)?
-        utc_from_local(from_parts(given[..n]), mut vm.zone)
+        utc_from_local(from_parts(given[..n]), mut here(mut vm)?.now())
     }
     let fallback = vm.protos.date
     let proto = proto_from(mut vm, this, fallback)?
@@ -331,7 +355,7 @@ fn date_parse(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let s = vm.to_text(arg(args, 0))?
     let told = vm.chars(s)?
-    value_of(parse(told, mut vm.zone))
+    value_of(parse(told, mut here(mut vm)?.now()))
 }
 
 fn date_utc(mut vm: Vm, this: Value, args: [Value]) -> Value
