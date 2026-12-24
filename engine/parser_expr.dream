@@ -1,6 +1,6 @@
 use ast.{
     BinaryOp, Class, ClassId, DIRECT_EVAL, FuncId, FuncKind, Func, Id, List, LogicalOp, PropKind,
-    ScopeId, USES_ARGS, USES_NEW_TARGET, USES_SUPER, USES_THIS, UnaryOp, What
+    ScopeId, USES_ARGS, USES_NEW_TARGET, USES_SUPER, USES_THIS, UnaryOp, What, put
 }
 use lexer.{Bad, Tok, Token}
 use names.{ARGUMENTS, CONSTRUCTOR, EVAL, Name, PROTO, PROTOTYPE, STATIC, Text}
@@ -95,12 +95,16 @@ struct Head {
 }
 
 impl Parser {
-    @noinline
+    @inline
     pub fn cover_ok(mut self)
         fails Bad
     {
-        if self.cover != NO_POS { fail self.fault(self.cover, COVER) }
+        if self.cover != NO_POS { fail self.uncovered() }
     }
+
+    @cold
+    @noinline
+    fn uncovered(mut self) -> Bad { self.fault(self.cover, COVER) }
 
     pub fn expr(mut self, no_in: bool = false) -> Id
         needs Alloc
@@ -130,9 +134,23 @@ impl Parser {
         needs Alloc
         fails Bad
     {
+        if self.is_atom() {
+            let pos = self.tok.pos
+            let k = self.tok.kind
+            let first = self.atom()?
+            if among(self.tok.kind, CLOSERS) { return first }
+            return self.value_from(first, pos, k, no_in)?
+        }
+        self.value_from(Id {}, self.tok.pos, self.tok.kind, no_in)?
+    }
+
+    fn value_from(mut self, first: Id, pos: u32, k: Tok, no_in: bool) -> Id
+        needs Alloc
+        fails Bad
+    {
         let saved = self.cover
         self.cover = NO_POS
-        let x = self.assign(no_in)?
+        let x = self.assign_from(first, pos, k, no_in)?
         self.cover_ok()?
         self.cover = saved
         x
@@ -145,7 +163,7 @@ impl Parser {
         }
     }
 
-    @noinline
+    @inline
     fn is_atom(self) -> bool {
         self.tok.kind == Ident || self.tok.kind == Num && !self.tok.octal
     }
@@ -170,14 +188,21 @@ impl Parser {
         needs Alloc
         fails Bad
     {
-        self.check_depth()?
         let pos = self.tok.pos
         let k = self.tok.kind
-        var early = Id {}
         if self.is_atom() {
-            early = self.atom()?
-            if among(self.tok.kind, CLOSERS) { return early }
+            let first = self.atom()?
+            if among(self.tok.kind, CLOSERS) { return first }
+            return self.assign_from(first, pos, k, no_in)?
         }
+        self.assign_from(Id {}, pos, k, no_in)?
+    }
+
+    fn assign_from(mut self, early: Id, pos: u32, k: Tok, no_in: bool) -> Id
+        needs Alloc
+        fails Bad
+    {
+        self.check_depth()?
         if k == Yield && self.now.is_gen && !self.tok.escaped { return self.yield_expr(no_in)? }
         let saved = self.cover
         self.cover = NO_POS
@@ -1368,7 +1393,7 @@ impl Parser {
         let pos = self.tok.pos
         self.lex_next()?
         let c = ClassId { at: self.tree.classes.len as u32 }
-        self.tree.classes.push(Class { pos })
+        put(mut self.tree.classes, self.tree.span / 256, Class { pos })
         let outer_strict = self.strict
         self.strict = true
         var name = Mention { name: Name {}, pos: 0 }

@@ -1,7 +1,7 @@
 use bounds.Bounds
 use ast.{
     ClassId, DIRECT_EVAL, Decl, DeclId, DeclKind, Func, FuncId, FuncKind, Id, List, Node, OWN_NAME,
-    Pair, PropKind, Scope, ScopeId, ScopeKind, Tree, What
+    Pair, PropKind, Scope, ScopeId, ScopeKind, Tree, What, put, widen
 }
 use platform.pages_give_back
 use raw.{here, place}
@@ -11,7 +11,8 @@ use names.{ARGUMENTS, EVAL, LET, Name, Text}
 use pool.Index
 use parser_expr
 use regexp_parse
-use regexp_parse.parse_flags
+use regexp_parse.{UNICODE, UNICODE_SETS, parse_flags}
+use regexp_plain.is_plain
 use parser_stmt
 
 @derive(Eq, Debug)
@@ -170,7 +171,9 @@ pub fn set<T: Copy>(mut table: Vec<T>, i: usize, value: T, rest: T)
 pub fn check_regex(pattern: [u8], flags: [u8], floor: usize) -> str?
     needs Alloc
 {
-    regexp_parse.parse(pattern, parse_flags(flags) else { 0 }, Bounds { floor }) catch {
+    let kinds = parse_flags(flags) else { 0 }
+    if kinds & (UNICODE | UNICODE_SETS) == 0 && is_plain(pattern) { return None }
+    regexp_parse.parse(pattern, kinds, Bounds { floor }) catch {
         e => return Some(e.message())
     }
     None
@@ -356,12 +359,16 @@ impl Parser {
         self.tok = mark.tok
     }
 
-    @noinline
+    @inline
     pub fn check_depth(mut self)
         fails Bad
     {
-        if here() < self.floor { fail self.fault(self.tok.pos, TOO_DEEP) }
+        if here() < self.floor { fail self.too_deep() }
     }
+
+    @cold
+    @noinline
+    fn too_deep(mut self) -> Bad { self.fault(self.tok.pos, TOO_DEEP) }
 
     @noinline
     pub fn check_octal(mut self)
@@ -386,9 +393,19 @@ impl Parser {
     pub fn quick_node(mut self, pos: u32, what: What) -> Id
         needs Alloc
     {
-        let at = self.tree.nodes.len as u32
+        let at = self.tree.nodes.len
+        if at == self.tree.nodes.capacity() { return self.node_beyond(pos, what) }
         self.tree.nodes.push(Node { pos, what })
-        Id { at }
+        Id { at: at as u32 }
+    }
+
+    @cold
+    @noinline
+    fn node_beyond(mut self, pos: u32, what: What) -> Id
+        needs Alloc
+    {
+        self.tree.nodes.reserve(1)
+        self.quick_node(pos, what)
     }
 
     @inline
@@ -411,8 +428,11 @@ impl Parser {
         let count = self.stack.len - mark
         if count == 0 { return List {} }
         let at = self.tree.words.len as u32
+        if self.tree.words.len + count >= self.tree.words.capacity() {
+            widen(mut self.tree.words, self.tree.words_wanted() + count + 1)
+        }
         self.tree.words.push(count as u32)
-        self.tree.words.extend(self.stack[mark..])
+        for x in self.stack[mark..] { self.tree.words.push(x) }
         self.stack.truncate(mark)
         List { at }
     }
@@ -422,6 +442,9 @@ impl Parser {
         needs Alloc
     {
         let at = self.tree.words.len as u32
+        if self.tree.words.len + words.len > self.tree.words.capacity() {
+            widen(mut self.tree.words, self.tree.words_wanted() + words.len)
+        }
         self.tree.words.extend(words)
         Pair { at }
     }
@@ -450,7 +473,7 @@ impl Parser {
     pub fn new_func(mut self, move func: Func) -> FuncId
         needs Alloc
     {
-        self.tree.funcs.push(move func)
+        put(mut self.tree.funcs, self.tree.span / 128, move func)
         FuncId { at: self.tree.funcs.len as u32 - 1 }
     }
 
@@ -487,7 +510,14 @@ impl Parser {
             above = below
             below = self.tree.decl(below).shadowed
         }
-        self.tree.decls.push(Decl { name, pos, func, scope: s, shadowed: below, kind })
+        put(mut self.tree.decls, self.tree.span / 40, Decl {
+            name,
+            pos,
+            func,
+            scope: s,
+            shadowed: below,
+            kind
+        })
         if above.is_none() {
             set(mut self.tops, name.at as usize, id.at, 0)
         } else {
@@ -520,7 +550,7 @@ impl Parser {
     pub fn new_scope(mut self, kind: ScopeKind, func: FuncId, parent: ScopeId) -> ScopeId
         needs Alloc
     {
-        self.tree.scopes.push(Scope { kind, func, parent })
+        put(mut self.tree.scopes, self.tree.span / 80, Scope { kind, func, parent })
         ScopeId { at: self.tree.scopes.len as u32 - 1 }
     }
 

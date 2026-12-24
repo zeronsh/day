@@ -39,7 +39,7 @@ const WORD_TOKS: [Tok; 61] = [
     Package, Private, Protected, Public, Ident, Ident, Ident
 ]
 
-@noinline
+@inline
 pub fn tok_of(word: u32) -> Tok { if word < 61 { WORD_TOKS[word as usize] } else { Ident } }
 
 pub struct Token {
@@ -112,22 +112,24 @@ comptime fn classes() -> [u8; 256] {
 
 const CLASS: [u8; 256] = classes()
 
-comptime fn singles() -> [Tok; 128] {
-    var t: [Tok; 128] = [Invalid; 128]
-    t[40] = LParen
-    t[41] = RParen
-    t[123] = LBrace
-    t[125] = RBrace
-    t[91] = LBracket
-    t[93] = RBracket
-    t[59] = Semi
-    t[44] = Comma
-    t[58] = Colon
-    t[126] = Tilde
+const SINGLES: [Tok; 9] = [LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon]
+
+const SINGLE_BYTES: [u8; 9] = [40, 41, 123, 125, 91, 93, 59, 44, 58]
+const WORDS: u8 = 9
+const GAPS: u8 = 10
+const MARKED: u8 = 11
+
+comptime fn steps() -> [u8; 256] {
+    var t = [MARKED; 256]
+    for i in 0..256 {
+        if CLASS[i] & START != 0 { t[i] = WORDS }
+        if CLASS[i] & GAP != 0 { t[i] = GAPS }
+    }
+    for i in 0..9 { t[SINGLE_BYTES[i] as usize] = i as u8 }
     t
 }
 
-const SINGLES: [Tok; 128] = singles()
+const STEPS: [u8; 256] = steps()
 
 const BY_LOW: [u8; 16] = [
     0x14, 0x15, 0x15, 0x15, 0x1d, 0x15, 0x15, 0x15, 0x15, 0x15, 0x11, 0x01, 0x01, 0x01, 0x01, 0x03
@@ -145,7 +147,7 @@ fn first_lane(kept: Simd<u8, 16>) -> usize
     min(bits.trailing_zeros() as usize / 4, 16)
 }
 
-@noinline
+@inline
 fn name_length(wide: Simd<u8, 16>) -> usize
     ensures result <= 16
 {
@@ -356,6 +358,7 @@ struct Digits {
 }
 
 impl Parser {
+    @noinline
     pub fn lex_next(mut self)
         needs Alloc
         fails Bad
@@ -366,40 +369,86 @@ impl Parser {
         self.tok.nl = false
         self.tok.escaped = false
         if i < text.len && text[i] == b' ' { i += 1 }
-        if i < text.len && has(text[i], GAP) {
-            if text[i] == b'\n' {
-                self.tok.nl = true
-                i = skip_spaces(text, i + 1)
-                while i < text.len && text[i] == b'\t' { i += 1 }
-            }
-            if i < text.len && has(text[i], GAP) { i = self.skip_gap(text, i)? }
-        }
-        self.tok.pos = i as u32
         if i >= text.len { return self.lex_end() }
-        let c = text[i]
-        if has(c, START) {
-            if text.len - i > SHORT {
-                let wide: Simd<u8, 16> = Simd.load(text[i..i + SHORT])
-                let len = name_length(wide)
-                if !goes_on(text[i + len]) {
-                    let name =
-                        self.tree.names.intern_short(wide, Text { from: i as u32, len: len as u32 })
-                    self.tok.name = name
-                    self.tok.kind = tok_of(name.at)
-                    self.tok.end = (i + len) as u32
-                    self.pos = i + len
-                    return
-                }
-            }
-            return self.lex_name(text, i)?
-        }
-        if c < 128 && SINGLES[c as usize] != Invalid {
-            self.tok.kind = SINGLES[c as usize]
+        let step = STEPS[text[i] as usize]
+        self.tok.pos = i as u32
+        if step < WORDS {
+            self.tok.kind = SINGLES[step as usize]
             self.tok.end = (i + 1) as u32
             self.pos = i + 1
             return
         }
+        if step == WORDS { return self.lex_word(text, i)? }
+        if step == GAPS { return self.lex_after_gap(text, i)? }
         self.lex_mark(text, i)?
+    }
+
+    @inline
+    fn lex_here(mut self, text: [u8], i: usize, step: u8)
+        needs Alloc
+        fails Bad
+        requires i < text.len && text.len <= self.text.len
+    {
+        self.tok.pos = i as u32
+        if step < WORDS {
+            self.tok.kind = SINGLES[step as usize]
+            self.tok.end = (i + 1) as u32
+            self.pos = i + 1
+            return
+        }
+        if step == WORDS { return self.lex_word(text, i)? }
+        self.lex_mark(text, i)?
+    }
+
+    @noinline
+    fn lex_after_gap(mut self, text: [u8], from: usize)
+        needs Alloc
+        fails Bad
+        requires from < text.len && text.len <= self.text.len
+    {
+        var i = from
+        if text[i] == b'\n' {
+            self.tok.nl = true
+            i = skip_spaces(text, i + 1)
+            while i < text.len && text[i] == b'\t'
+                invariant i <= text.len
+                decreases text.len - i
+            {
+                i += 1
+            }
+        }
+        if i < text.len && STEPS[text[i] as usize] == GAPS { i = self.skip_gap(text, i)? }
+        if i >= text.len { return self.lex_end() }
+        let step = STEPS[text[i] as usize]
+        self.lex_here(text, i, step)?
+    }
+
+    @noinline
+    fn lex_word(mut self, text: [u8], i: usize)
+        needs Alloc
+        fails Bad
+        requires i < text.len && text.len <= self.text.len
+    {
+        if text.len - i <= SHORT { return self.lex_name(text, i)? }
+        let wide: Simd<u8, 16> = Simd.load(text[i..i + SHORT])
+        let len = name_length(wide)
+        if goes_on(text[i + len]) { return self.lex_name(text, i)? }
+        self.tok.end = (i + len) as u32
+        self.pos = i + len
+        let name = self.tree.names.known_short(wide, len)
+        if name.is_none() { return self.lex_new_name(wide, i, len) }
+        self.tok.name = name
+        self.tok.kind = tok_of(name.at)
+    }
+
+    @noinline
+    fn lex_new_name(mut self, wide: Simd<u8, 16>, i: usize, len: usize)
+        needs Alloc
+        requires len <= SHORT
+    {
+        let name = self.tree.names.intern_short(wide, Text { from: i as u32, len: len as u32 })
+        self.tok.name = name
+        self.tok.kind = tok_of(name.at)
     }
 
     @noinline
@@ -474,6 +523,7 @@ impl Parser {
             b'0'..=b'9' => return self.lex_number(text, i)?
             b'"' | b'\'' => return self.lex_string(text, i)?
             b'`' => return self.lex_template(i)?
+            b'~' => (Tilde, 1)
             b'.' => {
                 if c1 >= b'0' && c1 <= b'9' { return self.lex_number(text, i)? }
                 if c1 == b'.' && at(text, i + 2) == b'.' { (Ellipsis, 3) } else { (Dot, 1) }

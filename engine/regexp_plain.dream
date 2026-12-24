@@ -1,0 +1,198 @@
+use regexp_parse
+use bounds.Bounds
+
+const LONGEST: usize = 1000
+const DEEPEST: u32 = 60
+const MOST_DIGITS: usize = 4
+const NONE: u32 = 0x100
+
+struct Escape {
+    end: usize
+    value: u32
+}
+
+@inline
+fn byte_at(p: [u8], i: usize) -> u8 { if i < p.len { p[i] } else { 0 } }
+
+@inline
+fn is_digit(c: u8) -> bool { c -% b'0' < 10 }
+
+@inline
+fn is_hex(c: u8) -> bool { is_digit(c) || (c | 32) -% b'a' < 6 }
+
+fn hex(c: u8) -> u32 { (c & 15) as u32 + if c > b'9' { 9 } else { 0 } }
+
+fn escape_at(p: [u8], at: usize) -> Escape? {
+    let c = byte_at(p, at)
+    let value: u32 = match c {
+        b'd' | b'D' | b's' | b'S' | b'w' | b'W' => NONE
+        b't' => 9
+        b'n' => 10
+        b'v' => 11
+        b'f' => 12
+        b'r' => 13
+        b'x' => {
+            let (high, low) = (byte_at(p, at + 1), byte_at(p, at + 2))
+            if !is_hex(high) || !is_hex(low) { return None }
+            return Some(Escape { end: at + 3, value: hex(high) << 4 | hex(low) })
+        }
+        _ => {
+            if c <= 32 || c >= 0x80 || is_digit(c) || (c | 32) -% b'a' < 26 { return None }
+            c as u32
+        }
+    }
+    Some(Escape { end: at + 1, value })
+}
+
+fn class_end(p: [u8], from: usize) -> usize? {
+    var i = from
+    if byte_at(p, i) == b'^' { i += 1 }
+    var below = NONE
+    var ranged = false
+    while i < p.len {
+        let c = p[i]
+        if c == b']' { return Some(i + 1) }
+        if c >= 0x80 { return None }
+        if c == b'-' && !ranged && below != NONE && byte_at(p, i + 1) != b']' {
+            ranged = true
+            i += 1
+            continue
+        }
+        var next = Escape { end: i + 1, value: c as u32 }
+        if c == b'\\' {
+            next = if byte_at(p, i + 1) == b'b' {
+                Escape { end: i + 2, value: 8 }
+            } else {
+                escape_at(p, i + 1)?
+            }
+        }
+        if ranged && (next.value == NONE || next.value < below) { return None }
+        below = if ranged { NONE } else { next.value }
+        ranged = false
+        i = next.end
+    }
+    None
+}
+
+fn number_at(p: [u8], from: usize) -> (u32, usize) {
+    var (n, i) = (0u32, from)
+    while i < p.len && i - from < MOST_DIGITS && is_digit(p[i]) {
+        n = n *% 10 +% (p[i] - b'0') as u32
+        i += 1
+    }
+    (n, i)
+}
+
+fn count_end(p: [u8], from: usize) -> usize? {
+    let (least, end) = number_at(p, from)
+    if end == from { return None }
+    if byte_at(p, end) == b'}' { return Some(end + 1) }
+    if byte_at(p, end) != b',' { return None }
+    if byte_at(p, end + 1) == b'}' { return Some(end + 2) }
+    let (most, last) = number_at(p, end + 1)
+    if last == end + 1 || most < least || byte_at(p, last) != b'}' { return None }
+    Some(last + 1)
+}
+
+@noinline
+pub fn is_plain(p: [u8]) -> bool {
+    if p.len > LONGEST { return false }
+    var i = 0usize
+    var depth = 0u32
+    var looks = 0u64
+    var repeats = false
+    while i < p.len {
+        let c = p[i]
+        i += 1
+        match c {
+            b'^' | b'$' | b'|' => repeats = false
+            b'*' | b'+' | b'?' | b'{' => {
+                if !repeats { return false }
+                if c == b'{' {
+                    let Some(end) = count_end(p, i) else { return false }
+                    i = end
+                }
+                if byte_at(p, i) == b'?' { i += 1 }
+                repeats = false
+            }
+            b'(' => {
+                if depth == DEEPEST { return false }
+                depth += 1
+                looks = looks << 1
+                repeats = false
+                if byte_at(p, i) == b'?' {
+                    match byte_at(p, i + 1) {
+                        b':' => {}
+                        b'=' | b'!' => looks += 1
+                        _ => return false
+                    }
+                    i += 2
+                }
+            }
+            b')' => {
+                if depth == 0 { return false }
+                depth -= 1
+                repeats = looks & 1 == 0
+                looks = looks >> 1
+            }
+            b'[' => {
+                let Some(end) = class_end(p, i) else { return false }
+                i = end
+                repeats = true
+            }
+            b'\\' => {
+                let next = byte_at(p, i)
+                repeats = next != b'b' && next != b'B'
+                if !repeats || next >= b'1' && next <= b'9' {
+                    i += 1
+                } else {
+                    let Some(e) = escape_at(p, i) else { return false }
+                    i = e.end
+                }
+            }
+            b']' | b'}' => return false
+            _ => {
+                if c >= 0x80 { return false }
+                repeats = true
+            }
+        }
+    }
+    depth == 0
+}
+
+const PARTS: [str; 40] = [
+    "a", "b", "z", "-", "^", "$", "|", "*", "+", "?", "\{", "\}", "\{2\}", "\{2,\}", "\{2,1\}",
+    "\{1,3\}", ",", "(", ")", "(?:", "(?=", "(?!", "(?<", "[", "]", "[^", "\\", "\\b", "\\B", "\\d",
+    "\\w", "\\1", "\\0", "\\x41", "\\x4", "\\u0041", "\\k", "\\n", ".", "/"
+]
+
+test "a plain pattern is a pattern"(picks: [u8]) {
+    provide Alloc = Arena(64.kib())
+    var text: Vec<u8> = []
+    for pick in picks { text.extend(PARTS[pick as usize % 40].bytes()) }
+    if is_plain(text) {
+        expect try regexp_parse.parse(text, 0, Bounds { floor: 0 }) is Ok(_)
+    }
+}
+
+test "patterns of every day are plain" {
+    for text in [
+        "^(?:[^#<]*(<[\\w\\W]+>)[^>]*$|#([\\w\\-]*)$)",
+        "^\\s+",
+        "[-+]?(?:\\d*\\.)?\\d+",
+        "(\\d\{1,3\}),",
+        "\\\\(?!\\d)",
+        "^-ms-",
+        "",
+        "(?:^|:|,)(?:\\s*\\[)+",
+        "[a-z\\d-]",
+        "\\/"
+    ] {
+        expect is_plain(text.bytes())
+    }
+    for text in [
+        "a**", "(", ")", "[b-a]", "(?<a>b)\\k<a>", "\\", "a\{2,1\}", "^*", "[a", "(?=a)*"
+    ] {
+        expect !is_plain(text.bytes())
+    }
+}
