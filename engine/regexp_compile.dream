@@ -350,6 +350,35 @@ fn frequency(bits: Bits) -> u32 {
         if bits.edge & WIDE_BIT != 0 { 40 } else { 0 }
 }
 
+@inline
+fn weight(c: u32) -> u32 {
+    if c > 127 { return if c > 255 { 40 } else { 1 } }
+    let bit = 1u64 << (c & 63)
+    if c > 63 {
+        if COMMON & bit != 0 {
+            60
+        } else if LOWER & bit != 0 {
+            18
+        } else if PRINTABLE_HIGH & bit != 0 {
+            5
+        } else {
+            1
+        }
+    } else if c == 32 {
+        60
+    } else if PRINTABLE_LOW & bit != 0 {
+        5
+    } else {
+        1
+    }
+}
+
+@noinline
+fn rarity(unit: u32) -> u32 {
+    let (c, mask) = (unit & 0xffff, unit >> 16)
+    weight(c) + if mask == 0 { 0 } else { weight(c ^ mask) }
+}
+
 @noinline
 fn lone_gap(edges: [u32]) -> u32 {
     if edges is [low, end, ..rest] {
@@ -1830,9 +1859,7 @@ impl Builder {
     fn rare_pair(self, units: [u32]) -> ([u64; 3], u32) {
         var (at, least) = ([0usize, 0], [u32.MAX, u32.MAX])
         for (i, unit) in units.iter().enumerate() {
-            var bits = Bits {}
-            bits.add(unit)
-            let count = frequency(bits)
+            let count = rarity(unit)
             if count >= least[1] { continue }
             if count < least[0] {
                 least[1] = least[0]
@@ -2246,3 +2273,10 @@ fn add_pages(mut words: Vec<u64>, edges: [u32]) -> u64
 }
 
 test "facts fill whole words" { expect size_of<Facts>() == FACTS_WORDS * 8 }
+
+test "a unit weighs what its set weighs"(c: u16, folds: bool) {
+    let unit = c as u32 | if folds && c < 128 && (c | 32) -% 0x61 < 26 { 32 << 16 } else { 0 }
+    var bits = Bits {}
+    bits.add(unit)
+    expect rarity(unit) == frequency(bits)
+}

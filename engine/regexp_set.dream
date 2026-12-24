@@ -79,7 +79,12 @@ impl Set {
     {
         if low > high || high >= LIMIT { return }
         let n = self.edges.len
-        if n > 0 && self.edges[n - 1] == low {
+        if n == 0 || self.edges[n - 1] < low {
+            self.edges.push(low)
+            self.edges.push(high + 1)
+            return
+        }
+        if self.edges[n - 1] == low {
             self.edges[n - 1] = high + 1
             return
         }
@@ -87,20 +92,16 @@ impl Set {
             if self.edges[n - 1] <= high { self.edges[n - 1] = high + 1 }
             return
         }
-        if n > 0 && self.edges[n - 1] > low {
-            let one = [low, high + 1]
-            self = joined(self.edges, one, Either)
-            return
-        }
-        self.edges.push(low)
-        self.edges.push(high + 1)
+        let one = [low, high + 1]
+        self = joined(self.edges, one, Either)
     }
-    pub fn turn(mut self, at: u32)
+    @noinline
+    pub fn of_pairs(edges: [u32]) -> Set
         needs Alloc
     {
-        let n = self.edges.len
-        if n > 0 && self.edges[n - 1] >= at { return }
-        self.edges.push(at)
+        var set = Set {}
+        for pair in edges.chunks(2) { if pair is [low, end] { set.add(low, end -| 1) } }
+        set
     }
     pub fn unite(mut self, other: [u32])
         needs Alloc

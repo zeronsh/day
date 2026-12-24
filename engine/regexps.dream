@@ -1,7 +1,7 @@
 use bounds.Bounds
 use gc.{WORK_SHARE, work_room}
 use scratch.scratch_open
-use chars.Chars
+use chars.{Chars, ascii_prefix}
 use chars.Chars.{Narrow, Wide}
 use elements.{Extent, nothing}
 use frame.{Regs, Slot}
@@ -35,6 +35,7 @@ pub const LEGACY: u8 = 64
 const READ: u8 = 128
 
 const CACHED: usize = 64
+const NEAR: usize = 16
 const NAMES_INLINE: u32 = 30
 const GROUPS_INLINE: usize = 29
 const PROGRAM_BYTES: usize = 8
@@ -65,6 +66,7 @@ pub struct Regexps {
     slots: [Slot; WATCHED] = [NO_SLOT; WATCHED]
     whole: [Value; WATCHED] = [EMPTY; WATCHED]
     cache: [Link<Pattern>; CACHED] = [Link.none(); CACHED]
+    near: [Link<Pattern>; NEAR] = [Link.none(); NEAR]
     sets: [Link<KeptSet>; SETS] = [Link.none(); SETS]
     used: u8 = 0
     turn: u8 = 0
@@ -174,11 +176,19 @@ fn tree_read(mut vm: Vm, p: Gc<Pattern>, text: Chars, bounds: Bounds) -> Tree
     needs Alloc
     fails Thrown
 {
-    var source: Vec<u8> = [0; text.utf8_len()]
-    text.utf8_into(mut source)
+    var copied: Vec<u8> = []
+    var source: [u8] = []
+    if text is Narrow(bytes) && ascii_prefix(bytes) == bytes.len {
+        source = bytes
+    } else {
+        copied = [0; text.utf8_len()]
+        text.utf8_into(mut copied)
+        source = copied
+    }
     var kept = [Kept {}; SETS]
-    for (i, link) in vm.regexps.sets.iter().enumerate() {
-        let Some(c) = link.get() else { continue }
+    let some = if p.flags & (UNICODE | UNICODE_SETS) != 0 { SETS } else { 0 }
+    for i in 0..some {
+        let Some(c) = vm.regexps.sets[i].get() else { continue }
         let (name, edges) = (c.name as usize, c.edges as usize)
         kept[i] = Kept {
             name: c.items<u8>(SET_BYTES + edges * 4, name)
@@ -188,7 +198,7 @@ fn tree_read(mut vm: Vm, p: Gc<Pattern>, text: Chars, bounds: Bounds) -> Tree
             edges: c.items<u32>(SET_BYTES, edges)
         }
     }
-    let tree = parse(source, p.flags, bounds, kept) catch {
+    let tree = parse(source, p.flags, bounds, kept[..some]) catch {
         e => {
             if vm.stop_wanted() { fail stop_throw(mut vm) }
             let told = text_of_bytes(mut vm, e.message().bytes())?
@@ -328,6 +338,23 @@ pub fn pattern_new(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<
 pub fn pattern_for(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>
     fails Thrown
 {
+    let near = ((source.bits / 16) as usize ^ flags as usize) % NEAR
+    if vm.regexps.near[near].get() is Some(p) &&
+        p.source.bits == source.bits &&
+        p.flags == flags &&
+        (p.marks & LEGACY != 0) == legacy
+    {
+        return p
+    }
+    let p = pattern_like(mut vm, source, flags, legacy)?
+    vm.regexps.near[near] = p.link()
+    p
+}
+
+@noinline
+fn pattern_like(mut vm: Vm, source: Gc<Text>, flags: u8, legacy: bool) -> Gc<Pattern>
+    fails Thrown
+{
     let text = vm.chars(source)?
     let hash = text.hash() +% flags as u32 *% 0x9e37 +% legacy as u32
     let at = hash as usize % CACHED
@@ -458,6 +485,14 @@ pub fn has_our_exec(mut vm: Vm, o: Gc<Object>) -> bool
     if !is_plain(vm, o) { return false }
     guard_ready(mut vm)?
     is_whole(vm, EXEC)
+}
+
+pub fn has_our_match(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    if !is_plain(vm, o) { return false }
+    guard_ready(mut vm)?
+    is_whole(vm, MATCH)
 }
 
 pub fn is_pristine(mut vm: Vm, o: Gc<Object>) -> bool

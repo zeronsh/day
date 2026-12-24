@@ -21,6 +21,14 @@ const MOST_GROUPS: u32 = 32767
 const MOST_WORDS: usize = 1 << 25
 const FACTOR_DEPTH: u32 = 64
 const OFTEN: u32 = 16
+const FLAGS: [u8; 32] = flags_by_letter()
+
+comptime fn flags_by_letter() -> [u8; 32] {
+    var out = [0u8; 32]
+    for (i, c) in b"dgimsuvy".iter().enumerate() { out[(c & 31) as usize] = 1 << i as u32 }
+    out
+}
+
 const DIGITS: Low = Low { words: [0x03ff_0000_0000_0000, 0] }
 const WORDS: Low = Low { words: [0x03ff_0000_0000_0000, 0x07ff_fffe_87ff_fffe] }
 const LETTERS: u64 = 0x07ff_fffe
@@ -263,6 +271,7 @@ struct Parser {
     behind: bool = false
     total_groups: u32 = 0
     turns: u32 = 0
+    nevers: bool = false
     depth: u32 = 0
     disjunctions: u32 = 0
     branch: u32 = 0
@@ -278,9 +287,8 @@ struct Parser {
 pub fn parse_flags(text: [u8]) -> u8? {
     var flags = 0u8
     for c in text {
-        let n = b"dgimsuvy".find(c)?
-        let flag = 1u8 << n as u32
-        if flags & flag != 0 { return None }
+        let flag = if c -% 0x60 < 32 { FLAGS[(c & 31) as usize] } else { 0 }
+        if flag == 0 || flags & flag != 0 { return None }
         flags |= flag
     }
     if flags & (UNICODE | UNICODE_SETS) == UNICODE | UNICODE_SETS { None } else { Some(flags) }
@@ -406,12 +414,16 @@ impl Parser {
     @cold
     fn encoded(self, i: usize) -> (u32, usize) {
         if i >= self.src.len { return (NONE, 0) }
-        let b = self.src[i] as u32
-        let n = if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
-        if n == 1 || n > self.src.len - i { return (b, 1) }
-        var c = b & 0x7f >> n as u32
-        for k in 1..n { c = c << 6 | (self.src[i + k] & 0x3f) as u32 }
-        (c, n)
+        let rest = self.src[i..]
+        let b = rest[0] as u32
+        if b < 0x80 || rest.len < 2 { return (b, 1) }
+        let c = (rest[1] & 0x3f) as u32
+        if b < 0xe0 { return ((b & 0x1f) << 6 | c, 2) }
+        if rest.len < 3 { return (b, 1) }
+        let c = c << 6 | (rest[2] & 0x3f) as u32
+        if b < 0xf0 { return ((b & 0xf) << 12 | c, 3) }
+        if rest.len < 4 { return (b, 1) }
+        ((b & 7) << 18 | c << 6 | (rest[3] & 0x3f) as u32, 4)
     }
     @cold
     @noinline
@@ -537,6 +549,7 @@ impl Parser {
     fn plain(mut self, kind: Kind, flags: u8) -> u32
         needs Alloc
     {
+        self.nevers = self.nevers || kind == Never
         self.add(Node { kind, flags })
     }
     @cold
@@ -567,25 +580,77 @@ impl Parser {
     @cold
     fn edges_node(mut self, edges: [u32]) -> u32
         needs Alloc
-        requires ascending(edges)
+    {
+        let from = self.tree.data.len
+        self.tree.data.extend(edges)
+        self.settled(from)
+    }
+    @cold
+    @noinline
+    fn settled(mut self, from: usize) -> u32
+        needs Alloc
     {
         let limit = if self.unicode { LIMIT } else { 0x1_0000 }
-        if edges.len == 0 || edges[0] >= limit { return self.plain(Never, 0) }
-        if self.unicode && (touches(edges, 0xd800, 0xe000) || touches(edges, 0x1_0000, LIMIT)) {
+        while self.tree.data.len > from && self.tree.data[self.tree.data.len - 1] >= limit {
+            let _ = self.tree.data.pop()
+        }
+        if (self.tree.data.len - from) % 2 == 1 { self.unit(limit) }
+        let edges = self.tree.data[from..]
+        if edges.len == 0 { return self.plain(Never, 0) }
+        if self.unicode && edges[edges.len - 1] > 0xd800 && is_ascending(edges) {
             if edges is [c, end] && end == c + 1 && c >= 0x1_0000 {
+                self.tree.data.truncate(from)
                 return self.text([0xd7c0 + (c >> 10), 0xdc00 | c & 0x3ff])
             }
-            let closed = whole(edges, 0xd800, 0xe000) && whole(edges, 0x1_0000, LIMIT)
-            return self.edges_as(Points, if closed { CLOSED } else { 0 }, edges)
-        }
-        if edges is [c, end, ..] && end == c + 1 {
-            if edges.len == 2 { return self.text([c]) }
-            if edges.len == 4 && edges[2] == c | 32 && edges[2] != c && edges[3] == edges[2] + 1 {
-                return self.text([edges[2] | 32 << 16])
+            if touches(edges, 0xd800, 0xe000) || touches(edges, 0x1_0000, LIMIT) {
+                let closed = whole(edges, 0xd800, 0xe000) && whole(edges, 0x1_0000, LIMIT)
+                return self.since(Points, if closed { CLOSED } else { 0 }, from)
             }
         }
-        let n = count_up_to(edges, limit - 1)
-        self.edges_as(Units, 0, if n % 2 == 1 { edges[..n] } else { edges })
+        if edges is [c, end, ..] && end == c + 1 {
+            if edges.len == 2 {
+                self.tree.data.truncate(from + 1)
+                return self.since(Text, 0, from)
+            }
+            if edges.len == 4 && edges[2] == c | 32 && edges[2] != c && edges[3] == edges[2] + 1 {
+                self.tree.data.truncate(from)
+                return self.text([c | 32 | 32 << 16])
+            }
+        }
+        self.since(Units, 0, from)
+    }
+    @cold
+    @noinline
+    fn flip(mut self, from: usize, at: u32)
+        needs Alloc
+    {
+        let n = self.tree.data.len
+        if n > from && self.tree.data[n - 1] == at {
+            self.tree.data.truncate(n - 1)
+        } else {
+            self.tree.data.push(at)
+        }
+    }
+    @cold
+    fn flip_all(mut self, from: usize, edges: [u32])
+        needs Alloc
+    {
+        if edges.len == 0 { return }
+        self.flip(from, edges[0])
+        self.tree.data.extend(edges[1..])
+    }
+    @cold
+    fn flip_low(mut self, from: usize, low: Low)
+        needs Alloc
+    {
+        for (w, turns) in low.turns().iter().enumerate() {
+            var left = turns
+            while left != 0 {
+                self.flip(from, w as u32 * 64 + left.trailing_zeros())
+                left &= left -% 1
+            }
+        }
+        if low.has(127) { self.flip(from, 128) }
     }
     @cold
     fn edges_as(mut self, kind: Kind, flags: u8, edges: [u32]) -> u32
@@ -641,8 +706,9 @@ impl Parser {
             0 => self.plain(Empty, 0)
             1 => self.items.pop() else { 0 }
             _ => {
-                for n in self.items[start..] {
-                    if self.tree.node(n).kind == Never {
+                if self.nevers {
+                    for n in self.items[start..] {
+                        if self.tree.node(n).kind != Never { continue }
                         self.items.truncate(start)
                         return self.plain(Never, 0)
                     }
@@ -690,23 +756,26 @@ impl Parser {
         if self.low != 0 { return false }
         let (src, start) = (self.src, self.i)
         let (folds, some) = (self.ignore_case, self.ignore_case && self.unicode)
+        let from = self.tree.data.len
         var end = start
         while end < src.len {
-            let c = src[end] as u32
+            var c = src[end] as u32
             if c >= 128 || PLAIN[(c >> 6) as usize] >> (c & 63) & 1 == 0 { break }
-            if some && (c | 32 == 0x6b || c | 32 == 0x73) { break }
+            if folds && is_letter(c) {
+                if some && (c | 32 == 0x6b || c | 32 == 0x73) { break }
+                c |= 32 | 32 << 16
+            }
+            self.tree.data.push(c)
             end += 1
         }
+        if self.tree.data.len == from { return false }
         let wide = end < src.len && src[end] >= 128
-        if end > start && end < src.len && is_quantifier(src[end]) { end -= 1 }
-        if end <= start { return false }
-        self.tree.data.reserve(end - start)
-        for b in src[start..end] {
-            let c = b as u32
-            self.tree.data.push(if folds && is_letter(c) { c | 32 | 32 << 16 } else { c })
+        if end < src.len && is_quantifier(src[end]) {
+            end -= 1
+            self.tree.data.truncate(end - start + from)
         }
         self.back(end)
-        !wide
+        self.tree.data.len > from && !wide
     }
     @cold
     fn sees_quantifier(self) -> bool {
@@ -831,13 +900,15 @@ impl Parser {
     fn alternation(mut self, start: usize, depth: u32) -> u32
         needs Alloc
     {
-        var out = start
-        for i in start..self.items.len {
-            if self.tree.node(self.items[i]).kind == Never { continue }
-            self.items[out] = self.items[i]
-            out += 1
+        if self.nevers {
+            var out = start
+            for i in start..self.items.len {
+                if self.tree.node(self.items[i]).kind == Never { continue }
+                self.items[out] = self.items[i]
+                out += 1
+            }
+            self.items.truncate(out)
         }
-        self.items.truncate(out)
         if self.items.len > start + 1 && depth < FACTOR_DEPTH { self.factor(start, depth) }
         match self.items.len - start {
             0 => self.plain(Never, 0)
@@ -944,8 +1015,7 @@ impl Parser {
                 k = next[k as usize]
             }
             let tails = self.alternation(start, depth + 1)
-            let text = self.leading_text(first) else { 0 }
-            let head = self.add(Node { len: family.shared, ..self.tree.node(text) })
+            let head = self.add(Node { kind: Text, from: family.head, len: family.shared })
             self.item(head)
             self.push_joined(tails, start)
             let whole = if self.items.len == start + 1 {
@@ -963,23 +1033,19 @@ impl Parser {
     fn drop_prefix(mut self, n: u32, count: u32) -> u32
         needs Alloc
     {
-        let node = self.tree.node(n)
         let text = self.leading_text(n) else { return n }
-        let whole = self.tree.node(text)
-        let rest = if whole.len > count {
-            Some(self.add(Node { from: whole.from + count, len: whole.len - count, ..whole }))
-        } else {
-            None
+        let len = self.tree.node(text).len
+        if len > count {
+            self.tree.nodes[text as usize].from += count
+            self.tree.nodes[text as usize].len = len - count
+            return n
         }
-        if node.kind == Text { return rest else { self.plain(Empty, 0) } }
-        let start = self.items.len
-        if rest is Some(r) { self.item(r) }
-        for k in 1..node.len { self.item(self.tree.data[(node.from + k) as usize]) }
-        if self.items.len == start + 1 {
-            self.items.pop() else { 0 }
-        } else {
-            self.list(Seq, start)
-        }
+        if text == n { return self.plain(Empty, 0) }
+        let node = self.tree.node(n)
+        if node.len <= 2 { return self.tree.data[(node.from + 1) as usize] }
+        self.tree.nodes[n as usize].from = node.from + 1
+        self.tree.nodes[n as usize].len = node.len - 1
+        n
     }
     @cold
     @noinline
@@ -1648,7 +1714,7 @@ impl Parser {
         var (low, set) = (Low {}, Set.new())
         var knows = false
         loop {
-            self.class_run(mut low)?
+            self.class_run(mut low, mut set)?
             if self.is_done() { fail OpenClass }
             if self.take(']') { break }
             self.room()?
@@ -1679,56 +1745,79 @@ impl Parser {
                 return self.low_node(low, negated)
             }
         }
-        var both = Set.new()
-        for (w, turns) in low.turns().iter().enumerate() {
-            var left = turns
-            while left != 0 {
-                both.turn(w as u32 * 64 + left.trailing_zeros())
-                left &= left -% 1
-            }
+        let from = self.tree.data.len
+        let folds = self.ignore_case
+        if negated && !folds { self.unit(0) }
+        self.flip_low(from, low)
+        self.flip_all(from, set.view())
+        if folds {
+            set = Set.of_pairs(self.tree.data[from..])
+            self.tree.data.truncate(from)
+            close_case(mut set, self.unicode)
+            if negated { self.unit(0) }
+            self.flip_all(from, set.view())
         }
-        if low.has(127) { both.turn(128) }
-        both.unite(set.view())
-        if self.ignore_case { close_case(mut both, self.unicode) }
-        let node = self.set(if negated { both.inverted() } else { move both })
+        if negated { self.flip(from, LIMIT) }
+        let node = self.settled(from)
         if knows { self.keep(start, node) } else { node }
     }
     @cold
     @noinline
-    fn class_run(mut self, mut low: Low)
+    fn class_run(mut self, mut low: Low, mut set: Set)
+        needs Alloc
         fails RegexpError
     {
         if self.low != 0 { return }
         let src = self.src
         var i = self.i
-        while i < src.len {
-            let c = src[i]
-            if c >= 128 || c == b']' || c == b'\\' { break }
-            i += 1
-            if i >= src.len || src[i] != b'-' {
-                low.put(c as u32)
+        while i < src.len && src[i] != b']' {
+            let (c, n) = self.near_char(i)
+            if n == 0 { break }
+            let next = i + n
+            if next >= src.len || src[next] != b'-' {
+                add_range(mut low, mut set, c, c)
+                i = next
                 continue
             }
-            let end = if i + 1 < src.len { src[i + 1] } else { b'\\' }
-            if end == b']' {
-                low.put(c as u32)
+            if next + 1 >= src.len { break }
+            if src[next + 1] == b']' {
+                add_range(mut low, mut set, c, c)
+                i = next
                 continue
             }
-            if end >= 128 || end == b'\\' {
-                i -= 1
-                break
-            }
+            let (end, more) = self.near_char(next + 1)
+            if more == 0 { break }
             if c > end { fail RangeOrder }
-            low.fill(c as u32, end as u32)
-            i += 2
+            add_range(mut low, mut set, c, end)
+            i = next + 1 + more
         }
         self.back(i)
+    }
+    @inline
+    fn near_char(self, i: usize) -> (u32, usize) {
+        let b = if i < self.src.len { self.src[i] } else { b'\\' }
+        if b < 128 && b != b'\\' { return (b as u32, 1) }
+        self.far_char(i)
+    }
+    @cold
+    @noinline
+    fn far_char(self, i: usize) -> (u32, usize) {
+        let src = self.src
+        if i + 1 >= src.len { return (0, 0) }
+        var (c, n) = (0u32, 6usize)
+        if src[i] != b'\\' {
+            (c, n) = self.encoded(i)
+        } else if src[i + 1] == b'u' && self.hex_near(i + 2) is Some(h) {
+            c = h
+        } else {
+            return (0, 0)
+        }
+        if c >= 0x1_0000 || self.unicode && is_lead(c) { (0, 0) } else { (c, n) }
     }
     @cold
     fn low_node(mut self, low: Low, negated: bool) -> u32
         needs Alloc
     {
-        let turns = low.turns()
         let count = low.words[0].count_ones() + low.words[1].count_ones()
         if !negated {
             if count == 0 { return self.plain(Never, 0) }
@@ -1743,17 +1832,8 @@ impl Parser {
             }
         }
         let from = self.tree.data.len
-        let first = negated && !low.has(0)
-        if first { self.unit(0) }
-        for (w, word) in turns.iter().enumerate() {
-            var left = word
-            if w == 0 && negated { left &= ~1 }
-            while left != 0 {
-                self.unit(w as u32 * 64 + left.trailing_zeros())
-                left &= left -% 1
-            }
-        }
-        if low.has(127) { self.unit(128) }
+        if negated { self.unit(0) }
+        self.flip_low(from, low)
         self.closed_edges(from, negated)
     }
     @cold
@@ -1784,10 +1864,6 @@ impl Parser {
         let c = self.peek()
         match if c < 128 { c as u8 } else { 0 } {
             b'b' => { self.skip(1); return Char(8) }
-            b'u' => if self.hex_near(self.i + 1) is Some(h) && !(self.unicode && is_lead(h)) {
-                self.skip(5)
-                return Char(h)
-            }
             b'd' => { self.skip(1); low.unite(DIGITS); return Many }
             b'w' if !self.ignore_case || !self.unicode => {
                 self.skip(1)
@@ -1798,7 +1874,13 @@ impl Parser {
         }
         var strings = Strings {}
         if self.class_escape(mut strings)? is Some((more, _)) {
-            set.unite(more.view())
+            let edges = more.view()
+            var k = 0usize
+            while k + 1 < edges.len && edges[k] < 128 {
+                add_range(mut low, mut set, edges[k], edges[k + 1] -| 1)
+                k += 2
+            }
+            if k <= edges.len { set.unite(edges[k..]) }
             return Many
         }
         Char(self.char_escape(true)?)

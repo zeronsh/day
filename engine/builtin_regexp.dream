@@ -18,8 +18,8 @@ use regexp_replace.regexp_replace
 use regexp_runs.{Runs, Spans, ends_of}
 use regexps.{
     Search, LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species,
-    is_found, is_plain, is_pristine, is_whole, match_array, pattern_for, pattern_new, regexp_object,
-    regexp_quick, search_open
+    has_our_match, is_found, is_plain, is_pristine, is_whole, match_array, pattern_for, pattern_new,
+    regexp_object, regexp_quick, search_open
 }
 use std.cpu.likely
 use string.{concat, slice, text_of_bytes}
@@ -117,7 +117,8 @@ fn pattern_from(mut vm: Vm, source: Value, flags: Value, legacy: bool) -> Gc<Pat
 pub fn is_regexp(mut vm: Vm, v: Value) -> bool
     fails Thrown
 {
-    if !v.is_object() { return false }
+    let o = v.object() else { return false }
+    if o.kind() == layout.REGEXP && has_our_match(mut vm, o)? { return true }
     let key = vm.names.Symbol_match
     let matcher = vm.get(v, key)?
     if matcher == UNDEFINED { as_regexp(v) is Some(_) } else { matcher.truthy() }
@@ -137,7 +138,7 @@ fn regexp_made(mut vm: Vm, args: [Value], target: Value, called: bool) -> Value
     let legacy = target == own
     if as_regexp(pattern) is Some(r) {
         var p = r.pattern
-        let proto = proto_from(mut vm, target, fallback)?
+        let proto = if legacy { fallback } else { proto_from(mut vm, target, fallback)? }
         let bits = if flags == UNDEFINED { p.flags } else { flags_of(mut vm, flags)? }
         if bits != p.flags || legacy != (p.marks & LEGACY != 0) {
             p = pattern_for(mut vm, p.source, bits, legacy)?
@@ -150,7 +151,7 @@ fn regexp_made(mut vm: Vm, args: [Value], target: Value, called: bool) -> Value
         source = vm.get(pattern, from)?
         if flags == UNDEFINED { mode = vm.get(pattern, how)? }
     }
-    let proto = proto_from(mut vm, target, fallback)?
+    let proto = if legacy { fallback } else { proto_from(mut vm, target, fallback)? }
     let p = pattern_from(mut vm, source, mode, legacy)?
     regexp_object(mut vm, p, proto)?.value()
 }
