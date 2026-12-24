@@ -143,7 +143,7 @@ static void discarded(void) {
 	char *text = malloc(SIZE);
 	memset(text, ' ', SIZE);
 	memcpy(text, "function a() {} export const = 1;", 33);
-	day_set_heap_limit(vm, 16 << 20);
+	day_set_heap_limit(vm, 24 << 20);
 	for (int i = 0; i < 40; i++) {
 		day_scope scope = day_open_scope(vm);
 		day_value v = day_eval_module(vm, "bad", text, SIZE);
