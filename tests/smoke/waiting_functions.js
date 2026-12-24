@@ -1,5 +1,5 @@
 const pad = " ".repeat(5000);
-const source = `(function () {${pad}
+const all = (0, eval)(`(function () {${pad}
   function shared() {
     var total = 0, fixed = 7, self = this;
     let block = 1;
@@ -53,9 +53,7 @@ const source = `(function () {${pad}
     return show()() + outer;
   }
   return { shared, cycle, owners, mapped, early, rounds, kinds, named, hidden };
-})`;
-let all;
-for (let load = 0; load < 4; load++) all = (0, eval)(source)();
+})`)();
 for (let round = 0; round < 2; round++) {
   console.log(JSON.stringify([
     all.shared(), all.cycle(), all.owners.call({ tag: "t" }, 1, 2), all.mapped(1), all.early(),

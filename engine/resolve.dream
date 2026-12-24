@@ -227,6 +227,11 @@ pub struct Fn {
     pub single: [Vec<u8>; 0] = []
 }
 
+struct Call {
+    from: FnId
+    to: BindingId
+}
+
 struct Dynamic {
     binding: BindingId
     scopes: Run
@@ -288,6 +293,7 @@ pub struct Resolver {
     regions: Vec<Region>
     loops: Vec<Loop>
     dynamics: Vec<Dynamic>
+    calls: Vec<Call> = []
     pub fn_of: Vec<FnId>
     pub env_of: Vec<EnvId>
     pub pool: Pool = Pool {}
@@ -378,6 +384,7 @@ impl Resolver {
             place(self.regions),
             place(self.loops),
             place(self.dynamics),
+            place(self.calls),
             place(self.fn_of),
             place(self.env_of),
             place(self.pool.words),
@@ -734,7 +741,7 @@ impl Resolver {
             create_loop: outer.on_loop
             create_region: outer.region
             create_header: self.header_env
-            apart: !self.defers || self.mostly_called && self.length_of(func) >= SURELY_CALLED
+            apart: !self.defers
         }
         self.fns.push(move made)
         self.fn_of[func.at as usize] = f
@@ -775,6 +782,7 @@ impl Resolver {
         self.walk_body(env, body, kind == Module || outer.is_some() && !strict)
         if kind == Module { self.fix_module_bindings(env, body) }
         self.settle_self_refs()
+        self.follow_calls()
         f
     }
 
@@ -2253,6 +2261,7 @@ impl Resolver {
         }
         self.walk_expr(x)
         self.args_written(x)
+        if self.defers && self.is_module_itself(x) { self.handed_out(value) }
         if logical { self.conditional_expr(value) } else { self.walk_expr(value) }
     }
 
@@ -2281,22 +2290,66 @@ impl Resolver {
         if !optional && self.name_of(self.tree.bare(callee)) == EVAL { self.capture_everything(x) }
     }
 
-    fn now_called(mut self, callee: Id) {
+    fn is_module_itself(self, x: Id) -> bool {
+        let Member { obj, name, .. } = self.tree.what(x) else { return false }
+        if self.tree.name_bytes(name) != b"exports" { return false }
+        let Ident { name, .. } = self.tree.what(obj) else { return false }
+        self.tree.name_bytes(name) == b"module"
+    }
+
+    fn handed_out(mut self, value: Id)
+        needs Alloc
+    {
+        if self.tree.what(value) is Function { func } {
+            self.tree.funcs[func.at as usize].called = true
+        } else {
+            self.now_called(value)
+        }
+    }
+
+    fn now_called(mut self, callee: Id)
+        needs Alloc
+    {
         let Ident { name, .. } = self.tree.what(callee) else { return }
         let b = BindingId { at: self.seen(name) }
         let func = self.bindings[b.at as usize].func
         if func.is_none() || self.tree.func(func).called || self.tree.func(func).known != 0 {
             return
         }
-        let home = self.home(b)
-        var f = self.now
+        let call = Call { from: self.now, to: b }
+        if !self.follow(call) && !self.again { self.calls.push(call) }
+    }
+
+    fn follow(mut self, call: Call) -> bool {
+        let home = self.home(call.to)
+        var f = call.from
         while f != home {
-            if !self.func_of(f).called { return }
+            if !self.func_of(f).called { return false }
             f = self.fns[f.at as usize].parent
         }
+        let func = self.bindings[call.to.at as usize].func
         self.tree.funcs[func.at as usize].called = true
         let made = self.fn_of[func.at as usize]
         if made.is_some() { self.fns[made.at as usize].waits = false }
+        true
+    }
+
+    fn follow_calls(mut self) {
+        var left = self.calls.len
+        loop
+            decreases left
+        {
+            var kept = 0usize
+            for i in 0..left {
+                let call = self.calls[i]
+                if self.follow(call) { continue }
+                self.calls[kept] = call
+                kept += 1
+            }
+            if kept >= left { break }
+            left = kept
+        }
+        self.calls.clear()
     }
 
     fn args_written(mut self, x: Id) {
@@ -2776,7 +2829,6 @@ impl Resolver {
 
 const MANY_PARAMETERS: usize = 4096
 const LAZY_NEST: u64 = 4
-const SURELY_CALLED: u32 = 0x1000
 fn private_spot(e: EnvId, name: Name) -> u64 { (e.at as u64) << 32 | name.at as u64 }
 
 const WORTH_KNOWING: u32 = 64
