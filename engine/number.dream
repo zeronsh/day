@@ -1,4 +1,5 @@
 use number_table.{LEAST_TEN, MOST_TEN, NEAR_TEN, near_power, power_of_ten}
+use std.limbs.{Divisor, divide_one_here}
 use std.cpu.{likely, unlikely}
 
 pub const F64_ROOM: usize = 32
@@ -155,27 +156,40 @@ fn scaled(by: u64, k: i32) -> (u64, u64, u64)
     (rest, whole +% carry as u64, high)
 }
 
-fn place(mut out: [u8], d: Decimal) -> usize
-    requires out.len >= F64_ROOM - 1
-    requires -400 <= d.ten && d.ten <= 400
-    ensures result <= 25
+struct Digits {
+    first: u8
+    b: u64
+    c: u64
+    count: i32
+}
+
+@inline
+fn spread(digits: u64) -> Digits
+    ensures 1 <= result.count && result.count <= 17
 {
-    let point = d.ten + 17
-    let rest = d.digits % E16
+    let rest = digits % E16
     let (b, c) = (eight(rest / E8), eight(rest % E8))
-    let n = if c != 0 {
+    let count = if c != 0 {
         17 - (c.leading_zeros() / 8) as i32
     } else if b != 0 {
         9 - (b.leading_zeros() / 8) as i32
     } else {
         1
     }
-    let first = b'0' +% (d.digits / E16) as u8
-    let (b, c) = (b | ZEROS, c | ZEROS)
+    Digits { first: b'0' +% (digits / E16) as u8, b: b | ZEROS, c: c | ZEROS, count }
+}
+
+fn place(mut out: [u8], d: Decimal) -> usize
+    requires out.len >= F64_ROOM - 1
+    requires -400 <= d.ten && d.ten <= 400
+    ensures result <= 25
+{
+    let point = d.ten + 17
+    let Digits { first, b, c, count } = spread(d.digits)
     if 0 < point && point <= 21 {
         out[0] = first
         out.write<u64>(1, b)
-        if n <= point {
+        if count <= point {
             out.write<u64>(9, c)
             out.write<u32>(17, ZEROS as u32)
             return point as usize
@@ -189,7 +203,7 @@ fn place(mut out: [u8], d: Decimal) -> usize
             out.write<u64>(at + 1, c >> (point - 9) as u32 * 8)
         }
         out[at] = b'.'
-        return n as usize + 1
+        return count as usize + 1
     }
     if -6 < point && point <= 0 {
         out.write<u64>(0, POINT_ZEROS)
@@ -197,13 +211,22 @@ fn place(mut out: [u8], d: Decimal) -> usize
         out[at] = first
         out.write<u64>(at + 1, b)
         out.write<u64>(at + 9, c)
-        return at + n as usize
+        return at + count as usize
     }
+    place_scientific(mut out, d)
+}
+
+fn place_scientific(mut out: [u8], d: Decimal) -> usize
+    requires out.len >= F64_ROOM - 1
+    requires -400 <= d.ten && d.ten <= 400
+    ensures result <= 25
+{
+    let Digits { first, b, c, count } = spread(d.digits)
     out[0] = first
     out[1] = b'.'
     out.write<u64>(2, b)
     out.write<u64>(10, c)
-    exponent_write(mut out, if n > 1 { n as usize + 1 } else { 1 }, point - 1)
+    exponent_write(mut out, if count > 1 { count as usize + 1 } else { 1 }, d.ten + 16)
 }
 
 fn exponent_write(mut out: [u8], at: usize, exponent: i32) -> usize
@@ -266,4 +289,632 @@ fn odd_write(mut out: [u8], x: f64) -> usize
     }
     out[..word.len].copy_from(word)
     word.len
+}
+
+pub const LONG_ROOM: usize = 1184
+
+const LIMBS: usize = 42
+const FIVE_27: u64 = 7_450_580_596_923_828_125
+
+pub struct Big {
+    limbs: [u64; LIMBS]
+    len: usize
+    invariant len <= LIMBS
+}
+
+impl Big {
+    @inline
+    pub fn of(x: u64) -> Big
+        ensures result.len <= 1
+    {
+        var limbs = [0u64; LIMBS]
+        limbs[0] = x
+        Big { limbs, len: (x != 0) as usize }
+    }
+    pub fn len(self) -> usize
+        ensures result == self.len
+    {
+        self.len
+    }
+    pub fn scale(mut self, by: u64, more: u64)
+        requires self.len < LIMBS
+        ensures self.len <= old(self).len + 1
+    {
+        var carry = more
+        for i in 0..self.len {
+            let (low, high) = self.limbs[i].mul_full(by)
+            let (sum, over) = low.overflowing_add(carry)
+            self.limbs[i] = sum
+            carry = high +% over as u64
+        }
+        if carry != 0 {
+            self.limbs[self.len] = carry
+            self.len += 1
+        }
+    }
+    fn times_five(mut self, power: usize)
+        requires self.len + power / 27 < LIMBS
+        ensures self.len <= old(self).len + power / 27 + 1
+    {
+        ghost let before = self.len
+        var left = power
+        while left >= 27
+            invariant left <= power && (power - left) % 27 == 0
+            invariant self.len <= before + (power - left) / 27
+            decreases left
+        {
+            self.scale(FIVE_27, 0)
+            left -= 27
+        }
+        var last = 1u64
+        for _ in 0..left { last *%= 5 }
+        self.scale(last, 0)
+    }
+    fn shift(mut self, by: i32)
+        requires by > -4096 && self.len + max(by, 0) as usize / 64 < LIMBS
+    {
+        let n = self.len
+        if by >= 0 {
+            let (words, bits) = (by as usize / 64, by as u32 % 64)
+            var below = 0u64
+            for i in 0..n {
+                let x = self.limbs[i]
+                self.limbs[i] = x << bits | below
+                below = x >> 1 >> 63 - bits
+            }
+            self.limbs[n] = below
+            if words > 0 {
+                self.limbs.copy_within(0, n + 1, words)
+                self.limbs[..words].fill(0)
+            }
+            self.len = n + 1 + words
+        } else {
+            let (words, bits) = ((-by) as usize / 64, (-by) as u32 % 64)
+            if words >= n {
+                self.len = 0
+                return
+            }
+            for i in 0..n - words {
+                let above = if i + words + 1 < n { self.limbs[i + words + 1] } else { 0 }
+                self.limbs[i] = self.limbs[i + words] >> bits | above << 1 << 63 - bits
+            }
+            self.len = n - words
+        }
+        self.trim()
+    }
+    fn trim(mut self)
+        ensures self.len <= old(self).len
+    {
+        while self.len > 0 && self.limbs[self.len - 1] == 0
+            invariant self.len <= old(self).len
+            decreases self.len
+        {
+            self.len -= 1
+        }
+    }
+    fn divide(mut self, by: Divisor) -> u64 {
+        let rest = divide_one_here(mut self.limbs[..self.len], by)
+        self.trim()
+        rest
+    }
+}
+
+fn big_write(mut out: [u8], mut big: Big, radix: u64) -> usize
+    requires 2 <= radix && radix <= 36
+    ensures result <= out.len
+{
+    var chunk = radix
+    var count = 1usize
+    while chunk <= 2 * HIDDEN / radix
+        invariant radix <= chunk && chunk <= 2 * HIDDEN && count < 64
+    {
+        if count == 63 { break }
+        chunk *= radix
+        count += 1
+    }
+    let by = Divisor.of(chunk)
+    let share = u64.MAX / radix + 1
+    var at = out.len
+    while big.len > 0 && at > 0
+        invariant at <= out.len
+    {
+        let part = big.divide(by)
+        let least = if big.len > 0 { count } else { 1 }
+        at = whole_write(mut out[..at], part, radix, share, least)
+    }
+    at
+}
+
+@inline
+fn whole_write(mut out: [u8], x: u64, radix: u64, share: u64, count: usize) -> usize
+    ensures result <= out.len
+{
+    var at = out.len
+    var rest = x
+    var least = count
+    if share.is_power_of_two() {
+        let bits = radix.trailing_zeros()
+        while at > 0 && (rest != 0 || least > 0)
+            invariant at <= out.len
+        {
+            at -= 1
+            out[at] = letter(rest & radix -% 1)
+            rest >>= bits
+            least -|= 1
+        }
+        return at
+    }
+    while at > 0 && (rest != 0 || least > 0)
+        invariant at <= out.len
+    {
+        let (_, next) = rest.mul_full(share)
+        at -= 1
+        out[at] = letter(rest -% next *% radix)
+        rest = next
+        least -|= 1
+    }
+    at
+}
+
+@inline
+fn letter(d: u64) -> u8 {
+    d as u8 +% if d < 10 { b'0' } else { b'a' - 10 }
+}
+
+const SCRATCH: usize = 512
+const END: usize = 400
+
+fn exact_digits(mut out: [u8; SCRATCH], c: u64, two: i32, ten: usize) -> usize
+    requires -1100 <= two &&
+        two <= 972 &&
+        ten <= 1075 &&
+        (ten == 0 || ten <= 512 && two <= 0 || two + ten as i32 <= 0)
+    ensures result <= END
+{
+    out.fill(b'0')
+    var big = Big.of(c)
+    big.times_five(ten)
+    big.shift(two + ten as i32)
+    big_write(mut out[..END], mut big, 10)
+}
+
+fn round_at(mut digits: [u8], keep: usize) {
+    if keep >= digits.len || digits[keep] < b'5' { return }
+    var i = keep
+    while i > 0
+        invariant i <= keep
+    {
+        i -= 1
+        if digits[i] != b'9' {
+            digits[i] +%= 1
+            return
+        }
+        digits[i] = b'0'
+    }
+}
+
+struct Parts {
+    c: u64
+    two: i32
+}
+
+@inline
+fn parts(x: f64) -> Parts
+    ensures -1074 <= result.two && result.two <= 972 && result.c < 2 * HIDDEN
+{
+    let bits = x.to_bits()
+    let exponent = (bits / HIDDEN % 2048) as i32
+    let fraction = bits % HIDDEN
+    if exponent == 0 {
+        Parts { c: fraction, two: -1074 }
+    } else {
+        Parts { c: HIDDEN + fraction, two: exponent - 1075 }
+    }
+}
+
+@inline
+fn ten_to(k: i32) -> u64
+    requires 0 <= k && k <= 19
+    ensures result > 0
+{
+    max(near_power(k) >> 63 - (k * 1741647 >> 19), 1)
+}
+
+@inline
+fn half_up(low: u64, high: u64, down: i32) -> u64
+    requires down >= 1
+{
+    let by = down - 1
+    let twice = if by < 64 {
+        high << 1 << 63 - by | low >> by
+    } else if by < 128 {
+        high >> by - 64
+    } else {
+        0
+    }
+    twice / 2 + twice % 2
+}
+
+fn padded_write(mut out: [u8], at: usize, v: u64, count: usize)
+    requires count <= 24 && at + count + 8 <= out.len
+{
+    if count > 8 {
+        padded_write(mut out, at, v / E8, count - 8)
+        out.write<u64>(at + count - 8, eight(v % E8) | ZEROS)
+    } else if count > 0 {
+        out.write<u64>(at, (eight(v % E8) | ZEROS) >> (8 - count) as u32 * 8)
+    }
+}
+
+pub const TEXT_ROOM: usize = 160
+
+pub fn f64_fixed(mut out: [u8], x: f64, places: usize) -> usize
+    requires out.len >= TEXT_ROOM && places <= 100
+    ensures result <= out.len
+{
+    let size = x.abs()
+    if !(size < 1e21) { return f64_write(mut out, x) }
+    let minus = (x < 0.0) as usize
+    out[0] = b'-'
+    let Parts { c, two } = parts(size)
+    if two > 10 || places > 18 { return minus + fixed_slow(mut out[minus..], c, two, places) }
+    if two >= 0 {
+        let n = minus + u64_write(mut out[minus..], c << two)
+        if places == 0 { return n }
+        out[n] = b'.'
+        out[n + 1..n + 1 + places].fill(b'0')
+        return n + 1 + places
+    }
+    let down = -two
+    var whole = if down < 64 { c >> down } else { 0 }
+    let part = if down < 64 { c -% (whole << down) } else { c }
+    let unit = ten_to(places as i32)
+    let (low, high) = part.mul_full(unit)
+    let digits = half_up(low, high, down)
+    let carry = digits >= unit
+    if carry { whole +%= 1 }
+    let n = minus + u64_write(mut out[minus..], whole)
+    if places == 0 { return n }
+    out[n] = b'.'
+    padded_write(mut out, n + 1, if carry { 0 } else { digits }, places)
+    n + 1 + places
+}
+
+@noinline
+fn fixed_slow(mut out: [u8], c: u64, two: i32, places: usize) -> usize
+    requires out.len >= TEXT_ROOM - 1 && places <= 100 && -1074 <= two && two <= 972
+    ensures result < out.len
+{
+    var text = [0u8; SCRATCH]
+    var point = END
+    var from = END
+    if two >= 0 {
+        from = exact_digits(mut text, c, two, 0)
+    } else {
+        from = exact_digits(mut text, c, two, places + 1)
+        point = END - 1 - places
+        round_at(mut text, END - 1)
+    }
+    from = min(from, point - 1)
+    if from > 0 && text[from - 1] != b'0' { from -= 1 }
+    let whole = min(point - from, 30)
+    out[..whole].copy_from(text[from..from + whole])
+    if places == 0 { return whole }
+    out[whole] = b'.'
+    out[whole + 1..whole + 1 + places].copy_from(text[point..point + places])
+    whole + 1 + places
+}
+
+struct Precise {
+    digits: u64
+    ten: i32
+}
+
+@inline
+fn ten_below(x: Parts) -> i32
+    requires -1074 <= x.two && x.two <= 972 && x.c < 2 * HIDDEN
+    ensures -324 <= result && result <= 311
+{
+    ((x.two + 64 - max(x.c, 1).leading_zeros() as i32 - 1) * 1262611 >> 22)
+}
+
+fn precise(x: Parts, count: usize) -> Precise?
+    requires -1074 <= x.two && x.two <= 972 && x.c < 2 * HIDDEN && 1 <= count && count <= 101
+    ensures result is Some(r) implies -324 <= r.ten && r.ten <= 312 && count <= 18
+{
+    if count > 18 { return None }
+    let below = ten_below(x)
+    let up = max(x.c, 1).leading_zeros()
+    for ten in below..below + 2 {
+        let power = count as i32 - 1 - ten
+        if power < LEAST_TEN || power > MOST_TEN { return None }
+        let down = up as i32 - x.two - (power * 1741647 >> 19) - 1
+        if down < 1 || down > 63 { return None }
+        let (rest, whole, _) = scaled(x.c << up, power)
+        let half = 1u64 << down - 1
+        let part = whole % (half * 2)
+        if part == half && rest <= 1 && (power < 0 || power > NEAR_TEN) { return None }
+        let digits = (whole >> down) +% (part >= half) as u64
+        if digits < ten_to(count as i32) { return Some(Precise { digits, ten }) }
+    }
+    None
+}
+
+@inline
+fn scientific(mut out: [u8], digits: [u8], ten: i32) -> usize
+    requires digits.len >= 1 && digits.len + 7 <= out.len && -1000 < ten && ten < 1000
+    ensures result <= out.len
+{
+    out[0] = digits[0]
+    if digits.len == 1 { return exponent_write(mut out, 1, ten) }
+    out[1] = b'.'
+    out[2..digits.len + 1].copy_from(digits[1..])
+    exponent_write(mut out, digits.len + 1, ten)
+}
+
+@inline
+fn positional(mut out: [u8], digits: [u8], ten: i32) -> usize
+    requires digits.len >= 1 && digits.len <= 101 && out.len >= TEXT_ROOM - 1
+    requires -6 <= ten && ten < digits.len as i32
+    ensures result <= out.len
+{
+    if ten < 0 {
+        out.write<u64>(0, POINT_ZEROS)
+        let at = (1 - ten) as usize
+        out[at..at + digits.len].copy_from(digits)
+        return at + digits.len
+    }
+    let whole = ten as usize + 1
+    out[..whole].copy_from(digits[..whole])
+    if whole == digits.len { return whole }
+    out[whole] = b'.'
+    out[whole + 1..digits.len + 1].copy_from(digits[whole..])
+    digits.len + 1
+}
+
+fn counted_write(mut out: [u8], x: f64, count: usize, plain: bool) -> usize
+    requires out.len >= TEXT_ROOM && 1 <= count && count <= 101
+    ensures result <= out.len
+{
+    let minus = (x < 0.0) as usize
+    out[0] = b'-'
+    let size = parts(x)
+    if precise(size, count) is Some(p) {
+        var text = [0u8; 32]
+        padded_write(mut text, 0, p.digits, count)
+        return minus + arrange(mut out[minus..], text[..count], p.ten, plain)
+    }
+    minus + counted_slow(mut out[minus..], size, count, plain)
+}
+
+@inline
+fn arrange(mut out: [u8], digits: [u8], ten: i32, plain: bool) -> usize
+    requires digits.len >= 1 && digits.len <= 101 && out.len >= TEXT_ROOM - 1
+    requires -1000 < ten && ten < 1000
+    ensures result <= out.len
+{
+    if plain && -6 <= ten && ten < digits.len as i32 {
+        positional(mut out, digits, ten)
+    } else {
+        scientific(mut out, digits, ten)
+    }
+}
+
+@noinline
+fn counted_slow(mut out: [u8], x: Parts, count: usize, plain: bool) -> usize
+    requires out.len >= TEXT_ROOM - 1 && 1 <= count && count <= 101
+    requires -1074 <= x.two && x.two <= 972 && x.c < 2 * HIDDEN
+    ensures result <= out.len
+{
+    var text = [0u8; SCRATCH]
+    let more = if x.two >= 0 { 0 } else { max(count as i32 - ten_below(x), 0) }
+    var at = exact_digits(mut text, x.c, x.two, more as usize)
+    var ten = (END - at) as i32 - 1 - more
+    round_at(mut text, at + count)
+    if at > 0 && text[at - 1] != b'0' {
+        at -= 1
+        ten += 1
+    }
+    arrange(mut out, text[at..at + count], ten, plain)
+}
+
+pub fn f64_precision(mut out: [u8], x: f64, count: usize) -> usize
+    requires out.len >= TEXT_ROOM && 1 <= count && count <= 100
+    ensures result <= out.len
+{
+    if x - x != 0.0 { return odd_write(mut out, x) }
+    if x == 0.0 { return zeros_write(mut out, count, true) }
+    counted_write(mut out, x, count, true)
+}
+
+pub fn f64_exponential(mut out: [u8], x: f64, places: usize?) -> usize
+    requires out.len >= TEXT_ROOM
+    requires places is Some(n) implies n <= 100
+    ensures result <= out.len
+{
+    if x - x != 0.0 { return odd_write(mut out, x) }
+    let Some(places) = places else {
+        if x == 0.0 { return zeros_write(mut out, 1, false) }
+        let minus = (x < 0.0) as usize
+        out[0] = b'-'
+        return minus + place_scientific(mut out[minus..], shortest(x))
+    }
+    if x == 0.0 { return zeros_write(mut out, places + 1, false) }
+    counted_write(mut out, x, places + 1, false)
+}
+
+@cold
+fn zeros_write(mut out: [u8], count: usize, plain: bool) -> usize
+    requires out.len >= TEXT_ROOM && 1 <= count && count <= 101
+    ensures result <= out.len
+{
+    let text = [b'0'; 101]
+    arrange(mut out, text[..count], 0, plain)
+}
+
+const POINT: usize = 56
+
+pub fn f64_radix(mut out: [u8], x: f64, radix: u32) -> usize
+    requires out.len >= LONG_ROOM && 2 <= radix && radix <= 36
+    ensures result <= out.len
+{
+    if radix == 10 || x - x != 0.0 || x == 0.0 { return f64_write(mut out, x) }
+    let size = x.abs()
+    var from = POINT
+    var end = POINT
+    if size < 9007199254740992.0 {
+        var whole = size as i64 as u64
+        let part = size - size as i64 as f64
+        if part != 0.0 {
+            let (stop, carry) = fraction_write(mut out, size, part, radix)
+            end = stop
+            whole +%= carry as u64
+        }
+        from = whole_write(mut out[..POINT], whole, radix as u64, u64.MAX / radix as u64 + 1, 1)
+    } else {
+        let Parts { c, two } = parts(size)
+        var big = Big.of(c)
+        big.shift(min(two, 971))
+        from = big_write(mut out, mut big, radix as u64)
+        end = out.len
+    }
+    if from > 0 && x < 0.0 {
+        from -= 1
+        out[from] = b'-'
+    }
+    if from > end { return 0 }
+    out.copy_within(from, end - from, 0)
+    end - from
+}
+
+fn fraction_write(mut out: [u8], size: f64, part: f64, radix: u32) -> (usize, bool)
+    requires out.len >= LONG_ROOM && 2 <= radix && radix <= 36
+    ensures POINT <= result.0 && result.0 <= out.len
+{
+    out[POINT] = b'.'
+    var end = POINT + 1
+    let Parts { c, two } = parts(size)
+    if radix.is_power_of_two() && two > -64 && two < 0 {
+        let bits = radix.trailing_zeros()
+        var rest = c << 64 + two
+        while rest != 0 && end < out.len
+            invariant POINT < end && end <= out.len
+        {
+            out[end] = letter(rest >> 64 - bits)
+            rest <<= bits
+            end += 1
+        }
+        return (end, false)
+    }
+    var delta = max((size.next_up() - size) * 0.5, f64.from_bits(1))
+    if part < delta { return (POINT, false) }
+    var rest = part
+    let by = radix as f64
+    while end < out.len
+        invariant POINT < end && end <= out.len
+    {
+        rest *= by
+        delta *= by
+        let below = rest.floor()
+        let digit = below as i64
+        out[end] = letter(digit as u64)
+        end += 1
+        rest -= below
+        if rest + delta > 1.0 && (rest > 0.5 || rest == 0.5 && digit % 2 != 0) {
+            return round_letters(mut out, end, radix)
+        }
+        if rest < delta { break }
+    }
+    (end, false)
+}
+
+@cold
+fn round_letters(mut out: [u8], from: usize, radix: u32) -> (usize, bool)
+    requires POINT < from && from <= out.len
+    ensures POINT <= result.0 && result.0 <= out.len
+{
+    var end = from
+    while end - 1 > POINT
+        invariant POINT < end && end <= out.len
+        decreases end
+    {
+        let c = out[end - 1]
+        let digit = c -% if c > b'9' { b'a' - 10 } else { b'0' }
+        if digit as u32 + 1 < radix {
+            out[end - 1] = if digit == 9 { b'a' } else { c +% 1 }
+            return (end, false)
+        }
+        end -= 1
+    }
+    (POINT, true)
+}
+
+pub fn f64_grouped(mut out: [u8], x: f64, least: usize, most: usize) -> usize
+    requires out.len >= LONG_ROOM && least <= most && most <= 100
+    ensures result <= out.len
+{
+    if x - x != 0.0 { return odd_write(mut out, x) }
+    var text = [b'0'; 64]
+    var from = 1usize
+    var ten = 0
+    if x != 0.0 {
+        let d = shortest(x)
+        padded_write(mut text, 1, d.digits, 17)
+        ten = d.ten + 16
+    }
+    let keep = ten + 1 + most as i32
+    if keep < 17 {
+        let keep = max(keep, -1) + 1
+        if keep > 0 { round_at(mut text, keep as usize) }
+        text[keep as usize..18].fill(b'0')
+        if text[0] != b'0' {
+            from = 0
+            ten += 1
+        }
+    }
+    var count = 17usize
+    while count > 0 && text[from + count - 1] == b'0'
+        invariant count <= 17
+    {
+        count -= 1
+    }
+    if count == 0 { ten = 0 }
+    var n = 0usize
+    if x.to_bits() >> 63 != 0 {
+        out[0] = b'-'
+        n = 1
+    }
+    var left = max(ten, 0)
+    while left >= 0 && n + 1 < out.len
+        invariant left <= 330 && n < out.len
+        decreases left + 1
+    {
+        out[n] = digit_at(text, from, ten - left)
+        n += 1
+        if left > 0 && left % 3 == 0 {
+            out[n] = b','
+            n += 1
+        }
+        left -= 1
+        if n == out.len { return n }
+    }
+    let places = max(count as i32 - ten - 1, least as i32)
+    if places <= 0 { return n }
+    out[n] = b'.'
+    n += 1
+    for i in 1..places + 1
+        invariant n <= out.len
+    {
+        if n == out.len { break }
+        out[n] = digit_at(text, from, ten + i)
+        n += 1
+    }
+    n
+}
+
+@inline
+fn digit_at(text: [u8; 64], from: usize, i: i32) -> u8
+    requires from <= 1
+{
+    if 0 <= i && i < 17 { text[from + i as usize] } else { b'0' }
 }

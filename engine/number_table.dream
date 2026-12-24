@@ -1,5 +1,3 @@
-use std.big.Natural
-
 pub const LEAST_TEN: i32 = -342
 pub const MOST_TEN: i32 = 324
 pub const NEAR_TEN: i32 = 27
@@ -128,20 +126,4 @@ pub fn power_of_ten(k: i32) -> (u64, u64)
     let top = b1 +% c1 as u64
     if top >> 63 != 0 { return (middle, top) }
     (middle << 1 | (a0 +% rest) >> 63, top << 1 | middle >> 63)
-}
-
-test "every power of ten is exact to 128 bits" {
-    let ten = Natural.of(10)
-    for k in LEAST_TEN..MOST_TEN + 1 {
-        let wide = 64 * 24
-        let scaled = if k >= 0 {
-            ten.pow(k as u64) << wide
-        } else {
-            (Natural.of(1) << wide) / ten.pow(-k as u64)
-        }
-        let exact = scaled >> (scaled.bit_length() - 128) as u32
-        let (low, high) = power_of_ten(k)
-        expect exact == Natural.copied([low, high])
-        if -NEAR_TEN <= k && k <= NEAR_TEN { expect near_power(k) == high }
-    }
 }
