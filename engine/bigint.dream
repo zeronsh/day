@@ -407,6 +407,31 @@ fn shifted(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, left: bool) -> Value
     settled(r, s)
 }
 
+@inline
+fn whole_bits(mut to: [u64], op: usize, p: [u64], q: [u64]) -> usize
+    ensures result <= to.len
+{
+    let (both, one) = (if op == XOR { 0 } else { u64.MAX }, if op == AND { 0 } else { u64.MAX })
+    var len = 0usize
+    for i in 0..to.len
+        invariant len <= i
+    {
+        let (x, y) = (if i < p.len { p[i] } else { 0 }, if i < q.len { q[i] } else { 0 })
+        to[i] = x & y & both | (x ^ y) & one
+        if to[i] != 0 { len = i + 1 }
+    }
+    len
+}
+
+fn whole_bits_joined(mut vm: Vm, op: usize, p: [u64], q: [u64]) -> Value
+    fails Thrown
+{
+    let n = max(p.len, q.len)
+    let r = blank(mut vm, n)?
+    let len = whole_bits(mut r.space(n), op, p, q)
+    settled(r, Signed { len, negative: false })
+}
+
 @noinline
 fn bits_joined(mut vm: Vm, op: usize, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
     fails Thrown
@@ -417,6 +442,7 @@ fn bits_joined(mut vm: Vm, op: usize, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
         if !y.minus && p.len > q.len { p = p[..q.len] }
         if !x.minus && q.len > p.len { q = q[..p.len] }
     }
+    if !x.minus && !y.minus { return whole_bits_joined(mut vm, op, p, q)? }
     let n = max(p.len, q.len) + 1
     let r = blank(mut vm, n)?
     let s = big_bitwise(

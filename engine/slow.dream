@@ -201,6 +201,11 @@ fn op_compare_any() {
         r.set(i.target(), Value.bool(judged(i.op_byte() as usize, place(order))))
         go! {}
     }
+    if both_big(a, b, m) {
+        let at = place(bigint_order(a, b).or(0))
+        r.set(i.target(), Value.bool(judged(i.op_byte() as usize, at)))
+        go! {}
+    }
     jump! { op_compare_other }
 }
 
@@ -273,8 +278,9 @@ fn op_compare_jump_far() {
         }
         go! {}
     }
-    if !both_big(a, b, m) || !are_small(a, b) { jump! { op_compare_jump_other } }
-    if judged(c, small_place(a, b)) != negated {
+    if !both_big(a, b, m) { jump! { op_compare_jump_other } }
+    let at = if are_small(a, b) { small_place(a, b) } else { place(bigint_order(a, b).or(0)) }
+    if judged(c, at) != negated {
         let pc = pc.jump(i.far_c())
         go! {}
     }
