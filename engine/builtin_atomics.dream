@@ -1,6 +1,6 @@
 use stop.stop_throw
 use bigint.{bigint_to_u64, to_bigint}
-use buffer.{SHARED, is_big, is_float, typed_new}
+use buffer.{BYTES_HEAD, SHARED, bytes_new, is_big, is_float, typed_new}
 use builtin_typed.{no_change, require_inside}
 use element.{BIGINT64, INT32, NAMES, UINT8_CLAMPED, load_element, shift_of, store_number}
 use gc.barrier_cell
@@ -13,7 +13,7 @@ use shared.{shared_release, shared_retain}
 use std.cpu.pause
 use string.text_of_bytes
 use throw.{range_error, type_error}
-use value.{EMPTY, UNDEFINED, Value}
+use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
 use waiting.{
     ADD, AND, COMPARE, EXCHANGE, NEVER, OR, SUB, WAITER_BYTES, Waiter, XOR, atomic_change,
@@ -231,18 +231,21 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
         return told(mut vm, ENDS[how % 3], true)?
     }
     let p = promise_new(mut vm)?
-    let holder = typed_new(mut vm, 1, WAITER_BYTES)?
+    let holder = bytes_new(mut vm, WAITER_BYTES, true)?
     let bell = bell_of(mut vm)?
     let records = records_of(mut vm)?
     let n = records.count() as u32
     vm.array_push(records, p.value())?
-    vm.array_push(records, holder.value())?
+    if try vm.array_push(records, Value { bits: holder.bits }) is Err(e) {
+        records_cut(records, n)
+        fail e
+    }
     block_lock(block)
     let same = atomic_read(at, shift) == expected
     let waits = same && !(ms <= 0.0)
     if waits {
         shared_retain(block)
-        waiter_add(holder.data, Waiter { at, bell: bell.data, block, due })
+        waiter_add(holder.bits +% BYTES_HEAD as u64, Waiter { at, bell: bell.data, block, due })
     }
     block_unlock(block)
     if waits { return result_of(mut vm, true, p.value())? }
@@ -303,69 +306,86 @@ fn records_cut(records: Gc<Object>, n: u32) {
     records.extent().now().len = n
 }
 
-fn holder_at(records: Gc<Object>, i: u32) -> u64 {
-    Gc<TypedArray>.at(records.element_get(i +% 1).bits).data
+fn waiter_of(records: Gc<Object>, i: u32) -> u64? {
+    let v = records.element_get(i *% 2 +% 1)
+    if v == TRUE || v == FALSE { None } else { Some(v.bits +% BYTES_HEAD as u64) }
 }
 
 pub fn waits_due(vm: Vm) -> u64? {
     let records = vm.waits.records.get()?
     var due: u64? = None
     for i in 0..records.extent().len / 2 {
-        let x = waiter_at(holder_at(records, i *% 2))
+        let w = waiter_of(records, i) else { return Some(0) }
+        let x = waiter_at(w)
         due = Some(min(due else { NEVER }, if x.told != 0 { 0 } else { x.due }))
     }
     due
+}
+
+fn waiter_leave(w: u64, now: u64) -> bool? {
+    let block = waiter_at(w).block
+    block_lock(block)
+    let x = waiter_at(w)
+    let ends = x.told != 0 || x.due <= now
+    if ends && x.told == 0 { waiter_drop(w) }
+    block_unlock(block)
+    if !ends { return None }
+    let _ = shared_release(block)
+    Some(x.told != 0)
+}
+
+fn settle_ended(mut vm: Vm, records: Gc<Object>, notified: Value, late: Value)
+    fails Thrown
+{
+    for i in 0..records.extent().len / 2 {
+        let how = records.element_get(i *% 2 +% 1)
+        if how != TRUE && how != FALSE { continue }
+        records.element_put(i *% 2 +% 1, UNDEFINED)
+        let p: Gc<Promise> = Gc.at(records.element_get(i *% 2).bits)
+        promise_resolve(mut vm, p, if how == TRUE { notified } else { late })?
+    }
+}
+
+fn records_pack(mut vm: Vm, records: Gc<Object>) {
+    var kept = 0u32
+    for i in 0..records.extent().len / 2 {
+        if records.element_get(i *% 2 +% 1) == UNDEFINED { continue }
+        for j in 0..2u32 { records.element_put(kept +% j, records.element_get(i *% 2 +% j)) }
+        kept +%= 2
+    }
+    records_cut(records, kept)
+    barrier_cell(mut vm, records.cell())
 }
 
 pub fn waits_settle(mut vm: Vm, until: u64) -> bool
     fails Thrown
 {
     let (records, bell) = (records_of(mut vm)?, bell_of(mut vm)?)
-    let done = vm.array_new(0)?
+    let (notified, late) = (told(mut vm, ENDS[0], true)?, told(mut vm, ENDS[1], true)?)
     let seen = bell_seen(bell.data)
     let now = clock_nanos()
-    let n = records.extent().len
-    var kept = 0u32
-    for i in 0..n / 2 {
-        let w = holder_at(records, i *% 2)
-        let block = waiter_at(w).block
-        block_lock(block)
-        let x = waiter_at(w)
-        let ends = x.told != 0 || x.due <= now
-        if ends && x.told == 0 { waiter_drop(w) }
-        block_unlock(block)
-        if ends {
-            let _ = shared_release(block)
-            vm.array_push(done, records.element_get(i *% 2))?
-            vm.array_push(done, Value.bool(x.told != 0))?
-        } else {
-            for j in 0..2u32 { records.element_put(kept +% j, records.element_get(i *% 2 +% j)) }
-            kept +%= 2
+    var ended = false
+    for i in 0..records.extent().len / 2 {
+        if waiter_of(records, i) is Some(w) {
+            let how = waiter_leave(w, now) else { continue }
+            records.element_put(i *% 2 +% 1, Value.bool(how))
         }
+        ended = true
     }
-    records_cut(records, kept)
-    barrier_cell(mut vm, records.cell())
-    if done.count() == 0 {
+    if !ended {
         bell_wait(bell.data, seen, min(until, waits_due(vm) else { until }))
         return false
     }
-    for i in 0..done.extent().len / 2 {
-        let text = if done.element_get(i *% 2 +% 1).truthy() { "ok" } else { "timed-out" }
-        let v = told(mut vm, text, true)?
-        promise_resolve(mut vm, Gc<Promise>.at(done.element_get(i *% 2).bits), v)?
-    }
+    let done = try settle_ended(mut vm, records, notified, late)
+    records_pack(mut vm, records)
+    done?
     true
 }
 
 pub fn waits_abandon(mut vm: Vm) {
     let Some(records) = vm.waits.records.get() else { return }
     for i in 0..records.extent().len / 2 {
-        let w = holder_at(records, i *% 2)
-        let block = waiter_at(w).block
-        block_lock(block)
-        if waiter_at(w).told == 0 { waiter_drop(w) }
-        block_unlock(block)
-        let _ = shared_release(block)
+        if waiter_of(records, i) is Some(w) { let _ = waiter_leave(w, NEVER) }
     }
     vm.waits.records = Link.none()
 }
