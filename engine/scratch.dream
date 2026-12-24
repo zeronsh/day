@@ -5,7 +5,7 @@ use platform.{
 }
 use raw.{held_at, items_at, room_at}
 use roots.{ran_out, starved}
-use sharing.{SCRATCH as SHARED, Sharing, alone}
+use sharing.{Lent, SCRATCH as SHARED, Sharing, alone}
 use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
@@ -98,8 +98,7 @@ fn room_new(bytes: usize) -> Room {
 fn usual_for(addresses: usize) -> usize { if addresses < ENOUGH { SHORT_PLACE } else { PLACE } }
 
 pub fn rooms_drop(sharing: Sharing) {
-    let usual = usual_for(addresses())
-    sharing.drain(SHARED, |at| pages_unmap(at, usual))
+    sharing.drain(SHARED, |room| pages_unmap(room.at, room.size))
 }
 
 pub fn scratch_over(spare: usize, near: usize, addresses: usize) -> Scratch {
@@ -120,7 +119,8 @@ impl Scratch {
         if room.at != 0 && !self.is_left(room) { pages_unmap(room.at, room.bytes) }
     }
     fn is_left(self, room: Room) -> bool {
-        room.bytes == self.usual && self.sharing.left(SHARED, room.at)
+        (room.bytes == PLACE || room.bytes == SHORT_PLACE) &&
+            self.sharing.left(SHARED, Lent { at: room.at, size: room.bytes })
     }
     @cold
     @noinline
@@ -139,8 +139,11 @@ impl Scratch {
             if room.at != 0 { pages_give_back(room.at, room.bytes) }
         }
         if self.aside.at != 0 { pages_give_back(self.aside.at, self.aside.bytes) }
-        let usual = self.usual
-        self.sharing.rest(SHARED, |at| pages_give_back(at, usual), |at| pages_unmap(at, usual))
+        self.sharing.rest(
+            SHARED,
+            |room| pages_give_back(room.at, room.size),
+            |room| pages_unmap(room.at, room.size)
+        )
     }
     pub fn keep(mut self, mark: Mark) -> bool {
         let i = self.used -% 1
@@ -159,7 +162,7 @@ impl Scratch {
     @cold
     fn room_made(self, i: usize) -> Room {
         let shared = self.sharing.taken(SHARED)
-        if shared != 0 { return Room { at: shared, bytes: self.usual } }
+        if shared.at != 0 { return Room { at: shared.at, bytes: shared.size } }
         if self.near != 0 && i < PLACES_NEAR && self.usual == PLACE {
             let at = self.near - (i + 1) * PLACE
             if pages_claim(at, PLACE) { return Room { at, bytes: PLACE } }

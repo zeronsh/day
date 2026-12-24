@@ -352,7 +352,7 @@ fn op_new_other() {
     let f = c.above(4)
     let callee = c.get(0)
     if callee.bits & m != 0 { jump! { op_call_slow } }
-    let cell: Gc<Cell> = Gc.at(callee.bits)
+    let cell = callee_of(f).cell()
     if cell.kind == NATIVE_FUNCTION && cell.flags & CONSTRUCTOR != 0 { jump! { op_new_native } }
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 || stack_low(vm, f) {
         jump! { op_call_slow }
@@ -410,7 +410,7 @@ pub fn op_super_call() {
     let f = c.above(4)
     let (callee, target) = (c.get(0), c.get(4))
     if callee.bits & m != 0 { jump! { op_call_slow } }
-    let cell = callee_of(f).object.cell
+    let cell = callee_of(f).cell()
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
     let code = callee_of(f).code
     if (pc.third(i)) < code.nparams || stack_low(vm, f) { jump! { op_call_slow } }

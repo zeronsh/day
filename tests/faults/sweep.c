@@ -22,6 +22,8 @@ static void write_console(void *data, bool error, const char *text, size_t lengt
 	told |= memmem(text, length, "memory", 6) || memmem(text, length, "allocation failed", 17) || memmem(text, length, "Heap limit", 10);
 }
 
+static bool is_refusal(const char *text) { return strstr(text, "memory") || strstr(text, "allocation failed") || strstr(text, "Heap limit"); }
+
 static char *read_text(const char *path, size_t *length) {
 	struct stat info;
 	FILE *f = stat(path, &info) == 0 && S_ISREG(info.st_mode) ? fopen(path, "rb") : NULL;
@@ -61,7 +63,7 @@ static bool blame(day_vm *vm) {
 	const char *text = day_inspect(vm, day_take_exception(vm), NULL);
 	CHECK(text);
 	if (verbose) fprintf(stderr, "threw %.300s\n", text);
-	return strstr(text, "memory") || strstr(text, "allocation failed") || strstr(text, "Heap limit");
+	return is_refusal(text);
 }
 
 static day_vm *start(void) {
@@ -94,11 +96,11 @@ static void perform(day_vm *vm, const char *path, const char *text, size_t lengt
 	day_value reason;
 	for (int i = 0; i < 1000 && day_next_rejection(vm, &reason); i++) {
 		const char *said = day_inspect(vm, reason, NULL);
-		told |= strstr(said, "memory") != NULL;
+		told |= is_refusal(said);
 	}
 	if (day_promise_status(vm, v) == DAY_REJECTED) {
 		const char *said = day_inspect(vm, day_promise_result(vm, v), NULL);
-		told |= strstr(said, "memory") != NULL;
+		told |= is_refusal(said);
 	}
 	day_close_scope(vm, scope, day_undefined());
 }
@@ -193,6 +195,16 @@ static int run_file(void *data) {
 	bool silent = output != j->expected && !told && ranges <= j->ranges, hit = atomic_load(&refused) > 0;
 	int state = finish(j->vm, j->blocks, j->pages);
 	return state == SURVIVED && silent && hit ? SILENT : state;
+}
+
+static int run_kept(void *data) {
+	job *j = data;
+	output = 0;
+	told = false;
+	atomic_store(&keeps_all, true);
+	perform(j->vm, j->path, j->text, j->length);
+	int state = finish(j->vm, j->blocks, j->pages);
+	return output == j->expected && state == SURVIVED ? SURVIVED : 23;
 }
 
 static __attribute__((noinline)) void stack_ready(void) {
@@ -304,6 +316,9 @@ int main(int count, char **arguments) {
 		j.ranges = ranges;
 		day_free(plain);
 		output = 0;
+		int kept = took < 2000 ? 23 : SURVIVED;
+		for (int i = 0; i < 3 && kept == 23; i++) kept = guarded(run_kept, &j);
+		note(arguments[f], -1, 0, kept);
 		long runs = 0, most = (long)(share / took) + 1;
 		if (total * 7 <= most * 4) {
 			for (int k = 0; k < 7 && now_ms() < until; k++) for (long n = 0; n < total && now_ms() < until; n++, runs++) {

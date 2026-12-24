@@ -100,6 +100,10 @@ fn pages_renew(at: usize, bytes: usize) -> bool {
         const FRESH_IN_PLACE: i32 = 0x1052
         return pages_at(at, bytes, FRESH_IN_PLACE) == at
     }
+    if on_linux() {
+        const DONT_NEED: usize = 4
+        return sys.linux(28, at, bytes, DONT_NEED, 0, 0, 0) == 0
+    }
     sys.forget_pages(at, bytes)
     pages_commit(at, bytes)
 }

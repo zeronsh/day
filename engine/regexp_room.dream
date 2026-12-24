@@ -5,7 +5,7 @@ use platform.{
 }
 use regexp_code.{REGISTERS, Words}
 use regexp_match.{STARTS, State}
-use sharing.{REGEXP as SHARED, Sharing, alone}
+use sharing.{Lent, REGEXP as SHARED, Sharing, alone}
 use space.Row
 use raw.{bytes_of_units, held_at, items_at, room_at}
 
@@ -38,16 +38,14 @@ fn far_most() -> usize
 }
 
 pub fn shared_drop(sharing: Sharing) {
-    let far = far_most()
-    sharing.drain(SHARED, |at| pages_unmap(at, far * 12))
+    sharing.drain(SHARED, |room| pages_unmap(room.at, room.size * 12))
 }
 
 pub fn shared_trim(sharing: Sharing) {
-    let far = far_most()
     sharing.rest(
         SHARED,
-        |at| if at % 8 == 0 { Room { at, far }.trim() },
-        |at| pages_unmap(at, far * 12)
+        |room| if room.at % 8 == 0 { Room { at: room.at }.trim() },
+        |room| pages_unmap(room.at, room.size * 12)
     )
 }
 
@@ -59,9 +57,10 @@ impl Room {
     @noinline
     pub fn open_from(mut self, sharing: Sharing) -> bool {
         if self.at != 0 { return true }
-        let far = far_most()
-        var at = sharing.taken(SHARED)
+        let shared = sharing.taken(SHARED)
+        var (at, far) = (shared.at, min(shared.size, MOST))
         if at == 0 {
+            far = far_most()
             at = pages_reserve(far * 12)
             if at == 0 || at % 8 != 0 { return false }
             if !pages_commit(at, FIRST) {
@@ -162,7 +161,7 @@ impl Room {
     @noinline
     pub fn leave(mut self, sharing: Sharing) {
         self.settle()
-        if self.at != 0 && sharing.left(SHARED, self.at) { self = Room {} }
+        if self.at != 0 && sharing.left(SHARED, Lent { at: self.at, size: self.far }) { self = Room {} }
     }
     pub fn close(mut self) {
         if self.at != 0 { pages_unmap(self.at, self.far * 12) }

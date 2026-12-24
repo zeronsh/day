@@ -42,7 +42,7 @@ pub fn op_call_spread() {
     let f = c.above(4)
     let callee = c.get(0)
     if callee.bits & m != 0 { jump! { op_call_slow } }
-    let cell = callee_of(f).object.cell
+    let cell = callee_of(f).cell()
     if cell.kind != FUNCTION || cell.flags & CLASS_CTOR != 0 { jump! { op_call_slow } }
     let code = callee_of(f).code
     let list: Gc<Object> = Gc.at(f.get(1).bits)
@@ -70,7 +70,7 @@ pub fn op_new_spread() {
     let callee = c.get(0)
     let target = if i.op_byte() == Op.SuperCallSpread as u8 { f.get(0) } else { callee }
     if callee.bits & m != 0 { jump! { op_call_slow } }
-    let cell = callee_of(f).object.cell
+    let cell = callee_of(f).cell()
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_call_slow } }
     let code = callee_of(f).code
     let list: Gc<Object> = Gc.at(f.get(1).bits)
@@ -97,7 +97,7 @@ pub fn op_super_forward() {
         jump! { op_super_forward_slow }
     }
     let parent: Gc<Function> = Gc.at(above.bits)
-    let cell = parent.object.cell
+    let cell = parent.cell()
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_super_forward_slow } }
     let code = parent.code
     let Some(this) = this_for(mut vm, code, target) else { jump! { op_super_forward_slow } }

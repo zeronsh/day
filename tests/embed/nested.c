@@ -1,4 +1,7 @@
 #include "check.h"
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 #include <fenv.h>
 
 static const char *arithmetic = "1 / 3 + Math.sqrt(2) + 0.1 * 0.2";
@@ -154,13 +157,38 @@ static void discarded(void) {
 	day_free(vm);
 }
 
+static void narrowed(void) {
+#ifdef __linux__
+	if (LOAD > 1) return;
+	struct rlimit usual, tight;
+	CHECK(getrlimit(RLIMIT_AS, &usual) == 0);
+	tight = (struct rlimit){(rlim_t)8 << 30, usual.rlim_max};
+	const char *work = "/^(?:a|b|(c))*$/.exec('a'.repeat(300000) + 'b')[0].length + (0, eval)('var x = [' + Array(60000).fill('1 + 2').join() + ']; x.length')";
+	for (int wide = 0; wide < 2; wide++) {
+		day_vm *vms[3];
+		for (int i = 0; i < 3; i++) {
+			CHECK(setrlimit(RLIMIT_AS, (i + wide) % 2 ? &usual : &tight) == 0);
+			vms[i] = day_new();
+			CHECK(vms[i]);
+			for (int j = 0; j <= i; j++) CHECK(eval_number(vms[j], work) == 360001);
+			day_collect(vms[i]);
+		}
+		for (int i = 0; i < 3; i++) {
+			CHECK(eval_number(vms[2 - i], work) == 360001);
+			day_free(vms[2 - i]);
+		}
+	}
+	CHECK(setrlimit(RLIMIT_AS, &usual) == 0);
+#endif
+}
+
 static void bounded(void) {
 	char top;
 	if (SMALL_STACKS) bounds(&top);
 }
 
 int main(int count, char **arguments) {
-	void (*tests[])(void) = {rounding, bounded, crossed, renewal, loaders, discarded};
+	void (*tests[])(void) = {rounding, bounded, crossed, renewal, loaders, discarded, narrowed};
 	int total = sizeof tests / sizeof *tests;
 	for (int i = 0; i < total; i++) if (count < 2 || atoi(arguments[1]) == i) tests[i]();
 	puts("nested ok");
