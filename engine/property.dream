@@ -954,7 +954,11 @@ fn store_past(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value, how: u8) ->
 fn resized(mut vm: Vm, o: Gc<Object>, v: Value) -> bool
     fails Thrown
 {
-    o.kind() == ARRAY && v.is_int() && v.to_int() >= 0 && vm.array_set_length(o, v.to_int() as u32)?
+    o.kind() == ARRAY &&
+        !o.has(SLOW_ELEMENTS) &&
+        v.is_int() &&
+        v.to_int() >= 0 &&
+        vm.array_set_length(o, v.to_int() as u32)?
 }
 
 pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site: Pc?)
