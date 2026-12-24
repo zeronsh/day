@@ -3,8 +3,8 @@ use builtin_disposable.async_iterator_dispose
 use callback.{Callback, callback_open}
 use calls.{call, call_pair, native_low, too_deep}
 use cursor.{
-    CHAINED, CHUNKED, DONE, DROPPED, FILTERED, FLATTENED, HELPERS_END, MAPPED, TAKEN, WINDOWED,
-    WINDOWED_PARTLY, WRAPPED, ZIPPED, cursor_new, cursor_next, outcome
+    CHAINED, CHUNKED, DONE, DROPPED, FILTERED, FLATTENED, HELPERS_END, MAPPED, Step, TAKEN,
+    WINDOWED, WINDOWED_PARTLY, WRAPPED, ZIPPED, cursor_new, cursor_next, outcome
 }
 use function.proto_from
 use gc.{barrier, barrier_moved}
@@ -168,6 +168,12 @@ fn store(mut vm: Vm, list: Gc<Object>, i: u32, v: Value) {
 
 fn list_of(v: Value) -> Gc<Object> { Gc.at(v.bits) }
 
+const STEPS: [Step; 16] = [
+    map_step, filter_step, take_step, drop_step, flat_step, chain_step, zip_step, window_step,
+    window_step, window_step, window_step, window_step, window_step, window_step, window_step,
+    window_step
+]
+
 pub fn helper_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
@@ -177,13 +183,8 @@ pub fn helper_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     }
     if native_low(vm) { fail too_deep(mut vm) }
     it.now().state = RUNNING
-    let got = match it.sub {
-        FLATTENED => try flat_step(mut vm, it)
-        CHAINED => try chain_step(mut vm, it)
-        ZIPPED => try zip_step(mut vm, it)
-        CHUNKED | WINDOWED | WINDOWED_PARTLY => try window_step(mut vm, it)
-        _ => try plain_step(mut vm, it, it.sub)
-    }
+    let run = STEPS[(it.sub -% MAPPED) as usize % STEPS.len]
+    let got = try run(mut vm, it)
     if got is Ok(v) && v != DONE {
         it.now().state = YIELDED
         return v
@@ -214,39 +215,44 @@ fn asked(mut vm: Vm, it: Gc<Cursor>, f: Value, v: Value) -> Value
     }
 }
 
-fn plain_step(mut vm: Vm, it: Gc<Cursor>, sub: u8) -> Value
+fn map_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
-    if sub >= TAKEN && !is_within(mut vm, it, sub)? { return DONE }
+    let v = step_by(mut vm, it.a, it.b)?
+    if v == DONE { DONE } else { asked(mut vm, it, it.c, v)? }
+}
+
+fn filter_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
     loop {
         let v = step_by(mut vm, it.a, it.b)?
-        if v == DONE || sub >= TAKEN { return v }
-        let said = asked(mut vm, it, it.c, v)?
-        if sub == MAPPED { return said }
-        if said.truthy() { return v }
+        if v == DONE || asked(mut vm, it, it.c, v)?.truthy() { return v }
     }
 }
 
-@inline
-fn is_within(mut vm: Vm, it: Gc<Cursor>, sub: u8) -> bool
+fn take_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
-    if sub == TAKEN {
-        if it.index <= 0 {
-            iterator_close(mut vm, it.a)?
-            return false
-        }
-        spent(it)
-        return true
+    let n = it.index
+    if n <= 0 {
+        iterator_close(mut vm, it.a)?
+        return DONE
     }
-    while it.index > 0 {
-        spent(it)
-        if step(mut vm, it.a, it.b, true)? == DONE { return false }
-    }
-    true
+    it.now().index = n - 1
+    step_by(mut vm, it.a, it.b)?
 }
 
-fn spent(it: Gc<Cursor>) { if it.index != FOREVER { it.now().index = it.index - 1 } }
+fn drop_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    loop {
+        let n = it.index
+        if n > 0 { it.now().index = n - 1 }
+        let v = step_by(mut vm, it.a, it.b, n > 0)?
+        if v == DONE || n <= 0 { return v }
+    }
+}
 
 fn inner_of(held: Gc<Object>) -> Iterate {
     Iterate {

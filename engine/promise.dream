@@ -157,10 +157,11 @@ fn derives_ours(mut vm: Vm, o: Gc<Object>) -> bool
 }
 
 @inline
-pub fn settled_already(vm: Vm, v: Value) -> Gc<Promise>? {
+pub fn ours_already(vm: Vm, v: Value) -> Gc<Promise>? {
     let p: Gc<Promise> = Gc.at(v.bits)
-    if !is_plain(vm, p.to()) || p.state == PENDING { return None }
-    if vm.promises.epoch == vm.proto_epoch && constructor_is_ours(vm) { Some(p) } else { None }
+    let ours =
+        is_plain(vm, p.to()) && vm.promises.epoch == vm.proto_epoch && constructor_is_ours(vm)
+    if ours { Some(p) } else { None }
 }
 
 pub fn promise_react(mut vm: Vm, p: Gc<Promise>, cell: Gc<Cell>)

@@ -1,5 +1,5 @@
 use calls.{
-    JOB, STEPPED, exit_code, frame_open, frame_run, op_call_native, op_unwind, place_of, stack_low
+    JOB, STEPPED, exit_code, is_at, frame_open, frame_run, op_call_native, op_unwind, stack_low
 }
 use cursor.outcome
 use elements.nothing
@@ -104,16 +104,14 @@ fn enter(mut vm: Vm, g: Gc<Generator>, r: Regs, turn: Turn) {
 pub fn async_yield(mut vm: Vm, g: Gc<Generator>, r: Regs, pc: Pc, raw: bool, v: Value)
     fails Thrown
 {
-    if !raw && !(place_of(r) == JOB && vm.jobs.count == 0 && !v.is_object()) {
+    if !raw && !(is_at(r, JOB) && vm.jobs.count == 0 && !v.is_object()) {
         let target = await_target(mut vm, v)?
-        g.save(r, pc)
-        barrier_cell(mut vm, g.cell())
+        g.hold(mut vm, r, pc)
         g.now().wait = YIELDS
         await_on(mut vm, target, v, g.cell())?
         return leave(mut vm, r)
     }
-    g.save(r, pc)
-    barrier_cell(mut vm, g.cell())
+    g.hold(mut vm, r, pc)
     complete(mut vm, g, v, false, false)?
     let turn = turn_next(mut vm, g)?
     enter(mut vm, g, r, turn)

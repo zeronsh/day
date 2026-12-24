@@ -3,7 +3,7 @@ use async_generator.{async_finish, async_job, async_yield}
 use bytecode.{Ins, Op}
 use calls.{
     DELEGATE, ENTRIES_END, EXITS, FAILS, GONE, HANDLES, arguments_fill, INLINE, JOB, RESUMED_END,
-    STEPPED, call, caller_of, exit_code, entry_open, frame_run, native_low, op_call_native,
+    STEPPED, call, caller_of, exit_code, is_at, entry_open, frame_run, native_low, op_call_native,
     op_unwind, place_of, stack_low, too_deep
 }
 use cursor.{outcome, outcome_open}
@@ -12,21 +12,21 @@ use frame.{Pc, Regs, table_of}
 use gc.{alloc_headed, barrier_cell, keep_no_more}
 use instance.{instance_find, instance_store}
 use iterate.is_quick
-use jobs.{Job, What, job_take, jobs_rest}
+use jobs.{Job, What, job_push, job_take, jobs_rest}
 use layout.{
     ASYNC_GENERATOR, CLASS_CTOR, FUNCTION, Function, GENERATOR, Gc, Generator, INTERNAL, Instance,
     Link, Object, Outcome, Promise, Reaction, Thrown
 }
 use loops.{op_iter_next_slow, settle}
 use promise.{
-    ANSWERS, FULFILLED, capability_settle, await_on, await_target, exception_take, promise_new,
-    promise_resolve, promise_settle, settled_already
+    ANSWERS, FULFILLED, PENDING, capability_settle, await_on, await_target, exception_take,
+    promise_new, promise_resolve, promise_settle, ours_already
 }
 use property.locate
 use quick
 use std.cpu.{likely, unlikely}
 use step
-use step.{Handler, callee_of, go, jump, op, sync, slow_past}
+use step.{Handler, callee_of, go, jump, op, slow, slow_past, sync}
 use table.TABLE
 use throw.type_error
 use unit.{ASYNC as ASYNC_CODE, GENERATOR as GENERATOR_CODE}
@@ -80,13 +80,18 @@ impl Gc<Generator> {
         self.links(r)
         self.registers().copy_to(r, self.n_regs as u64)
     }
+    @noinline
+    pub fn hold(self, mut vm: Vm, r: Regs, pc: Pc) {
+        self.save(r, pc)
+        barrier_cell(mut vm, self.cell())
+    }
     pub fn end(self) {
         self.now().state = ENDED
         self.now().n_regs = 0
     }
     pub fn is_async(self) -> bool { self.object.cell.kind == ASYNC_GENERATOR }
     @inline
-    fn delegates(self) -> bool { self.pc.site().x() != 0 }
+    fn delegates(self) -> bool { self.pc.site().has_x() }
     fn inner(self) -> Gc<Generator>? {
         if self.state != SUSPENDED || !self.delegates() { return None }
         let s = self.registers().above(self.pc.site().c() as u64)
@@ -106,7 +111,7 @@ pub fn resume_at(mut vm: Vm, g: Gc<Generator>, r: Regs, kind: u8, v: Value) -> P
     if g.state == START { return pc }
     let site = pc.site()
     r.set(site.a(), v)
-    if site.x() != 0 {
+    if site.has_x() {
         r.put(site.a() as u64 + 1, Value.int(kind as i32))
         return pc
     }
@@ -119,7 +124,7 @@ pub fn resume_at(mut vm: Vm, g: Gc<Generator>, r: Regs, kind: u8, v: Value) -> P
 @op
 @noinline
 pub fn op_fail() {
-    if i.x() != 0 { jump! { op_settle } }
+    if i.has_x() { jump! { op_settle } }
     let pc = owner_of(r).pc
     sync(mut vm, pc, r, k)
     jump! { op_unwind }
@@ -157,18 +162,7 @@ pub fn op_gen_start() {
 
 @op
 @noinline
-fn op_gen_open() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    match try generator_open(mut vm, r, pc) {
-        Ok(_) => {
-            let (pc, r) = (vm.pc, Regs { at: vm.base })
-            let k = Regs { at: r.link(1).bits }
-            go! {}
-        }
-        Err(_) => jump! { op_unwind }
-    }
-}
+fn op_gen_open() { slow! { generator_open(mut vm, r, pc) } }
 
 fn generator_header(mut vm: Vm, f: Gc<Function>) -> u64
     fails Thrown
@@ -341,7 +335,7 @@ fn delegate_settle(mut vm: Vm, r: Regs, v: Value, thrown: bool) {
 fn is_delegating(vm: Vm, g: Gc<Generator>) -> bool {
     var (r, back) = (Regs { at: vm.base }, vm.pc)
     while r.at != 0 {
-        if place_of(r) == DELEGATE {
+        if is_at(r, DELEGATE) {
             var at = owner_of(r).next
             while at.get() is Some(cell) && cell.bits != r.link(8).bits {
                 if cell.bits == g.bits { return true }
@@ -366,7 +360,7 @@ pub fn generator_run(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Value
     let r = entry_open(mut vm, 0)?
     g.place(r)
     let pc = resume_at(mut vm, g, r, kind, v)
-    if g.pc.site().x() != 0 { vm.delegation = Delegation {} }
+    if g.pc.site().has_x() { vm.delegation = Delegation {} }
     g.now().state = RUNNING
     g.now().raw = false
     frame_run(mut vm, r, pc)?
@@ -441,7 +435,7 @@ fn root_rests(r: Regs) { Gc<Generator>.at(r.link(8).bits).now().state = SUSPENDE
 
 @op
 pub fn op_yield() {
-    if unlikely(place_of(r) != INLINE) { jump! { op_yield_delegated } }
+    if unlikely(!is_at(r, INLINE)) { jump! { op_yield_delegated } }
     jump! { op_yield_from<false> }
 }
 
@@ -456,16 +450,24 @@ fn op_yield_delegated() {
 
 @op
 fn op_yield_collected() {
-    let g = owner_of(r)
-    let list: Gc<Object> = Gc.at(g.owner.bits)
-    if i.x() != 0 || g.object.cell.kind != GENERATOR || g.owner.is_none() {
-        jump! { op_yield_slow }
+    let (g, v) = (owner_of(r), r.get(i.b()))
+    if i.has_x() || g.object.cell.kind != GENERATOR { jump! { op_yield_slow } }
+    if g.owner.get() is Some(cell) {
+        let list: Gc<Object> = cell.to()
+        let n = list.extent().len
+        if n as i32 >= list.extent().cap as i32 || list.cell.gc & 1 != 0 {
+            jump! { op_yield_slow }
+        }
+        list.element_put(n, v)
+        list.extent().now().len = n +% 1
+        r.set(i.a(), UNDEFINED)
+        go! {}
     }
-    let n = list.extent().len
-    if n as i32 >= list.extent().cap as i32 || list.cell.gc & 1 != 0 { jump! { op_yield_slow } }
-    list.element_put(n, r.get(i.b()))
-    list.extent().now().len = n +% 1
-    r.set(i.a(), UNDEFINED)
+    if g.object.cell.gc & 1 != 0 { jump! { op_yield_slow } }
+    g.save(r, pc)
+    g.now().state = SUSPENDED
+    r.set(0, v)
+    let pc = exit_code(EXITS)
     go! {}
 }
 
@@ -473,7 +475,7 @@ fn op_yield_collected() {
 @inline
 fn op_yield_from<const DELEGATED: bool>() {
     let g = owner_of(r)
-    if unlikely(i.x() != 0 || g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
+    if unlikely(i.has_x() || g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
     let v = r.get(i.b())
     g.save(r, pc)
     g.now().state = SUSPENDED
@@ -483,7 +485,7 @@ fn op_yield_from<const DELEGATED: bool>() {
     let i = pc.site()
     if !calls_at(i) {
         r.set(i.a(), v)
-        if unlikely(i.x() != 0) { go! {} }
+        if unlikely(i.has_x()) { go! {} }
         let pc = pc.jump(i.far_c())
         go! {}
     }
@@ -512,50 +514,61 @@ fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
     fails Thrown
 {
     let (g, v) = (owner_of(r), r.get(i.b()))
-    if g.is_async() { return async_yield(mut vm, g, r, pc, i.x() != 0, v)? }
+    if g.is_async() { return async_yield(mut vm, g, r, pc, i.has_x(), v)? }
     let place = place_of(r)
-    if place < ENTRIES_END && i.x() == 0 && g.owner.get() is Some(list) {
+    if place < ENTRIES_END && !i.has_x() && g.owner.get() is Some(list) {
         vm.array_push(list.to(), v)?
         r.set(i.a(), UNDEFINED)
         return
     }
-    g.save(r, pc)
-    barrier_cell(mut vm, g.cell())
+    g.hold(mut vm, r, pc)
     g.now().state = SUSPENDED
-    g.now().raw = i.x() != 0
+    g.now().raw = i.has_x()
     if place < ENTRIES_END { return exit_with(mut vm, r, v) }
     if place == DELEGATE { root_rests(r) }
-    deliver(mut vm, r, v, false, i.x() != 0)?
+    deliver(mut vm, r, v, false, i.has_x())?
 }
 
 @op
 @noinline
-fn op_yield_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    if try yield_out(mut vm, i, r, pc) is Err(_) { jump! { op_unwind } }
-    let (pc, r) = (vm.pc, Regs { at: vm.base })
-    let k = Regs { at: r.link(1).bits }
-    go! {}
-}
+fn op_yield_slow() { slow! { yield_out(mut vm, i, r, pc) } }
 
 @op
 pub fn op_await() {
     let v = r.get(i.b())
-    if likely(place_of(r) == JOB && vm.jobs.count == 0 && vm.heap.kept.len == 0) {
-        if v.bits & m != 0 {
-            r.set(i.a(), v)
-            go! {}
-        }
-        if settled_already(vm, v) is Some(p) {
-            p.now().handled = true
-            if p.state == FULFILLED {
-                r.set(i.a(), p.value)
-                go! {}
-            }
-        }
+    if !is_at(r, JOB) { jump! { op_await_slow } }
+    if vm.jobs.count != 0 || vm.heap.kept.len != 0 { jump! { op_await_owned } }
+    if v.bits & m != 0 {
+        r.set(i.a(), v)
+        go! {}
     }
-    jump! { op_await_slow }
+    if ours_already(vm, v) is Some(p) && p.state == FULFILLED {
+        p.now().handled = true
+        r.set(i.a(), p.value)
+        go! {}
+    }
+    jump! { op_await_owned }
+}
+
+@op
+@noinline
+fn op_await_owned() {
+    let (g, v) = (owner_of(r), r.get(i.b()))
+    if g.bits == 0 || g.object.cell.gc & 1 != 0 { jump! { op_await_slow } }
+    if v.bits & m != 0 {
+        if try job_push(mut vm, What.Fulfilled, g.cell(), v) is Err(_) { jump! { op_await_slow } }
+    } else {
+        let Some(p) = ours_already(vm, v) else { jump! { op_await_slow } }
+        if p.state != PENDING || p.value != EMPTY || p.object.cell.gc & 1 != 0 {
+            jump! { op_await_slow }
+        }
+        p.now().handled = true
+        p.now().value = g.value()
+        g.now().next = g.cell().link()
+    }
+    g.save(r, pc)
+    g.now().wait = AWAITS
+    jump! { op_next_job }
 }
 
 fn await_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
@@ -565,8 +578,7 @@ fn await_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
     let target = await_target(mut vm, v)?
     if is_owned(r) {
         let g = owner_of(r)
-        g.save(r, pc)
-        barrier_cell(mut vm, g.cell())
+        g.hold(mut vm, r, pc)
         g.now().wait = AWAITS
         await_on(mut vm, target, v, g.cell())?
         return leave(mut vm, r)
@@ -583,14 +595,7 @@ fn await_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
 
 @op
 @noinline
-fn op_await_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    if try await_out(mut vm, i, r, pc) is Err(_) { jump! { op_unwind } }
-    let (pc, r) = (vm.pc, Regs { at: vm.base })
-    let k = Regs { at: r.link(1).bits }
-    go! {}
-}
+fn op_await_slow() { slow! { await_out(mut vm, i, r, pc) } }
 
 fn finish(mut vm: Vm, r: Regs, v: Value)
     fails Thrown
@@ -610,9 +615,9 @@ fn finish(mut vm: Vm, r: Regs, v: Value)
         promise_resolve(mut vm, Gc.at(g.owner.bits), v)?
         return leave(mut vm, r)
     }
-    if place_of(r) == DELEGATE { return delegate_settle(mut vm, r, v, false) }
+    if is_at(r, DELEGATE) { return delegate_settle(mut vm, r, v, false) }
     g.end()
-    if place_of(r) == INLINE { return deliver(mut vm, r, v, true, false)? }
+    if is_at(r, INLINE) { return deliver(mut vm, r, v, true, false)? }
     exit_with(mut vm, r, v)
 }
 
@@ -637,14 +642,7 @@ pub fn op_gen_return() {
 
 @op
 @noinline
-fn op_gen_return_slow() {
-    sync(mut vm, pc, r, k)
-    let acc = 0.0
-    if try finish(mut vm, r, r.get(i.a())) is Err(_) { jump! { op_unwind } }
-    let (pc, r) = (vm.pc, Regs { at: vm.base })
-    let k = Regs { at: r.link(1).bits }
-    go! {}
-}
+fn op_gen_return_slow() { slow! { finish(mut vm, r, r.get(i.a())) } }
 
 pub fn unwind_async(mut vm: Vm, r: Regs) -> bool {
     let flags = callee_of(r).code.flags
@@ -679,13 +677,13 @@ fn give_up(mut vm: Vm, r: Regs, is_async: bool, generates: bool) -> bool
         leave(mut vm, r)
         return true
     }
-    if place_of(r) == DELEGATE {
+    if is_at(r, DELEGATE) {
         let reason = exception_take(mut vm)
         delegate_settle(mut vm, r, reason, true)
         return true
     }
     g.end()
-    if place_of(r) == INLINE {
+    if is_at(r, INLINE) {
         let site = Pc { at: r.link(6).bits }.site()
         if !calls_at(site) {
             let _ = try settle(site, Regs { at: r.link(7).bits }, Err(Thrown {}))
