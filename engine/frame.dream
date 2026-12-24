@@ -2,6 +2,7 @@
 
 use std.cpu.unlikely
 use bytecode.Ins
+use platform.on_arm
 use layout.{Gc, Object}
 use std.intrinsics.{int_to_ptr, simd_load, simd_store, size_of, slice_from_raw, slice_ptr}
 use value.Value
@@ -70,9 +71,13 @@ impl Pc {
     @inline
     pub fn result(self) -> u16 { int_to_ptr<u16>((self.at -% 6) as usize).load() }
     @inline
-    pub fn second(self) -> u16 { int_to_ptr<u16>((self.at -% 4) as usize).load() }
+    pub fn second(self, i: Ins) -> u16 {
+        if on_arm() { i.b() } else { int_to_ptr<u16>((self.at -% 4) as usize).load() }
+    }
     @inline
-    pub fn third(self) -> u16 { int_to_ptr<u16>((self.at -% 2) as usize).load() }
+    pub fn third(self, i: Ins) -> u16 {
+        if on_arm() { i.c() } else { int_to_ptr<u16>((self.at -% 2) as usize).load() }
+    }
     @inline
     pub fn word(self, n: u64) -> u64 { self.on(n).ins().bits }
     @inline

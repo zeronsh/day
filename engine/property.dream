@@ -324,7 +324,7 @@ pub fn get_prop_inline<const COPY: usize>() {
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
-    r.set(i.a(), Slot { at: v.bits +% (ic >> 32) }.get())
+    r.set(i.target(), Slot { at: v.bits +% (ic >> 32) }.get())
     let pc = pc.on(2)
     go! {}
 }
@@ -336,7 +336,7 @@ pub fn get_prop_ool<const COPY: usize>() {
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    r.set(i.a(), Slot { at: o.bf as u64 +% (ic as i64 >> 32) as u64 }.get())
+    r.set(i.target(), Slot { at: o.bf as u64 +% (ic as i64 >> 32) as u64 }.get())
     let pc = pc.on(2)
     go! {}
 }
@@ -349,7 +349,7 @@ pub fn get_prop_proto<const COPY: usize>() {
     if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
         jump! { op_get_prop_slow }
     }
-    r.set(i.a(), Slot { at: pc.word(1) }.get())
+    r.set(i.target(), Slot { at: pc.word(1) }.get())
     let pc = pc.on(2)
     go! {}
 }
@@ -998,7 +998,7 @@ pub fn get_elem<const COPY: usize>() {
     if n >= o.extent().len as u64 { jump! { op_get_elem_absent } }
     let e = Regs { at: o.bf as u64 }.pick(n)
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
-    r.set(i.a(), e)
+    r.set(i.target(), e)
     go! {}
 }
 
@@ -1012,7 +1012,7 @@ pub fn op_get_elem_i() {
     if n >= o.extent().len { jump! { op_get_elem_absent } }
     let e = o.element(n).get()
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
-    r.set(i.a(), e)
+    r.set(i.target(), e)
     go! {}
 }
 

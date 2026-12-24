@@ -50,7 +50,7 @@ const UNKNOWN: u64 = 2
 const FAR: f64 = 4611686018427387904.0
 
 @inline
-fn boxed(t: u64, i: i32) -> Value { Value { bits: t | (i as u32) as u64 } }
+pub fn boxed(t: u64, i: i32) -> Value { Value { bits: t | (i as u32) as u64 } }
 
 @inline
 fn low(v: Value) -> i32 { v.bits as u32 as i32 }
@@ -106,19 +106,19 @@ pub fn op_nop() { go! {} }
 
 @op
 pub fn mov<const COPY: usize>() {
-    r.set(i.a(), r.get(i.b()))
+    r.set(i.target(), r.get(i.b()))
     go! {}
 }
 
 @op
 pub fn load_k<const COPY: usize>() {
-    r.set(i.a(), k.pick(i.bits >> 32))
+    r.set(i.target(), k.pick(i.bits >> 32))
     go! {}
 }
 
 @op
 pub fn load_int<const COPY: usize>() {
-    r.set(i.a(), Value { bits: t | (i.bits >> 32) })
+    r.set(i.target(), Value { bits: t | (i.bits >> 32) })
     go! {}
 }
 
@@ -173,7 +173,7 @@ pub fn upvalue(r: Regs, n: u16) -> Value {
 pub fn get_box<const COPY: usize>() {
     let v = box_at(r.get(i.b())).value
     if unlikely(v == EMPTY) { jump! { op_tdz } }
-    r.set(i.a(), v)
+    r.set(i.target(), v)
     go! {}
 }
 
@@ -181,13 +181,13 @@ pub fn get_box<const COPY: usize>() {
 pub fn get_up<const COPY: usize>() {
     let v = box_at(upvalue(r, i.b())).value
     if unlikely(v == EMPTY) { jump! { op_tdz } }
-    r.set(i.a(), v)
+    r.set(i.target(), v)
     go! {}
 }
 
 @op
 pub fn get_up_value<const COPY: usize>() {
-    r.set(i.a(), upvalue(r, i.b()))
+    r.set(i.target(), upvalue(r, i.b()))
     go! {}
 }
 
@@ -280,20 +280,20 @@ fn mixed<const A: usize, const F: usize>() {
 
 @op
 pub fn arith<const A: usize, const F: usize, const COPY: usize>() {
-    let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
+    let a = if F == KR { k.get(pc.third(i)) } else { r.get(pc.second(i)) }
     let b = if F == RI {
         boxed(t, i.far_c() as i32)
     } else if F == RK {
-        k.get(i.c())
+        k.get(pc.third(i))
     } else if F == KR {
-        r.get(i.b())
+        r.get(pc.second(i))
     } else {
-        r.get(i.c())
+        r.get(pc.third(i))
     }
     let y = if F == RI { i.far_c() as i32 } else { low(b) }
     let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
     if A != DIV && A != EXP && likely(ints) && whole<A>(a, b, y, t) is Some(z) {
-        r.set(i.a(), z)
+        r.set(i.target(), z)
         go! {}
     }
     if A == MOD {
@@ -305,17 +305,17 @@ pub fn arith<const A: usize, const F: usize, const COPY: usize>() {
             if a.bits & t == 0 { jump! { op_arith_slow<A, F> } }
             let f = if likely(acc.to_bits() == a.bits +% t) { acc } else { as_number(a, t) }
             let acc = real<A>(f, y as f64)
-            r.set(i.a(), from_double(acc, t))
+            r.set(i.target(), from_double(acc, t))
             go! {}
         }
         if A == DIV && ints {
             let acc = low(a) as f64 / y as f64
-            r.set(i.a(), narrowed(acc, t))
+            r.set(i.target(), narrowed(acc, t))
             go! {}
         }
         if both_doubles(a, b, t) {
             let acc = real<A>(as_double(a, t), as_double(b, t))
-            r.set(i.a(), from_double(acc, t))
+            r.set(i.target(), from_double(acc, t))
             go! {}
         }
         jump! { mixed<A, F> }
@@ -326,10 +326,10 @@ pub fn arith<const A: usize, const F: usize, const COPY: usize>() {
             let q = if F == RI { y } else { g as i64 as u32 as i32 }
             let z = bits_of<A>(f as i64 as u32 as i32, q)
             if A == USHR && z < 0 {
-                r.set(i.a(), from_double(z as u32 as f64, t))
+                r.set(i.target(), from_double(z as u32 as f64, t))
                 go! {}
             }
-            r.set(i.a(), boxed(t, z))
+            r.set(i.target(), boxed(t, z))
             go! {}
         }
     }
@@ -407,21 +407,21 @@ pub fn raised(a: Value, t: u64) -> Value? {
 pub fn unary<const U: usize>() {
     let a = r.get(i.b())
     if U == PLUS && a.bits & t != 0 {
-        r.set(i.a(), a)
+        r.set(i.target(), a)
         go! {}
     }
     if likely(a.bits >= t) && whole_unary<U>(a, t) is Some(z) {
-        r.set(i.a(), z)
+        r.set(i.target(), z)
         go! {}
     }
     if a.bits & t == 0 { jump! { op_unary_slow<U> } }
     let f = as_number(a, t)
     if U == NOT {
-        r.set(i.a(), boxed(t, ~f64_to_int32(f)))
+        r.set(i.target(), boxed(t, ~f64_to_int32(f)))
         go! {}
     }
     let acc = if U == NEG { -f } else if U == INC { f + 1.0 } else { f - 1.0 }
-    r.set(i.a(), from_double(acc, t))
+    r.set(i.target(), from_double(acc, t))
     go! {}
 }
 

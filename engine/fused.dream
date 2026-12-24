@@ -1,5 +1,5 @@
 use bytecode.{Ins, Op}
-use interp.{INC, MUL, RI, RK, RR, arith, as_double, from_double, holds, raised, unary}
+use interp.{INC, MUL, RI, RK, RR, arith, as_double, boxed, from_double, holds, raised, unary}
 use property.small_length
 use value.EMPTY
 use std.cpu.{likely, unlikely}
@@ -10,23 +10,23 @@ const MISSES: u8 = 32
 
 @op
 pub fn inc_jump<const C: usize, const F: usize>() {
-    let a = r.get(i.b())
-    let n = pc.ins()
+    let a = r.get(pc.second(i))
+    let (n, past) = (pc.ins(), pc.on(1))
     let b = if F == RI {
-        Value { bits: t | (n.far_b() as i32 as u32) as u64 }
+        boxed(t, past.second(n) as i16 as i32)
     } else if F == RK {
-        k.get(n.b())
+        k.get(past.second(n))
     } else {
-        r.get(n.b())
+        r.get(past.second(n))
     }
     let ints = if F == RI { a.bits >= t } else { a.bits & b.bits >= t }
     if likely(ints) && raised(a, t) is Some(z) {
-        r.set(i.a(), z)
+        r.set(i.target(), z)
         if holds<C, i32>(z.bits as u32 as i32, b.bits as u32 as i32) {
-            let pc = pc.jump(1 + n.far_c())
+            let pc = past.jump(past.third(n) as i16 as i64)
             go! {}
         }
-        let pc = pc.on(1)
+        let pc = past
         go! {}
     }
     jump! { unary<INC> }

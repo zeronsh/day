@@ -33,28 +33,27 @@ fn is_typed(v: Value, m: u64) -> bool {
 
 @op
 pub fn get_typed<const E: usize>() {
-    let v = r.get(pc.second())
-    if v.bits & m != 0 { jump! { op_get_typed_miss } }
+    let v = r.get(pc.second(i))
+    if unlikely(v.bits & m != 0) { jump! { op_get_typed_miss } }
     let view: Gc<TypedArray> = Gc.at(v.bits)
-    if view.object.cell.kind != TYPED_ARRAY || view.reads != E as u8 {
-        jump! { op_get_typed_miss }
-    }
-    let n = r.get(pc.third()).bits -% t
-    if n >= view.len as u64 { jump! { op_get_typed_miss } }
-    r.set(i.a(), load_as<E>(view.data +% (n << shift_of(E as u8)), t))
+    if unlikely(view.object.cell.kind != TYPED_ARRAY) { jump! { op_get_typed_miss } }
+    if unlikely(view.reads != E as u8) { jump! { op_get_typed_miss } }
+    let n = r.get(pc.third(i)).bits -% t
+    if unlikely(n >= view.len as u64) { jump! { op_get_typed_miss } }
+    r.set(i.target(), load_as<E>(view.data +% (n << shift_of(E as u8)), t))
     go! {}
 }
 
 @op
 pub fn set_typed<const E: usize>() {
-    let (o, v) = (r.get(i.a()), r.get(pc.third()))
-    if o.bits & m != 0 || v.bits & t == 0 { jump! { op_set_typed_miss } }
+    let (o, v) = (r.get(i.target()), r.get(pc.third(i)))
+    if unlikely(o.bits & m != 0) { jump! { op_set_typed_miss } }
+    if unlikely(v.bits & t == 0) { jump! { op_set_typed_miss } }
     let view: Gc<TypedArray> = Gc.at(o.bits)
-    if view.object.cell.kind != TYPED_ARRAY || view.writes != E as u8 {
-        jump! { op_set_typed_miss }
-    }
-    let n = r.get(pc.second()).bits -% t
-    if n >= view.len as u64 { jump! { op_set_typed_miss } }
+    if unlikely(view.object.cell.kind != TYPED_ARRAY) { jump! { op_set_typed_miss } }
+    if unlikely(view.writes != E as u8) { jump! { op_set_typed_miss } }
+    let n = r.get(pc.second(i)).bits -% t
+    if unlikely(n >= view.len as u64) { jump! { op_set_typed_miss } }
     let at = view.data +% (n << shift_of(E as u8))
     if E == U8 || E == U16 || E == U32 {
         if v.bits >= t {
