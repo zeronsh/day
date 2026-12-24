@@ -1,7 +1,7 @@
 use elements.nothing
 use frame.{Regs, Slot}
 use layout.Link
-use space.{half_at, word_at}
+use space.half_at
 use std.macros.{Code, Tokens}
 use unit.ARROW
 
@@ -12,25 +12,21 @@ pub macro closure_fill(none: Tokens) -> Code {
         $f.now().object.bf = nothing()
         $f.now().code = $code
         $f.now().home = if $code.flags & ARROW != 0 { $parent.home } else { Link.none() }
-        let held = Regs { at: $parent.bits +% 32 }
-        var to = $f.bits +% 32
-        var at = $code.ins().on($code.n_ins as u64).at
-        var left = $code.n_upvals as usize
-        while left >= 2
-            decreases left
-        {
-            let both = word_at(at)
-            let first = if both & 1 != 0 { $r } else { held }
-            let second = if both & 0x1_0000_0000 != 0 { $r } else { held }
-            Slot { at: to }.set(first.pick(both >> 16 & 0xffff))
-            Slot { at: to +% 8 }.set(second.pick(both >> 48))
-            to = to +% 16
-            at = at +% 8
-            left -= 2
-        }
-        if left != 0 {
-            let last = half_at(at) as u64
-            Slot { at: to }.set((if last & 1 != 0 { $r } else { held }).pick(last >> 16))
+        if $code.n_upvals != 0 {
+            let held = Regs { at: $parent.bits +% 32 }
+            var to = $f.bits +% 32
+            var at = $code.ins().on($code.n_ins as u64).at
+            var left = $code.n_upvals as u64
+            loop
+                decreases left
+            {
+                let from = half_at(at) as u64
+                Slot { at: to }.set((if from & 1 != 0 { $r } else { held }).pick(from >> 16))
+                left -= 1
+                if left == 0 { break }
+                to = to +% 8
+                at = at +% 4
+            }
         }
     }
 }
