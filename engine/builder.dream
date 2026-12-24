@@ -2,7 +2,7 @@ use chars.{Chars, is_latin1, narrow, surrogates, widen}
 use chars.Chars.{Narrow, Wide}
 use layout.{Gc, Link, Text, Thrown}
 use std.cpu.{likely, unlikely}
-use string.{TEXT_MOST, new_narrow, new_wide, text_of, too_long}
+use string.{TEXT_MOST, new_narrow, new_wide, text_grow, text_of, text_trim, too_long}
 use vm.Vm
 
 const SMALL: usize = 128
@@ -44,6 +44,10 @@ impl Builder {
         let need = self.len + more
         let room =
             min(max(need, if self.wide == wide { self.room * 2 } else { self.room }), TEXT_MOST)
+        if self.held.get() is Some(s) && self.wide == wide && text_grow(mut vm, s, room) {
+            self.room = room
+            return
+        }
         let s = if wide {
             let s = new_wide(mut vm, room)?
             match self.said() {
@@ -126,6 +130,7 @@ impl Builder {
     pub fn finish(mut self, mut vm: Vm) -> Gc<Text>
         fails Thrown
     {
+        if self.held.get() is Some(s) && self.len > 1 && text_trim(mut vm, s, self.len) { return s }
         if self.held.get() is Some(s) &&
             self.len > 1 &&
             self.room - self.len <= max(self.room / 4, SPARE)

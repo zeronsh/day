@@ -428,7 +428,7 @@ impl Heap {
         let block = self.block((self.offset(at) / BLOCK) as u32)
         if block.state == LARGE { block.bytes as usize } else { 0 }
     }
-    pub fn extend_large(mut self, at: u64, size: usize) -> bool {
+    pub fn extend_large(mut self, at: u64, size: usize, zeroed: bool) -> bool {
         let start = (self.offset(at) / BLOCK) as u32
         let old = self.block(start).bytes as usize
         let held = self.block(start).link
@@ -440,9 +440,11 @@ impl Heap {
         }
         let n = ((size + BLOCK as usize - 1) / BLOCK as usize) as u32
         if n > held && !self.take_blocks_at(start + held, n - held) { return false }
-        memory_clear(at as usize + old, min(size, held as usize * BLOCK as usize) - old)
+        if zeroed {
+            memory_clear(at as usize + old, min(size, held as usize * BLOCK as usize) - old)
+        }
         for b in start + held..start + max(n, held) {
-            if !self.block(b).clean {
+            if zeroed && !self.block(b).clean {
                 memory_clear(
                     self.block_at(b) as usize,
                     min(BLOCK as usize, size - (b - start) as usize * BLOCK as usize)
@@ -458,6 +460,18 @@ impl Heap {
         self.block(start).bytes = size as u64
         self.young += (size - old) as i64
         true
+    }
+    pub fn trim_large(mut self, at: u64, size: usize) {
+        let start = (self.offset(at) / BLOCK) as u32
+        let held = self.block(start).link
+        let n = max(((size + BLOCK as usize - 1) / BLOCK as usize) as u32, 1)
+        if self.block(start).state != LARGE || size as u64 > self.block(start).bytes { return }
+        self.young = max(self.young - (self.block(start).bytes - size as u64) as i64, 0)
+        self.block(start).bytes = size as u64
+        if self.cycle.phase >= PURGE || n >= held { return }
+        self.block(start).link = n
+        for b in start + n..start + held { self.block(b).state = FREE_BLOCK }
+        self.give_span(start + n, held - n)
     }
     fn take_blocks_at(mut self, at: u32, n: u32) -> bool {
         if at == self.count {

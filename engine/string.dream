@@ -3,7 +3,7 @@ use builder.Builder
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
 }
-use gc.{alloc, alloc_leaf, barrier, keep_alive}
+use gc.{alloc, alloc_leaf, barrier, buffer_grow, buffer_trim, keep_alive}
 use frame.Regs
 use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
 use layout.{
@@ -110,6 +110,24 @@ pub fn new_text(mut vm: Vm, text: Chars) -> Gc<Text>
             s
         }
     }
+}
+
+fn text_bytes(s: Gc<Text>, n: usize) -> usize {
+    16 + if s.flags & STR_LATIN1 != 0 { n } else { n * 2 }
+}
+
+pub fn text_grow(mut vm: Vm, s: Gc<Text>, room: usize) -> bool {
+    if room > TEXT_MOST || !buffer_grow(mut vm, s.cell(), text_bytes(s, room), false) {
+        return false
+    }
+    s.now().len = room as u32
+    true
+}
+
+pub fn text_trim(mut vm: Vm, s: Gc<Text>, n: usize) -> bool {
+    if n > s.len as usize || !buffer_trim(mut vm, s.cell(), text_bytes(s, n)) { return false }
+    s.now().len = n as u32
+    true
 }
 
 pub fn text_of(mut vm: Vm, text: Chars) -> Gc<Text>

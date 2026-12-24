@@ -17,7 +17,7 @@ use property.get_index
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
 use std.intrinsics.size_of
-use string.{TEXT_MOST, new_narrow, new_text, new_wide, too_long}
+use string.{TEXT_MOST, new_narrow, new_text, new_wide, text_grow, text_trim, too_long}
 use throw.type_error
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
@@ -760,6 +760,11 @@ impl Writer {
             fail too_long(mut vm)
         }
         let room = min(max(need, self.text.len as usize *% 2), TEXT_MOST)
+        let text = self.text
+        if text_grow(mut vm, text, room) {
+            self.take(text, room, used)
+            return
+        }
         if self.wide {
             let to = new_wide(mut vm, room)?
             to.wide_room(0, used).copy_from(self.text.wide(0, used))
@@ -906,8 +911,8 @@ fn finished(mut vm: Vm, w: Writer) -> Value
     if w.wide && is_latin1(w.text.wide(0, n)) {
         return new_text(mut vm, Wide(w.text.wide(0, n)))?.value()
     }
-    if room > KEPT_MOST && n > room / 2 {
-        w.text.now().len = n as u32
+    if room > KEPT_MOST {
+        let _ = text_trim(mut vm, w.text, n)
         return w.text.value()
     }
     if w.wide {
@@ -917,6 +922,6 @@ fn finished(mut vm: Vm, w: Writer) -> Value
     }
     let s = new_narrow(mut vm, n)?
     s.narrow_room(0, n).copy_from(w.text.narrow(0, n))
-    if room <= KEPT_MOST { vm.writers.spare = w.text.link() }
+    vm.writers.spare = w.text.link()
     s.value()
 }

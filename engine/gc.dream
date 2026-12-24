@@ -791,16 +791,49 @@ fn class_units_of(bytes: usize) -> usize
 
 pub fn alloc_usable(size: usize) -> usize { buffer_room(size) }
 
-pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize) -> bool {
+pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize, zeroed: bool = true) -> bool {
     let old = vm.heap.large_bytes(cell.bits)
     if old == 0 || bytes < old { return false }
     let more = (bytes - old) as i64
-    poll(mut vm, more) && admits(mut vm, more) && vm.heap.extend_large(cell.bits, bytes)
+    poll(mut vm, more) && admits(mut vm, more) && vm.heap.extend_large(cell.bits, bytes, zeroed)
+}
+
+pub fn buffer_trim(mut vm: Vm, cell: Gc<Cell>, bytes: usize) -> bool {
+    if bytes > vm.heap.large_bytes(cell.bits) { return false }
+    vm.heap.trim_large(cell.bits, bytes)
+    true
 }
 
 pub fn buffer_free(mut vm: Vm, cell: Gc<Cell>) { vm.heap.free_large(cell.bits) }
 
 fn test_vm() -> Vm { vm_new() else { panic("no memory") } }
+
+test "large cells grow and shrink where they are"(sizes: [u32]) {
+    var vm = test_vm()
+    vm.heap.disabled = 1
+    var bytes = 50_000usize
+    let cell = alloc(mut vm, bytes, OBJECT) catch { _ => panic("no memory") }
+    var others: Vec<u64> = Vec.new()
+    for n in sizes {
+        let want = 20_000 + n as usize % 100_000
+        if want < bytes {
+            expect buffer_trim(mut vm, cell, want)
+            bytes = want
+        } else if buffer_grow(mut vm, cell, want) {
+            bytes = want
+        }
+        expect vm.heap.large_bytes(cell.bits) == bytes
+        let last = cell.bits + (bytes as u64 - 8) / 8 * 8
+        put_word(last, cell.bits)
+        let other = alloc(mut vm, 9_000 + n as usize % 20_000, OBJECT) catch { _ => panic("no memory") }
+        expect other.bits >= cell.bits + bytes as u64 || other.bits < cell.bits
+        for at in others { expect at != other.bits }
+        others.push(other.bits)
+        put_word(other.bits + 8, 7)
+        expect word_at(last) == cell.bits
+    }
+    vm.close()
+}
 
 test "cells of all sizes are apart, aligned and zero"(sizes: [u16]) {
     var vm = test_vm()
