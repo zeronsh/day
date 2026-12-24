@@ -517,9 +517,9 @@ fn typed_get_tag(mut vm: Vm, this: Value, args: [Value]) -> Value
     name_of(mut vm, view.elem)?
 }
 
-fn from_end(f: f64, len: i64) -> i64 {
+fn from_end(f: f64, len: i64, held: i64) -> i64 {
     let at = if f < 0.0 { f + len as f64 } else { f }
-    if at >= 0.0 && at < len as f64 { at as i64 } else { -1 }
+    if at >= 0.0 && at < held as f64 { at as i64 } else { -1 }
 }
 
 fn typed_at(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -528,7 +528,7 @@ fn typed_at(mut vm: Vm, this: Value, args: [Value]) -> Value
     let view = typed_receiver(mut vm, this)?
     let len = view.count()
     let f = vm.to_integer(arg(args, 0))?
-    typed_read(mut vm, view, from_end(f, len))?
+    typed_read(mut vm, view, from_end(f, len, len))?
 }
 
 fn typed_with(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -539,13 +539,13 @@ fn typed_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     let f = vm.to_integer(arg(args, 0))?
     let x = convert(mut vm, view.elem, arg(args, 1))?
     typed_sync(mut vm, view)
-    let at = from_end(f, len)
-    if at < 0 || at >= view.count() { fail range_error(mut vm, "Invalid typed array index") }
+    let at = from_end(f, len, view.count())
+    if at < 0 { fail range_error(mut vm, "Invalid typed array index") }
     let to = typed_new(mut vm, view.elem, len)?
     let kept = min(len, view.count())
     move_bytes(to.data, view.data, (kept as usize) << shift_of(view.elem))
     for i in kept..len { typed_write(mut vm, to, i, UNDEFINED)? }
-    store_ready(to.spot(at), to.elem, x)
+    if at < len { store_ready(to.spot(at), to.elem, x) }
     to.value()
 }
 
