@@ -389,9 +389,10 @@ impl Vm {
     }
     fn storage_put(mut self, o: Gc<Object>, fresh: Storage, len: u32) {
         o.now().bf = fresh.bf as usize
-        let open = self.shapes.arrays_raised ||
-            self.shapes.indexed_protos && !self.is_above_arrays(o)
-        let hides = o.has(IS_PROTO) && !open && fresh.cap & SPARSE_CAP == 0
+        let hides = unlikely(o.has(IS_PROTO)) &&
+            fresh.cap & SPARSE_CAP == 0 &&
+            !self.shapes.arrays_raised &&
+            (!self.shapes.indexed_protos || self.is_above_arrays(o))
         o.extent().write(Extent { len, cap: if hides { 0 } else { fresh.cap } })
         self.object_changed(o)
         barrier_cell(mut self, o.cell())
