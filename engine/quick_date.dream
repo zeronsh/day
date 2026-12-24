@@ -1,11 +1,10 @@
 use builtin_date.date_field
-use calls.op_call_instead
-use frame.Regs
-use layout.{DATE, Gc, NativeFunction, Thrown, Wrapper}
+use calls.{op_call_instead, op_unwind}
+use layout.{DATE, Gc, NativeFunction, Wrapper}
 use quick.DATE_GET
 use std.cpu.unlikely
 use step
-use step.{go, jump, op, slow_past}
+use step.{go, jump, op}
 use value.Value
 use vm.Vm
 
@@ -39,12 +38,16 @@ fn op_date_split() {
         let pc = pc.on(1)
         go! {}
     }
-    slow_past! { 1, date_part(mut vm, r.above(pc.second(i) as u64 + 4)) }
-}
-
-fn date_part(mut vm: Vm, f: Regs) -> Value
-    fails Thrown
-{
-    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
-    date_field(mut vm, f.get(0), native.quick as usize -% DATE_GET as usize)?
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1).at
+    let which = Gc<NativeFunction>.at(f.link(4).bits).quick as usize -% DATE_GET as usize
+    match try date_field(mut vm, f.get(0), which) {
+        Ok(v) => {
+            r.set(i.target(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
 }

@@ -852,16 +852,17 @@ impl Builder {
                 false
             }
             Units | Points => {
-                var own = Set.new()
+                var (own, leads) = (Set.new(), Set.new())
                 for pair in self.tree.part(node).chunks(2) {
                     if pair is [low, end] {
                         own.add(low, min(end, 0x1_0000) -| 1)
                         if end > 0x1_0000 {
-                            own.add(lead_of(max(low, 0x1_0000)), lead_of(end - 1))
+                            leads.add(lead_of(max(low, 0x1_0000)), lead_of(end - 1))
                         }
                     }
                 }
                 set.unite(own.view())
+                set.unite(leads.view())
                 false
             }
             Group => self.starting(node.from, mut set)
