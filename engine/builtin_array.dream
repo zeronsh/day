@@ -18,7 +18,8 @@ use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_ne
 use elements.DENSE_MOST
 use function.proto_from
 use iterate.{
-    append_directly, Iterate, iterate_append, iterate_close, iterate_next, iterate_open_with
+    append_directly, Iterate, iterate_append, iterate_close, iterate_next, iterate_open_with,
+    is_plain_array
 }
 use layout.{ARRAY as ARRAY_KIND, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
 use native.{Member, arg, kept, key_named, method, same, species, tag}
@@ -230,6 +231,12 @@ fn array_from(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (items, f) = (arg(args, 0), arg(args, 1))
     let mapping = f != UNDEFINED
+    if !mapping && this.bits == vm.ctors.array.bits && is_plain_array(mut vm, items)? {
+        let o: Gc<Object> = Gc.at(items.bits)
+        let a = vm.array_new(0, min(o.count(), DENSE_MOST as i64) as u32)?
+        iterate_append(mut vm, a, Iterate { iterator: items, next: EMPTY })?
+        return a.value()
+    }
     let by = if mapping {
         callback_open(mut vm, f, arg(args, 2), 2)?
     } else {

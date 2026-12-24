@@ -85,7 +85,9 @@ fn loop_step<const HOW: usize>() {
             if HOW == FILTER {
                 let out: Gc<Object> = Gc.at(s.get(OUT).bits)
                 let n = out.extent().len
-                if unlikely(n as i32 >= out.extent().cap as i32) || unlikely(out.cell.gc & GC_BLACK != 0) {
+                if unlikely(n as i32 >= out.extent().cap as i32) ||
+                    unlikely(out.cell.gc & GC_BLACK != 0)
+                {
                     jump! { op_loop_slow }
                 }
                 out.element_put(n, s.get(ITEM))
@@ -352,8 +354,9 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize, typed: bool
     } else {
         frame.set(0, UNDEFINED)
         if argc == 1 {
+            if len == 1 { return false }
             out = if o.kind() == ARRAY { o.element_get(0) } else { vm.element_read(o, 0)? }
-            if len == 1 || out == EMPTY { return false }
+            if out == EMPTY { return false }
             start = TAG_INT
         }
     }
@@ -426,5 +429,7 @@ const STEPS: [Handler; HOWS] = [
 
 @op
 pub fn op_loop_step() {
-    become table_of<Handler>(STEPS).entry(pc.extra(i) as u64).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+    become table_of<Handler>(STEPS)
+        .entry(pc.extra(i) as u64)
+        .run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }

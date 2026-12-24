@@ -1,3 +1,4 @@
+use atom.SMALL
 use create.array_from
 use describe
 use describe.own_read
@@ -89,7 +90,16 @@ fn plain_parts(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
     } else {
         for i in 0..n {
             if o.element_get(i) == EMPTY { continue }
-            vm.array_push(out, text_of_int(mut vm, i as i64)?.value())?
+            let kept = if i >= 10 && i as usize < SMALL {
+                vm.atoms.small.read(i as usize).get()
+            } else {
+                None
+            }
+            let s = match kept {
+                Some(s) => s
+                None => text_of_int(mut vm, i as i64)?
+            }
+            vm.array_push(out, s.value())?
         }
         at = out.extent().len
     }

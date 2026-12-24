@@ -200,6 +200,10 @@ fn fold(mut vm: Vm, this: Value, args: [Value], down: bool) -> Value
 {
     let view = typed_receiver(mut vm, this)?
     let len = view.count()
+    if len == 1 && args.len == 1 {
+        require_callable(mut vm, args[0])?
+        return typed_read(mut vm, view, 0)?
+    }
     let by = callback_open(mut vm, arg(args, 0), UNDEFINED, 4)?
     let out = try folded(mut vm, view, len, args, by, down)
     by.close(mut vm)

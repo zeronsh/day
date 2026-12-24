@@ -149,6 +149,11 @@ fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> 
     if !local && len > 1 && len == o.count() && vm.is_blank(o) {
         return repeated(mut vm, between, (len - 1) as f64)?.value()
     }
+    if !local && len == 1 && vm.is_plain(o) && o.count() == 1 {
+        let v = o.element_get(0)
+        if v.is_number() || v.is_string() { return vm.to_text(v)?.value() }
+        if v.is_nullish() || v == EMPTY { return vm.empty().value() }
+    }
     if !local && vm.is_plain(o) && len == o.count() && woven(mut vm, o, between)? is Some(s) {
         return s.value()
     }
