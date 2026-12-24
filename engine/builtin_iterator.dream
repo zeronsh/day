@@ -777,13 +777,7 @@ fn concat(mut vm: Vm, this: Value, args: [Value]) -> Value
         vm.array_push(items, v)?
         vm.array_push(items, f)?
     }
-    helper_new(
-        mut vm,
-        CHAINED,
-        Iterate { iterator: items.value(), next: UNDEFINED },
-        UNDEFINED,
-        0
-    )?
+    helper_new(mut vm, CHAINED, Iterate { iterator: items.value(), next: UNDEFINED }, UNDEFINED, 0)?
 }
 
 fn zip_options(mut vm: Vm, args: [Value]) -> (i64, Value)
@@ -869,13 +863,7 @@ fn zip(mut vm: Vm, this: Value, args: [Value]) -> Value
         let n = iters.extent().len / 2
         pads = zip_padding(mut vm, padding, n) catch { e => fail all_abandon(mut vm, iters, e) }
     }
-    helper_new(
-        mut vm,
-        ZIPPED,
-        Iterate { iterator: iters.value(), next: pads },
-        UNDEFINED,
-        mode
-    )?
+    helper_new(mut vm, ZIPPED, Iterate { iterator: iters.value(), next: pads }, UNDEFINED, mode)?
 }
 
 fn key_collect(mut vm: Vm, from: Gc<Object>, name: Value, keys: Gc<Object>, iters: Gc<Object>)
@@ -920,15 +908,11 @@ fn zip_keyed(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     var pads = UNDEFINED
     if mode == LONGEST {
-        pads = keyed_padding(mut vm, padding, keys) catch { e => fail all_abandon(mut vm, iters, e) }
+        pads = keyed_padding(mut vm, padding, keys) catch {
+            e => fail all_abandon(mut vm, iters, e)
+        }
     }
-    helper_new(
-        mut vm,
-        ZIPPED,
-        Iterate { iterator: iters.value(), next: pads },
-        keys.value(),
-        mode
-    )?
+    helper_new(mut vm, ZIPPED, Iterate { iterator: iters.value(), next: pads }, keys.value(), mode)?
 }
 
 fn put_past(mut vm: Vm, this: Value, key: Key, v: Value) -> Value

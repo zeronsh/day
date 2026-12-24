@@ -6,9 +6,7 @@ use frame.Regs
 use function.proto_from
 use gc.barrier
 use iterate.get_method
-use layout.{
-    DISPOSABLE_STACK as STACK_KIND, Disposables, Gc, Object, Promise, Reaction, Thrown
-}
+use layout.{DISPOSABLE_STACK as STACK_KIND, Disposables, Gc, Object, Promise, Reaction, Thrown}
 use native.{Member, arg, getter, method, same, tag}
 use promise.{
     await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve,
@@ -92,7 +90,11 @@ fn stack_of(mut vm: Vm, this: Value, waits: bool) -> Gc<Disposables>
     fails Thrown
 {
     if this.of_kind<Disposables>(STACK_KIND) is Some(s) && s.waits == waits { return s }
-    let message = if waits { "% is not an AsyncDisposableStack" } else { "% is not a DisposableStack" }
+    let message = if waits {
+        "% is not an AsyncDisposableStack"
+    } else {
+        "% is not a DisposableStack"
+    }
     fail type_error(mut vm, message, this)
 }
 

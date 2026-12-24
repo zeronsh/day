@@ -1,5 +1,6 @@
 @trusted
 
+use std.cpu.unlikely
 use bytecode.Ins
 use layout.{Gc, Object}
 use std.intrinsics.{int_to_ptr, simd_load, simd_store, size_of, slice_from_raw, slice_ptr}
@@ -37,13 +38,23 @@ impl Regs {
         slice_from_raw(int_to_ptr<Value>(self.at as usize), n as usize)
     }
     @inline
-    pub fn copy_to(self, to: Regs, n: u64) {
-        var j = 0u64
+    fn copy_four(self, to: Regs, j: u64) {
+        let words: Simd<u64, 4> = simd_load(int_to_ptr<u64>(self.above(j).at as usize))
+        simd_store(int_to_ptr<u64>(to.above(j).at as usize), words)
+    }
+    @noinline
+    fn copy_far(self, to: Regs, n: u64) {
+        var j = 8u64
         while j < n {
-            let words: Simd<u64, 4> = simd_load(int_to_ptr<u64>(self.above(j).at as usize))
-            simd_store(int_to_ptr<u64>(to.above(j).at as usize), words)
+            self.copy_four(to, j)
             j +%= 4
         }
+    }
+    @inline
+    pub fn copy_to(self, to: Regs, n: u64) {
+        self.copy_four(to, 0)
+        if n > 4 { self.copy_four(to, 4) }
+        if unlikely(n > 8) { self.copy_far(to, n) }
     }
     @inline
     pub fn of(values: [Value]) -> Regs { Regs { at: slice_ptr(values).address() as u64 } }

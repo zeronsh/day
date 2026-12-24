@@ -118,12 +118,22 @@ pub fn job_push(mut vm: Vm, what: What, cell: Gc<Cell>, arg: Value)
     if !job_try(mut vm, Job.of(what, cell, arg)) { fail ran_out(mut vm) }
 }
 
+@noinline
 fn job_try(mut vm: Vm, job: Job) -> bool {
-    if vm.jobs.count >= vm.jobs.ring.len {
-        let before = vm.jobs.ring.len
-        if !vm.jobs.grow() { return false }
-        external(mut vm, ((vm.jobs.ring.len - before) * JOB_BYTES) as i64)
-    }
+    if vm.jobs.count >= vm.jobs.ring.len { return job_grow(mut vm, job) }
+    vm.jobs.put(job)
+    true
+}
+
+@cold
+@noinline
+fn job_grow(mut vm: Vm, job: Job) -> bool {
+    let before = vm.jobs.ring.len
+    if !vm.jobs.grow() { return false }
+    external(
+        mut vm,
+        vm.jobs.ring.len as i64 *% JOB_BYTES as i64 -% before as i64 *% JOB_BYTES as i64
+    )
     if vm.jobs.count >= vm.jobs.ring.len { return false }
     vm.jobs.put(job)
     true

@@ -1,15 +1,16 @@
 use calls.{call, construct, is_constructor}
 use elements.nothing
+use frame.Slot
 use gc.{alloc, alloc_headed, barrier, barrier_cell}
 use iterate.is_quick
 use jobs.{What, job_push, rejection_take, rejection_track}
 use key.Key
 use layout.{
-    Accessor, Capability, Cell, Gc, INTERNAL, Link, NativeClosure, Object, PROMISE, Promise,
-    Reaction, Settled, Thrown
+    Accessor, Capability, Cell, Gc, INTERNAL, Link, NativeClosure, Object, PROMISE, PROTO_CACHED,
+    Promise, Reaction, Settled, Thrown
 }
 use native.{arg, held, native_closure}
-use property.{get_known, known_slot}
+use property.{cache_epoch, get_known, known_slot, undefined_slot}
 use quick
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
@@ -21,17 +22,13 @@ pub const PENDING: u8 = 0
 pub const FULFILLED: u8 = 1
 pub const REJECTED: u8 = 2
 
-const ABSENT: u32 = 0xffff_ffff
-
 pub struct Promises {
     pub header: u64 = 0
-    above_shape: u32 = 0
-    ctor_shape: u32 = 0
-    then_slot: u32 = ABSENT
-    ctor_slot: u32 = ABSENT
-    species_slot: u32 = ABSENT
+    epoch: u32 = 0
+    has_species: bool = false
+    then_slot: Slot = Slot { at: 0 }
+    ctor_slot: Slot = Slot { at: 0 }
     then: Value = EMPTY
-    species: Value = EMPTY
 }
 
 pub fn exception_take(mut vm: Vm) -> Value {
@@ -65,12 +62,14 @@ fn promise_first(mut vm: Vm) -> Gc<Promise>
 @inline
 fn is_plain(vm: Vm, o: Gc<Object>) -> bool { o.cell.shape == vm.promises.header as u32 }
 
-fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key) -> u32
+fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key, attrs: u8) -> Slot
     fails Thrown
 {
+    vm.object_ready(o)?
+    o.mark(PROTO_CACHED)
     let s = vm.shape_of(o)
-    let Some(e) = vm.shape_find(s, key)?.get() else { return ABSENT }
-    if (e.attrs & ACCESSOR != 0) == (key == vm.names.Symbol_species) { e.slot } else { ABSENT }
+    let Some(e) = vm.shape_find(s, key)?.get() else { return undefined_slot() }
+    if e.attrs & ACCESSOR == attrs { o.slot(e.slot) } else { undefined_slot() }
 }
 
 @cold
@@ -78,72 +77,41 @@ fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key) -> u32
 fn guard_refresh(mut vm: Vm)
     fails Thrown
 {
-    let Some(above) = vm.protos.promise.get() else { return }
-    let Some(ctor) = vm.ctors.promise.get() else { return }
-    vm.object_ready(above)?
-    vm.object_ready(ctor)?
-    let (then, constructor, species) = (
-        vm.names.then,
-        vm.names.constructor,
-        vm.names.Symbol_species
-    )
-    vm.promises.then_slot = slot_of(mut vm, above, then)?
-    vm.promises.ctor_slot = slot_of(mut vm, above, constructor)?
-    vm.promises.species_slot = slot_of(mut vm, ctor, species)?
-    vm.promises.above_shape = above.cell.shape
-    vm.promises.ctor_shape = ctor.cell.shape
-    let then = value_in(above, vm.promises.then_slot)
-    if is_quick(then, quick.PROMISE_THEN) { vm.promises.then = then }
-    let species = species_in(vm, ctor)
-    if is_quick(species, quick.SPECIES) { vm.promises.species = species }
-}
-
-@inline
-fn value_in(o: Gc<Object>, slot: u32) -> Value {
-    if slot == ABSENT { UNDEFINED } else { o.slot(slot).get() }
-}
-
-@inline
-fn species_in(vm: Vm, ctor: Gc<Object>) -> Value {
-    let slot = vm.promises.species_slot
-    if slot == ABSENT { UNDEFINED } else { Gc<Accessor>.at(ctor.slot(slot).get().bits).getter }
+    let (Some(above), Some(ctor)) = (vm.protos.promise.get(), vm.ctors.promise.get()) else {
+        return
+    }
+    let (then, constructor) = (vm.names.then, vm.names.constructor)
+    let then = slot_of(mut vm, above, then, 0)?
+    let constructor = slot_of(mut vm, above, constructor, 0)?
+    let species = slot_of(mut vm, ctor, vm.names.Symbol_species, ACCESSOR)?.get()
+    vm.promises.then_slot = then
+    vm.promises.ctor_slot = constructor
+    if is_quick(then.get(), quick.PROMISE_THEN) { vm.promises.then = then.get() }
+    vm.promises.has_species =
+        species != UNDEFINED && is_quick(Gc<Accessor>.at(species.bits).getter, quick.SPECIES)
+    vm.promises.epoch = cache_epoch(vm)
 }
 
 @inline
 fn guard_ready(mut vm: Vm)
     fails Thrown
 {
-    let (above, ctor) = (vm.protos.promise.bits, vm.ctors.promise.bits)
-    if likely(
-        Gc<Cell>.at(above).shape == vm.promises.above_shape &&
-            Gc<Cell>.at(ctor).shape == vm.promises.ctor_shape
-    ) {
-        return
-    }
-    guard_refresh(mut vm)?
+    if unlikely(vm.promises.epoch != vm.proto_epoch) { guard_refresh(mut vm)? }
 }
 
 @inline
-fn then_is_ours(vm: Vm) -> bool {
-    value_in(Gc.at(vm.protos.promise.bits), vm.promises.then_slot) == vm.promises.then
-}
+fn then_is_ours(vm: Vm) -> bool { vm.promises.then_slot.get() == vm.promises.then }
 
 @inline
 fn constructor_is_ours(vm: Vm) -> bool {
-    let found = value_in(Gc.at(vm.protos.promise.bits), vm.promises.ctor_slot)
-    found.bits == vm.ctors.promise.bits
-}
-
-@inline
-fn species_is_ours(vm: Vm) -> bool {
-    species_in(vm, Gc.at(vm.ctors.promise.bits)) == vm.promises.species
+    vm.promises.ctor_slot.get().bits == vm.ctors.promise.bits
 }
 
 pub fn promises_are_ours(mut vm: Vm) -> bool
     fails Thrown
 {
     guard_ready(mut vm)?
-    then_is_ours(vm) && constructor_is_ours(vm) && species_is_ours(vm)
+    then_is_ours(vm) && constructor_is_ours(vm) && vm.promises.has_species
 }
 
 fn has_our_then(mut vm: Vm, o: Gc<Object>) -> bool
@@ -159,15 +127,14 @@ fn derives_ours(mut vm: Vm, o: Gc<Object>) -> bool
 {
     if !is_plain(vm, o) { return false }
     guard_ready(mut vm)?
-    constructor_is_ours(vm) && species_is_ours(vm)
+    constructor_is_ours(vm) && vm.promises.has_species
 }
 
 @inline
 pub fn settled_already(vm: Vm, v: Value) -> Gc<Promise>? {
     let p: Gc<Promise> = Gc.at(v.bits)
     if !is_plain(vm, p.to()) || p.state == PENDING { return None }
-    if Gc<Cell>.at(vm.protos.promise.bits).shape != vm.promises.above_shape { return None }
-    if constructor_is_ours(vm) { Some(p) } else { None }
+    if vm.promises.epoch == vm.proto_epoch && constructor_is_ours(vm) { Some(p) } else { None }
 }
 
 pub fn promise_react(mut vm: Vm, p: Gc<Promise>, cell: Gc<Cell>)

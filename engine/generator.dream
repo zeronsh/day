@@ -196,7 +196,7 @@ fn generator_new(mut vm: Vm, r: Regs, pc: Pc, header: u64) -> Gc<Generator>
 {
     let n = r.link(1).bits
     let count = Regs { at: n }.link(1).bits / 8
-    let bytes = REGISTERS_AT + (count +% 3) / 4 *% 32
+    let bytes = REGISTERS_AT + (max(count, 1) +% 3) / 4 *% 32
     let g = alloc_headed(mut vm, bytes as usize, header)?.to<Generator>()
     g.now().object.bf = nothing()
     g.now().callee = callee_of(r).link()
@@ -426,12 +426,21 @@ fn deliver(mut vm: Vm, r: Regs, v: Value, done: bool, raw: bool)
 fn root_rests(r: Regs) { Gc<Generator>.at(r.link(8).bits).now().state = SUSPENDED }
 
 @op
-pub fn op_yield<const DELEGATED: bool>() {
-    let place = if DELEGATED { DELEGATE } else { INLINE }
-    if unlikely(place_of(r) != place) {
-        if DELEGATED { jump! { op_yield_slow } }
-        jump! { op_yield<true> }
-    }
+pub fn op_yield() {
+    if unlikely(place_of(r) != INLINE) { jump! { op_yield_delegated } }
+    jump! { op_yield_from<false> }
+}
+
+@op
+@noinline
+fn op_yield_delegated() {
+    if place_of(r) != DELEGATE { jump! { op_yield_slow } }
+    jump! { op_yield_from<true> }
+}
+
+@op
+@inline
+fn op_yield_from<const DELEGATED: bool>() {
     let g = owner_of(r)
     if unlikely(i.x() != 0 || g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
     let v = r.get(i.b())
