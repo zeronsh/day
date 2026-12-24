@@ -1,30 +1,117 @@
-use buffer.{OUTSIDE, typed_sync}
-use layout.{Gc, Thrown, TypedArray}
-use throw.type_error
-use native.{Member, missing}
-use value.Value
+use array_join.array_to_string
+use array_sort.{scratch_words, sort_values}
+use buffer.{
+    DETACHED, IMMUTABLE, MOST_BYTES, OUTSIDE, RESIZABLE, TRACKING, buffer_sync, is_big, is_float,
+    typed_buffer, typed_new, typed_sync, typed_view
+}
+use builder.Builder
+use callback.{Callback, callback_open, require_callable}
+use calls.{call, construct, is_constructor}
+use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new}
+use element.{BIGUINT64, INT8, NAMES, Ready, UINT8, convert, load_element, shift_of, store_ready}
+use function.proto_from
+use gc.barrier
+use iterate.{
+    append_directly, get_method, is_plain_array, is_quick, iterate_append, iterate_open_with,
+    iteration_is_plain
+}
+use layout.{
+    ARRAY_BUFFER, ArrayBuffer, Cursor, Gc, Link, Object, SHARED_ARRAY_BUFFER, TYPED_ARRAY as KIND,
+    Text, Thrown, TypedArray
+}
+use native.{Member, arg, getter, made, method, real, same, species}
+use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
+use property.get_known
+use protos
+use quick
+use raw.{room, Spot, load, move_bytes, place}
+use sort.RANKED_MOST
+use species_of.species_constructor
+use string.{char_text, text_of_bytes}
+use throw.{range_error, type_error}
+use typed_kernels.{
+    elems_copy, elems_find, elems_find_last, elems_have_nan, elems_reverse, elems_sort, fill,
+    from_values, pattern_for, same_bits, to_values
+}
+use typed_loops.{
+    typed_every, typed_filter, typed_find, typed_find_index, typed_find_last, typed_find_last_index,
+    typed_for_each, typed_map, typed_reduce, typed_reduce_right, typed_some
+}
+use uint8_text.{from_base64, from_hex, set_from_base64, set_from_hex, to_base64, to_hex}
+use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
 
-pub const TYPED_ARRAY: [Member; 0] = []
-pub const TYPED_ARRAY_CTOR: [Member; 0] = []
-pub const ELEMENT: [Member; 0] = []
+pub const TYPED_ARRAY: [Member; 37] = [
+    getter("buffer", typed_get_buffer),
+    getter("byteLength", typed_get_byte_length),
+    getter("byteOffset", typed_get_byte_offset),
+    getter("length", typed_get_length),
+    getter("@@toStringTag", typed_get_tag),
+    method("at", 1, typed_at),
+    method("copyWithin", 2, typed_copy_within),
+    method("entries", 0, typed_entries),
+    method("every", 1, typed_every),
+    method("fill", 1, typed_fill),
+    method("filter", 1, typed_filter),
+    method("find", 1, typed_find),
+    method("findIndex", 1, typed_find_index),
+    method("findLast", 1, typed_find_last),
+    method("findLastIndex", 1, typed_find_last_index),
+    method("forEach", 1, typed_for_each),
+    method("includes", 1, typed_includes),
+    method("indexOf", 1, typed_index_of),
+    method("join", 1, typed_join),
+    method("keys", 0, typed_keys),
+    method("lastIndexOf", 1, typed_last_index_of),
+    method("map", 1, typed_map),
+    method("reduce", 1, typed_reduce),
+    method("reduceRight", 1, typed_reduce_right),
+    method("reverse", 0, typed_reverse),
+    method("set", 1, typed_set),
+    method("slice", 2, typed_slice),
+    method("some", 1, typed_some),
+    method("sort", 1, typed_sort),
+    method("subarray", 2, typed_subarray),
+    method("toLocaleString", 0, typed_to_locale_string),
+    method("toReversed", 0, typed_to_reversed),
+    method("toSorted", 1, typed_to_sorted),
+    method("with", 2, typed_with),
+    method("values", 0, typed_values, quick.TYPED_VALUES),
+    same("@@iterator", "values"),
+    made("toString", text_function)
+]
 
-pub fn typed_array_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+pub const TYPED_ARRAY_CTOR: [Member; 3] = [
+    method("from", 1, typed_from),
+    method("of", 0, typed_of),
+    species()
+]
+
+const SIZE: str = "BYTES_PER_ELEMENT"
+pub const ELEMENT: [Member; 1] = [real(SIZE, 1.0)]
+pub const ELEMENT_2: [Member; 1] = [real(SIZE, 2.0)]
+pub const ELEMENT_4: [Member; 1] = [real(SIZE, 4.0)]
+pub const ELEMENT_8: [Member; 1] = [real(SIZE, 8.0)]
+
+pub const UINT8_ARRAY: [Member; 5] = [
+    real(SIZE, 1.0),
+    method("toBase64", 0, to_base64),
+    method("setFromBase64", 1, set_from_base64),
+    method("toHex", 0, to_hex),
+    method("setFromHex", 1, set_from_hex)
+]
+
+pub const UINT8_ARRAY_CTOR: [Member; 3] = [
+    real(SIZE, 1.0),
+    method("fromBase64", 1, from_base64),
+    method("fromHex", 1, from_hex)
+]
+
+fn text_function(mut vm: Vm) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
-}
-
-pub fn typed_array_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn elements_new(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
+    let name = vm.names.toString
+    vm.get(Value { bits: vm.protos.array.bits }, name)?
 }
 
 @cold
@@ -43,4 +130,781 @@ pub fn require_inside(mut vm: Vm, view: Gc<TypedArray>)
 {
     typed_sync(mut vm, view)
     if view.is(OUTSIDE) { fail gone(mut vm) }
+}
+
+@inline
+fn typed_of_value(mut vm: Vm, v: Value) -> Gc<TypedArray>
+    fails Thrown
+{
+    if v.of_kind<TypedArray>(KIND) is Some(view) { return view }
+    fail type_error(mut vm, "this is not a typed array")
+}
+
+pub fn typed_receiver(mut vm: Vm, this: Value) -> Gc<TypedArray>
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    require_inside(mut vm, view)?
+    view
+}
+
+fn typed_open(mut vm: Vm, this: Value) -> Gc<TypedArray>
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    if view.is_immutable() { fail no_change(mut vm) }
+    require_inside(mut vm, view)?
+    view
+}
+
+@inline
+pub fn typed_load(mut vm: Vm, view: Gc<TypedArray>, i: i64) -> Value
+    fails Thrown
+{
+    if i < 0 || i >= view.count() { return EMPTY }
+    load_element(mut vm, view.spot(i), view.elem)?
+}
+
+pub fn typed_read(mut vm: Vm, view: Gc<TypedArray>, i: i64) -> Value
+    fails Thrown
+{
+    let v = typed_load(mut vm, view, i)?
+    if v == EMPTY { UNDEFINED } else { v }
+}
+
+pub fn typed_write(mut vm: Vm, view: Gc<TypedArray>, i: i64, v: Value)
+    fails Thrown
+{
+    let x = convert(mut vm, view.elem, v)?
+    if i < 0 || i >= view.count() || view.is_immutable() { return }
+    store_ready(view.spot(i), view.elem, x)
+}
+
+pub fn same_content(mut vm: Vm, a: u8, b: u8)
+    fails Thrown
+{
+    if is_big(a) == is_big(b) { return }
+    fail type_error(mut vm, "Cannot mix BigInt and other types, use explicit conversions")
+}
+
+fn bad_start(mut vm: Vm, offset: i64) -> Thrown {
+    range_error(mut vm, "Start offset % is outside the bounds of the buffer", Value.long(offset))
+}
+
+fn name_of(mut vm: Vm, elem: u8) -> Value
+    fails Thrown
+{
+    text_of_bytes(mut vm, NAMES[(elem % 12) as usize].bytes())?.value()
+}
+
+fn over_buffer(
+    mut vm: Vm,
+    elem: u8,
+    b: Gc<ArrayBuffer>,
+    offset: i64,
+    length: i64,
+    proto: Link<Object> = Link.none()
+) -> Gc<TypedArray>
+    fails Thrown
+{
+    buffer_sync(mut vm, b)
+    if b.is(DETACHED) {
+        fail type_error(mut vm, "Cannot construct a typed array on a detached ArrayBuffer")
+    }
+    var n = length
+    if length < 0 && b.is(RESIZABLE) {
+        if offset > b.count() { fail bad_start(mut vm, offset) }
+    } else if length < 0 {
+        if b.count() % (1 << shift_of(elem)) != 0 {
+            let name = name_of(mut vm, elem)?
+            fail range_error(
+                mut vm,
+                "Byte length of % should be a multiple of its element size",
+                name
+            )
+        }
+        if offset > b.count() { fail bad_start(mut vm, offset) }
+        n = (b.count() - offset) >> shift_of(elem)
+    } else if n > MOST_BYTES ||
+        offset > MOST_BYTES ||
+        offset + (min(n, MOST_BYTES) << shift_of(elem)) > b.count()
+    {
+        fail range_error(mut vm, "Invalid typed array length: %", Value.long(n))
+    }
+    typed_view(mut vm, elem, b, offset, n, proto)?
+}
+
+pub fn store_values(mut vm: Vm, view: Gc<TypedArray>, list: Gc<Object>)
+    fails Thrown
+{
+    let values = list.values()
+    let n = values.len
+    var stored = 0usize
+    if !view.is_immutable() {
+        let most = min(n, view.count() as usize)
+        stored = from_values(view.data, view.elem, values[..most])
+    }
+    if stored >= n { return }
+    let rest = vm.array_of(values[stored..])?
+    for i in 0..(n - stored) as i64 {
+        let v = rest.element(i as u32).get()
+        typed_write(mut vm, view, stored as i64 +% i, if v == EMPTY { UNDEFINED } else { v })?
+    }
+}
+
+fn walks_plainly(mut vm: Vm, v: Value, how: Value) -> bool
+    fails Thrown
+{
+    if v.of_kind<TypedArray>(KIND) is Some(view) {
+        if !is_quick(how, quick.TYPED_VALUES) || view.is(OUTSIDE) { return false }
+        return iteration_is_plain(mut vm)?
+    }
+    is_plain_array(mut vm, v)?
+}
+
+fn collected(mut vm: Vm, v: Value, how: Value) -> Gc<Object>
+    fails Thrown
+{
+    let list = vm.array_new(0)?
+    if append_directly(mut vm, list, v)? { return list }
+    let it = iterate_open_with(mut vm, v, how)?
+    iterate_append(mut vm, list, it)?
+    list
+}
+
+fn copy_of(mut vm: Vm, elem: u8, from: Gc<TypedArray>, proto: Link<Object>) -> Gc<TypedArray>
+    fails Thrown
+{
+    let to = typed_new(mut vm, elem, from.count(), proto, false)?
+    elems_copy(to.data, elem, from.data, from.elem, from.len as usize)
+    to
+}
+
+fn from_object(mut vm: Vm, elem: u8, o: Gc<Object>, proto: Link<Object>) -> Gc<TypedArray>
+    fails Thrown
+{
+    if o.value().of_kind<TypedArray>(KIND) is Some(from) {
+        require_inside(mut vm, from)?
+        same_content(mut vm, elem, from.elem)?
+        return copy_of(mut vm, elem, from, proto)?
+    }
+    let iterator = vm.names.Symbol_iterator
+    let how = get_method(mut vm, o.value(), iterator)?
+    if how != UNDEFINED {
+        let list = if walks_plainly(mut vm, o.value(), how)? {
+            o
+        } else {
+            collected(mut vm, o.value(), how)?
+        }
+        let to = typed_new(mut vm, elem, list.count(), proto)?
+        store_values(mut vm, to, list)?
+        return to
+    }
+    let n = vm.length_of(o)?
+    let to = typed_new(mut vm, elem, n, proto)?
+    for i in 0..n {
+        let v = vm.element_read(o, i)?
+        typed_write(mut vm, to, i, v)?
+    }
+    to
+}
+
+pub fn elements_new<const E: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    elements_made(mut vm, this, args, E as u8)?.value()
+}
+
+fn elements_made(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Gc<TypedArray>
+    fails Thrown
+{
+    let first = arg(args, 0)
+    let fallback = vm.protos.at(protos.INT8 +% elem)
+    let Some(o) = first.object() else {
+        let n = vm.to_index(first)?
+        let proto = proto_from(mut vm, this, fallback)?
+        return typed_new(mut vm, elem, n, proto)?
+    }
+    let proto = proto_from(mut vm, this, fallback)?
+    if o.kind() != ARRAY_BUFFER && o.kind() != SHARED_ARRAY_BUFFER {
+        return from_object(mut vm, elem, o, proto)?
+    }
+    let offset = vm.to_index(arg(args, 1))?
+    if offset % (1 << shift_of(elem)) != 0 {
+        let name = name_of(mut vm, elem)?
+        fail range_error(mut vm, "Start offset of % should be a multiple of its element size", name)
+    }
+    let last = arg(args, 2)
+    let n = if last == UNDEFINED { -1 } else { vm.to_index(last)? }
+    over_buffer(mut vm, elem, o.to(), offset, n, proto)?
+}
+
+pub fn typed_array_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fail type_error(mut vm, "Abstract class TypedArray not directly constructable")
+}
+
+pub fn typed_array_call(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    typed_array_new(mut vm, this, args)?
+}
+
+fn made_with(mut vm: Vm, ctor: Value, args: [Value]) -> Gc<TypedArray>
+    fails Thrown
+{
+    let v = construct(mut vm, ctor, ctor, args)?
+    typed_of_value(mut vm, v)?
+}
+
+fn standard_of(vm: Vm, elem: u8) -> Link<Object> { vm.ctors.at(protos.INT8 +% elem) }
+
+fn element_of(vm: Vm, ctor: Value) -> u8? {
+    for elem in 0..BIGUINT64 + 1 {
+        if standard_of(vm, elem).bits == ctor.bits { return Some(elem) }
+    }
+    None
+}
+
+pub fn made_long(mut vm: Vm, ctor: Value, n: i64) -> Gc<TypedArray>
+    fails Thrown
+{
+    if element_of(vm, ctor) is Some(elem) { return typed_new(mut vm, elem, n)? }
+    let to = made_with(mut vm, ctor, [Value.long(n)])?
+    if to.is_immutable() { fail no_change(mut vm) }
+    require_inside(mut vm, to)?
+    if to.count() < n {
+        fail type_error(mut vm, "Constructor returned a too small typed array")
+    }
+    to
+}
+
+fn typed_species(mut vm: Vm, view: Gc<TypedArray>) -> Value
+    fails Thrown
+{
+    let standard = standard_of(vm, view.elem)
+    species_constructor(mut vm, view.to(), standard)?
+}
+
+pub fn species_long(mut vm: Vm, view: Gc<TypedArray>, n: i64) -> Gc<TypedArray>
+    fails Thrown
+{
+    let ctor = typed_species(mut vm, view)?
+    let to = made_long(mut vm, ctor, n)?
+    same_content(mut vm, view.elem, to.elem)?
+    to
+}
+
+fn typed_from(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !is_constructor(this) { fail type_error(mut vm, "% is not a constructor", this) }
+    let (from, f) = (arg(args, 0), arg(args, 1))
+    if f != UNDEFINED { require_callable(mut vm, f)? }
+    let iterator = vm.names.Symbol_iterator
+    let how = get_method(mut vm, from, iterator)?
+    if how == UNDEFINED {
+        let o = vm.to_object(from)?
+        let n = vm.length_of(o)?
+        let to = made_long(mut vm, this, n)?
+        return mapped(mut vm, to, o, n, f, arg(args, 2))?
+    }
+    if f == UNDEFINED && walks_plainly(mut vm, from, how)? {
+        if from.of_kind<TypedArray>(KIND) is Some(view) && element_of(vm, this) is Some(elem) {
+            typed_sync(mut vm, view)
+            if is_big(view.elem) == is_big(elem) {
+                return copy_of(mut vm, elem, view, Link.none())?.value()
+            }
+        } else if from.array() is Some(o) {
+            let list = vm.array_of(o.values())?
+            let to = made_long(mut vm, this, list.count())?
+            store_values(mut vm, to, list)?
+            return to.value()
+        }
+    }
+    let list = collected(mut vm, from, how)?
+    let n = list.count()
+    let to = made_long(mut vm, this, n)?
+    if f != UNDEFINED { return mapped(mut vm, to, list, n, f, arg(args, 2))? }
+    store_values(mut vm, to, list)?
+    to.value()
+}
+
+fn map_each(mut vm: Vm, to: Gc<TypedArray>, from: Gc<Object>, n: i64, by: Callback)
+    fails Thrown
+{
+    for i in 0..n {
+        let v = vm.element_read(from, i)?
+        let v = by.pair(mut vm, v, Value.long(i))?
+        typed_write(mut vm, to, i, v)?
+    }
+}
+
+fn mapped(mut vm: Vm, to: Gc<TypedArray>, from: Gc<Object>, n: i64, f: Value, this: Value) -> Value
+    fails Thrown
+{
+    if f == UNDEFINED {
+        for i in 0..n {
+            let v = vm.element_read(from, i)?
+            typed_write(mut vm, to, i, v)?
+        }
+        return to.value()
+    }
+    let by = callback_open(mut vm, f, this, 2)?
+    let done = try map_each(mut vm, to, from, n, by)
+    by.close(mut vm)
+    done?
+    to.value()
+}
+
+fn typed_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !is_constructor(this) { fail type_error(mut vm, "% is not a constructor", this) }
+    let to = made_long(mut vm, this, args.len as i64)?
+    for (i, v) in args.iter().enumerate() { typed_write(mut vm, to, i as i64, v)? }
+    to.value()
+}
+
+fn typed_get_buffer(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    typed_buffer(mut vm, view)?.value()
+}
+
+fn typed_get_byte_length(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    typed_sync(mut vm, view)
+    Value.long(view.count() << shift_of(view.elem))
+}
+
+fn typed_get_byte_offset(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    typed_sync(mut vm, view)
+    Value.long(if view.is(OUTSIDE) { 0 } else { view.offset as i64 })
+}
+
+fn typed_get_length(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    typed_sync(mut vm, view)
+    Value.long(view.count())
+}
+
+fn typed_get_tag(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(view) = this.of_kind<TypedArray>(KIND) else { return UNDEFINED }
+    name_of(mut vm, view.elem)?
+}
+
+fn from_end(f: f64, len: i64) -> i64 {
+    let at = if f < 0.0 { f + len as f64 } else { f }
+    if at >= 0.0 && at < len as f64 { at as i64 } else { -1 }
+}
+
+fn typed_at(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    let f = vm.to_integer(arg(args, 0))?
+    typed_read(mut vm, view, from_end(f, len))?
+}
+
+fn typed_with(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    let f = vm.to_integer(arg(args, 0))?
+    let x = convert(mut vm, view.elem, arg(args, 1))?
+    typed_sync(mut vm, view)
+    let at = from_end(f, len)
+    if at < 0 || at >= view.count() { fail range_error(mut vm, "Invalid typed array index") }
+    let to = typed_new(mut vm, view.elem, len)?
+    let kept = min(len, view.count())
+    move_bytes(to.data, view.data, (kept as usize) << shift_of(view.elem))
+    for i in kept..len { typed_write(mut vm, to, i, UNDEFINED)? }
+    store_ready(to.spot(at), to.elem, x)
+    to.value()
+}
+
+fn typed_fill(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_open(mut vm, this)?
+    let len = view.count()
+    let x = convert(mut vm, view.elem, arg(args, 0))?
+    let from = vm.relative(arg(args, 1), len, 0)?
+    let to = vm.relative(arg(args, 2), len, len)?
+    require_inside(mut vm, view)?
+    let to = min(to, view.count())
+    if from >= to { return this }
+    var word = [0u64]
+    store_ready(room(mut word), view.elem, x)
+    let shift = shift_of(view.elem)
+    let n = (to - from) as usize << shift
+    fill(mut Spot { at: view.spot(from) }.items<u8>(n), shift, load<u64>(place(word)))
+    this
+}
+
+fn typed_copy_within(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_open(mut vm, this)?
+    let len = view.count()
+    let to = vm.relative(arg(args, 0), len, 0)?
+    let from = vm.relative(arg(args, 1), len, 0)?
+    let end = vm.relative(arg(args, 2), len, len)?
+    let n = min(end - from, len - to)
+    if n <= 0 { return this }
+    require_inside(mut vm, view)?
+    let n = min(n, min(view.count() - from, view.count() - to))
+    if n > 0 {
+        move_bytes(view.spot(to), view.spot(from), (n as usize) << shift_of(view.elem))
+    }
+    this
+}
+
+fn copy_apart(mut vm: Vm, to: Gc<TypedArray>, at: i64, from: Gc<TypedArray>)
+    fails Thrown
+{
+    let (target, n) = (to.spot(at), from.len as usize)
+    let bytes = (n as u64) << shift_of(from.elem)
+    let end = target +% ((n as u64) << shift_of(to.elem))
+    var source = from.data
+    if !same_bits(to.elem, from.elem) && target < source +% bytes && source < end {
+        source = room(mut scratch_words(mut vm, (bytes as usize +% 7) / 8)?)
+        move_bytes(source, from.data, bytes as usize)
+    }
+    elems_copy(target, to.elem, source, from.elem, n)
+}
+
+fn typed_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    if view.is_immutable() { fail no_change(mut vm) }
+    let source = arg(args, 0)
+    let offset = vm.to_integer(arg(args, 1))?
+    if offset < 0.0 { fail range_error(mut vm, "offset is out of bounds") }
+    require_inside(mut vm, view)?
+    let len = view.count()
+    if source.of_kind<TypedArray>(KIND) is Some(from) {
+        require_inside(mut vm, from)?
+        same_content(mut vm, view.elem, from.elem)?
+        if offset + from.count() as f64 > len as f64 {
+            fail range_error(mut vm, "offset is out of bounds")
+        }
+        copy_apart(mut vm, view, offset as i64, from)?
+        return UNDEFINED
+    }
+    let from = vm.to_object(source)?
+    let n = vm.length_of(from)?
+    if offset + n as f64 > len as f64 { fail range_error(mut vm, "offset is out of bounds") }
+    let at = offset as i64
+    var stored = 0i64
+    if from.value().array() is Some(_) && from.is_dense() && at >= 0 && at < view.count() {
+        let values = from.values()
+        let most = min(values.len, (view.count() - at) as usize)
+        stored = from_values(view.spot(at), view.elem, values[..most]) as i64
+    }
+    for i in stored..n {
+        let v = vm.element_read(from, i)?
+        typed_write(mut vm, view, at +| i, v)?
+    }
+    UNDEFINED
+}
+
+fn typed_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    let from = vm.relative(arg(args, 0), len, 0)?
+    let end = vm.relative(arg(args, 1), len, len)?
+    let wanted = max(end - from, 0)
+    let ctor = typed_species(mut vm, view)?
+    let shift = shift_of(view.elem)
+    if ctor.bits == standard_of(vm, view.elem).bits && !view.is(OUTSIDE) && end <= view.count() {
+        let to = typed_new(mut vm, view.elem, wanted, Link.none(), false)?
+        move_bytes(to.data, view.spot(from), (wanted as usize) << shift)
+        return to.value()
+    }
+    let to = made_long(mut vm, ctor, wanted)?
+    same_content(mut vm, view.elem, to.elem)?
+    if wanted == 0 { return to.value() }
+    require_inside(mut vm, view)?
+    let n = min(end, view.count()) - from
+    if n <= 0 { return to.value() }
+    if to.elem != view.elem {
+        for i in 0..n {
+            let v = typed_read(mut vm, view, from + i)?
+            typed_write(mut vm, to, i, v)?
+        }
+        return to.value()
+    }
+    let (target, source) = (to.data, view.spot(from))
+    let bytes = (min(n, to.count()) as u64) << shift
+    if target > source && target < source +% bytes {
+        for i in 0..bytes { move_bytes(target +% i, source +% i, 1) }
+    } else {
+        move_bytes(target, source, bytes as usize)
+    }
+    to.value()
+}
+
+fn typed_subarray(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_of_value(mut vm, this)?
+    typed_sync(mut vm, view)
+    let (len, offset) = (view.count(), view.offset as i64)
+    let from = vm.relative(arg(args, 0), len, 0)?
+    let last = arg(args, 1)
+    var n = -1i64
+    if !view.is(TRACKING) || last != UNDEFINED {
+        n = max(vm.relative(last, len, len)? - from, 0)
+    }
+    let begin = offset + (from << shift_of(view.elem))
+    let b = typed_buffer(mut vm, view)?
+    let ctor = typed_species(mut vm, view)?
+    if ctor.bits == standard_of(vm, view.elem).bits {
+        return over_buffer(mut vm, view.elem, b, begin, n)?.value()
+    }
+    let to = if n < 0 {
+        made_with(mut vm, ctor, [b.value(), Value.long(begin)])?
+    } else {
+        made_with(mut vm, ctor, [b.value(), Value.long(begin), Value.long(n)])?
+    }
+    require_inside(mut vm, to)?
+    same_content(mut vm, view.elem, to.elem)?
+    to.value()
+}
+
+fn typed_reverse(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_open(mut vm, this)?
+    elems_reverse(view.data, shift_of(view.elem), view.len as usize)
+    this
+}
+
+fn typed_to_reversed(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let to = copy_of(mut vm, view.elem, view, Link.none())?
+    elems_reverse(to.data, shift_of(to.elem), to.len as usize)
+    to.value()
+}
+
+fn comparator_of(mut vm: Vm, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = arg(args, 0)
+    if f == UNDEFINED || f.is_callable() { return f }
+    fail type_error(mut vm, "The comparison function must be either a function or undefined")
+}
+
+fn sort_with(mut vm: Vm, view: Gc<TypedArray>, by: Value)
+    fails Thrown
+{
+    let n = view.len as usize
+    if n < 2 { return }
+    if by == UNDEFINED {
+        let words = if n <= RANKED_MOST { 0 } else { ((n << shift_of(view.elem)) +% 7) / 8 }
+        var spare = scratch_words(mut vm, words)?
+        elems_sort(view.data, view.elem, n, room(mut spare))
+        return
+    }
+    let list = vm.array_new(n as u32)?
+    if is_big(view.elem) {
+        for i in 0..n as i64 {
+            let v = typed_read(mut vm, view, i)?
+            list.element(i as u32).set(v)
+            barrier(mut vm, list.cell(), v)
+        }
+    } else {
+        to_values(mut list.values_room(), view.data, view.elem)
+    }
+    sort_values(mut vm, list, by)?
+    let values = list.values()
+    let most = min(values.len, view.len as usize)
+    let _ = from_values(view.data, view.elem, values[..most])
+}
+
+fn typed_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let by = comparator_of(mut vm, args)?
+    let view = typed_open(mut vm, this)?
+    sort_with(mut vm, view, by)?
+    this
+}
+
+fn typed_to_sorted(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let by = comparator_of(mut vm, args)?
+    let view = typed_receiver(mut vm, this)?
+    let to = copy_of(mut vm, view.elem, view, Link.none())?
+    sort_with(mut vm, to, by)?
+    to.value()
+}
+
+fn told(found: usize?, from: i64) -> Value {
+    if found is Some(i) { Value.long(from +% i as i64) } else { Value.int(-1) }
+}
+
+fn typed_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    if len == 0 { return Value.int(-1) }
+    let from = vm.relative(arg(args, 1), len, 0)?
+    let p = pattern_for(mut vm, view.elem, arg(args, 0))?
+    let n = min(len, view.count()) - from
+    if !p.possible || n <= 0 { return Value.int(-1) }
+    told(elems_find(view.spot(from), shift_of(view.elem), n as usize, p), from)
+}
+
+fn typed_last_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    if len == 0 { return Value.int(-1) }
+    var last = len - 1
+    if args.len > 1 {
+        let f = vm.to_integer(args[1])?
+        last = if f < 0.0 { max(f + len as f64, -1.0) as i64 } else { min(f, last as f64) as i64 }
+    }
+    let p = pattern_for(mut vm, view.elem, arg(args, 0))?
+    let n = min(last +| 1, view.count())
+    if !p.possible || n <= 0 { return Value.int(-1) }
+    told(elems_find_last(view.data, shift_of(view.elem), n as usize, p), 0)
+}
+
+fn typed_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    if len == 0 { return FALSE }
+    let wanted = arg(args, 0)
+    let from = vm.relative(arg(args, 1), len, 0)?
+    if wanted == UNDEFINED { return Value.bool(max(from, view.count()) < len) }
+    let p = pattern_for(mut vm, view.elem, wanted)?
+    let n = min(len, view.count()) - from
+    if n <= 0 { return FALSE }
+    let at = view.spot(from)
+    if p.nan { return Value.bool(elems_have_nan(at, view.elem, n as usize)) }
+    if !p.possible { return FALSE }
+    Value.bool(elems_find(at, shift_of(view.elem), n as usize, p) is Some(_))
+}
+
+fn joined(mut vm: Vm, view: Gc<TypedArray>, len: i64, between: Gc<Text>, local: bool) -> Value
+    fails Thrown
+{
+    var out = Builder {}
+    let single = between.len == 1 && between.is_latin1() && between.is_flat()
+    let comma = if single { between.narrow(0, 1)[0] } else { 0 }
+    for i in 0..len {
+        if i > 0 && !single { out.text(mut vm, between)? }
+        let skip = (i == 0 || !single) as usize
+        var room = [comma; F64_ROOM + 1]
+        var n = 0usize
+        let v = typed_load(mut vm, view, i)?
+        if v.is_cell() || (local && v != EMPTY) {
+            if skip == 0 { out.unit(mut vm, comma as u16)? }
+            let v = if local {
+                let name = vm.names.toLocaleString
+                let f = get_known(mut vm, v, name)?
+                require_callable(mut vm, f)?
+                call(mut vm, f, v, [])?
+            } else {
+                v
+            }
+            let s = vm.to_text(v)?
+            out.text(mut vm, s)?
+            continue
+        }
+        if v.is_int() {
+            n = i32_write(mut room[1..], v.to_int())
+        } else if v != EMPTY {
+            n = f64_write(mut room[1..], v.to_double())
+        }
+        out.bytes(mut vm, room[skip..min(n, F64_ROOM) + 1])?
+    }
+    out.finish(mut vm)?.value()
+}
+
+fn typed_join(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    let v = arg(args, 0)
+    let between = if v == UNDEFINED { char_text(mut vm, 44)? } else { vm.to_text(v)? }
+    joined(mut vm, view, len, between, false)?
+}
+
+fn typed_to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let between = char_text(mut vm, 44)?
+    joined(mut vm, view, view.count(), between, true)?
+}
+
+fn cursor_over(mut vm: Vm, this: Value, sub: u8) -> Value
+    fails Thrown
+{
+    typed_receiver(mut vm, this)?
+    let proto = vm.protos.array_iterator
+    cursor_new(mut vm, proto, sub, this)?.value()
+}
+
+fn typed_keys(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cursor_over(mut vm, this, ARRAY_KEYS)?
+}
+
+fn typed_values(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cursor_over(mut vm, this, ARRAY_VALUES)?
+}
+
+fn typed_entries(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cursor_over(mut vm, this, ARRAY_ENTRIES)?
+}
+
+pub fn typed_step(mut vm: Vm, it: Gc<Cursor>, view: Gc<TypedArray>) -> Value
+    fails Thrown
+{
+    require_inside(mut vm, view)?
+    let i = it.index
+    if i >= view.count() {
+        it.now().a = UNDEFINED
+        return DONE
+    }
+    it.now().index = i +| 1
+    if it.sub == ARRAY_KEYS { return Value.long(i) }
+    let v = typed_read(mut vm, view, i)?
+    if it.sub == ARRAY_VALUES { return v }
+    vm.array_of([Value.long(i), v])?.value()
 }

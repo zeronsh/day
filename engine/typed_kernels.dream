@@ -1,0 +1,329 @@
+use raw.room
+use bigint.{bigint_equal, bigint_from_i64, bigint_from_u64, bigint_to_u64}
+use buffer.{is_big, is_float}
+use element.{
+    BIGINT64, BIGUINT64, F16, F32, F64, FLOAT16, FLOAT32, FLOAT64, I16, I32, I8, INT16, INT32, INT8,
+    U16, U32, U8, U8C, UINT16, UINT32, UINT8, UINT8_CLAMPED, double_at, is_near, load_as,
+    load_element, load_number, low_bits, number_in, shift_of, store_double, store_number,
+    store_whole
+}
+use layout.Thrown
+use raw.{Spot, load, move_bytes, place, store}
+use sort.{Form, sort_bytes, sort_doubles, sort_halves, sort_singles}
+use value.{TAG_INT, Value}
+use vm.Vm
+
+const CHUNK: usize = 128
+
+@inline
+fn step<const E: usize>() -> u64 { 1 << shift_of(E as u8) }
+
+fn widen<const E: usize>(mut to: [f64], from: u64) {
+    for i in 0..to.len { to[i] = double_at<E>(from +% i as u64 *% step<E>()) }
+}
+
+pub fn to_doubles(mut to: [f64], from: u64, elem: u8) {
+    match elem {
+        INT8 => widen<I8>(mut to, from)
+        UINT8 | UINT8_CLAMPED => widen<U8>(mut to, from)
+        INT16 => widen<I16>(mut to, from)
+        UINT16 => widen<U16>(mut to, from)
+        INT32 => widen<I32>(mut to, from)
+        UINT32 => widen<U32>(mut to, from)
+        FLOAT16 => widen<F16>(mut to, from)
+        FLOAT32 => widen<F32>(mut to, from)
+        _ => widen<F64>(mut to, from)
+    }
+}
+
+fn narrow<const E: usize>(to: u64, from: [f64]) {
+    for i in 0..from.len { store_double<E>(to +% i as u64 *% step<E>(), from[i]) }
+}
+
+fn narrow_whole<const E: usize>(to: u64, from: [f64]) {
+    var far = false
+    for f in from { far |= !is_near(f) }
+    if far { return narrow<E>(to, from) }
+    for i in 0..from.len { store_whole<E>(to +% i as u64 *% step<E>(), low_bits(from[i])) }
+}
+
+pub fn from_doubles(to: u64, elem: u8, from: [f64]) {
+    match elem {
+        INT8 | UINT8 => narrow_whole<U8>(to, from)
+        UINT8_CLAMPED => narrow<U8C>(to, from)
+        INT16 | UINT16 => narrow_whole<U16>(to, from)
+        INT32 | UINT32 => narrow_whole<U32>(to, from)
+        FLOAT16 => narrow<F16>(to, from)
+        FLOAT32 => narrow<F32>(to, from)
+        _ => narrow<F64>(to, from)
+    }
+}
+
+pub fn same_bits(to: u8, from: u8) -> bool {
+    if to == from { return true }
+    match to {
+        INT8 | UINT8 => from <= UINT8_CLAMPED
+        UINT8_CLAMPED => from == UINT8
+        INT16 | UINT16 => from == INT16 || from == UINT16
+        INT32 | UINT32 => from == INT32 || from == UINT32
+        BIGINT64 | BIGUINT64 => is_big(from)
+        _ => false
+    }
+}
+
+pub fn elems_copy(to: u64, into: u8, from: u64, elem: u8, n: usize) {
+    if same_bits(into, elem) { return move_bytes(to, from, n << shift_of(elem)) }
+    var chunk = [0.0; CHUNK]
+    var i = 0usize
+    while i < n
+        decreases n - i
+    {
+        let m = min(CHUNK, n - i)
+        to_doubles(mut chunk[..m], from +% ((i as u64) << shift_of(elem)), elem)
+        from_doubles(to +% ((i as u64) << shift_of(into)), into, chunk[..m])
+        i += m
+    }
+}
+
+fn ints_into<const E: usize>(to: u64, from: [Value]) -> usize
+    ensures result <= from.len
+{
+    var i = 0usize
+    while from.len - i >= 8
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        var all = u64.MAX
+        for v in from[i..i + 8] { all &= v.bits }
+        if all < TAG_INT { break }
+        for j in 0..8 { store_whole<E>(to +% (i + j) as u64 *% step<E>(), from[i + j].bits as u32) }
+        i += 8
+    }
+    i
+}
+
+fn bigs_into(to: u64, from: [Value]) -> usize
+    ensures result <= from.len
+{
+    for i in 0..from.len {
+        if !from[i].is_bigint() { return i }
+        store(to +% i as u64 *% 8, bigint_to_u64(from[i]))
+    }
+    from.len
+}
+
+pub fn from_values(to: u64, elem: u8, from: [Value]) -> usize
+    ensures result <= from.len
+{
+    var i = match elem {
+        INT8 | UINT8 => ints_into<U8>(to, from)
+        INT16 | UINT16 => ints_into<U16>(to, from)
+        INT32 | UINT32 => ints_into<U32>(to, from)
+        BIGINT64 | BIGUINT64 => return bigs_into(to, from)
+        _ => 0
+    }
+    var chunk = [0.0; CHUNK]
+    while i < from.len
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        let most = min(CHUNK, from.len - i)
+        var m = most
+        for j in 0..most {
+            if !from[i + j].is_number() {
+                m = j
+                break
+            }
+        }
+        for j in 0..m { chunk[j] = number_in(from[i + j], TAG_INT) }
+        from_doubles(to +% ((i as u64) << shift_of(elem)), elem, chunk[..m])
+        i += m
+        if m < most { break }
+    }
+    i
+}
+
+fn load_all<const E: usize>(mut to: [Value], from: u64) {
+    for i in 0..to.len { to[i] = load_as<E>(from +% i as u64 *% step<E>(), TAG_INT) }
+}
+
+pub fn to_values(mut to: [Value], from: u64, elem: u8) {
+    match elem {
+        INT8 => load_all<I8>(mut to, from)
+        UINT8 | UINT8_CLAMPED => load_all<U8>(mut to, from)
+        INT16 => load_all<I16>(mut to, from)
+        UINT16 => load_all<U16>(mut to, from)
+        INT32 => load_all<I32>(mut to, from)
+        UINT32 => load_all<U32>(mut to, from)
+        FLOAT16 => load_all<F16>(mut to, from)
+        FLOAT32 => load_all<F32>(mut to, from)
+        _ => load_all<F64>(mut to, from)
+    }
+}
+
+pub fn fill(mut to: [u8], shift: u32, bits: u64) {
+    let x = match shift {
+        0 => bits % 0x100 * 0x0101_0101_0101_0101
+        1 => bits % 0x1_0000 * 0x0001_0001_0001_0001
+        2 => bits % 0x1_0000_0000 * 0x0000_0001_0000_0001
+        _ => bits
+    }
+    if x == x % 0x100 *% 0x0101_0101_0101_0101 { return to.fill(x as u8) }
+    let wide: Simd<u8, 32> = Simd<u64, 4>.splat(x).view_as()
+    var i = 0usize
+    while to.len - i >= 32
+        invariant i <= to.len
+        decreases to.len - i
+    {
+        wide.store(mut to[i..])
+        i += 32
+    }
+    if i == to.len { return }
+    if i > 0 { return wide.store(mut to[to.len - 32..]) }
+    for j in 0..to.len { to[j] = (x >> (j % 8 * 8) as u32) as u8 }
+}
+
+pub struct Pattern {
+    pub bits: u64 = 0
+    pub mask: u64 = u64.MAX
+    pub possible: bool = false
+    pub nan: bool = false
+}
+
+pub fn pattern_for(mut vm: Vm, elem: u8, v: Value) -> Pattern
+    fails Thrown
+{
+    var x = [0u64]
+    let at = room(mut x)
+    if is_big(elem) {
+        if !v.is_bigint() { return Pattern {} }
+        x[0] = bigint_to_u64(v)
+        let back = load_element(mut vm, at, elem)?
+        return Pattern { bits: x[0], possible: bigint_equal(back, v) }
+    }
+    let Some(f) = v.as_number() else { return Pattern {} }
+    if f != f { return Pattern { nan: is_float(elem) } }
+    store_number(at, elem, v)
+    let back = load_number(at, elem).as_number() else { f64.NAN }
+    let mask = if f == 0.0 && is_float(elem) {
+        ~(1u64 << ((8 << shift_of(elem)) - 1) as u32)
+    } else {
+        u64.MAX
+    }
+    Pattern { bits: load<u64>(at), mask, possible: back == f }
+}
+
+fn find_in<T: Int + Copy, const N: usize>(units: [T], p: Pattern) -> usize?
+    requires 0 < N && N <= 32
+    ensures result is Some(i) implies i < units.len
+{
+    let mask = T.wrap_from(p.mask)
+    let wanted = T.wrap_from(p.bits) & mask
+    let (masks, all): (Simd<T, N>, Simd<T, N>) = (Simd.splat(mask), Simd.splat(wanted))
+    var i = 0usize
+    while units.len - i >= N
+        invariant i <= units.len
+        decreases units.len - i
+    {
+        if (Simd<T, N>.load(units[i..]) & masks).lanes_eq(all).any() { break }
+        i += N
+    }
+    while i < units.len
+        invariant i <= units.len
+        decreases units.len - i
+    {
+        if units[i] & mask == wanted { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+fn find_last_in<T: Int + Copy, const N: usize>(units: [T], p: Pattern) -> usize?
+    requires 0 < N && N <= 32
+    ensures result is Some(i) implies i < units.len
+{
+    let mask = T.wrap_from(p.mask)
+    let wanted = T.wrap_from(p.bits) & mask
+    let (masks, all): (Simd<T, N>, Simd<T, N>) = (Simd.splat(mask), Simd.splat(wanted))
+    var i = units.len
+    while i >= N
+        invariant i <= units.len
+        decreases i
+    {
+        if (Simd<T, N>.load(units[i - N..]) & masks).lanes_eq(all).any() { break }
+        i -= N
+    }
+    while i > 0
+        invariant i <= units.len
+        decreases i
+    {
+        i -= 1
+        if units[i] & mask == wanted { return Some(i) }
+    }
+    None
+}
+
+pub fn elems_find(at: u64, shift: u32, n: usize, p: Pattern) -> usize? {
+    let from = Spot { at }
+    match shift {
+        0 => find_in<u8, 32>(from.items<u8>(n), p)
+        1 => find_in<u16, 16>(from.items<u16>(n), p)
+        2 => find_in<u32, 8>(from.items<u32>(n), p)
+        _ => find_in<u64, 4>(from.items<u64>(n), p)
+    }
+}
+
+pub fn elems_find_last(at: u64, shift: u32, n: usize, p: Pattern) -> usize? {
+    let from = Spot { at }
+    match shift {
+        0 => find_last_in<u8, 32>(from.items<u8>(n), p)
+        1 => find_last_in<u16, 16>(from.items<u16>(n), p)
+        2 => find_last_in<u32, 8>(from.items<u32>(n), p)
+        _ => find_last_in<u64, 4>(from.items<u64>(n), p)
+    }
+}
+
+pub fn elems_have_nan(at: u64, elem: u8, n: usize) -> bool {
+    var chunk = [0.0; CHUNK]
+    var i = 0usize
+    while i < n
+        decreases n - i
+    {
+        let m = min(CHUNK, n - i)
+        to_doubles(mut chunk[..m], at +% ((i as u64) << shift_of(elem)), elem)
+        var found = false
+        for f in chunk[..m] { found |= f != f }
+        if found { return true }
+        i += m
+    }
+    false
+}
+
+pub fn elems_reverse(at: u64, shift: u32, n: usize) {
+    let to = Spot { at }
+    match shift {
+        0 => to.items<u8>(n).reverse()
+        1 => to.items<u16>(n).reverse()
+        2 => to.items<u32>(n).reverse()
+        _ => to.items<u64>(n).reverse()
+    }
+}
+
+fn form_of(elem: u8) -> Form {
+    match elem {
+        INT8 | INT16 | INT32 | BIGINT64 => Signed
+        FLOAT16 | FLOAT32 | FLOAT64 => Float
+        _ => Unsigned
+    }
+}
+
+pub fn elems_sort(at: u64, elem: u8, n: usize, scratch: u64) {
+    let (to, spare) = (Spot { at }, Spot { at: scratch })
+    let form = form_of(elem)
+    match shift_of(elem) {
+        0 => sort_bytes(mut to.items<u8>(n), form)
+        1 => sort_halves(mut to.items<i16>(n), form, mut spare.items<i16>(n))
+        2 => sort_singles(mut to.items<i32>(n), form, mut spare.items<i32>(n))
+        _ => sort_doubles(mut to.items<i64>(n), form, mut spare.items<i64>(n))
+    }
+}

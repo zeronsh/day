@@ -3,6 +3,7 @@ use convert.f64_to_int32
 use layout.Thrown
 use math.{f16_bits, f16_value}
 use raw.{load, store}
+use std.cpu.likely
 use value.{NAN_BITS, TAG_INT, Value}
 use vm.Vm
 
@@ -30,6 +31,8 @@ pub const F16: usize = 7
 pub const F32: usize = 8
 pub const F64: usize = 9
 
+const NEAR: f64 = 2251799813685248.0
+const TURN: f64 = 6755399441055744.0
 const SHIFTS: u64 = 0x3332_1221_1000
 
 pub const NAMES: [str; 12] = [
@@ -56,6 +59,21 @@ fn broken(f: f64, t: u64) -> Value {
 }
 
 @inline
+pub fn double_at<const E: usize>(at: u64) -> f64 {
+    match E {
+        I8 => load<i8>(at) as f64
+        U8 => load<u8>(at) as f64
+        I16 => load<i16>(at) as f64
+        U16 => load<u16>(at) as f64
+        I32 => load<i32>(at) as f64
+        U32 => load<u32>(at) as f64
+        F16 => f16_value(load<u16>(at))
+        F32 => load<f32>(at) as f64
+        _ => load<f64>(at)
+    }
+}
+
+@inline
 pub fn load_as<const E: usize>(at: u64, t: u64) -> Value {
     match E {
         I8 => whole(load<i8>(at) as i32, t)
@@ -68,9 +86,7 @@ pub fn load_as<const E: usize>(at: u64, t: u64) -> Value {
             if x < 0x8000_0000 { return whole(x as i32, t) }
             Value { bits: (x as f64).to_bits() -% t }
         }
-        F16 => broken(f16_value(load<u16>(at)), t)
-        F32 => broken(load<f32>(at) as f64, t)
-        _ => broken(load<f64>(at), t)
+        _ => broken(double_at<E>(at), t)
     }
 }
 
@@ -80,22 +96,49 @@ pub fn number_in(v: Value, t: u64) -> f64 {
 }
 
 @inline
+pub fn is_near(f: f64) -> bool { f.abs() < NEAR }
+
+@inline
+pub fn low_bits(f: f64) -> u32 { (f.trunc() + TURN).to_bits() as u32 }
+
+@inline
+pub fn wrapped(f: f64) -> u32 {
+    if likely(is_near(f)) { low_bits(f) } else { f64_to_int32(f) as u32 }
+}
+
+@inline
+pub fn store_whole<const E: usize>(at: u64, x: u32) {
+    match E {
+        U8 | I8 => store(at, x as u8)
+        U16 | I16 => store(at, x as u16)
+        _ => store(at, x)
+    }
+}
+
+@inline
+pub fn store_double<const E: usize>(at: u64, f: f64) {
+    match E {
+        F16 => store(at, f16_bits(f))
+        F32 => store(at, f as f32)
+        F64 => store(at, f)
+        U8C => store(at, clamped(f))
+        _ => store_whole<E>(at, wrapped(f))
+    }
+}
+
+@inline
 pub fn store_as<const E: usize>(at: u64, v: Value, t: u64) {
     match E {
-        F16 => store(at, f16_bits(number_in(v, t)))
-        F32 => store(at, number_in(v, t) as f32)
-        F64 => store(at, number_in(v, t))
+        F16 | F32 | F64 => store_double<E>(at, number_in(v, t))
         U8C => {
             if v.bits >= t { return store(at, (v.bits as u32 as i32).clamp(0, 255) as u8) }
             store(at, clamped(number_in(v, t)))
         }
         _ => {
-            let x = if v.bits >= t { v.bits as u32 } else { f64_to_int32(number_in(v, t)) as u32 }
-            match E {
-                U8 => store(at, x as u8)
-                U16 => store(at, x as u16)
-                _ => store(at, x)
-            }
+            store_whole<E>(
+                at,
+                if v.bits >= t { v.bits as u32 } else { wrapped(f64.from_bits(v.bits +% t)) }
+            )
         }
     }
 }
@@ -170,4 +213,10 @@ law elements_have_their_size {
         shift_of(FLOAT64) == 3 &&
         shift_of(BIGINT64) == 3 &&
         shift_of(BIGUINT64) == 3
+}
+
+test "low bits are those of the wrapped number"(f: f64, i: i64) {
+    for x in [f, i as f64, i as f64 / 1024.0, i as f64 / 3e15] {
+        expect wrapped(x) == f64_to_int32(x) as u32
+    }
 }

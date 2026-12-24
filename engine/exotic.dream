@@ -1,3 +1,11 @@
+use element.store_ready
+use element.convert
+use value.EMPTY
+use builtin_typed.typed_load
+use buffer.typed_sync
+use shape.PLAIN
+use shape.ENUMERABLE
+use layout.TypedArray
 use key.Key
 use layout.{Gc, Link, Object, Proxy, Thrown}
 use object.{Desc, Own}
@@ -58,24 +66,69 @@ pub fn namespace_define(mut vm: Vm, o: Gc<Object>, key: Key, d: Desc) -> bool
 
 pub fn namespace_delete(mut vm: Vm, o: Gc<Object>, key: Key) -> bool { false }
 
+fn index_in(view: Gc<TypedArray>, at: f64) -> i64 {
+    if at >= 0.0 && at < view.count() as f64 && at.trunc() == at && at.to_bits() != MINUS_ZERO {
+        at as i64
+    } else {
+        -1
+    }
+}
+
+const MINUS_ZERO: u64 = 0x8000_0000_0000_0000
+
+fn typed_attrs(view: Gc<TypedArray>) -> u8 { if view.is_immutable() { ENUMERABLE } else { PLAIN } }
+
 pub fn typed_own(mut vm: Vm, o: Gc<Object>, at: f64) -> Own?
     fails Thrown
 {
-    fail missing(mut vm)
+    let view: Gc<TypedArray> = o.to()
+    typed_sync(mut vm, view)
+    let value = typed_load(mut vm, view, index_in(view, at))?
+    if value == EMPTY { None } else { Some(Own { attrs: typed_attrs(view), value }) }
 }
 
-pub fn typed_has(mut vm: Vm, o: Gc<Object>, at: f64) -> bool { false }
+pub fn typed_has(mut vm: Vm, o: Gc<Object>, at: f64) -> bool {
+    let view: Gc<TypedArray> = o.to()
+    typed_sync(mut vm, view)
+    index_in(view, at) >= 0
+}
 
 pub fn typed_set(mut vm: Vm, o: Gc<Object>, at: f64, v: Value, receiver: Value) -> bool?
     fails Thrown
 {
-    fail missing(mut vm)
+    let view: Gc<TypedArray> = o.to()
+    typed_sync(mut vm, view)
+    if view.is_immutable() { return Some(false) }
+    if receiver == o.value() {
+        typed_write_at(mut vm, view, at, v)?
+        return Some(true)
+    }
+    if index_in(view, at) < 0 { Some(true) } else { None }
+}
+
+fn typed_write_at(mut vm: Vm, view: Gc<TypedArray>, at: f64, v: Value)
+    fails Thrown
+{
+    let x = convert(mut vm, view.elem, v)?
+    typed_sync(mut vm, view)
+    let i = index_in(view, at)
+    if i >= 0 && !view.is_immutable() { store_ready(view.spot(i), view.elem, x) }
 }
 
 pub fn typed_define(mut vm: Vm, o: Gc<Object>, at: f64, d: Desc) -> bool
     fails Thrown
 {
-    fail missing(mut vm)
+    let view: Gc<TypedArray> = o.to()
+    typed_sync(mut vm, view)
+    let i = index_in(view, at)
+    if i < 0 || d.is_accessor() || d.mask & d.attrs != d.mask & typed_attrs(view) { return false }
+    if d.value.is_empty() { return true }
+    if view.is_immutable() {
+        let now = typed_load(mut vm, view, i)?
+        return vm.same_value(d.value, now)?
+    }
+    typed_write_at(mut vm, view, at, d.value)?
+    true
 }
 
 pub fn call_proxy(mut vm: Vm, p: Gc<Proxy>, this: Value, args: [Value]) -> Value

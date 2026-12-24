@@ -1,6 +1,6 @@
 @trusted
 
-use std.intrinsics.{int_to_ptr, slice_ptr}
+use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_ptr}
 
 @inline
 pub fn load<T: Copy>(at: u64) -> T { int_to_ptr<T>(at as usize).load() }
@@ -15,3 +15,17 @@ pub fn move_bytes(to: u64, from: u64, bytes: usize) {
 
 @inline
 pub fn place<T>(items: [T]) -> u64 { slice_ptr(items).address() as u64 }
+
+@inline
+pub fn room<T>(mut items: [T]) -> u64 { slice_ptr(items).address() as u64 }
+
+pub struct Spot { pub at: u64 }
+
+impl Spot {
+    @inline
+    pub fn items<T>(self, n: usize) -> mut [T]
+        ensures result.len == n
+    {
+        mut_slice_from_raw(int_to_ptr<T>(self.at as usize), n)
+    }
+}

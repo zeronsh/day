@@ -1,0 +1,209 @@
+use base64.{Last, decode, encode, encoded_len, hex_decode, hex_encode}
+use builtin_typed.{no_change, require_inside}
+use buffer.typed_new
+use chars.narrow
+use element.UINT8
+use layout.{Gc, TYPED_ARRAY, Text, Thrown, TypedArray}
+use native.arg
+use string.{TEXT_MOST, equal, new_narrow, text_of_bytes, too_long}
+use throw.{syntax_error, type_error}
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+struct How {
+    url: bool
+    last: Last
+}
+
+fn receiver(mut vm: Vm, this: Value) -> Gc<TypedArray>
+    fails Thrown
+{
+    if this.of_kind<TypedArray>(TYPED_ARRAY) is Some(view) && view.elem == UINT8 { return view }
+    fail type_error(mut vm, "this is not a Uint8Array")
+}
+
+fn open_receiver(mut vm: Vm, this: Value) -> Gc<TypedArray>
+    fails Thrown
+{
+    let view = receiver(mut vm, this)?
+    if view.is_immutable() { fail no_change(mut vm) }
+    view
+}
+
+fn text_given(mut vm: Vm, args: [Value]) -> Gc<Text>
+    fails Thrown
+{
+    if arg(args, 0).string() is Some(s) { return s }
+    fail type_error(mut vm, "first argument must be a string")
+}
+
+fn require_options(mut vm: Vm, options: Value)
+    fails Thrown
+{
+    if options == UNDEFINED || options.is_object() { return }
+    fail type_error(mut vm, "options must be an object")
+}
+
+fn option(mut vm: Vm, options: Value, name: str) -> Value
+    fails Thrown
+{
+    if options == UNDEFINED { return UNDEFINED }
+    let key = vm.key_of_bytes(name.bytes())?
+    vm.get(options, key)?
+}
+
+fn choice(mut vm: Vm, options: Value, name: str, choices: [str]) -> usize
+    fails Thrown
+{
+    let v = option(mut vm, options, name)?
+    if v == UNDEFINED { return 0 }
+    if v.string() is Some(s) {
+        for (i, told) in choices.iter().enumerate() {
+            let other = text_of_bytes(mut vm, told.bytes())?
+            if equal(mut vm, s, other)? { return i }
+        }
+    }
+    let told = text_of_bytes(mut vm, name.bytes())?
+    fail type_error(mut vm, "Invalid value for option %", told.value())
+}
+
+fn how_of(mut vm: Vm, options: Value) -> How
+    fails Thrown
+{
+    require_options(mut vm, options)?
+    let url = choice(mut vm, options, "alphabet", ["base64", "base64url"])? == 1
+    let last =
+        choice(mut vm, options, "lastChunkHandling", ["loose", "strict", "stop-before-partial"])?
+    How {
+        url,
+        last: match last {
+            0 => Loose
+            1 => Strict
+            _ => StopBeforePartial
+        }
+    }
+}
+
+fn lower(mut to: [u8], from: [u16])
+    requires to.len == from.len
+{
+    for i in 0..to.len { to[i] = if from[i] < 128 { from[i] as u8 } else { 0 } }
+}
+
+fn ascii(mut vm: Vm, s: Gc<Text>) -> Gc<Text>
+    fails Thrown
+{
+    let Wide(units) = vm.chars(s)? else { return s }
+    let to = new_narrow(mut vm, units.len)?
+    lower(mut to.narrow_room(0, units.len), units)
+    to
+}
+
+@cold
+fn bad_base64(mut vm: Vm) -> Thrown { syntax_error(mut vm, "Invalid base64 string") }
+
+@cold
+fn bad_hex(mut vm: Vm) -> Thrown { syntax_error(mut vm, "Invalid hex string") }
+
+fn told(mut vm: Vm, read: usize, written: usize) -> Value
+    fails Thrown
+{
+    let above = vm.protos.object
+    let o = vm.object_new(above, 2)?
+    let (first, second) = (vm.key_of_bytes(b"read")?, vm.key_of_bytes(b"written")?)
+    vm.create_data(o, first, Value.long(read as i64))?
+    vm.create_data(o, second, Value.long(written as i64))?
+    o.value()
+}
+
+pub fn from_base64(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = text_given(mut vm, args)?
+    let how = how_of(mut vm, arg(args, 1))?
+    let s = ascii(mut vm, s)?
+    let to = typed_new(mut vm, UINT8, s.len as i64 / 4 * 3 + 3, zeroed: false)?
+    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
+    var n = 0usize
+    match try decode(bytes, mut to.bytes(), how.url, how.last) {
+        Ok(done) => n = done.1
+        Err(_) => fail bad_base64(mut vm)
+    }
+    to.now().len = n as u32
+    to.now().fixed = n as u32
+    to.value()
+}
+
+pub fn set_from_base64(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = open_receiver(mut vm, this)?
+    let s = text_given(mut vm, args)?
+    let how = how_of(mut vm, arg(args, 1))?
+    require_inside(mut vm, view)?
+    let s = ascii(mut vm, s)?
+    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
+    match try decode(bytes, mut view.bytes(), how.url, how.last) {
+        Ok(done) => told(mut vm, done.0, done.1)?
+        Err(_) => fail bad_base64(mut vm)
+    }
+}
+
+pub fn from_hex(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = text_given(mut vm, args)?
+    let s = ascii(mut vm, s)?
+    if s.len % 2 != 0 { fail syntax_error(mut vm, "Hex string must have an even length") }
+    let to = typed_new(mut vm, UINT8, s.len as i64 / 2)?
+    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
+    if try hex_decode(bytes, mut to.bytes()) is Err(_) { fail bad_hex(mut vm) }
+    to.value()
+}
+
+pub fn set_from_hex(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = open_receiver(mut vm, this)?
+    let s = text_given(mut vm, args)?
+    require_inside(mut vm, view)?
+    let s = ascii(mut vm, s)?
+    if s.len % 2 != 0 { fail syntax_error(mut vm, "Hex string must have an even length") }
+    let Narrow(bytes) = vm.chars(s)? else { return UNDEFINED }
+    match try hex_decode(bytes, mut view.bytes()) {
+        Ok(n) => told(mut vm, n *% 2, n)?
+        Err(_) => fail bad_hex(mut vm)
+    }
+}
+
+pub fn to_base64(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, this)?
+    let options = arg(args, 0)
+    require_options(mut vm, options)?
+    let url = choice(mut vm, options, "alphabet", ["base64", "base64url"])? == 1
+    let pad = !option(mut vm, options, "omitPadding")?.truthy()
+    require_inside(mut vm, view)?
+    let bytes = view.bytes()
+    if bytes.len == 0 { return vm.empty().value() }
+    if bytes.len > TEXT_MOST { fail too_long(mut vm) }
+    let n = encoded_len(bytes.len, pad)
+    if n > TEXT_MOST { fail too_long(mut vm) }
+    let s = new_narrow(mut vm, n)?
+    let _ = encode(bytes, mut s.narrow_room(0, n), url, pad)
+    s.value()
+}
+
+pub fn to_hex(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let view = receiver(mut vm, this)?
+    require_inside(mut vm, view)?
+    let bytes = view.bytes()
+    if bytes.len == 0 { return vm.empty().value() }
+    if bytes.len > TEXT_MOST / 2 { fail too_long(mut vm) }
+    let s = new_narrow(mut vm, bytes.len * 2)?
+    hex_encode(bytes, mut s.narrow_room(0, bytes.len * 2))
+    s.value()
+}

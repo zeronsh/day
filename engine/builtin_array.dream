@@ -11,13 +11,14 @@ use array_loops.{
     array_for_each, array_map, array_reduce, array_reduce_right, array_some
 }
 use array_sort.{array_sort, array_to_sorted}
+use builtin_typed.typed_step
 use callback.{Callback, callback_open, require_callable}
 use calls.{call, construct, is_constructor}
 use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_next}
 use elements.DENSE_MOST
 use function.proto_from
 use iterate.{append_directly, iterate_append, iterate_close, iterate_next, iterate_open_with}
-use layout.{Cursor, Gc, Link, Object, Thrown}
+use layout.{TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
 use native.{Member, arg, kept, key_named, method, same, species, tag}
 use property.get_known
 use quick
@@ -148,6 +149,7 @@ pub fn array_step(mut vm: Vm, it: Gc<Cursor>) -> Value
 fn array_step_slow(mut vm: Vm, it: Gc<Cursor>, o: Gc<Object>, i: i64) -> Value
     fails Thrown
 {
+    if o.kind() == TYPED_ARRAY { return typed_step(mut vm, it, o.to())? }
     if i >= vm.length_of(o)? {
         it.now().a = UNDEFINED
         return DONE

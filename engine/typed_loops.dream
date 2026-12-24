@@ -1,0 +1,209 @@
+use builtin_typed.{species_long, store_values, typed_read, typed_receiver, typed_write}
+use callback.{Callback, callback_open, require_callable}
+use layout.{Gc, Object, Thrown, TypedArray}
+use native.arg
+use throw.type_error
+use value.{FALSE, TRUE, UNDEFINED, Value}
+use vm.Vm
+
+const EACH: u8 = 0
+const MAP: u8 = 1
+const FILTER: u8 = 2
+const SOME: u8 = 3
+const EVERY: u8 = 4
+
+const NOWHERE: Gc<TypedArray> = Gc { bits: 0 }
+
+fn walked(
+    mut vm: Vm,
+    view: Gc<TypedArray>,
+    len: i64,
+    to: Gc<TypedArray>,
+    by: Callback,
+    how: u8
+) -> Value
+    fails Thrown
+{
+    let kept = if how == FILTER { vm.array_new(0)? } else { view.to<Object>() }
+    for i in 0..len {
+        let v = typed_read(mut vm, view, i)?
+        let r = by.element(mut vm, v, i, view.to())?
+        if how == EACH { continue }
+        if how == MAP {
+            typed_write(mut vm, to, i, r)?
+            continue
+        }
+        let yes = r.truthy()
+        if how == FILTER {
+            if yes { vm.array_push(kept, v)? }
+        } else if yes == (how == SOME) {
+            return Value.bool(yes)
+        }
+    }
+    match how {
+        EACH => UNDEFINED
+        SOME => FALSE
+        EVERY => TRUE
+        FILTER => kept.value()
+        _ => to.value()
+    }
+}
+
+@noinline
+fn walk(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    require_callable(mut vm, arg(args, 0))?
+    let to = if how == MAP { species_long(mut vm, view, len)? } else { NOWHERE }
+    let by = callback_open(mut vm, arg(args, 0), arg(args, 1), 3)?
+    let out = try walked(mut vm, view, len, to, by, how)
+    by.close(mut vm)
+    let v = out?
+    if how != FILTER { return v }
+    let kept: Gc<Object> = Gc.at(v.bits)
+    let to = species_long(mut vm, view, kept.count())?
+    store_values(mut vm, to, kept)?
+    to.value()
+}
+
+pub fn typed_for_each(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, args, EACH)?
+}
+
+pub fn typed_map(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, args, MAP)?
+}
+
+pub fn typed_filter(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, args, FILTER)?
+}
+
+pub fn typed_some(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, args, SOME)?
+}
+
+pub fn typed_every(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, args, EVERY)?
+}
+
+fn sought(
+    mut vm: Vm,
+    view: Gc<TypedArray>,
+    len: i64,
+    by: Callback,
+    down: bool,
+    index: bool
+) -> Value
+    fails Thrown
+    requires len >= 0
+{
+    for n in 0..len {
+        let i = if down { len - 1 - n } else { n }
+        let v = typed_read(mut vm, view, i)?
+        if by.element(mut vm, v, i, view.to())?.truthy() {
+            return if index { Value.long(i) } else { v }
+        }
+    }
+    if index { Value.int(-1) } else { UNDEFINED }
+}
+
+@noinline
+fn seek(mut vm: Vm, this: Value, args: [Value], down: bool, index: bool) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    let by = callback_open(mut vm, arg(args, 0), arg(args, 1), 3)?
+    let out = try sought(mut vm, view, len, by, down, index)
+    by.close(mut vm)
+    out?
+}
+
+pub fn typed_find(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    seek(mut vm, this, args, false, false)?
+}
+
+pub fn typed_find_index(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    seek(mut vm, this, args, false, true)?
+}
+
+pub fn typed_find_last(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    seek(mut vm, this, args, true, false)?
+}
+
+pub fn typed_find_last_index(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    seek(mut vm, this, args, true, true)?
+}
+
+fn folded(
+    mut vm: Vm,
+    view: Gc<TypedArray>,
+    len: i64,
+    args: [Value],
+    by: Callback,
+    down: bool
+) -> Value
+    fails Thrown
+    requires len >= 0
+{
+    var n = 0i64
+    var so_far = arg(args, 1)
+    if args.len < 2 {
+        if len == 0 { fail type_error(mut vm, "Reduce of empty array with no initial value") }
+        so_far = typed_read(mut vm, view, if down { len - 1 } else { 0 })?
+        n = 1
+    }
+    while n < len
+        decreases len - n
+    {
+        let i = if down { len - 1 - n } else { n }
+        let v = typed_read(mut vm, view, i)?
+        so_far = by.fold(mut vm, so_far, v, i, view.to())?
+        n += 1
+    }
+    so_far
+}
+
+@noinline
+fn fold(mut vm: Vm, this: Value, args: [Value], down: bool) -> Value
+    fails Thrown
+{
+    let view = typed_receiver(mut vm, this)?
+    let len = view.count()
+    let by = callback_open(mut vm, arg(args, 0), UNDEFINED, 4)?
+    let out = try folded(mut vm, view, len, args, by, down)
+    by.close(mut vm)
+    out?
+}
+
+pub fn typed_reduce(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fold(mut vm, this, args, false)?
+}
+
+pub fn typed_reduce_right(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fold(mut vm, this, args, true)?
+}
