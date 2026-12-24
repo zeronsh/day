@@ -1,8 +1,8 @@
 use bigint_limbs.{
     BitOp, Signed, Stopped, big_add, big_bitwise, big_cmp, big_cmp_f64, big_digits, big_div_mod,
     big_from_f64, big_from_f64_size, big_mul, big_not, big_shift_right, big_square, big_to_f64,
-    big_to_u64, big_wrap, digit_value, divide_one, divide_scratch, limbs_bit_length, limbs_cmp,
-    limbs_digits_bound, limbs_from_digits, limbs_from_digits_size, limbs_shl, limbs_shl_size,
+    big_to_u64, big_wrap, bits_read, bits_write, digit_read, divide_one, divide_scratch,
+    limbs_bit_length, limbs_cmp, limbs_digits_bound, limbs_from_digits, limbs_shl, limbs_shl_size,
     limbs_text_powers, limbs_text_scratch, limbs_to_digits, limbs_trim, multiply_scratch,
     square_scratch
 }
@@ -462,9 +462,11 @@ pub fn bigint_text(mut vm: Vm, v: Value, radix: u32 = 10) -> Gc<Text>
     let a = big(v).parts()
     let by = radix.clamp(2, 36) as u64
     let n = a.limbs.len
-    if by == 16 { return hex_text(mut vm, a)? }
-    if n == 0 || n == 1 && by == 10 {
-        return small_text(mut vm, if n == 0 { 0 } else { a.limbs[0] }, a.minus)?
+    if by.is_power_of_two() {
+        return bits_text(mut vm, a, by.trailing_zeros().clamp(1, 5))?
+    }
+    if n <= 1 {
+        return small_text(mut vm, if n == 0 { 0 } else { a.limbs[0] }, a.minus, by)?
     }
     let t = work_open(mut vm)?
     let done = try big_text(mut vm, t, a, by)
@@ -497,49 +499,47 @@ fn big_text(mut vm: Vm, t: Mark, a: Parts, by: u64) -> Gc<Text>
     text_of(mut vm, Narrow(t.place()[from + 1 - sign..width + 1]))?
 }
 
-fn hex_sixteen(x: u64) -> Simd<u8, 16> {
-    let bytes: Simd<u8, 16> = Simd<u64, 2>.splat(x.swap_bytes()).view_as()
-    let twice: Simd<u16, 8> = bytes.interleave_low(bytes).view_as()
-    let halves: Simd<u8, 16> =
-        (twice >> 4 & Simd.splat(0x000f) | twice & Simd.splat(0x0f00)).view_as()
-    halves + Simd.splat(b'0') + (halves.lanes_gt(Simd.splat(9)) & Simd.splat(39))
-}
-
-fn hex_write(mut out: [u8], a: [u64]) {
-    var at = out.len
-    for x in a {
-        let digits = hex_sixteen(x)
-        if at < 16 {
-            out[..at].copy_from(digits.to_array()[16 - at..])
-            return
-        }
-        at -= 16
-        digits.store(mut out[at..])
-    }
-}
-
-fn hex_text(mut vm: Vm, a: Parts) -> Gc<Text>
+fn bits_text(mut vm: Vm, a: Parts, log: u32) -> Gc<Text>
     fails Thrown
+    requires log > 0 && log <= 5
 {
-    let digits = max((limbs_bit_length(a.limbs) + 3) / 4, 1)
+    let digits = max((limbs_bit_length(a.limbs) + log as usize - 1) / log as usize, 1)
     let sign = a.minus as usize
     if digits + sign == 1 {
         var one = [b'0']
-        hex_write(mut one, a.limbs)
+        bits_write(mut one, a.limbs, log)
         return text_of(mut vm, Narrow(one))?
     }
     let s = new_narrow(mut vm, digits + sign)?
     s.narrow_room(0, sign).fill(b'-')
-    hex_write(mut s.narrow_room(sign, digits), a.limbs)
+    bits_write(mut s.narrow_room(sign, digits), a.limbs, log)
     s
 }
 
-fn small_text(mut vm: Vm, value: u64, minus: bool) -> Gc<Text>
+fn small_text(mut vm: Vm, value: u64, minus: bool, radix: u64) -> Gc<Text>
     fails Thrown
+    requires radix >= 2 && radix <= 36
 {
-    var out = [b'-'; INT_ROOM + 1]
-    let n = u64_write(mut out[1..], value)
-    text_of(mut vm, Narrow(out[(!minus) as usize..n + 1]))?
+    if radix == 10 {
+        var out = [b'-'; INT_ROOM + 1]
+        let n = u64_write(mut out[1..], value)
+        return text_of(mut vm, Narrow(out[(!minus) as usize..n + 1]))?
+    }
+    var out = [b'-'; 66]
+    var (at, x) = (66usize, value)
+    while at > 1
+        invariant at > 0 && at <= 66
+        decreases at
+    {
+        let q = x / radix
+        let d = (x -% q *% radix) as u8
+        x = q
+        at -= 1
+        out[at] = d + (if d < 10 { b'0' } else { b'a' - 10 })
+        if x == 0 { break }
+    }
+    out[at - 1] = b'-'
+    text_of(mut vm, Narrow(out[at - minus as usize..]))?
 }
 
 pub fn text_to_bigint(mut vm: Vm, s: Gc<Text>) -> Value?
@@ -576,11 +576,18 @@ fn bigint_parse(mut vm: Vm, t: Mark, text: [u8]) -> Value?
     let digits = text[d.from..]
     if digits.len <= 12 {
         var x = 0u64
-        for c in digits { x = x *% d.radix +% digit_value(c) }
+        for c in digits { x = x *% d.radix +% digit_read(c) }
         return Some(bigint_small(mut vm, x, d.negative)?)
     }
     if digits.len > MOST_BITS { return None }
-    let n = limbs_from_digits_size(digits.len, d.radix)
+    if d.radix != 10 {
+        let log = d.radix.trailing_zeros().clamp(1, 5)
+        let n = digits.len * log as usize / 64 + 1
+        let r = blank(mut vm, n)?
+        let len = bits_read(mut r.space(n), digits, log)
+        return Some(checked(mut vm, r, Signed { len, negative: false })?)
+    }
+    let n = digits.len / 19 + 2
     let (powers, work) = (limbs_text_powers(n), limbs_text_scratch(n))
     let need = n + powers + work
     if need > PLACE / 8 { fail too_large(mut vm) }

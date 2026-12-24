@@ -2865,7 +2865,30 @@ fn digit_below(c: u8, radix: u64) -> u64
     requires digit_value(c) < radix
     ensures result == digit_value(c)
 {
-    if radix <= 10 { (c -% 48) as u64 } else { digit_value(c) }
+    if radix <= 10 { (c -% 48) as u64 } else { digit_read(c) }
+}
+
+@inline
+fn capital_read(c: u8) -> u64
+    requires !(c >= 48 && c <= 57) && !(c >= 97 && c <= 122)
+    ensures result == digit_value(c)
+{
+    if c -% 65 < 26 { c as u64 -% 55 } else { 99 }
+}
+
+@inline
+fn letter_read(c: u8) -> u64
+    requires !(c >= 48 && c <= 57)
+    ensures result == digit_value(c)
+{
+    if c -% 97 < 26 { c as u64 -% 87 } else { capital_read(c) }
+}
+
+@inline
+pub fn digit_read(c: u8) -> u64
+    ensures result == digit_value(c)
+{
+    if c -% 48 < 10 { c as u64 -% 48 } else { letter_read(c) }
 }
 
 pub fn digit_value(c: u8) -> u64 {
@@ -2984,57 +3007,6 @@ fn chunk_value(s: [u8], radix: u64, digits: usize) -> u64
     }
     assert s[..s.len] == s
     x
-}
-
-fn whole_limb(radix: u64) -> usize
-    ensures result <= 64 && (result > 0 implies places(radix, result) == HALF * HALF)
-{
-    assert places(16, 16) == HALF * HALF &&
-        places(4, 32) == HALF * HALF &&
-        places(2, 64) == HALF * HALF by limb_places()
-    match radix {
-        2 => 64
-        4 => 32
-        16 => 16
-        _ => 0
-    }
-}
-
-fn parse_limbs(mut r: [u64], s: [u8], radix: u64, w: usize) -> usize
-    fails Stopped
-    requires radix >= 2 && radix <= 36 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
-    requires (forall c in s: digit_value(c) < radix) && r.len < isize.MAX as usize / 128
-    ensures result <= r.len && value(r[..result]) == reading(s, radix)
-{
-    var (at, n) = (s.len, 0usize)
-    assert reading(s[at..], radix) == 0
-    while at > 0
-        invariant at <= s.len && n <= r.len && value(r[..n]) == reading(s[at..], radix)
-        invariant at > 0 implies n * w + at == s.len
-        decreases at
-    {
-        if n >= r.len { fail Stopped {} }
-        let from = if at > w { at - w } else { 0 }
-        let x = chunk_value(s[from..at], radix, w)
-        ghost let b = r
-        r[n] = x
-        assert r[..n] == b[..n]
-        assert value(r[..n + 1]) == reading(s[from..], radix) by limb_read(
-            r,
-            b,
-            s,
-            from,
-            at,
-            n,
-            x,
-            radix,
-            w
-        )
-        n += 1
-        at = from
-    }
-    assert s[0..] == s
-    n
 }
 
 @noinline
@@ -3433,13 +3405,8 @@ fn last_digit(x: u64, radix: u64) -> (u64, u64)
     requires radix >= 2
     ensures x == result.0 * radix + result.1 && result.1 < radix
 {
-    match radix {
-        2 => (x / 2, x % 2)
-        4 => (x / 4, x % 4)
-        10 => (x / 10, x % 10)
-        16 => (x / 16, x % 16)
-        _ => (x / radix, x % radix)
-    }
+    let q = if radix == 10 { x / 10 } else { x / radix }
+    (q, x - q * radix)
 }
 
 fn write_chunk(mut out: [u8], x: u64, radix: u64)
@@ -3527,44 +3494,6 @@ fn print_two(mut out: [u8], mut a: [u64], by: Radix)
         by.radix,
         by.digits
     )
-}
-
-fn print_limbs(mut out: [u8], a: [u64], radix: u64, w: usize)
-    fails Stopped
-    requires radix >= 2 && radix <= 36 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
-    requires out.len < isize.MAX as usize && a.len < isize.MAX as usize / 128
-    ensures reading(out, radix) == value(a)
-{
-    let n = limbs_trim(a)
-    var (at, i) = (out.len, 0usize)
-    assert reading(out[at..], radix) == 0
-    while i < n
-        invariant i <= n && at <= out.len && reading(out[at..], radix) == value(a[..i])
-        invariant i < n implies i * w + at == out.len
-        decreases n - i
-    {
-        let from = if at > w { at - w } else { 0 }
-        if at < w && i + 1 < n { fail Stopped {} }
-        ghost let b = out
-        write_chunk(mut out[from..at], a[i], radix)?
-        assert out[at..] == b[at..]
-        assert reading(out[from..], radix) == value(a[..i + 1]) by limb_written(
-            out,
-            b,
-            a,
-            from,
-            at,
-            i,
-            radix,
-            w
-        )
-        i += 1
-        at = from
-    }
-    ghost let b = out
-    write_zeros(mut out[..at], radix)
-    assert out[at..] == b[at..]
-    assert reading(out, radix) == value(a[..n]) by zeros_ahead(out, at, radix)
 }
 
 @noinline
@@ -3823,12 +3752,6 @@ pub fn limbs_to_digits(
     requires p.len < isize.MAX as usize / 32 && out.len < isize.MAX as usize
     ensures result <= out.len && reading(out[result..], radix) == value(a)
 {
-    let w = whole_limb(radix)
-    if w > 0 {
-        if a.len >= isize.MAX as usize / 128 { fail Stopped {} }
-        print_limbs(mut out, a, radix, w)?
-        return first_digit(out, radix)
-    }
     let by = radix_of(radix)
     let n = a.len
     if out.len / by.digits < TEXT_LEAF {
@@ -3846,10 +3769,86 @@ pub fn limbs_to_digits(
     first_digit(out, radix)
 }
 
-pub fn limbs_from_digits_size(count: usize, radix: u64) -> usize
-    requires radix >= 2 && radix <= 36 && count <= isize.MAX as usize
+fn hex_sixteen(x: u64) -> Simd<u8, 16> {
+    let bytes: Simd<u8, 16> = Simd<u64, 2>.splat(x.swap_bytes()).view_as()
+    let twice: Simd<u16, 8> = bytes.interleave_low(bytes).view_as()
+    let halves: Simd<u8, 16> =
+        (twice >> 4 & Simd.splat(0x000f) | twice & Simd.splat(0x0f00)).view_as()
+    halves + Simd.splat(b'0') + (halves.lanes_gt(Simd.splat(9)) & Simd.splat(39))
+}
+
+pub fn bits_write(mut out: [u8], a: [u64], log: u32)
+    requires log > 0 && log <= 5
 {
-    count / radix_of(radix).digits + 2
+    var (at, i, held, count) = (out.len, 0usize, 0u64, 0u32)
+    while at > 0
+        invariant at <= out.len && i <= a.len && count < 64
+        decreases at
+    {
+        if log == 4 && at >= 16 && i < a.len {
+            at -= 16
+            hex_sixteen(a[i]).store(mut out[at..])
+            i += 1
+            continue
+        }
+        var d = held
+        if count < log {
+            let next = if i < a.len { a[i] } else { 0 }
+            if i < a.len { i += 1 }
+            d |= next << count
+            held = next >> (log - count)
+            count += 64 - log
+        } else {
+            held >>= log
+            count -= log
+        }
+        at -= 1
+        out[at] = digit_char(d & 31 >> (5 - log))
+    }
+}
+
+fn hex_eight(text: u64) -> u64 {
+    let halves = (text & 0x0f0f_0f0f_0f0f_0f0f) +% (text >> 6 & 0x0101_0101_0101_0101) *% 9
+    let a = halves.swap_bytes()
+    let b = (a | a >> 4) & 0x00ff_00ff_00ff_00ff
+    let c = (b | b >> 8) & 0x0000_ffff_0000_ffff
+    (c | c >> 16) & 0xffff_ffff
+}
+
+pub fn bits_read(mut r: [u64], s: [u8], log: u32) -> usize
+    requires log > 0 && log <= 5
+    ensures result <= r.len
+{
+    var (at, n, held, count) = (s.len, 0usize, 0u64, 0u32)
+    while at > 0 && n < r.len
+        invariant at <= s.len && n <= r.len && count < 64
+        decreases at
+    {
+        if log == 4 && at >= 16 && count == 0 {
+            at -= 16
+            let text: Simd<u8, 16> = Simd.load(s[at..])
+            let halves: Simd<u64, 2> = text.view_as()
+            let [high, low] = halves.to_array()
+            r[n] = hex_eight(high) << 32 | hex_eight(low)
+            n += 1
+            continue
+        }
+        at -= 1
+        let d = digit_read(s[at])
+        held |= d << count
+        count += log
+        if count >= 64 {
+            r[n] = held
+            n += 1
+            count -= 64
+            held = d >> (log - count)
+        }
+    }
+    if held != 0 && n < r.len {
+        r[n] = held
+        n += 1
+    }
+    limbs_trim(r[..n])
 }
 
 pub fn limbs_from_digits(
@@ -3866,15 +3865,6 @@ pub fn limbs_from_digits(
     requires r.len < isize.MAX as usize / 32 && s.len <= isize.MAX as usize
     ensures result <= r.len && value(r[..result]) == reading(s, radix)
 {
-    let w = whole_limb(radix)
-    if w > 0 {
-        let most = min(r.len, isize.MAX as usize / 128 - 1)
-        let n = parse_limbs(mut r[..most], s, radix, w)?
-        assert r[..most][..n] == r[..n]
-        let m = limbs_trim(r[..n])
-        assert r[..n][..m] == r[..m]
-        return m
-    }
     let by = radix_of(radix)
     let n = if s.len / by.digits < TEXT_LEAF {
         parse_school(mut r, s, by)?
@@ -3922,8 +3912,7 @@ pub fn big_digits(s: [u8], radix: u64) -> Digits?
         invariant forall k in from..i: digit_value(s[k]) < by
     {
         let c = s[i]
-        if by == 10 && c >= 48 && c <= 57 { continue }
-        if digit_value(c) >= by { return None }
+        if digit_read(c) >= by { return None }
     }
     Some(Digits { radix: by, negative, from })
 }
@@ -4086,7 +4075,7 @@ fn read_back(s: [u8], radix: u64) -> Vec<u64>
     let stop = NEVER
     let Some(d) = big_digits(s, radix) else { panic("no digits") }
     if s.len > 100000 { panic("no room") }
-    var r: Vec<u64> = [0; limbs_from_digits_size(s.len, radix)]
+    var r: Vec<u64> = [0; s.len / radix_of(radix).digits + 2]
     var p: Vec<u64> = [0; limbs_text_powers(r.len)]
     var t: Vec<u64> = [0; limbs_text_scratch(r.len)]
     if p.len > 100000 || t.len > 100000 { panic("no room") }
@@ -4134,6 +4123,25 @@ test "long text of every radix is read back" {
             expect read_back(out[from..], radix) == a
         }
     }
+}
+
+test "digits of whole bits are the digits of the radix"(a: [u64], log: u32, spare: u8) {
+    let log = log % 5 + 1
+    let a = start_of(a, 60)
+    var out: Vec<u8> = [1; limbs_digits_bound(a, 1 << log)]
+    var p: Vec<u64> = [0; limbs_text_powers(a.len)]
+    var t: Vec<u64> = [0; limbs_text_scratch(a.len)]
+    if out.len > 100000 || p.len > 100000 || a.len > t.len { panic("no room") }
+    let from = limbs_to_digits(mut out, a, 1 << log, mut p, mut t, NEVER) catch {
+        _ => panic("stopped")
+    }
+    var bits: Vec<u8> = [1; out.len + spare as usize % 40]
+    bits_write(mut bits, a, log)
+    expect bits[bits.len - (out.len - from)..] == out[from..]
+    for c in bits[..bits.len - (out.len - from)] { expect c == 48 }
+    var back: Vec<u64> = [7; bits.len * log as usize / 64 + 1]
+    let n = bits_read(mut back, bits, log)
+    expect back[..n] == a
 }
 
 test "a division gives the dividend back"(x: [u64], y: [u64], seed: u64) {
