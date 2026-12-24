@@ -84,7 +84,12 @@ pub macro given(by: Tokens) -> Code {
             j += 1
             r.put(j, UNDEFINED)
         }
-        if $by.how != SCRIPT {
+        if $by.how == NATIVE {
+            let native: Gc<NativeFunction> = Gc.at($by.f.bits)
+            $vm.callee = native.link()
+            let run = native.call
+            (try run(mut $vm, $by.this, r.above(1).values($by.argc))) catch { _ => GONE }
+        } else if $by.how != SCRIPT {
             $by.other_given(mut $vm)
         } else {
             $vm.argc = $by.argc
