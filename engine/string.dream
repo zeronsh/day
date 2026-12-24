@@ -169,6 +169,22 @@ pub fn char_text(mut vm: Vm, unit: u16) -> Gc<Text>
     wide_char_text(mut vm, unit)?
 }
 
+pub fn wrapped_text(mut vm: Vm, before: [u8], middle: Gc<Text>, after: u8) -> Gc<Text>
+    fails Thrown
+{
+    let inner = vm.chars(middle)?
+    let n = before.len + inner.len()
+    let made = if inner is Narrow(_) {
+        new_narrow(mut vm, n + 1)?
+    } else {
+        new_wide(mut vm, n + 1)?
+    }
+    leaf_put(made, 0, Narrow(before))
+    leaf_put(made, before.len, inner)
+    leaf_put(made, n, Narrow([after]))
+    made
+}
+
 @noinline
 fn wide_char_text(mut vm: Vm, unit: u16) -> Gc<Text>
     fails Thrown

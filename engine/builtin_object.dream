@@ -20,7 +20,7 @@ use property.{get_index, get_known, kept_own, known_slot, locate, mega_fill}
 use protos
 use quick.{HAS_OWN, HAS_OWN_PROPERTY, IS_FROZEN, PROTOTYPE_OF}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE}
-use string.{concat_any, text_of_bytes}
+use string.wrapped_text
 use throw.type_error
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
@@ -524,10 +524,7 @@ pub fn object_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
             vm.get(o.value(), named)?
         }
         if tag.string() is Some(s) {
-            let start = text_of_bytes(mut vm, b"[object ")?
-            let open = concat_any(mut vm, start, s)?
-            let end = vm.atoms.char(b']')
-            return concat_any(mut vm, open, end)?.value()
+            return wrapped_text(mut vm, b"[object ", s, b']')?.value()
         }
     }
     vm.key_of_bytes(told.bytes())?.value()

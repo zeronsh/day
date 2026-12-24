@@ -344,6 +344,15 @@ impl Vm {
         Gc<PropTable>.at(s.table.bits).find(s.count, key)
     }
 
+    @inline
+    pub fn root_near(self, proto: Link<Object>, kind: u8) -> Gc<Shape>? {
+        let i = root_hash(self.heap.base, proto.bits, kind, 0) & (self.shapes.roots.len -% 1)
+        let root = self.shapes.roots.read(i)
+        if root.shape == 0 || root.proto != proto.bits { return None }
+        let s: Gc<Shape> = Gc.at(root.shape)
+        if s.for_kind != kind || s.asked != 0 { return None }
+        Some(s)
+    }
     pub fn shape_root(mut self, proto: Link<Object>, kind: u8, inline_cap: u8) -> Gc<Shape>
         fails Thrown
     {

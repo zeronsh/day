@@ -216,14 +216,12 @@ pub fn with_fields(t: Time?, first: Field, given: [f64], is_utc: bool, mut zone:
         for (i, x) in given.iter().enumerate() { if from + i < 4 { p[from + i] = x } }
         make_date(m.day as f64, make_time(p[0], p[1], p[2], p[3]))
     } else {
-        var old = [0; 16]
-        m.parts(mut old, 0)
-        var p = [0.0; 7]
-        for i in 0..7 { p[i] = old[i] as f64 }
+        let c = civil_from_days(m.day)
+        var p = [c.year as f64, (c.month - 1) as f64, c.date as f64]
         for (i, x) in given.iter().enumerate() {
-            if first as usize + i < 7 { p[first as usize + i] = x }
+            if first as usize + i < 3 { p[first as usize + i] = x }
         }
-        joined(p)
+        make_date(make_day(p[0], p[1], p[2]), m.ms as f64)
     }
     if is_utc { Time.clip(total) } else { utc_from_local(total, mut zone) }
 }

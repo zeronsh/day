@@ -27,7 +27,7 @@ use std.alloc.Arena
 use std.cpu.likely
 use string.{
     TEXT_MOST, char_text, code_point_text, concat, leaf_put, narrow_head, new_narrow, new_wide,
-    piece, slice, text_of, too_long
+    piece, slice, text_of, too_long, wrapped_text
 }
 use throw.{range_error, type_error}
 use unicode.{
@@ -170,11 +170,8 @@ fn far_index(mut vm: Vm, v: Value, n: u32, ahead: u32) -> u32
 pub fn symbol_text(mut vm: Vm, s: Gc<Symbol>) -> Gc<Text>
     fails Thrown
 {
-    var out = Builder {}
-    out.bytes(mut vm, b"Symbol(")?
-    if s.desc.string() is Some(told) { out.text(mut vm, told)? }
-    out.bytes(mut vm, b")")?
-    out.finish(mut vm)?
+    let told = if s.desc.string() is Some(told) { told } else { vm.empty() }
+    wrapped_text(mut vm, b"Symbol(", told, b')')?
 }
 
 pub fn string_call(mut vm: Vm, this: Value, args: [Value]) -> Value
