@@ -1,6 +1,7 @@
 use calls.op_call_native
 use frame.Regs
 use interp.{as_double, as_number, from_double, narrowed}
+use math.round
 use step.{go, jump, op}
 use value.Value
 use vm.Vm
@@ -8,6 +9,7 @@ use vm.Vm
 pub const FLOOR: usize = 0
 pub const CEIL: usize = 1
 pub const TRUNC: usize = 2
+pub const ROUND: usize = 3
 
 @op
 pub fn op_round<const F: usize>() {
@@ -22,9 +24,18 @@ pub fn op_round<const F: usize>() {
     let y = match F {
         FLOOR => x.floor()
         CEIL => x.ceil()
-        _ => x.trunc()
+        TRUNC => x.trunc()
+        _ => round(x)
     }
     r.set(i.a(), narrowed(y, t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_random() {
+    if vm.random.first | vm.random.second == 0 { jump! { op_call_native } }
+    r.set(i.a(), from_double(vm.random.next(), t))
     let pc = pc.on(1)
     go! {}
 }

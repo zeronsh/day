@@ -51,7 +51,7 @@ pub const MATH: [Member; 46] = [
     method("abs", 1, math_abs, quick.MATH_ABS),
     method("ceil", 1, one<CEIL>, quick.MATH_CEIL),
     method("floor", 1, one<FLOOR>, quick.MATH_FLOOR),
-    method("round", 1, one<ROUND>),
+    method("round", 1, one<ROUND>, quick.MATH_ROUND),
     method("trunc", 1, one<TRUNC>, quick.MATH_TRUNC),
     method("sqrt", 1, one<SQRT>, quick.MATH_SQRT),
     method("sign", 1, one<SIGN>),
@@ -79,7 +79,7 @@ pub const MATH: [Member; 46] = [
     method("log2", 1, one<LOG2>),
     method("log10", 1, one<LOG10>),
     method("pow", 2, math_pow),
-    method("random", 0, math_random),
+    method("random", 0, math_random, quick.MATH_RANDOM),
     method("sin", 1, one<SIN>),
     method("sinh", 1, one<SINH>),
     method("sumPrecise", 1, math_sum_precise),
@@ -190,6 +190,9 @@ fn extremum<const LARGEST: bool>(mut vm: Vm, this: Value, args: [Value]) -> Valu
 fn math_hypot(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
+    if args is [a, b] && a.as_number() is Some(x) && b.as_number() is Some(y) {
+        return Value.number(math.hypot([x, y]))
+    }
     let room = Regs { at: vm.top }
     let n = args.len as u64
     if stack_low(vm, room.above(n)) { fail too_deep(mut vm) }

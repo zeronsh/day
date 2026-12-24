@@ -591,25 +591,21 @@ fn pow_outside(x: f64, y: f64) -> f64 {
     if whole { sign * positive_pow(size, y) } else { f64.NAN }
 }
 
-fn halves(size: f64) -> (Two, Two) {
-    let up = power_less_one(size)
-    let down = if size > 40.0 { Two { hi: -1.0 } } else { power_less_one(-size) }
-    (up.scaled(0.5), down.scaled(0.5))
-}
-
 pub fn sinh(x: f64) -> f64 {
     let size = x.abs()
     if !(size > 1e-9) { return x }
     if size > 700.0 { return half_power(size).copysign(x) }
-    let (up, down) = halves(size)
-    up.plus(down.scaled(-1.0)).one().copysign(x)
+    let e = power_less_one(size)
+    let falling = if size > 40.0 { Two { hi: 0.0 } } else { e.over(ONE.plus(e)) }
+    (0.5 * e.plus(falling).one()).copysign(x)
 }
 
 pub fn cosh(x: f64) -> f64 {
     let size = x.abs()
     if !(size <= 700.0) { return half_power(size) }
-    let (up, down) = halves(size)
-    ONE.plus(up.plus(down)).one()
+    let (part, twos) = power(size)
+    let e = part.scaled(two_to(twos))
+    if size > 40.0 { 0.5 * e.one() } else { 0.5 * e.plus(ONE.over(e)).one() }
 }
 
 fn half_power(size: f64) -> f64 {
@@ -796,12 +792,24 @@ fn turns_for(steep: bool, back: bool) -> f64 { if steep { 1.0 } else if back { 2
 @inline
 fn sign_for(steep: bool, back: bool) -> f64 { if steep == back { 1.0 } else { -1.0 } }
 
-fn angle(y: Two, x: Two) -> f64 {
-    let back = x.hi < 0.0
-    let across = if back { x.scaled(-1.0) } else { x }
-    let steep = y.hi > across.hi
-    let (n, d) = if steep { (across, y) } else { (y, across) }
-    let part = 1.0 / d.hi
+struct Slant {
+    side: Two
+    inverse: f64
+}
+
+@inline
+fn slant(size: f64) -> Slant {
+    let square = square_and(size, -1.0).scaled(-1.0)
+    let root = square.hi.sqrt()
+    let inverse = root / square.hi
+    let low = 0.5 * inverse * ((-root).mul_add(root, square.hi) + square.lo)
+    Slant { side: Two { hi: root, lo: low }, inverse }
+}
+
+fn angle(up: Two, up_inverse: f64, across: Two, across_inverse: f64, back: bool) -> f64 {
+    let steep = up.hi > across.hi
+    let (n, d) = if steep { (across, up) } else { (up, across) }
+    let part = if steep { up_inverse } else { across_inverse }
     let q = n.hi * part
     let q_low = ((-q).mul_add(d.hi, n.hi) + (n.lo - q * d.lo)) * part
     bent(q, q_low, turns_for(steep, back), sign_for(steep, back))
@@ -855,20 +863,19 @@ pub fn atan(x: f64) -> f64 {
     a.copysign(x)
 }
 
-@inline
-fn beside(size: f64) -> Two { square_and(size, -1.0).scaled(-1.0).root() }
-
 pub fn asin(x: f64) -> f64 {
     let size = x.abs()
-    if !(size <= 1.0) { return f64.NAN }
+    if !(size < 1.0) { return if size == 1.0 { HALF_PI.hi.copysign(x) } else { f64.NAN } }
     if size < 1e-9 { return x }
-    angle(Two { hi: size }, beside(size)).copysign(x)
+    let s = slant(size)
+    angle(Two { hi: size }, 1.0 / size, s.side, s.inverse, false).copysign(x)
 }
 
 pub fn acos(x: f64) -> f64 {
     let size = x.abs()
-    if !(size <= 1.0) { return f64.NAN }
-    angle(beside(size), Two { hi: x })
+    if !(size < 1.0) { return if size == 1.0 { HALF_PI.hi - HALF_PI.hi * x } else { f64.NAN } }
+    let s = slant(size)
+    angle(s.side, s.inverse, Two { hi: size }, 1.0 / size, x < 0.0)
 }
 
 pub fn cbrt(x: f64) -> f64 { x.cbrt() }
@@ -884,14 +891,15 @@ pub fn hypot(values: [f64]) -> f64 {
     }
     if other { return f64.NAN }
     if peak == 0.0 { return 0.0 }
-    let unit = f64.from_bits((peak.to_bits() & 0x7ff0_0000_0000_0000).clamp(1 << 52, 2045 << 52))
+    let unit =
+        1.0 / f64.from_bits((peak.to_bits() & 0x7ff0_0000_0000_0000).clamp(1 << 52, 2045 << 52))
     var total = Two { hi: 0.0 }
     for x in values {
-        let part = x / unit
+        let part = x * unit
         let square = part * part
         total = total.plus(Two { hi: square, lo: part.mul_add(part, -square) })
     }
-    total.root().one() * unit
+    total.root().one() / unit
 }
 
 @inline

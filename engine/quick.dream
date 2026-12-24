@@ -6,7 +6,9 @@ use quick_view.{op_view_get, op_view_set}
 use quick_date.{op_date_get, op_date_value}
 use quick_map.{GET, HAS, op_drop, op_find, op_store}
 use quick_function.{op_fn_apply, op_fn_call}
-use quick_math.{CEIL, FLOOR, TRUNC, op_abs, op_extremum, op_imul, op_round, op_sqrt}
+use quick_math.{
+    CEIL, FLOOR, ROUND, TRUNC, op_abs, op_extremum, op_imul, op_random, op_round, op_sqrt
+}
 use quick_string.{CHAR, CODE, POINT, op_from_char_code, op_unit}
 use quick_array.{op_array_pop, op_array_push, op_is_array}
 use quick_loop.op_loop_start
@@ -71,6 +73,8 @@ pub const WEAK_SET_ADD: u8 = 55
 pub const ASYNC_GENERATOR_NEXT: u8 = 56
 pub const PROMISE_THEN: u8 = 57
 pub const PROMISE_RESOLVE: u8 = 58
+pub const MATH_ROUND: u8 = 70
+pub const MATH_RANDOM: u8 = 71
 pub const DATE_VALUE: u8 = 72
 pub const DATE_PRIMITIVE: u8 = 73
 pub const TYPED_VALUES: u8 = 74
@@ -99,6 +103,8 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[MATH_TRUNC as usize] = Handler { run: op_round<TRUNC> }
     table[MATH_SQRT as usize] = Handler { run: op_sqrt }
     table[MATH_ABS as usize] = Handler { run: op_abs }
+    table[MATH_ROUND as usize] = Handler { run: op_round<ROUND> }
+    table[MATH_RANDOM as usize] = Handler { run: op_random }
     table[MATH_IMUL as usize] = Handler { run: op_imul }
     table[MATH_MAX as usize] = Handler { run: op_extremum<true> }
     table[MATH_MIN as usize] = Handler { run: op_extremum<false> }
