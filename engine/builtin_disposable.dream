@@ -67,9 +67,9 @@ fn stack_new(mut vm: Vm, target: Value, waits: bool) -> Value
     let i = if waits { protos.ASYNC_DISPOSABLE_STACK } else { protos.DISPOSABLE_STACK }
     let fallback = vm.protos.at(i)
     let proto = proto_from(mut vm, target, fallback)?
+    let list = vm.array_new(0)?
     let s = vm.object_of_kind(STACK_KIND, 32, proto)?.to<Disposables>()
     s.now().waits = waits
-    let list = vm.array_new(0)?
     s.now().resources = list.link()
     s.value()
 }
@@ -205,6 +205,7 @@ fn move_out<const WAITS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
     let empty = vm.array_new(0)?
     let moved = stack_new(mut vm, UNDEFINED, WAITS)?
     Gc<Disposables>.at(moved.bits).now().resources = list.link()
+    barrier(mut vm, Gc.at(moved.bits), list.value())
     let s: Gc<Disposables> = Gc.at(this.bits)
     s.now().disposed = true
     s.now().resources = empty.link()
