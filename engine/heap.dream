@@ -184,6 +184,25 @@ impl Tables {
             held: blocks
         }
     }
+    fn longer(self, blocks: usize) -> Tables
+        requires blocks <= 0x10_0000
+        ensures result.marks.at == self.marks.at && result.last.at == self.last.at
+        ensures result.blocks.at == self.blocks.at && result.held == blocks
+    {
+        Tables {
+            marks: Row.over(self.marks.at, blocks * 32),
+            last: Row.over(self.last.at, blocks * 32),
+            blocks: Row.over(self.blocks.at, blocks),
+            held: blocks
+        }
+    }
+    fn copy_to(self, far: Tables, count: usize)
+        requires count <= self.held && count <= far.held
+    {
+        self.blocks.copy_to(far.blocks, count)
+        self.marks.copy_to(far.marks, count * 32)
+        self.last.copy_to(far.last, count * 32)
+    }
 }
 
 fn room_above(bytes: usize) -> usize {
@@ -524,11 +543,23 @@ impl Heap {
         let near = self.tables.held
         if most > 0x10_0000 || most < near { return false }
         let at = self.base as usize + most * BLOCK as usize
+        if on_windows() {
+            let held = min(most, max(to as usize, near) * 2)
+            let is_ready = pages_commit(at, held * 32) && pages_commit(at + most * 32, held * 256) &&
+                pages_commit(at + most * 288, held * 256)
+            if !is_ready { return false }
+            if near != NEAR_BLOCKS {
+                self.tables = self.tables.longer(held)
+            } else {
+                let far = Tables.over(at, most * 32, most * 288, held)
+                self.tables.copy_to(far, near)
+                self.tables = far
+            }
+            return to as usize <= held
+        }
         if !self.claim(at, most * TABLES_PER_BLOCK) { return false }
         let far = Tables.over(at, most * 32, most * 288, most)
-        self.tables.blocks.copy_to(far.blocks, near)
-        self.tables.marks.copy_to(far.marks, near * 32)
-        self.tables.last.copy_to(far.last, near * 32)
+        self.tables.copy_to(far, near)
         self.tables = far
         true
     }
@@ -973,4 +1004,34 @@ test "a short hole lies between marked cells"(kept: [u8], from: u16) {
         }
     }
     row_free(marks)
+}
+
+test "tables that grow keep what is marked where it is"(steps: [u8]) {
+    const MOST: usize = 256
+    let Some(room) = row_new<u8>(MOST * TABLES_PER_BLOCK) else { return }
+    var tables = Tables.over(room.at, MOST * 32, MOST * 288, 1)
+    var marks: Vec<u64> = [0; MOST * 32]
+    var last: Vec<u64> = [0; MOST * 32]
+    for (i, step) in steps.iter().enumerate() {
+        let at = step as usize * 7 % (tables.held * 32)
+        if step % 4 == 0 {
+            tables = tables.longer(min(MOST, tables.held * 2))
+        } else if step % 4 == 1 {
+            tables = Tables {
+                marks: tables.last,
+                last: tables.marks,
+                blocks: tables.blocks,
+                held: tables.held
+            }
+            (marks, last) = (move last, move marks)
+        } else {
+            tables.marks.write(at, i as u64 + 1)
+            marks[at] = i as u64 + 1
+        }
+        expect tables.marks.read(at) == marks[at] && tables.last.read(at) == last[at]
+    }
+    for at in 0..tables.held * 32 {
+        expect tables.marks.read(at) == marks[at] && tables.last.read(at) == last[at]
+    }
+    row_free(room)
 }

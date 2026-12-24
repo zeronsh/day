@@ -79,7 +79,7 @@ static DWORD WINAPI lane(void *number) {
 	return 0;
 }
 
-static void measured(const char *what, const char *given) {
+static int measured(const char *what, const char *given, size_t most) {
 	result best = {0, 0, 0, 1e9};
 	for (int i = 0; i < 20; i++) {
 		char command[256];
@@ -88,6 +88,9 @@ static void measured(const char *what, const char *given) {
 		if (r.ms < best.ms) best = r;
 	}
 	printf("%s: %zu KB resident, %zu KB committed, %.1f ms\n", what, best.resident, best.committed, best.ms);
+	if (best.committed <= most) return 0;
+	printf("FAILED %s: more than %zu KB committed\n", what, most);
+	return 1;
 }
 
 int main(void) {
@@ -102,7 +105,7 @@ int main(void) {
 	for (size_t i = 0; i < LANES; i++) lanes[i] = CreateThread(NULL, 0, lane, (void *)(i + 1), 0, NULL);
 	WaitForMultipleObjects(LANES, lanes, TRUE, INFINITE);
 	printf("windows: %d passed, %ld failed\n", count - (int)failed, failed);
-	measured("an empty script", "day.exe empty.js");
-	measured("300000 objects", "day.exe objects.js");
-	return failed != 0;
+	int much = measured("an empty script", "day.exe empty.js", 8 << 10);
+	much += measured("300000 objects", "day.exe objects.js", 48 << 10);
+	return failed != 0 || much;
 }
