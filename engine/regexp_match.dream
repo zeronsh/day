@@ -7,8 +7,8 @@ use regexp_code.{
 use regexp_parse.STICKY
 use regexp_scan.{
     alike, equals_near, equals_of, find, find_back, find_last_run, find_pair, find_set, find_three,
-    find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail, members_near, members_of,
-    point_at, same_text, short, splits_pair, unit_at
+    find_text, find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail, members_near,
+    members_of, point_at, same_text, short, splits_pair, unit_at
 }
 use space.Row
 use unicode.canonicalize
@@ -311,7 +311,7 @@ fn spent(_i: u64, _c: [u64], pc: usize, h: Here, mut _k: [u64], top: usize, mut 
 @inline
 fn is_spent(mut s: State) -> bool {
     s.fuel -%= 1
-    unlikely(s.fuel >> 63 != 0)
+    unlikely((s.fuel as i64) < 0)
 }
 
 @inline
@@ -716,20 +716,27 @@ fn op_span_near<const K: usize>(
     }
     var p = h.p
     var v: Simd<u8, 16> = Simd.splat(0u8)
-    var (stops, skip, left) = (0u32, 0u32, 0u32)
+    var (stops, skip, left) = (0u32, 0u32, NEAR as u32)
     loop
         invariant h.p <= p && p <= text.len
         decreases text.len - p
     {
-        v = window! { text, p }
-        skip = skipped! { text, p }
-        left = min(text.len - p, NEAR) as u32
+        if text.len - p < NEAR {
+            v = window! { text, p }
+            skip = skipped! { text, p }
+            left = (text.len - p) as u32
+            let hits = hits_of! { K, v, c, operand }
+            stops = (if K == UNIT { hits } else { hits ^ 0xffff }) >> skip | 1 << left
+            break
+        }
+        v = Simd.load(text[p..p + NEAR])
         let hits = hits_of! { K, v, c, operand }
-        stops = (if K == UNIT { hits } else { hits ^ 0xffff }) >> skip | 1 << left
-        if stops % 0x1_0000 != 0 { break }
-        if text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
+        stops = if K == UNIT { hits } else { hits ^ 0xffff }
+        if stops != 0 { break }
         p += NEAR
+        if p - h.p >= LONG_SPAN { become op_span<1>(i, c, pc, h, mut k, top, mut s) }
     }
+    stops |= 1 << left
     let e = p + min(stops.trailing_zeros() as usize, h.text.len - p)
     if e - h.p <= min(high_half(c[pc]), LONG_SPAN) {
         if e - h.p < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
@@ -769,20 +776,27 @@ fn op_push_near<const K: usize>(
         }
         var p = h.p
         var v: Simd<u8, 16> = Simd.splat(0u8)
-        var (stops, skip, left) = (0u32, 0u32, 0u32)
+        var (stops, skip, left) = (0u32, 0u32, NEAR as u32)
         loop
             invariant h.p <= p && p <= text.len
             decreases text.len - p
         {
-            v = window! { text, p }
-            skip = skipped! { text, p }
-            left = min(text.len - p, NEAR) as u32
+            if text.len - p < NEAR {
+                v = window! { text, p }
+                skip = skipped! { text, p }
+                left = (text.len - p) as u32
+                let hits = hits_of! { K, v, c, operand }
+                stops = (if K == UNIT { hits } else { hits ^ 0xffff }) >> skip | 1 << left
+                break
+            }
+            v = Simd.load(text[p..p + NEAR])
             let hits = hits_of! { K, v, c, operand }
-            stops = (if K == UNIT { hits } else { hits ^ 0xffff }) >> skip | 1 << left
-            if stops % 0x1_0000 != 0 { break }
-            if text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
+            stops = if K == UNIT { hits } else { hits ^ 0xffff }
+            if stops != 0 { break }
             p += NEAR
+            if p - h.p >= LONG_SPAN { become op_push<1>(i, c, pc, h, mut k, top, mut s) }
         }
+        stops |= 1 << left
         let upto = stops ^ (stops -% 1)
         let past = if p == h.p { least as u32 } else { 0 }
         let follow = high_half(c[pc + 1])
@@ -1753,27 +1767,6 @@ fn op_near_last_run<const W: usize>(
         if run - p > before { p = run - before }
     }
     go! { c, pc + 1, Here { text: h.text, p }, mut k, top, mut s }
-}
-
-@noinline
-pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize?
-    requires from <= text.len && x <= 0xffff_ffff
-    ensures result is Some(p) implies p <= text.len
-{
-    let n = low_half(code[x + 3])
-    if x > 0xffff_0000 { return None }
-    var p = from
-    while text.len - p >= n
-        invariant from <= p && p <= text.len
-        decreases text.len - p
-    {
-        p = find_pair<W>(text, p, code, x)
-        if text.len - p < n || p >= text.len { return None }
-        if n <= 2 * W || same_text(text, p, n, code, x + TEXT_WORDS) { return Some(p) }
-        if text.len - p < W { return None }
-        p += max(W, 1)
-    }
-    None
 }
 
 fn op_require<const W: usize>(

@@ -1,4 +1,4 @@
-use regexp_code.{PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
+use regexp_code.{TEXT_WORDS, PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, high_half, low_half}
 use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
@@ -775,6 +775,47 @@ fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -
     if W == 1 { return v.lanes_eq(Simd.splat(0u8)) }
     let lanes: Simd<u16, 16> = v.view_as()
     lanes.lanes_eq(Simd.splat(0u16)).view_as()
+}
+
+@noinline
+pub fn find_text<const W: usize>(text: [u8], from: usize, code: [u64], x: usize) -> usize?
+    requires from <= text.len && x <= 0xffff_ffff
+    ensures result is Some(p) implies p <= text.len
+{
+    if x > 0xffff_0000 { return None }
+    let pair = pair_of! { code, x }
+    let n = low_half(code[x + 3])
+    let first: Simd<u8, 32> = splat<W>(pair.first).join(splat<W>(pair.first))
+    let second: Simd<u8, 32> = splat<W>(pair.second).join(splat<W>(pair.second))
+    let blind: Simd<u8, 32> = splat<W>(pair.first_mask).join(splat<W>(pair.first_mask))
+    let dull: Simd<u8, 32> = splat<W>(pair.second_mask).join(splat<W>(pair.second_mask))
+    var p = from
+    while text.len - p >= 32 + pair.last
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        let near = wide_mask<W>(text[p + pair.a..], first, blind)
+        let hits = (near & wide_mask<W>(text[p + pair.b..], second, dull)).mask()
+        var left = if W == 2 { hits & 0x5555_5555 } else { hits }
+        while left != 0 {
+            let q = p + min(left.trailing_zeros() as usize, 32)
+            if text.len - q < n { return None }
+            if n <= 2 * W || same_text(text, q, n, code, x + TEXT_WORDS) { return Some(q) }
+            left &= left -% 1
+        }
+        p += 32
+    }
+    while text.len - p >= n
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        p = find_pair<W>(text, p, code, x)
+        if text.len - p < n || p >= text.len { return None }
+        if n <= 2 * W || same_text(text, p, n, code, x + TEXT_WORDS) { return Some(p) }
+        if text.len - p < W { return None }
+        p += max(W, 1)
+    }
+    None
 }
 
 @noinline
