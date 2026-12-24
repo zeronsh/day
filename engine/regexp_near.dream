@@ -184,9 +184,10 @@ fn replace_near(
 }
 
 @noinline
-pub fn replace_known(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, with: Gc<Text>, known: Found) -> Value
+pub fn replace_known(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, by: Value, known: Found) -> Value
     fails Thrown
 {
+    let Some(with) = by.string() else { return replace_ours(mut vm, o, s, by, known)? }
     let (p, count) = (o.pattern, with.len)
     if with.is_flat() &&
         with.is_latin1() &&
@@ -203,7 +204,7 @@ pub fn replace_known(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, with: Gc<Text>, kno
             }
         }
     }
-    replace_ours(mut vm, o, s, with.value(), known)?
+    replace_ours(mut vm, o, s, by, known)?
 }
 
 test "a run of hits is found from its end"(word: u64, joined: bool) {

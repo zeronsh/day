@@ -2,7 +2,7 @@ use regexp_code.Found
 use regexp_compile.CAPTURES
 use builder.Builder
 use builtin_regexp.{Walk, exec_any, flags_shown, text_matched}
-use callback.{Callback, callback_open}
+use callback.{Callback, callback_idle, callback_open}
 use calls.call
 use chars.Chars
 use chars.Chars.Narrow
@@ -432,46 +432,56 @@ pub fn replace_ours(
     let at = if every || sticky == 0 { 0 } else { max(r.last_index.to_int(), 0) as usize }
     if every { r.now().last_index = Value.int(0) }
     var found = search_open(mut vm, p, s)?
-    if !found.find(mut vm, at, sticky | CAPTURES)? {
+    found.found = known
+    if !(known.is_hit() && (plain is None || p.groups <= 1)) &&
+        !found.find(mut vm, at, sticky | CAPTURES)?
+    {
         if sticky != 0 { r.now().last_index = Value.int(0) }
         return s.value()
     }
     if sticky != 0 && !every { r.now().last_index = Value.int(found.found.end() as i32) }
     let text = found.text
     var out = Builder.with_room(mut vm, text.len(), text is Wide(_))?
-    var cb: Callback? = None
     found.told(mut vm)
+    var cb = callback_idle(vm)
     if plain is None {
         let argc = p.groups as u64 + 2 + (p.n_names > 0) as u64
-        cb = Some(callback_open(mut vm, replacement, UNDEFINED, argc)?)
+        cb = callback_open(mut vm, replacement, UNDEFINED, argc)?
         vm.regexps.told.repeats = every
     }
-    let done = try replace_each(mut vm, mut out, found, cb, template)
-    if cb is Some(cb) { cb.close(mut vm) }
+    let done = try replace_each(mut vm, mut out, found, cb, template, plain is None)
+    cb.close(mut vm)
     done?
     out.finish(mut vm)?.value()
 }
 
-fn replace_each(mut vm: Vm, mut out: Builder, first: Search, cb: Callback?, template: Chars)
+fn replace_each(
+    mut vm: Vm,
+    mut out: Builder,
+    first: Search,
+    cb: Callback,
+    template: Chars,
+    calls: bool
+)
     fails Thrown
 {
     var found = first
     let (every, how) = (found.pattern.has(GLOBAL), found.pattern.flags & STICKY | CAPTURES)
-    let parts = parts_of(template, found.pattern)
+    let parts = if calls { Parts {} } else { parts_of(template, found.pattern) }
     var copied = 0usize
     loop {
         let (from, end) = (found.found.from(), found.found.end())
         let next = found.after()
         out.chars(mut vm, cut(found.text, copied, from))?
         copied = end
-        if cb is Some(cb) {
+        if calls {
             let made = called(mut vm, cb, found)?
             out.text(mut vm, made)?
         } else {
             expand(mut out, mut vm, template, parts, found)?
         }
         if !every || !found.find(mut vm, next, how)? { break }
-        if cb is None { found.told(mut vm) }
+        if !calls { found.told(mut vm) }
     }
     out.chars(mut vm, cut(found.text, copied, found.text.len()))?
 }

@@ -257,6 +257,14 @@ fn slice_chars(s: Gc<Text>) -> Chars from s {
     }
 }
 
+@inline
+pub fn bytes_near(s: Gc<Text>) -> [u8]? from s {
+    if s.is_rope() || !s.is_latin1() { return None }
+    if likely(!s.is_slice()) { return Some(s.narrow(0, s.len as usize)) }
+    let slice = s.to<Slice>()
+    Some(s.bytes_of(slice.parent, slice.start as usize, s.len as usize))
+}
+
 @noinline
 fn leaf_chars(s: Gc<Text>) -> Chars from s {
     if s.is_slice() { slice_chars(s) } else { atom_chars(s) }

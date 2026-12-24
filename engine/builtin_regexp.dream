@@ -21,6 +21,7 @@ use regexps.{
     is_found, is_plain, is_pristine, is_whole, match_array, pattern_for, pattern_new, regexp_object,
     regexp_quick, search_open
 }
+use std.cpu.likely
 use string.{concat, slice, text_of_bytes}
 use throw.{syntax_error, type_error}
 use unicode.is_space
@@ -206,14 +207,21 @@ fn regexp_compile(mut vm: Vm, this: Value, args: [Value]) -> Value
 }
 
 @inline
-@noinline
-pub fn seek(mut vm: Vm, r: Gc<RegExp>, at: usize)
+@inline
+fn seek(mut vm: Vm, r: Gc<RegExp>, at: usize)
     fails Thrown
 {
-    if is_plain(vm, r.to()) {
+    if likely(is_plain(vm, r.to())) {
         r.now().last_index = Value.int(at as i32)
-        return
+    } else {
+        seek_any(mut vm, r, at)?
     }
+}
+
+@noinline
+fn seek_any(mut vm: Vm, r: Gc<RegExp>, at: usize)
+    fails Thrown
+{
     let key = vm.names.lastIndex
     let _ = vm.set(r.value(), key, Value.int(at as i32), true)?
 }
@@ -227,7 +235,7 @@ pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, tested: bool) -> Value
     let moves = p.has(STATEFUL)
     if !moves { at = 0 }
     if at <= s.len as i64 {
-        var found = search_open(mut vm, p, s)?
+        var found = Search { pattern: p, s, text: vm.chars_near(s)? }
         if found.find_here(
             mut vm,
             at as usize,
@@ -691,7 +699,7 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
     fails Thrown
 {
     let p = r.pattern
-    let a = vm.array_new(0)?
+    let a = vm.array_new(0, 3)?
     if limit == 0 { return a.value() }
     var out = Pieces { a, left: limit }
     var found = search_open(mut vm, p, s)?
@@ -704,7 +712,7 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
         if size == 0 { return a.value() }
         if at == 0 && found.runs() is Some(runs) {
             piece = split_runs(mut vm, found, runs, mut out)?
-            if out.left == 0 { return a.value() }
+            if out.left == 0 { return out.a.value() }
             break
         }
         if end == piece {
@@ -721,8 +729,8 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
         at = end
     }
     let v = if piece == 0 { s.value() } else { found.piece(mut vm, piece, size)? }
-    vm.array_push(a, v)?
-    a.value()
+    vm.array_push(out.a, v)?
+    out.a.value()
 }
 
 fn split_runs(mut vm: Vm, found: Search, runs: Runs, mut out: Pieces) -> usize
@@ -733,6 +741,7 @@ fn split_runs(mut vm: Vm, found: Search, runs: Runs, mut out: Pieces) -> usize
     loop {
         let n = runs.gather(mut spans)
         if n == 0 { return piece }
+        if piece == 0 { out.a = vm.array_new(0, min(n as u32 + 1, out.left))? }
         for span in spans[..n] {
             let (from, end) = ends_of(span)
             vm.regexps.told.from = from
