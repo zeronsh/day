@@ -1,4 +1,5 @@
-use layout.{Gc, Text, Thrown}
+use layout.{ERROR, Gc, Link, Object, Text, Thrown}
+use shape.HIDDEN
 use string.{concat, text_of_bytes}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -26,25 +27,40 @@ fn shown(mut vm: Vm, v: Value) -> Gc<Text>
 
 @cold
 @noinline
-fn raise(mut vm: Vm, message: str, about: Value) -> Thrown {
+pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: Value = EMPTY) -> Thrown {
     vm.exception = UNDEFINED
-    let made = told(mut vm, message, about) catch { _ => return Thrown {} }
-    vm.exception = made.value()
+    let made = raised(mut vm, proto, message, about) catch { _ => return Thrown {} }
+    vm.exception = made
     Thrown {}
 }
 
+fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: Value) -> Value
+    fails Thrown
+{
+    let text = told(mut vm, message, about)?
+    if proto.is_none() { return text.value() }
+    let o = vm.object_of_kind(ERROR, 16, proto)?
+    let key = vm.names.message
+    vm.put(o, key, text.value(), HIDDEN)?
+    o.value()
+}
+
 pub fn type_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
-    raise(mut vm, message, about)
+    let proto = vm.protos.type_error
+    raise(mut vm, proto, message, about)
 }
 
 pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
-    raise(mut vm, message, about)
+    let proto = vm.protos.range_error
+    raise(mut vm, proto, message, about)
 }
 
 pub fn syntax_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
-    raise(mut vm, message, about)
+    let proto = vm.protos.syntax_error
+    raise(mut vm, proto, message, about)
 }
 
 pub fn reference_error(mut vm: Vm, message: str, about: Value = EMPTY) -> Thrown {
-    raise(mut vm, message, about)
+    let proto = vm.protos.reference_error
+    raise(mut vm, proto, message, about)
 }

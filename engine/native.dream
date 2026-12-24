@@ -1,0 +1,252 @@
+use elements.nothing
+use gc.alloc
+use key.Key
+use known.{FIRST_SYMBOL, WORDS}
+use layout.{
+    CALLABLE, CONSTRUCTOR, EXOTIC, Gc, Link, NATIVE_FUNCTION, Native, NativeClosure, NativeFunction, Object,
+    Symbol, Text, Thrown
+}
+use object.Desc
+use shape.{CONFIGURABLE, ENUMERABLE, HIDDEN}
+use string.{concat, text_of_bytes}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub type Make = static fn(mut Vm) -> Value fails Thrown
+
+pub enum What {
+    Method(Native)
+    Fixed(Native)
+    Getter(Native)
+    Pair(Native, Native)
+    Real(f64)
+    Tag(str)
+    Same(str)
+    Made(Make)
+    Frozen(Make)
+}
+
+pub struct Member {
+    pub name: str
+    pub length: u8 = 0
+    pub quick: u8 = 0
+    pub what: What
+}
+
+pub fn method(name: str, length: u8, run: Native, quick: u8 = 0) -> Member {
+    Member { name, length, quick, what: Method(run) }
+}
+pub fn fixed(name: str, length: u8, run: Native) -> Member {
+    Member { name, length, what: Fixed(run) }
+}
+pub fn getter(name: str, run: Native) -> Member { Member { name, what: Getter(run) } }
+pub fn pair(name: str, get: Native, set: Native) -> Member { Member { name, what: Pair(get, set) } }
+pub fn real(name: str, f: f64) -> Member { Member { name, what: Real(f) } }
+pub fn tag(text: str) -> Member { Member { name: "@@toStringTag", what: Tag(text) } }
+pub fn same(name: str, other: str) -> Member { Member { name, what: Same(other) } }
+pub fn made(name: str, make: Make) -> Member { Member { name, what: Made(make) } }
+pub fn frozen(name: str, make: Make) -> Member { Member { name, what: Frozen(make) } }
+pub fn species() -> Member { getter("@@species", this_itself) }
+
+pub fn this_itself(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    this
+}
+
+pub fn nothing_much(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    UNDEFINED
+}
+
+@cold
+pub fn missing(mut vm: Vm) -> Thrown { type_error(mut vm, "not there yet") }
+
+pub fn needs_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let name = if vm.callee.get() is Some(f) { f.name.value() } else { EMPTY }
+    fail type_error(mut vm, "Constructor % requires 'new'", name)
+}
+
+fn no_construct(mut vm: Vm, target: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fail type_error(mut vm, "% is not a constructor", target)
+}
+
+@inline
+pub fn arg(args: [Value], i: usize) -> Value { args.at(i) else { UNDEFINED } }
+
+pub fn native_new(mut vm: Vm, name: Gc<Text>, length: u16, run: Native, quick: u8 = 0) -> Gc<NativeFunction>
+    fails Thrown
+{
+    let above = vm.protos.function
+    let o = vm.object_of_kind(NATIVE_FUNCTION, 48, above)?
+    native_fill(o, name, length, run, no_construct, CALLABLE | EXOTIC)
+    let f: Gc<NativeFunction> = o.to()
+    f.now().quick = quick as u16
+    f
+}
+
+fn native_fill(
+    o: Gc<Object>,
+    name: Gc<Text>,
+    length: u16,
+    run: Native,
+    construct: Native,
+    flags: u8
+) {
+    o.mark(flags)
+    let f: Gc<NativeFunction> = o.to()
+    f.now().call = run
+    f.now().construct = construct
+    f.now().name = name
+    f.now().length = length
+}
+
+pub fn native_closure(
+    mut vm: Vm,
+    name: Gc<Text>,
+    length: u16,
+    run: Native,
+    first: Value,
+    second: Value = UNDEFINED
+) -> Gc<NativeClosure>
+    fails Thrown
+{
+    let above = vm.protos.function
+    let o = vm.object_of_kind(NATIVE_FUNCTION, 64, above)?
+    native_fill(o, name, length, run, no_construct, CALLABLE | EXOTIC)
+    let f: Gc<NativeClosure> = o.to()
+    f.now().first = first
+    f.now().second = second
+    f
+}
+
+@inline
+pub fn held(vm: Vm) -> Gc<NativeClosure> { Gc.at(vm.callee.bits) }
+
+pub fn constructor_unbuilt(
+    mut vm: Vm,
+    name: str,
+    length: u16,
+    call: Native,
+    construct: Native,
+    above: Link<Object>,
+    builder: u64
+) -> Gc<Object>
+    fails Thrown
+{
+    let text = vm.key_of_bytes(name.bytes())?.text() else { vm.empty() }
+    let o = alloc(mut vm, 48, NATIVE_FUNCTION)?.to<Object>()
+    o.now().bf = nothing()
+    vm.object_unbuilt(o, above, builder)?
+    native_fill(o, text, length, call, construct, CALLABLE | CONSTRUCTOR)
+    o
+}
+
+pub fn unbuilt(mut vm: Vm, kind: u8, size: usize, above: Link<Object>, builder: u64) -> Gc<Object>
+    fails Thrown
+{
+    let o = alloc(mut vm, size, kind)?.to<Object>()
+    o.now().bf = nothing()
+    vm.object_unbuilt(o, above, builder)?
+    o
+}
+
+pub fn key_named(mut vm: Vm, name: str) -> Key
+    fails Thrown
+{
+    if name.starts_with("@@") {
+        for (i, word) in WORDS[FIRST_SYMBOL..].iter().enumerate() {
+            if word.bytes()[7..] == name.bytes()[2..] {
+                return vm.names.all().at(FIRST_SYMBOL + i) else { vm.names.empty }
+            }
+        }
+    }
+    vm.key_of_bytes(name.bytes())?
+}
+
+pub fn shown_name(mut vm: Vm, key: Key, before: str = "") -> Gc<Text>
+    fails Thrown
+{
+    let name = if key.is_symbol() {
+        let open = text_of_bytes(mut vm, b"[")?
+        let symbol: Gc<Symbol> = Gc.at(key.bits)
+        let Some(told) = symbol.desc.string() else { return vm.empty() }
+        let half = concat(mut vm, open, told)?
+        let close = text_of_bytes(mut vm, b"]")?
+        concat(mut vm, half, close)?
+    } else {
+        vm.to_text(key.value())?
+    }
+    if before == "" { return name }
+    let first = text_of_bytes(mut vm, before.bytes())?
+    concat(mut vm, first, name)?
+}
+
+pub fn members(mut vm: Vm, o: Gc<Object>, list: [Member])
+    fails Thrown
+{
+    for m in list {
+        let key = key_named(mut vm, m.name)?
+        match m.what {
+            Method(run) => {
+                let f = function_of(mut vm, key, m.length, run, m.quick)?
+                vm.put(o, key, f, HIDDEN)?
+            }
+            Fixed(run) => {
+                let f = function_of(mut vm, key, m.length, run, m.quick)?
+                vm.put(o, key, f, CONFIGURABLE)?
+            }
+            Getter(get) => accessor_of(mut vm, o, key, get, None)?
+            Pair(get, set) => accessor_of(mut vm, o, key, get, Some(set))?
+            Real(f) => vm.put(o, key, Value.number(f), 0)?
+            Tag(text) => {
+                let v = text_of_bytes(mut vm, text.bytes())?.value()
+                vm.put(o, key, v, CONFIGURABLE)?
+            }
+            Same(other) => {
+                let from = key_named(mut vm, other)?
+                let v = vm.get(o.value(), from)?
+                vm.put(o, key, v, HIDDEN)?
+            }
+            Made(make) => {
+                let v = make(mut vm)?
+                vm.put(o, key, v, HIDDEN)?
+            }
+            Frozen(make) => {
+                let v = make(mut vm)?
+                vm.put(o, key, v, 0)?
+            }
+        }
+    }
+}
+
+fn function_of(mut vm: Vm, key: Key, length: u8, run: Native, quick: u8) -> Value
+    fails Thrown
+{
+    let name = shown_name(mut vm, key)?
+    native_new(mut vm, name, length as u16, run, quick)?.value()
+}
+
+fn accessor_of(mut vm: Vm, o: Gc<Object>, key: Key, get: Native, set: Native?)
+    fails Thrown
+{
+    let named = shown_name(mut vm, key, "get ")?
+    let getter = native_new(mut vm, named, 0, get)?.value()
+    var setter = UNDEFINED
+    if set is Some(run) {
+        let named = shown_name(mut vm, key, "set ")?
+        setter = native_new(mut vm, named, 1, run)?.value()
+    }
+    vm.define_own(o, key, Desc {
+        mask: ENUMERABLE | CONFIGURABLE
+        attrs: CONFIGURABLE
+        getter
+        setter
+    }, false)?
+}

@@ -1,5 +1,9 @@
-use layout.{Gc, Link, Object}
+@trusted
 
+use layout.{Link, Object}
+use std.intrinsics.{addr_of, int_to_ptr, slice_from_raw}
+
+@ordered
 pub struct Protos {
     pub object: Link<Object> = Link.none()
     pub function: Link<Object> = Link.none()
@@ -60,4 +64,78 @@ pub struct Protos {
     pub suppressed_error: Link<Object> = Link.none()
     pub disposable_stack: Link<Object> = Link.none()
     pub async_disposable_stack: Link<Object> = Link.none()
+}
+
+pub const PROTOS: usize = 59
+
+pub const OBJECT: u8 = 0
+pub const FUNCTION: u8 = 1
+pub const ARRAY: u8 = 2
+pub const STRING: u8 = 3
+pub const NUMBER: u8 = 4
+pub const BOOLEAN: u8 = 5
+pub const SYMBOL: u8 = 6
+pub const BIGINT: u8 = 7
+pub const ERROR: u8 = 8
+pub const TYPE_ERROR: u8 = 9
+pub const RANGE_ERROR: u8 = 10
+pub const SYNTAX_ERROR: u8 = 11
+pub const REFERENCE_ERROR: u8 = 12
+pub const EVAL_ERROR: u8 = 13
+pub const URI_ERROR: u8 = 14
+pub const AGGREGATE_ERROR: u8 = 15
+pub const ITERATOR: u8 = 16
+pub const ARRAY_ITERATOR: u8 = 17
+pub const STRING_ITERATOR: u8 = 18
+pub const MAP_ITERATOR: u8 = 19
+pub const SET_ITERATOR: u8 = 20
+pub const REGEXP_STRING_ITERATOR: u8 = 21
+pub const ITERATOR_HELPER: u8 = 22
+pub const WRAP_FOR_ITERATOR: u8 = 23
+pub const ASYNC_ITERATOR: u8 = 24
+pub const ASYNC_FROM_SYNC_ITERATOR: u8 = 25
+pub const GENERATOR_FUNCTION: u8 = 26
+pub const GENERATOR: u8 = 27
+pub const ASYNC_FUNCTION: u8 = 28
+pub const ASYNC_GENERATOR_FUNCTION: u8 = 29
+pub const ASYNC_GENERATOR: u8 = 30
+pub const PROMISE: u8 = 31
+pub const REGEXP: u8 = 32
+pub const DATE: u8 = 33
+pub const MAP: u8 = 34
+pub const SET: u8 = 35
+pub const WEAK_MAP: u8 = 36
+pub const WEAK_SET: u8 = 37
+pub const WEAK_REF: u8 = 38
+pub const FINALIZATION_REGISTRY: u8 = 39
+pub const ARRAY_BUFFER: u8 = 40
+pub const SHARED_ARRAY_BUFFER: u8 = 41
+pub const TYPED_ARRAY: u8 = 42
+pub const INT8: u8 = 43
+pub const UINT8: u8 = 44
+pub const UINT8_CLAMPED: u8 = 45
+pub const INT16: u8 = 46
+pub const UINT16: u8 = 47
+pub const INT32: u8 = 48
+pub const UINT32: u8 = 49
+pub const FLOAT16: u8 = 50
+pub const FLOAT32: u8 = 51
+pub const FLOAT64: u8 = 52
+pub const BIGINT64: u8 = 53
+pub const BIGUINT64: u8 = 54
+pub const DATA_VIEW: u8 = 55
+pub const SUPPRESSED_ERROR: u8 = 56
+pub const DISPOSABLE_STACK: u8 = 57
+pub const ASYNC_DISPOSABLE_STACK: u8 = 58
+
+impl Protos {
+    pub fn all(self) -> [Link<Object>] from self {
+        slice_from_raw(int_to_ptr<Link<Object>>(addr_of(self.object).address()), PROTOS)
+    }
+    pub fn at(self, i: u8) -> Link<Object> { self.all().at(i as usize) else { Link.none() } }
+    pub fn put(mut self, i: usize, o: Link<Object>)
+        requires i < PROTOS
+    {
+        int_to_ptr<Link<Object>>(addr_of(self.object).address()).add(i).store(o)
+    }
 }

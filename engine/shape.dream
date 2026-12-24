@@ -1,4 +1,4 @@
-use exotic.build
+use realm.build
 use gc.{alloc, barrier_cell, is_purging, shape_cell}
 use heap.Heap
 use key.{Key, NONE}
@@ -532,6 +532,18 @@ impl Vm {
         s.now().child = builder
         self.adopt_header(o, s)
         barrier_cell(mut self, s.cell())
+    }
+    pub fn object_open(mut self, o: Gc<Object>, n: usize)
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        let t = table_new(mut self, n as u32)?
+        s.now().table = t.link()
+        barrier_cell(mut self, s.cell())
+        let room = ool_cap(n)
+        self.shapes.room = room
+        let elements = if o.is_sparse() { 1 } else { o.extent().len as usize }
+        self.storage_grow(o, room, elements)?
     }
     @cold
     @noinline

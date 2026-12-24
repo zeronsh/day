@@ -1,19 +1,21 @@
-use boot.{boot, define_native}
 use calls.call
 use chars.Chars
-use frame.Regs
+use compile.compile
+use native.{members, method}
 use function.closure_new
+use image.is_image
 use layout.Thrown
 use load.load_image
+use realm.realm_open
 use platform.write_out
 use std.time.Instant
 use value.{UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
-fn print(mut vm: Vm, this: Value, args: Regs, argc: u32) -> Value
+fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    for v in args.values(argc as u64) {
+    for v in args {
         let text = vm.to_text(v)?
         match vm.chars(text)? {
             Narrow(bytes) => write_out(bytes)
@@ -25,14 +27,19 @@ fn print(mut vm: Vm, this: Value, args: Regs, argc: u32) -> Value
     UNDEFINED
 }
 
-fn start(mut vm: Vm, bytes: [u8])
+fn start(mut vm: Vm, path: str, source: [u8])
     needs Alloc
     fails Thrown
 {
-    boot(mut vm)?
+    realm_open(mut vm)?
     let Some(global) = vm.global.get() else { return }
-    define_native(mut vm, global, "print", 1, print)?
-    let code = load_image(mut vm, bytes)?
+    members(mut vm, global, [method("print", 1, print)])?
+    let code = if is_image(source) {
+        load_image(mut vm, source)?
+    } else {
+        let image = compile(mut vm, path.bytes(), source, path.ends_with(".mjs"))?
+        load_image(mut vm, image)?
+    }
     let f = closure_new(mut vm, code)?
     call(mut vm, f.value(), UNDEFINED, [])?
 }
@@ -48,10 +55,10 @@ fn main(args: [str])
 
     var vm = vm_new() else { return }
     let begun = Clock.now()
-    if try start(mut vm, bytes) is Err(_) {
+    if try start(mut vm, path, bytes) is Err(_) {
         let e = vm.exception
         Out.print("uncaught ")
-        let _ = try print(mut vm, UNDEFINED, Regs.of([e]), 1)
+        let _ = try print(mut vm, UNDEFINED, [e])
     }
     Out.println("{Clock.now().since(begun)}")
 }

@@ -1,0 +1,41 @@
+use compiler.generate
+use image_write.{Keep, write}
+use layout.Thrown
+use parser.{Goal, Options, parse}
+use resolve.{EnvId, Resolver, World}
+use throw.syntax_error
+use value.EMPTY
+use vm.Vm
+
+const STACK: usize = 4 << 20
+
+struct Fresh {}
+
+impl World for Fresh {
+    fn writes_plainly(self, name: [u8]) -> bool {
+        name != b"undefined" && name != b"NaN" && name != b"Infinity"
+    }
+    fn has_lexical(self, name: [u8]) -> bool { false }
+}
+
+fn refused(mut vm: Vm, message: [u8]) -> Thrown {
+    let text = str.from_utf8(message) else { "" }
+    syntax_error(mut vm, text)
+}
+
+pub fn compile(mut vm: Vm, path: [u8], text: [u8], module: bool) -> Vec<u8>
+    needs Alloc
+    fails Thrown
+{
+    provide World = Fresh {}
+    let tree = parse(text, Options {
+        goal: if module { Module } else { Script },
+        stack: STACK
+    }) catch {
+        e => fail refused(mut vm, e.message)
+    }
+    var r = Resolver.new(move tree, STACK)
+    let root = r.resolve_program(EnvId {})
+    let c = generate(move r, root) catch { e => fail refused(mut vm, "{e.message}".bytes()) }
+    write(c.unit, c.r.tree.names, path, Source)
+}

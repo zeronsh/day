@@ -160,38 +160,3 @@ pub fn proto_from(mut vm: Vm, target: Value, fallback: Link<Object>) -> Link<Obj
     let p = vm.get(target, prototype)?
     if p.object() is Some(o) { o.link() } else { fallback }
 }
-
-fn no_construct(mut vm: Vm, target: Value, args: Regs, argc: u32) -> Value
-    fails Thrown
-{
-    fail type_error(mut vm, "% is not a constructor", target)
-}
-
-pub fn native_new(mut vm: Vm, name: Key, length: u16, run: Native) -> Gc<NativeFunction>
-    fails Thrown
-{
-    let above = vm.protos.function
-    let o = vm.object_of_kind(NATIVE_FUNCTION, 72, above)?
-    o.mark(CALLABLE | EXOTIC)
-    let head = Object { cell: o.at_rest(), bf: o.bf }
-    let text = name.text() else { vm.empty() }
-    let f: Gc<NativeFunction> = o.to()
-    f.write(NativeFunction {
-        object: head
-        call: run
-        construct: no_construct
-        name: text
-        length
-        intrinsic: 0
-        first: UNDEFINED
-        second: UNDEFINED
-    })
-    f
-}
-
-impl Gc<Object> {
-    fn at_rest(self) -> Cell {
-        let c = self.cell
-        Cell { shape: c.shape, kind: c.kind, flags: c.flags, gc: c.gc, aux: c.aux }
-    }
-}

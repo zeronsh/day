@@ -111,7 +111,7 @@ fn op_call_other() {
     vm.callee = native.link()
     let run = native.call
     let acc = 0.0
-    match try run(mut vm, f.get(0), f.above(1), argc as u32) {
+    match try run(mut vm, f.get(0), f.above(1).values(argc)) {
         Ok(v) => {
             r.set(i.a(), v)
             let pc = pc.on(1)
@@ -496,7 +496,7 @@ pub fn call(mut vm: Vm, callee: Value, this: Value, args: [Value]) -> Value
         let saved = vm.callee
         vm.callee = f.link()
         let run = f.call
-        let out = try run(mut vm, this, Regs.of(args), args.len as u32)
+        let out = try run(mut vm, this, args)
         vm.callee = saved
         return out?
     }
@@ -537,7 +537,7 @@ pub fn construct(mut vm: Vm, callee: Value, target: Value, args: [Value]) -> Val
         vm.callee = f.link()
         vm.new_target = target
         let run = f.construct
-        let out = try run(mut vm, target, Regs.of(args), args.len as u32)
+        let out = try run(mut vm, target, args)
         vm.callee = saved
         vm.new_target = before
         return out?

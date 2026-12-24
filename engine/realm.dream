@@ -1,0 +1,665 @@
+use builtin_array
+use builtin_atomics
+use builtin_bigint
+use builtin_buffer
+use builtin_console
+use builtin_date
+use builtin_disposable
+use builtin_error
+use builtin_function
+use builtin_generator
+use builtin_global
+use builtin_iterator
+use builtin_json
+use builtin_map
+use builtin_math
+use builtin_number
+use builtin_object
+use builtin_promise
+use builtin_reflect
+use builtin_regexp
+use builtin_string
+use builtin_symbol
+use builtin_typed
+use builtin_weak
+
+use elements.nothing
+use known.KNOWN
+use layout.{
+    ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GLOBAL, Gc, Link, NATIVE_FUNCTION, NUMBER, Native,
+    OBJECT, Object, SLOW_ELEMENTS, STRING_OBJECT, Text, Thrown, Wrapper
+}
+use native.{
+    Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt
+}
+use protos
+use protos.PROTOS
+use shape.{CONFIGURABLE, HIDDEN}
+use value.{FALSE, Value}
+use vm.Vm
+
+const NONE: u8 = 255
+const CTORS: u64 = 256
+const SPACES_FROM: u64 = 512
+
+pub struct Class {
+    pub name: str
+    pub length: u8 = 0
+    pub kind: u8 = OBJECT
+    pub above: u8 = NONE
+    pub ctor_above: u8 = NONE
+    pub own: [Member]
+    pub fixed: [Member] = []
+    pub call: Native = needs_new
+    pub construct: Native = needs_new
+    pub hidden: bool = false
+}
+
+pub struct Space { pub name: str, pub own: [Member] }
+
+pub const CLASSES: [Class; PROTOS] = [
+    Class {
+        name: "Object"
+        length: 1
+        above: NONE
+        own: builtin_object.OBJECT
+        fixed: builtin_object.OBJECT_CTOR
+        call: builtin_object.object_call
+        construct: builtin_object.object_new
+    },
+    Class {
+        name: "Function"
+        length: 1
+        kind: FUNCTION
+        above: protos.OBJECT
+        own: builtin_function.FUNCTION
+        fixed: builtin_function.FUNCTION_CTOR
+        call: builtin_function.function_call
+        construct: builtin_function.function_new
+    },
+    Class {
+        name: "Array"
+        length: 1
+        kind: ARRAY
+        above: protos.OBJECT
+        own: builtin_array.ARRAY
+        fixed: builtin_array.ARRAY_CTOR
+        call: builtin_array.array_call
+        construct: builtin_array.array_new
+    },
+    Class {
+        name: "String"
+        length: 1
+        kind: STRING_OBJECT
+        above: protos.OBJECT
+        own: builtin_string.STRING
+        fixed: builtin_string.STRING_CTOR
+        call: builtin_string.string_call
+        construct: builtin_string.string_new
+    },
+    Class {
+        name: "Number"
+        length: 1
+        kind: NUMBER
+        above: protos.OBJECT
+        own: builtin_number.NUMBER
+        fixed: builtin_number.NUMBER_CTOR
+        call: builtin_number.number_call
+        construct: builtin_number.number_new
+    },
+    Class {
+        name: "Boolean"
+        length: 1
+        kind: BOOLEAN
+        above: protos.OBJECT
+        own: builtin_number.BOOLEAN
+        fixed: builtin_number.BOOLEAN_CTOR
+        call: builtin_number.boolean_call
+        construct: builtin_number.boolean_new
+    },
+    Class {
+        name: "Symbol"
+        above: protos.OBJECT
+        own: builtin_symbol.SYMBOL
+        fixed: builtin_symbol.SYMBOL_CTOR
+        call: builtin_symbol.symbol_call
+        construct: builtin_symbol.symbol_new
+    },
+    Class {
+        name: "BigInt"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_bigint.BIGINT
+        fixed: builtin_bigint.BIGINT_CTOR
+        call: builtin_bigint.bigint_call
+        construct: builtin_bigint.bigint_new
+    },
+    Class {
+        name: "Error"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_error.ERROR
+        fixed: builtin_error.ERROR_CTOR
+        call: builtin_error.error_call
+        construct: builtin_error.error_new
+    },
+    Class {
+        name: "TypeError"
+        length: 1
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.TYPE_ERROR
+        fixed: builtin_error.TYPE_ERROR_CTOR
+        call: builtin_error.type_error_call
+        construct: builtin_error.type_error_new
+    },
+    Class {
+        name: "RangeError"
+        length: 1
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.RANGE_ERROR
+        fixed: builtin_error.RANGE_ERROR_CTOR
+        call: builtin_error.range_error_call
+        construct: builtin_error.range_error_new
+    },
+    Class {
+        name: "SyntaxError"
+        length: 1
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.SYNTAX_ERROR
+        fixed: builtin_error.SYNTAX_ERROR_CTOR
+        call: builtin_error.syntax_error_call
+        construct: builtin_error.syntax_error_new
+    },
+    Class {
+        name: "ReferenceError"
+        length: 1
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.REFERENCE_ERROR
+        fixed: builtin_error.REFERENCE_ERROR_CTOR
+        call: builtin_error.reference_error_call
+        construct: builtin_error.reference_error_new
+    },
+    Class {
+        name: "EvalError"
+        length: 1
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.EVAL_ERROR
+        fixed: builtin_error.EVAL_ERROR_CTOR
+        call: builtin_error.eval_error_call
+        construct: builtin_error.eval_error_new
+    },
+    Class {
+        name: "URIError"
+        length: 1
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.URI_ERROR
+        fixed: builtin_error.URI_ERROR_CTOR
+        call: builtin_error.uri_error_call
+        construct: builtin_error.uri_error_new
+    },
+    Class {
+        name: "AggregateError"
+        length: 2
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.AGGREGATE_ERROR
+        fixed: builtin_error.AGGREGATE_ERROR_CTOR
+        call: builtin_error.aggregate_error_call
+        construct: builtin_error.aggregate_error_new
+    },
+    Class {
+        name: "Iterator"
+        above: protos.OBJECT
+        own: builtin_iterator.ITERATOR
+        fixed: builtin_iterator.ITERATOR_CTOR
+        construct: builtin_iterator.iterator_new
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_array.ARRAY_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_string.STRING_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_map.MAP_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_map.SET_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_regexp.REGEXP_STRING_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_iterator.ITERATOR_HELPER
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_iterator.WRAP_FOR_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.OBJECT
+        own: builtin_iterator.ASYNC_ITERATOR
+    },
+    Class {
+        name: ""
+        above: protos.ASYNC_ITERATOR
+        own: builtin_generator.ASYNC_FROM_SYNC_ITERATOR
+    },
+    Class {
+        name: "GeneratorFunction"
+        length: 1
+        above: protos.FUNCTION
+        ctor_above: protos.FUNCTION
+        own: builtin_function.GENERATOR_FUNCTION
+        fixed: builtin_function.GENERATOR_FUNCTION_CTOR
+        call: builtin_function.generator_function_call
+        construct: builtin_function.generator_function_new
+        hidden: true
+    },
+    Class {
+        name: ""
+        above: protos.ITERATOR
+        own: builtin_generator.GENERATOR
+    },
+    Class {
+        name: "AsyncFunction"
+        length: 1
+        above: protos.FUNCTION
+        ctor_above: protos.FUNCTION
+        own: builtin_function.ASYNC_FUNCTION
+        fixed: builtin_function.ASYNC_FUNCTION_CTOR
+        call: builtin_function.async_function_call
+        construct: builtin_function.async_function_new
+        hidden: true
+    },
+    Class {
+        name: "AsyncGeneratorFunction"
+        length: 1
+        above: protos.FUNCTION
+        ctor_above: protos.FUNCTION
+        own: builtin_function.ASYNC_GENERATOR_FUNCTION
+        fixed: builtin_function.ASYNC_GENERATOR_FUNCTION_CTOR
+        call: builtin_function.async_generator_function_call
+        construct: builtin_function.async_generator_function_new
+        hidden: true
+    },
+    Class {
+        name: ""
+        above: protos.ASYNC_ITERATOR
+        own: builtin_generator.ASYNC_GENERATOR
+    },
+    Class {
+        name: "Promise"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_promise.PROMISE
+        fixed: builtin_promise.PROMISE_CTOR
+        construct: builtin_promise.promise_new
+    },
+    Class {
+        name: "RegExp"
+        length: 2
+        above: protos.OBJECT
+        own: builtin_regexp.REGEXP
+        fixed: builtin_regexp.REGEXP_CTOR
+        call: builtin_regexp.regexp_call
+        construct: builtin_regexp.regexp_new
+    },
+    Class {
+        name: "Date"
+        length: 7
+        above: protos.OBJECT
+        own: builtin_date.DATE
+        fixed: builtin_date.DATE_CTOR
+        call: builtin_date.date_call
+        construct: builtin_date.date_new
+    },
+    Class {
+        name: "Map"
+        above: protos.OBJECT
+        own: builtin_map.MAP
+        fixed: builtin_map.MAP_CTOR
+        construct: builtin_map.map_new
+    },
+    Class {
+        name: "Set"
+        above: protos.OBJECT
+        own: builtin_map.SET
+        fixed: builtin_map.SET_CTOR
+        construct: builtin_map.set_new
+    },
+    Class {
+        name: "WeakMap"
+        above: protos.OBJECT
+        own: builtin_weak.WEAK_MAP
+        fixed: builtin_weak.WEAK_MAP_CTOR
+        construct: builtin_weak.weak_map_new
+    },
+    Class {
+        name: "WeakSet"
+        above: protos.OBJECT
+        own: builtin_weak.WEAK_SET
+        fixed: builtin_weak.WEAK_SET_CTOR
+        construct: builtin_weak.weak_set_new
+    },
+    Class {
+        name: "WeakRef"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_weak.WEAK_REF
+        fixed: builtin_weak.WEAK_REF_CTOR
+        construct: builtin_weak.weak_ref_new
+    },
+    Class {
+        name: "FinalizationRegistry"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_weak.FINALIZATION_REGISTRY
+        fixed: builtin_weak.FINALIZATION_REGISTRY_CTOR
+        construct: builtin_weak.finalization_registry_new
+    },
+    Class {
+        name: "ArrayBuffer"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_buffer.ARRAY_BUFFER
+        fixed: builtin_buffer.ARRAY_BUFFER_CTOR
+        construct: builtin_buffer.array_buffer_new
+    },
+    Class {
+        name: "SharedArrayBuffer"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_buffer.SHARED_ARRAY_BUFFER
+        fixed: builtin_buffer.SHARED_ARRAY_BUFFER_CTOR
+        construct: builtin_buffer.shared_array_buffer_new
+    },
+    Class {
+        name: "TypedArray"
+        above: protos.OBJECT
+        own: builtin_typed.TYPED_ARRAY
+        fixed: builtin_typed.TYPED_ARRAY_CTOR
+        call: builtin_typed.typed_array_call
+        construct: builtin_typed.typed_array_new
+        hidden: true
+    },
+    Class {
+        name: "Int8Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Uint8Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Uint8ClampedArray"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Int16Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Uint16Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Int32Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Uint32Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Float16Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Float32Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "Float64Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "BigInt64Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "BigUint64Array"
+        length: 3
+        above: protos.TYPED_ARRAY
+        ctor_above: protos.TYPED_ARRAY
+        own: builtin_typed.ELEMENT
+        fixed: builtin_typed.ELEMENT
+        construct: builtin_typed.elements_new
+    },
+    Class {
+        name: "DataView"
+        length: 1
+        above: protos.OBJECT
+        own: builtin_buffer.DATA_VIEW
+        fixed: builtin_buffer.DATA_VIEW_CTOR
+        construct: builtin_buffer.data_view_new
+    },
+    Class {
+        name: "SuppressedError"
+        length: 3
+        above: protos.ERROR
+        ctor_above: protos.ERROR
+        own: builtin_error.SUPPRESSED_ERROR
+        fixed: builtin_error.SUPPRESSED_ERROR_CTOR
+        call: builtin_error.suppressed_error_call
+        construct: builtin_error.suppressed_error_new
+    },
+    Class {
+        name: "DisposableStack"
+        above: protos.OBJECT
+        own: builtin_disposable.DISPOSABLE_STACK
+        fixed: builtin_disposable.DISPOSABLE_STACK_CTOR
+        construct: builtin_disposable.disposable_stack_new
+    },
+    Class {
+        name: "AsyncDisposableStack"
+        above: protos.OBJECT
+        own: builtin_disposable.ASYNC_DISPOSABLE_STACK
+        fixed: builtin_disposable.ASYNC_DISPOSABLE_STACK_CTOR
+        construct: builtin_disposable.async_disposable_stack_new
+    }
+]
+
+pub const SPACES: [Space; 6] = [
+    Space { name: "Math", own: builtin_math.MATH },
+    Space { name: "JSON", own: builtin_json.JSON },
+    Space { name: "Reflect", own: builtin_reflect.REFLECT },
+    Space { name: "Atomics", own: builtin_atomics.ATOMICS },
+    Space { name: "console", own: builtin_console.CONSOLE },
+    Space { name: "performance", own: builtin_console.PERFORMANCE }
+]
+
+fn proto_blank(mut vm: Vm, c: Class, i: u64) -> Gc<Object>
+    fails Thrown
+{
+    let above = vm.protos.at(c.above)
+    match c.kind {
+        FUNCTION => {
+            let f = constructor_unbuilt(mut vm, "", 0, nothing_much, needs_new, above, i)?
+            f.unmark(CONSTRUCTOR)
+            f
+        }
+        STRING_OBJECT => {
+            let o = unbuilt(mut vm, STRING_OBJECT, 24, above, i)?
+            o.to<Wrapper>().now().value = vm.empty().value()
+            o.mark(EXOTIC | SLOW_ELEMENTS)
+            o
+        }
+        NUMBER | BOOLEAN => {
+            let o = unbuilt(mut vm, c.kind, 24, above, i)?
+            o.to<Wrapper>().now().value = if c.kind == NUMBER { Value.int(0) } else { FALSE }
+            o
+        }
+        _ => unbuilt(mut vm, c.kind, 16, above, i)?
+    }
+}
+
+pub fn realm_open(mut vm: Vm)
+    fails Thrown
+{
+    vm.shapes.booting = true
+    for (i, c) in CLASSES.iter().enumerate() {
+        let o = proto_blank(mut vm, c, i as u64)?
+        vm.protos.put(i, o.link())
+    }
+    let base = vm.protos.object
+    let global = vm.object_of_kind(GLOBAL, 16, base)?
+    global.mark(EXOTIC)
+    vm.global = global.link()
+    vm.lexicals = vm.object_new(Link.none())?.link()
+    let itself = vm.names.globalThis
+    vm.put(global, itself, global.value(), HIDDEN)?
+    for (i, c) in CLASSES.iter().enumerate() {
+        if c.name == "" { continue }
+        let above = if c.ctor_above == NONE {
+            vm.protos.function
+        } else {
+            vm.ctors.at(c.ctor_above)
+        }
+        let builder = CTORS + i as u64
+        let f = constructor_unbuilt(
+            mut vm,
+            c.name,
+            c.length as u16,
+            c.call,
+            c.construct,
+            above,
+            builder
+        )?
+        vm.ctors.put(i, f.link())
+        if !c.hidden {
+            let key = key_named(mut vm, c.name)?
+            vm.put(global, key, f.value(), HIDDEN)?
+        }
+    }
+    for (i, s) in SPACES.iter().enumerate() {
+        let o = unbuilt(mut vm, OBJECT, 16, base, SPACES_FROM + i as u64)?
+        let key = key_named(mut vm, s.name)?
+        vm.put(global, key, o.value(), HIDDEN)?
+    }
+    members(mut vm, global, builtin_global.GLOBALS)?
+    vm.shapes.booting = false
+}
+
+pub fn build(mut vm: Vm, o: Gc<Object>, builder: u64)
+    fails Thrown
+{
+    if builder >= SPACES_FROM {
+        let Some(s) = SPACES.at((builder - SPACES_FROM) as usize) else { return }
+        vm.object_open(o, s.own.len)?
+        members(mut vm, o, s.own)?
+        return
+    }
+    if builder >= CTORS {
+        let i = builder - CTORS
+        let Some(c) = CLASSES.at(i as usize) else { return }
+        vm.object_open(o, c.fixed.len + 3)?
+        let (length, name, prototype) = (vm.names.length, vm.names.name, vm.names.prototype)
+        vm.put(o, length, Value.int(c.length as i32), CONFIGURABLE)?
+        let told = key_named(mut vm, c.name)?.value()
+        vm.put(o, name, told, CONFIGURABLE)?
+        let p = vm.protos.at(i as u8)
+        vm.put(o, prototype, Value { bits: p.bits }, 0)?
+        members(mut vm, o, c.fixed)?
+        return
+    }
+    let Some(c) = CLASSES.at(builder as usize) else { return }
+    vm.object_open(o, c.own.len + 3)?
+    if c.kind == FUNCTION {
+        let (length, name) = (vm.names.length, vm.names.name)
+        vm.put(o, length, Value.int(0), CONFIGURABLE)?
+        let empty = vm.empty().value()
+        vm.put(o, name, empty, CONFIGURABLE)?
+    }
+    if c.name != "" {
+        let constructor = vm.names.constructor
+        let f = vm.ctors.at(builder as u8)
+        vm.put(o, constructor, Value { bits: f.bits }, HIDDEN)?
+    }
+    members(mut vm, o, c.own)?
+}
