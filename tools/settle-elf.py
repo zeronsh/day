@@ -4,9 +4,9 @@ import collections, os, re, struct, sys
 USAGE = """usage: tools/settle-elf.py [--fixed] OBJECT [OUTPUT]
 Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equal blocks of a function
 become one, equal ends of paths that only fail are kept once for the whole program, branches are as
-short as they can be, and only the functions listed in tools/dream-handler-heat.txt and
-tools/dream-function-heat.txt are aligned; they come first, in the order of the lists. A path that
-succeeds never gets an instruction more. With --fixed the object is for a program with a fixed address.
+short as they can be, and functions stand without gaps. The handlers in tools/dream-handler-heat.txt come
+first and lie in as few cache lines as they can. A path that succeeds never gets an instruction more.
+With --fixed the object is for a program with a fixed address.
 The result is read again and walked beside the object it came from: every path has to run the same
 instructions. Whatever is not understood ends the script and leaves the object as it is.
 Prints what it did; without OUTPUT nothing is written."""
@@ -14,8 +14,8 @@ Prints what it did; without OUTPUT nothing is written."""
 ABS64, PC32, PLT32, ABS32, SLOT, PC64 = 1, 2, 4, 10, 22, 24
 PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
-HOT_ALIGN, WARM_ALIGN = (int(os.environ.get(k, d)) for k, d in (("HOT_ALIGN", "32"), ("WARM_ALIGN", "16")))
-HERE = os.path.dirname(os.path.abspath(__file__))
+LINE, LONG = 64, 512
+HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 
 
 class Odd(Exception): pass
@@ -508,12 +508,6 @@ def varint(value):
     return bytes(out)
 
 
-def listed(name):
-    path = os.path.join(HERE, name)
-    if not os.path.exists(path): return []
-    with open(path) as f: return f.read().split("\n\n")[0].split("\n")
-
-
 def plain_name(name): return re.sub(r"\.link$", "", name).replace(",_", ", ")
 
 
@@ -563,21 +557,16 @@ def settle(obj, fixed):
         for item in f.items:
             if isinstance(item.aim, tuple) and item.aim[0] == "home": item.aim = homes[item.aim[1:]]
         f.direct()
+    with open(HEAT) as f: heat = f.read().split("\n\n")[0].split("\n")
     known = {plain_name(obj.starts[f.start][1]): f for f in functions}
-    order, chosen = [], set()
-    for name, align in (("dream-handler-heat.txt", HOT_ALIGN), ("dream-function-heat.txt", WARM_ALIGN)):
-        count = 0
-        for f in map(known.get, listed(name)):
-            if f is None or f.start in chosen: continue
-            chosen.add(f.start)
-            order.append((f, align))
-            count += 1
-        stats["handlers" if "handler" in name else "hot functions"] = count
-    order += [(shared, 1)] + [(f, 1) for f in functions if f.start not in chosen]
+    hot = [known[name] for name in heat if name in known]
+    chosen = {f.start for f in hot}
+    order = hot + [shared] + [f for f in functions if f.start not in chosen]
     at, padding = head, 0
-    for f, align in order:
+    for f in order:
         f.settle()
-        pad = -at % align
+        lines = -(-f.size // LINE)
+        pad = -at % LINE if f.start in chosen and f.size <= LONG and at % LINE + f.size > lines * LINE else 0
         padding, at = padding + pad, at + pad
         f.place = at
         at += f.size
@@ -588,7 +577,7 @@ def settle(obj, fixed):
     places[0] = 0
     body, rows, kept_traps = bytearray(b"\xcc" * size), [r for r in obj.relocations[obj.text][1] if r[0] < head], {}
     body[:head] = code[:head]
-    for f, _ in order:
+    for f in order:
         for item in f.items:
             seat, kind = f.place + item.seat, item.kind
             if kind in (BRANCH, JUMP) and item.tie == ():
@@ -611,7 +600,7 @@ def settle(obj, fixed):
                 elif item.tie: rows.append((seat + item.tie[0], *item.tie[1:]))
             body[seat:seat + len(text)] = text
     table = bytearray()
-    for f, _ in order:
+    for f in order:
         if f not in kept_traps: continue
         table += struct.pack("<I", f.place)
         place, file, line = f.place, 0, 0
@@ -626,6 +615,7 @@ def settle(obj, fixed):
     win = names - first - len(table)
     readonly = readonly[:first] + bytes(table) + readonly[names:]
     rows = [(a, k, s, add - win) if k == PC64 and obj.symbols[s][3] == obj.readonly and add - a == names else (a, k, s, add) for a, k, s, add in rows]
+    stats["handlers"] = f"{len(hot)}/{len(heat)}"
     stats["code"] = f"{len(code)} -> {size}"
     stats["padding"] = padding
     stats["shared ends"] = f"{shared.size} bytes"
@@ -683,7 +673,7 @@ def write(obj, result, fixed):
             table, at = headers[obj.name_table], headers[i][0]
             headers[i][2] &= ~WRITES
             out[table[4] + at:table[4] + at + len(FIXED_NAME)] = FIXED_NAME
-    headers[obj.text][8] = max(HOT_ALIGN, WARM_ALIGN, 16)
+    headers[obj.text][8] = max(headers[obj.text][8], LINE)
     out += bytes(-len(out) % 8)
     struct.pack_into("<Q", out, 40, len(out))
     for s in headers: out += struct.pack("<2I4Q2I2Q", *s)
