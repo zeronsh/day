@@ -872,18 +872,22 @@ pub fn buffer_new(mut vm: Vm, bytes: usize, kind: u8, zeroed: bool = true) -> Gc
 }
 
 @inline
-pub fn buffer_room(bytes: usize) -> usize {
+pub fn buffer_room(bytes: usize) -> usize
+    requires bytes <= 0x1000_0000_0000
+    ensures result >= bytes
+{
     if bytes <= SMALL_MOST && bytes > 0 { return class_units_of(bytes) * 16 }
     (bytes + 0x3fff) / 0x4000 * 0x4000
 }
 
 fn class_units_of(bytes: usize) -> usize
     requires bytes > 0 && bytes <= SMALL_MOST
+    ensures result * 16 >= bytes
 {
     class_units(class_for(units_for(bytes)))
 }
 
-pub fn alloc_usable(size: usize) -> usize { buffer_room(size) }
+pub fn alloc_usable(size: usize) -> usize { buffer_room(min(size, 0x1000_0000_0000)) }
 
 pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize, zeroed: bool = true) -> bool {
     let old = vm.heap.large_bytes(cell.bits)

@@ -373,6 +373,12 @@ impl Vm {
         fails Thrown
     {
         let kind = o.kind()
+        if likely(kind == OBJECT && !key.is_index() && !o.has(NON_EXTENSIBLE)) {
+            if self.slot_find(o, key)? is None {
+                self.define_fresh(o, key, d)?
+                return true
+            }
+        }
         let done = if kind == PROXY && !key.is_private() {
             proxy_define(mut self, o, key, d)?
         } else if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
@@ -386,6 +392,17 @@ impl Vm {
         }
         if !done && throws { fail type_error(mut self, "Cannot redefine property: %", key.value()) }
         done
+    }
+
+    fn define_fresh(mut self, o: Gc<Object>, key: Key, d: Desc) -> bool
+        fails Thrown
+    {
+        let given = d.attrs & d.mask & PLAIN
+        if d.is_accessor() {
+            let pair = accessor_new(mut self, d.getter, d.setter)?.value()
+            return self.own_add(o, key, pair, given & ~WRITABLE | ACCESSOR)?
+        }
+        self.own_add(o, key, if d.value.is_empty() { UNDEFINED } else { d.value }, given)?
     }
 
     fn define_plain(mut self, o: Gc<Object>, key: Key, d: Desc, throws: bool) -> bool
@@ -404,15 +421,8 @@ impl Vm {
             }
             return false
         }
+        let Some(cur) = own else { return self.define_fresh(o, key, d)? }
         let given = d.attrs & d.mask & PLAIN
-        let Some(cur) = own else {
-            var (v, attrs) = (if d.value.is_empty() { UNDEFINED } else { d.value }, given)
-            if d.is_accessor() {
-                v = accessor_new(mut self, d.getter, d.setter)?.value()
-                attrs = given & ~WRITABLE | ACCESSOR
-            }
-            return self.own_add(o, key, v, attrs)?
-        }
         var attrs = cur.attrs & ~(d.mask & PLAIN) | given
         var v = cur.value
         if d.is_accessor() {

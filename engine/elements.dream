@@ -12,6 +12,7 @@ use layout.{
 }
 use key.Key
 use platform.{memory_clear, memory_copy}
+use roots.starved
 use shape.{
     ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE, inline_cap_round, ool_cap, ool_cap_for,
     takes_slot
@@ -157,6 +158,8 @@ pub struct Element {
     pub at: Slot
     pub attrs: u8
 }
+
+const FIRST_SLOTS: usize = 5
 
 struct Storage {
     bf: u64
@@ -335,9 +338,11 @@ impl Vm {
     fn storage_new(mut self, ool: usize, elements: usize) -> Storage
         fails Thrown
     {
-        let size = buffer_room(16 + 8 * ool + 8 * max(elements, 1))
+        let body = ool +| max(elements, 1)
+        if unlikely(body >= 1 << 40) { fail starved(mut self) }
+        let size = buffer_room(16 + 8 * body)
         let c = buffer_new(mut self, size, AUX)?
-        Storage { bf: c.bits + 16 + 8 * ool as u64, cap: ((size - 16 - 8 * ool) / 8) as u32 }
+        Storage { bf: c.bits +% 16 +% 8 * ool as u64, cap: (size / 8 - 2 - ool) as u32 }
     }
     @noinline
     pub fn storage_grow(mut self, o: Gc<Object>, ool: usize, elements: usize)
@@ -351,7 +356,7 @@ impl Vm {
             ool == held &&
             o.trimmed(self.shape_of(o).slots) == 0
         {
-            let size = buffer_room(16 + 8 * ool + 8 * elements)
+            let size = buffer_room(16 + 8 * min(ool +| elements, 1 << 40))
             let storage: Gc<Cell> = Gc.at(o.it().bf as u64 -% 16 -% 8 * ool as u64)
             if buffer_grow(mut self, storage, size) {
                 o.extent().now().cap = ((size - 16 - 8 * ool) / 8) as u32
@@ -453,15 +458,31 @@ impl Vm {
     {
         let s = self.shape_of(o)
         if s.has(SHAPE_DICTIONARY) { return self.slot_add_large(o, key, v, attrs)? }
-        if !self.shapes.booting && takes_slot(s, s.slots) {
+        if !self.shapes.booting {
             if self.child_of(s, key, attrs) is Some(next) {
                 let slot = s.slots
+                if !takes_slot(s, slot) { self.slots_widen(o, s, slot)? }
                 self.set_shape(o, next)
                 o.slot(slot).set(v)
                 return
             }
         }
         self.slot_add_slow(o, key, v, attrs)?
+    }
+    fn slots_widen(mut self, o: Gc<Object>, s: Gc<Shape>, slot: u32)
+        fails Thrown
+    {
+        let (len, cap) = (o.extent().len, o.extent().cap)
+        let is_built = o.bits == self.shapes.building
+        if slot == s.cell.aux as u32 && len == 0 && cap == 0 && !is_built {
+            let c = alloc(mut self, (3 + FIRST_SLOTS) * 8, AUX)?
+            let bf = c.bits +% 16 +% FIRST_SLOTS as u64 * 8
+            self.storage_put(o, Storage { bf, cap: 1 }, 0)
+            return
+        }
+        let want = ool_cap_for(s, slot +| 1)
+        if is_built && want <= self.shapes.room { return }
+        self.storage_grow(o, want, if o.is_sparse() { 1 } else { cap as usize })?
     }
     @noinline
     fn slot_add_large(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8)
@@ -497,13 +518,7 @@ impl Vm {
             if s.bits != held { self.set_shape(o, s) }
         }
         let slot = s.slots
-        let want = ool_cap_for(s, slot + 1)
-        if want != ool_cap_for(s, slot) &&
-            !(o.bits == self.shapes.building && want <= self.shapes.room)
-        {
-            let elements = if o.is_sparse() { 1 } else { o.extent().cap as usize }
-            self.storage_grow(o, want, elements)?
-        }
+        if !takes_slot(s, slot) { self.slots_widen(o, s, slot)? }
         if next is Some(shape) {
             self.set_shape(o, shape)
         } else {
@@ -842,3 +857,8 @@ impl Gc<Sparse> {
 
 @inline
 fn sparse_hash(i: u32) -> u32 { (i as u64 *% 0x9e37_79b9_7f4a_7c15 >> 32) as u32 }
+
+test "the first storage has the room its size tells" {
+    expect ool_cap(1) == FIRST_SLOTS
+    expect buffer_room((3 + FIRST_SLOTS) * 8) == (3 + FIRST_SLOTS) * 8
+}

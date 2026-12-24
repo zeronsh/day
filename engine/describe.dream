@@ -6,7 +6,7 @@ use property.cache_epoch
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
 use std.cpu.likely
 use throw.type_error
-use value.{EMPTY, UNDEFINED, Value}
+use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
 pub struct Above {
@@ -80,38 +80,45 @@ pub fn is_above_writable(mut vm: Vm, o: Gc<Object>) -> bool
     proto.is_none() || (proto.bits == vm.protos.object.bits && above_now(mut vm)?.writes)
 }
 
-fn is_described_alone(mut vm: Vm, o: Gc<Object>) -> bool
+fn is_told_plainly(mut vm: Vm, o: Gc<Object>, mut d: Desc) -> bool
     fails Thrown
 {
     if o.kind() != OBJECT || o.has(EXOTIC) { return false }
     vm.object_ready(o)?
-    for e in vm.shape_of(o).entries() { if e.attrs & ACCESSOR != 0 { return false } }
     let proto = vm.proto_of(o)
-    proto.is_none() || (proto.bits == vm.protos.object.bits && !above_now(mut vm)?.describes)
+    if !proto.is_none() {
+        if proto.bits != vm.protos.object.bits || above_now(mut vm)?.describes { return false }
+    }
+    for e in vm.shape_of(o).entries() {
+        if e.attrs & ACCESSOR != 0 { return false }
+        d.part(vm, e.key, o.slot_here(e.slot).get())
+    }
+    true
 }
 
 impl Desc {
     @inline
     fn flag(mut self, attr: u8, v: Value) {
         self.mask |= attr
-        if v.truthy() { self.attrs |= attr }
+        if v == TRUE || (v != FALSE && v.truthy()) { self.attrs |= attr }
     }
     fn told(self, attr: u8) -> Value {
         if self.mask & attr == 0 { EMPTY } else { Value.bool(self.attrs & attr != 0) }
     }
-    fn part(mut self, names: [Key; 6], key: u64, v: Value) {
-        if key == names[0].bits {
+    @inline
+    fn part(mut self, vm: Vm, key: u64, v: Value) {
+        if key == vm.names.value.bits {
             self.value = v
-        } else if key == names[1].bits {
-            self.flag(WRITABLE, v)
-        } else if key == names[2].bits {
-            self.getter = v
-        } else if key == names[3].bits {
-            self.setter = v
-        } else if key == names[4].bits {
+        } else if key == vm.names.enumerable.bits {
             self.flag(ENUMERABLE, v)
-        } else if key == names[5].bits {
+        } else if key == vm.names.configurable.bits {
             self.flag(CONFIGURABLE, v)
+        } else if key == vm.names.writable.bits {
+            self.flag(WRITABLE, v)
+        } else if key == vm.names.get.bits {
+            self.getter = v
+        } else if key == vm.names.set.bits {
+            self.setter = v
         }
     }
 }
@@ -124,22 +131,22 @@ pub fn to_desc(mut vm: Vm, v: Value) -> Desc
     let Some(o) = v.object() else {
         fail type_error(mut vm, "Property description must be an object: %v", v)
     }
-    let names = described(vm)
     var d = Desc {}
-    if is_described_alone(mut vm, o)? {
-        for e in vm.shape_of(o).entries() { d.part(names, e.key, o.slot(e.slot).get()) }
-    } else {
+    if !is_told_plainly(mut vm, o, mut d)? {
+        d = Desc {}
+        let names = described(vm)
         for n in ASKED {
             let key = names[n as usize % 6]
             if !vm.has_prop(o, key)? { continue }
             let x = vm.get_from(o.link(), key, v)?
-            d.part(names, key.bits, x)
+            d.part(vm, key.bits, x)
             if n == 2 { function_checked(mut vm, d.getter, "Getter must be a function: %v")? }
         }
     }
+    if !d.is_accessor() { return d }
     function_checked(mut vm, d.getter, "Getter must be a function: %v")?
     function_checked(mut vm, d.setter, "Setter must be a function: %v")?
-    if d.is_accessor() && (!d.value.is_empty() || d.mask & WRITABLE != 0) {
+    if !d.value.is_empty() || d.mask & WRITABLE != 0 {
         fail type_error(
             mut vm,
             "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute"
