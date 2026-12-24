@@ -331,7 +331,7 @@ seconds |= {*range(0x1161, 0x1176), *range(0x11a8, 0x11c3)}
 
 def places(entries):
     keys = set(entries) | set(combining) | seconds
-    return len({k >> 10 for k in keys}) + 1, len({k >> 5 for k in keys}) + 1, sum(1 + len(decomposition[c][1]) + (not decomposition[c][0] and len(decomposition[c][1]) == 2 and c not in excluded) for c in entries) + 1
+    return len({k >> 10 for k in keys}), len({k >> 5 for k in keys}), sum(1 + len(decomposition[c][1]) + (not decomposition[c][0] and len(decomposition[c][1]) == 2 and c not in excluded) for c in entries) + 1
 
 out = []
 
