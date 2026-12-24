@@ -10,7 +10,7 @@ use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use nested.own_length
 use raw.{held_at, here, place}
-use later.{HEAP_GROWS, Later, later_drop}
+use later.{Later, later_check, later_drop, later_keep}
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
@@ -156,7 +156,7 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     defer vm.scratch.close(source.bytes > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let stack = room(vm)
-    let made = made_of(mut vm, source, Options { ..options, stack }) catch {
+    let made = made_of(mut vm, source, Options { ..options, stack, room: mark.room() }) catch {
         e => fail refused(mut vm, source, e)
     }
     if made.rest is Some(_) && mark.room() == PLACE && source.bytes <= KEPT_MOST {
@@ -189,8 +189,15 @@ fn kept_load(mut vm: Vm, move made: Compiled, source: Gc<Source>, mark: Mark) ->
     room_back(mark, kept.first, kept.last -| kept.first)
     let used = room_used(mark)
     if vm.scratch.keep(mark) {
-        vm.later = Later.of(source.link(), memo.link(), covered, at as usize, used)
-        vm.later.heap_most = vm.heap.total() +| source.bytes as i64 *% HEAP_GROWS
+        let weight = kept.weight() as i64
+        later_keep(mut vm, Later {
+            source: source.link()
+            memo: memo.link()
+            covered
+            at: at as usize
+            used
+            weight
+        })
     }
     code
 }
@@ -218,7 +225,7 @@ fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
         later_drop(mut vm)
         fail e
     }
-    if !fits { later_drop(mut vm) }
+    if fits { later_check(mut vm) } else { later_drop(mut vm) }
 }
 
 fn room_back(mark: Mark, from: usize, bytes: usize) {

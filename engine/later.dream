@@ -1,32 +1,24 @@
 use layout.{Cell, Link, Source}
 use vm.Vm
 
-const AGE_MOST: u32 = 2
-pub const HEAP_GROWS: i64 = 2
+const SLACK: i64 = 0x40_0000
+const AGE_MOST: u32 = 8
 const GROWN_MOST: usize = 0x10_0000
 
 pub struct Later {
     pub source: Link<Source> = Link.none()
     pub memo: Link<Cell> = Link.none()
     pub covered: u32 = 0
-    age: u32 = 0
-    at: usize = 0
+    pub at: usize = 0
     pub used: usize = 0
+    pub weight: i64 = 0
     most: usize = 0
-    pub heap_most: i64 = 0
+    age: u32 = 0
     busy: bool = false
+    highest: i64 = 0
 }
 
 impl Later {
-    pub fn of(
-        source: Link<Source>,
-        memo: Link<Cell>,
-        covered: u32,
-        at: usize,
-        used: usize
-    ) -> Later {
-        Later { source, memo, covered, at, used, most: used +| used / 2 +| GROWN_MOST }
-    }
     pub fn has(self, source: Link<Source>) -> bool {
         self.at != 0 && self.source.bits == source.bits
     }
@@ -42,14 +34,27 @@ impl Later {
     }
 }
 
+pub fn later_keep(mut vm: Vm, later: Later) {
+    let slack = min(later.weight, max(SLACK, later.weight / 4))
+    let full = vm.heap.total() +| later.weight +| slack
+    let highest = max(vm.later.highest, full)
+    vm.later = Later { ..later, highest, most: later.used +| later.used / 2 +| GROWN_MOST }
+}
+
 pub fn later_drop(mut vm: Vm) {
     if vm.later.at == 0 || vm.later.busy { return }
-    vm.later = Later {}
+    vm.later = Later { highest: vm.later.highest }
     vm.scratch.drop_aside()
 }
 
+pub fn later_check(mut vm: Vm) {
+    let full = vm.heap.total() +| vm.heap.young +| vm.later.weight
+    let highest = vm.later.highest
+    vm.later.highest = max(highest, full)
+    if vm.later.age > AGE_MOST || full > highest { later_drop(mut vm) }
+}
+
 pub fn later_age(mut vm: Vm) {
-    if vm.later.at == 0 { return }
     vm.later.age += 1
-    if vm.later.age > AGE_MOST || vm.heap.total() > vm.later.heap_most { later_drop(mut vm) }
+    later_check(mut vm)
 }

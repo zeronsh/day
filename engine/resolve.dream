@@ -212,6 +212,7 @@ pub struct Fn {
     pub default_ctor: bool = false
     pub args_counted: bool = false
     pub waits: bool = false
+    apart: bool = true
     pub waiting: u32 = 0
     pub field_count: u32 = 0
     pub count_reads: u32 = 0
@@ -688,6 +689,8 @@ impl Resolver {
         if scope.is_none() { None } else { Some(self.tree.scope(scope).kind) }
     }
 
+    fn length_of(self, func: FuncId) -> u32 { self.tree.func(func).end - self.tree.func(func).pos }
+
     fn new_fn(mut self, func: FuncId) -> FnId
         needs Alloc
     {
@@ -699,6 +702,7 @@ impl Resolver {
             create_loop: outer.on_loop
             create_region: outer.region
             create_header: self.header_env
+            apart: !self.defers || self.length_of(func) >= SURELY_CALLED
         }
         self.fns.push(move made)
         let f = FnId { at: self.fns.len as u32 - 1 }
@@ -1136,7 +1140,7 @@ impl Resolver {
     fn note_free(mut self, b: BindingId, tdz: bool)
         needs Alloc
     {
-        if self.defers { self.note_free_in(self.now, b, tdz) }
+        if !self.fns[self.now.at as usize].apart { self.note_free_in(self.now, b, tdz) }
     }
 
     fn note_free_in(mut self, f: FnId, b: BindingId, tdz: bool)
@@ -1155,7 +1159,8 @@ impl Resolver {
         let outer = self.fns[f.at as usize].parent
         let waits = self.may_wait(f)
         self.fns[f.at as usize].waits = waits
-        let size = self.func_of(f).end - self.func_of(f).pos
+        if self.fns[outer.at as usize].apart { return }
+        let size = self.length_of(self.fns[f.at as usize].func)
         self.fns[outer.at as usize].waiting += if waits {
             size
         } else {
@@ -1190,12 +1195,12 @@ impl Resolver {
 
     @noinline
     fn may_wait(self, f: FnId) -> bool {
-        if !self.defers { return false }
         let made = self.fn_at(f)
+        if made.apart { return false }
         let func = self.func_of(f)
         let size = func.end - func.pos
         if made.waiting as u64 * LAZY_NEST > size as u64 { return false }
-        if size >= SURELY_CALLED || func.called || made.class != 0 || made.in_field_init {
+        if func.called || made.class != 0 || made.in_field_init {
             return false
         }
         if self.tree.scope(func.param_scope).has_direct_eval { return false }
