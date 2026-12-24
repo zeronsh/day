@@ -431,7 +431,7 @@ impl Builder {
     }
     @inline
     fn facts(self) -> [Facts] from self {
-        items_at<Facts>(place(self.table), self.table.len / FACTS_WORDS)
+        items_at<Facts>(place(self.table), self.tree.nodes.len)
     }
     @cold
     @noinline
@@ -1812,11 +1812,20 @@ impl Builder {
             }
             Repeat => {
                 if self.facts()[node.from as usize].never { return }
-                var kid = Heads {}
-                self.heads(node.from, mut kid)
-                for _ in 0..min(node.least, HEADS as u32) {
-                    append_heads(mut h, kid)
-                    if !h.exact { return }
+                let (kid, times) = (self.tree.node(node.from), min(node.least, HEADS as u32))
+                let single = kid.kind == Units || kid.kind == Points && !self.wide
+                if times < 2 || single {
+                    for _ in 0..times {
+                        self.heads(node.from, mut h)
+                        if !h.exact { return }
+                    }
+                } else {
+                    var kid = Heads {}
+                    self.heads(node.from, mut kid)
+                    for _ in 0..times {
+                        append_heads(mut h, kid)
+                        if !h.exact { return }
+                    }
                 }
                 h.exact = node.least == node.most && node.least <= HEADS as u32
             }
@@ -1991,18 +2000,16 @@ impl Builder {
         self.word(both(self.bytes(t.before), self.bytes(t.after)))
     }
     @cold
-    fn require(mut self, root: u32)
+    fn require(mut self, root: u32, mark: Mark?, h: Heads)
         needs Alloc
     {
         let f = self.facts()[root as usize]
         var best = (NONE, frequency(f.first.or(f.through)) / 4)
         self.rarest_text(root, mut best)
         if best.0 == NONE { return }
-        var h = Heads {}
-        self.heads(root, mut h)
         for i in 0..h.count { if h.units[i] != NONE { return } }
         let units = self.tree.part(self.tree.node(best.0)).to_vec()
-        if self.mark_behind(root) is Some(m) && units.len == 1 && units[0] == m.unit { return }
+        if mark is Some(m) && units.len == 1 && units[0] == m.unit { return }
         let data = self.text_data(units)
         self.wide_op_to(Op.Require, 0, data)
     }
@@ -2011,12 +2018,15 @@ impl Builder {
         needs Alloc
     {
         if self.facts()[root as usize].never || self.only_at_start(root, false) { return }
+        let mark = self.mark_behind(root)
+        var h = Heads {}
+        self.heads(root, mut h)
         if !self.tree.starts {
             self.near_end(root)
-            self.require(root)
-            return self.scan_with(root)
+            self.require(root, mark, h)
+            return self.scan_with(root, mark, mut h)
         }
-        self.require(root)
+        self.require(root, mark, h)
         let later = self.analyzed(true)
         let facts = replace(mut self.table, move later)
         if !self.facts()[root as usize].never {
@@ -2027,7 +2037,10 @@ impl Builder {
             self.wide_op(Op.Advance, 0, 0)
             self.place(next)
             self.near_end(root)
-            self.scan_with(root)
+            var h = Heads {}
+            self.heads(root, mut h)
+            let mark = self.mark_behind(root)
+            self.scan_with(root, mark, mut h)
         }
         self.table = move facts
     }
@@ -2065,18 +2078,16 @@ impl Builder {
         }
     }
     @cold
-    fn scan_with(mut self, root: u32)
+    fn scan_with(mut self, root: u32, mark: Mark?, mut h: Heads)
         needs Alloc
     {
         let f = self.facts()[root as usize]
-        if self.mark_behind(root) is Some(m) {
+        if mark is Some(m) {
             let set = self.set(m.set)
             self.op_to(Op.ScanMark, m.unit, set)
             self.word(both(f.least, m.least))
             return self.wide_op(Op.Next, 0, 0)
         }
-        var h = Heads {}
-        self.heads(root, mut h)
         if h.count == 0 {
             h.count = 1
             h.sets[0] = f.first.or(f.through)
@@ -2085,7 +2096,7 @@ impl Builder {
         var best = [NONE, NONE]
         for i in 0..h.count {
             if h.units[i] == NONE { continue }
-            let rare = |at: u32| at == NONE || frequency(h.sets[i]) < frequency(h.sets[at as usize])
+            let rare = |at: u32| at == NONE || rarity(h.units[i]) < rarity(h.units[at as usize])
             if rare(best[0]) {
                 best = [i as u32, best[0]]
             } else if rare(best[1]) {
@@ -2109,7 +2120,6 @@ impl Builder {
             self.wide_op_to(Op.ScanPair, points, pair)
         } else {
             let set = h.sets[0]
-            let common = frequency(set)
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
             let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT })
             if full {
@@ -2118,7 +2128,7 @@ impl Builder {
                 self.wide_op(Op.ScanUnit, points, set.first())
             } else if !self.wide &&
                 h.count > 1 &&
-                common > 60 &&
+                frequency(set) > 60 &&
                 frequency(h.sets[1]) < TOO_COMMON
             {
                 let third = if h.count > 2 { 2usize } else { 1 }

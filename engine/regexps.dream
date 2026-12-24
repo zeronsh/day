@@ -182,20 +182,23 @@ fn tree_read(mut vm: Vm, p: Gc<Pattern>, text: Chars, bounds: Bounds) -> Tree
         text.utf8_into(mut copied)
         source = copied
     }
-    var kept = [Kept {}; SETS]
+    var kept: Vec<Kept> = []
     let some = if p.flags & (UNICODE | UNICODE_SETS) != 0 { SETS } else { 0 }
     for i in 0..some {
-        let Some(c) = vm.regexps.sets[i].get() else { continue }
+        let Some(c) = vm.regexps.sets[i].get() else {
+            kept.push(Kept {})
+            continue
+        }
         let (name, edges) = (c.name as usize, c.edges as usize)
-        kept[i] = Kept {
+        kept.push(Kept {
             name: c.items<u8>(SET_BYTES + edges * 4, name)
             mode: c.mode
             kind: c.kind
             flags: c.flags
             edges: c.items<u32>(SET_BYTES, edges)
-        }
+        })
     }
-    let tree = parse(source, p.flags, bounds, kept[..some]) catch {
+    let tree = parse(source, p.flags, bounds, kept) catch {
         e => {
             if vm.stop_wanted() { fail stop_throw(mut vm) }
             let told = text_of_bytes(mut vm, e.message().bytes())?
