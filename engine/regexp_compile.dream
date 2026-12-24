@@ -1740,6 +1740,14 @@ impl Builder {
         self.wide_op(Op.Next, 0, 0)
     }
     @cold
+    fn fuse(mut self, body: usize) {
+        if body < HEADER + 3 || body >= self.code.len { return }
+        let (scan, run) = (self.code[body - 3], self.code[body])
+        let runs = run % 256 == Op.SpanSet as u64 && run >> 8 & LEADING as u64 != 0
+        if scan % 256 == Op.ScanSet as u64 && runs && scan >> 32 == run >> 32 {
+            self.code[body - 3] = scan - Op.ScanSet as u64 + Op.ScanRun as u64
+        }
+    }
     fn finish(move self, body: u32, direct: Direct, operand: u32) -> Vec<u64>?
         needs Alloc
     {
@@ -1762,6 +1770,7 @@ impl Builder {
             let shift = if f.field == A { 8u32 } else if f.field == LOW { 0 } else { 32 }
             self.code[f.word as usize] |= (target as u64) << shift
         }
+        self.fuse(body as usize)
         let header = Header {
             body
             regs: self.regs

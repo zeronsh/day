@@ -154,12 +154,13 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.ScanPair, op_scan_pair),
         (Op.ScanPairWide, op_scan<2>),
         (Op.ScanBoth, op_scan<1>),
-        (Op.ScanAll, op_scan<1>),
+        (Op.ScanAll, op_scan_all),
         (Op.ScanAllWide, op_scan<2>),
         (Op.ScanLine, op_scan<1>),
         (Op.ScanLineWide, op_scan<2>),
         (Op.Next, op_next<1>),
-        (Op.NextWide, op_next<2>)
+        (Op.NextWide, op_next<2>),
+        (Op.ScanRun, op_scan_run)
     ]
     for (op, run) in all {
         t[op as usize] = Handler { run }
@@ -734,31 +735,40 @@ fn op_push_near<const K: usize>(
             if least != 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
             go! { c, pc + 2, h, mut k, top, mut s }
         }
-        within(text, h.p)
-        if ahead<u8, 16>(text, h.p) is Some(v) {
-            let left = min(text.len - h.p, NEAR) as u32
+        var p = h.p
+        var v: Simd<u8, 16> = Simd.splat(0u8)
+        var stops = 0u32
+        loop
+            invariant h.p <= p && p < text.len
+            decreases text.len - p
+        {
+            v = lanes_at! { text, p }
             let hits = hits_of! { K, v, c, operand }
-            let stops = if K == UNIT { hits } else { hits ^ 0xffff }
-            let follow = high_half(c[pc + 1])
-            let ends = (c[follow + 4] / END_BIT % 2) as u32
-            let bound = stops | 1 << left
-            if stops != 0 || h.p + NEAR >= text.len {
-                let upto = bound ^ (bound -% 1)
-                let fitting = members_of(v, c, follow) & ((1 << left) - 1) | ends << left
-                let kept = (fitting & upto) >> least as u32 << least as u32
-                if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-                    k[s.base] =
-                        k[s.base] >> 32 << 32 | (h.p + bound.trailing_zeros() as usize) as u64
-                }
-                if kept == 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
-                let e = h.p + min(31 -% kept.leading_zeros(), 16) as usize
-                let there = Here { text, p: min(e, text.len) }
-                let low = h.p + least
-                if there.p == low { go! { c, pc + 2, there, mut k, top, mut s } }
-                k[top] = low as u64
-                k[top + 1] = frame(there.p, pc + 1)
-                go! { c, pc + 2, there, mut k, top + 2, mut s }
+            stops = if K == UNIT { hits } else { hits ^ 0xffff }
+            if stops != 0 || text.len - p <= NEAR { break }
+            p += NEAR
+            if p - h.p >= LONG_SPAN { become op_push<1>(i, c, pc, h, mut k, top, mut s) }
+        }
+        let left = min(text.len - p, NEAR) as u32
+        stops |= 1 << left
+        let upto = stops ^ (stops -% 1)
+        let past = if p == h.p { least as u32 } else { 0 }
+        let follow = high_half(c[pc + 1])
+        let ends = (c[follow + 4] / END_BIT % 2) as u32
+        let fitting = members_of(v, c, follow) & ((1 << left) - 1) | ends << left
+        let kept = (fitting & upto) >> past << past
+        if p - h.p < LONG_SPAN && (kept != 0 || p == h.p) {
+            if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+                k[s.base] = k[s.base] >> 32 << 32 | (p + stops.trailing_zeros() as usize) as u64
             }
+            if kept == 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
+            let e = p + min(31 -% kept.leading_zeros(), 16) as usize
+            let there = Here { text: h.text, p: min(e, h.text.len) }
+            let low = h.p + least
+            if there.p == low { go! { c, pc + 2, there, mut k, top, mut s } }
+            k[top] = low as u64
+            k[top + 1] = frame(there.p, pc + 1)
+            go! { c, pc + 2, there, mut k, top + 2, mut s }
         }
     }
     become op_push<1>(i, c, pc, h, mut k, top, mut s)
@@ -810,6 +820,57 @@ fn op_scan_near<const K: usize>(
         }
     }
     become op_scan<1>(i, c, pc, h, mut k, top, mut s)
+}
+
+fn op_scan_all(
+    i: u64,
+    c: [u64],
+    pc: usize,
+    h: Here,
+    mut k: [u64],
+    top: usize,
+    mut s: State
+) -> Found {
+    if top >= k.len || k.len == 0 { become full(i, c, pc, h, mut k, top, mut s) }
+    if h.text.len - h.p < low_half(c[pc]) { return MISS }
+    k[0] = h.p as u64
+    k[top] = frame(h.p, pc + 1)
+    go! { c, pc + 2, h, mut k, top + 1, mut s }
+}
+
+fn op_scan_run(
+    i: u64,
+    c: [u64],
+    pc: usize,
+    h: Here,
+    mut k: [u64],
+    top: usize,
+    mut s: State
+) -> Found {
+    let text = h.text
+    if top < k.len && k.len > 0 && h.p < text.len && s.base == top {
+        within(text, h.p)
+        if ahead<u8, 16>(text, h.p) is Some(v) {
+            let left = text.len - h.p
+            let members = members_of(v, c, high_half(i)) & (1 << min(left, NEAR) as u32) - 1
+            let start = members.trailing_zeros()
+            let n = (~(members >> start % 32)).trailing_zeros() as usize
+            let from = h.p + start as usize
+            let count = c[pc + 3]
+            if from <= text.len &&
+                text.len - from >= max(low_half(c[pc]), 1) &&
+                (start as usize + n < NEAR || left <= NEAR) &&
+                n >= low_half(count) &&
+                n <= high_half(count)
+            {
+                k[0] = from as u64
+                k[top] = frame(from + n, pc + 1)
+                go! { c, pc + 4, Here { text, p: min(from + n, text.len) }, mut k, top + 1, mut s }
+            }
+        }
+    }
+    let plain = i - Op.ScanRun as u64 + Op.ScanSet as u64
+    become op_scan_near<SET>(plain, c, pc, h, mut k, top, mut s)
 }
 
 fn op_scan_pair(
