@@ -1,0 +1,65 @@
+use boot.{boot, define_native}
+use calls.call
+use function.closure_new
+use frame.Regs
+use gc.collect
+use layout.Thrown
+use load.load_image
+use platform.write_out
+use value.{UNDEFINED, Value}
+use vm.{Vm, vm_new}
+
+fn print(mut vm: Vm, this: Value, args: Regs, argc: u32) -> Value
+    fails Thrown
+{
+    for v in args.values(argc as u64) {
+        let text = vm.to_text(v)?
+        if vm.chars(text)? is Narrow(bytes) { write_out(bytes) }
+        write_out(b" ")
+    }
+    write_out(b"\n")
+    UNDEFINED
+}
+
+fn gc(mut vm: Vm, this: Value, args: Regs, argc: u32) -> Value
+    fails Thrown
+{
+    collect(mut vm)
+    UNDEFINED
+}
+
+fn start(mut vm: Vm, bytes: [u8], stress: u32, slice: i64, epoch: u32)
+    needs Alloc
+    fails Thrown
+{
+    boot(mut vm)?
+    let Some(global) = vm.global.get() else { return }
+    define_native(mut vm, global, "print", 1, print)?
+    define_native(mut vm, global, "gc", 0, gc)?
+    vm.heap.stress = stress
+    vm.heap.slice_most = slice
+    if epoch != 0 { vm.proto_epoch = epoch }
+    let code = load_image(mut vm, bytes)?
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+fn main(args: [str])
+    needs Alloc, Fs, Out
+    fails IoError
+{
+    let path = args.at(1) else { return }
+    let file = Fs.open(path)?
+    defer Fs.close(move file)
+    let bytes = Fs.read_bytes(file)?
+    var numbers = [0i64; 3]
+    for i in 0..3 { if args.at(i + 2) is Some(text) { numbers[i] = text.to_i64() else { 0 } } }
+
+    var vm = vm_new() else { return }
+    if try start(mut vm, bytes, numbers[0] as u32, numbers[1], numbers[2] as u32) is Err(_) {
+        let e = vm.exception
+        write_out(b"uncaught ")
+        let _ = try print(mut vm, UNDEFINED, Regs.of([e]), 1)
+    }
+    Out.println("minor {vm.heap.stats.minor} major {vm.heap.stats.major} longest {vm.heap.stats.longest} ns, all {vm.heap.stats.nanos} ns, epoch {vm.proto_epoch}")
+}

@@ -1,3 +1,4 @@
+use cache.{caches_drop_dead, instances_drop_dead}
 use heap.Heap
 use layout.{Gc, Link, Registry, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
@@ -15,7 +16,10 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
 }
 
 pub fn roots_drop_dead(mut vm: Vm) {
-    if vm.heap.cycle.full { vm.shapes.drop_dead_roots(vm.heap) }
+    instances_drop_dead(mut vm)
+    if !vm.heap.cycle.full { return }
+    vm.shapes.drop_dead_roots(vm.heap)
+    caches_drop_dead(mut vm)
 }
 
 pub fn roots_trim(mut vm: Vm) { if vm.atoms.young.len == 0 { vm.atoms.young.empty() } }

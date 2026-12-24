@@ -5,11 +5,12 @@ use layout.{
 }
 use heap.Heap
 use layout.{
-    ARRAY, ASYNC_GENERATOR, Code, GC_BLACK, Gc, Generator, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape,
-    SHAPE_MANY_CHILDREN, Collection, WeakRef, FinalTable, FinalCell, Registry
+    ARRAY, ASYNC_GENERATOR, Code, GC_BLACK, Gc, Generator, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE,
+    Shape, SHAPE_MANY_CHILDREN, Collection, WeakRef, FinalTable, FinalCell, Registry
 }
-use mark.{TAG_RAW, LONG, mark_later, mark_range}
+use mark.{TAG_RAW, LONG, mark_ids, mark_later, mark_range}
 use sizes.GRANULE
+use unit.Kind
 use space.{put_word, word_at, half_at}
 
 pub const WORDS: u32 = 0
@@ -27,6 +28,7 @@ pub const WEAK_ENTRIES: u32 = 11
 pub const WEAK_TARGET: u32 = 12
 pub const REGISTRIES: u32 = 13
 pub const GENERATORS: u32 = 14
+pub const HIDDEN: u32 = 15
 
 const HOW: u32 = 0x100_0000
 const KINDS: usize = HOST as usize + 1
@@ -39,7 +41,7 @@ comptime fn plans() -> [u32; KINDS] {
     t[BOX as usize] = WORDS * HOW + 0b10
     t[CODE as usize] = CODES * HOW
     t[PROP_TABLE as usize] = KEYS * HOW
-    t[INTERNAL as usize] = RAW * HOW
+    t[INTERNAL as usize] = HIDDEN * HOW
     t[BYTES as usize] = WORDS * HOW
     t[SPARSE as usize] = RAW * HOW
     t[RETIRED_TABLE as usize] = WORDS * HOW + 0b10
@@ -80,6 +82,7 @@ pub fn plan_of(kind: u8) -> Plan {
     Plan { how: plan / HOW, words: plan % HOW }
 }
 
+const CLOSURE_AT: u64 = 32
 const GENERATOR_BYTES: u64 = 56
 const COLLECTION_MAPS: u8 = MAP
 const FINAL_CELLS_AT: u64 = 16
@@ -92,6 +95,10 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     let flags = (head / 0x100_0000_0000 % 256) as u8
     let plan = plan_of(kind)
     if plan.how == WORDS { return trace_words(mut h, cell, plan.words) }
+    if plan.how == HIDDEN {
+        if head >> 56 == Kind.ObjectTemplate as u64 { mark_ids(mut h, cell + 8, cell + 24) }
+        return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
+    }
     if plan.how == RAW { return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell)) }
     if plan.how == TEXTS {
         if flags & (STR_ROPE | STR_SLICE) != 0 { h.mark(word_at(cell + 16)) }
@@ -103,6 +110,7 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     if plan.how == CODES {
         if h.cycle.full && !h.codes.push(cell) { h.cycle.codes_lost = true }
         let code: Gc<Code> = Gc.at(cell)
+        mark_ids(mut h, cell + CLOSURE_AT, cell + CLOSURE_AT + 8)
         trace_raw(mut h, code.k.at, code.k.at + (code.n_k as u64 + code.n_inner as u64) * 8)
         return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
     }

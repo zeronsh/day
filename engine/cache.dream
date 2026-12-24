@@ -1,0 +1,133 @@
+use bytecode.{Op, SHAPES}
+use frame.Pc
+use heap.{Heap, SMALL}
+use layout.{CODE, Code, Gc, OBJECT}
+use property.MEGAS
+use instance.INSTANCES
+use sizes.{GRANULE, class_for}
+use value.EMPTY
+use vm.Vm
+
+pub const EPOCH_RENEWED: u32 = 0x8000_0000
+
+const ONE: u8 = 1
+const EITHER: u8 = 2
+const BOTH: u8 = 3
+const HELD: u8 = 4
+const LOOKUP: u8 = 5
+const HOW: u8 = 4
+
+comptime fn sites() -> [u8; 256] {
+    var t = [0u8; 256]
+    for (i, shape) in SHAPES.iter().enumerate() { t[i] = shape.words }
+    for op in [Op.GetPropInline, GetPropOOL, GetPropProto, GetPropPrim, GetPropGetter] {
+        t[op as usize] += ONE * HOW
+    }
+    for op in [Op.SetPropInline, SetPropOOL, SetPropSetter] { t[op as usize] += ONE * HOW }
+    t[Op.GetPropPoly as usize] += EITHER * HOW
+    t[Op.SetPropAdd as usize] += BOTH * HOW
+    for op in [Op.GetGlobalBox, SetGlobalBox] { t[op as usize] += HELD * HOW }
+    for op in [Op.GetPriv, SetPriv, InstanceOf] { t[op as usize] += LOOKUP * HOW }
+    t
+}
+
+const SITES: [u8; 256] = sites()
+const DEFINES: u8 = 0x80
+const OWN: u32 = 0xffff_ffff
+
+struct Judge {
+    renewed: bool
+}
+
+impl Judge {
+    @inline
+    fn drops(self, h: Heap, shape: u32) -> bool {
+        self.renewed || shape >= OBJECT as u32 && !h.is_live(h.base +% shape as u64 *% GRANULE)
+    }
+}
+
+pub fn caches_worn(vm: Vm) -> bool { vm.proto_epoch >= EPOCH_RENEWED }
+
+pub fn caches_drop_dead(mut vm: Vm) {
+    let judge = Judge { renewed: caches_worn(vm) }
+    if vm.cached {
+        for i in 0..MEGAS {
+            let e = vm.gets.cell(i)
+            if e.tag != 0 && judge.drops(vm.heap, (e.tag >> 32) as u32) { e.now().tag = 0 }
+        }
+        for i in 0..MEGAS {
+            let e = vm.sets.cell(i)
+            if e.tag == 0 { continue }
+            let next = if e.epoch == OWN { 0 } else { (e.at >> 32) as u32 }
+            if judge.drops(vm.heap, (e.tag >> 32) as u32) || judge.drops(vm.heap, next) {
+                e.now().tag = 0
+            }
+        }
+    }
+    for i in 0..vm.heap.codes.len {
+        if i < vm.heap.codes.len { sites_drop_dead(vm.heap, Gc.at(vm.heap.codes.get(i)), judge) }
+    }
+    if vm.heap.cycle.codes_lost { codes_visit(vm.heap, judge) }
+    if judge.renewed { vm.proto_epoch = 1 }
+}
+
+pub fn instances_drop_dead(mut vm: Vm) {
+    for i in 0..INSTANCES {
+        let e = vm.instances.cell(i)
+        if e.callee.bits == 0 { continue }
+        let judge = Judge { renewed: !vm.heap.is_live(e.callee.bits) }
+        if judge.drops(vm.heap, e.shape) || judge.drops(vm.heap, e.header as u32) {
+            e.now().callee = EMPTY
+        }
+    }
+}
+
+@cold
+fn codes_visit(h: Heap, judge: Judge) {
+    let class = class_for(size_of_code())
+    for b in 1..h.count {
+        if h.block(b).state != SMALL || h.block(b).class as usize != class { continue }
+        var at = h.next_marked(b, 0)
+        while at != 0 {
+            let code = Gc<Code>.at(at)
+            if code.cell.kind == CODE { sites_drop_dead(h, code, judge) }
+            at = h.next_marked(b, (at - h.block_at(b)) / GRANULE + 1)
+        }
+    }
+}
+
+fn size_of_code() -> usize { 104 }
+
+fn sites_drop_dead(h: Heap, code: Gc<Code>, judge: Judge) {
+    if code.start.at == 0 { return }
+    var at = 0u64
+    while at < code.n_ins as u64 {
+        let pc = code.start.on(at)
+        let i = pc.ins()
+        let site = SITES[i.op_byte() as usize]
+        at += 1 + (site % HOW) as u64
+        if site < HOW { continue }
+        let how = site / HOW
+        let word = pc.word(1)
+        let dead = match how {
+            HELD => !h.is_live(word)
+            EITHER => judge.drops(h, word as u32) || judge.drops(h, pc.word(2) as u32)
+            BOTH => judge.drops(h, word as u32) || judge.drops(h, (word >> 32) as u32)
+            _ => judge.drops(h, word as u32)
+        }
+        if !dead { continue }
+        if how == LOOKUP {
+            pc.put(1, 0)
+            pc.put(2, 0)
+        } else {
+            pc.put(0, i.bits & ~0xff | plain(i.op_byte(), i.x()) as u64)
+        }
+    }
+}
+
+fn plain(op: u8, x: u8) -> Op {
+    if op == Op.GetGlobalBox as u8 { return GetGlobal }
+    if op == Op.SetGlobalBox as u8 { return SetGlobal }
+    if op <= Op.GetPropGetter as u8 { return GetProp }
+    if x & DEFINES != 0 { DefField } else { SetProp }
+}

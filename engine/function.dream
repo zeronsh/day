@@ -57,7 +57,10 @@ fn closure_header(mut vm: Vm, code: Gc<Code>) -> u64
 pub fn closure_new(mut vm: Vm, code: Gc<Code>) -> Gc<Function>
     fails Thrown
 {
-    if code.closure == 0 { code.now().closure = closure_header(mut vm, code)? }
+    if code.closure == 0 {
+        code.now().closure = closure_header(mut vm, code)?
+        barrier_cell(mut vm, code.cell())
+    }
     let f: Gc<Function> = alloc(mut vm, 32 + code.n_upvals as usize * 8, FUNCTION)?.to()
     f.to<u64>().write(code.closure)
     f.now().object.bf = nothing()

@@ -1,7 +1,7 @@
 use calls.op_unwind
 use elements.nothing
 use frame.{Regs, Slot}
-use gc.{alloc, barrier_at}
+use gc.{alloc, barrier_at, barrier_cell}
 use interp.op_barrier
 use key.Key
 use layout.{ Gc, Link, OBJECT, Object, Template, Thrown}
@@ -111,6 +111,7 @@ fn object_from(mut vm: Vm, t: Gc<Template>, values: Regs) -> Value
     o.now().bf = nothing()
     t.now().shape = vm.shape_id(s)
     if n > 0 && cap as usize <= DIRECT { t.now().head = s.header }
+    barrier_cell(mut vm, t.cell())
     for j in 0..n { o.slot(j).set(values.pick(j as u64)) }
     if n < cap { o.slot(n).set(EMPTY) }
     o.value()
