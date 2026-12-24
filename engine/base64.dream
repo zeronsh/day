@@ -1,0 +1,329 @@
+@derive(Eq, Debug)
+pub enum Last { Loose, Strict, StopBeforePartial }
+
+@derive(Eq, Debug)
+pub enum TextError { BadText }
+
+const TO_THIRDS: [u8; 32] = [
+    2, 1, 0, 0x7f, 5, 4, 3, 0x7f, 8, 7, 6, 0x7f, 11, 10, 9, 0x7f, 2, 1, 0, 0x7f, 5, 4, 3, 0x7f, 8,
+    7, 6, 0x7f, 11, 10, 9, 0x7f
+]
+
+const FROM_THIRDS: [u8; 32] = [
+    2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0x7f, 0x7f, 0x7f, 0x7f, 2, 1, 0, 6, 5, 4, 10, 9, 8, 14,
+    13, 12, 0x7f, 0x7f, 0x7f, 0x7f
+]
+
+@inline
+fn letter(x: u32, url: bool) -> u8 {
+    let six = (x % 64) as u8
+    if six < 26 {
+        six + 65
+    } else if six < 52 {
+        six + 71
+    } else if six < 62 {
+        six - 4
+    } else if url {
+        if six == 62 { b'-' } else { b'_' }
+    } else {
+        if six == 62 { b'+' } else { b'/' }
+    }
+}
+
+const NO_VALUE: u32 = 64
+
+@inline
+fn value(c: u8, url: bool) -> u32
+    ensures result <= NO_VALUE
+{
+    if c >= b'a' && c <= b'z' {
+        c as u32 - 71
+    } else if c >= b'A' && c <= b'Z' {
+        c as u32 - 65
+    } else if c >= b'0' && c <= b'9' {
+        c as u32 + 4
+    } else if c == (if url { b'-' } else { b'+' }) {
+        62
+    } else if c == (if url { b'_' } else { b'/' }) {
+        63
+    } else {
+        NO_VALUE
+    }
+}
+
+law every_letter_comes_back {
+    any x: u32, url: bool
+    x < 64 implies value(letter(x, url), url) == x
+}
+
+law every_value_has_one_letter {
+    any c: u8, url: bool
+    value(c, url) < 64 implies letter(value(c, url), url) == c
+}
+
+@inline
+pub fn encoded_len(n: usize, pad: bool) -> usize
+    requires n <= 0x1000_0000_0000
+{
+    if pad { (n + 2) / 3 * 4 } else { (n * 4 + 2) / 3 }
+}
+
+@inline
+fn letters_of(x: Simd<u8, 32>, url: bool) -> Simd<u8, 32> {
+    let small: Simd<u8, 32> = x.lanes_lt(Simd.splat(26)).select(Simd.splat(65), Simd.splat(71))
+    let shift = x.lanes_gt(Simd.splat(51)).select(Simd.splat(252), small)
+    let shift = x.lanes_eq(Simd.splat(62)).select(Simd.splat(if url { 239 } else { 237 }), shift)
+    x + x.lanes_eq(Simd.splat(63)).select(Simd.splat(if url { 32 } else { 240 }), shift)
+}
+
+@inline
+fn sixes(thirds: Simd<u32, 8>) -> Simd<u8, 32> {
+    let first = thirds >> 18
+    let second = thirds >> 4 & Simd.splat(0x3f00)
+    let third = thirds << 10 & Simd.splat(0x3f_0000)
+    let fourth = thirds << 24 & Simd.splat(0x3f00_0000)
+    (first | second | third | fourth).view_as()
+}
+
+pub fn encode(from: [u8], mut to: [u8], url: bool, pad: bool) -> usize
+    requires from.len <= 0x1000_0000_0000 && to.len >= encoded_len(from.len, pad)
+    ensures result == encoded_len(from.len, pad)
+{
+    let places: Simd<u8, 32> = Simd.load(TO_THIRDS)
+    let threes = from.len / 3
+    var k = 0usize
+    while threes - k >= 10
+        invariant k <= threes
+        decreases threes - k
+    {
+        let (low, high): (Simd<u8, 16>, Simd<u8, 16>) = (
+            Simd.load(from[k * 3..]),
+            Simd.load(from[k * 3 + 12..])
+        )
+        let thirds = low.join<32>(high).lookup(places)
+        letters_of(sixes(thirds.view_as()), url).store(mut to[k * 4..])
+        k += 8
+    }
+    while k < threes
+        invariant k <= threes
+        decreases threes - k
+    {
+        let (i, o) = (k * 3, k * 4)
+        let x = from[i] as u32 * 0x10000 + from[i + 1] as u32 * 0x100 + from[i + 2] as u32
+        to[o] = letter(x / 0x40000, url)
+        to[o + 1] = letter(x / 0x1000, url)
+        to[o + 2] = letter(x / 64, url)
+        to[o + 3] = letter(x, url)
+        k += 1
+    }
+    let (i, o) = (threes * 3, threes * 4)
+    let left = from.len - i
+    if left == 0 { return o }
+    let end = o + (if pad { 4 } else { left + 1 })
+    assert end == encoded_len(from.len, pad)
+    let x = from[i] as u32 * 0x100 + (if left == 2 { from[i + 1] as u32 } else { 0 })
+    to[o] = letter(x / 0x400, url)
+    to[o + 1] = letter(x / 16, url)
+    if left == 2 { to[o + 2] = letter(x * 4, url) } else if pad { to[o + 2] = b'=' }
+    if pad { to[o + 3] = b'=' }
+    end
+}
+
+@noinline
+fn decode_blocks(from: [u8], mut to: [u8], url: bool) -> (usize, usize)
+    ensures result.0 <= from.len && result.0 % 4 == 0 && result.0 / 4 * 3 <= to.len
+{
+    let places: Simd<u8, 32> = Simd.load(FROM_THIRDS)
+    let (minus, under) = if url { (b'-', b'_') } else { (b'+', b'/') }
+    var k = 0usize
+    while from.len - k * 32 >= 32 && to.len - k * 24 >= 28
+        invariant k * 32 <= from.len && k * 24 <= to.len
+        decreases from.len - k * 32
+    {
+        let c: Simd<u8, 32> = Simd.load(from[k * 32..])
+        let upper = (c - Simd.splat(b'A')).lanes_lt(Simd.splat(26))
+        let lower = (c - Simd.splat(b'a')).lanes_lt(Simd.splat(26))
+        let digit = (c - Simd.splat(b'0')).lanes_lt(Simd.splat(10))
+        let (plus, slash) = (c.lanes_eq(Simd.splat(minus)), c.lanes_eq(Simd.splat(under)))
+        let known = upper | lower | digit | plus | slash
+        if !known.all() { return (k * 32, (~known).mask().trailing_zeros() as usize) }
+        let shift = upper & Simd.splat(191) | lower & Simd.splat(185) | digit & Simd.splat(4)
+        let marks = plus & Simd.splat(62) | slash & Simd.splat(63)
+        let x: Simd<u32, 8> = ((c + shift).and_not(plus | slash) | marks).view_as()
+        let first = x << 18 & Simd.splat(0xfc_0000)
+        let second = x << 4 & Simd.splat(0x3_f000)
+        let third = x >> 10 & Simd.splat(0xfc0)
+        let bytes = (first | second | third | x >> 24).view_as<u8, 32>().lookup(places)
+        bytes.low<16>().store(mut to[k * 24..])
+        bytes.high<16>().store(mut to[k * 24 + 12..])
+        k += 1
+    }
+    (k * 32, 0)
+}
+
+@inline
+fn after_space(from: [u8], at: usize) -> usize
+    requires at <= from.len
+    ensures result >= at && result <= from.len
+{
+    var i = at
+    while i < from.len
+        invariant i >= at && i <= from.len
+        decreases from.len - i
+    {
+        let c = from[i]
+        if c != b' ' && (c < 9 || c > 13 || c == 11) { break }
+        i += 1
+    }
+    i
+}
+
+pub fn decode(from: [u8], mut to: [u8], url: bool, last: Last) -> (usize, usize)
+    fails TextError
+    ensures result.0 <= from.len && result.1 <= to.len
+{
+    var (i, o, read, chunk, have, calm) = (0usize, 0usize, 0usize, 0u32, 0u32, 0usize)
+    if to.len == 0 { return (0, 0) }
+    loop
+        invariant i <= from.len && o < to.len && read <= i && have <= 3
+        invariant have >= 2 implies to.len - o >= have as usize - 1
+        decreases from.len - i
+    {
+        if have == 0 && i >= calm {
+            let (taken, clear) = decode_blocks(from[i..], mut to[o..], url)
+            i += taken
+            o += taken / 4 * 3
+            read = i
+            calm = i +| clear
+            if o == to.len { return (read, o) }
+        }
+        i = after_space(from, i)
+        if i == from.len {
+            if have == 0 { return (i, o) }
+            if last == StopBeforePartial { return (read, o) }
+            if last == Strict || have == 1 { fail BadText }
+            break
+        }
+        let c = from[i]
+        i += 1
+        if c == b'=' {
+            if have < 2 { fail BadText }
+            i = after_space(from, i)
+            if have == 2 {
+                if i == from.len {
+                    if last == StopBeforePartial { return (read, o) }
+                    fail BadText
+                }
+                if from[i] == b'=' { i = after_space(from, i + 1) }
+            }
+            if i < from.len { fail BadText }
+            if last == Strict && chunk % (if have == 2 { 16 } else { 4 }) != 0 { fail BadText }
+            break
+        }
+        let x = value(c, url)
+        if x == NO_VALUE { fail BadText }
+        let left = to.len - o
+        if left == 1 && have == 2 || left == 2 && have == 3 { return (read, o) }
+        chunk = chunk % 0x40000 * 64 + x
+        have += 1
+        if have == 4 {
+            to[o] = (chunk / 0x10000) as u8
+            to[o + 1] = (chunk / 0x100) as u8
+            to[o + 2] = chunk as u8
+            o += 3
+            chunk = 0
+            have = 0
+            read = i
+            if o == to.len { return (read, o) }
+        }
+    }
+    if have == 2 {
+        to[o] = (chunk / 16) as u8
+        return (from.len, o + 1)
+    }
+    to[o] = (chunk / 0x400) as u8
+    to[o + 1] = (chunk / 4) as u8
+    (from.len, o + 2)
+}
+
+@inline
+fn hex_letter(x: u8) -> u8
+    requires x < 16
+{
+    if x < 10 { x + 48 } else { x + 87 }
+}
+
+@inline
+pub fn hex_value(c: u8) -> u8
+    ensures result <= 16
+{
+    if c >= b'0' && c <= b'9' {
+        c - 48
+    } else if c >= b'a' && c <= b'f' {
+        c - 87
+    } else if c >= b'A' && c <= b'F' {
+        c - 55
+    } else {
+        16
+    }
+}
+
+law every_hex_letter_comes_back {
+    any x: u8
+    x < 16 implies hex_value(hex_letter(x)) == x
+}
+
+pub fn hex_encode(from: [u8], mut to: [u8])
+    requires from.len <= 0x1000_0000_0000 && to.len >= from.len * 2
+{
+    var i = 0usize
+    while from.len - i >= 16
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        let v: Simd<u8, 16> = Simd.load(from[i..])
+        let both: Simd<u16, 16> = v.to()
+        let x: Simd<u8, 32> = (both >> 4 | (both & Simd.splat(15)) << 8).view_as()
+        let late = x.lanes_gt(Simd.splat(9)) & Simd.splat(39)
+        (x + Simd.splat(48) + late).store(mut to[i * 2..])
+        i += 16
+    }
+    while i < from.len
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        to[i * 2] = hex_letter(from[i] / 16)
+        to[i * 2 + 1] = hex_letter(from[i] % 16)
+        i += 1
+    }
+}
+
+pub fn hex_decode(from: [u8], mut to: [u8]) -> usize
+    fails TextError
+    ensures result <= to.len && result <= from.len / 2
+{
+    let n = min(from.len / 2, to.len)
+    var i = 0usize
+    while n - i >= 16
+        invariant i <= n
+        decreases n - i
+    {
+        let c: Simd<u8, 32> = Simd.load(from[i * 2..])
+        let (digit, low) = (c - Simd.splat(48), (c | Simd.splat(32)) - Simd.splat(97))
+        let (is_digit, is_low) = (digit.lanes_lt(Simd.splat(10)), low.lanes_lt(Simd.splat(6)))
+        if !(is_digit | is_low).all() { break }
+        let x: Simd<u16, 16> = (is_digit & digit | is_low & (low + Simd.splat(10))).view_as()
+        (x << 4 | x >> 8).to<u8>().store(mut to[i..])
+        i += 16
+    }
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        let (high, low) = (hex_value(from[i * 2]), hex_value(from[i * 2 + 1]))
+        if high == 16 || low == 16 { fail BadText }
+        to[i] = high * 16 + low
+        i += 1
+    }
+    n
+}
