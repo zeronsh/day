@@ -142,7 +142,7 @@ pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
     let (o, len) = vm.receiver(this)?
     if len <= 1 { return o.value() }
     let whole = vm.is_plain(o) && len == o.count()
-    if whole && vm.is_growable(o) && by_kind(mut vm, o, len as usize, comparator)? {
+    if whole && vm.is_loose(o, len) && by_kind(mut vm, o, len as usize, comparator)? {
         return o.value()
     }
     let held = if whole { vm.array_of(o.values())? } else { vm.array_new(0)? }
@@ -159,7 +159,7 @@ pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     sort_values(mut vm, held, comparator)?
     let n = held.count()
-    if vm.is_growable(o) && n <= o.count() {
+    if vm.is_loose(o, n) {
         o.put_all(0, held.values())
         barrier_moved(mut vm, o.cell())
     } else {

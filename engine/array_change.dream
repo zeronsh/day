@@ -242,6 +242,10 @@ fn taken_out(mut vm: Vm, o: Gc<Object>, len: i64, at: i64) -> Value
 fn rearranged(mut vm: Vm, o: Gc<Object>, len: i64, cut: Cut, items: [Value])
     fails Thrown
 {
+    if vm.is_loose(o, len) && len == o.count() && o.kind() != ARRAY && cut.changed < EAGER {
+        splice_dense(mut vm, o, cut, items)?
+        return vm.length_put(o, cut.changed)?
+    }
     let (stop, to) = (cut.start +| cut.removed, cut.start +| items.len as i64)
     if stop != to { move_range(mut vm, o, stop, to, len -| stop, to > stop)? }
     if cut.changed < len { drop_all(mut vm, mut Holes {}, o, cut.changed, len, true)? }
@@ -350,7 +354,7 @@ pub fn array_reverse(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    if vm.is_growable(o) {
+    if vm.is_loose(o, len) {
         turn(mut o.words_at(0, len as usize))
         barrier_moved(mut vm, o.cell())
         return o.value()
@@ -401,7 +405,7 @@ pub fn array_fill(mut vm: Vm, this: Value, args: [Value]) -> Value
         let s = o.sparse()
         vm.elements_to_dense(o, s, (end - start) as usize)?
     }
-    if vm.is_growable(o) && end <= o.count() {
+    if vm.is_loose(o, end) {
         var xs = o.room_at<u64>(o.it().bf as u64, o.extent().len as usize)
         fill_part(mut xs, start as usize, end as usize, v.bits)
         barrier(mut vm, o.cell(), v)
@@ -420,7 +424,7 @@ pub fn array_copy_within(mut vm: Vm, this: Value, args: [Value]) -> Value
     let end = vm.relative(arg(args, 2), len, len)?
     let count = min(end - from, len - to)
     if count <= 0 { return o.value() }
-    if vm.is_growable(o) && len == o.count() {
+    if vm.is_loose(o, len) {
         o.move_within(from, count, to)
         barrier_moved(mut vm, o.cell())
         return o.value()
