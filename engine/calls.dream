@@ -83,6 +83,13 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     c.set(2, Value { bits: r.at })
     c.set(3, Value { bits: k.at })
     let (pc, r) = (Pc { at: entry & ~m }, f)
+    if THIS && pc.ins().op_byte() == Op.ThisSloppy as u8 {
+        let this = c.get(4)
+        if likely(this.bits & m == 0) && Gc<Cell>.at(this.bits).kind >= OBJECT {
+            let pc = pc.on(1)
+            go! {}
+        }
+    }
     go! {}
 }
 
