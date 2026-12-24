@@ -10,6 +10,7 @@ use raw.{here, place}
 use nested.{KNOWN_WORD, KNOWN_WRITTEN, known_at}
 use lexer.word_end
 use names.{ARGUMENTS, CALLEE, DEFAULT_EXPORT, EVAL, EVAL_VARS, NEW_TARGET, Name, THIS, Text}
+use parser.MOSTLY_CALLED
 use pool.{Index, Pool, Run}
 
 @derive(Eq, Debug)
@@ -306,6 +307,7 @@ pub struct Resolver {
     code_ran: bool = false
     pub module: bool = false
     pub defers: bool = false
+    mostly_called: bool
     pub again: bool = false
     pub known: [u32] = []
 }
@@ -341,6 +343,7 @@ impl Resolver {
         )
         let span = tree.span
         Resolver {
+            mostly_called: tree.names.source.len >= MOSTLY_CALLED
             tree: move tree
             words
             refs: [Ref {}; slots]
@@ -731,7 +734,7 @@ impl Resolver {
             create_loop: outer.on_loop
             create_region: outer.region
             create_header: self.header_env
-            apart: !self.defers || self.length_of(func) >= SURELY_CALLED
+            apart: !self.defers || self.mostly_called && self.length_of(func) >= SURELY_CALLED
         }
         self.fns.push(move made)
         self.fn_of[func.at as usize] = f
@@ -1225,10 +1228,12 @@ impl Resolver {
         if made.apart { return false }
         let func = self.func_of(f)
         let size = func.end - func.pos
-        if made.waiting as u64 * LAZY_NEST > size as u64 { return false }
-        if size < WORTH_WAITING || func.called || made.class != 0 || made.in_field_init {
-            return false
+        if self.mostly_called {
+            if size < WORTH_WAITING || made.waiting as u64 * LAZY_NEST > size as u64 {
+                return false
+            }
         }
+        if func.called || made.class != 0 || made.in_field_init { return false }
         if self.tree.scope(func.param_scope).has_direct_eval { return false }
         if self.tree.count(func.params) > MANY_PARAMETERS { return false }
         match func.kind {

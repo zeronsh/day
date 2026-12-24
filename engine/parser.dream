@@ -17,6 +17,7 @@ use parser_stmt
 @derive(Eq, Debug)
 pub enum Goal { Script, Module, Eval, FunctionBody }
 
+pub const MOSTLY_CALLED: usize = 0x2_0000
 const DENSE: usize = 4
 const DENSE_FROM: usize = 0x1_0000
 const DENSE_BYTES: usize = 256
@@ -1190,7 +1191,7 @@ impl Parser {
         self.expect(Ident)?
         self.params_end = params_end
         let func = self.function(Normal, pos, name, is_async, is_gen)?
-        self.tree.funcs[func.at as usize].called = true
+        self.tree.funcs[func.at as usize].called = self.text.len >= MOSTLY_CALLED
         if self.tok.kind != End { fail self.unexpected() }
         let x = self.node(pos, Function { func })
         let s = self.node(pos, Expr { x })
