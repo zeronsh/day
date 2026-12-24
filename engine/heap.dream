@@ -42,6 +42,7 @@ pub const NURSERY_CALM: i64 = 0x2_0000
 pub const MAJOR_MIN: i64 = 0xe_0000
 pub const MAJOR_CALM: i64 = 0x2_0000
 pub const BUSY_BYTES: i64 = 0x8_0000
+const WAY_LEAST: u32 = 32
 pub const LIMIT_USUAL: i64 = 0x1_0000_0000
 pub const LIMIT_LEAST: i64 = 0x80_0000
 pub const STEP_BYTES: i64 = 0x1_0000
@@ -359,12 +360,18 @@ impl Heap {
             return span.start
         }
         let start = self.count
+        self.make_way(n)
         if n >= self.most - start || !self.commit(start + n) || !self.tables_reach(start + n) {
             return 0
         }
         self.count = start + n
         for b in start..start + n { self.block(b).clean = true }
         start
+    }
+    fn make_way(mut self, n: u32) {
+        if n < WAY_LEAST { return }
+        let held = (self.count -| self.free_blocks()) as i64 + n as i64
+        self.release(max(self.limit / BLOCK as i64 - held, 0))
     }
     pub fn has_room(self, n: u32) -> bool {
         n < self.most - self.count || self.spans.items().iter().any(|span| span.count >= n)
@@ -417,6 +424,10 @@ impl Heap {
         self.young += size as i64
         self.block_at(start)
     }
+    pub fn large_bytes(self, at: u64) -> usize {
+        let block = self.block((self.offset(at) / BLOCK) as u32)
+        if block.state == LARGE { block.bytes as usize } else { 0 }
+    }
     pub fn extend_large(mut self, at: u64, size: usize) -> bool {
         let start = (self.offset(at) / BLOCK) as u32
         let old = self.block(start).bytes as usize
@@ -450,6 +461,7 @@ impl Heap {
     }
     fn take_blocks_at(mut self, at: u32, n: u32) -> bool {
         if at == self.count {
+            self.make_way(n)
             if n >= self.most - at || !self.commit(at + n) || !self.tables_reach(at + n) {
                 return false
             }

@@ -13,6 +13,7 @@ use load.{Known, Scope, Wait, body_made, body_stored, load_made}
 use parser.{Form, Options}
 use resolve.World
 use shape.{ACCESSOR, WRITABLE}
+use roots.ran_out
 use std.alloc.Arena
 use step.{callee_of, go, jump, op, sync}
 use string.text_of_bytes
@@ -20,7 +21,7 @@ use throw.syntax_error
 use trace_lines.{line_of, source_new}
 use bytecode.Op
 use calls.op_call_slow
-use gc.barrier_cell
+use gc.{barrier_cell, claim}
 use quick.EVAL
 use native.arg
 use layout.{NATIVE_FUNCTION, NativeFunction, Object}
@@ -40,6 +41,7 @@ pub const HOSTS: [FuncKind; 12] = [
 ]
 
 const STACK_MOST: usize = 4 << 20
+const WORK_PER_BYTE: i64 = 24
 const STACK_KEPT: usize = 64 << 10
 const TOO_DEEP: [u8] = b"Maximum nesting depth exceeded"
 
@@ -113,9 +115,16 @@ fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from so
     compile_text(source.told(), options)?
 }
 
+fn work_claim(mut vm: Vm, bytes: u64)
+    fails Thrown
+{
+    if !claim(mut vm, bytes as i64 * WORK_PER_BYTE) { fail ran_out(mut vm) }
+}
+
 pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
+    work_claim(mut vm, source.bytes)?
     provide Alloc = Arena.sparse()
     let stack = room(vm)
     let made = made_of(mut vm, source, Options { ..options, stack }) catch {
@@ -161,6 +170,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         let (kind, flags, upvalue) = (x.kind, x.flags, x.upvalue)
         free.push(Free { name: words.put(mut vm, x.name)?, value, kind, flags, upvalue })
     }
+    work_claim(mut vm, (c.to -| c.from) as u64)?
     let name: Vec<u8> = if c.name.string() is Some(text) { bytes_of(mut vm, text)? } else { [] }
     let flags = c.flags
     let inside = Inside {
@@ -253,6 +263,7 @@ fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> 
     let source = source_new(mut vm, b"eval", bytes, [])?
     source.now().module = from.module
     source.now().referrer = path_of(from)
+    work_claim(mut vm, source.bytes)?
     var words = Words {}
     let scope = scope_of(mut vm, s, mut words)?
     let text_of = |k: Constant| if words.all.at(k.index() as usize) is Some(w) {

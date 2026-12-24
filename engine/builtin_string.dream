@@ -11,6 +11,8 @@ use native.{Member, arg, method, same, tag}
 use number_read.{Unit, trim_start}
 use quick
 use shape.HIDDEN
+use gc.claim
+use roots.ran_out
 use std.alloc.Arena
 use std.cpu.likely
 use string.{
@@ -422,6 +424,7 @@ fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32 {
     vm.forms.compare(a, b)
 }
 
+const NORMAL_WORK: i64 = 16
 const NAMES: [str; 4] = ["NFC", "NFD", "NFKC", "NFKD"]
 const FORMS: [Form; 4] = [Nfc, Nfd, Nfkc, Nfkd]
 
@@ -447,6 +450,7 @@ fn normalized(mut vm: Vm, s: Gc<Text>, form: Form) -> Gc<Text>
 {
     let text = vm.chars(s)?
     if surely_normal(text, form) == text.len() { return s }
+    if !claim(mut vm, text.len() as i64 * NORMAL_WORK) { fail ran_out(mut vm) }
     provide Alloc = Arena.sparse()
     let Some(units) = vm.forms.normalize(text, form) else { return s }
     text_of(mut vm, Wide(units))?

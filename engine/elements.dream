@@ -225,7 +225,8 @@ impl Vm {
     pub fn array_of(mut self, values: [Value]) -> Gc<Object>
         fails Thrown
     {
-        let a = self.array_new(0, values.len as u32)?
+        let a = self.array_new(0, min(values.len, DENSE_MOST) as u32)?
+        self.elements_reserve(a, values.len, true)?
         a.room_at<Value>(a.it().bf as u64, values.len).copy_from(values)
         if values.len > 0 { a.extent().now().len = values.len as u32 }
         a

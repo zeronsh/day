@@ -570,10 +570,11 @@ fn large_of(mut vm: Vm, size: usize, zeroed: bool) -> u64
 
 pub fn admits(mut vm: Vm, bytes: i64) -> bool {
     if vm.heap.disabled != 0 { return true }
-    if vm.heap.total() + vm.heap.young + bytes <= vm.heap.limit { return true }
-    if bytes > vm.heap.limit { return false }
+    let most = max(vm.heap.limit, vm.heap.limit_at)
+    if vm.heap.total() + vm.heap.young + bytes <= most { return true }
+    if bytes > most { return false }
     collect(mut vm)
-    vm.heap.total() + bytes <= vm.heap.limit
+    vm.heap.total() + bytes <= most
 }
 
 pub fn claim(mut vm: Vm, bytes: i64) -> bool { bytes < STEP_BYTES || admits(mut vm, bytes) }
@@ -790,12 +791,11 @@ fn class_units_of(bytes: usize) -> usize
 
 pub fn alloc_usable(size: usize) -> usize { buffer_room(size) }
 
-pub fn extend(mut vm: Vm, cell: Gc<Cell>, size: usize) -> bool {
-    vm.heap.extend_large(cell.bits, size)
-}
-
 pub fn buffer_grow(mut vm: Vm, cell: Gc<Cell>, bytes: usize) -> bool {
-    vm.heap.extend_large(cell.bits, bytes)
+    let old = vm.heap.large_bytes(cell.bits)
+    if old == 0 || bytes < old { return false }
+    let more = (bytes - old) as i64
+    poll(mut vm, more) && admits(mut vm, more) && vm.heap.extend_large(cell.bits, bytes)
 }
 
 pub fn buffer_free(mut vm: Vm, cell: Gc<Cell>) { vm.heap.free_large(cell.bits) }
