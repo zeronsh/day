@@ -15,7 +15,7 @@ use compile_stmt
 use raw.here
 use compile_module.Scan
 use names.{FIRST_OWN, LEXED_WORDS, Name, Text}
-use peephole.{fuse_pairs, peephole}
+use peephole.{Arrivals, fuse_pairs, peephole}
 use pool.{Index, Pool, Run}
 use resolve.{BindingId, EnvId, FnId, NO_REG, Ref, Resolver}
 use unit.{
@@ -166,6 +166,7 @@ pub struct Refusal {
 }
 
 pub struct Compiler {
+    arrivals: Arrivals = Arrivals {}
     pub r: Resolver
     pub unit: Unit = Unit {}
     pub g: Gen = Gen {}
@@ -285,14 +286,14 @@ impl Compiler {
         self.g.next = next
         at
     }
-    @inline
+    @noinline
     pub fn temp(mut self) -> u32 { self.regs(1) }
     pub fn reserve(mut self, n: u32) { self.g.high = max(self.g.high, self.g.next + n) }
     @inline
     pub fn is_temp(self, r: u32) -> bool {
         r != NO_REG && (r >= self.g.local_top || r == self.g.fresh)
     }
-    @inline
+    @noinline
     pub fn scratch(mut self, dst: u32) -> u32 { if self.is_temp(dst) { dst } else { self.temp() } }
 
     @noinline
@@ -389,14 +390,14 @@ impl Compiler {
         self.r.tree.names.intern(bytes)
     }
 
-    @inline
+    @noinline
     pub fn new_label(mut self) -> u32
         needs Alloc
     {
         self.g.labels.push(NONE)
         self.g.labels.len as u32 - 1
     }
-    @inline
+    @noinline
     pub fn bind(mut self, l: u32) {
         let at = self.g.code.len as u32
         self.g.labels[l as usize] = at
@@ -717,7 +718,7 @@ impl Compiler {
         }
     }
 
-    @inline
+    @noinline
     pub fn mov(mut self, dst: u32, src: u32)
         needs Alloc
     {
@@ -757,7 +758,7 @@ impl Compiler {
         self.emit_bc(ThrowErr, kind, k)
     }
 
-    @inline
+    @noinline
     pub fn cached_reg(self, b: BindingId) -> u32 { self.g.cached.find(b.at as u64) else { NO_REG } }
     pub fn cache_reg(mut self, b: BindingId, reg: u32)
         needs Alloc
@@ -858,7 +859,7 @@ impl Compiler {
             if self.refused is Some(_) { break }
             self.thread_jumps()
             if !self.resolve_jumps() { continue }
-            peephole(mut self.g.code, self.g.k)
+            peephole(mut self.g.code, self.g.k, mut self.arrivals)
             fuse_pairs(mut self.g.code)
             self.finish(name)
             break
@@ -954,7 +955,7 @@ impl Compiler {
         self.g.inner.len as u32 - 1
     }
 
-    @inline
+    @noinline
     pub fn in_module_slot(self, b: BindingId) -> bool { self.r.module && self.keeps_slot(b) }
     fn keeps_slot(self, b: BindingId) -> bool {
         let at = self.r.at(b)
@@ -1071,7 +1072,7 @@ impl Compiler {
         Some(k)
     }
 
-    @inline
+    @noinline
     pub fn upval_of(mut self, b: BindingId) -> u32
         needs Alloc
     {

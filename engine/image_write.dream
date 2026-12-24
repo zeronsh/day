@@ -26,7 +26,7 @@ struct Writer {
     heads: Vec<u32>
 }
 
-@inline
+@noinline
 pub fn put_long(mut out: Vec<u8>, x: u64)
     needs Alloc
 {
@@ -94,7 +94,7 @@ impl Writer {
         }
         self.named[text as usize]
     }
-    @inline
+    @noinline
     fn put(mut self, x: u32)
         needs Alloc
     {
@@ -339,7 +339,9 @@ pub fn write(unit: Unit, names: Names, name: [u8], keep: Keep = Source) -> Vec<u
     needs Alloc
 {
     let from = Compiled { unit, names, keep }
+    let most = unit.code.len * 10 + unit.constants.len * 12 + unit.functions.len * 40 + names.source.len
     var w = Writer {
+        image: Vec.with_capacity(HEADER + most * 2)
         named: [0; names.count()]
         fresh: [0; unit.texts.len]
         heads: [0; unit.functions.len]

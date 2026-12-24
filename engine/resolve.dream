@@ -344,7 +344,7 @@ impl Resolver {
     pub fn fn_at(self, f: FnId) -> view Fn { self.fns[f.at as usize] }
     @inline
     pub fn func_of(self, f: FnId) -> view Func { self.tree.func(self.fn_at(f).func) }
-    @inline
+    @noinline
     pub fn kind_of(self, f: FnId) -> FuncKind { self.func_of(f).kind }
     @inline
     pub fn home(self, b: BindingId) -> FnId { self.env_at(self.at(b).env).fn_id }
@@ -366,7 +366,7 @@ impl Resolver {
         self.dynamics.push(Dynamic { binding, scopes })
         Ref { bits: (self.dynamics.len as u32 - 1) << 2 | 2 | tdz as u32 }
     }
-    @inline
+    @noinline
     pub fn ref_of(self, x: Id) -> Ref {
         if self.tree.what(x) is Ident { slot, .. } { self.refs[slot as usize] } else { Ref {} }
     }
@@ -693,12 +693,13 @@ impl Resolver {
         }
     }
 
-    @inline
+    @noinline
     fn ids_in(self, e: EnvId) -> Bindings {
         let env = self.env_at(e)
         Bindings { at: env.first, end: env.first + env.count }
     }
 
+    @noinline
     fn drop_shadowed_functions(mut self, e: EnvId)
         needs World
     {
@@ -1392,7 +1393,7 @@ impl Resolver {
         }
     }
 
-    @inline
+    @noinline
     pub fn declares(self, scope: ScopeId) -> bool {
         scope.is_some() && self.tree.scope(scope).count != 0
     }
@@ -1594,7 +1595,7 @@ impl Resolver {
                     let saved = self.env
                     if self.declares(t.scope) { self.enter(t.scope) }
                     self.declare_pattern(t.param)
-                    self.walk_stmt(t.handler)
+                    self.walk_nested(t.handler)
                     self.env = saved
                     self.region_pop(old)
                 }
@@ -1620,10 +1621,10 @@ impl Resolver {
                 if decl.is_none() { return }
                 match self.tree.what(decl) {
                     ClassDecl { class } => {
-                        self.walk_stmt(decl)
+                        self.walk_nested(decl)
                         if self.tree.class(class).name.is_none() { self.module_default() }
                     }
-                    FuncDecl { .. } | Var { .. } => self.walk_stmt(decl)
+                    FuncDecl { .. } | Var { .. } => self.walk_nested(decl)
                     _ => if is_default {
                         self.walk_expr(decl)
                         self.module_default()
@@ -1632,6 +1633,13 @@ impl Resolver {
             }
             _ => {}
         }
+    }
+
+    @noinline
+    fn walk_nested(mut self, stmt: Id)
+        needs Alloc
+    {
+        self.walk_stmt(stmt)
     }
 
     fn walk_declarator(mut self, kind: VarKind, target: Id, init: Id, at_script: bool)

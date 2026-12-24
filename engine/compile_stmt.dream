@@ -437,16 +437,21 @@ impl Compiler {
         self.g.local_top = s.top
     }
 
+    @noinline
+    fn are_cheap(self, a: Id, b: Id) -> bool {
+        self.is_cheap_test(a) && (b.is_none() || self.is_cheap_test(b))
+    }
     pub fn is_cheap_test(self, x: Id) -> bool {
-        match self.what(x) {
+        let what = self.what(x)
+        if what is Paren { x } { return self.is_cheap_test(x) }
+        match what {
             Num { .. } | Str { .. } | Undefined | Null | True | False | This { .. } => true
             Ident { slot, .. } => !self.r.refs[slot as usize].dynamic()
-            Paren { x } => self.is_cheap_test(x)
-            Member { obj, .. } => self.is_cheap_test(obj)
-            Index { obj, index, .. } => self.is_cheap_test(obj) && self.is_cheap_test(index)
-            Update { x, .. } => self.is_cheap_test(x)
-            Unary { op, x } => op == Not && self.is_cheap_test(x)
-            Binary { l, r, .. } => self.is_cheap_test(l) && self.is_cheap_test(r)
+            Member { obj, .. } => self.are_cheap(obj, Id {})
+            Index { obj, index, .. } => self.are_cheap(obj, index)
+            Update { x, .. } => self.are_cheap(x, Id {})
+            Unary { op, x } => op == Not && self.are_cheap(x, Id {})
+            Binary { l, r, .. } => self.are_cheap(l, r)
             _ => false
         }
     }
@@ -954,6 +959,7 @@ impl Compiler {
         Some((low, (high as i64 - low as i64 + 1) as u32))
     }
 
+    @noinline
     fn text_buckets(self, cases: List) -> usize {
         var count = 0usize
         for i in 0..self.r.tree.count(cases) {

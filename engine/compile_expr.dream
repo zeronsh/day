@@ -111,15 +111,15 @@ impl Compiler {
     pub fn const_value(mut self, x: Id) -> Constant?
         needs Alloc
     {
-        match self.what(x) {
+        let what = self.what(x)
+        if what is Paren { x } { return self.const_value(x) }
+        match what {
             Ident { .. } => {
                 if self.is_undefined(x) { return Some(UNDEFINED) }
-                let literal = self.r.known_literal(x)
-                if literal.is_none() { None } else { self.const_value(literal) }
+                self.literal_value(self.r.known_literal(x))
             }
             Num { .. } => Some(Constant.number(self.r.tree.number(x)))
             Str { text } => Some(self.text_value(text))
-            Paren { x } => self.const_value(x)
             Undefined => Some(UNDEFINED)
             Null => Some(NULL)
             True => Some(TRUE)
@@ -136,6 +136,13 @@ impl Compiler {
             Binary { .. } => Some(Constant.number(self.r.const_number(x)?))
             _ => None
         }
+    }
+
+    @noinline
+    fn literal_value(mut self, x: Id) -> Constant?
+        needs Alloc
+    {
+        if x.is_none() { None } else { self.const_value(x) }
     }
 
     pub fn const_imm(self, x: Id) -> i32? { small(self.r.const_number(x)?) }
@@ -1515,13 +1522,14 @@ impl Compiler {
     }
 
     fn writes_late(self, x: Id) -> bool {
-        match self.what(x) {
+        let what = self.what(x)
+        if what is Paren { x } { return self.writes_late(x) }
+        match what {
             Num { .. } | Str { .. } | Undefined | Null | True | False | This { .. } => true
             Ident { .. } | Member { .. } | Index { .. } | Private { .. } | Call { .. } => true
             New { .. } | Function { .. } | Update { .. } | Binary { .. } | Await { .. } => true
             BigInt { .. } | Regex { .. } | PrivateIn { .. } => true
             Unary { op, .. } => op != Delete
-            Paren { x } => self.writes_late(x)
             Cond { arms, .. } => {
                 let (then, otherwise) = self.r.tree.pair(arms)
                 self.writes_late(then) && self.writes_late(otherwise)
@@ -1549,11 +1557,12 @@ impl Compiler {
 
     @noinline
     fn is_inert(self, x: Id) -> bool {
-        match self.what(x) {
+        let what = self.what(x)
+        if what is Paren { x } { return self.is_inert(x) }
+        match what {
             Num { .. } | Str { .. } | BigInt { .. } | Regex { .. } | Undefined | Null | True |
                 False => true
             This { .. } | Ident { .. } | Function { .. } => true
-            Paren { x } => self.is_inert(x)
             _ => false
         }
     }
@@ -1676,17 +1685,22 @@ impl Compiler {
         if dst != NO_REG { self.mov(dst, v) }
     }
 
+    @noinline
+    fn literal_truth(self, x: Id) -> Truth {
+        if x.is_none() { Unknown } else { self.const_truth(x) }
+    }
     pub fn const_truth(self, x: Id) -> Truth {
-        let number = match self.what(x) {
+        let what = self.what(x)
+        if what is Paren { x } { return self.const_truth(x) }
+        let number = match what {
             Undefined | Null | False => return Falsy
             True => return Truthy
             Str { text } => return if text.len == 0 { Falsy } else { Truthy }
             Ident { .. } => {
                 if self.is_undefined(x) { return Falsy }
                 let literal = self.r.known_literal(x)
-                return if literal.is_some() { self.const_truth(literal) } else { Unknown }
+                return self.literal_truth(literal)
             }
-            Paren { x } => return self.const_truth(x)
             Unary { op, x: at } => {
                 if op == Not {
                     return match self.const_truth(at) {
@@ -1708,10 +1722,11 @@ impl Compiler {
     }
 
     pub fn is_const_expr(self, x: Id) -> bool {
-        match self.what(x) {
+        let what = self.what(x)
+        if what is Paren { x } { return self.is_const_expr(x) }
+        match what {
             Num { .. } | Str { .. } | Undefined | Null | True | False => true
             Ident { .. } => self.is_undefined(x) || self.r.known_literal(x).is_some()
-            Paren { x } => self.is_const_expr(x)
             Unary { .. } => self.is_undefined(x) || self.r.const_number(x) is Some(_)
             Binary { .. } => self.r.const_number(x) is Some(_)
             _ => false
@@ -2148,6 +2163,7 @@ pub fn accessor(kind: PropKind) -> u32 {
     }
 }
 
+@noinline
 fn skips(op: LogicalOp) -> Op {
     match op {
         And => JFalse

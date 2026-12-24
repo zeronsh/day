@@ -39,7 +39,7 @@ const WORD_TOKS: [Tok; 61] = [
     Package, Private, Protected, Public, Ident, Ident, Ident
 ]
 
-@inline
+@noinline
 pub fn tok_of(word: u32) -> Tok { if word < 61 { WORD_TOKS[word as usize] } else { Ident } }
 
 pub struct Token {
@@ -145,7 +145,7 @@ fn first_lane(kept: Simd<u8, 16>) -> usize
     min(bits.trailing_zeros() as usize / 4, 16)
 }
 
-@inline
+@noinline
 fn name_length(wide: Simd<u8, 16>) -> usize
     ensures result <= 16
 {
@@ -194,7 +194,7 @@ fn goes_on(c: u8) -> bool { has(c, PART) || c == b'\\' || c >= 0x80 }
 @inline
 fn hex_value(c: u8) -> u32 { (c & 15) as u32 + if c > b'9' { 9 } else { 0 } }
 
-@inline
+@noinline
 fn is_line_mark(text: [u8], i: usize) -> bool {
     at(text, i) == 0xe2 && at(text, i + 1) == 0x80 && at(text, i + 2) | 1 == 0xa9
 }
@@ -416,47 +416,39 @@ impl Parser {
         while i < n
             invariant from <= i && i <= n
         {
-            match text[i] {
-                b' ' | b'\t' | 0x0b | 0x0c | b'\n' | b'\r' => {
-                    nl = nl || text[i] == b'\n' || text[i] == b'\r'
-                    i = skip_spaces(text, i + 1)
-                }
-                b'/' => {
-                    if n - i < 2 { break }
-                    if text[i + 1] == b'/' {
-                        i = skip_line(text, i + 2)
-                    } else if text[i + 1] == b'*' {
-                        let Some(c) = skip_comment(text, i + 2) else {
-                            self.tok.pos = i as u32
-                            fail self.fault(i as u32, "Unterminated comment")
-                        }
-                        nl = nl || c.nl
-                        i = c.end
-                    } else {
-                        break
+            let c = text[i]
+            if c == b' ' || c -% 9 < 5 {
+                nl = nl || c == b'\n' || c == b'\r'
+                i = skip_spaces(text, i + 1)
+            } else if c >= 0x80 {
+                let (r, len) = utf8_decode(text, i)
+                if !is_space(r) { break }
+                nl = nl || r | 1 == 0x2029
+                i += len
+            } else if c == b'/' {
+                if n - i < 2 { break }
+                if text[i + 1] == b'/' {
+                    i = skip_line(text, i + 2)
+                } else if text[i + 1] == b'*' {
+                    let Some(c) = skip_comment(text, i + 2) else {
+                        self.tok.pos = i as u32
+                        fail self.fault(i as u32, "Unterminated comment")
                     }
+                    nl = nl || c.nl
+                    i = c.end
+                } else {
+                    break
                 }
-                b'<' => {
-                    if self.module || n - i < 4 || !text[i..].starts_with(b"<!--") { break }
-                    i = skip_line(text, i + 4)
-                }
-                b'-' => {
-                    if self.module ||
-                        !(nl || line_start) ||
-                        n - i < 3 ||
-                        !text[i..].starts_with(b"-->")
-                    {
-                        break
-                    }
-                    i = skip_line(text, i + 3)
-                }
-                c => {
-                    if c < 0x80 { break }
-                    let (r, len) = utf8_decode(text, i)
-                    if !is_space(r) { break }
-                    nl = nl || r | 1 == 0x2029
-                    i += len
-                }
+            } else if !self.module && c == b'<' && text[i..].starts_with(b"<!--") {
+                i = skip_line(text, i + 4)
+            } else if !self.module &&
+                c == b'-' &&
+                (nl || line_start) &&
+                text[i..].starts_with(b"-->")
+            {
+                i = skip_line(text, i + 3)
+            } else {
+                break
             }
         }
         self.tok.nl = nl
@@ -518,6 +510,7 @@ impl Parser {
     }
 
     @cold
+    @noinline
     fn bad_token(mut self, i: usize) -> Bad
         ensures self.text.len == old(self).text.len
     {

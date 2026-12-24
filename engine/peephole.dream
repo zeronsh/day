@@ -21,7 +21,7 @@ impl Held {
             float: self.float
         }
     }
-    @inline
+    @noinline
     fn only(reg: u32, float: bool) -> Held { Held { left: reg, float } }
 }
 
@@ -84,8 +84,13 @@ pub fn shift_in(factor: Constant) -> u64
     if bits << 12 == 0 && exponent < 1023 && exponent > 1023 - 31 { 1023 - exponent } else { 0 }
 }
 
+pub struct Arrivals {
+    from: Index = Index {}
+    states: Vec<Held> = []
+}
+
 @noinline
-pub fn peephole(mut code: [Ins], k: [Constant])
+pub fn peephole(mut code: [Ins], k: [Constant], mut arrivals: Arrivals)
     needs Alloc
 {
     var (floats, loops) = (false, false)
@@ -93,32 +98,26 @@ pub fn peephole(mut code: [Ins], k: [Constant])
     while at < code.len {
         let i = code[at]
         let op = op_at(code, at)
-        match op {
-            ScaleK => {
-                floats = true
-                code[at] = Ins { bits: i.bits & ~0xff00 | shift_in(k[i.c() as usize]) << 8 }
-            }
-            Mul | Div | KSub | KDiv => floats = true
-            AddK | SubK | MulK | DivK => floats = floats || k[i.c() as usize].is_number()
-            _ => {}
+        if op == ScaleK {
+            floats = true
+            code[at] = Ins { bits: i.bits & ~0xff00 | shift_in(k[i.c() as usize]) << 8 }
+        } else if op == Mul || op == Div || op == KSub || op == KDiv {
+            floats = true
+        } else if op == AddK || op == SubK || op == MulK || op == DivK {
+            floats = floats || k[i.c() as usize].is_number()
         }
         if jump_offset(op, i) < 0 { loops = true }
         at += 1 + SHAPES[op as usize].words as usize
     }
+
     if !floats { return }
-    var arrivals = Index {}
-    var states: Vec<Held> = []
-    if loops { hold_results(mut code, k, mut arrivals, mut states, false) }
-    hold_results(mut code, k, mut arrivals, mut states, true)
+    arrivals.from.clear()
+    arrivals.states.clear()
+    if loops { hold_results(mut code, k, mut arrivals, false) }
+    hold_results(mut code, k, mut arrivals, true)
 }
 
-fn hold_results(
-    mut code: [Ins],
-    k: [Constant],
-    mut arrivals: Index,
-    mut states: Vec<Held>,
-    rewrite: bool
-)
+fn hold_results(mut code: [Ins], k: [Constant], mut arrivals: Arrivals, rewrite: bool)
     needs Alloc
     ensures forall j in 0..code.len: code[j].bits / 0x100 == old(code)[j].bits / 0x100
 {
@@ -127,7 +126,7 @@ fn hold_results(
     while at < code.len
         invariant forall j in 0..code.len: code[j].bits / 0x100 == old(code)[j].bits / 0x100
     {
-        if arrivals.find(at as u64) is Some(from) { held = states[from as usize] }
+        if arrivals.from.find(at as u64) is Some(from) { held = arrivals.states[from as usize] }
         let i = code[at]
         let op = op_at(code, at)
         let next = at + 1 + SHAPES[op as usize].words as usize
@@ -176,8 +175,8 @@ fn hold_results(
         }
         let offset = jump_offset(op, i)
         if offset < 0 || offset != 0 && op == Jmp {
-            arrivals.put((next as i64 + offset as i64) as u64, states.len as u32)
-            states.push(held)
+            arrivals.from.put((next as i64 + offset as i64) as u64, arrivals.states.len as u32)
+            arrivals.states.push(held)
         }
         at = next
     }
@@ -231,6 +230,7 @@ ghost fn is_pair(code: [Ins], at: usize, op: Op, fused: u8) -> bool {
                 fused == Op.IncLengthJLt as u8 && asks_length(code, at))
 }
 
+@noinline
 pub fn fused_op(code: [Ins], at: usize, op: Op) -> Op
     ensures result as u8 == op as u8 || is_pair(code, at, op, result as u8)
 {
@@ -303,6 +303,7 @@ pub fn mark_in(i: Ins) -> u64
     i.bits / 0x100 % 4
 }
 
+@noinline
 pub fn mark_of(i: Ins, op: Op, given: u32, turn: u32) -> u64
     ensures result < 4
     ensures trusts_either(op) && result == FROM_LEFT implies i.b() as u32 == given
@@ -354,10 +355,7 @@ pub fn fuse_pairs(mut code: [Ins])
         invariant forall j in at..code.len: code[j].bits == old(code)[j].bits
     {
         let was = op_at(code, at)
-        let op = match was {
-            Mov | Mul | Inc => fused_op(code, at, was)
-            _ => was
-        }
+        let op = if was == Mov || was == Mul || was == Inc { fused_op(code, at, was) } else { was }
         let i = code[at]
         code[at] = renamed(marked(i, mark_of(i, was, given, turn)), op)
         given = i.a() as u32

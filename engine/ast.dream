@@ -347,11 +347,11 @@ impl Tree {
     pub fn what(self, x: Id) -> What { self.nodes[x.at as usize].what }
     @inline
     pub fn pos(self, x: Id) -> u32 { self.nodes[x.at as usize].pos }
-    @inline
+    @noinline
     pub fn func(self, f: FuncId) -> view Func { self.funcs[f.at as usize] }
-    @inline
+    @noinline
     pub fn class(self, c: ClassId) -> view Class { self.classes[c.at as usize] }
-    @inline
+    @noinline
     pub fn scope(self, s: ScopeId) -> view Scope { self.scopes[s.at as usize] }
     @inline
     pub fn decl(self, d: DeclId) -> view Decl { self.decls[d.at as usize] }
@@ -369,7 +369,7 @@ impl Tree {
     }
     @inline
     fn part(self, pair: Pair, i: usize) -> u32 { self.words[pair.at as usize + i] }
-    @inline
+    @noinline
     pub fn pair(self, pair: Pair) -> (Id, Id) {
         (Id { at: self.part(pair, 0) }, Id { at: self.part(pair, 1) })
     }
@@ -416,9 +416,9 @@ impl Tree {
         }
         found
     }
-    @inline
+    @noinline
     pub fn name_bytes(self, name: Name) -> [u8] { self.names.bytes(name) }
-    @inline
+    @noinline
     pub fn text(self, text: Text) -> [u8] { self.names.text(text) }
     pub fn number(self, x: Id) -> f64 {
         if self.what(x) is Num { low, high } {
@@ -457,53 +457,62 @@ impl Tree {
         }
         before
     }
+    @noinline
     pub fn end(self, x: Id) -> u32 {
         var at = x
         var least = 0u32
-        loop {
+        while at.is_some() {
             least = max(least, self.pos(at) + 1)
-            at = match self.what(at) {
+            match self.what(at) {
                 Function { func } => return self.func(func).end
                 Class { class } => return self.class(class).end
-                Template { parts } => self.last(parts, Id {})
-                Tagged { tag, parts } => self.last(parts, tag)
-                Array { items } => self.last(items, Id {})
-                Object { props } => self.last(props, Id {})
-                Seq { items } => self.last(items, Id {})
-                Unary { x, .. } => x
-                Update { x, .. } => x
-                Binary { r, .. } => r
-                Logical { r, .. } => r
-                Assign { value, .. } => value
-                AssignBinary { value, .. } => value
-                AssignLogical { value, .. } => value
-                Cond { arms, .. } => self.pair(arms).1
-                Call { callee, args, .. } => self.last(args, callee)
-                New { callee, args } => self.last(args, callee)
-                Index { index, .. } => index
-                Private { name, .. } => name
-                PrivateIn { obj, .. } => obj
-                Chain { x } => x
-                Spread { x, .. } => x
-                Yield { x, .. } => x
-                Await { x } => x
-                ImportCall { spec, options } => if options.is_some() { options } else { spec }
-                Paren { x } => x
-                Computed { x } => x
-                Prop { key, value, .. } => if value.is_some() { value } else { key }
-                ArrayPattern { items, rest } => if rest.is_some() {
-                    rest
-                } else {
-                    self.last(items, Id {})
-                }
-                ObjectPattern { props, rest } => if rest.is_some() {
-                    rest
-                } else {
-                    self.last(props, Id {})
-                }
-                Default { init, .. } => init
-                _ => return least
+                _ => {}
             }
+            at = self.last_in(at)
+        }
+        least
+    }
+    @noinline
+    fn last_in(self, x: Id) -> Id {
+        match self.what(x) {
+            Template { parts } => self.last(parts, Id {})
+            Tagged { tag, parts } => self.last(parts, tag)
+            Array { items } => self.last(items, Id {})
+            Object { props } => self.last(props, Id {})
+            Seq { items } => self.last(items, Id {})
+            Unary { x, .. } => x
+            Update { x, .. } => x
+            Binary { r, .. } => r
+            Logical { r, .. } => r
+            Assign { value, .. } => value
+            AssignBinary { value, .. } => value
+            AssignLogical { value, .. } => value
+            Cond { arms, .. } => self.pair(arms).1
+            Call { callee, args, .. } => self.last(args, callee)
+            New { callee, args } => self.last(args, callee)
+            Index { index, .. } => index
+            Private { name, .. } => name
+            PrivateIn { obj, .. } => obj
+            Chain { x } => x
+            Spread { x, .. } => x
+            Yield { x, .. } => x
+            Await { x } => x
+            ImportCall { spec, options } => if options.is_some() { options } else { spec }
+            Paren { x } => x
+            Computed { x } => x
+            Prop { key, value, .. } => if value.is_some() { value } else { key }
+            ArrayPattern { items, rest } => if rest.is_some() {
+                rest
+            } else {
+                self.last(items, Id {})
+            }
+            ObjectPattern { props, rest } => if rest.is_some() {
+                rest
+            } else {
+                self.last(props, Id {})
+            }
+            Default { init, .. } => init
+            _ => Id {}
         }
     }
     @noinline
