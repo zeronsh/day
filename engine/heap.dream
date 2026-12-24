@@ -584,9 +584,10 @@ impl Heap {
         requires units >= 1 && units <= SMALL_UNITS as u64
     {
         let step = self.steps[class]
-        if self.cycle.phase > MARK || step >= ALONE_MOST { return 0 }
+        if self.cycle.phase > MARK { return 0 }
         let apart = if class == CLASS_SHAPE { 3 } else { 0 }
         let hole = self.hole_for(units, apart)
+        if hole is None && step >= ALONE_MOST { return 0 }
         if hole is None &&
             (self.mixed == 0 ||
                 self.block(self.mixed).sweep as u64 + apart + units > BLOCK_GRANULES) &&
@@ -603,7 +604,7 @@ impl Heap {
         let from = (room.from +% apart) & ~apart
         if room.to > BLOCK_GRANULES || from >= room.to || units > room.to - from { return 0 }
         var cells = 1u64
-        self.steps[class] = step + 1
+        self.steps[class] = min(step, ALONE_MOST) + 1
         if units <= DIRECT_UNITS as u64 && self.stress == 0 {
             let most = (room.to - from) / units
             cells = if hole is Some(_) {
