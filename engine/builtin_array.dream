@@ -21,7 +21,7 @@ use iterate.{
     append_directly, Iterate, iterate_append, iterate_close, iterate_next, iterate_open_with,
     is_plain_array
 }
-use layout.{ARRAY as ARRAY_KIND, OBJECT, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
+use layout.{ARRAY as ARRAY_KIND, TYPED_ARRAY, Cursor, Gc, Link, Object, Thrown}
 use native.{Member, arg, kept, key_named, method, same, species, tag}
 use property.get_known
 use quick
@@ -258,9 +258,15 @@ fn gather(mut vm: Vm, this: Value, items: Value, by: Callback, mapping: bool) ->
         from = o.link()
         len = vm.length_of(o)?
         made = made_by(mut vm, this, [Value.long(len)], len)?
-        let flat = o.kind() == OBJECT && o.is_dense() && len == o.count() && vm.bare_above(o)
-        if made.fresh && !mapping && flat {
+        let whole = made.fresh && !mapping && len <= DENSE_MOST as i64 && vm.is_plain(o)
+        if whole && len == o.count() {
             vm.array_extend(made.a, o.values(), true)?
+            return made.a.value()
+        }
+        if whole && o.count() == 0 {
+            vm.elements_reserve(made.a, len as usize, true)?
+            made.a.extent().now().len = len as u32
+            made.a.values_room().fill(UNDEFINED)
             return made.a.value()
         }
     } else {
