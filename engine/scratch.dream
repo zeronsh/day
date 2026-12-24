@@ -2,7 +2,7 @@
 
 use calls.too_deep
 use layout.Thrown
-use platform.{pages_clear, pages_commit, pages_reserve, pages_unmap}
+use platform.{pages_clear, pages_reserve, pages_unmap}
 use std.intrinsics.int_to_ptr
 use vm.Vm
 
@@ -14,7 +14,6 @@ pub struct Scratch {
     at: usize = 0
     places: usize = 0
     used: usize = 0
-    invariant used <= places
 }
 
 pub struct Mark { at: usize }
@@ -25,7 +24,7 @@ impl Mark {
 
 pub fn scratch_new() -> Scratch {
     var places = PLACES
-    while places > 0 {
+    while places > 1 {
         let at = pages_reserve(places * PLACE)
         if at != 0 { return Scratch { at, places } }
         places /= 2
@@ -35,16 +34,20 @@ pub fn scratch_new() -> Scratch {
 
 impl Scratch {
     pub fn is_empty(self) -> bool { self.places == 0 }
-    pub fn free(mut self) { if self.at != 0 { pages_unmap(self.at, self.places * PLACE) } }
+    pub fn free(self) { if self.at != 0 { pages_unmap(self.at, self.places * PLACE) } }
+    fn place(self, i: usize) -> usize { self.at + min(i, self.places -| 1) * PLACE }
     pub fn open(mut self) -> Mark? {
-        if self.used == self.places { return None }
+        if self.used + 1 >= self.places { return None }
+        Some(self.open_surely())
+    }
+    pub fn open_surely(mut self) -> Mark {
         self.used += 1
-        Some(Mark { at: self.at + (self.used - 1) * PLACE })
+        Mark { at: self.place(self.used - 1) }
     }
     pub fn close(mut self, wide: bool) {
         if self.used == 0 { return }
         self.used -= 1
-        if wide { pages_clear(self.at + self.used * PLACE + KEPT, PLACE - KEPT) }
+        if wide { pages_clear(self.place(self.used) + KEPT, PLACE - KEPT) }
     }
 }
 

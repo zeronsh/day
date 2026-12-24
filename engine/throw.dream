@@ -27,7 +27,9 @@ pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> T
 fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Value
     fails Thrown
 {
-    provide Alloc = Arena(2.kib())
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var m = Message.new()
     m.fill(mut vm, message.bytes(), about)?
     let text = text_of_bytes(mut vm, m.text())?
@@ -104,7 +106,9 @@ fn named_in_source(mut vm: Vm, mut m: Message) -> bool
 
 @cold
 pub fn not_callable(mut vm: Vm, site: Ins, callee: Value, message: str) -> Thrown {
-    provide Alloc = Arena(2.kib())
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var m = Message.new()
     if site.x() as u32 & NAMED_CALLEE != 0 && named_in_source(mut vm, mut m) {
         let Ok(name) = try text_of_bytes(mut vm, m.text()) else { return Thrown {} }

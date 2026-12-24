@@ -1,3 +1,4 @@
+use scratch.scratch_open
 use chars.Chars
 use elements.{Extent, nothing}
 use frame.{Regs, Slot}
@@ -89,8 +90,10 @@ impl Patterns for Gc<Pattern> {
 pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
     let text = vm.chars(p.source)?
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(text.len() > 0x400)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var source: Vec<u8> = [0; text.utf8_len()]
     text.utf8_into(mut source)
     let tree = parse(source, p.flags, vm.native_limit) catch {
