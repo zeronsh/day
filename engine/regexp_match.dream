@@ -80,28 +80,28 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.ExactlyWide, op_exactly<2>),
         (Op.Point, op_point),
         (Op.SpanUnit, op_span_near<UNIT>),
-        (Op.SpanUnitWide, op_span<2, UNIT>),
+        (Op.SpanUnitWide, op_span<2>),
         (Op.SpanSet, op_span_near<SET>),
-        (Op.SpanSetWide, op_span<2, SET>),
-        (Op.SpanAny, op_span<1, ANY>),
-        (Op.SpanAnyWide, op_span<2, ANY>),
+        (Op.SpanSetWide, op_span<2>),
+        (Op.SpanAny, op_span<1>),
+        (Op.SpanAnyWide, op_span<2>),
         (Op.PushUnit, op_push_near<UNIT>),
-        (Op.PushUnitWide, op_push<2, UNIT>),
+        (Op.PushUnitWide, op_push<2>),
         (Op.PushSet, op_push_near<SET>),
-        (Op.PushSetWide, op_push<2, SET>),
-        (Op.PushAny, op_push<1, ANY>),
-        (Op.PushAnyWide, op_push<2, ANY>),
-        (Op.PushPoints, op_push<2, POINT>),
+        (Op.PushSetWide, op_push<2>),
+        (Op.PushAny, op_push<1>),
+        (Op.PushAnyWide, op_push<2>),
+        (Op.PushPoints, op_push<2>),
         (Op.Retry, op_retry<1>),
         (Op.RetryWide, op_retry<2>),
-        (Op.LazyUnit, op_lazy<1, UNIT>),
-        (Op.LazyUnitWide, op_lazy<2, UNIT>),
-        (Op.LazySet, op_lazy<1, SET>),
-        (Op.LazySetWide, op_lazy<2, SET>),
-        (Op.AgainUnit, op_again<1, UNIT>),
-        (Op.AgainUnitWide, op_again<2, UNIT>),
-        (Op.AgainSet, op_again<1, SET>),
-        (Op.AgainSetWide, op_again<2, SET>),
+        (Op.LazyUnit, op_lazy<1>),
+        (Op.LazyUnitWide, op_lazy<2>),
+        (Op.LazySet, op_lazy<1>),
+        (Op.LazySetWide, op_lazy<2>),
+        (Op.AgainUnit, op_again<1>),
+        (Op.AgainUnitWide, op_again<2>),
+        (Op.AgainSet, op_again<1>),
+        (Op.AgainSetWide, op_again<2>),
         (Op.Capture, op_capture),
         (Op.Straight, op_straight),
         (Op.Restore, op_restore),
@@ -149,16 +149,16 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.Require, op_require<1>),
         (Op.RequireWide, op_require<2>),
         (Op.ScanUnit, op_scan_near<UNIT>),
-        (Op.ScanUnitWide, op_scan<2, UNIT>),
+        (Op.ScanUnitWide, op_scan<2>),
         (Op.ScanSet, op_scan_near<SET>),
-        (Op.ScanSetWide, op_scan<2, SET>),
-        (Op.ScanPair, op_scan<1, PAIR>),
-        (Op.ScanPairWide, op_scan<2, PAIR>),
-        (Op.ScanBoth, op_scan<1, BOTH>),
-        (Op.ScanAll, op_scan<1, ANY>),
-        (Op.ScanAllWide, op_scan<2, ANY>),
-        (Op.ScanLine, op_scan<1, LINE>),
-        (Op.ScanLineWide, op_scan<2, LINE>),
+        (Op.ScanSetWide, op_scan<2>),
+        (Op.ScanPair, op_scan<1>),
+        (Op.ScanPairWide, op_scan<2>),
+        (Op.ScanBoth, op_scan<1>),
+        (Op.ScanAll, op_scan<1>),
+        (Op.ScanAllWide, op_scan<2>),
+        (Op.ScanLine, op_scan<1>),
+        (Op.ScanLineWide, op_scan<2>),
         (Op.Next, op_next<1>),
         (Op.NextWide, op_next<2>)
     ]
@@ -172,9 +172,12 @@ const UNIT: usize = 0
 const SET: usize = 1
 const ANY: usize = 2
 const POINT: usize = 3
-const PAIR: usize = 4
-const BOTH: usize = 5
-const LINE: usize = 6
+const SCAN_PAIR: usize = 2
+const SCAN_LINE: usize = 4
+const SCAN_BOTH: usize = 5
+
+@inline
+fn kind_of(i: u64, first: Op) -> usize { ((i % 256) as usize -% first as usize) / 2 }
 
 @inline
 fn frame(p: usize, pc: usize) -> u64 { p as u64 | (pc as u64) << 32 }
@@ -488,14 +491,14 @@ fn op_point(i: u64, c: [u64], pc: usize, h: Here, mut k: [u64], top: usize, mut 
 }
 
 @inline
-fn span_end<const W: usize, const K: usize>(h: Here, most: usize, c: [u64], operand: usize) -> usize
+fn span_end<const W: usize>(h: Here, kind: usize, most: usize, c: [u64], operand: usize) -> usize
     requires operand <= 0xffff_ffff
     ensures h.p <= result && result <= h.text.len
 {
     let stop = if h.text.len - h.p > most { h.p + most } else { h.text.len }
-    if K == ANY { return stop }
-    if K == POINT { return points_end(h, most, c, operand) }
-    if K == UNIT { return find_unit<W>(h.text[..stop], h.p, operand as u32) }
+    if kind == ANY { return stop }
+    if kind == POINT { return points_end(h, most, c, operand) }
+    if kind == UNIT { return find_unit<W>(h.text[..stop], h.p, operand as u32) }
     find<W, 0>(h.text[..stop], h.p, c, operand)
 }
 
@@ -517,7 +520,7 @@ fn points_end(h: Here, most: usize, c: [u64], x: usize) -> usize
     p
 }
 
-fn op_span<const W: usize, const K: usize>(
+fn op_span<const W: usize>(
     i: u64,
     c: [u64],
     pc: usize,
@@ -527,7 +530,7 @@ fn op_span<const W: usize, const K: usize>(
     mut s: State
 ) -> Leave {
     let count = c[pc]
-    let e = span_end<W, K>(h, high_half(count), c, high_half(i))
+    let e = span_end<W>(h, kind_of(i, Op.SpanUnit), high_half(count), c, high_half(i))
     if is_spent_on(mut s, e - h.p) { become spent(i, c, pc, h, mut k, top, mut s) }
     if e - h.p >= low_half(count) {
         if field_a(i) as u32 & LEADING != 0 { remember(mut k, s.base, e) }
@@ -603,7 +606,7 @@ fn op_span_near<const K: usize>(
             become go(c, pc + 1, on(h, n), mut k, top, mut s)
         }
     }
-    become op_span<1, K>(i, c, pc, h, mut k, top, mut s)
+    become op_span<1>(i, c, pc, h, mut k, top, mut s)
 }
 
 fn op_push_near<const K: usize>(
@@ -634,7 +637,7 @@ fn op_push_near<const K: usize>(
             become go(c, pc + 2, there, mut k, top + 2, mut s)
         }
     }
-    become op_push<1, K>(i, c, pc, h, mut k, top, mut s)
+    become op_push<1>(i, c, pc, h, mut k, top, mut s)
 }
 
 fn op_exactly_near(
@@ -681,10 +684,10 @@ fn op_scan_near<const K: usize>(
             become go(c, pc + 2, there, mut k, top + 1, mut s)
         }
     }
-    become op_scan<1, K>(i, c, pc, h, mut k, top, mut s)
+    become op_scan<1>(i, c, pc, h, mut k, top, mut s)
 }
 
-fn op_push<const W: usize, const K: usize>(
+fn op_push<const W: usize>(
     i: u64,
     c: [u64],
     pc: usize,
@@ -695,7 +698,7 @@ fn op_push<const W: usize, const K: usize>(
 ) -> Leave {
     if top >= k.len || k.len - top < 2 { become full(i, c, pc, h, mut k, top, mut s) }
     let (count, flags) = (c[pc], field_a(i) as u32)
-    let e = span_end<W, K>(h, high_half(count), c, high_half(i))
+    let e = span_end<W>(h, kind_of(i, Op.PushUnit), high_half(count), c, high_half(i))
     if is_spent_on(mut s, e - h.p) { become spent(i, c, pc, h, mut k, top, mut s) }
     let least = low_half(count)
     if e - h.p >= least {
@@ -740,7 +743,7 @@ fn op_retry<const W: usize>(
 }
 
 @inline
-fn lazy<const W: usize, const K: usize>(
+fn lazy<const W: usize>(
     i: u64,
     c: [u64],
     pc: usize,
@@ -753,7 +756,7 @@ fn lazy<const W: usize, const K: usize>(
     requires from <= h.text.len && h.p <= from
 {
     let sets = c[pc]
-    let e = if K == UNIT {
+    let e = if kind_of(i, Op.LazyUnit) == UNIT {
         find_unit<W>(h.text, from, high_half(i) as u32)
     } else {
         find<W, 1>(h.text, from, c, high_half(i))
@@ -772,7 +775,7 @@ fn lazy<const W: usize, const K: usize>(
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
-fn op_lazy<const W: usize, const K: usize>(
+fn op_lazy<const W: usize>(
     i: u64,
     c: [u64],
     pc: usize,
@@ -782,10 +785,10 @@ fn op_lazy<const W: usize, const K: usize>(
     mut s: State
 ) -> Leave {
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
-    become lazy<W, K>(i, c, pc, h.p, h, mut k, top, mut s)
+    become lazy<W>(i, c, pc, h.p, h, mut k, top, mut s)
 }
 
-fn op_again<const W: usize, const K: usize>(
+fn op_again<const W: usize>(
     i: u64,
     c: [u64],
     pc: usize,
@@ -803,7 +806,7 @@ fn op_again<const W: usize, const K: usize>(
         }
     }
     let first = c[pc - 3]
-    become lazy<W, K>(first, c, pc - 2, h.p + W, h, mut k, top, mut s)
+    become lazy<W>(first, c, pc - 2, h.p + W, h, mut k, top, mut s)
 }
 
 fn op_capture(
@@ -1004,10 +1007,17 @@ fn member_at(c: [u64], x: usize, h: Here, p: usize, wide: bool) -> bool
     h.text.len - p >= 2 && in_set(c, x, unit_at<2>(h.text, p))
 }
 
+@inline
+fn run_id(i: u64, w: u64, k: [u64]) -> u64 {
+    let r = field_a(i)
+    if r == 0 { return i >> 32 }
+    (i >> 32) + min(k[r], low_half(w) as u64 / 256)
+}
+
 @noinline
-fn known_run(i: u64, c: [u64], pc: usize, h: Here, s: State) -> Known {
-    let (id, x, least) = (i >> 32, low_half(c[pc]), high_half(c[pc]))
-    let (kind, retry) = (low_half(c[pc + 1]) as u32, high_half(c[pc + 1]))
+fn known_run(id: u64, c: [u64], pc: usize, h: Here, s: State) -> Known {
+    let (x, least) = (low_half(c[pc]), high_half(c[pc]))
+    let (kind, retry) = ((c[pc + 1] % 256) as u32, high_half(c[pc + 1]))
     let width = if s.wide { 2usize } else { 1 }
     var p = h.p
     loop {
@@ -1045,9 +1055,10 @@ fn op_memo_run(
     mut s: State
 ) -> Leave {
     if top >= k.len || k.len - top < 3 { become full(i, c, pc, h, mut k, top, mut s) }
-    let bit = memo_bit(s, i >> 32, h.p)
+    let id = run_id(i, c[pc + 1], k)
+    let bit = memo_bit(s, id, h.p)
     if is_known(s, bit) { become op_fail(i, c, pc, h, mut k, top, mut s) }
-    match known_run(i, c, pc, h, s) {
+    match known_run(id, c, pc, h, s) {
         Failed => {
             learn(mut s, bit)
             become op_fail(i, c, pc, h, mut k, top, mut s)
@@ -1061,7 +1072,7 @@ fn op_memo_run(
             let to = high_half(c[pc + 1])
             if e > h.text.len { return Broken }
             let there = Here { text: h.text, p: e }
-            if low_half(c[pc + 1]) as u32 == RUN_LAZY {
+            if (c[pc + 1] % 256) as u32 == RUN_LAZY {
                 become go(c, to, there, mut k, top + 1, mut s)
             }
             let low = h.p + high_half(c[pc])
@@ -1083,7 +1094,7 @@ fn op_memo_run_failed(
     mut s: State
 ) -> Leave {
     if pc < 4 { return Broken }
-    let (id, x) = (c[pc - 4] >> 32, low_half(c[pc - 3]))
+    let (id, x) = (run_id(c[pc - 4], c[pc - 2], k), low_half(c[pc - 3]))
     var p = h.p
     loop {
         let bit = memo_bit(s, id, p)
@@ -1557,20 +1568,17 @@ fn op_require<const W: usize>(
 }
 
 @inline
-fn find_start<const W: usize, const K: usize>(
-    h: Here,
-    from: usize,
-    c: [u64],
-    operand: usize
-) -> usize
+fn find_start<const W: usize>(kind: usize, h: Here, from: usize, c: [u64], operand: usize) -> usize
     requires from <= h.text.len && operand <= 0xffff_ffff
     ensures from <= result && result <= h.text.len
 {
-    if K == UNIT { return find_unit<W>(h.text, from, operand as u32) }
-    if K == SET { return find<W, 1>(h.text, from, c, operand) }
-    if K == PAIR { return find_pair<W>(h.text, from, c, operand) }
-    if K == BOTH { return find_both(h.text, from, c, operand, min(operand + 4, 0xffff_ffff)) }
-    if K == LINE && from >= max(W, 1) {
+    if kind == UNIT { return find_unit<W>(h.text, from, operand as u32) }
+    if kind == SET { return find<W, 1>(h.text, from, c, operand) }
+    if kind == SCAN_PAIR { return find_pair<W>(h.text, from, c, operand) }
+    if kind == SCAN_BOTH {
+        return find_both(h.text, from, c, operand, min(operand + 4, 0xffff_ffff))
+    }
+    if kind == SCAN_LINE && from >= max(W, 1) {
         let e = find<W, 1>(h.text, from - max(W, 1), c, operand)
         if h.text.len - e >= max(W, 1) { return max(from, e + max(W, 1)) }
         return h.text.len
@@ -1578,7 +1586,7 @@ fn find_start<const W: usize, const K: usize>(
     from
 }
 
-fn op_scan<const W: usize, const K: usize>(
+fn op_scan<const W: usize>(
     i: u64,
     c: [u64],
     pc: usize,
@@ -1595,7 +1603,7 @@ fn op_scan<const W: usize, const K: usize>(
         decreases h.text.len - p
     {
         if h.text.len - p < least { return Nothing }
-        p = find_start<W, K>(h, p, c, high_half(i))
+        p = find_start<W>(kind_of(i, Op.ScanUnit), h, p, c, high_half(i))
         if h.text.len - p < least { return Nothing }
         if W == 2 && field_a(i) as u32 & POINTS != 0 && splits_pair(h.text, p) {
             p += 2
@@ -1623,7 +1631,7 @@ fn op_next<const W: usize>(
     let first = c[pc - 3]
     if first % 256 == (if W == 1 { Op.ScanSet } else { Op.ScanSetWide }) as u64 {
         if W == 1 { become op_scan_near<SET>(first, c, pc - 2, on(h, W), mut k, top, mut s) }
-        become op_scan<W, SET>(first, c, pc - 2, on(h, W), mut k, top, mut s)
+        become op_scan<W>(first, c, pc - 2, on(h, W), mut k, top, mut s)
     }
     become go(c, pc - 3, on(h, W), mut k, top, mut s)
 }

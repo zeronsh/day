@@ -131,6 +131,7 @@ struct Facts {
 struct Follow {
     bits: Bits = ALL
     accept: bool = false
+    memoized: bool = false
 }
 
 struct Fixup {
@@ -899,6 +900,7 @@ impl Builder {
             if !last { self.jump(done) }
         }
         self.place(done)
+        if follow.memoized { return }
         let id = self.new_memo()
         self.memo(id)
     }
@@ -1014,26 +1016,27 @@ impl Builder {
         let kid = self.tree.node(self.bare(node.from))
         let points =
             self.wide && kid.kind == Points && kid.is(CLOSED) && node.is(GREEDY) && node.least == 0
-        if !self.guarded || self.counter != NONE || node.is(LEADS) || node.most != ENDLESS {
+        if !self.guarded || node.is(LEADS) || node.most != ENDLESS {
             return
         }
         if !self.is_plain(node.from) && !points { return }
         let id = self.new_memo()
         if id == NONE { return }
         let class = self.class_of(node.from)
-        self.op(Op.MemoRun, 0, id)
+        let counted = self.counter != NONE
+        self.op(Op.MemoRun, if counted { self.counter } else { 0 }, id)
         self.word(both(0, self.bytes(node.least)))
         self.aim(LOW, class)
         self.run_word = self.code.len
         self.run_label = self.new_label()
-        self.word(RUN_LAZY as u64)
+        self.word(if counted { (self.count_most - 1) as u64 * 256 } else { 0 })
         self.aim(HIGH, self.run_label)
         self.op(Op.MemoRunFailed, 0, 0)
     }
     @cold
     fn place_run(mut self, kind: u32) {
         if self.run_word == 0 { return }
-        self.code[self.run_word] = kind as u64
+        self.code[self.run_word] += kind as u64
         self.place(self.run_label)
         self.run_word = 0
     }
@@ -1093,11 +1096,28 @@ impl Builder {
         (self.facts.len - 1) as u32
     }
     @cold
+    fn flattened(self, node: Node) -> Node {
+        let kid = self.tree.node(self.bare(node.from))
+        let caught = kid.kind == Group
+        let inner = if caught { self.tree.node(self.bare(kid.from)) } else { kid }
+        let same = inner.kind == Repeat &&
+            node.is(GREEDY) &&
+            inner.is(GREEDY) &&
+            inner.most == ENDLESS &&
+            node.least <= 1 &&
+            node.most > 1 &&
+            self.is_unit(inner.from, self.facts)
+        if !same { return node }
+        if caught && !self.tree.references { return Node { most: 1, ..node } }
+        if caught || inner.least > 1 { return node }
+        Node { from: inner.from, least: inner.least * node.least, most: ENDLESS, ..node }
+    }
+    @cold
     fn repeat(mut self, given: u32, follow: Follow, back: bool)
         needs Alloc
     {
         let n = if back { given } else { self.with_unit_runs(given, follow) }
-        let node = self.tree.node(n)
+        let node = self.flattened(self.tree.node(n))
         let kid = self.bare(node.from)
         let k = self.facts[kid as usize]
         if k.never { return }
@@ -1107,6 +1127,7 @@ impl Builder {
             if self.unit_repeat(node, kid, follow) {
                 let points = self.wide && self.tree.node(kid).kind == Points
                 if node.least != node.most &&
+                    !follow.memoized &&
                     !node.is(POSSESSIVE) &&
                     (points || !follow.accept && !k.first.is_disjoint(follow.bits))
                 {
@@ -1122,6 +1143,7 @@ impl Builder {
         let body = if back { ALL } else { self.follow_through(kid, follow).bits }
         let after = if back { ALL } else { follow.bits }
         let inside = Follow { bits: body.or(after) }
+        let looped = Follow { bits: inside.bits, memoized: self.guarded && !nullable }
         let exit = self.new_label()
         self.straight = false
         if unrolls(node, k) {
@@ -1131,7 +1153,8 @@ impl Builder {
                 if clears && (i > 0 || i + 1 == node.least && node.most == ENDLESS) {
                     self.save(node, true)
                 }
-                self.emit(kid, inside, back)
+                let ends = i + 1 == node.least && node.most == ENDLESS
+                self.emit(kid, if ends { looped } else { inside }, back)
             }
             let position = if nullable { self.register(1) } else { NONE }
             if node.most == ENDLESS {
@@ -1143,7 +1166,7 @@ impl Builder {
                     let enter = self.new_label()
                     self.choose(greedy, body, after, enter, exit, false)
                     self.place(enter)
-                    self.optional(node, kid, inside, back, clears, position)
+                    self.optional(node, kid, looped, back, clears, position)
                     self.memo(head)
                     self.choose(greedy, body, after, enter, exit, true)
                 }
@@ -1189,7 +1212,7 @@ impl Builder {
         self.place(enter)
         if clears { self.save(node, true) }
         if nullable { self.capture(position) }
-        self.emit(kid, inside, back)
+        self.emit(kid, looped, back)
         if nullable {
             self.op(Op.ProgressCounted, position, counter)
             self.word(node.least as u64)
@@ -1506,7 +1529,7 @@ impl Builder {
             Text => {
                 let units = self.tree.part(node)
                 let count = self.rare_pair(units).1
-                if count < best.1 && units.len <= TEXT_MOST { best = (n, count) }
+                if count <= best.1 && units.len <= TEXT_MOST { best = (n, count) }
             }
             Seq => for k in self.tree.part(node) { self.rarest_text(k, mut best) }
             Group => self.rarest_text(node.from, mut best)

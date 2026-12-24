@@ -65,6 +65,7 @@ impl Reader {
     }
 }
 
+@cold
 fn index_of(table: [u8], name: [u8]) -> usize? {
     if name.len == 0 { return None }
     var (index, start) = (0usize, 0usize)
@@ -77,6 +78,7 @@ fn index_of(table: [u8], name: [u8]) -> usize? {
     None
 }
 
+@cold
 fn toggles(data: [u8]) -> Set
     needs Alloc
 {
@@ -91,6 +93,7 @@ fn toggles(data: [u8]) -> Set
     set
 }
 
+@cold
 fn categories(mask: u32) -> Set
     needs Alloc
 {
@@ -128,6 +131,7 @@ fn extend(mut set: Set, low: u32, count: u32)
     set.add(low, low +% count -% 1)
 }
 
+@cold
 fn category(name: [u8]) -> Set?
     needs Alloc
 {
@@ -135,6 +139,7 @@ fn category(name: [u8]) -> Set?
     Some(categories(section(CATEGORY_MASKS).read<u32>(index * 4)))
 }
 
+@cold
 fn script(index: usize, extensions: bool) -> Set
     needs Alloc
 {
@@ -162,6 +167,7 @@ fn script(index: usize, extensions: bool) -> Set
     set
 }
 
+@cold
 fn recipe(wanted: usize) -> Set
     needs Alloc
 {
@@ -183,6 +189,7 @@ fn recipe(wanted: usize) -> Set
     }
 }
 
+@cold
 fn binary(name: [u8]) -> Set?
     needs Alloc
 {
@@ -192,6 +199,7 @@ fn binary(name: [u8]) -> Set?
     Some(recipe(index_of(section(BINARY_NAMES), name)?))
 }
 
+@cold
 pub fn property(name: [u8], value: [u8]?) -> Set?
     needs Alloc
 {
@@ -211,6 +219,7 @@ pub struct Strings {
 }
 
 impl Strings {
+    @cold
     pub fn add(mut self, points: [u32])
         needs Alloc
     {
@@ -229,6 +238,7 @@ impl Strings {
     }
     @inline
     pub fn of(self, n: usize) -> [u32] { self.points[self.start(n)..self.ends[n] as usize] }
+    @cold
     pub fn contains(self, points: [u32]) -> bool {
         for n in 0..self.ends.len { if self.of(n) == points { return true } }
         false
@@ -244,6 +254,7 @@ const STRING_PROPERTIES: [str; 6] = [
     "RGI_Emoji_ZWJ_Sequence"
 ]
 
+@cold
 pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bool
     needs Alloc
 {
@@ -282,10 +293,12 @@ pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bo
     known
 }
 
+@cold
 fn points_of(edges: [u32]) -> Iter<u32> {
     for pair in edges.chunks(2) { if pair is [low, end] { for c in low..end { yield c } } }
 }
 
+@cold
 fn add_toned(template: [u8], mut strings: Strings)
     needs Alloc
 {
@@ -312,6 +325,7 @@ struct CaseRun {
     delta: u32
 }
 
+@cold
 fn case_runs(unicode: bool) -> Iter<CaseRun> {
     var r = Reader { data: section(if unicode { FOLD } else { UPPER }) }
     var start = 0u32
@@ -329,6 +343,7 @@ fn case_runs(unicode: bool) -> Iter<CaseRun> {
     }
 }
 
+@cold
 fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
     needs Alloc
     requires ascending(set)
@@ -361,6 +376,7 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
     }
 }
 
+@cold
 pub fn close_case(mut set: Set, unicode: bool)
     needs Alloc
 {
@@ -388,6 +404,7 @@ pub fn close_case(mut set: Set, unicode: bool)
     set.unite(images.view())
 }
 
+@cold
 fn folding() -> Set
     needs Alloc
 {
@@ -402,6 +419,7 @@ fn folding() -> Set
     out
 }
 
+@cold
 pub fn folded(set: Set) -> Set
     needs Alloc
 {
@@ -412,6 +430,7 @@ pub fn folded(set: Set) -> Set
     out
 }
 
+@cold
 pub fn inverted_folded(set: Set) -> Set
     needs Alloc
 {
