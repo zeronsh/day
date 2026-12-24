@@ -544,15 +544,15 @@ pub fn op_get_prop_getter() {
 @inline
 fn tells_count(v: Value, getter: Value) -> Value? {
     let f: Gc<NativeFunction> = Gc.at(getter.bits)
-    if !getter.is_cell() || f.object.cell.kind != NATIVE_FUNCTION { return None }
+    if !getter.is_cell() || f.cell().kind != NATIVE_FUNCTION { return None }
     if f.quick == MAP_SIZE as u16 || f.quick == SET_SIZE as u16 {
         let c: Gc<Collection> = Gc.at(v.bits)
-        if c.object.cell.kind as u16 != MAP as u16 +% f.quick -% MAP_SIZE as u16 { return None }
+        if c.cell().kind as u16 != MAP as u16 +% f.quick -% MAP_SIZE as u16 { return None }
         return Some(Value.int(c.size as i32))
     }
     if f.quick != TYPED_LENGTH as u16 && f.quick != TYPED_BYTES as u16 { return None }
     let view: Gc<TypedArray> = Gc.at(v.bits)
-    if view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return None }
+    if view.cell().kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return None }
     let n = view.len as u64 << (if f.quick == TYPED_BYTES as u16 { shift_of(view.elem) } else { 0 })
     if n > 0x7fff_ffff { None } else { Some(Value.int(n as i32)) }
 }
@@ -611,7 +611,7 @@ pub fn view_length(vm: Vm, v: Value, site: Pc, t: u64, m: u64) -> Value {
     if v.bits & m != 0 { return EMPTY }
     let (view, ic): (Gc<TypedArray>, _) = (Gc.at(v.bits), site.word(0))
     if shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32 { return EMPTY }
-    if view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return EMPTY }
+    if view.cell().kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return EMPTY }
     let n = view.len
     if n as i32 >= 0 { Value { bits: t | n as u64 } } else { EMPTY }
 }

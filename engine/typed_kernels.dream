@@ -8,7 +8,7 @@ use element.{
 }
 use layout.Thrown
 use raw.{Spot, load, load_lanes, move_bytes, place, room, store, store_lanes, words_of}
-use sort.{Form, sort_bytes, sort_doubles, sort_halves, sort_singles}
+use sort.{Form, RANKED_MOST, sort_bytes, sort_doubles, sort_halves, sort_singles}
 use value.{NAN_BITS, TAG_INT, Value}
 use vm.Vm
 
@@ -503,13 +503,15 @@ fn form_of(elem: u8) -> Form {
     }
 }
 
-pub fn elems_sort(at: u64, elem: u8, n: usize, scratch: u64) {
-    let (to, spare) = (Spot { at }, Spot { at: scratch })
+pub fn elems_sort(at: u64, elem: u8, n: usize, mut scratch: [i64]) {
+    let held = scratch.len * 8 >> shift_of(elem)
+    if n > RANKED_MOST && held < n && shift_of(elem) != 0 { return }
+    let (to, spare) = (Spot { at }, Spot { at: room(mut scratch) })
     let form = form_of(elem)
     match shift_of(elem) {
         0 => sort_bytes(mut to.items<u8>(n), form)
-        1 => sort_halves(mut to.items<i16>(n), form, mut spare.items<i16>(n))
-        2 => sort_singles(mut to.items<i32>(n), form, mut spare.items<i32>(n))
-        _ => sort_doubles(mut to.items<i64>(n), form, mut spare.items<i64>(n))
+        1 => sort_halves(mut to.items<i16>(n), form, mut spare.items<i16>(held))
+        2 => sort_singles(mut to.items<i32>(n), form, mut spare.items<i32>(held))
+        _ => sort_doubles(mut to.items<i64>(n), form, mut spare.items<i64>(held))
     }
 }

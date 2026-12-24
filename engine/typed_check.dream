@@ -1,6 +1,7 @@
 use math.{f16_bits, f16_value}
 use element.{FLOAT16, FLOAT64, UINT8_CLAMPED, load_number, shift_of, store_number}
 use raw.{place, room}
+use sort.RANKED_MOST
 use typed_kernels.{
     Pattern, elems_copy, elems_find, elems_have_nan, elems_reverse, elems_sort, fill, from_values,
     to_values
@@ -161,8 +162,8 @@ test "sorted elements are the same elements in order"(seeds: [u64]) {
         var bytes = stored(values, elem)
         var plain: Vec<Value> = []
         for i in 0..values.len { plain.push(seen(bytes, elem, i)) }
-        var spare: Vec<u8> = [0; bytes.len + 8]
-        elems_sort(room(mut bytes), elem, values.len, room(mut spare))
+        var spare: Vec<i64> = [0; if values.len > RANKED_MOST { bytes.len / 8 + 1 } else { 0 }]
+        elems_sort(room(mut bytes), elem, values.len, mut spare)
         for i in 1..plain.len {
             var j = i
             while j > 0 && before(plain[j], plain[j - 1]) {

@@ -6,11 +6,11 @@ use bytecode.{Ins, Op}
 use convert.f64_to_int32
 use element.{
     F16, F32, F64, FLOAT16, FLOAT32, FLOAT64, I16, I32, I8, INT16, INT32, INT8, U16, U32, U8, U8C,
-    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_as, number_at, low_bits,
-    number_in, shift_of, store_as, store_whole
+    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_as, number_at, low_bits, number_in,
+    shift_of, store_as, store_whole
 }
 use frame.{Pc, Regs}
-use layout.{Gc, TYPED_ARRAY, TypedArray}
+use layout.{Cell, Gc, TYPED_ARRAY, TypedArray}
 use property.{get_elem, op_get_elem_slow, op_set_elem, op_set_elem_slow}
 use raw.store
 use std.cpu.unlikely
@@ -32,7 +32,7 @@ const SETS: [Op; 10] = [
 
 @inline
 fn is_typed(v: Value, m: u64) -> bool {
-    v.bits & m == 0 && Gc<TypedArray>.at(v.bits).cell.kind == TYPED_ARRAY
+    v.bits & m == 0 && Gc<Cell>.at(v.bits).kind == TYPED_ARRAY
 }
 
 @op
@@ -40,7 +40,7 @@ pub fn get_typed<const E: usize>() {
     let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_typed_miss } }
     let view: Gc<TypedArray> = Gc.at(v.bits)
-    if unlikely(view.object.cell.kind != TYPED_ARRAY) { jump! { op_get_typed_miss } }
+    if unlikely(view.cell().kind != TYPED_ARRAY) { jump! { op_get_typed_miss } }
     if unlikely(view.reads != E as u8) { jump! { op_get_typed_miss } }
     let n = r.get(pc.third(i)).bits -% t
     if unlikely(n >= view.len as u64) { jump! { op_get_typed_miss } }
@@ -54,7 +54,7 @@ pub fn set_typed<const E: usize>() {
     if unlikely(o.bits & m != 0) { jump! { op_set_typed_miss } }
     if unlikely(v.bits & t == 0) { jump! { op_set_typed_miss } }
     let view: Gc<TypedArray> = Gc.at(o.bits)
-    if unlikely(view.object.cell.kind != TYPED_ARRAY) { jump! { op_set_typed_miss } }
+    if unlikely(view.cell().kind != TYPED_ARRAY) { jump! { op_set_typed_miss } }
     if unlikely(view.writes != E as u8) { jump! { op_set_typed_miss } }
     let n = r.get(pc.second(i)).bits -% t
     if unlikely(n >= view.len as u64) { jump! { op_set_typed_miss } }

@@ -927,3 +927,13 @@ test "cells of all sizes are apart, aligned and zero"(sizes: [u16]) {
     for two in order.windows(2) { expect two[0].0 + two[0].1 <= two[1].0 }
     vm.heap.free()
 }
+
+test "memory follows the last block"(sizes: [u32]) {
+    var vm = test_vm()
+    vm.heap.committed = vm.heap.count + 1
+    for size in sizes {
+        let bytes = size as usize % 0x4_0000
+        let Ok(_) = try alloc(mut vm, bytes + 16, BYTES) else { return }
+        expect vm.heap.committed > vm.heap.count && vm.heap.committed <= vm.heap.most
+    }
+}

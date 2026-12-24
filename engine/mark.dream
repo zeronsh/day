@@ -478,6 +478,7 @@ pub fn cards_drain(mut h: Heap) -> bool {
     while h.carded.pop() is Some(card) {
         let start = card as u32
         if h.is_marked(h.block_at(start)) {
+            let end = h.block_at(start) + h.block(start).bytes
             for b in start..start + h.block(start).link {
                 var dirty = h.block(b).dirty
                 if dirty == 0 { continue }
@@ -493,7 +494,7 @@ pub fn cards_drain(mut h: Heap) -> bool {
                     decreases dirty
                 {
                     let at = h.block_at(b) + dirty.trailing_zeros() as u64 * CARD_BYTES
-                    mark_range(mut h, at, at + CARD_BYTES)
+                    mark_range(mut h, at, min(at + CARD_BYTES, end))
                     dirty &= dirty - 1
                 }
             }

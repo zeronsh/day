@@ -119,7 +119,7 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     if !THIS { c.set(4, UNDEFINED) }
     if unlikely(callee.bits & m != 0) { jump! { op_call_slow } }
     let function: Gc<Function> = Gc.at(callee.bits)
-    if unlikely(function.object.cell.kind != FUNCTION) { jump! { op_call_other } }
+    if unlikely(function.cell().kind != FUNCTION) { jump! { op_call_other } }
     let code = function.code
     let entry = pc.word(0)
     if unlikely(code.entry != entry) { jump! { op_call_miss } }
@@ -162,7 +162,7 @@ fn op_call_miss() {
 @noinline
 fn op_call_other() {
     let native: Gc<NativeFunction> = Gc.at(r.get(pc.second(i)).bits)
-    if unlikely(native.object.cell.kind != NATIVE_FUNCTION) { jump! { op_call_unusual } }
+    if unlikely(native.cell().kind != NATIVE_FUNCTION) { jump! { op_call_unusual } }
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
@@ -316,7 +316,7 @@ fn fresh_this(mut vm: Vm, code: Gc<Code>, pc: Pc, target: Value, m: u64) -> Valu
     if code.flags & DERIVED != 0 { return Some(EMPTY) }
     if target.bits & m != 0 { return None }
     let function: Gc<Function> = Gc.at(target.bits)
-    if function.object.cell.kind != FUNCTION { return None }
+    if function.cell().kind != FUNCTION { return None }
     let e = instance_find(vm, function)?
     pc.put(0, e.bits)
     Some(instance_alloc(mut vm, e)?.value())
@@ -616,7 +616,7 @@ pub fn call_pair(mut vm: Vm, callee: Value, a: Value, b: Value) -> Value
     fails Thrown
 {
     let f: Gc<Function> = Gc.at(callee.bits)
-    if f.object.cell.kind != FUNCTION || f.object.cell.flags & CLASS_CTOR != 0 {
+    if f.cell().kind != FUNCTION || f.object.cell.flags & CLASS_CTOR != 0 {
         return call(mut vm, callee, UNDEFINED, [a, b])?
     }
     let r = Regs { at: vm.top }.above(ENTRY_SLOTS)

@@ -82,7 +82,7 @@ pub fn op_regexp_call<const HOW: u8>() {
     }
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let s: Gc<Text> = Gc.at(subject.bits)
-    if o.object.cell.kind != REGEXP ||
+    if o.cell().kind != REGEXP ||
         s.cell.kind != STRING ||
         !(s.is_flat() && s.is_latin1()) ||
         !o.last_index.is_int() ||
@@ -126,7 +126,7 @@ fn op_regexp_any<const HOW: u8>() {
     if unlikely((matcher.bits | subject.bits) & m != 0) { jump! { op_call_instead } }
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let s: Gc<Text> = Gc.at(subject.bits)
-    let fit = o.object.cell.kind == REGEXP && s.cell.kind == STRING && is_fit(vm, o, HOW, tested)
+    let fit = o.cell().kind == REGEXP && s.cell.kind == STRING && is_fit(vm, o, HOW, tested)
     if !likely(fit) { jump! { op_call_instead } }
     vm.pc = pc
     vm.base = r.at
@@ -164,7 +164,7 @@ pub fn op_string_replace() {
     let s: Gc<Text> = Gc.at(subject.bits)
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let put: Gc<Text> = Gc.at(with.bits)
-    if o.object.cell.kind != REGEXP ||
+    if o.cell().kind != REGEXP ||
         s.cell.kind != STRING ||
         put.cell.kind != STRING ||
         !(s.is_flat() && s.is_latin1()) ||
@@ -214,7 +214,7 @@ fn op_replace_any() {
     let s: Gc<Text> = Gc.at(subject.bits)
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let put: Gc<Text> = Gc.at(with.bits)
-    let fit = o.object.cell.kind == REGEXP &&
+    let fit = o.cell().kind == REGEXP &&
         s.cell.kind == STRING &&
         put.cell.kind == STRING &&
         is_fit(vm, o, quick.REGEXP_TEST, true) &&

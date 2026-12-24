@@ -238,7 +238,7 @@ pub fn op_gen_call() {
     let this = c.get(0)
     if this.bits & m != 0 { jump! { op_call_instead } }
     let g: Gc<Generator> = Gc.at(this.bits)
-    if g.object.cell.kind != GENERATOR || g.state > SUSPENDED { jump! { op_call_instead } }
+    if g.cell().kind != GENERATOR || g.state > SUSPENDED { jump! { op_call_instead } }
     let f = c.above(4)
     if stack_low(vm, f) { jump! { op_call_instead } }
     if g.delegates() { jump! { op_gen_delegate } }
@@ -452,7 +452,7 @@ fn op_yield_delegated() {
 @op
 fn op_yield_collected() {
     let (g, v) = (owner_of(r), r.get(pc.second(i)))
-    if i.has_x() || g.object.cell.kind != GENERATOR { jump! { op_yield_slow } }
+    if i.has_x() || g.cell().kind != GENERATOR { jump! { op_yield_slow } }
     if g.owner.get() is Some(cell) {
         let list: Gc<Object> = cell.to()
         let n = list.extent().len
@@ -718,7 +718,7 @@ fn op_answer() {
     if handler == EMPTY { jump! { op_job } }
     let called: Gc<Function> = Gc.at(handler.bits)
     let f = r.above(2 + ROOT_SLOTS)
-    if called.object.cell.kind != FUNCTION || called.object.cell.flags & CLASS_CTOR != 0 {
+    if called.cell().kind != FUNCTION || called.object.cell.flags & CLASS_CTOR != 0 {
         jump! { op_job }
     }
     if stack_low(vm, f) { jump! { op_job } }
