@@ -599,7 +599,21 @@ pub fn matches_step(mut vm: Vm, it: Gc<Cursor>) -> Value
 {
     if it.state & FINISHED != 0 { return DONE }
     let (Some(o), Some(s)) = (it.a.object(), it.b.string()) else { return DONE }
+    if it.state & EVERY != 0 && has_our_exec(mut vm, o)? {
+        let r = o.to<RegExp>()
+        let v = exec_ours(mut vm, r, s, false)?
+        let ended = r.last_index == Value.int(vm.regexps.told.from as i32)
+        if v != NULL && r.pattern.has(STATEFUL) && !ended { return v }
+        return matches_settle(mut vm, it, o, s, v)?
+    }
     let v = exec_any(mut vm, o, s, false)?
+    matches_settle(mut vm, it, o, s, v)?
+}
+
+@noinline
+fn matches_settle(mut vm: Vm, it: Gc<Cursor>, o: Gc<Object>, s: Gc<Text>, v: Value) -> Value
+    fails Thrown
+{
     if v == NULL || it.state & EVERY == 0 { it.now().state |= FINISHED }
     if v == NULL { return DONE }
     if it.state & EVERY != 0 && text_matched(mut vm, v)?.len == 0 {
