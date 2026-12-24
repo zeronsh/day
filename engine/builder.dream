@@ -19,6 +19,18 @@ fn number_write(mut out: [u8], v: Value) -> usize
     if v.is_int() { i32_write(mut out, v.to_int()) } else { f64_write(mut out, v.to_double()) }
 }
 
+pub fn cut_down(mut vm: Vm, s: Gc<Text>, said: Chars) -> Gc<Text>
+    fails Thrown
+{
+    let (room, n) = (s.len as usize, said.len())
+    if n > 1 && room > FEW && text_trim(mut vm, s, n) { return s }
+    if n > 1 && n <= room && room - n <= max(room / 4, SPARE) {
+        s.now().len = n as u32
+        return s
+    }
+    text_of(mut vm, said)?
+}
+
 pub struct Builder {
     small: [u8; SMALL] = [0; SMALL]
     held: Link<Text> = Link.none()
@@ -166,16 +178,7 @@ impl Builder {
     pub fn finish(mut self, mut vm: Vm) -> Gc<Text>
         fails Thrown
     {
-        if self.room > FEW && self.held.get() is Some(s) && self.len > 1 {
-            if text_trim(mut vm, s, self.len) { return s }
-        }
-        if self.held.get() is Some(s) &&
-            self.len > 1 &&
-            self.room - self.len <= max(self.room / 4, SPARE)
-        {
-            s.now().len = self.len as u32
-            return s
-        }
+        if self.held.get() is Some(s) { return cut_down(mut vm, s, self.said())? }
         text_of(mut vm, self.said())?
     }
 }

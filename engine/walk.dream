@@ -102,12 +102,17 @@ impl Vm {
     pub fn present(self, o: Gc<Object>, i: i64) -> Value {
         if i < INDEXES { o.held(i as u32) } else { EMPTY }
     }
-    @noinline
+    @inline
     pub fn element_read(mut self, o: Gc<Object>, i: i64) -> Value
         fails Thrown
     {
         let v = self.present(o, i)
-        if likely(v != EMPTY) { return v }
+        if likely(v != EMPTY) { v } else { self.element_past(o, i)? }
+    }
+    @noinline
+    fn element_past(mut self, o: Gc<Object>, i: i64) -> Value
+        fails Thrown
+    {
         if self.absent(o, i) { return UNDEFINED }
         get_index(mut self, o.value(), i)?
     }

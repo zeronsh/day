@@ -1,18 +1,23 @@
 use array_change.copied
-use builder.Builder
+use builder.{Builder, cut_down}
+use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
+use raw.room_at
+use chars.Chars.Narrow
 use builtin_object.object_to_string
 use builtin_string.repeated
 use calls.{call, native_low, too_deep}
 use callback.require_callable
 use chars.Chars
 use elements.{DENSE_MOST}
-use layout.{ARRAY, Gc, Link, Object, PROXY, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
+use layout.{
+    ARRAY, Gc, Link, OBJECT, Object, PROXY, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown
+}
 use native.arg
 use gc.alloc_leaf
 use join.{int_len, put_all_before, put_int_before}
 use property.get_known
 use species.Made
-use string.{TEXT_MOST, char_text, narrow_head, too_long}
+use string.{TEXT_MOST, char_text, narrow_head, new_narrow, too_long}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -62,7 +67,42 @@ fn width_of(v: Value) -> u64? {
         let flat = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
         return if flat { Some(s.len as u64) } else { None }
     }
-    if v.is_nullish() || v == EMPTY { Some(0) } else { None }
+    if v.is_nullish() || v == EMPTY { return Some(0) }
+    if v.is_double() { Some(F64_ROOM as u64) } else { None }
+}
+
+fn laid(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, most: usize) -> Gc<Text>
+    fails Thrown
+{
+    let out = new_narrow(mut vm, most + INT_ROOM)?
+    let from = out.bits +% 16
+    let (gap, unit) = (
+        between.len as usize,
+        if between.len == 1 { between.narrow(0, 1)[0] } else { 0 }
+    )
+    var at = from
+    for i in 0..o.extent().len {
+        if i != 0 {
+            if gap == 1 {
+                room_at<u8>(at, 1).fill(unit)
+            } else if gap != 0 {
+                room_at<u8>(at, gap).copy_from(between.narrow(0, gap))
+            }
+            at = at +% gap as u64
+        }
+        let v = o.element_get(i)
+        if v.is_int() {
+            at = at +% i32_write(mut room_at<u8>(at, INT_ROOM), v.to_int()) as u64
+        } else if v.is_double() {
+            at = at +% f64_write(mut room_at<u8>(at, F64_ROOM), v.to_double()) as u64
+        } else if v.is_cell() {
+            let s: Gc<Text> = Gc.at(v.bits)
+            let n = s.len as usize
+            room_at<u8>(at, n).copy_from(s.narrow(0, n))
+            at = at +% n as u64
+        }
+    }
+    cut_down(mut vm, out, Narrow(out.narrow(0, (at -% from) as usize)))?
 }
 
 fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
@@ -70,11 +110,14 @@ fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
 {
     let Some(gap) = width_of(between.value()) else { return None }
     var n = (o.count() -% 1) as u64 *% gap
+    var exact = true
     for v in o.values() {
         let Some(width) = width_of(v) else { return None }
         n +%= width
+        exact = exact && !v.is_double()
     }
     if n < 2 || n > TEXT_MOST as u64 { return None }
+    if !exact { return Some(laid(mut vm, o, between, n as usize)?) }
     let out = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
     var end = out.bits +% n
     for i in (0..o.extent().len).rev() {
@@ -139,6 +182,10 @@ fn piece(mut vm: Vm, mut out: Builder, v: Value, local: bool, between: Gc<Text>)
     out.text(mut vm, between)?
 }
 
+fn is_flat(vm: Vm, o: Gc<Object>) -> bool {
+    (o.kind() == ARRAY || o.kind() == OBJECT) && o.is_dense() && vm.bare_above(o)
+}
+
 fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Value
     fails Thrown
 {
@@ -154,7 +201,7 @@ fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> 
         if v.is_number() || v.is_string() { return vm.to_text(v)?.value() }
         if v.is_nullish() || v == EMPTY { return vm.empty().value() }
     }
-    if !local && vm.is_plain(o) && len == o.count() && woven(mut vm, o, between)? is Some(s) {
+    if !local && is_flat(vm, o) && len == o.count() && woven(mut vm, o, between)? is Some(s) {
         return s.value()
     }
     if native_low(vm) { fail too_deep(mut vm) }
