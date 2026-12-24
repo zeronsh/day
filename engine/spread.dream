@@ -1,11 +1,11 @@
 use calls.{
-    arguments_pad, construct, frame_argc, link_call, op_call_slow, op_unwind,
+    arguments_pad, construct, frame_argc, is_entry, link_call, op_call_slow, op_unwind,
     resume_frame, stack_low
 }
 use create.copy_values
 use bytecode.{Ins, Op}
 use frame.{Pc, Regs}
-use instance.{instance_alloc, instance_find}
+use instance.{instance_alloc, instance_find, instance_is_current, instance_near}
 use layout.{CLASS_CTOR, CONSTRUCTOR, Code, FUNCTION, Function, Gc, Object, Thrown}
 use raw.Spot
 use rows.copy_filled
@@ -91,6 +91,50 @@ pub fn op_new_spread() {
 
 @op
 pub fn op_super_forward() {
+    let from = Pc { at: r.link(3).bits }.site()
+    let is_new = from.op_byte() == Op.New as u8
+    if is_entry(r) || !is_new && from.op_byte() != Op.NewSpread as u8 {
+        jump! { op_super_forward_base }
+    }
+    let n = if is_new { from.c() as u64 } else { vm.argc }
+    let above = vm.proto_of(callee_of(r).to())
+    if above.is_none() { jump! { op_super_forward_base } }
+    let parent: Gc<Function> = Gc.at(above.bits)
+    let cell = parent.cell()
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_super_forward_base } }
+    let code = parent.code
+    let top = max(r.at + k.link(1).bits, r.above(n + 1).at)
+    if n < code.nparams as u64 || stack_low(vm, Regs { at: top }.above(n)) {
+        jump! { op_super_forward_base }
+    }
+    var this = EMPTY
+    if code.flags & DERIVED == 0 {
+        let target = vm.new_target
+        if !target.is_script_function() { jump! { op_super_forward_base } }
+        let e = instance_near(vm, Gc.at(target.bits))
+        if e.callee != target || !instance_is_current(e, Gc.at(target.bits)) {
+            jump! { op_super_forward_base }
+        }
+        let Some(o) = instance_alloc(mut vm, e) else { jump! { op_super_forward_base } }
+        this = o.value()
+    }
+    let site = Ins { bits: i.bits & 0xffff_0000 | Op.NewSpread as u64 }
+    let f = resume_frame(r, top, site, pc, parent.value(), code.k)
+    f.set(0, this)
+    var j = 1u64
+    while unlikely(j <= n) {
+        f.put(j, r.pick(j))
+        j += 1
+    }
+    r.above(i.a() as u64).put(4, this)
+    vm.argc = n
+    let (pc, r, k) = (code.start, f, code.k)
+    go! {}
+}
+
+@op
+@noinline
+fn op_super_forward_base() {
     let n = frame_argc(vm, r)
     let above = vm.proto_of(callee_of(r).to())
     let target = vm.new_target
