@@ -1,6 +1,5 @@
-use create.copy_values
+use copying.{row_taken, slots_taken}
 use describe.{is_above_writable, own_read}
-use frame.Regs
 use gc.{barrier, barrier_cell}
 use key.Key
 use keys.{EVERY, own_keys}
@@ -35,10 +34,38 @@ fn filled_shape(mut vm: Vm, blank: Gc<Shape>, s: Gc<Shape>) -> Gc<Shape>?
 }
 
 @noinline
+fn adopt_wide(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, blank: Gc<Shape>, s: Gc<Shape>) -> bool
+    fails Thrown
+{
+    if blank.slots != 0 || (blank.sflags | s.sflags) & (SPECIAL & ~SHAPE_DICTIONARY) != 0 {
+        return false
+    }
+    let proto_key = vm.names.__proto__
+    var (place, in_order) = (0u32, true)
+    for e in s.entries() {
+        let key = Key { bits: e.key }
+        if key.is_none() {
+            in_order = false
+            continue
+        }
+        if e.attrs != PLAIN || key == proto_key || key.is_symbol() { return false }
+        in_order = in_order && e.slot == place
+        place +%= 1
+    }
+    let d = vm.dictionary_clone(s, blank, in_order)?
+    let elements = if to.is_sparse() { 1 } else { to.extent().cap as usize }
+    vm.storage_grow(to, ool_cap_for(d, d.slots), elements)?
+    vm.set_shape(to, d)
+    slots_taken(mut vm, to, from, s, in_order)
+    true
+}
+
+@noinline
 fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
     fails Thrown
 {
     let (blank, s) = (vm.shape_of(to), vm.shape_of(from))
+    if vm.is_wide_dictionary(s) { return adopt_wide(mut vm, to, from, blank, s)? }
     if blank.slots != 0 || s.slots != s.count || (blank.sflags | s.sflags) & SPECIAL != 0 {
         return false
     }
@@ -55,12 +82,11 @@ fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
         vm.storage_grow(to, wide, elements)?
     }
     vm.set_shape(to, next)
-    var held = 0u32
     if next.cell.aux == s.cell.aux {
-        held = min(s.slots, s.cell.aux as u32)
-        copy_values(Regs { at: from.bits + 16 }, Regs { at: to.bits + 16 }, held as u64)
+        row_taken(to, from, s.slots)
+    } else {
+        for j in 0..s.slots { to.slot(j).set(from.slot(j).get()) }
     }
-    for j in held..s.slots { to.slot(j).set(from.slot(j).get()) }
     true
 }
 

@@ -9,7 +9,7 @@ use layout.{
     SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_PARTED, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP,
     STRING, Shape, Sparse, Text, Thrown
 }
-use platform.pages_unmap
+use platform.{memory_copy, pages_unmap}
 use roots.shape_drop_dead
 use space.{Row, row_new}
 use std.cpu.{likely, unlikely}
@@ -278,6 +278,14 @@ fn table_copy(mut vm: Vm, t: Link<PropTable>, count: u32, least: u32) -> Gc<Prop
 {
     let r = table_new(mut vm, least)?
     let Some(old) = t.get() else { return r }
+    if old.cap == r.cap && old.n == count && old.cell.shape == 0 {
+        let size =
+            16 + r.cap as usize * ENTRY + if r.cap > LINEAR_MOST { r.cap as usize * 8 } else { 0 }
+        memory_copy((r.bits +% 16) as usize, (old.bits +% 16) as usize, size -% 16)
+        r.now().n = count
+        barrier_cell(mut vm, r.cell())
+        return r
+    }
     var n = 0u32
     for e in old.entries(count) {
         if e.key == 0 { continue }
@@ -544,12 +552,13 @@ impl Vm {
         s.has(SHAPE_DICTIONARY) &&
             s.count -| Gc<PropTable>.at(s.table.bits).cell.shape > SHARED_MOST
     }
-    pub fn dictionary_clone(mut self, s: Gc<Shape>) -> Gc<Shape>
+    pub fn dictionary_clone(mut self, s: Gc<Shape>, over: Gc<Shape>, in_order: bool) -> Gc<Shape>
         fails Thrown
     {
         let t = table_copy(mut self, s.table, s.count, s.count + 1)?
-        for i in 0..t.n { t.entry(i).now().slot = i }
-        let d = self.shape_derive(s, NONE, 0)?
+        if !in_order { for i in 0..t.n { t.entry(i).now().slot = i } }
+        let d = self.shape_derive(over, NONE, 0)?
+        d.now().sflags |= SHAPE_DICTIONARY
         d.now().table = t.link()
         d.now().count = t.n
         d.now().slots = t.n

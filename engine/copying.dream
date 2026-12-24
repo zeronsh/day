@@ -2,14 +2,14 @@ use bytecode.Ins
 use calls.op_unwind
 use create.copy_values
 use describe.own_read
-use elements.nothing
+use elements.copy_slots
 use frame.{Regs, Slot}
 use gc.barrier_cell
 use key.Key
 use keys.own_keys
 use layout.{
     Gc, NON_EXTENSIBLE, OBJECT, Object, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
-    SHAPE_SEALED, SLOW_ELEMENTS, Thrown
+    SHAPE_SEALED, SLOW_ELEMENTS, Shape, Thrown
 }
 use property.is_ready_key
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, ool_cap_for}
@@ -64,20 +64,39 @@ fn clone_wide(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
     {
         return None
     }
-    for e in s.entries() { if e.attrs != PLAIN && e.key != 0 { return None } }
-    let d = vm.dictionary_clone(s)?
+    var (place, in_order) = (0u32, true)
+    for e in s.entries() {
+        if e.attrs != PLAIN && e.key != 0 { return None }
+        in_order = in_order && e.key != 0 && e.slot == place
+        place +%= 1
+    }
+    let d = vm.dictionary_clone(s, s, in_order)?
     let o = vm.object_new(vm.protos.object, from.cell.aux as usize)?
     if o.cell.aux != from.cell.aux { return None }
     vm.storage_grow(o, ool_cap_for(d, d.slots), 0)?
     vm.set_shape(o, d)
-    var n = 0u32
-    for e in s.entries() {
-        if e.key == 0 { continue }
-        o.slot(n).set(from.slot(e.slot).get())
-        n += 1
+    slots_taken(mut vm, o, from, s, in_order)
+    Some(o)
+}
+
+pub fn slots_taken(mut vm: Vm, o: Gc<Object>, from: Gc<Object>, s: Gc<Shape>, in_order: bool) {
+    if in_order && o.cell.aux == from.cell.aux {
+        row_taken(o, from, s.slots)
+    } else {
+        var n = 0u32
+        for e in s.entries() {
+            if e.key == 0 { continue }
+            o.slot(n).set(from.slot(e.slot).get())
+            n += 1
+        }
     }
     barrier_cell(mut vm, o.cell())
-    Some(o)
+}
+
+pub fn row_taken(o: Gc<Object>, from: Gc<Object>, slots: u32) {
+    let held = min(slots, o.cell.aux as u32)
+    copy_values(inline_slots(from), inline_slots(o), held as u64)
+    copy_slots(o.it().bf as u64, from.it().bf as u64, (slots - held) as usize)
 }
 
 fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
@@ -100,9 +119,7 @@ fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
         blank
     }
     if o.cell.aux != from.cell.aux { return None }
-    let held = min(s.slots, s.cell.aux as u32)
-    copy_values(inline_slots(from), inline_slots(o), held as u64)
-    for j in held..s.slots { o.slot(j).set(from.slot(j).get()) }
+    row_taken(o, from, s.slots)
     for j in s.slots..o.cell.aux as u32 { o.slot(j).set(EMPTY) }
     if wide != 0 { vm.set_shape(o, s) }
     barrier_cell(mut vm, o.cell())
@@ -166,7 +183,9 @@ fn copy_props(mut vm: Vm, i: Ins, r: Regs)
     if plain_source(source) is Some(from) {
         let s = vm.shape_of(to)
         let blank = s.count == 0 && s.proto.bits == vm.protos.object.bits && to.extent().len == 0
-        if blank && !from.has(NON_EXTENSIBLE) && clone_plain(mut vm, from)? is Some(o) { return r.set(i.a(), o.value()) }
+        if blank && !from.has(NON_EXTENSIBLE) && clone_plain(mut vm, from)? is Some(o) {
+            return r.set(i.a(), o.value())
+        }
         if copy_plain(mut vm, to, from, [], blank)? { return }
     }
     copy_data(mut vm, to, source)?
