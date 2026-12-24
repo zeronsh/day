@@ -2,8 +2,8 @@ use atom.Atoms
 use cache.caches_worn
 use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
-    MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span,
-    Tables
+    MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STALE, STEP_BYTES, SWEEP,
+    Span, Tables
 }
 use passing.{passing_ask, passing_keep, passing_lift, passing_settle, passing_stays}
 use layout.{
@@ -19,7 +19,7 @@ use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, DIRECT_UNITS, GRANULE, MARK_WORDS,
     SMALL_MOST, class_for, class_units, units_for
 }
-use space.{put_word, word_at}
+use space.{ones_in, ones_new, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use value.{UNDEFINED, Value}
 use vm.{Vm, vm_new}
@@ -431,19 +431,18 @@ fn sweep_blocks(mut h: Heap, most: u32) {
         var n = 1u32
         if info.state == SMALL {
             let first = b as usize * MARK_WORDS as usize
-            let words = h.tables.marks.items(first, MARK_WORDS as usize)
-            var count = 0u32
-            for word in words { count += word.count_ones() }
             let bytes = info.units as i64 * GRANULE as i64
-            if full {
-                var added = 0u32
-                let last = h.tables.last.items(first, MARK_WORDS as usize)
-                for (word, was) in words.iter().zip(last.iter()) {
-                    added += (word & ~was).count_ones()
+            let used = info.sweep != 0 || info.bytes >= STALE as u64
+            var count = info.bytes as u32
+            if full || used {
+                let marks = h.tables.marks
+                count = ones_in(marks, first)
+                if full && used {
+                    h.swept.small_new += ones_new(marks, h.tables.last, first) as i64 * bytes
                 }
-                h.swept.small_new += added as i64 * bytes
+                h.block(b).bytes = count as u64
+                h.block(b).sweep = 0
             }
-            h.block(b).sweep = 0
             if count == 0 {
                 h.block(b).state = FREE_BLOCK
             } else {

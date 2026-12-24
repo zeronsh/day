@@ -11,12 +11,13 @@ use sizes.{
     MARK_WORDS, SMALL_MOST, SMALL_UNITS, WORD_BYTES, cell_start, class_for, class_units, units_for,
     units_in
 }
-use space.{List, Row, any_inside, put_word, row_free, row_new, word_at}
+use space.{List, Row, any_inside, ones_in, put_word, row_free, row_new, word_at}
 use std.cpu.{likely, unlikely}
 use vm.Vm
 
 pub const FREE_BLOCK: u8 = 0
 pub const SMALL: u8 = 1
+pub const STALE: u32 = u32.MAX
 pub const MIXED: u8 = 2
 pub const LARGE: u8 = 3
 pub const TAIL: u8 = 4
@@ -539,6 +540,11 @@ impl Heap {
         self.mixed = b
         true
     }
+    pub fn count_again(mut self, b: u32) {
+        let state = self.block(b).state
+        if state == SMALL { self.block(b).bytes = STALE as u64 }
+        if state == MIXED { self.block(b).next = STALE }
+    }
     @inline
     pub fn filled(self, b: u32) -> u64 { self.block(b).dirty }
     fn fill_to(mut self, b: u32, at: u64) { self.block(b).dirty = at }
@@ -648,6 +654,12 @@ impl Heap {
         }
         put_word(starts, word_at(starts) | 1 << MIXED_HEAD as u32)
     }
+    @inline
+    pub fn starts_at(self, off: u64) -> bool {
+        let granule = off % BLOCK / GRANULE
+        let starts = word_at(self.base +% off - off % BLOCK +% granule / 64 * 8)
+        starts >> (granule % 64) as u32 & 1 != 0
+    }
     @noinline
     pub fn mixed_start(self, off: u64) -> u64
         ensures result < BLOCK_GRANULES
@@ -682,10 +694,15 @@ impl Heap {
     }
     @noinline
     pub fn sweep_mixed(mut self, b: u32) {
-        let first = b as usize * MARK_WORDS as usize
+        self.holes = 0
+        let info = self.block(b)
+        let used = info.sweep as u32 != info.link || info.dirty != MIXED_HEAD
+        if !used && !self.cycle.full && info.next != STALE {
+            self.swept.live += info.bytes as i64
+            return
+        }
         let marks = self.tables.marks
-        var count = 0u32
-        for word in marks.items(first, MARK_WORDS as usize) { count +%= word.count_ones() }
+        let count = ones_in(marks, b as usize * MARK_WORDS as usize)
         if self.cycle.full {
             self.swept.small_new += self.mixed_bytes(b, marks, Some(self.tables.last))
         }
@@ -703,7 +720,6 @@ impl Heap {
         self.starts_join(b)
         self.block(b).link = self.block(b).sweep as u32
         self.fill_to(b, MIXED_HEAD)
-        self.holes = 0
         self.swept.live += self.block(b).bytes as i64
         if self.stress != 0 { self.poison_mixed(b) }
     }
@@ -729,6 +745,7 @@ impl Heap {
         self.block(b).class = class as u8
         self.block(b).units = class_units(class) as u16
         self.block(b).sweep = 0
+        self.block(b).bytes = STALE as u64
         self.block(b).link = 0
         self.block(b).fresh = if clean { 0 } else { FRESH_ALL }
         self.block(b).clean = false

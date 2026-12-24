@@ -1,4 +1,4 @@
-use atom.{COUNTED_BYTES, NUMBERS, SMALL}
+use atom.{CHARS, COUNTED_BYTES, NUMBERS, SMALL}
 use cache.{caches_drop_dead, instances_drop_dead}
 use embed.embed_mark
 use function.FunctionShapes
@@ -6,6 +6,8 @@ use heap.Heap
 use jobs.jobs_mark
 use json_node.Nodes
 use json_plan.Writers
+use known.Known
+use protos.Protos
 use later.{later_age, later_drop}
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
@@ -20,14 +22,17 @@ use vm.{CACHE_BYTES, STACK_BYTES, Vm}
 
 const CHUNK: u64 = 4096
 
+struct Part {
+    from: u64
+    bytes: u64
+}
+
 pub fn roots_mark(mut vm: Vm, first: bool) {
     vm.seen_code = SeenCode {}
+    if vm.atoms.counted { vm.atoms.numbers.clear(NUMBERS) }
     if vm.heap.cycle.full {
         vm.atoms.wide = [Link.none(); 128]
-        if vm.atoms.counted {
-            vm.atoms.small.clear(SMALL)
-            vm.atoms.numbers.clear(NUMBERS)
-        }
+        if vm.atoms.counted { vm.atoms.small.clear(SMALL) }
         vm.atoms.counted = false
         if first {
             vm.regexps.age()
@@ -41,10 +46,26 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
 }
 
 pub fn fields_mark(mut vm: Vm) {
-    let from = place_of(vm)
+    let exact = [
+        Part { from: place_of(vm.atoms.chars), bytes: CHARS * 8 },
+        Part { from: place_of(vm.names), bytes: bytes_of<Known>() },
+        Part { from: place_of(vm.protos), bytes: bytes_of<Protos>() },
+        Part { from: place_of(vm.ctors), bytes: bytes_of<Protos>() }
+    ]
+    for part in exact { vm.heap.mark_words(part.from, part.bytes / 8) }
     let (shared, own) = vm.stop.shared()
-    around_heap(mut vm.heap, from, shared)
-    around_heap(mut vm.heap, own, from + bytes_of<Vm>())
+    let heap = Part { from: place_of(vm.heap), bytes: bytes_of<Heap>() }
+    let apart = Part { from: shared, bytes: own -| shared }
+    var from = place_of(vm)
+    let end = from + bytes_of<Vm>()
+    while from < end {
+        var next = Part { from: end, bytes: 0 }
+        for part in [exact[0], exact[1], exact[2], exact[3], heap, apart] {
+            if part.from >= from && part.from < next.from { next = part }
+        }
+        span_mark(mut vm.heap, from, next.from)
+        from = max(next.from + next.bytes, from + 1)
+    }
     if vm.atoms.counted {
         let counted = vm.atoms.small.at as u64
         mark_range(mut vm.heap, counted, counted + COUNTED_BYTES as u64)

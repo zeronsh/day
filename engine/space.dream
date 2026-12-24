@@ -207,6 +207,71 @@ pub fn any_inside(at: u64, base: u64, limit: u64) -> bool {
 }
 
 @inline
+pub fn ids_inside(at: u64, least: u32, room: u32) -> bool {
+    let ids: Simd<u32, 16> = load_lanes(at)
+    let from: Simd<u32, 16> = Simd.splat(least)
+    let rooms: Simd<u32, 16> = Simd.splat(room)
+    (ids - from).lanes_lt(rooms).any()
+}
+
+const ONES: [u8; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4]
+pub const COUNTED: usize = 32
+
+@inline
+fn ones_of(x: Simd<u8, 16>) -> Simd<u8, 16> {
+    let table: Simd<u8, 16> = Simd.load(ONES)
+    table.permute(x & Simd.splat(15)) + table.permute(x >> 4)
+}
+
+@inline
+fn ones_added(lanes: Simd<u8, 16>) -> u32 {
+    let pairs: Simd<u16, 8> = lanes.view_as()
+    ((pairs & Simd.splat(0xff)) + (pairs >> 8)).sum() as u32
+}
+
+@noinline
+pub fn ones_in(words: Row<u64>, from: usize) -> u32 {
+    if from > words.len || words.len - from < COUNTED { panic("the heap is damaged") }
+    let at = words.at as u64 +% from as u64 *% 8
+    var lanes: Simd<u8, 16> = Simd.splat(0)
+    for i in 0..COUNTED as u64 / 2 { lanes = lanes + ones_of(load_lanes(at +% i *% 16)) }
+    ones_added(lanes)
+}
+
+@noinline
+pub fn ones_new(words: Row<u64>, old: Row<u64>, from: usize) -> u32 {
+    if from > words.len || words.len - from < COUNTED { panic("the heap is damaged") }
+    if from > old.len || old.len - from < COUNTED { panic("the heap is damaged") }
+    let (at, before) = (words.at as u64 +% from as u64 *% 8, old.at as u64 +% from as u64 *% 8)
+    var lanes: Simd<u8, 16> = Simd.splat(0)
+    for i in 0..COUNTED as u64 / 2 {
+        let now: Simd<u8, 16> = load_lanes(at +% i *% 16)
+        lanes = lanes + ones_of(now.and_not(load_lanes(before +% i *% 16)))
+    }
+    ones_added(lanes)
+}
+
+test "ones are counted in strides as they are one by one"(xs: [u64; 40], ys: [u64; 40], at: u8) {
+    let (xs, ys) = (xs, ys)
+    let from = at as usize % 9
+    let (a, b) = (row_new<u64>(40) else { return }, row_new<u64>(40) else { return })
+    var (all, new) = (0u32, 0u32)
+    for i in 0..40 {
+        a.write(i, xs[i])
+        b.write(i, ys[i])
+        if i < from || i >= from + COUNTED { continue }
+        all += xs[i].count_ones()
+        new += (xs[i] & ~ys[i]).count_ones()
+    }
+    expect ones_in(a, from) == all && ones_new(a, b, from) == new
+    a.write(from, u64.MAX)
+    for i in 0..40 { a.write(i, u64.MAX) }
+    expect ones_in(a, from) == 2048
+    row_free(a)
+    row_free(b)
+}
+
+@inline
 pub fn bytes_of<T>() -> u64 { size_of<T>() as u64 }
 
 @inline
