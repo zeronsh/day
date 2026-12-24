@@ -36,7 +36,7 @@ impl Wake for Bell {
     fn wake(self: Arc<Self>) {
         let waker = {
             let mut ready = lock(&self.ready);
-            if !self.rung.swap(true, Ordering::Relaxed) {
+            if !self.rung.swap(true, Ordering::AcqRel) {
                 ready.tasks.push(self.task);
             }
             ready.waker.take()
@@ -101,7 +101,7 @@ impl Tasks {
         let ready = std::mem::take(&mut lock(&self.ready).tasks);
         for id in ready {
             let Some(mut task) = self.all.borrow_mut().remove(&id) else { continue };
-            task.bell.rung.store(false, Ordering::Relaxed);
+            task.bell.rung.swap(false, Ordering::AcqRel);
             let waker = Waker::from(task.bell.clone());
             match catch_unwind(AssertUnwindSafe(|| task.work.as_mut().poll(&mut Context::from_waker(&waker)))) {
                 Ok(Poll::Pending) => drop(self.all.borrow_mut().insert(id, task)),

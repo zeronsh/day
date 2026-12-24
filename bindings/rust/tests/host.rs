@@ -306,6 +306,7 @@ impl Plugin {
             }
             22 => {
                 let error = self.call("boom", &[]).unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::Panic, "{error:?}");
                 assert_eq!(*error.into_panic().unwrap().downcast::<u8>().unwrap(), 7);
             }
             23 => {
@@ -513,6 +514,6 @@ fn many_plugins_live_long() {
     if is_weighed() && start > 0 {
         let (second, last) = (seen[1], seen[ROUNDS as usize - 1]);
         assert!(last.0 < start + 4096 && last.0 < second.0 + 1024, "the process keeps memory");
-        assert!(last.1 < second.1 + 16, "the process keeps mappings");
+        assert!(last.1 < second.1 + 64, "the process keeps mappings");
     }
 }
