@@ -1397,7 +1397,8 @@ pub fn square(mut r: [u64], a: [u64], mut t: [u64], stop: Atomic<u32>)
     multiply_halves(mut r, a, a, mut t, true, stop)?
 }
 
-fn reciprocal(d: u64) -> u64
+@inline
+fn near_reciprocal(d: u64) -> u64
     requires d >= 1 << 63
 {
     let v0 = ((1u64 << 19) - 3 * 256) / (d >> 55)
@@ -1407,10 +1408,7 @@ fn reciprocal(d: u64) -> u64
     let odd = d & 1
     let half = (d >> 1) + odd
     let (_, up) = v2.mul_full((v2 >> 1 & 0u64 -% odd) -% v2 *% half)
-    let v3 = (v2 <<% 31) +% (up >> 1)
-    let (low, high) = v3.mul_full(d)
-    let (_, c) = low.carrying_add(d, false)
-    v3 -% (high +% d +% c as u64)
+    (v2 <<% 31) +% (up >> 1)
 }
 
 @cold
@@ -1567,17 +1565,25 @@ fn reciprocal_slowly(w: u64) -> u64
     q
 }
 
-fn divisor(d: u64) -> Divisor
-    requires d > 0
-    ensures result.d == d
+fn reciprocal(w: u64) -> u64
+    requires w >= 1 << 63
+    ensures result * w < HALF * HALF * (HALF * HALF - w)
+    ensures result * w + w >= HALF * HALF * (HALF * HALF - w)
 {
-    let (f, w) = scale_up(d)
-    let v = reciprocal(w)
-    let (low, high) = v.mul_full(w)
-    let (t, c) = low.carrying_add(w, false)
+    let x = near_reciprocal(w)
     let g = u64.MAX - w + 1
+    let (l, h) = x.mul_full(w)
+    let (m, b) = l.carrying_add(w, false)
+    let up = h < g && h + (b as u64) < g
+    assert x + up as u64 <= u64.MAX by not_last(x, w, l, h, m, b, up)
+    let v = x + up as u64
+    let low = if up { m } else { l }
+    let high = if up { h +% b as u64 } else { h }
+    let (t, c) = low.carrying_add(w, false)
     if high < g && high +% c as u64 >= g {
-        assert v * w < HALF * HALF * g && v * w + w >= HALF * HALF * g by gap_checked(
+        assert low + HALF * HALF * high == v * w by one_higher(x, w, l, h, m, b, v, low, high, up)
+        ghost let k = v * w
+        assert k < HALF * HALF * g && k + w >= HALF * HALF * g by gap_checked(
             v,
             w,
             low,
@@ -1586,9 +1592,17 @@ fn divisor(d: u64) -> Divisor
             t,
             g
         )
-        return Divisor { d, f, w, v }
+        return v
     }
-    Divisor { d, f, w, v: reciprocal_slowly(w) }
+    reciprocal_slowly(w)
+}
+
+fn divisor(d: u64) -> Divisor
+    requires d > 0
+    ensures result.d == d
+{
+    let (f, w) = scale_up(d)
+    Divisor { d, f, w, v: reciprocal(w) }
 }
 
 @inline
@@ -2300,6 +2314,36 @@ fn divide_scaled(mut q: [u64], mut t: [u64], d: [u64], stop: Atomic<u32>)
     assert value(u) < value(d) && u == t[..n]
 }
 
+fn divide_once(mut r: [u64], a: [u64], d: [u64]) -> u64
+    requires d.len > 1 && a.len == d.len && r.len == d.len && d[d.len - 1] != 0
+    requires d.len < isize.MAX as usize
+    ensures value(a) == result * value(d) + value(r) && value(r) < value(d)
+{
+    let n = d.len
+    let x = a[n - 1] / d[n - 1]
+    copy(mut r, a)
+    ghost let b = r
+    assert value(b) == value(a) by same_value(b, a)
+    let taken = sub_times(mut r, d, x)
+    assert value(r) + value(d) * x == value(b) + taken * power(n) by same_top(
+        r,
+        b,
+        d,
+        x,
+        taken,
+        r.len,
+        n
+    )
+    if taken == 0 && limbs_cmp(r, d) == Less {
+        assert taken * power(n) == 0 by scaled(taken, 0, power(n))
+        return x
+    }
+    assert value(a) < HALF * HALF * value(d) && value(d) > 0 by one_digit_more(a, d)
+    let y = mend(mut r, d, x, 0, taken)
+    assert 0 * power(n) == 0 by scaled(0, 0, power(n))
+    y
+}
+
 pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
     fails Stopped
     requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
@@ -2315,6 +2359,11 @@ pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64]
         assert value(r) == r[0] by single(r)
         assert value(d) == d[0] by single(d)
         assert value(q) * value(d) == value(q) * d[0] by times_same(q, d, d[0])
+        return
+    }
+    if q.len == 1 && d[n - 1] >= HALF {
+        q[0] = divide_once(mut r, a, d)
+        assert value(q) == q[0] by single(q)
         return
     }
     let (f, g) = scale_divisor(mut r, d)
@@ -4129,6 +4178,20 @@ fn read_back(s: [u8], radix: u64) -> Vec<u64>
     }
     r.truncate(n)
     r
+}
+
+test "a reciprocal is at most one above its estimate"(d: u64, k: u32, near: i32) {
+    let by = near.magnitude() as u64
+    for w in [d | 1 << 63, 1 << 63 | 1 << (k % 64), (1 << 63) +% by, 0u64 -% (by | 1)] {
+        if w < 1 << 63 { continue }
+        let x = near_reciprocal(w)
+        let (low, high) = x.mul_full(w)
+        let g = 0 -% w
+        let (more, c) = low.carrying_add(w, false)
+        let (_, e) = more.carrying_add(w, false)
+        let next = high +% c as u64
+        expect high < g && (next >= g || next +% e as u64 >= g)
+    }
 }
 
 test "a division gives the dividend back"(x: [u64], y: [u64], seed: u64) {

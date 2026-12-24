@@ -3455,3 +3455,49 @@ ghost fn sparse_quotient(o: [u64], a: [u64], q: [u64], d: [u64], r: [u64], z: us
             z
         )
 }
+
+ghost fn one_digit_more(a: [u64], d: [u64])
+    requires a.len == d.len && d.len > 1 && d[d.len - 1] != 0
+    ensures value(a) < HALF * HALF * value(d) && value(d) > 0
+{
+    let n = d.len - 1
+    assert value(a) + 1 <= power(a.len) by bounded(a)
+    assert power(n + 1) == HALF * HALF * power(n) by next(n)
+    assert value(d) == value(d[..n]) + d[n] * power(n) by unfolded(d, n)
+    assert d[n] * power(n) >= power(n)
+}
+
+ghost fn one_higher(
+    x: u64,
+    w: u64,
+    l: u64,
+    h: u64,
+    m: u64,
+    b: bool,
+    v: u64,
+    low: u64,
+    high: u64,
+    up: bool
+)
+    requires w >= 1 << 63 && l + HALF * HALF * h == x * w
+    requires m + b as u64 * (HALF * HALF) == l + w
+    requires up implies h + b as u64 < HALF * HALF - w && high == h + b as u64 && low == m
+    requires v == x + up as u64
+    requires !up implies low == l && high == h
+    ensures low + HALF * HALF * high == v * w
+{
+    assert (x + 1) * w == x * w + w
+}
+
+ghost fn not_last(x: u64, w: u64, l: u64, h: u64, m: u64, b: bool, up: bool)
+    requires w >= 1 << 63 && l + HALF * HALF * h == x * w
+    requires m + b as u64 * (HALF * HALF) == l + w
+    requires up implies h + b as u64 < HALF * HALF - w
+    ensures x + up as u64 <= u64.MAX
+{
+    if up && x == u64.MAX {
+        assert x * w == HALF * HALF * w - w
+        assert m + HALF * HALF * (h + b as u64) == HALF * HALF * w
+        assert h + b as u64 == w
+    }
+}
