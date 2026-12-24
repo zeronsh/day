@@ -306,7 +306,13 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
         r.get(pc.third(i))
     }
     let y = if F == RI { pc.far_third(i) as i32 } else { low(b) }
-    let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
+    let ints = if F == RI {
+        a.bits >= t
+    } else if A == AND {
+        a.bits & b.bits >= t
+    } else {
+        both_ints(a, b, t)
+    }
     if A != DIV && A != EXP && likely(ints) && whole<A, F>(a, b, y, t) is Some(z) {
         give! { z }
     }
@@ -421,7 +427,7 @@ fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
 @inline
 pub fn raised(a: Value, t: u64) -> Value? {
     let x = low(a)
-    Some(tagged(t, x.checked_add(1)? as u32))
+    if unlikely(x == i32.MAX) { None } else { Some(tagged(t, x as u32 +% 1)) }
 }
 
 @op
@@ -486,6 +492,20 @@ pub fn holds<const C: usize, T: Ord + Eq>(a: T, b: T) -> bool {
 @inline
 fn verdict(b: bool) -> u64 { if b { YES } else { NO } }
 
+macro cells_unlike(c: Tokens) -> Code {
+    let (a, b) = (Code.ident("a"), Code.ident("b"))
+    quote {
+        let (x, y) = (box_at($a).cell, box_at($b).cell)
+        if x.flags & y.flags & STR_UNIQUE != 0 {
+            verdict($c == SNE)
+        } else if x.kind != y.kind || (x.kind != STRING && x.kind != BIGINT) {
+            verdict($c == SNE)
+        } else {
+            UNKNOWN
+        }
+    }
+}
+
 macro unlike(c: Tokens) -> Code {
     let (a, b, m) = (Code.ident("a"), Code.ident("b"), Code.ident("m"))
     quote {
@@ -495,14 +515,7 @@ macro unlike(c: Tokens) -> Code {
             if ($a.bits | $b.bits) & $m != 0 {
                 verdict($c == SNE)
             } else {
-                let (x, y) = (box_at($a).cell, box_at($b).cell)
-                if x.kind != y.kind || (x.kind != STRING && x.kind != BIGINT) {
-                    verdict($c == SNE)
-                } else if x.kind == STRING && x.flags & y.flags & STR_UNIQUE != 0 {
-                    verdict($c == SNE)
-                } else {
-                    UNKNOWN
-                }
+                cells_unlike! { $c }
             }
         } else if $a.is_nullish() {
             verdict($b.is_nullish() != ($c == NE))
@@ -576,7 +589,15 @@ pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
         jump! { op_compare_jump_slow<C, NEGATED, F> }
     }
     let b = if F == RK { k.get(pc.second(i)) } else { r.get(pc.second(i)) }
-    let v = test! { C }
+    let v = if (C == SEQ || C == SNE) && F == RK && (a.bits | b.bits) & m == 0 {
+        if a == b {
+            verdict(C == SEQ)
+        } else {
+            cells_unlike! { C }
+        }
+    } else {
+        test! { C }
+    }
     if unlikely(v == UNKNOWN) { jump! { op_compare_jump_slow<C, NEGATED, F> } }
     if (v == YES) != NEGATED {
         let pc = pc.jump(i.far_c())
