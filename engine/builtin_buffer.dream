@@ -1,3 +1,6 @@
+use quick
+use quick_view.turned
+use raw.room
 use buffer.{
     DETACHED, IMMUTABLE, MOST_BYTES, RESIZABLE, SHARED, TRACKING, OUTSIDE, buffer_detach,
     buffer_new, buffer_resize, buffer_steal, buffer_sync, data_view, no_room, shared_buffer_new,
@@ -63,26 +66,26 @@ pub const DATA_VIEW: [Member; 26] = [
     getter("buffer", view_buffer),
     getter("byteLength", view_byte_length),
     getter("byteOffset", view_byte_offset),
-    method("getInt8", 1, view_get<I8>),
-    method("getUint8", 1, view_get<U8>),
-    method("getInt16", 1, view_get<I16>),
-    method("getUint16", 1, view_get<U16>),
-    method("getInt32", 1, view_get<I32>),
-    method("getUint32", 1, view_get<U32>),
-    method("getFloat16", 1, view_get<F16>),
-    method("getFloat32", 1, view_get<F32>),
-    method("getFloat64", 1, view_get<F64>),
+    method("getInt8", 1, view_get<I8>, quick.VIEW_GET + 0),
+    method("getUint8", 1, view_get<U8>, quick.VIEW_GET + 1),
+    method("getInt16", 1, view_get<I16>, quick.VIEW_GET + 3),
+    method("getUint16", 1, view_get<U16>, quick.VIEW_GET + 4),
+    method("getInt32", 1, view_get<I32>, quick.VIEW_GET + 5),
+    method("getUint32", 1, view_get<U32>, quick.VIEW_GET + 6),
+    method("getFloat16", 1, view_get<F16>, quick.VIEW_GET + 7),
+    method("getFloat32", 1, view_get<F32>, quick.VIEW_GET + 8),
+    method("getFloat64", 1, view_get<F64>, quick.VIEW_GET + 9),
     method("getBigInt64", 1, view_get<I64>),
     method("getBigUint64", 1, view_get<U64>),
-    method("setInt8", 2, view_set<I8>),
-    method("setUint8", 2, view_set<U8>),
-    method("setInt16", 2, view_set<I16>),
-    method("setUint16", 2, view_set<U16>),
-    method("setInt32", 2, view_set<I32>),
-    method("setUint32", 2, view_set<U32>),
-    method("setFloat16", 2, view_set<F16>),
-    method("setFloat32", 2, view_set<F32>),
-    method("setFloat64", 2, view_set<F64>),
+    method("setInt8", 2, view_set<I8>, quick.VIEW_SET + 0),
+    method("setUint8", 2, view_set<U8>, quick.VIEW_SET + 1),
+    method("setInt16", 2, view_set<I16>, quick.VIEW_SET + 3),
+    method("setUint16", 2, view_set<U16>, quick.VIEW_SET + 4),
+    method("setInt32", 2, view_set<I32>, quick.VIEW_SET + 5),
+    method("setUint32", 2, view_set<U32>, quick.VIEW_SET + 6),
+    method("setFloat16", 2, view_set<F16>, quick.VIEW_SET + 7),
+    method("setFloat32", 2, view_set<F32>, quick.VIEW_SET + 8),
+    method("setFloat64", 2, view_set<F64>, quick.VIEW_SET + 9),
     method("setBigInt64", 2, view_set<I64>),
     method("setBigUint64", 2, view_set<U64>),
     tag("DataView")
@@ -452,10 +455,6 @@ fn place_in(mut vm: Vm, view: Gc<TypedArray>, at: i64, size: i64) -> u64
     view.data +% at as u64
 }
 
-fn turned(x: u64, shift: u32) -> u64 {
-    u64.from_be_bytes(x.to_le_bytes()) >> (64 - (8 << shift % 4) as u32 % 65)
-}
-
 fn view_read(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Value
     fails Thrown
 {
@@ -465,9 +464,9 @@ fn view_read(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Value
     let size = 1i64 << shift
     let place = place_in(mut vm, view, at, size)?
     var x = [0u64]
-    move_bytes(place_of(x), place, size as usize)
+    move_bytes(room(mut x), place, size as usize)
     if shift > 0 && !arg(args, 1).truthy() { x[0] = turned(x[0], shift) }
-    load_element(mut vm, place_of(x), elem)?
+    load_element(mut vm, room(mut x), elem)?
 }
 
 fn view_write(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Value
@@ -481,8 +480,8 @@ fn view_write(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Value
     let size = 1i64 << shift
     let place = place_in(mut vm, view, at, size)?
     var x = [0u64]
-    store_ready(place_of(x), elem, ready)
+    store_ready(room(mut x), elem, ready)
     if shift > 0 && !arg(args, 2).truthy() { x[0] = turned(x[0], shift) }
-    move_bytes(place, place_of(x), size as usize)
+    move_bytes(place, room(mut x), size as usize)
     UNDEFINED
 }

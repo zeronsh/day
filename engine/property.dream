@@ -1,3 +1,7 @@
+use buffer.TRACKING
+use layout.TypedArray
+use quick.TYPED_LENGTH
+use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
 use elements.EPOCH_SPENT
@@ -512,11 +516,26 @@ pub fn op_get_prop_getter() {
     go! {}
 }
 
+@inline
+fn tells_length(v: Value, getter: Value) -> Value? {
+    let f: Gc<NativeFunction> = Gc.at(getter.bits)
+    if !getter.is_cell() || f.object.cell.kind != NATIVE_FUNCTION { return None }
+    if f.quick != TYPED_LENGTH as u16 { return None }
+    let view: Gc<TypedArray> = Gc.at(v.bits)
+    if view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0 { return None }
+    if view.len > 0x7fff_ffff { None } else { Some(Value.int(view.len as i32)) }
+}
+
 @op
 @noinline
 fn op_call_getter() {
     let v = r.get(i.b())
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
+    if tells_length(v, getter) is Some(n) {
+        r.set(i.a(), n)
+        let pc = pc.on(2)
+        go! {}
+    }
     sync(mut vm, pc, r, k)
     let acc = 0.0
     if !getter.is_cell() {

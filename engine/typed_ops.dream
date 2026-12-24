@@ -1,3 +1,7 @@
+use layout.Cursor
+use cursor.ARRAY_KEYS
+use loops.op_iter_next_slow
+use cursor.ARRAY_ENTRIES
 use bytecode.{Ins, Op}
 use convert.f64_to_int32
 use element.{
@@ -156,5 +160,25 @@ pub fn op_set_elem_typed() {
             }
         }
     }
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_iterate_typed() {
+    let it: Gc<Cursor> = Gc.at(r.above(i.b() as u64).get(0).bits)
+    let view: Gc<TypedArray> = Gc.at(it.a.bits)
+    let (at, elem) = (it.index as u64, view.reads)
+    if it.sub == ARRAY_ENTRIES || elem >= 10 || at >= view.len as u64 {
+        jump! { op_iter_next_slow }
+    }
+    it.now().index = at as i64 +% 1
+    r.set(i.a(), if it.sub == ARRAY_KEYS {
+        Value { bits: t | at }
+    } else {
+        load_number(view.data +% (at << (view.shift % 4) as u32), elem)
+    })
+    if i.bits & 0xff00 != 0 { go! {} }
+    let pc = pc.jump(i.far_c())
     go! {}
 }

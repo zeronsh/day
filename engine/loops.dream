@@ -1,3 +1,5 @@
+use layout.TYPED_ARRAY
+use typed_ops.op_iterate_typed
 use arguments.arguments_shown
 use bytecode.{Ins, Op}
 use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
@@ -137,6 +139,7 @@ fn op_iterate_other() {
         if at >= end { jump! { op_iter_next_slow } }
         v = entry_item(mut vm, it, entries.above(at *% wide))
     } else if code <= ARRAY_ENTRIES as u32 {
+        if Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY { jump! { op_iterate_typed } }
         v = array_item(mut vm, it, at, t)
     } else if code == STRING_POINTS as u32 {
         v = text_unit(mut vm, Gc.at(it.a.bits), at)

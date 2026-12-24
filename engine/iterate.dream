@@ -1,3 +1,9 @@
+use layout.{TYPED_ARRAY, TypedArray}
+use raw.Spot
+use typed_kernels.to_values
+use buffer.OUTSIDE
+use buffer.SLOWLY
+use layout.TypedArray
 use arguments.arguments_shown
 use builtin_generator.async_from_sync
 use calls.call
@@ -383,6 +389,17 @@ fn extend_from(mut vm: Vm, list: Gc<Object>, o: Gc<Object>, from: u32)
     array_extend(mut vm, list, Regs { at: o.element(from).at }, n)?
 }
 
+fn append_typed(mut vm: Vm, list: Gc<Object>, view: Gc<TypedArray>) -> bool
+    fails Thrown
+{
+    let n = view.len as usize
+    if view.reads == SLOWLY || view.is(OUTSIDE) || !list_open(mut vm, list, n)? { return false }
+    let held = list.extent().len
+    to_values(mut Spot { at: list.element(held).at }.items<Value>(n), view.data, view.elem)
+    list.extent().now().len = held +% n as u32
+    true
+}
+
 pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
     fails Thrown
 {
@@ -391,6 +408,7 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
         STRING => (quick.STRING_VALUES, quick.STRING_NEXT, vm.protos.string_iterator)
         SET => (quick.SET_VALUES, quick.SET_NEXT, vm.protos.set_iterator)
         ARGUMENTS => (quick.ARRAY_VALUES, quick.ARRAY_NEXT, vm.protos.array_iterator)
+        TYPED_ARRAY => (quick.TYPED_VALUES, quick.ARRAY_NEXT, vm.protos.array_iterator)
         _ => return false
     }
     let (iterator, next) = (vm.names.Symbol_iterator, vm.names.next)
@@ -402,6 +420,7 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
         array_extend_text(mut vm, list, Gc.at(v.bits), 0)?
         return true
     }
+    if cell.kind == TYPED_ARRAY { return append_typed(mut vm, list, Gc.at(v.bits))? }
     if cell.kind == ARGUMENTS {
         let o: Gc<Object> = Gc.at(v.bits)
         let n = arguments_shown(vm, o)

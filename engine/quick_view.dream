@@ -1,0 +1,121 @@
+use calls.op_call_native
+use element.{
+    FLOAT16, FLOAT32, INT16, INT32, INT8, UINT16, UINT32, UINT8, UINT8_CLAMPED, is_near, low_bits,
+    number_in, shift_of
+}
+use frame.Regs
+use layout.{DATA_VIEW, Gc, NativeFunction, TypedArray}
+use math.{f16_bits, f16_value}
+use quick.{VIEW_GET, VIEW_SET}
+use raw.{load, store}
+use std.cpu.unlikely
+use step.{go, jump, op}
+use value.{NAN_BITS, UNDEFINED, Value}
+use vm.Vm
+
+@inline
+fn whole(x: i32, t: u64) -> Value { Value { bits: t | (x as u32) as u64 } }
+
+@inline
+fn broken(f: f64, t: u64) -> Value {
+    Value { bits: (if f != f { NAN_BITS } else { f.to_bits() }) -% t }
+}
+
+@inline
+pub fn turned(x: u64, shift: u32) -> u64 {
+    u64.from_be_bytes(x.to_le_bytes()) >> (64 - (8 << shift % 4) as u32 % 65)
+}
+
+@inline
+fn told(raw: u64, elem: u8, t: u64) -> Value {
+    match elem {
+        INT8 => whole(raw as i8 as i32, t)
+        INT16 => whole(raw as i16 as i32, t)
+        FLOAT16 => broken(f16_value(raw as u16), t)
+        FLOAT32 => broken(f32.from_bits(raw as u32) as f64, t)
+        UINT32 => {
+            if raw < 0x8000_0000 { return Value { bits: t | raw } }
+            Value { bits: (raw as f64).to_bits() -% t }
+        }
+        UINT8 | UINT8_CLAMPED | UINT16 | INT32 => Value { bits: t | raw }
+        _ => broken(f64.from_bits(raw), t)
+    }
+}
+
+@inline
+fn raw_of(v: Value, elem: u8, t: u64) -> u64 {
+    let f = number_in(v, t)
+    match elem {
+        FLOAT16 => f16_bits(f) as u64
+        FLOAT32 => (f as f32).to_bits() as u64
+        _ => if elem > FLOAT32 { f.to_bits() } else { low_bits(f) as u64 }
+    }
+}
+
+@inline
+fn is_little(argc: u16, wanted: u16, v: Value) -> bool {
+    argc >= wanted && v.bits & ~0x1 == 6 && v.bits != 6
+}
+
+@inline
+fn is_told(argc: u16, wanted: u16, v: Value) -> bool {
+    argc < wanted || v == UNDEFINED || v.bits & ~0x1 == 6
+}
+
+@op
+pub fn op_view_get() {
+    let f = r.above(i.b() as u64 + 4)
+    let v = f.get(0)
+    if unlikely(i.c() == 0 || v.bits & m != 0) { jump! { op_call_native } }
+    let view: Gc<TypedArray> = Gc.at(v.bits)
+    let elem = Gc<NativeFunction>.at(f.link(4).bits).quick as u8 -% VIEW_GET
+    let (at, shift, how) = (f.get(1).bits -% t, shift_of(elem), f.get(2))
+    if unlikely(view.object.cell.kind != DATA_VIEW || view.marks != 0) { jump! { op_call_native } }
+    if unlikely(at >= 0x8000_0000 || at + (1 << shift) > view.len as u64) {
+        jump! { op_call_native }
+    }
+    if unlikely(shift > 0 && !is_told(i.c(), 2, how)) { jump! { op_call_native } }
+    let place = view.data +% at
+    var raw = match shift {
+        0 => load<u8>(place) as u64
+        1 => load<u16>(place) as u64
+        2 => load<u32>(place) as u64
+        _ => load<u64>(place)
+    }
+    if shift > 0 && !is_little(i.c(), 2, how) { raw = turned(raw, shift) }
+    r.set(i.a(), told(raw, elem, t))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_view_set() {
+    let f = r.above(i.b() as u64 + 4)
+    let (v, x) = (f.get(0), f.get(2))
+    if unlikely(i.c() < 2 || v.bits & m != 0 || x.bits & t == 0) { jump! { op_call_native } }
+    let view: Gc<TypedArray> = Gc.at(v.bits)
+    let elem = Gc<NativeFunction>.at(f.link(4).bits).quick as u8 -% VIEW_SET
+    let (at, shift, how) = (f.get(1).bits -% t, shift_of(elem), f.get(3))
+    if unlikely(view.object.cell.kind != DATA_VIEW || view.marks != 0 || view.writes >= 10) {
+        jump! { op_call_native }
+    }
+    if unlikely(at >= 0x8000_0000 || at + (1 << shift) > view.len as u64) {
+        jump! { op_call_native }
+    }
+    if unlikely(shift > 0 && !is_told(i.c(), 3, how)) { jump! { op_call_native } }
+    if unlikely(elem < FLOAT16 && !is_near(number_in(x, t))) { jump! { op_call_native } }
+    var raw = raw_of(x, elem, t)
+    if shift > 0 && !is_little(i.c(), 3, how) {
+        raw = turned(if shift == 2 { raw % 0x1_0000_0000 } else { raw }, shift)
+    }
+    let place = view.data +% at
+    match shift {
+        0 => store(place, raw as u8)
+        1 => store(place, raw as u16)
+        2 => store(place, raw as u32)
+        _ => store(place, raw)
+    }
+    r.set(i.a(), UNDEFINED)
+    let pc = pc.on(1)
+    go! {}
+}
