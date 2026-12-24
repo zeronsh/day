@@ -8,13 +8,11 @@ const LONGEST: usize = 0x1_0000
 
 struct Entry {
     site: Link<Cell>
-    source: Link<Source>
     code: Link<Code>
     split: u32
 }
 
-const NOTHING: Entry =
-    Entry { site: Link.none(), source: Link.none(), code: Link.none(), split: 0 }
+const NOTHING: Entry = Entry { site: Link.none(), code: Link.none(), split: 0 }
 
 pub struct SeenCode { of: [Entry; PLACES] = [NOTHING; PLACES] }
 
@@ -28,16 +26,18 @@ fn place_of(site: Link<Cell>, len: usize) -> usize {
 impl SeenCode {
     pub fn find(self, site: Link<Cell>, text: [u8], split: u32, by: Link<Text>) -> Gc<Code>? {
         let e = self.of[place_of(site, text.len)]
-        let source = e.source.get()?
-        if e.site.bits != site.bits || e.split != split || source.bytes as usize != text.len { return None }
+        let code = e.code.get()?
+        let source: Gc<Source> = Gc.at(code.source.bits)
+        if e.site.bits != site.bits || e.split != split || source.bytes as usize != text.len {
+            return None
+        }
         if source.referrer.bits != by.bits || source.told() != text { return None }
-        e.code.get()
+        Some(code)
     }
-    pub fn note(mut self, site: Link<Cell>, split: u32, source: Gc<Source>, code: Gc<Code>) {
-        let text = source.told()
+    pub fn note(mut self, site: Link<Cell>, split: u32, code: Gc<Code>) {
+        let text = Gc<Source>.at(code.source.bits).told()
         if text.len > LONGEST || ascii_prefix(text) != text.len { return }
         if find_unit<1>(text, 0, TICK) != text.len { return }
-        self.of[place_of(site, text.len)] =
-            Entry { site, source: source.link(), code: code.link(), split }
+        self.of[place_of(site, text.len)] = Entry { site, code: code.link(), split }
     }
 }

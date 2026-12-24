@@ -368,7 +368,10 @@ fn scope_of(mut vm: Vm, s: Gc<Scope>, mut told: Told) -> EvalScope
         field_init: s.field_init
     }
     for e in s.entry_list() {
-        out.entries.push(EvalEntry { ..e, name: told_put(mut told, mut vm, Value { bits: e.name.bits })? })
+        out.entries.push(EvalEntry {
+            ..e,
+            name: told_put(mut told, mut vm, Value { bits: e.name.bits })?
+        })
     }
     for p in s.private_list() {
         out.privates.push(EvalPrivate {
@@ -406,12 +409,7 @@ pub fn path_of(source: Gc<Source>) -> Link<Text> {
 }
 
 @noinline
-fn eval_made(
-    mut vm: Vm,
-    source: Gc<Source>,
-    scope: EvalScope,
-    told: Told
-) -> Compiled from source
+fn eval_made(mut vm: Vm, source: Gc<Source>, scope: EvalScope, told: Told) -> Compiled from source
     needs Alloc
     fails Refused
 {
@@ -435,13 +433,11 @@ fn eval_code(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> Gc<C
 {
     let by = path_of(Gc.at(caller.source.bits))
     let site = s.cell().link()
-    if vm.chars(text)? is Narrow(plain) &&
-        vm.seen_code.find(site, plain, WHOLE, by) is Some(code)
-    {
+    if vm.chars(text)? is Narrow(plain) && vm.seen_code.find(site, plain, WHOLE, by) is Some(code) {
         return code
     }
     let code = eval_compiled(mut vm, caller, s, text)?
-    vm.seen_code.note(site, WHOLE, Gc.at(code.source.bits), code)
+    vm.seen_code.note(site, WHOLE, code)
     code
 }
 
@@ -452,7 +448,7 @@ fn source_code(mut vm: Vm, source: Gc<Source>, goal: Goal, split: u32) -> Gc<Cod
     if found is Some(code) { return code }
     let params_end = if split == WHOLE { 0 } else { split }
     let code = compile_in(mut vm, source, Options { goal, params_end })?
-    vm.seen_code.note(Link.none(), split, source, code)
+    vm.seen_code.note(Link.none(), split, code)
     code
 }
 
