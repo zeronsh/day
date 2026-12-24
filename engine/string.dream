@@ -448,6 +448,7 @@ pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc
     if n < SLICE_LEAST {
         if n == 1 { return char_text(mut vm, text.at(from))? }
         let Narrow(bytes) = text else { return new_text(mut vm, text.sub(from, to))? }
+        if n <= 16 && short_piece_near(mut vm, bytes, from, n) is Some(made) { return made }
         let made = alloc_leaf(mut vm, 16 + n, STRING)?.to<Text>()
         narrow_head(made, n as u32)
         var k = 0usize

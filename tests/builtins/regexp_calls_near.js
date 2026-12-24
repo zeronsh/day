@@ -61,3 +61,29 @@ say("nested", "abc".replace(twice, m => m + (/(\d)|(b)/.exec("x" + m) || [""]).l
 say("last", [RegExp.$1, RegExp.lastMatch, RegExp["$`"]]);
 say("set joins", [/[\w$\u00aa-\u00ff\u0100-\u024f]+/.exec("-\u00e9t\u00e9$1")[0], /[^\W\d_]+/.exec("12_ab3")[0], /[\p{Lu}$\p{Nd}_a]+/u.exec("zz9$Aa_z")[0]]);
 console.log(out.join("\n"));
+const steps = [];
+for (const s of ["a1 b22 c333", wide, "", "aaa", rope("a1", " b2".repeat(30))]) {
+  for (const re of [/(\w)(\d+)/g, /x*/g, /x*/gu, /[a-c]/gy, /(?<k>[a-z])\d?/g]) {
+    steps.push([...s.matchAll(re)].map(m => [m.index, ...m, m.groups && m.groups.k]));
+    steps.push(s.split(new RegExp(re.source, re.flags.replace("g", ""))), s.split(re, 2));
+  }
+}
+console.log(JSON.stringify(steps));
+const odd = /b/g;
+let asked = 0;
+odd.lastIndex = { valueOf() { asked++; return 2; } };
+console.log(JSON.stringify([odd.exec("abab"), odd.lastIndex, asked]));
+const still = /b/;
+still.lastIndex = { valueOf() { asked++; return 9; } };
+console.log(JSON.stringify([still.exec("ab"), still.test("ab"), typeof still.lastIndex, asked]));
+const fixed = Object.freeze(/b/g);
+for (const run of [() => fixed.exec("ab"), () => fixed.test("zz"), () => "ab".replace(fixed, "c")]) {
+  try { console.log(JSON.stringify(run())); } catch (e) { console.log(e.name); }
+}
+const again = "a1b2".matchAll(/\d/g);
+const kept = RegExp.prototype.exec;
+console.log(again.next().value[0]);
+RegExp.prototype.exec = function (s) { const m = kept.call(this, s); if (m) m[0] += "!"; return m; };
+console.log(again.next().value[0], JSON.stringify("x1y".split(/\d/)));
+RegExp.prototype.exec = kept;
+console.log(again.next().done, again.next().done);

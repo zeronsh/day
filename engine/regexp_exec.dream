@@ -1,14 +1,15 @@
-use builtin_regexp.{STATEFUL, seek}
+use builtin_regexp.seek
 use elements.Extent
 use frame.{Regs, Slot}
 use gc.{alloc_headed, barrier, barrier_cell}
 use layout.{Gc, Link, Object, Pattern, RegExp, Text, Thrown}
 use raw.{peek, store_lanes}
 use regexp_code.{Found, UNSET, Words}
-use regexp_compile.CAPTURES
+use regexp.begin_in
+use regexp_compile.{CAPTURES, WIDE}
 use regexp_parse.{INDICES, STICKY}
 use regexp_room.bytes_of
-use regexps.{NAMES_INLINE, Search, search_open}
+use regexps.{NAMES_INLINE, Search, Watched, find_again, search_open, tell}
 use std.cpu.unlikely
 use string.{short_piece_near, slice}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
@@ -250,27 +251,39 @@ pub fn matched(
 
 @cold
 @noinline
-fn place_kept(mut vm: Vm, r: Gc<RegExp>) -> usize
+fn exec_kept(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8) -> Value
     fails Thrown
 {
-    vm.to_length(r.last_index)? as usize
+    let at = vm.to_length(r.last_index)? as usize
+    exec_from(mut vm, r, s, ask, if r.pattern.moves() { at } else { 0 })?
 }
 
-@noinline
 pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8) -> Value
     fails Thrown
 {
     let last = r.last_index
-    let far = if unlikely(!last.is_int()) { place_kept(mut vm, r)? } else { 0 }
+    if unlikely(!last.is_int()) { return exec_kept(mut vm, r, s, ask)? }
+    let at = if r.pattern.moves() { max(last.to_int(), 0) as usize } else { 0 }
+    exec_from(mut vm, r, s, ask, at)?
+}
+
+@noinline
+fn exec_from(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8, at: usize) -> Value
+    fails Thrown
+{
+    let (bytes, wide) = bytes_of(vm.chars(s)?)
     let p = r.pattern
-    let moves = p.has(STATEFUL)
-    let at = if !moves { 0 } else if last.is_int() { max(last.to_int(), 0) as usize } else { far }
-    var search = search_open(mut vm, p, s)?
-    let hit = search.find(mut vm, at, p.flags & STICKY | ask)?
-    if moves { seek(mut vm, r, if hit { search.found.end() } else { 0 })? }
-    if !hit { return if ask == 0 { FALSE } else { NULL } }
-    search.told(mut vm)
+    let how = p.flags & STICKY | ask | wide as u8 * WIDE
+    var found = begin_in(vm.regexps.room, Watched { p }, bytes, at, how)
+    if !found.is_hit() {
+        if !found.is_miss() { found = find_again(mut vm, p, s, at, how, found)? }
+        if !found.is_hit() {
+            if p.moves() { seek(mut vm, r, 0)? }
+            return if ask == 0 { FALSE } else { NULL }
+        }
+    }
+    if p.moves() { seek(mut vm, r, found.end())? }
+    tell(mut vm, p, s, found.from())
     if ask == 0 { return TRUE }
-    let (bytes, wide) = bytes_of(search.text)
-    matched(mut vm, p, s, bytes, wide as u32, search.found)?
+    matched(mut vm, p, s, bytes, wide as u32, found)?
 }

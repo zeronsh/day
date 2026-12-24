@@ -614,12 +614,12 @@ pub fn matches_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
     if it.state & FINISHED != 0 { return DONE }
-    let (Some(o), Some(s)) = (it.a.object(), it.b.string()) else { return DONE }
+    let (o, s): (Gc<Object>, Gc<Text>) = (Gc.at(it.a.bits), Gc.at(it.b.bits))
     if it.state & EVERY != 0 && has_our_exec(mut vm, o)? {
         let r = o.to<RegExp>()
         let v = exec_ours(mut vm, r, s, CAPTURES)?
         let ended = r.last_index == Value.int(vm.regexps.told.from as i32)
-        if v != NULL && r.pattern.has(STATEFUL) && !ended { return v }
+        if v != NULL && r.pattern.moves() && !ended { return v }
         return matches_settle(mut vm, it, o, s, v)?
     }
     let v = exec_any(mut vm, o, s, false)?
@@ -700,7 +700,7 @@ fn split_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, limit: u32) -> Value
     fails Thrown
 {
     let p = r.pattern
-    let a = vm.array_new(0, 3)?
+    let a = vm.array_new(0, 5)?
     if limit == 0 { return a.value() }
     var out = Pieces { a, left: limit }
     var found = search_open(mut vm, p, s)?
