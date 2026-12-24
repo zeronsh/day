@@ -972,3 +972,354 @@ ghost fn same_inner(m: [u64], s: [u64], x: [u64], y: [u64], u: [u64], v: [u64], 
 {
     assert value(m) == value(s) by same_value(m, s)
 }
+
+ghost fn piece_added(r: [u64], s: [u64], p: [u64], a: [u64], b: [u64], i: usize, j: usize, c: bool)
+    requires i <= j &&
+        j <= a.len &&
+        r.len == s.len &&
+        r.len == j + b.len &&
+        r.len < isize.MAX as usize &&
+        r[..i] == s[..i]
+    requires value(s) == value(a[..i]) * value(b) && value(p) == value(a[i..j]) * value(b)
+    requires value(r[i..]) + c as u64 * power(r.len - i) == value(s[i..]) + value(p)
+    ensures value(r) == value(a[..j]) * value(b)
+{
+    assert value(r) == value(r[..i]) + value(r[i..]) * power(i) by joined(r, i)
+    assert value(s) == value(s[..i]) + value(s[i..]) * power(i) by joined(s, i)
+    assert value(r[..i]) == value(s[..i]) by same_value(r[..i], s[..i])
+    assert value(r[i..]) * power(i) + c as u64 * power(r.len - i) * power(i) ==
+        value(s[i..]) * power(i) + value(p) * power(i) by added_scaled(
+            r[i..],
+            s[i..],
+            p,
+            c,
+            r.len - i,
+            i
+        )
+    assert power(i + (r.len - i)) == power(i) * power(r.len - i) by powers(i, r.len - i)
+    assert value(a[..j]) == value(a[..i]) + value(a[i..j]) * power(i) by cut(a, i, j)
+    assert value(a[..j]) * value(b) == value(a[..i]) * value(b) + value(p) * power(i) by grouped(
+        a[..j],
+        a[..i],
+        a[i..j],
+        b,
+        p,
+        i
+    )
+    assert value(r) + c as u64 * power(r.len) == value(a[..j]) * value(b)
+    assert !c && value(r) == value(a[..j]) * value(b) by no_carry(r, a[..j], b, c)
+}
+
+ghost fn grouped(w: [u64], x: [u64], y: [u64], b: [u64], p: [u64], i: usize)
+    requires value(w) == value(x) + value(y) * power(i) && value(p) == value(y) * value(b)
+    ensures value(w) * value(b) == value(x) * value(b) + value(p) * power(i)
+{
+    assert value(p) * power(i) == value(y) * value(b) * power(i)
+}
+
+ghost fn multiple_grows(k: usize, m: usize)
+    requires m > 0
+    ensures (k + 1) * m == k * m + m
+{}
+
+ghost fn rest_of(n: usize, k: usize, m: usize)
+    requires m > 0 && k * m <= n && n < k * m + m
+    ensures n % m == n - k * m
+{
+    let q = n / m
+    assert n == q * m + n % m
+    if q < k { assert q * m + m <= k * m by multiples(q, k, m) }
+    if q > k { assert k * m + m <= q * m by multiples(k, q, m) }
+    assert q == k
+}
+
+ghost fn multiples(q: usize, k: usize, m: usize)
+    requires q < k
+    ensures q * m + m <= k * m
+{}
+
+ghost fn turned(p: [u64], b: [u64], x: [u64], y: [u64])
+    requires value(p) == value(b) * value(x) && x == y
+    ensures value(p) == value(y) * value(b)
+{
+    assert value(x) == value(y) by same_value(x, y)
+}
+
+ghost fn whole_product(r: [u64], a: [u64], b: [u64], w: usize, n: usize)
+    requires w == r.len && n == a.len && value(r[..w]) == value(a[..n]) * value(b)
+    ensures value(r) == value(a) * value(b)
+{
+    assert value(r[..w]) == value(r) by same_value(r[..w], r)
+    assert value(a[..n]) == value(a) by same_value(a[..n], a)
+}
+
+ghost fn crosses(a: [u64], i: usize) -> u64
+    requires i <= a.len
+{
+    if i == 0 { 0 } else { crosses(a, i - 1) + crossed_at(a, i - 1) }
+}
+
+ghost fn crossed_at(a: [u64], i: usize) -> u64
+    requires i < a.len
+{
+    a[i] * value(a[i + 1..]) * power(2 * i + 1)
+}
+
+ghost fn squares(a: [u64], i: usize) -> u64
+    requires i <= a.len
+{
+    if i == 0 { 0 } else { squares(a, i - 1) + a[i - 1] * a[i - 1] * power(2 * (i - 1)) }
+}
+
+ghost fn tail_squared(a: [u64], x: u64, y: [u64], i: usize)
+    requires value(a) == x + HALF * HALF * value(y) && i + 2 < isize.MAX as usize
+    ensures value(a) * value(a) * power(i) ==
+        x * x * power(i) + 2 * (x * value(y) * power(i + 1)) + value(y) * value(y) * power(i + 2)
+{
+    assert power(i + 1) == HALF * HALF * power(i) by next(i)
+    assert power(i + 1 + 1) == HALF * HALF * power(i + 1) by next(i + 1)
+    assert value(a) * value(a) == x * value(a) + HALF * HALF * (value(y) * value(a))
+    assert x * value(a) == x * x + HALF * HALF * (x * value(y))
+    assert value(y) * value(a) == x * value(y) + HALF * HALF * (value(y) * value(y))
+}
+
+ghost fn apart_at(a: [u64], i: usize, k: usize) -> bool
+    requires i <= a.len
+{
+    value(a) * value(a) ==
+        2 * crosses(a, i) + squares(a, i) + value(a[i..]) * value(a[i..]) * power(k)
+}
+
+ghost fn apart_first(a: [u64])
+    ensures apart_at(a, 0, 0)
+{
+    assert value(a[0..]) == value(a) by same_value(a[0..], a)
+    assert power(0) == 1 && crosses(a, 0) == 0 && squares(a, 0) == 0
+    assert value(a[0..]) * value(a[0..]) == value(a) * value(a)
+}
+
+ghost fn apart_next(a: [u64], k: usize, n: usize, m: usize)
+    requires n == k + 1 &&
+        n <= a.len &&
+        m == 2 * k + 2 &&
+        2 * a.len < isize.MAX as usize - 4 &&
+        apart_at(a, k, 2 * k)
+    ensures apart_at(a, n, m)
+{
+    let t = a[k..]
+    assert value(t) == t[0] + HALF * HALF * value(t[1..]) by first_apart(t, t.len - 1)
+    assert t[1..] == a[n..] && t[0] == a[k]
+    assert value(t) == a[k] + HALF * HALF * value(a[n..])
+    assert value(t) * value(t) * power(2 * k) ==
+        a[k] * a[k] * power(2 * k) +
+            2 * (a[k] * value(a[n..]) * power(2 * k + 1)) +
+            value(a[n..]) * value(a[n..]) * power(2 * k + 2) by tail_squared(t, a[k], a[n..], 2 * k)
+    assert crosses(a, n) == crosses(a, k) + a[k] * value(a[n..]) * power(2 * k + 1) by crosses_next(
+        a,
+        k,
+        n
+    )
+    assert squares(a, n) == squares(a, k) + a[k] * a[k] * power(2 * k) by squares_next(a, k, n)
+}
+
+ghost fn square_apart(a: [u64], i: usize)
+    requires i <= a.len && 2 * a.len < isize.MAX as usize - 4
+    ensures apart_at(a, i, 2 * i)
+{
+    if i == 0 {
+        assert apart_at(a, 0, 0) by apart_first(a)
+    } else {
+        assert apart_at(a, i - 1, 2 * (i - 1)) by square_apart(a, i - 1)
+        assert apart_at(a, i, 2 * i) by apart_next(a, i - 1, i, 2 * i)
+    }
+}
+
+ghost fn square_whole(a: [u64])
+    requires 2 * a.len < isize.MAX as usize - 4
+    ensures value(a) * value(a) == 2 * crosses(a, a.len) + squares(a, a.len)
+{
+    assert apart_at(a, a.len, 2 * a.len) by square_apart(a, a.len)
+    assert value(a[a.len..]) == 0
+}
+
+ghost fn first_cross(r: [u64], a: [u64], c: u64)
+    requires a.len > 1 && r.len == a.len + 1 && r[0] == 0 && r[a.len] == c
+    requires value(r[1..a.len]) + c * power(a.len - 1) == value(a[1..]) * a[0]
+    ensures value(r) == crosses(a, 1)
+{
+    let n = a.len
+    assert value(r) == value(r[..n]) + r[n] * power(n) by unfolded(r, n)
+    assert value(r[..n]) == r[..n][0] + HALF * HALF * value(r[..n][1..]) by first_apart(
+        r[..n],
+        n - 1
+    )
+    assert r[..n][1..] == r[1..n]
+    assert value(r[..n][1..]) == value(r[1..n]) by same_value(r[..n][1..], r[1..n])
+    assert HALF * HALF * (c * power(n - 1)) == c * power(n - 1 + 1) by over_moves(c, n - 1)
+    assert power(1) == HALF * HALF * power(0) by next(0)
+    assert power(0) == 1
+    assert crosses(a, 0) == 0
+    assert crosses(a, 1) == crosses(a, 0) + crossed_at(a, 0)
+    assert crosses(a, 1) == crosses(a, 0) + a[0] * value(a[1..]) * power(1)
+    assert a[0] * value(a[1..]) * power(1) == HALF * HALF * (value(a[1..]) * a[0])
+}
+
+ghost fn next_cross(r: [u64], s: [u64], a: [u64], i: usize, m: usize, c: u64)
+    requires i < a.len &&
+        m == a.len + i &&
+        r.len == m + 1 &&
+        s.len == m &&
+        m < isize.MAX as usize &&
+        r[m] == c
+    requires r[..2 * i + 1] == s[..2 * i + 1] && value(s) == crosses(a, i)
+    requires value(r[2 * i + 1..m]) + c * power(a.len - i - 1) ==
+        value(s[2 * i + 1..]) + value(a[i + 1..]) * a[i]
+    ensures value(r) == crosses(a, i + 1)
+{
+    let at = 2 * i + 1
+    assert value(r) == value(r[..m]) + r[m] * power(m) by unfolded(r, m)
+    assert value(r[..m]) == value(r[..at]) + value(r[at..m]) * power(at) by cut(r, at, m)
+    assert value(s) == value(s[..at]) + value(s[at..]) * power(at) by joined(s, at)
+    assert value(r[..at]) == value(s[..at]) by same_value(r[..at], s[..at])
+    assert c * power(m) == c * power(a.len - i - 1) * power(at) by out_moves(
+        c,
+        at,
+        a.len - i - 1,
+        m
+    )
+    assert value(r[at..m]) * power(at) + c * power(a.len - i - 1) * power(at) ==
+        value(s[at..]) * power(at) + value(a[i + 1..]) * (a[i] * power(at)) by row_scaled_at(
+            r[at..m],
+            s[at..],
+            a[i + 1..],
+            a[i],
+            c,
+            a.len - i - 1,
+            at
+        )
+    assert i + 1 - 1 == i
+    assert crosses(a, i + 1) == crosses(a, i) + crossed_at(a, i)
+    assert crosses(a, i + 1) == crosses(a, i) + a[i] * value(a[i + 1..]) * power(2 * i + 1)
+}
+
+ghost fn row_scaled_at(r: [u64], s: [u64], a: [u64], f: u64, out: u64, n: usize, j: usize)
+    requires value(r) + out * power(n) == value(s) + value(a) * f
+    ensures value(r) * power(j) + out * power(n) * power(j) ==
+        value(s) * power(j) + value(a) * (f * power(j))
+{}
+
+ghost fn crosses_step(a: [u64], k: usize)
+    requires k < a.len
+    ensures crosses(a, k + 1) == crosses(a, k) + crossed_at(a, k)
+{}
+
+ghost fn crosses_next(a: [u64], k: usize, n: usize)
+    requires n == k + 1 && n <= a.len
+    ensures crosses(a, n) == crosses(a, k) + a[k] * value(a[n..]) * power(2 * k + 1)
+{
+    assert crosses(a, k + 1) == crosses(a, k) + crossed_at(a, k) by crosses_step(a, k)
+    assert crossed_at(a, k) == a[k] * value(a[k + 1..]) * power(2 * k + 1)
+    assert value(a[k + 1..]) == value(a[n..]) by same_value(a[k + 1..], a[n..])
+}
+
+ghost fn squares_next(a: [u64], k: usize, n: usize)
+    requires n == k + 1 && n <= a.len
+    ensures squares(a, n) == squares(a, k) + a[k] * a[k] * power(2 * k)
+{
+    assert n - 1 == k
+}
+
+ghost fn doubled(r: [u64], s: [u64], q: u64, j: usize, z: u64, high: u64, out: u64)
+    requires j + 1 < isize.MAX as usize && j < r.len && r.len == s.len && r[..j] == s[..j]
+    requires r[j] + HALF * HALF * out == 2 * q + z + high
+    ensures value(r[..j + 1]) + out * power(j + 1) ==
+        value(s[..j]) + high * power(j) + 2 * (q * power(j)) + z * power(j)
+{
+    assert value(r[..j + 1]) == value(r[..j]) + r[j] * power(j) by longer(r, j)
+    assert value(r[..j]) == value(s[..j]) by same_value(r[..j], s[..j])
+    assert out * power(j + 1) == out * (HALF * HALF * power(j)) by limb_moves(out, j)
+    assert r[j] * power(j) + out * (HALF * HALF * power(j)) ==
+        2 * (q * power(j)) + z * power(j) + high * power(j) by doubled_limb(
+            r[j],
+            out,
+            q,
+            z,
+            high,
+            j
+        )
+}
+
+ghost fn doubled_limb(x: u64, out: u64, q: u64, z: u64, high: u64, j: usize)
+    requires x + HALF * HALF * out == 2 * q + z + high
+    ensures x * power(j) + out * (HALF * HALF * power(j)) ==
+        2 * (q * power(j)) + z * power(j) + high * power(j)
+{}
+
+ghost fn squared_limb(q: [u64], a: [u64], i: usize, lo: u64, hi: u64)
+    requires i < a.len &&
+        q.len == 2 * a.len &&
+        q.len < isize.MAX as usize - 4 &&
+        lo + HALF * HALF * hi == a[i] * a[i]
+    ensures 2 * value(q[..2 * i + 2]) + squares(a, i + 1) ==
+        2 * value(q[..2 * i]) +
+            squares(a, i) +
+            2 * (q[2 * i] * power(2 * i)) +
+            lo * power(2 * i) +
+            2 * (q[2 * i + 1] * power(2 * i + 1)) +
+            hi * power(2 * i + 1)
+{
+    let k = 2 * i
+    assert value(q[..k + 1 + 1]) == value(q[..k + 1]) + q[k + 1] * power(k + 1) by longer(q, k + 1)
+    assert value(q[..k + 1]) == value(q[..k]) + q[k] * power(k) by longer(q, k)
+    assert power(k + 1) == HALF * HALF * power(k) by next(k)
+    assert squares(a, i + 1) == squares(a, i) + a[i] * a[i] * power(2 * i) by squares_next(
+        a,
+        i,
+        i + 1
+    )
+}
+
+ghost fn squared(r: [u64], q: [u64], a: [u64], high: u64)
+    requires r.len == 2 * a.len &&
+        q.len == r.len &&
+        r.len < isize.MAX as usize - 4 &&
+        value(q) == crosses(a, a.len)
+    requires value(r) + high * power(r.len) == 2 * value(q) + squares(a, a.len)
+    ensures value(r) == value(a) * value(a)
+{
+    assert value(a) * value(a) == 2 * crosses(a, a.len) + squares(a, a.len) by square_whole(a)
+    assert value(a) * value(a) + 1 <= power(a.len + a.len) by product_fits(a, a)
+    if high > 0 {
+        assert 0 * power(r.len) + power(r.len) <= high * power(r.len) by one_above(0, high, r.len)
+    }
+}
+
+ghost fn last_cross(r: [u64], a: [u64])
+    requires r.len == 2 * a.len &&
+        a.len > 0 &&
+        r[r.len - 1] == 0 &&
+        value(r[..r.len - 1]) == crosses(a, a.len - 1)
+    ensures value(r) == crosses(a, a.len)
+{
+    let n = a.len
+    assert value(r) == value(r[..r.len - 1]) + r[r.len - 1] * power(r.len - 1) by unfolded(
+        r,
+        r.len - 1
+    )
+    assert crosses(a, n - 1 + 1) == crosses(a, n - 1) + crossed_at(a, n - 1) by crosses_step(
+        a,
+        n - 1
+    )
+    assert value(a[n - 1 + 1..]) == 0
+}
+
+ghost fn inner_same(x: [u64], y: [u64], u: [u64], v: [u64], d: [u64], m: [u64], less: bool)
+    requires x == u && y == v && value(m) == value(d) * value(d)
+    requires less implies value(d) + value(x) == value(y)
+    requires !less implies value(d) + value(y) == value(x)
+    ensures crosswise(m, x, y, u, v, true)
+{
+    assert value(x) == value(u) by same_value(x, u)
+    assert value(y) == value(v) by same_value(y, v)
+    assert crosswise(m, x, y, u, v, less == less) by inner(x, y, u, v, d, d, m, less, less)
+}

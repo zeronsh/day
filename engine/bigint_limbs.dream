@@ -1013,7 +1013,89 @@ fn middle(mut t: [u64], mut m: [u64], lo: [u64], hi: [u64], minus: bool)
     }
 }
 
+@inline
+fn twice_plus(mut r: [u64], j: usize, z: u64, c: bool, d: bool) -> (bool, bool)
+    requires j < r.len && r.len < isize.MAX as usize
+    ensures r[j + 1..] == old(r)[j + 1..]
+    ensures value(r[..j + 1]) + (result.0 as u64 + result.1 as u64) * power(j + 1) ==
+        value(old(r)[..j]) +
+            (c as u64 + d as u64) * power(j) +
+            2 * (old(r)[j] * power(j)) +
+            z * power(j)
+{
+    let q = r[j]
+    let (x, e) = q.carrying_add(q, c)
+    let (y, f) = x.carrying_add(z, d)
+    ghost let s = r
+    r[j] = y
+    assert value(r[..j + 1]) + (e as u64 + f as u64) * power(j + 1) ==
+        value(s[..j]) +
+            (c as u64 + d as u64) * power(j) +
+            2 * (q * power(j)) +
+            z * power(j) by doubled(r, s, q, j, z, c as u64 + d as u64, e as u64 + f as u64)
+    (e, f)
+}
+
+@inline
+fn double_and_square(mut r: [u64], a: [u64])
+    requires r.len == 2 * a.len && r.len < isize.MAX as usize - 4 && value(r) == crosses(a, a.len)
+    ensures value(r) == value(a) * value(a)
+{
+    ghost let q = r
+    var (c, d) = (false, false)
+    for i in 0..a.len
+        invariant r[2 * i..] == q[2 * i..]
+        invariant value(r[..2 * i]) + (c as u64 + d as u64) * power(2 * i) ==
+            2 * value(q[..2 * i]) + squares(a, i)
+    {
+        let k = 2 * i
+        let (lo, hi) = a[i].mul_full(a[i])
+        assert r[k] == r[k..][0] &&
+            r[k + 1] == r[k..][1] &&
+            r[k..][0] == q[k..][0] &&
+            r[k..][1] == q[k..][1]
+        (c, d) = twice_plus(mut r, k, lo, c, d)
+        assert r[k + 1] == q[k + 1]
+        (c, d) = twice_plus(mut r, k + 1, hi, c, d)
+        assert 2 * value(q[..2 * i + 2]) + squares(a, i + 1) ==
+            2 * value(q[..2 * i]) +
+                squares(a, i) +
+                2 * (q[2 * i] * power(2 * i)) +
+                lo * power(2 * i) +
+                2 * (q[2 * i + 1] * power(2 * i + 1)) +
+                hi * power(2 * i + 1) by squared_limb(q, a, i, lo, hi)
+    }
+    assert value(r) == value(a) * value(a) by squared(r, q, a, c as u64 + d as u64)
+}
+
+@noinline
+fn square_school(mut r: [u64], a: [u64])
+    requires r.len == 2 * a.len && a.len > 0 && r.len < isize.MAX as usize - 4
+    ensures value(r) == value(a) * value(a)
+{
+    let n = a.len
+    r[0] = 0
+    if n > 1 {
+        let first = times(mut r[1..n], a[1..], a[0])
+        r[n] = first
+        assert value(r[..n + 1]) == crosses(a, 1) by first_cross(r[..n + 1], a, first)
+        for i in 1..n - 1
+            invariant value(r[..n + i]) == crosses(a, i)
+        {
+            let m = n + i
+            ghost let s = r[..m]
+            let out = add_times(mut r[2 * i + 1..m], a[i + 1..], a[i])
+            r[m] = out
+            assert value(r[..m + 1]) == crosses(a, i + 1) by next_cross(r[..m + 1], s, a, i, m, out)
+        }
+    }
+    r[2 * n - 1] = 0
+    assert value(r) == crosses(a, n) by last_cross(r, a)
+    double_and_square(mut r, a)
+}
+
 const KARATSUBA: usize = 28
+const SQUARE_KARATSUBA: usize = 56
 
 @inline
 fn difference(
@@ -1024,9 +1106,11 @@ fn difference(
     u: [u64],
     v: [u64],
     mut t: [u64],
+    same: bool,
     stop: Atomic<u32>
 ) -> bool
     fails Stopped
+    requires same implies x == u && y == v
     requires x.len == u.len &&
         y.len == v.len &&
         y.len <= x.len &&
@@ -1038,8 +1122,13 @@ fn difference(
 {
     let h = x.len
     let less = abs_diff(mut r[..h], x, y)
+    if same {
+        multiply_halves(mut m, r[..h], r[..h], mut t, true, stop)?
+        assert crosswise(m, x, y, u, v, true) by inner_same(x, y, u, v, r[..h], m, less)
+        return true
+    }
     let other = abs_diff(mut r[h..], u, v)
-    multiply_halves(mut m, r[..h], r[h..], mut t, stop)?
+    multiply_halves(mut m, r[..h], r[h..], mut t, false, stop)?
     assert crosswise(m, x, y, u, v, less == other) by inner(
         x,
         y,
@@ -1115,24 +1204,41 @@ fn assemble(mut r: [u64], mut t: [u64], a: [u64], b: [u64], h: usize, minus: boo
 }
 
 @inline
-fn outer_products(mut r: [u64], a: [u64], b: [u64], h: usize, mut t: [u64], stop: Atomic<u32>)
+fn outer_products(
+    mut r: [u64],
+    a: [u64],
+    b: [u64],
+    h: usize,
+    mut t: [u64],
+    same: bool,
+    stop: Atomic<u32>
+)
     fails Stopped
+    requires same implies a == b
     requires a.len == b.len && r.len == 2 * a.len && r.len < isize.MAX as usize / 4
     requires h > 0 && h < a.len && a.len <= 2 * h && t.len >= 3 * h
     ensures outer(r, 2 * h, a[..h], a[h..], b[..h], b[h..])
 {
     let w = 2 * h
-    multiply_halves(mut r[..w], a[..h], b[..h], mut t, stop)?
+    multiply_halves(mut r[..w], a[..h], b[..h], mut t, same, stop)?
     ghost let lo = r[..w]
     assert value(lo) == value(a[..h]) * value(b[..h])
-    multiply_halves(mut r[w..], a[h..], b[h..], mut t, stop)?
+    multiply_halves(mut r[w..], a[h..], b[h..], mut t, same, stop)?
     assert r[..w] == lo
     assert value(r[..w]) == value(lo) by same_value(r[..w], lo)
     assert value(r[w..]) == value(a[h..]) * value(b[h..])
 }
 
-fn multiply_halves(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+pub fn multiply_halves(
+    mut r: [u64],
+    a: [u64],
+    b: [u64],
+    mut t: [u64],
+    same: bool,
+    stop: Atomic<u32>
+)
     fails Stopped
+    requires same implies a == b
     requires a.len == b.len &&
         r.len == 2 * a.len &&
         a.len > 0 &&
@@ -1141,16 +1247,25 @@ fn multiply_halves(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<
     ensures value(r) == value(a) * value(b)
 {
     let n = a.len
-    if n < KARATSUBA { return multiply_school(mut r, a, b) }
+    if same {
+        if n < SQUARE_KARATSUBA {
+            square_school(mut r, a)
+            assert value(a) == value(b) by same_value(a, b)
+            assert value(r) == value(a) * value(b) by times_same(a, b, value(b))
+            return
+        }
+    } else if n < KARATSUBA {
+        return multiply_school(mut r, a, b)
+    }
     if n >= 512 && stop.peek() != 0 { fail Stopped {} }
     let h = n - n / 2
     let w = 2 * h
     assert n <= w && w <= n + 1 && 3 * h + 1 <= 2 * n
     let minus =
-        difference(mut r[..w], mut t[..w], a[..h], a[h..], b[..h], b[h..], mut t[w..], stop)?
+        difference(mut r[..w], mut t[..w], a[..h], a[h..], b[..h], b[h..], mut t[w..], same, stop)?
     ghost let m = t[..w]
     assert crosswise(m, a[..h], a[h..], b[..h], b[h..], minus)
-    outer_products(mut r, a, b, h, mut t[w..], stop)?
+    outer_products(mut r, a, b, h, mut t[w..], same, stop)?
     assert t[..w] == m
     assert crosswise(t[..w], a[..h], a[h..], b[..h], b[h..], minus) by same_inner(
         t[..w],
@@ -1162,4 +1277,105 @@ fn multiply_halves(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<
         minus
     )
     assemble(mut r, mut t, a, b, h, minus)
+}
+
+pub fn multiply_scratch(n: usize, m: usize) -> usize
+    requires m <= n && n < isize.MAX as usize / 16
+{
+    if m < KARATSUBA {
+        0
+    } else if m == n {
+        3 * m
+    } else if 2 * m < n {
+        9 * m
+    } else {
+        2 * n + 5 * m
+    }
+}
+
+@inline
+fn add_piece(mut r: [u64], a: [u64], b: [u64], p: [u64], i: usize, j: usize)
+    requires i < j &&
+        j <= a.len &&
+        r.len == a.len + b.len &&
+        p.len == j - i + b.len &&
+        r.len < isize.MAX as usize
+    requires value(r[..i + b.len]) == value(a[..i]) * value(b) &&
+        value(p) == value(a[i..j]) * value(b)
+    ensures value(r[..j + b.len]) == value(a[..j]) * value(b)
+{
+    let (m, w) = (i + b.len, j + b.len)
+    ghost let low = r[..m]
+    clear(mut r[m..w])
+    ghost let s = r[..w]
+    assert s[m..] == r[m..w] && s[..m] == low
+    assert value(s[m..]) == 0 by same_value(s[m..], r[m..w])
+    assert value(s) == value(s[..m]) by padded(s, m)
+    assert value(s[..m]) == value(low) by same_value(s[..m], low)
+    ghost let u = r[i..w]
+    assert value(s[i..]) == value(u) by same_value(s[i..], u)
+    let c = add_to(mut r[i..w], p)
+    assert value(r[i..w]) + c as u64 * power(u.len) == value(u) + value(p)
+    ghost let t = r[..w]
+    assert c as u64 * power(u.len) == c as u64 * power(t.len - i) by powers_same(
+        c as u64,
+        u.len,
+        t.len - i
+    )
+    assert t[i..] == r[i..w] && t[..i] == s[..i]
+    assert value(t[i..]) == value(r[i..w]) by same_value(t[i..], r[i..w])
+    assert value(t) == value(a[..j]) * value(b) by piece_added(t, s, p, a, b, i, j, c)
+}
+
+pub fn multiply(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires r.len == a.len + b.len &&
+        b.len <= a.len &&
+        b.len > 0 &&
+        r.len < isize.MAX as usize / 16
+    requires t.len >= multiply_scratch(a.len, b.len)
+    ensures value(r) == value(a) * value(b)
+{
+    let (n, m) = (a.len, b.len)
+    if m < KARATSUBA { return multiply_school(mut r, a, b) }
+    if n == m { return multiply_halves(mut r, a, b, mut t, false, stop)? }
+    let w = 2 * m
+    multiply_halves(mut r[..w], a[..m], b, mut t, false, stop)?
+    assert t.len >= 5 * m
+    var i = m
+    while i + m <= n
+        invariant m <= i && i <= n
+        invariant value(r[..i + m]) == value(a[..i]) * value(b)
+    {
+        multiply_halves(mut t[..w], a[i..i + m], b, mut t[w..], false, stop)?
+        add_piece(mut r, a, b, t[..w], i, i + m)
+        i += m
+    }
+    if i == n {
+        assert value(r) == value(a) * value(b) by whole_product(r, a, b, i + m, i)
+        return
+    }
+    let v = n - i + m
+    multiply(mut t[..v], b, a[i..], mut t[v..], stop)?
+    assert value(t[..v]) == value(a[i..n]) * value(b) by turned(t[..v], b, a[i..], a[i..n])
+    add_piece(mut r, a, b, t[..v], i, n)
+    assert value(r) == value(a) * value(b) by whole_product(r, a, b, n + m, n)
+}
+
+pub fn square_scratch(n: usize) -> usize
+    requires n < isize.MAX as usize / 16
+{
+    if n < SQUARE_KARATSUBA { 0 } else { 3 * n }
+}
+
+pub fn square(mut r: [u64], a: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires r.len == 2 * a.len &&
+        a.len > 0 &&
+        r.len < isize.MAX as usize / 16 &&
+        t.len >= square_scratch(a.len)
+    ensures value(r) == value(a) * value(a)
+{
+    if a.len < SQUARE_KARATSUBA { return square_school(mut r, a) }
+    multiply_halves(mut r, a, a, mut t, true, stop)?
 }
