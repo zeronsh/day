@@ -1,3 +1,4 @@
+use scratch.scratch_open
 use builder.Builder
 use callback.{Callback, callback_open}
 use calls.{call, construct}
@@ -414,14 +415,18 @@ fn string_locale_compare(mut vm: Vm, this: Value, args: [Value]) -> Value
     let order = if a is Narrow(_) && b is Narrow(_) {
         a.compare(b)
     } else {
-        canonical_order(mut vm, a, b)
+        canonical_order(mut vm, a, b)?
     }
     Value.int((order > 0) as i32 - (order < 0) as i32)
 }
 
 @noinline
-fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32 {
-    provide Alloc = Arena.sparse()
+fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32
+    fails Thrown
+{
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(true)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     vm.forms.compare(a, b)
 }
 
@@ -452,7 +457,9 @@ fn normalized(mut vm: Vm, s: Gc<Text>, form: Form) -> Gc<Text>
     let text = vm.chars(s)?
     if surely_normal(text, form) == text.len() { return s }
     if !claim(mut vm, text.len() as i64 * NORMAL_WORK) { fail ran_out(mut vm) }
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(true)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let Some(units) = vm.forms.normalize(text, form) else { return s }
     text_of(mut vm, Wide(units))?
 }

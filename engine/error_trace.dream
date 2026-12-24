@@ -1,3 +1,4 @@
+use scratch.scratch_open
 use chars.utf8_measure
 use calls.{call, caller_of}
 use compile.compile_code
@@ -258,7 +259,9 @@ fn trace_settle(mut vm: Vm, o: Gc<Object>) -> Link<Trace>
 {
     let Some(t) = o.to<ErrorObject>().trace.get() else { return Link.none() }
     if !t.told.is_none() { return t.link() }
-    provide Alloc = Arena(4.kib())
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var out: Vec<u8> = []
     trace_write(mut vm, mut out, t)?
     let told = text_of_bytes(mut vm, out)?
@@ -276,7 +279,9 @@ pub fn frames_text(mut vm: Vm, o: Gc<Object>) -> Gc<Text>
 fn stack_text(mut vm: Vm, o: Gc<Object>, t: Link<Trace>) -> Gc<Text>
     fails Thrown
 {
-    provide Alloc = Arena(4.kib())
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var out: Vec<u8> = []
     let (name_key, message_key) = (vm.names.name, vm.names.message)
     let name = quiet_get(mut vm, o, name_key).string()

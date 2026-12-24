@@ -14,6 +14,7 @@ use layout.{Link, NativeFunction, Object}
 use platform.{clock_nanos, pages_map, pages_unmap, stack_bounds}
 use promise.Promises
 use regexps.Regexps
+use scratch.{Scratch, scratch_new}
 use protos.Protos
 use set_with.Sets
 use shape.Shapes
@@ -90,6 +91,7 @@ pub struct Vm {
     pub delegation: Delegation = Delegation {}
     pub promises: Promises = Promises {}
     pub zone: Zone = Zone {}
+    pub scratch: Scratch
     pub prepared: Prepared = Prepared {}
     pub errors: Errors = Errors {}
     pub regexps: Regexps = Regexps {}
@@ -97,11 +99,21 @@ pub struct Vm {
 }
 
 pub fn vm_new() -> Vm? {
-    let heap = heap_new()?
-    let region = pages_map(REGION)
-    let stack = pages_map(STACK_BYTES)
-    let caches = pages_map(CACHE_BYTES)
-    if region == 0 || stack == 0 || caches == 0 { return None }
+    var heap = heap_new()?
+    let (region, stack, caches) = (
+        pages_map(REGION),
+        pages_map(STACK_BYTES),
+        pages_map(CACHE_BYTES)
+    )
+    var scratch = scratch_new()
+    if region == 0 || stack == 0 || caches == 0 || scratch.is_empty() {
+        if region != 0 { pages_unmap(region, REGION) }
+        if stack != 0 { pages_unmap(stack, STACK_BYTES) }
+        if caches != 0 { pages_unmap(caches, CACHE_BYTES) }
+        scratch.free()
+        heap.free()
+        return None
+    }
     var vm = Vm {
         heap: move heap,
         atoms: Atoms.over(region),
@@ -115,9 +127,13 @@ pub fn vm_new() -> Vm? {
         native_limit: stack_bounds().low + NATIVE_RESERVE,
         proto_epoch: 1,
         born: clock_nanos(),
+        scratch: move scratch,
         region
     }
-    if try vm.atoms_open() is Err(_) { return None }
+    if try vm.atoms_open() is Err(_) {
+        vm.close()
+        return None
+    }
     vm.heap.runs_close()
     Some(move vm)
 }
@@ -132,6 +148,7 @@ impl Vm {
         self.shapes.free()
         self.jobs.free()
         self.heap.free()
+        self.scratch.free()
         pages_unmap(self.region, REGION)
         pages_unmap(self.stack as usize, STACK_BYTES)
         pages_unmap(self.gets.at as usize, CACHE_BYTES)

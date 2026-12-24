@@ -86,10 +86,11 @@ fn shown_code(image: [u8]) -> String
     disasm(open(image, true)?)?
 }
 
-fn uncaught(mut vm: Vm)
-    needs Alloc
-{
+fn uncaught(mut vm: Vm) {
     let thrown = vm.exception
+    let Some(mark) = vm.scratch.open() else { return leave(1) }
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var out: Vec<u8> = []
     out.extend(b"Uncaught ")
     let _ = try inspect(mut vm, mut out, thrown)
@@ -134,12 +135,16 @@ fn begin(mut vm: Vm, w: Wishes, path: [u8], text: [u8])
             Keep.Source
         }
         let options = Options { goal: if w.is_module { Module } else { Script } }
-        let image = try compile.compile_image(mut vm, path, text, options, keep) catch {
-            _ => return uncaught(mut vm)
-        }
-        if w.saves { put_out(OUTPUT, image); return }
-        let Ok(shown) = try shown_code(image) else { return leave(2) }
-        put_out(OUTPUT, shown.bytes())
+        var is_shown = true
+        let done = try compile.compile_image(mut vm, path, text, options, keep, |image| {
+            if w.saves { put_out(OUTPUT, image); return }
+            match try shown_code(image) {
+                Ok(shown) => put_out(OUTPUT, shown.bytes())
+                Err(_) => is_shown = false
+            }
+        })
+        if done is Err(_) { return uncaught(mut vm) }
+        if !is_shown { leave(2) }
         return
     }
     if w.is_module && !is_image(text) {

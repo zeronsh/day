@@ -1,3 +1,4 @@
+use scratch.scratch_open
 use builtin_json.text_parsed
 use calls.{call, too_deep}
 use compile.{compile_in, path_of}
@@ -405,7 +406,9 @@ pub fn module_load(mut vm: Vm, first: Gc<Module>)
     fails Thrown
 {
     if first.loaded { return }
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let walk = walk_next(mut vm)
     var seen: Vec<Gc<Module>> = [first]
     var work: Vec<(Gc<Module>, u32)> = [(first, 0)]
@@ -483,7 +486,9 @@ pub fn module_resolve(mut vm: Vm, m: Gc<Module>, name: Value) -> Value
 {
     let known = noted(mut vm, m, name)?
     if known != EMPTY && !known.is_int() { return known }
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var visits = Visits { walk: walk_next(mut vm) }
     visits.work.push((m, name))
     var answer = UNDEFINED
@@ -515,7 +520,9 @@ pub fn space_box(mut vm: Vm, m: Gc<Module>) -> Gc<Box>
 pub fn exported_names(mut vm: Vm, first: Gc<Module>) -> Gc<Object>
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let default_name = vm.names.default_.value()
     let known = vm.object_new(Link.none())?
     let names = vm.array_new(0)?
@@ -627,7 +634,9 @@ fn join(m: Gc<Module>, other: Gc<Module>) { m.now().ancestor = min(m.ancestor, o
 pub fn module_link(mut vm: Vm, m: Gc<Module>)
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var walk = Walk {}
     if try link_inner(mut vm, mut walk, m) is Ok(_) { return }
     for x in walk.stack { x.now().status = UNLINKED }
@@ -670,7 +679,9 @@ pub fn module_evaluate(mut vm: Vm, first: Gc<Module>) -> Link<Promise>
     var m = first
     if m.status >= WAITING && m.root.get() is Some(root) { m = root }
     if m.status < EVALUATING {
-        provide Alloc = Arena.sparse()
+        let mark = scratch_open(mut vm)?
+        defer vm.scratch.close(false)
+        provide Alloc = Fixed { buffer: mut mark.place() }
         var walk = Walk {}
         if try evaluate_inner(mut vm, mut walk, m) is Err(_) {
             let error = vm.exception
@@ -781,7 +792,9 @@ fn awaited(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
 fn async_reject(mut vm: Vm, first: Gc<Module>, error: Value)
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var work: Vec<Gc<Module>> = [first]
     while work.pop() is Some(m) {
         if m.status == EVALUATED { continue }
@@ -828,7 +841,9 @@ fn async_fulfil(mut vm: Vm, m: Gc<Module>)
 {
     if m.status == EVALUATED { return }
     async_finish(mut vm, m)?
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     var ready: Vec<Gc<Module>> = []
     ancestors_ready(m, mut ready)
     ready.sort_by_key(|x| x.order)

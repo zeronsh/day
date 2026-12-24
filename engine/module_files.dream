@@ -1,3 +1,4 @@
+use scratch.scratch_open
 use compile.bytes_of
 use image.is_image
 use layout.{Gc, Link, Object, Promise, Source, Text, Thrown}
@@ -125,7 +126,9 @@ pub fn joined(specifier: [u8], referrer: [u8], here: [u8]) -> Vec<u8>?
 fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let (wanted, from) = (bytes_of(mut vm, specifier)?, bytes_of(mut vm, referrer)?)
     let Some(path) = joined(wanted, from, folder()) else { return Link.none() }
     text_of_bytes(mut vm, path)?.link()
@@ -134,7 +137,9 @@ fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
 fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(true)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let path = bytes_of(mut vm, name)?
     let Some(text) = file_read(path) else { return Absent }
     if kind.is_string() || !is_image(text) {
@@ -158,7 +163,9 @@ fn put(mut vm: Vm, o: Gc<Object>, name: [u8], text: [u8])
 fn tell(mut vm: Vm, name: Gc<Text>, meta: Gc<Object>)
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let path = bytes_of(mut vm, name)?
     var url = FILE_URL.to_vec()
     url.extend(encoded(path))

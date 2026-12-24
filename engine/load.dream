@@ -1,3 +1,4 @@
+use scratch.scratch_open
 use bigint.bigint_of_limbs
 use builtin_regexp.regexp_literal
 use bytecode.{Ins, Op}
@@ -612,7 +613,9 @@ pub fn body_made(mut vm: Vm, made: Compiled, c: Gc<Code>)
 pub fn body_stored(mut vm: Vm, c: Gc<Code>)
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let source: Gc<Source> = Gc.at(c.source.bits)
     let image = open(source.stored(), true) else { fail damaged(mut vm) }
     let image = Image { ..image, trusted: source.trusted }
@@ -657,7 +660,9 @@ fn set_image(mut vm: Vm, source: Gc<Source>, image: Image)
 pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
+    let mark = scratch_open(mut vm)?
+    defer vm.scratch.close(bytes.len > 0x1000)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let image = open(bytes, trusted) catch {
         e => {
             fail syntax_error(mut vm, match e {

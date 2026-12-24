@@ -1,0 +1,55 @@
+@trusted
+
+use calls.too_deep
+use layout.Thrown
+use platform.{pages_clear, pages_commit, pages_reserve, pages_unmap}
+use std.intrinsics.int_to_ptr
+use vm.Vm
+
+pub const PLACE: usize = 0x4000_0000
+const PLACES: usize = 32
+const KEPT: usize = 0x4_0000
+
+pub struct Scratch {
+    at: usize = 0
+    places: usize = 0
+    used: usize = 0
+    invariant used <= places
+}
+
+pub struct Mark { at: usize }
+
+impl Mark {
+    pub fn place(self) -> mut [u8; PLACE] { int_to_ptr<[u8; PLACE]>(self.at).place() }
+}
+
+pub fn scratch_new() -> Scratch {
+    var places = PLACES
+    while places > 0 {
+        let at = pages_reserve(places * PLACE)
+        if at != 0 { return Scratch { at, places } }
+        places /= 2
+    }
+    Scratch {}
+}
+
+impl Scratch {
+    pub fn is_empty(self) -> bool { self.places == 0 }
+    pub fn free(mut self) { if self.at != 0 { pages_unmap(self.at, self.places * PLACE) } }
+    pub fn open(mut self) -> Mark? {
+        if self.used == self.places { return None }
+        self.used += 1
+        Some(Mark { at: self.at + (self.used - 1) * PLACE })
+    }
+    pub fn close(mut self, wide: bool) {
+        if self.used == 0 { return }
+        self.used -= 1
+        if wide { pages_clear(self.at + self.used * PLACE + KEPT, PLACE - KEPT) }
+    }
+}
+
+pub fn scratch_open(mut vm: Vm) -> Mark
+    fails Thrown
+{
+    vm.scratch.open() else { fail too_deep(mut vm) }
+}
