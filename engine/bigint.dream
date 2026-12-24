@@ -1,62 +1,506 @@
-use layout.{Gc, Text, Thrown}
-use throw.type_error
-use value.Value
+use bigint_limbs.{
+    BitOp, Signed, Stopped, big_add, big_bitwise, big_cmp, big_cmp_f64, big_digits, big_div_mod,
+    big_from_f64, big_from_f64_size, big_mul, big_not, big_shift_right, big_to_f64, big_to_u64,
+    big_wrap, digit_value, divide_scratch, limbs_bit_length, limbs_cmp, limbs_digits_bound,
+    limbs_exp, limbs_exp_size, limbs_from_digits, limbs_from_digits_size, limbs_shl, limbs_shl_size,
+    limbs_text_powers, limbs_text_scratch, limbs_to_digits, limbs_trim, multiply_scratch
+}
+use chars.Chars.{Narrow, Wide}
+use chars.{is_latin1, narrow}
+use convert.Hint.Number
+use gc.{alloc_leaf, buffer_free}
+use halt.NEVER
+use interp.{ADD, AND, DEC, DIV, EXP, INC, MOD, MUL, NEG, OR, SHL, SHR, SUB}
+use layout.{BIGINT, BYTES, BigInt, Cell, Gc, Text, Thrown}
+use number_read.trim
+use std.cpu.{likely, unlikely}
+use string.{TEXT_MOST, new_narrow, text_of, too_long}
+use throw.{range_error, syntax_error, type_error}
+use value.{TRUE, UNDEFINED, Value}
 use vm.Vm
 
-pub fn bigint_to_f64(v: Value) -> f64 { f64.NAN }
+const MOST_BITS: usize = 1 << 30
+const FEW_BITS: usize = 0x80_0000
+const LIMBS: usize = 16
 
-pub fn bigint_of_limbs(mut vm: Vm, limbs: [u64], minus: bool) -> Value
-    fails Thrown
-{
-    fail type_error(mut vm, "not there yet")
+struct Parts {
+    limbs: [u64]
+    minus: bool
 }
 
-pub fn bigint_hash(v: Value) -> u64 { v.bits }
-
-pub fn bigint_equal(a: Value, b: Value) -> bool { a == b }
-
-pub fn bigint_order(a: Value, b: Value) -> i32? { None }
-
-pub fn bigint_text(mut vm: Vm, v: Value) -> Gc<Text>
-    fails Thrown
-{
-    fail type_error(mut vm, "not there yet")
+impl Gc<BigInt> {
+    @inline
+    fn space(self, n: usize) -> mut [u64]
+        ensures result.len == n
+    {
+        self.room<u64>(LIMBS, n)
+    }
+    @inline
+    fn parts(self) -> Parts from self
+        ensures result.limbs.len < 0x1_0000_0000
+        ensures result.limbs.len == 0 && !result.minus ||
+            result.limbs.len > 0 && result.limbs[result.limbs.len - 1] != 0
+    {
+        let a = self.items<u64>(LIMBS, self.n as usize)
+        if a.len == 0 || a[a.len - 1] == 0 { return Parts { limbs: a[..0], minus: false } }
+        Parts { limbs: a, minus: self.cell.aux != 0 }
+    }
 }
 
-pub fn text_to_bigint(mut vm: Vm, s: Gc<Text>) -> Value?
-    fails Thrown
+@inline
+fn big(v: Value) -> Gc<BigInt> { Gc.at(v.bits) }
+
+fn most_bits(vm: Vm) -> usize
+    ensures result <= MOST_BITS
 {
-    fail type_error(mut vm, "not there yet")
+    vm.heap.limit.clamp(0, MOST_BITS as i64) as usize
 }
 
-pub fn bigint_binary(mut vm: Vm, op: usize, a: Value, b: Value) -> Value
-    fails Thrown
-{
-    fail type_error(mut vm, "not there yet")
+@cold
+fn too_large(mut vm: Vm) -> Thrown { range_error(mut vm, "Maximum BigInt size exceeded") }
+
+@cold
+fn halted(mut vm: Vm) -> Thrown {
+    vm.exception = UNDEFINED
+    Thrown {}
 }
 
-pub fn bigint_unary(mut vm: Vm, op: usize, a: Value) -> Value
+fn blank(mut vm: Vm, n: usize) -> Gc<BigInt>
     fails Thrown
 {
-    fail type_error(mut vm, "not there yet")
+    if unlikely(n > MOST_BITS / 64 + 2) { fail too_large(mut vm) }
+    alloc_leaf(mut vm, LIMBS + max(n, 2) * 8, BIGINT)?.to()
 }
 
-pub fn to_bigint(mut vm: Vm, v: Value) -> Value
+fn settled(b: Gc<BigInt>, s: Signed) -> Value {
+    if s.len == 0 { b.space(1).fill(0) }
+    b.now().n = s.len as u32
+    b.now().cell.aux = s.negative as u8
+    b.value()
+}
+
+fn checked(mut vm: Vm, b: Gc<BigInt>, s: Signed) -> Value
     fails Thrown
 {
-    fail type_error(mut vm, "not there yet")
+    let v = settled(b, s)
+    if unlikely(s.len >= FEW_BITS / 64) && limbs_bit_length(b.parts().limbs) > most_bits(vm) {
+        fail too_large(mut vm)
+    }
+    v
+}
+
+pub fn bigint_small(mut vm: Vm, x: u64, minus: bool) -> Value
+    fails Thrown
+{
+    let b = blank(mut vm, 1)?
+    b.space(1).fill(x)
+    b.now().n = (x != 0) as u32
+    b.now().cell.aux = (minus && x != 0) as u8
+    b.value()
+}
+
+fn scratch(mut vm: Vm, n: usize) -> Gc<Cell>
+    fails Thrown
+{
+    if n > MOST_BITS { fail too_large(mut vm) }
+    alloc_leaf(mut vm, 8 + n * 8, BYTES)?
+}
+
+@inline
+fn limbs_in(cell: Gc<Cell>, n: usize) -> mut [u64]
+    ensures result.len == n
+{
+    cell.room<u64>(8, n)
 }
 
 pub fn bigint_from_i64(mut vm: Vm, x: i64) -> Value
     fails Thrown
 {
-    fail type_error(mut vm, "not there yet")
+    bigint_small(mut vm, x.magnitude(), x < 0)?
 }
 
 pub fn bigint_from_u64(mut vm: Vm, x: u64) -> Value
     fails Thrown
 {
-    fail type_error(mut vm, "not there yet")
+    bigint_small(mut vm, x, false)?
 }
 
-pub fn bigint_to_u64(v: Value) -> u64 { 0 }
+pub fn bigint_from_f64(mut vm: Vm, f: f64) -> Value
+    fails Thrown
+{
+    let n = big_from_f64_size(f)
+    let b = blank(mut vm, n)?
+    let s = big_from_f64(mut b.space(n), f)
+    settled(b, s)
+}
+
+pub fn bigint_of_limbs(mut vm: Vm, limbs: [u64], minus: bool) -> Value
+    fails Thrown
+{
+    let n = limbs_trim(limbs)
+    let b = blank(mut vm, n)?
+    b.space(n).copy_from(limbs[..n])
+    settled(b, Signed { len: n, negative: minus && n > 0 })
+}
+
+pub fn bigint_to_u64(v: Value) -> u64 {
+    let a = big(v).parts()
+    big_to_u64(a.limbs, a.minus)
+}
+
+pub fn bigint_to_f64(v: Value) -> f64 {
+    let a = big(v).parts()
+    big_to_f64(a.limbs, a.minus)
+}
+
+pub fn bigint_hash(v: Value) -> u64 {
+    let a = big(v).parts()
+    var h = a.minus as u64
+    for x in a.limbs { h = (h ^ x) *% 0x9e37_79b9_7f4a_7c15 +% (h >> 32) }
+    h
+}
+
+pub fn bigint_equal(a: Value, b: Value) -> bool {
+    let (x, y) = (big(a).parts(), big(b).parts())
+    x.minus == y.minus && x.limbs.len == y.limbs.len && limbs_cmp(x.limbs, y.limbs) == Equal
+}
+
+pub fn bigint_order(a: Value, b: Value) -> i32? {
+    if b.as_number() is Some(g) {
+        let x = big(a).parts()
+        return Some(sign_of(big_cmp_f64(x.limbs, x.minus, g)?))
+    }
+    if a.as_number() is Some(f) {
+        let y = big(b).parts()
+        return Some(-sign_of(big_cmp_f64(y.limbs, y.minus, f)?))
+    }
+    let (x, y) = (big(a).parts(), big(b).parts())
+    Some(sign_of(big_cmp(x.limbs, x.minus, y.limbs, y.minus)))
+}
+
+fn sign_of(order: Ordering) -> i32
+    ensures result >= -1 && result <= 1
+{
+    match order {
+        Less => -1
+        Equal => 0
+        Greater => 1
+    }
+}
+
+fn sum(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, flip: bool) -> Value
+    fails Thrown
+{
+    let (x, y) = (a.parts(), b.parts())
+    let n = max(x.limbs.len, y.limbs.len) + 1
+    let r = blank(mut vm, n)?
+    let s = big_add(mut r.space(n), x.limbs, x.minus, y.limbs, y.minus != flip)
+    checked(mut vm, r, s)?
+}
+
+fn product(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
+    fails Thrown
+{
+    let (x, y) = (a.parts(), b.parts())
+    if x.limbs.len == 0 || y.limbs.len == 0 { return bigint_small(mut vm, 0, false)? }
+    let n = x.limbs.len + y.limbs.len
+    if n > most_bits(vm) / 64 + 1 { fail too_large(mut vm) }
+    let r = blank(mut vm, n)?
+    let need = multiply_scratch(max(x.limbs.len, y.limbs.len), min(x.limbs.len, y.limbs.len))
+    let t = if need == 0 { vm.empty().cell() } else { scratch(mut vm, need)? }
+    let done = try big_mul(
+        mut r.space(n),
+        x.limbs,
+        x.minus,
+        y.limbs,
+        y.minus,
+        mut limbs_in(t, need),
+        NEVER
+    )
+    if need != 0 { buffer_free(mut vm, t) }
+    let Ok(s) = done else { fail halted(mut vm) }
+    checked(mut vm, r, s)?
+}
+
+fn quotient(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, rest: bool) -> Value
+    fails Thrown
+{
+    let (x, y) = (a.parts(), b.parts())
+    if y.limbs.len == 0 { fail range_error(mut vm, "Division by zero") }
+    let (n, m) = (x.limbs.len, y.limbs.len)
+    if n < m || n == m && limbs_cmp(x.limbs, y.limbs) == Less {
+        return if rest { a.value() } else { bigint_small(mut vm, 0, false)? }
+    }
+    let q_len = n - m + 1
+    let (kept, other) = if rest { (m, q_len) } else { (q_len, m) }
+    let r = blank(mut vm, kept)?
+    let need = divide_scratch(n, m)
+    let t = scratch(mut vm, need + other)?
+    let done = if rest {
+        try big_div_mod(
+            mut limbs_in(t, other),
+            mut r.space(m),
+            x.limbs,
+            x.minus,
+            y.limbs,
+            y.minus,
+            mut t.room<u64>(8 + other * 8, need),
+            NEVER
+        )
+    } else {
+        try big_div_mod(
+            mut r.space(q_len),
+            mut limbs_in(t, other),
+            x.limbs,
+            x.minus,
+            y.limbs,
+            y.minus,
+            mut t.room<u64>(8 + other * 8, need),
+            NEVER
+        )
+    }
+    buffer_free(mut vm, t)
+    let Ok(both) = done else { fail halted(mut vm) }
+    settled(r, if rest { both.1 } else { both.0 })
+}
+
+fn power(mut vm: Vm, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
+    fails Thrown
+{
+    let (x, y) = (a.parts(), e.parts())
+    if y.minus { fail range_error(mut vm, "Exponent must be non-negative") }
+    if y.limbs.len == 0 { return bigint_small(mut vm, 1, false)? }
+    if x.limbs.len == 0 { return a.value() }
+    let (e, most) = (y.limbs[0], most_bits(vm))
+    let minus = x.minus && e % 2 == 1
+    let bits = limbs_bit_length(x.limbs)
+    if bits <= 1 { return bigint_small(mut vm, 1, minus)? }
+    if y.limbs.len > 1 || e > most as u64 || e == 0 || bits > MOST_BITS { fail too_large(mut vm) }
+    let last = x.limbs.len - 1
+    let least = (bits - 1) * e as usize
+    if limbs_trim(x.limbs[..last]) == 0 && x.limbs[last].is_power_of_two() {
+        return raised(mut vm, [1], minus, least)?
+    }
+    if least >= most { fail too_large(mut vm) }
+    let Some(n) = limbs_exp_size(x.limbs, e, 2 * MOST_BITS as u64) else { fail too_large(mut vm) }
+    let r = blank(mut vm, min(n, most / 64 + 2))?
+    let n = min(n, most / 64 + 2)
+    if n < x.limbs.len { fail too_large(mut vm) }
+    let t = scratch(mut vm, 5 * n)?
+    let done = try limbs_exp(mut r.space(n), x.limbs, e, mut limbs_in(t, 5 * n), NEVER)
+    buffer_free(mut vm, t)
+    let Ok(made) = done else { fail halted(mut vm) }
+    let Some(len) = made else { fail too_large(mut vm) }
+    checked(mut vm, r, Signed { len, negative: minus })?
+}
+
+fn raised(mut vm: Vm, x: [u64], minus: bool, count: usize) -> Value
+    fails Thrown
+    requires x.len < 0x1_0000_0000
+{
+    if count > MOST_BITS || limbs_bit_length(x) + count > most_bits(vm) { fail too_large(mut vm) }
+    let n = limbs_shl_size(x.len, count)
+    let r = blank(mut vm, n)?
+    limbs_shl(mut r.space(n), x, count)
+    settled(r, Signed { len: limbs_trim(r.space(n)), negative: minus })
+}
+
+fn shifted(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, left: bool) -> Value
+    fails Thrown
+{
+    let (x, y) = (a.parts(), b.parts())
+    if x.limbs.len == 0 || y.limbs.len == 0 { return a.value() }
+    let huge = y.limbs.len > 1 || y.limbs[0] > MOST_BITS as u64
+    if left != y.minus {
+        if huge { fail too_large(mut vm) }
+        return raised(mut vm, x.limbs, x.minus, y.limbs[0] as usize)?
+    }
+    let count = if huge { x.limbs.len * 64 } else { y.limbs[0] as usize }
+    let n = x.limbs.len + 1
+    let r = blank(mut vm, n)?
+    let s = big_shift_right(mut r.space(n), x.limbs, x.minus, count)
+    settled(r, s)
+}
+
+fn bits_joined(mut vm: Vm, op: BitOp, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
+    fails Thrown
+{
+    let (x, y) = (a.parts(), b.parts())
+    var (p, q) = (x.limbs, y.limbs)
+    if op == And {
+        if !y.minus && p.len > q.len { p = p[..q.len] }
+        if !x.minus && q.len > p.len { q = q[..p.len] }
+    }
+    let n = max(p.len, q.len) + 1
+    let r = blank(mut vm, n)?
+    let s = big_bitwise(mut r.space(n), op, p, x.minus, q, y.minus)
+    settled(r, s)
+}
+
+pub fn bigint_binary(mut vm: Vm, op: usize, left: Value, right: Value) -> Value
+    fails Thrown
+{
+    let (a, b) = (big(left), big(right))
+    if op == ADD || op == SUB { return sum(mut vm, a, b, op == SUB)? }
+    if op == MUL { return product(mut vm, a, b)? }
+    if op == DIV || op == MOD { return quotient(mut vm, a, b, op == MOD)? }
+    if op == EXP { return power(mut vm, a, b)? }
+    if op == SHL || op == SHR { return shifted(mut vm, a, b, op == SHL)? }
+    bits_joined(mut vm, if op == AND { And } else if op == OR { Or } else { Xor }, a, b)?
+}
+
+pub fn bigint_unary(mut vm: Vm, op: usize, v: Value) -> Value
+    fails Thrown
+{
+    let a = big(v).parts()
+    let n = a.limbs.len + 1
+    if op == NEG && n == 1 { return v }
+    let r = blank(mut vm, max(n, 2))?
+    if op == NEG {
+        r.space(n - 1).copy_from(a.limbs)
+        return settled(r, Signed { len: n - 1, negative: !a.minus })
+    }
+    let s = if op == INC || op == DEC {
+        big_add(mut r.space(max(n, 2)), a.limbs, a.minus, [1], op == DEC)
+    } else {
+        big_not(mut r.space(max(n, 2)), a.limbs, a.minus)
+    }
+    settled(r, s)
+}
+
+pub fn bigint_wrap(mut vm: Vm, v: Value, bits: i64, narrow: bool) -> Value
+    fails Thrown
+{
+    let a = big(v).parts()
+    if bits <= 0 || a.limbs.len == 0 { return bigint_small(mut vm, 0, false)? }
+    let whole = narrow || !a.minus
+    if (limbs_bit_length(a.limbs) as i64) < bits && whole { return v }
+    if bits > most_bits(vm) as i64 { if whole { return v } else { fail too_large(mut vm) } }
+    let n = (bits as usize + 63) / 64
+    let r = blank(mut vm, n)?
+    let s = big_wrap(mut r.space(n), a.limbs, a.minus, bits as usize, narrow)
+    settled(r, s)
+}
+
+fn is_whole(radix: u64) -> bool { radix == 2 || radix == 4 || radix == 16 }
+
+pub fn bigint_text(mut vm: Vm, v: Value, radix: u32 = 10) -> Gc<Text>
+    fails Thrown
+{
+    let a = big(v).parts()
+    let by = radix.clamp(2, 36) as u64
+    if a.limbs.len <= 1 {
+        let x = if a.limbs.len == 0 { 0 } else { a.limbs[0] }
+        return small_text(mut vm, x, a.minus, by)?
+    }
+    let n = a.limbs.len
+    let width = limbs_digits_bound(a.limbs, by)
+    if width > TEXT_MOST { fail too_long(mut vm) }
+    let (powers, work) = if is_whole(by) {
+        (0, 0)
+    } else {
+        (limbs_text_powers(n), limbs_text_scratch(n))
+    }
+    let digits = width / 8 + 1
+    let t = scratch(mut vm, digits + powers + n + work)?
+    let done = try limbs_to_digits(
+        mut t.room<u8>(8, width),
+        a.limbs,
+        by,
+        mut t.room<u64>(8 + digits * 8, powers),
+        mut t.room<u64>(8 + (digits + powers) * 8, n + work),
+        NEVER
+    )
+    let Ok(from) = done else { fail halted(mut vm) }
+    let sign = a.minus as usize
+    let s = new_narrow(mut vm, width - from + sign)?
+    if a.minus { s.narrow_room(0, 1).fill(b'-') }
+    s.narrow_room(sign, width - from).copy_from(t.items<u8>(8 + from, width - from))
+    buffer_free(mut vm, t)
+    s
+}
+
+fn small_text(mut vm: Vm, value: u64, minus: bool, radix: u64) -> Gc<Text>
+    fails Thrown
+    requires radix >= 2 && radix <= 36
+{
+    var out = [0u8; 66]
+    var (at, x) = (66usize, value)
+    while at > 1
+        invariant at <= 66
+        decreases at
+    {
+        let d = (x % radix) as u8
+        x /= radix
+        at -= 1
+        out[at] = d + (if d < 10 { b'0' } else { b'a' - 10 })
+        if x == 0 { break }
+    }
+    if minus && at > 0 {
+        at -= 1
+        out[at] = b'-'
+    }
+    text_of(mut vm, Narrow(out[at..]))?
+}
+
+pub fn text_to_bigint(mut vm: Vm, s: Gc<Text>) -> Value?
+    fails Thrown
+{
+    match vm.chars(s)? {
+        Narrow(bytes) => bigint_parse(mut vm, trim(bytes))?
+        Wide(units) => {
+            let rest = trim(units)
+            if !is_latin1(rest) { return None }
+            let t = new_narrow(mut vm, rest.len)?
+            narrow(rest, mut t.narrow_room(0, rest.len))
+            bigint_parse(mut vm, t.narrow(0, rest.len))?
+        }
+    }
+}
+
+fn bigint_parse(mut vm: Vm, text: [u8]) -> Value?
+    fails Thrown
+{
+    let Some(d) = big_digits(text, 0) else { return None }
+    let digits = text[d.from..]
+    if digits.len <= 12 {
+        var x = 0u64
+        for c in digits { x = x *% d.radix +% digit_value(c) }
+        return Some(bigint_small(mut vm, x, d.negative)?)
+    }
+    if digits.len > MOST_BITS { return None }
+    let n = limbs_from_digits_size(digits.len, d.radix)
+    let r = blank(mut vm, n)?
+    let (powers, work) = if is_whole(d.radix) {
+        (0, 0)
+    } else {
+        (limbs_text_powers(n), limbs_text_scratch(n))
+    }
+    let t = scratch(mut vm, powers + work)?
+    let done = try limbs_from_digits(
+        mut r.space(n),
+        digits,
+        d.radix,
+        mut t.room<u64>(8, powers),
+        mut t.room<u64>(8 + powers * 8, work),
+        NEVER
+    )
+    buffer_free(mut vm, t)
+    let Ok(len) = done else { fail halted(mut vm) }
+    Some(checked(mut vm, r, Signed { len, negative: d.negative && len > 0 })?)
+}
+
+pub fn to_bigint(mut vm: Vm, v: Value) -> Value
+    fails Thrown
+{
+    if v.is_bigint() { return v }
+    let p = vm.to_primitive(v, Number)?
+    if p.is_bigint() { return p }
+    if p.is_bool() { return bigint_small(mut vm, (p == TRUE) as u64, false)? }
+    if p.string() is Some(s) {
+        if text_to_bigint(mut vm, s)? is Some(b) { return b }
+        fail syntax_error(mut vm, "Cannot convert %v to a BigInt", p)
+    }
+    if p.is_symbol() { fail type_error(mut vm, "Cannot convert a Symbol value to a BigInt") }
+    fail type_error(mut vm, "Cannot convert %v to a BigInt", p)
+}

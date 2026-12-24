@@ -1,4 +1,4 @@
-use std.sync.Atomic
+use halt.{Halt, NEVER}
 
 const HALF: u64 = 1 << 32
 
@@ -1149,7 +1149,7 @@ fn difference(
     v: [u64],
     mut t: [u64],
     same: bool,
-    stop: Atomic<u32>
+    stop: Halt
 ) -> bool
     fails Stopped
     requires same implies x == u && y == v
@@ -1246,15 +1246,7 @@ fn assemble(mut r: [u64], mut t: [u64], a: [u64], b: [u64], h: usize, minus: boo
 }
 
 @inline
-fn outer_products(
-    mut r: [u64],
-    a: [u64],
-    b: [u64],
-    h: usize,
-    mut t: [u64],
-    same: bool,
-    stop: Atomic<u32>
-)
+fn outer_products(mut r: [u64], a: [u64], b: [u64], h: usize, mut t: [u64], same: bool, stop: Halt)
     fails Stopped
     requires same implies a == b
     requires a.len == b.len && r.len == 2 * a.len && r.len < isize.MAX as usize / 4
@@ -1272,14 +1264,7 @@ fn outer_products(
 }
 
 @noinline
-pub fn multiply_halves(
-    mut r: [u64],
-    a: [u64],
-    b: [u64],
-    mut t: [u64],
-    same: bool,
-    stop: Atomic<u32>
-)
+pub fn multiply_halves(mut r: [u64], a: [u64], b: [u64], mut t: [u64], same: bool, stop: Halt)
     fails Stopped
     requires same implies a == b
     requires a.len == b.len &&
@@ -1300,7 +1285,7 @@ pub fn multiply_halves(
     } else if n < KARATSUBA {
         return multiply_school(mut r, a, b)
     }
-    if n >= 512 && stop.peek() != 0 { fail Stopped {} }
+    if n >= 512 && stop.wanted() { fail Stopped {} }
     let h = n - n / 2
     let w = 2 * h
     assert n <= w && w <= n + 1 && 3 * h + 1 <= 2 * n
@@ -1372,7 +1357,7 @@ fn add_piece(mut r: [u64], a: [u64], b: [u64], p: [u64], i: usize, j: usize)
 }
 
 @noinline
-pub fn multiply(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+pub fn multiply(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires r.len == a.len + b.len &&
         b.len <= a.len &&
@@ -1407,7 +1392,7 @@ pub fn multiply(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32
     assert value(r) == value(a) * value(b) by whole_product(r, a, b, n + m, n)
 }
 
-pub fn multiply_any(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+pub fn multiply_any(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires a.len > 0 && b.len > 0 && r.len == a.len + b.len && r.len < isize.MAX as usize / 16
     requires a.len >= b.len implies t.len >= multiply_scratch(a.len, b.len)
@@ -1429,7 +1414,7 @@ pub fn square_scratch(n: usize) -> usize
     if n < SQUARE_KARATSUBA { 0 } else { 3 * n }
 }
 
-pub fn square(mut r: [u64], a: [u64], mut t: [u64], stop: Atomic<u32>)
+pub fn square(mut r: [u64], a: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires r.len == 2 * a.len &&
         a.len > 0 &&
@@ -2008,7 +1993,7 @@ fn fill(mut r: [u64])
     assert value(r) + 1 == power(r.len) by all_full(r)
 }
 
-fn guess_high(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>) -> bool
+fn guess_high(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Halt) -> bool
     fails Stopped
     requires d.len >= 2 && q.len == d.len && u.len == 2 * d.len && u.len < isize.MAX as usize / 16
     requires t.len >= 5 * d.len && value(u[d.len..]) <= value(d)
@@ -2061,15 +2046,7 @@ fn settle(mut q: [u64], mut u: [u64], d: [u64], over: bool, short: bool)
     )
 }
 
-fn correct(
-    mut q: [u64],
-    mut u: [u64],
-    d: [u64],
-    s: usize,
-    over: bool,
-    mut t: [u64],
-    stop: Atomic<u32>
-)
+fn correct(mut q: [u64], mut u: [u64], d: [u64], s: usize, over: bool, mut t: [u64], stop: Halt)
     fails Stopped
     requires s > 0 && q.len > 0 && q.len + s == d.len && u.len == d.len
     requires d.len < isize.MAX as usize / 16 && t.len >= 5 * d.len
@@ -2108,7 +2085,7 @@ fn correct(
     settle(mut q, mut u, d, over, short)
 }
 
-fn divide_by_top(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>)
+fn divide_by_top(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Halt)
     fails Stopped
     requires q.len >= 2 && q.len < d.len && u.len == q.len + d.len
     requires u.len < isize.MAX as usize / 16 && t.len >= 5 * d.len && value(u[q.len..]) < value(d)
@@ -2149,15 +2126,7 @@ fn split_quotient(m: usize, n: usize) -> usize
 }
 
 @inline
-fn divide_high(
-    mut q: [u64],
-    mut u: [u64],
-    d: [u64],
-    v: u64,
-    k: usize,
-    mut t: [u64],
-    stop: Atomic<u32>
-)
+fn divide_high(mut q: [u64], mut u: [u64], d: [u64], v: u64, k: usize, mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
     requires k > 0 && k < q.len && t.len >= 5 * d.len
@@ -2176,15 +2145,7 @@ fn divide_high(
 }
 
 @inline
-fn divide_low(
-    mut q: [u64],
-    mut u: [u64],
-    d: [u64],
-    v: u64,
-    k: usize,
-    mut t: [u64],
-    stop: Atomic<u32>
-)
+fn divide_low(mut q: [u64], mut u: [u64], d: [u64], v: u64, k: usize, mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
     requires k > 0 && k < q.len && t.len >= 5 * d.len
@@ -2202,15 +2163,7 @@ fn divide_low(
     assert value(r) < value(d)
 }
 
-fn divide_in_turn(
-    mut q: [u64],
-    mut u: [u64],
-    d: [u64],
-    v: u64,
-    k: usize,
-    mut t: [u64],
-    stop: Atomic<u32>
-)
+fn divide_in_turn(mut q: [u64], mut u: [u64], d: [u64], v: u64, k: usize, mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
     requires k > 0 && k < q.len && t.len >= 5 * d.len
@@ -2237,7 +2190,7 @@ fn divide_in_turn(
 }
 
 @noinline
-fn divide_part(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>)
+fn divide_part(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
     requires value(u[q.len..]) < value(d)
@@ -2247,7 +2200,7 @@ fn divide_part(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop:
 {
     let (n, m) = (d.len, q.len)
     if m < DIVIDE_BY_PARTS || n < DIVIDE_BY_PARTS { return divide_school(mut q, mut u, d, v) }
-    if m >= 512 && stop.peek() != 0 { fail Stopped {} }
+    if m >= 512 && stop.wanted() { fail Stopped {} }
     if m < n { return divide_by_top(mut q, mut u, d, v, mut t, stop)? }
     divide_in_turn(mut q, mut u, d, v, split_quotient(m, n), mut t, stop)?
 }
@@ -2343,7 +2296,7 @@ pub fn divide_scratch(n: usize, m: usize) -> usize
     n + 1 + divide_part_scratch(n + 1 - m, m)
 }
 
-fn divide_scaled(mut q: [u64], mut t: [u64], d: [u64], stop: Atomic<u32>)
+fn divide_scaled(mut q: [u64], mut t: [u64], d: [u64], stop: Halt)
     fails Stopped
     requires d.len >= 2 && q.len + d.len < isize.MAX as usize / 16
     requires t.len >= q.len + d.len + divide_part_scratch(q.len, d.len)
@@ -2389,7 +2342,7 @@ fn divide_once(mut r: [u64], a: [u64], d: [u64]) -> u64
     y
 }
 
-pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
+pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
     requires r.len == d.len && q.len + d.len == a.len + 1
@@ -2435,8 +2388,8 @@ pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64]
 }
 
 pub struct Signed {
-    len: usize
-    negative: bool
+    pub len: usize
+    pub negative: bool
 }
 
 @noinline
@@ -2555,7 +2508,7 @@ pub fn big_mul(
     b: [u64],
     other: bool,
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 ) -> Signed
     fails Stopped
     requires r.len == a.len + b.len && r.len < isize.MAX as usize / 16
@@ -2584,7 +2537,7 @@ pub fn big_div_mod(
     d: [u64],
     other: bool,
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 ) -> (Signed, Signed)
     fails Stopped
     requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
@@ -2649,7 +2602,7 @@ fn low_zeros(a: [u64]) -> usize
     z
 }
 
-fn multiply_sparse(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+fn multiply_sparse(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires a.len > 0 && b.len > 0 && r.len == a.len + b.len && r.len < isize.MAX as usize / 16
     requires t.len >= 4 * r.len
@@ -2669,7 +2622,7 @@ fn multiply_sparse(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<
     assert value(r) == value(a) * value(b) by sparse_product(r, a, b, y, z)
 }
 
-fn square_sparse(mut r: [u64], a: [u64], mut t: [u64], stop: Atomic<u32>)
+fn square_sparse(mut r: [u64], a: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires a.len > 0 && r.len == 2 * a.len && r.len < isize.MAX as usize / 16
     requires t.len >= 4 * r.len
@@ -2716,7 +2669,7 @@ fn take_back(mut r: [u64], t: [u64], w: usize) -> usize
     m
 }
 
-fn square_back(mut r: [u64], n: usize, mut t: [u64], stop: Atomic<u32>) -> usize
+fn square_back(mut r: [u64], n: usize, mut t: [u64], stop: Halt) -> usize
     fails Stopped
     requires n > 0 && 2 * n <= r.len && r.len < isize.MAX as usize / 16 && t.len >= 5 * r.len
     ensures 0 < result && result <= r.len
@@ -2727,7 +2680,7 @@ fn square_back(mut r: [u64], n: usize, mut t: [u64], stop: Atomic<u32>) -> usize
     take_back(mut r, t, w)
 }
 
-fn multiply_back(mut r: [u64], n: usize, a: [u64], mut t: [u64], stop: Atomic<u32>) -> usize
+fn multiply_back(mut r: [u64], n: usize, a: [u64], mut t: [u64], stop: Halt) -> usize
     fails Stopped
     requires n > 0 && a.len > 0 && n + a.len <= r.len
     requires r.len < isize.MAX as usize / 16 && t.len >= 5 * r.len
@@ -2739,7 +2692,7 @@ fn multiply_back(mut r: [u64], n: usize, a: [u64], mut t: [u64], stop: Atomic<u3
     take_back(mut r, t, w)
 }
 
-pub fn limbs_exp(mut r: [u64], a: [u64], e: u64, mut t: [u64], stop: Atomic<u32>) -> usize?
+pub fn limbs_exp(mut r: [u64], a: [u64], e: u64, mut t: [u64], stop: Halt) -> usize?
     fails Stopped
     requires a.len > 0 && a.len <= r.len && e > 0
     requires r.len < isize.MAX as usize / 16 && t.len >= 5 * r.len
@@ -2785,7 +2738,7 @@ pub fn limbs_exp_size(a: [u64], e: u64, most: u64) -> usize?
 
 pub fn limbs_bit_length(a: [u64]) -> usize
     requires a.len < 1 << 50
-    ensures result < 1 << 56
+    ensures result < 1 << 56 && result <= a.len * 64
 {
     if a.len == 0 { 0 } else { a.len * 64 - min(a[a.len - 1].leading_zeros() as usize, 64) }
 }
@@ -3260,7 +3213,7 @@ struct Tower {
 }
 
 @noinline
-fn next_level(mut p: [u64], from: usize, to: usize, mut t: [u64], stop: Atomic<u32>) -> usize
+fn next_level(mut p: [u64], from: usize, to: usize, mut t: [u64], stop: Halt) -> usize
     fails Stopped
     requires from < to && to <= p.len && p.len < isize.MAX as usize / 32
     ensures to <= result && result <= p.len && p[..to] == old(p)[..to]
@@ -3316,13 +3269,7 @@ fn first_level(mut p: [u64], by: Radix, chunks: usize) -> (usize, usize)
     (n, wide)
 }
 
-fn tower_of(
-    mut p: [u64],
-    by: Radix,
-    width: usize,
-    mut t: [u64],
-    stop: Atomic<u32>
-) -> (Tower, usize)
+fn tower_of(mut p: [u64], by: Radix, width: usize, mut t: [u64], stop: Halt) -> (Tower, usize)
     fails Stopped
     requires p.len < isize.MAX as usize / 32 && width <= isize.MAX as usize
     ensures result.0.by.radix == by.radix && result.1 <= TOWER
@@ -3392,7 +3339,7 @@ fn parse_split(
     w: Tower,
     level: usize,
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 ) -> usize
     fails Stopped
     requires level <= TOWER && standing(p, w.at, w.wide, w.by.radix, level)
@@ -3430,7 +3377,7 @@ fn multiply_high(
     cut: usize,
     radix: u64,
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 )
     fails Stopped
     requires cut <= s.len && 0 < high && high <= r.len && d.len > 0
@@ -3464,7 +3411,7 @@ fn parse_low(
     k: usize,
     mut t: [u64],
     n: usize,
-    stop: Atomic<u32>
+    stop: Halt
 )
     fails Stopped
     requires k <= TOWER && standing(p, w.at, w.wide, w.by.radix, k) && cut <= s.len
@@ -3739,7 +3686,7 @@ fn print_school(mut out: [u8], mut a: [u64], by: Radix)
     )
 }
 
-fn limbs_divrem_here(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
+fn limbs_divrem_here(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len > 1 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
     requires r.len == d.len && t.len >= divide_scratch(a.len, d.len)
@@ -3772,7 +3719,7 @@ fn limbs_divrem_here(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: A
     )
 }
 
-fn divide_sparse(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
+fn divide_sparse(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: Halt)
     fails Stopped
     requires d.len > 1 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
     requires r.len == d.len && t.len >= divide_scratch(a.len, d.len)
@@ -3814,7 +3761,7 @@ fn print_split(
     w: Tower,
     level: usize,
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 )
     fails Stopped
     requires level <= TOWER && standing(p, w.at, w.wide, w.by.radix, level)
@@ -3854,7 +3801,7 @@ fn print_parts(
     w: Tower,
     k: usize,
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 )
     fails Stopped
     requires d.len > 0 && d.len <= a.len
@@ -3886,7 +3833,7 @@ fn print_both(
     p: [u64],
     w: Tower,
     k: usize,
-    stop: Atomic<u32>
+    stop: Halt
 )
     fails Stopped
     requires at <= out.len && n <= t.len && out.len < isize.MAX as usize
@@ -3951,7 +3898,7 @@ pub fn limbs_to_digits(
     radix: u64,
     mut p: [u64],
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 ) -> usize
     fails Stopped
     requires radix >= 2 && radix <= 36 && a.len <= t.len
@@ -3993,7 +3940,7 @@ pub fn limbs_from_digits(
     radix: u64,
     mut p: [u64],
     mut t: [u64],
-    stop: Atomic<u32>
+    stop: Halt
 ) -> usize
     fails Stopped
     requires radix >= 2 && radix <= 36 && (forall c in s: digit_value(c) < radix)
@@ -4023,9 +3970,9 @@ pub fn limbs_from_digits(
 }
 
 pub struct Digits {
-    radix: u64
-    negative: bool
-    from: usize
+    pub radix: u64
+    pub negative: bool
+    pub from: usize
 }
 
 pub fn big_digits(s: [u8], radix: u64) -> Digits?
@@ -4197,7 +4144,7 @@ test "text of every radix is read back"(x: [u64], radix: u64)
     requires radix >= 2 && radix <= 36
 {
     let a = start_of(x, 60)
-    let stop: Atomic<u32> = Atomic.new(0)
+    let stop = NEVER
     var out: Vec<u8> = [1; limbs_digits_bound(a, radix)]
     var p: Vec<u64> = [0; limbs_text_powers(a.len) + 2]
     var t: Vec<u64> = [0; limbs_text_scratch(a.len) + a.len + 20]
@@ -4216,7 +4163,7 @@ fn read_back(s: [u8], radix: u64) -> Vec<u64>
     needs Alloc
     requires radix >= 2 && radix <= 36
 {
-    let stop: Atomic<u32> = Atomic.new(0)
+    let stop = NEVER
     let Some(d) = big_digits(s, radix) else { panic("no digits") }
     if s.len > 100000 { panic("no room") }
     var r: Vec<u64> = [0; limbs_from_digits_size(s.len, radix)]
@@ -4256,7 +4203,7 @@ test "long text of every radix is read back" {
                 x ^= x <<% 17
                 a[i] = x
             }
-            let stop: Atomic<u32> = Atomic.new(0)
+            let stop = NEVER
             var out: Vec<u8> = [1; limbs_digits_bound(a, radix)]
             var p: Vec<u64> = [0; limbs_text_powers(n)]
             var t: Vec<u64> = [0; limbs_text_scratch(n)]
@@ -4272,7 +4219,7 @@ test "long text of every radix is read back" {
 test "a division gives the dividend back"(x: [u64], y: [u64], seed: u64) {
     let (a, d) = (start_of(x, 200), start_of(y, 100))
     if d.len == 0 || a.len < d.len || d[d.len - 1] == 0 { return }
-    let stop: Atomic<u32> = Atomic.new(0)
+    let stop = NEVER
     var q: Vec<u64> = [seed; a.len - d.len + 1]
     var r: Vec<u64> = [seed; d.len]
     var t: Vec<u64> = [seed; divide_scratch(a.len, d.len) + 4 * a.len + 4]
@@ -4288,7 +4235,8 @@ test "a division gives the dividend back"(x: [u64], y: [u64], seed: u64) {
 fn works(state: u32) -> [bool; 5]
     needs Alloc
 {
-    let stop: Atomic<u32> = Atomic.new(state)
+    let flag = [state]
+    let stop = Halt.on(flag)
     let a: Vec<u64> = [0x9234_5678_9abc_def1; 3000]
     let d: Vec<u64> = [0x8234_5678_9abc_def1; 1500]
     let s: Vec<u8> = [55; 40000]
@@ -4308,7 +4256,7 @@ fn works(state: u32) -> [bool; 5]
     panic("no room")
 }
 
-fn read_all(mut r: [u64], s: [u8], mut p: [u64], mut t: [u64], stop: Atomic<u32>) -> usize
+fn read_all(mut r: [u64], s: [u8], mut p: [u64], mut t: [u64], stop: Halt) -> usize
     fails Stopped
 {
     for i in 0..s.len

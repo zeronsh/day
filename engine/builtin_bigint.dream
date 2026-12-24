@@ -1,19 +1,101 @@
-use layout.Thrown
-use native.{Member, missing}
+use bigint.{bigint_from_f64, bigint_text, bigint_wrap, to_bigint}
+use builder.Builder
+use builtin_number.radix_arg
+use convert.Hint.Number
+use layout.{BIGINT_OBJECT, Thrown, Wrapper}
+use native.{Member, arg, method, tag}
+use throw.{range_error, type_error}
 use value.Value
 use vm.Vm
 
-pub const BIGINT: [Member; 0] = []
-pub const BIGINT_CTOR: [Member; 0] = []
+pub const BIGINT: [Member; 4] = [
+    method("toString", 0, bigint_to_string),
+    method("valueOf", 0, bigint_value_of),
+    method("toLocaleString", 0, bigint_to_locale_string),
+    tag("BigInt")
+]
+
+pub const BIGINT_CTOR: [Member; 2] = [
+    method("asIntN", 2, bigint_as_int_n),
+    method("asUintN", 2, bigint_as_uint_n)
+]
+
+fn this_bigint(mut vm: Vm, this: Value) -> Value
+    fails Thrown
+{
+    if this.is_bigint() { return this }
+    if this.of_kind<Wrapper>(BIGINT_OBJECT) is Some(w) { return w.value }
+    fail type_error(mut vm, "not a BigInt")
+}
 
 pub fn bigint_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    fail type_error(mut vm, "BigInt is not a constructor")
 }
 
 pub fn bigint_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let p = vm.to_primitive(arg(args, 0), Number)?
+    let Some(f) = p.as_number() else { return to_bigint(mut vm, p)? }
+    if f - f != 0.0 || f.trunc() != f {
+        fail range_error(
+            mut vm,
+            "The number %v cannot be converted to a BigInt because it is not an integer",
+            p
+        )
+    }
+    bigint_from_f64(mut vm, f)?
+}
+
+fn wrapped(mut vm: Vm, args: [Value], narrow: bool) -> Value
+    fails Thrown
+{
+    let bits = vm.to_index(arg(args, 0))?
+    let v = to_bigint(mut vm, arg(args, 1))?
+    bigint_wrap(mut vm, v, bits, narrow)?
+}
+
+fn bigint_as_int_n(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    wrapped(mut vm, args, true)?
+}
+
+fn bigint_as_uint_n(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    wrapped(mut vm, args, false)?
+}
+
+fn bigint_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = this_bigint(mut vm, this)?
+    let radix = radix_arg(mut vm, arg(args, 0))?
+    bigint_text(mut vm, v, radix)?.value()
+}
+
+fn bigint_to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = this_bigint(mut vm, this)?
+    let s = bigint_text(mut vm, v)?
+    let text = vm.chars(s)?
+    let n = text.len()
+    var out = Builder.with_room(mut vm, n + n / 3)?
+    for i in 0..n {
+        let c = text.at(i)
+        out.unit(mut vm, c)?
+        let left = n - 1 - i
+        if left != 0 && left % 3 == 0 && c != b'-' as u16 { out.unit(mut vm, b',' as u16)? }
+    }
+    out.finish(mut vm)?.value()
+}
+
+fn bigint_value_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    this_bigint(mut vm, this)?
 }
