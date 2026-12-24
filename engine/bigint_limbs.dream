@@ -3869,3 +3869,228 @@ pub fn big_digits(s: [u8], radix: u64) -> Digits?
     }
     Some(Digits { radix: by, negative, from })
 }
+
+fn bit_of(a: [u64], at: usize) -> bool {
+    at / 64 < a.len && a[at / 64] >> (at % 64) as u32 & 1 == 1
+}
+
+fn sign_bit_of(a: [u64], minus: bool, at: usize) -> bool {
+    if !minus { return bit_of(a, at) }
+    var low = false
+    for k in 0..at { low = low || bit_of(a, k) }
+    bit_of(a, at) != low
+}
+
+fn start_of(a: [u64], most: usize) -> [u64] {
+    let b = a[..min(a.len, most)]
+    b[..limbs_trim(b)]
+}
+
+test "a shift moves every bit"(x: [u64], count: usize)
+    requires count < 300
+{
+    let a = start_of(x, 5)
+    var up: Vec<u64> = [7; limbs_shl_size(a.len, count)]
+    limbs_shl(mut up, a, count)
+    for at in 0..up.len * 64 {
+        expect bit_of(up, at) == (at >= count && bit_of(a, at - min(at, count)))
+    }
+    if count / 64 < a.len {
+        var down: Vec<u64> = [7; a.len - count / 64]
+        limbs_shr(mut down, a, count)
+        for at in 0..a.len * 64 { expect bit_of(down, at) == bit_of(a, at + count) }
+    }
+    let minus = a.len > 0 && a[0] % 3 == 1
+    var down: Vec<u64> = [7; a.len + 1]
+    let s = big_shift_right(mut down, a, minus, count)
+    expect s.len == 0 || down[s.len - 1] != 0
+    expect !(s.len == 0 && s.negative)
+    for at in 0..a.len * 64 + 5 {
+        expect sign_bit_of(down[..s.len], s.negative, at) == sign_bit_of(a, minus, at + count)
+    }
+}
+
+test "bitwise operations see endless signs"(x: [u64], y: [u64], minus: bool, other: bool) {
+    let (a, b) = (start_of(x, 4), start_of(y, 4))
+    let (m, o) = (minus && a.len > 0, other && b.len > 0)
+    for op in [BitOp.And, Or, Xor] {
+        var r: Vec<u64> = [7; max(a.len, b.len) + 1]
+        let s = big_bitwise(mut r, op, a, m, b, o)
+        expect s.len == 0 || r[s.len - 1] != 0
+        expect !(s.len == 0 && s.negative)
+        for at in 0..r.len * 64 + 2 {
+            let (p, q) = (sign_bit_of(a, m, at), sign_bit_of(b, o, at))
+            let wanted = match op {
+                And => p && q
+                Or => p || q
+                Xor => p != q
+            }
+            expect sign_bit_of(r[..s.len], s.negative, at) == wanted
+        }
+    }
+}
+
+test "wrapping keeps the low bits"(x: [u64], minus: bool, bits: usize, narrow: bool)
+    requires bits > 0 && bits < 300
+{
+    let a = start_of(x, 5)
+    let m = minus && a.len > 0
+    var r: Vec<u64> = [7; (bits + 63) / 64]
+    let s = big_wrap(mut r, a, m, bits, narrow)
+    expect s.len == 0 || r[s.len - 1] != 0
+    expect !(s.len == 0 && s.negative)
+    for at in 0..bits { expect sign_bit_of(r[..s.len], s.negative, at) == sign_bit_of(a, m, at) }
+    let high = narrow && sign_bit_of(a, m, bits - 1)
+    for at in bits..bits + 70 { expect sign_bit_of(r[..s.len], s.negative, at) == high }
+}
+
+test "whole floats come back"(whole_part: i64, up: u32)
+    requires up < 900
+{
+    let f = whole_part as f64 * (2.0).pow(up as f64)
+    var r: Vec<u64> = [7; big_from_f64_size(f)]
+    let s = big_from_f64(mut r, f)
+    let a = r[..s.len]
+    expect big_to_f64(a, s.negative) == f
+    expect big_cmp_f64(a, s.negative, f) == Some(Equal)
+    expect big_cmp_f64(a, s.negative, f64.INFINITY) == Some(Less)
+    expect big_cmp_f64(a, s.negative, -f64.INFINITY) == Some(Greater)
+    expect big_cmp_f64(a, s.negative, f64.NAN) is None
+}
+
+test "one limb rounds like the machine"(x: u64, minus: bool) {
+    let a = [x]
+    let f = if minus { -(x as f64) } else { x as f64 }
+    let m = minus && x > 0
+    expect big_to_f64(a[..limbs_trim(a)], m) == f
+    let k = big_cmp_f64(a[..limbs_trim(a)], m, f)
+    let low = x as f64
+    if low < 18446744073709551616.0 {
+        let back = low as u64
+        let order = if minus { back.cmp(x) } else { x.cmp(back) }
+        expect k == Some(order)
+    }
+    expect big_to_u64(a, m) == (if m { 0 -% x } else { x })
+}
+
+fn apart(mut r: [u64], a: [u64], b: [u64]) {
+    let (x, y) = (a[..limbs_trim(a)], b[..limbs_trim(b)])
+    if x.len >= r.len || y.len >= r.len || r.len >= 100 { panic("no room") }
+    let s = big_add(mut r, x, false, y, true)
+    r[s.len..].fill(0)
+}
+
+test "rounding goes to the nearest and to even at a tie"(x: [u64]) {
+    let a = start_of(x, 6)
+    let f = big_to_f64(a, false)
+    var r: Vec<u64> = [7; big_from_f64_size(f)]
+    let s = big_from_f64(mut r, f)
+    let step = f.to_bits()
+    if step == 0 { return }
+    for bits in [step - 1, step + 1] {
+        let g = f64.from_bits(bits)
+        var q: Vec<u64> = [7; big_from_f64_size(g)]
+        let t = big_from_f64(mut q, g)
+        if g != g.trunc() { continue }
+        var near: Vec<u64> = [0; 9]
+        var far: Vec<u64> = [0; 9]
+        apart(mut near, a, r[..s.len])
+        apart(mut far, a, q[..t.len])
+        let order = limbs_cmp(near, far)
+        expect order != Greater
+        if order == Equal { expect step % 2 == 0 }
+    }
+}
+
+test "text of every radix is read back"(x: [u64], radix: u64)
+    requires radix >= 2 && radix <= 36
+{
+    let a = start_of(x, 60)
+    let stop: Atomic<u32> = Atomic.new(0)
+    var out: Vec<u8> = [1; limbs_digits_bound(a, radix)]
+    var p: Vec<u64> = [0; limbs_text_powers(a.len) + 2]
+    var t: Vec<u64> = [0; limbs_text_scratch(a.len) + a.len + 20]
+    if out.len > 100000 || p.len > 100000 { panic("no room") }
+    let from = limbs_to_digits(mut out, a, radix, mut p, mut t, stop) catch {
+        _ => panic("stopped")
+    }
+    let s = out[from..]
+    expect (s.len == 0) == (a.len == 0)
+    if s.len == 0 { return }
+    expect s[0] != 48
+    expect read_back(s, radix) == a
+}
+
+fn read_back(s: [u8], radix: u64) -> Vec<u64>
+    needs Alloc
+    requires radix >= 2 && radix <= 36
+{
+    let stop: Atomic<u32> = Atomic.new(0)
+    var p: Vec<u64> = [0; 1000]
+    var t: Vec<u64> = [0; 1000]
+    let Some(d) = big_digits(s, radix) else { panic("no digits") }
+    if s.len > 100000 { panic("no room") }
+    var r: Vec<u64> = [0; limbs_from_digits_size(s.len, radix)]
+    if r.len > 100000 { panic("no room") }
+    let n = limbs_from_digits(mut r, s[d.from..], d.radix, mut p, mut t, stop) catch {
+        _ => panic("stopped")
+    }
+    r.truncate(n)
+    r
+}
+
+test "a division gives the dividend back"(x: [u64], y: [u64], seed: u64) {
+    let (a, d) = (start_of(x, 200), start_of(y, 100))
+    if d.len == 0 || a.len < d.len || d[d.len - 1] == 0 { return }
+    let stop: Atomic<u32> = Atomic.new(0)
+    var q: Vec<u64> = [seed; a.len - d.len + 1]
+    var r: Vec<u64> = [seed; d.len]
+    var t: Vec<u64> = [seed; divide_scratch(a.len, d.len) + 4 * a.len + 4]
+    limbs_divrem(mut q, mut r, a, d, mut t, stop) catch { _ => panic("stopped") }
+    expect limbs_cmp(r, d) == Less
+    var back: Vec<u64> = [seed; a.len + 1]
+    multiply_any(mut back, q, d, mut t, stop) catch { _ => panic("stopped") }
+    var sum: Vec<u64> = [seed; a.len + 1]
+    expect !limbs_add(mut sum, back, r)
+    expect sum[a.len] == 0 && sum[..a.len] == a
+}
+
+fn works(state: u32) -> [bool; 5]
+    needs Alloc
+{
+    let stop: Atomic<u32> = Atomic.new(state)
+    let a: Vec<u64> = [0x9234_5678_9abc_def1; 3000]
+    let d: Vec<u64> = [0x8234_5678_9abc_def1; 1500]
+    let s: Vec<u8> = [55; 40000]
+    var t: Vec<u64> = [0; 100000]
+    var p: Vec<u64> = [0; 100000]
+    var r: Vec<u64> = [0; 4500]
+    var q: Vec<u64> = [0; 1501]
+    var out: Vec<u8> = [0; 60000]
+    if out.len < 100000 && p.len < 200000 && t.len < 200000 && r.len < 10000 {
+        let product = try multiply(mut r, a, d, mut t, stop) is Ok(_)
+        let square_done = try square(mut r[..3000], d, mut t, stop) is Ok(_)
+        let quotient = try limbs_divrem(mut q, mut r[..1500], a, d, mut t, stop) is Ok(_)
+        let text = try limbs_to_digits(mut out, a, 10, mut p, mut t, stop) is Ok(_)
+        let read = try read_all(mut r, s, mut p, mut t, stop) is Ok(_)
+        return [product, square_done, quotient, text, read]
+    }
+    panic("no room")
+}
+
+fn read_all(mut r: [u64], s: [u8], mut p: [u64], mut t: [u64], stop: Atomic<u32>) -> usize
+    fails Stopped
+{
+    for i in 0..s.len
+        invariant forall k in 0..i: digit_value(s[k]) < 10
+    {
+        if digit_value(s[i]) >= 10 { panic("no digit") }
+    }
+    if s.len > 100000 || p.len > 200000 || t.len > 200000 || r.len > 200000 { panic("no room") }
+    limbs_from_digits(mut r, s, 10, mut p, mut t, stop)?
+}
+
+test "long work stops when told" {
+    expect works(0) == [true; 5]
+    expect works(1) == [false; 5]
+}
