@@ -95,4 +95,11 @@ for (const word of ['a', 'toStr', 'value', 'no']) {
   const key = word + (word === 'toStr' ? 'ing' : word === 'value' ? 'Of' : '');
   for (let i = 0; i < 3; i++) say(key, typeof missing[key], typeof (5)[key], typeof 'text'[key]);
 }
+function late() {}
+class Later { static m() {} }
+for (const f of [late, Later, () => 1, Math.max, late.bind(null), async function* g() {}]) {
+  f[2] = 'two';
+  f['1'] = 'one';
+  say(f[2], f[1], 0 in f, Reflect.ownKeys(f));
+}
 console.log(out.join('\n'));
