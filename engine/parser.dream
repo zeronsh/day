@@ -45,6 +45,7 @@ pub struct SyntaxError {
 }
 
 pub const DEFAULT_STACK: usize = 262144
+pub const LONGEST: usize = 0xffff_0000
 pub const NO_POS: u32 = u32.MAX
 const TOO_DEEP: str = "Maximum nesting depth exceeded"
 
@@ -140,6 +141,9 @@ pub struct Parser {
     pub exported: Vec<bool>
     pub local_exports: Vec<Mention>
     fault: Fault
+    invariant text.len < LONGEST
+    invariant pos <= text.len
+    invariant tok.pos as usize <= text.len && tok.end as usize <= text.len
 }
 
 pub fn set<T: Copy>(mut table: Vec<T>, i: usize, value: T, rest: T)
@@ -161,6 +165,7 @@ pub fn check_regex(pattern: [u8], flags: [u8], floor: usize) -> str? {
 impl Parser {
     fn new(text: [u8], stack: usize) -> Parser
         needs Alloc
+        requires text.len < LONGEST
     {
         Parser {
             text,
@@ -195,7 +200,9 @@ impl Parser {
 
     @cold
     @noinline
-    pub fn fault(mut self from before, pos: u32, before: str) -> Bad {
+    pub fn fault(mut self from before, pos: u32, before: str) -> Bad
+        ensures self.text.len == old(self).text.len
+    {
         self.fault = Fault { pos, before }
         Bad {}
     }
@@ -318,6 +325,10 @@ impl Parser {
     pub fn mark(self) -> Mark { Mark { pos: self.pos, prev_end: self.prev_end, tok: self.tok } }
 
     pub fn reset(mut self, mark: Mark) {
+        let size = self.text.len
+        if mark.pos > size || mark.tok.pos as usize > size || mark.tok.end as usize > size {
+            return
+        }
         self.pos = mark.pos
         self.prev_end = mark.prev_end
         self.tok = mark.tok
@@ -1085,7 +1096,7 @@ impl Parser {
             allow_super_call: true
         })
         self.root_scope(outer, Script)
-        self.pos = form.params_pos as usize
+        self.pos = min(form.params_pos as usize, self.text.len)
         self.lex_next()?
         if form.kind == Arrow {
             let x = self.primary(true, false)?
@@ -1124,10 +1135,18 @@ impl Parser {
     }
 }
 
+@cold
+fn too_long() -> SyntaxError
+    needs Alloc
+{
+    SyntaxError { pos: 0, message: b"Source too long".to_vec() }
+}
+
 pub fn parse(text: [u8], options: Options = Options {}) -> Tree
     needs Alloc
     fails SyntaxError
 {
+    if text.len >= LONGEST { fail too_long() }
     var p = Parser.new(text, options.stack)
     p.module = options.goal == Module
     p.strict = options.strict || p.module
@@ -1140,7 +1159,9 @@ pub fn parse_again(text: [u8], form: Form, stack: usize = DEFAULT_STACK) -> Tree
     needs Alloc
     fails SyntaxError
 {
-    var p = Parser.new(text[..min(form.end as usize, text.len)], stack)
+    let end = min(form.end as usize, text.len)
+    if end >= LONGEST { fail too_long() }
+    var p = Parser.new(text[..end], stack)
     p.module = form.module
     p.strict = form.strict
     p.checked = true
