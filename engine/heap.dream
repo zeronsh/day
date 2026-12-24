@@ -11,7 +11,8 @@ use sizes.{
     MARK_WORDS, SMALL_MOST, SMALL_UNITS, WORD_BYTES, cell_start, class_for, class_units, units_for,
     units_in
 }
-use space.{List, Row, any_inside, ones_in, put_word, row_free, row_new, word_at}
+use raw.place
+use space.{COUNTED, List, Row, any_inside, ones_in, ones_new, put_word, row_free, row_new, word_at}
 use std.cpu.{likely, unlikely}
 use vm.Vm
 
@@ -642,18 +643,22 @@ impl Heap {
         }
         at
     }
-    fn starts_join(self, b: u32) {
+    fn starts_join(self, b: u32) -> u64 {
         let (marks, first) = (self.tables.marks, b as usize *% MARK_WORDS as usize)
-        let starts = self.block_at(b)
+        let (starts, end) = (self.block_at(b), self.block(b).sweep as u64)
+        var owners = [0u64; COUNTED]
         var held = 0u64
         for i in 0..MARK_WORDS {
             let word = starts +% i *% 8
             let marked = marks.read(first +% i as usize)
             let owned = owned_by(marked, word_at(word), held)
+            owners[i as usize % COUNTED] = owned
             put_word(word, marked | (owned << 1 | held) & ~owned)
             held = owned >> 63
         }
         put_word(starts, word_at(starts) | 1 << MIXED_HEAD as u32)
+        let units = ones_in(Row<u64>.over(place(owners) as usize, COUNTED), 0) as u64
+        (units -% (if held != 0 { BLOCK_GRANULES -% end } else { 0 })) * GRANULE
     }
     @inline
     pub fn starts_at(self, off: u64) -> bool {
@@ -679,20 +684,6 @@ impl Heap {
     {
         start_above(self.block_at(b), from, min(self.block(b).sweep as u64, BLOCK_GRANULES))
     }
-    pub fn mixed_bytes(self, b: u32, row: Row<u64>, but: Row<u64>?) -> i64 {
-        let first = b as usize * MARK_WORDS as usize
-        let starts = self.block_at(b)
-        var (sum, held) = (0u64, 0u64)
-        for i in 0..MARK_WORDS {
-            var bits = row.read(first + i as usize)
-            if but is Some(old) { bits &= ~old.read(first + i as usize) }
-            let owned = owned_by(bits, word_at(starts +% i as u64 *% 8), held)
-            held = owned >> 63
-            sum +%= owned.count_ones() as u64
-        }
-        if held != 0 { sum -%= BLOCK_GRANULES -% self.block(b).sweep as u64 }
-        (sum *% GRANULE) as i64
-    }
     @noinline
     pub fn sweep_mixed(mut self, b: u32) {
         self.holes = 0
@@ -703,10 +694,8 @@ impl Heap {
             return
         }
         let marks = self.tables.marks
-        let count = ones_in(marks, b as usize * MARK_WORDS as usize)
-        if self.cycle.full {
-            self.swept.small_new += self.mixed_bytes(b, marks, Some(self.tables.last))
-        }
+        let first = b as usize * MARK_WORDS as usize
+        let count = ones_in(marks, first)
         if count == 0 {
             self.block(b).state = FREE_BLOCK
             if self.mixed == b { self.mixed = 0 }
@@ -714,11 +703,13 @@ impl Heap {
             if place < MIXED_BLOCKS { self.shared[place] = 0 }
             return
         }
-        if self.cycle.full || count != self.block(b).next {
-            self.block(b).bytes = self.mixed_bytes(b, marks, None) as u64
-            self.block(b).next = count
+        let bytes = self.starts_join(b)
+        self.block(b).bytes = bytes
+        self.block(b).next = count
+        if self.cycle.full {
+            let new = ones_new(marks, self.tables.last, first) as u64
+            self.swept.small_new += (bytes * new / count as u64) as i64
         }
-        self.starts_join(b)
         self.block(b).link = self.block(b).sweep as u32
         self.fill_to(b, MIXED_HEAD)
         self.swept.live += self.block(b).bytes as i64

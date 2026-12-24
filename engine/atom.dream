@@ -8,6 +8,8 @@ use layout.{
     Gc, Link, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_NOT_INDEX, STR_SLICE, STR_UNIQUE,
     SYMBOL, Slice, Symbol, Text, Thrown
 }
+use heap.Heap
+use sizes.BLOCK
 use gc.{alloc, barrier, is_dead, revive}
 use platform.pages_unmap
 use space.{List, Row, row_new}
@@ -163,6 +165,19 @@ impl Atoms {
     pub fn slot(self, i: usize) -> Gc<Text>? {
         let entry = self.slots.read(i)
         if entry == 0 { None } else { Some(atom_at(entry)) }
+    }
+    @noinline
+    pub fn dead_from(self, h: Heap, from: usize, end: usize) -> usize {
+        let (base, marks, swept) = (h.base, h.tables.marks, h.cycle.sweep_end as u64 * BLOCK)
+        for i in from..end {
+            let entry = self.slots.read(i)
+            if entry == 0 { continue }
+            let off = entry % PLACE -% base
+            if marks.read((off / 1024) as usize) >> (off / 16 % 64) & 1 == 0 && off < swept {
+                return i
+            }
+        }
+        end
     }
     pub fn slot_of(self, atom: Gc<Text>) -> usize {
         let mask = self.slots.len -% 1

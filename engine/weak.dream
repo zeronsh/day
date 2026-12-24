@@ -42,7 +42,12 @@ pub fn purge(mut vm: Vm) -> bool {
         } else if step == PURGE_SHAPES {
             let all = vm.heap.cycle.sweep_end as usize
             let end = min(from +| max(part / 16, 1), all)
-            for b in from..end { drop_children(vm, b as u32) }
+            for b in from..end {
+                let block = vm.heap.block(b as u32)
+                if block.class as usize == CLASS_SHAPE || block.state == MIXED {
+                    drop_children(vm, b as u32)
+                }
+            }
             next_part(mut vm.heap, end, all, 0)
         } else if step == PURGE_ATOMS {
             if atoms_drop(mut vm, part) {
@@ -68,8 +73,6 @@ fn next_part(mut h: Heap, at: usize, end: usize, next: usize) {
 
 @noinline
 fn drop_children(vm: Vm, b: u32) {
-    let block = vm.heap.block(b)
-    if block.class as usize != CLASS_SHAPE && block.state != MIXED { return }
     let (first, start) = (b as usize *% MARK_WORDS as usize, vm.heap.block_at(b))
     for i in 0..MARK_WORDS {
         var bits = vm.heap.tables.marks.read(first +% i as usize) & SHAPE_STARTS
@@ -103,12 +106,10 @@ fn atoms_drop(mut vm: Vm, part: usize) -> bool {
         vm.atoms.resized = false
         var i = vm.heap.cycle.at
         let end = min(i +| part, vm.atoms.slot_count())
-        while i < end {
-            if vm.atoms.slot(i) is Some(atom) && !vm.heap.is_live(atom.bits) {
-                vm.atoms.remove(i)
-            } else {
-                i += 1
-            }
+        loop {
+            i = vm.atoms.dead_from(vm.heap, i, end)
+            if i >= end { break }
+            vm.atoms.remove(i)
         }
         vm.heap.cycle.at = end
         if end < vm.atoms.slot_count() { return false }
