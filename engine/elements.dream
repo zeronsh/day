@@ -78,6 +78,19 @@ impl Gc<Object> {
     fn slot_inside(self, n: u32) -> Slot { Slot { at: self.bits +% 16 +% n as u64 *% 8 } }
     @inline
     fn slot_below(self, n: u32) -> Slot { Slot { at: self.it().bf as u64 -% 16 -% n as u64 *% 8 } }
+    pub fn slot_cut(self, cut: Slot, last: u32) {
+        var to = self.slot(last)
+        var v = EMPTY
+        var i = last
+        while to.at != cut.at && i > 0 {
+            let moved = to.get()
+            to.set(v)
+            v = moved
+            i -= 1
+            to = self.slot(i)
+        }
+        to.set(v)
+    }
     @inline
     pub fn is_sparse(self) -> bool { self.extent().cap & SPARSE_CAP != 0 }
     @inline

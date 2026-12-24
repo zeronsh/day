@@ -6,7 +6,7 @@ use key.{Key, NONE}
 use layout.{
     ARRAY, BYTES, Cell, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, PROP_TABLE,
     PROTO_CACHED, PropEntry, PropTable, SHAPE_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
-    SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP, STRING, Shape,
+    SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_PARTED, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP, STRING, Shape,
     Sparse, Text, Thrown
 }
 use platform.pages_unmap
@@ -31,6 +31,7 @@ pub const FIX_LENGTH: Key = Key { bits: 4 }
 const REDEFINE: u8 = 0x80
 const SHARED_MOST: u32 = 128
 const LINEAR_MOST: u32 = 8
+const LATER_MOST: u32 = 12
 const CHILDREN_FEWEST: u32 = 8
 pub const INLINE_MOST: usize = 62
 pub const INSTANCE_ROOT: u8 = 0xff
@@ -563,13 +564,38 @@ impl Vm {
         d.now().count = t.n
         d.now().slots += 1
     }
-    pub fn shape_before(self, s: Gc<Shape>, key: Key) -> Gc<Shape>? {
-        if s.key != key.bits || s.parent == 0 || s.has(SHAPE_DICTIONARY) { return None }
-        let before = self.shape_at(s.parent)
-        let added = s.count == before.count + 1 && s.slots == before.slots + 1
-        let fits = s.cell.aux == before.cell.aux &&
-            ool_cap_for(s, s.slots) == ool_cap_for(before, before.slots)
-        if added && fits { Some(before) } else { None }
+    pub fn shape_without(mut self, s: Gc<Shape>, key: Key) -> Gc<Shape>?
+        fails Thrown
+    {
+        if s.has(SHAPE_DICTIONARY) { return None }
+        var c = s
+        var is_found = false
+        while !is_found {
+            if c.parent == 0 || s.count -| c.count == LATER_MOST { return None }
+            let before = self.shape_at(c.parent)
+            let added = c.count == before.count + 1 && c.slots == before.slots + 1
+            if !added || c.slots != c.count || c.cell.aux != before.cell.aux { return None }
+            is_found = c.key == key.bits
+            c = before
+        }
+        let is_known = s.has(SHAPE_PARTED)
+        for i in c.count + 1..s.count {
+            let e = Gc<PropTable>.at(s.table.bits).entry(i).it()
+            let later = Key { bits: e.key }
+            let next = if is_known {
+                self.shape_extend(c, later, e.attrs)?
+            } else {
+                self.child_of(c, later, e.attrs)
+            }
+            let Some(next) = next else {
+                s.now().sflags |= SHAPE_PARTED
+                return None
+            }
+            c = next
+        }
+        let fits = s.cell.aux == c.cell.aux &&
+            ool_cap_for(s, s.slots) == ool_cap_for(c, c.slots)
+        if fits { Some(c) } else { None }
     }
     pub fn dictionary_remove(mut self, s: Gc<Shape>, key: Key) -> Gc<Shape>
         fails Thrown
