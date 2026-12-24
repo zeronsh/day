@@ -4,6 +4,8 @@ use calls.{
 }
 use frame.{Pc, Regs}
 use function.bound_args
+use quick
+use quick_object.{FORWARDED, op_has_own}
 use layout.{
     ARRAY, BOUND_FUNCTION, Bound, Cell, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction,
     OBJECT, Object, SLOW_ELEMENTS, Thrown
@@ -108,6 +110,16 @@ fn op_forward() {
 fn op_forward_other() {
     let f = r.above(pc.second(i) as u64 + 4)
     if Gc<Cell>.at(f.get(0).bits).kind != NATIVE_FUNCTION { jump! { op_forward_rare } }
+    if Gc<NativeFunction>.at(f.get(0).bits).quick == quick.HAS_OWN_PROPERTY as u16 {
+        jump! { op_has_own<FORWARDED> }
+    }
+    jump! { op_forward_native }
+}
+
+@op
+@noinline
+pub fn op_forward_native() {
+    let f = r.above(pc.second(i) as u64 + 4)
     let native: Gc<NativeFunction> = Gc.at(f.get(0).bits)
     let argc = vm.argc
     vm.pc = pc

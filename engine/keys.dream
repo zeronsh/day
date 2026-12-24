@@ -15,6 +15,7 @@ use layout.{
 use property.cache_epoch
 use shape.{ACCESSOR, ENUMERABLE, PLAIN}
 use std.cpu.{likely, unlikely}
+use std.intrinsics.size_of
 use step
 use step.{go, jump, op, slow, sync, slow_by}
 use value.{EMPTY, TRUE, UNDEFINED, Value}
@@ -24,7 +25,7 @@ pub const STRINGS: u8 = 1
 pub const SYMBOLS: u8 = 2
 pub const EVERY: u8 = 3
 
-const LISTS: usize = 16
+const LISTS: usize = 64
 
 @ordered
 pub struct Listed {
@@ -33,15 +34,22 @@ pub struct Listed {
     keys: Link<Object> = Link.none()
 }
 
+@inline
+fn place_of(o: Gc<Object>) -> usize
+    ensures result < LISTS
+{
+    o.cell.shape as usize / 4 % LISTS
+}
+
 pub fn names_listed(vm: Vm, o: Gc<Object>) -> Gc<Object>? {
-    let known = vm.lists[o.cell.shape as usize / 4 % LISTS]
+    let known = vm.lists[place_of(o)]
     if known.shape == o.cell.shape { known.keys.get() } else { None }
 }
 
 pub fn names_noted(mut vm: Vm, o: Gc<Object>, names: Gc<Object>)
     fails Thrown
 {
-    let place = o.cell.shape as usize / 4 % LISTS
+    let place = place_of(o)
     if vm.lists[place].shape != o.cell.shape {
         vm.lists[place] = Listed { shape: o.cell.shape, epoch: 0, keys: Link.none() }
         return
@@ -67,6 +75,10 @@ struct Visit {
     from: u32
     to: u32
 }
+
+const VISIT_UNITS: usize = 4
+
+test "a visit fills its cell" { expect size_of<Visit>() + 8 == VISIT_UNITS * 16 }
 
 @inline
 fn key_in(list: Gc<Object>, i: u32) -> Key { Key { bits: list.element_get(i).bits } }
@@ -275,7 +287,46 @@ fn enumerables_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, seen: Gc<Object>
 
 @op
 @noinline
-pub fn op_for_in_open() { slow! { visit_open(mut vm, r.above(i.a() as u64), r.get(i.b())) } }
+pub fn op_for_in_open() {
+    let v = r.get(i.b())
+    if v.bits & m != 0 { jump! { op_for_in_open_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    let known = vm.lists[place_of(o)]
+    if o.kind() != OBJECT ||
+        known.shape != o.cell.shape ||
+        known.epoch != vm.proto_epoch ||
+        o.has(SLOW_ELEMENTS) ||
+        o.extent().len != 0
+    {
+        jump! { op_for_in_open_slow }
+    }
+    let Some(keys) = known.keys.get() else { jump! { op_for_in_open_slow } }
+    let Some(cell) = vm.heap.bump_run(VISIT_UNITS, VISIT_UNITS, INTERNAL as u64 << 32) else {
+        jump! { op_for_in_open_slow }
+    }
+    visit_begin(vm, cell.to(), o, keys, 0, keys.extent().len)
+    r.set(i.a(), cell.value())
+    go! {}
+}
+
+@op
+@cold
+fn op_for_in_open_slow() {
+    slow! { visit_open(mut vm, r.above(i.a() as u64), r.get(i.b())) }
+}
+
+@inline
+fn visit_begin(vm: Vm, to: Gc<Visit>, o: Gc<Object>, keys: Gc<Object>, from: u32, until: u32) {
+    var visit = to.now()
+    visit.object = o
+    visit.keys = keys
+    visit.layout = vm.shape_of(o)
+    visit.shape = o.cell.shape
+    visit.at = 0
+    visit.n = keys.extent().len
+    visit.from = from
+    visit.to = until
+}
 
 fn visit_open(mut vm: Vm, s: Regs, v: Value)
     fails Thrown
@@ -285,7 +336,7 @@ fn visit_open(mut vm: Vm, s: Regs, v: Value)
     vm.object_ready(o)?
     let plain = (o.kind() == OBJECT || o.kind() == ARRAY) && !o.has(SLOW_ELEMENTS)
     let shared = plain && o.extent().len == 0
-    let place = o.cell.shape as usize / 4 % LISTS
+    let place = place_of(o)
     let known = vm.lists[place]
     var (from, to) = (0u32, 0u32)
     var keys = o
@@ -317,15 +368,8 @@ fn visit_open(mut vm: Vm, s: Regs, v: Value)
             }
         }
     }
-    let visit: Gc<Visit> = alloc(mut vm, 56, INTERNAL)?.to()
-    visit.now().object = o
-    visit.now().keys = keys
-    visit.now().layout = vm.shape_of(o)
-    visit.now().shape = o.cell.shape
-    visit.now().at = 0
-    visit.now().n = keys.extent().len
-    visit.now().from = from
-    visit.now().to = to
+    let visit: Gc<Visit> = alloc(mut vm, VISIT_UNITS * 16, INTERNAL)?.to()
+    visit_begin(vm, visit, o, keys, from, to)
     s.put(0, visit.value())
 }
 

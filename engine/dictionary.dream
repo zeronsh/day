@@ -41,6 +41,19 @@ pub fn dictionary_place(vm: Vm, o: Gc<Object>, key: Key) -> Place {
     place_from(vm, o.link(), key)
 }
 
+@inline
+pub fn own_entry(vm: Vm, s: Gc<Shape>, key: Key) -> Link<PropEntry> {
+    if s.count == 0 { Link.none() } else { Gc<PropTable>.at(s.table.bits).find_here(s.count, key) }
+}
+
+pub fn get_above(vm: Vm, above: Link<Object>, key: Key) -> Value {
+    match place_from(vm, above, key) {
+        Unknown => EMPTY
+        Absent => UNDEFINED
+        Held(slot, _) => slot.get()
+    }
+}
+
 pub fn dictionary_get(vm: Vm, o: Gc<Object>, key: Key) -> Value {
     match place_from(vm, o.link(), key) {
         Unknown => EMPTY

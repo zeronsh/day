@@ -13,7 +13,7 @@ use quick_math.{
 use quick_string.{AT, CHAR, CODE, POINT, op_cut, op_from_char_code, op_search, op_unit}
 use quick_array.{op_array_pop, op_array_push, op_array_shift, op_is_array}
 use quick_loop.op_loop_start
-use quick_object.op_has_own
+use quick_object.{op_has_own, op_is_frozen, op_prototype_of}
 use quick_regexp.{op_regexp_call, op_string_replace}
 use step.Handler
 
@@ -162,6 +162,8 @@ pub const SET_SUBSET: u8 = 239
 pub const SET_SUPERSET: u8 = 240
 pub const SET_DISJOINT: u8 = 241
 pub const ARRAY_SHIFT: u8 = 242
+pub const PROTOTYPE_OF: u8 = 243
+pub const IS_FROZEN: u8 = 244
 
 const COUNT: usize = 256
 
@@ -216,6 +218,8 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[STRING_REPLACE as usize] = Handler { run: op_string_replace }
     table[HAS_OWN_PROPERTY as usize] = Handler { run: op_has_own<0> }
     table[HAS_OWN as usize] = Handler { run: op_has_own<1> }
+    table[PROTOTYPE_OF as usize] = Handler { run: op_prototype_of }
+    table[IS_FROZEN as usize] = Handler { run: op_is_frozen }
     table[DATE_VALUE as usize] = Handler { run: op_date_value }
     table[TYPED_AT as usize] = Handler { run: op_typed_at }
     for i in 0..10 {

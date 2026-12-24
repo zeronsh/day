@@ -1,24 +1,67 @@
 use calls.op_call_instead
+use integrity.is_judged_by_shape
+use quick_function.op_forward_native
 use key.Key
-use layout.{Gc, OBJECT, Object, PropTable, SHAPE_UNBUILT}
+use layout.{
+    Gc, MODULE_NAMESPACE, NON_EXTENSIBLE, OBJECT, Object, PROXY, PropTable, SHAPE_FROZEN,
+    SHAPE_UNBUILT
+}
 use property.is_ready_key
 use step.{go, jump, op}
-use value.Value
+use value.{NULL, Value}
 use vm.Vm
 
+pub const FORWARDED: u64 = 2
+
 @op
-pub fn op_has_own<const AT: u64>() {
-    let f = r.above(pc.second(i) as u64 + 4 + AT)
+pub fn op_has_own<const HOW: u64>() {
+    let f = r.above(pc.second(i) as u64 + 4 + min(HOW, 1))
     let (v, x) = (f.get(0), f.get(1))
-    if pc.third(i) as u64 <= AT || (v.bits | x.bits) & m != 0 || !is_ready_key(x) {
+    if pc.third(i) as u64 <= min(HOW, 1) || (v.bits | x.bits) & m != 0 || !is_ready_key(x) {
+        if HOW == FORWARDED { jump! { op_forward_native } }
         jump! { op_call_instead }
     }
     let o: Gc<Object> = Gc.at(v.bits)
     let s = vm.shape_of(o)
-    if o.kind() != OBJECT || s.has(SHAPE_UNBUILT) { jump! { op_call_instead } }
+    if o.kind() != OBJECT || s.has(SHAPE_UNBUILT) {
+        if HOW == FORWARDED { jump! { op_forward_native } }
+        jump! { op_call_instead }
+    }
     let held = s.count != 0 &&
         !Gc<PropTable>.at(s.table.bits).find_here(s.count, Key { bits: x.bits }).is_none()
     r.set(i.target(), Value.bool(held))
+    let pc = pc.on(1)
+    go! {}
+}
+
+@inline
+fn asked(v: Value, m: u64, count: u16) -> Gc<Object>? {
+    if v.bits & m != 0 || count == 0 { return None }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if o.kind() < OBJECT || o.kind() == PROXY || o.kind() == MODULE_NAMESPACE { None } else { Some(o) }
+}
+
+@op
+pub fn op_prototype_of() {
+    let Some(o) = asked(r.above(pc.second(i) as u64).get(5), m, pc.third(i) as u16) else {
+        jump! { op_call_instead }
+    }
+    let above = vm.proto_of(o)
+    r.set(i.target(), if above.is_none() { NULL } else { Value { bits: above.bits } })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_is_frozen() {
+    let Some(o) = asked(r.above(pc.second(i) as u64).get(5), m, pc.third(i) as u16) else {
+        jump! { op_call_instead }
+    }
+    let frozen = o.has(NON_EXTENSIBLE)
+    if frozen && !(vm.shape_of(o).has(SHAPE_FROZEN) && is_judged_by_shape(o)) {
+        jump! { op_call_instead }
+    }
+    r.set(i.target(), Value.bool(frozen))
     let pc = pc.on(1)
     go! {}
 }

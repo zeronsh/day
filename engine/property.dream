@@ -9,7 +9,7 @@ use quick.{MAP_SIZE, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
-use dictionary.{dictionary_get, dictionary_put, is_dictionary}
+use dictionary.{dictionary_get, dictionary_put, get_above, is_dictionary, own_entry}
 use elements.{EPOCH_SPENT, Extent, FIRST_SLOTS, nothing}
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
@@ -20,8 +20,8 @@ use layout.{
     ARGUMENTS, ARRAY, AUX, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
     NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
-    SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL,
-    TYPED_ARRAY, Text, Thrown
+    SHAPE_UNBUILT, SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE,
+    SYMBOL, TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
 use quick_string.{is_narrow_at, narrow_unit, unit_at}
@@ -1342,7 +1342,8 @@ fn op_get_elem_named() {
     if !is_ready_key(x) { jump! { op_get_elem_joined } }
     let tag = tag_of(o.cell.shape, Key { bits: x.bits })
     let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) { jump! { op_get_elem_far } }
+    if unlikely(e.tag != tag) { jump! { op_get_elem_dictionary } }
+    if unlikely(e.epoch != OWN) { jump! { op_get_elem_far } }
     r.set(i.target(), at_offset(o, e.at as i64).get())
     go! {}
 }
@@ -1381,10 +1382,7 @@ fn op_get_elem_far() {
     let (v, key) = (r.get(pc.second(i)), Key { bits: r.get(pc.third(i)).bits })
     let tag = tag_of(shape_in(v), key)
     let e = entry(vm.gets, tag)
-    if e.tag != tag {
-        if is_dictionary(vm, Gc.at(v.bits)) { jump! { op_get_elem_dictionary } }
-        if !recall(vm.gets, tag) { jump! { op_get_elem_slow } }
-    }
+    if e.tag != tag && !recall(vm.gets, tag) { jump! { op_get_elem_slow } }
     if e.epoch == OWN || e.epoch == vm.proto_epoch {
         let from = if e.epoch == OWN {
             at_offset(Gc.at(v.bits), e.at as i64)
@@ -1407,7 +1405,16 @@ fn op_get_elem_far() {
 @noinline
 fn op_get_elem_dictionary() {
     let o: Gc<Object> = Gc.at(r.get(pc.second(i)).bits)
-    let x = dictionary_get(vm, o, Key { bits: r.get(pc.third(i)).bits })
+    let key = Key { bits: r.get(pc.third(i)).bits }
+    let s = vm.shape_of(o)
+    if !s.has(SHAPE_DICTIONARY) { jump! { op_get_elem_far } }
+    if o.kind() == ARRAY || o.has(EXOTIC) || s.has(SHAPE_UNBUILT) { jump! { op_get_elem_slow } }
+    let x = if own_entry(vm, s, key).get() is Some(e) {
+        if e.attrs & ACCESSOR != 0 { jump! { op_get_elem_slow } }
+        o.slot_here(e.slot).get()
+    } else {
+        get_above(vm, s.proto, key)
+    }
     if unlikely(x == EMPTY) { jump! { op_get_elem_slow } }
     r.set(i.target(), x)
     go! {}
