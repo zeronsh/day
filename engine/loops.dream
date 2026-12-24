@@ -12,8 +12,8 @@ use frame.{Pc, Regs, Slot, value_at}
 use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
-    iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain,
-    is_plain_array, pair_quick, step_by
+    iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain, is_plain_array,
+    pair_quick, step_by
 }
 use layout.{
     ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STR_LATIN1,
@@ -125,6 +125,9 @@ fn op_iterate_other() {
     if code == GENERATED as u32 { jump! { op_gen_iterate } }
     let it: Gc<Cursor> = Gc.at(s.get(0).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
+    if code <= ARRAY_ENTRIES as u32 && Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY {
+        jump! { op_iterate_typed }
+    }
     var at = it.index as u64
     var v = DONE
     if code >= MAP_KEYS as u32 && code <= SET_VALUES as u32 {
@@ -138,7 +141,6 @@ fn op_iterate_other() {
         if at >= end { jump! { op_iter_next_slow } }
         v = entry_item(mut vm, it, entries.above(at *% wide))
     } else if code <= ARRAY_ENTRIES as u32 {
-        if Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY { jump! { op_iterate_typed } }
         v = array_item(mut vm, it, at, t)
     } else if code == STRING_POINTS as u32 {
         v = text_unit(mut vm, it.a, at, t, m)
