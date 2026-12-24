@@ -2541,6 +2541,64 @@ pub fn big_from_u64(mut r: [u64], x: u64, negative: bool) -> Signed
     signed(r[..1], negative)
 }
 
+fn low_zeros(a: [u64]) -> usize
+    ensures result <= a.len && value(a[..result]) == 0
+    ensures value(a) == value(a[result..]) * power(result)
+{
+    var z = 0usize
+    while z < a.len && a[z] == 0
+        invariant z <= a.len && value(a[..z]) == 0
+        decreases a.len - z
+    {
+        assert value(a[..z + 1]) == value(a[..z]) + a[z] * power(z) by longer(a, z)
+        assert a[z] * power(z) == 0 by scaled(a[z], 0, power(z))
+        z += 1
+    }
+    assert value(a) == value(a[..z]) + value(a[z..]) * power(z) by joined(a, z)
+    z
+}
+
+fn multiply_sparse(mut r: [u64], a: [u64], b: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires a.len > 0 && b.len > 0 && r.len == a.len + b.len && r.len < isize.MAX as usize / 16
+    requires t.len >= 4 * r.len
+    ensures value(r) == value(a) * value(b)
+{
+    let (y, z) = (low_zeros(a), low_zeros(b))
+    let n = y + z
+    if y >= a.len || z >= b.len {
+        clear(mut r)
+        assert value(a) * value(b) == 0 by nothing_times(a, b, y, z)
+        return
+    }
+    clear(mut r[..n])
+    ghost let low = r[..n]
+    multiply_any(mut r[n..], a[y..], b[z..], mut t, stop)?
+    assert r[..n] == low
+    assert value(r) == value(a) * value(b) by sparse_product(r, a, b, y, z)
+}
+
+fn square_sparse(mut r: [u64], a: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires a.len > 0 && r.len == 2 * a.len && r.len < isize.MAX as usize / 16
+    requires t.len >= 4 * r.len
+    ensures value(r) == value(a) * value(a)
+{
+    let z = low_zeros(a)
+    let n = z + z
+    if z >= a.len {
+        clear(mut r)
+        assert value(a) * value(a) == 0 by nothing_times(a, a, z, z)
+        return
+    }
+    clear(mut r[..n])
+    ghost let low = r[..n]
+    square(mut r[n..], a[z..], mut t, stop)?
+    assert value(r[n..]) == value(a[z..]) * value(a[z..])
+    assert r[..n] == low
+    assert value(r) == value(a) * value(a) by sparse_product(r, a, a, z, z)
+}
+
 @inline
 fn less_one(a: [u64]) -> usize
     requires a.len >= 2
@@ -2574,7 +2632,7 @@ fn square_back(mut r: [u64], n: usize, mut t: [u64], stop: Atomic<u32>) -> usize
     ensures value(r[..result]) == value(old(r)[..n]) * value(old(r)[..n])
 {
     let w = 2 * n
-    square(mut t[..w], r[..n], mut t[w..], stop)?
+    square_sparse(mut t[..w], r[..n], mut t[w..], stop)?
     take_back(mut r, t, w)
 }
 
@@ -2586,7 +2644,7 @@ fn multiply_back(mut r: [u64], n: usize, a: [u64], mut t: [u64], stop: Atomic<u3
     ensures value(r[..result]) == value(old(r)[..n]) * value(a)
 {
     let w = n + a.len
-    multiply_any(mut t[..w], r[..n], a, mut t[w..], stop)?
+    multiply_sparse(mut t[..w], r[..n], a, mut t[w..], stop)?
     take_back(mut r, t, w)
 }
 
@@ -3117,8 +3175,8 @@ fn next_level(mut p: [u64], from: usize, to: usize, mut t: [u64], stop: Atomic<u
     ensures value(p[to..result]) == value(old(p)[from..to]) * value(old(p)[from..to])
 {
     let w = 2 * (to - from)
-    if t.len < w || t.len - w < 3 * w || p.len - to < w { fail Stopped {} }
-    square(mut t[..w], p[from..to], mut t[w..], stop)?
+    if t.len < w || t.len - w < 4 * w || p.len - to < w { fail Stopped {} }
+    square_sparse(mut t[..w], p[from..to], mut t[w..], stop)?
     let n = take_back(mut p[to..], t, w)
     assert p[to..][..n] == p[to..to + n]
     to + n
@@ -3288,7 +3346,7 @@ fn multiply_high(
     let n = high + d.len
     if n > r.len || t.len < 5 * n { fail Stopped {} }
     ghost let g = r[..high]
-    multiply_any(mut t[..n], r[..high], d, mut t[n..], stop)?
+    multiply_sparse(mut t[..n], r[..high], d, mut t[n..], stop)?
     assert value(t[..n]) == reading(s[..cut], radix) * places(radix, s.len - cut) by raised_part(
         t[..n],
         g,
@@ -3616,6 +3674,40 @@ fn limbs_divrem_here(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: A
     )
 }
 
+fn divide_sparse(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires d.len > 1 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
+    requires r.len == d.len && t.len >= divide_scratch(a.len, d.len)
+    ensures value(old(a)) == value(a[..a.len + 1 - d.len]) * value(d) + value(r)
+{
+    let z = low_zeros(d)
+    if z == 0 || z + 1 >= d.len || t.len < divide_scratch(a.len - z, d.len - z) {
+        return limbs_divrem_here(mut a, mut r, d, mut t, stop)?
+    }
+    ghost let o = a
+    let m = a.len + 1 - d.len
+    copy(mut r[..z], a[..z])
+    ghost let low = r[..z]
+    limbs_divrem_here(mut a[z..], mut r[z..], d[z..], mut t, stop)?
+    assert r[..z] == low && low == o[..z]
+    ghost let q = a[z..][..m]
+    assert value(o[z..]) == value(q) * value(d[z..]) + value(r[z..])
+    slide_down(mut a, z, m)
+    assert value(o) == value(a[..m]) * value(d) + value(r) by sparse_quotient(o, a[..m], q, d, r, z)
+}
+
+fn slide_down(mut a: [u64], z: usize, m: usize)
+    requires z + m <= a.len
+    ensures a[..m] == old(a)[z..z + m]
+{
+    for i in 0..m
+        invariant forall k in 0..i: a[k] == old(a)[z + k]
+        invariant forall k in i..m: a[z + k] == old(a)[z + k]
+    {
+        a[i] = a[z + i]
+    }
+}
+
 fn print_split(
     mut out: [u8],
     mut a: [u64],
@@ -3676,7 +3768,7 @@ fn print_parts(
     if n == 1 || d[n - 1] == 0 || a.len >= 1 << 40 || t.len < n { fail Stopped {} }
     if t.len - n < divide_scratch(a.len, n) { fail Stopped {} }
     ghost let b = a
-    limbs_divrem_here(mut a, mut t[..n], d, mut t[n..], stop)?
+    divide_sparse(mut a, mut t[..n], d, mut t[n..], stop)?
     let m = a.len + 1 - n
     ghost let q = a[..m]
     ghost let r = t[..n]

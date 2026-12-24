@@ -3399,3 +3399,59 @@ ghost fn zeros_ahead(s: [u8], at: usize, radix: u64)
         reading(s[..at], radix) * places(radix, s.len - at) +
             reading(s[at..], radix) by read_joined(s, at, radix)
 }
+
+ghost fn nothing_times(a: [u64], b: [u64], y: usize, z: usize)
+    requires y <= a.len && z <= b.len && (y >= a.len || z >= b.len)
+    requires value(a) == value(a[y..]) * power(y) && value(b) == value(b[z..]) * power(z)
+    ensures value(a) * value(b) == 0
+{
+    if y >= a.len {
+        assert value(a[y..]) == 0
+        assert value(a) == 0
+    } else {
+        assert value(b[z..]) == 0
+        assert value(b) == 0
+    }
+}
+
+ghost fn four_factors(a: [u64], b: [u64], y: usize, z: usize)
+    ensures value(a) * value(b) * (power(y) * power(z)) ==
+        value(a) * power(y) * (value(b) * power(z))
+{}
+
+ghost fn sparse_product(r: [u64], a: [u64], b: [u64], y: usize, z: usize)
+    requires y <= a.len && z <= b.len && y + z <= r.len && r.len < isize.MAX as usize
+    requires value(a) == value(a[y..]) * power(y) && value(b) == value(b[z..]) * power(z)
+    requires value(r[..y + z]) == 0 && value(r[y + z..]) == value(a[y..]) * value(b[z..])
+    ensures value(r) == value(a) * value(b)
+{
+    assert value(r) == value(r[..y + z]) + value(r[y + z..]) * power(y + z) by joined(r, y + z)
+    assert power(y + z) == power(y) * power(z) by powers(y, z)
+    assert value(a[y..]) * value(b[z..]) * (power(y) * power(z)) ==
+        value(a[y..]) * power(y) * (value(b[z..]) * power(z)) by four_factors(a[y..], b[z..], y, z)
+}
+
+ghost fn raised_quotient(o: [u64], q: [u64], d: [u64], r: [u64], z: usize)
+    requires value(o) == value(q) * value(d) + value(r)
+    ensures value(o) * power(z) == value(q) * (value(d) * power(z)) + value(r) * power(z)
+{}
+
+ghost fn sparse_quotient(o: [u64], a: [u64], q: [u64], d: [u64], r: [u64], z: usize)
+    requires z <= d.len && z <= o.len && r.len == d.len && a == q && r[..z] == o[..z]
+    requires value(d) == value(d[z..]) * power(z)
+    requires value(o[z..]) == value(q) * value(d[z..]) + value(r[z..])
+    ensures value(o) == value(a) * value(d) + value(r)
+{
+    assert value(o) == value(o[..z]) + value(o[z..]) * power(z) by joined(o, z)
+    assert value(r) == value(r[..z]) + value(r[z..]) * power(z) by joined(r, z)
+    assert value(r[..z]) == value(o[..z]) by same_value(r[..z], o[..z])
+    assert value(a) == value(q) by same_value(a, q)
+    assert value(o[z..]) * power(z) ==
+        value(q) * (value(d[z..]) * power(z)) + value(r[z..]) * power(z) by raised_quotient(
+            o[z..],
+            q,
+            d[z..],
+            r[z..],
+            z
+        )
+}
