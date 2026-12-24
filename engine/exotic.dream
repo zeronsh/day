@@ -5,7 +5,7 @@ use calls.{call, construct, native_low, too_deep}
 use describe.{desc_object, to_desc}
 use element.{convert, store_ready}
 use key.Key
-use keys.{own_keys, prototype_of, put_prototype}
+use keys.{EVERY, keys_only, own_keys, prototype_of, put_prototype}
 use layout.{Accessor, Gc, Link, Object, Proxy, Thrown, TypedArray}
 use object.{Desc, Own, accessor_new}
 use property.{get_index, get_known}
@@ -274,12 +274,12 @@ pub fn proxy_prevent(mut vm: Vm, o: Gc<Object>) -> bool
     true
 }
 
-pub fn proxy_keys(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
+pub fn proxy_keys(mut vm: Vm, o: Gc<Object>, which: u8) -> Gc<Object>
     fails Thrown
 {
     let name = vm.names.ownKeys
     let Asked { target, out } = ask_whole(mut vm, o, name)?
-    if out == EMPTY { return own_keys(mut vm, target)? }
+    if out == EMPTY { return own_keys(mut vm, target, which)? }
     let Some(told) = out.object() else { fail inconsistent(mut vm, name) }
     let n = vm.length_of(told)?
     let keys = vm.array_new(0)?
@@ -305,7 +305,7 @@ pub fn proxy_keys(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
         }
     }
     if !extensible && matched != n { fail inconsistent(mut vm, name) }
-    keys
+    if which == EVERY { keys } else { keys_only(mut vm, keys, which)? }
 }
 
 pub fn call_proxy(mut vm: Vm, p: Gc<Proxy>, this: Value, args: [Value]) -> Value

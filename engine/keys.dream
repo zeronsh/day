@@ -114,7 +114,7 @@ pub fn names_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, symbols: bool) -> 
     let is_global = o.kind() == GLOBAL
     var at = out.extent().len
     var room = entries.len
-    if symbols {
+    if symbols && (out.extent().cap as usize) < at as usize + room {
         room = 0
         for e in entries { room +%= (Key { bits: e.key }).is_symbol() as usize }
         if room == 0 { return false }
@@ -130,15 +130,23 @@ pub fn names_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, symbols: bool) -> 
             skipped = skipped || apart
             at +%= (!apart && !key.is_none()) as u32
         }
+    } else if symbols {
+        let to = Regs { at: out.element(0).at }
+        for e in entries {
+            let key = Key { bits: e.key }
+            if !key.is_symbol() { continue }
+            to.put(at as u64, key.value())
+            at +%= !key.is_private() as u32
+        }
     } else {
         for e in entries {
             let key = Key { bits: e.key }
             if key.is_none() { continue }
-            if key.is_symbol() != symbols {
+            if key.is_symbol() {
                 skipped = true
                 continue
             }
-            if symbols && key.is_private() || is_global && is_unset(o, e) { continue }
+            if is_unset(o, e) { continue }
             out.element_put(at, key.value())
             at += 1
         }
@@ -156,11 +164,8 @@ pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>
     fails Thrown
 {
     if o.kind() == PROXY || o.kind() == MODULE_NAMESPACE {
-        let all = if o.kind() == PROXY {
-            proxy_keys(mut vm, o)?
-        } else {
-            namespace_keys(mut vm, o)?
-        }
+        if o.kind() == PROXY { return proxy_keys(mut vm, o, which)? }
+        let all = namespace_keys(mut vm, o)?
         return if which == EVERY { all } else { keys_only(mut vm, all, which)? }
     }
     vm.materialize(o)?
@@ -177,7 +182,7 @@ pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>
     out
 }
 
-fn keys_only(mut vm: Vm, all: Gc<Object>, which: u8) -> Gc<Object>
+pub fn keys_only(mut vm: Vm, all: Gc<Object>, which: u8) -> Gc<Object>
     fails Thrown
 {
     let n = all.extent().len

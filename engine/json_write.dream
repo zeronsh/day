@@ -13,7 +13,7 @@ use layout.{
 }
 use near.{drop_at, load_at, look, peek, put_at, room_at}
 use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
-use property.get_index
+use property.{get_index, known_slot}
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
 use std.intrinsics.size_of
@@ -458,7 +458,7 @@ fn run(mut vm: Vm, mut w: Writer)
             } else if kind == DENSE {
                 v = items.pick(i)
             } else {
-                v = listed_value(mut vm, o, plan.cell().to(), i, mut drift)?
+                v = listed_value(mut vm, o, plan.cell().to(), i, mut drift, w.list)?
             }
             i += 1
             var to = at
@@ -522,9 +522,21 @@ fn listed_key(names: Gc<Plan>, i: u64) -> Key {
 }
 
 @noinline
-fn listed_value(mut vm: Vm, o: Gc<Object>, names: Gc<Object>, i: u64, mut drift: u64) -> Value
+fn listed_value(
+    mut vm: Vm,
+    o: Gc<Object>,
+    names: Gc<Object>,
+    i: u64,
+    mut drift: u64,
+    asked: Link<Object>
+) -> Value
     fails Thrown
 {
+    if asked.bits == names.bits {
+        let key = Key { bits: names.element_get(i as u32).bits }
+        if key.is_index() { return held_member(mut vm, o, key, i, mut drift)? }
+        return if known_slot(mut vm, o.value(), key)? is Some(slot) { slot.get() } else { EMPTY }
+    }
     let shift = if o.is_dense() { o.extent().len as u64 } else { 0 }
     held_member(mut vm, o, Key { bits: names.element_get(i as u32).bits }, i -% shift, mut drift)?
 }
