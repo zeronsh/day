@@ -6,7 +6,7 @@ use frame.{Pc, Regs, Slot, table_of}
 use generator.{handler_threw, unwind_async}
 use function.{bound_args, closure_new, handlers_of, receiver_for, upvalues_of}
 use here.here
-use instance.{instance_alloc, instance_find, instance_is_current}
+use instance.{instance_alloc, instance_find, instance_is_current, instance_near, instance_nearer}
 use loops.iterate_give_up
 use layout.{
     BOUND_FUNCTION, Bound, CLASS_CTOR, CONSTRUCTOR, Cell, Code, FUNCTION, Function, Gc, Instance,
@@ -375,9 +375,9 @@ pub fn op_super_call() {
     if code.flags & DERIVED != 0 {
         f.set(0, EMPTY)
     } else {
-        let e: Link<Instance> = Link { bits: pc.word(0) }
-        let Some(e) = e.get() else { jump! { op_super_first } }
-        if unlikely(e.callee != target || !instance_is_current(e, Gc.at(target.bits))) {
+        let function: Gc<Function> = Gc.at(target.bits)
+        let e = instance_near(vm, function)
+        if unlikely(e.callee != target || target.is_empty() || !instance_is_current(e, function)) {
             jump! { op_super_first }
         }
         let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_slow } }
@@ -393,9 +393,10 @@ pub fn op_super_call() {
 @op
 @noinline
 fn op_super_first() {
-    let f = r.above(i.b() as u64 + 4)
-    let target = f.get(0)
-    let Some(_) = fresh_this(mut vm, callee_of(f).code, pc, target, m) else { jump! { op_new_slow } }
+    let target = r.get(i.b() + 4)
+    if !target.is_script_function() || !instance_nearer(vm, Gc.at(target.bits)) {
+        jump! { op_new_slow }
+    }
     jump! { op_super_call }
 }
 

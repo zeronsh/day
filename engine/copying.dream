@@ -10,7 +10,9 @@ use layout.{
     Gc, NON_EXTENSIBLE, OBJECT, Object, PROXY, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
     SHAPE_SEALED, SLOW_ELEMENTS, Thrown
 }
+use property.is_ready_key
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, ool_cap_for}
+use std.cpu.unlikely
 use step.{go, op, slow, sync}
 use throw.type_error
 use value.{EMPTY, Value}
@@ -18,9 +20,15 @@ use vm.Vm
 
 const SPECIAL: u8 = SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH
 
-@inline
 fn is_left_out(left_out: [Value], key: Key) -> bool {
-    for x in left_out { if x.bits == key.bits { return true } }
+    let at = Regs.of(left_out)
+    var j = left_out.len as u64
+    while unlikely(j > 0)
+        decreases j
+    {
+        j -= 1
+        if at.pick(j).bits == key.bits { return true }
+    }
     false
 }
 
@@ -78,21 +86,41 @@ fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], f
     fails Thrown
 {
     vm.object_ready(from)?
-    let entries = vm.shape_of(from).entries()
-    for e in entries { if e.attrs & ACCESSOR != 0 && !(Key { bits: e.key }).is_private() { return false } }
     for j in 0..from.extent().len {
         let v = from.element_get(j)
         let key = Key.of_index(j)
         if v == EMPTY || is_left_out(left_out, key) { continue }
         vm.create_data(to, key, v)?
     }
-    for e in entries {
+    let slots = inline_slots(to)
+    var s = vm.shape_of(to)
+    let room = if fresh { s.cell.aux as u32 } else { 0 }
+    var n = s.slots
+    for e in vm.shape_of(from).entries() {
+        if e.key == 0 || e.attrs & ENUMERABLE == 0 { continue }
         let key = Key { bits: e.key }
-        if key.is_none() || e.attrs & ENUMERABLE == 0 { continue }
-        if key.is_private() || is_left_out(left_out, key) { continue }
+        if left_out.len > 0 && is_left_out(left_out, key) { continue }
+        if e.attrs & ACCESSOR != 0 {
+            if fresh { vm.set_shape(to, s) }
+            return false
+        }
         let v = from.slot(e.slot).get()
-        if fresh { vm.slot_add(to, key, v, PLAIN)? } else { vm.create_data(to, key, v)? }
+        if n < room && vm.child_of(s, key, PLAIN) is Some(next) {
+            slots.put(n as u64, v)
+            s = next
+            n += 1
+            continue
+        }
+        if !fresh {
+            vm.create_data(to, key, v)?
+            continue
+        }
+        vm.set_shape(to, s)
+        vm.slot_add(to, key, v, PLAIN)?
+        s = vm.shape_of(to)
+        n = s.slots
     }
+    if fresh { vm.set_shape(to, s) }
     true
 }
 
@@ -133,7 +161,10 @@ fn rest_props(mut vm: Vm, i: Ins, r: Regs)
     let o = vm.object_new(above)?
     let names = r.above(i.a() as u64 + 1)
     let n = i.c() as u64
-    for j in 0..n { names.put(j, vm.to_key(names.pick(j))?.value()) }
+    for j in 0..n {
+        let name = names.pick(j)
+        if !name.is_cell() || !is_ready_key(name) { names.put(j, vm.to_key(name)?.value()) }
+    }
     let left_out = names.values(n)
     if plain_source(source) is Some(from) && copy_plain(mut vm, o, from, left_out, true)? {
         return r.set(i.a(), o.value())

@@ -24,6 +24,7 @@ pub const SWEEP: u8 = 3
 
 const RESERVE: usize = 0x8_0000_0000
 const RESERVE_LEAST: usize = 0x400_0000
+const LOWEST: u64 = 0x1_0000_0000
 const TABLES_PER_BLOCK: usize = 544
 const NEAR_BLOCKS: usize = 32
 const COMMIT_BLOCKS: u32 = 64
@@ -170,14 +171,22 @@ impl Tables {
     }
 }
 
+fn room_above(bytes: usize) -> usize {
+    let at = pages_reserve(bytes)
+    if at == 0 || at as u64 >= LOWEST { return at }
+    let next = room_above(bytes)
+    pages_unmap(at, bytes)
+    next
+}
+
 @cold
 pub fn heap_new() -> Heap? {
     var reserve = RESERVE
-    var at = pages_reserve(reserve + far_bytes(reserve))
+    var at = room_above(reserve + far_bytes(reserve))
     while at == 0 {
         reserve /= 2
         if reserve < RESERVE_LEAST { return None }
-        at = pages_reserve(reserve + far_bytes(reserve))
+        at = room_above(reserve + far_bytes(reserve))
     }
     if on_windows() && !pages_commit(at, COMMIT_BLOCKS as usize * BLOCK as usize) {
         pages_unmap(at, reserve + far_bytes(reserve))

@@ -22,12 +22,24 @@ pub fn instance_is_current(e: Gc<Instance>, f: Gc<Function>) -> bool {
         Slot { at: f.object.bf as u64 +% e.offset as i64 as u64 }.get() == e.proto
 }
 
+@inline
+pub fn instance_near(vm: Vm, f: Gc<Function>) -> Gc<Instance> { place(vm, f, 0) }
+
 pub fn instance_find(vm: Vm, f: Gc<Function>) -> Gc<Instance>? {
     for probe in 0..PROBES {
         let e = place(vm, f, probe)
         if e.callee == f.value() { return if instance_is_current(e, f) { Some(e) } else { None } }
     }
     None
+}
+
+pub fn instance_nearer(vm: Vm, f: Gc<Function>) -> bool {
+    let Some(e) = instance_find(vm, f) else { return false }
+    let near = instance_near(vm, f)
+    let (moved, found) = (near.at_rest(), e.at_rest())
+    e.write(moved)
+    near.write(found)
+    true
 }
 
 pub fn instance_store(mut vm: Vm, f: Gc<Function>, entry: Instance) {
@@ -49,4 +61,16 @@ pub fn instance_alloc(mut vm: Vm, e: Gc<Instance>) -> Gc<Object>? {
     let o: Gc<Object> = vm.heap.bump_run(units, units, e.header)?.to()
     o.now().bf = nothing()
     Some(o)
+}
+
+impl Gc<Instance> {
+    fn at_rest(self) -> Instance {
+        Instance {
+            callee: self.callee,
+            proto: self.proto,
+            header: self.header,
+            shape: self.shape,
+            offset: self.offset
+        }
+    }
 }

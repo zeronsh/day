@@ -4,7 +4,7 @@ use frame.Regs
 use key.Key
 use keys.prototype_of
 use layout.{Gc, Link, Object, Thrown}
-use property.{is_ready_key, known_slot, mega_get}
+use property.{OWN, at_offset, entry, is_ready_key, known_slot, mega_get, shape_in, tag_of}
 use std.cpu.unlikely
 use step.{callee_of, go, jump, op, slow, sync}
 use throw.{syntax_error, type_error, unwritable}
@@ -34,6 +34,18 @@ pub fn op_get_super() {
     let Some(home) = callee_of(r).home.get() else { jump! { op_get_super_slow } }
     let base = vm.proto_of(home)
     if base.is_none() { jump! { op_get_super_slow } }
+    let tag = tag_of(shape_in(Value { bits: base.bits }), Key { bits: x.bits })
+    let e = entry(vm.gets, tag)
+    if unlikely(e.tag != tag || e.epoch != OWN) { jump! { op_get_super_far } }
+    r.set(i.a(), at_offset(Gc.at(base.bits), e.at as i64).get())
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_super_far() {
+    let (x, home) = (r.get(i.b()), callee_of(r).home)
+    let base = vm.proto_of(Gc.at(home.bits))
     let Some(slot) = mega_get(vm, Value { bits: base.bits }, Key { bits: x.bits }, m) else {
         jump! { op_get_super_slow }
     }
