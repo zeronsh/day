@@ -26,7 +26,7 @@ use property.{cache_epoch, get_known, known_slot, undefined_slot}
 use quick
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
-use string.{char_text, code_point_text}
+use string.{char_text, code_point_text, put_chars}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -355,9 +355,7 @@ fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
     if units is Narrow(bytes) && from <= n && list_open(mut vm, list, n - from)? {
         let held = list.extent().len
         let to = Regs { at: list.element(held).at }
-        for (j, unit) in bytes[from..].iter().enumerate() {
-            to.put(j as u64, vm.atoms.char(unit).value())
-        }
+        put_chars(vm, to, bytes[from..])
         if n > from { list.extent().now().len = held + (n - from) as u32 }
         barrier_cell(mut vm, list.cell())
         return

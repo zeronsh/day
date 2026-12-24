@@ -169,6 +169,23 @@ pub fn char_text(mut vm: Vm, unit: u16) -> Gc<Text>
     wide_char_text(mut vm, unit)?
 }
 
+@noinline
+pub fn put_chars(vm: Vm, to: Regs, bytes: [u8]) {
+    var j = 0usize
+    while bytes.len - j >= 4
+        invariant j <= bytes.len
+        decreases bytes.len - j
+    {
+        let spot = to.above(j as u64)
+        spot.put(0, vm.atoms.char(bytes[j]).value())
+        spot.put(1, vm.atoms.char(bytes[j + 1]).value())
+        spot.put(2, vm.atoms.char(bytes[j + 2]).value())
+        spot.put(3, vm.atoms.char(bytes[j + 3]).value())
+        j += 4
+    }
+    for k in j..bytes.len { to.put(k as u64, vm.atoms.char(bytes[k]).value()) }
+}
+
 pub fn wrapped_text(mut vm: Vm, before: [u8], middle: Gc<Text>, after: u8) -> Gc<Text>
     fails Thrown
 {

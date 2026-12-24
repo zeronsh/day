@@ -28,7 +28,7 @@ use std.alloc.Arena
 use std.cpu.likely
 use string.{
     TEXT_MOST, char_text, code_point_text, concat, leaf_put, narrow_head, new_narrow, new_wide,
-    piece, slice, text_of, too_long, wrapped_text
+    piece, put_chars, slice, text_of, too_long, wrapped_text
 }
 use throw.{range_error, type_error}
 use unicode.{
@@ -911,7 +911,7 @@ fn split_units(mut vm: Vm, text: Chars, n: usize) -> Gc<Object>
 {
     if text is Narrow(bytes) && n <= SPLIT_AT_ONCE && n <= bytes.len {
         let a = vm.array_new(n as u32)?
-        for i in 0..n { a.element_put(i as u32, vm.atoms.char(bytes[i]).value()) }
+        put_chars(vm, Regs { at: a.element(0).at }, bytes[..n])
         return a
     }
     if n <= SPLIT_AT_ONCE {
