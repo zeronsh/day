@@ -29,7 +29,7 @@ use step
 use step.{Handler, callee_of, go, jump, op, slow, slow_past, sync}
 use table.TABLE
 use throw.type_error
-use unit.{ASYNC as ASYNC_CODE, GENERATOR as GENERATOR_CODE}
+use unit.{ASYNC as ASYNC_CODE, GENERATOR as GENERATOR_CODE, UNUSED_AFTER}
 use value.{EMPTY, FALSE, NOT_CELL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
@@ -157,8 +157,21 @@ pub fn leave(mut vm: Vm, r: Regs) {
 
 @op
 pub fn op_gen_start() {
+    if i.x() == UNUSED_AFTER { jump! { op_gen_clear } }
     if callee_of(r).code.flags & GENERATOR_CODE == 0 { go! {} }
     jump! { op_gen_open }
+}
+
+@op
+@noinline
+fn op_gen_clear() {
+    let to = k.link(1).bits / 8
+    var j = i.a() as u64
+    while j < to {
+        r.put(j, UNDEFINED)
+        j +%= 1
+    }
+    go! {}
 }
 
 @op

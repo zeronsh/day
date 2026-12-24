@@ -12,8 +12,8 @@ use peephole.{NOBODY, fused_op, mark_in, mark_of, shift_in}
 use resolve.EnvKind
 use unit
 use unit.{
-    ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL_FIELD_INIT, EVAL_SUPER_CALL, EvalScope, Function,
-    GENERATOR, HOLE, Handler, Kind, NONE, Unit, Upvalue
+    UNUSED_AFTER, ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL_FIELD_INIT, EVAL_SUPER_CALL, EvalScope,
+    Function, GENERATOR, HOLE, Handler, Kind, NONE, Unit, Upvalue
 }
 
 type Held = u16
@@ -552,7 +552,10 @@ impl Verifier {
             Catch => if !thrown { self.broken(NothingThrown) }
             GenStart => {
                 if !generator && !is_async || runs { self.broken(NotAGenerator) }
-                self.put(started, VALUE)
+                if x == UNUSED_AFTER as u32 {
+                    for r in a..self.registers { self.def(r); self.put(r, NOTHING) }
+                }
+                if !generator || x != UNUSED_AFTER as u32 { self.put(started, VALUE) }
             }
             Yield => {
                 if x != 0 { self.use(c); self.use(c + 1); self.def(a + 1) }

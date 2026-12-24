@@ -7,8 +7,8 @@ use calls.{GONE, call, construct, stack_low, too_deep}
 use compile.{compile_in, compile_image}
 use embed.{
     FAILED, embed_free, embed_new, enter, failed, finished, given, kept, known, leave, passed,
-    reference_drop, reference_get, reference_new, firm_close, firm_open, granted, scope_close,
-    scope_open, stack_set, told_quietly, visit, visit_end, vm_at
+    reference_drop, reference_get, reference_new, firm_close, firm_open, granted, host_forgotten,
+    scope_close, scope_open, stack_set, told_quietly, visit, visit_end, vm_at
 }
 use embed_host.{
     bytes_kept, console_told, host_buffer, host_constructor, host_data, host_function, host_object,
@@ -157,6 +157,7 @@ pub foreign fn day_collect(home: usize) {
     var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
+    host_forgotten(mut vm)
     collect(mut vm)
     trim(mut vm)
 }
@@ -165,6 +166,7 @@ pub foreign fn day_idle(home: usize, microseconds: u64) -> bool {
     var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
+    host_forgotten(mut vm)
     idle(mut vm, min(microseconds, i64.MAX as u64 / 4000) * 1000)
 }
 

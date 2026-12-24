@@ -3,7 +3,7 @@ use ast.{FuncId, Id}
 use compiler.{Compiler, RETURNS}
 use names.{DEFAULT, DEFAULT_EXPORT, Name}
 use resolve.{BindingId, EnvId, FnId, NO_REG}
-use unit.{HOLE, UNDEFINED}
+use unit.{HOLE, UNDEFINED, UNUSED_AFTER}
 
 pub const ARGS_UNMAPPED: u32 = 0
 pub const ARGS_MAPPED: u32 = 1
@@ -197,7 +197,7 @@ impl Compiler {
                 self.emit(NewBox, reg, 0)
             }
         }
-        if self.g.is_async && !self.g.is_generator { self.emit(GenStart) }
+        if self.is_generator_like() { self.emit(GenStart, self.g.next, 0, 0, UNUSED_AFTER as u32) }
         if self.is_touched(callee_b) {
             let reg = self.alloc_pseudo(callee_b)
             self.emit(LoadCallee, reg)
