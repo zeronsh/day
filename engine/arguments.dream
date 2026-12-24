@@ -1,3 +1,4 @@
+use elements.nothing
 use builtin_function.restricted
 use bytecode.{Ins, Op}
 use calls.{arguments_fill, frame_argc, is_entry, link_call, op_unwind, stack_low}
@@ -330,10 +331,21 @@ pub fn op_create_rest() {
     let head = vm.array_header
     if pc.extra(i) != 0 || head == 0 { jump! { op_create_rest_slow } }
     let n = (frame_argc(vm, r) as i64 - pc.second(i) as i64) as u64
-    if unlikely(n -% 1 >= ARRAY_DIRECT) { jump! { op_create_rest_slow } }
+    if unlikely(n -% 1 >= ARRAY_DIRECT) { jump! { op_create_rest_empty } }
     let units = units_after(ROW, n)
     let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_rest_slow } }
     fill_array(cell.to(), r.above(1 + pc.second(i) as u64), n)
+    r.set(i.target(), cell.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_create_rest_empty() {
+    if frame_argc(vm, r) as i64 > pc.second(i) as i64 { jump! { op_create_rest_slow } }
+    let Some(cell) = vm.heap.bump_run(1, 1, vm.array_header) else { jump! { op_create_rest_slow } }
+    let a: Gc<Object> = cell.to()
+    a.now().bf = nothing()
     r.set(i.target(), cell.value())
     go! {}
 }

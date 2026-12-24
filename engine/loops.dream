@@ -408,6 +408,10 @@ pub fn op_array_spread() {
     if !vm.iteration.holds(vm.proto_epoch) || o.has(SLOW_ELEMENTS) {
         jump! { op_array_spread_slow }
     }
+    if o.extent().len == 0 {
+        r.set(i.target(), list.value())
+        go! {}
+    }
     let after = pc.ins()
     let spare = if after.op_byte() == Op.ArrayPush as u8 { after.c() as u64 } else { 0 }
     let (held, n) = (list.extent().len as u64, o.extent().len as u64)
