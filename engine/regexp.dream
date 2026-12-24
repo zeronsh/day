@@ -12,6 +12,7 @@ use regexp_parse.{
 }
 use regexp_room.Room
 use regexp_scan.find_text
+use regexp_sound.is_sound
 use regexp_runs.{Runs, Spans, ends_of}
 use regexp_scan.{find, find_unit, splits_pair}
 use space.Row
@@ -213,7 +214,10 @@ impl Regexp {
             programs: []
         }
         for variant in 0..8u8 {
+            if tree.references && variant & CAPTURES == 0 { continue }
             compiled(pattern, flags, variant, floor, |code| {
+                let program = Program.over(code) else { panic("a program without a head") }
+                if !is_sound(program) { panic("a program that is not sound") }
                 re.programs.push(code.to_vec())
                 re.slots[variant as usize] = re.programs.len as u8
             })
