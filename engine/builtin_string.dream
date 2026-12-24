@@ -2,13 +2,13 @@ use string.text_most
 use scratch.scratch_open
 use builder.Builder
 use callback.{Callback, callback_open}
-use calls.{call, construct}
+use calls.call
 use chars.{Chars, Spots}
 use chars.Chars.{Narrow, Wide}
 use function.proto_from
 use cursor.{DONE, STRING_POINTS, cursor_new, cursor_next}
 use key.Key
-use builtin_regexp.{search_ours, regexp_answers, regexp_through}
+use builtin_regexp.{search_ours, regexp_answers, regexp_of_text, regexp_through}
 use layout.{
     Cursor, Gc, Object, REGEXP, STRING as STRING_KIND, STRING_OBJECT, Symbol, Text, Thrown, Wrapper
 }
@@ -630,9 +630,8 @@ fn through_regexp(mut vm: Vm, how: Through, message: str, this: Value, args: [Va
     let pattern = arg(args, 0)
     if string_delegate(mut vm, how, this, pattern, UNDEFINED)? is Some(v) { return v }
     let s = vm.to_text(this)?
-    let maker = Value { bits: vm.ctors.regexp.bits }
-    let given = [pattern, vm.atoms.char(b'g').value()]
-    let made = construct(mut vm, maker, maker, given[.. if how == MatchAll { 2 } else { 1 }])?
+    let flags = if how == MatchAll { vm.atoms.char(b'g').value() } else { UNDEFINED }
+    let made = regexp_of_text(mut vm, pattern, flags)?
     let run = vm.get(made, how.key(vm))?
     call(mut vm, run, made, [s.value()])?
 }

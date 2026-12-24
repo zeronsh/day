@@ -8,14 +8,16 @@ use function.proto_for
 use protos
 use gc.alloc_leaf
 use layout
-use layout.{BYTES, Gc, NativeFunction, Thrown, Wrapper}
+use frame.Slot
+use layout.{BYTES, Gc, NativeFunction, Object, Thrown, Wrapper}
 use native.{Member, arg, fixed, method, same}
-use property.known_slot
+use property.{kept_own, known_slot}
 use quick
 use space.bytes_of
+use std.cpu.likely
 use string.{new_text, text_of_bytes}
 use throw.{range_error, type_error}
-use value.{NULL, UNDEFINED, Value}
+use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.Vm
 use zone.Zone
 
@@ -294,16 +296,56 @@ fn is_own(v: Value, number: u8) -> bool {
     v.of_kind<NativeFunction>(layout.NATIVE_FUNCTION) is Some(f) && f.quick == number as u16
 }
 
+pub struct PlainDates {
+    shape: u32 = 0
+    epoch: u32 = 0
+    primitive_at: Slot = Slot { at: 0 }
+    value_at: Slot = Slot { at: 0 }
+    primitive: Value = EMPTY
+    value: Value = EMPTY
+}
+
+impl PlainDates {
+    @inline
+    fn holds(self, shape: u32, epoch: u32) -> bool {
+        self.shape == shape &&
+            self.epoch == epoch &&
+            self.primitive_at.get() == self.primitive &&
+            self.value_at.get() == self.value
+    }
+}
+
 @noinline
 pub fn date_number(mut vm: Vm, v: Value) -> Value?
     fails Thrown
 {
     let Some(d) = v.of_kind<Wrapper>(layout.DATE) else { return None }
+    if likely(vm.dates.holds(d.cell().shape, vm.proto_epoch)) { return Some(d.value) }
+    date_number_asked(mut vm, v)?
+}
+
+@noinline
+fn date_number_asked(mut vm: Vm, v: Value) -> Value?
+    fails Thrown
+{
+    let d: Gc<Wrapper> = Gc.at(v.bits)
     let (primitive, value) = (vm.names.Symbol_toPrimitive, vm.names.valueOf)
     let Some(first) = known_slot(mut vm, v, primitive)? else { return None }
     if !is_own(first.get(), quick.DATE_PRIMITIVE) { return None }
     let Some(second) = known_slot(mut vm, v, value)? else { return None }
-    if is_own(second.get(), quick.DATE_VALUE) { Some(d.value) } else { None }
+    if !is_own(second.get(), quick.DATE_VALUE) { return None }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if kept_own(vm, o, primitive) == Some(false) && kept_own(vm, o, value) == Some(false) {
+        vm.dates = PlainDates {
+            shape: o.cell.shape,
+            epoch: vm.proto_epoch,
+            primitive_at: first,
+            value_at: second,
+            primitive: first.get(),
+            value: second.get()
+        }
+    }
+    Some(d.value)
 }
 
 fn numbers_of(mut vm: Vm, args: [Value], mut given: [f64; 7]) -> usize

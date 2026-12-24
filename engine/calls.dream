@@ -115,23 +115,35 @@ pub fn link_call(c: Regs, back: Pc, r: Regs, k: Regs) {
 @op
 pub fn op_call<const THIS: bool, const MOVES: bool>() {
     if MOVES { r.set(i.target(), r.get(pc.second(i))) }
-    let (i, pc) = if MOVES { (pc.ins(), pc.on(1)) } else { (i, pc) }
+    let pc = if MOVES { pc.on(1) } else { pc }
+    let i = if MOVES { pc.site() } else { i }
     let c = r.above(i.b() as u64)
     let callee = c.get(0)
-    if !THIS { c.set(4, UNDEFINED) }
-    if unlikely(callee.bits & m != 0) { jump! { op_call_slow } }
+    if unlikely(callee.bits & m != 0) {
+        if !THIS { c.set(4, UNDEFINED) }
+        jump! { op_call_slow }
+    }
     let function: Gc<Function> = Gc.at(callee.bits)
-    if unlikely(function.cell().kind != FUNCTION) { jump! { op_call_other } }
+    if unlikely(function.cell().kind != FUNCTION) {
+        if !THIS { c.set(4, UNDEFINED) }
+        jump! { op_call_other }
+    }
     let code = function.code
     let entry = pc.word(0)
-    if unlikely(code.entry != entry) { jump! { op_call_miss } }
-    let f = c.above(4)
-    if stack_low(vm, f) { jump! { op_call_slow } }
+    if unlikely(code.entry != entry) {
+        if !THIS { c.set(4, UNDEFINED) }
+        jump! { op_call_miss }
+    }
+    if stack_low(vm, c) {
+        if !THIS { c.set(4, UNDEFINED) }
+        jump! { op_call_slow }
+    }
     let k = code.k
     c.set(1, Value { bits: pc.at })
     c.set(2, Value { bits: r.at })
     c.set(3, Value { bits: k.at })
-    let (pc, r) = (Pc { at: entry & ~m }, f)
+    if !THIS { c.set(4, UNDEFINED) }
+    let (pc, r) = (Pc { at: entry & ~m }, c.above(4))
     if THIS && pc.ins().does(ThisSloppy) {
         let this = c.get(4)
         if likely(this.bits & m == 0) && Gc<Cell>.at(this.bits).kind >= OBJECT {
@@ -879,4 +891,10 @@ test "every place to return to holds its operation" {
     expect exit_code(HANDLES).on(1).ins().op_byte() == FAIL
     expect exit_code(HANDLES).on(1).ins().x() != 0 && exit_code(HANDLES).result() == 0
     expect JOB < ENTRIES_END && INLINE >= ENTRIES_END && HANDLES < RESUMED_END
+}
+
+law the_widest_frame_fits_behind_the_limit {
+    any call: u64, limit: u64
+    call <= limit && limit < 0x1000_0000_0000_0000 implies
+        call + (4 + 0x1_0000) * 8 + 0xfe0 * 8 <= limit + STACK_SLACK * 8
 }
