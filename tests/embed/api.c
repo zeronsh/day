@@ -373,6 +373,43 @@ static day_value enter_again(day_vm *vm, const day_arguments *a) {
 	return day_boolean(true);
 }
 
+typedef struct { int calls, late; uint64_t first, longest; } idled;
+
+static idled idle_through(day_vm *vm, const char *between) {
+	idled r = {0};
+	for (bool more = true; more; r.calls++) {
+		uint64_t from = now_us();
+		more = day_idle(vm, 50);
+		uint64_t took = now_us() - from;
+		if (took > r.longest) r.longest = took;
+		r.late += took > 1000;
+		CHECK(r.calls < 1000000);
+		if (r.calls == 0) r.first = took, eval(vm, between);
+	}
+	return r;
+}
+
+static void budget_is_kept(day_vm *vm, int waiting) {
+	bool kept = false;
+	for (int i = 0; i < 5 && !kept; i++) {
+		day_scope scope = day_open_scope(vm);
+		day_ref fresh = day_hold(vm, eval(vm, "Array.from({ length: 400000 / LOAD }, (_, i) => ({ i, next: { i } }))"));
+		if (waiting) {
+			day_collect(vm);
+			day_adjust_memory(vm, 128 << 20);
+			CHECK(day_idle(vm, 1) || LOAD > 1);
+			day_adjust_memory(vm, (int64_t)waiting << 20);
+		}
+		idled r = idle_through(vm, "0");
+		kept = LOAD > 1 || (r.calls > 3 && r.first < 150 && r.late * 4 <= r.calls);
+		if (waiting) day_adjust_memory(vm, -((int64_t)(waiting + 128) << 20));
+		day_close_scope(vm, scope, day_undefined());
+		day_drop(vm, fresh);
+		day_collect(vm);
+	}
+	CHECK(kept);
+}
+
 static void idle(day_vm *vm) {
 	day_set_heap_limit(vm, (size_t)1 << 30);
 	while (day_idle(vm, 1000)) {}
@@ -383,26 +420,20 @@ static void idle(day_vm *vm) {
 	put_global(vm, "LOAD", day_number(LOAD));
 	day_ref kept = day_hold(vm, eval(vm, "Array.from({ length: 300000 / LOAD }, (_, i) => ({ i, text: 'text ' + i }))"));
 	day_value local = eval(vm, "({ deep: { value: 7 } })");
+	day_collect(vm);
 	for (int i = 0; i < 4; i++) day_host_object(vm, &image_class, vm, day_null()), day_adjust_memory(vm, 1 << 20);
 	eval(vm, "{ let last; for (let i = 0; i < 30000 / LOAD; i++) last = { last: i % 100 ? last : null, i } }");
 	day_adjust_memory(vm, 64 << 20);
 	CHECK(day_heap_size(vm) > before + (68 << 20) && (LOAD > 1 || day_idle(vm, 0)));
-	int calls = 0;
-	uint64_t longest = 0;
-	for (bool more = true; more; calls++) {
-		uint64_t from = now_ms();
-		more = day_idle(vm, 50);
-		uint64_t took = now_ms() - from;
-		if (took > longest) longest = took;
-		CHECK(calls < 1000000);
-		if (calls == 0) eval(vm, "globalThis.late = { made: { between: 'calls' } }");
-	}
-	CHECK((LOAD > 1 || calls > 3) && longest < 20 + SLACK);
+	idled r = idle_through(vm, "globalThis.late = { made: { between: 'calls' } }");
+	CHECK((LOAD > 1 || r.calls > 3) && r.longest < (20 + SLACK) * 1000);
 	CHECK(is_text(vm, eval(vm, "late.made.between"), "calls"));
 	CHECK(is_text(vm, day_get(vm, day_get(vm, day_held(vm, kept), "299"), "text"), "text 299"));
 	CHECK(day_equal(vm, day_get(vm, day_get(vm, local, "deep"), "value"), day_number(7)));
 	day_close_scope(vm, scope, day_undefined());
 	day_drop(vm, kept);
+	budget_is_kept(vm, 0);
+	budget_is_kept(vm, 200);
 	eval(vm, "delete globalThis.late; delete globalThis.LOAD");
 	day_adjust_memory(vm, 64 << 20);
 	while (day_idle(vm, 1000)) {}

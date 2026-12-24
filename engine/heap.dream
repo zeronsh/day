@@ -8,7 +8,7 @@ use platform.{
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
-    MARK_WORDS, SMALL_MOST, class_for, class_units, units_for
+    MARK_WORDS, SMALL_MOST, WORD_BYTES, cell_start, class_for, class_units, units_for
 }
 use space.{List, Row, any_inside, put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -281,10 +281,12 @@ impl Heap {
         let base = self.base as usize
         if !self.placed { return pages_unmap(base, self.reserved) }
         pages_unmap(base, self.committed as usize * BLOCK as usize)
-        if self.tables.held > NEAR_BLOCKS { {
-            let far = base + self.most as usize * BLOCK as usize
-            pages_unmap(far, self.tables.held * TABLES_PER_BLOCK)
-        } }
+        if self.tables.held > NEAR_BLOCKS {
+            {
+                let far = base + self.most as usize * BLOCK as usize
+                pages_unmap(far, self.tables.held * TABLES_PER_BLOCK)
+            }
+        }
     }
     fn claim(self, at: usize, bytes: usize) -> bool {
         if self.placed { pages_claim(at, bytes) } else { pages_commit(at, bytes) }
@@ -643,23 +645,29 @@ impl Heap {
             }
         }
     }
-    pub fn thin(mut self, b: u32, page: u64) {
-        let units = self.block(b).units as u64
-        var used = 0u32
-        var at = self.next_marked(b, 0)
-        while at != 0 {
-            let from = (at - self.block_at(b)) / page
-            let to = (at - self.block_at(b) + units * GRANULE - 1) / page
-            for p in from..to + 1 { used |= 1 << (p % 32) as u32 }
-            at = self.next_marked(b, (at - self.block_at(b)) / GRANULE + units)
+    fn is_page_held(self, b: u32, at: u64, page: u64) -> bool
+        requires at < BLOCK
+    {
+        let first = b as usize * MARK_WORDS as usize
+        let from = first + (at / WORD_BYTES) as usize
+        for word in from..from + (page / WORD_BYTES) as usize {
+            if self.tables.marks.read(word) != 0 { return true }
         }
-        let touched = (self.block(b).fresh as u64 * FRESH_BYTES + page - 1) / page
-        for p in (0..touched).rev() {
-            if used >> (p % 32) as u32 & 1 != 0 { continue }
-            if pages_clear((self.block_at(b) + p * page) as usize, page as usize) &&
-                self.block(b).fresh as u64 * FRESH_BYTES <= (p + 1) * page
+        let start = cell_start(at / GRANULE, max(self.block(b).units as u64, 1))
+        self.tables.marks.read(first + (start / 64) as usize) >> (start % 64) & 1 != 0
+    }
+    pub fn thin(mut self, b: u32, page: u64) {
+        var at = (self.block(b).fresh as u64 * FRESH_BYTES + page - 1) / page * page
+        while at >= page
+            decreases at
+        {
+            at -= page
+            if at >= BLOCK { continue }
+            if self.is_page_held(b, at, page) { continue }
+            if pages_clear((self.block_at(b) + at) as usize, page as usize) &&
+                self.block(b).fresh as u64 * FRESH_BYTES <= at + page
             {
-                self.block(b).fresh = fresh_to(p * page)
+                self.block(b).fresh = fresh_to(at)
             }
         }
     }

@@ -177,26 +177,24 @@ fn marker_of(h: Heap) -> Marker
 struct Drain {
     ring: [u64; RING] = [0; RING]
     i: usize = 0
-    last: u64 = 0
-    plain: bool = false
-    work: i64
-    n: usize
+    held: usize = 0
+    work: i64 = 0
+    n: usize = 0
+    invariant held < RING
 }
 
 const EMPTIED: u64 = 0
 const TIRED: u64 = 8
 
-fn drain_some(mut h: Heap) -> bool {
-    var d = Drain { work: h.cycle.work, n: h.stack.len }
+fn drain_some(mut h: Heap, mut d: Drain) -> bool {
+    d.work = h.cycle.work
+    d.n = h.stack.len
     loop {
         let cell = drain_plain(marker_of(h), mut d)
         h.stack.settle(d.n)
         h.cycle.work = d.work
         if cell == EMPTIED { return true }
-        if cell == TIRED {
-            for held in d.ring { if held != 0 { h.push(held) } }
-            return false
-        }
+        if cell == TIRED { return false }
         if cell % 2 != 0 {
             resume(mut h, cell)
         } else {
@@ -213,30 +211,28 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
     requires d.n <= m.stack.len
     ensures d.work <= old(d.work) && d.n <= m.stack.len
 {
-    var (n, i, work, last, plain) = (d.n, d.i, d.work, d.last, d.plain)
-    var idle = 0usize
+    var (n, i, held, work) = (d.n, d.i, d.held, d.work)
     let found = loop
-        invariant n <= m.stack.len && work <= d.work && idle <= RING
-        decreases (if work > 0 { work } else { 0 }) * 33 + 32 - idle as i64
+        invariant n <= m.stack.len && work <= d.work && held < RING
+        decreases (if work > 0 { work } else { 0 }) * 33 + held as i64
     {
-        var cell = 0u64
         if likely(n > 0) {
             if unlikely(work <= 0) { break TIRED }
             n -= 1
-            cell = m.stack.get(n)
+            let cell = m.stack.get(n)
             if unlikely(cell % 2 != 0) { break cell }
             fetch_soon(cell)
             fetch_soon(cell +% 48)
-            idle = 0
             work -= 1
-        } else {
-            if idle >= RING { break EMPTIED }
-            idle += 1
+            d.ring[(i +% held) % RING] = cell
+            held += 1
+            if held < RING { continue }
+        } else if held == 0 {
+            break EMPTIED
         }
         let next = d.ring[i % RING]
-        d.ring[i % RING] = cell
         i +%= 1
-        if next == 0 { continue }
+        held -= 1
         let head = word_at(next)
         if head & BLACK_HEAD == 0 { put_word(next, head | BLACK_HEAD) }
         if unlikely(n >= m.room) { break next }
@@ -245,12 +241,8 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         let kind = head / 0x1_0000_0000 % 256
         let shape = head % 0x1_0000_0000 * GRANULE
         if likely(kind >= OBJECT as u64 && kind <= FUNCTION as u64) {
-            if unlikely(shape != last) {
-                if shape == 0 || shape >= m.limit { break next }
-                last = shape
-                plain = half_at(m.base +% shape +% SLOTS_AT) == 0
-                n = m.push(n, shape)
-            }
+            if shape == 0 || shape >= m.limit { break next }
+            if unlikely(m.is_new(m.base +% shape)) { n = m.push(n, shape) }
             let bf = word_at(next +% 8)
             if kind == OBJECT as u64 {
                 if unlikely(bf -% m.base < m.limit) { break next }
@@ -259,7 +251,8 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                 if bf -% m.base >= m.limit { continue }
                 let sizes = word_at(bf -% 8)
                 let len = sizes % 0x1_0000_0000
-                if !plain || len > LONG || sizes / 0x1_0000_0000 & SPARSE_CAP as u64 != 0 {
+                let slots = half_at(m.base +% shape +% SLOTS_AT)
+                if slots != 0 || len > LONG || sizes / 0x1_0000_0000 & SPARSE_CAP as u64 != 0 {
                     break next
                 }
                 if bf != next +% OWN_ELEMENTS { m.storage(bf -% 16) }
@@ -309,8 +302,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
     d.n = n
     d.i = i % RING
     d.work = work
-    d.last = last
-    d.plain = plain
+    d.held = held
     found
 }
 
@@ -370,8 +362,18 @@ impl Heap {
     @noinline
     pub fn mark(mut self, word: u64) {
         let off = word -% self.base
-        if off < self.limit_bytes() && self.mark_only(off) {
-            if self.block((off / BLOCK) as u32).class as usize < CLASS_LEAF { self.push(word) }
+        if off >= self.limit_bytes() { return }
+        let (at, bit) = ((off / WORD_BYTES) as usize, 1u64 << (off / GRANULE % 64))
+        let old = self.tables.marks.read(at)
+        if old & bit != 0 { return }
+        self.tables.marks.write(at, old | bit)
+        if self.block((off / BLOCK) as u32).class as usize >= CLASS_LEAF { return }
+        let n = self.stack.len
+        if likely(n < self.stack.row.len) {
+            self.stack.row.put(n, word)
+            self.stack.settle(n + 1)
+        } else {
+            self.push(word)
         }
     }
     @inline
@@ -470,10 +472,11 @@ pub fn mark_range(mut h: Heap, from: u64, to: u64) {
 pub fn drain(mut h: Heap) -> bool {
     var left = h.cycle.work
     let _ = h.stack.reserve(ROOM)
+    var d = Drain {}
     loop {
         let part = if h.cycle.deadline == 0 { left } else { min(left, WORK_CHECK) }
         h.cycle.work = part
-        let empty = drain_some(mut h)
+        let empty = drain_some(mut h, mut d)
         let done = part - h.cycle.work
         h.cycle.done += done
         left -= done
@@ -482,7 +485,10 @@ pub fn drain(mut h: Heap) -> bool {
             if unlikely(h.cycle.overflowed) { drain_overflow(mut h) }
             return true
         }
-        if left <= 0 || h.may_rest() { return false }
+        if left <= 0 || h.may_rest() {
+            for k in (0..d.held).rev() { h.push(d.ring[(d.i +% k) % RING]) }
+            return false
+        }
     }
 }
 
@@ -491,6 +497,7 @@ pub fn drain(mut h: Heap) -> bool {
 fn drain_overflow(mut h: Heap) {
     let (work, deadline) = (h.cycle.work, h.cycle.deadline)
     h.cycle.deadline = 0
+    var d = Drain {}
     while h.cycle.overflowed {
         h.cycle.overflowed = false
         for b in 1..h.count {
@@ -501,7 +508,7 @@ fn drain_overflow(mut h: Heap) {
                     put_word(at, head & ~((GC_PENDING as u64) << 48))
                     trace_cell(mut h, at)
                     h.cycle.work = i64.MAX
-                    let _ = drain_some(mut h)
+                    let _ = drain_some(mut h, mut d)
                 }
                 at = h.next_marked(b, (at - h.block_at(b)) / GRANULE + 1)
             }
