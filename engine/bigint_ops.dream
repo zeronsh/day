@@ -1,5 +1,5 @@
 use bigint.bigint_binary
-use interp.{ADD, AND, DEC, DIV, INC, MOD, MUL, NEG, OR, PLUS, SHL, SHR, SUB, XOR}
+use interp.{ADD, AND, DEC, DIV, INC, KR, MOD, MUL, NEG, OR, PLUS, RR, SHL, SHR, SUB, XOR}
 use layout.{BIGINT, Cell, Gc}
 use sizes.CLASS_LEAF
 use slow.{left_of, op_arith_any, op_unary_any, right_of}
@@ -35,24 +35,28 @@ fn both_big(a: Value, b: Value, m: u64) -> bool {
 
 @inline
 fn small_fill(s: Gc<Small>, low: u64, high: u64) {
-    s.now().n = if high != 0 { 2 } else { (low != 0) as u32 }
+    s.now().n = (high != 0) as u32 + (low | high != 0) as u32
     s.now().low = low
     s.now().high = high
 }
 
 @inline
 fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Gc<Small>? {
-    let head = HEAD + SIGN * (minus & (low | high != 0) as u8) as u64
-    Some(vm.heap.bump_run(CLASS, UNITS, head)?.to())
+    let s: Gc<Small> = vm.heap.bump_run(CLASS, UNITS, HEAD + SIGN * minus as u64)?.to()
+    small_fill(s, low, high)
+    Some(s)
 }
+
+@inline
+fn is_even<const A: usize>() -> bool { A == ADD || A == MUL || A == AND || A == OR || A == XOR }
 
 @op
 @noinline
 pub fn op_arith_cells<const A: usize>() {
-    let (a, b) = {
-        let form = i.op_byte() as usize / 16
-        (left_of(i, r, k, form), right_of(i, r, k, form))
-    }
+    let form = i.op_byte() as usize / 16
+    let (u, v) = (r.get(i.b()), if form == RR { r.get(i.c()) } else { k.get(i.c()) })
+    let is_swapped = !is_even<A>() && form == KR
+    let (a, b) = (if is_swapped { v } else { u }, if is_swapped { u } else { v })
     if !both_big(a, b, m) { jump! { op_arith_any } }
     let (p, q) = (small(a), small(b))
     var (low, high, sign) = (0u64, 0u64, 0u8)
@@ -72,19 +76,19 @@ pub fn op_arith_cells<const A: usize>() {
             let (more, over) = p.high.borrowing_sub(q.high, c)
             low = if over { 0 -% rest } else { rest }
             high = if over { ~more +% (rest == 0) as u64 } else { more }
-            sign = if over { flipped } else { minus }
+            sign = if over { flipped } else { minus } & (low | high != 0) as u8
         }
     } else if A == MUL {
         if max(p.n, q.n) > 1 { jump! { op_arith_big } }
         let (l, h) = p.low.mul_full(q.low)
         low = l
         high = h
-        sign = p.cell.aux ^ q.cell.aux
+        sign = (p.cell.aux ^ q.cell.aux) & (l | h != 0) as u8
     } else if A == DIV || A == MOD {
         let (x, y) = (p.low, q.low)
         if max(p.n, q.n) > 1 || y == 0 { jump! { op_arith_big } }
         low = if A == DIV { x / y } else { x % y }
-        sign = if A == DIV { p.cell.aux ^ q.cell.aux } else { p.cell.aux }
+        sign = if A == DIV { p.cell.aux ^ q.cell.aux } else { p.cell.aux } & (low != 0) as u8
     } else if A == SHL {
         let (x, y) = (p.low, q.low)
         if p.n > 1 || q.cell.aux != 0 || y >= 64 { jump! { op_arith_big } }
@@ -108,7 +112,6 @@ pub fn op_arith_cells<const A: usize>() {
         high = if A == AND { u & v } else if A == OR { u | v } else { u ^ v }
     }
     let Some(z) = small_new(mut vm, low, high, sign) else { jump! { op_arith_big } }
-    small_fill(z, low, high)
     r.set(i.a(), z.value())
     go! {}
 }
@@ -139,8 +142,7 @@ pub fn op_unary_cells() {
         low = if away { x +% 1 } else { x -% 1 }
         sign = if code == INC || code == DEC && x != 0 { minus } else { minus ^ 1 }
     }
-    let Some(z) = small_new(mut vm, low, 0, sign) else { jump! { op_unary_any } }
-    small_fill(z, low, 0)
+    let Some(z) = small_new(mut vm, low, 0, sign & (low != 0) as u8) else { jump! { op_unary_any } }
     r.set(i.a(), z.value())
     go! {}
 }

@@ -146,6 +146,14 @@ impl Compiler {
         let n = self.r.const_number(x)?
         self.short(Constant.number(n))
     }
+    fn is_big(self, x: Id) -> bool { self.what(self.r.tree.bare(x)) is BigInt { .. } }
+    fn big_k(mut self, x: Id) -> u32?
+        needs Alloc
+    {
+        let BigInt { digits } = self.what(self.r.tree.bare(x)) else { return None }
+        let c = self.big_value(digits)?
+        self.short(c)
+    }
     pub fn short(mut self, c: Constant) -> u32?
         needs Alloc
     {
@@ -1104,6 +1112,7 @@ impl Compiler {
             }
             if self.short(Constant.number(n)) is Some(k) { return Some((form, k)) }
         }
+        if form != Nop && self.big_k(r) is Some(k) { return Some((form, k)) }
         if op != Add { return None }
         let Str { text } = self.what(self.r.tree.bare(r)) else { return None }
         let v = self.text_value(text)
@@ -1714,7 +1723,7 @@ impl Compiler {
         needs Alloc
     {
         var (op, l, r) = (given, left, right)
-        if self.is_const_expr(l) && !self.is_const_expr(r) {
+        if (self.is_const_expr(l) || self.is_big(l)) && !self.is_const_expr(r) {
             op = JUMPS[(op as u8 - BinaryOp.Lt as u8) as usize].flipped
             l = right
             r = left
@@ -1737,6 +1746,11 @@ impl Compiler {
                 self.g.pos = pos
                 return self.jump_ab(jumps.rk[w], a, k, target)
             }
+        }
+        if jumps.rk[w] != Nop && self.big_k(r) is Some(k) {
+            let a = self.expr_last(l, NO_REG)
+            self.g.pos = pos
+            return self.jump_ab(jumps.rk[w], a, k, target)
         }
         let a = self.expr_stable(l, NO_REG, [r])
         let b = self.expr_last(r, NO_REG)
