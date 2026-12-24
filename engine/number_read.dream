@@ -1,4 +1,4 @@
-use number.{Big, exact_digits, far_f64, scaled}
+use number.{Big, far_f64, scaled}
 use number_table.{LEAST_TEN, NEAR_TEN, near_power, power_parts}
 use std.intrinsics.size_of
 use std.cpu.{likely, unlikely}
@@ -12,6 +12,9 @@ const EXACT: [f64; 23] = [
 const E8: u64 = 100_000_000
 const ZEROS: u64 = 0x3030_3030_3030_3030
 const TENS: [u32; 8] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000]
+const E15: u64 = 1_000_000_000_000_000
+const E19: u64 = 10_000_000_000_000_000_000
+const ENOUGH: usize = 41
 const HIDDEN: u64 = 0x10_0000_0000_0000
 const MOST_READ: i32 = 308
 const FAR: i32 = 1 << 30
@@ -152,9 +155,9 @@ pub fn parse_f64<T: Unit>(text: [T]) -> (f64, usize)
         i = stop
     }
     let size = if likely(count <= 19) {
-        decimal_to_f64(value, ten)
+        if size_of<T>() == 1 { decimal(value, ten) } else { decimal_to_f64(value, ten) }
     } else {
-        long_to_f64(text[start..end], ten)
+        long_to_f64(text[start..end], (-last) as usize, ten)
     }
     (if minus { -size } else { size }, i)
 }
@@ -259,15 +262,19 @@ fn product(digits: u64, ten: i32) -> (u64, u64, i32)
     (low, high, ten * 217706 >> 16)
 }
 
+@noinline
+pub fn decimal_to_f64(digits: u64, ten: i32) -> f64 { decimal(digits, ten) }
+
 @inline
-pub fn decimal_to_f64(digits: u64, ten: i32) -> f64 {
+fn decimal(digits: u64, ten: i32) -> f64 {
     if ten == 0 { return digits as f64 }
-    if digits < HIDDEN && -22 <= ten && ten < 0 {
+    if digits < E15 && -22 <= ten && ten < 0 {
         return digits as i64 as f64 / EXACT[-ten as usize]
     }
     rounded(digits, ten)
 }
 
+@inline
 fn rounded(digits: u64, ten: i32) -> f64 {
     if digits == 0 || ten < LEAST_TEN { return 0.0 }
     if ten > MOST_READ { return f64.INFINITY }
@@ -290,57 +297,86 @@ fn rounded(digits: u64, ten: i32) -> f64 {
 }
 
 @cold
-fn long_to_f64<T: Unit>(digits: [T], last: i32) -> f64 {
+fn long_to_f64<T: Unit>(text: [T], places: usize, last: i32) -> f64 {
     var value = 0u64
     var taken = 0
-    var dropped = 0i32
-    var more = false
-    for unit in digits {
-        let digit = unit.code() -% 48
+    var i = 0usize
+    while i < text.len && taken < 19
+        invariant i <= text.len
+    {
+        let digit = text[i].code() -% 48
+        i += 1
         if digit > 9 || taken == 0 && digit == 0 { continue }
-        if taken < 19 {
-            value = value *% 10 +% digit as u64
-            taken += 1
-        } else {
-            dropped = min(dropped + 1, FAR)
-            more = more || digit != 0
-        }
+        value = value *% 10 +% digit as u64
+        taken += 1
     }
-    let ten = last +| dropped
-    let low = decimal_to_f64(value, ten)
-    if !more || low == decimal_to_f64(value + 1, ten) { return low }
-    if above_half(digits, last, low) { low.next_up() } else { low }
+    if value == 0 { return 0.0 }
+    let left = text.len - i
+    let dropped = if places == 0 {
+        left -| ends_in_dot(text) as usize
+    } else {
+        left -| (left > places) as usize
+    }
+    let ten = last +| min(dropped, FAR as usize) as i32
+    let (low, sure) = below(value, ten)
+    if sure { return low }
+    if above_half(text, last, low) { low.next_up() } else { low }
 }
 
-fn above_half<T: Unit>(digits: [T], last: i32, low: f64) -> bool {
+@noinline
+fn below(value: u64, ten: i32) -> (f64, bool) {
+    let low = decimal_to_f64(value, ten)
+    (low, low == decimal_to_f64(value +% 1, ten))
+}
+
+fn ends_in_dot<T: Unit>(text: [T]) -> bool { text.len > 0 && text[text.len - 1].code() == 46 }
+
+fn above_half<T: Unit>(text: [T], last: i32, low: f64) -> bool {
+    var big = Big.of(0)
+    var part = 0u64
+    var by = 1u64
+    var ten = last
+    var more = false
+    for unit in text {
+        let digit = unit.code() -% 48
+        if digit > 9 { continue }
+        if big.len() >= ENOUGH {
+            ten = ten +| 1
+            more = more || digit != 0
+            continue
+        }
+        part = part *% 10 +% digit as u64
+        by = by *% 10
+        if by == E19 {
+            big.scale(by, part)
+            by = 1
+            part = 0
+        }
+    }
+    if big.len() < ENOUGH { big.scale(by, part) }
+    beyond_half(big, ten, more, low)
+}
+
+@noinline
+fn beyond_half(digits: Big, power: i32, more: bool, low: f64) -> bool {
+    var big = digits
+    let ten = power
     let bits = low.to_bits()
     let exponent = (bits / HIDDEN % 2048) as i32
     let c = bits % HIDDEN + if exponent == 0 { 0 } else { HIDDEN }
-    let two = min(max(exponent, 1) - 1076, 970)
-    let ten = max(-two, 0)
-    var middle = [0u8; 800]
-    var at = exact_digits(mut middle, 800, c * 2 + 1, two, ten as usize)
-    let point = (800 - at) as i64 - ten as i64
-    var count = 0i64
-    for unit in digits {
-        if unit.code() != 46 && (count > 0 || unit.code() != 48) { count +|= 1 }
+    let two = max(exponent, 1) - 1076
+    var middle = Big.of(c * 2 + 1)
+    if ten >= 0 {
+        if !big.raise(ten as usize) { return true }
+    } else if !middle.raise(-ten as usize) {
+        return false
     }
-    let written = count +| last as i64
-    if written != point { return written > point }
-    var begun = false
-    for unit in digits {
-        let digit = unit.code()
-        if digit == 46 || !begun && digit == 48 { continue }
-        begun = true
-        let other = if at < 800 { middle[at] as u32 } else { 48 }
-        if digit != other { return digit > other }
-        at +|= 1
+    let up = two - ten
+    if !(if up >= 0 { middle.double(up as usize) } else { big.double(-up as usize) }) {
+        return up < 0
     }
-    while at < 800 {
-        if middle[at] != b'0' { return false }
-        at += 1
-    }
-    c % 2 == 1
+    let order = big.compare(middle)
+    order > 0 || order == 0 && (more || c % 2 == 1)
 }
 
 @inline

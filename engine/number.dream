@@ -293,7 +293,7 @@ fn odd_write(mut out: [u8], x: f64) -> usize
 
 pub const LONG_ROOM: usize = 1184
 
-const LIMBS: usize = 42
+const LIMBS: usize = 44
 const FIVE_27: u64 = 7_450_580_596_923_828_125
 
 pub struct Big {
@@ -316,6 +316,7 @@ impl Big {
     {
         self.len
     }
+    @noinline
     pub fn to_f64(self) -> f64 {
         let n = self.len
         if n == 0 { return 0.0 }
@@ -326,6 +327,7 @@ impl Big {
         for i in 2..n { more = more || self.limbs[n - 1 - i] != 0 }
         far_f64(top, more, (n * 64) as i32 - 64 - up as i32)
     }
+    @noinline
     pub fn scale(mut self, by: u64, more: u64)
         requires self.len < LIMBS
         ensures self.len <= old(self).len + 1
@@ -342,10 +344,8 @@ impl Big {
             self.len += 1
         }
     }
-    fn times_five(mut self, power: usize)
-        requires self.len + power / 27 < LIMBS
-        ensures self.len <= old(self).len + power / 27 + 1
-    {
+    pub fn raise(mut self, power: usize) -> bool {
+        if self.len + power / 27 >= LIMBS { return false }
         ghost let before = self.len
         var left = power
         while left >= 27
@@ -356,41 +356,47 @@ impl Big {
             self.scale(FIVE_27, 0)
             left -= 27
         }
-        var last = 1u64
-        for _ in 0..left { last *%= 5 }
-        self.scale(last, 0)
+        self.scale(near_power(left as i32) >> 63 - (left * 1217359 >> 19) as u32, 0)
+        true
     }
-    fn shift(mut self, by: i32)
-        requires by > -4096 && self.len + max(by, 0) as usize / 64 < LIMBS
-    {
-        let n = self.len
-        if by >= 0 {
-            let (words, bits) = (by as usize / 64, by as u32 % 64)
-            var below = 0u64
-            for i in 0..n {
-                let x = self.limbs[i]
-                self.limbs[i] = x << bits | below
-                below = x >> 1 >> 63 - bits
-            }
-            self.limbs[n] = below
-            if words > 0 {
-                self.limbs.copy_within(0, n + 1, words)
-                self.limbs[..words].fill(0)
-            }
-            self.len = n + 1 + words
-        } else {
-            let (words, bits) = ((-by) as usize / 64, (-by) as u32 % 64)
-            if words >= n {
-                self.len = 0
-                return
-            }
-            for i in 0..n - words {
-                let above = if i + words + 1 < n { self.limbs[i + words + 1] } else { 0 }
-                self.limbs[i] = self.limbs[i + words] >> bits | above << 1 << 63 - bits
-            }
-            self.len = n - words
+    pub fn double(mut self, times: usize) -> bool {
+        let (n, words, bits) = (self.len, times / 64, times as u32 % 64)
+        if words >= LIMBS - n { return false }
+        var i = n + 1
+        while i > 0
+            invariant i <= n + 1
+        {
+            i -= 1
+            let here = if i < n { self.limbs[i] } else { 0 }
+            let below = if i > 0 { self.limbs[i - 1] } else { 0 }
+            self.limbs[i + words] = here << bits | below >> 1 >> 63 - bits
+        }
+        self.limbs[..words].fill(0)
+        self.len = n + 1 + words
+        self.trim()
+        true
+    }
+    fn halve(mut self, times: usize) {
+        let (n, words, bits) = (self.len, times / 64, times as u32 % 64)
+        for i in 0..n {
+            let here = if words < n - i { self.limbs[i + words] } else { 0 }
+            let above = if words + 1 < n - i { self.limbs[i + words + 1] } else { 0 }
+            self.limbs[i] = here >> bits | above << 1 << 63 - bits
         }
         self.trim()
+    }
+    pub fn compare(self, other: Big) -> i32 {
+        if self.len != other.len { return if self.len > other.len { 1 } else { -1 } }
+        var i = self.len
+        while i > 0
+            invariant i <= self.len
+        {
+            i -= 1
+            if self.limbs[i] != other.limbs[i] {
+                return if self.limbs[i] > other.limbs[i] { 1 } else { -1 }
+            }
+        }
+        0
     }
     fn trim(mut self)
         ensures self.len <= old(self).len
@@ -402,6 +408,7 @@ impl Big {
             self.len -= 1
         }
     }
+    @noinline
     fn divide(mut self, by: Divisor) -> u64 {
         let rest = divide_one_here(mut self.limbs[..self.len], by)
         self.trim()
@@ -481,15 +488,16 @@ fn letter(d: u64) -> u8 {
 const SCRATCH: usize = 512
 const END: usize = 400
 
-pub fn exact_digits(mut out: [u8], end: usize, c: u64, two: i32, ten: usize) -> usize
+fn exact_digits(mut out: [u8], end: usize, c: u64, two: i32, ten: usize) -> usize
     requires -1100 <= two && two <= 972 && ten <= 1079 && end <= out.len
     requires ten == 0 || ten <= 512 && two <= 0 || two + ten as i32 <= 0
     ensures result <= end
 {
     out.fill(b'0')
     var big = Big.of(c)
-    big.times_five(ten)
-    big.shift(two + ten as i32)
+    big.raise(ten)
+    let up = two + ten as i32
+    if up >= 0 { big.double(up as usize) } else { big.halve(-up as usize) }
     let by = Divisor.of(E16)
     var at = end
     while big.len > 0 && at >= 16
@@ -500,12 +508,10 @@ pub fn exact_digits(mut out: [u8], end: usize, c: u64, two: i32, ten: usize) -> 
         out.write<u64>(at, eight(part / E8 % E8) | ZEROS)
         out.write<u64>(at + 8, eight(part % E8) | ZEROS)
     }
-    while at < end && out[at] == b'0'
-        invariant at <= end
-    {
-        at += 1
-    }
-    at
+    if at + 16 > end { return at }
+    let high = out.read<u64>(at) ^ ZEROS
+    if high != 0 { return at + (high.trailing_zeros() / 8) as usize }
+    at + 8 + min(((out.read<u64>(at + 8) ^ ZEROS).trailing_zeros() / 8) as usize, 8)
 }
 
 fn round_at(mut digits: [u8], keep: usize) {
@@ -804,7 +810,7 @@ pub fn f64_radix(mut out: [u8], x: f64, radix: u32) -> usize
     } else {
         let Parts { c, two } = parts(size)
         var big = Big.of(c)
-        big.shift(min(two, 971))
+        big.double(min(two, 971) as usize)
         from = big_write(mut out, mut big, radix as u64)
         end = out.len
     }
