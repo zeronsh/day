@@ -251,10 +251,12 @@ pub fn narrow_case(text: [u8], up: bool, mut to: [u8]) -> bool
 
 pub struct Units {
     pub len: usize = 0
-    pub all: u16 = 0
+    all: u16 = 0
 }
 
 impl Units {
+    @inline
+    pub fn is_wide(self) -> bool { self.all >= 0x100 }
     @inline
     fn put(mut self, unit: u16, mut to: [u16]) {
         if self.len < to.len { to[self.len] = unit }
@@ -326,11 +328,23 @@ fn ends_word(text: [u16], at: usize) -> bool
 
 const MEMO: usize = 64
 
+@inline
+pub fn within(x: Simd<u16, 16>, first: u16, count: u16) -> Simd<u16, 16> {
+    (x - Simd.splat(first)).lanes_lt(Simd.splat(count))
+}
+
+@inline
+fn is_ideographic(x: Simd<u16, 16>) -> Simd<u16, 16> {
+    within(x, 0x2e80, 0xa640 - 0x2e80) | within(x, 0xac00, 0xd7a4 - 0xac00)
+}
+
 pub fn wide_case(text: [u16], up: bool, mut to: [u16]) -> Units {
     var out = Units {}
     var memo: [u32; MEMO] = [0; MEMO]
+    var seen: Simd<u16, 16> = Simd.splat(0)
     var i = 0usize
-    let first: Simd<u16, 16> = Simd.splat(if up { 97 } else { 65 })
+    let (latin, cyrillic) = if up { (0x61u16, 0x430u16) } else { (0x41u16, 0x410u16) }
+    let turn: Simd<u16, 16> = Simd.splat(if up { 0xffe0 } else { 0x20 })
     while i < text.len
         invariant i <= text.len
         decreases text.len - i
@@ -340,9 +354,12 @@ pub fn wide_case(text: [u16], up: bool, mut to: [u16]) -> Units {
             decreases text.len - i
         {
             let x: Simd<u16, 16> = Simd.load(text[i..])
-            let turned = (x - first).lanes_lt(Simd.splat(26)) & Simd.splat(0x20)
-            (x ^ turned).store(mut to[out.len..])
-            var rest = x.lanes_ge(Simd.splat(0x80)).mask()
+            let turned = within(x, latin, 26) | within(x, cyrillic, 32)
+            let y = x + (turned & turn)
+            y.store(mut to[out.len..])
+            let sure = within(x, 0, 0x80) | within(x, 0x410, 0x40) | is_ideographic(x)
+            seen = seen | y & sure
+            var rest = (sure ^ Simd.splat(0xffff)).mask()
             var done = 16usize
             while rest != 0 {
                 let k = rest.trailing_zeros() as usize
@@ -386,9 +403,12 @@ pub fn wide_case(text: [u16], up: bool, mut to: [u16]) -> Units {
             if d != 0 { out.put(d, mut to) }
             continue
         }
-        if c < 0x10000 { memo[(c % 64) as usize] = c + other % 0x10000 * 0x10000 }
+        if c < 0x10000 && c / 0x800 != 27 {
+            memo[(c % 64) as usize] = c + other % 0x10000 * 0x10000
+        }
         out.put_point(other, mut to)
     }
+    if seen.lanes_ge(Simd.splat(0x100)).any() { out.all |= 0x100 }
     out
 }
 
@@ -432,5 +452,93 @@ pub fn make_well_formed(mut text: [u16], from: usize) {
         if i >= text.len { return }
         text[i] = 0xfffd
         i += 1
+    }
+}
+
+fn cased_slowly(text: [u16], up: bool) -> Vec<u16>
+    needs Alloc
+{
+    var to: Vec<u16> = []
+    var i = 0usize
+    while i < text.len {
+        let (c, size) = Chars.Wide(text).code_point(i)
+        if !up && c == 0x3a3 {
+            to.push(if ends_word(text, i) { 0x3c2 } else { 0x3c3 })
+        } else if !up && c == 0x130 {
+            to.extend([0x69, 0x307])
+        } else if up && longer_upper(c) is Some((a, b, d)) {
+            to.push(a)
+            if b != 0 { to.push(b) }
+            if d != 0 { to.push(d) }
+        } else {
+            let other = change_case(c, up)
+            if other >= 0x10000 && other < 0x110000 {
+                let (lead, trail) = surrogates(other)
+                to.extend([lead, trail])
+            } else {
+                to.push(other as u16)
+            }
+        }
+        i += size
+    }
+    to
+}
+
+const BUSY: [u16; 32] = [
+    0x41, 0x7a, 0x20, 0x27, 0xb5, 0xdf, 0xff, 0x130, 0x178, 0x1c5, 0x3a3, 0x3a3, 0x3c2, 0x301,
+    0x390, 0x401, 0x410, 0x44f, 0x13a0, 0x1e9e, 0x1f80, 0x1fab, 0x212a, 0x4e2d, 0xac00, 0xab70,
+    0xfb03, 0xfb17, 0xd801, 0xdc00, 0xdc28, 0xd83d
+]
+
+@case(b"\\aaaaa\\\x1eaaaaaaaaa", [], true)
+test "wide text changes case like its code points"(picks: [u8], units: [u16], up: bool) {
+    let busy: Vec<u16> = picks.iter().map(|p| BUSY[(p % 32) as usize] + (p / 224) as u16).collect()
+    for text in [busy.as_slice(), units] {
+        let slow = cased_slowly(text, up)
+        var to: Vec<u16> = [0; slow.len]
+        let made = wide_case(text, up, mut to)
+        expect to == slow && made.len == slow.len
+        expect made.is_wide() == slow.iter().any(|u| u >= 0x100)
+        var few: Vec<u16> = [0; slow.len / 2]
+        expect wide_case(text, up, mut few).len == slow.len && few == slow[..slow.len / 2]
+    }
+}
+
+test "narrow text changes case like wide text"(text: [u8], up: bool) {
+    let wide: Vec<u16> = text.iter().map(|b| b as u16).collect()
+    let slow = cased_slowly(wide, up)
+    let same = narrow_same(text, up)
+    expect (same == text.len) == (slow == wide) && slow[..same] == wide[..same]
+    var to: Vec<u8> = [0; text.len]
+    if to.len < text.len { return }
+    if narrow_case(text, up, mut to) {
+        let back: Vec<u16> = to.iter().map(|b| b as u16).collect()
+        expect slow == back
+    } else {
+        var long: Vec<u16> = [0; slow.len]
+        let made = narrow_upper_wide(text, mut long)
+        expect up && long == slow && made.len == slow.len
+        expect made.is_wide() == slow.iter().any(|u| u >= 0x100)
+    }
+}
+
+test "lone surrogates are found and replaced"(picks: [u8], units: [u16]) {
+    let busy: Vec<u16> =
+        picks.iter().map(|p| [0x61, 0xd800, 0xdc00, 0xdfff, 0xdbff][(p % 5) as usize]).collect()
+    for text in [busy.as_slice(), units] {
+        var slow: Vec<u16> = []
+        for i in 0..text.len {
+            let c = text[i]
+            let paired = if c / 1024 == 54 {
+                i + 1 < text.len && text[i + 1] / 1024 == 55
+            } else {
+                c / 1024 != 55 || i > 0 && text[i - 1] / 1024 == 54
+            }
+            slow.push(if paired { c } else { 0xfffd })
+        }
+        var made = text.to_vec()
+        make_well_formed(mut made, 0)
+        expect made == slow && is_well_formed(Wide(made))
+        expect is_well_formed(Wide(text)) == (slow == text)
     }
 }
