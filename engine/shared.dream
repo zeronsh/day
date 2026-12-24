@@ -1,7 +1,5 @@
-@trusted
-
 use platform.{page_size, pages_map, pages_unmap}
-use std.intrinsics.{atomic_add, atomic_cas, atomic_load, atomic_sub, int_to_ptr}
+use raw.{atom_add, atom_load, atom_replace, atom_sub, load, store}
 
 const HEAD: usize = 64
 
@@ -23,7 +21,7 @@ fn mapped(most: u64) -> usize {
 
 pub fn shared_new(len: u64, most: u64) -> u64 {
     let at = pages_map(mapped(most))
-    if at != 0 { int_to_ptr<Block>(at).store(Block { refs: 1, len, most }) }
+    if at != 0 { store(at as u64, Block { refs: 1, len, most }) }
     at as u64
 }
 
@@ -31,19 +29,19 @@ pub fn shared_new(len: u64, most: u64) -> u64 {
 pub fn shared_data(block: u64) -> u64 { block +% HEAD as u64 }
 
 @inline
-pub fn shared_most(block: u64) -> u64 { int_to_ptr<u64>((block +% 16) as usize).load() }
+pub fn shared_most(block: u64) -> u64 { load<u64>(block +% 16) }
 
 @inline
-pub fn shared_len(block: u64) -> u64 { atomic_load(int_to_ptr<u64>((block +% 8) as usize)) }
+pub fn shared_len(block: u64) -> u64 { atom_load<u64>(block +% 8) }
 
 pub fn shared_grow(block: u64, from: u64, to: u64) -> bool {
-    atomic_cas(int_to_ptr<u64>((block +% 8) as usize), from, to).1
+    atom_replace<u64>(block +% 8, from, to).1
 }
 
-pub fn shared_retain(block: u64) { let _ = atomic_add(int_to_ptr<u64>(block as usize), 1) }
+pub fn shared_retain(block: u64) { let _ = atom_add<u64>(block, 1) }
 
 pub fn shared_release(block: u64) -> bool {
-    if atomic_sub(int_to_ptr<u64>(block as usize), 1) != 1 { return false }
+    if atom_sub<u64>(block, 1) != 1 { return false }
     pages_unmap(block as usize, mapped(shared_most(block)))
     true
 }

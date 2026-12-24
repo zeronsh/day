@@ -1,7 +1,6 @@
-@trusted
-
 use key.{Key, NONE}
-use std.intrinsics.{addr_of, int_to_ptr, size_of, slice_from_raw}
+use raw.{items_at, place_of, place_of_mut, store_nth}
+use std.intrinsics.size_of
 
 @ordered
 pub struct Known {
@@ -328,11 +327,11 @@ pub const ALL_THERE: bool = size_of<Known>() == KNOWN * 8
 impl Known {
     pub fn blank() -> Known { Known {} }
     pub fn all(self) -> [Key] from self {
-        slice_from_raw(int_to_ptr<Key>(addr_of(self.length).address()), KNOWN)
+        items_at<Key>(place_of(self), KNOWN)
     }
     pub fn put(mut self, i: usize, key: Key)
         requires i < KNOWN
     {
-        int_to_ptr<Key>(addr_of(self.length).address()).add(i).store(key)
+        store_nth(place_of_mut(mut self), i as u64, key)
     }
 }

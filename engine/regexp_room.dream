@@ -1,10 +1,8 @@
-@trusted
-
 use chars.Chars
 use platform.{memory_renew, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap}
 use regexp_match.State
 use space.Row
-use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_from_raw, slice_ptr}
+use raw.{bytes_of_units, held_at, items_at, room_at}
 
 const HEAD: usize = 12
 const KEPT: usize = 512 << 10
@@ -46,26 +44,26 @@ impl Room {
     pub fn state(self) -> mut State
         requires self.is_open()
     {
-        int_to_ptr<State>(self.at + 16).place()
+        held_at<State>(self.at as u64 + 16)
     }
     @inline
     pub fn words(self) -> [u64]
         requires self.is_open()
     {
-        slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), self.size() - HEAD)
+        items_at<u64>((self.at + HEAD * 8) as u64, self.size() - HEAD)
     }
     @inline
     pub fn stack(self) -> mut [u64]
         requires self.is_open()
     {
-        mut_slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), self.size() - HEAD)
+        room_at<u64>((self.at + HEAD * 8) as u64, self.size() - HEAD)
     }
     @inline
     pub fn start(self, most: usize) -> mut [u64]
         requires self.is_open() && most <= KEPT - HEAD
         ensures result.len == most
     {
-        mut_slice_from_raw(int_to_ptr<u64>(self.at + HEAD * 8), most)
+        room_at<u64>((self.at + HEAD * 8) as u64, most)
     }
     @cold
     @noinline
@@ -110,7 +108,7 @@ impl Room {
 pub fn bytes_of(text: Chars) -> ([u8], bool) from text {
     match text {
         Narrow(bytes) => (bytes, false)
-        Wide(units) => (slice_from_raw(slice_ptr(units).cast<u8>(), units.len * 2), true)
+        Wide(units) => (bytes_of_units(units), true)
     }
 }
 

@@ -1,7 +1,7 @@
-@trusted
-
+pub use raw.{Gc, Link}
 use frame.{Pc, Regs}
-use std.intrinsics.{int_to_ptr, mut_slice_from_raw, size_of, slice_from_raw}
+use raw
+use std.intrinsics.size_of
 use value.Value
 use vm.Vm
 
@@ -76,63 +76,6 @@ pub const GC_CARDED: u8 = 4
 pub const GC_CELLS: u8 = 8
 pub const GC_PENDING: u8 = 16
 
-@lends(it)
-pub struct Gc<T> { pub bits: u64 }
-
-impl<T> Copy for Gc<T> {}
-
-impl<T> Eq for Gc<T> {
-    @inline
-    fn eq(self, other: Gc<T>) -> bool { self.bits == other.bits }
-}
-
-impl<T> Gc<T> {
-    @inline
-    pub fn at(bits: u64) -> Gc<T> { Gc { bits } }
-    @inline
-    pub fn it(self) -> view T { int_to_ptr<T>(self.bits as usize).peek() }
-    @inline
-    pub fn now(self) -> mut T { int_to_ptr<T>(self.bits as usize).place() }
-    @inline
-    pub fn write(self, value: T)
-        where T: Copy
-    {
-        int_to_ptr<T>(self.bits as usize).store(value)
-    }
-    @inline
-    pub fn value(self) -> Value { Value { bits: self.bits } }
-    @inline
-    pub fn link(self) -> Link<T> { Link { bits: self.bits } }
-    @inline
-    pub fn cell(self) -> Gc<Cell> { Gc { bits: self.bits } }
-    @inline
-    pub fn to<U>(self) -> Gc<U> { Gc { bits: self.bits } }
-    @inline
-    pub fn items<U>(self, skip: usize, n: usize) -> [U]
-        ensures result.len == n
-    {
-        slice_from_raw(int_to_ptr<U>(self.bits as usize +% skip), n)
-    }
-    @inline
-    pub fn items_at<U>(self, bits: u64, skip: usize, n: usize) -> [U] from self
-        ensures result.len == n
-    {
-        slice_from_raw(int_to_ptr<U>(bits as usize +% skip), n)
-    }
-    @inline
-    pub fn room<U>(self, skip: usize, n: usize) -> mut [U]
-        ensures result.len == n
-    {
-        mut_slice_from_raw(int_to_ptr<U>(self.bits as usize +% skip), n)
-    }
-    @inline
-    pub fn room_at<U>(self, bits: u64, n: usize) -> mut [U]
-        ensures result.len == n
-    {
-        mut_slice_from_raw(int_to_ptr<U>(bits as usize), n)
-    }
-}
-
 impl Gc<Text> {
     @inline
     pub fn narrow(self, from: usize, n: usize) -> [u8]
@@ -150,13 +93,13 @@ impl Gc<Text> {
     pub fn bytes_of(self, parent: Gc<Text>, from: usize, n: usize) -> [u8] from self
         ensures result.len == n
     {
-        slice_from_raw(int_to_ptr<u8>(parent.bits as usize +% 16 +% from), n)
+        raw.items_at<u8>(parent.bits +% 16 +% from as u64, n)
     }
     @inline
     pub fn units_of(self, parent: Gc<Text>, from: usize, n: usize) -> [u16] from self
         ensures result.len == n
     {
-        slice_from_raw(int_to_ptr<u16>(parent.bits as usize +% 16 +% from *% 2), n)
+        raw.items_at<u16>(parent.bits +% 16 +% from as u64 *% 2, n)
     }
     @inline
     pub fn narrow_room(self, from: usize, n: usize) -> mut [u8]
@@ -169,21 +112,6 @@ impl Gc<Text> {
         ensures result.len == n
     {
         self.room<u16>(16 +% from *% 2, n)
-    }
-}
-
-pub struct Link<T> { pub bits: u64 }
-
-impl<T> Copy for Link<T> {}
-
-impl<T> Link<T> {
-    @inline
-    pub fn none() -> Link<T> { Link { bits: 0 } }
-    @inline
-    pub fn is_none(self) -> bool { self.bits == 0 }
-    @inline
-    pub fn get(self) -> Gc<T>? {
-        if self.bits == 0 { None } else { Some(Gc { bits: self.bits }) }
     }
 }
 

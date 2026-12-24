@@ -1,29 +1,162 @@
 @trusted
 
 use std.intrinsics.{
-    int_to_ptr, mut_slice_from_raw, simd_load, simd_store, slice_from_raw, slice_ptr
+    addr_of, atomic_add, atomic_and, atomic_cas, atomic_load, atomic_or, atomic_store, atomic_sub,
+    atomic_xchg, int_to_ptr, mut_slice_from_raw, prefetch, ptr_cast, simd_load, simd_store, size_of,
+    slice_from_raw, slice_ptr, watch_table, addr_of_mut
 }
+use layout.Cell
+use std.memory.{alone, inside, ready}
 use value.Value
 
 @inline
-pub fn load<T: Copy>(at: u64) -> T { int_to_ptr<T>(at as usize).load() }
-
-@inline
-pub fn store<T: Copy>(at: u64, value: T) { int_to_ptr<T>(at as usize).store(value) }
-
-@inline
-pub fn load_lanes<T: Copy, const N: usize>(at: u64) -> Simd<T, N> {
-    simd_load(int_to_ptr<T>(at as usize))
+fn reach<T>(from: ptr<T>, i: usize, n: usize) -> ptr<T>
+    ensures ready(result, n) && inside(result, n)
+{
+    from.add(i)
 }
 
 @inline
+fn nth<T>(at: u64, i: u64, n: usize) -> ptr<T>
+    ensures ready(result, n) && inside(result, n)
+{
+    reach(int_to_ptr<T>(at as usize), i as usize, n)
+}
+
+@inline
+fn spot<T>(at: u64, n: usize) -> ptr<T>
+    ensures ready(result, n) && inside(result, n)
+{
+    nth<T>(at, 0, n)
+}
+
+@inline
+fn beside<T>(base: u64, offset: u64) -> ptr<T>
+    ensures ready(result, 1) && inside(result, 1)
+{
+    if watch_table().address() != 0 { return spot<T>(base +% offset, 1) }
+    ptr_cast<u8, T>(nth<u8>(base, offset, size_of<T>()))
+}
+
+@inline
+pub fn load<T: Copy>(at: u64) -> T { spot<T>(at, 1).load() }
+
+@inline
+pub fn store<T: Copy>(at: u64, value: T) { spot<T>(at, 1).store(value) }
+
+@inline
+pub fn put_new<T>(at: u64, move value: T) { spot<T>(at, 1).store(move value) }
+
+@inline
+pub fn load_nth<T: Copy>(at: u64, i: u64) -> T { nth<T>(at, i, 1).load() }
+
+@inline
+pub fn store_nth<T: Copy>(at: u64, i: u64, value: T) { nth<T>(at, i, 1).store(value) }
+
+@inline
+pub fn nth_place<T>(at: u64, i: u64) -> u64 { nth<T>(at, i, 0).address() as u64 }
+
+@inline
+pub fn load_beside<T: Copy>(base: u64, offset: u64) -> T { beside<T>(base, offset).load() }
+
+@inline
+pub fn store_beside<T: Copy>(base: u64, offset: u64, value: T) {
+    beside<T>(base, offset).store(value)
+}
+
+@inline
+pub fn load_lanes<T: Copy, const N: usize>(at: u64) -> Simd<T, N> { simd_load(spot<T>(at, N)) }
+
+@inline
+pub fn look<T: Copy, const N: usize>(items: [T], i: usize) -> Simd<T, N> {
+    simd_load(reach(slice_ptr(items), i, N))
+}
+
+@inline
+pub fn peek<T: Copy>(items: [T], i: usize) -> T { reach(slice_ptr(items), i, 1).load() }
+
+@inline
 pub fn store_lanes<T: Copy, const N: usize>(at: u64, x: Simd<T, N>) {
-    simd_store(int_to_ptr<T>(at as usize), x)
+    simd_store(spot<T>(at, N), x)
+}
+
+@inline
+pub fn seen_at<T>(at: u64) -> view T { spot<T>(at, 1).peek() }
+
+@inline
+pub fn held_nth<T>(at: u64, i: u64) -> mut T { nth<T>(at, i, 1).place() }
+
+@inline
+pub fn held_at<T>(at: u64) -> mut T { held_nth<T>(at, 0) }
+
+@inline
+pub fn items_at<T>(at: u64, n: usize) -> [T]
+    ensures result.len == n
+{
+    items_nth<T>(at, 0, n)
+}
+
+@inline
+pub fn items_nth<T>(at: u64, i: u64, n: usize) -> [T]
+    ensures result.len == n
+{
+    slice_from_raw(nth<T>(at, i, n), n)
+}
+
+@inline
+pub fn room_at<T>(at: u64, n: usize) -> mut [T]
+    ensures result.len == n
+{
+    mut_slice_from_raw(spot<T>(at, n), n)
 }
 
 @inline
 pub fn move_bytes(to: u64, from: u64, bytes: usize) {
-    int_to_ptr<u8>(to as usize).move_from(int_to_ptr<u8>(from as usize), bytes)
+    spot<u8>(to, bytes).move_from(spot<u8>(from, bytes), bytes)
+}
+
+@inline
+pub fn fetch_soon(at: u64) { prefetch(int_to_ptr<u8>(at as usize)) }
+
+@inline
+pub fn atom_load<T: Int + Copy>(at: u64) -> T { atomic_load(spot<T>(at, 1)) }
+
+@inline
+pub fn atom_store<T: Int + Copy>(at: u64, x: T) { atomic_store(spot<T>(at, 1), x) }
+
+@inline
+pub fn atom_store_nth<T: Int + Copy>(at: u64, i: u64, x: T) { atomic_store(nth<T>(at, i, 1), x) }
+
+@inline
+pub fn atom_add<T: Int + Copy>(at: u64, x: T) -> T { atomic_add(spot<T>(at, 1), x) }
+
+@inline
+pub fn atom_sub<T: Int + Copy>(at: u64, x: T) -> T { atomic_sub(spot<T>(at, 1), x) }
+
+@inline
+pub fn atom_and<T: Int + Copy>(at: u64, x: T) -> T { atomic_and(spot<T>(at, 1), x) }
+
+@inline
+pub fn atom_or<T: Int + Copy>(at: u64, x: T) -> T { atomic_or(spot<T>(at, 1), x) }
+
+@inline
+pub fn atom_swap<T: Int + Copy>(at: u64, x: T) -> T { atomic_xchg(spot<T>(at, 1), x) }
+
+@inline
+pub fn atom_replace<T: Int + Copy>(at: u64, was: T, x: T) -> (T, bool) {
+    atomic_cas(spot<T>(at, 1), was, x)
+}
+
+@inline
+pub fn place_of<T>(it: T) -> u64 { addr_of(it).address() as u64 }
+
+@inline
+pub fn place_of_mut<T>(mut it: T) -> u64 { addr_of_mut(mut it).address() as u64 }
+
+@inline
+pub fn here() -> usize {
+    var x = 0u8
+    addr_of(x).address()
 }
 
 @inline
@@ -36,7 +169,12 @@ pub fn room<T>(mut items: [T]) -> u64 { slice_ptr(items).address() as u64 }
 pub fn words_of(values: [Value]) -> [u64]
     ensures result.len == values.len
 {
-    slice_from_raw(int_to_ptr<u64>(place(values) as usize), values.len)
+    slice_from_raw(slice_ptr(values).cast<u64>(), values.len)
+}
+
+@inline
+pub fn bytes_of_units(units: [u16]) -> [u8] {
+    slice_from_raw(slice_ptr(units).cast<u8>(), units.len * 2)
 }
 
 pub struct Spot { pub at: u64 }
@@ -46,6 +184,78 @@ impl Spot {
     pub fn items<T>(self, n: usize) -> mut [T]
         ensures result.len == n
     {
-        mut_slice_from_raw(int_to_ptr<T>(self.at as usize), n)
+        room_at<T>(self.at, n)
+    }
+}
+
+@lends(it)
+pub struct Gc<T> { pub bits: u64 }
+
+impl<T> Copy for Gc<T> {}
+
+impl<T> Eq for Gc<T> {
+    @inline
+    fn eq(self, other: Gc<T>) -> bool { self.bits == other.bits }
+}
+
+impl<T> Gc<T> {
+    @inline
+    pub fn at(bits: u64) -> Gc<T> { Gc { bits } }
+    @inline
+    pub fn it(self) -> view T { seen_at<T>(self.bits) }
+    @inline
+    pub fn now(self) -> mut T { held_at<T>(self.bits) }
+    @inline
+    pub fn write(self, value: T)
+        where T: Copy
+    {
+        spot<T>(self.bits, 1).store(value)
+    }
+    @inline
+    pub fn value(self) -> Value { Value { bits: self.bits } }
+    @inline
+    pub fn link(self) -> Link<T> { Link { bits: self.bits } }
+    @inline
+    pub fn cell(self) -> Gc<Cell> { Gc { bits: self.bits } }
+    @inline
+    pub fn to<U>(self) -> Gc<U> { Gc { bits: self.bits } }
+    @inline
+    pub fn items<U>(self, skip: usize, n: usize) -> [U]
+        ensures result.len == n
+    {
+        items_at<U>(self.bits +% skip as u64, n)
+    }
+    @inline
+    pub fn items_at<U>(self, bits: u64, skip: usize, n: usize) -> [U] from self
+        ensures result.len == n
+    {
+        items_at<U>(bits +% skip as u64, n)
+    }
+    @inline
+    pub fn room<U>(self, skip: usize, n: usize) -> mut [U]
+        ensures result.len == n
+    {
+        room_at<U>(self.bits +% skip as u64, n)
+    }
+    @inline
+    pub fn room_at<U>(self, bits: u64, n: usize) -> mut [U]
+        ensures result.len == n
+    {
+        room_at<U>(bits, n)
+    }
+}
+
+pub struct Link<T> { pub bits: u64 }
+
+impl<T> Copy for Link<T> {}
+
+impl<T> Link<T> {
+    @inline
+    pub fn none() -> Link<T> { Link { bits: 0 } }
+    @inline
+    pub fn is_none(self) -> bool { self.bits == 0 }
+    @inline
+    pub fn get(self) -> Gc<T>? {
+        if self.bits == 0 { None } else { Some(Gc { bits: self.bits }) }
     }
 }

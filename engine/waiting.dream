@@ -1,17 +1,13 @@
-@trusted
-
 use halt.Halt
-use platform.clock_nanos
-use std.intrinsics.{
-    atomic_add, atomic_and, atomic_cas, atomic_load, atomic_or, atomic_store, atomic_sub,
-    atomic_xchg, int_to_ptr
+use platform.{ALL_WAITING, clock_nanos, sleep_on, sleep_on_for, wake_up}
+use raw.{
+    atom_add, atom_and, atom_load, atom_or, atom_replace, atom_store, atom_sub, atom_swap, load,
+    store
 }
-use std.sys
 
 const TURN: u64 = 24
 const FIRST: u64 = 32
 const LAST: u64 = 40
-const ALL: usize = 0x7fff_ffff
 const LONGEST: u64 = 3_600_000_000_000
 
 pub const NEVER: u64 = 0xffff_ffff_ffff_ffff
@@ -38,13 +34,12 @@ pub const XOR: u8 = 5
 pub const COMPARE: u8 = 6
 
 fn turn_take(at: u64) {
-    let word = int_to_ptr<u32>(at as usize)
-    if atomic_cas(word, 0, 1).1 { return }
-    while atomic_xchg(word, 2) != 0 { sys.wait_on(at as usize, 2) }
+    if atom_replace<u32>(at, 0, 1).1 { return }
+    while atom_swap<u32>(at, 2) != 0 { sleep_on(at, 2) }
 }
 
 fn turn_end(at: u64) {
-    if atomic_xchg(int_to_ptr<u32>(at as usize), 0) == 2 { sys.wake(at as usize, 1) }
+    if atom_swap<u32>(at, 0) == 2 { wake_up(at, 1) }
 }
 
 @noinline
@@ -54,17 +49,17 @@ pub fn block_lock(block: u64) { turn_take(block +% TURN) }
 pub fn block_unlock(block: u64) { turn_end(block +% TURN) }
 
 @inline
-fn word(at: u64) -> u64 { int_to_ptr<u64>(at as usize).load() }
+fn word(at: u64) -> u64 { load<u64>(at) }
 
 @inline
-fn put_word(at: u64, x: u64) { int_to_ptr<u64>(at as usize).store(x) }
+fn put_word(at: u64, x: u64) { store<u64>(at, x) }
 
 @inline
-pub fn waiter_at(w: u64) -> Waiter { int_to_ptr<Waiter>(w as usize).load() }
+pub fn waiter_at(w: u64) -> Waiter { load<Waiter>(w) }
 
 pub fn waiter_add(w: u64, x: Waiter) {
     let last = word(x.block +% LAST)
-    int_to_ptr<Waiter>(w as usize).store(Waiter { before: last, after: 0, ..x })
+    store(w, Waiter { before: last, after: 0, ..x })
     put_word(if last != 0 { last +% 8 } else { x.block +% FIRST }, w)
     put_word(x.block +% LAST, w)
 }
@@ -83,7 +78,7 @@ pub fn waiters_wake(block: u64, at: u64, most: f64) -> i64 {
         let x = waiter_at(w)
         if x.at == at {
             waiter_drop(w)
-            atomic_store(int_to_ptr<u32>((w +% 48) as usize), 1)
+            atom_store<u32>(w +% 48, 1)
             bell_ring(x.bell)
             woken +%= 1
         }
@@ -94,23 +89,23 @@ pub fn waiters_wake(block: u64, at: u64, most: f64) -> i64 {
 }
 
 pub fn bell_ring(bell: u64) {
-    let _ = atomic_add(int_to_ptr<u32>(bell as usize), 1)
-    sys.wake(bell as usize, ALL)
+    let _ = atom_add<u32>(bell, 1)
+    wake_up(bell, ALL_WAITING)
 }
 
-pub fn bell_seen(bell: u64) -> u32 { atomic_load(int_to_ptr<u32>(bell as usize)) }
+pub fn bell_seen(bell: u64) -> u32 { atom_load<u32>(bell) }
 
 pub fn count_change(at: u64, by: i32) {
-    let _ = atomic_add(int_to_ptr<u32>(at as usize), by as u32)
+    let _ = atom_add<u32>(at, by as u32)
 }
 
 pub fn count_seen(at: u64) -> u32 {
-    if at == 0 { 0 } else { atomic_load(int_to_ptr<u32>(at as usize)) }
+    if at == 0 { 0 } else { atom_load<u32>(at) }
 }
 
 pub fn bell_wait(bell: u64, seen: u32, due: u64) {
     let left = due -| clock_nanos()
-    if left > 0 { sys.wait_on_for(bell as usize, seen, min(left, LONGEST)) }
+    if left > 0 { sleep_on_for(bell, seen, min(left, LONGEST)) }
 }
 
 pub fn wait_here(w: u64, x: Waiter, halt: Halt) -> bool {
@@ -128,23 +123,23 @@ pub fn wait_here(w: u64, x: Waiter, halt: Halt) -> bool {
 }
 
 fn changed<T: Int + Copy>(how: u8, at: u64, v: u64, expected: u64) -> T {
-    let (p, x) = (int_to_ptr<T>(at as usize), T.wrap_from(v))
+    let x = T.wrap_from(v)
     match how {
-        ADD => atomic_add(p, x)
-        AND => atomic_and(p, x)
-        EXCHANGE => atomic_xchg(p, x)
-        OR => atomic_or(p, x)
-        SUB => atomic_sub(p, x)
+        ADD => atom_add(at, x)
+        AND => atom_and(at, x)
+        EXCHANGE => atom_swap(at, x)
+        OR => atom_or(at, x)
+        SUB => atom_sub(at, x)
         XOR => {
-            var now = atomic_load(p)
+            var now = atom_load<T>(at)
             loop {
-                let (seen, done) = atomic_cas(p, now, now ^ x)
+                let (seen, done) = atom_replace(at, now, now ^ x)
                 if done { break }
                 now = seen
             }
             now
         }
-        _ => atomic_cas(p, T.wrap_from(expected), x).0
+        _ => atom_replace(at, T.wrap_from(expected), x).0
     }
 }
 
@@ -159,18 +154,18 @@ pub fn atomic_change(how: u8, at: u64, shift: u32, v: u64, expected: u64) -> u64
 
 pub fn atomic_read(at: u64, shift: u32) -> u64 {
     match shift {
-        0 => atomic_load(int_to_ptr<u8>(at as usize)) as u64
-        1 => atomic_load(int_to_ptr<u16>(at as usize)) as u64
-        2 => atomic_load(int_to_ptr<u32>(at as usize)) as u64
-        _ => atomic_load(int_to_ptr<u64>(at as usize))
+        0 => atom_load<u8>(at) as u64
+        1 => atom_load<u16>(at) as u64
+        2 => atom_load<u32>(at) as u64
+        _ => atom_load<u64>(at)
     }
 }
 
 pub fn atomic_write(at: u64, shift: u32, v: u64) {
     match shift {
-        0 => atomic_store(int_to_ptr<u8>(at as usize), v as u8)
-        1 => atomic_store(int_to_ptr<u16>(at as usize), v as u16)
-        2 => atomic_store(int_to_ptr<u32>(at as usize), v as u32)
-        _ => atomic_store(int_to_ptr<u64>(at as usize), v)
+        0 => atom_store<u8>(at, v as u8)
+        1 => atom_store<u16>(at, v as u16)
+        2 => atom_store<u32>(at, v as u32)
+        _ => atom_store<u64>(at, v)
     }
 }

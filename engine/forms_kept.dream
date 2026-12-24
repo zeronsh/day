@@ -1,10 +1,8 @@
-@trusted
-
 use chars.Chars
 use layout.Gc
 use platform.{pages_map, pages_unmap}
 use std.alloc.Fixed
-use std.intrinsics.{int_to_ptr}
+use raw.{held_at, put_new}
 use unicode_norm.{Form, Forms}
 
 const ROOM: usize = 0x40000
@@ -20,12 +18,12 @@ impl KeptForms {
         if self.at == 0 {
             let at = pages_map(ROOM * 2)
             if at == 0 { return false }
-            int_to_ptr<Forms>(at).store(Forms {})
+            put_new(at as u64, Forms {})
             self.at = at
         }
         let half = self.at + if compatible { ROOM } else { USED }
         if forms_at(self.at).now().is_ready(compatible) { return true }
-        provide Alloc = Fixed { buffer: mut int_to_ptr<[u8; ROOM - USED]>(half).place() }
+        provide Alloc = Fixed { buffer: mut held_at<[u8; ROOM - USED]>(half as u64) }
         forms_at(self.at).now().prepare(compatible)
         true
     }

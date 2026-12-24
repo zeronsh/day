@@ -1,13 +1,12 @@
-@trusted
-
 use platform.on_arm
 use std.cpu.unlikely
 use bytecode.Ins
 use layout.{Gc, Object}
-use std.intrinsics.{
-    atomic_store, int_to_ptr, ptr_cast, simd_load, simd_store, size_of, slice_from_raw, slice_ptr,
-    watch_table
+use raw.{
+    atom_store_nth, items_at, load, load_beside, load_lanes, load_nth, nth_place, place, store,
+    store_beside, store_lanes, store_nth
 }
+use std.intrinsics.size_of
 use value.Value
 
 pub struct Regs { pub at: u64 }
@@ -15,15 +14,15 @@ pub struct Regs { pub at: u64 }
 impl Regs {
     @inline
     pub fn get(self, n: u16) -> Value {
-        int_to_ptr<Value>(self.at as usize).add(n as usize).load()
+        load_nth<Value>(self.at, n as u64)
     }
     @inline
     pub fn set(self, n: u16, v: Value) {
-        int_to_ptr<Value>(self.at as usize).add(n as usize).store(v)
+        store_nth<Value>(self.at, n as u64, v)
     }
     @inline
     pub fn above(self, n: u64) -> Regs {
-        Regs { at: int_to_ptr<Value>(self.at as usize).add(n as usize).address() as u64 }
+        Regs { at: nth_place<Value>(self.at, n) }
     }
     @inline
     pub fn below(self, n: u64) -> Regs { Regs { at: self.at -% n *% 8 } }
@@ -33,22 +32,22 @@ impl Regs {
     pub fn set_link(self, n: u64, v: Value) { self.below(n).set(0, v) }
     @inline
     pub fn pick(self, n: u64) -> Value {
-        int_to_ptr<Value>(self.at as usize).add(n as usize).load()
+        load_nth<Value>(self.at, n)
     }
     @inline
     pub fn put(self, n: u64, v: Value) {
-        int_to_ptr<Value>(self.at as usize).add(n as usize).store(v)
+        store_nth<Value>(self.at, n, v)
     }
     @inline
     pub fn values(self, n: u64) -> [Value]
         ensures result.len == n as usize
     {
-        slice_from_raw(int_to_ptr<Value>(self.at as usize), n as usize)
+        items_at<Value>(self.at, n as usize)
     }
     @inline
     fn copy_four(self, to: Regs, j: u64) {
-        let words: Simd<u64, 4> = simd_load(int_to_ptr<u64>(self.above(j).at as usize))
-        simd_store(int_to_ptr<u64>(to.above(j).at as usize), words)
+        let words = load_lanes<u64, 4>(self.above(j).at)
+        store_lanes(to.above(j).at, words)
     }
     @inline
     pub fn copy_words(self, to: Regs) {
@@ -74,31 +73,31 @@ impl Regs {
         if unlikely(n > 8) { self.copy_far(to, n) }
     }
     @inline
-    pub fn of(values: [Value]) -> Regs { Regs { at: slice_ptr(values).address() as u64 } }
+    pub fn of(values: [Value]) -> Regs { Regs { at: place(values) } }
 }
 
 pub struct Pc { pub at: u64 }
 
 impl Pc {
     @inline
-    pub fn ins(self) -> Ins { int_to_ptr<Ins>(self.at as usize).load() }
+    pub fn ins(self) -> Ins { load<Ins>(self.at) }
     @inline
     pub fn site(self) -> Ins { self.back(1).ins() }
     @inline
-    pub fn result(self) -> u16 { int_to_ptr<u16>((self.at -% 6) as usize).load() }
+    pub fn result(self) -> u16 { load<u16>(self.at -% 6) }
     @inline
     pub fn first(self, i: Ins) -> u16 { if on_arm() { i.a() } else { self.result() } }
     @inline
     pub fn second(self, i: Ins) -> u16 {
-        if on_arm() { i.b() } else { int_to_ptr<u16>((self.at -% 4) as usize).load() }
+        if on_arm() { i.b() } else { load<u16>(self.at -% 4) }
     }
     @inline
     pub fn third(self, i: Ins) -> u16 {
-        if on_arm() { i.c() } else { int_to_ptr<u16>((self.at -% 2) as usize).load() }
+        if on_arm() { i.c() } else { load<u16>(self.at -% 2) }
     }
     @inline
     pub fn extra(self, i: Ins) -> u8 {
-        if on_arm() { i.x() } else { int_to_ptr<u8>((self.at -% 7) as usize).load() }
+        if on_arm() { i.x() } else { load<u8>(self.at -% 7) }
     }
     @inline
     pub fn far_second(self, i: Ins) -> i64 {
@@ -118,7 +117,7 @@ impl Pc {
     pub fn jump(self, by: i64) -> Pc { Pc { at: self.at +% (by *% 8) as u64 } }
     @inline
     pub fn put(self, n: u64, word: u64) {
-        int_to_ptr<u64>(self.on(n).at as usize).store(word)
+        store<u64>(self.on(n).at, word)
     }
 }
 
@@ -126,37 +125,29 @@ pub struct Slot { pub at: u64 }
 
 impl Slot {
     @inline
-    pub fn get(self) -> Value { int_to_ptr<Value>(self.at as usize).load() }
+    pub fn get(self) -> Value { load<Value>(self.at) }
     @inline
-    pub fn set(self, v: Value) { int_to_ptr<Value>(self.at as usize).store(v) }
+    pub fn set(self, v: Value) { store<Value>(self.at, v) }
 }
 
 @inline
-fn beside(base: u64, offset: u64) -> ptr<Value> {
-    if watch_table().address() != 0 { return int_to_ptr<Value>((base +% offset) as usize) }
-    ptr_cast<u8, Value>(int_to_ptr<u8>(base as usize).add(offset as usize))
-}
+pub fn value_at(base: u64, offset: u64) -> Value { load_beside<Value>(base, offset) }
 
 @inline
-pub fn value_at(base: u64, offset: u64) -> Value { beside(base, offset).load() }
+pub fn value_put(base: u64, offset: u64, v: Value) { store_beside<Value>(base, offset, v) }
 
 @inline
-pub fn value_put(base: u64, offset: u64, v: Value) { beside(base, offset).store(v) }
+pub fn header(cell: u64) -> u64 { load<u64>(cell) }
 
 @inline
-pub fn header(cell: u64) -> u64 { int_to_ptr<u64>(cell as usize).load() }
-
-@inline
-pub fn kind_and_flags(o: Gc<Object>) -> u32 { int_to_ptr<u32>((o.bits +% 4) as usize).load() }
+pub fn kind_and_flags(o: Gc<Object>) -> u32 { load<u32>(o.bits +% 4) }
 
 @inline
 pub fn table_of<T>(entries: [T]) -> Table<T> {
-    Table { at: slice_ptr(entries).address() as u64 }
+    Table { at: place(entries) }
 }
 
 pub struct Grid<T, const N: usize> { pub at: u64 }
-
-impl<T, const N: usize> Copy for Grid<T, N> {}
 
 impl<T, const N: usize> Grid<T, N> {
     @inline
@@ -171,10 +162,10 @@ pub struct Table<T> { pub at: u64 }
 
 impl<T: Copy> Table<T> {
     @inline
-    pub fn entry(self, n: u64) -> T { int_to_ptr<T>(self.at as usize).add(n as usize).load() }
+    pub fn entry(self, n: u64) -> T { load_nth<T>(self.at, n) }
     pub fn word(self, n: u64) -> u64 { Regs { at: self.at }.pick(n).bits }
     pub fn put_word(self, n: u64, word: u64) {
-        atomic_store(int_to_ptr<u64>(self.at as usize).add(n as usize), word)
+        atom_store_nth<u64>(self.at, n, word)
     }
 }
 

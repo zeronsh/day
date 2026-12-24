@@ -1,7 +1,10 @@
-@trusted
-
+pub use raw.{
+    load as load_at, load_lanes as lanes_at, look, peek, room_at, store as put_at,
+    store_lanes as drop_at
+}
 use std.cpu.{likely, unlikely}
-use std.intrinsics.{int_to_ptr, mut_slice_from_raw, simd_load, simd_store, size_of, slice_ptr}
+use raw.{load_lanes, place}
+use std.intrinsics.size_of
 
 const PAGE: usize = 4096
 
@@ -9,46 +12,15 @@ const PAGE: usize = 4096
 pub fn ahead<T: Copy, const N: usize>(text: [T], at: usize) -> Simd<T, N>?
     requires at <= text.len
 {
-    let from = slice_ptr(text).address() +% at *% size_of<T>()
+    let from = place(text) as usize +% at *% size_of<T>()
     if unlikely(text.len - at < N) && from & (PAGE - 1) > PAGE - N *% size_of<T>() { return None }
-    Some(simd_load(int_to_ptr<T>(from)))
+    Some(load_lanes(from as u64))
 }
 
 @inline
 pub fn is_near<T: Copy>(text: [T], at: usize, n: usize) -> bool
     requires at <= text.len
 {
-    let from = slice_ptr(text).address() +% at *% size_of<T>()
+    let from = place(text) as usize +% at *% size_of<T>()
     likely(text.len - at >= n) || from & (PAGE - 1) <= PAGE - n *% size_of<T>()
-}
-
-@inline
-pub fn look<T: Copy, const N: usize>(text: [T], at: usize) -> Simd<T, N> {
-    simd_load(slice_ptr(text).add(at))
-}
-
-@inline
-pub fn peek<T: Copy>(text: [T], at: usize) -> T { slice_ptr(text).add(at).load() }
-
-@inline
-pub fn drop_at<T: Copy, const N: usize>(at: u64, lanes: Simd<T, N>) {
-    simd_store(int_to_ptr<T>(at as usize), lanes)
-}
-
-@inline
-pub fn put_at<T: Copy>(at: u64, x: T) { int_to_ptr<T>(at as usize).store(x) }
-
-@inline
-pub fn lanes_at<T: Copy, const N: usize>(at: u64) -> Simd<T, N> {
-    simd_load(int_to_ptr<T>(at as usize))
-}
-
-@inline
-pub fn load_at<T: Copy>(at: u64) -> T { int_to_ptr<T>(at as usize).load() }
-
-@inline
-pub fn room_at<T: Copy>(at: u64, n: usize) -> mut [T]
-    ensures result.len == n
-{
-    mut_slice_from_raw(int_to_ptr<T>(at as usize), n)
 }

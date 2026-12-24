@@ -1,19 +1,14 @@
-@trusted
-
 use platform.{memory_clear, pages_map, pages_unmap}
-use std.intrinsics.{addr_of, int_to_ptr, prefetch, simd_load, size_of, slice_from_raw}
-use std.memory.{aligned, inside, ready}
+pub use raw.{fetch_soon, place_of}
+use raw.{held_nth, items_at, items_nth, load, load_lanes, load_nth, place, store, store_nth}
+use std.intrinsics.size_of
 
 const FIRST_BYTES: usize = 0x4000
 
 pub struct Row<T> {
     pub at: usize
     pub len: usize
-    invariant aligned<T>(at)
-    invariant ready(int_to_ptr<T>(at), len) && inside(int_to_ptr<T>(at), len)
 }
-
-impl<T> Copy for Row<T> {}
 
 pub fn row_new<T: Copy>(len: usize) -> Row<T>? {
     let at = pages_map(len * size_of<T>())
@@ -34,19 +29,19 @@ impl<T: Copy> Row<T> {
     pub fn get(self, i: usize) -> T
         requires i < self.len
     {
-        int_to_ptr<T>(self.at).add(i).load()
+        load_nth<T>(self.at as u64, i as u64)
     }
     @inline
     pub fn put(self, i: usize, value: T)
         requires i < self.len
     {
-        int_to_ptr<T>(self.at).add(i).store(value)
+        store_nth<T>(self.at as u64, i as u64, value)
     }
     @inline
     pub fn it(self, i: usize) -> mut T
         requires i < self.len
     {
-        int_to_ptr<T>(self.at).add(i).place()
+        held_nth<T>(self.at as u64, i as u64)
     }
     @inline
     pub fn pick(self, i: usize) -> mut T {
@@ -65,7 +60,7 @@ impl<T: Copy> Row<T> {
     }
     pub fn items(self, from: usize, count: usize) -> [T] {
         if from > self.len || count > self.len - from { panic("the heap is damaged") }
-        slice_from_raw(int_to_ptr<T>(self.at).add(from), count)
+        items_nth<T>(self.at as u64, from as u64, count)
     }
     pub fn clear(self, count: usize) {
         if count > self.len { panic("the heap is damaged") }
@@ -162,7 +157,7 @@ impl<T: Copy> List<T> {
         self.len -= gone
     }
     @inline
-    pub fn items(self) -> [T] { slice_from_raw(int_to_ptr<T>(self.row.at), self.len) }
+    pub fn items(self) -> [T] { items_at<T>(self.row.at as u64, self.len) }
     @cold
     @noinline
     fn grow(mut self) -> bool
@@ -191,39 +186,33 @@ impl<T: Copy> List<T> {
 
 @inline
 pub fn any_inside(at: u64, base: u64, limit: u64) -> bool {
-    let words: Simd<u64, 8> = simd_load(int_to_ptr<u64>(at as usize))
+    let words: Simd<u64, 8> = load_lanes(at)
     let bases: Simd<u64, 8> = Simd.splat(base)
     let limits: Simd<u64, 8> = Simd.splat(limit)
     (words - bases).lanes_lt(limits).any()
 }
 
 @inline
-pub fn fetch_soon(at: u64) { prefetch(int_to_ptr<u8>(at as usize)) }
-
-@inline
-pub fn place_of<T>(it: T) -> u64 { addr_of(it).address() as u64 }
-
-@inline
 pub fn bytes_of<T>() -> u64 { size_of<T>() as u64 }
 
 @inline
-pub fn byte_at(at: u64) -> u8 { int_to_ptr<u8>(at as usize).load() }
+pub fn byte_at(at: u64) -> u8 { load<u8>(at) }
 
 @inline
-pub fn word_at(at: u64) -> u64 { int_to_ptr<u64>(at as usize).load() }
+pub fn word_at(at: u64) -> u64 { load<u64>(at) }
 
 @inline
-pub fn put_half(at: u64, half: u32) { int_to_ptr<u32>(at as usize).store(half) }
+pub fn put_half(at: u64, half: u32) { store<u32>(at, half) }
 
 @inline
-pub fn half_at(at: u64) -> u32 { int_to_ptr<u32>(at as usize).load() }
+pub fn half_at(at: u64) -> u32 { load<u32>(at) }
 
 @inline
-pub fn put_word(at: u64, word: u64) { int_to_ptr<u64>(at as usize).store(word) }
+pub fn put_word(at: u64, word: u64) { store<u64>(at, word) }
 
 test "a list keeps what is pushed"(xs: [u32]) {
     var room = [0u32; 4]
-    var list: List<u32> = List.over(addr_of(room[0]).address(), 4)
+    var list: List<u32> = List.over(place(room) as usize, 4)
     for _ in 0..200 { for x in xs { expect list.push(x) } }
     expect list.len == xs.len * 200
     for i in 0..list.len { expect list.get(i) == xs[i % xs.len] }

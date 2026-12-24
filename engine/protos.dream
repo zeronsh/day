@@ -1,7 +1,5 @@
-@trusted
-
 use layout.{Link, Object}
-use std.intrinsics.{addr_of, int_to_ptr, slice_from_raw}
+use raw.{items_at, place_of, place_of_mut, store_nth}
 
 @ordered
 pub struct Protos {
@@ -130,12 +128,12 @@ pub const ASYNC_DISPOSABLE_STACK: u8 = 58
 
 impl Protos {
     pub fn all(self) -> [Link<Object>] from self {
-        slice_from_raw(int_to_ptr<Link<Object>>(addr_of(self.object).address()), PROTOS)
+        items_at<Link<Object>>(place_of(self), PROTOS)
     }
     pub fn at(self, i: u8) -> Link<Object> { self.all().at(i as usize) else { Link.none() } }
     pub fn put(mut self, i: usize, o: Link<Object>)
         requires i < PROTOS
     {
-        int_to_ptr<Link<Object>>(addr_of(self.object).address()).add(i).store(o)
+        store_nth(place_of_mut(mut self), i as u64, o)
     }
 }

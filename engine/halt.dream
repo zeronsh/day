@@ -1,15 +1,13 @@
-@trusted
-
-use std.intrinsics.{atomic_load, int_to_ptr, slice_ptr}
+use raw.{atom_load, place}
 
 pub struct Halt { at: u64 }
 
 pub const NEVER: Halt = Halt { at: 0 }
 
 impl Halt {
-    pub fn on(flag: [u32]) -> Halt from flag { Halt { at: slice_ptr(flag).address() as u64 } }
+    pub fn on(flag: [u32]) -> Halt from flag { Halt { at: place(flag) } }
     @inline
     pub fn wanted(self) -> bool {
-        self.at != 0 && atomic_load(int_to_ptr<u32>(self.at as usize)) != 0
+        self.at != 0 && atom_load<u32>(self.at) != 0
     }
 }
