@@ -3,10 +3,11 @@ use gc.alloc
 use key.Key
 use known.{FIRST_SYMBOL, WORDS}
 use layout.{
-    CALLABLE, CONSTRUCTOR, EXOTIC, Gc, Link, NATIVE_FUNCTION, Native, NativeClosure, NativeFunction, Object,
-    Symbol, Text, Thrown
+    CALLABLE, CONSTRUCTOR, EXOTIC, Gc, Link, NATIVE_FUNCTION, Native, NativeClosure, NativeFunction,
+    Object, Symbol, Text, Thrown
 }
 use object.Desc
+use quick
 use shape.{CONFIGURABLE, ENUMERABLE, HIDDEN}
 use string.{concat, text_of_bytes}
 use throw.type_error
@@ -24,6 +25,7 @@ pub enum What {
     Tag(str)
     Same(str)
     Made(Make)
+    Kept(Make)
     Frozen(Make)
 }
 
@@ -37,17 +39,23 @@ pub struct Member {
 pub fn method(name: str, length: u8, run: Native, quick: u8 = 0) -> Member {
     Member { name, length, quick, what: Method(run) }
 }
+
 pub fn fixed(name: str, length: u8, run: Native) -> Member {
     Member { name, length, what: Fixed(run) }
 }
+
 pub fn getter(name: str, run: Native) -> Member { Member { name, what: Getter(run) } }
 pub fn pair(name: str, get: Native, set: Native) -> Member { Member { name, what: Pair(get, set) } }
 pub fn real(name: str, f: f64) -> Member { Member { name, what: Real(f) } }
 pub fn tag(text: str) -> Member { Member { name: "@@toStringTag", what: Tag(text) } }
 pub fn same(name: str, other: str) -> Member { Member { name, what: Same(other) } }
 pub fn made(name: str, make: Make) -> Member { Member { name, what: Made(make) } }
+pub fn kept(name: str, make: Make) -> Member { Member { name, what: Kept(make) } }
 pub fn frozen(name: str, make: Make) -> Member { Member { name, what: Frozen(make) } }
-pub fn species() -> Member { getter("@@species", this_itself) }
+
+pub fn species() -> Member {
+    Member { name: "@@species", quick: quick.SPECIES, what: Getter(this_itself) }
+}
 
 pub fn this_itself(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
@@ -80,7 +88,13 @@ fn no_construct(mut vm: Vm, target: Value, args: [Value]) -> Value
 @inline
 pub fn arg(args: [Value], i: usize) -> Value { args.at(i) else { UNDEFINED } }
 
-pub fn native_new(mut vm: Vm, name: Gc<Text>, length: u16, run: Native, quick: u8 = 0) -> Gc<NativeFunction>
+pub fn native_new(
+    mut vm: Vm,
+    name: Gc<Text>,
+    length: u16,
+    run: Native,
+    quick: u8 = 0
+) -> Gc<NativeFunction>
     fails Thrown
 {
     let above = vm.protos.function
@@ -202,7 +216,7 @@ pub fn members(mut vm: Vm, o: Gc<Object>, list: [Member])
                 let f = function_of(mut vm, key, m.length, run, m.quick)?
                 vm.put(o, key, f, CONFIGURABLE)?
             }
-            Getter(get) => accessor_of(mut vm, o, key, get, None)?
+            Getter(get) => accessor_of(mut vm, o, key, get, None, m.quick)?
             Pair(get, set) => accessor_of(mut vm, o, key, get, Some(set))?
             Real(f) => vm.put(o, key, Value.number(f), 0)?
             Tag(text) => {
@@ -217,6 +231,10 @@ pub fn members(mut vm: Vm, o: Gc<Object>, list: [Member])
             Made(make) => {
                 let v = make(mut vm)?
                 vm.put(o, key, v, HIDDEN)?
+            }
+            Kept(make) => {
+                let v = make(mut vm)?
+                vm.put(o, key, v, CONFIGURABLE)?
             }
             Frozen(make) => {
                 let v = make(mut vm)?
@@ -233,20 +251,25 @@ fn function_of(mut vm: Vm, key: Key, length: u8, run: Native, quick: u8) -> Valu
     native_new(mut vm, name, length as u16, run, quick)?.value()
 }
 
-fn accessor_of(mut vm: Vm, o: Gc<Object>, key: Key, get: Native, set: Native?)
+fn accessor_of(mut vm: Vm, o: Gc<Object>, key: Key, get: Native, set: Native?, quick: u8 = 0)
     fails Thrown
 {
     let named = shown_name(mut vm, key, "get ")?
-    let getter = native_new(mut vm, named, 0, get)?.value()
+    let getter = native_new(mut vm, named, 0, get, quick)?.value()
     var setter = UNDEFINED
     if set is Some(run) {
         let named = shown_name(mut vm, key, "set ")?
         setter = native_new(mut vm, named, 1, run)?.value()
     }
-    vm.define_own(o, key, Desc {
-        mask: ENUMERABLE | CONFIGURABLE
-        attrs: CONFIGURABLE
-        getter
-        setter
-    }, false)?
+    vm.define_own(
+        o,
+        key,
+        Desc {
+            mask: ENUMERABLE | CONFIGURABLE
+            attrs: CONFIGURABLE
+            getter
+            setter
+        },
+        false
+    )?
 }

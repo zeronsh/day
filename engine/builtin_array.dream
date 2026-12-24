@@ -1,11 +1,82 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new, cursor_next}
+use layout.{Cursor, Gc, Object, TYPED_ARRAY, Thrown}
+use native.{Member, method, missing, same, species, tag}
+use quick
+use std.cpu.likely
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
+use walk
 
-pub const ARRAY: [Member; 0] = []
-pub const ARRAY_CTOR: [Member; 0] = []
-pub const ARRAY_ITERATOR: [Member; 0] = []
+pub const ARRAY: [Member; 4] = [
+    method("keys", 0, array_keys),
+    method("entries", 0, array_entries),
+    method("values", 0, array_values),
+    same("@@iterator", "values")
+]
+
+pub const ARRAY_CTOR: [Member; 1] = [species()]
+
+pub const ARRAY_ITERATOR: [Member; 2] = [
+    method("next", 0, cursor_next, quick.ARRAY_NEXT),
+    tag("Array Iterator")
+]
+
+fn cursor_over(mut vm: Vm, this: Value, sub: u8) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(this)?
+    let proto = vm.protos.array_iterator
+    cursor_new(mut vm, proto, sub, o.value())?.value()
+}
+
+fn array_keys(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cursor_over(mut vm, this, ARRAY_KEYS)?
+}
+
+fn array_values(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cursor_over(mut vm, this, ARRAY_VALUES)?
+}
+
+fn array_entries(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cursor_over(mut vm, this, ARRAY_ENTRIES)?
+}
+
+pub fn array_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    if it.a == UNDEFINED { return DONE }
+    let o: Gc<Object> = Gc.at(it.a.bits)
+    let i = it.index
+    if likely(it.sub == ARRAY_VALUES && o.is_dense() && i < o.count()) {
+        let v = o.element(i as u32).get()
+        if likely(v != EMPTY) {
+            it.now().index = i + 1
+            return v
+        }
+    }
+    array_step_slow(mut vm, it, o, i)?
+}
+
+@noinline
+fn array_step_slow(mut vm: Vm, it: Gc<Cursor>, o: Gc<Object>, i: i64) -> Value
+    fails Thrown
+{
+    if i >= vm.length_of(o)? {
+        it.now().a = UNDEFINED
+        return DONE
+    }
+    it.now().index = i + 1
+    if it.sub == ARRAY_KEYS { return Value.long(i) }
+    let v = vm.element_read(o, i)?
+    if it.sub == ARRAY_VALUES { return v }
+    vm.array_of([Value.long(i), v])?.value()
+}
 
 pub fn array_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown

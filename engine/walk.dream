@@ -1,0 +1,231 @@
+use elements.is_index_special
+use layout.{
+    ARRAY, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS,
+    Sparse, Thrown
+}
+use property.{get_index, get_known, set_index}
+use shape.PLAIN
+use space.Row
+use std.cpu.{likely, unlikely}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub const SAFE_LENGTH: i64 = 9007199254740991
+pub const INDEXES: i64 = 0xffff_ffff
+
+const LIVE: u8 = 1
+
+impl Gc<Object> {
+    @inline
+    pub fn is_dense(self) -> bool { !self.has(SLOW_ELEMENTS) }
+    @inline
+    pub fn count(self) -> i64
+        ensures result >= 0
+    {
+        self.extent().len as i64
+    }
+    @inline
+    pub fn values(self) -> [Value] from self {
+        self.items_at<Value>(self.it().bf as u64, 0, self.extent().len as usize)
+    }
+    @inline
+    pub fn values_room(self) -> mut [Value] {
+        self.room_at<Value>(self.it().bf as u64, self.extent().len as usize)
+    }
+}
+
+impl Vm {
+    @inline
+    pub fn bare_above(self, o: Gc<Object>) -> bool {
+        likely(!self.shapes.indexed_protos) || self.bare_above_slow(o)
+    }
+    @noinline
+    fn bare_above_slow(self, o: Gc<Object>) -> bool {
+        var at = self.proto_of(o)
+        while at.get() is Some(p) {
+            if !p.is_dense() || p.extent().len != 0 { return false }
+            at = self.proto_of(p)
+        }
+        true
+    }
+    @inline
+    pub fn is_plain(self, o: Gc<Object>) -> bool {
+        o.kind() == ARRAY && o.is_dense() && self.bare_above(o)
+    }
+    @inline
+    pub fn is_growable(self, o: Gc<Object>) -> bool {
+        o.kind() == ARRAY && !o.has(SLOW_ELEMENTS | NON_EXTENSIBLE | IS_PROTO) && self.bare_above(o)
+    }
+    @inline
+    pub fn length_of(mut self, o: Gc<Object>) -> i64
+        fails Thrown
+        ensures result >= 0
+    {
+        if likely(o.kind() == ARRAY) { return o.count() }
+        self.length_asked(o)?
+    }
+    @noinline
+    fn length_asked(mut self, o: Gc<Object>) -> i64
+        fails Thrown
+        ensures result >= 0
+    {
+        let v = get_known(mut self, o.value(), self.names.length)?
+        self.to_length(v)?
+    }
+    @inline
+    pub fn receiver(mut self, this: Value) -> (Gc<Object>, i64)
+        fails Thrown
+        ensures result.1 >= 0
+    {
+        let o = self.to_object(this)?
+        (o, self.length_of(o)?)
+    }
+    @inline
+    fn absent(self, o: Gc<Object>, i: i64) -> bool {
+        o.is_dense() && !self.shapes.indexed_protos && i < INDEXES
+    }
+    @inline
+    fn present(self, o: Gc<Object>, i: i64) -> Value {
+        if likely(o.is_dense()) && i < o.count() { o.element(i as u32).get() } else { EMPTY }
+    }
+    @inline
+    pub fn element_read(mut self, o: Gc<Object>, i: i64) -> Value
+        fails Thrown
+    {
+        let v = self.present(o, i)
+        if likely(v != EMPTY) { return v }
+        if self.absent(o, i) { return UNDEFINED }
+        get_index(mut self, o.value(), i)?
+    }
+    @inline
+    pub fn element_seen(mut self, o: Gc<Object>, i: i64) -> Value
+        fails Thrown
+    {
+        let v = self.present(o, i)
+        if likely(v != EMPTY) || self.absent(o, i) { return v }
+        self.element_asked(o, i)?
+    }
+    @noinline
+    fn element_asked(mut self, o: Gc<Object>, i: i64) -> Value
+        fails Thrown
+    {
+        let key = self.key_of_long(i)?
+        if !self.has_prop(o, key)? { return EMPTY }
+        self.get(o.value(), key)?
+    }
+    @inline
+    pub fn element_write_at(mut self, o: Gc<Object>, i: i64, v: Value)
+        fails Thrown
+    {
+        set_index(mut self, o.value(), i, v)?
+    }
+    pub fn element_drop(mut self, o: Gc<Object>, i: i64)
+        fails Thrown
+    {
+        let key = self.key_of_long(i)?
+        if !self.delete_prop(o, key)? {
+            fail type_error(mut self, "Cannot delete property '%' of #<Object>", Value.long(i))
+        }
+    }
+    pub fn length_put(mut self, o: Gc<Object>, n: i64)
+        fails Thrown
+    {
+        self.set(o.value(), self.names.length, Value.long(n), true)?
+    }
+    @inline
+    pub fn relative(mut self, v: Value, len: i64, fallback: i64) -> i64
+        fails Thrown
+        requires 0 <= len && 0 <= fallback && fallback <= len
+        ensures 0 <= result && result <= len
+    {
+        if v == UNDEFINED { return fallback }
+        let f = self.to_integer(v)?
+        if f < 0.0 { return max(len -| from_number(-f), 0) }
+        min(from_number(f), len)
+    }
+}
+
+const FAR: f64 = 9007199254740992.0
+
+@inline
+pub fn from_number(f: f64) -> i64
+    ensures 0 <= result && result <= 9007199254740992
+{
+    max(0, min(min(f, FAR) as i64, 9007199254740992))
+}
+
+pub struct Holes {
+    table: u64 = 0
+    keys: Row<u32> = Row.over(0, 0)
+    at: usize = 0
+    used: u32 = 0
+    probes: u32 = 0
+}
+
+impl Holes {
+    fn renew(mut self, mut vm: Vm, s: Gc<Sparse>) -> bool
+        fails Thrown
+    {
+        if self.table == s.bits && self.used == s.used { return true }
+        if self.probes < s.n {
+            self.probes += 1
+            return false
+        }
+        self = Holes { table: s.bits, used: s.used, keys: vm.sparse_sorted(s)? }
+        true
+    }
+    @noinline
+    pub fn skip(mut self, mut vm: Vm, o: Gc<Object>, hole: i64, end: i64) -> i64
+        fails Thrown
+        requires 0 <= hole && hole < end
+        ensures hole <= result && result < end
+    {
+        let limit = min(end, INDEXES)
+        let from = hole + 1
+        if from >= limit || is_index_special(o.kind()) || !vm.bare_above(o) { return hole }
+        if !o.is_sparse() {
+            let n = min(limit, o.count())
+            for i in from..n { if o.element(i as u32).get() != EMPTY { return i - 1 } }
+            return limit - 1
+        }
+        if !self.renew(mut vm, o.sparse())? { return hole }
+        while self.at < self.keys.len && (self.keys.read(self.at) as i64) < from { self.at += 1 }
+        if self.at >= self.keys.len { return limit - 1 }
+        max(hole, min(self.keys.read(self.at) as i64, limit) - 1)
+    }
+    @noinline
+    pub fn skip_down(mut self, mut vm: Vm, o: Gc<Object>, hole: i64) -> i64
+        fails Thrown
+        requires 0 <= hole
+        ensures 0 <= result && result <= hole
+    {
+        let from = hole - 1
+        if from < 0 || hole > INDEXES || is_index_special(o.kind()) || !vm.bare_above(o) {
+            return hole
+        }
+        if !o.is_sparse() {
+            for i in (0..min(hole, o.count())).rev() {
+                if o.element(i as u32).get() != EMPTY { return i + 1 }
+            }
+            return 0
+        }
+        if !self.renew(mut vm, o.sparse())? { return hole }
+        while self.at < self.keys.len && self.keys.read(self.keys.len - 1 - self.at) as i64 > from {
+            self.at += 1
+        }
+        if self.at >= self.keys.len { return 0 }
+        min(hole, self.keys.read(self.keys.len - 1 - self.at) as i64 + 1)
+    }
+}
+
+impl Vm {
+    pub fn is_movable(self, o: Gc<Object>) -> bool {
+        if (o.kind() != ARRAY && o.kind() != OBJECT) || !o.is_sparse() || o.has(NON_EXTENSIBLE) {
+            return false
+        }
+        if self.shape_of(o).has(SHAPE_FIXED_LENGTH) || !self.bare_above(o) { return false }
+        for e in o.sparse().entries() { if e.state == LIVE && e.attrs != PLAIN { return false } }
+        true
+    }
+}

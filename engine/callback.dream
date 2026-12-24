@@ -1,0 +1,132 @@
+use calls.{ENTRY_SLOTS, call, frame_open, frame_run, native_low, stack_low, too_deep}
+use frame.{Pc, Regs}
+use layout.{
+    CLASS_CTOR, FUNCTION, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, Thrown
+}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+const SCRIPT: u8 = 0
+const NATIVE: u8 = 1
+const OTHER: u8 = 2
+
+pub struct Callback {
+    how: u8
+    argc: u64
+    wanted: u64
+    frame: Regs
+    start: Pc
+    f: Value
+    this: Value
+    outer: u64
+    callee: Link<NativeFunction>
+}
+
+pub fn require_callable(mut vm: Vm, f: Value) -> Gc<Object>
+    fails Thrown
+{
+    if f.object() is Some(o) && f.is_callable() { return o }
+    fail type_error(mut vm, "% is not a function", f)
+}
+
+pub fn callback_open(mut vm: Vm, f: Value, this: Value, argc: u64) -> Callback
+    fails Thrown
+{
+    let o = require_callable(mut vm, f)?
+    let outer = vm.top
+    var cb = Callback {
+        how: OTHER,
+        argc,
+        wanted: argc,
+        frame: Regs { at: outer },
+        start: Pc { at: 0 },
+        f,
+        this,
+        outer,
+        callee: vm.callee
+    }
+    if o.kind() == FUNCTION && !o.has(CLASS_CTOR) {
+        let code = o.to<Function>().code
+        cb.how = SCRIPT
+        cb.wanted = max(argc, code.nparams as u64)
+        cb.start = code.start
+        cb.frame = frame_open(mut vm, o.to(), EMPTY, [])?
+    } else if o.kind() == NATIVE_FUNCTION {
+        cb.how = NATIVE
+    }
+    let top = cb.frame.above(1 + cb.wanted)
+    if stack_low(vm, top) || native_low(vm) { fail too_deep(mut vm) }
+    for j in 1..=cb.wanted { cb.frame.put(j, UNDEFINED) }
+    vm.top = top.at
+    cb
+}
+
+impl Callback {
+    @inline
+    pub fn close(self, mut vm: Vm) { vm.top = self.outer }
+    @inline
+    fn run(self, mut vm: Vm) -> Value
+        fails Thrown
+    {
+        let r = self.frame
+        r.put(0, self.this)
+        for j in self.argc + 1..=self.wanted { r.put(j, UNDEFINED) }
+        let done = if self.how == SCRIPT {
+            vm.argc = self.argc
+            try frame_run(mut vm, r, self.start)
+        } else {
+            try self.run_other(mut vm)
+        }
+        match done {
+            Ok(v) => v
+            Err(e) => {
+                vm.top = self.outer
+                fail e
+            }
+        }
+    }
+    @noinline
+    fn run_other(self, mut vm: Vm) -> Value
+        fails Thrown
+    {
+        let args = self.frame.above(1).values(self.argc)
+        if self.how != NATIVE { return call(mut vm, self.f, self.this, args)? }
+        let native: Gc<NativeFunction> = Gc.at(self.f.bits)
+        vm.callee = native.link()
+        let run = native.call
+        let out = try run(mut vm, self.this, args)
+        vm.callee = self.callee
+        vm.top = self.frame.above(1 + self.wanted).at
+        out?
+    }
+    @inline
+    pub fn one(self, mut vm: Vm, a: Value) -> Value
+        fails Thrown
+    {
+        self.frame.put(1, a)
+        self.run(mut vm)?
+    }
+    @inline
+    pub fn pair(self, mut vm: Vm, a: Value, b: Value) -> Value
+        fails Thrown
+    {
+        self.frame.put(2, b)
+        self.one(mut vm, a)?
+    }
+    @inline
+    pub fn element(self, mut vm: Vm, v: Value, i: i64, o: Gc<Object>) -> Value
+        fails Thrown
+    {
+        self.frame.put(3, o.value())
+        self.pair(mut vm, v, Value.long(i))?
+    }
+    @inline
+    pub fn fold(self, mut vm: Vm, so_far: Value, v: Value, i: i64, o: Gc<Object>) -> Value
+        fails Thrown
+    {
+        self.frame.put(4, o.value())
+        self.frame.put(3, Value.long(i))
+        self.pair(mut vm, so_far, v)?
+    }
+}

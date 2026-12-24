@@ -1,0 +1,140 @@
+use calls.call
+use gc.alloc
+use builtin_array.array_step
+use elements.nothing
+use layout.{
+    Cursor, Gc, ITERATOR, Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, Outcome, Shape,
+    Thrown
+}
+use quick
+use shape.PLAIN
+use step.{go, jump, op, slow_set, sync}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub const ARRAY_KEYS: u8 = 0
+pub const ARRAY_VALUES: u8 = 1
+pub const ARRAY_ENTRIES: u8 = 2
+pub const MAP_KEYS: u8 = 3
+pub const MAP_VALUES: u8 = 4
+pub const MAP_ENTRIES: u8 = 5
+pub const SET_VALUES: u8 = 6
+pub const SET_ENTRIES: u8 = 7
+pub const STRING_POINTS: u8 = 8
+pub const REGEXP_MATCHES: u8 = 9
+pub const WRAPPED: u8 = 10
+pub const HELPED: u8 = 11
+pub const SUBS: usize = 32
+
+pub const DONE: Value = EMPTY
+
+pub type Step = static fn(mut Vm, Gc<Cursor>) -> Value fails Thrown
+
+pub struct Family {
+    pub next: u8
+    pub step: Step
+}
+
+fn no_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    DONE
+}
+
+comptime fn families() -> [Family; SUBS] {
+    var t = [Family { next: quick.NONE, step: no_step }; SUBS]
+    for sub in [ARRAY_KEYS, ARRAY_VALUES, ARRAY_ENTRIES] {
+        t[sub as usize] = Family { next: quick.ARRAY_NEXT, step: array_step }
+    }
+    t
+}
+
+pub const FAMILIES: [Family; SUBS] = families()
+
+pub fn cursor_new(mut vm: Vm, proto: Link<Object>, sub: u8, a: Value) -> Gc<Cursor>
+    fails Thrown
+{
+    let it = vm.object_of_kind(ITERATOR, 56, proto)?.to<Cursor>()
+    it.now().sub = sub
+    it.now().a = a
+    it.now().b = UNDEFINED
+    it.now().c = UNDEFINED
+    it
+}
+
+pub fn outcome(mut vm: Vm, value: Value, done: bool) -> Value
+    fails Thrown
+{
+    let s = if vm.shapes.outcome.get() is Some(s) { s } else { outcome_shape(mut vm)? }
+    let o = alloc(mut vm, 32, OBJECT)?.to<Outcome>()
+    vm.adopt_header(o.to(), s)
+    o.now().object.bf = nothing()
+    o.now().value = value
+    o.now().done = Value.bool(done)
+    o.value()
+}
+
+@cold
+@noinline
+fn outcome_shape(mut vm: Vm) -> Gc<Shape>
+    fails Thrown
+{
+    let proto = vm.protos.object
+    let (value, done) = (vm.names.value, vm.names.done)
+    let o = vm.object_new(proto, 2)?
+    vm.put(o, value, UNDEFINED, PLAIN)?
+    vm.put(o, done, UNDEFINED, PLAIN)?
+    let s = vm.shape_of(o)
+    vm.shapes.outcome = s.link()
+    s
+}
+
+@inline
+fn family_of(iter: Value, next: Value) -> Family? {
+    let Some(it) = iter.of_kind<Cursor>(ITERATOR) else { return None }
+    let Some(f) = next.of_kind<NativeFunction>(NATIVE_FUNCTION) else { return None }
+    let family = FAMILIES[it.sub as usize % SUBS]
+    if f.quick == family.next as u16 && family.next != quick.NONE { Some(family) } else { None }
+}
+
+@inline
+pub fn iterator_step(mut vm: Vm, iter: Value, next: Value) -> Value
+    fails Thrown
+{
+    if family_of(iter, next) is Some(family) {
+        let step = family.step
+        return step(mut vm, Gc.at(iter.bits))?
+    }
+    let r = call(mut vm, next, iter, [])?
+    outcome_open(mut vm, r)?
+}
+
+pub fn outcome_open(mut vm: Vm, r: Value) -> Value
+    fails Thrown
+{
+    let Some(o) = r.object() else {
+        fail type_error(mut vm, "Iterator result % is not an object", r)
+    }
+    if vm.shapes.outcome.get() is Some(s) && o.cell.shape == vm.shape_id(s) {
+        let it: Gc<Outcome> = o.to()
+        return if it.done.truthy() { DONE } else { it.value }
+    }
+    if vm.get(r, vm.names.done)?.truthy() { return DONE }
+    vm.get(r, vm.names.value)?
+}
+
+pub fn cursor_next(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if vm.callee.get() is Some(f) && family_of(this, f.value()) is Some(family) {
+        let step = family.step
+        let v = step(mut vm, Gc.at(this.bits))?
+        return if v == DONE {
+            outcome(mut vm, UNDEFINED, true)?
+        } else {
+            outcome(mut vm, v, false)?
+        }
+    }
+    fail type_error(mut vm, "next method called on incompatible receiver %", this)
+}
