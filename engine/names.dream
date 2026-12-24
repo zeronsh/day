@@ -104,7 +104,7 @@ fn finish(a: u64, b: u64) -> u32 {
 @inline
 fn hash_short(key: Simd<u8, 16>) -> u32 {
     let halves = key.view_as<u64, 2>()
-    finish(halves.lane(0), halves.lane(1))
+    ((halves.lane(0) ^ halves.lane(1).rotate_left(29)) *% S0 >> 32) as u32
 }
 
 pub fn hash_bytes(bytes: [u8]) -> u32 {
@@ -137,19 +137,27 @@ struct Entry {
 }
 
 const FEWEST_SLOTS: usize = 256
+const FIRST_SHIFT: u32 = 24
 
 pub struct Names {
     pub source: [u8]
     kept: Vec<u8>
     entries: Vec<Entry>
     slots: Vec<u64>
+    shift: u32
 }
 
 impl Names {
     pub fn new(source: [u8]) -> Names
         needs Alloc
     {
-        var names = Names { source, kept: [], entries: [], slots: [0; FEWEST_SLOTS] }
+        var names = Names {
+            source,
+            kept: [],
+            entries: [],
+            slots: [0; FEWEST_SLOTS],
+            shift: FIRST_SHIFT
+        }
         names.place_words()
         names
     }
@@ -215,7 +223,7 @@ impl Names {
         let key = wide & cover
         let hash = hash_short(key)
         let mask = self.slots.len - 1
-        var at = hash as usize & mask
+        var at = (hash >> self.shift) as usize & mask
         loop {
             let slot = self.slots[at]
             if slot == 0 { return self.add(text, hash) }
@@ -234,13 +242,13 @@ impl Names {
         let own = self.entries[(name.at - FIRST_OWN) as usize].text
         let from = own.from as usize
         if own.len != text.len { return false }
-        if from + SHORT > self.source.len { return self.text(own) == self.text(text) }
+        if from + SHORT > self.source.len { return self.same(own, text) }
         key.lanes_eq(Simd.load(self.source[from..from + SHORT]) & cover).all()
     }
     @inline
     fn find(self, bytes: [u8], hash: u32) -> Name? {
         let mask = self.slots.len - 1
-        var at = hash as usize & mask
+        var at = (hash >> self.shift) as usize & mask
         loop {
             let slot = self.slots[at]
             if slot == 0 { return None }
@@ -251,6 +259,8 @@ impl Names {
             at = (at + 1) & mask
         }
     }
+    @noinline
+    fn same(self, a: Text, b: Text) -> bool { self.text(a) == self.text(b) }
     @noinline
     fn add(mut self, text: Text, hash: u32) -> Name
         needs Alloc
@@ -269,7 +279,7 @@ impl Names {
     }
     fn place(mut self, name: Name, hash: u32) {
         let mask = self.slots.len - 1
-        var at = hash as usize & mask
+        var at = (hash >> self.shift) as usize & mask
         while self.slots[at] != 0 { at = (at + 1) & mask }
         self.slots[at] = hash as u64 << 32 | name.at as u64
     }
@@ -278,6 +288,7 @@ impl Names {
         needs Alloc
     {
         self.slots = [0; self.slots.len * 4]
+        self.shift = self.shift -| 2
         self.place_words()
         for i in 0..self.entries.len {
             self.place(Name { at: i as u32 + FIRST_OWN }, self.entries[i].hash)

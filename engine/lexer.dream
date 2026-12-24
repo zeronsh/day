@@ -395,7 +395,14 @@ impl Parser {
         self.tok.nl = false
         self.tok.escaped = false
         if i < text.len && text[i] == b' ' { i += 1 }
-        if i < text.len && has(text[i], GAP) { i = self.skip_gap(text, i)? }
+        if i < text.len && has(text[i], GAP) {
+            if text[i] == b'\n' {
+                self.tok.nl = true
+                i = skip_spaces(text, i + 1)
+                while i < text.len && text[i] == b'\t' { i += 1 }
+            }
+            if i < text.len && has(text[i], GAP) { i = self.skip_gap(text, i)? }
+        }
         self.tok.pos = i as u32
         if i >= text.len { return self.lex_end() }
         let c = text[i]
@@ -440,7 +447,7 @@ impl Parser {
         let n = text.len
         var i = from
         let line_start = self.tok.kind == Invalid
-        var nl = false
+        var nl = self.tok.nl
         while i < n
             invariant from <= i && i <= n
         {

@@ -11,6 +11,25 @@ const IN: u32 = 8
 @inline
 fn precedence(t: Tok) -> u32 { PRECEDENCES[t as usize] as u32 }
 
+const CLOSERS: u32 = 1 << Tok.End as u32 |
+    1 << Tok.RBrace as u32 |
+    1 << Tok.RParen as u32 |
+    1 << Tok.RBracket as u32 |
+    1 << Tok.Semi as u32 |
+    1 << Tok.Comma as u32 |
+    1 << Tok.Colon as u32
+
+const FOLLOWERS: u32 = 1 << Tok.Dot as u32 |
+    1 << Tok.LBracket as u32 |
+    1 << Tok.LParen as u32 |
+    1 << Tok.QuestDot as u32 |
+    1 << Tok.Template as u32 |
+    1 << Tok.Inc as u32 |
+    1 << Tok.Dec as u32
+
+@inline
+fn among(k: Tok, set: u32) -> bool { (k as u8) < 32 && set >> k as u32 & 1 != 0 }
+
 comptime fn precedences() -> [u8; 256] {
     var t = [0u8; 256]
     t[Tok.Nullish as usize] = 1
@@ -126,6 +145,27 @@ impl Parser {
         }
     }
 
+    @inline
+    fn is_atom(self) -> bool {
+        self.tok.kind == Ident || self.tok.kind == Num && !self.tok.octal
+    }
+
+    @inline
+    fn atom(mut self) -> Id
+        needs Alloc
+        fails Bad
+    {
+        let pos = self.tok.pos
+        if self.tok.kind == Ident {
+            let name = self.tok.name
+            self.lex_next()?
+            return self.ident(pos, name)
+        }
+        let x = self.number_node(pos, self.tok.num)
+        self.lex_next()?
+        x
+    }
+
     pub fn assign(mut self, no_in: bool) -> Id
         needs Alloc
         fails Bad
@@ -133,12 +173,26 @@ impl Parser {
         self.check_depth()?
         let pos = self.tok.pos
         let k = self.tok.kind
+        var early = Id {}
+        if self.is_atom() {
+            early = self.atom()?
+            if among(self.tok.kind, CLOSERS) { return early }
+        }
         if k == Yield && self.now.is_gen && !self.tok.escaped { return self.yield_expr(no_in)? }
         let saved = self.cover
         self.cover = NO_POS
-        var left = Id {}
-        if k == LParen || k.is_ident() && !(k == Await && self.now.is_async) {
-            left = self.primary(true, no_in)?
+        var left = early
+        if left.is_some() && (k == Num || self.tok.kind != Arrow || self.tok.nl) {
+            if among(self.tok.kind, FOLLOWERS) {
+                left = self.subscripts(left, pos, false)?
+                left = self.postfix(left, pos)?
+            }
+        } else if k == LParen || k.is_ident() && !(k == Await && self.now.is_async) {
+            left = if early.is_some() {
+                self.arrow_of_name(pos, early, false, no_in)?
+            } else {
+                self.primary(true, no_in)?
+            }
             if self.what(left) is Function { func } && self.tree.func(func).kind == Arrow {
                 self.cover = saved
                 return left
@@ -396,6 +450,12 @@ impl Parser {
         fails Bad
     {
         let pos = self.tok.pos
+        if self.is_atom() {
+            let x = self.atom()?
+            if !among(self.tok.kind, FOLLOWERS) { return x }
+            let y = self.subscripts(x, pos, false)?
+            return self.postfix(y, pos)?
+        }
         let op: UnaryOp = match self.tok.kind {
             Sub => Neg
             Add => Plus
