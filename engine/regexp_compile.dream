@@ -209,6 +209,7 @@ struct Builder {
     guarded: bool
     straight: bool = true
     fresh: (u32, u32) = (0, 0)
+    saved: u32 = NONE
     opens: Vec<bool> = []
     bounds: Bounds
     broken: bool = false
@@ -567,7 +568,7 @@ impl Builder {
     @noinline
     fn place(mut self, label: u32) {
         self.labels[label as usize] = self.code.len as u32
-        self.fresh = (0, 0)
+        self.stale()
     }
     @cold
     fn register(mut self, count: u32) -> u32 {
@@ -798,7 +799,8 @@ impl Builder {
     fn capture(mut self, r: u32)
         needs Alloc
     {
-        if self.straight || r >= self.fresh.0 && r < self.fresh.1 {
+        if self.is_fresh(r) {
+            self.saved = NONE
             return self.op(Op.Straight, register(r), 0)
         }
         self.op(Op.Capture, register(r), 0)
@@ -806,9 +808,16 @@ impl Builder {
     }
     @cold
     @noinline
+    fn stale(mut self) {
+        if self.saved != NONE { self.code[self.saved as usize] += 1 }
+        self.saved = NONE
+        self.fresh = (0, 0)
+    }
+    @cold
+    @noinline
     fn divide(mut self) {
         self.straight = false
-        self.fresh = (0, 0)
+        self.stale()
     }
     @cold
     fn reads_open_groups(mut self, n: u32, mut closed: Vec<bool>) {
@@ -1134,7 +1143,10 @@ impl Builder {
         let (from, end) = (node.group as u32 * 2, node.groups_end as u32 * 2)
         self.op(Op.Save, register(from), if clears { UNSET as u32 } else { 0 })
         self.op(Op.PutBack, register(from), end - from)
-        if clears { self.fresh = (from, end) }
+        if clears {
+            self.fresh = (from, end)
+            self.saved = self.code.len as u32 - 2
+        }
     }
     @cold
     fn new_memo(mut self) -> u32 {

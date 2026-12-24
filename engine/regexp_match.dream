@@ -119,7 +119,8 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.Straight, op_straight),
         (Op.Restore, op_restore),
         (Op.PutBack, op_put_back),
-        (Op.Save, op_save),
+        (Op.Save, op_save<0>),
+        (Op.SaveSet, op_save<1>),
         (Op.Open, op_open),
         (Op.Leave, op_leave),
         (Op.Split, op_split),
@@ -567,6 +568,16 @@ fn retreat<const W: usize>(h: Here, low: usize, follow: Words, points: bool) -> 
     var p = h.p
     let unit = letter! { W, h }
     var fitting = holds! { follow, unit }
+    for _ in 0..CLOSE
+        invariant p <= h.p
+    {
+        if fitting && !(W == 2 && points && p > low && splits_pair(h.text, p)) { return Some(p) }
+        if p < low + max(W, 1) || p < max(W, 1) { return None }
+        p -= max(W, 1)
+        let there = Here { text: h.text, p }
+        let unit = letter! { W, there }
+        fitting = holds! { follow, unit }
+    }
     loop
         invariant p <= h.p
         decreases p
@@ -1037,19 +1048,26 @@ fn op_restore() {
 }
 
 @op
-fn op_save() {
+fn op_save<const SET: usize>() {
     let (from, count) = (s.reg(field_a(i)), high_half(pc.word(0)))
     if top.on(count).at > s.limit { to! { full } }
     let clears = i >> 32
     var (at, n) = (top, 0usize)
+    var common = u64.MAX
     loop {
         let (start, end) = (from.word(n), from.word(n + 1))
-        at.put(0, both(start as u32, end as u32))
+        let pair = both(start as u32, end as u32)
+        at.put(0, pair)
+        common &= pair
         from.put(n, start | clears)
         from.put(n + 1, end | clears)
         at = at.on(1)
         n += 2
         if n >= count { break }
+    }
+    if SET == 1 && common == u64.MAX {
+        let pc = pc.on(1)
+        go! {}
     }
     at.put(0, frame(0, pc))
     let (pc, top) = (pc.on(1), at.on(1))
