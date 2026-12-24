@@ -90,7 +90,7 @@ def shorter(code, targets):
         if plain(3) and w & 0xFFE0FFFF == 0xAA0003F0 and window[1] & 0xFFE0FFE0 == 0xAA0003E0 and window[2] == 0xD61F0200:
             target, into, step = w >> 16 & 31, window[1] & 31, len(out) > 3 and out[-1][1] == 0x91002294
             load = -2 if step else -1
-            if into == target and window[1] >> 16 & 31 != target and len(out) > 3 and at not in targets and out[load][1] & 0xFFE00C1F == 0xF8600800 | target:
+            if into == target and window[1] >> 16 & 31 != target and len(out) > 3 and at not in targets and not (step and out[-1][0] in targets) and out[load][1] & 0xFFE00C1F == 0xF8600800 | target:
                 out[load] = out[load][0], out[load][1] & ~31 | 16
                 if step and out[-4][1] == 0xF9400293 and not {a for a, _ in out[-3:]} & targets:
                     out[-4] = out[-4][0], 0xF8408693
@@ -150,6 +150,17 @@ def branch_target(w, at):
     if w & 0x7E000000 == 0x36000000: return at + 4 * signed(w >> 5 & 0x3FFF, 14)
     if w & 0x9F000000 == 0x10000000: return at + signed((w >> 5 & 0x7FFFF) << 2 | w >> 29 & 3, 21)
     return None
+
+
+def constants(words, start, end):
+    at = start // 4
+    pool = end // 4
+    while at < pool:
+        w = words[at]
+        target = branch_target(w, 4 * at) if w & 0x3B000000 == 0x18000000 else None
+        if target is not None and 4 * at < target < end: pool = min(pool, target // 4)
+        at += 1
+    return range(pool, end // 4)
 
 
 def page_masks(p, q):
@@ -300,7 +311,9 @@ def space(data):
 
     relocated = {shifts.get(a, a) for a in relocated}
     begins = set(starts)
+    data_words = {i for start in starts for i in constants(words, start, ends[start])}
     for i, w in enumerate(words):
+        if i in data_words or w & 0x9F000000 == 0x10000000 or w & 0x3B000000 == 0x18000000: continue
         target = branch_target(w, 4 * i)
         if target in begins and 4 * i not in relocated: words[i] = reaching(w, moved(target) - placed(4 * i))
     struct.pack_into(f"<{size // 4}I", data, offset, *words)
@@ -319,6 +332,9 @@ def space(data):
             if index == 0 or kind != UNSIGNED or info >> 25 & 3 != 3: sys.exit(f"unexpected relocation in {names[index].decode()}")
             value, = struct.unpack_from("<Q", data, start + a)
             struct.pack_into("<Q", data, start + a, moved(value))
+        if index == 0:
+            rows = sorted((struct.unpack_from("<iI", data, r) for r in range(relocs, relocs + 8 * n, 8)), key=lambda row: row[0])
+            for i, row in enumerate(rows): struct.pack_into("<iI", data, relocs + 8 * i, *row)
         if index: struct.pack_into("<Q", data, s + 32, where + total)
         else:
             struct.pack_into("<Q", data, s + 40, size + total)
