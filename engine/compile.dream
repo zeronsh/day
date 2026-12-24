@@ -1,6 +1,6 @@
 use scratch.scratch_open
 use ast.FuncKind
-use calls.{call, frame_argc, op_unwind, too_deep}
+use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
 use chars.Chars
 use compile_source.{
     Compiled, Inside, Refused, compile as compile_text, compile_eval, compile_waiting
@@ -419,11 +419,38 @@ const PREFIXES: [str; 4] = [
     "async function* anonymous("
 ]
 
+fn texts_held(mut vm: Vm, args: [Value]) -> Regs
+    fails Thrown
+{
+    if args.iter().all(|v| v.is_string()) { return Regs.of(args) }
+    let (outer, n) = (vm.top, args.len as u64)
+    let at = Regs { at: outer }
+    if stack_low(vm, at.above(n)) { fail too_deep(mut vm) }
+    for i in 0..n { at.put(i, UNDEFINED) }
+    vm.top = at.above(n).at
+    for (i, v) in args.iter().enumerate() {
+        let text = vm.to_text(v) catch {
+            e => {
+                vm.top = outer
+                fail e
+            }
+        }
+        at.put(i as u64, text.value())
+    }
+    at
+}
+
 pub fn compile_function(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -> Gc<Function>
     fails Thrown
 {
     eval_allowed(mut vm)?
-    let (source, params_end) = function_source(mut vm, generator, is_async, args)?
+    let outer = vm.top
+    let made = {
+        let texts = texts_held(mut vm, args)?
+        try function_source(mut vm, generator, is_async, texts.values(args.len as u64))
+    }
+    vm.top = outer
+    let (source, params_end) = made?
     let code = compile_in(mut vm, source, Options { goal: FunctionBody, params_end })?
     let maker = closure_new(mut vm, code)?
     let f = call(mut vm, maker.value(), UNDEFINED, [])?
