@@ -1,6 +1,8 @@
 @trusted
 
-use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_from_raw, slice_ptr}
+use std.intrinsics.{
+    int_to_ptr, mut_slice_from_raw, simd_load, simd_store, slice_from_raw, slice_ptr
+}
 use value.Value
 
 @inline
@@ -8,6 +10,16 @@ pub fn load<T: Copy>(at: u64) -> T { int_to_ptr<T>(at as usize).load() }
 
 @inline
 pub fn store<T: Copy>(at: u64, value: T) { int_to_ptr<T>(at as usize).store(value) }
+
+@inline
+pub fn load_lanes<T: Copy, const N: usize>(at: u64) -> Simd<T, N> {
+    simd_load(int_to_ptr<T>(at as usize))
+}
+
+@inline
+pub fn store_lanes<T: Copy, const N: usize>(at: u64, x: Simd<T, N>) {
+    simd_store(int_to_ptr<T>(at as usize), x)
+}
 
 @inline
 pub fn move_bytes(to: u64, from: u64, bytes: usize) {
