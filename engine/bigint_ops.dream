@@ -51,12 +51,12 @@ fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Gc<Small>? {
 }
 
 @inline
-fn is_even<const A: usize>() -> bool { A == ADD || A == MUL || A == AND || A == OR || A == XOR }
+fn is_even<const A: usize>() -> bool { A == ADD || A == MUL || A == AND || A == OR }
 
 @op
 @noinline
 pub fn op_arith_cells<const A: usize>() {
-    let form = i.op_byte() as usize / 16
+    let (form, code) = (i.op_byte() as usize / 16, i.op_byte() as usize % 16)
     let (u, v) = (r.get(i.b()), if form == RR { r.get(i.c()) } else { k.get(i.c()) })
     let is_swapped = !is_even<A>() && form == KR
     let (a, b) = (if is_swapped { v } else { u }, if is_swapped { u } else { v })
@@ -87,11 +87,11 @@ pub fn op_arith_cells<const A: usize>() {
         low = l
         high = h
         sign = (p.cell.aux ^ q.cell.aux) & (l | h != 0) as u8
-    } else if A == DIV || A == MOD {
+    } else if A == DIV {
         let (x, y) = (p.low, q.low)
         if max(p.n, q.n) > 1 || y == 0 { jump! { op_arith_big } }
-        low = if A == DIV { x / y } else { x % y }
-        sign = if A == DIV { p.cell.aux ^ q.cell.aux } else { p.cell.aux } & (low != 0) as u8
+        low = if code == DIV { x / y } else { x % y }
+        sign = (p.cell.aux ^ (q.cell.aux & (code == DIV) as u8)) & (low != 0) as u8
     } else if A == SHL {
         let (x, y) = (p.low, q.low)
         if p.n > 1 || q.cell.aux != 0 || y >= 64 { jump! { op_arith_big } }
@@ -110,9 +110,13 @@ pub fn op_arith_cells<const A: usize>() {
     } else {
         let most = if A == AND { min(p.n, q.n) } else { max(p.n, q.n) }
         if p.cell.aux | q.cell.aux != 0 || most > 2 { jump! { op_arith_big } }
-        let (x, y, u, v) = (p.low, q.low, p.high, q.high)
-        low = if A == AND { x & y } else if A == OR { x | y } else { x ^ y }
-        high = if A == AND { u & v } else if A == OR { u | v } else { u ^ v }
+        let both = if A == AND || code == OR { u64.MAX } else { 0 }
+        low = p.low & q.low & both
+        high = p.high & q.high & both
+        if A == OR {
+            low |= p.low ^ q.low
+            high |= p.high ^ q.high
+        }
     }
     let Some(z) = small_new(mut vm, low, high, sign) else { jump! { op_arith_big } }
     r.set(i.a(), z.value())
