@@ -15,6 +15,7 @@ use layout.{
 }
 use property.{cache_epoch, undefined_slot}
 use quick
+use raw.peek
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
 use regexp_code.{Found, Program, UNSET, Words}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
@@ -563,8 +564,12 @@ fn pieces(mut vm: Vm, s: Gc<Text>, text: Chars, words: Words, a: Gc<Object>, n: 
         let (low, high) = (at.word(0) as usize, at.word(1) as usize)
         var v = UNDEFINED
         if low != UNSET as usize && high != UNSET as usize {
-            v = if text is Narrow(bytes) && high -% low -% 2 <= 14 {
-                short_piece(mut vm, bytes, low, high -% low)?.value()
+            v = if text is Narrow(bytes) && high -% low -% 1 <= 15 {
+                if high -% low == 1 {
+                    vm.atoms.char(peek(bytes, low)).value()
+                } else {
+                    short_piece(mut vm, bytes, low, high -% low)?.value()
+                }
             } else {
                 piece(mut vm, s, text, low >> wide as u32, high >> wide as u32)?.value()
             }
