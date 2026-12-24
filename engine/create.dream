@@ -20,6 +20,7 @@ use vm.Vm
 pub const EMPTY_SHAPES: usize = 15
 const TEMPLATE_MOST: u32 = 62
 const DIRECT: usize = 14
+const SHORT: u64 = 4
 
 @inline
 fn copy_pair(from: Regs, to: Regs, at: u64) {
@@ -189,34 +190,58 @@ fn object_from(mut vm: Vm, t: Gc<Template>, values: Regs) -> Value
 pub fn op_new_array() {
     let n = pc.third(i) as u64
     let head = vm.array_header
-    if unlikely(head == 0) || unlikely(n > DIRECT as u64 - 1) { jump! { op_new_array_slow } }
-    let units = (if n == 0 { 1 } else { 2 + n / 2 }) as usize
-    let Some(cell) = vm.heap.bump_run(units, units, head) else {
+    if unlikely(head == 0) { jump! { op_new_array_slow } }
+    if unlikely(n > SHORT) { jump! { op_new_array_long } }
+    if n == 0 {
+        let Some(cell) = vm.heap.bump_run(1, 1, head) else { jump! { op_new_array_slow } }
+        let a: Gc<Object> = cell.to()
+        a.now().bf = nothing()
+        give! { a.value() }
+    }
+    let units = (2 + n / 2) as usize
+    let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_new_array_slow } }
+    let (values, to) = (r.above(pc.second(i) as u64), Regs { at: cell.bits +% 24 })
+    if n > 1 { copy_pair(values, to, 0) }
+    let tail = n -% 2
+    copy_pair(values.above(tail), to.above(tail), 0)
+    row_open(cell.to(), n)
+    give! { cell.value() }
+}
+
+@op
+fn op_new_array_long() {
+    let n = pc.third(i) as u64
+    let head = vm.array_header
+    if unlikely(head == 0) || unlikely(n > DIRECT as u64 - 1) || n < 2 {
         jump! { op_new_array_slow }
     }
-    let a: Gc<Object> = cell.to()
-    if n == 0 {
-        a.now().bf = nothing()
-        r.set(i.target(), a.value())
-        go! {}
+    let units = (2 + n / 2) as usize
+    let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_new_array_slow } }
+    let (values, to) = (r.above(pc.second(i) as u64), row_open(cell.to(), n))
+    var at = 0u64
+    while at < n - 2
+        decreases n - at
+    {
+        copy_pair(values, to, at)
+        at += 2
     }
-    let (values, to) = (r.above(pc.second(i) as u64), Regs { at: a.bits +% 24 })
+    copy_pair(values, to, n - 2)
+    give! { cell.value() }
+}
+
+@inline
+fn row_open(a: Gc<Object>, n: u64) -> Regs {
+    let to = Regs { at: a.bits +% 24 }
     a.now().bf = to.at as usize
     to.set_link(1, Value { bits: n | (n | 1) << 32 })
-    to.put(0, values.pick(0))
-    if likely(n > 1) { pairs! { values.above(1), to.above(1), n / 2 } }
-    if n % 2 == 0 { to.put(n, EMPTY) }
-    give! { a.value() }
+    to
 }
 
 @inline
 pub fn fill_array(a: Gc<Object>, from: Regs, n: u64)
     requires n <= 0x1000_0000
 {
-    let to = Regs { at: a.bits + 24 }
-    a.now().bf = to.at as usize
-    to.set_link(1, Value { bits: n | (n | 1) << 32 })
-    fill_slots(from, to, n)
+    fill_slots(from, row_open(a, n), n)
 }
 
 @op
