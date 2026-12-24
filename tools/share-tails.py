@@ -56,6 +56,22 @@ def is_last(w): return is_jump(w) or w & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000) 
 def restores(w): return w & 0xFFC003E0 in (0xA94003E0, 0xA8C003E0, 0xF94003E0, 0x6D4003E0, 0x6CC003E0, 0xFD4003E0) or w & 0xFFE00FE0 == 0xF84007E0 or w & 0xFF8003FF == 0x910003FF
 
 
+def reaches_memory(w): return w & 0x0A000000 == 0x08000000
+
+
+def keeps_flags(w):
+    if reaches_memory(w): return True
+    if w & 0x1F000000 in (0x11000000, 0x0B000000) or w & 0x1FE00000 == 0x1A000000: return not w >> 29 & 1
+    if w & 0x1F800000 == 0x12000000 or w & 0x1F000000 == 0x0A000000: return w >> 29 & 3 != 3
+    return w & 0x1F800000 in (0x12800000, 0x13000000) or w & 0x7F000000 == 0x1B000000 or w & 0x7FE00000 == 0x1A800000
+
+
+def fields(w): return w & 31, w >> 5 & 31, w >> 10 & 31, w >> 16 & 31
+
+
+def may_write(w, register): return register in (fields(w)[:3] + fields(w)[3:] if reaches_memory(w) else (w & 31,))
+
+
 class Item:
     __slots__ = "word", "aim", "ties", "old", "seat"
 
@@ -144,6 +160,35 @@ class Function:
                         if i + 1 < len(kept) and kept[i + 1].old == goal: continue
                 self.items.append(item)
             if not again: return
+
+    def forgets(self, i):
+        for item in self.items[i:i + 24]:
+            w = item.word
+            if item.ties or w & 0x7FE00000 == 0x1A800000 and w >> 13 & 7 != 1: return False
+            if w & 0x7F000000 in (0x2B000000, 0x6B000000, 0x31000000, 0x71000000): return True
+            if not keeps_flags(w): return False
+        return False
+
+    def carry(self):
+        items, used, gone = self.items, self.used(), set()
+        plain = lambda i, j: not any(items[n].ties or n > i and items[n].old in used for n in range(i, j + 1))
+        for i in range(1, len(items) - 2):
+            w, test, sums = items[i].word, items[i + 1].word, items[i + 2].word
+            flag = w & 31
+            if w != 0x12000000 | flag << 5 | flag or not plain(i - 1, i + 2): continue
+            if test == 0x7100041F | flag << 5 and (sums & 0x7FE0FC00 == 0x3A000000 or sums & 0x7FE0E800 == 0x1A802000 and self.forgets(i + 3)): made = 0x1A9F37E0 | flag
+            elif test == 0x6B0003FF | flag << 16 and sums & 0x7FE0FC00 == 0x7A000000: made = 0x1A9F27E0 | flag
+            else: continue
+            if flag in (sums >> 5 & 31, sums >> 16 & 31): continue
+            j = i - 1
+            while j > 0 and items[j].word != made and keeps_flags(items[j].word) and not may_write(items[j].word, flag) and plain(j - 1, j): j -= 1
+            if items[j].word != made or items[j].ties: continue
+            gone |= {i, i + 1}
+            n = i + 3
+            while n < len(items) and (keeps_flags(items[n].word) or items[n].word & 0x3FE0FC00 == 0x3A000000) and flag not in fields(items[n].word): n += 1
+            if sums & 31 == flag or n < len(items) and items[n].word in (0x1A9F37E0 | flag, 0x1A9F27E0 | flag) and items[j].old not in used and not any(flag in fields(items[k].word) for k in range(j + 1, i)): gone.add(j)
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        return len(gone)
 
     def cold(self):
         index = {item.old: i for i, item in enumerate(self.items)}
@@ -258,11 +303,12 @@ def layout(function, at, align):
 def squeeze(words, size, names, ties):
     starts = sorted(a for a in names if a < size)
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd = [], collections.Counter()
+    functions, odd, carried = [], collections.Counter(), 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
             f.sweep()
+            carried += f.carry()
             f.merge()
             functions.append(f)
         except Odd as why:
@@ -347,7 +393,7 @@ def squeeze(words, size, names, ties):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats)}
+    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried}
 
 
 def rewrite_elf(data):
