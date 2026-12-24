@@ -174,7 +174,9 @@ fn check_escape<S: Letter, D: Letter>(text: [S], wanted: [u16], mut dice: Dice)
     var (i, k) = (0usize, 0usize)
     while i < text.len {
         let top = min(k + step, wanted.len + 6)
-        let (read, written) = escape(text[i..], mut out[k..top])
+        let n = if dice.next(3) == 0 { dice.next(text.len - i) + 1 } else { text.len - i }
+        if n < text.len - i && text[i + n - 1].code() / 1024 == 54 { continue }
+        let (read, written) = escape(text[i..], n, mut out[k..top])
         expect read > 0
         i += read
         k += written
@@ -214,7 +216,7 @@ test "strings are written as by the plain writer" {
 
 test "what is escaped comes back"(text: [u16]) {
     var out: Vec<u16> = [0; text.len * 6 + 7]
-    let (read, written) = escape(text, mut out)
+    let (read, written) = escape(text, text.len, mut out)
     expect read == text.len
     out[written] = 34
     let body = (try string_scan<u16>(out, 0)) else { panic("refused") }
@@ -252,11 +254,14 @@ test "white space" {
 }
 
 fn same(a: Number, b: Number) -> bool {
-    match (a, b) {
-        (Whole(x), Whole(y)) => x == y
-        (Real(x), Real(y)) => x.to_bits() == y.to_bits()
-        _ => false
+    let (x, y) = match (a, b) {
+        (Whole(x), Whole(y)) => return x == y
+        (Real(x), Real(y)) => (x, y)
+        (Whole(x), Real(y)) => (x as f64, y)
+        _ => return false
     }
+    let whole = y as i32 as f64 == y && y.to_bits() != (-0.0).to_bits()
+    x.to_bits() == y.to_bits() && whole == (a is Whole(_))
 }
 
 fn check_number(text: str, wanted: Result<(Number, usize), JsonError>)

@@ -1,12 +1,15 @@
 use base64.hex_value
-use number_read.{Unit, parse_f64}
+use number_read.{Unit, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.size_of
 
 const LANES: usize = 32
 const QUOTE: u32 = 34
 const SLASH: u32 = 92
-const ESCAPE_ROOM: usize = 6
+const BLOCK: usize = 64
+const ROOM: usize = 6
+const ZEROS: u64 = 0x3030_3030_3030_3030
+const TENS: [u32; 8] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000]
 const LETTERS: [u8] = b"0123456789abcdef"
 
 @derive(Eq, Debug)
@@ -53,108 +56,111 @@ const MEANINGS: [u8; 128] = meanings()
 fn meaning(c: u32) -> u8 { if c < 128 { MEANINGS[c as usize] } else { 0 } }
 
 @inline
-fn lanes<T: Unit, const N: usize>(c: u8) -> Simd<T, N> { Simd<u8, N>.splat(c).to<T>() }
+fn lanes<T: Letter, const N: usize>(c: u8) -> Simd<T, N> { Simd<u8, N>.splat(c).to<T>() }
 
 @inline
 fn is_space(c: u32) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
 
 @inline
-fn at<T: Unit>(text: [T], i: usize) -> u32
+fn at<T: Letter>(text: [T], i: usize) -> u32
     ensures result != 0 implies i < text.len
 {
     if i < text.len { text[i].code() } else { 0 }
 }
 
+trait Search {
+    fn stops<S: Letter>(v: Simd<S, 32>) -> u32
+}
+
+struct Special {}
+
+impl Search for Special {
+    @inline
+    fn stops<S: Letter>(v: Simd<S, 32>) -> u32 { special(v).mask() }
+}
+
+struct Solid {}
+
+impl Search for Solid {
+    @inline
+    fn stops<S: Letter>(v: Simd<S, 32>) -> u32 {
+        let spaces = v.lanes_eq(lanes(32)) | v.lanes_eq(lanes(13))
+        ~(spaces | (v - lanes(9)).lanes_lt(lanes(2))).mask()
+    }
+}
+
+@noinline
+fn last_stops<X: Search, T: Letter>(text: [T], i: usize) -> u32
+    requires i <= text.len && text.len - i <= LANES
+{
+    if text.len < LANES { return X.stops<T>(Simd.load_part(text[i..], lanes(0))) }
+    let start = text.len - LANES
+    let found = X.stops<T>(Simd.load(text[start..])) as u64 | 0x1_0000_0000
+    (found >> (i - start) as u32 % 64) as u32
+}
+
 @inline
-fn seek<T: Unit>(
-    text: [T],
-    from: usize,
-    test: fn(Simd<T, 32>) -> Simd<T, 32>,
-    one: fn(u32) -> bool
-) -> usize
+fn seek<X: Search, T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var i = from
-    while text.len - i >= LANES
+    while likely(text.len - i >= LANES)
         invariant from <= i && i <= text.len
         decreases text.len - i
     {
-        let found = test(Simd.load(text[i..])).mask()
-        if found != 0 { return i + found.trailing_zeros() as usize % LANES }
+        let found = X.stops<T>(Simd.load(text[i..]))
+        if found != 0 { return i + found.trailing_zeros() as usize }
         i += LANES
     }
-    if i < text.len && text.len >= LANES {
-        let start = text.len - LANES
-        let found = test(Simd.load(text[start..])).mask() >> ((i - start) % LANES) as u32
-        return min(i + found.trailing_zeros() as usize, text.len)
-    }
-    while i < text.len
-        invariant from <= i && i <= text.len
-    {
-        if one(text[i].code()) { break }
-        i += 1
-    }
-    i
+    min(i + last_stops<X, T>(text, i).trailing_zeros() as usize, text.len)
 }
 
 @inline
-pub fn skip<T: Unit>(text: [T], from: usize) -> usize
+pub fn skip<T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     if from == text.len || text[from].code() > 32 { return from }
+    if text[from].code() == 32 && at(text, from + 1) > 32 { return from + 1 }
     skip_run(text, from)
 }
 
 @noinline
-fn skip_run<T: Unit>(text: [T], from: usize) -> usize
-    requires from < text.len
+fn skip_run<T: Letter>(text: [T], from: usize) -> usize
+    requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if !is_space(text[from].code()) { return from }
-    if at(text, from + 1) > 32 { return from + 1 }
-    seek(
-        text,
-        from + 1,
-        |v| (v.lanes_eq(lanes(32)) |
-            v.lanes_eq(lanes(10)) |
-            v.lanes_eq(lanes(13)) |
-            v.lanes_eq(lanes(9))).lanes_eq(lanes(0)),
-        |c| !is_space(c)
-    )
+    seek<Solid, T>(text, from)
 }
 
 @inline
-fn special<T: Unit>(v: Simd<T, 32>) -> Simd<T, 32> {
-    v.lanes_eq(lanes(34)) | v.lanes_eq(lanes(92)) | v.lanes_lt(lanes(32))
+fn special<T: Letter, const N: usize>(v: Simd<T, N>) -> Simd<T, N> {
+    v.min(lanes(31)).lanes_eq(v) | (v.lanes_eq(lanes(34)) | v.lanes_eq(lanes(92)))
 }
 
 @inline
-fn is_special(c: u32) -> bool { c == QUOTE || c == SLASH || c < 32 }
-
-@inline
-pub fn plain_end<T: Unit>(text: [T], from: usize) -> usize
+pub fn plain_end<T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     if likely(text.len - from >= LANES) {
         let found = special(Simd<T, 32>.load(text[from..])).mask()
-        if likely(found != 0) { return from + found.trailing_zeros() as usize % LANES }
+        if likely(found != 0) { return from + found.trailing_zeros() as usize }
     }
     plain_rest(text, from)
 }
 
 @noinline
-fn plain_rest<T: Unit>(text: [T], from: usize) -> usize
+fn plain_rest<T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    seek(text, from, |v| special(v), |c| is_special(c))
+    seek<Special, T>(text, from)
 }
 
 @inline
-pub fn string_scan<T: Unit>(text: [T], from: usize) -> Body
+pub fn string_scan<T: Letter>(text: [T], from: usize) -> Body
     requires from <= text.len
     ensures from <= result.end && result.end < text.len && result.units <= result.end - from
     fails JsonError
@@ -165,71 +171,100 @@ pub fn string_scan<T: Unit>(text: [T], from: usize) -> Body
 }
 
 @noinline
-fn string_rest<T: Unit>(text: [T], from: usize, first: usize) -> Body
+fn string_rest<T: Letter>(text: [T], from: usize, first: usize) -> Body
     requires from <= first && first <= text.len
     ensures from <= result.end && result.end < text.len && result.units <= result.end - from
     fails JsonError
 {
     var (i, dropped, wide) = (first, 0usize, false)
-    loop
-        invariant from <= i && i <= text.len && dropped <= i - from
+    while i < text.len
+        invariant from <= i && i <= text.len
         decreases text.len - i
     {
-        if i == text.len { fail End }
-        let c = text[i].code()
-        if c == QUOTE { return Body { end: i, units: i - from - dropped, wide } }
-        if c != SLASH { fail Control(i) }
-        let next = escape_end(text, i)?
-        if next - i == 6 { wide = wide || hex_four(text, i + 2) > 0xff }
-        dropped += next - i - 1
-        i = plain_end(text, next)
+        let base = i
+        var found = if likely(text.len - base >= LANES) {
+            Special.stops<T>(Simd.load(text[base..]))
+        } else {
+            last_stops<Special, T>(text, base)
+        }
+        i += min(LANES, text.len - i)
+        while found != 0
+            invariant from <= base && base < i && i <= text.len
+        {
+            let at = base + found.trailing_zeros() as usize
+            if at >= text.len { break }
+            let c = text[at].code()
+            if c == QUOTE { return Body { end: at, units: at - from -| dropped, wide } }
+            if c != SLASH { fail Control(at) }
+            let (next, big) = escape_end(text, at)?
+            wide = wide || big
+            dropped = dropped +% (next - at - 1)
+            if next - base >= LANES {
+                i = next
+                break
+            }
+            found = found & u32.MAX << (next - base) as u32
+        }
     }
+    fail End
 }
 
 @inline
-fn escape_end<T: Unit>(text: [T], i: usize) -> usize
+fn escape_end<T: Letter>(text: [T], i: usize) -> (usize, bool)
     requires i < text.len
-    ensures (result == i + 2 || result == i + 6) && result <= text.len
+    ensures (result.0 == i + 2 || result.0 == i + 6) && result.0 <= text.len
     fails JsonError
 {
-    if i + 1 == text.len { fail End }
-    let c = text[i + 1].code()
-    if c != b'u' as u32 {
-        if meaning(c) == 0 { fail Escape(i + 1) }
-        return i + 2
+    let c = at(text, i + 1)
+    if likely(meaning(c) != 0) {
+        if i + 1 == text.len { fail End }
+        return (i + 2, false)
     }
-    for k in i + 2..i + 6 {
-        if k >= text.len { fail End }
-        if hex_unit(text[k]) > 15 { fail Escape(k) }
+    if c == b'u' as u32 && text.len - i >= 6 {
+        let unit = hex_four(text, i + 2)
+        if unit <= 0xffff { return (i + 6, unit > 0xff) }
     }
-    i + 6
+    fail bad_escape(text, i + 1)
 }
 
+@cold
+@noinline
+fn bad_escape<T: Letter>(text: [T], from: usize) -> JsonError {
+    if at(text, from) != b'u' as u32 { return if from < text.len { Escape(from) } else { End } }
+    var i = from + 1
+    while i < text.len && is_hex(text[i].code()) { i += 1 }
+    if i < text.len { Escape(i) } else { End }
+}
+
+@noinline
+fn is_hex(c: u32) -> bool { c < 128 && hex_value(c as u8) < 16 }
+
 @inline
-fn hex_unit<T: Unit>(c: T) -> u32
+fn hex_unit<T: Letter>(c: T) -> u32
     ensures result <= 16
 {
     if c.code() < 128 { hex_value(c.code() as u8) as u32 } else { 16 }
 }
 
-@inline
-fn hex_four<T: Unit>(text: [T], i: usize) -> u32
+@noinline
+fn hex_four<T: Letter>(text: [T], i: usize) -> u32
     requires i <= text.len && text.len - i >= 4
 {
-    (hex_unit(text[i]) * 16 + hex_unit(text[i + 1])) * 256 +
-        hex_unit(text[i + 2]) * 16 +
-        hex_unit(text[i + 3])
+    let (a, b) = (hex_unit(text[i]), hex_unit(text[i + 1]))
+    let (c, d) = (hex_unit(text[i + 2]), hex_unit(text[i + 3]))
+    if (a | b | c | d) > 15 { return u32.MAX }
+    (a * 16 + b) * 256 + c * 16 + d
 }
 
 @inline
-pub fn word<T: Unit>(text: [T], from: usize, wanted: [u8]) -> usize
+pub fn word<T: Letter>(text: [T], from: usize, wanted: [u8]) -> usize
     requires from < text.len && wanted.len >= 4 && wanted.len <= 5
     ensures result == from + wanted.len && result <= text.len
     fails JsonError
 {
     let last = wanted.len - 4
     if likely(text.len - from >= wanted.len) {
-        if likely(T.word(text, from + last) as u32 == wanted.read<u32>(last)) {
+        if likely(T.four(text, from + last) == wanted.read<u32>(last)) {
             return from + wanted.len
         }
     }
@@ -237,7 +272,7 @@ pub fn word<T: Unit>(text: [T], from: usize, wanted: [u8]) -> usize
 }
 
 @noinline
-fn word_rest<T: Unit>(text: [T], from: usize, wanted: [u8]) -> usize
+fn word_rest<T: Letter>(text: [T], from: usize, wanted: [u8]) -> usize
     requires from < text.len
     ensures result == from + wanted.len && result <= text.len
     fails JsonError
@@ -252,233 +287,303 @@ fn word_rest<T: Unit>(text: [T], from: usize, wanted: [u8]) -> usize
 }
 
 @inline
-pub fn number<T: Unit>(text: [T], from: usize) -> (Number, usize)
+pub fn number<T: Letter>(text: [T], from: usize) -> (Number, usize)
     requires from < text.len
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    let minus = text[from].code() == 45
-    let start = from + minus as usize
-    let first = at(text, start) -% 48
-    if unlikely(first > 9) { fail stop(text, start) }
-    var (i, value) = (start + 1, first)
-    while first != 0 && i < text.len && i - start < 9
-        invariant start < i && i <= text.len && i - start <= 9
-        decreases text.len - i
-    {
-        let digit = text[i].code() -% 48
-        if digit > 9 { break }
-        value = value *% 10 +% digit
-        i += 1
-    }
-    let next = at(text, i)
-    if unlikely(next == 46 || next | 32 == 101 || next -% 48 <= 9 || minus && first == 0) {
-        return number_rest(text, from, start, i)?
-    }
-    (Whole(if minus { 0 -% value as i32 } else { value as i32 }), i)
+    if text[from].code() == 45 { return below_zero(text, from)? }
+    number_at(text, from, from, false)?
 }
 
 @noinline
-fn number_rest<T: Unit>(text: [T], from: usize, start: usize, read: usize) -> (Number, usize)
-    requires from <= start && start < read && read <= text.len
+fn below_zero<T: Letter>(text: [T], from: usize) -> (Number, usize)
+    requires from < text.len
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    if text[start].code() == 48 {
-        let next = at(text, start + 1)
-        if next != 46 && next | 32 != 101 {
-            return (if start == from { Whole(0) } else { Real(-0.0) }, start + 1)
+    if from + 1 == text.len { fail End }
+    number_at(text, from, from + 1, true)?
+}
+
+@inline
+fn number_at<T: Letter>(text: [T], from: usize, start: usize, minus: bool) -> (Number, usize)
+    requires from <= start && start < text.len
+    ensures from < result.1 && result.1 <= text.len
+    fails JsonError
+{
+    if unlikely(text.len - start < 8) { return number_rest(text, from, start, start)? }
+    let word = T.eight(text, start) ^ ZEROS
+    let count = other_places(word).trailing_zeros() / 8
+    if unlikely(count == 0) { fail Token(start) }
+    let end = start + count as usize
+    let next = at(text, end)
+    if unlikely(count == 8 || next | 32 == 101 || word & 0xff == 0 && (count > 1 || minus)) {
+        return number_rest(text, from, start, start)?
+    }
+    let value = eight_value(word << 64 - count * 8)
+    if next == 46 {
+        if decimal(text, end + 1, value) is Some((size, end)) {
+            return (settled(if minus { -size } else { size }), end)
         }
+        return number_rest(text, from, start, end)?
+    }
+    (Whole(if minus { 0 -% value as i32 } else { value as i32 }), end)
+}
+
+@noinline
+fn number_rest<T: Letter>(text: [T], from: usize, start: usize, read: usize) -> (Number, usize)
+    requires from <= start && start < text.len && start <= read && read <= text.len
+    ensures from < result.1 && result.1 <= text.len
+    fails JsonError
+{
+    if text[start].code() -% 48 > 9 { fail Token(start) }
+    let second = at(text, start + 1)
+    if text[start].code() == 48 && second != 46 && second | 32 != 101 {
+        return (if start == from { Whole(0) } else { Real(-0.0) }, start + 1)
     }
     var dot = read
-    while at(text, dot) -% 48 <= 9
-        invariant dot <= text.len
-        decreases text.len - dot
-    {
-        dot += 1
-    }
+    if unlikely(at(text, read) -% 48 <= 9) { dot = digits_end(text, read) }
     if at(text, dot) == 46 && at(text, dot + 1) -% 48 > 9 { fail stop(text, dot + 1) }
     let (value, used) = parse_f64(text[from..])
-    if used == 0 { fail stop(text, start) }
+    if used == 0 { fail Token(start) }
     let end = from + used
-    if at(text, end) | 32 == 101 && !has_exponent(text[from..end]) {
+    if unlikely(at(text, end) | 32 == 101) &&
+        (dot == end || at(text, dot) == 46 && digits_end(text, dot + 1) == end)
+    {
         let sign = at(text, end + 1)
         fail stop(text, end + 1 + (sign == 43 || sign == 45) as usize)
     }
-    (Real(value), end)
-}
-
-@cold
-fn has_exponent<T: Unit>(text: [T]) -> bool {
-    for c in text { if c.code() | 32 == 101 { return true } }
-    false
-}
-
-@cold
-fn stop<T: Unit>(text: [T], i: usize) -> JsonError { if i < text.len { Token(i) } else { End } }
-
-pub trait Letter: Unit {
-    fn of(c: u32) -> Self
-}
-
-impl Letter for u8 {
-    @inline
-    fn of(c: u32) -> u8 { c as u8 }
-}
-
-impl Letter for u16 {
-    @inline
-    fn of(c: u32) -> u16 { c as u16 }
+    (settled(value), end)
 }
 
 @inline
-fn move_lanes<S: Letter, D: Letter, const N: usize>(
-    from: [S],
-    mut to: [D],
-    test: fn(Simd<S, N>) -> Simd<S, N>
-) -> u32
-    requires from.len >= N && to.len >= N && N <= 32
+fn settled(x: f64) -> Number {
+    let whole = x as i32
+    if whole as f64 == x && (whole != 0 || x.to_bits() == 0) { Whole(whole) } else { Real(x) }
+}
+
+@noinline
+fn decimal<T: Letter>(text: [T], from: usize, whole: u64) -> (f64, usize)?
+    requires from <= text.len
+    ensures result is Some(r) implies from < r.1 && r.1 <= text.len
 {
-    let v: Simd<S, N> = Simd.load(from)
-    v.to<D>().store(mut to)
-    test(v).mask()
+    if text.len - from < 8 { return None }
+    let word = T.eight(text, from) ^ ZEROS
+    let others = other_places(word)
+    let count = others.trailing_zeros() / 8
+    if count == 0 || count > 7 || at(text, from + count as usize) | 32 == 101 { return None }
+    let scale = TENS[count as usize] as u64
+    let value = whole *% scale +% eight_value(word << 64 - count * 8)
+    Some((value as i64 as f64 / scale as i64 as f64, from + count as usize))
 }
 
 @inline
-fn move_ends<S: Letter, D: Letter, const N: usize>(
-    from: [S],
-    mut to: [D],
-    test: fn(Simd<S, N>) -> Simd<S, N>
-) -> usize
-    requires from.len >= N && from.len < 2 * N && N <= 16 && to.len == from.len
-    ensures result <= from.len
-{
-    let gap = from.len - N
-    let low = move_lanes<S, D, N>(from, mut to, test)
-    let high = move_lanes<S, D, N>(from[gap..], mut to[gap..], test)
-    min((low | high << gap as u32).trailing_zeros() as usize, from.len)
-}
-
-trait Search {
-    fn lanes<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N>
-    fn one(c: u32) -> bool
-}
-
-struct Slashes {}
-
-impl Search for Slashes {
-    @inline
-    fn lanes<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N> { v.lanes_eq(lanes(92)) }
-    @inline
-    fn one(c: u32) -> bool { c == SLASH }
-}
-
-struct Escaped {}
-
-impl Search for Escaped {
-    @inline
-    fn lanes<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N> {
-        let found = v.lanes_eq(lanes(34)) | v.lanes_eq(lanes(92)) | v.lanes_lt(lanes(32))
-        if size_of<S>() == 1 { return found }
-        found | (v & Simd.splat(S.of(0xf800))).lanes_eq(Simd.splat(S.of(0xd800)))
-    }
-    @inline
-    fn one(c: u32) -> bool { is_special(c) || c / 2048 == 27 }
-}
+fn other_places(word: u64) -> u64 { (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 }
 
 @inline
-fn move_until<X: Search, S: Letter, D: Letter>(from: [S], mut to: [D]) -> usize
-    requires from.len == to.len
-    ensures result <= from.len
+fn digits_end<T: Letter>(text: [T], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
 {
-    let n = from.len
-    var i = 0usize
-    while n - i >= LANES
-        invariant i <= n
-        decreases n - i
+    var i = from
+    while i < text.len && text[i].code() -% 48 <= 9
+        invariant from <= i && i <= text.len
     {
-        let found = move_lanes<S, D, 32>(from[i..], mut to[i..], |v| X.lanes(v))
-        if found != 0 { return i + found.trailing_zeros() as usize % LANES }
-        i += LANES
-    }
-    let rest = from[i..]
-    if rest.len >= 16 { return i + move_ends<S, D, 16>(rest, mut to[i..], |v| X.lanes(v)) }
-    if rest.len >= 8 { return i + move_ends<S, D, 8>(rest, mut to[i..], |v| X.lanes(v)) }
-    if rest.len >= 4 { return i + move_ends<S, D, 4>(rest, mut to[i..], |v| X.lanes(v)) }
-    while i < n
-        invariant i <= n
-    {
-        if X.one(from[i].code()) { break }
-        to[i] = D.of(from[i].code())
         i += 1
     }
     i
 }
 
-pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) -> usize
-    ensures result <= to.len
-{
-    var (i, k) = (0usize, 0usize)
-    loop
-        invariant i <= from.len && k <= to.len
-        decreases from.len - i
-    {
-        let room = min(from.len - i, to.len - k)
-        let run = move_until<Slashes, S, D>(from[i..i + room], mut to[k..k + room])
-        i += run
-        k += run
-        if from.len - i < 2 || k == to.len { return k }
-        let c = from[i + 1].code()
-        if c == b'u' as u32 && from.len - i >= 6 {
-            to[k] = D.of(hex_four(from, i + 2))
-            i += 6
-        } else {
-            to[k] = D.of(meaning(c) as u32)
-            i += 2
-        }
-        k += 1
+@cold
+fn stop<T: Letter>(text: [T], i: usize) -> JsonError { if i < text.len { Token(i) } else { End } }
+
+pub trait Letter: Unit {
+    fn of(c: u32) -> Self
+    fn four(text: [Self], from: usize) -> u32
+        requires from <= text.len && text.len - from >= 4
+    fn eight(text: [Self], from: usize) -> u64
+        requires from <= text.len && text.len - from >= 8
+}
+
+impl Letter for u8 {
+    @inline
+    fn of(c: u32) -> u8 { c as u8 }
+    @inline
+    fn four(text: [u8], from: usize) -> u32 { text.read<u32>(from) }
+    @inline
+    fn eight(text: [u8], from: usize) -> u64 { text.read<u64>(from) }
+}
+
+impl Letter for u16 {
+    @inline
+    fn of(c: u32) -> u16 { c as u16 }
+    @inline
+    fn four(text: [u16], from: usize) -> u32 {
+        let v: Simd<u16, 4> = Simd.load(text[from..])
+        let halves = v.min(Simd.splat(255)).to<u8>().view_as<u16, 2>()
+        halves.lane(0) as u32 | (halves.lane(1) as u32) << 16
+    }
+    @inline
+    fn eight(text: [u16], from: usize) -> u64 {
+        let v: Simd<u16, 8> = Simd.load(text[from..])
+        let halves = v.min(Simd.splat(255)).to<u8>().view_as<u32, 2>()
+        halves.lane(0) as u64 | (halves.lane(1) as u64) << 32
     }
 }
 
-pub fn escape<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize)
-    ensures result.0 <= from.len && result.1 <= to.len
-{
-    var (i, k) = (0usize, 0usize)
-    loop
-        invariant i <= from.len && k <= to.len
-        decreases from.len - i
-    {
-        let room = min(from.len - i, to.len - k)
-        let run = move_until<Escaped, S, D>(from[i..i + room], mut to[k..k + room])
-        i += run
-        k += run
-        if i == from.len || to.len - k < ESCAPE_ROOM { return (i, k) }
-        let c = from[i].code()
-        if size_of<S>() == 2 && c / 1024 == 54 && at(from, i + 1) / 1024 == 55 {
-            to[k] = D.of(c)
-            to[k + 1] = D.of(from[i + 1].code())
-            i += 2
-            k += 2
-            continue
+trait Rewrite {
+    fn found<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N>
+    fn put<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize)
+        requires from.len > 0 && to.len > 0
+        ensures 0 < result.0 && result.0 <= from.len && result.1 <= to.len
+        ensures to.len >= ROOM implies result.1 > 0
+}
+
+struct Unescaped {}
+
+impl Rewrite for Unescaped {
+    @inline
+    fn found<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N> { v.lanes_eq(lanes(92)) }
+    @inline
+    fn put<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize) {
+        let c = at(from, 1)
+        if c == b'u' as u32 && from.len >= 6 {
+            to[0] = D.of(hex_four(from, 2))
+            return (6, 1)
         }
-        k += escape_put(c, mut to[k..])
-        i += 1
+        to[0] = D.of(meaning(c) as u32)
+        (min(2, from.len), 1)
+    }
+}
+
+struct Escaped {}
+
+impl Rewrite for Escaped {
+    @inline
+    fn found<S: Letter, const N: usize>(v: Simd<S, N>) -> Simd<S, N> {
+        if size_of<S>() == 1 { return special(v) }
+        special(v) | (v & Simd.splat(S.of(0xf800))).lanes_eq(Simd.splat(S.of(0xd800)))
+    }
+    @inline
+    fn put<S: Letter, D: Letter>(from: [S], mut to: [D]) -> (usize, usize) {
+        if to.len < ROOM { return (1, 0) }
+        let c = from[0].code()
+        if size_of<S>() == 2 && c / 1024 == 54 && at(from, 1) / 1024 == 55 {
+            to[0] = D.of(c)
+            to[1] = D.of(at(from, 1))
+            return (2, 2)
+        }
+        to[0] = D.of(SLASH)
+        let short = if c < 93 { SHORT[c as usize] } else { b'u' }
+        to[1] = D.of(short as u32)
+        if short != b'u' { return (1, 2) }
+        for k in 0..4usize {
+            to[2 + k] = D.of(LETTERS[(c >> (12 - 4 * k as u32)) as usize % 16] as u32)
+        }
+        (1, 6)
     }
 }
 
 @inline
-fn escape_put<D: Letter>(c: u32, mut to: [D]) -> usize
-    requires to.len >= ESCAPE_ROOM
-    ensures result >= 2 && result <= ESCAPE_ROOM
+fn move_lanes<X: Rewrite, S: Letter, D: Letter, const N: usize>(from: [S], mut to: [D]) -> u32
+    requires from.len >= N && to.len >= N && N <= 32
 {
-    to[0] = D.of(SLASH)
-    let short = if c < 93 { SHORT[c as usize] } else { b'u' }
-    to[1] = D.of(short as u32)
-    if short != b'u' { return 2 }
-    for k in 0..4usize {
-        to[2 + k] = D.of(LETTERS[(c >> (12 - 4 * k as u32)) as usize % 16] as u32)
+    let v: Simd<S, N> = Simd.load(from)
+    v.to<D>().store(mut to)
+    X.found(v).mask()
+}
+
+@inline
+fn move_ends<X: Rewrite, S: Letter, D: Letter, const N: usize>(from: [S], mut to: [D]) -> u32
+    requires from.len >= N && from.len <= 2 * N && N <= 16 && to.len == from.len
+{
+    let gap = from.len - N
+    let low = move_lanes<X, S, D, N>(from, mut to)
+    low | move_lanes<X, S, D, N>(from[gap..], mut to[gap..]) << gap as u32
+}
+
+@inline
+fn move_few<X: Rewrite, S: Letter, D: Letter>(from: [S], mut to: [D]) -> u32
+    requires from.len <= LANES && to.len == from.len
+{
+    if from.len >= 16 { return move_ends<X, S, D, 16>(from, mut to) }
+    if from.len >= 8 { return move_ends<X, S, D, 8>(from, mut to) }
+    if from.len >= 4 { return move_ends<X, S, D, 4>(from, mut to) }
+    if from.len >= 2 { return move_ends<X, S, D, 2>(from, mut to) }
+    if from.len == 0 { return 0 }
+    to[0] = D.of(from[0].code())
+    X.found(Simd<S, 2>.splat(from[0])).mask() & 1
+}
+
+fn rewrite<X: Rewrite, S: Letter, D: Letter>(from: [S], n: usize, mut to: [D]) -> (usize, usize)
+    requires n <= from.len
+    ensures result.0 <= n && result.1 <= to.len
+{
+    if n <= 16 && from.len >= 16 && to.len >= 16 {
+        if likely((move_lanes<X, S, D, 16>(from, mut to) & ((1u32 << n as u32) - 1)) == 0) {
+            return (n, n)
+        }
     }
-    6
+    var (i, k) = (0usize, 0usize)
+    while i < n && k < to.len
+        invariant i <= n && k <= to.len
+        decreases n - i
+    {
+        if n - i >= BLOCK && to.len - k >= BLOCK {
+            let base = i
+            var found = move_lanes<X, S, D, 32>(from[i..], mut to[k..])
+            var done = 0usize
+            while found != 0
+                invariant done < LANES && k <= to.len - BLOCK
+            {
+                let step = found.trailing_zeros() as usize
+                let out = k -% done +% step
+                if out > to.len - BLOCK { break }
+                let (read, written) = X.put(from[base + step..n], mut to[out..])
+                done = step + read
+                k = out + written
+                if done >= LANES || to.len - k < BLOCK { break }
+                found = found & u32.MAX << done as u32
+                move_lanes<X, S, D, 32>(from[base + done..], mut to[k..])
+            }
+            if found == 0 {
+                k += LANES - done
+                done = LANES
+            }
+            i = base + done
+            if i > base { continue }
+        }
+        let room = min(min(n - i, to.len - k), LANES)
+        let found = move_few<X, S, D>(from[i..i + room], mut to[k..k + room])
+        if found == 0 {
+            i += room
+            k += room
+            continue
+        }
+        let run = min(found.trailing_zeros() as usize, room)
+        i += run
+        k += run
+        if run == room { continue }
+        let (read, written) = X.put(from[i..n], mut to[k..])
+        if written == 0 { break }
+        i += read
+        k += written
+    }
+    (i, k)
+}
+
+pub fn unescape<S: Letter, D: Letter>(from: [S], mut to: [D]) -> usize
+    ensures result <= to.len
+{
+    rewrite<Unescaped, S, D>(from, from.len, mut to).1
+}
+
+pub fn escape<S: Letter, D: Letter>(from: [S], n: usize, mut to: [D]) -> (usize, usize)
+    requires n <= from.len
+    ensures result.0 <= n && result.1 <= to.len
+{
+    rewrite<Escaped, S, D>(from, n, mut to)
 }
 
 comptime fn shorts() -> [u8; 93] {
