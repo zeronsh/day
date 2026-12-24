@@ -1,0 +1,1004 @@
+use value.Value
+
+const RUN_MOST: usize = 32
+const COUNTED_FROM: usize = 32
+const SETTLED_MOST: usize = 16
+const STEPS_EACH: usize = 12
+const SPARE_BITS: u32 = 3
+const SPARE_BITS_OF_FLOATS: u32 = 9
+pub const RANKED_MOST: usize = 64
+const LEVELS: usize = 64
+
+const TENS: [u64; 11] = [
+    1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000,
+    10_000_000_000
+]
+
+@derive(Eq, Debug)
+pub enum Form {
+    Signed
+    Unsigned
+    Float
+}
+
+@derive(Eq, Debug)
+pub enum Kind {
+    Ints
+    Numbers
+    Strings
+    Mixed
+}
+
+fn run_least(n: usize) -> usize
+    ensures 0 < result || n == 0
+    ensures result <= RUN_MOST
+{
+    var (left, odd) = (n, 0usize)
+    while left >= RUN_MOST
+        invariant odd <= 1
+        invariant left > 0 || n == 0
+        decreases left
+    {
+        odd = max(odd, left % 2)
+        left /= 2
+    }
+    left + odd
+}
+
+fn level_between(n: usize, start: usize, middle: usize, end: usize) -> usize
+    requires start < middle && middle < end && end <= n
+    ensures result < LEVELS
+{
+    let scale = (1u64 << 62) / n as u64
+    let left = (start + middle) as u64 *% scale
+    let right = (middle + end) as u64 *% scale
+    LEVELS - 1 - (left ^ right).leading_zeros() as usize % LEVELS
+}
+
+fn first_run<T: Copy, E>(mut items: [T], start: usize, after: fn(T, T) -> bool fails E) -> usize
+    fails E
+    requires start < items.len
+    ensures start < result && result <= items.len
+{
+    let n = items.len
+    var end = start + 1
+    if end == n { return end }
+    let falls = after(items[start], items[end])?
+    end += 1
+    while end < n
+        invariant start + 1 < end && end <= n
+        decreases n - end
+    {
+        if after(items[end - 1], items[end])? != falls { break }
+        end += 1
+    }
+    if falls { items[start..end].reverse() }
+    end
+}
+
+@inline
+fn place_of<T: Copy, E>(
+    is_later: bool,
+    items: [T],
+    item: T,
+    from: usize,
+    to: usize,
+    after: fn(T, T) -> bool fails E
+) -> usize
+    fails E
+    requires from <= to && to <= items.len
+    ensures from <= result && result <= to
+{
+    var (low, high) = (from, to)
+    while low < high
+        invariant from <= low && low <= high && high <= to
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2
+        let is_beyond = if is_later {
+            after(items[middle], item)?
+        } else {
+            !after(item, items[middle])?
+        }
+        high = if is_beyond { middle } else { high }
+        low = if is_beyond { low } else { middle + 1 }
+    }
+    low
+}
+
+fn insert<T: Copy, E>(
+    mut items: [T],
+    start: usize,
+    sorted: usize,
+    end: usize,
+    after: fn(T, T) -> bool fails E
+)
+    fails E
+    requires start <= sorted && end <= items.len
+{
+    for at in sorted..end {
+        let item = items[at]
+        let place = place_of(true, items, item, start, at, after)?
+        items.copy_within(place, at - place, place + 1)
+        items[place] = item
+    }
+}
+
+fn is_lopsided(few: usize, many: usize) -> bool {
+    few < many / (65 - (many as u64).leading_zeros() as usize)
+}
+
+fn merge_up<T: Copy, E>(
+    mut items: [T],
+    start: usize,
+    middle: usize,
+    end: usize,
+    mut scratch: [T],
+    after: fn(T, T) -> bool fails E
+)
+    fails E
+    requires start < middle && middle < end && end <= items.len
+    requires scratch.len >= middle - start
+{
+    let count = middle - start
+    scratch[..count].copy_from(items[start..middle])
+    let jumps = is_lopsided(count, end - middle)
+    var (i, next) = (0usize, middle)
+    while i < count && next < end
+        invariant i <= count && middle <= next && next <= end
+        decreases count - i + (end - next)
+    {
+        let item = scratch[i]
+        if jumps {
+            let from = next
+            next = place_of(false, items, item, from, end, after)?
+            items.copy_within(from, next - from, start + i + (from - middle))
+            items[start + i + (next - middle)] = item
+            i += 1
+        } else {
+            let other = items[next]
+            let goes = after(item, other)?
+            items[start + i + (next - middle)] = if goes { other } else { item }
+            next += goes as usize
+            i += !goes as usize
+        }
+    }
+    let at = start + i + (next - middle)
+    items[at..at + (count - i)].copy_from(scratch[i..count])
+}
+
+fn merge_down<T: Copy, E>(
+    mut items: [T],
+    start: usize,
+    middle: usize,
+    end: usize,
+    mut scratch: [T],
+    after: fn(T, T) -> bool fails E
+)
+    fails E
+    requires start < middle && middle < end && end <= items.len
+    requires scratch.len >= end - middle
+{
+    let count = end - middle
+    scratch[..count].copy_from(items[middle..end])
+    let jumps = is_lopsided(count, middle - start)
+    var (i, last) = (count, middle)
+    while i > 0 && last > start
+        invariant i <= count && start <= last && last <= middle
+        decreases i + last
+    {
+        let item = scratch[i - 1]
+        if jumps {
+            let to = last
+            last = place_of(true, items, item, start, to, after)?
+            items.copy_within(last, to - last, last + i)
+            i -= 1
+            items[last + i] = item
+        } else {
+            let other = items[last - 1]
+            let goes = after(other, item)?
+            items[last + i - 1] = if goes { other } else { item }
+            last -= goes as usize
+            i -= !goes as usize
+        }
+    }
+    items[last..last + i].copy_from(scratch[..i])
+}
+
+fn merge<T: Copy, E>(
+    mut items: [T],
+    start: usize,
+    middle: usize,
+    end: usize,
+    mut scratch: [T],
+    after: fn(T, T) -> bool fails E
+)
+    fails E
+    requires start < middle && middle < end && end <= items.len
+    requires scratch.len >= items.len / 2
+{
+    if !after(items[middle - 1], items[middle])? { return }
+    if middle - start <= end - middle {
+        merge_up(mut items, start, middle, end, mut scratch, after)?
+    } else {
+        merge_down(mut items, start, middle, end, mut scratch, after)?
+    }
+}
+
+fn next_run<T: Copy, E>(
+    mut items: [T],
+    start: usize,
+    least: usize,
+    after: fn(T, T) -> bool fails E
+) -> usize
+    fails E
+    requires start < items.len
+    ensures start < result && result <= items.len
+{
+    let end = first_run(mut items, start, after)?
+    let wanted = start + min(least, items.len - start)
+    if end >= wanted { return end }
+    insert(mut items, start, end, wanted, after)?
+    wanted
+}
+
+fn merge_runs<T: Copy, E>(
+    mut items: [T],
+    first: usize,
+    least: usize,
+    mut scratch: [T],
+    after: fn(T, T) -> bool fails E
+)
+    fails E
+    requires 0 < first && first < items.len
+    requires scratch.len >= items.len / 2
+{
+    let n = items.len
+    var starts = [0usize; LEVELS]
+    var open = 0u64
+    var (start, end) = (0usize, first)
+    loop
+        invariant start < end && end <= n
+        decreases n - end
+    {
+        let next = end
+        var level = LEVELS - 1
+        if next < n {
+            end = next_run(mut items, next, least, after)?
+            level = level_between(n, start, next, end)
+        }
+        while open != 0 && open.trailing_zeros() as usize <= level
+            invariant start < next
+            decreases open
+        {
+            let left = starts[open.trailing_zeros() as usize]
+            if left < start { merge(mut items, left, start, next, mut scratch, after)? }
+            start = min(left, start)
+            open = open & open - 1
+        }
+        if next == n { return }
+        starts[level] = start
+        open = open | 1 << level as u32
+        start = next
+    }
+}
+
+pub fn merge_sort<T: Copy, E>(mut items: [T], mut scratch: [T], after: fn(T, T) -> bool fails E)
+    fails E
+    requires scratch.len >= items.len / 2
+{
+    let n = items.len
+    if n < 2 { return }
+    let least = run_least(n)
+    let first = next_run(mut items, 0, least, after)?
+    if first < n { merge_runs(mut items, first, least, mut scratch, after)? }
+}
+
+@inline
+fn turned(x: i64, form: Form, top: i64) -> i64
+    requires top > 0 && -top - 1 <= x && x <= top
+    ensures -top - 1 <= result && result <= top
+    ensures form is Float && x >= 0 || form is Signed implies result == x
+    ensures form is Float && x < 0 implies result == -1 - x - top - 1
+{
+    match form {
+        Signed => x
+        Unsigned => if x < 0 { x + top + 1 } else { x - top - 1 }
+        Float => if x < 0 { -1 - x - top - 1 } else { x }
+    }
+}
+
+@inline
+fn bounds_of_nan(top: i64) -> (i64, i64) {
+    if top == i64.MAX {
+        (0x7ff0_0000_0000_0000, 0x7ff8_0000_0000_0000)
+    } else if top == 0x7fff_ffff {
+        (0x7f80_0000, 0x7fc0_0000)
+    } else {
+        (0x7c00, 0x7e00)
+    }
+}
+
+@inline
+fn one_nan(x: i64, top: i64) -> i64
+    requires top > 0 && -top - 1 <= x && x <= top
+    ensures -top - 1 <= result && result <= top
+{
+    let (infinite, quiet) = bounds_of_nan(top)
+    if (x & top) > infinite { max(min(quiet, top), 0) } else { x }
+}
+
+@inline
+fn key_of<U: Int + Copy>(unit: U, form: Form, is_first: bool) -> i64 {
+    let top = max(U.max_value().widen() as i64, 1)
+    let x = max(min(unit.widen() as i64, top), -top - 1)
+    turned(if is_first && form is Float { one_nan(x, top) } else { x }, form, top)
+}
+
+@inline
+fn keys_of<U: Int + Copy, const N: usize>(
+    units: Simd<U, N>,
+    form: Form,
+    is_first: bool
+) -> Simd<U, N> {
+    let top: Simd<U, N> = Simd.splat(U.max_value())
+    if form is Unsigned { return units ^ Simd.splat(U.min_value()) }
+    let (infinite, quiet) = bounds_of_nan(U.max_value().widen() as i64)
+    let is_nan = (units & top).lanes_gt(Simd.splat(U.wrap_from(infinite as u64)))
+    let x = if is_first {
+        is_nan.select(Simd.splat(U.wrap_from(quiet as u64)), units)
+    } else {
+        units
+    }
+    x ^ (x.lanes_lt(Simd.splat(U.wrap_from(0))) & top)
+}
+
+@cold
+@noinline
+fn turn<U: Int + Copy, const N: usize>(mut units: [U], form: Form, is_first: bool)
+    requires 0 < N && N <= 32
+{
+    if form is Signed { return }
+    if units.len < N {
+        for i in 0..units.len { units[i] = U.wrap_from(key_of(units[i], form, is_first) as u64) }
+        return
+    }
+    let last = units.len - N
+    let end = keys_of<U, N>(Simd<U, N>.load(units[last..]), form, is_first)
+    var at = 0usize
+    while at < last
+        decreases last + N - at
+    {
+        keys_of<U, N>(Simd<U, N>.load(units[at..]), form, is_first).store(mut units[at..])
+        at += N
+    }
+    end.store(mut units[last..])
+}
+
+struct Extent<U> {
+    low: U
+    high: U
+    rises: bool
+    falls: bool
+}
+
+@cold
+@noinline
+fn extent_of<U: Int + Copy, const N: usize>(keys: [U]) -> Extent<U>
+    requires 0 < N && N <= 32 && N < keys.len
+{
+    var low = Simd<U, N>.load(keys)
+    var high = low
+    var (rises, falls) = (low.lanes_eq(low), low.lanes_eq(low))
+    let last = keys.len - N
+    var at = 0usize
+    while at < last + N - 1
+        decreases last + 2 * N - at
+    {
+        let from = min(at, last - 1)
+        let (a, b) = (Simd<U, N>.load(keys[from..]), Simd<U, N>.load(keys[from + 1..]))
+        low = low.min(b)
+        high = high.max(b)
+        rises = rises & a.lanes_le(b)
+        falls = falls & a.lanes_ge(b)
+        at += N
+    }
+    Extent { low: low.least(), high: high.greatest(), rises: rises.all(), falls: falls.all() }
+}
+
+fn rank(mut keys: [i64])
+    requires keys.len <= RANKED_MOST
+{
+    var from = [i64.MAX; RANKED_MOST + 8]
+    let n = keys.len
+    from[..n].copy_from(keys)
+    var taken = 0u64
+    for i in 0..n {
+        let key = from[i]
+        let wanted: Simd<i64, 8> = Simd.splat(key)
+        var below: Simd<i64, 8> = Simd.splat(0)
+        var at = 0usize
+        while at < n
+            decreases RANKED_MOST + 8 - at
+        {
+            below = below - Simd<i64, 8>.load(from[at..]).lanes_lt(wanted)
+            at += 8
+        }
+        let least = below.sum() as u32 % 64
+        let place = (least + (~(taken >> least)).trailing_zeros()) % 64
+        taken = taken | 1 << place
+        if place as usize < n { keys[place as usize] = key }
+    }
+}
+
+@noinline
+fn scatter<U: Int + Copy>(from: [U], mut to: [U], low: u64, shift: u32)
+    requires shift < 64
+{
+    var places = [0u32; 256]
+    for key in from { places[((key.widen() -% low) >> shift) as usize % 256] +%= 1 }
+    var total = 0u32
+    for i in 0..256 {
+        let count = places[i]
+        places[i] = total
+        total = total +% count
+    }
+    for key in from {
+        let digit = ((key.widen() -% low) >> shift) as usize % 256
+        let place = places[digit] as usize
+        places[digit] +%= 1
+        if place < to.len { to[place] = key }
+    }
+}
+
+@noinline
+fn settle<U: Int + Copy>(mut keys: [U], most: usize) -> bool {
+    var steps = most
+    for i in 1..keys.len {
+        let key = keys[i]
+        var at = i
+        while at > 0 && keys[at - 1] > key
+            invariant at <= i
+            decreases at
+        {
+            keys[at] = keys[at - 1]
+            at -= 1
+        }
+        keys[at] = key
+        if i - at > steps { return false }
+        steps -= i - at
+    }
+    true
+}
+
+fn sort_few(mut keys: [i64])
+    requires keys.len <= RANKED_MOST
+{
+    let n = keys.len
+    if n <= SETTLED_MOST {
+        let _ = settle(mut keys, SETTLED_MOST * SETTLED_MOST)
+        return
+    }
+    let extent = extent_of<i64, 4>(keys)
+    if extent.rises { return }
+    if extent.falls { reverse(mut keys) } else { rank(mut keys) }
+}
+
+fn sort_many<U: Int + Copy, const N: usize>(mut keys: [U], mut scratch: [U], spare: u32)
+    requires 0 < N && N <= 32 && spare <= SPARE_BITS_OF_FLOATS
+    requires keys.len > N && scratch.len >= keys.len
+{
+    let n = keys.len
+    let Extent { low, high, rises, falls } = extent_of<U, N>(keys)
+    if rises { return }
+    if falls {
+        keys.reverse()
+        return
+    }
+    let low = low.widen()
+    let bits = 64 - (high.widen() -% low).leading_zeros()
+    let enough = (64 - (n as u64).leading_zeros() + spare + 7) / 8 * 8
+    var from = if bits > enough { bits - enough } else { 0 }
+    loop
+        invariant bits <= 64
+        decreases from
+    {
+        var shift = from
+        while shift < bits && shift < 64
+            decreases 64 - shift
+        {
+            scatter(keys, mut scratch[..n], low, shift)
+            shift += 8
+            if shift >= bits || shift >= 64 {
+                keys.copy_from(scratch[..n])
+                break
+            }
+            scatter(scratch[..n], mut keys, low, shift)
+            shift += 8
+        }
+        if from == 0 || settle(mut keys, n *% STEPS_EACH) { return }
+        from = 0
+    }
+}
+
+pub fn sort_bytes(mut bytes: [u8], form: Form) {
+    let flip = if form is Signed { 128u8 } else { 0 }
+    if bytes.len < COUNTED_FROM {
+        for i in 0..bytes.len { bytes[i] ^= flip }
+        let _ = settle(mut bytes, COUNTED_FROM * COUNTED_FROM)
+        for i in 0..bytes.len { bytes[i] ^= flip }
+        return
+    }
+    var counts = [0usize; 256]
+    for byte in bytes { counts[byte as usize] +%= 1 }
+    var at = 0usize
+    for i in 0..256
+        invariant at <= bytes.len
+    {
+        let byte = i as u8 ^ flip
+        let count = counts[byte as usize]
+        if count == 0 { continue }
+        let end = at + min(count, bytes.len - at)
+        if bytes.len - at >= 16 { Simd<u8, 16>.splat(byte).store(mut bytes[at..]) }
+        if count > 16 || bytes.len - at < 16 { bytes[at..end].fill(byte) }
+        at = end
+    }
+}
+
+fn sort_units<U: Int + Copy, const N: usize>(mut units: [U], form: Form, mut scratch: [U])
+    requires 0 < N && N <= 32
+    requires units.len <= RANKED_MOST || scratch.len >= units.len
+{
+    turn<U, N>(mut units, form, true)
+    if units.len <= RANKED_MOST {
+        sort_few_units(mut units)
+    } else {
+        sort_many<U, N>(mut units, mut scratch, spare_of(form))
+    }
+    turn<U, N>(mut units, form, false)
+}
+
+@cold
+@noinline
+fn sort_few_units<U: Int + Copy>(mut units: [U])
+    requires units.len <= RANKED_MOST
+{
+    var words = [0i64; RANKED_MOST]
+    let n = units.len
+    for i in 0..n { words[i] = units[i].widen() as i64 }
+    sort_few(mut words[..n])
+    for i in 0..n { units[i] = U.wrap_from(words[i] as u64) }
+}
+
+pub fn sort_halves(mut units: [i16], form: Form, mut scratch: [i16])
+    requires units.len <= RANKED_MOST || scratch.len >= units.len
+{
+    sort_units<i16, 16>(mut units, form, mut scratch)
+}
+
+pub fn sort_singles(mut units: [i32], form: Form, mut scratch: [i32])
+    requires units.len <= RANKED_MOST || scratch.len >= units.len
+{
+    sort_units<i32, 8>(mut units, form, mut scratch)
+}
+
+pub fn sort_doubles(mut units: [i64], form: Form, mut scratch: [i64])
+    requires units.len <= RANKED_MOST || scratch.len >= units.len
+{
+    turn<i64, 4>(mut units, form, true)
+    sort_words(mut units, mut scratch, spare_of(form))
+    turn<i64, 4>(mut units, form, false)
+}
+
+@noinline
+fn sort_words(mut keys: [i64], mut scratch: [i64], spare: u32)
+    requires spare <= SPARE_BITS_OF_FLOATS
+    requires keys.len <= RANKED_MOST || scratch.len >= keys.len
+{
+    if keys.len <= RANKED_MOST {
+        sort_few(mut keys)
+    } else {
+        sort_many<i64, 4>(mut keys, mut scratch, spare)
+    }
+}
+
+@inline
+fn spare_of(form: Form) -> u32
+    ensures result <= SPARE_BITS_OF_FLOATS
+{
+    if form is Float { SPARE_BITS_OF_FLOATS } else { SPARE_BITS }
+}
+
+pub fn kind_of(values: [Value]) -> Kind {
+    var (ints, numbers, strings) = (true, true, true)
+    for value in values {
+        if value.is_int() {
+            strings = false
+        } else if value.is_number() {
+            let f = value.to_double()
+            if f != f || f.to_bits() == 1 << 63 { return Kind.Mixed }
+            ints = false
+            strings = false
+        } else {
+            ints = false
+            numbers = false
+            strings = strings && value.is_string()
+        }
+        if !numbers && !strings { return Kind.Mixed }
+    }
+    if ints { Kind.Ints } else if numbers { Kind.Numbers } else { Kind.Strings }
+}
+
+@inline
+fn value_of(bits: i64) -> Value { Value { bits: bits as u64 } }
+
+@cold
+@noinline
+fn flip(mut bits: [i64]) { for i in 0..bits.len { bits[i] ^= 0x8000_0000 } }
+
+@cold
+@noinline
+fn reverse(mut bits: [i64]) { bits.reverse() }
+
+pub fn sort_ints(mut bits: [i64], falls: bool, mut scratch: [i64])
+    requires bits.len <= RANKED_MOST || scratch.len >= bits.len
+{
+    flip(mut bits)
+    sort_words(mut bits, mut scratch, SPARE_BITS)
+    flip(mut bits)
+    if falls { reverse(mut bits) }
+}
+
+@cold
+@noinline
+fn numbers_to_keys(mut bits: [i64]) {
+    for i in 0..bits.len {
+        let value = value_of(bits[i])
+        let f = if value.is_int() { value.to_int() as f64 } else { value.to_double() }
+        bits[i] = turned(f.to_bits() as i64, Form.Float, i64.MAX)
+    }
+}
+
+@noinline
+fn number_of(key: i64) -> i64 {
+    Value.number(f64.from_bits(turned(key, Form.Float, i64.MAX) as u64)).bits as i64
+}
+
+pub fn sort_numbers(mut bits: [i64], falls: bool, mut scratch: [i64])
+    requires bits.len <= RANKED_MOST || scratch.len >= bits.len
+{
+    numbers_to_keys(mut bits)
+    sort_words(mut bits, mut scratch, SPARE_BITS_OF_FLOATS)
+    for i in 0..bits.len { bits[i] = number_of(bits[i]) }
+    if falls { reverse(mut bits) }
+}
+
+@inline
+fn digits_of(x: u64) -> usize
+    ensures 1 <= result && result <= 10
+{
+    let odd = max(x | 1, 1)
+    let least = (64 - odd.leading_zeros()) as usize * 1233 / 4096 % 10
+    least + (odd >= TENS[least]) as usize
+}
+
+@inline
+fn text_key(i: i32, longest: usize) -> i64
+    requires longest <= 10
+{
+    let far = i.magnitude()
+    let digits = digits_of(far)
+    let scaled = far *% TENS[longest - min(digits, longest)] *% 16 +% digits as u64
+    (scaled +% if i < 0 { 0 } else { TENS[longest] *% 16 }) as i64
+}
+
+@inline
+fn int_of(key: i64, longest: usize) -> i32
+    requires longest <= 10
+{
+    let bias = (TENS[longest] *% 16) as i64
+    let sign = if key < bias { -1i64 } else { 1 }
+    let scaled = if key < bias { key } else { key -% bias }
+    let digits = min((scaled & 15) as usize, longest)
+    let far = (scaled >> 4) as f64 / TENS[longest - digits] as i64 as f64
+    (far as i64 *% sign) as i32
+}
+
+@cold
+@noinline
+fn longest_of(bits: [i64]) -> usize
+    ensures result <= 10
+{
+    var longest = 1usize
+    for i in 0..bits.len {
+        longest = max(longest, digits_of(value_of(bits[i]).to_int().magnitude()))
+    }
+    min(longest, 10)
+}
+
+@cold
+@noinline
+fn ints_to_texts(mut bits: [i64], longest: usize)
+    requires longest <= 10
+{
+    for i in 0..bits.len { bits[i] = text_key(value_of(bits[i]).to_int(), longest) }
+}
+
+@cold
+@noinline
+fn texts_to_ints(mut bits: [i64], longest: usize)
+    requires longest <= 10
+{
+    for i in 0..bits.len { bits[i] = Value.int(int_of(bits[i], longest)).bits as i64 }
+}
+
+pub fn sort_ints_as_text(mut bits: [i64], mut scratch: [i64])
+    requires bits.len <= RANKED_MOST || scratch.len >= bits.len
+{
+    let longest = longest_of(bits)
+    ints_to_texts(mut bits, longest)
+    sort_words(mut bits, mut scratch, SPARE_BITS)
+    texts_to_ints(mut bits, longest)
+}
+
+law a_key_comes_back {
+    any x: i64, form: Form, top: i64
+    top > 0 && -top - 1 <= x && x <= top implies turned(turned(x, form, top), form, top) == x
+}
+
+law keys_of_floats_rise {
+    any a: i64, b: i64, top: i64
+    top > 0 &&
+        -top - 1 <= a &&
+        a <= top &&
+        -top - 1 <= b &&
+        b <= top &&
+        (0 <= a && a < b || a < 0 && 0 <= b || b < a && a < 0) implies
+        turned(a, Form.Float, top) < turned(b, Form.Float, top)
+}
+
+law keys_of_unsigned_rise {
+    any a: u64, b: u64
+    a < b implies
+        turned(a as i64, Form.Unsigned, i64.MAX) < turned(b as i64, Form.Unsigned, i64.MAX)
+}
+
+law keys_of_unsigned_words_rise {
+    any a: u32, b: u32
+    a < b implies
+        turned(a as i32 as i64, Form.Unsigned, 0x7fff_ffff) <
+            turned(b as i32 as i64, Form.Unsigned, 0x7fff_ffff)
+}
+
+struct Item {
+    key: u8
+    was: u32
+}
+
+struct Stopped {}
+
+fn items_of(keys: [u8], times: usize) -> Vec<Item>
+    needs Alloc
+{
+    var items: Vec<Item> = []
+    for t in 0..times {
+        for key in keys {
+            items.push(Item { key: key +% (t / 3) as u8, was: items.len as u32 })
+        }
+    }
+    items
+}
+
+fn is_same_set(items: [Item]) -> bool
+    needs Alloc
+{
+    var seen: Vec<bool> = [false; items.len]
+    for item in items {
+        let at = item.was as usize
+        if at >= seen.len || seen[at] { return false }
+        seen[at] = true
+    }
+    true
+}
+
+fn model(mut items: [Item]) {
+    for i in 1..items.len {
+        var j = i
+        while j > 0 && items[j - 1].key > items[j].key
+            invariant j <= i
+            decreases j
+        {
+            items.swap(j - 1, j)
+            j -= 1
+        }
+    }
+}
+
+test "a merge sort is stable and loses nothing"(keys: [u8], times: u8) {
+    var items = items_of(keys[..min(keys.len, 200)], times as usize % 8 + 1)
+    var wanted = items.clone()
+    model(mut wanted)
+    var scratch: Vec<Item> = [Item { key: 0, was: 0 }; items.len / 2]
+    var asked = 0usize
+    merge_sort(mut items, mut scratch, |a, b| {
+        asked += 1
+        if asked > 1_000_000 { fail Stopped {} }
+        a.key > b.key
+    }) catch { _ => panic("stopped") }
+    expect items.len == wanted.len
+    for i in 0..items.len { expect items[i].was == wanted[i].was && items[i].key == wanted[i].key }
+}
+
+test "a comparison without sense or with an end does no harm"(
+    keys: [u8],
+    times: u8,
+    answers: u64,
+    last: u16
+) {
+    var items = items_of(keys, times as usize % 16 + 1)
+    var scratch: Vec<Item> = [Item { key: 0, was: 0 }; items.len / 2]
+    var (state, asked) = (answers, 0usize)
+    var stopped = false
+    merge_sort(mut items, mut scratch, |a, b| {
+        asked += 1
+        if asked > last as usize * 4 { fail Stopped {} }
+        state = state *% 0x5851_f42d_4c95_7f2d +% 0x1405_7b7e_f767_814f
+        state >> 63 != 0
+    }) catch { _ => { stopped = true } }
+    for item in items { expect (item.was as usize) < items.len }
+    if !stopped { expect is_same_set(items) }
+}
+
+test "sorted and reversed input is asked about once"(n: u16) {
+    let n = n as usize % 3000 + 2
+    for turns in [false, true] {
+        var items: Vec<u32> = []
+        for i in 0..n { items.push(if turns { n - i } else { i } as u32) }
+        var scratch: Vec<u32> = [0; n / 2]
+        var asked = 0usize
+        merge_sort(mut items, mut scratch, |a, b| {
+            asked += 1
+            if asked > n { fail Stopped {} }
+            a > b
+        }) catch { _ => panic("stopped") }
+        expect asked == n - 1 && items.is_sorted()
+    }
+}
+
+test "bytes and halves"(bytes: [u8], units: [i16], times: u8) {
+    for form in [Form.Unsigned, Form.Signed] {
+        var ours = bytes.to_vec()
+        sort_bytes(mut ours, form)
+        var wanted = bytes.to_vec()
+        if form is Signed { wanted.sort_by(|a, b| (a as i8).cmp(b as i8)) } else { wanted.sort() }
+        expect ours == wanted
+    }
+    var many: Vec<i16> = []
+    for t in 0..times as usize { for unit in units { many.push(unit *% (t as i16 * 2 + 1)) } }
+    for form in [Form.Unsigned, Form.Signed, Form.Float] {
+        var (ours, wanted) = (many.clone(), many.clone())
+        var scratch: Vec<i16> = [0; many.len]
+        sort_halves(mut ours, form, mut scratch)
+        turn<i16, 16>(mut wanted, form, true)
+        wanted.sort()
+        turn<i16, 16>(mut wanted, form, false)
+        expect ours == wanted
+        if form is Unsigned { for i in 1..ours.len { expect ours[i - 1] as u16 <= ours[i] as u16 } }
+    }
+}
+
+test "words, singles and doubles"(words: [i64], singles: [f32], doubles: [f64]) {
+    var unsigned = words.to_vec()
+    var scratch: Vec<i64> = [0; words.len]
+    sort_doubles(mut unsigned, Form.Unsigned, mut scratch)
+    for i in 1..words.len { expect unsigned[i - 1] as u64 <= unsigned[i] as u64 }
+    var bits: Vec<i32> = []
+    for f in singles { bits.push(f.to_bits() as i32) }
+    var scratch: Vec<i32> = [0; bits.len]
+    sort_singles(mut bits, Form.Float, mut scratch)
+    for i in 1..bits.len {
+        let (a, b) = (f32.from_bits(bits[i - 1] as u32), f32.from_bits(bits[i] as u32))
+        expect b != b && bits[i] == 0x7fc0_0000 || a < b || a == b && bits[i - 1] <= bits[i]
+    }
+    var values: Vec<i64> = []
+    for f in doubles {
+        if f == f && f.to_bits() != 1 << 63 { values.push(Value.number(f).bits as i64) }
+    }
+    let sum = values.len
+    var scratch: Vec<i64> = [0; values.len]
+    for falls in [false, true] {
+        sort_numbers(mut values, falls, mut scratch)
+        expect values.len == sum
+        for i in 1..values.len {
+            let (a, b) = (value_of(values[i - 1]).as_number(), value_of(values[i]).as_number())
+            let (Some(a), Some(b)) = (a, b) else { panic("no number") }
+            expect if falls { a >= b } else { a <= b }
+        }
+    }
+}
+
+test "ints by size and by text"(ints: [i32], close: [i8]) {
+    var values: Vec<Value> = []
+    for i in ints { values.push(Value.int(i)) }
+    for i in close { values.push(Value.int(i as i32)) }
+    if values.len > 0 { expect kind_of(values) is Ints }
+    var bits: Vec<i64> = []
+    for value in values { bits.push(value.bits as i64) }
+    var scratch: Vec<i64> = [0; bits.len]
+    sort_ints(mut bits, false, mut scratch)
+    for i in 1..bits.len {
+        expect value_of(bits[i - 1]).to_int() <= value_of(bits[i]).to_int()
+    }
+    sort_ints(mut bits, true, mut scratch)
+    for i in 1..bits.len {
+        expect value_of(bits[i - 1]).to_int() >= value_of(bits[i]).to_int()
+    }
+    sort_ints_as_text(mut bits, mut scratch)
+    for i in 1..bits.len {
+        let (a, b) = (value_of(bits[i - 1]).to_int(), value_of(bits[i]).to_int())
+        expect "{a}" <= "{b}"
+    }
+    for i in ints { expect digits_of(i.magnitude()) == "{i.magnitude()}".len }
+    for i in ints { expect int_of(text_key(i, 10), 10) == i }
+}
+
+fn sorts_like_std<U: Int + Copy + Ord, const N: usize>(start: [U], state: u64, n: usize, shape: u8)
+    needs Alloc
+    requires 0 < N && N <= 32
+{
+    var (keys, state) = (start.to_vec(), state)
+    for i in 0..n {
+        state = state *% 0x5851_f42d_4c95_7f2d +% 0x1405_7b7e_f767_814f
+        let x = state >> 7
+        keys.push(U.wrap_from(match shape % 8 {
+            0 => x
+            1 => i as u64
+            2 => (n - i) as u64
+            3 => if x % 64 == 0 { x } else { i as u64 *% 0x1_0000_0101 }
+            4 => x % 3
+            5 => x % 1000 +% state << 60
+            6 => 7
+            _ => x >> (state >> 59) as u32
+        }))
+    }
+    var (wanted, scratch) = (keys.clone(), keys.clone())
+    wanted.sort()
+    if N == 0 || N > 32 { return }
+    sort_units<U, N>(mut keys, Form.Signed, mut scratch)
+    expect keys == wanted
+}
+
+test "keys of every width"(
+    small: [i16],
+    middle: [i32],
+    wide: [i64],
+    state: u64,
+    n: u16,
+    shape: u8
+) {
+    let n = n as usize % 2500
+    sorts_like_std<i16, 16>(small, state, n, shape)
+    sorts_like_std<i32, 8>(middle, state, n, shape)
+    sorts_like_std<i64, 8>(wide, state, n, shape)
+}
+
+fn turns_like_one<U: Int + Copy + Eq, const N: usize>(units: [U])
+    needs Alloc
+    requires 0 < N && N <= 32
+{
+    for form in [Form.Signed, Form.Unsigned, Form.Float] {
+        for is_first in [false, true] {
+            var together = units.to_vec()
+            turn<U, N>(mut together, form, is_first)
+            for i in 0..units.len {
+                expect together[i].widen() == key_of(units[i], form, is_first) as u64
+            }
+        }
+    }
+}
+
+test "keys made together are those made one by one"(halves: [i16], singles: [i32], doubles: [i64]) {
+    turns_like_one<i16, 16>(halves)
+    turns_like_one<i32, 8>(singles)
+    turns_like_one<i64, 4>(doubles)
+}

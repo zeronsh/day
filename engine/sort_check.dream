@@ -1,0 +1,172 @@
+use sort.{
+    Form, RANKED_MOST, merge_sort, sort_bytes, sort_doubles, sort_halves, sort_ints,
+    sort_ints_as_text, sort_numbers, sort_singles
+}
+use value.Value
+
+const SHAPES: usize = 8
+
+struct Stopped {}
+
+fn next(mut state: u64) -> u64 {
+    state = state +% 0x9e37_79b9_7f4a_7c15
+    let a = (state ^ state / 0x4000_0000) *% 0xbf58_476d_1ce4_e5b9
+    let b = (a ^ a / 0x800_0000) *% 0x94d0_49bb_1331_11eb
+    b ^ b / 0x8000_0000
+}
+
+fn value(shape: usize, i: usize, n: usize, mut state: u64) -> u64 {
+    let r = next(mut state)
+    match shape {
+        0 => r
+        1 => i as u64 *% 1000
+        2 => (n -% i) as u64 *% 1000
+        3 => if r % 50 == 0 { r / 4096 } else { i as u64 *% 0x1_0000_0001 }
+        4 => r % 10
+        5 => r % 1000
+        6 => if i *% 100 >= n *% 99 { r % (n as u64 | 1) } else { i as u64 }
+        _ => (i % (n / 2 + 1)) as u64
+    }
+}
+
+fn run<T: Copy>(
+    shape: usize,
+    n: usize,
+    zero: T,
+    make: fn(u64) -> T,
+    sort: fn(mut [T], mut [T])
+) -> f64
+    needs Alloc, Clock
+{
+    let n = max(n, 1)
+    let sets = max(16_384 / n, 1)
+    var state = 7u64
+    var base: Vec<T> = []
+    for _ in 0..sets { for i in 0..n { base.push(make(value(shape, i, n, mut state))) } }
+    let rounds = max(3, 200_000 / n)
+    var work: Vec<T> = [zero; n]
+    var scratch: Vec<T> = [zero; n]
+    var best = 1e30
+    for _ in 0..9 {
+        let start = Clock.now()
+        for round in 0..rounds {
+            let at = round % sets * n
+            if at + n <= base.len { work.copy_from(base[at..at + n]) }
+            sort(mut work, mut scratch)
+        }
+        let spent = Clock.now().since(start).as_nanos() as f64
+        best = if spent < best { spent } else { best }
+    }
+    best / (rounds * n) as f64
+}
+
+@inline
+fn has_room(n: usize, room: usize) -> bool
+    ensures result == (n <= RANKED_MOST || room >= n)
+{
+    n <= RANKED_MOST || room >= n
+}
+
+fn compared(shape: usize, n: usize) -> f64
+    needs Alloc
+{
+    var state = 7u64
+    var work: Vec<i64> = []
+    for i in 0..n { work.push(value(shape, i, n, mut state) as i64) }
+    var scratch: Vec<i64> = [0; n / 2]
+    var asked = 0usize
+    merge_sort(mut work, mut scratch, |a, b| {
+        asked +%= 1
+        if asked == 0 { fail Stopped {} }
+        a > b
+    }) catch { _ => {} }
+    asked as f64 / n as f64
+}
+
+fn every_int(part: usize) -> usize
+    needs Alloc
+    requires part < 8
+{
+    var wrong = 0usize
+    var bits: Vec<i64> = [0; 65536]
+    var scratch: Vec<i64> = [0; 65536]
+    for block in part * 8192..(part + 1) * 8192 {
+        var sum = 0i64
+        for i in 0..bits.len {
+            bits[i] = Value.int((block *% 65536 +% i) as u32 as i32).bits as i64
+            sum = sum +% bits[i] *% bits[i]
+        }
+        if has_room(bits.len, scratch.len) { sort_ints_as_text(mut bits, mut scratch) }
+        for bit in bits { sum = sum -% bit *% bit }
+        wrong +%= (sum != 0) as usize
+    }
+    wrong
+}
+
+fn bench(n: usize)
+    needs Alloc, Clock, Out
+{
+    for shape in 0..SHAPES {
+        let a = run(shape, n, 0u8, |x| x as u8, |mut xs, mut _ys| sort_bytes(mut xs, Form.Unsigned))
+        let b = run(shape, n, 0i16, |x| x as i16, |mut xs, mut ys| if has_room(xs.len, ys.len) {
+            sort_halves(mut xs, Form.Signed, mut ys)
+        })
+        let c = run(shape, n, 0i32, |x| x as i32, |mut xs, mut ys| if has_room(xs.len, ys.len) {
+            sort_singles(mut xs, Form.Signed, mut ys)
+        })
+        let d = run(shape, n, 0i64, |x| x as i64, |mut xs, mut ys| if has_room(xs.len, ys.len) {
+            sort_doubles(mut xs, Form.Signed, mut ys)
+        })
+        let e = run(
+            shape,
+            n,
+            0i64,
+            |x| (x as i64 as f64).to_bits() as i64,
+            |mut xs, mut ys| if has_room(xs.len, ys.len) {
+                sort_doubles(mut xs, Form.Float, mut ys)
+            }
+        )
+        let f = run(
+            shape,
+            n,
+            0i64,
+            |x| Value.int(x as i32).bits as i64,
+            |mut xs, mut ys| if has_room(xs.len, ys.len) {
+                sort_ints(mut xs, false, mut ys)
+            }
+        )
+        let g = run(
+            shape,
+            n,
+            0i64,
+            |x| Value.number(x as i64 as f64 / 8.0).bits as i64,
+            |mut xs, mut ys| if has_room(xs.len, ys.len) {
+                sort_numbers(mut xs, false, mut ys)
+            }
+        )
+        let h = run(
+            shape,
+            n,
+            0i64,
+            |x| Value.int(x as i32).bits as i64,
+            |mut xs, mut ys| if has_room(xs.len, ys.len) {
+                sort_ints_as_text(mut xs, mut ys)
+            }
+        )
+        let m = run(shape, n, 0i64, |x| x as i64, |mut xs, mut ys| if ys.len >= xs.len / 2 {
+            merge_sort(mut xs, mut ys, |a, b| {
+                if a == 77_777_777 { fail Stopped {} }
+                a > b
+            }) catch { _ => {} }
+        })
+        Out.println("{n} {shape} {a:.2} {b:.2} {c:.2} {d:.2} {e:.2} {f:.2} {g:.2} {h:.2} {m:.2} {compared(shape, n):.3}")
+    }
+}
+
+fn main(args: [str])
+    needs Alloc, Clock, Out
+{
+    if args.len < 3 { return }
+    let Some(n) = args[2].to_usize() else { return }
+    if args[1] == "every" { Out.println("{every_int(n % 8)}") } else { bench(n) }
+}
