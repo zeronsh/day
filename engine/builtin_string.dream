@@ -457,7 +457,22 @@ pub fn repeated(mut vm: Vm, s: Gc<Text>, count: f64) -> Gc<Text>
     if count == 1.0 { return s }
     let all = count * s.len as f64
     if all > text_most(vm) as f64 { fail too_long(mut vm) }
-    filled(mut vm, all as usize, vm.empty(), s, false)?
+    let (all, n) = (all as usize, s.len as usize)
+    match vm.chars_near(s)? {
+        Narrow(text) => {
+            if n == 1 && all as i64 <= PADDED_NEAR {
+                return padded_near(mut vm, 0, 0, text[0], all as u64, false)?
+            }
+            let out = new_narrow(mut vm, all)?
+            repeat_into(mut out.narrow_room(0, all), text)
+            out
+        }
+        Wide(text) => {
+            let out = new_wide(mut vm, all)?
+            repeat_into(mut out.narrow_room(0, all *% 2), text.as_bytes())
+            out
+        }
+    }
 }
 
 fn filled(mut vm: Vm, all: usize, s: Gc<Text>, filler: Gc<Text>, at_start: bool) -> Gc<Text>
@@ -476,6 +491,16 @@ fn filled(mut vm: Vm, all: usize, s: Gc<Text>, filler: Gc<Text>, at_start: bool)
     let size = if narrow { 1usize } else { 2 }
     spread(mut out.narrow_room(from *% size, (all - n) *% size), first *% size)
     out
+}
+
+fn repeat_into(mut to: [u8], text: [u8]) {
+    let n = min(to.len, text.len)
+    if n < 8 {
+        for i in 0..n { to[i] = text[i] }
+    } else {
+        to[..n].copy_from(text[..n])
+    }
+    spread(mut to, n)
 }
 
 @noinline
