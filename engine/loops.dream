@@ -455,10 +455,11 @@ fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
     let held = list.extent().len
     if is_plain_array(mut vm, v)? {
         let more = Gc<Object>.at(v.bits).extent().len
-        if (held as u64 + more as u64) -% 1 < JOINED_MOST && !list.is_sparse() {
-            let made = vm.array_new(0, held + more)?
+        let joins = held == 0 || held as u64 + more as u64 <= JOINED_MOST
+        if more != 0 && joins && !list.is_sparse() {
+            let made = vm.array_new(0, held +% more)?
             for j in 0..held { made.element_put(j, list.element_get(j)) }
-            made.extent().now().len = held
+            if held != 0 { made.extent().now().len = held }
             iterate_append(mut vm, made, Iterate { iterator: v, next: EMPTY })?
             return made.value()
         }
