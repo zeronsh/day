@@ -21,10 +21,10 @@ use regexp_runs.{Runs, Spans, ends_of}
 use regexps.{
     Search, LEGACY, MATCH, MATCH_ALL, REPLACE, SEARCH, SPLIT, has_our_exec, has_our_species,
     has_our_match, is_found, is_plain, is_pristine, is_whole, pattern_for, pattern_new,
-    regexp_object, regexp_quick, search_open
+    regexp_object, regexp_quick, search_open, short_hits
 }
 use std.cpu.likely
-use string.{concat, slice, text_of_bytes}
+use string.{concat, slice, text_of, text_of_bytes}
 use throw.{syntax_error, type_error}
 use unicode.is_space
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
@@ -348,11 +348,12 @@ fn regexp_source(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn flags_text(mut vm: Vm, flags: u8) -> Value
     fails Thrown
 {
-    var out = Builder {}
+    var (letters, n) = ([0u8; 8], 0usize)
     for i in 0..8usize {
-        if flags >> i as u32 & 1 != 0 { out.unit(mut vm, b"dgimsuvy"[i] as u16)? }
+        letters[n % 8] = b"dgimsuvy"[i]
+        n += (flags >> i as u32 & 1) as usize
     }
-    out.finish(mut vm)?.value()
+    text_of(mut vm, Narrow(letters[..min(n, 8)]))?.value()
 }
 
 fn regexp_flags(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -455,6 +456,25 @@ pub fn text_matched(mut vm: Vm, result: Value) -> Gc<Text>
     vm.to_text(v)?
 }
 
+@noinline
+fn pieces_at(mut vm: Vm, found: Search, hits: u64, joined: bool) -> Value
+    fails Thrown
+{
+    if hits == 0 { return NULL }
+    let starts = if joined { hits & ~(hits << 1) } else { hits }
+    let a = vm.array_new(0, starts.count_ones())?
+    var left = starts
+    while left != 0 {
+        let from = left.trailing_zeros()
+        let n = if joined { (~(hits >> from)).trailing_zeros() } else { 1 }
+        let v = found.piece(mut vm, from as usize, (from + n) as usize)?
+        vm.array_push(a, v)?
+        left &= left - 1
+        if left == 0 { found.told_at(mut vm, from as usize) }
+    }
+    a.value()
+}
+
 fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
     fails Thrown
 {
@@ -462,6 +482,9 @@ fn match_texts(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>) -> Value
     r.now().last_index = Value.int(0)
     var found = search_open(mut vm, p, s)?
     let sticky = p.flags & STICKY
+    if sticky == 0 && found.text is Narrow(text) && short_hits(p, text) is Some((hits, joined)) {
+        return pieces_at(mut vm, found, hits, joined)?
+    }
     if !found.find(mut vm, 0, sticky)? { return NULL }
     let a = vm.array_new(0)?
     if found.runs() is Some(runs) {

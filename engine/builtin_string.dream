@@ -225,6 +225,9 @@ fn string_from_char_code(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn string_from_code_point(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
+    if args is [only] && only.is_int() && only.to_int() as u32 <= 0x10ffff {
+        return code_point_text(mut vm, only.to_int() as u32)?.value()
+    }
     var out = Builder.with_room(mut vm, args.len)?
     for v in args {
         let f = vm.to_number(v)?
@@ -707,6 +710,14 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let Some(first) = text.find(wanted, 0) else { return s.value() }
     if !runs && !all && template.find(DOLLAR, 0) is None {
         return spliced(mut vm, text, first, first + wanted.len(), template)?.value()
+    }
+    if runs && !all {
+        let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
+        let made = try cb.element(mut vm, p.value(), first as i64, s.to())
+        cb.close(mut vm)
+        let put = vm.to_text(made?)?
+        let more = vm.chars(put)?
+        return spliced(mut vm, text, first, first + wanted.len(), more)?.value()
     }
     let each = if runs {
         Some(callback_open(mut vm, replacement, UNDEFINED, 3)?)
