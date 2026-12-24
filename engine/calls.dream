@@ -625,7 +625,7 @@ pub fn call_pair(mut vm: Vm, callee: Value, a: Value, b: Value) -> Value
     r.put(2, b)
     arguments_fill(r, 2, code.nparams as u64)
     vm.argc = 2
-    frame_run(mut vm, r, code.start)?
+    frame_entered(mut vm, r, code.start)?
 }
 
 pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Regs
@@ -643,7 +643,15 @@ pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Re
     r
 }
 
+@noinline
 pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
+    fails Thrown
+{
+    frame_entered(mut vm, r, pc)?
+}
+
+@inline
+pub fn frame_entered(mut vm: Vm, r: Regs, pc: Pc) -> Value
     fails Thrown
 {
     let (base, back, top) = (vm.base, vm.pc, vm.top)

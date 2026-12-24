@@ -1,4 +1,4 @@
-use calls.{ENTRY_SLOTS, call, frame_open, frame_run, native_low, stack_low, too_deep}
+use calls.{ENTRY_SLOTS, call, frame_entered, frame_open, native_low, stack_low, too_deep}
 use frame.{Pc, Regs}
 use layout.{
     CLASS_CTOR, FUNCTION, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, Thrown
@@ -71,21 +71,14 @@ impl Callback {
     {
         let r = self.frame
         r.put(0, self.this)
-        for j in self.argc + 1..=self.wanted { r.put(j, UNDEFINED) }
-        let done = if self.how == SCRIPT {
-            vm.argc = self.argc
-            r.set_link(4, self.f)
-            try frame_run(mut vm, r, self.start)
-        } else {
-            try self.run_other(mut vm)
+        var j = self.argc
+        while j < self.wanted {
+            j += 1
+            r.put(j, UNDEFINED)
         }
-        match done {
-            Ok(v) => v
-            Err(e) => {
-                vm.top = self.outer
-                fail e
-            }
-        }
+        if self.how != SCRIPT { return self.run_other(mut vm)? }
+        vm.argc = self.argc
+        frame_entered(mut vm, r, self.start)?
     }
     @noinline
     fn run_other(self, mut vm: Vm) -> Value
