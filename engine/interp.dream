@@ -217,7 +217,7 @@ pub fn op_check_tdz() {
 }
 
 @inline
-fn tagged(t: u64, u: u32) -> Value { Value { bits: t | u as u64 } }
+fn tagged(t: u64, u: u32) -> Value { Value { bits: t +% u as u64 } }
 
 @inline
 fn whole<const A: usize, const F: usize>(a: Value, b: Value, y: i32, t: u64) -> Value? {
@@ -420,6 +420,7 @@ fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
         return if x as u32 & 0x7fff_ffff == 0 { None } else { Some(tagged(t, 0 -% x as u32)) }
     }
     if U == INC { return raised(a, t) }
+    if U == DEC && on_arm() { return Some(tagged(t, x.checked_sub(1)? as u32)) }
     if U == DEC { return if x == i32.MIN { None } else { Some(tagged(t, x as u32 -% 1)) } }
     if U == NOT { Some(tagged(t, ~x as u32)) } else { Some(a) }
 }
@@ -427,6 +428,7 @@ fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
 @inline
 pub fn raised(a: Value, t: u64) -> Value? {
     let x = low(a)
+    if on_arm() { return Some(tagged(t, x.checked_add(1)? as u32)) }
     if unlikely(x == i32.MAX) { None } else { Some(tagged(t, x as u32 +% 1)) }
 }
 
