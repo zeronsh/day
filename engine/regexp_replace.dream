@@ -378,14 +378,15 @@ fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars, known:
     }
     if sticky != 0 && !every { r.now().last_index = Value.int(found.found.end() as i32) }
     var pieces = Pieces {}
-    var copied = 0usize
+    var (copied, last) = (0usize, 0usize)
     loop {
         let next = found.after()
-        found.told(mut vm)
+        last = found.found.from()
         pieces.put(mut vm, text, copied, found.found.from(), template)?
         copied = found.found.end()
         if !every || !found.find(mut vm, next, sticky)? { break }
     }
+    found.told_at(mut vm, last)
     pieces.put(mut vm, text, copied, text.len(), Narrow([]))?
     match mut pieces.out {
         Some(out) => out.finish(mut vm)?.value()
@@ -423,16 +424,17 @@ pub fn replace_ours(
     let text = found.text
     var out = Builder.with_room(mut vm, text.len(), text is Wide(_))?
     let parts = parts_of(template, p)
-    var copied = 0usize
+    var (copied, last) = (0usize, 0usize)
     loop {
-        found.told(mut vm)
         let (from, end) = (found.found.from(), found.found.end())
+        last = from
         let next = found.after()
         out.chars(mut vm, cut(text, copied, from))?
         copied = end
         expand(mut out, mut vm, template, parts, found)?
         if !every || !found.find(mut vm, next, how)? { break }
     }
+    found.told_at(mut vm, last)
     out.chars(mut vm, cut(text, copied, text.len()))?
     out.finish(mut vm)?.value()
 }

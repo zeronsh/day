@@ -84,9 +84,6 @@ impl Chars {
         if self is Narrow(hay) && wanted is Narrow(w) && ends_near(hay) && ends_near(w) {
             return near_find(hay, w, from)
         }
-        if self is Wide(hay) && hay.len - from <= 16 && ahead<u16, 16>(hay, from) is Some(v) {
-            return few_find(self, v, wanted, from)
-        }
         let (first, last) = (wanted.at(0), wanted.at(wanted.len() - 1))
         if self is Narrow(_) && (first | last) > 0xff { return None }
         if wanted.len() == 1 { return seek_one(self, self.lanes(first), from) }
@@ -114,9 +111,6 @@ impl Chars {
         if wanted.len() > self.len() { return None }
         let top = min(from, self.len() - wanted.len())
         if wanted.len() == 0 { return Some(top) }
-        if self is Wide(hay) && hay.len <= 16 && ahead<u16, 16>(hay, 0) is Some(v) {
-            return few_find_last(self, v, wanted, top)
-        }
         let (first, last) = (wanted.at(0), wanted.at(wanted.len() - 1))
         if self is Narrow(_) && (first | last) > 0xff { return None }
         seek_last(self, self.lanes(first), self.lanes(last), wanted, top)
@@ -460,48 +454,6 @@ fn near_find(hay: [u8], wanted: [u8], from: usize) -> usize?
 {
     let at = first_near(place(hay), hay.len as u64, place(wanted), wanted.len as u64, from as u64)
     if at == NOWHERE { None } else { Some(at as usize) }
-}
-
-@inline
-fn few_spots(v: Simd<u16, 16>, wanted: Chars, room: usize) -> u32
-    requires wanted.len() > 0
-{
-    let gap = wanted.len() - 1
-    let first = unit_mask(v.lanes_eq(Simd.splat(wanted.at(0))))
-    let last = unit_mask(v.lanes_eq(Simd.splat(wanted.at(gap))))
-    let own = u32.MAX >> (32 -% room as u32 *% 2) % 32
-    first & last >> (gap as u32 *% 2) % 32 & own & 0x5555_5555
-}
-
-@noinline
-fn few_find(text: Chars, v: Simd<u16, 16>, wanted: Chars, from: usize) -> usize?
-    requires wanted.len() > 0 && text.has_room(wanted, from)
-    ensures result is Some(i) implies i >= from && text.has_room(wanted, i)
-{
-    var bits = few_spots(v, wanted, text.len() - from - wanted.len() + 1)
-    while bits != 0 {
-        let at = from + bits.trailing_zeros() as usize / 2
-        if !text.has_room(wanted, at) { break }
-        if text.stands(wanted, at) { return Some(at) }
-        bits &= bits -% 1
-    }
-    None
-}
-
-@noinline
-fn few_find_last(text: Chars, v: Simd<u16, 16>, wanted: Chars, top: usize) -> usize?
-    requires wanted.len() > 0 && text.has_room(wanted, top)
-    ensures result is Some(i) implies i <= top && text.has_room(wanted, i)
-{
-    var bits = few_spots(v, wanted, top + 1)
-    while bits != 0 {
-        let place = 31 - bits.leading_zeros() % 32
-        let at = place as usize / 2
-        if at > top { break }
-        if text.stands(wanted, at) { return Some(at) }
-        bits ^= 1u32 << place
-    }
-    None
 }
 
 @noinline

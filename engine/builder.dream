@@ -1,6 +1,7 @@
 use chars.{Chars, is_latin1, narrow, surrogates, widen}
 use chars.Chars.{Narrow, Wide}
 use layout.{Gc, Link, Text, Thrown}
+use near.ahead
 use number.{F64_ROOM, f64_write, i32_write}
 use std.cpu.{likely, unlikely}
 use string.{TEXT_MOST, new_narrow, new_wide, text_grow, text_of, text_trim, too_long}
@@ -9,6 +10,7 @@ use vm.Vm
 
 const SMALL: usize = 128
 const SPARE: usize = 15
+const NEAR: usize = 16
 const FEW: usize = 0x1000
 
 @noinline
@@ -124,6 +126,17 @@ impl Builder {
         fails Thrown
     {
         let n = text.len()
+        if text is Narrow(from) &&
+            n <= NEAR &&
+            self.room - self.len >= NEAR &&
+            !self.wide &&
+            self.held.get() is Some(s) &&
+            ahead<u8, NEAR>(from, 0) is Some(v)
+        {
+            v.store(mut s.narrow_room(self.len, NEAR))
+            self.len += n
+            return
+        }
         if n == 0 { return }
         self.reserve(mut vm, n, text is Wide(_))?
         match self.held.get() {

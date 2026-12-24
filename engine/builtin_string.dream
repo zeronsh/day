@@ -461,9 +461,6 @@ pub fn repeated(mut vm: Vm, s: Gc<Text>, count: f64) -> Gc<Text>
     let (all, n) = (all as usize, s.len as usize)
     match vm.chars_near(s)? {
         Narrow(text) => {
-            if n == 1 && all as i64 <= PADDED_NEAR {
-                return padded_near(mut vm, 0, 0, text[0], all as u64, false)?
-            }
             let out = new_narrow(mut vm, all)?
             repeat_into(mut out.narrow_room(0, all), text)
             out
@@ -511,6 +508,10 @@ fn spread(mut to: [u8], from: usize) {
         to.fill(unit)
         return
     }
+    if to.len <= 16 && from > 0 {
+        for i in from..to.len { to[i] = to[i - from] }
+        return
+    }
     var done = from
     while done > 0 && done < to.len
         decreases to.len -| done
@@ -519,45 +520,6 @@ fn spread(mut to: [u8], from: usize) {
         to.copy_within(0, step, done)
         done += step
     }
-}
-
-const PADDED_NEAR: i64 = 256
-
-@noinline
-fn padded_near(mut vm: Vm, text: u64, n: u64, unit: u8, all: u64, at_start: bool) -> Gc<Text>
-    fails Thrown
-{
-    let out = new_narrow(mut vm, all as usize)?
-    let at = out.bits +% 16
-    let units: Simd<u8, 16> = Simd.splat(unit)
-    var i = 0u64
-    while i < all
-        decreases all -| i
-    {
-        drop_at(at +% i, units)
-        i += 16
-    }
-    copy_near(at +% if at_start { all -% n } else { 0 }, text, n)
-    out
-}
-
-@inline
-fn copy_near(to: u64, from: u64, n: u64) {
-    if n >= 16 {
-        var i = 0u64
-        while i < n -% 16
-            decreases n -| i
-        {
-            drop_at(to +% i, lanes_at<u8, 16>(from +% i))
-            i += 16
-        }
-        return drop_at(to +% n -% 16, lanes_at<u8, 16>(from +% n -% 16))
-    }
-    if n >= 8 {
-        store(to, load<[u8; 8]>(from))
-        return store(to +% n -% 8, load<[u8; 8]>(from +% n -% 8))
-    }
-    for i in 0..n { put_at<u8>(to +% i, byte_at(from +% i)) }
 }
 
 fn padded(mut vm: Vm, this: Value, args: [Value], at_start: bool) -> Value
@@ -569,13 +531,6 @@ fn padded(mut vm: Vm, this: Value, args: [Value], at_start: bool) -> Value
     let v = arg(args, 1)
     let filler = if v == UNDEFINED { vm.atoms.char(b' ') } else { vm.to_text(v)? }
     if filler.len == 0 { return s.value() }
-    if filler.len == 1 &&
-        all <= PADDED_NEAR &&
-        narrow_at(filler) is Some(unit) &&
-        narrow_at(s) is Some(text)
-    {
-        return padded_near(mut vm, text, s.len as u64, byte_at(unit), all as u64, at_start)?.value()
-    }
     filled(mut vm, all as usize, s, filler, at_start)?.value()
 }
 
