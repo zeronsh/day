@@ -1,0 +1,229 @@
+use ast.{Id, List, RequestId, Tree}
+use names.Name
+use parser.{Options, parse}
+
+@derive(Eq, Debug)
+pub enum ExportKind { Local, Indirect, Star, Namespace }
+
+pub struct ModuleImport {
+    pub request: u32
+    pub name: Name
+    pub pos: u32
+}
+
+pub struct ModuleExport {
+    pub kind: ExportKind
+    pub name: Name = Name {}
+    pub import_name: Name = Name {}
+    pub request: u32 = 0
+    pub slot: u32 = 0
+    pub pos: u32
+}
+
+pub struct ModuleSlot {
+    pub name: Name
+    pub is_var: bool = false
+    pub is_const: bool = false
+}
+
+pub struct ModuleScan {
+    pub requests: Vec<RequestId> = []
+    pub imports: Vec<ModuleImport> = []
+    pub exports: Vec<ModuleExport> = []
+    pub slots: Vec<ModuleSlot> = []
+}
+
+struct Known {
+    slot: u32 = 0
+    is_var: bool = false
+}
+
+struct Scanner {
+    known: Vec<Known>
+    scan: ModuleScan = ModuleScan {}
+}
+
+pub fn module_scan(tree: Tree) -> ModuleScan
+    needs Alloc
+{
+    var s = Scanner { known: [Known {}; tree.names.count()] }
+    let root = tree.func(tree.root)
+    for d in tree.decls_of(root.body_scope) {
+        let decl = tree.decl(d)
+        if decl.kind == Var { s.known[decl.name.at as usize].is_var = true }
+    }
+    for x in tree.items(root.body) {
+        match tree.what(x) {
+            Import { specs, request } => {
+                let request = s.request(tree, request)
+                for spec in tree.items(specs) { s.import(tree, spec, request) }
+            }
+            ExportFrom { request, .. } => s.request(tree, request)
+            _ => {}
+        }
+    }
+    for x in tree.items(root.body) {
+        match tree.what(x) {
+            Export { specs, .. } => for spec in tree.items(specs) { s.export(tree, spec) }
+            ExportFrom { specs, request } => {
+                let request = s.request(tree, request)
+                for spec in tree.items(specs) { s.export_from(tree, spec, request) }
+            }
+            _ => {}
+        }
+    }
+    move s.scan
+}
+
+impl Scanner {
+    fn request(mut self, tree: Tree, id: RequestId) -> u32
+        needs Alloc
+    {
+        for (i, other) in self.scan.requests.iter().enumerate() {
+            if same_request(tree, id, other) { return i as u32 }
+        }
+        self.scan.requests.push(id)
+        self.scan.requests.len as u32 -% 1
+    }
+    fn slot(mut self, name: Name, is_const: bool) -> u32
+        needs Alloc
+    {
+        let known = self.known[name.at as usize]
+        if known.slot != 0 { return known.slot - 1 }
+        self.scan.slots.push(ModuleSlot { name, is_var: known.is_var, is_const })
+        self.known[name.at as usize].slot = self.scan.slots.len as u32
+        self.scan.slots.len as u32 -% 1
+    }
+    fn import(mut self, tree: Tree, spec: Id, request: u32)
+        needs Alloc
+    {
+        let pos = tree.pos(spec)
+        match tree.what(spec) {
+            ImportSpec { imported, local } => {
+                self.slot(local, false)
+                self.scan.imports.push(ModuleImport { request, name: imported, pos })
+            }
+            ImportStar { local } => {
+                self.slot(local, true)
+                self.scan.imports.push(ModuleImport { request, name: Name {}, pos })
+            }
+            _ => {}
+        }
+    }
+    fn export(mut self, tree: Tree, spec: Id)
+        needs Alloc
+    {
+        let pos = tree.pos(spec)
+        if tree.what(spec) is ExportSpec { local, exported } {
+            let slot = self.slot(local, false)
+            self.scan.exports.push(match self.scan.imports.at(slot as usize) {
+                Some(i) if i.name.is_none() => ModuleExport {
+                    kind: Namespace,
+                    name: exported,
+                    request: i.request,
+                    slot,
+                    pos
+                }
+                Some(i) => ModuleExport {
+                    kind: Indirect,
+                    name: exported,
+                    import_name: i.name,
+                    request: i.request,
+                    slot,
+                    pos
+                }
+                None => ModuleExport { kind: Local, name: exported, slot, pos }
+            })
+        }
+    }
+    fn export_from(mut self, tree: Tree, spec: Id, request: u32)
+        needs Alloc
+    {
+        let pos = tree.pos(spec)
+        self.scan.exports.push(match tree.what(spec) {
+            ExportSpec { local, exported } => ModuleExport {
+                kind: Indirect,
+                name: exported,
+                import_name: local,
+                request,
+                pos
+            }
+            ExportNamespace { exported } => ModuleExport {
+                kind: Namespace,
+                name: exported,
+                request,
+                pos
+            }
+            _ => ModuleExport { kind: Star, request, pos }
+        })
+    }
+}
+
+fn same_request(tree: Tree, a: RequestId, b: RequestId) -> bool {
+    if a == b { return true }
+    let (x, y) = (tree.request(a), tree.request(b))
+    if tree.count(x.attrs) != tree.count(y.attrs) { return false }
+    if tree.text(x.specifier) != tree.text(y.specifier) { return false }
+    for i in 0..tree.count(x.attrs) / 2 {
+        if !has_attribute(tree, y.attrs, tree.item(x.attrs, i * 2), tree.item(x.attrs, i * 2 + 1)) {
+            return false
+        }
+    }
+    true
+}
+
+fn has_attribute(tree: Tree, attrs: List, key: Id, value: Id) -> bool {
+    for i in 0..tree.count(attrs) / 2 {
+        if tree.text_of(tree.item(attrs, i * 2)) == tree.text_of(key) &&
+            tree.text_of(tree.item(attrs, i * 2 + 1)) == tree.text_of(value)
+        {
+            return true
+        }
+    }
+    false
+}
+
+test "what a module asks for and gives" {
+    let text = b"import d, * as ns from 'm'; import {a as b, 'x y' as c} from 'n'; var v; let l;
+export {v, l as k, b, ns as n}; export * from 'm'; export * as all from 'q' with {type: 'json', a: 'b'};
+export {p as q} from 'q' with {a: 'b', type: 'json'}; import 'q'; export default 1; export function f() {}"
+    let tree = parse(text, Options { goal: Module }) else { panic("rejected") }
+    let s = module_scan(tree)
+    fn named(tree: Tree, n: Name, text: str) -> bool { tree.name_bytes(n) == text.bytes() }
+    let specifiers = ["m", "n", "q", "q"]
+    expect s.requests.len == 4
+    for i in 0..4 {
+        expect tree.text(tree.request(s.requests[i]).specifier) == specifiers[i].bytes()
+    }
+    expect s.imports.len == 4
+    let imports: [(u32, str); 4] = [(0, "default"), (0, ""), (1, "a"), (1, "x y")]
+    for i in 0..4 {
+        expect s.imports[i].request == imports[i].0 && named(tree, s.imports[i].name, imports[i].1)
+    }
+    let slots = ["d", "ns", "b", "c", "v", "l", "*default*", "f"]
+    expect s.slots.len == slots.len
+    for i in 0..slots.len {
+        expect named(tree, s.slots[i].name, slots[i])
+        expect s.slots[i].is_const == (i == 1) && s.slots[i].is_var == (i == 4)
+    }
+    let exports: [(ExportKind, str, str, u32, u32); 9] = [
+        (Local, "v", "", 0, 4),
+        (Local, "k", "", 0, 5),
+        (Indirect, "b", "a", 1, 2),
+        (Namespace, "n", "", 0, 1),
+        (Star, "", "", 0, 0),
+        (Namespace, "all", "", 2, 0),
+        (Indirect, "q", "p", 2, 0),
+        (Local, "default", "", 0, 6),
+        (Local, "f", "", 0, 7)
+    ]
+    expect s.exports.len == exports.len
+    for i in 0..exports.len {
+        let (kind, name, import_name, request, slot) = exports[i]
+        let e = s.exports[i]
+        expect e.kind == kind &&
+            named(tree, e.name, name) &&
+            named(tree, e.import_name, import_name)
+        expect e.request == request && e.slot == slot
+    }
+}
