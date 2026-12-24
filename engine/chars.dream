@@ -1,4 +1,6 @@
 use names.hash_bytes
+use near.{is_near, place}
+use search.{NOWHERE, first_near}
 use std.cpu.unlikely
 
 @derive(Debug)
@@ -79,6 +81,9 @@ impl Chars {
     {
         if !self.has_room(wanted, from) { return None }
         if wanted.len() == 0 { return Some(from) }
+        if self is Narrow(hay) && wanted is Narrow(w) && ends_near(hay) && ends_near(w) {
+            return near_find(hay, w, from)
+        }
         let (first, last) = (wanted.at(0), wanted.at(wanted.len() - 1))
         if self is Narrow(_) && (first | last) > 0xff { return None }
         if wanted.len() == 1 { return seek_one(self, self.lanes(first), from) }
@@ -230,21 +235,14 @@ fn in_units(n: usize, wide: bool) -> usize
 }
 
 @inline
-fn is_near<const UNIT: usize>(
-    heads: [u8],
-    tails: [u8],
-    i: usize,
-    first: Simd<u8, 32>,
-    last: Simd<u8, 32>
-) -> bool
-    requires UNIT == 1 || UNIT == 2
+fn is_close(heads: [u8], tails: [u8], i: usize, first: Simd<u8, 32>, last: Simd<u8, 32>) -> bool
     requires heads.len == tails.len && i <= heads.len && heads.len - i >= 128
 {
     var all: Simd<u8, 32> = Simd.splat(0)
     for k in 0..4usize {
         all = all |
-            lanes_are<UNIT>(Simd.load(heads[i + k * 32..]), first) &
-                lanes_are<UNIT>(Simd.load(tails[i + k * 32..]), last)
+            lanes_are<2>(Simd.load(heads[i + k * 32..]), first) &
+                lanes_are<2>(Simd.load(tails[i + k * 32..]), last)
     }
     all.any()
 }
@@ -421,6 +419,18 @@ macro pair_bits(i: Tokens) -> Code {
     }
 }
 
+@inline
+fn ends_near(text: [u8]) -> bool { text.len > 0 && is_near(text, text.len - 1, 32) }
+
+@noinline
+fn near_find(hay: [u8], wanted: [u8], from: usize) -> usize?
+    requires wanted.len > 0 && wanted.len <= hay.len && from <= hay.len - wanted.len
+    ensures result is Some(i) implies i >= from && i <= hay.len - wanted.len
+{
+    let at = first_near(place(hay), hay.len as u64, place(wanted), wanted.len as u64, from as u64)
+    if at == NOWHERE { None } else { Some(at as usize) }
+}
+
 @noinline
 fn seek(text: Chars, first: Simd<u8, 32>, last: Simd<u8, 32>, wanted: Chars, from: usize) -> usize?
     requires wanted.len() >= 2 && text.has_room(wanted, from)
@@ -437,16 +447,11 @@ fn seek(text: Chars, first: Simd<u8, 32>, last: Simd<u8, 32>, wanted: Chars, fro
         invariant i <= n && i >= in_bytes(from, wide)
         decreases n - i
     {
-        while n - i >= 128
+        while wide && n - i >= 128
             invariant i <= n && i >= in_bytes(from, wide)
             decreases n - i
         {
-            let near = if wide {
-                is_near<2>(heads, tails, i, first, last)
-            } else {
-                is_near<1>(heads, tails, i, first, last)
-            }
-            if near { break }
+            if is_close(heads, tails, i, first, last) { break }
             i += 128
         }
         if i >= n { break }

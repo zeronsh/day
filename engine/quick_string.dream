@@ -1,7 +1,9 @@
 use add_text.SLICE_HEAD
 use calls.op_call_instead
-use layout.{Cell, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
+use layout.{Cell, Gc, NativeFunction, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
 use near.{drop_at, lanes_at}
+use quick.STRING_STARTS
+use search.{NOWHERE, first_near, last_near, same_near}
 use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
@@ -33,6 +35,12 @@ pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
         word_at(v.bits +% 16) +% word_at(v.bits +% 24)
     }
     byte_at(from +% n as u64 +% 16)
+}
+
+@inline
+pub fn narrow_at(s: Gc<Text>) -> u64? {
+    let head = word_at(s.bits)
+    if head & NARROW_HEADS != NARROW_HEAD { None } else { Some(bytes_from(head, s.value())) }
 }
 
 @inline
@@ -156,6 +164,58 @@ pub fn op_cut() {
     put_word(cell.bits +% 16, held)
     put_word(cell.bits +% 24, start)
     r.set(i.target(), cell.value())
+    let pc = pc.on(1)
+    go! {}
+}
+
+pub const STARTS: u8 = 0
+pub const ENDS: u8 = 1
+pub const HOLDS: u8 = 2
+pub const FIRST: u8 = 3
+pub const LAST: u8 = 4
+
+const SEARCHED: u64 = 1024
+
+@inline
+fn bytes_from(head: u64, v: Value) -> u64 {
+    16 +% if head & SLICE_BIT == 0 {
+        v.bits
+    } else {
+        word_at(v.bits +% 16) +% word_at(v.bits +% 24)
+    }
+}
+
+@op
+pub fn op_search() {
+    let c = r.above(pc.second(i) as u64)
+    let (v, p) = (c.get(4), c.get(5))
+    if (v.bits | p.bits) & m != 0 || pc.third(i) != 1 { jump! { op_call_instead } }
+    let (head, other) = (word_at(v.bits), word_at(p.bits))
+    let (n, w) = (Gc<Text>.at(v.bits).len as u64, Gc<Text>.at(p.bits).len as u64)
+    if head & NARROW_HEADS != NARROW_HEAD ||
+        other & NARROW_HEADS != NARROW_HEAD ||
+        n > SEARCHED ||
+        w == 0
+    {
+        jump! { op_call_instead }
+    }
+    let how = (Gc<NativeFunction>.at(c.get(0).bits).quick as u8) -% STRING_STARTS
+    let (text, wanted) = (bytes_from(head, v), bytes_from(other, p))
+    let at = if w > n {
+        NOWHERE
+    } else if how <= ENDS {
+        let from = if how == ENDS { n -% w } else { 0 }
+        if same_near(text +% from, wanted, w) { from } else { NOWHERE }
+    } else if how == LAST {
+        last_near(text, n, wanted, w)
+    } else {
+        first_near(text, n, wanted, w, 0)
+    }
+    r.set(i.target(), if how >= FIRST {
+        Value { bits: t | at }
+    } else {
+        Value.bool(at != NOWHERE)
+    })
     let pc = pc.on(1)
     go! {}
 }

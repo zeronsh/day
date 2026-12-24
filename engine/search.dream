@@ -1,0 +1,71 @@
+use near.lanes_at
+use space.byte_at
+
+pub const NOWHERE: u64 = u32.MAX as u64
+
+@inline
+pub fn same_near(a: u64, b: u64, n: u64) -> bool {
+    var i = 0u64
+    loop
+        decreases n -| i
+    {
+        let same = lanes_at<u8, 32>(a +% i).lanes_eq(lanes_at<u8, 32>(b +% i)).mask()
+        let left = n -| i
+        if left <= 32 { return same as u64 | u64.MAX << (left % 64) as u32 == u64.MAX }
+        if same != u32.MAX { return false }
+        i +|= 32
+    }
+}
+
+macro both_ends(i: Tokens) -> Code {
+    let (text, w) = (Code.ident("text"), Code.ident("w"))
+    let (first, last) = (Code.ident("first"), Code.ident("last"))
+    quote {
+        (lanes_at<u8, 32>($text +% $i).lanes_eq($first) &
+            lanes_at<u8, 32>($text +% $i +% $w -% 1).lanes_eq($last)).mask()
+    }
+}
+
+@inline
+pub fn first_near(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64
+    ensures result == NOWHERE || result >= from && result <= n -| w
+{
+    let first: Simd<u8, 32> = Simd.splat(byte_at(wanted))
+    let last: Simd<u8, 32> = Simd.splat(byte_at(wanted +% w -% 1))
+    let end = n -| w +| 1
+    var i = from
+    while i < end
+        invariant i >= from
+        decreases end -| i
+    {
+        var bits = both_ends! { i }
+        while bits != 0 {
+            let at = i +| bits.trailing_zeros() as u64
+            if at >= end { return NOWHERE }
+            if same_near(text +% at, wanted, w) { return at }
+            bits &= bits -% 1
+        }
+        i +|= 32
+    }
+    NOWHERE
+}
+
+@inline
+pub fn last_near(text: u64, n: u64, wanted: u64, w: u64) -> u64 {
+    let first: Simd<u8, 32> = Simd.splat(byte_at(wanted))
+    let last: Simd<u8, 32> = Simd.splat(byte_at(wanted +% w -% 1))
+    var end = n -| w +| 1
+    while end > 0
+        decreases end
+    {
+        let from = end -| 32
+        var bits = both_ends! { from } & u32.MAX >> (32 -% (end - from) as u32) % 32
+        while bits != 0 {
+            let high = 31 -% bits.leading_zeros()
+            if same_near(text +% from +% high as u64, wanted, w) { return from +% high as u64 }
+            bits &= ~(1u32 << high % 32)
+        }
+        end = from
+    }
+    NOWHERE
+}

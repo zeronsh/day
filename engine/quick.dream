@@ -10,7 +10,7 @@ use quick_math.{
     CEIL, FLOOR, ROUND, TRUNC, op_abs, op_extremum, op_imul, op_number_is, op_random, op_round,
     op_sqrt
 }
-use quick_string.{AT, CHAR, CODE, POINT, op_cut, op_from_char_code, op_unit}
+use quick_string.{AT, CHAR, CODE, POINT, op_cut, op_from_char_code, op_search, op_unit}
 use quick_array.{op_array_pop, op_array_push, op_is_array}
 use quick_loop.op_loop_start
 use quick_object.op_has_own
@@ -53,6 +53,11 @@ pub const HAS_INSTANCE: u8 = 52
 pub const ASYNC_GENERATOR_NEXT: u8 = 56
 pub const PROMISE_THEN: u8 = 57
 pub const PROMISE_RESOLVE: u8 = 58
+pub const STRING_STARTS: u8 = 64
+pub const STRING_ENDS: u8 = 65
+pub const STRING_HOLDS: u8 = 66
+pub const STRING_FIRST: u8 = 67
+pub const STRING_LAST: u8 = 68
 pub const DATE_VALUE: u8 = 72
 pub const DATE_PRIMITIVE: u8 = 73
 pub const TYPED_VALUES: u8 = 74
@@ -201,6 +206,7 @@ comptime fn quick_table() -> [Handler; COUNT] {
     table[CHAR_AT as usize] = Handler { run: op_unit<CHAR> }
     table[STRING_AT as usize] = Handler { run: op_unit<AT> }
     table[STRING_CUT as usize] = Handler { run: op_cut }
+    for id in STRING_STARTS..=STRING_LAST { table[id as usize] = Handler { run: op_search } }
     table[FROM_CHAR_CODE as usize] = Handler { run: op_from_char_code }
     table[REGEXP_EXEC as usize] = Handler { run: op_regexp_call<REGEXP_EXEC> }
     table[REGEXP_TEST as usize] = Handler { run: op_regexp_call<REGEXP_TEST> }

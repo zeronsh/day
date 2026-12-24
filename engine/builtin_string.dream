@@ -9,18 +9,25 @@ use function.proto_from
 use cursor.{DONE, STRING_POINTS, cursor_new, cursor_next}
 use key.Key
 use builtin_regexp.{regexp_answers, regexp_through}
-use layout.{Cursor, Gc, Object, REGEXP, STRING_OBJECT, Symbol, Text, Thrown, Wrapper}
-use native.{Member, arg, method, same, tag}
+use layout.{
+    Cursor, Gc, Object, REGEXP, STRING as STRING_KIND, STRING_OBJECT, Symbol, Text, Thrown, Wrapper
+}
+use frame.Regs
+use gc.alloc_leaf
+use near.{drop_at, lanes_at}
+use search.{NOWHERE, first_near}
+use native.{Member, arg, called, method, same, tag}
 use property.get_index
 use quick
+use quick_string.{ENDS, FIRST, HOLDS, LAST, STARTS, narrow_at}
 use shape.HIDDEN
 use gc.claim
 use roots.ran_out
 use std.alloc.Arena
 use std.cpu.likely
 use string.{
-    TEXT_MOST, char_text, code_point_text, concat, leaf_put, new_narrow, new_wide, piece, slice,
-    text_of, too_long
+    TEXT_MOST, char_text, code_point_text, concat, leaf_put, narrow_head, new_narrow, new_wide,
+    piece, slice, text_of, too_long
 }
 use throw.{range_error, type_error}
 use unicode.{
@@ -38,11 +45,11 @@ pub const STRING: [Member; 51] = [
     method("charCodeAt", 1, string_char_code_at, quick.CHAR_CODE_AT),
     method("codePointAt", 1, string_code_point_at, quick.CODE_POINT_AT),
     method("concat", 1, string_concat),
-    method("endsWith", 1, string_ends_with),
-    method("includes", 1, string_includes),
-    method("indexOf", 1, string_index_of),
+    method("endsWith", 1, searched, quick.STRING_ENDS),
+    method("includes", 1, searched, quick.STRING_HOLDS),
+    method("indexOf", 1, searched, quick.STRING_FIRST),
     method("isWellFormed", 0, string_is_well_formed),
-    method("lastIndexOf", 1, string_last_index_of),
+    method("lastIndexOf", 1, searched, quick.STRING_LAST),
     method("localeCompare", 1, string_locale_compare),
     method("match", 1, string_match, quick.STRING_MATCH),
     method("matchAll", 1, string_match_all),
@@ -55,7 +62,7 @@ pub const STRING: [Member; 51] = [
     method("search", 1, string_search),
     method("slice", 2, string_slice, quick.STRING_CUT),
     method("split", 2, string_split),
-    method("startsWith", 1, string_starts_with),
+    method("startsWith", 1, searched, quick.STRING_STARTS),
     method("substr", 2, string_substr),
     method("substring", 2, string_substring, quick.STRING_CUT),
     method("toLocaleLowerCase", 0, string_to_lower),
@@ -320,15 +327,10 @@ pub fn is_regexp(mut vm: Vm, v: Value) -> bool
     if matcher != UNDEFINED { matcher.truthy() } else { v.kind() == REGEXP }
 }
 
-const STARTS: u8 = 0
-const ENDS: u8 = 1
-const HOLDS: u8 = 2
-const FIRST: u8 = 3
-const LAST: u8 = 4
-
-fn searched(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
+fn searched(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
+    let how = called(vm) -% quick.STRING_STARTS
     let s = this_text(mut vm, this)?
     let (v, place) = (arg(args, 0), arg(args, 1))
     if how <= HOLDS && is_regexp(mut vm, v)? {
@@ -363,36 +365,6 @@ fn searched(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
     let found = if how == LAST { text.find_last(wanted, at) } else { text.find(wanted, at) }
     if how == HOLDS { return Value.bool(found is Some(_)) }
     Value.int(if found is Some(i) { i as i32 } else { -1 })
-}
-
-fn string_starts_with(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    searched(mut vm, this, args, STARTS)?
-}
-
-fn string_ends_with(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    searched(mut vm, this, args, ENDS)?
-}
-
-fn string_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    searched(mut vm, this, args, HOLDS)?
-}
-
-fn string_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    searched(mut vm, this, args, FIRST)?
-}
-
-fn string_last_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    searched(mut vm, this, args, LAST)?
 }
 
 fn string_is_well_formed(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -723,6 +695,7 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let p = text_in(mut vm, pattern)?
     let runs = replacement.is_callable()
     let t = if runs { vm.empty() } else { vm.to_text(replacement)? }
+    if !runs && swapped(mut vm, s, p, t, all)? is Some(out) { return out.value() }
     let text = vm.chars_near(s)?
     let wanted = vm.chars_near(p)?
     let template = vm.chars(t)?
@@ -738,6 +711,67 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let out = try woven(mut vm, each, text, wanted, template, first, all, s, p)
     if each is Some(cb) { cb.close(mut vm) }
     out?.value()
+}
+
+const SPOTS: u64 = 64
+
+@noinline
+fn swapped(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>?
+    fails Thrown
+{
+    let (n, w, k) = (s.len as u64, p.len as u64, t.len as u64)
+    let Some(text) = narrow_at(s) else { return None }
+    let Some(wanted) = narrow_at(p) else { return None }
+    let Some(put) = narrow_at(t) else { return None }
+    if w == 0 || k >= 32 { return None }
+    let marks = lanes_at<u8, 32>(put).lanes_eq(Simd.splat(b'$')).mask()
+    if marks % (1u32 << k as u32 % 32) != 0 { return None }
+    let spots = Regs { at: vm.top }
+    var (count, from) = (0u64, 0u64)
+    loop
+        invariant count <= SPOTS
+        decreases SPOTS - count
+    {
+        let at = if from +| w > n { NOWHERE } else { first_near(text, n, wanted, w, from) }
+        if at == NOWHERE { break }
+        if count == SPOTS { return None }
+        spots.put(count, Value { bits: at })
+        count += 1
+        if !all { break }
+        from = at +| w
+    }
+    if count == 0 { return Some(s) }
+    let made = n +% count *% k -% count *% w
+    if made < 2 || made > TEXT_MOST as u64 { return None }
+    vm.top = spots.above(count).at
+    let got = try alloc_leaf(mut vm, 16 + made as usize, STRING_KIND)
+    vm.top = spots.at
+    let out = got?
+    var (to, end) = (out.bits +% made, n)
+    while count > 0
+        decreases count
+    {
+        count -= 1
+        let at = spots.pick(count).bits
+        to = put_back(to, text +% end, end -| at -| w)
+        to = put_back(to, put +% k, k)
+        end = at
+    }
+    let _ = put_back(to, text +% end, end)
+    narrow_head(out.to(), made as u32)
+    Some(out.to())
+}
+
+@inline
+fn put_back(to: u64, from: u64, n: u64) -> u64 {
+    var k = 0u64
+    while k < n
+        decreases n -| k
+    {
+        drop_at(to -% k, lanes_at<u8, 16>(from -% k -% 16))
+        k +|= 16
+    }
+    to -% n
 }
 
 pub fn spliced(mut vm: Vm, text: Chars, at: usize, end: usize, put: Chars) -> Gc<Text>
