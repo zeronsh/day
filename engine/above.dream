@@ -4,7 +4,7 @@ use frame.Regs
 use key.Key
 use keys.prototype_of
 use layout.{Gc, Link, Object, Thrown}
-use property.{is_ready_key, known_slot, mega_find}
+use property.{is_ready_key, known_slot, mega_get}
 use std.cpu.unlikely
 use step.{callee_of, go, jump, op, slow, sync}
 use throw.{syntax_error, type_error, unwritable}
@@ -34,7 +34,7 @@ pub fn op_get_super() {
     let Some(home) = callee_of(r).home.get() else { jump! { op_get_super_slow } }
     let base = vm.proto_of(home)
     if base.is_none() { jump! { op_get_super_slow } }
-    let Some(slot) = mega_find(vm, Value { bits: base.bits }, Key { bits: x.bits }) else {
+    let Some(slot) = mega_get(vm, Value { bits: base.bits }, Key { bits: x.bits }, m) else {
         jump! { op_get_super_slow }
     }
     r.set(i.a(), slot.get())

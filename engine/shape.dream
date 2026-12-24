@@ -494,6 +494,14 @@ impl Vm {
         d.now().count = t.n
         d.now().slots += 1
     }
+    pub fn shape_before(self, s: Gc<Shape>, key: Key) -> Gc<Shape>? {
+        if s.key != key.bits || s.parent == 0 || s.has(SHAPE_DICTIONARY) { return None }
+        let before = self.shape_at(s.parent)
+        let added = s.count == before.count + 1 && s.slots == before.slots + 1
+        let fits = s.cell.aux == before.cell.aux &&
+            ool_cap_for(s, s.slots) == ool_cap_for(before, before.slots)
+        if added && fits { Some(before) } else { None }
+    }
     pub fn dictionary_remove(mut self, s: Gc<Shape>, key: Key) -> Gc<Shape>
         fails Thrown
     {

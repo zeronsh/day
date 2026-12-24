@@ -9,7 +9,7 @@ use layout.{
 }
 use property.{
     OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot, locate, mega_fill,
-    mega_find, neighbor, pack, shape_in, tag_of, undefined_slot
+    mega_get, neighbor, pack, shape_in, tag_of, undefined_slot
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -112,7 +112,7 @@ pub fn op_in() {
         go! {}
     }
     if x.bits & m != 0 || !is_ready_key(x) { jump! { op_in_slow } }
-    let Some(slot) = mega_find(vm, v, Key { bits: x.bits }) else { jump! { op_in_slow } }
+    let Some(slot) = mega_get(vm, v, Key { bits: x.bits }, m) else { jump! { op_in_slow } }
     r.set(i.a(), Value.bool(slot.at != undefined_slot().at))
     go! {}
 }

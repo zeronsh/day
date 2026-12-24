@@ -615,6 +615,11 @@ impl Vm {
         let Some(p) = self.slot_find(o, key)? else { return true }
         if p.attrs & CONFIGURABLE == 0 { return false }
         if o.boxes(p.attrs) { boxed(p.at.get()).now().value = EMPTY }
+        if self.shape_before(self.shape_of(o), key) is Some(before) {
+            p.at.set(EMPTY)
+            self.set_shape(o, before)
+            return true
+        }
         let s = self.shape_to_dictionary(self.shape_of(o))?
         let d = self.dictionary_remove(s, key)?
         p.at.set(EMPTY)

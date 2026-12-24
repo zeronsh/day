@@ -307,7 +307,7 @@ pub fn mega_find(vm: Vm, v: Value, key: Key) -> Slot? {
 }
 
 @inline
-fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
+pub fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
     if unlikely(v.bits & m != 0) { return None }
     let tag = tag_of(shape_in(v), key)
     let e = entry(vm.gets, tag)
@@ -1044,6 +1044,10 @@ fn op_get_elem_other() {
     }
     if x.bits & m == 0 && kind >= OBJECT && is_ready_key(x) {
         let key = Key { bits: x.bits }
+        if mega_get(vm, v, key, m) is Some(slot) {
+            r.set(i.a(), slot.get())
+            go! {}
+        }
         if mega_find(vm, v, key) is Some(slot) {
             r.set(i.a(), slot.get())
             go! {}

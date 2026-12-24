@@ -292,8 +292,18 @@ fn add_field(mut vm: Vm, o: Gc<Object>, key: Key, v: Value)
 }
 
 @op
-@noinline
 pub fn op_in_private() {
+    let v = r.get(i.c())
+    if v.bits & m != 0 || mega_private(vm.gets, v, r.get(i.b()), OWN) is None {
+        jump! { op_in_private_slow }
+    }
+    r.set(i.a(), TRUE)
+    go! {}
+}
+
+@op
+@noinline
+fn op_in_private_slow() {
     slow_set! { has_private(mut vm, r.get(i.c()), Key { bits: r.get(i.b()).bits }) }
 }
 
@@ -308,5 +318,8 @@ fn has_private(mut vm: Vm, v: Value, key: Key) -> Value
             v
         )
     }
-    if held_private(mut vm, o, key)? is Some(_) { TRUE } else { FALSE }
+    let Some(held) = held_private(mut vm, o, key)? else { return FALSE }
+    let gets = vm.gets
+    if held.attrs & ACCESSOR == 0 { remember(mut vm, gets, o.cell.shape, key, held.offset as u64, OWN) }
+    TRUE
 }
