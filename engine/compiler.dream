@@ -12,7 +12,7 @@ use compile_func
 use compile_lazy
 use compile_pattern
 use compile_stmt
-use raw.here
+use raw.{here, place}
 use compile_module.Scan
 use names.{FIRST_OWN, LEXED_WORDS, Name, Text}
 use peephole.{Arrivals, fuse_pairs, peephole}
@@ -175,6 +175,7 @@ pub struct Compiler {
     pub scan: Scan = Scan {}
     pub refused: Refusal? = None
     pub given: Vec<BindingId> = []
+    pub first: usize = 0
 }
 
 @noinline
@@ -190,6 +191,7 @@ pub fn generate(
     var c = Compiler { r: move r, given: move given }
     let span = c.r.tree.span
     c.unit.code = roomy(span, 4)
+    c.first = place(c.unit.code) as usize
     c.unit.constants = roomy(span, 8)
     c.unit.functions = roomy(span, 128)
     c.unit.lines = roomy(span, 4)

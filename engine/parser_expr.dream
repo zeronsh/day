@@ -585,6 +585,18 @@ impl Parser {
         if self.what(x) is Function { func } { self.tree.funcs[func.at as usize].called = true }
     }
 
+    fn all_called(mut self, given: List) {
+        for i in 0..self.tree.count(given) {
+            let x = self.tree.item(given, i)
+            match self.what(x) {
+                Object { props } => self.all_called(props)
+                Array { items } => self.all_called(items)
+                Prop { value, .. } => self.called(value)
+                _ => self.called(x)
+            }
+        }
+    }
+
     fn call(mut self, callee: Id, pos: u32, optional: bool) -> Id
         needs Alloc
         fails Bad
@@ -594,6 +606,7 @@ impl Parser {
             self.note_direct_eval()
         }
         self.called(callee)
+        if self.what(self.tree.bare(callee)) is Function { .. } { self.all_called(args) }
         self.quick_node(pos, Call { optional, callee, args })
     }
 

@@ -4,6 +4,7 @@ use resolve.FnId
 use names.Name
 use compiler.{Compiler, generate}
 use names.Names
+use raw.place
 use parser.{Form, Options, parse, parse_again}
 use resolve.{EnvId, Resolver, World}
 use unit.{
@@ -14,6 +15,8 @@ use unit.{
 pub const LAZY_FROM: usize = 4096
 
 pub struct Compiled {
+    pub from: usize
+    pub done: usize
     pub unit: Unit
     pub names: Names
 }
@@ -36,7 +39,9 @@ pub struct Refused {
 
 fn close(move c: Compiler) -> Compiled {
     let c = move c
-    Compiled { unit: move c.unit, names: move c.r.tree.names }
+    let (from, to) = (place(c.r.tree.nodes) as usize, c.first)
+    let done = if c.r.tree.names.is_within(from, to) { 0 } else { to -| from }
+    Compiled { unit: move c.unit, names: move c.r.tree.names, from, done }
 }
 
 fn finish(

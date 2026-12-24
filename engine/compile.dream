@@ -1,4 +1,5 @@
-use scratch.scratch_open
+use scratch.{Mark, scratch_open}
+use platform.pages_give_back
 use ast.FuncKind
 use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
 use chars.Chars
@@ -157,7 +158,14 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     let made = made_of(mut vm, source, Options { ..options, stack }) catch {
         e => fail refused(mut vm, source, e)
     }
+    room_back(made, mark)
     load_made(mut vm, made, source)?
+}
+
+fn room_back(made: Compiled, mark: Mark) {
+    let (from, start) = (made.from, mark.start())
+    if made.done < WORTH_GIVING || from < start { return }
+    if from - start +| made.done <= mark.room() { pages_give_back(from, made.done) }
 }
 
 pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Options {}) -> Gc<Code>
@@ -169,6 +177,7 @@ pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Optio
 
 const SMALL: u64 = 0x1000
 const MIDDLE: u32 = 0x2000
+const WORTH_GIVING: usize = 0x10_0000
 
 struct Words { all: Vec<Vec<u8>> = [] }
 
@@ -238,6 +247,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     let made = compile_waiting(source.told(), inside, text_of, room(vm)) catch {
         e => fail refused(mut vm, source, e, false)
     }
+    room_back(made, mark)
     body_made(mut vm, made, c)?
 }
 
