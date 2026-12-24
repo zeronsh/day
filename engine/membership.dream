@@ -7,8 +7,9 @@ use iterate.is_quick
 use key.Key
 use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
 use property.{
-    kept, remember, verdict_tag, OWN, at_offset, cache_epoch, is_ready_key, known_slot, getter_kept,
-    locate, mega_fill, mega_has, neighbor, numbered, pack, shape_in, tag_of, undefined_slot
+    OWN, at_offset, cache_epoch, entry, getter_kept, is_ready_key, kept, known_slot, locate,
+    mega_fill, mega_has, neighbor, numbered, pack, place, remember, shape_in, tag_of,
+    undefined_slot, verdict_tag
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -42,8 +43,18 @@ pub fn op_instance_of() {
         above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
         if above != wanted && !above.is_empty() {
             let tag = verdict_tag(shape_in(v), wanted)
-            let Some(e) = kept(vm.sets, tag) else { jump! { op_instance_of_walk } }
-            if e.epoch != vm.proto_epoch { jump! { op_instance_of_walk } }
+            var e = entry(vm.sets, tag)
+            if unlikely(e.tag != tag) {
+                e = place(vm.sets, tag, 1)
+                if e.tag != tag {
+                    e = place(vm.sets, tag, 2)
+                    if e.tag != tag {
+                        e = place(vm.sets, tag, 3)
+                        if e.tag != tag { jump! { op_instance_of_walk } }
+                    }
+                }
+            }
+            if unlikely(e.epoch != vm.proto_epoch) { jump! { op_instance_of_walk } }
             r.set(i.target(), Value { bits: e.at })
             let pc = pc.on(2)
             go! {}
