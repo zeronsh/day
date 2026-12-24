@@ -1,4 +1,4 @@
-use chars.{Chars, narrow, surrogates, utf8_put, widen}
+use chars.{Chars, surrogates, utf8_put, widen}
 use chars.Chars.{Narrow, Wide}
 use layout.{Gc, Text, Thrown}
 use string.{new_narrow, new_wide, text_of, too_long, TEXT_MOST}
@@ -7,10 +7,10 @@ use value.Value
 use vm.Vm
 
 const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-const HEX: [u8] = b"0123456789ABCDEF"
+const HEX: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70]
 const NOT_HEX: u8 = 0xff
-const PLAIN: u8 = b'%'
 const STEP: usize = 16
+const ROOMY: usize = STEP * 7 + 4
 
 pub struct Kept {
     bits: [u64; 2]
@@ -105,29 +105,45 @@ fn put_one(mut to: [u8], at: usize, c: u32, utf8: bool) -> usize {
     put_escape(mut to, at, c)
 }
 
+@inline
+fn put_near(mut to: [u8], at: usize, c: u32)
+    requires to.len >= 4 && at <= to.len - 4
+{
+    let packed = 0x25 | HEX[(c / 16) as usize % 16] as u32 << 8 | HEX[c as usize % 16] as u32 << 16
+    to[at..].write<u32>(0, packed)
+}
+
 fn encode_narrow(bytes: [u8], mut to: [u8], kept: Kept, utf8: bool) {
     var (i, k) = (0usize, 0usize)
-    while bytes.len - i >= STEP * 2 && to.len >= STEP && k <= to.len - STEP
+    while bytes.len - i >= STEP * 2 && to.len >= ROOMY && k <= to.len - ROOMY
         invariant i <= bytes.len
         decreases bytes.len - i
     {
         let v: Simd<u8, 16> = Simd.load(bytes[i..])
         v.store(mut to[k..])
+        let begun = k
         var m = kept.outside(v)
         var done = 0usize
-        while m != 0
-            invariant done <= STEP
+        while m != 0 && done < STEP
+            invariant done <= STEP && k >= begun && k - begun <= done * 6
             decreases m
         {
-            let at = min(m.trailing_zeros() as usize, STEP - 1)
+            let at = min(max(m.trailing_zeros() as usize, done), STEP - 1)
             m &= m - 1
-            k = put_one(mut to, k +% at -% done, bytes[i + at] as u32, utf8)
+            k += at - min(done, at)
+            var c = bytes[i + at] as u32
+            if utf8 && c >= 0x80 {
+                put_near(mut to, k, 0xc0 | c / 64)
+                k += 3
+                c = 0x80 | c % 64
+            }
+            put_near(mut to, k, c)
+            k += 3
             done = at + 1
-            if to.len < STEP || k > to.len - STEP { return }
             let rest: Simd<u8, 16> = Simd.load(bytes[i + done..])
             rest.store(mut to[k..])
         }
-        k = k +% (STEP - done)
+        k += STEP - done
         i += STEP
     }
     for c in bytes[i..] {
@@ -223,17 +239,75 @@ pub enum How {
     Loose
 }
 
-@inline
-fn pair(text: Chars, at: usize) -> u32 {
-    if text.len() < 2 || at > text.len() - 2 { return u32.MAX }
-    let (a, b) = (text.at(at) as u32, text.at(at + 1) as u32)
-    if a | b > 0xff { return u32.MAX }
-    let (high, low) = (HEX_VALUES[a as usize % 256], HEX_VALUES[b as usize % 256])
-    if high | low == NOT_HEX { u32.MAX } else { high as u32 * 16 | low as u32 }
+trait Read: Copy {
+    fn unit(self) -> u32
+        ensures result <= 0xffff
+    fn leap(from: [Self]) -> Simd<u8, 16>?
+        ensures result is Some(_) implies from.len >= STEP
 }
 
-fn uri_point(text: Chars, i: usize, kept: Kept) -> (u32, usize)?
-    ensures result is Some(it) implies it.1 >= 1 && it.0 <= 0x10ffff
+impl Read for u8 {
+    @inline
+    fn unit(self) -> u32 { self as u32 }
+    @inline
+    fn leap(from: [u8]) -> Simd<u8, 16>? {
+        if from.len < STEP { None } else { Some(Simd.load(from)) }
+    }
+}
+
+impl Read for u16 {
+    @inline
+    fn unit(self) -> u32 { self as u32 }
+    @inline
+    fn leap(from: [u16]) -> Simd<u8, 16>? { None }
+}
+
+trait Room: Copy {
+    fn most() -> u32
+    fn of(c: u32) -> Self
+    fn spill(v: Simd<u8, 16>, mut to: [Self])
+        requires to.len >= STEP
+}
+
+impl Room for u8 {
+    @inline
+    fn most() -> u32 { 0xff }
+    @inline
+    fn of(c: u32) -> u8 { c as u8 }
+    @inline
+    fn spill(v: Simd<u8, 16>, mut to: [u8]) { v.store(mut to) }
+}
+
+impl Room for u16 {
+    @inline
+    fn most() -> u32 { 0x10ffff }
+    @inline
+    fn of(c: u32) -> u16 { c as u16 }
+    @inline
+    fn spill(v: Simd<u8, 16>, mut to: [u16]) { v.to<u16>().store(mut to) }
+}
+
+@inline
+fn pair<S: Read>(text: [S], at: usize) -> u32
+    ensures result <= 0xff implies text.len >= 2 && at <= text.len - 2
+{
+    if text.len < 2 || at > text.len - 2 { return u32.MAX }
+    let (a, b) = (text[at].unit(), text[at + 1].unit())
+    if a | b > 0xff { return u32.MAX }
+    let (high, low) = (HEX_VALUES[a as usize % 256], HEX_VALUES[b as usize % 256])
+    if high | low > 15 { u32.MAX } else { high as u32 * 16 | low as u32 }
+}
+
+@inline
+fn is_unit<S: Read>(text: [S], at: usize, c: u8) -> bool {
+    at < text.len && text[at].unit() == c as u32
+}
+
+@inline
+fn uri_point<S: Read>(text: [S], i: usize, kept: Kept) -> (u32, usize)?
+    requires i < text.len
+    ensures result is Some(it) implies it.1 >= 1 && it.0 <= 0x10ffff && it.1 <= text.len - i
+    ensures result is Some(it) && it.0 >= 0x10000 implies it.1 >= 2
 {
     let first = pair(text, i +| 1)
     if first < 0x80 { return Some(if kept.has(first) { (0x25, 1) } else { (first, 3) }) }
@@ -242,10 +316,10 @@ fn uri_point(text: Chars, i: usize, kept: Kept) -> (u32, usize)?
     var c = first & 0x3f >> more as u32
     var size = 3usize
     for _ in 0..more
-        invariant size >= 3
+        invariant size >= 3 && size <= text.len - i
     {
         let b = pair(text, i +| size +| 1)
-        if b > 0xff || text.at_or(i +| size) != 0x25 || b & 0xc0 != 0x80 { return None }
+        if b > 0xff || !is_unit(text, i +| size, b'%') || b & 0xc0 != 0x80 { return None }
         c = c << 6 | b & 0x3f
         size +|= 3
     }
@@ -254,10 +328,11 @@ fn uri_point(text: Chars, i: usize, kept: Kept) -> (u32, usize)?
     Some((c, size))
 }
 
-fn loose_point(text: Chars, i: usize) -> (u32, usize)
-    ensures result.1 >= 1 && result.0 <= 0x10ffff
+fn loose_point<S: Read>(text: [S], i: usize) -> (u32, usize)
+    requires i < text.len
+    ensures result.1 >= 1 && result.0 <= 0xffff && result.1 <= text.len - i
 {
-    if text.at_or(i +| 1) == b'u' as u16 {
+    if is_unit(text, i +| 1, b'u') {
         let (high, low) = (pair(text, i +| 2), pair(text, i +| 4))
         return if high > 0xff || low > 0xff { (0x25, 1) } else { (high * 256 | low, 6) }
     }
@@ -265,110 +340,94 @@ fn loose_point(text: Chars, i: usize) -> (u32, usize)
     if c > 0xff { (0x25, 1) } else { (c, 3) }
 }
 
-trait Room: Copy {
-    fn most() -> u32
-    fn of(c: u32) -> Self
-    fn copy(from: Chars, mut to: [Self])
-        requires to.len >= from.len()
-}
-
-impl Room for u8 {
-    @inline
-    fn most() -> u32 { 0xff }
-    @inline
-    fn of(c: u32) -> u8 { c as u8 }
-    fn copy(from: Chars, mut to: [u8]) {
-        match from {
-            Narrow(bytes) => to[..bytes.len].copy_from(bytes)
-            Wide(units) => narrow(units, mut to)
-        }
-    }
-}
-
-impl Room for u16 {
-    @inline
-    fn most() -> u32 { 0x10ffff }
-    @inline
-    fn of(c: u32) -> u16 { c as u16 }
-    fn copy(from: Chars, mut to: [u16]) {
-        match from {
-            Narrow(bytes) => widen(bytes, mut to)
-            Wide(units) => to[..units.len].copy_from(units)
-        }
-    }
-}
-
-fn percent_after(text: Chars, i: usize) -> usize
-    requires i <= text.len()
-    ensures result >= i && result <= text.len()
+pub fn decode_into<S: Read, T: Room>(text: [S], mut to: [T], start: Progress, how: How) -> Progress
+    requires to.len >= text.len && start.to <= start.from && start.from <= text.len
+    ensures result.to <= result.from && result.from <= text.len
 {
-    let at = text.find(Narrow(b"%"), i) else { text.len() }
-    max(i, min(at, text.len()))
-}
-
-pub fn decode_into<T: Room>(text: Chars, mut to: [T], start: Progress, how: How) -> Progress {
-    var (i, k) = (min(start.from, text.len()), start.to)
-    while i < text.len()
-        invariant i <= text.len()
-        decreases text.len() - i
+    var (i, k) = (start.from, start.to)
+    while i < text.len
+        invariant k <= i && i <= text.len
+        decreases text.len - i
     {
-        let c = text.at(i) as u32
+        var c = text[i].unit()
+        var size = 1usize
         if c != 0x25 {
-            if T.most() == 0xff && c > T.most() { return Progress { from: i, to: k, halt: Wider } }
-            let end = percent_after(text, i)
-            let run = if T.most() == 0xff && text is Wide(_) { 1 } else { max(end - i, 1) }
-            if k > to.len || run > to.len - k || run > text.len() - i { break }
-            T.copy(text.sub(i, i + run), mut to[k..])
-            i += run
-            k += run
-            continue
-        }
-        let (c, size) = match how {
-            Loose => loose_point(text, i)
-            Uri(kept) => uri_point(text, i, kept) else {
-                return Progress { from: i, to: k, halt: Malformed }
+            if S.leap(text[i..]) is Some(v) {
+                T.spill(v, mut to[k..])
+                let run = v.lanes_eq(Simd.splat(b'%')).mask().trailing_zeros() as usize
+                let run = max(1, min(min(run, STEP), text.len - i))
+                i += run
+                k += run
+                continue
+            }
+        } else {
+            match how {
+                Loose => (c, size) = loose_point(text, i)
+                Uri(kept) => {
+                    let Some(it) = uri_point(text, i, kept) else {
+                        return Progress { from: i, to: k, halt: Malformed }
+                    }
+                    (c, size) = it
+                }
             }
         }
         if c > T.most() { return Progress { from: i, to: k, halt: Wider } }
-        if c >= 0x10000 {
+        if c >= 0x10000 && c < 0x110000 {
             let (high, low) = surrogates(c)
-            if to.len < 2 || k > to.len - 2 { break }
             to[k] = T.of(high as u32)
             to[k + 1] = T.of(low as u32)
             k += 2
         } else {
-            if k >= to.len { break }
             to[k] = T.of(c)
             k += 1
         }
-        i = min(i +| size, text.len())
+        i += size
     }
     Progress { from: i, to: k }
+}
+
+fn decode_wide(text: Chars, mut to: [u16], start: Progress, how: How) -> Progress
+    requires to.len >= text.len() && start.to <= start.from && start.from <= text.len()
+    ensures result.to <= result.from && result.from <= text.len()
+{
+    match text {
+        Narrow(bytes) => decode_into(bytes, mut to, start, how)
+        Wide(units) => decode_into(units, mut to, start, how)
+    }
 }
 
 pub fn decode(mut vm: Vm, s: Gc<Text>, how: How) -> Gc<Text>
     fails Thrown
 {
-    let text = vm.chars(s)?
-    let n = text.len()
-    let first = percent_after(text, 0)
-    if first == n { return s }
-    var out = new_narrow(mut vm, n)?
-    var p = decode_into<u8>(vm.chars(s)?, mut out.narrow_room(0, n), Progress {}, how)
-    if p.halt is Wider {
-        let wide = new_wide(mut vm, n)?
-        let done = min(p.to, n)
-        widen(out.narrow_room(0, done), mut wide.wide_room(0, done))
-        out = wide
-        p = decode_into<u16>(vm.chars(s)?, mut out.wide_room(0, n), p, how)
-    }
-    if p.halt is Malformed { fail malformed(mut vm) }
-    if n - min(p.to, n) <= n / 4 && p.to > 1 {
-        out.now().len = min(p.to, n) as u32
-        return out
+    let n = s.len as usize
+    if vm.chars(s)?.find(Narrow(b"%"), 0) is None { return s }
+    var p = Progress { halt: Wider }
+    var out = s
+    if vm.chars(s)? is Narrow(_) {
+        out = new_narrow(mut vm, n)?
+        if vm.chars(s)? is Narrow(bytes) {
+            p = decode_into(bytes, mut out.narrow_room(0, bytes.len), Progress {}, how)
+        }
     }
     let done = min(p.to, n)
-    text_of(mut vm, if out.is_latin1() { Narrow(out.narrow(0, done)) } else { Wide(out.wide(0, done)) })?
+    if p.halt is Wider {
+        let wide = new_wide(mut vm, n)?
+        if done > 0 { widen(out.narrow(0, done), mut wide.wide_room(0, done)) }
+        out = wide
+        let text = vm.chars(s)?
+        let (from, to) = (min(p.from, text.len()), min(p.to, min(p.from, text.len())))
+        p = decode_wide(text, mut out.wide_room(0, text.len()), Progress { from, to }, how)
+    }
+    if p.halt is Malformed { fail malformed(mut vm) }
+    let done = min(p.to, n)
+    if out.is_latin1() {
+        if n - done <= n / 4 && done > 1 {
+            out.now().len = done as u32
+            return out
+        }
+        return text_of(mut vm, Narrow(out.narrow(0, done)))?
+    }
+    text_of(mut vm, Wide(out.wide(0, done)))?
 }
 
 fn plain_encode(units: [u16], kept: Kept) -> Vec<u8>?
@@ -415,7 +474,7 @@ test "both ways of encoding agree and decode to the same"(bytes: [u8], units: [u
         expect a is Some(a) && a[..] == want[..]
         expect b is Some(b) && b[..] == want[..]
         var back: Vec<u16> = [0; want.len]
-        let p = decode_into<u16>(Narrow(want), mut back, Progress {}, Uri(NOTHING))
+        let p = decode_into(want[..], mut back, Progress {}, Uri(NOTHING))
         expect p.halt is End && back[..min(p.to, back.len)] == wide[..]
     }
     let (want, got) = (plain_encode(units, COMPONENT), encoded(Wide(units), COMPONENT))
@@ -423,7 +482,7 @@ test "both ways of encoding agree and decode to the same"(bytes: [u8], units: [u
     if want is Some(want) && got is Some(got) {
         expect want[..] == got[..]
         var back: Vec<u16> = [0; want.len]
-        let p = decode_into<u16>(Narrow(want), mut back, Progress {}, Uri(NOTHING))
+        let p = decode_into(want[..], mut back, Progress {}, Uri(NOTHING))
         expect p.halt is End && back[..min(p.to, back.len)] == units
     }
 }
@@ -434,7 +493,7 @@ test "damaged text halts or ends within its room"(bytes: [u8], units: [u16]) {
     for text in [Narrow(marked), Wide(units)] {
         var to: Vec<u16> = [0; text.len()]
         for how in [Uri(RESERVED), Loose] {
-            let p = decode_into<u16>(text, mut to, Progress {}, how)
+            let p = decode_wide(text, mut to, Progress {}, how)
             expect p.to <= p.from && p.from <= text.len()
             expect p.halt is Malformed || p.from == text.len()
         }

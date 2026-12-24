@@ -7,8 +7,8 @@ use gc.barrier_cell
 use keys.prototype_of
 use layout.{
     ARRAY, ASYNC_GENERATOR, BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, EXOTIC,
-    FUNCTION as SCRIPT, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, PROXY, SLOW_ELEMENTS,
-    Text, Thrown
+    FUNCTION as SCRIPT, Function, Gc, Link, NATIVE_FUNCTION, NativeFunction, Object, PROXY,
+    SLOW_ELEMENTS, Text, Thrown
 }
 use shape.PREVENT_EXTENSIONS
 use native.{Member, arg, both, frozen, kept, method, native_new, tag}
@@ -21,6 +21,7 @@ use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 const LIST_MOST: i64 = 0x4_0000
+
 const RESTRICTED: str =
     "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"
 
@@ -33,23 +34,25 @@ pub const FUNCTION: [Member; 7] = [
     both("caller", restricted),
     both("arguments", restricted)
 ]
+
 pub const FUNCTION_CTOR: [Member; 0] = []
+
 pub const GENERATOR_FUNCTION: [Member; 3] = [
     kept("constructor", generator_function),
     kept("prototype", generator_above),
     tag("GeneratorFunction")
 ]
+
 pub const GENERATOR_FUNCTION_CTOR: [Member; 0] = []
-pub const ASYNC_FUNCTION: [Member; 2] = [
-    kept("constructor", async_function),
-    tag("AsyncFunction")
-]
+pub const ASYNC_FUNCTION: [Member; 2] = [kept("constructor", async_function), tag("AsyncFunction")]
 pub const ASYNC_FUNCTION_CTOR: [Member; 0] = []
+
 pub const ASYNC_GENERATOR_FUNCTION: [Member; 3] = [
     kept("constructor", async_generator_function),
     kept("prototype", async_generator_above),
     tag("AsyncGeneratorFunction")
 ]
+
 pub const ASYNC_GENERATOR_FUNCTION_CTOR: [Member; 0] = []
 
 fn whole(o: Link<Object>) -> Value { Value { bits: o.bits } }
@@ -116,13 +119,7 @@ fn throw_restricted(mut vm: Vm, this: Value, args: [Value]) -> Value
     fail type_error(mut vm, RESTRICTED)
 }
 
-fn function_made(
-    mut vm: Vm,
-    target: Value,
-    args: [Value],
-    generator: bool,
-    is_async: bool
-) -> Value
+fn function_made(mut vm: Vm, target: Value, args: [Value], generator: bool, is_async: bool) -> Value
     fails Thrown
 {
     let called = Value { bits: vm.callee.bits }
@@ -293,8 +290,8 @@ fn is_property_name(name: [u8]) -> bool {
     let text = if name.starts_with(b"get ") || name.starts_with(b"set ") { name[4..] } else { name }
     if text.len == 0 { return false }
     if text[0] == b'[' { return text[text.len - 1] == b']' }
-    text[0] -% b'0' > 9
-        && text.iter().all(|b| b == b'_' || b == b'$' || b -% b'0' < 10 || (b | 0x20) -% b'a' < 26)
+    text[0] -% b'0' > 9 &&
+        text.iter().all(|b| b == b'_' || b == b'$' || b -% b'0' < 10 || (b | 0x20) -% b'a' < 26)
 }
 
 fn function_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -375,6 +372,11 @@ pub fn instance_of(mut vm: Vm, v: Value, c: Value) -> bool
 }
 
 test "names that may stand after the word function" {
-    expect is_property_name(b"push") && is_property_name(b"get size") && is_property_name(b"[Symbol.iterator]")
-    expect !is_property_name(b"") && !is_property_name(b"a b") && !is_property_name(b"1") && !is_property_name(b"get ")
+    expect is_property_name(b"push") &&
+        is_property_name(b"get size") &&
+        is_property_name(b"[Symbol.iterator]")
+    expect !is_property_name(b"") &&
+        !is_property_name(b"a b") &&
+        !is_property_name(b"1") &&
+        !is_property_name(b"get ")
 }
