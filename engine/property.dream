@@ -1061,47 +1061,63 @@ fn op_get_elem_absent() {
 @noinline
 fn op_get_elem_other() {
     let (v, x) = (r.get(i.b()), r.get(i.c()))
+    if x.bits < t { jump! { op_get_elem_named } }
     let o: Gc<Object> = Gc.at(v.bits)
     let kind = o.kind()
-    if x.bits >= t {
-        if kind == TYPED_ARRAY { jump! { op_get_elem_typed } }
-        let n = x.to_int() as u32
-        if kind == STRING {
-            let unit = unit_at(v, x, t, m)
-            if unit < 256 {
-                r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
-                go! {}
-            }
-        } else if kind >= OBJECT && !o.has(SLOW_ELEMENTS) {
-            if n < o.extent().len && o.element_get(n) != EMPTY {
-                r.set(i.a(), o.element_get(n))
-                go! {}
-            }
-            if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
-                jump! { op_get_elem_absent }
-            }
+    if kind == TYPED_ARRAY { jump! { op_get_elem_typed } }
+    let n = x.to_int() as u32
+    if kind == STRING {
+        let unit = unit_at(v, x, t, m)
+        if unit < 256 {
+            r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
+            go! {}
         }
-        jump! { op_get_elem_slow }
+    } else if kind >= OBJECT && !o.has(SLOW_ELEMENTS) {
+        if n < o.extent().len && o.element_get(n) != EMPTY {
+            r.set(i.a(), o.element_get(n))
+            go! {}
+        }
+        if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
+            jump! { op_get_elem_absent }
+        }
     }
-    if x.bits & m == 0 && kind >= OBJECT && is_ready_key(x) {
-        let key = Key { bits: x.bits }
-        if mega_get(vm, v, key, m) is Some(slot) {
-            r.set(i.a(), slot.get())
-            go! {}
-        }
-        if mega_find(vm, v, key) is Some(slot) {
-            r.set(i.a(), slot.get())
-            go! {}
-        }
-        let tag = tag_of(o.cell.shape, key)
-        let near = entry(vm.gets, tag)
-        let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
-        if e.tag == tag && mega_getter(vm, v, e, r, k) is Some(f) {
-            let i = Ins { bits: i.bits & 0xffff_0000 }
-            let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
-            let pc = f.code.start
-            go! {}
-        }
+    jump! { op_get_elem_slow }
+}
+
+@op
+@noinline
+fn op_get_elem_named() {
+    let (v, x) = (r.get(i.b()), r.get(i.c()))
+    let o: Gc<Object> = Gc.at(v.bits)
+    let kind = o.kind()
+    if x.bits & m != 0 || kind < OBJECT || !is_ready_key(x) { jump! { op_get_elem_slow } }
+    let tag = tag_of(o.cell.shape, Key { bits: x.bits })
+    let e = entry(vm.gets, tag)
+    if unlikely(e.tag != tag || e.epoch != OWN) { jump! { op_get_elem_far } }
+    r.set(i.a(), at_offset(o, e.at as i64).get())
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_elem_far() {
+    let (v, key) = (r.get(i.b()), Key { bits: r.get(i.c()).bits })
+    if mega_get(vm, v, key, m) is Some(slot) {
+        r.set(i.a(), slot.get())
+        go! {}
+    }
+    if mega_find(vm, v, key) is Some(slot) {
+        r.set(i.a(), slot.get())
+        go! {}
+    }
+    let tag = tag_of(shape_in(v), key)
+    let near = entry(vm.gets, tag)
+    let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
+    if e.tag == tag && mega_getter(vm, v, e, r, k) is Some(f) {
+        let i = Ins { bits: i.bits & 0xffff_0000 }
+        let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
+        let pc = f.code.start
+        go! {}
     }
     jump! { op_get_elem_slow }
 }

@@ -310,6 +310,22 @@ fn op_new_other() {
         jump! { op_new_slow }
     }
     let code = callee_of(f).code
+    if code.flags & DERIVED == 0 || i.c() < code.nparams { jump! { op_new_first } }
+    f.set(0, EMPTY)
+    vm.new_target = callee
+    let (back, base, k) = (pc, r, code.k)
+    link_call(c, back, base, k)
+    let (pc, r) = (code.start, f)
+    go! {}
+}
+
+@op
+@noinline
+fn op_new_first() {
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let callee = c.get(0)
+    let code = callee_of(f).code
     let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_new_slow } }
     arguments_fill(f, i.c() as u64, code.nparams as u64)
     f.set(0, this)
@@ -356,13 +372,31 @@ pub fn op_super_call() {
     if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_new_slow } }
     let code = callee_of(f).code
     if (i.c()) < code.nparams || stack_low(vm, f) { jump! { op_new_slow } }
-    let Some(this) = fresh_this(mut vm, code, pc, target, m) else { jump! { op_new_slow } }
-    f.set(0, this)
+    if code.flags & DERIVED != 0 {
+        f.set(0, EMPTY)
+    } else {
+        let e: Link<Instance> = Link { bits: pc.word(0) }
+        let Some(e) = e.get() else { jump! { op_super_first } }
+        if unlikely(e.callee != target || !instance_is_current(e, Gc.at(target.bits))) {
+            jump! { op_super_first }
+        }
+        let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_slow } }
+        f.set(0, o.value())
+    }
     vm.new_target = target
     let (back, base, k) = (pc, r, code.k)
     link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     go! {}
+}
+
+@op
+@noinline
+fn op_super_first() {
+    let f = r.above(i.b() as u64 + 4)
+    let target = f.get(0)
+    let Some(_) = fresh_this(mut vm, callee_of(f).code, pc, target, m) else { jump! { op_new_slow } }
+    jump! { op_super_call }
 }
 
 @op

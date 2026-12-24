@@ -1,6 +1,6 @@
 use builtin_function.{instance_of, ordinary_has_instance}
 use calls.op_unwind
-use frame.{Pc, Slot}
+use frame.{Pc, Regs, Slot}
 use iterate.is_quick
 use key.Key
 use layout.{
@@ -18,6 +18,8 @@ use throw.type_error
 use value.{EMPTY, FALSE, TRUE, Value}
 use vm.Vm
 
+const PROTO: u64 = 2
+
 @op
 pub fn op_instance_of() {
     let (v, c) = (r.get(i.b()), r.get(i.c()))
@@ -32,17 +34,17 @@ pub fn op_instance_of() {
         go! {}
     }
     let wanted = at_offset(Gc.at(c.bits), ic as i64 >> 32).get()
+    let shapes = Regs { at: vm.heap.base }
     var o: Gc<Object> = Gc.at(v.bits)
-    var above = vm.shape_of(o).proto
-    while likely(above.bits != wanted.bits) {
-        if above.is_none() { break }
+    loop {
+        let above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
+        if above == wanted {
+            r.set(i.a(), TRUE)
+            let pc = pc.on(2)
+            go! {}
+        }
+        if above.is_empty() { break }
         o = Gc.at(above.bits)
-        above = vm.shape_of(o).proto
-    }
-    if likely(!above.is_none()) {
-        r.set(i.a(), TRUE)
-        let pc = pc.on(2)
-        go! {}
     }
     if o.kind() == PROXY || !wanted.is_object() { jump! { op_instance_of_slow } }
     r.set(i.a(), FALSE)

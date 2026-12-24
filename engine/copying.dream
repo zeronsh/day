@@ -1,5 +1,6 @@
 use bytecode.Ins
 use calls.op_unwind
+use create.copy_values
 use elements.nothing
 use frame.{Regs, Slot}
 use gc.barrier_cell
@@ -43,6 +44,9 @@ pub fn copy_data(mut vm: Vm, to: Gc<Object>, source: Value, left_out: [Value] = 
     }
 }
 
+@inline
+fn inline_slots(o: Gc<Object>) -> Regs { Regs { at: o.bits + 16 } }
+
 fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
     fails Thrown
 {
@@ -61,7 +65,9 @@ fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
         blank
     }
     if o.cell.aux != from.cell.aux { return None }
-    for j in 0..s.slots { o.slot(j).set(from.slot(j).get()) }
+    let held = min(s.slots, s.cell.aux as u32)
+    copy_values(inline_slots(from), inline_slots(o), held as u64)
+    for j in held..s.slots { o.slot(j).set(from.slot(j).get()) }
     for j in s.slots..o.cell.aux as u32 { o.slot(j).set(EMPTY) }
     if wide != 0 { vm.set_shape(o, s) }
     barrier_cell(mut vm, o.cell())
