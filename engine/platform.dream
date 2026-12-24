@@ -12,7 +12,8 @@ const CLEAR_BY_PAGES: usize = 0x100_0000
 const PAGE_LEAST: usize = 0x1000
 const SPACE: usize = 0x2000_0000_0000
 const SLOT: usize = 0x10_0000_0000
-const SLOTS: usize = 1024
+const SLOTS: usize = 832
+const IMAGES: usize = 0x5555_0000_0000
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
 const ROOM_WORDS: usize = 280
@@ -68,7 +69,9 @@ fn pages_at(at: usize, bytes: usize, flags: i32) -> usize {
 @inline
 pub fn addresses() -> usize { sys.most_addresses() }
 
-pub fn pages_placed(bytes: usize, ahead: usize) -> usize {
+pub fn pages_placed(bytes: usize, ahead: usize) -> usize
+    ensures result == 0 || result >= SPACE && result / SLOT * SLOT + SLOT <= IMAGES
+{
     if bytes > SLOT || ahead > SLOT - bytes { return 0 }
     var seed = clock_nanos() ^ here() as u64 >> 4
     for _ in 0..4 {

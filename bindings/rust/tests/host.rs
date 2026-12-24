@@ -248,6 +248,7 @@ impl Plugin {
         if random.below(2) == 0 {
             let error = self.call("hog", &[]).unwrap_err();
             assert_eq!(error.name(), "RangeError", "{error:?}");
+            assert!(!is_weighed() || error.message() == "Heap limit exceeded", "{error:?}");
         }
         for _ in 0..3 {
             let n = random.below(400);
