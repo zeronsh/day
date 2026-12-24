@@ -1,0 +1,814 @@
+#!/usr/bin/env python3
+import collections, os, re, struct, sys
+
+USAGE = """usage: tools/settle-elf.py [--fixed] OBJECT [OUTPUT]
+Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equal blocks of a function
+become one, equal ends of paths that only fail are kept once for the whole program, branches are as
+short as they can be, and only the functions listed in tools/dream-handler-heat.txt and
+tools/dream-function-heat.txt are aligned; they come first, in the order of the lists. A path that
+succeeds never gets an instruction more. With --fixed the object is for a program with a fixed address.
+The result is read again and walked beside the object it came from: every path has to run the same
+instructions. Whatever is not understood ends the script and leaves the object as it is.
+Prints what it did; without OUTPUT nothing is written."""
+
+ABS64, PC32, PLT32, ABS32, SLOT, PC64 = 1, 2, 4, 10, 22, 24
+PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
+FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
+HOT_ALIGN, WARM_ALIGN = (int(os.environ.get(k, d)) for k, d in (("HOT_ALIGN", "32"), ("WARM_ALIGN", "16")))
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Odd(Exception): pass
+
+
+def spread(*ranges): return frozenset(b for r in ranges for b in (r if isinstance(r, (range, tuple)) else (r,)))
+
+
+ALU = [b for b in range(0x40)]
+MODRM = spread(*[b for b in ALU if b & 7 < 4], 0x63, range(0x84, 0x8C), 0x8D, 0x8F, range(0xD0, 0xD4))
+MODRM_BYTE = spread(0x6B, 0x80, 0x83, 0xC0, 0xC1, 0xC6)
+MODRM_WORD = spread(0x69, 0x81, 0xC7)
+BARE = spread(range(0x50, 0x60), 0x90, 0x99, 0xA4, 0xA5, 0xAA, 0xAB, 0xF5, 0xF8, 0xF9)
+IMM_BYTE = spread(*[b for b in ALU if b & 7 == 4], 0x6A, 0xA8, range(0xB0, 0xB8))
+IMM_WORD = spread(*[b for b in ALU if b & 7 == 5], 0x68, 0xA9)
+TWO_BARE = spread(0x05, 0x31, 0xA2, range(0xC8, 0xD0))
+TWO_MODRM = spread(0x0D, 0x18, 0x1F, range(0x40, 0x50), range(0x90, 0xA0), 0xA3, 0xA5, 0xAB, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB3, range(0xB6, 0xB9), range(0xBB, 0xC2), 0xC3, 0xC7)
+TWO_BYTE = spread(0xA4, 0xAC, 0xBA)
+VEX_BYTE = spread(0x70, 0x71, 0x72, 0x73, 0xC2, 0xC4, 0xC5, 0xC6)
+
+
+def modrm(code, at):
+    b = code[at]
+    mode, low = b >> 6, b & 7
+    if mode == 3: return at + 1, None
+    at += 1
+    if low == 4:
+        base = code[at] & 7
+        at += 1
+        if mode == 0: return (at + 4 if base == 5 else at), None
+    elif low == 5 and mode == 0: return at + 4, at
+    return at + (1 if mode == 1 else 4 if mode == 2 else 0), None
+
+
+def read(code, start):
+    at, wide, repeats, lock = start, False, False, False
+    b = code[at]
+    while b in (0x66, 0xF2, 0xF3, 0xF0, 0x64):
+        wide, repeats, lock = wide or b == 0x66, repeats or b in (0xF2, 0xF3), lock or b == 0xF0
+        at += 1
+        b = code[at]
+    plain = at == start
+    if b in (0xC4, 0xC5, 0x62):
+        if not plain: raise Odd("prefix before a vector instruction")
+        if b == 0xC5: space, op, at = 1, code[at + 2], at + 3
+        elif b == 0xC4: space, op, at = code[at + 1] & 31, code[at + 3], at + 4
+        else: space, op, at = code[at + 1] & 7, code[at + 4], at + 5
+        if not 1 <= space <= 3: raise Odd("vector instruction")
+        if space == 1 and op == 0x77 and b != 0x62: return at, PLAIN, None
+        end, rip = modrm(code, at)
+        return end + (space == 3 or space == 1 and op in VEX_BYTE), PLAIN, rip
+    rex = 0
+    if b & 0xF0 == 0x40:
+        rex = b
+        at += 1
+        b = code[at]
+    at += 1
+    size = 2 if wide and not rex & 8 else 4
+    if b in MODRM:
+        end, rip = modrm(code, at)
+        return end, PLAIN, rip
+    if b in MODRM_BYTE:
+        end, rip = modrm(code, at)
+        return end + 1, PLAIN, rip
+    if b in MODRM_WORD:
+        end, rip = modrm(code, at)
+        return end + size, PLAIN, rip
+    if b in BARE: return at, PLAIN, None
+    if b in IMM_BYTE: return at + 1, PLAIN, None
+    if b in IMM_WORD: return at + size, PLAIN, None
+    if 0xB8 <= b < 0xC0: return at + (8 if rex & 8 else size), PLAIN, None
+    if b in (0xF6, 0xF7):
+        end, rip = modrm(code, at)
+        if code[at] >> 3 & 7 == 1: raise Odd("unknown instruction")
+        return end + ((1 if b == 0xF6 else size) if code[at] >> 3 & 7 == 0 else 0), PLAIN, rip
+    if b in (0xFE, 0xFF):
+        how = code[at] >> 3 & 7
+        end, rip = modrm(code, at)
+        if how < 2 or b == 0xFF and how in (2, 6): return end, PLAIN, rip
+        if b == 0xFF and how == 4: return end, AWAY, rip
+        raise Odd("unknown instruction")
+    if b == 0x0F:
+        b = code[at]
+        at += 1
+        if 0x80 <= b < 0x90 and plain and not rex: return at + 4, BRANCH, at
+        if b == 0x0B and plain: return at, TRAP, None
+        if b == 0x01 and code[at] == 0xF9: return at + 1, PLAIN, None
+        if b in TWO_BARE: return at, PLAIN, None
+        if b in (0x38, 0x3A):
+            end, rip = modrm(code, at + 1)
+            return end + (b == 0x3A), PLAIN, rip
+        if b in TWO_MODRM or b in (0xBC, 0xBD):
+            end, rip = modrm(code, at)
+            return end, PLAIN, rip
+        if b in TWO_BYTE:
+            end, rip = modrm(code, at)
+            return end + 1, PLAIN, rip
+        raise Odd("unknown instruction")
+    if plain and not rex:
+        if 0x70 <= b < 0x80: return at + 1, BRANCH, at
+        if b == 0xEB: return at + 1, JUMP, at
+        if b == 0xE9: return at + 4, JUMP, at
+        if b == 0xE8: return at + 4, CALL, at
+        if b == 0xC3: return at, RET, None
+        if b == 0xCC: return at, TRAP, None
+    raise Odd("unknown instruction")
+
+
+def number(code, at, size): return int.from_bytes(code[at:at + size], "little", signed=True)
+
+
+class Item:
+    __slots__ = "text", "kind", "aim", "tie", "old", "seat", "long", "key"
+
+    def __init__(self, text, kind, aim, tie, old):
+        self.text, self.kind, self.aim, self.tie, self.old, self.seat, self.long = text, kind, aim, tie, old, None, False
+        self.key = text, kind, tie
+
+    def size(self):
+        if self.kind == BRANCH: return 6 if self.long else 2
+        if self.kind == JUMP: return 5 if self.long else 2
+        return len(self.text)
+
+    def ends(self): return self.kind in ENDS
+
+
+ENDS = frozenset((JUMP, RET, TRAP, AWAY))
+
+
+def loads_address(text):
+    if len(text) == 5 and text[0] & 0xF8 == 0xB8: return text[0] & 7
+    if len(text) == 6 and text[0] == 0x41 and text[1] & 0xF8 == 0xB8: return 8 | text[1] & 7
+    return None
+
+
+def leads_to(text):
+    if len(text) == 7 and text[0] & 0xFB == 0x48 and text[1] == 0x8D and text[2] & 0xC7 == 5: return (text[0] & 4) << 1 | text[2] >> 3 & 7
+    return None
+
+
+def read_item(code, at, end, ties, traps):
+    stop, kind, field = read(code, at)
+    if stop > end: raise Odd("an instruction leaves its function")
+    if kind == BRANCH:
+        near = code[at] != 0x0F
+        condition = code[at if near else at + 1] & 15
+        return stop, Item(bytes((condition,)), BRANCH, stop + number(code, field, 1 if near else 4), (), at)
+    if kind == TRAP: return stop, Item(code[at:stop], TRAP, None, traps.get(at, ()), at)
+    if field is None:
+        if stop - 4 not in ties: return stop, Item(code[at:stop], kind, None, (), at)
+        if loads_address(code[at:stop]) is None: raise Odd("a relocation of a number")
+        return stop, Item(code[at:stop - 4] + bytes(4), PLAIN, None, (stop - 4 - at,) + ties[stop - 4], at)
+    tie = ties.get(field)
+    if kind in (JUMP, CALL) and tie is None:
+        aim = stop + number(code, field, stop - field)
+        return stop, Item(b"\xe8\0\0\0\0" if kind == CALL else b"", kind, aim, (), at)
+    if tie is not None:
+        return stop, Item(code[at:field] + bytes(4) + code[field + 4:stop], kind, None, (field - at,) + tie, at)
+    return stop, Item(code[at:field] + bytes(4) + code[field + 4:stop], PLACE, stop + number(code, field, 4), (field - at,), at)
+
+
+class Function:
+    def __init__(self, start, items):
+        self.start, self.items, self.became, self.known = start, items, {}, {i.old for i in items}
+        self.landings = {i.aim for i in items if i.kind == PLACE and i.aim in self.known and i.aim != start}
+
+    def label(self, a):
+        while a in self.became: a = self.became[a]
+        return a
+
+    def inside(self, item): return item.kind in (BRANCH, JUMP) and item.aim in self.known or item.kind == PLACE and item.aim in self.landings
+
+    def aim_of(self, item): return self.label(item.aim) if self.inside(item) else item.aim
+
+    def key(self, item): return item.key, self.aim_of(item)
+
+    def used(self): return {self.aim_of(i) for i in self.items if self.inside(i)} | {self.label(self.start)}
+
+    def sweep(self):
+        while True:
+            used, kept, falls, again = self.used(), [], True, False
+            for item in self.items:
+                if falls or item.old in used:
+                    falls = item.kind not in ENDS
+                    kept.append(item)
+                else: again = True
+            self.items = out = []
+            for i, item in enumerate(kept):
+                after = kept[i + 1].old if i + 1 < len(kept) else None
+                if item.kind == JUMP and self.inside(item):
+                    goal = self.aim_of(item)
+                    if goal != item.old and item.old != self.label(self.start):
+                        if item.old not in self.became: self.became[item.old], again = goal, True
+                        if after == goal:
+                            again = True
+                            continue
+                if item.kind == JUMP and out and out[-1].kind == BRANCH and self.inside(out[-1]) and self.aim_of(out[-1]) == after and item.old not in used and item.tie == ():
+                    before = out.pop()
+                    item, again = Item(bytes((before.text[0] ^ 1,)), BRANCH, item.aim, (), before.old), True
+                out.append(item)
+            if not again: return
+
+    def cold(self):
+        items, index = self.items, {item.old: i for i, item in enumerate(self.items)}
+        used, state, changed = self.used(), [False] * len(self.items), True
+        goals = [index.get(self.aim_of(i)) if i.kind in (BRANCH, JUMP) else None for i in items]
+        while changed:
+            changed = False
+            for i in range(len(items) - 1, -1, -1):
+                if state[i]: continue
+                kind = items[i].kind
+                if kind == RET: now = i > 0 and items[i - 1].text == FAILS and items[i].old not in used
+                elif kind == TRAP: now = True
+                elif kind == AWAY: now = False
+                elif kind == JUMP: now = goals[i] is not None and state[goals[i]]
+                else: now = i + 1 < len(items) and state[i + 1] and (kind != BRANCH or goals[i] is not None and state[goals[i]])
+                if now: state[i] = changed = True
+        return state
+
+    def merge(self):
+        while True:
+            items, state, groups = self.items, self.cold(), collections.defaultdict(list)
+            keys = [self.key(item) for item in items]
+            for i, item in enumerate(items):
+                if item.kind in ENDS and item.kind != AWAY: groups[keys[i], keys[i - 1] if i else None].append(i)
+            gone, replaced = set(), {}
+            for ends in groups.values():
+                for j in range(1, len(ends)):
+                    best, b = (0, None), ends[j]
+                    for k in range(max(0, j - 40), j):
+                        a, n = ends[k], 0
+                        if a in gone: continue
+                        while b - n > a and a - n >= 0 and keys[a - n] == keys[b - n] and a - n not in gone and b - n not in gone and a - n not in replaced and b - n not in replaced:
+                            if n and items[a - n].kind in ENDS: break
+                            n += 1
+                        if n > best[0]: best = n, a
+                    n, a = best
+                    while n > 0:
+                        first = b - n + 1
+                        enters = first == 0 or items[first - 1].kind not in ENDS
+                        if not enters or first > 0 and state[first] and sum(i.size() for i in items[first:b + 1]) > 5: break
+                        n -= 1
+                    if n < 1: continue
+                    first = b - n + 1
+                    for i in range(first, b + 1):
+                        self.became[items[i].old] = items[a - (b - i)].old
+                        gone.add(i)
+                    if items[first - 1].kind not in ENDS: replaced[first] = items[a - n + 1].old
+            if not gone: return
+            self.items = out = []
+            for i, item in enumerate(items):
+                if i in replaced:
+                    old = "jump", item.old
+                    self.known.add(old)
+                    out.append(Item(b"", JUMP, replaced[i], (), old))
+                elif i not in gone: out.append(item)
+            self.sweep()
+
+    def tails(self):
+        state = self.cold()
+        for i, item in enumerate(self.items):
+            if item.kind != RET or not state[i]: continue
+            first = i
+            while first > 0 and state[first - 1] and self.items[first - 1].kind in (PLAIN, CALL, PLACE): first -= 1
+            yield first, i
+
+    def share(self, choose):
+        out, last = [], 0
+        for first, i in list(self.tails()):
+            found = choose(self.items[first:i + 1])
+            if found is None: continue
+            home, n = found
+            first = i + 1 - n
+            out += self.items[last:first]
+            labels = self.items[first:i + 1]
+            old = "jump", labels[0].old
+            self.known.add(old)
+            self.became[labels[0].old] = old
+            out.append(Item(b"", JUMP, ("home", home, 0), (), old))
+            used = self.used()
+            for j, item in enumerate(labels[1:], 1):
+                if item.old not in used: continue
+                old = "jump", item.old
+                self.known.add(old)
+                self.became[item.old] = old
+                out.append(Item(b"", JUMP, ("home", home, j), (), old))
+            last = i + 1
+        self.items = out + self.items[last:]
+
+    def direct(self):
+        counts, falls = collections.Counter(), {self.label(self.start)} | {self.label(a) for a in self.landings}
+        for i, item in enumerate(self.items):
+            if self.inside(item): counts[self.aim_of(item)] += 1
+            if item.kind not in ENDS and i + 1 < len(self.items): falls.add(self.items[i + 1].old)
+        alone = {i.old: i for i in self.items if i.kind == JUMP and i.tie == () and not self.inside(i) and counts[i.old] == 1 and i.old not in falls}
+        gone = set()
+        for item in self.items:
+            goal = self.aim_of(item) if self.inside(item) else None
+            if goal in alone:
+                gone.add(goal)
+                item.aim = alone[goal].aim
+        self.items = [i for i in self.items if i.old not in gone]
+
+    def settle(self):
+        items, index = self.items, {item.old: item for item in self.items}
+        branches = [(i, index[self.aim_of(i)] if self.inside(i) else None) for i in items if i.kind in (BRANCH, JUMP) and i.tie == ()]
+        for item, goal in branches: item.long = goal is None
+        while True:
+            at = 0
+            for item in items:
+                item.seat = at
+                at += item.size()
+            grown = False
+            for item, goal in branches:
+                if not item.long and not -128 <= goal.seat - item.seat - 2 <= 127: item.long = grown = True
+            if not grown: break
+        self.size, self.seats = at, index
+
+
+class Tails:
+    def __init__(self):
+        self.ids, self.parts, self.counts = {}, [None], collections.Counter()
+
+    def path(self, items):
+        at, out = 0, []
+        for item in reversed(items):
+            key = item.key, item.aim, at
+            if key not in self.ids:
+                self.ids[key] = len(self.parts)
+                self.parts.append((item, at, (self.parts[at][2] if at else 0) + item.size(), (self.parts[at][3] if at else 0) + 1))
+            at = self.ids[key]
+            out.append(at)
+        return out
+
+    def count(self, items):
+        for at in self.path(items): self.counts[at] += 1
+
+    def choose(self):
+        self.taken = {}
+        for at in range(1, len(self.parts)):
+            n, (_, below, size, _) = self.counts[at], self.parts[at]
+            known = self.taken.get(below) if below else None
+            base = self.parts[known][2] if known else 0
+            won = (n - 1) * (size - base) - (5 if known else 5 * n)
+            self.taken[at] = at if n > 1 and won > 0 else known
+        self.wanted = set()
+
+    def find(self, items):
+        at = self.taken[self.path(items)[-1]]
+        if at is None: return None
+        self.wanted.add(at)
+        return at, self.parts[at][3]
+
+    def homes(self):
+        above, need, todo = collections.defaultdict(list), set(), list(self.wanted)
+        while todo:
+            at = todo.pop()
+            if at in need: continue
+            need.add(at)
+            below = self.taken[self.parts[at][1]] if self.parts[at][1] else None
+            above[below].append(at)
+            if below: todo.append(below)
+        items, seats = [], {}
+
+        def put(at, below):
+            children = sorted(above[at], key=lambda c: (-self.counts[c], c))
+            for child in children[1:]: put_alone(child, at)
+            if children: put(children[0], at)
+            lay(at, below)
+
+        def lay(at, below):
+            step, j = at, 0
+            while step != (below or 0):
+                part = self.parts[step]
+                seats[at, j] = seats[step, 0] = "home", step, 0
+                items.append(Item(part[0].text, part[0].kind, part[0].aim, part[0].tie, seats[at, j]))
+                step, j = part[1], j + 1
+            while step:
+                seats[at, j] = "home", step, 0
+                step, j = self.parts[step][1], j + 1
+
+        def put_alone(at, below):
+            put(at, below)
+            items.append(Item(b"", JUMP, ("home", below, 0), (), ("jump", at)))
+
+        for root in sorted(above[None], key=lambda c: (-self.counts[c], c)): put(root, None)
+        return items, seats
+
+
+class Object:
+    def __init__(self, data):
+        self.data = data
+        if data[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<2H", data, 16) != (1, 62): raise Odd("not an x86-64 ELF object")
+        at, = struct.unpack_from("<Q", data, 40)
+        n, names = struct.unpack_from("<2H", data, 60)
+        self.sections = [list(struct.unpack_from("<2I4Q2I2Q", data, at + 64 * i)) for i in range(n)]
+        self.bodies = [b"" if s[1] in (0, 8) else data[s[4]:s[4] + s[5]] for s in self.sections]
+        self.name_table = names
+        text_of = lambda table, a: self.bodies[table][a:self.bodies[table].index(0, a)].decode()
+        self.names = [text_of(names, s[0]) for s in self.sections]
+        if len(set(self.names)) != n or any(x not in self.names for x in (".text", ".rodata", ".symtab", ".rela.text")): raise Odd("sections")
+        if any(x.startswith((".eh_frame", ".gcc_except", ".debug", ".group", ".stack_sizes")) for x in self.names): raise Odd("tables about the code")
+        self.text, self.readonly, self.table = (self.names.index(x) for x in (".text", ".rodata", ".symtab"))
+        if any(s[2] & 4 for i, s in enumerate(self.sections) if i != self.text): raise Odd("code in two sections")
+        if any(s[1] not in (0, 1, 2, 3, 4, 8, 14, 15) for s in self.sections): raise Odd("a kind of section")
+        self.strings = self.sections[self.table][6]
+        self.symbols = [list(s) for s in struct.iter_unpack("<I2BH2Q", self.bodies[self.table])]
+        if any(s[3] == self.text and s[1] & 15 not in (2, 3) for s in self.symbols): raise Odd("a symbol of the code")
+        self.text_symbol = next(i for i, s in enumerate(self.symbols) if s[1] & 15 == 3 and s[3] == self.text)
+        self.relocations = {}
+        for i, s in enumerate(self.sections):
+            if s[1] == 4: self.relocations[s[7]] = (i, [(at, info & 0xFFFFFFFF, info >> 32, add) for at, info, add in struct.iter_unpack("<2Qq", self.bodies[i])])
+        self.starts = {}
+        for name, info, _, section, value, size in self.symbols:
+            if section != self.text or info & 15 != 2: continue
+            if value in self.starts:
+                if self.starts[value][0] != size: raise Odd("two sizes of a function")
+                if info >> 4: continue
+            self.starts[value] = size, text_of(self.strings, name)
+        self.order = sorted(self.starts)
+        code, last = self.bodies[self.text], 0
+        for a in self.order + [len(code)]:
+            if a < last or code[last:a].strip(b"\xcc") and code[last:a].strip(b"\0"): raise Odd("code of no function")
+            last = a + self.starts[a][0] if a in self.starts else a
+        if not self.order or self.order[0] != 0 or self.starts[0][1] != "dream_attach": raise Odd("the start of the library")
+
+    def name(self, symbol):
+        strings = self.bodies[self.strings]
+        return strings[symbol[0]:strings.index(0, symbol[0])]
+
+    def in_text(self, symbol, add):
+        s = self.symbols[symbol]
+        if s[3] != self.text: return None
+        return s[4] + add
+
+    def ties(self):
+        out = {}
+        for at, kind, symbol, add in self.relocations[self.text][1]:
+            if self.in_text(symbol, 0) is not None: raise Odd("a relocation to the code in the code")
+            if kind not in (PC32, PLT32, ABS32, SLOT) and at >= self.starts[0][0]: raise Odd("a kind of relocation")
+            if at in out: raise Odd("two relocations of a place")
+            out[at] = kind, symbol, add
+        return out
+
+    def trap_table(self):
+        places = [(at, symbol, add) for at, kind, symbol, add in self.relocations[self.text][1] if kind == PC64 and self.symbols[symbol][3] == self.readonly]
+        if len(places) != 2 or any(at >= self.starts[0][0] or self.symbols[s][1] & 15 != 3 for at, s, _ in places): raise Odd("the places of the traps")
+        first, names = places[0][2] - places[0][0], places[1][2] - places[1][0]
+        data, at, out = self.bodies[self.readonly], first, []
+
+        def varint():
+            nonlocal at
+            value = bits = 0
+            while True:
+                b = data[at]
+                value |= (b & 127) << bits
+                at, bits = at + 1, bits + 7
+                if b < 128: return value
+
+        while True:
+            start = int.from_bytes(data[at:at + 4], "little")
+            at += 4
+            if start == 0xFFFFFFFF: break
+            if start not in self.starts: raise Odd("traps of no function")
+            place, file, line, traps = start, 0, 0, []
+            while True:
+                word = varint()
+                if word & 15 == 0: break
+                if word & 15 == 15:
+                    file = word >> 4
+                    continue
+                place += word >> 4
+                move = varint()
+                line += move >> 1 ^ -(move & 1)
+                traps.append((place, (word & 15, file, line, varint())))
+            out.append((start, traps))
+        if at != names or not 0 <= first <= names <= len(data): raise Odd("the end of the traps")
+        for i, (_, rows) in self.relocations.items():
+            for where, kind, symbol, add in rows:
+                if i == self.readonly or self.symbols[symbol][3] == self.readonly and (i != self.text or where >= self.starts[0][0]) and self.symbols[symbol][4] + add + (4 if kind == PC32 else 0) > first: raise Odd("a relocation about the traps")
+        return first, names, out
+
+
+def varint(value):
+    out = bytearray()
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def listed(name):
+    path = os.path.join(HERE, name)
+    if not os.path.exists(path): return []
+    with open(path) as f: return f.read().split("\n\n")[0].split("\n")
+
+
+def plain_name(name): return re.sub(r"\.link$", "", name).replace(",_", ", ")
+
+
+def settle(obj, fixed):
+    code, ties, stats = obj.bodies[obj.text], obj.ties(), collections.OrderedDict()
+    first, names, trap_rows = obj.trap_table()
+    traps = {at: ("trap",) + what for _, rows in trap_rows for at, what in rows}
+    head, functions = obj.starts[0][0], []
+    for start in obj.order[1:]:
+        end, at, items = start + obj.starts[start][0], start, []
+        while at < end:
+            try: at, item = read_item(code, at, end, ties, traps)
+            except (Odd, IndexError) as why: raise Odd(f"{why} at {at:#x} in {obj.starts[start][1]}: {code[at:at + 12].hex()}")
+            items.append(item)
+        if items[-1].kind not in ENDS: raise Odd(f"{obj.starts[start][1]} does not end")
+        f = Function(start, items)
+        for item in items:
+            if item.aim is not None and item.aim not in obj.starts and (item.kind == CALL or item.aim not in f.known): raise Odd(f"{obj.starts[start][1]} reaches into a function")
+        functions.append(f)
+    ends = {at + n for f in functions for i in f.items if i.tie and i.kind != TRAP for at, n in ((i.old, i.tie[0]),)}
+    if any(at >= head and at not in ends for at in ties): raise Odd("a relocation of no field")
+    if traps.keys() - {i.old for f in functions for i in f.items if i.kind == TRAP}: raise Odd("a trap of no instruction")
+    if fixed:
+        for f in functions:
+            for item in f.items:
+                register = leads_to(item.text)
+                if register is None or item.kind not in (PLAIN, PLACE): continue
+                item.text = (b"\x41" if register > 7 else b"") + bytes((0xB8 | register & 7,)) + bytes(4)
+                field = len(item.text) - 4
+                item.tie = (field, ABS32, item.tie[2], item.tie[3] + 4) if item.kind == PLAIN else (field, ABS32)
+                item.key = item.text, item.kind, item.tie
+    for f in functions:
+        f.sweep()
+        f.merge()
+    tails = Tails()
+    for f in functions:
+        for i, j in f.tails(): tails.count(f.items[i:j + 1])
+    tails.choose()
+    for f in functions:
+        f.share(tails.find)
+        f.sweep()
+        f.merge()
+    items, homes = tails.homes()
+    shared = Function(None, items)
+    shared.label = lambda a: a
+    for f in functions:
+        for item in f.items:
+            if isinstance(item.aim, tuple) and item.aim[0] == "home": item.aim = homes[item.aim[1:]]
+        f.direct()
+    known = {plain_name(obj.starts[f.start][1]): f for f in functions}
+    order, chosen = [], set()
+    for name, align in (("dream-handler-heat.txt", HOT_ALIGN), ("dream-function-heat.txt", WARM_ALIGN)):
+        count = 0
+        for f in map(known.get, listed(name)):
+            if f is None or f.start in chosen: continue
+            chosen.add(f.start)
+            order.append((f, align))
+            count += 1
+        stats["handlers" if "handler" in name else "hot functions"] = count
+    order += [(shared, 1)] + [(f, 1) for f in functions if f.start not in chosen]
+    at, padding = head, 0
+    for f, align in order:
+        f.settle()
+        pad = -at % align
+        padding, at = padding + pad, at + pad
+        f.place = at
+        at += f.size
+    size = at
+    if size > len(code): raise Odd("nothing to win")
+    if size >= 1 << 30: raise Odd("too large")
+    places = {f.start: f.place for f in functions}
+    places[0] = 0
+    body, rows, kept_traps = bytearray(b"\xcc" * size), [r for r in obj.relocations[obj.text][1] if r[0] < head], {}
+    body[:head] = code[:head]
+    for f, _ in order:
+        for item in f.items:
+            seat, kind = f.place + item.seat, item.kind
+            if kind in (BRANCH, JUMP) and item.tie == ():
+                if f.inside(item): goal = f.place + f.seats[f.aim_of(item)].seat
+                elif isinstance(item.aim, tuple): goal = shared.place + shared.seats[item.aim].seat
+                else: goal = places[item.aim]
+                distance = goal - seat - item.size()
+                if kind == BRANCH: text = b"\x0f" + bytes((0x80 | item.text[0],)) + distance.to_bytes(4, "little", signed=True) if item.long else bytes((0x70 | item.text[0],)) + distance.to_bytes(1, "little", signed=True)
+                else: text = b"\xe9" + distance.to_bytes(4, "little", signed=True) if item.long else b"\xeb" + distance.to_bytes(1, "little", signed=True)
+            elif item.aim is not None:
+                field, goal = item.tie[0] if item.tie else 1, f.place + f.seats[f.aim_of(item)].seat if f.inside(item) else places[item.aim]
+                if len(item.tie) == 2:
+                    rows.append((seat + field, ABS32, obj.text_symbol, goal))
+                    text = item.text
+                else: text = item.text[:field] + (goal - seat - len(item.text)).to_bytes(4, "little", signed=True) + item.text[field + 4:]
+            else:
+                text = item.text
+                if kind == TRAP:
+                    if item.tie: kept_traps.setdefault(f, []).append((seat, item.tie[1:]))
+                elif item.tie: rows.append((seat + item.tie[0], *item.tie[1:]))
+            body[seat:seat + len(text)] = text
+    table = bytearray()
+    for f, _ in order:
+        if f not in kept_traps: continue
+        table += struct.pack("<I", f.place)
+        place, file, line = f.place, 0, 0
+        for seat, (reason, its_file, its_line, column) in kept_traps[f]:
+            if its_file != file: table += varint(its_file << 4 | 15)
+            move = its_line - line
+            table += varint(seat - place << 4 | reason) + varint(move << 1 if move >= 0 else -move * 2 - 1) + varint(column)
+            place, file, line = seat, its_file, its_line
+        table.append(0)
+    table += b"\xff" * 4
+    readonly = obj.bodies[obj.readonly]
+    win = names - first - len(table)
+    readonly = readonly[:first] + bytes(table) + readonly[names:]
+    rows = [(a, k, s, add - win) if k == PC64 and obj.symbols[s][3] == obj.readonly and add - a == names else (a, k, s, add) for a, k, s, add in rows]
+    stats["code"] = f"{len(code)} -> {size}"
+    stats["padding"] = padding
+    stats["shared ends"] = f"{shared.size} bytes"
+    stats["trap table"] = f"{names - first} -> {len(table)}"
+    sizes = {f.start: f.size for f in functions}
+    return bytes(body), rows, readonly, places, sizes, (shared.place, shared.size), stats
+
+
+def write(obj, result, fixed):
+    body, rows, readonly, places, sizes, shared, _ = result
+    bodies = list(obj.bodies)
+    bodies[obj.text], bodies[obj.readonly] = body, readonly
+    local = obj.sections[obj.table][7]
+    strings = obj.bodies[obj.strings]
+    fresh = [len(strings), 2, 0, obj.text, shared[0], shared[1]] if shared[1] else None
+    if fresh: bodies[obj.strings] = strings + b"shared_ends\0"
+    symbols = []
+    for i, s in enumerate(obj.symbols):
+        s = list(s)
+        if s[3] == obj.text and s[1] & 15 == 2:
+            old = s[4]
+            s[4] = places[old]
+            s[5] = sizes.get(old, s[5])
+        symbols.append(s)
+    if fresh: symbols.insert(local, fresh)
+    renumber = lambda s: s + 1 if fresh and s >= local else s
+    bodies[obj.table] = b"".join(struct.pack("<I2BH2Q", *s) for s in symbols)
+    pack = lambda rows: b"".join(struct.pack("<2Qq", at, renumber(s) << 32 | kind, add) for at, kind, s, add in rows)
+    for section, (index, old) in obj.relocations.items():
+        if section == obj.text:
+            bodies[index] = pack(sorted(rows))
+            continue
+        moved = []
+        for at, kind, symbol, add in old:
+            goal = obj.in_text(symbol, add)
+            if goal is not None:
+                if kind != ABS64 or goal not in places: raise Odd("an address inside a function")
+                if obj.symbols[symbol][1] & 15 == 3: add = places[goal]
+                elif add: raise Odd("an address behind a function")
+            moved.append((at, kind, symbol, add))
+        bodies[index] = pack(moved)
+    out, headers = bytearray(obj.data[:64]), []
+    for i, s in enumerate(obj.sections):
+        s = list(s)
+        if s[1] not in (0, 8):
+            out += bytes(-len(out) % max(s[8], 1))
+            s[4], s[5] = len(out), len(bodies[i])
+            out += bodies[i]
+        elif s[1] == 8: s[4] = len(out)
+        if i == obj.table and fresh: s[7] += 1
+        headers.append(s)
+    if fixed and ".data.rel.ro" in obj.names:
+        i = obj.names.index(".data.rel.ro")
+        if all(obj.symbols[s][3] for _, _, s, _ in obj.relocations.get(i, (0, ()))[1]):
+            table, at = headers[obj.name_table], headers[i][0]
+            headers[i][2] &= ~WRITES
+            out[table[4] + at:table[4] + at + len(FIXED_NAME)] = FIXED_NAME
+    headers[obj.text][8] = max(HOT_ALIGN, WARM_ALIGN, 16)
+    out += bytes(-len(out) % 8)
+    struct.pack_into("<Q", out, 40, len(out))
+    for s in headers: out += struct.pack("<2I4Q2I2Q", *s)
+    return bytes(out)
+
+
+def same(old, new):
+    a, b = old.bodies[old.text], new.bodies[new.text]
+    head = old.starts[0][0]
+    if a[:head] != b[:head] or new.starts[0][0] != head: raise Odd("the start of the library changed")
+    names = lambda o: {i: (s[1], s[3], s[4] if s[3] != o.text else None, o.name(s)) for i, s in enumerate(o.symbols)}
+    names_a, names_b = names(old), names(new)
+    ties_a, ties_b = old.ties(), new_ties(new)
+    first_a, end_a, rows_a = old.trap_table()
+    first_b, end_b, rows_b = new.trap_table()
+    if first_a != first_b or old.bodies[old.readonly][end_a:] != new.bodies[new.readonly][end_b:]: raise Odd("the readable data changed")
+    if old.bodies[old.readonly][:first_a] != new.bodies[new.readonly][:first_a]: raise Odd("the readable data changed")
+    traps_a, traps_b = ({at: t for _, rows in rows_of for at, t in rows} for rows_of in (rows_a, rows_b))
+    pairs, todo = {}, []
+
+    def meet(x, y):
+        known = pairs.get(x)
+        if known is None: pairs[x] = {y}
+        elif y in known: return
+        else: known.add(y)
+        todo.append((x, y))
+
+    by_name = collections.defaultdict(list)
+    for s in new.symbols:
+        if s[3] == new.text and s[1] & 15 == 2: by_name[new.name(s)].append((s[4], s[1]))
+    seen, begins = collections.Counter(), {}
+    for s in old.symbols:
+        if s[3] != old.text or s[1] & 15 != 2: continue
+        name = old.name(s)
+        value, info = by_name[name][seen[name]]
+        seen[name] += 1
+        if info != s[1] or begins.setdefault(s[4], value) != value: raise Odd("a symbol changed")
+    for x, y in begins.items():
+        if x: meet(x, y)
+    for (i, (_, rows)), (j, (_, others)) in zip(old.relocations.items(), new.relocations.items()):
+        if i != j: raise Odd("relocations")
+        if i == old.text:
+            x, y = ([(at, kind, add - at if kind == PC64 else add, n[s]) for at, kind, s, add in r if at < head] for r, n in ((rows, names_a), (others, names_b)))
+            if len(x) != len(y) or any(p != q and not (p[0] == q[0] and p[1] == q[1] == PC64 and p[3] == q[3] and (p[2], q[2]) == (end_a, end_b)) for p, q in zip(x, y)): raise Odd("the start of the library changed")
+            continue
+        if len(rows) != len(others): raise Odd("relocations of data")
+        for (at, kind, s, add), (at_b, kind_b, s_b, add_b) in zip(rows, others):
+            goal, goal_b = old.in_text(s, add), new.in_text(s_b, add_b)
+            if (at, kind) != (at_b, kind_b) or (goal is None) != (goal_b is None): raise Odd("relocations of data")
+            if goal is None and (add, names_a[s]) != (add_b, names_b[s_b]) or goal is not None and begins.get(goal) != goal_b: raise Odd("relocations of data")
+    if len(old.names) != len(new.names): raise Odd("the number of sections")
+    for i, name in enumerate(old.names):
+        if new.names[i] not in (name, FIXED_NAME.decode() if name == ".data.rel.ro" else name): raise Odd("the names of sections")
+        if i not in (old.text, old.readonly, old.table, old.strings, old.name_table) and old.sections[i][1] != 4 and (old.bodies[i] != new.bodies[i] or (old.sections[i][1], old.sections[i][3]) != (new.sections[i][1], new.sections[i][3]) or (old.sections[i][2] ^ new.sections[i][2]) & ~(WRITES if name == ".data.rel.ro" else 0) or old.sections[i][1] == 8 and old.sections[i][5] != new.sections[i][5]): raise Odd(f"{name} changed")
+    cache_a, cache_b = {}, {}
+
+    def at(code, cache, ties, traps, place):
+        while True:
+            found = cache.get(place)
+            if found is None:
+                stop, item = read_item(code, place, len(code), ties, traps)
+                found = cache[place] = stop, item, traps.get(place)
+            if found[1].kind != JUMP or found[1].tie: return place, found
+            place = found[1].aim
+
+    steps = 0
+    while todo:
+        x, y = todo.pop()
+        x, (stop_a, p, trap_a) = at(a, cache_a, ties_a, traps_a, x)
+        y, (stop_b, q, trap_b) = at(b, cache_b, ties_b, traps_b, y)
+        steps += 1
+        kind = p.kind
+        if kind == BRANCH and q.kind == BRANCH:
+            if p.text == q.text:
+                meet(p.aim, q.aim)
+                meet(stop_a, stop_b)
+            elif p.text[0] ^ q.text[0] == 1:
+                meet(p.aim, stop_b)
+                meet(stop_a, q.aim)
+            else: raise Odd(f"another condition at {x:#x}")
+            continue
+        fine = p.text == q.text and kind == q.kind and trap_a == trap_b
+        if fine and p.tie and kind != TRAP:
+            if len(p.tie) != len(q.tie) or p.tie[0] != q.tie[0] or len(p.tie) > 1 and (p.tie[1], p.tie[3], names_a[p.tie[2]]) != (q.tie[1], q.tie[3], names_b[q.tie[2]]): fine = False
+        register = leads_to(p.text)
+        if not fine and register is not None and register == loads_address(q.text) and kind in (PLAIN, PLACE) and q.tie and q.tie[1] == ABS32:
+            goal = new.in_text(*q.tie[2:])
+            if kind == PLAIN: fine = p.tie[1] == PC32 and goal is None and (names_a[p.tie[2]], p.tie[3] + 4) == (names_b[q.tie[2]], q.tie[3])
+            elif p.aim in begins: fine = begins[p.aim] == goal
+            elif goal is not None:
+                meet(p.aim, goal)
+                fine = True
+        elif not fine: pass
+        elif kind == PLACE and p.aim not in begins: meet(p.aim, q.aim)
+        elif p.aim is not None: fine = begins.get(p.aim) == q.aim
+        if not fine: raise Odd(f"{x:#x} became {y:#x}")
+        if kind not in ENDS: meet(stop_a, stop_b)
+    used = {y + item.tie[0] for y, (_, item, _) in cache_b.items() if item.tie and item.kind != TRAP}
+    if any(place >= head and place not in used for place in ties_b): raise Odd("a relocation of no use")
+    return steps
+
+
+def new_ties(new):
+    out = {}
+    for at, kind, symbol, add in new.relocations[new.text][1]:
+        if at in out: raise Odd("two relocations of a place")
+        out[at] = kind, symbol, add
+    return out
+
+
+def main():
+    words = [w for w in sys.argv[1:] if w != "--fixed"]
+    if len(words) not in (1, 2) or words[0].startswith("-"): sys.exit(USAGE)
+    with open(words[0], "rb") as f: data = f.read()
+    try:
+        obj = Object(data)
+        result = settle(obj, "--fixed" in sys.argv)
+        made = write(obj, result, "--fixed" in sys.argv)
+        steps = same(obj, Object(made))
+    except (Odd, IndexError, KeyError, OverflowError, ValueError, struct.error, StopIteration) as why:
+        if os.environ.get("TRACE"): raise
+        sys.exit(f"{words[0]} stays as it is: {type(why).__name__ if not isinstance(why, Odd) else ''} {why}")
+    if len(words) == 2:
+        with open(words[1], "wb") as f: f.write(made)
+    print(", ".join(f"{k} {v}" for k, v in result[-1].items()) + f", {steps} steps compared")
+
+
+if __name__ == "__main__": main()

@@ -9,7 +9,7 @@ mkdir -p "$(dirname "$out")"
 hardened="-Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-T,$root/tools/no-unwind.ld -Wl,--no-eh-frame-hdr"
 libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
 [ "$(printf '%s\n' "glibc 2.36" "$libc" | sort -V | head -1)" != "glibc 2.36" ] || hardened="$hardened -Wl,-z,pack-relative-relocs"
-short() { case $(uname -sm) in "Linux x86_64") python3 "$root/tools/share-tails-elf.py" "$1" "$1" ;; esac; }
+short() { case $(uname -sm) in "Linux x86_64") python3 "$root/tools/settle-elf.py" "$1" "$1" || echo "the object stays as the compiler made it" >&2 ;; esac; }
 case ${1:-release} in
   debug) exec "$dream" build main.dream -o "$out" ;;
   fast)  exec "$dream" build -O --accept-assume main.dream -o "$out" ;;
