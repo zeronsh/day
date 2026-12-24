@@ -144,27 +144,29 @@ fn merge_up<T: Copy, E>(
     let count = middle - start
     scratch[..count].copy_from(items[start..middle])
     let jumps = is_lopsided(count, end - middle)
-    var (i, next) = (0usize, middle)
+    var (i, next, at) = (0usize, middle, start)
     while i < count && next < end
-        invariant i <= count && middle <= next && next <= end
+        invariant i <= count && middle <= next && next <= end && at == start + i + (next - middle)
         decreases count - i + (end - next)
     {
         let item = scratch[i]
         if jumps {
             let from = next
             next = place_of(false, items, item, from, end, after)?
-            items.copy_within(from, next - from, start + i + (from - middle))
-            items[start + i + (next - middle)] = item
+            items.copy_within(from, next - from, at)
+            at += next - from
+            items[at] = item
+            at += 1
             i += 1
         } else {
             let other = items[next]
             let goes = after(item, other)?
-            items[start + i + (next - middle)] = if goes { other } else { item }
+            items[at] = if goes { other } else { item }
+            at += 1
             next += goes as usize
             i += !goes as usize
         }
     }
-    let at = start + i + (next - middle)
     items[at..at + (count - i)].copy_from(scratch[i..count])
 }
 

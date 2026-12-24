@@ -1,6 +1,6 @@
-use callback.Callback
+use callback.{Callback, callback_idle}
 use gc.{alloc_leaf, barrier_moved}
-use layout.{BYTES, Gc, Object, Thrown}
+use layout.{BYTES, Gc, Link, Object, Thrown}
 use raw.room
 use sort.merge_sort
 use space.Row
@@ -13,9 +13,16 @@ pub struct Entry {
     pub at: u32
 }
 
-pub enum Judge {
-    Called { by: Callback, list: Gc<Object>, spare: Gc<Object> }
-    Entries { entries: Row<Entry>, texts: Gc<Object>? }
+pub struct Judge {
+    calls: bool
+    by: Callback
+    list: Link<Object>
+    spare: Link<Object>
+    entries: Row<Entry>
+}
+
+pub fn judge_called(by: Callback, list: Gc<Object>, spare: Gc<Object>) -> Judge {
+    Judge { calls: true, by, list: list.link(), spare: spare.link(), entries: Row.over(0, 0) }
 }
 
 impl Judge {
@@ -23,18 +30,15 @@ impl Judge {
     fn is_after(self, mut vm: Vm, x: u64, y: u64) -> bool
         fails Thrown
     {
-        let (entries, texts) = match self {
-            Called { by, list, spare } => {
-                barrier_moved(mut vm, list.cell())
-                barrier_moved(mut vm, spare.cell())
-                let r = by.pair(mut vm, Value { bits: x }, Value { bits: y })?
-                return if r.is_int() { r.to_int() > 0 } else { vm.to_number(r)? > 0.0 }
-            }
-            Entries { entries, texts } => (entries, texts)
+        if self.calls {
+            barrier_moved(mut vm, Gc.at(self.list.bits))
+            barrier_moved(mut vm, Gc.at(self.spare.bits))
+            let r = self.by.compared(mut vm, Value { bits: x }, Value { bits: y })?
+            return if r.is_int() { r.to_int() > 0 } else { vm.to_number(r)? > 0.0 }
         }
-        let (a, b) = (entries.read(x as usize), entries.read(y as usize))
+        let (a, b) = (self.entries.read(x as usize), self.entries.read(y as usize))
         if a.head != b.head { return a.head > b.head }
-        let Some(list) = texts else { return false }
+        let Some(list) = self.list.get() else { return false }
         let (p, q) = (list.element_get(a.at), list.element_get(b.at))
         compare(mut vm, Gc.at(p.bits), Gc.at(q.bits))? > 0
     }
@@ -63,7 +67,13 @@ fn permuted(
     if scratch.len < n || ids.len < n { return }
     for i in 0..n { ids[i] = i as u64 }
     scratch[..n].copy_from(entries)
-    let judge = Judge.Entries { entries: Row.over(room(mut scratch) as usize, n), texts }
+    let judge = Judge {
+        calls: false,
+        by: callback_idle(vm),
+        list: if texts is Some(list) { list.link() } else { Link.none() },
+        spare: Link.none(),
+        entries: Row.over(room(mut scratch) as usize, n)
+    }
     ids.split_change(n, |mut items, mut spare| try merged(mut vm, mut items, mut spare, judge))?
     for i in 0..n {
         let from = ids[i] as usize

@@ -681,14 +681,14 @@ pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Re
 pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
     fails Thrown
 {
-    frame_entered(mut vm, r, pc)?
+    frame_entered<false>(mut vm, r, pc, 0)?
 }
 
 @inline
-pub fn frame_entered(mut vm: Vm, r: Regs, pc: Pc) -> Value
+pub fn frame_entered<const KNOWS_TOP: bool>(mut vm: Vm, r: Regs, pc: Pc, known: u64) -> Value
     fails Thrown
 {
-    let top = vm.top
+    let top = if KNOWS_TOP { known } else { vm.top }
     let k = Regs { at: r.link(1).bits }
     let none = Ins { bits: 0 }
     let v = next(none, pc, r, vm.handlers, mut vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)

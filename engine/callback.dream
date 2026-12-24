@@ -88,7 +88,7 @@ impl Callback {
         if self.how != SCRIPT { return self.run_other(mut vm)? }
         vm.argc = self.argc
         r.set_link(4, self.f)
-        frame_entered(mut vm, r, self.start)?
+        frame_entered<false>(mut vm, r, self.start, 0)?
     }
     @noinline
     fn run_other(self, mut vm: Vm) -> Value
@@ -114,6 +114,20 @@ impl Callback {
     {
         self.frame.put(2, b)
         self.one(mut vm, a)?
+    }
+    @inline
+    pub fn compared(self, mut vm: Vm, a: Value, b: Value) -> Value
+        fails Thrown
+    {
+        let r = self.frame
+        r.put(0, UNDEFINED)
+        r.put(1, a)
+        r.put(2, b)
+        for j in 3..=self.wanted { r.put(j, UNDEFINED) }
+        if self.how != SCRIPT { return self.run_other(mut vm)? }
+        vm.argc = 2
+        r.set_link(4, self.f)
+        frame_entered<true>(mut vm, r, self.start, vm.top)?
     }
     @inline
     pub fn three(self, mut vm: Vm, a: Value, b: Value, c: Value) -> Value

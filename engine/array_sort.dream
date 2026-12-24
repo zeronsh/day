@@ -4,7 +4,7 @@ use gc.{alloc_leaf, barrier_moved}
 use layout.{BYTES, CLASS_CTOR, FUNCTION, Function, Gc, Object, Thrown}
 use native.arg
 use key_sort.sort_by_keys
-use merged.{Judge.Called, merged}
+use merged.{judge_called, merged}
 use array_change.snapshot
 use sort.{
     Kind, Kind.Ints, Kind.Mixed, Kind.Numbers, Kind.Strings, RANKED_MOST, kind_of, sort_ints,
@@ -99,7 +99,7 @@ pub fn sort_values(mut vm: Vm, a: Gc<Object>, comparator: Value)
     let by = callback_open(mut vm, comparator, UNDEFINED, 2)?
     var items = a.room_at<u64>(a.it().bf as u64, n)
     var scratch = spare.room_at<u64>(spare.it().bf as u64, spare.count() as usize)
-    let done = try merged(mut vm, mut items, mut scratch, Called { by, list: a, spare })
+    let done = try merged(mut vm, mut items, mut scratch, judge_called(by, a, spare))
     by.close(mut vm)
     barrier_moved(mut vm, a.cell())
     done?
