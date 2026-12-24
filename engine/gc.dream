@@ -227,6 +227,10 @@ fn gc_turn(mut vm: Vm, request: u8, pending: i64, until: u64) {
     let nanos = clock_nanos() -| started
     vm.heap.stats.nanos += nanos
     vm.heap.stats.longest = max(vm.heap.stats.longest, nanos)
+    if vm.heap.logger is Some(log) {
+        let kind = vm.heap.cycle.full as u64 + (vm.heap.cycle.phase != IDLE) as u64 * 2
+        log(kind, nanos, vm.heap.total() as u64)
+    }
     vm.heap.cycle.running = false
     vm.heap.cycle.paced = vm.heap.young
     registries_schedule(mut vm)

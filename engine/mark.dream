@@ -14,6 +14,7 @@ pub const TAG_RAW: u64 = 3
 pub const LONG: u64 = 256
 const CHUNK_BYTES: u64 = 2048
 const RING: usize = 32
+const CARD_WORK: i64 = 64
 const ROOM: usize = 272
 const WORK_CHECK: i64 = 2048
 const BLACK_HEAD: u64 = 0x1_0000_0000_0000
@@ -45,6 +46,14 @@ impl Marker {
         if old >> at & 1 == 0 && inner { n + 1 } else { n }
     }
     @inline
+    fn is_new(self, word: u64) -> bool
+        ensures !result || word -% self.base < self.limit
+    {
+        let off = word -% self.base
+        off < self.limit &&
+            self.marks.get((off / WORD_BYTES) as usize) >> off / GRANULE % 64 & 1 == 0
+    }
+    @inline
     fn value(self, n: usize, word: u64) -> usize
         requires n < self.stack.len
         ensures result <= n + 1
@@ -71,6 +80,25 @@ impl Marker {
         to
     }
     @inline
+    fn new_values(self, n: usize, from: u64, count: usize) -> usize
+        requires n + count <= self.stack.len
+        ensures result <= n + count
+    {
+        var to = n
+        var at = from
+        var left = count
+        while left > 0
+            invariant left <= count && to + left <= n + count
+            decreases left
+        {
+            left -= 1
+            let word = word_at(at)
+            if self.is_new(word) { to = self.push(to, word -% self.base) }
+            at +%= 8
+        }
+        to
+    }
+    @inline
     fn sparse_values(self, n: usize, from: u64, count: usize) -> usize
         requires n + count <= self.stack.len
         ensures result <= n + count
@@ -81,7 +109,7 @@ impl Marker {
             invariant i <= count && to <= n + i
         {
             let at = from +% i as u64 *% 8
-            if any_inside(at, self.base, self.limit) { to = self.values(to, at, 8) }
+            if any_inside(at, self.base, self.limit) { to = self.new_values(to, at, 8) }
             i += 8
         }
         self.values(to, from +% i as u64 *% 8, count - i)
@@ -408,11 +436,13 @@ pub fn cards_drain(mut h: Heap) -> bool {
             for b in start..start + h.block(start).link {
                 var dirty = h.block(b).dirty
                 if dirty == 0 { continue }
-                if h.cycle.deadline != 0 && clock_nanos() >= h.cycle.deadline {
+                let late = h.cycle.deadline != 0 && clock_nanos() >= h.cycle.deadline
+                if late || h.cycle.work <= 0 {
                     if !h.carded.push(card) { h.forgetful = true }
                     return false
                 }
                 h.block(b).dirty = 0
+                h.cycle.work -= dirty.count_ones() as i64 * CARD_WORK
                 while dirty != 0
                     decreases dirty
                 {

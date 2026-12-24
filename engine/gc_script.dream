@@ -9,6 +9,7 @@ use load.load_image
 use native.{members, method}
 use module_files.FILES
 use platform.write_out
+use system.put_out
 use timers.events_run
 use realm.realm_open
 use value.{UNDEFINED, Value}
@@ -51,6 +52,8 @@ fn held(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.number((vm.heap.live + vm.heap.outside) as f64)
 }
 
+const LOG: usize = 3
+
 struct Trial {
     stress: u32 = 0
     slice: i64 = 0
@@ -88,6 +91,14 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     run_jobs(mut vm)?
 }
 
+fn told(kind: u64, nanos: u64, bytes: u64) {
+    var record: [u8; 24] = [0; 24]
+    for (i, word) in [kind, nanos, bytes].iter().enumerate() {
+        for k in 0..8 { record[i * 8 + k] = (word >> k as u32 * 8) as u8 }
+    }
+    put_out(LOG, record)
+}
+
 fn main(args: [str])
     needs Alloc, Fs, Out
     fails IoError
@@ -107,11 +118,13 @@ fn main(args: [str])
     }
 
     var vm = vm_new() else { return }
+    if args.at(7) is Some("log") { vm.heap.logger = Some(told) }
     if try start(mut vm, path, bytes, trial) is Err(_) {
         let e = vm.exception
         write_out(b"uncaught ")
         let _ = try print(mut vm, UNDEFINED, [e])
     }
+    if args.at(7) is Some("log") { return }
     if args.at(7) is Some(_) {
         let stats = vm.heap.stats
         Out.println("minor {stats.minor} major {stats.major} longest {stats.longest / 1000} us, all {stats.nanos / 1000} us")
