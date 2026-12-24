@@ -142,7 +142,17 @@ fn kept_far(all: Megas, tag: u64) -> Gc<Mega>? {
     if e.tag == tag { Some(e) } else { None }
 }
 
-macro settled(input: Tokens) -> Code {
+@noinline
+pub fn recall(all: Megas, tag: u64) -> bool {
+    let Some(from) = kept_far(all, tag) else { return false }
+    let near = entry(all, tag)
+    let (ahead, behind) = (near.at_rest(), from.at_rest())
+    from.write(ahead)
+    near.write(behind)
+    true
+}
+
+pub macro settled(input: Tokens) -> Code {
     let parts = input.parts(",")
     let (all, miss) = (parts[0], parts[1])
     let tag = Code.ident("tag")
@@ -619,6 +629,11 @@ pub macro small_length(v: Tokens) -> Code {
 @cold
 fn op_get_prop_mega_miss() {
     let (v, key) = (r.get(pc.second(i)), Key { bits: k.get(pc.third(i)).bits })
+    if key == vm.names.length && length_in(v, t, m) is Some(n) {
+        r.set(i.target(), n)
+        let pc = pc.on(2)
+        go! {}
+    }
     let plain = likely(v.bits & m == 0) && Gc<Cell>.at(v.bits).kind >= OBJECT
     let tag = tag_of(if plain { shape_in(v) } else { receiver_id(v) }, key)
     if ahead(mut vm, vm.gets, tag) is Some(e) {
@@ -642,11 +657,6 @@ fn op_get_prop_mega_miss() {
                 go! {}
             }
         }
-    }
-    if key == vm.names.length && length_in(v, t, m) is Some(n) {
-        r.set(i.target(), n)
-        let pc = pc.on(2)
-        go! {}
     }
     jump! { op_get_prop_slow }
 }
@@ -920,35 +930,28 @@ pub fn op_set_prop_poly() {
     let head = Gc<u64>.at(v.bits).it()
     let tag = tag_of(head as u32, Key { bits: k.get(pc.third(i)).bits })
     let e = settled! { vm.sets, op_set_prop_poly_miss }
+    let o: Gc<Object> = Gc.at(v.bits)
     let at = e.at
-    let to = if (at as i64) < 0 {
-        Gc<Object>.at(v.bits).bf as u64
-    } else if at >> 32 == 0 {
-        v.bits
+    let from = if (at as i64) < 0 {
+        o.bf as u64
     } else {
-        become op_set_prop_poly_add(i, pc, r, d, mut vm, Regs { at: e.bits }, t, m, acc, v)
+        if e.epoch != OWN {
+            if unlikely(e.epoch != vm.proto_epoch) || unlikely(head & WATCHED != 0) {
+                jump! { op_set_prop_slow }
+            }
+            at_offset(o, at as u32 as i32 as i64).set(r.get(pc.second(i)))
+            Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | at >> 32)
+            let pc = pc.on(2)
+            go! {}
+        }
+        v.bits
     }
-    Slot { at: to +% at }.set(r.get(pc.second(i)))
+    Slot { at: from +% at }.set(r.get(pc.second(i)))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
         jump! { op_barrier }
     }
-    go! {}
-}
-
-@op
-@noinline
-fn op_set_prop_poly_add() {
-    let (v, e) = (last, Gc<Mega>.at(k.at))
-    let k = Regs { at: r.link(1).bits }
-    let head = Gc<u64>.at(v.bits).it()
-    if unlikely(e.epoch != vm.proto_epoch) || unlikely(head & WATCHED != 0) {
-        jump! { op_set_prop_slow }
-    }
-    at_offset(Gc.at(v.bits), e.at as u32 as i32 as i64).set(r.get(pc.second(i)))
-    Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | e.at >> 32)
-    let pc = pc.on(2)
     go! {}
 }
 
@@ -964,13 +967,13 @@ fn op_set_prop_poly_miss() {
     jump! { op_set_prop_slow }
 }
 
-@noinline
 @inline
 fn has_room(vm: Vm, o: Gc<Object>) -> bool {
     let s = vm.shape_of(o)
     takes_slot(s, s.slots)
 }
 
+@noinline
 fn outgrown_far(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
     fails Thrown
 {
@@ -1488,11 +1491,31 @@ fn op_get_elem_named() {
     let tag = tag_of(o.cell.shape, Key { bits: x.bits })
     let e = settled! { vm.gets, op_get_elem_far }
     if e.epoch != OWN {
-        if unlikely(e.epoch != vm.proto_epoch) { jump! { op_get_elem_far } }
+        if unlikely(e.epoch != vm.proto_epoch) {
+            if e.epoch != 0 { jump! { op_get_elem_far } }
+            become op_get_elem_getter(i, pc, r, d, mut vm, Regs { at: e.bits }, t, m, acc, v)
+        }
         r.set(i.target(), e.far_slot().get())
         go! {}
     }
     r.set(i.target(), at_offset(o, e.at as i64).get())
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_elem_getter() {
+    let e: Gc<Mega> = Gc.at(k.at)
+    let k = Regs { at: r.link(1).bits }
+    if e.getter != vm.proto_epoch { jump! { op_get_elem_slow } }
+    let getter = accessor_at(Gc.at(last.bits), e.at & ~FAR).getter
+    let f: Gc<Function> = Gc.at(getter.bits)
+    if getter.bits & m != 0 || !(is_open! { f }) || f.code.nparams != 0 {
+        jump! { op_get_elem_slow }
+    }
+    let i = Ins { bits: i.bits & 0xffff_0000 }
+    let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, last), f.code.k)
+    let pc = f.code.start
     go! {}
 }
 

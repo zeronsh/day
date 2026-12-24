@@ -9,7 +9,8 @@ use key.{Key, PRIVATE_SYMBOL}
 use layout.{Accessor, Gc, Mega, Object, SHAPE_DICTIONARY, Symbol, Thrown}
 use object.accessor_new
 use property.{
-    BLACK_BIT, Megas, OWN, WATCHED, at_offset, kept, offset_of, pack, remember, shape_in, tag_of
+    BLACK_BIT, Megas, OWN, WATCHED, at_offset, entry, neighbor, offset_of, pack, recall, remember,
+    settled, shape_in, tag_of
 }
 use shape.{ACCESSOR, WRITABLE, ool_cap_for}
 use std.cpu.{likely, unlikely}
@@ -115,11 +116,20 @@ pub fn op_get_private() {
 
 @op
 @noinline
+fn op_get_private_far() {
+    if recall(vm.gets, private_tag(r.get(pc.second(i)), r.get(pc.third(i)))) {
+        jump! { op_get_private_other }
+    }
+    jump! { op_get_private_slow }
+}
+
+@op
+@noinline
 fn op_get_private_other() {
     let v = r.get(pc.second(i))
     if v.bits & m != 0 { jump! { op_get_private_slow } }
     let tag = private_tag(v, r.get(pc.third(i)))
-    let Some(e) = kept(vm.gets, tag) else { jump! { op_get_private_slow } }
+    let e = settled! { vm.gets, op_get_private_far }
     if unlikely(e.epoch != OWN) { jump! { op_get_private_slow } }
     r.set(i.target(), at_offset(Gc.at(v.bits), e.at as i64).get())
     let pc = pc.on(2)
@@ -170,11 +180,20 @@ pub fn op_set_private() {
 
 @op
 @noinline
+fn op_set_private_far() {
+    if recall(vm.sets, private_tag(r.get(pc.first(i)), r.get(pc.second(i)))) {
+        jump! { op_set_private_other }
+    }
+    jump! { op_set_private_slow }
+}
+
+@op
+@noinline
 fn op_set_private_other() {
     let v = r.get(pc.first(i))
     if v.bits & m != 0 { jump! { op_set_private_slow } }
     let tag = private_tag(v, r.get(pc.second(i)))
-    let Some(e) = kept(vm.sets, tag) else { jump! { op_set_private_slow } }
+    let e = settled! { vm.sets, op_set_private_far }
     if unlikely(e.epoch != OWN) { jump! { op_set_private_slow } }
     at_offset(Gc.at(v.bits), e.at as i64).set(r.get(pc.third(i)))
     let pc = pc.on(2)
@@ -218,11 +237,20 @@ fn set_private(mut vm: Vm, pc: Pc, target: Value, name: Value, v: Value) -> i64
 }
 
 @op
+@noinline
+fn op_def_private_far() {
+    if recall(vm.sets, private_tag(r.get(pc.first(i)), r.get(pc.second(i)))) {
+        jump! { op_def_private }
+    }
+    jump! { op_def_private_slow }
+}
+
+@op
 pub fn op_def_private() {
     let v = r.get(pc.first(i))
     if pc.extra(i) != FIELD * 2 || v.bits & m != 0 { jump! { op_def_private_slow } }
     let tag = private_tag(v, r.get(pc.second(i)))
-    let Some(e) = kept(vm.sets, tag) else { jump! { op_def_private_slow } }
+    let e = settled! { vm.sets, op_def_private_far }
     if unlikely(e.epoch != PRIVATE_ADD) { jump! { op_def_private_slow } }
     let head = Gc<u64>.at(v.bits).it()
     if unlikely(head & WATCHED != 0) { jump! { op_def_private_slow } }
@@ -295,11 +323,20 @@ fn add_field(mut vm: Vm, o: Gc<Object>, key: Key, v: Value)
 }
 
 @op
+@noinline
+fn op_in_private_far() {
+    if recall(vm.gets, private_tag(r.get(pc.third(i)), r.get(pc.second(i)))) {
+        jump! { op_in_private }
+    }
+    jump! { op_in_private_slow }
+}
+
+@op
 pub fn op_in_private() {
     let v = r.get(pc.third(i))
     if v.bits & m != 0 { jump! { op_in_private_slow } }
     let tag = private_tag(v, r.get(pc.second(i)))
-    let Some(e) = kept(vm.gets, tag) else { jump! { op_in_private_slow } }
+    let e = settled! { vm.gets, op_in_private_far }
     if unlikely(e.epoch != OWN) { jump! { op_in_private_slow } }
     r.set(i.target(), TRUE)
     go! {}
