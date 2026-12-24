@@ -66,9 +66,15 @@ fn close(move c: Compiler) -> Compiled
 {
     var c = move c
     let (from, to) = (place(c.r.tree.nodes) as usize, c.first)
-    let (first, last) = (c.first, c.last)
+    let first = c.first
     let done = if c.r.tree.names.is_within(from, to) { 0 } else { to -| from }
     let waits = c.unit.waiting.len != 0 && !c.r.module && !c.r.again
+    let last = if waits && c.r.lies_before(c.last) {
+        let end: Vec<u8> = Vec.with_capacity(1)
+        place(end) as usize
+    } else {
+        c.last
+    }
     let names = replace(mut c.r.tree.names, Names.new([]))
     Compiled {
         unit: move c.unit

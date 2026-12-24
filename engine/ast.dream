@@ -1,3 +1,4 @@
+use raw.place
 use names.{Name, Names, Text}
 
 @derive(Eq, Debug)
@@ -313,6 +314,12 @@ pub fn roomy<T>(span: usize, each: usize) -> Vec<T>
     Vec.with_capacity(min(span / each, 1 << 22) + 8)
 }
 
+@noinline
+pub fn all_before(at: usize, places: [u64]) -> bool {
+    for p in places { if p as usize >= at { return false } }
+    true
+}
+
 pub fn begun<T>(span: usize, each: usize, move first: T) -> Vec<T>
     needs Alloc
     requires each > 0
@@ -338,14 +345,25 @@ impl Tree {
             nodes: move nodes,
             words: move words,
             funcs: begun(span, 128, Func {}),
-            classes: [Class {}],
+            classes: begun(span, 256, Class {}),
             scopes: begun(span, 64, Scope {}),
             decls: begun(span, 64, Decl {}),
-            requests: [],
+            requests: roomy(span, 256),
             slots: 0,
             root: FuncId {},
             span
         }
+    }
+    pub fn lies_before(self, at: usize) -> bool {
+        self.names.lies_before(at) && all_before(at, [
+            place(self.nodes),
+            place(self.words),
+            place(self.funcs),
+            place(self.classes),
+            place(self.scopes),
+            place(self.decls),
+            place(self.requests)
+        ])
     }
     @inline
     pub fn what(self, x: Id) -> What { self.nodes[x.at as usize].what }

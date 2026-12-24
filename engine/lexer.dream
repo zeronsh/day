@@ -676,6 +676,18 @@ impl Parser {
                 self.tok.escaped = true
             }
             say(mut self.buf, text[chunk..i])
+            let escaped = at(text, i + 1)
+            if escaped == b'n' {
+                self.buf.push(b'\n')
+                i += 2
+                chunk = i
+                continue
+            }
+            if escaped >= b' ' && escaped < 0x80 && !has(escaped, PART) {
+                chunk = i + 1
+                i += 2
+                continue
+            }
             let Some(next) = self.lex_escape(text, i + 1, false) else {
                 fail self.fault(i as u32, "Invalid escape sequence")
             }

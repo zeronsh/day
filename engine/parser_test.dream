@@ -239,6 +239,46 @@ test "texts" {
     }
 }
 
+test "each piece of an escaped text is taken once"(picks: [u8]) {
+    const RAW: [str; 12] = [
+        "\\n",
+        "\\\"",
+        "\\'",
+        "\\\\",
+        "\\-",
+        "\\\n",
+        "\\x41",
+        "\\t",
+        "a",
+        "plain words of some length",
+        "\\$",
+        "\\/"
+    ]
+    const COOKED: [str; 12] = [
+        "\n",
+        "\"",
+        "'",
+        "\\",
+        "-",
+        "",
+        "A",
+        "\t",
+        "a",
+        "plain words of some length",
+        "$",
+        "/"
+    ]
+    var (text, wanted): (Vec<u8>, Vec<u8>) = ([], [])
+    text.extend(b"(\"")
+    for p in picks {
+        text.extend(RAW[p as usize % 12].bytes())
+        wanted.extend(COOKED[p as usize % 12].bytes())
+    }
+    text.extend(b"\")")
+    let t = tree(text)
+    expect t.text_of(t.bare(first(t))) == wanted
+}
+
 test "module items" {
     let t = tree(
         b"import d, * as ns from 'm' with {type: 'json'}; export const {a, b: [c]} = d; export default class {} export * from 'x'; await 0",

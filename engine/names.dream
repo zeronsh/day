@@ -1,4 +1,4 @@
-use ast.roomy
+use ast.{all_before, roomy}
 use raw.place
 
 @derive(Eq, Ord, Debug)
@@ -220,11 +220,13 @@ impl Names {
     pub fn new(source: [u8], span: usize = 0) -> Names
         needs Alloc
     {
+        var slots: Vec<u64> = Vec.with_capacity(max(span / 32, FEWEST_SLOTS))
+        slots.extend(FIRST_SLOTS)
         Names {
             source,
             kept: roomy(span, 4),
             entries: roomy(span, 64),
-            slots: FIRST_SLOTS.to_vec(),
+            slots: move slots,
             shift: FIRST_SHIFT
         }
     }
@@ -255,6 +257,9 @@ impl Names {
     pub fn is_within(self, from: usize, to: usize) -> bool {
         let (kept, entries) = (place(self.kept) as usize, place(self.entries) as usize)
         kept >= from && kept < to || entries >= from && entries < to
+    }
+    pub fn lies_before(self, at: usize) -> bool {
+        all_before(at, [place(self.kept), place(self.entries), place(self.slots)])
     }
     @inline
     pub fn bytes(self, name: Name) -> [u8] {
@@ -386,7 +391,9 @@ impl Names {
     fn grow(mut self)
         needs Alloc
     {
-        self.slots = [0; self.slots.len * 4]
+        let wanted = self.slots.len * 4
+        self.slots.fill(0)
+        self.slots.resize(wanted, 0)
         self.shift = self.shift -| 2
         self.place_words()
         for i in 0..self.entries.len {

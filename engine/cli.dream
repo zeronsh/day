@@ -6,7 +6,7 @@ use function.closure_new
 use image_write.Keep
 use embed.vm_at
 use scratch.scratch_open
-use trace_lines.source_new
+use trace_lines.{source_filled, source_new, source_room}
 use raw.here
 use inspect.inspect
 use layout.{Code, Gc, Source, Thrown}
@@ -15,11 +15,13 @@ use module_files.{FILES, module_file_run, module_finish, to_hold}
 use load.load_image
 use parser.Options
 use realm.realm_open
-use system.{ERRORS, OUTPUT, file_bytes, file_read, leave, put_out}
+use system.{ERRORS, OUTPUT, file_bytes, file_close, file_more, file_open, file_read, leave, put_out}
 use test262.test262_serve
 use timers.{TIMERS, events_run}
 use value.UNDEFINED
 use vm.{Vm, vm_home}
+
+const FIRST_PART: usize = 0x2000
 
 const USAGE: [u8] = b"usage: day [--module] [--ignore-rejections] [--heap-limit MB] file
        day --compile [--strip | --strip-all] [--module] file > compiled
@@ -72,7 +74,17 @@ fn given(mut vm: Vm, path: [u8], is_module: bool) -> Given
     let mark = scratch_open(mut vm, to_hold(vm, path))?
     defer vm.scratch.close(false)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
-    let Some(text) = file_read(path) else { return Missing }
+    let file = file_open(path) else { return Missing }
+    defer file_close(file)
+    var text: Vec<u8> = []
+    if !file_more(file, mut text, FIRST_PART) { return Missing }
+    let is_long = text.len >= FIRST_PART
+    let bytes = if is_long && !is_module && !is_image(text) { file_bytes(path) } else { 0 }
+    if bytes > text.len {
+        let source = source_room(mut vm, path, bytes)?
+        return if source_filled(source, text, file) { Script(source) } else { Missing }
+    }
+    if is_long && !file_more(file, mut text, usize.MAX) { return Missing }
     if is_image(text) { return Compiled(load_image(mut vm, text)?) }
     if is_module { return Imported }
     Script(source_new(mut vm, path, text, [])?)

@@ -48,29 +48,56 @@ pub fn file_bytes(path: [u8]) -> usize {
     max(bytes, 0) as usize
 }
 
-pub fn file_read(path: [u8]) -> Vec<u8>?
+pub fn file_open(path: [u8]) -> usize?
     needs Alloc
 {
     var name = Vec<u8>.with_capacity(path.len + 1)
     name.extend(path)
     name.push(0)
     let file = sys.open(slice_ptr(name[..]).address(), 0, 0, 0, 0)
-    if file < 0 { return None }
-    var bytes: Vec<u8> = []
-    var n = 0usize
-    var is_whole = false
-    loop {
+    if file < 0 { None } else { Some(file as usize) }
+}
+
+pub fn file_close(file: usize) { sys.close(file) }
+
+pub fn file_more(file: usize, mut bytes: Vec<u8>, most: usize) -> bool
+    needs Alloc
+{
+    var n = bytes.len
+    var is_good = true
+    while n < most {
         if bytes.len - min(n, bytes.len) < CHUNK / 2 {
             bytes.resize(bytes.len + max(CHUNK, min(n, STEP)), 0)
         }
-        let Some(got) = take_in(file as usize, mut bytes[min(n, bytes.len)..]) else { break }
-        if got == 0 { is_whole = true; break }
+        let Some(got) = take_in(file, mut bytes[min(n, bytes.len)..]) else {
+            is_good = false
+            break
+        }
+        if got == 0 { break }
         n += got
     }
-    sys.close(file as usize)
-    if !is_whole { return None }
     bytes.truncate(n)
-    Some(move bytes)
+    is_good
+}
+
+pub fn file_fill(file: usize, mut room: [u8]) -> bool {
+    var at = 0usize
+    while at < room.len {
+        let Some(got) = take_in(file, mut room[at..]) else { return false }
+        if got == 0 { return false }
+        at = min(at + got, room.len)
+    }
+    true
+}
+
+pub fn file_read(path: [u8]) -> Vec<u8>?
+    needs Alloc
+{
+    let file = file_open(path)?
+    var bytes: Vec<u8> = []
+    let is_good = file_more(file, mut bytes, usize.MAX)
+    file_close(file)
+    if is_good { Some(move bytes) } else { None }
 }
 
 pub fn folder(mut room: [u8; 4096]) -> usize

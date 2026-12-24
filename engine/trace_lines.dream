@@ -2,6 +2,7 @@ use chars.{Chars, lanes_where}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
 use string.text_of_bytes
+use system.file_fill
 use value.EMPTY
 use vm.Vm
 
@@ -112,6 +113,12 @@ pub fn source_room(mut vm: Vm, name: [u8], size: usize) -> Gc<Source>
 pub fn put_source(s: Gc<Source>, at: usize, part: Chars) -> usize {
     let Some(kept) = s.text.get() else { return at }
     at +% part.utf8_into(mut kept.room<u8>(CELL_HEAD +% at, s.bytes as usize -| at))
+}
+
+pub fn source_filled(s: Gc<Source>, start: [u8], file: usize) -> bool {
+    let Some(kept) = s.text.get() else { return false }
+    kept.room<u8>(CELL_HEAD, start.len).copy_from(start)
+    file_fill(file, mut kept.room<u8>(CELL_HEAD +% start.len, s.bytes as usize -| start.len))
 }
 
 pub fn source_new(mut vm: Vm, name: [u8], text: [u8], starts: [u32]) -> Gc<Source>
