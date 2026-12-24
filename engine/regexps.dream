@@ -413,6 +413,13 @@ pub fn is_found(mut vm: Vm, pattern: Gc<Pattern>, s: Gc<Text>) -> bool
     hit
 }
 
+@inline
+pub fn near_runs(p: Gc<Pattern>, text: [u8]) -> ((u64, bool)?, bool) {
+    let Some(program) = program_of(p, 0) else { return (None, true) }
+    if program.is_direct(None) { return (None, false) }
+    (if text.len <= 48 { short_runs(text, program) } else { None }, text.len > 48)
+}
+
 impl Search {
     @noinline
     pub fn find(mut self, mut vm: Vm, from: usize, how: u8) -> bool
@@ -432,11 +439,6 @@ impl Search {
         if self.found.is_miss() { return false }
         self.found = find_again(mut vm, self.pattern, self.s, from, how, self.found)?
         self.found.is_hit()
-    }
-    pub fn short_runs(self) -> (u64, bool)? {
-        let Narrow(bytes) = self.text else { return None }
-        if bytes.len > 48 || self.pattern.has(STICKY) { return None }
-        short_runs(bytes, program_of(self.pattern, 0)?)
     }
     pub fn runs(self) -> Runs? from self {
         let Narrow(bytes) = self.text else { return None }

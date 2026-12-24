@@ -170,6 +170,13 @@ impl Hits {
         count - 1 -% Hits.lanes((self.bits << past).leading_zeros())
     }
     @inline
+    pub fn past(self, start: usize) -> bool
+        requires start <= 16
+    {
+        let width = if on_arm() { 4 } else { 1 }
+        start == 16 || self.bits >> start as u32 * width == 0
+    }
+    @inline
     fn after(self) -> usize {
         Hits.lanes((if on_arm() { self.bits } else { self.bits << 48 }).leading_zeros())
     }
