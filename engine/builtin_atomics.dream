@@ -1,3 +1,4 @@
+use stop.stop_throw
 use bigint.{bigint_to_u64, to_bigint}
 use buffer.{SHARED, is_big, is_float, typed_new}
 use builtin_typed.{no_change, require_inside}
@@ -225,7 +226,8 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
     let due = due_after(ms)
     let shift = shift_of(view.elem)
     if !later {
-        let how = waited(block, at, shift, expected, due)
+        let how = waited(vm, block, at, shift, expected, due)
+        if how == 1 && vm.stop_wanted() { fail stop_throw(mut vm) }
         return told(mut vm, ENDS[how % 3], true)?
     }
     let p = promise_new(mut vm)?
@@ -251,12 +253,12 @@ fn wait(mut vm: Vm, args: [Value], later: bool) -> Value
 const ENDS: [str; 3] = ["ok", "timed-out", "not-equal"]
 
 @noinline
-fn waited(block: u64, at: u64, shift: u32, expected: u64, due: u64) -> usize {
-    var (own, bell) = ([0u64; 7], [0u32])
+fn waited(vm: Vm, block: u64, at: u64, shift: u32, expected: u64, due: u64) -> usize {
+    var own = [0u64; 7]
     block_lock(block)
     let how = if atomic_read(at, shift) != expected {
         2
-    } else if wait_here(room(mut own), Waiter { at, bell: room(mut bell), block, due }) {
+    } else if wait_here(room(mut own), Waiter { at, bell: vm.bell(), block, due }, vm.halt()) {
         0
     } else {
         1

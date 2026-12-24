@@ -186,7 +186,7 @@ pub fn op_call_native() {
     vm.callee = native.link()
     let run = native.call
     let out = try run(mut vm, f.get(0), f.above(1).values(argc))
-    let (k, d) = (Regs { at: r.link(1).bits }, table_of<Handler>(TABLE))
+    let (k, d) = (Regs { at: r.link(1).bits }, vm.handlers)
     let (t, m, acc, last) = (TAG_INT, NOT_CELL, 0.0, UNDEFINED)
     match out {
         Ok(v) => {
@@ -614,7 +614,7 @@ pub fn call_pair(mut vm: Vm, callee: Value, a: Value, b: Value) -> Value
     r.put(2, b)
     if unlikely(code.nparams > 2) { arguments_pad(r, 2, code.nparams as u64) }
     vm.argc = 2
-    let (none, d) = (Ins { bits: 0 }, table_of<Handler>(TABLE))
+    let (none, d) = (Ins { bits: 0 }, vm.handlers)
     let v = next(none, code.start, r, d, mut vm, code.k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
     vm.base = r.link(7).bits
     vm.pc = Pc { at: r.link(6).bits }

@@ -10,12 +10,12 @@ use chars.Chars.{Narrow, Wide}
 use chars.{is_latin1, narrow}
 use convert.Hint.Number
 use gc.{alloc_leaf, buffer_free}
-use halt.NEVER
 use interp.{ADD, AND, DEC, DIV, EXP, INC, MOD, MUL, NEG, OR, SHL, SHR, SUB}
 use layout.{BIGINT, BYTES, BigInt, Cell, Gc, Text, Thrown}
 use number.{INT_ROOM, u64_write}
 use number_read.trim
 use std.cpu.{likely, unlikely}
+use stop.stop_throw
 use string.{TEXT_MOST, new_narrow, text_of, too_long}
 use throw.{range_error, syntax_error, type_error}
 use value.{TRUE, UNDEFINED, Value}
@@ -63,6 +63,7 @@ fn too_large(mut vm: Vm) -> Thrown { range_error(mut vm, "Maximum BigInt size ex
 
 @cold
 fn halted(mut vm: Vm) -> Thrown {
+    if vm.stop_wanted() { return stop_throw(mut vm) }
     vm.exception = UNDEFINED
     Thrown {}
 }
@@ -250,7 +251,7 @@ fn product(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>) -> Value
         y.limbs,
         y.minus,
         mut limbs_in(t, need),
-        NEVER
+        vm.halt()
     )
     if need != 0 { buffer_free(mut vm, t) }
     let Ok(s) = done else { fail halted(mut vm) }
@@ -306,7 +307,7 @@ fn divided(
 {
     let (a, b) = (x.limbs, y.limbs)
     let done = if rest {
-        try big_div_mod(mut other, mut r.space(b.len), a, x.minus, b, y.minus, mut t, NEVER)
+        try big_div_mod(mut other, mut r.space(b.len), a, x.minus, b, y.minus, mut t, vm.halt())
     } else {
         try big_div_mod(
             mut r.space(a.len - b.len + 1),
@@ -316,7 +317,7 @@ fn divided(
             b,
             y.minus,
             mut t,
-            NEVER
+            vm.halt()
         )
     }
     let Ok(both) = done else { fail halted(mut vm) }
@@ -363,10 +364,10 @@ fn power(mut vm: Vm, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
     if n < x.limbs.len { fail too_large(mut vm) }
     let done = if 5 * n <= ROOM {
         var t = [0u64; ROOM]
-        try limbs_exp(mut r.space(n), x.limbs, e, mut t, NEVER)
+        try limbs_exp(mut r.space(n), x.limbs, e, mut t, vm.halt())
     } else {
         let t = scratch(mut vm, 5 * n)?
-        let done = try limbs_exp(mut r.space(n), x.limbs, e, mut limbs_in(t, 5 * n), NEVER)
+        let done = try limbs_exp(mut r.space(n), x.limbs, e, mut limbs_in(t, 5 * n), vm.halt())
         buffer_free(mut vm, t)
         done
     }
@@ -493,7 +494,7 @@ pub fn bigint_text(mut vm: Vm, v: Value, radix: u32 = 10) -> Gc<Text>
         by,
         mut t.room<u64>(8 + digits * 8, powers),
         mut t.room<u64>(8 + (digits + powers) * 8, n + work),
-        NEVER
+        vm.halt()
     )
     let Ok(from) = done else { fail halted(mut vm) }
     let sign = a.minus as usize
@@ -609,7 +610,7 @@ fn bigint_parse(mut vm: Vm, text: [u8]) -> Value?
         d.radix,
         mut t.room<u64>(8, powers),
         mut t.room<u64>(8 + powers * 8, work),
-        NEVER
+        vm.halt()
     )
     buffer_free(mut vm, t)
     let Ok(len) = done else { fail halted(mut vm) }

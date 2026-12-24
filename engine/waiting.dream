@@ -1,5 +1,6 @@
 @trusted
 
+use halt.Halt
 use platform.clock_nanos
 use std.intrinsics.{
     atomic_add, atomic_and, atomic_cas, atomic_load, atomic_or, atomic_store, atomic_sub,
@@ -112,12 +113,12 @@ pub fn bell_wait(bell: u64, seen: u32, due: u64) {
     if left > 0 { sys.wait_on_for(bell as usize, seen, min(left, LONGEST)) }
 }
 
-pub fn wait_here(w: u64, x: Waiter) -> bool {
+pub fn wait_here(w: u64, x: Waiter, halt: Halt) -> bool {
     waiter_add(w, x)
     loop {
         let seen = bell_seen(x.bell)
         if waiter_at(w).told != 0 { return true }
-        if clock_nanos() >= x.due { break }
+        if clock_nanos() >= x.due || halt.wanted() { break }
         block_unlock(x.block)
         bell_wait(x.bell, seen, x.due)
         block_lock(x.block)

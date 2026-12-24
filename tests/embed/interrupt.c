@@ -81,7 +81,7 @@ static const char *endless[] = {
 	"Array.prototype.concat.call([], { length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true })",
 	"Array.prototype.find.call({ length: 2 ** 53 - 1 }, () => 0)",
 	"Array.prototype.findLast.call({ length: 2 ** 53 - 1 }, () => 0)",
-	"new Array(2 ** 32 - 1).fill(1)",
+	"try { new Array(2 ** 32 - 1).fill(1) } catch (e) { if (!(e instanceof RangeError)) throw e } for (;;);",
 	"JSON.stringify({ get a() { for (;;); } })",
 	"Object.groupBy((function* () { for (;;) yield 1 })(), x => x)",
 	"Iterator.from({ next() { return { done: false } } }).toArray()",

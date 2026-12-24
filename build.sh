@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 mode=${1:-release}; out=${2:-build/day-$mode}
 case $mode in lib*|quickjs*) out=${2:-build/$mode} ;; esac
 mkdir -p "$(dirname "$out")"
+if [ "${DAY_ENGINE:-odin}" = dream ]; then exec sh engine/build.sh "$mode" "$out"; fi
 set --
 case "$mode $(uname)" in "asan Darwin"|"embed-asan Darwin"|"fuzz-image Darwin") set -- -extra-linker-flags:"-Wl,-stack_size,0x2000000" ;; esac
 gc="-define:DAY_GC_SLICE=${DAY_GC_SLICE:-0} -define:DAY_GC_VERIFY=${DAY_GC_VERIFY:-1}"

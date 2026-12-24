@@ -1,5 +1,5 @@
 use elements.{Element, is_index_special}
-use calls.call
+use calls.{call, native_low, too_deep}
 use exotic.{
     proxy_define, proxy_delete, proxy_get, proxy_has, proxy_own, proxy_set, typed_define, typed_has,
     typed_own, typed_set
@@ -185,6 +185,7 @@ impl Vm {
     pub fn get_from(mut self, start: Link<Object>, key: Key, receiver: Value) -> Value
         fails Thrown
     {
+        if native_low(self) { fail too_deep(mut self) }
         var at = start
         if key.is_index() {
             while at.get() is Some(o) {
@@ -249,6 +250,7 @@ impl Vm {
     pub fn has_prop(mut self, start: Gc<Object>, key: Key) -> bool
         fails Thrown
     {
+        if native_low(self) { fail too_deep(mut self) }
         var at = start.link()
         while at.get() is Some(o) {
             if o.kind() == PROXY { return proxy_has(mut self, o, key)? }
@@ -307,6 +309,7 @@ impl Vm {
     pub fn set_on(mut self, start: Link<Object>, key: Key, v: Value, receiver: Value) -> bool
         fails Thrown
     {
+        if native_low(self) { fail too_deep(mut self) }
         let same = !start.is_none() && receiver.bits == start.bits
         var at = start
         while at.get() is Some(o) {
@@ -593,6 +596,7 @@ impl Vm {
     pub fn delete_prop(mut self, o: Gc<Object>, key: Key) -> bool
         fails Thrown
     {
+        if native_low(self) { fail too_deep(mut self) }
         let kind = o.kind()
         if kind == PROXY { return proxy_delete(mut self, o, key)? }
         if kind == MODULE_NAMESPACE { return namespace_delete(mut self, o, key)? }

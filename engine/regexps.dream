@@ -6,6 +6,7 @@ use chars.Chars.Narrow
 use elements.{Extent, nothing}
 use frame.{Regs, Slot}
 use gc.{alloc, alloc_headed, alloc_leaf, barrier, barrier_cell}
+use halt.Halt
 use iterate.is_quick
 use key.Key
 use layout.{
@@ -24,6 +25,7 @@ use regexp_room.{Room, bytes_of}
 use shape.{ACCESSOR, WRITABLE}
 use std.alloc.Arena
 use std.cpu.{likely, unlikely}
+use stop.stop_throw
 use string.{piece, text_of_bytes}
 use throw.{range_error, syntax_error}
 use value.{EMPTY, UNDEFINED, Value}
@@ -76,21 +78,27 @@ pub struct Told {
     pub input: Value = EMPTY
 }
 
-impl Patterns for Gc<Pattern> {
+@inline
+fn program_of(p: Gc<Pattern>, variant: u8) -> Program? from p {
+    let link: Link<ProgramCell> = Link { bits: p.program_slot(variant as usize % 8).get().bits }
+    let c = link.get()?
+    Program.over(p.items_at<u64>(c.bits, PROGRAM_BYTES, c.len as usize))
+}
+
+struct Watched {
+    p: Gc<Pattern>
+    halt: Halt
+}
+
+impl Patterns for Watched {
     @inline
     fn traits(self) -> Traits {
-        Traits { flags: self.flags, marks: self.marks }
+        Traits { flags: self.p.flags, marks: self.p.marks }
     }
-    fn mark(mut self, mark: u8) { self.now().marks |= mark }
+    fn mark(mut self, mark: u8) { self.p.now().marks |= mark }
     @inline
-    fn program(self, variant: u8) -> Program? {
-        let link: Link<ProgramCell> = Link {
-            bits: self.program_slot(variant as usize % 8).get().bits
-        }
-        let c = link.get()?
-        Program.over(self.items_at<u64>(c.bits, PROGRAM_BYTES, c.len as usize))
-    }
-    fn stop(mut self) -> bool { false }
+    fn program(self, variant: u8) -> Program? { program_of(self.p, variant) }
+    fn stop(mut self) -> bool { self.halt.wanted() }
 }
 
 const WORK_PER_LETTER: i64 = 512
@@ -111,6 +119,7 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     text.utf8_into(mut source)
     let tree = parse(source, p.flags, bounds) catch {
         e => {
+            if vm.stop_wanted() { fail stop_throw(mut vm) }
             let told = text_of_bytes(mut vm, e.message().bytes())?
             let named = p.source.value()
             fail syntax_error(mut vm, "Invalid regular expression: /%/: %", named, told.value())
@@ -121,7 +130,7 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let captures = wanted & CAPTURES != 0 && p.groups > 1 || p.marks & REFERENCES != 0
     let variant = wanted & ~CAPTURES | if captures { CAPTURES } else { 0 }
     let Some(code) = compile(move tree, variant, bounds) else {
-        if variant & GUARDED == 0 { fail too_complex(mut vm) }
+        if variant & GUARDED == 0 || vm.stop_wanted() { fail too_complex(mut vm) }
         p.now().marks |= UNLIMITED
         return
     }
@@ -135,7 +144,10 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
 }
 
 @cold
-fn too_complex(mut vm: Vm) -> Thrown { range_error(mut vm, "Regular expression too complex") }
+fn too_complex(mut vm: Vm) -> Thrown {
+    if vm.stop_wanted() { return stop_throw(mut vm) }
+    range_error(mut vm, "Regular expression too complex")
+}
 
 fn facts_keep(mut vm: Vm, p: Gc<Pattern>, tree: Tree)
     fails Thrown
@@ -372,14 +384,15 @@ fn find_again(
     if !vm.regexps.room.open() { fail range_error(mut vm, "Out of memory") }
     vm.regexps.room.hold(vm.heap.limit as usize / WORK_SHARE)
     let (bytes, _) = bytes_of(vm.chars(s)?)
-    var p = pattern
     var found = left
     loop {
+        var p = Watched { p: pattern, halt: vm.halt() }
         found = resume(vm.regexps.room, mut p, bytes, from, how, found)
         if found.is_hit() || found.is_miss() { return found }
         let Some(variant) = found.wanted() else { fail too_complex(mut vm) }
-        prepare(mut vm, p, Some(variant))?
-        found = begin_in(vm.regexps.room, p, bytes, from, how)
+        prepare(mut vm, pattern, Some(variant))?
+        let again = Watched { p: pattern, halt: vm.halt() }
+        found = begin_in(vm.regexps.room, again, bytes, from, how)
     }
 }
 
@@ -400,17 +413,17 @@ impl Search {
     {
         let (bytes, wide) = bytes_of(self.text)
         let how = how | if wide { WIDE } else { 0 }
-        let p = self.pattern
+        let p = Watched { p: self.pattern, halt: vm.halt() }
         self.found = begin_in(vm.regexps.room, p, bytes, from, how)
         if likely(self.found.is_hit()) { return true }
         if self.found.is_miss() { return false }
-        self.found = find_again(mut vm, p, self.s, from, how, self.found)?
+        self.found = find_again(mut vm, self.pattern, self.s, from, how, self.found)?
         self.found.is_hit()
     }
     pub fn runs(self) -> Runs? from self {
         let Narrow(bytes) = self.text else { return None }
         if self.pattern.has(STICKY) { return None }
-        Runs.over(bytes, self.pattern.program(0)?, self.found.from())
+        Runs.over(bytes, program_of(self.pattern, 0)?, self.found.from())
     }
     @inline
     pub fn group(self, vm: Vm, group: usize) -> (usize, usize)? {
