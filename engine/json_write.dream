@@ -5,13 +5,13 @@ use elements.nothing
 use frame.Regs
 use json_plan.{BARREN, NAME_LANES, Plan}
 use json_revive.shown_names
-use json_text.{Letter, escape, special}
+use json_text.{KNOWN, Letter, OTHERS, escape, special}
 use key.Key
 use layout.{
     ARRAY, BIGINT_OBJECT, BOOLEAN, Cell, Gc, Link, NUMBER, OBJECT, Object, PROXY, RAW_JSON,
     SPARSE_CAP, STRING, STRING_OBJECT, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown, Wrapper
 }
-use near.{drop_at, load_at, look, put_at, room_at}
+use near.{drop_at, load_at, look, peek, put_at, room_at}
 use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
 use property.get_index
 use shape.ACCESSOR
@@ -28,6 +28,7 @@ const LISTED: u64 = 2
 const ROW: u64 = 3
 const LEVEL: u64 = 4
 const MARGIN: usize = 96
+const WINDOW: u64 = 160
 const FEWEST: usize = 1024
 const KEPT_MOST: usize = 0x10000
 const SCANNED: u64 = 16
@@ -35,6 +36,7 @@ const LENGTH_MOST: i64 = 0x0fff_ffff
 const FORM: u8 = STR_LATIN1 | STR_ROPE | STR_SLICE
 
 trait Sink: Letter {
+    fn few(at: u64, units: Simd<u8, 8>)
     fn lanes(at: u64, units: Simd<u8, 16>)
     fn all(at: u64, units: Simd<u8, 32>)
     fn two(at: u64, a: u8, b: u8)
@@ -43,6 +45,8 @@ trait Sink: Letter {
 }
 
 impl Sink for u8 {
+    @inline
+    fn few(at: u64, units: Simd<u8, 8>) { drop_at(at, units) }
     @inline
     fn lanes(at: u64, units: Simd<u8, 16>) { drop_at(at, units) }
     @inline
@@ -60,6 +64,8 @@ impl Sink for u8 {
 }
 
 impl Sink for u16 {
+    @inline
+    fn few(at: u64, units: Simd<u8, 8>) { drop_at(at, units.to<u16>()) }
     @inline
     fn lanes(at: u64, units: Simd<u8, 16>) { drop_at(at, units.to<u16>()) }
     @inline
@@ -136,16 +142,53 @@ fn long_quote<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, s: Gc<Text>) -> u64
     fails Thrown
 {
     match vm.chars(s)? {
-        Narrow(bytes) => escaped<u8, T>(mut vm, mut w, at, bytes)?
+        Narrow(bytes) => narrow_quote<T>(mut vm, mut w, at, bytes)?
         Wide(units) => {
             if size_of<T>() == 1 && !is_latin1(units) { return 0 }
-            escaped<u16, T>(mut vm, mut w, at, units)?
+            escaped<T>(mut vm, mut w, at, units)?
         }
     }
 }
 
 @inline
-fn escaped<S: Letter, T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [S]) -> u64
+fn narrow_quote<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u8]) -> u64
+    fails Thrown
+{
+    put_at<T>(from, T.of(34))
+    var at = from +% size<T>()
+    var i = 0usize
+    while i < text.len
+        decreases text.len - i
+    {
+        if unlikely(at +% WINDOW *% size<T>() > w.limit) {
+            w.at = at
+            w.grow(mut vm, text.len - i +| WINDOW as usize)?
+            at = w.at
+        }
+        let units = look<u8, 32>(text, i)
+        T.all(at, units)
+        let left = min(text.len - i, 32)
+        var found = special(units).mask() as u64 & (1u64 << left as u32) - 1
+        while found != 0
+            decreases found
+        {
+            let step = found.trailing_zeros() as usize
+            let known = KNOWN[min(peek(text, i +% step) as u32, OTHERS) as usize]
+            let to = at +% step as u64 *% size<T>()
+            T.few(to, Simd.load(known))
+            T.all(to +% known[7] as u64 *% size<T>(), look<u8, 32>(text, i +% step +% 1))
+            at = at +% (known[7] as u64 -% 1) *% size<T>()
+            found = found & found - 1
+        }
+        i += left
+        at = at +% left as u64 *% size<T>()
+    }
+    T.two(at, 34, 44)
+    at +% 2 *% size<T>()
+}
+
+@inline
+fn escaped<T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [u16]) -> u64
     fails Thrown
 {
     put_at<T>(from, T.of(34))
@@ -153,7 +196,7 @@ fn escaped<S: Letter, T: Sink>(mut vm: Vm, mut w: Writer, from: u64, text: [S]) 
     var i = 0usize
     loop {
         let room = ((w.limit +% (MARGIN - 2) as u64 *% size<T>() -% at) / size<T>()) as usize
-        let (read, written) = escape<S, T>(text[i..], mut room_at<T>(at, room))
+        let (read, written) = escape<u16, T>(text[i..], mut room_at<T>(at, room))
         i += read
         at = at +% written as u64 *% size<T>()
         if likely(i >= text.len) { break }
