@@ -187,10 +187,11 @@ impl Vm {
         let n = text.len()
         if n == 0 { return self.names.empty }
         let first = text.at(0)
-        if n == 1 && first < 256 && !(first >= b'0' as u16 && first <= b'9' as u16) {
+        if first -% 48 <= 9 {
+            if text.index() is Some(i) { return Key.of_index(i) }
+        } else if n == 1 && first < 256 {
             return Key.of(self.atoms.char(first as u8))
         }
-        if text.index() is Some(i) { return Key.of_index(i) }
         if text is Wide(units) && is_latin1(units) {
             let s = new_text(mut self, text)?
             return self.key_of(s)?

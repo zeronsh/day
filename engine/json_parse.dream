@@ -290,7 +290,7 @@ fn materialized(mut vm: Vm, from: Regs, n: u32, count: u64) -> Gc<Object>
 {
     let o = vm.object_new(vm.protos.object, count as usize +| 4)?
     let path = vm.node_path(n)
-    for k in 0..count { vm.put(o, path[k as usize % 32], from.pick(k))? }
+    for k in 0..count { vm.create_data(o, path[k as usize % 32], from.pick(k))? }
     o
 }
 
@@ -361,7 +361,7 @@ fn blank(mut vm: Vm, row: bool) -> Value
 fn loose_put(mut vm: Vm, fp: Regs, v: Value)
     fails Thrown
 {
-    if fp.link(1).object() is Some(o) { vm.put(o, Key { bits: fp.get(0).bits }, v)? }
+    if fp.link(1).object() is Some(o) { vm.create_data(o, Key { bits: fp.get(0).bits }, v)? }
 }
 
 @noinline
