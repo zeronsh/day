@@ -86,7 +86,7 @@ pub fn tag_of(shape: u32, key: Key) -> u64 { shape as u64 << 32 | (key.bits >> 4
 
 @inline
 fn index_of(tag: u64) -> usize {
-    ((tag *% 0x9e37_79b9_7f4a_7c15) / 0x40_0000_0000_0000) as usize % MEGAS
+    (tag ^ tag >> 10 ^ tag >> 32) as usize % MEGAS
 }
 
 @inline
@@ -1229,11 +1229,16 @@ pub fn op_set_elem<const FIXED: bool>() {
     if unlikely(n >= o.extent().len) { jump! { op_set_elem_append } }
     if unlikely(o.element_get(n) == EMPTY) { jump! { op_set_elem_append } }
     o.element_put(n, r.get(i.c()))
-    if unlikely(head & BLACK_BIT != 0) {
-        let (i, k) = (Ins { bits: v.bits }, Regs { at: o.element(n).at })
-        jump! { op_barrier_at }
-    }
+    if unlikely(head & BLACK_BIT != 0) { jump! { op_barrier_element } }
     go! {}
+}
+
+@op
+@noinline
+fn op_barrier_element() {
+    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(fixed_index(i, r).to_int() as u32).at })
+    jump! { op_barrier_at }
 }
 
 @op
