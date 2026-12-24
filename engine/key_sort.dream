@@ -1,0 +1,177 @@
+use bytecode.{Ins, Op, SHAPES}
+use compile.body_load
+use frame.Pc
+use gc.{alloc_leaf, barrier_moved, buffer_free}
+use key.Key
+use layout.{ARRAY, BYTES, CLASS_CTOR, FUNCTION, Function, Gc, Object, Thrown}
+use merged.{Entry, entries_merged}
+use property.{at_offset, locate, shape_in}
+use text_sort.{COUNTED_FROM, spread_all}
+use value.{EMPTY, Value}
+use vm.Vm
+
+const TERMS: usize = 4
+const SIGN: u64 = 1 << 63
+
+@derive(Eq)
+struct Read {
+    from: u16
+    to: u16
+    index: i32
+    key: u64
+}
+
+struct Term {
+    index: i32 = -1
+    key: u64 = 0
+    falls: bool = false
+}
+
+struct Terms {
+    all: [Term; TERMS] = [Term {}; TERMS]
+    count: usize = 0
+}
+
+fn is_named(op: Op) -> bool {
+    op is GetProp | GetPropInline | GetPropOOL | GetPropPoly | GetPropMega | GetPropProto
+}
+
+fn read_of(f: Gc<Function>, i: Ins) -> Read? {
+    let op = i.op()?
+    if op is GetElemI { return Some(Read { from: i.b(), to: i.a(), index: i.c() as i32, key: 0 }) }
+    if !is_named(op) { return None }
+    Some(Read { from: i.b(), to: i.a(), index: -1, key: f.code.k.get(i.c()).bits })
+}
+
+@inline
+fn after_read(pc: Pc) -> Pc { pc.on(1 + SHAPES[pc.ins().op_byte() as usize].words as u64) }
+
+fn terms_of(f: Gc<Function>) -> Terms? {
+    if f.object.cell.flags & CLASS_CTOR != 0 || f.code.nparams != 2 { return None }
+    var terms = Terms {}
+    var pc = f.code.start
+    while terms.count < TERMS {
+        let a = read_of(f, pc.ins())?
+        pc = after_read(pc)
+        let b = read_of(f, pc.ins())?
+        pc = after_read(pc)
+        let take = pc.ins()
+        if !(take.op() is Some(Sub)) || a.key != b.key || a.index != b.index { return None }
+        if take.b() != a.to || take.c() != b.to || a.to == b.to || a.to < 3 || b.to < 3 {
+            return None
+        }
+        if a.from + b.from != 3 || a.from == 0 || b.from == 0 || take.a() < 3 { return None }
+        terms.all[terms.count] = Term { index: a.index, key: a.key, falls: a.from == 2 }
+        terms.count += 1
+        pc = pc.on(1)
+        let next = pc.ins()
+        if next.op() is Some(Return) {
+            return if next.a() == take.a() { Some(terms) } else { None }
+        }
+        if !(next.op() is Some(JTrue)) || next.a() != take.a() { return None }
+        let end = pc.on(1).jump(next.bc() as i64).ins()
+        if !(end.op() is Some(Return)) || end.a() != take.a() { return None }
+        pc = pc.on(1)
+    }
+    None
+}
+
+struct Seen {
+    shape: u32 = 0
+    offset: i64 = 0
+}
+
+fn number_in(mut vm: Vm, v: Value, term: Term, mut seen: Seen) -> Value
+    fails Thrown
+{
+    let Some(o) = v.object() else { return EMPTY }
+    if term.index >= 0 {
+        if o.kind() != ARRAY || !o.is_dense() || term.index as i64 >= o.count() { return EMPTY }
+        return o.element_get(term.index as u32)
+    }
+    if shape_in(v) != seen.shape {
+        let found = locate(mut vm, v, Key { bits: term.key })?
+        if !(found.how is Own) { return EMPTY }
+        seen = Seen { shape: shape_in(v), offset: found.offset }
+    }
+    at_offset(o, seen.offset).get()
+}
+
+fn heads_of(mut vm: Vm, a: Gc<Object>, mut entries: [Entry], term: Term) -> bool
+    fails Thrown
+{
+    var seen = Seen {}
+    var ints = true
+    for i in 0..entries.len {
+        let v = number_in(mut vm, a.element_get(entries[i].at), term, mut seen)?
+        if v.is_int() {
+            entries[i].head = v.bits
+        } else {
+            if v.is_empty() || !v.is_number() { return false }
+            let f = v.to_double()
+            if f != f { return false }
+            entries[i].head = v.bits
+            ints = false
+        }
+    }
+    let turn = if term.falls { u64.MAX } else { 0 }
+    for i in 0..entries.len {
+        let v = Value { bits: entries[i].head }
+        entries[i].head = turn ^ if ints {
+            (v.to_int() as u32 ^ 0x8000_0000) as u64
+        } else {
+            let f = if v.is_int() { v.to_int() as f64 } else { v.to_double() + 0.0 }
+            let bits = f.to_bits()
+            if bits >= SIGN { ~bits } else { bits | SIGN }
+        }
+    }
+    true
+}
+
+fn sorted_by_heads(mut vm: Vm, mut entries: [Entry], mut scratch: [Entry])
+    fails Thrown
+{
+    let n = entries.len
+    if n == 0 || scratch.len < n { return }
+    var varying = 0u64
+    let first = entries[0].head
+    for e in entries { varying |= e.head ^ first }
+    if n < COUNTED_FROM { return entries_merged(mut vm, mut entries, mut scratch, None)? }
+    var chosen = 0u64
+    for b in 0..8u32 { if varying >> b * 8 & 0xff != 0 { chosen |= 1 << b } }
+    spread_all(mut entries, mut scratch[..n], chosen)
+}
+
+fn keyed(
+    mut vm: Vm,
+    a: Gc<Object>,
+    mut entries: [Entry],
+    mut scratch: [Entry],
+    terms: Terms
+) -> bool
+    fails Thrown
+    requires entries.len == scratch.len
+{
+    for i in 0..entries.len { entries[i].at = i as u32 }
+    for t in (0..terms.count).rev() {
+        if !heads_of(mut vm, a, mut entries, terms.all[t])? { return false }
+        sorted_by_heads(mut vm, mut entries, mut scratch)?
+    }
+    for i in 0..entries.len { scratch[i].head = a.element_get(entries[i].at).bits }
+    for i in 0..entries.len { a.element_put(i as u32, Value { bits: scratch[i].head }) }
+    true
+}
+
+pub fn sort_by_keys(mut vm: Vm, a: Gc<Object>, n: usize, comparator: Value) -> bool
+    fails Thrown
+{
+    let Some(f) = comparator.of_kind<Function>(FUNCTION) else { return false }
+    body_load(mut vm, f.code)?
+    let terms = terms_of(f) else { return false }
+    let room = alloc_leaf(mut vm, 8 + n * 32, BYTES)?
+    let done =
+        keyed(mut vm, a, mut room.room<Entry>(8, n), mut room.room<Entry>(8 + n * 16, n), terms)?
+    barrier_moved(mut vm, a.cell())
+    buffer_free(mut vm, room)
+    done
+}

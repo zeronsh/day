@@ -17,7 +17,8 @@ use layout.{
     ARRAY, CLASS_CTOR, Cell, FUNCTION, Function, GC_BLACK, Gc, NATIVE_FUNCTION, NativeFunction,
     Object, SLOW_ELEMENTS, Thrown
 }
-use quick.{TYPED_FOR_EACH, ARRAY_FOR_EACH, ARRAY_REDUCE}
+use array_join.flat_in
+use quick.{ARRAY_FLAT_MAP, ARRAY_FOR_EACH, TYPED_FOR_EACH}
 use std.cpu.{likely, unlikely}
 use step.{Handler, go, jump, op}
 use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
@@ -34,7 +35,8 @@ const FIND_INDEX: usize = 6
 const REDUCE: usize = 7
 const TYPED_MAP: usize = 8
 const TYPED_FILTER: usize = 9
-const HOWS: usize = 10
+const FLAT: usize = 10
+const HOWS: usize = 11
 
 const RESULT: u16 = 0
 const OUT: u16 = 1
@@ -114,10 +116,10 @@ fn loop_step<const HOW: usize>() {
     if unlikely(item == EMPTY) { jump! { op_loop_seek } }
     hand_over(s, HOW, next, item)
     let code = Gc<Function>.at(s.get(CALLEE).bits).code
-    s.set(CODE, Value { bits: code.k.at })
+    let (pc, k) = (code.start, code.k)
+    s.set(CODE, Value { bits: k.at })
     let r = s.above(FRAME as u64)
     if unlikely(code.nparams as u64 > wanted(HOW)) { jump! { op_loop_enter } }
-    let (pc, k) = (code.start, code.k)
     go! {}
 }
 
@@ -291,6 +293,18 @@ fn op_typed_filtered() {
     }
 }
 
+@op
+fn op_loop_flat() {
+    let s = Regs { at: pc.at }
+    let (v, out) = (s.get(0), Gc<Object>.at(s.get(OUT).bits))
+    if !(v.of_kind<Object>(ARRAY) is Some(o) && o.extent().len == 0) {
+        loop_sync(mut vm, s, r)
+        let acc = 0.0
+        if try flat_in(mut vm, out, v) is Err(_) { jump! { op_unwind } }
+    }
+    jump! { loop_step<EACH> }
+}
+
 fn typed_out(mut vm: Vm, view: Gc<TypedArray>, how: usize) -> Value?
     fails Thrown
 {
@@ -385,7 +399,7 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
     if item == EMPTY { return false }
     let s = top.above(HEAD)
     s.set(OUT, match how {
-        MAP | FILTER => {
+        MAP | FILTER | FLAT => {
             if !vm.species_untouched(o)? { return false }
             vm.array_new(if how == MAP { o.count() as u32 } else { 0 })?.value()
         }
@@ -409,7 +423,9 @@ pub fn op_loop_start() {
     vm.top = f.above(1 + i.c() as u64).at
     let top = r.above(k.link(1).bits / 8)
     let acc = 0.0
-    let begins = if quick >= TYPED_FOR_EACH as u16 {
+    let begins = if quick == ARRAY_FLAT_MAP as u16 {
+        try begun(mut vm, i, pc, r, top, FLAT)
+    } else if quick >= TYPED_FOR_EACH as u16 {
         try begun_typed(mut vm, i, pc, r, top, quick as usize -% TYPED_FOR_EACH as usize)
     } else {
         try begun(mut vm, i, pc, r, top, quick as usize -% ARRAY_FOR_EACH as usize)
@@ -434,7 +450,8 @@ const STEPS: [Handler; HOWS] = [
     Handler { run: loop_step<FIND_INDEX> },
     Handler { run: loop_step<REDUCE> },
     Handler { run: op_typed_mapped },
-    Handler { run: op_typed_sifted }
+    Handler { run: op_typed_sifted },
+    Handler { run: op_loop_flat }
 ]
 
 @op

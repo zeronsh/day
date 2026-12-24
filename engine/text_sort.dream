@@ -2,19 +2,12 @@ use chars.Chars
 use chars.Chars.{Narrow, Wide}
 use gc.alloc_leaf
 use layout.{BYTES, Gc, Object, Text, Thrown}
-use sort.merge_sort
+use merged.{Entry, entries_merged}
 use space.Row
-use string.compare
 use vm.Vm
 
-const COUNTED_FROM: usize = 48
+pub const COUNTED_FROM: usize = 48
 const DEEPEST: u32 = 64
-const STACKED: usize = 48
-
-struct Entry {
-    head: u64
-    at: u32
-}
 
 fn eight(xs: [u8], from: usize) -> u64 {
     if xs.len >= 8 && from <= xs.len - 8 {
@@ -87,18 +80,6 @@ impl Texts {
         }
         n
     }
-    fn merge(self, mut vm: Vm, mut entries: [Entry], mut scratch: [Entry])
-        fails Thrown
-    {
-        if scratch.len < entries.len / 2 { return }
-        merge_sort(mut entries, mut scratch, |a, b| {
-            if a.head != b.head {
-                a.head > b.head
-            } else {
-                compare(mut vm, self.text(a.at), self.text(b.at))? > 0
-            }
-        })?
-    }
     fn sort(self, mut vm: Vm, mut entries: [Entry], mut scratch: [Entry], start: usize, depth: u32)
         fails Thrown
     {
@@ -122,7 +103,7 @@ impl Texts {
             self.heads(mut vm, mut entries, from)?
         }
         if n < COUNTED_FROM || varying == 0 || depth > DEEPEST {
-            return self.merge(mut vm, mut entries, mut scratch)?
+            return entries_merged(mut vm, mut entries, mut scratch, Some(self.list))?
         }
         let most = if n <= 256 { 2u32 } else if n <= 0x10000 { 3 } else { 4 }
         var (chosen, lowest, taken) = (0u64, 0u32, 0u32)
@@ -133,17 +114,7 @@ impl Texts {
                 taken += 1
             }
         }
-        var is_moved = false
-        for b in 0..8u32 {
-            if chosen >> b & 1 == 0 { continue }
-            if is_moved {
-                spread(scratch[..n], mut entries, b * 8)
-            } else {
-                spread(entries, mut scratch[..n], b * 8)
-            }
-            is_moved = !is_moved
-        }
-        if is_moved { entries.copy_from(scratch[..n]) }
+        spread_all(mut entries, mut scratch[..n], chosen)
         var low = 0usize
         while low < n
             decreases n - low
@@ -181,6 +152,22 @@ fn spread(from: [Entry], mut to: [Entry], shift: u32)
         starts[bucket] +%= 1
         if at < to.len { to[at] = e }
     }
+}
+
+pub fn spread_all(mut entries: [Entry], mut scratch: [Entry], chosen: u64)
+    requires entries.len == scratch.len
+{
+    var is_moved = false
+    for b in 0..8u32 {
+        if chosen >> b & 1 == 0 { continue }
+        if is_moved {
+            spread(scratch, mut entries, b * 8)
+        } else {
+            spread(entries, mut scratch, b * 8)
+        }
+        is_moved = !is_moved
+    }
+    if is_moved { entries.copy_from(scratch) }
 }
 
 pub fn sort_texts(mut vm: Vm, list: Gc<Object>) -> Row<u32>

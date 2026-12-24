@@ -1,0 +1,85 @@
+use callback.Callback
+use gc.{alloc_leaf, barrier_moved}
+use layout.{BYTES, Gc, Object, Thrown}
+use raw.room
+use sort.merge_sort
+use space.Row
+use string.compare
+use value.Value
+use vm.Vm
+
+pub struct Entry {
+    pub head: u64
+    pub at: u32
+}
+
+pub enum Judge {
+    Called { by: Callback, list: Gc<Object>, spare: Gc<Object> }
+    Entries { entries: Row<Entry>, texts: Gc<Object>? }
+}
+
+impl Judge {
+    @noinline
+    fn is_after(self, mut vm: Vm, x: u64, y: u64) -> bool
+        fails Thrown
+    {
+        let (entries, texts) = match self {
+            Called { by, list, spare } => {
+                barrier_moved(mut vm, list.cell())
+                barrier_moved(mut vm, spare.cell())
+                let r = by.pair(mut vm, Value { bits: x }, Value { bits: y })?
+                return if r.is_int() { r.to_int() > 0 } else { vm.to_number(r)? > 0.0 }
+            }
+            Entries { entries, texts } => (entries, texts)
+        }
+        let (a, b) = (entries.read(x as usize), entries.read(y as usize))
+        if a.head != b.head { return a.head > b.head }
+        let Some(list) = texts else { return false }
+        let (p, q) = (list.element_get(a.at), list.element_get(b.at))
+        compare(mut vm, Gc.at(p.bits), Gc.at(q.bits))? > 0
+    }
+}
+
+@noinline
+pub fn merged(mut vm: Vm, mut items: [u64], mut scratch: [u64], judge: Judge)
+    fails Thrown
+{
+    if scratch.len < items.len / 2 { return }
+    merge_sort(mut items, mut scratch, |x, y| judge.is_after(mut vm, x, y)?)?
+}
+
+const FEW: usize = 48
+
+fn permuted(
+    mut vm: Vm,
+    mut entries: [Entry],
+    mut scratch: [Entry],
+    mut ids: [u64],
+    texts: Gc<Object>?
+)
+    fails Thrown
+{
+    let n = entries.len
+    if scratch.len < n || ids.len < n { return }
+    for i in 0..n { ids[i] = i as u64 }
+    scratch[..n].copy_from(entries)
+    let judge = Judge.Entries { entries: Row.over(room(mut scratch) as usize, n), texts }
+    ids.split_change(n, |mut items, mut spare| try merged(mut vm, mut items, mut spare, judge))?
+    for i in 0..n {
+        let from = ids[i] as usize
+        if from < n { entries[i] = scratch[from] }
+    }
+}
+
+pub fn entries_merged(mut vm: Vm, mut entries: [Entry], mut scratch: [Entry], texts: Gc<Object>?)
+    fails Thrown
+{
+    let n = entries.len
+    if n <= FEW {
+        var ids = [0u64; FEW + FEW / 2]
+        return permuted(mut vm, mut entries, mut scratch, mut ids, texts)?
+    }
+    let words = n + n / 2
+    let made = alloc_leaf(mut vm, 8 + words * 8, BYTES)?
+    permuted(mut vm, mut entries, mut scratch, mut made.room<u64>(8, words), texts)?
+}

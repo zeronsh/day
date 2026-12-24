@@ -3,9 +3,11 @@ use callback.callback_open
 use gc.{alloc_leaf, barrier_moved}
 use layout.{BYTES, CLASS_CTOR, FUNCTION, Function, Gc, Object, Thrown}
 use native.arg
+use key_sort.sort_by_keys
+use merged.{Judge.Called, merged}
 use array_change.snapshot
 use sort.{
-    Kind.Ints, Kind.Mixed, Kind.Numbers, Kind.Strings, RANKED_MOST, kind_of, merge_sort, sort_ints,
+    Kind.Ints, Kind.Mixed, Kind.Numbers, Kind.Strings, RANKED_MOST, kind_of, sort_ints,
     sort_ints_as_text, sort_numbers
 }
 use text_sort.sort_texts
@@ -13,6 +15,8 @@ use throw.{range_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 use walk.{Holes, INDEXES}
+
+const KEYED_FROM: usize = 8
 
 fn order_of(comparator: Value) -> i32 {
     let Some(f) = comparator.of_kind<Function>(FUNCTION) else { return 0 }
@@ -78,20 +82,12 @@ pub fn sort_values(mut vm: Vm, a: Gc<Object>, comparator: Value)
     barrier_moved(mut vm, a.cell())
     if n < 2 || by_kind(mut vm, a, n, comparator)? { return }
     if comparator == UNDEFINED { return by_text(mut vm, a, n)? }
+    if n >= KEYED_FROM && sort_by_keys(mut vm, a, n, comparator)? { return }
     let spare = vm.array_new(n as u32 / 2)?
     let by = callback_open(mut vm, comparator, UNDEFINED, 2)?
-    var items = a.room_at<Value>(a.it().bf as u64, n)
-    var scratch = spare.values_room()
-    let done = if scratch.len >= n / 2 {
-        try merge_sort(mut items, mut scratch, |x, y| {
-            barrier_moved(mut vm, a.cell())
-            barrier_moved(mut vm, spare.cell())
-            let r = by.pair(mut vm, x, y)?
-            if r.is_int() { r.to_int() > 0 } else { vm.to_number(r)? > 0.0 }
-        })
-    } else {
-        Ok(())
-    }
+    var items = a.room_at<u64>(a.it().bf as u64, n)
+    var scratch = spare.room_at<u64>(spare.it().bf as u64, spare.count() as usize)
+    let done = try merged(mut vm, mut items, mut scratch, Called { by, list: a, spare })
     by.close(mut vm)
     barrier_moved(mut vm, a.cell())
     done?
