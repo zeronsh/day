@@ -70,7 +70,7 @@ function run(command, file) {
   const out = r.stdout ?? "", err = r.stderr ?? "", number = (re) => Number(re.exec(err)?.[1]);
   const ms = /^ms ([\d.]+) load ([\d.]+)$/m.exec(out);
   return {
-    out: out.replace(/^ms .*\n/m, ""), err, code: r.error ? "timeout" : r.status, work: Number(ms?.[1]), load: Number(ms?.[2]),
+    out: out.replace(/^ms .*\n/gm, ""), err, code: r.error ? "timeout" : r.status, work: Number(ms?.[1]), load: Number(ms?.[2]),
     real: number(/([\d.]+) real/) * 1000, rss: number(/(\d+)\s+maximum resident/) / (process.platform === "darwin" ? 1048576 : 1024), instructions: number(/(\d+)\s+instructions retired/) / 1e6,
   };
 }
@@ -92,8 +92,18 @@ for (const name of names) {
     rows.push([name, best]);
     continue;
   }
-  const expected = run([process.execPath, "--stack-size=4000"], file), actual = run(engines.day, file);
-  const good = expected.code === 0 && actual.code === 0 && expected.out === actual.out && !/^FAILED/m.test(expected.out);
+  const again = join(OUT, `${name}.again`);
+  writeFileSync(again, `const text = ${JSON.stringify(readFileSync(file, "utf8"))};\nfor (let i = 0; i < 3; i++) Function(text)();\n`);
+  const agree = (a, b) => a.code === 0 && b.code === 0 && a.out === b.out && !/^FAILED/m.test(a.out);
+  const node = [process.execPath, "--stack-size=4000"];
+  let expected = run(node, file), actual = run(engines.day, file), good = agree(expected, actual);
+  if (good) {
+    expected = run(node, again);
+    actual = run(engines.day, again);
+    for (const r of [expected, actual]) r.out = r.out.split("\n").sort().join("\n");
+    good = agree(expected, actual);
+    if (!good) console.log(`  ${name} is loaded three times`);
+  }
   if (!good) failed++;
   console.log(`${good ? "ok  " : "FAIL"} ${name.padEnd(12)} ${actual.real.toFixed(0)} ms, ${actual.rss.toFixed(0)} MB`);
   if (good) continue;
