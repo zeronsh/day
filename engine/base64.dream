@@ -85,6 +85,14 @@ fn sixes(thirds: Simd<u32, 8>) -> Simd<u8, 32> {
     (first | second | third | fourth).view_as()
 }
 
+@noinline
+fn four_letters(x: u32, url: bool) -> u32 {
+    letter(x / 0x40000, url) as u32 |
+        (letter(x / 0x1000, url) as u32) << 8 |
+        (letter(x / 64, url) as u32) << 16 |
+        (letter(x, url) as u32) << 24
+}
+
 pub fn encode(from: [u8], mut to: [u8], url: bool, pad: bool) -> usize
     requires from.len <= 0x1000_0000_0000 && to.len >= encoded_len(from.len, pad)
     ensures result == encoded_len(from.len, pad)
@@ -110,10 +118,7 @@ pub fn encode(from: [u8], mut to: [u8], url: bool, pad: bool) -> usize
     {
         let (i, o) = (k * 3, k * 4)
         let x = from[i] as u32 * 0x10000 + from[i + 1] as u32 * 0x100 + from[i + 2] as u32
-        to[o] = letter(x / 0x40000, url)
-        to[o + 1] = letter(x / 0x1000, url)
-        to[o + 2] = letter(x / 64, url)
-        to[o + 3] = letter(x, url)
+        to.write(o, four_letters(x, url))
         k += 1
     }
     let (i, o) = (threes * 3, threes * 4)
@@ -121,10 +126,11 @@ pub fn encode(from: [u8], mut to: [u8], url: bool, pad: bool) -> usize
     if left == 0 { return o }
     let end = o + (if pad { 4 } else { left + 1 })
     assert end == encoded_len(from.len, pad)
-    let x = from[i] as u32 * 0x100 + (if left == 2 { from[i + 1] as u32 } else { 0 })
-    to[o] = letter(x / 0x400, url)
-    to[o + 1] = letter(x / 16, url)
-    if left == 2 { to[o + 2] = letter(x * 4, url) } else if pad { to[o + 2] = b'=' }
+    let second = if left == 2 { from[i + 1] as u32 } else { 0 }
+    let four = four_letters(from[i] as u32 * 0x10000 + second * 0x100, url)
+    to[o] = four as u8
+    to[o + 1] = (four >> 8) as u8
+    if left == 2 { to[o + 2] = (four >> 16) as u8 } else if pad { to[o + 2] = b'=' }
     if pad { to[o + 3] = b'=' }
     end
 }
