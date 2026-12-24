@@ -1324,6 +1324,592 @@ ghost fn inner_same(x: [u64], y: [u64], u: [u64], v: [u64], d: [u64], m: [u64], 
     assert crosswise(m, x, y, u, v, less == less) by inner(x, y, u, v, d, d, m, less, less)
 }
 
+ghost fn two_words(x: [u64])
+    requires x.len == 2
+    ensures value(x) == x[0] + HALF * HALF * x[1]
+{
+    assert value(x[..1][..0]) == 0 && power(0) == 1
+    assert power(1) == HALF * HALF * power(0)
+    assert value(x[..1]) == value(x[..1][..0]) + x[..1][0] * power(0)
+    assert value(x) == value(x[..1]) + x[1] * power(1)
+}
+
+ghost fn times_d(h: u64, l: u64, high: u64, n: [u64], d: u64, v: u64)
+    requires h * (HALF * HALF) + l == high * v + value(n)
+    ensures h * d * (HALF * HALF) + l * d == high * (v * d) + value(n) * d
+{
+    let x = h * (HALF * HALF) + l
+    let y = high * v + value(n)
+    assert x * d == y * d
+    assert x * d == h * d * (HALF * HALF) + l * d
+    assert y * d == high * v * d + value(n) * d
+}
+
+ghost fn times_gap(high: u64, low: u64, n: [u64], d: u64, g: u64)
+    requires value(n) == high * (HALF * HALF) + low && g + d == HALF * HALF
+    ensures value(n) * (HALF * HALF) == value(n) * d + high * g * (HALF * HALF) + low * g
+{
+    let x = high * (HALF * HALF) + low
+    assert value(n) * g == x * g
+    assert x * g == high * g * (HALF * HALF) + low * g
+    assert value(n) * g + value(n) * d == value(n) * (HALF * HALF)
+}
+
+ghost fn spare(high: u64, d: u64, v: u64, k: u64, g: u64)
+    requires v * d + k == HALF * HALF * g
+    ensures high * (v * d) + high * k == high * g * (HALF * HALF)
+{
+    let x = v * d + k
+    let y = HALF * HALF * g
+    assert high * x == high * y
+}
+
+ghost fn left_over(
+    high: u64,
+    low: u64,
+    h: u64,
+    l: u64,
+    d: u64,
+    v: u64,
+    k: u64,
+    g: u64,
+    n: [u64],
+    m: [u64],
+    e: [u64]
+)
+    requires value(n) == high * (HALF * HALF) + low && g + d == HALF * HALF
+    requires v * d + k == HALF * HALF * g
+    requires h * (HALF * HALF) + l == high * v + value(n)
+    requires value(m) + h * d == value(n) + value(e)
+    ensures value(m) * (HALF * HALF) == value(e) * (HALF * HALF) + high * k + low * g + l * d
+{
+    assert h * d * (HALF * HALF) + l * d == high * (v * d) + value(n) * d by times_d(
+        h,
+        l,
+        high,
+        n,
+        d,
+        v
+    )
+    assert value(n) * (HALF * HALF) ==
+        value(n) * d + high * g * (HALF * HALF) + low * g by times_gap(high, low, n, d, g)
+    assert high * (v * d) + high * k == high * g * (HALF * HALF) by spare(high, d, v, k, g)
+}
+
+ghost fn ordered(a: u64, b: u64, f: u64)
+    requires a <= b
+    ensures a * f <= b * f
+{}
+
+ghost fn gap_parts(l: u64, d: u64, g: u64, e: u64)
+    requires g > 0 && g + d == HALF * HALF && e > 0 && l + e == HALF * HALF
+    ensures g * e > 0 && e * g + l * g == HALF * HALF * g && l * g + l * d == l * (HALF * HALF)
+{}
+
+ghost fn over_l(high: u64, low: u64, k: u64, l: u64, d: u64, g: u64, e: u64, m: [u64])
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    requires g * e > 0 && e * g + l * g == HALF * HALF * g && l * g + l * d == l * (HALF * HALF)
+    requires high * k >= 0 && low * g >= 0
+    ensures (value(m) + g) * (HALF * HALF) > l * (HALF * HALF)
+{}
+
+ghost fn more_whole(m: [u64], g: u64, l: u64)
+    requires (value(m) + g) * (HALF * HALF) > l * (HALF * HALF)
+    ensures value(m) + g > l
+{}
+
+ghost fn less_whole(m: [u64], g: u64, l: u64)
+    requires value(m) * (HALF * HALF) < (g + l) * (HALF * HALF)
+    ensures value(m) < g + l
+{}
+
+ghost fn wrapped_with(high: u64, low: u64, l: u64, d: u64, k: u64, m: [u64], g: u64, e: u64)
+    requires g > 0 && g + d == HALF * HALF && e > 0 && l + e == HALF * HALF
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    ensures value(m) + g > l
+{
+    assert g * e > 0 &&
+        e * g + l * g == HALF * HALF * g &&
+        l * g + l * d == l * (HALF * HALF) by gap_parts(l, d, g, e)
+    assert (value(m) + g) * (HALF * HALF) > l * (HALF * HALF) by over_l(high, low, k, l, d, g, e, m)
+    assert value(m) + g > l by more_whole(m, g, l)
+}
+
+ghost fn wrapped_is_more(high: u64, low: u64, l: u64, d: u64, k: u64, m: [u64], g: u64)
+    requires g > 0 && g + d == HALF * HALF
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    ensures value(m) + g > l
+{
+    if l > 0 {
+        let e = HALF * HALF - l
+        assert value(m) + g > l by wrapped_with(high, low, l, d, k, m, g, e)
+    }
+}
+
+ghost fn top_part(high: u64, d: u64, k: u64)
+    requires high < d && k <= d
+    ensures high * k <= (d - 1) * d
+{
+    assert high * k <= high * d
+    assert high * d <= (d - 1) * d by ordered(high, d - 1, d)
+}
+
+ghost fn below_parts(high: u64, low: u64, l: u64, d: u64, k: u64, m: [u64], g: u64)
+    requires high * k <= (d - 1) * d && d > 0
+    requires low * g <= (HALF * HALF - 1) * g
+    requires l * d <= g * d && g > 0 && g + d == HALF * HALF
+    requires g * d + d * d == d * (HALF * HALF)
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    ensures value(m) * (HALF * HALF) < (d + g) * (HALF * HALF)
+{}
+
+ghost fn fits_below(high: u64, low: u64, l: u64, d: u64, k: u64, m: [u64], g: u64)
+    requires high < d && k <= d && g > 0 && g + d == HALF * HALF && l <= g
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    ensures value(m) < d + g
+{
+    assert high * k <= (d - 1) * d by top_part(high, d, k)
+    assert low * g <= (HALF * HALF - 1) * g by ordered(low, HALF * HALF - 1, g)
+    assert l * d <= g * d by ordered(l, g, d)
+    assert g * d + d * d == d * (HALF * HALF)
+    assert value(m) * (HALF * HALF) < (d + g) * (HALF * HALF) by below_parts(
+        high,
+        low,
+        l,
+        d,
+        k,
+        m,
+        g
+    )
+    assert value(m) < d + g by less_whole(m, d, g)
+}
+
+ghost fn beside_parts(high: u64, low: u64, l: u64, d: u64, k: u64, m: [u64], g: u64)
+    requires high * k <= (d - 1) * d && d > 0
+    requires low * g <= (HALF * HALF - 1) * g
+    requires g * g <= l * g && g > 0 && g + d == HALF * HALF
+    requires g * d + d * d == d * (HALF * HALF) && g * g + g * d == g * (HALF * HALF)
+    requires l * g + l * d == l * (HALF * HALF)
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    ensures value(m) * (HALF * HALF) < (d + l) * (HALF * HALF)
+{}
+
+ghost fn wholes(l: u64, d: u64, g: u64)
+    requires g + d == HALF * HALF
+    ensures l * g + l * d == l * (HALF * HALF)
+    ensures g * d + d * d == d * (HALF * HALF) && g * g + g * d == g * (HALF * HALF)
+{}
+
+ghost fn fits_beside(high: u64, low: u64, l: u64, d: u64, k: u64, m: [u64], g: u64)
+    requires high < d && k <= d && g > 0 && g + d == HALF * HALF && l >= g
+    requires value(m) * (HALF * HALF) == high * k + low * g + l * d
+    ensures value(m) < d + l
+{
+    assert high * k <= (d - 1) * d by top_part(high, d, k)
+    assert low * g <= (HALF * HALF - 1) * g by ordered(low, HALF * HALF - 1, g)
+    assert g * g <= l * g by ordered(g, l, g)
+    assert l * g + l * d == l * (HALF * HALF) &&
+        g * d + d * d == d * (HALF * HALF) &&
+        g * g + g * d == g * (HALF * HALF) by wholes(l, d, g)
+    assert value(m) * (HALF * HALF) < (d + l) * (HALF * HALF) by beside_parts(
+        high,
+        low,
+        l,
+        d,
+        k,
+        m,
+        g
+    )
+    assert value(m) < d + l by less_whole(m, d, l)
+}
+
+ghost fn not_over(high: u64, low: u64, l: u64, d: u64, k: u64, g: u64, m: [u64], e: [u64])
+    requires value(m) * (HALF * HALF) == value(e) * (HALF * HALF) + high * k + low * g + l * d
+    requires value(m) == 0
+    ensures value(e) == 0
+{
+    assert high * k >= 0 && low * g >= 0 && l * d >= 0
+}
+
+ghost fn guess_near(
+    high: u64,
+    low: u64,
+    h: u64,
+    l: u64,
+    d: u64,
+    v: u64,
+    n: [u64],
+    m: [u64],
+    e: [u64]
+)
+    requires value(n) == high * (HALF * HALF) + low && high < d
+    requires v * d < HALF * HALF * (HALF * HALF - d)
+    requires v * d + d >= HALF * HALF * (HALF * HALF - d)
+    requires h * (HALF * HALF) + l == high * v + value(n)
+    requires value(m) + h * d == value(n) + value(e)
+    requires value(m) == 0 || value(e) == 0
+    ensures value(e) == 0
+    ensures value(m) < HALF * HALF || value(m) < d + l
+    ensures value(m) + (HALF * HALF - d) > l
+{
+    let g = HALF * HALF - d
+    let k = HALF * HALF * g - v * d
+    assert value(m) * (HALF * HALF) ==
+        value(e) * (HALF * HALF) + high * k + low * g + l * d by left_over(
+            high,
+            low,
+            h,
+            l,
+            d,
+            v,
+            k,
+            g,
+            n,
+            m,
+            e
+        )
+    if value(m) == 0 { assert value(e) == 0 by not_over(high, low, l, d, k, g, m, e) }
+    assert value(m) * (HALF * HALF) == high * k + low * g + l * d
+    assert value(m) + g > l by wrapped_is_more(high, low, l, d, k, m, g)
+    if l <= g {
+        assert value(m) < d + g by fits_below(high, low, l, d, k, m, g)
+    } else {
+        assert value(m) < d + l by fits_beside(high, low, l, d, k, m, g)
+    }
+}
+
+ghost fn guess_kept(
+    high: u64,
+    low: u64,
+    h: u64,
+    l: u64,
+    d: u64,
+    v: u64,
+    up: u64,
+    down: u64,
+    p: u64,
+    q: u64
+)
+    requires high < d
+    requires v * d < HALF * HALF * (HALF * HALF - d)
+    requires v * d + d >= HALF * HALF * (HALF * HALF - d)
+    requires h * (HALF * HALF) + l == high * v + high * (HALF * HALF) + low
+    requires h * d == up * (HALF * HALF) + down
+    requires q * (HALF * HALF) + p == (high - up) * (HALF * HALF) + low - down
+    ensures q * (HALF * HALF) + p < HALF * HALF || q * (HALF * HALF) + p < d + l
+    ensures q * (HALF * HALF) + p + (HALF * HALF - d) > l
+{
+    let n = [low, high]
+    let z = [0u64, 0]
+    let m = [p, q]
+    assert value(n) == low + HALF * HALF * high by two_words(n)
+    assert value(z) == 0 + HALF * HALF * 0 by two_words(z)
+    assert value(m) == p + HALF * HALF * q by two_words(m)
+    assert value(z) == 0 &&
+        (value(m) < HALF * HALF || value(m) < d + l) &&
+        value(m) + (HALF * HALF - d) > l by guess_near(high, low, h, l, d, v, n, m, z)
+}
+
+ghost fn guess_over(
+    high: u64,
+    low: u64,
+    h: u64,
+    l: u64,
+    d: u64,
+    v: u64,
+    up: u64,
+    down: u64,
+    p: u64,
+    q: u64
+)
+    requires high < d
+    requires v * d < HALF * HALF * (HALF * HALF - d)
+    requires v * d + d >= HALF * HALF * (HALF * HALF - d)
+    requires h * (HALF * HALF) + l == high * v + high * (HALF * HALF) + low
+    requires h * d == up * (HALF * HALF) + down
+    requires q * (HALF * HALF) + p == (up - high) * (HALF * HALF) + down - low
+    ensures q * (HALF * HALF) + p == 0
+{
+    let n = [low, high]
+    let z = [0u64, 0]
+    let e = [p, q]
+    assert value(n) == low + HALF * HALF * high by two_words(n)
+    assert value(z) == 0 + HALF * HALF * 0 by two_words(z)
+    assert value(e) == p + HALF * HALF * q by two_words(e)
+    assert value(e) == 0 by guess_near(high, low, h, l, d, v, n, z, e)
+}
+
+ghost fn guess_right(high: u64, low: u64, h: u64, l: u64, d: u64, v: u64, up: u64, down: u64)
+    requires high < d
+    requires v * d < HALF * HALF * (HALF * HALF - d)
+    requires v * d + d >= HALF * HALF * (HALF * HALF - d)
+    requires h * (HALF * HALF) + l == high * v + high * (HALF * HALF) + low
+    requires h * d == up * (HALF * HALF) + down
+    ensures (high - up) * (HALF * HALF) + low - down >= 0
+    ensures (high - up) * (HALF * HALF) + low - down < HALF * HALF ||
+        (high - up) * (HALF * HALF) + low - down < d + l
+    ensures (high - up) * (HALF * HALF) + low - down + (HALF * HALF - d) > l
+{
+    if low >= down && high >= up {
+        let (p, q) = (low - down, high - up)
+        assert (q * (HALF * HALF) + p < HALF * HALF || q * (HALF * HALF) + p < d + l) &&
+            q * (HALF * HALF) + p + (HALF * HALF - d) > l by guess_kept(
+                high,
+                low,
+                h,
+                l,
+                d,
+                v,
+                up,
+                down,
+                p,
+                q
+            )
+    } else if low < down && high > up {
+        let (p, q) = (HALF * HALF - (down - low), high - up - 1)
+        assert (q * (HALF * HALF) + p < HALF * HALF || q * (HALF * HALF) + p < d + l) &&
+            q * (HALF * HALF) + p + (HALF * HALF - d) > l by guess_kept(
+                high,
+                low,
+                h,
+                l,
+                d,
+                v,
+                up,
+                down,
+                p,
+                q
+            )
+    } else if down >= low {
+        let (p, q) = (down - low, up - high)
+        assert q * (HALF * HALF) + p == 0 by guess_over(high, low, h, l, d, v, up, down, p, q)
+    } else {
+        let (p, q) = (HALF * HALF - (low - down), up - high - 1)
+        assert q * (HALF * HALF) + p == 0 by guess_over(high, low, h, l, d, v, up, down, p, q)
+    }
+}
+
+ghost fn one_up(h: u64, d: u64)
+    ensures (h + 1) * d == h * d + d
+{}
+
+ghost fn two_up(h: u64, d: u64)
+    ensures (h + 2) * d == h * d + 2 * d
+{}
+
+ghost fn in_word(h: u64, d: u64, high: u64, low: u64, by: u64)
+    requires high < d && h * d + by * d <= high * (HALF * HALF) + low
+    ensures h + by < HALF * HALF
+{
+    if h + by >= HALF * HALF {
+        assert (h + by - HALF * HALF) * d >= 0
+        assert (h + by - HALF * HALF) * d == h * d + by * d - HALF * HALF * d
+        assert high * (HALF * HALF) + low < HALF * HALF * d
+    }
+}
+
+ghost fn nearest_kept(
+    high: u64,
+    low: u64,
+    h: u64,
+    d: u64,
+    w: u64,
+    l: u64,
+    t: u64,
+    r: u64,
+    x: u64,
+    y: u64,
+    up: bool
+)
+    requires high < d && d >= 1 << 63
+    requires t * (HALF * HALF) + w + h * d == high * (HALF * HALF) + low
+    requires t * (HALF * HALF) + w < HALF * HALF || t * (HALF * HALF) + w < d + l
+    requires t * (HALF * HALF) + w + (HALF * HALF - d) > l
+    requires w >= d implies r == w - d
+    requires w < d implies r == w + (HALF * HALF - d)
+    requires up == (r <= l)
+    requires up implies y == r && (h + 1 < HALF * HALF implies x == h + 1)
+    requires !up implies x == h && y == w
+    ensures x * d + y == high * (HALF * HALF) + low
+{
+    if up {
+        assert t * (HALF * HALF) + w == r + d
+        assert h + 1 < HALF * HALF by in_word(h, d, high, low, 1)
+        assert (h + 1) * d == h * d + d by one_up(h, d)
+    } else {
+        assert t == 0
+    }
+}
+
+ghost fn gap_filled(q: u64, r: u64, d: u64, v: u64, g: u64)
+    requires g > 0 && g + d == HALF * HALF && r < d
+    requires q * d + r == (g - 1) * (HALF * HALF) + (HALF * HALF - 1)
+    ensures q * d < HALF * HALF * g && q * d + d >= HALF * HALF * g
+{}
+
+ghost fn room_above(r: u64, d: u64, f: u64, x: u64, hi: u64, lo: u64)
+    requires r < d && f > 0 && x * f == hi * (HALF * HALF) + lo
+    ensures r * f + hi < d * f
+{
+    assert (r + 1) * f <= d * f by ordered(r + 1, d, f)
+    assert (HALF * HALF - x) * f > 0
+    assert hi * (HALF * HALF) < f * (HALF * HALF)
+}
+
+ghost fn scale_kept(
+    r: u64,
+    x: u64,
+    f: u64,
+    d: u64,
+    q: u64,
+    rest: u64,
+    high: u64,
+    hi: u64,
+    lo: u64,
+    w: u64
+)
+    requires f > 0 && x * f == hi * (HALF * HALF) + lo && high == r * f + hi && w == d * f
+    requires q * w + rest == high * (HALF * HALF) + lo && rest < w
+    ensures (r * (HALF * HALF) + x - q * d) * f == rest
+{
+    assert q * w == q * d * f by thrice(q, d, f, w)
+    assert high * (HALF * HALF) == r * f * (HALF * HALF) + hi * (HALF * HALF)
+}
+
+ghost fn thrice(q: u64, d: u64, f: u64, w: u64)
+    requires w == d * f
+    ensures q * w == q * d * f
+{}
+
+ghost fn not_less(n: [u64], m: [u64], f: u64)
+    requires value(n) * f >= value(m) * f && f > 0
+    ensures value(n) >= value(m)
+{
+    if value(n) < value(m) {
+        let k = value(m) - value(n)
+        assert k * f == value(m) * f - value(n) * f
+        assert (k - 1) * f >= 0
+    }
+}
+
+ghost fn not_past(n: [u64], m: [u64], d: u64, f: u64)
+    requires value(n) * f < value(m) * f + d * f && f > 0
+    ensures value(n) < value(m) + d
+{
+    if value(n) >= value(m) + d {
+        let k = value(n) - value(m) - d
+        assert k * f == value(n) * f - value(m) * f - d * f
+        assert k * f >= 0
+    }
+}
+
+ghost fn scale_small(r: u64, x: u64, f: u64, d: u64, q: u64, rest: u64)
+    requires (r * (HALF * HALF) + x - q * d) * f == rest && rest < d * f && f > 0
+    ensures r * (HALF * HALF) + x - q * d >= 0 && r * (HALF * HALF) + x - q * d < d
+{
+    let n = [x, r]
+    let up = q * d / (HALF * HALF)
+    let down = q * d - up * (HALF * HALF)
+    let m = [down, up]
+    assert value(n) == n[0] + HALF * HALF * n[1] by two_words(n)
+    assert value(m) == m[0] + HALF * HALF * m[1] by two_words(m)
+    assert value(n) == r * (HALF * HALF) + x && value(m) == q * d
+    assert value(n) * f == r * f * (HALF * HALF) + x * f
+    assert value(m) * f == q * d * f
+    assert value(n) >= value(m) by not_less(n, m, f)
+    assert value(n) < value(m) + d by not_past(n, m, d, f)
+    assert r * (HALF * HALF) + x >= q * d && r * (HALF * HALF) + x < q * d + d
+}
+
+ghost fn on_scale(near: u64, r: u64, f: u64, d: u64, w: u64)
+    requires near == r * f && r < d && f > 0 && w == d * f
+    ensures near % f == 0 && near < w
+{
+    assert near < w by ordered_more(r, d, f)
+}
+
+ghost fn ordered_more(a: u64, b: u64, f: u64)
+    requires a < b && f > 0
+    ensures a * f < b * f
+{}
+
+ghost fn whole_scale(near: u64, f: u64, d: u64, r: u64)
+    requires f > 0 && near % f == 0 && near < d * f && r == near / f
+    ensures near == r * f && r < d
+{}
+
+ghost fn next_kept(near: u64, r: u64, x: u64, f: u64, d: u64, q: u64, rest: u64)
+    requires near == r * f && f > 0 && rest < d * f
+    requires (near / f * (HALF * HALF) + x - q * d) * f == rest
+    ensures (r * (HALF * HALF) + x - q * d) * f == rest
+    ensures r * (HALF * HALF) + x - q * d >= 0 && r * (HALF * HALF) + x - q * d < d
+{
+    assert near / f == r
+    assert r * (HALF * HALF) + x - q * d >= 0 && r * (HALF * HALF) + x - q * d < d by scale_small(
+        r,
+        x,
+        f,
+        d,
+        q,
+        rest
+    )
+}
+
+ghost fn scale_undone(near: u64, r: u64, f: u64)
+    requires near == r * f && f > 0
+    ensures near / f == r && (f == 1 implies near == r)
+{}
+
+ghost fn sum_fits(high: u64, low: u64, d: u64, v: u64, g: u64)
+    requires high < d && g + d == HALF * HALF && v * d < HALF * HALF * g
+    ensures high * v + low + high * (HALF * HALF) < (g + d) * (HALF * HALF)
+{
+    assert high * v <= (d - 1) * v by ordered(high, d - 1, v)
+}
+
+ghost fn high_fits(high: u64, low: u64, d: u64, v: u64, g: u64, p: u64, over: u64, l: u64, c: bool)
+    requires high * v + low + high * (HALF * HALF) < (g + d) * (HALF * HALF)
+    requires p + HALF * HALF * over == high * v && l + c as u64 * (HALF * HALF) == p + low
+    ensures over + high + c as u64 < g + d
+{
+    assert (over + high + c as u64) * (HALF * HALF) < (g + d) * (HALF * HALF)
+}
+
+ghost fn sum_carried(
+    high: u64,
+    low: u64,
+    d: u64,
+    v: u64,
+    p: u64,
+    over: u64,
+    l: u64,
+    c: bool,
+    h: u64,
+    e: bool
+)
+    requires high < d && v * d < HALF * HALF * (HALF * HALF - d)
+    requires p + HALF * HALF * over == high * v && l + c as u64 * (HALF * HALF) == p + low
+    requires h + e as u64 * (HALF * HALF) == over + high + c as u64
+    ensures h * (HALF * HALF) + l == high * v + high * (HALF * HALF) + low
+{
+    let g = HALF * HALF - d
+    assert high * v + low + high * (HALF * HALF) < (g + d) * (HALF * HALF) by sum_fits(
+        high,
+        low,
+        d,
+        v,
+        g
+    )
+    assert over + high + c as u64 < g + d by high_fits(high, low, d, v, g, p, over, l, c)
+    assert !e
+}
+
+ghost fn gap_checked(v: u64, w: u64, low: u64, high: u64, c: bool, t: u64, g: u64)
+    requires low + HALF * HALF * high == v * w && t + c as u64 * (HALF * HALF) == low + w
+    requires high < g && high + c as u64 >= g && g + w == HALF * HALF
+    ensures v * w < HALF * HALF * g && v * w + w >= HALF * HALF * g
+{}
+
 ghost fn digit_small(q: u64, d: u64, rest: u64, high: u64, x: u64)
     requires high < d && rest >= d && q * d + rest == high * (HALF * HALF) + x
     ensures q + 1 <= u64.MAX
@@ -2504,6 +3090,53 @@ ghost fn nine_ahead(s: [u8], at: usize, q: u64, r: u64)
         )
 }
 
+ghost fn pair_read(s: [u8], x: u64, q: u64)
+    requires s.len > 1 && q <= x / 100 && q >= x / 100
+    requires reading(s[..s.len - 2], 10) == q
+    requires digit_value(s[s.len - 2]) == (x - q * 100) / 10
+    requires digit_value(s[s.len - 1]) == (x - q * 100) % 10
+    ensures reading(s, 10) == x
+{
+    let n = s.len - 2
+    let t = s[..n + 1]
+    assert t[..n] == s[..n] && t[n] == s[n]
+    assert reading(t, 10) == reading(t[..n], 10) * 10 + digit_value(t[n])
+    assert reading(s, 10) == reading(s[..n + 1], 10) * 10 + digit_value(s[n + 1])
+}
+
+ghost fn nine_read(s: [u8], x: u64, a: u64, b: u64, c: u64, d: u64)
+    requires s.len == 9 && a == x / 100 && b == a / 100 && c == b / 100 && d == c / 100
+    requires digit_value(s[0]) == d
+    requires digit_value(s[1]) == (c - d * 100) / 10 && digit_value(s[2]) == (c - d * 100) % 10
+    requires digit_value(s[3]) == (b - c * 100) / 10 && digit_value(s[4]) == (b - c * 100) % 10
+    requires digit_value(s[5]) == (a - b * 100) / 10 && digit_value(s[6]) == (a - b * 100) % 10
+    requires digit_value(s[7]) == (x - a * 100) / 10 && digit_value(s[8]) == (x - a * 100) % 10
+    ensures reading(s, 10) == x
+{
+    let (e, f, g) = (s[..3], s[..5], s[..7])
+    assert reading(e[..1], 10) == digit_value(e[..1][0]) by read_one(e[..1], 10)
+    assert reading(e, 10) == c by pair_read(e, c, d)
+    assert f[..3] == e
+    assert reading(f, 10) == b by pair_read(f, b, c)
+    assert g[..5] == f
+    assert reading(g, 10) == a by pair_read(g, a, b)
+    assert s[..7] == g
+    assert reading(s, 10) == x by pair_read(s, x, a)
+}
+
+ghost fn nineteen_split(s: [u8], x: u64, q: u64, d: u64)
+    requires s.len == 19 && q == x / TEN_9 && d == q / TEN_9
+    requires digit_value(s[0]) == d && reading(s[..10][1..], 10) == q - d * TEN_9
+    requires reading(s[10..], 10) == x - q * TEN_9
+    ensures reading(s, 10) == x
+{
+    let o = s[..10]
+    assert o[..1][0] == s[0]
+    assert reading(o[..1], 10) == digit_value(o[..1][0]) by read_one(o[..1], 10)
+    assert reading(o, 10) == d * TEN_9 + (q - d * TEN_9) by nine_ahead(o, 1, d, q - d * TEN_9)
+    assert reading(s, 10) == q * TEN_9 + (x - q * TEN_9) by nine_ahead(s, 10, q, x - q * TEN_9)
+}
+
 ghost fn pair_ahead(s: [u8], b: [u8], rest: u64, q: u64, d: u64)
     requires s.len > 1 && s[2..] == b && rest == q * 100 + d && d < 100
     requires digit_value(s[0]) == d / 10 && digit_value(s[1]) == d % 10
@@ -2517,3 +3150,100 @@ ghost fn pair_ahead(s: [u8], b: [u8], rest: u64, q: u64, d: u64)
     assert reading(s, 10) + q * places(10, s.len) ==
         reading(t, 10) + m * places(10, s.len - 1) by digit_ahead(s, t, m, q, d / 10, 10)
 }
+
+ghost fn two_digits_down(
+    old: [u64],
+    a: [u64],
+    b: [u64],
+    x: u64,
+    y: u64,
+    q: u64,
+    d: u64,
+    r: u64,
+    left: u64,
+    z: u64,
+    over: u64
+)
+    requires old.len > 0 && a.len == old.len && old[0] == x && a[0] == q && a[1..] == b
+    requires value(old[1..]) == (value(b) * d + z) * d + r
+    requires y * d + left == r * (HALF * HALF) + x && q * d + over == z * (HALF * HALF) + y
+    ensures value(old) == (value(a) * d + over) * d + left
+{
+    let n = a.len - 1
+    assert value(old) == old[0] + HALF * HALF * value(old[1..]) by first_apart(old, n)
+    assert value(a) == a[0] + HALF * HALF * value(a[1..]) by first_apart(a, n)
+    assert value(a[1..]) == value(b) by same_value(a[1..], b)
+    assert value(a) * d + over == HALF * HALF * (value(b) * d + z) + y by one_digit_down(
+        a,
+        b,
+        q,
+        d,
+        z,
+        over,
+        y
+    )
+    assert (value(a) * d + over) * d ==
+        HALF * HALF * ((value(b) * d + z) * d) + y * d by scaled_digit(a, b, d, z, over, y)
+}
+
+ghost fn one_digit_down(a: [u64], b: [u64], q: u64, d: u64, z: u64, over: u64, y: u64)
+    requires value(a) == q + HALF * HALF * value(b) && q * d + over == z * (HALF * HALF) + y
+    ensures value(a) * d + over == HALF * HALF * (value(b) * d + z) + y
+{
+    assert value(a) * d == q * d + HALF * HALF * value(b) * d
+}
+
+ghost fn scaled_digit(a: [u64], b: [u64], d: u64, z: u64, over: u64, y: u64)
+    requires value(a) * d + over == HALF * HALF * (value(b) * d + z) + y
+    ensures (value(a) * d + over) * d == HALF * HALF * ((value(b) * d + z) * d) + y * d
+{}
+
+ghost fn two_chunks_ahead(
+    s: [u8],
+    at: usize,
+    w: usize,
+    b: [u64],
+    c: [u64],
+    y: u64,
+    x: u64,
+    chunk: u64,
+    radix: u64,
+    digits: usize
+)
+    requires at + w + digits == s.len && w == digits && s.len < isize.MAX as usize
+    requires chunk == places(radix, digits) && value(b) == (value(c) * chunk + y) * chunk + x
+    requires reading(s[at..][w..], radix) == x && reading(s[at..][..w], radix) == y
+    requires reading(s[..at], radix) == value(c)
+    ensures reading(s, radix) == value(b)
+{
+    let m = at + w
+    let t = s[..m]
+    assert t[..at] == s[..at] && t[at..] == s[at..][..w] && s[m..] == s[at..][w..]
+    assert reading(t, radix) ==
+        reading(t[..at], radix) * places(radix, t.len - at) +
+            reading(t[at..], radix) by read_joined(t, at, radix)
+    assert reading(t[..at], radix) * places(radix, t.len - at) == value(c) * chunk by read_places(
+        t[..at],
+        c,
+        chunk,
+        radix,
+        t.len - at,
+        digits
+    )
+    assert reading(t, radix) == value(c) * chunk + y
+    assert reading(s, radix) ==
+        reading(t, radix) * places(radix, s.len - m) + reading(s[m..], radix) by read_joined(
+            s,
+            m,
+            radix
+        )
+    assert reading(t, radix) * places(radix, s.len - m) ==
+        (value(c) * chunk + y) * chunk by sum_places(t, c, y, chunk, radix, s.len - m, digits)
+}
+
+ghost fn sum_places(s: [u8], c: [u64], y: u64, chunk: u64, radix: u64, n: usize, digits: usize)
+    requires n == digits &&
+        chunk == places(radix, digits) &&
+        reading(s, radix) == value(c) * chunk + y
+    ensures reading(s, radix) * places(radix, n) == (value(c) * chunk + y) * chunk
+{}

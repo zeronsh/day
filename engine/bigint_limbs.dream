@@ -1434,79 +1434,292 @@ fn digit_by_steps(high: u64, x: u64, d: u64) -> (u64, u64)
     (q, l)
 }
 
-@inline
-fn sure_digit(high: u64, x: u64, d: u64, q: u64, r: u64) -> (u64, u64)
-    requires high < d
-    ensures result.0 * d + result.1 == high * (HALF * HALF) + x && result.1 < d
+@cold
+@noinline
+fn one_more(high: u64, low: u64, q: u64, r: u64, d: u64) -> (u64, u64)
+    requires high < d && d >= 1 << 63 && r >= d && q * d + r == high * (HALF * HALF) + low
+    ensures result.0 * d + result.1 == high * (HALF * HALF) + low && result.1 < d
 {
-    let (l, h) = q.mul_full(d)
-    let (y, c) = l.carrying_add(r, false)
-    assert h < d by below_divisor(l, h, q, d)
-    if y == x && h + c as u64 == high && r < d { return (q, r) }
-    digit_by_steps(high, x, d)
+    assert q + 1 < HALF * HALF by in_word(q, d, high, low, 1)
+    let x = q + 1
+    assert x * d == q * d + d by one_up(q, d)
+    (x, r - d)
+}
+
+@inline
+fn nearest(high: u64, low: u64, h: u64, d: u64, w: u64, l: u64, t: u64) -> (u64, u64)
+    requires high < d && d >= HALF * HALF / 2
+    requires t * (HALF * HALF) + w + h * d == high * (HALF * HALF) + low
+    requires t * (HALF * HALF) + w < HALF * HALF || t * (HALF * HALF) + w < d + l
+    requires t * (HALF * HALF) + w + (HALF * HALF - d) > l
+    ensures result.0 * d + result.1 == high * (HALF * HALF) + low && result.1 < d
+{
+    let (r, _) = w.borrowing_sub(d, false)
+    let up = r <= l
+    let (x, y) = if up { (h +% 1, r) } else { (h, w) }
+    assert x * d + y == high * (HALF * HALF) + low by nearest_kept(
+        high,
+        low,
+        h,
+        d,
+        w,
+        l,
+        t,
+        r,
+        x,
+        y,
+        up
+    )
+    if y >= d { return one_more(high, low, x, y, d) }
+    (x, y)
+}
+
+@inline
+fn divide_two(high: u64, low: u64, d: u64, v: u64) -> (u64, u64)
+    requires high < d && d >= HALF * HALF / 2
+    requires v * d < HALF * HALF * (HALF * HALF - d)
+    requires v * d + d >= HALF * HALF * (HALF * HALF - d)
+    ensures result.0 * d + result.1 == high * (HALF * HALF) + low && result.1 < d
+{
+    let (p, over) = high.mul_full(v)
+    let (l, c) = p.carrying_add(low, false)
+    let (h, e) = over.carrying_add(high, c)
+    assert h * (HALF * HALF) + l == high * v + high * (HALF * HALF) + low by sum_carried(
+        high,
+        low,
+        d,
+        v,
+        p,
+        over,
+        l,
+        c,
+        h,
+        e
+    )
+    let (down, up) = h.mul_full(d)
+    assert (high - up) * (HALF * HALF) + low - down >= 0 &&
+        ((high - up) * (HALF * HALF) + low - down < HALF * HALF ||
+            (high - up) * (HALF * HALF) + low - down < d + l) &&
+        (high - up) * (HALF * HALF) + low - down + (HALF * HALF - d) > l by guess_right(
+            high,
+            low,
+            h,
+            l,
+            d,
+            v,
+            up,
+            down
+        )
+    let (w, b) = low.borrowing_sub(down, false)
+    let (t, _) = high.borrowing_sub(up, b)
+    let (x, y) = nearest(high, low, h, d, w, l, t)
+    assert x * d + y == high * (HALF * HALF) + low
+    (x, y)
+}
+
+struct Divisor {
+    d: u64
+    f: u64
+    w: u64
+    v: u64
+    invariant f > 0 && w == d * f && w >= 1 << 63
+    invariant v * w < HALF * HALF * (HALF * HALF - w)
+    invariant v * w + w >= HALF * HALF * (HALF * HALF - w)
 }
 
 @cold
 @noinline
-fn one_more(q: u64, r: u64, d: u64) -> (u64, u64) { (q +% 1, r -% d) }
+fn scale_slowly(d: u64) -> (u64, u64)
+    requires d > 0
+    ensures result.0 > 0 && result.1 == d * result.0 && result.1 >= 1 << 63
+{
+    var (f, w) = (1u64, d)
+    while w < 1 << 63
+        invariant f > 0 && w == d * f && f <= w
+        decreases u64.MAX - w
+    {
+        f *= 2
+        w *= 2
+    }
+    (f, w)
+}
 
 @inline
-fn guess_digit(high: u64, low: u64, d: u64, v: u64) -> (u64, u64) {
-    let (p, up) = high.mul_full(v)
-    let (l, c) = p.carrying_add(low, false)
-    let (h, _) = up.carrying_add(high, c)
-    let q = h +% 1
-    let r = low -% q *% d
-    let (x, y) = if r > l { (h, r +% d) } else { (q, r) }
-    if y >= d { return one_more(x, y, d) }
-    (x, y)
+fn scale_up(d: u64) -> (u64, u64)
+    requires d > 0
+    ensures result.0 > 0 && result.1 == d * result.0 && result.1 >= 1 << 63
+{
+    let f = 1u64 <<% d.leading_zeros()
+    let (w, over) = d.mul_full(f)
+    if f > 0 && over == 0 && w >= 1 << 63 { (f, w) } else { scale_slowly(d) }
+}
+
+@cold
+@noinline
+fn reciprocal_slowly(w: u64) -> u64
+    requires w >= 1 << 63
+    ensures result * w < HALF * HALF * (HALF * HALF - w)
+    ensures result * w + w >= HALF * HALF * (HALF * HALF - w)
+{
+    let g = u64.MAX - w + 1
+    let (q, r) = digit_by_steps(g - 1, u64.MAX, w)
+    assert q * w < HALF * HALF * g && q * w + w >= HALF * HALF * g by gap_filled(q, r, w, q, g)
+    q
+}
+
+fn divisor(d: u64) -> Divisor
+    requires d > 0
+    ensures result.d == d
+{
+    let (f, w) = scale_up(d)
+    let v = reciprocal(w)
+    let (low, high) = v.mul_full(w)
+    let (t, c) = low.carrying_add(w, false)
+    let g = u64.MAX - w + 1
+    if high < g && high +% c as u64 >= g {
+        assert v * w < HALF * HALF * g && v * w + w >= HALF * HALF * g by gap_checked(
+            v,
+            w,
+            low,
+            high,
+            c,
+            t,
+            g
+        )
+        return Divisor { d, f, w, v }
+    }
+    Divisor { d, f, w, v: reciprocal_slowly(w) }
+}
+
+@inline
+fn divide_next(near: u64, x: u64, by: Divisor) -> (u64, u64)
+    requires near % by.f == 0 && near < by.w
+    ensures (near / by.f * (HALF * HALF) + x - result.0 * by.d) * by.f == result.1
+    ensures result.1 < by.w
+{
+    let (lo, hi) = x.mul_full(by.f)
+    ghost let r = near / by.f
+    assert near == r * by.f && r < by.d by whole_scale(near, by.f, by.d, r)
+    assert r * by.f + hi < by.d * by.f by room_above(r, by.d, by.f, x, hi, lo)
+    let high = near + hi
+    let (q, rest) = divide_two(high, lo, by.w, by.v)
+    assert q * by.w + rest == high * (HALF * HALF) + lo && rest < by.w
+    assert (r * (HALF * HALF) + x - q * by.d) * by.f == rest by scale_kept(
+        r,
+        x,
+        by.f,
+        by.d,
+        q,
+        rest,
+        high,
+        hi,
+        lo,
+        by.w
+    )
+    (q, rest)
 }
 
 @noinline
-fn divide_one_by(mut a: [u64], d: u64, s: u32, v: u64) -> u64
-    requires d > 0 && s < 64
-    ensures value(old(a)) == value(a) * d + result && result < d
+fn divide_one_by(mut a: [u64], by: Divisor) -> u64
+    ensures value(old(a)) == value(a) * by.d + result && result < by.d
 {
-    let w = d <<% s
-    var (r, near) = (0u64, 0u64)
+    let (d, f, w, v) = (by.d, by.f, by.w, by.v)
+    var near = 0u64
+    ghost var r = 0u64
     var i = a.len
     assert a[i..].len == 0 && old(a)[i..].len == 0
     while i > 0
         invariant i <= a.len && a[..i] == old(a)[..i]
-        invariant value(old(a)[i..]) == value(a[i..]) * d + r && r < d
+        invariant value(old(a)[i..]) == value(a[i..]) * d + r && r < d && near == r * f
         decreases i
     {
         i -= 1
         let x = a[i]
-        let (q, rest) = guess_digit(near | x >> 1 >> (63 - s), x <<% s, w, v)
-        let (sure, left) = sure_digit(r, x, d, q, rest >> s)
+        assert near % f == 0 && near < w by on_scale(near, r, f, d, w)
+        let (q, rest) = divide_next(near, x, by)
+        ghost let left = r * (HALF * HALF) + x - q * d
+        assert left * f == rest && left >= 0 && left < d by next_kept(near, r, x, f, d, q, rest)
         ghost let b = a
-        a[i] = sure
-        assert a[i + 1..] == b[i + 1..] && a[..i] == b[..i] && a[i] == sure
+        a[i] = q
+        assert a[i + 1..] == b[i + 1..] && a[..i] == b[..i] && a[i] == q
         assert old(a)[i] == x
         assert value(old(a)[i..]) == value(a[i..]) * d + left by digit_down(
             old(a)[i..],
             a[i..],
             b[i + 1..],
             x,
-            sure,
+            q,
             d,
             r,
             left
         )
-        r = left
+        ghost r = left
         near = rest
     }
     assert a[0..] == a && old(a)[0..] == old(a)
-    r
+    assert near / f == r && (f == 1 implies near == r) by scale_undone(near, r, f)
+    if f == 1 { near } else { near / f }
+}
+
+@noinline
+fn divide_twice_by(mut a: [u64], by: Divisor) -> (u64, u64)
+    ensures value(old(a)) == (value(a) * by.d + result.0) * by.d + result.1
+    ensures result.0 < by.d && result.1 < by.d
+{
+    let (d, f, w, v) = (by.d, by.f, by.w, by.v)
+    var (near, close) = (0u64, 0u64)
+    ghost var r = 0u64
+    ghost var z = 0u64
+    var i = a.len
+    assert a[i..].len == 0 && old(a)[i..].len == 0
+    while i > 0
+        invariant i <= a.len && a[..i] == old(a)[..i] && near == r * f && close == z * f
+        invariant value(old(a)[i..]) == (value(a[i..]) * d + z) * d + r && r < d && z < d
+        decreases i
+    {
+        i -= 1
+        let x = a[i]
+        assert near % f == 0 && near < w by on_scale(near, r, f, d, w)
+        let (y, rest) = divide_next(near, x, by)
+        ghost let left = r * (HALF * HALF) + x - y * d
+        assert left * f == rest && left >= 0 && left < d by next_kept(near, r, x, f, d, y, rest)
+        assert close % f == 0 && close < w by on_scale(close, z, f, d, w)
+        let (q, more) = divide_next(close, y, by)
+        ghost let over = z * (HALF * HALF) + y - q * d
+        assert over * f == more && over >= 0 && over < d by next_kept(close, z, y, f, d, q, more)
+        ghost let b = a
+        a[i] = q
+        assert a[i + 1..] == b[i + 1..] && a[..i] == b[..i] && a[i] == q
+        assert old(a)[i] == x
+        assert value(old(a)[i..]) == (value(a[i..]) * d + over) * d + left by two_digits_down(
+            old(a)[i..],
+            a[i..],
+            b[i + 1..],
+            x,
+            y,
+            q,
+            d,
+            r,
+            left,
+            z,
+            over
+        )
+        ghost r = left
+        ghost z = over
+        near = rest
+        close = more
+    }
+    assert a[0..] == a && old(a)[0..] == old(a)
+    assert close / f == z && (f == 1 implies close == z) by scale_undone(close, z, f)
+    assert near / f == r && (f == 1 implies near == r) by scale_undone(near, r, f)
+    if f == 1 { (close, near) } else { (close / f, near / f) }
 }
 
 pub fn divide_one(mut a: [u64], d: u64) -> u64
     requires d > 0
     ensures value(old(a)) == value(a) * d + result && result < d
 {
-    let s = d.leading_zeros()
-    divide_one_by(mut a, d, s, reciprocal(d <<% s | 1 << 63))
+    divide_one_by(mut a, divisor(d))
 }
 
 fn reciprocal_of_two(d1: u64, d0: u64) -> u64
@@ -2647,10 +2860,15 @@ struct Radix {
     radix: u64
     digits: usize
     chunk: u64
-    shift: u32
-    near: u64
-    invariant radix >= 2 && radix <= 36 && digits > 0 && digits <= 64 && shift < 64
-    invariant chunk > 0 && chunk == places(radix, digits)
+    by: Divisor
+    invariant radix >= 2 && radix <= 36 && digits > 0 && digits <= 64
+    invariant chunk > 0 && chunk == places(radix, digits) && by.d == chunk
+}
+
+fn ten_divisor() -> Divisor
+    ensures result.d == TEN_19
+{
+    Divisor { d: TEN_19, f: 1, w: TEN_19, v: 0xd83c_94fb_6d2a_c34a }
 }
 
 fn radix_of(radix: u64) -> Radix
@@ -2659,7 +2877,7 @@ fn radix_of(radix: u64) -> Radix
 {
     if radix == 10 {
         assert places(10, 19) == TEN_19 by nineteen_places(10)
-        return Radix { radix, digits: 19, chunk: TEN_19, shift: 0, near: 0xd83c_94fb_6d2a_c34a }
+        return Radix { radix, digits: 19, chunk: TEN_19, by: ten_divisor() }
     }
     let most = u64.MAX / radix
     var (chunk, digits) = (radix, 1usize)
@@ -2676,8 +2894,7 @@ fn radix_of(radix: u64) -> Radix
         chunk *= radix
         digits += 1
     }
-    let shift = chunk.leading_zeros() & 63
-    Radix { radix, digits, chunk, shift, near: reciprocal(chunk <<% shift | 1 << 63) }
+    Radix { radix, digits, chunk, by: divisor(chunk) }
 }
 
 @inline
@@ -3086,73 +3303,55 @@ fn digit_char(d: u64) -> u8
 }
 
 @inline
-fn write_ten(mut out: [u8], x: u64)
-    fails Stopped
-    ensures reading(out, 10) == x
+fn tens(d: u64) -> u8
+    requires d < 100
+    ensures digit_value(result) == d / 10
 {
-    var rest = x
-    var i = out.len
-    assert places(10, 0) == 1 && reading(out[i..], 10) == 0
-    assert rest * places(10, out.len - i) == rest by at_no_place(rest, 10, out.len - i)
-    while i > 1
-        invariant i <= out.len
-        invariant reading(out[i..], 10) + rest * places(10, out.len - i) == x
-        decreases i
-    {
-        let k = i
-        i -= 2
-        let q = rest / 100
-        let d = rest - q * 100
-        ghost let b = out
-        out[i] = 48 + (d / 10) as u8
-        out[i + 1] = 48 + (d % 10) as u8
-        assert out[k..] == b[k..]
-        assert reading(out[i..], 10) + q * places(10, out.len - i) ==
-            reading(b[k..], 10) + rest * places(10, out.len - k) by pair_ahead(
-                out[i..],
-                b[k..],
-                rest,
-                q,
-                d
-            )
-        rest = q
-    }
-    if i == 1 {
-        let q = rest / 10
-        let d = rest - q * 10
-        ghost let b = out
-        out[0] = 48 + d as u8
-        assert out[1..] == b[1..]
-        assert reading(out[0..], 10) + q * places(10, out.len - 0) ==
-            reading(b[1..], 10) + rest * places(10, out.len - 1) by digit_ahead(
-                out[0..],
-                b[1..],
-                rest,
-                q,
-                d,
-                10
-            )
-        rest = q
-        i = 0
-    }
-    assert out[0..] == out
-    if rest != 0 { fail Stopped {} }
-    assert rest * places(10, out.len - i) == 0 by none_left(rest, 10, out.len - i)
+    48 + (d / 10) as u8
 }
 
-fn write_decimal(mut out: [u8], x: u64)
-    fails Stopped
+@inline
+fn ones(d: u64) -> u8
+    requires d < 100
+    ensures digit_value(result) == d % 10
+{
+    48 + (d % 10) as u8
+}
+
+@noinline
+fn write_nine(mut out: [u8], x: u64)
+    requires out.len == 9 && x < TEN_9
     ensures reading(out, 10) == x
 {
-    if out.len < 12 { return write_ten(mut out, x)? }
-    let at = out.len - 9
+    let a = x / 100
+    let b = a / 100
+    let c = b / 100
+    let d = c / 100
+    let (k, l, m, n) = (x - a * 100, a - b * 100, b - c * 100, c - d * 100)
+    out[0] = digit_char(d)
+    out[1] = tens(n)
+    out[2] = ones(n)
+    out[3] = tens(m)
+    out[4] = ones(m)
+    out[5] = tens(l)
+    out[6] = ones(l)
+    out[7] = tens(k)
+    out[8] = ones(k)
+    assert reading(out, 10) == x by nine_read(out, x, a, b, c, d)
+}
+
+fn write_nineteen(mut out: [u8], x: u64)
+    requires out.len == 19 && x < TEN_19
+    ensures reading(out, 10) == x
+{
     let q = x / TEN_9
-    let r = x - q * TEN_9
-    write_ten(mut out[..at], q)?
-    ghost let o = out[..at]
-    write_ten(mut out[at..], r)?
-    assert out[..at] == o
-    assert reading(out, 10) == x by nine_ahead(out, at, q, r)
+    let d = q / TEN_9
+    out[0] = digit_char(d)
+    write_nine(mut out[1..10], q - d * TEN_9)
+    ghost let o = out[..10]
+    write_nine(mut out[10..], x - q * TEN_9)
+    assert out[..10] == o
+    assert reading(out, 10) == x by nineteen_split(out, x, q, d)
 }
 
 fn write_chunk(mut out: [u8], x: u64, radix: u64)
@@ -3160,7 +3359,7 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
     requires radix >= 2 && radix <= 36
     ensures reading(out, radix) == x
 {
-    if radix == 10 { return write_decimal(mut out, x)? }
+    if radix == 10 && out.len == 19 && x < TEN_19 { return write_nineteen(mut out, x) }
     var rest = x
     var i = out.len
     assert places(radix, 0) == 1 && reading(out[i..], radix) == 0
@@ -3171,7 +3370,7 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
         decreases i
     {
         i -= 1
-        let q = rest / radix
+        let q = if radix == 10 { rest / 10 } else { rest / radix }
         let d = rest - q * radix
         ghost let b = out
         out[i] = digit_char(d)
@@ -3203,6 +3402,45 @@ fn write_zeros(mut out: [u8], radix: u64)
     assert reading(out, radix) == 0 by zeros_read(out, radix)
 }
 
+@inline
+fn write_pair(mut out: [u8], w: usize, y: u64, x: u64, radix: u64)
+    fails Stopped
+    requires w <= out.len && radix >= 2 && radix <= 36
+    ensures reading(out[..w], radix) == y && reading(out[w..], radix) == x
+{
+    write_chunk(mut out[w..], x, radix)?
+    ghost let o = out[w..]
+    write_chunk(mut out[..w], y, radix)?
+    assert out[w..] == o
+}
+
+fn print_two(mut out: [u8], mut a: [u64], by: Radix)
+    fails Stopped
+    requires out.len < isize.MAX as usize && out.len >= 2 * by.digits
+    ensures reading(out, by.radix) == value(old(a))
+{
+    ghost let b = a
+    let (y, x) = divide_twice_by(mut a, by.by)
+    ghost let c = a
+    let at = out.len - 2 * by.digits
+    write_pair(mut out[at..], by.digits, y, x, by.radix)?
+    ghost let e = out[at..]
+    print_school(mut out[..at], mut a, by)?
+    assert out[at..] == e
+    assert reading(out, by.radix) == value(b) by two_chunks_ahead(
+        out,
+        at,
+        by.digits,
+        b,
+        c,
+        y,
+        x,
+        by.chunk,
+        by.radix,
+        by.digits
+    )
+}
+
 fn print_school(mut out: [u8], mut a: [u64], by: Radix)
     fails Stopped
     requires out.len < isize.MAX as usize
@@ -3211,8 +3449,9 @@ fn print_school(mut out: [u8], mut a: [u64], by: Radix)
     let n = limbs_trim(a)
     ghost let b = a[..n]
     if n == 0 { return write_zeros(mut out, by.radix) }
+    if n > 1 && out.len >= 2 * by.digits { return print_two(mut out, mut a[..n], by)? }
     if out.len == 0 { fail Stopped {} }
-    let x = divide_one_by(mut a[..n], by.chunk, by.shift, by.near)
+    let x = divide_one_by(mut a[..n], by.by)
     ghost let c = a[..n]
     assert value(b) == value(c) * by.chunk + x
     if out.len < by.digits {
