@@ -1997,3 +1997,450 @@ ghost fn next_power(a: [u64], k: u64, x: [u64], r: [u64])
 {
     assert to_the(a, k + 1) == value(a) * to_the(a, k)
 }
+
+pub ghost fn places(radix: u64, n: usize) -> u64 {
+    if n == 0 { 1 } else { places(radix, n - 1) * radix }
+}
+
+pub ghost fn reading(s: [u8], radix: u64) -> u64 {
+    if s.len == 0 { 0 } else { reading(s[..s.len - 1], radix) * radix + digit_value(s[s.len - 1]) }
+}
+
+ghost fn one_place(radix: u64)
+    ensures places(radix, 1) == radix
+{
+    assert places(radix, 0) == 1
+}
+
+ghost fn next_place(radix: u64, n: usize)
+    requires n < isize.MAX as usize
+    ensures places(radix, n + 1) == places(radix, n) * radix
+{}
+
+ghost fn still_fits(chunk: u64, most: u64, radix: u64)
+    requires radix >= 2 && most == u64.MAX / radix && chunk <= most
+    ensures chunk * radix <= u64.MAX
+{
+    assert chunk * radix <= most * radix
+}
+
+ghost fn read_on(s: [u8], i: usize, radix: u64)
+    requires i < s.len
+    ensures reading(s[..i + 1], radix) == reading(s[..i], radix) * radix + digit_value(s[i])
+{
+    assert s[..i + 1][..i] == s[..i]
+    assert s[..i + 1][i] == s[i]
+}
+
+ghost fn place_grows(x: u64, d: u64, radix: u64, i: usize)
+    requires x < places(radix, i) && d < radix && i < 64
+    ensures x * radix + d < places(radix, i + 1)
+{
+    assert (x + 1) * radix <= places(radix, i) * radix
+    assert places(radix, i + 1) == places(radix, i) * radix by next_place(radix, i)
+}
+
+ghost fn places_grow(radix: u64, i: usize, k: usize)
+    requires radix >= 1 && i <= k && k < isize.MAX as usize
+    ensures places(radix, i) <= places(radix, k) && places(radix, i) >= 1
+{
+    if i < k {
+        assert places(radix, i) <= places(radix, k - 1) && places(radix, i) >= 1 by places_grow(
+            radix,
+            i,
+            k - 1
+        )
+        assert places(radix, k - 1 + 1) == places(radix, k - 1) * radix by next_place(radix, k - 1)
+        assert places(radix, k - 1) * radix >= places(radix, k - 1)
+    } else {
+        if i > 0 {
+            assert places(radix, i - 1) >= 1 by places_grow(radix, i - 1, i - 1)
+            assert places(radix, i - 1 + 1) == places(radix, i - 1) * radix by next_place(
+                radix,
+                i - 1
+            )
+        }
+    }
+}
+
+ghost fn padded_one(r: [u64], n: usize)
+    requires n < r.len && r[n] == 0
+    ensures value(r[..n + 1]) == value(r[..n])
+{
+    assert value(r[..n + 1]) == value(r[..n]) + r[n] * power(n) by longer(r, n)
+}
+
+ghost fn places_join(radix: u64, i: usize, k: usize)
+    requires i + k < isize.MAX as usize
+    ensures places(radix, i + k) == places(radix, i) * places(radix, k)
+{
+    if k > 0 {
+        assert places(radix, i + (k - 1)) == places(radix, i) * places(radix, k - 1) by places_join(
+            radix,
+            i,
+            k - 1
+        )
+        assert places(radix, i + (k - 1) + 1) == places(radix, i + (k - 1)) * radix by next_place(
+            radix,
+            i + (k - 1)
+        )
+        assert places(radix, k - 1 + 1) == places(radix, k - 1) * radix by next_place(radix, k - 1)
+    } else {
+        assert places(radix, 0) == 1
+    }
+}
+
+ghost fn read_joined(s: [u8], k: usize, radix: u64)
+    requires k <= s.len
+    ensures reading(s, radix) ==
+        reading(s[..k], radix) * places(radix, s.len - k) + reading(s[k..], radix)
+{
+    if k < s.len {
+        let n = s.len - 1
+        assert reading(s[..n], radix) ==
+            reading(s[..n][..k], radix) * places(radix, n - k) +
+                reading(s[..n][k..], radix) by read_joined(s[..n], k, radix)
+        assert s[..n][..k] == s[..k] && s[..n][k..] == s[k..][..n - k]
+        assert reading(s, radix) == reading(s[..n], radix) * radix + digit_value(s[n])
+        assert s[k..][n - k] == s[n]
+        assert reading(s[k..], radix) == reading(s[k..][..n - k], radix) * radix + digit_value(s[n])
+        assert reading(s[..n][..k], radix) == reading(s[..k], radix)
+        assert reading(s[..n][k..], radix) == reading(s[k..][..n - k], radix)
+        assert reading(s, radix) ==
+            reading(s[..k], radix) * places(radix, s.len - k) +
+                reading(s[k..], radix) by read_extended(
+                    s,
+                    s[..k],
+                    s[k..][..n - k],
+                    s[..n],
+                    s[k..],
+                    n - k,
+                    s.len - k,
+                    radix,
+                    digit_value(s[n])
+                )
+    } else {
+        assert s[..k] == s && s[k..].len == 0
+        assert reading(s[..k], radix) * places(radix, s.len - k) ==
+            reading(s[..k], radix) by no_places(s[..k], radix, s.len - k)
+    }
+}
+
+ghost fn read_extended(
+    s: [u8],
+    x: [u8],
+    y: [u8],
+    z: [u8],
+    w: [u8],
+    n: usize,
+    m: usize,
+    radix: u64,
+    d: u64
+)
+    requires n < isize.MAX as usize && m == n + 1
+    requires reading(z, radix) == reading(x, radix) * places(radix, n) + reading(y, radix)
+    requires reading(s, radix) == reading(z, radix) * radix + d
+    requires reading(w, radix) == reading(y, radix) * radix + d
+    ensures reading(s, radix) == reading(x, radix) * places(radix, m) + reading(w, radix)
+{
+    assert places(radix, n + 1) == places(radix, n) * radix by next_place(radix, n)
+    assert reading(z, radix) * radix ==
+        reading(x, radix) * places(radix, n) * radix + reading(y, radix) * radix
+}
+
+ghost fn chunk_read(
+    r: [u64],
+    low: [u64],
+    b: [u64],
+    s: [u8],
+    at: usize,
+    x: u64,
+    high: u64,
+    chunk: u64,
+    radix: u64,
+    digits: usize,
+    n: usize
+)
+    requires at + digits <= s.len && r.len == n + 1 && r[..n] == low && r[n] == high && low.len == n
+    requires value(b) == reading(s[..at], radix) && x == reading(s[at..at + digits], radix)
+    requires chunk == places(radix, digits)
+    requires value(low) + high * power(low.len) == value(b) * chunk + x
+    ensures value(r) == reading(s[..at + digits], radix)
+{
+    let w = s[..at + digits]
+    assert value(r) == value(low) + high * power(n) by topped_limb(r, low, high, n)
+    assert reading(w, radix) ==
+        reading(w[..at], radix) * places(radix, w.len - at) +
+            reading(w[at..], radix) by read_joined(w, at, radix)
+    assert w[..at] == s[..at] && w[at..] == s[at..at + digits]
+    assert value(b) * chunk == reading(s[..at], radix) * places(radix, digits)
+}
+
+ghost fn no_places(s: [u8], radix: u64, n: usize)
+    requires n == 0
+    ensures reading(s, radix) * places(radix, n) == reading(s, radix)
+{
+    assert places(radix, n) == 1
+}
+
+ghost fn standing(p: [u64], at: [usize], wide: [usize], radix: u64, count: usize) -> bool {
+    if count == 0 {
+        true
+    } else if count >= at.len || count > wide.len {
+        false
+    } else {
+        standing(p, at, wide, radix, count - 1) &&
+            at[count - 1] <= at[count] &&
+            at[count] <= p.len &&
+            wide[count - 1] > 0 &&
+            value(p[at[count - 1]..at[count]]) == places(radix, wide[count - 1])
+    }
+}
+
+ghost fn still_standing(
+    p: [u64],
+    b: [u64],
+    at: [usize],
+    h: [usize],
+    wide: [usize],
+    g: [usize],
+    radix: u64,
+    count: usize,
+    end: usize
+)
+    requires p.len == b.len && at.len == h.len && wide.len == g.len && end <= p.len
+    requires count < at.len && count <= wide.len && p[..end] == b[..end] && h[count] <= end
+    requires forall k in 0..count + 1: at[k] == h[k]
+    requires forall k in 0..count: wide[k] == g[k]
+    requires standing(b, h, g, radix, count)
+    ensures standing(p, at, wide, radix, count)
+{
+    if count > 0 {
+        let (i, j) = (h[count - 1], h[count])
+        assert i <= j && j <= end
+        assert standing(p, at, wide, radix, count - 1) by still_standing(
+            p,
+            b,
+            at,
+            h,
+            wide,
+            g,
+            radix,
+            count - 1,
+            end
+        )
+        assert p[..end][i..j] == p[i..j] && b[..end][i..j] == b[i..j]
+        assert value(p[i..j]) == value(b[i..j]) by same_value(p[i..j], b[i..j])
+    }
+}
+
+ghost fn taller(
+    p: [u64],
+    b: [u64],
+    at: [usize],
+    h: [usize],
+    wide: [usize],
+    g: [usize],
+    radix: u64,
+    count: usize
+)
+    requires p.len == b.len && at.len == h.len && wide.len == g.len
+    requires count > 0 && count + 1 < at.len && count < wide.len
+    requires forall k in 0..count + 1: at[k] == h[k]
+    requires forall k in 0..count: wide[k] == g[k]
+    requires standing(b, h, g, radix, count) && p[..h[count]] == b[..h[count]]
+    requires h[count] <= at[count + 1] && at[count + 1] <= p.len
+    requires wide[count] == 2 * g[count - 1] && g[count - 1] < 1 << 60
+    requires value(p[h[count]..at[count + 1]]) ==
+        value(b[h[count - 1]..h[count]]) * value(b[h[count - 1]..h[count]])
+    ensures standing(p, at, wide, radix, count + 1)
+{
+    assert standing(p, at, wide, radix, count) by still_standing(
+        p,
+        b,
+        at,
+        h,
+        wide,
+        g,
+        radix,
+        count,
+        h[count]
+    )
+    let w = g[count - 1]
+    assert places(radix, w + w) == places(radix, w) * places(radix, w) by places_join(radix, w, w)
+}
+
+ghost fn read_empty(s: [u8], cut: usize, radix: u64)
+    requires cut <= s.len && reading(s[..cut], radix) == 0
+    ensures reading(s, radix) == reading(s[cut..], radix)
+{
+    assert reading(s, radix) ==
+        reading(s[..cut], radix) * places(radix, s.len - cut) +
+            reading(s[cut..], radix) by read_joined(s, cut, radix)
+    assert reading(s[..cut], radix) * places(radix, s.len - cut) == 0
+}
+
+ghost fn raised_part(t: [u64], g: [u64], d: [u64], s: [u8], cut: usize, radix: u64, wide: usize)
+    requires cut <= s.len && wide == s.len - cut && value(t) == value(g) * value(d)
+    requires value(g) == reading(s[..cut], radix) && value(d) == places(radix, wide)
+    ensures value(t) == reading(s[..cut], radix) * places(radix, s.len - cut)
+{}
+
+ghost fn rest_digits(s: [u8], cut: usize, i: usize, radix: u64)
+    requires cut <= s.len && i < s.len - cut && (forall c in s: digit_value(c) < radix)
+    ensures digit_value(s[cut..][i]) < radix
+{
+    assert s[cut..][i] == s[cut + i]
+}
+
+ghost fn parts_read(z: [u64], x: [u64], s: [u8], cut: usize, radix: u64)
+    requires cut <= s.len
+    requires value(x) == reading(s[..cut], radix) * places(radix, s.len - cut)
+    requires value(z) == value(x) + reading(s[cut..], radix)
+    ensures value(z) == reading(s, radix)
+{
+    assert reading(s, radix) ==
+        reading(s[..cut], radix) * places(radix, s.len - cut) +
+            reading(s[cut..], radix) by read_joined(s, cut, radix)
+}
+
+ghost fn at_no_place(x: u64, radix: u64, n: usize)
+    requires n == 0
+    ensures x * places(radix, n) == x
+{
+    assert places(radix, n) == 1
+}
+
+ghost fn whole_places(a: [u64], radix: u64, n: usize)
+    requires n == 0
+    ensures value(a) * places(radix, n) == value(a)
+{
+    assert places(radix, n) == 1
+}
+
+ghost fn read_one(s: [u8], radix: u64)
+    requires s.len == 1
+    ensures reading(s, radix) == digit_value(s[0])
+{
+    assert reading(s[..0], radix) == 0
+}
+
+ghost fn digit_ahead(s: [u8], b: [u8], rest: u64, q: u64, d: u64, radix: u64)
+    requires s.len > 0 && s[1..] == b && digit_value(s[0]) == d && rest == q * radix + d
+    ensures reading(s, radix) + q * places(radix, s.len) ==
+        reading(b, radix) + rest * places(radix, s.len - 1)
+{
+    let n = s.len - 1
+    assert reading(s, radix) ==
+        reading(s[..1], radix) * places(radix, s.len - 1) + reading(s[1..], radix) by read_joined(
+            s,
+            1,
+            radix
+        )
+    assert reading(s[..1], radix) == digit_value(s[..1][0]) by read_one(s[..1], radix)
+    assert places(radix, n + 1) == places(radix, n) * radix by next_place(radix, n)
+    assert d * places(radix, n) + q * (places(radix, n) * radix) ==
+        rest * places(radix, n) by digit_out(rest, q, d, radix, n)
+}
+
+ghost fn digit_out(rest: u64, q: u64, d: u64, radix: u64, n: usize)
+    requires rest == q * radix + d
+    ensures d * places(radix, n) + q * (places(radix, n) * radix) == rest * places(radix, n)
+{}
+
+ghost fn zeros_read(s: [u8], radix: u64)
+    requires forall c in s: c == 48
+    ensures reading(s, radix) == 0
+{
+    if s.len > 0 {
+        let n = s.len - 1
+        assert reading(s, radix) == reading(s[..n], radix) * radix + digit_value(s[n])
+        assert reading(s[..n], radix) == 0 by zeros_read(s[..n], radix)
+    }
+}
+
+ghost fn none_left(x: u64, radix: u64, n: usize)
+    requires x == 0
+    ensures x * places(radix, n) == 0
+{}
+
+ghost fn no_value(a: [u64], f: u64)
+    requires value(a) == 0
+    ensures value(a) * f == 0
+{}
+
+ghost fn chunk_ahead(
+    s: [u8],
+    at: usize,
+    b: [u64],
+    c: [u64],
+    x: u64,
+    chunk: u64,
+    radix: u64,
+    digits: usize
+)
+    requires at <= s.len && s.len - at == digits && chunk == places(radix, digits)
+    requires value(b) == value(c) * chunk + x && reading(s[at..], radix) == x
+    requires reading(s[..at], radix) == value(c)
+    ensures reading(s, radix) == value(b)
+{
+    assert reading(s, radix) ==
+        reading(s[..at], radix) * places(radix, s.len - at) +
+            reading(s[at..], radix) by read_joined(s, at, radix)
+    assert reading(s[..at], radix) * places(radix, s.len - at) == value(c) * chunk by read_places(
+        s[..at],
+        c,
+        chunk,
+        radix,
+        s.len - at,
+        digits
+    )
+}
+
+ghost fn read_places(s: [u8], c: [u64], chunk: u64, radix: u64, n: usize, digits: usize)
+    requires n == digits && chunk == places(radix, digits) && reading(s, radix) == value(c)
+    ensures reading(s, radix) * places(radix, n) == value(c) * chunk
+{}
+
+ghost fn halves_read(s: [u8], at: usize, a: [u64], q: [u64], r: [u64], d: [u64], radix: u64)
+    requires at <= s.len && value(d) == places(radix, s.len - at)
+    requires reading(s[..at], radix) == value(q) && reading(s[at..], radix) == value(r)
+    requires value(a) == value(q) * value(d) + value(r)
+    ensures reading(s, radix) == value(a)
+{
+    assert reading(s, radix) ==
+        reading(s[..at], radix) * places(radix, s.len - at) +
+            reading(s[at..], radix) by read_joined(s, at, radix)
+    assert reading(s[..at], radix) * places(radix, s.len - at) ==
+        value(q) * value(d) by read_places(s[..at], q, value(d), radix, s.len - at, s.len - at)
+}
+
+ghost fn chunk_more(
+    r: [u64],
+    low: [u64],
+    b: [u64],
+    high: u64,
+    chunk: u64,
+    radix: u64,
+    wide: usize,
+    digits: usize,
+    n: usize
+)
+    requires r.len == n + 1 && r[..n] == low && r[n] == high && low.len == n
+    requires wide + digits < isize.MAX as usize
+    requires value(b) == places(radix, wide) && chunk == places(radix, digits)
+    requires value(low) + high * power(low.len) == value(b) * chunk
+    ensures value(r) == places(radix, wide + digits)
+{
+    assert value(r) == value(low) + high * power(n) by topped_limb(r, low, high, n)
+    assert places(radix, wide + digits) ==
+        places(radix, wide) * places(radix, digits) by places_join(radix, wide, digits)
+}
+
+ghost fn zero_ahead(s: [u8], radix: u64)
+    requires s.len > 0 && s[0] == 48
+    ensures reading(s, radix) == reading(s[1..], radix)
+{
+    assert reading(s[..1], radix) == digit_value(s[..1][0]) by read_one(s[..1], radix)
+    assert reading(s, radix) == reading(s[1..], radix) by read_empty(s, 1, radix)
+}

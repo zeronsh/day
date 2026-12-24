@@ -2064,7 +2064,6 @@ pub fn divide_scratch(n: usize, m: usize) -> usize
     n + 1 + divide_part_scratch(n + 1 - m, m)
 }
 
-@inline
 fn divide_scaled(mut q: [u64], mut t: [u64], d: [u64], stop: Atomic<u32>)
     fails Stopped
     requires d.len >= 2 && q.len + d.len < isize.MAX as usize / 16
@@ -2420,4 +2419,963 @@ pub fn limbs_bit_length(a: [u64]) -> usize
     ensures result < 1 << 56
 {
     if a.len == 0 { 0 } else { a.len * 64 - min(a[a.len - 1].leading_zeros() as usize, 64) }
+}
+
+pub fn limbs_shl_size(n: usize, count: usize) -> usize
+    requires n < 1 << 50
+    ensures result == n + count / 64 + 1
+{
+    n + count / 64 + 1
+}
+
+pub fn limbs_shl(mut r: [u64], a: [u64], count: usize)
+    requires a.len < 1 << 50 && r.len == limbs_shl_size(a.len, count)
+{
+    let (low, off) = (count / 64, count as u32 & 63)
+    r[..low].fill(0)
+    var out = 0u64
+    for i in 0..a.len {
+        let x = a[i]
+        r[low + i] = x << off | out
+        out = x >> 1 >> (63 - off)
+    }
+    r[low + a.len] = out
+}
+
+pub fn limbs_shr(mut r: [u64], a: [u64], count: usize)
+    requires count / 64 < a.len && r.len == a.len - count / 64
+{
+    let (low, off) = (count / 64, count as u32 & 63)
+    let last = r.len - 1
+    for i in 0..last { r[i] = a[low + i] >> off | a[low + i + 1] << 1 << (63 - off) }
+    r[last] = a[low + last] >> off
+}
+
+pub fn big_shift_right(mut r: [u64], a: [u64], minus: bool, count: usize) -> Signed
+    requires r.len > a.len
+    ensures result.len <= r.len
+{
+    let low = count / 64
+    if low >= a.len {
+        r[0] = minus as u64
+        return signed(r[..1], minus)
+    }
+    let n = a.len - low
+    limbs_shr(mut r[..n], a, count)
+    let lost = a[low] & ((1u64 << (count as u32 & 63)) - 1)
+    r[n] = 0
+    if minus && (lost != 0 || limbs_trim(a[..low]) != 0) { _ = carry_on(mut r[..n + 1], 0, true) }
+    signed(r[..n + 1], minus)
+}
+
+@derive(Eq)
+pub enum BitOp { And, Or, Xor }
+
+fn bitwise_positive(mut r: [u64], a: [u64], b: [u64], both: u64, one: u64)
+    requires b.len <= a.len && b.len <= r.len && r.len <= a.len
+{
+    let m = b.len
+    for i in 0..m { r[i] = a[i] & b[i] & both ^ (a[i] ^ b[i]) & one }
+    for i in m..r.len { r[i] = a[i] }
+}
+
+@inline
+fn complement(x: u64, minus: bool, c: bool) -> (u64, bool) {
+    (x ^ 0u64 -% minus as u64).carrying_add(0, c)
+}
+
+pub fn big_bitwise(mut r: [u64], op: BitOp, a: [u64], minus: bool, b: [u64], other: bool) -> Signed
+    requires r.len > a.len && r.len > b.len
+    ensures result.len <= r.len
+{
+    let both = if op == Xor { 0u64 } else { u64.MAX }
+    let one = if op == And { 0u64 } else { u64.MAX }
+    if !minus && !other {
+        let (x, y) = if a.len < b.len { (b, a) } else { (a, b) }
+        let n = if op == And { y.len } else { x.len }
+        bitwise_positive(mut r[..n], x, y, both, one)
+        return signed(r[..n], false)
+    }
+    let below = match op {
+        And => minus && other
+        Or => minus || other
+        Xor => minus != other
+    }
+    let n = max(a.len, b.len)
+    var (c, d, e) = (minus, other, below)
+    for i in 0..n {
+        let (x, up) = complement(if i < a.len { a[i] } else { 0 }, minus, c)
+        let (y, more) = complement(if i < b.len { b[i] } else { 0 }, other, d)
+        let (z, over) = complement(x & y & both ^ (x ^ y) & one, below, e)
+        r[i] = z
+        c = up
+        d = more
+        e = over
+    }
+    r[n] = e as u64
+    signed(r[..n + 1], below)
+}
+
+pub fn big_wrap_size(n: usize, bits: usize) -> usize
+    requires bits < 1 << 50
+{
+    (bits + 63) / 64
+}
+
+fn negate(mut r: [u64], a: [u64], minus: bool) {
+    var c = minus
+    for i in 0..r.len {
+        let (x, up) = complement(if i < a.len { a[i] } else { 0 }, minus, c)
+        r[i] = x
+        c = up
+    }
+}
+
+pub fn big_wrap(mut r: [u64], a: [u64], minus: bool, bits: usize, narrow: bool) -> Signed
+    requires bits > 0 && bits < 1 << 50 && r.len == (bits + 63) / 64
+    ensures result.len <= r.len
+{
+    let n = r.len
+    negate(mut r, a, minus)
+    let spare = (n * 64 - bits) as u32 & 63
+    let mask = u64.MAX >> spare
+    r[n - 1] &= mask
+    if !narrow || r[n - 1] >> (63 - spare) & 1 == 0 { return signed(r, false) }
+    var c = true
+    for i in 0..n {
+        let (x, up) = complement(r[i], true, c)
+        r[i] = x
+        c = up
+    }
+    r[n - 1] &= mask
+    signed(r, true)
+}
+
+pub fn big_to_u64(a: [u64], minus: bool) -> u64 {
+    if a.len == 0 { return 0 }
+    if minus { 0 -% a[0] } else { a[0] }
+}
+
+pub fn big_from_f64_size(f: f64) -> usize
+    ensures 0 < result && result < 40
+{
+    let e = f.to_bits() >> 52 & 0x7ff
+    if e < 1075 { 1 } else { (e as usize - 1075) / 64 + 2 }
+}
+
+pub fn big_from_f64(mut r: [u64], f: f64) -> Signed
+    requires r.len == big_from_f64_size(f)
+    ensures result.len <= r.len
+{
+    let bits = f.to_bits()
+    let e = bits >> 52 & 0x7ff
+    let m = bits & (1 << 52) - 1 | 1 << 52
+    if e < 1075 {
+        r[0] = if e < 1023 { 0 } else { m >> (1075 - e) as u32 }
+        return signed(r, f < 0.0)
+    }
+    let shift = e as usize - 1075
+    limbs_shl(mut r, [m], shift)
+    signed(r, f < 0.0)
+}
+
+struct Top {
+    bits: usize
+    high: u64
+    sticky: bool
+}
+
+fn big_top(a: [u64]) -> Top
+    requires a.len > 0 && a.len < 1 << 50
+{
+    let n = a.len
+    let s = a[n - 1].leading_zeros() & 63
+    let below = if n > 1 { a[n - 2] } else { 0 }
+    Top {
+        bits: n * 64 - s as usize
+        high: a[n - 1] << s | below >> 1 >> (63 - s)
+        sticky: below << s != 0 || n > 2 && limbs_trim(a[..n - 2]) != 0
+    }
+}
+
+pub fn big_to_f64(a: [u64], minus: bool) -> f64
+    requires a.len < 1 << 50
+{
+    if a.len == 0 { return 0.0 }
+    let sign = (minus as u64) << 63
+    let t = big_top(a)
+    if t.bits > 1024 { return f64.from_bits(sign | 0x7ff << 52) }
+    let (m, rest) = (t.high >> 11, t.high & 0x7ff)
+    let up = rest > 0x400 || rest == 0x400 && (t.sticky || m & 1 == 1)
+    f64.from_bits(sign | ((t.bits as u64 + 1021) <<% 52) +% m +% up as u64)
+}
+
+pub fn big_cmp_f64(a: [u64], minus: bool, f: f64) -> Ordering?
+    requires a.len < 1 << 50
+{
+    if f != f { return None }
+    if a.len == 0 { return Some(if f > 0.0 { Less } else if f < 0.0 { Greater } else { Equal }) }
+    let (more, less) = if minus { (Less, Greater) } else { (Greater, Less) }
+    if f == 0.0 || (f < 0.0) != minus { return Some(more) }
+    let bits = f.to_bits() & u64.MAX >> 1
+    let e = (bits >> 52) as usize
+    if e < 1023 { return Some(more) }
+    if e == 2047 { return Some(less) }
+    let t = big_top(a)
+    if t.bits != e - 1022 { return Some(if t.bits < e - 1022 { less } else { more }) }
+    let high = bits << 11 | 1 << 63
+    if t.high != high { return Some(if t.high < high { less } else { more }) }
+    Some(if t.sticky { more } else { Equal })
+}
+
+fn digit_value(c: u8) -> u64 {
+    if c >= 48 && c <= 57 {
+        c as u64 - 48
+    } else if c >= 97 && c <= 122 {
+        c as u64 - 87
+    } else if c >= 65 && c <= 90 {
+        c as u64 - 55
+    } else {
+        99
+    }
+}
+
+struct Radix {
+    radix: u64
+    digits: usize
+    chunk: u64
+    invariant radix >= 2 && radix <= 36 && digits > 0 && digits <= 64
+    invariant chunk > 0 && chunk == places(radix, digits)
+}
+
+fn radix_of(radix: u64) -> Radix
+    requires radix >= 2 && radix <= 36
+    ensures result.radix == radix
+{
+    let most = u64.MAX / radix
+    var (chunk, digits) = (radix, 1usize)
+    assert places(radix, 1) == radix by one_place(radix)
+    while chunk <= most && digits < 64
+        invariant digits > 0 && digits <= 64 && chunk > 0 && chunk == places(radix, digits)
+        decreases 64 - digits
+    {
+        assert chunk * radix <= u64.MAX by still_fits(chunk, most, radix)
+        assert places(radix, digits + 1) == places(radix, digits) * radix by next_place(
+            radix,
+            digits
+        )
+        chunk *= radix
+        digits += 1
+    }
+    Radix { radix, digits, chunk }
+}
+
+fn chunk_value(s: [u8], by: Radix) -> u64
+    requires s.len <= by.digits && (forall c in s: digit_value(c) < by.radix)
+    ensures result == reading(s, by.radix) && result < places(by.radix, s.len)
+{
+    var x = 0u64
+    for i in 0..s.len
+        invariant x == reading(s[..i], by.radix) && x < places(by.radix, i)
+    {
+        let d = digit_value(s[i])
+        assert d < by.radix
+        assert reading(s[..i + 1], by.radix) == reading(s[..i], by.radix) * by.radix + d by read_on(
+            s,
+            i,
+            by.radix
+        )
+        assert x * by.radix + d < places(by.radix, i + 1) by place_grows(x, d, by.radix, i)
+        assert places(by.radix, i + 1) <= places(by.radix, by.digits) by places_grow(
+            by.radix,
+            i + 1,
+            by.digits
+        )
+        x = x * by.radix + d
+    }
+    assert s[..s.len] == s
+    x
+}
+
+@noinline
+fn scale(mut r: [u64], f: u64, start: u64) -> u64
+    ensures value(r) + result * power(r.len) == value(old(r)) * f + start
+{
+    var high = start
+    for i in 0..r.len
+        invariant r[i..] == old(r)[i..]
+        invariant value(r[..i]) + high * power(i) == value(old(r)[..i]) * f + start
+    {
+        ghost let b = r
+        let y = r[i]
+        assert b[i..][0] == y && old(r)[i..][0] == old(r)[i]
+        let (x, up, d) = step(y, f, high, false)
+        assert up + d as u64 <= u64.MAX
+        let out = up + d as u64
+        assert x * power(i) + out * (HALF * HALF * power(i)) ==
+            y * f * power(i) + (high + false as u64) * power(i) by times_step(
+                x,
+                up,
+                d,
+                high,
+                false,
+                y,
+                f,
+                i
+            )
+        r[i] = x
+        assert r[..i] == b[..i] && r[i] == x
+        assert value(r[..i + 1]) + out * power(i + 1) ==
+            value(old(r)[..i + 1]) * f + start by times_sum(r, old(r), i, x, f, out, high, start)
+        assert r[i + 1..] == b[i..][1..] && old(r)[i + 1..] == old(r)[i..][1..]
+        high = out
+    }
+    high
+}
+
+fn parse_school(mut r: [u64], s: [u8], by: Radix) -> usize
+    fails Stopped
+    requires (forall c in s: digit_value(c) < by.radix) && r.len < isize.MAX as usize
+    ensures result <= r.len && value(r[..result]) == reading(s, by.radix)
+{
+    var n = 0usize
+    var at = s.len % by.digits
+    if at > 0 {
+        if r.len == 0 { fail Stopped {} }
+        r[0] = chunk_value(s[..at], by)
+        n = 1
+        assert value(r[..1]) == r[..1][0] by single(r[..1])
+    }
+    while at < s.len
+        invariant at <= s.len && n <= r.len && value(r[..n]) == reading(s[..at], by.radix)
+        decreases s.len - at
+    {
+        if n >= r.len || s.len - at < by.digits { fail Stopped {} }
+        let x = chunk_value(s[at..at + by.digits], by)
+        ghost let b = r[..n]
+        let high = scale(mut r[..n], by.chunk, x)
+        ghost let low = r[..n]
+        r[n] = high
+        assert value(r[..n + 1]) == reading(s[..at + by.digits], by.radix) by chunk_read(
+            r[..n + 1],
+            low,
+            b,
+            s,
+            at,
+            x,
+            high,
+            by.chunk,
+            by.radix,
+            by.digits,
+            n
+        )
+        if high != 0 {
+            n += 1
+        } else {
+            assert value(r[..n + 1]) == value(r[..n]) by padded_one(r, n)
+        }
+        at += by.digits
+    }
+    assert s[..s.len] == s
+    n
+}
+
+const TOWER: usize = 40
+const TEXT_LEAF: usize = 20
+
+struct Tower {
+    by: Radix
+    at: [usize; 41]
+    wide: [usize; 41]
+}
+
+@inline
+fn next_level(mut p: [u64], from: usize, to: usize, mut t: [u64], stop: Atomic<u32>) -> usize
+    fails Stopped
+    requires from < to && to <= p.len && p.len < isize.MAX as usize / 32
+    ensures to <= result && result <= p.len && p[..to] == old(p)[..to]
+    ensures value(p[to..result]) == value(old(p)[from..to]) * value(old(p)[from..to])
+{
+    let w = 2 * (to - from)
+    if t.len < w || t.len - w < 3 * w || p.len - to < w { fail Stopped {} }
+    square(mut t[..w], p[from..to], mut t[w..], stop)?
+    let n = take_back(mut p[to..], t, w)
+    assert p[to..][..n] == p[to..to + n]
+    to + n
+}
+
+fn first_level(mut p: [u64], by: Radix, chunks: usize) -> (usize, usize)
+    fails Stopped
+    ensures result.0 <= p.len && result.1 > 0
+    ensures value(p[..result.0]) == places(by.radix, result.1)
+{
+    if p.len == 0 { fail Stopped {} }
+    p[0] = by.chunk
+    assert p[..1][0] == by.chunk
+    assert value(p[..1]) == p[..1][0] by single(p[..1])
+    var (n, wide) = (1usize, by.digits)
+    for _ in 1..chunks
+        invariant 0 < n && n <= p.len && wide > 0
+        invariant value(p[..n]) == places(by.radix, wide)
+    {
+        if n >= p.len || wide >= 1 << 40 { fail Stopped {} }
+        ghost let b = p[..n]
+        let high = scale(mut p[..n], by.chunk, 0)
+        ghost let low = p[..n]
+        p[n] = high
+        assert p[..n + 1][..n] == low && p[..n + 1][n] == high
+        assert value(p[..n + 1]) == places(by.radix, wide + by.digits) by chunk_more(
+            p[..n + 1],
+            low,
+            b,
+            high,
+            by.chunk,
+            by.radix,
+            wide,
+            by.digits,
+            n
+        )
+        if high != 0 {
+            n += 1
+        } else {
+            assert value(p[..n + 1]) == value(p[..n]) by padded_one(p, n)
+        }
+        wide += by.digits
+    }
+    (n, wide)
+}
+
+fn tower_of(
+    mut p: [u64],
+    by: Radix,
+    width: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+) -> (Tower, usize)
+    fails Stopped
+    requires p.len < isize.MAX as usize / 32
+    ensures result.0.by.radix == by.radix && result.1 <= TOWER
+    ensures standing(p, result.0.at, result.0.wide, by.radix, result.1)
+{
+    var w = Tower { by, at: [0; 41], wide: [0; 41] }
+    var (chunks, levels) = (width / by.digits + 1, 0usize)
+    while chunks > TEXT_LEAF
+        decreases chunks
+    {
+        chunks -= chunks / 2
+        levels += 1
+    }
+    if levels == 0 { return (w, 0) }
+    let (size, wide) = first_level(mut p, by, chunks)?
+    w.at[1] = size
+    w.wide[0] = wide
+    var count = 1usize
+    assert standing(p, w.at, w.wide, by.radix, 0)
+    assert p[0..size] == p[..size]
+    assert value(p[0..size]) == value(p[..size]) by same_value(p[0..size], p[..size])
+    while count < levels && count < TOWER
+        invariant count > 0 && count <= TOWER && w.by.radix == by.radix
+        invariant standing(p, w.at, w.wide, by.radix, count)
+        decreases TOWER - count
+    {
+        let (from, to) = (w.at[count - 1], w.at[count])
+        if from >= to || to > p.len || w.wide[count - 1] >= 1 << 60 { fail Stopped {} }
+        ghost let b = p
+        ghost let h = w.at
+        ghost let g = w.wide
+        let end = next_level(mut p, from, to, mut t, stop)?
+        w.at[count + 1] = end
+        w.wide[count] = 2 * w.wide[count - 1]
+        assert standing(p, w.at, w.wide, by.radix, count + 1) by taller(
+            p,
+            b,
+            w.at,
+            h,
+            w.wide,
+            g,
+            by.radix,
+            count
+        )
+        count += 1
+    }
+    (w, count)
+}
+
+@inline
+fn tower_level(w: Tower, k: usize, size: usize) -> (usize, usize, usize)
+    fails Stopped
+    requires k < TOWER
+    ensures result.0 == w.at[k] && result.1 == w.at[k + 1] && result.2 == w.wide[k]
+    ensures result.0 < result.1 && result.1 <= size && result.2 > 0
+{
+    let (from, to, wide) = (w.at[k], w.at[k + 1], w.wide[k])
+    if from >= to || to > size || wide == 0 { fail Stopped {} }
+    (from, to, wide)
+}
+
+fn parse_split(
+    mut r: [u64],
+    s: [u8],
+    p: [u64],
+    w: Tower,
+    level: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+) -> usize
+    fails Stopped
+    requires level <= TOWER && standing(p, w.at, w.wide, w.by.radix, level)
+    requires forall c in s: digit_value(c) < w.by.radix
+    requires r.len < isize.MAX as usize / 32 && t.len < isize.MAX as usize / 32
+    ensures result <= r.len && value(r[..result]) == reading(s, w.by.radix)
+{
+    if level == 0 || s.len <= w.by.digits * TEXT_LEAF { return parse_school(mut r, s, w.by)? }
+    let k = level - 1
+    let (from, to, wide) = tower_level(w, k, p.len)?
+    assert standing(p, w.at, w.wide, w.by.radix, k)
+    if s.len <= wide { return parse_split(mut r, s, p, w, k, mut t, stop)? }
+    let cut = s.len - wide
+    let high = parse_split(mut r, s[..cut], p, w, k, mut t, stop)?
+    if high == 0 {
+        assert value(r[..high]) == 0
+        let n = parse_split(mut r, s[cut..], p, w, k, mut t, stop)?
+        assert value(r[..n]) == reading(s, w.by.radix) by read_empty(s, cut, w.by.radix)
+        return n
+    }
+    multiply_high(r, high, p[from..to], s, cut, w.by.radix, mut t, stop)?
+    let n = high + (to - from)
+    parse_low(mut r, s, cut, p, w, k, mut t, n, stop)?
+    n
+}
+
+@inline
+fn multiply_high(
+    r: [u64],
+    high: usize,
+    d: [u64],
+    s: [u8],
+    cut: usize,
+    radix: u64,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires cut <= s.len && 0 < high && high <= r.len && d.len > 0
+    requires r.len < isize.MAX as usize / 32 && t.len < isize.MAX as usize / 32
+    requires value(r[..high]) == reading(s[..cut], radix) && value(d) == places(radix, s.len - cut)
+    ensures high + d.len <= r.len && 5 * (high + d.len) <= t.len
+    ensures value(t[..high + d.len]) == reading(s[..cut], radix) * places(radix, s.len - cut)
+{
+    let n = high + d.len
+    if n > r.len || t.len < 5 * n { fail Stopped {} }
+    ghost let g = r[..high]
+    multiply_any(mut t[..n], r[..high], d, mut t[n..], stop)?
+    assert value(t[..n]) == reading(s[..cut], radix) * places(radix, s.len - cut) by raised_part(
+        t[..n],
+        g,
+        d,
+        s,
+        cut,
+        radix,
+        s.len - cut
+    )
+}
+
+@inline
+fn parse_low(
+    mut r: [u64],
+    s: [u8],
+    cut: usize,
+    p: [u64],
+    w: Tower,
+    k: usize,
+    mut t: [u64],
+    n: usize,
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires k <= TOWER && standing(p, w.at, w.wide, w.by.radix, k) && cut <= s.len
+    requires forall c in s: digit_value(c) < w.by.radix
+    requires r.len < isize.MAX as usize / 32 && t.len < isize.MAX as usize / 32
+    requires n <= r.len && n <= t.len
+    requires value(t[..n]) == reading(s[..cut], w.by.radix) * places(w.by.radix, s.len - cut)
+    ensures value(r[..n]) == reading(s, w.by.radix)
+{
+    ghost let x = t[..n]
+    ghost let rest = s[cut..]
+    assert forall i in 0..rest.len: digit_value(rest[i]) < w.by.radix by rest_digits(
+        s,
+        cut,
+        i,
+        w.by.radix
+    )
+    let low = parse_split(mut r, s[cut..], p, w, k, mut t[n..], stop)?
+    assert t[..n] == x
+    add_back(mut r, low, mut t[..n])?
+    assert value(r[..n]) == reading(s, w.by.radix) by parts_read(r[..n], x, s, cut, w.by.radix)
+}
+
+fn add_back(mut r: [u64], low: usize, mut t: [u64])
+    fails Stopped
+    requires low <= r.len && t.len <= r.len
+    ensures value(r[..t.len]) == value(old(t)) + value(old(r)[..low])
+{
+    if low > t.len { fail Stopped {} }
+    ghost let y = r[..low]
+    ghost let x = t
+    let c = add_to(mut t, r[..low])
+    if c { fail Stopped {} }
+    assert c as u64 * power(t.len) == 0 by scaled(c as u64, 0, power(t.len))
+    assert value(t) == value(x) + value(y)
+    copy(mut r[..t.len], t)
+    assert value(r[..t.len]) == value(t) by same_value(r[..t.len], t)
+}
+
+fn digit_char(d: u64) -> u8
+    requires d < 36
+    ensures digit_value(result) == d
+{
+    if d < 10 { 48 + d as u8 } else { 87 + d as u8 }
+}
+
+fn write_chunk(mut out: [u8], x: u64, radix: u64)
+    fails Stopped
+    requires radix >= 2 && radix <= 36
+    ensures reading(out, radix) == x
+{
+    var rest = x
+    var i = out.len
+    assert places(radix, 0) == 1 && reading(out[i..], radix) == 0
+    assert rest * places(radix, out.len - i) == rest by at_no_place(rest, radix, out.len - i)
+    while i > 0
+        invariant i <= out.len
+        invariant reading(out[i..], radix) + rest * places(radix, out.len - i) == x
+        decreases i
+    {
+        i -= 1
+        let q = rest / radix
+        let d = rest - q * radix
+        ghost let b = out
+        out[i] = digit_char(d)
+        assert out[i + 1..] == b[i + 1..]
+        assert reading(out[i..], radix) + q * places(radix, out.len - i) ==
+            reading(b[i + 1..], radix) + rest * places(radix, out.len - (i + 1)) by digit_ahead(
+                out[i..],
+                b[i + 1..],
+                rest,
+                q,
+                d,
+                radix
+            )
+        rest = q
+    }
+    assert out[0..] == out
+    if rest != 0 { fail Stopped {} }
+    assert rest * places(radix, out.len - i) == 0 by none_left(rest, radix, out.len - i)
+}
+
+fn write_zeros(mut out: [u8], radix: u64)
+    ensures reading(out, radix) == 0
+{
+    for i in 0..out.len
+        invariant forall k in 0..i: out[k] == 48
+    {
+        out[i] = 48
+    }
+    assert reading(out, radix) == 0 by zeros_read(out, radix)
+}
+
+fn print_school(mut out: [u8], mut a: [u64], by: Radix, s: u32, v: u64)
+    fails Stopped
+    requires out.len < isize.MAX as usize && s < 64
+    ensures reading(out, by.radix) == value(old(a))
+{
+    let n = limbs_trim(a)
+    ghost let b = a[..n]
+    if n == 0 { return write_zeros(mut out, by.radix) }
+    if out.len == 0 { fail Stopped {} }
+    let x = divide_one_by(mut a[..n], by.chunk, s, v)
+    ghost let c = a[..n]
+    assert value(b) == value(c) * by.chunk + x
+    if out.len < by.digits {
+        if limbs_trim(a[..n]) != 0 { fail Stopped {} }
+        write_chunk(mut out, x, by.radix)?
+        assert value(c) * by.chunk == 0 by no_value(c, by.chunk)
+        return
+    }
+    let at = out.len - by.digits
+    write_chunk(mut out[at..], x, by.radix)?
+    ghost let o = out[at..]
+    print_school(mut out[..at], mut a[..n], by, s, v)?
+    assert out[at..] == o
+    assert reading(out, by.radix) == value(b) by chunk_ahead(
+        out,
+        at,
+        b,
+        c,
+        x,
+        by.chunk,
+        by.radix,
+        by.digits
+    )
+}
+
+fn limbs_divrem_here(mut a: [u64], mut r: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires d.len > 1 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
+    requires r.len == d.len && t.len >= divide_scratch(a.len, d.len)
+    ensures value(old(a)) == value(a[..a.len + 1 - d.len]) * value(d) + value(r)
+{
+    let (n, w) = (d.len, a.len + 1)
+    let m = w - n
+    ghost let o = a
+    let (f, g) = scale_divisor(mut r, d)
+    ghost let e = r
+    raise_dividend(mut t[..w], a, f)
+    ghost let b = t[..w]
+    assert value(b[m..]) < value(e) by scaled_fits(o, d, b, e, f, m)
+    divide_scaled(mut a[..m], mut t, r, stop)?
+    ghost let q = a[..m]
+    ghost let u = t[..n]
+    assert value(b) == value(q) * value(e) + value(u) && value(u) < value(e)
+    let low = scale_back(mut r, t[..n], f, g)
+    assert value(o) == value(q) * value(d) + value(r) && value(r) < value(d) by unscaled(
+        o,
+        q,
+        d,
+        e,
+        b,
+        u,
+        r,
+        f,
+        g,
+        low
+    )
+}
+
+fn print_split(
+    mut out: [u8],
+    mut a: [u64],
+    p: [u64],
+    w: Tower,
+    level: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires level <= TOWER && standing(p, w.at, w.wide, w.by.radix, level)
+    requires out.len < isize.MAX as usize
+    ensures reading(out, w.by.radix) == value(old(a))
+{
+    let n = limbs_trim(a)
+    if level == 0 || n <= TEXT_LEAF {
+        let s = w.by.chunk.leading_zeros() & 63
+        return print_school(mut out, mut a, w.by, s, reciprocal(w.by.chunk <<% s | 1 << 63))?
+    }
+    let k = level - 1
+    let (from, to, wide) = tower_level(w, k, p.len)?
+    assert standing(p, w.at, w.wide, w.by.radix, k)
+    if out.len <= wide { return print_split(mut out, mut a[..n], p, w, k, mut t, stop)? }
+    let at = out.len - wide
+    let size = to - from
+    if n < size {
+        write_zeros(mut out[..at], w.by.radix)
+        ghost let o = out[..at]
+        print_split(mut out[at..], mut a[..n], p, w, k, mut t, stop)?
+        assert out[..at] == o
+        assert reading(out, w.by.radix) == reading(out[at..], w.by.radix) by read_empty(
+            out,
+            at,
+            w.by.radix
+        )
+        return
+    }
+    print_parts(mut out, at, mut a[..n], p[from..to], p, w, k, mut t, stop)?
+}
+
+@inline
+fn print_parts(
+    mut out: [u8],
+    at: usize,
+    mut a: [u64],
+    d: [u64],
+    p: [u64],
+    w: Tower,
+    k: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires d.len > 0 && d.len <= a.len
+    requires at <= out.len && out.len < isize.MAX as usize
+    requires k <= TOWER && standing(p, w.at, w.wide, w.by.radix, k)
+    requires value(d) == places(w.by.radix, out.len - at)
+    ensures reading(out, w.by.radix) == value(old(a))
+{
+    let n = d.len
+    if n == 1 || d[n - 1] == 0 || a.len >= 1 << 40 || t.len < n { fail Stopped {} }
+    if t.len - n < divide_scratch(a.len, n) { fail Stopped {} }
+    ghost let b = a
+    limbs_divrem_here(mut a, mut t[..n], d, mut t[n..], stop)?
+    let m = a.len + 1 - n
+    ghost let q = a[..m]
+    ghost let r = t[..n]
+    assert value(b) == value(q) * value(d) + value(r)
+    print_both(mut out, at, mut a[..m], mut t, n, p, w, k, stop)?
+    assert reading(out, w.by.radix) == value(b) by halves_read(out, at, b, q, r, d, w.by.radix)
+}
+
+@inline
+fn print_both(
+    mut out: [u8],
+    at: usize,
+    mut q: [u64],
+    mut t: [u64],
+    n: usize,
+    p: [u64],
+    w: Tower,
+    k: usize,
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires at <= out.len && n <= t.len && out.len < isize.MAX as usize
+    requires k <= TOWER && standing(p, w.at, w.wide, w.by.radix, k)
+    ensures reading(out[..at], w.by.radix) == value(old(q))
+    ensures reading(out[at..], w.by.radix) == value(old(t)[..n])
+{
+    ghost let r = t[..n]
+    print_split(mut out[..at], mut q, p, w, k, mut t[n..], stop)?
+    ghost let o = out[..at]
+    assert t[..n] == r
+    print_split(mut out[at..], mut t[..n], p, w, k, mut t[n..], stop)?
+    assert out[..at] == o
+}
+
+pub fn limbs_text_powers(n: usize) -> usize
+    requires n < 1 << 50
+{
+    if n <= TEXT_LEAF { 0 } else { n + n / 4 + 64 }
+}
+
+pub fn limbs_text_scratch(n: usize) -> usize
+    requires n < 1 << 50
+    ensures result >= n
+{
+    if n <= TEXT_LEAF { n } else { 6 * n + 64 }
+}
+
+fn first_digit(out: [u8], radix: u64) -> usize
+    ensures result <= out.len && reading(out[result..], radix) == reading(out, radix)
+{
+    var i = 0usize
+    assert out[0..] == out
+    while i < out.len && out[i] == 48
+        invariant i <= out.len && reading(out[i..], radix) == reading(out, radix)
+        decreases out.len - i
+    {
+        ghost let s = out[i..]
+        assert s[0] == 48 && s[1..] == out[i + 1..]
+        assert reading(s, radix) == reading(s[1..], radix) by zero_ahead(s, radix)
+        i += 1
+    }
+    i
+}
+
+pub fn limbs_digits_bound(a: [u64], radix: u64) -> usize
+    requires a.len < 1 << 50 && radix >= 2 && radix <= 36
+{
+    let bits = limbs_bit_length(a)
+    let log = 63 - radix.leading_zeros() as i32
+    if log <= 0 || log > 5 { return bits }
+    if radix & (radix - 1) == 0 { return (bits + log as usize - 1) / log as usize }
+    let r4 = radix *% radix *% radix *% radix
+    let more = 63 - (r4 *% r4 *% r4).leading_zeros() as i32
+    if more <= 0 { return bits }
+    bits * 12 / more as usize + 13
+}
+
+pub fn limbs_to_digits(
+    mut out: [u8],
+    a: [u64],
+    radix: u64,
+    mut p: [u64],
+    mut t: [u64],
+    stop: Atomic<u32>
+) -> usize
+    fails Stopped
+    requires radix >= 2 && radix <= 36 && a.len <= t.len
+    requires p.len < isize.MAX as usize / 32 && out.len < isize.MAX as usize
+    ensures result <= out.len && reading(out[result..], radix) == value(a)
+{
+    let by = radix_of(radix)
+    let n = a.len
+    let (w, levels) = tower_of(mut p, by, out.len, mut t, stop)?
+    copy(mut t[..n], a)
+    assert value(t[..n]) == value(a) by same_value(t[..n], a)
+    print_split(mut out, mut t[..n], p, w, levels, mut t[n..], stop)?
+    assert reading(out, radix) == value(a)
+    first_digit(out, radix)
+}
+
+pub fn limbs_from_digits_size(count: usize, radix: u64) -> usize
+    requires radix >= 2 && radix <= 36
+{
+    count / radix_of(radix).digits + 2
+}
+
+pub fn limbs_from_digits(
+    mut r: [u64],
+    s: [u8],
+    radix: u64,
+    mut p: [u64],
+    mut t: [u64],
+    stop: Atomic<u32>
+) -> usize
+    fails Stopped
+    requires radix >= 2 && radix <= 36 && (forall c in s: digit_value(c) < radix)
+    requires p.len < isize.MAX as usize / 32 && t.len < isize.MAX as usize / 32
+    requires r.len < isize.MAX as usize / 32
+    ensures result <= r.len && value(r[..result]) == reading(s, radix)
+{
+    let by = radix_of(radix)
+    let (w, levels) = tower_of(mut p, by, s.len, mut t, stop)?
+    parse_split(mut r, s, p, w, levels, mut t, stop)?
+}
+
+pub struct Digits {
+    radix: u64
+    negative: bool
+    from: usize
+}
+
+pub fn big_digits(s: [u8], radix: u64) -> Digits?
+    requires radix == 0 || radix >= 2 && radix <= 36
+    ensures result is Some(d) implies d.from <= s.len && d.radix >= 2 && d.radix <= 36
+    ensures result is Some(d) implies (forall i in d.from..s.len: digit_value(s[i]) < d.radix)
+{
+    var by = if radix == 0 { 10u64 } else { radix }
+    var (from, negative) = (0usize, false)
+    if radix == 0 && s.len > 2 && s[0] == b'0' {
+        by = match s[1] | 32 {
+            b'x' => 16
+            b'o' => 8
+            b'b' => 2
+            _ => 10
+        }
+        if by != 10 { from = 2 }
+    }
+    if by == 10 && s.len > 1 && (s[0] == b'-' || s[0] == b'+') {
+        negative = s[0] == b'-'
+        from = 1
+    }
+    while from < s.len && s[from] == b'0'
+        invariant from <= s.len
+    {
+        from += 1
+    }
+    for i in from..s.len
+        invariant forall k in from..i: digit_value(s[k]) < by
+    {
+        if digit_value(s[i]) >= by { return None }
+    }
+    Some(Digits { radix: by, negative, from })
 }
