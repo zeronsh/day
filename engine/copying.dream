@@ -151,7 +151,7 @@ fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], f
 @inline
 fn plain_source(v: Value) -> Gc<Object>? {
     let o: Gc<Object> = v.of_kind(OBJECT)?
-    if o.has(SLOW_ELEMENTS | NON_EXTENSIBLE) { None } else { Some(o) }
+    if o.has(SLOW_ELEMENTS) && !o.is_in_row() { None } else { Some(o) }
 }
 
 @op
@@ -166,7 +166,7 @@ fn copy_props(mut vm: Vm, i: Ins, r: Regs)
     if plain_source(source) is Some(from) {
         let s = vm.shape_of(to)
         let blank = s.count == 0 && s.proto.bits == vm.protos.object.bits && to.extent().len == 0
-        if blank && clone_plain(mut vm, from)? is Some(o) { return r.set(i.a(), o.value()) }
+        if blank && !from.has(NON_EXTENSIBLE) && clone_plain(mut vm, from)? is Some(o) { return r.set(i.a(), o.value()) }
         if copy_plain(mut vm, to, from, [], blank)? { return }
     }
     copy_data(mut vm, to, source)?
