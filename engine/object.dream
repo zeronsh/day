@@ -169,7 +169,9 @@ impl Vm {
         if native_low(self) { fail too_deep(mut self) }
         var at = start
         while at.get() is Some(o) {
-            if likely(o.kind() == OBJECT && !key.is_index()) {
+            let named = likely(o.kind() == OBJECT) && !key.is_index() ||
+                o.kind() == TYPED_ARRAY && (key == self.names.length || key.is_symbol())
+            if likely(named) {
                 if self.slot_find(o, key)? is Some(p) {
                     if likely(p.attrs & ACCESSOR == 0) { return p.at.get() }
                     let getter = accessor(p.at.get()).getter
