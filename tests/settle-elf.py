@@ -5,6 +5,7 @@ USAGE = """usage: tests/settle-elf.py OBJECT [COUNT] [SEED]
 Settles an object with tools/settle-elf.py, damages the result COUNT times in one place, in the code, in
 a relocation, in the address of a function or in the table of traps, and fails when the damage is not found."""
 
+sys.dont_write_bytecode = True
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../tools/settle-elf.py")
 spec = importlib.util.spec_from_file_location("settle", path)
 settle = importlib.util.module_from_spec(spec)
