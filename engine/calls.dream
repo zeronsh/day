@@ -605,17 +605,28 @@ pub fn call_pair(mut vm: Vm, callee: Value, a: Value, b: Value) -> Value
     if f.object.cell.kind != FUNCTION || f.object.cell.flags & CLASS_CTOR != 0 {
         return call(mut vm, callee, UNDEFINED, [a, b])?
     }
-    let r = entry_open(mut vm, 2)?
+    let r = Regs { at: vm.top }.above(ENTRY_SLOTS)
+    if stack_low(vm, r.above(2)) || native_low(vm) { fail too_deep(mut vm) }
     let code = f.code
+    r.set_link(7, Value { bits: vm.base })
+    r.set_link(6, Value { bits: vm.pc.at })
     r.set_link(5, EMPTY)
     r.set_link(4, callee)
+    r.set_link(3, Value { bits: table_of(EXIT_CODE).at +% 8 })
+    r.set_link(2, Value { bits: r.below(4).at })
     r.set_link(1, Value { bits: code.k.at })
     r.put(0, UNDEFINED)
     r.put(1, a)
     r.put(2, b)
-    arguments_fill(r, 2, code.nparams as u64)
+    if unlikely(code.nparams > 2) { arguments_pad(r, 2, code.nparams as u64) }
     vm.argc = 2
-    frame_entered(mut vm, r, code.start)?
+    let (none, d) = (Ins { bits: 0 }, table_of<Handler>(TABLE))
+    let v = next(none, code.start, r, d, mut vm, code.k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    vm.base = r.link(7).bits
+    vm.pc = Pc { at: r.link(6).bits }
+    vm.top = r.below(ENTRY_SLOTS).at
+    if v == GONE { fail Thrown {} }
+    v
 }
 
 pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Regs
@@ -644,12 +655,12 @@ pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
 pub fn frame_entered(mut vm: Vm, r: Regs, pc: Pc) -> Value
     fails Thrown
 {
-    let (base, back, top) = (vm.base, vm.pc, vm.top)
+    let top = vm.top
     let k = Regs { at: r.link(1).bits }
     let none = Ins { bits: 0 }
     let v = next(none, pc, r, vm.handlers, mut vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
-    vm.base = base
-    vm.pc = back
+    vm.base = r.link(7).bits
+    vm.pc = Pc { at: r.link(6).bits }
     vm.top = top
     if v == GONE { fail Thrown {} }
     v
