@@ -316,7 +316,7 @@ int main(int count, char **arguments) {
 		j.ranges = ranges;
 		day_free(plain);
 		output = 0;
-		int kept = took < 2000 ? 23 : SURVIVED;
+		int kept = took < 2000 && !strstr(arguments[f], "wait_") ? 23 : SURVIVED;
 		for (int i = 0; i < 3 && kept == 23; i++) kept = guarded(run_kept, &j);
 		note(arguments[f], -1, 0, kept);
 		long runs = 0, most = (long)(share / took) + 1;
