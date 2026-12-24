@@ -1,21 +1,23 @@
+use chars.Chars.{Narrow, Wide}
 use layout.{Gc, Text, Thrown}
-use string.{text_of_bytes, text_of_int}
+use number.{F64_ROOM, f64_write}
+use number_read.str_to_num
+use string.text_of
 use vm.Vm
 
 pub fn text_number(mut vm: Vm, s: Gc<Text>) -> f64
     fails Thrown
 {
-    let text = vm.chars(s)?
-    if text.len() == 0 { return 0.0 }
-    match text {
-        Narrow(bytes) => bytes.trim().to_f64() else { f64.NAN }
-        Wide(_) => f64.NAN
+    match vm.chars(s)? {
+        Narrow(bytes) => str_to_num(bytes)
+        Wide(units) => str_to_num(units)
     }
 }
 
 pub fn number_text(mut vm: Vm, f: f64) -> Gc<Text>
     fails Thrown
 {
-    if f as i64 as f64 == f { return text_of_int(mut vm, f as i64)? }
-    text_of_bytes(mut vm, b"NaN")?
+    var out = [0u8; F64_ROOM]
+    let n = f64_write(mut out, f)
+    text_of(mut vm, Narrow(out[..n]))?
 }
