@@ -103,3 +103,10 @@ for (const f of [late, Later, () => 1, Math.max, late.bind(null), async function
   say(f[2], f[1], 0 in f, Reflect.ownKeys(f).filter(k => k !== 'arguments' && k !== 'caller'));
 }
 console.log(out.join('\n'));
+const plain = [5n, -(2n ** 200n), 0n, Symbol("s"), Symbol.iterator, 1, 1.5, true, "", "q"];
+Object.prototype[1] = "shared";
+for (let round = 0; round < 3; round++) console.log(plain.map((v) => [v[0], v[1], v[2], v["0"], v["1"]].map(String).join()).join(" "));
+delete Object.prototype[1];
+for (const v of plain) for (const k of [0, "0", 1]) if (v[k] !== undefined) console.log(String(v), k, v[k]);
+for (const v of plain) { try { console.log(0 in v); } catch (e) { console.log(e.name); } console.log(Object.prototype.hasOwnProperty.call(v, 0), Object.prototype.hasOwnProperty.call(v, "0")); }
+for (const v of [null, undefined]) for (const f of [() => v[0], () => v["0"], () => { v[0] = 1; }, () => { v["0"] = 1; }]) { try { f(); } catch (e) { console.log(e.message); } }
