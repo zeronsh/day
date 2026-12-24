@@ -61,7 +61,7 @@ pub fn source_room(mut vm: Vm, name: [u8], size: usize) -> Gc<Source>
     fails Thrown
 {
     let told = text_of_bytes(mut vm, name)?
-    let cell = alloc(mut vm, 88, INTERNAL)?
+    let cell = alloc(mut vm, 96, INTERNAL)?
     let s: Gc<Source> = cell.to()
     s.write(Source {
         cell: Cell { shape: 0, kind: INTERNAL, flags: 0, gc: cell.gc, aux: 0 }
@@ -75,6 +75,8 @@ pub fn source_room(mut vm: Vm, name: [u8], size: usize) -> Gc<Source>
         image_bytes: 0
         referrer: Link.none()
         trusted: true
+        counted_to: 0
+        counted: 0
     })
     if size == 0 { return s }
     let kept = alloc_leaf(mut vm, CELL_HEAD + size, BYTES)?
@@ -164,6 +166,22 @@ fn starts_find(mut vm: Vm, source: Gc<Source>)
     fill_starts(mut room, source.told())
 }
 
+fn units_to(source: Gc<Source>, text: [u8], start: u32, end: u32, next: u32) -> u32
+    requires start <= end && end as usize <= text.len
+{
+    let (to, known) = (source.counted_to, source.counted)
+    let units = if to < start || to >= next || to as usize > text.len {
+        units_in(text[start as usize..end as usize]) as u32
+    } else if to <= end {
+        known +% units_in(text[to as usize..end as usize]) as u32
+    } else {
+        known -% units_in(text[end as usize..to as usize]) as u32
+    }
+    source.now().counted_to = end
+    source.now().counted = units
+    units
+}
+
 pub fn place_of(mut vm: Vm, source: Gc<Source>, pos: u32) -> (u32, u32) {
     if source.lines == 0 && source.bytes > 0 && try starts_find(mut vm, source) is Err(_) {
         vm.exception = EMPTY
@@ -175,7 +193,8 @@ pub fn place_of(mut vm: Vm, source: Gc<Source>, pos: u32) -> (u32, u32) {
     let line = line_in(starts, end)
     let start = starts[line]
     let column = if text.len > 0 && start <= end && end as usize <= text.len {
-        units_in(text[start as usize..end as usize]) as u32
+        let next = if line + 1 < starts.len { starts[line + 1] } else { u32.MAX }
+        units_to(source, text, start, end, next)
     } else {
         end -% start
     }
