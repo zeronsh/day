@@ -1,3 +1,4 @@
+use property.get_known
 use bigint.{bigint_equal, bigint_order, bigint_text, text_to_bigint}
 use calls.call
 use builtin_date.date_number
@@ -225,7 +226,7 @@ impl Vm {
         fails Thrown
     {
         if hint == Number && date_number(mut self, v)? is Some(n) { return n }
-        let exotic = self.get(v, self.names.Symbol_toPrimitive)?
+        let exotic = get_known(mut self, v, self.names.Symbol_toPrimitive)?
         if !exotic.is_nullish() {
             if !exotic.is_callable() {
                 fail type_error(mut self, "Symbol.toPrimitive is not a function")
@@ -249,7 +250,7 @@ impl Vm {
         var order = [self.names.valueOf, self.names.toString]
         if hint == Text { order = [self.names.toString, self.names.valueOf] }
         for name in order {
-            let f = self.get(v, name)?
+            let f = get_known(mut self, v, name)?
             if f.is_callable() {
                 let r = call(mut self, f, v, [])?
                 if !r.is_object() { return r }

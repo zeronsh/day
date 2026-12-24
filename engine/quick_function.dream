@@ -1,5 +1,6 @@
 use calls.{
-    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_instead, op_call_slow, stack_low
+    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_instead, op_call_slow, op_unwind,
+    stack_low
 }
 use frame.{Pc, Regs}
 use function.bound_args
@@ -9,7 +10,7 @@ use layout.{
 }
 use step
 use step.{callee_of, go, jump, op, slow_past}
-use value.{EMPTY, NULL, UNDEFINED, Value}
+use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
 const FORWARD_MOST: u32 = 1 << 12
@@ -105,6 +106,32 @@ fn op_forward() {
 @op
 @noinline
 fn op_forward_other() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    if Gc<Cell>.at(f.get(0).bits).kind != NATIVE_FUNCTION { jump! { op_forward_rare } }
+    let native: Gc<NativeFunction> = Gc.at(f.get(0).bits)
+    let argc = vm.argc
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(2 + argc).at
+    vm.callee = native.link()
+    let run = native.call
+    let out = try run(mut vm, f.get(1), f.above(2).values(argc))
+    let (pc, r, d) = (vm.pc, Regs { at: vm.base }, vm.handlers)
+    let k = Regs { at: r.link(1).bits }
+    let (t, m, acc) = (TAG_INT, NOT_CELL, 0.0)
+    match out {
+        Ok(last) => {
+            r.set(pc.result(), last)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+@cold
+fn op_forward_rare() {
     slow_past! { 1, passed_on(mut vm, r.above(pc.second(i) as u64 + 4)) }
 }
 

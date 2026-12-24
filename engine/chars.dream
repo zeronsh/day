@@ -348,10 +348,12 @@ impl Spots {
         self.bits &= self.bits -% 1
         Some(if self.wide { i / 2 } else { i })
     }
-    pub fn count(mut self) -> usize {
+    pub fn count(mut self, most: usize) -> usize
+        ensures result <= most
+    {
         var n = 0usize
-        while self.fill() { n +|= self.bits.count_ones() as usize }
-        n
+        while n < most && self.fill() { n +|= self.bits.count_ones() as usize }
+        min(n, most)
     }
     @noinline
     fn fill(mut self) -> bool {
