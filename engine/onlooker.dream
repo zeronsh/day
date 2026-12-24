@@ -493,9 +493,13 @@ fn kept_set(vm: Vm, e: Gc<Mega>) -> str {
         if e.epoch != vm.proto_epoch { return "" }
         return kept_verdict(vm, vm.shape_at(id - 1), key.value(), Value { bits: e.at })
     }
-    let s = vm.shape_at(id)
+    let outgrows = id % 4 == 2
+    let s = vm.shape_at(if outgrows { id - 2 } else { id })
     if s.cell.kind != SHAPE { return "a shape that is none" }
     if s.has(SHAPE_DICTIONARY) && s.count == 0 { return "" }
+    if outgrows && (e.epoch == OWN || s.slots != s.cell.aux as u32) {
+        return "storage for a shape that still has room"
+    }
     if e.epoch == OWN {
         return match shape_entry(s, key) {
             Unsure => ""
@@ -520,7 +524,7 @@ fn kept_set(vm: Vm, e: Gc<Mega>) -> str {
             "the next shape does not have one more at the end"
         } else if next.proto.bits != s.proto.bits || next.cell.aux != s.cell.aux {
             "the next shape is of another kind"
-        } else if place_in(s, x.slot) != e.at as u32 as i32 as i64 {
+        } else if !outgrows && place_in(s, x.slot) != e.at as u32 as i32 as i64 {
             "the added place is another one"
         } else {
             ""

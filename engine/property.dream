@@ -10,14 +10,14 @@ use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
 use dictionary.{dictionary_get, dictionary_put, is_dictionary}
-use elements.EPOCH_SPENT
+use elements.{EPOCH_SPENT, Extent, FIRST_SLOTS}
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
 use gc.{barrier, barrier_stored, gc_remember, tenure}
 use interp.{from_double, op_barrier}
 use key.{Key, NONE}
 use layout.{
-    ARGUMENTS, ARRAY, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
+    ARGUMENTS, ARRAY, AUX, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
     NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
     SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL,
@@ -49,6 +49,7 @@ const STRICT: u8 = 1
 const DEFINES: u8 = 0x80
 const KEEPS_KEY: u8 = 4
 const KEPT_KEY: u8 = 2
+const OUTGROWS: u32 = 2
 
 const ASKS_TYPE: u8 = 4
 const ASKS_PRESENCE: u8 = 8
@@ -810,9 +811,45 @@ fn op_set_prop_poly_miss() {
     jump! { op_set_prop_slow }
 }
 
+@noinline
+fn outgrown(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool {
+    let head = o.to<u64>().it()
+    let tag = tag_of(head as u32 +% OUTGROWS, key)
+    if entry(vm.sets, tag).tag != tag && !recall(vm.sets, tag) { return false }
+    let e = entry(vm.sets, tag)
+    if e.epoch != vm.proto_epoch || head & WATCHED != 0 || o.has(IS_PROTO) { return false }
+    if o.extent().len != 0 || o.extent().cap != 0 { return false }
+    let units = (3 + FIRST_SLOTS) / 2
+    let Some(row) = vm.heap.bump_run(units, units, AUX as u64 << 32) else { return false }
+    let bf = row.bits +% 16 +% FIRST_SLOTS as u64 *% 8
+    o.now().bf = bf as usize
+    o.extent().write(Extent { len: 0, cap: 1 })
+    Slot { at: bf -% 16 }.set(v)
+    o.to<u64>().write(head & ~0xffff_ffff | e.at >> 32)
+    true
+}
+
+@op
+@noinline
+pub fn op_set_prop_slow() {
+    let v = r.get(pc.first(i))
+    if v.is_object() &&
+        outgrown(
+            mut vm,
+            Gc.at(v.bits),
+            Key { bits: k.get(pc.third(i)).bits },
+            r.get(pc.second(i))
+        )
+    {
+        let (acc, pc) = (0.0, pc.on(2))
+        go! {}
+    }
+    jump! { op_set_prop_worked }
+}
+
 @op
 @cold
-pub fn op_set_prop_slow() {
+fn op_set_prop_worked() {
     slow_by! { store_past(mut vm, pc, r.get(pc.first(i)), Key { bits: k.get(pc.third(i)).bits }, r.get(pc.second(i)), pc.extra(i)) }
 }
 
@@ -930,13 +967,18 @@ fn store_added(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, defines: bool, sit
     let old = o.cell.shape
     let before = vm.shape_at(old)
     let held = before.slots
-    let shared = !defines ||
-        (site is Some(pc) && !is_fresh(pc, old) && locate_store(mut vm, o, key, false)? is Adds)
-    vm.put(o, key, v)?
+    let outgrows = held == o.cell.aux as u32
+    let known = if site is Some(pc) { !outgrows && is_fresh(pc, old) } else { true }
+    let shared = !defines || (!known && locate_store(mut vm, o, key, false)? is Adds)
+    vm.own_add(o, key, v, PLAIN)?
     let after = vm.shape_of(o)
     let next = o.cell.shape
     if before.has(SHAPE_DICTIONARY) || after.has(SHAPE_DICTIONARY) || next == old { return }
     if held >= o.cell.aux as u32 && ool_cap_for(after, held + 1) != ool_cap_for(before, held) {
+        if outgrows && shared {
+            let (sets, epoch) = (vm.sets, cache_epoch(vm))
+            remember(mut vm, sets, old +% OUTGROWS, key, pack(0, next), epoch)
+        }
         return
     }
     let offset = offset_of(o, held) as i32 as u32
@@ -1517,7 +1559,10 @@ fn op_set_elem_other() {
         }
     } else if x.bits & m == 0 {
         let key = key_ready(mut vm, x)
-        if key != NONE && !is_dictionary(vm, o) && mega_store(mut vm, o, key, v) {
+        if key != NONE &&
+            !is_dictionary(vm, o) &&
+            (mega_store(mut vm, o, key, v) || outgrown(mut vm, o, key, v))
+        {
             let acc = 0.0
             go! {}
         }
@@ -1637,9 +1682,12 @@ test "what is remembered is found under its tag alone"(steps: [u16], spread: u8)
     vm.close()
 }
 
-law a_verdict_is_no_property {
-    any shape: u32, other: u32
-    shape < 0x4000_0000 && other < 0x4000_0000 implies shape * 4 + 1 != other * 4
+law verdicts_and_outgrown_shapes_are_no_properties {
+    any shape: u32, other: u32, third: u32
+    shape < 0x4000_0000 && other < 0x4000_0000 && third < 0x4000_0000 implies
+        shape * 4 + 1 != other * 4 &&
+            shape * 4 + OUTGROWS != other * 4 &&
+            shape * 4 + OUTGROWS != third * 4 + 1
 }
 
 test "a verdict has a tag of its own"(shape: u32, other: u32, x: u32, y: u32) {
