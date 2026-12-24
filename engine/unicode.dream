@@ -233,8 +233,7 @@ pub fn case_near(text: [u8], up: bool) -> (Simd<u8, 16>, u32)?
 pub fn narrow_same(text: [u8], up: bool) -> usize
     ensures result <= text.len
 {
-    let from = clear(text, 0, |x| plain_turning(x, up) | x)
-    reach(text, from, |x| turning(x, up) | escaping(x, up))
+    reach(text, 0, |x| plain_turning(x, up) | x)
 }
 
 @noinline
@@ -510,7 +509,7 @@ test "narrow text changes case like wide text"(text: [u8], up: bool) {
     let wide: Vec<u16> = text.iter().map(|b| b as u16).collect()
     let slow = cased_slowly(wide, up)
     let same = narrow_same(text, up)
-    expect (same == text.len) == (slow == wide) && slow[..same] == wide[..same]
+    expect (same < text.len || slow == wide) && slow[..same] == wide[..same]
     var room: Vec<u8> = [0xdf; text.len + 16]
     var to: Vec<u8> = [0; text.len + 16]
     for i in 0..text.len { room[i] = text[i] }

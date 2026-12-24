@@ -897,18 +897,6 @@ fn skip_pairs<const W: usize>(text: [u8], from: usize, set: Words) -> usize
     let second: Simd<u8, 32> = splat<W>(pair.second).join(splat<W>(pair.second))
     let first_mask: Simd<u8, 32> = splat<W>(pair.first_mask).join(splat<W>(pair.first_mask))
     let second_mask: Simd<u8, 32> = splat<W>(pair.second_mask).join(splat<W>(pair.second_mask))
-    let alone = pair.a == pair.b && pair.first == pair.second && pair.first_mask == pair.second_mask
-    while alone && end - p >= BLOCK
-        invariant from <= p && p <= end
-        decreases end - p
-    {
-        let a = text[p + pair.a..][..BLOCK]
-        let near = wide_mask<W>(a, first, first_mask) | wide_mask<W>(a[32..], first, first_mask)
-        let next =
-            wide_mask<W>(a[64..], first, first_mask) | wide_mask<W>(a[96..], first, first_mask)
-        if (near | next).any() { return p }
-        p += BLOCK
-    }
     while end - p >= BLOCK
         invariant from <= p && p <= end
         decreases end - p
