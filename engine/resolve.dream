@@ -192,6 +192,7 @@ pub struct ClassInfo {
 pub struct Fn {
     pub func: FuncId = FuncId {}
     pub parent: FnId = FnId {}
+    pub host: FnId = FnId {}
     pub create_tick: u32 = 0
     create_loop: LoopId = LoopId {}
     pub create_region: RegionId = RegionId {}
@@ -214,8 +215,8 @@ pub struct Fn {
     pub args_counted: bool = false
     pub waits: bool = false
     apart: bool = true
+    pub field_count: u8 = 0
     pub waiting: u32 = 0
-    pub field_count: u32 = 0
     pub count_reads: u32 = 0
     pub pass_reads: u32 = 0
     pub args_reg: u32 = 0
@@ -721,9 +722,11 @@ impl Resolver {
         needs Alloc
     {
         let outer = self.fn_at(self.now)
+        let f = FnId { at: self.fns.len as u32 }
         let made = Fn {
             func
             parent: self.now
+            host: self.host_from(self.tree.func(func).kind, self.now, f)
             create_tick: self.tick
             create_loop: outer.on_loop
             create_region: outer.region
@@ -731,7 +734,6 @@ impl Resolver {
             apart: !self.defers || self.length_of(func) >= SURELY_CALLED
         }
         self.fns.push(move made)
-        let f = FnId { at: self.fns.len as u32 - 1 }
         self.fn_of[func.at as usize] = f
         f
     }
@@ -953,12 +955,11 @@ impl Resolver {
         x
     }
 
-    pub fn host_fn(self, f: FnId) -> FnId {
-        var t = self.this_fn(f)
-        while self.kind_of(t) == Eval && self.fns[t.at as usize].parent.is_some() {
-            t = self.this_fn(self.fns[t.at as usize].parent)
-        }
-        t
+    @inline
+    pub fn host_fn(self, f: FnId) -> FnId { self.fns[f.at as usize].host }
+
+    pub fn host_from(self, kind: FuncKind, parent: FnId, f: FnId) -> FnId {
+        if kind == Arrow || kind == Eval && parent.is_some() { self.host_fn(parent) } else { f }
     }
 
     fn at_top(mut self, b: BindingId, f: FnId) {
@@ -2759,7 +2760,7 @@ impl Resolver {
         for i in 0..self.tree.count(members) {
             let m = self.tree.item(members, i)
             if self.tree.what(m) is Prop { kind, fixed, .. } && kind == Field && !fixed {
-                self.fns[f.at as usize].field_count += 1
+                self.fns[f.at as usize].field_count +|= 1
                 self.walk_field(m)
             }
         }
