@@ -22,7 +22,6 @@ pub enum Part {
     Both
 }
 
-@noinline
 fn is_plain(mut vm: Vm, o: Gc<Object>) -> bool
     fails Thrown
 {
@@ -65,7 +64,7 @@ fn plain_pairs(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
     }
     for e in vm.shape_of(o).entries() {
         if !is_named(e) { continue }
-        part_push(mut vm, out, Value { bits: e.key }, o.slot(e.slot).get(), Both)?
+        part_push(mut vm, out, Value { bits: e.key }, o.slot_here(e.slot).get(), Both)?
     }
 }
 
@@ -90,7 +89,7 @@ fn plain_parts(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
     var at = out.extent().len
     for e in entries {
         if !is_named(e) { continue }
-        out.element_put(at, if part == Name { Value { bits: e.key } } else { o.slot(e.slot).get() })
+        out.element_put(at, if part == Name { Value { bits: e.key } } else { o.slot_here(e.slot).get() })
         at += 1
     }
     if at > 0 { out.extent().now().len = at }

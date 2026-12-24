@@ -27,7 +27,7 @@ fn place_from(vm: Vm, first: Link<Object>, key: Key) -> Place {
         if s.count != 0 {
             let table: Gc<PropTable> = Gc.at(s.table.bits)
             if table.find(s.count, key).get() is Some(e) {
-                return if e.attrs & ACCESSOR != 0 { Unknown } else { Held(o.slot(e.slot), e.attrs) }
+                return if e.attrs & ACCESSOR != 0 { Unknown } else { Held(o.slot_here(e.slot), e.attrs) }
             }
         } else if s.has(SHAPE_UNBUILT) {
             return Unknown
@@ -41,7 +41,6 @@ pub fn dictionary_place(vm: Vm, o: Gc<Object>, key: Key) -> Place {
     place_from(vm, o.link(), key)
 }
 
-@noinline
 pub fn dictionary_get(vm: Vm, o: Gc<Object>, key: Key) -> Value {
     match place_from(vm, o.link(), key) {
         Unknown => EMPTY
@@ -59,7 +58,7 @@ pub fn dictionary_put(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
         let table: Gc<PropTable> = Gc.at(s.table.bits)
         if table.find(s.count, key).get() is Some(e) {
             if e.attrs & (ACCESSOR | WRITABLE) != WRITABLE { return false }
-            o.slot(e.slot).set(v)
+            o.slot_here(e.slot).set(v)
             barrier(mut vm, o.cell(), v)
             return true
         }
