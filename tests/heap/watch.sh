@@ -19,4 +19,10 @@ if [ "$1" = --one ]; then
 fi
 [ $# = 0 ] && set -- tests/heap/*.js
 (cd engine && $dream build -O --accept-assume gc_script.dream -o ../build/day-watch) >/dev/null 2>&1 || exit 1
-printf '%s\n' "$@" | xargs -P 3 -n 1 "$0" --one && echo "$# scripts live through every way to collect"
+said=$(printf '%s\n' "$@" | xargs -P 3 -n 1 "$0" --one)
+wrong=$?
+[ -n "$said" ] && printf '%s\n' "$said"
+[ $wrong = 0 ] || exit 1
+slow=$(printf '%s\n' "$said" | grep -c "not finished in")
+echo "$# scripts, no wrong result, $slow runs not finished"
+[ "$slow" = 0 ]
