@@ -1,0 +1,26 @@
+engine/outside.c|C: no fence before the handlers|an interrupt during a return to the usual handlers is not lost|s/\tatomic_thread_fence\(memory_order_seq_cst\);\n//
+engine/stop.dream|Dream: no fence after the handlers|an interrupt during a return to the usual handlers is not lost|s/        fence\(\)\n//
+engine/stop.dream|Dream: no second look after settling|an interrupt during a return to the usual handlers is not lost|s/        fence\(\)\n        if self.wanted\(\) \{ own_arm\(addr_of_mut\(mut self\)\) \}\n//
+engine/outside.c|C: requested relaxed|an interrupt during a return to the usual handlers is not lost|s/atomic_store\(&s->requested, 1\)/atomic_store_explicit(&s->requested, 1, memory_order_relaxed)/
+engine/outside.c|C: armed after the limits|limits set anew do not hide an interrupt|s/\tatomic_store\(&s->armed, 1\);\n(.*?)(\tatomic_store\(&s->cut, 1\);\n)/$1$2\tatomic_store(&s->armed, 1);\n/s
+engine/outside.c|C: cut after the bell|who waits hears an interrupt|s/(\tatomic_store\(&s->cut, 1\);\n)(.*?)(\tring\(&s->wake\);\n)/$2$3$1/s
+engine/outside.c|C: requested before arming|a VM may go as soon as it has seen the interrupt|s/\tatomic_fetch_add\(&s->arming, 1\);\n\tatomic_store\(&s->requested, 1\);/\tatomic_store(&s->requested, 1);\n\tatomic_fetch_add(&s->arming, 1);/
+engine/outside.c|C: no second scan|a time limit is heard by who waits|s/\t\tif \(scan\(at\) < next\) continue;\n//
+engine/outside.c|C: until relaxed|a time limit wakes a watcher that has nothing to wait for|s/\t\tatomic_store\(&watch.until, next\);/\t\tatomic_store_explicit(&watch.until, next, memory_order_relaxed);/
+engine/outside.c|C: deadline relaxed|a time limit wakes a watcher that has nothing to wait for|s/\tatomic_store\(&s->deadline, at\);/\tatomic_store_explicit(&s->deadline, at, memory_order_relaxed);/
+engine/outside.c|C: bell without the lock|a time limit wakes a watcher that has nothing to wait for|s/\tturn_to\(&watch.lock\);\n\ttell\(&watch.changed\);\n\tturn_from\(&watch.lock\);\n\}/\ttell(&watch.changed);\n}/
+engine/outside.c|C: watcher not joined|a shorter time limit wakes a watcher that has just looked|s/\t\tif \(last\) joined\(last_thread\);\n//
+engine/outside.c|C: no wait for who arms|a VM may go as soon as it has seen the interrupt|s/\twhile \(atomic_load\(&s->arming\)\) step_aside\(\);\n//
+engine/outside.c|C: watcher does not say that it arms|a time limit is heard by who waits|s/\t\tatomic_fetch_add\(&s->arming, 1\);\n\t\tif/\t\tif/;s/own_arm\(s\);\n\t\tatomic_fetch_sub\(&s->arming, 1\);/own_arm(s);/
+engine/outside.c|C: a new one believes the old one runs|a watcher that ends and one that begins do not meet|s/\t\t\twatch.running = false;\n//
+engine/outside.c|C: joins whoever is there|a watcher that ends and one that begins do not meet|s/\t\tthread last_thread = watch.thread;\n//;s/joined\(last_thread\)/joined(watch.thread)/
+engine/outside.c|C: registers without the lock|a run in time leaves nothing behind|s/\towned\(\);\n\tturn_to\(&watch.lock\);\n\tbool ready/\towned();\n\tbool ready/
+engine/waiting.dream|the turn ends with a plain write|what a turn guards is changed by one thread at a time|s/if atom_swap<u32>\(at, 0\) == 2 \{ wake_up\(at, 1\) \}/store<u32>(at, 0)\n    wake_up(at, 1)/
+engine/waiting.dream|bell before told|a waiter that is asked from outside of the turn hears that it was told|s/            atom_store<u32>\(w \+% TOLD, 1\)\n            bell_ring\(x.bell\)/            bell_ring(x.bell)\n            atom_store<u32>(w +% TOLD, 1)/
+engine/waiting.dream|bell looked at after the turn|who waits for a change hears an interrupt|s/        let seen = bell_seen\(x.bell\)\n(.*?)        block_unlock\(x.block\)\n        bell_wait\(x.bell, seen/$1        block_unlock(x.block)\n        let seen = bell_seen(x.bell)\n        bell_wait(x.bell, seen/s
+engine/shared.dream|references counted in two steps|the last one that lets a block go gives it back and nobody uses it after|s/if atom_sub<u64>\(block, 1\) != 1 \{ return false \}/if atom_load<u64>(block) != 1 {\n        let _ = atom_sub<u64>(block, 1)\n        return false\n    }/
+engine/raw.dream|a room is taken without its content|a room is handed on with all that was written in it|s/(fn atom_taken.*?)ACQUIRE/${1}0/s
+engine/raw.dream|a room is left without its content|a room is handed on with all that was written in it|s/(fn atom_given.*?)RELEASE/${1}0/s
+engine/sharing.dream|a room is taken in two steps|a room is handed on with all that was written in it|s/if atom_peek<u64>\(place\) == 0 \{ continue \}\n            let word = atom_taken\(place\)/let word = atom_peek<u64>(place)\n            if word == 0 { continue }\n            raw.atom_store<u64>(place, 0)/;s/\A/use raw\n/
+engine/sharing.dream|VMs are counted in two steps|the last VM finds the rooms of all others|s/\{ atom_sub<u64>\(self.at \+% VMS, 1\) == 1 \}/{\n        let n = atom_peek<u64>(self.at +% VMS)\n        raw.atom_store<u64>(self.at +% VMS, n -% 1)\n        n == 1\n    }/;s/\A/use raw\n/
+engine/agents.dream|an agent reads its broadcast after the turn|an agent gets each broadcast as it was sent|s/load<u64>\(at \+% GROWS\) != 0\)\n(.*?)\(block, grows\)/0u64)\n$1(block, load<u64>(at +% GROWS) != 0)/s
