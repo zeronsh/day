@@ -13,6 +13,22 @@ pub const HANDLERS: usize = 1024
 pub struct Handler { pub run: Run }
 
 @inline
+fn plain_row(i: Ins) -> u64
+    ensures result < 256 && result < HANDLERS as u64
+    ensures result == i.op_byte() as u64
+{
+    i.bits % 256
+}
+
+@inline
+fn marked_row(i: Ins) -> u64
+    ensures result < HANDLERS as u64
+    ensures result % 256 == i.op_byte() as u64 && result / 256 == i.bits / 256 % 4
+{
+    i.bits % HANDLERS as u64
+}
+
+@inline
 pub fn next(
     _i: Ins,
     pc: Pc,
@@ -26,7 +42,7 @@ pub fn next(
     last: Value
 ) -> Value {
     let n = pc.ins()
-    become d.entry(n.bits % 256).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
+    become d.entry(plain_row(n)).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
 }
 
 @inline
@@ -43,7 +59,7 @@ pub fn next_given(
     last: Value
 ) -> Value {
     let n = pc.ins()
-    become d.entry(n.bits % HANDLERS as u64).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
+    become d.entry(marked_row(n)).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
 }
 
 @inline
@@ -58,8 +74,7 @@ pub fn callee_of(r: Regs) -> Gc<Function> { Gc.at(r.link(4).bits) }
 
 pub macro op(args: Tokens, item: Item) -> Item {
     let vm = Code.ident("vm")
-    item
-        .add_param(quote { $(Code.ident("i")): Ins })
+    item.add_param(quote { $(Code.ident("i")): Ins })
         .add_param(quote { $(Code.ident("pc")): Pc })
         .add_param(quote { $(Code.ident("r")): Regs })
         .add_param(quote { $(Code.ident("d")): Table<Handler> })
@@ -121,8 +136,13 @@ pub fn op_work() {
 }
 
 comptime fn worked(input: Code) -> Code {
-    let (vm, pc, i, r, k) =
-        (Code.ident("vm"), Code.ident("pc"), Code.ident("i"), Code.ident("r"), Code.ident("k"))
+    let (vm, pc, i, r, k) = (
+        Code.ident("vm"),
+        Code.ident("pc"),
+        Code.ident("i"),
+        Code.ident("r"),
+        Code.ident("k")
+    )
     let done = ended(quote { step.op_work }, quote { step.Kept { bits: 0 } })
     quote {
         fn work(

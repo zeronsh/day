@@ -31,7 +31,7 @@ use string.text_of_int
 use throw.{reference_error, type_error}
 use typed_ops.{op_get_elem_typed, op_set_elem_typed}
 use value.{EMPTY, TRUE, UNDEFINED, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 
 pub const MEGAS: usize = 1024
 const SPREADING: u64 = 0x8787_0000_3349_0000
@@ -84,7 +84,11 @@ pub fn shape_in(v: Value) -> u32 { Gc<Cell>.at(v.bits).shape }
 pub fn cache_epoch(vm: Vm) -> u32 { if vm.proto_epoch < EPOCH_SPENT { vm.proto_epoch } else { 0 } }
 
 @inline
-pub fn tag_of(shape: u32, key: Key) -> u64 { shape as u64 << 32 | (key.bits >> 4) as u32 as u64 }
+pub fn tag_of(shape: u32, key: Key) -> u64
+    ensures result == shape as u64 * 0x1_0000_0000 + key.bits / 16 % 0x1_0000_0000
+{
+    shape as u64 * 0x1_0000_0000 + key.bits / 16 % 0x1_0000_0000
+}
 
 @inline
 fn index_of(tag: u64) -> usize {
@@ -1455,4 +1459,44 @@ test "a place and its neighbor are two and each other's" {
         let near = (i ^ 1) % MEGAS
         expect near != i && (near ^ 1) % MEGAS == i
     }
+}
+
+law a_tag_names_one_shape_and_key {
+    any shape: u32, other: u32, x: u32, y: u32
+    tag_of(shape, Key { bits: x as u64 * 16 }) == tag_of(other, Key { bits: y as u64 * 16 }) implies
+        shape == other && x == y
+}
+
+test "keys of one heap have tags of their own"(shape: u32, base: u32, x: u32, y: u32) {
+    let from = base as u64 *% 0x1000
+    let (a, b) = (from + x as u64 * 16, from + y as u64 * 16)
+    let (left, right) = (tag_of(shape, Key { bits: a }), tag_of(shape, Key { bits: b }))
+    expect (left == right) == (x == y) && (left >> 32) as u32 == shape
+}
+
+test "what is remembered is found under its tag alone"(steps: [u16], spread: u8) {
+    var vm = vm_new() else { return }
+    let all = vm.gets
+    var known: Vec<u64> = []
+    for step in steps {
+        let shape = 0x1000 + (step % 64) as u32 * (1 + spread as u32)
+        let key = Key { bits: 0x10_0000_0000 + (step / 64 % 32) as u64 * 16 }
+        let tag = tag_of(shape, key)
+        if step >= 0x8000 {
+            remember(mut vm, all, shape, key, tag ^ 5, OWN)
+            if !known.contains(tag) { known.push(tag) }
+            expect entry(all, tag).tag == tag || neighbor(all, tag).tag == tag
+        } else {
+            let before = entry(all, tag).tag == tag
+            let found = before || recall(all, tag)
+            if found { expect entry(all, tag).at == tag ^ 5 && known.contains(tag) }
+        }
+    }
+    for i in 0..MEGAS {
+        let e = all.cell(i)
+        if e.tag == 0 { continue }
+        expect known.contains(e.tag) && e.at == e.tag ^ 5
+        expect entry(all, e.tag).bits == e.bits || neighbor(all, e.tag).bits == e.bits
+    }
+    vm.close()
 }

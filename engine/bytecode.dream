@@ -74,7 +74,10 @@ impl Ins {
         }
     }
     @inline
-    pub fn wide(op: Op, a: u16, bc: i32, x: u8 = 0) -> Ins {
+    pub fn wide(op: Op, a: u16, bc: i32, x: u8 = 0) -> Ins
+        ensures result.op_byte() == op as u8 && result.x() == x
+        ensures result.a() == a && result.bc() == bc
+    {
         Ins {
             bits: op as u64 +
                 x as u64 * 0x100 +
@@ -83,7 +86,11 @@ impl Ins {
         }
     }
     @inline
-    pub fn does(self, op: Op) -> bool { self.bits & 0xff == op as u64 }
+    pub fn does(self, op: Op) -> bool
+        ensures result == (self.op_byte() == op as u8)
+    {
+        self.bits & 0xff == op as u64
+    }
     @inline
     pub fn op_byte(self) -> u8
         ensures result as u64 == self.bits % 0x100
@@ -93,7 +100,11 @@ impl Ins {
     @inline
     pub fn op(self) -> Op? { OPS.at(self.op_byte() as usize) }
     @inline
-    pub fn has_x(self) -> bool { self.bits & 0xff00 != 0 }
+    pub fn has_x(self) -> bool
+        ensures result == (self.x() != 0)
+    {
+        self.bits / 0x100 % 0x100 != 0
+    }
     @inline
     pub fn x(self) -> u8
         ensures result as u64 == self.bits / 0x100 % 0x100
@@ -127,11 +138,21 @@ impl Ins {
     @inline
     pub fn bc(self) -> i32 { (self.bits / 0x1_0000_0000) as u32 as i32 }
     @inline
-    pub fn far_b(self) -> i64 { (self.bits << 16) as i64 >> 48 }
+    pub fn far_b(self) -> i64 {
+        (self.bits << 16) as i64 >> 48
+    }
     @inline
-    pub fn far_c(self) -> i64 { self.bits as i64 >> 48 }
+    pub fn far_c(self) -> i64
+        ensures result == self.c() as i16 as i64
+    {
+        self.bits as i64 >> 48
+    }
     @inline
-    pub fn far_bc(self) -> i64 { self.bits as i64 >> 32 }
+    pub fn far_bc(self) -> i64
+        ensures result == self.bc() as i64
+    {
+        self.bits as i64 >> 32
+    }
 }
 
 @derive(Eq, Debug)
@@ -423,4 +444,5 @@ test "an instruction keeps what it was made from"(op: u8, x: u8, a: u16, b: u16,
     let i = Ins.pack(op, x, a, b, c)
     expect i.op_byte() == op && i.x() == x && i.a() == a && i.b() == b && i.c() == c
     expect i.bc() as u32 == b as u32 | (c as u32) << 16
+    expect i.far_b() == b as i16 as i64 && i.target() == a
 }

@@ -1,7 +1,7 @@
 use element.{F16, F32, F64, I16, I32, I8, U16, U32, U8, U8C}
 use typed_ops.{get_typed, set_typed}
 use builtin_disposable.{op_using_add, op_using_fail, op_using_open, op_using_step}
-use bytecode.Op
+use bytecode.{OPS, Op}
 use calls.{
     FAIL, NEXT_JOB, op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result,
     op_new_target, op_resume, op_super_call, op_super_ctor, op_throw
@@ -42,6 +42,8 @@ use quick_loop.op_loop_step
 use quick_regexp.op_new_regexp
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
 use fused.{inc_jump, op_inc_length_jump, op_mul_add}
+use frame.table_of
+use peephole.{takes_turns, trusts_either, trusts_first}
 use step.{HANDLERS, Handler, op, sync, jump}
 use throw.{op_throw_error, type_error}
 
@@ -376,3 +378,37 @@ comptime fn spread() -> [Handler; HANDLERS] {
 }
 
 pub const TABLE: [Handler; HANDLERS] = spread()
+
+fn copies_only(op: Op) -> bool {
+    match op {
+        GetUp | GetUpVal | GetBox | GetGlobalBox => true
+        _ => false
+    }
+}
+
+fn written_as(op: Op) -> Op {
+    match op {
+        GetPropInline | GetPropOOL | GetPropProto => GetProp
+        _ => op
+    }
+}
+
+fn reads_last(op: Op, mark: usize) -> bool {
+    trusts_either(op) && mark < 3 || trusts_first(op) && mark == 1 || takes_turns(written_as(op))
+}
+
+test "a marked row differs from the plain one only where the mark is proven" {
+    let table = table_of(TABLE)
+    let missing = table_of([Handler { run: op_missing }]).word(0)
+    for byte in 0..256usize {
+        let plain = table.word(byte as u64)
+        expect plain != 0
+        for mark in 1..4usize {
+            let at = byte + mark * 256
+            if table.word(at as u64) == plain { continue }
+            let Some(op) = OPS.at(byte) else { panic("{byte} is no instruction") }
+            if !copies_only(op) && !reads_last(op, mark) { panic("{op:?} under {mark}") }
+        }
+        if OPS.at(byte) is Some(op) && plain == missing && op != Tier { panic("{op:?} is missing") }
+    }
+}

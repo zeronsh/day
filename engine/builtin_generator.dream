@@ -10,7 +10,7 @@ use promise.{
     promise_tell, promise_settle, reaction_new
 }
 use quick.{ASYNC_GENERATOR_NEXT, GENERATOR_NEXT}
-use throw.type_error
+use throw.{damaged, type_error}
 use value.{UNDEFINED, Value}
 use vm.Vm
 
@@ -76,8 +76,6 @@ pub fn async_from_sync(mut vm: Vm, iter: Value, next: Value) -> (Value, Value)
     (it.value(), vm.get(it.value(), key)?)
 }
 
-fn inner_of(this: Value) -> Gc<Cursor> { Gc.at(this.bits) }
-
 fn from_sync_settled(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
     fails Thrown
 {
@@ -114,7 +112,9 @@ fn follow(mut vm: Vm, p: Gc<Promise>, result: Value, iter: Value, closes: bool)
 fn from_sync<const KIND: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    from_sync_sent(mut vm, inner_of(this), args[..min(args.len, 1)], KIND)?
+    let Some(it) = this.of_kind<Cursor>(ITERATOR) else { fail damaged(mut vm) }
+    if it.sub != FROM_SYNC { fail damaged(mut vm) }
+    from_sync_sent(mut vm, it, args[..min(args.len, 1)], KIND)?
 }
 
 fn from_sync_sent(mut vm: Vm, it: Gc<Cursor>, args: [Value], kind: u8) -> Value
