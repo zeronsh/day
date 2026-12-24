@@ -54,7 +54,7 @@ fn by_kind(mut vm: Vm, a: Gc<Object>, n: usize, comparator: Value) -> bool
     true
 }
 
-fn gathered(mut xs: [Value]) -> usize
+fn kept(mut xs: [Value], but: Value) -> usize
     ensures result <= xs.len
 {
     var n = 0usize
@@ -62,19 +62,19 @@ fn gathered(mut xs: [Value]) -> usize
         invariant n <= i
     {
         let v = xs[i]
-        if v != UNDEFINED {
+        if v != but {
             xs[n] = v
             n += 1
         }
     }
-    xs[n..].fill(UNDEFINED)
+    xs[n..].fill(but)
     n
 }
 
 pub fn sort_values(mut vm: Vm, a: Gc<Object>, comparator: Value)
     fails Thrown
 {
-    let n = gathered(mut a.values_room())
+    let n = kept(mut a.values_room(), UNDEFINED)
     barrier_moved(mut vm, a.cell())
     if n < 2 || by_kind(mut vm, a, n, comparator)? { return }
     if comparator == UNDEFINED { return by_text(mut vm, a, n)? }
@@ -132,19 +132,28 @@ pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
     let comparator = comparator_of(mut vm, args)?
     let (o, len) = vm.receiver(this)?
     if len <= 1 { return o.value() }
-    let held = vm.array_new(0, if o.is_dense() { min(len, o.count()) as u32 } else { 0 })?
-    var holes = Holes {}
-    var i = 0i64
-    while i < len
-        invariant 0 <= i
-    {
-        let v = vm.element_seen(o, i)?
-        if v == EMPTY { i = holes.skip(mut vm, o, i, len)? } else { vm.array_push(held, v)? }
-        i += 1
+    let whole = vm.is_plain(o) && len == o.count()
+    if whole && vm.is_growable(o) && by_kind(mut vm, o, len as usize, comparator)? {
+        return o.value()
+    }
+    let held = if whole { vm.array_of(o.values())? } else { vm.array_new(0)? }
+    if whole {
+        let n = kept(mut held.values_room(), EMPTY)
+        held.extent().now().len = n as u32
+    } else {
+        var holes = Holes {}
+        var i = 0i64
+        while i < len
+            invariant 0 <= i
+        {
+            let v = vm.element_seen(o, i)?
+            if v == EMPTY { i = holes.skip(mut vm, o, i, len)? } else { vm.array_push(held, v)? }
+            i += 1
+        }
     }
     sort_values(mut vm, held, comparator)?
     let n = held.count()
-    i = 0
+    var i = 0i64
     if vm.is_growable(o) && n <= o.count() {
         o.put_all(0, held.values())
         barrier_moved(mut vm, o.cell())
