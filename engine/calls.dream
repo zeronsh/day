@@ -18,6 +18,7 @@ use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
 use roots.scrub
 use stop.stop_throw
+use space.half_at
 use step
 use step.{Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
 use table.TABLE
@@ -826,10 +827,15 @@ fn closure_fill(f: Gc<Function>, code: Gc<Code>, parent: Gc<Function>, r: Regs) 
     f.now().object.bf = nothing()
     f.now().code = code
     f.now().home = if code.flags & ARROW != 0 { parent.home } else { Link.none() }
-    let outer = Regs { at: parent.bits + 32 }
-    let inner = Regs { at: f.bits + 32 }
-    for (j, u) in upvalues_of(code).iter().enumerate() {
-        inner.put(j as u64, if u.from_register { r.get(u.index) } else { outer.get(u.index) })
+    var to = Slot { at: f.bits +% 32 }
+    var at = code.ins().on(code.n_ins as u64).at
+    let end = at +% code.n_upvals as u64 *% 4
+    while at != end {
+        let u = half_at(at)
+        let from = if u & 1 != 0 { r.at } else { parent.bits +% 32 }
+        to.set(Regs { at: from }.pick(u as u64 >> 16))
+        to = Slot { at: to.at +% 8 }
+        at = at +% 4
     }
 }
 

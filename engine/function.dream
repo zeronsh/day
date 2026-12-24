@@ -9,7 +9,9 @@ use layout.{
     SHAPE_DICTIONARY, Shape, Thrown
 }
 use property.{get_known, locate}
+use raw.place
 use shape.{CONFIGURABLE, HIDDEN, WRITABLE}
+use space.half_at
 use string.{concat, text_of_bytes}
 use unit.{
     ARROW, ASYNC, CLASS_CTOR as CLASS, DERIVED, GENERATOR, Handler, METHOD, NO_CONSTRUCT, Upvalue
@@ -272,3 +274,9 @@ fn is_revoked(target: Value) -> bool {
 
 @inline
 pub fn bound_args(b: Gc<Bound>) -> Regs { Regs { at: b.bits + BOUND_BYTES } }
+
+test "the word of an upvalue tells where it comes from"(from: bool, boxed: bool, index: u16, before: u16) {
+    let held = [Upvalue.of(!from, !boxed, before), Upvalue.of(from, boxed, index)]
+    let u = half_at(place(held) +% 4)
+    expect (u & 1 != 0) == from && u >> 16 == index as u32
+}
