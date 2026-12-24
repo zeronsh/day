@@ -4,6 +4,7 @@ use image.is_image
 use layout.{Gc, Link, Object, Promise, Source, Text, Thrown}
 use load.load_image
 use module.{Host, Loaded, module_main, module_of}
+use platform.on_windows
 use promise.{FULFILLED, REJECTED}
 use string.text_of_bytes
 use system.{file_bytes, file_read, folder}
@@ -19,6 +20,17 @@ const PLAIN: [u8] = b"/-_.!~*'();,&=+$@:"
 
 pub const FILES: Host = Host { find, read, tell }
 
+@inline
+fn is_break(b: u8) -> bool { b == b'/' || on_windows() && b == b'\\' }
+
+fn has_drive(path: [u8]) -> bool {
+    on_windows() &&
+        path.len >= 2 &&
+        path[1] == b':' &&
+        (path[0] | 32) -% b'a' < 26 &&
+        (path.len == 2 || is_break(path[2]))
+}
+
 @noinline
 fn after_folder(path: [u8]) -> usize
     ensures result <= path.len
@@ -27,7 +39,7 @@ fn after_folder(path: [u8]) -> usize
     for i in 0..path.len
         invariant n <= i
     {
-        if path[i] == b'/' { n = i + 1 }
+        if is_break(path[i]) { n = i + 1 }
     }
     n
 }
@@ -38,12 +50,13 @@ fn walk(mut vm: Vm, start: usize, path: [u8]) {
     for i in 0..=path.len
         invariant from <= i
     {
-        if i < path.len && path[i] != b'/' { continue }
+        if i < path.len && !is_break(path[i]) { continue }
         let part = path[from..i]
         from = i + 1
         if part.len == 0 || part == b"." { continue }
         if part == b".." {
             let sink = vm.sink
+            if on_windows() && is_drive_alone(sink.text(start)) { continue }
             vm.sink.len = start +| (after_folder(sink.text(start)) -| 1)
             continue
         }
@@ -52,7 +65,14 @@ fn walk(mut vm: Vm, start: usize, path: [u8]) {
     }
 }
 
-fn close(mut vm: Vm, start: usize) { if vm.sink.len <= start { vm.say(b"/") } }
+fn is_drive_alone(path: [u8]) -> bool {
+    path.len == 3 && path[0] == b'/' && has_drive(path[1..])
+}
+
+fn close(mut vm: Vm, start: usize) {
+    let sink = vm.sink
+    if sink.len <= start || on_windows() && is_drive_alone(sink.text(start)) { vm.say(b"/") }
+}
 
 fn is_plain(c: u8) -> bool {
     let low = c | 32
@@ -65,6 +85,10 @@ fn say_encoded(mut vm: Vm, path: [u8]) {
         let told = [b'%', HEX[(c / 16) as usize], HEX[(c % 16) as usize]]
         vm.say(if is_plain(c) { path[i..i + 1] } else { told[..] })
     }
+}
+
+fn say_as_usual(mut vm: Vm, path: [u8]) {
+    for i in 0..path.len { vm.say(if path[i] == b'/' { b"\\" } else { path[i..i + 1] }) }
 }
 
 fn digit(c: u8) -> u8? {
@@ -89,12 +113,12 @@ fn say_decoded(mut vm: Vm, url: [u8]) {
     }
 }
 
-fn is_rooted(path: [u8]) -> bool { path.len > 0 && path[0] == b'/' }
+fn is_rooted(path: [u8]) -> bool { path.len > 0 && is_break(path[0]) || has_drive(path) }
 
 fn is_relative(path: [u8]) -> bool {
     var n = 0usize
     while n < path.len && path[n] == b'.' { n += 1 }
-    (n == 1 || n == 2) && (n == path.len || path[n] == b'/')
+    (n == 1 || n == 2) && (n == path.len || is_break(path[n]))
 }
 
 fn joined(mut vm: Vm, specifier: [u8], referrer: [u8], here: [u8]) -> usize? {
@@ -103,6 +127,8 @@ fn joined(mut vm: Vm, specifier: [u8], referrer: [u8], here: [u8]) -> usize? {
     if is_url { say_decoded(mut vm, specifier[FILE_URL.len..]) }
     let told = vm.sink
     let wanted = if is_url { told.text(held) } else { specifier }
+    let begin = vm.sink.len
+    if on_windows() && is_shared(if is_rooted(wanted) { wanted } else { referrer }) { vm.say(b"/") }
     let start = vm.sink.len
     if !is_rooted(wanted) {
         if referrer.len != 0 && !is_relative(wanted) { return None }
@@ -114,7 +140,12 @@ fn joined(mut vm: Vm, specifier: [u8], referrer: [u8], here: [u8]) -> usize? {
     }
     walk(mut vm, start, wanted)
     close(mut vm, start)
-    Some(start)
+    let made = vm.sink
+    Some(if on_windows() && has_drive(made.text(begin +| 1)) { begin + 1 } else { begin })
+}
+
+fn is_shared(path: [u8]) -> bool {
+    path.len > 2 && is_break(path[0]) && is_break(path[1]) && !is_break(path[2])
 }
 
 fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
@@ -182,11 +213,22 @@ fn tell(mut vm: Vm, name: Gc<Text>, meta: Gc<Object>)
     let sink = vm.sink
     let path = sink.text(0)
     vm.say(FILE_URL)
+    if has_drive(path) { vm.say(b"/") }
     say_encoded(mut vm, path)
     let whole = vm.sink
     put(mut vm, meta, b"url", whole.text(path.len))?
-    put(mut vm, meta, b"filename", path)?
-    put(mut vm, meta, b"dirname", path[..max(after_folder(path) -| 1, min(path.len, 1))])?
+    let from = whole.len
+    if on_windows() { say_as_usual(mut vm, path) }
+    let made = vm.sink
+    let shown = if on_windows() { made.text(from) } else { path }
+    let root = if has_drive(path) { 3usize } else { 1 }
+    put(mut vm, meta, b"filename", shown)?
+    put(
+        mut vm,
+        meta,
+        b"dirname",
+        shown[..min(max(after_folder(shown) -| 1, root), shown.len)]
+    )?
 }
 
 pub fn module_finish(mut vm: Vm, done: Link<Promise>, reports: bool)

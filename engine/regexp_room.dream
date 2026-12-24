@@ -1,6 +1,7 @@
 use chars.Chars
 use platform.{
-    addresses, memory_renew, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap
+    addresses, memory_renew, page_size, pages_clear, pages_commit, pages_give_back, pages_reserve,
+    pages_unmap
 }
 use regexp_match.State
 use space.Row
@@ -93,7 +94,7 @@ impl Room {
         if self.at == 0 { return }
         let size = self.size()
         if size <= KEPT { return }
-        pages_clear(self.at + KEPT * 8, (size - KEPT) * 8)
+        pages_give_back(self.at + KEPT * 8, (size - KEPT) * 8)
         self.resize(KEPT)
     }
     pub fn memo(self, words: usize) -> Row<u64>? {
@@ -105,7 +106,7 @@ impl Room {
         Some(Row.over(at, words))
     }
     pub fn forget(self, memo: Row<u64>) {
-        if memo.len > MEMO_KEPT { pages_clear(memo.at, memo.len * 8) }
+        if memo.len > MEMO_KEPT { pages_give_back(memo.at, memo.len * 8) }
     }
     pub fn trim(self) {
         if self.at == 0 { return }

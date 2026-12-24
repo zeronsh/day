@@ -15,6 +15,7 @@ ABS64, PC32, PLT32, ABS32, SLOT, PC64 = 1, 2, 4, 10, 22, 24
 PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
 LINE, LONG = 64, 512
+NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 
 
@@ -559,6 +560,7 @@ def settle(obj, fixed):
         f.direct()
     with open(HEAT) as f: heat = f.read().split("\n\n")[0].split("\n")
     known = {plain_name(obj.starts[f.start][1]): f for f in functions}
+    heat = [name for name in heat if not NUMBERED.search(name)]
     hot = [known[name] for name in heat if name in known]
     chosen = {f.start for f in hot}
     order = hot + [shared] + [f for f in functions if f.start not in chosen]

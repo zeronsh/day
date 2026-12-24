@@ -15,7 +15,8 @@ use native.{Member, arg, members, method}
 use parser.Options
 use realm.realm_open
 use shape.{HIDDEN, PLAIN}
-use system.{Ended, INPUT, OUTPUT, file_read, isolated, leave, put_out, take_in}
+use platform.on_windows
+use system.{Ended, INPUT, OUTPUT, apart, file_read, isolated, leave, put_out, take_in, task_given}
 use timers.{TIMERS, events_run, jobs_drain}
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.{Vm, vm_new}
@@ -228,12 +229,19 @@ pub fn test262_serve(paths: [str]) {
     var line: Vec<u8> = []
     vm.sink_surely()
     var chunk = [0u8; CHUNK]
+    if task_given(mut chunk) is Some(n) {
+        return leave(if job_start(mut vm, chunk[..n]) { 0 } else { 1 })
+    }
     loop {
         let n = take_in(INPUT, mut chunk) else { 0 }
         if n == 0 { return }
         for b in chunk[..min(n, CHUNK)] {
             if b != b'\n' { line.push(b); continue }
-            let ended = isolated(seconds_of(line), || job_start(mut vm, line))
+            let ended = if on_windows() {
+                apart(seconds_of(line), line)
+            } else {
+                isolated(seconds_of(line), || job_start(mut vm, line))
+            }
             let (word, code) = match ended {
                 Exit(code) => (b"exit ", code)
                 Signal(code) => (b"signal ", code)

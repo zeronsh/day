@@ -15,6 +15,7 @@ NEAR, AHEAD = 64, 8
 CLASH, CROWD = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05")))
 PAD_COST, TURN_COST = 1e-4, 1e-4
 UNSIGNED, ADDEND, NOP = 0, 10, 0xD503201F
+NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 KIND = {"plain": 0xC0, "scaled": 0}
 
@@ -175,7 +176,7 @@ def read_heat():
         shares = [tuple(map(int, pair.split(":"))) for pair in line.split()[1:]]
         for a, x in shares:
             for b, y in shares: together[a][b] = together[a].get(b, 0.0) + x * y / 1e6
-    return {name: i for i, name in enumerate(names)}, together
+    return {name: i for i, name in enumerate(names) if not NUMBERED.search(name)}, together
 
 
 def stream(w): return w & 0xFFC003E0 == 0xF9400280 or w & 0xFFE00FE0 == 0xF8400680

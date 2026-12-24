@@ -1,6 +1,8 @@
 use calls.too_deep
 use layout.Thrown
-use platform.{addresses, pages_claim, pages_clear, pages_placed, pages_reserve, pages_unmap}
+use platform.{
+    addresses, pages_claim, pages_give_back, pages_placed, pages_reserve, pages_unmap
+}
 use raw.{held_at, items_at, room_at}
 use roots.ran_out
 use vm.Vm
@@ -96,7 +98,7 @@ impl Scratch {
     pub fn rest(self) {
         for i in self.used..PLACES {
             let room = self.rooms[i]
-            if room.at != 0 { pages_clear(room.at, room.bytes) }
+            if room.at != 0 { pages_give_back(room.at, room.bytes) }
         }
     }
     @noinline
@@ -140,7 +142,7 @@ impl Scratch {
             self.rooms[i].bytes = usual
         }
         let bytes = min(room.bytes, usual)
-        if wide && bytes > KEPT { pages_clear(room.at + KEPT, bytes - KEPT) }
+        if wide && bytes > KEPT { pages_give_back(room.at + KEPT, bytes - KEPT) }
     }
 }
 

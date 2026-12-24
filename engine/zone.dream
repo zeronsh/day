@@ -246,8 +246,8 @@ impl Zone {
             }
             from = until
         }
-        if on_windows() { return self.by_year(t) }
         if self.has_rules { return self.by_rules(t, from) }
+        if on_windows() { return self.by_year(t) }
         let kind = if n > 0 { self.body[n * 9 - 1] as usize } else { 0 }
         Span { from, until: i64.MAX, kind: self.kind(kind) }
     }
@@ -280,7 +280,7 @@ impl Zone {
     fn load(mut self) {
         self.is_ready = true
         if on_windows() {
-            self.load_on_windows()
+            if !self.load_rules() { self.load_on_windows() }
             return
         }
         var text = [0u8; 256]
@@ -386,6 +386,14 @@ impl Zone {
         self.has_summer = true
     }
     @cold
+    fn load_rules(mut self) -> bool {
+        var text = [0u8; 256]
+        let Some(len) = setting(mut text) else { return false }
+        if text[..len].contains(b'/') { return false }
+        self.body[..len].copy_from(text[..len])
+        self.read_rules(0, len)
+    }
+    @cold
     fn load_on_windows(mut self) {
         var zone = [0u64; 54]
         information_on_windows(mut zone)
@@ -393,7 +401,7 @@ impl Zone {
         let (usual, summer) = (self.name_on_windows(4, 432), self.name_on_windows(88, 496))
         self.usual = Kind { name: 432, len: usual }
         self.summer = Kind { name: 496, len: summer }
-        self.has_rules = true
+        self.has_rules = false
     }
     fn name_on_windows(mut self, from: usize, to: usize) -> u16
         requires from <= 88 && to <= 496

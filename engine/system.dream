@@ -1,7 +1,7 @@
 @trusted
 
-use platform.on_mac
-use std.intrinsics.{addr_of, addr_of_mut, slice_ptr}
+use platform.on_windows
+use std.intrinsics.{addr_of, addr_of_mut, foreign, slice_ptr}
 use std.sys
 
 pub const INPUT: usize = 0
@@ -86,6 +86,65 @@ pub fn rest(nanos: u64) {
     if nanos == 0 { return }
     let wait = [nanos / BILLION, nanos % BILLION]
     sys.sleep(addr_of(wait[0]).address(), 0)
+}
+
+const TASK: [u8] = b"DAY_TASK\0"
+
+pub fn task_given(mut room: [u8]) -> usize?
+    ensures result is Some(n) implies n <= room.len
+{
+    if !on_windows() { return None }
+    let (at, most) = (slice_ptr(room).address(), min(room.len, 0x7fff) as u32)
+    let n: u32 = foreign("GetEnvironmentVariableA@kernel32", (slice_ptr(TASK).address(), at, most))
+    if n == 0 || n >= most { None } else { Some(n as usize) }
+}
+
+pub fn apart(seconds: usize, task: [u8]) -> Ended {
+    const SIGNAL_CRASH: u32 = 11
+    const SIGNAL_LATE: u32 = 14
+    var name = [0u8; 0x2000]
+    if task.len >= name.len { return Exit(127) }
+    name[..task.len].copy_from(task)
+    let given = slice_ptr(name[..]).address()
+    foreign<(usize, usize), i32>("SetEnvironmentVariableA@kernel32", (
+        slice_ptr(TASK).address(),
+        given
+    ))
+    let output: usize = foreign("GetStdHandle@kernel32", (-11i32,))
+    foreign<(usize, u32, u32), i32>("SetHandleInformation@kernel32", (output, 1, 1))
+    const START_BYTES: u64 = 104
+    const WITH_HANDLES: u64 = 0x100 << 32
+    let start = [START_BYTES, 0, 0, 0, 0, 0, 0, WITH_HANDLES, 0, 0, 0, output as u64, output as u64]
+    var made = [0u64; 3]
+    let command: usize = foreign("GetCommandLineW@kernel32", ())
+    let done: i32 = foreign("CreateProcessW@kernel32", (
+        0usize,
+        command,
+        0usize,
+        0usize,
+        1i32,
+        0u32,
+        0usize,
+        0usize,
+        addr_of(start[0]).address(),
+        addr_of_mut(mut made[0]).address()
+    ))
+    if done == 0 { return Exit(127) }
+    let process = made[0] as usize
+    foreign<(usize,), i32>("CloseHandle@kernel32", (made[1] as usize,))
+    defer foreign<(usize,), i32>("CloseHandle@kernel32", (process,))
+    let late: u32 = foreign("WaitForSingleObject@kernel32", (process, seconds as u32 *% 1000))
+    if late != 0 {
+        foreign<(usize, u32), i32>("TerminateProcess@kernel32", (process, 1))
+        foreign<(usize, u32), u32>("WaitForSingleObject@kernel32", (process, 0xffff_ffff))
+        return Signal(SIGNAL_LATE)
+    }
+    var status = 0u32
+    foreign<(usize, usize), i32>("GetExitCodeProcess@kernel32", (
+        process,
+        addr_of_mut(mut status).address()
+    ))
+    if status > 255 { Signal(SIGNAL_CRASH) } else { Exit(status) }
 }
 
 pub fn isolated(seconds: usize, work: fn() -> bool) -> Ended {

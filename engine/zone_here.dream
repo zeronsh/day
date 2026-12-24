@@ -33,6 +33,7 @@ pub fn setting(mut into: [u8]) -> usize?
     ensures result is Some(n) implies n <= into.len
 {
     if on_mac() { return setting_on_mac(mut into) }
+    if on_windows() { return setting_on_windows(mut into) }
     let file = file_open(b"/proc/self/environ\0")?
     defer file_close(file)
     let name = b"TZ="
@@ -73,6 +74,15 @@ fn setting_on_mac(mut into: [u8]) -> usize?
         into[i] = b
     }
     None
+}
+
+fn setting_on_windows(mut into: [u8]) -> usize?
+    ensures result is Some(n) implies n <= into.len
+{
+    let name = slice_ptr(b"TZ\0").address()
+    let (at, room) = (slice_ptr(into).address(), min(into.len, 256) as u32)
+    let n: u32 = foreign("GetEnvironmentVariableA@kernel32", (name, at, room))
+    if n == 0 || n >= room { None } else { Some(n as usize) }
 }
 
 pub const INFORMATION_BYTES: usize = 432
