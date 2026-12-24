@@ -1,0 +1,55 @@
+use layout.{Cell, Link, Source}
+use vm.Vm
+
+const AGE_MOST: u32 = 2
+pub const HEAP_GROWS: i64 = 2
+const GROWN_MOST: usize = 0x10_0000
+
+pub struct Later {
+    pub source: Link<Source> = Link.none()
+    pub memo: Link<Cell> = Link.none()
+    pub covered: u32 = 0
+    age: u32 = 0
+    at: usize = 0
+    pub used: usize = 0
+    most: usize = 0
+    pub heap_most: i64 = 0
+    busy: bool = false
+}
+
+impl Later {
+    pub fn of(
+        source: Link<Source>,
+        memo: Link<Cell>,
+        covered: u32,
+        at: usize,
+        used: usize
+    ) -> Later {
+        Later { source, memo, covered, at, used, most: used +| used / 2 +| GROWN_MOST }
+    }
+    pub fn has(self, source: Link<Source>) -> bool {
+        self.at != 0 && self.source.bits == source.bits
+    }
+    pub fn begin(mut self) -> usize {
+        self.busy = true
+        self.age = 0
+        self.at
+    }
+    pub fn end(mut self, used: usize) -> bool {
+        self.busy = false
+        self.used = used
+        used < self.most
+    }
+}
+
+pub fn later_drop(mut vm: Vm) {
+    if vm.later.at == 0 || vm.later.busy { return }
+    vm.later = Later {}
+    vm.scratch.drop_aside()
+}
+
+pub fn later_age(mut vm: Vm) {
+    if vm.later.at == 0 { return }
+    vm.later.age += 1
+    if vm.later.age > AGE_MOST || vm.heap.total() > vm.later.heap_most { later_drop(mut vm) }
+}

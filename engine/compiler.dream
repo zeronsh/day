@@ -177,6 +177,7 @@ pub struct Compiler {
     pub refused: Refusal? = None
     pub given: Vec<BindingId> = []
     pub first: usize = 0
+    pub last: usize = 0
 }
 
 @noinline
@@ -190,23 +191,8 @@ pub fn generate(
     fails Refusal
 {
     var c = Compiler { r: move r, given: move given }
-    let span = c.r.tree.span
-    c.unit.code = roomy(span, 4)
-    c.first = place(c.unit.code) as usize
-    c.unit.constants = roomy(span, 8)
-    c.unit.functions = roomy(span, 128)
-    c.unit.lines = roomy(span, 4)
-    c.unit.inner = roomy(span, 128)
-    c.unit.upvalues = roomy(span, 32)
-    c.unit.texts = roomy(span, 32)
-    c.unit.free = roomy(span, 32)
-    c.unit.known = roomy(span, 16)
-    if c.r.too_deep { fail Refusal { pos: c.r.func_of(root).pos, message: TOO_DEEP } }
-    let is_module = c.r.module && !c.r.again
-    if is_module { c.scan_module() }
-    c.unit.root = c.function(root, name)
+    c.program(root, name)
     if c.refused is Some(refusal) { fail refusal }
-    if is_module { c.unit.module = Some(replace(mut c.scan, Scan {}).module) }
     c
 }
 
@@ -233,6 +219,42 @@ pub fn is_index(text: [u8]) -> bool {
 }
 
 impl Compiler {
+    @noinline
+    fn program(mut self, root: FnId, name: Name)
+        needs Alloc
+    {
+        let span = self.r.tree.span
+        self.unit.code = roomy(span, 4)
+        self.first = place(self.unit.code) as usize
+        self.unit.constants = roomy(span, 8)
+        self.unit.functions = roomy(span, 128)
+        self.unit.lines = roomy(span, 4)
+        self.unit.inner = roomy(span, 128)
+        self.unit.upvalues = roomy(span, 32)
+        self.unit.free = roomy(span, 32)
+        self.unit.known = roomy(span, 16)
+        self.unit.texts = roomy(span, 32)
+        self.last = place(self.unit.texts) as usize
+        if self.r.too_deep {
+            self.g.pos = self.r.func_of(root).pos
+            return self.refuse(TOO_DEEP)
+        }
+        let is_module = self.r.module && !self.r.again
+        if is_module { self.scan_module() }
+        self.unit.root = self.function(root, name)
+        if is_module { self.unit.module = Some(replace(mut self.scan, Scan {}).module) }
+    }
+
+    @noinline
+    pub fn one_more(mut self, f: FnId)
+        needs Alloc
+    {
+        self.unit.clear()
+        self.give(f)
+        self.unit.clear()
+        self.unit.root = self.function(f, Name {})
+    }
+
     @cold
     @noinline
     pub fn refuse(mut self from message, message: str) {

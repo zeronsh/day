@@ -60,6 +60,7 @@ pub struct Wait {
     pub host: u8
     pub is_named: bool
     pub in_module: bool
+    pub f: u32
 }
 
 @ordered
@@ -69,6 +70,7 @@ struct Words {
 }
 
 const WORDS_BYTES: usize = 16
+const ALL: u32 = 0xffff_ffff
 
 @ordered
 pub struct Known {
@@ -133,7 +135,7 @@ impl Gc<Scope> {
 
 enum Texts {
     Stored(Image)
-    Made(view Compiled, Regs)
+    Made(view Compiled, Regs, u32)
 }
 
 struct Load {
@@ -180,6 +182,14 @@ fn unique(mut vm: Vm, text: Gc<Text>) -> Value
     if key.is_index() { text.value() } else { key.value() }
 }
 
+@noinline
+fn word_new(mut vm: Vm, bytes: [u8], as_name: bool) -> Value
+    fails Thrown
+{
+    let key = if as_name { vm.key_of_bytes(bytes)? } else { Key.of_index(0) }
+    if key.is_index() { text_of_bytes(mut vm, bytes)?.value() } else { key.value() }
+}
+
 fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
     fails Thrown
 {
@@ -189,7 +199,8 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
             let text = stored_text(mut vm, image, at)?
             if as_name { unique(mut vm, text)? } else { text.value() }
         }
-        Made(made, memo) => {
+        Made(made, memo, covered) => {
+            if covered != ALL && at >= covered { return word_new(mut vm, made.text(at), as_name)? }
             let i = if at < FRESH {
                 at as u64
             } else {
@@ -200,9 +211,7 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
             let v = if known.string() is Some(text) {
                 unique(mut vm, text)?
             } else {
-                let bytes = made.text(at)
-                let key = if as_name { vm.key_of_bytes(bytes)? } else { Key.of_index(0) }
-                if key.is_index() { text_of_bytes(mut vm, bytes)?.value() } else { key.value() }
+                word_new(mut vm, made.text(at), as_name)?
             }
             memo.put(i, v)
             barrier_cell(mut vm, Gc.at(memo.at - 8))
@@ -449,6 +458,7 @@ fn waiting(mut vm: Vm, l: Load, c: Gc<Code>, f: Function)
     to.now().host = w.host
     to.now().is_named = w.is_named
     to.now().in_module = w.in_module
+    to.now().f = w.f
     c.k.put(0, cell.value())
     barrier_cell(mut vm, c.cell())
     for (i, x) in free.iter().enumerate() {
@@ -494,7 +504,7 @@ fn code_fill(mut vm: Vm, l: Load, c: Gc<Code>, f: Function, upvalues: [Upvalue])
     let handlers = l.unit.handlers_of(f)
     let lines = match l.texts {
         Stored(image) => image.lines_of(f)
-        Made(_, _) => l.unit.lines_of(f)
+        Made(_, _, _) => l.unit.lines_of(f)
     }
     block(mut vm, c, f.registers, upvalues, Sizes {
         ins: code.len
@@ -538,7 +548,7 @@ fn word_at(mut vm: Vm, l: Load, at: Extent) -> Value
 {
     let bytes = match l.texts {
         Stored(image) => image.extent(at)
-        Made(made, _) => made.names.text(at)
+        Made(made, _, _) => made.names.text(at)
     }
     text_of_bytes(mut vm, bytes)?.value()
 }
@@ -619,8 +629,20 @@ fn known_cell(mut vm: Vm, words: [u32]) -> Value
 pub fn load_made(mut vm: Vm, made: Compiled, source: Gc<Source>) -> Gc<Code>
     fails Thrown
 {
-    let memo = alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
-    let texts = Made(made, Regs { at: memo.bits + 8 })
+    let memo = memo_new(mut vm, made)?
+    load_noting(mut vm, made, source, memo)?
+}
+
+pub fn memo_new(mut vm: Vm, made: Compiled) -> Gc<Cell>
+    fails Thrown
+{
+    alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
+}
+
+pub fn load_noting(mut vm: Vm, made: Compiled, source: Gc<Source>, memo: Gc<Cell>) -> Gc<Code>
+    fails Thrown
+{
+    let texts = Made(made, Regs { at: memo.bits + 8 }, ALL)
     let knowledge = known_cell(mut vm, made.unit.known)?
     whole(mut vm, Load { unit: made.unit, texts, source, knowledge })?
 }
@@ -643,16 +665,34 @@ fn adopt(mut vm: Vm, c: Gc<Code>, from: Gc<Code>) {
 pub fn body_made(mut vm: Vm, made: Compiled, c: Gc<Code>)
     fails Thrown
 {
-    let memo = alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
-    let texts = Made(made, Regs { at: memo.bits + 8 })
+    let memo = memo_new(mut vm, made)?
+    let texts = Made(made, Regs { at: memo.bits + 8 }, ALL)
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
-    let l = Load {
+    body_filled(mut vm, made, c, Load {
         unit: made.unit
         texts
         source: Gc.at(c.source.bits)
         knowledge: wait.knowledge
         known_from: wait.known_from
-    }
+    })?
+}
+
+pub fn body_noted(mut vm: Vm, made: Compiled, c: Gc<Code>, memo: Link<Cell>, covered: u32)
+    fails Thrown
+{
+    let knowledge = known_cell(mut vm, made.unit.known)?
+    let texts = Made(made, Regs { at: memo.bits + 8 }, covered)
+    body_filled(mut vm, made, c, Load {
+        unit: made.unit
+        texts
+        source: Gc.at(c.source.bits)
+        knowledge
+    })?
+}
+
+fn body_filled(mut vm: Vm, made: Compiled, c: Gc<Code>, l: Load)
+    fails Thrown
+{
     let Some(f) = made.unit.functions.at(made.unit.root as usize) else { fail damaged(mut vm) }
     let fresh = code_cell(mut vm, l, f)?
     code_fill(mut vm, l, fresh, f, upvalues_of(c))?

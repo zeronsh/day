@@ -90,6 +90,36 @@ impl Compiler {
         (free, up)
     }
 
+    fn comes_from(mut self, f: FnId, b: BindingId, tdz: bool) -> BindingId
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        let (literal, global) = (at.literal, at.global)
+        if global { return BindingId {} }
+        let itself = self.called_itself(f, b)
+        if itself == f { return BindingId {} }
+        if itself.is_some() { return self.r.fns[itself.at as usize].callee_b }
+        let known = literal.is_some() && !tdz && self.const_value(literal).is_some()
+        if known { BindingId {} } else { b }
+    }
+
+    pub fn give(mut self, f: FnId)
+        needs Alloc
+    {
+        self.given.clear()
+        let list = self.r.fns[f.at as usize].free
+        let seen = 0xbfff_ffff - f.at
+        for i in 0..list.len as usize / 2 {
+            let b = BindingId { at: self.r.pool.of(list)[i * 2] }
+            let tdz = self.r.pool.of(list)[i * 2 + 1] % 2 == 1
+            let at = self.r.at(b)
+            if at.kind == Callee || at.noted == seen { continue }
+            self.r.bindings[b.at as usize].noted = seen
+            let up = self.comes_from(f, b, tdz)
+            if up.is_some() { self.given.push(up) }
+        }
+    }
+
     pub fn defer_function(mut self, f: FnId, name: Name) -> u32?
         needs Alloc
     {
@@ -156,6 +186,7 @@ impl Compiler {
             host: host as u8
             is_named
             in_module: self.r.module
+            f: if self.r.module || self.r.again { 0 } else { f.at }
         })
         Some(self.unit.functions.len as u32 - 1)
     }

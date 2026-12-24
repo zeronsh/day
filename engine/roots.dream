@@ -4,6 +4,7 @@ use heap.Heap
 use jobs.jobs_mark
 use json_node.Nodes
 use json_plan.Writers
+use later.{later_age, later_drop}
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
 use platform.{page_size, pages_give_back, stack_wipe}
@@ -54,6 +55,7 @@ fn span_mark(mut h: Heap, from: u64, to: u64) {
 pub fn roots_drop_dead(mut vm: Vm) {
     instances_drop_dead(mut vm)
     vm.atoms.seen_drop()
+    later_age(mut vm)
     if !vm.heap.cycle.full { return }
     vm.shapes.drop_dead_roots(vm.heap)
     caches_drop_dead(mut vm)
@@ -71,6 +73,7 @@ pub fn roots_trim(mut vm: Vm) {
     if vm.cached { span_clear(vm.gets.at as usize, vm.gets.at as usize + CACHE_BYTES, page) }
     vm.cached = false
     vm.regexps.room.trim()
+    later_drop(mut vm)
     vm.scratch.rest()
 }
 
@@ -131,6 +134,7 @@ pub fn ran_out(mut vm: Vm) -> Thrown {
         return Thrown {}
     }
     vm.heap.refusing = true
+    later_drop(mut vm)
     let message = if vm.heap.starved { "Out of memory" } else { "Heap limit exceeded" }
     vm.heap.starved = false
     let thrown = range_error(mut vm, message)

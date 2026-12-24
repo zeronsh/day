@@ -1,4 +1,4 @@
-use scratch.{Mark, scratch_open}
+use scratch.{Mark, PLACE, scratch_open}
 use platform.pages_give_back
 use ast.FuncKind
 use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
@@ -9,10 +9,11 @@ use compile_source.{
 use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use nested.own_length
-use raw.here
+use raw.{held_at, here, place}
+use later.{HEAP_GROWS, Later, later_drop}
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
-use load.{Known, Scope, Wait, body_made, body_stored, load_made}
+use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
 use parser.{Form, Options}
 use resolve.World
 use shape.{ACCESSOR, WRITABLE}
@@ -150,6 +151,7 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
     work_claim(mut vm, source, 0, source.bytes)?
+    if source.bytes > SMALL { later_drop(mut vm) }
     let mark = scratch_open(mut vm, source.bytes as usize)?
     defer vm.scratch.close(source.bytes > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
@@ -157,14 +159,72 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     let made = made_of(mut vm, source, Options { ..options, stack }) catch {
         e => fail refused(mut vm, source, e)
     }
-    room_back(made, mark)
+    if made.rest is Some(_) && mark.room() == PLACE && source.bytes <= KEPT_MOST {
+        return kept_load(mut vm, move made, source, mark)?
+    }
+    room_back(mark, made.from, made.done)
     load_made(mut vm, made, source)?
 }
 
-fn room_back(made: Compiled, mark: Mark) {
-    let (from, start) = (made.from, mark.start())
-    if made.done < WORTH_GIVING || from < start { return }
-    if from - start +| made.done <= mark.room() { pages_give_back(from, made.done) }
+fn room_used(mark: Mark) -> usize
+    needs Alloc
+{
+    let end: Vec<u64> = Vec.with_capacity(1)
+    place(end) as usize -| mark.start()
+}
+
+@noinline
+fn kept_load(mut vm: Vm, move made: Compiled, source: Gc<Source>, mark: Mark) -> Gc<Code>
+    needs Alloc
+    fails Thrown
+{
+    var all: Vec<Compiled> = Vec.with_capacity(1)
+    all.push(move made)
+    let at = place(all.leak())
+    var kept = held_at<Compiled>(at)
+    let memo = memo_new(mut vm, kept)?
+    let covered = kept.names.count() as u32
+    let code = load_noting(mut vm, kept, source, memo)?
+    kept.unit.clear()
+    room_back(mark, kept.first, kept.last -| kept.first)
+    let used = room_used(mark)
+    if vm.scratch.keep(mark) {
+        vm.later = Later.of(source.link(), memo.link(), covered, at as usize, used)
+        vm.later.heap_most = vm.heap.total() +| source.bytes as i64 *% HEAP_GROWS
+    }
+    code
+}
+
+@noinline
+fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
+    fails Thrown
+{
+    let mark = vm.scratch.aside_mark()
+    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    let below: Vec<u8> = Vec.with_capacity(vm.later.used)
+    below.leak()
+    let (memo, covered) = (vm.later.memo, vm.later.covered)
+    let stack = room(vm)
+    var made = held_at<Compiled>(vm.later.begin() as u64)
+    let refusal = if try made.one_more(f, stack) is Err(e) {
+        Some(refused(mut vm, Gc.at(c.source.bits), e, false))
+    } else if try body_noted(mut vm, made, c, memo, covered) is Err(e) {
+        Some(e)
+    } else {
+        None
+    }
+    let fits = vm.later.end(room_used(mark))
+    if refusal is Some(e) {
+        later_drop(mut vm)
+        fail e
+    }
+    if !fits { later_drop(mut vm) }
+}
+
+fn room_back(mark: Mark, from: usize, bytes: usize) {
+    let start = mark.start()
+    if bytes < WORTH_GIVING || from < start { return }
+    if from - start +| bytes <= mark.room() { pages_give_back(from, bytes) }
 }
 
 pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Options {}) -> Gc<Code>
@@ -177,6 +237,7 @@ pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Optio
 const SMALL: u64 = 0x1000
 const MIDDLE: u32 = 0x2000
 const WORTH_GIVING: usize = 0x10_0000
+const KEPT_MOST: u64 = 0x1000_0000
 
 struct Words { all: Vec<Vec<u8>> = [] }
 
@@ -195,11 +256,15 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     fails Thrown
 {
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    let source: Gc<Source> = Gc.at(c.source.bits)
+    if wait.f != 0 && vm.later.has(source.link()) {
+        work_claim(mut vm, source, c.from as u64, c.to as u64)?
+        if vm.later.has(source.link()) { return compile_later(mut vm, c, wait.f)? }
+    }
     let own = own_length(wait.inside(), c.to - c.from)
     let mark = scratch_open(mut vm, own as usize + wait.inside().len)?
     defer vm.scratch.close(own > MIDDLE)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
-    let source: Gc<Source> = Gc.at(c.source.bits)
     var words = Words {}
     var free: Vec<Free> = []
     for x in wait.known() {
@@ -246,7 +311,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     let made = compile_waiting(source.told(), inside, text_of, room(vm)) catch {
         e => fail refused(mut vm, source, e, false)
     }
-    room_back(made, mark)
+    room_back(mark, made.from, made.done)
     body_made(mut vm, made, c)?
 }
 

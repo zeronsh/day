@@ -4,7 +4,7 @@ use resolve.FnId
 use names.Name
 use compiler.{Compiler, generate}
 use names.Names
-use raw.place
+use raw.{here, place}
 use parser.{Form, Options, parse, parse_again}
 use resolve.{EnvId, Resolver, World}
 use unit.{
@@ -19,6 +19,9 @@ pub struct Compiled {
     pub done: usize
     pub unit: Unit
     pub names: Names
+    pub rest: Resolver? = None
+    pub first: usize = 0
+    pub last: usize = 0
 }
 
 impl Compiled {
@@ -30,6 +33,22 @@ impl Compiled {
             []
         }
     }
+
+    @noinline
+    pub fn one_more(mut self, f: u32, stack: usize)
+        needs Alloc
+        fails Refused
+    {
+        let Some(r) = replace(mut self.rest, None) else { fail Refused { pos: 0, message: [] } }
+        var c = Compiler { r: move r, unit: replace(mut self.unit, Unit {}) }
+        swap(mut c.r.tree.names, mut self.names)
+        c.r.floor = here() -| stack
+        c.one_more(FnId { at: f })
+        if c.refused is Some(e) { fail Refused { pos: e.pos, message: e.message.bytes().to_vec() } }
+        swap(mut c.r.tree.names, mut self.names)
+        self.unit = move c.unit
+        self.rest = Some(move c.r)
+    }
 }
 
 pub struct Refused {
@@ -37,11 +56,24 @@ pub struct Refused {
     pub message: Vec<u8>
 }
 
-fn close(move c: Compiler) -> Compiled {
-    let c = move c
+fn close(move c: Compiler) -> Compiled
+    needs Alloc
+{
+    var c = move c
     let (from, to) = (place(c.r.tree.nodes) as usize, c.first)
+    let (first, last) = (c.first, c.last)
     let done = if c.r.tree.names.is_within(from, to) { 0 } else { to -| from }
-    Compiled { unit: move c.unit, names: move c.r.tree.names, from, done }
+    let waits = c.unit.waiting.len != 0 && !c.r.module && !c.r.again
+    let names = replace(mut c.r.tree.names, Names.new([]))
+    Compiled {
+        unit: move c.unit
+        names: move names
+        from
+        done
+        first
+        last
+        rest: if waits { Some(move c.r) } else { None }
+    }
 }
 
 fn finish(
