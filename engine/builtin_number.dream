@@ -1,4 +1,5 @@
 use bigint.bigint_to_f64
+use chars.Chars
 use chars.Chars.{Narrow, Wide}
 use function.proto_for
 use layout
@@ -103,7 +104,7 @@ pub fn number_call(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     if args.len == 0 { return Value.int(0) }
     let n = vm.to_numeric(args[0])?
-    if n.is_bigint() { Value.number(bigint_to_f64(n)) } else { n }
+    if n.is_bigint() { boxed(bigint_to_f64(n)) } else { n }
 }
 
 pub fn number_new(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -137,14 +138,24 @@ pub fn global_is_nan(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.bool(f != f)
 }
 
+@noinline
+fn boxed(f: f64) -> Value { Value.number(f) }
+
+@noinline
+fn letters(mut vm: Vm, v: Value) -> Chars
+    fails Thrown
+{
+    let s = vm.to_text(v)?
+    vm.chars(s)?
+}
+
 pub fn parse_float(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let v = arg(args, 0)
     if v.is_int() { return v }
-    if v.is_double() { return Value.number(v.to_double() + 0.0) }
-    let s = vm.to_text(v)?
-    Value.number(number_read.parse_float(vm.chars(s)?))
+    if v.is_double() { return boxed(v.to_double() + 0.0) }
+    boxed(number_read.parse_float(letters(mut vm, v)?))
 }
 
 pub fn parse_int(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -154,11 +165,11 @@ pub fn parse_int(mut vm: Vm, this: Value, args: [Value]) -> Value
     if v.is_number() && (args.len < 2 || args[1] == Value.int(10)) {
         if v.is_int() { return v }
         let f = v.to_double()
-        if f.abs() >= 1e-6 && f.abs() < 1e21 { return Value.number(f.trunc()) }
+        if f.abs() >= 1e-6 && f.abs() < 1e21 { return boxed(f.trunc()) }
     }
     let s = vm.to_text(v)?
     let radix = if args.len > 1 { vm.to_int32(args[1])? } else { 0 }
-    Value.number(number_read.parse_int(vm.chars(s)?, radix))
+    boxed(number_read.parse_int(letters(mut vm, s.value())?, radix))
 }
 
 pub fn radix_arg(mut vm: Vm, v: Value) -> u32
@@ -201,7 +212,7 @@ fn in_radix(mut vm: Vm, f: f64, radix: u32) -> Value
 fn number_value_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    Value.number(this_number(mut vm, this)?)
+    boxed(this_number(mut vm, this)?)
 }
 
 fn digits_within(mut vm: Vm, digits: f64, low: usize, message: str) -> usize
