@@ -1,7 +1,6 @@
 use calls.{stack_low, too_deep}
 use frame.Regs
 use iterate.{iterate_close, iterate_next, iterate_open}
-use convert.f64_to_int32
 use layout.{Gc, Thrown}
 use math
 use math.{ExactSum, Random}
@@ -31,8 +30,8 @@ pub const MATH: [Member; 46] = [
     method("fround", 1, one, quick.MATH_FROUND),
     method("min", 2, extremum, quick.MATH_MIN),
     method("max", 2, extremum, quick.MATH_MAX),
-    method("imul", 2, two, quick.MATH_IMUL),
-    method("clz32", 1, one, quick.MATH_CLZ32),
+    method("imul", 2, math_imul, quick.MATH_IMUL),
+    method("clz32", 1, math_clz32, quick.MATH_CLZ32),
     method("acos", 1, one, quick.MATH_ACOS),
     method("acosh", 1, one, quick.MATH_ACOSH),
     method("asin", 1, one, quick.MATH_ASIN),
@@ -65,7 +64,7 @@ const ONES: [static fn(f64) -> f64; 32] = [
     math.floor, math.ceil, math.trunc, math.round, math.sqrt, math.abs, math.sign, math.fround,
     math.f16round, math.acos, math.acosh, math.asin, math.asinh, math.atan, math.atanh, math.cbrt,
     math.expm1, math.cos, math.cosh, math.exp, math.ln, math.log1p, math.log2, math.log10,
-    math.sin, math.sinh, math.tan, math.tanh, math.leading, math.abs, math.abs, math.abs
+    math.sin, math.sinh, math.tan, math.tanh, math.abs, math.abs, math.abs, math.abs
 ]
 
 fn one(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -85,11 +84,22 @@ fn two(mut vm: Vm, this: Value, args: [Value]) -> Value
     let y = vm.to_number(arg(args, 1))?
     Value.number(if which == quick.MATH_POW {
         math.pow(x, y)
-    } else if which == quick.MATH_ATAN2 {
-        math.atan2(x, y)
     } else {
-        math.imul(f64_to_int32(x), f64_to_int32(y)) as f64
+        math.atan2(x, y)
     })
+}
+
+fn math_imul(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let x = vm.to_int32(arg(args, 0))?
+    Value.int(math.imul(x, vm.to_int32(arg(args, 1))?))
+}
+
+fn math_clz32(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.int(math.clz32(vm.to_int32(arg(args, 0))?))
 }
 
 fn extremum(mut vm: Vm, this: Value, args: [Value]) -> Value

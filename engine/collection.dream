@@ -88,7 +88,9 @@ pub fn slot_at(table: u64, i: u64) -> u32 { half_at(slot_place(table, i)) }
 
 @inline
 pub fn normal(key: Value) -> Value {
-    if key.is_double() { Value.number(key.to_double() + 0.0) } else { key }
+    if !key.is_double() { return key }
+    let f = key.to_double()
+    if f == f && f != f.trunc() { key } else { Value.number(f + 0.0) }
 }
 
 @inline
@@ -295,7 +297,13 @@ fn gone_before(gone: Gc<Cell>, at: u64) -> u64 {
 }
 
 @noinline
-fn entries_moved<const PAIRS: bool>(table: Gc<Table>, log: u32, first: u64, end: u64, to: u64) -> u32 {
+fn entries_moved<const PAIRS: bool>(
+    table: Gc<Table>,
+    log: u32,
+    first: u64,
+    end: u64,
+    to: u64
+) -> u32 {
     let (content, shift, slots) = (table.content, (64 -% log) % 64, table.bits)
     let mask = (1u64 << (log % 64)) -% 1
     var (from, into, count) = (first, to, 0u32)
@@ -340,7 +348,10 @@ fn rehash(mut vm: Vm, c: Gc<Collection>, log: u32)
     }
     let old = c.held()
     let to = table.bits +% HEAD +% cap as u64 * 8
-    let (first, end) = (c.entries +% ((old.first as u64) << by), c.entries +% ((old.used as u64) << by))
+    let (first, end) = (
+        c.entries +% ((old.first as u64) << by),
+        c.entries +% ((old.used as u64) << by)
+    )
     table.now().used = if pairs {
         entries_moved<true>(table, log, first, end, to)
     } else {
