@@ -1323,3 +1323,579 @@ ghost fn inner_same(x: [u64], y: [u64], u: [u64], v: [u64], d: [u64], m: [u64], 
     assert value(y) == value(v) by same_value(y, v)
     assert crosswise(m, x, y, u, v, less == less) by inner(x, y, u, v, d, d, m, less, less)
 }
+
+ghost fn digit_small(q: u64, d: u64, rest: u64, high: u64, x: u64)
+    requires high < d && rest >= d && q * d + rest == high * (HALF * HALF) + x
+    ensures q + 1 <= u64.MAX
+{
+    assert high * (HALF * HALF) + HALF * HALF <= d * (HALF * HALF)
+    assert (q + 1) * d < d * (HALF * HALF)
+}
+
+ghost fn digit_down(old: [u64], a: [u64], b: [u64], x: u64, q: u64, d: u64, r: u64, left: u64)
+    requires old.len > 0 && a.len == old.len && old[0] == x && a[0] == q && a[1..] == b
+    requires value(old[1..]) == value(b) * d + r && q * d + left == r * (HALF * HALF) + x
+    ensures value(old) == value(a) * d + left
+{
+    let n = a.len - 1
+    assert value(old) == old[0] + HALF * HALF * value(old[1..]) by first_apart(old, n)
+    assert value(a) == a[0] + HALF * HALF * value(a[1..]) by first_apart(a, n)
+    assert value(a[1..]) == value(b) by same_value(a[1..], b)
+    assert value(a) * d == q * d + HALF * HALF * value(b) * d
+    assert HALF * HALF * value(old[1..]) == HALF * HALF * value(b) * d + HALF * HALF * r
+}
+
+ghost fn not_empty(p: [u64], w: [u64], d: [u64], e: u64)
+    requires w.len == d.len && e > 0 && e * power(d.len) <= value(p) * value(d) + value(w)
+    ensures value(p) >= 1
+{
+    assert value(w) + 1 <= power(w.len) by bounded(w)
+    assert 0 * power(d.len) + power(d.len) <= e * power(d.len) by one_above(0, e, d.len)
+    if value(p) == 0 { assert value(d) * value(p) == value(d) * 0 by times_same(d, p, 0) }
+}
+
+ghost fn one_less(q: [u64], p: [u64], none: bool)
+    requires value(q) + power(0) == value(p) + none as u64 * power(q.len) && value(p) >= 1
+    ensures !none && value(q) + 1 == value(p)
+{
+    assert power(0) == 1
+    assert value(q) + 1 <= power(q.len) by bounded(q)
+    if !none { assert none as u64 * power(q.len) == 0 by scaled(none as u64, 0, power(q.len)) }
+}
+
+ghost fn split_flag(e: u64, c: bool, n: usize)
+    requires c as u64 <= e
+    ensures (e - c as u64) * power(n) + c as u64 * power(n) == e * power(n)
+{}
+
+ghost fn lowered(q: [u64], p: [u64], u: [u64], w: [u64], d: [u64], e: u64, c: bool)
+    requires value(q) + 1 == value(p) && value(u) + c as u64 * power(d.len) == value(w) + value(d)
+    requires c as u64 <= e
+    ensures value(q) * value(d) + value(u) + e * power(d.len) ==
+        value(p) * value(d) + value(w) + (e - c as u64) * power(d.len)
+{
+    assert (e - c as u64) * power(d.len) + c as u64 * power(d.len) ==
+        e * power(d.len) by split_flag(e, c, d.len)
+    assert value(p) * value(d) == value(q) * value(d) + value(d)
+}
+
+ghost fn still_below(u: [u64], w: [u64], d: [u64], e: u64, c: bool)
+    requires e > 0 && w.len == d.len && value(u) + c as u64 * power(d.len) == value(w) + value(d)
+    ensures value(u) < value(d) + (e - c as u64) * power(d.len)
+{
+    assert value(w) + 1 <= power(w.len) by bounded(w)
+    assert 0 * power(d.len) + power(d.len) <= e * power(d.len) by one_above(0, e, d.len)
+    if c {
+        assert (e - 1) * power(d.len) >= 0
+    } else {
+        assert c as u64 * power(d.len) == 0 by scaled(c as u64, 0, power(d.len))
+    }
+}
+
+ghost fn enough(w: [u64], d: [u64], e: u64)
+    requires w.len == d.len && (e > 0 || value(d) <= value(w))
+    ensures value(d) <= value(w) + e * power(d.len)
+{
+    assert value(d) + 1 <= power(d.len) by bounded(d)
+    if e > 0 {
+        assert 0 * power(d.len) + power(d.len) <= e * power(d.len) by one_above(0, e, d.len)
+    } else {
+        assert e * power(d.len) == 0 by scaled(e, 0, power(d.len))
+    }
+}
+
+ghost fn from_above(u: [u64], w: [u64], d: [u64], e: u64, c: bool)
+    requires value(u) + value(d) == value(w) + c as u64 * power(u.len) && u.len == d.len
+    requires value(d) <= value(w) + e * power(d.len)
+    ensures c as u64 <= e
+{
+    assert value(u) + 1 <= power(u.len) by bounded(u)
+    if e == 0 {
+        assert e * power(d.len) == 0 by scaled(e, 0, power(d.len))
+        assert !c && value(u) + value(d) == value(w) by no_borrow(u, w, d, c)
+    }
+}
+
+ghost fn quotient_small(q: u64, w: [u64], d: [u64], e: u64)
+    requires value(d) <= value(w) + e * power(d.len)
+    requires q * value(d) + value(w) + e * power(d.len) < HALF * HALF * value(d)
+    ensures q + 1 <= u64.MAX
+{
+    assert (q + 1) * value(d) < HALF * HALF * value(d)
+}
+
+ghost fn raised(q: u64, u: [u64], w: [u64], d: [u64], e: u64, c: bool)
+    requires value(u) + value(d) == value(w) + c as u64 * power(d.len) && c as u64 <= e
+    ensures (q + 1) * value(d) + value(u) + (e - c as u64) * power(d.len) ==
+        q * value(d) + value(w) + e * power(d.len)
+{
+    assert (e - c as u64) * power(d.len) + c as u64 * power(d.len) ==
+        e * power(d.len) by split_flag(e, c, d.len)
+    assert (q + 1) * value(d) == q * value(d) + value(d)
+}
+
+ghost fn single(a: [u64])
+    requires a.len == 1
+    ensures value(a) == a[0]
+{
+    assert value(a) == value(a[..0]) + a[0] * power(0) by unfolded(a, 0)
+    assert power(0) == 1
+}
+
+ghost fn parted(x: u64, y: u64, n: usize)
+    requires y <= x
+    ensures (x - y) * power(n) + y * power(n) == x * power(n)
+{}
+
+ghost fn times_value(a: [u64], x: u64, d: [u64])
+    requires value(a) == x
+    ensures value(a) * value(d) == x * value(d)
+{}
+
+ghost fn same_top(w: [u64], b: [u64], d: [u64], x: u64, out: u64, i: usize, n: usize)
+    requires value(w) + value(d) * x == value(b) + out * power(i) && i == n
+    ensures value(w) + value(d) * x == value(b) + out * power(n)
+{}
+
+ghost fn topped_limb(a: [u64], low: [u64], top: u64, n: usize)
+    requires a.len == n + 1 && a[..n] == low && a[n] == top
+    ensures value(a) == value(low) + top * power(n)
+{
+    assert value(a) == value(a[..n]) + a[n] * power(n) by unfolded(a, n)
+    assert value(a[..n]) == value(low) by same_value(a[..n], low)
+}
+
+ghost fn window_below(w: [u64], up: [u64], d: [u64])
+    requires w.len > 0 && w[1..] == up && value(up) < value(d)
+    ensures value(w) < HALF * HALF * value(d)
+{
+    assert value(w) == w[0] + HALF * HALF * value(w[1..]) by first_apart(w, w.len - 1)
+    assert value(w[1..]) == value(up) by same_value(w[1..], up)
+}
+
+ghost fn quotients_join(
+    old: [u64],
+    mid: [u64],
+    q: [u64],
+    p: [u64],
+    d: [u64],
+    rem: [u64],
+    k: usize,
+    n: usize
+)
+    requires k <= q.len &&
+        old.len == q.len + n &&
+        mid.len == old.len &&
+        old[..k] == mid[..k] &&
+        q[k..] == p
+    requires value(old[k..]) == value(p) * value(d) + value(mid[k..k + n])
+    requires value(mid[..k + n]) == value(q[..k]) * value(d) + value(rem)
+    ensures value(old) == value(q) * value(d) + value(rem)
+{
+    assert value(old) == value(old[..k]) + value(old[k..]) * power(k) by joined(old, k)
+    assert value(q) == value(q[..k]) + value(q[k..]) * power(k) by joined(q, k)
+    assert value(q[k..]) == value(p) by same_value(q[k..], p)
+    assert value(q[k..]) * value(d) == value(p) * value(d) by same_times(q[k..], p, d)
+    assert value(mid[..k + n]) == value(mid[..k]) + value(mid[k..k + n]) * power(k) by cut(
+        mid,
+        k,
+        k + n
+    )
+    assert value(old[..k]) == value(mid[..k]) by same_value(old[..k], mid[..k])
+    assert value(old[k..]) * power(k) ==
+        value(q[k..]) * value(d) * power(k) + value(mid[k..k + n]) * power(k) by quotient_scaled(
+            old[k..],
+            q[k..],
+            d,
+            mid[k..k + n],
+            k
+        )
+    assert value(q) * value(d) ==
+        value(q[..k]) * value(d) + value(q[k..]) * value(d) * power(k) by quotient_split(
+            q,
+            q[..k],
+            q[k..],
+            d,
+            k
+        )
+}
+
+ghost fn quotient_scaled(a: [u64], q: [u64], d: [u64], r: [u64], k: usize)
+    requires value(a) == value(q) * value(d) + value(r)
+    ensures value(a) * power(k) == value(q) * value(d) * power(k) + value(r) * power(k)
+{}
+
+ghost fn quotient_split(q: [u64], low: [u64], high: [u64], d: [u64], k: usize)
+    requires value(q) == value(low) + value(high) * power(k)
+    ensures value(q) * value(d) == value(low) * value(d) + value(high) * value(d) * power(k)
+{}
+
+ghost fn short_of(u: [u64], d: [u64], e: u64)
+    requires u.len == d.len && e > 0
+    ensures value(u) < value(d) + e * power(d.len)
+{
+    assert value(u) + 1 <= power(u.len) by bounded(u)
+    assert 0 * power(d.len) + power(d.len) <= e * power(d.len) by one_above(0, e, d.len)
+}
+
+ghost fn digit_joins(old: [u64], mid: [u64], q: [u64], p: [u64], d: [u64], rem: [u64], x: u64)
+    requires q.len > 0 && p.len == q.len && q[0] == x && q[1..] == p[1..]
+    requires old.len >= q.len + d.len && mid.len == old.len && old[0] == mid[0]
+    requires value(old[1..]) == value(p[1..]) * value(d) + value(mid[1..1 + d.len])
+    requires value(mid[..d.len + 1]) == x * value(d) + value(rem)
+    ensures value(old) == value(q) * value(d) + value(rem)
+{
+    let n = d.len
+    assert value(old) == old[0] + HALF * HALF * value(old[1..]) by first_apart(old, old.len - 1)
+    assert value(mid[..n + 1]) ==
+        mid[..n + 1][0] + HALF * HALF * value(mid[..n + 1][1..]) by first_apart(mid[..n + 1], n)
+    assert mid[..n + 1][1..] == mid[1..1 + n]
+    assert value(mid[..n + 1][1..]) == value(mid[1..1 + n]) by same_value(
+        mid[..n + 1][1..],
+        mid[1..1 + n]
+    )
+    assert value(q) == q[0] + HALF * HALF * value(q[1..]) by first_apart(q, q.len - 1)
+    assert value(q[1..]) == value(p[1..]) by same_value(q[1..], p[1..])
+    assert value(q) * value(d) ==
+        x * value(d) + HALF * HALF * value(p[1..]) * value(d) by low_times(q, x, p[1..], d)
+    assert HALF * HALF * value(old[1..]) ==
+        HALF * HALF * value(p[1..]) * value(d) + HALF * HALF * value(mid[1..1 + n])
+}
+
+ghost fn low_times(q: [u64], x: u64, p: [u64], d: [u64])
+    requires value(q) == x + HALF * HALF * value(p)
+    ensures value(q) * value(d) == x * value(d) + HALF * HALF * value(p) * value(d)
+{}
+
+ghost fn all_full(a: [u64])
+    requires forall x in a: x == u64.MAX
+    ensures value(a) + 1 == power(a.len)
+{
+    if a.len > 0 {
+        let n = a.len - 1
+        assert value(a) == value(a[..n]) + a[n] * power(n) by unfolded(a, n)
+        assert value(a[..n]) + 1 == power(n) by all_full(a[..n])
+        assert power(n + 1) == HALF * HALF * power(n) by next(n)
+    }
+}
+
+ghost fn saturated(b: [u64], q: [u64], d: [u64], r: [u64], over: bool, n: usize)
+    requires n == d.len && b.len == 2 * n && value(q) + 1 == power(n)
+    requires value(b[n..]) == value(d)
+    requires value(r) + over as u64 * power(n) == value(b[..n]) + value(d)
+    ensures value(b) == value(q) * value(d) + value(r) + over as u64 * power(n)
+{
+    assert value(b) == value(b[..n]) + value(b[n..]) * power(n) by joined(b, n)
+    assert value(b[n..]) * power(n) == value(d) * power(n) by scaled_values(b[n..], d, n)
+    assert value(d) * power(n) == value(q) * value(d) + value(d) by near_power(q, d, n)
+}
+
+ghost fn scaled_values(a: [u64], b: [u64], n: usize)
+    requires value(a) == value(b)
+    ensures value(a) * power(n) == value(b) * power(n)
+{}
+
+ghost fn near_power(q: [u64], d: [u64], n: usize)
+    requires value(q) + 1 == power(n)
+    ensures value(d) * power(n) == value(q) * value(d) + value(d)
+{}
+
+ghost fn tops_ordered(b: [u64], d: [u64], m: usize, s: usize)
+    requires m + s == d.len && b.len == m + d.len && value(b[m..]) < value(d)
+    ensures value(b[s..][m..]) <= value(d[s..])
+{
+    let u = b[m..]
+    assert b[s..][m..] == u[s..]
+    assert value(b[s..][m..]) == value(u[s..]) by same_value(b[s..][m..], u[s..])
+    assert value(u) == value(u[..s]) + value(u[s..]) * power(s) by joined(u, s)
+    assert value(d) == value(d[..s]) + value(d[s..]) * power(s) by joined(d, s)
+    assert value(d[..s]) + 1 <= power(d[..s].len) by bounded(d[..s])
+    assert value(u[s..]) <= value(d[s..]) by high_ordered(u[s..], d[s..], u, d, d[..s], s)
+}
+
+ghost fn high_ordered(x: [u64], y: [u64], u: [u64], d: [u64], low: [u64], s: usize)
+    requires value(x) * power(s) <= value(u) && value(u) < value(d)
+    requires value(d) == value(low) + value(y) * power(s) && value(low) + 1 <= power(s)
+    ensures value(x) <= value(y)
+{
+    if value(x) > value(y) {
+        assert (value(y) + 1) * power(s) <= value(x) * power(s) by scaled_order(y, x, s)
+    }
+}
+
+ghost fn scaled_order(y: [u64], x: [u64], s: usize)
+    requires value(y) + 1 <= value(x)
+    ensures (value(y) + 1) * power(s) <= value(x) * power(s)
+{}
+
+ghost fn guess_scaled(a: [u64], q: [u64], d: [u64], r: [u64], over: bool, m: usize, s: usize)
+    requires value(a) == value(q) * value(d) + value(r) + over as u64 * power(m)
+    ensures value(a) * power(s) ==
+        value(q) * value(d) * power(s) + value(r) * power(s) + over as u64 * power(m) * power(s)
+{}
+
+ghost fn divisor_split(q: [u64], d: [u64], low: [u64], high: [u64], s: usize)
+    requires value(d) == value(low) + value(high) * power(s)
+    ensures value(q) * value(d) == value(q) * value(low) + value(q) * value(high) * power(s)
+{}
+
+ghost fn next_scaled(a: [u64], b: [u64], m: usize)
+    requires value(a) < value(b)
+    ensures value(a) * power(m) + power(m) <= value(b) * power(m)
+{}
+
+ghost fn half_multiple(m: usize, n: usize, c: usize)
+    requires n >= 2 && m >= 2 * n && c == m / (2 * n)
+    ensures c * n + n <= m && c * n >= n
+{
+    assert c >= 1
+    assert c * (2 * n) <= m
+}
+
+ghost fn same_length(u: [u64], w: [u64], g: [u64], c: bool, i: usize, n: usize)
+    requires value(u) + value(w) == value(g) + c as u64 * power(i) && i == n
+    ensures value(u) + value(w) == value(g) + c as u64 * power(n)
+{}
+
+ghost fn product_taken(q: [u64], d: [u64], w: [u64], g: [u64], u: [u64], short: bool, s: usize)
+    requires s <= d.len && value(w) == value(q) * value(d[..s])
+    requires value(u) + value(w) == value(g) + short as u64 * power(d.len)
+    ensures value(q) * value(d[s..]) * power(s) + value(g) + short as u64 * power(d.len) ==
+        value(q) * value(d) + value(u)
+{
+    assert value(d) == value(d[..s]) + value(d[s..]) * power(s) by joined(d, s)
+    assert value(q) * value(d) ==
+        value(q) * value(d[..s]) + value(q) * value(d[s..]) * power(s) by divisor_split(
+            q,
+            d,
+            d[..s],
+            d[s..],
+            s
+        )
+}
+
+ghost fn guessed(b: [u64], g: [u64], q: [u64], d: [u64], r: [u64], over: bool, s: usize)
+    requires s <= d.len && q.len + s == d.len && b.len == q.len + d.len && g.len == d.len
+    requires b.len < isize.MAX as usize && g[..s] == b[..s] && g[s..] == r
+    requires value(b[s..]) == value(q) * value(d[s..]) + value(r) + over as u64 * power(q.len)
+    ensures value(b) == value(q) * value(d[s..]) * power(s) + value(g) + over as u64 * power(d.len)
+{
+    let (n, m) = (d.len, q.len)
+    assert value(b) == value(b[..s]) + value(b[s..]) * power(s) by joined(b, s)
+    assert value(b[..s]) == value(g[..s]) by same_value(b[..s], g[..s])
+    assert value(b[s..]) * power(s) ==
+        value(q) * value(d[s..]) * power(s) +
+            value(r) * power(s) +
+            over as u64 * power(m) * power(s) by guess_scaled(b[s..], q, d[s..], r, over, m, s)
+    assert value(g) == value(g[..s]) + value(g[s..]) * power(s) by joined(g, s)
+    assert value(g[s..]) * power(s) == value(r) * power(s) by moved(g[s..], r, s)
+    assert over as u64 * power(n) == over as u64 * power(m) * power(s) by out_moves(
+        over as u64,
+        s,
+        m,
+        n
+    )
+}
+
+ghost fn room_below(b: [u64], d: [u64], m: usize)
+    requires m <= b.len && value(b[m..]) < value(d)
+    ensures value(b) < value(d) * power(m)
+{
+    assert value(b) == value(b[..m]) + value(b[m..]) * power(m) by joined(b, m)
+    assert value(b[..m]) + 1 <= power(b[..m].len) by bounded(b[..m])
+    assert value(b[m..]) * power(m) + power(m) <= value(d) * power(m) by next_scaled(b[m..], d, m)
+}
+
+ghost fn never_above(
+    g: [u64],
+    q: [u64],
+    d: [u64],
+    w: [u64],
+    u: [u64],
+    over: bool,
+    short: bool,
+    s: usize
+)
+    requires s <= d.len && q.len + s == d.len && g.len == d.len
+    requires !over && value(g[s..]) < value(d[s..]) || value(q) + 1 == power(q.len)
+    requires value(q) * value(d[s..]) * power(s) + value(g) + over as u64 * power(d.len) <
+        value(d) * power(q.len)
+    requires value(u) + value(w) == value(g) + short as u64 * power(d.len)
+    requires value(q) * value(d[s..]) * power(s) + value(g) + short as u64 * power(d.len) ==
+        value(q) * value(d) + value(u)
+    ensures short == over && value(u) < value(d) || short && !over
+{
+    if value(q) + 1 == power(q.len) {
+        assert value(d) * power(q.len) == value(q) * value(d) + value(d) by near_power(q, d, q.len)
+        full_below(d, u, over, short)
+    } else {
+        if !short { small_below(g, d, w, u, short, s) }
+    }
+}
+
+ghost fn full_below(d: [u64], u: [u64], over: bool, short: bool)
+    requires value(u) + over as u64 * power(d.len) < value(d) + short as u64 * power(d.len)
+    ensures short == over && value(u) < value(d) || short && !over
+{
+    assert value(d) + 1 <= power(d.len) by bounded(d)
+    if over && !short {
+        assert over as u64 * power(d.len) == 1 * power(d.len) by scaled(
+            over as u64,
+            1,
+            power(d.len)
+        )
+        assert short as u64 * power(d.len) == 0 by scaled(short as u64, 0, power(d.len))
+    }
+    if over == short {
+        assert over as u64 * power(d.len) == short as u64 * power(d.len) by scaled(
+            over as u64,
+            short as u64,
+            power(d.len)
+        )
+    }
+}
+
+ghost fn small_below(g: [u64], d: [u64], w: [u64], u: [u64], short: bool, s: usize)
+    requires !short && s <= d.len && g.len == d.len && value(g[s..]) < value(d[s..])
+    requires value(u) + value(w) == value(g) + short as u64 * power(d.len)
+    ensures value(u) < value(d)
+{
+    assert short as u64 * power(d.len) == 0 by scaled(short as u64, 0, power(d.len))
+    assert value(g) == value(g[..s]) + value(g[s..]) * power(s) by joined(g, s)
+    assert value(g[..s]) + 1 <= power(g[..s].len) by bounded(g[..s])
+    assert value(g[s..]) * power(s) + power(s) <= value(d[s..]) * power(s) by next_scaled(
+        g[s..],
+        d[s..],
+        s
+    )
+    assert value(d) == value(d[..s]) + value(d[s..]) * power(s) by joined(d, s)
+}
+
+ghost fn same_times(a: [u64], b: [u64], d: [u64])
+    requires value(a) == value(b)
+    ensures value(a) * value(d) == value(b) * value(d)
+{}
+
+ghost fn dropped(s: [u64], r: [u64], top: u64, n: usize)
+    requires n > 0 && s.len == n && r.len == n && r[..n - 1] == s[1..] && r[n - 1] == top
+    requires n < isize.MAX as usize
+    ensures s[0] + HALF * HALF * value(r) == value(s) + top * power(n)
+{
+    assert value(s) == s[0] + HALF * HALF * value(s[1..]) by first_apart(s, n - 1)
+    assert value(r) == value(r[..n - 1]) + r[n - 1] * power(n - 1) by unfolded(r, n - 1)
+    assert value(r[..n - 1]) == value(s[1..]) by same_value(r[..n - 1], s[1..])
+    assert HALF * HALF * (top * power(n - 1)) == top * power(n - 1 + 1) by over_moves(top, n - 1)
+}
+
+ghost fn laid_top(low: [u64], a: [u64], top: u64, f: u64, i: usize, n: usize)
+    requires value(low) + top * power(i) == value(a) * f && i == n
+    ensures value(low) + top * power(n) == value(a) * f
+{}
+
+ghost fn scaled_fits(a: [u64], d: [u64], b: [u64], e: [u64], f: u64, m: usize)
+    requires d.len > 0 && d[d.len - 1] != 0 && f > 0 && b.len == a.len + 1 && m + d.len == a.len + 1
+    requires a.len + 1 < isize.MAX as usize
+    requires value(b) == value(a) * f && value(e) == value(d) * f
+    ensures value(b[m..]) < value(e)
+{
+    let k = d.len - 1
+    assert value(a) + 1 <= power(a.len) by bounded(a)
+    assert power(k) <= value(d) by at_least_one(d, k)
+    assert power(m + k) == power(m) * power(k) by powers(m, k)
+    assert value(b) == value(b[..m]) + value(b[m..]) * power(m) by joined(b, m)
+    assert value(a) * f + f <= power(m) * value(d) * f by below_scaled(a, d, f, m, k)
+    assert value(b[m..]) * power(m) < value(e) * power(m)
+    if value(b[m..]) >= value(e) {
+        assert value(e) * power(m) <= value(b[m..]) * power(m) by scaled_ordered(e, b[m..], m)
+    }
+}
+
+ghost fn scaled_ordered(a: [u64], b: [u64], m: usize)
+    requires value(a) <= value(b)
+    ensures value(a) * power(m) <= value(b) * power(m)
+{}
+
+ghost fn below_scaled(a: [u64], d: [u64], f: u64, m: usize, k: usize)
+    requires value(a) + 1 <= power(m) * power(k) && power(k) <= value(d) && f > 0
+    ensures value(a) * f + f <= power(m) * value(d) * f
+{
+    assert power(m) * power(k) <= power(m) * value(d)
+    assert (value(a) + 1) * f <= power(m) * value(d) * f
+}
+
+ghost fn unscaled(
+    a: [u64],
+    q: [u64],
+    d: [u64],
+    e: [u64],
+    b: [u64],
+    u: [u64],
+    r: [u64],
+    f: u64,
+    g: u64,
+    low: u64
+)
+    requires f > 0 && (f == 1 || f * g == HALF * HALF)
+    requires value(e) == value(d) * f && value(b) == value(a) * f
+    requires value(b) == value(q) * value(e) + value(u) && value(u) < value(e)
+    requires f == 1 implies value(r) == value(u)
+    requires f == 1 || low + HALF * HALF * value(r) == value(u) * g
+    ensures value(a) == value(q) * value(d) + value(r) && value(r) < value(d)
+{
+    if f != 1 {
+        assert value(q) * value(e) == value(q) * value(d) * f by doubly_scaled(q, d, e, f)
+        assert value(a) * f * g == value(a) * (HALF * HALF) by by_pair(a, f, g)
+        assert value(q) * value(d) * f * g == value(q) * value(d) * (HALF * HALF) by two_by_pair(
+            q,
+            d,
+            f,
+            g
+        )
+        assert value(u) * g == value(a) * f * g - value(q) * value(d) * f * g by rest_scaled(
+            a,
+            q,
+            d,
+            u,
+            f,
+            g
+        )
+        assert low + HALF * HALF * value(r) ==
+            value(a) * (HALF * HALF) - value(q) * value(d) * (HALF * HALF)
+        assert value(r) == value(a) - value(q) * value(d)
+        assert value(r) < value(d) by rest_below(a, q, d, r, u, f)
+    }
+}
+
+ghost fn doubly_scaled(q: [u64], d: [u64], e: [u64], f: u64)
+    requires value(e) == value(d) * f
+    ensures value(q) * value(e) == value(q) * value(d) * f
+{}
+
+ghost fn by_pair(a: [u64], f: u64, g: u64)
+    requires f * g == HALF * HALF
+    ensures value(a) * f * g == value(a) * (HALF * HALF)
+{}
+
+ghost fn two_by_pair(a: [u64], b: [u64], f: u64, g: u64)
+    requires f * g == HALF * HALF
+    ensures value(a) * value(b) * f * g == value(a) * value(b) * (HALF * HALF)
+{}
+
+ghost fn rest_scaled(a: [u64], q: [u64], d: [u64], u: [u64], f: u64, g: u64)
+    requires value(a) * f == value(q) * value(d) * f + value(u)
+    ensures value(u) * g == value(a) * f * g - value(q) * value(d) * f * g
+{}
+
+ghost fn rest_below(a: [u64], q: [u64], d: [u64], r: [u64], u: [u64], f: u64)
+    requires value(r) == value(a) - value(q) * value(d)
+    requires value(a) * f == value(q) * value(d) * f + value(u) && value(u) < value(d) * f
+    ensures value(r) < value(d)
+{
+    assert value(r) * f == value(a) * f - value(q) * value(d) * f
+    if value(r) >= value(d) { assert value(d) * f <= value(r) * f by ordered_by(d, r, f) }
+}
+
+ghost fn ordered_by(a: [u64], b: [u64], f: u64)
+    requires value(a) <= value(b)
+    ensures value(a) * f <= value(b) * f
+{}

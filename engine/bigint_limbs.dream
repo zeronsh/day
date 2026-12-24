@@ -1281,6 +1281,7 @@ pub fn multiply_halves(
 
 pub fn multiply_scratch(n: usize, m: usize) -> usize
     requires m <= n && n < isize.MAX as usize / 16
+    ensures result <= 4 * (n + m)
 {
     if m < KARATSUBA {
         0
@@ -1378,4 +1379,739 @@ pub fn square(mut r: [u64], a: [u64], mut t: [u64], stop: Atomic<u32>)
 {
     if a.len < SQUARE_KARATSUBA { return square_school(mut r, a) }
     multiply_halves(mut r, a, a, mut t, true, stop)?
+}
+
+fn reciprocal(d: u64) -> u64
+    requires d >= 1 << 63
+{
+    let v0 = ((1u64 << 19) - 3 * 256) / (d >> 55)
+    let e = (d >> 24) + 1
+    let v1 = (v0 << 11) -% (v0 *% v0 *% e >> 40) -% 1
+    let v2 = (v1 <<% 13) +% (v1 *% ((1u64 << 60) -% v1 *% e) >> 47)
+    let odd = d & 1
+    let half = (d >> 1) + odd
+    let (_, up) = v2.mul_full((v2 >> 1 & 0u64 -% odd) -% v2 *% half)
+    let v3 = (v2 <<% 31) +% (up >> 1)
+    let (low, high) = v3.mul_full(d)
+    let (_, c) = low.carrying_add(d, false)
+    v3 -% (high +% d +% c as u64)
+}
+
+@cold
+@noinline
+fn digit_by_steps(high: u64, x: u64, d: u64) -> (u64, u64)
+    requires high < d
+    ensures result.0 * d + result.1 == high * (HALF * HALF) + x && result.1 < d
+{
+    var (h, l) = (high, x)
+    var q = 0u64
+    while h > 0 || l >= d
+        invariant q * d + h * (HALF * HALF) + l == high * (HALF * HALF) + x
+        decreases h * (HALF * HALF) + l
+    {
+        assert q + 1 <= u64.MAX by digit_small(q, d, h * (HALF * HALF) + l, high, x)
+        let (m, c) = l.borrowing_sub(d, false)
+        l = m
+        h -= c as u64
+        q += 1
+    }
+    (q, l)
+}
+
+@inline
+fn sure_digit(high: u64, x: u64, d: u64, q: u64, r: u64) -> (u64, u64)
+    requires high < d
+    ensures result.0 * d + result.1 == high * (HALF * HALF) + x && result.1 < d
+{
+    let (l, h) = q.mul_full(d)
+    let (y, c) = l.carrying_add(r, false)
+    let (z, e) = h.carrying_add(0, c)
+    if y == x && z == high && !e && r < d { return (q, r) }
+    digit_by_steps(high, x, d)
+}
+
+@inline
+fn guess_digit(high: u64, low: u64, d: u64, v: u64) -> (u64, u64) {
+    let (p, up) = high.mul_full(v)
+    let (l, c) = p.carrying_add(low, false)
+    let (h, _) = up.carrying_add(high, c)
+    let q = h +% 1
+    let r = low -% q *% d
+    let (x, y) = if r > l { (h, r +% d) } else { (q, r) }
+    if y >= d { (x +% 1, y -% d) } else { (x, y) }
+}
+
+@noinline
+fn divide_one_by(mut a: [u64], d: u64, s: u32, v: u64) -> u64
+    requires d > 0 && s < 64
+    ensures value(old(a)) == value(a) * d + result && result < d
+{
+    let w = d <<% s
+    var (r, near) = (0u64, 0u64)
+    var i = a.len
+    assert a[i..].len == 0 && old(a)[i..].len == 0
+    while i > 0
+        invariant i <= a.len && a[..i] == old(a)[..i]
+        invariant value(old(a)[i..]) == value(a[i..]) * d + r && r < d
+        decreases i
+    {
+        i -= 1
+        let x = a[i]
+        let (q, rest) = guess_digit(near | x >> 1 >> (63 - s), x <<% s, w, v)
+        let (sure, left) = sure_digit(r, x, d, q, rest >> s)
+        ghost let b = a
+        a[i] = sure
+        assert a[i + 1..] == b[i + 1..] && a[..i] == b[..i] && a[i] == sure
+        assert old(a)[i] == x
+        assert value(old(a)[i..]) == value(a[i..]) * d + left by digit_down(
+            old(a)[i..],
+            a[i..],
+            b[i + 1..],
+            x,
+            sure,
+            d,
+            r,
+            left
+        )
+        r = left
+        near = rest
+    }
+    assert a[0..] == a && old(a)[0..] == old(a)
+    r
+}
+
+pub fn divide_one(mut a: [u64], d: u64) -> u64
+    requires d > 0
+    ensures value(old(a)) == value(a) * d + result && result < d
+{
+    let s = d.leading_zeros()
+    divide_one_by(mut a, d, s, reciprocal(d <<% s | 1 << 63))
+}
+
+fn reciprocal_of_two(d1: u64, d0: u64) -> u64
+    requires d1 >= 1 << 63
+{
+    var v = reciprocal(d1)
+    var p = d1 *% v +% d0
+    if p < d0 {
+        v -%= 1
+        if p >= d1 {
+            v -%= 1
+            p -%= d1
+        }
+        p -%= d1
+    }
+    let (low, up) = v.mul_full(d0)
+    p +%= up
+    if p < up {
+        v -%= 1
+        if p > d1 || p == d1 && low >= d0 { v -%= 1 }
+    }
+    v
+}
+
+@inline
+fn guess_by_two(u2: u64, u1: u64, u0: u64, d1: u64, d0: u64, v: u64) -> u64 {
+    if u2 == d1 && u1 >= d0 { return u64.MAX }
+    let (p, up) = u2.mul_full(v)
+    let (l, c) = p.carrying_add(u1, false)
+    let (h, _) = up.carrying_add(u2, c)
+    let (t0, t1) = d0.mul_full(h)
+    let (a0, b0) = u0.borrowing_sub(t0, false)
+    let (a1, _) = (u1 -% h *% d1).borrowing_sub(t1, b0)
+    let (s0, b1) = a0.borrowing_sub(d0, false)
+    let (s1, _) = a1.borrowing_sub(d1, b1)
+    let (q, r1, r0) = if s1 >= l { (h, a1, a0) } else { (h +% 1, s1, s0) }
+    if r1 > d1 || r1 == d1 && r0 >= d0 { q +% 1 } else { q }
+}
+
+@cold
+@noinline
+fn lower(mut q: [u64], mut u: [u64], d: [u64], over: u64)
+    requires u.len == d.len && over * power(d.len) <= value(q) * value(d) + value(u)
+    requires value(u) < value(d) + over * power(d.len)
+    ensures value(q) * value(d) + value(u) + over * power(d.len) ==
+        value(old(q)) * value(d) + value(old(u))
+    ensures value(u) < value(d)
+{
+    var e = over
+    while e > 0
+        invariant e <= over
+        invariant value(q) * value(d) + value(u) + over * power(d.len) ==
+            value(old(q)) * value(d) + value(old(u)) + e * power(d.len)
+        invariant value(u) < value(d) + e * power(d.len)
+        decreases value(q)
+    {
+        ghost let p = q
+        ghost let w = u
+        assert value(p) >= 1 by not_empty(p, w, d, e)
+        let none = borrow_on(mut q, 0, true)
+        assert !none && value(q) + 1 == value(p) by one_less(q, p, none)
+        let c = add_to(mut u, d)
+        assert value(q) * value(d) + value(u) + e * power(d.len) ==
+            value(p) * value(d) + value(w) + (e - c as u64) * power(d.len) by lowered(
+                q,
+                p,
+                u,
+                w,
+                d,
+                e,
+                c
+            )
+        assert value(u) < value(d) + (e - c as u64) * power(d.len) by still_below(u, w, d, e, c)
+        assert c as u64 <= e
+        e -= c as u64
+    }
+    assert e * power(d.len) == 0 by scaled(e, 0, power(d.len))
+}
+
+@cold
+@noinline
+fn raise(mut u: [u64], d: [u64], x: u64, over: u64) -> u64
+    requires u.len == d.len && value(d) > 0
+    requires x * value(d) + value(u) + over * power(d.len) < HALF * HALF * value(d)
+    ensures result * value(d) + value(u) == x * value(d) + value(old(u)) + over * power(d.len)
+    ensures value(u) < value(d)
+{
+    var (q, e) = (x, over)
+    while e > 0 || limbs_cmp(u, d) != Less
+        invariant q * value(d) + value(u) + e * power(d.len) ==
+            x * value(d) + value(old(u)) + over * power(d.len)
+        decreases value(u) + e * power(d.len)
+    {
+        ghost let w = u
+        assert value(d) <= value(w) + e * power(d.len) by enough(w, d, e)
+        let c = sub_from(mut u, d)
+        assert c as u64 <= e by from_above(u, w, d, e, c)
+        assert q + 1 <= u64.MAX by quotient_small(q, w, d, e)
+        assert (q + 1) * value(d) + value(u) + (e - c as u64) * power(d.len) ==
+            q * value(d) + value(w) + e * power(d.len) by raised(q, u, w, d, e, c)
+        e -= c as u64
+        q += 1
+    }
+    assert e * power(d.len) == 0 by scaled(e, 0, power(d.len))
+    q
+}
+
+@cold
+@noinline
+fn mend(mut u: [u64], d: [u64], x: u64, top: u64, taken: u64) -> u64
+    requires u.len == d.len && value(d) > 0
+    requires taken * power(d.len) <= x * value(d) + value(u) + top * power(d.len)
+    requires x * value(d) + value(u) + top * power(d.len) <
+        HALF * HALF * value(d) + taken * power(d.len)
+    ensures result * value(d) + value(u) + taken * power(d.len) ==
+        x * value(d) + value(old(u)) + top * power(d.len)
+    ensures value(u) < value(d)
+{
+    ghost let w = u
+    if taken > top {
+        var one = [x]
+        ghost let start = one
+        assert value(start) == x by single(start)
+        assert (taken - top) * power(d.len) + top * power(d.len) == taken * power(d.len) by parted(
+            taken,
+            top,
+            d.len
+        )
+        assert value(start) * value(d) == x * value(d) by times_value(start, x, d)
+        assert value(u) < value(d) + (taken - top) * power(d.len) by short_of(u, d, taken - top)
+        lower(mut one, mut u, d, taken - top)
+        assert value(one) == one[0] by single(one)
+        assert value(one) * value(d) == one[0] * value(d) by times_value(one, one[0], d)
+        return one[0]
+    }
+    assert (top - taken) * power(d.len) + taken * power(d.len) == top * power(d.len) by parted(
+        top,
+        taken,
+        d.len
+    )
+    raise(mut u, d, x, top - taken)
+}
+
+@inline
+fn divide_step(mut w: [u64], d: [u64], v: u64) -> u64
+    requires d.len >= 2 && w.len == d.len + 1 && value(w[1..]) < value(d)
+    ensures value(old(w)) == result * value(d) + value(w[..d.len]) && value(w[..d.len]) < value(d)
+{
+    let n = d.len
+    ghost let b = w
+    let top = w[n]
+    let x = guess_by_two(top, w[n - 1], w[n - 2], d[n - 1], d[n - 2], v)
+    let taken = sub_times(mut w[..n], d, x)
+    assert value(w[..n]) + value(d) * x == value(b[..n]) + taken * power(n) by same_top(
+        w[..n],
+        b[..n],
+        d,
+        x,
+        taken,
+        w[..n].len,
+        n
+    )
+    assert value(b) == value(b[..n]) + top * power(n) by topped_limb(b, b[..n], top, n)
+    assert value(b) < HALF * HALF * value(d) by window_below(b, b[1..], d)
+    if taken == top && limbs_cmp(w[..n], d) == Less { return x }
+    mend(mut w[..n], d, x, top, taken)
+}
+
+fn divide_school(mut q: [u64], mut u: [u64], d: [u64], v: u64)
+    requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize
+    requires value(u[q.len..]) < value(d)
+    ensures value(old(u)) == value(q) * value(d) + value(u[..d.len])
+    ensures value(u[..d.len]) < value(d)
+{
+    let n = d.len
+    var i = q.len
+    assert u[i..i + n] == u[i..] && value(q[i..]) == 0
+    assert value(q[i..]) * value(d) == 0 by times_value(q[i..], 0, d)
+    while i > 0
+        invariant i <= q.len && u[..i] == old(u)[..i]
+        invariant value(old(u)[i..]) == value(q[i..]) * value(d) + value(u[i..i + n])
+        invariant value(u[i..i + n]) < value(d)
+        decreases i
+    {
+        ghost let b = u
+        ghost let p = q
+        ghost let k = i
+        i -= 1
+        assert b[i..i + n + 1][1..] == b[k..k + n]
+        assert b[..k][..i] == b[..i] && old(u)[..k][..i] == old(u)[..i]
+        assert b[..k][i] == b[i] && old(u)[..k][i] == old(u)[i]
+        assert b[i..][0] == b[i] && old(u)[i..][0] == old(u)[i]
+        let x = divide_step(mut u[i..i + n + 1], d, v)
+        ghost let w = u[i..i + n + 1]
+        assert w[..n] == u[i..i + n]
+        q[i] = x
+        assert value(old(u)[i..]) == value(q[i..]) * value(d) + value(u[i..i + n]) by digit_joins(
+            old(u)[i..],
+            b[i..],
+            q[i..],
+            p[i..],
+            d,
+            u[i..i + n],
+            x
+        )
+        assert u[..i] == b[..i] && b[..i] == old(u)[..i]
+    }
+    assert q[0..] == q && old(u)[0..] == old(u) && u[0..0 + n] == u[..n]
+}
+
+const DIVIDE_BY_PARTS: usize = 40
+
+fn fill(mut r: [u64])
+    ensures value(r) + 1 == power(r.len)
+{
+    for i in 0..r.len
+        invariant forall k in 0..i: r[k] == u64.MAX
+    {
+        r[i] = u64.MAX
+    }
+    assert value(r) + 1 == power(r.len) by all_full(r)
+}
+
+fn guess_high(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>) -> bool
+    fails Stopped
+    requires d.len >= 2 && q.len == d.len && u.len == 2 * d.len && u.len < isize.MAX as usize / 16
+    requires t.len >= 5 * d.len && value(u[d.len..]) <= value(d)
+    ensures value(old(u)) == value(q) * value(d) + value(u[..d.len]) + result as u64 * power(d.len)
+    ensures !result && value(u[..d.len]) < value(d) || value(q) + 1 == power(d.len)
+{
+    let n = d.len
+    if limbs_cmp(u[n..], d) == Less {
+        divide_part(mut q, mut u, d, v, mut t, stop)?
+        assert false as u64 * power(n) == 0 by scaled(false as u64, 0, power(n))
+        return false
+    }
+    ghost let b = u
+    fill(mut q)
+    let over = add_to(mut u[..n], d)
+    assert value(b) == value(q) * value(d) + value(u[..n]) + over as u64 * power(n) by saturated(
+        b,
+        q,
+        d,
+        u[..n],
+        over,
+        n
+    )
+    over
+}
+
+@inline
+fn take_product(mut t: [u64], q: [u64], d: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires q.len > 0 && d.len > 0 && t.len >= 5 * (q.len + d.len)
+    requires q.len + d.len < isize.MAX as usize / 16
+    ensures value(t[..q.len + d.len]) == value(q) * value(d)
+{
+    let n = q.len + d.len
+    if q.len < d.len {
+        multiply(mut t[..n], d, q, mut t[n..], stop)?
+        assert value(t[..n]) == value(q) * value(d) by turned(t[..n], d, q, q)
+    } else {
+        multiply(mut t[..n], q, d, mut t[n..], stop)?
+    }
+}
+
+@inline
+fn settle(mut q: [u64], mut u: [u64], d: [u64], over: bool, short: bool)
+    requires u.len == d.len && (short == over && value(u) < value(d) || short && !over)
+    requires short as u64 * power(d.len) <=
+        value(q) * value(d) + value(u) + over as u64 * power(d.len)
+    ensures value(q) * value(d) + value(u) + short as u64 * power(d.len) ==
+        value(old(q)) * value(d) + value(old(u)) + over as u64 * power(d.len)
+    ensures value(u) < value(d)
+{
+    if short && !over {
+        assert short as u64 * power(d.len) == 1 * power(d.len) by scaled(
+            short as u64,
+            1,
+            power(d.len)
+        )
+        assert over as u64 * power(d.len) == 0 by scaled(over as u64, 0, power(d.len))
+        assert value(u) < value(d) + 1 * power(d.len) by short_of(u, d, 1)
+        return lower(mut q, mut u, d, 1)
+    }
+    assert short as u64 * power(d.len) == over as u64 * power(d.len) by scaled(
+        short as u64,
+        over as u64,
+        power(d.len)
+    )
+}
+
+fn correct(
+    mut q: [u64],
+    mut u: [u64],
+    d: [u64],
+    s: usize,
+    over: bool,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires s > 0 && q.len > 0 && q.len + s == d.len && u.len == d.len
+    requires d.len < isize.MAX as usize / 16 && t.len >= 5 * d.len
+    requires !over && value(u[s..]) < value(d[s..]) || value(q) + 1 == power(q.len)
+    requires value(q) * value(d[s..]) * power(s) + value(u) + over as u64 * power(d.len) <
+        value(d) * power(q.len)
+    ensures value(q) * value(d) + value(u) ==
+        value(old(q)) * value(d[s..]) * power(s) + value(old(u)) + over as u64 * power(d.len)
+    ensures value(u) < value(d)
+{
+    let n = d.len
+    take_product(mut t, q, d[..s], stop)?
+    ghost let w = t[..n]
+    ghost let g = u
+    let short = sub_from(mut u, t[..n])
+    assert value(u) + value(w) == value(g) + short as u64 * power(d.len) by same_length(
+        u,
+        w,
+        g,
+        short,
+        u.len,
+        d.len
+    )
+    assert value(q) * value(d[s..]) * power(s) + value(g) + short as u64 * power(d.len) ==
+        value(q) * value(d) + value(u) by product_taken(q, d, w, g, u, short, s)
+    assert short == over && value(u) < value(d) || short && !over by never_above(
+        g,
+        q,
+        d,
+        w,
+        u,
+        over,
+        short,
+        s
+    )
+    settle(mut q, mut u, d, over, short)
+}
+
+fn divide_by_top(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires q.len >= 2 && q.len < d.len && u.len == q.len + d.len
+    requires u.len < isize.MAX as usize / 16 && t.len >= 5 * d.len && value(u[q.len..]) < value(d)
+    ensures value(old(u)) == value(q) * value(d) + value(u[..d.len])
+    ensures value(u[..d.len]) < value(d)
+{
+    let (n, m) = (d.len, q.len)
+    let s = n - m
+    ghost let b = u
+    assert value(b[s..][m..]) <= value(d[s..]) by tops_ordered(b, d, m, s)
+    let over = guess_high(mut q, mut u[s..], d[s..], v, mut t, stop)?
+    ghost let g = u[..n]
+    assert g[s..] == u[s..][..m] && g[..s] == b[..s]
+    assert value(b) ==
+        value(q) * value(d[s..]) * power(s) + value(g) + over as u64 * power(d.len) by guessed(
+            b,
+            g,
+            q,
+            d,
+            u[s..][..m],
+            over,
+            s
+        )
+    assert value(g[s..]) == value(u[s..][..m]) by same_value(g[s..], u[s..][..m])
+    assert value(b) < value(d) * power(q.len) by room_below(b, d, m)
+    correct(mut q, mut u[..n], d, s, over, mut t, stop)?
+}
+
+fn split_quotient(m: usize, n: usize) -> usize
+    requires n >= 2 && m >= n && m < isize.MAX as usize / 4
+    ensures result > 0 && result < m
+{
+    if m == n { return n / 2 }
+    if m < 2 * n { return n }
+    let c = m / (2 * n)
+    assert c * n + n <= m && c * n >= n by half_multiple(m, n, c)
+    c * n
+}
+
+@inline
+fn divide_high(
+    mut q: [u64],
+    mut u: [u64],
+    d: [u64],
+    v: u64,
+    k: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
+    requires k > 0 && k < q.len && t.len >= 5 * d.len
+    requires value(u[q.len..]) < value(d)
+    ensures u[..k] == old(u)[..k]
+    ensures value(old(u)[k..]) == value(q[k..]) * value(d) + value(u[k..k + d.len])
+    ensures value(u[k..k + d.len]) < value(d)
+{
+    let n = d.len
+    ghost let b = u
+    assert b[k..][q.len - k..] == b[q.len..]
+    divide_part(mut q[k..], mut u[k..], d, v, mut t, stop)?
+    ghost let r = u[k..][..n]
+    assert r == u[k..k + n]
+    assert value(r) < value(d)
+}
+
+@inline
+fn divide_low(
+    mut q: [u64],
+    mut u: [u64],
+    d: [u64],
+    v: u64,
+    k: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
+    requires k > 0 && k < q.len && t.len >= 5 * d.len
+    requires value(u[k..k + d.len]) < value(d)
+    ensures q[k..] == old(q)[k..]
+    ensures value(old(u)[..k + d.len]) == value(q[..k]) * value(d) + value(u[..d.len])
+    ensures value(u[..d.len]) < value(d)
+{
+    let n = d.len
+    ghost let b = u
+    assert b[..k + n][k..] == b[k..k + n]
+    divide_part(mut q[..k], mut u[..k + n], d, v, mut t, stop)?
+    ghost let r = u[..k + n][..n]
+    assert r == u[..n]
+    assert value(r) < value(d)
+}
+
+fn divide_in_turn(
+    mut q: [u64],
+    mut u: [u64],
+    d: [u64],
+    v: u64,
+    k: usize,
+    mut t: [u64],
+    stop: Atomic<u32>
+)
+    fails Stopped
+    requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
+    requires k > 0 && k < q.len && t.len >= 5 * d.len
+    requires value(u[q.len..]) < value(d)
+    ensures value(old(u)) == value(q) * value(d) + value(u[..d.len])
+    ensures value(u[..d.len]) < value(d)
+{
+    let n = d.len
+    ghost let b = u
+    divide_high(mut q, mut u, d, v, k, mut t, stop)?
+    ghost let g = u
+    ghost let p = q[k..]
+    divide_low(mut q, mut u, d, v, k, mut t, stop)?
+    assert value(b) == value(q) * value(d) + value(u[..n]) by quotients_join(
+        b,
+        g,
+        q,
+        p,
+        d,
+        u[..n],
+        k,
+        n
+    )
+}
+
+fn divide_part(mut q: [u64], mut u: [u64], d: [u64], v: u64, mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires d.len >= 2 && u.len == q.len + d.len && u.len < isize.MAX as usize / 16
+    requires value(u[q.len..]) < value(d)
+    requires t.len >= divide_part_scratch(q.len, d.len)
+    ensures value(old(u)) == value(q) * value(d) + value(u[..d.len])
+    ensures value(u[..d.len]) < value(d)
+{
+    let (n, m) = (d.len, q.len)
+    if m < DIVIDE_BY_PARTS || n < DIVIDE_BY_PARTS { return divide_school(mut q, mut u, d, v) }
+    if m >= 512 && stop.peek() != 0 { fail Stopped {} }
+    if m < n { return divide_by_top(mut q, mut u, d, v, mut t, stop)? }
+    divide_in_turn(mut q, mut u, d, v, split_quotient(m, n), mut t, stop)?
+}
+
+fn divide_part_scratch(m: usize, n: usize) -> usize
+    requires n < isize.MAX as usize / 16
+{
+    if m < DIVIDE_BY_PARTS || n < DIVIDE_BY_PARTS { 0 } else { 5 * n }
+}
+
+fn scale_pair(top: u64) -> (u64, u64)
+    ensures result.0 > 0 && (result.0 == 1 || result.0 * result.1 == HALF * HALF)
+{
+    let s = top.leading_zeros()
+    if s == 0 || s >= 64 { return (1, 0) }
+    let (f, g) = (1u64 <<% s, 1u64 <<% (64 - s))
+    let (low, up) = f.mul_full(g)
+    if low == 0 && up == 1 { (f, g) } else { (1, 0) }
+}
+
+fn scale_divisor(mut r: [u64], d: [u64]) -> (u64, u64)
+    requires r.len == d.len && d.len > 0
+    ensures result.0 > 0 && (result.0 == 1 || result.0 * result.1 == HALF * HALF)
+    ensures value(r) == value(d) * result.0
+{
+    let (f, g) = scale_pair(d[d.len - 1])
+    if f != 1 && times(mut r, d, f) == 0 {
+        assert 0 * power(r.len) == 0 by scaled(0, 0, power(r.len))
+        return (f, g)
+    }
+    copy(mut r, d)
+    assert value(r) == value(d) by same_value(r, d)
+    (1, 0)
+}
+
+@inline
+fn drop_first(mut r: [u64], top: u64) -> u64
+    requires r.len > 0 && r.len < isize.MAX as usize
+    ensures result + HALF * HALF * value(r) == value(old(r)) + top * power(r.len)
+{
+    let n = r.len
+    let first = r[0]
+    for i in 1..n
+        invariant r[i..] == old(r)[i..] && r[..i - 1] == old(r)[1..i]
+    {
+        r[i - 1] = r[i]
+    }
+    ghost let s = r
+    r[n - 1] = top
+    assert r[..n - 1] == s[..n - 1] && r[n - 1] == top
+    assert old(r)[0] + HALF * HALF * value(r) == value(old(r)) + top * power(n) by dropped(
+        old(r),
+        r,
+        top,
+        n
+    )
+    first
+}
+
+fn scale_back(mut r: [u64], u: [u64], f: u64, g: u64) -> u64
+    requires r.len == u.len && r.len > 0 && r.len < isize.MAX as usize
+    requires f == 1 || f * g == HALF * HALF
+    ensures f == 1 implies value(r) == value(u)
+    ensures f == 1 || result + HALF * HALF * value(r) == value(u) * g
+{
+    if f == 1 {
+        copy(mut r, u)
+        assert value(r) == value(u) by same_value(r, u)
+        return 0
+    }
+    let out = times(mut r, u, g)
+    drop_first(mut r, out)
+}
+
+@inline
+fn raise_dividend(mut u: [u64], a: [u64], f: u64)
+    requires u.len == a.len + 1
+    ensures value(u) == value(a) * f
+{
+    let n = a.len
+    let top = times(mut u[..n], a, f)
+    ghost let low = u[..n]
+    u[n] = top
+    assert value(low) + top * power(n) == value(a) * f by laid_top(low, a, top, f, low.len, n)
+    assert value(u) == value(low) + top * power(n) by topped_limb(u, low, top, n)
+}
+
+pub fn divide_scratch(n: usize, m: usize) -> usize
+    requires m <= n && n < isize.MAX as usize / 16 && m > 0
+    ensures result >= n + 1 && result < isize.MAX as usize / 2
+    ensures result >= n + 1 + divide_part_scratch(n + 1 - m, m)
+{
+    n + 1 + divide_part_scratch(n + 1 - m, m)
+}
+
+@inline
+fn divide_scaled(mut q: [u64], mut t: [u64], d: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires d.len >= 2 && q.len + d.len < isize.MAX as usize / 16
+    requires t.len >= q.len + d.len + divide_part_scratch(q.len, d.len)
+    requires value(t[..q.len + d.len][q.len..]) < value(d)
+    ensures value(old(t)[..q.len + d.len]) == value(q) * value(d) + value(t[..d.len])
+    ensures value(t[..d.len]) < value(d)
+{
+    let n = d.len
+    let w = q.len + n
+    let v = reciprocal_of_two(d[n - 1] | 1 << 63, d[n - 2])
+    divide_part(mut q, mut t[..w], d, v, mut t[w..], stop)?
+    ghost let u = t[..w][..n]
+    assert value(u) < value(d) && u == t[..n]
+}
+
+pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64], stop: Atomic<u32>)
+    fails Stopped
+    requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
+    requires r.len == d.len && q.len + d.len == a.len + 1
+    requires t.len >= divide_scratch(a.len, d.len)
+    ensures value(a) == value(q) * value(d) + value(r) && value(r) < value(d)
+{
+    let (n, w) = (d.len, a.len + 1)
+    if n == 1 {
+        copy(mut q, a)
+        assert value(q) == value(a) by same_value(q, a)
+        r[0] = divide_one(mut q, d[0])
+        assert value(r) == r[0] by single(r)
+        assert value(d) == d[0] by single(d)
+        assert value(q) * value(d) == value(q) * d[0] by times_same(q, d, d[0])
+        return
+    }
+    let (f, g) = scale_divisor(mut r, d)
+    ghost let e = r
+    raise_dividend(mut t[..w], a, f)
+    ghost let b = t[..w]
+    assert value(b[q.len..]) < value(e) by scaled_fits(a, d, b, e, f, q.len)
+    divide_scaled(mut q, mut t, r, stop)?
+    ghost let u = t[..n]
+    assert value(b) == value(q) * value(e) + value(u) && value(u) < value(e)
+    let low = scale_back(mut r, t[..n], f, g)
+    assert value(a) == value(q) * value(d) + value(r) && value(r) < value(d) by unscaled(
+        a,
+        q,
+        d,
+        e,
+        b,
+        u,
+        r,
+        f,
+        g,
+        low
+    )
 }
