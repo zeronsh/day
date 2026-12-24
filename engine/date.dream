@@ -600,7 +600,7 @@ fn parse_bytes(s: [u8], mut zone: Zone) -> Time? {
             s.read<u64>(0) ^ 0x2d30_302d_3030_3030,
             s.read<u64>(8) ^ 0x3030_3a30_3054_3030
         )
-        if !exceeds(a, 0x7f76_767f_7676_7676) && !exceeds(b, 0x7676_7f7a_767f_7676) {
+        if !exceeds(a, 0x7f76_767f_7676_7676) && !exceeds(b, 0x767a_7f76_767f_7676) {
             let (a, b) = (worth(a), worth(b))
             let (year, month) = (
                 (a % 256 * 100 + a / 0x1_0000 % 256) as i32,
@@ -934,6 +934,16 @@ test "every printed form is read back"(ms: i64) {
         expect parse(Narrow(shown(t, Locale).bytes()), mut zone) == second
         expect parse(Narrow(shown(t, Utc).bytes()), mut zone) == second
     }
+}
+
+test "an hour has 60 minutes, a minute 60 seconds, a day 24 hours"(hour: u8, minute: u8, second: u8) {
+    var zone = utc_zone()
+    let (h, m, s) = (hour % 30, minute % 70, second % 70)
+    let two = |n: u8| "{n / 10}{n % 10}"
+    let text = "2020-03-01T{two(h)}:{two(m)}:{two(s)}.905Z"
+    let at = 1_583_020_800_905 + (h as i64 * 3600 + m as i64 * 60 + s as i64) * 1000
+    let wanted = if h < 24 && m < 60 && s < 60 { Time.at(at) } else { None }
+    expect parse(Narrow(text.bytes()), mut zone) == wanted
 }
 
 test "forms as other engines print them" {
