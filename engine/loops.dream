@@ -5,16 +5,15 @@ use bytecode.{Ins, Op}
 use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
 use create.{ROW, units_after}
 use cursor.{
-    GENERATED,
-    ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_VALUES,
-    STRING_POINTS, outcome_open
+    GENERATED, ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES,
+    SET_VALUES, STRING_POINTS, outcome_open
 }
 use frame.{Pc, Regs, Slot, value_at}
 use generator.op_gen_iterate
 use iterate.{
-    Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end,
-    iterate_open, iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain,
-    array_extend, is_plain_array, pair_quick, step_by
+    Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
+    iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain, array_extend,
+    is_plain_array, pair_quick, step_by
 }
 use layout.{
     ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STR_LATIN1,
@@ -131,7 +130,7 @@ fn op_iterate_other() {
     if code >= MAP_KEYS as u32 && code <= SET_VALUES as u32 {
         let c: Gc<Collection> = Gc.at(it.a.bits)
         let Some(table) = c.table.get() else { jump! { op_iter_next_slow } }
-        if it.b.bits != table.bits { jump! { op_iter_next_slow } }
+        if it.b.bits != table.ticket.bits { jump! { op_iter_next_slow } }
         let wide = if code == SET_VALUES as u32 { 1u64 } else { 2 }
         let end = table.used as u64
         let entries = Regs { at: c.entries }
@@ -247,9 +246,8 @@ fn result_learn(mut vm: Vm, v: Value)
     let Some(value) = vm.shape_find(s, vm.names.value)?.get() else { return }
     if (attrs | value.attrs) & ACCESSOR != 0 || max(done_at, value.slot) >= held { return }
     let shape = o.cell.shape
-    vm.iteration.results[shape as usize % 4] = shape as u64 |
-        (16 + 8 * value.slot as u64) << 32 |
-        (16 + 8 * done_at as u64) << 48
+    vm.iteration.results[shape as usize % 4] =
+        shape as u64 | (16 + 8 * value.slot as u64) << 32 | (16 + 8 * done_at as u64) << 48
 }
 
 @op
@@ -400,7 +398,9 @@ pub fn op_array_spread() {
 
 @op
 @noinline
-fn op_array_spread_slow() { slow_set! { spread_to(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) } }
+fn op_array_spread_slow() {
+    slow_set! { spread_to(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) }
+}
 
 fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
     fails Thrown

@@ -118,7 +118,7 @@ fn is_same(mut vm: Vm, a: Value, b: Value) -> bool
 fn follow<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, m: Model, mut f: Follower)
     fails Thrown
 {
-    let entry = f.walk.next<PAIRS>(c)
+    let entry = f.walk.next<PAIRS>(mut vm, c)?
     while f.at < m.pairs.len && !m.pairs[f.at].here { f.at += 1 }
     if entry == 0 {
         expect f.at >= m.pairs.len
@@ -137,7 +137,7 @@ fn check_all<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, m: Model)
     fails Thrown
 {
     expect c.size as usize == m.size
-    var f = Follower { walk: walk(c), at: 0, open: true }
+    var f = Follower { walk: walk(mut vm, c)?, at: 0, open: true }
     while f.open { follow<PAIRS>(mut vm, c, m, mut f)? }
 }
 
@@ -165,7 +165,7 @@ fn played<const PAIRS: bool>(mut vm: Vm, seed: u64)
         let key = key_made(mut vm, id)?
         let kind = m.pick(100)
         if m.pick(calm) == 0 {
-            clear(c)
+            clear(mut vm, c)
             for pair in mut m.pairs { pair.here = false }
             m.at = [-1; KEYS]
             m.size = 0
@@ -185,30 +185,30 @@ fn played<const PAIRS: bool>(mut vm: Vm, seed: u64)
         expect c.size as usize == m.size
         if followers.len < 6 && m.pick(50) == 0 {
             let slot = 240 + followers.len as u64
-            followers.push(Follower { walk: walk(c), at: 0, open: true })
-            room.put(slot, Value { bits: c.table.bits })
+            followers.push(Follower { walk: walk(mut vm, c)?, at: 0, open: true })
+            room.put(slot, Value { bits: c.held().ticket.bits })
         }
         if followers.len > 0 {
             let n = m.pick(followers.len)
             var f = followers[n]
             if !f.open {
-                followers[n] = Follower { walk: walk(c), at: 0, open: true }
+                followers[n] = Follower { walk: walk(mut vm, c)?, at: 0, open: true }
             } else if m.pick(40) == 0 {
-                f.walk.close<PAIRS>(c)
+                f.walk.close(c)
                 f.open = false
                 followers[n] = f
             } else {
                 follow<PAIRS>(mut vm, c, m, mut f)?
                 followers[n] = f
             }
-            room.put(240 + n as u64, Value { bits: followers[n].walk.table })
+            room.put(240 + n as u64, Value { bits: followers[n].walk.ticket })
         }
         if m.pick(1000) == 0 { check_all<PAIRS>(mut vm, c, m)? }
         if m.pick(700) == 0 { collect(mut vm) }
         if m.pick(1500) == 0 && !followers.iter().any(|f| { f.open }) {
             let other = collection_new(mut vm, c.object.cell.kind, proto)?
             copy_into<PAIRS>(mut vm, other, c)?
-            clear(c)
+            clear(mut vm, c)
             c = other
             room.put(250, c.value())
         }

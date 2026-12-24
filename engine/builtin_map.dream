@@ -131,7 +131,8 @@ fn delete<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn clear_all<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    clear(receiver<PAIRS>(mut vm, this)?)
+    let c = receiver<PAIRS>(mut vm, this)?
+    clear(mut vm, c)
     UNDEFINED
 }
 
@@ -146,14 +147,14 @@ fn for_each<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let c = receiver<PAIRS>(mut vm, this)?
     let by = callback_open(mut vm, arg(args, 0), arg(args, 1), 3)?
-    var at = walk(c)
+    var at = walk(mut vm, c)?
     loop {
-        let entry = at.next<PAIRS>(c)
+        let entry = at.next<PAIRS>(mut vm, c)?
         if entry == 0 { break }
         let key = Value { bits: word_at(entry) }
         let value = if PAIRS { value_in(entry) } else { key }
         if try by.three(mut vm, value, key, this) is Err(e) {
-            at.close<PAIRS>(c)
+            at.close(c)
             fail e
         }
     }
@@ -167,24 +168,26 @@ fn cursor_over<const PAIRS: bool, const SUB: u8>(mut vm: Vm, this: Value, args: 
     let c = receiver<PAIRS>(mut vm, this)?
     let proto = if PAIRS { vm.protos.map_iterator } else { vm.protos.set_iterator }
     let it = cursor_new(mut vm, proto, SUB, this)?
-    let at = walk(c)
-    it.now().b = Value { bits: at.table }
+    let at = walk(mut vm, c)?
+    it.now().b = Value { bits: at.ticket }
     it.now().index = at.index as i64
     it.value()
 }
 
-fn step<const PAIRS: bool>(mut vm: Vm, it: Gc<Cursor>) -> u64 {
+fn step<const PAIRS: bool>(mut vm: Vm, it: Gc<Cursor>) -> u64
+    fails Thrown
+{
     let Some(c) = it.a.cell() else { return 0 }
-    var at = Walk { table: it.b.bits, index: it.index as u64 }
-    let entry = at.next<PAIRS>(c.to())
+    var at = Walk { ticket: it.b.bits, index: it.index as u64 }
+    let entry = at.next<PAIRS>(mut vm, c.to())?
     if entry == 0 {
         it.now().a = UNDEFINED
         it.now().b = UNDEFINED
         return 0
     }
     it.now().index = at.index as i64
-    if at.table != it.b.bits {
-        it.now().b = Value { bits: at.table }
+    if at.ticket != it.b.bits {
+        it.now().b = Value { bits: at.ticket }
         barrier(mut vm, it.cell(), it.b)
     }
     entry
@@ -200,7 +203,7 @@ pub fn pair_of(mut vm: Vm, a: Value, b: Value) -> Value
 pub fn map_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
-    let entry = step<true>(mut vm, it)
+    let entry = step<true>(mut vm, it)?
     if entry == 0 { return DONE }
     let key = Value { bits: word_at(entry) }
     if it.sub == MAP_KEYS { return key }
@@ -210,7 +213,7 @@ pub fn map_step(mut vm: Vm, it: Gc<Cursor>) -> Value
 pub fn set_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     fails Thrown
 {
-    let entry = step<false>(mut vm, it)
+    let entry = step<false>(mut vm, it)?
     if entry == 0 { return DONE }
     let key = Value { bits: word_at(entry) }
     if it.sub == SET_VALUES { key } else { pair_of(mut vm, key, key)? }
@@ -327,10 +330,12 @@ fn adopt<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, it: Iterate) -> bool
     let Some(from) = source.a.of_kind<Collection>(if PAIRS { MAP_KIND } else { SET_KIND }) else {
         return false
     }
-    if source.b.bits != from.table.bits || source.index != from.held().first as i64 { return false }
+    if source.b.bits != from.held().ticket.bits || source.index != from.held().first as i64 {
+        return false
+    }
     copy_into<PAIRS>(mut vm, c, from)?
-    var at = Walk { table: source.b.bits, index: source.index as u64 }
-    at.close<PAIRS>(from)
+    var at = Walk { ticket: source.b.bits, index: source.index as u64 }
+    at.close(from)
     source.now().a = UNDEFINED
     source.now().b = UNDEFINED
     true

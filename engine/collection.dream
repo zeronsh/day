@@ -4,8 +4,8 @@ use frame.table_of
 use elements.nothing
 use gc.{alloc, alloc_headed, barrier_at, barrier_cell, buffer_free, buffer_new}
 use layout.{
-    BIGINT, BYTES, Collection, GC_BLACK, Gc, Link, MAP, Object, RETIRED_TABLE, SET, STRING,
-    STR_HASHED, Shape, Table, Text, Thrown
+    BIGINT, BYTES, Cell, Collection, GC_BLACK, Gc, Link, MAP, Object, SET, STRING, STR_HASHED,
+    Shape, TICKET, Table, Text, Thrown, Ticket
 }
 use platform.{memory_clear, memory_copy}
 use space.{half_at, put_half, put_word, word_at}
@@ -32,7 +32,7 @@ pub struct Found {
 }
 
 pub struct Walk {
-    pub table: u64
+    pub ticket: u64
     pub index: u64
 }
 
@@ -234,6 +234,49 @@ pub fn foresee<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, count: u32)
     if count > 4 { rehash<PAIRS>(mut vm, c, 33 - (count - 1).leading_zeros())? }
 }
 
+fn ticket_new(mut vm: Vm) -> Gc<Ticket>
+    fails Thrown
+{
+    alloc(mut vm, 32, TICKET)?.to<Ticket>()
+}
+
+@cold
+@noinline
+fn ticket_retire<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>)
+    fails Thrown
+{
+    let used = c.held().used as u64
+    let later = ticket_new(mut vm)?
+    let gone = alloc(mut vm, (used / 64 * 8 + 16) as usize, BYTES)?
+    let Some(ticket) = c.held().ticket.get() else { return }
+    for at in 0..used {
+        if word_at(c.entries +% at *% entry_bytes(PAIRS)) == EMPTY.bits { mark_gone(gone, at) }
+    }
+    ticket.now().gone = gone.link()
+    ticket.now().used = used as u32
+    ticket.now().next = later.link()
+    c.held().now().ticket = later.link()
+    barrier_cell(mut vm, ticket.cell())
+    barrier_cell(mut vm, c.cell())
+}
+
+@inline
+fn gone_word(gone: Gc<Cell>, at: u64) -> u64 { word_at(gone.bits + 8 + at / 64 * 8) }
+
+@inline
+fn is_gone(gone: Gc<Cell>, at: u64) -> bool { gone_word(gone, at) >> (at % 64) & 1 != 0 }
+
+@inline
+fn mark_gone(gone: Gc<Cell>, at: u64) {
+    put_word(gone.bits + 8 + at / 64 * 8, gone_word(gone, at) | 1 << (at % 64))
+}
+
+fn gone_before(gone: Gc<Cell>, at: u64) -> u64 {
+    var count = (gone_word(gone, at) & (1 << (at % 64)) - 1).count_ones() as u64
+    for i in 0..at / 64 { count += gone_word(gone, i * 64).count_ones() as u64 }
+    count
+}
+
 @noinline
 fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
     fails Thrown
@@ -241,11 +284,16 @@ fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
     if log > MOST_LOG || log == 0 { fail range_error(mut vm, "Map maximum size exceeded") }
     let size = entry_bytes(PAIRS)
     let cap = 1u32 << (log - 1)
-    let moves = c.held().cap != cap || c.held().cursors != 0
+    let moves = c.held().cap != cap
     var table = c.held()
     if moves {
         table = alloc(mut vm, (HEAD + cap as u64 * (8 + size)) as usize, BYTES)?.to<Table>()
         table.now().cap = cap
+    }
+    if c.held().cursors != 0 && c.size != c.held().used { ticket_retire<PAIRS>(mut vm, c)? }
+    if moves {
+        table.now().ticket = c.held().ticket
+        table.now().cursors = c.held().cursors
         table.now().content = c.held().content
     } else {
         memory_clear((table.bits + HEAD) as usize, cap as usize * 8)
@@ -273,13 +321,7 @@ fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
     c.now().entries = to
     c.now().shift = 64 - log
     barrier_cell(mut vm, c.cell())
-    if !moves || old.bits == blank_table() { return }
-    if old.cursors == 0 { return buffer_free(mut vm, old.cell()) }
-    table.now().cursors = old.cursors
-    old.now().cell.kind = RETIRED_TABLE
-    old.now().cell.aux = PAIRS as u8
-    old.now().next = table.link()
-    barrier_cell(mut vm, old.cell())
+    if moves && old.bits != blank_table() { buffer_free(mut vm, old.cell()) }
 }
 
 pub fn grow<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>)
@@ -400,12 +442,17 @@ fn first_after<const PAIRS: bool>(c: Gc<Collection>, index: u32) -> u32 {
     at
 }
 
-pub fn clear(c: Gc<Collection>) {
+pub fn clear(mut vm: Vm, c: Gc<Collection>) {
     let table = c.held()
     if table.used == 0 { return }
-    if table.cursors != 0 || table.cap > CLEARED_IN_PLACE {
-        table.now().cleared = true
-        return c.reset()
+    if table.cursors != 0 && table.ticket.get() is Some(ticket) {
+        ticket.now().cleared = true
+        table.now().ticket = Link.none()
+        table.now().cursors = 0
+    }
+    if table.cap > CLEARED_IN_PLACE {
+        c.reset()
+        return buffer_free(mut vm, table.cell())
     }
     memory_clear((table.bits + HEAD) as usize, table.cap as usize * 8)
     table.now().used = 0
@@ -425,6 +472,7 @@ pub fn copy_into<const PAIRS: bool>(mut vm: Vm, to: Gc<Collection>, from: Gc<Col
     let filled = HEAD - 8 + old.cap as u64 * 8 + old.used as u64 * size
     memory_copy(table.bits as usize + 8, old.bits as usize + 8, filled as usize)
     table.now().cursors = 0
+    table.now().ticket = Link.none()
     to.now().table = table.link()
     to.now().entries = table.bits + (from.entries - old.bits)
     to.now().size = from.size
@@ -432,77 +480,82 @@ pub fn copy_into<const PAIRS: bool>(mut vm: Vm, to: Gc<Collection>, from: Gc<Col
     barrier_cell(mut vm, to.cell())
 }
 
-fn attach(table: Gc<Table>) {
-    if table.bits != blank_table() && table.cursors != CURSORS_MOST { table.now().cursors += 1 }
-}
-
-fn detach(table: Gc<Table>) {
-    if table.bits != blank_table() && table.cursors != CURSORS_MOST { table.now().cursors -%= 1 }
-}
-
-pub fn collapse(table: Gc<Table>) {
-    let width = table.cell.aux as u64 + 1
-    let from = entries_of(table)
-    while table.next.get() is Some(later) && later.cell.kind == RETIRED_TABLE {
-        let to = entries_of(later)
+pub fn collapse(ticket: Gc<Ticket>) {
+    while !ticket.cleared {
+        let Some(gone) = ticket.gone.get() else { return }
+        let Some(later) = ticket.next.get() else { return }
+        if later.cleared { ticket.now().cleared = true }
+        let Some(then) = later.gone.get() else { return }
         var at = 0u64
-        for i in 0..table.used as u64 {
-            let entry = from +% i *% width *% 8
-            if word_at(entry) == EMPTY.bits { continue }
-            if at >= later.used as u64 || word_at(to +% at *% width *% 8) == EMPTY.bits {
-                put_word(entry, EMPTY.bits)
-            }
+        for i in 0..ticket.used as u64 {
+            if is_gone(gone, i) { continue }
+            if at < later.used as u64 && is_gone(then, at) { mark_gone(gone, i) }
             at += 1
         }
-        table.now().next = later.next
+        ticket.now().next = later.next
     }
 }
 
-@inline
-fn entries_of(table: Gc<Table>) -> u64 { table.bits + HEAD + table.cap as u64 * 8 }
+fn attached(mut vm: Vm, c: Gc<Collection>) -> Walk
+    fails Thrown
+{
+    if c.table.bits == blank_table() { return Walk { ticket: blank_table(), index: 0 } }
+    if c.held().ticket.is_none() {
+        let ticket = ticket_new(mut vm)?
+        c.held().now().ticket = ticket.link()
+        barrier_cell(mut vm, c.cell())
+    }
+    let table = c.held()
+    if table.cursors != CURSORS_MOST { table.now().cursors += 1 }
+    Walk { ticket: table.ticket.bits, index: table.first as u64 }
+}
 
-pub fn walk(c: Gc<Collection>) -> Walk {
-    attach(c.held())
-    Walk { table: c.table.bits, index: c.held().first as u64 }
+fn detach(c: Gc<Collection>) {
+    let table = c.held()
+    if table.cursors != CURSORS_MOST { table.now().cursors -%= 1 }
+}
+
+pub fn walk(mut vm: Vm, c: Gc<Collection>) -> Walk
+    fails Thrown
+{
+    attached(mut vm, c)?
 }
 
 impl Walk {
     @inline
-    pub fn next<const PAIRS: bool>(mut self, c: Gc<Collection>) -> u64 {
-        if unlikely(self.table != c.table.bits) { self.follow<PAIRS>(c) }
+    fn is_current(self, c: Gc<Collection>) -> bool { self.ticket == c.held().ticket.bits }
+    @inline
+    pub fn next<const PAIRS: bool>(mut self, mut vm: Vm, c: Gc<Collection>) -> u64
+        fails Thrown
+    {
+        if unlikely(!self.is_current(c)) {
+            if !self.follow(c) { self = attached(mut vm, c)? }
+            if self.ticket == blank_table() { return 0 }
+        }
         let used = c.held().used as u64
         while self.index < used {
             let entry = c.entries +% self.index *% entry_bytes(PAIRS)
             self.index += 1
             if likely(word_at(entry) != EMPTY.bits) { return entry }
         }
-        detach(c.held())
+        detach(c)
         0
     }
-    pub fn close<const PAIRS: bool>(mut self, c: Gc<Collection>) {
-        if self.table != c.table.bits { self.follow<PAIRS>(c) }
-        detach(c.held())
+    pub fn close(mut self, c: Gc<Collection>) {
+        if self.is_current(c) || self.follow(c) { detach(c) }
     }
+    @cold
     @noinline
-    fn follow<const PAIRS: bool>(mut self, c: Gc<Collection>) {
-        var table: Gc<Table> = Gc.at(self.table)
-        var index = self.index
-        while table.bits != c.table.bits {
-            if table.bits == blank_table() || table.cleared {
-                attach(c.held())
-                index = c.held().first as u64
-                break
-            }
-            let entries = entries_of(table)
-            var gone = 0u64
-            for at in 0..index {
-                if word_at(entries +% at *% entry_bytes(PAIRS)) == EMPTY.bits { gone += 1 }
-            }
-            index -= gone
-            table = Gc.at(table.next.bits)
+    fn follow(mut self, c: Gc<Collection>) -> bool {
+        while self.ticket != c.held().ticket.bits {
+            if self.ticket == blank_table() { return false }
+            let ticket: Gc<Ticket> = Gc.at(self.ticket)
+            if ticket.cleared { return false }
+            let Some(gone) = ticket.gone.get() else { return false }
+            self.index -%= gone_before(gone, self.index)
+            self.ticket = ticket.next.bits
         }
-        self.table = c.table.bits
-        self.index = index
+        true
     }
 }
 

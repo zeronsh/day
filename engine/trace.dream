@@ -1,8 +1,8 @@
 use layout.{
     AUX, BIGINT, BIGINT_OBJECT, BOOLEAN, BOX, BYTES, CODE, DISPOSABLE_STACK, FINALIZATION_REGISTRY,
     ITERATOR, PROMISE, FREE, FUNCTION, GENERATOR, HOST, INTERNAL, MAP, NUMBER, OBJECT, PROP_TABLE,
-    RAW_JSON, RETIRED_TABLE, SET, SHAPE, SPARSE, STRING, STRING_OBJECT, SYMBOL, SYMBOL_OBJECT,
-    WEAK_MAP, WEAK_REF, WEAK_SET
+    RAW_JSON, TICKET, SET, SHAPE, SPARSE, STRING, STRING_OBJECT, SYMBOL, SYMBOL_OBJECT, WEAK_MAP,
+    WEAK_REF, WEAK_SET
 }
 use collection.collapse
 use heap.Heap
@@ -32,7 +32,7 @@ pub const WEAK_TARGET: u32 = 12
 pub const REGISTRIES: u32 = 13
 pub const GENERATORS: u32 = 14
 pub const HIDDEN: u32 = 15
-pub const RETIRED: u32 = 16
+pub const TICKETS: u32 = 16
 
 const HOW: u32 = 0x100_0000
 const KINDS: usize = HOST as usize + 1
@@ -48,7 +48,7 @@ comptime fn plans() -> [u32; KINDS] {
     t[INTERNAL as usize] = HIDDEN * HOW
     t[BYTES as usize] = WORDS * HOW
     t[SPARSE as usize] = RAW * HOW
-    t[RETIRED_TABLE as usize] = RETIRED * HOW
+    t[TICKET as usize] = TICKETS * HOW
     t[STRING as usize] = TEXTS * HOW
     t[SYMBOL as usize] = WORDS * HOW + 0b10
     t[BIGINT as usize] = WORDS * HOW
@@ -107,9 +107,10 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     let flags = (head / 0x100_0000_0000 % 256) as u8
     let plan = plan_of(kind)
     if plan.how == WORDS { return trace_words(mut h, cell, plan.words) }
-    if plan.how == RETIRED {
+    if plan.how == TICKETS {
         collapse(Gc.at(cell))
-        return h.mark(word_at(cell + 8))
+        h.mark(word_at(cell + 8))
+        return h.mark(word_at(cell + 16))
     }
     if plan.how == HIDDEN {
         if head >> 56 == Kind.ObjectTemplate as u64 { mark_ids(mut h, cell + 8, cell + 24) }
@@ -207,6 +208,7 @@ fn trace_keys(mut h: Heap, table: u64) {
 fn trace_entries(mut h: Heap, c: Gc<Collection>) {
     let table = c.table.get() else { return }
     let width = if c.object.cell.kind == MAP || c.object.cell.kind == WEAK_MAP { 2u64 } else { 1 }
+    h.mark(table.ticket.bits)
     if c.entries != 0 { h.mark_words(c.entries, table.used as u64 * width) }
 }
 

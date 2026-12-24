@@ -15,7 +15,7 @@ pub const PROP_TABLE: u8 = 5
 pub const INTERNAL: u8 = 6
 pub const BYTES: u8 = 7
 pub const SPARSE: u8 = 8
-pub const RETIRED_TABLE: u8 = 9
+pub const TICKET: u8 = 9
 pub const STRING: u8 = 10
 pub const SYMBOL: u8 = 11
 pub const BIGINT: u8 = 12
@@ -364,14 +364,22 @@ pub struct Slice {
 }
 
 @ordered
+pub struct Ticket {
+    pub cell: Cell
+    pub next: Link<Ticket>
+    pub gone: Link<Cell>
+    pub used: u32
+    pub cleared: bool
+}
+
+@ordered
 pub struct Table {
     pub cell: Cell
-    pub next: Link<Table>
+    pub ticket: Link<Ticket>
     pub cap: u32
     pub used: u32
     pub first: u32
     pub cursors: u16
-    pub cleared: bool
     pub content: bool
 }
 
