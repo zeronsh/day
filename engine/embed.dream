@@ -25,8 +25,7 @@ use vm.{Vm, vm_new}
 use calls.GONE
 
 pub const FAILED: u64 = GONE.bits
-const PLACE: usize = 0x4000
-const FIRST_HELD: usize = 160
+const FIRST_HELD: usize = 256
 const FIRST_REFS: usize = 16
 const RUNNING: u64 = 0
 const OWN_LOW: u64 = 1
@@ -79,14 +78,7 @@ pub fn embed_mark(mut h: Heap, e: Embed) {
     }
 }
 
-fn home_bytes() -> usize {
-    let used = own_bytes() + (FIRST_HELD + FIRST_REFS) * HELD_BYTES
-    (used + PLACE - 1) / PLACE * PLACE
-}
-
-fn first_held() -> usize {
-    (home_bytes() - own_bytes()) / HELD_BYTES - FIRST_REFS
-}
+fn home_bytes() -> usize { own_bytes() + (FIRST_HELD + FIRST_REFS) * HELD_BYTES }
 
 fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
 
@@ -94,12 +86,8 @@ fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
 pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
 
 pub fn embed_new() -> usize {
-    var made = vm_new() else { return 0 }
-    let home = pages_map(home_bytes())
-    if home == 0 {
-        made.close()
-        return 0
-    }
+    var made = vm_new(home_bytes()) else { return 0 }
+    let home = made.spare_room()
     raw.put_new<Vm>(home as u64, move made)
     if set_up(mut vm_at(home)) { home } else { 0 }
 }
@@ -109,8 +97,8 @@ fn set_up(mut vm: Vm) -> bool {
     stop_open(mut vm)
     let seed = clock_nanos() ^ home as u64 >> 12
     let first = home + own_bytes()
-    let refs = first + first_held() * HELD_BYTES
-    vm.embed.handles = Handles.over(first, first_held(), seed)
+    let refs = first + FIRST_HELD * HELD_BYTES
+    vm.embed.handles = Handles.over(first, FIRST_HELD, seed)
     vm.embed.refs = Handles.over(refs, FIRST_REFS, seed >> 20)
     vm.embed.told = Some(told_quietly)
     let outer = enter(mut vm)
@@ -141,10 +129,9 @@ pub fn embed_free(mut vm: Vm) {
     }
     stop_close(mut vm)
     vm.heap.cycle.running = true
-    vm.close()
     vm.embed.handles.free_pages()
     vm.embed.refs.free_pages()
-    pages_unmap(place_of(vm) as usize, home_bytes())
+    vm.close()
 }
 
 @inline

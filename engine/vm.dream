@@ -119,28 +119,30 @@ pub struct Vm {
     pub functions: FunctionShapes = FunctionShapes {}
     pub above: Above = Above {}
     region: usize
+    region_bytes: usize
 }
 
-pub fn vm_new() -> Vm? {
+pub fn vm_new(more: usize = 0) -> Vm? {
     var reserve = RESERVE
     while reserve >= RESERVE_LEAST {
-        if vm_within(reserve) is Some(vm) { return Some(move vm) }
+        if vm_within(reserve, more) is Some(vm) { return Some(move vm) }
         reserve /= 2
     }
     None
 }
 
-fn vm_within(reserve: usize) -> Vm? {
+fn vm_within(reserve: usize, more: usize) -> Vm? {
+    let region_bytes = HOME_BYTES + more
     var heap = heap_new(reserve)?
-    let region = pages_map(HOME_BYTES)
+    let region = pages_map(region_bytes)
     var scratch = scratch_new(reserve)
     if region == 0 || scratch.is_empty() {
-        if region != 0 { pages_unmap(region, HOME_BYTES) }
+        if region != 0 { pages_unmap(region, region_bytes) }
         scratch.free()
         heap.free()
         return None
     }
-    let stack = region + REGION + HANDLER_BYTES
+    let stack = region + REGION + HANDLER_BYTES + more
     let caches = stack + STACK_BYTES
     var vm = Vm {
         heap: move heap,
@@ -158,9 +160,10 @@ fn vm_within(reserve: usize) -> Vm? {
         born: clock_nanos(),
         scratch: move scratch,
         handlers: table_of(TABLE),
-        region
+        region,
+        region_bytes
     }
-    handlers_open(mut vm, (stack - HANDLER_BYTES) as u64)
+    handlers_open(mut vm, (region + REGION) as u64)
     if try vm.atoms_open() is Err(_) {
         vm.close()
         return None
@@ -170,6 +173,7 @@ fn vm_within(reserve: usize) -> Vm? {
 }
 
 impl Vm {
+    pub fn spare_room(self) -> usize { self.region + REGION + HANDLER_BYTES }
     pub fn close(mut self) {
         waits_abandon(mut self)
         finals_release(mut self)
@@ -180,6 +184,6 @@ impl Vm {
         self.jobs.free()
         self.heap.free()
         self.scratch.free()
-        pages_unmap(self.region, HOME_BYTES)
+        pages_unmap(self.region, self.region_bytes)
     }
 }
