@@ -3247,3 +3247,155 @@ ghost fn sum_places(s: [u8], c: [u64], y: u64, chunk: u64, radix: u64, n: usize,
         reading(s, radix) == value(c) * chunk + y
     ensures reading(s, radix) * places(radix, n) == (value(c) * chunk + y) * chunk
 {}
+
+ghost fn twice_places(radix: u64, n: usize, x: u64)
+    requires radix >= 1 && n <= 32 && places(radix, n) == x
+    ensures places(radix, 2 * n) == x * x
+{
+    assert places(radix, n + n) == places(radix, n) * places(radix, n) by places_join(radix, n, n)
+}
+
+ghost fn limb_places()
+    ensures places(16, 16) == HALF * HALF &&
+        places(4, 32) == HALF * HALF &&
+        places(2, 64) == HALF * HALF
+{
+    assert places(16, 1) == 16 by one_place(16)
+    assert places(16, 2) == 256 by twice_places(16, 1, 16)
+    assert places(16, 4) == 65536 by twice_places(16, 2, 256)
+    assert places(16, 8) == HALF by twice_places(16, 4, 65536)
+    assert places(16, 16) == HALF * HALF by twice_places(16, 8, HALF)
+    assert places(4, 1) == 4 by one_place(4)
+    assert places(4, 2) == 16 by twice_places(4, 1, 4)
+    assert places(4, 4) == 256 by twice_places(4, 2, 16)
+    assert places(4, 8) == 65536 by twice_places(4, 4, 256)
+    assert places(4, 16) == HALF by twice_places(4, 8, 65536)
+    assert places(4, 32) == HALF * HALF by twice_places(4, 16, HALF)
+    assert places(2, 1) == 2 by one_place(2)
+    assert places(2, 2) == 4 by twice_places(2, 1, 2)
+    assert places(2, 4) == 16 by twice_places(2, 2, 4)
+    assert places(2, 8) == 256 by twice_places(2, 4, 16)
+    assert places(2, 16) == 65536 by twice_places(2, 8, 256)
+    assert places(2, 32) == HALF by twice_places(2, 16, 65536)
+    assert places(2, 64) == HALF * HALF by twice_places(2, 32, HALF)
+}
+
+ghost fn limb_rows(radix: u64, w: usize, n: usize)
+    requires radix >= 1 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
+    requires n < isize.MAX as usize / 128
+    ensures places(radix, n * w) == power(n)
+{
+    if n == 0 {
+        assert places(radix, 0) == 1 && power(0) == 1
+    } else {
+        assert places(radix, (n - 1) * w) == power(n - 1) by limb_rows(radix, w, n - 1)
+        assert places(radix, (n - 1) * w + w) ==
+            places(radix, (n - 1) * w) * places(radix, w) by places_join(radix, (n - 1) * w, w)
+        assert power(n - 1 + 1) == HALF * HALF * power(n - 1) by next(n - 1)
+    }
+}
+
+ghost fn limb_joined(
+    s: [u8],
+    from: usize,
+    at: usize,
+    n: usize,
+    x: u64,
+    low: [u64],
+    radix: u64,
+    w: usize
+)
+    requires radix >= 1 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
+    requires n < isize.MAX as usize / 128 && from <= at && at <= s.len && n * w + at == s.len
+    requires reading(s[from..at], radix) == x && reading(s[at..], radix) == value(low)
+    ensures reading(s[from..], radix) == value(low) + x * power(n)
+{
+    let t = s[from..]
+    let k = at - from
+    assert t[..k] == s[from..at] && t[k..] == s[at..]
+    assert reading(t, radix) ==
+        reading(t[..k], radix) * places(radix, t.len - k) + reading(t[k..], radix) by read_joined(
+            t,
+            k,
+            radix
+        )
+    assert places(radix, n * w) == power(n) by limb_rows(radix, w, n)
+    assert t.len - k == n * w
+}
+
+ghost fn limb_read(
+    r: [u64],
+    b: [u64],
+    s: [u8],
+    from: usize,
+    at: usize,
+    n: usize,
+    x: u64,
+    radix: u64,
+    w: usize
+)
+    requires radix >= 1 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
+    requires n < r.len &&
+        r.len < isize.MAX as usize / 128 &&
+        from <= at &&
+        at <= s.len &&
+        n * w + at == s.len
+    requires b.len == r.len && r[..n] == b[..n] && r[n] == x
+    requires reading(s[from..at], radix) == x && reading(s[at..], radix) == value(b[..n])
+    ensures value(r[..n + 1]) == reading(s[from..], radix)
+{
+    assert value(r[..n + 1]) == value(r[..n]) + r[n] * power(n) by longer(r, n)
+    assert reading(s[from..], radix) == value(b[..n]) + x * power(n) by limb_joined(
+        s,
+        from,
+        at,
+        n,
+        x,
+        b[..n],
+        radix,
+        w
+    )
+    assert value(r[..n]) == value(b[..n]) by same_value(r[..n], b[..n])
+}
+
+ghost fn limb_written(
+    s: [u8],
+    b: [u8],
+    a: [u64],
+    from: usize,
+    at: usize,
+    n: usize,
+    radix: u64,
+    w: usize
+)
+    requires radix >= 1 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
+    requires n < a.len &&
+        a.len < isize.MAX as usize / 128 &&
+        from <= at &&
+        at <= s.len &&
+        n * w + at == s.len
+    requires b.len == s.len && s[at..] == b[at..]
+    requires reading(s[from..at], radix) == a[n] && reading(b[at..], radix) == value(a[..n])
+    ensures reading(s[from..], radix) == value(a[..n + 1])
+{
+    assert value(a[..n + 1]) == value(a[..n]) + a[n] * power(n) by longer(a, n)
+    assert reading(s[from..], radix) == value(a[..n]) + a[n] * power(n) by limb_joined(
+        s,
+        from,
+        at,
+        n,
+        a[n],
+        a[..n],
+        radix,
+        w
+    )
+}
+
+ghost fn zeros_ahead(s: [u8], at: usize, radix: u64)
+    requires at <= s.len && reading(s[..at], radix) == 0
+    ensures reading(s, radix) == reading(s[at..], radix)
+{
+    assert reading(s, radix) ==
+        reading(s[..at], radix) * places(radix, s.len - at) +
+            reading(s[at..], radix) by read_joined(s, at, radix)
+}

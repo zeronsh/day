@@ -1719,6 +1719,13 @@ pub fn divide_one(mut a: [u64], d: u64) -> u64
     requires d > 0
     ensures value(old(a)) == value(a) * d + result && result < d
 {
+    if a.len == 1 {
+        let x = a[0]
+        a[0] = x / d
+        assert value(a) == a[0] by single(a)
+        assert value(old(a)) == old(a)[0] by single(old(a))
+        return x % d
+    }
     divide_one_by(mut a, divisor(d))
 }
 
@@ -2933,32 +2940,80 @@ fn nineteen_value(s: [u8]) -> u64
     x * TEN_9 + y
 }
 
-fn chunk_value(s: [u8], by: Radix) -> u64
-    requires s.len <= by.digits && (forall c in s: digit_value(c) < by.radix)
-    ensures result == reading(s, by.radix) && result < places(by.radix, s.len)
+fn chunk_value(s: [u8], radix: u64, digits: usize) -> u64
+    requires radix >= 2 && radix <= 36 && digits <= 64 && places(radix, digits) <= HALF * HALF
+    requires s.len <= digits && (forall c in s: digit_value(c) < radix)
+    ensures result == reading(s, radix) && result < places(radix, s.len)
 {
-    if by.radix == 10 && s.len == 19 { return nineteen_value(s) }
+    if radix == 10 && s.len == 19 { return nineteen_value(s) }
     var x = 0u64
     for i in 0..s.len
-        invariant x == reading(s[..i], by.radix) && x < places(by.radix, i)
+        invariant x == reading(s[..i], radix) && x < places(radix, i)
     {
         let d = digit_value(s[i])
-        assert d < by.radix
-        assert reading(s[..i + 1], by.radix) == reading(s[..i], by.radix) * by.radix + d by read_on(
+        assert d < radix
+        assert reading(s[..i + 1], radix) == reading(s[..i], radix) * radix + d by read_on(
             s,
             i,
-            by.radix
+            radix
         )
-        assert x * by.radix + d < places(by.radix, i + 1) by place_grows(x, d, by.radix, i)
-        assert places(by.radix, i + 1) <= places(by.radix, by.digits) by places_grow(
-            by.radix,
-            i + 1,
-            by.digits
-        )
-        x = x * by.radix + d
+        assert x * radix + d < places(radix, i + 1) by place_grows(x, d, radix, i)
+        assert places(radix, i + 1) <= places(radix, digits) by places_grow(radix, i + 1, digits)
+        x = x * radix + d
     }
     assert s[..s.len] == s
     x
+}
+
+fn whole_limb(radix: u64) -> usize
+    ensures result <= 64 && (result > 0 implies places(radix, result) == HALF * HALF)
+{
+    assert places(16, 16) == HALF * HALF &&
+        places(4, 32) == HALF * HALF &&
+        places(2, 64) == HALF * HALF by limb_places()
+    match radix {
+        2 => 64
+        4 => 32
+        16 => 16
+        _ => 0
+    }
+}
+
+fn parse_limbs(mut r: [u64], s: [u8], radix: u64, w: usize) -> usize
+    fails Stopped
+    requires radix >= 2 && radix <= 36 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
+    requires (forall c in s: digit_value(c) < radix) && r.len < isize.MAX as usize / 128
+    ensures result <= r.len && value(r[..result]) == reading(s, radix)
+{
+    var (at, n) = (s.len, 0usize)
+    assert reading(s[at..], radix) == 0
+    while at > 0
+        invariant at <= s.len && n <= r.len && value(r[..n]) == reading(s[at..], radix)
+        invariant at > 0 implies n * w + at == s.len
+        decreases at
+    {
+        if n >= r.len { fail Stopped {} }
+        let from = if at > w { at - w } else { 0 }
+        let x = chunk_value(s[from..at], radix, w)
+        ghost let b = r
+        r[n] = x
+        assert r[..n] == b[..n]
+        assert value(r[..n + 1]) == reading(s[from..], radix) by limb_read(
+            r,
+            b,
+            s,
+            from,
+            at,
+            n,
+            x,
+            radix,
+            w
+        )
+        n += 1
+        at = from
+    }
+    assert s[0..] == s
+    n
 }
 
 @noinline
@@ -3006,7 +3061,7 @@ fn parse_school(mut r: [u64], s: [u8], by: Radix) -> usize
     var at = s.len % by.digits
     if at > 0 {
         if r.len == 0 { fail Stopped {} }
-        r[0] = chunk_value(s[..at], by)
+        r[0] = chunk_value(s[..at], by.radix, by.digits)
         n = 1
         assert value(r[..1]) == r[..1][0] by single(r[..1])
     }
@@ -3015,7 +3070,7 @@ fn parse_school(mut r: [u64], s: [u8], by: Radix) -> usize
         decreases s.len - at
     {
         if n >= r.len || s.len - at < by.digits { fail Stopped {} }
-        let x = chunk_value(s[at..at + by.digits], by)
+        let x = chunk_value(s[at..at + by.digits], by.radix, by.digits)
         ghost let b = r[..n]
         let high = scale(mut r[..n], by.chunk, x)
         ghost let low = r[..n]
@@ -3118,13 +3173,13 @@ fn tower_of(
     stop: Atomic<u32>
 ) -> (Tower, usize)
     fails Stopped
-    requires p.len < isize.MAX as usize / 32
+    requires p.len < isize.MAX as usize / 32 && width <= isize.MAX as usize
     ensures result.0.by.radix == by.radix && result.1 <= TOWER
     ensures standing(p, result.0.at, result.0.wide, by.radix, result.1)
 {
     var w = Tower { by, at: [0; 41], wide: [0; 41] }
     var (chunks, levels) = (width / by.digits + 1, 0usize)
-    while chunks > TEXT_LEAF
+    while chunks > TEXT_LEAF && levels < 64
         decreases chunks
     {
         chunks -= chunks / 2
@@ -3354,6 +3409,20 @@ fn write_nineteen(mut out: [u8], x: u64)
     assert reading(out, 10) == x by nineteen_split(out, x, q, d)
 }
 
+@inline
+fn last_digit(x: u64, radix: u64) -> (u64, u64)
+    requires radix >= 2
+    ensures x == result.0 * radix + result.1 && result.1 < radix
+{
+    match radix {
+        2 => (x / 2, x % 2)
+        4 => (x / 4, x % 4)
+        10 => (x / 10, x % 10)
+        16 => (x / 16, x % 16)
+        _ => (x / radix, x % radix)
+    }
+}
+
 fn write_chunk(mut out: [u8], x: u64, radix: u64)
     fails Stopped
     requires radix >= 2 && radix <= 36
@@ -3370,8 +3439,7 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
         decreases i
     {
         i -= 1
-        let q = if radix == 10 { rest / 10 } else { rest / radix }
-        let d = rest - q * radix
+        let (q, d) = last_digit(rest, radix)
         ghost let b = out
         out[i] = digit_char(d)
         assert out[i + 1..] == b[i + 1..]
@@ -3439,6 +3507,44 @@ fn print_two(mut out: [u8], mut a: [u64], by: Radix)
         by.radix,
         by.digits
     )
+}
+
+fn print_limbs(mut out: [u8], a: [u64], radix: u64, w: usize)
+    fails Stopped
+    requires radix >= 2 && radix <= 36 && w > 0 && w <= 64 && places(radix, w) == HALF * HALF
+    requires out.len < isize.MAX as usize && a.len < isize.MAX as usize / 128
+    ensures reading(out, radix) == value(a)
+{
+    let n = limbs_trim(a)
+    var (at, i) = (out.len, 0usize)
+    assert reading(out[at..], radix) == 0
+    while i < n
+        invariant i <= n && at <= out.len && reading(out[at..], radix) == value(a[..i])
+        invariant i < n implies i * w + at == out.len
+        decreases n - i
+    {
+        let from = if at > w { at - w } else { 0 }
+        if at < w && i + 1 < n { fail Stopped {} }
+        ghost let b = out
+        write_chunk(mut out[from..at], a[i], radix)?
+        assert out[at..] == b[at..]
+        assert reading(out[from..], radix) == value(a[..i + 1]) by limb_written(
+            out,
+            b,
+            a,
+            from,
+            at,
+            i,
+            radix,
+            w
+        )
+        i += 1
+        at = from
+    }
+    ghost let b = out
+    write_zeros(mut out[..at], radix)
+    assert out[at..] == b[at..]
+    assert reading(out, radix) == value(a[..n]) by zeros_ahead(out, at, radix)
 }
 
 fn print_school(mut out: [u8], mut a: [u64], by: Radix)
@@ -3661,6 +3767,12 @@ pub fn limbs_to_digits(
     requires p.len < isize.MAX as usize / 32 && out.len < isize.MAX as usize
     ensures result <= out.len && reading(out[result..], radix) == value(a)
 {
+    let w = whole_limb(radix)
+    if w > 0 {
+        if a.len >= isize.MAX as usize / 128 { fail Stopped {} }
+        print_limbs(mut out, a, radix, w)?
+        return first_digit(out, radix)
+    }
     let by = radix_of(radix)
     let n = a.len
     if out.len / by.digits < TEXT_LEAF {
@@ -3679,7 +3791,7 @@ pub fn limbs_to_digits(
 }
 
 pub fn limbs_from_digits_size(count: usize, radix: u64) -> usize
-    requires radix >= 2 && radix <= 36
+    requires radix >= 2 && radix <= 36 && count <= isize.MAX as usize
 {
     count / radix_of(radix).digits + 2
 }
@@ -3695,9 +3807,18 @@ pub fn limbs_from_digits(
     fails Stopped
     requires radix >= 2 && radix <= 36 && (forall c in s: digit_value(c) < radix)
     requires p.len < isize.MAX as usize / 32 && t.len < isize.MAX as usize / 32
-    requires r.len < isize.MAX as usize / 32
+    requires r.len < isize.MAX as usize / 32 && s.len <= isize.MAX as usize
     ensures result <= r.len && value(r[..result]) == reading(s, radix)
 {
+    let w = whole_limb(radix)
+    if w > 0 {
+        let most = min(r.len, isize.MAX as usize / 128 - 1)
+        let n = parse_limbs(mut r[..most], s, radix, w)?
+        assert r[..most][..n] == r[..n]
+        let m = limbs_trim(r[..n])
+        assert r[..n][..m] == r[..m]
+        return m
+    }
     let by = radix_of(radix)
     let n = if s.len / by.digits < TEXT_LEAF {
         parse_school(mut r, s, by)?
