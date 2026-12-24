@@ -1,0 +1,147 @@
+use std.big.Natural
+
+pub const LEAST_TEN: i32 = -342
+pub const MOST_TEN: i32 = 324
+pub const NEAR_TEN: i32 = 27
+
+const FIRST: i32 = -364
+const STRIDE: i32 = 28
+const ANCHORS: usize = 25
+const NEAR: usize = 55
+
+struct Scaled { words: [u32; 6] }
+
+struct Anchor {
+    low: u64
+    high: u64
+}
+
+comptime fn times_five(x: Scaled) -> Scaled {
+    var r = x
+    var rest = 0u64
+    for i in 0..6 {
+        rest += r.words[i] as u64 * 5
+        r.words[i] = rest as u32
+        rest >>= 32
+    }
+    let down = 64 - rest.leading_zeros()
+    for i in (0..6).rev() {
+        let here = r.words[i] as u64
+        r.words[i] = ((rest << 32 | here) >> down) as u32
+        rest = here
+    }
+    r
+}
+
+comptime fn over_five(x: Scaled) -> Scaled {
+    var r = x
+    var rest = 0u64
+    for i in (0..6).rev() {
+        let all = rest << 32 | r.words[i] as u64
+        r.words[i] = (all / 5) as u32
+        rest = all % 5
+    }
+    let up = r.words[5].leading_zeros()
+    var below = 0u64
+    for i in 0..6 {
+        let here = r.words[i] as u64
+        r.words[i] = ((here << 32 | below) >> 32 - up) as u32
+        below = here
+    }
+    r
+}
+
+comptime fn one() -> Scaled { Scaled { words: [0, 0, 0, 0, 0, 1 << 31] } }
+
+comptime fn high_word(x: Scaled) -> u64 { x.words[5] as u64 << 32 | x.words[4] as u64 }
+
+comptime fn low_word(x: Scaled) -> u64 { x.words[3] as u64 << 32 | x.words[2] as u64 }
+
+comptime fn near() -> [u64; NEAR] {
+    var t = [0u64; NEAR]
+    var x = one()
+    for i in 27..NEAR {
+        t[i] = high_word(x)
+        x = times_five(x)
+    }
+    x = one()
+    for i in 1..28 {
+        x = over_five(x)
+        t[27 - i] = high_word(x)
+    }
+    t
+}
+
+comptime fn anchors() -> [Scaled; ANCHORS] {
+    var t = [one(); ANCHORS]
+    for i in 14..ANCHORS {
+        var x = t[i - 1]
+        for _ in 0..28 { x = times_five(x) }
+        t[i] = x
+    }
+    for i in 0..13 {
+        var x = t[13 - i]
+        for _ in 0..28 { x = over_five(x) }
+        t[12 - i] = x
+    }
+    t
+}
+
+comptime fn anchor_words() -> [Anchor; ANCHORS] {
+    let all = anchors()
+    var t = [Anchor { low: 0, high: 0 }; ANCHORS]
+    for i in 0..ANCHORS { t[i] = Anchor { low: low_word(all[i]), high: high_word(all[i]) } }
+    t
+}
+
+comptime fn anchor_rests() -> [u16; ANCHORS] {
+    let all = anchors()
+    var t = [0u16; ANCHORS]
+    for i in 0..ANCHORS { t[i] = (all[i].words[1] >> 16) as u16 }
+    t
+}
+
+const NEAR_POWERS: [u64; NEAR] = near()
+const ANCHOR_POWERS: [Anchor; ANCHORS] = anchor_words()
+const ANCHOR_RESTS: [u16; ANCHORS] = anchor_rests()
+
+@inline
+pub fn near_power(k: i32) -> u64
+    requires -NEAR_TEN <= k && k <= NEAR_TEN
+{
+    NEAR_POWERS[(k + NEAR_TEN) as usize]
+}
+
+@noinline
+pub fn power_of_ten(k: i32) -> (u64, u64)
+    requires LEAST_TEN <= k && k <= MOST_TEN
+{
+    let at = (k - FIRST) as usize
+    let anchor = at / STRIDE as usize
+    let five = NEAR_POWERS[at - anchor * STRIDE as usize + NEAR_TEN as usize]
+    let Anchor { low, high } = ANCHOR_POWERS[anchor]
+    let rest = (five >> 16) *% ANCHOR_RESTS[anchor] as u64
+    let (a0, a1) = low.mul_full(five)
+    let (b0, b1) = high.mul_full(five)
+    let (_, c0) = a0.overflowing_add(rest)
+    let (middle, c1) = a1.carrying_add(b0, c0)
+    let top = b1 +% c1 as u64
+    if top >> 63 != 0 { return (middle, top) }
+    (middle << 1 | (a0 +% rest) >> 63, top << 1 | middle >> 63)
+}
+
+test "every power of ten is exact to 128 bits" {
+    let ten = Natural.of(10)
+    for k in LEAST_TEN..MOST_TEN + 1 {
+        let wide = 64 * 24
+        let scaled = if k >= 0 {
+            ten.pow(k as u64) << wide
+        } else {
+            (Natural.of(1) << wide) / ten.pow(-k as u64)
+        }
+        let exact = scaled >> (scaled.bit_length() - 128) as u32
+        let (low, high) = power_of_ten(k)
+        expect exact == Natural.copied([low, high])
+        if -NEAR_TEN <= k && k <= NEAR_TEN { expect near_power(k) == high }
+    }
+}

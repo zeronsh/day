@@ -1,0 +1,269 @@
+use number_table.{LEAST_TEN, MOST_TEN, NEAR_TEN, near_power, power_of_ten}
+use std.cpu.{likely, unlikely}
+
+pub const F64_ROOM: usize = 32
+pub const INT_ROOM: usize = 24
+
+const HIDDEN: u64 = 0x10_0000_0000_0000
+const HALF: u64 = 0x8000_0000_0000_0000
+const TEN: u64 = 0xa000_0000_0000_0000
+const ZEROS: u64 = 0x3030_3030_3030_3030
+const E8: u64 = 100_000_000
+const E16: u64 = 10_000_000_000_000_000
+const POINT_ZEROS: u64 = 0x3030_3030_3030_2e30
+
+pub struct Decimal {
+    pub digits: u64
+    pub ten: i32
+}
+
+@inline
+fn eight(x: u64) -> u64
+    requires x < E8
+{
+    let fours = x / 10000 | x % 10000 << 32
+    let hundreds = fours *% 10486 >> 20 & 0x0000_007f_0000_007f
+    let twos = hundreds | fours -% hundreds *% 100 << 16
+    let tens = twos *% 103 >> 10 & 0x000f_000f_000f_000f
+    tens | twos -% tens *% 10 << 8
+}
+
+@inline
+fn few_write(mut out: [u8], v: u64) -> usize
+    requires out.len >= 8 && v < E8
+    ensures 1 <= result && result <= 8
+{
+    let digits = eight(v)
+    let skip = (digits | 1 << 56).trailing_zeros() / 8
+    assert skip <= 7
+    out.write<u64>(0, (digits | ZEROS) >> skip * 8)
+    8 - skip as usize
+}
+
+pub fn u64_write(mut out: [u8], v: u64) -> usize
+    requires out.len >= INT_ROOM
+    ensures 1 <= result && result <= 24
+{
+    if likely(v < E8) { return few_write(mut out, v) }
+    let high = v / E8
+    let last = eight(v % E8) | ZEROS
+    if likely(high < E8) {
+        let n = few_write(mut out, high)
+        out.write<u64>(n, last)
+        return n + 8
+    }
+    let n = few_write(mut out, high / E8)
+    out.write<u64>(n, eight(high % E8) | ZEROS)
+    out.write<u64>(n + 8, last)
+    n + 16
+}
+
+@inline
+pub fn i32_write(mut out: [u8], i: i32) -> usize
+    requires out.len >= INT_ROOM
+    ensures 1 <= result && result <= 17
+{
+    let minus = (i < 0) as usize
+    out[0] = b'-'
+    let v = i.magnitude()
+    if likely(v < E8) { return minus + few_write(mut out[minus..], v) }
+    let n = minus + few_write(mut out[minus..], v / E8)
+    out.write<u64>(n, eight(v % E8) | ZEROS)
+    n + 8
+}
+
+@inline
+fn round_to_odd(low: u64, high: u64, by: u64) -> u64 {
+    let (_, x) = low.mul_full(by)
+    let (y, top) = high.mul_full(by)
+    let (middle, carry) = y.overflowing_add(x)
+    (top +% carry as u64) | (middle > 1) as u64
+}
+
+@noinline
+fn shortest_slow(fraction: u64, exponent: i32) -> Decimal
+    requires 0 <= exponent && exponent < 2047
+    ensures -324 <= result.ten && result.ten <= 293
+{
+    let c = if exponent != 0 { HIDDEN + fraction } else { fraction }
+    let q = max(exponent, 1) - 1075
+    let odd = c % 2
+    let closer = fraction == 0 && exponent > 1
+    let k = q * 1262611 - (if closer { 524031 } else { 0 }) >> 22
+    let (low, high) = power_of_ten(-k)
+    let (low, carry) = low.overflowing_add((-k < 0 || -k > 55) as u64)
+    let high = high +% carry as u64
+    let h = (q + (-k * 1741647 >> 19) + 1) as u32
+    let lower = round_to_odd(low, high, 4 *% c -% 2 +% closer as u64 << h) +% odd
+    let value = round_to_odd(low, high, 4 *% c << h)
+    let upper = round_to_odd(low, high, 4 *% c +% 2 << h) -% odd
+    let s = value / 4
+    let tens = s / 10
+    let down = lower <= 40 * tens
+    let up = 40 * tens + 40 <= upper
+    if s >= 10 && down != up { return Decimal { digits: tens + up as u64, ten: k + 1 } }
+    let down = lower <= 4 * s
+    let up = 4 * s + 4 <= upper
+    if down != up { return Decimal { digits: s + up as u64, ten: k } }
+    let middle = 4 * s + 2
+    Decimal { digits: s + (value > middle || value == middle && s % 2 == 1) as u64, ten: k }
+}
+
+@inline
+pub fn shortest(x: f64) -> Decimal
+    ensures -342 <= result.ten && result.ten <= 293
+{
+    let bits = x.to_bits()
+    let fraction = bits % HIDDEN
+    let exponent = (bits / HIDDEN % 2048) as i32
+    if unlikely(exponent == 0) { return seventeen(shortest_slow(fraction, 0)) }
+    if exponent == 2047 { return Decimal { digits: 0, ten: 0 } }
+    let q = exponent - 1075
+    let k = q * 1262611 >> 22
+    let h = (q + (-k * 1741647 >> 19) + 1) as u32
+    let by = HIDDEN + fraction << h
+    let (rest, whole, power) = scaled(by, -k)
+    let ones = whole % 10
+    let above = ones << 60 | rest >> 4
+    let half = power >> 5 - h
+    let sum = above +% half
+    if unlikely(
+        rest == HALF || above == half || TEN -% sum <= 1 || fraction == 0 && above | rest != 0
+    ) {
+        return seventeen(shortest_slow(fraction, exponent))
+    }
+    let tens = whole -% ones +% if sum >= TEN { 10 } else { 0 }
+    let near = whole +% rest / HALF
+    let digits = if above < half || sum >= TEN { tens } else { near }
+    let short = (digits < E16) as u64
+    Decimal { digits: digits +% digits *% 9 * short, ten: k - short as i32 }
+}
+
+@inline
+fn scaled(by: u64, k: i32) -> (u64, u64, u64)
+    requires LEAST_TEN <= k && k <= MOST_TEN
+{
+    if likely(0 <= k && k <= NEAR_TEN) {
+        let power = near_power(k)
+        let (rest, whole) = power.mul_full(by)
+        return (rest, whole, power)
+    }
+    let (low, high) = power_of_ten(k)
+    let (_, more) = (low +| (k < 0 || k > 55) as u64).mul_full(by)
+    let (rest, whole) = high.mul_full(by)
+    let (rest, carry) = rest.overflowing_add(more)
+    (rest, whole +% carry as u64, high)
+}
+
+fn place(mut out: [u8], d: Decimal) -> usize
+    requires out.len >= F64_ROOM - 1
+    requires -400 <= d.ten && d.ten <= 400
+    ensures result <= 25
+{
+    let point = d.ten + 17
+    let rest = d.digits % E16
+    let (b, c) = (eight(rest / E8), eight(rest % E8))
+    let n = if c != 0 {
+        17 - (c.leading_zeros() / 8) as i32
+    } else if b != 0 {
+        9 - (b.leading_zeros() / 8) as i32
+    } else {
+        1
+    }
+    let first = b'0' +% (d.digits / E16) as u8
+    let (b, c) = (b | ZEROS, c | ZEROS)
+    if 0 < point && point <= 21 {
+        out[0] = first
+        out.write<u64>(1, b)
+        if n <= point {
+            out.write<u64>(9, c)
+            out.write<u32>(17, ZEROS as u32)
+            return point as usize
+        }
+        let at = point as usize
+        if at <= 8 {
+            out.write<u64>(at + 1, b >> (point - 1) as u32 * 8)
+            out.write<u64>(10, c)
+        } else {
+            out.write<u64>(9, c)
+            out.write<u64>(at + 1, c >> (point - 9) as u32 * 8)
+        }
+        out[at] = b'.'
+        return n as usize + 1
+    }
+    if -6 < point && point <= 0 {
+        out.write<u64>(0, POINT_ZEROS)
+        let at = (2 - point) as usize
+        out[at] = first
+        out.write<u64>(at + 1, b)
+        out.write<u64>(at + 9, c)
+        return at + n as usize
+    }
+    out[0] = first
+    out[1] = b'.'
+    out.write<u64>(2, b)
+    out.write<u64>(10, c)
+    exponent_write(mut out, if n > 1 { n as usize + 1 } else { 1 }, point - 1)
+}
+
+fn exponent_write(mut out: [u8], at: usize, exponent: i32) -> usize
+    requires at + 5 <= out.len && -1000 < exponent && exponent < 1000
+    ensures result <= at + 5
+{
+    out[at] = b'e'
+    out[at + 1] = if exponent < 0 { b'-' } else { b'+' }
+    let x = exponent.magnitude()
+    var i = at + 2
+    if x >= 100 { out[i] = b'0' + (x / 100) as u8; i += 1 }
+    if x >= 10 { out[i] = b'0' + (x / 10 % 10) as u8; i += 1 }
+    out[i] = b'0' + (x % 10) as u8
+    i + 1
+}
+
+@inline
+fn seventeen(d: Decimal) -> Decimal
+    requires -324 <= d.ten && d.ten <= 293
+    ensures -342 <= result.ten && result.ten <= 293
+{
+    var r = d
+    var left = 17
+    while r.digits < E16 && left > 0
+        invariant 0 <= left && left <= 17 && d.ten - (17 - left) == r.ten
+    {
+        r = Decimal { digits: r.digits * 10, ten: r.ten - 1 }
+        left -= 1
+    }
+    r
+}
+
+pub fn f64_write(mut out: [u8], x: f64) -> usize
+    requires out.len >= F64_ROOM
+    ensures result <= 26
+{
+    let minus = (x < 0.0) as usize
+    out[0] = b'-'
+    if unlikely(x - x != 0.0 || x == 0.0) { return odd_write(mut out, x) }
+    let whole = x as i64
+    if whole as f64 == x && whole.magnitude() < 2 * HIDDEN {
+        return minus + u64_write(mut out[minus..], whole.magnitude())
+    }
+    minus + place(mut out[minus..], shortest(x))
+}
+
+@cold
+fn odd_write(mut out: [u8], x: f64) -> usize
+    requires out.len >= F64_ROOM
+    ensures result <= 9
+{
+    let word = if x == 0.0 {
+        b"0"
+    } else if x != x {
+        b"NaN"
+    } else if x < 0.0 {
+        b"-Infinity"
+    } else {
+        b"Infinity"
+    }
+    out[..word.len].copy_from(word)
+    word.len
+}
