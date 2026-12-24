@@ -392,43 +392,72 @@ test "weak entries last through slices"(seed: u64) { run_weak(seed, 100) }
 
 test "a steady load needs a bounded heap"(seed: u64) {
     var (vm, m) = open(seed)
-    var blocks = 0u32
-    for turn in 0..40 {
+    vm.heap.slice_most = 8000
+    for _ in 0..40 {
         for _ in 0..4000 {
             let size = 16 + m.pick(if m.pick(50) == 0 { 40000 } else { 300 })
             let cell = made(try alloc(mut vm, size, INTERNAL))
             put_word(vm.stack + m.pick(ROOTS) as u64 * 8, cell.bits)
         }
-        if turn == 10 { blocks = vm.heap.count }
     }
-    expect vm.heap.count <= blocks * 2 + 64
+    expect vm.heap.count < 256
     close(mut vm)
+}
+
+@noinline
+fn fill(mut vm: Vm, mut m: Model) -> u64 {
+    var held = 0u64
+    loop {
+        let size = 32 + m.pick(if m.pick(20) == 0 { 30000 } else { 400 })
+        let cell = alloc(mut vm, size, INTERNAL) catch { _ => return held }
+        put_word(cell.bits + 8, word_at(vm.stack))
+        put_word(vm.stack, cell.bits)
+        held += size as u64
+    }
 }
 
 test "a limit ends in an error and room comes back"(seed: u64) {
     var (vm, m) = open(seed)
     limit_set(mut vm, 0x80_0000)
     for _ in 0..3 {
-        var held = 0u64
-        var last = 0u64
-        loop {
-            let size = 32 + m.pick(if m.pick(20) == 0 { 30000 } else { 400 })
-            let cell = alloc(mut vm, size, INTERNAL) catch { _ => break }
-            put_word(cell.bits + 8, last)
-            last = cell.bits
-            put_word(vm.stack, last)
-            held += size as u64
-        }
+        let held = fill(mut vm, mut m)
         expect vm.exception.is_string()
         expect held > 0x58_0000 && held < 0xa0_0000
+        loop {
+            let cell = word_at(vm.stack)
+            let next = word_at(cell + 8)
+            if next == 0 { break }
+            put_word(cell + 8, 0)
+            put_word(vm.stack, next)
+        }
         put_word(vm.stack, 0)
         vm.exception = UNDEFINED
-        last = 0
         collect(mut vm)
         expect vm.heap.live < 0x20_0000
     }
     expect !claim(mut vm, 0x100_0000)
     expect claim(mut vm, 0x20_0000)
+    close(mut vm)
+}
+
+test "idle time ends the work and gives pages back"(seed: u64) {
+    var (vm, m) = open(seed)
+    grow(mut vm, mut m, 3000)
+    for i in 0..ROOTS { if i % 4 != 0 { root(vm, mut m, i, 0) } }
+    var turns = 0
+    while turns < 400 && !vm.heap.pace.trimmed {
+        let _ = idle(mut vm, 1_000_000)
+        turns += 1
+    }
+    expect vm.heap.pace.trimmed && vm.heap.cycle.phase == 0 && vm.heap.young == 0
+    let _ = check(m)
+    grow(mut vm, mut m, 1500)
+    trim(mut vm)
+    collect(mut vm)
+    trim(mut vm)
+    let _ = check(m)
+    grow(mut vm, mut m, 1500)
+    let _ = check(m)
     close(mut vm)
 }
 

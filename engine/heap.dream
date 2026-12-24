@@ -248,10 +248,12 @@ impl Heap {
     pub fn taken(self) -> Row<u64> {
         if self.taken_last { self.tables.last } else { self.tables.marks }
     }
-    pub fn young_used(self) -> i64 {
+    pub fn young_used(self) -> i64
+        ensures result >= 0
+    {
         var unused = 0u64
         for run in self.bump { unused +%= run.end -% run.cur }
-        self.young - unused as i64
+        max(self.young -| unused as i64, 0)
     }
     pub fn runs_close(mut self) {
         self.young = self.young_used()
@@ -303,32 +305,13 @@ impl Heap {
             self.avail[class] = self.block(b).next
         }
     }
-    fn next_run(mut self, b: u32) -> Run {
-        let units = max(self.block(b).units as u64, 1)
-        let usable = BLOCK_GRANULES / units * units
-        let words = self.taken()
-        let first = b as usize * MARK_WORDS as usize
-        var from = self.block(b).sweep as u64
-        while from < usable && words.read(first + (from / 64) as usize) >> (from % 64) & 1 != 0 {
-            from += units
-        }
-        if from >= usable {
-            self.block(b).sweep = BLOCK_GRANULES as u16
-            return Run { cur: 0, end: 0 }
-        }
-        let most = min(usable, from + CHUNK_GRANULES / units * units)
-        var to = from
-        var word = words.read(first + (to / 64) as usize) >> (to % 64) << (to % 64)
-        while word == 0 {
-            to = to / 64 * 64 + 64
-            if to >= most { break }
-            word = words.read(first + (to / 64) as usize)
-        }
-        if to < most && word != 0 { to = to / 64 * 64 + word.trailing_zeros() as u64 }
-        to = min(to, most)
-        self.block(b).sweep = to as u16
+    fn next_run(self, b: u32) -> Run {
+        let units = self.block(b).units as u64
+        if units == 0 || units > BLOCK_GRANULES { return Run { cur: 0, end: 0 } }
+        let holes = free_holes(self.taken(), b as usize, self.block(b).sweep as u64, units)
+        self.block(b).sweep = holes.to as u16
         let start = self.block_at(b)
-        Run { cur: start + from * GRANULE, end: start + to * GRANULE }
+        Run { cur: start +% holes.from * GRANULE, end: start +% holes.to * GRANULE }
     }
     pub fn borrowed_class(mut self, class: usize) -> usize {
         if class == CLASS_SHAPE || lender(class) == 0 || self.lent[class] >= loans(class) {
@@ -654,6 +637,43 @@ impl Heap {
         }
         self.block_at(b) + (word * 64 + bits.trailing_zeros() as u64) * GRANULE
     }
+}
+
+struct Holes {
+    from: u64
+    to: u64
+}
+
+fn free_holes(words: Row<u64>, b: usize, start: u64, units: u64) -> Holes
+    requires units >= 1 && units <= BLOCK_GRANULES
+    ensures result.from <= result.to && result.to <= BLOCK_GRANULES
+    ensures result.from < result.to implies result.from + units <= BLOCK_GRANULES
+{
+    let first = b *% MARK_WORDS as usize
+    var from = start
+    while from + units <= BLOCK_GRANULES &&
+        words.read(first +% (from / 64) as usize) >> (from % 64) & 1 != 0
+        decreases BLOCK_GRANULES - from
+    {
+        from += units
+    }
+    if from + units > BLOCK_GRANULES {
+        return Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
+    }
+    let usable = BLOCK_GRANULES / units * units
+    let most = max(from + units, min(usable, from + CHUNK_GRANULES / units * units))
+    var to = from
+    var word = words.read(first +% (to / 64) as usize) >> (to % 64) << (to % 64)
+    while word == 0
+        invariant to >= from && to < most
+        decreases most - to
+    {
+        to = to / 64 * 64 + 64
+        if to >= most { break }
+        word = words.read(first +% (to / 64) as usize)
+    }
+    if word != 0 && to < most { to = to / 64 * 64 + word.trailing_zeros() as u64 }
+    Holes { from, to: max(from, min(min(to, most), BLOCK_GRANULES)) }
 }
 
 @inline
