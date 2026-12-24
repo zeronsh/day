@@ -302,7 +302,8 @@ pub fn number(text: [u8], from: usize) -> (Number, usize)
     if minus && from + 1 == text.len { fail End }
     let start = from + minus as usize
     let beyond = 64 - min(text.len - start, 8) as u32 * 8
-    let word = (load_at<u64>(place(text) +% start as u64) << beyond >> beyond) ^ ZEROS
+    let word = u64.from_le_bytes(load_at<[u8; 8]>(place(text) +% start as u64))
+    let word = (word << beyond >> beyond) ^ ZEROS
     let count = other_places(word).trailing_zeros() / 8
     if unlikely(count == 0) { fail Token(start) }
     let end = min(start + count as usize, text.len)
