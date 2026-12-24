@@ -32,7 +32,7 @@ fn small(v: Value) -> Gc<Small> { Gc.at(v.bits) }
 pub fn is_big(v: Value, m: u64) -> bool { v.bits & m == 0 && small(v).cell.kind == BIGINT }
 
 @inline
-fn both_big(a: Value, b: Value, m: u64) -> bool {
+pub fn both_big(a: Value, b: Value, m: u64) -> bool {
     (a.bits | b.bits) & m == 0 && small(a).cell.kind == BIGINT && small(b).cell.kind == BIGINT
 }
 
@@ -128,7 +128,24 @@ fn op_arith_big() {
 fn bigint_binary_of(mut vm: Vm, i: Ins, form: usize, r: Regs, k: Regs) -> Value
     fails Thrown
 {
-    bigint_binary(mut vm, i.op_byte() as usize % 16, left_of(i, r, k, form), right_of(i, r, k, form))?
+    bigint_binary(
+        mut vm,
+        i.op_byte() as usize % 16,
+        left_of(i, r, k, form),
+        right_of(i, r, k, form)
+    )?
+}
+
+@op
+@noinline
+pub fn op_raise_cells() {
+    let a = r.get(i.b())
+    if !is_big(a, m) { jump! { op_unary_any } }
+    let x = small(a).low
+    if small(a).n > 1 || small(a).cell.aux != 0 || x == u64.MAX { jump! { op_unary_cells } }
+    let Some(z) = small_new(mut vm, x +% 1, 0, 0) else { jump! { op_unary_any } }
+    r.set(i.a(), z.value())
+    go! {}
 }
 
 @op
@@ -156,17 +173,13 @@ pub fn op_unary_cells() {
 }
 
 @inline
-pub fn are_small(a: Value, b: Value, m: u64) -> bool {
-    both_big(a, b, m) && small(a).n | small(b).n <= 1
+pub fn are_small(a: Value, b: Value) -> bool {
+    small(a).n | small(b).n <= 1 && small(a).cell.aux | small(b).cell.aux == 0
 }
 
 @inline
-pub fn small_order(a: Value, b: Value) -> i32 {
-    let minus = small(a).cell.aux != 0
-    let differ = small(a).cell.aux != small(b).cell.aux
-    let order = if differ { 1 } else { low_order(small(a).low, small(b).low) }
-    if minus { -order } else { order }
+pub fn small_place(a: Value, b: Value) -> u32
+    ensures result <= 2
+{
+    (small(a).low >= small(b).low) as u32 + (small(a).low > small(b).low) as u32
 }
-
-@inline
-fn low_order(x: u64, y: u64) -> i32 { (x > y) as i32 - (x < y) as i32 }

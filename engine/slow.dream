@@ -1,6 +1,8 @@
 use add_text.op_add_text
 use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
-use bigint_ops.{are_small, is_big, op_arith_cells, op_unary_cells, small_order}
+use bigint_ops.{
+    are_small, both_big, is_big, op_arith_cells, op_raise_cells, op_unary_cells, small_place
+}
 use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
 use calls.op_unwind
 use convert.{Hint.Number, f64_to_int32}
@@ -138,6 +140,7 @@ pub fn op_mod_slow<const F: usize>() {
 @inline
 pub fn op_unary_slow<const U: usize>() {
     let i = named(i, U)
+    if U == INC { jump! { op_raise_cells } }
     jump! { op_unary_cells }
 }
 
@@ -181,8 +184,8 @@ pub fn op_compare_slow<const C: usize>() {
 @noinline
 fn op_compare_any() {
     let (a, b) = (r.get(i.b()), r.get(i.c()))
-    if are_small(a, b, m) {
-        r.set(i.a(), Value.bool(judged(i.op_byte() as usize, small_order(a, b))))
+    if both_big(a, b, m) && are_small(a, b) {
+        r.set(i.a(), Value.bool(judged(i.op_byte() as usize, small_place(a, b))))
         go! {}
     }
     jump! { op_compare_other }
@@ -206,6 +209,7 @@ fn compare_value(mut vm: Vm, c: usize, a: Value, b: Value) -> Value
 @inline
 pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>() {
     let i = named(i, C + F * 16 + if NEGATED { 8 } else { 0 })
+    if F == RI { jump! { op_compare_jump_other } }
     jump! { op_compare_jump_any }
 }
 
@@ -213,11 +217,7 @@ pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>
 fn compared(i: Ins, r: Regs, k: Regs) -> (Value, Value) {
     (
         r.get(i.a()),
-        if likely(i.op_byte() as usize / 16 != RI) {
-            beside(i, r, k)
-        } else {
-            Value.int(i.far_b() as i32)
-        }
+        if i.op_byte() as usize / 16 == RI { Value.int(i.far_b() as i32) } else { beside(i, r, k) }
     )
 }
 
@@ -230,10 +230,10 @@ fn beside(i: Ins, r: Regs, k: Regs) -> Value {
 @noinline
 fn op_compare_jump_any() {
     let acc = 0.0
-    let (a, b) = compared(i, r, k)
+    let (a, b) = (r.get(i.a()), beside(i, r, k))
     let units = first_units(a, b, m)
     if unlikely(units == 0) { jump! { op_compare_jump_far } }
-    if judged(i.op_byte() as usize % 8, units) != (i.op_byte() / 8 % 2 == 1) {
+    if judged(i.op_byte() as usize % 8, place(units)) != (i.op_byte() / 8 % 2 == 1) {
         let pc = pc.jump(i.far_c())
         go! {}
     }
@@ -245,9 +245,9 @@ fn op_compare_jump_any() {
 fn op_compare_jump_far() {
     let acc = 0.0
     let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
-    let (a, b) = compared(i, r, k)
-    if !are_small(a, b, m) { jump! { op_compare_jump_other } }
-    if judged(c, small_order(a, b)) != negated {
+    let (a, b) = (r.get(i.a()), beside(i, r, k))
+    if !both_big(a, b, m) || !are_small(a, b) { jump! { op_compare_jump_other } }
+    if judged(c, small_place(a, b)) != negated {
         let pc = pc.jump(i.far_c())
         go! {}
     }
@@ -284,16 +284,24 @@ fn first_units(a: Value, b: Value, m: u64) -> i32 {
 const RULES: u32 = 0o52_52_64_31
 
 @inline
-fn judged(c: usize, order: i32) -> bool {
-    let place = (order >= 0) as u32 + (order > 0) as u32
+fn place(order: i32) -> u32
+    ensures result <= 2
+{
+    (order >= 0) as u32 + (order > 0) as u32
+}
+
+@inline
+fn judged(c: usize, place: u32) -> bool
+    requires place <= 2
+{
     RULES >> (c as u32 % 8 * 3 + place) & 1 != 0
 }
 
 test "a rule for every comparison" {
     for order in -2..=2i32 {
-        for c in 0..EQ { expect judged(c, order) == ordered(c, order) }
-        expect judged(EQ, order) == (order == 0) && judged(SEQ, order) == (order == 0)
-        expect judged(NE, order) == (order != 0) && judged(SNE, order) == (order != 0)
+        for c in 0..EQ { expect judged(c, place(order)) == ordered(c, order) }
+        expect judged(EQ, place(order)) == (order == 0) && judged(SEQ, place(order)) == (order == 0)
+        expect judged(NE, place(order)) == (order != 0) && judged(SNE, place(order)) == (order != 0)
     }
 }
 
