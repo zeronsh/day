@@ -1,3 +1,4 @@
+use layout.CLASS_CTOR
 use buffer.TRACKING
 use element.shift_of
 use layout.TypedArray
@@ -490,10 +491,12 @@ fn mega_getter(vm: Vm, v: Value, e: Gc<Mega>, r: Regs, k: Regs) -> Gc<Function>?
     getter_ready(vm, accessor_at(Gc.at(v.bits), e.at).getter, r, k, 0)
 }
 
+const PLAINLY: u32 = 0xff | CLASS_CTOR as u32 << 8
+
 @inline
 fn getter_ready(vm: Vm, f: Value, r: Regs, k: Regs, most: u16) -> Gc<Function>? {
     let c = f.cell()?
-    if c.kind != FUNCTION { return None }
+    if kind_and_flags(c.to()) % 0x1_0000 & PLAINLY != FUNCTION as u32 { return None }
     let g: Gc<Function> = c.to()
     if g.code.nparams > most || r.at +% k.link(1).bits > vm.stack_limit { return None }
     Some(g)
