@@ -9,10 +9,10 @@ use gc.{alloc, barrier, barrier_cell}
 use key.Key
 use function.fn_materialize
 use layout.{
-    ARGUMENTS, ARRAY, Accessor, Arguments, BIGINT, BOUND_FUNCTION, BOX, Box, EXOTIC, FUNCTION,
-    GLOBAL, Gc, INTERNAL, Link, MODULE_NAMESPACE, NATIVE_FUNCTION, NON_EXTENSIBLE, OBJECT, Object,
-    PROXY, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS, STRING, STRING_OBJECT, SYMBOL, TYPED_ARRAY, Text,
-    Thrown, Wrapper
+    ARGUMENTS, ARRAY, Accessor, Arguments, BIGINT, BOUND_FUNCTION, BOX, Box, EXACT, EXOTIC,
+    FUNCTION, GLOBAL, Gc, INTERNAL, Link, MODULE_NAMESPACE, NATIVE_FUNCTION, NON_EXTENSIBLE, OBJECT,
+    Object, PROXY, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS, STRING, STRING_OBJECT, SYMBOL, TYPED_ARRAY,
+    Text, Thrown, Wrapper
 }
 use shape.{
     ACCESSOR, CONFIGURABLE, ENUMERABLE, FIX_LENGTH, FREEZE, PLAIN, PREVENT_EXTENSIONS, WRITABLE
@@ -72,6 +72,7 @@ pub fn accessor_new(mut vm: Vm, getter: Value, setter: Value) -> Gc<Accessor>
     fails Thrown
 {
     let a = alloc(mut vm, 24, INTERNAL)?.to<Accessor>()
+    a.now().cell.aux = EXACT + 2
     a.now().getter = if getter.is_empty() { UNDEFINED } else { getter }
     a.now().setter = if setter.is_empty() { UNDEFINED } else { setter }
     a

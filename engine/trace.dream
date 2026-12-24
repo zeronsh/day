@@ -8,11 +8,11 @@ use collection.collapse
 use heap.Heap
 use layout.{
     ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator,
-    HOLDS_TREE, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN, ERROR,
-    NATIVE_FUNCTION, PROXY, REGEXP, SHARED_ARRAY_BUFFER, TYPED_ARRAY, Collection, WeakRef,
+    EXACT, HOLDS_TREE, Rope, Template, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN,
+    ERROR, NATIVE_FUNCTION, PROXY, REGEXP, SHARED_ARRAY_BUFFER, TYPED_ARRAY, Collection, WeakRef,
     FinalTable, FinalCell, Registry
 }
-use mark.{TAG_RAW, LONG, mark_ids, mark_keys, mark_later, mark_range}
+use mark.{TAG_RAW, LONG, mark_keys, mark_later, mark_range}
 use sizes.GRANULE
 use unit.Kind
 use space.{Row, put_word, word_at, half_at}
@@ -122,7 +122,13 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     }
     if plan.how == HIDDEN {
         let what = head >> 56
-        if what == Kind.ObjectTemplate as u64 { mark_ids(mut h, cell + 8, cell + 24) }
+        if what / EXACT as u64 == 1 { return h.mark_words(cell + 8, what % EXACT as u64) }
+        if what == Kind.ObjectTemplate as u64 {
+            let template: Gc<Template> = Gc.at(cell)
+            let shapes = [template.head % 0x1_0000_0000, template.shape as u64]
+            for shape in shapes { if shape != 0 { h.mark(h.base + shape * GRANULE) } }
+            return h.mark_words(cell + 24, template.n as u64)
+        }
         if what == HOLDS_TREE as u64 { put_word(cell + PATTERN_TREE_AT, 0) }
         return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
     }
@@ -148,8 +154,12 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     trace_words(mut h, cell, plan.words)
     if plan.how == OBJECTS { return }
     if plan.how == NATIVES {
-        if half_at(cell + NATIVE_MORE_AT) == 0 { return }
-        return trace_raw(mut h, cell + 48, cell + h.cell_bytes(cell))
+        let more = half_at(cell + NATIVE_MORE_AT)
+        if more == 0 { return }
+        h.mark(word_at(cell + 48))
+        h.mark(word_at(cell + 56))
+        if more == 1 { return }
+        return trace_raw(mut h, cell + 64, cell + h.cell_bytes(cell))
     }
     if plan.how == SLOTTED { return h.mark_words(cell + 16, head / 0x100_0000_0000_0000) }
     if plan.how == FUNCTIONS { return h.mark_words(cell + 16, h.cell_bytes(cell) / 8 - 2) }

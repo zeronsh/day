@@ -1,12 +1,14 @@
 use heap.{Block, CARD_BYTES, Heap, LARGE, MIXED, MIXED_HEAD, SMALL, TAIL, start_below}
 use layout.{
-    ARRAY, BOX, BYTES, CODE, FREE, FUNCTION, GC_BLACK, GC_PENDING, MAP, OBJECT, OWN_ELEMENTS, SET,
-    SHAPE, SHAPE_MANY_CHILDREN, SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
+    ARRAY, BOX, BYTES, CODE, FREE, FUNCTION, GC_BLACK, GC_PENDING, INTERNAL, EXACT, HOLDS_TREE,
+    PROP_TABLE, MAP, NATIVE_FUNCTION, OBJECT, OWN_ELEMENTS, SET, SHAPE, SHAPE_MANY_CHILDREN,
+    SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
 }
 use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, cell_start}
 use space.{Row, any_inside, fetch_soon, half_at, ids_inside, put_word, word_at}
 use std.cpu.{likely, unlikely}
-use trace.{NATIVES, NATIVE_MORE_AT, OBJECTS, plan_of, trace_cell}
+use unit.Kind
+use trace.{PATTERN_TREE_AT, NATIVES, NATIVE_MORE_AT, OBJECTS, plan_of, trace_cell}
 
 pub const TAG_VALUES: u64 = 1
 pub const TAG_RAW: u64 = 3
@@ -14,6 +16,7 @@ const TAG_KEYS: u64 = 5
 const KEY_BYTES: u64 = 16
 pub const LONG: u64 = 256
 const CHUNK_BYTES: u64 = 2048
+const APART: usize = usize.MAX
 const RING: usize = 32
 const CARD_WORK: i64 = 64
 const CARD_ARREARS: i64 = 1024
@@ -29,6 +32,7 @@ struct Marker {
     blocks: Row<Block>
     stack: Row<u64>
     room: usize
+    codes: Row<u64>
     full: bool
     invariant room == 0 || room + ROOM <= stack.len
     invariant limit <= marks.len as u64 * WORD_BYTES
@@ -83,6 +87,25 @@ impl Marker {
         }
         to
     }
+    fn shape(self, n: usize, off: u64) -> usize
+        requires n < self.stack.len
+        ensures result <= n + 1
+    {
+        if off != 0 && self.is_new(self.base +% off) { self.push(n, off) } else { n }
+    }
+    @noinline
+    fn fresh(self, n: usize, off: u64) -> usize
+        requires off < self.limit && n < self.stack.len
+        ensures result <= n + 1
+    {
+        let word = (off / WORD_BYTES) as usize
+        self.marks.put(word, self.marks.get(word) | 1 << (off / GRANULE % 64))
+        let cell = self.base +% off
+        let class = self.blocks.it((off / BLOCK) as usize).class as usize
+        if class >= CLASS_LEAF || class == 0 && is_flat(word_at(cell)) { return n }
+        self.stack.put(n, cell)
+        n + 1
+    }
     @noinline
     fn new_values(self, n: usize, from: u64, count: usize) -> usize
         requires n + count <= self.stack.len
@@ -97,7 +120,7 @@ impl Marker {
         {
             left -= 1
             let word = word_at(at)
-            if self.is_new(word) { to = self.push(to, word -% self.base) }
+            if self.is_new(word) { to = self.fresh(to, word -% self.base) }
             at +%= 8
         }
         to
@@ -140,10 +163,68 @@ impl Marker {
         {
             left -= 1
             let word = word_at(at)
-            if self.is_new(word) { to = self.push(to, word -% self.base) }
+            if self.is_new(word) { to = self.fresh(to, word -% self.base) }
             at +%= KEY_BYTES
         }
         to
+    }
+    @noinline
+    fn others(self, n: usize, cell: u64, head: u64) -> usize
+        requires n + ROOM <= self.stack.len
+    {
+        let kind = (head / 0x1_0000_0000 % 256) as u8
+        if kind == PROP_TABLE {
+            let count = half_at(cell +% 8) as usize
+            return if count > LONG as usize { APART } else { self.keys(n, cell +% 16, count) }
+        }
+        if kind == INTERNAL {
+            let what = head / 0x100_0000_0000_0000
+            if what / EXACT as u64 == 1 {
+                return self.new_values(n, cell +% 8, (what % EXACT as u64) as usize)
+            }
+            if what == HOLDS_TREE as u64 {
+                put_word(cell +% PATTERN_TREE_AT, 0)
+                return self.new_values(self.new_values(n, cell +% 8, 4), cell +% 64, 8)
+            }
+            if what != Kind.ObjectTemplate as u64 { return APART }
+            let count = half_at(cell +% TEMPLATE_COUNT_AT) as usize
+            if count > LONG as usize { return APART }
+            let to = self.shape(n, half_at(cell +% 8) as u64 * GRANULE)
+            let to = self.shape(to, half_at(cell +% 16) as u64 * GRANULE)
+            return self.new_values(to, cell +% 24, count)
+        }
+        if kind == CODE {
+            let closure = half_at(cell +% CODE_CLOSURE_AT) as u64 * GRANULE
+            let k = word_at(cell +% CODE_K_AT)
+            let count =
+                half_at(cell +% CODE_COUNT_AT) as usize + half_at(cell +% CODE_INNER_AT) as usize
+            if count > LONG as usize { return APART }
+            var to = n
+            to = self.shape(to, closure)
+            to = self.new_values(to, cell +% CODE_NAME_AT, 2)
+            self.storage(k -% 16)
+            return self.new_values(to, k, count)
+        }
+        let plan = plan_of(kind)
+        let shape = head % 0x1_0000_0000 * GRANULE
+        if plan.how != OBJECTS && plan.how != NATIVES ||
+            shape == 0 ||
+            shape >= self.limit ||
+            word_at(cell +% 8) -% self.base < self.limit
+        {
+            return APART
+        }
+        var more = 0usize
+        if plan.how == NATIVES {
+            more = half_at(cell +% NATIVE_MORE_AT) as usize
+            if more > 1 { return APART }
+        }
+        let first = plan.words.trailing_zeros()
+        let count = (plan.words >> first % 32).count_ones() as usize
+        var to = n
+        if self.is_new(self.base +% shape) { to = self.push(to, shape) }
+        to = self.new_values(to, cell +% first as u64 *% 8, min(count, 32))
+        if more == 0 { to } else { self.new_values(to, cell +% NATIVE_VALUES_AT, 2) }
     }
     @inline
     fn storage(self, at: u64) {
@@ -184,8 +265,15 @@ fn marker_of(h: Heap) -> Marker
         blocks: tables.blocks,
         stack: h.stack.row,
         room: if h.stack.row.len >= ROOM { h.stack.row.len - ROOM } else { 0 },
+        codes: h.codes.row,
         full: h.cycle.full
     }
+}
+
+@inline
+fn is_flat(head: u64) -> bool {
+    head / 0x1_0000_0000 % 256 == STRING as u64 &&
+        head / 0x100_0000_0000 & (STR_ROPE | STR_SLICE) as u64 == 0
 }
 
 struct Drain {
@@ -194,6 +282,7 @@ struct Drain {
     held: usize = 0
     work: i64 = 0
     n: usize = 0
+    codes: usize = 0
     invariant held < RING
 }
 
@@ -204,8 +293,10 @@ fn drain_some(mut h: Heap, mut d: Drain) -> bool {
     d.work = h.cycle.work
     d.n = h.stack.len
     loop {
+        d.codes = h.codes.len
         let cell = drain_plain(marker_of(h), mut d)
         h.stack.settle(d.n)
+        h.codes.settle(d.codes)
         h.cycle.work = d.work
         if cell == EMPTIED { return true }
         if cell == TIRED { return false }
@@ -225,7 +316,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
     requires d.n <= m.stack.len
     ensures d.work <= old(d.work) && d.n <= m.stack.len
 {
-    var (n, i, held, work) = (d.n, d.i, d.held, d.work)
+    var (n, i, held, work, codes) = (d.n, d.i, d.held, d.work, d.codes)
     let found = loop
         invariant n <= m.stack.len && work <= d.work && held < RING
         decreases (if work > 0 { work } else { 0 }) * 33 + held as i64
@@ -252,6 +343,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         if unlikely(n >= m.room) { break next }
         var from = next +% 16
         var count = 0usize
+        var (then, more) = (0u64, 0usize)
         let kind = head / 0x1_0000_0000 % 256
         let shape = head % 0x1_0000_0000 * GRANULE
         if likely(kind >= OBJECT as u64 && kind <= FUNCTION as u64) {
@@ -271,7 +363,8 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                         break next
                     }
                     m.storage(bf -% 16)
-                    n = m.new_values(n, bf -% 8 -% far as u64 *% 8, far)
+                    then = bf -% 8 -% far as u64 *% 8
+                    more = far
                 }
             } else if kind == ARRAY as u64 {
                 if bf -% m.base >= m.limit { continue }
@@ -294,11 +387,24 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                     count -= 8
                 }
             } else {
-                let off = next -% m.base
-                if off >= m.limit || bf -% m.base < m.limit { break next }
-                let units = m.blocks.it((off / BLOCK) as usize).units as usize
-                if units -% 1 >= 16 { break next }
-                count = units * 2 - 2
+                let code = word_at(from) -% m.base
+                if code >= m.limit { break next }
+                count = half_at(m.base +% code +% CODE_UPVALUES_AT) as usize / 0x1_0000 + 2
+                if count > 32 { break next }
+                if bf -% m.base < m.limit {
+                    let own = (head / 0x100_0000_0000_0000) as usize
+                    let far = half_at(m.base +% shape +% SLOTS_AT) as usize -| own
+                    let sizes = word_at(bf -% 8)
+                    if sizes % 0x1_0000_0000 != 0 ||
+                        far > LONG as usize - 32 ||
+                        sizes / 0x1_0000_0000 & SPARSE_CAP as u64 != 0
+                    {
+                        break next
+                    }
+                    m.storage(bf -% 16)
+                    then = bf -% 8 -% far as u64 *% 8
+                    more = far
+                }
             }
         } else if kind == BOX as u64 {
             from = next +% 8
@@ -306,11 +412,12 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         } else if kind == SHAPE as u64 {
             let edge = word_at(next +% SHAPE_EDGE_AT)
             let parent = edge / 0x1_0000_0000 * GRANULE
-            if parent != 0 && parent < m.limit { n = m.push(n, parent) }
+            if parent != 0 && m.is_new(m.base +% parent) { n = m.push(n, parent) }
             if edge / 0x100 & SHAPE_MANY_CHILDREN as u64 != 0 {
                 n = m.value(n, word_at(next +% SHAPE_CHILD_AT))
             }
-            n = m.value(n, word_at(next +% SHAPE_KEY_AT))
+            let key = word_at(next +% SHAPE_KEY_AT)
+            if m.is_new(key) { n = m.fresh(n, key -% m.base) }
             count = 2
         } else if kind == MAP as u64 || kind == SET as u64 {
             if shape == 0 || shape >= m.limit || word_at(next +% 8) -% m.base < m.limit {
@@ -334,32 +441,27 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
             } else {
                 0
             }
-        } else if kind == CODE as u64 {
-            let closure = half_at(next +% CODE_CLOSURE_AT) as u64 * GRANULE
-            let k = word_at(next +% CODE_K_AT)
-            count =
-                half_at(next +% CODE_COUNT_AT) as usize +| half_at(next +% CODE_INNER_AT) as usize
-            if count > LONG as usize || m.full { break next }
-            if closure != 0 && closure < m.limit { n = m.push(n, closure) }
-            n = m.value(n, word_at(next +% CODE_NAME_AT))
-            n = m.value(n, word_at(next +% CODE_SOURCE_AT))
-            m.storage(k -% 16)
-            from = k
         } else if kind != BYTES as u64 {
-            let plan = plan_of(kind as u8)
-            if plan.how != OBJECTS && plan.how != NATIVES { break next }
-            if plan.how == NATIVES && half_at(next +% NATIVE_MORE_AT) != 0 { break next }
-            if shape == 0 || shape >= m.limit || word_at(next +% 8) -% m.base < m.limit {
-                break next
+            if m.full && kind == CODE as u64 {
+                if codes >= m.codes.len { break next }
+                m.codes.put(codes, next)
+                codes += 1
             }
-            if unlikely(m.is_new(m.base +% shape)) { n = m.push(n, shape) }
-            from = next +% plan.words.trailing_zeros() as u64 *% 8
-            count = (plan.words >> plan.words.trailing_zeros() % 32).count_ones() as usize
+            let to = m.others(n, next, head)
+            if to > m.stack.len { break next }
+            n = to
+            continue
         }
-        while count > 0
-            invariant n + count <= m.stack.len
-            decreases count
+        loop
+            invariant n + count + more <= m.stack.len
+            decreases count + more
         {
+            if count == 0 {
+                if more == 0 { break }
+                from = then
+                count = more
+                more = 0
+            }
             count -= 1
             let off = word_at(from) -% m.base
             from +%= 8
@@ -374,21 +476,24 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         }
     }
     d.n = n
+    d.codes = codes
     d.i = i % RING
     d.work = work
     d.held = held
     found
 }
 
+const CODE_UPVALUES_AT: u64 = 56
 const CODE_K_AT: u64 = 16
 const CODE_CLOSURE_AT: u64 = 32
 const CODE_NAME_AT: u64 = 40
-const CODE_SOURCE_AT: u64 = 48
+const TEMPLATE_COUNT_AT: u64 = 20
 const CODE_COUNT_AT: u64 = 68
 const CODE_INNER_AT: u64 = 72
+const NATIVE_VALUES_AT: u64 = 48
 const SLOTS_AT: u64 = 52
-const SHAPE_CHILD_AT: u64 = 32
-const SHAPE_KEY_AT: u64 = 40
+const SHAPE_KEY_AT: u64 = 32
+const SHAPE_CHILD_AT: u64 = 40
 const SHAPE_EDGE_AT: u64 = 56
 const TABLE_TICKET_AT: u64 = 8
 const TABLE_USED_AT: u64 = 20
