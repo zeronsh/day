@@ -97,19 +97,19 @@ fn truthy(v: Value, t: u64, m: u64) -> bool {
 pub fn op_nop() { go! {} }
 
 @op
-pub fn op_mov() {
+pub fn mov<const COPY: usize>() {
     r.set(i.a(), r.get(i.b()))
     go! {}
 }
 
 @op
-pub fn op_load_k() {
+pub fn load_k<const COPY: usize>() {
     r.set(i.a(), k.pick(i.bits >> 32))
     go! {}
 }
 
 @op
-pub fn op_load_int() {
+pub fn load_int<const COPY: usize>() {
     r.set(i.a(), Value { bits: t | (i.bits >> 32) })
     go! {}
 }
@@ -160,7 +160,7 @@ fn box_at(v: Value) -> Gc<Box> { Gc.at(v.bits) }
 pub fn upvalue(r: Regs, n: u16) -> Value { Slot { at: r.link(4).bits +% 32 +% n as u64 *% 8 }.get() }
 
 @op
-pub fn op_get_box() {
+pub fn get_box<const COPY: usize>() {
     let v = box_at(r.get(i.b())).value
     if unlikely(v == EMPTY) { jump! { op_tdz } }
     r.set(i.a(), v)
@@ -168,7 +168,7 @@ pub fn op_get_box() {
 }
 
 @op
-pub fn op_get_up() {
+pub fn get_up<const COPY: usize>() {
     let v = box_at(upvalue(r, i.b())).value
     if unlikely(v == EMPTY) { jump! { op_tdz } }
     r.set(i.a(), v)
@@ -176,7 +176,7 @@ pub fn op_get_up() {
 }
 
 @op
-pub fn op_get_up_value() {
+pub fn get_up_value<const COPY: usize>() {
     r.set(i.a(), upvalue(r, i.b()))
     go! {}
 }
@@ -200,21 +200,37 @@ pub fn op_check_tdz() {
 }
 
 @inline
-fn whole<const A: usize>(x: i32, y: i32) -> i32? {
-    if A == ADD { return x.checked_add(y) }
-    if A == SUB { return x.checked_sub(y) }
+fn tagged(t: u64, u: u32) -> Value { Value { bits: t | u as u64 } }
+
+@inline
+fn whole<const A: usize>(a: Value, b: Value, y: i32, t: u64) -> Value? {
+    let x = low(a)
+    if A == ADD {
+        if unlikely(x.checked_add(y) is None) { return None }
+        return Some(tagged(t, x as u32 +% y as u32))
+    }
+    if A == SUB {
+        if unlikely(x.checked_sub(y) is None) { return None }
+        return Some(tagged(t, x as u32 -% y as u32))
+    }
     if A == MUL {
         let w = x as i64 * y as i64
-        return if w == (w as i32) as i64 && (w != 0 || x | y >= 0) { Some(w as i32) } else { None }
+        if unlikely(w != (w as i32) as i64 || w == 0 && x | y < 0) { return None }
+        return Some(tagged(t, x as u32 *% y as u32))
     }
     if A == MOD {
-        return if x >= 0 && y > 0 { Some((x as u32 % y as u32) as i32) } else { None }
+        return if x >= 0 && y > 0 { Some(tagged(t, x as u32 % y as u32)) } else { None }
     }
+    if A == AND { return Some(Value { bits: a.bits & b.bits }) }
+    if A == OR { return Some(Value { bits: a.bits | b.bits }) }
+    if A == XOR { return Some(Value { bits: t | (a.bits ^ b.bits) }) }
+    if A == SHL { return Some(tagged(t, x as u32 << (y as u32 & 31))) }
+    if A == SHR { return Some(tagged(t, (x >> (y as u32 & 31)) as u32)) }
     if A == USHR {
-        let z = (x as u32 >> (y as u32 & 31)) as i32
-        return if z >= 0 { Some(z) } else { None }
+        let z = x as u32 >> (y as u32 & 31)
+        return if z < 0x8000_0000 { Some(tagged(t, z)) } else { None }
     }
-    if is_bits<A>() { Some(bits_of<A>(x, y)) } else { None }
+    None
 }
 
 @inline
@@ -253,7 +269,7 @@ fn mixed<const A: usize, const F: usize>() {
 }
 
 @op
-pub fn arith<const A: usize, const F: usize>() {
+pub fn arith<const A: usize, const F: usize, const COPY: usize>() {
     let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
     let b = if F == RI {
         boxed(t, i.far_c() as i32)
@@ -266,8 +282,8 @@ pub fn arith<const A: usize, const F: usize>() {
     }
     let y = if F == RI { i.far_c() as i32 } else { low(b) }
     let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
-    if A != DIV && A != EXP && likely(ints) && whole<A>(low(a), y) is Some(z) {
-        r.set(i.a(), boxed(t, z))
+    if A != DIV && A != EXP && likely(ints) && whole<A>(a, b, y, t) is Some(z) {
+        r.set(i.a(), z)
         go! {}
     }
     if A == MOD {
@@ -340,8 +356,8 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool>() {
     let a = if F == KR { k.get(i.c()) } else { r.get(i.b()) }
     let b = if F == RK { k.get(i.c()) } else if F == KR { r.get(i.b()) } else { r.get(i.c()) }
     let (kept, other) = if RIGHT { (b, a) } else { (a, b) }
-    if F == RR && A != DIV && likely(both_ints(a, b, t)) && whole<A>(low(a), low(b)) is Some(z) {
-        r.set(i.a(), boxed(t, z))
+    if F == RR && A != DIV && likely(both_ints(a, b, t)) && whole<A>(a, b, low(b), t) is Some(z) {
+        r.set(i.a(), z)
         go! {}
     }
     if likely(acc.to_bits() == kept.bits +% t) {
@@ -351,7 +367,7 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool>() {
         r.set(i.a(), from_double(acc, t))
         go! {}
     }
-    jump! { arith<A, F> }
+    jump! { arith<A, F, 0> }
 }
 
 pub const NEG: usize = 0
@@ -361,11 +377,20 @@ pub const INC: usize = 3
 pub const DEC: usize = 4
 
 @inline
-fn whole_unary<const U: usize>(x: i32) -> i32? {
-    if U == NEG { return if x == 0 { None } else { 0i32.checked_sub(x) } }
-    if U == INC { return x.checked_add(1) }
-    if U == DEC { return x.checked_sub(1) }
-    if U == NOT { Some(~x) } else { Some(x) }
+fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
+    let x = low(a)
+    if U == NEG {
+        return if x as u32 & 0x7fff_ffff == 0 { None } else { Some(tagged(t, 0 -% x as u32)) }
+    }
+    if U == INC { return raised(a, t) }
+    if U == DEC { return if x == i32.MIN { None } else { Some(tagged(t, x as u32 -% 1)) } }
+    if U == NOT { Some(tagged(t, ~x as u32)) } else { Some(a) }
+}
+
+@inline
+pub fn raised(a: Value, t: u64) -> Value? {
+    let x = low(a)
+    if unlikely(x == i32.MAX) { None } else { Some(tagged(t, x as u32 +% 1)) }
 }
 
 @op
@@ -375,8 +400,8 @@ pub fn unary<const U: usize>() {
         r.set(i.a(), a)
         go! {}
     }
-    if likely(a.bits >= t) && whole_unary<U>(low(a)) is Some(z) {
-        r.set(i.a(), boxed(t, z))
+    if likely(a.bits >= t) && whole_unary<U>(a, t) is Some(z) {
+        r.set(i.a(), z)
         go! {}
     }
     if a.bits & t == 0 { jump! { op_unary_slow<U> } }

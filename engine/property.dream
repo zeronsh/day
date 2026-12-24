@@ -316,7 +316,7 @@ fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
 }
 
 @op
-pub fn op_get_prop_inline() {
+pub fn get_prop_inline<const COPY: usize>() {
     let v = r.get(i.b())
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
@@ -327,7 +327,7 @@ pub fn op_get_prop_inline() {
 }
 
 @op
-pub fn op_get_prop_ool() {
+pub fn get_prop_ool<const COPY: usize>() {
     let v = r.get(i.b())
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
@@ -339,7 +339,7 @@ pub fn op_get_prop_ool() {
 }
 
 @op
-pub fn op_get_prop_proto() {
+pub fn get_prop_proto<const COPY: usize>() {
     let v = r.get(i.b())
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
@@ -935,7 +935,7 @@ pub fn op_get_global_const() {
 }
 
 @op
-pub fn op_get_global_box() {
+pub fn get_global_box<const COPY: usize>() {
     let v = Gc<Box>.at(pc.word(0)).value
     if unlikely(v == EMPTY) { jump! { op_get_global } }
     r.set(i.a(), v)
@@ -988,7 +988,7 @@ fn is_quick_array(o: Gc<Object>) -> bool {
 }
 
 @op
-pub fn op_get_elem() {
+pub fn get_elem<const COPY: usize>() {
     let (v, x) = (r.get(i.b()), r.get(i.c()))
     if v.bits & m != 0 { jump! { op_get_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)

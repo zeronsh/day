@@ -1,5 +1,5 @@
 use bytecode.{Ins, Op}
-use interp.{INC, MUL, RI, RK, RR, arith, as_double, from_double, holds, unary}
+use interp.{INC, MUL, RI, RK, RR, arith, as_double, from_double, holds, raised, unary}
 use property.length_in
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
@@ -19,9 +19,9 @@ pub fn inc_jump<const C: usize, const F: usize>() {
         r.get(n.b())
     }
     let ints = if F == RI { a.bits >= t } else { a.bits & b.bits >= t }
-    if likely(ints) && (a.bits as u32 as i32).checked_add(1) is Some(z) {
-        r.set(i.a(), Value { bits: t | (z as u32) as u64 })
-        if holds<C, i32>(z, b.bits as u32 as i32) {
+    if likely(ints) && raised(a, t) is Some(z) {
+        r.set(i.a(), z)
+        if holds<C, i32>(z.bits as u32 as i32, b.bits as u32 as i32) {
             let pc = pc.jump(1 + n.far_c())
             go! {}
         }
@@ -36,12 +36,12 @@ pub fn op_inc_length_jump() {
     let a = r.get(i.b())
     let n = pc.ins()
     if unlikely(a.bits < t) { jump! { op_unfuse } }
-    let Some(z) = (a.bits as u32 as i32).checked_add(1) else { jump! { op_unfuse } }
+    let Some(z) = raised(a, t) else { jump! { op_unfuse } }
     let Some(length) = length_in(r.get(n.b()), t, m) else { jump! { op_unfuse } }
     if unlikely(length.bits < t) { jump! { op_unfuse } }
-    r.set(i.a(), Value { bits: t | (z as u32) as u64 })
+    r.set(i.a(), z)
     r.set(n.a(), length)
-    if z < length.bits as u32 as i32 {
+    if (z.bits as u32 as i32) < length.bits as u32 as i32 {
         let pc = pc.jump(4 + pc.on(3).ins().far_c())
         go! {}
     }
@@ -79,6 +79,6 @@ fn op_unfuse() {
         i.bits & ~0xffff | plain
     })
     let i = Ins { bits: i.bits & ~0xffff | plain }
-    if times { jump! { arith<MUL, RR> } }
+    if times { jump! { arith<MUL, RR, 0> } }
     jump! { unary<INC> }
 }

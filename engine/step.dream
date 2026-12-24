@@ -2,11 +2,14 @@ use bytecode.Ins
 use calls.op_unwind
 use frame.{Pc, Regs, Table}
 use layout.{Function, Gc}
+use platform.on_arm
 use std.macros.{Code, Item, Tokens}
 use value.Value
 use vm.Vm
 
 pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64) -> Value
+
+pub const HANDLERS: usize = 1024
 
 pub struct Handler { pub run: Run }
 
@@ -23,7 +26,7 @@ pub fn next(
     acc: f64
 ) -> Value {
     let n = pc.ins()
-    become d.entry(n.op_byte()).run(n, pc.on(1), r, d, mut vm, k, t, m, acc)
+    become d.entry(if on_arm() { n.bits % HANDLERS as u64 } else { n.bits % 256 }).run(n, pc.on(1), r, d, mut vm, k, t, m, acc)
 }
 
 @inline
