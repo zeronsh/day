@@ -31,7 +31,7 @@ fn lanes_from<T: Copy, const N: usize>(at: u64) -> Simd<T, N> {
 pub fn shadow_known(at: u64, bytes: u64) { shadow_seen(at, bytes, watch_table().address()) }
 '''
 
-FREE, HEAD, REST = 0, 1, 2
+HEAD, REST, FREE = 1, 2, 3
 
 
 def instead(old, new):
@@ -55,12 +55,22 @@ CHANGES = {
     'heap.dream': [
         before('use ', 'use raw.{shadow_known, shadow_state, shadow_stress}\n'),
         after('        limit_at: limit,\n', '        stress: shadow_stress(),\n'),
-        after('    if at == 0 { return None }\n', '    shadow_known(at as u64, reserve as u64)\n'),
+        after('    let most = (reserve / BLOCK as usize) as u32\n', '    shadow_known((space.at + space.front) as u64, reserve as u64)\n'),
         after('        self.bump[class].cur = next\n', f'        shadow_state(at, units as u64 * GRANULE, {HEAD})\n'),
         after('    store_beside(run, RUNS_AT, next)\n', f'    shadow_state(at, more, {HEAD})\n'),
-        before('                    memory_clear(found.cur as usize,', f'                    shadow_state(found.cur, end - found.cur, {REST})\n'),
-        after('                    memory_clear(found.cur as usize, (min(fresh, end) - found.cur) as usize)\n', f'                    shadow_state(found.cur, end - found.cur, {FREE})\n'),
-        before('                return found.cur\n', f'                shadow_state(found.cur, units * GRANULE, {HEAD})\n'),
+        instead('            if class < CLASS_LEAF { clear_run(from, end) }\n', f'            shadow_state(from, end - from, {REST})\n            if class < CLASS_LEAF {{ clear_run(from, end) }}\n            shadow_state(from, end - from, {FREE})\n'),
+        before('                    clear_run(found.cur, min(fresh, end))\n', f'                    shadow_state(found.cur, end - found.cur, {REST})\n'),
+        after('                    clear_run(found.cur, min(fresh, end))\n', f'                    shadow_state(found.cur, end - found.cur, {FREE})\n'),
+        instead('                put_word(start +% i *% GRANULE, 0)\n', f'                shadow_state(start +% i *% GRANULE, GRANULE, {REST})\n                put_word(start +% i *% GRANULE, 0)\n                shadow_state(start +% i *% GRANULE, GRANULE, {FREE})\n'),
+        instead('if from > at && self.block(b).class as usize < CLASS_LEAF { self.pass_over', 'if from > at { self.pass_over'),
+        after('        block.state = MIXED\n', f'        shadow_state(self.block_at(b), BLOCK, {FREE})\n        shadow_state(self.block_at(b), MIXED_HEAD *% GRANULE, {HEAD})\n'),
+        instead('                    put_word(self.block_at(b) +% hole.from *% GRANULE, 0)\n', f'                    shadow_state(self.block_at(b) +% hole.from *% GRANULE, GRANULE, {REST})\n                    put_word(self.block_at(b) +% hole.from *% GRANULE, 0)\n                    shadow_state(self.block_at(b) +% hole.from *% GRANULE, GRANULE, {FREE})\n'),
+        before('            clear_run(start +% room.from *% GRANULE, start +% end *% GRANULE)\n', f'            shadow_state(start +% room.from *% GRANULE, (room.to - room.from) *% GRANULE, {REST})\n'),
+        after('            self.fill_to(b, end)\n', f'            shadow_state(start +% room.from *% GRANULE, (room.to - room.from) *% GRANULE, {FREE})\n'),
+        before('            self.block(b).sweep = end as u16\n        }\n        self.young', f'            shadow_state(start +% room.from *% GRANULE, (from - room.from) *% GRANULE, {REST})\n'),
+        after('        self.young += (units *% cells *% GRANULE) as i64\n        let at = start +% from *% GRANULE\n', f'        shadow_state(at, units *% GRANULE, {HEAD})\n'),
+        instead('        if self.stress != 0 { self.poison_mixed(b) }\n', '        self.poison_mixed(b)\n'),
+        instead('                for word in 0..(end - start) *% 2 { put_word(at +% word *% 8, POISON) }\n', f'                shadow_state(at, (end - start) *% GRANULE, {FREE})\n'),
         after('        self.block(b).state = SMALL\n', f'        shadow_state(self.block_at(b), BLOCK, {FREE})\n'),
         after('        if start == 0 { return 0 }\n', f'        shadow_state(self.block_at(start), n as u64 * BLOCK, {FREE})\n        shadow_state(self.block_at(start), size as u64, {HEAD})\n'),
         before('        if zeroed {\n            memory_clear(at as usize + old,', f'        shadow_state(at, size as u64, {HEAD})\n'),
@@ -73,16 +83,23 @@ CHANGES = {
         before('use ', 'use raw\n'),
         instead('                if h.stress != 0 { h.poison(b) }', '                h.poison(b)'),
         after('                h.block(b).state = FREE_BLOCK\n', f'                raw.shadow_state(h.block_at(b), BLOCK, {FREE})\n'),
+        instead('            h.sweep_mixed(b)\n', f'            h.sweep_mixed(b)\n            if h.block(b).state == FREE_BLOCK {{ raw.shadow_state(h.block_at(b), BLOCK, {FREE}) }}\n'),
         before('                for part in b..b + n {', f'                raw.shadow_state(h.block_at(b), n as u64 * BLOCK, {FREE})\n'),
     ],
     'mark.dream': [
         before('use ', 'use raw\n'),
         instead('(word_at(at) / 0x1_0000_0000) as u8 != FREE', '(raw.shadow_word(at) / 0x1_0000_0000) as u8 != FREE'),
+        instead('(word_at(at) / 0x1_0000_0000) as u8 != FREE', '(raw.shadow_word(at) / 0x1_0000_0000) as u8 != FREE'),
+        instead('(word_at(self.base +% id *% GRANULE) / 0x1_0000_0000) as u8 == SHAPE', '(raw.shadow_word(self.base +% id *% GRANULE) / 0x1_0000_0000) as u8 == SHAPE'),
+    ],
+    'passing.dream': [
+        before('use ', 'use raw\n'),
+        instead('if !may_pass(word_at(cell)) { return false }', 'if !may_pass(raw.shadow_word(cell)) { return false }'),
     ],
     'buffer.dream': [
         before('use ', 'use raw\n'),
         instead('let kind = view.object.cell.kind', 'let kind = (raw.shadow_word(view.bits) >> 32) as u8'),
-        instead('if (kind == TYPED_ARRAY ||', 'if !raw.shadow_alive(view.bits) { continue }\n            if (kind == TYPED_ARRAY ||'),
+        instead('if (kind == TYPED_ARRAY ||', 'if !raw.shadow_alive(view.bits) { return }\n    if (kind == TYPED_ARRAY ||'),
     ],
     'create.dream': [
         instead('    copy_pairs(from.above(1), to.above(1), n / 2)', '    copy_pairs(from.above(1), to.above(1), (n -| 1) / 2)\n    if n % 2 == 0 && n > 0 { to.put(n - 1, from.pick(n - 1)) }'),

@@ -6,7 +6,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
-enum { FREE, HEAD, REST, ANY };
+enum { ANY, HEAD, REST, FREE };
 enum { GRANULE = 16, PIECE = 65536, PLACES = 65536, TRIES = 64, ALIKE = 16, DREAM_FREED = 3, STACK_WORDS = 500, PLANTS = 100 };
 
 extern char __executable_start, etext;
@@ -61,7 +61,6 @@ void shadow_seen(uint64_t at, uint64_t bytes, uint64_t watched) {
 	table = (uint64_t *)watched;
 	planted = number("SHADOW_PLANT");
 	shade = fresh(bytes / GRANULE);
-	memset(shade, ANY, PIECE / GRANULE);
 }
 
 void shadow_state(uint64_t at, uint64_t bytes, uint64_t state) {
@@ -79,6 +78,11 @@ void shadow_state(uint64_t at, uint64_t bytes, uint64_t state) {
 static void wrong(uint64_t at, uint64_t bytes, const char *why) {
 	fflush(stdout);
 	fprintf(stderr, "SHADOW %lu bytes at %lx: %s\n", bytes, at - base, why);
+	uint64_t first = (at - base) / GRANULE, head = first;
+	while (head > 0 && first - head < 4096 && shade[head] != HEAD) head--;
+	fprintf(stderr, "SHADOW beside a cell at %lx of kind %lu, states", head * GRANULE, *(uint64_t *)(base + head * GRANULE) >> 32 & 255);
+	for (uint64_t i = head; i < first + 4; i++) if (i == head || shade[i] != shade[i - 1]) fprintf(stderr, " %lx:%d", i * GRANULE, shade[i]);
+	fprintf(stderr, "\n");
 	uint64_t *stack = __builtin_frame_address(0);
 	for (int i = 0; i < STACK_WORDS; i++)
 		if (stack[i] > (uint64_t)&__executable_start && stack[i] < (uint64_t)&etext) fprintf(stderr, "AT %lx\n", stack[i] - (uint64_t)&__executable_start);

@@ -159,16 +159,16 @@ pub fn op_string_replace() {
     let o: Gc<RegExp> = Gc.at(matcher.bits)
     let put: Gc<Text> = Gc.at(with.bits)
     let plain = put.cell.kind == STRING
-    let p = o.pattern
     let fit = is_ours(vm, o) &&
         s.cell.kind == STRING &&
-        (plain && !s.is_rope() && !p.has(STICKY) || with.is_callable()) &&
+        (plain && !s.is_rope() && !o.pattern.has(STICKY) || with.is_callable()) &&
         o.last_index.bits >= t &&
         vm.regexps.is_current(vm.proto_epoch) &&
         is_whole(vm, EXEC) &&
         is_whole(vm, REPLACE) &&
         vm.regexps.flags_whole
     if !fit { jump! { op_replace_any } }
+    let p = o.pattern
     if !plain { jump! { op_replace_called } }
     let (bytes, wide) = units_of! { s }
     let how = (if p.groups == 1 { 0 } else { CAPTURES }) | wide as u8 * WIDE

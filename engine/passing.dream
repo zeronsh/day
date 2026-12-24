@@ -1,4 +1,4 @@
-use gc.{alloc, barrier_cell, collect_young, tenure}
+use gc.{alloc, alloc_leaf, barrier_cell, collect, collect_young, tenure}
 use heap.Heap
 use layout.{ARRAY, AUX, BIGINT, BOX, FUNCTION, GC_BLACK, Gc, INTERNAL, OBJECT, STRING, STR_ATOM}
 use platform.stack_wipe
@@ -40,6 +40,9 @@ fn put_mark(h: Heap, cell: u64, marked: bool) {
 }
 
 impl Heap {
+    fn is_leaf(self, cell: u64) -> bool {
+        self.block((self.offset(cell) / BLOCK) as u32).class as usize >= CLASS_LEAF
+    }
     @noinline
     pub fn set_aside(mut self, cell: u64) -> bool {
         if !may_pass(word_at(cell)) { return false }
@@ -102,7 +105,9 @@ fn storage_of(h: Heap, cell: u64) -> u64 {
 pub fn passing_settle(mut h: Heap) -> bool {
     let n = h.passing.n_aside
     for i in 0..n {
-        let head = word_at(h.passing.aside[i])
+        let cell = h.passing.aside[i]
+        if h.is_leaf(cell) { continue }
+        let head = word_at(cell)
         let shape = head % 0x1_0000_0000 * GRANULE
         if (head / 0x1_0000_0000 % 256) as u8 >= OBJECT && shape != 0 { h.mark(h.base + shape) }
     }
@@ -214,4 +219,41 @@ test "a cell an old one holds is old"(size: u16) {
     young_turn(mut y)
     expect is_kept(y)
     y.vm.close()
+}
+
+@noinline
+fn old_objects(mut vm: Vm, shape: u64) {
+    vm.heap.disabled = 1
+    for _ in 0..80000 {
+        let cell = alloc(mut vm, 32, OBJECT) catch { _ => panic("no memory") }
+        put_word(cell.bits, OBJECT as u64 << 32 | shape)
+    }
+    vm.heap.disabled = 0
+}
+
+test "text laid over old objects does not lead to what they held" {
+    var vm = vm_new() else { panic("no memory") }
+    let class = CLASS_LEAF + 1
+    let victim = alloc(mut vm, 128, AUX) catch { _ => panic("no memory") }
+    vm.top = vm.stack + 16
+    put_word(vm.stack, victim.bits)
+    let inside = victim.bits + 64
+    old_objects(mut vm, vm.heap.offset(inside) / GRANULE)
+    let _ = stack_wipe<4096>()
+    collect(mut vm)
+    for _ in 0..4000 {
+        let _ = alloc_leaf(mut vm, 32, STRING) catch { _ => panic("no memory") }
+        let run = vm.heap.bump[class]
+        if run.end - run.cur < 512 { continue }
+        if word_at(run.cur + 64) / 0x1_0000_0000 % 256 == OBJECT as u64 { break }
+    }
+    let stale = vm.heap.bump[class].cur + 64
+    expect vm.heap.storage_at(stale) == stale
+    expect word_at(stale) / 0x1_0000_0000 % 256 == OBJECT as u64
+    put_word(vm.stack + 8, stale)
+    let before = word_at(inside)
+    collect_young(mut vm)
+    expect vm.heap.is_marked(victim.bits) && !vm.heap.is_marked(inside)
+    expect word_at(inside) == before
+    vm.close()
 }
