@@ -20,6 +20,7 @@ use layout.{
     STR_ROPE, STR_SLICE, Text, Thrown
 }
 use property.shape_in
+use quick_string.unit_at
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op, slow, slow_set, sync}
@@ -90,11 +91,9 @@ pub fn op_iter_next() {
 }
 
 @inline
-fn text_unit(mut vm: Vm, s: Gc<Text>, at: u64) -> Value {
-    if s.cell.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 || at >= s.len as u64 {
-        return DONE
-    }
-    vm.atoms.char(s.narrow(at as usize, 1)[0]).value()
+fn text_unit(mut vm: Vm, s: Value, at: u64, t: u64, m: u64) -> Value {
+    let unit = unit_at(s, Value { bits: t | at }, t, m)
+    if unlikely(unit >= 256) { DONE } else { vm.atoms.char(unit as u8).value() }
 }
 
 @inline
@@ -141,7 +140,7 @@ fn op_iterate_other() {
         if Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY { jump! { op_iterate_typed } }
         v = array_item(mut vm, it, at, t)
     } else if code == STRING_POINTS as u32 {
-        v = text_unit(mut vm, Gc.at(it.a.bits), at)
+        v = text_unit(mut vm, it.a, at, t, m)
     }
     if v == DONE { jump! { op_iter_next_slow } }
     it.now().index = at as i64 +% 1

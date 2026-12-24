@@ -12,6 +12,7 @@ use interp.{
 }
 use layout.{BOX, Box, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use math.pow
+use std.cpu.{likely, unlikely}
 use step.{go, jump, op, slow, slow_set, sync}
 use string.{compare, concat}
 use throw.{reference_error, type_error}
@@ -195,31 +196,45 @@ pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>
     jump! { op_compare_jump_any }
 }
 
+@inline
+fn compared(i: Ins, r: Regs, k: Regs) -> (Value, Value) {
+    let form = i.op_byte() as usize / 16
+    let b = if likely(form != RI) {
+        if form == RK { k.get(i.b()) } else { r.get(i.b()) }
+    } else {
+        Value.int(i.far_b() as i32)
+    }
+    (r.get(i.a()), b)
+}
+
 @op
 @noinline
 fn op_compare_jump_any() {
     let acc = 0.0
-    let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
-    let form = i.op_byte() as usize / 16
-    let b = if form == RI {
-        Value.int(i.far_b() as i32)
-    } else if form == RK {
-        k.get(i.b())
-    } else {
-        r.get(i.b())
-    }
-    let a = r.get(i.a())
+    let (a, b) = compared(i, r, k)
     let units = first_units(a, b, m)
-    let told = if units != 0 { Some(units) } else { small_order(a, b, m) }
-    if told is Some(order) {
-        if judged(c, order) != negated {
-            let pc = pc.jump(i.far_c())
-            go! {}
-        }
+    if unlikely(units == 0) { jump! { op_compare_jump_far } }
+    if judged(i.op_byte() as usize % 8, units) != (i.op_byte() / 8 % 2 == 1) {
+        let pc = pc.jump(i.far_c())
         go! {}
     }
-    sync(mut vm, pc, r, k)
-    let Ok(holds) = try compare_any(mut vm, c, a, b) else { jump! { op_unwind } }
+    go! {}
+}
+
+@op
+@noinline
+fn op_compare_jump_far() {
+    let acc = 0.0
+    let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
+    let (a, b) = compared(i, r, k)
+    var holds = false
+    if small_order(a, b, m) is Some(order) {
+        holds = judged(c, order)
+    } else {
+        sync(mut vm, pc, r, k)
+        let Ok(told) = try compare_any(mut vm, c, a, b) else { jump! { op_unwind } }
+        holds = told
+    }
     if holds != negated {
         let pc = pc.jump(i.far_c())
         go! {}
@@ -239,9 +254,20 @@ fn first_units(a: Value, b: Value, m: u64) -> i32 {
     x.narrow(0, 1)[0] as i32 - y.narrow(0, 1)[0] as i32
 }
 
+const RULES: u32 = 0o52_52_64_31
+
 @inline
 fn judged(c: usize, order: i32) -> bool {
-    if c < EQ { ordered(c, order) } else { (order == 0) == (c == EQ || c == SEQ) }
+    let place = (order >= 0) as u32 + (order > 0) as u32
+    RULES >> (c as u32 % 8 * 3 + place) & 1 != 0
+}
+
+test "a rule for every comparison" {
+    for order in -2..=2i32 {
+        for c in 0..EQ { expect judged(c, order) == ordered(c, order) }
+        expect judged(EQ, order) == (order == 0) && judged(SEQ, order) == (order == 0)
+        expect judged(NE, order) == (order != 0) && judged(SNE, order) == (order != 0)
+    }
 }
 
 fn ordered(c: usize, order: i32) -> bool {
