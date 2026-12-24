@@ -769,10 +769,28 @@ impl Writer {
             return
         }
         self.unit(10)
+        if !self.broad {
+            self.reserve(mut vm, 0, n as u64)?
+            self.gaps(vm.chars(self.gap)?.bytes(), n)
+            return
+        }
         var l = self.level
         while l.at > self.floor.at {
             self.chars(mut vm, self.gap)?
             l = l.below(LEVEL)
+        }
+    }
+    fn gaps(mut self, gap: [u8], n: usize) {
+        let from = self.at
+        self.at = from +% n as u64
+        var done = min(gap.len, n)
+        room_at<u8>(from, done).copy_from(gap[..done])
+        while done < n && done != 0
+            decreases n - done
+        {
+            let more = min(done, n - done)
+            room_at<u8>(from +% done as u64, more).copy_from(room_at<u8>(from, more))
+            done += more
         }
     }
     fn chars(mut self, mut vm: Vm, s: Gc<Text>)

@@ -1,13 +1,15 @@
 use callback.{Callback, callback_open}
 use calls.{native_low, too_deep}
+use gc.barrier
 use json_parse.{Source, parsed, source_of, string_long}
-use json_text.skip
+use json_text.{plain_end, skip}
 use key.{Key, NONE}
-use keys.{STRINGS, own_keys}
-use layout.{Gc, Link, OBJECT, Object, SLOW_ELEMENTS, Text, Thrown}
+use near.look
+use keys.{STRINGS, names_listed, names_noted, own_keys}
+use layout.{ARRAY, EXOTIC, Gc, Link, OBJECT, Object, SLOW_ELEMENTS, Text, Thrown}
 use object.{DATA, Desc}
 use property.get_known
-use shape.ENUMERABLE
+use shape.{ENUMERABLE, PLAIN}
 use string.slice
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -30,22 +32,26 @@ fn next_of(list: Gc<Object>, record: i64) -> i64 { part(list, record, NEXT).to_i
 
 fn unit(text: [u8], i: usize) -> u32 { if i < text.len { text[i] as u32 } else { 0 } }
 
-fn is_digital(c: u32) -> bool { c -% 48 <= 9 || c == 43 || c == 45 || c == 46 || c | 32 == 101 }
-
 fn value_end(text: [u8], i: usize) -> usize {
     let c = unit(text, i)
     var end = i +| 1
     if c == b'"' as u32 {
-        while end < text.len && unit(text, end) != c {
-            end +|= if unit(text, end) == b'\\' as u32 { 2 } else { 1 }
+        loop {
+            end = plain_end(text, min(end, text.len))
+            if unit(text, end) != b'\\' as u32 { break }
+            end += 2
         }
         return end +| 1
     }
-    let named = c >= b'a' as u32
-    while end < text.len && (is_digital(unit(text, end)) || named && unit(text, end) -% 97 < 26) {
-        end += 1
+    while end < text.len {
+        let units: Simd<u8, 16> = look(text, end)
+        let closing = (units | Simd.splat(32)).lanes_eq(Simd.splat(125))
+        let stops = units.lanes_lt(Simd.splat(33)) | units.lanes_eq(Simd.splat(44)) | closing
+        let found = stops.mask()
+        if found != 0 { return min(end + found.trailing_zeros() as usize, text.len) }
+        end += 16
     }
-    end
+    text.len
 }
 
 fn held(mut vm: Vm, v: Value, key: Key) -> Value
@@ -173,7 +179,12 @@ pub fn shown_names(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
     fails Thrown
 {
     if o.kind() == OBJECT && !o.is_sparse() && !o.has(SLOW_ELEMENTS) {
-        return plain_names(mut vm, o)?
+        if o.extent().len != 0 { return plain_names(mut vm, o)? }
+        vm.object_ready(o)?
+        if names_listed(vm, o) is Some(list) { return list }
+        let names = plain_names(mut vm, o)?
+        names_noted(mut vm, o, names)?
+        return names
     }
     let all = own_keys(mut vm, o, STRINGS)?
     let shown = vm.array_new(0)?
@@ -227,6 +238,23 @@ impl Reviver {
         let name = vm.key_value(key)?
         run.three(mut vm, name, v, context.value())?
     }
+    @inline
+    fn is_put(self, mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
+        fails Thrown
+    {
+        if o.has(EXOTIC | SLOW_ELEMENTS) { return false }
+        if key.is_index() {
+            if o.kind() != ARRAY || key.index() >= o.extent().len { return false }
+            o.element_put(key.index(), v)
+        } else {
+            if o.kind() != OBJECT { return false }
+            let Some(p) = vm.slot_find(o, key)? else { return false }
+            if p.attrs != PLAIN { return false }
+            p.at.set(v)
+        }
+        barrier(mut vm, o.cell(), v)
+        true
+    }
     fn member(self, mut vm: Vm, o: Gc<Object>, key: Key, record: i64)
         fails Thrown
     {
@@ -234,6 +262,7 @@ impl Reviver {
         if v.is_undefined() {
             let _ = vm.delete_prop(o, key)?
         } else {
+            if self.is_put(mut vm, o, key, v)? { return }
             let _ = vm.define_own(o, key, Desc { value: v, ..DATA }, false)?
         }
     }
