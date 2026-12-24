@@ -2,7 +2,7 @@ use builtin_weak.{is_held_weakly, weak_key}
 use calls.call
 use callback.{callback_open, require_callable}
 use collection.{
-    Walk, clear, collection_new, copy_into, has_pairs, find, foresee, normal, put, put_plain,
+    Walk, clear, collection_new, copy_into, has_pairs, find, normal, put, put_all, put_plain,
     remove, walk
 }
 use cursor.{
@@ -338,7 +338,7 @@ pub fn collected(mut vm: Vm, this: Value, args: [Value], kind: u8) -> Value
         if adopt(mut vm, c, it)? { return c.value() }
         if it.next == EMPTY {
             let list: Gc<Object> = Gc.at(it.iterator.bits)
-            foresee(mut vm, c, list.extent().len)?
+            it.index = put_all(mut vm, c, list)?
         }
     }
     while iterate_next(mut vm, mut it)? is Some(item) {

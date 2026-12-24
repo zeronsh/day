@@ -1,5 +1,5 @@
 use chars.Chars
-use collection.{Walk, clear, collection_new, copy_into, find, foresee, put, remove, walk}
+use collection.{Walk, clear, collection_new, copy_into, find, foresee, put, put_all, remove, walk}
 use frame.Regs
 use gc.collect
 use layout.{Collection, Gc, Link, MAP, SET, Thrown}
@@ -169,6 +169,16 @@ fn played<const PAIRS: bool>(mut vm: Vm, seed: u64)
             for pair in mut m.pairs { pair.here = false }
             m.at = [-1; KEYS]
             m.size = 0
+        } else if !PAIRS && kind == 0 {
+            let list = vm.array_new(0)?
+            room.put(251, list.value())
+            for _ in 0..m.pick(20) {
+                let id = m.pick(keys)
+                let key = key_made(mut vm, id)?
+                vm.array_push(list, key)?
+                m.put(id, step)
+            }
+            expect put_all(mut vm, c, list)? == list.extent().len
         } else if kind < adds {
             put(mut vm, c, key, Value.int(step))?
             m.put(id, step)

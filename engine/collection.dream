@@ -4,8 +4,8 @@ use frame.table_of
 use elements.nothing
 use gc.{alloc, alloc_headed, barrier_at, barrier_cell, buffer_free, buffer_new}
 use layout.{
-    BIGINT, BYTES, Cell, Collection, GC_BLACK, Gc, Link, MAP, Object, SET, STRING, STR_HASHED,
-    Shape, TICKET, Table, Text, Thrown, Ticket
+    BIGINT, BYTES, Cell, Collection, GC_BLACK, Gc, Link, MAP, Object, SET, SLOW_ELEMENTS, STRING,
+    STR_HASHED, Shape, TICKET, Table, Text, Thrown, Ticket
 }
 use platform.{memory_clear, memory_copy}
 use space.{half_at, put_half, put_word, word_at}
@@ -247,7 +247,7 @@ pub fn foresee(mut vm: Vm, c: Gc<Collection>, count: u32)
     fails Thrown
 {
     let count = min(count, FORESEEN_MOST)
-    if count > 4 { rehash(mut vm, c, 33 - (count - 1).leading_zeros())? }
+    if count > c.held().cap { rehash(mut vm, c, 33 - max(count - 1, 3).leading_zeros())? }
 }
 
 @noinline
@@ -404,6 +404,62 @@ pub fn put_plain(c: Gc<Collection>, key: Value, value: Value) -> bool {
     }
     if wide(c) { put_word(entry +% 8, value.bits) }
     true
+}
+
+fn append_run(c: Gc<Collection>, list: Gc<Object>, from: u32) -> u32 {
+    let (table, to) = (c.held(), c.entries)
+    let (mask, shift) = (mask_of(c), c.shift % 64)
+    let before = table.used
+    let len = min(list.extent().len, from +| (table.cap -| before))
+    var used = before
+    var content = false
+    var at = from
+    while at < len {
+        let key = list.element_get(at)
+        if key.is_double() || key == EMPTY { break }
+        var word = key.bits
+        if key.cell() is Some(cell) {
+            if cell.kind == STRING && cell.flags & STR_HASHED != 0 {
+                word = cell.shape as u64
+                content = true
+            } else if is_content(key) {
+                break
+            }
+        }
+        let h = hash_of(word)
+        let tag = tag_of(h, mask)
+        var i = h >> shift
+        var slot = slot_at(table.bits, i)
+        while slot != 0 && index_in(slot, tag) >= mask {
+            i = (i +% 1) & mask
+            slot = slot_at(table.bits, i)
+        }
+        if slot != 0 { break }
+        put_half(slot_place(table.bits, i), tag | used +% 1)
+        put_word(to +% used as u64 *% 8, key.bits)
+        used +%= 1
+        at += 1
+    }
+    c.now().size +%= used -% before
+    table.now().used = used
+    if content { table.now().content = true }
+    at
+}
+
+pub fn put_all(mut vm: Vm, c: Gc<Collection>, list: Gc<Object>) -> u32
+    fails Thrown
+{
+    foresee(mut vm, c, list.extent().len)?
+    if wide(c) || list.has(SLOW_ELEMENTS) { return 0 }
+    var i = 0u32
+    loop {
+        if c.object.cell.gc & GC_BLACK == 0 { i = append_run(c, list, i) }
+        if i >= list.extent().len { return i }
+        let v = list.element_get(i)
+        if v == EMPTY { return i }
+        put(mut vm, c, v, EMPTY)?
+        i +|= 1
+    }
 }
 
 @inline
