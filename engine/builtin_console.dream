@@ -2,13 +2,16 @@ use builtin_json.json_stringify
 use scratch.scratch_open
 use builtin_number.{parse_float, parse_int}
 use error_trace.put_text
-use inspect.inspect
-use layout.Thrown
+use message.Message
+use bigint.bigint_text
+use layout.{Gc, Text, Thrown}
 use native.{Member, method}
 use platform.clock_nanos
 use system.{ERRORS, OUTPUT, put_out}
 use value.{UNDEFINED, Value}
 use vm.Vm
+
+pub type Show = static fn(mut Vm, Value) -> Gc<Text> fails Thrown
 
 pub const CONSOLE: [Member; 6] = [
     method("log", 0, console_log),
@@ -77,7 +80,27 @@ fn put_shown(mut vm: Vm, mut out: Vec<u8>, v: Value)
     fails Thrown
 {
     if v.string() is Some(s) { return put_text(mut vm, mut out, s)? }
-    inspect(mut vm, mut out, v)?
+    put_described(mut vm, mut out, v)?
+}
+
+fn put_described(mut vm: Vm, mut out: Vec<u8>, v: Value)
+    needs Alloc
+    fails Thrown
+{
+    if !v.is_number() && vm.shows is Some(show) {
+        let text = show(mut vm, v)?
+        return put_text(mut vm, mut out, text)?
+    }
+    if v == Value.number(-0.0) { out.extend(b"-0"); return }
+    if v.is_bigint() {
+        let text = bigint_text(mut vm, v)?
+        put_text(mut vm, mut out, text)?
+        out.push(b'n')
+        return
+    }
+    var told = Message.new()
+    told.add_value(mut vm, v, false)?
+    out.extend(told.text())
 }
 
 fn put_formatted(mut vm: Vm, mut out: Vec<u8>, args: [Value]) -> usize
@@ -121,7 +144,7 @@ fn put_specified(mut vm: Vm, mut out: Vec<u8>, what: u8, given: Value)
     match what {
         b'c' => return
         b'j' => v = json_stringify(mut vm, UNDEFINED, [v])?
-        b'o' | b'O' => return inspect(mut vm, mut out, v)?
+        b'o' | b'O' => return put_described(mut vm, mut out, v)?
         b's' => {
             if v.is_object() {
                 let key = vm.names.toString

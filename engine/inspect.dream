@@ -1,7 +1,9 @@
+use string.text_of_bytes
 use bigint.bigint_text
 use calls.call
 use error_trace.{frames_text, put_count, put_text}
 use key.Key
+use scratch.scratch_open
 use layout.{
     ARGUMENTS, ARRAY, Accessor, ASYNC_GENERATOR, BIGINT_OBJECT, BOOLEAN, BOUND_FUNCTION, CALLABLE,
     CLASS_CTOR, DATE, ERROR, FUNCTION, Function, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NUMBER,
@@ -544,6 +546,8 @@ impl Inspector {
     }
 }
 
+const SMALL: usize = 0x1000
+
 pub fn inspect(mut vm: Vm, mut out: Vec<u8>, v: Value)
     needs Alloc
     fails Thrown
@@ -552,6 +556,19 @@ pub fn inspect(mut vm: Vm, mut out: Vec<u8>, v: Value)
     var it = Inspector {}
     it.value(mut vm, mut out, v, 0)?
     vm.exception = saved
+}
+
+pub fn shown_text(mut vm: Vm, v: Value) -> Gc<Text>
+    fails Thrown
+{
+    let mark = scratch_open(mut vm)?
+    var wide = true
+    defer vm.scratch.close(wide)
+    provide Alloc = Fixed { buffer: mut mark.place() }
+    var out: Vec<u8> = []
+    inspect(mut vm, mut out, v)?
+    wide = out.len > SMALL
+    text_of_bytes(mut vm, out)?
 }
 
 test "names and quotes" {
