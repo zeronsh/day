@@ -10,6 +10,7 @@ use string.{slice, text_of}
 use throw.syntax_error
 use value.{TRUE, UNDEFINED, Value}
 use vm.Vm
+use walk.Holes
 
 const GAP_MOST: usize = 10
 const SPACES: [u8] = b"          "
@@ -77,9 +78,15 @@ fn chosen_names(mut vm: Vm, chosen: Value) -> Link<Object>
     let Some(o) = chosen.object() else { return Link.none() }
     let names = vm.array_new(0)?
     let seen = vm.object_new(Link.none(), 0)?
-    for i in 0..vm.length_of(o)? {
+    let n = vm.length_of(o)?
+    var holes = Holes {}
+    var i = 0i64
+    while i < n {
         let v = get_index(mut vm, chosen, i)?
-        let named = v.is_string() || v.is_number() || is_boxed(v, NUMBER) || is_boxed(v, STRING_OBJECT)
+        if v == UNDEFINED { i = holes.skip(mut vm, o, i, n)? }
+        i += 1
+        let named =
+            v.is_string() || v.is_number() || is_boxed(v, NUMBER) || is_boxed(v, STRING_OBJECT)
         if !named { continue }
         let text = vm.to_text(v)?
         let key = vm.key_of(text)?
