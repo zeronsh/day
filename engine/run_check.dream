@@ -1,14 +1,18 @@
 use calls.call
-use compile.{bytes_of, compile_code}
-use parser.Options
+use compile.{bytes_of, script_run}
+use error_trace.put_text
 use function.closure_new
-use gc.collect
 use image.is_image
-use layout.{Gc, Thrown}
+use layout.{Gc, Source, Thrown}
 use load.load_image
+use module.{module_import, module_of}
+use module_files.{FILES, module_file_run, module_finish}
 use native.{members, method}
-use platform.{clock_nanos, write_out}
+use platform.write_out
 use realm.realm_open
+use std.alloc.Arena
+use system.file_read
+use timers.events_run
 use value.{UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
@@ -27,60 +31,48 @@ fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
     UNDEFINED
 }
 
-fn now(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    Value.number(clock_nanos() as f64 / 1000000.0)
-}
-
-fn start(mut vm: Vm, path: str, source: [u8])
+fn start(mut vm: Vm, path: str, text: [u8])
     fails Thrown
 {
     realm_open(mut vm)?
     let Some(global) = vm.global.get() else { return }
     members(mut vm, global, [method("print", 1, print)])?
-    let clock = vm.object_new(vm.protos.object, 1)?
-    members(mut vm, clock, [method("now", 0, now), method("log", 1, print)])?
-    for name in [b"performance", b"console"] {
-        let key = vm.key_of_bytes(name)?
-        vm.put(global, key, clock.value())?
-    }
-    let code = if is_image(source) {
-        load_image(mut vm, source)?
+    vm.modules.host = Some(FILES)
+    if is_image(text) {
+        let code = load_image(mut vm, text)?
+        if module_of(Gc<Source>.at(code.source.bits).module) is Some(m) {
+            let done = module_import(mut vm, m)?
+            return module_finish(mut vm, done.link(), true)?
+        }
+        let f = closure_new(mut vm, code)?
+        call(mut vm, f.value(), UNDEFINED, [])?
+    } else if path.ends_with(".mjs") {
+        return module_file_run(mut vm, path.bytes(), true)?
     } else {
-        compile_code(mut vm, path.bytes(), source, Options {
-            goal: if path.ends_with(".mjs") { Module } else { Script }
-        })?
+        script_run(mut vm, path.bytes(), text)?
     }
-    let f = closure_new(mut vm, code)?
-    call(mut vm, f.value(), UNDEFINED, [])?
+    events_run(mut vm, true)?
 }
 
-fn told(mut vm: Vm, e: Value)
+fn told(mut vm: Vm)
     fails Thrown
 {
-    let Some(_) = e.object() else {
-        print(mut vm, UNDEFINED, [e])?
-        return
-    }
-    let (name, message) = (vm.names.name, vm.names.message)
-    let args = [vm.get(e, name)?, vm.get(e, message)?]
-    print(mut vm, UNDEFINED, args)?
+    provide Alloc = Arena.sparse()
+    var line = b"uncaught ".to_vec()
+    let thrown = vm.exception
+    let text = vm.to_text(thrown)?
+    put_text(mut vm, mut line, text)?
+    line.push(b'\n')
+    write_out(line)
 }
 
 fn main(args: [str])
-    needs Alloc, Fs, Out
-    fails IoError
+    needs Alloc
 {
+    let path = args.at(1) else { return }
     let stress = (args.at(2) else { "" }).to_i64() else { 0 }
-    let file = Fs.open(args.at(1) else { return })?
-    defer Fs.close(move file)
-    let bytes = Fs.read_bytes(file)?
+    let bytes = file_read(path.bytes()) else { return }
     var vm = vm_new() else { return }
     vm.heap.stress = stress as u32
-    if try start(mut vm, args.at(1) else { "" }, bytes) is Err(_) {
-        let e = vm.exception
-        Out.print("uncaught ")
-        let _ = try told(mut vm, e)
-    }
+    if try start(mut vm, path, bytes) is Err(_) { let _ = try told(mut vm) }
 }

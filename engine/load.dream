@@ -171,8 +171,12 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
                 made.names.count() as u64 + (at - FRESH) as u64
             }
             let known = memo.pick(i)
-            if known != EMPTY { return known }
-            let text = text_of_bytes(mut vm, made.text(at))?
+            if known != EMPTY && !as_name { return known }
+            let text = if known.string() is Some(text) {
+                text
+            } else {
+                text_of_bytes(mut vm, made.text(at))?
+            }
             let v = if as_name { unique(mut vm, text)? } else { text.value() }
             memo.put(i, v)
             barrier_cell(mut vm, Gc.at(memo.at - 8))
@@ -671,6 +675,7 @@ pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
     source.now().trusted = trusted
     set_image(mut vm, source, image)?
     var unit = Unit {}
+    if image.is_module() && try image.read_module(mut unit) is Err(_) { fail damaged(mut vm) }
     if try image.read_root(mut unit) is Err(_) { fail damaged(mut vm) }
     let l = Load { unit, texts: Stored(image), source }
     whole(mut vm, l)?
