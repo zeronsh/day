@@ -465,6 +465,20 @@ fn fill(mut vm: Vm, mut m: Model) -> u64 {
     }
 }
 
+test "cells of a middle size share their blocks"(seed: u64) {
+    var (vm, m) = open(seed)
+    let before = vm.heap.count
+    var bytes = 0usize
+    vm.heap.disabled += 1
+    for _ in 0..600 {
+        let size = 136 + m.pick(1800)
+        bytes += size
+        let _ = made(try alloc(mut vm, size, BYTES))
+    }
+    expect (vm.heap.count - before) as usize < bytes / 0x8000 + bytes / 0x1_0000 + 14
+    close(mut vm)
+}
+
 test "blocks half in use are filled again"(seed: u64) {
     var (vm, m) = open(seed)
     vm.heap.slice_most = 3000

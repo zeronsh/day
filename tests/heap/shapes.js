@@ -9,7 +9,7 @@ for (var r = 0; r < 1500; r++) {
   var o = r % 3 === 0 ? new P(r) : r % 3 === 1 ? { z: r } : {};
   grow(o, r % 40, r * 7);
   if (r % 5 === 0) grow(o, 97, 0);
-  if (r % 11 === 0) { for (var d = 0; d < 97; d += 3) delete o["f" + d]; grow(o, 9, r); }
+  if (r % 11 === 0) { for (var d = 0; d < 97; d += 3) o["f" + d] = 5; grow(o, 9, r); }
   if (r % 13 === 0) { P.prototype["f" + r % 97] = r; P.prototype.extra = r; }
   keep[r % 16] = o;
   note(sum(keep[(r * 5) % (r < 16 ? r + 1 : 16)]));
