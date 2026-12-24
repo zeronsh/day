@@ -2335,21 +2335,12 @@ fn divide_once(mut r: [u64], a: [u64], d: [u64]) -> u64
 
 pub fn limbs_divrem(mut q: [u64], mut r: [u64], a: [u64], d: [u64], mut t: [u64], stop: Halt)
     fails Stopped
-    requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
+    requires d.len > 1 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
     requires r.len == d.len && q.len + d.len == a.len + 1
     requires t.len >= divide_scratch(a.len, d.len)
     ensures value(a) == value(q) * value(d) + value(r) && value(r) < value(d)
 {
     let (n, w) = (d.len, a.len + 1)
-    if n == 1 {
-        copy(mut q, a)
-        assert value(q) == value(a) by same_value(q, a)
-        r[0] = divide_one(mut q, d[0])
-        assert value(r) == r[0] by single(r)
-        assert value(d) == d[0] by single(d)
-        assert value(q) * value(d) == value(q) * d[0] by times_same(q, d, d[0])
-        return
-    }
     if q.len == 1 && d[n - 1] >= HALF {
         q[0] = divide_once(mut r, a, d)
         assert value(q) == q[0] by single(q)
@@ -2389,6 +2380,7 @@ fn signed(r: [u64], negative: bool) -> Signed
     ensures whole(r[..result.len], result.negative) == whole(r, negative)
     ensures result.len == 0 || r[result.len - 1] != 0
     ensures result.len == 0 implies !result.negative
+    ensures result.negative implies negative
 {
     let len = limbs_trim(r)
     Signed { len, negative: negative && len > 0 }
@@ -2531,7 +2523,7 @@ pub fn big_div_mod(
     stop: Halt
 ) -> (Signed, Signed)
     fails Stopped
-    requires d.len > 0 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
+    requires d.len > 1 && d.len <= a.len && d[d.len - 1] != 0 && a.len < isize.MAX as usize / 32
     requires r.len == d.len && q.len + d.len == a.len + 1
     requires t.len >= divide_scratch(a.len, d.len)
     ensures result.0.len <= q.len && result.1.len <= r.len
@@ -4242,7 +4234,12 @@ test "a division gives the dividend back"(x: [u64], y: [u64], seed: u64) {
     var q: Vec<u64> = [seed; a.len - d.len + 1]
     var r: Vec<u64> = [seed; d.len]
     var t: Vec<u64> = [seed; divide_scratch(a.len, d.len) + 4 * a.len + 4]
-    limbs_divrem(mut q, mut r, a, d, mut t, stop) catch { _ => panic("stopped") }
+    if d.len == 1 {
+        q[..].copy_from(a)
+        r[0] = divide_one(mut q, d[0])
+    } else {
+        limbs_divrem(mut q, mut r, a, d, mut t, stop) catch { _ => panic("stopped") }
+    }
     expect limbs_cmp(r, d) == Less
     var back: Vec<u64> = [seed; a.len + 1]
     multiply_any(mut back, q, d, mut t, stop) catch { _ => panic("stopped") }
