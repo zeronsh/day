@@ -99,6 +99,13 @@ fn ints_into<const E: usize>(to: u64, from: [Value]) -> usize
         for j in 0..8 { store_whole<E>(to +% (i + j) as u64 *% step<E>(), from[i + j].bits as u32) }
         i += 8
     }
+    while i < from.len && from[i].bits >= TAG_INT
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        store_whole<E>(to +% i as u64 *% step<E>(), from[i].bits as u32)
+        i += 1
+    }
     i
 }
 
@@ -122,13 +129,23 @@ fn numbers_before(from: [Value]) -> usize
 pub fn from_values(to: u64, elem: u8, from: [Value]) -> usize
     ensures result <= from.len
 {
-    var i = match elem {
+    let done = match elem {
         INT8 | UINT8 => ints_into<U8>(to, from)
         INT16 | UINT16 => ints_into<U16>(to, from)
         INT32 | UINT32 => ints_into<U32>(to, from)
         BIGINT64 | BIGUINT64 => return bigs_into(to, from)
         _ => 0
     }
+    if done == from.len { return done }
+    numbers_into(to, elem, from, done)
+}
+
+@noinline
+fn numbers_into(to: u64, elem: u8, from: [Value], done: usize) -> usize
+    requires done <= from.len
+    ensures result <= from.len
+{
+    var i = done
     var chunk = [0.0; CHUNK]
     while i < from.len
         invariant i <= from.len
