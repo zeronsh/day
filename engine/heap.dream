@@ -40,7 +40,7 @@ pub const CARD_BYTES: u64 = 512
 const POISON: u64 = 0x0000_dead_dead_dea0
 const FRESH_BYTES: u64 = 256
 const FRESH_ALL: u8 = 128
-const MIXED_BLOCKS: u32 = 12
+const MIXED_BLOCKS: usize = 12
 const CARVED_LEAST: u64 = 8
 pub const MIXED_HEAD: u64 = 16
 const STEPS_MOST: u8 = 4
@@ -121,7 +121,8 @@ pub struct Heap {
     pub tails: [u32; CLASSES] = [0; CLASSES]
     steps: [u8; CLASSES] = [0; CLASSES]
     mixed: u32 = 0
-    holes: u32 = MIXED_BLOCKS + 1
+    holes: usize = 0
+    shared: [u32; MIXED_BLOCKS] = [0; MIXED_BLOCKS]
     pub spans: List<Span>
     pub remembered: List<u64>
     pub numbers: u64 = 0
@@ -512,10 +513,17 @@ impl Heap {
             }
         }
     }
+    fn shared_place(self, b: u32) -> usize {
+        for (i, held) in self.shared.iter().enumerate() { if held == b { return i } }
+        MIXED_BLOCKS
+    }
     fn open_mixed(mut self) -> bool {
-        if self.count > MIXED_BLOCKS || self.spans.len != 0 { return false }
+        let place = self.shared_place(0)
+        if place >= MIXED_BLOCKS { return false }
         let b = self.take_blocks(1)
         if b == 0 { return false }
+        if !self.block(b).clean { memory_clear(self.block_at(b) as usize, BLOCK as usize) }
+        self.shared[place] = b
         var block = self.block(b)
         block.state = MIXED
         block.class = 0
@@ -553,9 +561,9 @@ impl Heap {
         Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
     }
     fn hole_for(mut self, units: u64, apart: u64) -> Holes? {
-        while self.holes <= MIXED_BLOCKS && self.holes < self.count {
-            let b = self.holes
-            if self.block(b).state == MIXED {
+        while self.holes < MIXED_BLOCKS {
+            let b = self.shared[self.holes]
+            if b != 0 {
                 let hole = self.hole_from(b, self.filled(b))
                 if hole.from < BLOCK_GRANULES {
                     if hole.from +% max(apart +% units, HOLE_LEAST) <= hole.to { return Some(hole) }
@@ -566,7 +574,7 @@ impl Heap {
                 }
                 self.fill_to(b, self.block(b).link as u64)
             }
-            self.holes = b +| 1
+            self.holes += 1
         }
         None
     }
@@ -586,17 +594,23 @@ impl Heap {
         {
             return 0
         }
-        let b = if hole is Some(_) { self.holes } else { self.mixed }
+        let b = if hole is Some(_) && self.holes < MIXED_BLOCKS {
+            self.shared[self.holes]
+        } else {
+            self.mixed
+        }
         let room = hole else { Holes { from: self.block(b).sweep as u64, to: BLOCK_GRANULES } }
         let from = (room.from +% apart) & ~apart
         if room.to > BLOCK_GRANULES || from >= room.to || units > room.to - from { return 0 }
         var cells = 1u64
+        self.steps[class] = step + 1
         if units <= DIRECT_UNITS as u64 && self.stress == 0 {
-            if step < STEPS_MOST { self.steps[class] = step + 1 }
             let most = (room.to - from) / units
-            cells = if hole is Some(_) { most } else { min(carved_cells(step, units), most) }
-        } else {
-            self.steps[class] = step + 1
+            cells = if hole is Some(_) {
+                most
+            } else {
+                min(carved_cells(min(step, STEPS_MOST), units), most)
+            }
         }
         let start = self.block_at(b)
         starts_put(start, from, units, cells)
@@ -676,6 +690,8 @@ impl Heap {
         if count == 0 {
             self.block(b).state = FREE_BLOCK
             if self.mixed == b { self.mixed = 0 }
+            let place = self.shared_place(b)
+            if place < MIXED_BLOCKS { self.shared[place] = 0 }
             return
         }
         if self.cycle.full || count != self.block(b).next {
@@ -685,7 +701,7 @@ impl Heap {
         self.starts_join(b)
         self.block(b).link = self.block(b).sweep as u32
         self.fill_to(b, MIXED_HEAD)
-        self.holes = min(self.holes, b)
+        self.holes = 0
         self.swept.live += self.block(b).bytes as i64
         if self.stress != 0 { self.poison_mixed(b) }
     }

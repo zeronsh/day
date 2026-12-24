@@ -1,5 +1,5 @@
 use gc.{alloc, alloc_leaf, barrier_cell, collect, collect_young, tenure}
-use heap.Heap
+use heap.{Heap, SMALL}
 use layout.{ARRAY, AUX, BIGINT, BOX, FUNCTION, GC_BLACK, Gc, INTERNAL, OBJECT, STRING, STR_ATOM}
 use platform.stack_wipe
 use mark.{drain, resume}
@@ -245,6 +245,7 @@ test "text laid over old objects does not lead to what they held" {
         let _ = alloc_leaf(mut vm, 32, STRING) catch { _ => panic("no memory") }
         let run = vm.heap.bump[class]
         if run.end - run.cur < 512 { continue }
+        if vm.heap.block((vm.heap.offset(run.cur) / BLOCK) as u32).state != SMALL { continue }
         if word_at(run.cur + 64) / 0x1_0000_0000 % 256 == OBJECT as u64 { break }
     }
     let stale = vm.heap.bump[class].cur + 64
