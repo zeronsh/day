@@ -31,6 +31,7 @@ use unit.{
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
+use module.module_of
 use ops_module.box_bound
 
 pub const HOSTS: [FuncKind; 12] = [
@@ -266,6 +267,7 @@ fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> 
 }
 
 pub fn path_of(source: Gc<Source>) -> Link<Text> {
+    if module_of(source.module) is Some(m) && m.name.string() is Some(name) { return name.link() }
     if source.referrer.is_none() { source.name.link() } else { source.referrer }
 }
 
