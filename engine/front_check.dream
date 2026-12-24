@@ -1,0 +1,500 @@
+use compile_source.Compiled
+use compiler.generate
+use image.{Image, open}
+use image_write.{Keep, write}
+use names.{Name, Names}
+use parser.{Goal, Options, parse}
+use resolve.{EnvId, Resolver, World}
+use texts.hash_units
+use unit.{Constant, FRESH, Function, NONE, Unit}
+use verify.flaw_of
+
+const STACK: usize = 0x10_0000
+const DEEPEST: u32 = 5
+
+struct Fresh {}
+
+impl World for Fresh {
+    fn writes_plainly(self, name: [u8]) -> bool { name != b"undefined" }
+    fn has_lexical(self, name: [u8]) -> bool { false }
+}
+
+struct Dice { state: u64 }
+
+impl Dice {
+    fn below(mut self, n: u64) -> u64 {
+        self.state = self.state *% 0x5851_f42d_4c95_7f2d +% 0x1405_7b7e_f767_814f
+        (self.state >> 33) % max(n, 1)
+    }
+    fn one(mut self, all: [str]) -> str { all[self.below(all.len as u64) as usize] }
+}
+
+struct Script {
+    dice: Dice
+    text: String
+    left: u32 = 400
+    loops: bool = false
+    awaits: bool = false
+    yields: bool = false
+    module: bool = false
+    methods: bool = false
+    in_class: bool = false
+}
+
+const LEAVES: [str; 28] = [
+    "a",
+    "b",
+    "c",
+    "d",
+    "a",
+    "b",
+    "1",
+    "0",
+    "-3",
+    "2.5",
+    "1e99",
+    "70000",
+    "'x'",
+    "'length'",
+    "'gr\u{fc}n \u{1f600}'",
+    "null",
+    "true",
+    "undefined",
+    "this",
+    "12345678901234567890n",
+    "/x+(y)/gi",
+    "[]",
+    "\{\}",
+    "arguments.length",
+    "'0'",
+    "typeof q",
+    "new.target",
+    "0x7fffffff"
+]
+
+const BINARY: [str; 26] = [
+    "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>", "<", ">", "<=", ">=", "==",
+    "!=", "===", "!==", "&&", "||", "??", ",", "in", "instanceof"
+]
+
+const TARGETS: [str; 9] = ["a", "b", "c", "d", "a.x", "b[c]", "this.y", "b[0]", "g"]
+const ASSIGNED: [str; 9] = ["=", "+=", "-=", "*=", "|=", ">>>=", "&&=", "??=", "**="]
+
+impl Script {
+    fn put(mut self, s: str)
+        needs Alloc
+    {
+        self.text.push_str(s)
+    }
+    fn within(mut self, open: str, deep: u32, close: str)
+        needs Alloc
+    {
+        self.put(open)
+        self.value(deep + 1)
+        self.put(close)
+    }
+    fn body(mut self, awaits: bool, yields: bool, methods: bool, deep: u32)
+        needs Alloc
+    {
+        let old = (self.loops, self.awaits, self.yields, self.methods)
+        self.loops = false
+        self.awaits = awaits
+        self.yields = yields
+        self.methods = methods
+        self.put("\{ var a, c = 1; ")
+        self.statements(deep + 1)
+        self.put("\}")
+        self.loops = old.0
+        self.awaits = old.1
+        self.yields = old.2
+        self.methods = old.3
+    }
+    fn value(mut self, deep: u32)
+        needs Alloc
+    {
+        if deep > DEEPEST || self.left == 0 {
+            let leaf = self.dice.one(LEAVES)
+            let plain = (self.module || self.in_class) && (leaf == "arguments.length" || leaf == "new.target")
+            self.put(if leaf == "new.target" || plain { "a" } else { leaf })
+            return
+        }
+        self.left -= 1
+        match self.dice.below(30) {
+            0..=5 => {
+                self.put("(")
+                self.value(deep + 1)
+                self.put(")")
+                let op = self.dice.one(BINARY)
+                self.put(" {op} (")
+                self.value(deep + 1)
+                self.put(")")
+            }
+            6 | 7 => {
+                let (to, op) = (self.dice.one(TARGETS), self.dice.one(ASSIGNED))
+                self.within("({to} {op} ", deep, ")")
+            }
+            8 => {
+                let to = self.dice.one(TARGETS)
+                let form = self.dice.below(4)
+                self.put(match form {
+                    0 => "{to}++"
+                    1 => "--{to}"
+                    2 => "(delete a.x)"
+                    _ => "a?.b?.[c]?.(d)"
+                })
+            }
+            9 => {
+                self.within("(", deep, " ? ");
+                self.within("(", deep, ")");
+                self.within(" : ", deep, ")")
+            }
+            10 | 11 => { self.within("a(", deep, ", "); self.within("", deep, ")") }
+            12 => self.within("a.f(...", deep, ")")
+            13 => self.within("new b(", deep, ")")
+            14 => { self.within("[", deep, ", , ...'ab', "); self.within("", deep, "]") }
+            15 => {
+                self.within("(\{ x: ", deep, ", y, 'z z': 1, get w() \{ return 1 \}, ")
+                self.within("[", deep, "]: 2, ...a, m() \{ return super.m \}, __proto__: null \})")
+            }
+            16 => {
+                self.put("(function f(a, b = 2, ...c) ");
+                self.body(false, false, false, deep);
+                self.put(")")
+            }
+            17 => {
+                self.put("((a, \{ b, c: [d] = [] \}) => ");
+                self.body(self.awaits, false, self.methods, deep);
+                self.put(")")
+            }
+            18 => {
+                self.put("(async function () ");
+                self.body(true, false, false, deep);
+                self.put(")")
+            }
+            19 => {
+                self.put("(function* (b) ");
+                self.body(false, true, false, deep);
+                self.put(")")
+            }
+            20 => {
+                self.put("(async function* () ");
+                self.body(true, true, false, deep);
+                self.put(")")
+            }
+            21 => {
+                let old = self.in_class
+                self.in_class = true
+                self.within("(class A extends (", deep, ") \{ #p = 1; static s = ")
+                self.within(
+                    "",
+                    deep,
+                    "; get #q() \{ return this.#p \} constructor() \{ super(); super.x \} "
+                )
+                self.put("static \{ var a = #p in this \} async *m(a) ")
+                self.body(true, true, true, deep)
+                self.put(" \})")
+                self.in_class = old
+            }
+            22 => { self.within("`t$\{", deep, "\}u$\{1\}`") }
+            23 => self.within("a`x$\{", deep, "\}\\u0041`")
+            24 => self.within("typeof (", deep, ")")
+            25 => self.within("!(", deep, ")")
+            26 => if self.yields {
+                self.within("(yield ", deep, ")")
+            } else {
+                self.within("(void ", deep, ")")
+            }
+            27 => if self.awaits {
+                self.within("(await ", deep, ")")
+            } else {
+                self.within("(-", deep, ")")
+            }
+            28 => self.put(if self.module { "import.meta" } else { "eval('a + c')" })
+            _ => self.within("([a, b.x, ...c] = ", deep, ")")
+        }
+    }
+    fn block(mut self, deep: u32)
+        needs Alloc
+    {
+        self.put("\{ let e = 1, h; const i = 2; ")
+        self.statements(deep + 1)
+        self.put("\} ")
+    }
+    fn looped(mut self, deep: u32)
+        needs Alloc
+    {
+        let old = self.loops
+        self.loops = true
+        self.block(deep)
+        self.loops = old
+    }
+    fn statements(mut self, deep: u32)
+        needs Alloc
+    {
+        for _ in 0..1 + self.dice.below(4) { self.statement(deep) }
+    }
+    fn statement(mut self, deep: u32)
+        needs Alloc
+    {
+        if deep > DEEPEST || self.left == 0 { self.put("a = b; "); return }
+        self.left -= 1
+        match self.dice.below(20) {
+            0..=5 => { self.put(";("); self.value(deep); self.put("); ") }
+            6 => {
+                self.within("if (", deep, ") ");
+                self.block(deep);
+                self.put("else ");
+                self.block(deep)
+            }
+            7 => { self.within("while (", deep, ") "); self.looped(deep) }
+            8 => {
+                self.put("for (let j = 0, k = () => j; j < 9; j++) ")
+                self.looped(deep)
+            }
+            9 => { self.within("for (const [j, k = 1] of ", deep, ") "); self.looped(deep) }
+            10 => { self.within("for (var q in ", deep, ") "); self.looped(deep) }
+            11 => { self.put("do "); self.looped(deep); self.within("while (", deep, "); ") }
+            12 => {
+                self.put("try ")
+                self.block(deep)
+                self.put("catch (\{ message: n \}) ")
+                self.block(deep)
+                if self.dice.below(2) == 0 { self.put("finally "); self.block(deep) }
+            }
+            13 => {
+                let old = self.loops
+                self.loops = true
+                self.within("switch (", deep, ") \{ case 1: case 'x': ")
+                self.statements(deep + 1)
+                self.within("break; case ", deep, ": ")
+                self.statements(deep + 1)
+                self.put("default: \} ")
+                self.loops = old
+            }
+            14 => if self.loops { self.within("if (", deep, ") break; ") } else { self.put("; ") }
+            15 => self.within("throw ", deep, "; ")
+            16 => { self.within("var \{ a, x: [d = 1, ...b] = [], ...c \} = ", deep, "; ") }
+            17 => if self.awaits {
+                self.within("for await (a of ", deep, ") ");
+                self.looped(deep)
+            } else {
+                self.block(deep)
+            }
+            18 => if self.module {
+                self.put("a = 1; ")
+            } else {
+                self.within("with (", deep, ") ");
+                self.block(deep)
+            }
+            _ => { self.within("l: for (;;) \{ if (", deep, ") continue l; break l \} ") }
+        }
+    }
+}
+
+fn program(seed: u64, module: bool) -> String
+    needs Alloc
+{
+    var s = Script { dice: Dice { state: seed }, text: String.new(), module }
+    s.put(if module {
+        "import n, * as o from 'm'; export let g = 1; export default "
+    } else {
+        "var g; "
+    })
+    if module { s.value(1); s.put("; export \{ o as 'a b' \}; ") }
+    s.put("var a, b, c, d; ")
+    for _ in 0..3 { s.statement(1) }
+    move s.text
+}
+
+fn made(text: [u8], module: bool) -> Compiled? from text
+    needs Alloc, World
+{
+    let options = Options { goal: if module { Module } else { Script }, stack: STACK }
+    let tree = parse(text, options) else { return None }
+    var r = Resolver.new(move tree, STACK)
+    let root = r.resolve_program(EnvId {})
+    let c = generate(move r, root) else { return None }
+    let c = move c
+    Some(Compiled { unit: move c.unit, names: move c.r.tree.names })
+}
+
+struct Pair {
+    made: view Compiled
+    image: view Image
+    read: view Unit
+    keep: Keep
+}
+
+impl Pair {
+    fn text(self, at: u32) -> [u8] {
+        if at >= FRESH {
+            self.made.names.text(self.made.unit.texts[(at - FRESH) as usize])
+        } else {
+            self.made.names.bytes(Name { at })
+        }
+    }
+    fn same_text(self, at: u32, there: u32) {
+        let bytes = self.text(at)
+        if bytes.iter().all(|b| b < 0x80) {
+            let Latin1(read) = self.image.text(there) else { panic("a plain text became wide") }
+            expect read == bytes
+        } else {
+            expect self.image.text(there).len() > 0
+        }
+    }
+    fn same_constant(self, c: Constant, d: Constant) {
+        expect c.kind() == d.kind()
+        match c.kind() {
+            Hole | Primitive | Int | Double | Module => expect c == d
+            Atom | String | ModuleName => self.same_text(c.index(), d.index())
+            BigInt => expect self.made.unit.limbs_of(c) == self.read.limbs_of(d)
+            JumpTable | TemplateSite => expect self.made.unit.list(c) == self.read.list(d)
+            RegExp => {
+                let (r, s) = (
+                    self.made.unit.regexps[c.index() as usize],
+                    self.read.regexps[d.index() as usize]
+                )
+                expect r.flags == s.flags
+                self.same_text(r.source, s.source)
+            }
+            ObjectTemplate => {
+                let (keys, others) = (self.made.unit.list(c), self.read.list(d))
+                expect keys.len == others.len
+                for i in 0..keys.len { self.same_text(keys[i], others[i]) }
+            }
+            EvalScope => {
+                let s = self.made.unit.scopes[c.index() as usize]
+                let t = self.read.scopes[d.index() as usize]
+                expect s.modes == t.modes && s.this == t.this && s.arguments == t.arguments
+                expect s.entries.len == t.entries.len && s.envs.len == t.envs.len
+                for i in 0..s.entries.len {
+                    expect s.entries[i].index == t.entries[i].index
+                    expect s.entries[i].place == t.entries[i].place
+                }
+            }
+            Globals => {
+                let g = self.made.unit.globals[c.index() as usize]
+                let h = self.read.globals[d.index() as usize]
+                expect g.lets.len == h.lets.len && g.vars.len == h.vars.len
+                for i in 0..g.vars.len { self.same_text(g.vars[i], h.vars[i]) }
+            }
+        }
+    }
+    fn same(self, f: Function, g: Function) {
+        let (one, two) = (self.made.unit, self.read)
+        expect f.flags == g.flags && f.parameters == g.parameters && f.length == g.length
+        expect f.registers == g.registers && f.inline_hint == g.inline_hint
+        self.same_text(f.name.index(), g.name.index())
+        let (code, words) = (one.code_of(f), two.code_of(g))
+        expect code.len == words.len
+        for i in 0..code.len { expect code[i].bits == words[i].bits }
+        let (handlers, others) = (one.handlers_of(f), two.handlers_of(g))
+        expect handlers.len == others.len
+        for i in 0..handlers.len {
+            let (h, o) = (handlers[i], others[i])
+            expect h.start == o.start && h.end == o.end && h.target == o.target && h.live == o.live
+        }
+        let (upvalues, taken) = (one.upvalues_of(f), two.upvalues_of(g))
+        expect upvalues.len == taken.len
+        for i in 0..upvalues.len {
+            expect upvalues[i].index == taken[i].index && upvalues[i].flags == taken[i].flags
+        }
+        let (constants, read) = (one.constants_of(f), two.constants_of(g))
+        expect constants.len == read.len
+        for i in 0..constants.len { self.same_constant(constants[i], read[i]) }
+        if self.keep != Nothing { expect one.lines_of(f) == self.image.lines_of(g) }
+        let (inner, below) = (one.inner_of(f), two.inner_of(g))
+        expect inner.len == below.len
+        for i in 0..inner.len {
+            self.same(one.functions[inner[i] as usize], two.functions[below[i] as usize])
+        }
+    }
+}
+
+fn read_back(m: Compiled, keep: Keep, module: bool)
+    needs Alloc
+{
+    let bytes = write(m.unit, m.names, b"a.js", keep)
+    let image = open(bytes, false) else { panic("the image is refused") }
+    expect image.name == b"a.js" && image.is_module() == module
+    expect (image.source.len != 0) == (keep == Source)
+    var read = Unit {}
+    if module { image.read_module(mut read) else { panic("the module is refused") } }
+    image.read_root(mut read) else { panic("the root is refused") }
+    var i = 0usize
+    while i < read.functions.len {
+        image.read_body(i as u32, mut read) else { panic("a body is refused") }
+        i += 1
+    }
+    let pair = Pair { made: m, image, read, keep }
+    pair.same(m.unit.functions[m.unit.root as usize], read.functions[read.root as usize])
+}
+
+test "what is compiled is sound and reads back from its image"(seed: u64, module: bool) {
+    provide Alloc = Arena(64.kib())
+    provide World = Fresh {}
+    let text = program(seed, module)
+    if made(text.bytes(), module) is Some(m) {
+        for f in m.unit.functions { expect flaw_of(m.unit, f) == None }
+        for keep in [Keep.Source, Keep.Lines, Keep.Nothing] { read_back(m, keep, module) }
+    }
+}
+
+test "most made programs are programs" {
+    provide Alloc = Arena(64.kib())
+    provide World = Fresh {}
+    var accepted = 0
+    for seed in 0..200u64 {
+        provide Alloc = Arena(64.kib())
+        let module = seed % 2 == 0
+        if made(program(seed *% 0x9e37_79b9_7f4a_7c15, module).bytes(), module) is Some(_) {
+            accepted += 1
+        }
+    }
+    expect accepted > 100
+}
+
+test "a damaged image is refused or sound"(seed: u64, module: bool, hits: [(u32, u8)]) {
+    provide Alloc = Arena(64.kib())
+    provide World = Fresh {}
+    let text = program(seed, module)
+    let Some(m) = made(text.bytes(), module) else { return }
+    var bytes = write(m.unit, m.names, b"a.js", Lines)
+    for (at, x) in hits {
+        let i = 16 + at as usize % (bytes.len - 16)
+        bytes[i] = bytes[i] ^ x
+    }
+    let sum = hash_units(bytes[16..])
+    bytes[..].write(12, sum)
+    let image = open(bytes, false) else { return }
+    var read = Unit {}
+    if image.is_module() { image.read_module(mut read) else { return } }
+    image.read_root(mut read) else { return }
+    var i = 0usize
+    while i < min(read.functions.len, 1000) {
+        image.read_body(i as u32, mut read) else { return }
+        expect flaw_of(read, read.functions[i]) == None
+        i += 1
+    }
+}
+
+fn main(args: [str])
+    needs Alloc, Out
+{
+    let from = (args.at(1) else { "0" }).to_u64() else { 0 }
+    let to = (args.at(2) else { "1" }).to_u64() else { 1 }
+    provide World = Fresh {}
+    var refused = 0
+    for seed in from..to {
+        provide Alloc = Arena(1.mib())
+        let module = seed % 2 == 0
+        let text = program(seed *% 0x9e37_79b9_7f4a_7c15, module)
+        if args.len > 3 { Out.println(text) }
+        let Some(m) = made(text.bytes(), module) else { refused += 1; continue }
+        for f in m.unit.functions {
+            if flaw_of(m.unit, f) != None { Out.println("unsound {seed}") }
+        }
+        for keep in [Keep.Source, Keep.Lines, Keep.Nothing] { read_back(m, keep, module) }
+    }
+    Out.println("refused {refused} of {to - from}")
+}
