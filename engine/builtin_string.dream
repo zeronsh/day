@@ -8,7 +8,7 @@ use chars.Chars.{Narrow, Wide}
 use function.proto_from
 use cursor.{DONE, STRING_POINTS, cursor_new, cursor_next}
 use key.Key
-use builtin_regexp.{regexp_answers, regexp_through}
+use builtin_regexp.{search_ours, regexp_answers, regexp_through}
 use layout.{
     Cursor, Gc, Object, REGEXP, STRING as STRING_KIND, STRING_OBJECT, Symbol, Text, Thrown, Wrapper
 }
@@ -602,6 +602,9 @@ pub fn string_delegate(
 {
     let Some(o) = pattern.object() else { return None }
     if regexp_answers(mut vm, how, o)? {
+        if how == Search && this.string() is Some(s) {
+            return Some(search_ours(mut vm, o.to(), s)?)
+        }
         let s = vm.to_text(this)?
         return Some(regexp_through(mut vm, how, o, s, extra)?)
     }

@@ -99,9 +99,16 @@ pub fn op_regexp_call<const HOW: u8>() {
         if !whole { jump! { op_regexp_any<HOW> } }
     }
     let p = o.pattern
-    if p.has(GLOBAL | STICKY) { jump! { op_regexp_any<HOW> } }
+    let every = p.has(GLOBAL)
+    let start = if every { o.last_index.to_int() } else { 0 }
+    if p.has(STICKY) || every && (HOW == quick.STRING_MATCH || start < 0 || !is_plain(vm, o.to())) {
+        jump! { op_regexp_any<HOW> }
+    }
     let re = Watched { p, halt: vm.halt() }
-    let found = begin_in(vm.regexps.room, re, s.narrow(0, s.len as usize), 0, 0)
+    let found = begin_in(vm.regexps.room, re, s.narrow(0, s.len as usize), start as usize, 0)
+    if every && (found.is_miss() || found.is_hit()) {
+        o.now().last_index = Value.int(if found.is_hit() { found.end() as i32 } else { 0 })
+    }
     if found.is_miss() {
         r.set(i.target(), if HOW == quick.REGEXP_TEST { FALSE } else { NULL })
         let pc = pc.on(1)
