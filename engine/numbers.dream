@@ -1,15 +1,25 @@
+use add_text.FORM
 use atom.{Counted, NUMBERS}
 use chars.Chars.Narrow
-use layout.{Gc, Text, Thrown}
+use layout.{Gc, STR_LATIN1, Text, Thrown}
 use number.{F64_ROOM, f64_write}
-use number_read.str_to_num
+use number_read.{few_digits, str_to_num}
+use space.word_at
 use string.text_of
 use vm.Vm
+
+@inline
+pub fn digits_of(s: Gc<Text>) -> u64? {
+    let n = s.len
+    if s.cell.flags & FORM != STR_LATIN1 || n == 0 || n > 8 { return None }
+    few_digits(word_at(s.bits +% 16), n)
+}
 
 @noinline
 pub fn text_number(mut vm: Vm, s: Gc<Text>) -> f64
     fails Thrown
 {
+    if digits_of(s) is Some(n) { return n as f64 }
     str_to_num(vm.chars(s)?)
 }
 

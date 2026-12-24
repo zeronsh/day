@@ -52,6 +52,7 @@ pub const BOOLEAN: [Member; 2] = [
 pub const BOOLEAN_CTOR: [Member; 0] = []
 
 const SAFE_MOST: f64 = 9007199254740991.0
+const FIXED_MOST: f64 = 1e21
 
 pub struct Shared {
     parse_float: Value = UNDEFINED
@@ -246,6 +247,7 @@ fn digits_text(mut vm: Vm, this: Value, args: [Value]) -> Value
     if !fixed && f - f != 0.0 { return number_text(mut vm, f)?.value() }
     let wrong = DIGITS_WRONG[(which % 4) as usize]
     let count = digits_within(mut vm, digits, precision as usize, wrong)?
+    if fixed && f.abs() >= FIXED_MOST { return number_text(mut vm, f)?.value() }
     var out = [0u8; TEXT_ROOM]
     let n = if fixed {
         f64_fixed(mut out, f, count)

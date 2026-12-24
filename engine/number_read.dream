@@ -58,6 +58,31 @@ fn small_read(text: [u8]) -> Small?
     })
 }
 
+@inline
+pub fn few_digits(word: u64, n: u32) -> u64?
+    requires 1 <= n && n <= 8
+{
+    let digits = (word ^ 0x3030_3030_3030_3030) << (64 - n * 8)
+    if (digits | digits +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 != 0 { return None }
+    Some(eight_value(digits))
+}
+
+test "a few digits are read as one number"(n: u32, cut: u8, odd: u8, at: u8) {
+    let long = [b'0'; 8]
+    var text = long
+    let count = cut as u32 % 8 + 1
+    var (left, want) = (n % 100_000_000, 0u64)
+    for i in 0..count as usize {
+        text[i] = b'0' + (left % 10) as u8
+        want = want * 10 + (left % 10) as u64
+        left /= 10
+    }
+    expect few_digits(u64.from_le_bytes(text), count) == Some(want)
+    text[at as usize % count as usize] = odd
+    let is_digit = odd >= b'0' && odd <= b'9'
+    expect few_digits(u64.from_le_bytes(text), count).is_some() == is_digit
+}
+
 pub trait Unit: Copy {
     fn code(self) -> u32
     fn read(text: [Self]) -> Chars

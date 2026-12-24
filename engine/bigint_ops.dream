@@ -2,7 +2,8 @@ use bigint.bigint_binary
 use bytecode.Ins
 use frame.Regs
 use interp.{ADD, AND, DEC, DIV, INC, KR, MOD, MUL, NEG, OR, PLUS, RR, SHL, SHR, SUB, XOR}
-use layout.{BIGINT, Cell, Gc, Thrown}
+use layout.{BIGINT, Cell, Gc, STRING, Thrown}
+use numbers.digits_of
 use sizes.CLASS_LEAF
 use slow.{left_of, op_arith_any, op_unary_any, right_of}
 use std.cpu.unlikely
@@ -17,7 +18,7 @@ const UNITS: usize = 2
 const CLASS: usize = CLASS_LEAF - 1 + UNITS
 
 @ordered
-struct Small {
+pub struct Small {
     cell: Cell
     n: u32
     spare: u32
@@ -44,7 +45,7 @@ fn small_fill(s: Gc<Small>, low: u64, high: u64) {
 }
 
 @inline
-fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Gc<Small>? {
+pub fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Gc<Small>? {
     let s: Gc<Small> = vm.heap.bump_run(CLASS, UNITS, HEAD + SIGN * minus as u64)?.to()
     small_fill(s, low, high)
     Some(s)
@@ -150,7 +151,14 @@ pub fn op_raise_cells() {
 @noinline
 pub fn op_unary_cells() {
     let (code, a) = (i.op_byte() as usize, r.get(i.b()))
-    if !both_big(a, a, m) || code == PLUS { jump! { op_unary_any } }
+    if code == PLUS {
+        if a.bits & m == 0 && small(a).cell.kind == STRING && digits_of(Gc.at(a.bits)) is Some(n) {
+            r.set(i.a(), Value.int(n as i32))
+            go! {}
+        }
+        jump! { op_unary_any }
+    }
+    if !both_big(a, a, m) { jump! { op_unary_any } }
     let (x, minus) = (small(a).low, small(a).cell.aux)
     if small(a).n > 1 || x == u64.MAX { jump! { op_unary_any } }
     var (low, sign) = (x, minus ^ 1)

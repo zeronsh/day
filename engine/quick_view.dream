@@ -1,8 +1,9 @@
+use bigint_ops.small_new
 use buffer.TRACKING
 use calls.op_call_instead
 use element.{
-    FLOAT16, FLOAT32, INT16, INT32, INT8, UINT16, UINT32, UINT8, UINT8_CLAMPED, is_near, low_bits,
-    number_at, number_in, BIGINT64, shift_of
+    BIGINT64, FLOAT16, FLOAT32, INT16, INT32, INT8, UINT16, UINT32, UINT8, UINT8_CLAMPED, is_near,
+    low_bits, number_at, number_in, BIGINT64, shift_of
 }
 use frame.Regs
 use layout.{DATA_VIEW, TYPED_ARRAY, Gc, NativeFunction, TypedArray}
@@ -71,7 +72,9 @@ pub fn op_view_get() {
     let view: Gc<TypedArray> = Gc.at(v.bits)
     let elem = Gc<NativeFunction>.at(f.link(4).bits).quick as u8 -% VIEW_GET
     let (at, shift, how) = (f.get(1).bits -% t, shift_of(elem), f.get(2))
-    if unlikely(view.cell().kind != DATA_VIEW) || unlikely(view.marks != 0) { jump! { op_call_instead } }
+    if unlikely(view.cell().kind != DATA_VIEW) || unlikely(view.marks != 0) {
+        jump! { op_call_instead }
+    }
     if unlikely(at >= 0x8000_0000) || unlikely(at + (1 << shift) > view.len as u64) {
         jump! { op_call_instead }
     }
@@ -84,6 +87,15 @@ pub fn op_view_get() {
         _ => u64.from_le_bytes(load<[u8; 8]>(place))
     }
     if shift > 0 && !is_little(pc.third(i), 2, how) { raw = turned(raw, shift) }
+    if elem >= BIGINT64 {
+        let minus = elem == BIGINT64 && raw >> 63 != 0
+        let Some(z) = small_new(mut vm, if minus { 0 -% raw } else { raw }, 0, minus as u8) else {
+            jump! { op_call_instead }
+        }
+        r.set(i.target(), z.value())
+        let pc = pc.on(1)
+        go! {}
+    }
     r.set(i.target(), told(raw, elem, t))
     let pc = pc.on(1)
     go! {}
@@ -93,11 +105,16 @@ pub fn op_view_get() {
 pub fn op_view_set() {
     let f = r.above(pc.second(i) as u64 + 4)
     let (v, x) = (f.get(0), f.get(2))
-    if unlikely(pc.third(i) < 2) || unlikely(v.bits & m != 0) || unlikely(x.bits & t == 0) { jump! { op_call_instead } }
+    if unlikely(pc.third(i) < 2) || unlikely(v.bits & m != 0) || unlikely(x.bits & t == 0) {
+        jump! { op_call_instead }
+    }
     let view: Gc<TypedArray> = Gc.at(v.bits)
     let elem = Gc<NativeFunction>.at(f.link(4).bits).quick as u8 -% VIEW_SET
     let (at, shift, how) = (f.get(1).bits -% t, shift_of(elem), f.get(3))
-    if unlikely(view.cell().kind != DATA_VIEW) || unlikely(view.marks != 0) || unlikely(view.writes >= 10) {
+    if unlikely(view.cell().kind != DATA_VIEW) ||
+        unlikely(view.marks != 0) ||
+        unlikely(view.writes >= 10)
+    {
         jump! { op_call_instead }
     }
     if unlikely(at >= 0x8000_0000) || unlikely(at + (1 << shift) > view.len as u64) {
