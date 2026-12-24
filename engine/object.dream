@@ -169,6 +169,16 @@ impl Vm {
         if native_low(self) { fail too_deep(mut self) }
         var at = start
         while at.get() is Some(o) {
+            if likely(o.kind() == OBJECT && !key.is_index()) {
+                if self.slot_find(o, key)? is Some(p) {
+                    if likely(p.attrs & ACCESSOR == 0) { return p.at.get() }
+                    let getter = accessor(p.at.get()).getter
+                    if getter == UNDEFINED { return UNDEFINED }
+                    return call(mut self, getter, receiver, [])?
+                }
+                at = self.proto_of(o)
+                continue
+            }
             if o.kind() == PROXY { return proxy_get(mut self, o, key, receiver)? }
             if self.get_own(o, key)? is Some(p) {
                 if likely(p.attrs & ACCESSOR == 0) { return p.value }
@@ -268,6 +278,17 @@ impl Vm {
         if native_low(self) { fail too_deep(mut self) }
         let same = !start.is_none() && receiver.bits == start.bits
         var at = start
+        if same && !key.is_index() && Gc<Object>.at(start.bits).kind() == OBJECT {
+            let o: Gc<Object> = Gc.at(start.bits)
+            if self.slot_find(o, key)? is Some(p) {
+                if p.attrs & (ACCESSOR | WRITABLE) == WRITABLE {
+                    self.slot_write(o, p, v)
+                    return true
+                }
+            } else {
+                at = self.proto_of(o)
+            }
+        }
         while at.get() is Some(o) {
             let kind = o.kind()
             if kind == PROXY { return proxy_set(mut self, o, key, v, receiver)? }

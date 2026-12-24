@@ -137,9 +137,9 @@ fn asked<const COMMON_ONE: bool, const WHAT: usize>(mut vm: Vm, this: Value, arg
     buffer_told(mut vm, this, if COMMON_ONE { COMMON } else { OWN }, WHAT)?
 }
 
-fn buffer_told(mut vm: Vm, this: Value, kind: u8, what: usize) -> Value
-    fails Thrown
-{
+@cold
+@noinline
+fn nothing_told(mut vm: Vm, kind: u8, what: usize) -> Thrown {
     let names = [
         "byteLength",
         "maxByteLength",
@@ -147,7 +147,14 @@ fn buffer_told(mut vm: Vm, this: Value, kind: u8, what: usize) -> Value
         "detached",
         "immutable"
     ]
-    let b = this_buffer(mut vm, this, kind, names[min(what, 4)])?
+    not_a_buffer(mut vm, kind, names[min(what, 4)])
+}
+
+fn buffer_told(mut vm: Vm, this: Value, kind: u8, what: usize) -> Value
+    fails Thrown
+{
+    let Some(b) = this.of_kind<ArrayBuffer>(kind) else { fail nothing_told(mut vm, kind, what) }
+    buffer_sync(mut vm, b)
     match what {
         BYTES => Value.long(b.count())
         MOST => Value.long(if b.is(RESIZABLE) { b.most as i64 } else { b.count() })
