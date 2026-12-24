@@ -163,20 +163,18 @@ fn point_in(units: [u16], i: usize, utf8: bool) -> (u32, usize)
 
 @inline
 fn put_point(mut to: [u8], at: usize, c: u32) -> usize {
-    if c < 0x80 { return put_escape(mut to, at, c) }
+    var more = (c >= 0x80) as u32 + (c >= 0x800) as u32 + (c >= 0x10000) as u32
+    var byte = if more == 0 { c } else { 0xff00 >> (more + 1) & 0xff | c >> (more * 6) }
     var k = at
-    if c < 0x800 {
-        k = put_escape(mut to, k, 0xc0 | c / 64)
-    } else {
-        if c < 0x10000 {
-            k = put_escape(mut to, k, 0xe0 | c / 0x1000)
-        } else {
-            k = put_escape(mut to, k, 0xf0 | c / 0x40000)
-            k = put_escape(mut to, k, 0x80 | c / 0x1000 % 64)
-        }
-        k = put_escape(mut to, k, 0x80 | c / 64 % 64)
+    loop
+        invariant more <= 3
+        decreases more
+    {
+        k = put_escape(mut to, k, byte)
+        if more == 0 { return k }
+        more -= 1
+        byte = 0x80 | c >> (more * 6) & 63
     }
-    put_escape(mut to, k, 0x80 | c % 64)
 }
 
 fn encode_wide(units: [u16], mut to: [u8], kept: Kept, utf8: bool) {
