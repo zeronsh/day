@@ -35,10 +35,10 @@ pub fn op_new_object() {
     let shape = vm.empty_shapes[cap]
     let units = 1 + (cap + 1) / 2
     if shape == 0 { jump! { op_new_object_slow } }
-    let at = vm.heap.bump_run(units, units)
-    if unlikely(at == 0) { jump! { op_new_object_slow } }
-    Gc<u64>.at(at).write(shape as u64 | OBJECT as u64 << 32 | cap as u64 << 56)
-    let o: Gc<Object> = Gc.at(at)
+    let Some(cell) = vm.heap.bump_run(units, units, shape as u64 | OBJECT as u64 << 32 | cap as u64 << 56) else {
+        jump! { op_new_object_slow }
+    }
+    let o: Gc<Object> = cell.to()
     o.now().bf = nothing()
     r.set(i.a(), o.value())
     go! {}
@@ -66,12 +66,12 @@ pub fn op_new_object_lit() {
     let head = template.head
     if unlikely(head == 0) { jump! { op_new_object_lit_slow } }
     let units = (head >> 57 & 7) as usize + 1
-    let at = vm.heap.bump_run(units, units)
-    if unlikely(at == 0) { jump! { op_new_object_lit_slow } }
-    Gc<u64>.at(at).write(head)
-    let o: Gc<Object> = Gc.at(at)
+    let Some(cell) = vm.heap.bump_run(units, units, head) else {
+        jump! { op_new_object_lit_slow }
+    }
+    let o: Gc<Object> = cell.to()
     o.now().bf = nothing()
-    let to = Regs { at: at + 16 }
+    let to = Regs { at: o.bits + 16 }
     copy_pairs(r.above(i.b() as u64), to, head >> 56)
     if template.n & 1 != 0 { to.put(template.n as u64, EMPTY) }
     r.set(i.a(), o.value())
@@ -122,10 +122,10 @@ pub fn op_new_array() {
     let head = vm.array_header
     if unlikely(head == 0 || n > DIRECT as u64 - 1) { jump! { op_new_array_slow } }
     let units = (if n == 0 { 1 } else { 2 + n / 2 }) as usize
-    let at = vm.heap.bump_run(units, units)
-    if unlikely(at == 0) { jump! { op_new_array_slow } }
-    Gc<u64>.at(at).write(head)
-    let a: Gc<Object> = Gc.at(at)
+    let Some(cell) = vm.heap.bump_run(units, units, head) else {
+        jump! { op_new_array_slow }
+    }
+    let a: Gc<Object> = cell.to()
     r.set(i.a(), a.value())
     if n == 0 {
         a.now().bf = nothing()
@@ -166,11 +166,12 @@ pub fn op_new_array_k() {
     let head = vm.array_header
     if unlikely(head == 0 || n == 0 || n > DIRECT as u64 - 1) { jump! { op_new_array_k_slow } }
     let units = 2 + n as usize / 2
-    let at = vm.heap.bump_run(units, units)
-    if unlikely(at == 0) { jump! { op_new_array_k_slow } }
-    Gc<u64>.at(at).write(head)
-    fill_array(Gc.at(at), k.above(i.b() as u64), n)
-    r.set(i.a(), Value { bits: at })
+    let Some(cell) = vm.heap.bump_run(units, units, head) else {
+        jump! { op_new_array_k_slow }
+    }
+    let a: Gc<Object> = cell.to()
+    fill_array(a, k.above(i.b() as u64), n)
+    r.set(i.a(), a.value())
     go! {}
 }
 
