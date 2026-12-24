@@ -67,6 +67,7 @@ const INSTANCES_BYTES: usize = 0x400
 const LINE: usize = 0x40
 const PAGE: usize = 0x1000
 
+@ordered
 pub struct Vm {
     pub stack_limit: u64 = u64.MAX
     pub base: u64 = 0
@@ -76,8 +77,8 @@ pub struct Vm {
     pub stack: u64 = 0
     pub exception: Value = EMPTY
     pub proto_epoch: u32 = 0
-    pub heap: Heap
     pub nothing: u64
+    pub heap: Heap
     pub atoms: Atoms
     pub names: Known = Known {}
     pub timers: Timers = Timers {}
@@ -296,6 +297,7 @@ impl Vm {
         self.promises = Promises {}
         self.embed = Embed {}
         handlers_open(mut self, (home + p.handlers) as u64)
+        runs_check(mut self)
     }
     pub fn close(mut self) {
         waits_abandon(mut self)

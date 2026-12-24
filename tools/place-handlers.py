@@ -86,6 +86,10 @@ def shorter(code, targets):
             i += 2
             continue
         base = w & 31
+        if plain(2) and w & 0xFFE0FC00 == 0x8B000000 and w >> 5 & 31 != 31 and window[1] == 0xF9400000 | base << 5 | base:
+            out.append((at, 0xF8606800 | w & 0x1F03FF))
+            i += 2
+            continue
         if plain(7) and base < 19 and writes(w, base) and window[1] == 0xF9400013 | base << 5 and window[4] == 0x91002014 | base << 5 and window[6] == 0xD61F0200 and next_of(window[2:4]) == window[5] and window[2] & 31 != base:
             out += [(at, w & ~31 | 20), (code[i + 1][0], 0xF8408693), code[i + 2], code[i + 3], (code[i + 6][0], 0xD61F0000 | window[3] << 5 & 0x3E0)]
             i += 7
