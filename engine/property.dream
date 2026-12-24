@@ -1351,14 +1351,12 @@ pub fn op_set_elem<const FIXED: bool>() {
     if v.bits & m != 0 { jump! { op_set_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     let head = kind_and_flags(o)
-    let x = if FIXED { Value { bits: t | pc.second(i) as u64 } } else { r.get(pc.second(i)) }
-    if head & 0x1ff != ARRAY as u32 || (!FIXED && x.bits < t) {
-        jump! { op_set_elem_other }
-    }
-    let n = x.bits as u32
-    if unlikely(n >= o.extent().len) { jump! { op_set_elem_append } }
-    if unlikely(o.element_get(n) == EMPTY) { jump! { op_set_elem_append } }
-    o.element_put(n, r.get(pc.third(i)))
+    if unlikely(head & 0x1ff != ARRAY as u32) { jump! { op_set_elem_other } }
+    let n = if FIXED { pc.second(i) as u64 } else { r.get(pc.second(i)).bits -% t }
+    if unlikely(n >= o.extent().len as u64) { jump! { op_set_elem_append } }
+    let elements = Regs { at: o.bf as u64 }
+    if unlikely(elements.pick(n) == EMPTY) { jump! { op_set_elem_append } }
+    elements.put(n, r.get(pc.third(i)))
     if unlikely(head & (GC_BLACK as u32) << 16 != 0) { jump! { op_barrier_element } }
     go! {}
 }
@@ -1392,7 +1390,9 @@ fn fixed_index(i: Ins, r: Regs) -> Value {
 @noinline
 fn op_set_elem_append() {
     let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
-    let n = fixed_index(i, r).to_int() as u32
+    let x = fixed_index(i, r)
+    if x.bits < t { jump! { op_set_elem_other } }
+    let n = x.to_int() as u32
     let held = o.extent()
     let len = held.len
     if n > len || o.has(NON_EXTENSIBLE | IS_PROTO) || vm.shapes.indexed_protos {
