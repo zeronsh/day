@@ -8,11 +8,13 @@ use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
 const PLACES: usize = 32
+const FIRST_PLACES: usize = 2
 const KEPT: usize = 0x4_0000
 
 pub struct Scratch {
     at: usize = 0
-    places: usize = 0
+    first: usize = 0
+    more: [usize; PLACES] = [0; PLACES]
     used: usize = 0
 }
 
@@ -38,36 +40,47 @@ impl Mark {
 }
 
 pub fn scratch_new(most: usize) -> Scratch {
-    var places = (most / PLACE).clamp(2, PLACES)
-    while places > 1 {
-        let at = pages_reserve(places * PLACE)
-        if at != 0 { return Scratch { at, places } }
-        places /= 2
-    }
-    Scratch {}
+    let first = (most / PLACE).clamp(1, FIRST_PLACES)
+    let at = pages_reserve(first * PLACE)
+    if at == 0 { Scratch {} } else { Scratch { at, first } }
 }
 
 impl Scratch {
-    pub fn is_empty(self) -> bool { self.places == 0 }
-    pub fn free(self) { if self.at != 0 { pages_unmap(self.at, self.places * PLACE) } }
-    fn place(self, i: usize) -> usize { self.at + min(i, self.places -| 1) * PLACE }
+    pub fn is_empty(self) -> bool { self.first == 0 }
+    pub fn free(self) {
+        if self.at != 0 { pages_unmap(self.at, self.first * PLACE) }
+        for at in self.more { if at != 0 { pages_unmap(at, PLACE) } }
+    }
+    fn place(self, i: usize) -> usize {
+        if i + 1 < self.first { self.at + i * PLACE } else { self.more.at(i) else { 0 } }
+    }
     pub fn rest(self) {
-        if self.used >= self.places { return }
-        pages_clear(self.place(self.used), (self.places - self.used) * PLACE)
+        for i in self.used..PLACES {
+            let at = self.place(i)
+            if at != 0 { pages_clear(at, PLACE) }
+        }
     }
     @noinline
     pub fn open(mut self) -> Mark? {
-        if self.used + 1 >= self.places { return None }
-        Some(self.open_surely())
+        let i = self.used
+        if i >= PLACES { return None }
+        if self.place(i) == 0 { self.more[i] = pages_reserve(PLACE) }
+        let at = self.place(i)
+        if at == 0 { return None }
+        self.used += 1
+        Some(Mark { at })
     }
     pub fn open_surely(mut self) -> Mark {
+        if self.open() is Some(mark) { return mark }
         self.used += 1
-        Mark { at: self.place(self.used - 1) }
+        Mark { at: self.at + (self.first -| 1) * PLACE }
     }
     pub fn close(mut self, wide: bool) {
         if self.used == 0 { return }
         self.used -= 1
-        if wide { pages_clear(self.place(self.used) + KEPT, PLACE - KEPT) }
+        if !wide { return }
+        let at = self.place(self.used)
+        if at != 0 { pages_clear(at + KEPT, PLACE - KEPT) }
     }
 }
 

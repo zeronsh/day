@@ -66,14 +66,12 @@ impl Vm {
     pub fn bell(self) -> u64 { addr_of(self.stop.wake).address() as u64 }
 }
 
-pub fn stop_open(mut vm: Vm, handlers: u64) {
+pub fn stop_open(mut vm: Vm) {
     vm.stop.stack_limit = addr_of(vm.stack_limit).address() as u64
     vm.stop.native_limit = addr_of(vm.native_limit).address() as u64
-    vm.stop.handlers = handlers
+    vm.stop.handlers = vm.handlers.at
     vm.stop.caught = table_of([Handler { run: op_interrupt }]).word(0)
     own_stop_offset((place_of(vm.stop) - place_of(vm)) as usize)
-    vm.handlers = Table { at: handlers }
-    handlers_restore(vm)
 }
 
 pub fn stop_close(mut vm: Vm) { own_unwatch(addr_of_mut(mut vm.stop)) }

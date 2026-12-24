@@ -19,7 +19,6 @@ use space.{bytes_of, place_of}
 use std.c.{Foreign, Outside}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.{addr_of, addr_of_mut, foreign, int_to_ptr}
-use step.HANDLERS
 use stop.{limits_open, stop_begin, stop_close, stop_leave, stop_open, stop_throw}
 use system.{ERRORS, put_out}
 use throw.range_error
@@ -28,7 +27,6 @@ use vm.{Vm, vm_new}
 use calls.GONE
 
 pub const FAILED: u64 = GONE.bits
-const HANDLER_BYTES: usize = HANDLERS * 8
 const PLACE: usize = 0x4000
 const FIRST_HELD: usize = 160
 const FIRST_REFS: usize = 16
@@ -84,12 +82,12 @@ pub fn embed_mark(mut h: Heap, e: Embed) {
 }
 
 fn home_bytes() -> usize {
-    let used = own_bytes() + HANDLER_BYTES + (FIRST_HELD + FIRST_REFS) * HELD_BYTES
+    let used = own_bytes() + (FIRST_HELD + FIRST_REFS) * HELD_BYTES
     (used + PLACE - 1) / PLACE * PLACE
 }
 
 fn first_held() -> usize {
-    (home_bytes() - own_bytes() - HANDLER_BYTES) / HELD_BYTES - FIRST_REFS
+    (home_bytes() - own_bytes()) / HELD_BYTES - FIRST_REFS
 }
 
 fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
@@ -107,10 +105,9 @@ pub fn embed_new() -> usize {
 
 foreign fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
-    let table = home + own_bytes()
-    stop_open(mut vm, table as u64)
+    stop_open(mut vm)
     let seed = clock_nanos() ^ home as u64 >> 12
-    let first = table + HANDLER_BYTES
+    let first = home + own_bytes()
     let refs = first + first_held() * HELD_BYTES
     vm.embed.handles = Handles.over(first, first_held(), seed)
     vm.embed.refs = Handles.over(refs, FIRST_REFS, seed >> 20)

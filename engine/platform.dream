@@ -46,6 +46,15 @@ pub fn pages_commit(at: usize, bytes: usize) -> bool {
     !on_windows() || !sys.failed(commit(at, bytes))
 }
 
+pub fn pages_claim(at: usize, bytes: usize) -> bool {
+    if !on_mac() { return false }
+    const READ_WRITE: i32 = 3
+    const FRESH: i32 = 0x1042
+    let got: usize = foreign("mmap", (at, bytes, READ_WRITE, FRESH, -1i32, 0u64))
+    if got != at && !sys.failed(got as isize) { pages_unmap(got, bytes) }
+    got == at
+}
+
 pub fn pages_unmap(at: usize, bytes: usize) { sys.unmap(at, bytes) }
 
 fn pages_renew(at: usize, bytes: usize) -> bool {
