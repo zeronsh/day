@@ -44,10 +44,13 @@ const EACH: [u64; DIRECT_UNITS + 1] = [
     0x1084_2108_4210_8421, 0x1041_0410_4104_1041, 0x8102_0408_1020_4081, 0x0101_0101_0101_0101
 ]
 
-pub const MARKS_AT: usize = 7168
-pub const STACK_AT: usize = 15360
+const BLOCKS_BYTES: usize = NEAR_BLOCKS * 32
+const REMEMBERED: usize = 256
+const LISTS_BYTES: usize = 4096
 pub const STACK_ROOM: usize = 1024
-pub const LAST_AT: usize = 23552
+pub const NEAR_BYTES: usize = BLOCKS_BYTES + REMEMBERED * 8
+pub const MARKS_BYTES: usize = NEAR_BLOCKS * 256
+pub const LATE_BYTES: usize = MARKS_BYTES + LISTS_BYTES + STACK_ROOM * 8
 
 pub const NURSERY_MIN: i64 = 0x7_0000
 pub const NURSERY_CALM: i64 = 0x2_0000
@@ -124,6 +127,7 @@ pub struct Heap {
     pub stack_base: u64
     pub stack_from: u64
     pub reserved: usize
+    front: usize
     placed: bool
     pub young: i64 = 0
     pub young_limit: i64 = NURSERY_CALM
@@ -157,12 +161,12 @@ pub struct Heap {
 }
 
 const LENDERS: [u8; 30] = [
-    0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 0, 24, 24, 24, 24, 0, 0,
+    0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 24, 24, 24, 24, 24, 0, 0,
     0, 0, 0, 0
 ]
 
 const LOANS: [u8; 30] = [
-    0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 0, 2, 2, 2, 2, 0, 0, 0, 0,
+    0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 3, 2, 2, 2, 2, 0, 0, 0, 0,
     0, 0
 ]
 
@@ -214,47 +218,79 @@ fn room_above(bytes: usize) -> usize {
     next
 }
 
+pub struct Space {
+    pub at: usize
+    pub front: usize
+    pub reserve: usize
+    pub placed: bool
+}
+
+fn first_blocks(reserve: usize) -> usize {
+    min(FIRST_BLOCKS as usize, reserve / BLOCK as usize / 4)
+}
+
 @cold
-pub fn heap_new(reserve: usize) -> Heap? {
-    let first = min(FIRST_BLOCKS as usize, reserve / BLOCK as usize / 4)
-    let slot = pages_placed(first * BLOCK as usize)
-    let at = if slot != 0 { slot } else { room_above(reserve + far_bytes(reserve)) }
+pub fn space_new(front: usize, first: usize, reserve: usize, ahead: usize) -> Space? {
+    let slot = pages_placed(front + first_blocks(reserve) * BLOCK as usize, ahead)
+    if slot != 0 { return Some(Space { at: slot, front, reserve, placed: true }) }
+    let bytes = front + reserve + far_bytes(reserve)
+    let at = room_above(bytes)
     if at == 0 { return None }
-    if on_windows() && !pages_commit(at, COMMIT_BLOCKS as usize * BLOCK as usize) {
-        pages_unmap(at, reserve + far_bytes(reserve))
+    let most = COMMIT_BLOCKS as usize * BLOCK as usize
+    if !pages_commit(at, first) || !pages_commit(at + front, most) {
+        pages_unmap(at, bytes)
         return None
     }
+    Some(Space { at, front, reserve, placed: false })
+}
+
+impl Space {
+    pub fn free(self) {
+        let bytes = if self.placed {
+            first_blocks(self.reserve) * BLOCK as usize
+        } else {
+            self.reserve + far_bytes(self.reserve)
+        }
+        pages_unmap(self.at, self.front + bytes)
+    }
+}
+
+@cold
+pub fn heap_over(space: Space, near: usize, marks: usize, late: usize) -> Heap {
+    let (reserve, placed) = (space.reserve, space.placed)
     let most = (reserve / BLOCK as usize) as u32
     let limit = min(LIMIT_USUAL, (reserve / 4 * 3) as i64)
-    Some(Heap {
+    let lists = late + MARKS_BYTES
+    Heap {
         limit,
         limit_at: limit,
         bump: [Run { cur: 0, end: 0 }; CLASSES],
-        base: at as u64,
-        tables: Tables.over(at, MARKS_AT, LAST_AT, NEAR_BLOCKS),
+        base: (space.at + space.front) as u64,
+        tables: Tables.over(near, marks - near, late - near, NEAR_BLOCKS),
         count: 1,
         most,
-        committed: if slot != 0 {
-            first as u32
+        committed: if placed {
+            first_blocks(reserve) as u32
         } else if on_windows() {
             COMMIT_BLOCKS
         } else {
             most
         },
-        placed: slot != 0,
-        spans: List.over(at + 1024, 128),
-        remembered: List.over(at + 2048, 256),
-        carded: List.over(at + 4096, 64),
-        finals: List.over(at + 4608, 64),
-        weak: List.over(at + 5632, 64),
-        codes: List.over(at + 6144, 64),
-        kept: List.over(at + 6656, 32),
-        ready: List.over(at + 6912, 32),
-        stack: List.over(at + STACK_AT, STACK_ROOM),
+        placed,
+        front: space.front,
+        spans: List.over(lists, 128),
+        remembered: List.over(near + BLOCKS_BYTES, REMEMBERED),
+        carded: List.over(lists + 1024, 64),
+        finals: List.over(lists + 1536, 64),
+        weak: List.over(lists + 2560, 64),
+        codes: List.over(lists + 3072, 64),
+        kept: List.over(lists + 3584, 32),
+        ready: List.over(lists + 3840, 32),
+        stack: List.over(lists + LISTS_BYTES, STACK_ROOM),
         stack_base: 0,
         stack_from: 0,
         reserved: reserve + far_bytes(reserve)
-    })
+    }
 }
 
 fn far_bytes(reserve: usize) -> usize { reserve / BLOCK as usize * TABLES_PER_BLOCK }
@@ -310,14 +346,13 @@ impl Heap {
         self.ready.free()
         self.stack.free()
         let base = self.base as usize
-        if !self.placed { return pages_unmap(base, self.reserved) }
-        pages_unmap(base, self.committed as usize * BLOCK as usize)
+        let front = self.front
+        if !self.placed { return pages_unmap(base - front, front + self.reserved) }
         if self.tables.held > NEAR_BLOCKS {
-            {
-                let far = base + self.most as usize * BLOCK as usize
-                pages_unmap(far, self.tables.held * TABLES_PER_BLOCK)
-            }
+            let far = base + self.most as usize * BLOCK as usize
+            pages_unmap(far, self.tables.held * TABLES_PER_BLOCK)
         }
+        pages_unmap(base - front, front + self.committed as usize * BLOCK as usize)
     }
     fn claim(self, at: usize, bytes: usize) -> bool {
         if self.placed { pages_claim(at, bytes) } else { pages_commit(at, bytes) }
@@ -546,7 +581,8 @@ impl Heap {
         let at = self.base as usize + most * BLOCK as usize
         if on_windows() {
             let held = min(most, max(to as usize, near) * 2)
-            let is_ready = pages_commit(at, held * 32) && pages_commit(at + most * 32, held * 256) &&
+            let is_ready = pages_commit(at, held * 32) &&
+                pages_commit(at + most * 32, held * 256) &&
                 pages_commit(at + most * 288, held * 256)
             if !is_ready { return false }
             if near != NEAR_BLOCKS {

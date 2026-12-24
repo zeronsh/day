@@ -646,6 +646,20 @@ impl Vm {
         self.adopt_header(o, s)
         barrier_cell(mut self, s.cell())
     }
+    pub fn object_begin(mut self, o: Gc<Object>, n: usize)
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        s.now().key = 0
+        s.now().child = 0
+        s.now().sflags = SHAPE_DICTIONARY
+        self.shapes.building = o.bits
+        self.object_open(o, n)?
+    }
+    pub fn object_done(mut self) {
+        self.shapes.building = 0
+        self.shapes.room = 0
+    }
     pub fn object_open(mut self, o: Gc<Object>, n: usize)
         fails Thrown
     {

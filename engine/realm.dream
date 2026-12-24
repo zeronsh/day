@@ -588,7 +588,8 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
         vm.protos.put(i, o.link())
     }
     let base = vm.protos.object
-    let global = vm.object_of_kind(GLOBAL, 16, base)?
+    let global = unbuilt(mut vm, GLOBAL, 16, base, 0)?
+    vm.object_begin(global, PROTOS + SPACE_NAMES.len + listed(GLOBAL_LIST) + more.len)?
     global.mark(EXOTIC)
     vm.global = global.link()
     vm.lexicals = vm.object_new(Link.none())?.link()
@@ -624,6 +625,7 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
     }
     list_put(mut vm, global, GLOBAL_LIST)?
     members(mut vm, global, more)?
+    vm.object_done()
     vm.shapes.booting = false
 }
 

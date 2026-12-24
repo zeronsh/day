@@ -20,7 +20,8 @@ const PLACE: u64 = 0x1_0000_0000_0000
 const FEWEST: usize = 1024
 const YOUNG_FIRST: usize = 512
 const RECENT: usize = 64
-pub const ATOMS_BYTES: usize = FEWEST * 8 + YOUNG_FIRST * 8
+pub const SLOTS_BYTES: usize = FEWEST * 8
+pub const YOUNG_BYTES: usize = YOUNG_FIRST * 8
 
 struct Seen {
     text: u64 = 0
@@ -61,8 +62,8 @@ impl Atoms {
         if self.seen { self.recent = [Seen {}; RECENT] }
         self.seen = false
     }
-    pub fn over(at: usize) -> Atoms {
-        Atoms { slots: Row.over(at, FEWEST), young: List.over(at + FEWEST * 8, YOUNG_FIRST) }
+    pub fn over(slots: usize, young: usize) -> Atoms {
+        Atoms { slots: Row.over(slots, FEWEST), young: List.over(young, YOUNG_FIRST) }
     }
     pub fn free(mut self) {
         if self.mapped { pages_unmap(self.slots.at, self.slots.len * 8) }
@@ -177,7 +178,7 @@ impl Vm {
             put_byte(s, i as u8)
             self.atoms.chars[i] = s.link()
             if i < b'0' as usize || i > b'9' as usize {
-                self.atom_put(s, atom_chars(s).hash())?
+                self.atom_add(s, atom_chars(s).hash())?
             } else {
                 s.now().idx = (i - b'0' as usize) as u32
                 s.now().cell.flags |= STR_UNIQUE
@@ -187,18 +188,34 @@ impl Vm {
             let word = WORDS[i].bytes()
             if word.len == 0 {
                 let empty = new_narrow(mut self, 0)?
-                self.atom_put(empty, atom_chars(empty).hash())?
+                self.atom_add(empty, atom_chars(empty).hash())?
                 self.names.put(i, Key.of(empty))
             } else if i >= FIRST_SYMBOL {
                 let desc = text_of_bytes(mut self, word)?
                 self.names.put(i, Key { bits: new_symbol(mut self, desc.value())?.bits })
             } else {
-                let key = self.key_of_bytes(word)?
-                self.names.put(i, key)
+                self.names.put(i, Key.of(self.atom_known(word)?))
             }
         }
     }
+    fn atom_known(mut self, word: [u8]) -> Gc<Text>
+        fails Thrown
+    {
+        let text = Chars.Narrow(word)
+        let hash = text.hash()
+        if self.atoms.find(text, hash) is Some(s) { return s }
+        let s = new_text(mut self, text)?
+        self.atom_add(s, hash)?
+        s
+    }
     fn atom_put(mut self, s: Gc<Text>, hash: u32)
+        fails Thrown
+    {
+        self.atom_add(s, hash)?
+        if !self.atoms.young.push(s.bits) { self.heap.forgetful = true }
+    }
+    @inline
+    fn atom_add(mut self, s: Gc<Text>, hash: u32)
         fails Thrown
     {
         if (self.atoms.count + 1) * 2 > self.atoms.slots.len { self.atoms_grow()? }
@@ -207,7 +224,6 @@ impl Vm {
         to.cell.flags |= STR_ATOM | STR_UNIQUE | STR_HASHED | STR_NOT_INDEX
         self.atoms.place(s.bits + hash as u64 / 0x1_0000 * PLACE, hash)
         self.atoms.count += 1
-        if !self.atoms.young.push(s.bits) { self.heap.forgetful = true }
     }
     @cold
     @noinline

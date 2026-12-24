@@ -1,6 +1,6 @@
 use arguments.Kit
 use elements.nothing
-use atom.{ATOMS_BYTES, Atoms}
+use atom.{Atoms, SLOTS_BYTES, YOUNG_BYTES}
 use calls.{NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS}
 use create.EMPTY_SHAPES
 use instance.Instances
@@ -18,14 +18,15 @@ use raw.load_nth
 use error_trace.{Errors, Prepared}
 use object
 use layout.{Link, NativeFunction, Object}
-use platform.{addresses, clock_nanos, pages_map, pages_opened, pages_unmap, stack_bounds}
+use platform.{addresses, clock_nanos, pages_commit, stack_bounds}
 use promise.Promises
 use regexps.Regexps
-use scratch.{Scratch, scratch_new}
+use scratch.{NEAR_BYTES as ROOMS_BYTES, SPARE_BYTES, SPARE_FIRST, Scratch, scratch_over}
 use sink.Sink
 use protos.Protos
 use set_with.Sets
-use shape.Shapes
+use shape.{ROOTS_BYTES, Shapes}
+use sizes.BLOCK
 use species.Arrays
 use forms_kept.KeptForms
 use frame.{Pc, Table, table_of}
@@ -34,7 +35,10 @@ use stale.handlers_open
 use stop.Stop
 use table.TABLE
 use generator.Delegation
-use heap.{Heap, RESERVE, RESERVE_LEAST, RESERVE_STEP, heap_new, runs_check}
+use heap.{
+    Heap, LATE_BYTES, MARKS_BYTES, NEAR_BYTES, RESERVE, RESERVE_LEAST, RESERVE_STEP, Space,
+    heap_over, runs_check, space_new
+}
 use jobs.Jobs
 use json_node.Nodes
 use json_plan.Writers
@@ -51,19 +55,13 @@ use value.{EMPTY, UNDEFINED, Value}
 use date.Fields
 use zone.Zone
 
-const REGION: usize = 0x4000
 const HANDLER_BYTES: usize = HANDLERS * 8
 pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
 const STACK_FIRST: usize = 0x1_0000
 const MEGA_BYTES: usize = MEGAS * 24
 pub const CACHE_BYTES: usize = MEGA_BYTES * 2 + 0x400
-const HOME_BYTES: usize = REGION + HANDLER_BYTES + STACK_BYTES + CACHE_BYTES
-const LINE: usize = 0x1000
-
-struct Region {
-    at: usize = 0
-    bytes: usize = 0
-}
+const LINE: usize = 0x40
+const PAGE: usize = 0x1000
 
 pub struct Vm {
     pub stack_limit: u64 = u64.MAX
@@ -129,7 +127,7 @@ pub struct Vm {
     pub regexps: Regexps = Regexps {}
     pub functions: FunctionShapes = FunctionShapes {}
     pub above: Above = Above {}
-    region: Region
+    pub held: usize
 }
 
 pub fn vm_new() -> Vm? {
@@ -138,61 +136,114 @@ pub fn vm_new() -> Vm? {
     Some(vm_taken(home))
 }
 
-fn front_bytes(more: usize) -> usize {
-    (bytes_of<Vm>() as usize + more + LINE - 1) / LINE * LINE
+struct Places {
+    atoms: usize
+    roots: usize
+    handlers: usize
+    near: usize
+    held: usize
+    young: usize
+    marks: usize
+    stack: usize
+    caches: usize
+    late: usize
+    spare: usize
+    end: usize
+}
+
+fn rounded(bytes: usize, to: usize) -> usize
+    requires to > 0 && bytes <= 0x1000_0000 && to <= 0x1_0000
+    ensures result >= bytes && result < bytes + to && result % to == 0
+{
+    (bytes + to - 1) / to * to
+}
+
+const VM_MOST: usize = 0x1_0000
+const MORE_MOST: usize = 0x1_0000
+
+fn atoms_at() -> usize
+    ensures result <= VM_MOST + LINE
+{
+    rounded(min(bytes_of<Vm>() as usize, VM_MOST), LINE)
+}
+
+fn places(more: usize) -> Places
+    requires more <= MORE_MOST
+    ensures result.atoms + SLOTS_BYTES <= result.roots &&
+        result.roots + ROOTS_BYTES <= result.handlers
+    ensures result.handlers + HANDLER_BYTES <= result.near &&
+        result.near + NEAR_BYTES <= result.held
+    ensures result.held + more <= result.young && result.young + YOUNG_BYTES <= result.marks
+    ensures result.marks + MARKS_BYTES <= result.stack &&
+        result.stack + STACK_BYTES <= result.caches
+    ensures result.caches + CACHE_BYTES <= result.late && result.late + LATE_BYTES <= result.spare
+    ensures result.spare + SPARE_BYTES <= result.end && result.end % BLOCK as usize == 0
+{
+    let atoms = atoms_at()
+    let roots = atoms + SLOTS_BYTES
+    let handlers = roots + ROOTS_BYTES
+    let near = rounded(handlers + HANDLER_BYTES, LINE)
+    let held = near + NEAR_BYTES
+    let young = rounded(held + more, LINE)
+    let marks = young + YOUNG_BYTES
+    let stack = marks + MARKS_BYTES
+    let caches = stack + STACK_BYTES
+    let late = rounded(caches + CACHE_BYTES, PAGE)
+    let spare = rounded(late + LATE_BYTES, PAGE)
+    let end = rounded(spare + SPARE_BYTES, BLOCK as usize)
+    Places { atoms, roots, handlers, near, held, young, marks, stack, caches, late, spare, end }
+}
+
+fn space_found(p: Places, all: usize) -> Space? {
+    var reserve = min(RESERVE, all / RESERVE_STEP * RESERVE_STEP)
+    while reserve >= RESERVE_LEAST
+        decreases reserve
+    {
+        if space_new(p.end, p.stack + STACK_FIRST, reserve, ROOMS_BYTES) is Some(space) {
+            let last = p.spare + SPARE_FIRST - p.late
+            if pages_commit(space.at + p.late, last) { return Some(space) }
+            space.free()
+        }
+        reserve /= 2
+    }
+    None
 }
 
 @cold
 pub fn vm_home(more: usize) -> usize {
-    let front = front_bytes(more)
-    let bytes = front + HOME_BYTES
-    let home = pages_opened(bytes, front + REGION + HANDLER_BYTES + STACK_FIRST)
-    if home == 0 { return 0 }
-    var reserve = min(RESERVE, addresses() / RESERVE_STEP * RESERVE_STEP)
-    while reserve >= RESERVE_LEAST {
-        var heap = heap_new(reserve) else {
-            reserve /= 2
-            continue
-        }
-        let scratch = scratch_new()
-        if scratch.is_empty() {
-            scratch.free()
-            heap.free()
-            reserve /= 2
-            continue
-        }
-        var vm = vm_at(home)
-        vm.heap = move heap
-        vm.scratch = move scratch
-        vm.region = Region { at: home, bytes }
-        vm.fields_open(home + front)
-        if try vm.atoms_open() is Err(_) {
-            vm.close()
-            return 0
-        }
-        vm.heap.runs_close()
-        return home
+    if more > MORE_MOST { return 0 }
+    let p = places(more)
+    let all = addresses()
+    let space = space_found(p, all) else { return 0 }
+    var vm = vm_at(space.at)
+    vm.heap = heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late)
+    vm.scratch = scratch_over(space.at + p.spare, if space.placed { space.at } else { 0 }, all)
+    vm.fields_open(space.at, p)
+    if try vm.atoms_open() is Err(_) {
+        vm.close()
+        return 0
     }
-    pages_unmap(home, bytes)
-    0
+    vm.heap.runs_close()
+    space.at
 }
 
 impl Vm {
-    fn fields_open(mut self, region: usize) {
+    fn fields_open(mut self, home: usize, p: Places) {
         let bounds = stack_bounds()
-        let stack = region + REGION + HANDLER_BYTES
-        let caches = (stack + STACK_BYTES) as u64
+        let stack = (home + p.stack) as u64
+        let caches = (home + p.caches) as u64
         self.heap.stack_base = bounds.high as u64
         self.native_limit = bounds.low + NATIVE_RESERVE
-        self.stack = stack as u64
-        self.top = stack as u64
-        self.stack_limit = stack as u64 + (STACK_SLOTS - STACK_SLACK) * 8
+        self.stack = stack
+        self.top = stack
+        self.stack_limit = stack + (STACK_SLOTS - STACK_SLACK) * 8
         self.gets = Megas { at: caches }
         self.sets = Megas { at: caches + MEGA_BYTES as u64 }
         self.instances = Instances { at: caches + MEGA_BYTES as u64 * 2 }
         self.born = clock_nanos()
-        self.atoms = Atoms.over(region)
-        self.shapes = Shapes.over(region + ATOMS_BYTES)
+        self.atoms = Atoms.over(home + p.atoms, home + p.young)
+        self.shapes = Shapes.over(home + p.roots)
+        self.held = home + p.held
         self.nothing = nothing() as u64
         self.work = no_work
         self.proto_epoch = 1
@@ -205,7 +256,7 @@ impl Vm {
         self.jobs = Jobs {}
         self.promises = Promises {}
         self.embed = Embed {}
-        handlers_open(mut self, (stack - HANDLER_BYTES) as u64)
+        handlers_open(mut self, (home + p.handlers) as u64)
     }
     pub fn close(mut self) {
         waits_abandon(mut self)
@@ -215,11 +266,10 @@ impl Vm {
         self.atoms.free()
         self.shapes.free()
         self.jobs.free()
-        self.heap.free()
         self.scratch.free()
         self.embed.handles.free_pages()
         self.embed.refs.free_pages()
-        pages_unmap(self.region.at, self.region.bytes)
+        self.heap.free()
     }
 }
 
@@ -236,26 +286,29 @@ fn stack_stain(with: u64) {
 
 @noinline
 fn differences(mut found: [u64]) {
-    let home = pages_map(front_bytes(0) + HOME_BYTES)
-    let region = home + front_bytes(0)
-    fn of_heap() -> Heap { heap_new(RESERVE_LEAST) else { panic("no memory") } }
+    let p = places(0)
+    let space = space_found(p, addresses()) else { panic("no memory") }
+    let home = space.at
+    fn of_heap(space: Space, p: Places) -> Heap {
+        heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late)
+    }
     var made = vm_at(home)
-    made.heap = of_heap()
-    made.scratch = scratch_new()
-    made.fields_open(region)
+    made.heap = of_heap(space, p)
+    made.scratch = scratch_over(home + p.spare, home, addresses())
+    made.fields_open(home, p)
     var told = Vm {
-        heap: of_heap(),
+        heap: of_heap(space, p),
         nothing: 0,
-        atoms: Atoms.over(region),
-        shapes: Shapes.over(region),
+        atoms: Atoms.over(home, home),
+        shapes: Shapes.over(home),
         gets: Megas { at: 0 },
         sets: Megas { at: 0 },
         instances: Instances { at: 0 },
-        scratch: scratch_new(),
+        scratch: scratch_over(home + p.spare, home, addresses()),
         handlers: table_of(TABLE),
-        region: Region {}
+        held: 0
     }
-    told.fields_open(region)
+    told.fields_open(home, p)
     let (a, b) = (place_of(made), place_of(told))
     let heap = (place_of(made.heap) - a) / 8
     for i in 0..bytes_of<Vm>() / 8 {
@@ -264,8 +317,6 @@ fn differences(mut found: [u64]) {
         if !same_at_rest(x, y) { found[i as usize] = x ^ y }
     }
     made.close()
-    told.close()
-    pages_unmap(home, front_bytes(0) + HOME_BYTES)
 }
 
 test "a VM made in fresh pages has every value its fields begin with" {
@@ -279,3 +330,5 @@ test "a VM made in fresh pages has every value its fields begin with" {
         if always != 0 { panic("word {i}: {always}") }
     }
 }
+
+test "a VM fits in front of its atoms" { expect bytes_of<Vm>() as usize <= places(0).atoms }

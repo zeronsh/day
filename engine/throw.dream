@@ -52,10 +52,14 @@ fn worded(mut vm: Vm, message: str, about: [Value]) -> Gc<Text>
     if lasts && last.format == format && last.about == asked && last.text.get() is Some(text) {
         return text
     }
-    let old = message_open(mut vm)
-    defer vm.sink_close(old)
-    fill(mut vm, message.bytes(), about)?
-    let text = vm.sink_text(0)?
+    let text = if message.bytes().iter().any(|c| c == b'%') {
+        let old = message_open(mut vm)
+        defer vm.sink_close(old)
+        fill(mut vm, message.bytes(), about)?
+        vm.sink_text(0)?
+    } else {
+        text_of_bytes(mut vm, message.bytes())?
+    }
     if lasts { vm.errors.worded = Worded { format, about: asked, text: text.link() } }
     text
 }

@@ -80,8 +80,6 @@ pub fn embed_mark(mut h: Heap, e: Embed) {
     }
 }
 
-fn own_bytes() -> usize { (bytes_of<Vm>() as usize + 15) / 16 * 16 }
-
 @inline
 pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
 
@@ -96,7 +94,7 @@ fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
     stop_open(mut vm)
     let seed = clock_nanos() ^ home as u64 >> 12
-    let first = home + own_bytes()
+    let first = vm.held
     let refs = first + FIRST_HELD * HELD_BYTES
     vm.embed.handles = Handles.over(first, FIRST_HELD, seed)
     vm.embed.refs = Handles.over(refs, FIRST_REFS, seed >> 20)

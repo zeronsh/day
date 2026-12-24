@@ -1,19 +1,21 @@
 use calls.too_deep
 use layout.Thrown
-use platform.{
-    addresses, pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap
-}
+use platform.{pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap}
 use raw.{held_at, items_at, room_at}
-use roots.ran_out
+use roots.{ran_out, starved}
 use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
 const PLACES: usize = 32
+const PLACES_NEAR: usize = 24
+pub const NEAR_BYTES: usize = PLACES_NEAR * PLACE
 const SPARE: usize = PLACES
 const OFTEN: u32 = 8
 const KEPT: usize = 0x4_0000
 const SHORT_PLACE: usize = 0x40_0000
 const LEAST_PLACE: usize = 0x10_0000
+pub const SPARE_BYTES: usize = LEAST_PLACE
+pub const SPARE_FIRST: usize = 0x1000
 const ENOUGH: usize = 0x10_0000_0000
 const STEP: usize = 0x1_0000
 const WANTED_PER_BYTE: usize = 256
@@ -28,6 +30,7 @@ pub struct Scratch {
     rooms: [Room; PLACES + 1] = [Room {}; PLACES + 1]
     used: usize = 0
     usual: usize = PLACE
+    near: usize = 0
     closed: u32 = 0
 }
 
@@ -75,7 +78,7 @@ fn room_new(bytes: usize) -> Room {
     while left >= LEAST_PLACE
         decreases left
     {
-        let placed = pages_placed(left)
+        let placed = pages_placed(left, 0)
         let at = if placed != 0 { placed } else { pages_reserve(left) }
         if at != 0 {
             pages_commit(at, STEP)
@@ -86,19 +89,20 @@ fn room_new(bytes: usize) -> Room {
     Room {}
 }
 
-pub fn scratch_new() -> Scratch {
-    let usual = if addresses() < ENOUGH { SHORT_PLACE } else { PLACE }
-    var made = Scratch { usual }
-    made.rooms[0] = room_new(usual)
-    made.rooms[SPARE] = room_new(usual)
+pub fn scratch_over(spare: usize, near: usize, addresses: usize) -> Scratch {
+    let usual = if addresses < ENOUGH { SHORT_PLACE } else { PLACE }
+    var made = Scratch { usual, near }
+    made.rooms[SPARE] = Room { at: spare, bytes: SPARE_BYTES }
     made
 }
 
 impl Scratch {
-    pub fn is_empty(self) -> bool { self.rooms[0].at == 0 || self.rooms[SPARE].at == 0 }
     pub fn is_short(self) -> bool { self.usual < PLACE }
     pub fn free(self) {
-        for room in self.rooms { if room.at != 0 { pages_unmap(room.at, room.bytes) } }
+        for i in 0..PLACES {
+            let room = self.rooms[i]
+            if room.at != 0 { pages_unmap(room.at, room.bytes) }
+        }
     }
     pub fn rest(self) {
         for i in self.used..PLACES {
@@ -106,11 +110,20 @@ impl Scratch {
             if room.at != 0 { pages_give_back(room.at, room.bytes) }
         }
     }
+    @cold
+    fn room_made(self, i: usize) -> Room {
+        if self.near != 0 && i < PLACES_NEAR && self.usual == PLACE {
+            let at = self.near - (i + 1) * PLACE
+            if pages_claim(at, PLACE) { return Room { at, bytes: PLACE } }
+        }
+        room_new(self.usual)
+    }
+    fn is_deep(self) -> bool { self.used >= PLACES }
     @noinline
     pub fn open(mut self) -> Mark? {
         let i = self.used
         if i >= PLACES { return None }
-        if self.rooms[i].at == 0 { self.rooms[i] = room_new(self.usual) }
+        if self.rooms[i].at == 0 { self.rooms[i] = self.room_made(i) }
         if self.rooms[i].at == 0 { return None }
         self.used += 1
         Some(Mark.of(self.rooms[i]))
@@ -124,7 +137,7 @@ impl Scratch {
     @noinline
     pub fn widen(mut self, mark: Mark, bytes: usize) -> Mark {
         if bytes > PLACE { return mark }
-        for i in 0..PLACES + 1 {
+        for i in 0..PLACES {
             let room = self.rooms[i]
             if room.at != mark.at || room.at == 0 || room.bytes >= bytes { continue }
             let next = (bytes + STEP - 1) / STEP * STEP
@@ -159,7 +172,9 @@ impl Scratch {
 pub fn scratch_open(mut vm: Vm, bytes: usize) -> Mark
     fails Thrown
 {
-    let mark = vm.scratch.open() else { fail too_deep(mut vm) }
+    let mark = vm.scratch.open() else {
+        fail if vm.scratch.is_deep() { too_deep(mut vm) } else { starved(mut vm) }
+    }
     if mark.room == PLACE { return mark }
     widened(mut vm, mark, bytes) else {
         vm.scratch.close(false)

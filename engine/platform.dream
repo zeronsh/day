@@ -68,12 +68,12 @@ fn pages_at(at: usize, bytes: usize, flags: i32) -> usize {
 @inline
 pub fn addresses() -> usize { sys.most_addresses() }
 
-pub fn pages_placed(bytes: usize) -> usize {
-    if bytes > SLOT { return 0 }
+pub fn pages_placed(bytes: usize, ahead: usize) -> usize {
+    if bytes > SLOT || ahead > SLOT - bytes { return 0 }
     var seed = clock_nanos() ^ here() as u64 >> 4
     for _ in 0..4 {
         seed = seed *% 0x9e37_79b9_7f4a_7c15 +% 1
-        let at = SPACE + (seed >> 48) as usize % SLOTS * SLOT
+        let at = SPACE + (seed >> 48) as usize % SLOTS * SLOT + ahead
         if pages_claim(at, bytes) { return at }
     }
     0
