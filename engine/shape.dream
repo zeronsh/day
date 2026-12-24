@@ -642,7 +642,10 @@ impl Vm {
         s.now().sflags = SHAPE_DICTIONARY | SHAPE_UNBUILT
         s.now().key = o.bits
         s.now().child = builder
+        let gc = o.cell.gc
         self.adopt_header(o, s)
+        o.now().cell.gc = gc
+        barrier_cell(mut self, o.cell())
         barrier_cell(mut self, s.cell())
     }
     pub fn object_begin(mut self, o: Gc<Object>, n: usize)
@@ -652,7 +655,6 @@ impl Vm {
         s.now().key = 0
         s.now().child = 0
         s.now().sflags = SHAPE_DICTIONARY
-        self.heap.disabled += 1
         self.shapes.building = o.bits
         self.object_open(o, n)?
     }
@@ -663,9 +665,7 @@ impl Vm {
         let (room, held) = (self.shapes.room, ool_cap_for(s, s.slots))
         self.shapes.building = 0
         self.shapes.room = 0
-        let fitted = if room == held { Ok(()) } else { try self.storage_grow(o, held, 0) }
-        self.heap.disabled -= 1
-        fitted?
+        if room != held { self.storage_grow(o, held, 0)? }
     }
     pub fn object_open(mut self, o: Gc<Object>, n: usize)
         fails Thrown

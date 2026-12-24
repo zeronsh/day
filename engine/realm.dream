@@ -27,8 +27,9 @@ use elements.nothing
 use gc.collect
 use known.KNOWN
 use layout.{
-    ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GLOBAL, Gc, Link, NATIVE_FUNCTION,
-    NUMBER, Native, OBJECT, Object, SLOW_ELEMENTS, STRING_OBJECT, Text, Thrown, Wrapper
+    ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GC_BLACK, GLOBAL, Gc, Link,
+    NATIVE_FUNCTION, NUMBER, Native, OBJECT, Object, SLOW_ELEMENTS, STRING_OBJECT, Text, Thrown,
+    Wrapper
 }
 use member_table.{GLOBAL_LIST, SPACE_NAMES, TITLES, Title, list_put, listed}
 use native.{Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt}
@@ -595,11 +596,9 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
     global.mark(EXOTIC)
     vm.global = global.link()
     vm.lexicals = vm.object_new(Link.none())?.link()
-    let filled = try global_fill(mut vm, global, more)
-    let done = try vm.object_done(global)
+    global_fill(mut vm, global, more)?
+    vm.object_done(global)?
     vm.shapes.booting = false
-    filled?
-    done?
 }
 
 fn global_fill(mut vm: Vm, global: Gc<Object>, more: [Member])
@@ -702,6 +701,17 @@ test "a realm made while the heap collects all the time is whole"(stress: u8) {
         let Ok(key) = try key_named(mut vm, c.name) else { panic("no name") }
         let Ok(v) = try vm.get(global.value(), key) else { panic("no constructor") }
         expect v.is_callable()
+    }
+    vm.close()
+}
+
+test "an object that grew old before it had a shape tells of what it is given"(stress: u8) {
+    var vm = vm_new() else { return }
+    vm.heap.stress = stress as u32 % 3 + 1
+    for i in 0..200u64 {
+        let Ok(o) = try unbuilt(mut vm, GLOBAL, 16, Link.none(), i) else { panic("no memory") }
+        let is_told = vm.heap.remembered.row.items(0, vm.heap.remembered.len).contains(o.bits)
+        expect !vm.heap.is_marked(o.bits) || o.cell.gc & GC_BLACK != 0 || is_told
     }
     vm.close()
 }
