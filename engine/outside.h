@@ -22,3 +22,5 @@ void own_unwatch(stop *s);
 void own_deadline(stop *s, int64_t nanos);
 uint64_t own_calm(void);
 void own_uncalm(uint64_t was);
+int own_quiet(void);
+int own_quietly(void);

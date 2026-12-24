@@ -1,0 +1,66 @@
+use shape.ACCESSOR
+use collection.{collection_new, find, put}
+use key.Key
+use keys.{own_keys, prototype_of}
+use layout.{Accessor, Collection, Gc, Object, SET, TYPED_ARRAY, Thrown}
+use object.Desc
+use protos.PROTOS
+use shape.{CONFIGURABLE, FREEZE, WRITABLE}
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+struct Reached {
+    seen: Gc<Collection>
+    work: Gc<Object>
+}
+
+fn reach(mut vm: Vm, r: Reached, v: Value)
+    fails Thrown
+{
+    if !v.is_object() || find<false>(mut vm, r.seen, v)?.entry != 0 { return }
+    put<false>(mut vm, r.seen, v, UNDEFINED)?
+    vm.array_push(r.work, v)?
+}
+
+fn reach_all(mut vm: Vm, r: Reached, o: Gc<Object>)
+    fails Thrown
+{
+    let is_global = vm.global.bits == o.bits
+    let keys = own_keys(mut vm, o)?
+    for i in 0..keys.extent().len {
+        let key = Key { bits: keys.element_get(i).bits }
+        let Some(p) = vm.get_own(o, key)? else { continue }
+        var mask = CONFIGURABLE
+        if p.attrs & ACCESSOR != 0 {
+            let a: Gc<Accessor> = Gc.at(p.value.bits)
+            reach(mut vm, r, a.getter)?
+            reach(mut vm, r, a.setter)?
+        } else {
+            reach(mut vm, r, p.value)?
+            mask |= WRITABLE
+        }
+        if is_global && p.attrs & CONFIGURABLE != 0 {
+            vm.define_own(o, key, Desc { mask }, true)?
+        }
+    }
+    if !is_global && o.kind() != TYPED_ARRAY { vm.fasten(o, true)? }
+    if prototype_of(mut vm, o)?.get() is Some(above) { reach(mut vm, r, above.value())? }
+}
+
+pub fn intrinsics_freeze(mut vm: Vm)
+    fails Thrown
+{
+    let proto = vm.protos.set
+    let r = Reached { seen: collection_new(mut vm, SET, proto)?, work: vm.array_new(0)? }
+    let Some(global) = vm.global.get() else { return }
+    reach(mut vm, r, global.value())?
+    for i in 0..PROTOS {
+        if vm.protos.at(i as u8).get() is Some(o) { reach(mut vm, r, o.value())? }
+    }
+    var next = 0u32
+    while next < r.work.extent().len {
+        let o: Gc<Object> = Gc.at(r.work.element_get(next).bits)
+        reach_all(mut vm, r, o)?
+        next +%= 1
+    }
+}

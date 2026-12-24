@@ -500,7 +500,14 @@ pub fn script_run(mut vm: Vm, name: [u8], text: [u8]) -> Value
 }
 
 @cold
-pub fn compile_image(mut vm: Vm, name: [u8], text: [u8], given: Options, keep: Keep, to: fn([u8]))
+pub fn compile_image(
+    mut vm: Vm,
+    name: [u8],
+    text: [u8],
+    given: Options,
+    keep: Keep,
+    to: fn(mut Vm, [u8]) -> Value fails Thrown
+) -> Value
     fails Thrown
 {
     let mark = scratch_open(mut vm)?
@@ -514,5 +521,6 @@ pub fn compile_image(mut vm: Vm, name: [u8], text: [u8], given: Options, keep: K
         try compile_text(source.told(), options, true)
     }
     let c = made catch { e => fail refused(mut vm, source, e) }
-    to(write(c.unit, c.names, name, keep))
+    let image = write(c.unit, c.names, name, keep)
+    to(mut vm, image)?
 }

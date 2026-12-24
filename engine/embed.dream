@@ -7,7 +7,7 @@ use value.NOT_CELL
 use realm.realm_open
 use platform.clock_nanos
 use frame.Regs
-use gc.limit_set
+use gc.{limit_set, poll}
 use handles.{Handles, INDEX_MOST}
 use here.here
 use layout.Thrown
@@ -111,6 +111,7 @@ foreign fn set_up(mut vm: Vm) -> bool {
     let refs = first + FIRST_HELD * 12
     vm.embed.handles = Handles.over(first, first + FIRST_HELD * 8, FIRST_HELD, seed)
     vm.embed.refs = Handles.over(refs, refs + FIRST_REFS * 8, FIRST_REFS, seed >> 20)
+    vm.embed.told = Some(told_quietly)
     let outer = enter(mut vm)
     let opened = try furnish(mut vm)
     leave(mut vm, outer)
@@ -121,6 +122,8 @@ foreign fn set_up(mut vm: Vm) -> bool {
     vm.exception = EMPTY
     true
 }
+
+pub fn told_quietly(mut vm: Vm, is_error: bool, text: [u8]) {}
 
 fn furnish(mut vm: Vm)
     fails Thrown
@@ -182,11 +185,11 @@ pub fn visit_end(mut vm: Vm, outer: usize) {
 
 fn away_set(vm: Vm, other: usize, away: bool) {
     let shift = other as u64 -% place_of(vm)
-    raw.store(place_of(vm.embed.away) +% shift, away)
+    raw.store(addr_of(vm.embed.away).address() as u64 +% shift, away)
 }
 
 fn bounds_of(vm: Vm, other: usize) -> Bounds {
-    raw.load<Bounds>(place_of(vm.embed.bounds) +% other as u64 -% place_of(vm))
+    raw.load<Bounds>(addr_of(vm.embed.bounds).address() as u64 +% other as u64 -% place_of(vm))
 }
 
 fn running_set(mut vm: Vm, to: usize, leaves: bool) {
@@ -299,6 +302,17 @@ pub fn room_for(mut vm: Vm, more: usize)
     if unlikely(!vm.embed.handles.ready(more)) { fail crowded(mut vm, more) }
 }
 
+pub fn firm_open(mut vm: Vm, handles: usize)
+    fails Thrown
+{
+    room_for(mut vm, handles)?
+    poll(mut vm, 0)
+    vm.heap.disabled += 1
+}
+
+@inline
+pub fn firm_close(mut vm: Vm) { vm.heap.disabled -= 1 }
+
 @cold
 @noinline
 fn crowded(mut vm: Vm, more: usize) -> Thrown {
@@ -332,6 +346,10 @@ pub fn finished(mut vm: Vm, made: Result<Value, Thrown>) -> u64 {
         }
         Err(_) => failed(mut vm)
     }
+}
+
+pub fn granted(mut vm: Vm, made: Result<Value, Thrown>) -> u64 {
+    if made is Ok(v) { kept(mut vm, v) } else { failed(mut vm) }
 }
 
 @inline

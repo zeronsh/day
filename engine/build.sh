@@ -10,7 +10,34 @@ case ${1:-release} in
   debug) exec "$dream" build main.dream -o "$out" ;;
   fast)  exec "$dream" build -O --accept-assume main.dream -o "$out" ;;
   release) ;;
-  *) echo "usage: engine/build.sh [release | fast | debug] [OUTPUT]" >&2; exit 2 ;;
+  lib)
+    out=${2:-$root/build/lib}
+    case $out in /*) ;; *) out=$PWD/$out ;; esac
+    mkdir -p "$out"
+    work=$(mktemp -d)
+    trap 'cp "$work/assume" dream.assume; rm -rf "$work"' EXIT
+    cp dream.assume "$work/assume"
+    clang -O2 -fPIC -c outside.c -o "$work/own.o"
+    case $(uname) in
+      Darwin) clang -dynamiclib "$work/own.o" -o "$work/libday_own.dylib" ;;
+      *) clang -shared "$work/own.o" -o "$work/libday_own.so" ;;
+    esac
+    "$dream" build -O --small --accept-assume --library-path="$work" library.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+    (cd "$work" && ar x libday.a)
+    if [ "$(uname -sm)" = "Darwin arm64" ]; then python3 ../tools/place-handlers.py "$work/dream.o" "$work/dream.o"; fi
+    perl -pi -e 's/\0(_?)sigaction\0/\0$1own_quiet\0/g; s/\0(_?)sigaltstack\0/\0$1own_quietly\0/g' "$work/dream.o"
+    rm -f "$out/libday.a"
+    if [ "$(uname)" = Darwin ]; then
+      ld -r -exported_symbol '_day_*' "$work/dream.o" "$work/own.o" -o "$work/day.o"
+      clang -dynamiclib "$work/day.o" -o "$out/libday.dylib" -install_name @rpath/libday.dylib -Wl,-dead_strip -Wl,-exported_symbol,'_day_*' -Wl,-no_compact_unwind
+    else
+      ld -r "$work/dream.o" "$work/own.o" -o "$work/day.o"
+      objcopy -w --keep-global-symbol='day_*' "$work/day.o"
+      clang -shared "$work/day.o" -o "$out/libday.so" -s -Wl,-soname,libday.so -Wl,--version-script,../tools/exports.map -lm -ldl -lpthread
+    fi
+    ar rcs "$out/libday.a" "$work/day.o"
+    exit ;;
+  *) echo "usage: engine/build.sh [release | fast | debug | lib] [OUTPUT]" >&2; exit 2 ;;
 esac
 [ "$(uname -sm)" = "Darwin arm64" ] || exec "$dream" build -O --small --accept-assume main.dream -o "$out"
 work=$(mktemp -d)

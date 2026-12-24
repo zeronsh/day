@@ -86,10 +86,14 @@ pub fn limits_open(mut vm: Vm, bounds: Bounds) {
     limits_restore(mut vm)
 }
 
-fn limits_restore(mut vm: Vm) {
+pub fn limits_loosen(mut vm: Vm) {
     let top = vm.stack + (STACK_SLOTS - STACK_SLACK) * 8
     atomic_store(addr_of_mut(mut vm.stack_limit), top)
     atomic_store(addr_of_mut(mut vm.native_limit), vm.stop.floor)
+}
+
+pub fn limits_restore(mut vm: Vm) {
+    limits_loosen(mut vm)
     if atomic_load(addr_of(vm.stop.armed)) != 0 { own_arm(addr_of_mut(mut vm.stop)) }
 }
 
@@ -127,7 +131,10 @@ pub fn time_limit(mut vm: Vm, nanos: i64, is_running: bool) -> bool {
     if nanos == 0 { own_deadline(addr_of_mut(mut vm.stop), 0) }
     vm.stop.limit = nanos
     if nanos > 0 && is_running { own_deadline(addr_of_mut(mut vm.stop), nanos) }
-    if !vm.stop_wanted() { vm.stop.stopping = false }
+    if !vm.stop_wanted() {
+        vm.stop.stopping = false
+        if atomic_load(addr_of(vm.stop.armed)) != 0 { stop_settle(mut vm) }
+    }
     true
 }
 

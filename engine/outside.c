@@ -227,3 +227,6 @@ uint64_t own_calm(void) {
 	return was | SAVED;
 }
 void own_uncalm(uint64_t was) { set_mode(was & ~SAVED); }
+
+int own_quiet(void) { return 0; }
+int own_quietly(void) { return 0; }

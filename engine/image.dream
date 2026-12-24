@@ -231,8 +231,8 @@ pub fn open(bytes: [u8], trusted: bool) -> Image
 {
     if !is_image(bytes) { fail SomethingElse }
     if bytes.read<u32>(0) != MAGIC { fail OtherByteOrder }
+    if bytes.len < 8 || bytes.read<u32>(4) != VERSION { fail OtherVersion }
     if bytes.len < HEADER + TAIL { fail Damaged }
-    if bytes.read<u32>(4) != VERSION { fail OtherVersion }
     let size = bytes.read<u32>(8) as usize
     if size > bytes.len || size < HEADER + TAIL || size > 0x7fff_ffff { fail Damaged }
     let bytes = bytes[..size]
