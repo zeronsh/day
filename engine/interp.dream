@@ -284,7 +284,7 @@ fn mixed<const A: usize, const F: usize>() {
 pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
     let a = if F == KR { k.get(pc.third(i)) } else { r.get(pc.second(i)) }
     let b = if F == RI {
-        boxed(t, i.far_c() as i32)
+        boxed(t, pc.far_third(i) as i32)
     } else if F == RK {
         k.get(pc.third(i))
     } else if F == KR {
@@ -292,7 +292,7 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
     } else {
         r.get(pc.third(i))
     }
-    let y = if F == RI { i.far_c() as i32 } else { low(b) }
+    let y = if F == RI { pc.far_third(i) as i32 } else { low(b) }
     let ints = if F == RI { a.bits >= t } else { both_ints(a, b, t) }
     if A != DIV && A != EXP && likely(ints) && whole<A, F>(a, b, y, t) is Some(z) {
         give! { z }
@@ -339,7 +339,7 @@ pub fn op_scale() {
     if a.bits >= t {
         let (x, shift) = (low(a), pc.extra(i) as u32 & 31)
         if pc.extra(i) != 0 {
-            if x & ((1i32 << shift) - 1) == 0 {
+            if x & ((1i32 << shift) -% 1) == 0 {
                 give! { boxed(t, x >> shift) }
             }
             let acc = x as f64 * factor
@@ -530,7 +530,7 @@ pub fn compare<const C: usize>() {
 pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
     let a = r.get(pc.first(i))
     if F == RI {
-        let y = i.far_b() as i32
+        let y = pc.far_second(i) as i32
         if likely(a.bits >= t) {
             if holds<C, i32>(low(a), y) != NEGATED {
                 let pc = pc.jump(i.far_c())
