@@ -437,7 +437,9 @@ fn code_new(mut vm: Vm, l: Load, n: u32) -> Gc<Code>
     let Some(f) = l.unit.functions.at(n as usize) else { fail damaged(mut vm) }
     let c = code_cell(mut vm, l, f)?
     if l.texts is Stored(_) {
-        unloaded(mut vm, c, f.registers, l.unit.upvalues_of(f), 0)?
+        unloaded(mut vm, c, f.registers, l.unit.upvalues_of(f), 2)?
+        c.k.put(0, Value.int(f.lines.from as i32))
+        c.k.put(1, Value.int(f.lines.to as i32))
     } else if f.flags & LAZY != 0 {
         waiting(mut vm, l, c, f)?
     } else {
@@ -539,6 +541,7 @@ pub fn body_stored(mut vm: Vm, c: Gc<Code>)
         end: c.to
         upvalues: Span { from: 0, to: c.n_upvals as u32 }
         body: c.body
+        lines: Span { from: c.k.pick(0).to_int() as u32, to: c.k.pick(1).to_int() as u32 }
     })
     if try image.read_body(0, mut unit) is Err(_) { fail damaged(mut vm) }
     let Some(f) = unit.functions.at(0) else { fail damaged(mut vm) }
