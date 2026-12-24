@@ -1,3 +1,4 @@
+use builtin_string.spliced
 use regexp_compile.CAPTURES
 use builder.Builder
 use builtin_regexp.{Walk, exec_any, flags_shown, text_matched}
@@ -126,42 +127,36 @@ fn expand(mut out: Builder, mut vm: Vm, t: Chars, found: Search)
 }
 
 struct Pieces {
-    out: Builder
+    out: Builder? = None
     from: usize = 0
     end: usize = 0
-    started: bool = false
 }
 
 impl Pieces {
-    @cold
-    @noinline
-    fn start(mut self, mut vm: Vm, text: Chars)
+    fn put(mut self, mut vm: Vm, text: Chars, from: usize, end: usize, more: Chars)
         fails Thrown
     {
-        self.started = true
-        self.out = Builder.with_room(mut vm, text.len(), text is Wide(_))?
-        self.out.chars(mut vm, cut(text, self.from, self.end))?
-    }
-    fn keep(mut self, mut vm: Vm, text: Chars, from: usize, end: usize)
-        fails Thrown
-    {
-        if from >= end { return }
-        if !self.started {
-            if self.from == self.end {
+        if self.out is None {
+            let first = self.from == self.end
+            if first && from < end {
                 self.from = from
                 self.end = end
-                return
             }
-            self.start(mut vm, text)?
+            if (first || from >= end) && more.len() == 0 { return }
+            var out = Builder.with_room(mut vm, text.len(), text is Wide(_))?
+            out.chars(mut vm, cut(text, self.from, self.end))?
+            if !first { out.chars(mut vm, cut(text, from, end))? }
+            out.chars(mut vm, more)?
+            self.out = Some(out)
+            return
         }
-        self.out.chars(mut vm, cut(text, from, end))?
-    }
-    fn put(mut self, mut vm: Vm, text: Chars, more: Chars)
-        fails Thrown
-    {
-        if more.len() == 0 { return }
-        if !self.started { self.start(mut vm, text)? }
-        self.out.chars(mut vm, more)?
+        match mut self.out {
+            Some(out) => {
+                out.chars(mut vm, cut(text, from, end))?
+                out.chars(mut vm, more)?
+            }
+            None => {}
+        }
     }
 }
 
@@ -226,62 +221,100 @@ fn fill(mut to: [u8], text: [u8], runs: Runs, with: [u8]) -> usize {
     last
 }
 
-fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
+fn replace_plain(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, template: Chars) -> Value
     fails Thrown
 {
     let p = r.pattern
-    let (every, sticky) = (p.has(GLOBAL), p.has(STICKY))
-    let at = if every || !sticky { 0 } else { max(r.last_index.to_int(), 0) as usize }
+    let (every, sticky) = (p.has(GLOBAL), p.flags & STICKY)
+    let at = if every || sticky == 0 { 0 } else { max(r.last_index.to_int(), 0) as usize }
     if every { r.now().last_index = Value.int(0) }
-    let plain = replacement.string()
-    let template = if plain is Some(t) { vm.chars(t)? } else { Narrow([]) }
-    let expands = template.find(DOLLAR, 0) is Some(_)
-    let how = p.flags & STICKY | if plain is None || expands { CAPTURES } else { 0 }
     var found = search_open(mut vm, p, s)?
-    if !found.find(mut vm, at, how)? {
-        if sticky { r.now().last_index = Value.int(0) }
+    if !found.find(mut vm, at, sticky)? {
+        if sticky != 0 { r.now().last_index = Value.int(0) }
         return s.value()
     }
     let text = found.text
-    if every && plain is Some(_) && !expands && template is Narrow(with) {
-        if found.runs() is Some(runs) && text is Narrow(bytes) {
-            return replace_runs(mut vm, found, bytes, runs, with)?
-        }
+    if !every {
+        let (from, end) = (found.found.from(), found.found.end())
+        if sticky != 0 { r.now().last_index = Value.int(end as i32) }
+        found.told(mut vm)
+        if from > end || end > text.len() { return s.value() }
+        return spliced(mut vm, text, from, end, template)?.value()
     }
-    var pieces = Pieces { out: Builder {} }
+    if template is Narrow(with) && found.runs() is Some(runs) && text is Narrow(bytes) {
+        return replace_runs(mut vm, found, bytes, runs, with)?
+    }
+    var pieces = Pieces {}
+    var copied = 0usize
+    loop {
+        let (from, end) = (found.found.from(), found.found.end())
+        pieces.put(mut vm, text, copied, from, template)?
+        copied = end
+        found.told(mut vm)
+        let next = found.after()
+        if !found.find(mut vm, next, sticky)? { break }
+    }
+    pieces.put(mut vm, text, copied, text.len(), Narrow([]))?
+    match mut pieces.out {
+        Some(out) => out.finish(mut vm)?.value()
+        None => found.piece(mut vm, pieces.from, pieces.end)?
+    }
+}
+
+fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> Value
+    fails Thrown
+{
+    let plain = replacement.string()
+    let template = if plain is Some(t) { vm.chars(t)? } else { Narrow([]) }
+    if plain is Some(_) && template.find(DOLLAR, 0) is None {
+        return replace_plain(mut vm, r, s, template)?
+    }
+    let p = r.pattern
+    let (every, sticky) = (p.has(GLOBAL), p.flags & STICKY)
+    let at = if every || sticky == 0 { 0 } else { max(r.last_index.to_int(), 0) as usize }
+    if every { r.now().last_index = Value.int(0) }
+    var found = search_open(mut vm, p, s)?
+    if !found.find(mut vm, at, sticky | CAPTURES)? {
+        if sticky != 0 { r.now().last_index = Value.int(0) }
+        return s.value()
+    }
+    if sticky != 0 && !every { r.now().last_index = Value.int(found.found.end() as i32) }
+    let text = found.text
+    var out = Builder.with_room(mut vm, text.len(), text is Wide(_))?
     var cb: Callback? = None
+    found.told(mut vm)
     if plain is None {
         let argc = p.groups as u64 + 2 + (p.n_names > 0) as u64
         cb = Some(callback_open(mut vm, replacement, UNDEFINED, argc)?)
+        vm.regexps.told.repeats = every
     }
-    var (copied, first) = (0usize, true)
+    let done = try replace_each(mut vm, mut out, found, cb, template)
+    if cb is Some(cb) { cb.close(mut vm) }
+    done?
+    out.finish(mut vm)?.value()
+}
+
+fn replace_each(mut vm: Vm, mut out: Builder, first: Search, cb: Callback?, template: Chars)
+    fails Thrown
+{
+    var found = first
+    let (every, how) = (found.pattern.has(GLOBAL), found.pattern.flags & STICKY | CAPTURES)
+    var copied = 0usize
     loop {
         let (from, end) = (found.found.from(), found.found.end())
         let next = found.after()
-        if sticky && !every { r.now().last_index = Value.int(end as i32) }
-        pieces.keep(mut vm, text, copied, from)?
+        out.chars(mut vm, cut(found.text, copied, from))?
         copied = end
-        if cb is None || first {
-            found.told(mut vm)
-            vm.regexps.told.repeats = every && cb is Some(_)
-            first = false
-        }
         if cb is Some(cb) {
             let made = called(mut vm, cb, found)?
-            let more = vm.chars(made)?
-            pieces.put(mut vm, text, more)?
-        } else if expands {
-            if !pieces.started { pieces.start(mut vm, text)? }
-            expand(mut pieces.out, mut vm, template, found)?
+            out.text(mut vm, made)?
         } else {
-            pieces.put(mut vm, text, template)?
+            expand(mut out, mut vm, template, found)?
         }
         if !every || !found.find(mut vm, next, how)? { break }
+        if cb is None { found.told(mut vm) }
     }
-    if cb is Some(cb) { cb.close(mut vm) }
-    pieces.keep(mut vm, text, copied, text.len())?
-    if !pieces.started { return found.piece(mut vm, pieces.from, pieces.end)? }
-    pieces.out.finish(mut vm)?.value()
+    out.chars(mut vm, cut(found.text, copied, found.text.len()))?
 }
 
 struct Result {
