@@ -199,10 +199,31 @@ pub fn fused_op(code: [Ins], at: usize, op: Op) -> Op {
     }
 }
 
-const COPIES: u32 = 4
+const FROM_LEFT: u64 = 0x100
+const FROM_RIGHT: u64 = 0x200
+
+@inline
+fn mark_given(i: Ins, op: Op, given: u32) -> Ins {
+    match op {
+        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
+            let mark = if i.b() as u32 == given {
+                FROM_LEFT
+            } else if i.c() as u32 == given {
+                FROM_RIGHT
+            } else {
+                0
+            }
+            Ins { bits: i.bits | mark }
+        }
+        AddI | SubI | BitAndI | ShrI | ShlI | GetProp => {
+            Ins { bits: i.bits | if i.b() as u32 == given { FROM_LEFT } else { 0 } }
+        }
+        _ => i
+    }
+}
 
 pub fn fuse_pairs(mut code: [Ins]) {
-    var sites = [0u8; 256]
+    var given = NOBODY
     var at = 0usize
     while at < code.len {
         let was = op_at(code, at)
@@ -210,19 +231,9 @@ pub fn fuse_pairs(mut code: [Ins]) {
             Mov | Mul | Inc => fused_op(code, at, was)
             _ => was
         }
-        var i = renamed(code[at], op)
-        match op {
-            GetBox | GetUp | GetUpVal | GetGlobal | GetProp => {
-                i = Ins { bits: i.bits | (i.a() as u32 % COPIES) as u64 << 8 }
-            }
-            Mov | LoadK | LoadInt | Add | Sub | Mul | AddI | SubI | BitAndI | GetElem => {
-                let site = sites[op as usize]
-                i = Ins { bits: i.bits | (site as u32 % COPIES) as u64 << 8 }
-                sites[op as usize] = site +% 1
-            }
-            _ => {}
-        }
-        code[at] = i
+        let i = code[at]
+        code[at] = renamed(mark_given(i, was, given), op)
+        given = i.a() as u32
         at += 1 + SHAPES[op as usize].words as usize
     }
 }

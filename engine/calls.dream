@@ -157,7 +157,7 @@ fn op_call_other() {
     if kind == BOUND_FUNCTION { jump! { op_call_bound } }
     if kind != NATIVE_FUNCTION { jump! { op_call_slow } }
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
-    become handler.run(i, pc, r, d, mut vm, k, t, m, acc)
+    become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 @op
@@ -165,7 +165,7 @@ fn op_call_other() {
 pub fn op_call_quick() {
     let native: Gc<NativeFunction> = Gc.at(r.above(i.b() as u64).get(0).bits)
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
-    become handler.run(i, pc, r, d, mut vm, k, t, m, acc)
+    become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 @op
@@ -615,7 +615,7 @@ pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
     let (base, back, top) = (vm.base, vm.pc, vm.top)
     let k = Regs { at: r.link(1).bits }
     let none = Ins { bits: 0 }
-    let v = next(none, pc, r, table_of<Handler>(TABLE), mut vm, k, TAG_INT, NOT_CELL, 0.0)
+    let v = next(none, pc, r, table_of<Handler>(TABLE), mut vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
     vm.base = base
     vm.pc = back
     vm.top = top

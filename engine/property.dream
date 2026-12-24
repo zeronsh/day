@@ -21,7 +21,7 @@ use quick_string.unit_at
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
-use step.{callee_of, go, jump, op, slow, slow_set, sync}
+use step.{callee_of, give, go, jump, op, slow, slow_set, sync}
 use string.text_of_int
 use throw.{reference_error, type_error}
 use typed_ops.{op_get_elem_typed, op_set_elem_typed}
@@ -323,39 +323,39 @@ pub fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
 }
 
 @op
-pub fn get_prop_inline<const COPY: usize>() {
-    let v = r.get(i.b())
+pub fn get_prop_inline<const HELD: usize>() {
+    let v = if HELD == 1 { last } else { r.get(i.b()) }
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
-    r.set(i.target(), value_at(v.bits, ic >> 32))
+    let given = value_at(v.bits, ic >> 32)
     let pc = pc.on(2)
-    go! {}
+    give! { given }
 }
 
 @op
-pub fn get_prop_ool<const COPY: usize>() {
-    let v = r.get(i.b())
+pub fn get_prop_ool<const HELD: usize>() {
+    let v = if HELD == 1 { last } else { r.get(i.b()) }
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    r.set(i.target(), value_at(o.bf as u64, (ic as i64 >> 32) as u64))
+    let given = value_at(o.bf as u64, (ic as i64 >> 32) as u64)
     let pc = pc.on(2)
-    go! {}
+    give! { given }
 }
 
 @op
-pub fn get_prop_proto<const COPY: usize>() {
-    let v = r.get(i.b())
+pub fn get_prop_proto<const HELD: usize>() {
+    let v = if HELD == 1 { last } else { r.get(i.b()) }
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
         jump! { op_get_prop_slow }
     }
-    r.set(i.target(), Slot { at: pc.word(1) }.get())
+    let given = Slot { at: pc.word(1) }.get()
     let pc = pc.on(2)
-    go! {}
+    give! { given }
 }
 
 @op
@@ -397,9 +397,9 @@ pub fn op_get_prop_poly() {
     let (one, two) = (pc.word(0), pc.word(1))
     let ic = if shape == one as u32 { one } else { two }
     if unlikely(shape != ic as u32) { jump! { op_get_prop_slow } }
-    r.set(i.a(), at_offset(Gc.at(v.bits), ic as i64 >> 32).get())
+    let given = at_offset(Gc.at(v.bits), ic as i64 >> 32).get()
     let pc = pc.on(2)
-    go! {}
+    give! { given }
 }
 
 @op
@@ -407,9 +407,9 @@ pub fn op_get_prop_mega() {
     let Some(slot) = mega_get(vm, r.get(i.b()), Key { bits: k.get(i.c()).bits }, m) else {
         jump! { op_get_prop_mega_miss }
     }
-    r.set(i.a(), slot.get())
+    let given = slot.get()
     let pc = pc.on(2)
-    go! {}
+    give! { given }
 }
 
 @inline
@@ -955,12 +955,12 @@ pub fn op_get_global_const() {
 }
 
 @op
-pub fn get_global_box<const COPY: usize>() {
+pub fn get_global_box() {
     let v = Gc<Box>.at(pc.word(0)).value
     if unlikely(v == EMPTY) { jump! { op_get_global } }
-    r.set(i.a(), v)
+    let given = v
     let pc = pc.on(1)
-    go! {}
+    give! { given }
 }
 
 @op
@@ -1008,8 +1008,9 @@ fn is_quick_array(o: Gc<Object>) -> bool {
 }
 
 @op
-pub fn get_elem<const COPY: usize>() {
-    let (v, x) = (r.get(i.b()), r.get(i.c()))
+pub fn get_elem<const HELD: usize>() {
+    let v = if HELD == 1 { last } else { r.get(i.b()) }
+    let x = if HELD == 2 { last } else { r.get(i.c()) }
     if v.bits & m != 0 { jump! { op_get_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     if !is_quick_array(o) { jump! { op_get_elem_other } }
@@ -1017,8 +1018,7 @@ pub fn get_elem<const COPY: usize>() {
     if n >= o.extent().len as u64 { jump! { op_get_elem_absent } }
     let e = Regs { at: o.bf as u64 }.pick(n)
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
-    r.set(i.target(), e)
-    go! {}
+    give! { e }
 }
 
 @op
@@ -1031,8 +1031,7 @@ pub fn op_get_elem_i() {
     if n >= o.extent().len { jump! { op_get_elem_absent } }
     let e = o.element_get(n)
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
-    r.set(i.target(), e)
-    go! {}
+    give! { e }
 }
 
 @op

@@ -2,12 +2,11 @@ use bytecode.Ins
 use calls.op_unwind
 use frame.{Pc, Regs, Table}
 use layout.{Function, Gc}
-use platform.on_arm
 use std.macros.{Code, Item, Tokens}
 use value.Value
 use vm.Vm
 
-pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64) -> Value
+pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64, Value) -> Value
 
 pub const HANDLERS: usize = 1024
 
@@ -23,10 +22,28 @@ pub fn next(
     k: Regs,
     t: u64,
     m: u64,
-    acc: f64
+    acc: f64,
+    last: Value
 ) -> Value {
     let n = pc.ins()
-    become d.entry(if on_arm() { n.bits % HANDLERS as u64 } else { n.bits % 256 }).run(n, pc.on(1), r, d, mut vm, k, t, m, acc)
+    become d.entry(n.bits % 256).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
+}
+
+@inline
+pub fn next_given(
+    _i: Ins,
+    pc: Pc,
+    r: Regs,
+    d: Table<Handler>,
+    mut vm: Vm,
+    k: Regs,
+    t: u64,
+    m: u64,
+    acc: f64,
+    last: Value
+) -> Value {
+    let n = pc.ins()
+    become d.entry(n.bits % HANDLERS as u64).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
 }
 
 @inline
@@ -51,16 +68,27 @@ pub macro op(args: Tokens, item: Item) -> Item {
         .add_param(quote { $(Code.ident("t")): u64 })
         .add_param(quote { $(Code.ident("m")): u64 })
         .add_param(quote { $(Code.ident("acc")): f64 })
+        .add_param(quote { $(Code.ident("last")): Value })
         .with_result(quote { Value })
 }
 
 comptime fn tail(to: Code) -> Code {
     let (i, pc, r, d) = (Code.ident("i"), Code.ident("pc"), Code.ident("r"), Code.ident("d"))
     let (vm, k, t, m) = (Code.ident("vm"), Code.ident("k"), Code.ident("t"), Code.ident("m"))
-    quote { become $to($i, $pc, $r, $d, mut $vm, $k, $t, $m, $(Code.ident("acc"))) }
+    quote { become $to($i, $pc, $r, $d, mut $vm, $k, $t, $m, $(Code.ident("acc")), $(Code.ident("last"))) }
 }
 
 pub macro go(input: Tokens) -> Code { tail(quote { next }) }
+
+pub macro give(input: Tokens) -> Code {
+    let last = Code.ident("last")
+    let done = tail(quote { next_given })
+    quote {
+        let $last: Value = $input
+        $(Code.ident("r")).set($(Code.ident("i")).target(), $last)
+        $done
+    }
+}
 
 pub macro jump(input: Tokens) -> Code { tail(quote { $input }) }
 

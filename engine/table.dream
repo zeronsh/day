@@ -75,23 +75,23 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.LoadBody as usize] = Handler { run: op_load_body }
     t[Op.CallEval as usize] = Handler { run: op_call_eval }
     t[Op.Nop as usize] = Handler { run: op_nop }
-    t[Op.Mov as usize] = Handler { run: mov<0> }
-    t[Op.LoadK as usize] = Handler { run: load_k<0> }
-    t[Op.LoadInt as usize] = Handler { run: load_int<0> }
+    t[Op.Mov as usize] = Handler { run: mov }
+    t[Op.LoadK as usize] = Handler { run: load_k }
+    t[Op.LoadInt as usize] = Handler { run: load_int }
     t[Op.LoadPrim as usize] = Handler { run: op_load_prim }
     t[Op.ThisSloppy as usize] = Handler { run: op_this_sloppy }
     t[Op.LoadCallee as usize] = Handler { run: op_load_callee }
     t[Op.NewBox as usize] = Handler { run: op_new_box }
-    t[Op.GetBox as usize] = Handler { run: get_box<0> }
+    t[Op.GetBox as usize] = Handler { run: get_box }
     t[Op.SetBox as usize] = Handler { run: store_box<false> }
-    t[Op.GetUp as usize] = Handler { run: get_up<0> }
+    t[Op.GetUp as usize] = Handler { run: get_up }
     t[Op.SetUp as usize] = Handler { run: store_box<true> }
-    t[Op.GetUpVal as usize] = Handler { run: get_up_value<0> }
+    t[Op.GetUpVal as usize] = Handler { run: get_up_value }
     t[Op.CheckTDZ as usize] = Handler { run: op_check_tdz }
     t[Op.GetGlobal as usize] = Handler { run: op_get_global }
     t[Op.SetGlobal as usize] = Handler { run: op_set_global }
     t[Op.GetGlobalConst as usize] = Handler { run: op_get_global_const }
-    t[Op.GetGlobalBox as usize] = Handler { run: get_global_box<0> }
+    t[Op.GetGlobalBox as usize] = Handler { run: get_global_box }
     t[Op.SetGlobalBox as usize] = Handler { run: op_set_global_box }
     t[Op.ScaleK as usize] = Handler { run: op_scale }
     t[Op.Neg as usize] = Handler { run: unary<NEG> }
@@ -211,20 +211,20 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.BitAndK as usize] = Handler { run: arith<AND, RK, 0> }
     t[Op.KSub as usize] = Handler { run: arith<SUB, KR, 0> }
     t[Op.KDiv as usize] = Handler { run: arith<DIV, KR, 0> }
-    t[Op.KSubR as usize] = Handler { run: held<SUB, KR, true> }
-    t[Op.KDivR as usize] = Handler { run: held<DIV, KR, true> }
-    t[Op.AddL as usize] = Handler { run: held<ADD, RR, false> }
-    t[Op.AddR as usize] = Handler { run: held<ADD, RR, true> }
-    t[Op.AddLK as usize] = Handler { run: held<ADD, RK, false> }
-    t[Op.SubL as usize] = Handler { run: held<SUB, RR, false> }
-    t[Op.SubR as usize] = Handler { run: held<SUB, RR, true> }
-    t[Op.SubLK as usize] = Handler { run: held<SUB, RK, false> }
-    t[Op.MulL as usize] = Handler { run: held<MUL, RR, false> }
-    t[Op.MulR as usize] = Handler { run: held<MUL, RR, true> }
-    t[Op.MulLK as usize] = Handler { run: held<MUL, RK, false> }
-    t[Op.DivL as usize] = Handler { run: held<DIV, RR, false> }
-    t[Op.DivR as usize] = Handler { run: held<DIV, RR, true> }
-    t[Op.DivLK as usize] = Handler { run: held<DIV, RK, false> }
+    t[Op.KSubR as usize] = Handler { run: held<SUB, KR, true, 0> }
+    t[Op.KDivR as usize] = Handler { run: held<DIV, KR, true, 0> }
+    t[Op.AddL as usize] = Handler { run: held<ADD, RR, false, 0> }
+    t[Op.AddR as usize] = Handler { run: held<ADD, RR, true, 0> }
+    t[Op.AddLK as usize] = Handler { run: held<ADD, RK, false, 0> }
+    t[Op.SubL as usize] = Handler { run: held<SUB, RR, false, 0> }
+    t[Op.SubR as usize] = Handler { run: held<SUB, RR, true, 0> }
+    t[Op.SubLK as usize] = Handler { run: held<SUB, RK, false, 0> }
+    t[Op.MulL as usize] = Handler { run: held<MUL, RR, false, 0> }
+    t[Op.MulR as usize] = Handler { run: held<MUL, RR, true, 0> }
+    t[Op.MulLK as usize] = Handler { run: held<MUL, RK, false, 0> }
+    t[Op.DivL as usize] = Handler { run: held<DIV, RR, false, 0> }
+    t[Op.DivR as usize] = Handler { run: held<DIV, RR, true, 0> }
+    t[Op.DivLK as usize] = Handler { run: held<DIV, RK, false, 0> }
     t[Op.Lt as usize] = Handler { run: compare<LT> }
     t[Op.JLt as usize] = Handler { run: compare_jump<LT, false, RR> }
     t[Op.Le as usize] = Handler { run: compare<LE> }
@@ -319,36 +319,38 @@ comptime fn handlers() -> [Handler; 256] {
     t
 }
 
-comptime fn copies<const COPY: usize>(mut t: [Handler; HANDLERS]) {
-    let at = COPY * 256
-    t[at + Op.Mov as usize] = Handler { run: mov<COPY> }
-    t[at + Op.LoadK as usize] = Handler { run: load_k<COPY> }
-    t[at + Op.LoadInt as usize] = Handler { run: load_int<COPY> }
-    t[at + Op.Add as usize] = Handler { run: arith<ADD, RR, COPY> }
-    t[at + Op.Sub as usize] = Handler { run: arith<SUB, RR, COPY> }
-    t[at + Op.Mul as usize] = Handler { run: arith<MUL, RR, COPY> }
-    t[at + Op.AddI as usize] = Handler { run: arith<ADD, RI, COPY> }
-    t[at + Op.SubI as usize] = Handler { run: arith<SUB, RI, COPY> }
-    t[at + Op.BitAndI as usize] = Handler { run: arith<AND, RI, COPY> }
-    t[at + Op.GetElem as usize] = Handler { run: get_elem<COPY> }
-    t[at + Op.GetBox as usize] = Handler { run: get_box<COPY> }
-    t[at + Op.GetUp as usize] = Handler { run: get_up<COPY> }
-    t[at + Op.GetUpVal as usize] = Handler { run: get_up_value<COPY> }
-    t[at + Op.GetGlobalBox as usize] = Handler { run: get_global_box<COPY> }
-    t[at + Op.GetPropInline as usize] = Handler { run: get_prop_inline<COPY> }
-    t[at + Op.GetPropOOL as usize] = Handler { run: get_prop_ool<COPY> }
-    t[at + Op.GetPropProto as usize] = Handler { run: get_prop_proto<COPY> }
+comptime fn given<const HELD: usize>(mut t: [Handler; HANDLERS]) {
+    let at = HELD * 256
+    t[at + Op.Add as usize] = Handler { run: arith<ADD, RR, HELD> }
+    t[at + Op.Sub as usize] = Handler { run: arith<SUB, RR, HELD> }
+    t[at + Op.Mul as usize] = Handler { run: arith<MUL, RR, HELD> }
+    t[at + Op.AddL as usize] = Handler { run: held<ADD, RR, false, HELD> }
+    t[at + Op.AddR as usize] = Handler { run: held<ADD, RR, true, HELD> }
+    t[at + Op.SubL as usize] = Handler { run: held<SUB, RR, false, HELD> }
+    t[at + Op.SubR as usize] = Handler { run: held<SUB, RR, true, HELD> }
+    t[at + Op.MulL as usize] = Handler { run: held<MUL, RR, false, HELD> }
+    t[at + Op.MulR as usize] = Handler { run: held<MUL, RR, true, HELD> }
+    t[at + Op.GetElem as usize] = Handler { run: get_elem<HELD> }
+}
+
+comptime fn given_first(mut t: [Handler; HANDLERS]) {
+    t[256 + Op.AddI as usize] = Handler { run: arith<ADD, RI, 1> }
+    t[256 + Op.SubI as usize] = Handler { run: arith<SUB, RI, 1> }
+    t[256 + Op.BitAndI as usize] = Handler { run: arith<AND, RI, 1> }
+    t[256 + Op.ShrI as usize] = Handler { run: arith<SHR, RI, 1> }
+    t[256 + Op.ShlI as usize] = Handler { run: arith<SHL, RI, 1> }
+    t[256 + Op.GetPropInline as usize] = Handler { run: get_prop_inline<1> }
+    t[256 + Op.GetPropOOL as usize] = Handler { run: get_prop_ool<1> }
+    t[256 + Op.GetPropProto as usize] = Handler { run: get_prop_proto<1> }
 }
 
 comptime fn spread() -> [Handler; HANDLERS] {
     let first = handlers()
     var t = [Handler { run: op_missing }; HANDLERS]
     for i in 0..HANDLERS { t[i] = first[i % 256] }
-    if HANDLERS > 256 {
-        copies<1>(mut t)
-        copies<2>(mut t)
-        copies<3>(mut t)
-    }
+    given<1>(mut t)
+    given<2>(mut t)
+    given_first(mut t)
     t
 }
 
