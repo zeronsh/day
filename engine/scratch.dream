@@ -24,7 +24,7 @@ pub struct Room {
 pub struct Scratch {
     rooms: [Room; PLACES + 1] = [Room {}; PLACES + 1]
     used: usize = 0
-    pub is_short: bool = false
+    usual: usize = PLACE
 }
 
 pub struct Mark {
@@ -80,16 +80,16 @@ fn room_new(bytes: usize) -> Room {
 }
 
 pub fn scratch_new() -> Scratch {
-    let is_short = addresses() < ENOUGH
-    var made = Scratch { is_short }
-    made.rooms[0] = room_new(made.usual())
-    made.rooms[SPARE] = room_new(made.usual())
+    let usual = if addresses() < ENOUGH { SHORT_PLACE } else { PLACE }
+    var made = Scratch { usual }
+    made.rooms[0] = room_new(usual)
+    made.rooms[SPARE] = room_new(usual)
     made
 }
 
 impl Scratch {
     pub fn is_empty(self) -> bool { self.rooms[0].at == 0 || self.rooms[SPARE].at == 0 }
-    fn usual(self) -> usize { if self.is_short { SHORT_PLACE } else { PLACE } }
+    pub fn is_short(self) -> bool { self.usual < PLACE }
     pub fn free(self) {
         for room in self.rooms { if room.at != 0 { pages_unmap(room.at, room.bytes) } }
     }
@@ -103,7 +103,7 @@ impl Scratch {
     pub fn open(mut self) -> Mark? {
         let i = self.used
         if i >= PLACES { return None }
-        if self.rooms[i].at == 0 { self.rooms[i] = room_new(self.usual()) }
+        if self.rooms[i].at == 0 { self.rooms[i] = room_new(self.usual) }
         if self.rooms[i].at == 0 { return None }
         self.used += 1
         Some(Mark.of(self.rooms[i]))
@@ -134,7 +134,7 @@ impl Scratch {
         let i = self.used
         if i >= PLACES { return }
         let room = self.rooms[i]
-        let usual = self.usual()
+        let usual = self.usual
         if room.bytes > usual {
             pages_unmap(room.at + usual, room.bytes - usual)
             self.rooms[i].bytes = usual

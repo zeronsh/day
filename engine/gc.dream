@@ -4,8 +4,9 @@ use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
     NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
 }
+use passing.{passing_ask, passing_keep, passing_lift, passing_settle, passing_stays}
 use layout.{BYTES, Cell, GC_BLACK, GC_CELLS, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef}
-use mark.{cards_drain, cards_forget, drain}
+use mark.{cards_drain, cards_forget, drain, mark_range}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
 }
@@ -241,6 +242,7 @@ fn gc_turn(mut vm: Vm, request: u8, pending: i64, until: u64) {
     }
     vm.heap.cycle.precise = request == FULL
     cycle_run(mut vm)
+    if vm.heap.cycle.phase == MARK { passing_keep(mut vm.heap) }
     let nanos = clock_nanos() -| started
     vm.heap.stats.nanos += nanos
     vm.heap.stats.longest = max(vm.heap.stats.longest, nanos)
@@ -283,6 +285,7 @@ fn cycle_begin(mut vm: Vm, full: bool) {
     vm.heap.stack.cut(0)
     vm.heap.weak.cut(0)
     vm.heap.codes.cut(0)
+    passing_lift(mut vm.heap, full)
     if !full { return }
     if !vm.heap.taken_last {
         let tables = vm.heap.tables
@@ -308,7 +311,7 @@ fn cycle_run(mut vm: Vm) {
         vm.heap.cycle.tries += 1
         let least = if vm.heap.slice_most == 0 { ONE_STEP_WORK } else { vm.heap.slice_most }
         vm.heap.cycle.work = max(vm.heap.cycle.work, least)
-        if !drain(mut vm.heap) { return }
+        if !drain(mut vm.heap) || !passing_settle(mut vm.heap) { return }
         cycle_finish(mut vm)
         if timed && !vm.heap.cycle.brief && vm.heap.time_left() < vm.heap.cycle.budget / 4 * 3 {
             return
@@ -337,7 +340,10 @@ fn roots_scan(mut vm: Vm) {
     }
     vm.heap.remembered.cut(0)
     let to = vm.heap.stack_base
+    passing_ask(mut vm.heap)
     stack_mark(mut vm, from, to)
+    mark_range(mut vm.heap, vm.stack, vm.top)
+    vm.heap.passing.asking = false
     let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
     for i in old..vm.heap.kept.len { if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) } }
     vm.heap.kept_old = vm.heap.kept.len
@@ -649,7 +655,8 @@ pub fn shape_cell(mut vm: Vm) -> Gc<Cell>
 }
 
 pub fn tenure(mut vm: Vm, cell: Gc<Cell>) {
-    if !vm.heap.mark_only(vm.heap.offset(cell.bits)) { return }
+    let was_old = !vm.heap.mark_only(vm.heap.offset(cell.bits))
+    if was_old && !passing_stays(mut vm.heap, cell.bits) { return }
     cell.now().gc = 0
     if !vm.heap.remembered.push(cell.bits) { vm.heap.forgetful = true }
 }

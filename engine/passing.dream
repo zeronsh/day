@@ -1,0 +1,208 @@
+use gc.{alloc, barrier_cell, collect_young, tenure}
+use heap.Heap
+use layout.{ARRAY, AUX, BIGINT, BOX, FUNCTION, GC_BLACK, Gc, INTERNAL, OBJECT, STRING, STR_ATOM}
+use platform.stack_wipe
+use mark.{drain, resume}
+use sizes.{BLOCK, CLASS_LEAF, GRANULE}
+use space.{put_word, word_at}
+use trace.trace_cell
+use vm.{Vm, vm_new}
+
+const MOST: usize = 64
+const ROOM_LEAST: i64 = 0x1_0000
+
+pub struct Passing {
+    cells: [u64; MOST] = [0; MOST]
+    aside: [u64; MOST] = [0; MOST]
+    n_cells: usize = 0
+    n_aside: usize = 0
+    pub asking: bool = false
+    pub lifted: bool = false
+    invariant n_cells <= MOST && n_aside <= MOST
+}
+
+fn may_pass(head: u64) -> bool {
+    let kind = (head / 0x1_0000_0000 % 256) as u8
+    if kind == STRING { return head / 0x100_0000_0000 % 256 & STR_ATOM as u64 == 0 }
+    kind == ARRAY ||
+        kind == OBJECT ||
+        kind == FUNCTION ||
+        kind == AUX ||
+        kind == BOX ||
+        kind == BIGINT
+}
+
+fn put_mark(h: Heap, cell: u64, marked: bool) {
+    let off = h.offset(cell)
+    let (word, bit) = ((off / 1024) as usize, 1u64 << (off / GRANULE % 64))
+    let old = h.tables.marks.read(word)
+    h.tables.marks.write(word, if marked { old | bit } else { old & ~bit })
+}
+
+impl Heap {
+    @noinline
+    pub fn set_aside(mut self, cell: u64) -> bool {
+        if !may_pass(word_at(cell)) { return false }
+        let n = self.passing.n_aside
+        for held in self.passing.aside[..n] { if held == cell { return true } }
+        if n == MOST { return false }
+        self.passing.aside[n] = cell
+        self.passing.n_aside = n + 1
+        true
+    }
+    @cold
+    @noinline
+    pub fn was_passing(self, cell: u64) -> bool {
+        self.passing.lifted && self.passing.cells[..self.passing.n_cells].contains(cell)
+    }
+}
+
+@noinline
+pub fn passing_stays(mut h: Heap, cell: u64) -> bool {
+    let n = h.passing.n_cells
+    for i in 0..n {
+        if h.passing.cells[i] != cell { continue }
+        h.passing.cells[i] = h.passing.cells[n - 1]
+        h.passing.n_cells = n - 1
+        return true
+    }
+    false
+}
+
+pub fn passing_ask(mut h: Heap) {
+    h.passing.n_aside = 0
+    h.passing.asking = !h.cycle.full && h.finals.len == 0
+}
+
+pub fn passing_lift(mut h: Heap, full: bool) {
+    if full {
+        h.passing.n_cells = 0
+        return
+    }
+    for cell in h.passing.cells[..h.passing.n_cells] { put_mark(h, cell, false) }
+    h.passing.lifted = h.passing.n_cells > 0
+}
+
+pub fn passing_keep(mut h: Heap) {
+    if !h.passing.lifted { return }
+    let n = h.passing.n_cells
+    for i in 0..n { h.mark(h.passing.cells[i]) }
+    h.passing.n_cells = 0
+    h.passing.lifted = false
+}
+
+fn storage_of(h: Heap, cell: u64) -> u64 {
+    let head = word_at(cell)
+    let kind = (head / 0x1_0000_0000 % 256) as u8
+    if kind < OBJECT || head % 0x1_0000_0000 == 0 { return 0 }
+    let at = h.storage_at(word_at(cell + 8) -% 16)
+    if at == 0 || h.is_marked(at) { 0 } else { at }
+}
+
+pub fn passing_settle(mut h: Heap) -> bool {
+    let n = h.passing.n_aside
+    for i in 0..n {
+        let head = word_at(h.passing.aside[i])
+        let shape = head % 0x1_0000_0000 * GRANULE
+        if (head / 0x1_0000_0000 % 256) as u8 >= OBJECT && shape != 0 { h.mark(h.base + shape) }
+    }
+    if n > 0 && !drain(mut h) { return false }
+    for i in 0..n { h.mark(h.passing.aside[i]) }
+    let work = h.cycle.work
+    h.cycle.work = i64.MAX
+    var count = 0usize
+    var room = max(h.young, ROOM_LEAST)
+    var whole = !h.cycle.overflowed
+    while whole {
+        let cell = h.stack.pop() else { break }
+        if cell % 8 != 0 {
+            resume(mut h, cell)
+            continue
+        }
+        let storage = storage_of(h, cell)
+        whole = may_pass(word_at(cell)) && count + 2 <= MOST
+        trace_cell(mut h, cell)
+        room -= h.cell_bytes(cell) as i64
+        if storage != 0 { room -= h.cell_bytes(storage) as i64 }
+        whole = whole && room >= 0 && !h.cycle.overflowed
+        if !whole { break }
+        h.passing.aside[count] = cell
+        count += 1
+        if storage != 0 {
+            h.passing.aside[count] = storage
+            count += 1
+        }
+    }
+    h.cycle.work = work
+    if !drain(mut h) { return false }
+    h.passing.lifted = false
+    h.passing.n_cells = if whole { count } else { 0 }
+    if !whole { return true }
+    for cell in h.passing.aside[..count] {
+        put_word(cell, word_at(cell) & ~((GC_BLACK as u64) << 48))
+    }
+    h.passing.cells = h.passing.aside
+    true
+}
+
+struct Young {
+    vm: Vm
+    hidden: u64
+}
+
+const HIDING: u64 = 0x5555_0000_0000_0000
+
+@noinline
+fn young_new(bytes: usize) -> Young {
+    var vm = vm_new() else { panic("no memory") }
+    vm.top = vm.stack + 8
+    let cell = alloc(mut vm, bytes, AUX) catch { _ => panic("no memory") }
+    put_word(vm.stack, cell.bits)
+    let hidden = cell.bits ^ HIDING
+    Young { move vm, hidden }
+}
+
+@noinline
+fn is_kept(y: Young) -> bool { y.vm.heap.is_marked(y.hidden ^ HIDING) }
+
+@noinline
+fn young_turn(mut y: Young) {
+    let _ = stack_wipe<512>()
+    collect_young(mut y.vm)
+}
+
+test "a cell the stack alone holds lives as long as the stack holds it"(size: u16) {
+    var y = young_new(64 + size as usize)
+    for _ in 0..3 {
+        young_turn(mut y)
+        expect is_kept(y) && y.vm.heap.passing.n_cells == 1
+    }
+    put_word(y.vm.stack, 0)
+    young_turn(mut y)
+    expect !is_kept(y) && y.vm.heap.passing.n_cells == 0
+    y.vm.close()
+}
+
+test "a cell that is to stay stays"(size: u16) {
+    var y = young_new(64 + size as usize)
+    young_turn(mut y)
+    tenure(mut y.vm, Gc.at(y.hidden ^ HIDING))
+    put_word(y.vm.stack, 0)
+    for _ in 0..3 { young_turn(mut y) }
+    expect is_kept(y) && y.vm.heap.passing.n_cells == 0
+    y.vm.close()
+}
+
+test "a cell an old one holds is old"(size: u16) {
+    var y = young_new(64 + size as usize)
+    let owner = alloc(mut y.vm, 32, INTERNAL) catch { _ => panic("no memory") }
+    tenure(mut y.vm, owner)
+    put_word(owner.bits + 8, y.hidden ^ HIDING)
+    barrier_cell(mut y.vm, owner)
+    young_turn(mut y)
+    expect is_kept(y) && y.vm.heap.passing.n_cells == 0
+    put_word(y.vm.stack, 0)
+    young_turn(mut y)
+    expect is_kept(y)
+    y.vm.close()
+}

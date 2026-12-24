@@ -361,13 +361,15 @@ impl Heap {
         if count > LONG && mark_later(mut self, from, from + count * 8, TAG_VALUES) { return }
         for i in 0..count { self.mark(word_at(from + i * 8)) }
     }
-    pub fn mark_storage(mut self, at: u64) {
+    pub fn storage_at(self, at: u64) -> u64 {
         let off = self.offset(at)
-        if off >= self.limit_bytes() { return }
         let tables = self.tables
-        if off < tables.held as u64 * BLOCK {
-            let _ = self.mark_only(storage_start(tables.blocks, tables.held as u64 * BLOCK, off))
-        }
+        if off >= self.limit_bytes() || off >= tables.held as u64 * BLOCK { return 0 }
+        self.base + storage_start(tables.blocks, tables.held as u64 * BLOCK, off)
+    }
+    pub fn mark_storage(mut self, at: u64) {
+        let start = self.storage_at(at)
+        if start != 0 { let _ = self.mark_only(self.offset(start)) }
     }
     pub fn mark_inside(mut self, word: u64) {
         let off = self.offset(word)
@@ -387,9 +389,9 @@ impl Heap {
             let alive = if start < info.sweep as u64 {
                 (word_at(at) / 0x1_0000_0000) as u8 != FREE
             } else {
-                self.cycle.full && self.was_marked(at)
+                self.cycle.full && self.was_marked(at) || self.was_passing(at)
             }
-            if !alive { return }
+            if !alive || self.passing.asking && self.set_aside(at) { return }
             marks.put(word, marks.get(word) | bit)
             if info.class as usize >= CLASS_LEAF { return }
             let n = self.stack.len
@@ -400,13 +402,18 @@ impl Heap {
                 self.push(at)
             }
         } else if info.state == LARGE {
-            self.mark(self.base +% (off - off % BLOCK))
+            self.mark_large(self.base +% (off - off % BLOCK))
         } else if info.state == TAIL {
             let start = info.link
             if off - start as u64 * BLOCK < self.block(start).bytes {
-                self.mark(self.block_at(start))
+                self.mark_large(self.block_at(start))
             }
         }
+    }
+    @noinline
+    fn mark_large(mut self, at: u64) {
+        if self.passing.asking && !self.is_marked(at) && self.set_aside(at) { return }
+        self.mark(at)
     }
 }
 
