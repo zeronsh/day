@@ -13,6 +13,7 @@ use layout.{
     STR_LATIN1, STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown
 }
 use object.{box_new, box_store}
+use quick_string.unit_at
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
 use std.cpu.{likely, unlikely}
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
@@ -1034,13 +1035,10 @@ fn op_get_elem_other() {
     if x.bits >= t {
         let n = x.to_int() as u32
         if kind == STRING {
-            let s: Gc<Text> = Gc.at(v.bits)
-            if n < s.len {
-                if s.cell.flags & (STR_ROPE | STR_SLICE | STR_LATIN1) == STR_LATIN1 {
-                    let unit = s.narrow(n as usize, 1)[0]
-                    r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
-                    go! {}
-                }
+            let unit = unit_at(v, x, t, m)
+            if unit < 256 {
+                r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
+                go! {}
             }
         } else if kind >= OBJECT && kind != TYPED_ARRAY && !o.has(SLOW_ELEMENTS) {
             if n < o.extent().len && o.element(n).get() != EMPTY {
