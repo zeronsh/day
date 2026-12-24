@@ -1,12 +1,12 @@
 use heap.{Block, CARD_BYTES, Heap, LARGE, MIXED, MIXED_HEAD, SMALL, TAIL, start_below}
 use layout.{
-    ARRAY, BOX, BYTES, FREE, FUNCTION, GC_BLACK, GC_PENDING, MAP, OBJECT, OWN_ELEMENTS, SET, SHAPE,
-    SHAPE_MANY_CHILDREN, SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
+    ARRAY, BOX, BYTES, CODE, FREE, FUNCTION, GC_BLACK, GC_PENDING, MAP, OBJECT, OWN_ELEMENTS, SET,
+    SHAPE, SHAPE_MANY_CHILDREN, SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
 }
 use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, cell_start}
 use space.{Row, any_inside, fetch_soon, half_at, ids_inside, put_word, word_at}
 use std.cpu.{likely, unlikely}
-use trace.trace_cell
+use trace.{NATIVES, NATIVE_MORE_AT, OBJECTS, plan_of, trace_cell}
 
 pub const TAG_VALUES: u64 = 1
 pub const TAG_RAW: u64 = 3
@@ -29,6 +29,7 @@ struct Marker {
     blocks: Row<Block>
     stack: Row<u64>
     room: usize
+    full: bool
     invariant room == 0 || room + ROOM <= stack.len
     invariant limit <= marks.len as u64 * WORD_BYTES
     invariant limit <= blocks.len as u64 * BLOCK
@@ -182,7 +183,8 @@ fn marker_of(h: Heap) -> Marker
         marks: tables.marks,
         blocks: tables.blocks,
         stack: h.stack.row,
-        room: if h.stack.row.len >= ROOM { h.stack.row.len - ROOM } else { 0 }
+        room: if h.stack.row.len >= ROOM { h.stack.row.len - ROOM } else { 0 },
+        full: h.cycle.full
     }
 }
 
@@ -323,11 +325,36 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
             m.marks.put(word, m.marks.get(word) | 1 << (table / GRANULE % 64))
             from = word_at(next +% 24)
             count = if kind == MAP as u64 { used * 2 } else { used }
-        } else if kind != BYTES as u64 &&
-            (kind != STRING as u64 ||
-                head / 0x100_0000_0000 % 256 & (STR_ROPE | STR_SLICE) as u64 != 0)
-        {
-            break next
+        } else if kind == STRING as u64 {
+            let flags = head / 0x100_0000_0000 % 256
+            count = if flags & STR_ROPE as u64 != 0 {
+                2
+            } else if flags & STR_SLICE as u64 != 0 {
+                1
+            } else {
+                0
+            }
+        } else if kind == CODE as u64 {
+            let closure = half_at(next +% CODE_CLOSURE_AT) as u64 * GRANULE
+            let k = word_at(next +% CODE_K_AT)
+            count =
+                half_at(next +% CODE_COUNT_AT) as usize +| half_at(next +% CODE_INNER_AT) as usize
+            if count > LONG as usize || m.full { break next }
+            if closure != 0 && closure < m.limit { n = m.push(n, closure) }
+            n = m.value(n, word_at(next +% CODE_NAME_AT))
+            n = m.value(n, word_at(next +% CODE_SOURCE_AT))
+            m.storage(k -% 16)
+            from = k
+        } else if kind != BYTES as u64 {
+            let plan = plan_of(kind as u8)
+            if plan.how != OBJECTS && plan.how != NATIVES { break next }
+            if plan.how == NATIVES && half_at(next +% NATIVE_MORE_AT) != 0 { break next }
+            if shape == 0 || shape >= m.limit || word_at(next +% 8) -% m.base < m.limit {
+                break next
+            }
+            if unlikely(m.is_new(m.base +% shape)) { n = m.push(n, shape) }
+            from = next +% plan.words.trailing_zeros() as u64 *% 8
+            count = (plan.words >> plan.words.trailing_zeros() % 32).count_ones() as usize
         }
         while count > 0
             invariant n + count <= m.stack.len
@@ -353,6 +380,12 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
     found
 }
 
+const CODE_K_AT: u64 = 16
+const CODE_CLOSURE_AT: u64 = 32
+const CODE_NAME_AT: u64 = 40
+const CODE_SOURCE_AT: u64 = 48
+const CODE_COUNT_AT: u64 = 68
+const CODE_INNER_AT: u64 = 72
 const SLOTS_AT: u64 = 52
 const SHAPE_CHILD_AT: u64 = 32
 const SHAPE_KEY_AT: u64 = 40

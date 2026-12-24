@@ -8,8 +8,9 @@ use collection.collapse
 use heap.Heap
 use layout.{
     ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator,
-    HOLDS_TREE, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN,
-    SHARED_ARRAY_BUFFER, TYPED_ARRAY, Collection, WeakRef, FinalTable, FinalCell, Registry
+    HOLDS_TREE, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN, ERROR,
+    NATIVE_FUNCTION, PROXY, REGEXP, SHARED_ARRAY_BUFFER, TYPED_ARRAY, Collection, WeakRef,
+    FinalTable, FinalCell, Registry
 }
 use mark.{TAG_RAW, LONG, mark_ids, mark_keys, mark_later, mark_range}
 use sizes.GRANULE
@@ -33,6 +34,7 @@ pub const REGISTRIES: u32 = 13
 pub const GENERATORS: u32 = 14
 pub const HIDDEN: u32 = 15
 pub const TICKETS: u32 = 16
+pub const NATIVES: u32 = 17
 
 const HOW: u32 = 0x100_0000
 const KINDS: usize = HOST as usize + 1
@@ -55,6 +57,10 @@ comptime fn plans() -> [u32; KINDS] {
     t[OBJECT as usize] = SLOTTED * HOW
     t[ARRAY as usize] = OBJECTS * HOW
     t[FUNCTION as usize] = FUNCTIONS * HOW
+    t[NATIVE_FUNCTION as usize] = NATIVES * HOW + 0b1_0000
+    t[PROXY as usize] = OBJECTS * HOW + 0b1100
+    t[ERROR as usize] = OBJECTS * HOW + 0b11_1100
+    t[REGEXP as usize] = OBJECTS * HOW + 0b1100
     t[BOOLEAN as usize] = OBJECTS * HOW + 0b100
     t[NUMBER as usize] = OBJECTS * HOW + 0b100
     t[STRING_OBJECT as usize] = OBJECTS * HOW + 0b100
@@ -95,6 +101,7 @@ pub fn plan_of(kind: u8) -> Plan {
 }
 
 const CLOSURE_AT: u64 = 32
+pub const NATIVE_MORE_AT: u64 = 44
 const GENERATOR_BYTES: u64 = 56
 const COLLECTION_MAPS: u8 = MAP
 const FINAL_CELLS_AT: u64 = 16
@@ -140,6 +147,10 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     trace_object(mut h, cell, head)
     trace_words(mut h, cell, plan.words)
     if plan.how == OBJECTS { return }
+    if plan.how == NATIVES {
+        if half_at(cell + NATIVE_MORE_AT) == 0 { return }
+        return trace_raw(mut h, cell + 48, cell + h.cell_bytes(cell))
+    }
     if plan.how == SLOTTED { return h.mark_words(cell + 16, head / 0x100_0000_0000_0000) }
     if plan.how == FUNCTIONS { return h.mark_words(cell + 16, h.cell_bytes(cell) / 8 - 2) }
     if plan.how == LOOSE { return trace_raw(mut h, cell + 16, cell + h.cell_bytes(cell)) }
