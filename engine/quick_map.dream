@@ -1,6 +1,8 @@
 use bytecode.Ins
 use calls.{op_call_native, op_call_quick, op_unwind}
-use collection.{Found, drop_entry, entry_bytes, grow, hash_of, mask_of, slot_place, slot_with}
+use collection.{
+    Found, drop_entry, entry_bytes, grow, has_pairs, hash_of, mask_of, slot_place, slot_with
+}
 use frame.Regs
 use gc.barrier_at
 use layout.{
@@ -23,9 +25,6 @@ const FRESH_TEXT: u64 = 1
 
 pub const GET: u8 = 0
 pub const HAS: u8 = 1
-
-@inline
-fn has_pairs(kind: u8) -> bool { kind == MAP || kind == WEAK_MAP }
 
 @inline
 fn is_weak(kind: u8) -> bool { kind == WEAK_MAP || kind == WEAK_SET }
@@ -144,11 +143,11 @@ fn op_entry_barrier() {
 
 @op
 @noinline
-fn op_grow<const PAIRS: bool>() {
+fn op_grow() {
     sync(mut vm, pc, r, k)
     let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
     let acc = 0.0
-    if try grow<PAIRS>(mut vm, c) is Err(_) { jump! { op_unwind } }
+    if try grow(mut vm, c) is Err(_) { jump! { op_unwind } }
     jump! { op_call_quick }
 }
 
@@ -200,7 +199,7 @@ fn op_entry_new<const PAIRS: bool>() {
     let c: Gc<Collection> = Gc.at(this.bits)
     let table = c.held()
     let used = table.used
-    if unlikely(used == table.cap) { jump! { op_grow<PAIRS> } }
+    if unlikely(used == table.cap) { jump! { op_grow } }
     put_half(slot_place(table.bits, at), tag | used +% 1)
     let entry = c.entries +% used as u64 *% entry_bytes(PAIRS)
     put_word(entry, key.bits)
@@ -273,13 +272,13 @@ pub fn op_store<const KIND: u8>() {
 
 @op
 @noinline
-fn op_entry_gone<const KIND: u8>() {
+fn op_entry_gone() {
     let found = Found { entry: k.at, slot: t }
     let (k, t) = (Regs { at: r.link(1).bits }, TAG_INT)
     let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
     let cap = c.held().cap
     if cap > 16 && c.size <= cap / 8 { jump! { op_call_native } }
-    if KIND == MAP { drop_entry<true>(c, found) } else { drop_entry<false>(c, found) }
+    drop_entry(c, found)
     r.set(i.a(), TRUE)
     let pc = pc.on(1)
     go! {}
@@ -305,7 +304,7 @@ pub fn op_drop<const KIND: u8>() {
             let entry = c.entries +% index *% entry_bytes(has_pairs(KIND))
             if likely(word_at(entry) == key.bits) {
                 let (k, t) = (Regs { at: entry }, at)
-                jump! { op_entry_gone<KIND> }
+                jump! { op_entry_gone }
             }
             if !is_weak(KIND) {
                 let k = Regs { at: entry }

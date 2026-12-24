@@ -1,4 +1,5 @@
 use math
+use value.Value
 use math.{ExactSum, Random}
 
 const EXACT: [(str, f64, f64); 142] = [
@@ -172,6 +173,12 @@ fn found(name: str, x: f64) -> f64 {
 }
 
 fn same(a: f64, b: f64) -> bool { a.to_bits() == b.to_bits() || a != a && b != b }
+
+fn long_side(sides: [f64]) -> f64 {
+    var values = [Value.int(0); 4]
+    for (i, x) in sides.iter().enumerate() { values[i % 4] = Value.number(x) }
+    math.hypot(values[..min(sides.len, 4)])
+}
 
 test "values are the nearest doubles" {
     for (name, x, y) in EXACT { expect same(found(name, x), y) }
@@ -355,11 +362,11 @@ test "rounding" {
 }
 
 test "lengths" {
-    expect math.hypot([]) == 0.0 && math.hypot([-3.0]) == 3.0 && math.hypot([3.0, -4.0]) == 5.0
-    expect math.hypot([2.0, 3.0, 6.0]) == 7.0 && math.hypot([f64.NAN, 1.0, -INF]) == INF
-    expect same(math.hypot([f64.NAN, 1.0, 2.0]), f64.NAN)
-    expect math.hypot([2e300, 3e300, 6e300]) == 7e300 && math.hypot([0.0, -0.0, 0.0]) == 0.0
-    expect math.hypot([1e-323, 1.5e-323, 3e-323]) == 3.5e-323
+    expect long_side([]) == 0.0 && long_side([-3.0]) == 3.0 && long_side([3.0, -4.0]) == 5.0
+    expect long_side([2.0, 3.0, 6.0]) == 7.0 && long_side([f64.NAN, 1.0, -INF]) == INF
+    expect same(long_side([f64.NAN, 1.0, 2.0]), f64.NAN)
+    expect long_side([2e300, 3e300, 6e300]) == 7e300 && long_side([0.0, -0.0, 0.0]) == 0.0
+    expect long_side([1e-323, 1.5e-323, 3e-323]) == 3.5e-323
 }
 
 fn total(xs: [f64]) -> f64 {

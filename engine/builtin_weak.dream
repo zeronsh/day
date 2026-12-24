@@ -1,4 +1,4 @@
-use builtin_map.{collected, value_in}
+use builtin_map.{collected, delete, get, get_or_insert, get_or_insert_computed, has, set, value_in}
 use calls.call
 use callback.require_callable
 use collection.{collection_new, find, put, remove}
@@ -19,21 +19,21 @@ use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 pub const WEAK_MAP: [Member; 7] = [
-    method("delete", 1, delete<true>),
-    method("get", 1, weak_get, quick.WEAK_MAP_GET),
-    method("set", 2, weak_set, quick.WEAK_MAP_SET),
-    method("has", 1, has<true>, quick.WEAK_MAP_HAS),
-    method("getOrInsert", 2, weak_get_or_insert),
-    method("getOrInsertComputed", 2, weak_get_or_insert_computed),
+    method("delete", 1, delete, quick.WEAK_MAP_DELETE),
+    method("get", 1, get, quick.WEAK_MAP_GET),
+    method("set", 2, set, quick.WEAK_MAP_SET),
+    method("has", 1, has, quick.WEAK_MAP_HAS),
+    method("getOrInsert", 2, get_or_insert, quick.WEAK_MAP_INSERT),
+    method("getOrInsertComputed", 2, get_or_insert_computed, quick.WEAK_MAP_COMPUTED),
     tag("WeakMap")
 ]
 
 pub const WEAK_MAP_CTOR: [Member; 0] = []
 
 pub const WEAK_SET: [Member; 4] = [
-    method("delete", 1, delete<false>),
-    method("has", 1, has<false>, quick.WEAK_SET_HAS),
-    method("add", 1, weak_add, quick.WEAK_SET_ADD),
+    method("delete", 1, delete, quick.WEAK_SET_DELETE),
+    method("has", 1, has, quick.WEAK_SET_HAS),
+    method("add", 1, set, quick.WEAK_SET_ADD),
     tag("WeakSet")
 ]
 
@@ -58,98 +58,23 @@ pub fn is_held_weakly(v: Value) -> bool {
     v.is_object() || v.is_symbol() && v.cell() is Some(s) && s.aux & SYMBOL_REGISTERED == 0
 }
 
-fn weak_key(mut vm: Vm, v: Value) -> Value
+pub fn weak_key(mut vm: Vm, v: Value) -> Value
     fails Thrown
 {
     if !is_held_weakly(v) { fail type_error(mut vm, "% cannot be held weakly", v) }
     v
 }
 
-@inline
-fn receiver<const PAIRS: bool>(mut vm: Vm, this: Value) -> Gc<Collection>
-    fails Thrown
-{
-    let kind = if PAIRS { MAP_KIND } else { SET_KIND }
-    let Some(c) = this.of_kind<Collection>(kind) else { fail wrong_receiver(mut vm, this) }
-    c
-}
-
-fn has<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<PAIRS>(mut vm, this)?
-    Value.bool(find<PAIRS>(mut vm, c, arg(args, 0))?.entry != 0)
-}
-
-fn delete<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<PAIRS>(mut vm, this)?
-    Value.bool(remove<PAIRS>(mut vm, c, arg(args, 0))?)
-}
-
-fn weak_get(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<true>(mut vm, this)?
-    let found = find<true>(mut vm, c, arg(args, 0))?.entry
-    if found == 0 { UNDEFINED } else { value_in(found) }
-}
-
-fn weak_set(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<true>(mut vm, this)?
-    let key = weak_key(mut vm, arg(args, 0))?
-    put<true>(mut vm, c, key, arg(args, 1))?
-    this
-}
-
-fn weak_add(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<false>(mut vm, this)?
-    let key = weak_key(mut vm, arg(args, 0))?
-    put<false>(mut vm, c, key, EMPTY)?
-    this
-}
-
-fn weak_get_or_insert(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<true>(mut vm, this)?
-    let key = weak_key(mut vm, arg(args, 0))?
-    let found = find<true>(mut vm, c, key)?.entry
-    if found != 0 { return value_in(found) }
-    put<true>(mut vm, c, key, arg(args, 1))?
-    arg(args, 1)
-}
-
-fn weak_get_or_insert_computed(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let c = receiver<true>(mut vm, this)?
-    let (key, f) = (weak_key(mut vm, arg(args, 0))?, arg(args, 1))
-    require_callable(mut vm, f)?
-    let found = find<true>(mut vm, c, key)?.entry
-    if found != 0 { return value_in(found) }
-    let value = call(mut vm, f, UNDEFINED, [key])?
-    put<true>(mut vm, c, key, value)?
-    value
-}
-
 pub fn weak_map_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let proto = proto_for(mut vm, this, protos.WEAK_MAP)?
-    collected<true>(mut vm, MAP_KIND, proto, args, quick.WEAK_MAP_SET)?
+    collected(mut vm, this, args, MAP_KIND)?
 }
 
 pub fn weak_set_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let proto = proto_for(mut vm, this, protos.WEAK_SET)?
-    collected<false>(mut vm, SET_KIND, proto, args, quick.WEAK_SET_ADD)?
+    collected(mut vm, this, args, SET_KIND)?
 }
 
 fn keep(mut vm: Vm, r: Gc<WeakRef>) {
@@ -247,9 +172,9 @@ fn registry_register(mut vm: Vm, this: Value, args: [Value]) -> Value
     let Some(table) = r.table.get() else { return UNDEFINED }
     var after = 0u32
     if token != EMPTY && r.tokens.get() is Some(tokens) {
-        let found = find<true>(mut vm, tokens, token)?.entry
+        let found = find(mut vm, tokens, token)?.entry
         if found != 0 { after = value_in(found).to_int() as u32 }
-        put<true>(mut vm, tokens, token, Value.int(i as i32))?
+        put(mut vm, tokens, token, Value.int(i as i32))?
     }
     cell_at(table, i).write(FinalCell { target, held, token, next: after, prev: 0, ready: 0 })
     if after != 0 { cell_at(table, after).now().prev = i }
@@ -277,10 +202,10 @@ fn registry_unregister(mut vm: Vm, this: Value, args: [Value]) -> Value
     let r = registry_of(mut vm, this)?
     let token = weak_key(mut vm, arg(args, 0))?
     let (Some(tokens), Some(table)) = (r.tokens.get(), r.table.get()) else { return FALSE }
-    let found = find<true>(mut vm, tokens, token)?.entry
+    let found = find(mut vm, tokens, token)?.entry
     if found == 0 { return FALSE }
     var i = value_in(found).to_int() as u32
-    remove<true>(mut vm, tokens, token)?
+    remove(mut vm, tokens, token)?
     while i != 0 {
         let cell = cell_at(table, i)
         let after = cell.next
@@ -306,9 +231,9 @@ fn unlink(mut vm: Vm, r: Gc<Registry>, table: Gc<FinalTable>, i: u32)
         cell_at(table, cell.prev).now().next = cell.next
     } else if cell.token != EMPTY && r.tokens.get() is Some(tokens) {
         if cell.next != 0 {
-            put<true>(mut vm, tokens, cell.token, Value.int(cell.next as i32))?
+            put(mut vm, tokens, cell.token, Value.int(cell.next as i32))?
         } else {
-            remove<true>(mut vm, tokens, cell.token)?
+            remove(mut vm, tokens, cell.token)?
         }
     }
 }

@@ -1,5 +1,7 @@
+use convert.f64_to_int32
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
+use value.Value
 
 struct Two {
     hi: f64
@@ -898,11 +900,14 @@ pub fn acos(x: f64) -> f64 {
 
 pub fn cbrt(x: f64) -> f64 { x.cbrt() }
 
-pub fn hypot(values: [f64]) -> f64 {
-    if values is [a, b] { return a.hypot(b) }
+@inline
+fn held(v: Value) -> f64 { if v.is_int() { v.to_int() as f64 } else { v.to_double() } }
+
+pub fn hypot(values: [Value]) -> f64 {
+    if values is [a, b] { return held(a).hypot(held(b)) }
     var (peak, other) = (0.0, false)
-    for x in values {
-        let size = x.abs()
+    for v in values {
+        let size = held(v).abs()
         if size == f64.INFINITY { return size }
         if size != size { other = true }
         if size > peak { peak = size }
@@ -912,8 +917,8 @@ pub fn hypot(values: [f64]) -> f64 {
     let size = (peak.to_bits() >> 52).clamp(1, 2045)
     let unit = f64.from_bits(2046 - size << 52)
     var total = Two { hi: 0.0 }
-    for x in values {
-        let part = x * unit
+    for v in values {
+        let part = held(v) * unit
         let square = part * part
         total = total.plus(Two { hi: square, lo: part.mul_add(part, -square) })
     }
@@ -922,6 +927,18 @@ pub fn hypot(values: [f64]) -> f64 {
 
 @inline
 pub fn remainder(x: f64, y: f64) -> f64 { x % y }
+
+pub fn floor(x: f64) -> f64 { x.floor() }
+
+pub fn ceil(x: f64) -> f64 { x.ceil() }
+
+pub fn trunc(x: f64) -> f64 { x.trunc() }
+
+pub fn sqrt(x: f64) -> f64 { x.sqrt() }
+
+pub fn abs(x: f64) -> f64 { x.abs() }
+
+pub fn leading(x: f64) -> f64 { clz32(f64_to_int32(x)) as f64 }
 
 @inline
 pub fn round(x: f64) -> f64 {
@@ -987,6 +1004,7 @@ pub struct Random {
     pub second: u64
 }
 
+@noinline
 fn stirred(x: u64) -> u64 {
     let x = (x ^ x >> 30) *% 0xbf58476d1ce4e5b9
     let x = (x ^ x >> 27) *% 0x94d049bb133111eb
@@ -1028,30 +1046,17 @@ impl ExactSum {
         let at = (if power == 0 { 0 } else { power - 1 }) as usize
         let (limb, off) = (at / 64, at as u32 % 64)
         let (low, high) = (mantissa << off, mantissa >> 1 >> (63 - off))
-        if x < 0.0 { self.take(limb, low, high) } else { self.give(limb, low, high) }
+        self.give(limb, low, high, if x < 0.0 { u64.MAX } else { 0 })
     }
-    fn give(mut self, limb: usize, low: u64, high: u64)
+    fn give(mut self, limb: usize, low: u64, high: u64, flip: u64)
         requires limb < 32
     {
-        var (sum, carry) = self.limbs[limb].overflowing_add(low)
-        self.limbs[limb] = sum
+        var (sum, carry) = (self.limbs[limb] ^ flip).overflowing_add(low)
+        self.limbs[limb] = sum ^ flip
         var more = high
         for i in limb + 1..36 {
-            (sum, carry) = self.limbs[i].overflowing_add(more +% carry as u64)
-            self.limbs[i] = sum
-            if !carry { return }
-            more = 0
-        }
-    }
-    fn take(mut self, limb: usize, low: u64, high: u64)
-        requires limb < 32
-    {
-        var (sum, carry) = self.limbs[limb].overflowing_sub(low)
-        self.limbs[limb] = sum
-        var more = high
-        for i in limb + 1..36 {
-            (sum, carry) = self.limbs[i].overflowing_sub(more +% carry as u64)
-            self.limbs[i] = sum
+            (sum, carry) = (self.limbs[i] ^ flip).overflowing_add(more +% carry as u64)
+            self.limbs[i] = sum ^ flip
             if !carry { return }
             more = 0
         }

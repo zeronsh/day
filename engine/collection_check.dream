@@ -118,7 +118,7 @@ fn is_same(mut vm: Vm, a: Value, b: Value) -> bool
 fn follow<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, m: Model, mut f: Follower)
     fails Thrown
 {
-    let entry = f.walk.next<PAIRS>(mut vm, c)?
+    let entry = f.walk.next(mut vm, c)?
     while f.at < m.pairs.len && !m.pairs[f.at].here { f.at += 1 }
     if entry == 0 {
         expect f.at >= m.pairs.len
@@ -157,7 +157,7 @@ fn played<const PAIRS: bool>(mut vm: Vm, seed: u64)
     room.put(250, c.value())
     let keys = [16, 100, KEYS][m.pick(3)]
     let calm = [40, 1000, 20000][m.pick(3)]
-    if m.pick(4) == 0 { foresee<PAIRS>(mut vm, c, m.pick(100) as u32)? }
+    if m.pick(4) == 0 { foresee(mut vm, c, m.pick(100) as u32)? }
     var followers: Vec<Follower> = []
     let adds = 20 + m.pick(60)
     for step in 0..4000 {
@@ -170,12 +170,12 @@ fn played<const PAIRS: bool>(mut vm: Vm, seed: u64)
             m.at = [-1; KEYS]
             m.size = 0
         } else if kind < adds {
-            put<PAIRS>(mut vm, c, key, Value.int(step))?
+            put(mut vm, c, key, Value.int(step))?
             m.put(id, step)
         } else if kind < 90 {
-            expect remove<PAIRS>(mut vm, c, key)? == m.remove(id)
+            expect remove(mut vm, c, key)? == m.remove(id)
         } else {
-            let found = find<PAIRS>(mut vm, c, key)?.entry
+            let found = find(mut vm, c, key)?.entry
             let at = m.at[id]
             expect (found != 0) == (at >= 0)
             if PAIRS && found != 0 {
@@ -207,7 +207,7 @@ fn played<const PAIRS: bool>(mut vm: Vm, seed: u64)
         if m.pick(700) == 0 { collect(mut vm) }
         if m.pick(1500) == 0 && !followers.iter().any(|f| { f.open }) {
             let other = collection_new(mut vm, c.object.cell.kind, proto)?
-            copy_into<PAIRS>(mut vm, other, c)?
+            copy_into(mut vm, other, c)?
             clear(mut vm, c)
             c = other
             room.put(250, c.value())

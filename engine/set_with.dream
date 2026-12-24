@@ -134,7 +134,7 @@ fn operands(mut vm: Vm, this: Value, args: [Value]) -> (Gc<Collection>, Other)
 fn holds(mut vm: Vm, set: Gc<Collection>, key: Value) -> bool
     fails Thrown
 {
-    find<false>(mut vm, set, key)?.entry != 0
+    find(mut vm, set, key)?.entry != 0
 }
 
 impl Other {
@@ -166,7 +166,7 @@ impl Keys {
         fails Thrown
     {
         let Some(set) = self.set.get() else { return step_by(mut vm, self.iter, self.next)? }
-        let entry = self.at.next<false>(mut vm, set)?
+        let entry = self.at.next(mut vm, set)?
         if entry == 0 { DONE } else { Value { bits: word_at(entry) } }
     }
     fn close(mut self, mut vm: Vm)
@@ -191,7 +191,7 @@ fn set_like(mut vm: Vm, from: Gc<Collection>) -> Gc<Collection>
     fails Thrown
 {
     let set = set_blank(mut vm)?
-    copy_into<false>(mut vm, set, from)?
+    copy_into(mut vm, set, from)?
     set
 }
 
@@ -209,7 +209,7 @@ fn sift(
         let key = Value { bits: word_at(from.entries +% at as u64 *% 8) }
         if key == EMPTY { continue }
         let h = hash_again(key)
-        if (find_hashed<false>(mut vm, against, h, key)?.entry != 0) != wanted { continue }
+        if (find_hashed(mut vm, against, h, key)?.entry != 0) != wanted { continue }
         let Some(made) = into.get() else { return true }
         append(mut vm, made, h, key)?
     }
@@ -225,7 +225,7 @@ pub fn set_union(mut vm: Vm, this: Value, args: [Value]) -> Value
     loop {
         let key = keys.next_key(mut vm)?
         if key == DONE { return made.value() }
-        put<false>(mut vm, made, key, EMPTY)?
+        put(mut vm, made, key, EMPTY)?
     }
 }
 
@@ -246,7 +246,7 @@ pub fn set_intersection(mut vm: Vm, this: Value, args: [Value]) -> Value
         let key = keys.next_key(mut vm)?
         if key == DONE { return made.value() }
         let both = if small { other.holds(mut vm, key)? } else { holds(mut vm, set, key)? }
-        if both { put<false>(mut vm, made, key, EMPTY)? }
+        if both { put(mut vm, made, key, EMPTY)? }
     }
 }
 
@@ -272,7 +272,7 @@ pub fn set_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
     loop {
         let key = keys.next_key(mut vm)?
         if key == DONE { return made.value() }
-        if !small || other.holds(mut vm, key)? { remove<false>(mut vm, made, key)? }
+        if !small || other.holds(mut vm, key)? { remove(mut vm, made, key)? }
     }
 }
 
@@ -286,9 +286,9 @@ pub fn set_symmetric_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
         let key = keys.next_key(mut vm)?
         if key == DONE { return made.value() }
         if holds(mut vm, set, key)? {
-            remove<false>(mut vm, made, key)?
+            remove(mut vm, made, key)?
         } else {
-            put<false>(mut vm, made, key, EMPTY)?
+            put(mut vm, made, key, EMPTY)?
         }
     }
 }

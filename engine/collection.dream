@@ -47,6 +47,18 @@ pub fn entry_bytes(pairs: bool) -> u64
 }
 
 @inline
+pub fn has_pairs(kind: u8) -> bool { kind % 2 == MAP % 2 }
+
+@inline
+fn wide(c: Gc<Collection>) -> bool { has_pairs(c.object.cell.kind) }
+
+@inline
+fn step_of(c: Gc<Collection>) -> u32 { 3 + (c.object.cell.kind % 2 == MAP % 2) as u32 }
+
+@inline
+pub fn entry_at(c: Gc<Collection>, index: u64) -> u64 { c.entries +% (index << step_of(c)) }
+
+@inline
 pub fn hash_of(word: u64) -> u64 {
     let (low, high) = word.mul_full(MULTIPLIER)
     low ^ high
@@ -113,16 +125,16 @@ impl Gc<Collection> {
     @inline
     pub fn held(self) -> Gc<Table> { Gc.at(self.table.bits) }
     @inline
-    pub fn probe<const PAIRS: bool>(self, h: u64, key: Value) -> Found {
+    pub fn probe(self, h: u64, key: Value) -> Found {
         let mask = mask_of(self)
         let tag = tag_of(h, mask)
-        let (table, entries) = (self.table.bits, self.entries)
+        let table = self.table.bits
         var i = h >> (self.shift % 64)
         loop {
             let slot = slot_at(table, i)
             let index = index_in(slot, tag)
             if index < mask {
-                let entry = entries +% index *% entry_bytes(PAIRS)
+                let entry = entry_at(self, index)
                 if likely(word_at(entry) == key.bits) { return Found { entry, slot: i } }
             }
             if slot == 0 { return Found { entry: 0, slot: i } }
@@ -177,7 +189,7 @@ fn same_content(mut vm: Vm, a: Value, b: Value) -> bool
 }
 
 @noinline
-fn find_content<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value) -> Found
+fn find_content(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value) -> Found
     fails Thrown
 {
     let mask = mask_of(c)
@@ -187,7 +199,7 @@ fn find_content<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: V
         let slot = slot_at(c.table.bits, i)
         let index = index_in(slot, tag)
         if index < mask {
-            let entry = c.entries +% index *% entry_bytes(PAIRS)
+            let entry = entry_at(c, index)
             if same_content(mut vm, Value { bits: word_at(entry) }, key)? {
                 return Found { entry, slot: i }
             }
@@ -198,19 +210,19 @@ fn find_content<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: V
 }
 
 @inline
-pub fn find_hashed<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value) -> Found
+pub fn find_hashed(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value) -> Found
     fails Thrown
 {
-    if is_content(key) { find_content<PAIRS>(mut vm, c, h, key)? } else { c.probe<PAIRS>(h, key) }
+    if is_content(key) { find_content(mut vm, c, h, key)? } else { c.probe(h, key) }
 }
 
 @noinline
-pub fn find<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value) -> Found
+pub fn find(mut vm: Vm, c: Gc<Collection>, key: Value) -> Found
     fails Thrown
 {
     let key = normal(key)
     let h = key_hash(mut vm, key)?
-    find_hashed<PAIRS>(mut vm, c, h, key)?
+    find_hashed(mut vm, c, h, key)?
 }
 
 fn log_for(live: u32) -> u32
@@ -227,11 +239,11 @@ fn log_for(live: u32) -> u32
     log
 }
 
-pub fn foresee<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, count: u32)
+pub fn foresee(mut vm: Vm, c: Gc<Collection>, count: u32)
     fails Thrown
 {
     let count = min(count, FORESEEN_MOST)
-    if count > 4 { rehash<PAIRS>(mut vm, c, 33 - (count - 1).leading_zeros())? }
+    if count > 4 { rehash(mut vm, c, 33 - (count - 1).leading_zeros())? }
 }
 
 fn ticket_new(mut vm: Vm) -> Gc<Ticket>
@@ -242,7 +254,7 @@ fn ticket_new(mut vm: Vm) -> Gc<Ticket>
 
 @cold
 @noinline
-fn ticket_retire<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>)
+fn ticket_retire(mut vm: Vm, c: Gc<Collection>)
     fails Thrown
 {
     let used = c.held().used as u64
@@ -250,7 +262,7 @@ fn ticket_retire<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>)
     let gone = alloc(mut vm, (used / 64 * 8 + 16) as usize, BYTES)?
     let Some(ticket) = c.held().ticket.get() else { return }
     for at in 0..used {
-        if word_at(c.entries +% at *% entry_bytes(PAIRS)) == EMPTY.bits { mark_gone(gone, at) }
+        if word_at(entry_at(c, at)) == EMPTY.bits { mark_gone(gone, at) }
     }
     ticket.now().gone = gone.link()
     ticket.now().used = used as u32
@@ -278,19 +290,20 @@ fn gone_before(gone: Gc<Cell>, at: u64) -> u64 {
 }
 
 @noinline
-fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
+fn rehash(mut vm: Vm, c: Gc<Collection>, log: u32)
     fails Thrown
 {
     if log > MOST_LOG || log == 0 { fail range_error(mut vm, "Map maximum size exceeded") }
-    let size = entry_bytes(PAIRS)
+    let (pairs, by) = (wide(c), step_of(c))
     let cap = 1u32 << (log - 1)
     let moves = c.held().cap != cap
     var table = c.held()
     if moves {
-        table = alloc(mut vm, (HEAD + cap as u64 * (8 + size)) as usize, BYTES)?.to<Table>()
+        table = alloc(mut vm, (HEAD + cap as u64 * (8 + entry_bytes(pairs))) as usize, BYTES)?
+            .to<Table>()
         table.now().cap = cap
     }
-    if c.held().cursors != 0 && c.size != c.held().used { ticket_retire<PAIRS>(mut vm, c)? }
+    if c.held().cursors != 0 && c.size != c.held().used { ticket_retire(mut vm, c)? }
     if moves {
         table.now().ticket = c.held().ticket
         table.now().cursors = c.held().cursors
@@ -303,16 +316,16 @@ fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
     let to = table.bits + HEAD + cap as u64 * 8
     var count = 0u32
     for at in old.first as u64..old.used as u64 {
-        let from = c.entries +% at *% size
+        let from = c.entries +% (at << by)
         let key = Value { bits: word_at(from) }
         if key == EMPTY { continue }
         let h = if table.content { hash_again(key) } else { hash_of(key.bits) }
         var i = h >> (64 - log)
         while slot_at(table.bits, i) != 0 { i = (i +% 1) & mask }
         put_half(slot_place(table.bits, i), slot_with(h, mask, count))
-        let into = to +% count as u64 *% size
+        let into = to +% (count as u64 << by)
         put_word(into, key.bits)
-        if PAIRS { put_word(into + 8, word_at(from + 8)) }
+        if pairs { put_word(into + 8, word_at(from + 8)) }
         count +%= 1
     }
     table.now().used = count
@@ -324,73 +337,66 @@ fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
     if moves && old.bits != blank_table() { buffer_free(mut vm, old.cell()) }
 }
 
-pub fn grow<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>)
+pub fn grow(mut vm: Vm, c: Gc<Collection>)
     fails Thrown
 {
-    rehash<PAIRS>(mut vm, c, log_for(c.size % 0x1000_0000))?
+    rehash(mut vm, c, log_for(c.size % 0x1000_0000))?
 }
 
-pub fn insert<const PAIRS: bool>(
-    mut vm: Vm,
-    c: Gc<Collection>,
-    h: u64,
-    slot: u64,
-    key: Value,
-    value: Value
-)
+pub fn insert(mut vm: Vm, c: Gc<Collection>, h: u64, slot: u64, key: Value, value: Value)
     fails Thrown
 {
     var slot = slot
     if unlikely(c.held().used == c.held().cap) {
-        grow<PAIRS>(mut vm, c)?
+        grow(mut vm, c)?
         slot = c.free_slot(h)
     }
     let table = c.held()
     let index = table.used
-    let entry = c.entries +% index as u64 *% entry_bytes(PAIRS)
+    let entry = entry_at(c, index as u64)
     put_word(entry, key.bits)
     put_half(slot_place(table.bits, slot), slot_with(h, mask_of(c), index))
     table.now().used = index +% 1
     c.now().size +%= 1
     if is_content(key) { table.now().content = true }
     barrier_at(mut vm, c.cell(), entry, key)
-    if PAIRS {
+    if wide(c) {
         put_word(entry + 8, value.bits)
         barrier_at(mut vm, c.cell(), entry + 8, value)
     }
 }
 
 @noinline
-pub fn put<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value, value: Value)
+pub fn put(mut vm: Vm, c: Gc<Collection>, key: Value, value: Value)
     fails Thrown
 {
     let key = normal(key)
     let h = key_hash(mut vm, key)?
-    let found = find_hashed<PAIRS>(mut vm, c, h, key)?
-    if found.entry == 0 { return insert<PAIRS>(mut vm, c, h, found.slot, key, value)? }
-    if PAIRS {
+    let found = find_hashed(mut vm, c, h, key)?
+    if found.entry == 0 { return insert(mut vm, c, h, found.slot, key, value)? }
+    if wide(c) {
         put_word(found.entry + 8, value.bits)
         barrier_at(mut vm, c.cell(), found.entry + 8, value)
     }
 }
 
 @inline
-pub fn put_plain<const PAIRS: bool>(c: Gc<Collection>, key: Value, value: Value) -> bool {
+pub fn put_plain(c: Gc<Collection>, key: Value, value: Value) -> bool {
     if key.is_double() || is_content(key) || c.object.cell.gc & GC_BLACK != 0 { return false }
     let h = hash_of(key.bits)
-    let found = c.probe<PAIRS>(h, key)
+    let found = c.probe(h, key)
     var entry = found.entry
     if entry == 0 {
         let table = c.held()
         let used = table.used
         if unlikely(used == table.cap) { return false }
-        entry = c.entries +% used as u64 *% entry_bytes(PAIRS)
+        entry = entry_at(c, used as u64)
         put_half(slot_place(table.bits, found.slot), slot_with(h, mask_of(c), used))
         put_word(entry, key.bits)
         table.now().used = used +% 1
         c.now().size +%= 1
     }
-    if PAIRS { put_word(entry +% 8, value.bits) }
+    if wide(c) { put_word(entry +% 8, value.bits) }
     true
 }
 
@@ -398,16 +404,16 @@ pub fn put_plain<const PAIRS: bool>(c: Gc<Collection>, key: Value, value: Value)
 pub fn append(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value)
     fails Thrown
 {
-    insert<false>(mut vm, c, h, c.free_slot(h), key, EMPTY)?
+    insert(mut vm, c, h, c.free_slot(h), key, EMPTY)?
 }
 
-pub fn remove<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value) -> bool
+pub fn remove(mut vm: Vm, c: Gc<Collection>, key: Value) -> bool
     fails Thrown
 {
-    let found = find<PAIRS>(mut vm, c, key)?
+    let found = find(mut vm, c, key)?
     if found.entry == 0 { return false }
-    drop_entry<PAIRS>(c, found)
-    if is_roomy(c) { grow<PAIRS>(mut vm, c)? }
+    drop_entry(c, found)
+    if is_roomy(c) { grow(mut vm, c)? }
     true
 }
 
@@ -415,26 +421,26 @@ pub fn remove<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value) -> b
 pub fn is_roomy(c: Gc<Collection>) -> bool { c.size < c.held().cap / 8 && c.held().cap > 16 }
 
 @inline
-pub fn drop_entry<const PAIRS: bool>(c: Gc<Collection>, found: Found) {
-    let (size, table) = (entry_bytes(PAIRS), c.held())
-    let index = ((found.entry -% c.entries) / size) as u32
+pub fn drop_entry(c: Gc<Collection>, found: Found) {
+    let table = c.held()
+    let index = (found.entry -% c.entries >> step_of(c)) as u32
     put_word(found.entry, EMPTY.bits)
-    if PAIRS { put_word(found.entry + 8, EMPTY.bits) }
+    if wide(c) { put_word(found.entry + 8, EMPTY.bits) }
     c.now().size -%= 1
     let beyond = (found.slot +% 1) & mask_of(c)
     if index +% 1 == table.used && table.cursors == 0 && slot_at(table.bits, beyond) == 0 {
         put_half(slot_place(table.bits, found.slot), 0)
         table.now().used = index
     } else if index == table.first {
-        table.now().first = first_after<PAIRS>(c, index)
+        table.now().first = first_after(c, index)
     }
 }
 
 @inline
-fn first_after<const PAIRS: bool>(c: Gc<Collection>, index: u32) -> u32 {
+fn first_after(c: Gc<Collection>, index: u32) -> u32 {
     let used = c.held().used
     var at = index +% 1
-    while at < used && word_at(c.entries +% at as u64 *% entry_bytes(PAIRS)) == EMPTY.bits
+    while at < used && word_at(entry_at(c, at as u64)) == EMPTY.bits
         decreases used - at
     {
         at += 1
@@ -461,11 +467,11 @@ pub fn clear(mut vm: Vm, c: Gc<Collection>) {
     c.now().size = 0
 }
 
-pub fn copy_into<const PAIRS: bool>(mut vm: Vm, to: Gc<Collection>, from: Gc<Collection>)
+pub fn copy_into(mut vm: Vm, to: Gc<Collection>, from: Gc<Collection>)
     fails Thrown
 {
     if from.size == 0 { return }
-    let size = entry_bytes(PAIRS)
+    let size = entry_bytes(wide(from))
     let room = HEAD + from.held().cap as u64 * (8 + size)
     let table = buffer_new(mut vm, room as usize, BYTES, false)?.to<Table>()
     let old = from.held()
@@ -525,7 +531,7 @@ impl Walk {
     @inline
     fn is_current(self, c: Gc<Collection>) -> bool { self.ticket == c.held().ticket.bits }
     @inline
-    pub fn next<const PAIRS: bool>(mut self, mut vm: Vm, c: Gc<Collection>) -> u64
+    pub fn next(mut self, mut vm: Vm, c: Gc<Collection>) -> u64
         fails Thrown
     {
         if unlikely(!self.is_current(c)) {
@@ -534,7 +540,7 @@ impl Walk {
         }
         let used = c.held().used as u64
         while self.index < used {
-            let entry = c.entries +% self.index *% entry_bytes(PAIRS)
+            let entry = entry_at(c, self.index)
             self.index += 1
             if likely(word_at(entry) != EMPTY.bits) { return entry }
         }
