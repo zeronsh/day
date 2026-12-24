@@ -1,0 +1,764 @@
+use calls.{call, stack_low, too_deep}
+use chars.{Chars, is_latin1, widen}
+use chars.Chars.{Narrow, Wide}
+use elements.nothing
+use frame.Regs
+use json_plan.{BARREN, NAME_LANES, Plan}
+use json_revive.shown_names
+use json_text.{Letter, escape, special}
+use key.Key
+use layout.{
+    ARRAY, BIGINT_OBJECT, BOOLEAN, Cell, Gc, Link, NUMBER, OBJECT, Object, PROXY, RAW_JSON,
+    SPARSE_CAP, STRING, STRING_OBJECT, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown, Wrapper
+}
+use near.{ahead, drop_at, load_at, put_at, room_at}
+use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
+use property.get_index
+use shape.ACCESSOR
+use std.cpu.{likely, unlikely}
+use std.intrinsics.size_of
+use string.{TEXT_MOST, new_narrow, new_text, new_wide, too_long}
+use throw.type_error
+use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
+use vm.Vm
+
+const PLANNED: u64 = 0
+const DENSE: u64 = 1
+const LISTED: u64 = 2
+const ROW: u64 = 3
+const LEVEL: u64 = 4
+const MARGIN: usize = 96
+const FEWEST: usize = 1024
+const KEPT_MOST: usize = 0x10000
+const SCANNED: u64 = 16
+const LENGTH_MOST: i64 = 0x0fff_ffff
+const FORM: u8 = STR_LATIN1 | STR_ROPE | STR_SLICE
+const STRING_MOST: u32 = 32
+
+trait Sink: Letter {
+    fn lanes(at: u64, units: Simd<u8, 16>)
+    fn all(at: u64, units: Simd<u8, 32>)
+    fn two(at: u64, a: u8, b: u8)
+    fn whole(at: u64, x: i32) -> u64
+    fn real(at: u64, x: f64) -> u64
+}
+
+impl Sink for u8 {
+    @inline
+    fn lanes(at: u64, units: Simd<u8, 16>) { drop_at(at, units) }
+    @inline
+    fn all(at: u64, units: Simd<u8, 32>) { drop_at(at, units) }
+    @inline
+    fn two(at: u64, a: u8, b: u8) { put_at<u16>(at, a as u16 | (b as u16) << 8) }
+    @inline
+    fn whole(at: u64, x: i32) -> u64 {
+        at +% i32_write(mut room_at<u8>(at, INT_ROOM), x) as u64
+    }
+    @inline
+    fn real(at: u64, x: f64) -> u64 {
+        at +% f64_write(mut room_at<u8>(at, F64_ROOM), x) as u64
+    }
+}
+
+impl Sink for u16 {
+    @inline
+    fn lanes(at: u64, units: Simd<u8, 16>) { drop_at(at, units.to<u16>()) }
+    @inline
+    fn all(at: u64, units: Simd<u8, 32>) { drop_at(at, units.to<u16>()) }
+    @inline
+    fn two(at: u64, a: u8, b: u8) { put_at<u32>(at, a as u32 | (b as u32) << 16) }
+    @inline
+    fn whole(at: u64, x: i32) -> u64 { u16.real(at, x as f64) }
+    @inline
+    fn real(at: u64, x: f64) -> u64 {
+        var text = [0u8; F64_ROOM]
+        let n = f64_write(mut text, x)
+        u16.lanes(at, Simd.load(text))
+        u16.lanes(at +% 32, Simd.load(text[16..]))
+        at +% n as u64 *% 2
+    }
+}
+
+const TRUE_LANES: [u8] = b"true,           "
+const FALSE_LANES: [u8] = b"false,          "
+const NULL_LANES: [u8] = b"null,           "
+
+@inline
+fn size<T>() -> u64 { size_of<T>() as u64 }
+
+pub struct Writer {
+    text: Gc<Text>
+    at: u64
+    limit: u64
+    level: Regs
+    floor: Regs
+    wide: bool
+    careful: bool
+    plain: bool
+    pretty: bool
+    replacer: Value
+    list: Link<Object>
+    gap: Gc<Text>
+}
+
+@inline
+fn is_text(c: Gc<Cell>) -> bool { c.kind == STRING }
+
+@inline
+fn short_quote<T: Sink>(at: u64, s: Gc<Text>) -> u64 {
+    if s.flags & FORM != STR_LATIN1 || s.len > STRING_MOST { return 0 }
+    let Some(units) = ahead<u8, 32>(s.narrow(0, s.len as usize), 0) else { return 0 }
+    if special(units).mask() as u64 & (1u64 << s.len) - 1 != 0 { return 0 }
+    let to = at +% size<T>()
+    put_at<T>(at, T.of(34))
+    T.all(to, units)
+    let end = to +% s.len as u64 *% size<T>()
+    T.two(end, 34, 44)
+    end +% 2 *% size<T>()
+}
+
+@noinline
+fn long_quote<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, s: Gc<Text>) -> u64
+    fails Thrown
+{
+    if size_of<T>() == 1 && !s.is_latin1() { return 0 }
+    let before = w.at
+    w.at = at
+    w.quote(mut vm, s)?
+    w.unit(44)
+    let end = w.at
+    w.at = before
+    end
+}
+
+@noinline
+fn real<T: Sink>(at: u64, x: f64) -> u64 {
+    if x - x != 0.0 {
+        T.lanes(at, Simd.load(NULL_LANES))
+        return at +% 5 *% size<T>()
+    }
+    let end = T.real(at, x)
+    put_at<T>(end, T.of(44))
+    end +% size<T>()
+}
+
+@inline
+fn is_circle(w: Writer, o: Gc<Object>) -> bool {
+    if unlikely(w.careful || w.level.at -% w.floor.at > SCANNED * LEVEL * 8) {
+        return is_far_circle(w, o)
+    }
+    has_level(w, o)
+}
+
+@inline
+fn has_level(w: Writer, o: Gc<Object>) -> bool {
+    var l = w.level
+    while l.at > w.floor.at {
+        if unlikely(l.get(0).bits == o.bits) { return true }
+        l = l.below(LEVEL)
+    }
+    false
+}
+
+@noinline
+fn is_far_circle(w: Writer, o: Gc<Object>) -> bool {
+    let depth = (w.level.at -% w.floor.at) / (LEVEL * 8)
+    if w.careful || depth <= SCANNED || depth.is_power_of_two() { return has_level(w, o) }
+    let anchor = 1u64 << 63 - depth.leading_zeros()
+    w.floor.pick(anchor *% LEVEL).bits == o.bits
+}
+
+@inline
+fn is_bare(o: Gc<Object>) -> bool {
+    likely(o.it().bf == nothing()) || (o.extent().len | o.extent().cap & SPARSE_CAP) == 0
+}
+
+@inline
+fn opened(mut vm: Vm, mut w: Writer, c: Gc<Cell>) -> u8
+    fails Thrown
+{
+    if unlikely(!w.plain) { return 0 }
+    let o: Gc<Object> = c.to()
+    var layout = EMPTY
+    var (n, kind) = (0u64, DENSE)
+    if c.kind == OBJECT {
+        let Some(plan) = vm.plan_of(o)? else { return 0 }
+        if !vm.is_clean(plan, o)? || !is_bare(o) { return 0 }
+        layout = plan.value()
+        n = plan.n as u64
+        kind = PLANNED
+    } else {
+        if c.kind != ARRAY || !vm.rows_clean(o)? || !o.is_dense() { return 0 }
+        n = o.extent().len as u64
+    }
+    let level = w.level.above(LEVEL)
+    if stack_low(vm, level.above(LEVEL)) || is_circle(w, o) { return 0 }
+    push(mut vm, mut w, o, layout, n, kind)
+    if kind == DENSE { 91 } else { 123 }
+}
+
+@inline
+fn push(mut vm: Vm, mut w: Writer, o: Gc<Object>, layout: Value, n: u64, kind: u64) {
+    let level = w.level.above(LEVEL)
+    level.put(0, o.value())
+    level.put(1, layout)
+    level.put(2, Value { bits: n << 32 })
+    level.put(3, Value { bits: kind })
+    w.level = level
+    vm.top = level.above(LEVEL).at
+}
+
+@inline
+fn progress(level: Regs, i: u64, n: u64) { level.put(2, Value { bits: i | n << 32 }) }
+
+fn closed<T: Sink>(mut vm: Vm, mut w: Writer, from: u64) -> u64
+    fails Thrown
+{
+    let bracket = if w.level.pick(3).bits & 1 != 0 { 93u8 } else { 125 }
+    vm.top = w.level.at
+    w.level = w.level.below(LEVEL)
+    w.at = from
+    w.reserve(mut vm, 0)?
+    var at = w.at
+    if load_at<T>(at -% size<T>()).code() == 44 {
+        at = at -% size<T>()
+        if unlikely(w.pretty) {
+            w.at = at
+            w.newline(mut vm)?
+            at = w.at
+        }
+    }
+    T.two(at, bracket, 44)
+    at +% 2 *% size<T>()
+}
+
+@inline
+fn scalar<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
+    fails Thrown
+{
+    if v.is_int() {
+        let end = T.whole(at, v.to_int())
+        put_at<T>(end, T.of(44))
+        return end +% size<T>()
+    }
+    if v.is_double() { return real<T>(at, v.to_double()) }
+    if v.cell() is Some(c) {
+        if !is_text(c) { return 0 }
+        let end = short_quote<T>(at, c.to())
+        return if likely(end != 0) { end } else { long_quote<T>(mut vm, mut w, at, c.to())? }
+    }
+    if v == FALSE {
+        T.lanes(at, Simd.load(FALSE_LANES))
+        return at +% 6 *% size<T>()
+    }
+    if v == TRUE {
+        T.lanes(at, Simd.load(TRUE_LANES))
+    } else if v == NULL {
+        T.lanes(at, Simd.load(NULL_LANES))
+    } else {
+        return 0
+    }
+    at +% 5 *% size<T>()
+}
+
+@noinline
+fn long_name<T: Sink>(mut vm: Vm, mut w: Writer, plan: Gc<Plan>, i: u64) -> u64
+    fails Thrown
+{
+    let e = plan.entry(i)
+    let n = e.len as usize
+    w.reserve(mut vm, n)?
+    let text = if n <= NAME_LANES {
+        e.items<u8>(0, NAME_LANES)
+    } else {
+        plan.items<u8>(e.far as usize, (n + 15) / 16 * 16)
+    }
+    var k = 0usize
+    while k + 16 <= text.len {
+        T.lanes(w.at +% k as u64 *% size<T>(), Simd.load(text[k..]))
+        k += 16
+    }
+    w.at +% n as u64 *% size<T>()
+}
+
+fn run<T: Sink>(mut vm: Vm, mut w: Writer)
+    fails Thrown
+{
+    var at = w.at
+    while w.level.at > w.floor.at && w.wide == (size_of<T>() == 2) {
+        let level = w.level
+        let o: Gc<Object> = Gc.at(level.get(0).bits)
+        let span = level.pick(2).bits
+        let n = span >> 32
+        var i = span & 0xffff_ffff
+        let kind = level.pick(3).bits
+        if kind == PLANNED && Gc<Plan>.at(level.pick(1).bits).shape == o.cell.shape {
+            let plan: Gc<Plan> = Gc.at(level.pick(1).bits)
+            loop {
+                if i >= n {
+                    at = closed<T>(mut vm, mut w, at)?
+                    break
+                }
+                if unlikely(at > w.limit) {
+                    w.at = at
+                    w.grow(mut vm, 0)?
+                    at = w.at
+                }
+                let e = plan.entry(i)
+                let v = o.slot(e.slot as u32).get()
+                i += 1
+                if unlikely(v == UNDEFINED) { continue }
+                var to = at
+                if unlikely(w.pretty || e.len as usize > NAME_LANES) {
+                    w.at = at
+                    w.reserve(mut vm, w.indent() +| e.len as usize +| 2)?
+                    at = w.at
+                    if w.pretty { w.newline(mut vm)? }
+                    to = long_name<T>(mut vm, mut w, plan, i - 1)?
+                    if w.pretty {
+                        put_at<T>(to, T.of(32))
+                        to = to +% size<T>()
+                    }
+                } else {
+                    T.lanes(to, Simd.load(e.text))
+                    to = to +% e.len as u64 *% size<T>()
+                }
+                let end = scalar<T>(mut vm, mut w, to, v)?
+                if likely(end != 0) {
+                    at = end
+                    continue
+                }
+                progress(level, i, n)
+                if v.cell() is Some(c) {
+                    let bracket = opened(mut vm, mut w, c)?
+                    if likely(bracket != 0) {
+                        put_at<T>(to, T.of(bracket as u32))
+                        at = to +% size<T>()
+                        break
+                    }
+                }
+                w.at = at
+                member(mut vm, mut w, o.value(), e.key, v, false)?
+                at = w.at
+                break
+            }
+        } else if kind == DENSE && o.is_dense() && o.extent().len as u64 == n {
+            let items = Regs { at: o.it().bf as u64 }
+            loop {
+                if i >= n {
+                    at = closed<T>(mut vm, mut w, at)?
+                    break
+                }
+                if unlikely(at > w.limit) {
+                    w.at = at
+                    w.grow(mut vm, 0)?
+                    at = w.at
+                }
+                let v = items.pick(i)
+                i += 1
+                var to = at
+                if unlikely(w.pretty) {
+                    w.at = at
+                    w.reserve(mut vm, w.indent() +| 1)?
+                    at = w.at
+                    w.newline(mut vm)?
+                    to = w.at
+                }
+                let end = scalar<T>(mut vm, mut w, to, v)?
+                if likely(end != 0) {
+                    at = end
+                    continue
+                }
+                progress(level, i, n)
+                if v.cell() is Some(c) {
+                    let bracket = opened(mut vm, mut w, c)?
+                    if likely(bracket != 0) {
+                        put_at<T>(to, T.of(bracket as u32))
+                        at = to +% size<T>()
+                        break
+                    }
+                }
+                w.at = at
+                row_member(mut vm, mut w, o, i - 1, v)?
+                at = w.at
+                break
+            }
+        } else if i >= n {
+            at = closed<T>(mut vm, mut w, at)?
+        } else {
+            w.at = at
+            progress(level, i + 1, n)
+            listed_member(mut vm, mut w, o, i)?
+            at = w.at
+        }
+    }
+    w.at = at
+}
+
+@noinline
+fn row_member(mut vm: Vm, mut w: Writer, o: Gc<Object>, i: u64, held: Value)
+    fails Thrown
+{
+    let v = if held.is_empty() { get_index(mut vm, o.value(), i as i64)? } else { held }
+    let key = vm.key_of_long(i as i64)?
+    member(mut vm, mut w, o.value(), key, v, true)?
+}
+
+@noinline
+fn listed_member(mut vm: Vm, mut w: Writer, o: Gc<Object>, i: u64)
+    fails Thrown
+{
+    let kind = w.level.pick(3).bits
+    if kind & 1 != 0 {
+        w.level.put(3, Value { bits: ROW })
+        row_member(mut vm, mut w, o, i, EMPTY)?
+        return
+    }
+    if kind == PLANNED { w.level.put(1, plan_names(mut vm, Gc.at(w.level.pick(1).bits))?.value()) }
+    w.level.put(3, Value { bits: LISTED })
+    let names: Gc<Object> = Gc.at(w.level.pick(1).bits)
+    let key = Key { bits: names.element(i as u32).get().bits }
+    let v = named(mut vm, o, key, i)?
+    member(mut vm, mut w, o.value(), key, v, false)?
+}
+
+fn plan_names(mut vm: Vm, plan: Gc<Plan>) -> Gc<Object>
+    fails Thrown
+{
+    let names = vm.array_new(0)?
+    for i in 0..plan.n as u64 { vm.array_push(names, plan.entry(i).key.value())? }
+    names
+}
+
+fn named(mut vm: Vm, o: Gc<Object>, key: Key, i: u64) -> Value
+    fails Thrown
+{
+    if o.kind() == OBJECT {
+        let entries = vm.shape_of(o).entries()
+        if i < entries.len as u64 {
+            let e = entries[i as usize]
+            if e.key == key.bits && e.attrs & ACCESSOR == 0 { return o.slot(e.slot).get() }
+        }
+    }
+    vm.get(o.value(), key)?
+}
+
+fn prepared(mut vm: Vm, mut w: Writer, holder: Value, key: Key, value: Value) -> Value
+    fails Thrown
+{
+    var v = value
+    if v.is_object() || v.is_bigint() {
+        w.careful = true
+        let f = vm.get(v, vm.names.toJSON)?
+        if f.is_callable() {
+            let name = vm.key_value(key)?
+            v = call(mut vm, f, v, [name])?
+        }
+    }
+    if w.replacer != UNDEFINED {
+        w.careful = true
+        var above = holder
+        if holder.is_empty() {
+            let o = vm.object_new(vm.protos.object, 1)?
+            vm.put(o, key, value)?
+            above = o.value()
+        }
+        let name = vm.key_value(key)?
+        v = call(mut vm, w.replacer, above, [name, v])?
+    }
+    let Some(o) = v.object() else { return v }
+    match o.kind() {
+        NUMBER => Value.number(vm.to_number(v)?)
+        STRING_OBJECT => vm.to_text(v)?.value()
+        BOOLEAN | BIGINT_OBJECT => o.to<Wrapper>().value
+        _ => v
+    }
+}
+
+@noinline
+fn member(mut vm: Vm, mut w: Writer, holder: Value, key: Key, value: Value, in_row: bool) -> bool
+    fails Thrown
+{
+    let text = value.is_string() || value.cell() is None
+    let v = if text && w.replacer == UNDEFINED {
+        value
+    } else {
+        prepared(mut vm, mut w, holder, key, value)?
+    }
+    let absent = v.is_undefined() || v.is_symbol() || v.is_callable()
+    if absent && !in_row { return false }
+    if v.is_bigint() { fail type_error(mut vm, "Do not know how to serialize a BigInt") }
+    if !holder.is_empty() {
+        if w.pretty { w.newline(mut vm)? }
+        if !in_row {
+            let name = vm.key_value(key)?
+            if name.string() is Some(s) { w.quote(mut vm, s)? }
+            w.unit(58)
+            if w.pretty { w.unit(32) }
+        }
+    }
+    w.reserve(mut vm, 0)?
+    if v.string() is Some(s) {
+        w.quote(mut vm, s)?
+        w.unit(44)
+    } else if v.object() is Some(o) && !absent {
+        if o.kind() == RAW_JSON {
+            let raw: Gc<Text> = Gc.at(o.to<Wrapper>().value.bits)
+            w.chars(mut vm, raw)?
+            w.unit(44)
+        } else {
+            entered(mut vm, mut w, o)?
+        }
+    } else {
+        let shown = if absent { NULL } else { v }
+        w.at = if w.wide {
+            scalar<u16>(mut vm, mut w, w.at, shown)?
+        } else {
+            scalar<u8>(mut vm, mut w, w.at, shown)?
+        }
+    }
+    true
+}
+
+fn entered(mut vm: Vm, mut w: Writer, o: Gc<Object>)
+    fails Thrown
+{
+    if stack_low(vm, w.level.above(LEVEL * 2)) { fail too_deep(mut vm) }
+    if has_level(w, o) { fail circular(mut vm) }
+    var layout = EMPTY
+    var kind = LISTED
+    var n = 0i64
+    if vm.is_array(o.value())? {
+        kind = if o.kind() == ARRAY && o.is_dense() && w.replacer == UNDEFINED { DENSE } else { ROW }
+        n = vm.length_of(o)?
+        w.careful = w.careful || kind == ROW
+    } else {
+        if o.kind() == OBJECT && w.plain && is_bare(o) {
+            if vm.plan_of(o)? is Some(plan) && plan.n != BARREN {
+                layout = plan.value()
+                kind = PLANNED
+                n = plan.n as i64
+            }
+        }
+        if kind == LISTED {
+            w.careful = true
+            let names = if w.list.get() is Some(list) { list } else { shown_names(mut vm, o)? }
+            layout = names.value()
+            n = names.count()
+        }
+    }
+    if n > LENGTH_MOST { fail too_long(mut vm) }
+    push(mut vm, mut w, o, layout, n as u64, kind)
+    w.unit(if kind & 1 != 0 { 91 } else { 123 })
+}
+
+@cold
+fn circular(mut vm: Vm) -> Thrown { type_error(mut vm, "Converting circular structure to JSON") }
+
+impl Writer {
+    @inline
+    fn width(self) -> u64 { 1 + self.wide as u64 }
+    fn indent(self) -> usize {
+        ((self.level.at -% self.floor.at) / (LEVEL * 8)) as usize *% self.gap.len as usize
+    }
+    fn start(self) -> u64 { self.text.bits +% 16 }
+    fn count(self) -> usize { ((self.at -% self.start()) / self.width()) as usize }
+    fn take(mut self, text: Gc<Text>, room: usize, used: usize) {
+        self.text = text
+        self.at = self.start() +% used as u64 *% self.width()
+        self.limit = self.start() +% (room -| MARGIN) as u64 *% self.width()
+    }
+    @inline
+    fn unit(mut self, c: u8) {
+        if self.wide { put_at<u16>(self.at, c as u16) } else { put_at<u8>(self.at, c) }
+        self.at = self.at +% self.width()
+    }
+    @inline
+    fn reserve(mut self, mut vm: Vm, more: usize)
+        fails Thrown
+    {
+        if unlikely(self.at +% more as u64 *% self.width() > self.limit) {
+            self.grow(mut vm, more)?
+        }
+    }
+    @noinline
+    fn grow(mut self, mut vm: Vm, more: usize)
+        fails Thrown
+    {
+        let used = self.count()
+        let need = used +| more +| MARGIN * 2
+        if need > TEXT_MOST {
+            if repeats(self) { fail circular(mut vm) }
+            fail too_long(mut vm)
+        }
+        let room = min(max(need, self.text.len as usize *% 2), TEXT_MOST)
+        if self.wide {
+            let to = new_wide(mut vm, room)?
+            to.wide_room(0, used).copy_from(self.text.wide(0, used))
+            self.take(to, room, used)
+        } else {
+            let to = new_narrow(mut vm, room)?
+            to.narrow_room(0, used).copy_from(self.text.narrow(0, used))
+            self.take(to, room, used)
+        }
+    }
+    @noinline
+    fn widened(mut self, mut vm: Vm)
+        fails Thrown
+    {
+        let used = self.count()
+        let room = max(self.text.len as usize, used)
+        let to = new_wide(mut vm, room)?
+        widen(self.text.narrow(0, used), mut to.wide_room(0, used))
+        self.wide = true
+        self.take(to, room, used)
+    }
+    @noinline
+    fn newline(mut self, mut vm: Vm)
+        fails Thrown
+    {
+        let gap = self.gap
+        let n = self.indent()
+        self.reserve(mut vm, n +| 1)?
+        self.unit(10)
+        if self.wide {
+            indent<u16>(vm.chars(gap)?, self.at, n)
+        } else {
+            indent<u8>(vm.chars(gap)?, self.at, n)
+        }
+        self.at = self.at +% n as u64 *% self.width()
+    }
+    fn chars(mut self, mut vm: Vm, s: Gc<Text>)
+        fails Thrown
+    {
+        let text = vm.chars(s)?
+        if !self.wide && text is Wide(units) && !is_latin1(units) { self.widened(mut vm)? }
+        self.reserve(mut vm, text.len())?
+        for i in 0..text.len() {
+            if self.wide {
+                put_at<u16>(self.at, text.at(i))
+            } else {
+                put_at<u8>(self.at, text.at(i) as u8)
+            }
+            self.at = self.at +% self.width()
+        }
+    }
+    @noinline
+    fn quote(mut self, mut vm: Vm, s: Gc<Text>)
+        fails Thrown
+    {
+        let text = vm.chars(s)?
+        if !self.wide && text is Wide(units) && !is_latin1(units) { self.widened(mut vm)? }
+        self.reserve(mut vm, text.len())?
+        self.unit(34)
+        match text {
+            Narrow(bytes) => if self.wide {
+                escaped<u8, u16>(mut vm, mut self, bytes)?
+            } else {
+                escaped<u8, u8>(mut vm, mut self, bytes)?
+            }
+            Wide(units) => if self.wide {
+                escaped<u16, u16>(mut vm, mut self, units)?
+            } else {
+                escaped<u16, u8>(mut vm, mut self, units)?
+            }
+        }
+        self.unit(34)
+    }
+}
+
+fn repeats(w: Writer) -> bool {
+    var l = w.level
+    while l.at > w.floor.at {
+        var below = l.below(LEVEL)
+        while below.at > w.floor.at {
+            if below.get(0).bits == l.get(0).bits { return true }
+            below = below.below(LEVEL)
+        }
+        l = l.below(LEVEL)
+    }
+    false
+}
+
+fn indent<T: Sink>(gap: Chars, at: u64, n: usize) {
+    if gap is Narrow(bytes) && gap.len() > 0 && bytes.iter().all(|c| c == 32) {
+        var k = 0usize
+        while k < n {
+            T.lanes(at +% k as u64 *% size<T>(), Simd.splat(32))
+            k +%= 16
+        }
+        return
+    }
+    var j = 0usize
+    for k in 0..n {
+        put_at<T>(at +% k as u64 *% size<T>(), T.of(gap.at_or(j) as u32))
+        j = if j + 1 >= gap.len() { 0 } else { j + 1 }
+    }
+}
+
+fn escaped<S: Letter, T: Sink>(mut vm: Vm, mut w: Writer, text: [S])
+    fails Thrown
+{
+    var i = 0usize
+    while i < text.len {
+        let room = ((w.limit +% (MARGIN / 2) as u64 *% size<T>() -% w.at) / size<T>()) as usize
+        let (read, written) = escape<S, T>(text[i..], text.len - i, mut room_at<T>(w.at, room))
+        i += read
+        w.at = w.at +% written as u64 *% size<T>()
+        if i < text.len { w.grow(mut vm, (text.len - i) *% 2)? }
+    }
+    w.reserve(mut vm, 0)?
+}
+
+pub fn written(mut vm: Vm, v: Value, replacer: Value, list: Link<Object>, gap: Gc<Text>) -> Value
+    fails Thrown
+{
+    let floor = Regs { at: vm.top }.below(LEVEL)
+    let kept = vm.writers.spare
+    vm.writers.spare = Link.none()
+    let text = if kept.get() is Some(s) { s } else { new_narrow(mut vm, FEWEST)? }
+    var w = Writer {
+        text,
+        at: 0,
+        limit: 0,
+        level: floor,
+        floor,
+        wide: false,
+        careful: false,
+        plain: replacer == UNDEFINED && list.is_none(),
+        pretty: gap.len > 0,
+        replacer,
+        list,
+        gap
+    }
+    w.take(text, text.len as usize, 0)
+    if !gap.is_latin1() { w.widened(mut vm)? }
+    if !member(mut vm, mut w, EMPTY, vm.names.empty, v, false)? { return UNDEFINED }
+    while w.level.at > w.floor.at {
+        if w.wide { run<u16>(mut vm, mut w)? } else { run<u8>(mut vm, mut w)? }
+    }
+    finished(mut vm, w)?
+}
+
+fn finished(mut vm: Vm, w: Writer) -> Value
+    fails Thrown
+{
+    let n = w.count() -| 1
+    let room = w.text.len as usize
+    if w.wide && is_latin1(w.text.wide(0, n)) {
+        return new_text(mut vm, Wide(w.text.wide(0, n)))?.value()
+    }
+    if room > KEPT_MOST && n > room / 2 {
+        w.text.now().len = n as u32
+        return w.text.value()
+    }
+    if w.wide {
+        let s = new_wide(mut vm, n)?
+        s.wide_room(0, n).copy_from(w.text.wide(0, n))
+        return s.value()
+    }
+    let s = new_narrow(mut vm, n)?
+    s.narrow_room(0, n).copy_from(w.text.narrow(0, n))
+    if room <= KEPT_MOST { vm.writers.spare = w.text.link() }
+    s.value()
+}

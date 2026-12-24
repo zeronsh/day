@@ -1,14 +1,22 @@
+use chars.Chars
 use json_parse.parsed
 use json_revive.text_revived
-use layout.{Gc, Link, RAW_JSON, Text, Thrown, Wrapper}
+use json_write.written
+use layout.{Gc, Link, NUMBER, Object, RAW_JSON, STRING_OBJECT, Text, Thrown, Wrapper}
 use native.{Member, arg, method, tag}
+use property.get_index
 use shape.{ENUMERABLE, FREEZE}
+use string.{slice, text_of}
 use throw.syntax_error
-use value.Value
+use value.{TRUE, UNDEFINED, Value}
 use vm.Vm
 
-pub const JSON: [Member; 4] = [
+const GAP_MOST: usize = 10
+const SPACES: [u8] = b"          "
+
+pub const JSON: [Member; 5] = [
     method("parse", 2, json_parse),
+    method("stringify", 3, json_stringify),
     method("rawJSON", 1, json_raw),
     method("isRawJSON", 1, json_is_raw),
     tag("JSON")
@@ -60,4 +68,54 @@ fn json_is_raw(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     Value.bool(arg(args, 0).of_kind<Wrapper>(RAW_JSON) is Some(_))
+}
+
+fn chosen_names(mut vm: Vm, chosen: Value) -> Link<Object>
+    fails Thrown
+{
+    if !vm.is_array(chosen)? { return Link.none() }
+    let Some(o) = chosen.object() else { return Link.none() }
+    let names = vm.array_new(0)?
+    let seen = vm.object_new(Link.none(), 0)?
+    for i in 0..vm.length_of(o)? {
+        let v = get_index(mut vm, chosen, i)?
+        let named = v.is_string() || v.is_number() || is_boxed(v, NUMBER) || is_boxed(v, STRING_OBJECT)
+        if !named { continue }
+        let text = vm.to_text(v)?
+        let key = vm.key_of(text)?
+        if vm.get_own(seen, key)? is Some(_) { continue }
+        vm.put(seen, key, TRUE)?
+        vm.array_push(names, key.value())?
+    }
+    names.link()
+}
+
+fn is_boxed(v: Value, kind: u8) -> bool { v.of_kind<Object>(kind) is Some(_) }
+
+fn gap_of(mut vm: Vm, space: Value) -> Gc<Text>
+    fails Thrown
+{
+    if space.is_undefined() { return vm.empty() }
+    var v = space
+    if is_boxed(v, NUMBER) { v = Value.number(vm.to_number(v)?) }
+    if is_boxed(v, STRING_OBJECT) { v = vm.to_text(v)?.value() }
+    if v.string() is Some(s) { return slice(mut vm, s, 0, min(s.len as usize, GAP_MOST))? }
+    if !v.is_number() { return vm.empty() }
+    let n = vm.to_integer(v)?.clamp(0.0, GAP_MOST as f64) as usize
+    text_of(mut vm, Chars.Narrow(SPACES[..min(n, GAP_MOST)]))?
+}
+
+fn json_stringify(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let chosen = arg(args, 1)
+    var replacer = UNDEFINED
+    var names: Link<Object> = Link.none()
+    if chosen.is_callable() {
+        replacer = chosen
+    } else if chosen.is_object() {
+        names = chosen_names(mut vm, chosen)?
+    }
+    let gap = gap_of(mut vm, arg(args, 2))?
+    written(mut vm, arg(args, 0), replacer, names, gap)?
 }

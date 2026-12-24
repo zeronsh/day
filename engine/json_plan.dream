@@ -1,0 +1,193 @@
+use gc.{alloc, barrier_cell}
+use json_text.plain_end
+use key.Key
+use layout.{
+    Cell, Gc, INTERNAL, Link, MODULE_NAMESPACE, Object, PROTO_CACHED, PROXY, PropEntry,
+    SHAPE_DICTIONARY, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown
+}
+use property.cache_epoch
+use shape.{ACCESSOR, ENUMERABLE}
+use std.cpu.likely
+use vm.Vm
+
+const PLANS: usize = 64
+const NAMES_MOST: u32 = 512
+const TEXTS_MOST: usize = 0x10000
+const NAME_MOST: u32 = 0x1000
+const SLOT_MOST: u32 = 0xffff
+pub const BARREN: u32 = u32.MAX
+pub const NAME_LANES: usize = 16
+
+@ordered
+pub struct Plan {
+    pub cell: Cell
+    pub shape: u32
+    pub n: u32
+    clean: u32
+    tainted: u32
+    pin: u64
+}
+
+@ordered
+pub struct Entry {
+    pub text: [u8; 16]
+    pub key: Key
+    pub slot: u16
+    pub len: u16
+    pub far: u32
+}
+
+const HEAD: usize = 32
+const ENTRY: usize = 32
+
+impl Gc<Plan> {
+    @inline
+    pub fn entry(self, i: u64) -> Gc<Entry> { Gc.at(self.bits +% 32 +% i *% 32) }
+    fn fill(self, from: [PropEntry], n: u32) {
+        var far = (HEAD + n as usize * ENTRY) as u32
+        var i = 0u64
+        for e in from {
+            let Some(s) = shown(e) else { continue }
+            if i >= n as u64 { return }
+            let name = s.narrow(0, s.len as usize)
+            let size = name.len + 3
+            var text = [0u8; 16]
+            if size <= NAME_LANES {
+                quoted(name, mut text)
+            } else {
+                quoted(name, mut self.room<u8>(far as usize, size))
+            }
+            let len = size as u16
+            self.entry(i).write(Entry { text, key: Key.of(s), slot: e.slot as u16, len, far })
+            far +%= far_room(name.len) as u32
+            i += 1
+        }
+    }
+}
+
+fn shown(e: PropEntry) -> Gc<Text>? {
+    if e.attrs & ENUMERABLE == 0 { None } else { Key { bits: e.key }.text() }
+}
+
+fn far_room(len: usize) -> usize { if len + 3 <= NAME_LANES { 0 } else { (len + 18) / 16 * 16 } }
+
+fn quoted(name: [u8], mut to: [u8]) {
+    if to.len < name.len + 3 { return }
+    to[0] = b'"'
+    to[1..name.len + 1].copy_from(name)
+    to[name.len + 1] = b'"'
+    to[name.len + 2] = b':'
+}
+
+fn measured(entries: [PropEntry]) -> (u32, usize)? {
+    var n = 0u32
+    var texts = 0usize
+    for e in entries {
+        let Some(s) = shown(e) else { continue }
+        let narrow = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
+        if e.attrs & ACCESSOR != 0 || !narrow || s.len > NAME_MOST || n >= NAMES_MOST { return None }
+        if e.slot > SLOT_MOST || texts > TEXTS_MOST { return None }
+        let name = s.narrow(0, s.len as usize)
+        if plain_end(name, 0) != name.len { return None }
+        n += 1
+        texts +%= far_room(name.len)
+    }
+    Some((n, texts))
+}
+
+@ordered
+struct Plans {
+    cell: Cell
+    spare: u64
+    held: [Link<Plan>; PLANS]
+}
+
+pub struct Writers {
+    plans: Link<Plans> = Link.none()
+    pub spare: Link<Text> = Link.none()
+    rows: u32 = 0
+}
+
+@inline
+fn place(shape: u32) -> usize { (shape *% 0x9e37_79b1 >> 26) as usize % PLANS }
+
+fn no_method(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    var at = vm.proto_of(o)
+    while at.get() is Some(p) {
+        if p.kind() == PROXY || p.kind() == MODULE_NAMESPACE { return false }
+        if vm.get_own(p, vm.names.toJSON)? is Some(_) { return false }
+        p.mark(PROTO_CACHED)
+        at = vm.proto_of(p)
+    }
+    true
+}
+
+impl Vm {
+    @inline
+    pub fn plan_of(mut self, o: Gc<Object>) -> Gc<Plan>?
+        fails Thrown
+    {
+        let shape = o.cell.shape
+        if self.writers.plans.get() is Some(plans) && plans.held[place(shape)].get() is Some(plan) {
+            if likely(plan.shape == shape) { return Some(plan) }
+        }
+        self.plan_new(o)?
+    }
+    @inline
+    pub fn is_clean(mut self, plan: Gc<Plan>, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        likely(plan.clean == self.proto_epoch) || self.plan_check(plan, o)?
+    }
+    @noinline
+    fn plan_check(mut self, plan: Gc<Plan>, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        if plan.n == BARREN || plan.tainted == self.proto_epoch { return false }
+        let own = self.shape_find(self.shape_of(o), self.names.toJSON)?
+        let clean = own.is_none() && no_method(mut self, o)?
+        let epoch = cache_epoch(self)
+        if clean { plan.now().clean = epoch } else { plan.now().tainted = epoch }
+        clean
+    }
+    @inline
+    pub fn rows_clean(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        let Some(s) = self.shapes.array.get() else { return false }
+        if o.cell.shape != self.shape_id(s) { return false }
+        likely(self.writers.rows == self.proto_epoch) || self.rows_check(o)?
+    }
+    @noinline
+    fn rows_check(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        if !no_method(mut self, o)? { return false }
+        self.writers.rows = cache_epoch(self)
+        true
+    }
+    @noinline
+    fn plan_new(mut self, o: Gc<Object>) -> Gc<Plan>?
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        if s.sflags & SHAPE_DICTIONARY != 0 { return None }
+        let found = measured(s.entries())
+        let (n, texts) = found.or((0, 0))
+        let plan = alloc(mut self, HEAD + n as usize * ENTRY + texts, INTERNAL)?.to<Plan>()
+        plan.now().shape = o.cell.shape
+        plan.now().pin = s.bits
+        plan.now().n = if found is Some(_) { n } else { BARREN }
+        plan.fill(s.entries(), n)
+        if self.writers.plans.is_none() {
+            self.writers.plans = alloc(mut self, 16 + PLANS * 8, INTERNAL)?.to<Plans>().link()
+        }
+        if self.writers.plans.get() is Some(plans) {
+            plans.now().held[place(plan.shape)] = plan.link()
+            barrier_cell(mut self, plans.cell())
+        }
+        Some(plan)
+    }
+}

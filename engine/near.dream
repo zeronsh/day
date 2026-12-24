@@ -1,7 +1,7 @@
 @trusted
 
 use std.cpu.unlikely
-use std.intrinsics.{int_to_ptr, simd_load, simd_store, size_of, slice_ptr}
+use std.intrinsics.{int_to_ptr, mut_slice_from_raw, simd_load, simd_store, size_of, slice_ptr}
 
 const PAGE: usize = 4096
 
@@ -17,4 +17,17 @@ pub fn ahead<T: Copy, const N: usize>(text: [T], at: usize) -> Simd<T, N>?
 @inline
 pub fn drop_at<T: Copy, const N: usize>(at: u64, lanes: Simd<T, N>) {
     simd_store(int_to_ptr<T>(at as usize), lanes)
+}
+
+@inline
+pub fn put_at<T: Copy>(at: u64, x: T) { int_to_ptr<T>(at as usize).store(x) }
+
+@inline
+pub fn load_at<T: Copy>(at: u64) -> T { int_to_ptr<T>(at as usize).load() }
+
+@inline
+pub fn room_at<T: Copy>(at: u64, n: usize) -> mut [T]
+    ensures result.len == n
+{
+    mut_slice_from_raw(int_to_ptr<T>(at as usize), n)
 }
