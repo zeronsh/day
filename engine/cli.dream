@@ -1,0 +1,141 @@
+use compile
+use disasm.disasm
+use gc.limit_set
+use image.{Damage, is_image, open}
+use calls.call
+use error_trace.put_text
+use function.closure_new
+use image_write.Keep
+use inspect.inspect
+use layout.{Gc, Source, Thrown}
+use module.{module_import, module_of}
+use module_files.{FILES, module_file_run, module_finish}
+use load.load_image
+use parser.Options
+use realm.realm_open
+use system.{ERRORS, OUTPUT, file_read, leave, put_out}
+use test262.test262_serve
+use timers.events_run
+use value.UNDEFINED
+use vm.{Vm, vm_new}
+
+const USAGE: [u8] = b"usage: day [-d] [--module] [--ignore-rejections] [--heap-limit MB] file
+       day --compile [--strip | --strip-all] [--module] file > compiled
+"
+
+struct Wishes {
+    shows_code: bool = false
+    is_module: bool = false
+    reports: bool = true
+    saves: bool = false
+    strips: bool = false
+    strips_all: bool = false
+    megabytes: usize = 0
+    path: str = ""
+}
+
+fn wishes_of(args: [str]) -> Wishes? {
+    var w = Wishes {}
+    var i = 1usize
+    while i + 1 < args.len {
+        match args[i] {
+            "-d" => w.shows_code = true
+            "--module" => w.is_module = true
+            "--compile" => w.saves = true
+            "--strip" => w.strips = true
+            "--strip-all" => w.strips_all = true
+            "--ignore-rejections" => w.reports = false
+            "--heap-limit" => {
+                i += 1
+                w.megabytes = args[i].to_u32()? as usize
+                if w.megabytes == 0 || i + 1 >= args.len { return None }
+            }
+            _ => return None
+        }
+        i += 1
+    }
+    w.path = args.at(i)?
+    w.is_module |= w.path.ends_with(".mjs")
+    Some(w)
+}
+
+fn text_run(mut vm: Vm, path: [u8], text: [u8], reports: bool)
+    needs Alloc
+    fails Thrown
+{
+    vm.modules.host = Some(FILES)
+    if is_image(text) {
+        let code = load_image(mut vm, text)?
+        if module_of(Gc<Source>.at(code.source.bits).module) is Some(m) {
+            let done = module_import(mut vm, m)?
+            return module_finish(mut vm, done.link(), reports)?
+        }
+        let f = closure_new(mut vm, code)?
+        call(mut vm, f.value(), UNDEFINED, [])?
+    } else {
+        compile.script_run(mut vm, path, text)?
+    }
+    events_run(mut vm, reports)?
+}
+
+fn shown_code(image: [u8]) -> String
+    needs Alloc
+    fails Damage
+{
+    disasm(open(image, true)?)?
+}
+
+fn uncaught(mut vm: Vm)
+    needs Alloc
+{
+    let thrown = vm.exception
+    var out: Vec<u8> = []
+    out.extend(b"Uncaught ")
+    let _ = try inspect(mut vm, mut out, thrown)
+    out.push(b'\n')
+    put_out(ERRORS, out)
+    leave(1)
+}
+
+pub fn program(args: [str])
+    needs Alloc
+{
+    if args.at(1) is Some("--test262") { return test262_serve(args[2..]) }
+    let w = wishes_of(args) else {
+        put_out(ERRORS, USAGE)
+        return leave(2)
+    }
+    let path = w.path.bytes()
+    let Some(text) = file_read(path) else {
+        for part in [b"cannot read ", path, b"\n"] { put_out(ERRORS, part) }
+        return leave(2)
+    }
+    var vm = vm_new() else {
+        put_out(ERRORS, b"cannot reserve memory for a VM\n")
+        return leave(2)
+    }
+    if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
+    if try realm_open(mut vm) is Err(_) { return uncaught(mut vm) }
+    if w.shows_code || w.saves {
+        let keep = if w.strips_all {
+            Keep.Nothing
+        } else if w.strips {
+            Keep.Lines
+        } else {
+            Keep.Source
+        }
+        let options = Options { goal: if w.is_module { Module } else { Script } }
+        let image = try compile.compile_image(mut vm, path, text, options, keep) catch {
+            _ => return uncaught(mut vm)
+        }
+        if w.saves { put_out(OUTPUT, image); return }
+        let Ok(shown) = try shown_code(image) else { return leave(2) }
+        put_out(OUTPUT, shown.bytes())
+        return
+    }
+    if w.is_module && !is_image(text) {
+        if try module_file_run(mut vm, path, w.reports) is Err(_) { uncaught(mut vm) }
+        return
+    }
+    if try text_run(mut vm, path, text, w.reports) is Err(_) { uncaught(mut vm) }
+}
