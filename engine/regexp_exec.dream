@@ -72,26 +72,41 @@ fn indices_array(mut vm: Vm, found: Search, n: usize) -> Value
 }
 
 @inline
-fn piece_near(mut vm: Vm, bytes: [u8], most: usize, low: usize, high: usize) -> Value? {
-    if low | high == UNSET as usize { return Some(UNDEFINED) }
-    let size = high -% low
-    if size -% 1 >= most { return if size == 0 { Some(vm.empty().value()) } else { None } }
-    if size == 1 { return Some(vm.atoms.char(peek(bytes, low)).value()) }
-    Some(short_piece_near(mut vm, bytes, low, size)?.value())
-}
-
-@inline
-fn pieces(mut vm: Vm, s: Gc<Text>, bytes: [u8], wide: u32, words: Words, a: Gc<Object>, n: usize)
+pub fn pieces<const OWNED: bool>(
+    mut vm: Vm,
+    s: Gc<Text>,
+    bytes: [u8],
+    wide: u32,
+    words: Words,
+    owner: Link<Object>,
+    to: u64,
+    n: usize
+)
     fails Thrown
 {
     let most = NEAR >> wide * 8
-    var (at, to) = (words, a.bf as u64)
+    var (at, to) = (words, to)
     let end = to +% n as u64 *% 8
     loop {
-        let Some(v) =
-            piece_near(mut vm, bytes, most, at.word(0) as usize, at.word(1) as usize) else {
-                return pieces_far(mut vm, s, a, at, to, end)?
+        let (low, high) = (at.word(0) as usize, at.word(1) as usize)
+        let size = high -% low
+        let v = if low | high == UNSET as usize {
+            UNDEFINED
+        } else if size -% 1 >= most {
+            if size != 0 {
+                let owner = if OWNED { owner } else { Link.none() }
+                return pieces_far(mut vm, s, owner, at, to, end)?
             }
+            vm.empty().value()
+        } else if size == 1 {
+            vm.atoms.char(peek(bytes, low)).value()
+        } else {
+            let Some(made) = short_piece_near(mut vm, bytes, low, size) else {
+                let owner = if OWNED { owner } else { Link.none() }
+                return pieces_far(mut vm, s, owner, at, to, end)?
+            }
+            made.value()
+        }
         Slot { at: to }.set(v)
         at = at.on(2)
         to +%= 8
@@ -100,7 +115,7 @@ fn pieces(mut vm: Vm, s: Gc<Text>, bytes: [u8], wide: u32, words: Words, a: Gc<O
 }
 
 @noinline
-fn pieces_far(mut vm: Vm, s: Gc<Text>, a: Gc<Object>, words: Words, to: u64, end: u64)
+fn pieces_far(mut vm: Vm, s: Gc<Text>, owner: Link<Object>, words: Words, to: u64, end: u64)
     fails Thrown
 {
     let text = vm.chars(s)?
@@ -113,7 +128,7 @@ fn pieces_far(mut vm: Vm, s: Gc<Text>, a: Gc<Object>, words: Words, to: u64, end
         } else {
             piece(mut vm, s, text, low >> shift, high >> shift)?.value()
         }
-        barrier_cell(mut vm, a.cell())
+        if owner.get() is Some(a) { barrier_cell(mut vm, a.cell()) }
         Slot { at: to }.set(v)
         at = at.on(2)
         to +%= 8
@@ -210,7 +225,7 @@ fn match_array(
     Slot { at: at -% 32 }.set(UNDEFINED)
     words.put(0, (found.from() << wide) as u64)
     words.put(1, (found.end() << wide) as u64)
-    pieces(mut vm, s, bytes, wide, words, a, n)?
+    pieces<true>(mut vm, s, bytes, wide, words, a.link(), at, n)?
     if p.n_names > 0 { named(mut vm, p, a)? }
     if extra != 0 { placed(mut vm, p, s, a, found)? }
     a.value()
@@ -224,18 +239,6 @@ fn place_kept(mut vm: Vm, r: Gc<RegExp>) -> usize
     vm.to_length(r.last_index)? as usize
 }
 
-@inline
-fn units_of(mut vm: Vm, s: Gc<Text>) -> ([u8], u32) from s
-    fails Thrown
-{
-    if likely(s.is_flat()) {
-        let wide = (s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
-        return (items_at<u8>(s.bits +% 16, (s.len as usize) << wide), wide)
-    }
-    let (bytes, wide) = bytes_of(vm.chars(s)?)
-    (bytes, wide as u32)
-}
-
 @noinline
 pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8) -> Value
     fails Thrown
@@ -245,7 +248,15 @@ pub fn exec_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, ask: u8) -> Value
     let p = r.pattern
     let moves = p.has(STATEFUL)
     let at = if !moves { 0 } else if last.is_int() { max(last.to_int(), 0) as usize } else { far }
-    let (bytes, wide) = units_of(mut vm, s)?
+    var (bytes, wide) = (items_at<u8>(s.bits +% 16, 0), 0u32)
+    if likely(s.is_flat()) {
+        wide = (s.cell.flags & STR_LATIN1 ^ STR_LATIN1) as u32
+        bytes = items_at<u8>(s.bits +% 16, (s.len as usize) << wide)
+    } else {
+        let (far, both) = bytes_of(vm.chars(s)?)
+        bytes = far
+        wide = both as u32
+    }
     let how = p.flags & STICKY | ask | wide as u8 * WIDE
     var found = begin_in(vm.regexps.room, Watched { p, halt: vm.halt() }, bytes, at, how)
     if unlikely(!found.is_hit() && !found.is_miss()) {

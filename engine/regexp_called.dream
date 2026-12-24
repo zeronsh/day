@@ -1,0 +1,200 @@
+use builder.Builder
+use callback.{Callback, callback_open}
+use calls.{stack_low, too_deep}
+use chars.Chars
+use chars.Chars.Narrow
+use frame.Regs
+use gc.alloc_leaf
+use layout.{Gc, Link, Pattern, RegExp, STRING, Text, Thrown}
+use raw.place
+use regexp.begin_in
+use regexp_code.Found
+use regexp_compile.{CAPTURES, WIDE}
+use regexp_exec.{groups_object, pieces}
+use regexp_room.bytes_of
+use regexp_near.moved_back
+use regexp_parse.{GLOBAL, STICKY}
+use regexp_replace.cut
+use regexp_runs.ends_of
+use regexps.{Search, Watched, find_again, search_open, tell}
+use std.cpu.unlikely
+use string.{TEXT_MOST, bytes_near, concat, narrow_head}
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+const HELD: u64 = 32
+
+struct Held {
+    at: Regs
+    count: u64 = 0
+    from: usize = 0
+}
+
+impl Held {
+    @inline
+    fn put(mut self, from: usize, end: usize, made: Gc<Text>) {
+        self.at.put(self.count << 1, Value { bits: from as u64 | (end as u64) << 32 })
+        self.at.put(self.count << 1 | 1, made.value())
+        self.count += 1
+    }
+    @inline
+    fn hit(self, k: u64) -> (usize, usize) { ends_of(self.at.pick(k << 1).bits) }
+    @inline
+    fn made(self, k: u64) -> Gc<Text> { Gc.at(self.at.pick(k << 1 | 1).bits) }
+    @inline
+    fn end(self) -> usize {
+        if self.count == 0 { self.from } else { self.hit(self.count - 1).1 }
+    }
+}
+
+@inline
+fn woven(mut vm: Vm, bytes: [u8], held: Held, end: usize) -> Gc<Text>?
+    fails Thrown
+{
+    var (size, plain) = (end -% held.from, true)
+    for k in 0..held.count {
+        let (from, end) = held.hit(k)
+        let made = held.made(k)
+        size = size -% (end -% from) +% made.len as usize
+        plain = plain && made.is_latin1()
+    }
+    if !plain || size < 2 || size > TEXT_MOST { return None }
+    let whole = alloc_leaf(mut vm, 16 + size, STRING)?.to<Text>()
+    let base = place(bytes)
+    var to = whole.bits +% 16 +% size as u64
+    var stop = end
+    var k = held.count
+    while k > 0
+        decreases k
+    {
+        k -= 1
+        let (from, end) = held.hit(k)
+        to = moved_back(to, base +% stop as u64, (stop -% end) as u64)
+        if bytes_near(held.made(k)) is Some(made) {
+            to = moved_back(to, place(made) +% made.len as u64, made.len as u64)
+        }
+        stop = from
+    }
+    let _ = moved_back(to, base +% stop as u64, (stop -% held.from) as u64)
+    narrow_head(whole, size as u32)
+    Some(whole)
+}
+
+@noinline
+fn laid(mut vm: Vm, s: Gc<Text>, held: Held, end: usize) -> Gc<Text>
+    fails Thrown
+{
+    let text = vm.chars(s)?
+    if text is Narrow(bytes) && woven(mut vm, bytes, held, end)? is Some(whole) { return whole }
+    var out = Builder {}
+    var copied = held.from
+    for k in 0..held.count {
+        let (from, end) = held.hit(k)
+        out.chars(mut vm, cut(text, copied, from))?
+        out.text(mut vm, held.made(k))?
+        copied = end
+    }
+    out.chars(mut vm, cut(text, copied, end))?
+    out.finish(mut vm)?
+}
+
+fn replace_held(
+    mut vm: Vm,
+    p: Gc<Pattern>,
+    s: Gc<Text>,
+    text: Chars,
+    cb: Callback,
+    first: Found,
+    at: Regs
+) -> Gc<Text>
+    fails Thrown
+{
+    let (n, args) = (p.groups as u64, cb.frame.above(1))
+    let (bytes, wide) = bytes_of(text)
+    let wide = wide as u32
+    let how = p.flags & STICKY | (if n == 1 { 0 } else { CAPTURES }) | wide as u8 * WIDE
+    var (held, found) = (Held { at }, first)
+    var before: Link<Text> = Link.none()
+    loop {
+        let (from, end) = (found.from(), found.end())
+        let room = vm.regexps.room
+        if room.is_open() {
+            let words = room.first()
+            words.put(0, (from << wide) as u64)
+            words.put(1, (end << wide) as u64)
+            pieces<false>(mut vm, s, bytes, wide, words, Link.none(), args.at, n as usize)?
+        }
+        args.put(n, Value.int(from as i32))
+        args.put(n + 1, s.value())
+        if p.n_names > 0 {
+            let v = groups_object(mut vm, p, args)?
+            args.put(n + 2, v)
+        }
+        let v = cb.run(mut vm)?
+        let made = if v.string() is Some(made) { made } else { vm.to_text(v)? }
+        if made.is_rope() { let _ = vm.chars(made)? }
+        held.put(from, end, made)
+        if !p.has(GLOBAL) { break }
+        var next = end
+        if end == from {
+            let search = Search { found, pattern: p, s, text }
+            next = search.after()
+        }
+        let re = Watched { p, halt: vm.halt() }
+        found = begin_in(vm.regexps.room, re, bytes, next, how)
+        if unlikely(!found.is_hit()) {
+            if found.is_miss() { break }
+            found = find_again(mut vm, p, s, next, how, found)?
+            if !found.is_hit() { break }
+        }
+        if held.count == HELD {
+            let whole = joined(mut vm, before, s, held, end)?
+            before = whole.link()
+            held = Held { at, from: end }
+        }
+    }
+    joined(mut vm, before, s, held, s.len as usize)?
+}
+
+@noinline
+fn joined(mut vm: Vm, before: Link<Text>, s: Gc<Text>, held: Held, end: usize) -> Gc<Text>
+    fails Thrown
+{
+    let whole = laid(mut vm, s, held, end)?
+    if before.get() is Some(b) { concat(mut vm, b, whole)? } else { whole }
+}
+
+@noinline
+pub fn replace_called(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, f: Value) -> Value
+    fails Thrown
+{
+    let p = r.pattern
+    let (every, sticky) = (p.has(GLOBAL), p.flags & STICKY)
+    let at = if every || sticky == 0 { 0 } else { max(r.last_index.to_int(), 0) as usize }
+    if every { r.now().last_index = Value.int(0) }
+    var first = search_open(mut vm, p, s)?
+    if !first.find_here(mut vm, at, sticky | if p.groups == 1 { 0 } else { CAPTURES })? {
+        if sticky != 0 { r.now().last_index = Value.int(0) }
+        return s.value()
+    }
+    if sticky != 0 && !every { r.now().last_index = Value.int(first.found.end() as i32) }
+    first.told(mut vm)
+    let outer = vm.top
+    let held = Regs { at: outer }
+    let top = held.above(HELD * 2)
+    if stack_low(vm, top) { fail too_deep(mut vm) }
+    vm.top = top.at
+    let made = try called(mut vm, p, s, f, first, held)
+    vm.top = outer
+    made?.value()
+}
+
+@inline
+fn called(mut vm: Vm, p: Gc<Pattern>, s: Gc<Text>, f: Value, first: Search, held: Regs) -> Gc<Text>
+    fails Thrown
+{
+    let argc = p.groups as u64 + 2 + (p.n_names > 0) as u64
+    let cb = callback_open(mut vm, f, UNDEFINED, argc)?
+    vm.regexps.told.repeats = p.has(GLOBAL)
+    replace_held(mut vm, p, s, first.text, cb, first.found, held)?
+}

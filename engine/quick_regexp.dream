@@ -6,6 +6,7 @@ use quick
 use regexp_compile.CAPTURES
 use regexp_parse.{GLOBAL, STICKY}
 use regexp_near.replace_known
+use regexp_called.replace_called
 use regexp_code.Found
 use regexp.begin_in
 use regexps.{EXEC, MATCH, REPLACE, Watched, is_plain, is_whole, regexp_quick, search_open, tell}
@@ -111,11 +112,25 @@ pub fn op_string_replace() {
     {
         jump! { op_replace_any }
     }
+    if !plain {
+        vm.pc = pc
+        vm.base = r.at
+        vm.top = f.above(1 + pc.third(i) as u64).at
+        let acc = 0.0
+        match try replace_called(mut vm, o, s, with) {
+            Ok(v) => {
+                r.set(i.target(), v)
+                let pc = pc.on(1)
+                go! {}
+            }
+            Err(_) => jump! { op_unwind }
+        }
+    }
     let Some(text) = bytes_near(s) else { jump! { op_replace_any } }
     let p = o.pattern
     if p.has(STICKY) { jump! { op_replace_any } }
     let re = Watched { p, halt: vm.halt() }
-    let found = begin_in(vm.regexps.room, re, text, 0, if p.groups > 1 { CAPTURES } else { 0 })
+    let found = begin_in(vm.regexps.room, re, text, 0, if p.groups == 1 { 0 } else { CAPTURES })
     if !found.is_miss() {
         if !found.is_hit() { jump! { op_replace_any } }
         let f = r.above(pc.second(i) as u64 + 4)
