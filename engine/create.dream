@@ -299,3 +299,14 @@ law a_filled_row_is_one_slot_and_its_pairs {
     n <= 0x1000_0000 implies
         slots_filled(n as u64) == 1 + 2 * (n as u64 / 2) && slots_filled(n as u64) >= n as u64
 }
+
+law a_small_array_lies_within_its_units {
+    any n: u32
+    0 < n && n < DIRECT as u32 implies
+        24 + slots_filled(n as u64) * 8 <= (2 + n as u64 / 2) * 16 &&
+            (2 + n as u64 / 2) * 16 < 24 + slots_filled(n as u64) * 8 + 16
+}
+
+test "the room an array says it has is the room it fills" {
+    for n in 1..DIRECT as u64 { expect slots_filled(n) == n | 1 }
+}
