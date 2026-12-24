@@ -390,8 +390,7 @@ fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> 
     defer vm.scratch.close(text.len as u64 > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let from: Gc<Source> = Gc.at(caller.source.bits)
-    let bytes = bytes_of(mut vm, text)?
-    let source = source_new(mut vm, b"eval", bytes, [])?
+    let source = source_of(mut vm, b"eval", text)?
     source.now().module = from.module
     source.now().referrer = path_of(from)
     work_claim(mut vm, source, 0, source.bytes)?
@@ -536,11 +535,9 @@ pub fn indirect_eval(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn source_of(mut vm: Vm, name: [u8], text: Gc<Text>) -> Gc<Source>
     fails Thrown
 {
-    let mark = scratch_open(mut vm, text.len as usize)?
-    defer vm.scratch.close(text.len as u64 > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
-    let bytes = bytes_of(mut vm, text)?
-    let source = source_new(mut vm, name, bytes, [])?
+    let size = vm.chars(text)?.utf8_len()
+    let source = source_room(mut vm, name, size)?
+    let _ = put_source(source, 0, vm.chars(text)?)
     refer(vm, source)
     source
 }
