@@ -8,7 +8,8 @@ use platform.{
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
-    MARK_WORDS, SMALL_MOST, WORD_BYTES, cell_start, class_for, class_units, units_for
+    MARK_WORDS, SMALL_MOST, WORD_BYTES, cell_start, class_for, class_units, units_for,
+    units_in
 }
 use space.{List, Row, any_inside, put_word, row_free, row_new, word_at}
 use std.cpu.{likely, unlikely}
@@ -337,7 +338,7 @@ impl Heap {
     }
     @inline
     pub fn bump_run(mut self, class: usize, units: usize, head: u64) -> Gc<Cell>?
-        requires class < CLASSES
+        requires class < CLASSES && units == units_in(class)
     {
         let at = self.bump[class].cur
         let next = at +% units as u64 *% GRANULE
