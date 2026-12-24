@@ -2,7 +2,7 @@ use builtin_date.PlainDates
 use describe.Above
 use bytecode.{Op, SHAPES}
 use frame.Pc
-use heap.{Heap, SMALL}
+use heap.{Heap, MIXED, SMALL}
 use keys.NO_LISTS
 use layout.{CODE, Code, Gc, HOST}
 use property.MEGAS
@@ -105,7 +105,8 @@ pub fn instances_drop_dead(mut vm: Vm) {
 fn codes_visit(h: Heap, judge: Judge) {
     let class = class_for(CODE_BYTES)
     for b in 1..h.count {
-        if h.block(b).state != SMALL || h.block(b).class as usize != class { continue }
+        let info = h.block(b)
+        if info.state != MIXED && (info.state != SMALL || info.class as usize != class) { continue }
         var at = h.next_marked(b, 0)
         while at != 0 {
             let code = Gc<Code>.at(at)

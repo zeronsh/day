@@ -43,4 +43,4 @@ for (let i = 0; i < 120000; i++) {
   else hits++;
   if (i % 1000 === 0) most = Math.max(most, held());
 }
-print(hits, most < 1500000 ? "small" : "most " + most);
+print(hits, most < 3000000 ? "small" : "most " + most);

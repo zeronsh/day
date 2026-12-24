@@ -1,4 +1,4 @@
-use heap.{Final, Heap, SWEEP}
+use heap.{Final, Heap, MIXED, SWEEP}
 use layout.{Collection, Gc, Registry, SHAPE, Shape, WEAK_MAP, WEAK_REF, WEAK_SET, WeakRef}
 use mark.{TAG_VALUES, drain, resume}
 use platform.clock_nanos
@@ -67,7 +67,8 @@ fn next_part(mut h: Heap, at: usize, end: usize, next: usize) {
 
 @noinline
 fn drop_children(vm: Vm, b: u32) {
-    if vm.heap.block(b).class as usize != CLASS_SHAPE { return }
+    let block = vm.heap.block(b)
+    if block.class as usize != CLASS_SHAPE && block.state != MIXED { return }
     var at = vm.heap.next_marked(b, 0)
     while at != 0 {
         if (word_at(at) / 0x1_0000_0000 % 256) as u8 == SHAPE {

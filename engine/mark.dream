@@ -1,6 +1,6 @@
-use heap.{Block, CARD_BYTES, Heap, LARGE, SMALL, TAIL}
+use heap.{Block, CARD_BYTES, Heap, LARGE, MIXED, MIXED_HEAD, SMALL, TAIL, start_below}
 use layout.{
-    ARRAY, BOX, BYTES, FREE, FUNCTION, GC_BLACK, GC_PENDING, MAP, OBJECT, OWN_ELEMENTS, SET,
+    ARRAY, BOX, BYTES, FREE, FUNCTION, GC_BLACK, GC_PENDING, MAP, OBJECT, OWN_ELEMENTS, SET, SHAPE,
     SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
 }
 use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, cell_start}
@@ -148,7 +148,7 @@ impl Marker {
     fn storage(self, at: u64) {
         let off = at -% self.base
         if off >= self.limit { return }
-        let start = storage_start(self.blocks, self.limit, off)
+        let start = storage_start(self.base, self.blocks, self.limit, off)
         if start >= self.limit { return }
         let word = (start / WORD_BYTES) as usize
         self.marks.put(word, self.marks.get(word) | 1 << (start / GRANULE % 64))
@@ -156,14 +156,17 @@ impl Marker {
 }
 
 @inline
-fn storage_start(blocks: Row<Block>, limit: u64, off: u64) -> u64
+fn storage_start(base: u64, blocks: Row<Block>, limit: u64, off: u64) -> u64
     requires off < limit && limit <= blocks.len as u64 * BLOCK
 {
     let info = blocks.it((off / BLOCK) as usize)
     if likely(info.state == SMALL && info.units > 0) {
         return off - off % BLOCK + cell_start(off % BLOCK / GRANULE, info.units as u64) * GRANULE
     }
-    if info.state == TAIL { info.link as u64 * BLOCK } else { off - off % BLOCK }
+    if info.state == TAIL { return info.link as u64 * BLOCK }
+    if info.state != MIXED { return off - off % BLOCK }
+    let within = start_below(base +% off - off % BLOCK, off % BLOCK / GRANULE)
+    off - off % BLOCK + within * GRANULE
 }
 
 @inline
@@ -431,7 +434,7 @@ impl Heap {
         let off = self.offset(at)
         let tables = self.tables
         if off >= self.limit_bytes() || off >= tables.held as u64 * BLOCK { return 0 }
-        self.base + storage_start(tables.blocks, tables.held as u64 * BLOCK, off)
+        self.base + storage_start(self.base, tables.blocks, tables.held as u64 * BLOCK, off)
     }
     pub fn mark_storage(mut self, at: u64) {
         let start = self.storage_at(at)
@@ -467,6 +470,8 @@ impl Heap {
             } else {
                 self.push(at)
             }
+        } else if info.state == MIXED {
+            self.mark_mixed(off)
         } else if info.state == LARGE {
             self.mark_large(self.base +% (off - off % BLOCK))
         } else if info.state == TAIL {
@@ -475,6 +480,29 @@ impl Heap {
                 self.mark_large(self.block_at(start))
             }
         }
+    }
+    @noinline
+    fn mark_mixed(mut self, off: u64) {
+        let info = self.block((off / BLOCK) as u32)
+        let start = self.mixed_start(off)
+        if start < MIXED_HEAD || off % BLOCK / GRANULE >= info.sweep as u64 { return }
+        let at = self.base +% off - off % BLOCK +% start * GRANULE
+        if self.is_marked(at) { return }
+        let alive = if start >= info.link as u64 {
+            (word_at(at) / 0x1_0000_0000) as u8 != FREE
+        } else {
+            self.cycle.full && self.was_marked(at) || self.was_passing(at)
+        }
+        if !alive || self.passing.asking && self.set_aside(at) { return }
+        self.mark(at)
+    }
+    fn is_shape(self, id: u64) -> bool {
+        let info = self.block((id / BLOCK_GRANULES) as u32)
+        if info.state != MIXED { return info.class as usize == CLASS_SHAPE }
+        let within = id % BLOCK_GRANULES
+        within >= MIXED_HEAD &&
+            self.mixed_start(id * GRANULE) == within &&
+            (word_at(self.base +% id *% GRANULE) / 0x1_0000_0000) as u8 == SHAPE
     }
     @noinline
     fn mark_large(mut self, at: u64) {
@@ -595,7 +623,7 @@ pub fn mark_ids(mut h: Heap, from: u64, to: u64) {
     let limit = h.limit_bytes() / GRANULE
     while at + 4 <= to {
         let id = half_at(at) as u64
-        if id < limit && h.block((id / BLOCK_GRANULES) as u32).class as usize == CLASS_SHAPE {
+        if id < limit && h.is_shape(id) {
             h.mark_maybe(id * GRANULE)
         }
         at += 4

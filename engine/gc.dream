@@ -2,7 +2,7 @@ use atom.Atoms
 use cache.caches_worn
 use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
-    NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
+    MIXED, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
 }
 use passing.{passing_ask, passing_keep, passing_lift, passing_settle, passing_stays}
 use layout.{
@@ -42,7 +42,6 @@ const ONE_STEP_BYTES: i64 = 0x4_0000
 const SLICE_BLOCKS: u32 = 256
 const SWEEP_STEP: u32 = 64
 const SPARE_MOST: i64 = 64
-const LEND_UNTIL: u32 = 16
 pub const WORK_SHARE: usize = 4
 const WORK_LEAST: i64 = 0x40_0000
 const PATIENCE: i64 = 8
@@ -377,9 +376,6 @@ fn cycle_finish(mut vm: Vm) {
         ephemerons_converge(mut vm.heap)
     }
     if vm.heap.watcher is Some(watch) { watch(mut vm) }
-    if full {
-        if vm.heap.count < LEND_UNTIL { vm.heap.lent = [0; CLASSES] }
-    }
     vm.heap.cycle.sweep_end = vm.heap.count
     roots_drop_dead(mut vm)
     vm.heap.codes.cut(0)
@@ -454,6 +450,8 @@ fn sweep_blocks(mut h: Heap, most: u32) {
                 if count < cells - cells / 8 { h.offer(b, info.class as usize) }
                 if h.stress != 0 { h.poison(b) }
             }
+        } else if info.state == MIXED {
+            h.sweep_mixed(b)
         } else if info.state == LARGE {
             n = max(info.link, 1)
             let at = h.block_at(b)
@@ -596,19 +594,14 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
     let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
     let whole = class_units(class)
     if vm.heap.bump_run(class, whole, 0) is Some(cell) { return cell.bits }
+    let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
     if vm.heap.avail[class] != 0 {
-        let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
         if calm && vm.heap.refill(class) && vm.heap.bump_run(class, whole, 0) is Some(cell) {
             return cell.bits
         }
-    } else if vm.heap.cycle.phase == IDLE {
-        let from = vm.heap.borrowed_class(class)
-        if from != 0 &&
-            from < CLASSES &&
-            vm.heap.bump_run(from, class_units(from), 0) is Some(lent)
-        {
-            return lent.bits
-        }
+    } else if calm {
+        let at = vm.heap.carve(class, units as u64)
+        if at != 0 { return at }
     }
     cell_in(mut vm, class)?
 }
@@ -627,11 +620,8 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
             sweep_blocks(mut vm.heap, SWEEP_STEP)
             continue
         }
-        let from = vm.heap.borrowed_class(class)
-        if from != 0 && from < CLASSES {
-            if vm.heap.bump_run(from, class_units(from), 0) is Some(lent) { return lent.bits }
-            return cell_in(mut vm, from)?
-        }
+        let at = vm.heap.carve(class, class_units(class) as u64)
+        if at != 0 { return at }
         if vm.heap.open_block(class) { continue }
         if tried || vm.heap.disabled != 0 {
             vm.heap.starved = true
@@ -1028,5 +1018,51 @@ test "a cell behind the sweep of its block is kept, given out or free"(picks: [u
     }
     vm.heap.kept.cut(0)
     vm.heap.disabled = 0
+    vm.close()
+}
+
+test "carved cells of all sizes are apart, zero and found from any address in them"(
+    sizes: [u16],
+    keeps: [u8],
+    stress: bool
+) {
+    var vm = test_vm()
+    if stress { vm.heap.stress = 4 }
+    vm.heap.disabled = 1
+    var cells: Vec<(u64, u64)> = Vec.new()
+    for size in sizes {
+        let bytes = 16 + size as usize % 5000
+        let cell = alloc(mut vm, bytes, BYTES) catch { _ => panic("no memory") }
+        for i in 1..bytes as u64 / 8 { expect word_at(cell.bits + i * 8) == 0 }
+        expect vm.heap.cell_bytes(cell.bits) >= bytes as u64
+        for i in 1..bytes as u64 / 8 { put_word(cell.bits + i * 8, cell.bits) }
+        for i in 0..bytes as u64 / 24 {
+            expect vm.heap.storage_at(cell.bits + i * 24) == cell.bits
+        }
+        cells.push((cell.bits, bytes as u64))
+    }
+    vm.heap.disabled = 0
+    for round in 0..3 {
+        for (i, (at, bytes)) in cells.iter().enumerate() {
+            if keeps.len == 0 || keeps[i % keeps.len] >> round & 1 != 0 { vm.heap.kept.push(at) }
+        }
+        collect(mut vm)
+        var kept = 0u64
+        var left: Vec<(u64, u64)> = Vec.new()
+        for (i, (at, bytes)) in cells.iter().enumerate() {
+            if !(keeps.len == 0 || keeps[i % keeps.len] >> round & 1 != 0) { continue }
+            expect vm.heap.is_marked(at)
+            for i in 1..bytes / 8 { expect word_at(at + i * 8) == at }
+            kept += bytes
+            left.push((at, bytes))
+        }
+        expect vm.heap.total() >= kept as i64
+        cells = move left
+        for i in 0..50 {
+            let cell = alloc(mut vm, 16 + i * 40, BYTES) catch { _ => panic("no memory") }
+            expect word_at(cell.bits + 8) == 0
+        }
+        vm.heap.kept.cut(0)
+    }
     vm.close()
 }

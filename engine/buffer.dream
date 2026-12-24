@@ -3,7 +3,7 @@ use element.{
     shift_of
 }
 use gc.{admits, alloc_leaf, barrier_cell, external, finalizer}
-use heap.SMALL
+use heap.{MIXED, SMALL}
 use layout.{
     ARRAY_BUFFER, ArrayBuffer, BYTES, Cell, DATA_VIEW, EXOTIC, Gc, Link, Object,
     SHARED_ARRAY_BUFFER, SLOW_ELEMENTS, TYPED_ARRAY, Thrown, TypedArray
@@ -118,17 +118,27 @@ impl Gc<TypedArray> {
 fn each_view(vm: Vm, b: Gc<ArrayBuffer>) {
     for n in 1..vm.heap.count {
         let info = vm.heap.block(n)
+        if info.state == MIXED { views_mixed(vm, b, n) }
         let units = info.units as u32
         if info.state != SMALL || units < VIEW_UNITS { continue }
         let cells = vm.heap.block_at(n)
         for i in 0..BLOCK_GRANULES as u32 / units {
-            let view: Gc<TypedArray> = Gc.at(cells +% (i * units) as u64 *% GRANULE as u64)
-            let kind = view.object.cell.kind
-            if (kind == TYPED_ARRAY || kind == DATA_VIEW) && view.holder.bits == b.bits {
-                view.refresh(b)
-            }
+            view_refresh(Gc.at(cells +% (i * units) as u64 *% GRANULE as u64), b)
         }
     }
+}
+
+fn views_mixed(vm: Vm, b: Gc<ArrayBuffer>, n: u32) {
+    var start = vm.heap.next_start(n, 0)
+    while start < vm.heap.block(n).sweep as u64 && start < BLOCK_GRANULES as u64 {
+        view_refresh(Gc.at(vm.heap.block_at(n) +% start *% GRANULE as u64), b)
+        start = vm.heap.next_start(n, start)
+    }
+}
+
+fn view_refresh(view: Gc<TypedArray>, b: Gc<ArrayBuffer>) {
+    let kind = view.object.cell.kind
+    if (kind == TYPED_ARRAY || kind == DATA_VIEW) && view.holder.bits == b.bits { view.refresh(b) }
 }
 
 fn views_refresh(vm: Vm, b: Gc<ArrayBuffer>) {

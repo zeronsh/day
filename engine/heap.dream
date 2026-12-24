@@ -8,7 +8,7 @@ use platform.{
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
-    MARK_WORDS, SMALL_MOST, WORD_BYTES, cell_start, class_for, class_units, units_for,
+    MARK_WORDS, SMALL_MOST, SMALL_UNITS, WORD_BYTES, cell_start, class_for, class_units, units_for,
     units_in
 }
 use space.{List, Row, any_inside, put_word, row_free, row_new, word_at}
@@ -17,8 +17,9 @@ use vm.Vm
 
 pub const FREE_BLOCK: u8 = 0
 pub const SMALL: u8 = 1
-pub const LARGE: u8 = 2
-pub const TAIL: u8 = 3
+pub const MIXED: u8 = 2
+pub const LARGE: u8 = 3
+pub const TAIL: u8 = 4
 
 pub const IDLE: u8 = 0
 pub const MARK: u8 = 1
@@ -38,6 +39,10 @@ pub const CARD_BYTES: u64 = 512
 const POISON: u64 = 0x0000_dead_dead_dea0
 const FRESH_BYTES: u64 = 256
 const FRESH_ALL: u8 = 128
+const MIXED_BLOCKS: u32 = 4
+const CARVED_LEAST: u64 = 8
+pub const MIXED_HEAD: u64 = 16
+const STEPS_MOST: u8 = 4
 
 const EACH: [u64; DIRECT_UNITS + 1] = [
     0, 0xffff_ffff_ffff_ffff, 0x5555_5555_5555_5555, 0x9249_2492_4924_9249, 0x1111_1111_1111_1111,
@@ -111,7 +116,8 @@ pub struct Heap {
     pub committed: u32
     pub avail: [u32; CLASSES] = [0; CLASSES]
     pub tails: [u32; CLASSES] = [0; CLASSES]
-    pub lent: [u8; CLASSES] = [0; CLASSES]
+    steps: [u8; CLASSES] = [0; CLASSES]
+    mixed: u32 = 0
     pub spans: List<Span>
     pub remembered: List<u64>
     pub numbers: u64 = 0
@@ -159,24 +165,6 @@ pub struct Heap {
     pub stats: Stats = Stats {}
     pub passing: Passing = Passing {}
 }
-
-const LENDERS: [u8; 30] = [
-    0, 2, 0, 4, 0, 12, 12, 12, 12, 12, 12, 12, 19, 16, 16, 16, 19, 19, 19, 24, 24, 24, 24, 24, 0, 0,
-    0, 0, 0, 0
-]
-
-const LOANS: [u8; 30] = [
-    0, 255, 0, 192, 0, 32, 32, 32, 32, 32, 32, 32, 8, 8, 8, 8, 8, 8, 8, 3, 2, 2, 2, 2, 0, 0, 0, 0,
-    0, 0
-]
-
-const LEAF_LOANS: u8 = 200
-
-fn lender(class: usize) -> usize {
-    if class >= CLASS_LEAF { class - CLASS_LEAF + 1 } else { LENDERS[class] as usize }
-}
-
-fn loans(class: usize) -> u8 { if class >= CLASS_LEAF { LEAF_LOANS } else { LOANS[class] } }
 
 impl Tables {
     fn over(at: usize, marks: usize, last: usize, blocks: usize) -> Tables
@@ -408,7 +396,9 @@ impl Heap {
             if run.cur != run.end {
                 let at = self.offset(run.cur)
                 let b = (at / BLOCK) as u32
-                self.block(b).sweep = (at % BLOCK / GRANULE) as u16
+                if self.block(b).state != MIXED {
+                    self.block(b).sweep = (at % BLOCK / GRANULE) as u16
+                }
                 if self.edges >> class as u32 & 1 != 0 {
                     self.block(b).fresh = fresh_to(at % BLOCK)
                 }
@@ -507,12 +497,123 @@ impl Heap {
             }
         }
     }
-    pub fn borrowed_class(mut self, class: usize) -> usize {
-        if class == CLASS_SHAPE || lender(class) == 0 || self.lent[class] >= loans(class) {
-            return 0
+    fn open_mixed(mut self) -> bool {
+        if self.count > MIXED_BLOCKS || self.spans.len != 0 { return false }
+        let b = self.take_blocks(1)
+        if b == 0 { return false }
+        var block = self.block(b)
+        block.state = MIXED
+        block.class = 0
+        block.clean = false
+        block.fresh = FRESH_ALL
+        block.units = 0
+        block.sweep = MIXED_HEAD as u16
+        block.link = MIXED_HEAD as u32
+        block.next = 0
+        block.bytes = 0
+        block.dirty = 0
+        self.mixed = b
+        true
+    }
+    @noinline
+    pub fn carve(mut self, class: usize, units: u64) -> u64
+        requires class < CLASSES
+        requires units >= 1 && units <= SMALL_UNITS as u64
+    {
+        if self.cycle.phase > MARK { return 0 }
+        let held = self.mixed
+        let apart = if class == CLASS_SHAPE { 3 } else { 0 }
+        if held == 0 || self.block(held).sweep as u64 + apart + units > BLOCK_GRANULES {
+            if !self.open_mixed() { return 0 }
         }
-        self.lent[class] += 1
-        lender(class)
+        let b = self.mixed
+        let from = (self.block(b).sweep as u64 + apart) & ~apart
+        if from + units > BLOCK_GRANULES { return 0 }
+        var cells = 1u64
+        if units <= DIRECT_UNITS as u64 && self.stress == 0 {
+            let step = self.steps[class]
+            if step < STEPS_MOST { self.steps[class] = step + 1 }
+            cells = min(carved_cells(step, units), (BLOCK_GRANULES - from) / units)
+        }
+        let start = self.block_at(b)
+        starts_put(start, from, units, cells)
+        let end = from +% units *% cells
+        self.block(b).sweep = end as u16
+        self.young += (units *% cells *% GRANULE) as i64
+        let at = start +% from *% GRANULE
+        if cells > 1 {
+            self.edges &= ~(1 << class as u32)
+            self.bump[class] = Run { cur: at +% units *% GRANULE, end: start +% end *% GRANULE }
+        }
+        at
+    }
+    @noinline
+    pub fn mixed_start(self, off: u64) -> u64
+        ensures result < BLOCK_GRANULES
+    {
+        start_below(self.base +% off - off % BLOCK, off % BLOCK / GRANULE)
+    }
+    fn mixed_end(self, b: u32, start: u64) -> u64
+        requires start < BLOCK_GRANULES
+        ensures result > start
+    {
+        max(start_above(self.block_at(b), start, self.block(b).sweep as u64), start + 1)
+    }
+    pub fn next_start(self, b: u32, from: u64) -> u64
+        requires from < BLOCK_GRANULES
+        ensures result <= BLOCK_GRANULES
+    {
+        start_above(self.block_at(b), from, min(self.block(b).sweep as u64, BLOCK_GRANULES))
+    }
+    fn mixed_bytes(self, b: u32, row: Row<u64>, but: Row<u64>?) -> i64 {
+        let first = b as usize * MARK_WORDS as usize
+        var sum = 0u64
+        for i in 0..MARK_WORDS {
+            var bits = row.read(first + i as usize)
+            if but is Some(old) { bits &= ~old.read(first + i as usize) }
+            while bits != 0
+                decreases bits
+            {
+                let start = (i * 64 + bits.trailing_zeros() as u64) % BLOCK_GRANULES
+                bits &= bits - 1
+                sum +%= self.mixed_end(b, start) - start
+            }
+        }
+        (sum *% GRANULE) as i64
+    }
+    @noinline
+    pub fn sweep_mixed(mut self, b: u32) {
+        let first = b as usize * MARK_WORDS as usize
+        let marks = self.tables.marks
+        var count = 0u32
+        for word in marks.items(first, MARK_WORDS as usize) { count +%= word.count_ones() }
+        if self.cycle.full {
+            self.swept.small_new += self.mixed_bytes(b, marks, Some(self.tables.last))
+        }
+        if count == 0 {
+            self.block(b).state = FREE_BLOCK
+            if self.mixed == b { self.mixed = 0 }
+            return
+        }
+        if self.cycle.full || count != self.block(b).next {
+            self.block(b).bytes = self.mixed_bytes(b, marks, None) as u64
+            self.block(b).next = count
+        }
+        self.block(b).link = self.block(b).sweep as u32
+        self.swept.live += self.block(b).bytes as i64
+        if self.stress != 0 { self.poison_mixed(b) }
+    }
+    @cold
+    fn poison_mixed(mut self, b: u32) {
+        var start = self.next_start(b, 0)
+        while start < self.block(b).sweep as u64 && start < BLOCK_GRANULES {
+            let end = self.mixed_end(b, start)
+            let at = self.block_at(b) +% start *% GRANULE
+            if !self.is_marked(at) {
+                for word in 0..(end - start) *% 2 { put_word(at +% word *% 8, POISON) }
+            }
+            start = end
+        }
     }
     pub fn open_block(mut self, class: usize) -> bool
         requires class < CLASSES
@@ -888,7 +989,11 @@ impl Heap {
     }
     pub fn cell_bytes(self, at: u64) -> u64 {
         let info = self.block((self.offset(at) / BLOCK) as u32)
-        if info.state == SMALL { info.units as u64 * GRANULE } else { info.bytes }
+        if info.state == SMALL { return info.units as u64 * GRANULE }
+        if info.state != MIXED { return info.bytes }
+        let off = self.offset(at)
+        let start = off % BLOCK / GRANULE
+        (self.mixed_end((off / BLOCK) as u32, start) - start) * GRANULE
     }
     @inline
     pub fn is_marked(self, at: u64) -> bool {
@@ -901,7 +1006,7 @@ impl Heap {
             let at = self.block_at(b)
             return if from == 0 && self.is_marked(at) { at } else { 0 }
         }
-        if state != SMALL || from >= BLOCK_GRANULES { return 0 }
+        if state != SMALL && state != MIXED || from >= BLOCK_GRANULES { return 0 }
         let first = b as usize * MARK_WORDS as usize
         var word = from / 64
         var bits = self.tables.marks.read(first + word as usize) >> (from % 64) << (from % 64)
@@ -912,6 +1017,60 @@ impl Heap {
         }
         self.block_at(b) + (word * 64 + bits.trailing_zeros() as u64) * GRANULE
     }
+}
+
+@inline
+fn carved_cells(step: u8, units: u64) -> u64
+    requires units >= 1
+    ensures result >= 1
+{
+    max((CARVED_LEAST << (step % 8) as u32) / units, 1)
+}
+
+fn starts_put(block: u64, from: u64, units: u64, cells: u64)
+    requires units >= 1 && units <= BLOCK_GRANULES && cells <= BLOCK_GRANULES
+    requires from <= BLOCK_GRANULES
+{
+    for i in 0..cells {
+        let start = from + i * units
+        let word = block +% start / 64 *% 8
+        put_word(word, word_at(word) | 1 << (start % 64))
+    }
+}
+
+pub fn start_below(block: u64, granule: u64) -> u64
+    requires granule < BLOCK_GRANULES
+    ensures result <= granule
+{
+    var word = granule / 64
+    var last = granule
+    var bits = word_at(block +% word *% 8) << (63 - granule % 64)
+    while bits == 0
+        invariant last <= granule
+        decreases word
+    {
+        if word == 0 { return 0 }
+        word -= 1
+        last = min(word * 64 + 63, granule)
+        bits = word_at(block +% word *% 8)
+    }
+    last -| bits.leading_zeros() as u64
+}
+
+fn start_above(block: u64, granule: u64, end: u64) -> u64
+    requires granule < BLOCK_GRANULES
+    ensures result <= end
+{
+    var word = granule / 64
+    var bits = word_at(block +% word *% 8) >> (granule % 64) >> 1 << (granule % 64) << 1
+    while bits == 0
+        decreases MARK_WORDS - word
+    {
+        word += 1
+        if word >= MARK_WORDS || word * 64 >= end { return end }
+        bits = word_at(block +% word *% 8)
+    }
+    min(word * 64 + bits.trailing_zeros() as u64, end)
 }
 
 struct Holes {
