@@ -157,6 +157,7 @@ fn attach(mut vm: Vm, b: Gc<ArrayBuffer>, view: Gc<TypedArray>) {
 fn bytes_new(mut vm: Vm, n: i64, zeroed: bool) -> Gc<Cell>
     fails Thrown
 {
+    vm.heap.young_bytes +%= n
     alloc_leaf(mut vm, BYTES_HEAD +% n as usize, BYTES, zeroed)?
 }
 
@@ -208,7 +209,7 @@ pub fn buffer_detach(vm: Vm, b: Gc<ArrayBuffer>) {
     views_refresh(vm, b)
 }
 
-fn clear(b: Gc<ArrayBuffer>, from: i64, to: i64) {
+pub fn clear(b: Gc<ArrayBuffer>, from: i64, to: i64) {
     if from < to { memory_clear((b.data +% from as u64) as usize, (to - from) as usize) }
 }
 

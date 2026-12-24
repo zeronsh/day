@@ -2,7 +2,7 @@ use quick
 use quick_view.turned
 use raw.room
 use buffer.{
-    DETACHED, IMMUTABLE, MOST_BYTES, RESIZABLE, SHARED, TRACKING, OUTSIDE, buffer_detach,
+    DETACHED, IMMUTABLE, MOST_BYTES, RESIZABLE, SHARED, TRACKING, OUTSIDE, buffer_detach, clear,
     buffer_new, buffer_resize, buffer_steal, buffer_sync, data_view, no_room, shared_buffer_new,
     typed_sync
 }
@@ -340,8 +340,10 @@ fn transferred(mut vm: Vm, this: Value, wanted: Value, how: usize) -> Value
         buffer_steal(mut vm, b, len)?
     } else {
         let proto = vm.protos.array_buffer
-        let to = buffer_new(mut vm, proto, len)?
-        move_bytes(to.data, b.data, min(len, b.count()) as usize)
+        let to = buffer_new(mut vm, proto, len, -1, false)?
+        let kept = min(len, b.count())
+        move_bytes(to.data, b.data, kept as usize)
+        clear(to, kept, len)
         to
     }
     if keeps {

@@ -355,8 +355,13 @@ fn cycle_finish(mut vm: Vm) {
     vm.heap.pace.turned = false
     if !was_busy && vm.heap.busy() { vm.heap.pace.major_at += MAJOR_MIN - MAJOR_CALM }
     vm.heap.pace.least = vm.heap.nursery_least()
-    if vm.heap.busy() && vm.heap.refills >= NURSERY_REFILLS { vm.heap.pace.least *= 2 }
+    if vm.heap.busy() &&
+        (vm.heap.refills >= NURSERY_REFILLS || vm.heap.young_bytes > vm.heap.pace.survived / 2)
+    {
+        vm.heap.pace.least *= 2
+    }
     vm.heap.refills = 0
+    vm.heap.young_bytes = 0
     vm.heap.pace.prior = vm.heap.live
     vm.heap.live += young
     vm.heap.young = 0
