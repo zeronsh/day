@@ -15,6 +15,7 @@ pub const NEAR_BYTES: usize = PLACES_NEAR * PLACE
 const SPARE: usize = PLACES
 const OFTEN: u32 = 8
 const KEPT: usize = 0x4_0000
+const MODEST: usize = 0x10_0000
 const SHORT_PLACE: usize = 0x40_0000
 const LEAST_PLACE: usize = 0x10_0000
 pub const SPARE_BYTES: usize = LEAST_PLACE
@@ -170,9 +171,11 @@ impl Scratch {
         self.aside = if room.at != 0 && self.is_left(room) { Room {} } else { room }
     }
     pub fn aside_mark(self) -> Mark { Mark.of(self.aside) }
-    pub fn drop_aside(mut self) {
+    pub fn drop_aside(mut self, used: usize = usize.MAX) {
         let room = self.aside
-        if room.bytes > KEPT { pages_give_back(room.at + KEPT, room.bytes - KEPT) }
+        if used > MODEST || self.gives_back() {
+            if room.bytes > KEPT { pages_give_back(room.at + KEPT, room.bytes - KEPT) }
+        }
         if room.at != 0 && self.is_left(room) { self.aside = Room {} }
     }
     @cold
@@ -216,7 +219,11 @@ impl Scratch {
         }
         mark
     }
-    pub fn close(mut self, wide: bool) {
+    fn gives_back(mut self) -> bool {
+        self.closed +|= 1
+        self.closed == 1 || self.closed % OFTEN == 0
+    }
+    pub fn close(mut self, wide: bool, used: usize = usize.MAX) {
         if self.used == 0 { return }
         self.used -= 1
         let i = self.used
@@ -229,8 +236,7 @@ impl Scratch {
         }
         let bytes = min(room.bytes, usual)
         if !wide || bytes <= KEPT { return }
-        self.closed +|= 1
-        if self.closed <= OFTEN || self.closed % OFTEN == 0 {
+        if self.gives_back() || used > MODEST && self.closed <= OFTEN {
             pages_give_back(room.at + KEPT, bytes - KEPT)
         }
     }

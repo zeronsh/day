@@ -153,7 +153,8 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     work_claim(mut vm, source, 0, source.bytes)?
     let repeats = source.bytes > SMALL && later_next(mut vm, source.bytes)
     let mark = scratch_open(mut vm, source.bytes as usize)?
-    defer vm.scratch.close(source.bytes > SMALL)
+    var used = usize.MAX
+    defer vm.scratch.close(source.bytes > SMALL, used)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let stack = room(vm)
     let made = made_of(mut vm, source, Options {
@@ -172,6 +173,7 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
         return kept_load(mut vm, move made, source, mark)?
     }
     room_back(mark, made.from, made.done)
+    used = room_used(mark)
     load_made(mut vm, made, source)?
 }
 
