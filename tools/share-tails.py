@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+import bisect, collections, struct, sys
+
+USAGE = """usage: tools/share-tails.py OBJECT [OUTPUT]
+Makes an arm64 Mach-O object of Dream smaller. The compiler ends every failing path with its own copy
+of the exit of the function: here equal blocks of a function become one, equal ends of paths that only
+fail are kept once, and the exits of failing functions once for the whole program. A path that succeeds
+never gets an instruction more. Functions whose words are not all understood stay as they are.
+Prints what it did; without OUTPUT the object stays as it is."""
+
+RET, FAILED, UNSIGNED, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0, 10, 4
+
+
+def signed(value, bits): return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def bits_of(w):
+    if w & 0x7C000000 == 0x14000000: return 26, 0
+    if w & 0xFF000010 == 0x54000000 or w & 0x7E000000 == 0x34000000 or w & 0x3B000000 == 0x18000000: return 19, 5
+    if w & 0x7E000000 == 0x36000000: return 14, 5
+    return None
+
+
+def target_of(w, at):
+    if w & 0x9F000000 == 0x10000000: return at + signed((w >> 5 & 0x7FFFF) << 2 | w >> 29 & 3, 21)
+    field = bits_of(w)
+    return field and at + 4 * signed(w >> field[1] & (1 << field[0]) - 1, field[0])
+
+
+def bare(w):
+    if w & 0x9F000000 == 0x10000000: return w & 0x9F00001F
+    n, shift = bits_of(w)
+    return w & ~((1 << n) - 1 << shift)
+
+
+def aimed(w, distance):
+    if w & 0x9F000000 == 0x10000000: return w | (distance & 3) << 29 | (distance >> 2 & 0x7FFFF) << 5
+    n, shift = bits_of(w)
+    if not -(1 << n - 1) <= distance >> 2 < 1 << n - 1: sys.exit(f"{w:#x} cannot reach {distance}")
+    return w | (distance >> 2 & (1 << n) - 1) << shift
+
+
+def is_call(w): return w & 0xFC000000 == 0x94000000
+def is_jump(w): return w & 0xFC000000 == 0x14000000
+def is_literal(w): return w & 0x3B000000 == 0x18000000
+def is_last(w): return is_jump(w) or w & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000) or w & 0xFFE0001F == 0xD4200000
+def restores(w): return w & 0xFFC003E0 in (0xA94003E0, 0xA8C003E0, 0xF94003E0, 0x6D4003E0, 0x6CC003E0, 0xFD4003E0) or w & 0xFFE00FE0 == 0xF84007E0 or w & 0xFF8003FF == 0x910003FF
+
+
+class Item:
+    __slots__ = "word", "aim", "ties", "old", "seat"
+
+    def __init__(self, word, aim, ties, old):
+        self.word, self.aim, self.ties, self.old, self.seat = word, aim, ties, old, None
+
+
+class Odd(Exception): pass
+
+
+def read_function(words, start, end, ties):
+    code, data, tables, work = {}, {}, {}, [start]
+    while work:
+        at = work.pop()
+        while at not in code:
+            if not start <= at < end: raise Odd("runs out")
+            w = words[at // 4]
+            aim = None if at in ties else target_of(w, at)
+            code[at] = aim
+            if w & 0x9F000000 == 0x10000000:
+                a, b, c = words[at // 4 + 1:at // 4 + 4]
+                if w & 31 != 16 or a & 0xFFE0FFFF != 0xB8A05A11 or b != 0x8B110210 or c != 0xD61F0200: raise Odd("address")
+                rows, place = [], aim
+                while start <= place < end and (not rows or place < min((r for r in rows if r > aim), default=end)):
+                    row = aim + signed(words[place // 4], 32)
+                    if row % 4 or not start <= row < end: break
+                    rows.append(row)
+                    place += 4
+                if not rows: raise Odd("empty table")
+                tables[aim] = rows
+                work += rows
+                for i in range(len(rows)): data[aim + 4 * i] = aim
+            elif is_literal(w):
+                size = 16 if w >> 30 == 2 and w >> 26 & 1 else 8 if w >> 30 == 1 else 4
+                if not (start <= aim and aim + size <= end): raise Odd("literal outside")
+                for i in range(0, size, 4): data.setdefault(aim + i, aim)
+            elif aim is not None and not is_call(w) and start <= aim < end: work.append(aim)
+            if w >> 16 == 0: raise Odd("data reached")
+            if is_last(w): break
+            at += 4
+    if any(a in code for a in data): raise Odd("data and code")
+    for at in range(start, end, 4):
+        if at not in code and at not in data and words[at // 4] not in (0, 0xD503201F): raise Odd("unknown words")
+    return code, data, tables
+
+
+class Function:
+    def __init__(self, words, start, end, ties):
+        self.start, self.end = start, end
+        code, data, self.tables = read_function(words, start, end, ties)
+        self.items = [Item(words[a // 4] if code[a] is None else bare(words[a // 4]), code[a], ties.get(a, ()), a) for a in sorted(code)]
+        self.data = [(a, words[a // 4]) for a in sorted(data)]
+        self.owner = data
+        self.became = {}
+
+    def inside(self, a): return a[0] == "jump" if isinstance(a, tuple) else a is not None and self.start <= a < self.end
+
+    def label(self, a):
+        while a in self.became: a = self.became[a]
+        return a
+
+    def aim_of(self, item):
+        return self.label(item.aim) if self.inside(item.aim) else item.aim
+
+    def key(self, item): return item.word, self.aim_of(item), item.ties
+
+    def used(self):
+        out = {self.label(r) for rows in self.tables.values() for r in rows} | {self.start}
+        for item in self.items:
+            if self.inside(item.aim) and item.aim not in self.owner: out.add(self.aim_of(item))
+        return out
+
+    def sweep(self):
+        while True:
+            used, kept, falls = self.used(), [], True
+            for item in self.items:
+                if not falls and item.old not in used: continue
+                falls = not is_last(item.word)
+                kept.append(item)
+            again, self.items = len(kept) != len(self.items), []
+            for i, item in enumerate(kept):
+                if is_jump(item.word) and self.inside(item.aim) and item.old not in self.became:
+                    goal = self.aim_of(item)
+                    if goal != item.old and self.inside(goal):
+                        self.became[item.old], again = goal, True
+                        if i + 1 < len(kept) and kept[i + 1].old == goal: continue
+                self.items.append(item)
+            if not again: return
+
+    def cold(self):
+        index = {item.old: i for i, item in enumerate(self.items)}
+        state = [False] * len(self.items)
+        changed = True
+        while changed:
+            changed = False
+            for i in range(len(self.items) - 1, -1, -1):
+                if state[i]: continue
+                item = self.items[i]
+                w, aim = item.word, self.aim_of(item)
+                if w == RET: now = i > 0 and self.items[i - 1].word == FAILED
+                elif w & 0xFFE0001F == 0xD4200000: now = True
+                elif is_jump(w): now = aim in index and state[index[aim]] or isinstance(aim, tuple)
+                elif is_last(w): now = False
+                else:
+                    now = i + 1 < len(self.items) and state[i + 1]
+                    if now and not is_call(w) and not is_literal(w) and aim is not None: now = isinstance(aim, tuple) or aim in index and state[index[aim]]
+                if now: state[i] = changed = True
+        return state
+
+    def merge(self):
+        while True:
+            state, groups = self.cold(), collections.defaultdict(list)
+            keys = [self.key(item) for item in self.items]
+            for i, item in enumerate(self.items):
+                if is_last(item.word) and not item.word & 0xFFFFFC1F == 0xD61F0000: groups[keys[i], keys[i - 1] if i else None].append(i)
+            gone, replaced = set(), {}
+            for ends in groups.values():
+                for j in range(1, len(ends)):
+                    best = (0, None)
+                    for k in range(max(0, j - 40), j):
+                        a, b = ends[k], ends[j]
+                        if a in gone: continue
+                        n = 0
+                        while b - n > a and a - n >= 0 and keys[a - n] == keys[b - n] and a - n not in gone and b - n not in gone and a - n not in replaced and b - n not in replaced:
+                            if n and is_last(self.items[a - n].word): break
+                            n += 1
+                        if n > best[0]: best = n, a
+                    n, a = best
+                    b = ends[j]
+                    while n > 0:
+                        first = b - n + 1
+                        enters = first > 0 and not is_last(self.items[first - 1].word)
+                        if not enters or n > 1 and state[first]: break
+                        n -= 1
+                    if n < 1: continue
+                    first = b - n + 1
+                    enters = first > 0 and not is_last(self.items[first - 1].word)
+                    for i in range(first, b + 1):
+                        self.became[self.items[i].old] = self.label(self.items[a - (b - i)].old)
+                        gone.add(i)
+                    if enters: replaced[first] = self.items[a - n + 1].old
+            if not gone: return
+            out = []
+            for i, item in enumerate(self.items):
+                if i in replaced:
+                    old = ("jump", item.old)
+                    out.append(Item(0x14000000, replaced[i], (), old))
+                elif i not in gone: out.append(item)
+            self.items = out
+            self.sweep()
+
+    def exits(self):
+        for i, item in enumerate(self.items):
+            if item.word != RET or i == 0 or self.items[i - 1].word != FAILED: continue
+            first = i - 1
+            while first > 0 and restores(self.items[first - 1].word): first -= 1
+            yield first, i
+
+    def share(self, shared):
+        out, last = [], 0
+        for first, i in list(self.exits()):
+            key = tuple(item.word for item in self.items[first:i + 1])
+            if key not in shared: continue
+            out += self.items[last:first]
+            enters = first > 0 and not is_last(self.items[first - 1].word)
+            used = self.used()
+            for j in range(first, i + 1):
+                if self.items[j].old in used and j > first and key[j - first:] not in shared: break
+            else:
+                far = False
+                for j in range(first, i + 1): self.became[self.items[j].old] = ("exit", key[j - first:])
+                for item in self.items:
+                    if item.word & 0x7E000000 == 0x36000000 and self.inside(item.aim) and self.aim_of(item) == ("exit", key): far = True
+                far = far or any(self.label(r) == ("exit", key) for rows in self.tables.values() for r in rows)
+                if enters or far:
+                    old = ("jump", self.items[first].old)
+                    if far:
+                        for j in range(first, i + 1): self.became[self.items[j].old] = old if j == first else ("exit", key[j - first:])
+                    out.append(Item(0x14000000, ("exit", key), (), old))
+                last = i + 1
+                continue
+            last = first
+        self.items = out + self.items[last:]
+
+
+def layout(function, at, align):
+    at = -(-at // align) * align
+    function.place = at
+    for item in function.items:
+        item.seat = at
+        at += 4
+    function.pool = {}
+    for a, _ in function.data:
+        function.pool[a] = at
+        at += 4
+    return at
+
+
+def rewrite(data):
+    data = bytearray(data)
+    magic, cpu, _, kind, count, _, flags, _ = struct.unpack_from("<8I", data)
+    if (magic, cpu, kind) != (0xFEEDFACF, 0x100000C, 1): sys.exit("not an arm64 Mach-O object")
+    at, commands = 32, {}
+    for _ in range(count):
+        command, length = struct.unpack_from("<2I", data, at)
+        commands[command] = at
+        at += length
+    segment = commands[0x19]
+    sections = [segment + 72 + 80 * i for i in range(struct.unpack_from("<I", data, segment + 64)[0])]
+    section_names = [bytes(data[s:s + 16]).rstrip(b"\0") for s in sections]
+    text = sections[0]
+    address, size, offset, _, reloff, nreloc = struct.unpack_from("<2Q4I", data, text + 32)
+    if section_names[0] != b"__text" or address or flags & 0x2000 or 0x29 in commands or 0x2E in commands: sys.exit("unexpected object")
+    words = struct.unpack_from(f"<{size // 4}I", data, offset)
+    symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", data, commands[2] + 8)
+    symbols = [struct.unpack_from("<IBBHQ", data, symoff + 16 * i) for i in range(nsyms)]
+    text_of = lambda n: bytes(data[stroff + n:data.index(0, stroff + n)]).decode()
+    names = {s[4]: text_of(s[0]) for s in symbols if s[1] & 0xE == 0xE and s[2] == 1}
+    starts = sorted(a for a in names if a < size)
+    ends = dict(zip(starts, starts[1:] + [size]))
+    ties = collections.defaultdict(tuple)
+    for i in range(nreloc):
+        a, info = struct.unpack_from("<iI", data, reloff + 8 * i)
+        ties[a] += info,
+    functions, odd = [], collections.Counter()
+    for start in starts:
+        try:
+            f = Function(words, start, ends[start], ties)
+            f.sweep()
+            f.merge()
+            functions.append(f)
+        except Odd as why:
+            odd[str(why)] += 1
+            functions.append((start, ends[start]))
+    known = [f for f in functions if isinstance(f, Function)]
+    counts = collections.Counter()
+    for f in known:
+        for first, i in f.exits(): counts[tuple(item.word for item in f.items[first:i + 1])] += 1
+    shared = {k for k, n in counts.items() if n > 1 and (n - 1) * (len(k) - 1) > 1}
+    for f in known:
+        f.share(shared)
+        f.sweep()
+    needed = {a[1] for f in known for item in f.items for a in [f.aim_of(item)] if isinstance(a, tuple) and a[0] == "exit"}
+
+    order, half, seats = [], sum(4 * len(f.items) if isinstance(f, Function) else f[1] - f[0] for f in functions) // 2, {}
+    at, placed_exits = 0, False
+    raw = {}
+    for f in functions:
+        if at >= half and not placed_exits:
+            placed_exits = True
+            for key in sorted(needed, key=lambda k: (-len(k), k)):
+                seats[key] = at
+                at += 4 * len(key)
+        if isinstance(f, Function): at = layout(f, at, ALIGN)
+        else:
+            at = -(-at // ALIGN) * ALIGN
+            raw[f[0]] = at
+            at += f[1] - f[0]
+    total = -(-(at - size) // 64) * 64
+    if total > 0: sys.exit("nothing to win")
+    new_size = size + total
+    body = bytearray(new_size)
+    moves = {}
+    for f in functions:
+        if isinstance(f, Function):
+            seat_of = {item.old: item.seat for item in f.items}
+            f.seat_of = seat_of
+            for a, place in f.pool.items(): moves[a] = place
+            for a in range(f.start, f.end, 4):
+                goal = f.label(a)
+                if goal in seat_of: moves[a] = seat_of[goal]
+            moves[f.start] = f.place
+
+    def moved(a):
+        if a >= size: return a + total
+        if a in moves: return moves[a]
+        start = starts[bisect.bisect_right(starts, a) - 1]
+        if start in raw: return raw[start] + a - start
+        sys.exit(f"nothing is left of {a:#x} in {names[start]}")
+
+    def put(at, w): struct.pack_into("<I", body, at, w)
+
+    for key, at in seats.items():
+        for i, w in enumerate(key): put(at + 4 * i, w)
+    for f in functions:
+        if not isinstance(f, Function):
+            start, end = f
+            for a in range(start, end, 4):
+                w = words[a // 4]
+                goal = None if a in ties else target_of(w, a)
+                if goal in ends and not start <= goal < end: w = aimed(bare(w), moved(goal) - (raw[start] + a - start))
+                put(raw[start] + a - start, w)
+            continue
+        for item in f.items:
+            w, aim = item.word, f.aim_of(item)
+            if aim is None: put(item.seat, w); continue
+            if isinstance(aim, tuple): goal = seats[aim[1]] if aim[0] == "exit" else f.seat_of[aim]
+            elif aim in f.pool: goal = f.pool[aim]
+            else: goal = f.seat_of[aim] if aim in f.seat_of else moved(aim)
+            put(item.seat, aimed(w, goal - item.seat))
+        for a, w in f.data:
+            owner = f.owner[a]
+            if owner in f.tables:
+                goal = f.label(f.tables[owner][(a - owner) // 4])
+                w = f.seat_of[goal] - f.pool[owner] & 0xFFFFFFFF
+            put(f.pool[a], w)
+
+    fresh = [(0, 0x0E, 1, 0, at) for at in sorted(seats.values())]
+    dynamic = commands[0xB]
+    _, nlocal, iext, _, iundef, _ = struct.unpack_from("<6I", data, dynamic + 8)
+    if iext != nlocal: sys.exit("unexpected order of symbols")
+    kept, left = [], []
+    alive = {item.old: item.seat for f in known for item in f.items}
+    for i in range(nreloc):
+        a, info = struct.unpack_from("<iI", data, reloff + 8 * i)
+        start = starts[bisect.bisect_right(starts, a) - 1]
+        if start in raw: a = raw[start] + a - start
+        elif a in alive: a = alive[a]
+        else: continue
+        kept.append((a, info))
+
+    def renumber(info):
+        if info >> 27 & 1 and info >> 28 != ADDEND and info & 0xFFFFFF >= nlocal: return info + len(fresh)
+        return info
+
+    new_text_relocs = b"".join(struct.pack("<iI", a, renumber(info)) for a, info in kept)
+    for index, s in enumerate(sections):
+        where, length, start, _, relocs, n = struct.unpack_from("<2Q4I", data, s + 32)
+        if index == 0: continue
+        if section_names[index] == b"__compact_unwind":
+            struct.pack_into("<2Q", data, s + 32, where + total, 0)
+            struct.pack_into("<2I", data, s + 56, 0, 0)
+            continue
+        for r in range(relocs, relocs + 8 * n, 8):
+            a, info = struct.unpack_from("<iI", data, r)
+            struct.pack_into("<I", data, r + 4, renumber(info))
+            if info >> 27 & 1 or info >> 28 == ADDEND: continue
+            if info >> 28 != UNSIGNED or info >> 25 & 3 != 3: sys.exit("unexpected relocation")
+            value, = struct.unpack_from("<Q", data, start + a)
+            struct.pack_into("<Q", data, start + a, moved(value))
+        struct.pack_into("<Q", data, s + 32, where + total)
+    for i, (name, kind, section, extra, value) in enumerate(symbols):
+        if kind & 0xE == 0xE: struct.pack_into("<Q", data, symoff + 16 * i + 8, moved(value))
+
+    old_symbols = bytes(data[symoff:symoff + 16 * nsyms])
+    new_symbols = old_symbols[:16 * nlocal] + b"".join(struct.pack("<IBBHQ", *s) for s in fresh) + old_symbols[16 * nlocal:]
+    pieces = [(offset, size, bytes(body)), (reloff, 8 * nreloc, new_text_relocs), (symoff, 16 * nsyms, new_symbols)]
+    pieces.sort()
+    result, last, cuts = bytearray(), 0, []
+    for start, length, piece in pieces:
+        result += data[last:start]
+        cuts.append((start, start + length, len(piece) - length))
+        result += piece
+        last = start + length
+    result += data[last:]
+    shifted = lambda o: o + sum(d for _, end, d in cuts if o >= end) if o else 0
+    for index, s in enumerate(sections):
+        start, _, relocs = struct.unpack_from("<3I", data, s + 48)
+        struct.pack_into("<I", result, s + 48, shifted(start))
+        struct.pack_into("<I", result, s + 56, shifted(relocs))
+    struct.pack_into("<Q", result, text + 40, new_size)
+    struct.pack_into("<I", result, text + 60, len(kept))
+    for field, change in ((32, total), (48, total)):
+        struct.pack_into("<Q", result, segment + field, struct.unpack_from("<Q", data, segment + field)[0] + change)
+    struct.pack_into("<4I", result, commands[2] + 8, shifted(symoff), nsyms + len(fresh), shifted(stroff), strsize)
+    struct.pack_into("<I", result, dynamic + 12, nlocal + len(fresh))
+    struct.pack_into("<I", result, dynamic + 16, iext + len(fresh))
+    struct.pack_into("<I", result, dynamic + 24, iundef + len(fresh))
+    indirect, = struct.unpack_from("<I", data, dynamic + 56)
+    if indirect: struct.pack_into("<I", result, dynamic + 56, shifted(indirect))
+    return result, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats)}
+
+
+if len(sys.argv) not in (2, 3): sys.exit(USAGE)
+with open(sys.argv[1], "rb") as f: result, found = rewrite(f.read())
+if len(sys.argv) == 3:
+    with open(sys.argv[2], "wb") as f: f.write(result)
+print(", ".join(f"{k} {v}" for k, v in found.items()))

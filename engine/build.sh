@@ -28,7 +28,10 @@ case ${1:-release} in
     esac
     "$dream" build -O --small --accept-assume --library-path="$work" library.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
     (cd "$work" && ar x libday.a)
-    if [ "$(uname -sm)" = "Darwin arm64" ]; then python3 "$root/tools/place-handlers.py" "$work/dream.o" "$work/dream.o"; fi
+    if [ "$(uname -sm)" = "Darwin arm64" ]; then
+      python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o"
+      python3 "$root/tools/place-handlers.py" "$work/dream.o" "$work/dream.o"
+    fi
     perl -pi -e 's/\0(_?)sigaction\0/\0$1own_quiet\0/g; s/\0(_?)sigaltstack\0/\0$1own_quietly\0/g' "$work/dream.o"
     rm -f "$out/libday.a"
     if [ "$(uname)" = Darwin ]; then
@@ -51,6 +54,7 @@ cp dream.assume "$work/assume"
 "$dream" build -O --small --accept-assume program.dream -o "$work/libday.a" > "$work/log" 2>&1 || { cp "$work/assume" dream.assume; cat "$work/log" >&2; exit 1; }
 cp "$work/assume" dream.assume
 (cd "$work" && ar x libday.a)
+python3 ../tools/share-tails.py "$work/dream.o" "$work/dream.o"
 python3 ../tools/place-handlers.py "$work/dream.o" "$work/placed.o"
 SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}; export SDKROOT
 printf '#include <stddef.h>\nvoid day_program(int, size_t);\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' > "$work/main.c"
