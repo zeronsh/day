@@ -19,7 +19,13 @@ use vm.Vm
 const PLACE: u64 = 0x1_0000_0000_0000
 const FEWEST: usize = 1024
 const YOUNG_FIRST: usize = 512
+const RECENT: usize = 64
 pub const ATOMS_BYTES: usize = FEWEST * 8 + YOUNG_FIRST * 8
+
+struct Seen {
+    text: u64 = 0
+    key: u64 = 0
+}
 
 pub struct Atoms {
     slots: Row<u64>
@@ -30,6 +36,15 @@ pub struct Atoms {
     pub young: List<u64>
     pub resized: bool = false
     pub settled: bool = false
+    recent: [Seen; RECENT] = [Seen {}; RECENT]
+    seen: bool = false
+}
+
+@inline
+fn seen_at(s: Gc<Text>) -> usize
+    ensures result < RECENT
+{
+    (s.bits / 16) as usize % RECENT
 }
 
 @inline
@@ -42,6 +57,10 @@ pub fn atom_chars(s: Gc<Text>) -> Chars from s {
 }
 
 impl Atoms {
+    pub fn seen_drop(mut self) {
+        if self.seen { self.recent = [Seen {}; RECENT] }
+        self.seen = false
+    }
     pub fn over(at: usize) -> Atoms {
         Atoms { slots: Row.over(at, FEWEST), young: List.over(at + FEWEST * 8, YOUNG_FIRST) }
     }
@@ -266,6 +285,8 @@ impl Vm {
     fn key_of_new(mut self, s: Gc<Text>) -> Key
         fails Thrown
     {
+        let seen = self.atoms.recent[seen_at(s)]
+        if seen.text == s.bits { return Key { bits: seen.key } }
         let n = s.len as usize
         if n == 0 { return self.names.empty }
         if n <= SHORT &&
@@ -276,6 +297,8 @@ impl Vm {
             let hash = hash_short(text)
             if self.atoms.find_short(text, n, hash) is Some(atom) {
                 if unlikely(is_dead(self, atom.bits)) { revive(mut self, atom.cell()) }
+                self.atoms.recent[seen_at(s)] = Seen { text: s.bits, key: Key.of(atom).bits }
+                self.atoms.seen = true
                 return Key.of(atom)
             }
             self.atom_put(s, hash)?
@@ -300,8 +323,14 @@ impl Vm {
         s.now().cell.shape = hash
         s.now().cell.flags |= STR_HASHED
         if self.atom_found(text, hash) is Some(atom) {
-            if s.flags & STR_SLICE != 0 { self.slice_onto(s, atom) }
-            return Key.of(atom)
+            let key = Key.of(atom)
+            if s.flags & STR_SLICE != 0 {
+                self.slice_onto(s, atom)
+            } else {
+                self.atoms.recent[seen_at(s)] = Seen { text: s.bits, key: key.bits }
+                self.atoms.seen = true
+            }
+            return key
         }
         if s.flags & STR_SLICE == 0 {
             self.atom_put(s, hash)?

@@ -295,16 +295,16 @@ pub fn op_new() {
     let function: Gc<Function> = Gc.at(callee.bits)
     if unlikely(!instance_is_current(e, function)) { jump! { op_new_other } }
     let code = function.code
-    let f = c.above(4)
-    if unlikely((pc.third(i) as u64) < code.nparams as u64) || stack_low(vm, f) {
+    if unlikely((pc.third(i) as u64) < code.nparams as u64) || stack_low(vm, c) {
         jump! { op_new_other }
     }
     let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
-    c.set(4, o.value())
+    let last = o.value()
+    c.set(4, last)
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
     link_call(c, back, base, k)
-    let (pc, r) = (code.start, f)
+    let (pc, r) = (code.start, c.above(4))
     if pc.ins().does(ThisSloppy) {
         let pc = pc.on(1)
         go! {}
