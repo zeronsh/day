@@ -3,20 +3,25 @@ use builtin_regexp.regexp_literal
 use bytecode.{Ins, Op}
 use compile_source.Compiled
 use frame.{Pc, Regs}
-use function.upvalues_of
+use compile_module.NO_IMPORT_POS
+use function.{closure_new, upvalues_of}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use image.{Image, open}
 use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Source, Template, Text, Thrown}
+use module.{
+    Counts, Exported, Imported, export_put, import_put, module_new, request_put, slot_code, slot_put
+}
+use names.Text as Extent
 use trace_lines.{lines_at, source_new}
 use std.alloc.Arena
 use std.intrinsics.size_of
 use string.{new_narrow, new_wide, text_of_bytes}
 use throw.syntax_error
 use unit.{
-    CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE, FRESH,
-    Function, Handler, Kind, LAZY, NONE, Span, Unit, Upvalue
+    ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE,
+    FRESH, Function, GENERATOR, Handler, Module as UnitModule, Kind, LAZY, NONE, Span, Unit, Upvalue
 }
-use value.{EMPTY, Value}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 const ENTRY_CLASS: u64 = 2
@@ -313,7 +318,7 @@ fn constant(mut vm: Vm, l: Load, c: Constant) -> Value
             let Some(s) = l.unit.scopes.at(c.index() as usize) else { return EMPTY }
             scope_cell(mut vm, l, s)?
         }
-        Module => fail syntax_error(mut vm, "modules are not there yet")
+        Module => Value.int(c.index() as i32)
     }
 }
 
@@ -485,12 +490,92 @@ fn damaged(mut vm: Vm) -> Thrown {
     syntax_error(mut vm, "Cannot load compiled code: it is cut off or damaged")
 }
 
+fn name_at(mut vm: Vm, l: Load, at: u32) -> Value
+    fails Thrown
+{
+    let v = text_at(mut vm, l, at, true)?
+    let Some(text) = v.string() else { return v }
+    vm.key_of(text)?.value()
+}
+
+fn word_at(mut vm: Vm, l: Load, at: Extent) -> Value
+    fails Thrown
+{
+    let bytes = match l.texts {
+        Stored(image) => image.extent(at)
+        Made(made, _) => made.names.text(at)
+    }
+    text_of_bytes(mut vm, bytes)?.value()
+}
+
+fn module_cell(mut vm: Vm, l: Load, x: UnitModule, code: Gc<Code>)
+    fails Thrown
+{
+    let name = l.source.name.value()
+    let m = module_new(mut vm, name, Counts {
+        requests: x.requests.len
+        imports: x.imports.len
+        exports: x.exports.len
+        slots: x.slots.len
+    })?
+    m.now().has_await = code.flags & (ASYNC | GENERATOR) == ASYNC
+    m.now().body = closure_new(mut vm, code)?.link()
+    barrier_cell(mut vm, m.cell())
+    for (i, r) in x.requests.iter().enumerate() {
+        let list = vm.array_new(0)?
+        for (key, v) in r.attributes {
+            vm.array_push(list, word_at(mut vm, l, key)?)?
+            vm.array_push(list, word_at(mut vm, l, v)?)?
+        }
+        let specifier = word_at(mut vm, l, r.specifier)?
+        request_put(mut vm, m, i, specifier, list.link())
+    }
+    for (i, s) in x.slots.iter().enumerate() {
+        if !s.is_boxed { continue }
+        slot_put(mut vm, m, i, if s.starts_undefined { UNDEFINED } else { EMPTY }, s.is_const)?
+        if s.function != NONE {
+            let made = code_new(mut vm, l, s.function)?
+            slot_code(mut vm, m, i, made)
+        }
+    }
+    for (i, s) in x.imports.iter().enumerate() {
+        let name = name_at(mut vm, l, s.name)?
+        import_put(mut vm, m, i, Imported {
+            name
+            request: s.request
+            slot: s.slot
+            is_optional: s.position == NO_IMPORT_POS
+        })
+    }
+    for (i, e) in x.exports.iter().enumerate() {
+        let name = name_at(mut vm, l, e.name)?
+        let other = name_at(mut vm, l, e.import_name)?
+        export_put(
+            mut vm,
+            m,
+            i,
+            Exported { name, other, request: e.request, kind: e.kind },
+            e.slot
+        )?
+    }
+    l.source.now().module = m.value()
+    barrier_cell(mut vm, l.source.cell())
+}
+
+fn whole(mut vm: Vm, l: Load) -> Gc<Code>
+    fails Thrown
+{
+    let code = code_new(mut vm, l, l.unit.root)?
+    if l.unit.module is Some(x) { module_cell(mut vm, l, x, code)? }
+    code
+}
+
 pub fn load_made(mut vm: Vm, made: Compiled, source: Gc<Source>) -> Gc<Code>
     fails Thrown
 {
     let memo = alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
     let texts = Made(made, Regs { at: memo.bits + 8 })
-    code_new(mut vm, Load { unit: made.unit, texts, source }, made.unit.root)?
+    whole(mut vm, Load { unit: made.unit, texts, source })?
 }
 
 fn adopt(mut vm: Vm, c: Gc<Code>, from: Gc<Code>) {
@@ -588,5 +673,5 @@ pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
     var unit = Unit {}
     if try image.read_root(mut unit) is Err(_) { fail damaged(mut vm) }
     let l = Load { unit, texts: Stored(image), source }
-    code_new(mut vm, l, unit.root)?
+    whole(mut vm, l)?
 }

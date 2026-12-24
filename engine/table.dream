@@ -56,8 +56,18 @@ fn op_missing() {
 use compile.{op_call_eval, op_load_body}
 use dynamic.{op_del_global, op_get_dyn, op_jump_no_dyn, op_set_dyn}
 
+use ops_module.{
+    op_get_mod, op_get_mod_box, op_import_call, op_import_meta, op_set_mod, op_set_mod_box
+}
+
 comptime fn handlers() -> [Handler; 256] {
     var t = [Handler { run: op_missing }; 256]
+    t[Op.GetMod as usize] = Handler { run: op_get_mod }
+    t[Op.SetMod as usize] = Handler { run: op_set_mod }
+    t[Op.GetModBox as usize] = Handler { run: op_get_mod_box }
+    t[Op.SetModBox as usize] = Handler { run: op_set_mod_box }
+    t[Op.ImportCall as usize] = Handler { run: op_import_call }
+    t[Op.ImportMeta as usize] = Handler { run: op_import_meta }
     t[Op.JNoDyn as usize] = Handler { run: op_jump_no_dyn }
     t[Op.GetDyn as usize] = Handler { run: op_get_dyn }
     t[Op.SetDyn as usize] = Handler { run: op_set_dyn }

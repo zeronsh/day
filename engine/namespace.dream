@@ -1,0 +1,107 @@
+use array_sort.sort_values
+use gc.barrier_cell
+use key.Key
+use layout.{
+    BOX, Box, EXOTIC, Gc, Link, MODULE_NAMESPACE, NON_EXTENSIBLE, Object, SLOW_ELEMENTS, Thrown
+}
+use module.{Module, box_of, exported_names, module_resolve, space_box}
+use object.{Desc, Own, box_store}
+use shape.{ENUMERABLE, PLAIN, WRITABLE}
+use std.intrinsics.size_of
+use string.text_of_bytes
+use throw.reference_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+@ordered
+struct Space {
+    object: Object
+    names: Link<Object>
+    module: Link<Module>
+}
+
+pub fn module_space(mut vm: Vm, m: Gc<Module>) -> Gc<Object>
+    fails Thrown
+{
+    if m.space.get() is Some(o) { return o }
+    let names = exported_names(mut vm, m)?
+    let texts = vm.array_new(0)?
+    for i in 0..names.values().len {
+        let name = names.values().at(i) else { break }
+        if box_of(module_resolve(mut vm, m, name)?) is None { continue }
+        let text = vm.to_text(name)?
+        vm.array_push(texts, text.value())?
+    }
+    sort_values(mut vm, texts, UNDEFINED)?
+    for i in 0..texts.extent().len {
+        let key = vm.to_key(texts.element(i).get())?
+        texts.element(i).set(key.value())
+    }
+    barrier_cell(mut vm, texts.cell())
+    let o = vm.object_of_kind(MODULE_NAMESPACE, size_of<Space>(), Link.none())?
+    let space: Gc<Space> = o.to()
+    space.now().names = texts.link()
+    space.now().module = m.link()
+    o.mark(EXOTIC | SLOW_ELEMENTS | NON_EXTENSIBLE)
+    barrier_cell(mut vm, o.cell())
+    m.now().space = o.link()
+    barrier_cell(mut vm, m.cell())
+    let b = space_box(mut vm, m)?
+    box_store(mut vm, b, o.value())
+    o
+}
+
+fn space_find(mut vm: Vm, o: Gc<Object>, key: Key) -> Gc<Box>?
+    fails Thrown
+{
+    if key.is_symbol() { return None }
+    let Some(m) = o.to<Space>().module.get() else { return None }
+    let Some(names) = m.names.get() else { return None }
+    let Some(own) = vm.get_own(names, key)? else { return None }
+    box_of(own.value)
+}
+
+@cold
+fn unready(mut vm: Vm, name: Value) -> Thrown {
+    reference_error(mut vm, "Cannot access '%' before initialization", name)
+}
+
+pub fn namespace_own(mut vm: Vm, o: Gc<Object>, key: Key) -> Own?
+    fails Thrown
+{
+    if key == vm.names.Symbol_toStringTag {
+        return Some(Own { attrs: 0, value: text_of_bytes(mut vm, b"Module")?.value() })
+    }
+    let Some(b) = space_find(mut vm, o, key)? else { return None }
+    if b.value == EMPTY { fail unready(mut vm, key.value()) }
+    Some(Own { attrs: WRITABLE | ENUMERABLE, value: b.value })
+}
+
+pub fn namespace_has(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    key == vm.names.Symbol_toStringTag || space_find(mut vm, o, key)? is Some(_)
+}
+
+pub fn namespace_define(mut vm: Vm, o: Gc<Object>, key: Key, d: Desc) -> bool
+    fails Thrown
+{
+    let Some(own) = namespace_own(mut vm, o, key)? else { return false }
+    if d.is_accessor() || d.mask & (d.attrs ^ own.attrs) & PLAIN != 0 { return false }
+    d.value.is_empty() || vm.same_value(d.value, own.value)?
+}
+
+pub fn namespace_keys(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
+    fails Thrown
+{
+    let Some(names) = o.to<Space>().names.get() else { return vm.array_new(0)? }
+    let keys = vm.array_of(names.values())?
+    vm.array_push(keys, vm.names.Symbol_toStringTag.value())?
+    keys
+}
+
+pub fn namespace_delete(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    !namespace_has(mut vm, o, key)?
+}

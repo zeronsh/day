@@ -1,9 +1,8 @@
 use elements.{Element, is_index_special}
 use calls.call
 use exotic.{
-    namespace_define, namespace_delete, namespace_own, proxy_define,
-    proxy_delete, proxy_get, proxy_has, proxy_own, proxy_set, typed_define, typed_has, typed_own,
-    typed_set
+    proxy_define, proxy_delete, proxy_get, proxy_has, proxy_own, proxy_set, typed_define, typed_has,
+    typed_own, typed_set
 }
 use frame.Slot
 use gc.{alloc, barrier, barrier_cell}
@@ -19,6 +18,7 @@ use shape.{
     ACCESSOR, CONFIGURABLE, ENUMERABLE, FIX_LENGTH, FREEZE, PLAIN, PREVENT_EXTENSIONS, WRITABLE
 }
 use std.cpu.{likely, unlikely}
+use namespace.{namespace_define, namespace_delete, namespace_has, namespace_own}
 use string.{char_text, text_of_int}
 use throw.{range_error, type_error, unwritable}
 use value.{EMPTY, NULL, UNDEFINED, Value}
@@ -233,12 +233,7 @@ impl Vm {
     {
         if v.object() is Some(o) { return self.get_from(o.link(), key, v)? }
         if v.is_nullish() {
-            fail type_error(
-                mut self,
-                "Cannot read properties of % (reading '%')",
-                v,
-                key.value()
-            )
+            fail type_error(mut self, "Cannot read properties of % (reading '%')", v, key.value())
         }
         if v.string() is Some(s) {
             if key == self.names.length { return Value.int(s.len as i32) }
@@ -257,6 +252,7 @@ impl Vm {
         var at = start.link()
         while at.get() is Some(o) {
             if o.kind() == PROXY { return proxy_has(mut self, o, key)? }
+            if o.kind() == MODULE_NAMESPACE { return namespace_has(mut self, o, key)? }
             if o.kind() == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
                 return typed_has(mut self, o, f)
             }
@@ -599,7 +595,7 @@ impl Vm {
     {
         let kind = o.kind()
         if kind == PROXY { return proxy_delete(mut self, o, key)? }
-        if kind == MODULE_NAMESPACE { return namespace_delete(mut self, o, key) }
+        if kind == MODULE_NAMESPACE { return namespace_delete(mut self, o, key)? }
         if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
             return !typed_has(mut self, o, f)
         }

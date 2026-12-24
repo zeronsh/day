@@ -1,0 +1,1002 @@
+use builtin_json.text_parsed
+use calls.{call, too_deep}
+use compile.{compile_in, path_of}
+use keys.{STRINGS, own_keys}
+use namespace.module_space
+use function.closure_new
+use gc.{alloc, barrier, barrier_cell}
+use here.here
+use key.Key
+use layout.{
+    BOX, Box, Cell, Code, EXOTIC, Function, Gc, INTERNAL, Link, MODULE_NAMESPACE, NON_EXTENSIBLE,
+    Object, Promise, Reaction, SLOW_ELEMENTS, Source, Text, Thrown
+}
+use module_scan.ExportKind
+use parser.Options
+use object.{Desc, Own, box_new, box_store}
+use promise.{
+    exception_take, promise_new, promise_react, promise_reject, promise_resolve, promise_settle,
+    reaction_new
+}
+use jobs.{What, job_push}
+use shape.{ENUMERABLE, WRITABLE}
+use std.alloc.Arena
+use std.intrinsics.size_of
+use string.{concat, text_of_bytes}
+use throw.{reference_error, syntax_error, type_error}
+use value.{EMPTY, NULL, UNDEFINED, Value}
+use vm.Vm
+
+const UNLINKED: u8 = 0
+const LINKING: u8 = 1
+const LINKED: u8 = 2
+const EVALUATING: u8 = 3
+const WAITING: u8 = 4
+const EVALUATED: u8 = 5
+
+const NEVER_WAITED: u32 = 0
+const WAITED: u32 = 0xffff_ffff
+
+pub const BOX_CONST: u8 = 1
+pub const NOWHERE: u32 = 0xffff_ffff
+
+pub enum Loaded {
+    Absent
+    Read(Gc<Source>)
+    Ready(Gc<Module>)
+}
+
+pub struct Host {
+    pub find: static fn(mut Vm, Gc<Text>, Gc<Text>) -> Link<Text> fails Thrown
+    pub read: static fn(mut Vm, Gc<Text>, Value) -> Loaded fails Thrown
+    pub tell: static fn(mut Vm, Gc<Text>, Gc<Object>) -> () fails Thrown
+}
+
+pub struct Modules {
+    pub host: Host? = None
+    registry: Link<Object> = Link.none()
+    walk: u32 = 0
+    order: u32 = 0
+}
+
+@ordered
+pub struct Module {
+    pub cell: Cell
+    pub name: Value
+    pub body: Link<Function>
+    pub value: Value
+    pub error: Value
+    pub names: Link<Object>
+    pub space: Link<Object>
+    space_box: Link<Box>
+    meta: Link<Object>
+    root: Link<Module>
+    capability: Link<Promise>
+    parents: Link<Object>
+    asked: Value
+    pub requests: u32
+    pub imports: u32
+    pub exports: u32
+    pub slots: u32
+    walk: u32
+    index: u32
+    ancestor: u32
+    order: u32
+    pending: u32
+    status: u8
+    loaded: bool
+    failed: bool
+    pub has_await: bool
+}
+
+@ordered
+pub struct Wanted {
+    pub module: Link<Module>
+    pub specifier: Value
+    pub attributes: Link<Object>
+}
+
+@ordered
+pub struct Imported {
+    pub name: Value
+    pub request: u32
+    pub slot: u32
+    pub is_optional: bool
+}
+
+@ordered
+pub struct Exported {
+    pub name: Value
+    pub other: Value
+    pub request: u32
+    pub kind: ExportKind
+}
+
+@ordered
+pub struct Slot {
+    pub box: Link<Box>
+    pub code: Link<Code>
+}
+
+pub struct Counts {
+    pub requests: usize = 0
+    pub imports: usize = 0
+    pub exports: usize = 0
+    pub slots: usize = 0
+}
+
+const MODULE_BYTES: usize = size_of<Module>()
+
+impl Gc<Module> {
+    fn after_requests(self) -> usize {
+        MODULE_BYTES +% self.requests as usize *% size_of<Wanted>()
+    }
+    fn after_imports(self) -> usize {
+        self.after_requests() +% self.imports as usize *% size_of<Imported>()
+    }
+    fn after_exports(self) -> usize {
+        self.after_imports() +% self.exports as usize *% size_of<Exported>()
+    }
+    pub fn request_list(self) -> [Wanted] {
+        self.items<Wanted>(MODULE_BYTES, self.requests as usize)
+    }
+    pub fn import_list(self) -> [Imported] {
+        self.items<Imported>(self.after_requests(), self.imports as usize)
+    }
+    pub fn export_list(self) -> [Exported] {
+        self.items<Exported>(self.after_imports(), self.exports as usize)
+    }
+    pub fn slot_list(self) -> [Slot] {
+        self.items<Slot>(self.after_exports(), self.slots as usize)
+    }
+    fn slot_place(self, i: usize) -> Gc<Slot>? {
+        if i >= self.slots as usize { return None }
+        Some(Gc.at(self.bits +% (self.after_exports() +% i *% size_of<Slot>()) as u64))
+    }
+    fn wanted_place(self, i: usize) -> Gc<Wanted>? {
+        if i >= self.requests as usize { return None }
+        Some(Gc.at(self.bits +% (MODULE_BYTES +% i *% size_of<Wanted>()) as u64))
+    }
+    fn import_place(self, i: usize) -> Gc<Imported>? {
+        if i >= self.imports as usize { return None }
+        Some(Gc.at(self.bits +% (self.after_requests() +% i *% size_of<Imported>()) as u64))
+    }
+    fn export_place(self, i: usize) -> Gc<Exported>? {
+        if i >= self.exports as usize { return None }
+        Some(Gc.at(self.bits +% (self.after_imports() +% i *% size_of<Exported>()) as u64))
+    }
+    fn wanted(self, i: usize) -> Wanted? { self.request_list().at(i) }
+    pub fn slot(self, i: usize) -> Slot {
+        self.slot_list().at(i) else { Slot { box: Link.none(), code: Link.none() } }
+    }
+    fn target(self, request: u32) -> Gc<Module>? { self.wanted(request as usize)?.module.get() }
+}
+
+pub fn module_of(v: Value) -> Gc<Module>? { v.of_kind<Module>(INTERNAL) }
+
+pub fn module_new(mut vm: Vm, name: Value, counts: Counts) -> Gc<Module>
+    fails Thrown
+{
+    let size = MODULE_BYTES +
+        counts.requests * size_of<Wanted>() +
+        counts.imports * size_of<Imported>() +
+        counts.exports * size_of<Exported>() +
+        counts.slots * size_of<Slot>()
+    let m = alloc(mut vm, size, INTERNAL)?.to<Module>()
+    m.now().name = name
+    m.now().value = UNDEFINED
+    m.now().error = UNDEFINED
+    m.now().requests = counts.requests as u32
+    m.now().imports = counts.imports as u32
+    m.now().exports = counts.exports as u32
+    m.now().slots = counts.slots as u32
+    let names = vm.object_new(Link.none())?
+    m.now().names = names.link()
+    barrier_cell(mut vm, m.cell())
+    m
+}
+
+pub fn request_put(
+    mut vm: Vm,
+    m: Gc<Module>,
+    i: usize,
+    specifier: Value,
+    attributes: Link<Object>
+) {
+    if m.wanted_place(i) is Some(at) {
+        at.write(Wanted { module: Link.none(), specifier, attributes })
+    }
+    barrier_cell(mut vm, m.cell())
+}
+
+pub fn import_put(mut vm: Vm, m: Gc<Module>, i: usize, x: Imported) {
+    if m.import_place(i) is Some(at) { at.write(x) }
+    barrier_cell(mut vm, m.cell())
+}
+
+pub fn export_put(mut vm: Vm, m: Gc<Module>, i: usize, x: Exported, slot: u32)
+    fails Thrown
+{
+    if m.export_place(i) is Some(at) { at.write(x) }
+    barrier_cell(mut vm, m.cell())
+    if x.kind == Star { return }
+    let v = if x.kind == Local {
+        Value { bits: m.slot(slot as usize).box.bits }
+    } else {
+        Value.int(i as i32)
+    }
+    note(mut vm, m, x.name, v)?
+}
+
+pub fn slot_put(mut vm: Vm, m: Gc<Module>, i: usize, start: Value, is_const: bool)
+    fails Thrown
+{
+    let box = box_new(mut vm, start)?
+    if is_const { box.now().cell.aux |= BOX_CONST }
+    if m.slot_place(i) is Some(at) { at.now().box = box.link() }
+    barrier_cell(mut vm, m.cell())
+}
+
+pub fn slot_code(mut vm: Vm, m: Gc<Module>, i: usize, code: Gc<Code>) {
+    if m.slot_place(i) is Some(at) { at.now().code = code.link() }
+    barrier_cell(mut vm, m.cell())
+}
+
+fn note(mut vm: Vm, m: Gc<Module>, name: Value, v: Value)
+    fails Thrown
+{
+    let Some(names) = m.names.get() else { return }
+    let key = vm.to_key(name)?
+    vm.put(names, key, v)?
+}
+
+fn noted(mut vm: Vm, m: Gc<Module>, name: Value) -> Value
+    fails Thrown
+{
+    let Some(names) = m.names.get() else { return EMPTY }
+    let key = vm.to_key(name)?
+    if vm.get_own(names, key)? is Some(own) { own.value } else { EMPTY }
+}
+
+pub fn box_of(v: Value) -> Gc<Box>? { v.of_kind<Box>(BOX) }
+
+fn walk_next(mut vm: Vm) -> u32 {
+    vm.modules.walk = vm.modules.walk +% 1
+    if vm.modules.walk == 0 { vm.modules.walk = 1 }
+    vm.modules.walk
+}
+
+@cold
+fn no_loader(mut vm: Vm, specifier: Gc<Text>) -> Thrown {
+    type_error(mut vm, "Cannot load module '%': no module loader", specifier.value())
+}
+
+fn registry_key(mut vm: Vm, name: Gc<Text>, kind: Value) -> Key
+    fails Thrown
+{
+    let Some(kind) = kind.string() else { return vm.key_of(name)? }
+    let gap = text_of_bytes(mut vm, b"\0")?
+    let first = concat(mut vm, name, gap)?
+    let whole = concat(mut vm, first, kind)?
+    vm.key_of(whole)?
+}
+
+fn registered(mut vm: Vm, key: Key) -> Gc<Module>?
+    fails Thrown
+{
+    let Some(registry) = vm.modules.registry.get() else { return None }
+    let Some(own) = vm.get_own(registry, key)? else { return None }
+    module_of(own.value)
+}
+
+fn register(mut vm: Vm, key: Key, m: Gc<Module>)
+    fails Thrown
+{
+    if vm.modules.registry.is_none() {
+        vm.modules.registry = vm.object_new(Link.none())?.link()
+    }
+    let Some(registry) = vm.modules.registry.get() else { return }
+    vm.put(registry, key, m.value())?
+}
+
+pub fn module_compile(mut vm: Vm, source: Gc<Source>) -> Gc<Module>
+    fails Thrown
+{
+    compile_in(mut vm, source, Options { goal: Module })?
+    let Some(m) = module_of(source.module) else {
+        fail syntax_error(mut vm, "% is not a module", source.name.value())
+    }
+    m
+}
+
+fn module_ready(mut vm: Vm, name: Gc<Text>, value: Value) -> Gc<Module>
+    fails Thrown
+{
+    let m = module_new(mut vm, name.value(), Counts { exports: 1, slots: 1 })?
+    m.now().value = value
+    barrier(mut vm, m.cell(), value)
+    slot_put(mut vm, m, 0, EMPTY, true)?
+    let named = vm.names.default_.value()
+    export_put(mut vm, m, 0, Exported { name: named, other: EMPTY, request: 0, kind: Local }, 0)?
+    m.now().status = LINKED
+    m.now().loaded = true
+    m
+}
+
+fn told_text(mut vm: Vm, source: Gc<Source>) -> Gc<Text>
+    fails Thrown
+{
+    let text = source.told()
+    let bytes = if text.starts_with("\u{feff}".bytes()) { text[3..] } else { text }
+    text_of_bytes(mut vm, bytes)?
+}
+
+fn is_kind(mut vm: Vm, kind: Value, name: [u8]) -> bool
+    fails Thrown
+{
+    let Some(text) = kind.string() else { return false }
+    let key = vm.key_of(text)?
+    key == vm.key_of_bytes(name)?
+}
+
+pub fn module_fetch(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>, kind: Value) -> Gc<Module>
+    fails Thrown
+{
+    if here() < vm.native_limit { fail too_deep(mut vm) }
+    let Some(host) = vm.modules.host else { fail no_loader(mut vm, specifier) }
+    let (find, read) = (host.find, host.read)
+    let Some(name) = find(mut vm, specifier, referrer)?.get() else {
+        fail type_error(
+            mut vm,
+            "Cannot resolve module '%' imported from '%'",
+            specifier.value(),
+            referrer.value()
+        )
+    }
+    let key = registry_key(mut vm, name, kind)?
+    if registered(mut vm, key)? is Some(m) { return m }
+    let is_json = is_kind(mut vm, kind, b"json")?
+    if kind.is_string() && !is_json && !is_kind(mut vm, kind, b"text")? {
+        fail type_error(mut vm, "Unsupported module type '%'", kind)
+    }
+    let made = match read(mut vm, name, kind)? {
+        Absent => fail type_error(
+            mut vm,
+            "Cannot find module '%' imported from '%'",
+            name.value(),
+            referrer.value()
+        )
+        Ready(m) => {
+            m.now().name = name.value()
+            barrier_cell(mut vm, m.cell())
+            m
+        }
+        Read(source) => {
+            if registered(mut vm, key)? is Some(m) { return m }
+            if kind.is_string() {
+                let text = told_text(mut vm, source)?
+                let value = if is_json { text_parsed(mut vm, text)? } else { text.value() }
+                module_ready(mut vm, name, value)?
+            } else {
+                module_compile(mut vm, source)?
+            }
+        }
+    }
+    register(mut vm, key, made)?
+    made
+}
+
+fn static_kind(mut vm: Vm, attributes: Link<Object>) -> Value
+    fails Thrown
+{
+    var kind = UNDEFINED
+    let Some(list) = attributes.get() else { return kind }
+    for i in 0..list.values().len / 2 {
+        let (name, v) = (list.values()[i * 2], list.values()[i * 2 + 1])
+        if !is_kind(mut vm, name, b"type")? {
+            fail syntax_error(mut vm, "Unsupported import attribute '%'", name)
+        }
+        kind = v
+    }
+    kind
+}
+
+pub fn module_load(mut vm: Vm, first: Gc<Module>)
+    fails Thrown
+{
+    if first.loaded { return }
+    provide Alloc = Arena.sparse()
+    let walk = walk_next(mut vm)
+    var seen: Vec<Gc<Module>> = [first]
+    var work: Vec<(Gc<Module>, u32)> = [(first, 0)]
+    first.now().walk = walk
+    while work.pop() is Some((from, i)) {
+        let Some(wanted) = from.wanted(i as usize) else { continue }
+        work.push((from, i + 1))
+        var target = wanted.module
+        if target.is_none() {
+            let kind = static_kind(mut vm, wanted.attributes)?
+            let specifier = vm.to_text(wanted.specifier)?
+            let referrer = vm.to_text(from.name)?
+            target = module_fetch(mut vm, specifier, referrer, kind)?.link()
+            if from.wanted_place(i as usize) is Some(at) { at.now().module = target }
+            barrier_cell(mut vm, from.cell())
+        }
+        let Some(m) = target.get() else { continue }
+        if !m.loaded && m.walk != walk {
+            m.now().walk = walk
+            seen.push(m)
+            work.push((m, 0))
+        }
+    }
+    for m in seen { m.now().loaded = true }
+}
+
+struct Visits {
+    walk: u32
+    work: Vec<(Gc<Module>, Value)> = []
+    others: Vec<(Gc<Module>, Value)> = []
+}
+
+impl Visits {
+    fn is_new(mut self, m: Gc<Module>, name: Value) -> bool
+        needs Alloc
+    {
+        if m.walk != self.walk {
+            m.now().walk = self.walk
+            m.now().asked = name
+            return true
+        }
+        if m.asked == name { return false }
+        for (other, asked) in self.others {
+            if other.bits == m.bits && asked == name { return false }
+        }
+        self.others.push((m, name))
+        true
+    }
+}
+
+fn step(mut vm: Vm, m: Gc<Module>, name: Value, mut visits: Visits) -> Value
+    needs Alloc
+    fails Thrown
+{
+    let v = noted(mut vm, m, name)?
+    if v.is_int() {
+        let Some(e) = m.export_list().at(v.to_int() as usize) else { return UNDEFINED }
+        let Some(target) = m.target(e.request) else { return UNDEFINED }
+        if e.kind == Namespace { return space_box(mut vm, target)?.value() }
+        visits.work.push((target, e.other))
+        return UNDEFINED
+    }
+    if v != EMPTY { return v }
+    if name == vm.names.default_.value() { return UNDEFINED }
+    for e in m.export_list() {
+        if e.kind == Star && m.target(e.request) is Some(target) {
+            visits.work.push((target, name))
+        }
+    }
+    UNDEFINED
+}
+
+pub fn module_resolve(mut vm: Vm, m: Gc<Module>, name: Value) -> Value
+    fails Thrown
+{
+    let known = noted(mut vm, m, name)?
+    if known != EMPTY && !known.is_int() { return known }
+    provide Alloc = Arena.sparse()
+    var visits = Visits { walk: walk_next(mut vm) }
+    visits.work.push((m, name))
+    var answer = UNDEFINED
+    while visits.work.pop() is Some((at, wanted)) {
+        if !visits.is_new(at, wanted) { continue }
+        let v = step(mut vm, at, wanted, mut visits)?
+        if v == UNDEFINED { continue }
+        if v == NULL || answer != UNDEFINED && answer != v {
+            answer = NULL
+            break
+        }
+        answer = v
+    }
+    note(mut vm, m, name, answer)?
+    answer
+}
+
+pub fn space_box(mut vm: Vm, m: Gc<Module>) -> Gc<Box>
+    fails Thrown
+{
+    if m.space_box.get() is Some(b) { return b }
+    let b = box_new(mut vm, EMPTY)?
+    b.now().cell.aux |= BOX_CONST
+    m.now().space_box = b.link()
+    barrier_cell(mut vm, m.cell())
+    b
+}
+
+pub fn exported_names(mut vm: Vm, first: Gc<Module>) -> Gc<Object>
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    let default_name = vm.names.default_.value()
+    let known = vm.object_new(Link.none())?
+    let names = vm.array_new(0)?
+    let walk = walk_next(mut vm)
+    var work: Vec<Gc<Module>> = [first]
+    first.now().walk = walk
+    while work.pop() is Some(m) {
+        for i in 0..m.export_list().len {
+            let Some(e) = m.export_list().at(i) else { break }
+            if e.kind == Star {
+                let Some(target) = m.target(e.request) else { continue }
+                if target.walk != walk {
+                    target.now().walk = walk
+                    work.push(target)
+                }
+                continue
+            }
+            if m.bits != first.bits && e.name == default_name { continue }
+            let key = vm.to_key(e.name)?
+            if vm.get_own(known, key)? is Some(_) { continue }
+            vm.put(known, key, e.name)?
+            vm.array_push(names, e.name)?
+        }
+    }
+    names
+}
+
+@cold
+fn import_error(mut vm: Vm, m: Gc<Module>, request: u32, name: Value, answer: Value) -> Thrown {
+    let from = if m.wanted(request as usize) is Some(w) { w.specifier } else { UNDEFINED }
+    if answer == NULL {
+        syntax_error(
+            mut vm,
+            "The requested module '%' contains conflicting star exports for name '%'",
+            from,
+            name
+        )
+    } else {
+        syntax_error(
+            mut vm,
+            "The requested module '%' does not provide an export named '%'",
+            from,
+            name
+        )
+    }
+}
+
+fn module_bind(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    for i in 0..m.export_list().len {
+        let Some(e) = m.export_list().at(i) else { break }
+        if e.kind == Indirect {
+            let answer = module_resolve(mut vm, m, e.name)?
+            if box_of(answer) is None {
+                fail import_error(mut vm, m, e.request, e.other, answer)
+            }
+        } else if e.kind == Namespace && m.target(e.request) is Some(target) {
+            module_space(mut vm, target)?
+        }
+    }
+    for i in 0..m.import_list().len {
+        let Some(x) = m.import_list().at(i) else { break }
+        let Some(target) = m.target(x.request) else { continue }
+        if x.name == EMPTY {
+            let o = module_space(mut vm, target)?
+            if m.slot(x.slot as usize).box.get() is Some(b) { box_store(mut vm, b, o.value()) }
+            continue
+        }
+        let answer = module_resolve(mut vm, target, x.name)?
+        let Some(b) = box_of(answer) else {
+            if !x.is_optional { fail import_error(mut vm, m, x.request, x.name, answer) }
+            slot_put(mut vm, m, x.slot as usize, UNDEFINED, true)?
+            continue
+        }
+        if m.slot_place(x.slot as usize) is Some(at) { at.now().box = b.link() }
+        barrier_cell(mut vm, m.cell())
+    }
+    for i in 0..m.slot_list().len {
+        let s = m.slot(i)
+        if s.code.get() is Some(code) && s.box.get() is Some(b) {
+            let f = closure_new(mut vm, code)?
+            box_store(mut vm, b, f.value())
+        }
+    }
+}
+
+struct Walk {
+    stack: Vec<Gc<Module>> = []
+    index: u32 = 0
+}
+
+impl Walk {
+    fn enter(mut self, mut vm: Vm, m: Gc<Module>, status: u8)
+        needs Alloc
+        fails Thrown
+    {
+        m.now().status = status
+        m.now().index = self.index
+        m.now().ancestor = self.index
+        self.index += 1
+        self.stack.push(m)
+        if here() < vm.native_limit { fail too_deep(mut vm) }
+    }
+}
+
+fn join(m: Gc<Module>, other: Gc<Module>) { m.now().ancestor = min(m.ancestor, other.ancestor) }
+
+pub fn module_link(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    var walk = Walk {}
+    if try link_inner(mut vm, mut walk, m) is Ok(_) { return }
+    for x in walk.stack { x.now().status = UNLINKED }
+    fail Thrown {}
+}
+
+fn link_inner(mut vm: Vm, mut walk: Walk, m: Gc<Module>)
+    needs Alloc
+    fails Thrown
+{
+    if m.status != UNLINKED { return }
+    walk.enter(mut vm, m, LINKING)?
+    for i in 0..m.requests {
+        let Some(other) = m.target(i) else { continue }
+        link_inner(mut vm, mut walk, other)?
+        if other.status == LINKING { join(m, other) }
+    }
+    module_bind(mut vm, m)?
+    if m.ancestor != m.index { return }
+    while walk.stack.pop() is Some(x) {
+        x.now().status = LINKED
+        if x.bits == m.bits { break }
+    }
+}
+
+fn capability_of(mut vm: Vm, m: Gc<Module>) -> Link<Promise>
+    fails Thrown
+{
+    if m.capability.is_none() {
+        let p = promise_new(mut vm)?
+        m.now().capability = p.link()
+        barrier_cell(mut vm, m.cell())
+    }
+    m.capability
+}
+
+pub fn module_evaluate(mut vm: Vm, first: Gc<Module>) -> Link<Promise>
+    fails Thrown
+{
+    var m = first
+    if m.status >= WAITING && m.root.get() is Some(root) { m = root }
+    if m.status < EVALUATING {
+        provide Alloc = Arena.sparse()
+        var walk = Walk {}
+        if try evaluate_inner(mut vm, mut walk, m) is Err(_) {
+            let error = vm.exception
+            for x in walk.stack { module_fail(mut vm, x, error) }
+            fail Thrown {}
+        }
+    }
+    if m.failed { fail failure(mut vm, m) }
+    if m.status == EVALUATED { return Link.none() }
+    capability_of(mut vm, m)?
+}
+
+fn failure(mut vm: Vm, m: Gc<Module>) -> Thrown {
+    vm.exception = m.error
+    Thrown {}
+}
+
+fn module_fail(mut vm: Vm, m: Gc<Module>, error: Value) {
+    m.now().status = EVALUATED
+    m.now().failed = true
+    m.now().error = error
+    barrier(mut vm, m.cell(), error)
+}
+
+fn module_execute(mut vm: Vm, m: Gc<Module>) -> Value
+    fails Thrown
+{
+    if m.body.get() is Some(f) { return call(mut vm, f.value(), UNDEFINED, [])? }
+    if m.slot(0).box.get() is Some(b) { box_store(mut vm, b, m.value) }
+    UNDEFINED
+}
+
+fn evaluate_inner(mut vm: Vm, mut walk: Walk, m: Gc<Module>)
+    needs Alloc
+    fails Thrown
+{
+    if m.failed { fail failure(mut vm, m) }
+    if m.status >= EVALUATING { return }
+    walk.enter(mut vm, m, EVALUATING)?
+    m.now().pending = 0
+    for i in 0..m.requests {
+        var other = m.target(i) else { continue }
+        evaluate_inner(mut vm, mut walk, other)?
+        if other.status == EVALUATING {
+            join(m, other)
+        } else {
+            if other.root.get() is Some(root) { other = root }
+            if other.failed { fail failure(mut vm, other) }
+        }
+        if other.order != NEVER_WAITED && other.order != WAITED {
+            m.now().pending += 1
+            parent_add(mut vm, other, m)?
+        }
+    }
+    if m.pending > 0 || m.has_await {
+        vm.modules.order += 1
+        m.now().order = vm.modules.order
+        if m.pending == 0 { execute_async(mut vm, m)? }
+    } else {
+        module_execute(mut vm, m)?
+    }
+    if m.ancestor != m.index { return }
+    while walk.stack.pop() is Some(x) {
+        x.now().status = if x.order == NEVER_WAITED { EVALUATED } else { WAITING }
+        x.now().root = m.link()
+        barrier_cell(mut vm, x.cell())
+        if x.status == EVALUATED && x.capability.get() is Some(p) {
+            promise_resolve(mut vm, p, UNDEFINED)?
+        }
+        if x.bits == m.bits { break }
+    }
+}
+
+fn parent_add(mut vm: Vm, m: Gc<Module>, parent: Gc<Module>)
+    fails Thrown
+{
+    if m.parents.is_none() {
+        m.now().parents = vm.array_new(0)?.link()
+        barrier_cell(mut vm, m.cell())
+    }
+    if m.parents.get() is Some(list) { vm.array_push(list, parent.value())? }
+}
+
+fn parents_of(m: Gc<Module>) -> [Value] {
+    if m.parents.get() is Some(list) { list.values() } else { [] }
+}
+
+fn execute_async(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    let r = reaction_new(mut vm, awaited, m.cell().link(), UNDEFINED, UNDEFINED)?
+    match try module_execute(mut vm, m) {
+        Ok(v) => promise_react(mut vm, Gc.at(v.bits), r.cell())?
+        Err(_) => {
+            let error = exception_take(mut vm)
+            job_push(mut vm, Rejected, r.cell(), error)?
+        }
+    }
+}
+
+fn awaited(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let m: Gc<Module> = Gc.at(r.target.bits)
+    if rejected { async_reject(mut vm, m, v)? } else { async_fulfil(mut vm, m)? }
+}
+
+fn async_reject(mut vm: Vm, first: Gc<Module>, error: Value)
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    var work: Vec<Gc<Module>> = [first]
+    while work.pop() is Some(m) {
+        if m.status == EVALUATED { continue }
+        module_fail(mut vm, m, error)
+        m.now().order = WAITED
+        if m.capability.get() is Some(p) { promise_settle(mut vm, p, error, true)? }
+        for v in parents_of(m).rev() { if module_of(v) is Some(parent) { work.push(parent) } }
+    }
+}
+
+fn async_finish(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    m.now().order = WAITED
+    m.now().status = EVALUATED
+    if m.capability.get() is Some(p) { promise_resolve(mut vm, p, UNDEFINED)? }
+}
+
+fn is_lost(m: Gc<Module>) -> bool {
+    if m.root.get() is Some(root) { root.failed } else { true }
+}
+
+fn ancestors_ready(m: Gc<Module>, mut ready: Vec<Gc<Module>>)
+    needs Alloc
+{
+    var at = m
+    var i = 0usize
+    loop {
+        if at.bits == m.bits || !at.has_await {
+            for v in parents_of(at) {
+                let Some(parent) = module_of(v) else { continue }
+                if parent.pending == 0 || parent.failed || is_lost(parent) { continue }
+                parent.now().pending -= 1
+                if parent.pending == 0 { ready.push(parent) }
+            }
+        }
+        at = ready.at(i) else { return }
+        i += 1
+    }
+}
+
+fn async_fulfil(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    if m.status == EVALUATED { return }
+    async_finish(mut vm, m)?
+    provide Alloc = Arena.sparse()
+    var ready: Vec<Gc<Module>> = []
+    ancestors_ready(m, mut ready)
+    ready.sort_by_key(|x| x.order)
+    for x in ready {
+        if x.status == EVALUATED { continue }
+        if x.has_await {
+            execute_async(mut vm, x)?
+        } else if try module_execute(mut vm, x) is Ok(_) {
+            async_finish(mut vm, x)?
+        } else {
+            let error = exception_take(mut vm)
+            async_reject(mut vm, x, error)?
+        }
+    }
+}
+
+pub fn module_run(mut vm: Vm, m: Gc<Module>) -> Link<Promise>
+    fails Thrown
+{
+    module_load(mut vm, m)?
+    module_link(mut vm, m)?
+    module_evaluate(mut vm, m)?
+}
+
+fn imported(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let p: Gc<Promise> = Gc.at(r.first.bits)
+    if rejected { return promise_settle(mut vm, p, v, true)? }
+    match try module_space(mut vm, Gc.at(r.target.bits)) {
+        Ok(o) => promise_resolve(mut vm, p, o.value())?
+        Err(_) => promise_reject(mut vm, p)?
+    }
+}
+
+fn evaluate_for(mut vm: Vm, m: Gc<Module>, p: Gc<Promise>)
+    fails Thrown
+{
+    let r = reaction_new(mut vm, imported, m.cell().link(), p.value(), UNDEFINED)?
+    match try module_evaluate(mut vm, m) {
+        Ok(done) => match done.get() {
+            Some(done) => promise_react(mut vm, done, r.cell())?
+            None => job_push(mut vm, Fulfilled, r.cell(), UNDEFINED)?
+        }
+        Err(_) => {
+            let error = exception_take(mut vm)
+            job_push(mut vm, Rejected, r.cell(), error)?
+        }
+    }
+}
+
+pub fn module_import(mut vm: Vm, m: Gc<Module>) -> Gc<Promise>
+    fails Thrown
+{
+    let name = vm.to_text(m.name)?
+    let key = vm.key_of(name)?
+    if registered(mut vm, key)? is None { register(mut vm, key, m)? }
+    module_load(mut vm, m)?
+    module_link(mut vm, m)?
+    let p = promise_new(mut vm)?
+    evaluate_for(mut vm, m, p)?
+    p
+}
+
+fn import_goes_on(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let p: Gc<Promise> = Gc.at(r.first.bits)
+    if rejected { return promise_settle(mut vm, p, v, true)? }
+    let m: Gc<Module> = Gc.at(r.target.bits)
+    if try module_link(mut vm, m) is Err(_) { return promise_reject(mut vm, p)? }
+    evaluate_for(mut vm, m, p)?
+}
+
+fn dynamic_kind(mut vm: Vm, options: Value) -> Value
+    fails Thrown
+{
+    if options == UNDEFINED { return UNDEFINED }
+    if !options.is_object() {
+        fail type_error(mut vm, "The second argument of import() must be an object")
+    }
+    let key = vm.key_of_bytes(b"with")?
+    let with = vm.get(options, key)?
+    if with == UNDEFINED { return UNDEFINED }
+    let Some(o) = with.object() else {
+        fail type_error(mut vm, "The 'with' option of import() must be an object")
+    }
+    let keys = own_keys(mut vm, o, STRINGS)?
+    var (kind, unsupported) = (UNDEFINED, UNDEFINED)
+    for i in 0..keys.values().len {
+        let name = keys.values().at(i) else { break }
+        let key = vm.to_key(name)?
+        let Some(own) = vm.get_own(o, key)? else { continue }
+        if own.attrs & ENUMERABLE == 0 { continue }
+        let v = vm.get(with, key)?
+        if !v.is_string() { fail type_error(mut vm, "Import attribute values must be strings") }
+        if is_kind(mut vm, name, b"type")? {
+            kind = v
+        } else if unsupported == UNDEFINED {
+            unsupported = name
+        }
+    }
+    if unsupported != UNDEFINED {
+        fail type_error(mut vm, "Unsupported import attribute '%'", unsupported)
+    }
+    kind
+}
+
+fn import_begin(mut vm: Vm, from: Gc<Code>, specifier: Value, options: Value) -> Gc<Module>
+    fails Thrown
+{
+    let name = vm.to_text(specifier)?
+    let kind = dynamic_kind(mut vm, options)?
+    let referrer = path_of(Gc.at(from.source.bits))
+    let Some(referrer) = referrer.get() else { fail no_loader(mut vm, name) }
+    module_fetch(mut vm, name, referrer, kind)?
+}
+
+pub fn import_dynamic(mut vm: Vm, from: Gc<Code>, specifier: Value, options: Value) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    let m = import_begin(mut vm, from, specifier, options) catch {
+        _ => {
+            promise_reject(mut vm, p)?
+            return p.value()
+        }
+    }
+    let r = reaction_new(mut vm, import_goes_on, m.cell().link(), p.value(), UNDEFINED)?
+    match try module_load(mut vm, m) {
+        Ok(_) => job_push(mut vm, Fulfilled, r.cell(), UNDEFINED)?
+        Err(_) => {
+            let error = exception_take(mut vm)
+            job_push(mut vm, Rejected, r.cell(), error)?
+        }
+    }
+    p.value()
+}
+
+pub fn import_meta(mut vm: Vm, code: Gc<Code>) -> Value
+    fails Thrown
+{
+    let Some(m) = module_of(Gc<Source>.at(code.source.bits).module) else {
+        fail syntax_error(mut vm, "Cannot use 'import.meta' outside a module")
+    }
+    if m.meta.get() is Some(o) { return o.value() }
+    let o = vm.object_new(Link.none())?
+    m.now().meta = o.link()
+    barrier_cell(mut vm, m.cell())
+    if vm.modules.host is Some(host) {
+        let tell = host.tell
+        let name = vm.to_text(m.name)?
+        tell(mut vm, name, o)?
+    }
+    o.value()
+}
+
+pub fn module_named(mut vm: Vm, name: [u8]) -> Gc<Module>
+    fails Thrown
+{
+    let specifier = text_of_bytes(mut vm, name)?
+    let none = vm.empty()
+    module_fetch(mut vm, specifier, none, UNDEFINED)?
+}
+
+pub fn module_main(mut vm: Vm, name: [u8]) -> Link<Promise>
+    fails Thrown
+{
+    let m = module_named(mut vm, name)?
+    module_run(mut vm, m)?
+}

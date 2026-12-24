@@ -7,7 +7,9 @@ use error_trace.put_text
 use function.closure_new
 use image_write.Keep
 use inspect.inspect
-use layout.Thrown
+use layout.{Gc, Source, Thrown}
+use module.{module_import, module_of}
+use module_files.{FILES, module_file_run, module_finish}
 use load.load_image
 use parser.Options
 use realm.realm_open
@@ -61,8 +63,13 @@ fn text_run(mut vm: Vm, path: [u8], text: [u8], reports: bool)
     needs Alloc
     fails Thrown
 {
+    vm.modules.host = Some(FILES)
     if is_image(text) {
         let code = load_image(mut vm, text)?
+        if module_of(Gc<Source>.at(code.source.bits).module) is Some(m) {
+            let done = module_import(mut vm, m)?
+            return module_finish(mut vm, done.link(), reports)?
+        }
         let f = closure_new(mut vm, code)?
         call(mut vm, f.value(), UNDEFINED, [])?
     } else {
@@ -117,12 +124,17 @@ fn main(args: [str])
         } else {
             Keep.Source
         }
-        let image = try compile.compile_image(mut vm, path, text, Options {}, keep) catch {
+        let options = Options { goal: if w.is_module { Module } else { Script } }
+        let image = try compile.compile_image(mut vm, path, text, options, keep) catch {
             _ => return uncaught(mut vm)
         }
         if w.saves { put_out(OUTPUT, image); return }
         let Ok(shown) = try shown_code(image) else { return leave(2) }
         put_out(OUTPUT, shown.bytes())
+        return
+    }
+    if w.is_module && !is_image(text) {
+        if try module_file_run(mut vm, path, w.reports) is Err(_) { uncaught(mut vm) }
         return
     }
     if try text_run(mut vm, path, text, w.reports) is Err(_) { uncaught(mut vm) }

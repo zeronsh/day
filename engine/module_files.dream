@@ -1,0 +1,228 @@
+use compile.bytes_of
+use image.is_image
+use layout.{Gc, Link, Object, Promise, Source, Text, Thrown}
+use load.load_image
+use module.{Host, Loaded, module_main, module_of}
+use promise.{FULFILLED, REJECTED}
+use std.alloc.Arena
+use string.text_of_bytes
+use system.{file_read, folder}
+use throw.type_error
+use timers.events_run
+use trace_lines.source_new
+use value.Value
+use vm.Vm
+
+const FILE_URL: [u8] = b"file://"
+const HEX: [u8] = b"0123456789ABCDEF"
+const PLAIN: [u8] = b"/-_.!~*'();,&=+$@:"
+
+pub const FILES: Host = Host { find, read, tell }
+
+fn after_folder(path: [u8]) -> usize
+    ensures result <= path.len
+{
+    var n = 0usize
+    for i in 0..path.len
+        invariant n <= i
+    {
+        if path[i] == b'/' { n = i + 1 }
+    }
+    n
+}
+
+pub fn cleaned(path: [u8]) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    for part in path.split(b'/') {
+        if part.len == 0 || part == b"." { continue }
+        if part == b".." {
+            let n = after_folder(out)
+            out.truncate(n -| 1)
+            continue
+        }
+        out.push(b'/')
+        out.extend(part)
+    }
+    if out.len == 0 { out.push(b'/') }
+    out
+}
+
+fn is_plain(c: u8) -> bool {
+    let low = c | 32
+    low >= b'a' && low <= b'z' || c >= b'0' && c <= b'9' || PLAIN.contains(c)
+}
+
+pub fn encoded(path: [u8]) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    for c in path {
+        if is_plain(c) { out.push(c); continue }
+        out.push(b'%')
+        out.push(HEX[(c / 16) as usize])
+        out.push(HEX[(c % 16) as usize])
+    }
+    out
+}
+
+fn digit(c: u8) -> u8? {
+    if c >= b'0' && c <= b'9' { return Some(c - b'0') }
+    let low = c | 32
+    if low >= b'a' && low <= b'f' { Some(low - b'a' + 10) } else { None }
+}
+
+fn byte_at(url: [u8], i: usize) -> u8? {
+    if url.at(i)? != b'%' { return None }
+    let (high, low) = (digit(url.at(i + 1)?)?, digit(url.at(i + 2)?)?)
+    Some(high *% 16 +% low)
+}
+
+pub fn decoded(url: [u8]) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    var i = 0usize
+    while i < url.len {
+        if byte_at(url, i) is Some(b) {
+            out.push(b)
+            i += 3
+        } else {
+            out.push(url[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn is_relative(path: [u8]) -> bool {
+    path.starts_with(b"./") || path.starts_with(b"../") || path == b"." || path == b".."
+}
+
+pub fn joined(specifier: [u8], referrer: [u8], here: [u8]) -> Vec<u8>?
+    needs Alloc
+{
+    var path: Vec<u8> = []
+    let wanted: Vec<u8> = if specifier.starts_with(FILE_URL) {
+        decoded(specifier[FILE_URL.len..])
+    } else {
+        specifier.to_vec()
+    }
+    if !wanted.starts_with(b"/") {
+        if referrer.len != 0 && !is_relative(wanted) { return None }
+        if !referrer.starts_with(b"/") {
+            if here.len == 0 { return None }
+            path.extend(here)
+            path.push(b'/')
+        }
+        path.extend(referrer[..after_folder(referrer)])
+    }
+    path.extend(wanted)
+    Some(cleaned(path))
+}
+
+fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    let (wanted, from) = (bytes_of(mut vm, specifier)?, bytes_of(mut vm, referrer)?)
+    let Some(path) = joined(wanted, from, folder()) else { return Link.none() }
+    text_of_bytes(mut vm, path)?.link()
+}
+
+fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    let path = bytes_of(mut vm, name)?
+    let Some(text) = file_read(path) else { return Absent }
+    if kind.is_string() || !is_image(text) {
+        return Read(source_new(mut vm, path, text, [])?)
+    }
+    let code = load_image(mut vm, text)?
+    let Some(m) = module_of(Gc<Source>.at(code.source.bits).module) else {
+        fail type_error(mut vm, "Compiled script '%' was loaded as a module", name.value())
+    }
+    Ready(m)
+}
+
+fn put(mut vm: Vm, o: Gc<Object>, name: [u8], text: [u8])
+    fails Thrown
+{
+    let v = text_of_bytes(mut vm, text)?
+    let key = vm.key_of_bytes(name)?
+    vm.put(o, key, v.value())?
+}
+
+fn tell(mut vm: Vm, name: Gc<Text>, meta: Gc<Object>)
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    let path = bytes_of(mut vm, name)?
+    var url = FILE_URL.to_vec()
+    url.extend(encoded(path))
+    put(mut vm, meta, b"url", url)?
+    put(mut vm, meta, b"filename", path)?
+    put(mut vm, meta, b"dirname", path[..max(after_folder(path) -| 1, min(path.len, 1))])?
+}
+
+pub fn module_finish(mut vm: Vm, done: Link<Promise>, reports: bool)
+    fails Thrown
+{
+    events_run(mut vm, reports)?
+    let Some(p) = done.get() else { return }
+    if p.state == FULFILLED { return }
+    vm.exception = if p.state == REJECTED {
+        p.value
+    } else {
+        text_of_bytes(mut vm, b"Top-level await never settled")?.value()
+    }
+    fail Thrown {}
+}
+
+pub fn module_file_run(mut vm: Vm, path: [u8], reports: bool)
+    fails Thrown
+{
+    vm.modules.host = Some(FILES)
+    let done = module_main(mut vm, path)?
+    if done.get() is Some(p) { p.now().handled = true }
+    module_finish(mut vm, done, reports)?
+}
+
+test "a path that was encoded comes back"(path: [u8]) {
+    provide Alloc = Arena(1.kib())
+    expect decoded(encoded(path))[..] == path
+}
+
+test "a clean path stays clean"(path: [u8]) {
+    provide Alloc = Arena(1.kib())
+    let once = cleaned(path)
+    expect cleaned(once)[..] == once[..]
+    var last = 0u8
+    for b in once {
+        expect b != b'/' || last != b'/'
+        last = b
+    }
+    expect once.starts_with(b"/")
+}
+
+test "paths are taken from the folder of the referrer" {
+    provide Alloc = Arena(1.kib())
+    let cases: [([u8], [u8], [u8]); 9] = [
+        (b"./b.mjs", b"/x/a.mjs", b"/x/b.mjs"),
+        (b"../b.mjs", b"/x/y/a.mjs", b"/x/b.mjs"),
+        (b"../../../b.mjs", b"/x/y/a.mjs", b"/b.mjs"),
+        (b"/q//r/./s", b"/x/a.mjs", b"/q/r/s"),
+        (b"main.mjs", b"", b"/home/main.mjs"),
+        (b"file:///a%20b.mjs", b"/x/a.mjs", b"/a b.mjs"),
+        (b"file:///a%2", b"/x/a.mjs", b"/a%2"),
+        (b"./c", b"sub/a.mjs", b"/home/sub/c"),
+        (b"..", b"/x/y/a.mjs", b"/x")
+    ]
+    for (wanted, from, path) in cases {
+        let Some(found) = joined(wanted, from, b"/home") else { panic("no path") }
+        expect found[..] == path
+    }
+    expect joined(b"bare", b"/x/a.mjs", b"/home") is None
+}

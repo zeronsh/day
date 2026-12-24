@@ -31,6 +31,7 @@ use unit.{
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
+use ops_module.box_bound
 
 pub const HOSTS: [FuncKind; 12] = [
     Normal, Arrow, Method, Getter, Setter, ClassCtor, DerivedCtor, FieldInit, StaticBlock, Script,
@@ -308,13 +309,20 @@ fn direct_eval(mut vm: Vm, r: Regs, s: Gc<Scope>, v: Value) -> Value
         to.put(i as u64, match e.place {
             Register => r.pick(e.index as u64)
             Upvalue => outer.pick(e.index as u64)
-            Constant => caller.code.k.pick(e.index as u64)
+            Constant => constant_of(mut vm, caller.code, e)?
             Nowhere => UNDEFINED
         })
     }
     f.now().home = caller.home
     barrier_cell(mut vm, f.cell())
     call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+fn constant_of(mut vm: Vm, code: Gc<Code>, e: EvalEntry) -> Value
+    fails Thrown
+{
+    let v = code.k.pick(e.index as u64)
+    if e.boxed && v.is_int() { box_bound(mut vm, code, e.index as u64)?.value() } else { v }
 }
 
 @cold

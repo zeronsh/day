@@ -2,7 +2,8 @@ use calls.op_unwind
 use bytecode.Ins
 use cache.caches_worn
 use elements.nothing
-use exotic.{namespace_keys, proxy_above, proxy_keys, proxy_put_above, typed_count}
+use namespace.namespace_keys
+use exotic.{proxy_above, proxy_keys, proxy_put_above, typed_count}
 use frame.Regs
 use gc.{alloc, barrier_cell}
 use key.Key
@@ -100,7 +101,11 @@ pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>
     fails Thrown
 {
     if o.kind() == PROXY || o.kind() == MODULE_NAMESPACE {
-        let all = if o.kind() == PROXY { proxy_keys(mut vm, o)? } else { namespace_keys(mut vm, o)? }
+        let all = if o.kind() == PROXY {
+            proxy_keys(mut vm, o)?
+        } else {
+            namespace_keys(mut vm, o)?
+        }
         return if which == EVERY { all } else { keys_only(mut vm, all, which)? }
     }
     vm.materialize(o)?

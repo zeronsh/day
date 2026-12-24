@@ -7,6 +7,8 @@ use gc.collect
 use layout.{Code, Gc, Object, Thrown}
 use message.quiet_get
 use native
+use module.{Module, module_evaluate, module_link, module_load, module_named}
+use module_files.{FILES, module_finish}
 use native.{Member, arg, members, method}
 use parser.Options
 use realm.realm_open
@@ -62,6 +64,7 @@ fn host_open(mut vm: Vm)
     fails Thrown
 {
     realm_open(mut vm)?
+    vm.modules.host = Some(FILES)
     let Some(global) = vm.global.get() else { return }
     let above = vm.protos.object
     let host = vm.object_new(above)?
@@ -120,6 +123,26 @@ fn file_run(mut vm: Vm, path: [u8], before: [u8]) -> bool
     true
 }
 
+fn module_job(mut vm: Vm, path: [u8]) -> bool
+    needs Alloc
+{
+    let m = try module_named(mut vm, path) catch { _ => return told_thrown(mut vm, b"parse") }
+    if try module_prepared(mut vm, m) is Err(_) { return told_thrown(mut vm, b"resolution") }
+    let done = try module_evaluate(mut vm, m) catch {
+        _ => return told_thrown(mut vm, b"runtime")
+    }
+    if done.get() is Some(p) { p.now().handled = true }
+    if try module_finish(mut vm, done, false) is Err(_) { return told_thrown(mut vm, b"runtime") }
+    true
+}
+
+fn module_prepared(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    module_load(mut vm, m)?
+    module_link(mut vm, m)?
+}
+
 fn code_run(mut vm: Vm, code: Gc<Code>)
     fails Thrown
 {
@@ -141,7 +164,7 @@ fn job_run(mut vm: Vm, mode: [u8], path: [u8], includes: [[u8]]) -> bool
     needs Alloc
 {
     for include in includes { if !file_run(mut vm, include, b"") { return false } }
-    if mode.ends_with(b"module") { return told(b"host", b"", b"modules are not there yet") }
+    if mode.ends_with(b"module") { return module_job(mut vm, path) }
     file_run(mut vm, path, if mode == b"strict" { STRICT } else { b"" })
 }
 

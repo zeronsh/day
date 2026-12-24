@@ -271,6 +271,10 @@ impl Image {
         if r.at % 2 != 0 { r.part(1)? }
         Utf16(r.part(n - 1)?)
     }
+    pub fn extent(self, at: Extent) -> [u8] {
+        let (from, to) = (at.from as usize, at.from as usize + at.len as usize)
+        if to <= self.bytes.len { self.bytes[from..to] } else { self.bytes[0..0] }
+    }
     pub fn text(self, at: u32) -> Text { self.checked_text(at) else { Latin1(self.bytes[0..0]) } }
     pub fn source_at(self) -> u32 {
         if self.source.len == 0 { 0 } else { self.bytes.read(28) }
@@ -486,8 +490,7 @@ impl Image {
             }
             Module => {
                 let slot = r.word()?
-                let Some(m) = unit.module else { fail Damaged }
-                if slot as usize >= m.slots.len { fail Damaged }
+                if unit.module is Some(m) && slot as usize >= m.slots.len { fail Damaged }
                 Constant.of(Module, slot)
             }
         }

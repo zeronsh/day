@@ -1,0 +1,109 @@
+use bytecode.{Ins, Op}
+use calls.op_unwind
+use frame.Regs
+use gc.{barrier, barrier_cell}
+use interp.op_barrier
+use layout.{BOX, Box, Code, Gc, Source, Thrown}
+use module.{BOX_CONST, import_dynamic, import_meta, module_of}
+use std.cpu.unlikely
+use step.{callee_of, go, jump, op, slow, slow_set, sync}
+use throw.{reference_error, syntax_error}
+use value.{EMPTY, Value}
+use vm.Vm
+
+@cold
+fn unbound(mut vm: Vm) -> Thrown {
+    syntax_error(mut vm, "Cannot load compiled code: it is cut off or damaged")
+}
+
+pub fn box_bound(mut vm: Vm, code: Gc<Code>, at: u64) -> Gc<Box>
+    fails Thrown
+{
+    let v = code.k.pick(at)
+    if v.of_kind<Box>(BOX) is Some(b) { return b }
+    let Some(m) = module_of(Gc<Source>.at(code.source.bits).module) else { fail unbound(mut vm) }
+    if !v.is_int() { fail unbound(mut vm) }
+    let Some(b) = m.slot(v.to_int() as u32 as usize).box.get() else { fail unbound(mut vm) }
+    code.k.put(at, b.value())
+    barrier_cell(mut vm, code.cell())
+    b
+}
+
+fn initialized(mut vm: Vm, code: Gc<Code>, at: u64) -> Gc<Box>
+    fails Thrown
+{
+    let b = box_bound(mut vm, code, at)?
+    if b.value == EMPTY {
+        fail reference_error(mut vm, "Cannot access '%' before initialization", code.k.pick(at + 1))
+    }
+    b
+}
+
+fn becomes(mut vm: Vm, op: Op, i: Ins, more: u64) {
+    vm.pc.back(1).put(0, (i.bits & ~0xffff) + (more << 32) + op as u64)
+}
+
+fn read(mut vm: Vm, i: Ins, r: Regs) -> Value
+    fails Thrown
+{
+    let (code, at) = (callee_of(r).code, i.bits >> 32)
+    let b = initialized(mut vm, code, at)?
+    if b.cell.aux & BOX_CONST != 0 {
+        code.k.put(at + 1, b.value)
+        barrier(mut vm, code.cell(), b.value)
+        becomes(mut vm, LoadK, i, 1)
+    } else {
+        becomes(mut vm, GetModBox, i, 0)
+    }
+    b.value
+}
+
+fn write(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let (code, at) = (callee_of(r).code, i.bits >> 32)
+    let b = if i.x() == 0 {
+        initialized(mut vm, code, at)?
+    } else {
+        box_bound(mut vm, code, at)?
+    }
+    if i.x() == 0 { becomes(mut vm, SetModBox, i, 0) }
+    let v = r.get(i.a())
+    b.now().value = v
+    barrier(mut vm, b.cell(), v)
+}
+
+@op
+@noinline
+pub fn op_get_mod() { slow_set! { read(mut vm, i, r) } }
+
+@op
+@noinline
+pub fn op_set_mod() { slow! { write(mut vm, i, r) } }
+
+@op
+pub fn op_get_mod_box() {
+    r.set(i.a(), Gc<Box>.at(k.pick(i.bits >> 32).bits).value)
+    go! {}
+}
+
+@op
+pub fn op_set_mod_box() {
+    let box: Gc<Box> = Gc.at(k.pick(i.bits >> 32).bits)
+    box.now().value = r.get(i.a())
+    if unlikely(box.cell.gc & 1 != 0) {
+        let i = Ins { bits: box.bits }
+        jump! { op_barrier }
+    }
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_import_call() {
+    slow_set! { import_dynamic(mut vm, callee_of(r).code, r.get(i.b()), r.get(i.c())) }
+}
+
+@op
+@noinline
+pub fn op_import_meta() { slow_set! { import_meta(mut vm, callee_of(r).code) } }
