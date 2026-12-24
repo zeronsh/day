@@ -666,17 +666,13 @@ impl Heap {
         let start = self.large_at(slot)
         if start == 0 { return false }
         let (base, limit) = (self.base, self.limit_bytes())
-        let end = self.block_at(start) + self.block(start).bytes as u64
-        var at = self.block_at(start) + 16
-        while at + 64 <= end {
+        let last = self.block_at(start) +% self.block(start).bytes as u64 -% 64
+        var at = self.block_at(start) +% 16
+        while at < last {
             if any_inside(at, base, limit) { return true }
-            at += 64
+            at +%= 64
         }
-        while at < end {
-            if word_at(at) -% base < limit { return true }
-            at += 8
-        }
-        false
+        any_inside(last, base, limit)
     }
     @inline
     pub fn card(mut self, slot: u64) -> bool {

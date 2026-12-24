@@ -1,6 +1,8 @@
 use platform.{memory_clear, pages_map, pages_unmap}
 pub use raw.{fetch_soon, place_of}
-use raw.{held_nth, items_at, items_nth, load, load_lanes, load_nth, place, store, store_nth}
+use raw.{
+    held_nth, items_at, items_nth, load, load_lanes, load_nth, move_bytes, place, store, store_nth
+}
 use std.intrinsics.size_of
 
 const FIRST_BYTES: usize = 0x4000
@@ -79,6 +81,21 @@ pub struct List<T> {
     mapped: usize = 0
     pub fixed: bool = false
     invariant len <= row.len
+}
+
+@inline
+fn twice(mapped: usize) -> usize { if mapped == 0 { FIRST_BYTES } else { mapped +| mapped } }
+
+@cold
+@noinline
+fn moved(from: usize, used: usize, mapped: usize) -> usize {
+    let bytes = twice(mapped)
+    if mapped > 1 << 40 || bytes <= used { return 0 }
+    let at = pages_map(bytes)
+    if at == 0 { return 0 }
+    move_bytes(at as u64, from as u64, used)
+    if mapped != 0 { pages_unmap(from, mapped) }
+    at
 }
 
 impl<T: Copy> List<T> {
@@ -160,24 +177,19 @@ impl<T: Copy> List<T> {
     @inline
     pub fn items(self) -> [T] { items_at<T>(self.row.at as u64, self.len) }
     @cold
-    @noinline
     fn grow(mut self) -> bool
         ensures self.len == old(self.len)
     {
-        if self.fixed || self.row.len > 1 << 34 { return false }
-        let bytes = if self.mapped == 0 { FIRST_BYTES } else { self.mapped +| self.mapped }
-        let room = bytes / size_of<T>()
-        if room <= self.row.len { return false }
-        let at = pages_map(bytes)
+        if self.fixed { return false }
+        let used = self.len *% size_of<T>()
+        let at = moved(self.row.at, used, self.mapped)
         if at == 0 { return false }
-        let row = Row<T>.over(at, room)
-        self.row.copy_to(row, self.len)
-        self.free()
-        self.row = row
-        self.mapped = bytes
+        self.mapped = twice(self.mapped)
+        let room = self.mapped / size_of<T>()
+        if room < self.len { return false }
+        self.row = Row<T>.over(at, room)
         true
     }
-    @noinline
     pub fn free(mut self)
         ensures self.len == old(self.len) && self.row.len == old(self.row).len
     {
