@@ -18,7 +18,7 @@ use parser.Options
 use realm.realm_open
 use system.{ERRORS, OUTPUT, file_read, leave, put_out}
 use test262.test262_serve
-use timers.events_run
+use timers.{TIMERS, events_run}
 use value.UNDEFINED
 use vm.{Vm, vm_new}
 
@@ -181,7 +181,7 @@ fn begin(mut vm: Vm, w: Wishes, path: [u8])
 {
     vm.shows = Some(shown_text)
     if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
-    if try realm_open(mut vm) is Err(_) { return uncaught(mut vm) }
+    if try realm_open(mut vm, TIMERS) is Err(_) { return uncaught(mut vm) }
     if w.shows_code || w.saves { return image_made(mut vm, w, path) }
     match try file_run(mut vm, w, path) {
         Ok(true) => {}

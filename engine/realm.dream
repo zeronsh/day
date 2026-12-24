@@ -26,16 +26,13 @@ use builtin_weak
 use elements.nothing
 use known.KNOWN
 use layout.{
-    ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GLOBAL, Gc, Link, NATIVE_FUNCTION, NUMBER, Native,
-    OBJECT, Object, SLOW_ELEMENTS, STRING_OBJECT, Text, Thrown, Wrapper
+    ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GLOBAL, Gc, Link, NATIVE_FUNCTION,
+    NUMBER, Native, OBJECT, Object, SLOW_ELEMENTS, STRING_OBJECT, Text, Thrown, Wrapper
 }
-use native.{
-    Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt
-}
+use native.{Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt}
 use protos
 use protos.PROTOS
 use shape.{CONFIGURABLE, HIDDEN}
-use timers
 use value.{FALSE, Value}
 use vm.Vm
 
@@ -580,7 +577,7 @@ fn proto_blank(mut vm: Vm, c: Class, i: u64) -> Gc<Object>
     }
 }
 
-pub fn realm_open(mut vm: Vm)
+pub fn realm_open(mut vm: Vm, more: [Member] = [])
     fails Thrown
 {
     vm.shapes.booting = true
@@ -624,7 +621,7 @@ pub fn realm_open(mut vm: Vm)
         vm.put(global, key, o.value(), HIDDEN)?
     }
     members(mut vm, global, builtin_global.GLOBALS)?
-    members(mut vm, global, timers.TIMERS)?
+    members(mut vm, global, more)?
     vm.shapes.booting = false
 }
 

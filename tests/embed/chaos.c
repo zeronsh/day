@@ -96,6 +96,7 @@ int main(int count, char **arguments) {
 	uint64_t until = now_ms() + (count > 2 ? strtoull(arguments[2], NULL, 10) : 5000);
 	int calls = 0, vms = 0, returned = 0, lost = 0;
 	long failed = 0;
+	day_free(day_new());
 	const long blocks_before = blocks, pages_before = pages;
 	static const long lengths[] = {1, 1, 2, 5, 30, 300, -1};
 	other = day_new();

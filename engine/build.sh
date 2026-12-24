@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=${2:-$root/build/day-dream}
+case ${1:-release} in lib*) out=${2:-$root/build/$1} ;; *) out=${2:-$root/build/day-dream} ;; esac
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 cd "$root/engine"
 dream=${DREAM:-dream}
@@ -11,10 +11,8 @@ case ${1:-release} in
   fast)  exec "$dream" build -O --accept-assume main.dream -o "$out" ;;
   release) ;;
   embed)
-    exec sh "$0" release "$out" ;;
+    exec sh "$root/engine/build.sh" release "$out" ;;
   lib|lib-stress)
-    out=${2:-$root/build/$1}
-    case $out in /*) ;; *) out=$PWD/$out ;; esac
     mkdir -p "$out"
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT

@@ -10,7 +10,7 @@ use native.{members, method}
 use module_files.FILES
 use platform.write_out
 use system.put_out
-use timers.events_run
+use timers.{TIMERS, events_run}
 use realm.realm_open
 use value.{UNDEFINED, Value}
 use watch.watch
@@ -72,7 +72,7 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     if trial.gap != 0 { vm.heap.watcher = Some(watch) }
     if trial.megabytes > 0 { limit_set(mut vm, trial.megabytes << 20) }
     if trial.epoch != 0 { vm.proto_epoch = trial.epoch }
-    realm_open(mut vm)?
+    realm_open(mut vm, TIMERS)?
     let Some(global) = vm.global.get() else { return }
     members(mut vm, global, [
         method("print", 1, print),
