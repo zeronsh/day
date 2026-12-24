@@ -14,6 +14,9 @@ const SPANS: usize = 64
 const SPAN_MS: u64 = 0x2_0000_0000
 const BODY: usize = 6144
 const HEAD: usize = 44
+const YEARS: usize = 64
+const YEAR_BYTES: usize = 48
+const YEARS_AT: usize = 576
 const USUAL_RULES: str = ",M3.2.0,M11.1.0"
 
 @derive(Eq)
@@ -70,7 +73,7 @@ fn within(offset: i64) -> i32
 }
 
 fn day_of(seconds: i64) -> i32
-    requires -SECONDS_MOST <= seconds && seconds <= SECONDS_MOST
+    requires -SECONDS_MOST - OFFSET_MOST <= seconds && seconds <= SECONDS_MOST + OFFSET_MOST
     ensures result as i64 * DAY <= seconds && seconds < result as i64 * DAY + DAY
     ensures -100_500_000 <= result && result <= 100_500_000
 {
@@ -246,23 +249,24 @@ impl Zone {
             }
             from = until
         }
-        if self.has_rules { return self.by_rules(t, from) }
+        if self.has_rules { return self.by_rules(t, from, 0) }
         if on_windows() { return self.by_year(t) }
         let kind = if n > 0 { self.body[n * 9 - 1] as usize } else { 0 }
         Span { from, until: i64.MAX, kind: self.kind(kind) }
     }
     @cold
     @noinline
-    fn by_rules(self, t: i64, from: i64) -> Span
+    fn by_rules(self, t: i64, from: i64, ahead: i64) -> Span
+        requires -OFFSET_MOST <= ahead && ahead <= OFFSET_MOST
         requires -SECONDS_MOST <= t && t <= SECONDS_MOST && from <= t
         ensures result.from <= t && t < result.until
     {
         if !self.has_summer { return Span { from, until: i64.MAX, kind: self.usual } }
-        let (year, first, next) = year_around(day_of(t))
+        let (year, first, next) = year_around(day_of(t + ahead))
         if year < -273_000 || year > 277_000 {
             return Span { from: t, until: t + 1, kind: self.usual }
         }
-        let (begins, ends) = (first as i64 * DAY, next as i64 * DAY)
+        let (begins, ends) = (first as i64 * DAY - ahead, next as i64 * DAY - ahead)
         let start = self.start.seconds_in(year) - self.usual.offset as i64
         let end = self.end.seconds_in(year) - self.summer.offset as i64
         let (low, high) = (min(start, end), max(start, end))
@@ -419,7 +423,7 @@ impl Zone {
     {
         const FIRST: i64 = -11_612_678_400
         const LAST: i64 = 900_000_000_000
-        var (zone, of_year) = ([0u64; 54], [0u64; 54])
+        var zone = [0u64; 54]
         for i in 0..54 { zone[i] = self.body.read<u64>(i * 8) }
         let minutes = |bytes: [u8], at: usize| if at + 4 <= bytes.len {
             bytes.read<i32>(at) as i64
@@ -431,23 +435,39 @@ impl Zone {
         self.has_summer = false
         if t < FIRST { return Span { from: i64.MIN, until: FIRST, kind: self.usual } }
         if t >= LAST { return Span { from: LAST, until: i64.MAX, kind: self.usual } }
-        let (year, first, next) = year_around(day_of(t))
-        if year < 1602 || year > 30_490 || !information_of_year(year as u16, zone, mut of_year) {
+        let ahead = self.usual.offset as i64
+        let (year, first, next) = year_around(day_of(t + ahead))
+        if year < 1602 || year > 30_490 {
             return Span { from: t, until: t + 1, kind: self.usual }
         }
-        let bytes = of_year.as_bytes()
-        self.usual.offset = within((minutes(bytes, 0) + minutes(bytes, 84)) * -60)
-        self.summer.offset = within((minutes(bytes, 0) + minutes(bytes, 168)) * -60)
-        if bytes.len == 432 &&
-            rule_on_windows(bytes[152..168]) is Some(start) &&
-            rule_on_windows(bytes[68..84]) is Some(end)
-        {
+        let row = YEARS_AT + year as usize % YEARS * YEAR_BYTES
+        if self.body.read<u32>(row) != year as u32 {
+            var of_year = [0u64; 54]
+            if !information_of_year(year as u16, zone, mut of_year) {
+                return Span { from: t, until: t + 1, kind: self.usual }
+            }
+            let told = of_year.as_bytes()
+            self.body[row..row + 4].copy_from([year as u32].as_bytes())
+            self.body[row + 4..row + 8].copy_from(told[..4])
+            self.body[row + 8..row + 28].copy_from(told[68..88])
+            self.body[row + 28..row + 48].copy_from(told[152..172])
+        }
+        let bytes = self.body[row + 4..row + YEAR_BYTES]
+        let (usual, summer) = (minutes(bytes, 20), minutes(bytes, 40))
+        self.usual.offset = within((minutes(bytes, 0) + usual) * -60)
+        self.summer.offset = within((minutes(bytes, 0) + summer) * -60)
+        let bytes = self.body[row + 4..row + YEAR_BYTES]
+        if rule_on_windows(bytes[24..40]) is Some(start) && rule_on_windows(bytes[4..20]) is Some(end) {
             self.start = start
             self.end = end
             self.has_summer = true
-            return self.by_rules(t, i64.MIN)
+            return self.by_rules(t, i64.MIN, ahead)
         }
-        Span { from: first as i64 * DAY, until: next as i64 * DAY, kind: self.usual }
+        Span {
+            from: first as i64 * DAY - ahead,
+            until: next as i64 * DAY - ahead,
+            kind: self.usual
+        }
     }
 }
 
