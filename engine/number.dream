@@ -909,6 +909,34 @@ fn round_letters(mut out: [u8], from: usize, radix: u32) -> (usize, bool)
     (POINT, true)
 }
 
+pub const GROUPED_ROOM: usize = 32
+
+pub fn whole_grouped(mut out: [u8; GROUPED_ROOM], x: i64) -> usize
+    ensures result <= GROUPED_ROOM
+{
+    var at = GROUPED_ROOM
+    var left = x.magnitude()
+    var count = 0u32
+    loop
+        invariant at <= GROUPED_ROOM
+    {
+        if at < 2 { return at }
+        if count == 3 {
+            at -= 1
+            out[at] = b','
+            count = 0
+        }
+        at -= 1
+        out[at] = b'0' + (left % 10) as u8
+        left /= 10
+        count += 1
+        if left == 0 { break }
+    }
+    if x >= 0 || at == 0 { return at }
+    out[at - 1] = b'-'
+    at - 1
+}
+
 pub fn f64_grouped(mut out: [u8], x: f64, least: usize, most: usize) -> usize
     requires out.len >= LONG_ROOM && least <= most && most <= 100
     ensures result <= out.len

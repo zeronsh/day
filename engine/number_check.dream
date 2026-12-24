@@ -1,6 +1,7 @@
 use number.{
-    F64_ROOM, INT_ROOM, LONG_ROOM, TEXT_ROOM, WHOLE_ROOM, f64_exponential, f64_fixed, f64_grouped,
-    f64_precision, f64_radix, whole_radix, f64_write, i32_write, u64_write
+    F64_ROOM, GROUPED_ROOM, whole_grouped, INT_ROOM, LONG_ROOM, TEXT_ROOM, WHOLE_ROOM,
+    f64_exponential, f64_fixed, f64_grouped, f64_precision, f64_radix, whole_radix, f64_write,
+    i32_write, u64_write
 }
 use number_read.{parse_f64, parse_float, parse_int, str_to_num}
 use number_table.{LEAST_TEN, MOST_TEN, NEAR_TEN, near_power, power_of_ten}
@@ -324,6 +325,18 @@ test "integers are written as std writes them"(a: u64, b: i32) {
     for edge in [i32.MIN, i32.MIN + 1, -1, 0, 1, i32.MAX] {
         let n = i32_write(mut out, edge)
         expect out[..n] == "{edge}".bytes()
+    }
+}
+
+test "whole numbers in groups of three"(bits: u64) {
+    var out = [0u8; LONG_ROOM]
+    var few = [0u8; GROUPED_ROOM]
+    for up in 11..64u32 {
+        for x in [(bits >> up) as i64, -((bits >> up) as i64)] {
+            let from = whole_grouped(mut few, x)
+            let n = f64_grouped(mut out, x as f64, 0, 3)
+            expect few[from..] == out[..n]
+        }
     }
 }
 

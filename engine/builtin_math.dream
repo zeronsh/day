@@ -193,6 +193,14 @@ fn math_hypot(mut vm: Vm, this: Value, args: [Value]) -> Value
     if args is [a, b] && a.as_number() is Some(x) && b.as_number() is Some(y) {
         return Value.number(math.hypot([x, y]))
     }
+    if args.len <= 4 {
+        var few = [0.0; 4]
+        var known = true
+        for (j, v) in args.iter().enumerate() {
+            if v.as_number() is Some(x) { few[j] = x } else { known = false }
+        }
+        if known { return Value.number(math.hypot(few[..args.len])) }
+    }
     let room = Regs { at: vm.top }
     let n = args.len as u64
     if stack_low(vm, room.above(n)) { fail too_deep(mut vm) }

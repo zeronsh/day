@@ -444,21 +444,20 @@ struct Pieces {
     twos: f64
 }
 
-@inline
-fn pieces(x: f64) -> Pieces {
-    var (bits, tiny) = (x.to_bits(), 0i64)
-    if bits < 0x10_0000_0000_0000 {
-        bits = (x * 18014398509481984.0).to_bits()
-        tiny = 54
-    }
-    let above = bits -% LEAST_MANTISSA
-    let k = above as i64 >> 52
-    let i = (above / 0x2000_0000_0000 % 128) as usize
-    Pieces {
-        near: f64.from_bits(bits -% ((k as u64) << 52))
-        times: INVERSES[i] as f64 * 0.00048828125
-        base: LOGS[i]
-        twos: (k - tiny) as f64
+macro pieces(x: Tokens) -> Code {
+    quote {
+        let given: f64 = $x
+        let small = given < 2.2250738585072014e-308
+        let bits = if unlikely(small) { (given * 18014398509481984.0).to_bits() } else { given.to_bits() }
+        let above = bits -% LEAST_MANTISSA
+        let k = above as i64 >> 52
+        let i = (above / 0x2000_0000_0000 % 128) as usize
+        Pieces {
+            near: f64.from_bits(bits -% ((k as u64) << 52))
+            times: INVERSES[i] as f64 * 0.00048828125
+            base: LOGS[i]
+            twos: (if unlikely(small) { k - 54 } else { k }) as f64
+        }
     }
 }
 
@@ -482,7 +481,7 @@ fn ln_part(c: Pieces, base: Two) -> Two {
 
 pub fn ln(x: f64) -> f64 {
     if !inside(x) { return log_outside(x) }
-    let c = pieces(x)
+    let c = pieces! { x }
     let base = Two {
         hi: c.twos.mul_add(LN2_SHORT, c.base.hi)
         lo: c.twos.mul_add(LN2_REST, c.base.lo)
@@ -493,7 +492,7 @@ pub fn ln(x: f64) -> f64 {
 @inline
 fn log_by(x: f64, per: Two, short: f64, rest: f64) -> f64 {
     if !inside(x) { return log_outside(x) }
-    let c = pieces(x)
+    let c = pieces! { x }
     let l = ln_part(c, c.base)
     let p = l.hi * per.hi
     let exact = l.hi.mul_add(per.hi, -p)
@@ -507,7 +506,7 @@ pub fn log2(x: f64) -> f64 { log_by(x, PER_LN2, 1.0, 0.0) }
 pub fn log10(x: f64) -> f64 { log_by(x, PER_LN10, LG2_SHORT, LG2_REST) }
 
 fn log(x: f64, more: f64) -> Two {
-    let c = pieces(x)
+    let c = pieces! { x }
     let p = c.near * c.times
     let r = p - 1.0
     let square = r * r
@@ -910,15 +909,15 @@ pub fn hypot(values: [f64]) -> f64 {
     }
     if other { return f64.NAN }
     if peak == 0.0 { return 0.0 }
-    let unit =
-        1.0 / f64.from_bits((peak.to_bits() & 0x7ff0_0000_0000_0000).clamp(1 << 52, 2045 << 52))
+    let size = (peak.to_bits() >> 52).clamp(1, 2045)
+    let unit = f64.from_bits(2046 - size << 52)
     var total = Two { hi: 0.0 }
     for x in values {
         let part = x * unit
         let square = part * part
         total = total.plus(Two { hi: square, lo: part.mul_add(part, -square) })
     }
-    total.root().one() / unit
+    total.root().one() * f64.from_bits(size << 52)
 }
 
 @inline
