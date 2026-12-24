@@ -26,6 +26,9 @@ const PAGES: usize = 256
 const A: u8 = 0
 const LOW: u8 = 1
 const HIGH: u8 = 2
+const NOWHERE: u8 = 3
+const ONLY_AIM: u8 = 4
+const WIDENS: u8 = 8
 const DATA: u32 = 0x4000_0000
 const RESTORE: u32 = 0x8000_0000
 
@@ -461,28 +464,52 @@ impl Builder {
     }
     @cold
     @noinline
+    fn put(mut self, value: u64, how: u8, target: u32)
+        needs Alloc
+    {
+        if how & ONLY_AIM == 0 {
+            self.code.push(value + if self.wide && how & WIDENS != 0 { 1 } else { 0 })
+        }
+        let field = how % 4
+        if field != NOWHERE {
+            self.fixups.push(Fixup { word: self.code.len as u32 -| 1, field, target })
+        }
+    }
+    @inline
     fn word(mut self, value: u64)
         needs Alloc
     {
-        self.code.push(value)
+        self.put(value, NOWHERE, 0)
     }
-    @cold
+    @inline
     fn op(mut self, op: Op, a: u32, b: u32)
         needs Alloc
     {
-        self.word(ins(op, a, b))
+        self.put(ins(op, a, b), NOWHERE, 0)
     }
-    @cold
+    @inline
     fn wide_op(mut self, op: Op, a: u32, b: u32)
         needs Alloc
     {
-        self.word(ins(op, a, b) + if self.wide { 1 } else { 0 })
+        self.put(ins(op, a, b), NOWHERE | WIDENS, 0)
     }
-    @cold
+    @inline
+    fn op_to(mut self, op: Op, a: u32, target: u32)
+        needs Alloc
+    {
+        self.put(ins(op, a, 0), HIGH, target)
+    }
+    @inline
+    fn wide_op_to(mut self, op: Op, a: u32, target: u32)
+        needs Alloc
+    {
+        self.put(ins(op, a, 0), HIGH | WIDENS, target)
+    }
+    @inline
     fn aim(mut self, field: u8, target: u32)
         needs Alloc
     {
-        self.fixups.push(Fixup { word: self.code.len as u32 -| 1, field, target })
+        self.put(0, field | ONLY_AIM, target)
     }
     @cold
     fn restore(mut self, r: u32, count: u32)
@@ -609,14 +636,13 @@ impl Builder {
     {
         if found.unit != NONE { return self.wide_op(op, a, found.unit) }
         if found.any { return self.shifted(op, 4, a, 0) }
-        self.shifted(op, 2, a, 0)
-        self.aim(HIGH, found.data)
+        self.put(ins(op, a, 0) + 2, HIGH | WIDENS, found.data)
     }
     @cold
     fn shifted(mut self, op: Op, by: u64, a: u32, b: u32)
         needs Alloc
     {
-        self.word(ins(op, a, b) + by + if self.wide { 1 } else { 0 })
+        self.put(ins(op, a, b) + by, NOWHERE | WIDENS, 0)
     }
     @cold
     fn packed(self, units: [u32], from: usize, shift: u32) -> u64 {
@@ -707,8 +733,7 @@ impl Builder {
             self.wide_op(Op.Any, 0, 0)
         } else {
             let class = self.class_of(n)
-            self.wide_op(Op.Set, 0, 0)
-            self.aim(HIGH, class)
+            self.wide_op_to(Op.Set, 0, class)
         }
         if back { self.step_back(points) }
     }
@@ -848,8 +873,7 @@ impl Builder {
     fn jump(mut self, to: u32)
         needs Alloc
     {
-        self.op(Op.Jump, 0, 0)
-        self.aim(HIGH, to)
+        self.op_to(Op.Jump, 0, to)
     }
     @cold
     fn split(mut self, x: u32, y: u32)
@@ -870,8 +894,7 @@ impl Builder {
         self.aim(HIGH, to_y)
         let set = self.set(x)
         let other = if apart { 0 } else { self.set(y) }
-        self.word(if apart && repeats { both(0, 1) } else { 0 })
-        self.aim(LOW, set)
+        self.put(if apart && repeats { both(0, 1) } else { 0 }, LOW, set)
         if !apart { self.aim(HIGH, other) }
     }
     @cold
@@ -946,8 +969,7 @@ impl Builder {
         selective = selective || masks.contains(0)
         if !selective { return false }
         let data = self.keep(table)
-        self.wide_op(Op.Dispatch, 0, 0)
-        self.aim(HIGH, data)
+        self.wide_op_to(Op.Dispatch, 0, data)
         for (i, target) in targets.iter().enumerate() {
             if i % 2 == 0 { self.word(0) }
             self.aim(if i % 2 == 0 { LOW } else { HIGH }, target.1)
@@ -1032,12 +1054,10 @@ impl Builder {
         let class = self.class_of(node.from)
         let counted = self.counter != NONE
         self.op(Op.MemoRun, if counted { self.counter } else { 0 }, id)
-        self.word(both(0, self.bytes(node.least)))
-        self.aim(LOW, class)
+        self.put(both(0, self.bytes(node.least)), LOW, class)
         self.run_word = self.code.len
         self.run_label = self.new_label()
-        self.word(if counted { (self.count_most - 1) as u64 * 256 } else { 0 })
-        self.aim(HIGH, self.run_label)
+        self.put(if counted { (self.count_most - 1) as u64 * 256 } else { 0 }, HIGH, self.run_label)
         self.op(Op.MemoRunFailed, 0, 0)
     }
     @cold
@@ -1212,8 +1232,7 @@ impl Builder {
         self.op(if greedy { Op.CounterGreedy } else { Op.CounterLazy }, counter, 0)
         self.restore(counter, 1)
         self.word(both(node.least, if node.most == ENDLESS { NONE } else { node.most }))
-        self.word(0)
-        self.aim(LOW, enter)
+        self.put(0, LOW, enter)
         self.aim(HIGH, exit)
         self.op(Op.CounterEnter, 0, 0)
         self.place(enter)
@@ -1296,8 +1315,7 @@ impl Builder {
             } else {
                 self.straight = false
                 let class = self.class_of(kid)
-                self.op(Op.PushPoints, leading | POINTS, 0)
-                self.aim(HIGH, class)
+                self.op_to(Op.PushPoints, leading | POINTS, class)
                 self.word(both(
                     self.bytes(least),
                     if most == ENDLESS { ANY_COUNT } else { self.bytes(most) }
@@ -1305,8 +1323,7 @@ impl Builder {
             }
             let set = self.set(after)
             self.place_run(RUN_GREEDY_POINTS)
-            self.wide_op(Op.Retry, POINTS, 0)
-            self.aim(HIGH, set)
+            self.wide_op_to(Op.Retry, POINTS, set)
             return true
         }
         if !self.is_plain(kid) { return false }
@@ -1314,8 +1331,7 @@ impl Builder {
             if least != most && most != ENDLESS { return false }
             if least > 0 {
                 let class = self.class_of(kid)
-                self.wide_op(Op.Exactly, 0, 0)
-                self.aim(HIGH, class)
+                self.wide_op_to(Op.Exactly, 0, class)
                 self.word(self.bytes(least) as u64)
             }
             if least != most { self.lazy(node, kid, follow, exclusive) }
@@ -1323,8 +1339,7 @@ impl Builder {
         }
         if exclusive && least == 0 && most == 1 {
             let class = self.class_of(kid)
-            self.wide_op(Op.Optional, 0, 0)
-            self.aim(HIGH, class)
+            self.wide_op_to(Op.Optional, 0, class)
             return true
         }
         let found = self.outside(kid)
@@ -1336,8 +1351,7 @@ impl Builder {
         self.span(Op.PushUnit, leading, found, least, most)
         let set = self.set(after)
         self.place_run(RUN_GREEDY)
-        self.wide_op(Op.Retry, 0, 0)
-        self.aim(HIGH, set)
+        self.wide_op_to(Op.Retry, 0, set)
         true
     }
     @cold
@@ -1365,8 +1379,7 @@ impl Builder {
         let after = self.set(follow.bits)
         let members = if exclusive { self.set(Bits {}) } else { self.class_of(kid) }
         self.searched(Op.LazyUnit, if node.is(LEADS) { LEADING } else { 0 }, found)
-        self.word(0)
-        self.aim(LOW, after)
+        self.put(0, LOW, after)
         self.aim(HIGH, members)
         self.searched(Op.AgainUnit, 0, found)
         self.place_run(RUN_LAZY)
@@ -1392,8 +1405,7 @@ impl Builder {
         if self.is_plain(kid) {
             let class = self.class_of(kid)
             let flags = if behind { PEEK_BEHIND } else { 0 } | if negated { PEEK_NOT } else { 0 }
-            self.wide_op(Op.Peek, flags, 0)
-            self.aim(HIGH, class)
+            self.wide_op_to(Op.Peek, flags, class)
             return
         }
         self.straight = false
@@ -1620,8 +1632,7 @@ impl Builder {
         }
         if t.run == NONE { return self.op(Op.NearEnd, 0, self.bytes(t.before)) }
         let class = self.class_of(t.run)
-        self.wide_op(Op.NearLastRun, 0, 0)
-        self.aim(HIGH, class)
+        self.wide_op_to(Op.NearLastRun, 0, class)
         self.word(both(self.bytes(t.before), self.bytes(t.after)))
     }
     @cold
@@ -1637,8 +1648,7 @@ impl Builder {
         for i in 0..h.count { if h.units[i] != NONE { return } }
         let units = self.tree.part(self.tree.node(best.0)).to_vec()
         let data = self.text_data(units)
-        self.wide_op(Op.Require, 0, 0)
-        self.aim(HIGH, data)
+        self.wide_op_to(Op.Require, 0, data)
     }
     @cold
     fn scan(mut self, root: u32, body: u32)
@@ -1698,16 +1708,14 @@ impl Builder {
             } else {
                 self.class([10, 11, 13, 14, 0x2028, 0x202a])
             }
-            self.wide_op(Op.ScanLine, points, 0)
-            self.aim(HIGH, class)
+            self.wide_op_to(Op.ScanLine, points, class)
         } else if best[1] != NONE || best[0] != NONE && (best[0] > 0 || self.wide) {
             let (a, b) = (
                 best[0] as usize,
                 if best[1] == NONE { best[0] } else { best[1] } as usize
             )
             let pair = self.keep(self.pair_words(h.units, a, b, max(a, b)))
-            self.wide_op(Op.ScanPair, points, 0)
-            self.aim(HIGH, pair)
+            self.wide_op_to(Op.ScanPair, points, pair)
         } else {
             let set = h.sets[0]
             let common = frequency(set)
@@ -1728,12 +1736,10 @@ impl Builder {
                 words.extend(h.sets[third].low)
                 words.push(third as u64)
                 let two = self.keep(words)
-                self.op(Op.ScanBoth, 0, 0)
-                self.aim(HIGH, two)
+                self.op_to(Op.ScanBoth, 0, two)
             } else {
                 let class = if self.wide { self.class(set.edges().view()) } else { self.set(set) }
-                self.wide_op(Op.ScanSet, points, 0)
-                self.aim(HIGH, class)
+                self.wide_op_to(Op.ScanSet, points, class)
             }
         }
         self.word(self.bytes(f.least) as u64)

@@ -395,6 +395,13 @@ impl Parser {
     }
     @cold
     @noinline
+    fn unit(mut self, unit: u32)
+        needs Alloc
+    {
+        self.tree.data.push(unit)
+    }
+    @cold
+    @noinline
     fn add(mut self, node: Node) -> u32
         needs Alloc
     {
@@ -459,7 +466,7 @@ impl Parser {
     {
         let from = self.tree.data.len as u32
         self.tree.data.extend(edges)
-        if edges.len % 2 == 1 { self.tree.data.push(0x1_0000) }
+        if edges.len % 2 == 1 { self.unit(0x1_0000) }
         self.add(Node { kind, flags, from, len: self.tree.data.len as u32 - from })
     }
     @cold
@@ -545,12 +552,10 @@ impl Parser {
                 break
             }
             if unit >= 0x1_0000 {
-                self.tree.data.push(0xd7c0 + (unit >> 10))
-                self.tree.data.push(0xdc00 | unit & 0x3ff)
-            } else if self.ignore_case && letter {
-                self.tree.data.push(unit | 32 | 32 << 16)
+                self.unit(0xd7c0 + (unit >> 10))
+                self.unit(0xdc00 | unit & 0x3ff)
             } else {
-                self.tree.data.push(unit)
+                self.unit(if self.ignore_case && letter { unit | 32 | 32 << 16 } else { unit })
             }
         }
         let len = self.tree.data.len - from

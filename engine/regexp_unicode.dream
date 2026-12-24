@@ -227,25 +227,20 @@ pub struct Strings {
 
 impl Strings {
     @cold
+    @noinline
     pub fn add(mut self, points: [u32])
         needs Alloc
     {
         self.points.extend(points)
-        self.close()
+        self.ends.push(self.points.len as u32)
     }
     @cold
     @noinline
-    fn put(mut self, point: u32)
+    fn put(mut self, point: u32, ends: bool)
         needs Alloc
     {
         self.points.push(point)
-    }
-    @cold
-    @noinline
-    pub fn close(mut self)
-        needs Alloc
-    {
-        self.ends.push(self.points.len as u32)
+        if ends { self.ends.push(self.points.len as u32) }
     }
     @inline
     pub fn start(self, n: usize) -> usize {
@@ -290,15 +285,13 @@ pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bo
                 for t in 0..TONES { strings.add([c, FIRST_TONE + t]) }
             }
             3 => for pair in section(EMOJI_FLAGS).chunks(2) {
-                for c in pair { strings.put(0x1_f1e6 + c as u32) }
-                strings.close()
+                for (i, c) in pair.iter().enumerate() { strings.put(0x1_f1e6 + c as u32, i == 1) }
             }
             4 => for tag in section(EMOJI_TAGS).split(0) {
                 if tag.len == 0 { continue }
-                strings.put(0x1_f3f4)
-                for c in tag { strings.put(0xe_0000 + c as u32) }
-                strings.put(0xe_007f)
-                strings.close()
+                strings.put(0x1_f3f4, false)
+                for c in tag { strings.put(0xe_0000 + c as u32, false) }
+                strings.put(0xe_007f, true)
             }
             _ => for template in section(EMOJI_ZWJ).split(255) {
                 if template.len > 0 { add_toned(template, mut strings) }
@@ -321,15 +314,15 @@ fn add_toned(template: [u8], mut strings: Strings)
     for t in template { if t == 0 { choices *%= TONES } }
     for n in 0..choices {
         var choice = n
-        for t in template {
-            if t == 0 {
-                strings.put(FIRST_TONE + choice % TONES)
-                choice /= TONES
+        for (i, t) in template.iter().enumerate() {
+            let point = if t == 0 {
+                FIRST_TONE + choice % TONES
             } else {
-                strings.put(section(EMOJI_ALPHABET).read<u32>((t as usize - 1) * 4))
+                section(EMOJI_ALPHABET).read<u32>((t as usize - 1) * 4)
             }
+            if t == 0 { choice /= TONES }
+            strings.put(point, i + 1 == template.len)
         }
-        strings.close()
     }
 }
 
