@@ -67,14 +67,17 @@ impl Gc<Generator> {
         self.now().pc = pc
     }
     @inline
-    pub fn place(self, r: Regs) -> Regs {
+    fn links(self, r: Regs) -> Regs {
         let callee: Gc<Function> = Gc.at(self.callee.bits)
         let k = callee.code.k
         r.set_link(5, self.value())
         r.set_link(4, callee.value())
         r.set_link(1, Value { bits: k.at })
-        self.registers().copy_to(r, self.n_regs as u64)
         k
+    }
+    pub fn place(self, r: Regs) {
+        self.links(r)
+        self.registers().copy_to(r, self.n_regs as u64)
     }
     pub fn end(self) {
         self.now().state = ENDED
@@ -228,11 +231,9 @@ pub fn op_gen_iterate() {
     if unlikely(g.state > SUSPENDED) || stack_low(vm, f) { jump! { op_iter_next_slow } }
     if g.delegates() { jump! { op_gen_delegate } }
     link_inline(f, pc, r, INLINE)
-    let k = g.place(f)
-    let (r, pc) = (f, g.pc)
-    if likely(g.state == SUSPENDED) { r.set(pc.site().a(), UNDEFINED) }
-    g.now().state = RUNNING
-    go! {}
+    f.put(0, UNDEFINED)
+    let (r, i) = (f, Ins { bits: g.bits })
+    jump! { op_gen_enter }
 }
 
 @op
@@ -247,9 +248,20 @@ pub fn op_gen_call() {
     if g.delegates() { jump! { op_gen_delegate } }
     let v = if i.c() == 0 { UNDEFINED } else { c.get(1) }
     link_inline(f, pc, r, INLINE)
-    let k = g.place(f)
-    let (r, pc) = (f, g.pc)
-    if likely(g.state == SUSPENDED) { r.set(pc.site().a(), v) }
+    f.put(0, v)
+    let (r, i) = (f, Ins { bits: g.bits })
+    jump! { op_gen_enter }
+}
+
+@op
+@noinline
+fn op_gen_enter() {
+    let g: Gc<Generator> = Gc.at(i.bits)
+    let v = r.get(0)
+    let k = g.links(r)
+    g.registers().copy_to(r, g.n_regs as u64)
+    let pc = g.pc
+    if likely(g.state != START) { r.set(pc.site().a(), v) }
     g.now().state = RUNNING
     go! {}
 }
@@ -698,16 +710,13 @@ pub fn op_next_job() {
     let Some(job) = job_take(mut vm) else { return UNDEFINED }
     let cell = job.cell()
     r.put(0, job.arg)
-    if unlikely(cell.kind != GENERATOR || job.what() != Fulfilled) {
+    if unlikely(cell.kind != GENERATOR || !job.is(Fulfilled)) {
         let i = Ins { bits: job.bits() }
         if cell.kind == INTERNAL && cell.flags == ANSWERS { jump! { op_answer } }
         jump! { op_job }
     }
-    let g: Gc<Generator> = cell.to()
-    let k = g.place(r)
-    let pc = g.pc
-    r.set(pc.site().a(), job.arg)
-    go! {}
+    let i = Ins { bits: cell.bits }
+    jump! { op_gen_enter }
 }
 
 @op
@@ -715,7 +724,7 @@ pub fn op_next_job() {
 fn op_answer() {
     let job = Job.from(i.bits, r.get(0))
     let reaction: Gc<Reaction> = job.cell().to()
-    let handler = if job.what() == Rejected { reaction.second } else { reaction.first }
+    let handler = if job.is(Rejected) { reaction.second } else { reaction.first }
     if handler == EMPTY { jump! { op_job } }
     let called: Gc<Function> = Gc.at(handler.bits)
     let f = r.above(2 + ROOT_SLOTS)
@@ -781,6 +790,19 @@ fn op_job() {
     vm.base = r.link(7).bits
     vm.top = r.at
     let acc = 0.0
+    let cell = job.cell()
+    if unlikely(cell.kind != INTERNAL || !job.settles()) { jump! { op_job_other } }
+    let reaction: Gc<Reaction> = cell.to()
+    let run = reaction.run
+    if try run(mut vm, reaction, job.arg, job.is(Rejected)) is Err(_) { return GONE }
+    jump! { op_next_job }
+}
+
+@op
+@noinline
+fn op_job_other() {
+    let job = Job.from(i.bits, r.get(0))
+    let acc = 0.0
     if try job_run(mut vm, job, r) is Err(_) { return GONE }
     let (pc, k) = (vm.pc, Regs { at: r.link(1).bits })
     go! {}
@@ -790,10 +812,10 @@ fn job_run(mut vm: Vm, job: Job, r: Regs)
     fails Thrown
 {
     let (cell, v) = (job.cell(), job.arg)
-    let rejected = job.what() == Rejected
-    if job.what() == Callback {
+    let rejected = job.is(Rejected)
+    if job.is(Callback) {
         call(mut vm, cell.value(), UNDEFINED, [])?
-    } else if job.what() == Cleanup {
+    } else if job.is(Cleanup) {
         registry_clean(mut vm, cell.to())?
     } else if cell.kind == ASYNC_GENERATOR {
         return async_job(mut vm, cell.to(), r, v, rejected)?
@@ -802,10 +824,6 @@ fn job_run(mut vm: Vm, job: Job, r: Regs)
         g.place(r)
         let pc = resume_at(mut vm, g, r, if rejected { THROW } else { NEXT }, v)
         return go_on(mut vm, pc, r)
-    } else if cell.kind == INTERNAL {
-        let reaction: Gc<Reaction> = cell.to()
-        let run = reaction.run
-        run(mut vm, reaction, v, rejected)?
     }
     go_on(mut vm, exit_code(JOB), r)
 }

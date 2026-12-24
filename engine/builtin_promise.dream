@@ -299,6 +299,8 @@ fn finish_run(mut vm: Vm, this: Value, args: [Value]) -> Value
     UNDEFINED
 }
 
+const ROOM_MOST: u32 = 4096
+
 struct Combine {
     ctor: Value
     resolve: Value
@@ -396,7 +398,7 @@ fn combine(mut vm: Vm, ctor: Value, items: Value, how: u8) -> Value
             return promise
         }
     }
-    let values = vm.array_new(0)?
+    let values = vm.array_new(0, if how == RACE { 0 } else { min(it.known(), ROOM_MOST) })?
     let all = alloc(mut vm, 56, INTERNAL)?.to<Aggregate>()
     all.now().target = target.link()
     all.now().values = values.link()
