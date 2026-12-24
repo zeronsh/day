@@ -1,0 +1,167 @@
+use frame.Grid
+use gc.{alloc, barrier_cell}
+use json_text.plain_end
+use key.{Key, NONE}
+use layout.{Cell, Gc, INTERNAL, Link, OBJECT, Object, STR_LATIN1, STR_ROPE, STR_SLICE, Shape, Thrown}
+use shape.{PLAIN, inline_cap_round}
+use std.cpu.likely
+use value.Value
+use vm.Vm
+
+const NODES: usize = 512
+const FEWEST: usize = 15
+const KIDS_MOST: u8 = 16
+const ROOT_KIDS_MOST: u8 = 64
+pub const DEEPEST_NODE: u8 = 30
+const EXACT_MOST: u32 = 13
+
+pub const ROOT: u32 = 0
+pub const LOOSE: u32 = 1
+
+@ordered
+pub struct Node {
+    pub text: [u8; 16]
+    pub key: Key
+    pub shape: Link<Shape>
+    pub head: u64
+    pub step: u32
+    pub want: u16
+    pub next: u16
+    pub first: u16
+    pub child: u16
+    sibling: u16
+    parent: u16
+    pub depth: u8
+    kids: u8
+    pub exact: bool
+    plain: bool
+    spare: u32
+}
+
+@ordered
+struct Book {
+    cell: Cell
+    room: u64
+}
+
+pub struct Nodes {
+    book: Link<Book> = Link.none()
+    used: usize = 0
+    proto: Link<Object> = Link.none()
+}
+
+pub type Path = [Key; 32]
+
+impl Vm {
+    @inline
+    pub fn node(self, n: u32) -> Gc<Node> {
+        Grid<Node, NODES> { at: self.nodes.book.bits +% 16 }.cell(n as usize % NODES)
+    }
+    pub fn nodes_open(mut self)
+        fails Thrown
+    {
+        let proto = self.protos.object
+        if likely(self.nodes.proto.bits == proto.bits && self.nodes.used < NODES) { return }
+        self.nodes = Nodes {}
+        self.nodes_grow(FEWEST)?
+        self.nodes.used = 2
+        self.nodes.proto = proto
+    }
+    fn nodes_grow(mut self, room: usize)
+        fails Thrown
+    {
+        let book = alloc(mut self, 16 + room * 64, INTERNAL)?.to<Book>()
+        book.now().room = room as u64
+        if self.nodes.book.get() is Some(old) {
+            let n = min(old.room as usize, room)
+            book.room<u64>(16, n * 8).copy_from(old.items<u64>(16, n * 8))
+        }
+        self.nodes.book = book.link()
+        barrier_cell(mut self, book.cell())
+    }
+    pub fn node_path(self, n: u32) -> Path {
+        var path: Path = [NONE; 32]
+        var at = self.node(n)
+        for _ in 0..DEEPEST_NODE {
+            if at.depth == 0 { break }
+            path[(at.depth - 1) as usize % 32] = at.key
+            at = self.node(at.parent as u32)
+        }
+        path
+    }
+    pub fn node_sibling(self, n: u32) -> u32 { self.node(n).sibling as u32 }
+    pub fn node_find(self, parent: u32, key: Key) -> u32 {
+        var n = self.node(parent).child as u32
+        for _ in 0..ROOT_KIDS_MOST {
+            if n == 0 || self.node(n).key == key { break }
+            n = self.node_sibling(n)
+        }
+        n
+    }
+    pub fn node_new(mut self, parent: u32, key: Key) -> u32
+        fails Thrown
+    {
+        let Some(s) = key.text() else { return LOOSE }
+        if s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) != STR_LATIN1 { return LOOSE }
+        let above = self.node(parent)
+        let most = if parent == ROOT { ROOT_KIDS_MOST } else { KIDS_MOST }
+        if above.kids >= most || above.depth >= DEEPEST_NODE || self.nodes.used >= NODES {
+            return LOOSE
+        }
+        let path = self.node_path(parent)
+        for k in 0..above.depth as usize % 32 { if path[k] == key { return LOOSE } }
+        if self.nodes.book.get() is Some(book) && self.nodes.used >= book.room as usize {
+            self.nodes_grow(min(book.room as usize * 2 + 1, NODES))?
+        }
+        let n = self.nodes.used as u32
+        self.nodes.used += 1
+        let bytes = s.narrow(0, s.len as usize)
+        let plain = plain_end(bytes, 0) == bytes.len && !bytes.contains(255)
+        var text = [0u8; 16]
+        text[0] = b'"'
+        for k in 0..min(bytes.len, 15) { text[k + 1] = bytes[k] }
+        if bytes.len < 15 { text[bytes.len + 1] = b'"' }
+        if bytes.len < 14 { text[bytes.len + 2] = b':' }
+        let above = self.node(parent)
+        let exact = plain && s.len <= EXACT_MOST
+        self.node(n).write(Node {
+            text,
+            key,
+            shape: Link.none(),
+            head: 0,
+            step: s.len + 3,
+            want: if !plain { 0 } else if exact { ((1u32 << s.len + 3) - 1) as u16 } else { 0xffff },
+            next: 0,
+            first: 0,
+            child: 0,
+            sibling: above.child,
+            parent: parent as u16,
+            depth: above.depth + 1,
+            kids: 0,
+            exact,
+            plain,
+            spare: 0
+        })
+        above.now().child = n as u16
+        above.now().kids += 1
+        self.nodes_changed()
+        n
+    }
+    fn nodes_changed(mut self) {
+        if self.nodes.book.get() is Some(book) { barrier_cell(mut self, book.cell()) }
+    }
+    pub fn node_shape(mut self, n: u32) -> Gc<Shape>?
+        fails Thrown
+    {
+        let (path, depth) = (self.node_path(n), self.node(n).depth)
+        var s = self.shape_root(self.protos.object, OBJECT, inline_cap_round(depth as usize))?
+        for k in 0..depth as usize % 32 {
+            let Some(next) = self.shape_extend(s, path[k], PLAIN)? else { return None }
+            s = next
+        }
+        self.node(n).now().shape = s.link()
+        self.node(n).now().head = s.header
+        self.nodes_changed()
+        Some(s)
+    }
+}

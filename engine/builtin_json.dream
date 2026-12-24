@@ -1,3 +1,23 @@
-use native.Member
+use json_parse.parsed
+use layout.{Gc, Text, Thrown}
+use native.{Member, arg, method, tag}
+use value.Value
+use vm.Vm
 
-pub const JSON: [Member; 0] = []
+pub const JSON: [Member; 2] = [method("parse", 2, json_parse), tag("JSON")]
+
+fn text_parsed(mut vm: Vm, text: Gc<Text>) -> Value
+    fails Thrown
+{
+    match vm.chars(text)? {
+        Narrow(bytes) => parsed(mut vm, bytes)?
+        Wide(units) => parsed(mut vm, units)?
+    }
+}
+
+fn json_parse(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    text_parsed(mut vm, text)?
+}

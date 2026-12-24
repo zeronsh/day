@@ -150,6 +150,7 @@ pub fn fill_array(a: Gc<Object>, from: Regs, n: u64) {
 @noinline
 fn op_new_array_slow() { slow_set! { new_array(mut vm, r.above(i.b() as u64), i.c() as u64) } }
 
+@noinline
 fn new_array(mut vm: Vm, from: Regs, n: u64) -> Value
     fails Thrown
 {
@@ -159,6 +160,21 @@ fn new_array(mut vm: Vm, from: Regs, n: u64) -> Value
         vm.cached = true
     }
     a.value()
+}
+
+@inline
+pub fn array_from(mut vm: Vm, from: Regs, n: u64) -> Value
+    fails Thrown
+{
+    let head = vm.array_header
+    if likely(head != 0 && n > 0 && n <= DIRECT as u64 - 1) {
+        let units = (2 + n / 2) as usize
+        if vm.heap.bump_run(units, units, head) is Some(cell) {
+            fill_array(cell.to(), from, n)
+            return cell.value()
+        }
+    }
+    new_array(mut vm, from, n)?
 }
 
 @op
