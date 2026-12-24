@@ -1,6 +1,6 @@
 use calls.call
 use chars.Chars
-use compile.compile
+use compile.compile_code
 use native.{members, method}
 use function.closure_new
 use image.is_image
@@ -37,8 +37,7 @@ fn start(mut vm: Vm, path: str, source: [u8])
     let code = if is_image(source) {
         load_image(mut vm, source)?
     } else {
-        let image = compile(mut vm, path.bytes(), source, path.ends_with(".mjs"))?
-        load_image(mut vm, image)?
+        compile_code(mut vm, path.bytes(), source)?
     }
     let f = closure_new(mut vm, code)?
     call(mut vm, f.value(), UNDEFINED, [])?

@@ -14,7 +14,7 @@ use quick.QUICK
 use std.cpu.{likely, unlikely}
 use step.{Handler, callee_of, go, jump, next, op, slow_set, sync}
 use table.TABLE
-use throw.{range_error, type_error, reference_error}
+use throw.{not_callable, range_error, type_error, reference_error}
 use unit.{ARROW, DERIVED}
 use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
@@ -175,18 +175,14 @@ fn enter_any(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
 {
     let argc = spread_arguments(mut vm, i, f)?
     let callee = f.link(4)
-    let Some(o) = callee.object() else { fail not_callable(mut vm, i, callee) }
-    if !callee.is_callable() { fail not_callable(mut vm, i, callee) }
+    let Some(o) = callee.object() else { fail not_callable(mut vm, i, callee, "% is not a function") }
+    if !callee.is_callable() { fail not_callable(mut vm, i, callee, "% is not a function") }
     if o.kind() == FUNCTION && !o.has(CLASS_CTOR) {
         let code = frame_enter(mut vm, f, argc, pc, r)?
         return Script(code.start, code.k)
     }
     vm.top = f.above(1 + argc).at
     Done(call(mut vm, callee, f.get(0), f.above(1).values(argc))?)
-}
-
-fn not_callable(mut vm: Vm, i: Ins, callee: Value) -> Thrown {
-    type_error(mut vm, "% is not a function", callee)
 }
 
 fn spread_arguments(mut vm: Vm, i: Ins, f: Regs) -> u64
@@ -322,7 +318,7 @@ fn enter_new(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs) -> Entered
     let target = if i.op() is Some(SuperCall | SuperCallSpread) { f.get(0) } else { f.link(4) }
     let argc = spread_arguments(mut vm, i, f)?
     let callee = f.link(4)
-    if !is_constructor(callee) { fail type_error(mut vm, "% is not a constructor", callee) }
+    if !is_constructor(callee) { fail not_callable(mut vm, i, callee, "% is not a constructor") }
     vm.top = f.above(1 + argc).at
     if callee.is_script_function() {
         let this = receiver_for(mut vm, callee_of(f), target)?
@@ -438,6 +434,11 @@ pub fn resolve_return(vm: Vm, pc: Pc) -> Pc {
     if pc.at -% vm.stack >= STACK_SLOTS * 8 { pc } else { Pc { at: pc.word(0) } }
 }
 
+pub fn caller_of(vm: Vm, r: Regs) -> (Regs, Pc) {
+    if is_entry(r) { return (Regs { at: r.link(7).bits }, Pc { at: r.link(6).bits }) }
+    (Regs { at: r.link(2).bits }, resolve_return(vm, Pc { at: r.link(3).bits }))
+}
+
 @inline
 pub fn resume_frame(r: Regs, top: u64, site: Ins, pc: Pc, callee: Value, k: Regs) -> Regs {
     let s = Regs { at: top }
@@ -506,7 +507,7 @@ pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
 pub fn call(mut vm: Vm, callee: Value, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let Some(o) = callee.object() else { fail type_error(mut vm, "% is not a function", callee) }
+    let Some(o) = callee.object() else { fail type_error(mut vm, "%v is not a function", callee) }
     if o.kind() == FUNCTION {
         let f: Gc<Function> = o.to()
         if o.has(CLASS_CTOR) {
@@ -540,16 +541,16 @@ pub fn call(mut vm: Vm, callee: Value, this: Value, args: [Value]) -> Value
     if o.kind() == PROXY && callee.is_callable() {
         return call_proxy(mut vm, o.to(), this, args)?
     }
-    fail type_error(mut vm, "% is not a function", callee)
+    fail type_error(mut vm, "%v is not a function", callee)
 }
 
 pub fn construct(mut vm: Vm, callee: Value, target: Value, args: [Value]) -> Value
     fails Thrown
 {
     let Some(o) = callee.object() else {
-        fail type_error(mut vm, "% is not a constructor", callee)
+        fail type_error(mut vm, "%v is not a constructor", callee)
     }
-    if !o.has(CONSTRUCTOR) { fail type_error(mut vm, "% is not a constructor", callee) }
+    if !o.has(CONSTRUCTOR) { fail type_error(mut vm, "%v is not a constructor", callee) }
     if native_low(vm) { fail too_deep(mut vm) }
     if o.kind() == FUNCTION {
         let f: Gc<Function> = o.to()

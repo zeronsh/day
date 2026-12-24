@@ -19,7 +19,7 @@ use std.cpu.{likely, unlikely}
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
 use string.text_of_int
 use throw.{reference_error, type_error}
-use value.{EMPTY, NULL, TRUE, UNDEFINED, Value}
+use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 pub const MEGAS: usize = 1024
@@ -269,11 +269,8 @@ fn get_and_cache(mut vm: Vm, i: Ins, pc: Pc, v: Value, key: Key) -> Value
     if v.is_nullish() {
         fail type_error(
             mut vm,
-            if v == NULL {
-                "Cannot read properties of null (reading '%')"
-            } else {
-                "Cannot read properties of undefined (reading '%')"
-            },
+            "Cannot read properties of % (reading '%')",
+            v,
             key.value()
         )
     }
@@ -758,11 +755,8 @@ pub fn store_named(mut vm: Vm, target: Value, key: Key, v: Value, how: u8, site:
     if target.is_nullish() {
         fail type_error(
             mut vm,
-            if target == NULL {
-                "Cannot set properties of null (setting '%')"
-            } else {
-                "Cannot set properties of undefined (setting '%')"
-            },
+            "Cannot set properties of % (setting '%')",
+            target,
             key.value()
         )
     }
@@ -1103,14 +1097,12 @@ pub fn get_element(mut vm: Vm, base: Value, x: Value) -> Value
         return get_index(mut vm, base, x.to_int() as i64)?
     }
     if base.is_nullish() {
-        let about = if x.is_object() { x } else { vm.to_key(x)?.value() }
+        if x.is_object() { fail type_error(mut vm, "Cannot read properties of %", base) }
+        let about = vm.to_key(x)?.value()
         fail type_error(
             mut vm,
-            if base == NULL {
-                "Cannot read properties of null (reading '%')"
-            } else {
-                "Cannot read properties of undefined (reading '%')"
-            },
+            "Cannot read properties of % (reading '%')",
+            base,
             about
         )
     }
@@ -1270,14 +1262,12 @@ pub fn set_element(mut vm: Vm, base: Value, x: Value, v: Value, strict: bool)
         return vm.set(base, Key.of_index(x.to_int() as u32), v, false)?
     }
     if base.is_nullish() {
-        let about = if x.is_object() { x } else { vm.to_key(x)?.value() }
+        if x.is_object() { fail type_error(mut vm, "Cannot set properties of %", base) }
+        let about = vm.to_key(x)?.value()
         fail type_error(
             mut vm,
-            if base == NULL {
-                "Cannot set properties of null (setting '%')"
-            } else {
-                "Cannot set properties of undefined (setting '%')"
-            },
+            "Cannot set properties of % (setting '%')",
+            base,
             about
         )
     }

@@ -1,0 +1,336 @@
+use calls.{call, caller_of}
+use compile.compile_code
+use frame.{Pc, Regs}
+use function.closure_new
+use gc.{alloc, barrier_cell}
+use layout.{
+    Cell, Code, ERROR, FUNCTION, Gc, INTERNAL, Link, Object, SHAPE_UNBUILT, Source, Text, Thrown
+}
+use message.quiet_get
+use object.Desc
+use parser.Options
+use shape.{HIDDEN, PLAIN}
+use step.callee_of
+use string.text_of_bytes
+use trace_lines.{code_pos, place_of}
+use value.{EMPTY, NULL, UNDEFINED, Value}
+use vm.Vm
+
+pub const TRACE_USUAL: usize = 10
+const TRACE_MOST: usize = 200
+const TRACE_HEAD: usize = 24
+
+const PREPARE: [u8] = b"(function (Error, prepare, error, raw) {
+\"use strict\";
+class CallSite {
+	#at;
+	constructor(at) { this.#at = at; }
+	getThis() {}
+	getTypeName() { return null; }
+	getFunction() {}
+	getFunctionName() { return raw[this.#at]; }
+	getMethodName() { return null; }
+	getFileName() { return raw[this.#at + 1]; }
+	getLineNumber() { return raw[this.#at + 2]; }
+	getColumnNumber() { return raw[this.#at + 3]; }
+	getEvalOrigin() {}
+	getScriptNameOrSourceURL() { return this.getFileName(); }
+	getPromiseIndex() { return null; }
+	isToplevel() { return true; }
+	isEval() { return false; }
+	isNative() { return false; }
+	isConstructor() { return false; }
+	isAsync() { return false; }
+	isPromiseAll() { return false; }
+	toString() {
+		const name = this.getFunctionName(), place = this.getFileName() + \":\" + this.getLineNumber() + \":\" + this.getColumnNumber();
+		return name ? name + \" (\" + place + \")\" : place;
+	}
+}
+const sites = [];
+for (let i = 0; i < raw.length; i += 4) sites[i / 4] = new CallSite(i);
+return prepare.call(Error, error, sites);
+})"
+
+@ordered
+pub struct Trace {
+    pub cell: Cell
+    pub n: u64
+    pub told: Link<Text>
+}
+
+@ordered
+pub struct Halt {
+    pub code: Gc<Code>
+    pub at: u64
+}
+
+@ordered
+pub struct ErrorObject {
+    pub object: Object
+    pub trace: Link<Trace>
+}
+
+pub struct Prepared {
+    pub busy: bool = false
+    pub run: Value = EMPTY
+}
+
+impl Gc<Trace> {
+    @inline
+    fn steps(self) -> [Halt] { self.items<Halt>(TRACE_HEAD, self.n as usize) }
+}
+
+pub fn error_object(mut vm: Vm, proto: Link<Object>) -> Gc<Object>
+    fails Thrown
+{
+    vm.object_of_kind(ERROR, 24, proto)?
+}
+
+pub fn error_new(mut vm: Vm, proto: Link<Object>, message: Value) -> Gc<Object>
+    fails Thrown
+{
+    let o = error_object(mut vm, proto)?
+    if message != UNDEFINED && message != EMPTY {
+        let key = vm.names.message
+        vm.put(o, key, message, HIDDEN)?
+    }
+    error_capture(mut vm, o)?
+    o
+}
+
+fn trace_limit(mut vm: Vm) -> usize {
+    let Some(ctor) = vm.ctors.error.get() else { return 0 }
+    if vm.shape_of(ctor).has(SHAPE_UNBUILT) { return TRACE_USUAL }
+    let key = vm.names.stackTraceLimit
+    let Some(f) = quiet_get(mut vm, ctor, key).as_number() else { return 0 }
+    if f > 0.0 { min(f, TRACE_MOST as f64) as usize } else { 0 }
+}
+
+fn fill_halts(vm: Vm, mut to: [Halt], first: Regs, first_back: Pc) {
+    var (r, back) = (first, first_back)
+    for i in 0..to.len {
+        let code = callee_of(r).code
+        to[i] = Halt { code, at: (back.at -% code.ins().at) / 8 -% 1 }
+        (r, back) = caller_of(vm, r)
+    }
+}
+
+fn trace_capture(mut vm: Vm, after: Value) -> Link<Trace>
+    fails Thrown
+{
+    let limit = trace_limit(mut vm)
+    let (start, pc) = (Regs { at: vm.base }, vm.pc)
+    var (r, back, skipping) = (start, pc, after.is_script_function())
+    while skipping && r.at != 0 {
+        skipping = callee_of(r).value() != after
+        (r, back) = caller_of(vm, r)
+    }
+    let (first, first_back) = (r, back)
+    var n = 0usize
+    while r.at != 0 && n < limit {
+        n += 1
+        (r, back) = caller_of(vm, r)
+    }
+    if n == 0 { return Link.none() }
+    let t: Gc<Trace> = alloc(mut vm, TRACE_HEAD + n * 16, INTERNAL)?.to()
+    fill_halts(vm, mut t.room<Halt>(TRACE_HEAD, n), first, first_back)
+    t.now().n = n as u64
+    t.link()
+}
+
+pub fn error_capture(mut vm: Vm, o: Gc<Object>, after: Value = EMPTY)
+    fails Thrown
+{
+    let t = trace_capture(mut vm, after)?
+    o.to<ErrorObject>().now().trace = t
+    barrier_cell(mut vm, o.cell())
+}
+
+pub fn put_text(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>)
+    needs Alloc
+    fails Thrown
+{
+    let text = vm.chars(s)?
+    let from = out.len
+    out.resize(from + text.utf8_len(), 0)
+    text.utf8_into(mut out[from..])
+}
+
+pub fn put_count(mut out: Vec<u8>, n: u64)
+    needs Alloc
+{
+    var digits = [0u8; 20]
+    var (at, left) = (20usize, n)
+    loop
+        invariant at <= 20
+        decreases at
+    {
+        if at == 0 { break }
+        at -= 1
+        digits[at] = b'0' + (left % 10) as u8
+        left /= 10
+        if left == 0 { break }
+    }
+    out.extend(digits[at..])
+}
+
+fn step_place(mut vm: Vm, source: Gc<Source>, step: Halt) -> (u32, u32) {
+    let pos = code_pos(step.code, step.at as u32)
+    place_of(mut vm, source, pos)
+}
+
+fn trace_write(mut vm: Vm, mut out: Vec<u8>, t: Gc<Trace>)
+    needs Alloc
+    fails Thrown
+{
+    if t.told.get() is Some(told) { return put_text(mut vm, mut out, told)? }
+    for i in 0..t.steps().len {
+        let step = t.steps()[i]
+        out.extend(b"\n    at ")
+        let name = step.code.name.string()
+        if name is Some(name) && name.len > 0 {
+            put_text(mut vm, mut out, name)?
+            out.extend(b" (")
+        }
+        if step.code.source.get() is Some(source) {
+            let (line, column) = step_place(mut vm, source, step)
+            put_text(mut vm, mut out, source.name)?
+            out.push(b':')
+            put_count(mut out, line as u64)
+            out.push(b':')
+            put_count(mut out, column as u64)
+        } else {
+            out.extend(b"<anonymous>")
+        }
+        if name is Some(name) && name.len > 0 { out.push(b')') }
+    }
+}
+
+fn trace_settle(mut vm: Vm, o: Gc<Object>) -> Link<Trace>
+    fails Thrown
+{
+    let Some(t) = o.to<ErrorObject>().trace.get() else { return Link.none() }
+    if !t.told.is_none() { return t.link() }
+    provide Alloc = Arena(4.kib())
+    var out: Vec<u8> = []
+    trace_write(mut vm, mut out, t)?
+    let told = text_of_bytes(mut vm, out)?
+    let short: Gc<Trace> = alloc(mut vm, TRACE_HEAD, INTERNAL)?.to()
+    short.now().told = told.link()
+    o.to<ErrorObject>().now().trace = short.link()
+    barrier_cell(mut vm, o.cell())
+    short.link()
+}
+
+pub fn frames_text(mut vm: Vm, o: Gc<Object>) -> Gc<Text>
+    fails Thrown
+{
+    if o.kind() != ERROR { return vm.empty() }
+    let Some(t) = trace_settle(mut vm, o)?.get() else { return vm.empty() }
+    t.told.get() else { vm.empty() }
+}
+
+fn stack_text(mut vm: Vm, o: Gc<Object>, t: Link<Trace>) -> Gc<Text>
+    fails Thrown
+{
+    provide Alloc = Arena(4.kib())
+    var out: Vec<u8> = []
+    let (name_key, message_key) = (vm.names.name, vm.names.message)
+    let name = quiet_get(mut vm, o, name_key).string()
+    let message = quiet_get(mut vm, o, message_key).string()
+    match name {
+        Some(name) => put_text(mut vm, mut out, name)?
+        None => out.extend(b"Error")
+    }
+    if message is Some(message) && message.len > 0 {
+        if out.len > 0 { out.extend(b": ") }
+        put_text(mut vm, mut out, message)?
+    }
+    if t.get() is Some(t) { trace_write(mut vm, mut out, t)? }
+    text_of_bytes(mut vm, out)?
+}
+
+fn define_stack(mut vm: Vm, o: Gc<Object>, v: Value, throws: bool)
+    fails Thrown
+{
+    let key = vm.names.stack
+    vm.define_own(o, key, Desc { mask: PLAIN, attrs: HIDDEN, value: v }, throws)?
+}
+
+fn prepare_function(mut vm: Vm) -> Value
+    fails Thrown
+{
+    if vm.prepared.run != EMPTY { return vm.prepared.run }
+    let code = compile_code(mut vm, b"Error.prepareStackTrace", PREPARE, Options { goal: Eval })?
+    let f = closure_new(mut vm, code)?
+    let run = call(mut vm, f.value(), UNDEFINED, [])?
+    vm.prepared.run = run
+    run
+}
+
+fn prepare_stack(mut vm: Vm, o: Gc<Object>, t: Link<Trace>, throws: bool) -> Value?
+    fails Thrown
+{
+    if vm.prepared.busy || t.get() is Some(t) && !t.told.is_none() { return None }
+    let Some(ctor) = vm.ctors.error.get() else { return None }
+    let key = vm.names.prepareStackTrace
+    let prepare = quiet_get(mut vm, ctor, key)
+    if !prepare.is_callable() { return None }
+    vm.prepared.busy = true
+    let v = try prepare_call(mut vm, o, t, ctor, prepare, throws)
+    vm.prepared.busy = false
+    Some(v?)
+}
+
+fn prepare_call(
+    mut vm: Vm,
+    o: Gc<Object>,
+    t: Link<Trace>,
+    ctor: Gc<Object>,
+    prepare: Value,
+    throws: bool
+) -> Value
+    fails Thrown
+{
+    let run = prepare_function(mut vm)?
+    let raw = vm.array_new(0)?
+    if t.get() is Some(t) {
+        for i in 0..t.steps().len {
+            let step = t.steps()[i]
+            var (line, column, file) = (0u32, 0u32, NULL)
+            if step.code.source.get() is Some(source) {
+                (line, column) = step_place(mut vm, source, step)
+                file = source.name.value()
+            }
+            let named = step.code.name.string() is Some(name) && name.len > 0
+            vm.array_push(raw, if named { step.code.name } else { NULL })?
+            vm.array_push(raw, file)?
+            vm.array_push(raw, Value.int(line as i32))?
+            vm.array_push(raw, Value.int(column as i32))?
+        }
+    }
+    let v = call(mut vm, run, UNDEFINED, [ctor.value(), prepare, o.value(), raw.value()])?
+    define_stack(mut vm, o, v, throws)?
+    v
+}
+
+pub fn stack_of(mut vm: Vm, o: Gc<Object>) -> Value
+    fails Thrown
+{
+    let t = o.to<ErrorObject>().trace
+    if prepare_stack(mut vm, o, t, false)? is Some(v) { return v }
+    let settled = trace_settle(mut vm, o)?
+    stack_text(mut vm, o, settled)?.value()
+}
+
+pub fn stack_put(mut vm: Vm, o: Gc<Object>, after: Value)
+    fails Thrown
+{
+    let key = vm.names.stack
+    if o.kind() == ERROR && vm.get_own(o, key)? is None { return error_capture(mut vm, o, after)? }
+    let t = trace_capture(mut vm, after)?
+    if prepare_stack(mut vm, o, t, true)? is Some(_) { return }
+    let text = stack_text(mut vm, o, t)?
+    define_stack(mut vm, o, text.value(), true)?
+}

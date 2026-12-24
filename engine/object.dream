@@ -20,7 +20,7 @@ use shape.{
 }
 use std.cpu.{likely, unlikely}
 use string.{char_text, text_of_int}
-use throw.{range_error, type_error}
+use throw.{range_error, type_error, unwritable}
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
@@ -233,11 +233,12 @@ impl Vm {
     {
         if v.object() is Some(o) { return self.get_from(o.link(), key, v)? }
         if v.is_nullish() {
-            fail type_error(mut self, if v == NULL {
-                "Cannot read properties of null"
-            } else {
-                "Cannot read properties of undefined"
-            })
+            fail type_error(
+                mut self,
+                "Cannot read properties of % (reading '%')",
+                v,
+                key.value()
+            )
         }
         if v.string() is Some(s) {
             if key == self.names.length { return Value.int(s.len as i32) }
@@ -272,11 +273,12 @@ impl Vm {
         if target.object() is Some(o) {
             done = self.set_on(o.link(), key, v, target)?
         } else if target.is_nullish() {
-            fail type_error(mut self, if target == NULL {
-                "Cannot set properties of null"
-            } else {
-                "Cannot set properties of undefined"
-            })
+            fail type_error(
+                mut self,
+                "Cannot set properties of % (setting '%')",
+                target,
+                key.value()
+            )
         } else {
             let fixed = target.string() is Some(s) &&
                 (key == self.names.length || (key.is_index() && key.index() < s.len))
@@ -285,7 +287,7 @@ impl Vm {
                 done = self.set_on(proto, key, v, target)?
             }
         }
-        if !done && strict { fail type_error(mut self, "Cannot assign to read only property") }
+        if !done && strict { fail unwritable(mut self, target, key) }
     }
 
     fn call_setter(mut self, a: Value, receiver: Value, v: Value) -> bool
@@ -392,10 +394,10 @@ impl Vm {
         true
     }
 
-    fn define_end(mut self, done: bool, throws: bool) -> bool
+    fn define_end(mut self, key: Key, done: bool, throws: bool) -> bool
         fails Thrown
     {
-        if !done && throws { fail type_error(mut self, "Cannot redefine property") }
+        if !done && throws { fail type_error(mut self, "Cannot redefine property: %", key.value()) }
         done
     }
 
@@ -425,24 +427,28 @@ impl Vm {
         let kind = o.kind()
         if kind == PROXY && !key.is_private() {
             let done = proxy_define(mut self, o, key, d)?
-            return self.define_end(done, throws)?
+            return self.define_end(key, done, throws)?
         }
         if kind == TYPED_ARRAY && self.numeric_key(key)? is Some(f) {
             let done = typed_define(mut self, o, f, d)?
-            return self.define_end(done, throws)?
+            return self.define_end(key, done, throws)?
         }
         if kind == MODULE_NAMESPACE {
             let done = namespace_define(mut self, o, key, d)?
-            return self.define_end(done, throws)?
+            return self.define_end(key, done, throws)?
         }
         if kind == ARRAY && key == self.names.length { return self.define_length(o, d, throws)? }
         if is_function_kind(kind) { self.materialize(o)? }
         let own = self.get_own(o, key)?
         if !self.desc_compatible(own, !o.has(NON_EXTENSIBLE), d)? {
             if own is None && throws {
-                fail type_error(mut self, "Cannot define property, object is not extensible")
+                fail type_error(
+                    mut self,
+                    "Cannot define property %, object is not extensible",
+                    key.value()
+                )
             }
-            return self.define_end(false, throws)?
+            return self.define_end(key, false, throws)?
         }
         let given = d.attrs & d.mask & PLAIN
         let Some(cur) = own else {
@@ -452,7 +458,7 @@ impl Vm {
             } else {
                 self.own_add(o, key, if d.value.is_empty() { UNDEFINED } else { d.value }, given)?
             }
-            return self.define_end(done, throws)?
+            return self.define_end(key, done, throws)?
         }
         var attrs = cur.attrs & ~(d.mask & PLAIN) | given
         var v = cur.value
@@ -515,6 +521,7 @@ impl Vm {
     fn define_length(mut self, o: Gc<Object>, d: Desc, throws: bool) -> bool
         fails Thrown
     {
+        let key = self.names.length
         var n = o.extent().len
         if !d.value.is_empty() {
             if d.value.is_int() && d.value.to_int() >= 0 {
@@ -528,11 +535,11 @@ impl Vm {
             }
         }
         if d.mask & d.attrs & (CONFIGURABLE | ENUMERABLE) != 0 || d.is_accessor() {
-            return self.define_end(false, throws)?
+            return self.define_end(key, false, throws)?
         }
         let fixed = self.shape_of(o).has(SHAPE_FIXED_LENGTH)
         if fixed && (d.mask & d.attrs & WRITABLE != 0 || n != o.extent().len) {
-            return self.define_end(false, throws)?
+            return self.define_end(key, false, throws)?
         }
         let done = self.array_set_length(o, n)?
         if d.mask & WRITABLE != 0 && d.attrs & WRITABLE == 0 && !fixed {
@@ -540,7 +547,7 @@ impl Vm {
             self.set_shape(o, s)
             o.mark(SLOW_ELEMENTS)
         }
-        self.define_end(done, throws)?
+        self.define_end(key, done, throws)?
     }
 
     pub fn put(mut self, o: Gc<Object>, key: Key, v: Value, attrs: u8 = PLAIN)

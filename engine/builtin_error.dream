@@ -1,131 +1,230 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use calls.call
+use error_trace.{error_capture, error_object, stack_of, stack_put}
+use function.proto_from
+use key.Key
+use layout
+use layout.{Gc, Object, Text, Thrown}
+use native.{Member, arg, count, method, pair, word}
+use protos
+use shape.HIDDEN
+use string.{concat, text_of_bytes}
+use throw.type_error
+use value.{UNDEFINED, Value}
 use vm.Vm
 
-pub const ERROR: [Member; 0] = []
-pub const ERROR_CTOR: [Member; 0] = []
-pub const TYPE_ERROR: [Member; 0] = []
-pub const TYPE_ERROR_CTOR: [Member; 0] = []
-pub const RANGE_ERROR: [Member; 0] = []
-pub const RANGE_ERROR_CTOR: [Member; 0] = []
-pub const SYNTAX_ERROR: [Member; 0] = []
-pub const SYNTAX_ERROR_CTOR: [Member; 0] = []
-pub const REFERENCE_ERROR: [Member; 0] = []
-pub const REFERENCE_ERROR_CTOR: [Member; 0] = []
-pub const EVAL_ERROR: [Member; 0] = []
-pub const EVAL_ERROR_CTOR: [Member; 0] = []
-pub const URI_ERROR: [Member; 0] = []
-pub const URI_ERROR_CTOR: [Member; 0] = []
-pub const AGGREGATE_ERROR: [Member; 0] = []
-pub const AGGREGATE_ERROR_CTOR: [Member; 0] = []
-pub const SUPPRESSED_ERROR: [Member; 0] = []
-pub const SUPPRESSED_ERROR_CTOR: [Member; 0] = []
+pub const ERROR: [Member; 4] = [
+    word("name", "Error"),
+    word("message", ""),
+    method("toString", 0, error_to_string),
+    pair("stack", stack_get, stack_set)
+]
+
+pub const ERROR_CTOR: [Member; 3] = [
+    method("isError", 1, error_is_error),
+    method("captureStackTrace", 2, error_capture_stack_trace),
+    count("stackTraceLimit", 10.0)
+]
+
+pub const NO_MEMBERS: [Member; 0] = []
+pub const TYPE_ERROR: [Member; 2] = [word("name", "TypeError"), word("message", "")]
+pub const RANGE_ERROR: [Member; 2] = [word("name", "RangeError"), word("message", "")]
+pub const SYNTAX_ERROR: [Member; 2] = [word("name", "SyntaxError"), word("message", "")]
+pub const REFERENCE_ERROR: [Member; 2] = [word("name", "ReferenceError"), word("message", "")]
+pub const EVAL_ERROR: [Member; 2] = [word("name", "EvalError"), word("message", "")]
+pub const URI_ERROR: [Member; 2] = [word("name", "URIError"), word("message", "")]
+pub const AGGREGATE_ERROR: [Member; 2] = [word("name", "AggregateError"), word("message", "")]
+pub const SUPPRESSED_ERROR: [Member; 2] = [word("name", "SuppressedError"), word("message", "")]
+
+fn allocate(mut vm: Vm, target: Value) -> Gc<Object>
+    fails Thrown
+{
+    var usual = vm.protos.error
+    for i in protos.ERROR..protos.DISPOSABLE_STACK {
+        if vm.ctors.at(i).bits == vm.callee.bits { usual = vm.protos.at(i) }
+    }
+    let proto = proto_from(mut vm, target, usual)?
+    error_object(mut vm, proto)?
+}
+
+fn put_message(mut vm: Vm, o: Gc<Object>, message: Value)
+    fails Thrown
+{
+    if message == UNDEFINED { return }
+    let told = vm.to_text(message)?
+    let key = vm.names.message
+    vm.put(o, key, told.value(), HIDDEN)?
+}
+
+fn put_cause(mut vm: Vm, o: Gc<Object>, options: Value)
+    fails Thrown
+{
+    let Some(given) = options.object() else { return }
+    let key = vm.names.cause
+    if !vm.has_prop(given, key)? { return }
+    let cause = vm.get(options, key)?
+    vm.put(o, key, cause, HIDDEN)?
+}
 
 pub fn error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let callee = Value { bits: vm.callee.bits }
+    let o = allocate(mut vm, this)?
+    put_message(mut vm, o, arg(args, 0))?
+    put_cause(mut vm, o, arg(args, 1))?
+    error_capture(mut vm, o, callee)?
+    o.value()
 }
 
 pub fn error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    error_new(mut vm, Value { bits: vm.callee.bits }, args)?
 }
 
-pub fn type_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+pub fn iterable_to_list(mut vm: Vm, v: Value) -> Gc<Object>
     fails Thrown
 {
-    fail missing(mut vm)
-}
-
-pub fn type_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn range_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn range_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn syntax_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn syntax_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn reference_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn reference_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn eval_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn eval_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn uri_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
-}
-
-pub fn uri_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fail missing(mut vm)
+    let (iterator, next, done, value) = (
+        vm.names.Symbol_iterator,
+        vm.names.next,
+        vm.names.done,
+        vm.names.value
+    )
+    let list = vm.array_new(0)?
+    let open = vm.get(v, iterator)?
+    if !open.is_callable() { fail type_error(mut vm, "%v is not iterable", v) }
+    let it = call(mut vm, open, v, [])?
+    if !it.is_object() { fail type_error(mut vm, "%v is not an iterator", it) }
+    let step = vm.get(it, next)?
+    loop {
+        let result = call(mut vm, step, it, [])?
+        if !result.is_object() {
+            fail type_error(mut vm, "Iterator result %v is not an object", result)
+        }
+        if vm.get(result, done)?.truthy() { return list }
+        let x = vm.get(result, value)?
+        vm.array_push(list, x)?
+    }
 }
 
 pub fn aggregate_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let callee = Value { bits: vm.callee.bits }
+    let o = allocate(mut vm, this)?
+    put_message(mut vm, o, arg(args, 1))?
+    put_cause(mut vm, o, arg(args, 2))?
+    let list = iterable_to_list(mut vm, arg(args, 0))?
+    let key = vm.names.errors
+    vm.put(o, key, list.value(), HIDDEN)?
+    error_capture(mut vm, o, callee)?
+    o.value()
 }
 
 pub fn aggregate_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    aggregate_error_new(mut vm, Value { bits: vm.callee.bits }, args)?
+}
+
+fn put_suppressed(mut vm: Vm, o: Gc<Object>, error: Value, suppressed: Value)
+    fails Thrown
+{
+    let (first, second) = (vm.names.error, vm.names.suppressed)
+    vm.put(o, first, error, HIDDEN)?
+    vm.put(o, second, suppressed, HIDDEN)?
 }
 
 pub fn suppressed_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let callee = Value { bits: vm.callee.bits }
+    let o = allocate(mut vm, this)?
+    put_message(mut vm, o, arg(args, 2))?
+    put_suppressed(mut vm, o, arg(args, 0), arg(args, 1))?
+    error_capture(mut vm, o, callee)?
+    o.value()
 }
 
 pub fn suppressed_error_call(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    suppressed_error_new(mut vm, Value { bits: vm.callee.bits }, args)?
+}
+
+pub fn new_suppressed_error(mut vm: Vm, error: Value, suppressed: Value) -> Value
+    fails Thrown
+{
+    let proto = vm.protos.suppressed_error
+    let o = error_object(mut vm, proto)?
+    put_suppressed(mut vm, o, error, suppressed)?
+    error_capture(mut vm, o)?
+    o.value()
+}
+
+fn error_is_error(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(arg(args, 0).kind() == layout.ERROR)
+}
+
+fn error_capture_stack_trace(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = arg(args, 0).object() else {
+        fail type_error(mut vm, "Invalid object passed to captureStackTrace")
+    }
+    let after = arg(args, 1)
+    let callee = Value { bits: vm.callee.bits }
+    stack_put(mut vm, o, if after.is_callable() { after } else { callee })?
+    UNDEFINED
+}
+
+fn field(mut vm: Vm, this: Value, key: Key, missing: str) -> Gc<Text>
+    fails Thrown
+{
+    let v = vm.get(this, key)?
+    if v == UNDEFINED { return text_of_bytes(mut vm, missing.bytes())? }
+    vm.to_text(v)?
+}
+
+fn error_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_object() {
+        fail type_error(mut vm, "Error.prototype.toString requires that 'this' be an Object")
+    }
+    let (first, second) = (vm.names.name, vm.names.message)
+    let name = field(mut vm, this, first, "Error")?
+    let message = field(mut vm, this, second, "")?
+    if name.len == 0 { return message.value() }
+    if message.len == 0 { return name.value() }
+    let between = text_of_bytes(mut vm, b": ")?
+    let half = concat(mut vm, name, between)?
+    concat(mut vm, half, message)?.value()
+}
+
+fn stack_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = this.object() else {
+        fail type_error(mut vm, "Error.prototype.stack getter called on non-object %v", this)
+    }
+    if o.kind() != layout.ERROR { return UNDEFINED }
+    stack_of(mut vm, o)?
+}
+
+fn stack_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = this.object() else {
+        fail type_error(mut vm, "Error.prototype.stack setter called on non-object %v", this)
+    }
+    if o.bits == vm.protos.error.bits {
+        fail type_error(mut vm, "Cannot assign to Error.prototype.stack")
+    }
+    let (key, v) = (vm.names.stack, arg(args, 0))
+    if vm.get_own(o, key)? is Some(_) { vm.set(this, key, v)? } else { vm.create_data(o, key, v)? }
+    UNDEFINED
 }

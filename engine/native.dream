@@ -22,6 +22,8 @@ pub enum What {
     Getter(Native)
     Pair(Native, Native)
     Real(f64)
+    Count(f64)
+    Word(str)
     Tag(str)
     Same(str)
     Made(Make)
@@ -47,6 +49,8 @@ pub fn fixed(name: str, length: u8, run: Native) -> Member {
 pub fn getter(name: str, run: Native) -> Member { Member { name, what: Getter(run) } }
 pub fn pair(name: str, get: Native, set: Native) -> Member { Member { name, what: Pair(get, set) } }
 pub fn real(name: str, f: f64) -> Member { Member { name, what: Real(f) } }
+pub fn count(name: str, f: f64) -> Member { Member { name, what: Count(f) } }
+pub fn word(name: str, text: str) -> Member { Member { name, what: Word(text) } }
 pub fn tag(text: str) -> Member { Member { name: "@@toStringTag", what: Tag(text) } }
 pub fn same(name: str, other: str) -> Member { Member { name, what: Same(other) } }
 pub fn made(name: str, make: Make) -> Member { Member { name, what: Made(make) } }
@@ -82,7 +86,7 @@ pub fn needs_new(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn no_construct(mut vm: Vm, target: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail type_error(mut vm, "% is not a constructor", target)
+    fail type_error(mut vm, "%v is not a constructor", target)
 }
 
 @inline
@@ -219,6 +223,11 @@ pub fn members(mut vm: Vm, o: Gc<Object>, list: [Member])
             Getter(get) => accessor_of(mut vm, o, key, get, None, m.quick)?
             Pair(get, set) => accessor_of(mut vm, o, key, get, Some(set))?
             Real(f) => vm.put(o, key, Value.number(f), 0)?
+            Count(f) => vm.put(o, key, Value.number(f))?
+            Word(text) => {
+                let v = text_of_bytes(mut vm, text.bytes())?.value()
+                vm.put(o, key, v, HIDDEN)?
+            }
             Tag(text) => {
                 let v = text_of_bytes(mut vm, text.bytes())?.value()
                 vm.put(o, key, v, CONFIGURABLE)?

@@ -1,41 +1,69 @@
-use compiler.generate
-use image_write.{Keep, write}
-use layout.Thrown
-use parser.{Goal, Options, parse}
-use resolve.{EnvId, Resolver, World}
+use compile_source.compile as compile_text
+use here.here
+use image_write.write
+use key.Key
+use layout.{Code, Gc, Thrown}
+use load.load_image
+use parser.{Goal, Options}
+use property.global_lexical
+use resolve.World
 use throw.syntax_error
-use value.EMPTY
+use trace_lines.line_of
+use string.text_of_bytes
+use calls.too_deep
+use value.Value
 use vm.Vm
 
-const STACK: usize = 4 << 20
+const STACK_MOST: usize = 4 << 20
+const STACK_KEPT: usize = 64 << 10
+const TOO_DEEP: [u8] = b"Maximum nesting depth exceeded"
 
-struct Fresh {}
+struct Live { vm: mut Vm }
 
-impl World for Fresh {
+impl World for Live {
     fn writes_plainly(self, name: [u8]) -> bool {
         name != b"undefined" && name != b"NaN" && name != b"Infinity"
     }
-    fn has_lexical(self, name: [u8]) -> bool { false }
+    fn has_lexical(mut self, name: [u8]) -> bool {
+        let Ok(key) = try self.vm.key_of_bytes(name) else { return false }
+        let Ok(found) = try global_lexical(mut self.vm, key) else { return false }
+        found is Some(_)
+    }
 }
 
-fn refused(mut vm: Vm, message: [u8]) -> Thrown {
-    let text = str.from_utf8(message) else { "" }
-    syntax_error(mut vm, text)
+@cold
+pub fn refused(mut vm: Vm, name: [u8], text: [u8], message: [u8], pos: u32) -> Thrown {
+    if message == TOO_DEEP { return too_deep(mut vm) }
+    let Ok(told) = try text_of_bytes(mut vm, message) else { return Thrown {} }
+    if name.len == 0 { return syntax_error(mut vm, "%", told.value()) }
+    let Ok(place) = try text_of_bytes(mut vm, name) else { return Thrown {} }
+    let line = Value.int(line_of(text, pos) as i32)
+    syntax_error(mut vm, "% (%:%)", told.value(), place.value(), line)
 }
 
-pub fn compile(mut vm: Vm, path: [u8], text: [u8], module: bool) -> Vec<u8>
+@inline
+pub fn stack_left(vm: Vm) -> usize {
+    min(here() -| vm.native_limit -| STACK_KEPT, STACK_MOST)
+}
+
+pub fn compile(mut vm: Vm, name: [u8], text: [u8], given: Options) -> Vec<u8>
     needs Alloc
     fails Thrown
 {
-    provide World = Fresh {}
-    let tree = parse(text, Options {
-        goal: if module { Module } else { Script },
-        stack: STACK
-    }) catch {
-        e => fail refused(mut vm, e.message)
+    var options = given
+    options.stack = stack_left(vm)
+    let done = {
+        provide World = Live { vm: mut vm }
+        try compile_text(text, options, true)
     }
-    var r = Resolver.new(move tree, STACK)
-    let root = r.resolve_program(EnvId {})
-    let c = generate(move r, root) catch { e => fail refused(mut vm, "{e.message}".bytes()) }
-    write(c.unit, c.r.tree.names, path, Source)
+    let c = done catch { e => fail refused(mut vm, name, text, e.message, e.pos) }
+    write(c.unit, c.names, name, Source)
+}
+
+pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Options {}) -> Gc<Code>
+    fails Thrown
+{
+    provide Alloc = Arena(64.kib())
+    let image = compile(mut vm, name, text, options)?
+    load_image(mut vm, image)?
 }

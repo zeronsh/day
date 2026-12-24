@@ -1,66 +1,162 @@
-use layout.{ERROR, Gc, Link, Object, Text, Thrown}
-use shape.HIDDEN
-use string.{concat, text_of_bytes}
+use bytecode.Ins
+use error_trace.error_new
+use frame.Regs
+use key.Key
+use layout.{Gc, Link, Object, PROXY, Proxy, Thrown}
+use message.{Message, add_callee, quiet_get}
+use shape.ACCESSOR
+use calls.op_unwind
+use step.{callee_of, jump, op, sync}
+use string.text_of_bytes
+use trace_lines.code_pos
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-fn told(mut vm: Vm, message: str, about: Value, other: Value) -> Gc<Text>
-    fails Thrown
-{
-    let bytes = message.bytes()
-    let Some(at) = bytes.iter().position(|b| b == b'%') else {
-        return text_of_bytes(mut vm, bytes)?
-    }
-    let before = text_of_bytes(mut vm, bytes[0..at])?
-    let named = concat(mut vm, before, shown(mut vm, about)?)?
-    let after = told(mut vm, message[at + 1..], other, EMPTY)?
-    concat(mut vm, named, after)?
-}
-
-fn shown(mut vm: Vm, v: Value) -> Gc<Text>
-    fails Thrown
-{
-    if v.is_symbol() { return vm.empty() }
-    if v.is_object() { return text_of_bytes(mut vm, b"#<Object>")? }
-    vm.to_text(v)?
-}
+const NAMED_CALLEE: u32 = 4
+const DEEPEST: usize = 1000
 
 @cold
 @noinline
-pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
+pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Thrown {
     vm.exception = UNDEFINED
-    let made = raised(mut vm, proto, message, about, other) catch { _ => return Thrown {} }
+    let made = raised(mut vm, proto, message, about) catch { _ => return Thrown {} }
     vm.exception = made
     Thrown {}
 }
 
-fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: Value, other: Value) -> Value
+fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Value
     fails Thrown
 {
-    let text = told(mut vm, message, about, other)?
+    var m = Message {}
+    m.fill(mut vm, message.bytes(), about)?
+    let text = text_of_bytes(mut vm, m.text())?
     if proto.is_none() { return text.value() }
-    let o = vm.object_of_kind(ERROR, 16, proto)?
-    let key = vm.names.message
-    vm.put(o, key, text.value(), HIDDEN)?
-    o.value()
+    error_new(mut vm, proto, text.value())?.value()
 }
 
-pub fn type_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
+@cold
+pub fn type_error(
+    mut vm: Vm,
+    message: str,
+    about: Value = EMPTY,
+    also: Value = EMPTY,
+    last: Value = EMPTY
+) -> Thrown {
     let proto = vm.protos.type_error
-    raise(mut vm, proto, message, about, other)
+    raise(mut vm, proto, message, [about, also, last])
 }
 
-pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
+@cold
+pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY, also: Value = EMPTY) -> Thrown {
     let proto = vm.protos.range_error
-    raise(mut vm, proto, message, about, other)
+    raise(mut vm, proto, message, [about, also])
 }
 
-pub fn syntax_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
+@cold
+pub fn syntax_error(
+    mut vm: Vm,
+    message: str,
+    about: Value = EMPTY,
+    also: Value = EMPTY,
+    last: Value = EMPTY
+) -> Thrown {
     let proto = vm.protos.syntax_error
-    raise(mut vm, proto, message, about, other)
+    raise(mut vm, proto, message, [about, also, last])
 }
 
-pub fn reference_error(mut vm: Vm, message: str, about: Value = EMPTY, other: Value = EMPTY) -> Thrown {
+@cold
+pub fn reference_error(
+    mut vm: Vm,
+    message: str,
+    about: Value = EMPTY,
+    also: Value = EMPTY
+) -> Thrown {
     let proto = vm.protos.reference_error
-    raise(mut vm, proto, message, about, other)
+    raise(mut vm, proto, message, [about, also])
+}
+
+@op
+@cold
+@noinline
+pub fn op_throw_error() {
+    sync(mut vm, pc, r, k)
+    let proto = match i.a() {
+        0 => vm.protos.type_error
+        1 => vm.protos.reference_error
+        2 => vm.protos.syntax_error
+        _ => vm.protos.range_error
+    }
+    let _ = raise(mut vm, proto, "%", [k.pick(i.bc() as u64)])
+    jump! { op_unwind }
+}
+
+fn named_in_source(mut vm: Vm, mut m: Message) -> bool {
+    let code = callee_of(Regs { at: vm.base }).code
+    let Some(source) = code.source.get() else { return false }
+    let at = ((vm.pc.at -% code.ins().at) / 8) as u32 -% 1
+    let pos = code_pos(code, at) as usize
+    let text = source.told()
+    pos < text.len && add_callee(mut m, text, pos)
+}
+
+@cold
+pub fn not_callable(mut vm: Vm, site: Ins, callee: Value, message: str) -> Thrown {
+    var m = Message {}
+    if site.x() as u32 & NAMED_CALLEE != 0 && named_in_source(mut vm, mut m) {
+        let Ok(name) = try text_of_bytes(mut vm, m.text()) else { return Thrown {} }
+        return type_error(mut vm, message, name.value())
+    }
+    var shown = Message {}
+    if try shown.add_value(mut vm, callee, true) is Err(_) { return Thrown {} }
+    let Ok(name) = try text_of_bytes(mut vm, shown.text()) else { return Thrown {} }
+    type_error(mut vm, message, name.value())
+}
+
+@cold
+pub fn unwritable(mut vm: Vm, target: Value, key: Key) -> Thrown {
+    let (name, kind) = (key.value(), vm.type_name(target).value())
+    var fixed = target.is_string() && (key == vm.names.length || key.is_index())
+    var at = if target.object() is Some(o) { o.link() } else { vm.proto_of_primitive(target) }
+    for _ in 0..DEEPEST {
+        let Some(o) = at.get() else { break }
+        if fixed { break }
+        if o.kind() == PROXY {
+            let p: Gc<Proxy> = o.to()
+            let set = vm.names.set
+            if p.handler.get() is Some(h) && quiet_get(mut vm, h, set) != EMPTY {
+                return type_error(
+                    mut vm,
+                    "'set' on proxy: trap returned falsish for property '%'",
+                    name
+                )
+            }
+            at = p.target
+            continue
+        }
+        match try vm.get_own(o, key) {
+            Err(_) => {
+                vm.exception = EMPTY
+                break
+            }
+            Ok(Some(own)) => {
+                if own.attrs & ACCESSOR != 0 {
+                    return type_error(
+                        mut vm,
+                        "Cannot set property % of % which has only a getter",
+                        name,
+                        o.value()
+                    )
+                }
+                fixed = true
+            }
+            Ok(None) => at = vm.proto_of(o)
+        }
+    }
+    if !target.is_object() && !fixed {
+        return type_error(mut vm, "Cannot create property '%' on % '%'", name, kind, target)
+    }
+    if !fixed {
+        return type_error(mut vm, "Cannot add property %, object is not extensible", name)
+    }
+    type_error(mut vm, "Cannot assign to read only property '%' of % '%'", name, kind, target)
 }
