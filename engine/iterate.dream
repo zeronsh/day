@@ -329,35 +329,6 @@ fn list_open(mut vm: Vm, list: Gc<Object>, n: usize) -> bool
     true
 }
 
-@noinline
-fn array_extend_slow(mut vm: Vm, list: Gc<Object>, from: Regs, n: u32)
-    fails Thrown
-{
-    for j in 0..n as u64 {
-        let v = from.pick(j)
-        vm.array_push(list, if v == EMPTY { UNDEFINED } else { v })?
-    }
-}
-
-pub fn array_extend(mut vm: Vm, list: Gc<Object>, from: Regs, n: u32)
-    fails Thrown
-{
-    if n == 0 { return }
-    if !list_open(mut vm, list, n as usize)? {
-        return array_extend_slow(mut vm, list, from, n)?
-    }
-    let held = list.extent().len
-    let to = Regs { at: list.element(held).at }
-    var j = 0u64
-    while j < n as u64 {
-        let v = from.pick(j)
-        to.put(j, if v == EMPTY { UNDEFINED } else { v })
-        j += 1
-    }
-    list.extent().now().len = held + n
-    barrier_cell(mut vm, list.cell())
-}
-
 fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
     fails Thrown
 {
@@ -393,7 +364,7 @@ fn extend_from(mut vm: Vm, list: Gc<Object>, o: Gc<Object>, from: u32)
     fails Thrown
 {
     let n = o.extent().len -| from
-    array_extend(mut vm, list, Regs { at: o.element(from).at }, n)?
+    vm.array_extend(list, Regs { at: o.element(from).at }.values(n as u64), true)?
 }
 
 fn append_typed(mut vm: Vm, list: Gc<Object>, view: Gc<TypedArray>) -> bool
@@ -433,14 +404,14 @@ pub fn append_directly(mut vm: Vm, list: Gc<Object>, v: Value) -> bool
         let o: Gc<Object> = Gc.at(v.bits)
         let n = arguments_shown(vm, o)
         if n == 0 || vm.shapes.indexed_protos { return false }
-        array_extend(mut vm, list, Regs { at: o.element(0).at }, n)?
+        vm.array_extend(list, Regs { at: o.element(0).at }.values(n as u64), true)?
         return true
     }
     let set: Gc<Collection> = Gc.at(v.bits)
     let Some(t) = set.table.get() else { return true }
     let from = Regs { at: set.entries }
     if t.used -% t.first == set.size {
-        array_extend(mut vm, list, from.above(t.first as u64), set.size)?
+        vm.array_extend(list, from.above(t.first as u64).values(set.size as u64))?
         return true
     }
     for j in t.first as u64..t.used as u64 {

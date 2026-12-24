@@ -7,7 +7,7 @@ use key_sort.sort_by_keys
 use merged.{Judge.Called, merged}
 use array_change.snapshot
 use sort.{
-    Kind.Ints, Kind.Mixed, Kind.Numbers, Kind.Strings, RANKED_MOST, kind_of, sort_ints,
+    Kind, Kind.Ints, Kind.Mixed, Kind.Numbers, Kind.Strings, RANKED_MOST, kind_of, sort_ints,
     sort_ints_as_text, sort_numbers
 }
 use text_sort.sort_texts
@@ -47,7 +47,19 @@ fn by_kind(mut vm: Vm, a: Gc<Object>, n: usize, comparator: Value) -> bool
     let kind = kind_of(values[..min(n, values.len)])
     if !(kind is Ints) && !(kind is Numbers && order != 0) { return false }
     var bits = a.room_at<i64>(a.it().bf as u64, n)
-    var scratch = scratch_words(mut vm, if n <= RANKED_MOST { 0 } else { n })?
+    if n <= RANKED_MOST {
+        var none = [0i64; 1]
+        in_order(mut bits, mut none[..0], order, kind)
+    } else {
+        in_order(mut bits, mut scratch_words(mut vm, n)?, order, kind)
+    }
+    true
+}
+
+@noinline
+fn in_order(mut bits: [i64], mut scratch: [i64], order: i32, kind: Kind)
+    requires bits.len <= RANKED_MOST || scratch.len >= bits.len
+{
     if order == 0 {
         sort_ints_as_text(mut bits, mut scratch)
     } else if kind is Ints {
@@ -55,7 +67,6 @@ fn by_kind(mut vm: Vm, a: Gc<Object>, n: usize, comparator: Value) -> bool
     } else {
         sort_numbers(mut bits, order < 0, mut scratch)
     }
-    true
 }
 
 fn kept(mut xs: [Value], but: Value) -> usize

@@ -19,7 +19,11 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn one(v: Value) -> Wanted { Wanted { a: v.bits, b: v.bits, c: v.bits } }
+    @noinline
+    fn like(v: Value) -> Wanted {
+        if v.as_number() is Some(f) { return Wanted.number(f) }
+        Wanted { a: v.bits, b: v.bits, c: v.bits }
+    }
     fn number(f: f64) -> Wanted {
         if f == 0.0 {
             return Wanted {
@@ -119,16 +123,26 @@ fn value_first(mut vm: Vm, xs: [u64], v: Value) -> usize?
     fails Thrown
     ensures result is Some(i) implies i < xs.len
 {
-    if v.as_number() is Some(f) { return Wanted.number(f).first(xs) }
     if v.string() is Some(s) { return text_first(mut vm, xs, s)? }
     if v.is_bigint() {
         for i in 0..xs.len { if vm.strict_equal(Value { bits: xs[i] }, v)? { return Some(i) } }
         return None
     }
-    Wanted.one(v).first(xs)
+    Wanted.like(v).first(xs)
 }
 
 fn is_nan(v: Value) -> bool { v.is_double() && v.to_double() != v.to_double() }
+
+@noinline
+fn met(mut vm: Vm, mut walk: Walk, wanted: Value) -> Value
+    fails Thrown
+{
+    loop {
+        let v = walk.next(mut vm)?
+        if v == EMPTY { return Value.int(-1) }
+        if vm.strict_equal(v, wanted)? { return Value.long(walk.at) }
+    }
+}
 
 pub fn array_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
@@ -143,12 +157,7 @@ pub fn array_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
         let found = value_first(mut vm, o.words(i, n), wanted)?
         return if found is Some(at) { Value.long(i + at as i64) } else { Value.int(-1) }
     }
-    var walk = Walk.up(o, i, len)
-    loop {
-        let v = walk.next(mut vm)?
-        if v == EMPTY { return Value.int(-1) }
-        if vm.strict_equal(v, wanted)? { return Value.long(walk.at) }
-    }
+    met(mut vm, mut Walk.up(o, i, len), wanted)?
 }
 
 pub fn array_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -191,16 +200,10 @@ pub fn array_last_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     if !wanted.is_string() && !wanted.is_bigint() && vm.is_plain(o) && i < o.count() {
         if is_nan(wanted) { return Value.int(-1) }
-        let any = if wanted.as_number() is Some(f) { Wanted.number(f) } else { Wanted.one(wanted) }
-        let found = any.last(o.words(0, i + 1))
+        let found = Wanted.like(wanted).last(o.words(0, i + 1))
         return if found is Some(at) { Value.long(at as i64) } else { Value.int(-1) }
     }
-    var walk = Walk.down(o, i + 1)
-    loop {
-        let v = walk.next(mut vm)?
-        if v == EMPTY { return Value.int(-1) }
-        if vm.strict_equal(v, wanted)? { return Value.long(walk.at) }
-    }
+    met(mut vm, mut Walk.down(o, i + 1), wanted)?
 }
 
 pub fn array_at(mut vm: Vm, this: Value, args: [Value]) -> Value

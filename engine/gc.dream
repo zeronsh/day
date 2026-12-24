@@ -138,7 +138,8 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
         if forced && vm.heap.disabled == 0 { vm.heap.stressed = 0 }
     }
     if vm.heap.disabled != 0 || vm.heap.cycle.running { return true }
-    if !forced && vm.heap.young_used() + pending < vm.heap.young_limit { return true }
+    let room = vm.heap.young_limit -| pending
+    if !forced && (vm.heap.young < room || vm.heap.young_used() < room) { return true }
     let grown = vm.heap.young + pending
     let urgent = vm.heap.total() + grown >= vm.heap.limit_at
     if vm.heap.cycle.phase != IDLE {

@@ -26,8 +26,21 @@ fn write_at(mut xs: [Value], at: usize, from: [Value]) {
     if at <= xs.len && from.len <= xs.len - at { xs[at..at + from.len].copy_from(from) }
 }
 
-fn fill_part(mut xs: [Value], from: usize, to: usize, v: Value) {
-    if from <= to && to <= xs.len { xs[from..to].fill(v) }
+fn all_set(mut xs: [u64], v: u64) {
+    let four: Simd<u64, 4> = Simd.splat(v)
+    var i = 0usize
+    while xs.len - i >= 4
+        invariant i <= xs.len
+        decreases xs.len - i
+    {
+        four.store(mut xs[i..])
+        i += 4
+    }
+    xs[i..].fill(v)
+}
+
+fn fill_part(mut xs: [u64], from: usize, to: usize, v: u64) {
+    if from <= to && to <= xs.len { all_set(mut xs[from..to], v) }
 }
 
 impl Gc<Object> {
@@ -89,18 +102,20 @@ impl Vm {
         self.elements_reserve(a, n as usize, a.count() == 0)?
         if n > a.count() { a.extent().now().len = n as u32 }
     }
-    pub fn array_extend(mut self, a: Gc<Object>, from: [Value])
+    @noinline
+    pub fn array_extend(mut self, a: Gc<Object>, from: [Value], filled: bool = false)
         fails Thrown
     {
         let at = a.count()
         let n = at + from.len as i64
         if from.len == 0 { return }
         if !a.is_dense() || n > DENSE_MOST as i64 {
-            for v in from { self.array_push(a, v)? }
+            for v in from { self.array_push(a, if filled { or_undefined(v) } else { v })? }
             return
         }
         self.lengthen(a, n)?
         a.put_all(at, from)
+        if filled { fill_holes(mut a.room_at<u64>(a.element(at as u32).at, from.len)) }
         barrier_cell(mut self, a.cell())
     }
 }
@@ -404,7 +419,8 @@ pub fn array_fill(mut vm: Vm, this: Value, args: [Value]) -> Value
         vm.elements_to_dense(o, s, (end - start) as usize)?
     }
     if vm.is_growable(o) && end <= o.count() {
-        fill_part(mut o.values_room(), start as usize, end as usize, v)
+        var xs = o.room_at<u64>(o.it().bf as u64, o.extent().len as usize)
+        fill_part(mut xs, start as usize, end as usize, v.bits)
         barrier(mut vm, o.cell(), v)
         return o.value()
     }
