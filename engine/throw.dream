@@ -27,7 +27,8 @@ pub fn raise(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> T
 fn raised(mut vm: Vm, proto: Link<Object>, message: str, about: [Value]) -> Value
     fails Thrown
 {
-    var m = Message {}
+    provide Alloc = Arena(2.kib())
+    var m = Message.new()
     m.fill(mut vm, message.bytes(), about)?
     let text = text_of_bytes(mut vm, m.text())?
     if proto.is_none() { return text.value() }
@@ -90,7 +91,9 @@ pub fn op_throw_error() {
     jump! { op_unwind }
 }
 
-fn named_in_source(mut vm: Vm, mut m: Message) -> bool {
+fn named_in_source(mut vm: Vm, mut m: Message) -> bool
+    needs Alloc
+{
     let code = callee_of(Regs { at: vm.base }).code
     let Some(source) = code.source.get() else { return false }
     let at = ((vm.pc.at -% code.ins().at) / 8) as u32 -% 1
@@ -101,12 +104,13 @@ fn named_in_source(mut vm: Vm, mut m: Message) -> bool {
 
 @cold
 pub fn not_callable(mut vm: Vm, site: Ins, callee: Value, message: str) -> Thrown {
-    var m = Message {}
+    provide Alloc = Arena(2.kib())
+    var m = Message.new()
     if site.x() as u32 & NAMED_CALLEE != 0 && named_in_source(mut vm, mut m) {
         let Ok(name) = try text_of_bytes(mut vm, m.text()) else { return Thrown {} }
         return type_error(mut vm, message, name.value())
     }
-    var shown = Message {}
+    var shown = Message.new()
     if try shown.add_value(mut vm, callee, true) is Err(_) { return Thrown {} }
     let Ok(name) = try text_of_bytes(mut vm, shown.text()) else { return Thrown {} }
     type_error(mut vm, message, name.value())

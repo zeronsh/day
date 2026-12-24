@@ -10,7 +10,7 @@ use protos
 use shape.HIDDEN
 use string.{concat, text_of_bytes}
 use throw.type_error
-use value.{UNDEFINED, Value}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 pub const ERROR: [Member; 4] = [
@@ -36,24 +36,24 @@ pub const URI_ERROR: [Member; 2] = [word("name", "URIError"), word("message", ""
 pub const AGGREGATE_ERROR: [Member; 2] = [word("name", "AggregateError"), word("message", "")]
 pub const SUPPRESSED_ERROR: [Member; 2] = [word("name", "SuppressedError"), word("message", "")]
 
-fn allocate(mut vm: Vm, target: Value) -> Gc<Object>
-    fails Thrown
-{
-    var usual = vm.protos.error
+@cold
+@noinline
+fn class_known(mut vm: Vm) {
     for i in protos.ERROR..protos.DISPOSABLE_STACK {
-        if vm.ctors.at(i).bits == vm.callee.bits { usual = vm.protos.at(i) }
+        if vm.ctors.at(i).bits == vm.callee.bits { vm.errors.above = vm.protos.at(i) }
     }
-    let proto = proto_from(mut vm, target, usual)?
-    error_object(mut vm, proto)?
+    vm.errors.callee = vm.callee.bits
 }
 
-fn put_message(mut vm: Vm, o: Gc<Object>, message: Value)
+fn allocate(mut vm: Vm, target: Value, message: Value) -> Gc<Object>
     fails Thrown
 {
-    if message == UNDEFINED { return }
-    let told = vm.to_text(message)?
-    let key = vm.names.message
-    vm.put(o, key, told.value(), HIDDEN)?
+    let callee = vm.callee.bits
+    if vm.errors.callee != callee { class_known(mut vm) }
+    var proto = vm.errors.above
+    if target.bits != callee { proto = proto_from(mut vm, target, proto)? }
+    let told = if message == UNDEFINED { EMPTY } else { vm.to_text(message)?.value() }
+    error_object(mut vm, proto, told)?
 }
 
 fn put_cause(mut vm: Vm, o: Gc<Object>, options: Value)
@@ -70,8 +70,7 @@ pub fn error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let callee = Value { bits: vm.callee.bits }
-    let o = allocate(mut vm, this)?
-    put_message(mut vm, o, arg(args, 0))?
+    let o = allocate(mut vm, this, arg(args, 0))?
     put_cause(mut vm, o, arg(args, 1))?
     error_capture(mut vm, o, callee)?
     o.value()
@@ -87,8 +86,7 @@ pub fn aggregate_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let callee = Value { bits: vm.callee.bits }
-    let o = allocate(mut vm, this)?
-    put_message(mut vm, o, arg(args, 1))?
+    let o = allocate(mut vm, this, arg(args, 1))?
     put_cause(mut vm, o, arg(args, 2))?
     let list = vm.array_new(0)?
     array_spread(mut vm, list, arg(args, 0))?
@@ -116,8 +114,7 @@ pub fn suppressed_error_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let callee = Value { bits: vm.callee.bits }
-    let o = allocate(mut vm, this)?
-    put_message(mut vm, o, arg(args, 2))?
+    let o = allocate(mut vm, this, arg(args, 2))?
     put_suppressed(mut vm, o, arg(args, 0), arg(args, 1))?
     error_capture(mut vm, o, callee)?
     o.value()

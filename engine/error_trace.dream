@@ -1,17 +1,21 @@
+use chars.utf8_measure
 use calls.{call, caller_of}
 use compile.compile_code
+use elements.nothing
 use frame.{Pc, Regs}
 use function.closure_new
 use gc.{alloc, barrier_cell}
 use layout.{
-    Cell, Code, ERROR, FUNCTION, Gc, INTERNAL, Link, Object, SHAPE_UNBUILT, Source, Text, Thrown
+    Cell, Code, ERROR, FUNCTION, Gc, INTERNAL, Link, Object, SHAPE_UNBUILT, Shape, Source, Text,
+    Thrown
 }
-use message.quiet_get
+use message.{put_chars, quiet_get}
 use object.Desc
 use parser.Options
 use shape.{HIDDEN, PLAIN}
+use std.intrinsics.size_of
 use step.callee_of
-use string.text_of_bytes
+use string.{slice, text_of_bytes}
 use trace_lines.{code_pos, place_of}
 use value.{EMPTY, NULL, UNDEFINED, Value}
 use vm.Vm
@@ -68,7 +72,19 @@ pub struct Halt {
 @ordered
 pub struct ErrorObject {
     pub object: Object
+    pub message: Value
+    pub more: [Value; 2]
     pub trace: Link<Trace>
+}
+
+const INLINE: u8 = 3
+
+pub struct Errors {
+    pub callee: u64 = 0
+    pub above: Link<Object> = Link.none()
+    proto: u64 = 0
+    bare: Link<Shape> = Link.none()
+    told: Link<Shape> = Link.none()
 }
 
 pub struct Prepared {
@@ -81,20 +97,42 @@ impl Gc<Trace> {
     fn steps(self) -> [Halt] { self.items<Halt>(TRACE_HEAD, self.n as usize) }
 }
 
-pub fn error_object(mut vm: Vm, proto: Link<Object>) -> Gc<Object>
+@cold
+@noinline
+fn shapes_open(mut vm: Vm, proto: Link<Object>)
     fails Thrown
 {
-    vm.object_of_kind(ERROR, 24, proto)?
+    let bare = vm.shape_root(proto, ERROR, INLINE)?
+    let key = vm.names.message
+    let told = vm.shape_extend(bare, key, HIDDEN)?
+    vm.errors.bare = bare.link()
+    vm.errors.told = if told is Some(s) { s.link() } else { Link.none() }
+    vm.errors.proto = proto.bits
+}
+
+pub fn error_object(mut vm: Vm, proto: Link<Object>, message: Value = EMPTY) -> Gc<Object>
+    fails Thrown
+{
+    if vm.errors.proto != proto.bits { shapes_open(mut vm, proto)? }
+    let o: Gc<Object> = alloc(mut vm, size_of<ErrorObject>(), ERROR)?.to()
+    o.now().bf = nothing()
+    if message == EMPTY {
+        vm.adopt_header(o, Gc.at(vm.errors.bare.bits))
+    } else if vm.errors.told.get() is Some(told) {
+        o.to<ErrorObject>().now().message = message
+        vm.adopt_header(o, told)
+    } else {
+        vm.adopt_header(o, Gc.at(vm.errors.bare.bits))
+        let key = vm.names.message
+        vm.put(o, key, message, HIDDEN)?
+    }
+    o
 }
 
 pub fn error_new(mut vm: Vm, proto: Link<Object>, message: Value) -> Gc<Object>
     fails Thrown
 {
-    let o = error_object(mut vm, proto)?
-    if message != UNDEFINED && message != EMPTY {
-        let key = vm.names.message
-        vm.put(o, key, message, HIDDEN)?
-    }
+    let o = error_object(mut vm, proto, if message == UNDEFINED { EMPTY } else { message })?
     error_capture(mut vm, o)?
     o
 }
@@ -151,10 +189,7 @@ pub fn put_text(mut vm: Vm, mut out: Vec<u8>, s: Gc<Text>)
     needs Alloc
     fails Thrown
 {
-    let text = vm.chars(s)?
-    let from = out.len
-    out.resize(from + text.utf8_len(), 0)
-    text.utf8_into(mut out[from..])
+    put_chars(mut out, vm.chars(s)?)
 }
 
 pub fn put_count(mut out: Vec<u8>, n: u64)
@@ -207,6 +242,17 @@ fn trace_write(mut vm: Vm, mut out: Vec<u8>, t: Gc<Trace>)
     }
 }
 
+fn trace_told(mut vm: Vm, o: Gc<Object>, told: Gc<Text>) -> Link<Trace>
+    fails Thrown
+{
+    if o.kind() != ERROR { return Link.none() }
+    let short: Gc<Trace> = alloc(mut vm, TRACE_HEAD, INTERNAL)?.to()
+    short.now().told = told.link()
+    o.to<ErrorObject>().now().trace = short.link()
+    barrier_cell(mut vm, o.cell())
+    short.link()
+}
+
 fn trace_settle(mut vm: Vm, o: Gc<Object>) -> Link<Trace>
     fails Thrown
 {
@@ -216,11 +262,7 @@ fn trace_settle(mut vm: Vm, o: Gc<Object>) -> Link<Trace>
     var out: Vec<u8> = []
     trace_write(mut vm, mut out, t)?
     let told = text_of_bytes(mut vm, out)?
-    let short: Gc<Trace> = alloc(mut vm, TRACE_HEAD, INTERNAL)?.to()
-    short.now().told = told.link()
-    o.to<ErrorObject>().now().trace = short.link()
-    barrier_cell(mut vm, o.cell())
-    short.link()
+    trace_told(mut vm, o, told)?
 }
 
 pub fn frames_text(mut vm: Vm, o: Gc<Object>) -> Gc<Text>
@@ -247,8 +289,14 @@ fn stack_text(mut vm: Vm, o: Gc<Object>, t: Link<Trace>) -> Gc<Text>
         if out.len > 0 { out.extend(b": ") }
         put_text(mut vm, mut out, message)?
     }
+    let head = out.len
     if t.get() is Some(t) { trace_write(mut vm, mut out, t)? }
-    text_of_bytes(mut vm, out)?
+    let text = text_of_bytes(mut vm, out)?
+    if t.get() is Some(t) && t.told.is_none() && head <= out.len {
+        let told = slice(mut vm, text, utf8_measure(out[..head]).0, text.len as usize)?
+        trace_told(mut vm, o, told)?
+    }
+    text
 }
 
 fn define_stack(mut vm: Vm, o: Gc<Object>, v: Value, throws: bool)
@@ -320,8 +368,7 @@ pub fn stack_of(mut vm: Vm, o: Gc<Object>) -> Value
 {
     let t = o.to<ErrorObject>().trace
     if prepare_stack(mut vm, o, t, false)? is Some(v) { return v }
-    let settled = trace_settle(mut vm, o)?
-    stack_text(mut vm, o, settled)?.value()
+    stack_text(mut vm, o, t)?.value()
 }
 
 pub fn stack_put(mut vm: Vm, o: Gc<Object>, after: Value)

@@ -1,10 +1,11 @@
 use bigint.bigint_text
-use chars.utf8_size
+use chars.{Chars, ascii_prefix, utf8_size}
 use key.Key
 use layout.{
     ARRAY, CALLABLE, CLASS_CTOR, FUNCTION, Gc, MODULE_NAMESPACE, Object, PROXY, Symbol, Text, Thrown
 }
 use number.{F64_ROOM, f64_write}
+use property.{known_slot, undefined_slot}
 use shape.ACCESSOR
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
@@ -14,44 +15,49 @@ const UNITS: usize = 200
 const DEEPEST: usize = 1000
 const BIGGEST: u32 = 8
 
-pub struct Message {
-    room: [u8; ROOM] = [0; ROOM]
-    n: usize = 0
-    invariant n <= ROOM
-}
+pub struct Message { out: Vec<u8> }
 
 impl Message {
-    pub fn text(self) -> [u8] { self.room[..self.n] }
-    pub fn add(mut self, bytes: [u8]) {
-        var n = min(bytes.len, ROOM - self.n)
+    pub fn new() -> Message
+        needs Alloc
+    {
+        Message { out: Vec.with_capacity(ROOM) }
+    }
+    pub fn text(self) -> [u8] { self.out[..] }
+    pub fn add(mut self, bytes: [u8])
+        needs Alloc
+    {
+        let left = ROOM -| self.out.len
+        var n = min(bytes.len, left)
         while n > 0 && n < bytes.len && bytes[n] & 0xc0 == 0x80
-            invariant n <= bytes.len && n <= ROOM - self.n
+            invariant n <= bytes.len
             decreases n
         {
             n -= 1
         }
-        self.room[self.n..self.n + n].copy_from(bytes[..n])
-        self.n += n
+        self.out.extend(bytes[..n])
     }
     fn add_text(mut self, mut vm: Vm, s: Gc<Text>)
+        needs Alloc
         fails Thrown
     {
         let all = vm.chars(s)?
         var n = min(all.len(), UNITS)
         if n > 0 && n < all.len() && all.at_or(n - 1) & 0xfc00 == 0xd800 { n -= 1 }
         let part = all.sub(0, n)
-        let bytes = part.utf8_len()
-        if bytes > ROOM - self.n { return }
-        part.utf8_into(mut self.room[self.n..self.n + bytes])
-        self.n += bytes
+        if part.utf8_len() > ROOM -| self.out.len { return }
+        put_chars(mut self.out, part)
         if n < all.len() { self.add(b"...") }
     }
-    fn add_number(mut self, f: f64) {
+    fn add_number(mut self, f: f64)
+        needs Alloc
+    {
         var digits = [0u8; F64_ROOM]
         let n = f64_write(mut digits, f)
         self.add(digits[..n])
     }
     fn add_symbol(mut self, mut vm: Vm, s: Gc<Symbol>)
+        needs Alloc
         fails Thrown
     {
         self.add(b"Symbol(")
@@ -59,6 +65,7 @@ impl Message {
         self.add(b")")
     }
     fn add_object(mut self, mut vm: Vm, o: Gc<Object>)
+        needs Alloc
         fails Thrown
     {
         if o.has(CALLABLE) && o.kind() != PROXY {
@@ -87,6 +94,7 @@ impl Message {
         self.add(b">")
     }
     pub fn add_value(mut self, mut vm: Vm, v: Value, quoted: bool)
+        needs Alloc
         fails Thrown
     {
         if v.as_number() is Some(f) { self.add_number(f); return }
@@ -118,6 +126,7 @@ impl Message {
         })
     }
     pub fn fill(mut self, mut vm: Vm, format: [u8], about: [Value])
+        needs Alloc
         fails Thrown
     {
         var (from, i, next) = (0usize, 0usize, 0usize)
@@ -137,7 +146,26 @@ impl Message {
     }
 }
 
+pub fn put_chars(mut out: Vec<u8>, text: Chars)
+    needs Alloc
+{
+    if text is Narrow(bytes) && ascii_prefix(bytes) == bytes.len {
+        out.extend(bytes)
+        return
+    }
+    let from = out.len
+    out.resize(from + text.utf8_len(), 0)
+    text.utf8_into(mut out[from..])
+}
+
 pub fn quiet_get(mut vm: Vm, start: Gc<Object>, key: Key) -> Value {
+    match try known_slot(mut vm, start.value(), key) {
+        Ok(Some(slot)) => {
+            return if slot.at == undefined_slot().at { EMPTY } else { slot.get() }
+        }
+        Ok(None) => {}
+        Err(_) => vm.exception = EMPTY
+    }
     var at = start.link()
     for _ in 0..DEEPEST {
         let Some(o) = at.get() else { return EMPTY }
@@ -219,6 +247,7 @@ fn opening(text: [u8], from: usize) -> usize
 
 pub fn add_callee(mut m: Message, text: [u8], pos: usize) -> bool
     requires pos <= text.len
+    needs Alloc
 {
     var start = skip(text, pos, is_gap)
     var end = skip(text, start, is_name)
@@ -310,7 +339,7 @@ fn named(text: [u8], pos: usize) -> String
     needs Alloc
     requires pos <= text.len
 {
-    var m = Message {}
+    var m = Message.new()
     if !add_callee(mut m, text, pos) { return "".to_string() }
     String.from_utf8(m.text().to_vec()) else { "?".to_string() }
 }
@@ -326,7 +355,7 @@ test "a callee is named as it is written" {
 }
 
 test "any text and place name something or nothing"(text: [u8], at: u16) {
-    var m = Message {}
+    var m = Message.new()
     let pos = if text.len == 0 { 0 } else { at as usize % text.len }
     add_callee(mut m, text, pos)
     expect m.text().len <= ROOM
