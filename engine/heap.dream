@@ -241,6 +241,9 @@ pub fn runs_check(mut vm: Vm) {
 }
 
 @inline
+pub fn units_like(head: u64) -> u64 { (head >> 57) +% 1 }
+
+@inline
 pub fn bump_like(mut vm: Vm, head: u64) -> Gc<Object>? {
     let more = (head >> 53 & 0x70) +% GRANULE
     let run = place_of(vm) +% more
@@ -337,12 +340,20 @@ impl Heap {
     }
     @cold
     @noinline
-    pub fn refill(mut self, class: usize) -> u64
+    @inline
+    pub fn refilled(mut self, units: u64) -> bool {
+        if units > DIRECT_UNITS as u64 || self.young >= self.young_limit || self.stress != 0 {
+            return false
+        }
+        self.refill(units as usize)
+    }
+    @noinline
+    pub fn refill(mut self, class: usize) -> bool
         requires class < CLASSES
     {
         loop {
             let b = self.avail[class]
-            if b == 0 { return 0 }
+            if b == 0 { return false }
             let found = self.next_run(b)
             if found.end > found.cur {
                 let units = self.block(b).units as u64
@@ -363,8 +374,8 @@ impl Heap {
                 }
                 self.young += (end - found.cur) as i64
                 self.refills +%= 1
-                self.bump[class] = Run { cur: found.cur + units * GRANULE, end }
-                return found.cur
+                self.bump[class] = Run { cur: found.cur, end }
+                return true
             }
             self.avail[class] = self.block(b).next
         }

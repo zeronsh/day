@@ -1,4 +1,5 @@
 use bytecode.{Ins, Op}
+use heap.units_like
 use create.copy_values
 use elements.nothing
 use exotic.{call_proxy, construct_proxy}
@@ -287,6 +288,15 @@ fn frame_enter(mut vm: Vm, f: Regs, argc: u64, back: Pc, r: Regs) -> Gc<Code>
 }
 
 @op
+@noinline
+fn op_new_refill() {
+    let e: Link<Instance> = Link { bits: pc.word(0) }
+    let Some(e) = e.get() else { jump! { op_call_slow } }
+    if vm.heap.refilled(units_like(e.header)) { jump! { op_new } }
+    jump! { op_call_slow }
+}
+
+@op
 pub fn op_new() {
     let c = r.above(pc.second(i) as u64)
     let callee = c.get(0)
@@ -299,7 +309,7 @@ pub fn op_new() {
     if unlikely((pc.third(i) as u64) < code.nparams as u64) || stack_low(vm, c) {
         jump! { op_new_other }
     }
-    let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
+    let Some(o) = instance_alloc(mut vm, e) else { jump! { op_new_refill } }
     let last = o.value()
     c.set(4, last)
     vm.new_target = callee

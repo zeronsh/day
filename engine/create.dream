@@ -1,5 +1,5 @@
 use calls.op_unwind
-use heap.bump_like
+use heap.{bump_like, units_like}
 use elements.nothing
 use frame.{Regs, Slot}
 use gc.{alloc, barrier_at, barrier_cell}
@@ -150,6 +150,8 @@ pub fn op_new_object_lit<const LONG: bool>() {
 @op
 @cold
 fn op_new_object_lit_slow() {
+    let head = Gc<Template>.at(k.get(pc.third(i)).bits).head
+    if head != 0 && vm.heap.refilled(units_like(head)) { jump! { op_new_object_lit<false> } }
     slow_set! { object_from(mut vm, Gc.at(k.get(pc.third(i)).bits), r.above(pc.second(i) as u64)) }
 }
 
@@ -247,6 +249,13 @@ pub fn fill_array(a: Gc<Object>, from: Regs, n: u64)
 @op
 @cold
 fn op_new_array_slow() {
+    let n = pc.third(i) as u64
+    if n < DIRECT as u64 &&
+        vm.array_header != 0 &&
+        vm.heap.refilled(if n == 0 { 1 } else { 2 + n / 2 })
+    {
+        jump! { op_new_array }
+    }
     slow_set! { new_array(mut vm, r.above(pc.second(i) as u64), pc.third(i) as u64) }
 }
 
@@ -297,6 +306,10 @@ pub fn op_new_array_k() {
 @op
 @cold
 fn op_new_array_k_slow() {
+    let n = pc.third(i) as u64
+    if n -% 1 < DIRECT as u64 - 1 && vm.array_header != 0 && vm.heap.refilled(2 + n / 2) {
+        jump! { op_new_array_k }
+    }
     slow_set! { new_array(mut vm, k.above(pc.second(i) as u64), pc.third(i) as u64) }
 }
 
