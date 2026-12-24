@@ -130,8 +130,11 @@ impl Vm {
         fails Thrown
     {
         let shape = o.cell.shape
-        if self.writers.plans.get() is Some(plans) && plans.held[place(shape)].get() is Some(plan) {
-            if likely(plan.shape == shape) { return Some(plan) }
+        if self.writers.plans.get() is Some(plans) {
+            let held = plans.items<Link<Plan>>(16, PLANS)
+            if held[place(shape)].get() is Some(plan) && likely(plan.shape == shape) {
+                return Some(plan)
+            }
         }
         self.plan_new(o)?
     }

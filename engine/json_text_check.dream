@@ -102,13 +102,15 @@ fn check_string<T: Letter>(text: [T], wide: [u16], from: usize)
             let body = found else { panic("refused") }
             let n = units.len - 1
             expect body.units == n && body.end as u16 == units[n] - 1
+            let all = followed_by_junk(text[from..body.end])
+            let written = all[..body.end - from]
             var room: Vec<u16> = [7; n + 3]
-            expect unescape(text[from..body.end], mut room[..n]) == n
+            expect unescape(written, mut room[..n]) == n
             expect room[..n] == units[..n] && room[n..] == [7, 7, 7]
             if !body.wide && T.of(0xffff).code() == 255 {
                 for x in units[..n] { expect x < 256 }
                 var narrow: Vec<u8> = [7; n + 3]
-                expect unescape(text[from..body.end], mut narrow[..n]) == n
+                expect unescape(written, mut narrow[..n]) == n
                 for i in 0..n { expect narrow[i] as u16 == units[i] }
                 expect narrow[n..] == [7, 7, 7]
             }
@@ -166,24 +168,33 @@ fn plain_escape(text: [u16]) -> Vec<u16>
     out
 }
 
+const JUNK: usize = 80
+
+fn followed_by_junk<S: Letter>(text: [S]) -> Vec<S>
+    needs Alloc
+{
+    var all: Vec<S> = [S.of(34); text.len + JUNK]
+    for i in 0..text.len { all[i] = text[i] }
+    all
+}
+
 fn check_escape<S: Letter, D: Letter>(text: [S], wanted: [u16], mut dice: Dice)
     needs Alloc
 {
-    var out: Vec<D> = [D.of(1); wanted.len + 9]
-    let step = if dice.next(2) == 0 { wanted.len + 6 } else { 6 + dice.next(60) }
+    let all = followed_by_junk(text)
+    var out: Vec<D> = [D.of(1); wanted.len + 11]
+    let step = if dice.next(2) == 0 { wanted.len + 8 } else { 8 + dice.next(60) }
     var (i, k) = (0usize, 0usize)
     while i < text.len {
-        let top = min(k + step, wanted.len + 6)
-        let n = if dice.next(3) == 0 { dice.next(text.len - i) + 1 } else { text.len - i }
-        if n < text.len - i && text[i + n - 1].code() / 1024 == 54 { continue }
-        let (read, written) = escape(text[i..], n, mut out[k..top])
+        let top = min(k + step, wanted.len + 8)
+        let (read, written) = escape(all[i..text.len], mut out[k..top])
         expect read > 0
         i += read
         k += written
     }
     expect k == wanted.len
     for j in 0..k { expect out[j].code() == wanted[j] as u32 }
-    for j in k + 6..out.len { expect out[j].code() == 1 }
+    for j in k + 8..out.len { expect out[j].code() == 1 }
 }
 
 test "strings are written as by the plain writer" {
@@ -215,8 +226,9 @@ test "strings are written as by the plain writer" {
 }
 
 test "what is escaped comes back"(text: [u16]) {
-    var out: Vec<u16> = [0; text.len * 6 + 7]
-    let (read, written) = escape(text, text.len, mut out)
+    var out: Vec<u16> = [0; text.len * 6 + 9 + JUNK]
+    let all = followed_by_junk(text)
+    let (read, written) = escape(all[..text.len], mut out)
     expect read == text.len
     out[written] = 34
     let body = (try string_scan<u16>(out, 0)) else { panic("refused") }

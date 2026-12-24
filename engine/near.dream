@@ -1,6 +1,6 @@
 @trusted
 
-use std.cpu.unlikely
+use std.cpu.{likely, unlikely}
 use std.intrinsics.{int_to_ptr, mut_slice_from_raw, simd_load, simd_store, size_of, slice_ptr}
 
 const PAGE: usize = 4096
@@ -12,6 +12,19 @@ pub fn ahead<T: Copy, const N: usize>(text: [T], at: usize) -> Simd<T, N>?
     let from = slice_ptr(text).address() +% at *% size_of<T>()
     if unlikely(text.len - at < N) && from & (PAGE - 1) > PAGE - N *% size_of<T>() { return None }
     Some(simd_load(int_to_ptr<T>(from)))
+}
+
+@inline
+pub fn is_near<T: Copy>(text: [T], at: usize, n: usize) -> bool
+    requires at <= text.len
+{
+    let from = slice_ptr(text).address() +% at *% size_of<T>()
+    likely(text.len - at >= n) || from & (PAGE - 1) <= PAGE - n *% size_of<T>()
+}
+
+@inline
+pub fn look<T: Copy, const N: usize>(text: [T], at: usize) -> Simd<T, N> {
+    simd_load(slice_ptr(text).add(at))
 }
 
 @inline
