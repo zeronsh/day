@@ -1715,16 +1715,12 @@ impl Builder {
                 common > 60 &&
                 frequency(h.sets[1]) < TOO_COMMON
             {
-                let two = self.keep([
-                    set.low[0],
-                    set.low[1],
-                    set.low[2],
-                    set.low[3],
-                    h.sets[1].low[0],
-                    h.sets[1].low[1],
-                    h.sets[1].low[2],
-                    h.sets[1].low[3]
-                ])
+                let third = if h.count > 2 { 2usize } else { 1 }
+                var words = set.low.to_vec()
+                words.extend(h.sets[1].low)
+                words.extend(h.sets[third].low)
+                words.push(third as u64)
+                let two = self.keep(words)
                 self.op(Op.ScanBoth, 0, 0)
                 self.aim(HIGH, two)
             } else {

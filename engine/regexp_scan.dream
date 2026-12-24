@@ -578,28 +578,31 @@ fn skip_pairs<const W: usize>(text: [u8], from: usize, pair: Pair) -> usize
 }
 
 @noinline
-pub fn find_both(text: [u8], from: usize, code: [u64], x: usize, y: usize) -> usize
-    requires from <= text.len && x <= 0xffff_ffff && y <= 0xffff_ffff
+pub fn find_three(text: [u8], from: usize, code: [u64], x: usize, y: usize, z: usize) -> usize
+    requires from <= text.len && x <= 0xffff_ffff && y <= 0xffff_ffff && z <= 0xffff_ffff - 4
     ensures from <= result && result <= text.len
 {
-    if text.len == 0 { return 0 }
-    let end = text.len - 1
+    let gap = if code[z + 4] == 1 { 1usize } else { 2 }
+    if text.len < gap { return text.len }
+    let end = text.len - gap
     var p = from
     if end >= LANES {
-        let (one, other) = (Table.of(code, x), Table.of(code, y))
+        let (one, two, three) = (Table.of(code, x), Table.of(code, y), Table.of(code, z))
         while end >= p && end - p >= LANES
             invariant from <= p && p <= text.len
             decreases text.len - p
         {
             let mask = one.others(Simd.load(text[p..p + LANES])) |
-                other.others(Simd.load(text[p + 1..p + 1 + LANES]))
+                two.others(Simd.load(text[p + 1..p + 1 + LANES])) |
+                three.others(Simd.load(text[p + gap..p + gap + LANES]))
             if mask != 0xffff { return first(text, p, mask ^ 0xffff) }
             p += LANES
         }
         let last = end - LANES
         if p <= last || p - last >= LANES { return text.len }
         let mask = one.others(Simd.load(text[last..last + LANES])) |
-            other.others(Simd.load(text[last + 1..last + 1 + LANES]))
+            two.others(Simd.load(text[last + 1..last + 1 + LANES])) |
+            three.others(Simd.load(text[last + gap..last + gap + LANES]))
         let kept = (mask ^ 0xffff) >> (p - last) as u32
         return if kept != 0 { first(text, p, kept) } else { text.len }
     }
@@ -607,7 +610,12 @@ pub fn find_both(text: [u8], from: usize, code: [u64], x: usize, y: usize) -> us
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        if in_low(code, x, text[p] as u32) && in_low(code, y, text[p + 1] as u32) { return p }
+        if in_low(code, x, text[p] as u32) &&
+            in_low(code, y, text[p + 1] as u32) &&
+            in_low(code, z, text[p + gap] as u32)
+        {
+            return p
+        }
         p += 1
     }
     text.len

@@ -4,8 +4,9 @@ use regexp_code.{
     TEXT_WORDS, UNSET, WIDE_BIT, field_a, high_half, low_half
 }
 use regexp_scan.{
-    equals_near, find, find_back, find_both, find_last_run, find_pair, find_unit, in_low, in_points,
-    in_set, in_wide, is_lead, is_trail, members_near, point_at, same_text, splits_pair, unit_at
+    equals_near, find, find_back, find_last_run, find_pair, find_three, find_unit, in_low,
+    in_points, in_set, in_wide, is_lead, is_trail, members_near, point_at, same_text, splits_pair,
+    unit_at
 }
 use regexp_unicode.canonicalize
 use std.cpu.unlikely
@@ -1576,7 +1577,8 @@ fn find_start<const W: usize>(kind: usize, h: Here, from: usize, c: [u64], opera
     if kind == SET { return find<W, 1>(h.text, from, c, operand) }
     if kind == SCAN_PAIR { return find_pair<W>(h.text, from, c, operand) }
     if kind == SCAN_BOTH {
-        return find_both(h.text, from, c, operand, min(operand + 4, 0xffff_ffff))
+        if operand > 0xffff_fff0 { return h.text.len }
+        return find_three(h.text, from, c, operand, operand + 4, operand + 8)
     }
     if kind == SCAN_LINE && from >= max(W, 1) {
         let e = find<W, 1>(h.text, from - max(W, 1), c, operand)
