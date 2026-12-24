@@ -59,7 +59,10 @@ pub fn load_nth<T: Copy>(at: u64, i: u64) -> T { nth<T>(at, i, 1).load() }
 pub fn store_nth<T: Copy>(at: u64, i: u64, value: T) { nth<T>(at, i, 1).store(value) }
 
 @inline
-pub fn nth_place<T>(at: u64, i: u64) -> u64 { nth<T>(at, i, 0).address() as u64 }
+pub fn nth_place<T>(at: u64, i: u64) -> u64 {
+    if watch_table().address() != 0 { return at +% i *% size_of<T>() as u64 }
+    nth<T>(at, i, 0).address() as u64
+}
 
 @inline
 pub fn load_beside<T: Copy>(base: u64, offset: u64) -> T { beside<T>(base, offset).load() }
@@ -298,7 +301,9 @@ test "raw words are found where they were put"(words: [u64], shift: u8, value: u
     store(at, value.to_le_bytes())
     expect u64.from_le_bytes(load<[u8; 8]>(at)) == value
     expect load_beside<[u8; 8]>(at + 16, 0u64 -% 16) == value.to_le_bytes()
-    expect !(look<u64, 2>(room, 1) ^ load_lanes<u64, 2>(place(room) + 8)).lanes_ne(Simd.splat(0)).any()
+    expect !(look<u64, 2>(room, 1) ^ load_lanes<u64, 2>(place(room) + 8))
+        .lanes_ne(Simd.splat(0))
+        .any()
     let before = atom_load<u64>(place(room) + 16)
     expect atom_add<u64>(place(room) + 16, value) == before
     expect atom_sub<u64>(place(room) + 16, value) == before +% value && room[2] == before
