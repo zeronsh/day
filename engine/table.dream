@@ -29,6 +29,8 @@ use classes.{op_def_elem, op_def_method, op_set_proto, op_set_fn_name, op_set_ho
 use copying.{op_copy_props, op_rest_props}
 use private.{op_new_private_name, op_get_private, op_set_private, op_def_private, op_in_private}
 use checks.{op_template_object, op_check, op_to_object}
+use arguments.{op_create_args, op_create_rest}
+use spread.{op_call_spread, op_new_spread, op_super_forward}
 use loops.{
     op_array_spread, op_get_iter, op_iter_close, op_iter_next, op_iter_rest, op_iter_result,
     op_jump_if_plain
@@ -127,11 +129,11 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.CallThis as usize] = Handler { run: op_call<true, false> }
     t[Op.MovCall as usize] = Handler { run: op_call<false, true> }
     t[Op.MovCallThis as usize] = Handler { run: op_call<true, true> }
-    t[Op.CallSpread as usize] = Handler { run: op_call_slow }
+    t[Op.CallSpread as usize] = Handler { run: op_call_spread }
     t[Op.New as usize] = Handler { run: op_new }
-    t[Op.NewSpread as usize] = Handler { run: op_new_slow }
+    t[Op.NewSpread as usize] = Handler { run: op_new_spread<false> }
     t[Op.SuperCall as usize] = Handler { run: op_super_call }
-    t[Op.SuperCallSpread as usize] = Handler { run: op_new_slow }
+    t[Op.SuperCallSpread as usize] = Handler { run: op_new_spread<true> }
     t[Op.NewResult as usize] = Handler { run: op_new_result }
     t[Op.SuperCtor as usize] = Handler { run: op_super_ctor }
     t[Op.NewTarget as usize] = Handler { run: op_new_target }
@@ -268,6 +270,9 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.TemplateObj as usize] = Handler { run: op_template_object }
     t[Op.Check as usize] = Handler { run: op_check }
     t[Op.ToObject as usize] = Handler { run: op_to_object }
+    t[Op.CreateArgs as usize] = Handler { run: op_create_args }
+    t[Op.CreateRest as usize] = Handler { run: op_create_rest }
+    t[Op.SuperForward as usize] = Handler { run: op_super_forward }
     t[Op.IncJLt as usize] = Handler { run: inc_jump<LT, RR> }
     t[Op.IncJLe as usize] = Handler { run: inc_jump<LE, RR> }
     t[Op.IncJLtI as usize] = Handler { run: inc_jump<LT, RI> }

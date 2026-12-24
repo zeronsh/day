@@ -1,0 +1,293 @@
+use bytecode.Ins
+use calls.{arguments_fill, frame_argc, is_entry, op_unwind, stack_low}
+use create.{copy_pairs, fill_array}
+use elements.Extent
+use frame.{Regs, Slot}
+use gc.{alloc, barrier_cell}
+use layout.{
+    ARGUMENTS, Arguments, BOX, Box, CLASS_CTOR, Cell, Code, EXOTIC, FUNCTION, Function, Gc, Link,
+    NATIVE_FUNCTION, NativeFunction, Object, SLOW_ELEMENTS, Shape, Thrown
+}
+use native.native_new
+use object.accessor_new
+use quick
+use shape.{ACCESSOR, FREEZE, HIDDEN}
+use std.cpu.{likely, unlikely}
+use step.{callee_of, go, jump, op, slow, slow_set, sync}
+use throw.type_error
+use value.{EMPTY, Value}
+use vm.Vm
+
+const UNMAPPED: u8 = 0
+const MAPPED: u8 = 1
+const UNMAPPED_CALLEE: u8 = 2
+const COUNT: u8 = 3
+const KEEP: u8 = 4
+const PASS: u8 = 5
+
+const KEPT_ROOM: u64 = 4
+const LINKS: u64 = 4
+const BARE: u64 = 56
+const DIRECT: u64 = 9
+const INSIDE: u64 = 512
+const ARRAY_DIRECT: u64 = 13
+const NAMED_SLOTS: u8 = 3
+
+pub struct Kit {
+    pub values: Value = EMPTY
+    pub thrower: Value = EMPTY
+    guard: Value = EMPTY
+    strict: Link<Shape> = Link.none()
+    sloppy: Link<Shape> = Link.none()
+    heads: [u64; 2] = [0, 0]
+}
+
+fn refuse(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fail type_error(
+        mut vm,
+        "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"
+    )
+}
+
+pub fn thrower(mut vm: Vm) -> Value
+    fails Thrown
+{
+    let held = vm.arguments.thrower
+    if held.object() is Some(o) && vm.proto_of(o).bits == vm.protos.function.bits { return held }
+    let name = vm.empty()
+    let f = native_new(mut vm, name, 0, refuse)?
+    vm.restrict(f.to(), FREEZE)?
+    vm.arguments.thrower = f.value()
+    f.value()
+}
+
+fn shape_with(mut vm: Vm, last: u8) -> Gc<Shape>
+    fails Thrown
+{
+    let base = vm.protos.object
+    var s = vm.shape_root(base, ARGUMENTS, NAMED_SLOTS)?
+    let (length, iterator, callee) = (
+        vm.names.length,
+        vm.names.Symbol_iterator,
+        vm.names.callee
+    )
+    s = vm.shape_extend(s, length, HIDDEN)? else { s }
+    s = vm.shape_extend(s, iterator, HIDDEN)? else { s }
+    vm.shape_extend(s, callee, last)? else { s }
+}
+
+@cold
+@noinline
+fn kit_open(mut vm: Vm)
+    fails Thrown
+{
+    if vm.protos.array.get() is Some(array) { vm.materialize(array)? }
+    let f = thrower(mut vm)?
+    vm.arguments.guard = accessor_new(mut vm, f, f)?.value()
+    let strict = shape_with(mut vm, ACCESSOR)?
+    let sloppy = shape_with(mut vm, HIDDEN)?
+    vm.arguments.strict = strict.link()
+    vm.arguments.sloppy = sloppy.link()
+    vm.arguments.heads = [strict.header, sloppy.header]
+}
+
+@inline
+fn arguments_write(vm: Vm, a: Gc<Arguments>, callee: Value, kind: u8, n: u64, mapped: u64) {
+    a.now().length = Value.int(n as i32)
+    a.now().iterator = vm.arguments.values
+    a.now().callee = if kind == UNMAPPED { vm.arguments.guard } else { callee }
+    a.now().n_mapped = mapped
+}
+
+@op
+pub fn op_create_args() {
+    let kind = i.x()
+    if kind == PASS { jump! { op_pass_arguments } }
+    let n = frame_argc(vm, r)
+    if kind >= COUNT {
+        if kind == KEEP && n > callee_of(r).code.nparams as u64 + KEPT_ROOM {
+            vm.argc = n
+            jump! { op_keep_above }
+        }
+        r.set(i.a(), Value.int(n as i32))
+        go! {}
+    }
+    let head = vm.arguments.heads[(kind != UNMAPPED) as usize]
+    if unlikely(kind == MAPPED || head == 0 || n > DIRECT) {
+        vm.argc = n
+        jump! { op_create_args_slow }
+    }
+    let units = 4 + n as usize / 2
+    let Some(cell) = vm.heap.bump_run(units, units, head) else {
+        vm.argc = n
+        jump! { op_create_args_slow }
+    }
+    arguments_write(vm, cell.to(), callee_of(r).value(), kind, n, 0)
+    let to = Regs { at: cell.bits + BARE }
+    cell.to<Object>().now().bf = to.at as usize
+    to.set_link(1, Value { bits: n | (n | 1) << 32 })
+    copy_pairs(r.above(1), to, (n + 1) / 2 * 2)
+    if n & 1 == 0 { to.put(n, EMPTY) }
+    r.set(i.a(), cell.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_create_args_slow() {
+    slow_set! { create_arguments(mut vm, if i.x() == KEEP { i.c() as u8 } else { i.x() }, r) }
+}
+
+fn create_arguments(mut vm: Vm, kind: u8, r: Regs) -> Value
+    fails Thrown
+{
+    let n = vm.argc
+    vm.top = max(vm.top, r.above(1 + n).at)
+    if kind != MAPPED { return arguments_object(mut vm, kind, r, r.above(1), n, 0)? }
+    let wanted = callee_of(r).code.nparams as u64
+    for j in 1..wanted + 1 {
+        let box: Gc<Box> = alloc(mut vm, 16, BOX)?.to()
+        box.now().value = r.pick(j)
+        r.put(j, box.value())
+    }
+    arguments_object(mut vm, kind, r, r.above(1), n, min(n, wanted))?
+}
+
+fn arguments_object(mut vm: Vm, kind: u8, r: Regs, from: Regs, n: u64, mapped: u64) -> Value
+    fails Thrown
+{
+    if vm.arguments.strict.get() is Some(s) && s.proto.bits == vm.protos.object.bits {} else {
+        kit_open(mut vm)?
+    }
+    let inside = if n <= INSIDE { n | 1 } else { 0 }
+    let to = BARE + mapped * 8
+    let cell = alloc(mut vm, (to + inside * 8) as usize, ARGUMENTS)?
+    let o: Gc<Object> = cell.to()
+    o.to<u64>().write(vm.arguments.heads[(kind != UNMAPPED) as usize])
+    arguments_write(vm, o.to(), callee_of(r).value(), kind, n, mapped)
+    if mapped > 0 { o.mark(EXOTIC | SLOW_ELEMENTS) }
+    let boxes = Regs { at: o.bits + BARE - 8 }
+    for j in 0..mapped { boxes.put(j, from.pick(j)) }
+    o.now().bf = (o.bits + to) as usize
+    o.extent().write(Extent { len: 0, cap: inside as u32 })
+    if inside < n { vm.elements_reserve(o, n as usize, true)? }
+    for j in 0..n as u32 {
+        let v = from.pick(j as u64)
+        o.element(j).set(if j as u64 < mapped { Gc<Box>.at(v.bits).value } else { v })
+    }
+    if inside > n { o.element(n as u32).set(EMPTY) }
+    o.extent().now().len = n as u32
+    barrier_cell(mut vm, o.cell())
+    o.value()
+}
+
+@inline
+fn kept_arguments(code: Gc<Code>, r: Regs, n: u64) -> Regs {
+    if n > code.nparams as u64 + KEPT_ROOM { r.below(n + LINKS) } else { r.above(1) }
+}
+
+@op
+@noinline
+fn op_keep_above() {
+    let n = vm.argc
+    let f = r.above(n + LINKS + 1)
+    if is_entry(r) || stack_low(vm, f) { jump! { op_create_args_slow } }
+    for j in 0..callee_of(r).code.nparams as u64 + LINKS + 1 {
+        f.below(LINKS).put(j, r.below(LINKS).pick(j))
+    }
+    let r = f
+    r.set(i.a(), Value.int(n as i32))
+    go! {}
+}
+
+@op
+@noinline
+fn op_pass_arguments() {
+    let kept = r.get(i.b())
+    let site = r.above(i.a() as u64 - LINKS - 1)
+    let (apply, target) = (site.get(0), site.get(4))
+    if kept.bits < t || !(apply.of_kind<NativeFunction>(NATIVE_FUNCTION) is Some(f) && f.quick == quick.FN_APPLY as u16) {
+        jump! { op_pass_object }
+    }
+    if target.bits & m != 0 { jump! { op_pass_object } }
+    let function: Gc<Function> = Gc.at(target.bits)
+    let cell = function.object.cell
+    let n = kept.bits as u32 as u64
+    let f = Regs { at: r.at + k.link(1).bits }.above(LINKS)
+    if cell.kind != FUNCTION || cell.flags & CLASS_CTOR != 0 || stack_low(vm, f.above(n)) {
+        jump! { op_pass_object }
+    }
+    let from = kept_arguments(callee_of(r).code, r, n)
+    let (code, this) = (function.code, site.get(5))
+    f.set(0, this)
+    var j = 0u64
+    while likely(j < n) {
+        f.put(1 + j, from.pick(j))
+        j += 1
+    }
+    arguments_fill(f, n, code.nparams as u64)
+    f.set_link(4, target)
+    f.set_link(3, Value { bits: pc.on(1).at })
+    f.set_link(2, Value { bits: r.at })
+    f.set_link(1, Value { bits: code.k.at })
+    vm.argc = n
+    let (pc, r, k) = (code.start, f, code.k)
+    go! {}
+}
+
+@op
+@noinline
+fn op_pass_object() { slow! { pass_object(mut vm, i, r) } }
+
+fn pass_object(mut vm: Vm, i: Ins, r: Regs)
+    fails Thrown
+{
+    let kept = r.get(i.b())
+    if kept.is_int() {
+        let n = kept.bits as u32 as u64
+        let from = kept_arguments(callee_of(r).code, r, n)
+        r.set(i.b(), arguments_object(mut vm, i.c() as u8, r, from, n, 0)?)
+    }
+    r.set(i.a(), r.get(i.b()))
+}
+
+@op
+pub fn op_create_rest() {
+    let head = vm.array_header
+    if i.x() != 0 || head == 0 { jump! { op_create_rest_slow } }
+    let n = (frame_argc(vm, r) as i64 - i.b() as i64) as u64
+    if unlikely(n -% 1 >= ARRAY_DIRECT) { jump! { op_create_rest_slow } }
+    let units = 2 + n as usize / 2
+    let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_rest_slow } }
+    fill_array(cell.to(), r.above(1 + i.b() as u64), n)
+    r.set(i.a(), cell.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_create_rest_slow() { slow_set! { create_rest(mut vm, i, r) } }
+
+fn create_rest(mut vm: Vm, i: Ins, r: Regs) -> Value
+    fails Thrown
+{
+    let from = i.b() as u64
+    var (all, n) = (r.above(1), 0u64)
+    if i.x() != 0 {
+        let list: Gc<Object> = Gc.at(r.get(i.c()).bits)
+        all = Regs { at: list.element(0).at }
+        n = list.extent().len as u64
+    } else {
+        n = frame_argc(vm, r)
+        vm.top = max(vm.top, r.above(1 + n).at)
+    }
+    let first = min(from, n)
+    let a = vm.array_of(all.above(first).values(n - first))?
+    if vm.shapes.array.get() is Some(s) {
+        vm.array_header = s.header
+        vm.cached = true
+    }
+    a.value()
+}

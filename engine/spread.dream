@@ -1,0 +1,123 @@
+use calls.{
+    arguments_fill, construct, frame_argc, link_call, op_call_slow, op_new_slow, op_unwind,
+    resume_frame, stack_low
+}
+use bytecode.{Ins, Op}
+use frame.{Pc, Regs}
+use instance.{instance_alloc, instance_find}
+use layout.{CLASS_CTOR, CONSTRUCTOR, Code, FUNCTION, Function, Gc, Object}
+use std.cpu.{likely, unlikely}
+use step.{callee_of, go, jump, op, sync}
+use unit.DERIVED
+use value.{EMPTY, NULL, UNDEFINED, Value}
+use vm.Vm
+
+@inline
+fn spread_out(list: Gc<Object>, f: Regs, n: u64) {
+    let from = Regs { at: list.element(0).at }
+    var j = 0u64
+    while likely(j < n) {
+        let v = from.pick(j)
+        f.put(1 + j, if unlikely(v == EMPTY) { UNDEFINED } else { v })
+        j += 1
+    }
+}
+
+@op
+pub fn op_call_spread() {
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let callee = c.get(0)
+    if callee.bits & m != 0 { jump! { op_call_slow } }
+    let cell = callee_of(f).object.cell
+    if cell.kind != FUNCTION || cell.flags & CLASS_CTOR != 0 { jump! { op_call_slow } }
+    let code = callee_of(f).code
+    let list: Gc<Object> = Gc.at(f.get(1).bits)
+    let n = list.extent().len as u64
+    if stack_low(vm, f.above(n)) { jump! { op_call_slow } }
+    spread_out(list, f, n)
+    arguments_fill(f, n, code.nparams as u64)
+    vm.argc = n
+    link_call(c, pc, r, code.k)
+    let (pc, r, k) = (code.start, f, code.k)
+    go! {}
+}
+
+@inline
+fn this_for(mut vm: Vm, code: Gc<Code>, target: Value) -> Value? {
+    if code.flags & DERIVED != 0 { return Some(EMPTY) }
+    if !target.is_script_function() { return None }
+    Some(instance_alloc(mut vm, instance_find(vm, Gc.at(target.bits))?)?.value())
+}
+
+@op
+pub fn op_new_spread<const SUPER: bool>() {
+    let c = r.above(i.b() as u64)
+    let f = c.above(4)
+    let callee = c.get(0)
+    let target = if SUPER { f.get(0) } else { callee }
+    if callee.bits & m != 0 { jump! { op_new_slow } }
+    let cell = callee_of(f).object.cell
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_new_slow } }
+    let code = callee_of(f).code
+    let list: Gc<Object> = Gc.at(f.get(1).bits)
+    let n = list.extent().len as u64
+    if stack_low(vm, f.above(n)) { jump! { op_new_slow } }
+    let Some(this) = this_for(mut vm, code, target) else { jump! { op_new_slow } }
+    f.set(0, this)
+    spread_out(list, f, n)
+    arguments_fill(f, n, code.nparams as u64)
+    vm.argc = n
+    vm.new_target = target
+    link_call(c, pc, r, code.k)
+    let (pc, r, k) = (code.start, f, code.k)
+    go! {}
+}
+
+@op
+pub fn op_super_forward() {
+    let n = frame_argc(vm, r)
+    let above = vm.proto_of(callee_of(r).to())
+    let target = vm.new_target
+    let top = max(r.at + k.link(1).bits, r.above(n + 1).at)
+    if above.is_none() || stack_low(vm, Regs { at: top }.above(n)) {
+        jump! { op_super_forward_slow }
+    }
+    let parent: Gc<Function> = Gc.at(above.bits)
+    let cell = parent.object.cell
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 { jump! { op_super_forward_slow } }
+    let code = parent.code
+    let Some(this) = this_for(mut vm, code, target) else { jump! { op_super_forward_slow } }
+    let site = Ins { bits: i.bits & 0xffff_0000 | Op.NewSpread as u64 }
+    let f = resume_frame(r, top, site, pc, parent.value(), code.k)
+    f.set(0, this)
+    var j = 1u64
+    while unlikely(j <= n) {
+        f.put(j, r.pick(j))
+        j += 1
+    }
+    arguments_fill(f, n, code.nparams as u64)
+    r.above(i.a() as u64).put(4, this)
+    vm.argc = n
+    let (pc, r, k) = (code.start, f, code.k)
+    go! {}
+}
+
+@op
+@noinline
+fn op_super_forward_slow() {
+    let n = frame_argc(vm, r)
+    sync(mut vm, pc, r, k)
+    vm.top = max(vm.top, r.above(n + 1).at)
+    let acc = 0.0
+    let above = vm.proto_of(callee_of(r).to())
+    let parent = if above.is_none() { NULL } else { Value { bits: above.bits } }
+    let target = vm.new_target
+    match try construct(mut vm, parent, target, r.above(1).values(n)) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
