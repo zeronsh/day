@@ -1,3 +1,4 @@
+use bytecode
 use bytecode.{
     FRAME_SLOTS, Ins, MAX_REGS, MAY_BE_EMPTY, OBJECT_CAP_HINT, Op, Operand, SHAPES, TDZ_NAMED,
     THIS_SLOT
@@ -7,6 +8,7 @@ use compile_func.{ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, KEPT_ROOM}
 use compiler.CHECK_UNBOUND_THIS
 use peephole.{NOBODY, fused_op, mark_in, mark_of, shift_in}
 use resolve.EnvKind
+use unit
 use unit.{
     ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL_FIELD_INIT, EVAL_SUPER_CALL, EvalScope, Function,
     GENERATOR, HOLE, Handler, Kind, NONE, Unit, Upvalue
@@ -274,6 +276,7 @@ impl Verifier {
             Input => self.use(n)
             Maybe => self.use(n, true)
             Boxed => self.expect(n, BOX)
+            Reg => if n > self.registers { self.broken(RegisterOutOfRange) }
             Const => { self.constant(n, is_value) }
             Number => {
                 if op == ScaleK {
@@ -395,7 +398,7 @@ impl Verifier {
             CheckTDZ => { self.use(a, true); self.def(a) }
             NewTarget => if !fresh { self.broken(ArgumentsAfterCode) }
             Concat => {
-                for r in b..b + c {
+                for r in b..b + max(c, min(x, 1) as usize) {
                     if r >= self.registers || self.state[r] != STRING_OR_INT {
                         self.expect(r, STRING)
                     }
@@ -760,4 +763,137 @@ pub fn flaw_of(unit: Unit, f: Function) -> Flaw
     }
     v.flow()
     v.flaw
+}
+
+fn sampled() -> Unit
+    needs Alloc
+{
+    Unit {
+        functions: [Function {
+            name: Constant.of(Atom, 1)
+            flags: 0
+            parameters: 0
+            length: 0
+            registers: 1
+            start: 0
+            end: 0
+        }]
+        constants: unit.KINDS
+            .iter()
+            .map(|k| if k as u64 >= 4 { Constant.of(k, 0) } else { Constant.double(0.5) })
+            .collect()
+        lists: [1, 1, 0, 0]
+        upvalues: [Upvalue.of(false, true, 0), Upvalue.of(false, false, 0)]
+    }
+}
+
+fn spans(op: Op, x: u32, a: usize, b: usize, c: usize) -> [(usize, usize); 4] {
+    let none = (0usize, 0usize)
+    match op {
+        Concat => [(b, max(c, min(x, 1) as usize)), none, none, none]
+        ArrayPush => [(b, c), none, none, none]
+        NewArray => [(b, c), (a, 1), none, none]
+        GetElem => if x & ELEM_KEEPS_KEY != 0 { [(a, 2), none, none, none] } else { [none; 4] }
+        SetElem => if x & ELEM_KEPT_KEY != 0 { [(c, 2), none, none, none] } else { [none; 4] }
+        GetSuper => [(b, if x & SUPER_FIXED_BASE != 0 { 2 } else { 1 }), (c, 1), (a, 1), none]
+        SetSuper => [(a, if x & SUPER_FIXED_BASE != 0 { 2 } else { 1 }), none, none, none]
+        RestProps => [(a + 1, c), none, none, none]
+        NewClass => [(a, 2), (b, 1), none, none]
+        GetIter | UsingOpen | UsingAdd | UsingFail | UsingStep | IterClose => {
+            [(a, 3), none, none, none]
+        }
+        IterNext | IterRest => [(b, 3), (a, 1), none, none]
+        Yield => if x != 0 { [(a, 2), (c, 2), none, none] } else { [none; 4] }
+        Call | CallThis | New | SuperCall => {
+            [(b, FRAME_SLOTS), (b + FRAME_SLOTS, c), (a, 1), none]
+        }
+        CallEval => {
+            [(b, FRAME_SLOTS), (b + FRAME_SLOTS, if x & 1 != 0 { 1 } else { c }), (a, 1), none]
+        }
+        CallSpread | NewSpread | SuperCallSpread => [(b, FRAME_SLOTS + 1), (a, 1), none, none]
+        NewResult => [(b, FRAME_SLOTS), (a, 1), none, none]
+        _ => [none; 4]
+    }
+}
+
+test "a register an accepted instruction names is one of its frame"(seed: u64) {
+    let made = sampled()
+    var z = seed
+    let pick = |n: usize| {
+        z = (z ^ z >> 29) *% 0xbf58_476d_1ce4_e5b9 +% 0x9e37_79b9_7f4a_7c15
+        ((z ^ z >> 32) % n as u64) as usize
+    }
+    for byte in 0..SHAPES.len {
+        let Some(op) = bytecode.OPS.at(byte) else { continue }
+        for _ in 0..64 {
+            let registers = 1 + pick(14)
+            let parameters = pick(min(registers, 3))
+            if registers > MAX_REGS || parameters >= registers { continue }
+            let usual =
+                [VALUE, FRESH_ARRAY, ITERATOR, KEYS, USING, BOX, CONSTRUCTED, STRING][pick(8)]
+            var state: Vec<Held> = [NOTHING; registers + PSEUDO]
+            for j in 0..registers + PSEUDO {
+                state[j] = [NOTHING, VALUE, VALUE, usual, usual, usual][pick(6)]
+            }
+            let start = pick(registers + 2)
+            for (at, h) in [(start, usual), (start + 1, usual + 1), (start + 2, usual + 1)] {
+                if at < registers && pick(2) == 0 { state[at] = h }
+            }
+            let shape = SHAPES[byte]
+            let (mut a, mut b, mut c, x) = (
+                pick(registers + 2),
+                pick(registers + 2),
+                pick(registers + 2),
+                pick(4)
+            )
+            match pick(4) {
+                0 => a = start
+                1 => b = start
+                2 => c = start
+                _ => {}
+            }
+            let i = if shape.wide {
+                Ins.wide(op, a as u16, b as i32, x as u8)
+            } else {
+                Ins.of(op, a as u16, b as u16, c as u16, x as u8)
+            }
+            var v = Verifier {
+                unit: made
+                code: [
+                    i,
+                    Ins.of(NewResult, a as u16, a as u16),
+                    Ins.of(NewResult, a as u16, b as u16)
+                ]
+                constants: made.constants
+                inner: [0]
+                upvalues: made.upvalues
+                handlers: []
+                flags: [0u16, GENERATOR, ASYNC, DERIVED | CLASS_CTOR][pick(4)]
+                parameters
+                registers
+                live: pick(registers + 1)
+                thrown: state.clone()
+                state: move state
+                block_at: []
+            }
+            v.step(i, 1)
+            if op == ForInNext { v.def(a) }
+            if op == UsingStep { v.def(b) }
+            if v.flaw != None { continue }
+            for (kind, n) in [(shape.a, a), (shape.b, b), (shape.c, c)] {
+                let names = match kind {
+                    Reg | Input | Maybe | Boxed | Result => true
+                    _ => false
+                }
+                if !names || shape.wide && n == c && kind == shape.c { continue }
+                let empty = n == registers &&
+                    c == 0 &&
+                    (op == Op.NewArray || op == Op.ArrayPush || op == Op.Concat)
+                if n >= registers && !empty { panic("{op:?} {x} {a} {b} {c} in {registers}") }
+            }
+            for (from, n) in spans(plain(op), x as u32, a, b, c) {
+                if n > 0 && from + n > registers { panic("{op:?} {x} {a} {b} {c} in {registers}") }
+            }
+        }
+    }
 }
