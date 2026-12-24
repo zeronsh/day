@@ -9,9 +9,9 @@ use regexp_code.{
 use regexp_parse.STICKY
 use near.ahead
 use regexp_scan.{
-    alike, edge, lanes_at, within, equals_of, find, find_back, find_last_run, find_pair, find_set,
-    find_three, find_text, find_unit, in_low, in_points, in_set, in_wide, is_lead, is_trail,
-    members_of, others_of, point_at, same_text, splits_pair, unit_at
+    Hits, alike, edge, lanes_at, within, equals_of, find, find_back, find_last_run, find_pair,
+    find_set, find_three, find_text, find_unit, in_low, in_points, in_set, in_wide, is_lead,
+    is_trail, inside_of, outside_of, point_at, same_text, splits_pair, unit_at
 }
 use space.Row
 use unicode.canonicalize
@@ -598,7 +598,7 @@ macro hits_of(input: Tokens) -> Code {
         if $(parts[0]) == UNIT {
             equals_of($(parts[1]), $(parts[2]) as u32)
         } else {
-            members_of($(parts[1]), $(parts[3]))
+            inside_of($(parts[1]), $(parts[3]))
         }
     }
 }
@@ -609,7 +609,7 @@ macro stops_of(input: Tokens) -> Code {
         if $(parts[0]) == UNIT {
             equals_of($(parts[1]), $(parts[2]) as u32)
         } else {
-            others_of($(parts[1]), $(parts[3]))
+            outside_of($(parts[1]), $(parts[3]))
         }
     }
 }
@@ -630,8 +630,8 @@ fn op_span_near<const K: usize>() {
         if ahead<u8, 16>(text, h.p) is Some(v) {
             let stops = stops_of! { K, v, operand, set }
             let left = text.len - h.p
-            if stops != 0 || left <= NEAR {
-                let n = min(stops.trailing_zeros() as usize, left)
+            if stops.any() || left <= NEAR {
+                let n = min(stops.first(), left)
                 if n <= high_half(pc.word(0)) {
                     if n < low_half(pc.word(0)) { undo! {} }
                     let e = h.p + n
@@ -665,30 +665,31 @@ fn op_push_near<const K: usize>() {
         }
         var p = h.p
         var v: Simd<u8, 16> = Simd.splat(0u8)
-        var stops = 0u32
+        var stops = Hits.none()
         loop
             invariant h.p <= p && p < text.len
             decreases text.len - p
         {
             v = lanes_at! { text, p }
             stops = stops_of! { K, v, operand, set }
-            if stops != 0 || text.len - p <= NEAR { break }
+            if stops.any() || text.len - p <= NEAR { break }
             p += NEAR
             if p - h.p >= LONG_SPAN { to! { op_push<1> } }
         }
-        let left = min(text.len - p, NEAR) as u32
-        stops |= 1 << left
-        let upto = stops ^ (stops -% 1)
-        let past = if p == h.p { least as u32 } else { 0 }
+        let left = min(text.len - p, NEAR)
+        let n = min(stops.first(), left)
         let follow = pc.on(2).high(pc.word(1))
-        let ends = (follow.word(4) / END_BIT % 2) as u32
-        let fitting = members_of(v, follow) & ((1 << left) - 1) | ends << left
-        let kept = (fitting & upto) >> past << past
-        if p - h.p < LONG_SPAN && (kept != 0 || p == h.p) {
-            remember(i, s, (p + stops.trailing_zeros() as usize))
-            if kept == 0 { undo! {} }
-            let e = p + min(31 -% kept.leading_zeros(), 16) as usize
-            let there = Here { text: h.text, p: min(e, h.text.len) }
+        let past = if p == h.p { least } else { 0 }
+        let e = if n == left && follow.word(4) / END_BIT % 2 != 0 {
+            left
+        } else {
+            inside_of(v, follow).last(min(n + 1, left))
+        }
+        let fitting = e >= past && e <= left
+        if p - h.p < LONG_SPAN && (fitting || p == h.p) {
+            remember(i, s, p + n)
+            if !fitting { undo! {} }
+            let there = Here { text: h.text, p: p + e }
             let low = h.p + least
             if there.p == low {
                 let (pc, h) = (pc.on(2), there)
@@ -707,8 +708,7 @@ fn op_push_near<const K: usize>() {
 fn op_exactly_near() {
     let n = low_half(pc.word(0))
     if n <= NEAR && has_room(h, n) && h.p < h.text.len {
-        let members = members_of(lanes_at! { h.text, h.p }, pc.high(i))
-        if ((members ^ 0xffff) as u64) << (64 - n as u32) == 0 {
+        if outside_of(lanes_at! { h.text, h.p }, pc.high(i)).first() >= n {
             let (pc, h) = (pc.on(1), on(h, n))
             go! {}
         }
@@ -724,10 +724,10 @@ fn op_scan_near<const K: usize>() {
     if !is_full(s, top) && h.p < h.text.len {
         let v = lanes_at! { h.text, h.p }
         let hits = hits_of! { K, v, high_half(i), pc.high(i) }
-        if hits != 0 {
+        if hits.any() {
             let there = Here {
                 text: h.text
-                p: h.p + min(hits.trailing_zeros() as usize, h.text.len - h.p)
+                p: h.p + min(hits.first(), h.text.len - h.p)
             }
             if h.text.len - there.p < least { return MISS }
             s.first().put(0, there.p as u64)
@@ -756,14 +756,14 @@ fn op_scan_run() {
         within(text, h.p)
         if ahead<u8, 16>(text, h.p) is Some(v) {
             let left = text.len - h.p
-            let members = members_of(v, pc.high(i)) & (1 << min(left, NEAR) as u32) - 1
-            let start = members.trailing_zeros()
-            let n = (~(members >> start % 32)).trailing_zeros() as usize
-            let from = h.p + start as usize
+            let members = inside_of(v, pc.high(i))
+            let start = members.first()
+            let n = min(members.run(start), left -| start)
+            let from = h.p + start
             let count = pc.word(3)
             if from <= text.len &&
                 text.len - from >= max(low_half(pc.word(0)), 1) &&
-                (start as usize + n < NEAR || left <= NEAR) &&
+                (start + n < NEAR || left <= NEAR) &&
                 n >= low_half(count) &&
                 n <= high_half(count)
             {
@@ -819,22 +819,22 @@ fn op_scan_pair() {
     if is_full(s, top) { to! { full } }
     let far = h.p + LONG_SPAN
     var p = h.p
-    var hits = 0u32
+    var hits = Hits.none()
     loop
         invariant h.p <= p && p <= text.len
         decreases text.len - p
     {
         if text.len - p <= last { return MISS }
         let (v, w) = (lanes_at! { text, p + a }, lanes_at! { text, p + b })
-        hits = alike! { v, units >> 32, units } & alike! { w, units >> 48, units >> 16 }
-        if hits != 0 { break }
+        hits = Hits.of(alike! { v, units >> 32, units } & alike! { w, units >> 48, units >> 16 })
+        if hits.any() { break }
         if p >= far {
             let h = Here { text, p }
             to! { op_scan<1> }
         }
         p += min(NEAR, text.len - p)
     }
-    let there = Here { text, p: p + min(hits.trailing_zeros() as usize, text.len - p) }
+    let there = Here { text, p: p + min(hits.first(), text.len - p) }
     if text.len - there.p < max(low_half(pc.word(0)), last + 1) { return MISS }
     s.first().put(0, there.p as u64)
     top.put(0, frame(there.p, pc.on(1)))

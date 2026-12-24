@@ -139,32 +139,68 @@ pub macro lanes_at(input: Tokens) -> Code {
     }
 }
 
+pub struct Hits { bits: u64 }
+
+impl Hits {
+    @inline
+    pub fn of(lanes: Simd<u8, 16>) -> Hits {
+        if !on_arm() { return Hits { bits: lanes.mask() as u64 } }
+        let halves: Simd<u16, 8> = lanes.view_as()
+        let near: Simd<u8, 8> = (halves >> 4).to()
+        Hits { bits: u64.from_le_bytes(near.to_array()) }
+    }
+    @inline
+    fn lanes(bits: u32) -> usize { (if on_arm() { bits / 4 } else { bits }) as usize }
+    @inline
+    pub fn none() -> Hits { Hits { bits: 0 } }
+    @inline
+    pub fn any(self) -> bool { self.bits != 0 }
+    @inline
+    pub fn first(self) -> usize { Hits.lanes(self.bits.trailing_zeros()) }
+    @inline
+    pub fn run(self, start: usize) -> usize {
+        let past = start as u32 % 16 * if on_arm() { 4 } else { 1 }
+        Hits.lanes((~(self.bits >> past)).trailing_zeros())
+    }
+    @inline
+    pub fn last(self, count: usize) -> usize
+        requires count >= 1 && count <= 16
+    {
+        let past = 64 - count as u32 * if on_arm() { 4 } else { 1 }
+        count - 1 -% Hits.lanes((self.bits << past).leading_zeros())
+    }
+    @inline
+    fn after(self) -> usize {
+        Hits.lanes((if on_arm() { self.bits } else { self.bits << 48 }).leading_zeros())
+    }
+}
+
+@inline
+pub fn inside_of(v: Simd<u8, 16>, set: Words) -> Hits { Table.of(set).inside(v) }
+
+@inline
+pub fn outside_of(v: Simd<u8, 16>, set: Words) -> Hits { Table.of(set).outside(v) }
+
 @inline
 pub fn members_of(v: Simd<u8, 16>, set: Words) -> u32 {
     Table.of(set).members(v)
 }
 
-@inline
-pub fn others_of(v: Simd<u8, 16>, set: Words) -> u32 {
-    Table.of(set).others(v)
-}
-
 pub macro alike(input: Tokens) -> Code {
     let parts = input.parts(",")
-    quote { ($(parts[0]) | Simd.splat($(parts[1]) as u8)).lanes_eq(Simd.splat($(parts[2]) as u8)).mask() }
+    quote { ($(parts[0]) | Simd.splat($(parts[1]) as u8)).lanes_eq(Simd.splat($(parts[2]) as u8)) }
 }
 
 @inline
-pub fn equals_of(v: Simd<u8, 16>, unit: u32) -> u32 { equal_mask<1>(v, splat<1>(unit)) }
+pub fn equals_of(v: Simd<u8, 16>, unit: u32) -> Hits { Hits.of(v.lanes_eq(splat<1>(unit))) }
 
 @inline
-fn equal_mask<const W: usize>(a: Simd<u8, 16>, b: Simd<u8, 16>) -> u32 {
+fn equal_lanes<const W: usize>(a: Simd<u8, 16>, b: Simd<u8, 16>) -> Simd<u8, 16> {
     if W == 2 {
         let lanes: Simd<u16, 8> = a.view_as()
-        let same: Simd<u8, 16> = lanes.lanes_eq(b.view_as()).view_as()
-        return same.mask()
+        return lanes.lanes_eq(b.view_as()).view_as()
     }
-    a.lanes_eq(b).mask()
+    a.lanes_eq(b)
 }
 
 pub struct Table {
@@ -187,6 +223,15 @@ impl Table {
         Table { low: load_lanes<u8, 16>(set.at), high: load_lanes<u8, 16>(set.on(2).at) }
     }
     @inline
+    fn outside(self, v: Simd<u8, 16>) -> Hits {
+        Hits.of(self.marked(v).lanes_eq(Simd.splat(0u8)))
+    }
+    @inline
+    fn inside(self, v: Simd<u8, 16>) -> Hits {
+        if !on_arm() { return Hits { bits: self.members(v) as u64 } }
+        Hits.of(self.marked(v).lanes_ne(Simd.splat(0u8)))
+    }
+    @inline
     pub fn others(self, v: Simd<u8, 16>) -> u32 {
         self.marked(v).lanes_eq(Simd.splat(0u8)).mask()
     }
@@ -197,12 +242,16 @@ impl Table {
     }
     @inline
     fn marked(self, v: Simd<u8, 16>) -> Simd<u8, 16> {
-        let halves: Simd<u16, 8> = v.view_as()
-        let shifted: Simd<u8, 16> = (halves >> 3).view_as()
-        let row = shifted & Simd.splat(15u8)
-        let signs: Simd<i8, 16> = v.view_as()
-        let above: Simd<u8, 16> = signs.lanes_lt(Simd.splat(0i8)).view_as()
-        let kept = above.select(self.high.lookup(row), self.low.lookup(row))
+        let kept = if on_arm() {
+            self.low.pick(self.high, v >> 3)
+        } else {
+            let halves: Simd<u16, 8> = v.view_as()
+            let shifted: Simd<u8, 16> = (halves >> 3).view_as()
+            let row = shifted & Simd.splat(15u8)
+            let signs: Simd<i8, 16> = v.view_as()
+            let above: Simd<u8, 16> = signs.lanes_lt(Simd.splat(0i8)).view_as()
+            above.select(self.high.lookup(row), self.low.lookup(row))
+        }
         let powers: Simd<u8, 16> = Simd.load(POWERS)
         kept & powers.lookup(v & Simd.splat(7u8))
     }
@@ -265,7 +314,7 @@ pub fn equals_word(text: [u8], from: usize, unit: u8, blind: u8) -> u64
             ((high | same).lanes_eq(wanted).mask() as u64) << 32
     }
     let (wanted, same) = (splat<1>(unit as u32), splat<1>(blind as u32))
-    tail_word(text, from, |v| equal_mask<1>(v | same, wanted))
+    tail_word(text, from, |v| (v | same).lanes_eq(wanted).mask())
 }
 
 pub const LETTERS: usize = 0
@@ -381,11 +430,11 @@ fn tail_word(text: [u8], from: usize, mask: fn(Simd<u8, 16>) -> u32) -> u64
 }
 
 @inline
-fn start_of(text: [u8], p: usize, mask: u32) -> usize
+fn start_of(text: [u8], p: usize, first: usize) -> usize
     requires p <= text.len
     ensures p <= result && result <= text.len
 {
-    p + min(mask.trailing_zeros() as usize, text.len - p)
+    p + min(first, text.len - p)
 }
 
 @noinline
@@ -400,8 +449,8 @@ pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let mask = equal_mask<W>(lanes_at! { text, p }, wanted)
-        if mask != 0 { return start_of(text, p, mask) }
+        let hits = Hits.of(equal_lanes<W>(lanes_at! { text, p }, wanted))
+        if hits.any() { return start_of(text, p, hits.first()) }
         p += min(LANES, text.len - p)
         if p == far { p = skip_unit<W>(text, p, unit) }
     }
@@ -453,8 +502,8 @@ pub fn find_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
         decreases text.len - p
     {
         let v = lanes_at! { text, p }
-        let mask = if WANT == 1 { table.members(v) } else { table.others(v) }
-        if mask != 0 { return start_of(text, p, mask) }
+        let hits = if WANT == 1 { table.inside(v) } else { table.outside(v) }
+        if hits.any() { return start_of(text, p, hits.first()) }
         p += min(LANES, text.len - p)
         if p == far { p = skip_set<WANT>(text, p, set) }
     }
@@ -519,7 +568,7 @@ pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
                 p += LANES
                 continue
             }
-            p = start_of(text, p, mask)
+            p = start_of(text, p, mask.trailing_zeros() as usize)
             if text.len - p < 2 { return text.len }
             if exact { return p }
         }
@@ -599,11 +648,8 @@ pub fn find_last_run<const W: usize>(text: [u8], from: usize, end: usize, set: W
             invariant from <= q && q <= end
             decreases q - from
         {
-            let mask = table.others(Simd.load(text[q - LANES..q]))
-            if mask != 0 {
-                let after = min((mask << 16).leading_zeros() as usize, LANES)
-                return q - after
-            }
+            let hits = table.outside(Simd.load(text[q - LANES..q]))
+            if hits.any() { return q - min(hits.after(), LANES) }
             q -= LANES
         }
     }
@@ -663,10 +709,12 @@ pub fn find_pair<const W: usize>(text: [u8], from: usize, set: Words) -> usize
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let mask = equal_mask<W>(lanes_at! { text, p + pair.a } | blind, first) &
-            equal_mask<W>(lanes_at! { text, p + pair.b } | dull, second)
-        if mask != 0 {
-            let q = start_of(text, p, mask)
+        let hits = Hits.of(
+            equal_lanes<W>(lanes_at! { text, p + pair.a } | blind, first) &
+                equal_lanes<W>(lanes_at! { text, p + pair.b } | dull, second)
+        )
+        if hits.any() {
+            let q = start_of(text, p, hits.first())
             return if text.len - q > pair.last { q } else { text.len }
         }
         p += min(LANES, text.len - p)
@@ -778,7 +826,7 @@ pub fn find_three(text: [u8], from: usize, sets: Words) -> usize
             two.others(lanes_at! { text, p + 1 }) |
             three.others(lanes_at! { text, p + gap })
         if mask != 0xffff {
-            let q = start_of(text, p, mask ^ 0xffff)
+            let q = start_of(text, p, (mask ^ 0xffff).trailing_zeros() as usize)
             return if text.len - q > gap { q } else { text.len }
         }
         p += min(LANES, text.len - p)
@@ -822,4 +870,29 @@ test "a window is the text and then anything"(text: [u8], at: u8) {
     for i in 0..min(text.len - from, LANES) {
         expect seen[i] == text[from + i] && kept[i] == text[from + i]
     }
+}
+
+test "hits are told by their places"(lanes: [u8; 16], start: u8) {
+    var lanes = lanes
+    for x in mut lanes { x = if x % 3 == 0 { 255 } else { 0 } }
+    let v: Simd<u8, 16> = Simd.load(lanes)
+    let mask = v.mask()
+    let (hits, start) = (Hits.of(v), start as usize % 16)
+    expect hits.any() == (mask != 0)
+    expect min(hits.first(), 16) == min(mask.trailing_zeros() as usize, 16)
+    expect hits.run(start) == (~(mask >> start as u32)).trailing_zeros() as usize
+    let last = hits.last(start + 1)
+    let below = mask & (2 << start as u32) - 1
+    expect if below == 0 { last > 16 } else { last == 31 - below.leading_zeros() as usize }
+    expect min(hits.after(), 16) == min((mask << 16).leading_zeros() as usize, 16)
+}
+
+test "a set holds the same units in lanes and alone"(set: [u64; 4], units: [u8; 16]) {
+    let words = Words.over(set)
+    let v: Simd<u8, 16> = Simd.load(units)
+    let (inside, outside) = (members_of(v, words), Table.of(words).others(v))
+    expect inside ^ outside == 0xffff
+    for i in 0..LANES { expect (inside >> i as u32 & 1 != 0) == in_low(words, units[i] as u32) }
+    expect inside_of(v, words).any() == (inside != 0)
+    expect min(outside_of(v, words).first(), 16) == min(outside.trailing_zeros() as usize, 16)
 }
