@@ -1,3 +1,5 @@
+use value.NOT_CELL
+use value.TAG_INT
 use space.word_at
 use layout.CLASS_CTOR
 use buffer.TRACKING
@@ -571,7 +573,46 @@ fn op_call_getter() {
         let pc = pc.on(2)
         go! {}
     }
+    if getter.is_cell() && Gc<Cell>.at(getter.bits).kind == NATIVE_FUNCTION {
+        jump! { op_call_native_getter }
+    }
     slow_past! { 2, got(mut vm, pc, r.get(pc.second(i))) }
+}
+
+@op
+@noinline
+fn op_call_native_getter() {
+    sync(mut vm, pc, r, k)
+    let v = r.get(pc.second(i))
+    let native: Gc<NativeFunction> = Gc.at(accessor_at(Gc.at(v.bits), pc.word(1)).getter.bits)
+    vm.callee = native.link()
+    let run = native.call
+    let out = try run(mut vm, v, [])
+    let (k, d) = (Regs { at: r.link(1).bits }, vm.handlers)
+    let (t, m, acc, last) = (TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    let Ok(x) = out else { jump! { op_unwind } }
+    r.set(i.target(), x)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+@noinline
+fn op_call_native_setter() {
+    sync(mut vm, pc, r, k)
+    let v = r.get(pc.first(i))
+    let native: Gc<NativeFunction> = Gc.at(accessor_at(Gc.at(v.bits), pc.word(1)).setter.bits)
+    let given = Regs { at: vm.top }
+    given.put(0, r.get(pc.second(i)))
+    vm.top = given.above(1).at
+    vm.callee = native.link()
+    let run = native.call
+    let out = try run(mut vm, v, given.values(1))
+    let (k, d) = (Regs { at: r.link(1).bits }, vm.handlers)
+    let (t, m, acc, last) = (TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    if out is Err(_) { jump! { op_unwind } }
+    let pc = pc.on(2)
+    go! {}
 }
 
 fn got(mut vm: Vm, pc: Pc, v: Value) -> Value
@@ -590,7 +631,12 @@ pub fn op_set_prop_setter() {
         jump! { op_set_prop_slow }
     }
     let setter = accessor_at(Gc.at(v.bits), pc.word(1)).setter
-    let Some(f) = getter_ready(vm, setter, r, k, 1) else { jump! { op_set_prop_slow } }
+    let Some(f) = getter_ready(vm, setter, r, k, 1) else {
+        if setter.is_cell() && Gc<Cell>.at(setter.bits).kind == NATIVE_FUNCTION {
+            jump! { op_call_native_setter }
+        }
+        jump! { op_set_prop_slow }
+    }
     let x = r.get(pc.second(i))
     let i = Ins { bits: k.link(1).bits / 8 % 0x1_0000 << 16 }
     let to = enter_getter(mut vm, i, pc.on(2), r, k, f, v)
