@@ -288,23 +288,11 @@ fn regexp_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
     out.finish(mut vm)?.value()
 }
 
-const LONG_SOURCE: usize = 64
-
-fn is_escaped_whole(text: Chars) -> bool {
-    if text.len() < LONG_SOURCE { return false }
-    let is_free = |unit: Chars| text.find(unit, 0) is None
-    is_free(Narrow(b"/")) &&
-        is_free(Narrow(b"\n")) &&
-        is_free(Narrow(b"\r")) &&
-        (text is Narrow(_) || is_free(Wide([0x2028])) && is_free(Wide([0x2029])))
-}
-
 fn escape_source(mut vm: Vm, source: Gc<Text>) -> Gc<Text>
     fails Thrown
 {
     let text = vm.chars(source)?
     if text.len() == 0 { return text_of_bytes(mut vm, b"(?:)")? }
-    if is_escaped_whole(text) { return source }
     var out = Builder {}
     var (copied, escaped, inside) = (0usize, false, false)
     for i in 0..text.len() {
