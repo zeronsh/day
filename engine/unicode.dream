@@ -1,4 +1,5 @@
 use chars.{reach, Chars, surrogates}
+use near.look
 use unicode_data.{
     CASE_RUNS, CASE_SHIFTS, CATEGORY_RUNS, CATEGORY_STARTS, LONGER, LONGER_FIRST, LONGER_REST,
     LONGER_TAILS
@@ -200,7 +201,7 @@ fn turns(b: u8, up: bool) -> bool {
 }
 
 @inline
-fn turning(x: Simd<u8, 32>, up: bool) -> Simd<u8, 32> {
+fn turning<const N: usize>(x: Simd<u8, N>, up: bool) -> Simd<u8, N> {
     let low = x - Simd.splat(if up { 0x20 } else { 0 })
     let ascii = (low - Simd.splat(0x41)).lanes_lt(Simd.splat(26))
     let high = (low - Simd.splat(0xc0)).lanes_lt(Simd.splat(31))
@@ -208,89 +209,31 @@ fn turning(x: Simd<u8, 32>, up: bool) -> Simd<u8, 32> {
 }
 
 @inline
-fn escapes(b: u8) -> bool { b == 0xb5 || b == 0xdf || b == 0xff }
-
-@inline
-fn escaping(x: Simd<u8, 32>) -> Simd<u8, 32> {
-    x.lanes_eq(Simd.splat(0xb5)) | x.lanes_eq(Simd.splat(0xdf)) | x.lanes_eq(Simd.splat(0xff))
+fn escaping<const N: usize>(x: Simd<u8, N>, up: bool) -> Simd<u8, N> {
+    let all =
+        x.lanes_eq(Simd.splat(0xb5)) | x.lanes_eq(Simd.splat(0xdf)) | x.lanes_eq(Simd.splat(0xff))
+    all & Simd.splat(if up { 0xff } else { 0 })
 }
 
 pub fn narrow_same(text: [u8], up: bool) -> usize
     ensures result <= text.len
 {
-    if up {
-        reach(text, 0, |x| turning(x, true) | escaping(x))
-    } else {
-        reach(text, 0, |x| turning(x, false))
-    }
+    reach(text, 0, |x| turning(x, up) | escaping(x, up))
 }
 
-@inline
-fn turned(x: Simd<u8, 32>, up: bool) -> Simd<u8, 32> {
-    x ^ (turning(x, up) & Simd.splat(0x20))
-}
-
-pub fn narrow_case(text: [u8], up: bool, mut to: [u8]) -> bool
-    requires to.len >= text.len
-{
-    let n = text.len
-    if n < 32 { return short_case(text, up, mut to) || !up }
+@noinline
+pub fn narrow_case(text: [u8], up: bool, mut to: [u8]) -> bool {
     var i = 0usize
-    var odd: Simd<u8, 32> = Simd.splat(0)
-    loop
-        invariant i <= n - 32 && n >= 32 && n == text.len && n <= to.len
-        decreases n - i
+    var odd: Simd<u8, 16> = Simd.splat(0)
+    while i < text.len && i < to.len && to.len - i >= 16
+        decreases text.len -| i
     {
-        let x: Simd<u8, 32> = Simd.load(text[i..])
-        turned(x, up).store(mut to[i..])
-        odd = odd | escaping(x)
-        if i == n - 32 { break }
-        i = min(i + 32, n - 32)
+        let x = look<u8, 16>(text, i)
+        (x ^ (turning(x, up) & Simd.splat(0x20))).store(mut to[i..])
+        odd = odd | escaping(x, up)
+        i +|= 16
     }
-    !odd.any() || !up
-}
-
-@inline
-fn short_case(text: [u8], up: bool, mut to: [u8]) -> bool
-    requires to.len >= text.len && text.len < 32
-{
-    let n = text.len
-    if n >= 16 {
-        let (low, high): (Simd<u8, 16>, Simd<u8, 16>) = (Simd.load(text), Simd.load(text[n - 16..]))
-        let x = low.join<32>(high)
-        let halves = turned(x, up).view_as<u64, 4>()
-        to.write(0, halves.lane(0))
-        to.write(8, halves.lane(1))
-        to.write(n - 16, halves.lane(2))
-        to.write(n - 8, halves.lane(3))
-        return !escaping(x).any()
-    }
-    if n >= 4 {
-        let (first, last) = if n >= 8 {
-            (text.read<u64>(0), text.read<u64>(n - 8))
-        } else {
-            (text.read<u32>(0) as u64, text.read<u32>(n - 4) as u64)
-        }
-        let (low, high): (Simd<u64, 4>, Simd<u64, 4>) = (Simd.splat(first), Simd.splat(last))
-        let words = low.interleave_low(high)
-        let x: Simd<u8, 32> = words.view_as()
-        let made = turned(x, up).view_as<u64, 4>()
-        if n >= 8 {
-            to.write(0, made.lane(0))
-            to.write(n - 8, made.lane(1))
-        } else {
-            to.write(0, made.lane(0) as u32)
-            to.write(n - 4, made.lane(1) as u32)
-        }
-        return !escaping(x).any()
-    }
-    var fits = true
-    for i in 0..n {
-        let b = text[i]
-        to[i] = if turns(b, up) { b ^ 0x20 } else { b }
-        if escapes(b) { fits = false }
-    }
-    fits
+    !odd.any()
 }
 
 pub struct Units {
@@ -555,10 +498,11 @@ test "narrow text changes case like wide text"(text: [u8], up: bool) {
     let slow = cased_slowly(wide, up)
     let same = narrow_same(text, up)
     expect (same == text.len) == (slow == wide) && slow[..same] == wide[..same]
-    var to: Vec<u8> = [0; text.len]
-    if to.len < text.len { return }
-    if narrow_case(text, up, mut to) {
-        let back: Vec<u16> = to.iter().map(|b| b as u16).collect()
+    var room: Vec<u8> = [0xdf; text.len + 16]
+    var to: Vec<u8> = [0; text.len + 16]
+    for i in 0..text.len { room[i] = text[i] }
+    if narrow_case(room[..text.len], up, mut to) {
+        let back: Vec<u16> = to[..text.len].iter().map(|b| b as u16).collect()
         expect slow == back
     } else {
         var long: Vec<u16> = [0; slow.len]

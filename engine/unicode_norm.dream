@@ -534,70 +534,21 @@ fn wide_text(text: Chars, mut room: Vec<u16>) -> view [u16] from (text, room)
     }
 }
 
-const STRIDE: usize = 64
-
 pub struct Forms {
     tables: [Norm?; 2] = [None, None]
 }
 
-@inline
-fn surely_starts(text: [u16], i: usize) -> bool { i >= text.len || is_sure(text[i], Nfc) }
+fn surely_starts(text: Chars, i: usize) -> bool { i >= text.len() || is_sure(text.at_or(i), Nfc) }
 
-impl Norm {
-    fn starts(self, text: [u16], i: usize) -> bool {
-        if surely_starts(text, i) || i >= text.len { return true }
-        if i > 0 && text[i] / 1024 == 55 && text[i - 1] / 1024 == 54 { return false }
-        self.value(Chars.Wide(text).code_point(i).0) < RESTLESS
-    }
-
-    fn stride(self, text: [u16], from: usize, mut out: Vec<u16>) -> usize
-        needs Alloc
-        requires from <= text.len
-        ensures result <= text.len
-    {
-        var to = min(from +| STRIDE, text.len)
-        while to < text.len && !self.starts(text, to)
-            invariant from <= to && to <= text.len
-            decreases text.len - to
-        {
-            to += 1
-        }
-        out = self.normalize(text[from..to], Nfc)
-        to
-    }
-
-    fn compare_from(self, a: [u16], b: [u16], from: usize) -> i32
-        needs Alloc
-        requires from <= a.len && from <= b.len
-    {
-        var (x, y): (Vec<u16>, Vec<u16>) = ([], [])
-        var (i, j) = (from, from)
-        loop
-            invariant i <= a.len && j <= b.len
-        {
-            if x.is_empty() { i = self.stride(a, i, mut x) }
-            if y.is_empty() { j = self.stride(b, j, mut y) }
-            let same = Chars.Wide(x).prefix(Chars.Wide(y))
-            if same < x.len && same < y.len || same == 0 {
-                return Chars.Wide(x).compare(Chars.Wide(y))
-            }
-            x.drain_front(same)
-            y.drain_front(same)
-        }
-    }
-
-    fn compare(self, a: [u16], b: [u16], from: usize) -> i32
-        needs Alloc
-    {
-        var i = min(from, min(a.len, b.len))
-        while i > 0 && !(self.starts(a, i) && self.starts(b, i))
-            invariant i <= a.len && i <= b.len
-            decreases i
-        {
-            i -= 1
-        }
-        self.compare_from(a, b, i)
-    }
+pub fn plain_order(a: Chars, b: Chars) -> i32? {
+    if a is Narrow(_) && b is Narrow(_) { return Some(a.compare(b)) }
+    let i = a.prefix(b)
+    let plain = i == a.len() && i == b.len() ||
+        surely_starts(a, i) &&
+            surely_starts(b, i) &&
+            surely_starts(a, i +| 1) &&
+            surely_starts(b, i +| 1)
+    if plain { Some(a.compare(b)) } else { None }
 }
 
 impl Forms {
@@ -632,18 +583,11 @@ impl Forms {
     pub fn compare(mut self, a: Chars, b: Chars) -> i32
         needs Alloc
     {
-        let i = a.prefix(b)
-        if a is Narrow(_) && b is Narrow(_) || i == a.len() && i == b.len() { return a.compare(b) }
+        if plain_order(a, b) is Some(order) { return order }
         var (first, second): (Vec<u16>, Vec<u16>) = ([], [])
         let (a, b) = (wide_text(a, mut first), wide_text(b, mut second))
-        if surely_starts(a, i) &&
-            surely_starts(b, i) &&
-            surely_starts(a, i +| 1) &&
-            surely_starts(b, i +| 1)
-        {
-            return Chars.Wide(a).compare(Chars.Wide(b))
-        }
-        self.norm(false).compare(a, b, i)
+        let norm = self.norm(false)
+        Chars.Wide(norm.normalize(a, Nfc)).compare(Wide(norm.normalize(b, Nfc)))
     }
 }
 
