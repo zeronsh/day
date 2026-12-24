@@ -1,8 +1,9 @@
+use builtin_typed.typed_read
 use elements.{is_index_special, sparse_new}
 use gc.barrier_cell
 use layout.{
     ARGUMENTS, ARRAY, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_FIXED_LENGTH,
-    SLOW_ELEMENTS, Sparse, Thrown
+    SLOW_ELEMENTS, Sparse, TYPED_ARRAY, Thrown
 }
 use property.{get_index, get_known, set_index}
 use shape.PLAIN
@@ -115,6 +116,7 @@ impl Vm {
     fn element_past(mut self, o: Gc<Object>, i: i64) -> Value
         fails Thrown
     {
+        if o.kind() == TYPED_ARRAY { return typed_read(mut self, o.to(), i)? }
         if self.absent(o, i) { return UNDEFINED }
         get_index(mut self, o.value(), i)?
     }
@@ -311,6 +313,7 @@ pub struct Walk {
     end: i64
     step: i64 = 1
     holes: Holes = Holes {}
+    pub typed: bool = false
 }
 
 impl Walk {
@@ -331,6 +334,7 @@ impl Walk {
             let v = o.element_get(at as u32)
             if likely(v != EMPTY) { return v }
         }
+        if self.typed { return typed_read(mut vm, o.to(), at)? }
         self.beyond(mut vm)?
     }
     @noinline

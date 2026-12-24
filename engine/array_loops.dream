@@ -1,9 +1,10 @@
 use std.cpu.unlikely
 use array_join.flat_put
+use builtin_typed.{species_long, typed_kept, typed_receiver, typed_write}
 use callback.{Callback, callback_open, ran, require_callable}
-use layout.{Gc, Object, Thrown}
-use native.arg
-use quick
+use layout.{Gc, Object, TYPED_ARRAY, Thrown}
+use native.{arg, called}
+use quick.{ARRAY_FLAT_MAP, ARRAY_FOR_EACH, TYPED_FOR_EACH}
 use species.Made
 use throw.type_error
 use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
@@ -15,7 +16,10 @@ const MAP: u8 = 1
 const FILTER: u8 = 2
 const SOME: u8 = 3
 const EVERY: u8 = 4
-const FLAT: u8 = 5
+const FIND: u8 = 5
+const FIND_INDEX: u8 = 6
+const REDUCE: u8 = 7
+const FLAT: u8 = 8
 
 fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Value
     fails Thrown
@@ -27,7 +31,11 @@ fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Valu
         by.place(v, walk.at, walk.o)
         let r = ran! { by }
         if how == MAP {
-            made.store(mut vm, walk.at, r)?
+            if walk.o.kind() == TYPED_ARRAY && !made.fresh {
+                typed_write(mut vm, made.a.to(), walk.at, r)?
+            } else {
+                made.store(mut vm, walk.at, r)?
+            }
         } else if how == FLAT {
             to = flat_put(mut vm, made, to, r, 1.0)?
         } else if how != EACH {
@@ -50,57 +58,51 @@ fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Valu
     }
 }
 
+fn taken(mut vm: Vm, this: Value, typed: bool) -> (Gc<Object>, i64)
+    fails Thrown
+    ensures result.1 >= 0
+{
+    if !typed { return vm.receiver(this)? }
+    let view = typed_receiver(mut vm, this)?
+    (view.to(), max(view.count(), 0))
+}
+
 @noinline
-fn walk(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
+fn walk(mut vm: Vm, this: Value, args: [Value], how: u8, typed: bool) -> Value
     fails Thrown
 {
-    let (o, len) = vm.receiver(this)?
+    let (o, len) = taken(mut vm, this, typed)?
     let f = arg(args, 0)
     require_callable(mut vm, f)?
     var made = Made { a: o, fresh: false }
-    if how == MAP || how == FILTER || how == FLAT {
+    if typed && how == MAP {
+        made.a = species_long(mut vm, o.to(), len)?.to()
+    } else if typed && how == FILTER {
+        made = Made { a: vm.array_new(0)?, fresh: true }
+    } else if how == MAP || how == FILTER || how == FLAT {
         made = vm.species_create(o, if how == MAP { len } else { 0 })?
     }
     let by = callback_open(mut vm, f, arg(args, 1), 3)?
-    let out = try walked(mut vm, mut Walk.up(o, 0, len), made, by, how)
+    var steps = Walk.up(o, 0, len)
+    steps.typed = typed
+    let out = try walked(mut vm, mut steps, made, by, how)
     by.close(mut vm)
-    out?
+    let v = out?
+    if typed && how == FILTER { typed_kept(mut vm, o.to(), made.a)? } else { v }
 }
 
-pub fn array_for_each(mut vm: Vm, this: Value, args: [Value]) -> Value
+pub fn walk_items(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    walk(mut vm, this, args, EACH)?
-}
-
-pub fn array_map(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    walk(mut vm, this, args, MAP)?
-}
-
-pub fn array_filter(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    walk(mut vm, this, args, FILTER)?
-}
-
-pub fn array_flat_map(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    walk(mut vm, this, args, FLAT)?
-}
-
-pub fn array_some(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    walk(mut vm, this, args, SOME)?
-}
-
-pub fn array_every(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    walk(mut vm, this, args, EVERY)?
+    let which = called(vm)
+    let typed = which >= TYPED_FOR_EACH && which != ARRAY_FLAT_MAP
+    let how = if typed { which -% TYPED_FOR_EACH } else { which -% ARRAY_FOR_EACH }
+    match how {
+        FIND => seek(mut vm, this, args, false, false, typed)?
+        FIND_INDEX => seek(mut vm, this, args, false, true, typed)?
+        REDUCE => fold(mut vm, this, args, false, typed)?
+        _ => walk(mut vm, this, args, min(how, FLAT), typed)?
+    }
 }
 
 fn sought(mut vm: Vm, o: Gc<Object>, len: i64, by: Callback, down: bool, index: bool) -> Value
@@ -119,38 +121,38 @@ fn sought(mut vm: Vm, o: Gc<Object>, len: i64, by: Callback, down: bool, index: 
 }
 
 @noinline
-fn seek(mut vm: Vm, this: Value, args: [Value], down: bool, index: bool) -> Value
+fn seek(mut vm: Vm, this: Value, args: [Value], down: bool, index: bool, typed: bool) -> Value
     fails Thrown
 {
-    let (o, len) = vm.receiver(this)?
+    let (o, len) = taken(mut vm, this, typed)?
     let by = callback_open(mut vm, arg(args, 0), arg(args, 1), 3)?
     let out = try sought(mut vm, o, len, by, down, index)
     by.close(mut vm)
     out?
 }
 
-pub fn array_find(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    seek(mut vm, this, args, false, false)?
-}
-
-pub fn array_find_index(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    seek(mut vm, this, args, false, true)?
-}
-
 pub fn array_find_last(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    seek(mut vm, this, args, true, false)?
+    seek(mut vm, this, args, true, false, false)?
 }
 
 pub fn array_find_last_index(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    seek(mut vm, this, args, true, true)?
+    seek(mut vm, this, args, true, true, false)?
+}
+
+pub fn typed_find_last(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    seek(mut vm, this, args, true, false, true)?
+}
+
+pub fn typed_find_last_index(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    seek(mut vm, this, args, true, true, true)?
 }
 
 fn folded(mut vm: Vm, mut walk: Walk, by: Callback, first: Value) -> Value
@@ -172,26 +174,27 @@ fn folded(mut vm: Vm, mut walk: Walk, by: Callback, first: Value) -> Value
 }
 
 @noinline
-fn fold(mut vm: Vm, this: Value, args: [Value], down: bool) -> Value
+fn fold(mut vm: Vm, this: Value, args: [Value], down: bool, typed: bool) -> Value
     fails Thrown
 {
-    let (o, len) = vm.receiver(this)?
+    let (o, len) = taken(mut vm, this, typed)?
     let by = callback_open(mut vm, arg(args, 0), UNDEFINED, 4)?
     let first = if args.len > 1 { args[1] } else { EMPTY }
     var walk = if down { Walk.down(o, len) } else { Walk.up(o, 0, len) }
+    walk.typed = typed
     let out = try folded(mut vm, mut walk, by, first)
     by.close(mut vm)
     out?
 }
 
-pub fn array_reduce(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    fold(mut vm, this, args, false)?
-}
-
 pub fn array_reduce_right(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fold(mut vm, this, args, true)?
+    fold(mut vm, this, args, true, false)?
+}
+
+pub fn typed_reduce_right(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fold(mut vm, this, args, true, true)?
 }

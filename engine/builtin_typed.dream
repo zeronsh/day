@@ -1,3 +1,4 @@
+use array_loops.{typed_find_last, typed_find_last_index, typed_reduce_right, walk_items}
 use species_of.is_itself
 use property.known_slot
 use array_join.array_to_string
@@ -38,10 +39,6 @@ use typed_kernels.{
     elems_copy, elems_find, elems_have_nan, elems_reverse, elems_turned, elems_sort, fill,
     from_values, pattern_for, same_bits, to_values
 }
-use typed_loops.{
-    typed_every, typed_filter, typed_find, typed_find_index, typed_find_last, typed_find_last_index,
-    typed_for_each, typed_map, typed_reduce, typed_reduce_right, typed_some
-}
 use uint8_text.{from_base64, from_hex, set_from_base64, set_from_hex, to_base64, to_hex}
 use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
@@ -55,26 +52,26 @@ pub const TYPED_ARRAY: [Member; 37] = [
     method("at", 1, typed_at, quick.TYPED_AT),
     method("copyWithin", 2, typed_copy_within),
     method("entries", 0, typed_entries),
-    method("every", 1, typed_every, quick.TYPED_FOR_EACH + 4),
+    method("every", 1, walk_items, quick.TYPED_FOR_EACH + 4),
     method("fill", 1, typed_fill),
-    method("filter", 1, typed_filter, quick.TYPED_FOR_EACH + 2),
-    method("find", 1, typed_find, quick.TYPED_FOR_EACH + 5),
-    method("findIndex", 1, typed_find_index, quick.TYPED_FOR_EACH + 6),
+    method("filter", 1, walk_items, quick.TYPED_FOR_EACH + 2),
+    method("find", 1, walk_items, quick.TYPED_FOR_EACH + 5),
+    method("findIndex", 1, walk_items, quick.TYPED_FOR_EACH + 6),
     method("findLast", 1, typed_find_last),
     method("findLastIndex", 1, typed_find_last_index),
-    method("forEach", 1, typed_for_each, quick.TYPED_FOR_EACH + 0),
+    method("forEach", 1, walk_items, quick.TYPED_FOR_EACH + 0),
     method("includes", 1, typed_includes),
     method("indexOf", 1, typed_index_of),
     method("join", 1, typed_join),
     method("keys", 0, typed_keys),
     method("lastIndexOf", 1, typed_last_index_of),
-    method("map", 1, typed_map, quick.TYPED_FOR_EACH + 1),
-    method("reduce", 1, typed_reduce, quick.TYPED_FOR_EACH + 7),
+    method("map", 1, walk_items, quick.TYPED_FOR_EACH + 1),
+    method("reduce", 1, walk_items, quick.TYPED_FOR_EACH + 7),
     method("reduceRight", 1, typed_reduce_right),
     method("reverse", 0, typed_reverse),
     method("set", 1, typed_set),
     method("slice", 2, typed_slice),
-    method("some", 1, typed_some, quick.TYPED_FOR_EACH + 3),
+    method("some", 1, walk_items, quick.TYPED_FOR_EACH + 3),
     method("sort", 1, typed_sort),
     method("subarray", 2, typed_subarray),
     method("toLocaleString", 0, typed_to_locale_string),
@@ -420,6 +417,15 @@ pub fn species_long(mut vm: Vm, view: Gc<TypedArray>, n: i64) -> Gc<TypedArray>
     let to = made_long(mut vm, ctor, n)?
     same_content(mut vm, view.elem, to.elem)?
     to
+}
+
+@noinline
+pub fn typed_kept(mut vm: Vm, view: Gc<TypedArray>, kept: Gc<Object>) -> Value
+    fails Thrown
+{
+    let to = species_long(mut vm, view, kept.count())?
+    store_values(mut vm, to, kept)?
+    to.value()
 }
 
 fn typed_from(mut vm: Vm, this: Value, args: [Value]) -> Value
