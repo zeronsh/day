@@ -22,6 +22,8 @@ use layout.{
 use property.shape_in
 use quick_string.{is_narrow_at, narrow_unit, unit_at}
 use shape.ACCESSOR
+use near.{drop_at, lanes_at}
+use rows.filled
 use space.word_at
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
@@ -47,7 +49,9 @@ fn finish(s: Regs) {
 pub fn op_get_iter() {
     let v = r.get(pc.second(i))
     if unlikely(pc.extra(i) != 0) || unlikely(v.bits & m != 0) { jump! { op_get_iter_slow } }
-    if unlikely(shape_in(v) != vm.iteration.array_shape) || unlikely(!vm.iteration.holds(vm.proto_epoch)) {
+    if unlikely(shape_in(v) != vm.iteration.array_shape) ||
+        unlikely(!vm.iteration.holds(vm.proto_epoch))
+    {
         jump! { op_get_iter_slow }
     }
     let s = r.above(pc.first(i) as u64)
@@ -348,12 +352,20 @@ fn joined(mut vm: Vm, first: Regs, held: u64, from: Regs, n: u64, spare: u64) ->
     o.now().bf = to.at as usize
     to.set_link(1, Value { bits: held + n | (cap | 1) << 32 })
     var j = 0u64
+    while j + 4 <= held {
+        drop_at(to.at +% j *% 8, lanes_at<u64, 4>(first.at +% j *% 8))
+        j += 4
+    }
     while unlikely(j < held) {
         to.put(j, first.pick(j))
         j += 1
     }
     let rest = to.above(held)
     j = 0
+    while j + 4 <= n {
+        drop_at(rest.at +% j *% 8, filled(lanes_at<u64, 4>(from.at +% j *% 8)))
+        j += 4
+    }
     while unlikely(j < n) {
         let v = from.pick(j)
         rest.put(j, if v == EMPTY { UNDEFINED } else { v })
