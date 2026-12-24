@@ -16,6 +16,7 @@ pub const SAFE_LENGTH: i64 = 9007199254740991
 pub const INDEXES: i64 = 0xffff_ffff
 
 const LIVE: u8 = 1
+const LISTED: u64 = 16
 
 impl Gc<Object> {
     @inline
@@ -79,6 +80,14 @@ impl Vm {
         fails Thrown
         ensures result.1 >= 0
     {
+        if this.array() is Some(o) { return (o, o.count()) }
+        self.receiver_other(this)?
+    }
+    @noinline
+    fn receiver_other(mut self, this: Value) -> (Gc<Object>, i64)
+        fails Thrown
+        ensures result.1 >= 0
+    {
         let o = self.to_object(this)?
         (o, self.length_of(o)?)
     }
@@ -90,7 +99,7 @@ impl Vm {
     fn present(self, o: Gc<Object>, i: i64) -> Value {
         if likely(o.is_dense()) && i < o.count() { o.element_get(i as u32) } else { EMPTY }
     }
-    @inline
+    @noinline
     pub fn element_read(mut self, o: Gc<Object>, i: i64) -> Value
         fails Thrown
     {
@@ -99,7 +108,7 @@ impl Vm {
         if self.absent(o, i) { return UNDEFINED }
         get_index(mut self, o.value(), i)?
     }
-    @inline
+    @noinline
     pub fn element_seen(mut self, o: Gc<Object>, i: i64) -> Value
         fails Thrown
     {
@@ -162,23 +171,34 @@ pub fn from_number(f: f64) -> i64
 
 pub struct Holes {
     table: u64 = 0
-    keys: Row<u32> = Row.over(0, 0)
-    at: usize = 0
-    used: u32 = 0
-    probes: u32 = 0
+    list: u64 = 0
+}
+
+struct Listed {
+    used: u32
+    at: u32
+    len: u32
 }
 
 impl Holes {
     fn renew(mut self, mut vm: Vm, s: Gc<Sparse>) -> bool
         fails Thrown
     {
-        if self.table == s.bits && self.used == s.used { return true }
-        if self.probes < s.n {
-            self.probes += 1
+        if self.table == s.bits && Gc<Listed>.at(self.list).used == s.used { return true }
+        if self.table == 0 && self.list < s.n as u64 {
+            self.list += 1
             return false
         }
-        self = Holes { table: s.bits, used: s.used, keys: vm.sparse_sorted(s)? }
+        let keys = vm.sparse_sorted(s)?
+        self = Holes { table: s.bits, list: keys.at as u64 -% LISTED }
+        let place = Gc<Listed>.at(self.list)
+        place.now().used = s.used
+        place.now().at = 0
+        place.now().len = keys.len as u32
         true
+    }
+    fn keys(self) -> Row<u32> {
+        Row.over((self.list +% LISTED) as usize, Gc<Listed>.at(self.list).len as usize)
     }
     @noinline
     pub fn skip(mut self, mut vm: Vm, o: Gc<Object>, hole: i64, end: i64) -> i64
@@ -195,9 +215,12 @@ impl Holes {
             return limit - 1
         }
         if !self.renew(mut vm, o.sparse())? { return hole }
-        while self.at < self.keys.len && (self.keys.read(self.at) as i64) < from { self.at += 1 }
-        if self.at >= self.keys.len { return limit - 1 }
-        max(hole, min(self.keys.read(self.at) as i64, limit) - 1)
+        let (keys, place) = (self.keys(), Gc<Listed>.at(self.list))
+        var at = place.at as usize
+        while at < keys.len && (keys.read(at) as i64) < from { at += 1 }
+        place.now().at = at as u32
+        if at >= keys.len { return limit - 1 }
+        max(hole, min(keys.read(at) as i64, limit) - 1)
     }
     @noinline
     pub fn skip_down(mut self, mut vm: Vm, o: Gc<Object>, hole: i64) -> i64
@@ -216,11 +239,52 @@ impl Holes {
             return 0
         }
         if !self.renew(mut vm, o.sparse())? { return hole }
-        while self.at < self.keys.len && self.keys.read(self.keys.len - 1 - self.at) as i64 > from {
-            self.at += 1
+        let (keys, place) = (self.keys(), Gc<Listed>.at(self.list))
+        var at = place.at as usize
+        while at < keys.len && keys.read(keys.len - 1 - at) as i64 > from { at += 1 }
+        place.now().at = at as u32
+        if at >= keys.len { return 0 }
+        min(hole, keys.read(keys.len - 1 - at) as i64 + 1)
+    }
+}
+
+pub struct Walk {
+    pub o: Gc<Object>
+    pub at: i64
+    end: i64 = 0
+    holes: Holes = Holes {}
+}
+
+impl Walk {
+    @inline
+    pub fn up(o: Gc<Object>, from: i64, end: i64) -> Walk { Walk { o, at: from -| 1, end } }
+    @inline
+    pub fn down(o: Gc<Object>, from: i64) -> Walk { Walk { o, at: from } }
+    @noinline
+    pub fn next(mut self, mut vm: Vm) -> Value
+        fails Thrown
+    {
+        loop {
+            let at = self.at +| 1
+            self.at = at
+            if at < 0 || at >= self.end { return EMPTY }
+            let v = vm.element_seen(self.o, at)?
+            if v != EMPTY { return v }
+            self.at = self.holes.skip(mut vm, self.o, at, self.end)?
         }
-        if self.at >= self.keys.len { return 0 }
-        min(hole, self.keys.read(self.keys.len - 1 - self.at) as i64 + 1)
+    }
+    @noinline
+    pub fn back(mut self, mut vm: Vm) -> Value
+        fails Thrown
+    {
+        loop {
+            let at = self.at -| 1
+            self.at = at
+            if at < 0 { return EMPTY }
+            let v = vm.element_seen(self.o, at)?
+            if v != EMPTY { return v }
+            self.at = self.holes.skip_down(mut vm, self.o, at)?
+        }
     }
 }
 

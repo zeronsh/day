@@ -8,7 +8,7 @@ use std.cpu.likely
 use throw.{range_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
-use walk.{Holes, INDEXES, SAFE_LENGTH, from_number}
+use walk.{Holes, INDEXES, SAFE_LENGTH, Walk, from_number}
 
 const TRIM_LEAST: i64 = 16
 const COPY_MOST: i64 = 1 << 27
@@ -260,18 +260,11 @@ fn copied_out(mut vm: Vm, o: Gc<Object>, start: i64, count: i64) -> Made
 {
     let made = vm.species_create(o, count)?
     let end = start +| count
-    var holes = Holes {}
-    var k = start
-    while k < end
-        invariant k >= 0
-    {
-        let v = vm.element_seen(o, k)?
-        if v == EMPTY {
-            k = holes.skip(mut vm, o, k, end)?
-        } else {
-            made.store(mut vm, k - start, v)?
-        }
-        k += 1
+    var walk = Walk.up(o, start, end)
+    loop {
+        let v = walk.next(mut vm)?
+        if v == EMPTY { break }
+        made.store(mut vm, walk.at -| start, v)?
     }
     made.settle(mut vm, count)?
     made

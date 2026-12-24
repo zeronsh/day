@@ -6,7 +6,7 @@ use species.Made
 use throw.type_error
 use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
-use walk.Holes
+use walk.Walk
 
 const EACH: u8 = 0
 const MAP: u8 = 1
@@ -14,34 +14,27 @@ const FILTER: u8 = 2
 const SOME: u8 = 3
 const EVERY: u8 = 4
 
-fn walked(mut vm: Vm, o: Gc<Object>, len: i64, made: Made, by: Callback, how: u8) -> Value
+fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Value
     fails Thrown
 {
-    var holes = Holes {}
-    var (i, to) = (0i64, 0i64)
-    while i < len
-        invariant 0 <= i
-    {
-        let v = vm.element_seen(o, i)?
-        if v == EMPTY {
-            i = holes.skip(mut vm, o, i, len)? + 1
-            continue
-        }
-        let r = by.element(mut vm, v, i, o)?
+    var to = 0i64
+    loop {
+        let v = walk.next(mut vm)?
+        if v == EMPTY { break }
+        let r = by.element(mut vm, v, walk.at, walk.o)?
         if how == MAP {
-            made.store(mut vm, i, r)?
+            made.store(mut vm, walk.at, r)?
         } else if how != EACH {
             let yes = r.truthy()
             if how == FILTER {
                 if yes {
                     made.append(mut vm, to, v)?
-                    to += 1
+                    to +|= 1
                 }
             } else if yes == (how == SOME) {
                 return Value.bool(yes)
             }
         }
-        i += 1
     }
     match how {
         EACH => UNDEFINED
@@ -63,7 +56,7 @@ fn walk(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
         made = vm.species_create(o, if how == MAP { len } else { 0 })?
     }
     let by = callback_open(mut vm, f, arg(args, 1), 3)?
-    let out = try walked(mut vm, o, len, made, by, how)
+    let out = try walked(mut vm, mut Walk.up(o, 0, len), made, by, how)
     by.close(mut vm)
     out?
 }
@@ -145,27 +138,14 @@ pub fn array_find_last_index(mut vm: Vm, this: Value, args: [Value]) -> Value
     seek(mut vm, this, args, true, true)?
 }
 
-fn folded(mut vm: Vm, o: Gc<Object>, len: i64, by: Callback, first: Value, down: bool) -> Value
+fn folded(mut vm: Vm, mut walk: Walk, by: Callback, first: Value, down: bool) -> Value
     fails Thrown
 {
-    var holes = Holes {}
     var so_far = first
-    var n = 0i64
-    while n < len
-        invariant 0 <= n
-    {
-        let i = if down { len - 1 - n } else { n }
-        let v = vm.element_seen(o, i)?
-        if v == EMPTY {
-            n = if down {
-                len - holes.skip_down(mut vm, o, i)?
-            } else {
-                holes.skip(mut vm, o, i, len)? + 1
-            }
-            continue
-        }
-        so_far = if so_far == EMPTY { v } else { by.fold(mut vm, so_far, v, i, o)? }
-        n += 1
+    loop {
+        let v = if down { walk.back(mut vm)? } else { walk.next(mut vm)? }
+        if v == EMPTY { break }
+        so_far = if so_far == EMPTY { v } else { by.fold(mut vm, so_far, v, walk.at, walk.o)? }
     }
     if so_far == EMPTY { fail type_error(mut vm, "Reduce of empty array with no initial value") }
     so_far
@@ -178,7 +158,8 @@ fn fold(mut vm: Vm, this: Value, args: [Value], down: bool) -> Value
     let (o, len) = vm.receiver(this)?
     let by = callback_open(mut vm, arg(args, 0), UNDEFINED, 4)?
     let first = if args.len > 1 { args[1] } else { EMPTY }
-    let out = try folded(mut vm, o, len, by, first, down)
+    var walk = if down { Walk.down(o, len) } else { Walk.up(o, 0, len) }
+    let out = try folded(mut vm, mut walk, by, first, down)
     by.close(mut vm)
     out?
 }

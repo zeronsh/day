@@ -16,7 +16,7 @@ use string.{TEXT_MOST, char_text, narrow_head, too_long}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
-use walk.{Holes, SAFE_LENGTH}
+use walk.{Holes, SAFE_LENGTH, Walk}
 
 const COMMA: u16 = 44
 const EAGER: i64 = 1 << 25
@@ -235,18 +235,11 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
         vm.array_extend(a, e.values())?
         return end
     }
-    var holes = Holes {}
-    var k = 0i64
-    while k < len
-        invariant 0 <= k
-    {
-        let x = vm.element_seen(e, k)?
-        if x == EMPTY {
-            k = holes.skip(mut vm, e, k, len)?
-        } else {
-            made.define(mut vm, n +| k, x)?
-        }
-        k += 1
+    var walk = Walk.up(e, 0, len)
+    loop {
+        let x = walk.next(mut vm)?
+        if x == EMPTY { break }
+        made.define(mut vm, n +| walk.at, x)?
     }
     if made.fresh { vm.length_put(a, end)? }
     end
@@ -287,18 +280,12 @@ fn flatten(
         vm.array_extend(made.a, from.values())?
         return start +| len
     }
-    var holes = Holes {}
+    var walk = Walk.up(from, 0, len)
     var at = start
-    var i = 0i64
-    while i < len
-        invariant 0 <= i
-    {
-        var v = vm.element_seen(from, i)?
-        if v == EMPTY {
-            i = holes.skip(mut vm, from, i, len)? + 1
-            continue
-        }
-        if by is Some(by) { v = by.element(mut vm, v, i, from)? }
+    loop {
+        var v = walk.next(mut vm)?
+        if v == EMPTY { return at }
+        if by is Some(by) { v = by.element(mut vm, v, walk.at, from)? }
         if depth > 0.0 && vm.is_array(v)? {
             let inner: Gc<Object> = Gc.at(v.bits)
             let n = vm.length_of(inner)?
@@ -308,9 +295,7 @@ fn flatten(
             made.append(mut vm, at, v)?
             at +|= 1
         }
-        i += 1
     }
-    at
 }
 
 pub fn flat_in(mut vm: Vm, a: Gc<Object>, v: Value)
