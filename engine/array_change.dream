@@ -8,7 +8,7 @@ use std.cpu.likely
 use throw.{range_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
-use walk.{Holes, INDEXES, SAFE_LENGTH, Walk, from_number}
+use walk.{Holes, INDEXES, SAFE_LENGTH, Walk, drop_all, from_number, write_all}
 
 const TRIM_LEAST: i64 = 16
 const COPY_MOST: i64 = 1 << 27
@@ -126,11 +126,7 @@ pub fn array_push(mut vm: Vm, this: Value, args: [Value]) -> Value
             Value.long(len)
         )
     }
-    var at = len
-    for v in args {
-        vm.element_write_at(o, at, v)?
-        at +|= 1
-    }
+    write_all(mut vm, o, len, args)?
     vm.length_put(o, n)?
     Value.long(n)
 }
@@ -175,32 +171,29 @@ fn move_range(mut vm: Vm, o: Gc<Object>, from: i64, to: i64, count: i64, down: b
 {
     if count <= 0 { return }
     if from +| count <= INDEXES && vm.is_movable(o) { return vm.sparse_move(o, from, to, count)? }
-    var (a, b) = (Holes {}, Holes {})
-    if down {
-        var k = count - 1
-        while k >= 0 {
-            if move_one(mut vm, o, from +| k, to +| k)? {
-                let x = a.skip_down(mut vm, o, from +| k)? - from
-                let y = b.skip_down(mut vm, o, to +| k)? - to
-                k = min(k, max(x, y))
-            }
-            k -= 1
+    moved(mut vm, mut Holes {}, mut Holes {}, o, from, to, count, down)?
+}
+
+fn moved(
+    mut vm: Vm,
+    mut a: Holes,
+    mut b: Holes,
+    o: Gc<Object>,
+    from: i64,
+    to: i64,
+    count: i64,
+    down: bool
+)
+    fails Thrown
+{
+    var n = 0i64
+    while n < count {
+        let k = if down { count -| 1 -| n } else { n }
+        n +|= 1
+        if move_one(mut vm, o, from +| k, to +| k)? {
+            let x = a.leap(mut vm, o, from +| k, from +| count, down)?
+            n +|= min(x, b.leap(mut vm, o, to +| k, to +| count, down)?)
         }
-        return
-    }
-    var k = 0i64
-    while k < count
-        invariant k >= 0
-    {
-        if move_one(mut vm, o, from +| k, to +| k)? &&
-            from +| count > from +| k &&
-            to +| count > to +| k
-        {
-            let x = a.skip(mut vm, o, from +| k, from +| count)? - from
-            let y = b.skip(mut vm, o, to +| k, to +| count)? - to
-            k = max(k, min(x, y))
-        }
-        k += 1
     }
 }
 
@@ -247,7 +240,7 @@ pub fn array_unshift(mut vm: Vm, this: Value, args: [Value]) -> Value
     if n > 0 {
         if len +| n > SAFE_LENGTH { fail too_far(mut vm) }
         move_range(mut vm, o, 0, n, len, true)?
-        for (i, v) in args.iter().enumerate() { vm.element_write_at(o, i as i64, v)? }
+        write_all(mut vm, o, 0, args)?
     }
     vm.length_put(o, len +| n)?
     Value.long(len +| n)
@@ -345,18 +338,9 @@ pub fn array_splice(mut vm: Vm, this: Value, args: [Value]) -> Value
     let made = copied_out(mut vm, o, start, removed)?
     let stop = start + removed
     let to = start +| inserted
-    if inserted < removed {
-        move_range(mut vm, o, stop, to, len - stop, false)?
-        var tail = Holes {}
-        var j = len - 1
-        while j >= changed && j >= 0 {
-            vm.element_drop(o, j)?
-            j = tail.skip_down(mut vm, o, j)? - 1
-        }
-    } else if inserted > removed {
-        move_range(mut vm, o, stop, to, len - stop, true)?
-    }
-    for (i, v) in items.iter().enumerate() { vm.element_write_at(o, start +| i as i64, v)? }
+    if inserted != removed { move_range(mut vm, o, stop, to, len - stop, inserted > removed)? }
+    if changed < len { drop_all(mut vm, mut Holes {}, o, max(changed, 0), len, true)? }
+    write_all(mut vm, o, start, items)?
     vm.length_put(o, changed)?
     made.a.value()
 }
@@ -374,29 +358,33 @@ pub fn array_reverse(mut vm: Vm, this: Value, args: [Value]) -> Value
         vm.sparse_reverse(o, len)?
         return o.value()
     }
-    var (low, high) = (Holes {}, Holes {})
+    reversed(mut vm, mut Holes {}, mut Holes {}, o, len)?
+    o.value()
+}
+
+fn reversed(mut vm: Vm, mut low: Holes, mut high: Holes, o: Gc<Object>, len: i64)
+    fails Thrown
+{
     var lower = 0i64
     let half = len / 2
     while lower < half
         invariant lower >= 0
     {
-        let upper = len - 1 - lower
+        let upper = len -| 1 -| lower
         let a = vm.element_seen(o, lower)?
         let b = vm.element_seen(o, upper)?
-        if b != EMPTY {
-            vm.element_write_at(o, lower, b)?
-            if a != EMPTY { vm.element_write_at(o, upper, a)? } else { vm.element_drop(o, upper)? }
-        } else if a != EMPTY {
-            vm.element_drop(o, lower)?
+        if b != EMPTY { vm.element_write_at(o, lower, b)? }
+        if a != EMPTY {
+            if b == EMPTY { vm.element_drop(o, lower)? }
             vm.element_write_at(o, upper, a)?
+        } else if b != EMPTY {
+            vm.element_drop(o, upper)?
         } else {
-            let x = low.skip(mut vm, o, lower, half)?
-            let y = len - 1 - high.skip_down(mut vm, o, upper)?
-            lower = max(lower, min(x, y))
+            let x = low.leap(mut vm, o, lower, half, false)?
+            lower +|= min(x, high.leap(mut vm, o, upper, len, true)?)
         }
-        lower += 1
+        lower +|= 1
     }
-    o.value()
 }
 
 pub fn array_fill(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -447,6 +435,15 @@ fn copy_target(mut vm: Vm, len: i64) -> Gc<Object>
     vm.array_new(0, min(len, EAGER) as u32)?
 }
 
+fn copy_on(mut vm: Vm, a: Gc<Object>, o: Gc<Object>, from: i64, to: i64)
+    fails Thrown
+{
+    for i in from..to {
+        let v = vm.element_read(o, i)?
+        vm.array_push(a, v)?
+    }
+}
+
 pub fn snapshot(mut vm: Vm, o: Gc<Object>, len: i64) -> Gc<Object>
     fails Thrown
     requires len >= 0
@@ -458,10 +455,7 @@ pub fn snapshot(mut vm: Vm, o: Gc<Object>, len: i64) -> Gc<Object>
         return a
     }
     let a = copy_target(mut vm, len)?
-    for i in 0..len {
-        let v = vm.element_read(o, i)?
-        vm.array_push(a, v)?
-    }
+    copy_on(mut vm, a, o, 0, len)?
     a
 }
 
@@ -502,15 +496,9 @@ pub fn array_to_spliced(mut vm: Vm, this: Value, args: [Value]) -> Value
         return a.value()
     }
     let a = copy_target(mut vm, changed)?
-    for i in 0..start {
-        let v = vm.element_read(o, i)?
-        vm.array_push(a, v)?
-    }
-    for v in items { vm.array_push(a, v)? }
-    for i in start + removed..len {
-        let v = vm.element_read(o, i)?
-        vm.array_push(a, v)?
-    }
+    copy_on(mut vm, a, o, 0, start)?
+    vm.array_extend(a, items)?
+    copy_on(mut vm, a, o, start + removed, len)?
     a.value()
 }
 
@@ -518,27 +506,20 @@ pub fn array_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let f = vm.to_integer(arg(args, 0))?
-    let at = if f < 0.0 { len - from_number(-f) } else { from_number(f) }
+    let at = vm.place_in(arg(args, 0), len)?
     if at < 0 || at >= len { fail range_error(mut vm, "Invalid index : %v", arg(args, 0)) }
     if len > INDEXES { fail range_error(mut vm, "Invalid array length") }
-    let a = snapshot_but(mut vm, o, len, at)?
-    let slot = a.element(at as u32)
-    slot.set(arg(args, 1))
-    barrier(mut vm, a.cell(), slot.get())
-    a.value()
-}
-
-fn snapshot_but(mut vm: Vm, o: Gc<Object>, len: i64, at: i64) -> Gc<Object>
-    fails Thrown
-    requires len >= 0
-{
+    let v = arg(args, 1)
     vm.elements_settle(o)?
-    if vm.is_plain(o) && len == o.count() { return snapshot(mut vm, o, len)? }
-    let a = copy_target(mut vm, len)?
-    for i in 0..len {
-        let v = if i == at { UNDEFINED } else { vm.element_read(o, i)? }
-        vm.array_push(a, v)?
+    if vm.is_plain(o) && len == o.count() {
+        let a = snapshot(mut vm, o, len)?
+        a.element(at as u32).set(v)
+        barrier(mut vm, a.cell(), v)
+        return a.value()
     }
-    a
+    let a = copy_target(mut vm, len)?
+    copy_on(mut vm, a, o, 0, at)?
+    vm.array_push(a, v)?
+    copy_on(mut vm, a, o, at + 1, len)?
+    a.value()
 }

@@ -704,7 +704,12 @@ fn gc_card(mut vm: Vm, owner: Gc<Cell>, slot: u64) {
 
 @inline
 pub fn barrier_moved(mut vm: Vm, owner: Gc<Cell>) {
-    if vm.heap.cycle.phase == MARK || vm.heap.carded.len > 0 { barrier_cell(mut vm, owner) }
+    if unlikely(owner.gc & GC_BLACK != 0) { gc_moved(mut vm, owner) }
+}
+
+@noinline
+fn gc_moved(mut vm: Vm, owner: Gc<Cell>) {
+    if vm.heap.cycle.phase == MARK || vm.heap.carded.len > 0 { gc_remember(mut vm, owner) }
 }
 
 @cold

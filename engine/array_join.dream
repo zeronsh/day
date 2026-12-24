@@ -2,14 +2,14 @@ use builder.Builder
 use builtin_object.object_to_string
 use builtin_string.repeated
 use calls.{call, native_low, too_deep}
-use callback.{Callback, callback_open, require_callable}
+use callback.require_callable
 use chars.Chars
 use elements.{DENSE_MOST}
 use layout.{ARRAY, Gc, Link, Object, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use native.arg
 use gc.alloc_leaf
 use join.{int_len, put_all_before, put_int_before}
-use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
+use number.{F64_ROOM, f64_write, i32_write}
 use property.get_known
 use species.Made
 use string.{TEXT_MOST, char_text, narrow_head, too_long}
@@ -94,40 +94,38 @@ fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
     Some(out)
 }
 
-fn joined(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Gc<Text>
+fn joined(
+    mut vm: Vm,
+    mut out: Builder,
+    mut holes: Holes,
+    o: Gc<Object>,
+    len: i64,
+    between: Gc<Text>,
+    local: bool
+)
     fails Thrown
 {
-    var out = Builder {}
-    var holes = Holes {}
     var listed = local || !vm.is_plain(o)
     if listed { vm.joining_push(o)? }
-    let single = between.len == 1 && between.is_latin1() && between.is_flat()
-    let comma = if single { between.narrow(0, 1)[0] } else { 0 }
     var i = 0i64
     while i < len
         invariant 0 <= i
     {
+        if i > 0 && between.len > 0 { out.text(mut vm, between)? }
         var v = vm.element_read(o, i)?
-        if v.is_int() && !local && (single || i == 0) {
-            var digits = [comma; INT_ROOM + 1]
-            let n = i32_write(mut digits[1..], v.to_int())
-            out.bytes(mut vm, digits[(i == 0) as usize..n + 1])?
-            i += 1
-            continue
-        }
-        if v.is_double() && !local && (single || i == 0) {
-            var digits = [comma; F64_ROOM + 1]
-            let n = f64_write(mut digits[1..], v.to_double())
-            out.bytes(mut vm, digits[(i == 0) as usize..n + 1])?
-            i += 1
-            continue
-        }
-        if i > 0 {
-            if single { out.unit(mut vm, comma as u16)? } else { out.text(mut vm, between)? }
-        }
+        i += 1
         if v.is_nullish() {
-            if v == UNDEFINED && between.len == 0 { i = holes.skip(mut vm, o, i, len)? }
-            i += 1
+            if v == UNDEFINED && between.len == 0 { i = holes.skip(mut vm, o, i - 1, len)? + 1 }
+            continue
+        }
+        if !local && v.is_number() {
+            var digits = [0u8; F64_ROOM]
+            let n = if v.is_int() {
+                i32_write(mut digits, v.to_int())
+            } else {
+                f64_write(mut digits, v.to_double())
+            }
+            out.bytes(mut vm, digits[..n])?
             continue
         }
         if !listed && v.is_cell() && !v.is_string() {
@@ -141,9 +139,7 @@ fn joined(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -
         }
         let s = vm.to_text(v)?
         out.text(mut vm, s)?
-        i += 1
     }
-    out.finish(mut vm)?
 }
 
 fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Value
@@ -161,9 +157,11 @@ fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> 
     }
     if native_low(vm) { fail too_deep(mut vm) }
     let depth = vm.joining_count()
-    let out = try joined(mut vm, o, len, between, local)
+    var out = Builder {}
+    let done = try joined(mut vm, mut out, mut Holes {}, o, len, between, local)
     vm.joining_cut(depth)
-    out?.value()
+    done?
+    out.finish(mut vm)?.value()
 }
 
 pub fn array_join(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -263,48 +261,50 @@ fn has_holes(xs: [Value]) -> bool {
     false
 }
 
-fn flatten(
-    mut vm: Vm,
-    made: Made,
-    from: Gc<Object>,
-    len: i64,
-    start: i64,
-    depth: f64,
-    by: Callback?
-) -> i64
+fn flatten(mut vm: Vm, made: Made, from: Gc<Object>, len: i64, start: i64, depth: f64) -> i64
     fails Thrown
 {
     if native_low(vm) { fail too_deep(mut vm) }
-    let whole = made.fresh && depth <= 0.0 && by is None && vm.is_plain(from)
-    if whole && len == from.count() && !has_holes(from.values()) {
+    let whole = made.fresh &&
+        depth <= 0.0 &&
+        vm.is_plain(from) &&
+        len == from.count() &&
+        !has_holes(from.values())
+    if whole {
         vm.array_extend(made.a, from.values())?
         return start +| len
     }
-    var walk = Walk.up(from, 0, len)
+    flattened(mut vm, mut Walk.up(from, 0, len), made, start, depth)?
+}
+
+fn flattened(mut vm: Vm, mut walk: Walk, made: Made, start: i64, depth: f64) -> i64
+    fails Thrown
+{
     var at = start
     loop {
-        var v = walk.next(mut vm)?
+        let v = walk.next(mut vm)?
         if v == EMPTY { return at }
-        if by is Some(by) { v = by.element(mut vm, v, walk.at, from)? }
-        if depth > 0.0 && vm.is_array(v)? {
-            let inner: Gc<Object> = Gc.at(v.bits)
-            let n = vm.length_of(inner)?
-            at = flatten(mut vm, made, inner, n, at, depth - 1.0, None)?
-        } else {
-            if at >= SAFE_LENGTH { fail too_far(mut vm) }
-            made.append(mut vm, at, v)?
-            at +|= 1
-        }
+        at = flat_put(mut vm, made, at, v, depth)?
     }
+}
+
+pub fn flat_put(mut vm: Vm, made: Made, at: i64, v: Value, depth: f64) -> i64
+    fails Thrown
+{
+    if depth > 0.0 && vm.is_array(v)? {
+        let from: Gc<Object> = Gc.at(v.bits)
+        let len = vm.length_of(from)?
+        return flatten(mut vm, made, from, len, at, depth - 1.0)?
+    }
+    if at >= SAFE_LENGTH { fail too_far(mut vm) }
+    made.append(mut vm, at, v)?
+    at +| 1
 }
 
 pub fn flat_in(mut vm: Vm, a: Gc<Object>, v: Value)
     fails Thrown
 {
-    if !vm.is_array(v)? { return vm.array_push(a, v)? }
-    let from: Gc<Object> = Gc.at(v.bits)
-    let len = vm.length_of(from)?
-    flatten(mut vm, Made { a, fresh: true }, from, len, a.count(), 0.0, None)?
+    flat_put(mut vm, Made { a, fresh: true }, a.count(), v, 1.0)?
 }
 
 pub fn array_flat(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -314,20 +314,6 @@ pub fn array_flat(mut vm: Vm, this: Value, args: [Value]) -> Value
     let v = arg(args, 0)
     let depth = if v == UNDEFINED { 1.0 } else { vm.to_integer(v)? }
     let made = vm.species_create(o, 0, dense_count(o.value()))?
-    flatten(mut vm, made, o, len, 0, depth, None)?
-    made.a.value()
-}
-
-pub fn array_flat_map(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (o, len) = vm.receiver(this)?
-    let f = arg(args, 0)
-    require_callable(mut vm, f)?
-    let made = vm.species_create(o, 0)?
-    let by = callback_open(mut vm, f, arg(args, 1), 3)?
-    let end = try flatten(mut vm, made, o, len, 0, 1.0, Some(by))
-    by.close(mut vm)
-    end?
+    flatten(mut vm, made, o, len, 0, depth)?
     made.a.value()
 }

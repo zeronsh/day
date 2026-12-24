@@ -172,7 +172,7 @@ fn sought(mut vm: Vm, s: Regs, how: usize) -> bool
     let o: Gc<Object> = Gc.at(s.get(LIST).bits)
     let len = s.get(LENGTH).to_int() as i64
     var holes = Holes {}
-    var at = max(s.get(INDEX).to_int() as i64, 0) + 1
+    var at = max(s.get(INDEX).to_int() as i64 + 1, 0)
     while at < len
         invariant 0 <= at
     {
@@ -298,15 +298,25 @@ fn op_loop_flat() {
     jump! { loop_step<EACH> }
 }
 
-fn typed_out(mut vm: Vm, view: Gc<TypedArray>, how: usize) -> Value?
+fn is_boxed_anew(this: Value) -> bool { !this.is_object() && !this.is_nullish() }
+
+fn out_of(mut vm: Vm, o: Gc<Object>, how: usize) -> Value?
     fails Thrown
 {
+    let len = o.count()
     Some(match how {
-        MAP => {
-            if !makes_standard(mut vm, view)? { return None }
-            typed_new(mut vm, view.elem, view.count())?.value()
+        MAP | FILTER | FLAT => {
+            if o.kind() == TYPED_ARRAY {
+                let view: Gc<TypedArray> = o.to()
+                if how == MAP {
+                    if !makes_standard(mut vm, view)? { return None }
+                    return Some(typed_new(mut vm, view.elem, view.count())?.value())
+                }
+            } else if !vm.species_untouched(o)? {
+                return None
+            }
+            vm.array_new(if how == MAP { len as u32 } else { 0 })?.value()
         }
-        FILTER => vm.array_new(0)?.value()
         SOME => FALSE
         EVERY => TRUE
         FIND_INDEX => Value.int(-1)
@@ -314,99 +324,59 @@ fn typed_out(mut vm: Vm, view: Gc<TypedArray>, how: usize) -> Value?
     })
 }
 
-fn is_boxed_anew(this: Value) -> bool { !this.is_object() && !this.is_nullish() }
+fn length_for(o: Gc<Object>, typed: bool) -> i64 {
+    if o.kind() != if typed { TYPED_ARRAY } else { ARRAY } { return 0 }
+    if !typed { return if o.has(SLOW_ELEMENTS) { 0 } else { o.count() } }
+    let view: Gc<TypedArray> = o.to()
+    if view.reads == SLOWLY || view.is(TRACKING) { 0 } else { view.count() }
+}
 
-fn begun_typed(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
+fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize, typed: bool) -> bool
     fails Thrown
 {
     let f = r.above(i.b() as u64 + 4)
-    let argc = i.c() as u64
-    let Some(view) = f.get(0).of_kind<TypedArray>(TYPED_ARRAY) else { return false }
-    if how != REDUCE && argc > 1 && is_boxed_anew(f.get(2)) { return false }
-    let len = view.count()
-    if argc == 0 || view.reads == SLOWLY || view.is(TRACKING) || len == 0 || len > LONGEST {
-        return false
-    }
+    let (argc, this) = (i.c(), if i.c() > 1 { f.get(2) } else { UNDEFINED })
+    let Some(o) = f.get(0).object() else { return false }
     let Some(callee) = f.get(1).of_kind<Object>(FUNCTION) else { return false }
-    if callee.has(CLASS_CTOR) || stack_low(vm, top.above(HEAD + FRAME as u64)) { return false }
-    let Some(out) = typed_out(mut vm, view, how)? else { return false }
-    var (at, first) = (0u32, out)
-    if how == REDUCE {
-        if argc > 1 {
-            first = f.get(2)
-        } else {
-            if len == 1 { return false }
-            first = typed_item(view, 0, TAG_INT)
-            at = 1
+    let len = length_for(o, typed)
+    if argc == 0 || len <= 0 || len > LONGEST || callee.has(CLASS_CTOR) { return false }
+    let s = top.above(HEAD)
+    let frame = s.above(FRAME as u64)
+    if stack_low(vm, frame) { return false }
+    var (start, out) = (TAG_INT -% 1, this)
+    if how != REDUCE {
+        if is_boxed_anew(this) { return false }
+        let Some(made) = out_of(mut vm, o, how)? else { return false }
+        out = made
+        frame.set(0, this)
+    } else {
+        frame.set(0, UNDEFINED)
+        if argc == 1 {
+            out = if o.kind() == ARRAY { o.element_get(0) } else { vm.element_read(o, 0)? }
+            if len == 1 || out == EMPTY { return false }
+            start = TAG_INT
         }
     }
-    let s = top.above(HEAD)
-    s.set(OUT, first)
+    s.set(OUT, out)
     s.set(LENGTH, Value.int(len as i32))
-    let how = match how {
-        MAP => TYPED_MAP
-        FILTER => TYPED_FILTER
-        _ => how
-    }
-    let item = typed_item(view, at, TAG_INT)
-    laid_out(i, pc, r, s, how, Value.int(at as i32), item)
-    true
-}
-
-fn laid_out(i: Ins, pc: Pc, r: Regs, s: Regs, how: usize, at: Value, item: Value) {
-    let f = r.above(i.b() as u64 + 4)
-    s.set(LIST, f.get(0))
+    s.set(INDEX, Value { bits: start })
+    s.set(LIST, o.value())
     s.set(ITEM, EMPTY)
     s.set(RESULT, UNDEFINED)
     let to = ((s.at -% r.at) / 8) as u16
+    let how = if o.kind() == TYPED_ARRAY && (how == MAP || how == FILTER) {
+        how +% TYPED_MAP -% MAP
+    } else {
+        how
+    }
     let below = Ins.of(Op.Call, to, to +% CALLEE, wanted(how) as u16)
     s.set_link(3, Value { bits: below.bits })
     s.set_link(2, Value { bits: pc.at })
     s.set_link(1, Value { bits: Ins.of(Op.LoopStep, to, 0, 0, how as u8).bits })
-    let frame = s.above(FRAME as u64)
-    frame.set(0, if i.c() > 1 && how != REDUCE { f.get(2) } else { UNDEFINED })
-    frame.set_link(4, f.get(1))
+    frame.set_link(4, callee.value())
     frame.set_link(3, Value { bits: s.below(2).at })
     frame.set_link(2, Value { bits: r.at })
-    frame.set_link(1, Value { bits: Gc<Function>.at(f.get(1).bits).code.k.at })
-    hand_over(s, how, at, item)
-}
-
-fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize) -> bool
-    fails Thrown
-{
-    let f = r.above(i.b() as u64 + 4)
-    let (argc, list) = (i.c() as u64, f.get(0))
-    let Some(o) = list.of_kind<Object>(ARRAY) else { return false }
-    if how != REDUCE && argc > 1 && is_boxed_anew(f.get(2)) { return false }
-    if argc == 0 || o.has(SLOW_ELEMENTS) || o.count() == 0 || o.count() > LONGEST { return false }
-    let Some(callee) = f.get(1).of_kind<Object>(FUNCTION) else { return false }
-    if callee.has(CLASS_CTOR) || stack_low(vm, top.above(HEAD + FRAME as u64)) { return false }
-    var (at, first) = (0u32, UNDEFINED)
-    if how == REDUCE {
-        if argc > 1 {
-            first = f.get(2)
-        } else {
-            first = o.element_get(0)
-            at = 1
-            if first == EMPTY || o.count() == 1 { return false }
-        }
-    }
-    let item = o.element_get(at)
-    if item == EMPTY { return false }
-    let s = top.above(HEAD)
-    s.set(OUT, match how {
-        MAP | FILTER | FLAT => {
-            if !vm.species_untouched(o)? { return false }
-            vm.array_new(if how == MAP { o.count() as u32 } else { 0 })?.value()
-        }
-        SOME => FALSE
-        EVERY => TRUE
-        FIND_INDEX => Value.int(-1)
-        _ => first
-    })
-    s.set(LENGTH, Value.int(o.count() as i32))
-    laid_out(i, pc, r, s, how, Value.int(at as i32), item)
+    frame.set_link(1, Value { bits: callee.to<Function>().code.k.at })
     true
 }
 
@@ -420,17 +390,19 @@ pub fn op_loop_start() {
     vm.top = f.above(1 + i.c() as u64).at
     let top = r.above(k.link(1).bits / 8)
     let acc = 0.0
-    let begins = if quick == ARRAY_FLAT_MAP as u16 {
-        try begun(mut vm, i, pc, r, top, FLAT)
+    let how = if quick == ARRAY_FLAT_MAP as u16 {
+        FLAT
     } else if quick >= TYPED_FOR_EACH as u16 {
-        try begun_typed(mut vm, i, pc, r, top, quick as usize -% TYPED_FOR_EACH as usize)
+        quick as usize -% TYPED_FOR_EACH as usize
     } else {
-        try begun(mut vm, i, pc, r, top, quick as usize -% ARRAY_FOR_EACH as usize)
+        quick as usize -% ARRAY_FOR_EACH as usize
     }
-    match begins {
+    let typed = quick >= TYPED_FOR_EACH as u16 && how != FLAT
+    match try begun(mut vm, i, pc, r, top, how, typed) {
         Ok(true) => {
-            let r = top.above(HEAD + FRAME as u64)
-            jump! { op_loop_enter }
+            let pc = Pc { at: top.above(HEAD).at }
+            let i = Ins { bits: Regs { at: pc.at }.link(1).bits }
+            jump! { op_loop_seek }
         }
         Ok(false) => jump! { op_call_native }
         Err(_) => jump! { op_unwind }

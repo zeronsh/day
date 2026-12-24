@@ -51,11 +51,11 @@ impl Vm {
         }
         true
     }
-    @inline
+    @noinline
     pub fn is_plain(self, o: Gc<Object>) -> bool {
         o.kind() == ARRAY && o.is_dense() && self.bare_above(o)
     }
-    @inline
+    @noinline
     pub fn is_growable(self, o: Gc<Object>) -> bool {
         o.kind() == ARRAY && !o.has(SLOW_ELEMENTS | NON_EXTENSIBLE | IS_PROTO) && self.bare_above(o)
     }
@@ -138,6 +138,7 @@ impl Vm {
             fail type_error(mut self, "Cannot delete property '%' of %", Value.long(i), o.value())
         }
     }
+    @noinline
     pub fn length_put(mut self, o: Gc<Object>, n: i64)
         fails Thrown
     {
@@ -149,20 +150,25 @@ impl Vm {
         requires 0 <= len && 0 <= fallback && fallback <= len
         ensures 0 <= result && result <= len
     {
-        if v.is_int() {
-            let n = v.to_int() as i64
-            return if n < 0 { max(len + n, 0) } else { min(n, len) }
-        }
         if v == UNDEFINED { return fallback }
+        max(0, min(self.place_in(v, len)?, len))
+    }
+    @noinline
+    pub fn place_in(mut self, v: Value, len: i64) -> i64
+        fails Thrown
+        requires 0 <= len
+    {
+        if v.is_int() {
+            let i = v.to_int() as i64
+            return if i < 0 { len + i } else { i }
+        }
         let f = self.to_integer(v)?
-        if f < 0.0 { return max(len -| from_number(-f), 0) }
-        min(from_number(f), len)
+        if f < 0.0 { len - from_number(-f) } else { from_number(f) }
     }
 }
 
 const FAR: f64 = 9007199254740992.0
 
-@inline
 pub fn from_number(f: f64) -> i64
     ensures 0 <= result && result <= 9007199254740992
 {
@@ -245,6 +251,46 @@ impl Holes {
         place.now().at = at as u32
         if at >= keys.len { return 0 }
         min(hole, keys.read(keys.len - 1 - at) as i64 + 1)
+    }
+}
+
+impl Holes {
+    pub fn leap(mut self, mut vm: Vm, o: Gc<Object>, hole: i64, end: i64, down: bool) -> i64
+        fails Thrown
+        ensures result >= 0
+    {
+        if hole < 0 || hole >= end { return 0 }
+        if down {
+            hole - self.skip_down(mut vm, o, hole)?
+        } else {
+            self.skip(mut vm, o, hole, end)? - hole
+        }
+    }
+}
+
+pub fn write_all(mut vm: Vm, o: Gc<Object>, start: i64, items: [Value])
+    fails Thrown
+{
+    var at = start
+    for v in items {
+        vm.element_write_at(o, at, v)?
+        at +|= 1
+    }
+}
+
+pub fn drop_all(mut vm: Vm, mut holes: Holes, o: Gc<Object>, from: i64, to: i64, down: bool)
+    fails Thrown
+    requires 0 <= from && from <= to
+{
+    let count = to - from
+    var n = 0i64
+    while n < count
+        invariant 0 <= n
+        decreases count - n
+    {
+        let at = if down { to - 1 - n } else { from + n }
+        vm.element_drop(o, at)?
+        n +|= holes.leap(mut vm, o, at, to, down)? +| 1
     }
 }
 

@@ -14,7 +14,7 @@ use text_sort.sort_texts
 use throw.{range_error, type_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
-use walk.{Holes, INDEXES, Walk}
+use walk.{Holes, INDEXES, Walk, drop_all, write_all}
 
 const KEYED_FROM: usize = 8
 
@@ -146,26 +146,13 @@ pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     sort_values(mut vm, held, comparator)?
     let n = held.count()
-    var i = 0i64
     if vm.is_growable(o) && n <= o.count() {
         o.put_all(0, held.values())
         barrier_moved(mut vm, o.cell())
-        i = n
+    } else {
+        write_all(mut vm, o, 0, held.values())?
     }
-    while i < n
-        invariant 0 <= i
-        decreases n - i
-    {
-        vm.element_write_at(o, i, held.element_get(i as u32))?
-        i += 1
-    }
-    var tail = Holes {}
-    while i < len
-        invariant 0 <= i
-    {
-        vm.element_drop(o, i)?
-        i = tail.skip(mut vm, o, i, len)? + 1
-    }
+    if n < len { drop_all(mut vm, mut Holes {}, o, n, len, false)? }
     o.value()
 }
 

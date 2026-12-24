@@ -1,3 +1,4 @@
+use array_join.flat_put
 use callback.{Callback, callback_open, require_callable}
 use layout.{Gc, Object, Thrown}
 use native.arg
@@ -13,6 +14,7 @@ const MAP: u8 = 1
 const FILTER: u8 = 2
 const SOME: u8 = 3
 const EVERY: u8 = 4
+const FLAT: u8 = 5
 
 fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Value
     fails Thrown
@@ -24,6 +26,8 @@ fn walked(mut vm: Vm, mut walk: Walk, made: Made, by: Callback, how: u8) -> Valu
         let r = by.element(mut vm, v, walk.at, walk.o)?
         if how == MAP {
             made.store(mut vm, walk.at, r)?
+        } else if how == FLAT {
+            to = flat_put(mut vm, made, to, r, 1.0)?
         } else if how != EACH {
             let yes = r.truthy()
             if how == FILTER {
@@ -52,7 +56,7 @@ fn walk(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
     let f = arg(args, 0)
     require_callable(mut vm, f)?
     var made = Made { a: o, fresh: false }
-    if how == MAP || how == FILTER {
+    if how == MAP || how == FILTER || how == FLAT {
         made = vm.species_create(o, if how == MAP { len } else { 0 })?
     }
     let by = callback_open(mut vm, f, arg(args, 1), 3)?
@@ -77,6 +81,12 @@ pub fn array_filter(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     walk(mut vm, this, args, FILTER)?
+}
+
+pub fn array_flat_map(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    walk(mut vm, this, args, FLAT)?
 }
 
 pub fn array_some(mut vm: Vm, this: Value, args: [Value]) -> Value

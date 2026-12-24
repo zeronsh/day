@@ -4,7 +4,7 @@ use std.cpu.likely
 use string.equal
 use value.{EMPTY, FALSE, NAN_BITS, NOT_CELL, TRUE, UNDEFINED, Value}
 use vm.Vm
-use walk.{Holes, Walk, from_number}
+use walk.{Holes, Walk}
 
 const LANES: usize = 4
 const AT_ONCE: usize = 16
@@ -186,8 +186,7 @@ pub fn array_last_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     let wanted = arg(args, 0)
     var i = len - 1
     if args.len > 1 {
-        let f = vm.to_integer(args[1])?
-        i = if f < 0.0 { len - from_number(-f) } else { min(from_number(f), len - 1) }
+        i = min(vm.place_in(args[1], len)?, len - 1)
         if i < 0 { return Value.int(-1) }
     }
     if !wanted.is_string() && !wanted.is_bigint() && vm.is_plain(o) && i < o.count() {
@@ -208,8 +207,7 @@ pub fn array_at(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let (o, len) = vm.receiver(this)?
-    let f = vm.to_integer(arg(args, 0))?
-    let i = if f < 0.0 { len - from_number(-f) } else { from_number(f) }
+    let i = vm.place_in(arg(args, 0), len)?
     if i < 0 || i >= len { return UNDEFINED }
     vm.element_read(o, i)?
 }
