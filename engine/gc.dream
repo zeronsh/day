@@ -683,6 +683,28 @@ pub fn work_room(mut vm: Vm, wanted: i64) -> i64
 
 pub fn claim(mut vm: Vm, bytes: i64) -> bool { bytes < STEP_BYTES || admits(mut vm, bytes) }
 
+pub struct Lull {
+    limit: i64
+    young: i64
+    cycles: u64
+}
+
+pub fn lull_begin(mut vm: Vm) -> Lull {
+    let cycles = vm.heap.stats.minor +% vm.heap.stats.major
+    let lull = Lull { limit: vm.heap.young_limit, young: vm.heap.young, cycles }
+    if vm.heap.cycle.phase == IDLE {
+        vm.heap.young_limit = max(lull.limit, vm.heap.limit_at - vm.heap.total())
+    }
+    lull
+}
+
+pub fn lull_end(mut vm: Vm, lull: Lull) {
+    let cycles = vm.heap.stats.minor +% vm.heap.stats.major
+    if cycles != lull.cycles || vm.heap.cycle.phase != IDLE { return }
+    let grown = lull.limit +| (vm.heap.young -| lull.young)
+    vm.heap.young_limit = min(vm.heap.young_limit, grown)
+}
+
 pub fn limit_set(mut vm: Vm, bytes: i64) {
     let most = vm.heap.most as i64 * BLOCK as i64 / 4 * 3
     vm.heap.limit = (bytes).clamp(LIMIT_LEAST, max(most, LIMIT_LEAST))

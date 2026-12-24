@@ -8,7 +8,7 @@ use compile_source.Compiled
 use frame.{Pc, Regs}
 use compile_module.NO_IMPORT_POS
 use function.{closure_new, upvalues_of}
-use gc.{alloc, alloc_leaf, barrier_cell, collect}
+use gc.{alloc, alloc_leaf, barrier_cell, collect, lull_begin, lull_end}
 use image.{Image, open}
 use key.Key
 use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Source, Template, Text, Thrown}
@@ -608,7 +608,9 @@ fn module_cell(mut vm: Vm, l: Load, x: UnitModule, code: Gc<Code>)
 fn whole(mut vm: Vm, l: Load) -> Gc<Code>
     fails Thrown
 {
+    let lull = lull_begin(mut vm)
     let code = code_new(mut vm, l, l.unit.root)?
+    lull_end(mut vm, lull)
     if l.unit.module is Some(x) { module_cell(mut vm, l, x, code)? }
     code
 }
