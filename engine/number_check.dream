@@ -1,0 +1,431 @@
+use number.{
+    F64_ROOM, INT_ROOM, LONG_ROOM, TEXT_ROOM, f64_exponential, f64_fixed, f64_grouped,
+    f64_precision, f64_radix, f64_write, i32_write, u64_write
+}
+use number_read.{parse_f64, parse_float, parse_int, str_to_num}
+use number_table.{LEAST_TEN, MOST_TEN, NEAR_TEN, near_power, power_of_ten}
+use std.big.Natural
+
+const NUMBERS: [([u8], u64); 62] = [
+    (b"", 0x0),
+    (b" ", 0x0),
+    (b"\x0a\x09 12 \x0d\x0a", 0x4028000000000000),
+    (b"\xa012\xa0", 0x4028000000000000),
+    (b"12px", 0x7ff8000000000000),
+    (b"0x1F", 0x403f000000000000),
+    (b"0X", 0x7ff8000000000000),
+    (b"0xg", 0x7ff8000000000000),
+    (b"0b101", 0x4014000000000000),
+    (b"0b2", 0x7ff8000000000000),
+    (b"0o17", 0x402e000000000000),
+    (b"-0x10", 0x7ff8000000000000),
+    (b"+0x10", 0x7ff8000000000000),
+    (b"+5", 0x4014000000000000),
+    (b"-5", 0xc014000000000000),
+    (b"--5", 0x7ff8000000000000),
+    (b"-0", 0x8000000000000000),
+    (b".5", 0x3fe0000000000000),
+    (b"5.", 0x4014000000000000),
+    (b".", 0x7ff8000000000000),
+    (b"+.", 0x7ff8000000000000),
+    (b"1e3", 0x408f400000000000),
+    (b"1E+3", 0x408f400000000000),
+    (b"1e-3", 0x3f50624dd2f1a9fc),
+    (b"1e", 0x7ff8000000000000),
+    (b"1e+", 0x7ff8000000000000),
+    (b"Infinity", 0x7ff0000000000000),
+    (b"-Infinity", 0xfff0000000000000),
+    (b"+Infinity", 0x7ff0000000000000),
+    (b"infinity", 0x7ff8000000000000),
+    (b"Infinityx", 0x7ff8000000000000),
+    (b"INFINITY", 0x7ff8000000000000),
+    (b"NaN", 0x7ff8000000000000),
+    (b"1_000", 0x7ff8000000000000),
+    (b"1 2", 0x7ff8000000000000),
+    (b"00012", 0x4028000000000000),
+    (b"1e400", 0x7ff0000000000000),
+    (b"-1e400", 0xfff0000000000000),
+    (b"1e-400", 0x0),
+    (b"123456789012345678901234567890", 0x45f8ee90ff6c373e),
+    (b"0.1e1", 0x3ff0000000000000),
+    (b"9007199254740993", 0x4340000000000000),
+    (b"9007199254740992.9999999999999999", 0x4340000000000000),
+    (b"9007199254740993.0000000000000000000000001", 0x4340000000000001),
+    (b"2.4703282292062327e-324", 0x0),
+    (b"2.4703282292062328e-324", 0x1),
+    (b"1.7976931348623158e308", 0x7fefffffffffffff),
+    (b"1.7976931348623159e308", 0x7ff0000000000000),
+    (b"0x20000000000001", 0x4340000000000000),
+    (b"0x20000000000003", 0x4340000000000002),
+    (b"0x200000000000010000000000001", 0x4680000000000001),
+    (b"0b111111111111111111111111111111111111111111111111111111111111", 0x43b0000000000000),
+    (b"4.35", 0x4011666666666666),
+    (b"0.000001", 0x3eb0c6f7a0b5ed8d),
+    (b"1e23", 0x44b52d02c7e14af6),
+    (b"8.5e22", 0x44b1ffdbf6b2b2eb),
+    (b"1.0000000000000002", 0x3ff0000000000001),
+    (b"100000000000000000000", 0x4415af1d78b58c40),
+    (b"1234567890123456", 0x43118b54f22aeb00),
+    (b"12345678.12345678", 0x41678c29c3f35ba2),
+    (b"0.1234567890123456789", 0x3fbf9add3746f65f),
+    (b"1234567890123456.7", 0x43118b54f22aeb03)
+]
+
+const PREFIXES: [([u8], u64); 21] = [
+    (b"", 0x7ff8000000000000),
+    (b"abc", 0x7ff8000000000000),
+    (b"3.14abc", 0x40091eb851eb851f),
+    (b"  -2.5e3x", 0xc0a3880000000000),
+    (b"1e", 0x3ff0000000000000),
+    (b"1e+", 0x3ff0000000000000),
+    (b"1e+x", 0x3ff0000000000000),
+    (b".5.5", 0x3fe0000000000000),
+    (b"-.5", 0xbfe0000000000000),
+    (b"-", 0x7ff8000000000000),
+    (b"Infinityx", 0x7ff0000000000000),
+    (b"-Infinityx", 0xfff0000000000000),
+    (b"Infinit", 0x7ff8000000000000),
+    (b"0x10", 0x0),
+    (b"1_0", 0x3ff0000000000000),
+    (b"1,2", 0x3ff0000000000000),
+    (b"\xa07", 0x401c000000000000),
+    (b"+7", 0x401c000000000000),
+    (b"5.e3", 0x40b3880000000000),
+    (b"e3", 0x7ff8000000000000),
+    (b"-0", 0x8000000000000000)
+]
+
+const WHOLES: [([u8], i32, u64); 28] = [
+    (b"", 0, 0x7ff8000000000000),
+    (b"42", 0, 0x4045000000000000),
+    (b"  42px", 10, 0x4045000000000000),
+    (b"0x1f", 0, 0x403f000000000000),
+    (b"0x1f", 16, 0x403f000000000000),
+    (b"-0x1f", 0, 0xc03f000000000000),
+    (b"0x1f", 10, 0x0),
+    (b"1f", 16, 0x403f000000000000),
+    (b"zz", 36, 0x40943c0000000000),
+    (b"101", 2, 0x4014000000000000),
+    (b"12", 2, 0x3ff0000000000000),
+    (b"2", 2, 0x7ff8000000000000),
+    (b"7", 1, 0x7ff8000000000000),
+    (b"7", 37, 0x7ff8000000000000),
+    (b"7", 0, 0x401c000000000000),
+    (b"-0", 0, 0x8000000000000000),
+    (b"+9", 0, 0x4022000000000000),
+    (b"0x", 16, 0x7ff8000000000000),
+    (b"9007199254740993", 10, 0x4340000000000000),
+    (b"123456789012345678901234567890", 10, 0x45f8ee90ff6c373e),
+    (b"1e3", 10, 0x3ff0000000000000),
+    (b"3.9", 10, 0x4008000000000000),
+    (b"Z", 36, 0x4041800000000000),
+    (b"{", 36, 0x7ff8000000000000),
+    (b"@", 36, 0x7ff8000000000000),
+    (b"100000000000000000000000000000000000001", 16, 0x4970000000000000),
+    (
+        b"1000000000000000000000000000000000000000000000000000000000000000000001",
+        3,
+        0x46c491b5f1529805
+    ),
+    (b"-", 10, 0x7ff8000000000000)
+]
+
+const TEXTS: [(u64, [u8]); 30] = [
+    (0x0, b"0"),
+    (0x8000000000000000, b"0"),
+    (0x7ff8000000000000, b"NaN"),
+    (0x7ff0000000000000, b"Infinity"),
+    (0xfff0000000000000, b"-Infinity"),
+    (0x3ff0000000000000, b"1"),
+    (0xbff0000000000000, b"-1"),
+    (0x444b1ae4d6e2ef50, b"1e+21"),
+    (0x4415af1d78b58c40, b"100000000000000000000"),
+    (0x441ac53a7e04bcda, b"123456789012345680000"),
+    (0x3eb0c6f7a0b5ed8d, b"0.000001"),
+    (0x3e7ad7f29abcaf48, b"1e-7"),
+    (0x3e8421f5f40d8376, b"1.5e-7"),
+    (0x1, b"5e-324"),
+    (0x7fefffffffffffff, b"1.7976931348623157e+308"),
+    (0x10000000000000, b"2.2250738585072014e-308"),
+    (0x3fb999999999999a, b"0.1"),
+    (0x3fd3333333333334, b"0.30000000000000004"),
+    (0x3fd5555555555555, b"0.3333333333333333"),
+    (0x4059000000000000, b"100"),
+    (0x40fe240c9fbe76c9, b"123456.789"),
+    (0x41f0000000000000, b"4294967296"),
+    (0x4340000000000000, b"9007199254740992"),
+    (0x54b249ad2594c37d, b"1e+100"),
+    (0x3dde3c8fd606ea4d, b"1.1e-10"),
+    (0x4011666666666666, b"4.35"),
+    (0x3fe0000000000000, b"0.5"),
+    (0xfe41eb2d66005835, b"-1.5e+300"),
+    (0x4450000000000000, b"1.1805916207174113e+21"),
+    (0x44b52d02c7e14af6, b"1e+23")
+]
+
+const FIXED: [(u64, usize, [u8]); 15] = [
+    (0x3ff0147ae147ae14, 2, b"1.00"),
+    (0x3ff7333333333333, 1, b"1.4"),
+    (0x0, 2, b"0.00"),
+    (0xbff8000000000000, 0, b"-2"),
+    (0x4004000000000000, 0, b"3"),
+    (0x444b1ae4d6e2ef50, 2, b"1e+21"),
+    (0x405edd2f1a9fbe77, 0, b"123"),
+    (0x3eb0c6f7a0b5ed8d, 7, b"0.0000010"),
+    (0x441aabdf2145b430, 2, b"123000000000000000000.00"),
+    (0xbe7ad7f29abcaf48, 2, b"-0.00"),
+    (
+        0x1,
+        100,
+        b"0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    ),
+    (
+        0x4415af1d78b58c40,
+        100,
+        b"100000000000000000000.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    ),
+    (0x3fe0000000000000, 0, b"1"),
+    (0x3ff4147ae147ae14, 2, b"1.25"),
+    (0x7ff8000000000000, 2, b"NaN")
+]
+
+const PRECISE: [(u64, usize, [u8]); 11] = [
+    (0x405edd2f1a9fbe77, 4, b"123.5"),
+    (0x3f201f31f46ed246, 2, b"0.00012"),
+    (0x444b1ae4d6e2ef50, 3, b"1.00e+21"),
+    (0x40fe240000000000, 2, b"1.2e+5"),
+    (0x0, 5, b"0.0000"),
+    (0x3ff4000000000000, 2, b"1.3"),
+    (0x3ff599999999999a, 2, b"1.4"),
+    (
+        0x1,
+        100,
+        b"4.940656458412465441765687928682213723650598026143247644255856825006755072702087518652998363616359924e-324"
+    ),
+    (0x4058ff5c28f5c28f, 3, b"100"),
+    (0x3e7ad7f29abcaf48, 1, b"1e-7"),
+    (0x7ff0000000000000, 3, b"Infinity")
+]
+
+const EXPONENTIAL: [(u64, usize, [u8]); 7] = [
+    (0x40fe240000000000, 2, b"1.23e+5"),
+    (0x0, 2, b"0.00e+0"),
+    (0x3f23a92a30553261, 0, b"1e-4"),
+    (0x3ff4000000000000, 1, b"1.3e+0"),
+    (0xbe19c511dc3a41df, 3, b"-1.500e-9"),
+    (
+        0x1,
+        100,
+        b"4.9406564584124654417656879286822137236505980261432476442558568250067550727020875186529983636163599238e-324"
+    ),
+    (0x4058ff5c28f5c28f, 1, b"1.0e+2")
+]
+
+const RADIX: [(u64, u32, [u8]); 10] = [
+    (0x406fe00000000000, 16, b"ff"),
+    (0xc06fe00000000000, 2, b"-11111111"),
+    (0x3fe0000000000000, 2, b"0.1"),
+    (0x3fb999999999999a, 3, b"0.0022002200220022002200220022002201"),
+    (0x430c6bf526340000, 7, b"420430421136212506"),
+    (0x405edd2f1a9fbe77, 36, b"3f.gez4w97ry"),
+    (0x3fd5555555555555, 2, b"0.010101010101010101010101010101010101010101010101010101"),
+    (
+        0x1,
+        36,
+        b"0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003"
+    ),
+    (0x43b0000000000000, 32, b"1000000000000"),
+    (0x7ff8000000000000, 2, b"NaN")
+]
+
+fn same(x: f64, y: f64) -> bool { x.to_bits() == y.to_bits() || x != x && y != y }
+
+fn widened(text: [u8]) -> Vec<u16>
+    needs Alloc
+{
+    var wide: Vec<u16> = []
+    for b in text { wide.push(b as u16) }
+    wide
+}
+
+fn read_back(x: f64) -> bool
+    needs Alloc
+{
+    var out = [0u8; F64_ROOM]
+    let n = f64_write(mut out, x)
+    let (y, end) = parse_f64(out[..n])
+    let (z, stop) = parse_f64(widened(out[..n]))
+    if x != x { return out[..n] == b"NaN" }
+    let expected = if x == 0.0 { 0.0 } else { x }
+    end == n && stop == n && same(y, expected) && same(z, expected)
+}
+
+fn exact(x: f64) -> Natural
+    needs Alloc
+{
+    let bits = x.to_bits()
+    let exponent = (bits >> 52 & 2047) as u32
+    let c = bits % (1 << 52) + if exponent == 0 { 0 } else { 1 << 52 }
+    Natural.of(c) << max(exponent, 1) - 1
+}
+
+fn nearest(digits: u64, ten: i32, x: f64) -> bool
+    needs Alloc
+{
+    let five = Natural.of(5)
+    var value = Natural.of(digits) << 1
+    let low = exact(x)
+    let high = exact(x.next_up())
+    var middle = low + high
+    let up = 1074 + ten
+    if up >= 0 { value = value << up as u32 } else { middle = middle << -up as u32 }
+    if ten >= 0 {
+        value = value * five.pow(ten as u64)
+    } else {
+        middle = middle * five.pow(-ten as u64)
+    }
+    let even = x.to_bits() % 2 == 0
+    value < middle || even && value == middle
+}
+
+test "every double reads back from its text"(bits: u64) {
+    let x = f64.from_bits(bits)
+    expect read_back(x)
+    expect read_back((bits >> 11) as f64 / 9007199254740992.0)
+    expect read_back((bits >> 40) as f64 / 100.0)
+    expect read_back((bits >> (bits % 64) as u32) as f64)
+    expect read_back(f64.from_bits(bits >> 53 << 52 | bits % 8))
+    expect read_back(f64.from_bits((bits >> 53 << 52) -% bits % 8))
+}
+
+test "a read decimal is the nearest double"(digits: u64, power: i32) {
+    let ten = power % 340
+    if ten < 285 {
+        let text: String = "{digits}e{ten}"
+        let (x, end) = parse_f64(text.bytes())
+        expect end == text.len
+        expect nearest(digits, ten, x)
+        if x > 0.0 {
+            expect !nearest(digits, ten, x.next_down()) || x.next_down().to_bits() % 2 == 0
+        }
+    }
+}
+
+test "integers are written as std writes them"(a: u64, b: i32) {
+    var out = [0u8; INT_ROOM]
+    for up in 0..64u32 {
+        let n = u64_write(mut out, a >> up)
+        expect out[..n] == "{a >> up}".bytes()
+    }
+    for up in 0..32u32 {
+        let n = i32_write(mut out, b >> up)
+        expect out[..n] == "{b >> up}".bytes()
+    }
+    for edge in [i32.MIN, i32.MIN + 1, -1, 0, 1, i32.MAX] {
+        let n = i32_write(mut out, edge)
+        expect out[..n] == "{edge}".bytes()
+    }
+}
+
+test "integers read back in every radix"(bits: u64) {
+    var out = [0u8; LONG_ROOM]
+    let x = (bits >> 11) as f64
+    for radix in 2..37u32 {
+        let n = f64_radix(mut out, x, radix)
+        expect parse_int(out[..n], radix as i32) == x
+        expect parse_int(widened(out[..n]), radix as i32) == x
+        let m = f64_radix(mut out, -x, radix)
+        expect parse_int(out[..m], radix as i32) == -x
+    }
+}
+
+test "seventeen digits are enough"(bits: u64) {
+    let x = f64.from_bits(bits)
+    if x - x == 0.0 && x != 0.0 {
+        var out = [0u8; TEXT_ROOM]
+        for count in [17usize, 18, 19, 20, 40] {
+            let n = f64_precision(mut out, x, count)
+            expect same(str_to_num(out[..n]), x)
+            let m = f64_exponential(mut out, x, Some(count - 1))
+            expect same(str_to_num(out[..m]), x)
+        }
+        let n = f64_exponential(mut out, x, None)
+        expect same(str_to_num(out[..n]), x)
+    }
+}
+
+test "any bytes read without a fault"(bytes: [u8; 24], cut: u8) {
+    let letters = b"0123456789..eE+-_ xXbBoOnInfity\xa0"
+    var text = bytes
+    for i in 0..24 { text[i] = letters[bytes[i] as usize % letters.len] }
+    for shown in [bytes, text] {
+        let piece = shown[..cut as usize % 25]
+        let wide = widened(piece)
+        let (x, end) = parse_f64(piece)
+        let (y, stop) = parse_f64(wide)
+        expect end == stop && same(x, y)
+        expect same(str_to_num(piece), str_to_num(wide))
+        expect same(parse_float(piece), parse_float(wide))
+        for radix in 0..37 { expect same(parse_int(piece, radix), parse_int(wide, radix)) }
+        if end > 0 && end < piece.len { expect same(parse_f64(piece[..end]).0, x) }
+    }
+}
+
+test "texts become the numbers of JavaScript" {
+    for (text, bits) in NUMBERS {
+        expect same(str_to_num(text), f64.from_bits(bits))
+        expect same(str_to_num(widened(text)), f64.from_bits(bits))
+    }
+    for (text, bits) in PREFIXES {
+        expect same(parse_float(text), f64.from_bits(bits))
+        expect same(parse_float(widened(text)), f64.from_bits(bits))
+    }
+    for (text, radix, bits) in WHOLES {
+        expect same(parse_int(text, radix), f64.from_bits(bits))
+        expect same(parse_int(widened(text), radix), f64.from_bits(bits))
+    }
+    expect str_to_num([0x2003u16, 0x37, 0xfeff, 0x2029]) == 7.0
+    expect str_to_num([0x180eu16, 0x37]) != 7.0
+}
+
+test "numbers become the texts of JavaScript" {
+    var out = [0u8; LONG_ROOM]
+    for (bits, text) in TEXTS {
+        let n = f64_write(mut out, f64.from_bits(bits))
+        expect out[..n] == text
+    }
+    for (bits, places, text) in FIXED {
+        let n = f64_fixed(mut out, f64.from_bits(bits), min(places, 100))
+        expect out[..n] == text
+    }
+    for (bits, count, text) in PRECISE {
+        let n = f64_precision(mut out, f64.from_bits(bits), max(min(count, 100), 1))
+        expect out[..n] == text
+    }
+    for (bits, places, text) in EXPONENTIAL {
+        let n = f64_exponential(mut out, f64.from_bits(bits), Some(min(places, 100)))
+        expect out[..n] == text
+    }
+    for (bits, radix, text) in RADIX {
+        let n = f64_radix(mut out, f64.from_bits(bits), max(min(radix, 36), 2))
+        expect out[..n] == text
+    }
+    let n = f64_grouped(mut out, -1234567.8915, 0, 3)
+    expect out[..n] == b"-1,234,567.892"
+}
+
+test "every power of ten is exact to 128 bits" {
+    let ten = Natural.of(10)
+    for k in LEAST_TEN..MOST_TEN + 1 {
+        let wide = 64 * 24
+        let scaled = if k >= 0 {
+            ten.pow(k as u64) << wide
+        } else {
+            (Natural.of(1) << wide) / ten.pow(-k as u64)
+        }
+        let exact = scaled >> (scaled.bit_length() - 128) as u32
+        let (low, high) = power_of_ten(k)
+        expect exact == Natural.copied([low, high])
+        if -NEAR_TEN <= k && k <= NEAR_TEN { expect near_power(k) == high }
+    }
+}

@@ -151,11 +151,7 @@ pub fn parse_f64<T: Unit>(text: [T]) -> (f64, usize)
         ten += written
         i = stop
     }
-    let size = if ten == 0 && count <= 18 {
-        value as i64 as f64
-    } else if count <= 15 && ten < 0 && ten >= -22 {
-        value as i64 as f64 / EXACT[-ten as usize]
-    } else if likely(count <= 19) {
+    let size = if likely(count <= 19) {
         decimal_to_f64(value, ten)
     } else {
         long_to_f64(text[start..end], ten)
@@ -263,7 +259,16 @@ fn product(digits: u64, ten: i32) -> (u64, u64, i32)
     (low, high, ten * 217706 >> 16)
 }
 
+@inline
 pub fn decimal_to_f64(digits: u64, ten: i32) -> f64 {
+    if ten == 0 { return digits as f64 }
+    if digits < HIDDEN && -22 <= ten && ten < 0 {
+        return digits as i64 as f64 / EXACT[-ten as usize]
+    }
+    rounded(digits, ten)
+}
+
+fn rounded(digits: u64, ten: i32) -> f64 {
     if digits == 0 || ten < LEAST_TEN { return 0.0 }
     if ten > MOST_READ { return f64.INFINITY }
     let up = digits.leading_zeros()

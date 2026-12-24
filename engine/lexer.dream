@@ -1,6 +1,6 @@
 use names.{Name, SHORT, Text}
 use parser.{Parser, check_regex}
-use std.float.parse_f64
+use number_read.{decimal_to_f64, parse_f64, parse_radix}
 use std.simd.scan
 use chars.utf8_decode
 use unicode.{is_id_continue, is_id_start, is_space}
@@ -313,38 +313,6 @@ fn near_end(text: [u8], from: usize, mark: u8) -> usize
 struct Digits {
     end: usize
     separated: bool
-}
-
-const POWERS: [f64; 23] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-    1e17, 1e18, 1e19, 1e20, 1e21, 1e22
-]
-
-@noinline
-fn power_of_two_radix(digits: [u8], shift: u32) -> f64
-    requires shift >= 1 && shift <= 4
-{
-    var v = 0u64
-    var dropped = 0u32
-    var sticky = false
-    for c in digits {
-        if c == b'_' { continue }
-        let d = hex_value(c) as u64
-        if v >> 58 == 0 {
-            v = v << shift | d
-        } else {
-            dropped = dropped +| shift
-            sticky = sticky || d != 0
-        }
-    }
-    if sticky { v |= 1 }
-    var f = v as f64
-    while dropped >= 512 {
-        f *= f64.from_bits(0x5ff0_0000_0000_0000)
-        dropped -= 512
-        if f == f64.INFINITY { return f }
-    }
-    f * f64.from_bits((1023 + dropped as u64) << 52)
 }
 
 impl Parser {
@@ -945,20 +913,21 @@ impl Parser {
         var big_allowed = true
         if text[i] == b'0' && i + 1 < text.len {
             let next = text[i + 1]
-            let shift = match next | 0x20 {
-                b'x' => 4u32
-                b'o' => 3
-                b'b' => 1
+            let radix = match next | 0x20 {
+                b'x' => 16u32
+                b'o' => 8
+                b'b' => 2
                 _ => 0
             }
-            if shift != 0 {
+            if radix != 0 {
                 let d = self.lex_digits(text, start + 2, HEX)?
                 let digits = text[start + 2..d.end]
                 if digits.len == 0 { fail self.bad_token(start) }
                 for c in digits {
-                    if c != b'_' && hex_value(c) >> shift != 0 { fail self.bad_token(start) }
+                    if c != b'_' && hex_value(c) as u32 >= radix { fail self.bad_token(start) }
                 }
-                self.tok.num = power_of_two_radix(digits, shift)
+                self.without_separators(digits)
+                self.tok.num = parse_radix(self.buf, radix).0
                 return self.lex_number_end(text, start, d, true)?
             }
             if has(next, DIGIT) || next == b'_' {
@@ -973,7 +942,7 @@ impl Parser {
                     fail self.fault(i as u32, "Numeric separators are not allowed here")
                 }
                 if octal {
-                    self.tok.num = power_of_two_radix(text[start..i], 3)
+                    self.tok.num = parse_radix(text[start..i], 8).0
                     return self.lex_number_end(
                         text,
                         start,
@@ -1026,13 +995,8 @@ impl Parser {
             scale = if sign == b'-' { scale -| exponent } else { scale +| exponent }
         }
         d.end = i
-        if digits <= 19 && mantissa <= 1 << 53 && scale >= -22 && scale <= 22 {
-            let f = mantissa as f64
-            self.tok.num = if scale < 0 {
-                f / POWERS[(-scale) as usize]
-            } else {
-                f * POWERS[scale as usize]
-            }
+        if digits <= 19 {
+            self.tok.num = decimal_to_f64(mantissa, scale)
         } else if !(big_allowed && at(text, i) == b'n') {
             self.tok.num = self.slow_number(text[start..i])
         }
@@ -1045,7 +1009,7 @@ impl Parser {
         ensures self.text.len == old(self).text.len
     {
         self.without_separators(digits)
-        parse_f64(self.buf) else { 0.0 }
+        parse_f64(self.buf).0
     }
 
     @noinline
