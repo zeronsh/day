@@ -1,0 +1,185 @@
+use layout.{
+    AUX, BIGINT, BIGINT_OBJECT, BOOLEAN, BOX, BYTES, CODE, FINALIZATION_REGISTRY, FREE, FUNCTION,
+    GENERATOR, HOST, INTERNAL, MAP, NUMBER, OBJECT, PROP_TABLE, RAW_JSON, RETIRED_TABLE, SET, SHAPE,
+    SPARSE, STRING, STRING_OBJECT, SYMBOL, SYMBOL_OBJECT, WEAK_MAP, WEAK_REF, WEAK_SET
+}
+use heap.Heap
+use layout.{
+    ARRAY, ASYNC_GENERATOR, GC_BLACK, Gc, Generator, Rope, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape,
+    SHAPE_MANY_CHILDREN, Collection, WeakRef, FinalTable, FinalCell, Registry
+}
+use mark.{TAG_RAW, LONG, mark_later, mark_range}
+use sizes.GRANULE
+use space.{put_word, word_at, half_at}
+
+pub const WORDS: u32 = 0
+pub const RAW: u32 = 1
+pub const OBJECTS: u32 = 2
+pub const LOOSE: u32 = 3
+pub const SLOTTED: u32 = 4
+pub const SHAPES: u32 = 5
+pub const KEYS: u32 = 6
+pub const CODES: u32 = 7
+pub const TEXTS: u32 = 8
+pub const FUNCTIONS: u32 = 9
+pub const ENTRIES: u32 = 10
+pub const WEAK_ENTRIES: u32 = 11
+pub const WEAK_TARGET: u32 = 12
+pub const REGISTRIES: u32 = 13
+pub const GENERATORS: u32 = 14
+
+const HOW: u32 = 0x100_0000
+const KINDS: usize = HOST as usize + 1
+
+comptime fn plans() -> [u32; KINDS] {
+    var t = [LOOSE * HOW; KINDS]
+    t[FREE as usize] = WORDS * HOW
+    t[SHAPE as usize] = SHAPES * HOW
+    t[AUX as usize] = RAW * HOW
+    t[BOX as usize] = WORDS * HOW + 0b10
+    t[CODE as usize] = CODES * HOW
+    t[PROP_TABLE as usize] = KEYS * HOW
+    t[INTERNAL as usize] = RAW * HOW
+    t[BYTES as usize] = WORDS * HOW
+    t[SPARSE as usize] = RAW * HOW
+    t[RETIRED_TABLE as usize] = WORDS * HOW + 0b10
+    t[STRING as usize] = TEXTS * HOW
+    t[SYMBOL as usize] = WORDS * HOW + 0b10
+    t[BIGINT as usize] = WORDS * HOW
+    t[OBJECT as usize] = SLOTTED * HOW
+    t[ARRAY as usize] = OBJECTS * HOW
+    t[FUNCTION as usize] = FUNCTIONS * HOW
+    t[BOOLEAN as usize] = OBJECTS * HOW + 0b100
+    t[NUMBER as usize] = OBJECTS * HOW + 0b100
+    t[STRING_OBJECT as usize] = OBJECTS * HOW + 0b100
+    t[SYMBOL_OBJECT as usize] = OBJECTS * HOW + 0b100
+    t[BIGINT_OBJECT as usize] = OBJECTS * HOW + 0b100
+    t[RAW_JSON as usize] = OBJECTS * HOW + 0b100
+    t[MAP as usize] = ENTRIES * HOW + 0b100
+    t[SET as usize] = ENTRIES * HOW + 0b100
+    t[WEAK_MAP as usize] = WEAK_ENTRIES * HOW + 0b100
+    t[WEAK_SET as usize] = WEAK_ENTRIES * HOW + 0b100
+    t[WEAK_REF as usize] = WEAK_TARGET * HOW
+    t[FINALIZATION_REGISTRY as usize] = REGISTRIES * HOW + 0b11100
+    t[GENERATOR as usize] = GENERATORS * HOW + 0b110_1000
+    t[ASYNC_GENERATOR as usize] = GENERATORS * HOW + 0b110_1000
+    t
+}
+
+const PLANS: [u32; KINDS] = plans()
+
+pub struct Plan {
+    pub how: u32
+    pub words: u32
+}
+
+@inline
+pub fn plan_of(kind: u8) -> Plan {
+    if kind as usize >= KINDS { return Plan { how: WORDS, words: 0 } }
+    let plan = PLANS[kind as usize]
+    Plan { how: plan / HOW, words: plan % HOW }
+}
+
+const GENERATOR_BYTES: u64 = 56
+const COLLECTION_MAPS: u8 = MAP
+const FINAL_CELLS_AT: u64 = 16
+const FINAL_CELL_BYTES: u64 = 40
+
+pub fn trace_cell(mut h: Heap, cell: u64) {
+    let head = word_at(cell)
+    put_word(cell, head | (GC_BLACK as u64) << 48)
+    let kind = (head / 0x1_0000_0000 % 256) as u8
+    let flags = (head / 0x100_0000_0000 % 256) as u8
+    let plan = plan_of(kind)
+    if plan.how == WORDS { return trace_words(mut h, cell, plan.words) }
+    if plan.how == RAW { return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell)) }
+    if plan.how == TEXTS {
+        if flags & (STR_ROPE | STR_SLICE) != 0 { h.mark(word_at(cell + 16)) }
+        if flags & STR_ROPE != 0 { h.mark(word_at(cell + 24)) }
+        return
+    }
+    if plan.how == SHAPES { return trace_shape(mut h, Gc.at(cell)) }
+    if plan.how == KEYS { return trace_keys(mut h, cell) }
+    if plan.how == CODES {
+        if h.cycle.full && !h.codes.push(cell) { h.cycle.codes_lost = true }
+        return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
+    }
+    trace_object(mut h, cell, head)
+    trace_words(mut h, cell, plan.words)
+    if plan.how == SLOTTED { return h.mark_words(cell + 16, head / 0x100_0000_0000_0000) }
+    if plan.how == FUNCTIONS { return h.mark_words(cell + 16, h.cell_bytes(cell) / 8 - 2) }
+    if plan.how == LOOSE { return trace_raw(mut h, cell + 16, cell + h.cell_bytes(cell)) }
+    if plan.how == GENERATORS {
+        let regs = Gc<Generator>.at(cell).n_regs as u64
+        return trace_raw(mut h, cell + GENERATOR_BYTES, cell + GENERATOR_BYTES + regs * 8)
+    }
+    let weak = h.cycle.full && plan.how != ENTRIES && h.weak.push(cell)
+    if plan.how == WEAK_TARGET {
+        if !weak || h.kept_lost { h.mark(Gc<WeakRef>.at(cell).target.bits) }
+        return
+    }
+    if plan.how == REGISTRIES { return trace_registry(mut h, Gc.at(cell), weak) }
+    if !weak { trace_entries(mut h, Gc.at(cell)) }
+}
+
+@inline
+fn trace_words(mut h: Heap, cell: u64, words: u32) {
+    var left = words
+    while left != 0
+        decreases left
+    {
+        h.mark(word_at(cell + left.trailing_zeros() as u64 * 8))
+        left &= left - 1
+    }
+}
+
+fn trace_raw(mut h: Heap, from: u64, to: u64) {
+    if to - from > LONG * 8 && mark_later(mut h, from, to, TAG_RAW) { return }
+    mark_range(mut h, from, to)
+}
+
+fn trace_object(mut h: Heap, cell: u64, head: u64) {
+    let shape = head % 0x1_0000_0000
+    if shape == 0 { return }
+    h.mark(h.base + shape * GRANULE)
+    let bf = word_at(cell + 8)
+    if h.offset(bf) >= h.limit_bytes() { return }
+    h.mark_storage(bf - 16)
+    let (len, cap) = (half_at(bf - 8), half_at(bf - 4))
+    if cap & SPARSE_CAP != 0 { h.mark(word_at(bf)) } else { h.mark_words(bf, len as u64) }
+    let slots = Gc<Shape>.at(h.base + shape * GRANULE).slots as u64
+    let own = head / 0x100_0000_0000_0000
+    if slots > own { h.mark_words(bf - 8 - (slots - own) * 8, slots - own) }
+}
+
+fn trace_shape(mut h: Heap, shape: Gc<Shape>) {
+    h.mark(shape.proto.bits)
+    h.mark(shape.table.bits)
+    if shape.parent != 0 { h.mark(h.base + shape.parent as u64 * GRANULE) }
+    h.mark(shape.key)
+    if shape.sflags & SHAPE_MANY_CHILDREN != 0 { h.mark(shape.child) }
+}
+
+fn trace_keys(mut h: Heap, table: u64) {
+    let count = half_at(table + 8) as u64
+    if count > LONG && mark_later(mut h, table + 16, table + 16 + count * 16, TAG_RAW) { return }
+    for i in 0..count { h.mark(word_at(table + 16 + i * 16)) }
+}
+
+fn trace_entries(mut h: Heap, c: Gc<Collection>) {
+    let table = c.table.get() else { return }
+    let width = if c.object.cell.kind == MAP || c.object.cell.kind == WEAK_MAP { 2u64 } else { 1 }
+    if c.entries != 0 { h.mark_words(c.entries, table.used as u64 * width) }
+}
+
+fn trace_registry(mut h: Heap, registry: Gc<Registry>, weak: bool) {
+    let table = registry.table.get() else { return }
+    for i in 1..table.used as u64 {
+        let at = table.bits + FINAL_CELLS_AT + i * FINAL_CELL_BYTES
+        h.mark(word_at(at + 8))
+        if !weak {
+            h.mark(word_at(at))
+            h.mark(word_at(at + 16))
+        }
+    }
+}

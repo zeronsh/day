@@ -109,6 +109,7 @@ pub struct Heap {
     pub taken_last: bool = false
     pub exhausted: bool = false
     pub forgetful: bool = false
+    pub kept_lost: bool = false
     pub cycle: Cycle = Cycle {}
 }
 
@@ -502,6 +503,23 @@ impl Heap {
     pub fn is_marked(self, at: u64) -> bool {
         let offset = self.offset(at)
         self.tables.marks.read((offset / 1024) as usize) >> (offset / 16 % 64) & 1 != 0
+    }
+    pub fn next_marked(self, b: u32, from: u64) -> u64 {
+        let state = self.block(b).state
+        if state == LARGE {
+            let at = self.block_at(b)
+            return if from == 0 && self.is_marked(at) { at } else { 0 }
+        }
+        if state != SMALL || from >= BLOCK_GRANULES { return 0 }
+        let first = b as usize * MARK_WORDS as usize
+        var word = from / 64
+        var bits = self.tables.marks.read(first + word as usize) >> (from % 64) << (from % 64)
+        while bits == 0 {
+            word += 1
+            if word >= MARK_WORDS { return 0 }
+            bits = self.tables.marks.read(first + word as usize)
+        }
+        self.block_at(b) + (word * 64 + bits.trailing_zeros() as u64) * GRANULE
     }
 }
 

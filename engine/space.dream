@@ -1,7 +1,7 @@
 @trusted
 
 use platform.{pages_map, pages_unmap}
-use std.intrinsics.{addr_of, int_to_ptr, simd_load, size_of, slice_from_raw}
+use std.intrinsics.{addr_of, int_to_ptr, prefetch, simd_load, size_of, slice_from_raw}
 use std.memory.{aligned, inside, ready}
 
 const FIRST_BYTES: usize = 0x4000
@@ -62,7 +62,7 @@ impl<T: Copy> Row<T> {
 }
 
 pub struct List<T> {
-    row: Row<T>
+    pub row: Row<T>
     pub len: usize = 0
     mapped: usize = 0
     invariant len <= row.len
@@ -104,6 +104,19 @@ impl<T: Copy> List<T> {
         ensures self.len <= len && self.len <= old(self.len)
     {
         if len < self.len { self.len = len }
+    }
+    @inline
+    pub fn settle(mut self, len: usize) { self.len = min(len, self.row.len) }
+    pub fn reserve(mut self, more: usize) -> bool
+        ensures self.len == old(self.len)
+        ensures result implies self.len + more <= self.row.len
+    {
+        while self.row.len - self.len < more
+            invariant self.len == old(self.len)
+        {
+            if !self.grow() { return false }
+        }
+        true
     }
     pub fn insert(mut self, i: usize, value: T) -> bool
         requires i <= self.len
@@ -155,6 +168,9 @@ pub fn any_inside(at: u64, base: u64, limit: u64) -> bool {
     let limits: Simd<u64, 8> = Simd.splat(limit)
     (words - bases).lanes_lt(limits).any()
 }
+
+@inline
+pub fn fetch_soon(at: u64) { prefetch(int_to_ptr<u8>(at as usize)) }
 
 @inline
 pub fn word_at(at: u64) -> u64 { int_to_ptr<u64>(at as usize).load() }
