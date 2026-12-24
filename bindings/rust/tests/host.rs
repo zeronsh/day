@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake};
 use std::time::{Duration, Instant};
 
 const PLUGINS: usize = 120;
@@ -356,9 +356,16 @@ impl Plugin {
     }
 }
 
+struct Again;
+
+impl Wake for Again {
+    fn wake(self: Arc<Self>) {}
+}
+
 fn drive(vm: &mut Vm) {
+    let waker = Arc::new(Again).into();
     let mut drive = std::pin::pin!(vm.drive());
-    while drive.as_mut().poll(&mut Context::from_waker(Waker::noop())).map(Result::unwrap).is_pending() {}
+    while drive.as_mut().poll(&mut Context::from_waker(&waker)).map(Result::unwrap).is_pending() {}
 }
 
 fn status(name: &str) -> usize {

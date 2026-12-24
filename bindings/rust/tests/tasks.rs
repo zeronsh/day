@@ -140,7 +140,6 @@ fn a_busy_future_lets_others_run() {
 #[test]
 fn a_stop_loses_no_other_result() {
     let mut vm = Vm::new().unwrap();
-    vm.set_time_limit(Some(Duration::from_millis(20))).unwrap();
     vm.enter(|scope| -> Result<()> {
         for name in ["first", "second", "third"] {
             scope.set(name, scope.spawn(async move { Ok(HashMap::from([("name", name)])) })?)?;
@@ -153,7 +152,9 @@ fn a_stop_loses_no_other_result() {
         Ok(())
     })
     .unwrap();
+    vm.set_time_limit(Some(Duration::from_millis(20))).unwrap();
     assert_eq!(block_on(vm.drive()).unwrap_err().kind(), ErrorKind::TimeLimit);
+    vm.set_time_limit(None).unwrap();
     block_on(vm.drive()).unwrap();
     assert_eq!(run(&mut vm, "seen.join()").unwrap(), "second,third");
 }

@@ -22,8 +22,8 @@ run() {
   export CARGO_TARGET_DIR="$work/$1" DAY_LIB_DIR="$work/lib"
   cd bindings/rust
   case $1 in
-    debug)     DAY_HOST_WEIGHED=$weighed cargo test --all-features ;;
-    release)   DAY_HOST_WEIGHED=$weighed cargo test --all-features --release ;;
+    debug)     DAY_HOST_WEIGHED=$weighed GLIBC_TUNABLES=glibc.malloc.arena_max=1 cargo test --all-features ;;
+    release)   DAY_HOST_WEIGHED=$weighed GLIBC_TUNABLES=glibc.malloc.arena_max=1 cargo test --all-features --release ;;
     stress)    DAY_LIB_DIR="$work/lib-stress" cargo test --all-features ;;
     clippy)    cargo clippy --all-features --all-targets -- -D warnings ;;
     asan)      DAY_LIB_DIR="$asan" RUSTFLAGS=-Zsanitizer=address cargo +nightly test --all-features --target "$target" --tests --examples -- --skip misuse_does_not_compile ;;

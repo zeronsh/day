@@ -2,6 +2,7 @@ use gc.{
     alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young, claim,
     external, finalizer, idle, limit_set, shape_cell, trim
 }
+use heap.PURGE
 use layout.{
     ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
     Link, NUMBER, Registry, INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF,
@@ -12,7 +13,7 @@ use space.{put_word, word_at}
 use value.{TAG_INT, UNDEFINED, Value}
 use vm.{CACHE_BYTES, Vm, vm_new}
 use watch.watch
-use weak.finals_release
+use weak.{PURGE_FINALS, finals_release}
 
 const INLINE_MOST: usize = 15
 const ROOTS: usize = 64
@@ -561,6 +562,37 @@ test "what is outside goes with its cell"(seed: u64) {
     for bytes in held { total += bytes }
     expect vm.heap.outside >= total && vm.heap.outside < total + 20000
     expect vm.heap.finals.len >= ROOTS && vm.heap.finals.len < ROOTS + 5
+    finals_release(mut vm)
+    expect vm.heap.outside == 0
+    close(mut vm)
+}
+
+fn give_back_once(mut vm: Vm, cell: Gc<Cell>) {
+    let bytes = word_at(cell.bits + 8) as i64
+    if bytes == 0 { panic("a cell is given back twice") }
+    put_word(cell.bits + 8, 0)
+    external(mut vm, -bytes)
+}
+
+test "what is outside goes once when the heap ends in the middle of it"(seed: u64) {
+    var (vm, m) = open(seed)
+    let slots = vm.stack
+    vm.heap.slice_most = 100
+    var between = 0
+    for step in 0..60000 {
+        let cell = made(try alloc(mut vm, 32, INTERNAL))
+        let bytes = 1 + m.pick(5000) as i64
+        put_word(cell.bits + 8, bytes as u64)
+        put_word(slots + m.pick(ROOTS) as u64 * 8, cell.bits)
+        external(mut vm, bytes)
+        if try finalizer(mut vm, cell, give_back_once) is Err(_) { panic("no memory") }
+        let cycle = vm.heap.cycle
+        if cycle.phase == PURGE && cycle.step == PURGE_FINALS && cycle.at > cycle.keep + 50 {
+            between += 1
+            if between == 1 + seed as i32 % 40 { break }
+        }
+    }
+    expect between > 0
     finals_release(mut vm)
     expect vm.heap.outside == 0
     close(mut vm)

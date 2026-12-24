@@ -1,4 +1,4 @@
-use heap.{Final, Heap, MIXED, SWEEP}
+use heap.{Final, Heap, MIXED, PURGE, SWEEP}
 use layout.{Collection, Gc, Registry, SHAPE, Shape, WEAK_MAP, WEAK_REF, WEAK_SET, WeakRef}
 use mark.{TAG_VALUES, drain, resume}
 use platform.clock_nanos
@@ -141,7 +141,15 @@ fn finals_run(mut vm: Vm, part: usize) -> bool {
 
 @noinline
 pub fn finals_release(mut vm: Vm) {
-    while vm.heap.finals.pop() is Some(final) {
+    if vm.heap.cycle.phase == PURGE && vm.heap.cycle.step == PURGE_FINALS {
+        finals_release_from(mut vm, vm.heap.cycle.at)
+        vm.heap.finals.cut(vm.heap.cycle.keep)
+    }
+    finals_release_from(mut vm, 0)
+}
+
+fn finals_release_from(mut vm: Vm, first: usize) {
+    while vm.heap.finals.len > first && vm.heap.finals.pop() is Some(final) {
         let release = final.release
         release(mut vm, Gc.at(final.cell))
     }

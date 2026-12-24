@@ -307,6 +307,31 @@ fn classes() {
 }
 
 #[test]
+fn freed_in_the_middle_of_a_collection() {
+    struct Slow(Count, u32);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            self.0 .0.fetch_add(1, Ordering::SeqCst);
+            for _ in 0..self.1 {
+                std::hint::spin_loop();
+            }
+        }
+    }
+    for turn in 0..40 {
+        let count = Count::new();
+        let seen = count.clone();
+        let mut vm = Vm::new().unwrap();
+        vm.enter(|scope| scope.set("Slow", scope.class::<Slow>("Slow").constructor(move |_, ()| Ok(Slow(seen.clone(), 200))).finish()?)).unwrap();
+        number(&mut vm, "globalThis.kept = []; for (let i = 0; i < 6000; i++) { const made = new Slow; if (i % 3 === 0) kept.push(made) } 0");
+        for _ in 0..turn {
+            vm.idle(Duration::from_micros(50));
+        }
+        drop(vm);
+        assert_eq!(count.get(), 6000);
+    }
+}
+
+#[test]
 fn bytes() {
     let mut vm = Vm::new().unwrap();
     vm.enter(|scope| -> Result<()> {
