@@ -9,7 +9,7 @@ use interp.{
     ADD, AND, DEC, DIV, EQ, EXP, GE, GT, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK,
     SEQ, SHL, SHR, SNE, SUB, USHR, XOR, as_number, from_double
 }
-use layout.{BOX, Box, Gc, Text, Thrown}
+use layout.{BOX, Box, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use platform.on_arm
 use step.{go, jump, op, slow, slow_set, sync}
 use string.{compare, concat}
@@ -197,7 +197,6 @@ pub fn op_compare_jump_slow<const C: usize, const NEGATED: bool, const F: usize>
 @op
 @noinline
 fn op_compare_jump_any() {
-    sync(mut vm, pc, r, k)
     let acc = 0.0
     let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
     let form = i.op_byte() as usize / 16
@@ -208,12 +207,34 @@ fn op_compare_jump_any() {
     } else {
         r.get(i.b())
     }
-    let Ok(holds) = try compare_any(mut vm, c, r.get(i.a()), b) else { jump! { op_unwind } }
+    let a = r.get(i.a())
+    let order = first_units(a, b, m)
+    if order != 0 {
+        if (if c < EQ { ordered(c, order) } else { c == NE || c == SNE }) != negated {
+            let pc = pc.jump(i.far_c())
+            go! {}
+        }
+        go! {}
+    }
+    sync(mut vm, pc, r, k)
+    let Ok(holds) = try compare_any(mut vm, c, a, b) else { jump! { op_unwind } }
     if holds != negated {
         let pc = pc.jump(i.far_c())
         go! {}
     }
     go! {}
+}
+
+@inline
+fn first_units(a: Value, b: Value, m: u64) -> i32 {
+    if (a.bits | b.bits) & m != 0 { return 0 }
+    let (x, y): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
+    if x.cell.kind != STRING || y.cell.kind != STRING { return 0 }
+    if (x.flags ^ STR_LATIN1 | y.flags ^ STR_LATIN1) & (STR_LATIN1 | STR_ROPE | STR_SLICE) != 0 {
+        return 0
+    }
+    if x.len == 0 || y.len == 0 { return 0 }
+    x.narrow(0, 1)[0] as i32 - y.narrow(0, 1)[0] as i32
 }
 
 fn ordered(c: usize, order: i32) -> bool {

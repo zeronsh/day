@@ -8,6 +8,7 @@ use slow.{
     op_this_slow, op_to_text_slow, op_unary_slow, op_new_box_slow
 }
 use std.cpu.{likely, unlikely}
+use std.macros.{Code, Tokens}
 use platform.on_arm
 use step.{go, jump, op}
 use value.{EMPTY, NULL, TRUE, UNDEFINED, Value}
@@ -84,13 +85,20 @@ pub fn narrowed(f: f64, t: u64) -> Value {
     if i as f64 == f && (i != 0 || f.to_bits() == 0) { boxed(t, i) } else { from_double(f, t) }
 }
 
-@inline
-fn truthy(v: Value, t: u64, m: u64) -> bool {
-    if v.bits <= UNDEFINED.bits { return v == TRUE }
-    if v.bits & m == 0 { return v.truthy() }
-    if v.bits >= t { return low(v) != 0 }
-    let f = as_double(v, t)
-    f < 0.0 || f > 0.0
+macro truthy(v: Tokens) -> Code {
+    let (t, m) = (Code.ident("t"), Code.ident("m"))
+    quote {
+        if $v.bits <= UNDEFINED.bits {
+            $v == TRUE
+        } else if $v.bits >= $t {
+            low($v) != 0
+        } else if $v.bits & $m == 0 {
+            $v.truthy()
+        } else {
+            let f = as_double($v, $t)
+            f < 0.0 || f > 0.0
+        }
+    }
 }
 
 @op
@@ -419,7 +427,9 @@ pub fn unary<const U: usize>() {
 
 @op
 pub fn op_not() {
-    r.set(i.a(), Value.bool(!truthy(r.get(i.b()), t, m)))
+    let v = r.get(i.b())
+    let yes = truthy! { v }
+    r.set(i.a(), Value.bool(!yes))
     go! {}
 }
 
@@ -451,44 +461,64 @@ pub fn holds<const C: usize, T: Ord + Eq>(a: T, b: T) -> bool {
 @inline
 fn verdict(b: bool) -> u64 { if b { YES } else { NO } }
 
-@inline
-fn is_atom(v: Value) -> bool { Gc<Box>.at(v.bits).cell.flags & STR_ATOM != 0 }
-
-@inline
-fn unlike<const C: usize>(a: Value, b: Value, m: u64) -> u64 {
-    let negated = C == NE || C == SNE
-    if a == b { return verdict(!negated) }
-    if C == SEQ || C == SNE {
-        if (a.bits | b.bits) & m != 0 { return verdict(negated) }
-        let (x, y) = (box_at(a).cell.kind, box_at(b).cell.kind)
-        if x != y || (x != STRING && x != BIGINT) { return verdict(negated) }
-        if x == BIGINT { return UNKNOWN }
-    } else {
-        if a.is_nullish() { return verdict(b.is_nullish() != negated) }
-        if b.is_nullish() { return verdict(negated) }
-        if (a.bits | b.bits) & m != 0 { return UNKNOWN }
-        let (x, y) = (box_at(a).cell.kind, box_at(b).cell.kind)
-        if x >= OBJECT && y >= OBJECT { return verdict(negated) }
-        if x != STRING || y != STRING { return UNKNOWN }
+macro unlike(c: Tokens) -> Code {
+    let (a, b, m) = (Code.ident("a"), Code.ident("b"), Code.ident("m"))
+    quote {
+        if $a == $b {
+            verdict($c != NE && $c != SNE)
+        } else if $c == SEQ || $c == SNE {
+            if ($a.bits | $b.bits) & $m != 0 {
+                verdict($c == SNE)
+            } else {
+                let (x, y) = (box_at($a).cell, box_at($b).cell)
+                if x.kind != y.kind || (x.kind != STRING && x.kind != BIGINT) {
+                    verdict($c == SNE)
+                } else if x.kind == STRING && x.flags & y.flags & STR_ATOM != 0 {
+                    verdict($c == SNE)
+                } else {
+                    UNKNOWN
+                }
+            }
+        } else if $a.is_nullish() {
+            verdict($b.is_nullish() != ($c == NE))
+        } else if $b.is_nullish() {
+            verdict($c == NE)
+        } else if ($a.bits | $b.bits) & $m != 0 {
+            UNKNOWN
+        } else {
+            let (x, y) = (box_at($a).cell, box_at($b).cell)
+            if x.kind >= OBJECT && y.kind >= OBJECT {
+                verdict($c == NE)
+            } else if x.kind == STRING && y.kind == STRING && x.flags & y.flags & STR_ATOM != 0 {
+                verdict($c == NE)
+            } else {
+                UNKNOWN
+            }
+        }
     }
-    if is_atom(a) && is_atom(b) { verdict(negated) } else { UNKNOWN }
 }
 
-@inline
-fn test<const C: usize>(a: Value, b: Value, t: u64, m: u64) -> u64 {
-    if likely(both_ints(a, b, t)) { return verdict(holds<C, i32>(low(a), low(b))) }
-    if C < EQ && both_doubles(a, b, t) {
-        return verdict(holds<C, f64>(as_double(a, t), as_double(b, t)))
+macro test(c: Tokens) -> Code {
+    let (a, b, t) = (Code.ident("a"), Code.ident("b"), Code.ident("t"))
+    quote {
+        if likely(both_ints($a, $b, $t)) {
+            verdict(holds<$c, i32>(low($a), low($b)))
+        } else if $c < EQ && both_doubles($a, $b, $t) {
+            verdict(holds<$c, f64>(as_double($a, $t), as_double($b, $t)))
+        } else if both_numbers($a, $b, $t) {
+            verdict(holds<$c, f64>(as_number($a, $t), as_number($b, $t)))
+        } else if $c >= EQ {
+            unlike! { $c }
+        } else {
+            UNKNOWN
+        }
     }
-    if both_numbers(a, b, t) {
-        return verdict(holds<C, f64>(as_number(a, t), as_number(b, t)))
-    }
-    if C >= EQ { unlike<C>(a, b, m) } else { UNKNOWN }
 }
 
 @op
 pub fn compare<const C: usize>() {
-    let v = test<C>(r.get(i.b()), r.get(i.c()), t, m)
+    let (a, b) = (r.get(i.b()), r.get(i.c()))
+    let v = test! { C }
     if unlikely(v == UNKNOWN) { jump! { op_compare_slow<C> } }
     r.set(i.a(), Value { bits: 6 | v })
     go! {}
@@ -521,7 +551,7 @@ pub fn compare_jump<const C: usize, const NEGATED: bool, const F: usize>() {
         jump! { op_compare_jump_slow<C, NEGATED, F> }
     }
     let b = if F == RK { k.get(i.b()) } else { r.get(i.b()) }
-    let v = test<C>(a, b, t, m)
+    let v = test! { C }
     if unlikely(v == UNKNOWN) { jump! { op_compare_jump_slow<C, NEGATED, F> } }
     if (v == YES) != NEGATED {
         let pc = pc.jump(i.far_c())
@@ -547,9 +577,10 @@ pub const IF_IS_NOT: usize = 5
 pub fn test_jump<const T: usize>() {
     let v = r.get(i.a())
     let taken = if T == IF_TRUE {
-        truthy(v, t, m)
+        truthy! { v }
     } else if T == IF_FALSE {
-        !truthy(v, t, m)
+        let yes = truthy! { v }
+        !yes
     } else if T == IF_NULLISH {
         v.is_nullish()
     } else if T == IF_NOT_NULLISH {

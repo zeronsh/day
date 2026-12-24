@@ -15,6 +15,7 @@ use layout.{
 use object.{box_new, box_store}
 use quick_string.unit_at
 use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, ool_cap_for}
+use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
 use string.text_of_int
@@ -408,21 +409,35 @@ pub fn op_get_prop_mega() {
 }
 
 @inline
-pub fn length_in(v: Value, t: u64, m: u64) -> Value? {
+fn length_in(v: Value, t: u64, m: u64) -> Value? {
     if v.bits & m != 0 { return None }
+    length_other(v, t)
+}
+
+@noinline
+fn length_other(v: Value, t: u64) -> Value? {
     let kind = Gc<Cell>.at(v.bits).kind
-    let n = if likely(kind == ARRAY) {
-        Gc<Object>.at(v.bits).extent().len
-    } else if kind == STRING {
-        Gc<Text>.at(v.bits).len
-    } else {
-        return None
+    if kind != STRING && kind != ARRAY { return None }
+    let n = if kind == STRING { Gc<Text>.at(v.bits).len } else { Gc<Object>.at(v.bits).extent().len }
+    Some(if (n as i32) < 0 { from_double(n as f64, t) } else { Value { bits: t | n as u64 } })
+}
+
+pub macro small_length(v: Tokens) -> Code {
+    quote {
+        if likely($v.bits & $(Code.ident("m")) == 0) {
+            let kind = Gc<Cell>.at($v.bits).kind
+            let n = if likely(kind == ARRAY) {
+                Gc<Object>.at($v.bits).extent().len
+            } else if kind == STRING {
+                Gc<Text>.at($v.bits).len
+            } else {
+                u32.MAX
+            }
+            if likely(n as i32 >= 0) { Value { bits: $(Code.ident("t")) | n as u64 } } else { EMPTY }
+        } else {
+            EMPTY
+        }
     }
-    Some(if unlikely((n as i32) < 0) {
-        from_double(n as f64, t)
-    } else {
-        Value { bits: t | n as u64 }
-    })
 }
 
 @op
@@ -540,7 +555,9 @@ pub fn op_set_prop_setter() {
 
 @op
 pub fn op_get_length() {
-    let Some(n) = length_in(r.get(i.b()), t, m) else { jump! { op_get_prop_slow } }
+    let v = r.get(i.b())
+    let n = small_length! { v }
+    if unlikely(n == EMPTY) { jump! { op_get_prop_slow } }
     r.set(i.a(), n)
     let pc = pc.on(2)
     go! {}

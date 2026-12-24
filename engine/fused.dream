@@ -1,6 +1,7 @@
 use bytecode.{Ins, Op}
 use interp.{INC, MUL, RI, RK, RR, arith, as_double, from_double, holds, raised, unary}
-use property.length_in
+use property.small_length
+use value.EMPTY
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
 use value.Value
@@ -37,8 +38,9 @@ pub fn op_inc_length_jump() {
     let n = pc.ins()
     if unlikely(a.bits < t) { jump! { op_unfuse } }
     let Some(z) = raised(a, t) else { jump! { op_unfuse } }
-    let Some(length) = length_in(r.get(n.b()), t, m) else { jump! { op_unfuse } }
-    if unlikely(length.bits < t) { jump! { op_unfuse } }
+    let v = r.get(n.b())
+    let length = small_length! { v }
+    if unlikely(length == EMPTY) { jump! { op_unfuse } }
     r.set(i.a(), z)
     r.set(n.a(), length)
     if (z.bits as u32 as i32) < length.bits as u32 as i32 {
