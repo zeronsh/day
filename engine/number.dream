@@ -86,7 +86,7 @@ fn shortest_slow(fraction: u64, exponent: i32) -> Decimal
     requires 0 <= exponent && exponent < 2047
     ensures -324 <= result.ten && result.ten <= 293
 {
-    let c = if exponent != 0 { HIDDEN + fraction } else { fraction }
+    let c = if exponent != 0 { HIDDEN +% fraction } else { fraction }
     let q = max(exponent, 1) - 1075
     let odd = c % 2
     let closer = fraction == 0 && exponent > 1
@@ -101,10 +101,10 @@ fn shortest_slow(fraction: u64, exponent: i32) -> Decimal
     let s = value / 4
     let tens = s / 10
     let down = lower <= 40 * tens
-    let up = 40 * tens + 40 <= upper
+    let up = 40 *% tens +% 40 <= upper
     if s >= 10 && down != up { return Decimal { digits: tens + up as u64, ten: k + 1 } }
     let down = lower <= 4 * s
-    let up = 4 * s + 4 <= upper
+    let up = 4 *% s +% 4 <= upper
     if down != up { return Decimal { digits: s + up as u64, ten: k } }
     let middle = 4 * s + 2
     Decimal { digits: s + (value > middle || value == middle && s % 2 == 1) as u64, ten: k }
@@ -344,7 +344,10 @@ impl Big {
             self.len += 1
         }
     }
-    pub fn raise(mut self, power: usize) -> bool {
+    pub fn raise(mut self, power: usize) -> bool
+        ensures result == (old(self).len + power / 27 < LIMBS)
+        ensures result implies self.len <= old(self).len + power / 27 + 1
+    {
         if self.len + power / 27 >= LIMBS { return false }
         ghost let before = self.len
         var left = power
@@ -359,7 +362,9 @@ impl Big {
         self.scale(near_power(left as i32) >> 63 - (left * 1217359 >> 19) as u32, 0)
         true
     }
-    pub fn double(mut self, times: usize) -> bool {
+    pub fn double(mut self, times: usize) -> bool
+        ensures result == (times / 64 < LIMBS - old(self).len)
+    {
         let (n, words, bits) = (self.len, times / 64, times as u32 % 64)
         if words >= LIMBS - n { return false }
         var i = n + 1
@@ -463,7 +468,7 @@ fn whole_write(mut out: [u8], x: u64, radix: u64, share: u64, count: usize) -> u
         {
             at -= 1
             out[at] = letter(rest & radix -% 1)
-            rest >>= bits
+            rest = rest >>% bits
             least -|= 1
         }
         return at
@@ -495,9 +500,15 @@ fn exact_digits(mut out: [u8], end: usize, c: u64, two: i32, ten: usize) -> usiz
 {
     out.fill(b'0')
     var big = Big.of(c)
-    big.raise(ten)
+    let raised = big.raise(ten)
+    assert raised
     let up = two + ten as i32
-    if up >= 0 { big.double(up as usize) } else { big.halve(-up as usize) }
+    if up >= 0 {
+        let doubled = big.double(up as usize)
+        assert doubled
+    } else {
+        big.halve(-up as usize)
+    }
     let by = Divisor.of(E16)
     var at = end
     while big.len > 0 && at >= 16
@@ -668,7 +679,7 @@ fn precise(x: Parts, count: usize) -> Precise?
         if down < 1 || down > 63 { return None }
         let (rest, whole, _) = scaled(x.c << up, power)
         let half = 1u64 << down - 1
-        let part = whole % (half * 2)
+        let part = whole & half *% 2 -% 1
         if part == half && rest <= 1 && (power < 0 || power > NEAR_TEN) { return None }
         let digits = (whole >> down) +% (part >= half) as u64
         if digits < ten_to(count as i32) { return Some(Precise { digits, ten }) }
@@ -836,7 +847,7 @@ fn fraction_write(mut out: [u8], size: f64, part: f64, radix: u32) -> (usize, bo
         while rest != 0 && end < out.len
             invariant POINT < end && end <= out.len
         {
-            out[end] = letter(rest >> 64 - bits)
+            out[end] = letter(rest >>% 64 - bits)
             rest <<= bits
             end += 1
         }

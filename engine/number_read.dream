@@ -42,7 +42,7 @@ fn small_read(text: [u8]) -> Small?
     let all = (~(known | dot <<% whole)).trailing_zeros()
     if all > 16 || all <= dot || whole > all { return None }
     let end = all as usize
-    if dot == 0 && whole - 1 < 8 {
+    if dot == 0 && whole -% 1 < 8 {
         let word = digits.view_as<u64, 2>().lane(0)
         return Some(Small { value: eight_value(word <<% 64 - whole * 8), places: 0, dot: 0, end })
     }
@@ -136,7 +136,7 @@ pub fn parse_f64<T: Unit>(text: [T]) -> (f64, usize)
     let start = (minus || first == 43) as usize
     let (value, count, last, end) = if T.small(text[start..]) is Some(r) {
         if r.end < BLOCK {
-            (r.value, r.end - r.dot, -(r.places as i32), start + r.end)
+            (r.value, r.end -% r.dot, -(r.places as i32), start + r.end)
         } else {
             rest_scan(text, start, r)
         }
@@ -368,7 +368,7 @@ fn beyond_half(digits: Big, power: i32, more: bool, low: f64) -> bool {
     var middle = Big.of(c * 2 + 1)
     if ten >= 0 {
         if !big.raise(ten as usize) { return true }
-    } else if !middle.raise(-ten as usize) {
+    } else if !middle.raise(ten.magnitude() as usize) {
         return false
     }
     let up = two - ten
