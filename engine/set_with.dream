@@ -1,0 +1,305 @@
+use calls.call
+use callback.require_callable
+use collection.{Walk, collection_new, copy_into, find, put, remove, walk}
+use cursor.DONE
+use iterate.{is_quick, iterator_close, step_by}
+use key.Key
+use layout.{Accessor, Collection, Gc, Link, Object, PROTO_CACHED, PROXY, SET, Thrown}
+use native.{arg, wrong_receiver}
+use property.{cache_epoch, undefined_slot}
+use frame.Slot
+use quick
+use shape.ACCESSOR
+use space.word_at
+use throw.{range_error, type_error}
+use value.{EMPTY, FALSE, TRUE, Value}
+use vm.Vm
+
+pub struct Sets {
+    epoch: u32 = 0
+    shape: u32 = 0
+    has: Slot = Slot { at: 0 }
+    keys: Slot = Slot { at: 0 }
+    size: Slot = Slot { at: 0 }
+    next: Slot = Slot { at: 0 }
+}
+
+struct Other {
+    v: Value
+    set: Link<Collection> = Link.none()
+    size: f64 = 0.0
+    has: Value = EMPTY
+    keys: Value = EMPTY
+}
+
+struct Keys {
+    set: Link<Collection>
+    at: Walk = Walk { table: 0, index: 0 }
+    iter: Value = EMPTY
+    next: Value = EMPTY
+}
+
+impl Sets {
+    fn holds(self) -> bool {
+        is_quick(self.has.get(), quick.SET_HAS) &&
+            is_quick(self.keys.get(), quick.SET_VALUES) &&
+            is_quick(self.next.get(), quick.SET_NEXT) &&
+            is_quick(Gc<Accessor>.at(self.size.get().bits).getter, quick.SET_SIZE)
+    }
+}
+
+fn place(mut vm: Vm, o: Gc<Object>, key: Key, attrs: u8) -> Slot
+    fails Thrown
+{
+    vm.object_ready(o)?
+    o.mark(PROTO_CACHED)
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_find(s, key)?.get() else { return undefined_slot() }
+    if e.attrs & ACCESSOR != attrs { undefined_slot() } else { o.slot(e.slot) }
+}
+
+fn closes(mut vm: Vm, first: Link<Object>) -> bool
+    fails Thrown
+{
+    var at = first
+    while at.get() is Some(o) {
+        if o.kind() == PROXY { return true }
+        vm.object_ready(o)?
+        o.mark(PROTO_CACHED)
+        let s = vm.shape_of(o)
+        if !vm.shape_find(s, vm.names.return_)?.is_none() { return true }
+        at = vm.proto_of(o)
+    }
+    false
+}
+
+@cold
+@noinline
+fn guard_refresh(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    let (Some(sets), Some(cursors)) = (vm.protos.set.get(), vm.protos.set_iterator.get()) else {
+        return false
+    }
+    if vm.proto_of(o).bits != sets.bits || vm.shape_of(o).count != 0 { return false }
+    if closes(mut vm, cursors.link())? { return false }
+    let (has, keys, size, next) = (vm.names.has, vm.names.keys, vm.names.size, vm.names.next)
+    let has = place(mut vm, sets, has, 0)?
+    let keys = place(mut vm, sets, keys, 0)?
+    let size = place(mut vm, sets, size, ACCESSOR)?
+    let next = place(mut vm, cursors, next, 0)?
+    if size.at == undefined_slot().at { return false }
+    vm.sets_guard = Sets { epoch: cache_epoch(vm), shape: o.cell.shape, has, keys, size, next }
+    true
+}
+
+fn is_plain_set(mut vm: Vm, v: Value) -> bool
+    fails Thrown
+{
+    let Some(o) = v.of_kind<Object>(SET) else { return false }
+    let known = vm.sets_guard.epoch == vm.proto_epoch && vm.sets_guard.shape == o.cell.shape
+    if !known && !guard_refresh(mut vm, o)? { return false }
+    vm.sets_guard.holds()
+}
+
+fn other_of(mut vm: Vm, v: Value) -> Other
+    fails Thrown
+{
+    if !v.is_object() { fail type_error(mut vm, "% is not an object", v) }
+    if is_plain_set(mut vm, v)? {
+        let set: Gc<Collection> = Gc.at(v.bits)
+        return Other { v, set: set.link(), size: set.size as f64 }
+    }
+    let (size, has, keys) = (vm.names.size, vm.names.has, vm.names.keys)
+    let raw = vm.get(v, size)?
+    let size = vm.to_number(raw)?
+    if size != size { fail type_error(mut vm, "The 'size' property must be a number") }
+    if size <= -1.0 { fail range_error(mut vm, "The 'size' property must not be negative") }
+    let has = vm.get(v, has)?
+    require_callable(mut vm, has)?
+    let keys = vm.get(v, keys)?
+    require_callable(mut vm, keys)?
+    Other { v, size: size.trunc(), has, keys }
+}
+
+fn operands(mut vm: Vm, this: Value, args: [Value]) -> (Gc<Collection>, Other)
+    fails Thrown
+{
+    let Some(set) = this.of_kind<Collection>(SET) else { fail wrong_receiver(mut vm, this) }
+    (set, other_of(mut vm, arg(args, 0))?)
+}
+
+fn holds(mut vm: Vm, set: Gc<Collection>, key: Value) -> bool
+    fails Thrown
+{
+    find<false>(mut vm, set, key)?.entry != 0
+}
+
+impl Other {
+    fn holds(self, mut vm: Vm, key: Value) -> bool
+        fails Thrown
+    {
+        if self.set.get() is Some(set) { return holds(mut vm, set, key)? }
+        call(mut vm, self.has, self.v, [key])?.truthy()
+    }
+    fn keys(self, mut vm: Vm) -> Keys
+        fails Thrown
+    {
+        if self.set.get() is Some(set) { return over(set) }
+        let iter = call(mut vm, self.keys, self.v, [])?
+        if !iter.is_object() { fail type_error(mut vm, "% is not an object", iter) }
+        let next = vm.names.next
+        Keys { set: Link.none(), iter, next: vm.get(iter, next)? }
+    }
+}
+
+fn over(set: Gc<Collection>) -> Keys { Keys { set: set.link(), at: walk(set) } }
+
+impl Keys {
+    fn next_key(mut self, mut vm: Vm) -> Value
+        fails Thrown
+    {
+        let Some(set) = self.set.get() else { return step_by(mut vm, self.iter, self.next)? }
+        let entry = self.at.next<false>(set)
+        if entry == 0 { DONE } else { Value { bits: word_at(entry) } }
+    }
+    fn close(mut self, mut vm: Vm)
+        fails Thrown
+    {
+        if self.set.get() is Some(set) {
+            self.at.close<false>(set)
+        } else {
+            iterator_close(mut vm, self.iter)?
+        }
+    }
+}
+
+fn set_blank(mut vm: Vm) -> Gc<Collection>
+    fails Thrown
+{
+    let proto = vm.protos.set
+    collection_new(mut vm, SET, proto)?
+}
+
+fn set_like(mut vm: Vm, from: Gc<Collection>) -> Gc<Collection>
+    fails Thrown
+{
+    let set = set_blank(mut vm)?
+    copy_into<false>(mut vm, set, from)?
+    set
+}
+
+pub fn set_union(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    var keys = other.keys(mut vm)?
+    let made = set_like(mut vm, set)?
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return made.value() }
+        put<false>(mut vm, made, key, EMPTY)?
+    }
+}
+
+pub fn set_intersection(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    let small = set.size as f64 <= other.size
+    var keys = if small { over(set) } else { other.keys(mut vm)? }
+    let made = set_blank(mut vm)?
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return made.value() }
+        let both = if small { other.holds(mut vm, key)? } else { holds(mut vm, set, key)? }
+        if both { put<false>(mut vm, made, key, EMPTY)? }
+    }
+}
+
+pub fn set_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    let small = set.size as f64 <= other.size
+    var made = set
+    var keys = if small {
+        made = set_like(mut vm, set)?
+        over(made)
+    } else {
+        let keys = other.keys(mut vm)?
+        made = set_like(mut vm, set)?
+        keys
+    }
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return made.value() }
+        if !small || other.holds(mut vm, key)? { remove<false>(mut vm, made, key)? }
+    }
+}
+
+pub fn set_symmetric_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    var keys = other.keys(mut vm)?
+    let made = set_like(mut vm, set)?
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return made.value() }
+        if holds(mut vm, set, key)? {
+            remove<false>(mut vm, made, key)?
+        } else {
+            put<false>(mut vm, made, key, EMPTY)?
+        }
+    }
+}
+
+pub fn set_is_subset(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    if set.size as f64 > other.size { return FALSE }
+    var keys = over(set)
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return TRUE }
+        if !other.holds(mut vm, key)? {
+            keys.close(mut vm)?
+            return FALSE
+        }
+    }
+}
+
+pub fn set_is_superset(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    if (set.size as f64) < other.size { return FALSE }
+    var keys = other.keys(mut vm)?
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return TRUE }
+        if !holds(mut vm, set, key)? {
+            keys.close(mut vm)?
+            return FALSE
+        }
+    }
+}
+
+pub fn set_is_disjoint(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (set, other) = operands(mut vm, this, args)?
+    let small = set.size as f64 <= other.size
+    var keys = if small { over(set) } else { other.keys(mut vm)? }
+    loop {
+        let key = keys.next_key(mut vm)?
+        if key == DONE { return TRUE }
+        let both = if small { other.holds(mut vm, key)? } else { holds(mut vm, set, key)? }
+        if both {
+            keys.close(mut vm)?
+            return FALSE
+        }
+    }
+}

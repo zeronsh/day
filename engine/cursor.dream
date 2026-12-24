@@ -1,6 +1,7 @@
 use calls.call
 use gc.alloc
 use builtin_array.array_step
+use builtin_map.{map_step, set_step}
 use builtin_string.string_step
 use elements.nothing
 use layout.{
@@ -47,6 +48,12 @@ comptime fn families() -> [Family; SUBS] {
     var t = [Family { next: quick.NONE, step: no_step }; SUBS]
     for sub in [ARRAY_KEYS, ARRAY_VALUES, ARRAY_ENTRIES] {
         t[sub as usize] = Family { next: quick.ARRAY_NEXT, step: array_step }
+    }
+    for sub in [MAP_KEYS, MAP_VALUES, MAP_ENTRIES] {
+        t[sub as usize] = Family { next: quick.MAP_NEXT, step: map_step }
+    }
+    for sub in [SET_VALUES, SET_ENTRIES] {
+        t[sub as usize] = Family { next: quick.SET_NEXT, step: set_step }
     }
     t[STRING_POINTS as usize] = Family { next: quick.STRING_NEXT, step: string_step }
     t

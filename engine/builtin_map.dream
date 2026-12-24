@@ -1,23 +1,372 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use calls.call
+use callback.{callback_open, require_callable}
+use collection.{
+    Walk, clear, collection_new, copy_into, entry_bytes, find, foresee, normal, put, remove, walk
+}
+use cursor.{
+    DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_ENTRIES, SET_VALUES, cursor_new, cursor_next
+}
+use function.proto_from
+use gc.barrier
+use iterate.{Iterate, is_quick, iterate_close, iterate_next, iterate_open, not_iterable, pair_quick}
+use key.Key
+use layout.{Collection, Cursor, Gc, Link, MAP as MAP_KIND, Object, SET as SET_KIND, Thrown}
+use native.{Member, arg, getter, method, same, species, tag, wrong_receiver}
+use property.get_known
+use quick
+use set_with.{
+    set_difference, set_intersection, set_is_disjoint, set_is_subset, set_is_superset,
+    set_symmetric_difference, set_union
+}
+use space.word_at
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
-pub const MAP_ITERATOR: [Member; 0] = []
-pub const SET_ITERATOR: [Member; 0] = []
-pub const MAP: [Member; 0] = []
-pub const MAP_CTOR: [Member; 0] = []
-pub const SET: [Member; 0] = []
-pub const SET_CTOR: [Member; 0] = []
+pub const MAP_ITERATOR: [Member; 2] = [
+    method("next", 0, cursor_next, quick.MAP_NEXT),
+    tag("Map Iterator")
+]
+
+pub const SET_ITERATOR: [Member; 2] = [
+    method("next", 0, cursor_next, quick.SET_NEXT),
+    tag("Set Iterator")
+]
+
+pub const MAP: [Member; 14] = [
+    method("get", 1, map_get, quick.MAP_GET),
+    method("set", 2, map_set, quick.MAP_SET),
+    method("has", 1, has<true>, quick.MAP_HAS),
+    method("delete", 1, delete<true>, quick.MAP_DELETE),
+    method("clear", 0, clear_all<true>),
+    method("forEach", 1, for_each<true>),
+    method("keys", 0, cursor_over<true, MAP_KEYS>),
+    method("values", 0, cursor_over<true, MAP_VALUES>),
+    method("getOrInsert", 2, map_get_or_insert),
+    method("getOrInsertComputed", 2, map_get_or_insert_computed),
+    tag("Map"),
+    method("entries", 0, cursor_over<true, MAP_ENTRIES>),
+    same("@@iterator", "entries"),
+    getter("size", size<true>)
+]
+
+pub const MAP_CTOR: [Member; 2] = [species(), method("groupBy", 2, map_group_by)]
+
+pub const SET: [Member; 18] = [
+    method("has", 1, has<false>, quick.SET_HAS),
+    method("add", 1, set_add, quick.SET_ADD),
+    method("delete", 1, delete<false>, quick.SET_DELETE),
+    method("clear", 0, clear_all<false>),
+    method("forEach", 1, for_each<false>),
+    method("entries", 0, cursor_over<false, SET_ENTRIES>),
+    method("union", 1, set_union),
+    method("intersection", 1, set_intersection),
+    method("difference", 1, set_difference),
+    method("symmetricDifference", 1, set_symmetric_difference),
+    method("isSubsetOf", 1, set_is_subset),
+    method("isSupersetOf", 1, set_is_superset),
+    method("isDisjointFrom", 1, set_is_disjoint),
+    tag("Set"),
+    method("values", 0, cursor_over<false, SET_VALUES>, quick.SET_VALUES),
+    same("keys", "values"),
+    same("@@iterator", "values"),
+    getter("size", size<false>, quick.SET_SIZE)
+]
+
+pub const SET_CTOR: [Member; 1] = [species()]
+
+@inline
+fn receiver<const PAIRS: bool>(mut vm: Vm, this: Value) -> Gc<Collection>
+    fails Thrown
+{
+    let Some(c) = this.of_kind<Collection>(if PAIRS { MAP_KIND } else { SET_KIND }) else {
+        fail wrong_receiver(mut vm, this)
+    }
+    c
+}
+
+pub fn value_in(found: u64) -> Value { Value { bits: word_at(found + 8) } }
+
+fn map_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let found = find<true>(mut vm, c, arg(args, 0))?.entry
+    if found == 0 { UNDEFINED } else { value_in(found) }
+}
+
+fn map_set(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    put<true>(mut vm, c, arg(args, 0), arg(args, 1))?
+    this
+}
+
+fn set_add(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<false>(mut vm, this)?
+    put<false>(mut vm, c, arg(args, 0), EMPTY)?
+    this
+}
+
+fn has<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<PAIRS>(mut vm, this)?
+    Value.bool(find<PAIRS>(mut vm, c, arg(args, 0))?.entry != 0)
+}
+
+fn delete<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<PAIRS>(mut vm, this)?
+    Value.bool(remove<PAIRS>(mut vm, c, arg(args, 0))?)
+}
+
+fn clear_all<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    clear(receiver<PAIRS>(mut vm, this)?)
+    UNDEFINED
+}
+
+fn size<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.int(receiver<PAIRS>(mut vm, this)?.size as i32)
+}
+
+fn for_each<const PAIRS: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<PAIRS>(mut vm, this)?
+    let by = callback_open(mut vm, arg(args, 0), arg(args, 1), 3)?
+    var at = walk(c)
+    loop {
+        let entry = at.next<PAIRS>(c)
+        if entry == 0 { break }
+        let key = Value { bits: word_at(entry) }
+        let value = if PAIRS { value_in(entry) } else { key }
+        if try by.three(mut vm, value, key, this) is Err(e) {
+            at.close<PAIRS>(c)
+            fail e
+        }
+    }
+    by.close(mut vm)
+    UNDEFINED
+}
+
+fn cursor_over<const PAIRS: bool, const SUB: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<PAIRS>(mut vm, this)?
+    let proto = if PAIRS { vm.protos.map_iterator } else { vm.protos.set_iterator }
+    let it = cursor_new(mut vm, proto, SUB, this)?
+    let at = walk(c)
+    it.now().b = Value { bits: at.table }
+    it.now().index = at.index as i64
+    it.value()
+}
+
+fn step<const PAIRS: bool>(mut vm: Vm, it: Gc<Cursor>) -> u64 {
+    let Some(c) = it.a.cell() else { return 0 }
+    var at = Walk { table: it.b.bits, index: it.index as u64 }
+    let entry = at.next<PAIRS>(c.to())
+    if entry == 0 {
+        it.now().a = UNDEFINED
+        it.now().b = UNDEFINED
+        return 0
+    }
+    it.now().index = at.index as i64
+    if at.table != it.b.bits {
+        it.now().b = Value { bits: at.table }
+        barrier(mut vm, it.cell(), it.b)
+    }
+    entry
+}
+
+pub fn pair_of(mut vm: Vm, a: Value, b: Value) -> Value
+    fails Thrown
+{
+    if pair_quick(mut vm, a, b) is Some(o) { return o.value() }
+    vm.array_of([a, b])?.value()
+}
+
+pub fn map_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    let entry = step<true>(mut vm, it)
+    if entry == 0 { return DONE }
+    let key = Value { bits: word_at(entry) }
+    if it.sub == MAP_KEYS { return key }
+    if it.sub == MAP_VALUES { value_in(entry) } else { pair_of(mut vm, key, value_in(entry))? }
+}
+
+pub fn set_step(mut vm: Vm, it: Gc<Cursor>) -> Value
+    fails Thrown
+{
+    let entry = step<false>(mut vm, it)
+    if entry == 0 { return DONE }
+    let key = Value { bits: word_at(entry) }
+    if it.sub == SET_VALUES { key } else { pair_of(mut vm, key, key)? }
+}
+
+fn map_get_or_insert(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let (key, value) = (arg(args, 0), arg(args, 1))
+    let found = find<true>(mut vm, c, key)?.entry
+    if found != 0 { return value_in(found) }
+    put<true>(mut vm, c, key, value)?
+    value
+}
+
+fn map_get_or_insert_computed(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = receiver<true>(mut vm, this)?
+    let (key, f) = (normal(arg(args, 0)), arg(args, 1))
+    require_callable(mut vm, f)?
+    let found = find<true>(mut vm, c, key)?.entry
+    if found != 0 { return value_in(found) }
+    let value = call(mut vm, f, UNDEFINED, [key])?
+    put<true>(mut vm, c, key, value)?
+    value
+}
+
+fn map_group_by(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let (items, f) = (arg(args, 0), arg(args, 1))
+    if items.is_nullish() { fail not_iterable(mut vm, items) }
+    require_callable(mut vm, f)?
+    let proto = vm.protos.map
+    let c = collection_new(mut vm, MAP_KIND, proto)?
+    var it = iterate_open(mut vm, items)?
+    var i = 0i64
+    while iterate_next(mut vm, mut it)? is Some(v) {
+        let key = match try call(mut vm, f, UNDEFINED, [v, Value.long(i)]) {
+            Ok(key) => key
+            Err(e) => fail iterate_close(mut vm, it, e)
+        }
+        let found = find<true>(mut vm, c, key)?.entry
+        if found != 0 {
+            vm.array_push(Gc.at(value_in(found).bits), v)?
+        } else {
+            let group = vm.array_of([v])?
+            put<true>(mut vm, c, key, group.value())?
+        }
+        i += 1
+    }
+    c.value()
+}
+
+fn entry_parts(mut vm: Vm, item: Value) -> (Value, Value)
+    fails Thrown
+{
+    let Some(o) = item.object() else {
+        fail type_error(mut vm, "Iterator value % is not an entry object", item)
+    }
+    if item.array() is Some(_) && o.is_dense() && o.extent().len >= 2 {
+        let (key, value) = (o.element(0).get(), o.element(1).get())
+        if key != EMPTY && value != EMPTY { return (key, value) }
+    }
+    let key = vm.get(item, Key.of_index(0))?
+    (key, vm.get(item, Key.of_index(1))?)
+}
+
+fn add_item<const PAIRS: bool>(
+    mut vm: Vm,
+    c: Gc<Collection>,
+    adder: Value,
+    item: Value,
+    direct: static fn(Value) -> bool
+)
+    fails Thrown
+{
+    let (key, value) = if PAIRS { entry_parts(mut vm, item)? } else { (item, EMPTY) }
+    if adder == EMPTY && direct(key) { return put<PAIRS>(mut vm, c, key, value)? }
+    let f = if adder == EMPTY { own_adder<PAIRS>(mut vm, c)? } else { adder }
+    if PAIRS {
+        call(mut vm, f, c.value(), [key, value])?
+    } else {
+        call(mut vm, f, c.value(), [key])?
+    }
+}
+
+fn own_adder<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>) -> Value
+    fails Thrown
+{
+    let key = if PAIRS { vm.names.set } else { vm.names.add }
+    get_known(mut vm, c.value(), key)?
+}
+
+fn adopt<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, it: Iterate) -> bool
+    fails Thrown
+{
+    if it.next != Value.int(if PAIRS { MAP_ENTRIES } else { SET_VALUES } as i32) { return false }
+    let source: Gc<Cursor> = Gc.at(it.iterator.bits)
+    let Some(from) = source.a.of_kind<Collection>(if PAIRS { MAP_KIND } else { SET_KIND }) else {
+        return false
+    }
+    if source.b.bits != from.table.bits || source.index != from.held().first as i64 { return false }
+    copy_into<PAIRS>(mut vm, c, from)?
+    var at = Walk { table: source.b.bits, index: source.index as u64 }
+    at.close<PAIRS>(from)
+    source.now().a = UNDEFINED
+    source.now().b = UNDEFINED
+    true
+}
+
+pub fn collected<const PAIRS: bool>(
+    mut vm: Vm,
+    kind: u8,
+    proto: Link<Object>,
+    args: [Value],
+    own: u8,
+    direct: static fn(Value) -> bool
+) -> Value
+    fails Thrown
+{
+    let c = collection_new(mut vm, kind, proto)?
+    let items = arg(args, 0)
+    if items.is_nullish() { return c.value() }
+    var adder = own_adder<PAIRS>(mut vm, c)?
+    require_callable(mut vm, adder)?
+    if is_quick(adder, own) { adder = EMPTY }
+    var it = iterate_open(mut vm, items)?
+    if adder == EMPTY && (kind == MAP_KIND || kind == SET_KIND) {
+        if adopt<PAIRS>(mut vm, c, it)? { return c.value() }
+        if it.next == EMPTY {
+            let list: Gc<Object> = Gc.at(it.iterator.bits)
+            foresee<PAIRS>(mut vm, c, list.extent().len)?
+        }
+    }
+    while iterate_next(mut vm, mut it)? is Some(item) {
+        if try add_item<PAIRS>(mut vm, c, adder, item, direct) is Err(e) {
+            fail iterate_close(mut vm, it, e)
+        }
+    }
+    c.value()
+}
+
+fn any_key(key: Value) -> bool { true }
 
 pub fn map_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let above = vm.protos.map
+    let proto = proto_from(mut vm, this, above)?
+    collected<true>(mut vm, MAP_KIND, proto, args, quick.MAP_SET, any_key)?
 }
 
 pub fn set_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let above = vm.protos.set
+    let proto = proto_from(mut vm, this, above)?
+    collected<false>(mut vm, SET_KIND, proto, args, quick.SET_ADD, any_key)?
 }

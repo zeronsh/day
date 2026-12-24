@@ -46,7 +46,9 @@ pub fn fixed(name: str, length: u8, run: Native) -> Member {
     Member { name, length, what: Fixed(run) }
 }
 
-pub fn getter(name: str, run: Native) -> Member { Member { name, what: Getter(run) } }
+pub fn getter(name: str, run: Native, quick: u8 = 0) -> Member {
+    Member { name, quick, what: Getter(run) }
+}
 pub fn pair(name: str, get: Native, set: Native) -> Member { Member { name, what: Pair(get, set) } }
 pub fn real(name: str, f: f64) -> Member { Member { name, what: Real(f) } }
 pub fn count(name: str, f: f64) -> Member { Member { name, what: Count(f) } }
@@ -75,6 +77,13 @@ pub fn nothing_much(mut vm: Vm, this: Value, args: [Value]) -> Value
 
 @cold
 pub fn missing(mut vm: Vm) -> Thrown { type_error(mut vm, "not there yet") }
+
+@cold
+@noinline
+pub fn wrong_receiver(mut vm: Vm, this: Value) -> Thrown {
+    let name = if vm.callee.get() is Some(f) { f.name.value() } else { EMPTY }
+    type_error(mut vm, "Method % called on incompatible receiver %", name, this)
+}
 
 pub fn needs_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
