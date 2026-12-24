@@ -122,7 +122,6 @@ pub struct Binding {
     pub def_region: RegionId = RegionId {}
     pub alias: BindingId = BindingId {}
     pub literal: Id = Id {}
-    pub single: [Vec<u8>; 0] = []
 }
 
 pub struct Private {
@@ -272,6 +271,7 @@ pub struct Resolver {
     pub words: Words
     pub refs: Vec<Ref>
     pub bindings: Vec<Binding>
+    blank: Binding = Binding {}
     pub bound: Vec<Bound>
     open: Vec<u32> = []
     veils: Vec<Veil>
@@ -309,6 +309,7 @@ pub struct Resolver {
 
 impl Tree {
     pub fn disposes(self, body: List) -> bool {
+        if !self.using { return false }
         for x in self.items(body) {
             if self.what(x) is Var { kind: Using | AwaitUsing, .. } { return true }
         }
@@ -414,7 +415,9 @@ impl Resolver {
         let id = BindingId { at: self.bindings.len as u32 }
         let f = self.envs[env.at as usize].fn_id
         let owned_next = self.fns[f.at as usize].owned
-        self.bindings.push(Binding { kind, env })
+        self.bindings.push(self.blank)
+        self.bindings[id.at as usize].kind = kind
+        self.bindings[id.at as usize].env = env
         self.bound.push(Bound { name, owned_next })
         self.fns[f.at as usize].owned = id
         id
@@ -537,6 +540,8 @@ impl Resolver {
         let script = scope.kind == Script
         let first = self.bindings.len as u32
         var d = scope.first
+        self.room_for_names()
+        var owned = self.fns[home.at as usize].owned
         while d.is_some() {
             let decl = self.tree.decl(d)
             let (name, annexb, func, next) = (decl.name, decl.annexb, decl.func, decl.next)
@@ -551,9 +556,15 @@ impl Resolver {
                 FnName => FnName
                 Import => Import
             }
-            let b = self.new_binding(name, kind, e)
+            let b = BindingId { at: self.bindings.len as u32 }
             let global = script || sloppy_eval && (kind == Var || kind == Function)
+            self.bindings.push(self.blank)
+            let hides = replace(mut self.open[name.at as usize], b.at)
+            self.bound.push(Bound { name, hides, owned_next: owned })
+            owned = b
             self.edit(b) |mut made| {
+                made.kind = kind
+                made.env = e
                 made.annexb = annexb
                 made.global = global
                 match kind {
@@ -572,7 +583,16 @@ impl Resolver {
             }
             d = next
         }
-        self.open_names(e, first)
+        self.fns[home.at as usize].owned = owned
+        self.envs[e.at as usize].first = first
+        self.envs[e.at as usize].count = self.bindings.len as u32 - first
+    }
+
+    fn room_for_names(mut self)
+        needs Alloc
+    {
+        let names = self.tree.names.count()
+        if self.open.len < names { self.open.resize(names, 0) }
     }
 
     pub fn open_names(mut self, e: EnvId, first: u32)
@@ -580,8 +600,7 @@ impl Resolver {
     {
         self.envs[e.at as usize].first = first
         self.envs[e.at as usize].count = self.bindings.len as u32 - first
-        let names = self.tree.names.count()
-        if self.open.len < names { self.open.resize(names, 0) }
+        self.room_for_names()
         for i in first as usize..self.bound.len {
             let name = self.bound[i].name.at as usize
             self.bound[i].hides = self.open[name]
@@ -1176,7 +1195,9 @@ impl Resolver {
         let func = self.func_of(f)
         let size = func.end - func.pos
         if made.waiting as u64 * LAZY_NEST > size as u64 { return false }
-        if size >= SURELY_CALLED || func.called || made.class != 0 || made.in_field_init { return false }
+        if size >= SURELY_CALLED || func.called || made.class != 0 || made.in_field_init {
+            return false
+        }
         if self.tree.scope(func.param_scope).has_direct_eval { return false }
         if self.tree.count(func.params) > MANY_PARAMETERS { return false }
         match func.kind {
