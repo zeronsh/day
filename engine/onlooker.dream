@@ -56,6 +56,36 @@ pub fn onlooker_open(mut vm: Vm, mut room: [u64]) -> Onlooker
     Onlooker { seen }
 }
 
+fn apart(op: Op) -> Op {
+    match op {
+        MovCall | MovCallThis | MovGetProp => Mov
+        IncJLt | IncJLe | IncJLtI | IncJLeI | IncJLtK | IncJLeK | IncLengthJLt => Inc
+        AddL | AddR => Add
+        SubL | SubR => Sub
+        MulL | MulR | MulAdd => Mul
+        DivL | DivR => Div
+        AddLK => AddK
+        SubLK => SubK
+        MulLK => MulK
+        DivLK => DivK
+        KSubR => KSub
+        KDivR => KDiv
+        _ => op
+    }
+}
+
+pub fn steps_apart(mut vm: Vm, mut room: [u64])
+    requires room.len >= ROOM
+{
+    let (seen, whole) = (Table<Handler> { at: table_of(room).at }, table_of(TABLE))
+    for i in 0..HANDLERS as u64 {
+        let byte = i % 256
+        let op = OPS.at(byte as usize)
+        seen.put_word(i, whole.word(if op is Some(op) { apart(op) as u64 } else { byte }))
+    }
+    vm.handlers = seen
+}
+
 @op
 fn looked<const MARK: usize>() {
     look(vm, i, pc, r, k, d, MARK, last, acc.to_bits())

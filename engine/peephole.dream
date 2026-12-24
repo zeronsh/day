@@ -2,7 +2,7 @@ use bytecode.{Ins, OPS, Op, Operand, SHAPES}
 use pool.Index
 use unit.{Constant, FIRST_INT}
 
-const NOBODY: u32 = 0xffff_ffff
+pub const NOBODY: u32 = 0xffff_ffff
 
 struct Held {
     left: u32 = NOBODY
@@ -54,7 +54,19 @@ fn right_held(op: Op) -> Op {
 fn op_at(code: [Ins], at: usize) -> Op { OPS[code[at].op_byte() as usize] }
 
 @inline
-fn renamed(i: Ins, op: Op) -> Ins { Ins { bits: i.bits & ~0xff | op as u64 } }
+fn renamed(i: Ins, op: Op) -> Ins
+    ensures result.op_byte() == op as u8 && result.bits / 0x100 == i.bits / 0x100
+    ensures result.bits / 0x400 == i.bits / 0x400
+    ensures result.x() == i.x() && result.a() == i.a() && result.b() == i.b() && result.c() == i.c()
+{
+    let named = Ins { bits: i.bits - i.bits % 0x100 + op as u64 }
+    assert named.bits / 0x100 == i.bits / 0x100
+    assert named.bits / 0x400 == i.bits / 0x400
+    assert named.bits / 0x1_0000 == i.bits / 0x1_0000
+    assert named.bits / 0x1_0000_0000 == i.bits / 0x1_0000_0000
+    assert named.bits / 0x1_0000_0000_0000 == i.bits / 0x1_0000_0000_0000
+    named
+}
 
 @inline
 fn jump_offset(op: Op, i: Ins) -> i32 {
@@ -101,10 +113,13 @@ fn hold_results(
     rewrite: bool
 )
     needs Alloc
+    ensures forall j in 0..code.len: code[j].bits / 0x100 == old(code)[j].bits / 0x100
 {
     var held = Held {}
     var at = 0usize
-    while at < code.len {
+    while at < code.len
+        invariant forall j in 0..code.len: code[j].bits / 0x100 == old(code)[j].bits / 0x100
+    {
         if arrivals.find(at as u64) is Some(from) { held = states[from as usize] }
         let i = code[at]
         let op = op_at(code, at)
@@ -161,80 +176,166 @@ fn hold_results(
     }
 }
 
-pub fn fused_op(code: [Ins], at: usize, op: Op) -> Op {
-    let i = code[at]
-    let Some(n) = code.at(at + 1) else { return op }
-    let then = op_at(code, at + 1)
-    let a = i.a()
+ghost fn follows(code: [Ins], at: usize, op: Op) -> bool {
+    at + 1 < code.len && code[at + 1].op_byte() == op as u8
+}
+
+ghost fn steps_first(code: [Ins], at: usize, op: Op) -> bool {
+    at < code.len && follows(code, at, op) && code[at + 1].a() == code[at].a()
+}
+
+ghost fn steps_apart(code: [Ins], at: usize, op: Op) -> bool {
+    steps_first(code, at, op) && code[at + 1].b() != code[at].a()
+}
+
+ghost fn moves_first(code: [Ins], at: usize) -> bool {
+    at < code.len && follows(code, at, GetProp) && code[at + 1].b() == code[at].a()
+}
+
+ghost fn adds_product(code: [Ins], at: usize) -> bool {
+    at < code.len &&
+        (follows(code, at, AddL) || follows(code, at, AddR)) &&
+        (code[at + 1].b() == code[at].a()) != (code[at + 1].c() == code[at].a())
+}
+
+ghost fn asks_length(code: [Ins], at: usize) -> bool {
+    at + 4 < code.len &&
+        follows(code, at, GetLength) &&
+        code[at + 1].a() != code[at].a() &&
+        code[at + 1].b() != code[at].a() &&
+        code[at + 4].op_byte() == Op.JLt as u8 &&
+        code[at + 4].a() == code[at].a() &&
+        code[at + 4].b() == code[at + 1].a()
+}
+
+ghost fn is_pair(code: [Ins], at: usize, op: Op, fused: u8) -> bool {
+    op as u8 == Op.Mov as u8 &&
+        (fused == Op.MovCall as u8 && follows(code, at, Call) ||
+            fused == Op.MovCallThis as u8 && follows(code, at, CallThis) ||
+            fused == Op.MovGetProp as u8 && moves_first(code, at)) ||
+        op as u8 == Op.Mul as u8 && fused == Op.MulAdd as u8 && adds_product(code, at) ||
+        op as u8 == Op.Inc as u8 &&
+            (fused == Op.IncJLt as u8 && steps_apart(code, at, JLt) ||
+                fused == Op.IncJLe as u8 && steps_apart(code, at, JLe) ||
+                fused == Op.IncJLtI as u8 && steps_first(code, at, JLtI) ||
+                fused == Op.IncJLeI as u8 && steps_first(code, at, JLeI) ||
+                fused == Op.IncJLtK as u8 && steps_first(code, at, JLtK) ||
+                fused == Op.IncJLeK as u8 && steps_first(code, at, JLeK) ||
+                fused == Op.IncLengthJLt as u8 && asks_length(code, at))
+}
+
+pub fn fused_op(code: [Ins], at: usize, op: Op) -> Op
+    ensures result as u8 == op as u8 || is_pair(code, at, op, result as u8)
+{
+    if at >= code.len || code.len - at < 2 { return op }
+    let (a, n) = (code[at].a(), code[at + 1])
+    let then = n.op_byte()
+    if op as u8 == Op.Mov as u8 {
+        if then == Op.Call as u8 { return MovCall }
+        if then == Op.CallThis as u8 { return MovCallThis }
+        return if then == Op.GetProp as u8 && n.b() == a { MovGetProp } else { op }
+    }
+    if op as u8 == Op.Mul as u8 {
+        let adds = then == Op.AddL as u8 && n.b() == a && n.c() != a ||
+            then == Op.AddR as u8 && n.c() == a && n.b() != a
+        return if adds { MulAdd } else { op }
+    }
+    if op as u8 != Op.Inc as u8 { return op }
+    if then == Op.GetLength as u8 {
+        if code.len - at < 5 { return op }
+        let j = code[at + 4]
+        let tests = j.op_byte() == Op.JLt as u8 && j.a() == a && j.b() == n.a()
+        return if tests && n.a() != a && n.b() != a { IncLengthJLt } else { op }
+    }
+    if n.a() != a { return op }
+    if then == Op.JLt as u8 && n.b() != a { return IncJLt }
+    if then == Op.JLe as u8 && n.b() != a { return IncJLe }
+    if then == Op.JLtI as u8 { return IncJLtI }
+    if then == Op.JLeI as u8 { return IncJLeI }
+    if then == Op.JLtK as u8 { return IncJLtK }
+    if then == Op.JLeK as u8 { IncJLeK } else { op }
+}
+
+const FROM_LEFT: u64 = 1
+const FROM_RIGHT: u64 = 2
+
+pub fn trusts_either(op: Op) -> bool {
     match op {
-        Mov => match then {
-            Call => MovCall
-            CallThis => MovCallThis
-            GetProp => if n.b() == a { MovGetProp } else { op }
-            _ => op
-        }
-        Mul => match then {
-            AddL => if n.b() == a && n.c() != a { MulAdd } else { op }
-            AddR => if n.c() == a && n.b() != a { MulAdd } else { op }
-            _ => op
-        }
-        Inc => {
-            if then == GetLength {
-                let Some(j) = code.at(at + 4) else { return op }
-                let tests = j.op_byte() == Op.JLt as u8 && j.a() == a && j.b() == n.a()
-                return if tests && n.a() != a && n.b() != a { IncLengthJLt } else { op }
-            }
-            if n.a() != a { return op }
-            match then {
-                JLt => if n.b() != a { IncJLt } else { op }
-                JLe => if n.b() != a { IncJLe } else { op }
-                JLtI => IncJLtI
-                JLeI => IncJLeI
-                JLtK => IncJLtK
-                JLeK => IncJLeK
-                _ => op
-            }
-        }
-        _ => op
+        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => true
+        _ => false
     }
 }
 
-const FROM_LEFT: u64 = 0x100
-const FROM_RIGHT: u64 = 0x200
+pub fn trusts_first(op: Op) -> bool {
+    match op {
+        AddI | SubI | BitAndI | ShrI | ShlI | GetProp | GetLength => true
+        _ => false
+    }
+}
 
 @inline
-fn mark_given(i: Ins, op: Op, given: u32) -> Ins {
+pub fn mark_in(i: Ins) -> u64
+    ensures result == i.bits / 0x100 % 4
+{
+    i.bits / 0x100 % 4
+}
+
+pub fn mark_of(i: Ins, op: Op, given: u32) -> u64
+    ensures result < 4
+    ensures trusts_either(op) && result == FROM_LEFT implies i.b() as u32 == given
+    ensures trusts_either(op) && result == FROM_RIGHT implies i.c() as u32 == given
+    ensures trusts_either(op) implies result < 3
+    ensures trusts_first(op) && result != 0 implies result == FROM_LEFT && i.b() as u32 == given
+{
     match op {
         Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
-            let mark = if i.b() as u32 == given {
+            if i.b() as u32 == given {
                 FROM_LEFT
             } else if i.c() as u32 == given {
                 FROM_RIGHT
             } else {
                 0
             }
-            Ins { bits: i.bits | mark }
         }
         AddI | SubI | BitAndI | ShrI | ShlI | GetProp => {
-            Ins { bits: i.bits | if i.b() as u32 == given { FROM_LEFT } else { 0 } }
+            if i.b() as u32 == given { FROM_LEFT } else { 0 }
         }
-        GetUp | GetUpVal | GetBox => Ins { bits: i.bits | (i.b() as u64 & 3) << 8 }
-        GetGlobal => Ins { bits: i.bits | (i.a() as u64 & 3) << 8 }
-        _ => i
+        GetUp | GetUpVal | GetBox => (i.b() % 4) as u64
+        GetGlobal => (i.a() % 4) as u64
+        GetLength => 0
+        _ => mark_in(i)
     }
 }
 
-pub fn fuse_pairs(mut code: [Ins]) {
+@inline
+fn marked(i: Ins, mark: u64) -> Ins
+    requires mark < 4
+    ensures result.bits / 0x400 == i.bits / 0x400 && result.op_byte() == i.op_byte()
+    ensures mark_in(result) == mark
+{
+    let (above, low) = (i.bits / 0x400, i.bits % 0x100)
+    let bits = above * 0x400 + mark * 0x100 + low
+    assert bits / 0x100 == above * 4 + mark
+    assert bits % 0x100 == low
+    Ins { bits }
+}
+
+pub fn fuse_pairs(mut code: [Ins])
+    ensures forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
+{
     var given = NOBODY
     var at = 0usize
-    while at < code.len {
+    while at < code.len
+        invariant forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
+        invariant forall j in at..code.len: code[j].bits == old(code)[j].bits
+    {
         let was = op_at(code, at)
         let op = match was {
             Mov | Mul | Inc => fused_op(code, at, was)
             _ => was
         }
         let i = code[at]
-        code[at] = renamed(mark_given(i, was, given), op)
+        code[at] = renamed(marked(i, mark_of(i, was, given)), op)
         given = i.a() as u32
         at += 1 + SHAPES[op as usize].words as usize
     }
